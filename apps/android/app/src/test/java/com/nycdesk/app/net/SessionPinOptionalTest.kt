@@ -23,15 +23,6 @@ class SessionPinOptionalTest {
     private val selfSignedPin: String
         get() = TlsPin.spkiPin(TlsTestServer.certificate("selfsigned.pem").publicKey.encoded)
 
-    private fun pinMismatchInChain(e: Throwable): Boolean {
-        var current: Throwable? = e
-        while (current != null) {
-            if (current.message?.contains("TLS_PIN_MISMATCH") == true) return true
-            current = current.cause
-        }
-        return false
-    }
-
     @Test
     fun emptyPinWithCode_stillSpeaksTlsAndRecordsPeerIdentity() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { server ->
@@ -105,7 +96,7 @@ class SessionPinOptionalTest {
                 client.connect()
                 fail("错 pin 必须握不上")
             } catch (e: Exception) {
-                assertTrue("错 pin 要报 TLS_PIN_MISMATCH 而不是笼统的失败：$e", pinMismatchInChain(e))
+                assertTrue("错 pin 要报 TLS_PIN_MISMATCH 而不是笼统的失败：$e", isPinMismatch(e))
             } finally {
                 client.close()
             }

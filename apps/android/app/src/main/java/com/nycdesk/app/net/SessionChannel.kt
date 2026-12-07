@@ -290,13 +290,21 @@ object SessionChannel {
             "TLS ${client.negotiatedProtocol ?: "?"} · $identity · " + SessionRoute.label(route)
     }
 
-    /** TLS 的 pin 不符在 SSLHandshakeException 里，也可能直接是 CertificateException，两种都要认。 */
-    private fun isPinMismatch(e: Throwable): Boolean {
-        var current: Throwable? = e
-        while (current != null) {
-            if (current.message?.contains("TLS_PIN_MISMATCH") == true) return true
-            current = current.cause
-        }
-        return false
+}
+
+/**
+ * 在异常链里找 TLS_PIN_MISMATCH。
+ *
+ * 为什么是包级函数而不是 SessionChannel 的私有方法：会话建立失败的分类（"身份不符" vs
+ * "网络抖动"）是产品判据，单测也要按同一条判据断言 —— 测试里另抄一份的结果是两边漂移后
+ * 用例照样绿（CREW 的 NYCD-18：夹具与实现错在同一个假设上）。internal 只对同模块可见，
+ * 不扩大对外 API。
+ */
+internal fun isPinMismatch(e: Throwable): Boolean {
+    var current: Throwable? = e
+    while (current != null) {
+        if (current.message?.contains("TLS_PIN_MISMATCH") == true) return true
+        current = current.cause
     }
+    return false
 }

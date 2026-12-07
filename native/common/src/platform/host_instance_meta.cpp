@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/path_util.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/crypto/secure_file.hpp"
@@ -51,20 +52,6 @@ std::uint64_t Fnv1a64(const std::string& text) {
 
 std::string Field(const std::string& key, const std::string& value) {
   return key + "=" + value + "\n";
-}
-
-// 两个平台都用 '/'：Win32 的文件 API 与 std::filesystem 都接受它，
-// 而这条路径只在本用户的私有目录里拼十来个字符的名字。
-std::string JoinPath(const std::string& directory, const std::string& name) {
-  if (directory.empty()) {
-    return name;
-  }
-  std::string path = directory;
-  if (path.back() != '/' && path.back() != '\\') {
-    path.push_back('/');
-  }
-  path += name;
-  return path;
 }
 
 }  // namespace

@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "nycdesk/common/hex.hpp"
+
 namespace nycdesk {
 namespace crypto {
 namespace {
@@ -189,19 +191,6 @@ Limbs SubtractLimbs(const Limbs& lhs, const Limbs& rhs) {
     borrow = left < right ? 1u : 0u;
   }
   return result;
-}
-
-int HexDigit(char character) {
-  if (character >= '0' && character <= '9') {
-    return character - '0';
-  }
-  if (character >= 'a' && character <= 'f') {
-    return character - 'a' + 10;
-  }
-  if (character >= 'A' && character <= 'F') {
-    return character - 'A' + 10;
-  }
-  return -1;
 }
 
 }  // namespace

@@ -64,9 +64,9 @@ class UniformCaptureBackend final : public BufferBackedCaptureBackend {
   }
 
   Status Acquire(media::FrameBuffer* out) override {
-    if (out == nullptr || buffer_.empty()) {
-      // Init 之前取帧是调用方错，不是"暂时没有新帧"：如实报错而不是给一张空图。
-      return Status::InvalidArgument;
+    const Status ready = RequireFrame(out);
+    if (!IsOk(ready)) {
+      return ready;
     }
     const bool odd = filled_ < black_frames_;
     Paint(odd ? odd_kind_ : UniformFrameKind::kContent);

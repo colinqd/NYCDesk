@@ -55,10 +55,7 @@ class SessionSrpNegotiationTest {
                 if (n <= 0) return null
                 read += n
             }
-            val length = (header[0].toLong() and 0xFF) or
-                ((header[1].toLong() and 0xFF) shl 8) or
-                ((header[2].toLong() and 0xFF) shl 16) or
-                ((header[3].toLong() and 0xFF) shl 24)
+            val length = Framing.readLength(header)
             if (length == 0L) continue // 心跳空帧
             val payload = ByteArray(length.toInt())
             var got = 0

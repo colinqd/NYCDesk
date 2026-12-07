@@ -217,6 +217,9 @@ if(WIN32)
   # 会话进行中父进程消失的端到端（NYCD-95）：它靠 TerminateProcess 杀壳进程，源码直接
   # #include <windows.h>。放进主清单会让 Linux 的 common-gcc-debug 整个测试二进制编不过。
   target_sources(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp)
+  # 用例里的 UTF-8 ↔ UTF-16 转换走 win_media 的同一份实现（win_text.hpp），不再自己贴一遍：
+  # 转换的失败语义（坏字节 → 空串）必须与产品侧一致。
+  target_include_directories(nycdesk_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/win_media)
 endif()
 # tests/support 这一层是公共夹具（check.hpp / unlock_fixture.hpp / check_text.hpp /
 # recording_channel.hpp），按裸名引用；NYCDESK_TEST_DIR 仍是 tests/native。
