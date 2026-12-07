@@ -13,6 +13,12 @@ scope: NYCD-168 被控端「别人怎么连我」：端口语义、地址与连�
 `127.0.0.1` 或空值顶上；设置里 `0` 的文案从「自动分配 / 由系统分配」改成事实——
 **`0` = 用默认端口 7812**，且改端口必须重新「允许被控」才生效，被控页会在两个端口不一致时当面点出来。
 
+**复核后补修（Captain 在第三张截图里发现）**：`信令：(未配置)（已注册）`——同一句里两个状态各自为真、组合起来是假话。
+信令那一行现在是**一个状态一句话**（未启用 / 正在注册到 X / 已注册到 X / 已停止（原因）），
+地址缺失时写「宿主未报告服务器地址」而不是"(未配置)"；判定与措辞统一在
+`lib/src/controlled/signaling_line.dart`，被控页只负责加「信令：」前缀。角色卡那一行也改用同一份，
+不再有第二处拼接。
+
 ## 1. 根因
 
 1. **文案与行为反向**：`controlledHostArguments()` 里 `settings.listenPort > 0 ? ... : kControlledServeListenPort`
@@ -37,6 +43,8 @@ scope: NYCD-168 被控端「别人怎么连我」：端口语义、地址与连�
 | `apps/desktop_ui/lib/src/controlled/controlled_page.dart` | `:546` `_buildAddressBlock`、`:600` `_addressRow`、`:650` `_buildRouteExtras`、`:45` `lanAddressProbe` 注入点 | 地址块：每块网卡一行 `地址:端口` + 单行复制 + 「复制全部」；无地址时红字明说 + 刷新按钮；「经服务器」行只在信令地址存在时出现，未注册如实写"暂时不可用"；端口不一致时给重启提示；IPv6 字面量只展示不复制 |
 | `apps/desktop_ui/lib/src/controlled/controlled_session_controller.dart` | `:128` 构造参数、`:159` 字段、`:175` `configuredListenPort` | 页面读得到"设置里写的端口"（与 `qualitySummary` 同一注入风格，widget 测试可不给） |
 | `apps/desktop_ui/lib/main.dart` | `:160` | 真实进程里接 `settingsStore.current.controlled.listenPort` |
+| `apps/desktop_ui/lib/src/controlled/signaling_line.dart`（新） | `:11` `signalingStateWord`、`:37` `controlledSignalingLine` | 信令状态的唯一定义：四种互斥状态各一句，地址缺失时不说"(未配置)"；`controlled_page.dart` 不再有第二处「地址兜底 + 状态词」拼接 |
+| `apps/desktop_ui/test/signaling_line_test.dart`（新） | 8 条 | 四种状态逐字、地址缺失、以及"任何一句里不许同时出现两个状态词"的遍历断言 |
 | `apps/desktop_ui/lib/src/settings/settings_page.dart` | `:22` import、`:341` 报错、`:1132-1133` helperText/helperMaxLines、`:1242` 错误行 Key | 说明与报错都改用 `listen_port.dart` 的同一份常量；保存走 `parseListenPort` |
 | `apps/desktop_ui/lib/src/settings/desktop_settings.dart` | `:239` | 注释改成真实语义（`0` = 默认端口 7812） |
 | `apps/desktop_ui/test/listen_port_test.dart`（新） | 全文 13 条 | 端口 0/7812/越界/非数字、说明与报错文案（不许再出现"自动分配/由系统分配"）、IPv6 方括号、连接串格式、多行、无地址文案、重启提示 |
@@ -60,6 +68,7 @@ scope: NYCD-168 被控端「别人怎么连我」：端口语义、地址与连�
 | `connectString` 只返回配对码（丢掉 `@地址:端口`） | 页面 `多网卡：每块一张完整「地址:端口」` | `Expected '246810@192.168.1.5:7812' / Actual '246810'` |
 | 无局域网地址时塞一条 `127.0.0.1` 文案 | 页面 `只有回环：明说没有…` | `Bad state: Too many elements`（`controlledNoLanAddress` 重复） |
 | 页面不再渲染 `listenPortRestartNotice` | 页面 `设置里改了端口而宿主还在听老端口` | `Bad state: No element`（找不到该 Text） |
+| 信令那一行拼回「地址兜底 + 状态词」两段 | 页面 `信令只有一句话一个状态` + 纯函数两条 | 复现了事故原句：`Actual: '(未配置)（已注册）'`（页面 `Actual: '信令：100.27.204.28:8443（已注册）'`） |
 | 设置页报错文案回退成「（0 = 自动分配）」 | `监听端口：说明写的是真实语义` | `Expected '监听端口必须是 0–65535：0 = 用默认端口 7812…' / Actual '…（0 = 自动分配）'` |
 
 **窗口截图**：真实 `flutter build windows` 产物 + `NYCDESK_WINDOW_MODE=normal` + 隔离
@@ -73,11 +82,15 @@ scope: NYCD-168 被控端「别人怎么连我」：端口语义、地址与连�
 
 | 项 | 基线（pristine `9fce66df`，单独 worktree 复跑） | 本分支 |
 |---|---|---|
-| `flutter test -j 1` | **646 通过 / 2 跳过** | **665 通过 / 2 跳过**（+19 = 13 纯函数 + 5 widget + 1 设置页） |
+| `flutter test -j 1` | **646 通过 / 2 跳过** | **674 通过 / 2 跳过**（+28 = 13 listen_port + 8 signaling_line + 6 被控页 widget + 1 设置页） |
 | `flutter analyze` | — | **No issues** |
 | `python tools/ci/runall.py` | 10/10 | **10/10** |
-| dup | — | **tokens 19688 / total 1347307, ratio 0.014613, cap 20210, headroom 522, blocks 10, files 939, digest `d1e45fbb3b7d…`**（ratchet[stale]：代码变更，digest 与基线 `5aec4ea84c6e` 不可比，按要求不刷基线） |
+| dup | — | **tokens 19688 / total 1347307, ratio 0.014613, cap 20232, headroom 544, blocks 10, files 941, digest `63ad2b151c01…`**（ratchet[stale]：代码变更，digest 与基线 `5aec4ea84c6e` 不可比，按要求不刷基线） |
 | `runall.py --selftest` | 44/44 | **44/44** |
+
+顺带把同类"各自兜底再拼"的点一起收了：配对码空着时写「（未设置）」而不是空白行；端口缺失写「（宿主未报告端口）」；
+接管提示里的 `端口 ?` 改成「（未报告）」。会话 pin 的「（等待证书就绪）」保留——它只在宿主已授权、
+证书还没到时出现（能走到 `controlling` 必有 pin），与别的状态不共处一句。
 
 ## 5. 截图 / 渲染
 

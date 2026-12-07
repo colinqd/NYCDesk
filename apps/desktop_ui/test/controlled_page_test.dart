@@ -273,7 +273,7 @@ void main() {
       expect(controller.phase, ControlledPhase.idle);
     });
   });
-  testWidgets('信令那一行说清楚「已注册 / 掉线重连中 / 未启用」', (WidgetTester tester) async {
+  testWidgets('信令那一行说清楚「已注册 / 正在注册 / 未启用」', (WidgetTester tester) async {
     final FakeLauncher sigLauncher = FakeLauncher();
     final ControlledSessionController sigController = ControlledSessionController(
       hostInstances: FakeHostInstanceService(),
@@ -293,7 +293,7 @@ void main() {
     await tester.pump();
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
-      '信令：100.27.204.28:8443（已注册）',
+      '信令：已注册到 100.27.204.28:8443',
     );
 
     // P0 现场的那句话：宿主还活着，但信令上已经没有它 —— 界面必须说出来，还要说得出
@@ -303,7 +303,7 @@ void main() {
     await tester.pump();
     final String line =
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
-    expect(line, contains('掉线重连中'));
+    expect(line, contains('正在注册到 100.27.204.28:8443'));
     expect(line, contains('第 2 次'));
     expect(line, contains('约 4 秒后重试'));
     expect(line, contains('IoError'));
@@ -313,9 +313,95 @@ void main() {
     await tester.pump();
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
-      '信令：100.27.204.28:8443（已注册）',
+      '信令：已注册到 100.27.204.28:8443',
     );
     sigController.dispose();
+  });
+
+  testWidgets('信令只有一句话一个状态：未配置 / 注册中 / 已注册 / 已停止 互斥且逐字钉住',
+      (WidgetTester tester) async {
+    // 事故：地址兜底 `(未配置)` 与状态词各拼一段，宿主报 online 却没报地址时出现
+    // 「信令：(未配置)（已注册）」。这里四种状态各断言整句，并专门断言"未配置"那句不含"已注册"。
+    final FakeLauncher sigLauncher = FakeLauncher();
+    final ControlledSessionController sigController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: sigLauncher,
+      fixedPairCode: () => '246810',
+      signalingAddress: '100.27.204.28:8443',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: sigController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess process = sigLauncher.started.single;
+    await process.emit('port=52001');
+    await tester.pump();
+
+    String line() =>
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+
+    await process.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    expect(line(), '信令：已注册到 100.27.204.28:8443');
+
+    await process.emit(
+        'signaling_state state=reconnecting attempt=2 next_in_ms=4000 reason=IoError');
+    await tester.pump();
+    expect(line(), '信令：正在注册到 100.27.204.28:8443（第 2 次约 4 秒后重试；原因 IoError）');
+
+    await process.emit('signaling_state state=stopped');
+    await tester.pump();
+    expect(line(), startsWith('信令：已停止'));
+    expect(line(), isNot(contains('已注册到')));
+    expect(line(), isNot(contains('未配置')));
+
+    // 本次启动根本没挂信令：只说直连，句子里不许出现任何"已注册"。
+    final FakeLauncher directLauncher = FakeLauncher();
+    final ControlledSessionController directController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: directLauncher,
+      fixedPairCode: () => '246810',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: directController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess direct = directLauncher.started.single;
+    await direct.emit('port=52001');
+    await direct.emit('signaling_state state=disabled');
+    await tester.pump();
+    final String disabled =
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+    expect(disabled, '信令：未启用（本次启动没挂信令，主控端只能直连）');
+    expect(disabled, isNot(contains('已注册')));
+    expect(disabled, isNot(contains('未配置')));
+
+    // 宿主说 online 但界面没拿到地址：也不许编"未配置"。
+    final FakeLauncher noAddrLauncher = FakeLauncher();
+    final ControlledSessionController noAddrController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: noAddrLauncher,
+      fixedPairCode: () => '246810',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: noAddrController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess noAddr = noAddrLauncher.started.single;
+    await noAddr.emit('port=52001');
+    await noAddr.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    final String online =
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+    expect(online, '信令：已注册（宿主未报告服务器地址）');
+    expect(online, isNot(contains('未配置')));
+
+    sigController.dispose();
+    directController.dispose();
+    noAddrController.dispose();
   });
 
   testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {

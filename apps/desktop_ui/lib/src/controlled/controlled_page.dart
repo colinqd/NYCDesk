@@ -18,6 +18,7 @@ import 'controlled_host.dart';
 import 'controlled_session_controller.dart';
 import 'lan_addresses.dart';
 import 'listen_port.dart';
+import 'signaling_line.dart';
 import 'duplicate_host_probe.dart';
 
 class ControlledPage extends StatefulWidget {
@@ -204,13 +205,17 @@ class _ControlledPageState extends State<ControlledPage> {
   Widget _buildRoleCard(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final int? port = controller.port;
-    final String? signaling = controller.signalingAddress;
     final String direct = port == null
         ? '尚未监听：点下面的按钮开始，端口出来后主控端才能连'
         : '正在监听本机端口 $port（对方怎么连见下方「把这个告诉控制端」）';
-    final String signalingText = signaling == null
-        ? '未启用（本次启动没挂信令，主控端只能直连）'
-        : '$signaling（${_controlledSignalingWord()}）';
+    // 信令只写一个状态：不再把「地址兜底」与「状态词」各拼一段（那会拼出「(未配置)（已注册）」）。
+    final String signalingText = controlledSignalingLine(
+      address: controller.signalingAddress,
+      state: controller.signalingLinkState,
+      attempt: controller.signalingAttempt,
+      retryRemaining: controller.signalingRetryRemaining,
+      reason: controller.signalingLinkReason,
+    );
     return Card(
       key: const Key('controlledRoleCard'),
       child: Padding(
@@ -236,22 +241,6 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
       ),
     );
-  }
-
-  /// 信令那一条的状态词（与状态条的四个词不同：这是被控端注册关系的状态）。
-  String _controlledSignalingWord() {
-    switch (controller.signalingLinkState) {
-      case ControlledSignalingLinkState.online:
-        return '已注册';
-      case ControlledSignalingLinkState.reconnecting:
-        return '掉线重连中';
-      case ControlledSignalingLinkState.stopped:
-        return '已停止';
-      case ControlledSignalingLinkState.disabled:
-        return '未启用';
-      case null:
-        return '连接中';
-    }
   }
 
   /// 当前信令端点：正文一行，不进设置折叠区。
@@ -331,29 +320,18 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
-  /// 信令那一行的文案。三个状态各说一句能照做的话：
-  /// 已注册（主控端找得到我）/ 掉线重连中（还没找到，宿主在自愈，第 N 次，约 X 秒后）/
-  /// 未启用（这次启动根本没挂信令，主控端不可能通过信令找到这台机器）。
+  /// 信令那一行的文案。四个互斥状态各说一句能照做的话（措辞与判定统一在
+  /// [controlledSignalingLine]：这里只负责加「信令：」这个上下文前缀）。
   String _signalingLine(String? error) {
-    final String? address = controller.signalingAddress;
-    switch (controller.signalingLinkState) {
-      case ControlledSignalingLinkState.disabled:
-        return '信令未启用（本次启动没挂信令，主控端无法通过信令找到这台机器）';
-      case ControlledSignalingLinkState.reconnecting:
-        final Duration? left = controller.signalingRetryRemaining;
-        final int seconds = left == null ? 0 : (left.inMilliseconds / 1000).ceil();
-        final String when = seconds <= 0 ? '正在重试' : '约 $seconds 秒后重试';
-        final String reason = controller.signalingLinkReason ?? '链路中断';
-        return '信令：${address ?? '(未配置)'}'
-            '（掉线重连中，第 ${controller.signalingAttempt} 次，$when；原因 $reason）';
-      case ControlledSignalingLinkState.stopped:
-        return '信令：${address ?? '(未配置)'}（已停止）';
-      case ControlledSignalingLinkState.online:
-        return '信令：${address ?? '(未配置)'}（已注册）';
-      case null:
-        // 还没收到宿主的状态行：正在启动，或宿主是接管来的（拿不到它的 stdout）。
-        return address != null ? '信令：$address' : (error ?? '未配置信令');
-    }
+    final String line = controlledSignalingLine(
+      address: controller.signalingAddress,
+      state: controller.signalingLinkState,
+      attempt: controller.signalingAttempt,
+      retryRemaining: controller.signalingRetryRemaining,
+      reason: controller.signalingLinkReason,
+      fileError: error,
+    );
+    return '信令：$line';
   }
 
   IconData get _signalingIcon {
@@ -466,7 +444,7 @@ class _ControlledPageState extends State<ControlledPage> {
             _valueRow(
               context,
               '配对码',
-              controller.pairCode ?? '',
+              controller.pairCode ?? '（未设置）',
               const Key('controlledPairCode'),
               mono: true,
             ),
@@ -474,7 +452,7 @@ class _ControlledPageState extends State<ControlledPage> {
             _valueRow(
               context,
               '端口',
-              '${controller.port ?? ''}',
+              controller.port == null ? '（宿主未报告端口）' : '${controller.port}',
               const Key('controlledPort'),
               copyable: false,
             ),
@@ -674,7 +652,7 @@ class _ControlledPageState extends State<ControlledPage> {
         '经服务器',
         online
             ? '$address（已注册：主控端连这台服务器，凭配对码找到本机，不需要本机地址）'
-            : '$address（${_controlledSignalingWord()}：暂时不可用，主控端此时只能走直连）',
+            : '$address（${signalingStateWord(controller.signalingLinkState)}：暂时不可用，主控端此时只能走直连）',
         const Key('controlledServerRoute'),
         copyable: false,
       ));
@@ -1316,7 +1294,7 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
         title: '在线',
         detail: controller.isAdopted
             ? '正在使用已运行的被控端（PID ${controller.adoptedHostPid}，'
-                '端口 ${controller.port ?? '?'}）：不再另起一个进程。'
+                '端口 ${controller.port ?? '（未报告）'}）：不再另起一个进程。'
             : '已授权：端口已打开，还没有主控端接入。不需要了就「$kControlledStopLabel」。',
         icon: Icons.wifi_tethering,
         background: theme.colorScheme.secondaryContainer,
