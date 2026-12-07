@@ -246,6 +246,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var altButton: TextView
     private lateinit var detailRow: LinearLayout
+    private lateinit var detailRoute: TextView
 
     // 连接页控件
     private lateinit var hostInput: EditText
@@ -1365,6 +1366,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, 0)
         }
+        // 详情的第一行必须能一眼读出「这次用的是哪个方式、哪台服务器」：
+        // 调问题时先要回答的就是这两件，别让人去界面上找选中态。pin 来源紧跟在下一行
+        // （endpointInfo 的「本次身份」就是它）。
+        detailRoute = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        advancedBox.addView(detailRoute)
         endpointInfo = TextView(this@MainActivity).apply {
             text = "正在读取端点配置…"
             textSize = 12f
@@ -6993,6 +7003,11 @@ class MainActivity : Activity() {
             if (plan.mode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
         signalingGroup.visibility =
             if (plan.mode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
+
+        if (::detailRoute.isInitialized) {
+            detailRoute.text = "连接方式：" + plan.mode.label +
+                " · 当前服务器：" + (currentServer()?.addr ?: "未选择")
+        }
 
         capabilityNotice.text = plan.notice ?: ""
         capabilityNotice.visibility = if (plan.notice == null) View.GONE else View.VISIBLE
