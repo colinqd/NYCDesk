@@ -13,6 +13,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/transport/stored_identity_file.hpp"
 #include "tls_schannel_stream.hpp"
 
 namespace nycdesk {
@@ -103,7 +104,7 @@ bool SignatureVerifies(const std::vector<BYTE>& public_blob, const crypto::Sha25
 }
 
 bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* provider,
-                    NCRYPT_KEY_HANDLE* key) {
+                    NCRYPT_KEY_HANDLE* key, bool restrict_export) {
   SECURITY_STATUS status = ::NCryptOpenStorageProvider(provider, MS_KEY_STORAGE_PROVIDER, 0);
   if (status != ERROR_SUCCESS) {
     std::fprintf(stderr, "tls: NCryptOpenStorageProvider 失败 0x%08lX\n", static_cast<unsigned long>(status));
@@ -116,6 +117,11 @@ bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* prov
   }
   DWORD bits = 2048;
   (void)::NCryptSetProperty(*key, L"Length", reinterpret_cast<PBYTE>(&bits), sizeof(bits), 0);
+  // 导出策略必须显式写：CNG 持久容器的默认值在不同 Windows 版本上不一致，而"能不能导出"
+  // 决定导出的 PKCS#12 里有没有私钥（没有的话下一次启动导入时才暴露）。
+  DWORD policy = restrict_export ? 0 : 1;
+  (void)::NCryptSetProperty(*key, NCRYPT_EXPORT_POLICY_PROPERTY, reinterpret_cast<PBYTE>(&policy),
+                            sizeof(policy), 0);
   status = ::NCryptFinalizeKey(*key, 0);
   if (status != ERROR_SUCCESS) {
     std::fprintf(stderr, "tls: NCryptFinalizeKey 失败 0x%08lX\n", static_cast<unsigned long>(status));
@@ -128,8 +134,9 @@ bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* prov
 
 }  // namespace
 
-bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& container_name) {
-  if (!GenerateRsaKey(container_name, &provider_, &key_)) {
+bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& container_name,
+                               DWORD validity_days) {
+  if (!GenerateRsaKey(container_name, &provider_, &key_, false)) {
     return false;
   }
   DWORD public_size = 0;
@@ -178,7 +185,8 @@ bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& co
   ULARGE_INTEGER not_after_value{};
   not_after_value.LowPart = not_before.dwLowDateTime;
   not_after_value.HighPart = not_before.dwHighDateTime;
-  not_after_value.QuadPart += 24ull * 60ull * 60ull * 10000000ull;  // +1 天
+  not_after_value.QuadPart += static_cast<unsigned long long>(validity_days) * 24ull * 60ull * 60ull *
+                              10000000ull;
   FILETIME not_after{};
   not_after.dwLowDateTime = not_after_value.LowPart;
   not_after.dwHighDateTime = not_after_value.HighPart;
@@ -333,6 +341,27 @@ EphemeralIdentity::~EphemeralIdentity() {
     (void)::NCryptFreeObject(provider_);
     provider_ = 0;
   }
+}
+
+bool ExportIdentityPfx(PCCERT_CONTEXT cert, const std::string& path) {
+  HCERTSTORE store =
+      cert == nullptr ? nullptr : ::CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+  CRYPT_DATA_BLOB probe{};
+  const bool ready =
+      store != nullptr && !path.empty() &&
+      ::CertAddCertificateContextToStore(store, cert, CERT_STORE_ADD_ALWAYS, nullptr) != FALSE &&
+      ::PFXExportCertStore(store, &probe, nullptr, EXPORT_PRIVATE_KEYS) != FALSE;
+  std::string bytes(ready ? probe.cbData : 0, '\0');
+  CRYPT_DATA_BLOB pfx{probe.cbData, ready ? reinterpret_cast<BYTE*>(bytes.data()) : nullptr};
+  const bool exported =
+      ready && ::PFXExportCertStore(store, &pfx, nullptr, EXPORT_PRIVATE_KEYS) != FALSE;
+  if (store != nullptr) { (void)::CertCloseStore(store, 0); }
+  if (!exported) {
+    std::fprintf(stderr, "tls: PFX 导出失败 %lu（私钥不可导出或证书没绑定容器）\n", ::GetLastError());
+    return false;
+  }
+  bytes.resize(pfx.cbData);
+  return IsOk(WriteStoredIdentityFile(path, bytes));
 }
 
 bool SpkiPinHex(PCCERT_CONTEXT cert, std::string* hex) {

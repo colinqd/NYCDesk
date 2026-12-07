@@ -698,7 +698,11 @@ class _ControlledPageState extends State<ControlledPage> {
             Text('本次会话', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
-              '会话 pin 每次连接都会变；配对码与地址在「直连」那一格，改端口也在那里。',
+              controller.sessionPin == null
+                  ? '配对码与地址在「直连」那一格，改端口也在那里。'
+                  : '本机身份指纹（前 8 组）：${fingerprintGroups(controller.sessionPin!)}'
+                    '${controller.sessionIdentityFirstCreated ? '；本次首次生成，主控端需重新确认一次' : ''}'
+                    '；重启后不变，主控端据此识别本机。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),

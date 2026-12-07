@@ -90,6 +90,30 @@ void main() {
       );
       expect(parseControlledHostLine('{ 不是 json'), isNull);
     });
+
+    test('session_identity 行说明本次是否首次生成会话身份（迁移提示）', () {
+      expect(
+        parseControlledHostLine('session_identity=stored created=1')?.identityFirstCreated,
+        isTrue,
+      );
+      expect(
+        parseControlledHostLine('session_identity=stored created=0')?.identityFirstCreated,
+        isFalse,
+      );
+      // 缺字段或非法值一律不认：把"没看懂"当成"首次"会让每次启动都弹迁移提示。
+      expect(parseControlledHostLine('session_identity=stored'), isNull);
+      expect(parseControlledHostLine('session_identity=stored created=2'), isNull);
+    });
+
+    test('指纹按主控端弹窗的 8 组形态折行（前 16 字节）', () {
+      const String pin = '596b4fef547cfd4aeadf7eaf2ed64523c6bdf1d36e57c2115005883f07e30854';
+      expect(
+        fingerprintGroups(pin),
+        '596b:4fef:547c:fd4a:eadf:7eaf:2ed6:4523',
+      );
+      // 不足 32 hex 时原样返回，不猜、不补零。
+      expect(fingerprintGroups('abcd'), 'abcd');
+    });
   });
 
   group('宿主可执行文件解析', () {

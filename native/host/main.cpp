@@ -147,7 +147,10 @@ void PrintUsage() {
       "  --instance-dir <dir>   实例锁记录的目录（默认 %%LOCALAPPDATA%%/NYCDesk；只给联调/验收用，\n"
       "                         桌面壳永远读默认目录）\n"
       "  --print-identity       只打印本机设备身份（不连信令、不监听）后退出\n"
-      "  --tls-cert-pfx <path> 会话通道的服务端身份（PKCS#12；默认在本进程内生成一次性自签证书）\n"
+      "  --tls-cert-pfx <path> 会话通道的服务端身份（PKCS#12；部署身份，优先于持久自签）\n"
+      "  --tls-identity <path>  会话身份落盘的基础路径（默认 %%LOCALAPPDATA%%/NYCDesk/host-identity，\n"
+      "                         写 <path>.pfx（证书+私钥；Linux 0600 / Windows DACL）；跨重启复用同一张证书）\n"
+      "  --reset-tls-identity   删除会话身份后退出（下次运行生成新身份，主控端需重新确认指纹）\n"
       "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
       "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
@@ -167,6 +170,21 @@ void PrintUsage() {
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
+}
+
+// 会话身份基础路径（NYCD-171）：显式优先，否则平台默认目录。
+// 测试档位默认**不落盘**：ctest / 联调脚本每跑一次就在用户的 LOCALAPPDATA 里种一张长期
+// 身份（以及一个 CNG 容器），既违反"测试不留持久状态"，也会让测试之间互相共享同一个身份；
+// 显式给 --tls-identity 时才持久化。
+std::string ResolveSessionIdentityPath(const std::string& explicit_path, bool test_profile) {
+  if (!explicit_path.empty()) {
+    return explicit_path;
+  }
+  if (test_profile) {
+    return std::string();
+  }
+  const std::string app_data = nycdesk::platform::DefaultAppDataDirectory();
+  return app_data.empty() ? std::string() : app_data + "/host-identity";
 }
 
 // 两个目录是否指向同一个身份：只做大小写/分隔符规范化，不做 realpath。
@@ -423,6 +441,10 @@ int main(int argc, char** argv) {
   bool pair_code_from_cli = false;
   bool reset_pair_code = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
+  // 会话身份（NYCD-171）的落盘基础路径。空 = 用平台默认目录；显式给值只出现在验收脚本里
+  // （隔离真实用户目录）。身份与端口/信令解耦：换端口、换信令地址都不该换这张证书。
+  std::string session_identity_path;
+  bool reset_tls_identity = false;
   bool insecure_plaintext = false;
   char advertise_addr[64] = {0};
   for (int index = 1; index < argc; ++index) {
@@ -904,6 +926,18 @@ int main(int argc, char** argv) {
       session_identity_options.pfx_path = argv[++index];
       continue;
     }
+    if (is("--tls-identity") && has_value) {
+      session_identity_path = argv[++index];
+      if (session_identity_path.empty()) {
+        std::fprintf(stderr, "--tls-identity 需要非空路径（不带扩展名；.pfx 由宿主加）\n");
+        return 2;
+      }
+      continue;
+    }
+    if (is("--reset-tls-identity")) {
+      reset_tls_identity = true;
+      continue;
+    }
     if (is("--tls-cert-password") && has_value) {
       session_identity_options.pfx_password = argv[++index];
       continue;
@@ -929,8 +963,8 @@ int main(int argc, char** argv) {
   // 与 RunHost 里那道判据同一个函数，放在这里只是为了**早于任何副作用**：读设置文件、
   // 建会话 TLS 身份、连信令注册都会让这台机器先"露面"，然后才被拒绝。
   // 诊断类入口（--print-caps / --print-identity / --reset-*）不建立会话，因此不受约束。
-  const bool session_entry =
-      !config.print_caps && !print_identity && !reset_identity && !reset_pair_code;
+  const bool session_entry = !config.print_caps && !print_identity && !reset_identity &&
+                             !reset_pair_code && !reset_tls_identity;
   if (session_entry && !nycdesk::session::HostAuthConfigured(config)) {
     nycdesk::session::ReportHostAuthRefusal();
     return 3;  // 3 = 被安全策略拒（不是网络故障，也不是参数拼错）
@@ -1024,6 +1058,31 @@ int main(int argc, char** argv) {
       return 1;
     }
     std::printf("identity=reset\n");
+    return 0;
+  }
+
+  // 重置会话身份（NYCD-171）：删完立刻退出，重建留给下一次正常启动 —— 与 --reset-identity
+  // 同一口气。必须有一条显式入口：身份文件坏了/要轮换时，用户不该靠"手动删一堆文件"，
+  // 更不该被"删了证书但密钥容器还在"这种半状态卡住。
+  if (reset_tls_identity) {
+    if (!session_identity_options.pfx_path.empty()) {
+      std::fprintf(stderr,
+                   "host: --reset-tls-identity 不能与 --tls-cert-pfx 同时用（部署身份的私钥不归本机管）\n");
+      return 2;
+    }
+    const std::string base = ResolveSessionIdentityPath(session_identity_path, test_profile);
+    if (base.empty()) {
+      std::fprintf(stderr, "host: 拿不到本用户私有目录，无法定位会话身份\n");
+      return 1;
+    }
+    std::string reset_error;
+    const nycdesk::Status cleared = nycdesk::transport::DeleteStoredTlsIdentity(base, &reset_error);
+    if (!nycdesk::IsOk(cleared)) {
+      std::printf("session_identity=reset-failed\n");
+      std::fprintf(stderr, "host: 重置会话身份失败：%s\n", reset_error.c_str());
+      return 1;
+    }
+    std::printf("session_identity=reset\n");
     return 0;
   }
 
@@ -1249,8 +1308,10 @@ int main(int argc, char** argv) {
 
   // 会话通道的 TLS 身份（默认开）。
   //
-  // 身份默认是**本进程内一次性自签证书**：开发与自动化只需要"链路加密 + pin 对得上"，
-  // 部署身份由 --tls-cert-pfx 指定（运维签发，私钥不进仓库、也不由本进程生成）。
+  // 身份默认**落盘并在重启后复用**（NYCD-171）：主控端的 TOFU 判据是"指纹变了就必须拒绝"，
+  // 而旧行为每次启动都新生成一张自签证书 —— 两者凑一起，宿主重启一次就再也连不上。
+  // 部署身份仍由 --tls-cert-pfx 指定（运维签发，私钥不进仓库、也不由本进程生成）；
+  // 拿不到本用户私有目录时退回一次性自签并**明确告警**（那种配置下 pin 每跑一次都变）。
   // `session_tls=` banner 由 RunHost 打印在 `port=` **之后**（几个冒烟脚本按"第一行是 port="
   // 解析端口，banner 插在前面会让它们误报"没有 port= 行"）。
   std::unique_ptr<nycdesk::transport::TlsServerIdentity> session_identity;
@@ -1260,15 +1321,47 @@ int main(int argc, char** argv) {
       return 2;
     }
   } else {
+    if (session_identity_options.pfx_path.empty()) {
+      const std::string base = ResolveSessionIdentityPath(session_identity_path, test_profile);
+      if (!base.empty()) {
+        session_identity_options.stored_identity_path = base;
+      } else if (test_profile) {
+        std::fprintf(stderr, "host: 测试档位不落盘会话身份（一次性自签；pin 每次启动都会变）\n");
+      } else {
+        std::fprintf(stderr, "host: 拿不到本用户私有目录，会话身份退回**进程内一次性自签**（每次启动换 pin）\n");
+      }
+    }
+    nycdesk::transport::TlsServerIdentityInfo identity_info;
     nycdesk::transport::TlsServerIdentity* raw_identity = nullptr;
-    const nycdesk::Status identity_status =
-        nycdesk::transport::CreateTlsServerIdentity(session_identity_options, &raw_identity);
+    const nycdesk::Status identity_status = nycdesk::transport::CreateTlsServerIdentity(
+        session_identity_options, &raw_identity, &identity_info);
     if (!nycdesk::IsOk(identity_status) || raw_identity == nullptr) {
-      std::fprintf(stderr, "host: 会话 TLS 身份创建失败（%s）\n", nycdesk::StatusName(identity_status));
+      // 机器可读的一行 + 人读的处置建议。**不静默重建**是这条路径的全部意义：
+      // 文件坏掉时重新生成一个新身份，主控端会把它当成攻击（TOFU 拒绝），用户却不知道
+      // 是自己机器上的一个坏文件造成的。
+      std::printf("session_identity=failed\n");
+      std::fflush(stdout);
+      std::fprintf(stderr, "host: 会话 TLS 身份不可用（%s）：%s\n", nycdesk::StatusName(identity_status),
+                   identity_info.error.c_str());
       return 1;
     }
     session_identity.reset(raw_identity);
     config.tls_identity = session_identity.get();
+    if (identity_info.identity_file.empty()) {
+      std::printf("session_identity=ephemeral\n");
+      std::fflush(stdout);
+    } else if (identity_info.created_first_time) {
+      std::printf("session_identity=stored created=1\n");
+      std::fflush(stdout);
+      // 迁移提示必须在**第一次**就说清楚：升级后的现有安装必然换 pin，主控端会弹一次
+      // 「证书变了」的确认。用户不知道这是预期行为时，最自然的解读就是"被攻击了"。
+      std::fprintf(stderr,
+                   "host: 首次生成会话身份（%s）。主控端需要重新确认一次指纹（TOFU）—— 这是预期行为，不是攻击。\n",
+                   identity_info.identity_file.c_str());
+    } else {
+      std::printf("session_identity=stored created=0\n");
+      std::fflush(stdout);
+    }
     if (signaling_host[0] != '\0') {
       // 挂信令时对端（主控端）不在同一台机器上，读不到本机 stdout。这里在**连信令之前**
       // 就把会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由 lookup_reply 下发。

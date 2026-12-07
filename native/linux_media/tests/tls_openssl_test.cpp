@@ -15,11 +15,15 @@
 #include <openssl/ssl.h>
 #include <sys/socket.h>
 
+#include <sys/stat.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -50,6 +54,8 @@ using nycdesk::transport::OpenListener;
 using nycdesk::transport::PeerPinSubject;
 using nycdesk::transport::TlsProvider;
 using nycdesk::transport::TlsServerIdentity;
+using nycdesk::transport::DeleteStoredTlsIdentity;
+using nycdesk::transport::TlsServerIdentityInfo;
 using nycdesk::transport::TlsServerIdentityOptions;
 using nycdesk::transport::TlsServerProvider;
 using nycdesk::transport::TlsStream;
@@ -299,6 +305,107 @@ TEST(tls_openssl_identity_is_stable_and_deletable) {
   const auto missing = LoadOrCreateDeviceIdentity("/proc/nycdesk-should-fail");
   CHECK_EQ(static_cast<int>(missing.status), static_cast<int>(nycdesk::platform::IdentityStatus::kNotReady));
   CHECK(!missing.error.empty());
+}
+
+// 持久会话身份（NYCD-171）：同一份文件 → 同一个 SPKI；损坏 → 明确失败且**不**重建。
+//
+// 主控端的 TOFU 判据是「指纹变了就必须拒绝」，所以「跨重启一模一样」是产品前提；
+// 反过来，文件坏掉时静默重建会把正常的一次崩溃恢复变成一次身份变更事故。
+// 跨进程的另一半证据见交付报告与 docs/session-identity.md §7（同一份身份起两次宿主，spki_pin= 相同）。
+TEST(tls_openssl_stored_identity_persists_and_fails_closed) {
+  char pattern[] = "/tmp/nycdesk-tls-identity-XXXXXX";
+  const char* created_dir = ::mkdtemp(pattern);
+  CHECK(created_dir != nullptr);
+  if (created_dir == nullptr) {
+    return;
+  }
+  const std::string directory(created_dir);
+  const std::string base = directory + "/host-identity";
+  const std::string pfx_path = base + ".pfx";
+
+  auto load = [&base](TlsServerIdentity** out, TlsServerIdentityInfo* info, Status* status) {
+    TlsServerIdentityOptions options;
+    options.stored_identity_path = base;
+    *out = nullptr;
+    *info = TlsServerIdentityInfo();
+    *status = CreateTlsServerIdentity(options, out, info);
+    return nycdesk::IsOk(*status) && *out != nullptr;
+  };
+
+  std::string pin_first;
+  {
+    TlsServerIdentity* raw = nullptr;
+    TlsServerIdentityInfo info;
+    Status status = Status::Internal;
+    CHECK(load(&raw, &info, &status));
+    if (raw == nullptr) {
+      (void)rmdir(directory.c_str());
+      return;
+    }
+    std::unique_ptr<TlsServerIdentity> identity(raw);
+    CHECK(info.created_first_time);
+    CHECK(info.identity_file == pfx_path);
+    pin_first.assign(identity->SpkiPin());
+    CHECK_EQ(pin_first.size(), static_cast<std::size_t>(64));
+    std::fprintf(stdout, "  stored pin=%.16s...\n", pin_first.c_str());
+  }
+  // 文件里就装着私钥：0600 是边界本身（Linux 上没有「不可导出」的内核开关）。
+  struct stat info_stat;
+  CHECK_EQ(::stat(pfx_path.c_str(), &info_stat), 0);
+  CHECK_EQ(static_cast<int>(info_stat.st_mode & 0777), 0600);
+
+  // 第二次加载：复用同一张证书，且不是「首次生成」。
+  {
+    TlsServerIdentity* raw = nullptr;
+    TlsServerIdentityInfo info;
+    Status status = Status::Internal;
+    CHECK(load(&raw, &info, &status));
+    if (raw != nullptr) {
+      std::unique_ptr<TlsServerIdentity> identity(raw);
+      CHECK(!info.created_first_time);
+      CHECK(std::string(identity->SpkiPin()) == pin_first);
+    }
+  }
+
+  // 损坏：证书文件写成垃圾 → 必须失败、给出原因，且**不**覆盖原文件。
+  const std::string junk = "this is not a PKCS#12 file\n";
+  {
+    std::ofstream out(pfx_path, std::ios::binary | std::ios::trunc);
+    out << junk;
+  }
+  {
+    TlsServerIdentity* raw = nullptr;
+    TlsServerIdentityInfo info;
+    Status status = Status::Internal;
+    CHECK(!load(&raw, &info, &status));
+    CHECK(raw == nullptr);
+    CHECK(!info.error.empty());
+    std::fprintf(stdout, "  corrupt error=%s\n", info.error.c_str());
+    std::ifstream back(pfx_path, std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(back)), std::istreambuf_iterator<char>());
+    CHECK(content == junk);
+  }
+
+  // 显式重置（DeleteStoredTlsIdentity）之后才允许生成新身份，且指纹必须不同。
+  std::string error;
+  CHECK_EQ(DeleteStoredTlsIdentity(base, &error), Status::Ok);
+  CHECK_EQ(::access(pfx_path.c_str(), F_OK), -1);
+  {
+    TlsServerIdentity* raw = nullptr;
+    TlsServerIdentityInfo info;
+    Status status = Status::Internal;
+    CHECK(load(&raw, &info, &status));
+    if (raw != nullptr) {
+      std::unique_ptr<TlsServerIdentity> identity(raw);
+      CHECK(info.created_first_time);
+      std::fprintf(stdout, "  regenerated pin=%.16s...\n", std::string(identity->SpkiPin()).c_str());
+      CHECK(std::string(identity->SpkiPin()) != pin_first);
+    }
+  }
+
+  // 收尾：删掉自己建的文件与目录（失败路径也要走到）。
+  (void)DeleteStoredTlsIdentity(base, &error);
+  (void)::rmdir(directory.c_str());
 }
 
 // 回归：服务端握手后**不得**发 TLS 1.3 NewSessionTicket。

@@ -115,14 +115,33 @@ class TlsServerProvider {
 // 服务端身份的**选型**（本文件只声明，实现见平台层）：
 //   * pfx_path 非空：从 PKCS#12 读证书+私钥（devcert 的产物，或运维签发的服务端身份）。
 //     这是唯一面向部署的路径 —— 私钥不写进仓库，也不由本进程生成。
-//   * pfx_path 为空：进程内生成一次性自签证书（开发/自动化）。
-//     它只用于把"链路是加密的、pin 是对的"这件事跑通，不构成生产身份。
+//   * stored_identity_path 非空：**持久**自签身份（NYCD-171）。首次启动生成密钥与自签证书
+//     并落盘，之后每次启动复用同一份，pin 因此跨重启不变 —— 主控端的 TOFU 判据才可能成立。
+//     文件不自洽（缺失一半/损坏/口令不匹配）时**失败**，绝不静默重建：静默重建等于悄悄换身份，
+//     主控端会把它判成攻击。
+//   * 两个都为空：进程内一次性自签（开发/自动化）。每次启动换 pin，不能用来连真机。
 struct TlsServerIdentityOptions {
   std::string pfx_path;
   std::string pfx_password;
   // 非空 = 要求客户端出示证书，并在握手内部校验其 SPKI pin（双向认证）。
   // 空 = 只保护服务端身份（客户端身份由会话层 SRP 配对负责）。
   std::string require_client_pin_sha256_hex;
+  // 持久身份的**基础路径**（不含扩展名）。两个平台都是同一个 `<path>.pfx`（PKCS#12，
+  // 证书+私钥同文件，不依赖 CNG 密钥容器）：一份身份文件、一套导出/导入路径，
+  // 主控端在两个平台上看到的是同一种身份载体。
+  // 证书主体是固定安装标识，不含端口/信令地址：换端口不该换身份。
+  // pfx_path 非空时忽略本字段（部署身份优先）。
+  std::string stored_identity_path;
+};
+
+// 持久身份的落盘回执（可选出参）：宿主据此区分「首次生成」与「复用」，
+// 并把迁移提示说清楚 —— 升级后的第一次启动必然换 pin，用户需要重新确认一次指纹。
+struct TlsServerIdentityInfo {
+  bool created_first_time{false};
+  // 实际写盘的证书文件；空 = 一次性身份，没有落盘。
+  std::string identity_file;
+  // 失败时的人读原因（不含密钥材料）；成功时为空。
+  std::string error;
 };
 
 // 服务端身份：证书/凭据只建一次，供每条连接派生 provider。
@@ -141,7 +160,15 @@ class TlsServerIdentity {
 };
 
 // 平台工厂：Windows 返回 Schannel 实现。失败时 out 保持未写。
-Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out);
+// info 可空：给了就填「首次生成 / 落盘文件 / 失败原因」，宿主据此打印迁移提示与处置建议。
+Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out,
+                               TlsServerIdentityInfo* info = nullptr);
+
+// 删除持久身份（`--reset-tls-identity` 的唯一落点）：证书/私钥文件与平台密钥容器一起删。
+// 只删 base_path 派生的东西，不做"删完顺手重建"——下一次正常启动才会生成新身份，
+// 于是"重置"这个动作永远只有一种结果（旧身份没了），不会留下半新半旧的状态。
+// 幂等：本来就没有身份时返回 Ok（清理没有失败）。
+Status DeleteStoredTlsIdentity(const std::string& base_path, std::string* error);
 
 // 客户端工厂：Windows 返回 Schannel 实现；Linux/Android 由 W3 提供各自实现。
 Status CreateTlsProvider(TlsProvider** out);

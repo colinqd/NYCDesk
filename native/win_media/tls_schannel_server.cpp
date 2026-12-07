@@ -29,6 +29,8 @@
 #include <vector>
 
 #include "tls_schannel_server.hpp"
+
+#include "nycdesk/transport/stored_identity_file.hpp"
 #include "tls_schannel_server_core.hpp"
 #include "tls_schannel_stream.hpp"
 
@@ -61,7 +63,7 @@ std::wstring WideFromUtf8(const std::string& text) {
 // Schannel 直接 SEC_E_NO_CREDENTIALS（实测），所以这里的私钥会被 CNG 持久化到用户 key store，
 // 导入方（宿主）负责在退出时用 CertDeleteCertificateContext 之外的手段清理容器，见 identity 注释。
 bool LoadCertificateFromPfx(const std::string& path, const std::string& password, PCCERT_CONTEXT* out_cert,
-                            std::wstring* out_container) {
+                            std::wstring* out_container, DWORD import_flags = CRYPT_USER_KEYSET | CRYPT_EXPORTABLE) {
   HANDLE file = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) {
@@ -85,7 +87,7 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
   CRYPT_DATA_BLOB pfx{};
   pfx.cbData = static_cast<DWORD>(blob.size());
   pfx.pbData = blob.data();
-  HCERTSTORE store = ::PFXImportCertStore(&pfx, WideFromUtf8(password).c_str(), CRYPT_USER_KEYSET | CRYPT_EXPORTABLE);
+  HCERTSTORE store = ::PFXImportCertStore(&pfx, WideFromUtf8(password).c_str(), import_flags);
   if (store == nullptr) {
     std::fprintf(stderr, "tls: PFXImportCertStore 失败（0x%08lX；密码错或文件不是 PKCS#12）\n", ::GetLastError());
     return false;
@@ -127,34 +129,21 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
 // ---------------------------------------------------------------------------
 
 SchannelServerIdentity::~SchannelServerIdentity() {
-  // 自签路径的证书/容器由 ephemeral_ 自己收尾；PFX 路径的证书上下文归这里，
-  // 但它指向的关键容器属于部署方，不删（删了就等于删了人家的私钥）。
+  // 证书上下文归这里。持久身份从 PFX 导入时用的是**临时键集**（随上下文消失），
+  // 所以这里不需要清容器；部署 PFX 的容器属于部署方，更不删。
   if (pfx_cert_ != nullptr) {
     (void)::CertFreeCertificateContext(pfx_cert_);
     pfx_cert_ = nullptr;
   }
 }
 
-Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options) {
-  if (!options.pfx_path.empty()) {
-    std::wstring container;
-    if (!LoadCertificateFromPfx(options.pfx_path, options.pfx_password, &pfx_cert_, &container)) {
-      return Status::InvalidArgument;
-    }
-    return ComputePin();
-  }
+namespace {
+
+// 进程内唯一容器名：pid + 计数器 + 随机后缀。随机后缀不是洁癖 —— CNG 容器是每用户
+// 持久的，被强杀（TerminateProcess / 崩溃）时析构不执行，残留容器与后来某次运行的
+// (pid, serial) 撞上会报 NTE_PERM(0x80090010)，看起来像"证书逻辑坏了"。
+std::wstring MakeEphemeralContainerName() {
   static std::uint32_t serial = 0;
-  // 容器名必须**跨运行**唯一，不只是进程内唯一。
-  //
-  // 为什么不能只用 "进程号 + 计数器"：CNG 容器是**每用户持久**的，进程被强杀
-  // （测试脚本 TerminateProcess、任务管理器结束任务、崩溃）时析构不会执行，
-  // NCryptDeleteKey 那句就走了空。残留容器一旦与后来某次运行的 (pid, serial)
-  // 撞上，NCryptCreatePersistedKey 会因同名容器已存在而走到 OpenKey，而那个容器
-  // 的访问控制可能已经不允许当前进程使用 —— 实测报 0x80090010 (NTE_PERM)，
-  // 看起来像"证书逻辑坏了"，实际是上一次被杀的进程留下的垃圾。
-  //
-  // 加一段随机后缀把这条彻底切断：每次创建都是新名字，被杀进程留下的容器
-  // 永远不会再被撞上（它会作为无害垃圾留在用户的 KSP 里，直到有人按前缀清理）。
   std::uint32_t nonce = 0;
   if (::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
@@ -162,11 +151,57 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options) {
   }
   char nonce_hex[16] = {0};
   std::snprintf(nonce_hex, sizeof(nonce_hex), "%08lx", static_cast<unsigned long>(nonce));
-  const std::wstring container_name = L"NYCDeskSession-" +
-                                      std::to_wstring(::GetCurrentProcessId()) + L"-" +
-                                      std::to_wstring(++serial) + L"-" +
-                                      std::wstring(nonce_hex, nonce_hex + 8);
-  if (!ephemeral_.Create(L"CN=NYCDesk Session", container_name)) {
+  return L"NYCDeskSession-" + std::to_wstring(::GetCurrentProcessId()) + L"-" +
+         std::to_wstring(++serial) + L"-" + std::wstring(nonce_hex, nonce_hex + 8);
+}
+
+}  // namespace
+
+Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
+                                     TlsServerIdentityInfo* info) {
+  if (!options.pfx_path.empty()) {
+    std::wstring container;
+    if (!LoadCertificateFromPfx(options.pfx_path, options.pfx_password, &pfx_cert_, &container)) {
+      if (info != nullptr) {
+        info->error = "读取 PFX 失败：" + options.pfx_path + "（密码错或文件不是 PKCS#12）";
+      }
+      return Status::InvalidArgument;
+    }
+    return ComputePin();
+  }
+  if (!options.stored_identity_path.empty()) {
+    // 持久身份：一个 PKCS#12 文件装下证书与私钥（NYCD-171）。
+    // 首次（文件不存在）生成一次并落盘；之后每次启动从同一个文件导入 —— 证书不变，
+    // SPKI pin 就不变，主控端的 TOFU 判据才可能成立。
+    const std::string pfx_path = StoredIdentityPath(options.stored_identity_path);
+    bool created = false;
+    if (!StoredIdentityFileExists(pfx_path)) {
+      tls_core::EphemeralIdentity generated;
+      if (!generated.Create(L"CN=NYCDesk Host", MakeEphemeralContainerName(), 3650) ||
+          !tls_core::ExportIdentityPfx(generated.certificate(), pfx_path)) {
+        if (info != nullptr) {
+          info->error = "生成或落盘会话身份失败（" + pfx_path + "）；检查目录权限后重启";
+        }
+        return Status::IoError;
+      }
+      created = true;
+    }
+    std::wstring container;
+    if (!LoadCertificateFromPfx(pfx_path, "", &pfx_cert_, &container, 0)) {
+      if (info != nullptr) {
+        // 坏文件**不重建**：静默重建等于悄悄换身份，主控端会按 TOFU 拒绝连接。
+        info->error = "会话身份文件不可用（" + pfx_path +
+                      "）：损坏或不是 PKCS#12；备份后删掉它重启才会生成新身份（主控端需重新确认指纹）";
+      }
+      return Status::InvalidArgument;
+    }
+    if (info != nullptr) {
+      info->created_first_time = created;
+      info->identity_file = pfx_path;
+    }
+    return ComputePin();
+  }
+  if (!ephemeral_.Create(L"CN=NYCDesk Session", MakeEphemeralContainerName())) {
     return Status::Internal;
   }
   return ComputePin();
@@ -294,19 +329,27 @@ SchannelServerProvider::SchannelServerProvider(PCCERT_CONTEXT cert, const std::s
 
 SchannelServerProvider::~SchannelServerProvider() = default;
 
-Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out) {
+Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out,
+                                TlsServerIdentityInfo* info) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   *out = nullptr;
+  if (info != nullptr) {
+    *info = TlsServerIdentityInfo();
+  }
   auto identity = std::make_unique<SchannelServerIdentity>();
   identity->SetRequiredClientPin(options.require_client_pin_sha256_hex);
-  const Status loaded = identity->Load(options);
+  const Status loaded = identity->Load(options, info);
   if (!IsOk(loaded)) {
     return loaded;
   }
   *out = identity.release();
   return Status::Ok;
+}
+
+Status DeleteStoredTlsIdentity(const std::string& base_path, std::string* error) {
+  return DeleteStoredIdentityFile(base_path, error);
 }
 
 }  // namespace transport

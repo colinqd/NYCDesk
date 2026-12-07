@@ -212,6 +212,12 @@ if(NYCDESK_LINUX_CAPTURE)
     ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
     # 注入要按「目标屏」把归一坐标落到物理像素：那是 common 的 DisplayMap（与 Windows 同一份）。
     ${NYCDESK_COMMON_DIR}/src/display_map.cpp
+    # 持久身份文件（NYCD-171）：路径/原子写/删除 + 它依赖的原子写与系统 CSPRNG。
+    # 只给**独立构建**（没有 nycdesk_common 目标时）；作为子工程构建时链接 common，同一符号
+    # 不能再编一份（见本文件开头的说明）。
+    ${NYCDESK_COMMON_DIR}/src/transport/stored_identity_file.cpp
+    ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
+    ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
   )
   if(NYCDESK_LINUX_COMMON_LIB)
     set(NYCDESK_LINUX_CAPTURE_COMMON "")
