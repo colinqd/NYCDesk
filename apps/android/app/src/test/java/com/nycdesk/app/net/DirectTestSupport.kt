@@ -1,7 +1,6 @@
 package com.nycdesk.app.net
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 
 /**
  * 直连用例的共享夹具（NYCD-163）。

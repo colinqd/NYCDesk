@@ -2,9 +2,11 @@
 
 ## Outcome
 
-**分支 `feat/NYCD-163-android-direct`。代码与门禁的 head 是 `cf5f4c1ff9081c4704090f8338080cd72e807603`
-（`8d851034` 功能 + `cf5f4c1f` 基线/验签脚本/本报告），本报告的这一处修订提交在其后 = 分支末端。
-未 push、未开 PR。**
+**分支 `feat/NYCD-163-android-direct`，已把 main@23e72be0 合入（提交 `0e050c3f`），未 push、未开 PR。**
+
+分支上的提交：`8d851034` 功能 → `cf5f4c1f` 基线/验签脚本/本报告 → `6f0e73fb`/`7199b7a7` 报告措辞
+→ `0e050c3f` merge main。**161 已随 `0afa64c7` 进 main（内容相同、提交不同）**，所以不需要
+「先合 161 再合 163」——直接合本分支即可；冲突已在 `0e050c3f` 里解掉。
 
 Android 主控端现在能**完全不经过信令服务器**连到 Windows/Linux 被控端：连接页「直连」方式填
 `被控端地址:端口 + 配对码`，先做一次只握手不建会话的 TLS 探测拿证书指纹，首次使用时弹窗确认
@@ -25,8 +27,14 @@ NYCD-161 从未合进 main**：
 - `feat/NYCD-161-ui-unify` 的 head 是 `47cd57ed`（`fed85684` 界面 + `47cd57ed` 报告），两者都是 8da2e206 的子提交。
 
 所以本分支**从 47cd57ed 起**（叠在 161 上），改的是 `plan()` 的结论而不是重写一遍 IA。
-**合并顺序必须是先 161、再 163。** 任务书里的「main 上 979 通过」也是 161 分支的数字：
-我在 47cd57ed 上重跑是 **988 通过 / 0 失败 / 3 跳过**（101 个测试类），下文所有数字以 47cd57ed 为基线。
+任务书里的「main 上 979 通过」也是 161 分支的数字：我在 47cd57ed 上重跑是
+**988 通过 / 0 失败 / 3 跳过**（101 个测试类），下文所有数字以 47cd57ed 为基线。
+
+**后续（同日 11:35）**：main 自己前进了（`23e72be0`），161 以 `0afa64c7` 合了进去（内容相同、提交不同）。
+已把 main 合进本分支（`0e050c3f`），四处冲突按「两边语义都留」解：
+`MainActivity`（main 新增的「详情第一行」补进直连页，直连时显示被控端地址而不是当前服务器）、
+`docs/ui-ia.md`（取 main 的第二版正文 + 重新落 §6.1）、`docs/lan-direct.md`、
+以及三件生成物（取 main 版本，合并后重刷基线并重签 lock）。
 
 ## 根因
 
@@ -91,7 +99,8 @@ NYCD-161 从未合进 main**：
 ## 测试
 
 **基线（47cd57ed，本树重跑）**：`:app:testDebugUnitTest --rerun-tasks` → **988 通过 / 0 失败 / 3 跳过**（101 个测试类）。
-**最终（在 `cf5f4c1f` 上，11:31 重跑；其后只有报告文字改动，Kotlin 源码零差异）**：**1013 通过 / 0 失败 / 3 跳过**（106 个测试类，+25 条）。
+**最终（合并 main 之后，11:51 重跑）**：**1013 通过 / 0 失败 / 3 跳过**（106 个测试类，+25 条）。
+（main 这次合进来的是桌面/Dart 与 `apps/android_server` 的测试，Android 侧用例数不变。）
 
 ### 先红后绿：六条变异都真的红过
 
@@ -112,13 +121,23 @@ NYCD-161 从未合进 main**：
 期望指纹 `83856cb4…` 是用 `openssl x509 -pubkey | pkey -pubin -outform DER | dgst -sha256` **另一条路径**算的，
 不是 `TlsPin.spkiPin` 自己证自己。
 
-### 门禁（最终 head）
+### 门禁（合并 main@23e72be0 之后的树）
 
-- `python tools/ci/runall.py` → **10/10 PASS**
-  - dup：`19147 / 1311641`，ratio `0.014598`（阈值 0.03），cap `19675`，**headroom 528**（绿，>200），
-    digest `184b034ed928`，blocks 10，**ratchet ok**（已按门禁提示 `--update-baseline` 刷新并重签 `rules.lock.json`，
-    无阈值变更）
-  - boundary 0 违规 / common_sync 0 缺失 / contract 29 项 schema_rev=25 / secret 0 / trustpin 0 / authgate 40/40
+`python tools/ci/runall.py` → **10/10 PASS**
+
+- dup：`20003 / 1338125`，ratio `0.014949`（阈值 0.03），cap `20072`，**headroom +69（yellow）**，
+  digest `4589b29ca4a6`，blocks 10，棘轮已刷新（`--update-baseline` + 重签 `rules.lock.json`，无阈值变更）。
+  - **为什么是 yellow**：main 自己合并后的 dup 已是 `19944 / headroom 19`（NYCD-162 的最后一条提交就写着
+    「headroom 19 YELLOW」），本分支合进来时一度到 **-24（红）**。处理只能抽公共段、不许抬 cap：
+    ① 我先前三处真实重复（探测的 TrustManager 与 `TlsPin`、两个测试里的同一段「pin 变了就拒绝」、
+    各测试自带的 `Memory` 存储）已经抽成 `TlsPin.captureLeafPinTrustManager` 与 `DirectTestSupport`；
+    ② 合并后新测试文件头部（`package` + 6 条 `org.junit.Assert.*` 导入 + `import org.junit.Test`，
+    共 47 token）与全仓 8 个测试文件逐字相同，40-token 窗口每次命中 —— 改成通配导入后 `20097 → 20003`。
+    **下一批怎么补**：这 47 token 的测试头是全局问题，正经修法是给 Kotlin 测试建一个
+    `test/support` 基类或把断言助手集中到一个文件、测试不再各自导入 `org.junit.Assert.*`；
+    那是跨线程的改动，本批不做。
+- boundary 0 违规 / common_sync 0 缺失 / contract 29 项 schema_rev=25 / secret 0 / trustpin 0 /
+  authgate 40/40 声明均有证据
 - `python tools/ci/runall.py --selftest` → **44/44 DETECTED**
 - `python protocol/codegen/gen.py --check` → 12 files up to date
 

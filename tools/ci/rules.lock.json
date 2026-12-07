@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d87b63ee573d5ee6",
-          "value": 19963,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "c8b0f0d28b77989b",
+          "value": 20072,
+          "why": "NYCD-163 新测试文件改用通配 Assert 导入（头部 47 token 与全仓测试重复），dup 20097→20003；合并 main 后重刷基线，无阈值变更"
         },
         "abs_headroom": {
-          "digest": "9400f1b21cb527d7",
-          "value": 19,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "c75cb66ae28d8ebc",
+          "value": 69,
+          "why": "NYCD-163 新测试文件改用通配 Assert 导入（头部 47 token 与全仓测试重复），dup 20097→20003；合并 main 后重刷基线，无阈值变更"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "fd118dbad7903f3f",
-          "value": 19944,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "81efd660a2810b48",
+          "value": 20003,
+          "why": "NYCD-163 新测试文件改用通配 Assert 导入（头部 47 token 与全仓测试重复），dup 20097→20003；合并 main 后重刷基线，无阈值变更"
         },
         "files": {
-          "digest": "4779bc407343d916",
-          "value": 918,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "e0e3fcdfb0803ca5",
+          "value": 929,
+          "why": "NYCD-163 merge main@23e72be0 后刷新 dup 棘轮基线（无阈值变更）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "fc02718f4d0e8974",
-          "value": "d2a00d5f9737768b90b9daa077a34b1fb408a9769e4b27cb2c052907dac02580",
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "3326593687d19b27",
+          "value": "4589b29ca4a6e957073de265d34dabbc33408df9d2452c42680e001b9ba7001a",
+          "why": "NYCD-163 新测试文件改用通配 Assert 导入（头部 47 token 与全仓测试重复），dup 20097→20003；合并 main 后重刷基线，无阈值变更"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "81b8b37202776b7b",
-          "value": 1330861,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "2cd9b9c74f63747e",
+          "value": 1338125,
+          "why": "NYCD-163 新测试文件改用通配 Assert 导入（头部 47 token 与全仓测试重复），dup 20097→20003；合并 main 后重刷基线，无阈值变更"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

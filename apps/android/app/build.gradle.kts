@@ -13,22 +13,35 @@ plugins {
 /**
  * 版本号的唯一来源是仓库根的 `VERSION`（现在是 `0.4.0`）。
  *
- * 为什么推导放在这里而不是手改两个数字：versionName 与 versionCode 曾经各自写死，
- * 结果同一个包在设置页、安装器、服务端日志里叫三个不同的版本。规则只有一条：
- * `major*10000 + minor*100 + patch`（0.4.0 → 400），够用到 999.99.99，
- * 也与 Android 的 versionCode 上限（2100000000）留足余量。
+ * 规则与 `apps/android_server/buildSrc/src/main/kotlin/NycdVersion.kt` **逐条相同**
+ * （那边是 NYCD-162 为服务端 App 写的，注释里就写着「NYCD-163 要给主控 App 用同一套规则」）：
+ * `versionCode = major*10000 + minor*100 + patch`，三段各 0..99，不许前导零，预发布后缀不参与。
+ * 两份实现暂时各在一处（两个模块是各自独立的 Gradle 工程，没有共享 buildSrc 的位置），
+ * **改一处必须改另一处**；合并成一份要动工程结构，归 NYCD-162 那个批次的收口。
  *
- * `apps/android_server` 由另一条线接同一份推导 —— 不要在那里另写一种算法。
+ * 为什么不在本文件里另写一种「宽松」版本：`0.4.0-rc.1` 在宽松规则下会算出 400（与正式版撞车），
+ * 而 Android 的升级判定只看 versionCode —— 撞车就是「预发布版永远升不到正式版」。
  */
-fun nycdeskVersionName(): String =
-    rootProject.projectDir.parentFile.parentFile.resolve("VERSION").readText().trim()
+fun nycdeskVersionName(): String {
+    val file = rootProject.projectDir.parentFile.parentFile.resolve("VERSION")
+    require(file.isFile) { "找不到版本文件：$file（仓库根 VERSION 是唯一真源）" }
+    return file.readText().trim().also {
+        require(it.isNotEmpty()) { "$file 是空的" }
+    }
+}
 
 fun nycdeskVersionCode(name: String): Int {
-    val nums = name.split(".").map { it.trim().toIntOrNull() ?: 0 }
-    require(nums.size >= 3) { "VERSION 必须是 major.minor.patch 形式，实际是「$name」" }
-    val (major, minor, patch) = nums
-    require(major < 1000 && minor < 100 && patch < 100) { "VERSION 超出推导上限（999.99.99）：$name" }
-    return major * 10000 + minor * 100 + patch
+    val core = name.substringBefore('-').substringBefore('+')
+    val parts = core.split('.')
+    require(parts.size == 3) { "版本「$name」不是 MAJOR.MINOR.PATCH" }
+    require(parts.all { part -> part.all(Char::isDigit) && (part.length == 1 || part[0] != '0') }) {
+        "版本「$name」含前导零或非数字段"
+    }
+    val numbers = parts.map { part ->
+        part.toIntOrNull()?.takeIf { it in 0..99 }
+            ?: error("版本「$name」的段「$part」必须是 0..99 的整数（versionCode 规则）")
+    }
+    return numbers[0] * 10_000 + numbers[1] * 100 + numbers[2]
 }
 
 val nycdeskVersion = nycdeskVersionName()
