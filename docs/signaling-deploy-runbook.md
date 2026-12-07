@@ -297,6 +297,32 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub …
 无人值守定时升级**未启用**：本批不带 systemd timer 单元。启用它等于授权自动重启，
 而重启会断掉所有在线会话，这件事必须由运维显式决定（见 `docs/signaling-upgrade.md` §2.5）。
 
+**部署形态的坑：drop-in 覆盖了 `ExecStart`（2026-12-07 线上实测）。**
+
+`/etc/systemd/system/nycdesk-signaling.service.d/` 下如果有 `override.conf` / `relay.conf`
+这类站点自建 drop-in，它们常用「`ExecStart=` 空值 + 整行重写」的方式叠加参数：
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/opt/nycdesk/signaling/bin/signaling-linux -listen 0.0.0.0:8443 ... -relay-addr 127.0.0.1
+```
+
+systemd 的语义是「最后一次赋值生效」：空值那一行把模板里的**整条** ExecStart 清掉，
+于是模板里带着的 `-upgrade-dir /var/lib/nycdesk/upgrade` 在线上**根本不存在** ——
+安装与重启都"成功"，日志里没有 `upgrade_dir=`，`/upgrade/` 404，而仓库里每个 grep 都显示参数在。
+
+规则：
+
+1. 装完/改单元后问 systemd 本身，别 grep 模板：
+   `systemctl show -p ExecStart --value nycdesk-signaling | grep -o -- '-upgrade-dir [^ ;]*'`
+2. `install-signaling.sh` 与 `predeploy-check.sh` 已内置这条校验（共用 `unit-effective.sh`）：
+   生效配置缺 `-upgrade-dir` 时安装**中止**（此时服务还没重启，旧进程仍在跑），并列出你那份 drop-in 的路径。
+3. 自建 drop-in 的站点：**升级参数要同步进那条 drop-in**（`-upgrade-dir /var/lib/nycdesk/upgrade`）。
+   只改模板没用 —— 下次装包会把模板渲染回单元，drop-in 照旧顶掉整行。
+4. 中继同理：`install-signaling.sh` 带 `--relay-addr/--relay-port` 时会校验生效配置里有这两个参数。
+
+
 ## 5. 续期（同 CA 换叶子，pin 不变）
 
 1. 在签发机上用同一张 CA 签新叶子（step-ca / `tools/pki/issue-leaf.sh`），或对 devcert 方案重签
