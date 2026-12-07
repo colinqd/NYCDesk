@@ -1,127 +1,142 @@
 ---
 status: active
 as_of: 2026-12-07
-scope: NYCD-161 第一阶段（信息架构 + Android 界面）；Windows/Linux 待 Captain 确认方向后推
+scope: NYCD-161 三端界面统一：信息架构 + Android + Windows/Linux（桌面端 Flutter 共用一份）
 ---
 
-# NYCD-161 三端界面统一：信息架构 + Android 第一版
+# NYCD-161 三端界面统一：角色 × 连接方式
 
 ## 结论
 
-Android 连接页已经按「**本机角色（主控端 / 被控端）× 连接方式（直连 / 信令服务器）**」重排：
-角色与方式各有一组分段入口，切换方式时整组字段换掉，状态区只有一套状态词，主界面只留一个主操作，
-pin / 端点 / 诊断全部收进默认收起的「详情」。
+Android 与桌面端（Windows / Linux 同一份 Flutter 代码）都已按**「本机角色（主控端 / 被控端）×
+连接方式（直连 / 信令服务器）」**重排：角色与方式各有一组入口，切换方式时整组字段换掉，
+状态区只有四个词（未连接 / 连接中 / 已连接 / 失败），主界面只有一个主操作，
+pin / 端点 / 诊断收进「详情」；任何一端的详情都能读出**这次走的是直连还是信令、哪台服务器、pin 从哪来**。
 
-同时必须说清一条**推翻了任务前提**的事实（证据在 §1）：
+同时必须说清一条**推翻了任务前提**的事实：
 
 - `码@主机:端口` 里的 `主机:端口` 一直是**信令服务器**，不是被控端（`ConnectCode.kt:102-140`）；
-  Android 今天**没有**任何「不经信令、直接拨被控端」的路径（`MainActivity.startRealConnect` 从
-  `SignalingClient.lookup` 起手）。
-- 桌面端（Windows/Linux）反过来：主控只有直连，没有 lookup 路径。
-- 所以三端今天各实现了「主控」的一半。信息架构把两个角色、两种方式都摆正，缺口在界面上写明
-  「本端暂不支持」并给出路，不画假入口。**无信令直连**按 Captain 2026-12-07 的补充范围放到第二阶段，
-  设计口径已写进 `docs/ui-ia.md` §6（TOFU pin + 配对码 SRP 双要素、pin 变化必须拦截、断言「没有向信令
-  发起连接」）。
+  Android 今天没有任何「不经信令直接拨被控端」的路径。
+- 桌面端反过来：主控只有直连，没有 lookup 路径。
+- 被控端只有桌面端有，而且**直连与信令同时成立**（宿主既监听本机端口，也按启动配置注册信令）。
 
-## 1. 依据与能力表
+所以三端今天各实现了主控的一半、被控端只有桌面端。界面按事实写「本端暂不支持」并给一条能点的出路，
+不画假入口。**Android 无信令直连**按 Captain 2026-12-07 的决定另开线程做，设计口径见
+`docs/ui-ia.md` §6；桌面主控的信令 lookup 仍未实现。
+
+## 1. 能力表（今天的事实，不是路线图）
 
 | 角色 / 方式 | Android | Windows / Linux |
 |---|---|---|
-| 主控端 / 直连 | **缺**（无「跳过信令」分支） | 可用 |
-| 主控端 / 信令服务器 | 可用（`lookup` + `SessionPath`） | **缺**（桌面主控无 lookup） |
-| 被控端 / 直连 | **缺**（整端未实现） | 可用 |
-| 被控端 / 信令服务器 | **缺** | 可用 |
+| 主控端 / 直连 | **缺**（无跳过信令的分支） | 可用（`pairing_page` → `connectTls(host, port, code, pin)`） |
+| 主控端 / 信令服务器 | 可用（`lookup` + `SessionPath`） | **缺**（`grep lookup apps/desktop_ui/lib` 只命中 FFI 符号） |
+| 被控端 / 直连 | **缺**（整端未实现） | 可用（`controlled_page` + `--serve`） |
+| 被控端 / 信令服务器 | **缺** | 可用（启动时挂信令即注册，`controlled_host.dart` 的 `--signal` 参数） |
 
-证据：`apps/android/.../net/ConnectCode.kt:102-140`（`码@主机:端口` 的语义）、
-`MainActivity.kt:4234`（`attemptConnect`）、`:4460-4502`（先 connect/lookup 再建会话通道）、
-`grep -rn "lookup" apps/desktop_ui/lib`（只命中 FFI 符号，没有主控 lookup）。
-仓库里没有独立的界面设计稿；本次重排的唯一依据是 [docs/ui-ia.md](../docs/ui-ia.md)（用户 2026-12-07 原话写在开头）。
+证据：`apps/android/.../net/ConnectCode.kt:102-140`、`MainActivity.kt:4234`/`:4460-4502`、
+`apps/desktop_ui/lib/src/shell/status_bar.dart:128-155`、`docs/ui-ia.md` §4。
 
 ## 2. 改了什么
 
 | 文件 | 位置 | 内容 |
 |---|---|---|
-| `apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt`（新） | `:51` `Capability`、`:107` `plan()`、`:135` `fieldsFor()`、`:153` `statusLine()` | 角色 × 方式 → 字段、主操作文案/可用性、能力说明、出路、是否给详情。纯 Kotlin，零 `android.*` |
-| `apps/android/app/src/test/java/com/nycdesk/app/view/ConnectScreenTest.kt`（新） | 6 个用例 | 表驱动：Android 能力表 4 组 + 桌面能力表 4 组，另加「出路必须可用」「角色级缺口不许说成方式缺口」「两种方式的字段不相交」「状态词固定」 |
-| `apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt` | `:1114` `buildTabs`、`:1181` `buildConnectCard`、`:1405` `modeChip`、`:1418` `readOnlyField`、`:3320` `buildControlledPane`、`:4234` `attemptConnect`、`:6867` `showRole`、`:6878` `switchMode`、`:6893` `renderScreen`、`:6946` `renderStatus` | 顶栏只写产品名；角色卡片带「我在控制别人 / 允许别人控制我」；方式分段控件；直连组 = 被控端地址/端口/配对码（只读）；信令组 = 服务器 + 配对码；能力说明；状态区；单一主操作；「详情」默认收起；被控端页改成「本端暂不支持」+ 能照做的说明 + 「回到主控端」 |
-| `docs/ui-ia.md`（新） | §2 骨架、§3 文案与字段、§4 能力表、§6 直连语义与第二阶段验收 | 三端同一张表；桌面端第二阶段照抄 |
+| `apps/android/.../view/ConnectScreen.kt`（新） | `:51` `Capability`、`:107` `plan()`、`:135` `fieldsFor()`、`:153` `statusLine()` | 角色 × 方式 → 字段、主操作、能力说明、出路、是否给详情。纯 Kotlin |
+| `apps/android/.../MainActivity.kt` | `:1114` 角色卡片、`:1181` 连接卡、`:1372` 详情首行、`:3320` 被控端页、`:4234` 守卫、`:6867/6878/6893/6946` 切角色/方式/渲染/状态 | 按模型摆控件；详情首行写「连接方式：… · 当前服务器：…」 |
+| `apps/desktop_ui/lib/src/connect/link_mode.dart`（新） | `:1` 起 | 与 Kotlin 一一对应的 `planFor(role, mode, capability)`、四态状态词、两张能力表 |
+| `apps/desktop_ui/lib/src/pairing/pairing_page.dart` | `:125` `_mode`、`:647` 连接卡、`:834` 方式按钮、`:843` 切方式、`:943` 详情卡 | 主控页：方式分段、按模式换字段、能力说明 + 出路、详情三行（连接方式/信令服务器/身份来源），详情可收起 |
+| `apps/desktop_ui/lib/src/controlled/controlled_page.dart` | `:187` `_buildRoleCard`、`:225` 信令状态词 | 被控页：写两行事实（直连端口 / 信令注册状态），不用假开关 |
+| `apps/desktop_ui/lib/src/shell/app_shell.dart` | `:259` | 导航项「控制端」→「主控端」（与 Android、文档同一套词） |
+| `apps/desktop_ui/lib/src/shell/status_bar.dart` | `:128-155` | 状态词统一为四词；「会话结束」显示「未连接 + 一句怎么结束的」 |
+| `docs/ui-ia.md` | 全书 | 骨架、文案、字段、能力表、直连语义与第二阶段验收、「详情」硬要求 |
+| `docs/lan-direct.md` | §1 末 | 入口说明指向 `docs/ui-ia.md`：「信令服务器」才是本文那条链路，「直连」是另一条路 |
+| `DOC/STATUS.md` | §1 新增界面行、§2 新增 2026-12-07 两行 | 数字与证据 |
 
-**保持不动**：`CandidateRouting` / `SessionPath` / `SignalingClient` / `SessionClient` / 协议与生成物。
-本次没有任何连接逻辑改动；`attemptConnect` 只在入口处加了一条「直连本端不支持」的守卫（`MainActivity.kt:4237`），
-防止 `auto_connect` 之类的 intent 绕过界面去走一条不存在的分支。
+**保持不动**：`CandidateRouting` / `SessionPath` / `SignalingClient` / `SessionClient` / 协议与生成物 /
+`dup_baseline.json` / `rules.lock.json` / `reports/stage-b-metrics.md`（按 Captain 指示取 main 的版本）。
+Android 的 `attemptConnect` 与桌面的 `_onSubmit` 各加了一条「本方式本端不支持」的守卫，
+防止 `auto_connect` / 自动连接之类的入口绕过界面去走一条不存在的分支。
 
 ## 3. 红 → 绿
 
-**红（测试先写，实现未写）**：
+**Android（测试先写）**：
 
 ```
-e: .../test/java/com/nycdesk/app/view/ConnectScreenTest.kt:3:29 Unresolved reference: ConnectScreen
-e: .../ConnectScreenTest.kt:27:27 Unresolved reference: Capability
-e: .../ConnectScreenTest.kt:47:19 Unresolved reference: Role
-（compileDebugUnitTestKotlin FAILED）
+e: ConnectScreenTest.kt:3:29 Unresolved reference: ConnectScreen
+（compileDebugUnitTestKotlin FAILED → 实现后 6/6 绿）
 ```
 
-**变异验证**（实现写完后，故意改坏一处，跑 `--tests com.nycdesk.app.view.ConnectScreenTest`）：
+**Android 变异验证**（改坏一处 → 跑 `ConnectScreenTest`）：
 
-| 变异 | 被点红的用例 |
+| 变异 | 被点红 |
 |---|---|
-| 直连字段列表里多塞 `SERVER` | `androidCapability_controllerSignalingOnly`、`desktopCapability_controllerDirectAndControlledBothModes`、`fieldsNeverMixTheTwoModes`（3 条 AssertionError） |
-| `primaryEnabled` 恒为 true | `androidCapability_controllerSignalingOnly`、`desktopCapability_controllerDirectAndControlledBothModes`（2 条） |
-| 去掉角色级缺口判断（把「本端暂不支持被控端」说成「不支持这个方式」） | `unsupportedRole_blamesTheRoleNotTheMode`（1 条） |
-| `statusLine` 丢掉细节 | `statusWords_areTheSharedSet`（`expected:<连接中：正在核实配对码> but was:<连接中>`） |
+| 直连字段列表多塞 `SERVER` | 3 条（两张能力表 + 字段不相交） |
+| `primaryEnabled` 恒为 true | 2 条（两张能力表） |
+| 去掉角色级缺口判断 | 1 条（`unsupportedRole_blamesTheRoleNotTheMode`） |
+| `statusLine` 丢掉细节 | 1 条（`statusWords_areTheSharedSet`） |
 
-**绿**：`ConnectScreenTest` 6/6 通过；全量 979 通过 / 0 失败 / 3 跳过（见 §4）。
+**桌面端变异验证**（改坏一处 → `flutter test -j 1`）：
+
+| 变异 | 被点红 |
+|---|---|
+| `fieldsFor` 的直连多塞 `server` | 3 条（桌面表 / Android 表 / 字段不相交） |
+| 去掉角色级缺口判断 | 1 条（角色级缺口不能被说成方式缺口） |
+| `switchMode` 变成空操作 | 2 条（切到信令 / 出路切回） |
 
 ## 4. 数字（本分支实测）
 
-| 项 | 基线（`f0ca1369`） | 本分支 |
+| 项 | 基线 | 本分支 |
 |---|---|---|
-| Android `:app:testDebugUnitTest --rerun-tasks` | 973 / 0 / 3 | **979 / 0 / 3**（+6，跳过数不变） |
-| `python tools/ci/runall.py` | 10/10 | **10/10**（dup 在下面） |
-| dup | tokens 18695 / total 1283352，headroom 555，digest `ece4e1e6…` | **tokens 18742 / total 1286671，ratio 0.014566，cap 19300，headroom 558，blocks 10，files 885，digest `5866d9423f41…`** |
+| Android `:app:testDebugUnitTest --rerun-tasks` | 973 / 0 / 3 | **988 / 0 / 3** |
+| Flutter `flutter test -j 1` | 630 / 2 | **646 / 2**（`All tests passed!`） |
+| `flutter analyze` | No issues | **No issues** |
+| `python tools/ci/runall.py` | 10/10 | **10/10** |
+| dup | tokens 18695，headroom 555（`f0ca1369`） | **tokens 19124 / total 1307952，ratio 0.014621，cap 19619，headroom 495，blocks 10，files 902，digest `019b2cf1e82c…`** |
 | `runall.py --selftest` | 44/44 | **44/44** |
 | `python protocol/codegen/gen.py --check` | — | 12 个生成文件 up to date（schema_rev=25、messages=55、errors=34） |
-| Flutter `flutter test -j 1`（本批未改 Dart，取基线） | 630 通过 / 2 跳过 | **630 通过 / 2 跳过**（-j 1，`All tests passed!`） |
 
-dup 基线已按仓库规程用 `--update-baseline` 刷新，并 `rules_guard.py --update-lock --why "…"` 重签；
-**没有改任何阈值**（cap 由比例公式算出，headroom +3）。
+dup 在 main 的基线（digest `824b721447ec…`）上显示 `ratchet[stale]`：本轮代码变了，digest 必然不同；
+按 Captain 2026-12-07 的指示**不动** `dup_baseline.json` / `rules.lock.json` / `stage-b-metrics.md`，
+所以这里只报实测值，不刷基线。headroom 495 > 200（黄色阈值），下一批仍有余量。
+`reports/stage-b-metrics.md` 也被门禁在每次运行时重写（它量的是工作区），按 Captain 指示**不改**，
+收尾已还原成 main 的版本；下一次合并刷新时自然会带上本分支的行数。
 
-## 5. 截图（模拟器，非真机）
+## 5. 截图 / 渲染
 
 `~/.capy/drive/captain-captain/renders/NYCD-161/`：
 
-| 文件 | 状态 |
+| 文件 | 方式 |
 |---|---|
-| `主控端-信令服务器.png` | 默认状态：角色=主控端、方式=信令服务器、服务器行 + 配对码、`未连接`、唯一主操作`连接`、`详情 ▸` |
-| `主控端-直连-本端暂不支持.png` | 方式=直连：只显示被控端地址/端口/配对码（只读示例）、原因句、禁用的「本端暂不支持」+「改用信令服务器」 |
-| `被控端-本端暂不支持.png` | 角色=被控端：`本端暂不支持被控端` + 缺什么 + 要用被控端去哪 + 「回到主控端」 |
-| `主控端-信令-详情展开.png` | 详情展开：端点来源、信令服务器地址/端口、配对码、pin（在折叠线以下可滚） |
+| `主控端-信令服务器.png` | Android 15 模拟器（API 34，headless，`-port 5560`）真机渲染，`adb install -r` 本分支 APK |
+| `主控端-直连-本端暂不支持.png` | 同上：只读字段 + 原因 + 禁用的主操作 + 「改用信令服务器」 |
+| `被控端-本端暂不支持.png` | 同上 |
+| `主控端-信令-详情展开.png` | 同上；详情首行「连接方式：信令服务器 · 当前服务器：…」 |
+| `桌面端-主控端-真实窗口.png` | **真实 Windows 窗口**（`flutter build windows` + 隔离的 APPDATA 启动，PrintWindow 截取） |
+| `桌面端-主控端-直连.png` | 同一份控件树在 1280×860 下渲染（字体 SimHei；CREW 禁止向真实桌面注入输入，所以切换态用渲染） |
+| `桌面端-主控端-信令-本端暂不支持.png` | 同上 |
+| `桌面端-被控端.png` | 同上（允许被控 + 端口/配对码） |
 
-采集方式：本机新建的 Android 15（API 34）**模拟器** `nycd161`（`-port 5560`，headless），
-`adb install -r` 本分支 `app-debug.apk`，`screencap`。**没有碰任何真机**（用户 2026-12-04 口径）。
-像素抽检：方式选中态 `#2F81F7`、未选中 `#21262D`；角色卡片同理；被控端页背景 `#0D1117`。
-`uiautomator dump` 逐节点核对了文案与边界（全部落在 1080×2340 内，无遮挡）。
+核验方式：Android 用 `uiautomator dump` 逐节点核对文案与边界（全部在 1080×2340 内）；
+桌面端用 OCR（Windows OCR，zh-Hans）读出截图里的中文与关键行（`本端暂不支持信令服务器…本次改用直连`、
+`连接方式 / 信令服务器 / 身份来源`），并把真实窗口与渲染逐像素比对（灰度平均差 8.6/255，差异来自字体与抗锯齿）。
 
 **真机 `DEFERRED`**：本轮没有在任何手机上点过。三步验法（交给用户）：
-1. `adb install -r app-debug.apk`（用户自己装；不 uninstall）；
-2. 打开 App，看顶部是否是「主控端 / 被控端」两张卡片、下面是否是「直连 / 信令服务器」；
-3. 点「直连」应看到三样只读字段 + `本端暂不支持直连` + 能点的「改用信令服务器」；点「被控端」应看到
-   `本端暂不支持被控端` 与「回到主控端」。
+1. `adb install -r app-debug.apk`（用户自己装，不 uninstall）；
+2. 打开 App：顶部「主控端 / 被控端」、下面「直连 / 信令服务器」；点「直连」应看到三样只读字段 +
+   `本端暂不支持直连` + 能点的「改用信令服务器」；点「被控端」应看到 `本端暂不支持被控端` + 「回到主控端」；
+3. 详情展开：第一行应是「连接方式：信令服务器 · 当前服务器：<地址>」，下一行是「端点来源…本次身份…」。
 
 ## 6. 没做到 / 边界
 
-1. **Android 无信令直连未实现**（第二阶段，见 `docs/ui-ia.md` §6）。界面入口已预留，标成「本端暂不支持」。
-2. **Windows / Linux 未动**：按 Captain 的执行顺序，等本版方向确认后再推；桌面端主控的「信令服务器」
-   入口届时同样会标「本端暂不支持」，除非同时补 lookup 路径。
-3. **`docs/lan-direct.md` 未改**：那份文档在 NYCD-160 的分支上（`feat/NYCD-160-lan-direct`），main 里还没有；
-   本次把 UI 文案与直连语义先写进 `docs/ui-ia.md` §3/§6，160 合入后再把 §1 的输入框说明指向它。
-4. **STATUS.md 未更新**：合并时再改（分支未合入，STATUS 的「唯一入口」口径按合并后实测填）。
-5. 真机截图/点按 `DEFERRED`（§5 三步验法）。
+1. **Android 无信令直连**：不在本线程（Captain 已开新线程）。界面入口保留，标「本端暂不支持」。
+2. **桌面主控的信令 lookup** 未实现：桌面「信令服务器」入口标「本端暂不支持」并给「改用直连」。
+3. **桌面端没有真实可交付构建**：本批只改 UI，`flutter build windows` 为出图用占位 host exe 通过一次；
+   可交付包走 `delivery` 技能。Linux 未单独截图（同一份 Dart 代码，Windows 渲染即代表两端）。
+4. **详情是否收起**：桌面默认展开（宽度够，可一键收起），手机默认收起；差异写进 `docs/ui-ia.md` §5。
+5. 合并时的 `DOC/STATUS.md` 与 `docs/` 冲突按 Captain 口径：谁先落谁写，另一侧 rebase 保留两边内容。
 
 ## 7. 下一步建议
 
-1. Captain 确认本版信息架构（文案、字段、状态词、能力表的表达方式）。
-2. 第二阶段：Android 无信令直连（`SessionClient` 已能接任意 `host:port`；要补的是
-   「不建 `SignalingClient` 的入口分支 + 直连 TOFU pin 存储/首次确认 + 连接计数断言」）。
-3. 第三阶段：桌面端（Windows/Linux 共用一份 Flutter 组件）按同一张表实现；同时评估是否给桌面主控补
-   lookup 路径（否则桌面端的「信令服务器」只能是「暂不支持」）。
+1. 合并本分支（Captain 决定时机）；合并前若别的线程先改了 STATUS / docs，rebase 时两侧内容都保留。
+2. Android 直连线程落地后，把界面能力表的 `controllerDirect` 打开（`ConnectScreen.kt` 与 `link_mode.dart`
+   各改一处，表驱动测试会立刻指出还有哪些断言要跟着改）。
+3. 桌面主控的信令 lookup 属于新功能，需另立任务（协议侧没有主控端 lookup 的桌面实现）。
