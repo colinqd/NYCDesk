@@ -115,4 +115,60 @@ class CandidateRoutingTest {
         assertTrue("要给出两条出路：中继", text.contains("中继"))
         assertFalse("不许把底层异常原文抛给用户：$text", text.contains("failed to connect"))
     }
+
+    // ------------------------------------------------------------------
+    // 判不出来不许冒充"可直连"（NYCD-167：蜂窝网 + 信令模式停在「（直连）」）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `IPv6 ULA 候选在蜂窝网下不许直拨`() {
+        // 旧判据：`parseIpv4` 认不出来就返回 Direct —— 任何 IPv6 候选都被当成"直连"去拨。
+        val plan = CandidateRouting.plan(listOf(candidate("fd00:1234:5678::20")), cellular)
+        assertEquals(
+            "ULA 只在同一条链路上有意义：本机 10.69.150.157 不在它那个 /64",
+            Route.Relay,
+            plan.route,
+        )
+        assertTrue(plan.relayRequired)
+    }
+
+    @Test
+    fun `IPv6 链路本地候选在蜂窝网下不许直拨`() {
+        val plan = CandidateRouting.plan(listOf(candidate("fe80::1")), cellular)
+        assertEquals(Route.Relay, plan.route)
+    }
+
+    @Test
+    fun `同一个 64 的 IPv6 ULA 候选可直连`() {
+        val local = listOf(Local("fd00:1234:5678::10", 64))
+        val plan = CandidateRouting.plan(listOf(candidate("fd00:1234:5678::20")), local)
+        assertEquals(Route.Direct, plan.route)
+        assertTrue("同 /64 就是同一条链路：${plan.reason}", plan.directConfirmed)
+    }
+
+    @Test
+    fun `公网 IPv6 候选照旧直拨`() {
+        val plan = CandidateRouting.plan(listOf(candidate("2408:8215:f1c:8980::1")), cellular)
+        assertEquals(Route.Direct, plan.route)
+        assertEquals(CandidateRouting.WAN_DIAL_TIMEOUT_MS, plan.dialTimeoutMs)
+    }
+
+    @Test
+    fun `本机前缀不可用（0）时不许判成同网段`() {
+        // 一个 /0 掩码等于声称整个互联网都在自己网段里 —— 这是 fail-open，
+        // 现场表现就是面板写「（直连）」然后白等满一个预算。
+        val bogus = listOf(Local("10.69.150.157", 0))
+        val plan = CandidateRouting.plan(listOf(candidate("192.168.110.228")), bogus)
+        assertEquals(Route.Relay, plan.route)
+    }
+
+    @Test
+    fun `主机名候选不冒充已确认`() {
+        val plan = CandidateRouting.plan(listOf(candidate("desk-pc.local")), cellular)
+        assertEquals("解析不了就保持既有行为去拨", Route.Direct, plan.route)
+        assertFalse(
+            "判不出来只能说未确认：中继要并行准备，界面也不许写「（直连）」",
+            plan.directConfirmed,
+        )
+    }
 }

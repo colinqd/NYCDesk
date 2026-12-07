@@ -2,6 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.Candidate
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.NetworkInterface
 
 /**
@@ -13,17 +14,18 @@ import java.net.NetworkInterface
  * 现场（2026-12-04，NYCD-144）用户换了一台手机、走移动网络，看到的就是这句话，
  * 而"换手机"其实是"换了网络"。可达性在拨号**之前**就能判定，不需要等超时。
  *
- * 判定只有两条依据，都取自本端：
- *   1. 候选是私有地址（RFC1918 / 链路本地 / 运营商级 NAT）→ 只有本机有一块网卡与它在**同一网段**
- *      时才可能连上；否则它属于另一个网络，拨出去只会超时；
- *   2. 候选是公网地址 → 照旧直连（这是端口映射那种部署形态）。
+ * 判定本身在 [LinkReachability]（三态，IPv4/IPv6 同一套判据）。这里只做"从候选表里挑一条"：
+ *   * 有一条**确认同链路**的私有候选 → 优先它（局域网直连比绕服务器好）；
+ *   * 没有，但有公网候选 → 拨公网候选（端口映射那种部署形态）；
+ *   * 全都确认跨链路 → [Route.Relay]，**一条都不拨**（拨出去只换来一次超时）；
+ *   * 判不出来的（主机名）→ 保持既有行为去拨，但 [Plan.directConfirmed] = false：
+ *     调用方必须把中继同时准备起来，界面也不许写「（直连）」。
  *
- * 主机名不猜：老被控端可能报机器名，解析不了就没有网段可比，保持既有行为。
  * 纯 Kotlin，不碰 Android API，JVM 单测直接跑。
  */
 object CandidateRouting {
 
-    /** 本机一块网卡上的 IPv4 与前缀长度（`192.168.110.55` + 24）。 */
+    /** 本机一块网卡上的地址与前缀长度（`192.168.110.55` + 24，IPv6 则是 `/64`）。 */
     data class Local(val addr: String, val prefix: Int)
 
     enum class Route {
@@ -40,6 +42,10 @@ object CandidateRouting {
         val route: Route,
         val dialTimeoutMs: Int,
         val reason: String,
+        /** 直连是否**已被证实**（同链路）。false = 猜的（公网/主机名），中继要并行准备。 */
+        val directConfirmed: Boolean = route == Route.Direct,
+        /** 判定结论本身（日志与界面共用同一份，不各自再猜一遍）。 */
+        val link: LinkReachability.Verdict = LinkReachability.Verdict(LinkReachability.Kind.Unknown, reason),
     ) {
         /** 有没有候选可用（false = 候选表里没有一条能用的，连中继都无从谈起）。 */
         val usable: Boolean get() = candidate != null
@@ -59,6 +65,8 @@ object CandidateRouting {
      *
      * 优先可直连的那条：[relay] 不该被一条本来就拨不通的候选挡在后面 —— 服务器给中继授权是
      * 另一条腿，但候选列表里真有一条能拨通的地址时，直连比绕服务器更好。
+     *
+     * @param local 本机的链路信息，IPv4 与 IPv6 都放进来（[localLinks]）。
      */
     fun plan(candidates: List<Candidate>, local: List<Local>): Plan {
         val allowed = candidates.filter { it.addr.isNotBlank() && it.port in 1..65535 }
@@ -73,30 +81,41 @@ object CandidateRouting {
                 "lookup 没有给出可用候选（被控端未注册、配对码已用，或候选全是回环/通配地址）",
             )
         }
-        val routable = allowed.firstOrNull { route(it.addr, local) == Route.Direct }
+        // 已证实的同链路优先，其次才是"判不出来"与公网 —— 后者拨出去可能成立，但不是事实。
+        val judged = allowed.map { it to LinkReachability.classify(it.addr, local) }
+        val routable = judged.firstOrNull { it.second.kind == LinkReachability.Kind.SameLink }
+            ?: judged.firstOrNull { it.second.directPlausible }
         if (routable != null) {
-            val timeout = if (isPrivateOrNat(routable.addr)) LAN_DIAL_TIMEOUT_MS else WAN_DIAL_TIMEOUT_MS
-            return Plan(routable, Route.Direct, timeout, "候选 ${routable.addr}:${routable.port} 可直连")
+            val (candidate, verdict) = routable
+            val timeout = if (verdict.kind == LinkReachability.Kind.SameLink) {
+                LAN_DIAL_TIMEOUT_MS
+            } else {
+                WAN_DIAL_TIMEOUT_MS
+            }
+            return Plan(
+                candidate,
+                Route.Direct,
+                timeout,
+                "候选 ${candidate.addr}:${candidate.port} ${verdict.reason}",
+                directConfirmed = verdict.confirmed,
+                link = verdict,
+            )
         }
         val first = allowed.first()
+        val verdict = judged.first().second
         return Plan(
             first,
             Route.Relay,
             LAN_DIAL_TIMEOUT_MS,
             "候选 ${first.addr}:${first.port} 是私有地址且本机不在同一网段，不能直连",
+            directConfirmed = false,
+            link = verdict,
         )
     }
 
     /** 单条候选的判定（[plan] 与日志共用）。 */
-    fun route(addr: String, local: List<Local>): Route {
-        val candidateIp = parseIpv4(addr) ?: return Route.Direct
-        if (!isPrivateOrNat(addr)) return Route.Direct
-        val sameSubnet = local.any { loop ->
-            val localIp = parseIpv4(loop.addr) ?: return@any false
-            inSameSubnet(localIp, loop.prefix, candidateIp)
-        }
-        return if (sameSubnet) Route.Direct else Route.Relay
-    }
+    fun route(addr: String, local: List<Local>): Route =
+        if (LinkReachability.classify(addr, local).directPlausible) Route.Direct else Route.Relay
 
     /**
      * 直连不可达时给用户的那句话（[plan] 判成 [Route.Relay] 且拿不到中继授权时用）。
@@ -106,7 +125,7 @@ object CandidateRouting {
      */
     fun unreachableMessage(candidate: Candidate, local: List<Local>): String {
         val self = if (local.isEmpty()) {
-            "本机没有可用的 IPv4 地址"
+            "本机没有可用的 IP 地址"
         } else {
             "你本机是 " + local.joinToString("、") { it.addr } + "，不在它的网段内"
         }
@@ -115,52 +134,41 @@ object CandidateRouting {
     }
 
     /** 本机当前的非回环 IPv4。取不到时返回空表：判成"不可直连"比猜一个网段安全。 */
-    fun localV4(): List<Local> = try {
+    fun localV4(): List<Local> = localLinks(ipv6 = false)
+
+    /** 本机当前的非回环 IPv6（判 ULA/链路本地候选是否同链路要用）。 */
+    fun localV6(): List<Local> = localLinks(ipv6 = true)
+
+    /** IPv4 + IPv6：可达性判定的完整输入。 */
+    fun localLinks(): List<Local> = localV4() + localV6()
+
+    private fun localLinks(ipv6: Boolean): List<Local> = try {
         NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
             .flatMap { nic -> nic.interfaceAddresses }
             .mapNotNull { address ->
-                val ip = address.address as? Inet4Address ?: return@mapNotNull null
-                Local(ip.hostAddress.orEmpty(), address.networkPrefixLength.toInt())
+                val ip = if (ipv6) {
+                    address.address as? Inet6Address ?: return@mapNotNull null
+                } else {
+                    address.address as? Inet4Address ?: return@mapNotNull null
+                }
+                // IPv6 的 scope id 不是地址的一部分（`fe80::1%wlan0` 只在本机有意义）。
+                Local(ip.hostAddress.orEmpty().substringBefore('%'), address.networkPrefixLength.toInt())
             }
-            .filter { parseIpv4(it.addr) != null }
+            .filter { it.addr.isNotBlank() }
     } catch (_: Exception) {
         emptyList()
     }
 
-    private fun isWildcard(addr: String): Boolean =
-        parseIpv4(addr)?.let { it == 0 } ?: false
-
-    private fun isLoopback(addr: String): Boolean =
-        parseIpv4(addr)?.let { (it ushr 24) == 127 } ?: false
-
-    /** 私有 / 链路本地 / 运营商级 NAT：公网上都不可达，只能同网段直连或走中继。 */
-    private fun isPrivateOrNat(addr: String): Boolean {
-        if (SessionRoute.isPrivateAddress(addr)) return true
-        val octets = addr.trim().split('.').map { it.toIntOrNull() ?: return false }
-        // 100.64.0.0/10：运营商级 NAT（蜂窝网络下被控端自己也在这一段时才会报出来）。
-        return octets.size == 4 && octets[0] == 100 && octets[1] in 64..127
+    private fun isWildcard(addr: String): Boolean {
+        LinkReachability.parseIpv4(addr)?.let { return it == 0 }
+        return LinkReachability.isUnspecifiedV6(addr)
     }
 
-    private fun inSameSubnet(localIp: Int, prefix: Int, candidateIp: Int): Boolean {
-        val bits = prefix.coerceIn(0, 32)
-        val mask = if (bits == 0) 0 else (-1 shl (32 - bits))
-        return (localIp and mask) == (candidateIp and mask)
-    }
-
-    /** 严格的点分十进制 IPv4；不合格返回 null（主机名、IPv6、带端口的串都不猜）。 */
-    private fun parseIpv4(text: String): Int? {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.contains(':')) return null
-        val parts = trimmed.split('.')
-        if (parts.size != 4) return null
-        var value = 0
-        for (part in parts) {
-            if (part.isEmpty() || part.length > 3) return null
-            val octet = part.toIntOrNull() ?: return null
-            if (octet !in 0..255) return null
-            value = (value shl 8) or octet
-        }
-        return value
+    private fun isLoopback(addr: String): Boolean {
+        LinkReachability.parseIpv4(addr)?.let { return (it ushr 24) == 127 }
+        return LinkReachability.parseIpv6(addr)?.let { bytes ->
+            bytes.dropLast(1).all { it == 0.toByte() } && bytes.last() == 1.toByte()
+        } ?: false
     }
 }

@@ -4854,6 +4854,20 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 选路过程中的一行事实（"同时在准备中继"/"直连不通（原因）→ 已切中继"）。
+     *
+     * 与 [setConnectStage] 同一个守卫：成功或失败之后（`busy` 已落回 false）不再写，
+     * 否则会话页会闪一行过期的"正在…"。
+     */
+    private fun setConnectNote(line: String) {
+        runOnUiThread {
+            if (!::connectStatus.isInitialized || !busy) return@runOnUiThread
+            connectStatus.text = line
+            connectStatus.visibility = View.VISIBLE
+        }
+    }
+
     /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
     private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust) {
         val attemptIndex = realConnectAttempts++
@@ -4973,9 +4987,9 @@ class MainActivity : Activity() {
                 }
                 setConnectStage(
                     ConnectStage.CHANNEL,
-                    plannedChannelTarget(pathPlan).ifBlank { "$host:$port" },
+                    ConnectProgress.plannedTarget(pathPlan).ifBlank { "$host:$port" },
                 )
-                sessionChannelTarget = plannedChannelTarget(pathPlan)
+                sessionChannelTarget = ConnectProgress.plannedTarget(pathPlan)
 
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
                 // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
@@ -4989,6 +5003,11 @@ class MainActivity : Activity() {
                     sessionPinsForConnect,
                     fromLookup = lookup.sessionPin,
                     pairingCode = ControllerAuth.srpCode(code, srpCode),
+                    // 过程文案：选路竞速的每一步都要落到连接页那一行（"同时在准备中继"、
+                    // "直连不通（原因）→ 已切中继"）。用户等待时看到的字必须是事实。
+                    onProgress = { line -> setConnectNote(line) },
+                    // 中继与信令共享入口：信令往返就是这条腿量到的 RTT（直连不冒充它）。
+                    signalingRttMs = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0L),
                     // 打洞参数：STUN 目标就是**信令服务器自己**的 UDP 3478（自建节点默认端口）。
                     // 它不通时打洞会干净降级（`reason=stun_unreachable`），不影响下面任何一条路。
                     signalingHost = host,
@@ -5132,19 +5151,6 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 计划层给出的"这次连什么"那行字（[sessionChannelTarget] 的初值）。
-     *
-     * 走中继时候选地址**不是**连上的地址，两个都要写：前一个是用户认得的被控端地址，
-     * 后一个才是字节实际经过的那一跳。
-     */
-    private fun plannedChannelTarget(plan: SessionPath.Plan): String = when (plan) {
-        is SessionPath.Plan.DirectFirst -> "${plan.target.addr}:${plan.target.port}（直连）"
-        is SessionPath.Plan.RelayFirst ->
-            "${plan.target.addr}:${plan.target.port} → ${plan.endpoint.addr}:${plan.endpoint.port}（中继）"
-        is SessionPath.Plan.Unreachable -> ""
-    }
-
-    /**
      * 建立 P2P 会话通道，并把"这条路凭什么算可信"写进界面状态。
      *
      * 判定与拨号本身在 [SessionChannel.openPlanned]：它按 [SessionPath.Plan] 先拨直连、
@@ -5230,6 +5236,10 @@ class MainActivity : Activity() {
         pins: List<String>,
         fromLookup: String,
         pairingCode: String?,
+        /** 选路竞速的过程文案（每一步一行），见 [SessionChannel.openPlanned] 的 onProgress。 */
+        onProgress: ((String) -> Unit)? = null,
+        /** 信令往返毫秒（中继与信令共享入口，用它当中继那条腿的 RTT；0 = 没量到）。 */
+        signalingRttMs: Long = 0,
         udpOffer: P2pChannel.Offer?,
         /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */
         signalingHost: String,
@@ -5260,6 +5270,7 @@ class MainActivity : Activity() {
                 allowPlaintext = DevTrust.allowPlaintext(),
                 udpOffer = udpOffer,
                 relayTargets = relayTargets,
+                onProgress = onProgress,
             )
         } catch (e: SessionChannel.RefusedException) {
             // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
@@ -5294,7 +5305,28 @@ class MainActivity : Activity() {
         if (reconnectLine.isNotEmpty()) {
             Log.i(TAG, "reconnect " + reconnectLine)
         }
-        sessionPathNote = reconnectLine.ifEmpty { fellBack }
+        // 连上之后那一行写**实际**路径与真的量到的 rtt（NYCD-167）：打洞有自己的 RTT，
+        // 中继用信令往返（同一个入口），直连在会话层没有测量点就明写"未测量"。
+        val candidateLabel = plan.candidate?.let { "${it.addr}:${it.port}" } ?: "$signalingHost:$signalingPort"
+        val pathLabel = if (opened.client.viaRelay) {
+            relayGrant?.let { "${it.addr}:${it.port}" } ?: candidateLabel
+        } else {
+            candidateLabel
+        }
+        val pathRttMs = when {
+            opened.client.viaUdpPunched -> opened.client.udpPunchRttMs
+            opened.client.viaRelay -> signalingRttMs
+            else -> null
+        }
+        val connectedLine = ConnectProgress.connectedLine(
+            viaPunch = opened.client.viaUdpPunched,
+            viaRelay = opened.client.viaRelay,
+            target = pathLabel,
+            rttMs = pathRttMs,
+        )
+        Log.i(TAG, "path connected " + connectedLine)
+        sessionPathNote = listOfNotNull(connectedLine, reconnectLine.ifEmpty { fellBack })
+            .joinToString(" · ")
         if (fellBack != null && plan is SessionPath.Plan.DirectFirst) {
             val relay = plan.relayFallback
             sessionChannelTarget = if (relay == null) {

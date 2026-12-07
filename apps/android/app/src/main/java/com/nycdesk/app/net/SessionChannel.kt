@@ -3,6 +3,7 @@ package com.nycdesk.app.net
 import android.util.Log
 import com.nycdesk.app.protocol.Candidate
 import java.io.IOException
+import java.net.Socket
 
 /**
  * 会话通道的**产品建链**：判定 → 拨号 → 配对码认证，一个入口。
@@ -47,7 +48,23 @@ object SessionChannel {
          * 而 [label] 说的是"这一跳加密到哪一档"。两件事分开，界面才能各放各的位置。
          */
         val fallback: String? = null,
+        /** 本次选路的竞速事实（`path=raced winner=relay elapsed_ms=418 leg=…`），没有竞速时为 null。 */
+        val raced: String? = null,
     )
+
+    /**
+     * 中继那条腿的让位窗口。
+     *
+     * 同网段直连一个 RTT 就通（个位数毫秒），300 ms 之后才轮到中继，于是**局域网连接一个
+     * 中继包都不会多发**；反过来，一条注定不通的直连在 300 ms 内不会赢，中继这时已经在
+     * 拨了 —— 用户等的是"中继接上的时间"，而不是"直连超时 + 中继接上"。
+     *
+     * 这个数不是拍出来的：直连那侧的 TCP 预算是 2 s（[CandidateRouting.LAN_DIAL_TIMEOUT_MS]），
+     * 300 ms 只是它的 15%，而中继 TCP + 前导实测在 1 s 内；把它压到 0 会让每次局域网连接
+     * 都在服务器上多挂一条半开的中继会话（被控端单会话），放大到 2 s 又会让"直连不通"的
+     * 用户多等将近一个预算。
+     */
+    const val RELAY_HEAD_START_MS = 300L
 
     /**
      * 判定并建立会话通道。
@@ -77,78 +94,39 @@ object SessionChannel {
         /** 中继候选链（广告地址 → 本次会话已验证的信令入口）；空 = 只拨授权里的地址。 */
         relayTargets: List<RelayTargets.Candidate> = emptyList(),
     ): Opened {
-        val decision = SessionTransport.decide(
-            configured = configuredPins,
-            typed = typedPin,
-            allowPlaintext = allowPlaintext,
-            fromLookup = fromLookup,
-            pairingCode = pairingCode,
+        val decision = decide(
+            configuredPins, typedPin, allowPlaintext, fromLookup, pairingCode,
         )
-        val client = when (decision.mode) {
-            SessionTransport.Mode.Refused ->
-                throw RefusedException(decision.error ?: "会话通道没有可信身份")
-            // 连接时 lookup 已经回来：这里再出现 Deferred 说明调用方没把 lookup 的结果带进来，
-            // 那是接线错误，不是「身份还没到」。
-            SessionTransport.Mode.Deferred ->
-                throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
-            SessionTransport.Mode.PlaintextDev -> {
-                Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
-                SessionClient(
-                    candidate.addr,
-                    candidate.port,
-                    relay = relay,
-                    connectTimeoutMs = directConnectTimeoutMs,
-                    udpOffer = udpOffer,
-                ).also { it.connect() }
-            }
+        if (decision.mode == SessionTransport.Mode.PlaintextDev) {
+            Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
+        }
+        val client = if (decision.mode == SessionTransport.Mode.Tls) {
+            connectPinned(decision.pins, candidate, relay, directConnectTimeoutMs, udpOffer, relayTargets)
+        } else {
             // 空 pin + 有码：TLS 不钉身份，身份交给 SRP。码在这里交给客户端——这条参数
             // 就是"产品路径到底会不会用配对码认证"的唯一事实来源。
-            SessionTransport.Mode.TlsUnpinned ->
-                SessionClient(
-                    candidate.addr,
-                    candidate.port,
-                    pairingCode = pairingCode,
-                    relay = relay,
-                    connectTimeoutMs = directConnectTimeoutMs,
-                    udpOffer = udpOffer,
-                    relayTargets = relayTargets,
-                ).also { it.connect() }
-            SessionTransport.Mode.Tls ->
-                connectPinned(decision.pins, candidate, relay, directConnectTimeoutMs, udpOffer, relayTargets)
+            newClient(decision, pairingCode, candidate, relay, directConnectTimeoutMs, udpOffer, relayTargets)
+                .also { it.connect() }
         }
-        // 路由的判据在 SessionRoute：这里只把**本端确实知道的三件事**交过去 ——
-        // 是否走了中继前导、候选是不是被控端自己的本机地址、本端有没有真的设 ALPN/SNI。
-        // 不再用「协商回来的 ALPN 为空」判"未分流"：muxd 只窥探 ClientHello 后原样
-        // 转发，被控端从不回选，那条判据在这套架构里恒为「未分流」，是纯粹的误报。
-        val route = SessionRoute.classify(
-            viaRelay = client.viaRelay,
-            candidateKind = candidate.kind,
-            addr = candidate.addr,
-            metaSent = client.routeMetaSent,
-        )
-        return try {
-            Opened(
-                client = client,
-                label = labelFor(decision.mode, client, route),
-                route = route,
-                badge = decision.badge,
-                srp = runSrp(client, pairingCode),
-            )
-        } catch (e: Exception) {
-            try { client.close() } catch (_: Exception) { }
-            throw e
-        }
+        return finish(decision, pairingCode, candidate, client, null)
     }
 
     /**
-     * 按 [SessionPath.Plan] 建链：可直连的候选**先用**，直连真的不通才用中继后备。
+     * 按 [SessionPath.Plan] 建链：**可并行的腿同时开拨**，谁先能跑字节用谁。
      *
-     * 为什么直连失败要在**这里**重来一次整条建链（而不是在 [SessionClient] 里换 socket）：
-     * 中继是另一条 TCP（先跑票据前导，再在同一流上做会话 TLS），换路等于换一条连接；
-     * 而"先直连还是先中继"这个判断属于计划层，不属于传输层。
+     * 三条腿的取舍（2026-12-07，NYCD-167）：
+     *   * **打洞**只在"直连可能成立"时先试一次：它是同链路最好的那条路（NYCD-166 已打通），
+     *     而它要在被控端的 accept 循环里跑最多 3 s —— 对一条**已判定跨链路**的候选先打洞，
+     *     等于把中继接上的时间推迟到打洞预算之后。跨链路时这一步整个跳过（日志留
+     *     `punch=skipped reason=relay-first`），中继立刻开拨。
+     *   * **直连 vs 中继**：[PathRace] 同时开，中继让位 [RELAY_HEAD_START_MS]。局域网直连
+     *     在窗口内就赢了（中继一个包不发）；一条注定不通的直连赢不了，中继在 300 ms 后
+     *     已经在接。
+     *   * **失败留原因**：直连失败的类型与原文进 [PathRace.Step]，界面据此写
+     *     「直连不通（原因）→ 已切中继」，而不是把一次超时说成"连接失败"。
      *
-     * 回落的三个约束：
-     *   1. 只有 [SessionPath.isConnectivityFailure] 白名单里的失败才回落（身份类错误不换路再试：
+     * 回落的三个约束照旧：
+     *   1. 只有 [SessionPath.isConnectivityFailure] 白名单里的失败才换腿（身份类错误不换路再试：
      *      换了也一样失败，还会把「身份变了」洗成「直连偶发不通」）；
      *   2. 回落必须留痕：日志一行 `path=direct→relay reason=…`，界面拿到 [Opened.fallback]；
      *   3. 没有后备票据（服务器没配中继 / 票据过期或残缺）时，直连的失败原样抛出 ——
@@ -165,60 +143,298 @@ object SessionChannel {
         udpOffer: P2pChannel.Offer? = null,
         /** 中继候选链（[RelayTargets.chain]）；只有走中继那两支用它。 */
         relayTargets: List<RelayTargets.Candidate> = emptyList(),
+        /** 过程文案（选路竞速的每一步）；null = 不关心。 */
+        onProgress: ((String) -> Unit)? = null,
+    ): Opened {
+        if (plan is SessionPath.Plan.Unreachable) throw IOException(plan.reason)
+        val decision = decide(configuredPins, typedPin, allowPlaintext, fromLookup, pairingCode)
+        if (decision.mode == SessionTransport.Mode.Refused) {
+            throw RefusedException(decision.error ?: "会话通道没有可信身份")
+        }
+        if (decision.mode == SessionTransport.Mode.Deferred) {
+            throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
+        }
+        // 明文是联调口径：没有身份可校验，也就没有"哪条腿更可信"的取舍，保持旧顺序。
+        // 多 pin（轮换期）同样走旧顺序：竞速只跑一条腿的 TLS，换 pin 要重拨，收益为零。
+        if (decision.mode == SessionTransport.Mode.PlaintextDev ||
+            (decision.mode == SessionTransport.Mode.Tls && decision.pins.size > 1)
+        ) {
+            return openPlannedSequential(plan, decision, pairingCode, udpOffer, relayTargets, onProgress)
+        }
+        return when (plan) {
+            is SessionPath.Plan.Unreachable -> throw IOException(plan.reason)
+            is SessionPath.Plan.RelayFirst -> relayFirst(plan, decision, pairingCode, udpOffer, relayTargets, onProgress)
+            is SessionPath.Plan.DirectFirst -> directFirst(plan, decision, pairingCode, udpOffer, relayTargets, onProgress)
+        }
+    }
+
+    /** 跨链路候选：中继先拨；中继不通才轮到打洞（打洞不占中继的时间）。 */
+    private fun relayFirst(
+        plan: SessionPath.Plan.RelayFirst,
+        decision: SessionTransport.Decision,
+        pairingCode: String?,
+        udpOffer: P2pChannel.Offer?,
+        relayTargets: List<RelayTargets.Candidate>,
+        onProgress: ((String) -> Unit)?,
+    ): Opened {
+        val directLabel = "${plan.target.addr}:${plan.target.port}"
+        val relayLabel = "${plan.endpoint.addr}:${plan.endpoint.port}"
+        if (udpOffer != null) {
+            // 跨链路时**不提交** punch_offer：被控端一旦收到就要在自己的 accept 循环里跑满
+            // 打洞预算（最多 3 s），这期间它连中继的配对都不接 —— 用户等的是中继接上，
+            // 不是"打洞先试三秒"。中继不通时下面还会回头试打洞（见 catch 分支）。
+            Log.i(TAG, "punch=skipped reason=relay-first candidate=$directLabel relay=$relayLabel")
+        }
+        onProgress?.invoke(ConnectProgress.relayFirst(directLabel, relayLabel))
+        val client = newClient(
+            decision, pairingCode, plan.target, plan.endpoint, plan.dialTimeoutMs, udpOffer, relayTargets,
+        )
+        val raw = try {
+            client.openLeg(PathRace.Leg.Relay)
+        } catch (e: Exception) {
+            if (udpOffer == null || !SessionPath.isConnectivityFailure(e)) throw e
+            onProgress?.invoke(ConnectProgress.punchAfterRelayFailed(relayLabel, e))
+            client.openLeg(PathRace.Leg.Punch)
+        }
+        return finish(decision, pairingCode, plan.target, client, raw)
+    }
+
+    /** 同链路（或判不出来）的候选：先打洞，再让直连与中继并拨。 */
+    private fun directFirst(
+        plan: SessionPath.Plan.DirectFirst,
+        decision: SessionTransport.Decision,
+        pairingCode: String?,
+        udpOffer: P2pChannel.Offer?,
+        relayTargets: List<RelayTargets.Candidate>,
+        onProgress: ((String) -> Unit)?,
+    ): Opened {
+        val target = plan.target
+        val directLabel = "${target.addr}:${target.port}"
+        val directClient = newClient(
+            decision, pairingCode, target, null, plan.dialTimeoutMs, udpOffer, relayTargets,
+        )
+        var punchFailure: String? = null
+        if (udpOffer != null) {
+            onProgress?.invoke(ConnectProgress.punchTrying(directLabel))
+            val punched = runCatching { directClient.openLeg(PathRace.Leg.Punch) }
+            if (punched.isSuccess) {
+                return finish(
+                    decision,
+                    pairingCode,
+                    target,
+                    directClient,
+                    punched.getOrThrow(),
+                    raced = "path=punch winner=punch",
+                )
+            }
+            punchFailure = directClient.udpFallbackLine ?: punched.exceptionOrNull().toString()
+            onProgress?.invoke(ConnectProgress.punchFailed(punchFailure))
+        }
+        val grant = plan.relayFallback
+        if (grant == null) {
+            val raw = directClient.openLeg(PathRace.Leg.Direct)
+            return finish(decision, pairingCode, target, directClient, raw)
+        }
+        val relayLabel = "${grant.addr}:${grant.port}"
+        val relayClient = newClient(
+            decision, pairingCode, target, grant, plan.dialTimeoutMs, udpOffer, relayTargets,
+        )
+        onProgress?.invoke(ConnectProgress.racing(directLabel, relayLabel))
+        val won = try {
+            PathRace.run(
+                attempts = listOf(
+                    PathRace.Attempt(PathRace.Leg.Direct) { directClient.openLeg(PathRace.Leg.Direct) },
+                    PathRace.Attempt(PathRace.Leg.Relay, RELAY_HEAD_START_MS) {
+                        relayClient.openLeg(PathRace.Leg.Relay)
+                    },
+                ),
+                isFatal = { !SessionPath.isConnectivityFailure(it) },
+                close = { socket -> runCatching { socket.close() } },
+            )
+        } catch (e: PathRace.Failed) {
+            // 两条都不通：把**每条腿的原因**都带上，界面才分得清"直连不通"与"中继也不通"。
+            throw IOException(ConnectProgress.allLegsFailed(directLabel, relayLabel, e.steps.map { it.line() }), e.cause)
+        }
+        Log.i(TAG, won.summary())
+        val directFailure = won.step(PathRace.Leg.Direct)?.takeIf { it.event == "failed" }
+        val directReason = directFailure?.detail ?: "直连没有先接上"
+        if (won.leg == PathRace.Leg.Relay) {
+            onProgress?.invoke(ConnectProgress.directFailed(directLabel, relayLabel, directReason))
+        }
+        val client = if (won.leg == PathRace.Leg.Relay) relayClient else directClient
+        // 打洞跑在直连那个实例上：赢的是中继时要把那行失败搬过来，否则界面说不出打洞为什么没成。
+        client.noteUdpFallback(punchFailure)
+        val fallback = if (won.leg == PathRace.Leg.Relay) {
+            "$directLabel 不通（${shortReason(directReason)}）"
+        } else {
+            null
+        }
+        try {
+            return finish(decision, pairingCode, target, client, won.value, fallback = fallback, raced = won.summary())
+        } catch (e: Exception) {
+            // 直连赢了传输、但会话 TLS 没成：只有连接类失败才换中继。中继那条腿若已经拨过
+            // 又让位，票据是一次性的，**不重拨**（重拨只会拿到 bad_token，把真原因盖掉）。
+            val relayAlreadyDialed = won.step(PathRace.Leg.Relay)?.event in setOf("started", "abandoned")
+            if (won.leg != PathRace.Leg.Direct || relayAlreadyDialed || !SessionPath.isConnectivityFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, SessionPath.fallbackLine(directLabel, relayLabel, e))
+            onProgress?.invoke(ConnectProgress.directFailed(directLabel, relayLabel, e.toString()))
+            val raw = relayClient.openLeg(PathRace.Leg.Relay)
+            return finish(
+                decision,
+                pairingCode,
+                target,
+                relayClient,
+                raw,
+                fallback = "$directLabel 不通（${e.javaClass.simpleName}）",
+                raced = won.summary(),
+            )
+        }
+    }
+
+    /** `java.net.ConnectException: Connection refused` → `ConnectException`（面板只放类型）。 */
+    private fun shortReason(detail: String): String =
+        detail.substringBefore(':').substringAfterLast('.').ifBlank { "连接失败" }
+
+    /** 明文与多 pin 的旧顺序（一条腿一条腿来），保留原语义。 */
+    private fun openPlannedSequential(
+        plan: SessionPath.Plan,
+        decision: SessionTransport.Decision,
+        pairingCode: String?,
+        udpOffer: P2pChannel.Offer?,
+        relayTargets: List<RelayTargets.Candidate>,
+        onProgress: ((String) -> Unit)?,
     ): Opened = when (plan) {
         is SessionPath.Plan.Unreachable -> throw IOException(plan.reason)
-        is SessionPath.Plan.RelayFirst -> open(
-            candidate = plan.target,
-            configuredPins = configuredPins,
-            typedPin = typedPin,
-            fromLookup = fromLookup,
-            pairingCode = pairingCode,
-            allowPlaintext = allowPlaintext,
-            relay = plan.endpoint,
-            directConnectTimeoutMs = plan.dialTimeoutMs,
-            udpOffer = udpOffer,
-            relayTargets = relayTargets,
-        )
+        is SessionPath.Plan.RelayFirst -> {
+            onProgress?.invoke(
+                ConnectProgress.relayFirst(
+                    "${plan.target.addr}:${plan.target.port}",
+                    "${plan.endpoint.addr}:${plan.endpoint.port}",
+                ),
+            )
+            val client = newClient(
+                decision, pairingCode, plan.target, plan.endpoint, plan.dialTimeoutMs, udpOffer, relayTargets,
+            )
+            client.connect()
+            finish(decision, pairingCode, plan.target, client, null)
+        }
         is SessionPath.Plan.DirectFirst -> {
-            val candidate = plan.target
-            val directTarget = "${candidate.addr}:${candidate.port}"
+            val directTarget = "${plan.target.addr}:${plan.target.port}"
+            val directClient = newClient(
+                decision, pairingCode, plan.target, null, plan.dialTimeoutMs, udpOffer, relayTargets,
+            )
             try {
-                open(
-                    candidate = candidate,
-                    configuredPins = configuredPins,
-                    typedPin = typedPin,
-                    fromLookup = fromLookup,
-                    pairingCode = pairingCode,
-                    allowPlaintext = allowPlaintext,
-                    relay = null,
-                    directConnectTimeoutMs = plan.dialTimeoutMs,
-                    udpOffer = udpOffer,
-                )
+                directClient.connect()
+                finish(decision, pairingCode, plan.target, directClient, null)
             } catch (e: Exception) {
                 val grant = plan.relayFallback
                 if (grant == null || !SessionPath.isConnectivityFailure(e)) throw e
                 Log.w(TAG, SessionPath.fallbackLine(directTarget, "${grant.addr}:${grant.port}", e))
-                val relayed = open(
-                    candidate = candidate,
-                    configuredPins = configuredPins,
-                    typedPin = typedPin,
-                    fromLookup = fromLookup,
-                    pairingCode = pairingCode,
-                    allowPlaintext = allowPlaintext,
-                    relay = grant,
-                    directConnectTimeoutMs = plan.dialTimeoutMs,
-                    udpOffer = udpOffer,
-                    relayTargets = relayTargets,
+                val relayClient = newClient(
+                    decision, pairingCode, plan.target, grant, plan.dialTimeoutMs, udpOffer, relayTargets,
                 )
-                Opened(
-                    client = relayed.client,
-                    label = relayed.label,
-                    route = relayed.route,
-                    badge = relayed.badge,
-                    srp = relayed.srp,
+                relayClient.connect()
+                finish(
+                    decision,
+                    pairingCode,
+                    plan.target,
+                    relayClient,
+                    null,
                     fallback = "$directTarget 不通（${e.javaClass.simpleName}）",
                 )
             }
+        }
+    }
+
+    private fun decide(
+        configuredPins: List<String>,
+        typedPin: String,
+        allowPlaintext: Boolean,
+        fromLookup: String?,
+        pairingCode: String?,
+    ): SessionTransport.Decision = SessionTransport.decide(
+        configured = configuredPins,
+        typed = typedPin,
+        allowPlaintext = allowPlaintext,
+        fromLookup = fromLookup,
+        pairingCode = pairingCode,
+    )
+
+    /** 只造客户端、不连：竞速里每条腿各有一个实例，输的那条连同它的字段一起丢掉。 */
+    private fun newClient(
+        decision: SessionTransport.Decision,
+        pairingCode: String?,
+        candidate: Candidate,
+        relay: RelayEndpoint?,
+        connectTimeoutMs: Int,
+        udpOffer: P2pChannel.Offer?,
+        relayTargets: List<RelayTargets.Candidate>,
+    ): SessionClient = when (decision.mode) {
+        SessionTransport.Mode.Refused ->
+            throw RefusedException(decision.error ?: "会话通道没有可信身份")
+        SessionTransport.Mode.Deferred ->
+            throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
+        SessionTransport.Mode.PlaintextDev -> SessionClient(
+            candidate.addr,
+            candidate.port,
+            relay = relay,
+            connectTimeoutMs = connectTimeoutMs,
+            udpOffer = udpOffer,
+        )
+        SessionTransport.Mode.TlsUnpinned -> SessionClient(
+            candidate.addr,
+            candidate.port,
+            pairingCode = pairingCode,
+            relay = relay,
+            connectTimeoutMs = connectTimeoutMs,
+            udpOffer = udpOffer,
+            relayTargets = relayTargets,
+        )
+        SessionTransport.Mode.Tls -> SessionClient(
+            candidate.addr,
+            candidate.port,
+            pinHex = decision.pins.first(),
+            relay = relay,
+            connectTimeoutMs = connectTimeoutMs,
+            udpOffer = udpOffer,
+            relayTargets = relayTargets,
+        )
+    }
+
+    /** 在赢家那条原始流上完成 TLS + SRP，并组装 [Opened]。 */
+    private fun finish(
+        decision: SessionTransport.Decision,
+        pairingCode: String?,
+        candidate: Candidate,
+        client: SessionClient,
+        /** 已经建好但**还没跑会话 TLS**的原始流；null = 这个客户端自己 `connect()` 过了。 */
+        raw: Socket? = null,
+        fallback: String? = null,
+        raced: String? = null,
+    ): Opened {
+        // 竞速只决定"哪条腿的传输先可用"，会话 TLS / pin / SRP 仍然只在赢家上跑一次。
+        if (raw != null) client.establishOn(raw)
+        val route = SessionRoute.classify(
+            viaRelay = client.viaRelay,
+            candidateKind = candidate.kind,
+            addr = candidate.addr,
+            metaSent = client.routeMetaSent,
+        )
+        return try {
+            Opened(
+                client = client,
+                label = labelFor(decision.mode, client, route),
+                route = route,
+                badge = decision.badge,
+                srp = runSrp(client, pairingCode),
+                fallback = fallback,
+                raced = raced,
+            )
+        } catch (e: Exception) {
+            try { client.close() } catch (_: Exception) { }
+            throw e
         }
     }
 
