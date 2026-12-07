@@ -93,23 +93,13 @@ class StunTargetsTest {
     fun punchedLineNamesTheStunTarget() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        io.onSend = reply@ { sent ->
-            val bytes = sent.bytes
-            if (bytes.size == Stun.HEADER_BYTES && bytes[1] == 0x01.toByte()) {
-                val txid = bytes.copyOfRange(8, 20)
-                if (sent.port == 3478) {
-                    io.replyAfter(10, stunSuccess(txid, "198.51.100.5", 62000, other = "203.0.113.200:3479"))
-                } else {
-                    io.replyAfter(10, stunSuccess(txid, "198.51.100.5", 62000))
-                }
-            } else {
-                val punch = P2pWire.decodePunchDatagram(bytes, expectedTicket = 0x51L)
-                if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
-                    io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 3, 0x51L),
-                        "203.0.113.77", 51000)
-                    io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, 0x51L),
-                        "203.0.113.77", 51000)
-                }
+        answerStun(io) { sent ->
+            val punch = P2pWire.decodePunchDatagram(sent.bytes, expectedTicket = 0x51L)
+            if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
+                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 3, 0x51L),
+                    "203.0.113.77", 51000)
+                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, 0x51L),
+                    "203.0.113.77", 51000)
             }
             Unit
         }

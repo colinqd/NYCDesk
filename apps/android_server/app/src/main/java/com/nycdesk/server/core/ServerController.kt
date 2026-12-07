@@ -30,7 +30,7 @@ data class ServerLaunch(
     val ipv6: Boolean,
     val workDir: File,
     val env: Map<String, String>,
-    val advertisedHost: String,
+    val advertisedHost: String?,
 )
 
 sealed class StartOutcome {
@@ -98,11 +98,12 @@ class ServerController(
         }
         PortChecks.warnings(probe, ports, launch.ipv6).forEach { log.append(LOG_SOURCE_APP, "注意：$it") }
 
-        val steps = listOf(
-            Step("signaling", launch.plan.signaling, READY_SIGNALING),
-            Step("relay", launch.plan.relay, READY_RELAY),
-            Step("muxd", launch.plan.muxd, READY_MUXD),
-        )
+        val steps = buildList {
+            add(Step("signaling", launch.plan.signaling, READY_SIGNALING))
+            // 中继是可选的：没配对外入口时它不启动（入口也不带 -relay），但服务器照样可用。
+            launch.plan.relay?.let { add(Step("relay", it, READY_RELAY)) }
+            add(Step("muxd", launch.plan.muxd, READY_MUXD))
+        }
         for (step in steps) {
             state = ServerState.Starting(step.name)
             val monitor = Monitor(step.name, step.readyToken)
@@ -126,9 +127,14 @@ class ServerController(
             }
         }
         state = ServerState.Running
+        val relayLine = if (launch.plan.relayEnabled) {
+            "中继下发地址 ${launch.plan.advertisedHost}:${launch.plan.advertisedPort}（入口已开 -relay → 127.0.0.1:${ports.relay}）"
+        } else {
+            "中继未启用（没有配置对外入口）"
+        }
         log.append(
             LOG_SOURCE_APP,
-            "运行中：入口 ${PortChecks.wildcardHost(launch.ipv6)}:${ports.entry}，中继下发地址 ${launch.advertisedHost}:${ports.entry}",
+            "运行中：入口 ${PortChecks.wildcardHost(launch.ipv6)}:${ports.entry}，$relayLine",
         )
         return StartOutcome.Started
     }

@@ -74,6 +74,8 @@ object SessionChannel {
         directConnectTimeoutMs: Int = CandidateRouting.WAN_DIAL_TIMEOUT_MS,
         /** 打洞参数；null = 这次不试打洞（既有路径一行未改）。 */
         udpOffer: P2pChannel.Offer? = null,
+        /** 中继候选链（广告地址 → 本次会话已验证的信令入口）；空 = 只拨授权里的地址。 */
+        relayTargets: List<RelayTargets.Candidate> = emptyList(),
     ): Opened {
         val decision = SessionTransport.decide(
             configured = configuredPins,
@@ -109,9 +111,10 @@ object SessionChannel {
                     relay = relay,
                     connectTimeoutMs = directConnectTimeoutMs,
                     udpOffer = udpOffer,
+                    relayTargets = relayTargets,
                 ).also { it.connect() }
             SessionTransport.Mode.Tls ->
-                connectPinned(decision.pins, candidate, relay, directConnectTimeoutMs, udpOffer)
+                connectPinned(decision.pins, candidate, relay, directConnectTimeoutMs, udpOffer, relayTargets)
         }
         // 路由的判据在 SessionRoute：这里只把**本端确实知道的三件事**交过去 ——
         // 是否走了中继前导、候选是不是被控端自己的本机地址、本端有没有真的设 ALPN/SNI。
@@ -160,6 +163,8 @@ object SessionChannel {
         allowPlaintext: Boolean,
         /** 打洞参数；null = 这次不试打洞（既有路径一行未改）。 */
         udpOffer: P2pChannel.Offer? = null,
+        /** 中继候选链（[RelayTargets.chain]）；只有走中继那两支用它。 */
+        relayTargets: List<RelayTargets.Candidate> = emptyList(),
     ): Opened = when (plan) {
         is SessionPath.Plan.Unreachable -> throw IOException(plan.reason)
         is SessionPath.Plan.RelayFirst -> open(
@@ -172,6 +177,7 @@ object SessionChannel {
             relay = plan.endpoint,
             directConnectTimeoutMs = plan.dialTimeoutMs,
             udpOffer = udpOffer,
+            relayTargets = relayTargets,
         )
         is SessionPath.Plan.DirectFirst -> {
             val candidate = plan.target
@@ -202,6 +208,7 @@ object SessionChannel {
                     relay = grant,
                     directConnectTimeoutMs = plan.dialTimeoutMs,
                     udpOffer = udpOffer,
+                    relayTargets = relayTargets,
                 )
                 Opened(
                     client = relayed.client,
@@ -222,6 +229,7 @@ object SessionChannel {
         relay: RelayEndpoint?,
         directConnectTimeoutMs: Int,
         udpOffer: P2pChannel.Offer?,
+        relayTargets: List<RelayTargets.Candidate>,
     ): SessionClient {
         var lastPinError: Exception? = null
         for (pin in pins) {
@@ -232,6 +240,7 @@ object SessionChannel {
                 relay = relay,
                 connectTimeoutMs = directConnectTimeoutMs,
                 udpOffer = udpOffer,
+                relayTargets = relayTargets,
             )
             try {
                 client.connect()

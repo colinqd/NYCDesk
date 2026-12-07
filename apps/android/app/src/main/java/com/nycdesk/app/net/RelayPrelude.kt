@@ -93,21 +93,18 @@ object RelayPrelude {
         endpoint: RelayEndpoint,
         timeoutMs: Int,
         nowMs: Long = System.currentTimeMillis(),
+        opener: (String, Int, Int) -> Socket = ::connectTcp,
     ): Socket {
         endpoint.requireComplete()
         if (endpoint.isExpired(nowMs)) {
             throw RelayException.GrantExpired(endpoint.addr, endpoint.port)
         }
-        val socket = Socket()
+        val socket = try {
+            opener(endpoint.addr, endpoint.port, timeoutMs)
+        } catch (e: IOException) {
+            throw RelayException.Unavailable(endpoint.addr, endpoint.port, e)
+        }
         try {
-            // 缓冲在 connect 之前设：中继这条路上就这么一段 TCP（前导与 TLS 都走它），
-            // 一颗 120 KB 的 IDR 要一个窗口装得下（见 [LinkTuning]）。
-            LinkTuning.apply(socket)
-            try {
-                socket.connect(InetSocketAddress(endpoint.addr, endpoint.port), timeoutMs)
-            } catch (e: IOException) {
-                throw RelayException.Unavailable(endpoint.addr, endpoint.port, e)
-            }
             socket.soTimeout = timeoutMs
             socket.tcpNoDelay = true
             socket.getOutputStream().apply {
@@ -154,6 +151,68 @@ object RelayPrelude {
             try { socket.close() } catch (_: Exception) { }
             throw e
         }
+    }
+
+    /**
+     * 沿候选链拨中继：**广告地址只是其中一个**，两个都不通才报不可用。
+     *
+     * 为什么不能只信广告地址（2026-12-07 现场）：服务端把自己的全局 IPv6 当成中继地址广告
+     * 出来，用户在 5G 上没有到它的路由，而**同一次会话的信令**刚刚经 `<信令主机>:<入口端口>`
+     * 连通过 —— 中继与信令共享入口，那条路在同一秒里是好的。只拨广告地址等于把一条已知
+     * 可用的路扔掉。
+     *
+     * 失败处理的口径：
+     *   * 连不上（拒绝/超时/无路由/DNS）→ 记一条 attempt，换下一个候选；
+     *   * 对面不是中继（`bad_prelude` / `eof_before_paired`）→ 同样换下一个（一个字节的会话都没建立）；
+     *   * 票据类拒绝（replay/superseded/bad_token/role_taken/pair_timeout）→ **立刻失败**，
+     *     换地址重投同一张票只会再被拒一次；过期同样立刻失败。
+     */
+    fun dialAll(
+        endpoint: RelayEndpoint,
+        candidates: List<RelayTargets.Candidate>,
+        timeoutMs: Int,
+        nowMs: Long = System.currentTimeMillis(),
+        opener: (String, Int, Int) -> Socket = ::connectTcp,
+        /** 每失败一跳回调一次：调用方据此把"换过目标"写进日志与面板（不许静默换）。 */
+        onFailed: (RelayTargets.Attempt) -> Unit = {},
+    ): Socket {
+        val targets = candidates.ifEmpty { listOf(RelayTargets.Candidate(endpoint.addr, endpoint.port)) }
+        val attempts = mutableListOf<RelayTargets.Attempt>()
+        for (target in targets) {
+            val one = endpoint.copy(addr = target.addr, port = target.port)
+            val budget = RelayTargets.connectBudgetMs(target, timeoutMs)
+            try {
+                return dial(one, budget, nowMs, opener)
+            } catch (e: RelayException.GrantExpired) {
+                throw e
+            } catch (e: RelayException.Unavailable) {
+                val attempt = RelayTargets.Attempt(target, RelayTargets.classify(e.cause ?: e))
+                attempts += attempt
+                onFailed(attempt)
+            } catch (e: RelayException.Rejected) {
+                if (!RelayTargets.isAddressMismatch(e.reason)) throw e
+                val attempt = RelayTargets.Attempt(target, RelayTargets.FAIL_NOT_RELAY)
+                attempts += attempt
+                onFailed(attempt)
+            }
+        }
+        throw RelayException.Unavailable(
+            addr = targets.first().addr,
+            port = targets.first().port,
+            cause = null,
+            tried = attempts,
+        )
+    }
+
+    /**
+     * 真拨一条 TCP（生产路径）。缓冲在 connect **之前**设：中继这条路上就这么一段 TCP
+     * （前导与 TLS 都走它），一颗 120 KB 的 IDR 要一个窗口装得下（见 [LinkTuning]）。
+     */
+    private fun connectTcp(addr: String, port: Int, timeoutMs: Int): Socket {
+        val socket = Socket()
+        LinkTuning.apply(socket)
+        socket.connect(InetSocketAddress(addr, port), timeoutMs)
+        return socket
     }
 
     /** 读到换行（不含）为止；EOF 返回 null。逐字节读，理由见文件头。 */

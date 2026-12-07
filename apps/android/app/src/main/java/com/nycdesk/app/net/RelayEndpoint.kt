@@ -87,14 +87,25 @@ sealed class RelayException(
             "请重新发起连接以取得新授权",
     )
 
-    /** 拨号阶段就不通：连接被拒、超时、DNS 失败。链路问题，可换网络后重试。 */
+    /**
+     * 拨号阶段就不通：连接被拒、超时、DNS 失败。链路问题，可换网络后重试。
+     *
+     * [tried] 非空时是**候选链**全部失败：这时 message 里必须逐个列出地址与失败类型
+     * （`tried=[2408:…]:8443(no_route),aisvr.asia:8443(timeout)`）——只说"连不上"
+     * 用户无从判断是地址族不对、端口没放行，还是主机名解析不出来。
+     */
     class Unavailable(
         val addr: String,
         val port: Int,
         cause: Throwable?,
+        val tried: List<RelayTargets.Attempt> = emptyList(),
     ) : RelayException(
         code = CODE_UNAVAILABLE,
-        message = "中继暂不可用（$CODE_UNAVAILABLE）：连不上 $addr:$port（${cause?.javaClass?.simpleName ?: "未知原因"}）",
+        message = if (tried.isEmpty()) {
+            "中继暂不可用（$CODE_UNAVAILABLE）：连不上 $addr:$port（${cause?.javaClass?.simpleName ?: "未知原因"}）"
+        } else {
+            "中继暂不可用（$CODE_UNAVAILABLE）：" + RelayTargets.describe(tried)
+        },
         cause = cause,
     )
 

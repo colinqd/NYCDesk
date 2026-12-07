@@ -8,7 +8,9 @@ import com.nycdesk.server.core.LogRing
 import com.nycdesk.server.core.NativeBinaries
 import com.nycdesk.server.core.NetworkAddresses
 import com.nycdesk.server.core.ProcessIdent
+import com.nycdesk.server.core.RelayAdvertisement
 import com.nycdesk.server.core.RelaySecret
+import com.nycdesk.server.core.RelaySelfCheck
 import com.nycdesk.server.core.RuntimeProcessRunner
 import com.nycdesk.server.core.ServerController
 import com.nycdesk.server.core.ServerLaunch
@@ -208,9 +210,22 @@ object ServerRuntime {
         addresses = NetworkAddresses.rank(collectAddresses())
     }
 
-    /** 下发给客户端/中继的 host：用户手填优先，否则自动挑。 */
-    fun advertisedHost(): String =
-        advertisedHostOverride.ifEmpty { NetworkAddresses.preferred(addresses).orEmpty() }
+    /**
+     * 中继广告地址的判定（**只认用户配置的对外入口**）。
+     *
+     * 为什么会这样改（2026-12-07 现场）：上一版在没配置时自动挑「最像对外的本机地址」，
+     * 于是把手机自己的全局 IPv6 下发给了客户端，从 5G 拨它直接 NoRouteToHost。
+     * 本机地址不是别人能拨到的地址 —— 没配就关掉中继，而不是猜一个。
+     */
+    fun relayDecision(): RelayAdvertisement.Decision =
+        RelayAdvertisement.resolve(advertisedHostOverride, addresses, ports.entry)
+
+    /** 界面上「中继广告地址」那一行的文字。 */
+    fun relayAdvertisementText(): String = when (val decision = relayDecision()) {
+        is RelayAdvertisement.Decision.Advertise ->
+            "${decision.host}:${decision.port}（${decision.warnings.size} 条提示）"
+        is RelayAdvertisement.Decision.Disabled -> "未配置（中继关闭）"
+    }
 
     fun reachabilityWarning(): String? = NetworkAddresses.reachabilityWarning(addresses)
 
@@ -226,13 +241,26 @@ object ServerRuntime {
         val path = paths ?: error("ServerRuntime 未初始化")
         val bin = binaries ?: error("ServerRuntime 未初始化")
 
-        val host = advertisedHost()
         val ipv6 = ipv6WildcardUsable()
-        if (host.isEmpty()) {
-            val message = "找不到可对外的地址：先连上 Wi-Fi 或等蜂窝网络就绪；" +
-                "也可以在上面手填一个地址再启动。"
-            lastError = message
-            return StartOutcome.Rejected(message)
+        val decision = relayDecision()
+        val advertised: RelayAdvertisement.Decision.Advertise? = when (decision) {
+            is RelayAdvertisement.Decision.Advertise -> decision
+            is RelayAdvertisement.Decision.Disabled -> {
+                notes = notes + decision.reason
+                log.append("app", "event=relay_disabled reason=${decision.reason}")
+                null
+            }
+        }
+        advertised?.warnings?.forEach {
+            notes = notes + it
+            log.append("app", "event=relay_advertise_warning detail=$it")
+        }
+        if (advertised != null) {
+            log.append(
+                "app",
+                "event=relay_advertise host=${advertised.host} port=${advertised.port} " +
+                    "(source=${if (advertisedHostOverride.isBlank()) "default" else "user"})",
+            )
         }
 
         val missingBinaries = listOf(bin.muxd, bin.signaling, bin.relay, bin.cert)
@@ -272,12 +300,12 @@ object ServerRuntime {
         }
 
         val launch = ServerLaunch(
-            plan = LaunchPlans.plan(bin, path, ports, host, ipv6),
+            plan = LaunchPlans.plan(bin, path, ports, advertised?.host, advertised?.port, ipv6),
             ports = ports,
             ipv6 = ipv6,
             workDir = path.workDir,
             env = mapOf(LaunchPlans.RELAY_SECRET_ENV to secret),
-            advertisedHost = host,
+            advertisedHost = advertised?.host,
         )
         val outcome = controller?.start(launch) ?: StartOutcome.Failed("控制器未初始化")
         if (outcome is StartOutcome.Rejected) {
@@ -290,6 +318,43 @@ object ServerRuntime {
 
     fun stop() {
         controller?.stop()
+    }
+
+    /**
+     * 中继自检：本机 → 入口 → relay，以及 本机 → 公网入口。
+     *
+     * 两条的目的不同：本机那条只验「muxd 的首字节分流 + relay 进程」；公网那条验整条外网路径。
+     * 公网那条从手机内部发起时可能被 NAT 回环（hairpin）挡住而假失败 —— 结论里会写明。
+     * 调用方放到后台线程（每条最多 3 秒超时）。
+     */
+    fun selfCheck(): List<String> {
+        init(appContext ?: return listOf("未初始化"))
+        val entry = ports.entry
+        val check = RelaySelfCheck()
+        val lines = mutableListOf<String>()
+
+        val local = check.probe("127.0.0.1", entry)
+        lines += "本机 127.0.0.1:$entry → ${local.describe()}"
+        log.append("relay", "event=relay_selfcheck target=127.0.0.1:$entry result=${local.describe()}")
+
+        when (val decision = relayDecision()) {
+            is RelayAdvertisement.Decision.Advertise -> {
+                val public = check.probe(decision.host, decision.port)
+                lines += "公网 ${decision.host}:${decision.port} → ${public.describe()}"
+                if (!public.succeeded()) {
+                    lines += "（公网那条从手机内部发起：部分路由器不支持 NAT 回环，失败不等于外网不可用）"
+                }
+                log.append(
+                    "relay",
+                    "event=relay_selfcheck target=${decision.host}:${decision.port} result=${public.describe()}",
+                )
+            }
+            is RelayAdvertisement.Decision.Disabled -> {
+                lines += "公网：未配置对外入口，中继关闭（此路不验）"
+                log.append("relay", "event=relay_selfcheck_skipped reason=no_advertised_entry")
+            }
+        }
+        return lines
     }
 
     private fun generateCertificate(argv: List<String>): String? {

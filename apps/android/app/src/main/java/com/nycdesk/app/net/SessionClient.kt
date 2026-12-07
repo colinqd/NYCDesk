@@ -129,6 +129,11 @@ class SessionClient(
      * 失败则回落下面原有的 TCP/中继路径，并把**卡在哪一级**写进 [udpFallbackLine]。
      */
     private val udpOffer: P2pChannel.Offer? = null,
+    /**
+     * 中继候选链（[RelayTargets.chain]）：广告地址只是第一个，后面还跟着本次会话**已经验证过**
+     * 的信令入口。空 = 只拨授权里的那个地址（旧的单目标行为）。
+     */
+    private val relayTargets: List<RelayTargets.Candidate> = emptyList(),
 ) : Closeable, MediaLink {
     private var socket: Socket? = null
 
@@ -149,6 +154,15 @@ class SessionClient(
 
     /** 打洞阶段量到的往返 RTT（毫秒；0 = 没量到）。面板那一行 `rtt=` 用它。 */
     var udpPunchRttMs: Long = 0
+        private set
+
+    /**
+     * 中继候选链里被跳过的那些地址（`relay=tried=[2408:…]:8443(no_route)`）。
+     *
+     * null = 第一个就通（没有换目标）。面板要显示它：静默换目标会让"地址族不对"和
+     * "端口没放行"看起来一样，而这两件事的处置完全不同。
+     */
+    var relayTriedLine: String? = null
         private set
 
     /** 打洞成功时面板/日志的那一行（含 srflx、映射行为、初始 RTO 与"是否更快"的对照）。 */
@@ -625,7 +639,24 @@ class SessionClient(
     private fun openTcpTransport(): Socket {
         val grant = relay
         if (grant != null) {
-            val relayed = RelayPrelude.dial(grant, timeoutMs)
+            // 候选链：广告地址 → 信令入口。只信广告地址的那一版在服务端广告全局 IPv6 时
+            // 直接 NoRouteToHost，而同一秒里信令经入口端口是通的（2026-12-07 现场）。
+            val skipped = mutableListOf<RelayTargets.Attempt>()
+            val relayed = RelayPrelude.dialAll(
+                grant,
+                relayTargets,
+                timeoutMs,
+                onFailed = { attempt ->
+                    skipped += attempt
+                    android.util.Log.w(
+                        "nycdesk",
+                        "relay_try " + attempt.candidate.text() + " failed=" + attempt.failure,
+                    )
+                },
+            )
+            if (skipped.isNotEmpty()) {
+                relayTriedLine = "relay=" + RelayTargets.describe(skipped)
+            }
             viaRelay = true
             return relayed
         }
