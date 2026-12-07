@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7c3cedf60e766e88",
-          "value": 19515,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "794431174e781c0d",
+          "value": 19675,
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "abs_headroom": {
-          "digest": "a05198938c6ca8cd",
-          "value": 509,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "bd3a797ba9489389",
+          "value": 528,
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bff2d91f6c6fde77",
-          "value": 19006,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "7c73b217e40e18dd",
+          "value": 19147,
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "files": {
-          "digest": "1bde41ce9b4fccbf",
-          "value": 898,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "a5ccb1c538e34663",
+          "value": 911,
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3c4ade92c6c25193",
-          "value": "824b721447eccab6dd56377d64384fd05733197ba4df91e662d084a3d5130cc8",
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "33cfc196f83009ba",
+          "value": "184b034ed9286ffaab9a4e0826ce706fd1a69d01522639d02864fc03efd7426c",
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "46d9e14af686f594",
-          "value": 1301018,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "cbad4a207c6293ea",
+          "value": 1311641,
+          "why": "NYCD-163 代码变更后按 dupcheck --update-baseline 刷新 dup 棘轮基线（dup 19147 / cap 19675 / headroom 528），无阈值变更"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
