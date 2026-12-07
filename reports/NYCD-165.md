@@ -1,6 +1,7 @@
 # NYCD-165 重复代码去重：余量 19 → 1140
 
-- 分支：`feat/NYCD-165-dedup` @ **`8c379880`**（3 个提交），起点 main **`aacd061e`**
+- 分支：`feat/NYCD-165-dedup`，起点 main **`aacd061e`**；**源码 head `f386f4c9`**，其后只有收尾提交（基线/lock/指标/本报告）。
+  分支 head 以 `git log -1` 为准（本报告每改一次就会多一个只动文档的提交）。
 - 范围：只动重复段所在文件 + 新增 3 个 helper（`common/path_util.hpp`、`win_media/win_text.hpp`、`internal/testkey/`）
 - 阈值：**一个数字都没改**（`rules.toml` 未动；`rules.lock.json` 只是随基线重签）
 - 断言：**一条都没删**；测试数与基线逐项相同
@@ -13,7 +14,7 @@
 | | dup / total | ratio | cap | headroom | input_digest |
 |---|---|---|---|---|---|
 | main `aacd061e` | **19944** / 1330861 | 1.50% | 19963 | **19**（YELLOW） | `d2a00d5f9737` |
-| 本分支 head `8c379880` | **18811** / 1330035 | 1.41% | 19951 | **1140** | `30bcd3de8fa3` |
+| 本分支（源码 head `f386f4c9`） | **18811** / 1330035 | 1.41% | 19951 | **1140** | `30bcd3de8fa3` |
 
 - 重复 token 少 **1133**；总 token 少 **826**（抽公共段没有虚增分母，cap 因此只降了 12）。
 - 目标「headroom ≥ 600」达成，余量 1140 ≥ 600，且 ≥ 200 的 YELLOW 线，门禁从 YELLOW 回到 PASS。
@@ -84,6 +85,7 @@
 | `ba6e1904` | 8 处公共段 + 3 个新 helper + 基线/lock 首次刷新 |
 | `f386f4c9` | 补回 `DefaultAppDataDirectory` 的「为什么不用 getenv」注释（抽 `Utf8FromWide` 时被连带删掉，它解释的是调用点而不是被抽走的实现） |
 | `8c379880` | 收尾：`dupcheck --update-baseline` + `rules_guard --update-lock`（阈值未动），`reports/stage-b-metrics.md` 随 metrics 门禁刷新 |
+| `df4aaa57` 及其后 | 只动 `reports/NYCD-165.md`（本文件） |
 
 ## 5. 根因（为什么余量会被吃到 19）
 
