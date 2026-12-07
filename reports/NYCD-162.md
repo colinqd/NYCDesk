@@ -627,3 +627,99 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run \
 # dry_run=yes + would_replace=… -> …（单元 …）+ would_restart=…
 # exit=10（有新版）或 0（已最新）
 ```
+
+# 第六批（2026-12-07，归档前最后一步）：切出 0.4.1，供生产首次真 `--apply`
+
+改动只有一个语义变更：仓库根 `VERSION` `0.4.0 → 0.4.1`（当前 main 内容原样，作为自升级的第一个
+真实受验版本）。其余是本节的报告与两处文档（§2.6 发布五步、runbook 的"发布目录不随重装清除"）。
+
+## 产物（绝对路径，本机）
+
+`C:/Users/DHL/.capy/work/nycd162-0.4.1/upgrade/`
+
+| 文件 | sha256 | 用途 |
+|---|---|---|
+| `manifest.unsigned.json` | `31f5670e4677347d1859e5827408216ab11cec77696866967a7d132d5398a7ab` | **Captain 用发布私钥签名**的输入 |
+| `nycdesk-server-0.4.1-linux-amd64.tar.gz` | `47cfb1494316dde59aecce362a1282637281a0761a00f418bc56e58e8f4d2f9c` | amd64 产物（6 514 073 字节） |
+| `nycdesk-server-0.4.1-linux-arm64.tar.gz` | `a53dde5610a25496fbdf0c4e9893cbf71b39ca69f2fe0303de8d5d7fef048667` | arm64 产物（5 867 641 字节） |
+| `manifest.json` | `58a23856eedfb17c291cfbc9121fba2cb278268d8198dc647e64fd6c9d5fd83c` | ⚠️ **用本线程临时测试密钥签的，只用于验证通路，绝不能发布** |
+| `upgrade-pub.pem` | `a406793cb392fe13417b1adf35079377a6cad55afffa4038d762f5e014c56fbe` | 上面那把临时密钥的公钥（同一条说明） |
+
+部署包（`dist/signaling-deploy/`，`.gitignore` 覆盖）关键行：
+
+```
+commit=735abcb7
+app_version=0.4.1
+arch=amd64 arm64
+```
+
+**未签名清单内容**（逐字）：
+
+```json
+{"schema":1,"channel":"prod","version":"0.4.1","released_at":"2026-12-07T03:51:50Z","min_from_version":"0.4.0","signing_key_id":"nycd-upgrade-thread-test","artifacts":[{"platform":"linux-amd64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-amd64.tar.gz","sha256":"47cfb149…","size":6514073},{"platform":"linux-arm64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-arm64.tar.gz","sha256":"a53dde56…","size":5867641}]}
+```
+
+注意 `signing_key_id` 是临时值 `nycd-upgrade-thread-test`：**Captain 重签时必须换成发布 key_id**
+（例如 `nycd-upgrade-2026a`），签完 `upgrade-verify` 复核一次。
+
+## 证据
+
+1. **二进制 `--version`（amd64，WSL 里真执行）**：
+
+```
+signaling-linux-amd64        signaling-linux 0.4.1
+muxd-linux-amd64             muxd 0.4.1
+nycdesk-relay-linux-amd64    relay 0.4.1
+nycdesk-upgrade-linux-amd64  nycdesk-upgrade 0.4.1
+```
+
+arm64 的四个二进制在 amd64 主机上**跑不了**（`Exec format error`，exit 126），只做了内嵌字符串核对
+（每个文件里 `0.4.1` 命中 1 次）+ 同一构建脚本、同一 `VERSION` 注入；要真执行需要 arm64 机器。
+
+2. **tarball 结构**：`bin/`（三个二进制）+ `SHA256SUMS` + `VERSION`，`VERSION` 内是 `app_version=0.4.1`；
+   脚本自己用包内 `SHA256SUMS` 复核过成员。
+
+3. **`--min-from 0.4.0` 的判定**（`manifesttool upgrade-verify`，每个平台各一次；临时密钥）：
+
+```
+installed=0.4.0 -> OK version=0.4.1 platform=linux-amd64 upgrade=true  sha256=47cfb149… size=6514073
+installed=0.4.1 -> OK version=0.4.1 platform=linux-amd64 upgrade=false sha256=47cfb149… size=6514073
+（打包脚本对 linux-arm64 同样打印 `upgrade=true`，见上一节的原始输出）
+```
+
+即 0.4.0 → 0.4.1 判「可升级」，同版本重跑判「已最新」（幂等，不会反复重启服务）。
+
+## 文档
+
+- `docs/signaling-upgrade.md` §2.6「发布一个版本（0.4.1 真实走过的五步）」：
+  改 `VERSION` → `build-deploy.sh --arch both` → `build-upgrade-bundle.sh` → 发布私钥签
+  `manifest.json` → 放 `/var/lib/nycdesk/upgrade/` → `--apply --dry-run` → `--apply`，
+  每步后面括号里写它的"看起来成功但没生效"失败模式。
+- `docs/signaling-deploy-runbook.md` §4.1：1) 处补「重装信令**不会**清空发布目录，也不会自动更新其中的
+  清单/产物 —— 发布永远只是往目录里放文件」；出包示例的版本号改成 `<VERSION>` / `<当前线上版本>`。
+
+## 验证（第六批，本分支树）
+
+| 项 | 结果 |
+|---|---|
+| 门禁 `runall.py` | **10/10 PASS**（dup 19944/1332657，cap 19990，headroom 46，**baseline 未动**） |
+| selftest | 44/44 |
+| `gen.py --check` | 12 files（schema_rev=25） |
+
+## 给 Captain 的下一步（签名 → 发布 → 预演 → 真跑）
+
+```bash
+# 1) 用发布私钥重签（key_id 换成发布值）
+go run ./cmd/manifesttool upgrade-sign --key <发布私钥> \
+  --in  C:/Users/DHL/.capy/work/nycd162-0.4.1/upgrade/manifest.unsigned.json \
+  --out C:/Users/DHL/.capy/work/nycd162-0.4.1/upgrade/manifest.json --key-id <发布 key_id>
+# 2) 复核：应打印 upgrade=true（--version 0.4.0）
+go run ./cmd/manifesttool upgrade-verify --manifest …/manifest.json --key-id <发布 key_id> \
+  --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem --platform linux-amd64 --version 0.4.0 --channel prod
+# 3) 放发布目录（两个 tar.gz + manifest.json）
+# 4) --apply --dry-run（期望 exit 10，would_replace 指向 /opt/nycdesk/... 与 /opt/nycdesk/muxd）
+# 5) --apply（会重启三个服务、断开在线会话）
+```
+
+真跑后 `--check` 应回到 `current_version=0.4.1` / `upgrade_available=no`；
+若中途失败：码 4 = 已回滚（看日志可重试一次）、5 = 回滚失败（人工）、6 = 先 `--recover`。

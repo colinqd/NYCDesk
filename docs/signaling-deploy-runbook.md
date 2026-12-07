@@ -271,9 +271,11 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
 # 1) 发布目录：**信令**单元已带 -upgrade-dir /var/lib/nycdesk/upgrade（入口 muxd 不托管：
 #    它不终止 TLS，挂上去只能发明文清单）
 sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade
+#    注意：重装信令**不会**清空这个目录（install-signaling.sh 只 install -d），
+#    也不会自动更新里面的清单/产物 —— 发布永远只是"往目录里放文件"。
 # 2) 打包机上出包（tarball + 签名清单 + 自验）
 bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package dist/signaling-deploy \
-  --version 0.5.0 --base-url https://<入口地址>/upgrade --min-from 0.4.0 \
+  --version <VERSION> --base-url https://<入口地址>/upgrade --min-from <当前线上版本> \
   --key /secure/nycd-upgrade-2026a.key --key-id nycd-upgrade-2026a
 # 3) 把 manifest.json 与 tar.gz 放进发布目录
 scp -i "$KEY" dist/upgrade/manifest.json dist/upgrade/*.tar.gz "$SSH_USER@$HOST:/tmp/upgrade/"

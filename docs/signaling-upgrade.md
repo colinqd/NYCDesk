@@ -278,6 +278,39 @@ dry_run_note=内容与线上相同的文件在真跑时会被跳过（要下载�
 而重启会断掉所有在线会话。要做的话，单元内容就是一条 `--apply` 加 `Restart=no`，
 由运维显式 `systemctl enable --now nycdesk-upgrade.timer`；在那之前升级由人执行。
 
+### 2.6 发布一个版本（0.4.1 真实走过的五步）
+
+按顺序做，别跳步 —— 每一步都有一个"看起来成功但实际没生效"的失败模式（括号里是它）：
+
+1. **改 `VERSION`**（仓库根，唯一真源；`build-deploy.sh` 校验它是 semver 并注入
+   `signaling` / `muxd` / `nycdesk-relay` / `nycdesk-upgrade` 的 `-X main.version`）。
+   忘记改 = 新包里四个二进制的 `--version` 还是旧版本，升级完 `--check` 立刻报"已最新"。
+2. **`bash tools/deploy/aws-ubuntu22/build-deploy.sh --arch both`** → 部署包
+   `dist/signaling-deploy/`：`VERSION` 文件里应有 `commit=<head>` / `app_version=<VERSION>` /
+   `arch=amd64 arm64`。两个架构都打，是为了一份清单能同时登记两个平台（否则 arm64 的机器
+   永远拿不到升级）。
+3. **`bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package dist/signaling-deploy
+   --out dist/upgrade --version <VERSION> --base-url https://<入口>/upgrade
+   --min-from <前一版> --key <发布私钥> --key-id <key_id>`** → 每平台一个 tar.gz +
+   `manifest.unsigned.json`；脚本会用 `upgrade-verify --version <前一版>` 自验"确实判为可升级"
+   （打印 `upgrade=true`）。
+   **清单里是相对 `/upgrade/` 的 https URL 与每个 tarball 的 sha256/size。**
+4. **用发布私钥签 `manifest.json`**（`manifesttool upgrade-sign --key … --in manifest.unsigned.json
+   --out manifest.json --key-id …`），签完再 `upgrade-verify` 复核一次。
+   私钥只在签发机上，不进仓库、不进部署包、不进发布目录。
+5. **放发布目录并预演再真跑**：
+   ```bash
+   sudo install -m 0644 manifest.json nycdesk-server-<ver>-linux-*.tar.gz /var/lib/nycdesk/upgrade/
+   sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run      --manifest https://<入口>/upgrade/manifest.json --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem      --key-id <key_id> --ca /opt/nycdesk/signaling/tls/ca.pem      # 先看预演：0 或 10
+   sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply  …（同上参数）  # 人执行，断会话
+   ```
+   预演的 `would_replace` 与实际替换应逐条对得上；`--apply` 成功打印
+   `applied=yes version=<VERSION> replaced=… restarted=…`，然后 `--check` 应回到
+   `current_version=<VERSION>` / `upgrade_available=no`。
+
+发布目录**不随重装清除**（`install-signaling.sh` 只 `install -d`，不删已有文件）：
+重装信令不会把已发布的清单/产物弄丢，也不会自动更新它们 —— 发布永远是"往目录里放文件"这一件事。
+
 ## 3. 手机端（Android）
 
 ### 3.0 更新服务器的身份（`assets/update-pins.txt`）
