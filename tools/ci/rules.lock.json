@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d87b63ee573d5ee6",
-          "value": 19963,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "52e4f5fe2c508054",
+          "value": 19990,
+          "why": "NYCD-162 第五批：--apply --dry-run。dup tokens 仍是 19944（本批零新增重复块，从 main_test 抽出 upgradeResult 消掉 58-token 块），cap 随总 token 19990，阈值未改"
         },
         "abs_headroom": {
-          "digest": "9400f1b21cb527d7",
-          "value": 19,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "25fc0e7096fc6537",
+          "value": 46,
+          "why": "NYCD-162 第五批：--apply --dry-run。dup tokens 仍是 19944（本批零新增重复块，从 main_test 抽出 upgradeResult 消掉 58-token 块），cap 随总 token 19990，阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
         },
         "files": {
-          "digest": "4779bc407343d916",
-          "value": 918,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "728bf33aab1d32d4",
+          "value": 920,
+          "why": "NYCD-162 第五批：--apply --dry-run。dup tokens 仍是 19944（本批零新增重复块，从 main_test 抽出 upgradeResult 消掉 58-token 块），cap 随总 token 19990，阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "fc02718f4d0e8974",
-          "value": "d2a00d5f9737768b90b9daa077a34b1fb408a9769e4b27cb2c052907dac02580",
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "fd7c8f5985ae45ba",
+          "value": "99c924c141ff066475990778c38018b6e87a459630bfae7e5e9d56851435bd1e",
+          "why": "NYCD-162 第五批：--apply --dry-run。dup tokens 仍是 19944（本批零新增重复块，从 main_test 抽出 upgradeResult 消掉 58-token 块），cap 随总 token 19990，阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "81b8b37202776b7b",
-          "value": 1330861,
-          "why": "NYCD-162 收口：main 前进后 dup 实测 19944/1330861（headroom 19，YELLOW），阈值未改"
+          "digest": "b0ff2c7b81ec053f",
+          "value": 1332657,
+          "why": "NYCD-162 第五批：--apply --dry-run。dup tokens 仍是 19944（本批零新增重复块，从 main_test 抽出 upgradeResult 消掉 58-token 块），cap 随总 token 19990，阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

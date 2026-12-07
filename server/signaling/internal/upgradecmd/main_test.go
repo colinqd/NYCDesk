@@ -88,13 +88,19 @@ func uniform(version string) map[string]string {
 	return map[string]string{"/fake/signaling": version, "/fake/muxd": version, "/fake/relay": version}
 }
 
-func TestCheckReportsUpgradeAvailable(t *testing.T) {
+func upgradeResult(t *testing.T, manifestRef string) Result {
+	t.Helper()
 	key := upgradetest.Key(t)
 	result, err := checker(t, key, signManifest(t, key, "0.5.0", "0.4.0", "linux-amd64"), uniform("0.4.0")).
-		Run(context.Background(), "https://signal.example.com/upgrade/manifest.json")
+		Run(context.Background(), manifestRef)
 	if err != nil {
 		t.Fatalf("检查应通过：%v", err)
 	}
+	return result
+}
+
+func TestCheckReportsUpgradeAvailable(t *testing.T) {
+	result := upgradeResult(t, "https://signal.example.com/upgrade/manifest.json")
 	if !result.Plan.Upgrade || result.Current.String() != "0.4.0" {
 		t.Fatalf("结论不对：%+v", result)
 	}
@@ -226,11 +232,19 @@ func TestMainRefusesPendingUpgrade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "journal.json"), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code := Main("nycdesk-upgrade", []string{
-		"--check", "--install-dir", install, "--manifest", "unused.json", "--key-id", "ignored",
-	})
-	if code != ExitPending {
-		t.Fatalf("有半升级态必须返回 %d，实际 %d", ExitPending, code)
+	// --apply --dry-run 也必须先被半升级态拦住：预演不许绕过"上次没走完"这件事
+	// （它会去读 journal 判断，但绝不改写它）。
+	for _, mode := range [][]string{
+		{"--check"},
+		{"--apply", "--dry-run"},
+	} {
+		// --apply 会在读 journal 之前先建 https 客户端，所以这里得给一个能用的信任锚
+		// （证书内容不重要：半升级态在取清单之前就退出）。
+		args := append(append([]string{}, mode...), "--install-dir", install,
+			"--manifest", "unused.json", "--key-id", "ignored", "--ca", foreignCA(t))
+		if code := Main("nycdesk-upgrade", args); code != ExitPending {
+			t.Fatalf("%v：有半升级态必须返回 %d，实际 %d", mode, ExitPending, code)
+		}
 	}
 }
 

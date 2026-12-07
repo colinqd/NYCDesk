@@ -302,6 +302,8 @@ func Main(name string, args []string) int {
 	relayPath := flags.String("bin-relay", "/usr/local/bin/nycdesk-relay", "中继二进制路径")
 	asJSON := flags.Bool("json", false, "机读输出")
 	allowDowngrade := flags.Bool("allow-downgrade", false, "显式允许降级（默认拒绝；接受它等于接受一次未经解释的回退）")
+	dryRun := flags.Bool("dry-run", false,
+		"与 --apply 一起用：只打印将替换的文件与将重启的单元，不下载、不写 journal、不重启")
 	timeout := flags.Duration("timeout", 15*time.Second, "取清单的超时")
 	if err := flags.Parse(args); err != nil {
 		return ExitUsage
@@ -314,6 +316,12 @@ func Main(name string, args []string) int {
 	}
 	if modes > 1 {
 		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --check / --apply / --recover 只能三选一")
+		return ExitUsage
+	}
+	// --dry-run 单独用是最坏的失败模式：用户以为"只是看一眼"，而它要么什么都不验（像一次 --check），
+	// 要么被后来的人接成一次真 --apply。所以缺 --apply 时直接报用法错，不猜意图。
+	if *dryRun && !*apply {
+		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --dry-run 只能与 --apply 一起用（--apply --dry-run 才是预演）")
 		return ExitUsage
 	}
 	resolvedPlatform := *platform
@@ -414,11 +422,24 @@ func Main(name string, args []string) int {
 		writeRejection(os.Stderr, err, *asJSON)
 		return code
 	}
-	report(result, *asJSON)
+	var preview *applyPreview
+	if *dryRun && result.Plan.Upgrade {
+		options := applyOptions()
+		options.Version = result.Plan.Manifest.Version
+		options.Artifact = result.Plan.Artifact
+		p := previewApply(options)
+		preview = &p
+	}
+	report(result, *asJSON, preview)
 	if !result.Plan.Upgrade {
 		return ExitOK
 	}
 	if !*apply {
+		return ExitUpgrade
+	}
+	if *dryRun {
+		// 预演到此为止：没有下载、没有建 work 目录、没有 journal、没有 restart。
+		// 退出码与 --check 同一个语义（10 = 有可升级版本），脚本可以直接拿它分流。
 		return ExitUpgrade
 	}
 
@@ -525,30 +546,6 @@ func loadKeys(path, keyID string) (*pinmanifest.KeySet, error) {
 		return nil, err
 	}
 	return pinmanifest.NewKeySet([]pinmanifest.Key{key}, nil)
-}
-
-func report(result Result, asJSON bool) {
-	if asJSON {
-		fmt.Printf(`{"current":%q,"components":{%s},"upgrade_available":%t,"version":%q,"platform":%q,"sha256":%q,"size":%d}`+"\n",
-			result.Current.String(), jsonPairs(result.Components), result.Plan.Upgrade,
-			result.Plan.Manifest.Version.String(), result.Plan.Artifact.Platform,
-			result.Plan.Artifact.SHA256, result.Plan.Artifact.Size)
-		return
-	}
-	// 运维在服务器上核对时只看这三行：本机是什么、清单是什么、要不要升。
-	fmt.Printf("current_version=%s    # 本机组件版本（signaling/muxd/relay，必须一致）\n", result.Current)
-	fmt.Printf("manifest_version=%s   # 清单版本 channel=%s platform=%s\n",
-		result.Plan.Manifest.Version, result.Plan.Manifest.Channel, result.Plan.Artifact.Platform)
-	available := "no"
-	if result.Plan.Upgrade {
-		available = "yes"
-	}
-	fmt.Printf("upgrade_available=%s\n", available)
-	fmt.Printf("components=%s\n", jsonPairs(result.Components))
-	if result.Plan.Upgrade {
-		fmt.Printf("artifact=%s\nsha256=%s\nsize=%d\n",
-			result.Plan.Artifact.URL, result.Plan.Artifact.SHA256, result.Plan.Artifact.Size)
-	}
 }
 
 func jsonPairs(values map[string]string) string {
