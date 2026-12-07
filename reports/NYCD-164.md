@@ -1,6 +1,6 @@
 # NYCD-164 P2P 打洞 `InvalidArgument` 根因
 
-- 分支：`feat/NYCD-164-p2p-rootfix`，起点 main `8da2e206`
+- 分支：`feat/NYCD-164-p2p-rootfix` @ **`492036d8`**，起点 main `8da2e206`
 - 范围：只动 `native/`（+ `docs/relay.md`、`reports/`）。没有碰 `apps/`、`server/`、`STATUS.md`。
 - 真机：**没碰任何手机**（按 CREW 2026-12-04 口径）。
 
@@ -209,7 +209,7 @@ exit=0
 
 ## 5. 验证数字（最终 head）
 
-（本节数字由本节末尾的命令实测；head sha 见交付消息。）
+（本节数字在最终 head `492036d8` 上实测。）
 
 | 项 | 结果 |
 | --- | --- |
