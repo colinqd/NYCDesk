@@ -7,6 +7,8 @@ package upgradecmd
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -48,6 +50,10 @@ var (
 	ErrUnversioned         = errors.New("unversioned_component")
 	ErrMixedVersions       = errors.New("mixed_versions")
 	ErrNoComponents        = errors.New("component_missing")
+
+	// ErrCABundle：信任锚读不出来/里面没有证书。与"公钥不可用"同级 —— 配置错误，
+	// 后果是"无法验证任何 https 端点"，处置都在现场，退避重试没用。
+	ErrCABundle = errors.New("ca_bundle_unusable")
 )
 
 // Component 是部署里必须同版本的一套二进制。四件一起换、一起报版本：
@@ -286,6 +292,8 @@ func Main(name string, args []string) int {
 	healthTimeout := flags.Duration("health-timeout", 30*time.Second, "升级后等待健康检查通过的上限")
 	manifestRef := flags.String("manifest", "", "清单地址：https://… 或本机文件路径")
 	pubPath := flags.String("pub", "/opt/nycdesk/signaling/pki/upgrade-pub.pem", "清单验签公钥（P-256 SPKI PEM）")
+	caPath := flags.String("ca", "/opt/nycdesk/signaling/tls/ca.pem",
+		"更新机证书链的信任锚 PEM（私有 CA）。清单与产物都走 https，系统根不认识它；传空串表示用系统根")
 	keyID := flags.String("key-id", "", "清单签发 key_id（默认取公钥的 SPKI 指纹短名不可推断，必须显式给）")
 	channel := flags.String("channel", "prod", "发布渠道：prod|beta")
 	platform := flags.String("platform", "", "覆盖平台（默认按本机 GOOS/GOARCH 推导）")
@@ -323,11 +331,24 @@ func Main(name string, args []string) int {
 		{Name: "muxd-linux-" + arch, Target: *muxdPath, Unit: "nycdesk-muxd"},
 		{Name: "nycdesk-relay-linux-" + arch, Target: *relayPath, Unit: "nycdesk-relay"},
 	}
+	// 清单与产物都在 https 上，而更新机用的是私有 PKI：不开 --ca 时的真实表现是
+	// `x509: certificate signed by unknown authority`（NYCD-162 第三轮缺陷 2）。
+	// 只有"这次真的会发 https 请求"时才把 --ca 当成必需要求 —— 离线看本机路径清单
+	// 不需要信任锚，那里拿它报错只会制造一次假红。
+	trustClient, trustErr := newTLSClient(*caPath, 5*time.Minute)
+	if trustErr != nil {
+		if *apply || strings.HasPrefix(*manifestRef, "https://") {
+			fmt.Fprintf(os.Stderr, "nycdesk-upgrade: %v\n", trustErr)
+			return ExitReject
+		}
+		trustClient = &http.Client{Timeout: 15 * time.Second}
+	}
+
 	applyOptions := func() upgradeapply.Options {
 		return upgradeapply.Options{
 			Files:         files,
 			WorkDir:       workDir,
-			Download:      upgradeapply.HTTPSource(&http.Client{Timeout: 5 * time.Minute}),
+			Download:      upgradeapply.HTTPSource(trustClient),
 			Runner:        upgradeapply.ExecRunner{},
 			HealthTimeout: *healthTimeout,
 			Health: upgradeapply.ProbeHealth{
@@ -375,7 +396,7 @@ func Main(name string, args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	checker := Checker{
-		Fetch:      HTTPSFetcher{Client: &netHTTPClient{}},
+		Fetch:      HTTPSFetcher{Client: &netHTTPClient{Client: trustClient}},
 		Probe:      BinaryProber{},
 		Keys:       keys,
 		Components: DefaultComponents(*installDir, arch, *muxdPath, *relayPath),
@@ -462,13 +483,36 @@ func classify(err error) int {
 		errors.Is(err, ErrComponentUnreadable),
 		errors.Is(err, ErrUnversioned),
 		errors.Is(err, ErrMixedVersions),
-		errors.Is(err, ErrNoComponents):
+		errors.Is(err, ErrNoComponents),
+		errors.Is(err, ErrCABundle):
 		return ExitReject
 	case errors.Is(err, ErrManifestUnreachable):
 		// 网络抖动重试有意义 —— 必须与上面那一档分开，否则脚本会去查一个没坏的发布机。
 		return ExitFailure
 	}
 	return ExitFailure
+}
+
+// newTLSClient 造一个只认指定信任锚的 https 客户端。
+//
+// RootCAs 一旦设定，Go 就**只**用这个池校验链（不再回落系统根）：这正是我们要的 ——
+// 系统根能用等于"任何一个公网 CA 都能冒充更新机"。空 --ca 才走系统根（开发机上直连
+// 公网 https 的情形）。
+func newTLSClient(caPath string, timeout time.Duration) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caPath == "" {
+		return &http.Client{Timeout: timeout, Transport: transport}, nil
+	}
+	doc, err := os.ReadFile(caPath)
+	if err != nil {
+		return nil, fmt.Errorf("%w：读信任锚失败（--ca %s）：%v", ErrCABundle, caPath, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(doc) {
+		return nil, fmt.Errorf("%w：--ca %s 里没有可用的证书（PEM）", ErrCABundle, caPath)
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
 }
 
 func loadKeys(path, keyID string) (*pinmanifest.KeySet, error) {

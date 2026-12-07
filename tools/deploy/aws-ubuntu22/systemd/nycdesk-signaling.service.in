@@ -11,6 +11,9 @@
 #   @SIGNALING_PORT@ 对外端口   @HOOK_PORT@ 本机健康检查端口（= 对外端口 + 1）
 #   @AMBIENT_CAPS@  端口 < 1024 时授予 CAP_NET_BIND_SERVICE，否则是一行注释
 #
+# -upgrade-dir 指向发布目录（清单与 tar.gz）。目录不存在时服务照常运行，只是不托管
+# /upgrade/*；托管走的是本进程的 TLS 监听（入口 muxd 不终止 TLS，不能在那里发 https）。
+#
 # 硬性设计：
 #   - Restart=always：进程正常退出（exit 0）也要拉起来。信令服务"自己决定退出"
 #     只可能是收到了 SIGTERM 之外的异常状态；一个悄悄退出的服务比一个崩溃循环更难发现。
@@ -37,7 +40,7 @@ WorkingDirectory=@INSTALL_DIR@
 # @RELAXED_ARGS@ 由安装脚本填充「临时放行」参数（--pair-code-ttl / --lookup-fail-limit），
 # 常态为空。放在这里而不是让运维手改单元：手改会在下次安装时被模板覆盖，
 # 而覆盖得悄无声息 —— 放行开关被关掉没人知道，比没开更糟。
-ExecStart=@INSTALL_DIR@/bin/@BIN_NAME@ -listen 0.0.0.0:@SIGNALING_PORT@ -transport ndjson -hook-addr 127.0.0.1:@HOOK_PORT@ -tls-cert ${CREDENTIALS_DIRECTORY}/server.pem -tls-key ${CREDENTIALS_DIRECTORY}/server.key -tls-min 1.3 -require-tls -identity-store @STATE_DIR@/device_identities.json -log-pin -log-level info@RELAXED_ARGS@
+ExecStart=@INSTALL_DIR@/bin/@BIN_NAME@ -listen 0.0.0.0:@SIGNALING_PORT@ -transport ndjson -hook-addr 127.0.0.1:@HOOK_PORT@ -tls-cert ${CREDENTIALS_DIRECTORY}/server.pem -tls-key ${CREDENTIALS_DIRECTORY}/server.key -tls-min 1.3 -require-tls -identity-store @STATE_DIR@/device_identities.json -log-pin -log-level info -upgrade-dir /var/lib/nycdesk/upgrade@RELAXED_ARGS@
 LoadCredential=server.pem:@INSTALL_DIR@/tls/server.pem
 LoadCredential=server.key:@INSTALL_DIR@/tls/server.key
 

@@ -282,3 +282,203 @@ ok upgradeapply / upgradecmd / muxd；android_server 123/0/0
   （`NycdVersion.text(File)` / `NycdVersion.code(String)`）。
 - 用例：钉表等于发布证书；用钉表验正式证书签的包放行；**内容哈希一致但换一把密钥签名**仍
   拒绝；注入空钉表仍拒绝（fail-closed 与"当前有值"无关）。
+
+
+# 第三批（2026-12-07）：Captain 实装复核发现的三个缺陷
+
+三个缺陷都是「代码在我这儿是绿的、上机就是错的」，所以这一批的重点不是加功能，
+而是把每一处验收口径都用可执行的证据钉住（含每条新断言的「怎么让它红过」）。
+
+## 缺陷 1（阻断）：清单被入口以明文托管 —— 托管挪到 signaling，muxd 那条路径删除
+
+**根因**：第一版把 `/upgrade/` 静态托管放进 `muxd`。`muxd` 只搬字节、**不终止 TLS**，
+它上面能提供的只有明文 HTTP。于是 `https://<入口>/upgrade/manifest.json` 拿到的是入口转发过去的
+明文响应，`http://` 打过去同样是 200 —— "清单必须 https"这条契约在传输层已经不成立，
+而签名清单的全部意义都建立在"你拿到的是发布方在 https 上给的那份"。
+
+**改法**（托管搬到终止 TLS 的那个进程）：
+
+- 新增 `server/signaling/internal/app/upgradehttp.go`（197 行）：`isUpgradeHTTPPrefix` /
+  `replayConn` / `upgradeHandler` / `serveUpgradeConn` / `newUpgradeHandler` / `contentTypeFor`。
+- `internal/app/server.go`：`Config.UpgradeDir`（:69）；per-connection goroutine 在 TLS 握手之后
+  `bufio.Peek(5)`，`GET `/`HEAD ` 走 HTTP，其余用 `replayConn` 原样交回 ndjson（:306-320）。
+  **只对 `-transport ndjson` 生效**：WS transport 的握手本身就是 `GET /… Upgrade: websocket`。
+- `internal/app/launch.go`：`-upgrade-dir`。
+- 单元模板 `systemd/nycdesk-signaling.service.in`：ExecStart 加 `-upgrade-dir /var/lib/nycdesk/upgrade`；
+  `install-signaling.sh` 建目录 `0750 root:nycdesk`（**不清理已有内容** —— 清一次等于让所有检查拿到旧清单）；
+  `predeploy-check.sh` 加一条断言。
+- **删除** `server/ingress/internal/muxd/upgrade.go` 与 `upgrade_test.go`；`muxd` 的 `UpgradeDir` /
+  `-upgrade-dir` / 单元里的该参数一并删掉；`docs/ingress.md` 改为"托管不在入口"。
+
+**行为**（`upgradehttp.go`）：只 GET/HEAD（其它 405 + `Allow`）；`..`、绝对化的相对路径、`\` → 400；
+符号链接/目录联接逃逸 → 403；目录/不存在 → 404；`manifest.json` 带 `Cache-Control: no-store`；
+目录不存在时信令照常起，只打一行 `event=upgrade_dir_unavailable`。
+
+**验收（Captain 复核口径）**：
+
+```bash
+curl -sk -D- https://<入口>/upgrade/manifest.json | head -3   # 200 + cache-control: no-store
+curl -sk -o /dev/null -w '%{http_code}\n' https://<入口>/upgrade/nope.json        # 404
+curl -sk -o /dev/null -w '%{http_code}\n' https://<入口>/upgrade/leak/secret.json # 403（目录里放了逃逸链接）
+curl -s  -o /dev/null -w '%{http_code}\n' http://<入口>/upgrade/manifest.json     # 不再是 200
+```
+
+### 红→绿（缺陷 1）
+
+- `TestRunServesUpgradeOverListener` 第一次是**红的**：`读响应失败：unexpected EOF`。
+  原因：`http.Server.Serve` 把连接交给自己的 goroutine 后立刻返回，调用方紧接着 `Close`，
+  响应还没写完 —— 是真 bug，不是测试写错。改法：`ConnState` 在 `Closed/Hijacked` 时放行
+  `singleConnListener.Accept`，`Serve` 等到这条连接真的结束。→ 绿。
+- 一次变异同时打红 5 条（去掉 `no-store`、放行 `..`、放行所有方法、取消符号链接检查、
+  `isUpgradeHTTPPrefix` 恒 true）。原文：
+
+```
+--- FAIL: TestUpgradeHandlerServesManifestUncached        upgradehttp_internal_test.go:57: 清单必须 no-store，实际 "max-age=60"
+--- FAIL: TestUpgradeHandlerRejectsTraversalAndMethods    upgradehttp_internal_test.go:107: GET /upgrade/../manifest.json：期望 400，实际 404
+--- FAIL: TestUpgradeHandlerRejectsSymlinkEscape          upgradehttp_internal_test.go:132: 链接逃逸必须 403，实际 200
+--- FAIL: TestRunServesUpgradeOverListener                upgradehttp_internal_test.go:187: 清单必须 no-store："max-age=60"
+--- FAIL: TestUpgradePrefixSniffIsNarrow                  upgradehttp_internal_test.go:198: "{\"id\"" 不该被当成升级 HTTP 请求
+```
+
+复原后：`ok nycdesk/signaling/internal/app 2.743s`。
+`predeploy-check.sh` 新断言的正反向：模板里有 `-upgrade-dir /var/lib/nycdesk/upgrade` → `FOUND`；
+把它从模板里删掉 → `NOT_FOUND`（同一条 `grep -qE` 判据）。
+
+## 缺陷 2（阻断）：`--check` 用系统根、不认私有 PKI
+
+**根因**：更新机用的是自签私有 CA，`--check` 用系统根，线上每次检查都是
+`x509: certificate signed by unknown authority` + 退出码 **1**。退出码 1 是"可重试"档，
+脚本据此判定网络故障并退避重试 —— 永远重试不到成功，还把"配置缺信任锚"这个真因掩盖了。
+
+**改法**（`internal/upgradecmd/main.go`）：
+
+- 新 flag `--ca`，默认 `/opt/nycdesk/signaling/tls/ca.pem`（部署包里那张 CA）。
+- `newTLSClient`（:501）：读 PEM 建 `x509.NewCertPool` 并设 `tls.Config.RootCAs` ——
+  **设了 RootCAs 就只用这个池**（不回落系统根；能回落等于任何公网 CA 都能冒充更新机）。
+- 不可用 → `ca_bundle_unusable`，退出码 **3**（配置错，重试无用）。
+- 清单取回与 `--apply` 的产物下载**共用**同一个客户端：不存在"清单钉了、产物没钉"的缝。
+- 只有"这次真会发 https 请求"时才把 `--ca` 当必需：离线看本机路径清单不建 TLS 连接，不被挡。
+
+**Android 半边（`apps/android_server`）**：清单里带 APK 的 sha256 与发布签名指纹，但清单本身走 TLS ——
+TLS 被中间人替换时，"自己签的清单 + 自己的 APK"会通过后面两道校验。所以下载路径也钉：
+
+- 新增 `core/UpdateTlsPin.kt`：钉**签发 CA** 的 SPKI SHA-256（与客户端 `TlsPin`、
+  Go 侧 `secure.FingerprintSPKI` 同一口径），**用 pin 取代链校验**；链上必须有签发 CA（≥2 张），
+  只有叶子报 `tls_chain_incomplete`、**不退回**比叶子；空钉表 = 通道关闭（`tls_update_pin_missing`）。
+- 钉表放 `app/src/main/assets/update-pins.txt`（值 `b4dda2d5…`，与 `pki/manifest.json` 的 `pins` 相同）：
+  pin 是部署事实，不写进 Kotlin 源码（写进去要撞 `trustpin` 门禁，也会让"改字符串发版"变成常规操作）。
+- `AndroidUpdateDeps`：`SSLContext` + pin 锚定 `X509TrustManager`，主机名不参与判定
+  （pin 已把身份绑到公钥）；JSSE 会把信任失败包进 `SSLHandshakeException`，所以顺着 cause
+  把 `UpdateTlsPinException` **原样抛出**。
+- `UpdateFlow`：`UpdateTlsPinException` → `Rejected(reason)` 而不是 `Failed(MANIFEST_UNREACHABLE)`，
+  界面文案"已拒绝（可能有人在中间）"。
+
+### 红→绿（缺陷 2）
+
+- 变异：`newTLSClient` 里加 `InsecureSkipVerify: true`（模拟"信任锚没生效"）：
+
+```
+--- FAIL: TestTLSClientRejectsUnknownCA   ca_test.go:107: 错 CA 必须被拒：能连上说明信任锚没生效（系统根或 InsecureSkipVerify 在放行）
+--- FAIL: TestCheckFetchesManifestOverPrivatePKI   ca_test.go:183: 错 CA 应当被归为 manifest_unreachable，实际 <nil>
+```
+
+复原后 `ok nycdesk/signaling/internal/upgradecmd 2.216s`。
+- Kotlin 变异（去掉 `UpdateFlow` 的 pin 分支 + 让 `require` 不比对 pin），3 条红：
+
+```
+RED: 更新服务器身份不对时如实拒绝而不是报网络故障 | ClassCastException: UpdateOutcome$Failed cannot be cast to UpdateOutcome$Rejected
+RED: CA 不在钉表里时拒绝 | AssertionError: 应当拒绝，实际通过了
+RED: 钉叶子不认 CA 的口径下拒绝 | AssertionError: 应当拒绝，实际通过了
+22 tests completed, 3 failed
+```
+
+复原后 `BUILD SUCCESSFUL`（整包 132 用例 0 失败）。
+
+## 缺陷 3：`build-upgrade-bundle.sh` 在 Windows 上必挂
+
+**根因**：脚本把 MSYS 路径（`/d/...`、`/tmp/...`）直接交给**原生**程序 `openssl` 与 `go run`，
+它们不认识 MSYS 路径；同时 `2>/dev/null` 把错误吞掉，于是"文件不存在"表现成一句看不懂的失败。
+`--arch` 默认要两个架构，而 Windows 打包机上通常只有本机架构的产物 → 直接 `die`。
+
+**改法**（`tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh`）：
+
+- `native_exe_path()`（`cygpath -w`）用于所有交给 openssl / go 的路径：`-in`、`-out`、`--key`、
+  `--in`、`--out`、`--pub`；`tar` 仍用 `cygpath -m` + `--force-local`。
+- 去掉静默重定向：`openssl pkey` 失败时报出实际路径并说明"openssl 是原生程序"；
+  `stat` 改成"先探测一次 `-c` 是否可用，再取值"，不再 `2>/dev/null || stat -f`。
+- `--arch`：默认**只登记已有产物的架构**（三个二进制齐才算完整），并在开头打印选了哪些；
+  显式 `--arch arm64`/`both` 而缺产物时给一条明确提示；非法值（`mips`）报 `只接受 amd64|arm64|both`。
+- 结尾"下一步"改成：放进**信令**机的 `/var/lib/nycdesk/upgrade/`，由信令以 https 托管。
+
+**实测（Git Bash / Windows，本分支树）**：
+
+```
+$ bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package "$T/pkg" --out "$T/out" \
+      --version 0.5.0 --base-url https://signal.example.com/upgrade --min-from 0.4.0 \
+      --key "$T/key8.pem" --key-id nycd-upgrade-test
+  arch=amd64（自动：/tmp/tmp.ZFlqdyOO5D/pkg/bin 里三个二进制齐的架构）
+  nycdesk-server-0.5.0-linux-amd64.tar.gz
+  signed key_id=nycd-upgrade-test fingerprint=bd6bcf549ee14831 version=0.5.0
+  OK version=0.5.0 platform=linux-amd64 upgrade=true sha256=8390d12a5cb2ee60b53f09e3d9ca1a5f5ebee940af04ff9a252d81c7dc7fa863 size=463
+  == 产物 == ./manifest.json ./manifest.unsigned.json ./nycdesk-server-0.5.0-linux-amd64.tar.gz ./upgrade-pub.pem
+```
+
+（`$T` 是临时目录，密钥是**临时生成的 P-256 测试密钥**，与发布私钥无关，测完即删。）
+
+修之前同一台机器上的真实失败（逐字）：
+
+```
+ecparam: Can't open "/tmp/tmp.rBGPrlwLy3/key.pem" for writing, No such file or directory
+manifesttool: 读 /tmp/tmp.ZFlqdyOO5D/key.pem 失败：open /tmp/tmp.ZFlqdyOO5D/key.pem: The system cannot find the path specified.
+```
+
+三条 `--arch` 反例（exit 都是 2）：
+
+```
+--arch arm64 缺产物：/tmp/…/pkg/bin 里没有 signaling-linux-arm64 muxd-linux-arm64 nycdesk-relay-linux-arm64；已有的完整架构：amd64
+--arch 只接受 amd64|arm64|both，收到 "mips"
+```
+
+## 验证数字（第三批，本分支树 2026-12-07）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| signaling 全量 | `cd server/signaling && go vet ./... && go test ./... -count=1` | 18 个包全 ok（含 `test/e2e` 8.2s、`test/qa` 37.2s） |
+| signaling 关键包 race | `go test ./internal/app/ ./internal/upgradecmd/ ./internal/upgradeapply/ -race` | 三个包全 ok |
+| ingress | `cd server/ingress && go vet ./... && go build ./... && go test ./... -race` | `internal/muxd` ok 4.46s |
+| android_server | `cd apps/android_server && ./gradlew :app:testDebugUnitTest --rerun-tasks` | **132 用例 0 失败**（第二批 123，本批 +9：UpdateTlsPin 8 + UpdateFlow 1） |
+| 门禁 | `python tools/ci/runall.py` | **10/10 PASS** |
+| selftest | `python tools/ci/runall.py --selftest` | 44/44 |
+| 协议 | `python protocol/codegen/gen.py --check` | 12 files up to date（schema_rev=25） |
+| dup | `python tools/ci/dupcheck.py` | 19462/1320472（1.47%），cap 19807，headroom **345**，input `d5a891afbec3` |
+
+dup 基线按门禁提示刷新了一次（`--update-baseline`），并按规则重签了 `rules.lock.json`
+（`--update-lock --why "…阈值未改"`），两个文件都已转成 LF；阈值一个没动。
+headroom 从第二批的 628 降到 345（本批新增的测试与 handler 里有一段结构相近），仍 PASS，但已接近 200 黄线：
+下一批开工前应先抽一次公共段（`singleConnListener`/`replayConn` 的测试脚手架与新用例的 fixture 是候选）。
+
+## 仍需人工 / 未验证（如实）
+
+- **真 systemd 上的 `/upgrade/` 与 `--apply`**：本机是 Windows，无 `systemctl`。托管路径已由
+  `TestRunServesUpgradeOverListener` 在**真监听器**上验证（TLS 握手层以上；该用例跑的是无 TLS 的
+  `Run`，握手层由生产单元提供）。四条 `curl` 验收由 Captain 重装后执行。
+- **Android 真机**：不碰任何手机（用户口径）。`UpdateTlsPin` 只在 JVM 单测里用 devcert 夹具验证，
+  真机与真服务器的 TLS 握手未验 → DEFERRED。出包后用户自装的三步验法：
+  ①填 `https://<入口>/upgrade` 点"检查更新"，应出现版本号而不是"连不上"；
+  ②把 assets 里的 pin 改成错值重发一版，应报"已拒绝（可能有人在中间）"；
+  ③正常路径上系统弹安装界面并成功装上新版本。
+- **Android 钉的是哪张 CA**：按 Captain 原话钉 `b4dda2d5…`（= `pki/manifest.json` 的 `pins`，即信令 CA）。
+  更新清单与产物现在由信令进程托管，用的正是这张 CA 的叶子，口径自洽；若将来更新机换成另一张 CA，
+  **必须同时改 `assets/update-pins.txt` 与 `pki/manifest.json` 并重发包**（单测里有一条钉住两边一致）。
+- `predeploy-check.sh` 的新断言只做了 grep 正反向验证，未在完整部署包上跑（本机缺 `dist/signaling-deploy`）。
+
+## 上线必须人工做的步骤（第三批，照做）
+
+1. **重装 signaling**：新单元带 `-upgrade-dir /var/lib/nycdesk/upgrade`，`install-signaling.sh` 会建目录；
+   `systemctl daemon-reload && systemctl restart nycdesk-signaling`。日志里应有
+   `upgrade_dir=/var/lib/nycdesk/upgrade path=/upgrade/`。
+2. **重装 muxd**：新单元**没有** `-upgrade-dir`；`systemctl daemon-reload && systemctl restart nycdesk-muxd`。
+3. 按上面四条 `curl` 复核：https 200 + `no-store`、https 404、https 403、**明文 http 不再是 200**。
+4. `nycdesk-upgrade --check … --ca /opt/nycdesk/signaling/tls/ca.pem` → 0 或 10；
+   把 `--ca` 指到一个错文件应得 **3**（`ca_bundle_unusable`）。
+5. Android 侧：新 APK 已内置 `update-pins.txt`（`b4dda2d5…`），用户自装后按上面三步验。

@@ -160,6 +160,22 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `更新服务器身份不对时如实拒绝而不是报网络故障`() {
+        // 安全错误不许被"连不上，稍后再试"洗掉：用户会一直点，现场也看不到有人在中间。
+        val deps = Deps(
+            fetchError = com.nycdesk.server.core.UpdateTlsPinException(
+                UpdateReasons.TLS_PIN_MISMATCH,
+                "签发 CA 的指纹不在钉表里",
+            ),
+        )
+        val rejected = flow(deps).run() as UpdateOutcome.Rejected
+        assertEquals(UpdateReasons.TLS_PIN_MISMATCH, rejected.reason)
+        assertTrue(rejected.text.contains("已拒绝"))
+        assertFalse(rejected.text.contains("稍后再试"))
+        assertEquals("身份不对时一个字节都不该下载", 0, deps.bytesFetched)
+    }
+
+    @Test
     fun `安装会话创建失败有独立原因码`() {
         val factory = object : InstallSessionFactory {
             override fun create(): InstallSession = throw InstallSessionException(UpdateReasons.INSTALL_SESSION)

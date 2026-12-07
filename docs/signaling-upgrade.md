@@ -4,38 +4,62 @@
 本文是 `internal/upgrademanifest` / `internal/upgradeapply` 与
 `apps/android_server/.../core/UpdateManifest.kt` 的契约，两侧的拒绝原因码逐字相同。
 
-状态（2026-12-07，第二批）：
+状态（2026-12-07，第三批）：
 
 | 能力 | Linux | Android |
 |---|---|---|
 | 清单解析 + 签名/指纹校验 | 已实现（`nycdesk-upgrade --check`） | 已实现（纯函数） |
 | 下载 → 校验 → 原子替换 → 重启 → 健康检查 → 回滚 | 已实现（`--apply` / `--recover`） | 已实现（下载 → 校验 → `PackageInstaller`） |
 | 无人值守定时升级（systemd timer） | **未交付**：单元文件不在本批，启用方式见 §2.5 | 不适用（需要用户点安装） |
-| 发布证书钉表 | 不适用 | 代码里可填，当前为空 = 通道关闭 |
+| 更新服务器 TLS 身份（私有 PKI） | `--ca`（默认 `/opt/nycdesk/signaling/tls/ca.pem`） | 已钉：`assets/update-pins.txt` |
+| 发布证书钉表 | 不适用 | 已填 `eaec04c8…`（空 = 通道关闭） |
 
-## 0. 清单与产物放哪：入口 8443 自己托管
+## 0. 清单与产物放哪：**信令进程**托管（不是入口）
 
-发布 = **把清单和产物丢进一个目录**：
+发布 = 把清单和产物丢进一个目录：
 
 ```bash
-# 服务器上（单元已带 -upgrade-dir /var/lib/nycdesk/upgrade）
+# 服务器上（信令单元已带 -upgrade-dir /var/lib/nycdesk/upgrade；install-signaling.sh 会建目录）
 sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade
 sudo install -m 0644 manifest.json /var/lib/nycdesk/upgrade/manifest.json
 sudo install -m 0644 nycdesk-server-0.5.0-linux-amd64.tar.gz /var/lib/nycdesk/upgrade/
 ```
 
-`muxd -upgrade-dir <dir>` 把 `/upgrade/<file>` 以静态文件返回：
+为什么是信令而不是入口（NYCD-162 第三轮缺陷 1）：`muxd` 只搬字节、**不终止 TLS**，
+把静态文件挂在它上面只能以明文 HTTP 提供 —— 而这一整套升级的安全前提是"清单必须 https"。
+第一版把托管放进了 muxd，线上验收时 `curl -sk https://<入口>/upgrade/manifest.json`
+拿到的是入口转发过去的明文响应，`http://` 打过去同样是 200，等于把签名清单的传输降级成
+可被中间人替换的通道。现在托管在**终止 TLS 的那个进程**里：
 
-- 挂在**未命中传输前导**的中继分支上（HTTP 请求以 `GET ` 开头、中继前导以
-  `NYCDESK-RELAY/1` 开头），TLS 与中继的分流规则一个字没改；
-- 只接受 `GET`（`HEAD`/`POST` 一律 405）；
-- 防目录穿越：`..`、绝对路径、反斜杠、编码后的 `..`、**符号链接逃逸**都会被拒
-  （`internal/muxd/upgrade.go`，每条都有测试）；
+- 分流：TLS 握手之后窥探首 5 字节，`GET `/`HEAD ` 当 HTTP 处理，其余原样交回 ndjson
+  信令解析（`bufio.Peek` + `replayConn`，窥探过的字节能被重新读一次）；
+  **只对 `-transport ndjson` 生效** —— WS transport 的握手本身就是 `GET /… Upgrade: websocket`；
+- 只接受 `GET` / `HEAD`（`POST` 等 405 + `Allow`），`HEAD` 有头无体；
+- 防目录穿越：`..`、以 `/` 开头的相对路径、反斜杠、NUL → 400；
+- 防符号链接/目录联接逃逸 → 403（`EvalSymlinks` 之后确认仍在 root 里）；
 - 内容类型按扩展名；`manifest.json` 带 `Cache-Control: no-store`（缓存一份旧清单会让
   "检查更新"与发布状态不一致）；
-- 目录不存在时入口照常启动，只是 `/upgrade/*` 返回 404（没发布过版本的服务器不必为此起不来）。
+- 目录不存在时信令照常启动，只是日志里一行 `event=upgrade_dir_unavailable`，`/upgrade/*` 404
+  （没发布过版本的服务器不必为此起不来）。
 
-不另开 nginx、不另开端口：多一个对外服务就多一份要被审计的东西，而它要干的只是发文件。
+入口上**没有**这条路径：`muxd` 的 `-upgrade-dir` 已删除，`http://<入口>/upgrade/...` 不再返回
+任何清单（一个能返回未加密清单的路径，比没有这条路径更危险）。
+
+验收（Captain 复核口径，全部四条）：
+
+```bash
+# 1) https 200 且不带缓存
+curl -sk -D- https://<入口>/upgrade/manifest.json | head -3
+#    HTTP/1.1 200 OK / cache-control: no-store / content-type: application/json
+# 2) https 下 404 与 403 各一条
+curl -sk -o /dev/null -w '%{http_code}
+' https://<入口>/upgrade/nope.json          # 404
+curl -sk -o /dev/null -w '%{http_code}
+' https://<入口>/upgrade/leak/secret.json   # 403（目录里放了逃逸链接时）
+# 3) 明文 http 打过去不再是 200
+curl -s -o /dev/null -w '%{http_code}
+' http://<入口>/upgrade/manifest.json        # 000/400/不是 200
+```
 
 ## 1. 清单
 
@@ -140,7 +164,8 @@ bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh \
   --manifest https://<入口地址>/upgrade/manifest.json \
   --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem \
   --key-id nycd-upgrade-2026a \
-  --channel prod
+  --channel prod \
+  --ca /opt/nycdesk/signaling/tls/ca.pem
 ```
 
 一屏三行，正是运维核对时要看的：
@@ -151,6 +176,17 @@ manifest_version=0.5.0 channel=prod platform=linux-amd64
 upgrade_available=yes                 # no = 已是最新
 ```
 
+`--ca`（第三轮缺陷 2）：更新机用的是**私有 PKI** 的自签 CA，系统根不认识它。第一版用系统根，
+线上表现是 `x509: certificate signed by unknown authority` + 退出码 1 —— 脚本据此判定"网络故障"
+并退避重试，永远重试不到成功。现在：
+
+- 默认 `/opt/nycdesk/signaling/tls/ca.pem`（部署包里那张 CA，与客户端钉的 pin 是同一张）；
+- 设定后**只**用这个池校验链（不回落系统根：能回落等于任何公网 CA 都能冒充更新机）；
+- 文件不存在 / 里面没有证书 → `ca_bundle_unusable`，退出码 **3**（配置错，重试无用）；
+- 传空串 `--ca ""` 才用系统根（开发机直连公网 https 时）；离线看本机路径清单不建 TLS 连接，
+  那条路径不会被 `--ca` 挡住；
+- `--apply` 的产物下载用同一个客户端：不存在"清单钉了、产物没钉"的缝。
+
 退出码：
 
 | 码 | 含义 | 脚本该做什么 |
@@ -159,7 +195,7 @@ upgrade_available=yes                 # no = 已是最新
 | 10 | 有新版本（`--check`） | 告警或升级 |
 | 1 | 网络 / 本机 IO（`manifest_unreachable` 等） | 可重试 |
 | 2 | 参数错误 | 改配置 |
-| 3 | 清单或策略拒绝（签名/回退/平台/渠道/`min_from`/`unversioned_component`/`mixed_versions`） | 叫人，不要重试 |
+| 3 | 清单或策略拒绝（签名/回退/平台/渠道/`min_from`/`unversioned_component`/`mixed_versions`/`ca_bundle_unusable`） | 叫人，不要重试 |
 | 4 | `--apply` 失败但**已回滚**且旧版本健康 | 看日志，可重试一次 |
 | 5 | `--apply` 失败且回滚失败 / 回滚后仍不健康 | 立刻人工 |
 | 6 | 有未完成的升级（journal 非终态） | 先 `--recover` |
@@ -220,8 +256,26 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub …
 
 ## 3. 手机端（Android）
 
-服务器是四个 Go 二进制（`muxd` / `signaling` / `relay` / `devcert`），以 `lib*.so` 形式从
-`nativeLibraryDir` exec。**它们不单独升级**：与 APK 同版本发布，跟着 App 一起换。
+### 3.0 更新服务器的身份（`assets/update-pins.txt`）
+
+清单里带着 APK 的 sha256 与发布签名指纹，但**清单本身是走 TLS 取回来的**：TLS 被中间人
+替换时，攻击者可以递一份"自己签的清单 + 自己的 APK"，后面两道校验会毫无怨言地通过。
+所以信任的起点是"连到的这台服务器是谁"：
+
+- 钉**签发 CA** 的 SPKI SHA-256（与客户端 `TlsPin`、Go 侧 `secure.FingerprintSPKI` 同一口径），
+  值就是 `pki/manifest.json` 的 `pins` —— 更新清单与升级下载走的是**信令进程的 TLS 监听**，
+  用的正是客户端一直在钉的那张 CA；
+- 用 pin **取代**链校验（私有 CA 本来就不在系统根里），主机名不再参与判定；
+- 链上必须有签发 CA（≥2 张），只有叶子时报 `tls_chain_incomplete`（部署漏发链），
+  **不退回**去比叶子；
+- 钉表为空/文件缺失 = 通道关闭（`tls_update_pin_missing`），不是"跳过校验"；
+- 身份不对报 `tls_pin_mismatch` 并**拒绝下载**：它不会被洗成"连不上，稍后再试"
+  （安全错误不许被重试逻辑洗掉）。
+
+钉表放在 `apps/android_server/app/src/main/assets/update-pins.txt`（一行一条 hex，`#` 注释），
+不写进 Kotlin 源码：pin 是部署事实，轮换 CA 时换的是这个文件；写死进源码会让"改个字符串发版"
+变成常规操作，也会被 `trustpin` 门禁盯上。**CA 轮换 = 换 assets 里的值与 `pki/manifest.json`
+一起重签 manifest，再发一次包**；只改一边会让更新全量失败（单测里有一条钉住"两边一致"）。
 
 ### 3.1 判定（纯函数）
 

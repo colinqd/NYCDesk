@@ -19,14 +19,13 @@ import (
 // rawFlags 是 flag 的落点。用 StringVar/DurationVar 集中绑定而不是每个 flag 一个局部变量
 // （与 cmd/relay 那份薄壳同样的写法会被复制门禁判成重复：两边都是同一串 `x := flags.String(...)`）。
 type rawFlags struct {
-	listen     string
-	signaling  string
-	tunnel     string
-	sniPrefix  string
-	relay      string
-	upgradeDir string
-	sniff      time.Duration
-	dial       time.Duration
+	listen    string
+	signaling string
+	tunnel    string
+	sniPrefix string
+	relay     string
+	sniff     time.Duration
+	dial      time.Duration
 }
 
 // parse 绑定并解析 flag。返回值 code>=0 表示"直接用它退出"（--help 是 0，参数错是 2）。
@@ -39,8 +38,6 @@ func parse(program string, argv []string) (rawFlags, int) {
 	fs.StringVar(&raw.sniPrefix, "sni-prefix", "",
 		"判给会话隧道的 SNI 前缀（配了 -tunnel 就必须给；线上是 nycdesk-tunnel.）")
 	fs.StringVar(&raw.relay, "relay", "", "中继后端地址（空 = 中继流量在入口处被拒，留一行 reason）")
-	fs.StringVar(&raw.upgradeDir, "upgrade-dir", "",
-		"升级清单与产物的静态目录（空 = 不托管；配了就以 /upgrade/<file> 提供，仅 GET）")
 	fs.DurationVar(&raw.sniff, "sniff-timeout", 10*time.Second, "等首字节/ClientHello 的预算")
 	fs.DurationVar(&raw.dial, "dial-timeout", 5*time.Second, "连后端的超时")
 	if err := fs.Parse(argv); err != nil {
@@ -64,7 +61,6 @@ func Main(program string, argv []string) int {
 		Tunnel:       raw.tunnel,
 		SNIPrefix:    raw.sniPrefix,
 		Relay:        raw.relay,
-		UpgradeDir:   raw.upgradeDir,
 		SniffTimeout: raw.sniff,
 		DialTimeout:  raw.dial,
 		Logger:       log.New(os.Stdout, "", log.LstdFlags|log.LUTC),

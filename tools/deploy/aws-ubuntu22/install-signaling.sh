@@ -587,6 +587,9 @@ else
   echo "注意: 部署包里没有 nycdesk-upgrade（--arch $ARCH）；自升级不可用，仍然可以手工重装。"
 fi
 install -d -m 0755 -o root -g root "$INSTALL_DIR/pki"
+# 升级发布目录：信令进程以 nycdesk 读它（单元里的 -upgrade-dir）。发布是"把文件丢进来"，
+# 所以这里只建目录、不清理已有内容 —— 覆盖一次发布目录等于让所有服务器收到旧清单。
+install -d -m 0750 -o root -g "$SVC_USER" /var/lib/nycdesk/upgrade
 for f in upgrade-pub.pem manifest-pub.pem; do
   if [ -f "$PKG_ROOT/pki/$f" ]; then
     install_if_changed "$PKG_ROOT/pki/$f" "$INSTALL_DIR/pki/$f" 0644 "root:$SVC_USER"

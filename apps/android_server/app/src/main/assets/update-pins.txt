@@ -1,0 +1,6 @@
+# 更新服务器的身份 pin：签发它的 CA 的 SPKI SHA-256（64 位小写 hex，一行一条）。
+#
+# 值必须与 pki/manifest.json 的 pins 相同 —— 更新清单与升级下载都走信令进程的 TLS 监听
+# （`https://<入口>/upgrade/…`），用的就是客户端一直在钉的那张 CA。CA 轮换时这里要跟着
+# 重发一次包；钉表为空等于关闭更新通道（见 UpdateTlsPin.PIN_MISSING）。
+b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f

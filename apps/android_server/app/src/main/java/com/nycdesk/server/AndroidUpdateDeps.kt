@@ -11,9 +11,20 @@ import com.nycdesk.server.core.InstallSessionFactory
 import com.nycdesk.server.core.UpdateFlow
 import com.nycdesk.server.core.UpdateManifests
 import com.nycdesk.server.core.UpdateReasons
+import com.nycdesk.server.core.UpdateTlsPin
+import com.nycdesk.server.core.UpdateTlsPinException
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * 真机侧的更新依赖：HTTP、缓存文件、签名证书指纹、系统安装会话。
@@ -24,10 +35,19 @@ import java.net.URL
 class AndroidUpdateDeps(
     private val context: Context,
     baseUrl: String,
+    pins: List<String> = UpdatePinAssets.load(context),
     private val installerFactory: InstallSessionFactory = PackageInstallerSessionFactory(context),
 ) : UpdateFlow.Deps {
 
     private val base = baseUrl.trim().trimEnd('/')
+
+    /**
+     * 只认钉表的 TLS 工厂（pin **取代**链校验，与客户端 TlsPin 同一口径）。
+     *
+     * 不用系统根校验：私有 CA 不在系统根里，叠一层只会让"证书过期/主机名对不上"这类
+     * 与身份无关的原因混进失败里。空钉表在这里第一次握手时抛 PIN_MISSING。
+     */
+    private val socketFactory: SSLSocketFactory = pinnedSocketFactory(pins)
 
     override fun manifestUrl(channel: String): String = "$base/manifest.json"
     override fun channel(): String = "prod"
@@ -37,19 +57,51 @@ class AndroidUpdateDeps(
     override fun fetchBytes(url: String): ByteArray = fetch(url)
 
     private fun fetch(url: String): ByteArray {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = URL(url).openConnection() as HttpsURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 120_000
         connection.instanceFollowRedirects = true
+        connection.sslSocketFactory = socketFactory
+        // pin 把身份绑定到具体公钥上，主机名不再承担身份判定（按 IP 直连的部署里
+        // SAN 常常只有 127.0.0.1，要求主机名等于让 pin 通不过）。
+        connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
         try {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
                 throw java.io.IOException("HTTP $code（$url）")
             }
             return connection.inputStream.use { it.readBytes() }
+        } catch (error: SSLException) {
+            // JSSE 会把 TrustManager 抛的异常包进 SSLHandshakeException：身份类错误必须
+            // 原样浮出来，否则界面只会说"连不上更新服务器"，而真正的原因被洗掉了。
+            throw unwrapPinFailure(error) ?: error
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun pinnedSocketFactory(pins: List<String>): SSLSocketFactory {
+        val manager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                UpdateTlsPin.require(chain?.toList(), pins)
+            }
+        }
+        val sslContext = SSLContext.getInstance("TLS")
+        sslContext.init(null, arrayOf<TrustManager>(manager), null)
+        return sslContext.socketFactory
+    }
+
+    private fun unwrapPinFailure(error: Throwable): UpdateTlsPinException? {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is UpdateTlsPinException) {
+                return current
+            }
+            current = current.cause
+        }
+        return null
     }
 
     override fun writeCache(bytes: ByteArray, name: String): String {
@@ -86,6 +138,23 @@ class AndroidUpdateDeps(
     }
 
     override fun installerFactory(): InstallSessionFactory = installerFactory
+}
+
+/**
+ * 钉表来源：随包 assets 的 `update-pins.txt`。
+ *
+ * 为什么不是写死在 Kotlin 里：pin 是**部署事实**，轮换 CA 时要换的是这个文件；
+ * 写进源码会让"改一个字符串就发版"变成常规操作，也会被 trustpin 门禁盯上
+ * （生产源码里不许出现硬编码 pin）。文件缺失 = 空钉表 = 通道关闭，不是"跳过校验"。
+ */
+object UpdatePinAssets {
+    const val ASSET = "update-pins.txt"
+
+    fun load(context: Context): List<String> = try {
+        context.assets.open(ASSET).use { UpdateTlsPin.parse(it.readBytes().toString(Charsets.UTF_8)) }
+    } catch (missing: FileNotFoundException) {
+        emptyList()
+    }
 }
 
 /**
