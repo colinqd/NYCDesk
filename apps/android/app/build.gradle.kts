@@ -2,9 +2,80 @@
 //
 // 本卡只交付「可编译的骨架 + 纯 Kotlin 输入映射 + JVM 单测」：
 // 不接视频 / FFI / 信令（W4.3 因缺注入方式决策记 BLOCKED-EXTERNAL）。
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+/**
+ * 版本号的唯一来源是仓库根的 `VERSION`（现在是 `0.4.0`）。
+ *
+ * 规则与 `apps/android_server/buildSrc/src/main/kotlin/NycdVersion.kt` **逐条相同**
+ * （那边是 NYCD-162 为服务端 App 写的，注释里就写着「NYCD-163 要给主控 App 用同一套规则」）：
+ * `versionCode = major*10000 + minor*100 + patch`，三段各 0..99，不许前导零，预发布后缀不参与。
+ * 两份实现暂时各在一处（两个模块是各自独立的 Gradle 工程，没有共享 buildSrc 的位置），
+ * **改一处必须改另一处**；合并成一份要动工程结构，归 NYCD-162 那个批次的收口。
+ *
+ * 为什么不在本文件里另写一种「宽松」版本：`0.4.0-rc.1` 在宽松规则下会算出 400（与正式版撞车），
+ * 而 Android 的升级判定只看 versionCode —— 撞车就是「预发布版永远升不到正式版」。
+ */
+fun nycdeskVersionName(): String {
+    val file = rootProject.projectDir.parentFile.parentFile.resolve("VERSION")
+    require(file.isFile) { "找不到版本文件：$file（仓库根 VERSION 是唯一真源）" }
+    return file.readText().trim().also {
+        require(it.isNotEmpty()) { "$file 是空的" }
+    }
+}
+
+fun nycdeskVersionCode(name: String): Int {
+    val core = name.substringBefore('-').substringBefore('+')
+    val parts = core.split('.')
+    require(parts.size == 3) { "版本「$name」不是 MAJOR.MINOR.PATCH" }
+    require(parts.all { part -> part.all(Char::isDigit) && (part.length == 1 || part[0] != '0') }) {
+        "版本「$name」含前导零或非数字段"
+    }
+    val numbers = parts.map { part ->
+        part.toIntOrNull()?.takeIf { it in 0..99 }
+            ?: error("版本「$name」的段「$part」必须是 0..99 的整数（versionCode 规则）")
+    }
+    return numbers[0] * 10_000 + numbers[1] * 100 + numbers[2]
+}
+
+val nycdeskVersion = nycdeskVersionName()
+
+/**
+ * 发布签名：**只从环境变量指向的 properties 文件读**，密钥与口令永远不进仓库。
+ *
+ * 变量未设 / 文件不存在 / 四个字段不全 → release 产物**保持未签名**，并打一条警告。
+ * 为什么不退回 debug 签名：那会让「发出去的包能被谁替换」这件事变得看不出来 ——
+ * 调试签名的 APK 任何持有 debug keystore 的人都能签一个覆盖它。
+ */
+val keystorePropsFile: File? =
+    System.getenv("NYCDESK_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { File(it) }
+
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile?.isFile == true) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+val releaseSigningReady: Boolean = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !keystoreProps.getProperty(it).isNullOrBlank() }
+
+/** 只有真的在出 release 包时才唠叨；跑单测时不要每条命令都刷一条警告。 */
+val releaseBuilding: Boolean = gradle.startParameter.taskNames.any {
+    it.contains("ssemble", ignoreCase = true) || it.contains("undle", ignoreCase = true)
+}
+
+if (!releaseSigningReady && releaseBuilding) {
+    logger.warn(
+        "!!! release 产物将【未签名】：环境变量 NYCDESK_KEYSTORE_PROPERTIES 未指向可用的 " +
+            "keystore.properties（storeFile/storePassword/keyAlias/keyPassword）。" +
+            "不会退回 debug 签名 —— 调试签名的包任何人都能替换。",
+    )
 }
 
 android {
@@ -16,13 +87,32 @@ android {
         applicationId = "com.nycdesk.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.1.0-w15-auth-path"
+        // 唯一来源：仓库根 VERSION（推导规则见文件头）。
+        versionCode = nycdeskVersionCode(nycdeskVersion)
+        versionName = nycdeskVersion
+    }
+
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("release") {
+                val declared = File(keystoreProps.getProperty("storeFile").trim())
+                // properties 里的相对路径按 properties 文件所在目录解析（与 keytool 的习惯一致）。
+                storeFile = if (declared.isAbsolute) declared
+                    else File(keystorePropsFile?.parentFile, declared.path)
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseSigningReady) {
+                signingConfig = signingConfigs.getByName("release")
+                logger.info("release 签名：来自 NYCDESK_KEYSTORE_PROPERTIES（${keystoreProps.getProperty("keyAlias")}）")
+            }
         }
     }
 

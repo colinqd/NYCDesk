@@ -163,6 +163,30 @@ object TlsPin {
         }
     })
 
+    /**
+     * **只看、不判身份**的 TrustManager：记下叶子的 SPKI pin，放行握手。
+     *
+     * 给直连的探测用（[DirectProbe]）：第一次连接还没有 pin 可校，但要先把指纹拿到手给用户看。
+     * 与 [tofuTrustManagers] 的区别只在取哪个对象：那边取的是**身份**（有中间 CA 就是 CA），
+     * 那边建会话时比较的是**叶子**（[pinOnlyTrustManagers]）—— 探测取 CA 会让下一跳
+     * 以 `TLS_PIN_MISMATCH` 失败，看起来像"服务器换了证书"，其实是取错了对象。
+     *
+     * 为什么把有效期检查留在这里而不是各写一遍：跳过链校验之后没有别人再查 notBefore/notAfter，
+     * 三个 Manager（pin / tofu / 这一个）必须同一口径（与 [checkValidity] 共用一份）。
+     */
+    fun captureLeafPinTrustManager(onPin: (String) -> Unit): X509TrustManager =
+        object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
+                checkValidity(certificates[0] as X509Certificate, certificates[0] as X509Certificate)
+                onPin(pinOf(certificates) ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 链首不是 X.509 证书"))
+            }
+        }
+
     /** 有效期检查（网龄越界的证书在两个 Manager 里的处置必须一致）。 */
     private fun checkValidity(leaf: X509Certificate, identity: X509Certificate) {
         try {
