@@ -94,25 +94,13 @@ class StunTargetsTest {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
         answerStun(io) { sent ->
-            val punch = P2pWire.decodePunchDatagram(sent.bytes, expectedTicket = 0x51L)
-            if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
-                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 3, 0x51L),
-                    "203.0.113.77", 51000)
-                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, 0x51L),
-                    "203.0.113.77", 51000)
-            }
+            replyPunch(io, sent, 0x51L, PunchAddress("203.0.113.77", 51000))
             Unit
         }
-        val offer = P2pChannel.Offer(
+        val offer = punchOffer(
             stunTargets = listOf(PunchAddress("100.27.204.28", 3478)),
-            peerObserved = PunchAddress("", 0),
-            peerLocal = PunchAddress("", 0),
-            peerSupports = true,
-            peerMapping = NatMapping.Unknown,
-            localMapping = NatMapping.Unknown,
-            ticket = 0x51L,
             // 对端端点由交换得到（与 MainActivity 的 onProbed 同一条路）。
-            onProbed = {
+            onProbed = { _, _ ->
                 PunchPeer(
                     observed = PunchAddress("203.0.113.77", 51000),
                     local = PunchAddress("", 0),
@@ -124,6 +112,8 @@ class StunTargetsTest {
         val outcome = P2pChannel.attempt(offer, openIo = { io }, nowMs = { clock.now })
         val punched = outcome as P2pChannel.Outcome.Punched
         assertTrue(punched.line, punched.line.contains("stun=100.27.204.28:3478"))
+        // NYCD-166：与宿主 `session_link=udp local=… remote=… rtt_ms=…` 同一组键。
+        assertPunchedLine(punched.line, local = "198.51.100.5:62000", remote = "203.0.113.77:51000")
         punched.socket.close()
     }
 }

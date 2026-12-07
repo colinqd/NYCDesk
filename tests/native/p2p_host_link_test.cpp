@@ -185,25 +185,13 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   config.echo_only = true;
   config.print_port = false;
   config.stop_requested = stop.get();
+  // 走的是**生产壳同一个入口**（RunPunchSource）：这一条用例要钉的正是"壳把打洞结果
+  // 怎么交给会话"，不是另写一份等价的交接代码。
   config.udp_punch = [&host_exchange, &clock](std::unique_ptr<nycdesk::transport::Socket>* out,
                                               std::string* reason, LinkFacts* facts) -> Status {
     PunchWiringConfig punch = LoopbackPunch();
-    const auto sink = [](std::string_view line) {
-      std::printf("%.*s\n", static_cast<int>(line.size()), line.data());
-      std::fflush(stdout);
-    };
-    PunchAttempt attempt = RunPunchExchange(PunchRole::kHost, host_exchange, punch, clock, sink);
-    if (attempt.outcome != PunchOutcome::kPunched || attempt.stream == nullptr) {
-      if (reason != nullptr) {
-        *reason = attempt.reason;
-      }
-      return Status::IoError;
-    }
-    if (facts != nullptr) {
-      *facts = nycdesk::session::PunchLinkFacts(attempt);
-    }
-    *out = std::move(attempt.stream);
-    return Status::Ok;
+    return nycdesk::session::RunPunchSource(PunchRole::kHost, host_exchange, punch, clock, out,
+                                            reason, facts);
   };
 
   PunchAttempt client_attempt;
@@ -306,4 +294,11 @@ TEST(p2p_host_link_client_uses_same_fields) {
   CHECK(nycdesk::test::HasLine(link, "remote=127.0.0.1:40001"));
   CHECK(nycdesk::test::HasLine(link, "rtt_ms=7"));
   CHECK(nycdesk::test::HasLine(log, "path=udp_punched"));
+  // NYCD-166：主控端那一行必须自带地址与 RTT，且与宿主 `session_link=` 同一组键。
+  // 以前只有 `path=udp_punched session=…`：复核无法证明"这两个地址之间通了"。
+  const std::string punched_line = nycdesk::test::LastLine(log, "path=udp_punched");
+  std::printf("    client_punched=[%s]\n", punched_line.c_str());
+  CHECK(nycdesk::test::HasLine(punched_line, "local=127.0.0.1:40000"));
+  CHECK(nycdesk::test::HasLine(punched_line, "remote=127.0.0.1:40001"));
+  CHECK(nycdesk::test::HasLine(punched_line, "rtt_ms=7"));
 }

@@ -138,6 +138,10 @@ struct PunchAttempt {
 // 日志里的 local 就不再是"这条流实际用的地址"。未知字段留空，由 FormatSessionLink 写 unknown。
 LinkFacts PunchLinkFacts(const PunchAttempt& attempt);
 
+// 生产用的 UDP socket 工厂：绑 0.0.0.0、端口交给内核（NYCD-166 收进公共实现：
+// 宿主与主控端曾经各写一份，两份只差一个变量名 —— dup 门禁里就是重复段）。
+std::unique_ptr<transport::UdpSocket> OpenPunchSocket(std::uint16_t bind_port);
+
 // 内置兜底 STUN（腾讯云，用户实测可用）。候选链**不许只靠配置文件**：配置文件写错、
 // 或用户自建节点没开 3478/UDP，都会让整条打洞在上面白等两轮再失败。
 constexpr const char* kFallbackStunHost = "100.27.204.28";
@@ -162,8 +166,22 @@ StunChainResult ProbeStunChain(transport::UdpSocket& socket,
                                const std::vector<transport::UdpAddress>& candidates,
                                std::uint32_t timeout_ms, Clock& clock);
 
+// p2p_path= 行的标准出口（宿主与主控端共用）：stdout + 立即 flush。
+void StdoutPunchLog(std::string_view line);
+
+// 「跑一次本端打洞并交出会话通道」的壳侧唯一实现（NYCD-166）：两个壳各写一份的结果是
+// 一处改了顺序、另一处没改，而且 dup 门禁里它们是同一段。out 在 Ok 时接管流，
+// reason 在失败时带人读原因（已由 p2p_path= 行打过），facts 是会话日志要的地址/RTT。
+// on_punched 在流被交出**之前**调用（宿主用它打 `p2p=punched role=host …` 那一行）。
+using PunchObserver = std::function<void(const PunchAttempt&)>;
+Status RunPunchSource(PunchRole role, PunchExchange& exchange, const PunchWiringConfig& punch,
+                      Clock& clock, std::unique_ptr<transport::Socket>* out, std::string* reason,
+                      LinkFacts* facts, const PunchObserver& on_punched = nullptr);
+
 // 跑完这一级。日志行统一带 `p2p_path=` 前缀（成功 `udp_punched`，失败 `udp_failed`），
 // 成功时随行带上实际路径，便于真机按前缀抓一次会话走了哪条路。
+// clock 必须活到 attempt.stream 结束（可靠流持有它的引用）：壳里用局部 SteadyClock
+// 会在回调返回后让流的每一个 NowMs() 读到已析构对象（NYCD-166 本机实测 AV）。
 PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
                               const PunchWiringConfig& config, Clock& clock,
                               const std::function<void(std::string_view)>& log = nullptr);

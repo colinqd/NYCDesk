@@ -50,6 +50,7 @@
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
+#include "nycdesk/signaling/punch_source.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
@@ -149,6 +150,8 @@ void PrintUsage() {
       "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
       "  --relay-reauth        断链后重新申请中继票并重连（默认关：断链即终态）\n"
       "  --relay-attempts <n>  --relay-reauth 时最多尝试几次（默认 4）\n"
+      "  --stun <addr:port>    打洞用的 STUN（缺省：信令主机:3478 → 内置兜底；只在\n"
+      "                         --via-signaling 下有效 —— 没有信令就没有 punch_offer 交换）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --peer-tls-pin <64 hex> 宿主会话证书 SPKI SHA-256（会话通道 TLS 1.3 的对端 pin；\n"
       "                         值与 host 启动时打印的 spki_pin= 相同）\n"
@@ -744,6 +747,9 @@ int main(int argc, char** argv) {
   std::uint32_t relay_attempts = 4;
   std::uint32_t relay_wait_ms = 20000;
   std::string identity_dir;
+  // 打洞 STUN（NYCD-166）：缺省链见 BuildStunCandidates；只在 --via-signaling 下有效。
+  char stun_host[64] = {0};
+  std::uint16_t stun_port = 0;
 
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -850,6 +856,20 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--relay-wait-ms") == 0 && index + 1 < argc) {
       relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--stun") == 0 && index + 1 < argc) {
+      const std::string text = argv[++index];
+      const std::size_t colon = text.find(':');
+      const std::string host = colon == std::string::npos ? text : text.substr(0, colon);
+      const unsigned long value =
+          colon == std::string::npos ? 3478ul : std::strtoul(text.c_str() + colon + 1, nullptr, 10);
+      if (host.empty() || value == 0 || value > 0xFFFFul) {
+        std::fprintf(stderr, "--stun 需要 <addr:port>（端口 1..65535），收到: %s\n", text.c_str());
+        return 2;
+      }
+      nycdesk::CopyTextTruncated(stun_host, sizeof(stun_host), host.c_str());
+      stun_port = static_cast<std::uint16_t>(value);
       continue;
     }
     if (std::strcmp(flag, "--identity-dir") == 0 && index + 1 < argc) {
@@ -1103,8 +1123,23 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  // 信令连接要活到会话结束（NYCD-166）：打洞端点交换（113/114）走的就是这条已经
+  // 按 SPKI pin 校验过的连接，而 `punch_offer` 的转推也只从它这一条上收。以前它
+  // 在 `obtain_relay_grant()` 末尾被 Close，于是主控端永远不可能提交 punch_offer。
+  std::shared_ptr<nycdesk::signaling::Client> session_signaling;
+  // 打洞时钟必须活到会话结束：打洞成功后的 UdpStreamSocket 持有对它的引用
+  // （与宿主 main 同一条理由，NYCD-166 本机实测：局部 clock 会让会话一建立就 AV）。
+  nycdesk::SteadyClock punch_clock;
   std::function<Status()> obtain_relay_grant = [&]() -> Status {
-    nycdesk::signaling::Client client;
+    // 重连/换票要一条新连接：旧 socket 在中继链路断掉时通常也已经半开，复用它是
+    // 把"票过期"变成"信令卡住"。首次与重连只在"要不要重新 Dial"上不同。
+    if (session_signaling == nullptr || !session_signaling->connected()) {
+      session_signaling = std::make_shared<nycdesk::signaling::Client>();
+    } else if (!target_device_id.empty()) {
+      session_signaling->Close();
+      session_signaling = std::make_shared<nycdesk::signaling::Client>();
+    }
+    nycdesk::signaling::Client& client = *session_signaling;
     const nycdesk::Status dialed =
         nycdesk::signaling::DialSignaling(&client, signaling_host, signaling_port, tls_pin, 5000);
     if (!nycdesk::IsOk(dialed)) {
@@ -1366,7 +1401,7 @@ int main(int argc, char** argv) {
         relay_offered = true;
       }
     }
-    client.Close();
+    // 这里**不** Close：打洞端点交换与 punch_offer 转推都还走这条连接（NYCD-166）。
     return Status::Ok;
   };
 
@@ -1376,6 +1411,42 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+
+  // 第三路：UDP 打洞（NYCD-166）。158 §8 第 4 条的遗留：主控端壳从来没给
+  // `ClientConfig::udp_punch` 填过东西，于是真实会话里一个 `punch_offer` 都没提交，
+  // 宿主整份日志零 `p2p_path=`。端点交换走**同一条已按 SPKI pin 校验**的信令连接
+  // （它也是 punch_offer 转推的唯一读者）；失败带 reason 回来，下面的直连/中继一行不改。
+  auto configure_udp_punch = [&]() {
+    config.udp_punch = nullptr;
+    if (session_signaling == nullptr || !session_signaling->connected() ||
+        config.session_id.empty()) {
+      return;
+    }
+    std::vector<nycdesk::transport::UdpAddress> configured_stun;
+    if (stun_host[0] != '\0') {
+      nycdesk::transport::UdpAddress target{};
+      std::snprintf(target.host, sizeof(target.host), "%s", stun_host);
+      target.port = stun_port != 0 ? stun_port : 3478;
+      configured_stun.push_back(target);
+    }
+    const std::vector<nycdesk::transport::UdpAddress> stun_candidates =
+        nycdesk::session::BuildStunCandidates(configured_stun, signaling_host);
+    std::string self_local_host;
+    const std::vector<nycdesk::net::LocalV4> local = LocalView();
+    if (!local.empty()) {
+      self_local_host = local.front().addr;
+    }
+    nycdesk::signaling::ClientPunchOptions punch_options;
+    punch_options.session_id = config.session_id;
+    // 每次会话一条新票：服务端对重复提交是覆盖语义，换票才能把"这一轮"与上一轮分开。
+    punch_options.ticket = static_cast<std::uint64_t>(
+                               std::chrono::steady_clock::now().time_since_epoch().count()) |
+                           1ull;
+    punch_options.stun_candidates = stun_candidates;
+    punch_options.self_local_host = self_local_host;
+    config.udp_punch = nycdesk::signaling::MakeClientPunchSource(
+        session_signaling.get(), punch_options, punch_clock);
+  };
 
   if (config.endpoint.port == 0 && !config.relay.configured()) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
@@ -1542,6 +1613,7 @@ int main(int argc, char** argv) {
     config.receive_sec = static_cast<std::uint32_t>((budget_ms + 999ull) / 1000ull);
   }
   auto run_session = [&]() -> Status {
+    configure_udp_punch();
     return keyframe_selftest ? RunKeyframeSelftest(config)
                              : (input_requested ? RunInputMode(config, input_mode)
                                                 : nycdesk::session::RunClient(config));

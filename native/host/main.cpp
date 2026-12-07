@@ -1787,6 +1787,11 @@ int main(int argc, char** argv) {
     stun_endpoint = stun_candidates.front();
   }
 
+  // 打洞用的时钟必须活到**会话结束**：打洞成功后 `UdpStreamSocket` 持有对它的引用
+  // （TakeStream → MakeUdpStreamSocket），回调返回后那条可靠流还在被会话使用。作为
+  // 回调里的局部变量时，流的每一次 NowMs() 都在读一个已析构的对象 —— MSVC 上表现为
+  // 会话刚建起来就 AV（NYCD-166 本机实测）。放在 main 作用域，与 serve 循环同寿。
+  nycdesk::SteadyClock punch_clock;
   nycdesk::Status status = nycdesk::Status::Ok;
   if (signaling == nullptr) {
     if (legacy_via_relay) {
@@ -1830,7 +1835,7 @@ int main(int argc, char** argv) {
     // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
     // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打；而 3s 之后无论成败都回到
     // accept 循环，直连与中继两条路一秒都不会被永久占掉。
-    config.udp_punch = [&signaling, &stun_candidates, &config](
+    config.udp_punch = [&signaling, &stun_candidates, &config, &punch_clock](
                            std::unique_ptr<nycdesk::transport::Socket>* out, std::string* reason,
                            nycdesk::session::LinkFacts* facts) -> nycdesk::Status {
       if (signaling == nullptr || out == nullptr) {
@@ -1855,39 +1860,20 @@ int main(int argc, char** argv) {
       if (!config.lan_ipv4.empty()) {
         punch.self_local_host = config.lan_ipv4.front();
       }
-      punch.open_socket = [](std::uint16_t bind_port) -> std::unique_ptr<nycdesk::transport::UdpSocket> {
-        nycdesk::transport::UdpSocket* raw = nullptr;
-        if (!nycdesk::IsOk(nycdesk::transport::OpenUdpSocket("0.0.0.0", bind_port, &raw))) {
-          return nullptr;
-        }
-        return std::unique_ptr<nycdesk::transport::UdpSocket>(raw);
-      };
-      nycdesk::SteadyClock clock;
-      const auto sink = [](std::string_view line) {
-        std::printf("%.*s\n", static_cast<int>(line.size()), line.data());
-        std::fflush(stdout);
-      };
-      nycdesk::session::PunchAttempt attempt = nycdesk::session::RunPunchExchange(
-          nycdesk::session::PunchRole::kHost, exchange, punch, clock, sink);
-      if (attempt.outcome != nycdesk::session::PunchOutcome::kPunched ||
-          attempt.stream == nullptr) {
-        if (reason != nullptr) {
-          *reason = attempt.reason;
-        }
-        return nycdesk::Status::IoError;  // 原因已由 p2p_path=udp_failed 一行带出
-      }
-      std::printf("p2p=punched role=host session=%s peer=%s:%u mapping=%s stats=%u/%u/%u rtt_ms=%u\n",
-                  offer.session_id.c_str(), attempt.peer.observed_addr.c_str(),
-                  static_cast<unsigned>(attempt.peer.observed_port), attempt.mapping.detail.c_str(),
-                  attempt.stats.probes_sent, attempt.stats.probes_received, attempt.stats.acks_received,
-                  attempt.stats.rtt_ms);
-      std::fflush(stdout);
-      if (facts != nullptr) {
-        // 地址与 RTT 的唯一口径在 PunchLinkFacts（宿主壳与用例共用），这里只搬运。
-        *facts = nycdesk::session::PunchLinkFacts(attempt);
-      }
-      *out = std::move(attempt.stream);
-      return nycdesk::Status::Ok;
+      punch.open_socket = nycdesk::session::OpenPunchSocket;
+      // 一个产物两种证据：`p2p_path=udp_punched`（打洞这一级）与 `p2p=punched role=host`
+      // （被控端壳给出的对端/映射/计数）。交出流的顺序与失败原因只在 RunPunchSource 里。
+      return nycdesk::session::RunPunchSource(
+          nycdesk::session::PunchRole::kHost, exchange, punch, punch_clock, out, reason, facts,
+          [&offer](const nycdesk::session::PunchAttempt& attempt) {
+            std::printf(
+                "p2p=punched role=host session=%s peer=%s:%u mapping=%s stats=%u/%u/%u rtt_ms=%u\n",
+                offer.session_id.c_str(), attempt.peer.observed_addr.c_str(),
+                static_cast<unsigned>(attempt.peer.observed_port), attempt.mapping.detail.c_str(),
+                attempt.stats.probes_sent, attempt.stats.probes_received,
+                attempt.stats.acks_received, attempt.stats.rtt_ms);
+            std::fflush(stdout);
+          });
     };
   }
 

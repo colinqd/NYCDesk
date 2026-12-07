@@ -49,24 +49,13 @@ class P2pChannelTest {
      * 它只在**收到**相应的包之后回包 —— 这条性质让"我们真的发出了那一步"也成为被测事实。
      */
     private fun fullPeer(io: ScriptedIo, streamReply: String? = "PONG", secondMappedPort: Int = 62000) {
-        io.onSend = reply@ { sent ->
+        // STUN 那一半交给共用夹具；这里只补打洞与流。第二个目标的映射端口不同 = 端口相关型。
+        answerStun(io, mappedPort = 62000, secondMappedPort = secondMappedPort) { sent ->
             val bytes = sent.bytes
             val header = P2pWire.decodeStreamHeader(bytes)
             val punch = P2pWire.decodePunchDatagram(bytes, expectedTicket = TICKET)
-            if (bytes.size == Stun.HEADER_BYTES && bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte()) {
-                // STUN 请求：第一个目标回映射 + OTHER-ADDRESS；第二个目标回 secondMappedPort
-                //（同 = 锥型，不同 = 端口相关型）。
-                if (sent.port == 3478) {
-                    io.replyAfter(10, stunSuccess(bytes.copyOfRange(8, 20), "198.51.100.5", 62000,
-                        other = "203.0.113.200:3479"))
-                } else {
-                    io.replyAfter(10, stunSuccess(bytes.copyOfRange(8, 20), "198.51.100.5", secondMappedPort))
-                }
-            } else if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
-                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 7, TICKET),
-                    PEER.host, PEER.port)
-                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, TICKET),
-                    PEER.host, PEER.port)
+            if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
+                replyPunch(io, sent, TICKET, PEER)
             } else if (header != null && bytes.size > P2pWire.STREAM_HEADER_BYTES) {
                 // 流上的数据：先确认收到（累计 ack = seq+1），再把 PONG 发回去。
                 io.replyAfter(10, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0),
@@ -139,6 +128,76 @@ class P2pChannelTest {
             P2pWire.decodePunchDatagram(it.bytes, expectedTicket = TICKET) != null
         }
         assertEquals("STUN 都没通，不许发打洞包", 0, punchDatagrams)
+    }
+
+    /**
+     * STUN 全失败**不等于不提交端点**（NYCD-166 的根因）。
+     *
+     * 现场（2026-12-07）：信令机只放行 TCP 8443，UDP 3478 不回包 → STUN 全失败 →
+     * 旧实现在探测之后直接 return，`onProbed` 从未被调用，宿主整份日志零 `punch_offer`、
+     * 零 `p2p_path=`。判据落在"交换被调用过"上，而不是"打洞成了"：后者还取决于对端。
+     *
+     * 怎么让它红过：把 `val exchanged = offer.onProbed?.invoke(...)` 挪回 `if (!stun.ok)` 之后，
+     * `exchanged` 恒为 0，第一条断言红。
+     */
+    @Test
+    fun stunFailureStillSubmitsEndpointBeforeGradingStun() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock) // STUN 与打洞都不回包
+        var exchanged = 0
+        var offered = 0
+        val outcome = P2pChannel.attempt(
+            offer(punchTimeoutMs = 200).copy(
+                // STUN 之前就要把端点交出去（先发不等，让对端并行探测）。
+                onLocalReady = { offered += 1 },
+                onProbed = { _, _ ->
+                    exchanged += 1
+                    null // 对端也没报可打地址：这一级只能判死，但端点必须已经发出去过
+                },
+            ),
+            openIo = { io },
+            nowMs = { clock.now },
+        )
+        assertEquals("STUN 之前必须先提交一次本端端点", 1, offered)
+        assertEquals("STUN 失败时也必须提交本端端点（punch_offer）", 1, exchanged)
+        val failed = outcome as P2pChannel.Outcome.Unavailable
+        assertEquals(P2pChannel.Stage.Stun, failed.stage)
+        assertTrue(failed.line, failed.line.contains("stage=stun reason=stun_unreachable"))
+    }
+
+    /**
+     * STUN 失败但对端端点可达：照样打洞，成功行必须带 `local=/remote=/rtt_ms=`（NYCD-166）。
+     *
+     * 跨 NAT 的成立条件是"先出手的一侧在自己的 NAT 上开洞、对端从包源学到映射再回打"，
+     * 所以本端拿不到公网映射时，只要交换到了对端地址，这条腿就还有机会 —— 现在会真的跑。
+     *
+     * 怎么让它红过：把 `!stun.ok && ...` 提前返回改回无条件的 `if (!stun.ok) return`，
+     * Punched 断言与三条字段断言全红（原文见 reports/NYCD-166.md）。
+     */
+    @Test
+    fun stunFailureStillPunchesAndReportsBothEnds() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock).apply { boundPort = 41000 }
+        var exchanged = 0
+        // 对端只回打洞包：它自己的 STUN 成功，知道两端映射；本端 STUN 全沉默。
+        io.onSend = { sent -> replyPunch(io, sent, TICKET, PEER) }
+        val outcome = P2pChannel.attempt(
+            offer(stunTargets = listOf(PunchAddress("119.166.153.113", 3478)), punchTimeoutMs = 500).copy(
+                selfLocalHost = "192.168.1.9",
+                onProbed = { _, selfLocal ->
+                    exchanged += 1
+                    assertEquals(PunchAddress("192.168.1.9", 41000), selfLocal)
+                    PunchPeer(PEER, PEER_LOCAL, true, NatMapping.EndpointIndependent)
+                },
+            ),
+            openIo = { io },
+            nowMs = { clock.now },
+        )
+        assertEquals(1, exchanged)
+        assertTrue(outcome is P2pChannel.Outcome.Punched)
+        val punched = outcome as P2pChannel.Outcome.Punched
+        assertPunchedLine(punched.line, local = "192.168.1.9:41000", remote = PEER.text())
+        assertTrue(punched.line, punched.line.contains("stun=none"))
     }
 
     /**

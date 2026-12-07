@@ -1471,7 +1471,10 @@ Status RunClient(const ClientConfig& config) {
         on_peer_pin(punched_info.peer_pin);
       }
       if (IsOk(punched_tls) && raw != nullptr) {
-        std::printf("path=udp_punched session=%s\n", config.session_id.c_str());
+        // 两端用同一组键（见 link_info.hpp）：复核时可以直接拿这行与宿主
+        // `session_link=udp local=… remote=…` 对地址，不必再猜"打洞成功"是相对谁而言。
+        std::printf("%s session=%s\n", FormatPunchPath(punch_facts).c_str(),
+                    config.session_id.c_str());
         std::fflush(stdout);
         channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw),
                                                   config.channel, clock);

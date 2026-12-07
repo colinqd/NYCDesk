@@ -123,6 +123,8 @@ void EncodeUdpStreamHeader(std::uint64_t ticket, std::uint32_t seq, std::uint32_
 // 建一条可靠通道。socket 的所有权转移进来；peer 是首包的目的地址。
 //
 // ticket 必须两端一致（由主控端生成、被控端从 offer 里回填），否则每一片都会被丢。
+// clock 必须比返回的流**活得久**：流只保存引用，之后的重传/超时全按它算。壳里把
+// 局部 SteadyClock 传进来，回调一返回流就在读已析构对象（NYCD-166：会话刚建立就 AV）。
 std::unique_ptr<UdpStreamSocket> MakeUdpStreamSocket(std::unique_ptr<UdpSocket> socket,
                                                      const UdpAddress& peer, std::uint64_t ticket,
                                                      const UdpStreamConfig& config, Clock& clock);
