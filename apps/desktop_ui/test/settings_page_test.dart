@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
 import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 import 'support/expect_keys.dart';
+import 'support/fake_settings_store.dart';
 import 'support/settings_page_harness.dart';
 
 /// 配置层自带一条 pin：用来证明"设置页不再把它抄进用户层"。
@@ -57,21 +58,7 @@ class FakeEndpointStore extends EndpointStore {
   }
 }
 
-class FakeSettingsStore extends SettingsStore {
-  FakeSettingsStore() : super(paths: const SettingsPaths(path: r'C:\fake\desktop-settings.json'));
-
-  DesktopSettings? savedSettings;
-
-  @override
-  DesktopSettings? get current => savedSettings;
-
-  @override
-  Future<DesktopSettings> load() async => savedSettings ?? const DesktopSettings();
-
-  @override
-  Future<void> save(DesktopSettings settings) async => savedSettings = settings;
-}
-
+// FakeSettingsStore 挪到 support/ 供被控页测试共用（同一份"写盘"断言）。
 class FakeTrust extends DesktopTrust {
   FakeTrust({this.result, this.error})
       : super(
@@ -267,8 +254,13 @@ void main() {
     );
   });
 
-  testWidgets('监听端口：说明写的是真实语义（0 = 默认 7812），越界不让保存', (WidgetTester tester) async {
-    await pumpPage(tester);
+  testWidgets('监听端口：默认显示 7812；说明写的是真实语义，越界不让保存', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: true);
+    // 首次安装打开这一页，输入框里就是 7812（不是 0、不是空）。
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('settingsListenPortField'))).controller!.text,
+      '7812',
+    );
     // 旧文案「0 = 由系统分配」与实际行为相反（宿主拒绝端口 0、落到 7812），这里钉住新文案。
     expect(find.text(kListenPortHelperText), findsOneWidget);
     expect(find.textContaining('由系统分配'), findsNothing);
@@ -284,6 +276,47 @@ void main() {
     // 配对码是"填满即写盘"的独立入口；这里要断言的是**端口没被写进去**。
     expect(settingsStore.savedSettings?.controlled.listenPort, isNot(70000),
         reason: '判不过就不写盘，端口保持原值');
+  });
+
+  testWidgets('监听端口：0 被拒；清空 = 默认 7812（清空后输入框回到 7812）', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: true);
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    await tester.enterText(find.byKey(const Key('settingsListenPortField')), '0');
+    await tapKey(tester, 'settingsSaveControlledButton');
+    expect(
+      tester.widget<Text>(find.byKey(const Key('settingsControlledError'))).data,
+      kListenPortErrorText,
+    );
+
+    await tester.enterText(find.byKey(const Key('settingsListenPortField')), '');
+    await tapKey(tester, 'settingsSaveControlledButton');
+    expect(settingsStore.savedSettings?.controlled.listenPort, 7812);
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('settingsListenPortField'))).controller!.text,
+      '7812',
+      reason: '留空保存后要显示它真正存下的值，不然下次看到空框会以为没生效',
+    );
+  });
+
+  testWidgets('被控页改了端口后，设置页同一个字段跟着显示新值（同一份设置源）',
+      (WidgetTester tester) async {
+    await pumpPage(tester);
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('settingsListenPortField'))).controller!.text,
+      '7812',
+    );
+
+    // 壳把被控页写盘后的新设置传进来（`onSettingsChanged` → initialSettings）。
+    const DesktopSettings updated = DesktopSettings(
+      controlled: ControlledSettings(listenPort: 9000),
+    );
+    await pumpPage(tester, initial: updated);
+
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('settingsListenPortField'))).controller!.text,
+      '9000',
+      reason: '两处显示同一个设置值；这里显示旧值，随后保存就会把被控页刚写的 9000 冲回去',
+    );
   });
 
   testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {

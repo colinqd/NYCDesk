@@ -315,6 +315,7 @@ class _AppShellState extends State<AppShell> {
       embedded: true,
       endpointStore: widget.endpointStore,
       serverBookStore: widget.serverBookStore,
+      settingsStore: widget.settingsStore,
       trust: widget.trust,
       controlled: widget.controlled,
       autoHost: widget.autoHost,
@@ -328,6 +329,9 @@ class _AppShellState extends State<AppShell> {
       controller: widget.controlled,
       embedded: true,
       identityProbe: widget.identityProbe,
+      // 直连区块的端口写的就是设置页那一份：同一个 store，改完两边同步显示。
+      settingsStore: widget.settingsStore,
+      onSettingsChanged: _onSettingsChanged,
     );
     final Widget settingsPage = SettingsPage(
       endpointStore: widget.endpointStore,

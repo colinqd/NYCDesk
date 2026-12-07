@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 
 import '../settings/signaling_file.dart';
 import 'controlled_host.dart';
+import 'listen_port.dart';
 import 'duplicate_host_probe.dart';
 
 enum ControlledPhase {
@@ -202,6 +203,12 @@ class ControlledSessionController extends ChangeNotifier {
   DateTime? _controllingSince;
   String? _failureMessage;
   String? _lastHostError;
+
+  /// 宿主最近一次报的"监听失败"（端口被占 / 绑不上）。null = 还没报过。
+  ///
+  /// 单独记一份：`--serve` 的宿主绑不上端口时**不会退出**，而是一直退避重试，
+  /// 所以只等 `port=` 的界面会停在「注册中」——用户看到的"一直转圈"实际是端口冲突。
+  ListenPortFailure? _listenPortFailure;
   String? _hostLogPath;
   double? _framesPerSecond;
   double? _kilobitsPerSecond;
@@ -298,6 +305,9 @@ class ControlledSessionController extends ChangeNotifier {
   int get appliedInputs => _appliedInputs;
   DateTime? get controllingSince => _controllingSince;
   String? get failureMessage => _failureMessage;
+
+  /// 宿主报的监听失败（端口 + 原因）；null = 没报过。
+  ListenPortFailure? get listenPortFailure => _listenPortFailure;
 
   /// 最近一行宿主 stderr：失败排查用，不当作成功证据。
   String? get lastHostError => _lastHostError;
@@ -471,6 +481,7 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _failureMessage = null;
     _lastHostError = null;
+    _listenPortFailure = null;
     _conflicts = const <HostInstanceConflict>[];
     _notices = const <HostInstanceConflict>[];
     // 盘点要 shell 出去查一次进程（几百毫秒到 1 秒）。用代次号挡掉"探测期间用户又点了
@@ -659,6 +670,21 @@ class ControlledSessionController extends ChangeNotifier {
     _adoptedTimer = null;
   }
 
+  /// 「立即重启被控」：断开（杀掉正听老端口的宿主）再按**当前设置**重新允许。
+  ///
+  /// 为什么是一次点击而不是让用户点两下：中间那一下"停"会让页面回到未被控，
+  /// 用户很容易以为流程结束了——然后拿着一张写着新端口的界面去连一个没人监听的端口。
+  Future<void> restartHost() async {
+    final ControlledPhase phase = _phase;
+    if (phase != ControlledPhase.waiting &&
+        phase != ControlledPhase.controlling &&
+        phase != ControlledPhase.starting) {
+      return;
+    }
+    await deny();
+    await allow();
+  }
+
   /// 起宿主进程并把它的三条流接上状态机。
   ///
   /// 单独一层是为了自愈：重启与首次启动必须走**同一段**接线，否则"重启用尽"与
@@ -755,6 +781,8 @@ class ControlledSessionController extends ChangeNotifier {
     }
     if (signal.port != null) {
       _port = signal.port;
+      // 端口真的绑上了：之前那次失败已经过时，留在界面上就是一句假话。
+      _listenPortFailure = null;
     }
     if (signal.signalingRegistered) {
       // 信令注册成功＝这个码是服务端认可的码，界面显示它（不是本机生成的另一个）。
@@ -867,6 +895,12 @@ class ControlledSessionController extends ChangeNotifier {
     _lastHostError = line.trim();
     // stderr 也进日志区并加前缀：用户把这段贴给运维时，得能分清哪一行是报错。
     _appendLog('[stderr] ${line.trim()}');
+    final ListenPortFailure? failure = parseHostListenFailure(_lastHostError!);
+    if (failure != null && failure != _listenPortFailure) {
+      // 只有这一行能让界面知道"端口没绑上"：宿主在此之后的动作是重试，不会报第二句。
+      _listenPortFailure = failure;
+      _notify();
+    }
   }
 
   /// 追加一行宿主日志（保留尾部 [kHostLogLines] 行）。
@@ -887,6 +921,16 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _process = null;
     _cancelStreams();
+    // 端口绑不上是**确定性**失败：退避重启三次只会让用户晚三倍看到同一句真话。
+    // 身份/配置类错误不进重试是同一条纪律（见 CREW.md「安全错误不许被重试逻辑洗掉」）。
+    final ListenPortFailure? portFailure = _listenPortFailure;
+    if (portFailure != null &&
+        code != 0 &&
+        _phase == ControlledPhase.starting &&
+        portFailure.port == effectiveListenPort(configuredListenPort ?? kListenPortDefault)) {
+      _fail(listenPortFailureText(portFailure.port, portFailure.reason));
+      return;
+    }
     if (code == 3 && _phase == ControlledPhase.starting) {
       // 竞态：另一个宿主在我们探测之后、启动之前拿到了锁（它自己打了一行 held 退出）。
       // 这不是失败——按接管路径再走一遍，绝不要当成"异常退出"去自愈重启三次。
@@ -935,6 +979,7 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   void _resetSessionFields() {
+    _listenPortFailure = null;
     _signalingOnline = false;
     _signalingLinkState = null;
     _signalingAttempt = 0;

@@ -13,6 +13,7 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
+import 'listen_port.dart' show effectiveListenPort;
 
 /// 宿主报上来的信令链路状态（`signaling_state state=...`）。
 ///
@@ -325,19 +326,15 @@ String? resolveControlledHostExecutable({
 /// 单独抽成纯函数：这些参数是设置页与被控能力之间**唯一的**接线，
 /// 一旦某个开关没有落到参数上，它就是一个"改了但没作用"的假开关。
 /// 单测逐项断言"设置 → 参数"，比在真机上点一遍可靠得多。
-/// `--serve` 缺省监听端口：宿主**拒绝端口 0**（"端口每次换"等于对方记不住地址），
-/// 设置里留 0 时由本层补这个固定值。真机 2026-11-30 实测：`--listen 0.0.0.0:0` 让宿主
-/// `exit code=2`（"需要固定端口"），界面永远停在"注册中"。
-const int kControlledServeListenPort = 7812;
-
+/// `--serve` 的 `--listen`：宿主**拒绝端口 0**（"端口每次换"等于对方记不住地址）。
+/// 真机 2026-11-30 实测：`--listen 0.0.0.0:0` 让宿主 `exit code=2`（"需要固定端口"），
+/// 界面永远停在"注册中"。`0` 与越界值都经 [effectiveListenPort] 落到默认 7812。
 List<String> controlledHostArguments({
   required String pairCode,
   required ControlledSettings settings,
 }) {
-  // 0 在设置里是"随便给个端口"的旧语义（一次性会话用 --print-port 报回），
-  // --serve 下没有这个自由度，落到固定值。
-  final int listenPort =
-      settings.listenPort > 0 ? settings.listenPort : kControlledServeListenPort;
+  // 0 是旧设置文件里的遗留值（一次性会话时代"随便给个端口"），--serve 下没有这个自由度。
+  final int listenPort = effectiveListenPort(settings.listenPort);
   final List<String> arguments = <String>[
     // --serve：长驻。应用把被控端当"角色的开关"，不是"一次会话"——
     // 一次会话结束后进程就退，界面会在用户什么都没做的时候掉回"未启动"。

@@ -13,6 +13,7 @@ import '../connect/server_book.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
+import '../settings/desktop_settings.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
 import '../trust/peer_identity.dart';
@@ -37,6 +38,7 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
+    this.settingsStore,
     this.trust,
     this.controlled,
     this.controller,
@@ -69,6 +71,9 @@ class PairingPage extends StatefulWidget {
 
   /// 会话浮动面板的布局落盘；null = 只活在这一次页面里（测试默认）。
   final ControlPanelLayoutStore? panelLayoutStore;
+
+  /// 本机设置：被控页的直连区块要写端口，入口在这一页上，所以把 store 带过去。
+  final SettingsStore? settingsStore;
 
   /// 端点设置变更时由壳自增；本页据此重新读一次配置。
   final int endpointRevision;
@@ -631,7 +636,10 @@ class _PairingPageState extends State<PairingPage> {
                     label: Text(active ? '正在被控' : '被控端'),
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => ControlledPage(controller: widget.controlled!),
+                        builder: (_) => ControlledPage(
+                          controller: widget.controlled!,
+                          settingsStore: widget.settingsStore,
+                        ),
                       ),
                     ),
                   ),

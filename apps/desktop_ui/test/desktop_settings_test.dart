@@ -4,16 +4,18 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/fixtures.dart';
 
+import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 void main() {
   group('默认值与 JSON 往返', () {
-    test('默认：自动捕获 / 30fps / 内核分配端口 / TLS / 允许输入', () {
+    test('默认：自动捕获 / 30fps / 默认端口 7812 / TLS / 允许输入', () {
       const DesktopSettings settings = DesktopSettings();
       expect(settings.controlled.capture, CapturePreference.auto);
       expect(settings.controlled.fps, 30);
-      expect(settings.controlled.listenPort, 0);
+      // 首次安装就该是 7812：输入框里显示的就是这个数，"留空"只作为等价的写法保留。
+      expect(settings.controlled.listenPort, kListenPortDefault);
       expect(settings.controlled.allowRemoteInput, isTrue);
       expect(settings.controlled.tls, SessionTlsMode.tls);
       expect(settings.diagnosticsOverlay, isFalse);
@@ -73,9 +75,17 @@ void main() {
           '{"schema":1,"controlled":{"fps":47,"listen_port":70000,"tls":"rot13"},'
           '"diagnostics_overlay":"yes"}');
       expect(decoded.controlled.fps, 30);
-      expect(decoded.controlled.listenPort, 0);
+      expect(decoded.controlled.listenPort, kListenPortDefault);
       expect(decoded.controlled.tls, SessionTlsMode.tls);
       expect(decoded.diagnosticsOverlay, isFalse);
+    });
+
+    test('旧设置文件里的 listen_port:0 读出来是 7812（旧语义迁到默认端口）', () {
+      final DesktopSettings decoded =
+          DesktopSettings.decode('{"schema":1,"controlled":{"listen_port":0}}');
+      expect(decoded.controlled.listenPort, kListenPortDefault);
+      // 再写回去也是 7812，不会把 0 传下去再让宿主拒绝。
+      expect(ControlledSettings.fromJson(decoded.controlled.toJson()).listenPort, kListenPortDefault);
     });
 
     test('写盘后另一个 store 实例读到同一份（跨进程口径：两个独立实例）', () async {

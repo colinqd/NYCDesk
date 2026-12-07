@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 /// 假的宿主进程：测试自己往里灌宿主会打的那些行，不需要真的起进程。
 class FakeHostProcess implements ControlledHostProcess {
@@ -48,10 +49,20 @@ class FakeHostProcess implements ControlledHostProcess {
   Future<void> emit(String line) async {
     out.add(line);
   }
+
+  /// 宿主 stderr 的一行（端口绑不上时宿主就是这样报的，见 host_runner.cpp）。
+  Future<void> emitError(String line) async {
+    err.add(line);
+  }
 }
 
 class FakeLauncher implements ControlledHostLauncher {
-  FakeLauncher({this.error});
+  FakeLauncher({this.error, this.settings});
+
+  /// 真实启动器在 `start()` 里读设置拼参数；替身照做一次，测试才能断言
+  /// "改完端口后新起的那个宿主到底带的是哪个 --listen"。
+  ControlledSettings Function()? settings;
+  final List<List<String>> argSets = <List<String>>[];
 
   /// 替身说不清"我会传哪串参数"，因此接管判定一律不成立（需要接管的用例自己造 survey）。
   @override
@@ -64,6 +75,10 @@ class FakeLauncher implements ControlledHostLauncher {
   @override
   Future<ControlledHostProcess> start({required String pairCode}) async {
     codes.add(pairCode);
+    final ControlledSettings Function()? readSettings = settings;
+    if (readSettings != null) {
+      argSets.add(controlledHostArguments(pairCode: pairCode, settings: readSettings()));
+    }
     if (error != null) {
       throw error!;
     }
