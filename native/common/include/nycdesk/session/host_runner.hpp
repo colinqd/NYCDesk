@@ -62,6 +62,10 @@ struct HostConfig {
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // 本机可供局域网主控端直连的 IPv4（壳探测、LanIPv4Candidates 过滤后填入）。
+  // 只用于启动横幅 `lan_addr=<ip>:<port>`：用户要填的那个"地址"就是这里打印的值，
+  // 不必自己去 ipconfig 找。空表 = 不打印（不猜、不写回环）。
+  std::vector<std::string> lan_ipv4;
   // ---- 中继：与直连**同时**武装（2026-12-04，NYCD-145）----
   //
   // 非空 = 本进程除了监听本地端口，也接受信令服务推送来的中继票：谁先到谁服务，一次一条会话。

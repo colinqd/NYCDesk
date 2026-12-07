@@ -15,6 +15,7 @@ import '../settings/signaling_probe.dart';
 import '../settings/log_buffer.dart';
 import 'controlled_host.dart';
 import 'controlled_session_controller.dart';
+import 'lan_addresses.dart';
 import 'duplicate_host_probe.dart';
 
 class ControlledPage extends StatefulWidget {
@@ -75,13 +76,35 @@ class _ControlledPageState extends State<ControlledPage> {
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
 
+  /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
+  List<String> _lanAddresses = const <String>[];
+
   @override
   void initState() {
     super.initState();
     _loadIdentity();
+    unawaited(_loadLanAddresses());
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
+  }
+
+  Future<void> _loadLanAddresses() async {
+    List<String> found;
+    try {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      found = lanIpv4(interfaces.expand((NetworkInterface i) => i.addresses));
+    } on Object {
+      // 取不到网卡不是错误：不列地址，但页面上的端口/码/pin 照常可用。
+      found = const <String>[];
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() => _lanAddresses = found);
   }
 
   Future<void> _loadIdentity() async {
@@ -355,10 +378,18 @@ class _ControlledPageState extends State<ControlledPage> {
             Text('把这个告诉控制端', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
-              '对方用「连接与配对」连进来，三样缺一不可。',
+              '对方用「连接与配对」连进来：地址、端口、配对码、会话 pin 缺一不可。'
+              '地址就是下面这一行的本机 IP（局域网内可达）。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
+            _valueRow(
+              context,
+              '本机地址',
+              _lanAddresses.isEmpty ? '（未探测到，可运行 ipconfig 查看）' : _lanAddresses.join(' / '),
+              const Key('controlledLanAddr'),
+            ),
+            const SizedBox(height: 8),
             _valueRow(
               context,
               '配对码',

@@ -1,0 +1,97 @@
+package com.nycdesk.app.net
+
+/**
+ * 连接过程的阶段：出问题时用户要能回答「卡在哪一级」。
+ *
+ * 为什么需要（2026-12-07，NYCD-160）：连接页按下「连接」之后到画面出来，界面一个字都不变；
+ * 失败时抛出来的是 `failed to connect to /192.168.110.228 (port 7812) after 2000ms`
+ * 或 `Read timed out`。那句话既没说卡在探测、拨号、TLS、pin、SRP 还是首帧，也没给出下一步
+ * ——而「直连不通」与「被控端正服务着另一条会话」需要完全不同的处置。
+ *
+ * 阶段名与 [ConnectProgress.failureHint] 都放在纯 Kotlin 里：Activity 之外能单测，
+ * 文案改错时测试先红，而不是等真机再发现。
+ */
+enum class ConnectStage(val label: String) {
+    PREPARE("检查地址与配对码"),
+    SIGNALING("连接信令服务器"),
+    LOOKUP("核实配对码"),
+    ROUTE("判定直连是否可达"),
+    CHANNEL("建立会话通道"),
+    FIRST_FRAME("等待首帧"),
+}
+
+object ConnectProgress {
+
+    /**
+     * 身份/策略类失败的标记：这些错误**不许**被翻译成"网络不通"（NYCD-34 的老病）。
+     * 调用方对它们有更精确的处置文案（清 pin、换码、点继续），这里只负责原样交还。
+     */
+    private val SECURITY_MARKERS = listOf(
+        "TLS_PIN_MISMATCH",
+        "TLS_IDENTITY_CHANGED",
+        "TLS_CHAIN_INCOMPLETE",
+        "TLS_CERT_EXPIRED",
+        "TLS_CERT_NOT_YET_VALID",
+        "SRP",
+        "AUTH_FAILED",
+        "PAIR_CODE",
+        "配对码",
+    )
+
+    /** 连接中那一行（有目标地址时带上，用户据此核对"连的是哪台"）。 */
+    fun progress(stage: ConnectStage, target: String?): String {
+        val where = target?.trim()?.takeIf { it.isNotEmpty() }
+        return if (where == null) "正在${stage.label}…" else "正在${stage.label}：$where…"
+    }
+
+    /**
+     * 把底层异常原文翻成「下一步做什么」。
+     *
+     * @param stage 失败时停在的那一级；同一句 `timed out` 在信令、直连、中继三处是三种处置。
+     * @param direct true = 直连候选；false = 中继；null = 还不知道（信令阶段）。
+     * @return null = 认不出来的失败，或身份类失败（调用方自己的文案更准），不要在这里猜。
+     */
+    fun failureHint(
+        stage: ConnectStage,
+        detail: String?,
+        target: String,
+        direct: Boolean?,
+    ): String? {
+        val text = detail.orEmpty()
+        if (text.isBlank()) return null
+        if (SECURITY_MARKERS.any { text.contains(it, ignoreCase = true) }) return null
+        val lower = text.lowercase()
+        val where = target.trim().ifEmpty { "对端" }
+        val refused = lower.contains("econnrefused") || lower.contains("connection refused")
+        val timeout = lower.contains("timed out") || lower.contains("timeout") ||
+            lower.contains("failed to connect to")
+        val unreachable = lower.contains("unreachable") || lower.contains("no route") ||
+            lower.contains("ehostunreach") || lower.contains("enetunreach")
+        val handshake = lower.contains("sslhandshake") || lower.contains("handshake")
+        // 直连失败回落中继后，调用方仍以为"这一跳是直连"；错误码里写着 RELAY_ 就说明
+        // 真正失败的是中继那一跳，不能让用户去查自家的 WiFi。
+        val relayFailure = lower.contains("relay_")
+        return when {
+            refused && stage == ConnectStage.SIGNALING ->
+                "连不上信令服务器 $where（连接被拒绝）：确认地址与端口填对、服务器已启动。" +
+                    "这里要填信令服务器地址，不是被控端 IP。"
+            refused ->
+                "被控端 $where 没有在监听这个端口（连接被拒绝）：它可能已经退出，或换了端口。"
+            // 握手失败排在超时前面：JSSE 的握手超时也带 "timed out"，但处置是「对端不是被控端」。
+            handshake ->
+                "已经连上 $where，但 TLS 没握上手：对端可能不是被控端（端口填成了别的服务），" +
+                    "或两端版本不匹配。"
+            (timeout || unreachable) && stage == ConnectStage.SIGNALING ->
+                "连不上信令服务器 $where（超时）：确认地址与端口填对、手机与它在同一网络。" +
+                    "这里要填信令服务器地址，不是被控端 IP。"
+            (timeout || unreachable) && (direct == false || relayFailure) ->
+                "中继 $where 没有应答（超时）：确认被控端仍然在线；回到 WiFi 后重连，或稍后再试。"
+            (timeout || unreachable) && direct == true ->
+                "被控端 $where 没有应答：确认它还在等待连接、手机和它在同一个 WiFi。" +
+                    "被控端一次只服务一条会话 —— 另一台设备正连着它时，等对方断开后再连。"
+            timeout || unreachable ->
+                "连不上 $where（超时）：确认地址与端口，以及两端在同一网络。"
+            else -> null
+        }
+    }
+}

@@ -740,6 +740,23 @@ TEST(protocol_codec_candidate_address_defaults_to_lan) {
   }
 }
 
+// 启动横幅给人看的地址：回环/APIPA/通配/组播不能出现在「让主控端连这个」的提示里，
+// 重复探测结果只留一条。它不参与候选决策（那是 PlanCandidateAddress 的事），
+// 但用户会照着这行输地址——列错一条就是把"连不上"写进了界面。
+TEST(protocol_codec_lan_ipv4_banner_candidates) {
+  const std::vector<std::string> probed{
+      "127.0.0.1", "169.254.12.34", "0.0.0.0", "224.0.0.1",
+      "192.168.110.228", "10.0.0.5", "192.168.110.228"};
+  const std::vector<std::string> banner = nycdesk::host::LanIPv4Candidates(probed);
+  CHECK_EQ(banner.size(), static_cast<std::size_t>(2));
+  if (banner.size() == 2) {
+    CheckText(banner[0], "192.168.110.228", "第一条可用地址");
+    CheckText(banner[1], "10.0.0.5", "第二条可用地址");
+  }
+  CHECK(nycdesk::host::LanIPv4Candidates({}).empty());
+  CHECK(nycdesk::host::LanIPv4Candidates({"127.0.0.1"}).empty());
+}
+
 TEST(protocol_codec_candidate_address_explicit_advertise_wins) {
   const std::vector<std::string> probed{"127.0.0.1", "192.168.110.228"};
 

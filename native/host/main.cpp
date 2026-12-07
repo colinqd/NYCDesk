@@ -1251,6 +1251,10 @@ int main(int argc, char** argv) {
     }
   }
 
+  // 启动横幅要给人看的「本机地址」：用户拿它去主控端填 `配对码@地址:端口`。
+  // 不参与候选决策（那条仍走 PlanCandidateAddress），这里只过滤回环/APIPA 并去重。
+  config.lan_ipv4 = nycdesk::host::LanIPv4Candidates(LocalIPv4Addresses());
+
   // 会话通道的 TLS 身份（默认开）。
   //
   // 身份默认是**本进程内一次性自签证书**：开发与自动化只需要"链路加密 + pin 对得上"，
