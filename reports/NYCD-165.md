@@ -9,6 +9,20 @@
 
 ---
 
+## 交付摘要（Outcome / PR / Needs / Cost / Lesson）
+
+- **Outcome**：dup 19944/1330861（cap 19963，headroom 19，YELLOW）→ **18811/1330035**（cap 19951，headroom **1140**，PASS）。
+  阈值一个数字没动，总 token 少 826（没有虚增分母）。8 处真去重，10 类「看了但没抽」写明理由。
+- **PR**：按 CREW 不 push、不开 PR。分支 `feat/NYCD-165-dedup`（源码 head `f386f4c9`），等 Captain 合进本地 main。
+- **Needs**：无（不需要拍板、不需要额外权限）。合并时唯一要注意的是 Linux 侧 `host_instance_linux.cpp`
+  未在本机编译过（见 §7）。
+- **Cost**：一轮（约 30 分钟机器时间）；MinGW 全量构建 101 s + ctest 126 s、MSVC win_media 57 s + ctest 103 s、
+  Android 单测 177 s、门禁每轮 ~70 s。
+- **Lesson**：这一轮的 8 处里有 5 处是「同一份判据在生产写一遍、测试再抄一遍」。dup 余量不是被某次大改吃掉的，
+  是被「夹具复述实现」按批吃掉的 —— 抽的时候一律让测试调用生产那一份，而不是让两份更像。
+
+---
+
 ## 0. 结论（先看这一段）
 
 | | dup / total | ratio | cap | headroom | input_digest |
