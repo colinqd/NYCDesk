@@ -319,6 +319,47 @@ void main() {
     );
   });
 
+  testWidgets('媒体授权：设置页与被控页用同一个字段、同一份文案', (WidgetTester tester) async {
+    await pumpPage(tester);
+    // 文案是共享常量：被控页的断言读的是同一对常量，改了这里两边一起变。
+    expect(find.text(kAllowRemoteCameraTitle), findsOneWidget);
+    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
+    expect(find.text(kAllowRemoteAudioTitle), findsOneWidget);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+
+    await tapKey(tester, 'settingsAllowCameraSwitch');
+    await tapKey(tester, 'settingsAllowAudioSwitch');
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'settingsSaveControlledButton');
+    expect(settingsStore.savedSettings?.controlled.allowRemoteCamera, isTrue);
+    expect(settingsStore.savedSettings?.controlled.allowRemoteAudio, isTrue);
+  });
+
+  testWidgets('被控页改了媒体授权后，设置页不会拿旧值把它冲回去', (WidgetTester tester) async {
+    // 设置页在 IndexedStack 里常驻：它的 `_controlled` 是本地副本，不同步就会在下一次
+    // 保存时把被控页刚打开的授权写成 false —— 用户看到"开了又自己关"。
+    await pumpPage(tester);
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowCameraSwitch'))).value,
+      isFalse,
+    );
+
+    const DesktopSettings updated = DesktopSettings(
+      controlled: ControlledSettings(allowRemoteCamera: true, allowRemoteAudio: true),
+    );
+    // advanced: false —— 「高级」在同一个 State 里仍然是展开的；再点一次会点在子控件上。
+    await pumpPage(tester, initial: updated, advanced: false);
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowCameraSwitch'))).value,
+      isTrue,
+    );
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowAudioSwitch'))).value,
+      isTrue,
+    );
+  });
+
   testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {
     await pumpPage(tester);
     await tapKey(tester, 'settingsDiagnosticsSwitch');

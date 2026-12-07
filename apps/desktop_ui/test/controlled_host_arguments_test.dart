@@ -112,6 +112,43 @@ void main() {
     );
   });
 
+  test('麦克风默认不给：不加 --allow-audio（与摄像头互不牵连）', () {
+    expect(argsFor(const ControlledSettings()), isNot(contains('--allow-audio')));
+    expect(
+      argsFor(const ControlledSettings(allowRemoteAudio: true)),
+      contains('--allow-audio'),
+    );
+    // 两个开关各自独立：只开一个时另一个不许被顺手带上。
+    final List<String> cameraOnly = argsFor(const ControlledSettings(allowRemoteCamera: true));
+    expect(cameraOnly, contains('--allow-camera'));
+    expect(cameraOnly, isNot(contains('--allow-audio')));
+    final List<String> audioOnly = argsFor(const ControlledSettings(allowRemoteAudio: true));
+    expect(audioOnly, contains('--allow-audio'));
+    expect(audioOnly, isNot(contains('--allow-camera')));
+  });
+
+  test('麦克风开关随设置落盘并可读回；旧配置缺字段按 false（fail-closed）', () {
+    const ControlledSettings defaults = ControlledSettings();
+    expect(defaults.allowRemoteAudio, isFalse);
+    expect(ControlledSettings.fromJson(defaults.toJson()).allowRemoteAudio, isFalse);
+    final ControlledSettings on = defaults.copyWith(allowRemoteAudio: true);
+    expect(ControlledSettings.fromJson(on.toJson()).allowRemoteAudio, isTrue);
+    // 2026-12-07 之前的设置文件里没有这个键：读不出来时必须当"不同意"。
+    expect(ControlledSettings.fromJson(<String, Object?>{}).allowRemoteAudio, isFalse);
+    expect(
+      ControlledSettings.fromJson(<String, Object?>{'allow_remote_audio': 'yes'})
+          .allowRemoteAudio,
+      isFalse,
+    );
+    // copyWith 只改点名的那一位，另一位保持原值。
+    const ControlledSettings both = ControlledSettings(
+      allowRemoteCamera: true,
+      allowRemoteAudio: true,
+    );
+    expect(both.copyWith(allowRemoteAudio: false).allowRemoteCamera, isTrue);
+    expect(both.copyWith(allowRemoteCamera: false).allowRemoteAudio, isTrue);
+  });
+
   test('摄像头开关随设置落盘并可读回（默认关闭）', () {
     const ControlledSettings defaults = ControlledSettings();
     expect(defaults.allowRemoteCamera, isFalse);

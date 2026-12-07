@@ -163,10 +163,12 @@ class MediaSwitch(val kind: MediaKind) {
         }
     }
 
-    private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
-        "对方未允许打开摄像头：需要在被控端启动时加 --allow-camera"
+    // 拒绝的下一步在**电脑端界面上**，不是命令行参数：用户手里只有手机，看不到宿主参数。
+    // 路径与桌面被控页「直连」组里那两行开关一一对应（`controlled_page.dart` 的媒体授权）。
+  private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
+        "被控端尚未允许打开摄像头：请在电脑端『被控端 → 直连 → 允许主控端查看本机摄像头』打开后重试"
     } else {
-        "对方未允许打开麦克风：需要在被控端启动时加 --allow-audio"
+        "被控端尚未允许打开麦克风：请在电脑端『被控端 → 直连 → 允许主控端听本机麦克风』打开后重试"
     }
 
     private fun unsupportedHint(): String = if (kind == MediaKind.CAMERA) {

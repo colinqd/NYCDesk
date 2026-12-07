@@ -96,6 +96,16 @@ class _ControlledPageState extends State<ControlledPage> {
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
 
+  /// 被控页当前显示哪一组设置。**只是视图状态**：桌面宿主同时监听本机端口并（可选）
+  /// 注册信令，两条路同时成立；分段控件回答的是「先看哪一组」，不是「选哪一条」。
+  LinkMode _mode = LinkMode.direct;
+
+  /// 媒体授权刚改过、而正在跑的宿主还是按旧授权起的。
+  ///
+  /// 不直接说「已生效」：宿主的放行参数只在进程启动时读一次，改设置不会搬动一个跑着的
+  /// 进程。这里记一笔，等真正的下一次启动（分段重启 / 重新允许）再清掉。
+  bool _mediaRestartPending = false;
+
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
 
@@ -120,6 +130,24 @@ class _ControlledPageState extends State<ControlledPage> {
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
+    controller.addListener(_onControllerChanged);
+  }
+
+  /// 只要宿主开始新的一次启动，它就已经按最新设置取了参数：「重启才生效」那句提示该撤了。
+  ///
+  /// 监听来清，而不是在按钮回调里清：用户也可能先「断开被控」再「允许被控」，
+  /// 那条路上没有经过这个页面的任何按钮。
+  void _onControllerChanged() {
+    if (!_mediaRestartPending || !mounted) {
+      return;
+    }
+    final ControlledPhase phase = controller.phase;
+    if (phase == ControlledPhase.starting ||
+        phase == ControlledPhase.idle ||
+        phase == ControlledPhase.failed ||
+        phase == ControlledPhase.conflict) {
+      setState(() => _mediaRestartPending = false);
+    }
   }
 
   /// 别的页面（设置页）改了同一个端口后，壳把新设置传进来或重建本页：
@@ -138,6 +166,7 @@ class _ControlledPageState extends State<ControlledPage> {
 
   @override
   void dispose() {
+    controller.removeListener(_onControllerChanged);
     _listenPort.dispose();
     _listenPortFocus.dispose();
     super.dispose();
@@ -215,9 +244,13 @@ class _ControlledPageState extends State<ControlledPage> {
                   // 先报"本机已有一个被控端在跑"（要用户动手的事），再谈端口与信令。
                   _RunningHostCard(controller: controller),
                   const SizedBox(height: 12),
-                  _buildDirectCard(context),
+                  _buildModeSelector(context),
                   const SizedBox(height: 12),
-                  _buildSignalingCard(context),
+                  // 只摆当前那一组：直连的端口输入与信令的状态不再并排堆着。
+                  if (_mode == LinkMode.direct)
+                    _buildDirectCard(context)
+                  else
+                    _buildSignalingCard(context),
                   const SizedBox(height: 16),
                   _buildSessionCard(context),
                   if (widget.identityProbe != null) ...<Widget>[
@@ -246,9 +279,9 @@ class _ControlledPageState extends State<ControlledPage> {
 
   /// 本机角色与两条连接方式（docs/ui-ia.md §2/§4）。
   ///
-  /// 被控端这里**不用分段控件**：桌面宿主同时监听本机端口并（可选）注册到信令，
-  /// 两条路是同时成立的 —— 画一个切不过去的开关只会骗人。这里写事实：
-  /// 直连在哪个端口、信令注册到哪台 / 有没有挂上。主控端那边才是「二选一」。
+  /// 这一格是**事实摘要**，与下面的分段控件分工不同：桌面宿主同时监听本机端口并（可选）
+  /// 注册到信令，两条路是同时成立的 —— 摘要必须一直写清这两件事，不能让分段控件
+  /// 暗示「二选一」。分段只决定下面显示哪一组的字段。
   Widget _buildRoleCard(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final int? port = controller.port;
@@ -284,9 +317,54 @@ class _ControlledPageState extends State<ControlledPage> {
             _valueRow(context, LinkMode.signaling.label, signalingText,
                 const Key('controlledRoleSignaling'),
                 copyable: false),
+            const SizedBox(height: 8),
+            Text(
+              '两条路同时成立：宿主一边听本机端口，一边（可选）注册信令。下面的分段只切换你看哪一组'
+              '设置，不是二选一。',
+              key: const Key('controlledBothRoutesNote'),
+              style: theme.textTheme.bodySmall,
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  /// 「直连 / 信令服务器」分段：与主控页同一种交互（切换只换字段，不换事实）。
+  ///
+  /// 键放在每段文字上而不是控件上：测试与无障碍都要能指着具体那一段说话。
+  Widget _buildModeSelector(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SegmentedButton<LinkMode>(
+          key: const Key('controlledModeSelector'),
+          segments: <ButtonSegment<LinkMode>>[
+            ButtonSegment<LinkMode>(
+              value: LinkMode.direct,
+              label: Text(LinkMode.direct.label, key: const Key('controlledModeDirect')),
+              icon: const Icon(Icons.lan_outlined, size: 18),
+            ),
+            ButtonSegment<LinkMode>(
+              value: LinkMode.signaling,
+              label: Text(LinkMode.signaling.label, key: const Key('controlledModeSignaling')),
+              icon: const Icon(Icons.cloud_outlined, size: 18),
+            ),
+          ],
+          selected: <LinkMode>{_mode},
+          showSelectedIcon: false,
+          onSelectionChanged: (Set<LinkMode> selection) {
+            setState(() => _mode = selection.first);
+          },
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _mode.tagline,
+          key: const Key('controlledModeTagline'),
+          style: theme.textTheme.bodySmall,
+        ),
+      ],
     );
   }
 
@@ -307,8 +385,7 @@ class _ControlledPageState extends State<ControlledPage> {
     // 端口绑不上时宿主还活着（--serve 一直在重试），用户改完端口必须能一键让它用新端口重来；
     // 否则"改了设置却没人重试"和改之前一样。
     final bool portStuck = failure != null && actual == null;
-    final String? pairCode =
-        controller.pairCode ?? widget.settingsStore?.current?.controlled.pairCode;
+    final String? pairCode = _currentPairCode;
     return Card(
       key: const Key('controlledDirectCard'),
       child: Padding(
@@ -445,7 +522,9 @@ class _ControlledPageState extends State<ControlledPage> {
               const Key('controlledPairCode'),
               mono: true,
             ),
-            ..._buildRouteExtras(context),
+            const SizedBox(height: 6),
+            _buildPublicNote(context),
+            _buildMediaPermissionSection(context),
           ],
         ),
       ),
@@ -578,10 +657,34 @@ class _ControlledPageState extends State<ControlledPage> {
                   ),
                 ),
               ),
+            const SizedBox(height: 8),
+            // 这一组要回答的两件事：注册到哪台服务器、对方用哪个码查到我。
+            _buildServerRoute(context),
+            const SizedBox(height: 4),
+            _valueRow(
+              context,
+              '配对码',
+              _currentPairCode == null ? '（未设置）' : _currentPairCode!,
+              const Key('controlledSignalingPairCode'),
+              mono: true,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '媒体授权在「直连」组里设置：宿主是同一个进程，开关与走哪条路无关。',
+              key: const Key('controlledSignalingMediaNote'),
+              style: theme.textTheme.bodySmall,
+            ),
           ],
         ),
       ),
     );
+  }
+
+  /// 界面该显示的配对码：宿主通过信令注册后回报的那个优先（服务端可能改写过），
+  /// 否则用设置里那一份。两处不一致时显示宿主那个，界面的自造码连不上。
+  String? get _currentPairCode {
+    final String? code = controller.pairCode ?? widget.settingsStore?.current?.controlled.pairCode;
+    return (code == null || code.trim().isEmpty) ? null : code;
   }
 
   /// 信令那一行的文案。四个互斥状态各说一句能照做的话（措辞与判定统一在
@@ -776,8 +879,7 @@ class _ControlledPageState extends State<ControlledPage> {
         style: theme.textTheme.bodySmall,
       );
     }
-    final String? code =
-        controller.pairCode ?? widget.settingsStore?.current?.controlled.pairCode;
+    final String? code = _currentPairCode;
     final List<String> hosts = _lanAddresses;
     final String? all = connectStrings(pairCode: code, hosts: hosts, port: port);
     final int lineCount = all?.split('\n').length ?? 0;
@@ -874,35 +976,130 @@ class _ControlledPageState extends State<ControlledPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制$what：$text')));
   }
 
-  /// 端口/路由这两条补充事实。
+  /// 信令组里的「经服务器」一行：主控端连的是哪台服务器、现在能不能查到本机。
   ///
-  /// 「改端口要重启宿主」必须写在端口旁边：设置页改完，正在跑的宿主仍旧听老端口，
-  /// 用户以为已经换了，下一步就是"对方怎么连都连不上"。
-  List<Widget> _buildRouteExtras(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final List<Widget> out = <Widget>[];
+  /// 它属于信令这一组，所以跟着分组显示；顶部的状态摘要另有一行说整体事实。
+  Widget _buildServerRoute(BuildContext context) {
     final String? address = controller.signalingAddress;
-    if (address != null) {
-      final bool online = controller.signalingLinkState == ControlledSignalingLinkState.online;
-      out.add(const SizedBox(height: 8));
-      out.add(_valueRow(
-        context,
-        '经服务器',
-        online
-            ? '$address（已注册：主控端连这台服务器，凭配对码找到本机，不需要本机地址）'
-            : '$address（${signalingStateWord(controller.signalingLinkState)}：暂时不可用，主控端此时只能走直连）',
-        const Key('controlledServerRoute'),
-        copyable: false,
-      ));
+    if (address == null) {
+      return const SizedBox.shrink();
     }
-    out.add(const SizedBox(height: 6));
-    // 不承诺做不到的事：本机没有"公网地址探测"，公网直连靠用户自己的端口映射。
-    out.add(Text(
-      '公网直连需要你在路由器上做端口映射，本页不探测公网地址；跨网络请让主控端走信令。',
-      key: const Key('controlledPublicNote'),
-      style: theme.textTheme.bodySmall,
-    ));
-    return out;
+    final bool online = controller.signalingLinkState == ControlledSignalingLinkState.online;
+    return _valueRow(
+      context,
+      '经服务器',
+      online
+          ? '$address（已注册：主控端连这台服务器，凭配对码找到本机，不需要本机地址）'
+          : '$address（${signalingStateWord(controller.signalingLinkState)}：暂时不可用，主控端此时只能走直连）',
+      const Key('controlledServerRoute'),
+      copyable: false,
+    );
+  }
+
+  /// 直连组里唯一一句跨网络的提醒：不承诺做不到的事。
+  Widget _buildPublicNote(BuildContext context) => Text(
+        '公网直连需要你在路由器上做端口映射，本页不探测公网地址；跨网络请让主控端走信令。',
+        key: const Key('controlledPublicNote'),
+        style: Theme.of(context).textTheme.bodySmall,
+      );
+
+  /// 媒体授权：被控页的这两行与设置页「高级」里那两行是**同一个字段、同一份文案**。
+  ///
+  /// 为什么搬到这里：它们原来只藏在「设置 → 高级」且默认关，用户在手机上点摄像头被拒，
+  /// 在电脑上翻不到开关。放在被控页是因为"允许别人控制我"这件事本来就发生在这页。
+  Widget _buildMediaPermissionSection(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final SettingsStore? store = widget.settingsStore;
+    final ControlledSettings controlled =
+        store?.current?.controlled ?? const ControlledSettings();
+    final String notice =
+        '媒体授权已保存：它在下一次「允许被控」时交给宿主。正在运行的宿主仍按启动时的授权执行，'
+        '点「$kRestartNowLabel」让它现在生效。';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SizedBox(height: 20),
+        const Divider(height: 1),
+        const SizedBox(height: 12),
+        Text('媒体授权', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '这两行是宿主的同意开关，与「直连 / 信令」无关：宿主是同一个进程，两条路共用这份授权。',
+          style: theme.textTheme.bodySmall,
+        ),
+        SwitchListTile(
+          key: const Key('controlledAllowCameraSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text(kAllowRemoteCameraTitle),
+          subtitle: const Text(kAllowRemoteCameraSubtitle),
+          value: controlled.allowRemoteCamera,
+          // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
+          onChanged: store == null
+              ? null
+              : (bool value) => unawaited(_applyMediaPermission(allowCamera: value)),
+        ),
+        SwitchListTile(
+          key: const Key('controlledAllowAudioSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text(kAllowRemoteAudioTitle),
+          subtitle: const Text(kAllowRemoteAudioSubtitle),
+          value: controlled.allowRemoteAudio,
+          onChanged: store == null
+              ? null
+              : (bool value) => unawaited(_applyMediaPermission(allowAudio: value)),
+        ),
+        if (_mediaRestartPending && controller.isListening) ...<Widget>[
+          Text(
+            notice,
+            key: const Key('controlledMediaRestartNotice'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              key: const Key('controlledMediaRestartButton'),
+              icon: const Icon(Icons.restart_alt, size: 18),
+              label: const Text(kRestartNowLabel),
+              onPressed: controller.inventoryBusy
+                  ? null
+                  : () => unawaited(controller.restartHost()),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 媒体授权写盘：与端口输入同一条路（同一个 [SettingsStore]、同一个回调）。
+  Future<void> _applyMediaPermission({bool? allowCamera, bool? allowAudio}) async {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final DesktopSettings base = store.current ?? const DesktopSettings();
+    final DesktopSettings updated = base.copyWith(
+      controlled: base.controlled.copyWith(
+        allowRemoteCamera: allowCamera,
+        allowRemoteAudio: allowAudio,
+      ),
+    );
+    try {
+      await store.save(updated);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('媒体授权没能保存：$error')));
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    // 只要有宿主在跑，它就是按旧参数起的；没在跑则下一次「允许被控」自然带新值。
+    setState(() => _mediaRestartPending = controller.isListening);
+    widget.onSettingsChanged?.call(updated);
   }
 
   /// 身份卡片：对方凭什么相信"这台机器就是上次那台"。
