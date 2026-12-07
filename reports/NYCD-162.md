@@ -209,9 +209,9 @@ BUILD SUCCESSFUL（android_server 109/0/0）
 |---|---|
 | `go vet ./...` + `go test ./... -race -count=1`（signaling） | 全 ok（新增 `upgradeapply`） |
 | ingress `go vet` + `go test` | 全 ok（新增 7 条 muxd 用例，符号链接逃逸在 Windows 用目录联接实测） |
-| `apps/android_server` `:app:testDebugUnitTest --rerun-tasks --offline` | **121 / 0 / 0**（第二批 +12） |
-| `apps/android` | **973 / 0 / 3**（未下降） |
-| 门禁 / selftest / gen.py | 见下方提交时的实测（收尾只刷一次生成物） |
+| `apps/android_server` `:app:testDebugUnitTest --rerun-tasks --offline` | **123 / 0 / 0**（第二批 +14） |
+| `apps/android` | **982 / 0 / 3**（main 前进后的基线，未下降） |
+| 门禁 / selftest / gen.py | **10/10 PASS**；selftest **44/44**；`gen.py --check` 12 files（dup **19124/19752，headroom 628**，收尾只刷一次基线） |
 | 端到端（本机 Windows，真进程） | `--version` → `nycdesk-upgrade 0.4.0`；`--check` 对 0.5.0 清单 → **exit 10**，输出三行 `current_version/manifest_version/upgrade_available`；造半升级 journal → **exit 6 + PENDING**；终态 journal 不挡检查；`build-upgrade-bundle.sh` 出包并逐平台 `upgrade-verify OK` |
 
 ### 红→绿原文（第二批）
@@ -230,7 +230,7 @@ BUILD SUCCESSFUL（android_server 109/0/0）
 ### C1 钉表为空也继续
 UpdateFlowTest > 钉表为空时通道关闭且不下载任何东西 FAILED   (12 tests, 1 failed)
 ### 复原后
-ok upgradeapply / upgradecmd / muxd；android_server 121/0/0
+ok upgradeapply / upgradecmd / muxd；android_server 123/0/0
 ```
 
 五类失败路径（校验、rename、重启、健康检查、回滚后再失败）在 `apply_test.go` 里各一条，
