@@ -720,3 +720,56 @@ reason 词表两端一致：`unreachable`（有应答能力但这次没回）/ `
 
 已知未覆盖：Linux 侧只做过 `g++ -fsyntax-only`；`linux_media` 与 host-build 的 ctest 没在本轮重跑
 （本轮未改平台层文件）；两端链的**真实时延差**要等用户在 5G 上实测才成立 —— 本地数字只证明接线与判据。
+
+## 27. 中继候选链 + 换网重连（2026-12-07 现场：服务端广告了自己的全局 IPv6）
+
+现场：服务端把中继地址广告成 `[2408:8215:f1c:8980:c5a:b89a:7593:afd6]:8443`，用户在 5G 上
+没有到它的路由 → 客户端只拨这一个地址，拿到 `NoRouteToHostException` 就报
+`RELAY_UNAVAILABLE`。而**同一次会话的信令**刚刚经 `<信令主机>:<入口端口>` 连通过 ——
+中继与信令共享入口（首字节 `N` 即中继），那条路在同一秒里是好的。
+
+### 27.1 改动
+
+| 位置 | 内容 |
+| --- | --- |
+| `net/RelayTargets.kt`（新） | 候选链（广告地址 → 信令主机:入口端口，去重、去掉未指定/链路本地字面量）；失败类型稳定词 `no_route/timeout/refused/dns/not_relay/other`；`tried=` 一行；IPv6 建连预算 3s；`isAddressMismatch` |
+| `net/RelayPrelude.kt` | `dialAll()`：逐个候选拨号，连不上/不是中继才换下一个；票据类拒绝立刻失败；全失败抛 `Unavailable(tried=…)`。`dial()` 加注入点 `opener`（单测不碰真网络）；真拨号抽成 `connectTcp` |
+| `net/RelayEndpoint.kt` | `Unavailable` 带 `tried: List<Attempt>`，message 变成 `…：tried=[v6]:8443(no_route),aisvr.asia:8443(timeout)` |
+| `net/SessionClient.kt` | `relayTargets` 参数；换目标逐个回调并记 `relayTriedLine`（面板/日志同一行） |
+| `net/SessionChannel.kt` | `relayTargets` 贯穿 `open`/`openPlanned`/`connectPinned` |
+| `net/ReconnectPath.kt`（新） | 重连三态与原因：`重连：打洞` / `重连：中继 reason=…` / `重连：直连`；首次连接返回空串（那一行不变） |
+| `MainActivity.kt` | 建链时用 `RelayTargets.chain(grant, signalingHost, signalingPort)`；`realConnectAttempts` 计数；重连时写面板三态行 |
+
+重连时打洞**一律重新探测**：`P2pChannel.attempt` 每次拿新 socket → 新 NAT 映射。
+复用上一场的 srflx 等于对一个已经不存在的洞打三秒。
+
+### 27.2 判据与红证据
+
+| 判据 | 内容 | 怎么让它红过（实测） |
+| --- | --- | --- |
+| `RelayChainTest.候选链：广告地址在前、信令入口在后…` | 链序、去重、`fe80::`/`::` 不入链 | 删掉 `add(signalingHost, entryPort)` → 5 条用例红（含端到端那条） |
+| `RelayChainTest.广告地址无路由（IPv6）→ 改用信令入口成功…` | 换目标成功且记下被跳过的地址与 `no_route` | 只留广告地址 → 拿到 `Unavailable`，用例红 |
+| `RelayChainTest.两个候选都不通 → RELAY_UNAVAILABLE 逐条列出…` | reason 同时含 `[2408:…]:8443(no_route)` 与 `aisvr.asia:8443(timeout)` | 无路由归成 `other` → 3 条红；message 退回"连不上 …" → 两条断言红 |
+| `RelayChainTest.ERR replay 不换地址重投` | 票据死掉后第二个中继 `accepted == 0` | `isAddressMismatch` 恒 true → 第二个中继被拨，用例红 |
+| `RelayChainTest.失败类型是稳定词，IPv6 预算压到 3 秒` | classify 五类 + `connectBudgetMs` 3000/10000 | 同上（归 other）→ 红 |
+| `SessionPathFallbackTest.中继广告地址不通 → 改用信令入口建立会话…`（新增） | 真 TLS 端到端：`route=RELAY`、`TLSv1.3`、`relayTriedLine` 含 `127.0.0.1:<closed>(refused)`、信令入口被拨一次 | 删候选② → 用例红 |
+| `ReconnectReprobeTest.重连在新 socket 上重新探测 STUN…` | 第二次 attempt 的**新** io 上必须出现 STUN 请求 | 给 `attempt` 加"缓存上一场探测" → 用例红 |
+| `ReconnectReprobeTest.三态/重连行/取原因` | `重连：打洞|中继|直连` + `reason=` 取稳定词；首次为空串 | `line()` 恒返回空 → 用例红 |
+
+### 27.3 两条现场口径
+
+1. **票据类拒绝不换地址**：`replay/superseded/bad_token/role_taken/pair_timeout` 说明票据已在
+   真中继上被消费或作废，换地址重投同一张票只会再被拒一次，还可能触发 replay 防护。
+   只有 `bad_prelude` / `eof_before_paired`（一个字节的会话都没建立）才算"这个地址不是中继"。
+2. **IPv6 要快速失败**：没有路由是 `ENETUNREACH`（秒回），黑洞才会等满预算；
+   所以 v6 候选的 connect 预算压到 3s，剩下的时间留给**已验证**的信令入口。
+
+### 27.4 本轮验证（commit `3208370b`）
+
+| 项 | 结果 |
+| --- | --- |
+| Android `:app:testDebugUnitTest --rerun-tasks`（JDK 17） | **973 通过 / 0 失败 / 3 跳过**（962 → +11：RelayChain 6 + Reconnect 4 + 端到端 1） |
+| 门禁 / selftest / codegen | **10/10** / **44/44** / 12 文件 up to date（`schema_rev=25`） |
+| dup | `18695 / cap 18899 / headroom 204`（input `37a4518ea9af`）—— 抽出 `P2pTestSupport.answerStun` 之前是 99（黄色），抽完回到通过 |
+| native | 本轮**未改**，未重跑 MinGW/MSVC（上一轮 `75c868c4`：83/83、零告警 + 31/31） |
+| 真机（5G、广告 v6、面板三行） | **DEFERRED** —— 不碰任何手机 |
