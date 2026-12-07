@@ -152,6 +152,14 @@ func (o Options) remove() func(string) error {
 
 func (o Options) journalPath() string { return filepath.Join(o.WorkDir, "journal.json") }
 
+// cleanupPreflight 收尾"还没动任何线上文件"的失败路径。
+func cleanupPreflight(opts Options, workDirExisted bool) {
+	cleanupDir(opts, opts.stagingDir())
+	if !workDirExisted {
+		_ = os.Remove(opts.WorkDir)
+	}
+}
+
 func (o Options) stagingDir() string {
 	return filepath.Join(o.WorkDir, "staging-"+o.Version.String())
 }
@@ -201,6 +209,13 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 	if opts.Download == nil || opts.Runner == nil || opts.Health == nil {
 		return Result{}, fmt.Errorf("upgradeapply: 缺少 Download/Runner/Health")
 	}
+	// 预检阶段（下载/解包/包内摘要）失败时，把**自己刚建出来的**空 work 目录一起删掉：
+	// 生产上第一次失败留下了一个 root 所有的空 /opt/nycdesk/signaling/upgrade/，
+	// 运维看不出它是不是半升级态。journal 还没写，所以删掉是安全的（os.Remove 只删空目录）。
+	workDirExisted := true
+	if _, statErr := os.Stat(opts.WorkDir); statErr != nil {
+		workDirExisted = false
+	}
 	if err := os.MkdirAll(opts.stagingDir(), 0o755); err != nil {
 		return Result{}, err
 	}
@@ -209,7 +224,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// 1) 下载并按清单校验（size 先于 sha256）。
 	if err := downloadVerified(ctx, opts, opts.Artifact.URL, archive); err != nil {
-		cleanupDir(opts, staging)
+		cleanupPreflight(opts, workDirExisted)
 		return Result{}, err
 	}
 	// 2) 解包并逐个核对包内 SHA256SUMS —— 清单的摘要只覆盖 tarball 本身，
@@ -219,7 +234,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if err := unpackVerified(archive, unpacked); err != nil {
-		cleanupDir(opts, staging)
+		cleanupPreflight(opts, workDirExisted)
 		return Result{}, err
 	}
 
@@ -231,7 +246,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 			Backup: filepath.Join(opts.rollbackDir(), opts.Version.String(), file.Name)}
 		same, err := sameContent(staged, file.Target)
 		if err != nil {
-			cleanupDir(opts, staging)
+			cleanupPreflight(opts, workDirExisted)
 			return Result{}, err
 		}
 		entry.Skip = same
@@ -579,12 +594,10 @@ func verifySumsFile(sumsPath string, actual map[string]string) error {
 	}
 	checked := 0
 	for _, line := range lines {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
+		digest, name, ok := sumsEntry(line)
+		if !ok {
 			continue
 		}
-		digest := fields[0]
-		name := path.Clean(strings.TrimPrefix(fields[1], "./"))
 		if name == "SHA256SUMS" {
 			continue
 		}
@@ -603,6 +616,13 @@ func verifySumsFile(sumsPath string, actual map[string]string) error {
 	return nil
 }
 
+// sumsEntry 解析 `sha256sum` 的一行。
+//
+// sha256sum 有**两种**输出格式，而打包脚本用的是它的默认模式，Linux 上是文本模式
+// （`<hex>  <name>`）、MSYS/Windows 上是二进制模式（`<hex> *<name>`）。第一版按
+// strings.Fields 取第二段，于是二进制模式下的 `*bin/muxd-linux-amd64` 被当成字面文件名，
+// 查不到就报"包里没有它" —— 生产上第一次真 --apply 就是这么失败的。
+// 生产者（脚本里的 sha256sum）与消费者（这里）必须一起测，各测各的会永远绿。
 func sha256Hex(data []byte) string {
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
