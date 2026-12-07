@@ -149,7 +149,7 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 | 票据 | `server/signaling/internal/relaytoken/` | HMAC-SHA256 签发/校验，TTL 60s，一次性（replay 窗口） |
 | 授权 | `server/signaling/internal/registry/peer.go` `RelayTo` | 按会话内每个连接各签一张票并推送 105（角色取自连接身份，不由客户端自报） |
 | 入口 | `server/ingress`（`cmd/muxd` + `internal/muxd`） | 8443 一个端口按首字节/SNI 分流到信令 / 隧道 / 中继；**可重建**（2026-12-04 之前线上那份没有源码） |
-| 被控端 | `native/common/src/transport/relay.cpp` `DialRelay`、`session/host_runner.cpp` `AcquireSessionSocket` | **同时**监听本地端口并接受推送来的中继票，先到先得；每条会话打 `session_link=direct\|relay` |
+| 被控端 | `native/common/src/transport/relay.cpp` `DialRelay`、`session/host_runner.cpp` `AcquireSessionSocket` | **同时**监听本地端口并接受推送来的中继票，先到先得；每条会话打 `session_link=direct\|relay\|udp`（NYCD-164 起带 `local=`/`remote=`/`rtt_ms=`） |
 | 桌面主控端 | `native/client/main.cpp`、`session/candidate_reach.hpp`（列表级判定）、`net/candidate_race.hpp`（竞速，NYCD-146）、`transport/relay.cpp` `DialSessionOrRelay` | 默认按候选可达性自动选传输（见 §4.1）；`--via-relay` 是"强制走中继" |
 | **Android 主控端** | `apps/android/app/src/main/java/com/nycdesk/app/net/RelayPrelude.kt` | 前导的格式化/解析/拨号（逐字节对齐 native） |
 | | `.../net/RelayEndpoint.kt` | 授权参数、过期判定、三类失败（`RelayException`）、回落判据（`RelayPolicy`） |

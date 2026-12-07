@@ -125,6 +125,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/p2p_path_test.cpp
   # 打洞接线（NYCD-158）：两端顺序、失败带 reason 回退、注入 300ms/1% 下的输入往返数字。
   ${NYCDESK_TEST_DIR}/p2p_wiring_test.cpp
+  # P2P 在真会话里到底有没有生效（NYCD-164）：真 RunHost + 真回环 UDP + 假信令，
+  # 断言会话打出 session_link=udp 与 local/remote/rtt_ms；以及重连窗口不刷错误行。
+  ${NYCDESK_TEST_DIR}/p2p_host_link_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
@@ -265,10 +268,33 @@ target_sources(nycdesk_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/decoder_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
+  # NYCD-164：要把「信令链路断开时等待口怎么回答」接进真 RunHost 里验，就得链接
+  # signaling::Client 本身。它同样只进 MSVC 清单（与 relay.cpp 同一先例），
+  # 这里显式编进测试二进制，避免用例对着一个复制品断言。
+  ${CMAKE_CURRENT_SOURCE_DIR}/common/src/signaling/signaling_client.cpp
 )
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_tests PRIVATE -Werror)
 endif()
+
+# ---------------------------------------------------------------------------
+# 「UDP 是进程里第一条网络调用」的探针（NYCD-164）
+# ---------------------------------------------------------------------------
+# 必须独立进程：缺陷只在网络层尚未初始化时出现，而 nycdesk_tests 里前面的 TCP 用例
+# 早就初始化了 —— 把它并进去等于让这条判据永远绿（CREW：绿但没跑）。
+add_executable(udp_first_call_test ${NYCDESK_TEST_DIR}/udp_first_call_test.cpp)
+if(WIN32)
+  target_sources(udp_first_call_test PRIVATE win_media/socket_win.cpp)
+endif()
+target_link_libraries(udp_first_call_test PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
+if(WIN32)
+  target_link_libraries(udp_first_call_test PRIVATE ws2_32)
+endif()
+target_compile_options(udp_first_call_test PRIVATE -Wall -Wextra -Wpedantic)
+if(NYCDESK_WERROR)
+  target_compile_options(udp_first_call_test PRIVATE -Werror)
+endif()
+add_test(NAME udp_first_call COMMAND udp_first_call_test)
 
 # 一个二进制跑全部用例（不引入 gtest）；每个套件另注册一条 CTest，
 # 这样 `ctest -R "black_frame|capture_ladder"` 也能按套件跑。
@@ -342,6 +368,8 @@ set(NYCDESK_TEST_SUITES
     p2p_path
     # 打洞接线（NYCD-158）：判据是"注入链路成本之后，打洞路径的输入往返 ≤ 1.2×RTT+50"。
     p2p_wiring
+    # 打洞在真会话里生效的证据（NYCD-164）：用例名前缀即过滤词。
+    p2p_host_link
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
     audio_timing

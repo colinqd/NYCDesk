@@ -169,6 +169,16 @@ Status OpenUdpSocket(const char* bind_addr, std::uint16_t port, UdpSocket** out)
     return Status::InvalidArgument;
   }
   *out = nullptr;
+  // UDP 打洞可能是本进程的**第一条**网络调用（主控端先打洞、后拨 TCP；桌面壳的打洞
+  // 回调就在 DialSession 之前）。Winsock 在 WSAStartup 之前让 getaddrinfo/socket 一律
+  // 失败，映射到这里就是 InvalidArgument —— 现场表现成「本端开不出 UDP socket」，
+  // 而真正的错因是网络层还没初始化（2026-12-07 在本机复现：宿主线程尚未走到
+  // OpenListener 时，客户端线程第一次调本函数就拿到 InvalidArgument）。
+  // 初始化是幂等的（平台侧用 once 收口），与 TCP 入口同一条纪律。
+  const Status initialized = PlatformNet().init();
+  if (!IsOk(initialized)) {
+    return initialized;
+  }
   const NetUdpBackend& backend = PlatformUdp();
   if (backend.open == nullptr) {
     // 平台上没有 UDP 实现 = 这个构建形态不支持打洞。明确报 NotSupported，而不是让
