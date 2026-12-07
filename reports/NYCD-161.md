@@ -86,7 +86,7 @@ e: ConnectScreenTest.kt:3:29 Unresolved reference: ConnectScreen
 
 | 项 | 基线 | 本分支 |
 |---|---|---|
-| Android `:app:testDebugUnitTest --rerun-tasks` | 973 / 0 / 3 | **988 / 0 / 3** |
+| Android `:app:testDebugUnitTest --rerun-tasks` | 982 / 0 / 3（`main@e65368fa`；本线程第一版基线是 973） | **988 / 0 / 3** |
 | Flutter `flutter test -j 1` | 630 / 2 | **646 / 2**（`All tests passed!`） |
 | `flutter analyze` | No issues | **No issues** |
 | `python tools/ci/runall.py` | 10/10 | **10/10** |
