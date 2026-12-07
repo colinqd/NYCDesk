@@ -225,7 +225,17 @@ path connected 已连上：中继 …
   自己的预算（结果由竞速层关掉 socket）。它不挡出画面，但会多花蜂窝流量。
 - 真机 5G 三步 DEFERRED（见上）。
 
+## 交付物
+
+| 项 | 值 |
+| --- | --- |
+| 分支 | `feat/NYCD-170-punch-relay-concurrent`（从 `3cc4c663` 起） |
+| 代码提交 | `d0eb2f84`（其后的提交只改本报告） |
+| 构建目录 | `D:/CapyData/build/nycd170/{mingw,win_media}`（仓库外） |
+| 宿主二进制 | `D:/CapyData/build/nycd170/win_media/nycdesk_host.exe`，sha256 前 16 位 `b135eed08b7df2b1` |
+| 工作树 | `C:/Users/DHL/.capy/worktrees/jam_01M97MMA7CN9TNDKBV4EF5RXGC/repo`（**本线程仍指向它**，合并后由 Captain 清理；临时用来量 dup 基线的 `D:/CapyData/work/nycd170-base` 已删） |
+
 ## 收尾
 
-- 未 push、未开 PR、未合并。
-- 构建目录在仓库外：`D:/CapyData/build/nycd170/{mingw,win_media}`。
+- 未 push、未开 PR、未合并、没删分支。
+- `dup_baseline.json` 与 `rules.lock.json` 未动（`ratchet=stale` 是预期，交合并者刷新）。
