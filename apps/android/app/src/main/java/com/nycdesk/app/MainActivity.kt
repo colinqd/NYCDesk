@@ -87,6 +87,8 @@ import com.nycdesk.app.net.PunchExchange
 import com.nycdesk.app.net.PunchPeer
 import com.nycdesk.app.net.StunTargets
 import com.nycdesk.app.net.RelayEndpoint
+import com.nycdesk.app.net.RelayTargets
+import com.nycdesk.app.net.ReconnectPath
 import com.nycdesk.app.net.ServerBook
 import com.nycdesk.app.net.ServerIdentity
 import com.nycdesk.app.net.SignalingTrust
@@ -590,6 +592,15 @@ class MainActivity : Activity() {
      * 面板只写「中继」，而探测明明说过同网段可直连）。
      */
     private var sessionPathNote: String? = null
+
+    /**
+     * 本进程里第几次真实连接（0 = 首次）。
+     *
+     * 用途只有一个：换网/掉线之后的重连，面板必须说清这次走的是**打洞/中继/直连**哪一条、
+     * 为什么（[ReconnectPath]）。重连时的 STUN 与打洞**一律重新来一遍** —— NAT 映射换了，
+     * 沿用旧映射等于打一个已经不存在的洞。
+     */
+    private var realConnectAttempts = 0
 
     /**
      * 打洞那一条腿的事实（NYCD-158）：成功是 `path=udp_punched rtt=…`，失败是
@@ -4368,6 +4379,7 @@ class MainActivity : Activity() {
 
     /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
     private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust) {
+        val attemptIndex = realConnectAttempts++
         busy = true
         errorText.visibility = View.GONE
         renderState()
@@ -4476,6 +4488,9 @@ class MainActivity : Activity() {
                     pairingCode = ControllerAuth.srpCode(code, srpCode),
                     // 打洞参数：STUN 目标就是**信令服务器自己**的 UDP 3478（自建节点默认端口）。
                     // 它不通时打洞会干净降级（`reason=stun_unreachable`），不影响下面任何一条路。
+                    signalingHost = host,
+                    signalingPort = port,
+                    attemptIndex = attemptIndex,
                     udpOffer = buildUdpOffer(
                         sig = sig,
                         sessionId = sessionId,
@@ -4695,7 +4710,21 @@ class MainActivity : Activity() {
         fromLookup: String,
         pairingCode: String?,
         udpOffer: P2pChannel.Offer?,
+        /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */
+        signalingHost: String,
+        signalingPort: Int,
+        /** 0 = 首次连接；>0 = 换网/掉线后的重连（面板要说明三态与原因）。 */
+        attemptIndex: Int,
     ): SessionClient {
+        // 中继候选链（2026-12-07 现场）：广告地址 → 信令主机:入口端口。
+        // 服务端曾把中继广告成它自己的全局 IPv6，用户在 5G 上 NoRouteToHost；而信令正是经
+        // 入口端口连上来的 —— 那条路在同一秒里是好的，不能因为广告地址不可达就报"中继不可用"。
+        val relayGrant = when (plan) {
+            is SessionPath.Plan.RelayFirst -> plan.endpoint
+            is SessionPath.Plan.DirectFirst -> plan.relayFallback
+            is SessionPath.Plan.Unreachable -> null
+        }
+        val relayTargets = relayGrant?.let { RelayTargets.chain(it, signalingHost, signalingPort) }.orEmpty()
         val opened = try {
             SessionChannel.openPlanned(
                 plan = plan,
@@ -4709,6 +4738,7 @@ class MainActivity : Activity() {
                 pairingCode = pairingCode,
                 allowPlaintext = DevTrust.allowPlaintext(),
                 udpOffer = udpOffer,
+                relayTargets = relayTargets,
             )
         } catch (e: SessionChannel.RefusedException) {
             // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
@@ -4732,7 +4762,18 @@ class MainActivity : Activity() {
         sessionTransportLabel = opened.label
         sessionRouteKind = opened.route
         val fellBack = opened.fallback
-        sessionPathNote = fellBack
+        // 重连那一行：三态（打洞/中继/直连）+ 原因。首次连接（attemptIndex=0）返回空串，
+        // 原有那行不变。原因优先取打洞失败行里的稳定词，其次取中继候选链的 tried 记录，
+        // 最后才是"直连失败"的回落说明。
+        val reconnectKind = ReconnectPath.kind(opened.client.viaUdpPunched, opened.client.viaRelay)
+        val reconnectReason = ReconnectPath.reasonOf(opened.client.udpFallbackLine)
+            ?: opened.client.relayTriedLine
+            ?: fellBack
+        val reconnectLine = ReconnectPath.line(attemptIndex, reconnectKind, reconnectReason)
+        if (reconnectLine.isNotEmpty()) {
+            Log.i(TAG, "reconnect " + reconnectLine)
+        }
+        sessionPathNote = reconnectLine.ifEmpty { fellBack }
         if (fellBack != null && plan is SessionPath.Plan.DirectFirst) {
             val relay = plan.relayFallback
             sessionChannelTarget = if (relay == null) {

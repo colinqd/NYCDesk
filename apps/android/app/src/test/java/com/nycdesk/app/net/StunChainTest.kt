@@ -155,18 +155,4 @@ class StunChainTest {
         assertEquals("stun=203.0.113.9:3478(config)", configured.describe(SIGNALING))
     }
 
-    /** 让某个假传输扮演 STUN 服务器（两个目标都回，映射行为无所谓）。 */
-    private fun answerStun(io: ScriptedIo) {
-        io.onSend = { sent ->
-            val bytes = sent.bytes
-            if (bytes.size == Stun.HEADER_BYTES && bytes[1] == 0x01.toByte()) {
-                val txid = bytes.copyOfRange(8, 20)
-                if (sent.port == 3478) {
-                    io.replyAfter(10, stunSuccess(txid, "198.51.100.5", 62000, other = "203.0.113.200:3479"))
-                } else {
-                    io.replyAfter(10, stunSuccess(txid, "198.51.100.5", 62000))
-                }
-            }
-        }
-    }
 }
