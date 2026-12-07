@@ -9,6 +9,7 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
+import 'src/controlled/listen_port.dart';
 import 'src/connect/server_book.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
@@ -157,7 +158,7 @@ Future<void> main() async {
         describeControlledQuality(settingsStore.current?.controlled ?? const ControlledSettings()),
     // 被控页拿它对比"设置里写的端口"与"宿主实际在听的端口"：两者不一致时明说改端口
     // 只在下一次授权生效，而不是让用户以为设置已经改到了正在跑的宿主上。
-    configuredListenPort: () => settingsStore.current?.controlled.listenPort ?? 0,
+    configuredListenPort: () => settingsStore.current?.controlled.listenPort ?? kListenPortDefault,
     signalingAddress: controlledSettings.signalingEnabled
         ? '${controlledSettings.signalingHost}:${controlledSettings.signalingPort}'
         : null,
@@ -256,7 +257,7 @@ Future<void> main() async {
       openControlledPage: () {
         navigatorKey.currentState?.push(
           MaterialPageRoute<void>(
-            builder: (_) => ControlledPage(controller: controlled),
+            builder: (_) => ControlledPage(controller: controlled, settingsStore: settingsStore),
           ),
         );
       },
@@ -442,6 +443,7 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              settingsStore: settingsStore,
               trust: trust,
               autoHost: autoHost,
               autoPort: autoPort,

@@ -5,18 +5,29 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 import 'support/controlled_fakes.dart';
 import 'support/expect_keys.dart';
+import 'support/fake_settings_store.dart';
+import 'support/window.dart';
 
 Future<void> _pumpPage(
   WidgetTester tester,
   ControlledSessionController controller, {
   Future<List<String>> Function()? lanAddressProbe,
+  SettingsStore? settingsStore,
+  ValueChanged<DesktopSettings>? onSettingsChanged,
 }) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
-    home: ControlledPage(controller: controller, lanAddressProbe: lanAddressProbe),
+    home: ControlledPage(
+      controller: controller,
+      lanAddressProbe: lanAddressProbe,
+      settingsStore: settingsStore,
+      onSettingsChanged: onSettingsChanged,
+    ),
   ));
 }
 
@@ -453,7 +464,11 @@ void main() {
     await tester.tap(find.byKey(const Key('controlledAdoptRunningButton')));
     await tester.pump();
     expect(controller.isAdopted, isTrue);
-    expect(find.text('7812'), findsOneWidget);
+    expect(
+      tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
+      '7812',
+      reason: '接管来的宿主报的是 7812；页面上的端口输入也写着 7812，按文本找会撞到两个',
+    );
     expect(launcher.started, isEmpty);
     // 已经在用那个宿主了，卡片不该继续推销"接管"。
     expectNoKey('controlledRunningHostCard');
@@ -565,6 +580,214 @@ void main() {
       expect(route, contains('100.27.204.28:8443'));
       expect(route, contains('已注册'));
       expect(route, contains('不需要本机地址'));
+    });
+  });
+
+  group('直连区块：端口就地可改，默认 7812', () {
+    late FakeSettingsStore store;
+    late ControlledSessionController directController;
+
+    setUp(() {
+      store = FakeSettingsStore(initial: const DesktopSettings());
+      directController = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        // 生产入口（main.dart）打开了自愈重启；这里照抄，"端口冲突不许被重试洗掉"才有意义。
+        restart: const ControlledRestartPolicy(),
+        // 生产入口在 main.dart 里用同一份设置接这一位；替身照抄，页面才知道"设置里写的"是多少。
+        configuredListenPort: () => store.current!.controlled.listenPort,
+      );
+      // 新起的宿主带的是**当前设置**里的端口：改完端口后能在这里看到 --listen 换没换。
+      launcher.settings = () => store.current!.controlled;
+    });
+
+    tearDown(() => directController.dispose());
+
+    /// 这一格在页面下半部分：给一个足够高的视口，断言才不会被"滚没滚到"绑架。
+    Future<void> pumpDirect(
+      WidgetTester tester, {
+      Future<List<String>> Function()? lanAddressProbe,
+    }) async {
+      useFixedWindow(tester, const Size(1200, 2200));
+      await _pumpPage(
+        tester,
+        directController,
+        settingsStore: store,
+        lanAddressProbe: lanAddressProbe,
+      );
+    }
+
+    Future<FakeHostProcess> listening(
+      WidgetTester tester, {
+      List<String> lan = const <String>[],
+    }) async {
+      await pumpDirect(tester, lanAddressProbe: () async => lan);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=7812');
+      await tester.pump();
+      return process;
+    }
+
+    TextField portField(WidgetTester tester) =>
+        tester.widget<TextField>(find.byKey(const Key('controlledDirectPortField')));
+
+    Future<void> applyPort(WidgetTester tester, String text) async {
+      await tester.enterText(find.byKey(const Key('controlledDirectPortField')), text);
+      await tester.tap(find.byKey(const Key('controlledDirectPortApply')));
+      await tester.pump();
+    }
+
+    Future<void> tapRestart(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('controlledRestartHostButton')));
+      // 不用 pumpAndSettle：重启后停在「启动中」，那一格有无限转的进度圈，settle 永远等不到。
+      for (int i = 0; i < 6; ++i) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    }
+
+    testWidgets('「直连」有自己的区块：端口输入默认 7812，与「信令服务器」并列', (WidgetTester tester) async {
+      await pumpDirect(tester);
+      expectKey('controlledDirectCard');
+      expectKey('controlledSignalingCard');
+      expect(find.text('直连'), findsWidgets);
+      expect(find.text('信令服务器'), findsWidgets);
+      expect(portField(tester).controller!.text, '7812', reason: '首次安装就该看到 7812，不是空框也不是 0');
+      // 没有宿主时，端口行如实写"未报告"，地址区不给一条连不上的地址。
+      expect(
+        tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
+        contains('未报告'),
+      );
+      expect(find.textContaining(':0'), findsNothing);
+    });
+
+    testWidgets('改端口 → 应用：写进设置，并提示下次「允许被控」才生效',
+        (WidgetTester tester) async {
+      await listening(tester, lan: <String>['192.168.1.5']);
+      await applyPort(tester, '9000');
+
+      expect(store.savedSettings, isNotNull, reason: '点「应用」必须真的写盘，不能只改界面');
+      expect(store.savedSettings!.controlled.listenPort, 9000);
+      final String saved =
+          tester.widget<Text>(find.byKey(const Key('controlledDirectPortSaved'))).data!;
+      expect(saved, contains('允许被控'), reason: '不能让用户以为改完就换了端口');
+
+      // 页面不许把新端口说成已生效：实际值仍是宿主报的 7812，连接串也还是 7812。
+      expect(
+        tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
+        '7812',
+        reason: '设置里写 9000 ≠ 正在听的 7812；这一格必须写宿主报的真值',
+      );
+      expect(find.text('192.168.1.5:7812'), findsOneWidget);
+      expect(find.text('192.168.1.5:9000'), findsNothing);
+
+      final String notice =
+          tester.widget<Text>(find.byKey(const Key('controlledPortRestartNotice'))).data!;
+      expect(notice, contains('9000'));
+      expect(notice, contains('7812'));
+      expect(notice, contains('允许被控'));
+      expectKey('controlledRestartHostButton');
+    });
+
+    testWidgets('「立即重启被控」：断开后按新端口重新允许，旧进程不再占着老端口',
+        (WidgetTester tester) async {
+      final FakeHostProcess first = await listening(tester, lan: <String>['192.168.1.5']);
+      await applyPort(tester, '9000');
+      await tapRestart(tester);
+
+      expect(first.killed, isTrue);
+      expect(launcher.started.length, 2, reason: '重启 = 真的再起一个宿主，不是改个界面数字');
+      expect(launcher.argSets.last, contains('0.0.0.0:9000'),
+          reason: '新宿主的 --listen 必须就是刚保存的那个端口');
+
+      final FakeHostProcess second = launcher.started.last;
+      await second.emit('port=9000');
+      await tester.pump();
+      expect(tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data, '9000');
+      expect(find.text('192.168.1.5:9000'), findsOneWidget);
+      expectNoKey('controlledPortRestartNotice');
+      expectNoKey('controlledRestartHostButton');
+    });
+
+    testWidgets('端口留空 = 默认 7812；填 0 当场拒绝（0 不再有"自动分配"的意思）',
+        (WidgetTester tester) async {
+      await pumpDirect(tester);
+      await applyPort(tester, '0');
+      expect(store.savedSettings, isNull, reason: '判不过就不写盘');
+      expect(find.text(kListenPortErrorText), findsOneWidget);
+
+      await applyPort(tester, '');
+      expect(store.savedSettings!.controlled.listenPort, 7812);
+      expect(portField(tester).controller!.text, '7812',
+          reason: '存下的是 7812，框里也要显示 7812，否则用户下次看到空框以为没存');
+      expect(find.text(kListenPortErrorText), findsNothing);
+    });
+
+    testWidgets('宿主绑不上端口：页面写「端口 7812 已被占用（原因）」，不是停在「注册中」',
+        (WidgetTester tester) async {
+      await pumpDirect(tester);
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emitError('host: 监听 0.0.0.0:7812 失败（IoError）');
+      await tester.pump();
+
+      final String failure =
+          tester.widget<Text>(find.byKey(const Key('controlledPortFailure'))).data!;
+      expect(failure, contains('端口 7812 已被占用'));
+      expect(failure, contains('IoError'));
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledPhaseLabel'))).data,
+        '被控端口被占用',
+        reason: '这一格原来写「注册中」，正是用户抱怨的"停在那儿"',
+      );
+      // 宿主还活着、只是绑不上：用户下一步是"换个端口并让宿主重试"，
+      // 所以这里必须给一键重启，不能只留一句"宿主会自动重试"。
+      expectKey('controlledRestartHostButton');
+      expect(launcher.started.single.killed, isFalse,
+          reason: '宿主还在自动重试，不该被界面悄悄杀掉');
+    });
+
+    testWidgets('端口冲突导致的退出不进自愈重启（确定性失败不许被重试洗掉）',
+        (WidgetTester tester) async {
+      await pumpDirect(tester);
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emitError('host: 监听 0.0.0.0:7812 失败（IoError）');
+      process.finish(1);
+      // 不用 pumpAndSettle：若实现进了自愈重启，页面停在"启动中"的无限进度圈上，settle 会超时，
+      // 那样看到的红是"超时"而不是"它其实去重试了"。
+      for (int i = 0; i < 4; ++i) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+
+      expect(directController.phase, ControlledPhase.failed);
+      expect(directController.failureMessage, contains('端口 7812 已被占用'));
+      expect(launcher.started.length, 1, reason: '端口被占是确定性的，重试三次只会晚三倍才说真话');
+    });
+
+    testWidgets('宿主报 port=0 / 还没报端口：不显示一条假的「地址:0」',
+        (WidgetTester tester) async {
+      await pumpDirect(tester, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await tester.pump();
+      // 先断言"没有假地址"：换成"先看提示在不在"，这条用法就只在提示上红，看不见假地址本身。
+      expect(find.text('192.168.1.5:0'), findsNothing);
+      expectKey('controlledPortUnknown');
+      expectNoKey('controlledCopyAddress-192.168.1.5');
+
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=0');
+      await tester.pump();
+      expect(find.text('192.168.1.5:0'), findsNothing);
+      expectKey('controlledPortUnknown');
+      expectNoKey('controlledCopyAddress-192.168.1.5');
     });
   });
 }

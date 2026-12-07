@@ -34,7 +34,7 @@
 | `schema` | 整数，目前只认 `1` | 1 | 不认识的版本整体回落默认值并留警告（不猜新格式） |
 | `controlled.capture` | `auto` \| `wgc` \| `dxgi` \| `gdi` | `auto` | 捕获档位；`auto` = 不传 `--capture`，由宿主的平台档位表选（Windows: WGC→DXGI→GDI） |
 | `controlled.fps` | `10` \| `15` \| `20` \| `30` \| `60`（`kAllowedFps`） | `30` | 视频帧率，映射到 `--fps` |
-| `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口。**`--serve` 下 0 不成立**：宿主报「需要固定端口」并以 `exit code=2` 退出（2026-11-30 真机），所以 0 由 `controlledHostArguments()` 落到固定值 `7812`（`kControlledServeListenPort`），界面显示宿主报回的 `port=` |
+| `controlled.listen_port` | `1..65535`（留空 = 7812） | `7812` | 被控宿主监听端口。**`--serve` 下 0 不成立**：宿主报「需要固定端口」并以 `exit code=2` 退出（2026-11-30 真机），所以 0 不是合法输入（NYCD-169）；旧文件里遗留的 `0` 与越界值由 `effectiveListenPort()` 落到 `kListenPortDefault`（7812）。被控页的「直连」区块可直接改它，实际生效端口以宿主报回的 `port=` 为准 |
 | `controlled.pair_code` | 6 位数字（**必填**） | 空 | 唯一凭证：主控端靠它找到并接入这台被控端。空码时「允许被控」不可点（服务端也会用 `PAIR_CODE_REQUIRED` 拒掉不带码的注册）。改码后旧码立即失效 |
 | `controlled.max_width` | `0` / `1280` / `960` / `640` | `0` | 画面宽度上限，映射到 `--max-width`；`0` = 不缩放（不传参数） |
 | `controlled.bitrate_kbps` | `0` / `4000` / `3000` / `2000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000）。**不是每个值都能配每档宽度**，见 §2.1 |
@@ -88,7 +88,7 @@
 | 端点 host/port | 高级 | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
 | 捕获级别 | 高级 | `--capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
 | 单独调分辨率/码率 | 高级 | `--max-width` / `--bitrate` | 同上（这一组显式保存） |
-| 监听端口 | 高级 | `--listen 0.0.0.0:<port>`（0 → 7812，见上表） | 同上 |
+| 监听端口 | 被控页「直连」区块（设置页高级也保留同一字段） | `--listen 0.0.0.0:<port>`（留空 → 7812，见上表） | 下一次点「允许被控」；被控页给「立即重启被控」一步做完 |
 | 允许远程输入 | 高级 | `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
 | 会话通道 TLS | 高级 | 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
 | 信令地址/端口/pin | 高级 | `--via-signaling` + `--tls-pin`（三样齐备才挂） | 同上 |

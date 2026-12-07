@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../connect/link_mode.dart';
+import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
@@ -28,6 +29,8 @@ class ControlledPage extends StatefulWidget {
     this.embedded = false,
     this.identityProbe,
     this.lanAddressProbe,
+    this.settingsStore,
+    this.onSettingsChanged,
   });
 
   final ControlledSessionController controller;
@@ -44,6 +47,13 @@ class ControlledPage extends StatefulWidget {
   /// widget 测试必须可控：这台开发机上有几块网卡决定了页面长什么样，而"多网卡各列一行"
   /// 与"只有回环就明说"是两条必须各自钉住的分支。
   final Future<List<String>> Function()? lanAddressProbe;
+
+  /// 本机设置：直连区块的端口输入写的就是这一份（与设置页同一个源）。
+  /// null = 嵌入方没注入（widget 测试），端口能看不能存。
+  final SettingsStore? settingsStore;
+
+  /// 端口写盘后把新设置交回壳：设置页那个同名字段靠它跟上，不会下次保存时把新值冲回去。
+  final ValueChanged<DesktopSettings>? onSettingsChanged;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -89,6 +99,19 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
 
+  /// 直连区块里的端口输入。默认显示设置里真正生效的那个值（首次安装是 7812）。
+  late final TextEditingController _listenPort = TextEditingController(text: '${_storedListenPort()}');
+  final FocusNode _listenPortFocus = FocusNode();
+  String? _listenPortError;
+  String? _listenPortMessage;
+
+  /// 设置里现在生效的端口（0/越界这类旧值按默认端口算）。
+  int _storedListenPort() => effectiveListenPort(
+        widget.settingsStore?.current?.controlled.listenPort ??
+            controller.configuredListenPort ??
+            kListenPortDefault,
+      );
+
   @override
   void initState() {
     super.initState();
@@ -97,6 +120,27 @@ class _ControlledPageState extends State<ControlledPage> {
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
+  }
+
+  /// 别的页面（设置页）改了同一个端口后，壳把新设置传进来或重建本页：
+  /// 焦点不在输入框里就跟上，免得这一格显示旧值、用户以为改动丢了。
+  @override
+  void didUpdateWidget(ControlledPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_listenPortFocus.hasFocus) {
+      return;
+    }
+    final String stored = '${_storedListenPort()}';
+    if (_listenPort.text != stored) {
+      _listenPort.text = stored;
+    }
+  }
+
+  @override
+  void dispose() {
+    _listenPort.dispose();
+    _listenPortFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _loadLanAddresses() async {
@@ -168,7 +212,10 @@ class _ControlledPageState extends State<ControlledPage> {
                     const SizedBox(height: 12),
                     _StillControlledNotice(controller: controller),
                   ],
+                  // 先报"本机已有一个被控端在跑"（要用户动手的事），再谈端口与信令。
                   _RunningHostCard(controller: controller),
+                  const SizedBox(height: 12),
+                  _buildDirectCard(context),
                   const SizedBox(height: 12),
                   _buildSignalingCard(context),
                   const SizedBox(height: 16),
@@ -243,6 +290,210 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
+  /// 「直连」区块：端口在这儿改，改完当场知道有没有生效。
+  ///
+  /// 为什么端口必须有自己的一格：它原来只藏在「设置 → 高级」里，用户改完设置页回到
+  /// 被控页，看到的是**旧进程**还在听老端口 —— 两个页面各自为真，合起来是假话。
+  /// 所以这里把「设置里写的」「宿主实际在听的」「对方该填的」三件事放在同一格里。
+  Widget _buildDirectCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    // 实际生效端口只认宿主 `--print-port` 打回的 `port=` 行（`controller.port`）：
+    // 设置里写的是"下次会用的"，两个数同时摆出来，用户才不会拿设置值去连一个没人听的端口。
+    final int? actual = portForAddressRows(controller.port);
+    final int configured = _storedListenPort();
+    final ListenPortFailure? failure = controller.listenPortFailure;
+    final String? restart =
+        actual == null ? null : listenPortRestartNotice(configured: configured, actual: actual);
+    // 端口绑不上时宿主还活着（--serve 一直在重试），用户改完端口必须能一键让它用新端口重来；
+    // 否则"改了设置却没人重试"和改之前一样。
+    final bool portStuck = failure != null && actual == null;
+    final String? pairCode =
+        controller.pairCode ?? widget.settingsStore?.current?.controlled.pairCode;
+    return Card(
+      key: const Key('controlledDirectCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.lan_outlined, size: 20, color: theme.colorScheme.primary),
+                const SizedBox(width: 10),
+                Text(LinkMode.direct.label, style: theme.textTheme.titleMedium),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    LinkMode.direct.tagline,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    key: const Key('controlledDirectPortField'),
+                    controller: _listenPort,
+                    focusNode: _listenPortFocus,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: <TextInputFormatter>[
+                      FilteringTextInputFormatter.digitsOnly,
+                    ],
+                    decoration: const InputDecoration(
+                      labelText: '监听端口',
+                      helperText: kListenPortHelperText,
+                      helperMaxLines: 4,
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: FilledButton(
+                    key: const Key('controlledDirectPortApply'),
+                    // 没有设置存储就没有"保存"这回事：给一个按下去什么都不发生的按钮更糟。
+                    onPressed: widget.settingsStore == null
+                        ? null
+                        : () => unawaited(_applyListenPort()),
+                    child: const Text('应用'),
+                  ),
+                ),
+              ],
+            ),
+            if (_listenPortError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _listenPortError!,
+                  key: const Key('controlledDirectPortError'),
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+                ),
+              ),
+            if (_listenPortMessage != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _listenPortMessage!,
+                  key: const Key('controlledDirectPortSaved'),
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
+                ),
+              ),
+            const SizedBox(height: 10),
+            _valueRow(
+              context,
+              '实际生效端口',
+              actual == null ? '（宿主未报告端口）' : '$actual',
+              const Key('controlledActualPort'),
+              copyable: false,
+            ),
+            if (failure != null && actual == null) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                listenPortFailureText(failure.port, failure.reason),
+                key: const Key('controlledPortFailure'),
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                kListenPortFailureHint,
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+            if (restart != null) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                restart,
+                key: const Key('controlledPortRestartNotice'),
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+            if (restart != null || portStuck) ...<Widget>[
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  key: const Key('controlledRestartHostButton'),
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  label: const Text(kRestartNowLabel),
+                  onPressed: controller.inventoryBusy
+                      ? null
+                      : () => unawaited(controller.restartHost()),
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Text('把这个告诉控制端', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口（下面的复制按钮已经是整行）。'
+              '分项填也可以。',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            _buildAddressBlock(context),
+            const SizedBox(height: 8),
+            _valueRow(
+              context,
+              '配对码',
+              (pairCode == null || pairCode.trim().isEmpty) ? '（未设置）' : pairCode,
+              const Key('controlledPairCode'),
+              mono: true,
+            ),
+            ..._buildRouteExtras(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 端口输入 → 设置：只有这一条写盘路径，设置页与这里共用 [parseListenPort]。
+  Future<void> _applyListenPort() async {
+    final int? port = parseListenPort(_listenPort.text);
+    if (port == null) {
+      setState(() {
+        _listenPortError = kListenPortErrorText;
+        _listenPortMessage = null;
+      });
+      return;
+    }
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final DesktopSettings base = store.current ?? const DesktopSettings();
+    final DesktopSettings updated = base.copyWith(
+      controlled: base.controlled.copyWith(listenPort: port),
+    );
+    try {
+      await store.save(updated);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _listenPortError = '监听端口没能保存：$error';
+        _listenPortMessage = null;
+      });
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _listenPort.text = '$port';
+      _listenPortError = null;
+      // 说清"什么时候生效"：正在跑的宿主还占着老端口，改完不重启等于没改。
+      _listenPortMessage = '已保存：监听端口 $port。端口在下次「允许被控」时生效。';
+    });
+    widget.onSettingsChanged?.call(updated);
+  }
+
   /// 当前信令端点：正文一行，不进设置折叠区。
   ///
   /// 为什么必须在正文里：用户点「允许被控」后最想知道的是"我这台机器现在被谁找得到"，
@@ -259,6 +510,19 @@ class _ControlledPageState extends State<ControlledPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text(LinkMode.signaling.label, style: theme.textTheme.titleMedium),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    LinkMode.signaling.tagline,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
             Row(
               children: <Widget>[
                 Icon(
@@ -431,30 +695,11 @@ class _ControlledPageState extends State<ControlledPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('把这个告诉控制端', style: Theme.of(context).textTheme.titleMedium),
+            Text('本次会话', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
-              '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口（下面的复制按钮已经是整行）。'
-              '分项填也可以。',
+              '会话 pin 每次连接都会变；配对码与地址在「直连」那一格，改端口也在那里。',
               style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            _buildAddressBlock(context),
-            const SizedBox(height: 8),
-            _valueRow(
-              context,
-              '配对码',
-              controller.pairCode ?? '（未设置）',
-              const Key('controlledPairCode'),
-              mono: true,
-            ),
-            const SizedBox(height: 8),
-            _valueRow(
-              context,
-              '端口',
-              controller.port == null ? '（宿主未报告端口）' : '${controller.port}',
-              const Key('controlledPort'),
-              copyable: false,
             ),
             const SizedBox(height: 8),
             _valueRow(
@@ -463,7 +708,6 @@ class _ControlledPageState extends State<ControlledPage> {
               controller.sessionPin ?? '（等待证书就绪）',
               const Key('controlledPin'),
             ),
-            ..._buildRouteExtras(context),
             const SizedBox(height: 16),
             Text('连接详情', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 4),
@@ -523,8 +767,17 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 「配对码@地址:端口」——用户抱怨的就是"端口要手抄"。
   Widget _buildAddressBlock(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final int port = controller.port ?? 0;
-    final String? code = controller.pairCode;
+    // 宿主报 0 / 还没报端口：拼出来的 `地址:0` 是一条对方拨不通的串，看起来却像"能连"。
+    final int? port = portForAddressRows(controller.port);
+    if (port == null) {
+      return Text(
+        kNoReportedPortNotice,
+        key: const Key('controlledPortUnknown'),
+        style: theme.textTheme.bodySmall,
+      );
+    }
+    final String? code =
+        controller.pairCode ?? widget.settingsStore?.current?.controlled.pairCode;
     final List<String> hosts = _lanAddresses;
     final String? all = connectStrings(pairCode: code, hosts: hosts, port: port);
     final int lineCount = all?.split('\n').length ?? 0;
@@ -628,21 +881,6 @@ class _ControlledPageState extends State<ControlledPage> {
   List<Widget> _buildRouteExtras(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final List<Widget> out = <Widget>[];
-    final int? configured = controller.configuredListenPort;
-    final int? actual = controller.port;
-    if (configured != null && actual != null) {
-      final String? restart = listenPortRestartNotice(configured: configured, actual: actual);
-      if (restart != null) {
-        out.add(Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(
-            restart,
-            key: const Key('controlledPortRestartNotice'),
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-          ),
-        ));
-      }
-    }
     final String? address = controller.signalingAddress;
     if (address != null) {
       final bool online = controller.signalingLinkState == ControlledSignalingLinkState.online;
@@ -1281,6 +1519,18 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
         foreground: theme.colorScheme.onSurface,
       );
     case ControlledPhase.starting:
+      // 「注册中」原来会一直挂着：端口绑不上时宿主不退出、只退避重试，用户看到的是
+      // "点了允许被控，一直转圈"。先把真正的原因说出来。
+      final ListenPortFailure? failure = controller.listenPortFailure;
+      if (failure != null) {
+        return _StatusStyle(
+          title: '被控端口被占用',
+          detail: '${listenPortFailureText(failure.port, failure.reason)}。$kListenPortFailureHint',
+          icon: Icons.error_outline,
+          background: theme.colorScheme.errorContainer,
+          foreground: theme.colorScheme.onErrorContainer,
+        );
+      }
       return _StatusStyle(
         title: '注册中',
         detail: '宿主进程正在启动；在这一步之前没有任何端口被打开。',

@@ -1,30 +1,45 @@
 // 监听端口与「对方怎么连我」的拼装规则：设置页输入框、被控页的地址行、主控端的连接串
 // 三处说的是同一件事，所以口径只能有一份。
 //
-// 为什么单拎一层：`0` 在这里不是"由系统挑"而是"用默认端口 7812"（宿主的 `--serve` 拒绝
-// 端口 0，会直接 `exit code=2`）。文案若跟着旧语义写"自动分配"，用户会以为换个端口就能
-// 避免冲突，实际两次启动都在抢 7812。
+// 为什么单拎一层：端口只有一个默认值（7812），而「留空」与「0」是两件事 —— 留空 =
+// 用默认端口；0 没有语义（宿主 `--serve` 拒绝端口 0，会直接 `exit code=2`）。文案若还
+// 留着"0 = 自动分配"，用户会以为换个端口就能避免冲突，实际两次启动都在抢 7812。
 
 import '../connect/connect_string.dart' show formatPairCode;
-import 'controlled_host.dart' show kControlledServeListenPort;
 
-/// 设置里的端口值 `0` 落到哪个端口。设置页、被控页、启动参数三处都从这里取。
+/// 本机被控端默认监听的端口。设置页、被控页、启动参数三处都从这里取。
+///
+/// 宿主 `--serve` 要求固定端口（端口每次变，对方记不住地址），所以这个值也是"留空"
+/// 与"历史遗留的 0"的唯一落点。
+const int kListenPortDefault = 7812;
+
+/// 一个端口值能不能直接交给宿主。0 不在其中：它既不是"随机"也不是"默认"。
+bool isValidListenPort(int port) => port >= 1 && port <= 65535;
+
+/// 设置里的端口值落到哪个端口。合法值原样返回，0/越界（旧设置文件、手改的 JSON）落到默认 7812。
 int effectiveListenPort(int configured) =>
-    configured > 0 && configured <= 65535 ? configured : kControlledServeListenPort;
+    isValidListenPort(configured) ? configured : kListenPortDefault;
 
-/// 输入框下面那句话：把「留 0 会发生什么」写在输入框旁边，而不是写在文档里。
+/// 输入框下面那句话：把「留空会发生什么」写在输入框旁边，而不是写在文档里。
 const String kListenPortHelperText =
-    '留 0 = 用默认端口 $kControlledServeListenPort；宿主不接受随机端口（端口每次变，'
-    '对方记不住地址）。固定端口被占用时被控会启动失败。改完要重新「允许被控」才换端口';
+    '留空 = 默认端口 $kListenPortDefault；也可以填 1–65535 之间的固定端口。'
+    '宿主不接受随机端口（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
+    '改完要重新「允许被控」才换端口';
 
 /// 保存被拦时的原因。与 [kListenPortHelperText] 同一套说法，不另起一句"自动分配"。
-const String kListenPortErrorText = '监听端口必须是 0–65535：'
-    '0 = 用默认端口 $kControlledServeListenPort，或 1–65535 之间的固定端口';
+const String kListenPortErrorText = '监听端口必须是 1–65535；留空 = 默认端口 $kListenPortDefault。'
+    '不要填 0：0 既不是随机端口也不是默认端口';
 
-/// 解析输入框；null = 不合法（空串、负数、超范围、非数字）。
+/// 解析输入框；null = 不合法（0、负数、超范围、非数字）。
+///
+/// **空串是合法的**，落到默认端口：用户把输入框清空的意图就是"用默认值"，不是"我填错了"。
 int? parseListenPort(String raw) {
-  final int? value = int.tryParse(raw.trim());
-  if (value == null || value < 0 || value > 65535) {
+  final String text = raw.trim();
+  if (text.isEmpty) {
+    return kListenPortDefault;
+  }
+  final int? value = int.tryParse(text);
+  if (value == null || !isValidListenPort(value)) {
     return null;
   }
   return value;
@@ -32,7 +47,19 @@ int? parseListenPort(String raw) {
 
 /// 一个端口值的一句话结论（设置页回显、被控页端口行）。
 String listenPortSummary(int port) =>
-    port == 0 ? '默认端口 $kControlledServeListenPort' : '$port';
+    isValidListenPort(port) ? '$port' : '默认端口 $kListenPortDefault';
+
+/// 宿主报回的真实端口能不能拼进地址：null / 0 / 越界一律不给。
+///
+/// 单独一层是因为"宿主没报端口"与"宿主报了 0"在界面上的正确表现相同（不显示地址），
+/// 而漏掉任何一边都会拼出 `192.168.1.5:0` 这种看起来能连、实际拨不通的串。
+int? portForAddressRows(int? reported) =>
+    reported != null && isValidListenPort(reported) ? reported : null;
+
+/// 宿主还没报端口时地址区要说的话（不给一个拨不通的地址）。
+const String kNoReportedPortNotice =
+    '宿主还没有报告端口（未启动，或还在绑定端口），这里先不显示地址；'
+    '点「允许被控」后宿主报回真实端口，地址就会出现在这里';
 
 /// 改端口后必须重启宿主：正在跑的进程还占着老端口，设置里改了也不会自己搬。
 ///
@@ -44,11 +71,71 @@ String? listenPortRestartNotice({required int configured, required int actual}) 
     return null;
   }
   return '设置里的端口是 $wanted，但当前宿主还在听 $actual：'
-      '端口只在下一次「允许被控」时生效。请先「$kRestartHostLabel」再重新允许。';
+      '端口只在下一次「允许被控」时生效。请先「$kRestartHostLabel」再重新允许，'
+      '或点「$kRestartNowLabel」一步做完。';
 }
 
 /// 重启动作在界面上的名字（提示文案引用它，改了这里两处一起变）。
 const String kRestartHostLabel = '断开被控';
+
+/// 一键"断开 → 用新端口重新允许"的按钮名字。
+const String kRestartNowLabel = '立即重启被控';
+
+/// 宿主 stderr 里那行 `host: 监听 <addr>:<port> 失败（<Status>）` 的内容。
+///
+/// 端口被占时宿主 `--serve` 不会退出，而是一直退避重试；界面若只等 `port=`，就会停在
+/// 「注册中」——用户看到的是"点了允许被控，一直转圈"，而真相是另一个进程占着 7812。
+class ListenPortFailure {
+  const ListenPortFailure({required this.port, required this.reason});
+
+  final int port;
+
+  /// 宿主报的 `Status` 名（如 `IoError`）。宿主分不出"被别的进程占着"和"没权限绑定"，
+  /// 所以这里只照抄它说的，不替它编原因。
+  final String reason;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ListenPortFailure && other.port == port && other.reason == reason;
+
+  @override
+  int get hashCode => Object.hash(port, reason);
+}
+
+/// 从宿主 stderr 的一行里读出监听失败。不匹配返回 null（不猜）。
+///
+/// 格式来自 `native/common/src/session/host_runner.cpp`：
+///   `host: 监听 0.0.0.0:7812 失败（IoError）`
+ListenPortFailure? parseHostListenFailure(String line) {
+  final String text = line.trim();
+  if (!text.contains('监听 ') || !text.contains('失败（')) {
+    return null;
+  }
+  final RegExpMatch? match =
+      RegExp(r'监听\s+(\S+)\s+失败（([^）]*)）').firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  final String address = match.group(1) ?? '';
+  final int colon = address.lastIndexOf(':');
+  if (colon <= 0) {
+    return null;
+  }
+  final int? port = int.tryParse(address.substring(colon + 1));
+  final String reason = (match.group(2) ?? '').trim();
+  if (port == null || !isValidListenPort(port) || reason.isEmpty) {
+    return null;
+  }
+  return ListenPortFailure(port: port, reason: reason);
+}
+
+/// 「端口 7812 已被占用（宿主报告 IoError）」——一句说清是哪个端口、宿主报了什么。
+String listenPortFailureText(int port, String reason) =>
+    '端口 $port 已被占用（宿主报告 $reason）';
+
+/// 冲突之后用户能做的两件事。不承诺"马上会好"：宿主的重试是它自己的事。
+const String kListenPortFailureHint =
+    '宿主会自动重试；换成别的端口后点「$kRestartNowLabel」，或先关掉占用这个端口的程序。';
 
 /// 裸 IPv6 字面量：主机名/域名不会有冒号，所以"含冒号"就够判。
 bool isIpv6Literal(String host) => host.trim().contains(':');

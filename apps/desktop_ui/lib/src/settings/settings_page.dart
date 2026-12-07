@@ -149,6 +149,21 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_loadUnlockService());
   }
 
+  /// 别的页面（被控端）也写同一个端口字段：它写完会通过壳把新设置传进来。
+  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的端口冲回去。
+  /// 别的页面（被控端）也写同一个端口字段：它写完会通过壳把新设置传进来。
+  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的端口冲回去。
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final int oldPort = oldWidget.initialSettings.controlled.listenPort;
+    final int newPort = widget.initialSettings.controlled.listenPort;
+    if (newPort != oldPort) {
+      _controlled = _controlled.copyWith(listenPort: newPort);
+      _listenPort.text = '$newPort';
+    }
+  }
+
   @override
   void dispose() {
     _host.dispose();
@@ -378,6 +393,9 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       setState(() {
         _controlled = updated.controlled;
+        // 留空保存时存下的是默认端口：框里要显示它真正存下的值，否则下次看到空框
+        // 会以为"没保存成功"，再点一次又覆盖一遍。
+        _listenPort.text = '${updated.controlled.listenPort}';
         _settingsWarning = null;
         _controlledMessage = '已保存：下次点「允许被控」时生效';
       });

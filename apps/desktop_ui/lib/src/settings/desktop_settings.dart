@@ -11,6 +11,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefault;
 import 'signaling_file.dart';
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -202,7 +203,7 @@ class ControlledSettings {
   const ControlledSettings({
     this.capture = CapturePreference.auto,
     this.fps = 30,
-    this.listenPort = 0,
+    this.listenPort = kListenPortDefault,
     this.allowRemoteInput = true,
     this.allowRemoteCamera = false,
     this.tls = SessionTlsMode.tls,
@@ -236,11 +237,11 @@ class ControlledSettings {
   /// 与其赌实现，不如不传（宿主默认 8000）。
   final int bitrateKbps;
 
-  /// 监听端口；`0` = 用默认端口 7812（宿主 `--serve` 拒绝端口 0，见
-  /// `listen_port.dart`），`1–65535` = 固定用这个端口。
+  /// 监听端口：`1–65535`。默认 [kListenPortDefault]（7812）——首次安装、设置里留空、
+  /// 清空后都是这个值。`0` 不再是合法输入（宿主 `--serve` 拒绝端口 0，见 `listen_port.dart`），
+  /// 但**旧设置文件里遗留的 0** 读出来会落到默认端口，不会让宿主拿到一个非法 `--listen`。
   ///
-  /// 默认 0 而不是随便挑一个：用户不需要记住端口 —— 配对码与地址由被控页直接给出，
-  /// 而且端口在"允许被控"时才会被真正绑定，改了要重新允许一次。
+  /// 端口在"允许被控"时才会被真正绑定：改了要重新允许一次，而不是期待正在跑的宿主搬家。
   final int listenPort;
 
   /// 是否允许远端注入键鼠。false = 只传画面（看屏/演示场景）。
@@ -345,7 +346,7 @@ class ControlledSettings {
     return ControlledSettings(
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
-      listenPort: port is int && port >= 0 && port <= 65535 ? port : defaults.listenPort,
+      listenPort: port is int && isValidListenPort(port) ? port : defaults.listenPort,
       allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
       allowRemoteCamera:
           cameraAllowed is bool ? cameraAllowed : defaults.allowRemoteCamera,
