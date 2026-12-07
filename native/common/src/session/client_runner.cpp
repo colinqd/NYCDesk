@@ -1461,7 +1461,8 @@ Status RunClient(const ClientConfig& config) {
     std::unique_ptr<transport::Socket> punched_stream;
     std::string punch_reason;
     LinkFacts punch_facts;
-    const Status punch_status = config.udp_punch(&punched_stream, &punch_reason, &punch_facts);
+    const Status punch_status =
+        config.udp_punch(nullptr, &punched_stream, &punch_reason, &punch_facts);
     if (IsOk(punch_status) && punched_stream != nullptr) {
       transport::Socket* raw = nullptr;
       transport::SessionTlsInfo punched_info;

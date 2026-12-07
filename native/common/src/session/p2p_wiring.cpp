@@ -91,14 +91,22 @@ std::vector<transport::UdpAddress> BuildStunCandidates(
 
 StunChainResult ProbeStunChain(transport::UdpSocket& socket,
                                const std::vector<transport::UdpAddress>& candidates,
-                               std::uint32_t timeout_ms, Clock& clock) {
+                               std::uint32_t timeout_ms, Clock& clock,
+                               const std::atomic<bool>* cancel) {
   StunChainResult chain;
   std::string tried;
   std::string previous;
   std::string previous_reason;
   for (std::size_t index = 0; index < candidates.size(); ++index) {
+    // 换了目标之前先看一眼：串三个候选就是两秒多，那段时间正是一个已经没人要的
+    // 打洞线程会挡在会话建立前面的时长。
+    if (cancel != nullptr && cancel->load()) {
+      chain.mapping.detail = "打洞已取消（另一条腿先成）";
+      chain.line = "stun=cancelled";
+      return chain;
+    }
     const transport::UdpAddress& target = candidates[index];
-    chain.mapping = transport::ProbeReflexiveAddress(socket, target, timeout_ms, clock);
+    chain.mapping = transport::ProbeReflexiveAddress(socket, target, timeout_ms, clock, cancel);
     if (!tried.empty()) {
       tried += ",";
     }
@@ -219,6 +227,20 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
     return std::move(attempt);  // 只交出这一次的结论：流（如果有）在上面已搬进 attempt
   };
 
+  // 取消 = 这一局不再有意义。它**不是失败**，所以不走 give_up（那会打一行 udp_failed,
+  // 让"中继先成"在日志里看起来像一次网络故障）。
+  const auto cancelled = [&config]() {
+    return config.cancel != nullptr && config.cancel->load();
+  };
+  const auto abandon = [&]() -> PunchAttempt {
+    attempt.outcome = PunchOutcome::kFallback;
+    attempt.reason = "打洞已取消（另一条腿先成）";
+    EmitPathLog(log, "p2p_path=udp_cancelled reason=race_lost");
+    return std::move(attempt);
+  };
+  if (cancelled()) {
+    return abandon();
+  }
   if (!config.open_socket) {
     return give_up("socket", "UDP 打洞不可用：本端没有 UDP socket 工厂（平台不支持）", true);
   }
@@ -257,6 +279,9 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
     }
   }
 
+  if (cancelled()) {
+    return abandon();
+  }
   transport::UdpSocket* raw = config.open_socket(config.bind_port).release();
   std::unique_ptr<transport::UdpSocket> socket(raw);
   if (socket == nullptr) {
@@ -303,7 +328,10 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
   }
   if (!candidates.empty()) {
     const StunChainResult chain =
-        ProbeStunChain(*socket, candidates, config.stun_timeout_ms, clock);
+        ProbeStunChain(*socket, candidates, config.stun_timeout_ms, clock, config.cancel);
+    if (cancelled()) {
+      return abandon();
+    }
     attempt.mapping = chain.mapping;
     attempt.stun_line = chain.line;
     // 一行进日志、与控制端面板同格式：换过目标就写清用的是哪个、前一个为什么跳过。
@@ -312,6 +340,9 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
   const std::uint64_t ticket = config.ticket != 0 ? config.ticket : (have_peer ? peer_endpoint.ticket : 0);
   attempt.self = MakePunchEndpoint(local, attempt.mapping.mapped, attempt.mapping.mapping, ticket, true);
 
+  if (cancelled()) {
+    return abandon();
+  }
   protocol::SignalingPunchOffer self_offer;
   self_offer.session_id = config.session_id;
   self_offer.endpoint = attempt.self;
@@ -356,11 +387,18 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
   request.ticket = ticket;
   request.punch = config.punch;
   request.stream = config.stream;
+  request.cancel = config.cancel;
 
   UdpPathResult result = config.run_punch
                              ? config.run_punch(std::move(request), clock, log)
                              : OpenUdpPath(std::move(request), clock, log);
   attempt.stats = result.stats;
+  if (result.cancelled) {
+    // 这一级自己已经打了 udp_cancelled 一行，这里只把结论原样交上去。
+    attempt.outcome = PunchOutcome::kFallback;
+    attempt.reason = result.reason;
+    return attempt;
+  }
   if (!result.punched) {
     // 这一级自己的失败行已由 OpenUdpPath 打出（带 failure= 与 reason=），这里不重复打，
     // 但要把它原样交上去 —— 调用方靠 fallback_required 换路。

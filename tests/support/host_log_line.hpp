@@ -10,9 +10,13 @@
 #ifndef NYCDESK_TESTS_HOST_LOG_LINE_HPP_
 #define NYCDESK_TESTS_HOST_LOG_LINE_HPP_
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <thread>
 
 namespace nycdesk {
 namespace test {
@@ -41,6 +45,25 @@ inline std::uint64_t Field(const std::string& line, const char* key, std::uint64
     return fallback;
   }
   return std::strtoull(line.c_str() + at + needle.size(), nullptr, 10);
+}
+
+// 轮询捕获文件直到出现 [needle]（宿主跑在另一个线程上，它的行是 flush 过的）。
+//
+// 为什么不是"睡一段再读"：睡多久都会和被测方的轮询节拍赛跑，而赛跑输掉的那一次看起来
+// 像真的失败（NYCD-170 的假中继用例就这样假红过两次）。返回出现了 needle 的全文；
+// 预算内没出现返回空串（断言会把它当成失败）。
+inline std::string WaitForLogLine(const std::string& path, const char* needle,
+                                  std::uint32_t budget_ms) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (text.find(needle) != std::string::npos) {
+      return text;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return {};
 }
 
 }  // namespace test

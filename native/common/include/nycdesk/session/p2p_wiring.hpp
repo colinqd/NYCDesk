@@ -18,6 +18,7 @@
 #ifndef NYCDESK_SESSION_P2P_WIRING_HPP_
 #define NYCDESK_SESSION_P2P_WIRING_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -112,6 +113,11 @@ struct PunchWiringConfig {
   // （手机与 PC 同一 Wi-Fi）本来最该走的那条路因此从来没被用过，只能依赖 NAT hairpin
   // 的 observed 地址（NYCD-164）。值由壳探测（与 `lan_addr=` 同一份来源）。
   std::string self_local_host;
+  // 中止信号（可空）。置位 = 这一局已经没人要（被控端上另一条腿先成），整条打洞链
+  // 立刻收手：探测循环（20 ms 粒度）、STUN 收包、两次探测之间各查一次。
+  // 为什么必须一路传到底：不传的话，`RunPunchSource` 返回之前还得把 3 秒预算跑完，
+  // 而被控端为了 join 这条线程会把已经接上的会话一起等住（NYCD-170 的根因）。
+  const std::atomic<bool>* cancel{nullptr};
 };
 
 enum class PunchOutcome : std::uint8_t {
@@ -164,7 +170,8 @@ std::vector<transport::UdpAddress> BuildStunCandidates(
 // "都不通"对用户没用，他要看的是最后那个地址为什么不通。
 StunChainResult ProbeStunChain(transport::UdpSocket& socket,
                                const std::vector<transport::UdpAddress>& candidates,
-                               std::uint32_t timeout_ms, Clock& clock);
+                               std::uint32_t timeout_ms, Clock& clock,
+                               const std::atomic<bool>* cancel = nullptr);
 
 // p2p_path= 行的标准出口（宿主与主控端共用）：stdout + 立即 flush。
 void StdoutPunchLog(std::string_view line);

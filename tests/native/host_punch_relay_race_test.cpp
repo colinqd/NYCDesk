@@ -1,0 +1,387 @@
+// NYCD-170：被控端的打洞与中继必须能**并发**推进。
+//
+// 现场（NYCD-167 的结论）：跨蜂窝网的候选为了"3 秒内出画面"只能在中继与打洞之间二选一 ——
+// 因为被控端的等待循环把打洞当成**一次会阻塞的轮询**调在唯一那条线程上：只要对端提交过
+// punch_offer，中继票在打洞预算（≤3 s）跑完之前一次都不会被取。
+//
+// 四条用例各钉一件事（判据都落在 `session_race` 那一行的数上，不看文案）：
+//   1. 打洞预算**进行中**，中继仍在 1 秒内拿到票并建出会话（grant_ms / elapsed_ms）；
+//   2. 打洞先成时，那张已经到手的票不会被拨出去（假中继一次连接都没有）；
+//   3. 两条腿都失败时的错误归类（udp_skipped / relay_grant_skipped），宿主不退出，
+//      打洞腿继续等新的 offer（失败 ≠ 这条腿作废）；
+//   4. 直连仍然优先：打洞正在跑时局域网来一条连接，它照样被立刻接住。
+//
+// 怎么让它红过（原文见 reports/NYCD-170.md）：把 host_runner.cpp 里的 PunchLeg 换回内联调用
+// （在等待线程上直接调 config.udp_punch 再取票），用例 1/4 的 grant_ms 从 ~0.4 s 变成 ~3.2 s。
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "fake_socket.hpp"
+#include "host_log_line.hpp"
+#include "host_session_harness.hpp"
+#include "mini_test.hpp"
+#include "session_probe.hpp"
+#include "stdout_capture.hpp"
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/session/link_info.hpp"
+#include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/relay.hpp"
+
+namespace {
+
+using nycdesk::Status;
+using nycdesk::session::HostConfig;
+using nycdesk::session::LinkFacts;
+using nycdesk::transport::Listener;
+using nycdesk::transport::RelayEndpoint;
+using nycdesk::transport::Socket;
+using nycdesk::test::FakeLink;
+using nycdesk::test::FakeSocket;
+
+constexpr const char* kCode = "17017017";
+
+// 用产品自己的时钟量"这一段跑了多久"：与真实预算同一个来源（SteadyClock），
+// 也不引入第二套毫秒换算口径。
+std::uint64_t ClockMs(nycdesk::SteadyClock& clock) { return clock.NowUs() / 1000u; }
+
+// 假中继：真 TCP 监听 + 真票据前导。
+//
+// 为什么必须是真的 socket：这一层要证的是"中继那条腿真的建起来了"，而 DialRelay（前导四段 +
+// OK/PAIRED 判定）是产品代码。用一个"永远 Ok"的替身等于把被测对象短路 —— 那正是 CREW
+// 记过的"用回显通道证明能力"。
+//
+// 配对之后**主动断开**（120 ms 后）：本次会话的"客户端"是假中继，它不会跑 SRP，宿主在
+// 握手那一拍就会读到断链并结束这次会话 —— 用例因此不必等满 SRP 的 10 秒预算。
+class FakeRelay {
+ public:
+  FakeRelay() {
+    Listener* listener = nullptr;
+    if (nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &listener))) {
+      listener_ = listener;
+    }
+    if (listener_ != nullptr) {
+      thread_ = std::thread([this] { Serve(); });
+    }
+  }
+  ~FakeRelay() {
+    release_.store(true);
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    if (listener_ != nullptr) {
+      listener_->Close();
+      delete listener_;
+      listener_ = nullptr;
+    }
+  }
+  FakeRelay(const FakeRelay&) = delete;
+  FakeRelay& operator=(const FakeRelay&) = delete;
+
+  std::uint16_t port() const { return listener_ != nullptr ? listener_->bound_port() : 0; }
+  int accepted() const { return accepted_.load(); }
+  // 配好对之后由用例放手：宿主在 SRP 里读到断链才会立刻收工（不必等满 10 s 握手预算）。
+  void Release() { release_.store(true); }
+
+  RelayEndpoint Grant() const {
+    RelayEndpoint grant{};
+    std::snprintf(grant.host, sizeof(grant.host), "%s", "127.0.0.1");
+    grant.port = port();
+    grant.token = "nrt1.nycd170.race";
+    grant.session_id = "sess-170";
+    grant.role = "host";
+    grant.timeout_ms = 2000;
+    return grant;
+  }
+
+ private:
+  void Serve() {
+    Socket* raw = nullptr;
+    if (!nycdesk::IsOk(listener_->Accept(&raw, 3000)) || raw == nullptr) {
+      return;
+    }
+    std::unique_ptr<Socket> socket(raw);
+    accepted_.store(accepted_.load() + 1);
+    // 必须显式设接收超时：平台 socket 的默认语义不是"阻塞到有数据"，不设的话第一次
+    // Recv 就可能空手而回（got==0），于是这条连接在宿主读到回包之前就被我们自己关掉 ——
+    // 现象是 `relay_dial=failed phase=read status=IoError`，看起来像"中继挂了"。
+    (void)socket->SetTimeout(500, 2000);
+    // 前导是**一行**四段（见 FormatRelayPrelude）；读到换行为止。
+    std::string prelude;
+    char chunk[128];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+    while (prelude.find('\n') == std::string::npos) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return;
+      }
+      std::size_t got = 0;
+      const Status read = socket->Recv(chunk, sizeof(chunk), &got);
+      if (read == Status::Timeout) {
+        continue;
+      }
+      if (!nycdesk::IsOk(read) || got == 0) {
+        return;
+      }
+      prelude.append(chunk, got);
+    }
+    const std::string reply = "OK sess-170\nPAIRED\n";
+    (void)socket->Send(
+        nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(reply.data()), reply.size()));
+    // 断开由**用例**决定（[Release]），不靠睡够时间：DialRelay 读这两行是 250 ms 一拍的
+    // 轮询，定时断开就跟它赛跑，输掉的那次会让 DialRelay 看到 `phase=read status=IoError`
+    // —— 那看起来像"中继挂了"，其实是用例自己把线拔了（这条用例因此假红过两次）。
+    while (!release_.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    socket->Close();
+  }
+
+  Listener* listener_{nullptr};
+  std::thread thread_;
+  std::atomic<int> accepted_{0};
+  std::atomic<bool> release_{false};
+};
+
+// 一条"空转"的假打洞腿：第一拍说没有对端想打洞，之后就阻塞到被叫停为止。
+//
+// 3 秒是 PunchConfig::timeout_ms 的真实预算；这里把它换成"等 cancel"而不是真 sleep 3 秒，
+// 是为了让用例能直接断言"叫停发生在这段预算里面"（cut_ms < 3000）。
+struct BlockingPunch {
+  nycdesk::SteadyClock clock;
+  std::atomic<int> calls{0};
+  std::atomic<bool> in_budget{false};
+  std::atomic<bool> cut{false};
+  std::atomic<std::uint64_t> cut_ms{0};
+
+  HostConfig::UdpPunchSource Source() {
+    return [this](const std::atomic<bool>* cancel, std::unique_ptr<Socket>*,
+                  std::string* reason, LinkFacts*) -> Status {
+      const int call = calls.fetch_add(1) + 1;
+      if (call == 1) {
+        return Status::NotFound;  // 这一拍没有对端在打洞（正常的空轮询）
+      }
+      in_budget.store(true);
+      const std::uint64_t began = ClockMs(clock);
+      while (ClockMs(clock) - began < 3000) {
+        if (cancel != nullptr && cancel->load()) {
+          cut.store(true);
+          cut_ms.store(ClockMs(clock) - began);
+          return Status::Timeout;  // 被叫停：这一局没有结论
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      if (reason != nullptr) {
+        *reason = "打洞预算用尽（测试替身）";
+      }
+      return Status::IoError;
+    };
+  }
+};
+
+std::string RaceLine(const std::string& log) {
+  return nycdesk::test::LastLine(log, "session_race ");
+}
+
+// 断言里反复出现同一组长 token；绑一次也让"查的是哪份日志"只写一遍。
+bool Mentions(const std::string& log, const char* needle) {
+  return nycdesk::test::HasLine(log, needle);
+}
+
+}  // namespace
+
+// 1) 打洞预算进行中，中继照样在 1 秒内拿到票并建成会话。
+TEST(host_punch_relay_race_relay_wins_inside_punch_budget) {
+  FakeRelay relay;
+  CHECK(relay.port() != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  BlockingPunch punch;
+  auto granted_once = std::make_shared<std::atomic<bool>>(false);
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.print_port = false;
+  config.udp_punch = punch.Source();
+  // 票**只在打洞已经开跑之后**才发：这条用例要证的正是"打洞占着预算时中继拿得到票"。
+  // 打洞还没跑起来就发票，等于把被测的那一段绕开。
+  config.relay_grant = [&relay, &punch, granted_once](RelayEndpoint* out) -> Status {
+    if (!punch.in_budget.load()) {
+      return Status::Timeout;
+    }
+    if (granted_once->exchange(true)) {
+      return Status::Timeout;
+    }
+    *out = relay.Grant();
+    return Status::Ok;
+  };
+
+  // 看到"中继那条腿真的建成会话"再放手：在此之前断开就等于把被测的那一段掐掉。
+  const std::string log = nycdesk::test::RunHostWhile(
+      config, "nycd170-relay-first", [&](const std::string& path) {
+        (void)nycdesk::test::WaitForLogLine(path, "session_link=relay ", 2000);
+        relay.Release();
+        stop->store(true);
+      });
+  const std::string race = RaceLine(log);
+  std::printf("    punch_in_budget=%d cut=%d cut_ms=%llu\n", punch.in_budget.load() ? 1 : 0,
+              punch.cut.load() ? 1 : 0,
+              static_cast<unsigned long long>(punch.cut_ms.load()));
+  std::printf("    race=[%s]\n", race.c_str());
+
+  const std::uint64_t grant_ms = nycdesk::test::Field(race, "grant_ms", 99999);
+  const std:: uint64_t elapsed_ms = nycdesk::test::Field(race, "elapsed_ms", 99999);
+  // 前提：打洞真的在跑（否则"中继很快"会被"根本没打洞"满足）。
+  CHECK(punch.in_budget.load());
+  CHECK(punch.calls.load() >= 2);
+  CHECK(Mentions(race, "winner=relay"));
+  CHECK(Mentions(race, "relay=ok"));
+  CHECK(Mentions(log, "session_link=relay "));
+  // 判据：票在 1 秒内到手，整次建链也在 1 秒内 —— 而打洞那条腿此时还在预算里。
+  CHECK(grant_ms < 1000);
+  CHECK(elapsed_ms < 1000);
+  // 打洞腿是**在跑的时候**被叫停的（不是"等它跑完再看结果"）。
+  CHECK(punch.cut.load());
+  CHECK(punch.cut_ms.load() < 3000);
+}
+
+// 2) 打洞先成：那张已经到手的票不会被拨出去（先成的先用，中继干净收掉）。
+TEST(host_punch_relay_race_punch_wins_never_dials_relay) {
+  FakeRelay relay;
+  CHECK(relay.port() != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  FakeLink link;
+  link.b_open = false;  // 打洞流没有对端：宿主一读就断，用例不必等 SRP 预算
+  auto punched = std::make_shared<std::unique_ptr<Socket>>(
+      std::make_unique<FakeSocket>(&link, true));
+  auto awake = std::make_shared<std::atomic<bool>>(false);
+  auto punch_calls = std::make_shared<std::atomic<int>>(0);
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.print_port = false;
+  config.relay_grant = [&relay, awake](RelayEndpoint* out) -> Status {
+    // 票在手上停留 60 ms：打洞腿正好在这段窗口里打成，于是"取到票之后、拨之前"那一眼
+    // 必须把赢家判给打洞（先成的先用）。
+    awake->store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    *out = relay.Grant();
+    return Status::Ok;
+  };
+  config.udp_punch = [awake, punched, punch_calls](const std::atomic<bool>* cancel,
+                                                   std::unique_ptr<Socket>* out, std::string*,
+                                                   LinkFacts* facts) -> Status {
+    ++*punch_calls;
+    while (!awake->load()) {
+      if (cancel != nullptr && cancel->load()) {
+        return Status::Timeout;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    *out = std::move(*punched);
+    if (facts != nullptr) {
+      facts->local = "127.0.0.1:40000";
+      facts->remote = "127.0.0.1:40001";
+      facts->rtt_ms = 9;
+    }
+    return Status::Ok;
+  };
+
+  const std::string log = nycdesk::test::RunHostForMs(config, "nycd170-punch-first", 1200, stop.get());
+  const std::string race = RaceLine(log);
+  std::printf("    relay_accepted=%d race=[%s]\n", relay.accepted(), race.c_str());
+
+  CHECK(Mentions(race, "winner=udp"));
+  CHECK(Mentions(race, "punch=ok"));
+  // 票确实到手过（否则"没拨中继"会被"根本没有票"满足 —— 那是"没有坏东西"没有配
+  // "好东西存在"的断言，CREW 明令禁止）。
+  CHECK(Mentions(race, "relay=granted"));
+  // 判据：票到手了，但中继一次连接都没有被拨出去。
+  CHECK_EQ(relay.accepted(), 0);
+  const std::string link_line = nycdesk::test::LastLine(log, "session_link=");
+  std::printf("    link=[%s]\n", link_line.c_str());
+  CHECK(link_line.rfind("session_link=udp ", 0) == 0);
+}
+
+// 3) 两条腿都失败：归类分得开，宿主不退出，打洞腿继续等新的 offer。
+TEST(host_punch_relay_race_both_fail_keeps_classification) {
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  auto punch_calls = std::make_shared<std::atomic<int>>(0);
+  auto grant_calls = std::make_shared<std::atomic<int>>(0);
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.print_port = false;
+  config.udp_punch = [punch_calls](const std::atomic<bool>*, std::unique_ptr<Socket>*,
+                                   std::string* reason, LinkFacts*) -> Status {
+    ++*punch_calls;
+    if (reason != nullptr) {
+      *reason = "对端不支持 UDP 打洞（punch_offer.supports=false）";
+    }
+    return Status::IoError;  // 打洞这一级失败（它自己已经打过 p2p_path=udp_failed）
+  };
+  config.relay_grant = [grant_calls](RelayEndpoint*) -> Status {
+    // 票本身不可用（过期/字段缺失）：与 Timeout 是两件事 —— 前者有原因，后者只是"还没有"。
+    return (grant_calls->fetch_add(1) == 0) ? Status::InvalidArgument : Status::Timeout;
+  };
+
+  const std::string log = nycdesk::test::RunHostForMs(config, "nycd170-both-fail", 700, stop.get());
+  std::printf("    punch_calls=%d grant_calls=%d\n", punch_calls->load(), grant_calls->load());
+
+  // 两类失败各自留名，且都不是"会话失败"（宿主继续等）。
+  CHECK(Mentions(log, "session_link=udp_skipped reason=对端不支持 UDP 打洞"));
+  CHECK(Mentions(log, "relay_grant_skipped reason=InvalidArgument"));
+  CHECK(!Mentions(log, "session_race "));
+  CHECK(!Mentions(log, "session_link=relay "));
+  CHECK(!Mentions(log, "session_link=udp "));
+  // 打洞腿失败之后**继续**轮询（对端可能在同一次会话里重新提交 punch_offer）：
+  // 只调一次就停 = 把"这一次没成"错当成"这个会话不再需要打洞"。
+  CHECK(punch_calls->load() >= 2);
+  CHECK(grant_calls->load() >= 2);
+}
+
+// 4) 直连仍然优先：打洞正在预算里跑，局域网来一条连接照样立刻接住。
+TEST(host_punch_relay_race_direct_still_wins) {
+  const std::uint16_t port = nycdesk::test::ReserveFreePort();
+  CHECK(port != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  BlockingPunch punch;
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.port = port;  // 直连要拨的那一头：先向内核要一个空闲端口再交给宿主
+  config.print_port = false;
+  config.udp_punch = punch.Source();
+  // 没有中继票：这条用例只比"直连 vs 正在跑的打洞"。
+
+  nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath("nycd170-direct"));
+  std::thread host([config]() { (void)nycdesk::session::RunHost(config); });
+  // 等打洞腿真的进了预算，再从"局域网"拨一条进来。
+  const std::uint64_t wait_began = ClockMs(punch.clock);
+  while (!punch.in_budget.load() && ClockMs(punch.clock) - wait_began < 2000) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  nycdesk::transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = port;
+  Socket* dialed = nullptr;
+  const Status dialed_status = nycdesk::test::DialWithRetry(endpoint, 1000, &dialed);
+  CHECK(nycdesk::IsOk(dialed_status) && dialed != nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  stop->store(true);
+  host.join();
+  if (dialed != nullptr) {
+    dialed->Close();
+    delete dialed;
+  }
+  const std::string log = capture.Read();
+  const std::string race = RaceLine(log);
+  std::printf("    in_budget=%d race=[%s]\n", punch.in_budget.load() ? 1 : 0, race.c_str());
+
+  CHECK(punch.in_budget.load());
+  CHECK(Mentions(race, "winner=direct"));
+  CHECK(Mentions(log, "session_link=direct "));
+  // 直连没有被那条正在跑的打洞腿挡住。
+  CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < 1000);
+}

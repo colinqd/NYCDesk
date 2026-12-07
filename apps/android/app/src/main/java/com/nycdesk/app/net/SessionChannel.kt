@@ -168,7 +168,21 @@ object SessionChannel {
         }
     }
 
-    /** 跨链路候选：中继先拨；中继不通才轮到打洞（打洞不占中继的时间）。 */
+    /**
+     * 跨链路候选：中继立刻开拨，**打洞同时提交**（2026-12-07，NYCD-170）。
+     *
+     * NYCD-167 的时候这里是二选一：跨链路一律不提交 punch_offer。理由是被控端把打洞跑在
+     * **唯一**的 accept 循环上——只要收到 offer，中继票在 3 秒预算内一次都不会被取，而用户
+     * 等的是中继接上。170 把被控端改成"打洞占自己的线程、等待线程照常取票"，这条理由
+     * 消失了：两条腿现在可以同时跑，谁先成谁上。
+     *
+     * 仍然保留的三条：
+     *   * **中继不让位**：这里没有给打洞让出窗口（[PathRace.Attempt.headStartMs] = 0 是给
+     *     中继的），中继是兜底，它一接上就出画面；
+     *   * **先到先用，中继到手就不切换**：打洞晚 1 秒成功也不切 —— 已经出画面了就不再抖一次；
+     *   * **打洞失败永远不是这次连接的失败**：两条腿都只是拨号（身份校验在 [finish] 里），
+     *     所以 [PathRace.run] 的 isFatal 一律 false；真正的身份类错误照旧由 [finish] 上抛。
+     */
     private fun relayFirst(
         plan: SessionPath.Plan.RelayFirst,
         decision: SessionTransport.Decision,
@@ -179,24 +193,44 @@ object SessionChannel {
     ): Opened {
         val directLabel = "${plan.target.addr}:${plan.target.port}"
         val relayLabel = "${plan.endpoint.addr}:${plan.endpoint.port}"
-        if (udpOffer != null) {
-            // 跨链路时**不提交** punch_offer：被控端一旦收到就要在自己的 accept 循环里跑满
-            // 打洞预算（最多 3 s），这期间它连中继的配对都不接 —— 用户等的是中继接上，
-            // 不是"打洞先试三秒"。中继不通时下面还会回头试打洞（见 catch 分支）。
-            Log.i(TAG, "punch=skipped reason=relay-first candidate=$directLabel relay=$relayLabel")
-        }
         onProgress?.invoke(ConnectProgress.relayFirst(directLabel, relayLabel))
-        val client = newClient(
+        val relayClient = newClient(
             decision, pairingCode, plan.target, plan.endpoint, plan.dialTimeoutMs, udpOffer, relayTargets,
         )
-        val raw = try {
-            client.openLeg(PathRace.Leg.Relay)
-        } catch (e: Exception) {
-            if (udpOffer == null || !SessionPath.isConnectivityFailure(e)) throw e
-            onProgress?.invoke(ConnectProgress.punchAfterRelayFailed(relayLabel, e))
-            client.openLeg(PathRace.Leg.Punch)
+        // 打洞跑在**另一条**客户端实例上：`viaRelay` 是每条腿自己的事实，合用一个实例会让
+        // "中继那条腿拨过"污染赢家的路线判定（面板会把一条 UDP 会话写成"中继"）。
+        val punchClient = udpOffer?.let {
+            newClient(decision, pairingCode, plan.target, null, plan.dialTimeoutMs, udpOffer, relayTargets)
         }
-        return finish(decision, pairingCode, plan.target, client, raw)
+        val attempts = buildList {
+            // 中继排第一：两条腿都失败时 [PathRace.Failed.cause] 取的是最后一条腿的错误，
+            // 而用户该看到的失败原因是"中继为什么没接上"，不是"打洞为什么没打通"。
+            add(PathRace.Attempt(PathRace.Leg.Relay) { relayClient.openLeg(PathRace.Leg.Relay) })
+            if (punchClient != null) {
+                add(
+                    PathRace.Attempt(PathRace.Leg.Punch) {
+                        // 只有这条腿**真的开拨**才打这一行：让位窗口里被跳过时不谎报"已提交"。
+                        Log.i(TAG, "punch=submitted candidate=$directLabel relay=$relayLabel")
+                        punchClient.openLeg(PathRace.Leg.Punch)
+                    },
+                )
+            }
+        }
+        val won = try {
+            PathRace.run(
+                attempts = attempts,
+                isFatal = { false },
+                close = { socket -> runCatching { socket.close() } },
+            )
+        } catch (e: PathRace.Failed) {
+            throw IOException(
+                ConnectProgress.allLegsFailed(directLabel, relayLabel, e.steps.map { it.line() }),
+                e.cause,
+            )
+        }
+        Log.i(TAG, won.summary())
+        val client = if (won.leg == PathRace.Leg.Punch) punchClient ?: relayClient else relayClient
+        return finish(decision, pairingCode, plan.target, client, won.value, raced = won.summary())
     }
 
     /** 同链路（或判不出来）的候选：先打洞，再让直连与中继并拨。 */
