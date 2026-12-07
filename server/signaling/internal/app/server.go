@@ -19,6 +19,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -65,8 +66,11 @@ const (
 
 // Config 运行参数。零值都有安全默认。
 type Config struct {
-	Listen        string // "127.0.0.1:0" 表示随机端口
-	HookAddr      string // 健康检查监听地址（空 = 不启用）；/healthz 返回设备/会话计数
+	Listen   string // "127.0.0.1:0" 表示随机端口
+	HookAddr string // 健康检查监听地址（空 = 不启用）；/healthz 返回设备/会话计数
+	// UpgradeDir 非空且存在时，TLS 连接里以 GET/HEAD 开头的 HTTP 请求从该目录发
+	// /upgrade/<file>（清单与升级产物）。空 = 不托管。
+	UpgradeDir    string
 	LogLevel      string // "debug" / "info"（默认）/ "warn" / "error"
 	Transport     string // TransportNDJSON（默认）/ TransportWS
 	Options       registry.Options
@@ -246,6 +250,18 @@ func Run(ctx context.Context, cfg Config) error {
 		cfg.Ready(listener.Addr())
 	}
 
+	// 升级产物托管：目录不存在只是"没发布过"，不该让信令起不来。
+	var upgrade *upgradeHandler
+	if cfg.UpgradeDir != "" {
+		handler, upgradeErr := newUpgradeHandler(cfg.UpgradeDir, logger)
+		if upgradeErr != nil {
+			logger.Printf("event=upgrade_dir_unavailable dir=%s error=%q", cfg.UpgradeDir, upgradeErr)
+		} else {
+			upgrade = handler
+			logger.Printf("upgrade_dir=%s path=%s", cfg.UpgradeDir, upgradePathPrefix)
+		}
+	}
+
 	sweepCtx, stopSweep := context.WithCancel(ctx)
 	defer stopSweep()
 	go sweepLoop(sweepCtx, reg, cfg.SweepInterval, logger)
@@ -288,6 +304,19 @@ func Run(ctx context.Context, cfg Config) error {
 				// 每条连接一行：这是"每次会话都真的跑了 TLS（1.3，或显式 1.2 回退）"
 				// 的直接证据，冒烟脚本与 e2e 都按这一行断言，不靠"配置里有证书"这种间接推断。
 				logger.Printf("tls_session remote=%s ver=%s", remoteText(c.RemoteAddr()), version)
+			}
+			// 升级托管只在 ndjson transport 上开：WS transport 的握手本身就是
+			// `GET /… Upgrade: websocket`，在这里窥探会把它当静态请求。
+			if upgrade != nil && transport == TransportNDJSON {
+				reader := bufio.NewReaderSize(c, 8<<10)
+				_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+				prefix, peekErr := reader.Peek(upgradePeekBytes)
+				_ = c.SetReadDeadline(time.Time{})
+				if peekErr == nil && isUpgradeHTTPPrefix(prefix) {
+					serveUpgradeConn(c, reader, upgrade, handshakeTimeout)
+					return
+				}
+				c = &replayConn{Conn: c, reader: reader}
 			}
 			wrapped, wrapErr := wrapConn(c, transport, logger)
 			if wrapErr != nil {

@@ -6,8 +6,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -20,9 +18,6 @@ type Config struct {
 	Tunnel    string
 	SNIPrefix string
 	Relay     string
-	// UpgradeDir 非空时，命中"中继前导"分支的 HTTP 请求会改为从该目录发静态文件
-	// （路径前缀 /upgrade/）。空 = 入口不托管升级产物（默认，不影响任何既有部署）。
-	UpgradeDir string
 	// SniffTimeout 是"等首字节/ClientHello"的预算。开着它，一个只连不发的扫描器
 	// 不会永久占着一个连接槽；也给不出启动期的假象。
 	SniffTimeout time.Duration
@@ -32,10 +27,9 @@ type Config struct {
 
 // Server 是分流器的运行体。零值不可用，用 New。
 type Server struct {
-	cfg         Config
-	listener    net.Listener
-	upgradeRoot string // UpgradeDir 解析过符号链接之后的真实路径
-	wg          sync.WaitGroup
+	cfg      Config
+	listener net.Listener
+	wg       sync.WaitGroup
 }
 
 // New 校验参数并绑定监听。
@@ -65,25 +59,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
 	}
-	upgradeRoot := ""
-	if cfg.UpgradeDir != "" {
-		resolved, err := filepath.EvalSymlinks(cfg.UpgradeDir)
-		if err != nil {
-			// 目录不存在不该让入口起不来：一台还没发布过任何版本的服务器也能正常分流。
-			cfg.Logger.Printf("event=muxd_upgrade_dir_missing dir=%s error=%q", cfg.UpgradeDir, err)
-		} else {
-			info, statErr := os.Stat(resolved)
-			if statErr != nil || !info.IsDir() {
-				return nil, fmt.Errorf("muxd: -upgrade-dir 不是目录：%s", cfg.UpgradeDir)
-			}
-			upgradeRoot = resolved
-		}
-	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("muxd: 监听 %s 失败：%w", cfg.Listen, err)
 	}
-	return &Server{cfg: cfg, listener: listener, upgradeRoot: upgradeRoot}, nil
+	return &Server{cfg: cfg, listener: listener}, nil
 }
 
 // Addr 是实际监听地址（-listen 给端口 0 时脚本靠它拿真实端口，不靠猜）。
@@ -127,17 +107,6 @@ func (s *Server) handle(conn net.Conn) {
 	if err != nil {
 		_ = conn.Close()
 		s.cfg.Logger.Printf("event=muxd_reject reason=no_first_byte remote=%s error=%q", remote, err)
-		return
-	}
-	// 升级产物走"中继分支"里唯一一个 HTTP 例外：发布 = 把文件丢进目录。
-	// 只在中继后端已配置或未配置都成立 —— 这条连接根本不会被拨到中继去。
-	if decision.Route == RouteRelay && s.cfg.UpgradeDir != "" && isHTTPRequest(decision.Head) {
-		root := s.upgradeRoot
-		if root == "" {
-			root = s.cfg.UpgradeDir
-		}
-		ServeUpgrade(conn, decision.Head, s.cfg.UpgradeDir, root, s.cfg.Logger)
-		_ = conn.Close()
 		return
 	}
 	backend, ok := s.backendFor(decision.Route)

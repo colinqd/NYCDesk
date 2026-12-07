@@ -21,6 +21,9 @@ object UpdateTexts {
         UpdateReasons.BAD_SHA256 -> "安装包内容与清单不一致，已中止（不是网络问题）"
         UpdateReasons.BAD_SIGNATURE -> "安装包不是官方发布证书签的，已拒绝"
         UpdateReasons.NO_PINNED_CERT -> CHANNEL_DISABLED
+        UpdateReasons.TLS_PIN_MISMATCH -> "更新服务器的证书不是官方 CA 签发的，已拒绝（可能有人在中间）"
+        UpdateReasons.TLS_CHAIN_INCOMPLETE -> "更新服务器没有随链发出签发 CA，无法核对身份（部署问题，请找发布方）"
+        UpdateReasons.TLS_PIN_MISSING -> "本安装包没有内置更新服务器的 pin，更新通道关闭"
         ApkReasons.SIZE_MISMATCH -> "安装包下载不完整，请重试"
         UpdateReasons.INSTALL_SESSION -> "系统安装会话创建失败"
         UpdateReasons.INSTALL_WRITE -> "写入安装包失败（存储空间不足？）"
@@ -126,6 +129,10 @@ class UpdateFlow(
         val channel = deps.channel()
         val json = try {
             deps.fetchText(deps.manifestUrl(channel))
+        } catch (error: UpdateTlsPinException) {
+            // 身份错误必须与网络错误分开报：说"连不上"会让用户一直重试一个
+            // 永远不会成功的连接，也让现场失去"有人在中间"这个信号。
+            return UpdateOutcome.Rejected(error.reason, UpdateTexts.forReason(error.reason))
         } catch (error: Exception) {
             return UpdateOutcome.Failed(UpdateReasons.MANIFEST_UNREACHABLE, UpdateTexts.forReason(UpdateReasons.MANIFEST_UNREACHABLE))
         }
@@ -141,6 +148,8 @@ class UpdateFlow(
             is UpdateCheck.UpgradeAvailable -> {
                 val bytes = try {
                     deps.fetchBytes(check.artifact.url)
+                } catch (error: UpdateTlsPinException) {
+                    return UpdateOutcome.Rejected(error.reason, UpdateTexts.forReason(error.reason))
                 } catch (error: Exception) {
                     return UpdateOutcome.Failed(
                         UpdateReasons.MANIFEST_UNREACHABLE,

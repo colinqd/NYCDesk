@@ -57,13 +57,11 @@ scp -i "$KEY" muxd-linux-amd64 "$SSH_USER@$HOST:/tmp/muxd-linux-amd64"
 ssh -i "$KEY" "$SSH_USER@$HOST" 'sha256sum /tmp/muxd-linux-amd64'   # 与 3.1 一致
 ssh -i "$KEY" "$SSH_USER@$HOST" \
   'sudo install -m 0755 /tmp/muxd-linux-amd64 /opt/nycdesk/muxd && ls -l /opt/nycdesk/muxd'
-# 升级产物目录（单元里的 -upgrade-dir；不存在时入口照常启动，/upgrade/* 返回 404）
-ssh -i "$KEY" "$SSH_USER@$HOST" \
-  'sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade'
 ```
 
-`-upgrade-dir` 让入口直接托管 `/upgrade/<file>`（只允许 GET、防目录穿越与符号链接逃逸、
-`manifest.json` 带 `no-store`）。契约与发布步骤见 `docs/signaling-upgrade.md` §0。
+升级清单与产物**不由入口托管**：muxd 只搬字节、不终止 TLS，挂在入口上只能发明文清单，
+与「清单必须 https」冲突（NYCD-162 第三轮缺陷 1）。托管在信令进程里：
+`-upgrade-dir /var/lib/nycdesk/upgrade`，见 `docs/signaling-upgrade.md` §0。
 
 ### 3.3 单元
 

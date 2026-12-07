@@ -112,6 +112,8 @@ func Main(program string, argv []string) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	listen := flags.String("listen", "127.0.0.1:3000", "监听地址（端口 0 = 随机）")
 	hook := flags.String("hook-addr", "", "健康/钩子地址（P0 仅回显到日志）")
+	upgradeDir := flags.String("upgrade-dir", "",
+		"升级清单与产物的静态目录（空 = 不托管；配了就在 TLS 连接上以 /upgrade/<file> 提供，仅 GET/HEAD）")
 	level := flags.String("log-level", "info", "日志级别")
 	transport := flags.String("transport", TransportNDJSON, "承载：ndjson | ws（WebSocket RFC6455）")
 	heartbeat := flags.Duration("heartbeat-timeout", 0, "心跳超时（0 = 协议默认 3s×3）")
@@ -239,6 +241,7 @@ func Main(program string, argv []string) int {
 	cfg := Config{
 		Listen:        *listen,
 		HookAddr:      *hook,
+		UpgradeDir:    *upgradeDir,
 		LogLevel:      *level,
 		Transport:     *transport,
 		SweepInterval: *sweep,

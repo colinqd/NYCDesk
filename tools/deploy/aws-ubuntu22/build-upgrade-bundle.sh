@@ -33,6 +33,7 @@ KEY=""
 KEY_ID=""
 APK=""
 ARCHS="amd64 arm64"
+ARCHS_EXPLICIT=0   # --arch 显式给了吗？显式给了就按它要，缺产物报错而不是悄悄缩水
 PLATFORMS=""   # 额外登记的平台（给 --apk 用）
 
 die() { echo "build-upgrade-bundle: $*" >&2; exit 2; }
@@ -43,10 +44,17 @@ native_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
 }
 
+# openssl / go 是**原生**程序（不是 MSYS 的 sh），它们不认识 `/d/...` 这种 MSYS 路径：
+# 传进去的 --key / --in / --out 会变成"文件不存在"，而报错还得靠人眼分辨到底是路径问题
+# 还是密钥问题。交给它们的路径一律先转成 Windows 形式。
+native_exe_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+
 # GNU tar 把输出路径里的 `C:` 当远程主机（"Cannot connect to C:"），即使路径来自 cygpath。
 # --force-local 关掉这个解析；非 GNU tar 不认这个参数，所以按版本决定加不加。
 TAR_FLAGS=""
-if tar --version 2>/dev/null | grep -q "GNU tar"; then TAR_FLAGS="--force-local"; fi
+if tar --version | grep -q "GNU tar"; then TAR_FLAGS="--force-local"; fi
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -59,7 +67,7 @@ while [ "$#" -gt 0 ]; do
     --key) KEY="${2:?--key 需要路径}"; shift 2 ;;
     --key-id) KEY_ID="${2:?--key-id 需要值}"; shift 2 ;;
     --apk) APK="${2:?--apk 需要路径}"; shift 2 ;;
-    --arch) ARCHS="${2:?--arch 需要 amd64|arm64|both}"; shift 2 ;;
+    --arch) ARCHS="${2:?--arch 需要 amd64|arm64|both}"; ARCHS_EXPLICIT=1; shift 2 ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 0 ;;
     *) die "未知选项 $1" ;;
   esac
@@ -73,7 +81,52 @@ printf '%s' "$BASE_URL" | grep -Eq '^https://' || die "--base-url 必须是 http
 [ -f "$KEY" ] || die "找不到签名私钥 $KEY"
 [ -n "$KEY_ID" ] || die "必须给 --key-id"
 [ -d "$PKG/bin" ] || die "$PKG/bin 不存在（先跑 build-deploy.sh）"
-case "$ARCHS" in both|all) ARCHS="amd64 arm64" ;; esac
+# 一个架构算"打得了"的唯一判据是三个二进制都在：缺一个就打一个不完整的包，
+# 装上去之后 --apply 会在替换阶段才发现少件，那时已经重启过服务了。
+arch_complete() {
+  local arch="$1" binary
+  for binary in "signaling-linux-$arch" "muxd-linux-$arch" "nycdesk-relay-linux-$arch"; do
+    [ -f "$PKG/bin/$binary" ] || return 1
+  done
+}
+
+missing_binaries() {
+  local arch="$1" binary out=""
+  for binary in "signaling-linux-$arch" "muxd-linux-$arch" "nycdesk-relay-linux-$arch"; do
+    [ -f "$PKG/bin/$binary" ] || out="$out $binary"
+  done
+  printf '%s' "${out# }"
+}
+
+available_archs() {
+  local arch out=""
+  for arch in amd64 arm64; do
+    if arch_complete "$arch"; then out="$out $arch"; fi
+  done
+  printf '%s' "${out# }"
+}
+
+case "$ARCHS" in
+  both|all) ARCHS="amd64 arm64" ;;
+  amd64|arm64|"amd64 arm64"|"arm64 amd64") ;;
+  *) die "--arch 只接受 amd64|arm64|both，收到 \"$ARCHS\"" ;;
+esac
+
+if [ "$ARCHS_EXPLICIT" -eq 0 ]; then
+  # 默认：只打**打得了**的架构。Windows 打包机上通常只有本机架构的二进制，
+  # 默认硬要两个会让"我只是想出一个包"直接失败。
+  ARCHS="$(available_archs)"
+  if [ -z "$ARCHS" ]; then
+    die "部署包里没有任何架构的完整二进制（$PKG/bin）：$(ls -1 "$PKG/bin" 2>&1 | tr '\n' ' ')"
+  fi
+  echo "  arch=$ARCHS（自动：$PKG/bin 里三个二进制齐的架构）"
+else
+  for arch in $ARCHS; do
+    if ! arch_complete "$arch"; then
+      die "--arch $arch 缺产物：$PKG/bin 里没有 $(missing_binaries "$arch")；已有的完整架构：$(available_archs)"
+    fi
+  done
+fi
 
 mkdir -p "$OUT_DIR"
 WORK="$(mktemp -d)"
@@ -84,7 +137,14 @@ add_artifact() {  # <platform> <path> <public-name>
   local platform="$1" path="$2" name="$3"
   local digest size
   digest="$(sha256sum "$(native_path "$path")" | awk '{print $1}')"
-  size="$(stat -c %s "$path" 2>/dev/null || stat -f %z "$path")"
+  # stat 的两种写法互不兼容（GNU -c / BSD -f）。只探测一次能力，真正取值时不再吞 stderr：
+  # 静默重定向会把"文件其实是 0 字节"和"stat 根本不认这个参数"变成同一句话。
+  if stat -c %s "$(native_path "$path")" >/dev/null 2>&1; then
+    size="$(stat -c %s "$(native_path "$path")")"
+  else
+    size="$(stat -f %z "$(native_path "$path")")"
+  fi
+  [ -n "$size" ] || die "取不到 $path 的大小（stat 两种写法都失败）"
   [ "$size" -gt 0 ] || die "$path 是空文件"
   local entry
   entry="{\"platform\":\"$platform\",\"url\":\"$BASE_URL/$name\",\"sha256\":\"$digest\",\"size\":$size}"
@@ -120,19 +180,21 @@ if [ -n "$APK" ]; then
 fi
 
 # 公钥与待签清单：openssl 只从私钥推导公钥，私钥内容不进任何产物。
-openssl pkey -in "$KEY" -pubout -out "$OUT_DIR/upgrade-pub.pem" 2>/dev/null || die "从私钥导出公钥失败"
+openssl pkey -in "$(native_exe_path "$KEY")" -pubout -out "$(native_exe_path "$OUT_DIR/upgrade-pub.pem")"   || die "从私钥导出公钥失败（私钥路径 $(native_exe_path "$KEY")；openssl 是原生程序，给它的必须是 Windows 路径）"
 cat > "$OUT_DIR/manifest.unsigned.json" <<JSON
 {"schema":1,"channel":"$CHANNEL","version":"$VERSION","released_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","min_from_version":"$MIN_FROM","signing_key_id":"$KEY_ID","artifacts":[$ARTIFACTS]}
 JSON
 
 cd "$REPO/server/signaling"
 go run ./cmd/manifesttool upgrade-sign \
-  --key "$KEY" --in "$OUT_DIR/manifest.unsigned.json" --out "$OUT_DIR/manifest.json" --key-id "$KEY_ID" 2>&1 | sed 's/^/  /'
+  --key "$(native_exe_path "$KEY")" --in "$(native_exe_path "$OUT_DIR/manifest.unsigned.json")" \
+  --out "$(native_exe_path "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" 2>&1 | sed 's/^/  /'
 
 # 每个平台都按"从 min_from 升"的口径复核一遍：签出来的清单必须能得出"可升级"。
 for platform in $(printf '%s' "$ARTIFACTS" | tr ',' '\n' | sed -n 's/.*"platform":"\([^"]*\)".*/\1/p'); do
   go run ./cmd/manifesttool upgrade-verify \
-    --manifest "$OUT_DIR/manifest.json" --key-id "$KEY_ID" --pub "$OUT_DIR/upgrade-pub.pem" \
+    --manifest "$(native_exe_path "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" \
+    --pub "$(native_exe_path "$OUT_DIR/upgrade-pub.pem")" \
     --platform "$platform" --version "$MIN_FROM" --channel "$CHANNEL" | sed 's/^/  /'
 done
 
@@ -140,5 +202,6 @@ echo
 echo "== 产物 =="
 ( cd "$OUT_DIR" && find . -maxdepth 1 -type f | sort | sed 's/^/  /' )
 echo
-echo "下一步：把 manifest.json / upgrade-pub.pem 与 tar.gz（以及 apk）放到 $BASE_URL/ 对应的静态目录，"
-echo "        服务器上装 upgrade-pub.pem 到 /opt/nycdesk/signaling/pki/，然后先跑 --check。"
+echo "下一步：把 manifest.json 与 tar.gz（以及 apk）放进**信令**机的 /var/lib/nycdesk/upgrade/（755 root:nycdesk），"
+echo "        由信令进程以 https 托管（-upgrade-dir；入口 muxd 不托管，它不终止 TLS）；"
+echo "        upgrade-pub.pem 装到 /opt/nycdesk/signaling/pki/，CA 在 /opt/nycdesk/signaling/tls/ca.pem（--check --ca）。"

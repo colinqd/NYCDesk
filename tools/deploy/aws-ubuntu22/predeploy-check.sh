@@ -340,6 +340,8 @@ if [ -s "$UNIT" ]; then
   check_unit '^StateDirectory=nycdesk/signaling$' 'StateDirectory'
   check_unit '\-require-tls' '-require-tls（明文入口必须不存在）'
   check_unit '\-tls-min 1\.3' '-tls-min 1.3'
+  # 升级托管必须在**信令**这一端（它终止 TLS）：入口 muxd 不终止 TLS，挂上去只能发明文清单。
+  check_unit '\-upgrade-dir /var/lib/nycdesk/upgrade' '-upgrade-dir /var/lib/nycdesk/upgrade'
   # 私钥 0600 root 与"服务能读"只能通过 LoadCredential 同时成立（见单元里的注释）。
   check_unit '^LoadCredential=server\.key:@INSTALL_DIR@/tls/server\.key$' 'LoadCredential 加载私钥'
   check_unit '\-tls-key \$\{CREDENTIALS_DIRECTORY\}/server\.key' 'ExecStart 用凭证里的私钥'

@@ -268,7 +268,8 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
 **第一次上线的顺序（照做）**：
 
 ```bash
-# 1) 发布目录：muxd 单元已带 -upgrade-dir /var/lib/nycdesk/upgrade
+# 1) 发布目录：**信令**单元已带 -upgrade-dir /var/lib/nycdesk/upgrade（入口 muxd 不托管：
+#    它不终止 TLS，挂上去只能发明文清单）
 sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade
 # 2) 打包机上出包（tarball + 签名清单 + 自验）
 bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package dist/signaling-deploy \
@@ -280,7 +281,8 @@ ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo install -m 0644 /tmp/upgrade/* /var/lib/ny
 # 4) 服务器上只读检查：0 或 10 才是对的
 sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --check \
   --manifest https://<入口地址>/upgrade/manifest.json \
-  --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem --key-id nycd-upgrade-2026a
+  --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem --key-id nycd-upgrade-2026a \
+  --ca /opt/nycdesk/signaling/tls/ca.pem
 # 5) 人执行升级（会重启服务、断开在线会话）
 sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub … --key-id …
 ```
