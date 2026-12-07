@@ -87,6 +87,29 @@ inline std::string SelectLanIPv4(const std::vector<std::string>& addresses) {
   return best;
 }
 
+// 启动横幅要打印的「本机可供局域网主控端连接的 IPv4」：去掉回环 / APIPA / 通配 / 组播，
+// 去重并保持探测顺序。只用于**给人看**（用户填主控端地址），不参与候选决策——决策仍走
+// PlanCandidateAddress，两条路各只有一份判据。
+inline std::vector<std::string> LanIPv4Candidates(const std::vector<std::string>& addresses) {
+  std::vector<std::string> out;
+  for (const std::string& address : addresses) {
+    if (detail::AddressScore(address) < 0) {
+      continue;
+    }
+    bool seen = false;
+    for (const std::string& kept : out) {
+      if (kept == address) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      out.push_back(address);
+    }
+  }
+  return out;
+}
+
 // register 候选地址的决策结果。
 struct CandidateAddressPlan {
   std::string candidate_addr;             // 写进 register 的 candidate.addr（纯 host）

@@ -77,6 +77,9 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 
 ## 4. 客户端行为：中继、直连、报错
 
+> 局域网直连的完整链路（输入规则、界面每一级状态、首帧/断开/重连、真机收尾步骤）
+> 见 `docs/lan-direct.md`。本节只讲中继与直连的**选择**。
+
 主控端（Android）在 `signaling.connect` 之后申请中继授权（`signaling.relay` 105，推送语义），
 然后按下面这张表决定：
 

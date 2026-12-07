@@ -80,6 +80,8 @@ import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
+import com.nycdesk.app.net.ConnectProgress
+import com.nycdesk.app.net.ConnectStage
 import com.nycdesk.app.net.NatMapping
 import com.nycdesk.app.net.P2pChannel
 import com.nycdesk.app.net.PunchAddress
@@ -246,6 +248,11 @@ class MainActivity : Activity() {
     private lateinit var connectButton: Button
     private lateinit var previewButton: Button
     private lateinit var errorText: TextView
+    /** 连接中/失败时的那一行：这一级叫什么、连的是谁。见 [ConnectProgress]。 */
+    private lateinit var connectStatus: TextView
+
+    /** 失败时停在哪一级；成功/重连时重置。 */
+    private var connectStage: ConnectStage = ConnectStage.PREPARE
 
     // 会话页控件
     private lateinit var connectPane: View
@@ -1222,6 +1229,16 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         addView(errorText)
+
+        // 连接中这一行必须一直在：从按下按钮到首帧出来，用户要知道现在卡在哪一级、
+        // 连的是哪台。失败后留着最后一级，配合 errorText 一起回答「卡在探测/拨号/会话通道」。
+        connectStatus = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(4), 0, dp(2))
+            visibility = View.GONE
+        }
+        addView(connectStatus)
 
         val note = TextView(this@MainActivity).apply {
             text = "信令走 TLS 1.3：第一次连会记住这台服务器的身份，之后身份变了先提示、点「继续」即可。" +
@@ -4377,11 +4394,30 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * 把「现在在哪一级」写成界面上的一行，并记住失败时停在的那一级。
+     *
+     * 后台线程调用：只有控件更新走 UI 线程。`busy` 已经落回 false（成功/失败）时不再写，
+     * 否则成功进会话之后还会闪一行「正在…」。
+     */
+    private fun setConnectStage(stage: ConnectStage, target: String? = null) {
+        connectStage = stage
+        val line = ConnectProgress.progress(stage, target)
+        runOnUiThread {
+            if (!::connectStatus.isInitialized || !busy) return@runOnUiThread
+            connectStatus.text = line
+            connectStatus.visibility = View.VISIBLE
+        }
+    }
+
     /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
     private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust) {
         val attemptIndex = realConnectAttempts++
         busy = true
         errorText.visibility = View.GONE
+        connectStage = ConnectStage.PREPARE
+        connectStatus.text = ConnectProgress.progress(ConnectStage.PREPARE, null)
+        connectStatus.visibility = View.VISIBLE
         renderState()
 
         // 保活服务从「开始握手」就起，而不是等会话建立：Android 12+ 从后台启动前台服务会被
@@ -4398,14 +4434,23 @@ class MainActivity : Activity() {
             // manifest（用户清不清都一样），会话那份是**这台被控端**的证书（换机器就会变，
             // 清掉让它重发才是正确动作）。不分开就只会给出一句谁都用不上的统一提示。
             var phase = "信令"
+            // 失败时给用户的那句话要看这一跳原本是直连还是中继：
+            // 同一句 timeout 在三处的处置完全不同（见 ConnectProgress.failureHint）。
+            var pathIsDirect: Boolean? = null
+            // 失败文案里的地址：直连写被控端，中继写中继入口 —— 写信令服务器会让人以为
+            // 中继指向了错的机器。
+            var pathTarget = "$host:$port"
             try {
+                setConnectStage(ConnectStage.SIGNALING, "$host:$port")
                 sig = SignalingClient(host, port, trustPlan)
                 sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
                 val ping = sig.ping()               // 协议握手往返（nonce 回显）
+                setConnectStage(ConnectStage.LOOKUP)
                 val lookup = sig.lookup(code)       // 配对码查被控端（随机码用后失效；自设码可重复查）
                 // 候选的可达性在**拨号之前**判（NYCD-144）：被控端登记的是它自己看到的地址，
                 // 主控端换了网络（蜂窝 ↔ 家里 WiFi）时那个地址可能根本不在本机可达的网段里。
                 // 拨出去只会换来一次 6 秒超时加一句 `failed to connect to /192.168…`。
+                setConnectStage(ConnectStage.ROUTE)
                 val localV4 = CandidateRouting.localV4()
                 val candidatePlan = CandidateRouting.plan(lookup.candidates, localV4)
                 val candidate = candidatePlan.candidate
@@ -4466,12 +4511,26 @@ class MainActivity : Activity() {
                     System.currentTimeMillis(),
                 )
                 Log.i(TAG, "path plan " + pathPlan.describe())
+                pathIsDirect = when (pathPlan) {
+                    is SessionPath.Plan.DirectFirst -> true
+                    is SessionPath.Plan.RelayFirst -> false
+                    is SessionPath.Plan.Unreachable -> null
+                }
+                pathTarget = when (pathPlan) {
+                    is SessionPath.Plan.DirectFirst -> "${pathPlan.target.addr}:${pathPlan.target.port}"
+                    is SessionPath.Plan.RelayFirst -> "${pathPlan.endpoint.addr}:${pathPlan.endpoint.port}"
+                    is SessionPath.Plan.Unreachable -> pathTarget
+                }
                 // 候选不可直连、服务器又没给中继（生产 `relay=off`）：到这里立刻失败，
                 // **不拨**那条一定不可达的地址。文案直接给两条出路，而不是抛底层异常原文
                 // —— 那句话说的是"连不上某个 IP"，用户据此做不了任何事。
                 if (pathPlan is SessionPath.Plan.Unreachable) {
                     throw IOException(SessionPath.unreachableMessage(pathPlan, localV4))
                 }
+                setConnectStage(
+                    ConnectStage.CHANNEL,
+                    plannedChannelTarget(pathPlan).ifBlank { "$host:$port" },
+                )
                 sessionChannelTarget = plannedChannelTarget(pathPlan)
 
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
@@ -4501,6 +4560,7 @@ class MainActivity : Activity() {
                     ),
                 )
 
+                setConnectStage(ConnectStage.FIRST_FRAME)
                 val sessionRef = sess
                 val echo = sessionRef.startEchoLoop(
                     onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
@@ -4538,6 +4598,12 @@ class MainActivity : Activity() {
                     val detail = e.message ?: e.javaClass.simpleName
                     // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
                     Log.w(TAG, "connect failed: $detail")
+                    // 先把「停在哪一级」写死，再写错误原因：用户看到的两行合起来就是
+                    // 「卡在哪里 + 下一步做什么」。
+                    connectStatus.text = "失败于：${connectStage.label}"
+                    connectStatus.visibility = View.VISIBLE
+                    val failureHint =
+                        ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)
                     // 身份变了不是「连不上」，是「要不要继续」（方案 §P0：提示 + 一键继续，不阻断）。
                     // 这一支必须排在 TLS_PIN_MISMATCH 之前：两者都是 CertificateException，
                     // 混在一起处理就会把「换过证书」报成「你填错了 pin」。
@@ -4571,7 +4637,8 @@ class MainActivity : Activity() {
                                 val notice = SessionDropNotice.forConnectFailure(detail)
                                 "${notice.title}：${notice.guidance}"
                             }
-                            mismatch == null -> "连接失败：$detail${mismatchHint(host, port)}"
+                            mismatch == null ->
+                                failureHint ?: "连接失败：$detail${mismatchHint(host, port)}"
                             phase == "会话通道" ->
                                 "连接失败：这台被控端的会话证书 pin 变了（换机器、换证书、重装都会换）。" +
                                     "点下面的「清除会话 pin」后重连 —— 会话身份会由被控端重新下发；" +
@@ -4814,6 +4881,8 @@ class MainActivity : Activity() {
     ) {
         busy = false
         connected = true
+        // 连接页那一行只描述"还没连上"的过程；会话页自己有首帧占位。
+        connectStatus.visibility = View.GONE
         // 会话已经在线：保活服务保持运行（从握手阶段就在跑），这里只把状态记进状态机。
         applyEffects(lifecycle.sessionReady())
         connectPane.visibility = View.GONE
@@ -6329,6 +6398,7 @@ class MainActivity : Activity() {
         // 用户主动离开：状态机据此撤掉保活通知。断线（socket 死了）走的是另一条路
         // （sessionDropped），那边不停界面，只把原因讲清楚。
         applyEffects(lifecycle.userDisconnect())
+        connectStatus.visibility = View.GONE
 
         // 清空软键盘输入框，且必须静音：否则「清空」会被差异算法当成用户按了一串退格，
         // 在断开瞬间往远端灌 Backspace。

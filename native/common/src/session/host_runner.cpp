@@ -367,6 +367,12 @@ Status RunHost(const HostConfig& config) {
     std::printf("port=%u\n", static_cast<unsigned>(owned_listener->bound_port()));
     std::printf("link_armed direct=1 relay=%d\n", config.relay_grant ? 1 : 0);
     std::fflush(stdout);
+    // 局域网直连入口：地址由壳探测，端口是内核分配后的**真实端口**（port= 已经是真值）。
+    // 主控端填「配对码@<这里打印的地址>」就能连，不必先去 ipconfig 找本机 IP。
+    for (const std::string& ip : config.lan_ipv4) {
+      std::printf("lan_addr=%s:%u\n", ip.c_str(),
+                  static_cast<unsigned>(owned_listener->bound_port()));
+    }
   }
   // 会话通道的加密口径必须**在第一条连接之前**说清楚，否则"看起来连上了"可能其实是明文：
   //   TLS：打印本端证书 SPKI pin（客户端拿它做 --peer-tls-pin，值与身份一一对应）。
