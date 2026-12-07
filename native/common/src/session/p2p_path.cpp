@@ -26,8 +26,17 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
     return result;
   }
 
-  const transport::PunchState state = transport::RunPunch(puncher.get(), clock);
+  const transport::PunchState state =
+      transport::RunPunch(puncher.get(), clock, 4096, request.cancel);
   result.stats = puncher->stats();
+  // 取消优先于"打洞成功"：这一刻中继那条腿已经把会话接走了，一条晚到的 UDP 流
+  // 只会让已出画面的会话抖一次（默认不切换，见 host_runner.cpp 的仲裁注释）。
+  if (request.cancel != nullptr && request.cancel->load()) {
+    result.cancelled = true;
+    result.reason = "打洞已取消（另一条腿先成），本端不再等待";
+    EmitPathLog(log, "p2p_path=udp_cancelled reason=race_lost");
+    return result;
+  }
   if (state == transport::PunchState::kPunched) {
     result.punched = true;
     result.stream = puncher->TakeStream(request.stream);

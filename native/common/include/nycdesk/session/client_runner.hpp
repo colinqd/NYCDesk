@@ -6,6 +6,7 @@
 #ifndef NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 #define NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -434,7 +435,10 @@ struct ClientConfig {
   //
   // facts 是这次会话自己的地址与 RTT（打洞阶段量的），由本层写进 `session_link=` 一行。
   // 回调不知道这些值时保持空白：日志写 unknown，不写 0.0.0.0 这种"看起来像地址"的假值。
-  using UdpPunchSource = std::function<Status(std::unique_ptr<transport::Socket>* out,
+  // 第一个参数是中止信号（NYCD-170）。主控端的竞速在壳里（Kotlin / CLI），这一层只消费
+  // "一次打洞的结论"，所以调用点传 nullptr；签名与宿主侧保持一致，免得两份契约漂移。
+  using UdpPunchSource = std::function<Status(const std::atomic<bool>* cancel,
+                                              std::unique_ptr<transport::Socket>* out,
                                               std::string* reason, LinkFacts* facts)>;
   UdpPunchSource udp_punch;
 

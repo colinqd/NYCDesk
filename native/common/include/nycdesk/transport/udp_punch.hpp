@@ -17,6 +17,7 @@
 #ifndef NYCDESK_TRANSPORT_UDP_PUNCH_HPP_
 #define NYCDESK_TRANSPORT_UDP_PUNCH_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -120,7 +121,13 @@ std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, Pu
 // 阻塞版：反复 Step 直到 Punched/Failed（生产调用点用它；测试用上面的状态机）。
 // 返回最终状态；socket 的所有权始终在 puncher 里，成功后 TakeStream 取走。
 // max_steps 是防守上限（缺省 4096 步 ≈ 82 秒真实等待），超时判定仍由状态机按 clock 做。
-PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps = 4096);
+//
+// cancel（可空）是**中止**信号，不是超时：置位后本函数立刻返回（通常是 kProbing，
+// 表示这一局没打完），socket 仍归 puncher。它存在的理由是被控端同时跑着中继那条腿 ——
+// 中继先成时打洞的结果已经没人要，而这条线程必须能 join（NYCD-170）。检查粒度是
+// 一次 Step 的收包切片（≤20 ms），所以调用方拿到控制权的延迟有上界。
+PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps = 4096,
+                    const std::atomic<bool>* cancel = nullptr);
 
 // ---- STUN：本端映射与映射行为 ----
 //
@@ -128,6 +135,10 @@ PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps =
 // OTHER-ADDRESS，没有就用同一 IP 的 port+1）。两次的公网端口相同 → 映射与目标端口无关
 // （锥型，可打）；不同 → 端口相关型（对称型）。只用一个 IP 无法区分"按 IP 相关"与
 // "端点无关"，两者在打洞可行性上相同，所以统一报 EndpointIndependent 并在报告里写明。
+//
+// cancel（可空）与 RunPunch 的同名参数同一语义：置位即返回（ok=false，detail 写"已取消"）。
+// 两次探测之间也查一次 —— 一个候选 500~800 ms，串 3 个候选就是两秒多，那段时间不该
+// 占住一个已经没人要的打洞线程。
 struct MappingProbe {
   bool ok{false};
   UdpAddress mapped;                                       // srflx（公网映射）
@@ -136,7 +147,8 @@ struct MappingProbe {
 };
 
 MappingProbe ProbeReflexiveAddress(UdpSocket& socket, const UdpAddress& stun_server,
-                                   std::uint32_t timeout_ms, Clock& clock);
+                                   std::uint32_t timeout_ms, Clock& clock,
+                                   const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace transport
 }  // namespace nycdesk

@@ -17,8 +17,11 @@
 #ifndef NYCDESK_TESTS_HOST_SESSION_HARNESS_HPP_
 #define NYCDESK_TESTS_HOST_SESSION_HARNESS_HPP_
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 
 #include "inproc_host_probe.hpp"
 #include "nycdesk/session/host_runner.hpp"
@@ -34,6 +37,55 @@ struct HostSession {
   bool handshook{false};
   std::string log;
 };
+
+/** 只等会话用的最小宿主配置：给定配对码与停止信号，其它一律取默认。
+ *
+ * 为什么用配对码而不是 allow_unauthenticated：authgate 要求"不认证"的每一处都有白名单
+ * 理由，而"等一会儿会话"这种用例本来就不需要它 —— 只要宿主肯起监听就够了。
+ */
+inline session::HostConfig WaitingHostConfig(const char* pair_code, std::atomic<bool>* stop) {
+  session::HostConfig config;
+  config.require_code = pair_code;
+  config.echo_only = true;
+  config.stop_requested = stop;
+  return config;
+}
+
+/**
+ * 起一个进程内宿主，把 [body] 放在"宿主正在等会话"的那段时间里跑（它拿到捕获文件路径，
+ * 用 [WaitForLogLine] 等一个事实再收工）。返回宿主这段 stdout 的全文。
+ *
+ * 与 [RunHostForMs] 的分工：那个按**时间**收工（等会话的空转）；这个按**事实**收工
+ * （"中继那条腿已经建起来了"就放手），所以它不与宿主的轮询节拍赛跑。
+ * [body] 必须自己置 stop —— 否则 join 会一直等下去。
+ */
+template <typename Body>
+inline std::string RunHostWhile(session::HostConfig config, const char* log_tag, Body body) {
+  const std::string path = TempLogPath(log_tag);
+  StdoutCapture capture(path);
+  std::thread host([config]() { (void)session::RunHost(config); });
+  body(path);
+  host.join();
+  return capture.Read();
+}
+
+/**
+ * 起一个进程内宿主跑 [budget_ms]，到点置 [stop] 再 join，把宿主这一段 stdout 拿回来。
+ *
+ * 与 [RunHostSession] 的分工：那个要一个**客户端**陪跑（握手 + 推通道）；这里只关心"宿主在
+ * 等会话这段时间做了什么"，没有客户端就该看到的东西（哪条腿先成、取没取到票）。
+ */
+inline std::string RunHostForMs(session::HostConfig config, const char* log_tag,
+                                std::uint32_t budget_ms, std::atomic<bool>* stop) {
+  StdoutCapture capture(TempLogPath(log_tag));
+  std::thread host([config]() { (void)session::RunHost(config); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(budget_ms));
+  if (stop != nullptr) {
+    stop->store(true);
+  }
+  host.join();
+  return capture.Read();
+}
 
 /**
  * 按 config 跑一段真宿主会话（真 TCP、真 SRP、真会话循环），把 [out] 填好。

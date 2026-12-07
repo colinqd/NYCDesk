@@ -151,20 +151,22 @@ class SessionPathFallbackTest {
     }
 
     /**
-     * 跨链路候选：中继**立刻**开拨，不为打洞白等（NYCD-167）。
+     * 跨链路候选：中继**立刻**开拨，打洞**同时**提交，中继不为打洞白等（NYCD-167 → NYCD-170）。
      *
-     * 现场：蜂窝网 + 信令模式，被控端只公布局域网候选。旧顺序先打洞（被控端要在自己的
-     * accept 循环里跑最多 3 s），再拨直连（超时），最后才轮到中继 —— 中继那条 200 ms
-     * 就能接上的路被前面两条注定不通的腿挡了将近 6 秒。
+     * 现场（167）：蜂窝网 + 信令模式，被控端只公布局域网候选。被控端当时把打洞跑在唯一的
+     * accept 循环上，只要收到 punch_offer 就要跑满 3 s 预算，中继票在那段时间里一次都不会
+     * 被取 —— 于是 167 让跨链路**不提交** punch_offer，代价是蜂窝网下永远看不到 `path=udp`。
      *
-     * 判据落在两件事实而不是一句文案上：`punch_offer` **一次都没提交**（跨链路时打洞
-     * 只会占住被控端），以及整次建链在 1.5 秒内完成（真 TLS 经 FakeRelay）。
+     * 170 把被控端改成两条腿并发之后，这两件事可以同时成立。判据因此从"提交了没有"变成
+     * **"提交了，但中继没有等它"**：
+     *   * `punch_offer` 确实提交过（`submitted >= 1`）—— 不是"跨链路打洞被关掉了"；
+     *   * 整次建链仍在 1.5 秒内（真 TLS 经 FakeRelay）—— 中继没有为打洞让路。
      *
-     * 怎么让它红过：把 `SessionChannel.relayFirst` 改回 `open(... relay = endpoint ...)`，
-     * 提交计数变 1、耗时超过 1.5 s，两条断言同时红。
+     * 怎么让它红过：把 `SessionChannel.relayFirst` 的 attempts 里那条 Punch 腿删掉
+     * （回到 167 的 `punch=skipped reason=relay-first`），`submitted` 立刻变 0，第一条断言红。
      */
     @Test
-    fun `跨链路候选 → 中继立刻开拨，不为打洞白等`() {
+    fun `跨链路候选 → 中继立刻开拨，打洞同时提交且中继不等它`() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
             FakeRelay(host.port).use { relay ->
                 val plan = SessionPath.Plan.RelayFirst(
@@ -199,14 +201,20 @@ class SessionPathFallbackTest {
                     assertEquals(SessionRouteKind.RELAY, opened.route)
                     assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
                     assertEquals("中继必须被拨一次", 1, relay.accepted.get())
-                    assertEquals(
-                        "跨链路时不提交 punch_offer：打洞会在被控端占满一个 3 秒预算，中继就白等了",
-                        0,
-                        submitted.get(),
+                    // 打洞那条腿在竞速里跑，它的 STUN 会白等到自己的预算结束；给它 300ms
+                    // 把"确实提交了 punch_offer"这件事落到计数上（提交发生在 STUN 之前）。
+                    Thread.sleep(300)
+                    assertTrue(
+                        "跨链路必须仍然提交 punch_offer：提交计数 ${submitted.get()} 说明打洞被关掉了",
+                        submitted.get() >= 1,
                     )
                     assertTrue(
                         "中继接上用了 ${elapsedMs}ms：超过 1500ms 说明还在为打洞/直连白等",
                         elapsedMs < 1_500,
+                    )
+                    assertTrue(
+                        "中继赢了就不该切到打洞：${opened.raced}",
+                        opened.raced.orEmpty().contains("winner=relay"),
                     )
                 } finally {
                     opened.client.close()

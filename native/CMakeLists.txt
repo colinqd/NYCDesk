@@ -128,6 +128,9 @@ set(NYCDESK_TEST_SOURCES
   # P2P 在真会话里到底有没有生效（NYCD-164）：真 RunHost + 真回环 UDP + 假信令，
   # 断言会话打出 session_link=udp 与 local/remote/rtt_ms；以及重连窗口不刷错误行。
   ${NYCDESK_TEST_DIR}/p2p_host_link_test.cpp
+  # 打洞与中继**并发**（NYCD-170）：打洞占着预算时中继照样 1 秒内拿票；打洞先成时那张票
+  # 不会被拨出去；两条腿都失败时的归类；直连仍然优先。判据全在 `session_race` 的数上。
+  ${NYCDESK_TEST_DIR}/host_punch_relay_race_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
@@ -373,6 +376,7 @@ set(NYCDESK_TEST_SUITES
     p2p_wiring
     # 打洞在真会话里生效的证据（NYCD-164）：用例名前缀即过滤词。
     p2p_host_link
+    host_punch_relay_race
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
     audio_timing

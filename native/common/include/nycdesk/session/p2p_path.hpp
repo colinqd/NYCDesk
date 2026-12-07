@@ -12,6 +12,7 @@
 #ifndef NYCDESK_SESSION_P2P_PATH_HPP_
 #define NYCDESK_SESSION_P2P_PATH_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -35,6 +36,10 @@ struct UdpPathRequest {
   std::uint64_t ticket{0};
   transport::PunchConfig punch;
   transport::UdpStreamConfig stream;
+  // 中止信号（可空）。置位 = 这一局已经没人要（另一条腿先成），本函数立刻收手。
+  // 为什么放在请求里而不是 RunHost 自己判断：真正在等的是 transport 的探测循环，
+  // 只有它能按 20 ms 粒度看见这个信号。放在外面只能等整个预算跑完。
+  const std::atomic<bool>* cancel{nullptr};
 };
 
 enum class PathFailure : std::uint8_t {
@@ -45,6 +50,9 @@ enum class PathFailure : std::uint8_t {
 
 struct UdpPathResult {
   bool punched{false};
+  // 被 cancel 叫停。它与 punched/失败是第三件事：既没打通，也没"失败"——
+  // 把主动放手写成 udp_failed 会让每一条走中继的会话都留下一条看起来像网络故障的日志。
+  bool cancelled{false};
   PathFailure failure{PathFailure::kNone};
   transport::PunchFailure punch_failure{transport::PunchFailure::kNone};
   // 人读原因。成功时是 "udp_punched peer=… rtt…"；失败时是打洞原因 + 「→ 走下一级」。

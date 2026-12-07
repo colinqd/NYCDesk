@@ -10,6 +10,7 @@
 #ifndef NYCDESK_SIGNALING_PUNCH_SOURCE_HPP_
 #define NYCDESK_SIGNALING_PUNCH_SOURCE_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,9 +39,10 @@ struct ClientPunchOptions {
   std::uint32_t punch_timeout_ms{3000};
 };
 
-// 与 session::UdpPunchSource 同形（ClientConfig::udp_punch 的契约）。
-using PunchCallback = std::function<Status(std::unique_ptr<transport::Socket>*, std::string*,
-                                          session::LinkFacts*)>;
+// 与 session::UdpPunchSource 同形（ClientConfig::udp_punch 的契约）；
+// 第一个参数是中止信号（见 host_runner.hpp 的 UdpPunchSource 注释）。
+using PunchCallback = std::function<Status(const std::atomic<bool>*, std::unique_ptr<transport::Socket>*,
+                                          std::string*, session::LinkFacts*)>;
 
 // 返回 `ClientConfig::udp_punch` 需要的回调；signaling 必须活到会话结束（它同时是
 // punch_offer 转推的唯一读者）。空 std::function = 没有可用的信令连接（直连模式）。

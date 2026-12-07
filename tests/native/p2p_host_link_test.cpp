@@ -29,9 +29,9 @@
 #include <utility>
 
 #include "host_log_line.hpp"
+#include "host_session_harness.hpp"
 #include "mini_test.hpp"
 #include "punch_rendezvous.hpp"
-#include "session_probe.hpp"
 #include "stdout_capture.hpp"
 
 #include "nycdesk/common/status.hpp"
@@ -79,19 +79,7 @@ PunchWiringConfig LoopbackPunch() {
   return punch;
 }
 
-// 轮询捕获文件：宿主在另一个线程里跑，`session_link=` 是它 flush 过的整行。
-std::string WaitForLogLine(const std::string& path, const char* needle, std::uint32_t budget_ms) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
-  while (std::chrono::steady_clock::now() < deadline) {
-    std::ifstream in(path, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    if (text.find(needle) != std::string::npos) {
-      return text;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  return {};
-}
+using nycdesk::test::WaitForLogLine;
 
 }  // namespace
 
@@ -114,12 +102,9 @@ TEST(p2p_host_link_offline_poll_is_silent) {
   nycdesk::signaling::Client client;
   auto stop = std::make_shared<std::atomic<bool>>(false);
 
-  nycdesk::session::HostConfig config;
   // 用配对码而不是 allow_unauthenticated：authgate 要求"不认证"的每一处都有白名单理由，
-  // 而这两条用例本来就不需要"不认证"——只要宿主肯起监听就行。
-  config.require_code = "16416416";
-  config.echo_only = true;
-  config.stop_requested = stop.get();
+  // 而这两条用例本来就不需要"不认证"——只要宿主肯起监听就行（夹具里写着同一条理由）。
+  nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig("16416416", stop.get());
   // 轮询次数是"宿主真的在等会话"的证据；没有它，"没有错误行"会被"根本没进循环"满足。
   auto relay_polls = std::make_shared<std::atomic<int>>(0);
   auto punch_polls = std::make_shared<std::atomic<int>>(0);
@@ -128,7 +113,8 @@ TEST(p2p_host_link_offline_poll_is_silent) {
     nycdesk::protocol::SignalingRelay grant{};
     return client.WaitRelayGrant(&grant, 1);
   };
-  config.udp_punch = [&client, punch_polls](std::unique_ptr<nycdesk::transport::Socket>* out,
+  config.udp_punch = [&client, punch_polls](const std::atomic<bool>*,
+                                            std::unique_ptr<nycdesk::transport::Socket>* out,
                                             std::string* reason, LinkFacts*) -> Status {
     ++*punch_polls;
     nycdesk::protocol::SignalingPunchOffer offer{};
@@ -143,13 +129,8 @@ TEST(p2p_host_link_offline_poll_is_silent) {
     return Status::IoError;
   };
 
-  nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath("p2p-offline"));
-  std::thread host([config]() { (void)nycdesk::session::RunHost(config); });
   // 800ms ≈ 4 个空轮询（kDirectPollMs=200）；main 上这里会产生 4~5 对错误行。
-  std::this_thread::sleep_for(std::chrono::milliseconds(800));
-  stop->store(true);
-  host.join();
-  const std::string log = capture.Read();
+  const std::string log = nycdesk::test::RunHostForMs(config, "p2p-offline", 800, stop.get());
 
   const bool ran = nycdesk::test::HasLine(log, "link_armed direct=1");
   std::printf("    offline_poll ran=%d punch_polls=%d relay_polls=%d len=%zu\n", ran ? 1 : 0,
@@ -178,16 +159,12 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   nycdesk::SteadyClock clock;
   auto stop = std::make_shared<std::atomic<bool>>(false);
 
-  nycdesk::session::HostConfig config;
-  // 用配对码而不是 allow_unauthenticated：authgate 要求"不认证"的每一处都有白名单理由，
-  // 而这两条用例本来就不需要"不认证"——只要宿主肯起监听就行。
-  config.require_code = "16416416";
-  config.echo_only = true;
+  nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig("16416416", stop.get());
   config.print_port = false;
-  config.stop_requested = stop.get();
   // 走的是**生产壳同一个入口**（RunPunchSource）：这一条用例要钉的正是"壳把打洞结果
   // 怎么交给会话"，不是另写一份等价的交接代码。
-  config.udp_punch = [&host_exchange, &clock](std::unique_ptr<nycdesk::transport::Socket>* out,
+  config.udp_punch = [&host_exchange, &clock](const std::atomic<bool>*,
+                                              std::unique_ptr<nycdesk::transport::Socket>* out,
                                               std::string* reason, LinkFacts* facts) -> Status {
     PunchWiringConfig punch = LoopbackPunch();
     return nycdesk::session::RunPunchSource(PunchRole::kHost, host_exchange, punch, clock, out,
@@ -270,7 +247,8 @@ TEST(p2p_host_link_client_uses_same_fields) {
   client.tls.enabled = false;
   client.count = 1;
   client.timeout_ms = 300;  // 对端不回包：本条只读建路那一行，随后超时是预期的
-  client.udp_punch = [&dialed](std::unique_ptr<nycdesk::transport::Socket>* out, std::string*,
+  client.udp_punch = [&dialed](const std::atomic<bool>*,
+                               std::unique_ptr<nycdesk::transport::Socket>* out, std::string*,
                                LinkFacts* facts) -> Status {
     *out = std::unique_ptr<nycdesk::transport::Socket>(dialed);
     dialed = nullptr;

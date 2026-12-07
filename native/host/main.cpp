@@ -1825,9 +1825,14 @@ int main(int argc, char** argv) {
     // 没人想打洞就一个 socket 都不开（理由见 p2p_wiring.hpp 的 PunchRole）。
     //
     // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
-    // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打；而 3s 之后无论成败都回到
-    // accept 循环，直连与中继两条路一秒都不会被永久占掉。
+    // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打。
+    //
+    // 但它**不再占住等待线程**（2026-12-07，NYCD-170）：RunHost 把这条回调放在自己的
+    // 线程上跑，等待线程同时继续取中继票 —— 先成的先用。`cancel` 是那一边赢下之后
+    // 打过来的中止信号，一路传到探测循环（20 ms 粒度）与 STUN 收包，所以"中继已接上"
+    // 与"打洞线程还在跑"不会叠加成 3 秒的等待。
     config.udp_punch = [&signaling, &stun_candidates, &config, &punch_clock](
+                           const std::atomic<bool>* cancel,
                            std::unique_ptr<nycdesk::transport::Socket>* out, std::string* reason,
                            nycdesk::session::LinkFacts* facts) -> nycdesk::Status {
       if (signaling == nullptr || out == nullptr) {
@@ -1853,6 +1858,7 @@ int main(int argc, char** argv) {
         punch.self_local_host = config.lan_ipv4.front();
       }
       punch.open_socket = nycdesk::session::OpenPunchSocket;
+      punch.cancel = cancel;
       // 一个产物两种证据：`p2p_path=udp_punched`（打洞这一级）与 `p2p=punched role=host`
       // （被控端壳给出的对端/映射/计数）。交出流的顺序与失败原因只在 RunPunchSource 里。
       return nycdesk::session::RunPunchSource(

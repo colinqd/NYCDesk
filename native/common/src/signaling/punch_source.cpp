@@ -15,7 +15,8 @@ PunchCallback MakeClientPunchSource(Client* signaling, const ClientPunchOptions&
     return nullptr;
   }
   // 所有权在调用方（信令连接活到会话结束）；这里只拿裸指针捕获。
-  return [signaling, options, &clock](std::unique_ptr<transport::Socket>* out,
+  return [signaling, options, &clock](const std::atomic<bool>* cancel,
+                                      std::unique_ptr<transport::Socket>* out,
                                       std::string* reason,
                                       session::LinkFacts* facts) -> Status {
     if (signaling == nullptr || out == nullptr) {
@@ -29,6 +30,7 @@ PunchCallback MakeClientPunchSource(Client* signaling, const ClientPunchOptions&
     punch.punch.timeout_ms = options.punch_timeout_ms;
     punch.self_local_host = options.self_local_host;
     punch.open_socket = session::OpenPunchSocket;
+    punch.cancel = cancel;
     return session::RunPunchSource(session::PunchRole::kClient, exchange, punch, clock, out,
                                    reason, facts);
   };

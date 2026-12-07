@@ -247,8 +247,11 @@ class PuncherImpl final : public UdpPuncher {
 };
 
 // 发一条 Binding Request 并等回包；成功时写入映射地址与 OTHER-ADDRESS。
+//
+// cancel 在收包循环里查（粒度 = 一次 20 ms 的切片）：STUN 探测是被控端打洞线程里最长
+// 一段"什么都还没开始"的等待，取消要是在这里被忽略，另一条腿赢了之后还要再陪它等满。
 bool QueryStun(UdpSocket& socket, const UdpAddress& target, std::uint32_t timeout_ms, Clock& clock,
-               StunBindingResult* out, std::string* detail) {
+               StunBindingResult* out, std::string* detail, const std::atomic<bool>* cancel) {
   std::uint8_t transaction[kStunTransactionIdBytes] = {0};
   if (!IsOk(crypto::RandomBytes(transaction, sizeof(transaction)))) {
     *detail = "随机源不可用（无法生成 STUN 事务 ID）";
@@ -263,6 +266,10 @@ bool QueryStun(UdpSocket& socket, const UdpAddress& target, std::uint32_t timeou
   const std::uint64_t deadline_us = clock.NowUs() + static_cast<std::uint64_t>(timeout_ms) * 1000u;
   std::vector<std::uint8_t> buffer(1500);
   while (clock.NowUs() < deadline_us) {
+    if (cancel != nullptr && cancel->load()) {
+      *detail = "打洞已取消（另一条腿先成）";
+      return false;
+    }
     UdpAddress from;
     std::size_t got = 0;
     const std::uint32_t remaining_ms =
@@ -328,13 +335,19 @@ std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, Pu
       new PuncherImpl(std::move(socket), peer, ticket, config, clock));
 }
 
-PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps) {
+PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps,
+                    const std::atomic<bool>* cancel) {
   if (puncher == nullptr) {
     return PunchState::kFailed;
   }
   // 步数上限是防守：状态机自己按 clock 判超时（生产时钟一定在走）。唯一的例外是
   // 忘了推进的 FakeClock —— 那时候宁可停下来返回"仍在探测"，也不要在这个循环里空转。
   for (std::uint32_t step = 0; step < max_steps; ++step) {
+    // 取消**不算失败**：返回当前的真实状态（通常是 kProbing），调用方据此知道
+    // "这一局没打完"，而不是把一次主动放手记成一次网络故障。
+    if (cancel != nullptr && cancel->load()) {
+      return puncher->Step(0);
+    }
     const PunchState state = puncher->Step(20);
     if (state != PunchState::kProbing) {
       return state;
@@ -347,7 +360,8 @@ PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps) 
 }
 
 MappingProbe ProbeReflexiveAddress(UdpSocket& socket, const UdpAddress& stun_server,
-                                   std::uint32_t timeout_ms, Clock& clock) {
+                                   std::uint32_t timeout_ms, Clock& clock,
+                                   const std::atomic<bool>* cancel) {
   MappingProbe probe;
   if (!stun_server.valid()) {
     probe.detail = "未配置 STUN 服务器地址（信令侧 --stun-addr 没开或客户端没配置）";
@@ -355,7 +369,7 @@ MappingProbe ProbeReflexiveAddress(UdpSocket& socket, const UdpAddress& stun_ser
   }
   StunBindingResult first;
   std::string detail;
-  if (!QueryStun(socket, stun_server, timeout_ms, clock, &first, &detail)) {
+  if (!QueryStun(socket, stun_server, timeout_ms, clock, &first, &detail, cancel)) {
     probe.detail = detail;
     return probe;
   }
@@ -373,8 +387,15 @@ MappingProbe ProbeReflexiveAddress(UdpSocket& socket, const UdpAddress& stun_ser
     std::snprintf(second.host, sizeof(second.host), "%s", stun_server.host);
     second.port = static_cast<std::uint16_t>(stun_server.port + 1);
   }
+  // 两次探测之间再看一眼：第一个目标成功了不代表这一局还有意义。
+  if (cancel != nullptr && cancel->load()) {
+    probe.ok = true;
+    probe.mapping = protocol::NatMapping::Unknown;
+    probe.detail = "第一个映射已拿到，但打洞已取消（另一条腿先成）";
+    return probe;
+  }
   StunBindingResult again;
-  if (!QueryStun(socket, second, timeout_ms, clock, &again, &detail)) {
+  if (!QueryStun(socket, second, timeout_ms, clock, &again, &detail, cancel)) {
     probe.mapping = protocol::NatMapping::Unknown;
     probe.detail = "第一次映射已拿到，但第二目标无回包（映射行为 Unknown）：" + detail;
     return probe;

@@ -89,11 +89,20 @@ struct HostConfig {
   // 为什么把打洞放在回调里而不是 RunHost 里：打洞要信令（punch_offer 的转推），而 common
   // 不认识信令连接；回调是两者之间唯一的接口，失败原因由它自己打成 `p2p_path=udp_failed …`
   // 一行（不许被吞成 accept 超时）。没有对端时回调必须**快速**返回 Timeout/NotFound/Busy；
-  // 真打起来时可以阻塞一个打洞预算（≤3s，两端的探测必须落在同一时间窗里）。
+  // 真打起来时可以阻塞一个打洞预算（≤3s，两端的探测必须落在同一时间窗里）——
+  // 这个"可以阻塞"由 RunHost 负责隔离：它把这条腿放在自己的线程上，等待线程继续取中继票
+  // （NYCD-170，见 host_runner.cpp 的 PunchLeg）。
   //
   // facts 是这次会话自己的地址与 RTT（打洞阶段量的），由本层写进 `session_link=` 一行。
   // 回调不知道这些值时保持空白：日志写 unknown，不写 0.0.0.0 这种"看起来像地址"的假值。
-  using UdpPunchSource = std::function<Status(std::unique_ptr<transport::Socket>* out,
+  //
+  // cancel（2026-12-07，NYCD-170）是**中止信号**：置位表示这一局已经不用打了（直连或中继
+  // 先成），回调必须尽快返回（≤ ~50 ms，检查点落在探测循环与 STUN 收包的 20 ms 切片上），
+  // 返回时交出的 socket 由本层关掉。它为什么必须出现在**签名**里而不是靠调用方自觉：
+  // 打洞跑在自己的线程上（预算 ≤3 s），输掉这一局时那条线程必须能 join —— 没有这个信号
+  // 就只能等满预算，而那正是"中继先接上、画面却还要再等 3 秒"的原因。
+  using UdpPunchSource = std::function<Status(const std::atomic<bool>* cancel,
+                                              std::unique_ptr<transport::Socket>* out,
                                               std::string* reason, LinkFacts* facts)>;
   UdpPunchSource udp_punch;
 
