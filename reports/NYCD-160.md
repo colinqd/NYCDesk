@@ -2,7 +2,7 @@
 
 ## Outcome
 
-**分支 `feat/NYCD-160-lan-direct`，head `28a67eaed`**（基线 `main@2b970962`），未 push、未开 PR。
+**分支 `feat/NYCD-160-lan-direct`，代码 head `28a67eaed`，分支末端是本报告的提交**（基线 `main@2b970962`），未 push、未开 PR。
 两个提交：`9343fa26` 功能与文档、`28a67eae` 刷新 metrics / dup 基线并重签 lock。
 
 **结论**：局域网直连的**主链路是完备的**——输入解析、同网段判定、2 秒拨号预算、直连优先/中继兜底、
