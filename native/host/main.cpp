@@ -1830,8 +1830,9 @@ int main(int argc, char** argv) {
     // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
     // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打；而 3s 之后无论成败都回到
     // accept 循环，直连与中继两条路一秒都不会被永久占掉。
-    config.udp_punch = [&signaling, &stun_candidates](std::unique_ptr<nycdesk::transport::Socket>* out,
-                                                    std::string* reason) -> nycdesk::Status {
+    config.udp_punch = [&signaling, &stun_candidates, &config](
+                           std::unique_ptr<nycdesk::transport::Socket>* out, std::string* reason,
+                           nycdesk::session::LinkFacts* facts) -> nycdesk::Status {
       if (signaling == nullptr || out == nullptr) {
         return nycdesk::Status::InvalidArgument;
       }
@@ -1849,6 +1850,11 @@ int main(int argc, char** argv) {
       }
       punch.stun_candidates = stun_candidates;
       punch.ticket = offer.endpoint.ticket;
+      // 报给对端的内网地址：与 `lan_addr=` 同一份来源（壳探测的 LAN IPv4）。没有 LAN 口
+      // （只有公网/蜂窝）时留空，对端只用 STUN 的 observed —— 不拿 0.0.0.0 冒充。
+      if (!config.lan_ipv4.empty()) {
+        punch.self_local_host = config.lan_ipv4.front();
+      }
       punch.open_socket = [](std::uint16_t bind_port) -> std::unique_ptr<nycdesk::transport::UdpSocket> {
         nycdesk::transport::UdpSocket* raw = nullptr;
         if (!nycdesk::IsOk(nycdesk::transport::OpenUdpSocket("0.0.0.0", bind_port, &raw))) {
@@ -1870,11 +1876,16 @@ int main(int argc, char** argv) {
         }
         return nycdesk::Status::IoError;  // 原因已由 p2p_path=udp_failed 一行带出
       }
-      std::printf("p2p=punched role=host session=%s peer=%s:%u mapping=%s stats=%u/%u/%u\n",
+      std::printf("p2p=punched role=host session=%s peer=%s:%u mapping=%s stats=%u/%u/%u rtt_ms=%u\n",
                   offer.session_id.c_str(), attempt.peer.observed_addr.c_str(),
                   static_cast<unsigned>(attempt.peer.observed_port), attempt.mapping.detail.c_str(),
-                  attempt.stats.probes_sent, attempt.stats.probes_received, attempt.stats.acks_received);
+                  attempt.stats.probes_sent, attempt.stats.probes_received, attempt.stats.acks_received,
+                  attempt.stats.rtt_ms);
       std::fflush(stdout);
+      if (facts != nullptr) {
+        // 地址与 RTT 的唯一口径在 PunchLinkFacts（宿主壳与用例共用），这里只搬运。
+        *facts = nycdesk::session::PunchLinkFacts(attempt);
+      }
       *out = std::move(attempt.stream);
       return nycdesk::Status::Ok;
     };

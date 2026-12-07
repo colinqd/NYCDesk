@@ -220,8 +220,12 @@ Status Client::RequestRelay(const protocol::SignalingRelay& request, protocol::S
     return Status::InvalidArgument;
   }
   std::unique_lock<std::mutex> lock(mu_);
+  // 链路不在（首次 Dial 之前、或 LinkSupervisor 重连期间 Drop 之后）不是调用方参数错：
+  // 用 Busy 表达"这一刻问不到，稍后重试"，与"参数非法"分开。以前这里返回
+  // InvalidArgument，宿主每 200ms 把 (udp_skipped, relay_grant_skipped) 两条错误成对打进
+  // 日志，看起来像打洞本身坏了（NYCD-164 现场 22 对）。
   if (socket_ == nullptr || !pump_active_) {
-    return Status::InvalidArgument;  // 没有泵就没有人能分发推送
+    return Status::Busy;  // 没有泵就没有人能分发推送
   }
   const std::string envelope =
       MakeEnvelope(protocol::MsgID::SignalingRelay, protocol::EncodeSignalingRelay(request));
@@ -251,7 +255,7 @@ Status Client::WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t tim
   }
   std::unique_lock<std::mutex> lock(mu_);
   if (socket_ == nullptr || !pump_active_) {
-    return Status::InvalidArgument;
+    return Status::Busy;  // 链路重连中：稍后重试，不是调用方参数错（见 RequestRelay 同一理由）
   }
   const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
@@ -292,7 +296,7 @@ Status Client::WaitPunchOffer(protocol::SignalingPunchOffer* offer, std::uint32_
   }
   std::unique_lock<std::mutex> lock(mu_);
   if (socket_ == nullptr || !pump_active_) {
-    return Status::InvalidArgument;  // 没有泵就没有人能分发转推
+    return Status::Busy;  // 链路重连中：这一刻没有转推通道，稍后重试
   }
   const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);

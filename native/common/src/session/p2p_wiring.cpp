@@ -25,6 +25,21 @@ bool SameAddress(const transport::UdpAddress& a, const transport::UdpAddress& b)
 
 }  // namespace
 
+LinkFacts PunchLinkFacts(const PunchAttempt& attempt) {
+  LinkFacts facts;
+  transport::UdpAddress local = attempt.mapping.mapped;
+  if (!local.valid() && !attempt.self.local_addr.empty()) {
+    local.port = attempt.self.local_port;
+    std::snprintf(local.host, sizeof(local.host), "%s", attempt.self.local_addr.c_str());
+  }
+  facts.local = transport::UdpAddressText(local);
+  if (attempt.stream != nullptr) {
+    facts.remote = transport::UdpAddressText(attempt.stream->peer());
+  }
+  facts.rtt_ms = attempt.stats.rtt_ms;
+  return facts;
+}
+
 std::vector<transport::UdpAddress> BuildStunCandidates(
     const std::vector<transport::UdpAddress>& configured, std::string_view signaling_host,
     std::size_t max_candidates) {
@@ -143,8 +158,8 @@ protocol::PunchEndpoint MakePunchEndpoint(const transport::UdpAddress& local,
   endpoint.supports = supports;
   endpoint.mapping = mapping;
   endpoint.ticket = ticket;
-  endpoint.local_port = local.port;
   if (local.valid()) {
+    endpoint.local_port = local.port;
     endpoint.local_addr = local.host;
   }
   if (observed.valid()) {
@@ -231,7 +246,11 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
   }
   transport::UdpAddress local;
   local.port = socket->bound_port();
-  std::snprintf(local.host, sizeof(local.host), "%s", "0.0.0.0");
+  // 没配置本端 LAN 地址时**不**报 local（host 留空）：报 0.0.0.0 会让对端把一个
+  // "看起来像地址"的目标当成候选去打完 3 秒预算（NYCD-164 的现场缺陷）。
+  if (!config.self_local_host.empty()) {
+    std::snprintf(local.host, sizeof(local.host), "%s", config.self_local_host.c_str());
+  }
 
   const std::uint64_t ticket = config.ticket != 0 ? config.ticket : (have_peer ? peer_endpoint.ticket : 0);
   attempt.self = MakePunchEndpoint(local, attempt.mapping.mapped, attempt.mapping.mapping, ticket, true);

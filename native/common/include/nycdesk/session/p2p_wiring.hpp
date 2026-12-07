@@ -28,6 +28,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/transport/udp_punch.hpp"
 #include "nycdesk/transport/udp_socket.hpp"
@@ -104,6 +105,13 @@ struct PunchWiringConfig {
       run_punch;
   // 对端自报的内网地址（可选，见 ToPunchPeer）。
   std::string peer_local_addr;
+  // **本端**要报给对端的内网地址（可选）。空 = 不报 local 候选（只剩 STUN 的 observed）。
+  //
+  // 为什么必须有这一项：UdpSocket 只知道自己绑在 0.0.0.0 上，本端真实的 LAN 地址它不知道。
+  // 以前这里硬写 "0.0.0.0"，对端拿到这个目标后要么丢掉、要么打到自己身上 —— 同网段
+  // （手机与 PC 同一 Wi-Fi）本来最该走的那条路因此从来没被用过，只能依赖 NAT hairpin
+  // 的 observed 地址（NYCD-164）。值由壳探测（与 `lan_addr=` 同一份来源）。
+  std::string self_local_host;
 };
 
 enum class PunchOutcome : std::uint8_t {
@@ -122,6 +130,13 @@ struct PunchAttempt {
   transport::PunchStats stats;
   std::unique_ptr<transport::UdpStreamSocket> stream;  // kPunched 时非空
 };
+
+// 打洞结果 → 会话日志要的地址/RTT（`session_link=` 那一行的 local/remote/rtt_ms）。
+//
+// 为什么单独一个函数：宿主壳与"真会话"用例都拿到 PunchAttempt，两处各写一遍
+// "STUN 映射优先、否则用自报的 local"就会出现两份口径 —— 而这两份口径差一次，
+// 日志里的 local 就不再是"这条流实际用的地址"。未知字段留空，由 FormatSessionLink 写 unknown。
+LinkFacts PunchLinkFacts(const PunchAttempt& attempt);
 
 // 内置兜底 STUN（腾讯云，用户实测可用）。候选链**不许只靠配置文件**：配置文件写错、
 // 或用户自建节点没开 3478/UDP，都会让整条打洞在上面白等两轮再失败。

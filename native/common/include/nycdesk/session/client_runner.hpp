@@ -21,6 +21,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/file_transfer.hpp"
+#include "nycdesk/session/link_info.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -428,9 +429,13 @@ struct ClientConfig {
   //
   // 为什么放在"拨号之前"：用户现场的 894ms 里，中继那一跳是物理成本；打洞成功就是省掉
   // 它。而失败的回调必须把原因打成 `p2p_path=udp_failed …` 一行，然后这里**接着拨**——
-  // 打洞失败不等于这次会话失败，只等于这次多花了几秒。
-  using UdpPunchSource =
-      std::function<Status(std::unique_ptr<transport::Socket>* out, std::string* reason)>;
+  // 打洞失败不等于这次会话失败，只等于这次多花了几秒（没有对端时回调仍应快速返回
+  // Timeout/NotFound/Busy）。
+  //
+  // facts 是这次会话自己的地址与 RTT（打洞阶段量的），由本层写进 `session_link=` 一行。
+  // 回调不知道这些值时保持空白：日志写 unknown，不写 0.0.0.0 这种"看起来像地址"的假值。
+  using UdpPunchSource = std::function<Status(std::unique_ptr<transport::Socket>* out,
+                                              std::string* reason, LinkFacts* facts)>;
   UdpPunchSource udp_punch;
 
   // 可选帧落地回调：解码帧有效后立即调用（在落盘/质量比较之前）。
