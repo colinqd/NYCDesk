@@ -27,6 +27,7 @@
 
 #include "lan_address.hpp"
 #include "port_map.hpp"
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/pair_code.hpp"
@@ -263,15 +264,6 @@ std::vector<std::string> LocalIPv4Addresses() {
 // 建信令连接的超时：一次 TLS 1.3 握手 + 一个 RTT，5s 对跨洲链路也够；
 // 首次启动与运行期重连**用同一个值**（两处各写一个会得到「重连比启动更急」的怪行为）。
 constexpr std::uint32_t kSignalingDialTimeoutMs = 5000;
-
-// 心跳监护用的单调时钟（毫秒）。只在这里取一次口径：混用 system_clock 与 steady_clock
-// 的表现是「刚连上就判超时」（NYCD-95 的原话），排查会先跑到网络上去。
-std::uint64_t SteadyNowMs() noexcept {
-  return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-}
 
 // 信令链路的两个外部实现：IO（ClientLink）与状态出口（LinkStateReporter）。
 // 定义在文件级而不是 main 里：心跳线程在会话期间一直跑，而首次注册那个 if 块
@@ -1736,10 +1728,10 @@ int main(int argc, char** argv) {
     supervisor = std::make_unique<nycdesk::signaling::LinkSupervisor>(
         signaling_link.get(), nycdesk::signaling::SupervisorConfig{});
     supervisor->SetObserver(&link_reporter);
-    supervisor->MarkOnline(SteadyNowMs());
+    supervisor->MarkOnline(nycdesk::SteadyNowMs());
     heartbeat = std::thread([&supervisor, &heartbeat_stop, &heartbeat_mu, &heartbeat_cv] {
       while (!heartbeat_stop.load()) {
-        const std::uint32_t wait_ms = supervisor->Step(SteadyNowMs());
+        const std::uint32_t wait_ms = supervisor->Step(nycdesk::SteadyNowMs());
         std::unique_lock<std::mutex> lock(heartbeat_mu);
         heartbeat_cv.wait_for(lock, std::chrono::milliseconds(wait_ms),
                               [&heartbeat_stop] { return heartbeat_stop.load(); });

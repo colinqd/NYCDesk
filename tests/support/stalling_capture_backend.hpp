@@ -54,8 +54,9 @@ class StallingCaptureBackend final : public BufferBackedCaptureBackend {
   }
 
   Status Acquire(media::FrameBuffer* out) override {
-    if (out == nullptr || buffer_.empty()) {
-      return Status::InvalidArgument;
+    const Status ready = RequireFrame(out);
+    if (!IsOk(ready)) {
+      return ready;
     }
     if (stall_ms_ > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(stall_ms_));

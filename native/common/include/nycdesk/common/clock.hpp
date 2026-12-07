@@ -21,6 +21,14 @@ std::uint64_t MonotonicUs() noexcept;
 // 墙钟会因校时跳变，所以它不许进任何超时/退避/窗口判定（那些全部有 FakeClock 单测钉着）。
 std::uint64_t WallUs() noexcept;
 
+// 单调时钟毫秒（time_since_epoch 口径）。心跳监护、重连退避这类「只比差值」的判定用它。
+//
+// 为什么是它而不是 MonotonicUs()/1000：MonotonicUs 的原点是进程启动，同一份日志里
+// 进程 A 的 12000ms 与进程 B 的 3000ms 无法直接比；而这里的口径跨进程可比，
+// 差值又与原点无关。两个壳（宿主、主控端）各写一份 duration_cast 是 NYCD-95 的来源：
+// 一处用 system_clock 就表现成「刚连上就判超时」。
+std::uint64_t SteadyNowMs() noexcept;
+
 class Clock {
  public:
   virtual ~Clock() = default;

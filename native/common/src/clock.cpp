@@ -31,4 +31,10 @@ std::uint64_t WallUs() noexcept { return WallSinceEpochUs(); }
 
 std::uint64_t SteadyClock::NowUs() const { return SinceStartUs(); }
 
+std::uint64_t SteadyNowMs() noexcept {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(SteadyBase::now().time_since_epoch())
+          .count());
+}
+
 }  // namespace nycdesk

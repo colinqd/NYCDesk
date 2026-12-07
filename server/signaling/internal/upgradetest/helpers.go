@@ -7,22 +7,19 @@ package upgradetest
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"testing"
 
 	"nycdesk/signaling/internal/pinmanifest"
+	"nycdesk/signaling/internal/testkey"
 )
 
 // Key 生成一把 P-256 私钥（每次调用都是新的，测试之间不共享）。
+// 实现收在 testkey：pinmanifest 与 manifesttrust 的测试同样需要它，而它们不能 import 本包
+// （本包 import pinmanifest，反向引用就是 import cycle）。
 func Key(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("生成测试私钥失败：%v", err)
-	}
-	return key
+	return testkey.Key(t)
 }
 
 // KeySet 造一张只含一把公钥的表；revokedFrom>0 时同时写一条作废线。

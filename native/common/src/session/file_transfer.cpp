@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "nycdesk/common/crc32c.hpp"
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/platform/file_ops.hpp"
@@ -30,36 +31,13 @@ fs::path PathFromUtf8(const std::string& text) { return fs::u8path(text); }
 
 std::string PathToUtf8(const fs::path& path) { return path.u8string(); }
 
-std::string HexDigest(ByteSpan digest) {
-  static const char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(digest.size * 2);
-  for (std::size_t index = 0; index < digest.size; ++index) {
-    out.push_back(kHex[digest.data[index] >> 4]);
-    out.push_back(kHex[digest.data[index] & 0x0Fu]);
-  }
-  return out;
-}
-
 bool ParseHexDigest(std::string_view hex, std::array<std::uint8_t, 32>* out) {
   if (hex.size() != out->size() * 2) {
     return false;
   }
-  auto nibble = [](char character) -> int {
-    if (character >= '0' && character <= '9') {
-      return character - '0';
-    }
-    if (character >= 'a' && character <= 'f') {
-      return character - 'a' + 10;
-    }
-    if (character >= 'A' && character <= 'F') {
-      return character - 'A' + 10;
-    }
-    return -1;
-  };
   for (std::size_t index = 0; index < out->size(); ++index) {
-    const int high = nibble(hex[index * 2]);
-    const int low = nibble(hex[index * 2 + 1]);
+    const int high = HexDigit(hex[index * 2]);
+    const int low = HexDigit(hex[index * 2 + 1]);
     if (high < 0 || low < 0) {
       return false;
     }
@@ -386,7 +364,7 @@ Status HashFileSha256(const std::string& path, std::string* sha256_hex, std::uin
   }
   const crypto::Sha256Digest digest = hasher.Finish();
   if (sha256_hex != nullptr) {
-    *sha256_hex = HexDigest(MakeSpan(digest.data(), digest.size()));
+    *sha256_hex = HexLower(MakeSpan(digest.data(), digest.size()));
   }
   if (size != nullptr) {
     *size = total;
@@ -796,7 +774,7 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
   expected_ = part_size;
   resume_from_ = part_size;
   credit_from_ = part_size;
-  offer_sha256_hex_ = HexDigest(MakeSpan(offer.sha256.data(), offer.sha256.size()));
+  offer_sha256_hex_ = HexLower(MakeSpan(offer.sha256.data(), offer.sha256.size()));
   state_ = State::Receiving;
   ++stats_.accepted;
   if (part_size > 0) {
@@ -970,7 +948,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
     return;
   }
   const std::string done_hex =
-      done.sha256.size() == 32 ? HexDigest(MakeSpan(done.sha256.data(), done.sha256.size()))
+      done.sha256.size() == 32 ? HexLower(MakeSpan(done.sha256.data(), done.sha256.size()))
                                : std::string();
   if (sha_hex != offer_sha256_hex_ || (!done_hex.empty() && done_hex != offer_sha256_hex_)) {
     ++stats_.sha_errors;

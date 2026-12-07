@@ -611,7 +611,8 @@ add_test(NAME host_auth COMMAND host_auth_test)
 add_executable(host_parent_gone_tests
   ${NYCDESK_TEST_DIR}/run_tests.cpp
   ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp)
-target_include_directories(host_parent_gone_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_include_directories(host_parent_gone_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(host_parent_gone_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(host_parent_gone_tests PRIVATE
   nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)

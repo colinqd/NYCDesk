@@ -58,6 +58,8 @@
 #include <utility>
 #include <vector>
 
+#include "win_text.hpp"
+
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/media/capture_plan.hpp"
 #include "nycdesk/media/cursor_bake.hpp"
@@ -563,25 +565,12 @@ typedef void (*FrameReadyCallback)(void* ctx, std::int64_t texture_id, std::uint
                                    std::uint16_t height);
 void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, void* ctx);
 
-// 宽字符串 → UTF-8。设备、显示器、编码器的友好名都是宽字符，
-// 而协议 arena 全是 UTF-8。**只该有一份**：改前 audio_wasapi / camera_mf /
-// display_win / encoder_probe 各贴一遍，失败语义还各不相同（有的少分配一个字节
-// 就让 WideCharToMultiByte 直接失败、名字变空串）。这里按 needed 分配、转换完再缩掉 NUL。
+// 宽字符串 → UTF-8（NUL 结尾的缓冲区）。设备、显示器、编码器的友好名都是宽字符，
+// 而协议 arena 全是 UTF-8。转换本身只有一份实现（win_text.hpp）：改前 audio_wasapi /
+// camera_mf / display_win / encoder_probe 各贴一遍，失败语义还各不相同（有的少分配一个
+// 字节就让 WideCharToMultiByte 直接失败、名字变空串）。这里只保留「NUL 结尾」这个入口。
 inline std::string Utf8FromWide(const wchar_t* wide) {
-  if (wide == nullptr || wide[0] == L'\0') {
-    return std::string();
-  }
-  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-  if (needed <= 1) {
-    return std::string();
-  }
-  std::string out(static_cast<std::size_t>(needed), '\0');
-  const int written = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr);
-  if (written <= 0) {
-    return std::string();
-  }
-  out.resize(static_cast<std::size_t>(written - 1));
-  return out;
+  return wide == nullptr ? std::string() : nycdesk::win::Utf8FromWide(std::wstring_view(wide));
 }
 
 // 从不透明的 OS 句柄字符串（音频端点 id、摄像头符号链接…）算一个稳定的短 id：

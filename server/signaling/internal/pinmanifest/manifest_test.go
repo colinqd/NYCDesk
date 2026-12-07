@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nycdesk/signaling/internal/testkey"
 )
 
 // 时间基准固定：manifest 的时间窗是常量，测试不能依赖跑测那天的墙上时间。
@@ -28,14 +29,11 @@ const (
 )
 
 // newTestSigner 生成一把只活在本进程内存里的测试私钥（docs/pin-manifest.md §9：
-// 测试私钥不落盘、不入库、不进日志）。
+// 测试私钥不落盘、不入库、不进日志）。实现收在 testkey：本包与 manifesttrust 都要它，
+// 而 manifesttrust 不能 import 本包（方向相反）。
 func newTestSigner(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("生成测试密钥失败：%v", err)
-	}
-	return key
+	return testkey.Key(t)
 }
 
 func newTestKey(t *testing.T, id string, signer *ecdsa.PrivateKey) Key {
@@ -480,7 +478,7 @@ func TestCanonicalExcludesSignature(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Canonical 失败：%v", err)
 	}
-	other := newTestSigner(t)
+	other := testkey.Key(t)
 	b, err := Canonical([]byte(sign(t, other, baseDoc().json())))
 	if err != nil {
 		t.Fatalf("Canonical 失败：%v", err)

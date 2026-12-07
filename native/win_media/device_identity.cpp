@@ -15,6 +15,8 @@
 
 #include "device_identity.hpp"
 
+#include "win_text.hpp"
+
 #include "nycdesk/platform/app_data_directory.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -67,14 +69,8 @@ bool ToWide(const std::string& utf8, std::wstring* wide) {
   if (utf8.empty() || utf8.size() > 4096) {
     return false;
   }
-  const int length = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                           static_cast<int>(utf8.size()), nullptr, 0);
-  if (length <= 0) {
-    return false;
-  }
-  wide->assign(static_cast<std::size_t>(length), L'\0');
-  return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                               static_cast<int>(utf8.size()), wide->data(), length) == length;
+  *wide = win::WideFromUtf8(utf8);
+  return !wide->empty();
 }
 
 struct ProviderHandle {
@@ -287,25 +283,6 @@ bool OpenOrCreate(ProviderHandle* provider, KeyHandle* key, const std::wstring& 
 
 namespace {
 
-// 环境变量 → UTF-8。为什么不用 getenv：它走 ANSI 代码页，用户名里有非当前代码页的字符时
-// （中文用户名 + 英文系统）会把 %LOCALAPPDATA% 读成带 '?' 的路径，于是身份与设置都被写到
-// 一个谁也找不到的地方，而日志里一切正常。宽字符 API 是唯一不会静默写错位置的做法。
-std::string Utf8FromWide(const std::wstring& value) {
-  if (value.empty()) {
-    return {};
-  }
-  const int utf8_length = ::WideCharToMultiByte(CP_UTF8, 0, value.data(),
-                                                static_cast<int>(value.size()), nullptr, 0,
-                                                nullptr, nullptr);
-  if (utf8_length <= 0) {
-    return {};
-  }
-  std::string text(static_cast<std::size_t>(utf8_length), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), text.data(),
-                        utf8_length, nullptr, nullptr);
-  return text;
-}
-
 }  // namespace
 
 // 本用户的应用私有目录（`%LOCALAPPDATA%\\NYCDesk`）。拿不到就返回空串，由调用方决定怎么报。
@@ -317,7 +294,7 @@ std::string DefaultAppDataDirectory() {
   }
   std::wstring directory(buffer);
   directory += L"\\NYCDesk";
-  return Utf8FromWide(directory);
+  return win::Utf8FromWide(directory);
 }
 
 std::string DefaultIdentityDirectory() {

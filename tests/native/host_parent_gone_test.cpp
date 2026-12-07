@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "win_text.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/input/keymap.hpp"
@@ -53,36 +54,13 @@ using nycdesk::IsOk;
 using nycdesk::Status;
 using nycdesk::SteadyClock;
 
-
 constexpr const char* kPairCode = "310002";
 constexpr unsigned kExitTimeoutMs = 20000;
 constexpr unsigned kPressTimeoutMs = 1500;  // 必须 < 管道的 2 s 卡键看门狗
 
-std::wstring Widen(const std::string& text) {
-  if (text.empty()) {
-    return std::wstring();
-  }
-  const int length = ::MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                           nullptr, 0);
-  if (length <= 0) {
-    return std::wstring();
-  }
-  std::wstring wide(static_cast<std::size_t>(length), L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
-  return wide;
-}
+std::wstring Widen(const std::string& text) { return nycdesk::win::WideFromUtf8(text); }
 
-std::string Narrow(const std::wstring& wide) {
-  if (wide.empty()) {
-    return std::string();
-  }
-  const int length = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-                                           nullptr, 0, nullptr, nullptr);
-  std::string utf8(static_cast<std::size_t>(length), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), length,
-                        nullptr, nullptr);
-  return utf8;
-}
+std::string Narrow(const std::wstring& wide) { return nycdesk::win::Utf8FromWide(wide); }
 
 std::string ReadTextFile(const std::string& path) {
   // Win32 + 显式共享标志：文件由**另一个进程**持有（记录型后端正在写、宿主还在跑），

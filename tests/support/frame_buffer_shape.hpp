@@ -74,6 +74,13 @@ class BufferBackedCaptureBackend : public media::CaptureBackend {
   void Shutdown() override { buffer_.clear(); }
 
  protected:
+  // Acquire 的前置判据：Init 之前取帧是调用方错，不是"暂时没有新帧"。
+  // 三个假后端各写一份这段（连注释一起）就是 dup 门禁数出来的重复块；判据本身与
+  // 「哪个后端」无关，所以收在基类。
+  Status RequireFrame(media::FrameBuffer* out) const {
+    return (out == nullptr || buffer_.empty()) ? Status::InvalidArgument : Status::Ok;
+  }
+
   std::vector<std::uint8_t> buffer_;
 };
 

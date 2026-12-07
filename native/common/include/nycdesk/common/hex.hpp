@@ -27,6 +27,22 @@ inline std::string HexLower(ByteSpan bytes) {
   return out;
 }
 
+// 单个十六进制字符 → 0..15，非法字符返回 -1。
+// 收在这里的理由与 HexLower 相同：解码端（大整数解析、摘要比对）各写一份「a-f 还是 A-F」
+// 时，一处接受大写一处不接受的表现是「同一串指纹一端认、一端不认」。
+inline int HexDigit(char character) {
+  if (character >= '0' && character <= '9') {
+    return character - '0';
+  }
+  if (character >= 'a' && character <= 'f') {
+    return character - 'a' + 10;
+  }
+  if (character >= 'A' && character <= 'F') {
+    return character - 'A' + 10;
+  }
+  return -1;
+}
+
 // 只折叠 A-F。pin 里除了十六进制没有别的字母，因此不用 std::tolower ——
 // 它受 locale 影响，而「同一串 pin 在不同 locale 下不相等」是最难复现的一类失败。
 inline std::string LowercaseAscii(std::string_view text) {

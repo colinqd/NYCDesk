@@ -48,9 +48,9 @@ class DeliveringCaptureBackend final : public BufferBackedCaptureBackend {
   }
 
   Status Acquire(media::FrameBuffer* out) override {
-    if (out == nullptr || buffer_.empty()) {
-      // Init 之前取帧是调用方错，不是"暂时没有新帧"。
-      return Status::InvalidArgument;
+    const Status ready = RequireFrame(out);
+    if (!IsOk(ready)) {
+      return ready;
     }
     ++acquires_;
     AttachBuffer(out, buffer_, width_, height_, stride_);

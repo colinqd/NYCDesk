@@ -2,7 +2,6 @@ package manifesttrust
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +16,7 @@ import (
 
 	"nycdesk/signaling/internal/pinmanifest"
 	"nycdesk/signaling/internal/secure"
+	"nycdesk/signaling/internal/testkey"
 )
 
 // TestManifestPinsDriveRealHandshake 是 Go 端「manifest → 握手」的端到端证据：
@@ -137,7 +137,7 @@ func newTestPKI(t *testing.T) *testPKI {
 	now := time.Now()
 	rootKey, rootCert := newCA(t, "NYCDesk Test Root", nil, nil, now, 24*time.Hour)
 	interKey, interCert := newCA(t, "NYCDesk Test Intermediate", rootCert, rootKey, now, 12*time.Hour)
-	leafKey := newKey(t)
+	leafKey := testkey.Key(t)
 	leafCert := newLeaf(t, interCert, interKey, leafKey, now)
 	pin := spkiPinHex(t, interCert)
 	return &testPKI{
@@ -160,19 +160,10 @@ func (p *testPKI) ServerCertificate(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{p.leaf.Raw, p.interCert.Raw}, PrivateKey: p.leafKey}
 }
 
-func newKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("生成密钥失败：%v", err)
-	}
-	return key
-}
-
 func newCA(t *testing.T, name string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey,
 	now time.Time, ttl time.Duration) (*ecdsa.PrivateKey, *x509.Certificate) {
 	t.Helper()
-	key := newKey(t)
+	key := testkey.Key(t)
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	if err != nil {
 		t.Fatalf("生成序列号失败：%v", err)

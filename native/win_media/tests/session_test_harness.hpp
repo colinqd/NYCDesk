@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "check.hpp"
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/interfaces.hpp"   // CaptureLevel 也从这里来（平台层不许直接 include capture_ladder.hpp，边界规则②）
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -34,11 +35,7 @@ namespace session_test {
 using test_support::Check;
 using test_support::Failures;
 
-inline std::uint64_t NowMs() {
-  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now().time_since_epoch())
-                                        .count());
-}
+inline std::uint64_t NowMs() { return SteadyNowMs(); }
 
 // 端口 0 由内核分配，但 RunHost 不把端口回传（CLI 靠打印读日志）。借一次 OpenListener
 // 探端口后立刻释放：同进程紧接着 bind，冲突概率极低，换来的是"测试不解析任何文本输出"。

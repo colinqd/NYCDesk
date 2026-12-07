@@ -18,6 +18,9 @@
 #include <cstdio>
 #include <string>
 
+#include "nycdesk/common/path_util.hpp"
+#include "win_text.hpp"
+
 namespace nycdesk {
 namespace platform {
 namespace {
@@ -26,43 +29,6 @@ HANDLE g_mutex = nullptr;
 std::string g_metadata_directory;
 std::string g_metadata_file;
 int g_pid = 0;
-
-std::wstring WideFromUtf8(const std::string& utf8) {
-  if (utf8.empty() || utf8.size() > 32767) {
-    return std::wstring();
-  }
-  const int length = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                           static_cast<int>(utf8.size()), nullptr, 0);
-  if (length <= 0) {
-    return std::wstring();
-  }
-  std::wstring wide(static_cast<std::size_t>(length), L'\0');
-  if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                            static_cast<int>(utf8.size()), wide.data(), length) != length) {
-    return std::wstring();
-  }
-  return wide;
-}
-
-std::string Utf8FromWide(const std::wstring& wide) {
-  if (wide.empty()) {
-    return std::string();
-  }
-  const int length = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-                                           nullptr, 0, nullptr, nullptr);
-  if (length <= 0) {
-    return std::string();
-  }
-  std::string utf8(static_cast<std::size_t>(length), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), length,
-                        nullptr, nullptr);
-  return utf8;
-}
-
-std::string FileNameOf(const std::string& path) {
-  const std::size_t at = path.find_last_of("\\/");
-  return at == std::string::npos ? path : path.substr(at + 1);
-}
 
 bool SameFileName(const std::string& left, const std::string& right) {
   const std::string a = FileNameOf(left);
@@ -97,7 +63,7 @@ void ExeFacts(const std::string& exe_path, std::uint64_t* size, std::uint64_t* m
   if (exe_path.empty()) {
     return;
   }
-  const std::wstring wide = WideFromUtf8(exe_path);
+  const std::wstring wide = win::WideFromUtf8(exe_path);
   if (wide.empty()) {
     return;
   }
@@ -151,7 +117,7 @@ bool HostInstanceProcessMatches(const HostInstanceOwner& owner) {
   wchar_t image[32768] = {};
   DWORD length = static_cast<DWORD>(sizeof(image) / sizeof(image[0]));
   if (::QueryFullProcessImageNameW(process, 0, image, &length)) {
-    const std::string actual = Utf8FromWide(std::wstring(image, length));
+    const std::string actual = win::Utf8FromWide(std::wstring(image, length));
     const std::string expected =
         owner.exe_path.empty() ? std::string("nycdesk_host.exe") : owner.exe_path;
     matches = SameFileName(actual, expected);
@@ -184,7 +150,7 @@ std::string SelfExecutablePath() {
     return std::string();
   }
   buffer.resize(length);
-  return Utf8FromWide(buffer);
+  return win::Utf8FromWide(buffer);
 }
 
 HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
@@ -197,7 +163,7 @@ HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
 
   const std::string scope_key = HostInstanceScopeKey(request.scope);
   const std::string lock_name = "Local\\" + HostInstanceLockName(scope_key, request.profile);
-  const std::wstring wide_name = WideFromUtf8(lock_name);
+  const std::wstring wide_name = win::WideFromUtf8(lock_name);
   if (wide_name.empty()) {
     result.kind = HostInstanceResult::Kind::kUnavailable;
     result.reason = "lock_name_not_utf16";

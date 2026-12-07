@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "nycdesk/common/path_util.hpp"
+
 namespace nycdesk {
 namespace platform {
 namespace {
@@ -29,18 +31,6 @@ int g_lock_fd = -1;
 std::string g_metadata_directory;
 std::string g_metadata_file;
 int g_pid = 0;
-
-std::string JoinPath(const std::string& directory, const std::string& name) {
-  if (directory.empty()) {
-    return name;
-  }
-  std::string path = directory;
-  if (path.back() != '/') {
-    path.push_back('/');
-  }
-  path += name;
-  return path;
-}
 
 bool ReadTextFile(const std::string& path, std::string* text) {
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -67,11 +57,6 @@ bool ReadTextFile(const std::string& path, std::string* text) {
   ::close(fd);
   *text = std::move(buffer);
   return true;
-}
-
-std::string FileNameOf(const std::string& path) {
-  const std::size_t at = path.find_last_of('/');
-  return at == std::string::npos ? path : path.substr(at + 1);
 }
 
 bool ProcessAlive(int pid) {
