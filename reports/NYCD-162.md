@@ -726,3 +726,96 @@ go run ./cmd/manifesttool upgrade-verify --manifest …/manifest.json --key-id <
 
 真跑后 `--check` 应回到 `current_version=0.4.1` / `upgrade_available=no`；
 若中途失败：码 4 = 已回滚（看日志可重试一次）、5 = 回滚失败（人工）、6 = 先 `--recover`。
+
+# 第七批（2026-12-07，生产 `--apply` 失败后的修复）：`SHA256SUMS` 解析
+
+## 现场与根因
+
+生产第一次真 `--apply` 失败，**没有碰任何线上文件**：
+
+```
+APPLY-FAILED: upgradeapply: 解包失败: SHA256SUMS 提到 *bin/muxd-linux-amd64，但包里没有它
+```
+
+包内清单是打包脚本的 `cd stage && sha256sum bin/* > SHA256SUMS` 生成的，`sha256sum` 在
+MSYS/Windows 上默认输出**二进制模式**：`<hex> *bin/muxd-linux-amd64`。第一版解析器用
+`strings.Fields` 取第二段，`*` 被当成文件名的一部分，于是"包里没有它"。
+
+**为什么测试没抓到**：用例里的 `SHA256SUMS` 是手写的（`<hex>  ./bin/x`，文本模式、带 `./`），
+而生产者的输出是 `sha256sum` 的二进制模式 —— **生产者和消费者各自被单独测过，接缝没人测**。
+这正是本仓库那条老教训（"夹具和实现错在同一个假设上"）的翻版：两边对同一个格式做了不同假设。
+
+**顺带发现的第二个潜在 bug**（写测试时才暴露）：MSYS 的 `sha256sum` 会把路径回显成
+`bin\muxd-linux-amd64`，且因为文件名含反斜杠，coreutils 会给**整行**加前导 `\`、把名字里的
+`\` 转义成 `\`。也就是说 **Windows 打包机产出的包，在 Linux 上同样装不了**。一并修了。
+
+## 改法
+
+- `internal/upgradeapply/sums.go`（新文件）：`sumsEntry` 一次收全三种写法 ——
+  文本模式 `<hex>  bin/x`、二进制模式 `<hex> *bin/x`、coreutils 转义行（前导 `\` +
+  `\`/`\n`/`\r` 转义），并把 `\` 归一成 `/`（tar 成员名永远是 `/`）。
+  `verifySumsFile` 改为调用它，摘要必须是 64 位小写 hex，`SHA256SUMS` 自身与注释/空行跳过。
+- `internal/upgradeapply/apply.go`：预检失败（下载校验 / 解包 / 包内摘要）统一走
+  `cleanupPreflight` —— 清掉 staging，**并且删掉自己刚建出来的空 `<install-dir>/upgrade/`**
+  （`os.Remove` 只删空目录；journal 还没写，删是安全的）。生产上那次失败留下了一个 root 所有的
+  空 `upgrade/`，运维看不出它是不是"升到一半"。
+- `internal/upgradecmd/main.go`：新增退出码 **7 = 产物包不可用**（tarball 与清单 size/sha 不符、
+  解包失败、包内 `SHA256SUMS` 对不上），语义是"线上文件一个没换、单元一次没重启"，
+  与 **4（已回滚）/5（回滚失败）/6（半升级态）** 分开；判定放在回滚判断**之后**。
+- 文档：`docs/signaling-upgrade.md` 退出码表加 7、§2.4 写清两种 `SHA256SUMS` 格式与预检失败行为；
+  runbook 的退出码行同步。
+
+## 红→绿
+
+1. **解析器**（变异：去掉 `*` 前缀剥离，即第一版行为）——
+
+```
+--- FAIL: TestSumsEntryAcceptsBothSha256SumModes
+    script_bundle_test.go:162: "...\t*bin/muxd-linux-amd64"：得到 name="*bin/muxd-linux-amd64"，期望 name="bin/muxd-linux-amd64"
+--- FAIL: TestVerifySumsFileAcceptsRealSha256SumOutput
+    script_bundle_test.go:198: 真 sha256sum 生成的清单必须能核对通过，实际：upgradeapply: 解包失败: SHA256SUMS 提到 *bin/muxd-linux-amd64，但包里没有它
+--- FAIL: TestApplySucceedsWithScriptGeneratedBundle
+    script_bundle_test.go:214: 由打包脚本同构产物驱动的升级必须成功，实际：upgradeapply: 解包失败: SHA256SUMS 提到 *bin/signaling-linux-amd64，但包里没有它
+```
+
+第二条与第三条**逐字复现了生产报错**，说明这条用例真的在测那条接缝。
+
+2. **清理空 work 目录**（变异：不删自建目录）——
+`script_bundle_test.go:261: 预检失败应把自建的空 work 目录一起删掉，实际：<nil>`。
+3. **退出码 7**（变异：把"包坏了"并回可重试档）——
+`main_test.go:222: wrap: upgradeapply: 解包失败：期望 7，实际 1`。
+
+## 新增用例（生产者 × 消费者）
+
+`internal/upgradeapply/script_bundle_test.go`：
+
+- `TestSumsEntryAcceptsBothSha256SumModes`：六种写法（文本/二进制/`./`/tab/CRLF/两种前缀叠加）+ 五种坏行；
+- `TestVerifySumsFileAcceptsRealSha256SumOutput`：**真的调用 `sha256sum`** 生成清单再核对，
+  并反向断言"内容对、摘要错必须报错"（否则这条"通过"是空断言；找不到 `sha256sum` 的机器上明说 SKIP）；
+- `TestApplySucceedsWithScriptGeneratedBundle`：用 `sha256sum` + 与脚本同构的 tarball（`bin/` +
+  `SHA256SUMS` + `VERSION`）在假 install dir / 假 systemctl 上跑**完整 Apply**，断言三个文件都替换、
+  三个单元都重启、journal 终态 `healthy`、staging 清理；
+- `TestApplyBundleFailureLeavesInstalledBinariesUntouched`：包内清单提到一个不存在的成员 →
+  断言 `ErrUnpack`、**Runner 零调用（单元没被碰）**、三个二进制内容仍是旧值、**没有 journal**、
+  自建的空 `upgrade/` 已删除。
+
+## 验证（第七批，本分支树，main `1083aac1` + 本批）
+
+| 项 | 结果 |
+|---|---|
+| signaling 全量 `go test ./...` | 18 包全 ok |
+| `upgradeapply`/`upgradecmd`/`app` `-race` | 三个包全 ok |
+| 门禁 `runall.py` | **10/10 PASS** |
+| selftest | 44/44 |
+| `gen.py --check` | 12 files（schema_rev=25） |
+| dup | **19772/1341716，cap 20126，headroom 354（PASS）** |
+
+dup 比上一批 **下降**（19944 → 19772，headroom 19→354，其中也有 main 上 163/165 合并的影响）：
+本批把 `apply_test.go` 里重复的"新二进制内容"抽成 `newContents()` 共用。基线按门禁要求刷新
+（`--update-baseline` + 重签 lock，why 写明"阈值未改、数字下降"）。
+
+## 给生产复跑的口径
+
+- 0.4.1 的 tarball/清单**不用重打也不用重签**：这次失败在"解包器读不懂包内清单"，
+  产物本身没问题；换上新二进制（`VERSION` 仍是 0.4.1）后直接 `--apply` 即可。
+- 若还要复核：`--apply` 失败时先看退出码 —— **7 = 包坏了（线上没动）**，4 = 已回滚，5 = 人工，6 = 先 `--recover`。

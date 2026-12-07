@@ -199,6 +199,7 @@ upgrade_available=yes                 # no = 已是最新
 | 4 | `--apply` 失败但**已回滚**且旧版本健康 | 看日志，可重试一次 |
 | 5 | `--apply` 失败且回滚失败 / 回滚后仍不健康 | 立刻人工 |
 | 6 | 有未完成的升级（journal 非终态） | 先 `--recover` |
+| 7 | **产物包本身不可用**（下载到的 tarball 与清单的 size/sha256 不符、解包失败、包内 `SHA256SUMS` 对不上）；线上文件一个都没换、单元一次都没重启 | 重新发布产物；同一个坏包重试一万次还是坏的 |
 
 **签名错误与网络错误是不同码**：把前者洗成后者，运维会去查一台没坏的发布机。
 
@@ -212,6 +213,16 @@ upgrade_available=yes                 # no = 已是最新
 ```bash
 sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub … --key-id …
 ```
+
+**包内 `SHA256SUMS` 的两种格式都要认**：打包脚本用的是 `sha256sum` 的默认模式，Linux 上是
+文本模式（`<hex>  bin/x`）、MSYS/Windows 上是二进制模式（`<hex> *bin/x`，且路径回显成
+`bin\x` 并给整行加 `\` 转义）。第一版按空白切分后把 `*bin/x` 当字面文件名，生产上第一次真
+`--apply` 就报 `SHA256SUMS 提到 *bin/muxd-linux-amd64，但包里没有它`。现在的解析器三条都收，
+并且有一条**用真 `sha256sum` 输出**的端到端用例（`internal/upgradeapply/script_bundle_test.go`）。
+
+**预检失败（还没动任何线上文件）**：退出码 **7**，并且会删掉自己刚建出来的空
+`<install-dir>/upgrade/`（journal 还没写，删空目录是安全的）—— 不留一个让人以为"上次升到一半"的
+空目录，三个单元保持原样运行。
 
 执行顺序（`internal/upgradeapply`）：
 

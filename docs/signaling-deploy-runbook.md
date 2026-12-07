@@ -291,9 +291,11 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run --manifest …
 sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub … --key-id …
 ```
 
-退出码：0 已最新/成功，10 有新版（`--check`），1 网络，2 参数，3 清单/策略拒绝，
+退出码：0 已最新/成功，10 有新版（`--check`），1 网络/本机 IO，2 参数，3 清单/策略拒绝，
 **4 升级失败但已回滚**（旧版本健康，可看日志后重试），**5 回滚失败或回滚后仍不健康**
-（立刻人工），**6 有未完成升级**（先 `--recover`）。
+（立刻人工），**6 有未完成升级**（先 `--recover`），
+**7 产物包本身不可用**（tarball 与清单不符 / 解包失败 / 包内 `SHA256SUMS` 对不上；
+线上文件一个没换、单元一次没重启，处置是重新发布）。
 
 半升级态（断电/被 kill）：`--check` 与 `--apply` 都会报 6 并打印 `PENDING`；处置只有
 `sudo nycdesk-upgrade --recover`（把文件放回旧版本并重启）或人工核对。

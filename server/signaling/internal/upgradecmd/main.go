@@ -40,6 +40,10 @@ const (
 	ExitRolledBack     = 4 // 升级失败，已整批回滚到旧版本且旧版本健康
 	ExitRollbackFailed = 5 // 升级失败，回滚失败或回滚后仍不健康（需要人工）
 	ExitPending        = 6 // 有未完成的升级（journal 不是终态），先 --recover
+	// 7 与 4/5 的区别是"动没动线上文件"：7 是产物包本身不可用（清单摘要不符、解包失败、
+	// 包内 SHA256SUMS 对不上），线上文件一个都没换、单元一次都没重启。处置是重新发布产物，
+	// 不是回滚（没东西可回滚），也不是重试（同一个坏包重试一万次还是坏的）。
+	ExitBundle = 7 // 产物包不可用，未触碰任何线上文件
 )
 
 // 本机状态类错误。与清单错误分开命名，是因为它们的处置动作不同：
@@ -485,6 +489,11 @@ func classifyApply(err error) int {
 		return ExitRolledBack
 	case errors.Is(err, upgradeapply.ErrPendingUpgrade):
 		return ExitPending
+	// 放在回滚判断**之后**：真回滚过的错误里包着原因，先判"已回滚"才是对运维有意义的结论。
+	case errors.Is(err, upgradeapply.ErrUnpack),
+		errors.Is(err, upgrademanifest.ErrSizeMismatch),
+		errors.Is(err, upgrademanifest.ErrBadSHA256):
+		return ExitBundle
 	}
 	return classify(err)
 }

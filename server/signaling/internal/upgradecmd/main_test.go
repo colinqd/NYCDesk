@@ -213,6 +213,9 @@ func TestClassifyApplySeparatesRollbackOutcomes(t *testing.T) {
 		{fmt.Errorf("wrap: %w", upgradeapply.ErrPendingUpgrade), ExitPending},
 		{fmt.Errorf("wrap: %w", upgrademanifest.ErrBadSignature), ExitReject},
 		{fmt.Errorf("wrap: %w", upgradeapply.ErrDownload), ExitFailure},
+		// 产物包本身坏了：没换过文件 → 7；与"已回滚"的 4 必须分开。
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrUnpack), ExitBundle},
+		{fmt.Errorf("wrap: %w", upgrademanifest.ErrBadSHA256), ExitBundle},
 	}
 	for _, item := range cases {
 		if got := classifyApply(item.err); got != item.want {

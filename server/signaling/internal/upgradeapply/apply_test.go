@@ -137,11 +137,7 @@ func newFixture(t *testing.T) *fixture {
 			t.Fatalf("写旧二进制失败：%v", err)
 		}
 	}
-	newContent := map[string][]byte{
-		"signaling-linux-amd64":     []byte("new-signaling\n"),
-		"muxd-linux-amd64":          []byte("new-muxd\n"),
-		"nycdesk-relay-linux-amd64": []byte("new-relay\n"),
-	}
+	newContent := newContents()
 	return &fixture{
 		root: root, install: install, work: filepath.Join(install, "upgrade"),
 		files: files, archive: makeArchive(t, newContent), current: current,

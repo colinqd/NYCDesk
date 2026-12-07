@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d46a257fccfc1335",
-          "value": 20086,
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "e4e5289f61a6c651",
+          "value": 20126,
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "abs_headroom": {
-          "digest": "2b36364b92fdfed9",
-          "value": 1216,
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "09a1b036b82baba3",
+          "value": 354,
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26fab3e831436198",
-          "value": 18870,
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "3cd23c205e8ff8a2",
+          "value": 19772,
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "files": {
-          "digest": "ee1a7173778d6b70",
-          "value": 933,
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "b064bdba19113968",
+          "value": 935,
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2a1c2a4a6f32d5a8",
-          "value": "ad31631e6c81097cd5ad79e3572ecfdc47ff9236c2b324c397cd15de93c22e48",
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "314810558cfe2162",
+          "value": "04cc0d58404ca1f63d0635aed794f29c869550715641cd60eb67cd96aab5d0c1",
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8809cc8b136cd264",
-          "value": 1339095,
-          "why": "NYCD-163 合并后刷新（阈值未改）"
+          "digest": "806d2c38efb00002",
+          "value": 1341716,
+          "why": "NYCD-162 第七批：SHA256SUMS 解析修复。dup 19772/20126 headroom 354（上一批 19944/346；本批把 apply_test 的重复夹具抽成 newContents 后下降），阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
