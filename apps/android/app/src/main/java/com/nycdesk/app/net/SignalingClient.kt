@@ -86,6 +86,19 @@ class SignalingClient(
         PunchExchange(send = { line -> send(line) }, receive = { receiveReply() })
             .exchange(sessionId, local, waitMs)
 
+    /**
+     * 只**提交**本端打洞端点，不等对端（NYCD-166）。
+     *
+     * 为什么需要"只发不收"：STUN 候选链在真机上可能耗 2~3 秒，而对端拿到本端端点后还要
+     * 跑它自己那一轮探测。先发出去让两端的探测并行，探测完再用带映射的那一份覆盖提交
+     * （服务端对重复提交是覆盖 + 再转推，见 registry.SubmitPunch）。在这里等 reply 会把
+     * 并行的收益全部吃掉。
+     */
+    fun submitPunchOffer(sessionId: String, local: com.nycdesk.app.protocol.PunchEndpoint) {
+        PunchExchange(send = { line -> send(line) }, receive = { null })
+            .submit(sessionId, local)
+    }
+
     /** 真实 ping/ping_reply 往返；nonce 回显一致才算链路按协议打通。 */
     fun ping(): Reply.Ping {
         val nonce = System.currentTimeMillis() and 0x7FFF_FFFFL

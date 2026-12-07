@@ -33,6 +33,14 @@ class PunchExchange(
     }
 
     /**
+     * 只发不收（NYCD-166）：把本端端点作为 `punch_offer` 发出去，不等回复。
+     * 用于 STUN **之前**先让对端开始探测（见 `P2pChannel.Offer.onLocalReady`）。
+     */
+    fun submit(sessionId: String, local: PunchEndpoint) {
+        send(com.nycdesk.app.protocol.Msg.punchOffer(sessionId, local))
+    }
+
+    /**
      * 发起交换并等对端端点，最多等 [waitMs]。
      *
      * 对端声明 `supports=false` 也是**结论**（不是"再等等"）：它明确说打不了，继续等只是

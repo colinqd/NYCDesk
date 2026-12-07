@@ -20,7 +20,8 @@ import java.net.SocketAddress
  * **失败要分级**：会话层唯一能反馈给用户的就是那一行字，所以这里把"卡在哪一级"做成结构化字段
  * （[Stage]），而不是一句"连接失败"。分级的口径：
  *   * [Stage.Config]：没配置 STUN 服务器 —— 这不是网络问题，用户改配置就行；
- *   * [Stage.Stun]：映射拿不到（服务器不通/被拦/地址错）—— 打洞根本没开始；
+ *   * [Stage.Stun]：映射拿不到（服务器不通/被拦/地址错）。**它不再等于"打洞没开始"**：
+ *     端点交换与打洞仍会跑（NYCD-166），只有"交换也没给出可打的对端地址"时才在这里判死；
  *   * [Stage.Punch]：映射拿到了但打不通（对称×对称、对端不支持、3 秒预算用尽）—— 中继才是出路；
  *   * [Stage.Tls]：洞打通了、但流上的 TLS 握手没成（由 [SessionClient] 上报）。
  *   UDP 上**没有独立的"流握手"**：出洞之后可靠流立刻可用，真正的握手就是 TLS 本身，
@@ -50,11 +51,32 @@ object P2pChannel {
         /** 成功的 stun= 后面跟 (config)/(default) 时要对照的信令主机。 */
         val signalingHost: String = "",
         /**
-         * STUN 探测之后、打洞之前的回调：**本端公网映射只有这一刻才知道**，而要交换它必须
-         * 先把本端 endpoint 报给信令服务器、再等对端的那一份。返回 null = 交换失败（调用方
-         * 会在 [Outcome.Unavailable] 的 reason 里说明），返回 peer 才继续打洞。
+         * 本端的内网 IPv4（NYCD-166）。打洞端点里的 `local_addr` 就是它，端口由
+         * [P2pChannel] 从刚开的 socket 取 —— 同网段对端靠这一项先出手，跨 NAT 时对端
+         * 也会先往这里打一轮；空 = 拿不到内网地址（例如只有蜂窝网口），不拿本端回环冒充。
          */
-        val onProbed: ((StunProbeResult) -> PunchPeer?)? = null,
+        val selfLocalHost: String = "",
+        /**
+         * 本端端点已经可以交出去（STUN **之前**）的回调（NYCD-166）。
+         *
+         * 只发不等：让对端立刻开始它自己的 STUN，两端的探测并行。对端的候选链在真机上
+         * 可能各要 2~3 秒；等探测完才提交，主控端"等对端 offer"的 3 秒会被对端的探测时长
+         * 吃光（本机实测：宿主 `打洞超时 3000ms、收到 0 个探测`、主控端 `punch_offer 超时`）。
+         * 探测完 [onProbed] 会再用带映射的那一份覆盖提交。
+         */
+        val onLocalReady: ((PunchAddress?) -> Unit)? = null,
+        /**
+         * STUN 探测之后、打洞之前的回调：本端端点（观测映射 + 内网候选）必须在这**一刻**
+         * 交给信令服务器，再从交换里拿对端的那一份。第二个参数是本端内网 `ip:port`，
+         * null = 不知道。
+         *
+         * **STUN 失败时也会调用**（NYCD-166）：拿不到映射不等于不能打洞 —— 同网段这条
+         * 路只需要内网候选，跨 NAT 时先出手的一侧会被对端从包里学到映射。旧实现在
+         * `!stun.ok` 处直接 return，于是真实会话里宿主一个 `punch_offer` 都没收到。
+         * 返回 null = 交换失败（调用方会在 [Outcome.Unavailable] 的 reason 里说明），
+         * 返回 peer 才继续打洞。
+         */
+        val onProbed: ((StunProbeResult, PunchAddress?) -> PunchPeer?)? = null,
     )
 
     enum class Stage { Config, Stun, Punch, Tls }
@@ -114,6 +136,11 @@ object P2pChannel {
         val io = openIo()
         var keepOpen = false
         try {
+            // 端点里的内网候选：端口来自刚开的这张 socket（NAT 映射按 socket 算）。
+            val selfLocal = PunchAddress(offer.selfLocalHost, io.localPort() ?: 0)
+            // 先交端点、再问 STUN：两端探测并行，否则对端从收到 offer 起只剩"我的探测
+            // 时长"跑它自己那一轮（见 Offer.onLocalReady）。
+            offer.onLocalReady?.invoke(selfLocal.takeIf { it.valid })
             val chain = StunProbe.probeChain(
                 io = io,
                 targets = offer.stunTargets,
@@ -125,18 +152,30 @@ object P2pChannel {
             )
             val stun = chain.result
             val stunLine = chain.describe(offer.signalingHost)
-            if (!stun.ok) {
+            // 用测到的本端映射行为（Offer 里给的是打洞前的估计；STUN 刚刚给的是实测）。
+            val localMapping = if (stun.mapping != NatMapping.Unknown) stun.mapping else offer.localMapping
+            val localText = stun.mapped?.let { "${it.host}:${it.port}" }
+                ?: selfLocal.takeIf { it.valid }?.text() ?: "unknown"
+            // 端点交换**不能**跟在 STUN 成功后面（NYCD-166）。STUN 只回答"公网看我是谁"；
+            // 拿不到它时仍然要提交本端端点，否则对端连"有人要打洞"都不知道：
+            //   * 同网段：本端的内网 ip:port 就是那条路，根本用不上公网映射；
+            //   * 跨 NAT：先出手的一侧会在自己 NAT 上开一个洞，对端从包里学到映射
+            //     （peer-reflexive）再回打 —— 双向都收到 probe 就打成了。
+            // 现场（2026-12-07）：信令机 UDP 3478 没开 → STUN 全失败 → 旧代码在这里 return，
+            // 宿主的 WaitPunchOffer 一个 offer 都没收到，3s 打洞预算从未开始。
+            val exchanged = offer.onProbed?.invoke(stun, selfLocal.takeIf { it.valid })
+            val peer = exchanged
+                ?: PunchPeer(offer.peerObserved, offer.peerLocal, offer.peerSupports, offer.peerMapping)
+            // 没有本端映射、交换也没给出一个可打的对端地址：这条腿真的没法开始。
+            // 仍按 stage=stun 报 —— 根因是映射，用户要去放行 UDP 3478 或换 STUN。
+            // （onProbed 为 null 的调用方不是在跑真会话，保持旧行为：STUN 不通就不发打洞包。）
+            if (!stun.ok && (exchanged == null || !(peer.observed.valid || peer.local.valid))) {
                 return Outcome.Unavailable(
                     Stage.Stun, "stun_unreachable", stun.detail, stun, null,
                     "path=udp_fallback stage=stun reason=stun_unreachable $stunLine" +
                         " detail=\"${sanitize(stun.detail)}\"",
                 )
             }
-            // 用测到的本端映射行为（Offer 里给的是打洞前的估计；STUN 刚刚给的是实测）。
-            val localMapping = if (stun.mapping != NatMapping.Unknown) stun.mapping else offer.localMapping
-            // 互换端点：本端实测的公网映射此刻才有值，对端的那一份要从交换里拿。
-            val peer = offer.onProbed?.invoke(stun)
-                ?: PunchPeer(offer.peerObserved, offer.peerLocal, offer.peerSupports, offer.peerMapping)
             val punch = PunchLoop(
                 io = io,
                 peer = peer,
@@ -146,7 +185,7 @@ object P2pChannel {
             )
             val state = punch.run()
             if (state != PunchState.Punched) {
-                val peer = punch.currentTargets.joinToString(",") { it.text() }
+                val peers = punch.currentTargets.joinToString(",") { it.text() }
                 val code = when (punch.currentFailure) {
                     PunchFailure.SymmetricToSymmetric -> "punch_symmetric"
                     PunchFailure.PeerUnsupported -> "punch_peer_unsupported"
@@ -154,10 +193,21 @@ object P2pChannel {
                     PunchFailure.Timeout -> "punch_timeout"
                     PunchFailure.None -> "punch_unknown"
                 }
+                // STUN 没通时跑完的这轮打洞，根因仍是"没有映射"：stage/reason 保持 stun，
+                // 打洞自己的结论附在 `punch=` 后面 —— 不许把配置/网络问题改写成"打洞超时"。
+                val stateLine = if (stun.ok) {
+                    "path=udp_fallback stage=punch reason=$code local=$localText"
+                } else {
+                    "path=udp_fallback stage=stun reason=stun_unreachable punch=$code local=$localText"
+                }
                 return Outcome.Unavailable(
-                    Stage.Punch, code, punch.reason, stun, punch.stats,
-                    "path=udp_fallback stage=punch reason=$code local=${localMapping.name}" +
-                        " peer=${peer.ifEmpty { "none" }} detail=\"${sanitize(punch.reason)}\"",
+                    if (stun.ok) Stage.Punch else Stage.Stun,
+                    if (stun.ok) code else "stun_unreachable",
+                    if (stun.ok) punch.reason else "${stun.detail}（打洞 $code）",
+                    stun,
+                    punch.stats,
+                    "$stateLine peer=${peers.ifEmpty { "none" }} $stunLine" +
+                        " detail=\"${sanitize(if (stun.ok) punch.reason else stun.detail)}\"",
                 )
             }
             val stream = UdpStream(
@@ -171,8 +221,11 @@ object P2pChannel {
             val punchedSocket = P2pSocket(stream)
             keepOpen = true
             val comparison = PathSpeed.verdict(punch.stats.rttMs, offer.baselineRttMs)
-            val line = "path=udp_punched rtt=${punch.stats.rttMs}ms $stunLine" +
-                " srflx=${stun.mapped?.host}:${stun.mapped?.port}" +
+            // 与宿主 `session_link=udp local=… remote=… rtt_ms=…` 同一组键（NYCD-166）：
+            // 两端日志能直接对地址，不必再猜"打洞成功"是相对谁而言。
+            val line = "path=udp_punched local=$localText remote=${stream.currentPeer.text()}" +
+                " rtt_ms=${punch.stats.rttMs} $stunLine" +
+                " srflx=${stun.mapped?.let { "${it.host}:${it.port}" } ?: "none"}" +
                 " mapping=${localMapping.name} rto=${punch.initialRtoMs}ms" +
                 (if (comparison.line.isNullOrBlank()) "" else " ${comparison.line}")
             return Outcome.Punched(

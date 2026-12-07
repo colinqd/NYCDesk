@@ -53,6 +53,20 @@ inline std::string FormatSessionLink(LinkKind kind, const LinkFacts& facts) {
   return line;
 }
 
+// 主控端打洞成功时的那一行（NYCD-166）：`path=udp_punched local=… remote=… rtt_ms=…`。
+//
+// 为什么与 `session_link=` 同一组键：真机证据要两端对得上。宿主说
+// `session_link=udp local=… remote=…`，主控端只写一句 `path=udp_punched`（以前的原文）时，
+// 复核只能证明"某处打通过"，不能证明"这两个地址之间通了"。键名、缺省值（unknown/0）与
+// FormatSessionLink 逐字相同，避免同一份事实出现两种读法。
+inline std::string FormatPunchPath(const LinkFacts& facts) {
+  std::string line = "path=udp_punched";
+  line += " local=" + (facts.local.empty() ? std::string("unknown") : facts.local);
+  line += " remote=" + (facts.remote.empty() ? std::string("unknown") : facts.remote);
+  line += " rtt_ms=" + std::to_string(facts.rtt_ms);
+  return line;
+}
+
 }  // namespace session
 }  // namespace nycdesk
 

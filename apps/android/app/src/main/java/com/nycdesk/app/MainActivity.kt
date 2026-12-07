@@ -88,6 +88,7 @@ import com.nycdesk.app.net.PunchAddress
 import com.nycdesk.app.net.PunchExchange
 import com.nycdesk.app.net.PunchPeer
 import com.nycdesk.app.net.StunTargets
+import com.nycdesk.app.net.StunProbeResult
 import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.RelayTargets
 import com.nycdesk.app.net.ReconnectPath
@@ -5000,6 +5001,8 @@ class MainActivity : Activity() {
                         // STUN 目标是一条链：显式配置 → 信令主机 → 已知可用（见 StunTargets）。
                         stun = StunTargets.candidates(endpoint?.endpoint?.stun, host),
                         baselineRttMs = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0L),
+                        // 本端内网地址：同网段那条路与"对端先拿到一个可打目标"都要它（NYCD-166）。
+                        selfLocalHost = localV4.firstOrNull()?.addr.orEmpty(),
                     ),
                 )
 
@@ -5166,8 +5169,23 @@ class MainActivity : Activity() {
         serverHost: String,
         stun: List<PunchAddress>,
         baselineRttMs: Long,
+        selfLocalHost: String,
     ): P2pChannel.Offer {
         val ticket = java.security.SecureRandom().nextLong()
+        // 打洞端点只构造一份：STUN 前（observed 为空）与 STUN 后各提交一次。
+        val endpointOf = { stun: StunProbeResult?, selfLocal: PunchAddress? ->
+            com.nycdesk.app.protocol.PunchEndpoint(
+                observedAddr = stun?.mapped?.host ?: "",
+                observedPort = stun?.mapped?.port ?: 0,
+                // 本端内网候选（schema_rev 25）：端口是刚开的那张 UDP socket 的绑定端口。
+                // 以前这里恒为空 —— 同网段那条路与 peer-reflexive 的第一枪都没有目标。
+                localAddr = selfLocal?.host ?: "",
+                localPort = selfLocal?.port ?: 0,
+                supports = true,
+                mapping = stun?.mapping?.name ?: NatMapping.Unknown.name,
+                ticket = ticket,
+            )
+        }
         return P2pChannel.Offer(
             stunTargets = stun,
             signalingHost = serverHost,
@@ -5178,20 +5196,13 @@ class MainActivity : Activity() {
             peerMapping = NatMapping.Unknown,
             localMapping = NatMapping.Unknown,
             ticket = ticket,
+            selfLocalHost = selfLocalHost,
             // 信令 RTT 是"老路径"的实测基线：面板那行据此说明 UDP 到底快了没有。
             baselineRttMs = baselineRttMs.takeIf { it > 0 },
-            onProbed = { stun ->
-                val local = com.nycdesk.app.protocol.PunchEndpoint(
-                    observedAddr = stun.mapped?.host ?: "",
-                    observedPort = stun.mapped?.port ?: 0,
-                    // 本端自己的内网地址由信令连接的本地地址给出（对端同网段时才用得上）。
-                    localAddr = "",
-                    localPort = 0,
-                    supports = true,
-                    mapping = stun.mapping.name,
-                    ticket = ticket,
-                )
-                when (val exchanged = sig.punchExchange(sessionId, local)) {
+            // 只发不等：对端立刻开始自己的 STUN，两端探测并行（见 Offer.onLocalReady）。
+            onLocalReady = { selfLocal -> sig.submitPunchOffer(sessionId, endpointOf(null, selfLocal)) },
+            onProbed = { stun, selfLocal ->
+                when (val exchanged = sig.punchExchange(sessionId, endpointOf(stun, selfLocal))) {
                     is PunchExchange.Result.Peer -> PunchPeer(
                         observed = PunchAddress(exchanged.endpoint.observedAddr, exchanged.endpoint.observedPort),
                         // 本机候选（schema_rev 25）。对端没上报时为空，`PunchLoop` 就只打 observed ——

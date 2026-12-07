@@ -133,7 +133,10 @@ Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls,
     *out = tcp.release();
     return Status::Ok;
   }
-  if (target_name == nullptr || target_name[0] == '\0') {
+  // target_name 为空是合法的：打洞出来的流没有 DNS 名，身份由 pin 承担（SNI 无意义）。
+  // 以前这里把它当参数错误 —— `DialSessionOverPunchedUdp` 永远返回 InvalidArgument，
+  // 打洞成功后的会话 TLS 一次都没跑起来；两端表现为"握手读记录超时"（NYCD-166 实测）。
+  if (target_name == nullptr) {
     return Status::InvalidArgument;
   }
   TlsProvider* raw_provider = nullptr;

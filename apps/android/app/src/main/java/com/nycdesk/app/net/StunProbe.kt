@@ -20,6 +20,14 @@ interface UdpIo {
     /** 收一条数据报；超时返回 null（调用方按 deadline 决定还要不要再来一次）。 */
     fun receive(timeoutMs: Int): Datagram?
 
+    /**
+     * 这张口在本端绑定到的 UDP 端口（NYCD-166）。**打洞端点里必须带上它**：
+     * 对端拿到本端的内网 `ip:port` 才能在同网段那条路上先出手；没有端口，
+     * 对端只能等本端先打出的包（peer-reflexive）—— 那条路要多一个 RTT 才成立。
+     * null = 传输替身没有这个概念（单测里的脚本化 io）。
+     */
+    fun localPort(): Int? = null
+
     /** 关掉这张收发口。假传输不需要做什么，所以缺省是空操作。 */
     fun close() {}
 
@@ -30,6 +38,8 @@ interface UdpIo {
         override fun send(datagram: ByteArray, host: String, port: Int) {
             socket.send(DatagramPacket(datagram, datagram.size, InetAddress.getByName(host), port))
         }
+
+        override fun localPort(): Int? = socket.localPort.takeIf { it > 0 }
 
         override fun close() {
             try {

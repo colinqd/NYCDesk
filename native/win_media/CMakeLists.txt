@@ -190,6 +190,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
   # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
   # DialTls），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
+  # 客户端打洞回调的构造点（NYCD-166）：依赖 signaling_client + p2p_wiring，与
+  # signaling_client.cpp 同一条理由只进平台工程（MinGW 单测不链接它）。
+  ${NYCDESK_COMMON_DIR}/src/signaling/punch_source.cpp
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
   # 信令存活监护（P0）：纯策略、无平台依赖，native/common 的 CMakeLists 里也有同一行
   # （MinGW 单测要编它）。这份是 MSVC 发布构建的口径，两处都要有 —— 缺这边就是 LNK2019。

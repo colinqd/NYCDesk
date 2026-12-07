@@ -1,5 +1,6 @@
 package com.nycdesk.app.net
 
+import org.junit.Assert.assertTrue
 import java.io.IOException
 
 /**
@@ -28,6 +29,11 @@ class ScriptedIo(private val clock: FakeClock) : UdpIo {
 
     val sent = mutableListOf<Sent>()
     var sendFailure: IOException? = null
+
+    /** 本端绑定端口（NYCD-166）：打洞端点里的 local_port 来自这张 socket；null = 不知道。 */
+    var boundPort: Int? = null
+
+    override fun localPort(): Int? = boundPort
 
     /** 每发出一条就回调一次：用例据此扮演对端（收到 probe 就回 probe/ack）。 */
     var onSend: ((Sent) -> Unit)? = null
@@ -58,12 +64,67 @@ class ScriptedIo(private val clock: FakeClock) : UdpIo {
 }
 
 /**
+ * 打洞成功行的判据（NYCD-166）：两端日志对照要看同一组键，别在每个用例里各写一遍。
+ * `local`/`remote` 传 null 表示这一项不关心（例如只测 stun= 的那条用例）。
+ */
+fun assertPunchedLine(line: String, local: String? = null, remote: String? = null) {
+    assertTrue(line, line.contains("path=udp_punched"))
+    if (local != null) assertTrue(line, line.contains("local=$local"))
+    if (remote != null) assertTrue(line, line.contains("remote=$remote"))
+    assertTrue(line, line.contains("rtt_ms="))
+}
+
+/**
+ * 一条打洞 Offer 的公共骨架（NYCD-166）：真正随用例变的是 STUN 目标、两个交换回调
+ * 与超时。两端端点占位值一律空 —— 它们不会参与打洞（对端端点由交换得到）。
+ */
+fun punchOffer(
+    stunTargets: List<PunchAddress>,
+    ticket: Long = 0x51L,
+    punchTimeoutMs: Long = 3000,
+    stunTimeoutMs: Int = 500,
+    onLocalReady: ((PunchAddress?) -> Unit)? = null,
+    onProbed: ((StunProbeResult, PunchAddress?) -> PunchPeer?)? = null,
+): P2pChannel.Offer = P2pChannel.Offer(
+    stunTargets = stunTargets,
+    peerObserved = PunchAddress("", 0),
+    peerLocal = PunchAddress("", 0),
+    peerSupports = true,
+    peerMapping = NatMapping.Unknown,
+    localMapping = NatMapping.Unknown,
+    ticket = ticket,
+    punchTimeoutMs = punchTimeoutMs,
+    stunTimeoutMs = stunTimeoutMs,
+    onLocalReady = onLocalReady,
+    onProbed = onProbed,
+)
+
+/**
+ * 让假对端回一条打洞包（NYCD-166）：收到 PROBE 就回 PROBE + ACK。
+ *
+ * 只碰 PROBE，STUN/流一概不管 —— 调用方可以把它串在 [answerStun] 的 `onOther` 里，
+ * 也可以直接当 `io.onSend`。抽出来是因为"STUN 不通但打洞能成"的用例要用同一段脚本，
+ * 而 dup 门禁会把它算成复制。
+ */
+fun replyPunch(io: ScriptedIo, sent: ScriptedIo.Sent, ticket: Long, peer: PunchAddress) {
+    val punch = P2pWire.decodePunchDatagram(sent.bytes, expectedTicket = ticket) ?: return
+    if (punch.kind != P2pWire.PUNCH_KIND_PROBE) return
+    io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 7, ticket), peer.host, peer.port)
+    io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, ticket), peer.host, peer.port)
+}
+
+/**
  * 让假传输扮演 STUN 服务器：第一个目标（3478）带 OTHER-ADDRESS，第二个目标回同一个映射。
  *
  * [onOther] 接非 STUN 的包（打洞/流）：同一张 io 上既有 STUN 又有对端行为时用它，
  * 免得每个用例都把这段 if/else 再抄一遍（dup 是比例制，抄的越多余量越少）。
  */
-fun answerStun(io: ScriptedIo, mappedPort: Int = 62000, onOther: ((ScriptedIo.Sent) -> Unit)? = null) {
+fun answerStun(
+    io: ScriptedIo,
+    mappedPort: Int = 62000,
+    secondMappedPort: Int = mappedPort,
+    onOther: ((ScriptedIo.Sent) -> Unit)? = null,
+) {
     io.onSend = { sent ->
         val bytes = sent.bytes
         if (bytes.size == Stun.HEADER_BYTES && bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte()) {
@@ -71,7 +132,7 @@ fun answerStun(io: ScriptedIo, mappedPort: Int = 62000, onOther: ((ScriptedIo.Se
             if (sent.port == 3478) {
                 io.replyAfter(10, stunSuccess(txid, "198.51.100.5", mappedPort, other = "203.0.113.200:3479"))
             } else {
-                io.replyAfter(10, stunSuccess(txid, "198.51.100.5", mappedPort))
+                io.replyAfter(10, stunSuccess(txid, "198.51.100.5", secondMappedPort))
             }
         } else {
             onOther?.invoke(sent)

@@ -36,6 +36,37 @@ class SessionPathFallbackTest {
     /** 本机回环：候选是回环地址时，探测只在"本机也有一块回环"时才判可直连。 */
     private val loopback = listOf(Local("127.0.0.1", 8))
 
+    /** 本机一个没人监听的 TCP 端口：直连必然 ConnectException（用例才跑得快）。 */
+    private fun closedTcpPort(): Int =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    /** 「候选指向一个死端口 + 中继后备」的会话计划；回落用例共用，别把同一段 setup 抄几遍。 */
+    private fun planWithClosedDirect(relayPort: Int): Pair<Int, SessionPath.Plan> {
+        val closed = closedTcpPort()
+        val plan = SessionPath.plan(
+            CandidateRouting.plan(listOf(candidate(closed)), loopback),
+            grant(relayPort),
+            System.currentTimeMillis(),
+        )
+        return closed to plan
+    }
+
+    /** 统一的 openPlanned 入参：信任参数在回落用例里逐字相同，只有 udpOffer/relayTargets 不同。 */
+    private fun openOn(
+        plan: SessionPath.Plan,
+        udpOffer: P2pChannel.Offer? = null,
+        relayTargets: List<RelayTargets.Candidate> = emptyList(),
+    ) = SessionChannel.openPlanned(
+        plan = plan,
+        configuredPins = listOf(SELF_SIGNED_PIN),
+        typedPin = "",
+        fromLookup = SELF_SIGNED_PIN,
+        pairingCode = null,
+        allowPlaintext = false,
+        udpOffer = udpOffer,
+        relayTargets = relayTargets,
+    )
+
     private fun grant(port: Int) = RelayEndpoint(
         addr = "127.0.0.1",
         port = port,
@@ -49,19 +80,10 @@ class SessionPathFallbackTest {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
             FakeRelay(host.port).use { relay ->
                 // 端口上没有任何监听：直连必然 ConnectException（不是超时，用例才跑得快）。
-                val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-                val candidatePlan = CandidateRouting.plan(listOf(candidate(closedPort)), loopback)
-                val plan = SessionPath.plan(candidatePlan, grant(relay.port), System.currentTimeMillis())
+                val (closedPort, plan) = planWithClosedDirect(relay.port)
                 assertTrue("这条必须判成「可直连、有后备」：$plan", plan is SessionPath.Plan.DirectFirst)
 
-                val opened = SessionChannel.openPlanned(
-                    plan = plan,
-                    configuredPins = listOf(SELF_SIGNED_PIN),
-                    typedPin = "",
-                    fromLookup = SELF_SIGNED_PIN,
-                    pairingCode = null,
-                    allowPlaintext = false,
-                )
+                val opened = openOn(plan)
                 try {
                     assertEquals("回落之后这条会话是经中继的", SessionRouteKind.RELAY, opened.route)
                     assertTrue(
@@ -76,6 +98,50 @@ class SessionPathFallbackTest {
                         "前导行必须带本次会话的 role/session_id/ticket",
                         "NYCDESK-RELAY/1 viewer android-1764925632000 nrt1.payload.sig",
                         relay.preludes.first(),
+                    )
+                } finally {
+                    opened.client.close()
+                }
+            }
+        }
+    }
+
+    /**
+     * 打洞失败 → 仍然回落中继（NYCD-166 的边界）。
+     *
+     * 这一批改的是"STUN 失败也要提交端点、也可能继续打洞"，所以必须同时钉住另一半：
+     * 打洞这一级怎么失败都不许把中继那条路弄丢。判据落在**真的拨过中继**并建起 TLS，
+     * 而不是只检查一句回落文案。
+     *
+     * 怎么让它红过：把 `SessionClient.openTransport()` 里的 `udpTransport() ?: openTcpTransport()`
+     * 改成 `udpTransport()!!`（或让 P2pChannel 的失败抛出），本用例在 udpTransport 处中断，
+     * 三条断言（中继拨号次数/TLS/route）全红。
+     */
+    @Test
+    fun `打洞失败 → 必须回落到中继`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
+            FakeRelay(host.port).use { relay ->
+                val (_, plan) = planWithClosedDirect(relay.port)
+                // 本机一个没人监听的 UDP 端口：STUN 一定拿不到映射（与真机 3478 被拦同形）。
+                val deadUdp = java.net.DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+                val deadPort = deadUdp.localPort
+                deadUdp.close()
+                val offer = punchOffer(
+                    stunTargets = listOf(PunchAddress("127.0.0.1", deadPort)),
+                    punchTimeoutMs = 200,
+                    stunTimeoutMs = 100,
+                )
+                val opened = openOn(plan, udpOffer = offer)
+                try {
+                    assertEquals("打洞失败之后这条会话是经中继的", SessionRouteKind.RELAY, opened.route)
+                    assertEquals("中继必须被拨一次", 1, relay.accepted.get())
+                    assertTrue(
+                        "失败原因必须留在界面上：${opened.client.udpFallbackLine}",
+                        opened.client.udpFallbackLine.orEmpty().contains("path=udp_fallback stage=stun"),
+                    )
+                    assertTrue(
+                        "TLS 仍然握上：${opened.client.negotiatedProtocol}",
+                        opened.client.negotiatedProtocol == "TLSv1.3",
                     )
                 } finally {
                     opened.client.close()
@@ -144,15 +210,7 @@ class SessionPathFallbackTest {
                 )
                 val targets = RelayTargets.chain(grant, "127.0.0.1", relay.port)
                 assertEquals("广告地址 + 信令入口", 2, targets.size)
-                val opened = SessionChannel.openPlanned(
-                    plan = plan,
-                    configuredPins = listOf(SELF_SIGNED_PIN),
-                    typedPin = "",
-                    fromLookup = SELF_SIGNED_PIN,
-                    pairingCode = null,
-                    allowPlaintext = false,
-                    relayTargets = targets,
-                )
+                val opened = openOn(plan, relayTargets = targets)
                 try {
                     assertEquals(SessionRouteKind.RELAY, opened.route)
                     assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
