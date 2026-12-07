@@ -524,3 +524,108 @@ sha256   5b8f118e2f2f2d96…（前 16 位 5b8f118e2f2f2d96）
 versionCode 3 / versionName 0.3.0-nycd159-keepalive     minSdk 21 / targetSdk 35
 ABI      arm64-v8a + armeabi-v7a
 ```
+
+## 12. 第四轮（2026-12-07）：中继广告地址只认对外入口 + App 内中继自检
+
+### 12.1 现场事实（用户真机，2026-12-07 09:10）
+
+客户端切到移动网络后重连失败，报：
+
+```
+连接失败：中继暂不可用（RELAY_UNAVAILABLE）：连不上 2408:8215:f1c:8980:c5a:b89a:7593:afd6:8443
+（NoRouteToHostException）
+```
+
+`2408:8215:…:afd6` 是**手机自己的运营商全局 IPv6**。Captain 同时从外网对
+`aisvr.asia:8443` 与 `119.166.153.113:8443` 发中继前导，两条都超时。
+
+### 12.2 根因（两层，第二层是这次真正要改的）
+
+1. **广告地址的取值口径错了。** 第三轮实现里 `ServerRuntime.advertisedHost()` 是
+   `用户手填.ifEmpty { NetworkAddresses.preferred(addresses) }`，而 `preferred()` 按
+   「越可能是对外地址越靠前」排，公网 IPv6 排第一。于是**用户什么都没填时，手机自己的 IPv6
+   被当成「对外入口」下发给信令**（`-relay-addr 2408:…`），客户端照着拨，必然
+   `NoRouteToHost`：本机地址不是别人能拨到的地址。
+2. **没有可判据的自检。** 日志只能说明「relay 进程起来了我下发了哪个地址」，
+   回答不了「从入口拨进来会怎样」。所以上一轮掉了线，也只能在「服务端参数 / 路由器转发 /
+   当时正好在掉网窗口」三种可能里猜（Captain 的外网探测显示**转发这一跳当时就不通**，
+   说明即便地址填对，公网入口当时也没打通 —— 这一条本轮没能修复，见 12.6）。
+
+### 12.3 改法
+
+| 位置 | 改动 |
+|---|---|
+| `core/RelayAdvertisement.kt:37` | 新增判定的唯一入口 `resolve(configured, deviceAddresses, entryPort)`：**只认用户配置的对外入口**；空输入 → `Decision.Disabled`（不再回落任何本机地址） |
+| `core/RelayAdvertisement.kt:62` | `parseEndpoint` 支持 `host` / `host:port` / `[v6]:port` / `https://host:port/path`；没写端口用入口端口 |
+| `core/RelayAdvertisement.kt:19,52` | 显式填本机/内网/回环地址时**接受但警告**（两条：填的是本机地址；本类型地址只有同网段可能通） |
+| `core/LaunchPlan.kt:101` | `plan(..., advertisedHost: String?, advertisedPort: Int? = null, ipv6)`：`null` = 不启用中继 |
+| `core/LaunchPlan.kt:138` | 没有对外入口时：`relay = null`、信令不带 `-relay-addr/-relay-port`、入口不带 `-relay` —— 三处一起关，不留「指向回环的假中继」 |
+| `core/ServerController.kt:101` | steps 改成 `buildList`：relay 可选，只有两件时照常进 `Running` |
+| `core/ServerController.kt:130` | 运行日志分行写清「中继下发地址 host:port（入口已开 -relay → 127.0.0.1:9444）」或「中继未启用（没有配置对外入口）」 |
+| `ServerRuntime.kt:220` | `relayDecision()` 取代旧的 `advertisedHost()`；`start()` 不再因「找不到对外地址」拒绝启动 |
+| `ServerRuntime.kt:245-262` | 启动日志：`event=relay_advertise host=… port=… (source=user|default)` / `event=relay_disabled reason=…` / `event=relay_advertise_warning detail=…` |
+| `core/RelaySelfCheck.kt:85` | 自检探针：发 `NYCDESK-RELAY/1 viewer selfcheck <uuid>\n`（首字节 `N`，muxd 据此分流给 relay），超时 3s |
+| `ServerRuntime.kt:330` | `selfCheck()` 两条：`127.0.0.1:<入口>`（验 muxd 分流 + relay 进程）与配置的公网入口（验外网路径，注明 NAT 回环可能假失败）；结果写界面并记 `event=relay_selfcheck target=… result=…` |
+| `MainActivity.kt:146-176` | 输入框改成「对外入口（中继下发给客户端的地址）」+ 说明；新增「中继广告地址」一行（含警告）与「中继自检」按钮 |
+| `app/build.gradle.kts:24-25` | versionCode 4 / `0.4.0-nycd159-relayentry` |
+
+**行为变化要说清**：旧版「对外地址留空 = 自动挑一个」现在变成「留空 = 中继关闭」。
+直连（同局域网、或外网 IPv6 直拨）仍然可用，界面上的本机地址照旧列出、可复制；
+但中继这一路要工作，必须把**真的转发到手机端口的域名/公网 IPv4** 填进去。
+
+### 12.4 怎么判因（自检结果对照表）
+
+| 自检显示 | 结论 | 下一步 |
+|---|---|---|
+| 本机那条「通了：ERR bad_token」 | muxd 分流 + relay 都活着 | 看下面那条公网 |
+| 本机那条「连不上」 | 服务端内部中继腿坏了（没启动/端口/参数） | 看日志 `event=relay_disabled` 与 `component_exit` |
+| 本机那条「连上了但没回应」 | 连接进了入口，但没分给 relay | 查入口 `-relay` 参数与 relay 进程 |
+| 公网那条「通了」 | 整条外网路径可用 | —— |
+| 公网那条「连不上」 | 端口转发/DDNS/NAT 没通（或地址填错） | 查路由器转发；手机内部发起时还要排 NAT 回环 |
+| 公网那条「未测」 | 没配对外入口，中继是关的 | 填对外入口后再启动 |
+
+### 12.5 验证
+
+- Kotlin 单测 **89/0/0**（`--rerun-tasks`；上一轮 74，本轮 +15：`RelayAdvertisementTest` 7、
+  `RelaySelfCheckTest` 5、`LaunchPlansTest` 净 +2、`ServerControllerTest` +1）。
+- **变异红**（每条都真跑过，改完立刻还原再复跑全绿）：
+  1. `resolve()` 改回「空输入回落 `NetworkAddresses.preferred(deviceAddresses)`」→
+     `RelayAdvertisementTest` 2 条红（`设备只有公网 IPv6 时不配就关闭中继`、
+     `填了本机局域网地址时接受但两条警告`）；
+  2. `LaunchPlan.plan` 里 `if (host == null) null` 改成恒起 relay →
+     `LaunchPlansTest` 2 条红（`没配对外入口时中继根本不起也不下发地址`、`空白对外入口按没配处理`）；
+  3. 控制器 `relay?.let{…}` 改成无条件起 → `ServerControllerTest` 1 条红
+     （`中继关闭时只起信令与入口两件`）；
+  4. 自检把「连上但静默」判成 `Replied` → `RelaySelfCheckTest` 1 条红（`连上了但没回应报静默`）。
+- `:app:lintDebug` **0 error**（8 warning，均是既有的 `WIFI_MODE_FULL_HIGH_PERF` /
+  `CONNECTIVITY_ACTION` 弃用告警）。
+- 门禁 **10/10 PASS**；`python protocol/codegen/gen.py --check` → `12 file(s) up to date`。
+- dup：`tokens=18541 files=866 ratio=0.01469 cap=18932 headroom=391`（上轮 344 → **+47**），
+  `input_digest=ee49f232dbd8`，基线已重签（`dup_baseline.json` + `rules.lock.json`，
+  `rules_guard changed=0`）。
+
+APK：
+
+```
+D:\CapyDatauild
+ycd159pk
+ycdesk-server-nycd159-api21-dualabi-relayentry-debug.apk
+size     17,905,349 字节
+sha256   b8062000cbafed84…（前 16 位 b8062000cbafed84）
+versionCode 4 / versionName 0.4.0-nycd159-relayentry    minSdk 21 / targetSdk 35
+ABI      arm64-v8a + armeabi-v7a
+```
+`aapt2 dump badging` 实测：`minSdkVersion:'21'`、`native-code: 'arm64-v8a' 'armeabi-v7a'`。
+
+### 12.6 DEFERRED / 仍然不确定
+
+- **relay 腿从外网仍然可能不通。** 本轮修的是「下发的地址是错的」这一半；
+  Captain 当时对 `aisvr.asia:8443` 与 `119.166.153.113:8443` 的探测也超时，
+  说明**公网入口到手机的转发当时就是断的**（端口转发/DDNS/运营商）。这一半不可能在代码里修掉，
+  现在只能靠 App 内自检把「哪一跳不通」指认出来。
+- **未在真机上验证**新 APK 的任何一条：没有设备，装机由用户自己做。三步验法：
+  1. 填对外入口（`aisvr.asia:8443`）→ 启动 → 界面上「中继广告地址」应显示该地址而不是手机 IPv6；
+  2. 点「中继自检」→ 本机那条应为「通了：ERR bad_token」；
+  3. 切到移动网络 → 客户端重连；若报 RELAY_UNAVAILABLE，把自检那几行贴回来即可定位到跳。
+- 未配对外入口时 signaling/muxd 的实际运行形态只有单测与本地 fake 进程覆盖，
+  真机上「没配也不影响直连」这一点未在设备上确认。
