@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "318c457a0a3c3eb6",
-          "value": 19977,
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "d46a257fccfc1335",
+          "value": 20086,
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "7d86b48acdec123e",
-          "value": 1166,
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "2b36364b92fdfed9",
+          "value": 1216,
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "34a71df0b38349c2",
-          "value": 18811,
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "26fab3e831436198",
+          "value": 18870,
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "files": {
-          "digest": "b312d5fbcfab403a",
-          "value": 922,
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "ee1a7173778d6b70",
+          "value": 933,
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5c532cd302673be7",
-          "value": "0b8e9a0f98425620460f171562b11e9ba9d22a051e0e84a2c1bd8d0b0603aa9b",
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "2a1c2a4a6f32d5a8",
+          "value": "ad31631e6c81097cd5ad79e3572ecfdc47ff9236c2b324c397cd15de93c22e48",
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9dde052362c2b818",
-          "value": 1331831,
-          "why": "NYCD-165 合并后刷新（阈值未改）"
+          "digest": "8809cc8b136cd264",
+          "value": 1339095,
+          "why": "NYCD-163 合并后刷新（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
