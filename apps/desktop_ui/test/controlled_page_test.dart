@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
@@ -8,11 +9,32 @@ import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 import 'support/controlled_fakes.dart';
 import 'support/expect_keys.dart';
 
-Future<void> _pumpPage(WidgetTester tester, ControlledSessionController controller) async {
+Future<void> _pumpPage(
+  WidgetTester tester,
+  ControlledSessionController controller, {
+  Future<List<String>> Function()? lanAddressProbe,
+}) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
-    home: ControlledPage(controller: controller),
+    home: ControlledPage(controller: controller, lanAddressProbe: lanAddressProbe),
   ));
+}
+
+/// 记下剪贴板写入的内容：复制按钮的价值全在"写进去的到底是什么串"，
+/// 断言按钮存在而不看内容，等于没测。
+Future<void> _captureClipboard(WidgetTester tester, void Function(String) onWrite) async {
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        final Map<Object?, Object?> args = call.arguments as Map<Object?, Object?>;
+        onWrite(args['text']! as String);
+      }
+      return null;
+    },
+  );
+  addTearDown(() => tester.binding.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, null));
 }
 
 void main() {
@@ -251,7 +273,7 @@ void main() {
       expect(controller.phase, ControlledPhase.idle);
     });
   });
-  testWidgets('信令那一行说清楚「已注册 / 掉线重连中 / 未启用」', (WidgetTester tester) async {
+  testWidgets('信令那一行说清楚「已注册 / 正在注册 / 未启用」', (WidgetTester tester) async {
     final FakeLauncher sigLauncher = FakeLauncher();
     final ControlledSessionController sigController = ControlledSessionController(
       hostInstances: FakeHostInstanceService(),
@@ -271,7 +293,7 @@ void main() {
     await tester.pump();
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
-      '信令：100.27.204.28:8443（已注册）',
+      '信令：已注册到 100.27.204.28:8443',
     );
 
     // P0 现场的那句话：宿主还活着，但信令上已经没有它 —— 界面必须说出来，还要说得出
@@ -281,7 +303,7 @@ void main() {
     await tester.pump();
     final String line =
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
-    expect(line, contains('掉线重连中'));
+    expect(line, contains('正在注册到 100.27.204.28:8443'));
     expect(line, contains('第 2 次'));
     expect(line, contains('约 4 秒后重试'));
     expect(line, contains('IoError'));
@@ -291,9 +313,95 @@ void main() {
     await tester.pump();
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
-      '信令：100.27.204.28:8443（已注册）',
+      '信令：已注册到 100.27.204.28:8443',
     );
     sigController.dispose();
+  });
+
+  testWidgets('信令只有一句话一个状态：未配置 / 注册中 / 已注册 / 已停止 互斥且逐字钉住',
+      (WidgetTester tester) async {
+    // 事故：地址兜底 `(未配置)` 与状态词各拼一段，宿主报 online 却没报地址时出现
+    // 「信令：(未配置)（已注册）」。这里四种状态各断言整句，并专门断言"未配置"那句不含"已注册"。
+    final FakeLauncher sigLauncher = FakeLauncher();
+    final ControlledSessionController sigController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: sigLauncher,
+      fixedPairCode: () => '246810',
+      signalingAddress: '100.27.204.28:8443',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: sigController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess process = sigLauncher.started.single;
+    await process.emit('port=52001');
+    await tester.pump();
+
+    String line() =>
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+
+    await process.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    expect(line(), '信令：已注册到 100.27.204.28:8443');
+
+    await process.emit(
+        'signaling_state state=reconnecting attempt=2 next_in_ms=4000 reason=IoError');
+    await tester.pump();
+    expect(line(), '信令：正在注册到 100.27.204.28:8443（第 2 次约 4 秒后重试；原因 IoError）');
+
+    await process.emit('signaling_state state=stopped');
+    await tester.pump();
+    expect(line(), startsWith('信令：已停止'));
+    expect(line(), isNot(contains('已注册到')));
+    expect(line(), isNot(contains('未配置')));
+
+    // 本次启动根本没挂信令：只说直连，句子里不许出现任何"已注册"。
+    final FakeLauncher directLauncher = FakeLauncher();
+    final ControlledSessionController directController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: directLauncher,
+      fixedPairCode: () => '246810',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: directController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess direct = directLauncher.started.single;
+    await direct.emit('port=52001');
+    await direct.emit('signaling_state state=disabled');
+    await tester.pump();
+    final String disabled =
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+    expect(disabled, '信令：未启用（本次启动没挂信令，主控端只能直连）');
+    expect(disabled, isNot(contains('已注册')));
+    expect(disabled, isNot(contains('未配置')));
+
+    // 宿主说 online 但界面没拿到地址：也不许编"未配置"。
+    final FakeLauncher noAddrLauncher = FakeLauncher();
+    final ControlledSessionController noAddrController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: noAddrLauncher,
+      fixedPairCode: () => '246810',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: noAddrController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess noAddr = noAddrLauncher.started.single;
+    await noAddr.emit('port=52001');
+    await noAddr.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    final String online =
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+    expect(online, '信令：已注册（宿主未报告服务器地址）');
+    expect(online, isNot(contains('未配置')));
+
+    sigController.dispose();
+    directController.dispose();
+    noAddrController.dispose();
   });
 
   testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
@@ -349,5 +457,114 @@ void main() {
     expect(launcher.started, isEmpty);
     // 已经在用那个宿主了，卡片不该继续推销"接管"。
     expectNoKey('controlledRunningHostCard');
+  });
+
+  group('对方怎么连我', () {
+    /// 起一条授权并推到「在线等待」，同时固定本机地址探测结果。
+    Future<FakeHostProcess> listening(
+      WidgetTester tester, {
+      required List<String> lan,
+    }) async {
+      await _pumpPage(
+        tester,
+        controller,
+        lanAddressProbe: () async => lan,
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=7812');
+      await tester.pump();
+      return process;
+    }
+
+    testWidgets('多网卡：每块一张完整「地址:端口」，复制出来是整条连接串', (WidgetTester tester) async {
+      String? copied;
+      await _captureClipboard(tester, (String text) => copied = text);
+      await listening(tester, lan: <String>['192.168.1.5', '10.0.0.7']);
+
+      // 主控端看到的必须是「地址:端口」，而不是只有端口。
+      expect(find.text('192.168.1.5:7812'), findsOneWidget);
+      expect(find.text('10.0.0.7:7812'), findsOneWidget);
+
+      final Finder firstCopy = find.byKey(const Key('controlledCopyAddress-192.168.1.5'));
+      await tester.ensureVisible(firstCopy);
+      await tester.pump();
+      await tester.tap(firstCopy);
+      await tester.pump();
+      expect(
+        copied,
+        '246810@192.168.1.5:7812',
+        reason: '粘到主控端「连接与配对」里必须能直接解析：配对码@主机:端口',
+      );
+
+      final Finder copyAll = find.byKey(const Key('controlledCopyAll'));
+      await tester.ensureVisible(copyAll);
+      await tester.pump();
+      await tester.tap(copyAll);
+      await tester.pump();
+      expect(copied, '246810@192.168.1.5:7812\n246810@10.0.0.7:7812');
+    });
+
+    testWidgets('只有回环：明说没有可被局域网访问的地址，不给拨不通的地址', (WidgetTester tester) async {
+      await listening(tester, lan: const <String>[]);
+
+      final String notice =
+          tester.widget<Text>(find.byKey(const Key('controlledNoLanAddress'))).data!;
+      expect(notice, contains('请检查网络'));
+      expect(find.textContaining('127.0.0.1'), findsNothing);
+      expect(find.text('192.168.1.5:7812'), findsNothing);
+      expectNoKey('controlledCopyAll');
+    });
+
+    testWidgets('IPv6 只展示、不给复制：主控端的解析器收不了这个字面量', (WidgetTester tester) async {
+      await listening(tester, lan: <String>['fe80::1']);
+
+      expect(find.text('[fe80::1]:7812'), findsOneWidget, reason: '字面量要加方括号');
+      final IconButton copy = tester.widget<IconButton>(
+        find.byKey(const Key('controlledCopyAddress-fe80::1')),
+      );
+      expect(copy.onPressed, isNull);
+    });
+
+    testWidgets('设置里改了端口而宿主还在听老端口：页面说清要重新允许', (WidgetTester tester) async {
+      controller.dispose();
+      controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        configuredListenPort: () => 9000,
+      );
+      await listening(tester, lan: <String>['192.168.1.5']);
+
+      final String note =
+          tester.widget<Text>(find.byKey(const Key('controlledPortRestartNotice'))).data!;
+      expect(note, contains('9000'));
+      expect(note, contains('7812'));
+      expect(note, contains('允许被控'));
+    });
+
+    testWidgets('已注册信令：单列一条「经服务器」，主控端不需要本机地址', (WidgetTester tester) async {
+      controller.dispose();
+      controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        signalingAddress: '100.27.204.28:8443',
+      );
+      final FakeHostProcess process = await listening(tester, lan: <String>['192.168.1.5']);
+      await process.emit('signaling_state state=online attempt=0');
+      await tester.pump();
+
+      expect(find.text('经服务器'), findsOneWidget);
+      final String route =
+          tester.widget<SelectableText>(find.byKey(const Key('controlledServerRoute'))).data!;
+      expect(route, contains('100.27.204.28:8443'));
+      expect(route, contains('已注册'));
+      expect(route, contains('不需要本机地址'));
+    });
   });
 }
