@@ -13,6 +13,11 @@ package com.nycdesk.app.net
  */
 enum class ConnectStage(val label: String) {
     PREPARE("检查地址与配对码"),
+    /**
+     * 直连专有：先握手看清对端证书，再由用户确认/比对记录（NYCD-163）。
+     * 信令那条路没有这一级 —— 它没有「一个用户填的地址」需要先验身份。
+     */
+    IDENTITY("核实被控端身份"),
     SIGNALING("连接信令服务器"),
     LOOKUP("核实配对码"),
     ROUTE("判定直连是否可达"),

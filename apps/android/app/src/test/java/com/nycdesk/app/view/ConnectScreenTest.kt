@@ -17,7 +17,7 @@ import org.junit.Test
  * 连接页「角色 × 连接方式」的表驱动断言（`docs/ui-ia.md` §3）。
  *
  * 两个能力表不是随手编的，是三端今天的**事实**（同文档 §4，证据在报告里）：
- *   - Android 只能作为主控端、经信令服务器连接；
+ *   - Android 可作为主控端：直连（NYCD-163）或经信令服务器；被控端未实现；
  *   - 桌面端（Windows/Linux）只能直连，且能当被控端。
  * 表驱动就是为这件事服务的：同一份 `plan()` 换一张能力表，界面结构不变、只是入口的
  * 可用性和文案变 —— 这正是三端共用一套信息架构的意思。
@@ -26,11 +26,11 @@ class ConnectScreenTest {
 
     private val android = Capability(
         name = "Android 端",
-        controllerDirect = false,
+        controllerDirect = true,
         controllerSignaling = true,
         controlledDirect = false,
         controlledSignaling = false,
-        summary = "Android 端目前只能作为主控端、经信令服务器连接；直连与被控端还未实现。",
+        summary = "Android 端作为主控端可以直连被控端、或经信令服务器连接；被控端（允许别人控制我）还未实现。",
     )
 
     private val desktop = Capability(
@@ -71,11 +71,11 @@ class ConnectScreenTest {
     }
 
     @Test
-    fun androidCapability_controllerSignalingOnly() {
+    fun androidCapability_controllerBothModesOnlyControlledMissing() {
         val rows = listOf(
-            Row(Role.CONTROLLER, Mode.DIRECT, false,
+            Row(Role.CONTROLLER, Mode.DIRECT, true,
                 listOf(Field.PEER_ADDRESS, Field.PEER_PORT, Field.PAIRING_CODE),
-                "本端暂不支持", Mode.SIGNALING),
+                "连接", null),
             Row(Role.CONTROLLER, Mode.SIGNALING, true,
                 listOf(Field.SERVER, Field.PAIRING_CODE),
                 "连接", null),
@@ -87,6 +87,26 @@ class ConnectScreenTest {
                 "本端暂不支持", null),
         )
         rows.forEach { assertRow(android, it) }
+    }
+
+    /**
+     * 界面用的能力表必须真的把直连打开（NYCD-163）。
+     *
+     * 上面那张本地表只是「这张表应该长这样」；这一条钉的是**出货的那个常量**——
+     * 两者不一致时，单测全绿而用户在界面上仍然看到禁用的直连按钮。
+     */
+    @Test
+    fun shippedAndroidCapability_supportsControllerDirect() {
+        assertEquals(android, Capability.ANDROID)
+        val plan = ConnectScreen.plan(Role.CONTROLLER, Mode.DIRECT, Capability.ANDROID)
+        assertTrue("直连的主操作必须能按", plan.primaryEnabled)
+        assertNull("支持了就不许再挂「改用信令服务器」", plan.alt)
+        assertEquals("连接", plan.primaryLabel)
+        assertEquals(
+            "直连的字段就是地址/端口/配对码",
+            listOf(Field.PEER_ADDRESS, Field.PEER_PORT, Field.PAIRING_CODE),
+            plan.fields,
+        )
     }
 
     @Test

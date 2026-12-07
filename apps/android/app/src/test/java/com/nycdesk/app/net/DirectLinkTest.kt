@@ -1,0 +1,170 @@
+package com.nycdesk.app.net
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 直连建链的顺序与「不碰信令」的结构保证（NYCD-163 任务书第 1 条）。
+ *
+ * 关键断言不是「日志里没有信令地址」，而是**注入的工厂没被调用**：`signaling` 一被碰就
+ * 抛 AssertionError，直连的三条路径（首连、二次、pin 变了）都必须走到终点而不触发它。
+ *
+ * 造红：在 [DirectLink.open] 开头加一句 `factory.signaling(...)`，四条用例同时红
+ * （其中三条报 "直连不该建信令连接"，另一条在构造桩时就红）。
+ */
+class DirectLinkTest {
+
+    private val pinA = "a".repeat(64)
+    private val pinB = "b".repeat(64)
+    private val target = DirectAddress.parse("192.168.1.10:7812")
+
+    private class FakeFactory(
+        private val pin: String,
+        private val probeError: Exception? = null,
+        private val sessionError: Exception? = null,
+    ) : DirectLink.ConnectionFactory {
+        var signalingCalls = 0
+        var sessionCalls = 0
+        var lastPinned: String? = null
+
+        override fun signaling(host: String, port: Int, trust: SignalingTrust): SignalingClient {
+            signalingCalls++
+            throw AssertionError("直连不该建信令连接：$host:$port")
+        }
+
+        override fun presentedPin(target: DirectAddress.Target): String {
+            probeError?.let { throw it }
+            return pin
+        }
+
+        override fun session(
+            target: DirectAddress.Target,
+            pinHex: String,
+            pairingCode: String,
+        ): SessionChannel.Opened {
+            sessionCalls++
+            lastPinned = pinHex
+            sessionError?.let { throw it }
+            return SessionChannel.Opened(
+                client = SessionClient("127.0.0.1", 1),
+                label = "TLS · pin 已校验",
+                route = SessionRouteKind.DIRECT,
+                badge = null,
+                srp = SessionClient.SrpResult.Ok,
+            )
+        }
+    }
+
+    private fun storeWith(vararg records: Pair<String, String>): DirectPinStore {
+        val store = DirectPinStore(MemoryPinStorage())
+        records.forEach { (addr, pin) -> store.remember(addr, pin) }
+        return store
+    }
+
+    @Test
+    fun `首次连接必须确认，确认后记住 pin 并用它建会话`() {
+        val store = DirectPinStore(MemoryPinStorage())
+        val factory = FakeFactory(pinA)
+        var asked: DirectPin.Verdict.FirstUse? = null
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { verdict, addr ->
+            asked = verdict
+            assertEquals(target, addr)
+            true
+        }
+        assertTrue(outcome is DirectLink.Outcome.Connected)
+        assertEquals("必须让用户看过指纹", pinA, (asked as DirectPin.Verdict.FirstUse).presented)
+        assertEquals(1, factory.sessionCalls)
+        assertEquals("会话必须钉住刚确认的那张证书", pinA, factory.lastPinned)
+        assertEquals("确认之后才落盘", pinA, store.pinFor(target.key))
+        assertEquals("直连不许碰信令", 0, factory.signalingCalls)
+    }
+
+    @Test
+    fun `首次连接被拒绝就不建会话、也不留记录`() {
+        val store = DirectPinStore(MemoryPinStorage())
+        val factory = FakeFactory(pinA)
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { _, _ -> false }
+        assertTrue(outcome is DirectLink.Outcome.Refused)
+        assertTrue((outcome as DirectLink.Outcome.Refused).message.contains("已取消"))
+        assertEquals(0, factory.sessionCalls)
+        assertNull("没有确认就没有记录", store.pinFor(target.key))
+        assertEquals(0, factory.signalingCalls)
+    }
+
+    @Test
+    fun `二次连接不再确认，直接拿记录里的 pin 建会话`() {
+        val store = storeWith(target.key to pinA)
+        val factory = FakeFactory(pinA)
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { _, _ ->
+            throw AssertionError("已有记录时不许再弹首次确认")
+        }
+        val connected = outcome as DirectLink.Outcome.Connected
+        assertFalse(connected.firstUse)
+        assertEquals(pinA, factory.lastPinned)
+        assertEquals(0, factory.signalingCalls)
+    }
+
+    @Test
+    fun `pin 变了就拒绝，不建会话、不弹确认、不留新记录`() {
+        val store = storeWith(target.key to pinA)
+        val factory = FakeFactory(pinB)
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { _, _ ->
+            throw AssertionError("pin 变化不许走确认流程")
+        }
+        assertPinChangeRefused(outcome, store, target, pinA, factory.sessionCalls, factory.signalingCalls)
+    }
+
+    @Test
+    fun `界面那行按核实身份到建立会话推进`() {
+        val stages = mutableListOf<DirectLink.Stage>()
+        val store = storeWith(target.key to pinA)
+        DirectLink.open(target, "ABCD-2345", store, FakeFactory(pinA), onStage = { stages += it }) { _, _ -> true }
+        assertEquals(listOf(DirectLink.Stage.IDENTITY, DirectLink.Stage.SESSION), stages)
+    }
+
+    @Test
+    fun `五种失败各有一句人能看懂的话`() {
+        val cases = listOf(
+            Triple("refused", java.net.ConnectException("Connection refused"), "没有在监听"),
+            Triple("timeout", java.net.SocketTimeoutException("connect timed out"), "没有应答"),
+            Triple("unreachable", java.net.NoRouteToHostException("No route to host"), "不可达"),
+            Triple("unknown host", java.net.UnknownHostException("Unable to resolve host \"pc\""), "解析不出来"),
+            Triple("not a host", java.io.IOException("SSLHandshakeException: handshake failed"), "TLS"),
+        )
+        for ((name, error, expected) in cases) {
+            val outcome = DirectLink.open(target, "ABCD-2345", DirectPinStore(MemoryPinStorage()), FakeFactory(pinA, probeError = error)) { _, _ -> true }
+            val refused = outcome as DirectLink.Outcome.Refused
+            assertTrue("$name → ${refused.message}", refused.message.contains(expected))
+            assertTrue("$name 要指出是哪台：${refused.message}", refused.message.contains(target.addr))
+            assertTrue("$name 的详情要留技术原文：${refused.detail}", refused.detail.contains(target.addr) || refused.detail.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `会话这一跳的失败也分类：证书被换掉与配对码错`() {
+        val pinned = storeWith(target.key to pinA)
+        val mismatch = DirectLink.open(
+            target, "ABCD-2345", pinned,
+            FakeFactory(pinA, sessionError = TlsPinMismatchException(listOf(pinA), pinB)),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue(mismatch.message, mismatch.message.contains("不是同一张"))
+        assertFalse(mismatch.message, mismatch.message.contains("配对码"))
+
+        val wrongCode = DirectLink.open(
+            target, "ABCD-2345", pinned,
+            FakeFactory(pinA, sessionError = java.io.IOException("SRP 握手失败：AUTH_FAILED")),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue(wrongCode.message, wrongCode.message.contains("配对码不对"))
+
+        // 对面根本不是被控端（握手期通道就没了）：说成「码错」会让人去抄码，而问题在端口。
+        val notAHost = DirectLink.open(
+            target, "ABCD-2345", pinned,
+            FakeFactory(pinA, sessionError = java.io.IOException("SRP 握手失败：握手期间通道被对端关闭")),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue(notAHost.message, notAHost.message.contains("端口"))
+        assertFalse(notAHost.message, notAHost.message.contains("配对码不对"))
+    }
+}

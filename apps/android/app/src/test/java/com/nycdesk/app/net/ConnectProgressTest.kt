@@ -22,6 +22,12 @@ class ConnectProgressTest {
     @Test
     fun `每一级都有用户能读的名字，进度行带上目标地址`() {
         assertEquals("连接信令服务器", ConnectStage.SIGNALING.label)
+        assertEquals("核实被控端身份", ConnectStage.IDENTITY.label)
+        assertEquals(
+            "直连那一级要把目标地址念出来",
+            "正在核实被控端身份：192.168.1.10:7812…",
+            ConnectProgress.progress(ConnectStage.IDENTITY, "192.168.1.10:7812"),
+        )
         assertEquals("核实配对码", ConnectStage.LOOKUP.label)
         assertEquals("判定直连是否可达", ConnectStage.ROUTE.label)
         assertEquals("建立会话通道", ConnectStage.CHANNEL.label)

@@ -1,0 +1,12 @@
+# Android 构建产物与本地密钥：都不进仓库。
+#
+# 这一份是 apps/android 自己的忽略表（仓库根另有一份）。发布签名接进构建之后，
+# `keystore.properties` 里带着口令、`*.jks` 是私钥本体 —— 一旦被提交，
+# 泄露不是"改个文件"能收回的，所以宁可在这里把可能出现的形态全列上。
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+/build
+.gradle/

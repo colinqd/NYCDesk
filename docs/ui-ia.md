@@ -130,6 +130,21 @@ Captain 补充范围）。两者的区别必须在界面上看得出来，否则
    `--require-code` 已具备该能力。
 4. 本文件的字段/文案表不变：直连仍然是「被控端地址 / 端口 / 配对码」。
 
+### 6.1 NYCD-163 落地（2026-12-07，Android 主控）
+
+上面第 2 条（「与信令侧同一口径：提示 + 显式继续」）**被本轮覆盖**，原文保留在此以便对照：
+直连的 pin 变化改成**硬拒绝**（不提供「继续」，只能先清除该机器的直连身份再重新确认）。
+理由：直连的那一端就在用户手边，换证书要么是他自己重装（该重新配对），要么是有人在中间；
+一次点击就能抹掉「谁在这条链上」这个问题，TOFU 就退化成一次说服自己。
+
+其余落地事实（细节见 `docs/android-direct.md`）：
+
+- `ConnectScreen.Capability.ANDROID.controllerDirect = true`，`plan()` 逻辑未改；
+  直连三个字段从只读改成可编辑，状态四词与「每屏一个主操作」不变。
+- 「不建信令连接」的证明方式是**结构**的：`DirectLink` 只通过注入的 `ConnectionFactory` 拿能力，
+  单测把这个工厂的 `signaling(...)` 换成一被调用就 `fail` 的桩。
+- 连接过程多了一级 `IDENTITY`（核实被控端身份）；直连没有 `SIGNALING / LOOKUP / ROUTE` 三级。
+
 ## 7. 验收
 
 1. 表驱动单测：Android `ConnectScreenTest`（JVM）；桌面端 `flutter test` 的同名表。

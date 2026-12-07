@@ -69,14 +69,20 @@ object ConnectScreen {
             supports(role, Mode.DIRECT) || supports(role, Mode.SIGNALING)
 
         companion object {
-            /** Android 今天的事实：只能作为主控端、经信令服务器连接。 */
+            /**
+             * Android 今天的事实：可作为主控端，直连被控端**或**经信令服务器连接。
+             *
+             * 直连在 NYCD-163 之前是 false（当时 Android 只有信令这一条路）。现在两条都能连，
+             * 区别只在于「谁告诉你被控端在哪」：直连是用户填的地址，信令是服务器按码 lookup。
+             * 被控端（允许别人控制我）仍未实现，这条不许因为主控端补全了就被顺手改成 true。
+             */
             val ANDROID = Capability(
                 name = "Android 端",
-                controllerDirect = false,
+                controllerDirect = true,
                 controllerSignaling = true,
                 controlledDirect = false,
                 controlledSignaling = false,
-                summary = "Android 端目前只能作为主控端、经信令服务器连接；直连与被控端还未实现。",
+                summary = "Android 端作为主控端可以直连被控端、或经信令服务器连接；被控端（允许别人控制我）还未实现。",
             )
         }
     }

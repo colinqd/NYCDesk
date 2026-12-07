@@ -132,6 +132,12 @@ import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
 import com.nycdesk.app.net.SessionChannel
 import com.nycdesk.app.net.SessionRouteKind
+import com.nycdesk.app.net.DirectAddress
+import com.nycdesk.app.net.DirectLink
+import com.nycdesk.app.net.DirectPin
+import com.nycdesk.app.net.DirectPinStore
+import com.nycdesk.app.net.DirectProbe
+import com.nycdesk.app.net.findCause
 import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
@@ -162,6 +168,9 @@ import com.nycdesk.app.view.videoPlaceholderText
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -209,24 +218,6 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
-/**
- * 在异常链里找某一类原因。
- *
- * 为什么需要：JSSE 会把 TrustManager 抛的 [java.security.cert.CertificateException] 包进
- * `SSLHandshakeException`，外层 message 只有一句「Received fatal alert」。按文案匹配来分类
- * 既脆又会把安全错误洗成「连不上」（NYCD-34 那类事故），所以按**类型**在 cause 链里找。
- */
-private inline fun <reified T : Throwable> Throwable.findCause(): T? {
-    var current: Throwable? = this
-    while (current != null) {
-        if (current is T) return current
-        val next = current.cause
-        if (next === current) return null
-        current = next
-    }
-    return null
-}
-
 class MainActivity : Activity() {
     private lateinit var tabController: LinearLayout
     private lateinit var tabControlled: LinearLayout
@@ -246,6 +237,13 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var altButton: TextView
     private lateinit var detailRow: LinearLayout
+
+    // 直连（无信令）的三个框：被控端地址 / 端口 / 配对码。与下面信令那组互不相干。
+    private lateinit var directHostInput: EditText
+    private lateinit var directPortInput: EditText
+    private lateinit var directCodeInput: EditText
+    /** 详情里的一行：记住几台被控端的身份 + 上一次直连失败的技术细节。 */
+    private lateinit var directIdentityInfo: TextView
 
     // 连接页控件
     private lateinit var hostInput: EditText
@@ -269,6 +267,60 @@ class MainActivity : Activity() {
 
     /** 失败时停在哪一级；成功/重连时重置。 */
     private var connectStage: ConnectStage = ConnectStage.PREPARE
+
+    /**
+     * 直连身份（每 `host:port` 一条 pin）。落盘在 SharedPreferences 的 `direct_pins`。
+     *
+     * lazy 而不是 onCreate 里赋值：`getSharedPreferences` 在 attach 之后才可用，
+     * 而字段初始化早于 onCreate。
+     */
+    private val directPins: DirectPinStore by lazy {
+        DirectPinStore(object : DirectPinStore.PinStorage {
+            private val prefs get() = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            override fun read(): String? = prefs.getString(KEY_DIRECT_PIN, null)
+            override fun write(text: String) {
+                prefs.edit().putString(KEY_DIRECT_PIN, text).apply()
+            }
+        })
+    }
+
+    /** 上一次直连失败的技术细节：主界面只放一句人话，这行进「详情」。 */
+    private var lastDirectDetail: String = ""
+
+    /**
+     * 直连这条路上会碰到的三种"外面的东西"（NYCD-163）。
+     *
+     * 为什么要有这一层：`DirectLink` 的价值是「直连绝不建信令连接」这条结构保证 ——
+     * 它只能通过这个接口拿到信令客户端，而它根本不调用 `signaling`（单测用一个
+     * 一被调用就 fail 的桩把这件事钉住）。接线散在 Activity 里的话，这条保证就退化成
+     * 「我在日志里没看到」。
+     */
+    private val connectFactory = object : DirectLink.ConnectionFactory {
+        override fun signaling(host: String, port: Int, trust: SignalingTrust): SignalingClient =
+            SignalingClient(host, port, trust)
+
+        override fun presentedPin(target: DirectAddress.Target): String =
+            DirectProbe.identity(
+                target.host,
+                target.port,
+                timeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
+            )
+
+        override fun session(
+            target: DirectAddress.Target,
+            pinHex: String,
+            pairingCode: String,
+        ): SessionChannel.Opened = SessionChannel.open(
+            // kind=host：选路层据此判「直连」，与信令 lookup 下发的宿主候选同一口径。
+            candidate = Candidate(target.host, target.port, "tcp", "host", 0),
+            configuredPins = emptyList(),
+            typedPin = pinHex,
+            fromLookup = null,
+            pairingCode = pairingCode,
+            allowPlaintext = DevTrust.allowPlaintext(),
+            directConnectTimeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
+        )
+    }
 
     // 会话页控件
     private lateinit var connectPane: View
@@ -1056,6 +1108,14 @@ class MainActivity : Activity() {
         // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
         // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
         intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
+        // 直连（NYCD-163）：`--es mode direct --es direct_host 192.168.1.10 --es direct_code ABCD-2345`。
+        // 只预填、不自动连 —— 与上面 `connect` 那条同一个规矩。
+        intent.getStringExtra("direct_host")?.let { directHostInput.setText(it) }
+        intent.getIntExtra("direct_port", 0).takeIf { it in 1..65535 }?.let {
+            directPortInput.setText(it.toString())
+        }
+        intent.getStringExtra("direct_code")?.let { directCodeInput.setText(it) }
+        if (intent.getStringExtra("direct_host") != null) switchMode(ConnectScreen.Mode.DIRECT)
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
@@ -1207,12 +1267,23 @@ class MainActivity : Activity() {
         addView(modeTagline)
 
         // ② 直连：只摆这一模式需要的三样（被控端地址 / 端口 / 配对码）。
-        // 本端今天还连不了（能力表见 docs/ui-ia.md §4），所以整组只读 ——
-        // 能改却按不动，比灰掉更容易让人以为是自己填错了。
+        // 三个都是**可编辑**的：直连的定义就是用户自己知道被控端在哪（NYCD-163）。
         directGroup = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        for (field in ConnectScreen.fieldsFor(ConnectScreen.Role.CONTROLLER, ConnectScreen.Mode.DIRECT)) {
-            readOnlyField(directGroup, field)
-        }
+        directHostInput = labeledInput(
+            directGroup,
+            ConnectScreen.Field.PEER_ADDRESS.label,
+            "被控端的地址，例如 192.168.1.10（IPv6 写 [fe80::1]）",
+        )
+        directPortInput = labeledInput(
+            directGroup,
+            ConnectScreen.Field.PEER_PORT.label,
+            ConnectScreen.Field.PEER_PORT.hint,
+        )
+        directCodeInput = labeledInput(
+            directGroup,
+            ConnectScreen.Field.PAIRING_CODE.label,
+            "被控端显示的码，例如 ABCD-2345",
+        )
         addView(directGroup)
 
         // ③ 信令服务器：服务器一行 + 配对码。
@@ -1398,6 +1469,20 @@ class MainActivity : Activity() {
             isAllCaps = false
             setOnClickListener { clearSavedSessionPin(notify = true) }
         })
+        // 直连身份的清除入口：pin 变化的错误文案把用户指到这里。
+        // 与「清除会话 pin」分开：那一条属于信令链路，这一条属于直连被控端，
+        // 合在一起清会让用户在修一台的时候顺手把另一台的记录也弄没。
+        advancedBox.addView(Button(this@MainActivity).apply {
+            text = "清除直连身份"
+            isAllCaps = false
+            setOnClickListener { clearDirectIdentities() }
+        })
+        directIdentityInfo = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        advancedBox.addView(directIdentityInfo)
         // 模拟预览是联调入口，不是用户要走的路：放进详情，主界面只留一个「连接」。
         previewButton = Button(this@MainActivity).apply {
             text = "界面预览（模拟）"
@@ -1415,6 +1500,7 @@ class MainActivity : Activity() {
 
         // 两个控件都建好之后再落状态：折叠偏好是上次退出时的那一个。
         setAdvancedOpen(loadAdvancedOpen(), persist = false)
+        renderDirectIdentityInfo()
         renderServerRow()
         renderScreen()
     }
@@ -1430,28 +1516,6 @@ class MainActivity : Activity() {
         isFocusable = true
         background = roundedBox(Color.parseColor("#21262D"))
         setOnClickListener { switchMode(mode) }
-    }
-
-    /** 只读字段：本端暂不支持的入口用它把「这一模式需要什么」摆出来，而不是给一个能改的空框。 */
-    private fun readOnlyField(parent: LinearLayout, field: ConnectScreen.Field) {
-        parent.addView(TextView(this).apply {
-            text = field.label
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-        })
-        parent.addView(EditText(this).apply {
-            hint = field.hint
-            isEnabled = false
-            isFocusable = false
-            isSingleLine = true
-            setTextColor(Color.parseColor("#6E7681"))
-            setHintTextColor(Color.parseColor("#484F58"))
-            background = roundedBox(Color.parseColor("#0D1117"))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(4), 0, dp(12)) }
-        })
     }
 
     /**
@@ -3986,6 +4050,14 @@ class MainActivity : Activity() {
         /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
         const val KEY_SESSION_PIN = "session_pin"
 
+        /**
+         * 直连身份（每 `host:port` 一条 pin，TOFU + 变了就拒绝）。
+         *
+         * 与 [KEY_TOFU] 分开：那是「这台信令服务器是谁」，这是「这台被控端是谁」；
+         * 两类记录的处置相反（前者可继续、后者必须拒绝），存在一起就会被一个清空动作一起抹掉。
+         */
+        const val KEY_DIRECT_PIN = "direct_pins"
+
         /// 上面那条 pin 属于哪个端点（host:port）。换被控端必须换 pin，对账靠它。
         const val KEY_SESSION_PIN_ADDR = "session_pin_addr"
 
@@ -4242,6 +4314,181 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 直连（不经信令）的入口：地址/端口/配对码三个框 → [DirectAddress] 校验 → [DirectLink]。
+     *
+     * 校验顺序照用户填的顺序：地址 → 端口 → 码。三处都先报错再拨号 —— 一次探测要等
+     * 2 秒超时，而「码少一位」这种事在拨号之前就能判出来。
+     */
+    private fun attemptDirectConnect(simulated: Boolean) {
+        val target = try {
+            DirectAddress.combine(directHostInput.text.toString(), directPortInput.text.toString())
+        } catch (e: DirectAddress.FormatException) {
+            showError(e.message ?: DirectAddress.expectedForm())
+            return
+        }
+        val code = ConnectCode.normalize(directCodeInput.text.toString())
+        if (code.isEmpty()) {
+            showError("请输入配对码：${ConnectCode.expectedForm()}")
+            return
+        }
+        if (!ConnectCode.isValid(code)) {
+            showError("配对码格式不对（${ConnectCode.display(code)}）：${ConnectCode.expectedForm()}")
+            return
+        }
+        directCodeInput.setText(code)
+        if (simulated) {
+            // 预览同样要有地址可显示：不静默用内置地址顶替。
+            enterSimulatedSession(target.host, target.port)
+            return
+        }
+        startDirectConnect(target, code)
+    }
+
+    /**
+     * 直连的握手线程：核实身份 → （首次）用户确认 → 建会话。
+     *
+     * 失败**不进任何重试**：直连上每一次失败都是确定的事实（地址、端口、证书、码），
+     * 重试只会把「证书变了」洗成「超时」（NYCD-34 的老病）。
+     */
+    private fun startDirectConnect(target: DirectAddress.Target, code: String) {
+        busy = true
+        errorText.visibility = View.GONE
+        connectStage = ConnectStage.PREPARE
+        connectStatus.text = ConnectProgress.progress(ConnectStage.PREPARE, target.addr)
+        connectStatus.visibility = View.VISIBLE
+        sessionEndpoint = target.addr
+        applyEffects(lifecycle.beginConnect())
+        requestNotificationPermission()
+        renderState()
+
+        Thread {
+            try {
+                val outcome = DirectLink.open(
+                    target,
+                    code,
+                    directPins,
+                    connectFactory,
+                    onStage = { stage ->
+                        setConnectStage(
+                            if (stage == DirectLink.Stage.IDENTITY) ConnectStage.IDENTITY else ConnectStage.CHANNEL,
+                            target.addr,
+                        )
+                    },
+                ) { verdict, addr ->
+                    askDirectIdentityConfirmation(verdict, addr)
+                }
+                when (outcome) {
+                    is DirectLink.Outcome.Refused ->
+                        runOnUiThread { failDirectConnect(outcome.message, outcome.detail) }
+
+                    is DirectLink.Outcome.Connected -> {
+                        val opened = outcome.opened
+                        setConnectStage(ConnectStage.FIRST_FRAME, target.addr)
+                        val echo = opened.client.startEchoLoop(
+                            onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
+                            onError = { e ->
+                                val detail = e.message ?: e.javaClass.simpleName
+                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail")
+                                runOnUiThread { if (connected) applyEffects(lifecycle.sessionDied(detail)) }
+                            },
+                        )
+                        runOnUiThread {
+                            signaling = null
+                            session = opened.client
+                            echoThread = echo
+                            attachFileTransfer(opened.client)
+                            enterRealSession(
+                                target.host,
+                                target.port,
+                                sig = null,
+                                ping = null,
+                                lookup = null,
+                                candidate = null,
+                                directOpened = opened,
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    failDirectConnect(e.message ?: e.javaClass.simpleName, DirectLink.describe(e))
+                }
+            }
+        }.apply { name = "nycdesk-direct"; isDaemon = true }.start()
+    }
+
+    /** 首次连接的确认框：显示指纹前 8 组，并明写「以后变了就拒绝」。 */
+    private fun askDirectIdentityConfirmation(
+        verdict: DirectPin.Verdict.FirstUse,
+        target: DirectAddress.Target,
+    ): Boolean {
+        if (isFinishing || isDestroyed) return false
+        val answered = CountDownLatch(1)
+        val accepted = AtomicBoolean(false)
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                answered.countDown()
+                return@runOnUiThread
+            }
+            AlertDialog.Builder(this)
+                .setTitle("首次连接 ${target.addr}")
+                .setMessage(
+                    DirectPin.firstUseMessage(target.addr, DirectPin.fingerprint(verdict.presented)),
+                )
+                .setPositiveButton("信任并连接") { _, _ ->
+                    accepted.set(true)
+                    answered.countDown()
+                }
+                .setNegativeButton("取消") { _, _ -> answered.countDown() }
+                .setOnCancelListener { answered.countDown() }
+                .show()
+        }
+        // 用户可能锁屏走开：等太久就当取消 —— 握手线程不能永远挂着。
+        answered.await(2, TimeUnit.MINUTES)
+        return accepted.get()
+    }
+
+    /** 直连失败：主界面只放一句人话，技术细节进日志与「详情」。 */
+    private fun failDirectConnect(message: String, detail: String) {
+        decoderSlot.release()
+        busy = false
+        applyEffects(lifecycle.connectFailed())
+        Log.w(TAG, "direct connect failed: $detail")
+        connectStatus.text = "失败于：${connectStage.label}"
+        connectStatus.visibility = View.VISIBLE
+        lastDirectDetail = detail
+        renderDirectIdentityInfo()
+        showError(message)
+        renderState()
+    }
+
+    /** 详情里那两行：记住几台、上次失败卡在哪。 */
+    private fun renderDirectIdentityInfo() {
+        if (!::directIdentityInfo.isInitialized) return
+        val remembered = directPins.size()
+        val head = if (remembered == 0) {
+            "直连身份：还没有记住任何被控端（第一次连接会显示证书指纹让你确认）"
+        } else {
+            "直连身份：已记住 $remembered 台被控端；身份变了会拒绝连接，只能在这里清除后重新确认"
+        }
+        directIdentityInfo.text =
+            if (lastDirectDetail.isBlank()) head else "$head\n上次失败：$lastDirectDetail"
+    }
+
+    /** 「清除直连身份」：下一次连接重新走首次确认（不是静默重新信任）。 */
+    private fun clearDirectIdentities() {
+        val count = directPins.size()
+        directPins.clear()
+        lastDirectDetail = ""
+        renderDirectIdentityInfo()
+        Toast.makeText(
+            this,
+            if (count == 0) "本来就没有记住任何直连身份" else "已清除 $count 台被控端的直连身份",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    /**
      * 连接入口：先把「一个输入框」解析成（服务器, 配对码），再走既有链路。
      *
      * 解析交给 [ConnectCode]（纯 Kotlin，三种形式 × 规范化都有单测钉住），这里只做三件事：
@@ -4251,10 +4498,11 @@ class MainActivity : Activity() {
      */
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
-        // 直连在 Android 端还没有实现（能力表见 docs/ui-ia.md §4）：这里也必须拦住，
-        // 否则 intent 的 auto_connect 之类的入口会绕过界面，去走一条不存在的分支。
-        if (selectedMode != ConnectScreen.Mode.SIGNALING) {
-            showError("本端暂不支持直连。下一步：切到「信令服务器」再连接。")
+        // 两条路在这一行分岔，之后**没有任何共用部分**：直连那条不解析 `码@服务器`、
+        // 不查服务器列表、也不建信令连接（NYCD-163）。intent 的 auto_connect 同样走这里，
+        // 于是自动化入口也无法绕开这条分岔。
+        if (selectedMode == ConnectScreen.Mode.DIRECT) {
+            attemptDirectConnect(simulated)
             return
         }
         val parsed = try {
@@ -5055,13 +5303,23 @@ class MainActivity : Activity() {
         renderFileSnapshot(FileTransferSnapshot())
     }
 
+    /**
+     * 会话已经建立：两套连接（信令 / 直连）共用这一段界面收尾。
+     *
+     * 参数可空是刻意的：直连没有信令连接、没有 lookup 回包、没有 ping 往返，
+     * 也没有候选地址。为直连另写一份「省略掉这些字段」的收尾函数，会有两份 30 行的
+     * 界面代码各自漂移 —— 而它们要摆的界面是同一块。
+     *
+     * @param directOpened 直连时的那条会话（带 SRP 结果与链路标签）；信令路径为 null。
+     */
     private fun enterRealSession(
         host: String,
         port: Int,
-        sig: SignalingClient,
-        ping: Reply.Ping,
-        lookup: Reply.Lookup,
-        candidate: Candidate,
+        sig: SignalingClient?,
+        ping: Reply.Ping?,
+        lookup: Reply.Lookup?,
+        candidate: Candidate?,
+        directOpened: SessionChannel.Opened? = null,
     ) {
         busy = false
         connected = true
@@ -5071,8 +5329,14 @@ class MainActivity : Activity() {
         applyEffects(lifecycle.sessionReady())
         connectPane.visibility = View.GONE
         enterSessionUi()
-        val rtt = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0)
-        val srpLabel = when (sig0SrpState()) {
+        val rtt = ping?.let { (it.serverAtMs - it.sentAtMs).coerceAtLeast(0) }
+        // SRP 的结果优先取这条会话自己报的（直连用这个），其次才是全局那一位（信令路径）。
+        val srpOk: Boolean? = when (val srp = directOpened?.srp) {
+            is SessionClient.SrpResult.Ok -> true
+            is SessionClient.SrpResult.Failed -> false
+            is SessionClient.SrpResult.NotRequired, null -> if (directOpened == null) sig0SrpState() else null
+        }
+        val srpLabel = when (srpOk) {
             true -> " · SRP-6a 已验"
             false -> " · SRP 失败"
             null -> ""
@@ -5081,19 +5345,34 @@ class MainActivity : Activity() {
         // 会话通道的协议版本取自这次握手的实际结果，不是写死的"TLS"字样。
         unencryptedBadge.text = sessionBadge ?: ""
         unencryptedBadge.visibility = if (sessionBadge != null) View.VISIBLE else View.GONE
-        sessionMeta.text =
-            "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
-            (sessionUdpLine?.let { " · $it" } ?: "") +
-            " · " + StunTargets.describeFallback(
+        val meta = mutableListOf("$host:$port")
+        if (sig != null) {
+            meta += "信令 TLS ${sig.negotiatedProtocol ?: "?"}"
+            sig.verifiedPin?.let { meta += "pin 已校验(${it.take(12)}…)" }
+        }
+        if (directOpened != null) {
+            meta += "直连（不经服务器）"
+            directOpened.client.verifiedPin?.let { meta += "被控端 pin 已校验(${it.take(12)}…)" }
+        }
+        lookup?.deviceId?.takeIf { it.isNotBlank() }?.let { meta += "设备 $it" }
+        val channelTarget = sessionChannelTarget.ifBlank {
+            candidate?.let { "${it.addr}:${it.port}" } ?: "$host:$port"
+        }
+        meta += "P2P $sessionTransportLabel $channelTarget"
+        rtt?.let { meta += "RTT ${it}ms" }
+        sessionUdpLine?.let { meta += it }
+        if (sig != null) {
+            meta += StunTargets.describeFallback(
                 StunTargets.candidates(endpoint?.endpoint?.stun, host), host,
-            ) +
-            "$srpLabel$identityLabel"
+            )
+        }
+        sessionMeta.text = meta.filter { it.isNotBlank() }.joinToString(" · ") + srpLabel + identityLabel
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
-        applyDisplays(lookup.displays)
+        // 直连没有 lookup，被控端的屏表由它自己上报（applyDisplays 收到空表就隐藏选择器）。
+        applyDisplays(lookup?.displays.orEmpty())
         // 信息面板要显示「被控端是谁」：完整 id 太长，面板里按短指纹显示（见 SessionInfoText）。
-        peerDeviceId = lookup.deviceId
+        peerDeviceId = lookup?.deviceId ?: ""
         session?.displayId = selectedDisplayId
         if (selectedDisplayId != 0) {
             session?.let { s -> sendControl("切目标屏") { s.requestDisplay(selectedDisplayId) } }
@@ -5110,7 +5389,11 @@ class MainActivity : Activity() {
         updateVideoPlaceholder()
         videoDiagHandler.postDelayed(videoDiagTick, VIDEO_DIAG_TICK_MS)
         renderState()
-        Toast.makeText(this, "已连接（真实握手）", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            if (directOpened != null) "已连接（直连，不经服务器）" else "已连接（真实握手）",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /**
