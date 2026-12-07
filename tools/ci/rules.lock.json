@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2ca4d83c518612b7",
-          "value": 20470,
-          "why": "NYCD-170 合并后刷新（阈值未改）"
+          "digest": "5b3b75c7c57131dd",
+          "value": 20509,
+          "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "8e28c5eb829e92ab",
-          "value": 574,
-          "why": "NYCD-170 合并后刷新（阈值未改）"
+          "digest": "0a1f1256f9bac68e",
+          "value": 431,
+          "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "21e3436522819a7f",
-          "value": 19896,
-          "why": "NYCD-170 合并后刷新（阈值未改）"
+          "digest": "dbeb337b1f7a3736",
+          "value": 20078,
+          "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "files": {
           "digest": "828bb918957379a7",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2aad6d65c647fbc0",
-          "value": "49df76a5e19db1496b7e2ef63bed115b5c5b9409e449115041b43f07df474620",
-          "why": "NYCD-170 合并后刷新（阈值未改）"
+          "digest": "79919344fe5a31a2",
+          "value": "887316ebc1729059c08b1a81ed68f53ae95416ff91aaef0b1affe474c5e8f172",
+          "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "55e6d7ab3b93029e",
-          "value": 1364655,
-          "why": "NYCD-170 合并后刷新（阈值未改）"
+          "digest": "e0d7b4943cedbc2e",
+          "value": 1367296,
+          "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
