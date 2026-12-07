@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 import java.util.concurrent.TimeUnit
 
 // NYCDesk 手机端服务器（NYCD-159）—— app 模块。
@@ -15,9 +16,36 @@ plugins {
 // 版本号的唯一真源是仓库根 VERSION：APK 的 versionName 与四个 Go 二进制的
 // main.version 都从它来。分开写两份的后果是「App 说是 0.4.1、内嵌的服务器说 0.4.0」，
 // 而升级判定正是拿这两个数比。
-val appVersion: String = File(rootProject.projectDir.parentFile.parentFile, "VERSION")
-    .takeIf { it.isFile }?.readText()?.trim()
-    ?.takeIf { it.isNotEmpty() } ?: "0.0.0-dev"
+val appVersion: String = NycdVersion.text(File(rootProject.projectDir.parentFile.parentFile, "VERSION"))
+
+/**
+ * 发布签名：从环境变量指向的 properties 文件读（键与 Android 工具链一致：
+ * storeFile / storePassword / keyAlias / keyPassword）。
+ *
+ * 三条硬规则：
+ *  - 变量没设 → release **未签名**并打一条醒目警告，**绝不退回 debug 签名**
+ *    （debug 包能被装，但钉表里没有调试证书的指纹，装上去也永远升不了级 —— 那是最坏的一种"看起来有包"）；
+ *  - 密钥与密码不进仓库、不进构建产物目录，只在这一层被读；
+ *  - properties 里的 storeFile 若是相对路径，相对该 properties 文件所在的目录解析。
+ */
+val keystorePropertiesPath: String? = System.getenv("NYCDESK_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }
+val keystoreProperties: Properties? = keystorePropertiesPath?.let { path ->
+    val file = File(path)
+    if (!file.isFile) {
+        throw GradleException("NYCDESK_KEYSTORE_PROPERTIES 指向的文件不存在：$path")
+    }
+    Properties().apply { file.inputStream().use { load(it) } }
+}
+val keystoreFile: File? = keystoreProperties?.getProperty("storeFile")?.let { raw ->
+    val candidate = File(raw)
+    if (candidate.isAbsolute) candidate else File(File(keystorePropertiesPath!!).absoluteFile.parentFile, raw)
+}
+if (keystoreProperties == null) {
+    logger.warn(
+        "!! release APK 将【未签名】：没有设置 NYCDESK_KEYSTORE_PROPERTIES。" +
+            "更新通道只认正式发布证书的指纹，未签名/debug 签名的包装上去也升不了级。",
+    )
+}
 
 android {
     namespace = "com.nycdesk.server"
@@ -29,13 +57,27 @@ android {
         // 21 是 AGP 8.x 支持的下界，也是绝大多数「还能开机」的老安卓机的下界。
         minSdk = 21
         targetSdk = 35
-        versionCode = 4
+        // versionCode 由 semver 推导（buildSrc/NycdVersion.kt）：major*10000+minor*100+patch。
+        // 系统只认这个数做"能不能装"，所以它不能靠人记着改。
+        versionCode = NycdVersion.code(appVersion)
         versionName = appVersion
+    }
+
+    signingConfigs {
+        if (keystoreProperties != null && keystoreFile != null) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

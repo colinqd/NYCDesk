@@ -1,0 +1,442 @@
+package upgradeapply
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"nycdesk/signaling/internal/upgrademanifest"
+)
+
+type fakeRunner struct {
+	calls []string
+	// fail 匹配的单元**只失败一次**：这样"升级重启失败 → 回滚重启成功"能被测到，
+	// 而"回滚时同一个单元还是起不来"由 TestApplyReportsRollbackFailure 覆盖。
+	fail     string
+	failedOn map[string]bool
+}
+
+func (f *fakeRunner) Run(_ context.Context, name string, args ...string) error {
+	line := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, line)
+	if f.fail != "" && strings.Contains(line, f.fail) {
+		if f.failedOn == nil {
+			f.failedOn = map[string]bool{}
+		}
+		if !f.failedOn[f.fail] {
+			f.failedOn[f.fail] = true
+			return fmt.Errorf("unit %s failed", f.fail)
+		}
+	}
+	return nil
+}
+
+type fakeHealth struct {
+	signalingErr error
+	entryErr     error
+	relayErr     error
+	// relayFails > 0 时前 relayFails 次 Relay 调用失败（用来区分"升级后不健康但回滚后健康"
+	// 与"回滚后仍然不健康"两种结局）。
+	relayFails int
+	relayCalls int
+}
+
+func (f *fakeHealth) Signaling(context.Context) error { return f.signalingErr }
+func (f *fakeHealth) Entry(context.Context) error     { return f.entryErr }
+func (f *fakeHealth) Relay(context.Context) error {
+	f.relayCalls++
+	if f.relayFails > 0 && f.relayCalls <= f.relayFails {
+		return f.relayErr
+	}
+	return nil
+}
+
+// makeArchive 打一个与发布脚本同构的 tarball：bin/<name> + SHA256SUMS。
+func makeArchive(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gzipWriter := gzip.NewWriter(&buffer)
+	tarWriter := tar.NewWriter(gzipWriter)
+	sums := &bytes.Buffer{}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		body := files[name]
+		if err := tarWriter.WriteHeader(&tar.Header{
+			Name: "bin/" + name, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatalf("写 tar 头失败：%v", err)
+		}
+		if _, err := tarWriter.Write(body); err != nil {
+			t.Fatalf("写 tar 体失败：%v", err)
+		}
+		digest := sha256.Sum256(body)
+		fmt.Fprintf(sums, "%s  ./bin/%s\n", hex.EncodeToString(digest[:]), name)
+	}
+	if err := tarWriter.WriteHeader(&tar.Header{
+		Name: "SHA256SUMS", Mode: 0o644, Size: int64(sums.Len()), Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatalf("写摘要文件头失败：%v", err)
+	}
+	if _, err := tarWriter.Write(sums.Bytes()); err != nil {
+		t.Fatalf("写摘要文件失败：%v", err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatalf("关闭 tar 失败：%v", err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatalf("关闭 gzip 失败：%v", err)
+	}
+	return buffer.Bytes()
+}
+
+// fixture 一套临时安装目录：三个二进制 + 假的 install-dir。
+type fixture struct {
+	root    string
+	install string
+	work    string
+	files   []File
+	archive []byte
+	current map[string]string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	install := filepath.Join(root, "signaling")
+	bin := filepath.Join(install, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("建目录失败：%v", err)
+	}
+	current := map[string]string{
+		"signaling-linux-amd64":     "old-signaling\n",
+		"muxd-linux-amd64":          "old-muxd\n",
+		"nycdesk-relay-linux-amd64": "old-relay\n",
+	}
+	files := []File{
+		{Name: "signaling-linux-amd64", Target: filepath.Join(bin, "signaling-linux-amd64"), Unit: "nycdesk-signaling"},
+		{Name: "muxd-linux-amd64", Target: filepath.Join(bin, "muxd-linux-amd64"), Unit: "nycdesk-muxd"},
+		{Name: "nycdesk-relay-linux-amd64", Target: filepath.Join(root, "nycdesk-relay"), Unit: "nycdesk-relay"},
+	}
+	for _, file := range files {
+		if err := os.WriteFile(file.Target, []byte(current[file.Name]), 0o755); err != nil {
+			t.Fatalf("写旧二进制失败：%v", err)
+		}
+	}
+	newContent := map[string][]byte{
+		"signaling-linux-amd64":     []byte("new-signaling\n"),
+		"muxd-linux-amd64":          []byte("new-muxd\n"),
+		"nycdesk-relay-linux-amd64": []byte("new-relay\n"),
+	}
+	return &fixture{
+		root: root, install: install, work: filepath.Join(install, "upgrade"),
+		files: files, archive: makeArchive(t, newContent), current: current,
+	}
+}
+
+func (f *fixture) artifact(t *testing.T) upgrademanifest.Artifact {
+	t.Helper()
+	digest := sha256.Sum256(f.archive)
+	return upgrademanifest.Artifact{
+		Platform: "linux-amd64",
+		URL:      "https://signal.example.com/upgrade/server.tar.gz",
+		SHA256:   hex.EncodeToString(digest[:]),
+		Size:     int64(len(f.archive)),
+	}
+}
+
+func (f *fixture) options(t *testing.T, runner Runner, health Health) Options {
+	t.Helper()
+	version, err := upgrademanifest.ParseVersion("0.5.0")
+	if err != nil {
+		t.Fatalf("解析版本失败：%v", err)
+	}
+	return Options{
+		Version: version, Artifact: f.artifact(t), Files: f.files, WorkDir: f.work,
+		Download: func(context.Context, string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(f.archive)), nil
+		},
+		Runner: runner, Health: health,
+	}
+}
+
+func (f *fixture) content(t *testing.T, name string) string {
+	t.Helper()
+	for _, file := range f.files {
+		if file.Name == name {
+			data, err := os.ReadFile(file.Target)
+			if err != nil {
+				t.Fatalf("读 %s 失败：%v", name, err)
+			}
+			return string(data)
+		}
+	}
+	t.Fatalf("未知文件 %s", name)
+	return ""
+}
+
+func TestApplyReplacesAndRestarts(t *testing.T) {
+	f := newFixture(t)
+	runner := &fakeRunner{}
+	result, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{}))
+	if err != nil {
+		t.Fatalf("升级应成功：%v", err)
+	}
+	if len(result.Replaced) != 3 || len(result.Restarted) != 3 {
+		t.Fatalf("替换/重启数量不对：%+v", result)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "new-") {
+			t.Fatalf("%s 没有换成新内容：%q", file.Name, got)
+		}
+	}
+	if len(runner.calls) != 3 || !strings.Contains(runner.calls[0], "systemctl restart") {
+		t.Fatalf("重启命令不对：%v", runner.calls)
+	}
+	record, present, err := Inspect(f.work)
+	if err != nil || !present || record.Phase != phaseHealthy {
+		t.Fatalf("journal 应为 healthy：present=%v phase=%s err=%v", present, record.Phase, err)
+	}
+}
+
+func TestApplyIsIdempotentWhenContentMatches(t *testing.T) {
+	f := newFixture(t)
+	// 把线上内容改成与包内一致：同一版本重跑不该重启任何单元。
+	unpack := t.TempDir()
+	if err := unpackVerified(writeTemp(t, f.archive), unpack); err != nil {
+		t.Fatalf("解包失败：%v", err)
+	}
+	for _, file := range f.files {
+		data, err := os.ReadFile(filepath.Join(unpack, "bin", file.Name))
+		if err != nil {
+			t.Fatalf("读包内文件失败：%v", err)
+		}
+		if err := os.WriteFile(file.Target, data, 0o755); err != nil {
+			t.Fatalf("覆盖线上文件失败：%v", err)
+		}
+	}
+	runner := &fakeRunner{}
+	result, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{}))
+	if err != nil {
+		t.Fatalf("重跑应成功：%v", err)
+	}
+	if !result.NoChanges || len(runner.calls) != 0 {
+		t.Fatalf("内容一致时不该替换或重启：%+v calls=%v", result, runner.calls)
+	}
+}
+
+func writeTemp(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "artifact.tar.gz")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("写临时包失败：%v", err)
+	}
+	return path
+}
+
+func TestApplyRefusesBadChecksumBeforeTouchingAnything(t *testing.T) {
+	f := newFixture(t)
+	opts := f.options(t, &fakeRunner{}, &fakeHealth{})
+	opts.Artifact.SHA256 = strings.Repeat("0", 64)
+	_, err := Apply(context.Background(), opts)
+	if !errors.Is(err, upgrademanifest.ErrBadSHA256) {
+		t.Fatalf("必须报 bad_sha256：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 在校验失败时被动过：%q", file.Name, got)
+		}
+	}
+	if _, present, _ := Inspect(f.work); present {
+		t.Fatal("校验失败不该留下 journal（那是「有升级在路上」的信号）")
+	}
+}
+
+func TestApplyRollsBackWhenRenameFails(t *testing.T) {
+	f := newFixture(t)
+	calls := 0
+	opts := f.options(t, &fakeRunner{}, &fakeHealth{})
+	realRename := os.Rename
+	opts.Rename = func(oldPath, newPath string) error {
+		calls++
+		// 第 3 次 rename = 第二个文件"放入新文件"的那一步。
+		if calls == 3 {
+			return errors.New("模拟 rename 失败")
+		}
+		return realRename(oldPath, newPath)
+	}
+	_, err := Apply(context.Background(), opts)
+	if !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("必须报已回滚：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 没有回滚：%q", file.Name, got)
+		}
+	}
+}
+
+func TestApplyRollsBackWhenRestartFails(t *testing.T) {
+	f := newFixture(t)
+	runner := &fakeRunner{fail: "nycdesk-muxd"}
+	_, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{}))
+	if !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("重启失败必须回滚：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 没有回滚：%q", file.Name, got)
+		}
+	}
+}
+
+func TestApplyRollsBackWhenHealthFails(t *testing.T) {
+	f := newFixture(t)
+	runner := &fakeRunner{}
+	_, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{relayErr: errors.New("relay 不应答"), relayFails: 1}))
+	if !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("健康检查失败必须回滚：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 没有回滚：%q", file.Name, got)
+		}
+	}
+	// 回滚也要重启一次旧版本：只把文件换回去、不重启，跑着的还是新进程。
+	if len(runner.calls) != 6 {
+		t.Fatalf("应重启两次（升级一次 + 回滚一次），实际：%v", runner.calls)
+	}
+}
+
+func TestApplyReportsUnhealthyAfterRollback(t *testing.T) {
+	f := newFixture(t)
+	// 回滚后仍然不健康：文件已经换回旧版，但服务站不起来 —— 这必须报"需要人工"，
+	// 而不是"已回滚"（后者会让运维以为故障自己好了）。
+	health := &fakeHealth{relayErr: errors.New("relay 不应答"), relayFails: 1 << 20}
+	_, err := Apply(context.Background(), f.options(t, &fakeRunner{}, health))
+	if !errors.Is(err, ErrRollbackFailed) {
+		t.Fatalf("回滚后不健康必须报 ErrRollbackFailed：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 应已恢复成旧版本：%q", file.Name, got)
+		}
+	}
+}
+
+func TestApplyReportsRollbackFailure(t *testing.T) {
+	f := newFixture(t)
+	health := &fakeHealth{relayErr: errors.New("relay 不应答"), relayFails: 1}
+	opts := f.options(t, &fakeRunner{}, health)
+	realRename := os.Rename
+	calls := 0
+	opts.Rename = func(oldPath, newPath string) error {
+		calls++
+		// 前 6 次是"备份 + 放入"三个文件；再往后的第一次 rename 就是回滚。
+		if calls == 7 {
+			return errors.New("模拟回滚 rename 失败")
+		}
+		return realRename(oldPath, newPath)
+	}
+	_, err := Apply(context.Background(), opts)
+	if !errors.Is(err, ErrRollbackFailed) {
+		t.Fatalf("回滚失败必须有独立错误：%v", err)
+	}
+	record, present, _ := Inspect(f.work)
+	if !present || record.Phase != phaseRollbackFailed {
+		t.Fatalf("journal 必须留下 rollback_failed：%+v", record)
+	}
+}
+
+func TestApplyRefusesPendingUpgrade(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(f.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJournal(f.options(t, &fakeRunner{}, &fakeHealth{}), Journal{
+		Version: "0.5.0", Phase: phaseSwapped,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Apply(context.Background(), f.options(t, &fakeRunner{}, &fakeHealth{}))
+	if !errors.Is(err, ErrPendingUpgrade) {
+		t.Fatalf("半升级态必须拒绝继续：%v", err)
+	}
+}
+
+func TestRecoverRestoresHalfSwappedState(t *testing.T) {
+	f := newFixture(t)
+	opts := f.options(t, &fakeRunner{}, &fakeHealth{})
+	// 造一个"旧文件已经被挪走、新的还没放进来"的现场（崩溃窗口）。
+	backup := filepath.Join(f.work, "rollback", "0.5.0")
+	if err := os.MkdirAll(backup, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := Journal{Version: "0.5.0", Phase: phaseSwapping}
+	for _, file := range f.files {
+		if err := os.Rename(file.Target, filepath.Join(backup, file.Name)); err != nil {
+			t.Fatal(err)
+		}
+		record.Files = append(record.Files, journalFile{
+			Name: file.Name, Target: file.Target, Backup: filepath.Join(backup, file.Name),
+			Unit: file.Unit, Swapped: false,
+		})
+	}
+	if err := writeJournal(opts, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := Recover(context.Background(), opts); err != nil {
+		t.Fatalf("恢复应成功：%v", err)
+	}
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
+			t.Fatalf("%s 没有恢复：%q", file.Name, got)
+		}
+	}
+	record, _, _ = Inspect(f.work)
+	if record.Phase != phaseRolledBack {
+		t.Fatalf("恢复后 journal 应为 rolled_back：%s", record.Phase)
+	}
+}
+
+func TestUnpackRejectsTraversalAndBadSums(t *testing.T) {
+	archive := makeArchive(t, map[string][]byte{"signaling-linux-amd64": []byte("x")})
+	dest := t.TempDir()
+	if err := unpackVerified(writeTemp(t, archive), dest); err != nil {
+		t.Fatalf("正常包应能解：%v", err)
+	}
+
+	// 路径逃逸：条目名带 ../
+	var buffer bytes.Buffer
+	gzipWriter := gzip.NewWriter(&buffer)
+	tarWriter := tar.NewWriter(gzipWriter)
+	body := []byte("evil")
+	_ = tarWriter.WriteHeader(&tar.Header{Name: "../evil", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_, _ = tarWriter.Write(body)
+	_ = tarWriter.Close()
+	_ = gzipWriter.Close()
+	if err := unpackVerified(writeTemp(t, buffer.Bytes()), t.TempDir()); !errors.Is(err, ErrUnpack) {
+		t.Fatalf("路径逃逸必须拒绝：%v", err)
+	}
+
+	// 包内摘要与 SHA256SUMS 不符。
+	archive = makeArchive(t, map[string][]byte{"signaling-linux-amd64": []byte("x")})
+	tampered := bytes.Replace(archive, []byte("x"), []byte("y"), 1)
+	if err := unpackVerified(writeTemp(t, tampered), t.TempDir()); !errors.Is(err, ErrUnpack) {
+		t.Fatalf("包内摘要不符必须拒绝：%v", err)
+	}
+}

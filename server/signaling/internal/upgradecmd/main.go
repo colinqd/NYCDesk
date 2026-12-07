@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"nycdesk/signaling/internal/pinmanifest"
+	"nycdesk/signaling/internal/upgradeapply"
 	"nycdesk/signaling/internal/upgrademanifest"
 )
 
@@ -31,6 +32,12 @@ const (
 	ExitUsage   = 2  // 参数错误
 	ExitReject  = 3  // 清单/策略拒绝（重试一万次也不会好）
 	ExitUpgrade = 10 // 有新版本（--check 专用）
+
+	// --apply 的失败分类。4 与 5 的区别是"故障自己好了"和"要人去现场"：
+	// 混成一个码，监控就分不出"看过日志就行"与"现在就得起床"。
+	ExitRolledBack     = 4 // 升级失败，已整批回滚到旧版本且旧版本健康
+	ExitRollbackFailed = 5 // 升级失败，回滚失败或回滚后仍不健康（需要人工）
+	ExitPending        = 6 // 有未完成的升级（journal 不是终态），先 --recover
 )
 
 // 本机状态类错误。与清单错误分开命名，是因为它们的处置动作不同：
@@ -270,8 +277,13 @@ func DefaultComponents(installDir, arch, muxdPath, relayPath string) []Component
 func Main(name string, args []string) int {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	apply := flags.Bool("apply", false, "下载并安装新版本（第二批实现；默认只做 --check）")
+	apply := flags.Bool("apply", false, "下载、校验、原子替换、重启并做健康检查；失败整批回滚")
 	check := flags.Bool("check", false, "只检查并报告（默认行为）")
+	recoverFlag := flags.Bool("recover", false, "把半升级态回滚到旧版本（不需要 --manifest）")
+	signalingHook := flags.String("signaling-hook", "127.0.0.1:8444", "信令健康检查地址（/healthz）")
+	entryAddr := flags.String("entry-addr", "127.0.0.1:8443", "入口端口（TCP 可连即视为活着）")
+	relayAddr := flags.String("relay-addr", "127.0.0.1:9444", "中继前导探测地址")
+	healthTimeout := flags.Duration("health-timeout", 30*time.Second, "升级后等待健康检查通过的上限")
 	manifestRef := flags.String("manifest", "", "清单地址：https://… 或本机文件路径")
 	pubPath := flags.String("pub", "/opt/nycdesk/signaling/pki/upgrade-pub.pem", "清单验签公钥（P-256 SPKI PEM）")
 	keyID := flags.String("key-id", "", "清单签发 key_id（默认取公钥的 SPKI 指纹短名不可推断，必须显式给）")
@@ -286,13 +298,64 @@ func Main(name string, args []string) int {
 	if err := flags.Parse(args); err != nil {
 		return ExitUsage
 	}
-	if *apply && *check {
-		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --check 与 --apply 只能二选一")
+	modes := 0
+	for _, selected := range []bool{*apply, *check, *recoverFlag} {
+		if selected {
+			modes++
+		}
+	}
+	if modes > 1 {
+		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --check / --apply / --recover 只能三选一")
 		return ExitUsage
 	}
-	if *apply {
-		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --apply 尚未实现（第一批只交 --check；替换/回滚在第二批）")
-		return ExitUsage
+	resolvedPlatform := *platform
+	if resolvedPlatform == "" {
+		resolvedPlatform = platformOf(runtime.GOOS, runtime.GOARCH)
+	}
+	arch := strings.TrimPrefix(resolvedPlatform, "linux-")
+	workDir := filepath.Join(*installDir, "upgrade")
+	files := []upgradeapply.File{
+		{
+			Name:   "signaling-linux-" + arch,
+			Target: filepath.Join(*installDir, "bin", "signaling-linux-"+arch),
+			Unit:   "nycdesk-signaling",
+		},
+		{Name: "muxd-linux-" + arch, Target: *muxdPath, Unit: "nycdesk-muxd"},
+		{Name: "nycdesk-relay-linux-" + arch, Target: *relayPath, Unit: "nycdesk-relay"},
+	}
+	applyOptions := func() upgradeapply.Options {
+		return upgradeapply.Options{
+			Files:         files,
+			WorkDir:       workDir,
+			Download:      upgradeapply.HTTPSource(&http.Client{Timeout: 5 * time.Minute}),
+			Runner:        upgradeapply.ExecRunner{},
+			HealthTimeout: *healthTimeout,
+			Health: upgradeapply.ProbeHealth{
+				SignalingURL: "http://" + *signalingHook + "/healthz",
+				EntryAddr:    *entryAddr,
+				RelayAddr:    *relayAddr,
+				Timeout:      *healthTimeout,
+			},
+		}
+	}
+
+	if *recoverFlag {
+		if err := upgradeapply.Recover(context.Background(), applyOptions()); err != nil {
+			fmt.Fprintf(os.Stderr, "nycdesk-upgrade: 恢复失败：%v\n", err)
+			return classifyApply(err)
+		}
+		fmt.Println("recovered=yes（已回滚到旧版本并重启）")
+		return ExitOK
+	}
+	if pending, present, err := upgradeapply.Inspect(workDir); err != nil {
+		fmt.Fprintf(os.Stderr, "nycdesk-upgrade: 读升级 journal 失败：%v\n", err)
+		return ExitRollbackFailed
+	} else if present && !upgradeapply.IsTerminal(pending.Phase) {
+		// 半升级态先于清单判定：这份 journal 说明上一次升级没走完，此时再拉一份
+		// 清单来判断"要不要升"毫无意义。处置只有两条：--recover 或人工。
+		fmt.Fprintf(os.Stderr, "PENDING: 有未完成的升级 version=%s phase=%s；"+
+			"先跑 --recover 回滚到旧版本，再重新规划升级\n", pending.Version, pending.Phase)
+		return ExitPending
 	}
 	if *manifestRef == "" {
 		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: 必须给 --manifest（清单地址）")
@@ -309,12 +372,6 @@ func Main(name string, args []string) int {
 		fmt.Fprintf(os.Stderr, "nycdesk-upgrade: 公钥不可用（%s）：%v\n", *pubPath, err)
 		return ExitReject
 	}
-	resolvedPlatform := *platform
-	if resolvedPlatform == "" {
-		resolvedPlatform = platformOf(runtime.GOOS, runtime.GOARCH)
-	}
-	arch := strings.TrimPrefix(resolvedPlatform, "linux-")
-
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	checker := Checker{
@@ -337,9 +394,31 @@ func Main(name string, args []string) int {
 		return code
 	}
 	report(result, *asJSON)
-	if result.Plan.Upgrade {
+	if !result.Plan.Upgrade {
+		return ExitOK
+	}
+	if !*apply {
 		return ExitUpgrade
 	}
+
+	options := applyOptions()
+	options.Version = result.Plan.Manifest.Version
+	options.Artifact = result.Plan.Artifact
+	if *allowDowngrade {
+		// 只在"清单低于当前"这一条上生效；签名/平台/渠道/回滚失败照样拒绝。
+		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --allow-downgrade 只影响版本比较，其余校验不变")
+	}
+	applied, err := upgradeapply.Apply(ctx, options)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "APPLY-FAILED: %v\n", err)
+		return classifyApply(err)
+	}
+	if applied.NoChanges {
+		fmt.Println("applied=no（产物与线上内容一致，未重启任何单元）")
+		return ExitOK
+	}
+	fmt.Printf("applied=yes version=%s replaced=%s restarted=%s\n",
+		result.Plan.Manifest.Version, strings.Join(applied.Replaced, ","), strings.Join(applied.Restarted, ","))
 	return ExitOK
 }
 
@@ -353,6 +432,21 @@ func platformOf(goos, goarch string) string {
 
 // classify 把错误分到"可重试"与"重试无用"两档。身份/策略类错误必须先于网络错误判断，
 // 否则它们会被退避重试洗成超时（这是本仓库踩过的坑）。
+// classifyApply 把 --apply 的失败分到 3/4/5/6。顺序很重要：
+// "回滚失败"里包着"健康检查失败"，先判最严重的那个。
+func classifyApply(err error) int {
+	switch {
+	case errors.Is(err, upgradeapply.ErrRollbackFailed),
+		errors.Is(err, upgradeapply.ErrManualRecovery):
+		return ExitRollbackFailed
+	case errors.Is(err, upgradeapply.ErrRolledBack):
+		return ExitRolledBack
+	case errors.Is(err, upgradeapply.ErrPendingUpgrade):
+		return ExitPending
+	}
+	return classify(err)
+}
+
 func classify(err error) int {
 	switch {
 	case errors.Is(err, upgrademanifest.ErrBadSignature),
@@ -397,18 +491,20 @@ func report(result Result, asJSON bool) {
 			result.Plan.Artifact.SHA256, result.Plan.Artifact.Size)
 		return
 	}
-	fmt.Printf("current_version=%s\n", result.Current)
-	for _, name := range sortedKeys(result.Components) {
-		fmt.Printf("  %-10s %s\n", name, result.Components[name])
-	}
-	fmt.Printf("manifest_version=%s channel=%s platform=%s\n",
+	// 运维在服务器上核对时只看这三行：本机是什么、清单是什么、要不要升。
+	fmt.Printf("current_version=%s    # 本机组件版本（signaling/muxd/relay，必须一致）\n", result.Current)
+	fmt.Printf("manifest_version=%s   # 清单版本 channel=%s platform=%s\n",
 		result.Plan.Manifest.Version, result.Plan.Manifest.Channel, result.Plan.Artifact.Platform)
+	available := "no"
 	if result.Plan.Upgrade {
-		fmt.Printf("upgrade_available=yes\n  artifact=%s\n  sha256=%s\n  size=%d\n",
-			result.Plan.Artifact.URL, result.Plan.Artifact.SHA256, result.Plan.Artifact.Size)
-		return
+		available = "yes"
 	}
-	fmt.Printf("upgrade_available=no（已是最新）\n")
+	fmt.Printf("upgrade_available=%s\n", available)
+	fmt.Printf("components=%s\n", jsonPairs(result.Components))
+	if result.Plan.Upgrade {
+		fmt.Printf("artifact=%s\nsha256=%s\nsize=%d\n",
+			result.Plan.Artifact.URL, result.Plan.Artifact.SHA256, result.Plan.Artifact.Size)
+	}
 }
 
 func jsonPairs(values map[string]string) string {

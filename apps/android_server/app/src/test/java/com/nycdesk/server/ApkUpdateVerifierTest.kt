@@ -79,9 +79,36 @@ class ApkUpdateVerifierTest {
     }
 
     @Test
-    fun `本仓库当前没有配置发布证书这一事实必须体现为通道关闭`() {
-        // 这条断言会随着"填了发布证书"而失效，届时必须同时改：填值是对的，删测试是错的。
-        assertTrue(ApkUpdatePolicy.pinnedSignerSha256.isEmpty())
+    fun `钉表里就是正式发布证书的指纹`() {
+        // 2026-12-07 用户批准的 nycdesk-release.jks（别名 nycdesk）。
+        // 这条断言的作用不是"记得改"，而是让"钉表被清空/被换成别的证书"在 CI 里直接红：
+        // 空表会让更新通道永远关闭，错表会让用户装不上合法更新。
+        assertEquals(
+            setOf("eaec04c88865e10272ad6a66dc06d18654d69f67a3a8dcabbd4f1f2da7d29ca6"),
+            ApkUpdatePolicy.pinnedSignerSha256,
+        )
+        assertEquals(
+            "用钉表本身去验正式证书签的包必须放行（证明钉表不是摆设）",
+            ApkVerification.Ok,
+            ApkUpdateVerifier.verify(artifact(), apkBytes, "eaec04c88865e10272ad6a66dc06d18654d69f67a3a8dcabbd4f1f2da7d29ca6"),
+        )
+    }
+
+    @Test
+    fun `内容哈希与清单一致但换了一把密钥签名仍然拒绝`() {
+        // 这条最容易漏：sha256 对得上会让人以为"包没被动过"，但签名证书才是信任锚。
+        // 攻击者完全可以把清单与产物一起换掉（清单不签在手机端验证），只有证书指纹挡得住。
+        val signedByOther = "33".repeat(32)
+        val result = ApkUpdateVerifier.verify(
+            artifact(),
+            apkBytes,
+            signedByOther,
+            setOf("44".repeat(32)),
+        )
+        val rejected = result as ApkVerification.Rejected
+        assertEquals(UpdateReasons.BAD_SIGNATURE, rejected.rejection.reason)
+        // 反过来：摘要确实是清单里那个（说明拒绝不是因为内容）。
+        assertEquals(artifact().sha256, ApkUpdateVerifier.sha256Hex(apkBytes))
     }
 
     @Test

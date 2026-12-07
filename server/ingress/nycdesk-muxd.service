@@ -29,6 +29,7 @@ ExecStart=/opt/nycdesk/muxd \
     -tunnel 127.0.0.1:9477 \
     -sni-prefix nycdesk-tunnel. \
     -relay 127.0.0.1:9444 \
+    -upgrade-dir /var/lib/nycdesk/upgrade \
     -sniff-timeout 10s \
     -dial-timeout 5s
 

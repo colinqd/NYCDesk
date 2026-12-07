@@ -38,6 +38,13 @@ object UpdateReasons {
     const val BAD_SHA256 = "bad_sha256"
     const val BAD_SIGNATURE = "bad_signature"
     const val NO_PINNED_CERT = "no_pinned_release_cert"
+
+    // 安装阶段的失败（PackageInstaller 会话）。与校验失败分开：这三条是系统/存储问题，
+    // 重试或清理空间有意义；校验失败重试一万次也不会好。
+    const val INSTALL_SESSION = "install_session_failed"
+    const val INSTALL_WRITE = "install_write_failed"
+    const val INSTALL_COMMIT = "install_commit_failed"
+    const val INSTALL_ABANDONED = "install_abandoned"
 }
 
 data class UpdateRejection(val reason: String, val detail: String)

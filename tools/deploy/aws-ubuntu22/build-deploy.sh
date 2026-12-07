@@ -148,7 +148,7 @@ for arch in $ARCHS; do
   build_one "$arch" "$INGRESS_DIR" muxd "$OUT_DIR/bin/muxd-linux-$arch" "-X main.version=$APP_VERSION"
   build_one "$arch" "$SIGNALING_DIR" relay "$OUT_DIR/bin/nycdesk-relay-linux-$arch" "-X main.version=$APP_VERSION"
   # 升级工具自己也进包：线上没有 go 工具链，缺了它就等于"只能人工 scp"。
-  build_one "$arch" "$SIGNALING_DIR" nycdesk-upgrade "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch"
+  build_one "$arch" "$SIGNALING_DIR" nycdesk-upgrade "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" "-X main.version=$APP_VERSION"
   ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" \
         "$OUT_DIR/bin/muxd-linux-$arch" "$OUT_DIR/bin/nycdesk-relay-linux-$arch" \
         "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" | sed 's/^/    /'

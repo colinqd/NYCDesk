@@ -10,13 +10,18 @@ import java.security.MessageDigest
  * 由系统在安装时强制校验，且换证书就换 applicationId 级别的身份 —— 这是唯一
  * 攻击者拿不到、也不需要联网去确认的东西。
  *
- * **空集合 = 更新通道关闭**（fail-closed）。这是刻意的：仓库里没有发布签名证书时
- * （现在的状态），任何"检查更新"都必须拒绝，而不是退化成"只要 sha256 对上就装"。
- * 出发布包时把 release keystore 的证书 SHA-256（小写 hex，与 `apksigner verify
- * --print-certs` 的输出同一算法）填进这里。
+ * **空集合 = 更新通道关闭**（fail-closed）：任何"检查更新"都必须拒绝，而不是退化成
+ * "只要 sha256 对上就装"。这条规则与"现在有没有填值"无关，测试用注入的空集合钉住它。
+ *
+ * 下面这个值是 2026-12-07 由用户批准的正式发布证书（`nycdesk-release.jks`，别名
+ * `nycdesk`）的 SHA-256。它与 `keytool -list -v` / `apksigner verify --print-certs`
+ * 打出来的证书指纹同口径，只是去掉了冒号并转小写。换证书那天这里必须同步改：
+ * 旧值留着等于让旧密钥签的包继续可装。
  */
 object ApkUpdatePolicy {
-    val pinnedSignerSha256: Set<String> = emptySet()
+    val pinnedSignerSha256: Set<String> = setOf(
+        "eaec04c88865e10272ad6a66dc06d18654d69f67a3a8dcabbd4f1f2da7d29ca6",
+    )
 }
 
 object ApkReasons {
