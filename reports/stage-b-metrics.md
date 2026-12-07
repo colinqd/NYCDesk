@@ -37,7 +37,7 @@
 
 重复 token：20078 / 1367296，重复率 **1.47%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 20509 / 余量 431，input_digest `887316ebc172`。
 
-诊断口径（额外纳入 Python 工具链）：26068 / 1462779 token，**1.78%**。
+诊断口径（额外纳入 Python 工具链）：26068 / 1465397 token，**1.78%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -73,7 +73,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/linux_media` | 48 | 6938 | 平台 |
 | `apps/android/app/src/main` | 53 | 10830 | 平台 |
 | `protocol` | 10 | 3194 | 工具/文档（不计入复用率） |
-| `tools` | 90 | 15999 | 工具/文档（不计入复用率） |
+| `tools` | 91 | 16297 | 工具/文档（不计入复用率） |
 | `tests` | 170 | 28626 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 

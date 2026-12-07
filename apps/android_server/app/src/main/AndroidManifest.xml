@@ -21,9 +21,13 @@
     <!-- allowBackup=false：应用私有目录里是**这台手机的服务器身份**（CA 私钥、中继密钥、
          设备信任记录）。搬到另一台手机上那条身份不成立，而客户端钉的正是它的指纹 ——
          备份恢复后表现是「连上了但 pin 不匹配」，排查看不出是搬家造成的。 -->
+    <!-- 与主控端同一套图标（同一个生成脚本、同一块深色底板），出处见
+         apps/desktop_ui/assets/icons/README.md。 -->
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.DarkActionBar">
 
