@@ -281,11 +281,11 @@ bool OpenOrCreate(ProviderHandle* provider, KeyHandle* key, const std::wstring& 
 
 }  // namespace
 
-namespace {
-
-}  // namespace
-
 // 本用户的应用私有目录（`%LOCALAPPDATA%\\NYCDesk`）。拿不到就返回空串，由调用方决定怎么报。
+//
+// 为什么用宽字符 API 而不是 getenv：getenv 走 ANSI 代码页，用户名里有非当前代码页的字符时
+// （中文用户名 + 英文系统）会把 %LOCALAPPDATA% 读成带 '?' 的路径，于是身份与设置都被写到
+// 一个谁也找不到的地方，而日志里一切正常。
 std::string DefaultAppDataDirectory() {
   wchar_t buffer[MAX_PATH] = {};
   const DWORD length = ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
