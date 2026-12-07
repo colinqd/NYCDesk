@@ -168,4 +168,93 @@ class ConnectProgressTest {
             ),
         )
     }
+
+    // ------------------------------------------------------------------
+    // 连接中的每个字都要对应一个事实（NYCD-167）
+    // ------------------------------------------------------------------
+
+    private fun candidate(addr: String) =
+        com.nycdesk.app.protocol.Candidate(addr = addr, port = 7812, proto = "tcp", kind = "host", priority = 100)
+
+    private fun grant() = RelayEndpoint(
+        addr = "100.27.204.28",
+        port = 8443,
+        token = "nrt1.payload.sig",
+        sessionId = "android-1764925632000",
+        expiresAtMs = 60_000,
+    )
+
+    private fun planFor(addr: String, local: List<CandidateRouting.Local>) =
+        SessionPath.plan(CandidateRouting.plan(listOf(candidate(addr)), local), grant(), 1_000L)
+
+    @Test
+    fun `跨链路候选的计划文案不许写「（直连）」`() {
+        val plan = planFor("192.168.110.228", listOf(CandidateRouting.Local("10.69.150.157", 30)))
+        val text = ConnectProgress.plannedTarget(plan)
+        assertFalse("已知不可能通时不许再写「（直连）」：$text", text.contains("（直连）"))
+        assertTrue("要说清走的是中继：$text", text.contains("中继"))
+        assertTrue("要说清为什么不能直连：$text", text.contains("不在本机网段"))
+        assertTrue("中继入口要念出来：$text", text.contains("100.27.204.28:8443"))
+    }
+
+    @Test
+    fun `同链路候选照旧写直连`() {
+        val plan = planFor("192.168.110.228", listOf(CandidateRouting.Local("192.168.110.217", 24)))
+        val text = ConnectProgress.plannedTarget(plan)
+        assertTrue("同网段是事实，可以写直连：$text", text.startsWith("192.168.110.228:7812（直连"))
+        assertTrue("有中继后备时要说明同时准备着：$text", text.contains("同时准备中继"))
+    }
+
+    @Test
+    fun `同链路且没有中继后备时只写直连`() {
+        val plan = SessionPath.plan(
+            CandidateRouting.plan(listOf(candidate("192.168.110.228")), listOf(CandidateRouting.Local("192.168.110.217", 24))),
+            null,
+            1_000L,
+        )
+        assertEquals("192.168.110.228:7812（直连）", ConnectProgress.plannedTarget(plan))
+    }
+
+    @Test
+    fun `判不出来的候选要写未确认`() {
+        val plan = planFor("desk-pc.local", listOf(CandidateRouting.Local("10.69.150.157", 30)))
+        val text = ConnectProgress.plannedTarget(plan)
+        assertTrue("判不出来不许冒充确认：$text", text.contains("未确认"))
+        assertTrue("中继必须同时准备：$text", text.contains("同时准备中继"))
+    }
+
+    @Test
+    fun `连接中同时说出两条腿`() {
+        val line = ConnectProgress.racing("192.168.110.228:7812", "100.27.204.28:8443")
+        assertTrue(line, line.contains("直连 192.168.110.228:7812"))
+        assertTrue("用户要知道中继也在准备，不是白等直连：$line", line.contains("同时准备中继 100.27.204.28:8443"))
+    }
+
+    @Test
+    fun `回落文案必须带原因`() {
+        val line = ConnectProgress.directFailed(
+            "192.168.110.228:7812",
+            "100.27.204.28:8443",
+            "java.net.SocketTimeoutException: connect timed out",
+        )
+        assertTrue("要写清哪个地址不通：$line", line.contains("直连 192.168.110.228:7812 不通"))
+        assertTrue("原因不许被吞掉：$line", line.contains("SocketTimeoutException"))
+        assertTrue("要写清切到了哪条路：$line", line.contains("已切中继 100.27.204.28:8443"))
+    }
+
+    @Test
+    fun `连上之后写实际路径与真的量到的 rtt`() {
+        assertEquals(
+            "中继那条腿的 rtt 就是信令往返（同一个入口）",
+            "已连上：中继 100.27.204.28:8443（rtt 869 ms）",
+            ConnectProgress.connectedLine(viaPunch = false, viaRelay = true, target = "100.27.204.28:8443", rttMs = 869),
+        )
+        assertEquals(
+            "打洞有自己的 RTT",
+            "已连上：打洞 192.168.110.228:56294（rtt 30 ms）",
+            ConnectProgress.connectedLine(viaPunch = true, viaRelay = false, target = "192.168.110.228:56294", rttMs = 30),
+        )
+        val direct = ConnectProgress.connectedLine(viaPunch = false, viaRelay = false, target = "192.168.110.228:7812", rttMs = null)
+        assertTrue("没有测量点就明写未测量，不许拿别的数字冒充：$direct", direct.contains("rtt 未测量"))
+    }
 }

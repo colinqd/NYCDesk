@@ -150,6 +150,71 @@ class SessionPathFallbackTest {
         }
     }
 
+    /**
+     * 跨链路候选：中继**立刻**开拨，不为打洞白等（NYCD-167）。
+     *
+     * 现场：蜂窝网 + 信令模式，被控端只公布局域网候选。旧顺序先打洞（被控端要在自己的
+     * accept 循环里跑最多 3 s），再拨直连（超时），最后才轮到中继 —— 中继那条 200 ms
+     * 就能接上的路被前面两条注定不通的腿挡了将近 6 秒。
+     *
+     * 判据落在两件事实而不是一句文案上：`punch_offer` **一次都没提交**（跨链路时打洞
+     * 只会占住被控端），以及整次建链在 1.5 秒内完成（真 TLS 经 FakeRelay）。
+     *
+     * 怎么让它红过：把 `SessionChannel.relayFirst` 改回 `open(... relay = endpoint ...)`，
+     * 提交计数变 1、耗时超过 1.5 s，两条断言同时红。
+     */
+    @Test
+    fun `跨链路候选 → 中继立刻开拨，不为打洞白等`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
+            FakeRelay(host.port).use { relay ->
+                val plan = SessionPath.Plan.RelayFirst(
+                    candidate(7812),
+                    grant(relay.port),
+                    CandidateRouting.LAN_DIAL_TIMEOUT_MS,
+                    SessionPath.REASON_CANDIDATE_UNREACHABLE,
+                )
+                val deadUdp = java.net.DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+                val deadPort = deadUdp.localPort
+                deadUdp.close()
+                val submitted = AtomicInteger()
+                val offer = punchOffer(
+                    stunTargets = listOf(PunchAddress("127.0.0.1", deadPort)),
+                    punchTimeoutMs = 2_000,
+                    stunTimeoutMs = 300,
+                    onLocalReady = { submitted.incrementAndGet() },
+                    // 给一个"可打"的对端：旧顺序下打洞会真的跑满预算，而不是 STUN 一失败就退。
+                    onProbed = { _, _ ->
+                        PunchPeer(
+                            PunchAddress("127.0.0.1", deadPort),
+                            PunchAddress("", 0),
+                            supports = true,
+                            mapping = NatMapping.Unknown,
+                        )
+                    },
+                )
+                val startedAt = System.nanoTime()
+                val opened = openOn(plan, udpOffer = offer)
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+                try {
+                    assertEquals(SessionRouteKind.RELAY, opened.route)
+                    assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
+                    assertEquals("中继必须被拨一次", 1, relay.accepted.get())
+                    assertEquals(
+                        "跨链路时不提交 punch_offer：打洞会在被控端占满一个 3 秒预算，中继就白等了",
+                        0,
+                        submitted.get(),
+                    )
+                    assertTrue(
+                        "中继接上用了 ${elapsedMs}ms：超过 1500ms 说明还在为打洞/直连白等",
+                        elapsedMs < 1_500,
+                    )
+                } finally {
+                    opened.client.close()
+                }
+            }
+        }
+    }
+
     @Test
     fun `直连 pin 不符 → 不许换中继再试`() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->

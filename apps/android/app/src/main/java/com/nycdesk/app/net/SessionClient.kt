@@ -565,7 +565,7 @@ class SessionClient(
             viaUdpPunched = false
             udpPunchRttMs = 0
             udpPathLine = null
-            establish(openTcpTransport())
+            establish(openTcpTransport(relay))
         }
     }
 
@@ -634,10 +634,38 @@ class SessionClient(
      * 为什么必须返回**同一条** socket 而不是"连两次"：中继按 (session_id, role) 把两条 TCP
      * 接起来，换一条连接等于换了一个配对槽，票据也已经用掉了。
      */
-    private fun openTransport(): Socket = udpTransport() ?: openTcpTransport()
+    private fun openTransport(): Socket = udpTransport() ?: openTcpTransport(relay)
 
-    private fun openTcpTransport(): Socket {
-        val grant = relay
+    /**
+     * 只建**传输**、不跑会话 TLS：给选路竞速用（[PathRace]）。
+     *
+     * 为什么把三段拆开（2026-12-07，NYCD-167）：竞速要的是"哪条腿先能跑字节"，而不是
+     * "哪条腿先握完手" —— 两条腿同时握手会在被控端（单线程 accept 循环）上互相挡路。
+     * 拆开之后，赢家再走 [establishOn]，会话 TLS / pin / SRP 与原来逐字节相同。
+     */
+    internal fun openLeg(leg: PathRace.Leg): Socket = when (leg) {
+        PathRace.Leg.Direct -> openTcpTransport(null)
+        PathRace.Leg.Relay -> openTcpTransport(
+            relay ?: throw IOException("这次会话没有中继授权，不能走中继"),
+        )
+        PathRace.Leg.Punch -> udpTransport() ?: throw IOException(udpFallbackLine ?: "打洞没有打通")
+    }
+
+    /** 在已经拿到的原始流上完成会话 TLS（pin 校验）与保活；竞速赢家走这里。 */
+    internal fun establishOn(raw: Socket) = establish(raw)
+
+    /**
+     * 把**另一条腿**上发生的打洞失败记到这条会话上。
+     *
+     * 为什么要搬：竞速里打洞跑在直连那个客户端实例上，赢的却可能是中继那条实例；
+     * 不搬的话 `path=udp_fallback stage=… reason=…` 会随输家一起被丢掉，界面就只剩
+     * "这次走了中继"而说不出"打洞为什么没成"（NYCD-166 那行正是用户唯一能给的信息）。
+     */
+    internal fun noteUdpFallback(line: String?) {
+        if (udpFallbackLine == null) udpFallbackLine = line
+    }
+
+    private fun openTcpTransport(grant: RelayEndpoint?): Socket {
         if (grant != null) {
             // 候选链：广告地址 → 信令入口。只信广告地址的那一版在服务端广告全局 IPv6 时
             // 直接 NoRouteToHost，而同一秒里信令经入口端口是通的（2026-12-07 现场）。

@@ -28,6 +28,79 @@ enum class ConnectStage(val label: String) {
 object ConnectProgress {
 
     /**
+     * 计划层给出的"这次连什么"那行字（连接页状态条的初值）。
+     *
+     * 为什么写在这一层（2026-12-07，NYCD-167）：这句话是**唯一**在连接过程中告诉用户
+     * "现在在拨哪条路"的地方，而它以前由 Activity 拼、没有单测。现场看到的是
+     * `正在建立会话通道：192.168.110.228:7812（直连）…` —— 一条已被判定跨链路的地址
+     * 照样写着「直连」，用户等多久都等不到画面。
+     *
+     * 现在每个后缀都对应一个**事实**：
+     *   * 「（直连）」= 本机有一块网卡与候选同网段（[CandidateRouting.Plan.directConfirmed]）；
+     *   * 「（直连未确认，同时准备中继 …）」= 判不出来（主机名），两条腿一起拨；
+     *   * 「（中继；直连不可能：候选 … 不在本机网段）」= 判定跨链路，直连一个包都不发。
+     */
+    fun plannedTarget(plan: SessionPath.Plan): String = when (plan) {
+        is SessionPath.Plan.DirectFirst -> {
+            val target = "${plan.target.addr}:${plan.target.port}"
+            val relay = plan.relayFallback
+            when {
+                relay == null && plan.directConfirmed -> "$target（直连）"
+                relay == null -> "$target（直连，未确认）"
+                plan.directConfirmed -> "$target（直连，同时准备中继 ${relay.addr}:${relay.port}）"
+                else -> "$target（直连未确认，同时准备中继 ${relay.addr}:${relay.port}）"
+            }
+        }
+        is SessionPath.Plan.RelayFirst ->
+            "${plan.endpoint.addr}:${plan.endpoint.port}（中继；直连不可能：候选 " +
+                "${plan.target.addr}:${plan.target.port} 不在本机网段）"
+        is SessionPath.Plan.Unreachable -> ""
+    }
+
+    /** 两条腿一起拨的那一刻：用户要看到"同时在准备中继"，而不是以为自己在白等直连。 */
+    fun racing(direct: String, relay: String): String =
+        "正在尝试直连 $direct、同时准备中继 $relay…"
+
+    /** 候选已判定跨链路：直连一个包都不发，中继立刻开拨。 */
+    fun relayFirst(direct: String, relay: String): String =
+        "正在准备中继 $relay（直连不可能：候选 $direct 不在本机网段）…"
+
+    /** 直连这条腿输了：原因必须原样写出来，不许只说"连接失败"。 */
+    fun directFailed(direct: String, relay: String, reason: String): String =
+        "直连 $direct 不通（${oneLine(reason)}）→ 已切中继 $relay…"
+
+    fun punchTrying(target: String): String = "正在尝试打洞（同链路最好的一条路）：$target…"
+
+    fun punchFailed(reason: String): String =
+        "打洞没成（${oneLine(reason)}）→ 改拨直连/中继…"
+
+    fun punchAfterRelayFailed(relay: String, e: Throwable): String =
+        "中继 $relay 不通（${oneLine(e.javaClass.simpleName + ": " + (e.message ?: ""))}）→ 改试打洞…"
+
+    /** 两条腿都不通：把每条腿的原因都摆出来（只写"连接失败"等于把排查工作丢回给用户）。 */
+    fun allLegsFailed(direct: String, relay: String, steps: List<String>): String =
+        "直连 $direct 与中继 $relay 都不通（${steps.joinToString("；") { oneLine(it) }}）"
+
+    /**
+     * 连上之后的那一行：**实际**走的是哪条路、rtt 是多少。
+     *
+     * rtt 只写真的量到的那个：打洞有自己的一跳 RTT；中继与信令共享入口，用信令往返；
+     * 直连在会话层没有测量点，就明写"未测量"—— 拿一个别的数字冒充它，正是这一批要修的病。
+     */
+    fun connectedLine(viaPunch: Boolean, viaRelay: Boolean, target: String, rttMs: Long?): String {
+        val path = when {
+            viaPunch -> "打洞"
+            viaRelay -> "中继"
+            else -> "直连"
+        }
+        val rtt = rttMs?.takeIf { it > 0 }?.let { "（rtt ${it} ms）" } ?: "（rtt 未测量）"
+        return "已连上：$path $target$rtt"
+    }
+
+    private fun oneLine(text: String): String =
+        text.replace('\n', ' ').replace('\r', ' ').trim()
+
+    /**
      * 身份/策略类失败的标记：这些错误**不许**被翻译成"网络不通"（NYCD-34 的老病）。
      * 调用方对它们有更精确的处置文案（清 pin、换码、点继续），这里只负责原样交还。
      */

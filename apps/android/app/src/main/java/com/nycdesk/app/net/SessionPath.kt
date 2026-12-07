@@ -49,12 +49,20 @@ object SessionPath {
             val target: Candidate,
             val relayFallback: RelayEndpoint?,
             override val dialTimeoutMs: Int,
+            /**
+             * 直连是否**已被证实**（本机有一块网卡与候选同网段）。
+             *
+             * false = 这条直连是猜的（主机名/判不出来的字面量）：中继必须同时准备起来，
+             * 界面也不许写「（直连）」—— 用户看到的每个字都要对应一个事实。
+             */
+            val directConfirmed: Boolean = true,
         ) : Plan() {
             override val candidate: Candidate get() = target
 
             override fun describe(): String =
                 "path=direct addr=${target.addr}:${target.port} " +
                     "fallback=" + if (relayFallback == null) "none" else "relay" +
+                    " confirmed=" + directConfirmed +
                     " reason=candidate-reachable"
         }
 
@@ -100,7 +108,12 @@ object SessionPath {
         val direct = !candidatePlan.relayRequired
         if (grant == null) {
             return if (direct) {
-                Plan.DirectFirst(candidate, null, candidatePlan.dialTimeoutMs)
+                Plan.DirectFirst(
+                    candidate,
+                    null,
+                    candidatePlan.dialTimeoutMs,
+                    candidatePlan.directConfirmed,
+                )
             } else {
                 // 不可达 + 没有中继：调用方要把它翻成"连同一个网络，或让被控端开中继"。
                 Plan.Unreachable(candidate, REASON_RELAY_REQUIRED_WITHOUT_GRANT)
@@ -110,7 +123,12 @@ object SessionPath {
             // 直连可用时票据只是后备：过期/缺字段的票据在**这里**就不该拦住会话，
             // 它影响的是"直连失败后还有没有第二跳"，不影响这一次能不能连上。
             val usable = grant.takeIf { !it.isExpired(nowMs) && it.isComplete }
-            return Plan.DirectFirst(candidate, usable, candidatePlan.dialTimeoutMs)
+            return Plan.DirectFirst(
+                candidate,
+                usable,
+                candidatePlan.dialTimeoutMs,
+                candidatePlan.directConfirmed,
+            )
         }
         // 只有中继一条腿：票据不可用就是明确失败，不换成一条一定不可达的直连。
         RelayPolicy.decide(grant, nowMs)
