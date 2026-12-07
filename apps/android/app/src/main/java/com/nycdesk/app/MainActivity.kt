@@ -124,6 +124,7 @@ import com.nycdesk.app.session.MediaSwitch
 import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
+import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
@@ -205,7 +206,8 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *   - 画面解码本轮做不到真实能力，UI 上显式标注 PARTIAL，不伪造成功；
  *   - "界面预览（模拟）"始终标注为模拟，不建连接、不发包；
  *   - 连接失败如实写入 errorText，不显示假的"已连接"；
- *   - 被控端 tab 仍仅置灰图标（用户指令：被控端暂不开发）。
+ *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
+ *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
 /**
  * 在异常链里找某一类原因。
@@ -226,10 +228,24 @@ private inline fun <reified T : Throwable> Throwable.findCause(): T? {
 }
 
 class MainActivity : Activity() {
-    private lateinit var tabController: TextView
-    private lateinit var tabControlled: TextView
+    private lateinit var tabController: LinearLayout
+    private lateinit var tabControlled: LinearLayout
     private lateinit var controllerPane: View
     private lateinit var controlledPane: View
+
+    // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
+    private var selectedRole = ConnectScreen.Role.CONTROLLER
+    private var selectedMode = ConnectScreen.Mode.SIGNALING
+    private val roleCards = mutableMapOf<ConnectScreen.Role, LinearLayout>()
+    private lateinit var modeDirect: TextView
+    private lateinit var modeSignaling: TextView
+    private lateinit var modeTagline: TextView
+    private lateinit var directGroup: LinearLayout
+    private lateinit var signalingGroup: LinearLayout
+    private lateinit var capabilityNotice: TextView
+    private lateinit var statusText: TextView
+    private lateinit var altButton: TextView
+    private lateinit var detailRow: LinearLayout
 
     // 连接页控件
     private lateinit var hostInput: EditText
@@ -1083,34 +1099,61 @@ class MainActivity : Activity() {
         return root
     }
 
+    /**
+     * 顶栏只写产品名。
+     *
+     * 改前这里写的是「NYCDesk · Android 主控端（真实连接）」：角色写在标题里，切换却在下面，
+     * 两个地方说同一件事，用户还得先读一遍标题才知道自己在哪。角色现在只由下面那组分段控件表达。
+     */
     private fun buildHeader(): View = TextView(this).apply {
-        text = "NYCDesk · Android 主控端（真实连接）"
+        text = "NYCDesk"
         textSize = 20f
         setTextColor(Color.parseColor("#E6EDF3"))
-        setPadding(dp(20), dp(20), dp(20), dp(12))
+        setPadding(dp(20), dp(20), dp(20), dp(8))
     }
 
+    /**
+     * 本机角色：主控端 / 被控端。
+     *
+     * 用户 2026-12-07 的原话是「分清楚主控端和被控端」。每个卡片下面那句副标题就是为此加的：
+     * 「我在控制别人」与「允许别人控制我」是同一个界面里最容易搞反的一件事，靠名字记忆不可靠。
+     */
     private fun buildTabs(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        setPadding(dp(16), 0, dp(16), dp(12))
-        tabController = tabLabel("主控端")
-        tabControlled = tabLabel("被控端（未开放）")
+        setPadding(dp(16), 0, dp(16), dp(8))
+        tabController = roleCard(ConnectScreen.Role.CONTROLLER)
+        tabControlled = roleCard(ConnectScreen.Role.CONTROLLED)
         addView(tabController, tabParams())
         addView(tabControlled, tabParams())
+    }
+
+    private fun roleCard(role: ConnectScreen.Role): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "${role.label}：${role.tagline}"
+            setOnClickListener { showRole(role) }
+        }
+        card.addView(TextView(this).apply {
+            text = role.label
+            textSize = 16f
+            setTextColor(Color.parseColor("#E6EDF3"))
+        })
+        card.addView(TextView(this).apply {
+            text = role.tagline
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(2), 0, 0)
+        })
+        roleCards[role] = card
+        return card
     }
 
     private fun tabParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
     ).apply { setMargins(0, 0, dp(8), 0) }
-
-    private fun tabLabel(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 14f
-        gravity = Gravity.CENTER
-        setPadding(dp(8), dp(12), dp(8), dp(12))
-        setTextColor(Color.parseColor("#E6EDF3"))
-        background = roundedBox(Color.parseColor("#21262D"))
-    }
 
     private fun buildControllerPane(): View {
         val scroll = ScrollView(this)
@@ -1146,39 +1189,43 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = roundedBox(Color.parseColor("#161B22"))
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        // 默认只露一个输入框（方案 §2）。地址 / 端口 / pin / 会话 pin 全部收进「高级」：
-        // 那些字段是**诊断与联调**才需要看的东西，摆在外面会让每个新用户先去理解三件他不该管的事。
-        val titleRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(
-            sectionTitle("连接到被控端"),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        advancedToggle = TextView(this@MainActivity).apply {
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8B949E"))
-            // 热区 ≥44dp：字形只有几个 dp，点得着靠的是这块最小尺寸（无障碍下限）。
-            minWidth = dp(44)
-            minHeight = dp(44)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { setAdvancedOpen(!advancedOpen) }
-        }
-        titleRow.addView(advancedToggle)
-        addView(titleRow)
 
-        // 服务器那一行：当前用哪台 + 一个入口（点开就是列表 / 添加 / 删除）。
-        // 不做成下拉框控件（Spinner 在深色主题上要另配一遍样式），一行文字 + 一个对话框足够。
+        // ① 连接方式：直连 / 信令服务器。
+        // 这两个入口**不是**同一个输入框的两种格式：直连要对方地址，信令要服务器地址。
+        // 改前只有一个输入框，用户只能靠「填的是不是 IP:端口」猜到自己在用哪条路。
+        val modeRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        modeDirect = modeChip(ConnectScreen.Mode.DIRECT)
+        modeSignaling = modeChip(ConnectScreen.Mode.SIGNALING)
+        modeRow.addView(modeDirect, tabParams())
+        modeRow.addView(modeSignaling, tabParams())
+        addView(modeRow)
+        modeTagline = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        addView(modeTagline)
+
+        // ② 直连：只摆这一模式需要的三样（被控端地址 / 端口 / 配对码）。
+        // 本端今天还连不了（能力表见 docs/ui-ia.md §4），所以整组只读 ——
+        // 能改却按不动，比灰掉更容易让人以为是自己填错了。
+        directGroup = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        for (field in ConnectScreen.fieldsFor(ConnectScreen.Role.CONTROLLER, ConnectScreen.Mode.DIRECT)) {
+            readOnlyField(directGroup, field)
+        }
+        addView(directGroup)
+
+        // ③ 信令服务器：服务器一行 + 配对码。
+        // 配对码沿用既有「一个输入框」的工作流：只输码 → 用选中的服务器；
+        // 粘贴「码@主机:端口」→ 用串里的服务器并记住它（DOC/plan/trust-bootstrap-2026-12-03.md §2）。
+        signalingGroup = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
         val serverRow = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(4))
         }
         serverRow.addView(TextView(this@MainActivity).apply {
-            text = "服务器"
+            text = ConnectScreen.Field.SERVER.label
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, 0, dp(8), 0)
@@ -1199,8 +1246,14 @@ class MainActivity : Activity() {
             serverButton,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        addView(serverRow)
+        signalingGroup.addView(serverRow)
 
+        signalingGroup.addView(TextView(this@MainActivity).apply {
+            text = ConnectScreen.Field.PAIRING_CODE.label
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(8), 0, dp(4))
+        })
         connectStringInput = EditText(this@MainActivity).apply {
             hint = "ABCD-1234 或 ABCD-1234@主机:端口"
             textSize = 18f
@@ -1213,7 +1266,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(6)) }
         }
-        addView(connectStringInput)
+        signalingGroup.addView(connectStringInput)
 
         inputHint = TextView(this@MainActivity).apply {
             text = "只输配对码 → 用上面选中的服务器；粘贴「码@主机:端口」→ 用串里的服务器，并自动记住它"
@@ -1221,17 +1274,37 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, 0, 0, dp(10))
         }
-        addView(inputHint)
+        signalingGroup.addView(inputHint)
+        addView(signalingGroup)
+
+        // ④ 能力说明：本端暂不支持时，这里说清缺什么、这次该用哪个方式（必须能照做）。
+        capabilityNotice = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#D29922"))
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, 0)
+        }
+        addView(capabilityNotice)
+
+        // ⑤ 状态区：四个状态词一套口径（未连接 / 连接中 / 已连接 / 失败）。
+        statusText = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(10), 0, 0)
+        }
+        addView(statusText)
 
         errorText = TextView(this@MainActivity).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#F85149"))
             visibility = View.GONE
+            setPadding(0, dp(4), 0, 0)
         }
         addView(errorText)
 
-        // 连接中这一行必须一直在：从按下按钮到首帧出来，用户要知道现在卡在哪一级、
-        // 连的是哪台。失败后留着最后一级，配合 errorText 一起回答「卡在探测/拨号/会话通道」。
+        // 连接进度行（NYCD-160）：从按下按钮到首帧，用户要知道现在卡在哪一级、连的是哪台；
+        // 失败后保留最后一级，与 errorText 一起回答「卡在探测/拨号/会话通道」。
+        // 与上面的四态状态行分工：那行说「处于哪个状态」，这行说「正做到哪一步」。
         connectStatus = TextView(this@MainActivity).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
@@ -1240,23 +1313,54 @@ class MainActivity : Activity() {
         }
         addView(connectStatus)
 
-        val note = TextView(this@MainActivity).apply {
-            text = "信令走 TLS 1.3：第一次连会记住这台服务器的身份，之后身份变了先提示、点「继续」即可。" +
-                "会话通道缺少身份时**不会**降级为明文"
-            textSize = 12f
-            setTextColor(Color.parseColor("#484F58"))
-            setPadding(0, 0, 0, dp(10))
-        }
-        addView(note)
-
+        // ⑥ 每屏只有一个主操作。不可用时它禁用，出路在下面的 altButton 上。
         val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
         connectButton = Button(this@MainActivity).apply { text = "连接" }
-        previewButton = Button(this@MainActivity).apply { text = "界面预览（模拟）" }
         row.addView(connectButton, btnParams())
-        row.addView(previewButton, btnParams())
         addView(row)
 
-        // ---- 高级：能手改的一切都在这儿，默认整块 GONE（不占位）----
+        altButton = TextView(this@MainActivity).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#2F81F7"))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                val plan = ConnectScreen.plan(selectedRole, selectedMode, ConnectScreen.Capability.ANDROID)
+                plan.alt?.let { switchMode(it.mode) }
+            }
+        }
+        addView(altButton)
+
+        // ⑦ 详情：pin、端点配置、诊断与「界面预览（模拟）」。默认收起，展开状态跨启动记住。
+        detailRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        detailRow.addView(TextView(this@MainActivity).apply {
+            text = "详情"
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        advancedToggle = TextView(this@MainActivity).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8B949E"))
+            // 热区 ≥44dp：字形只有几个 dp，点得着靠的是这块最小尺寸（无障碍下限）。
+            minWidth = dp(44)
+            minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setAdvancedOpen(!advancedOpen) }
+        }
+        detailRow.addView(advancedToggle)
+        addView(detailRow)
+
+        // ---- 详情：能手改的一切都在这儿，默认整块 GONE（不占位）----
         advancedBox = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, 0)
@@ -1294,15 +1398,64 @@ class MainActivity : Activity() {
             isAllCaps = false
             setOnClickListener { clearSavedSessionPin(notify = true) }
         })
+        // 模拟预览是联调入口，不是用户要走的路：放进详情，主界面只留一个「连接」。
+        previewButton = Button(this@MainActivity).apply {
+            text = "界面预览（模拟）"
+            isAllCaps = false
+        }
+        advancedBox.addView(previewButton, matchWrap())
+        advancedBox.addView(TextView(this@MainActivity).apply {
+            text = "信令走 TLS 1.3：第一次连会记住这台服务器的身份，之后身份变了先提示、点「继续」即可。" +
+                "会话通道缺少身份时**不会**降级为明文"
+            textSize = 12f
+            setTextColor(Color.parseColor("#484F58"))
+            setPadding(0, dp(10), 0, 0)
+        })
         addView(advancedBox)
 
         // 两个控件都建好之后再落状态：折叠偏好是上次退出时的那一个。
         setAdvancedOpen(loadAdvancedOpen(), persist = false)
         renderServerRow()
+        renderScreen()
+    }
+
+    /** 连接方式的一枚分段按钮。点它只改 selectedMode，具体摆什么由 renderScreen() 决定。 */
+    private fun modeChip(mode: ConnectScreen.Mode): TextView = TextView(this).apply {
+        text = mode.label
+        textSize = 15f
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(12), dp(8), dp(12))
+        minHeight = dp(44)
+        isClickable = true
+        isFocusable = true
+        background = roundedBox(Color.parseColor("#21262D"))
+        setOnClickListener { switchMode(mode) }
+    }
+
+    /** 只读字段：本端暂不支持的入口用它把「这一模式需要什么」摆出来，而不是给一个能改的空框。 */
+    private fun readOnlyField(parent: LinearLayout, field: ConnectScreen.Field) {
+        parent.addView(TextView(this).apply {
+            text = field.label
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        parent.addView(EditText(this).apply {
+            hint = field.hint
+            isEnabled = false
+            isFocusable = false
+            isSingleLine = true
+            setTextColor(Color.parseColor("#6E7681"))
+            setHintTextColor(Color.parseColor("#484F58"))
+            background = roundedBox(Color.parseColor("#0D1117"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(12)) }
+        })
     }
 
     /**
-     * 「高级」是否展开（持久化，默认收起）。
+     * 「详情」是否展开（持久化，默认收起）。
      *
      * 默认收起是这次改动的**前提**：只要地址/端口/pin 还露在外面，用户就会以为必须先填它们。
      * 错误提示 [errorText] 永远在外层可见 —— 把它也收进去等于让最该看见的那行字跟着折叠一起消失。
@@ -1323,8 +1476,8 @@ class MainActivity : Activity() {
             advancedBox.visibility = if (open) View.VISIBLE else View.GONE
         }
         if (::advancedToggle.isInitialized) {
-            advancedToggle.text = if (open) "高级 ▾" else "高级 ▸"
-            advancedToggle.contentDescription = if (open) "收起高级设置" else "展开高级设置"
+            advancedToggle.text = if (open) "详情 ▾" else "详情 ▸"
+            advancedToggle.contentDescription = if (open) "收起详情" else "展开详情"
         }
         if (persist) {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
@@ -3175,34 +3328,67 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 被控端：仅置灰图标 + 说明，本轮零开发（用户指令）。 */
+    /**
+     * 被控端：本端暂不支持（Android 没有被控端实现）。
+     *
+     * 改前这里只有一个灰图标 +「暂未开发」，用户既不知道是「没做」还是「坏了」，也不知道该去哪。
+     * 现在把它说成产品事实：缺什么、这一端能做什么、要用被控端该去哪，并给一条能点的回路。
+     * 文案与主控页的能力说明同源（[ConnectScreen]），不另写一套。
+     */
     private fun buildControlledPane(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setBackgroundColor(Color.parseColor("#0D1117"))
-        val icon = ImageView(this@MainActivity).apply {
-            setImageResource(android.R.drawable.ic_menu_camera)
-            alpha = 0.35f
-            scaleType = ImageView.ScaleType.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
-        }
-        addView(icon)
-        val title = TextView(this@MainActivity).apply {
-            text = "被控端界面"
-            textSize = 18f
+        setPadding(dp(24), dp(24), dp(24), dp(24))
+        addView(TextView(this@MainActivity).apply {
+            text = ConnectScreen.Role.CONTROLLED.label
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#E6EDF3"))
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = ConnectScreen.Role.CONTROLLED.tagline
+            textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(4), 0, dp(16))
+        })
+        val notice = ConnectScreen.plan(
+            ConnectScreen.Role.CONTROLLED,
+            ConnectScreen.Mode.DIRECT,
+            ConnectScreen.Capability.ANDROID,
+        ).notice
+        if (notice != null) {
+            addView(TextView(this@MainActivity).apply {
+                text = notice
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#D29922"))
+                setPadding(0, 0, 0, dp(12))
+            })
         }
-        addView(title)
-        val note = TextView(this@MainActivity).apply {
-            text = "暂未开发（本轮仅保留入口图标）"
+        addView(TextView(this@MainActivity).apply {
+            text = "要用被控端：在 Windows / Linux 桌面端打开「被控端」，" +
+                "再把它的地址、端口与配对码填到这台手机的主控端里。"
             textSize = 13f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#484F58"))
-            setPadding(dp(24), dp(8), dp(24), 0)
-        }
-        addView(note)
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = "回到主控端"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#2F81F7"))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            background = roundedBox(Color.parseColor("#161B22"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(16), 0, 0) }
+            setOnClickListener { showRole(ConnectScreen.Role.CONTROLLER) }
+        })
     }
 
     private fun labeledInput(parent: LinearLayout, label: String, hint: String): EditText {
@@ -3232,13 +3418,6 @@ class MainActivity : Activity() {
     private fun matchWrap(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
     )
-
-    private fun sectionTitle(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 17f
-        setTextColor(Color.parseColor("#E6EDF3"))
-        setPadding(0, 0, 0, dp(12))
-    }
 
     private fun roundedBox(color: Int): android.graphics.drawable.Drawable =
         android.graphics.drawable.GradientDrawable().apply {
@@ -3569,15 +3748,14 @@ class MainActivity : Activity() {
     // ---------- 交互 ----------
 
     private fun wireEvents() {
-        tabController.setOnClickListener { showPane(controller = true) }
-        tabControlled.setOnClickListener { showPane(controller = false) }
-
+        // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 showRole/switchMode）。
         listOf(connectStringInput, hostInput, portInput, codeInput, pinInput).forEach { field ->
             field.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     errorText.visibility = View.GONE
+                    renderStatus()
                 }
             })
         }
@@ -3846,7 +4024,7 @@ class MainActivity : Activity() {
         /// 服务器身份（TOFU）记录（JSON；[TofuStore] 是格式的唯一权威）。
         const val KEY_TOFU = "tofu_identities"
 
-        /// 连接页「高级」是否展开（默认收起：只露一个输入框）。
+        /// 连接页「详情」是否展开（默认收起：pin / 端点 / 诊断不占主界面）。
         const val KEY_ADVANCED_OPEN = "advanced_open"
 
         /// 没有服务器可连时的提示：必须同时给出两条能照着做的路。
@@ -4073,6 +4251,12 @@ class MainActivity : Activity() {
      */
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
+        // 直连在 Android 端还没有实现（能力表见 docs/ui-ia.md §4）：这里也必须拦住，
+        // 否则 intent 的 auto_connect 之类的入口会绕过界面，去走一条不存在的分支。
+        if (selectedMode != ConnectScreen.Mode.SIGNALING) {
+            showError("本端暂不支持直连。下一步：切到「信令服务器」再连接。")
+            return
+        }
         val parsed = try {
             ConnectCode.parse(connectStringInput.text.toString())
         } catch (e: ConnectCode.FormatException) {
@@ -6750,19 +6934,114 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun showPane(controller: Boolean) {
-        controllerPane.visibility = if (controller) View.VISIBLE else View.GONE
-        controlledPane.visibility = if (controller) View.GONE else View.VISIBLE
+    /** 切角色。界面只记「现在选了谁」，具体摆什么由 [renderScreen] 按 [ConnectScreen.plan] 决定。 */
+    private fun showRole(role: ConnectScreen.Role) {
+        if (selectedRole == role) return
+        selectedRole = role
+        // 换角色等于换了一整屏：上一个角色留下的失败提示不该跟着过来。
+        errorText.visibility = View.GONE
+        Log.i("NYCDESK", "role=" + role.name)
+        renderScreen()
+        renderState()
+    }
+
+    /** 切连接方式。两个方式看到的是两套字段，切换时不需要保住另一套的输入。 */
+    private fun switchMode(mode: ConnectScreen.Mode) {
+        if (selectedMode == mode) return
+        selectedMode = mode
+        errorText.visibility = View.GONE
+        Log.i("NYCDESK", "mode=" + mode.name)
+        renderScreen()
+        renderState()
+    }
+
+    /**
+     * 按「角色 × 方式」摆控件。
+     *
+     * 判断全部交给 [ConnectScreen.plan]（纯 Kotlin，有表驱动单测）；这里只执行它的结论。
+     * 为什么不在界面代码里再写一遍 if：三端要同一套结构，判断散在界面里就必然各自漂移。
+     */
+    private fun renderScreen() {
+        val plan = ConnectScreen.plan(selectedRole, selectedMode, ConnectScreen.Capability.ANDROID)
         val active = Color.parseColor("#2F81F7")
         val inactive = Color.parseColor("#21262D")
-        tabController.background = roundedBox(if (controller) active else inactive)
-        tabControlled.background = roundedBox(if (controller) inactive else active)
+        val inkActive = Color.parseColor("#E6EDF3")
+        val inkIdle = Color.parseColor("#8B949E")
+
+        if (::controllerPane.isInitialized) {
+            controllerPane.visibility =
+                if (plan.role == ConnectScreen.Role.CONTROLLER) View.VISIBLE else View.GONE
+            controlledPane.visibility =
+                if (plan.role == ConnectScreen.Role.CONTROLLER) View.GONE else View.VISIBLE
+        }
+        for (role in ConnectScreen.Role.entries) {
+            val card = roleCards[role] ?: continue
+            val on = role == plan.role
+            card.background = roundedBox(if (on) active else inactive)
+            (card.getChildAt(0) as? TextView)?.setTextColor(if (on) inkActive else inkIdle)
+            (card.getChildAt(1) as? TextView)?.setTextColor(Color.parseColor("#8B949E"))
+        }
+
+        // 方式：选中态用蓝色描出来，未选中保持灰底 —— 与角色卡片同一套视觉语言。
+        modeDirect.background = roundedBox(if (plan.mode == ConnectScreen.Mode.DIRECT) active else inactive)
+        modeSignaling.background = roundedBox(if (plan.mode == ConnectScreen.Mode.SIGNALING) active else inactive)
+        modeDirect.setTextColor(if (plan.mode == ConnectScreen.Mode.DIRECT) inkActive else inkIdle)
+        modeSignaling.setTextColor(if (plan.mode == ConnectScreen.Mode.SIGNALING) inkActive else inkIdle)
+        modeTagline.text = plan.mode.tagline
+
+        directGroup.visibility =
+            if (plan.mode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
+        signalingGroup.visibility =
+            if (plan.mode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
+
+        capabilityNotice.text = plan.notice ?: ""
+        capabilityNotice.visibility = if (plan.notice == null) View.GONE else View.VISIBLE
+
+        connectButton.text = plan.primaryLabel
+        connectButton.isEnabled = plan.primaryEnabled && !busy && !connected
+        altButton.text = plan.alt?.label ?: ""
+        altButton.visibility = if (plan.alt == null) View.GONE else View.VISIBLE
+
+        if (!plan.details) {
+            // 不可用的方式不给详情：那里只有 pin 与诊断，与「这一模式怎么连」无关。
+            setAdvancedOpen(false, persist = false)
+            detailRow.visibility = View.GONE
+        } else {
+            detailRow.visibility = View.VISIBLE
+            setAdvancedOpen(advancedOpen, persist = false)
+        }
+        renderStatus()
+    }
+
+    /** 状态区只认四个词（与三端共用的一份文案一致），颜色区分「在路上 / 好了 / 坏了」。 */
+    private fun renderStatus() {
+        val phase = when (lifecycle.phase) {
+            SessionLifecycle.Phase.CONNECTING -> ConnectScreen.Phase.CONNECTING
+            SessionLifecycle.Phase.LIVE -> ConnectScreen.Phase.CONNECTED
+            SessionLifecycle.Phase.DROPPED -> ConnectScreen.Phase.FAILED
+            SessionLifecycle.Phase.IDLE ->
+                if (::errorText.isInitialized && errorText.visibility == View.VISIBLE) {
+                    ConnectScreen.Phase.FAILED
+                } else {
+                    ConnectScreen.Phase.IDLE
+                }
+        }
+        statusText.text = ConnectScreen.statusLine(phase)
+        statusText.setTextColor(
+            Color.parseColor(
+                when (phase) {
+                    ConnectScreen.Phase.IDLE -> "#8B949E"
+                    ConnectScreen.Phase.CONNECTING -> "#2F81F7"
+                    ConnectScreen.Phase.CONNECTED -> "#3FB950"
+                    ConnectScreen.Phase.FAILED -> "#F85149"
+                },
+            ),
+        )
     }
 
     private fun renderState() {
-        connectButton.isEnabled = !busy && !connected
         previewButton.isEnabled = !busy && !connected
-        showPane(controller = true)
+        renderScreen()
         // 断线后仍停在会话页（浮层给出原因与出口）：不能因为 connected=false 就把人踢回
         // 连接页，那样「画面突然消失」正是这次要修的那类体验。
         if (!connected && lifecycle.phase != SessionLifecycle.Phase.DROPPED) {
