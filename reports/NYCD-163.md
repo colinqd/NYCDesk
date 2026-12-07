@@ -2,7 +2,7 @@
 
 ## Outcome
 
-**分支 `feat/NYCD-163-android-direct`，代码 commit `8d851034`，在其后追加基线与报告提交。未 push、未开 PR。**
+**分支 `feat/NYCD-163-android-direct`，head `cf5f4c1ff9081c4704090f8338080cd72e807603`（`8d851034` 功能 + `cf5f4c1f` 基线与报告）。未 push、未开 PR。**
 
 Android 主控端现在能**完全不经过信令服务器**连到 Windows/Linux 被控端：连接页「直连」方式填
 `被控端地址:端口 + 配对码`，先做一次只握手不建会话的 TLS 探测拿证书指纹，首次使用时弹窗确认
@@ -89,11 +89,13 @@ NYCD-161 从未合进 main**：
 ## 测试
 
 **基线（47cd57ed，本树重跑）**：`:app:testDebugUnitTest --rerun-tasks` → **988 通过 / 0 失败 / 3 跳过**（101 个测试类）。
-**最终（本分支 head）**：**1013 通过 / 0 失败 / 3 跳过**（106 个测试类，+25 条）。
+**最终（本分支 head `cf5f4c1f`，11:31 在 head 上重跑）**：**1013 通过 / 0 失败 / 3 跳过**（106 个测试类，+25 条）。
 
 ### 先红后绿：六条变异都真的红过
 
-脚本：备份 → 改源码 → 只跑对应用例 → 收集失败用例名 → 还原。原始日志在 `/c/tmp/nycd163-mut.log`。
+脚本：备份 → 改源码 → 只跑对应用例 → 收集失败用例名 → 还原。
+原始日志与脚本复制到了 Captain drive：`handoffs/NYCD-163/mutation-red.log`、`handoffs/NYCD-163/mutate.sh`
+（本机原件在 `C:/tmp/nycd163-mut.log`）。
 
 | 变异 | 变成 | 红在哪（原文） |
 |---|---|---|
@@ -127,6 +129,7 @@ NYCD-161 从未合进 main**：
 - `./verify-release-signing.sh unsigned`：产物是 `app-release-unsigned.apk`（没有 `app-release.apk`），
   构建日志有「release 产物将【未签名】」警告，`apksigner verify` → `DOES NOT VERIFY / Missing META-INF/MANIFEST.MF`。
 - 两条断言都在 `apps/android/verify-release-signing.sh` 里，`both` 一次跑完。
+  构建日志副本：`handoffs/NYCD-163/signing-signed-build.log`、`signing-unsigned-build.log`、`signing-unsigned-verify.log`。
 
 **两处「假红」，都是先修脚本再算绿**（不改判据）：
 ① apksigner 输出是「小写、无冒号」，直接比 `EA:EC:…` 必然不等 → 改成归一化后比较；
