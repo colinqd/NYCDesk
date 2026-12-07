@@ -206,6 +206,7 @@ class ControlledSettings {
     this.listenPort = kListenPortDefault,
     this.allowRemoteInput = true,
     this.allowRemoteCamera = false,
+    this.allowRemoteAudio = false,
     this.tls = SessionTlsMode.tls,
     this.pairCode = '',
     this.signalingHost = '',
@@ -254,6 +255,13 @@ class ControlledSettings {
   /// 不是给它开一个新的默认值。
   final bool allowRemoteCamera;
 
+  /// 是否允许对端打开本机麦克风，映射到宿主的 `--allow-audio`。
+  ///
+  /// 与 [allowRemoteCamera] **互不牵连**（宿主侧也是两个独立参数）：只开其中一个都是
+  /// 合法配置。默认关，理由与摄像头相同 —— 长驻被控不等于默认把隐私设备交出去；
+  /// 关闭时宿主连设备都不创建，请求得到的是 `audio_state(Denied)`。
+  final bool allowRemoteAudio;
+
   final SessionTlsMode tls;
 
   /// 配对码：空 = 每次启动由本机生成（默认）；非空 = 用这一个，方便"固定码"场景。
@@ -292,6 +300,7 @@ class ControlledSettings {
     int? listenPort,
     bool? allowRemoteInput,
     bool? allowRemoteCamera,
+    bool? allowRemoteAudio,
     SessionTlsMode? tls,
     String? pairCode,
     String? signalingHost,
@@ -306,6 +315,7 @@ class ControlledSettings {
         listenPort: listenPort ?? this.listenPort,
         allowRemoteInput: allowRemoteInput ?? this.allowRemoteInput,
         allowRemoteCamera: allowRemoteCamera ?? this.allowRemoteCamera,
+        allowRemoteAudio: allowRemoteAudio ?? this.allowRemoteAudio,
         tls: tls ?? this.tls,
         pairCode: pairCode ?? this.pairCode,
         signalingHost: signalingHost ?? this.signalingHost,
@@ -321,6 +331,7 @@ class ControlledSettings {
         'listen_port': listenPort,
         'allow_remote_input': allowRemoteInput,
         'allow_remote_camera': allowRemoteCamera,
+        'allow_remote_audio': allowRemoteAudio,
         'tls': tls.name,
         'pair_code': pairCode,
         'signaling_host': signalingHost,
@@ -337,6 +348,7 @@ class ControlledSettings {
     final Object? port = raw['listen_port'];
     final Object? input = raw['allow_remote_input'];
     final Object? cameraAllowed = raw['allow_remote_camera'];
+    final Object? audioAllowed = raw['allow_remote_audio'];
     final Object? pairCode = raw['pair_code'];
     final Object? signalingHost = raw['signaling_host'];
     final Object? signalingPort = raw['signaling_port'];
@@ -350,6 +362,9 @@ class ControlledSettings {
       allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
       allowRemoteCamera:
           cameraAllowed is bool ? cameraAllowed : defaults.allowRemoteCamera,
+      // 旧设置文件没有这个键：读不出来时按 false（fail-closed），绝不把"读不懂"当成"同意"。
+      allowRemoteAudio:
+          audioAllowed is bool ? audioAllowed : defaults.allowRemoteAudio,
       tls: SessionTlsMode.parse(raw['tls']),
       // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
       // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
@@ -381,12 +396,27 @@ class ControlledSettings {
       other.listenPort == listenPort &&
       other.allowRemoteInput == allowRemoteInput &&
       other.allowRemoteCamera == allowRemoteCamera &&
+      other.allowRemoteAudio == allowRemoteAudio &&
       other.tls == tls;
 
   @override
   int get hashCode =>
-      Object.hash(capture, fps, listenPort, allowRemoteInput, allowRemoteCamera, tls);
+      Object.hash(capture, fps, listenPort, allowRemoteInput, allowRemoteCamera,
+          allowRemoteAudio, tls);
 }
+
+/// 媒体授权那两行的标题与说明：被控页与设置页共用同一份。
+///
+/// 为什么必须是共享常量：两处各写一遍时，一处说「摄像头」另一处说「相机」、一处说清
+/// 后果另一处只说开关 —— 用户在两页看到两套规则，就不知道该信哪一套。
+const String kAllowRemoteCameraTitle = '允许主控端查看本机摄像头';
+const String kAllowRemoteCameraSubtitle =
+    '开启等于允许对方打开并看你这台电脑的摄像头。默认关闭；关闭时对方的请求会被明确拒绝'
+    '（对方看到「被控端尚未允许打开摄像头」，而不是一直转圈）。改完要重启被控才生效。';
+const String kAllowRemoteAudioTitle = '允许主控端听本机麦克风';
+const String kAllowRemoteAudioSubtitle =
+    '开启等于允许对方打开你这台电脑的麦克风并实时收听。默认关闭；关闭时对方的请求会被明确拒绝'
+    '（对方看到「被控端尚未允许打开麦克风」，而不是一直转圈）。改完要重启被控才生效。';
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
 String describeControlledQuality(ControlledSettings settings) {

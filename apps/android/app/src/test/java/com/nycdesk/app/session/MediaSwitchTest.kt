@@ -86,8 +86,30 @@ class MediaSwitchTest {
         s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         assertEquals(MediaPhase.DENIED, s.camera.phase)
         val hint = s.camera.hint()
-        assertTrue("被拒的下一步是去被控端开授权：$hint", hint.contains("--allow-camera"))
+        assertTrue(
+            "被拒的下一步是去电脑端的具体位置开授权：$hint",
+            hint.contains("电脑端") && hint.contains("被控端 → 直连 → 允许主控端查看本机摄像头"),
+        )
         assertFalse("被拒不是「再试一次」：文案里不许出现重试", s.camera.label().contains("…"))
+    }
+
+    @Test
+    fun `被拒的文案指出电脑端的具体路径，而不是让人去加命令行参数`() {
+        val camera = switches()
+        camera.toggleCamera(RecordingLink())
+        camera.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
+        assertEquals(
+            "被控端尚未允许打开摄像头：请在电脑端『被控端 → 直连 → 允许主控端查看本机摄像头』打开后重试",
+            camera.camera.hint(),
+        )
+
+        val audio = switches()
+        audio.toggleAudio(RecordingLink())
+        audio.onState(MediaKind.AUDIO, "", "Denied", "AUDIO_DENIED", "")
+        assertEquals(
+            "被控端尚未允许打开麦克风：请在电脑端『被控端 → 直连 → 允许主控端听本机麦克风』打开后重试",
+            audio.audio.hint(),
+        )
     }
 
     @Test

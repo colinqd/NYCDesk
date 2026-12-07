@@ -31,6 +31,16 @@ Future<void> _pumpPage(
   ));
 }
 
+/// 切到「信令服务器」那一组：被控页的字段按组显示，信令相关的断言必须先切过去。
+Future<void> _showSignaling(WidgetTester tester) async {
+  final Finder segment = find.byKey(const Key('controlledModeSignaling'));
+  // 页面可滚：小窗口下分段控件可能在首屏之外，先滚进来再点，别让断言去猜"它在不在视口里"。
+  await tester.ensureVisible(segment);
+  await tester.pump();
+  await tester.tap(segment);
+  await tester.pump();
+}
+
 /// 记下剪贴板写入的内容：复制按钮的价值全在"写进去的到底是什么串"，
 /// 断言按钮存在而不看内容，等于没测。
 Future<void> _captureClipboard(WidgetTester tester, void Function(String) onWrite) async {
@@ -80,14 +90,16 @@ void main() {
   });
 
   testWidgets('角色与两种方式：本页明确是「被控端」，直连与信令各写一行事实', (WidgetTester tester) async {
-    // 被控端不用分段控件：桌面宿主同时监听本机端口并（可选）注册信令，两条路同时成立。
-    // 所以这里断言的是「两条路各自的现状」，而不是一个能切换的开关。
+    // 分段控件只切「看哪一组设置」，不改变两条路同时成立这个事实：状态摘要必须一直在。
     await _pumpPage(tester, controller);
     expectKey('controlledRoleCard');
     expect(find.text('被控端'), findsWidgets);
     expect(find.text('允许别人控制我'), findsOneWidget);
+    expectKey('controlledModeDirect');
+    expectKey('controlledModeSignaling');
     expectKey('controlledRoleDirect');
     expectKey('controlledRoleSignaling');
+    expect(find.textContaining('两条路同时成立'), findsWidgets);
     expect(
       tester.widget<SelectableText>(find.byKey(const Key('controlledRoleDirect'))).data,
       contains('尚未监听'),
@@ -285,6 +297,8 @@ void main() {
     });
   });
   testWidgets('信令那一行说清楚「已注册 / 正在注册 / 未启用」', (WidgetTester tester) async {
+    // 高视口：状态卡、分段、信令组同屏，断言不会被"滚没滚到"绑架。
+    useFixedWindow(tester, const Size(1200, 2400));
     final FakeLauncher sigLauncher = FakeLauncher();
     final ControlledSessionController sigController = ControlledSessionController(
       hostInstances: FakeHostInstanceService(),
@@ -302,6 +316,8 @@ void main() {
     await process.emit('port=52001');
     await process.emit('signaling_state state=online attempt=0');
     await tester.pump();
+    // 信令那一行只活在「信令服务器」这一组里：先切组再断言。
+    await _showSignaling(tester);
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
       '信令：已注册到 100.27.204.28:8443',
@@ -331,6 +347,7 @@ void main() {
 
   testWidgets('信令只有一句话一个状态：未配置 / 注册中 / 已注册 / 已停止 互斥且逐字钉住',
       (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(1200, 2400));
     // 事故：地址兜底 `(未配置)` 与状态词各拼一段，宿主报 online 却没报地址时出现
     // 「信令：(未配置)（已注册）」。这里四种状态各断言整句，并专门断言"未配置"那句不含"已注册"。
     final FakeLauncher sigLauncher = FakeLauncher();
@@ -348,6 +365,7 @@ void main() {
     final FakeHostProcess process = sigLauncher.started.single;
     await process.emit('port=52001');
     await tester.pump();
+    await _showSignaling(tester);
 
     String line() =>
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
@@ -383,6 +401,7 @@ void main() {
     await direct.emit('port=52001');
     await direct.emit('signaling_state state=disabled');
     await tester.pump();
+    await _showSignaling(tester);
     final String disabled =
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
     expect(disabled, '信令：未启用（本次启动没挂信令，主控端只能直连）');
@@ -405,6 +424,7 @@ void main() {
     await noAddr.emit('port=52001');
     await noAddr.emit('signaling_state state=online attempt=0');
     await tester.pump();
+    await _showSignaling(tester);
     final String online =
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
     expect(online, '信令：已注册（宿主未报告服务器地址）');
@@ -573,6 +593,8 @@ void main() {
       final FakeHostProcess process = await listening(tester, lan: <String>['192.168.1.5']);
       await process.emit('signaling_state state=online attempt=0');
       await tester.pump();
+      // 「经服务器」是信令组里的事：切到那一组才该看到它。
+      await _showSignaling(tester);
 
       expect(find.text('经服务器'), findsOneWidget);
       final String route =
@@ -650,10 +672,12 @@ void main() {
       }
     }
 
-    testWidgets('「直连」有自己的区块：端口输入默认 7812，与「信令服务器」并列', (WidgetTester tester) async {
+    testWidgets('分段：默认只摆「直连」一组，端口输入默认 7812', (WidgetTester tester) async {
       await pumpDirect(tester);
+      expectKey('controlledModeSelector');
       expectKey('controlledDirectCard');
-      expectKey('controlledSignalingCard');
+      // 两组字段不同时出现：切到哪组只显示哪组的字段与状态。
+      expectNoKey('controlledSignalingCard');
       expect(find.text('直连'), findsWidgets);
       expect(find.text('信令服务器'), findsWidgets);
       expect(portField(tester).controller!.text, '7812', reason: '首次安装就该看到 7812，不是空框也不是 0');
@@ -663,6 +687,31 @@ void main() {
         contains('未报告'),
       );
       expect(find.textContaining(':0'), findsNothing);
+    });
+
+    testWidgets('切到「信令服务器」只摆那一组；两行状态摘要始终在（两条路同时成立）',
+        (WidgetTester tester) async {
+      await pumpDirect(tester, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await tester.pump();
+
+      await _showSignaling(tester);
+      expectKey('controlledSignalingCard');
+      expectNoKey('controlledDirectCard');
+      expectNoKey('controlledDirectPortField');
+      // 分段只切"看哪一组设置"，不改变两条路同时成立：摘要两行必须还在。
+      expectKey('controlledRoleDirect');
+      expectKey('controlledRoleSignaling');
+      expect(
+        tester.widget<SelectableText>(find.byKey(const Key('controlledRoleDirect'))).data,
+        contains('尚未监听'),
+      );
+
+      await tester.tap(find.byKey(const Key('controlledModeDirect')));
+      await tester.pump();
+      expectKey('controlledDirectCard');
+      expectNoKey('controlledSignalingCard');
+      expectKey('controlledRoleDirect');
+      expectKey('controlledRoleSignaling');
     });
 
     testWidgets('改端口 → 应用：写进设置，并提示下次「允许被控」才生效',
@@ -788,6 +837,72 @@ void main() {
       expect(find.text('192.168.1.5:0'), findsNothing);
       expectKey('controlledPortUnknown');
       expectNoKey('controlledCopyAddress-192.168.1.5');
+    });
+
+    testWidgets('两行媒体授权默认关，写在「直连」组里，文案与设置页同一份',
+        (WidgetTester tester) async {
+      await pumpDirect(tester);
+      expectKey('controlledAllowCameraSwitch');
+      expectKey('controlledAllowAudioSwitch');
+      expect(
+        tester.widget<SwitchListTile>(find.byKey(const Key('controlledAllowCameraSwitch'))).value,
+        isFalse,
+        reason: '长驻被控 ≠ 默认把摄像头交出去',
+      );
+      expect(
+        tester.widget<SwitchListTile>(find.byKey(const Key('controlledAllowAudioSwitch'))).value,
+        isFalse,
+        reason: '麦克风与摄像头互不牵连，但默认同样是拒绝',
+      );
+      expect(find.text(kAllowRemoteCameraTitle), findsOneWidget);
+      expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
+      expect(find.text(kAllowRemoteAudioTitle), findsOneWidget);
+      expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('controlledAllowCameraSwitch')));
+      await tester.pump();
+      expect(store.savedSettings!.controlled.allowRemoteCamera, isTrue);
+      expect(store.savedSettings!.controlled.allowRemoteAudio, isFalse,
+          reason: '开摄像头不许顺手把麦克风也开了');
+
+      await tester.tap(find.byKey(const Key('controlledAllowAudioSwitch')));
+      await tester.pump();
+      expect(store.savedSettings!.controlled.allowRemoteAudio, isTrue);
+      expect(store.savedSettings!.controlled.allowRemoteCamera, isTrue);
+    });
+
+    testWidgets('授权改动提示「重启才生效」，重启后的宿主真的带上两个放行参数',
+        (WidgetTester tester) async {
+      await listening(tester);
+      expect(launcher.argSets.single, isNot(contains('--allow-camera')));
+      expect(launcher.argSets.single, isNot(contains('--allow-audio')));
+
+      await tester.tap(find.byKey(const Key('controlledAllowCameraSwitch')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowAudioSwitch')));
+      await tester.pump();
+
+      final String notice =
+          tester.widget<Text>(find.byKey(const Key('controlledMediaRestartNotice'))).data!;
+      expect(notice, contains('下一次「允许被控」'));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('controlledMediaRestartButton')),
+          matching: find.text(kRestartNowLabel),
+        ),
+        findsOneWidget,
+        reason: '沿用 169 的「$kRestartNowLabel」，不新增第二套重启机制',
+      );
+
+      await tester.tap(find.byKey(const Key('controlledMediaRestartButton')));
+      for (int i = 0; i < 6; ++i) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(launcher.started.length, 2);
+      expect(launcher.argSets.last, contains('--allow-camera'));
+      expect(launcher.argSets.last, contains('--allow-audio'));
+      // 新宿主已经按新授权起来了，那句提示不该继续挂着。
+      expectNoKey('controlledMediaRestartNotice');
     });
   });
 }

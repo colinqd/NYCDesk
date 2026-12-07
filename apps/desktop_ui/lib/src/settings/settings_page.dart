@@ -149,19 +149,34 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_loadUnlockService());
   }
 
-  /// 别的页面（被控端）也写同一个端口字段：它写完会通过壳把新设置传进来。
-  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的端口冲回去。
-  /// 别的页面（被控端）也写同一个端口字段：它写完会通过壳把新设置传进来。
-  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的端口冲回去。
+  /// 别的页面（被控端）也写这几个字段：它写完会通过壳把新设置传进来。
+  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的冲回去。
   @override
   void didUpdateWidget(SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final int oldPort = oldWidget.initialSettings.controlled.listenPort;
-    final int newPort = widget.initialSettings.controlled.listenPort;
-    if (newPort != oldPort) {
-      _controlled = _controlled.copyWith(listenPort: newPort);
-      _listenPort.text = '$newPort';
+    final ControlledSettings oldControlled = oldWidget.initialSettings.controlled;
+    final ControlledSettings newControlled = widget.initialSettings.controlled;
+    // 被控页现在也能写这几个字段（端口 / 摄像头 / 麦克风）：不同步的话，本页副本还是旧值，
+    // 下一次保存会把那边刚打开的授权写回 false —— 用户看到的是"开了又自己关"。
+    if (newControlled.listenPort != oldControlled.listenPort) {
+      _learnControlledField(listenPort: newControlled.listenPort);
+      _listenPort.text = '${newControlled.listenPort}';
     }
+    if (newControlled.allowRemoteCamera != oldControlled.allowRemoteCamera) {
+      _learnControlledField(allowCamera: newControlled.allowRemoteCamera);
+    }
+    if (newControlled.allowRemoteAudio != oldControlled.allowRemoteAudio) {
+      _learnControlledField(allowAudio: newControlled.allowRemoteAudio);
+    }
+  }
+
+  /// 只更新从别处学到的那几位，其余保持本页正在编辑的值（用户可能刚改了一半）。
+  void _learnControlledField({int? listenPort, bool? allowCamera, bool? allowAudio}) {
+    _controlled = _controlled.copyWith(
+      listenPort: listenPort,
+      allowRemoteCamera: allowCamera,
+      allowRemoteAudio: allowAudio,
+    );
   }
 
   @override
@@ -1162,17 +1177,24 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: (bool value) =>
               setState(() => _controlled = _controlled.copyWith(allowRemoteInput: value)),
         ),
+        // 标题与说明与被控页共用常量：两处各写一套时，用户会看到两套规则。
         SwitchListTile(
           key: const Key('settingsAllowCameraSwitch'),
           contentPadding: EdgeInsets.zero,
-          title: const Text('允许远程查看本机摄像头'),
-          subtitle: const Text(
-            '开启等于允许对端打开并看你这台电脑的摄像头。默认关闭；关闭时对方请求会被明确拒绝'
-            '（对方看到「对方未允许打开摄像头」，而不是一直转圈）',
-          ),
+          title: const Text(kAllowRemoteCameraTitle),
+          subtitle: const Text(kAllowRemoteCameraSubtitle),
           value: _controlled.allowRemoteCamera,
           onChanged: (bool value) =>
               setState(() => _controlled = _controlled.copyWith(allowRemoteCamera: value)),
+        ),
+        SwitchListTile(
+          key: const Key('settingsAllowAudioSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text(kAllowRemoteAudioTitle),
+          subtitle: const Text(kAllowRemoteAudioSubtitle),
+          value: _controlled.allowRemoteAudio,
+          onChanged: (bool value) =>
+              setState(() => _controlled = _controlled.copyWith(allowRemoteAudio: value)),
         ),
         SwitchListTile(
           key: const Key('settingsTlsSwitch'),

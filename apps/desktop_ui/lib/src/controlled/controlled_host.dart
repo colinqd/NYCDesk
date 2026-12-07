@@ -369,8 +369,14 @@ List<String> controlledHostArguments({
   if (settings.allowRemoteCamera) {
     // 摄像头默认拒绝（宿主侧 --allow-camera 是唯一放行入口）。这里是把用户的
     // 显式同意传过去；不加这一条时宿主回 session.camera_state(denied)，
-    // 主控端会看到「对方未允许打开摄像头」。
+    // 主控端会看到「被控端尚未允许打开摄像头」。
     arguments.add('--allow-camera');
+  }
+  // 麦克风与摄像头各管各的：宿主侧是两个独立参数，只开一个都是合法配置。
+  // 这里漏掉时宿主会打 audio_authorization=denied，界面却无从打开 —— 所以开关与参数
+  // 必须在同一条单测里逐一对应。
+  if (settings.allowRemoteAudio) {
+    arguments.add('--allow-audio');
   }
   if (!settings.allowRemoteInput) {
     arguments.add('--no-input');
