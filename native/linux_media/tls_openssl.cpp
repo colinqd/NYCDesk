@@ -26,8 +26,13 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -36,6 +41,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/crypto/secure_file.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
@@ -605,7 +611,8 @@ class OpenSslServerProvider final : public TlsServerProvider {
 
 // 自签身份：进程内生成 EC P-256 证书。私钥只在本进程内存里（与 Windows 侧的
 // 「进程内一次性自签」同口径：开发/自动化用，不是部署身份）。
-bool BuildSelfSignedIdentity(EVP_PKEY** out_key, X509** out_cert) {
+bool BuildSelfSignedIdentity(const char* subject_cn, long validity_days, EVP_PKEY** out_key,
+                             X509** out_cert) {
   EVP_PKEY* key = EVP_EC_gen("P-256");
   if (key == nullptr) {
     return false;
@@ -617,11 +624,11 @@ bool BuildSelfSignedIdentity(EVP_PKEY** out_key, X509** out_cert) {
   }
   ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
   X509_gmtime_adj(X509_getm_notBefore(cert), 0);
-  X509_gmtime_adj(X509_getm_notAfter(cert), 60L * 60L * 24L * 365L);
+  X509_gmtime_adj(X509_getm_notAfter(cert), 60L * 60L * 24L * validity_days);
   X509_set_pubkey(cert, key);
   X509_NAME* name = X509_get_subject_name(cert);
   X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                             reinterpret_cast<const unsigned char*>("nycdesk-session"), -1, -1, 0);
+                             reinterpret_cast<const unsigned char*>(subject_cn), -1, -1, 0);
   X509_set_issuer_name(cert, name);
   if (X509_sign(cert, key, EVP_sha256()) == 0) {
     X509_free(cert);
@@ -670,6 +677,180 @@ bool LoadPfxIdentity(const std::string& path, const std::string& password, EVP_P
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 持久身份（NYCD-171）：`<base>.pfx`（PKCS#12，证书+私钥，文件 0600）
+// ---------------------------------------------------------------------------
+//
+// 与 Windows 侧**同一个文件格式、同一条纪律**，理由：
+//   1. 首次启动生成并落盘，之后复用同一份 —— pin 跨重启不变，主控端的 TOFU 判据才成立；
+//   2. 文件不自洽（解析失败/公私钥不配对/自签名无效/已过期）一律**失败**，
+//      绝不静默重建：静默重建 = 悄悄换身份，主控端会把它判成攻击；
+//   3. 文件里就有私钥，所以边界是文件权限（Linux 0600 / Windows DACL），读回时过宽就收窄，
+//      收不窄就失败。
+//
+// 为什么是 PFX 而不是 PEM 证书 + PEM 私钥：两个平台要能用**同一个备份/删除动作**处置身份，
+// 而"备份哪两个文件、哪个丢了算半套"是用户最容易做错的一步。代价必须说清楚：私钥因此
+// 变成可导出的（文件里就有），保护边界从内核级"不可导出"降为文件权限 —— 这是持久身份
+// 必须落盘时的必然取舍。
+
+std::string StoredIdentityPfxPath(const std::string& base_path) { return base_path + ".pfx"; }
+
+bool MakeParentDirectory(const std::string& path, std::string* error) {
+  std::filesystem::path parent = std::filesystem::path(path).parent_path();
+  if (parent.empty()) {
+    return true;
+  }
+  std::error_code code;
+  std::filesystem::create_directories(parent, code);
+  if (code) {
+    if (error != nullptr) {
+      *error = "无法创建身份目录 " + parent.u8string() + "：" + code.message();
+    }
+    return false;
+  }
+  return true;
+}
+
+// 身份文件里就装着私钥：0600 是边界本身（与本机设备身份的文件口径一致）。
+// 过宽就收窄（老版本/手工拷贝留下的），收不窄就失败 —— 读得到但别人也读得到不是可用性问题。
+bool EnforceIdentityPermissions(const std::string& path, std::string* error) {
+  struct stat info;
+  if (::stat(path.c_str(), &info) != 0) {
+    if (error != nullptr) {
+      *error = "stat 身份文件失败：" + path;
+    }
+    return false;
+  }
+  if ((info.st_mode & 0777) == 0600) {
+    return true;
+  }
+  if (::chmod(path.c_str(), 0600) != 0) {
+    if (error != nullptr) {
+      *error = "身份文件权限过宽且无法收窄到 0600：" + path;
+    }
+    return false;
+  }
+  return true;
+}
+
+// 证书+私钥一起写成 PKCS#12，口令为空（保护边界是文件权限，见上）。
+bool SaveIdentityPfx(const std::string& path, EVP_PKEY* key, X509* cert, std::string* error) {
+  PKCS12* pfx = PKCS12_create(nullptr, "NYCDesk Host", key, cert, nullptr, 0, 0, 0, 0, 0);
+  if (pfx == nullptr) {
+    if (error != nullptr) {
+      *error = "封装身份文件失败（PKCS12_create）";
+    }
+    return false;
+  }
+  unsigned char* der = nullptr;
+  const int length = i2d_PKCS12(pfx, &der);
+  PKCS12_free(pfx);
+  if (length <= 0 || der == nullptr) {
+    if (error != nullptr) {
+      *error = "序列化身份文件失败（i2d_PKCS12）";
+    }
+    return false;
+  }
+  const Status written =
+      crypto::WriteFileAtomically(path, std::string(reinterpret_cast<const char*>(der),
+                                                    static_cast<std::size_t>(length)));
+  OPENSSL_free(der);
+  if (!IsOk(written)) {
+    if (error != nullptr) {
+      *error = "身份文件写盘失败（" + path + "）：" + StatusName(written) + "；检查目录权限后重启";
+    }
+    return false;
+  }
+  return true;
+}
+
+// 返回 false 时 error 里是**可处置**的原因（备份/删除哪一个文件），调用方原样交给用户。
+bool LoadStoredIdentity(const std::string& base_path, EVP_PKEY** out_key, X509** out_cert,
+                        bool* created, std::string* error) {
+  if (created != nullptr) {
+    *created = false;
+  }
+  const std::string pfx_path = StoredIdentityPfxPath(base_path);
+  if (!MakeParentDirectory(pfx_path, error)) {
+    return false;
+  }
+  // 跨进程互斥：两个宿主同时首次启动时，谁先建谁就是身份，另一个必须用同一份，
+  // 不能各生成一把钥匙然后互相覆盖（那样盘上会留下一个必然失败的坏文件）。
+  crypto::FileLock lock;
+  const Status locked = lock.Acquire(base_path + ".lock", 5000);
+  if (!IsOk(locked)) {
+    if (error != nullptr) {
+      *error = "拿不到身份文件锁（" + base_path + ".lock）：" + StatusName(locked);
+    }
+    return false;
+  }
+
+  struct stat info;
+  const bool exists = ::stat(pfx_path.c_str(), &info) == 0;
+  if (!exists) {
+    EVP_PKEY* key = nullptr;
+    X509* cert = nullptr;
+    if (!BuildSelfSignedIdentity("NYCDesk Host", 3650, &key, &cert)) {
+      if (error != nullptr) {
+        *error = "生成本机会话身份失败（OpenSSL 无法生成 EC P-256 自签证书）";
+      }
+      return false;
+    }
+    const bool saved = SaveIdentityPfx(pfx_path, key, cert, error);
+    EVP_PKEY_free(key);
+    X509_free(cert);
+    if (!saved) {
+      if (error != nullptr) {
+        *error = "身份文件落盘失败（" + pfx_path + "）；检查目录权限后重启";
+      }
+      return false;
+    }
+    // 写完再读回来：落盘的文件本身必须能被同一套加载路径读出来，否则"写成功、下次起不来"
+    // 会在下一次启动才暴露。
+    if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert)) {
+      if (error != nullptr) {
+        *error = "身份文件写完后读回失败（" + pfx_path + "）；备份后删掉它重启会重新生成";
+      }
+      return false;
+    }
+    if (created != nullptr) {
+      *created = true;
+    }
+  } else if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert)) {
+    if (error != nullptr) {
+      *error = "会话身份文件不可用（" + pfx_path +
+               "）：文件损坏或不是 PKCS#12；备份后删掉它重启才会生成新身份（主控端需重新确认指纹）";
+    }
+    return false;
+  }
+
+  EVP_PKEY* public_key = X509_get0_pubkey(*out_cert);
+  if (!EnforceIdentityPermissions(pfx_path, error) || public_key == nullptr ||
+      X509_verify(*out_cert, public_key) != 1) {
+    if (error != nullptr && error->empty()) {
+      *error = "身份证书的自签名验不过（文件被改动或写坏了）：" + pfx_path + "；备份后删掉它重启才会生成新身份";
+    }
+    EVP_PKEY_free(*out_key);
+    X509_free(*out_cert);
+    *out_key = nullptr;
+    *out_cert = nullptr;
+    return false;
+  }
+  if (X509_cmp_current_time(X509_get0_notAfter(*out_cert)) < 0) {
+    if (error != nullptr) {
+      *error = "身份证书已过期：" + pfx_path + "；删掉它重启会生成新身份（主控端需重新确认指纹）";
+    }
+    EVP_PKEY_free(*out_key);
+    X509_free(*out_cert);
+    *out_key = nullptr;
+    *out_cert = nullptr;
+    return false;
+  }
+  return true;
+}
+
+
 class OpenSslServerIdentity final : public TlsServerIdentity {
  public:
   OpenSslServerIdentity() = default;
@@ -688,12 +869,35 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
     }
   }
 
-  Status Load(const TlsServerIdentityOptions& options) {
-    const bool loaded = options.pfx_path.empty()
-                            ? BuildSelfSignedIdentity(&key_, &cert_)
-                            : LoadPfxIdentity(options.pfx_path, options.pfx_password, &key_, &cert_);
-    if (!loaded) {
-      return Status::IoError;
+  Status Load(const TlsServerIdentityOptions& options, TlsServerIdentityInfo* info) {
+    bool loaded = false;
+    if (!options.pfx_path.empty()) {
+      loaded = LoadPfxIdentity(options.pfx_path, options.pfx_password, &key_, &cert_);
+      if (!loaded) {
+        if (info != nullptr) {
+          info->error = "读取 PKCS#12 失败（密码错或文件不是 PKCS#12）：" + options.pfx_path;
+        }
+        return Status::InvalidArgument;
+      }
+    } else if (!options.stored_identity_path.empty()) {
+      bool created = false;
+      std::string error;
+      loaded = LoadStoredIdentity(options.stored_identity_path, &key_, &cert_, &created, &error);
+      if (!loaded) {
+        if (info != nullptr) {
+          info->error = error;
+        }
+        return Status::InvalidArgument;
+      }
+      if (info != nullptr) {
+        info->created_first_time = created;
+        info->identity_file = StoredIdentityPfxPath(options.stored_identity_path);
+      }
+    } else {
+      loaded = BuildSelfSignedIdentity("nycdesk-session", 365, &key_, &cert_);
+      if (!loaded) {
+        return Status::IoError;
+      }
     }
     std::string pin;
     if (!SpkiPinOfCert(cert_, &pin)) {
@@ -753,17 +957,38 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
 
 }  // namespace
 
-Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out) {
+Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out,
+                                TlsServerIdentityInfo* info) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   *out = nullptr;
+  if (info != nullptr) {
+    *info = TlsServerIdentityInfo();
+  }
   std::unique_ptr<OpenSslServerIdentity> identity(new OpenSslServerIdentity());
-  const Status loaded = identity->Load(options);
+  const Status loaded = identity->Load(options, info);
   if (!IsOk(loaded)) {
     return loaded;
   }
   *out = identity.release();
+  return Status::Ok;
+}
+
+Status DeleteStoredTlsIdentity(const std::string& base_path, std::string* error) {
+  if (base_path.empty()) {
+    if (error != nullptr) {
+      *error = "身份路径为空";
+    }
+    return Status::InvalidArgument;
+  }
+  const std::string pfx_path = StoredIdentityPfxPath(base_path);
+  if (::unlink(pfx_path.c_str()) != 0 && errno != ENOENT) {
+    if (error != nullptr) {
+      *error = "删除身份文件失败：" + pfx_path;
+    }
+    return Status::IoError;
+  }
   return Status::Ok;
 }
 

@@ -38,7 +38,7 @@ class SchannelServerIdentity final : public TlsServerIdentity {
   ~SchannelServerIdentity() override;
 
   // 返回 Failed/InvalidArgument 时对象自毁，调用方不必 Close。
-  Status Load(const TlsServerIdentityOptions& options);
+  Status Load(const TlsServerIdentityOptions& options, TlsServerIdentityInfo* info);
 
   std::string_view SpkiPin() const override { return pin_; }
 
@@ -53,8 +53,8 @@ class SchannelServerIdentity final : public TlsServerIdentity {
   Status ComputePin();
   PCCERT_CONTEXT cert() const { return pfx_cert_ != nullptr ? pfx_cert_ : ephemeral_.certificate(); }
 
-  tls_core::EphemeralIdentity ephemeral_;  // 自签路径的身份（PFX 路径为空）
-  PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书（容器属部署方，析构不删）
+  tls_core::EphemeralIdentity ephemeral_;  // 一次性自签路径的身份（默认，开发/测试）
+  PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书（容器由导入方/部署方持有）
   std::string pin_;
   std::string required_client_pin_;
 };

@@ -85,6 +85,8 @@ add_library(nycdesk_common STATIC
   # 分级发送队列：host/client 两个薄壳的发送路径都经过它，少这一行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/transport/send_queue.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/session_tls.cpp
+  # 持久身份文件的路径/落盘/删除（NYCD-171）：宿主两个平台共用，少这行就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/transport/stored_identity_file.cpp
   # 传输契约的唯一实现：OpenListener/Dial/Socket/Listener 的契约逻辑（与 Linux 共用一份），
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
@@ -575,6 +577,19 @@ target_include_directories(selfsigned_cert_test PRIVATE ${NYCDESK_COMMON_INCLUDE
 target_compile_options(selfsigned_cert_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(selfsigned_cert_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME selfsigned_cert COMMAND selfsigned_cert_test)
+
+# 持久会话身份（NYCD-171）：同一份文件 → 同一个 SPKI；损坏/半套文件 → 明确失败且不重建；
+# 只有显式重置之后才允许生成新身份。跨进程那半边由 reports/NYCD-171.md 的宿主两次启动钉住，
+# 这里钉的是同进程下的加载/拒绝/清理语义（MSVC /W4 /WX 与产品身份代码同一条构建）。
+# 源文件放在 tests/native/（与其它跨平台用例同一处）：用例只用公共契约
+# （CreateTlsServerIdentity + stored_identity_path），不碰平台私有头；放进平台目录会让
+# boundary 的平台 LOC 预算替"身份存储"这件事买单。
+add_executable(stored_identity_test ${NYCDESK_TEST_DIR}/stored_identity_test.cpp)
+target_include_directories(stored_identity_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}
+  ${NYCDESK_TEST_DIR})
+target_compile_options(stored_identity_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(stored_identity_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME stored_identity COMMAND stored_identity_test)
 
 # ---------------------------------------------------------------------------
 # 会话通道 TLS（P2P 加密）：host_runner + client_runner + 真 Schannel 的进程内回环

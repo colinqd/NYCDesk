@@ -46,7 +46,9 @@ class EphemeralIdentity {
   EphemeralIdentity& operator=(const EphemeralIdentity&) = delete;
 
   // subject_cn 形如 L"CN=NYCDesk Session"；container_name 必须进程内唯一（析构即删）。
-  bool Create(const wchar_t* subject_cn, const std::wstring& container_name);
+  // validity_days：证书有效期。持久身份的证书要活过很多次重启（3650），一次性身份 1 天。
+  bool Create(const wchar_t* subject_cn, const std::wstring& container_name,
+              DWORD validity_days = 1);
 
   PCCERT_CONTEXT certificate() const { return cert_; }
 
@@ -55,6 +57,17 @@ class EphemeralIdentity {
   NCRYPT_KEY_HANDLE key_{0};
   NCRYPT_PROV_HANDLE provider_{0};
 };
+
+// 把证书（连同持久容器里的私钥）导出成 PKCS#12 文件：持久身份的落盘格式。
+//
+// 为什么用 PFX 而不是「证书 DER + 另建一个长期容器」：容器是每用户私有的、只能由本机
+// 重新导入，不能备份也不能搬到另一台机器；PFX 是一份可备份、可删除、两个平台同一个
+// 格式的文件（Linux 侧同一个文件、同一套口令为空/文件权限 0600 的口径）。
+// 代价必须说清楚：私钥因此变成**可导出**的（文件里就有），保护边界从"CNG 不可导出"
+// 降为"文件权限"（Windows DACL / Linux 0600）——这是持久身份必须落盘的必然代价。
+// 导入时**不带** CRYPT_USER_KEYSET：临时键集随证书上下文存活，退出即消失 ——
+// 每次启动都建一个持久容器会把用户的 KSP 越拖越大（NYCD-23 的教训）。
+bool ExportIdentityPfx(PCCERT_CONTEXT cert, const std::string& path);
 
 // 叶子证书 SPKI 的 SHA-256（64 位小写 hex）。两侧 pin 校验都用它，口径必须只有一份。
 bool SpkiPinHex(PCCERT_CONTEXT cert, std::string* hex);

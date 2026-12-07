@@ -124,7 +124,28 @@ void main() {
     expect(find.text('246810'), findsOneWidget);
     expect(find.text('52001'), findsOneWidget);
     expect(find.text('ef' * 32), findsOneWidget);
+    // 与主控端 TOFU 弹窗同一串：前 8 组（前 16 字节）。用户要能当面核对。
+    expect(
+      find.textContaining('本机身份指纹（前 8 组）：efef:efef:efef:efef:efef:efef:efef:efef'),
+      findsOneWidget,
+    );
     expectKey('controlledStopButton');
+  });
+
+  testWidgets('升级后首次生成身份时，页面明说主控端要重新确认一次', (WidgetTester tester) async {
+    await _pumpPage(tester, controller);
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+
+    final FakeHostProcess process = launcher.started.single;
+    await process.emit('port=52001');
+    await process.emit('session_tls=on spki_pin=${'ef' * 32}');
+    await process.emit('session_identity=stored created=1');
+    await tester.pump();
+
+    // 这条文案是「迁移不是攻击」的唯一现场解释：手机端会拒绝旧指纹并要求确认，
+    // 没有这句话，用户看到的就是一次不明所以的安全告警。
+    expect(find.textContaining('本次首次生成，主控端需重新确认一次'), findsOneWidget);
   });
 
   testWidgets('被控中显示醒目警示与已注入条数，动作叫「断开被控」（与托盘同名）', (WidgetTester tester) async {

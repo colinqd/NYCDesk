@@ -199,6 +199,10 @@ class ControlledSessionController extends ChangeNotifier {
   String? _pairCode;
   int? _port;
   String? _sessionPin;
+  /// 宿主是否在本次启动**首次**生成了会话身份（`session_identity=stored created=1`）。
+  /// 升级到持久身份的现有安装必然出现一次：主控端会拒绝旧指纹并要用户重新确认，
+  /// 界面必须把这句话说出来，否则现场读成"被攻击"。
+  bool _identityFirstCreated = false;
   int _appliedInputs = 0;
   DateTime? _controllingSince;
   String? _failureMessage;
@@ -302,6 +306,9 @@ class ControlledSessionController extends ChangeNotifier {
   String? get pairCode => _pairCode;
   int? get port => _port;
   String? get sessionPin => _sessionPin;
+
+  /// 本次启动是首次生成会话身份（迁移提示，见 [_identityFirstCreated]）。
+  bool get sessionIdentityFirstCreated => _identityFirstCreated;
   int get appliedInputs => _appliedInputs;
   DateTime? get controllingSince => _controllingSince;
   String? get failureMessage => _failureMessage;
@@ -628,6 +635,7 @@ class ControlledSessionController extends ChangeNotifier {
     _pairCode = pairCode;
     _port = null;
     _sessionPin = null;
+    _identityFirstCreated = false;
     _appliedInputs = 0;
     _controllingSince = null;
     _framesPerSecond = null;
@@ -797,6 +805,9 @@ class ControlledSessionController extends ChangeNotifier {
     if (signal.spkiPin != null) {
       _sessionPin = signal.spkiPin;
     }
+    if (signal.identityFirstCreated) {
+      _identityFirstCreated = true;
+    }
     if (signal.appliedInputs != null) {
       _appliedInputs = signal.appliedInputs!;
     }
@@ -818,7 +829,8 @@ class ControlledSessionController extends ChangeNotifier {
       // 只清**这一场**的量：配对码与端口是授权的，留着才能立刻接下一场。
       _appliedInputs = 0;
       _controllingSince = null;
-      _sessionPin = null;
+      // **不清** _sessionPin：持久身份（NYCD-171）下它跨重启稳定，界面该继续显示同一个指纹；
+      // 清掉会让用户以为每场会话都换了证书。
       _framesPerSecond = null;
       _kilobitsPerSecond = null;
       _peerName = null;
@@ -992,6 +1004,7 @@ class ControlledSessionController extends ChangeNotifier {
     _pairCode = null;
     _port = null;
     _sessionPin = null;
+    _identityFirstCreated = false;
     _appliedInputs = 0;
     _controllingSince = null;
     _framesPerSecond = null;

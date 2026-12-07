@@ -51,6 +51,7 @@ class ControlledHostSignal {
     this.linkAttempt,
     this.linkNextInMs,
     this.linkReason,
+    this.identityFirstCreated = false,
   });
 
   final int? port;
@@ -85,6 +86,11 @@ class ControlledHostSignal {
 
   /// 失败原因（宿主侧的 `Status` 名或服务端错误码），给排查用。
   final String? linkReason;
+
+  /// `session_identity=stored created=1`：本次启动**首次**生成会话身份。
+  /// 现有安装升级到持久身份后必然出现一次；界面必须明说"主控端要重新确认一次"，
+  /// 否则用户会把手机上的「证书变了，已拒绝连接」读成被攻击。
+  final bool identityFirstCreated;
 }
 
 /// 解析被控宿主的 stdout 行。
@@ -103,6 +109,14 @@ ControlledHostSignal? parseControlledHostLine(String line) {
   if (text.startsWith('session_tls=on ')) {
     final String? pin = hostLineValue(text, 'spki_pin');
     return pin == null ? null : ControlledHostSignal(spkiPin: pin);
+  }
+  if (text.startsWith('session_identity=stored')) {
+    // 只认宿主明确写出的 created=0/1；缺字段或别的值一律不当"首次"（误解比不显示更糟）。
+    final String? created = hostLineValue(text, 'created');
+    if (created != '0' && created != '1') {
+      return null;
+    }
+    return ControlledHostSignal(identityFirstCreated: created == '1');
   }
   if (text.startsWith('pair_code=')) {
     final String? code = hostLineValue(text, 'pair_code');
@@ -569,4 +583,20 @@ class _DartHostProcess implements ControlledHostProcess {
     // SIGTERM 在 Windows 上等同于 TerminateProcess：阻断中的 Accept 不会挡路。
     _process.kill();
   }
+}
+
+/// 把 64 位 hex 的 SPKI pin 折成主控端弹窗里的 8 组形态（前 16 字节，每组 4 hex）。
+///
+/// 主控端（Android）的 TOFU 确认框显示的是这个形态；被控端页面必须显示**同一串**，
+/// 用户才能当面核对。给不齐 32 个 hex 时原样返回（不猜、不补零）。
+String fingerprintGroups(String hex) {
+  final String lower = hex.toLowerCase();
+  if (lower.length < 32) {
+    return lower;
+  }
+  final List<String> groups = <String>[];
+  for (int at = 0; at < 32; at += 4) {
+    groups.add(lower.substring(at, at + 4));
+  }
+  return groups.join(':');
 }
