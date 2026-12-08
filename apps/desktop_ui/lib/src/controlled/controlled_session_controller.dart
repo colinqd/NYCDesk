@@ -464,6 +464,16 @@ class ControlledSessionController extends ChangeNotifier {
   /// 宿主日志尾部（只读快照，最新在后）。
   List<String> get hostLog => List<String>.unmodifiable(_hostLog);
 
+  /// 清空界面上的宿主日志。**不删磁盘日志文件**：宿主还在往那个文件里写，
+  /// 清界面只是让"这一屏"回到空态（下次拉起宿主会重新开始记）。
+  void clearHostLog() {
+    if (_hostLog.isEmpty) {
+      return;
+    }
+    _hostLog.clear();
+    notifyListeners();
+  }
+
   /// 本轮宿主日志的落盘路径；null = 还没起过 / 替身没有落盘。
   String? get hostLogPath => _hostLogPath;
 

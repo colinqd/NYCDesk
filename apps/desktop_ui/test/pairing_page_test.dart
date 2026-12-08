@@ -10,10 +10,12 @@ import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
+import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_signaling_servers.dart';
 import 'support/fixtures.dart';
+import 'support/log_buffer_fixture.dart';
 import 'support/pairing_fakes.dart';
 import 'support/window.dart';
 
@@ -699,12 +701,15 @@ void main() {
         () async => const PairingTimeout(),
       ]);
       await pumpPage(tester, fake);
-      expect(find.textContaining('连接方式'), findsOneWidget);
+      // 详情里的"连接方式"那一行：值形如「直连 · 对端 …」。
+      expect(find.textContaining('直连 · 对端'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('pairingDetailsToggle')));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('连接方式'), findsNothing);
+      // 收起后那些行不再占屏幕（卡片标题还在，所以断言的是行里的值）。
+      expect(find.textContaining('直连 · 对端'), findsNothing);
+      expect(find.text('身份来源'), findsNothing);
       expectKey('pairingStaticInfo');
     });
   });
@@ -874,5 +879,51 @@ void main() {
       expect(fake.signalingRequests, isEmpty);
       servers.dispose();
     });
+  });
+
+  testWidgets('设备信息不在这页：本机设备卡已搬到设置页', (WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: PairingPage(
+        gateway: FakePairingGateway(<Future<PairingResult> Function()>[
+          () async => const PairingTimeout(),
+        ]),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairingDeviceCard')), findsNothing);
+    expect(find.byKey(const Key('pairingDeviceId')), findsNothing);
+    expect(find.byKey(const Key('pairingDeviceFingerprint')), findsNothing);
+    expect(find.text('本机设备'), findsNothing);
+  });
+
+  testWidgets('底部连接日志：清除与「查看全部」都在这一行的标题栏上', (WidgetTester tester) async {
+    final LogBuffer buffer = memoryLogBuffer();
+    bool openedAll = false;
+    addTearDown(buffer.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: PairingPage(
+        gateway: FakePairingGateway(<Future<PairingResult> Function()>[
+          () async => const PairingTimeout(),
+        ]),
+        logBuffer: buffer,
+        onOpenLogs: () => openedAll = true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    buffer.add('[nycdesk] 连接开始');
+    buffer.add('[nycdesk] 连接失败：timeout');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairingLogClear')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('pairingLogClear')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pairingLogClear')));
+    await tester.pumpAndSettle();
+    expect(buffer.lines, isEmpty);
+    expect(find.text('本次运行还没有日志'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('pairingLogOpenAll')));
+    await tester.pumpAndSettle();
+    expect(openedAll, isTrue);
   });
 }

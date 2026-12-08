@@ -25,6 +25,7 @@ Future<void> _pumpPage(
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
+  VoidCallback? onOpenSettings,
 }) =>
     pumpControlledPage(
       tester,
@@ -33,6 +34,7 @@ Future<void> _pumpPage(
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,
+      onOpenSettings: onOpenSettings,
     );
 
 Future<void> _showSignaling(WidgetTester tester) => showControlledSignalingMode(tester);
@@ -644,6 +646,9 @@ void main() {
 
     tearDown(() => directController.dispose());
 
+    /// 「在设置里改」点下去真的会去设置页（壳才管导航，页面只交意图）。
+    bool openedSettings = false;
+
     /// 这一格在页面下半部分：给一个足够高的视口，断言才不会被"滚没滚到"绑架。
     Future<void> pumpDirect(
       WidgetTester tester, {
@@ -655,8 +660,10 @@ void main() {
         directController,
         settingsStore: store,
         lanAddressProbe: lanAddressProbe,
+        onOpenSettings: () => openedSettings = true,
       );
     }
+
 
     Future<FakeHostProcess> listening(
       WidgetTester tester, {
@@ -856,99 +863,87 @@ void main() {
       expectNoKey('controlledCopyAddress-192.168.1.5');
     });
 
-    testWidgets('媒体授权卡在分段之外：直连与信令两种模式下都在同一位置，且各只渲染一份',
+    testWidgets('媒体授权卡在分段之外：只读状态 + 一个「在设置里改」入口',
         (WidgetTester tester) async {
       await pumpDirect(tester);
+      // 2026-12-08：媒体三项的唯一可编辑处搬到设置页通用组，这一页只显示状态。
       expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
           reason: '直连模式下媒体授权卡必须在，且只有一份');
-      expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
-      expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
+      expectKey('controlledMediaStateInputLabel');
+      expectKey('controlledMediaStateCameraLabel');
+      expectKey('controlledMediaStateAudioLabel');
 
-      final double roleY =
-          tester.getTopLeft(find.byKey(const Key('controlledRoleCard'))).dy;
-      final double cardY =
-          tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy;
-      final double selectorY =
-          tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy;
-      expect(cardY, greaterThan(roleY),
-          reason: '媒体授权卡在「两条路同时成立」摘要之下');
-      expect(cardY, lessThan(selectorY),
-          reason: '媒体授权卡在分段控件之上——它不属于任何一段');
+      // 版面口径（规格 §4.2）：媒体授权是"连接方式"卡**之外**的独立卡。
+      // 判据直接问结构：它不是任何一段内容的子孙（放进去就证明它属于某一段）。
+      final Finder card = find.byKey(const Key('controlledMediaCard'));
+      expect(
+        find.descendant(of: find.byKey(const Key('controlledDirectCard')), matching: card),
+        findsNothing,
+        reason: '媒体授权卡不许放进「直连」那一组',
+      );
 
       await _showSignaling(tester);
-      expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
-          reason: '信令模式下同一张卡还在，且仍然只有一份');
-      expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
-      expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
       expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
-      expect(tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy,
-          lessThan(tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy));
+      expect(card, findsOneWidget, reason: '信令模式下同一张卡还在，且仍然只有一份');
+      expect(
+        find.descendant(of: find.byKey(const Key('controlledSignalingCard')), matching: card),
+        findsNothing,
+        reason: '媒体授权卡不许放进「信令服务器」那一组',
+      );
     });
 
-    testWidgets('两行媒体授权默认关，卡片在分段之外，文案与设置页同一份',
+    testWidgets('媒体授权卡里没有可编辑开关：只有已允许/未允许 + 去设置里改',
         (WidgetTester tester) async {
       await pumpDirect(tester);
-      expectKey('controlledAllowCameraSwitch');
-      expectKey('controlledAllowAudioSwitch');
+      final Finder card = find.byKey(const Key('controlledMediaCard'));
+      // 每个设置只有一个可编辑处：这里出现开关就等于第二个编辑入口。
+      expect(find.descendant(of: card, matching: find.byType(Switch)), findsNothing);
+      expect(find.descendant(of: card, matching: find.byType(SwitchListTile)), findsNothing);
+      expectNoKey('controlledAllowInputSwitch');
+      expectNoKey('controlledAllowCameraSwitch');
+      expectNoKey('controlledAllowAudioSwitch');
+
+      // 两行媒体授权默认关：状态词必须写出来（不是一片空白）。
       expect(
-        tester.widget<SwitchListTile>(find.byKey(const Key('controlledAllowCameraSwitch'))).value,
-        isFalse,
+        tester.widget<Text>(find.byKey(const Key('controlledMediaStateCameraLabel'))).data,
+        '未允许',
         reason: '长驻被控 ≠ 默认把摄像头交出去',
       );
       expect(
-        tester.widget<SwitchListTile>(find.byKey(const Key('controlledAllowAudioSwitch'))).value,
-        isFalse,
-        reason: '麦克风与摄像头互不牵连，但默认同样是拒绝',
+        tester.widget<Text>(find.byKey(const Key('controlledMediaStateAudioLabel'))).data,
+        '未允许',
       );
-      expect(find.text(kAllowRemoteCameraTitle), findsOneWidget);
-      expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
-      expect(find.text(kAllowRemoteAudioTitle), findsOneWidget);
-      expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('controlledAllowCameraSwitch')));
-      await tester.pump();
-      expect(store.savedSettings!.controlled.allowRemoteCamera, isTrue);
-      expect(store.savedSettings!.controlled.allowRemoteAudio, isFalse,
-          reason: '开摄像头不许顺手把麦克风也开了');
-
-      await tester.tap(find.byKey(const Key('controlledAllowAudioSwitch')));
-      await tester.pump();
-      expect(store.savedSettings!.controlled.allowRemoteAudio, isTrue);
-      expect(store.savedSettings!.controlled.allowRemoteCamera, isTrue);
+      expectKey('controlledMediaOpenSettings');
+      expect(find.text('在设置里改'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('controlledMediaOpenSettings')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('controlledMediaOpenSettings')));
+      await tester.pumpAndSettle();
+      expect(openedSettings, isTrue, reason: '「在设置里改」必须真的去设置页');
     });
 
-    testWidgets('授权改动提示「重启才生效」，重启后的宿主真的带上两个放行参数',
+    testWidgets('设置里打开摄像头后：这一页显示「已允许」，宿主启动参数也真的是放行',
         (WidgetTester tester) async {
-      await listening(tester);
-      expect(launcher.argSets.single, isNot(contains('--allow-camera')));
-      expect(launcher.argSets.single, isNot(contains('--allow-audio')));
-
-      await tester.tap(find.byKey(const Key('controlledAllowCameraSwitch')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('controlledAllowAudioSwitch')));
-      await tester.pump();
-
-      final String notice =
-          tester.widget<Text>(find.byKey(const Key('controlledMediaRestartNotice'))).data!;
-      expect(notice, contains('下一次「允许被控」'));
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('controlledMediaRestartButton')),
-          matching: find.text(kRestartNowLabel),
+      // 同一份设置：设置页写的值，这一页读到的就是它（两处不许各算一份）。
+      store = FakeSettingsStore(
+        initial: const DesktopSettings(
+          controlled: ControlledSettings(allowRemoteCamera: true),
         ),
-        findsOneWidget,
-        reason: '沿用 169 的「$kRestartNowLabel」，不新增第二套重启机制',
       );
+      launcher.settings = () => store.current!.controlled;
+      await listening(tester);
 
-      await tester.tap(find.byKey(const Key('controlledMediaRestartButton')));
-      for (int i = 0; i < 6; ++i) {
-        await tester.pump(const Duration(milliseconds: 10));
-      }
-      expect(launcher.started.length, 2);
-      expect(launcher.argSets.last, contains('--allow-camera'));
-      expect(launcher.argSets.last, contains('--allow-audio'));
-      // 新宿主已经按新授权起来了，那句提示不该继续挂着。
-      expectNoKey('controlledMediaRestartNotice');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledMediaStateCameraLabel'))).data,
+        '已允许',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledMediaStateAudioLabel'))).data,
+        '未允许',
+        reason: '摄像头与麦克风互不牵连',
+      );
+      expect(launcher.argSets.single, contains('--allow-camera'));
+      expect(launcher.argSets.single, isNot(contains('--allow-audio')));
     });
   });
 
@@ -1068,5 +1063,56 @@ void main() {
       expect(servers.list.contains('suggested.example.com:1'), isTrue);
       expect(find.text('建议值 · 还没保存'), findsNothing);
     });
+  });
+
+  testWidgets('设备信息不在这页：ID / 指纹 / 密钥容器只住在设置页', (WidgetTester tester) async {
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: FakeLauncher(),
+      fixedPairCode: () => '246810',
+    );
+    await pumpControlledPage(tester, controller);
+    await tester.pumpAndSettle();
+
+    // 2026-12-08：被控端页与主控端页各画一份同样的设备信息，用户没法判断哪一份权威，
+    // 于是整张卡搬到设置页「通用 → 设备信息」。
+    expect(find.byKey(const Key('controlledIdentityCard')), findsNothing);
+    expect(find.byKey(const Key('controlledIdentityDeviceId')), findsNothing);
+    expect(find.byKey(const Key('controlledIdentityFingerprint')), findsNothing);
+    expect(find.text('设备 ID'), findsNothing);
+    expect(find.textContaining('密钥容器'), findsNothing);
+    controller.dispose();
+  });
+
+  testWidgets('底部日志：一键清除只清界面缓冲，「查看全部」交给壳跳整页日志',
+      (WidgetTester tester) async {
+    final FakeLauncher launcher = FakeLauncher();
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+    );
+    await controller.allow();
+    final FakeHostProcess process = launcher.started.single;
+    await process.emit('port=52001');
+    await process.emit('session_tls=tls');
+    bool openedAll = false;
+    await pumpControlledPage(tester, controller, onOpenLogs: () => openedAll = true);
+    await tester.pumpAndSettle();
+    expect(controller.hostLog, isNotEmpty);
+
+    expect(find.byKey(const Key('controlledLogClear')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('controlledLogClear')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('controlledLogClear')));
+    await tester.pumpAndSettle();
+    expect(controller.hostLog, isEmpty);
+    expect(find.textContaining('还没有宿主日志'), findsOneWidget,
+        reason: '清完必须当场回到空态，而不是留一屏旧行');
+
+    await tester.tap(find.byKey(const Key('controlledLogOpenAll')));
+    await tester.pumpAndSettle();
+    expect(openedAll, isTrue);
+    controller.dispose();
   });
 }

@@ -9,6 +9,7 @@ import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
 import '../connect/link_mode.dart';
+import '../connect/link_mode_selector.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers.dart';
 import '../connect/signaling_servers_controller.dart';
@@ -16,6 +17,9 @@ import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
+import '../settings/log_buffer.dart';
+import '../theme/components.dart';
+import '../theme/desktop_theme.dart';
 import '../settings/desktop_settings.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
@@ -32,6 +36,17 @@ import 'pairing_gateway.dart';
 
 /// 连接与配对页：表单校验 + 网关调用 + 错误/超时/重试/取消。
 /// 默认网关为「原生后端未接入」，预览入口使用模拟网关。
+
+/// 启动时先看哪一组连接方式，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_INITIAL_MODE=signaling`）。
+///
+/// 为什么需要它：验收要在真实窗口里截「主控端 · 信令分段」这一张图，而点分段控件意味着
+/// 往用户桌面投递输入（2026-11-30 事故之后一律禁止）。编译期常量在发布包里没有值，
+/// 行为与没有这段代码时完全一致——它不是运行期开关。
+const String kInitialModeDefine = String.fromEnvironment('NYCDESK_INITIAL_MODE');
+
+LinkMode initialLinkModeFromDefine(String value) =>
+    value == LinkMode.signaling.name ? LinkMode.signaling : LinkMode.direct;
 class PairingPage extends StatefulWidget {
   const PairingPage({
     super.key,
@@ -55,6 +70,9 @@ class PairingPage extends StatefulWidget {
     this.endpointRevision = 0,
     this.fileTransfer,
     this.camera,
+    this.logBuffer,
+    this.onOpenSettings,
+    this.onOpenLogs,
   });
 
   final PairingGateway gateway;
@@ -115,6 +133,14 @@ class PairingPage extends StatefulWidget {
   /// 有它的时候**身份只从它来**：端点配置层不再自带 pin，也没有编译进来的兜底值。
   final DesktopTrust? trust;
 
+  /// 进程级日志缓冲；null = 不显示「连接日志」（测试默认）。
+  final LogBuffer? logBuffer;
+
+  /// 「在设置里改」：默认端口 / 历史连接这类配置项只在设置页，这里只给入口。
+  final VoidCallback? onOpenSettings;
+
+  /// 「查看全部」：跳到整页日志。null = 没有整页日志（独立测试/嵌入模式）。
+  final VoidCallback? onOpenLogs;
   /// 被控状态机；null = 本页不显示被控入口（widget 测试与旧调用点的默认行为）。
   final ControlledSessionController? controlled;
 
@@ -158,8 +184,12 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 连接方式：默认直连；信令（v1.21 NYCD-178）与直连是两条独立的路。
   /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
-  LinkMode _mode = LinkMode.direct;
+  LinkMode _mode = initialLinkModeFromDefine(kInitialModeDefine);
 
+  /// 信令服务器列表默认展开：它决定"能不能找到对面"，是首屏要看到的事实。
+  bool _serversExpanded = true;
+
+  /// 本机身份（设备信息卡）。null = 还没读或没注入探针。
   /// 详情卡默认展开：桌面端宽度够，收起只是给「只想连一次」的人少看点东西。
   bool _detailsOpen = true;
 
@@ -776,24 +806,19 @@ class _PairingPageState extends State<PairingPage> {
 
   Widget _buildForm(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final Widget body = Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 960),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(child: _buildPairingCard(theme)),
-              const SizedBox(width: 24),
-              Expanded(child: _buildInfoCard(theme)),
-            ],
-          ),
-        ),
-      ),
+    final LinkPlan plan = _plan;
+    final Widget body = AppPageBody(
+      children: <Widget>[
+        const PageHeader(title: '主控端'),
+        // 设备信息（ID / 指纹 / 密钥容器）只在设置页「通用 → 设备信息」那张卡里显示：
+        // 同一份身份在两页各写一遍，用户无从判断哪一份权威（2026-12-08 定）。
+        _buildConnectionCard(theme, plan),
+        _buildInfoCard(theme),
+        if (widget.logBuffer != null) _buildLogBox(),
+      ],
     );
     if (widget.embedded) {
-      // 壳已经提供了导航与状态条：这里只交内容，避免出现两条 AppBar。
+      // 壳已经提供了导航与状态栏：这里只交内容，避免出现两条 AppBar。
       return body;
     }
     return Scaffold(
@@ -811,7 +836,7 @@ class _PairingPageState extends State<PairingPage> {
                   child: TextButton.icon(
                     key: const Key('controlledEntryButton'),
                     icon: Icon(active ? Icons.warning_amber_rounded : Icons.shield_outlined,
-                        color: active ? const Color(0xFFFF8A80) : null),
+                        color: active ? kDanger : null),
                     label: Text(active ? '正在被控' : '被控端'),
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -831,236 +856,324 @@ class _PairingPageState extends State<PairingPage> {
     );
   }
 
-  Widget _buildPairingCard(ThemeData theme) {
+  /// 「连接方式」卡：分段 + 直连（历史连接 + 配对码）/ 信令（服务器列表 + 两个字段）（规格 §4.3）。
+  Widget _buildConnectionCard(ThemeData theme, LinkPlan plan) {
     final ServerEntry? selected = _book.selected;
-    final LinkPlan plan = _plan;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text('连接', style: theme.textTheme.titleLarge),
+    return AppCard(
+      key: const Key('pairingConnectionCard'),
+      title: '连接方式',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // 连接方式是**两个入口**，不是同一个输入框的两种写法（用户 2026-12-07）。
+          LinkModeSelector(
+            keyPrefix: 'pairing',
+            value: _mode,
+            onChanged: _switchMode,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            plan.mode.tagline,
+            key: const Key('pairingModeTagline'),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          if (plan.mode == LinkMode.direct) ...<Widget>[
+            _buildServerHistory(context, selected),
             const SizedBox(height: 12),
-            // 连接方式是**两个入口**，不是同一个输入框的两种写法（用户 2026-12-07）。
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: _modeButton(theme, LinkMode.direct, const Key('pairingModeDirect')),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _modeButton(theme, LinkMode.signaling, const Key('pairingModeSignaling')),
-                ),
-              ],
+            _field(
+              fieldKey: const Key('pairingConnectField'),
+              controller: _connectController,
+              label: '配对码',
+              hint: 'A1B2-C3D4（也可写 A1B2C3D4@主机:端口）',
+              errorText: _connectError ?? _controller.codeError,
+              enabled: !_controller.busy,
+              onChanged: (_) {
+                if (_connectError != null) {
+                  setState(() => _connectError = null);
+                }
+              },
             ),
-            const SizedBox(height: 6),
-            Text(
-              plan.mode.tagline,
-              key: const Key('pairingModeTagline'),
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            if (plan.mode == LinkMode.direct) ...<Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      key: const Key('pairingServerSelect'),
-                      value: selected?.address,
-                      isDense: true,
-                      // 地址可能比下拉框宽（IPv4:端口已近 20 字符）：不展开就横向溢出，
-                      // widget 测试会直接判失败，真机上则是被裁掉的地址。
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: '被控端地址',
-                        border: OutlineInputBorder(),
-                      ),
-                      hint: const Text('还没有被控端，点右边的 + 添加'),
-                      // 空簿时 items 不能为空：否则 Dropdown 在 hint 之外还会画一个空菜单。
-                      items: <DropdownMenuItem<String>>[
-                        for (final ServerEntry entry in _book.servers)
-                          DropdownMenuItem<String>(
-                              value: entry.address, child: Text(entry.address)),
-                      ],
-                      onChanged: _controller.busy
-                          ? null
-                          : (String? value) {
-                              if (value != null) {
-                                unawaited(_selectServer(value));
-                              }
-                            },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    key: const Key('pairingAddServerButton'),
-                    tooltip: '添加被控端地址',
-                    onPressed: _controller.busy ? null : _addServer,
-                    icon: const Icon(Icons.add),
-                  ),
-                  IconButton(
-                    key: const Key('pairingRemoveServerButton'),
-                    tooltip: '移除这台',
-                    onPressed: (_controller.busy || selected == null) ? null : _removeServer,
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _field(
-                fieldKey: const Key('pairingConnectField'),
-                controller: _connectController,
-                label: '配对码',
-                hint: 'A1B2-C3D4（也可写 A1B2C3D4@主机:端口）',
-                errorText: _connectError ?? _controller.codeError,
-                enabled: !_controller.busy,
-                onChanged: (_) {
-                  if (_connectError != null) {
-                    setState(() => _connectError = null);
-                  }
-                },
-              ),
-            ] else ...<Widget>[
-              // 信令（v1.21，NYCD-178）：先选服务器，再填码。服务器由服务器告诉你在哪，
-              // 所以这里**不**出现被控端地址——那是直连那一组字段。
-              //
-              // 列表在上、手填在下：选中一台 = 用它 lookup；下面那两格仍然可以手填，
-              // 且**覆盖**选择（"临时指向别处"是现场很常见的一步，不许逼用户先入库）。
-              if (widget.signalingServers != null) ...<Widget>[
-                SignalingServerListCard(
+          ] else ...<Widget>[
+            // 信令（v1.21，NYCD-178）：先选服务器，再填码。服务器由服务器告诉你在哪，
+            // 所以这里**不**出现被控端地址——那是直连那一组字段。
+            //
+            // 列表在上、手填在下：选中一台 = 用它 lookup；下面那两格仍然可以手填，
+            // 且**覆盖**选择（"临时指向别处"是现场很常见的一步，不许逼用户先入库）。
+            if (widget.signalingServers != null) ...<Widget>[
+              CollapsibleSection(
+                title: '信令服务器列表',
+                icon: Icons.cloud_outlined,
+                expanded: _serversExpanded,
+                onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
+                bodyKey: const Key('pairingSignalingServersBody'),
+                child: SignalingServerListCard(
                   controller: widget.signalingServers!,
                   keyPrefix: 'pairing',
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '下面两格可以手填；手填的服务器覆盖上面的选择。',
-                  key: const Key('pairingSignalingManualHint'),
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-              ],
-              _field(
-                fieldKey: const Key('pairingSignalingServerField'),
-                controller: _signalingServerController,
-                label: '服务器',
-                hint: '例如 signal.example.com:8443',
-                errorText: _signalingError,
-                enabled: !_controller.busy,
-                onChanged: (_) {
-                  if (_signalingError != null) {
-                    setState(() => _signalingError = null);
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              _field(
-                fieldKey: const Key('pairingSignalingCodeField'),
-                controller: _signalingCodeController,
-                label: '配对码',
-                hint: '例如 ABCD-1234（也可写 ABCD1234@主机:端口）',
-                enabled: !_controller.busy,
-                onChanged: (_) {
-                  if (_signalingError != null) {
-                    setState(() => _signalingError = null);
-                  }
-                },
               ),
               const SizedBox(height: 8),
               Text(
-                key: const Key('pairingSignalingStatus'),
-                statusLine(
-                  switch (_controller.phase) {
-                    PairingPhase.idle => LinkPhase.idle,
-                    PairingPhase.connecting => LinkPhase.connecting,
-                    PairingPhase.connected => LinkPhase.connected,
-                    PairingPhase.failed => LinkPhase.failed,
-                  },
-                  _controller.busy ? '正在经服务器查找被控端' : null,
-                ),
+                '下面两格可以手填；手填的服务器覆盖上面的选择。',
+                key: const Key('pairingSignalingManualHint'),
                 style: theme.textTheme.bodySmall,
               ),
-            ],
-            if (plan.notice != null) ...<Widget>[
-              const SizedBox(height: 12),
-              Container(
-                key: const Key('pairingModeNotice'),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.tertiaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  plan.notice!,
-                  style: TextStyle(color: theme.colorScheme.onTertiaryContainer),
-                ),
-              ),
-            ],
-            const SizedBox(height: 8),
-            if (_controller.busy)
-              const LinearProgressIndicator(key: Key('pairingProgress')),
-            if (_controller.errorWire != null ||
-                _controller.failureKind == PairingFailureKind.timeout)
-              _buildErrorBox(theme),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                FilledButton(
-                  key: const Key('pairingSubmitButton'),
-                  onPressed: (_controller.busy || !plan.primaryEnabled) ? null : _onSubmit,
-                  child: Text(_controller.busy ? '连接中…' : plan.primaryLabel),
-                ),
-                if (plan.alt != null)
-                  TextButton(
-                    key: const Key('pairingAltMode'),
-                    onPressed:
-                        _controller.busy ? null : () => _switchMode(plan.alt!.mode),
-                    child: Text(plan.alt!.label),
-                  ),
-                if (_controller.busy)
-                  OutlinedButton(
-                    key: const Key('pairingCancelButton'),
-                    onPressed: _controller.cancel,
-                    child: const Text('取消'),
-                  ),
-                if (_controller.failed)
-                  TextButton(
-                    key: const Key('pairingRetryButton'),
-                    onPressed: _controller.busy ? null : _controller.retry,
-                    child: const Text('重试'),
-                  ),
-                TextButton(
-                  key: const Key('pairingPreviewButton'),
-                  onPressed: _controller.busy ? null : _controller.preview,
-                  child: const Text('界面预览（模拟）'),
-                ),
-              ],
-            ),
-            if (_persistWarning != null) ...<Widget>[
               const SizedBox(height: 8),
-              Text(
-                _persistWarning!,
-                key: const Key('endpointPersistWarning'),
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ],
+            _field(
+              fieldKey: const Key('pairingSignalingServerField'),
+              controller: _signalingServerController,
+              label: '服务器',
+              hint: '例如 signal.example.com:8443',
+              errorText: _signalingError,
+              enabled: !_controller.busy,
+              onChanged: (_) {
+                if (_signalingError != null) {
+                  setState(() => _signalingError = null);
+                }
+              },
+            ),
+            const SizedBox(height: 12),
+            _field(
+              fieldKey: const Key('pairingSignalingCodeField'),
+              controller: _signalingCodeController,
+              label: '配对码',
+              hint: '例如 ABCD-1234（也可写 ABCD1234@主机:端口）',
+              enabled: !_controller.busy,
+              onChanged: (_) {
+                if (_signalingError != null) {
+                  setState(() => _signalingError = null);
+                }
+              },
+            ),
+            const SizedBox(height: 8),
+            Text(
+              key: const Key('pairingSignalingStatus'),
+              statusLine(
+                switch (_controller.phase) {
+                  PairingPhase.idle => LinkPhase.idle,
+                  PairingPhase.connecting => LinkPhase.connecting,
+                  PairingPhase.connected => LinkPhase.connected,
+                  PairingPhase.failed => LinkPhase.failed,
+                },
+                _controller.busy ? '正在经服务器查找被控端' : null,
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+          if (widget.onOpenSettings != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('pairingOpenSettings'),
+                onPressed: widget.onOpenSettings,
+                icon: const Icon(Icons.settings_outlined, size: 16),
+                label: const Text('默认端口与历史连接在设置里改'),
+              ),
+            ),
+          ],
+          if (plan.notice != null) ...<Widget>[
+            const SizedBox(height: 12),
+            AppNotice(
+              key: const Key('pairingModeNotice'),
+              tone: StatusTone.warning,
+              child: Text(plan.notice!),
+            ),
+          ],
+          const SizedBox(height: 8),
+          if (_controller.busy)
+            const LinearProgressIndicator(key: Key('pairingProgress')),
+          if (_controller.errorWire != null ||
+              _controller.failureKind == PairingFailureKind.timeout)
+            _buildErrorBox(theme),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              FilledButton(
+                key: const Key('pairingSubmitButton'),
+                onPressed: (_controller.busy || !plan.primaryEnabled) ? null : _onSubmit,
+                child: Text(_controller.busy ? '连接中…' : plan.primaryLabel),
+              ),
+              if (plan.alt != null)
+                TextButton(
+                  key: const Key('pairingAltMode'),
+                  onPressed:
+                      _controller.busy ? null : () => _switchMode(plan.alt!.mode),
+                  child: Text(plan.alt!.label),
+                ),
+              if (_controller.busy)
+                OutlinedButton(
+                  key: const Key('pairingCancelButton'),
+                  onPressed: _controller.cancel,
+                  child: const Text('取消'),
+                ),
+              if (_controller.failed)
+                TextButton(
+                  key: const Key('pairingRetryButton'),
+                  onPressed: _controller.busy ? null : _controller.retry,
+                  child: const Text('重试'),
+                ),
+              TextButton(
+                key: const Key('pairingPreviewButton'),
+                onPressed: _controller.busy ? null : _controller.preview,
+                child: const Text('界面预览（模拟）'),
               ),
             ],
+          ),
+          if (_persistWarning != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _persistWarning!,
+              key: const Key('endpointPersistWarning'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// 直连的「历史连接」：服务器簿里每一台一行，点一下选中，右侧删除（ycdesk history-list）。
+  Widget _buildServerHistory(BuildContext context, ServerEntry? selected) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      key: const Key('pairingServerSelect'),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(kRadius),
+        border: Border.all(color: theme.colorScheme.outline),
+      ),
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SectionHeader(
+            label: '被控端地址',
+            hint: Text('点一行即选中', style: theme.textTheme.labelSmall),
+          ),
+          const SizedBox(height: 6),
+          if (_book.servers.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text(
+                '还没有保存的被控端。点「添加被控端」填「主机:端口」，'
+                '或者直接在下面的配对码里写「码@主机:端口」。',
+                key: const Key('pairingServerEmpty'),
+                style: theme.textTheme.bodySmall,
+              ),
+            )
+          else
+            for (final ServerEntry entry in _book.servers)
+              _serverRow(theme, entry, entry.address == selected?.address),
+          const SizedBox(height: 2),
+          Row(
+            children: <Widget>[
+              TextButton.icon(
+                key: const Key('pairingAddServerButton'),
+                onPressed: _controller.busy ? null : _addServer,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加被控端'),
+              ),
+              const Spacer(),
+              IconButton(
+                key: const Key('pairingRemoveServerButton'),
+                tooltip: '移除选中的这台',
+                onPressed: (_controller.busy || selected == null) ? null : _removeServer,
+                icon: const Icon(Icons.delete_outline, size: 16),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _serverRow(ThemeData theme, ServerEntry entry, bool selected) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: AppTappable(
+        borderRadius: kRadiusSm,
+        selected: selected,
+        semanticLabel: '连接到 ${entry.address}',
+        onTap: _controller.busy ? null : () => unawaited(_selectServer(entry.address)),
+        child: Container(
+          key: Key('pairingServerRow-${entry.address}'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? theme.colorScheme.primaryContainer
+                : theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(kRadiusSm),
+            border: Border.all(
+              color: selected ? theme.colorScheme.primary : theme.colorScheme.outline,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                Icons.computer_outlined,
+                size: 16,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(entry.address, style: theme.textTheme.titleSmall),
+                    Text(
+                      entry.hasIdentity ? '身份已记录（TOFU）' : '首次连上后自动记住对端证书',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Text(
+                  '已选',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// 一枚连接方式按钮：选中用实心 tonal，未选中用描边。
-  Widget _modeButton(ThemeData theme, LinkMode mode, Key key) {
-    final bool selected = _mode == mode;
-    void onTap() => _switchMode(mode);
-    return selected
-        ? FilledButton.tonal(key: key, onPressed: onTap, child: Text(mode.label))
-        : OutlinedButton(key: key, onPressed: onTap, child: Text(mode.label));
+  /// 连接日志（log-box，默认收起）：进程级日志里最近的那些行。
+  Widget _buildLogBox() {
+    final LogBuffer buffer = widget.logBuffer!;
+    return ListenableBuilder(
+      listenable: buffer,
+      builder: (BuildContext context, Widget? _) {
+        return LogBox(
+          key: const Key('pairingLogCard'),
+          keyPrefix: 'pairingLog',
+          title: '连接日志',
+          lines: buffer.lines,
+          emptyText: '本次运行还没有日志',
+          onClear: buffer.clear,
+          onOpenAll: widget.onOpenLogs,
+          trailing: <Widget>[
+            IconButton(
+              key: const Key('pairingLogCopy'),
+              tooltip: '复制日志',
+              style: IconButton.styleFrom(foregroundColor: kLogMuted),
+              onPressed: buffer.lines.isEmpty
+                  ? null
+                  : () => Clipboard.setData(ClipboardData(text: buffer.text)),
+              icon: const Icon(Icons.copy, size: 16),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。
@@ -1172,74 +1285,67 @@ class _PairingPageState extends State<PairingPage> {
     final String route = plan.mode == LinkMode.direct
         ? '直连 · 对端 ${_book.selected?.address ?? '未选择'}'
         : '信令服务器 · ${_signalingServerController.text.trim().isEmpty ? '未填写' : _signalingServerController.text.trim()}';
-    return Card(
+    return AppCard(
       key: const Key('pairingStaticInfo'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(child: Text('详情', style: theme.textTheme.titleLarge)),
-                InfoTip(
-                  key: const Key('pairingFfiNoteTip'),
-                  message: 'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
-                      '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
-                ),
-                IconButton(
-                  key: const Key('pairingDetailsToggle'),
-                  tooltip: _detailsOpen ? '收起详情' : '展开详情',
-                  onPressed: () => setState(() => _detailsOpen = !_detailsOpen),
-                  icon: Icon(_detailsOpen ? Icons.expand_less : Icons.expand_more),
-                ),
-              ],
-            ),
-            if (_detailsOpen) ...<Widget>[
-              const SizedBox(height: 8),
-              _InfoRow(label: '连接方式', value: route),
-              _InfoRow(
-                label: '信令服务器',
-                value: _resolved == null ? '未配置' : _resolved!.spec.addr,
-                tip: _resolved == null
-                    ? null
-                    : '这是配置里下发/上次填的服务器；本次连哪台以连接框里那一行 码@服务器:端口 为准。',
-                tipKey: const Key('pairingSignalingTip'),
-              ),
-              if (plan.mode == LinkMode.signaling) ...<Widget>[
-                _InfoRow(
-                  label: '服务端 pin',
-                  value: _serverPinSummary(),
-                  tip: ((_signalingTargetEntry()?.hasPin ?? false) || _signedServerPins.isNotEmpty)
-                      ? '信令服务器的证书按这条 pin 校验（中间 CA 的 SPKI）；'
-                          '校验不通过就不会建立任何会话。'
-                      : null,
-                  tipKey: const Key('pairingServerPinTip'),
-                ),
-                _InfoRow(
-                  label: '本次通道',
-                  value: _signalingDetail(),
-                  tip: '经服务器查到的被控端最终走哪条路：直连 / 打洞 / 中继。'
-                      '拿不到时就写"未报告"，不猜。',
-                  tipKey: const Key('pairingChannelTip'),
-                ),
-              ],
-              _InfoRow(label: '身份来源', value: _identitySummary),
-              const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
-              const _InfoRow(
-                  label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
-              _InfoRow(
-                label: '配对码',
-                value: '$kPairCodeLength 位字母数字',
-                tip: '旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）。',
-                tipKey: const Key('pairingCodeFormatTip'),
-              ),
-              const SizedBox(height: 12),
-              _buildEndpointOrigin(theme),
-            ],
-          ],
-        ),
+      title: '详情',
+      titleTip: const InfoTip(
+        key: Key('pairingFfiNoteTip'),
+        message: 'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
+            '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
       ),
+      trailing: IconButton(
+        key: const Key('pairingDetailsToggle'),
+        tooltip: _detailsOpen ? '收起详情' : '展开详情',
+        onPressed: () => setState(() => _detailsOpen = !_detailsOpen),
+        icon: Icon(_detailsOpen ? Icons.expand_less : Icons.expand_more),
+      ),
+      child: _detailsOpen
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _InfoRow(label: '连接方式', value: route),
+                _InfoRow(
+                  label: '信令服务器',
+                  value: _resolved == null ? '未配置' : _resolved!.spec.addr,
+                  tip: _resolved == null
+                      ? null
+                      : '这是配置里下发/上次填的服务器；本次连哪台以连接框里那一行 码@服务器:端口 为准。',
+                  tipKey: const Key('pairingSignalingTip'),
+                ),
+                if (plan.mode == LinkMode.signaling) ...<Widget>[
+                  _InfoRow(
+                    label: '服务端 pin',
+                    value: _serverPinSummary(),
+                    tip: ((_signalingTargetEntry()?.hasPin ?? false) ||
+                            _signedServerPins.isNotEmpty)
+                        ? '信令服务器的证书按这条 pin 校验（中间 CA 的 SPKI）；'
+                            '校验不通过就不会建立任何会话。'
+                        : null,
+                    tipKey: const Key('pairingServerPinTip'),
+                  ),
+                  _InfoRow(
+                    label: '本次通道',
+                    value: _signalingDetail(),
+                    tip: '经服务器查到的被控端最终走哪条路：直连 / 打洞 / 中继。'
+                        '拿不到时就写"未报告"，不猜。',
+                    tipKey: const Key('pairingChannelTip'),
+                  ),
+                ],
+                _InfoRow(label: '身份来源', value: _identitySummary),
+                const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
+                const _InfoRow(
+                    label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
+                _InfoRow(
+                  label: '配对码',
+                  value: '$kPairCodeLength 位字母数字',
+                  tip: '旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）。',
+                  tipKey: const Key('pairingCodeFormatTip'),
+                ),
+                const SizedBox(height: 12),
+                _buildEndpointOrigin(theme),
+              ],
+            )
+          : const SizedBox.shrink(),
     );
   }
 

@@ -19,6 +19,8 @@ Future<void> pumpControlledPage(
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
+  VoidCallback? onOpenLogs,
+  VoidCallback? onOpenSettings,
 }) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
@@ -28,6 +30,8 @@ Future<void> pumpControlledPage(
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,
+      onOpenLogs: onOpenLogs,
+      onOpenSettings: onOpenSettings,
     ),
   ));
 }

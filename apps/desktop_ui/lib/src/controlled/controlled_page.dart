@@ -10,13 +10,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../connect/link_mode.dart';
+import '../connect/link_mode_selector.dart';
 import '../connect/signaling_servers_controller.dart';
 import '../connect/signaling_servers_ui.dart';
 import '../settings/desktop_settings.dart';
-import '../settings/identity_probe.dart';
-import '../settings/media_permission_title.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
+import '../theme/components.dart';
+import '../theme/desktop_theme.dart';
 import '../settings/log_buffer.dart';
 import '../shell/info_tip.dart';
 import 'controlled_host.dart';
@@ -31,21 +32,18 @@ class ControlledPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.embedded = false,
-    this.identityProbe,
     this.lanAddressProbe,
     this.settingsStore,
     this.onSettingsChanged,
     this.signalingServers,
+    this.onOpenLogs,
+    this.onOpenSettings,
   });
 
   final ControlledSessionController controller;
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
-
-  /// 设备身份探针：被控端要把"对方凭什么相信这台机器"摆出来（指纹），
-  /// null = 不显示这一格（widget 测试）。
-  final IdentityProbe? identityProbe;
 
   /// 本机地址探测的替身：null = 读真实网卡。
   ///
@@ -62,6 +60,12 @@ class ControlledPage extends StatefulWidget {
 
   /// 信令服务器列表（与配对页、宿主启动参数共用同一份）。null = 不显示这一格（测试）。
   final SignalingServersController? signalingServers;
+
+  /// 「查看全部」：跳到整页日志（以前顶栏那个入口的职责，2026-12-08 挪到这里）。
+  final VoidCallback? onOpenLogs;
+
+  /// 「在设置里改」：媒体支持的唯一可编辑处是设置页通用组。
+  final VoidCallback? onOpenSettings;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -99,24 +103,19 @@ class _ControlledPageState extends State<ControlledPage> {
     }
   }
 
-  IdentitySnapshot? _identity;
-  bool _identityBusy = false;
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
 
   /// 信令服务器列表默认展开：它决定"远端能不能找到我"，是首屏要看到的事实。
   /// 收起时只在标题行显示当前选中的那一台，页面不至于被十几行服务器撑长。
+  /// 「本机网络地址」默认展开：点了「允许被控」之后，对方要填的那一行就在这里。
+  bool _lanExpanded = true;
+
   bool _serversExpanded = true;
 
   /// 被控页当前显示哪一组设置。**只是视图状态**：桌面宿主同时监听本机端口并（可选）
   /// 注册信令，两条路同时成立；分段控件回答的是「先看哪一组」，不是「选哪一条」。
   LinkMode _mode = LinkMode.direct;
-
-  /// 媒体授权刚改过、而正在跑的宿主还是按旧授权起的。
-  ///
-  /// 不直接说「已生效」：宿主的放行参数只在进程启动时读一次，改设置不会搬动一个跑着的
-  /// 进程。这里记一笔，等真正的下一次启动（分段重启 / 重新允许）再清掉。
-  bool _mediaRestartPending = false;
 
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
@@ -137,29 +136,10 @@ class _ControlledPageState extends State<ControlledPage> {
   @override
   void initState() {
     super.initState();
-    _loadIdentity();
     unawaited(_loadLanAddresses());
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
-    controller.addListener(_onControllerChanged);
-  }
-
-  /// 只要宿主开始新的一次启动，它就已经按最新设置取了参数：「重启才生效」那句提示该撤了。
-  ///
-  /// 监听来清，而不是在按钮回调里清：用户也可能先「断开被控」再「允许被控」，
-  /// 那条路上没有经过这个页面的任何按钮。
-  void _onControllerChanged() {
-    if (!_mediaRestartPending || !mounted) {
-      return;
-    }
-    final ControlledPhase phase = controller.phase;
-    if (phase == ControlledPhase.starting ||
-        phase == ControlledPhase.idle ||
-        phase == ControlledPhase.failed ||
-        phase == ControlledPhase.conflict) {
-      setState(() => _mediaRestartPending = false);
-    }
   }
 
   /// 别的页面（设置页）改了同一个端口后，壳把新设置传进来或重建本页：
@@ -178,7 +158,6 @@ class _ControlledPageState extends State<ControlledPage> {
 
   @override
   void dispose() {
-    controller.removeListener(_onControllerChanged);
     _listenPort.dispose();
     _listenPortFocus.dispose();
     super.dispose();
@@ -211,84 +190,36 @@ class _ControlledPageState extends State<ControlledPage> {
     setState(() => _lanAddresses = found);
   }
 
-  Future<void> _loadIdentity() async {
-    final IdentityProbe? probe = widget.identityProbe;
-    if (probe == null || _identityBusy) {
-      return;
-    }
-    setState(() => _identityBusy = true);
-    IdentitySnapshot snapshot;
-    try {
-      snapshot = await probe.read();
-    } on IdentityProbeException catch (error) {
-      snapshot = IdentitySnapshot(error: error.message);
-    }
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _identity = snapshot;
-      _identityBusy = false;
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final Widget body = ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _StatusCard(controller: controller),
-                  const SizedBox(height: 12),
-                  _buildRoleCard(context),
-                  if (controller.phase == ControlledPhase.waiting ||
-                      controller.phase == ControlledPhase.controlling) ...<Widget>[
-                    const SizedBox(height: 12),
-                    _StillControlledNotice(controller: controller),
-                  ],
-                  // 先报"本机已有一个被控端在跑"（要用户动手的事），再谈端口与信令。
-                  _RunningHostCard(controller: controller),
-                  const SizedBox(height: 12),
-                  // 媒体授权是会话级同意，与走直连还是经信令服务器无关：放在分段之外，
-                  // 两种模式下都停在同一位置（NYCD-174）。放在这两张会话卡之后，
-                  // 是为了不把「断开被控」这个紧急动作挤出最小窗口的首屏。
-                  _buildMediaCard(context),
-                  const SizedBox(height: 12),
-                  // 信令服务器列表在**分段之外**：宿主一边听本机端口、一边注册信令，
-                  // 两条路同时成立（NYCD-174 的版面口径）。放进分段里会让用户以为
-                  // "只有选了信令那一组，服务器才会生效"。
-                  if (widget.signalingServers != null) ...<Widget>[
-                    _buildSignalingServersCard(context),
-                    const SizedBox(height: 12),
-                  ],
-                  _buildModeSelector(context),
-                  const SizedBox(height: 12),
-                  // 只摆当前那一组：直连的端口输入与信令的状态不再并排堆着。
-                  if (_mode == LinkMode.direct)
-                    _buildDirectCard(context)
-                  else
-                    _buildSignalingCard(context),
-                  const SizedBox(height: 16),
-                  _buildSessionCard(context),
-                  if (widget.identityProbe != null) ...<Widget>[
-                    const SizedBox(height: 16),
-                    _buildIdentityCard(context),
-                  ],
-                  const SizedBox(height: 16),
-                  _buildLogCard(context),
-                  const SizedBox(height: 16),
-                  _buildSemantics(context),
-                ],
-              ),
+        final ControlledPhase phase = controller.phase;
+        return AppPageBody(
+          children: <Widget>[
+            // 页头只说"现在是什么"，动作与原因在下面那张卡里（规格 §4.2 page-top）。
+            PageHeader(
+              title: '被控端',
+              badges: <Widget>[_phaseBadge(context)],
             ),
-          ),
+            _StatusCard(controller: controller),
+            if (phase == ControlledPhase.waiting ||
+                phase == ControlledPhase.controlling)
+              _StillControlledNotice(controller: controller),
+            _RunningHostCard(controller: controller),
+            // 设备信息（ID / 指纹 / 密钥容器）**只有设置页通用组那一张卡**（2026-12-08 定）：
+            // 两页各显示一份，用户没法判断哪一份是权威。
+            _buildConnectionCard(context),
+            // 媒体授权在**分段之外**：它是会话级同意，两种连接方式下都停在同一位置（NYCD-174）。
+            _buildMediaCard(context),
+            // 信令服务器列表同样在分段之外：宿主一边听端口、一边注册信令，两条路同时成立。
+            if (widget.signalingServers != null) _buildSignalingServersCard(context),
+            _buildLanCard(context),
+            _buildSessionCard(context),
+            _buildLogCard(context),
+            _buildSemantics(context),
+          ],
         );
       },
     );
@@ -301,18 +232,91 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
+  /// 页头的状态徽标：状态词放在这里，卡片里只留"为什么 + 下一步"。
+  ///
+  /// 两处都写状态词会让读屏与断言都拿到两个"未启动"；分工之后
+  /// `controlledPhaseLabel` 这个键仍然指着用户读到的那一个词。
+  Widget _phaseBadge(BuildContext context) {
+    final _StatusStyle style = _styleFor(Theme.of(context), controller);
+    return StatusBadge(
+      key: const Key('controlledPhaseBadge'),
+      labelKey: const Key('controlledPhaseLabel'),
+      label: style.title,
+      tone: _phaseTone(controller),
+    );
+  }
+
+  StatusTone _phaseTone(ControlledSessionController controller) {
+    switch (controller.phase) {
+      case ControlledPhase.idle:
+        return StatusTone.neutral;
+      case ControlledPhase.starting:
+        return controller.listenPortFailure == null ? StatusTone.progress : StatusTone.error;
+      case ControlledPhase.waiting:
+        return StatusTone.ok;
+      case ControlledPhase.controlling:
+        return StatusTone.error;
+      case ControlledPhase.stopping:
+        return StatusTone.progress;
+      case ControlledPhase.conflict:
+        return StatusTone.warning;
+      case ControlledPhase.failed:
+        return StatusTone.error;
+    }
+  }
+
   /// 本机角色与两条连接方式（docs/ui-ia.md §2/§4）。
   ///
   /// 这一格是**事实摘要**，与下面的分段控件分工不同：桌面宿主同时监听本机端口并（可选）
   /// 注册到信令，两条路是同时成立的 —— 摘要必须一直写清这两件事，不能让分段控件
   /// 暗示「二选一」。分段只决定下面显示哪一组的字段。
-  Widget _buildRoleCard(BuildContext context) {
+  /// 「连接方式」卡：两行事实摘要 + 分段 + 当前那一组（规格 §4.2）。
+  ///
+  /// 摘要必须一直在：分段只决定「看哪一组字段」，不决定「哪条路在工作」——
+  /// 桌面宿主一边监听本机端口、一边（可选）注册到信令，两条路同时成立。
+  Widget _buildConnectionCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AppCard(
+      key: const Key('controlledConnectionCardGroup'),
+      title: '连接方式',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildRoleSummary(context),
+          const SizedBox(height: 12),
+          LinkModeSelector(
+            keyPrefix: 'controlled',
+            value: _mode,
+            onChanged: (LinkMode mode) {
+              if (mode != _mode) {
+                setState(() => _mode = mode);
+              }
+            },
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _mode.tagline,
+            key: const Key('controlledModeTagline'),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 14),
+          // 只摆当前那一组：直连的端口输入与信令的状态不再并排堆着。
+          if (_mode == LinkMode.direct)
+            _buildDirectCard(context)
+          else
+            _buildSignalingCard(context),
+        ],
+      ),
+    );
+  }
+
+  /// 两条路的事实摘要（键 `controlledRoleCard`）：与分段分工不同，它回答"现在哪条路在跑"。
+  Widget _buildRoleSummary(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final int? port = controller.port;
     final String direct = port == null
         ? '尚未监听：点下面的按钮开始，端口出来后主控端才能连'
-        : '正在监听本机端口 $port（对方怎么连见下方「把这个告诉控制端」）';
-    // 信令只写一个状态：不再把「地址兜底」与「状态词」各拼一段（那会拼出「(未配置)（已注册）」）。
+        : '正在监听本机端口 $port（对方怎么连见下方「本机网络地址」）';
     final String signalingText = controlledSignalingLine(
       address: controller.signalingAddress,
       state: controller.signalingLinkState,
@@ -320,85 +324,43 @@ class _ControlledPageState extends State<ControlledPage> {
       retryRemaining: controller.signalingRetryRemaining,
       reason: controller.signalingLinkReason,
     );
-    return Card(
-      key: const Key('controlledRoleCard'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Text(LinkRole.controlled.label, style: theme.textTheme.titleMedium),
-                const SizedBox(width: 8),
-                Text(LinkRole.controlled.tagline, style: theme.textTheme.bodySmall),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _valueRow(context, LinkMode.direct.label, direct, const Key('controlledRoleDirect'),
-                copyable: false),
-            const SizedBox(height: 4),
-            _valueRow(context, LinkMode.signaling.label, signalingText,
-                const Key('controlledRoleSignaling'),
-                copyable: false),
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    '两条路同时成立，下面的分段只切换看哪一组设置（不是二选一）。',
-                    key: const Key('controlledBothRoutesNote'),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-                // 「宿主一边听端口、一边注册信令」这句是设计理由：两行摘要已经把事实写出来了。
-                InfoTip(
-                  key: const Key('controlledBothRoutesTip'),
-                  message: '宿主一边监听本机端口，一边（可选）注册到信令服务器，两者同时生效；'
-                      '分段里没显示的那一组也仍然在工作。',
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 「直连 / 信令服务器」分段：与主控页同一种交互（切换只换字段，不换事实）。
-  ///
-  /// 键放在每段文字上而不是控件上：测试与无障碍都要能指着具体那一段说话。
-  Widget _buildModeSelector(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
     return Column(
+      key: const Key('controlledRoleCard'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        SegmentedButton<LinkMode>(
-          key: const Key('controlledModeSelector'),
-          segments: <ButtonSegment<LinkMode>>[
-            ButtonSegment<LinkMode>(
-              value: LinkMode.direct,
-              label: Text(LinkMode.direct.label, key: const Key('controlledModeDirect')),
-              icon: const Icon(Icons.lan_outlined, size: 18),
-            ),
-            ButtonSegment<LinkMode>(
-              value: LinkMode.signaling,
-              label: Text(LinkMode.signaling.label, key: const Key('controlledModeSignaling')),
-              icon: const Icon(Icons.cloud_outlined, size: 18),
+        Row(
+          children: <Widget>[
+            Text(LinkRole.controlled.label, style: theme.textTheme.titleSmall),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(LinkRole.controlled.tagline, style: theme.textTheme.bodySmall),
             ),
           ],
-          selected: <LinkMode>{_mode},
-          showSelectedIcon: false,
-          onSelectionChanged: (Set<LinkMode> selection) {
-            setState(() => _mode = selection.first);
-          },
         ),
+        const SizedBox(height: 8),
+        _valueRow(context, LinkMode.direct.label, direct, const Key('controlledRoleDirect'),
+            copyable: false),
+        const SizedBox(height: 2),
+        _valueRow(context, LinkMode.signaling.label, signalingText,
+            const Key('controlledRoleSignaling'),
+            copyable: false),
         const SizedBox(height: 6),
-        Text(
-          _mode.tagline,
-          key: const Key('controlledModeTagline'),
-          style: theme.textTheme.bodySmall,
+        Row(
+          children: <Widget>[
+            Flexible(
+              child: Text(
+                '两条路同时成立，下面的分段只切换看哪一组设置（不是二选一）。',
+                key: const Key('controlledBothRoutesNote'),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            // 「宿主一边听端口、一边注册信令」这句是设计理由：两行摘要已经把事实写出来了。
+            const InfoTip(
+              key: Key('controlledBothRoutesTip'),
+              message: '宿主一边监听本机端口，一边（可选）注册到信令服务器，两者同时生效；'
+                  '分段里没显示的那一组也仍然在工作。',
+            ),
+          ],
         ),
       ],
     );
@@ -422,162 +384,132 @@ class _ControlledPageState extends State<ControlledPage> {
     // 否则"改了设置却没人重试"和改之前一样。
     final bool portStuck = failure != null && actual == null;
     final String? pairCode = _currentPairCode;
-    return Card(
+    return Column(
       key: const Key('controlledDirectCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SectionTitle(
+          text: '直连设置',
+          tip: const InfoTip(
+            key: Key('controlledTellHostTip'),
+            message: '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口。'
+                '分项填也可以——地址、端口、配对码各填一格。',
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(Icons.lan_outlined, size: 20, color: theme.colorScheme.primary),
-                const SizedBox(width: 10),
-                Text(LinkMode.direct.label, style: theme.textTheme.titleMedium),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    LinkMode.direct.tagline,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    key: const Key('controlledDirectPortField'),
-                    controller: _listenPort,
-                    focusNode: _listenPortFocus,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: <TextInputFormatter>[
-                      FilteringTextInputFormatter.digitsOnly,
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: '监听端口',
-                      // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效在问号里，
-                      // 与设置页同一份（kListenPortExplanation）。
-                      helperText: kListenPortHelperText,
-                      suffixIcon: Padding(
-                        padding: EdgeInsets.only(right: 8),
-                        child: InfoTip(
-                          key: Key('controlledDirectPortTip'),
-                          message: kListenPortExplanation,
-                        ),
-                      ),
-                      suffixIconConstraints:
-                          BoxConstraints(minWidth: 40, minHeight: 40),
-                      border: OutlineInputBorder(),
-                      isDense: true,
+            Expanded(
+              child: TextField(
+                key: const Key('controlledDirectPortField'),
+                controller: _listenPort,
+                focusNode: _listenPortFocus,
+                keyboardType: TextInputType.number,
+                inputFormatters: <TextInputFormatter>[
+                  FilteringTextInputFormatter.digitsOnly,
+                ],
+                decoration: const InputDecoration(
+                  labelText: '监听端口',
+                  // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效在问号里，
+                  // 与设置页同一份（kListenPortExplanation）。
+                  helperText: kListenPortHelperText,
+                  suffixIcon: Padding(
+                    padding: EdgeInsets.only(right: 8),
+                    child: InfoTip(
+                      key: Key('controlledDirectPortTip'),
+                      message: kListenPortExplanation,
                     ),
                   ),
+                  suffixIconConstraints:
+                      BoxConstraints(minWidth: 40, minHeight: 40),
                 ),
-                const SizedBox(width: 12),
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: FilledButton(
-                    key: const Key('controlledDirectPortApply'),
-                    // 没有设置存储就没有"保存"这回事：给一个按下去什么都不发生的按钮更糟。
-                    onPressed: widget.settingsStore == null
-                        ? null
-                        : () => unawaited(_applyListenPort()),
-                    child: const Text('应用'),
-                  ),
-                ),
-              ],
+              ),
             ),
-            if (_listenPortError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  _listenPortError!,
-                  key: const Key('controlledDirectPortError'),
-                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-                ),
+            const SizedBox(width: 12),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: FilledButton(
+                key: const Key('controlledDirectPortApply'),
+                // 没有设置存储就没有"保存"这回事：给一个按下去什么都不发生的按钮更糟。
+                onPressed: widget.settingsStore == null
+                    ? null
+                    : () => unawaited(_applyListenPort()),
+                child: const Text('应用'),
               ),
-            if (_listenPortMessage != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  _listenPortMessage!,
-                  key: const Key('controlledDirectPortSaved'),
-                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
-                ),
-              ),
-            const SizedBox(height: 10),
-            _valueRow(
-              context,
-              '实际生效端口',
-              actual == null ? '（宿主未报告端口）' : '$actual',
-              const Key('controlledActualPort'),
-              copyable: false,
             ),
-            if (failure != null && actual == null) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                listenPortFailureText(failure.port, failure.reason),
-                key: const Key('controlledPortFailure'),
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                kListenPortFailureHint,
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-              ),
-            ],
-            if (restart != null) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                restart,
-                key: const Key('controlledPortRestartNotice'),
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-              ),
-            ],
-            if (restart != null || portStuck) ...<Widget>[
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.tonalIcon(
-                  key: const Key('controlledRestartHostButton'),
-                  icon: const Icon(Icons.restart_alt, size: 18),
-                  label: const Text(kRestartNowLabel),
-                  onPressed: controller.inventoryBusy
-                      ? null
-                      : () => unawaited(controller.restartHost()),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            Row(
-              children: <Widget>[
-                Text('把这个告诉控制端', style: theme.textTheme.titleSmall),
-                // 「粘一行就能连」原来是标题下一段两行的说明；按钮本身就写着「复制整行」，
-                // 那句话只解释它为什么能省事，收进问号。
-                const InfoTip(
-                  key: Key('controlledTellHostTip'),
-                  message: '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口。'
-                      '分项填也可以——地址、端口、配对码各填一格。',
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _buildAddressBlock(context),
-            const SizedBox(height: 8),
-            _valueRow(
-              context,
-              '配对码',
-              (pairCode == null || pairCode.trim().isEmpty) ? '（未设置）' : pairCode,
-              const Key('controlledPairCode'),
-              mono: true,
-            ),
-            const SizedBox(height: 6),
-            _buildPublicNote(context),
           ],
         ),
-      ),
+        if (_listenPortError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _listenPortError!,
+              key: const Key('controlledDirectPortError'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
+          ),
+        if (_listenPortMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _listenPortMessage!,
+              key: const Key('controlledDirectPortSaved'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
+            ),
+          ),
+        const SizedBox(height: 10),
+        _valueRow(
+          context,
+          '实际生效端口',
+          actual == null ? '（宿主未报告端口）' : '$actual',
+          const Key('controlledActualPort'),
+          copyable: false,
+        ),
+        if (failure != null && actual == null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            listenPortFailureText(failure.port, failure.reason),
+            key: const Key('controlledPortFailure'),
+            style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            kListenPortFailureHint,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        ],
+        if (restart != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            restart,
+            key: const Key('controlledPortRestartNotice'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        ],
+        if (restart != null || portStuck) ...<Widget>[
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              key: const Key('controlledRestartHostButton'),
+              icon: const Icon(Icons.restart_alt, size: 18),
+              label: const Text(kRestartNowLabel),
+              onPressed: controller.inventoryBusy
+                  ? null
+                  : () => unawaited(controller.restartHost()),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        _valueRow(
+          context,
+          '配对码',
+          (pairCode == null || pairCode.trim().isEmpty) ? '（未设置）' : pairCode,
+          const Key('controlledPairCode'),
+          mono: true,
+        ),
+      ],
     );
   }
 
@@ -628,57 +560,49 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 为什么单独一张卡：它是**持续存在的事实**（我这台机器注册到哪台服务器），与
   /// "这次会话走直连还是经服务器"不是一回事。用户在两种分段下都该看得到它。
   Widget _buildSignalingServersCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
     final SignalingServersController servers = widget.signalingServers!;
     // 收起时把"当前是哪台、一共几台"压成标题行，展开时标题只说这一格是什么。
     final String title = _serversExpanded
         ? '信令服务器'
         : '信令服务器 · ${servers.selectedEntry?.title ?? '未选择'}（列表里 ${servers.list.length} 台）';
-    return Card(
+    return AppCard(
       key: const Key('controlledSignalingServersCard'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: CollapsibleSection(
+        title: title,
+        icon: Icons.cloud_outlined,
+        expanded: _serversExpanded,
+        onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
+        bodyKey: const Key('controlledSignalingServersBody'),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const InfoTip(
+              key: Key('controlledSignalingServersTip'),
+              message: '选中一台 = 立刻用它注册（下一次允许被控时生效）。'
+                  '没有 pin 的条目不能使用：不校验服务端身份，任何人都能冒充服务器。'
+                  '列表里没有的就是直连部署，不影响本机端口上的连接。',
+            ),
+            IconButton(
+              key: const Key('controlledSignalingServersToggle'),
+              tooltip: _serversExpanded ? '收起列表' : '展开列表',
+              icon: Icon(_serversExpanded ? Icons.expand_less : Icons.expand_more),
+              onPressed: () => setState(() => _serversExpanded = !_serversExpanded),
+            ),
+          ],
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(Icons.cloud_outlined, size: 20, color: theme.colorScheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    key: const Key('controlledSignalingServersTitle'),
-                    style: theme.textTheme.titleMedium,
-                  ),
-                ),
-                const InfoTip(
-                  key: Key('controlledSignalingServersTip'),
-                  message: '选中一台 = 立刻用它注册（下一次允许被控时生效）。'
-                      '没有 pin 的条目不能使用：不校验服务端身份，任何人都能冒充服务器。'
-                      '列表里没有的就是直连部署，不影响本机端口上的连接。',
-                ),
-                IconButton(
-                  key: const Key('controlledSignalingServersToggle'),
-                  tooltip: _serversExpanded ? '收起列表' : '展开列表',
-                  icon: Icon(_serversExpanded ? Icons.expand_less : Icons.expand_more),
-                  onPressed: () => setState(() => _serversExpanded = !_serversExpanded),
-                ),
-              ],
+            Text(
+              '没选中任何一台时只有直连可用。',
+              key: const Key('controlledSignalingServersHint'),
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-            if (_serversExpanded) ...<Widget>[
-              const SizedBox(height: 6),
-              Text(
-                '没选中任何一台时只有直连可用。',
-                key: const Key('controlledSignalingServersHint'),
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              SignalingServerListCard(
-                controller: servers,
-                keyPrefix: 'controlled',
-              ),
-            ],
+            const SizedBox(height: 8),
+            SignalingServerListCard(
+              controller: servers,
+              keyPrefix: 'controlled',
+            ),
           ],
         ),
       ),
@@ -694,95 +618,79 @@ class _ControlledPageState extends State<ControlledPage> {
     final SignalingFileResult? file = controller.signalingFile;
     final bool configured = controller.signalingAddress != null;
     final String? error = file?.error;
-    return Card(
+    return Column(
       key: const Key('controlledSignalingCard'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SectionTitle(text: '经服务器注册'),
+        const SizedBox(height: 6),
+        Row(
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Text(LinkMode.signaling.label, style: theme.textTheme.titleMedium),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    LinkMode.signaling.tagline,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-              ],
+            Icon(
+              _signalingIcon,
+              size: 18,
+              color: _signalingColor(theme),
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                Icon(
-                  _signalingIcon,
-                  size: 20,
-                  color: _signalingColor(theme),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _signalingLine(error),
-                    key: const Key('controlledSignaling'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: configured ? null : theme.colorScheme.error,
-                    ),
-                  ),
-                ),
-                if (!configured && file != null)
-                  TextButton(
-                    key: const Key('controlledSignalingOpenDir'),
-                    onPressed: () => _openAppDirectory(file.appDirectory),
-                    child: const Text('打开目录'),
-                  ),
-                if (file?.config != null)
-                  TextButton(
-                    key: const Key('controlledSignalingProbe'),
-                    onPressed:
-                        _probeBusy ? null : () => _runSignalingProbe(file!),
-                    child: Text(_probeBusy ? '自检中…' : '测试信令连通性'),
-                  ),
-              ],
-            ),
-            if (controller.qualitySummary != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 30, top: 4),
-                child: Text(
-                  '画质：${controller.qualitySummary}（改设置后需重启被控端生效）',
-                  key: const Key('controlledQuality'),
-                  style: theme.textTheme.bodySmall,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _signalingLine(error),
+                key: const Key('controlledSignaling'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: configured ? null : theme.colorScheme.error,
                 ),
               ),
-            if (_probeResult != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 30, top: 6),
-                child: Text(
-                  _probeResult!.summary,
-                  key: const Key('controlledSignalingProbeResult'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color:
-                        _probeResult!.ok
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.error,
-                  ),
-                ),
-              ),
-            const SizedBox(height: 8),
-            // 这一组要回答的两件事：注册到哪台服务器、对方用哪个码查到我。
-            _buildServerRoute(context),
-            const SizedBox(height: 4),
-            _valueRow(
-              context,
-              '配对码',
-              _currentPairCode == null ? '（未设置）' : _currentPairCode!,
-              const Key('controlledSignalingPairCode'),
-              mono: true,
             ),
+            if (!configured && file != null)
+              TextButton(
+                key: const Key('controlledSignalingOpenDir'),
+                onPressed: () => _openAppDirectory(file.appDirectory),
+                child: const Text('打开目录'),
+              ),
+            if (file?.config != null)
+              TextButton(
+                key: const Key('controlledSignalingProbe'),
+                onPressed:
+                    _probeBusy ? null : () => _runSignalingProbe(file!),
+                child: Text(_probeBusy ? '自检中…' : '测试信令连通性'),
+              ),
           ],
         ),
-      ),
+        if (controller.qualitySummary != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 28, top: 4),
+            child: Text(
+              '画质：${controller.qualitySummary}（改设置后需重启被控端生效）',
+              key: const Key('controlledQuality'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        if (_probeResult != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 28, top: 6),
+            child: Text(
+              _probeResult!.summary,
+              key: const Key('controlledSignalingProbeResult'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color:
+                    _probeResult!.ok
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.error,
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        // 这一组要回答的两件事：注册到哪台服务器、对方用哪个码查到我。
+        _buildServerRoute(context),
+        const SizedBox(height: 2),
+        _valueRow(
+          context,
+          '配对码',
+          _currentPairCode == null ? '（未设置）' : _currentPairCode!,
+          const Key('controlledSignalingPairCode'),
+          mono: true,
+        ),
+      ],
     );
   }
 
@@ -891,84 +799,105 @@ class _ControlledPageState extends State<ControlledPage> {
     }
   }
 
+  /// 「本机网络地址」折叠区（规格 §4.2）：对方要填的「地址:端口」与公网提醒。
+  ///
+  /// 默认展开：点完「允许被控」之后用户下一步就是把它念/发给对方，收起来等于多一次点击。
+  Widget _buildLanCard(BuildContext context) {
+    return AppCard(
+      key: const Key('controlledLanCard'),
+      child: CollapsibleSection(
+        title: '本机网络地址',
+        icon: Icons.lan_outlined,
+        expanded: _lanExpanded,
+        onToggle: () => setState(() => _lanExpanded = !_lanExpanded),
+        bodyKey: const Key('controlledLanBody'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _buildAddressBlock(context),
+            const SizedBox(height: 6),
+            _buildPublicNote(context),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSessionCard(BuildContext context) {
     final ControlledPhase phase = controller.phase;
     if (phase != ControlledPhase.waiting &&
         phase != ControlledPhase.controlling) {
       return const SizedBox.shrink();
     }
-    return Card(
-      key: const Key('controlledConnectionCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('本次会话', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(
-              controller.sessionPin == null
-                  ? '配对码与地址在「直连」那一格，改端口也在那里。'
-                  : '本机身份指纹（前 8 组）：${fingerprintGroups(controller.sessionPin!)}'
-                    '${controller.sessionIdentityFirstCreated ? '；本次首次生成，主控端需重新确认一次' : ''}'
-                    '；重启后不变，主控端据此识别本机。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            _valueRow(
-              context,
-              '会话 pin',
-              controller.sessionPin ?? '（等待证书就绪）',
-              const Key('controlledPin'),
-            ),
-            const SizedBox(height: 16),
-            Text('连接详情', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 20,
-              runSpacing: 6,
-              children: <Widget>[
-                Text(
-                  '对端：${controller.peerName ?? (controller.isBeingControlled ? '已连接（未自报名称）' : '尚未接入')}',
-                  key: const Key('controlledPeer'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Text(
-                  '持续：${_elapsedText(controller)}',
-                  key: const Key('controlledElapsed'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Text(
-                  '已注入：${controller.appliedInputs} 条',
-                  key: const Key('controlledApplied'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Text(
-                  controller.framesPerSecond == null
-                      ? '帧率：—'
-                      : '帧率：${controller.framesPerSecond!.toStringAsFixed(1)} fps',
-                  key: const Key('controlledFps'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Text(
-                  controller.kilobitsPerSecond == null
-                      ? '码率：—'
-                      : '码率：${controller.kilobitsPerSecond!.toStringAsFixed(0)} kbps',
-                  key: const Key('controlledBitrate'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
-            if (controller.restartCount > 0) ...<Widget>[
-              const SizedBox(height: 8),
+    final ThemeData theme = Theme.of(context);
+    return AppCard(
+      key: const Key('controlledSessionCard'),
+      title: '本次会话',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            controller.sessionPin == null
+                ? '配对码与地址在「连接方式 → 直连」那一组，改端口也在那里。'
+                : '本机身份指纹（前 8 组）：${fingerprintGroups(controller.sessionPin!)}'
+                  '${controller.sessionIdentityFirstCreated ? '；本次首次生成，主控端需重新确认一次' : ''}'
+                  '；重启后不变，主控端据此识别本机。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          _valueRow(
+            context,
+            '会话 pin',
+            controller.sessionPin ?? '（等待证书就绪）',
+            const Key('controlledPin'),
+          ),
+          const SizedBox(height: 12),
+          SectionTitle(text: '连接详情'),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 20,
+            runSpacing: 6,
+            children: <Widget>[
               Text(
-                '宿主异常退出后已自动重启 ${controller.restartCount} 次（配对码不变）',
-                key: const Key('controlledRestarts'),
-                style: Theme.of(context).textTheme.bodySmall,
+                '对端：${controller.peerName ?? (controller.isBeingControlled ? '已连接（未自报名称）' : '尚未接入')}',
+                key: const Key('controlledPeer'),
+                style: theme.textTheme.bodySmall,
+              ),
+              Text(
+                '持续：${_elapsedText(controller)}',
+                key: const Key('controlledElapsed'),
+                style: theme.textTheme.bodySmall,
+              ),
+              Text(
+                '已注入：${controller.appliedInputs} 条',
+                key: const Key('controlledApplied'),
+                style: theme.textTheme.bodySmall,
+              ),
+              Text(
+                controller.framesPerSecond == null
+                    ? '帧率：—'
+                    : '帧率：${controller.framesPerSecond!.toStringAsFixed(1)} fps',
+                key: const Key('controlledFps'),
+                style: theme.textTheme.bodySmall,
+              ),
+              Text(
+                controller.kilobitsPerSecond == null
+                    ? '码率：—'
+                    : '码率：${controller.kilobitsPerSecond!.toStringAsFixed(0)} kbps',
+                key: const Key('controlledBitrate'),
+                style: theme.textTheme.bodySmall,
               ),
             ],
+          ),
+          if (controller.restartCount > 0) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              '宿主异常退出后已自动重启 ${controller.restartCount} 次（配对码不变）',
+              key: const Key('controlledRestarts'),
+              style: theme.textTheme.bodySmall,
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -1126,186 +1055,81 @@ class _ControlledPageState extends State<ControlledPage> {
     final SettingsStore? store = widget.settingsStore;
     final ControlledSettings controlled =
         store?.current?.controlled ?? const ControlledSettings();
-    final String notice =
-        '媒体授权已保存：它在下一次「允许被控」时交给宿主。正在运行的宿主仍按启动时的授权执行，'
-        '点「$kRestartNowLabel」让它现在生效。';
-    return Card(
+    return AppCard(
       key: const Key('controlledMediaCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Text('媒体授权', style: theme.textTheme.titleSmall),
-                // 作用域（两段都受约束）留在脸上；「为什么这张卡不在分段里」是解释，进问号。
-                const InfoTip(
-                  key: Key('controlledMediaScopeTip'),
-                  message: '这两个开关是会话级同意，不是某一次连接：所以它们放在「直连 / '
-                      '信令服务器」分段之外，换一种连接方式也不会重置。',
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '与连接方式无关：直连或经服务器连进来的主控端都受这两个开关约束。',
-              key: const Key('controlledMediaScopeNote'),
-              style: theme.textTheme.bodySmall,
-            ),
-            SwitchListTile(
-              key: const Key('controlledAllowCameraSwitch'),
-              contentPadding: EdgeInsets.zero,
-              title: MediaPermissionTitle(
-                title: kAllowRemoteCameraTitle,
-                help: kAllowRemoteCameraHelp,
-                tipKey: const Key('controlledAllowCameraTip'),
-              ),
-              subtitle: const Text(kAllowRemoteCameraSubtitle),
-              value: controlled.allowRemoteCamera,
-              // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
-              onChanged: store == null
-                  ? null
-                  : (bool value) => unawaited(_applyMediaPermission(allowCamera: value)),
-            ),
-            SwitchListTile(
-              key: const Key('controlledAllowAudioSwitch'),
-              contentPadding: EdgeInsets.zero,
-              title: MediaPermissionTitle(
-                title: kAllowRemoteAudioTitle,
-                help: kAllowRemoteAudioHelp,
-                tipKey: const Key('controlledAllowAudioTip'),
-              ),
-              subtitle: const Text(kAllowRemoteAudioSubtitle),
-              value: controlled.allowRemoteAudio,
-              onChanged: store == null
-                  ? null
-                  : (bool value) => unawaited(_applyMediaPermission(allowAudio: value)),
-            ),
-            if (_mediaRestartPending && controller.isListening) ...<Widget>[
-              Text(
-                notice,
-                key: const Key('controlledMediaRestartNotice'),
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-              ),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.tonalIcon(
-                  key: const Key('controlledMediaRestartButton'),
-                  icon: const Icon(Icons.restart_alt, size: 18),
-                  label: const Text(kRestartNowLabel),
-                  onPressed: controller.inventoryBusy
-                      ? null
-                      : () => unawaited(controller.restartHost()),
+      title: '媒体授权',
+      titleTip: const InfoTip(
+        key: Key('controlledMediaScopeTip'),
+        message: '这三项是这台机器的能力开关，不是某一次连接：改的地方在「设置 → 通用 → '
+            '媒体支持」，这里只显示这次会话允许了什么。',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // 作用域（两段都受约束）留在脸上；为什么这张卡不在分段里、为什么这里是只读，进问号。
+          Text(
+            '与连接方式无关：直连或经服务器连进来的主控端都受这三项约束。',
+            key: const Key('controlledMediaScopeNote'),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 6),
+          _mediaStateRow(theme, '远程输入（键鼠）', controlled.allowRemoteInput,
+              keyPrefix: 'controlledMediaStateInput'),
+          _mediaStateRow(theme, kAllowRemoteCameraTitle, controlled.allowRemoteCamera,
+              keyPrefix: 'controlledMediaStateCamera'),
+          _mediaStateRow(theme, kAllowRemoteAudioTitle, controlled.allowRemoteAudio,
+              keyPrefix: 'controlledMediaStateAudio'),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '改完在下一次「允许被控」时生效；正在运行的宿主仍按启动时的授权执行。',
+                  style: theme.textTheme.bodySmall,
                 ),
               ),
+              if (widget.onOpenSettings != null)
+                TextButton(
+                  key: const Key('controlledMediaOpenSettings'),
+                  onPressed: widget.onOpenSettings,
+                  child: const Text('在设置里改'),
+                ),
             ],
+          ),
+          if (controller.isListening) ...<Widget>[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.tonalIcon(
+                key: const Key('controlledMediaRestartButton'),
+                icon: const Icon(Icons.restart_alt, size: 18),
+                label: const Text(kRestartNowLabel),
+                onPressed: controller.inventoryBusy
+                    ? null
+                    : () => unawaited(controller.restartHost()),
+              ),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
 
-  /// 媒体授权写盘：与端口输入同一条路（同一个 [SettingsStore]、同一个回调）。
-  Future<void> _applyMediaPermission({bool? allowCamera, bool? allowAudio}) async {
-    final SettingsStore? store = widget.settingsStore;
-    if (store == null) {
-      return;
-    }
-    final DesktopSettings base = store.current ?? const DesktopSettings();
-    final DesktopSettings updated = base.copyWith(
-      controlled: base.controlled.copyWith(
-        allowRemoteCamera: allowCamera,
-        allowRemoteAudio: allowAudio,
-      ),
-    );
-    try {
-      await store.save(updated);
-    } on Object catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('媒体授权没能保存：$error')));
-      }
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    // 只要有宿主在跑，它就是按旧参数起的；没在跑则下一次「允许被控」自然带新值。
-    setState(() => _mediaRestartPending = controller.isListening);
-    widget.onSettingsChanged?.call(updated);
-  }
-
-  /// 身份卡片：对方凭什么相信"这台机器就是上次那台"。
-  ///
-  /// 为什么必须显示：被控端最容易出的误解是"我允许了，所以对面一定是我以为的人"。
-  /// 指纹是用户唯一能自己核对的东西（对方念出来、你对着看），会话 pin 只是本次会话的。
-  Widget _buildIdentityCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final IdentitySnapshot? identity = _identity;
-    return Card(
-      key: const Key('controlledIdentityCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Text('设备身份', style: theme.textTheme.titleMedium),
-                const Spacer(),
-                IconButton(
-                  key: const Key('controlledIdentityRefresh'),
-                  tooltip: '重新读取身份',
-                  onPressed: _identityBusy ? null : () => _loadIdentity(),
-                  icon: const Icon(Icons.refresh, size: 18),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            if (identity == null)
-              Text(
-                _identityBusy ? '读取中…' : '还没有读到身份',
-                key: const Key('controlledIdentityPending'),
-                style: theme.textTheme.bodySmall,
-              )
-            else if (!identity.ready)
-              Text(
-                '身份不可用：${identity.error ?? '未知原因'}',
-                key: const Key('controlledIdentityError'),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
-              )
-            else ...<Widget>[
-              _valueRow(
-                context,
-                '指纹',
-                identity.shortFingerprint ?? '',
-                const Key('controlledIdentityFingerprint'),
-                mono: true,
-              ),
-              const SizedBox(height: 8),
-              _valueRow(
-                context,
-                '设备 ID',
-                identity.deviceId ?? '',
-                const Key('controlledIdentityDeviceId'),
-              ),
-              if (identity.containerName != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    '密钥容器：${identity.containerName}',
-                    key: const Key('controlledIdentityContainer'),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-            ],
-          ],
-        ),
+  /// 只读的一行：这次会话允许 / 未允许。**没有开关**——唯一可编辑处在设置页。
+  Widget _mediaStateRow(ThemeData theme, String label, bool allowed,
+      {required String keyPrefix}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: <Widget>[
+          Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+          StatusBadge(
+            key: Key('${keyPrefix}Badge'),
+            labelKey: Key('${keyPrefix}Label'),
+            label: allowed ? '已允许' : '未允许',
+            tone: allowed ? StatusTone.ok : StatusTone.neutral,
+          ),
+        ],
       ),
     );
   }
@@ -1315,77 +1139,36 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 为什么按行原样显示而不是"整理成错误列表"：被控失败的原因几乎总是宿主的某一行
   /// （证书/端口/捕获档位），整理过程只会把关键行丢掉；用户把这段贴给运维时也要原文。
   Widget _buildLogCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
     final List<String> lines = controller.hostLog;
-    return Card(
+    return LogBox(
       key: const Key('controlledLogCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Text('宿主日志', style: theme.textTheme.titleMedium),
-                const SizedBox(width: 8),
-                Text('最近 ${lines.length} 行', style: theme.textTheme.bodySmall),
-                const Spacer(),
-                IconButton(
-                  key: const Key('controlledLogOpen'),
-                  tooltip:
-                      controller.hostLogPath == null
-                          ? '还没有日志文件（先点「允许被控」起一次宿主）'
-                          : '打开日志文件',
-                  onPressed:
-                      controller.hostLogPath == null
-                          ? null
-                          : () => unawaited(_openHostLog()),
-                  icon: const Icon(Icons.folder_open, size: 18),
-                ),
-                IconButton(
-                  key: const Key('controlledLogCopy'),
-                  tooltip: '复制日志',
-                  onPressed:
-                      lines.isEmpty
-                          ? null
-                          : () => Clipboard.setData(
-                            ClipboardData(text: lines.join('\n')),
-                          ),
-                  icon: const Icon(Icons.copy, size: 18),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (lines.isEmpty)
-              Text(
-                '还没有宿主日志（未被控时宿主进程不存在）',
-                key: const Key('controlledLogEmpty'),
-                style: theme.textTheme.bodySmall,
-              )
-            else
-              Container(
-                constraints: const BoxConstraints(maxHeight: 220),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: SingleChildScrollView(
-                  key: const Key('controlledLogScroll'),
-                  reverse: true,
-                  child: SelectableText(
-                    lines.join('\n'),
-                    key: const Key('controlledLogText'),
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-              ),
-          ],
+      keyPrefix: 'controlledLog',
+      title: '宿主日志',
+      lines: lines,
+      emptyText: '还没有宿主日志（未被控时宿主进程不存在）',
+      onClear: controller.clearHostLog,
+      onOpenAll: widget.onOpenLogs,
+      trailing: <Widget>[
+        IconButton(
+          key: const Key('controlledLogOpen'),
+          tooltip: controller.hostLogPath == null
+              ? '还没有日志文件（先点「允许被控」起一次宿主）'
+              : '打开日志文件',
+          style: IconButton.styleFrom(foregroundColor: kLogMuted),
+          onPressed:
+              controller.hostLogPath == null ? null : () => unawaited(_openHostLog()),
+          icon: const Icon(Icons.folder_open, size: 16),
         ),
-      ),
+        IconButton(
+          key: const Key('controlledLogCopy'),
+          tooltip: '复制日志',
+          style: IconButton.styleFrom(foregroundColor: kLogMuted),
+          onPressed: lines.isEmpty
+              ? null
+              : () => Clipboard.setData(ClipboardData(text: lines.join('\n'))),
+          icon: const Icon(Icons.copy, size: 16),
+        ),
+      ],
     );
   }
 
@@ -1397,35 +1180,39 @@ class _ControlledPageState extends State<ControlledPage> {
   ///   「断开被控」= 只结束这一次授权，进程留着。
   Widget _buildSemantics(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return AppCard(
       key: const Key('controlledSemantics'),
-      children: <Widget>[
-        Text(
-          '被控只能由你在这里发起：App 启动时不会被控、远端也无法唤起它。'
-          '授权不做持久化——重启 App 即回到未被控。断开后宿主进程立即结束，'
-          '本机不再监听任何端口。',
-          style: theme.textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '关闭窗口 = 收进托盘（被控照旧，托盘图标为红点）；'
-          '「$kControlledQuitLabel」= 先断开被控再退出进程；'
-          '「$kControlledStopLabel」= 只结束这一次授权，App 继续运行。',
-          key: const Key('controlledCloseSemantics'),
-          style: theme.textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '登录自启（设置 → 启动与远程服务）只决定"重启后进程会不会回来"，'
-          '**不会**替你授权：每次启动都停在未被控，仍然要你亲手点一次允许。',
-          key: const Key('controlledAutostartSemantics'),
-          style: theme.textTheme.bodySmall,
-        ),
-      ],
+      title: '关于被控',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '被控只能由你在这里发起：App 启动时不会被控、远端也无法唤起它。'
+            '授权不做持久化——重启 App 即回到未被控。断开后宿主进程立即结束，'
+            '本机不再监听任何端口。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '关闭窗口 = 收进托盘（被控照旧，托盘图标为红点）；'
+            '「$kControlledQuitLabel」= 先断开被控再退出进程；'
+            '「$kControlledStopLabel」= 只结束这一次授权，App 继续运行。',
+            key: const Key('controlledCloseSemantics'),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '登录自启（设置 → 外观与启动）只决定"重启后进程会不会回来"，'
+            '**不会**替你授权：每次启动都停在未被控，仍然要你亲手点一次允许。',
+            key: const Key('controlledAutostartSemantics'),
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
     );
   }
 
+  /// 一行「标签 + 值」：四个页面共用 [ValueRow]，这里只保留本页的调用习惯。
   Widget _valueRow(
     BuildContext context,
     String label,
@@ -1434,34 +1221,14 @@ class _ControlledPageState extends State<ControlledPage> {
     bool mono = false,
     bool copyable = true,
   }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        SizedBox(
-          width: 88,
-          child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
-        ),
-        Expanded(
-          child: SelectableText(
-            value,
-            key: key,
-            style:
-                mono
-                    ? const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 22,
-                      letterSpacing: 6,
-                    )
-                    : const TextStyle(fontFamily: 'monospace', fontSize: 13),
-          ),
-        ),
-        if (copyable)
-          IconButton(
-            tooltip: '复制$label',
-            icon: const Icon(Icons.copy, size: 18),
-            onPressed: () => Clipboard.setData(ClipboardData(text: value)),
-          ),
-      ],
+    return ValueRow(
+      label: label,
+      value: value,
+      keyValue: key,
+      mono: true,
+      fontSize: mono ? 18 : 13,
+      letterSpacing: mono ? 4 : null,
+      copyable: copyable,
     );
   }
 }
@@ -1514,16 +1281,13 @@ class _RunningHostCard extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final bool adoptable = host.kind == HostConflictKind.adoptable;
     final bool orphan = host.kind == HostConflictKind.orphan;
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Card(
-        key: const Key('controlledRunningHostCard'),
-        color: theme.colorScheme.secondaryContainer,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
+    return AppCard(
+      key: const Key('controlledRunningHostCard'),
+      color: theme.colorScheme.secondaryContainer,
+      borderColor: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
               Row(
                 children: <Widget>[
                   Icon(Icons.dns, color: theme.colorScheme.onSecondaryContainer),
@@ -1592,11 +1356,9 @@ class _RunningHostCard extends StatelessWidget {
                         ? null
                         : () => unawaited(controller.refreshInventory()),
                   ),
-                ],
-              ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -1616,13 +1378,12 @@ class _StillControlledNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final Color foreground = theme.colorScheme.onSurface;
-    return Card(
+    return AppCard(
       key: const Key('controlledStillControlledCard'),
       // 中性容器而不是红/黄：这不是故障，是一句必须被读到的说明；警示留给状态卡。
       color: theme.colorScheme.surfaceContainerHighest,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
+      borderColor: Colors.transparent,
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Row(
@@ -1651,15 +1412,15 @@ class _StillControlledNotice extends StatelessWidget {
               key: const Key('controlledStillControlledStop'),
               icon: const Icon(Icons.stop_circle_outlined),
               label: const Text(kControlledStopLabel),
-              onPressed: () => unawaited(controller.deny()),
-            ),
-          ],
-        ),
+            onPressed: () => unawaited(controller.deny()),
+          ),
+        ],
       ),
     );
   }
 }
 
+/// 状态卡：只回答"为什么 + 下一步"。状态词在页头徽标上（`controlledPhaseLabel`）。
 class _StatusCard extends StatelessWidget {
   const _StatusCard({required this.controller});
 
@@ -1670,72 +1431,67 @@ class _StatusCard extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final ControlledPhase phase = controller.phase;
     final _StatusStyle style = _styleFor(theme, controller);
-    return Card(
+    return AppCard(
+      key: const Key('controlledStatusCard'),
       color: style.background,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
+      borderColor: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(style.icon, color: style.foreground, size: 22),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  style.detail,
+                  style: uiText(size: kFontSizeBody, color: style.foreground, height: 1.5),
+                ),
+              ),
+            ],
+          ),
+          if (controller.failureMessage != null) ...<Widget>[
+            const SizedBox(height: 8),
+            SelectableText(
+              controller.failureMessage!,
+              key: const Key('controlledFailure'),
+              style: uiText(size: 12, color: theme.colorScheme.error),
+            ),
+          ],
+          if (controller.hostNotices.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
             Row(
               children: <Widget>[
-                Icon(style.icon, color: style.foreground, size: 30),
-                const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    style.title,
-                    key: const Key('controlledPhaseLabel'),
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: style.foreground,
-                    ),
+                    controller.hostNotices
+                        .map((HostInstanceConflict conflict) => conflict.description)
+                        .join('；'),
+                    key: const Key('controlledHostNotice'),
+                    style: uiText(size: 12, color: theme.colorScheme.onSurfaceVariant),
                   ),
+                ),
+                TextButton(
+                  key: const Key('controlledStopTestButton'),
+                  onPressed: () => unawaited(controller.stopTestHosts()),
+                  child: const Text('停止测试进程'),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(style.detail, style: TextStyle(color: style.foreground)),
-            if (controller.failureMessage != null) ...<Widget>[
-              const SizedBox(height: 8),
-              SelectableText(
-                controller.failureMessage!,
-                key: const Key('controlledFailure'),
-                style: TextStyle(color: theme.colorScheme.error),
-              ),
-            ],
-            if (controller.hostNotices.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      controller.hostNotices
-                          .map((HostInstanceConflict conflict) => conflict.description)
-                          .join('；'),
-                      key: const Key('controlledHostNotice'),
-                      style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                  ),
-                  TextButton(
-                    key: const Key('controlledStopTestButton'),
-                    onPressed: () => unawaited(controller.stopTestHosts()),
-                    child: const Text('停止测试进程'),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 16),
-            _buildAction(context, phase),
-            if (!controller.hasPairCode &&
-                (phase == ControlledPhase.idle || phase == ControlledPhase.failed)) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                '需要先在「设置」里设定 6 位配对码——它是唯一的进门凭证。',
-                key: const Key('controlledPairCodeRequired'),
-                style: TextStyle(color: theme.colorScheme.error),
-              ),
-            ],
           ],
-        ),
+          const SizedBox(height: 14),
+          _buildAction(context, phase),
+          if (!controller.hasPairCode &&
+              (phase == ControlledPhase.idle || phase == ControlledPhase.failed)) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              '需要先在「设置」里设定 6 位配对码——它是唯一的进门凭证。',
+              key: const Key('controlledPairCodeRequired'),
+              style: uiText(size: 12, color: theme.colorScheme.error),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1746,7 +1502,7 @@ class _StatusCard extends StatelessWidget {
       case ControlledPhase.failed:
         return FilledButton.icon(
           key: const Key('controlledAllowButton'),
-          icon: const Icon(Icons.screen_share),
+          icon: const Icon(Icons.screen_share, size: 18),
           // 显式入口：点它之前本机不接受任何远程控制。
           label: const Text('允许被控（开始等待连接）'),
           // 没设配对码就点不下去：码是唯一凭证，点下去只会拿回一个服务端错误。
@@ -1772,7 +1528,7 @@ class _StatusCard extends StatelessWidget {
             backgroundColor: Theme.of(context).colorScheme.error,
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
-          icon: const Icon(Icons.stop_circle),
+          icon: const Icon(Icons.stop_circle, size: 18),
           // 名字与托盘菜单的 deny 项同一份：那里一个「断开被控」覆盖两个阶段，
           // 这里再分「立即断开 / 一键断开」，用户只能猜哪个才真的停了服务。
           label: const Text(kControlledStopLabel),
@@ -1807,7 +1563,7 @@ class _StatusCard extends StatelessWidget {
               children: <Widget>[
                 FilledButton.icon(
                   key: const Key('controlledResolveButton'),
-                  icon: const Icon(Icons.restart_alt),
+                  icon: const Icon(Icons.restart_alt, size: 18),
                   label: const Text('停止并重新启动被控端'),
                   onPressed: () => unawaited(controller.resolveConflict()),
                 ),
@@ -1946,10 +1702,9 @@ class ControlledIndicator extends StatelessWidget {
           children: <Widget>[
             if (waiting || controlling)
               Material(
-                color:
-                    controlling
-                        ? const Color(0xFFB3261E)
-                        : const Color(0xFF5D4200),
+                // 两条常驻条用主题里的**文字级**危险/警告色：白字要过 AA，
+                // 而 ycdesk 的 #E17055/#FDCB6E 上白字只有 3 左右（见 desktop_theme.dart）。
+                color: controlling ? kDangerText : kWarningText,
                 child: SizedBox(
                   width: double.infinity,
                   child: Padding(
