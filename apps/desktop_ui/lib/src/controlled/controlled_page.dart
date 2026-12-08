@@ -12,9 +12,11 @@ import 'package:flutter/services.dart';
 import '../connect/link_mode.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
+import '../settings/media_permission_title.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
 import '../settings/log_buffer.dart';
+import '../shell/info_tip.dart';
 import 'controlled_host.dart';
 import 'controlled_session_controller.dart';
 import 'lan_addresses.dart';
@@ -323,11 +325,23 @@ class _ControlledPageState extends State<ControlledPage> {
                 const Key('controlledRoleSignaling'),
                 copyable: false),
             const SizedBox(height: 8),
-            Text(
-              '两条路同时成立：宿主一边听本机端口，一边（可选）注册信令。下面的分段只切换你看哪一组'
-              '设置，不是二选一。',
-              key: const Key('controlledBothRoutesNote'),
-              style: theme.textTheme.bodySmall,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    '两条路同时成立，下面的分段只切换看哪一组设置（不是二选一）。',
+                    key: const Key('controlledBothRoutesNote'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                // 「宿主一边听端口、一边注册信令」这句是设计理由：两行摘要已经把事实写出来了。
+                InfoTip(
+                  key: const Key('controlledBothRoutesTip'),
+                  message: '宿主一边监听本机端口，一边（可选）注册到信令服务器，两者同时生效；'
+                      '分段里没显示的那一组也仍然在工作。',
+                ),
+              ],
             ),
           ],
         ),
@@ -427,8 +441,18 @@ class _ControlledPageState extends State<ControlledPage> {
                     ],
                     decoration: const InputDecoration(
                       labelText: '监听端口',
+                      // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效在问号里，
+                      // 与设置页同一份（kListenPortExplanation）。
                       helperText: kListenPortHelperText,
-                      helperMaxLines: 4,
+                      suffixIcon: Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: InfoTip(
+                          key: Key('controlledDirectPortTip'),
+                          message: kListenPortExplanation,
+                        ),
+                      ),
+                      suffixIconConstraints:
+                          BoxConstraints(minWidth: 40, minHeight: 40),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -510,12 +534,17 @@ class _ControlledPageState extends State<ControlledPage> {
               ),
             ],
             const SizedBox(height: 16),
-            Text('把这个告诉控制端', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 4),
-            Text(
-              '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口（下面的复制按钮已经是整行）。'
-              '分项填也可以。',
-              style: theme.textTheme.bodySmall,
+            Row(
+              children: <Widget>[
+                Text('把这个告诉控制端', style: theme.textTheme.titleSmall),
+                // 「粘一行就能连」原来是标题下一段两行的说明；按钮本身就写着「复制整行」，
+                // 那句话只解释它为什么能省事，收进问号。
+                const InfoTip(
+                  key: Key('controlledTellHostTip'),
+                  message: '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口。'
+                      '分项填也可以——地址、端口、配对码各填一格。',
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             _buildAddressBlock(context),
@@ -1028,17 +1057,31 @@ class _ControlledPageState extends State<ControlledPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Text('媒体授权', style: theme.textTheme.titleSmall),
+            Row(
+              children: <Widget>[
+                Text('媒体授权', style: theme.textTheme.titleSmall),
+                // 作用域（两段都受约束）留在脸上；「为什么这张卡不在分段里」是解释，进问号。
+                const InfoTip(
+                  key: Key('controlledMediaScopeTip'),
+                  message: '这两个开关是会话级同意，不是某一次连接：所以它们放在「直连 / '
+                      '信令服务器」分段之外，换一种连接方式也不会重置。',
+                ),
+              ],
+            ),
             const SizedBox(height: 4),
             Text(
-              '与连接方式无关：直连或经服务器连接进来的主控端都受这两个开关约束。默认关闭。',
+              '与连接方式无关：直连或经服务器连进来的主控端都受这两个开关约束。',
               key: const Key('controlledMediaScopeNote'),
               style: theme.textTheme.bodySmall,
             ),
             SwitchListTile(
               key: const Key('controlledAllowCameraSwitch'),
               contentPadding: EdgeInsets.zero,
-              title: const Text(kAllowRemoteCameraTitle),
+              title: MediaPermissionTitle(
+                title: kAllowRemoteCameraTitle,
+                help: kAllowRemoteCameraHelp,
+                tipKey: const Key('controlledAllowCameraTip'),
+              ),
               subtitle: const Text(kAllowRemoteCameraSubtitle),
               value: controlled.allowRemoteCamera,
               // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
@@ -1049,7 +1092,11 @@ class _ControlledPageState extends State<ControlledPage> {
             SwitchListTile(
               key: const Key('controlledAllowAudioSwitch'),
               contentPadding: EdgeInsets.zero,
-              title: const Text(kAllowRemoteAudioTitle),
+              title: MediaPermissionTitle(
+                title: kAllowRemoteAudioTitle,
+                help: kAllowRemoteAudioHelp,
+                tipKey: const Key('controlledAllowAudioTip'),
+              ),
               subtitle: const Text(kAllowRemoteAudioSubtitle),
               value: controlled.allowRemoteAudio,
               onChanged: store == null
@@ -1603,7 +1650,7 @@ class _StatusCard extends StatelessWidget {
                 (phase == ControlledPhase.idle || phase == ControlledPhase.failed)) ...<Widget>[
               const SizedBox(height: 8),
               Text(
-                '需要先在「设置」里设定 6 位配对码（长期有效，直到你修改）——它是唯一的进门凭证。',
+                '需要先在「设置」里设定 6 位配对码——它是唯一的进门凭证。',
                 key: const Key('controlledPairCodeRequired'),
                 style: TextStyle(color: theme.colorScheme.error),
               ),

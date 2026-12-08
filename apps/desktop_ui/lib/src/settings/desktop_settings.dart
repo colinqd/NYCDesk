@@ -409,14 +409,21 @@ class ControlledSettings {
 ///
 /// 为什么必须是共享常量：两处各写一遍时，一处说「摄像头」另一处说「相机」、一处说清
 /// 后果另一处只说开关 —— 用户在两页看到两套规则，就不知道该信哪一套。
+///
+/// 为什么说明只剩一句：开关下面原本各压着 2–3 行长句，两行加起来把整张卡片撑成半屏。
+/// 现在**标题下面那行只说后果与默认值**（它决定用户拨不拨这个开关）；
+/// 「开启等于允许什么」「对方看到什么而不是一直转圈」「改完何时生效」进标题旁问号
+/// （[kAllowRemoteCameraHelp] / [kAllowRemoteAudioHelp]）。判据见 docs/ui-ia.md §8。
 const String kAllowRemoteCameraTitle = '允许主控端查看本机摄像头';
-const String kAllowRemoteCameraSubtitle =
-    '开启等于允许对方打开并看你这台电脑的摄像头。默认关闭；关闭时对方的请求会被明确拒绝'
-    '（对方看到「被控端尚未允许打开摄像头」，而不是一直转圈）。改完要重启被控才生效。';
+const String kAllowRemoteCameraSubtitle = '默认关闭；关闭时对方的摄像头请求会被明确拒绝。';
+const String kAllowRemoteCameraHelp =
+    '开启等于允许对方打开并看你这台电脑的摄像头。关闭时对方看到「被控端尚未允许打开摄像头」'
+    '并被明确拒绝，而不是一直转圈（那会让他以为是网络问题）。改完要重启被控才生效。';
 const String kAllowRemoteAudioTitle = '允许主控端听本机麦克风';
-const String kAllowRemoteAudioSubtitle =
-    '开启等于允许对方打开你这台电脑的麦克风并实时收听。默认关闭；关闭时对方的请求会被明确拒绝'
-    '（对方看到「被控端尚未允许打开麦克风」，而不是一直转圈）。改完要重启被控才生效。';
+const String kAllowRemoteAudioSubtitle = '默认关闭；关闭时对方的麦克风请求会被明确拒绝。';
+const String kAllowRemoteAudioHelp =
+    '开启等于允许对方打开你这台电脑的麦克风并实时收听。关闭时对方看到「被控端尚未允许打开麦克风」'
+    '并被明确拒绝，而不是一直转圈（那会让他以为是网络问题）。改完要重启被控才生效。';
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
 String describeControlledQuality(ControlledSettings settings) {

@@ -28,6 +28,7 @@ import '../trust/trust_keys.dart';
 import 'desktop_settings.dart';
 import 'identity_probe.dart';
 import 'manifest_import.dart';
+import 'media_permission_title.dart';
 import 'unlock_service_control.dart';
 
 /// 设置页。所有 IO 都是注入的（测试用临时目录 + 假验签器）。
@@ -1212,15 +1213,14 @@ class _SettingsPageState extends State<SettingsPage> {
           inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
           decoration: InputDecoration(
             labelText: '监听端口',
-            // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效，收进问号（NYCD-176）。
-            helperText: '留空 = 默认端口 $kListenPortDefault。',
+            // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效，收进问号。
+            // 两句与被控页共用同一份常量（kListenPortHelperText / kListenPortExplanation）。
+            helperText: kListenPortHelperText,
             suffixIcon: const Padding(
               padding: EdgeInsets.only(right: 8),
               child: InfoTip(
                 key: Key('settingsListenPortTip'),
-                message: '可填 1–65535 之间的固定端口。宿主不接受随机端口'
-                    '（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
-                    '改完要重新「允许被控」才换端口。',
+                message: kListenPortExplanation,
               ),
             ),
             suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
@@ -1237,11 +1237,16 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: (bool value) =>
               setState(() => _controlled = _controlled.copyWith(allowRemoteInput: value)),
         ),
-        // 标题与说明与被控页共用常量：两处各写一套时，用户会看到两套规则。
+        // 标题、说明与问号与被控页共用常量与同一个标题行组件：两处各写一套时，
+        // 用户会看到两套规则，或者只在一页找得到「开启到底等于允许什么」。
         SwitchListTile(
           key: const Key('settingsAllowCameraSwitch'),
           contentPadding: EdgeInsets.zero,
-          title: const Text(kAllowRemoteCameraTitle),
+          title: const MediaPermissionTitle(
+            title: kAllowRemoteCameraTitle,
+            help: kAllowRemoteCameraHelp,
+            tipKey: Key('settingsAllowCameraTip'),
+          ),
           subtitle: const Text(kAllowRemoteCameraSubtitle),
           value: _controlled.allowRemoteCamera,
           onChanged: (bool value) =>
@@ -1250,7 +1255,11 @@ class _SettingsPageState extends State<SettingsPage> {
         SwitchListTile(
           key: const Key('settingsAllowAudioSwitch'),
           contentPadding: EdgeInsets.zero,
-          title: const Text(kAllowRemoteAudioTitle),
+          title: const MediaPermissionTitle(
+            title: kAllowRemoteAudioTitle,
+            help: kAllowRemoteAudioHelp,
+            tipKey: Key('settingsAllowAudioTip'),
+          ),
           subtitle: const Text(kAllowRemoteAudioSubtitle),
           value: _controlled.allowRemoteAudio,
           onChanged: (bool value) =>

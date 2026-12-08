@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/controlled_page_harness.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_settings_store.dart';
 import 'support/window.dart';
@@ -19,27 +20,16 @@ Future<void> _pumpPage(
   Future<List<String>> Function()? lanAddressProbe,
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
-}) async {
-  await tester.pumpWidget(MaterialApp(
-    theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
-    home: ControlledPage(
-      controller: controller,
+}) =>
+    pumpControlledPage(
+      tester,
+      controller,
       lanAddressProbe: lanAddressProbe,
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
-    ),
-  ));
-}
+    );
 
-/// 切到「信令服务器」那一组：被控页的字段按组显示，信令相关的断言必须先切过去。
-Future<void> _showSignaling(WidgetTester tester) async {
-  final Finder segment = find.byKey(const Key('controlledModeSignaling'));
-  // 页面可滚：小窗口下分段控件可能在首屏之外，先滚进来再点，别让断言去猜"它在不在视口里"。
-  await tester.ensureVisible(segment);
-  await tester.pump();
-  await tester.tap(segment);
-  await tester.pump();
-}
+Future<void> _showSignaling(WidgetTester tester) => showControlledSignalingMode(tester);
 
 /// 记下剪贴板写入的内容：复制按钮的价值全在"写进去的到底是什么串"，
 /// 断言按钮存在而不看内容，等于没测。

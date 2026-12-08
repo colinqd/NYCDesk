@@ -270,7 +270,9 @@ void main() {
       tester.widget<InfoTip>(find.byKey(const Key('settingsListenPortTip'))).message,
       allOf(contains('宿主不接受随机端口'), contains('改完要重新「允许被控」才换端口')),
     );
-    expect(find.text(kListenPortHelperText), findsNothing);
+    // 长说明只在问号里：界面上那一行是"留空 = 默认端口 7812。"，整段不再出现。
+    expect(find.text(kListenPortHelperText), findsOneWidget);
+    expect(find.text(kListenPortExplanation), findsNothing);
     expect(find.textContaining('由系统分配'), findsNothing);
     expect(find.textContaining('自动分配'), findsNothing);
 
