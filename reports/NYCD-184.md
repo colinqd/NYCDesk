@@ -19,14 +19,15 @@
 | 项 | 结果 |
 | --- | --- |
 | `flutter analyze` | `No issues found!` |
-| `flutter test -j 1`（全量） | **786 通过 / 2 跳过**（含 main 侧 NYCD-183/185 新加的用例、追加要求与第六批的用例） |
-| `python tools/ci/runall.py` | **10/10 PASS** |
-| `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | **20827 / 21397**，headroom **570**，`input_digest 627f3a3b2744`，`ratchet=stale`（见下） |
+| `flutter test -j 1`（全量） | **793 通过 / 2 跳过**（并入 main `328c7d2d` 后的最终树） |
+| `python tools/ci/runall.py` | **9/10**——`dup` FAIL，其余九道 PASS（原因与证据见「并入最新 main 之后」一节） |
+| `python tools/ci/runall.py --selftest` | **43/44**（唯一 MISS 是 `partial_banner`，dup 红的连带） |
+| dup | **22078 / 21594**，headroom **−484**，`input_digest 044945527efc`，`ratchet=stale` |
 
-dup 口径：`ratio=0.014601`、cap 21397 = 1.50% × 总 token 1426441、window 40 token、984 files。
-第六批把 headroom 从 863 吃到 570（新增 127 行对话框用例 + 33 行接线用例 + 55 行解析与文案）——
-仍在 200 以上，但按 CREW 的"余量是每一条同构代码在花预算"，下一批开工前先抽公共段。
+dup 口径：`ratio=0.015336`、cap 21594 = 1.50% × 总 token 1439602、window 40 token、999 files。
+**这 484 点里 319 点来自 main 自己**（`328c7d2d` 干净树实测 21890/21571），本批只花了 165
+（原本 294，靠改用 `expectNoKey` 夹具收回 129）。按 CREW 的"新代码必须复用夹具"，本批新的测试都走了
+`test/support/` 的现成搭台，没有再贴一份。
 **没有跑 `--update-baseline`、没有改 cap/阈值/断言**——那属于合并者的动作（main 上是
 `chore(ci): 刷新 dup 基线与 rules.lock`），本分支只如实报数；`ratchet=stale` 是工具自己说
 "代码变了、对旧基线不报警"，与"绿"是两件事，一并写在这里。
@@ -327,6 +328,56 @@ T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置�
 
 ---
 
+---
+
+## 并入最新 main 之后的实测（2026-12-08 傍晚）——**门禁 9/10，dup 红，红在 main 上**
+
+我做完第六批时 main 已经前进到 `328c7d2d`，而且 **NYCD-184 的前五批早就被 Captain 合进去了**
+（`d968744e merge(desktop): NYCD-184 界面改成 ycdesk 布局 + 设置按角色×模式重排`）。
+所以本分支在 `41adbfb0` 之后只剩"pin 这一批"，并入 main 之后是 `cad1c17c`（merge）+ `ee6d741b`（复用夹具）。
+
+**唯一冲突是生成物**：`reports/stage-b-metrics.md`（门禁 `metrics.py` 的产物，两边各自刷新过）。
+按 CREW 口径取主树版本、再由门禁按合并后的树重新生成，没有手改任何数字。源码零冲突——
+NYCD-187 改的是 `executable_paths` / `signaling_probe` / `controlled_host`，与本批的文件不重叠。
+
+### 并入后的实测
+
+| 项 | 结果 |
+| --- | --- |
+| `flutter analyze` | `No issues found!` |
+| `flutter test -j 1` | **793 通过 / 2 跳过** |
+| `python tools/ci/runall.py` | **9/10**——`dup` FAIL，其余九道 PASS |
+| `python tools/ci/runall.py --selftest` | **43/44**（见下，是 dup 红的连带） |
+
+### dup 这 484 点余量是谁花掉的（证据链）
+
+| 被测的树 | 怎么量的 | dup / cap | headroom |
+| --- | --- | --- | --- |
+| **纯 main `328c7d2d`** | `git worktree add --detach <tmp> 328c7d2d` 后在那里跑 `dupcheck.py` | **21890 / 21571** | **−319** |
+| 本分支并入后 | 本 worktree | **22078 / 21594** | **−484** |
+
+两个数字合起来只说明一件事：**main 自己已经超支 319 点**，本批再花 165 点（−484 − (−319)）。
+本批原来的成本是 165 + 129；那 129 靠"改用自己的 `expectNoKey` 夹具"已经收回来了（见 `ee6d741b`）。
+
+- 我没有抬 `ratio_max`、没有改 cap 公式、没有动 `dup_baseline.json`（`ratchet=stale` 如实报：
+  基线 `5544123ac92b` 与本次 `044945527efc` 不可比，工具本轮不报警）。
+- 十个最大的重复块**全在别人范围**：`native/linux_media/socket_linux.cpp ↔ native/win_media/socket_win.cpp`
+  （84 / 81 token，同构的跨平台 socket 封装）、`native/client/main.cpp ↔ session/client_runner.cpp`（70）、
+  `tls_openssl.cpp ↔ tls_schannel.cpp`（69 / 64）、`capture_dxgi.cpp ↔ capture_gdi.cpp`（66）、
+  `FileSenderTest.kt ↔ FileTransferControllerTest.kt`（91）、`DirectTargetBook.kt ↔ ServerBook.kt`（65）、
+  `upgradehttp_internal_test.go ↔ w16_test.go`（70）。按 CREW「合并引发的 dup 红，责任在合并者，
+  处理方式只能是抽公共段」，这些要由 NYCD-187 / NYCD-186 的合并者或新开一张去重单来收。
+- 本批能做的都做了：新测试先找 `test/support/` 的夹具，不复制粘贴（`signaling_dialog_test` 用
+  `loadedSignalingServers(suggestion:)`，接线用例用 `signalingPageHarness(suggestion:)`）。
+
+### selftest 43/44 的唯一 MISS 不是第二个问题
+
+`SELFTEST partial_banner MISS`：这条用例要求 `runall.py --only dup` 在首行打 `PARTIAL:` 横幅。
+dup 现在 FAIL，`--only dup` 的首行成了 `FAIL dup …`，横幅没出现，于是用例判 MISS。
+其余 43 条仍 DETECTED。**把 dup 修绿，这条会自动回 44/44**——不要为了它去改 selftest。
+
+---
+
 ## 真实窗口截图（隔离 APPDATA / LOCALAPPDATA，未注入输入）
 
 产物：`reports/assets/NYCD-184-{role,controlled,control-signaling,settings,logs}.png`
@@ -395,6 +446,8 @@ T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置�
 - **TOFU 未做**（见第六批）：桌面端没有"不带 pin 拨通并报出对端 SPKI"的原生能力，所以
   "连上去看一眼再确认"这条路本批没有实现，也不假装测过。`signaling_dialog_test` 的文件头写明了
   ② 缺席，避免后来的人以为这里有人守着。
+- **门禁不是 10/10**：dup 一项红，原因与证据在本节上面（main 自身 −319、本批 −165）。其余九道 PASS。
+  这不是"待验"而是"已知红"——我没吞掉它，也没改阈值换绿。
 - 未改 `native/`、未改 `apps/android/`、未改 `DOC/STATUS.md`、未改 dup 阈值/断言/基线、未 push、未开 PR。
 
 ## PR
@@ -407,6 +460,10 @@ T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置�
 
 ## Needs
 
+- **dup 这 484 点要怎么收（红在 main 上，不在本批）。** 三条路：(a) 由 NYCD-187 / NYCD-186 的合并者
+  抽公共段（那十个块的清单在本节上面，跨平台 socket 与 TLS 两条最大）；(b) 开一张专门的去重单，我可以在
+  得到许可后接，但它会动 `native/`（本批禁改的范围）；(c) 谁都不许做的：抬 `ratio_max` 或删断言。
+  本分支其余九道门禁全绿，`flutter test` 793 通过。
 - **②「连上去取服务端 SPKI 再确认」（TOFU）要不要开原生单子。** 三条路：(a) 开一张 `native/` 单子，
   给 `nycdesk_client.exe` 加"无 pin 探测"，并把已有的 `nycdesk_peer_spki_pin`（`native/ffi/nycdesk_ffi.h:391`）
   导出到 Dart 绑定；(b) 接受现状（内置配置 + 已保存 + 高级手填 + 未确认标记），自建服务器用户仍要
@@ -452,6 +509,10 @@ T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置�
    `bundledSignalingConfig()`——配对页和设置页在 `build()` 里**一次 build 读两遍盘**（每个属性调一次），
    而且它和控制器里的 `suggestion` 是同一份数据的两个真相。查"这个值现在谁手里"之后，参数、助手、
    三页接线全部删掉，改成读 `controller.suggestion`。**加参数之前先问这句。**
+9. **报"门禁绿/红"之前，先量一遍纯主树。** 并入 main 后 dup 红，第一反应是"我加了代码"；实际先量
+   `328c7d2d` 那棵干净树才看清：main 自己已经 −319，本批只花 165。没有这一步，我会把别人的超支当成
+   自己的、或者反过来把自己的成本藏进别人的红里（两头都是假账）。合并后的门禁结论必须**两个数**：
+   `纯 main` 与 `合并后`，差值才是自己的。
 8. **注释搬家会静默搬丢。** 给 `SignalingPinSource` 加文档注释时我把它插在 `SignalingSuggestion` 的注释和
    `class` 之间，结果那条注释被"吸"进 enum：enum 的注释在讲另一个类型，`SignalingSuggestion` 变成没注释。
    `flutter analyze` 不报这个（它只查悬空 doc），测试也不会红——只有人读代码才会发现。以后插注释先看
@@ -461,11 +522,12 @@ T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置�
 
 ## 四个数字
 
-- 分支：`feat/NYCD-184-ycdesk-ui`，实现提交 `be4b0d6b` + `29dc4dc6` + `c2debe42`（基线 main `bd53b7fe`；
-  本报告在其后单独提交，分支 head 以 `git log -1` 为准）
+- 分支：`feat/NYCD-184-ycdesk-ui`，提交链 `be4b0d6b` → `29dc4dc6` → `36f134a0`（前三批，已在 main）
+  → `c2debe42`（pin 批次）→ `41adbfb0`（报告）→ `cad1c17c`（并入 main `328c7d2d`）→ `ee6d741b`（复用夹具）。
+  分支 head 以 `git log -1` 为准；基线 main `328c7d2d`。
 - `flutter analyze`：**No issues found**
-- `flutter test -j 1`：**786 通过 / 2 跳过**（本批的树；-j 1 串行，约 3.5 min）
-- `tools/ci/runall.py`：**10/10**（`secret` leaks=0、`trustpin` 0、`boundary` 0、`rules_guard` changed=0）
-- `tools/ci/runall.py --selftest`：**44/44**
-- dup：**20827 / 21397**（headroom **570**，`input_digest 627f3a3b2744`，`ratchet=stale`——
-  基线 `dc2bfd316dcf` 与本次不可比，按规矩只报数、不报警、不改基线）
+- `flutter test -j 1`：**793 通过 / 2 跳过**（并入 main 之后、最终树实测）
+- `tools/ci/runall.py`：**9/10**——`dup` FAIL（**main 自身已 −319，本批再花 165**），
+  其余九道 PASS（`secret` leaks=0、`trustpin` 0、`boundary` 0、`rules_guard` changed=0、`metrics` reuse=0.7144）
+- `tools/ci/runall.py --selftest`：**43/44**（唯一 MISS 是 `partial_banner`，dup 红的连带）
+- dup：**22078 / 21594**（headroom **−484**，`input_digest 044945527efc`，`ratchet=stale`）
