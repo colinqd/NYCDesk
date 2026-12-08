@@ -155,5 +155,5 @@
 ## 分支 + head sha + 测试数字
 
 - 分支 `feat/NYCD-185-android-ycdesk-ui`
-- head sha 见文末提交；**Android 单测 1082 / 0 / 3**（基线 1060/0/3）、**门禁 10/10**、**selftest 44/44**、
+- 实现提交 `2ef3b263`（本报告随后一个 `docs(report)` 提交补上这一行；分支顶端以 `git rev-parse HEAD` 为准）；**Android 单测 1082 / 0 / 3**（基线 1060/0/3）、**门禁 10/10**、**selftest 44/44**、
   **APK sha256 前 16 位 53f0cc907e2775a4**、**dup headroom 1649**（digest `dc2bfd316dcf`）。
