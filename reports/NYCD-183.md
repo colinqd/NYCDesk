@@ -75,7 +75,7 @@ TOFU 保留在**一条**路上：连接串里带地址（`码@主机:端口`，�
 | Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 224fbfa6e563f8de26bbe7b7021a1bb1db06c39a19ccd03586e16f0d09cd5314`（**没有装到任何手机上**） |
 | 门禁 | `python tools/ci/runall.py` | **10/10 PASS**（dup 那行是 yellow，见下） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | 同上门禁行 | `20802/1391836`（1.49%），cap `20878`，**headroom 76**，`input_digest 6954c00e9ac3`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
+| dup | 同上门禁行 | `20802/1391866`（1.49%），cap `20878`，**headroom 76**，`input_digest 2febe51cc978`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
 
 新增用例清单（都是 JVM、零 `android.*`）：
 `decodeLegacyEntriesMigratesWithoutJudgingThemBad`、`decodeLegacyEntriesWithoutTimeUsesMigrationTimeAndKeepsOrder`、
