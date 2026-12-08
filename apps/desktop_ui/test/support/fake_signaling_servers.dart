@@ -61,8 +61,18 @@ class FakeSignalingServerListStore extends SignalingServerListStore {
   }
 
   /// 真实实现要读同目录的 signaling-last.json；替身只回放预设结论。
+  ///
+  /// `pinned` 照真实现的判据算：旧地址 == 建议值那台才算带上 pin。
   @override
-  Future<String?> importLegacyAddress() async => legacyAddress;
+  Future<SignalingLegacyImport?> importLegacyAddress({SignalingSuggestion? suggestion}) async {
+    final String? address = legacyAddress;
+    if (address == null) {
+      return null;
+    }
+    final bool pinned =
+        suggestion != null && suggestion.usable && suggestion.addr == address;
+    return SignalingLegacyImport(address: address, pinned: pinned, selected: pinned);
+  }
 }
 
 /// 造一个**已经 load 过**的控制器：页面本身不负责加载（真实进程入口在 main 里加载）。

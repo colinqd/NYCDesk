@@ -265,19 +265,63 @@ void main() {
       );
     }
 
-    test('旧文件有地址、新表还不存在：导入成一台，pin 留空（因此不能使用）', () async {
-      writeLegacy('legacy.example.com:9443');
-      final SignalingServerList list = await store.load();
-      final String? imported = await store.importLegacyAddress();
-      expect(imported, 'legacy.example.com:9443');
-      expect(list.isEmpty, isTrue, reason: '迁移前新表是空的');
+    test('① 旧地址 == 建议值地址：导入时带上建议值的 pin，并选为当前（升级后继续用）', () async {
+      writeLegacy('signal.example.com:8443');
+      await store.load();
+      final SignalingLegacyImport? imported = await store.importLegacyAddress(
+        suggestion: SignalingSuggestion(addr: 'signal.example.com:8443', pin: pin()),
+      );
+      expect(imported?.address, 'signal.example.com:8443');
+      expect(imported?.pinned, isTrue);
+      expect(imported?.selected, isTrue);
 
       final SignalingServerList migrated =
           await SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf())).load();
       expect(migrated.length, 1);
-      expect(migrated.servers.single.addr, 'legacy.example.com:9443');
+      expect(migrated.servers.single.pin, pin(), reason: 'pin 必须一起搬过来，否则升级即失效');
+      expect(migrated.selected, 'signal.example.com:8443');
+      expect(migrated.canSelect('signal.example.com:8443'), isTrue);
+    });
+
+    test('② 旧地址 != 建议值地址：pin 留空、不可选、没有选中，建议值仍是"还没保存"', () async {
+      writeLegacy('legacy.example.com:9443');
+      await store.load();
+      final SignalingLegacyImport? imported = await store.importLegacyAddress(
+        suggestion: SignalingSuggestion(addr: 'signal.example.com:8443', pin: pin()),
+      );
+      expect(imported?.pinned, isFalse);
+      expect(imported?.selected, isFalse);
+
+      final SignalingServerList migrated =
+          await SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf())).load();
       expect(migrated.servers.single.hasPin, isFalse);
       expect(migrated.canSelect('legacy.example.com:9443'), isFalse);
+      expect(migrated.selected, isNull);
+    });
+
+    test('③ 列表里已有该 addr：不再显示同地址的「建议值 · 还没保存」行', () async {
+      final Directory dir2 = tempDirForTest('nycdesk-signaling-dedupe-');
+      final SignalingServersController controller = SignalingServersController(
+        store: SignalingServerListStore(
+          paths: SignalingServerListPaths(
+            path: '${dir2.path}${Platform.pathSeparator}signaling-servers.json',
+          ),
+        ),
+        suggestion: SignalingSuggestion(addr: 'signal.example.com:8443', pin: pin()),
+      );
+      await controller.load();
+      expect(controller.hasUnsavedSuggestion, isTrue, reason: '还没保存时那一行要在');
+
+      await controller.upsert(SignalingServerEntry(
+        addr: 'signal.example.com:8443',
+        pin: pin(),
+      ));
+      expect(
+        controller.hasUnsavedSuggestion,
+        isFalse,
+        reason: '同地址已经在表里：再显示建议值就会让用户存出两台同地址的服务器',
+      );
+      expect(controller.list.servers.where((SignalingServerEntry e) => e.addr == 'signal.example.com:8443').length, 1);
     });
 
     test('导过一次就不再导：用户删掉那台之后，重启不会把它塞回来', () async {
@@ -345,6 +389,32 @@ void main() {
       expect(controller.hasUnsavedSuggestion, isFalse);
       // 保存的是普通记录：能选中，且仍然必须带 pin。
       expect(controller.canSelect('suggested.example.com:1'), isTrue);
+    });
+
+    test('升级现场：旧 signaling-last.json 与 signaling.json 是同一台 → load 后直接可用且已选中', () async {
+      // 2026-12-08 现场：升级前被控端注册到 signaling.json 那台（pin 也来自它），
+      // 旧版只把地址记在 signaling-last.json 里。升级后的 controller.load() 必须
+      // 直接产出"有 pin + 已选中"的一台，否则被控端不再注册、外网连不上。
+      final Directory dir = tempDirForTest('nycdesk-signaling-upgrade-');
+      const String addr = 'signal.example.com:8443';
+      File('${dir.path}${Platform.pathSeparator}signaling-last.json').writeAsStringSync(
+        SignalingServerMemory(address: addr).encode(),
+      );
+      final SignalingServersController controller = SignalingServersController(
+        store: SignalingServerListStore(
+          paths: SignalingServerListPaths(
+            path: '${dir.path}${Platform.pathSeparator}signaling-servers.json',
+          ),
+        ),
+        suggestion: SignalingSuggestion(addr: addr, pin: pin()),
+      );
+      await controller.load();
+
+      expect(controller.selectedAddress, addr);
+      expect(controller.list.entryFor(addr)?.pin, pin());
+      expect(controller.hasUnsavedSuggestion, isFalse, reason: '同地址已在表里，不再出建议值行');
+      expect(controller.warning, contains('已从旧的'));
+      expect(controller.warning, contains('pin'));
     });
 
     test('选中无 pin 的服务器的请求被拒：返回 false、表不动、理由可读', () async {

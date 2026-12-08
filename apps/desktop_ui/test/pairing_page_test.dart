@@ -649,7 +649,7 @@ void main() {
 
       // 没有信任来源 = 没有服务端身份。这条必须拦在拨号之前：不校验服务端的"信令"
       // 等于让任何人都能告诉你被控端在哪。
-      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
+      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
       expect(fake.requests, isEmpty);
       expect(fake.signalingRequests, isEmpty);
     });
@@ -668,7 +668,7 @@ void main() {
         'signal.example.com:9443',
       );
       // 没有 manifest 时仍然拒绝（同一条安全前提），但"这串字读懂了"必须成立。
-      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
+      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
     });
 
     testWidgets('详情能读出「直连还是信令 / 哪台服务器 / pin 从哪来」', (WidgetTester tester) async {
@@ -797,6 +797,57 @@ void main() {
       servers.dispose();
     });
 
+    testWidgets('端点配置里的 pins 只是建议值：同址但列表里没有该条目 → 不发请求', (WidgetTester tester) async {
+      // 2026-12-08 口径：身份只来自「列表条目自带的 pin」或「签名 manifest 为同一地址签的那条」。
+      // 未签名的 endpoint.json pins 只是建议值——旧实现会拿它去连（这就是这条用例的由来）。
+      useFixedWindow(tester, const Size(1200, 1400));
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      final SignalingServersController servers = await loadedSignalingServers();
+      addTearDown(servers.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: PairingPage(
+          gateway: fake,
+          signalingServers: servers,
+          endpointStore: FakeEndpointStore(
+            resolved: ResolvedEndpoint(
+              spec: const EndpointSpec(
+                host: 'signal.aisvr.asia',
+                port: 3443,
+                pins: <String>['7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80'],
+                sessionPins: <String>['7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80'],
+              ),
+              source: EndpointSource.file,
+              pinSource: EndpointSource.file,
+              sessionPinSource: EndpointSource.file,
+              version: 20261126,
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
+      // 服务器框已被端点层预填成同一台；列表里没有它。
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
+            .controller!
+            .text,
+        'signal.aisvr.asia:3443',
+      );
+      expect(servers.list.isEmpty, isTrue);
+
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pumpAndSettle();
+
+      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
+      expect(fake.signalingRequests, isEmpty, reason: '未签名的端点层 pins 不许当身份');
+    });
+
     testWidgets('手填「码@主机:端口」覆盖选择，但 pin 仍须来自某处（没有就拒绝）',
         (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 1400));
@@ -819,7 +870,7 @@ void main() {
         'other.example.com:9443',
       );
       // 那台不在列表里、也没有运维下发的 pin → 拒绝，不拿别人的 pin 去校验。
-      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
+      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
       expect(fake.signalingRequests, isEmpty);
       servers.dispose();
     });

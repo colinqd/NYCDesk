@@ -138,9 +138,12 @@ class _PairingPageState extends State<PairingPage> {
   /// 信令表单自己的错误（服务器地址形状 / 码形状 / 缺服务端身份）。
   String? _signalingError;
 
-  /// 运维下发 / 端点层给出的**信令服务器** pin（与设备会话 pin 不是同一张证书）。
-  /// 它只对端点配置里那台服务器成立，见 [_signalingPinFor]。
-  List<String> _serverPins = const <String>[];
+  /// **签名 manifest** 为「端点配置里那台服务器」签的 pin（与设备会话 pin 不是同一张证书）。
+  ///
+  /// 只取 `trusted.trust.pins`，不取 `merged.pins`：后者在没有签名 manifest 时会回落成
+  /// `endpoint.json` 里未签名的 pins —— 那份是**建议值**，不是身份（2026-12-08 口径，
+  /// 与 Android 一致：身份只来自用户确认过的列表条目或签名 manifest）。
+  List<String> _signedServerPins = const <String>[];
 
   /// 上一次同步进服务器框的选中项（避免每次列表通知都覆盖手填值）。
   String? _lastSelectedSignaling;
@@ -264,8 +267,10 @@ class _PairingPageState extends State<PairingPage> {
         _explicitPins = List<String>.unmodifiable(trusted.merged.sessionPins);
         _explicitPinLabel = trusted.pinSourceLabel;
         // 信令服务器自己的 pin 与设备会话 pin 是两张证书：前者校验"你是不是那台服务器"，
-        // 后者校验"你是不是那台被控端"。这里存前者，绝不拿它顶替后者。
-        _serverPins = List<String>.unmodifiable(trusted.merged.pins);
+        // 后者校验"你是不是那台被控端"。这里存前者，绝不拿它顶替后者；
+        // 而且只认**签名 manifest**（`trust` 为空时 merged 会回落成未签名的端点层）。
+        _signedServerPins =
+            List.unmodifiable(trusted.trust?.pins ?? const <String>[]);
         if (_signalingServerController.text.trim().isEmpty) {
           _signalingServerController.text = trusted.endpoint.spec.addr;
         }
@@ -329,22 +334,21 @@ class _PairingPageState extends State<PairingPage> {
     });
   }
 
-  /// 给这台目标服务器找 pin：列表里同一台 → 建议值（同地址）→ 运维下发的 pin（旧口径）。
+  /// 给这台目标服务器找 pin。**只有两个来源**（2026-12-08 口径，与 Android 一致）：
   ///
-  /// 第三条只在**目标就是端点配置里那台**时成立：manifest 里的 pin 属于那一台服务器，
-  /// 借给别的地址只会变成"连到一台陌生服务器再被证书校验拒掉"，不如直接说缺身份。
+  /// 1. 列表条目自带的 pin —— 用户自己确认过的那台；
+  /// 2. **签名 manifest** 为同一地址签的那条 —— 只对「目标就是端点配置里那台」成立。
+  ///
+  /// 未签名的 `signaling.json` / `endpoint.json` pins **只作建议值**：用户得先把它
+  /// 「保存这台」进列表（或升级时由迁移带进条目）才会被用来连接。拿未签名的配置当身份，
+  /// 等于让"改了本地文件的人"决定我们信任哪张证书。
   String? _signalingPinFor(String addr) {
-    final SignalingServersController? servers = widget.signalingServers;
-    final SignalingServerEntry? entry = servers?.list.entryFor(addr);
+    final SignalingServerEntry? entry = widget.signalingServers?.list.entryFor(addr);
     if (entry != null && entry.hasPin) {
       return entry.pin;
     }
-    final SignalingSuggestion? suggestion = servers?.suggestion;
-    if (suggestion != null && suggestion.addr == addr && isValidSignalingPin(suggestion.pin)) {
-      return suggestion.pin.trim().toLowerCase();
-    }
-    if (_serverPins.isNotEmpty && _resolved?.spec.addr == addr) {
-      return _serverPins.first;
+    if (_signedServerPins.isNotEmpty && _resolved?.spec.addr == addr) {
+      return _signedServerPins.first;
     }
     return null;
   }
@@ -395,9 +399,8 @@ class _PairingPageState extends State<PairingPage> {
     if (serverPin == null) {
       // 没有服务端身份就不发请求：不校验服务端的"信令"等于让任何人告诉你被控端在哪。
       // 这句话必须写在这里而不是网关里，因为用户要先知道"缺的是配置"。
-      setState(() => _signalingError =
-          '本端没有信令服务器的身份（pin）：这台服务器不在列表里，也没有运维下发的 pin，'
-          '无法校验服务器证书，已拒绝连接（不会退回不校验）');
+      // 拒绝文案与 Android 逐字一致（规格 §4）：不提供"跳过校验"的入口。
+      setState(() => _signalingError = kSignalingMissingPinReason);
       return;
     }
     // 连的这一台若是列表里的，顺手把它记成"最近使用"：下次它就在最上面，
@@ -1207,10 +1210,10 @@ class _PairingPageState extends State<PairingPage> {
                 _InfoRow(
                   label: '服务端 pin',
                   value: _serverPinSummary(),
-                  tip: _serverPins.isEmpty
-                      ? null
-                      : '信令服务器的证书按这条 pin 校验（中间 CA 的 SPKI）；'
-                          '校验不通过就不会建立任何会话。',
+                  tip: ((_signalingTargetEntry()?.hasPin ?? false) || _signedServerPins.isNotEmpty)
+                      ? '信令服务器的证书按这条 pin 校验（中间 CA 的 SPKI）；'
+                          '校验不通过就不会建立任何会话。'
+                      : null,
                   tipKey: const Key('pairingServerPinTip'),
                 ),
                 _InfoRow(
@@ -1240,12 +1243,28 @@ class _PairingPageState extends State<PairingPage> {
     );
   }
 
-  /// 「服务端 pin」那条的诊断值：有 = 严格校验；没有 = 这条路上根本连不了（不是"先不管"）。
+  /// 「服务端 pin」那条的诊断值：只说**来源**，不印 pin 本身（规格 §4）。
+  ///
+  /// 顺序与真正连接时一致：列表条目 → 签名 manifest；都没有就是"不能用"，
+  /// 而不是"先连上看"。
   String _serverPinSummary() {
-    if (_serverPins.isEmpty) {
-      return '缺失：没有可用的签名 manifest，信令连接会被拒绝';
+    if (_signalingTargetEntry()?.hasPin ?? false) {
+      return '已固定（来自列表里这台服务器）';
     }
-    return '已配置（${_serverPins.first.substring(0, 8)}…，${_serverPins.length} 条）';
+    if (_signedServerPins.isNotEmpty) {
+      return '已固定（来自签名 manifest，${_signedServerPins.length} 条）';
+    }
+    return '缺失：$kSignalingMissingPinReason';
+  }
+
+  /// 服务器框里那台对应的列表条目；框里为空/读不懂时 null。
+  SignalingServerEntry? _signalingTargetEntry() {
+    try {
+      final (String host, int port) = parseServerAddress(_signalingServerController.text.trim());
+      return widget.signalingServers?.list.entryFor('$host:$port');
+    } on ConnectInputError {
+      return null;
+    }
   }
 
   /// 「本次通道」：只有真连过才有值；没连过就说没连过，不填一个"直连"糊过去。
