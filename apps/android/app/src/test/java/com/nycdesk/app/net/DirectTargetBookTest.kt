@@ -277,7 +277,7 @@ class DirectTargetListModelTest {
         assertTrue(model.buttons.deleteEnabled)
         assertNull(model.buttons.editReason)
         assertNull(model.buttons.deleteReason)
-        assertTrue("要说明选中即填入：${model.hint}", model.hint.contains("填入"))
+        assertTrue("要说明选中的那台就是连接目标：${model.hint}", model.hint.contains("连接目标"))
     }
 
     @Test

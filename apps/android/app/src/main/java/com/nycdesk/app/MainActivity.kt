@@ -264,21 +264,16 @@ class MainActivity : Activity() {
     private lateinit var capabilityNotice: TextView
     private lateinit var statusText: TextView
     private lateinit var altButton: TextView
-    private lateinit var detailSection: Ui.Collapsible
-    /** 详情第一行：这次走的是哪个方式、连的是哪台（合并 main 后新增，见下方注释）。 */
-    private lateinit var detailRoute: TextView
-
-    // 直连（无信令）：已保存目标的**下拉** + 地址 / 端口 / 配对码四个控件。与信令那组互不相干。
-    // 下拉只是「快速填入」：真正连的还是下面两个输入框，用户改完就地能连（不必先保存）。
+    // 直连（无信令）：已保存目标的**下拉** + 配对码。连接目标只来自下拉（NYCD-186 简化：
+    // 地址/端口两个输入框与下拉描述的是同一件事，留着就必然对不上）。
     private lateinit var directDropdown: DropdownPicker
-    private lateinit var directHostInput: EditText
-    private lateinit var directPortInput: EditText
     private lateinit var directCodeInput: EditText
-    /** 详情里的一行：记住几台被控端的身份 + 上一次直连失败的技术细节。 */
-    private lateinit var directIdentityInfo: TextView
 
-    // 连接页控件
-    private lateinit var endpointInfo: TextView
+    /**
+     * 端点摘要（来源 / 这次用的身份 / 地址）。它以前长在「详情」卡里，现在只在连接开始时
+     * 写进连接日志 —— 用户找「到底连的是哪台、身份从哪来」时看的那一处。
+     */
+    private var endpointSummary: String = ""
 
     /**
      * 会话通道的服务端 pin（被控端叶子证书 SPKI）。
@@ -312,8 +307,6 @@ class MainActivity : Activity() {
         })
     }
 
-    /** 上一次直连失败的技术细节：主界面只放一句人话，这行进「详情」。 */
-    private var lastDirectDetail: String = ""
 
     /**
      * 直连这条路上会碰到的三种"外面的东西"（NYCD-163）。
@@ -926,12 +919,11 @@ class MainActivity : Activity() {
             val migratedStalePin = storedPin.isNotEmpty() && pinnedAddr != null &&
                 pinnedAddr != resolved.endpoint.addr
             if (migratedStalePin) clearSavedSessionPin(notify = false)
-            endpointInfo.text = buildString {
+            endpointSummary = buildString {
                 append(resolved.originLabel)
                 resolved.identityElsewhereNote?.let { append(" · ").append(it) }
                 if (migratedStalePin) append(" · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）")
             }
-            endpointInfo.setTextColor(ui.color(R.color.nyc_text_muted))
             // 信令身份不再有输入框：它跟着列表的每一条走（[identityPin]），预填这一层只剩会话 pin
             // ——会话 pin **确实**参与会话通道的判定，所以照旧预填。
             resolved.identityElsewhere?.let {
@@ -946,8 +938,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             endpoint = null
             configLayerAddr = null
-            endpointInfo.text = EndpointConfig.NO_ENDPOINT_MESSAGE
-            endpointInfo.setTextColor(ui.color(R.color.nyc_danger))
+            endpointSummary = EndpointConfig.NO_ENDPOINT_MESSAGE
             showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
         }
     }
@@ -1080,8 +1071,7 @@ class MainActivity : Activity() {
             // 并列「地址来自某处、pin 来自另一处」只会让人以为问题出在自己填的 pin 上。
             val identity = lastIdentity?.takeIf { lastIdentityAddr == addr }?.source
                 ?: ServerIdentity.Source.FIRST_USE
-            endpointInfo.text = "端点建议值来源：${base.source.label} · 本次身份：${identity.label} · $addr"
-            endpointInfo.setTextColor(ui.color(R.color.nyc_text_muted))
+            endpointSummary = "端点建议值来源：${base.source.label} · 本次身份：${identity.label} · $addr"
         }
     }
 
@@ -1133,12 +1123,17 @@ class MainActivity : Activity() {
         intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
         // 直连（NYCD-163）：`--es mode direct --es direct_host 192.168.1.10 --es direct_code ABCD-2345`。
         // 只预填、不自动连 —— 与上面 `connect` 那条同一个规矩。
-        intent.getStringExtra("direct_host")?.let { directHostInput.setText(it) }
-        intent.getIntExtra("direct_port", 0).takeIf { it in 1..65535 }?.let {
-            directPortInput.setText(it.toString())
+        // 自动化/联调入口：直连目标没有输入框了，带进来的地址就**存进列表并选中**，
+        // 否则 `--es direct_host` 这条既有流程会静默失效。
+        intent.getStringExtra("direct_host")?.let { host ->
+            val port = intent.getIntExtra("direct_port", 0).takeIf { it in 1..65535 } ?: loadDefaultPort()
+            val entry = runCatching { DirectTargetBook.fromInput(null, host, port.toString()) }.getOrNull()
+            if (entry != null) {
+                selectDirectTarget(DirectTargetBook.upsert(directBook, entry), persist = true)
+            }
+            switchMode(ConnectScreen.Mode.DIRECT)
         }
         intent.getStringExtra("direct_code")?.let { directCodeInput.setText(it) }
-        if (intent.getStringExtra("direct_host") != null) switchMode(ConnectScreen.Mode.DIRECT)
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
@@ -1473,7 +1468,7 @@ class MainActivity : Activity() {
         modeCard.body.addView(modeTagline)
 
         directGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        // 已保存的被控端：选中即填进下面两个框（真正连的仍是框里的值，允许一次性手填）。
+        // 已保存的被控端：选中的那台就是这次要连的目标（没有第二个地方描述地址与端口）。
         directGroup.addView(ui.label("已保存的被控端"))
         directDropdown = DropdownPicker(
             this,
@@ -1483,16 +1478,6 @@ class MainActivity : Activity() {
             onDelete = { directBook.selectedTarget()?.let { confirmDeleteDirectTarget(it.addr) } },
         )
         directGroup.addView(directDropdown, ui.matchWrap())
-        directHostInput = ui.field(
-            directGroup,
-            ConnectScreen.Field.PEER_ADDRESS.label,
-            "被控端的地址，例如 192.168.1.10（IPv6 写 [fe80::1]）",
-        )
-        directPortInput = ui.field(
-            directGroup,
-            ConnectScreen.Field.PEER_PORT.label,
-            ConnectScreen.Field.PEER_PORT.hint,
-        ).apply { setText(loadDefaultPort().toString()) }
         directCodeInput = ui.field(
             directGroup,
             ConnectScreen.Field.PAIRING_CODE.label,
@@ -1574,37 +1559,9 @@ class MainActivity : Activity() {
         modeCard.body.addView(altButton)
         col.addView(modeCard.root, ui.cardParams())
 
-        // ⑦ 详情：pin、端点配置、诊断与「界面预览（模拟）」。默认收起，展开状态跨启动记住。
-        val detailCard = ui.card()
-        detailSection = ui.collapsible("详情（pin、端点与诊断）", false)
-        advancedBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        // 详情第一行必须能一眼读出「这次是哪个方式、连的是哪台」：调问题时先回答这两件。
-        detailRoute = ui.hint("")
-        advancedBox.addView(detailRoute)
-        endpointInfo = ui.hint("正在读取端点配置…")
-        advancedBox.addView(endpointInfo)
-        // 规格 `nycd-settings-ia-spec.md` §2：连接页详情不再放可编辑项（每个设置只有一个可编辑处）。
-        // 这里只留状态 + 去设置页的入口；配对码仍在连接卡里（那是连接时要填的，不是配置）。
-        sessionPinStatus = ui.hint("会话 pin：—")
-        advancedBox.addView(sessionPinStatus)
-        advancedBox.addView(ui.action("在设置里改会话 pin / 身份") {
-            showPage(AppShell.Page.SETTINGS)
-        })
-        directIdentityInfo = ui.hint("")
-        advancedBox.addView(directIdentityInfo)
-        // 模拟预览是联调入口，不是用户要走的路：放进详情，主界面只留一个「连接」。
-        previewButton = ui.button("界面预览（模拟）", Ui.Kind.SECONDARY)
-        advancedBox.addView(previewButton, ui.matchWrap().apply { topMargin = dp(4) })
-        advancedBox.addView(ui.notice(
-            "信令走 TLS 1.3：服务器列表里的 pin 就是这台服务器的身份，对不上就拒绝连接。" +
-                "会话通道缺少身份时**不会**降级为明文。",
-        ), ui.matchWrap().apply { topMargin = dp(10) })
-        detailSection.body.addView(advancedBox)
-        detailCard.body.addView(detailSection)
-        col.addView(detailCard.root, ui.cardParams())
+        // 「详情（pin、端点与诊断）」整张卡删掉了（NYCD-186 简化）：它的每一行都已在别处有答案 ——
+        // pin 状态在下拉那一行、会话 pin 的值在设置页、连的是谁在连接历史、失败原因在连接日志。
+        // 唯一独有的两样（端点来源、直连失败的技术细节）改成连接时写进连接日志，不再单开一张卡。
 
         // ⑦ 连接历史：设置页那三张角色卡删掉之后，「连过哪几台、成了没有」留在这里。
         // 每行是 目标 + 「方式 · 多久以前 · 结果」；清空按钮的可用性由 ConnectionHistoryModel 给
@@ -1653,8 +1610,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        setAdvancedOpen(loadAdvancedOpen(), persist = false)
-        renderDirectIdentityInfo()
         renderServerRow()
         renderDirectTargetRow()
         renderConnectionHistory()
@@ -1745,7 +1700,7 @@ class MainActivity : Activity() {
             typeface = Typeface.MONOSPACE
         }
         netSection.body.addView(localNetworkText)
-        netSection.body.addView(ui.hint("把这块地址填到主控端的「被控端地址」里；端口用上面那个监听端口。"))
+        netSection.body.addView(ui.hint("在主控端「已保存的被控端」里点「添加」，把这块地址与上面那个端口存成一台；端口用监听端口。"))
         netCard.body.addView(netSection)
         col.addView(netCard.root, ui.cardParams())
 
@@ -1796,11 +1751,11 @@ class MainActivity : Activity() {
         deviceCard.body.addView(settingsIdentityStatus)
         col.addView(deviceCard.root, ui.cardParams())
 
-        // ② 通用：启动 / 安全与身份 / 远程解锁服务 / 外观与操作 / 诊断 / 关于。
+        // ② 通用：安全与身份 / 媒体 / 远程解锁服务 / 外观与操作 / 诊断 / 关于。
+        // 「启动」段删掉了（NYCD-186 简化）：Android 端没有开机自启、也没有最小化到托盘，
+        // 那一段只是一句自述，既不能点、也改变不了任何东西。
         val general = ui.card(SettingsCatalog.Group.GENERAL.title)
         col.addView(general.root, ui.cardParams())
-        section(general, SettingsCatalog.STARTUP)
-        general.body.addView(settingsRow(SettingsCatalog.GENERAL_STARTUP, "角色选择页"))
 
         section(general, SettingsCatalog.IDENTITY)
         sessionPinInput = ui.field(
@@ -1872,6 +1827,10 @@ class MainActivity : Activity() {
 
         section(general, SettingsCatalog.DIAG)
         val diagRow = settingsRow(SettingsCatalog.GENERAL_DIAG, "—")
+        // 界面预览（模拟）从主控页那张「详情」卡搬到这里：联调入口留在诊断下面，
+        // 主控页不摆一个用户永远不该点的按钮。
+        previewButton = ui.action("界面预览") { attemptConnect(simulated = true) }
+        diagRow.addView(previewButton)
         diagRow.addView(ui.action("切换") {
             toggleDiag()
             refreshSettings()
@@ -1988,14 +1947,6 @@ class MainActivity : Activity() {
         renderStatus()
     }
 
-    /**
-     * 「详情」是否展开（持久化，默认收起）。
-     *
-     * 默认收起是这次改动的**前提**：只要地址/端口/pin 还露在外面，用户就会以为必须先填它们。
-     * 错误提示 [errorText] 永远在外层可见 —— 把它也收进去等于让最该看见的那行字跟着折叠一起消失。
-     */
-    private var advancedOpen = false
-    private lateinit var advancedBox: LinearLayout
     private lateinit var connectStringInput: EditText
     private lateinit var inputHint: TextView
     private lateinit var serverNotice: TextView
@@ -2054,20 +2005,6 @@ class MainActivity : Activity() {
 
     /** 被控端在本端的事实（`Capability.ANDROID.controlled*` 都是 false）。 */
     private val controlledSupportLine: String = "被控端未实现"
-
-    private fun loadAdvancedOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        .getBoolean(KEY_ADVANCED_OPEN, false)
-
-    private fun setAdvancedOpen(open: Boolean, persist: Boolean = true) {
-        advancedOpen = open
-        if (::detailSection.isInitialized) detailSection.setOpen(open)
-        if (persist) {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_ADVANCED_OPEN, open)
-                .apply()
-        }
-        Log.i("NYCDESK", "advanced_open=$open")
-    }
 
     /**
      * 工具条按钮：小字号、等分宽度、透明底。
@@ -4283,7 +4220,6 @@ class MainActivity : Activity() {
         }
 
         connectButton.setOnClickListener { attemptConnect(simulated = false) }
-        previewButton.setOnClickListener { attemptConnect(simulated = true) }
 
         wireSoftKeyboard()
 
@@ -4563,7 +4499,6 @@ class MainActivity : Activity() {
         const val KEY_TOFU = "tofu_identities"
 
         /// 连接页「详情」是否展开（默认收起：pin / 端点 / 诊断不占主界面）。
-        const val KEY_ADVANCED_OPEN = "advanced_open"
 
         /// 没有服务器可连时的提示：必须同时给出两条能照着做的路。
         const val NO_SERVER_HINT = "还没有可用的服务器：粘贴「配对码@主机:端口」，或点上面「服务器」添加一台"
@@ -4782,16 +4717,20 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 直连（不经信令）的入口：地址/端口/配对码三个框 → [DirectAddress] 校验 → [DirectLink]。
+     * 直连（不经信令）的入口：**下拉选中的那一台** + 配对码 → [DirectLink]。
      *
-     * 校验顺序照用户填的顺序：地址 → 端口 → 码。三处都先报错再拨号 —— 一次探测要等
-     * 2 秒超时，而「码少一位」这种事在拨号之前就能判出来。
+     * 连接目标只有一处来源（NYCD-186 简化：地址/端口输入框已删除）。两个地方描述同一件事时，
+     * 用户会以为必须再填一遍，而真正连的又是框里的值 —— 迟早对不上。
      */
     private fun attemptDirectConnect(simulated: Boolean) {
-        val target = try {
-            DirectAddress.combine(directHostInput.text.toString(), directPortInput.text.toString())
-        } catch (e: DirectAddress.FormatException) {
-            showError(e.message ?: DirectAddress.expectedForm())
+        val target = directBook.selectedTarget()?.asTarget() ?: run {
+            showError(
+                if (directBook.targets.isEmpty()) {
+                    DirectTargetListModel.NEED_SAVED
+                } else {
+                    DirectTargetListModel.NEED_SELECTED
+                },
+            )
             return
         }
         val code = ConnectCode.normalize(directCodeInput.text.toString())
@@ -4925,7 +4864,7 @@ class MainActivity : Activity() {
         return accepted.get()
     }
 
-    /** 直连失败：主界面只放一句人话，技术细节进日志与「详情」。 */
+    /** 直连失败：主界面只放一句人话，技术细节进连接日志（用户手上没有 logcat）。 */
     private fun failDirectConnect(message: String, detail: String) {
         decoderSlot.release()
         busy = false
@@ -4941,31 +4880,15 @@ class MainActivity : Activity() {
         Log.w(TAG, "direct connect failed: $detail")
         connectStatus.text = "失败于：${connectStage.label}"
         connectStatus.visibility = View.VISIBLE
-        lastDirectDetail = detail
-        renderDirectIdentityInfo()
+        note("直连失败详情：$detail")
         showError(message)
         renderState()
-    }
-
-    /** 详情里那两行：记住几台、上次失败卡在哪。 */
-    private fun renderDirectIdentityInfo() {
-        if (!::directIdentityInfo.isInitialized) return
-        val remembered = directPins.size()
-        val head = if (remembered == 0) {
-            "直连身份：还没有记住任何被控端（第一次连接会显示证书指纹让你确认）"
-        } else {
-            "直连身份：已记住 $remembered 台被控端；身份变了会拒绝连接，要在设置里清除后重新确认"
-        }
-        directIdentityInfo.text =
-            if (lastDirectDetail.isBlank()) head else "$head\n上次失败：$lastDirectDetail"
     }
 
     /** 「清除直连身份」：下一次连接重新走首次确认（不是静默重新信任）。 */
     private fun clearDirectIdentities() {
         val count = directPins.size()
         directPins.clear()
-        lastDirectDetail = ""
-        renderDirectIdentityInfo()
         Toast.makeText(
             this,
             if (count == 0) "本来就没有记住任何直连身份" else "已清除 $count 台被控端的直连身份",
@@ -4983,6 +4906,9 @@ class MainActivity : Activity() {
      */
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
+        // 端点来源与本次身份先落进日志：原来在「详情」卡里，卡删了但它回答的问题是真实存在的
+        // （「到底连的是哪台、身份从哪来」），只是不该再占一张卡。
+        if (endpointSummary.isNotEmpty()) note("端点：$endpointSummary")
         // 两条路在这一行分岔，之后**没有任何共用部分**：直连那条不解析 `码@服务器`、
         // 不查服务器列表、也不建信令连接（NYCD-163）。intent 的 auto_connect 同样走这里，
         // 于是自动化入口也无法绕开这条分岔。
@@ -5360,15 +5286,11 @@ class MainActivity : Activity() {
         selectDirectTarget(DirectTargetBook.select(directBook, option.addr), persist = true)
     }
 
-    /** 选中之后：落盘、刷新下拉，并把这一台填进连接目标（真正连的仍是下面两个框）。 */
+    /** 选中之后：落盘、刷新下拉。选中的那台就是连接目标（没有别的控件要同步）。 */
     private fun selectDirectTarget(book: DirectTargetBook.Book, persist: Boolean) {
         directBook = book
         if (persist) persistDirectBook()
         renderDirectTargetRow()
-        directBook.selectedTarget()?.let {
-            directHostInput.setText(it.host)
-            directPortInput.setText(it.port.toString())
-        }
     }
 
     /**
@@ -5432,11 +5354,6 @@ class MainActivity : Activity() {
 
     private fun deleteDirectTarget(addr: String) {
         selectDirectTarget(DirectTargetBook.remove(directBook, addr), persist = true)
-        if (directBook.selectedTarget() == null) {
-            // 表空了就别把刚删掉的那台留在连接框里：字段里还躺着它的话，用户以为它还在。
-            directHostInput.setText("")
-            directPortInput.setText(loadDefaultPort().toString())
-        }
         note("已从直连列表删除 $addr")
     }
 
@@ -8396,38 +8313,27 @@ class MainActivity : Activity() {
             ConnectScreen.Capability.ANDROID,
         )
         modeSegmented.select(if (plan.mode == ConnectScreen.Mode.DIRECT) 0 else 1)
-        modeTagline.text = plan.mode.tagline
+        // 直连没有「地址/端口输入框」可以填了：没选中一台的话，按钮是灰的，理由就写在这一行
+        // （灰按钮不写为什么等于让用户自己猜）。
+        val directMissingReason = if (plan.mode == ConnectScreen.Mode.DIRECT && directBook.selectedTarget() == null) {
+            if (directBook.targets.isEmpty()) DirectTargetListModel.NEED_SAVED else DirectTargetListModel.NEED_SELECTED
+        } else {
+            null
+        }
+        modeTagline.text =
+            if (directMissingReason == null) plan.mode.tagline else "${plan.mode.tagline} · $directMissingReason"
         directGroup.visibility =
             if (plan.mode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
         signalingGroup.visibility =
             if (plan.mode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
 
-        if (::detailRoute.isInitialized) {
-            // 直连这条路不经过任何服务器：把选中/配置的信令服务器念出来只会误导。
-            val where = when (plan.mode) {
-                ConnectScreen.Mode.DIRECT -> directHostInput.text.toString().trim().ifEmpty { "未填写" } +
-                    ":" + directPortInput.text.toString().trim().ifEmpty { "—" }
-                ConnectScreen.Mode.SIGNALING -> currentServer()?.addr ?: "未选择"
-            }
-            detailRoute.text = "连接方式：" + plan.mode.label + " · 对端：" + where
-        }
-
         capabilityNotice.text = plan.notice ?: ""
         capabilityNotice.visibility = if (plan.notice == null) View.GONE else View.VISIBLE
 
         connectButton.text = plan.primaryLabel
-        connectButton.isEnabled = plan.primaryEnabled && !busy && !connected
+        connectButton.isEnabled = plan.primaryEnabled && !busy && !connected && directMissingReason == null
         altButton.text = plan.alt?.label ?: ""
         altButton.visibility = if (plan.alt == null) View.GONE else View.VISIBLE
-
-        if (!plan.details) {
-            // 不可用的方式不给详情：那里只有 pin 与诊断，与「这一模式怎么连」无关。
-            setAdvancedOpen(false, persist = false)
-            detailSection.visibility = View.GONE
-        } else {
-            detailSection.visibility = View.VISIBLE
-            setAdvancedOpen(advancedOpen, persist = false)
-        }
 
         if (::controlledSegmented.isInitialized) {
             val controlledPlan = ConnectScreen.plan(
@@ -8494,7 +8400,6 @@ class MainActivity : Activity() {
     )
 
     private fun renderState() {
-        if (::previewButton.isInitialized) previewButton.isEnabled = !busy && !connected
         renderScreen()
         // 断线后仍停在会话页（浮层给出原因与出口）：不能因为 connected=false 就把人踢回
         // 连接页，那样「画面突然消失」正是这次要修的那类体验。
@@ -8547,10 +8452,6 @@ class MainActivity : Activity() {
         settingsValues[SettingsCatalog.GENERAL_BUILD]?.text = buildType()
         if (::settingsWheelLabel.isInitialized) {
             settingsWheelLabel.text = String.format(Locale.US, "当前 %.2f×", wheelSensitivity)
-        }
-        if (::sessionPinStatus.isInitialized) {
-            val typed = sessionPinInput.text.toString().trim()
-            sessionPinStatus.text = "会话 pin：" + if (typed.isEmpty()) "未填写（回落到配置）" else "已填写"
         }
     }
 
