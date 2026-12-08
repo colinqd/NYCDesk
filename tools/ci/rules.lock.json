@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4da94b8887817d37",
-          "value": 20592,
-          "why": "NYCD-174 合并后刷新（阈值未改）"
+          "digest": "6f4a340010d079da",
+          "value": 20642,
+          "why": "NYCD-175 合并后刷新（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "7559ca4a957c8c82",
-          "value": 194,
-          "why": "NYCD-174 合并后刷新（阈值未改）"
+          "digest": "82c01ce15b431d42",
+          "value": 244,
+          "why": "NYCD-175 合并后刷新（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-172 合并后刷新（阈值未改）"
         },
         "files": {
-          "digest": "4d0198f4905a0881",
-          "value": 947,
-          "why": "NYCD-172 合并后刷新（阈值未改）"
+          "digest": "b1e92fe0fa7edab2",
+          "value": 948,
+          "why": "NYCD-175 合并后刷新（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "046ad6ad78ff4bd8",
-          "value": "b7077b1697297bd02fa1b5fe672de13d8a0d4a65fb9ec9a4b2aa6bab25488377",
-          "why": "NYCD-174 合并后刷新（阈值未改）"
+          "digest": "34904c44ad4d8440",
+          "value": "741b5aa658ef29d612bc51d54af884beb114a1e1dd0097843ccedcc08aa643af",
+          "why": "NYCD-175 合并后刷新（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4a0c9dce2dacd5eb",
-          "value": 1372789,
-          "why": "NYCD-174 合并后刷新（阈值未改）"
+          "digest": "c94b21e1143a2fc7",
+          "value": 1376160,
+          "why": "NYCD-175 合并后刷新（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
