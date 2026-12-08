@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.view.Choreographer
@@ -93,6 +94,7 @@ import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.RelayTargets
 import com.nycdesk.app.net.ReconnectPath
 import com.nycdesk.app.net.ServerBook
+import com.nycdesk.app.net.ServerListModel
 import com.nycdesk.app.net.ServerIdentity
 import com.nycdesk.app.net.SignalingTrust
 import com.nycdesk.app.net.TlsIdentityChangedException
@@ -1313,6 +1315,8 @@ class MainActivity : Activity() {
             isFocusable = true
             minHeight = dp(44)
             gravity = Gravity.CENTER_VERTICAL
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             contentDescription = "选择或添加信令服务器"
             setOnClickListener { showServerDialog() }
         }
@@ -1320,7 +1324,37 @@ class MainActivity : Activity() {
             serverButton,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
+        // 建议值不在表里时，这一颗是「一次点击」的入口：走列表还要先打开弹层再找那一行。
+        serverSaveButton = TextView(this@MainActivity).apply {
+            text = ServerListModel.SAVE_TEXT
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFFFFF"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundedBox(Color.parseColor("#238636"))
+            isClickable = true
+            isFocusable = true
+            minHeight = dp(44)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setOnClickListener { saveSuggestedServer() }
+        }
+        serverRow.addView(
+            serverSaveButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) },
+        )
         signalingGroup.addView(serverRow)
+
+        // 粘贴/添加/改名之后的一句话反馈：以前这些都只写在 contentDescription 里，
+        // 眼睛看不到 —— 用户于是以为「没存上」。
+        serverNotice = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#3FB950"))
+            setPadding(0, dp(2), 0, dp(4))
+            visibility = View.GONE
+        }
+        signalingGroup.addView(serverNotice)
 
         signalingGroup.addView(TextView(this@MainActivity).apply {
             text = ConnectScreen.Field.PAIRING_CODE.label
@@ -1542,6 +1576,8 @@ class MainActivity : Activity() {
     private lateinit var connectStringInput: EditText
     private lateinit var inputHint: TextView
     private lateinit var serverButton: TextView
+    private lateinit var serverSaveButton: TextView
+    private lateinit var serverNotice: TextView
 
     private fun loadAdvancedOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         .getBoolean(KEY_ADVANCED_OPEN, false)
@@ -4114,8 +4150,6 @@ class MainActivity : Activity() {
         /// 没有服务器可连时的提示：必须同时给出两条能照着做的路。
         const val NO_SERVER_HINT = "还没有可用的服务器：粘贴「配对码@主机:端口」，或点上面「服务器」添加一台"
 
-        const val ADD_SERVER_LABEL = "＋ 添加服务器…"
-
         /// 滚轮灵敏度（Float，0.5–3.0）。
         const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
 
@@ -4525,7 +4559,14 @@ class MainActivity : Activity() {
         }
         if (parsed.carriesServer) {
             // 串里的服务器优先，并记住它：下次只输码就能连。
-            selectServer(ServerBook.upsert(serverBook, parsed.server!!), persist = true)
+            val server = parsed.server!!
+            val known = serverBook.servers.any { it.addr == server.addr }
+            selectServer(
+                ServerBook.upsert(serverBook, server, System.currentTimeMillis()),
+                persist = true,
+            )
+            // 「存下来了」必须看得见：以前只有 contentDescription 变了，眼睛看到的还是原来那行。
+            if (!known) showServerNotice("已加入服务器列表：${server.addr}")
         }
         val server = try {
             parsed.server ?: resolveServer(codeOnly = parsed.code != null)
@@ -4645,47 +4686,198 @@ class MainActivity : Activity() {
      * 保存的选择就盖过它（方案约束「不内置唯一服务器」）。
      */
     private fun currentServer(): ConnectCode.Server? =
-        serverBook.selectedServer()
-            ?: endpoint?.endpoint?.let { ConnectCode.Server(it.host, it.port) }
+        serverBook.selectedServer() ?: suggestedServer()
 
+    /** 端点配置给的建议值（没配端点时为 null）。它只是建议，用户选了别的就被盖过。 */
+    private fun suggestedServer(): ConnectCode.Server? =
+        endpoint?.endpoint?.let { ConnectCode.Server(it.host, it.port) }
+
+    /**
+     * 连接页那一行：当前生效的服务器 + 已保存几台 + 「可展开」的箭头。
+     *
+     * 旧版本只显示当前这台（多台只在对话框里），于是用户看到「只有一个服务器」——
+     * 界面从没告诉他还有别的。数量与入口必须在同一行里，不用点开才知道。
+     */
     private fun renderServerRow() {
         if (!::serverButton.isInitialized) return
-        val selected = serverBook.selectedServer()
-        val shown = selected?.addr ?: currentServer()?.let { "${it.addr}（建议）" }
-        serverButton.text = shown ?: "未选择 —— 点这里添加"
-        serverButton.contentDescription =
-            "当前服务器 ${shown ?: "未选择"}，已保存 ${serverBook.servers.size} 台"
+        val model = ServerListModel.build(serverBook, suggestedServer(), System.currentTimeMillis())
+        serverButton.text = model.header
+        serverButton.contentDescription = "服务器：${model.header}，已保存 ${model.count} 台"
+        if (::serverSaveButton.isInitialized) {
+            // 只有「当前生效的是建议值、且它还没入库」才给这颗按钮：已经存过就没什么可保存的。
+            val canSave = model.items.any { it.canSaveSuggested && it.isCurrent }
+            serverSaveButton.visibility = if (canSave) View.VISIBLE else View.GONE
+        }
     }
 
+    /**
+     * 选中之后的界面收尾：高级区的地址/端口跟着走，TOFU 的预填跟着走，行也跟着刷。
+     *
+     * 选中项为空（删掉了最后一台）时写回**建议值**而不是留着刚删掉的地址：
+     * 否则「详情」里会显示一台已经不存在的服务器，看起来像删除没生效。
+     */
     private fun selectServer(book: ServerBook.Book, persist: Boolean) {
         serverBook = book
         if (persist) persistServerBook()
-        book.selectedServer()?.let {
-            hostInput.setText(it.host)
-            portInput.setText(it.port.toString())
-        }
+        val shown = book.selectedServer() ?: suggestedServer()
+        hostInput.setText(shown?.host.orEmpty())
+        portInput.setText(shown?.port?.toString().orEmpty())
         refreshSignalingPinPrefill()
         renderServerRow()
     }
 
-    /** 服务器对话框：选一台 / 添加一台 / 删掉当前这台。 */
+    /** 一行带颜色的反馈；失败仍然走 [showError]，这里只报「存下来了」。 */
+    private fun showServerNotice(message: String) {
+        if (!::serverNotice.isInitialized) return
+        serverNotice.text = message
+        serverNotice.visibility = View.VISIBLE
+    }
+
+    private fun saveSuggestedServer() {
+        val suggested = suggestedServer() ?: return
+        selectServer(
+            ServerBook.upsert(serverBook, suggested, System.currentTimeMillis()),
+            persist = true,
+        )
+        showServerNotice("已保存：${suggested.addr}")
+    }
+
+    private fun deleteServer(addr: String) {
+        selectServer(ServerBook.remove(serverBook, addr), persist = true)
+        val next = serverBook.selectedServer()?.addr
+            ?: suggestedServer()?.let { "${it.addr}（建议）" }
+        showServerNotice("已删除 $addr；当前：${next ?: "没有可用的服务器"}")
+    }
+
+    private fun renameServer(from: String, to: ConnectCode.Server) {
+        selectServer(ServerBook.rename(serverBook, from, to), persist = true)
+        showServerNotice("已重命名：$from → ${to.addr}")
+    }
+
+    /**
+     * 服务器列表：每台一行，各自带「改名 / 删除」；建议值没入库时单独一行带「保存这台」。
+     *
+     * 旧对话框是一个 `setItems` 列表，只能点选，删除只肯删当前这台 —— 其余几台看得见、动不了。
+     * 每行的动作必须在这一行上，否则用户得先选中它（于是改了「当前用的那台」）才能删掉它。
+     */
     private fun showServerDialog() {
-        val entries = serverBook.servers.map { it.addr }
-        val labels = ArrayList<String>(entries)
-        labels += ADD_SERVER_LABEL
-        val selectedAddr = serverBook.selectedServer()?.addr
-        val removable = selectedAddr != null && serverBook.servers.any { it.addr == selectedAddr }
-        if (removable) labels += "删除 $selectedAddr"
-        AlertDialog.Builder(this)
-            .setTitle("服务器")
-            .setItems(labels.toTypedArray()) { _, which ->
-                when {
-                    which < entries.size -> selectServer(ServerBook.select(serverBook, serverBook.servers[which].addr), persist = true)
-                    which == entries.size -> showAddServerDialog()
-                    selectedAddr != null -> selectServer(ServerBook.remove(serverBook, selectedAddr), persist = true)
-                }
-            }
+        val model = ServerListModel.build(serverBook, suggestedServer(), System.currentTimeMillis())
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        lateinit var dialog: AlertDialog
+        for (row in model.items) {
+            list.addView(serverListRow(row, dismiss = { dialog.dismiss() }), matchWrap())
+        }
+        list.addView(dialogActionRow(ServerListModel.ADD_TEXT) {
+            dialog.dismiss()
+            showAddServerDialog()
+        }, matchWrap())
+        dialog = AlertDialog.Builder(this)
+            .setTitle("服务器（已保存 ${model.count} 台）")
+            .setView(ScrollView(this).apply { addView(list) })
             .setNegativeButton("关闭", null)
+            .create()
+        dialog.show()
+    }
+
+    /** 列表里的一行：左边是地址与「什么时候用过」，右边是这一行自己的动作。 */
+    private fun serverListRow(row: ServerListModel.Row, dismiss: () -> Unit): View {
+        val line = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = if (row.isCurrent) "✓ ${row.title}" else row.title
+            textSize = 15f
+            setTextColor(Color.parseColor(if (row.isCurrent) "#58A6FF" else "#E6EDF3"))
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        texts.addView(TextView(this).apply {
+            text = row.subtitle
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        line.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (row.canSaveSuggested) {
+            line.addView(rowAction(ServerListModel.SAVE_TEXT, "#3FB950") {
+                saveSuggestedServer()
+                dismiss()
+            })
+        }
+        if (row.canRename) {
+            line.addView(rowAction(ServerListModel.RENAME_TEXT) {
+                dismiss()
+                showRenameServerDialog(row.addr)
+            })
+        }
+        if (row.canDelete) {
+            line.addView(rowAction(ServerListModel.DELETE_TEXT, "#F85149") {
+                dismiss()
+                deleteServer(row.addr)
+            })
+            line.setOnClickListener {
+                selectServer(ServerBook.select(serverBook, row.addr), persist = true)
+                dismiss()
+            }
+        }
+        return line
+    }
+
+    private fun rowAction(
+        label: String,
+        accent: String = "#E6EDF3",
+        onClick: () -> Unit,
+    ): TextView = TextView(this).apply {
+        text = label
+        textSize = 12f
+        setTextColor(Color.parseColor(accent))
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        background = roundedBox(Color.parseColor("#21262D"))
+        isClickable = true
+        isFocusable = true
+        minHeight = dp(36)
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun dialogActionRow(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 14f
+        setTextColor(Color.parseColor("#58A6FF"))
+        setPadding(dp(8), dp(14), dp(8), dp(14))
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun showRenameServerDialog(addr: String) {
+        val field = EditText(this).apply {
+            hint = "主机:端口"
+            setText(addr)
+            isSingleLine = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("重命名服务器")
+            .setView(field)
+            .setPositiveButton("保存") { _, _ ->
+                val server = try {
+                    ConnectCode.parseServerText(field.text.toString())
+                } catch (e: ConnectCode.FormatException) {
+                    showError(e.message ?: "服务器地址格式不对")
+                    return@setPositiveButton
+                }
+                renameServer(addr, server)
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -4708,8 +4900,11 @@ class MainActivity : Activity() {
                     showError(e.message ?: "服务器地址格式不对")
                     return@setPositiveButton
                 }
-                selectServer(ServerBook.upsert(serverBook, server), persist = true)
-                Toast.makeText(this, "已添加 ${server.addr}", Toast.LENGTH_SHORT).show()
+                selectServer(
+                    ServerBook.upsert(serverBook, server, System.currentTimeMillis()),
+                    persist = true,
+                )
+                showServerNotice("已加入服务器列表：${server.addr}")
             }
             .setNegativeButton("取消", null)
             .show()

@@ -27,7 +27,18 @@ object ServerBook {
      * [selected] 存的是 `host:port` 字符串而不是下标：表会重排（最近使用前移），下标会在
      * 一次重排之后指向另一台服务器——那种错法用户完全看不出来，只会觉得「怎么连到别人机器上」。
      */
-    data class Book(val servers: List<ConnectCode.Server>, val selected: String?) {
+    data class Book(
+        val servers: List<ConnectCode.Server>,
+        val selected: String?,
+        /**
+         * 每台的最近使用时间（epoch ms），键是 `host:port`。
+         *
+         * 顺序已经表达了「最近用的在前」，但只说得出「比另一台近」，说不出「三天前」——
+         * 用户看到一台不认识的地址时，时间才是判断「这是我上次用的那台吗」的依据。
+         * 缺省为空：旧版本写下的书没有这一项，读出来照旧可用。
+         */
+        val usedAt: Map<String, Long> = emptyMap(),
+    ) {
 
         /** 当前选中的服务器；选中项已经不在表里（被删、配置坏）时为 null。 */
         fun selectedServer(): ConnectCode.Server? = servers.firstOrNull { it.addr == selected }
@@ -57,13 +68,25 @@ object ServerBook {
             }
         }
         val selected = (root["selected"] as? String)?.takeIf { addr -> servers.any { it.addr == addr } }
-        return Book(servers, selected)
+        // 时间是可选的：读不出来就当「没记过」，条目的存在与选中项都不受影响。
+        val usedAt = LinkedHashMap<String, Long>()
+        val rawUsed = root["used"] as? Map<*, *>
+        if (rawUsed != null) {
+            for ((addr, ms) in rawUsed) {
+                val key = addr as? String ?: continue
+                val value = (ms as? Number)?.toLong() ?: continue
+                if (servers.any { it.addr == key }) usedAt[key] = value
+            }
+        }
+        return Book(servers, selected, usedAt)
     }
 
     fun encode(book: Book): String = Json.stringify(
         Json.obj(
             "servers" to book.servers.map { Json.obj("host" to it.host, "port" to it.port) },
             "selected" to book.selected,
+            // 只写表里还存在的条目：删掉的服务器不该在时间表里留一条谁也看不见的记录。
+            "used" to book.usedAt.filterKeys { addr -> book.servers.any { it.addr == addr } },
         ),
     )
 
@@ -71,14 +94,17 @@ object ServerBook {
      * 加一台并选中它。已经存在就只选中（不重复、不重置顺序以外的任何东西）。
      *
      * 最近使用的排最前：这里没有时间戳，靠「表头 = 上次用的」表达，少一份会走样的状态。
+     * [now] 是调用方给的时间（0 = 不记）：纯函数不读系统时钟，测试才能钉住文案。
      */
-    fun upsert(book: Book, server: ConnectCode.Server): Book {
-        if (book.servers.none { it.addr == server.addr } && book.servers.size >= MAX_SERVERS) {
+    fun upsert(book: Book, server: ConnectCode.Server, now: Long = 0L): Book {
+        val kept = book.servers.filter { it.addr != server.addr }
+        val usedAt = if (now > 0L) book.usedAt + (server.addr to now) else book.usedAt
+        if (kept.size >= MAX_SERVERS) {
             // 满了就丢掉最久没用的那台（表尾）：不加这一条，第 17 台会静默加不进来。
-            val kept = book.servers.take(MAX_SERVERS - 1)
-            return Book(listOf(server) + kept, server.addr)
+            val dropped = kept.last()
+            return Book(listOf(server) + kept.dropLast(1), server.addr, usedAt - dropped.addr)
         }
-        return Book(listOf(server) + book.servers.filter { it.addr != server.addr }, server.addr)
+        return Book(listOf(server) + kept, server.addr, usedAt)
     }
 
     /** 选中已存在的一台（不存在则原样返回：界面只该从表里挑）。 */
@@ -93,6 +119,32 @@ object ServerBook {
             servers.isEmpty() -> null
             else -> servers.first().addr
         }
-        return Book(servers, selected)
+        return Book(servers, selected, book.usedAt - addr)
+    }
+
+    /**
+     * 改名（编辑 `host:port`）。地址是表的键，改名等于换一台：位置、选中项、最近使用时间都跟着走。
+     *
+     * 新地址与表里另一台相同时**合并**而不是留下两条同地址记录：两条同 addr 的条目会让
+     * 删除/选中都只命中第一条，另一条永远删不掉。
+     */
+    fun rename(book: Book, from: String, to: ConnectCode.Server): Book {
+        if (from == to.addr) return book
+        if (book.servers.none { it.addr == from }) return book
+        val servers = book.servers
+            .map { if (it.addr == from) to else it }
+            .distinctBy { it.addr }
+        val selected = when {
+            book.selected == from -> to.addr
+            servers.any { it.addr == book.selected } -> book.selected
+            servers.isEmpty() -> null
+            else -> servers.first().addr
+        }
+        val usedAt = LinkedHashMap<String, Long>()
+        for ((addr, ms) in book.usedAt) {
+            val key = if (addr == from) to.addr else addr
+            if (servers.any { it.addr == key } && key !in usedAt) usedAt[key] = ms
+        }
+        return Book(servers, selected, usedAt)
     }
 }
