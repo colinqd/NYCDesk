@@ -1539,6 +1539,11 @@ Status RunClient(const ClientConfig& config) {
   }
   std::printf("%s\n", FormatSessionLink(link, linked).c_str());
   std::fflush(stdout);
+  // 同一份结论也交给壳（NYCD-178）：桌面「详情」要写"这次走的是直连/打洞/中继"，
+  // 而只有这一层知道真相（申请了中继但服务器没给票时，壳按配置猜会写错）。
+  if (config.on_link) {
+    config.on_link(link, linked);
+  }
 
   if (config.oversize_probe) {
     // 反证：超过上限的载荷必须被**本地**拒收（不是发出去让对端崩）。

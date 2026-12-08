@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -69,6 +68,18 @@ Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
   await tester.pumpWidget(MaterialApp(
     home: PairingPage(gateway: gateway),
   ));
+}
+
+/// 进「信令服务器」分段并等动画落定：三条信令用例的前置动作一字不差，
+/// 再抄几遍就成了 dup 门禁里的重复块。
+Future<FakePairingGateway> pumpSignalingPage(WidgetTester tester) async {
+  final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+    () async => const PairingTimeout(),
+  ]);
+  await pumpPage(tester, fake);
+  await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+  await tester.pumpAndSettle();
+  return fake;
 }
 
 /// 纹理编号从会话卡的正文挪进了问号（NYCD-176）：断言读气泡文字，不再要求它印在脸上。
@@ -599,51 +610,61 @@ void main() {
       expectNoKey('pairingModeNotice');
     });
 
-    testWidgets('切到信令服务器：写明本端暂不支持 + 原因 + 能点的「改用直连」', (WidgetTester tester) async {
-      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
-        () async => const PairingTimeout(),
-      ]);
-      await pumpPage(tester, fake);
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
+    testWidgets('切到信令服务器：字段可编辑、按钮可用、不出现「本端暂不支持」', (WidgetTester tester) async {
+      await pumpSignalingPage(tester);
 
-      // 信令只摆它的字段（服务器 + 配对码），且只读：能填却按不动更容易被当成填错了。
+      // 信令（v1.21，NYCD-178）是可用的：服务器与码都能填，主操作按得动。
       expectKey('pairingSignalingServerField');
       expectKey('pairingSignalingCodeField');
       expectNoKey('pairingServerSelect');
       expectNoKey('pairingConnectField');
       expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingServerField'))).enabled,
-          isFalse);
+          isTrue);
+      expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingCodeField'))).enabled,
+          isTrue);
 
-      expectKey('pairingModeNotice');
-      expect(find.textContaining('本端暂不支持信令服务器'), findsOneWidget);
-      expect(find.textContaining(kDesktopCapability.summary), findsOneWidget);
-      expect(find.textContaining('本次请改用直连'), findsOneWidget);
+      // 能力缺口不该再出现在桌面端主控的信令上。
+      expectNoKey('pairingModeNotice');
+      expect(find.textContaining('本端暂不支持'), findsNothing);
+      expectKey('pairingSignalingStatus');
+      expect(find.text('未连接'), findsOneWidget);
 
       final FilledButton submit =
           tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));
-      expect(submit.onPressed, isNull, reason: '不可用的方式不许按得动');
-      expect(find.text('本端暂不支持'), findsOneWidget);
-      expectKey('pairingAltMode');
-      expect(find.text('改用直连'), findsOneWidget);
+      expect(submit.onPressed, isNotNull, reason: '可用就必须按得动');
+      expect(find.text('连接'), findsWidgets);
     });
 
-    testWidgets('「改用直连」把界面切回可用状态', (WidgetTester tester) async {
-      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
-        () async => const PairingTimeout(),
-      ]);
-      await pumpPage(tester, fake);
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingAltMode')));
+    testWidgets('信令提交：缺服务端 pin 时当场拒绝，一个请求都不发', (WidgetTester tester) async {
+      final FakePairingGateway fake = await pumpSignalingPage(tester);
+
+      await tester.enterText(find.byKey(const Key('pairingSignalingServerField')), '1.2.3.4:8443');
+      await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
 
-      expectKey('pairingConnectField');
-      expectNoKey('pairingModeNotice');
-      expectNoKey('pairingSignalingServerField');
-      final FilledButton submit =
-          tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));
-      expect(submit.onPressed, isNotNull);
+      // 没有信任来源 = 没有服务端身份。这条必须拦在拨号之前：不校验服务端的"信令"
+      // 等于让任何人都能告诉你被控端在哪。
+      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
+      expect(fake.requests, isEmpty);
+      expect(fake.signalingRequests, isEmpty);
+    });
+
+    testWidgets('信令提交：读得懂「码@主机:端口」，服务器字段跟着更新', (WidgetTester tester) async {
+      await pumpSignalingPage(tester);
+
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'a1b2c3d4@signal.example.com:9443');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pumpAndSettle();
+
+      // 串里的主机是**信令服务器**：它要写回服务器框，而不是被当成被控端地址。
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('pairingSignalingServerField'))).controller!.text,
+        'signal.example.com:9443',
+      );
+      // 没有 manifest 时仍然拒绝（同一条安全前提），但"这串字读懂了"必须成立。
+      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
     });
 
     testWidgets('详情能读出「直连还是信令 / 哪台服务器 / pin 从哪来」', (WidgetTester tester) async {

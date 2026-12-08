@@ -44,6 +44,21 @@ class FakePairingGateway extends PairingGateway {
     return responses[index]();
   }
 
+  /// 信令方式的请求（NYCD-178）：与直连分开记，断言"这次发出去的是服务器还是被控端"。
+  final List<SignalingPairingRequest> signalingRequests = <SignalingPairingRequest>[];
+
+  @override
+  bool get signalingCapable => true;
+
+  @override
+  Future<PairingResult> pairViaSignaling(SignalingPairingRequest request) {
+    final int index = signalingRequests.length < responses.length
+        ? signalingRequests.length
+        : responses.length - 1;
+    signalingRequests.add(request);
+    return responses[index]();
+  }
+
   @override
   Future<void> disconnect() async {
     disconnects++;

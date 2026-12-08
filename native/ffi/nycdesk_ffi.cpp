@@ -39,8 +39,13 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/link_info.hpp"
+#include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/session/receive_budget.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/signaling/punch_source.hpp"
+#include "nycdesk/signaling/session_bootstrap.hpp"
+#include "nycdesk/transport/net_local.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace {
@@ -50,7 +55,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.20.0";
+constexpr char kVersionString[] = "1.21.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -162,6 +167,15 @@ struct State {
   // 事件 payload 缓冲：回调是异步派发的，指针必须指向活到下一次派发的地方。
   std::array<std::uint8_t, 4> camera_state_payload{{0, 0, 0, 0}};
   std::array<std::uint8_t, 8> camera_frame_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+
+  // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
+  // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
+  NycdeskSignalingInfo signaling_info{};
+  std::string signaling_server;
+  std::string signaling_endpoint;
+  // 信令连接必须活到会话结束：打洞端点交换与 punch_offer 转推都走它（NYCD-166 的同一条理由）。
+  // 解析函数返回后它没有别的持有者，放开手会话线程就会打洞打到一个已关闭的连接上。
+  std::shared_ptr<nycdesk::signaling::Client> signaling_client;
 
   // 最近一次传输事件的快照：payload 只在回调期间有效，异步的 Dart 必须从这里取。
   NycdeskTransferInfo transfer_snapshot{};
@@ -409,11 +423,22 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
   state->session_done.notify_all();
 }
 
+// 会话线程在 RunClient 之前跑一次的准备步骤（v1.21：信令解析）。
+//
+// 为什么放在会话线程里而不是入口函数里：解析要 dial（5s）+ lookup，放在入口就是
+// 阻塞 Flutter 的 UI 线程。为什么不让调用方先解析再调 connect：那会把"解析结果怎么
+// 变成会话配置"这一段复制到每个壳里，而这一段正是最容易漏（漏了 session pin 就等于
+// 没校验被控端身份）。
+//
+// 失败时由 prepare 自己写 last_error 与 FAILED 事件（它知道卡在哪一跳），worker 直接收尾。
+using SessionPrepare = std::function<Status(nycdesk::session::ClientConfig*)>;
+
 // peer_pin 为空 = 明文会话（老签名 nycdesk_connect* 的兼容路径，会打印 session_tls=off）；
 // 非空 = 会话通道 TLS，pin 必须与宿主启动时打印的 spki_pin 一致。
 int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
                            const char* code, uint32_t messages, uint32_t timeout_ms, bool persistent,
-                           const char* peer_pin, bool tls_requested) {
+                           const char* peer_pin, bool tls_requested,
+                           SessionPrepare prepare = nullptr) {
   if (!ValidHost(host) || port == 0) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
   }
@@ -744,8 +769,17 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
 
   const std::shared_ptr<State> shared = state;
   try {
-    std::thread worker([shared, config, persistent]() {
+    std::thread worker([shared, config, persistent, prepare]() mutable {
       EmitEvent(shared, NYCDESK_EVENT_CONNECTING, nullptr, 0);
+      if (prepare) {
+        const Status prepared = prepare(&config);
+        if (!IsOk(prepared)) {
+          // prepare 已经把原因写进 last_error 并发过 FAILED：这里只收尾。
+          EmitEvent(shared, NYCDESK_EVENT_DISCONNECTED, nullptr, 0);
+          FinishSession(shared);
+          return;
+        }
+      }
       bool connected_once = false;
       for (;;) {
         if (shared->cancel_requested.load()) {
@@ -1256,6 +1290,252 @@ int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, 
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
+}
+
+// 信令失败分类 → ABI 错误码。判据在 signaling/bootstrap_outcome.hpp（MinGW 单测钉住），
+// 这里只做"哪一种失败" → "哪个码"的翻译，不重新判定。
+int32_t SignalingFailureToFfi(nycdesk::signaling::SignalingFailure failure) noexcept {
+  using nycdesk::signaling::SignalingFailure;
+  switch (failure) {
+    case SignalingFailure::kNone:
+      return NYCDESK_OK;
+    case SignalingFailure::kInvalidArguments:
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    case SignalingFailure::kServerPinMismatch:
+    case SignalingFailure::kServerChainIncomplete:
+      // 两者都是"服务端身份无法成立"：重连不会变对，界面必须说证书/身份，不是"连不上"。
+      return NYCDESK_ERR_TLS_PIN_MISMATCH;
+    case SignalingFailure::kServerUnreachable:
+    case SignalingFailure::kPeerUnreachable:
+      return NYCDESK_ERR_IO;
+    case SignalingFailure::kPairCodeRejected:
+    case SignalingFailure::kIdentityRejected:
+      return NYCDESK_ERR_AUTH;
+    case SignalingFailure::kDeviceNotRegistered:
+      return NYCDESK_ERR_NOT_FOUND;
+    case SignalingFailure::kRateLimited:
+      // 限流"稍后重试可能成功"（服务端给的语义就是这个），所以是 Busy 而不是 IoError。
+      return NYCDESK_ERR_BUSY;
+    case SignalingFailure::kTimeout:
+      return NYCDESK_ERR_TIMEOUT;
+    case SignalingFailure::kRelayUnavailable:
+      return NYCDESK_ERR_NOT_FOUND;
+    case SignalingFailure::kInternal:
+      return NYCDESK_ERR_INTERNAL;
+  }
+  return NYCDESK_ERR_INTERNAL;
+}
+
+int32_t nycdesk_connect_via_signaling(NycdeskInstance* instance, const char* server_host,
+                                      uint16_t server_port, const char* pair_code,
+                                      const char* server_spki_pin_sha256_hex, uint32_t timeout_ms) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::string host = server_host == nullptr ? std::string() : std::string(server_host);
+    const std::string code = pair_code == nullptr ? std::string() : std::string(pair_code);
+    const std::string pin =
+        server_spki_pin_sha256_hex == nullptr ? std::string() : std::string(server_spki_pin_sha256_hex);
+    // 形状判定在拨号之前：空 pin / 带端口的地址交到下层，用户看到的会是"证书不匹配"
+    // 或"名字解析失败"，两者都指向错误的地方。
+    nycdesk::signaling::SignalingFailure why = nycdesk::signaling::SignalingFailure::kNone;
+    if (!nycdesk::signaling::ValidateSignalingArguments(host, server_port, code, pin, &why)) {
+      return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT,
+                  nycdesk::signaling::SignalingFailureText(why));
+    }
+    const std::uint32_t budget = timeout_ms == 0 ? 15000u : timeout_ms;
+    nycdesk::signaling::BootstrapRequest request{};
+    request.host = host;
+    request.port = server_port;
+    request.pair_code = code;
+    request.spki_pin_sha256_hex = pin;
+    request.dial_timeout_ms = 5000;
+    // 中继票是推送语义，等它要比 lookup 长的预算（服务器要通知被控端并等它应答）。
+    request.relay_wait_ms = budget;
+
+    const std::weak_ptr<State> weak_state = instance->state;
+    const SessionPrepare prepare = [weak_state, request](nycdesk::session::ClientConfig* config) -> Status {
+      nycdesk::signaling::BootstrapResult resolved;
+      const Status resolved_status = nycdesk::signaling::ResolveViaSignaling(request, &resolved);
+      const std::shared_ptr<State> owner = weak_state.lock();
+      if (!owner) {
+        return Status::Internal;  // 实例已销毁：会话线程本该被取消
+      }
+      int32_t channel = NYCDESK_CHANNEL_UNKNOWN;
+      if (resolved.transport_choice == "relay") {
+        channel = NYCDESK_CHANNEL_RELAY;
+      } else if (resolved.transport_choice == "direct") {
+        channel = NYCDESK_CHANNEL_DIRECT;
+      }
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        owner->signaling_info.struct_size = sizeof(NycdeskSignalingInfo);
+        owner->signaling_info.used = 1;
+        // dial 过了才算"服务端 pin 校验通过"：卡在 kDial 上时它没成立，不许写成 1。
+        owner->signaling_info.server_pin_verified =
+            resolved.stage == nycdesk::signaling::BootstrapStage::kDial ? 0 : 1;
+        owner->signaling_info.lookup_ms = static_cast<uint32_t>(resolved.lookup_ms);
+        owner->signaling_info.channel = channel;
+        owner->signaling_info.candidates = static_cast<uint32_t>(resolved.candidates_total);
+        owner->signaling_info.candidates_dialable = static_cast<uint32_t>(resolved.candidates_dialable);
+        owner->signaling_info.session_pin_from_lookup = resolved.session_pin_from_lookup ? 1 : 0;
+        owner->signaling_server =
+            request.host + ":" + std::to_string(static_cast<unsigned>(request.port));
+        owner->signaling_endpoint =
+            resolved.endpoint_host.empty()
+                ? std::string()
+                : resolved.endpoint_host + ":" +
+                      std::to_string(static_cast<unsigned>(resolved.endpoint_port));
+      }
+      if (!IsOk(resolved_status)) {
+        std::string message = nycdesk::signaling::SignalingFailureText(resolved.failure);
+        // 服务端码是排障的关键（PAIR_CODE_INVALID / RATE_LIMITED / RELAY_REQUIRED）：
+        // 少了它，"码不对"与"被服务器限流"在界面上是同一句话。
+        if (!resolved.server_error.code.empty()) {
+          message += "（服务器：";
+          message += resolved.server_error.code;
+          if (!resolved.server_error.message.empty()) {
+            message += " ";
+            message += resolved.server_error.message;
+          }
+          message += "）";
+        }
+        Fail(owner, SignalingFailureToFfi(resolved.failure), message.c_str());
+        return resolved_status;
+      }
+      // 成功：把解析结果变成会话配置。这是"信令 → 会话"的唯一转换点，漏一项的表现分别是：
+      // 漏 endpoint = 拨回服务器；漏 session_pin = 没校验被控端身份；
+      // 漏 relay = 明明申请了票却还在直连。
+      nycdesk::CopyTextTruncated(config->endpoint.host, sizeof(config->endpoint.host),
+                                 resolved.endpoint_host.c_str());
+      config->endpoint.port = resolved.endpoint_port;
+      config->session_id = resolved.session_id;
+      if (!resolved.session_pin.empty()) {
+        config->tls.peer_spki_pin_sha256_hex = resolved.session_pin;
+      }
+      if (resolved.relay) {
+        config->relay = resolved.relay_endpoint;
+      }
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        // 会话 pin 来自 lookup，所以"你配置的是谁"这条诊断必须换成它（NYCD-118 的文案用它）。
+        owner->configured_pin = config->tls.peer_spki_pin_sha256_hex;
+        owner->signaling_client = resolved.client;
+      }
+      // 打洞（NYCD-166）：端点交换与 punch_offer 转推都走这条已按 CA pin 校验的信令连接。
+      // 时钟由 lambda 共同持有 —— 打洞成功后的可靠流会一直读它（局部时钟会让会话一建立就 AV）。
+      if (resolved.client != nullptr && !config->session_id.empty()) {
+        auto clock = std::make_shared<nycdesk::SteadyClock>();
+        nycdesk::signaling::ClientPunchOptions punch_options{};
+        punch_options.session_id = config->session_id;
+        // 每轮一条新票：服务端对重复提交是覆盖语义，换票才能把"这一轮"与上一轮分开。
+        punch_options.ticket = static_cast<std::uint64_t>(
+                                   std::chrono::steady_clock::now().time_since_epoch().count()) |
+                               1ull;
+        punch_options.stun_candidates = nycdesk::session::BuildStunCandidates(
+            std::vector<nycdesk::transport::UdpAddress>{}, request.host);
+        std::vector<nycdesk::transport::LocalIpv4> local;
+        if (nycdesk::IsOk(nycdesk::transport::EnumerateLocalIpv4(&local)) && !local.empty()) {
+          punch_options.self_local_host = local.front().addr;
+        }
+        const nycdesk::signaling::PunchCallback punch =
+            nycdesk::signaling::MakeClientPunchSource(resolved.client.get(), punch_options, *clock);
+        config->udp_punch = [clock, punch](const std::atomic<bool>* cancel,
+                                           std::unique_ptr<nycdesk::transport::Socket>* out,
+                                           std::string* reason,
+                                           nycdesk::session::LinkFacts* facts) -> Status {
+          return punch(cancel, out, reason, facts);
+        };
+      }
+      // 通道结论以会话层为准：申请了中继但服务器没给票、回落直连这类情形只有它知道。
+      config->on_link = [weak_state](nycdesk::session::LinkKind kind,
+                                     const nycdesk::session::LinkFacts&) {
+        const std::shared_ptr<State> link_owner = weak_state.lock();
+        if (!link_owner) {
+          return;
+        }
+        int32_t channel = NYCDESK_CHANNEL_UNKNOWN;
+        switch (kind) {
+          case nycdesk::session::LinkKind::kUdp:
+            channel = NYCDESK_CHANNEL_PUNCH;
+            break;
+          case nycdesk::session::LinkKind::kRelay:
+            channel = NYCDESK_CHANNEL_RELAY;
+            break;
+          case nycdesk::session::LinkKind::kDirect:
+            channel = NYCDESK_CHANNEL_DIRECT;
+            break;
+        }
+        std::lock_guard<std::mutex> lock(link_owner->mutex);
+        link_owner->signaling_info.channel = channel;
+      };
+      return Status::Ok;
+    };
+    // host/port 传服务器地址只是为了让 StartClientSession 的入口校验与"在跑"判定成立；
+    // prepare 会在会话线程里把它换成被控端地址。
+    return StartClientSession(instance->state, host.c_str(), server_port, code.c_str(), 1, budget,
+                              true, nullptr, true, prepare);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "信令连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_signaling_info(NycdeskInstance* instance, NycdeskSignalingInfo* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 只写调用方声明的那部分：老调用方传旧 size 不会因为 DLL 变新而失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskSignalingInfo, server_pin_verified) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  const NycdeskSignalingInfo& info = instance->state->signaling_info;
+  out->used = info.used;
+  out->server_pin_verified = info.server_pin_verified;
+  constexpr std::size_t kLookupEnd = offsetof(NycdeskSignalingInfo, lookup_ms) + sizeof(std::uint32_t);
+  if (reported >= kLookupEnd) {
+    out->lookup_ms = info.lookup_ms;
+  }
+  constexpr std::size_t kChannelEnd = offsetof(NycdeskSignalingInfo, channel) + sizeof(std::int32_t);
+  if (reported >= kChannelEnd) {
+    out->channel = info.channel;
+  }
+  constexpr std::size_t kCandidatesEnd =
+      offsetof(NycdeskSignalingInfo, candidates_dialable) + sizeof(std::uint32_t);
+  if (reported >= kCandidatesEnd) {
+    out->candidates = info.candidates;
+    out->candidates_dialable = info.candidates_dialable;
+  }
+  constexpr std::size_t kSessionPinEnd =
+      offsetof(NycdeskSignalingInfo, session_pin_from_lookup) + sizeof(std::int32_t);
+  if (reported >= kSessionPinEnd) {
+    out->session_pin_from_lookup = info.session_pin_from_lookup;
+  }
+  return NYCDESK_OK;
+}
+
+const char* nycdesk_signaling_server(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  thread_local std::string buffer;
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  buffer = instance->state->signaling_server;
+  return buffer.c_str();
+}
+
+const char* nycdesk_signaling_endpoint(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  thread_local std::string buffer;
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  buffer = instance->state->signaling_endpoint;
+  return buffer.c_str();
 }
 
 int32_t nycdesk_listen(NycdeskInstance* instance, const char*, uint16_t, int32_t) {

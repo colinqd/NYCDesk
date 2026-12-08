@@ -185,8 +185,64 @@ class FakeDesktopNative implements DesktopNative {
   @override
   int get lastErrorCode => errorCode;
 
+  /// 原生层的具体原因（信令那一跳会用它，例如"服务器证书与配置的 pin 不匹配"）。
+  String lastErrorMessage = '';
+
   @override
-  String get lastError => '';
+  String get lastError => lastErrorMessage;
+
+  /// ---- v1.21 信令（NYCD-178）的假实现 ----
+  /// 默认 true：新 DLL 一定有这组导出；设 false 模拟 v1.20 及更早的库。
+  bool signalingCapable = true;
+
+  /// [`connectViaSignaling`] 同步返回的错误码（模拟"线程都没起来"，例如参数被拒）。
+  int signalingConnectResult = nycdeskOk;
+
+  /// 拨号成功后会话线程**异步**上报的错误码（服务器不可达 / pin 不符 / 码不对 / 未注册 / 超时）。
+  int? signalingErrorCode;
+
+  /// 拨号后会话是否继续"在跑"（与 [_tlsResult] 同一条：不跑就等于结论已经出了）。
+  bool signalingKeepRunning = false;
+
+  int signalingCalls = 0;
+  final List<({String host, int port, String code, String pin})> signalingRequests =
+      <({String host, int port, String code, String pin})>[];
+
+  /// 解析完成后 DLL 给出的诊断快照（网关把它抄进会话摘要）。
+  SignalingSnapshot? signalingSnapshot;
+  String signalingServerValue = '';
+  String signalingEndpointValue = '';
+
+  @override
+  bool get supportsSignalingConnect => signalingCapable;
+
+  @override
+  int connectViaSignaling({
+    required String serverHost,
+    required int serverPort,
+    required String code,
+    required String serverSpkiPin,
+    int timeoutMs = 15000,
+  }) {
+    signalingCalls++;
+    signalingRequests.add((host: serverHost, port: serverPort, code: code, pin: serverSpkiPin));
+    if (signalingConnectResult != nycdeskOk) {
+      errorCode = signalingConnectResult;
+      return signalingConnectResult;
+    }
+    running = signalingKeepRunning;
+    errorCode = signalingErrorCode ?? 0;
+    return nycdeskOk;
+  }
+
+  @override
+  SignalingSnapshot? get signalingInfo => signalingSnapshot;
+
+  @override
+  String get signalingServer => signalingServerValue;
+
+  @override
+  String get signalingEndpoint => signalingEndpointValue;
 
   @override
   int createTexture({required int width, required int height}) {
@@ -1320,6 +1376,144 @@ void main() {
     expect(fake.peerPin, isNull);
     fake.peerPinValue = 'a' * 64;
     expect(fake.peerPin, 'a' * 64);
+  });
+
+  // ---- 经信令服务器连接（v1.21，NYCD-178）----
+  //
+  // 五种失败态必须能分开：把它们折叠成一句"连接失败"，用户就不知道下一步是改 pin、
+  // 要新码、还是等服务器起来。这里钉的是**网关给出的 wire 码 + 具体原因**，
+  // 文案表在 pairing_error_text.dart。
+
+  SignalingPairingRequest signalingRequest() => const SignalingPairingRequest(
+        serverHost: '100.27.204.28',
+        serverPort: 8443,
+        code: 'A1B2C3D4',
+        serverPin: 'b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f',
+      );
+
+  test('信令：服务器地址、码、服务器 pin 原样交给 native，成功后有诊断快照', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..running = true
+      ..established = true
+      ..signalingSnapshot = const SignalingSnapshot(
+        used: true,
+        serverPinVerified: true,
+        lookupMs: 42,
+        channel: SignalChannelCode.direct,
+        candidates: 1,
+        candidatesDialable: 1,
+        sessionPinFromLookup: true,
+      )
+      ..signalingServerValue = '100.27.204.28:8443'
+      ..signalingEndpointValue = '192.168.110.228:7812'
+      ..peerPinValue = 'c' * 64;
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+
+    expect(result, isA<PairingSuccess>());
+    expect(fake.signalingRequests.single.host, '100.27.204.28');
+    expect(fake.signalingRequests.single.port, 8443);
+    expect(fake.signalingRequests.single.code, 'A1B2C3D4');
+    expect(fake.signalingRequests.single.pin, signalingRequest().serverPin);
+    final SessionSummary summary = (result as PairingSuccess).session;
+    // 会话身份来自 lookup：摘要必须说"服务端已校验"，而不是笼统的 TLS。
+    expect(summary.transport, SessionTransport.tls);
+    expect(summary.pinSourceLabel, contains('lookup'));
+    final SignalingInfo? info = summary.signaling;
+    expect(info, isNotNull);
+    expect(info!.server, '100.27.204.28:8443');
+    expect(info.endpoint, '192.168.110.228:7812');
+    expect(info.serverPinVerified, isTrue);
+    expect(info.lookupMs, 42);
+    expect(info.channel, SignalChannelCode.direct);
+    // 摘要里的对端是**被控端**（不是服务器）：详情那一行说的是"这次连到了谁"。
+    expect(summary.host, '192.168.110.228');
+    expect(summary.port, 7812);
+  });
+
+  test('信令：服务器不可达 → IO/NETWORK_UNREACHABLE，原因照抄原生层', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..signalingConnectResult = nycdeskErrIo
+      ..lastErrorMessage = '连不上信令服务器：地址或端口不对，或服务器没在运行';
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    expect(result, isA<PairingFailure>());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, ProtocolErrorCode.networkUnreachable.wire);
+    expect(failure.detail, contains('连不上信令服务器'));
+    expect(fake.textureCreates, 0, reason: '没连上就绝不建纹理');
+  });
+
+  test('信令：服务端 pin 不匹配 → TLS_PIN_MISMATCH，不被重试洗成超时', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..signalingErrorCode = nycdeskErrTlsPinMismatch
+      ..lastErrorMessage = '信令服务器证书与配置的 pin 不匹配';
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    expect(result, isA<PairingFailure>());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, kTlsPinMismatchWire);
+    expect(failure.detail, contains('pin'));
+    expect(fake.signalingCalls, 1, reason: '身份类失败重试一万次也不会变对');
+  });
+
+  test('信令：配对码不对/已失效 → PAIR_CODE_INVALID，文案覆盖"那台被控端不在"', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..signalingErrorCode = nycdeskErrAuth
+      ..lastErrorMessage = '配对码不对或已失效（被控端重启后码会变，也可能是那台被控端已不在服务器上）'
+          '（服务器：PAIR_CODE_INVALID）';
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, ProtocolErrorCode.pairCodeInvalid.wire);
+    expect(failure.detail, contains('PAIR_CODE_INVALID'));
+    expect(failure.detail, contains('不在服务器上'));
+  });
+
+  test('信令：被控端未注册/没有地址 → DEVICE_OFFLINE，与码错分开', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..signalingErrorCode = nycdeskErrNotFound
+      ..lastErrorMessage = '配对码有效，但被控端没有向这台服务器上报可用地址';
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, ProtocolErrorCode.deviceOffline.wire);
+    expect(failure.wire, isNot(ProtocolErrorCode.pairCodeInvalid.wire));
+    expect(failure.detail, contains('没有向这台服务器上报可用地址'));
+  });
+
+  test('信令：服务器没在预算内回话 → TIMEOUT', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..signalingErrorCode = nycdeskErrTimeout
+      ..lastErrorMessage = '信令服务器在预算时间内没有回应';
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    expect((result as PairingFailure).wire, ProtocolErrorCode.timeout.wire);
+  });
+
+  test('信令：本机库没有入口 → 明确说不支持，不假装连过', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()..signalingCapable = false;
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    expect(gateway.signalingCapable, isFalse);
+    final PairingResult result = await gateway.pairViaSignaling(signalingRequest());
+    expect((result as PairingFailure).wire, kSignalingUnsupportedWire);
+    expect(fake.signalingCalls, 0);
+    expect(pairingErrorMessage(kSignalingUnsupportedWire), contains('nycdesk_ffi.dll'));
+  });
+
+  test('信令：没有服务器 pin 就拒绝（不校验服务端等于谁都能冒充）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(native: fake);
+    const SignalingPairingRequest noPin = SignalingPairingRequest(
+      serverHost: '100.27.204.28',
+      serverPort: 8443,
+      code: 'A1B2C3D4',
+      serverPin: '',
+    );
+    final PairingResult result = await gateway.pairViaSignaling(noPin);
+    expect((result as PairingFailure).detail, contains('不会退回不校验'));
+    expect(fake.signalingCalls, 0, reason: '没有身份就一个字节都不发出去');
   });
 
   test('会话 pin 文案三端同一句', () {

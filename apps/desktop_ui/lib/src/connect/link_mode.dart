@@ -92,17 +92,19 @@ class LinkCapability {
       supports(role, LinkMode.direct) || supports(role, LinkMode.signaling);
 }
 
-/// 桌面端今天的事实：主控只能直连；被控端两条路都成立。
+/// 桌面端今天的事实：主控与被控端、直连与信令，四条路都成立。
 ///
-/// 「被控端 / 信令」是 true：宿主启动时挂上信令就会注册（`controlled_host.dart` 的
+/// 「主控端 / 信令」自 NYCD-178 起是 true：FFI 多了 `nycdesk_connect_via_signaling`
+/// （dial → lookup → 候选 → 建会话），走的是 CLI 早就有的那条实现。
+/// 「被控端 / 信令」一直是 true：宿主启动时挂上信令就会注册（`controlled_host.dart` 的
 /// `--signal` 系列参数），界面上的「信令：已注册／未启用」就是它。
 const LinkCapability kDesktopCapability = LinkCapability(
   name: '桌面端',
   controllerDirect: true,
-  controllerSignaling: false,
+  controllerSignaling: true,
   controlledDirect: true,
   controlledSignaling: true,
-  summary: '桌面端主控目前只能直连被控端；经信令服务器查找还未实现。',
+  summary: '桌面端主控与被控在直连、信令服务器两种方式下都可用。',
 );
 
 /// Android 今天的事实（与 `ConnectScreen.Capability.ANDROID` 同一份，用于跨端一致性测试）。

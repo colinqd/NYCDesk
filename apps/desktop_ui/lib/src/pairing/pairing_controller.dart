@@ -41,6 +41,13 @@ class PairingController extends ChangeNotifier {
   SessionSummary? _session;
   String? _errorWire;
 
+  /// 失败时原生库给的具体原因（信令那一跳的失败态比 ABI 错误码细）。
+  /// 界面优先显示它：把"码不对"与"服务器没了"折叠成同一句话，用户就不知道下一步做什么。
+  String? _errorDetail;
+
+  /// 上一次提交是不是经信令（[retry] 要重走同一条路）。
+  SignalingPairingRequest? _lastSignaling;
+
   /// 上次失败时对端**实际出示**的指纹（v1.19 `nycdesk_peer_pin`）。null = 拿不到。
   /// 身份变化对话框靠它把"之前/现在"并列，不再为了看指纹再拨一次号。
   String? _failurePeerPin;
@@ -82,6 +89,7 @@ class PairingController extends ChangeNotifier {
   bool get failed => _phase == PairingPhase.failed;
   SessionSummary? get session => _session;
   String? get errorWire => _errorWire;
+  String? get errorDetail => _errorDetail;
   String? get failurePeerPin => _failurePeerPin;
   String? get hostError => _hostError;
   String? get portError => _portError;
@@ -216,13 +224,19 @@ class PairingController extends ChangeNotifier {
 
   Future<void> submit() => _run(gateway);
 
+  /// 经信令服务器连接（v1.21）：服务器地址、配对码与服务器 pin 都由页面校验过。
+  Future<void> submitViaSignaling(SignalingPairingRequest request) =>
+      _run(gateway, signaling: request);
+
   /// 界面预览：用模拟网关走同一套校验与流程，不建立真实连接。
-  Future<void> preview() => _run(const DemoPairingGateway());
+  Future<void> preview() =>
+      _run(const DemoPairingGateway(), signaling: _lastSignaling);
 
   Future<void> retry() {
     _errorWire = null;
+    _errorDetail = null;
     _failureKind = PairingFailureKind.none;
-    return _run(gateway);
+    return _run(gateway, signaling: _lastSignaling);
   }
 
   void _bindLive(PairingGateway source) {
@@ -268,21 +282,29 @@ class PairingController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _run(PairingGateway selected) async {
+  Future<void> _run(PairingGateway selected, {SignalingPairingRequest? signaling}) async {
     if (busy) {
       return;
     }
     _errorWire = null;
+    _errorDetail = null;
     _failurePeerPin = null;
-    _hostError = validateHost(_host);
-    _portError = validatePort(_port);
-    final String? code = _codeForRun();
-    _codeError = code == null ? validateCode(_code) : null;
-    if (_hostError != null || _portError != null || code == null) {
-      _phase = PairingPhase.idle;
-      notifyListeners();
-      return;
+    // 信令那一路的地址/码由页面校验过（它们是"服务器"与"码@服务器"两种形状，
+    // 与这里的 host/port 三件套不是同一组字段），所以只在直连路径上做表单校验。
+    String code = '';
+    if (signaling == null) {
+      _hostError = validateHost(_host);
+      _portError = validatePort(_port);
+      final String? normalized = _codeForRun();
+      _codeError = normalized == null ? validateCode(_code) : null;
+      if (_hostError != null || _portError != null || normalized == null) {
+        _phase = PairingPhase.idle;
+        notifyListeners();
+        return;
+      }
+      code = normalized;
     }
+    _lastSignaling = signaling;
     final int generation = ++_generation;
     _activeGateway = selected;
     _phase = PairingPhase.connecting;
@@ -292,7 +314,7 @@ class PairingController extends ChangeNotifier {
 
     final PairingRequest request = PairingRequest(
       host: _host.trim(),
-      port: int.parse(_port.trim()),
+      port: int.tryParse(_port.trim()) ?? 0,
       // 规范化后的码：`abcd-1234` 与 `ABCD 1234` 发给对端的是同一个 `ABCD1234`。
       code: code,
       sessionPins: _sessionPins,
@@ -300,7 +322,9 @@ class PairingController extends ChangeNotifier {
     );
     PairingResult result;
     try {
-      result = await selected.pair(request).timeout(timeout);
+      result = signaling == null
+          ? await selected.pair(request).timeout(timeout)
+          : await selected.pairViaSignaling(signaling).timeout(timeout);
     } on TimeoutException {
       result = const PairingTimeout();
     }
@@ -313,9 +337,14 @@ class PairingController extends ChangeNotifier {
         _phase = PairingPhase.connected;
         _failureKind = PairingFailureKind.none;
         _bindLive(selected);
-      case PairingFailure(wire: final String wire, peerPin: final String? peerPin):
+      case PairingFailure(
+          wire: final String wire,
+          peerPin: final String? peerPin,
+          detail: final String? detail
+        ):
         _errorWire = wire;
         _failurePeerPin = peerPin;
+        _errorDetail = detail;
         _phase = PairingPhase.failed;
         _failureKind = PairingFailureKind.wire;
       case PairingTimeout():

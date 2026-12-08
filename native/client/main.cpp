@@ -54,6 +54,7 @@
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
+#include "nycdesk/signaling/session_bootstrap.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -1130,276 +1131,168 @@ int main(int argc, char** argv) {
   // 打洞时钟必须活到会话结束：打洞成功后的 UdpStreamSocket 持有对它的引用
   // （与宿主 main 同一条理由，NYCD-166 本机实测：局部 clock 会让会话一建立就 AV）。
   nycdesk::SteadyClock punch_clock;
+  // 解析一次信令（NYCD-178）：dial → lookup → 候选 → 登记 → connect → 中继票。
+  //
+  // 这段流程与桌面 FFI 调的是**同一个实现**（signaling/session_bootstrap.cpp）。
+  // 以前它只活在这里，于是桌面壳调不到、界面上只能写「本端暂不支持信令」；而在 FFI 里
+  // 再写一遍，迟早出现「一条补了 pub_key、另一条忘了启动推送泵」这种只在断链后才暴露的
+  // 问题。这里只剩两件事：打印（stdout 是脚本契约）与把结果写回 config。
   std::function<Status()> obtain_relay_grant = [&]() -> Status {
-    // 重连/换票要一条新连接：旧 socket 在中继链路断掉时通常也已经半开，复用它是
-    // 把"票过期"变成"信令卡住"。首次与重连只在"要不要重新 Dial"上不同。
-    if (session_signaling == nullptr || !session_signaling->connected()) {
-      session_signaling = std::make_shared<nycdesk::signaling::Client>();
-    } else if (!target_device_id.empty()) {
-      session_signaling->Close();
-      session_signaling = std::make_shared<nycdesk::signaling::Client>();
-    }
-    nycdesk::signaling::Client& client = *session_signaling;
-    const nycdesk::Status dialed =
-        nycdesk::signaling::DialSignaling(&client, signaling_host, signaling_port, tls_pin, 5000);
-    if (!nycdesk::IsOk(dialed)) {
-      std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
-      return dialed;
-    }
-    // 中继授权是推送语义（105 由服务器推给会话两端），一请求一回复的读循环收不到它。
-    // 泵一旦启动就是这条连接唯一的读者，之后所有 RPC 都改由泵分发回复。
-    //
-    // 以前只在 --via-relay 下启动。现在"要不要走中继"是 lookup 之后才判定的（候选是不是
-    // 本机到不了的私网地址），所以泵必须无条件启动——否则自动判定选中中继时，票已经被
-    // 服务器推过来了却没人收，表现成"服务器说发了、客户端说没收到"。
-    {
-      const nycdesk::Status pumped = client.StartPushPump();
-      if (!nycdesk::IsOk(pumped)) {
-        std::fprintf(stderr, "client: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
-        return pumped;
-      }
-    }
+    nycdesk::signaling::BootstrapRequest request{};
+    request.host = signaling_host;
+    request.port = signaling_port;
+    request.pair_code = pair_code;
+    request.spki_pin_sha256_hex = tls_pin;
+    request.dial_timeout_ms = 5000;
+    request.relay_wait_ms = relay_wait_ms;
+    request.force_relay = via_relay;
+    // connect 只是「这次选了哪台」的登记，失败不挡直连 —— CLI 一直是这个语义。
+    request.advisory_connect = true;
+    request.identity_dir = identity_dir;
+    request.device_id = target_device_id;
+    request.session_id = config.session_id;
+    request.endpoint_host = config.endpoint.host;
+    request.endpoint_port = config.endpoint.port;
 
-    // 首次才 lookup：配对码是一次性的，重新授权时它已经被消费掉了。
-    // device_id 在这里拿到一次，之后的重连都用它 + 同一个 session_id。
-    if (target_device_id.empty()) {
-      nycdesk::protocol::SignalingLookup lookup{};
-      lookup.code = pair_code;
-      nycdesk::protocol::SignalingLookupReply reply{};
-      const nycdesk::Status looked_up = client.Lookup(lookup, &reply);
-      if (!nycdesk::IsOk(looked_up)) {
+    nycdesk::signaling::BootstrapResult resolved{};
+    const Status status = nycdesk::signaling::ResolveViaSignaling(request, &resolved);
+    session_signaling = resolved.client;
+    const bool first_lookup = target_device_id.empty();
+
+    if (!nycdesk::IsOk(status)) {
+      // 失败按「卡在哪一跳」分开打：把 lookup 超时与候选全不可达混成一句，现场只能靠猜。
+      if (resolved.stage == nycdesk::signaling::BootstrapStage::kDial) {
+        std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(status));
+      } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kLookup) {
         // 反证路径：错误配对码在服务器侧就是 signaling.error/code=PAIR_CODE_INVALID。
-        std::fprintf(stderr, "pairing_failed code=%s message=%s status=%s\n", client.last_error().code.c_str(),
-                     client.last_error().message.c_str(), nycdesk::StatusName(looked_up));
-        return looked_up;
-      }
-
-      // 候选选择：两层（NYCD-146 竞速 + NYCD-145 可达性）。
-      //
-      // NYCD-146 的竞速解决的是"多条候选里先拨哪条"：并行拨，同网段优先、公网/中继错开
-      // 300ms，先连上的赢。它解决不了"一条候选都不值得拨"——跨网络时那批私网候选拨了白拨，
-      // 竞速只会把 4 秒预算耗在一条注定失败的路上，而这 4 秒里客户端连中继票都没申请过
-      // （2026-12-04 现场：`failed to connect to /192.168.110.228 … after 6000ms`）。
-      //
-      // 所以先答**列表级**的问题（纯函数，`session/candidate_reach.hpp`）：
-      //   * 至少有一条值得拨 → 交给竞速（可达性判据与竞速共用 net/candidate_race.hpp）；
-      //   * 一条都不值得 → 一次都不拨，直接申请中继；中继不可用时再由壳回落到直连
-      //     （`relay_unavailable … fallback=direct`）。
-      //
-      // `--via-relay` 是强制中继：那时判定不生效（用户点名要走中继），候选只作兜底。
-      std::string candidate_addr;
-      std::uint16_t candidate_port = 0;
-      const nycdesk::protocol::Candidate* best = nullptr;
-      for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
-        if (candidate.addr.empty() || candidate.port == 0) {
-          continue;
-        }
-        if (best == nullptr || candidate.priority > best->priority) {
-          best = &candidate;
-        }
-      }
-      if (best == nullptr) {
+        std::fprintf(stderr, "pairing_failed code=%s message=%s status=%s\n",
+                     resolved.server_error.code.c_str(), resolved.server_error.message.c_str(),
+                     nycdesk::StatusName(status));
+      } else if (resolved.failure == nycdesk::signaling::SignalingFailure::kDeviceNotRegistered) {
         std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n",
-                     reply.device.device_id.c_str());
-        return Status::NotFound;
-      }
-      if (via_relay) {
-        // 中继路径不竞速：中继地址由服务器下发，候选在这条路径上只是 endpoint 的兜底值。
-        candidate_addr = best->addr;
-        candidate_port = best->port;
-      } else {
-        // 本机网段视图：候选"是不是同一个网络"只能由本机回答（net_local.hpp 的实现是 OS 调用）。
-        const std::vector<nycdesk::net::LocalV4> local = LocalView();
-        const std::size_t dialable =
-            nycdesk::session::DialableCandidateCount(reply.candidates, local);
-        relay_wanted =
-            nycdesk::session::ChooseDirectAttempt(reply.candidates, local) ==
-            nycdesk::session::DirectChoice::kPreferRelay;
-        std::string local_text;
-        for (const nycdesk::net::LocalV4& entry : local) {
-          if (!local_text.empty()) {
-            local_text += ",";
-          }
-          local_text += entry.addr;
+                     resolved.device_id.c_str());
+      } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kCandidate) {
+        for (const std::string& line : resolved.race_trace) {
+          std::printf("candidate_race %s\n", line.c_str());
         }
-        std::printf("transport_choice=%s candidates=%u dialable=%u local=%s\n",
-                    relay_wanted ? "relay" : "direct",
-                    static_cast<unsigned>(reply.candidates.size()),
-                    static_cast<unsigned>(dialable),
-                    local_text.empty() ? "-" : local_text.c_str());
-        std::fflush(stdout);
-        if (relay_wanted) {
-          // 候选留作 endpoint 的兜底值：中继票到手后真正拨的是中继地址。
-          candidate_addr = best->addr;
-          candidate_port = best->port;
-        } else {
-          // 竞速只拨 TCP（TLS 与身份校验在赢家上做一次，理由见 candidate_race.hpp）。
-          const std::unique_ptr<nycdesk::net::CandidateDialer> race_dialer =
-              nycdesk::net::CreateTransportDialer();
-          const nycdesk::net::RaceResult raced = nycdesk::net::RaceCandidates(
-              reply.candidates, local, nycdesk::net::RaceOptions{}, race_dialer.get());
-          for (const std::string& line : raced.trace) {
-            std::printf("candidate_race %s\n", line.c_str());
-          }
-          if (!raced.connected()) {
-            std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
-                        nycdesk::StatusName(raced.status),
-                        static_cast<unsigned long long>(raced.elapsed_ms));
-            std::fflush(stdout);
-            std::fprintf(stderr, "client: %s\n", raced.message.c_str());
-            return IsOk(raced.status) ? Status::NotFound : raced.status;
-          }
-          std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
-                      raced.winner.addr.c_str(), static_cast<unsigned>(raced.winner.port),
-                      raced.winner.kind.c_str(),
-                      static_cast<unsigned long long>(raced.elapsed_ms));
-          candidate_addr = raced.winner.addr;
-          candidate_port = raced.winner.port;
-          // 竞速只验 TCP 可达性；这条 socket 在这里关掉，真正的会话由 RunClient 重新拨号
-          // 并做 TLS（身份校验只做一次，也不占用竞速的切片预算）。
-        }
+        std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
+                    nycdesk::StatusName(status),
+                    static_cast<unsigned long long>(resolved.race_elapsed_ms));
+      } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kRelay) {
+        std::fprintf(stderr, "client: 申请中继授权失败（%s code=%s）\n", nycdesk::StatusName(status),
+                     resolved.server_error.code.c_str());
       }
-      nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host),
-                                 candidate_addr.c_str());
-      config.endpoint.port = candidate_port;
-      std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
-                  reply.device.device_id.c_str(), config.endpoint.host,
-                  static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());
       std::fflush(stdout);
-      nycdesk::log::Event paired("signaling.paired");
-      paired.Role("client")
-          .Transport("tls")
-          .TlsVersion(client.tls_version())
-          .Count("port", config.endpoint.port);
-      nycdesk::log::EventSink(std::cout).Write(paired);
-      target_device_id = reply.device.device_id;
-      // 会话身份（schema_rev 15）：被控端在 register 时上报了它自己会话证书的 SPKI pin，
-      // 服务器在 lookup_reply 里原样回传。这里在**任何本地来源之前**用它——它是本次配对
-      // 的目标身份，而 store 里可能是上一台机器/上一次换证书之前的记录。
-      // 前提：这一跳走的是已按 CA pin 校验的信令 TLS 通道（`options.spki_pin_sha256_hex`），
-      // 所以「传过来的时候没被改」成立；但信令服务器本身可以替换它——这是服务器可信模型。
-      if (!reply.device.session_pin.empty()) {
-        config.tls.peer_spki_pin_sha256_hex = reply.device.session_pin;
-        std::fprintf(stderr, "client: session_pin_source=lookup device=%s\n",
-                     reply.device.device_id.c_str());
-      }
-      remote_displays = reply.device.displays;
-      remote_displays_known = true;
-      if (!remote_displays.empty()) {
-        std::printf("displays reported=%u\n", static_cast<unsigned>(remote_displays.size()));
-        std::fflush(stdout);
-      }
+      std::fprintf(stderr, "client: %s\n", nycdesk::signaling::SignalingFailureText(resolved.failure));
+      return status;
     }
 
-    // 设备身份（P2.1，主控端）：与 host 同一套 CNG ECDSA P-256 + DPAPI 当前用户作用域存储。
-    //
-    // 为什么主控端要先 register：服务端的 TOFU 判定在 registry/peer.go ——「connect 带 pub_key
-    // ⟹ 同一条连接上已注册的设备公钥必须逐字节相同」，未注册的请求方带公钥一律 AUTH_FAILED。
-    // 所以想让绑定真的生效，主控端必须先把自己的公钥登记到这条信令连接上；不做这一步就只能
-    // 继续发不带 pub_key 的老报文（服务端按「不做 TOFU 绑定」处理）。
-    //
-    // 顺序刻意是 lookup → register → connect：register 会新建一条设备记录（TTL 很短，约 9s
-    // 无心跳即被清理），把它压在 connect 之前可以把「注册记录过期」这个窗口压到最小。
-    nycdesk::platform::HandshakeIdentity identity =
-        nycdesk::platform::LoadHandshakeIdentity(identity_dir);
+    if (!first_lookup) {
+      // 换票/重连：配对码一次性已消费，不重新 lookup；只有中继票要换。
+      if (resolved.relay) {
+        config.relay = resolved.relay_endpoint;
+        relay_offered = true;
+        relay_wanted = true;
+      }
+      return Status::Ok;
+    }
 
-    bool identity_bound = false;
-    if (!identity.public_key_spki.empty()) {
-      nycdesk::protocol::SignalingRegister self{};
-      self.device_id =
-          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-viewer", identity.fingerprint_hex);
-      self.pub_key = identity.public_key_spki;
-      nycdesk::protocol::SignalingRegisterReply self_reply{};
-      const nycdesk::Status registered = client.Register(self, &self_reply);
-      if (nycdesk::IsOk(registered)) {
-        identity_bound = true;
+    if (!via_relay) {
+      const bool relay = resolved.transport_choice == "relay";
+      std::printf("transport_choice=%s candidates=%u dialable=%u local=%s\n",
+                  relay ? "relay" : "direct",
+                  static_cast<unsigned>(resolved.candidates_total),
+                  static_cast<unsigned>(resolved.candidates_dialable),
+                  resolved.local_view.empty() ? "-" : resolved.local_view.c_str());
+      std::fflush(stdout);
+    }
+    for (const std::string& line : resolved.race_trace) {
+      std::printf("candidate_race %s\n", line.c_str());
+    }
+    if (!resolved.candidate_kind.empty()) {
+      std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
+                  resolved.endpoint_host.c_str(), static_cast<unsigned>(resolved.endpoint_port),
+                  resolved.candidate_kind.c_str(),
+                  static_cast<unsigned long long>(resolved.race_elapsed_ms));
+    }
+    std::fflush(stdout);
+
+    nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host),
+                               resolved.endpoint_host.c_str());
+    config.endpoint.port = resolved.endpoint_port;
+    config.session_id = resolved.session_id;
+    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
+                resolved.device_id.c_str(), config.endpoint.host,
+                static_cast<unsigned>(config.endpoint.port), resolved.client->tls_version().c_str());
+    std::fflush(stdout);
+    nycdesk::log::Event paired("signaling.paired");
+    paired.Role("client")
+        .Transport("tls")
+        .TlsVersion(resolved.client->tls_version())
+        .Count("port", config.endpoint.port);
+    nycdesk::log::EventSink(std::cout).Write(paired);
+    target_device_id = resolved.device_id;
+
+    // 会话身份（schema_rev 15）：被控端在 register 时上报了它自己会话证书的 SPKI，
+    // 服务器在 lookup_reply 里原样回传。这一跳走的是已按 CA pin 校验的信令通道，
+    // 所以「传过来的时候没被改」成立；但信令服务器本身可以替换它——这是服务器可信模型。
+    if (resolved.session_pin_from_lookup) {
+      config.tls.peer_spki_pin_sha256_hex = resolved.session_pin;
+      std::fprintf(stderr, "client: session_pin_source=lookup device=%s\n",
+                   resolved.device_id.c_str());
+    }
+    remote_displays = resolved.displays;
+    remote_displays_known = true;
+    if (!remote_displays.empty()) {
+      std::printf("displays reported=%u\n", static_cast<unsigned>(remote_displays.size()));
+      std::fflush(stdout);
+    }
+
+    // 设备身份（P2.1）：服务器在 connect 时按「带 pub_key ⟹ 已注册的公钥必须逐字节相同」
+    // 判 TOFU。登记失败不挡会话（老路径本来就不带 pub_key），但必须说清为什么没绑上。
+    if (resolved.identity_present) {
+      if (resolved.identity_bound) {
         std::printf("identity=ready fingerprint=%s binding=registered\n",
-                    nycdesk::platform::ShortFingerprint(identity.fingerprint_hex).c_str());
+                    nycdesk::platform::ShortFingerprint(resolved.identity_fingerprint).c_str());
       } else {
-        // 注册失败不能让整条会话失败：主控端的老路径本来就是「不带 pub_key」。
-        // 但必须说清为什么没绑上，否则日志里看不出「这次会话没有身份绑定」。
-        identity.error = "主控端注册失败：" + client.last_error().code;
         std::fprintf(stderr,
                      "client: 设备身份已就位但注册被拒（code=%s），本次 connect 不带 pub_key，"
                      "服务端不做 TOFU 绑定\n",
-                     client.last_error().code.c_str());
+                     resolved.identity_error.c_str());
       }
     } else {
       std::fprintf(stderr, "client: 设备身份不可用（%s），本次 connect 不带 pub_key\n",
-                   identity.error.c_str());
+                   resolved.identity_error.c_str());
     }
-    if (!identity_bound) {
+    if (!resolved.identity_bound) {
       std::printf("identity=unavailable\n");
     }
 
-    // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。
-    nycdesk::protocol::SignalingConnect connect{};
-    if (config.session_id.empty()) {
-      config.session_id = "nycdesk-sess-" +
-                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    }
-    connect.session_id = config.session_id;
-    connect.device_id = target_device_id;
-    if (identity_bound) {
-      connect.pub_key = identity.public_key_spki;
-    }
-    nycdesk::protocol::SignalingConnectReply connect_reply{};
-    if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {
-      // 设计稿 §4：TOFU 不匹配一律拒绝，**不静默重置**。这里据此给出可执行的处理办法：
-      // 让用户重新配对拿新码，而不是重试——重试只会一直失败。
-      // schema_rev 9 起服务端发的是独立错误码 IDENTITY_CHANGED；rev 8 的服务端只能发
-      // AUTH_FAILED + 文案标记。两个都认，否则升级服务端会让这段提示凭空失效。
-      const bool auth_failed =
-          client.last_error().code == "AUTH_FAILED" || client.last_error().code == "IDENTITY_CHANGED";
-      const bool identity_changed =
-          identity_bound && auth_failed &&
-          client.last_error().message.find("IDENTITY_CHANGED") != std::string::npos;
-      if (identity_changed) {
-        std::fprintf(stderr,
-                     "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
-                     "client: 处理办法：让被控端重新启动以取得新的配对码，再用 --code 重新配对；"
-                     "本机身份未改动，不需要清空任何文件。\n");
-        std::printf("identity_changed server_fingerprint_unverified=true\n");
-      } else {
-        std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
-                     client.last_error().code.c_str());
-      }
+    if (resolved.identity_changed) {
+      std::fprintf(stderr,
+                   "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
+                   "client: 处理办法：让被控端重新启动以取得新的配对码，再用 --code 重新配对；"
+                   "本机身份未改动，不需要清空任何文件。\n");
+      std::printf("identity_changed server_fingerprint_unverified=true\n");
+    } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kConnect) {
+      std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
+                   resolved.server_error.code.c_str());
     } else {
-      std::printf("signaling_connect session=%s\n", connect_reply.session_id.c_str());
+      std::printf("signaling_connect session=%s\n", resolved.server_session_id.c_str());
       std::fflush(stdout);
     }
-    if (relay_wanted) {
-      nycdesk::protocol::SignalingRelay request{};
-      request.session_id = connect.session_id;
-      nycdesk::protocol::SignalingRelay grant{};
-      const nycdesk::Status asked = client.RequestRelay(request, &grant, relay_wait_ms);
-      if (!nycdesk::IsOk(asked)) {
-        const std::string code = client.last_error().code;
-        // 自动模式下"服务器没配中继"是一个部署事实，不是故障：回落到直连，并**说出来**。
-        // 显式 --via-relay 仍然当场失败——用户点名要走中继时，静默改走直连等于骗他。
-        const bool server_has_no_relay = code == "RELAY_REQUIRED" || code == "VERSION_UNSUPPORTED";
-        const bool fallback_allowed = !via_relay && (server_has_no_relay || asked == Status::Timeout);
-        if (fallback_allowed) {
-          std::printf("relay_unavailable code=%s fallback=direct\n",
-                      code.empty() ? nycdesk::StatusName(asked) : code.c_str());
-          std::fflush(stdout);
-          relay_wanted = false;
-          relay_refused = server_has_no_relay;
-        } else {
-          std::fprintf(stderr, "client: 申请中继授权失败（%s code=%s）\n", nycdesk::StatusName(asked),
-                       code.c_str());
-          return asked;
-        }
-      } else {
-        std::string grant_error;
-        const Status applied =
-            nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "viewer", &grant_error);
-        if (!IsOk(applied)) {
-          std::fprintf(stderr, "client: %s\n", grant_error.c_str());
-          return applied;
-        }
-        relay_offered = true;
-      }
+
+    relay_wanted = resolved.relay;
+    relay_offered = resolved.relay;
+    relay_refused = resolved.relay_refused;
+    if (resolved.relay) {
+      config.relay = resolved.relay_endpoint;
+    } else if (resolved.relay_refused || resolved.relay_status != Status::Ok) {
+      // 自动模式下「服务器没配中继」是部署事实，不是故障：回落到直连，并**说出来**。
+      const std::string code = resolved.server_error.code;
+      std::printf("relay_unavailable code=%s fallback=direct\n",
+                  code.empty() ? nycdesk::StatusName(resolved.relay_status) : code.c_str());
+      std::fflush(stdout);
     }
     // 这里**不** Close：打洞端点交换与 punch_offer 转推都还走这条连接（NYCD-166）。
     return Status::Ok;

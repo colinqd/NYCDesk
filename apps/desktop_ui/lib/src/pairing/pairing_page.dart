@@ -10,6 +10,7 @@ import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
 import '../connect/link_mode.dart';
 import '../connect/server_book.dart';
+import '../connect/signaling_server_memory.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
@@ -36,9 +37,11 @@ class PairingPage extends StatefulWidget {
     this.autoHost,
     this.autoPort,
     this.autoCode,
+    this.autoSignaling = false,
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
+    this.signalingMemory,
     this.settingsStore,
     this.trust,
     this.controlled,
@@ -85,6 +88,9 @@ class PairingPage extends StatefulWidget {
   final String? autoPort;
   final String? autoCode;
 
+  /// 自动连接走信令服务器：目标是被控端所在的服务器，不是被控端本身。
+  final bool autoSignaling;
+
   /// 鼠标锁定的原生夹取通道；测试注入假实现（真实通道需要 Windows runner）。
   final CursorClip cursorClip;
 
@@ -96,6 +102,9 @@ class PairingPage extends StatefulWidget {
 
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
   final ServerBookStore? serverBookStore;
+
+  /// 「上次用的信令服务器」只记一个地址，供本页预填。null = 不读写（widget 测试默认）。
+  final SignalingServerStore? signalingMemory;
 
   /// 身份（pin）来源：签名 manifest（W1.5）。null = 不取信任值（widget 测试）。
   ///
@@ -115,8 +124,18 @@ class _PairingPageState extends State<PairingPage> {
   /// 控制器是不是本页自己建的：外部传进来的由外部 dispose。
   bool _ownsController = false;
 
-  /// 唯一的输入框：配对码，或「配对码@主机:端口」。
+  /// 直连的输入框：配对码，或「配对码@主机:端口」。
   late final TextEditingController _connectController;
+
+  /// 信令方式的两个输入框：服务器（host:port）与配对码（也可粘贴「码@主机:端口」）。
+  late final TextEditingController _signalingServerController;
+  late final TextEditingController _signalingCodeController;
+
+  /// 信令表单自己的错误（服务器地址形状 / 码形状 / 缺服务端身份）。
+  String? _signalingError;
+
+  /// 运维下发 / 端点层给出的**信令服务器** pin（与设备会话 pin 不是同一张证书）。
+  List<String> _serverPins = const <String>[];
 
   /// 当前解析出的端点；null 表示还没读到或读取失败（见 [_endpointError]）。
   ResolvedEndpoint? _resolved;
@@ -126,7 +145,7 @@ class _PairingPageState extends State<PairingPage> {
   /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
   ServerBook _book = const ServerBook();
 
-  /// 连接方式：桌面端只有直连可用（信令查找未实现），默认直连。
+  /// 连接方式：默认直连；信令（v1.21 NYCD-178）与直连是两条独立的路。
   /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
   LinkMode _mode = LinkMode.direct;
 
@@ -150,6 +169,8 @@ class _PairingPageState extends State<PairingPage> {
     _controller =
         external ?? PairingController(gateway: widget.gateway, timeout: widget.timeout);
     _connectController = TextEditingController(text: _controller.code);
+    _signalingServerController = TextEditingController();
+    _signalingCodeController = TextEditingController(text: _controller.code);
     if (widget.endpointStore != null || widget.serverBookStore != null) {
       unawaited(_bootstrap());
     } else if (widget.autoHost != null && widget.autoPort != null) {
@@ -161,6 +182,7 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _bootstrap() async {
     final bool autoConnect = widget.autoHost != null && widget.autoPort != null;
     await _loadEndpoint();
+    await _loadSignalingMemory();
     await _loadServerBook();
     if (!mounted || !autoConnect) {
       return;
@@ -178,9 +200,25 @@ class _PairingPageState extends State<PairingPage> {
     _controller.allowEmptyCode = code.isEmpty;
     if (code.isNotEmpty) {
       _connectController.text = '$code@$host:${widget.autoPort}';
+      _signalingCodeController.text = code;
+      _signalingServerController.text = '$host:${widget.autoPort}';
     }
     if (port == null || port < 1 || port > 65535) {
       setState(() => _connectError = '自动连接的端口「${widget.autoPort}」不合法');
+      return;
+    }
+    if (widget.autoSignaling) {
+      // 信令：服务器地址就是 autoHost:autoPort，码在连接框里（两种写法都认）。
+      setState(() {
+        _mode = LinkMode.signaling;
+        _signalingServerController.text = '$host:${widget.autoPort}';
+        _signalingCodeController.text = code;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_onSubmitSignaling());
+        }
+      });
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -214,6 +252,12 @@ class _PairingPageState extends State<PairingPage> {
         _endpointError = null;
         _explicitPins = List<String>.unmodifiable(trusted.merged.sessionPins);
         _explicitPinLabel = trusted.pinSourceLabel;
+        // 信令服务器自己的 pin 与设备会话 pin 是两张证书：前者校验"你是不是那台服务器"，
+        // 后者校验"你是不是那台被控端"。这里存前者，绝不拿它顶替后者。
+        _serverPins = List<String>.unmodifiable(trusted.merged.pins);
+        if (_signalingServerController.text.trim().isEmpty) {
+          _signalingServerController.text = trusted.endpoint.spec.addr;
+        }
       });
     } on EndpointConfigException catch (error) {
       if (!mounted) {
@@ -247,6 +291,91 @@ class _PairingPageState extends State<PairingPage> {
       return ResolvedTrustAndEndpoint(endpoint: resolved);
     }
     return trust.load();
+  }
+
+  /// 读「上次用的信令服务器」：它只补预填，权威仍是端点层/用户输入。
+  Future<void> _loadSignalingMemory() async {
+    final SignalingServerStore? store = widget.signalingMemory;
+    if (store == null) {
+      return;
+    }
+    final SignalingServerMemory memory = await store.load();
+    if (!mounted || memory.address == null) {
+      return;
+    }
+    setState(() {
+      _signalingServerController.text = memory.address!;
+    });
+  }
+
+  /// 信令那一路的提交：先读懂两串字，再把"服务器 + 码 + 服务端 pin"交给网关。
+  ///
+  /// 与直连分开的**唯一**理由是两个 host 是不同对象：直连填被控端，信令填服务器。
+  /// 合成一条分支就会回到 NYCD-151 那次「把信令地址当被控端去拨」的老路。
+  Future<void> _onSubmitSignaling() async {
+    if (_controller.busy) {
+      return;
+    }
+    setState(() {
+      _signalingError = null;
+      _persistWarning = null;
+    });
+    final ConnectInput input;
+    try {
+      input = parseConnectInput(_signalingCodeController.text);
+    } on ConnectInputError catch (error) {
+      setState(() => _signalingError = error.message);
+      return;
+    }
+    // 「码@主机:端口」里的主机是**这次的信令服务器**（三端文案同一句）。
+    String serverText = _signalingServerController.text.trim();
+    if (input.server != null) {
+      serverText = input.server!;
+      setState(() => _signalingServerController.text = serverText);
+    }
+    if (serverText.isEmpty) {
+      setState(() => _signalingError = '请填写信令服务器（主机:端口）');
+      return;
+    }
+    String host;
+    int port;
+    try {
+      final (String parsedHost, int parsedPort) = parseServerAddress(serverText);
+      host = parsedHost;
+      port = parsedPort;
+    } on ConnectInputError catch (error) {
+      setState(() => _signalingError = error.message);
+      return;
+    }
+    if (_serverPins.isEmpty) {
+      // 没有服务端身份就不发请求：不校验服务端的"信令"等于让任何人告诉你被控端在哪。
+      // 这句话必须写在这里而不是网关里，因为用户要先知道"缺的是配置"。
+      setState(() => _signalingError =
+          '本端没有信令服务器的身份（pin）：没有可用的签名 manifest，无法校验服务器证书，'
+          '已拒绝连接（不会退回不校验）');
+      return;
+    }
+    final SignalingServerStore? store = widget.signalingMemory;
+    if (store != null) {
+      try {
+        await store.save(serverText);
+      } on FileSystemException catch (error) {
+        if (mounted) {
+          setState(() => _persistWarning =
+              '未能记住这台信令服务器（${error.osError?.message ?? error.message}）：下次仍需手填');
+        }
+      }
+    }
+    if (!mounted) {
+      return;
+    }
+    await _controller.submitViaSignaling(SignalingPairingRequest(
+      serverHost: host,
+      serverPort: port,
+      code: input.code,
+      serverPin: _serverPins.first,
+      sessionPinSourceLabel: '服务器下发（lookup）',
+    ));
   }
 
   /// 读服务器簿；空簿时用端点层的地址做**一次**种子。
@@ -291,10 +420,9 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 提交：把那一串字读懂，再交给 [_connectTo]。
   Future<void> _onSubmit() async {
-    // 信令方式在桌面端没有实现路径：按钮是禁用的，但自动连接之类的入口会绕过按钮，
-    // 所以这里也拦一次，别去走一条不存在的分支。
-    if (_mode != LinkMode.direct) {
-      setState(() => _connectError = '本端暂不支持信令服务器。下一步：改用直连。');
+    // 自动连接一类的入口会绕过按钮，所以按方式分流必须在这里也做一次。
+    if (_mode == LinkMode.signaling) {
+      await _onSubmitSignaling();
       return;
     }
     final ConnectInput input;
@@ -556,6 +684,8 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   void dispose() {
+    _signalingServerController.dispose();
+    _signalingCodeController.dispose();
     _connectController.dispose();
     if (_ownsController) {
       _controller.dispose();
@@ -745,26 +875,47 @@ class _PairingPageState extends State<PairingPage> {
                 },
               ),
             ] else ...<Widget>[
-              // 本端暂不支持信令：字段照 IA 摆出来（服务器 + 配对码），但只读 ——
-              // 能填却按不动，比灰掉更容易让人以为是自己填错了。
-              const TextField(
-                key: Key('pairingSignalingServerField'),
-                enabled: false,
-                decoration: InputDecoration(
-                  labelText: '服务器',
-                  hintText: '例如 signal.example.com:8443',
-                  border: OutlineInputBorder(),
-                ),
+              // 信令（v1.21，NYCD-178）：先填服务器，再填码。服务器由服务器告诉你在哪，
+              // 所以这里**不**出现被控端地址——那是直连那一组字段。
+              _field(
+                fieldKey: const Key('pairingSignalingServerField'),
+                controller: _signalingServerController,
+                label: '服务器',
+                hint: '例如 signal.example.com:8443',
+                errorText: _signalingError,
+                enabled: !_controller.busy,
+                onChanged: (_) {
+                  if (_signalingError != null) {
+                    setState(() => _signalingError = null);
+                  }
+                },
               ),
               const SizedBox(height: 12),
-              const TextField(
-                key: Key('pairingSignalingCodeField'),
-                enabled: false,
-                decoration: InputDecoration(
-                  labelText: '配对码',
-                  hintText: '例如 ABCD-1234',
-                  border: OutlineInputBorder(),
+              _field(
+                fieldKey: const Key('pairingSignalingCodeField'),
+                controller: _signalingCodeController,
+                label: '配对码',
+                hint: '例如 ABCD-1234（也可写 ABCD1234@主机:端口）',
+                enabled: !_controller.busy,
+                onChanged: (_) {
+                  if (_signalingError != null) {
+                    setState(() => _signalingError = null);
+                  }
+                },
+              ),
+              const SizedBox(height: 8),
+              Text(
+                key: const Key('pairingSignalingStatus'),
+                statusLine(
+                  switch (_controller.phase) {
+                    PairingPhase.idle => LinkPhase.idle,
+                    PairingPhase.connecting => LinkPhase.connecting,
+                    PairingPhase.connected => LinkPhase.connected,
+                    PairingPhase.failed => LinkPhase.failed,
+                  },
+                  _controller.busy ? '正在经服务器查找被控端' : null,
                 ),
+                style: theme.textTheme.bodySmall,
               ),
             ],
             if (plan.notice != null) ...<Widget>[
@@ -856,6 +1007,7 @@ class _PairingPageState extends State<PairingPage> {
     setState(() {
       _mode = mode;
       _connectError = null;
+      _signalingError = null;
     });
   }
 
@@ -916,7 +1068,9 @@ class _PairingPageState extends State<PairingPage> {
       child: Text(
         timeout
             ? kPairingTimeoutMessage
-            : '${pairingErrorMessage(wire!)}${_identityMismatchHint(wire)}',
+            // 原生层给的具体原因优先：ABI 的错误码只有十来个，而信令这一跳的失败态有五种
+            // 以上（码不对/服务器没了/被控端下线/限流/超时），折叠成一句等于什么都没说。
+            : '${_controller.errorDetail ?? pairingErrorMessage(wire!)}${_identityMismatchHint(wire!)}',
         style: TextStyle(color: theme.colorScheme.onErrorContainer),
       ),
     );
@@ -953,7 +1107,7 @@ class _PairingPageState extends State<PairingPage> {
     final LinkPlan plan = _plan;
     final String route = plan.mode == LinkMode.direct
         ? '直连 · 对端 ${_book.selected?.address ?? '未选择'}'
-        : '信令服务器（本端暂不支持）';
+        : '信令服务器 · ${_signalingServerController.text.trim().isEmpty ? '未填写' : _signalingServerController.text.trim()}';
     return Card(
       key: const Key('pairingStaticInfo'),
       child: Padding(
@@ -983,9 +1137,29 @@ class _PairingPageState extends State<PairingPage> {
               _InfoRow(
                 label: '信令服务器',
                 value: _resolved == null ? '未配置' : _resolved!.spec.addr,
-                tip: _resolved == null ? null : '只用于配置展示；桌面主控不执行信令查找。',
+                tip: _resolved == null
+                    ? null
+                    : '这是配置里下发/上次填的服务器；本次连哪台以连接框里那一行 码@服务器:端口 为准。',
                 tipKey: const Key('pairingSignalingTip'),
               ),
+              if (plan.mode == LinkMode.signaling) ...<Widget>[
+                _InfoRow(
+                  label: '服务端 pin',
+                  value: _serverPinSummary(),
+                  tip: _serverPins.isEmpty
+                      ? null
+                      : '信令服务器的证书按这条 pin 校验（中间 CA 的 SPKI）；'
+                          '校验不通过就不会建立任何会话。',
+                  tipKey: const Key('pairingServerPinTip'),
+                ),
+                _InfoRow(
+                  label: '本次通道',
+                  value: _signalingDetail(),
+                  tip: '经服务器查到的被控端最终走哪条路：直连 / 打洞 / 中继。'
+                      '拿不到时就写"未报告"，不猜。',
+                  tipKey: const Key('pairingChannelTip'),
+                ),
+              ],
               _InfoRow(label: '身份来源', value: _identitySummary),
               const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
               const _InfoRow(
@@ -1003,6 +1177,25 @@ class _PairingPageState extends State<PairingPage> {
         ),
       ),
     );
+  }
+
+  /// 「服务端 pin」那条的诊断值：有 = 严格校验；没有 = 这条路上根本连不了（不是"先不管"）。
+  String _serverPinSummary() {
+    if (_serverPins.isEmpty) {
+      return '缺失：没有可用的签名 manifest，信令连接会被拒绝';
+    }
+    return '已配置（${_serverPins.first.substring(0, 8)}…，${_serverPins.length} 条）';
+  }
+
+  /// 「本次通道」：只有真连过才有值；没连过就说没连过，不填一个"直连"糊过去。
+  String _signalingDetail() {
+    final SignalingInfo? info = _controller.session?.signaling;
+    if (info == null) {
+      return _mode == LinkMode.signaling ? '尚未连接' : '直连（不经服务器）';
+    }
+    final String lookup = info.lookupMs > 0 ? 'lookup ${info.lookupMs}ms' : 'lookup 用时未报告';
+    final String pin = info.serverPinVerified ? '服务端 pin 已校验' : '服务端 pin 未校验';
+    return '${info.channelLabel} · $pin · $lookup';
   }
 
   Widget _field({

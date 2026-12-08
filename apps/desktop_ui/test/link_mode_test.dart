@@ -31,7 +31,7 @@ void main() {
     }
   }
 
-  test('桌面端：主控只能直连；被控端两条路都成立', () {
+  test('桌面端：主控与被控、直连与信令四条路都成立（NYCD-178 补齐主控的信令）', () {
     assertRow(kDesktopCapability, LinkRole.controller, LinkMode.direct,
         supported: true,
         fields: const <LinkField>[
@@ -41,10 +41,9 @@ void main() {
         ],
         primaryLabel: '连接');
     assertRow(kDesktopCapability, LinkRole.controller, LinkMode.signaling,
-        supported: false,
+        supported: true,
         fields: const <LinkField>[LinkField.server, LinkField.pairingCode],
-        primaryLabel: '本端暂不支持',
-        altMode: LinkMode.direct);
+        primaryLabel: '连接');
     assertRow(kDesktopCapability, LinkRole.controlled, LinkMode.direct,
         supported: true,
         fields: const <LinkField>[LinkField.localPort, LinkField.pairingCode],

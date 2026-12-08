@@ -15,6 +15,10 @@ import '../../native/relative_pointer.dart';
 const String kSessionPinMissingWire = 'SESSION_PIN_MISSING';
 const String kSessionTlsUnsupportedWire = 'SESSION_TLS_UNSUPPORTED';
 
+/// 本机 DLL 没有信令入口（早于 v1.21）。与 [kSessionTlsUnsupportedWire] 同一层：
+/// 它说的是"装了个老库"，不是"服务器拒绝了"——处置是换库，不是重试。
+const String kSignalingUnsupportedWire = 'SIGNALING_UNSUPPORTED';
+
 /// 连上了，但**拿不到对端身份**（本机 DLL 没有 `nycdesk_peer_pin` 导出，或它还没观测到证书）。
 ///
 /// 为什么这必须是失败而不是"先用着"：没有 pin 的 TLS 只挡被动窃听、挡不住冒充，而它看起来
@@ -37,6 +41,40 @@ enum SessionTransport {
   /// 而且界面必须把它显示出来——静默明文是本项目明令禁止的状态。
   /// 2026-12-01（NYCD-82）之前"没有 pin"会自动落到这一档，现在那是拒绝。
   plaintext,
+}
+
+/// 这次会话经信令服务器的事实（v1.21 `nycdesk_signaling_info`）。
+///
+/// 为什么要有它：「详情」必须能回答三件事——这次经没经服务器、服务端 pin 校验过没有、
+/// 最终走的哪条通道。三件事都在建链那一层才知道，壳自己按配置猜会猜错
+/// （申请了中继但服务器没给票、回落直连，就是最好猜错的一种）。
+@immutable
+class SignalingInfo {
+  const SignalingInfo({
+    this.server = '',
+    this.endpoint = '',
+    this.serverPinVerified = false,
+    this.lookupMs = 0,
+    this.channel = SignalChannelCode.unknown,
+  });
+
+  /// 信令服务器（host:port）。
+  final String server;
+
+  /// 最终拨到的被控端地址（host:port）；中继时为空。
+  final String endpoint;
+
+  /// 服务端证书是否已按 pin 校验通过。false = 没校验成，界面必须写明。
+  final bool serverPinVerified;
+
+  /// 配对码 lookup 的往返毫秒；0 = 未测量。
+  final int lookupMs;
+
+  /// 最终走的通道。取不到时是 [SignalChannelCode.unknown]（"未报告"），不是"直连"。
+  final SignalChannelCode channel;
+
+  /// 通道的中文名（"直连/打洞/中继/未报告"）。
+  String get channelLabel => channel.label;
 }
 
 /// 会话摘要。
@@ -63,6 +101,7 @@ class SessionSummary {
     this.persistent = false,
     this.remoteWidth,
     this.remoteHeight,
+    this.signaling,
   });
 
   final String host;
@@ -127,6 +166,9 @@ class SessionSummary {
   /// 归一化。为 null 时退回 16:9 —— 画面仍不变形，只是黑边宽窄可能与实际不符。
   final int? remoteWidth;
   final int? remoteHeight;
+
+  /// 经信令服务器时的解析事实；null = 直连（或后端不报）。
+  final SignalingInfo? signaling;
 }
 
 /// 配对请求（host/port 已通过表单校验）。
@@ -154,6 +196,34 @@ class PairingRequest {
   final String? sessionPinSourceLabel;
 }
 
+/// 经信令服务器连接的请求（server 与 code 都已通过表单校验）。
+///
+/// 与 [PairingRequest] 分开而不是复用它：两者的 host 是**不同对象**——
+/// 直连的 host 是被控端，信令的 host 是服务器。共用一个类正是 NYCD-151 那次
+/// 「把信令地址当成被控端去拨」的入口。
+class SignalingPairingRequest {
+  const SignalingPairingRequest({
+    required this.serverHost,
+    required this.serverPort,
+    required this.code,
+    required this.serverPin,
+    this.sessionPinSourceLabel,
+  });
+
+  final String serverHost;
+  final int serverPort;
+
+  /// 规范化后的配对码（大写、无分隔符）。
+  final String code;
+
+  /// 信令服务器**中间 CA** 的 SPKI（64 位 hex）。空 = 本端没有服务端身份，必须拒绝：
+  /// 不校验服务端就等于"谁都能冒充服务器并告诉你被控端在哪"。
+  final String serverPin;
+
+  /// 身份来源标签（"运维下发 / TOFU"等），只用于会话摘要上那一行。
+  final String? sessionPinSourceLabel;
+}
+
 /// 配对结果。失败时只带 wire 错误码，文案由 UI 层映射。
 sealed class PairingResult {
   const PairingResult();
@@ -166,9 +236,16 @@ class PairingSuccess extends PairingResult {
 }
 
 class PairingFailure extends PairingResult {
-  const PairingFailure(this.wire, {this.peerPin});
+  const PairingFailure(this.wire, {this.peerPin, this.detail});
 
   final String wire;
+
+  /// 原生库给的**具体**原因（例如"信令服务器证书与配置的 pin 不匹配"、
+  /// "配对码不对或已失效（服务器：PAIR_CODE_INVALID）"）。
+  ///
+  /// 为什么不能只靠 [wire]：ABI 的错误码只有十来个，而信令这一跳的失败态有五种以上；
+  /// 折叠成一句固定文案就等于把"码错/服务器没了/被控端下线"说成同一件事。
+  final String? detail;
 
   /// 失败时对端**实际出示**的指纹（v1.19）：错 pin / 身份变化时，这是用户改配置唯一的依据。
   /// null = 拿不到（本机 DLL 没有这条导出，或握手没走到能看到证书那一步）。
@@ -309,6 +386,14 @@ abstract class PairingGateway {
 
   Future<PairingResult> pair(PairingRequest request);
 
+  /// 经信令服务器连接（v1.21）。默认不支持：预览/未接入实现没有信令能力，
+  /// 界面据 [signalingCapable] 决定画不画入口。
+  Future<PairingResult> pairViaSignaling(SignalingPairingRequest request) async =>
+      const PairingFailure(kSignalingUnsupportedWire);
+
+  /// 本网关能不能经信令服务器连接。false = 界面必须说"本端连不了"，不画假入口。
+  bool get signalingCapable => false;
+
   /// 释放原生会话资源（断开、释放纹理、抬起按键）。默认无操作。
   Future<void> disconnect() async {}
 
@@ -368,6 +453,29 @@ class NativeUnavailablePairingGateway extends PairingGateway {
 /// 界面预览：返回模拟数据，不建立任何连接。
 class DemoPairingGateway extends PairingGateway {
   const DemoPairingGateway();
+
+  /// 预览也要能切到信令那一组字段：否则"这个方式长什么样"只能靠想象。
+  @override
+  bool get signalingCapable => true;
+
+  @override
+  Future<PairingResult> pairViaSignaling(SignalingPairingRequest request) async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return PairingSuccess(
+      SessionSummary(
+        host: request.serverHost,
+        port: request.serverPort,
+        deviceName: '预览设备（模拟）',
+        transport: SessionTransport.plaintext,
+        plaintextReason: '界面预览：没有建立任何连接',
+        simulated: true,
+        signaling: SignalingInfo(
+          server: '${request.serverHost}:${request.serverPort}',
+          serverPinVerified: true,
+        ),
+      ),
+    );
+  }
 
   @override
   Future<PairingResult> pair(PairingRequest request) async {

@@ -106,20 +106,24 @@ scope: 三端（Android / Windows / Linux 桌面）连接界面统一：角色�
 签发 CA 的 SPKI、会话 pin（含「清除会话 pin」）、端点配置来源、界面预览（模拟）、
 连接诊断读数。默认收起，展开状态跨启动记住（沿用 Android 既有 `advanced_open` 偏好）。
 
-## 4. 每端今天能做什么（能力表，2026-12-07 复核）
+## 4. 每端今天能做什么（能力表，2026-12-08 复核）
 
 这张表是**已实现并验证过**的路径，不是路线图。界面按它把入口标成可用/「本端暂不支持」。
 
 | 角色 / 方式 | Android | Windows / Linux（`apps/desktop_ui`） |
 |---|---|---|
 | 主控端 / 直连 | **缺**：`startRealConnect` 从信令 `lookup` 起手，没有跳过信令的分支（NYCD-81 §1.5 估算约 2 人日） | 可用（`pairing_controller` → `connectTls(host, port, code, pin)`） |
-| 主控端 / 信令服务器 | 可用（`SignalingClient.lookup` + `SessionPath`） | **缺**：桌面主控没有 lookup 路径（`grep lookup apps/desktop_ui/lib` 只命中 FFI 符号） |
+| 主控端 / 信令服务器 | 可用（`SignalingClient.lookup` + `SessionPath`） | 可用（NYCD-178：`nycdesk_connect_via_signaling` → dial/lookup/候选/建会话；`pairing_page` 的信令分段可填服务器与 `码@主机:端口`） |
 | 被控端 / 直连 | **缺**：Android 没有被控端实现 | 可用（`controlled_page` + `--serve`） |
 | 被控端 / 信令服务器 | **缺** | 可用（启动时挂信令即注册；`controlled_host.dart` 的 `--signal` 参数） |
 
-结论（也是 NYCD-161 这一版的边界）：**两端各实现了一个方向的一半**：Android 主控只能经信令，
-桌面主控只能直连；被控端只有桌面端有，且两条路同时成立。信息架构先把两个角色、两种方式都摆正，
-能力缺口在界面上写明「本端暂不支持」并给出路；补齐缺口是后续任务（Android 无信令直连、桌面主控的信令查找）。
+结论（2026-12-08 更新）：桌面端四条路都成立；Android 仍只有「主控 + 信令」一半。
+信息架构先把两个角色、两种方式都摆正，剩下的能力缺口（Android 无信令直连、Android 被控端）
+在界面上写明「本端暂不支持」并给出路。
+
+**桌面主控经信令的三件事实必须能读出来**（NYCD-178）：「详情」里写清这次经的是哪台服务器、
+服务端 pin 是否校验通过、lookup 用时、最终走的通道（直连 / 打洞 / 中继）。拿不到通道时写
+「未报告」——**不猜成直连**，否则中继那一跳的物理成本会被说成网络抖动。
 
 **被控端：分段切换 + 常驻事实摘要**（NYCD-172，用户 2026-12-07：「和主控端一样分段」）。
 被控页顶部固定显示两条路各自的现状（直连是否在听 / 信令是否已注册），下面是与主控页同款的
@@ -208,8 +212,9 @@ Captain 补充范围）。两者的区别必须在界面上看得出来，否则
 
 1. 表驱动单测：Android `ConnectScreenTest`（JVM）；桌面端 `test/link_mode_test.dart`（`flutter test`）。
 2. 页面测试：Android 只有 JVM 单测（没有 instrumented 层）；桌面端 `pairing_page_test.dart`
-   覆盖「默认直连 / 切到信令（不可用 + 出路）/ 出路能切回 / 详情三行 / 详情可收起」，
-   `controlled_page_test.dart` 覆盖被控页的两行事实。
+   覆盖「默认直连 / 切到信令（可用，字段可编辑）/ 详情三行 / 详情可收起」，
+   `controlled_page_test.dart` 覆盖被控页的两行事实。桌面主控经信令的失败态由
+   `ffi_pairing_gateway_test.dart` 用假原生桥钉住（五种失败态 + 成功态）。
 3. 截图：Android 四张（模拟器）；桌面端 Windows 构建两张（主控端直连、被控端）。
 4. 真机：未在真机上点过的一律写 `DEFERRED`，不用模拟器/桌面截图冒充真机验收。
 

@@ -11,6 +11,7 @@ import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
 import 'src/connect/server_book.dart';
+import 'src/connect/signaling_server_memory.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
@@ -89,11 +90,29 @@ Future<void> main() async {
   // 带 :310002 且 host 同码时通过。空串在下游已是「未启用 SRP」语义
   // （ffi_pairing_gateway.dart:182 `code.isEmpty ? '未启用'`），故 null → '' 正确。
   final String? auto = Platform.environment['NYCDESK_AUTOCONNECT'];
+  // 两种写法，靠 '@' 分开（与界面上的两种连接方式一一对应）：
+  //   host:port[:code]    直连被控端（既有口径，脚本都在用）
+  //   code@host:port      经信令服务器连接（v1.21 NYCD-178）
+  // 合成一种写法会让"这个地址到底是服务器还是被控端"只能靠猜 —— 那正是 NYCD-151 的病根。
+  bool autoSignaling = false;
   if (auto != null && auto.contains(':')) {
-    final List<String> parts = auto.split(':');
-    autoHost = parts[0];
-    autoPort = parts.length > 1 ? parts[1] : null;
-    autoCode = parts.length > 2 ? parts[2] : null;
+    final int at = auto.indexOf('@');
+    if (at > 0) {
+      final String codeText = auto.substring(0, at);
+      final String address = auto.substring(at + 1);
+      final int colon = address.lastIndexOf(':');
+      if (colon > 0) {
+        autoHost = address.substring(0, colon);
+        autoPort = address.substring(colon + 1);
+        autoCode = codeText;
+        autoSignaling = true;
+      }
+    } else {
+      final List<String> parts = auto.split(':');
+      autoHost = parts[0];
+      autoPort = parts.length > 1 ? parts[1] : null;
+      autoCode = parts.length > 2 ? parts[2] : null;
+    }
   }
   // 单实例：被控端是"一个常驻角色"，第二个实例会让同一个监听端口、同一份设备身份
   // 互相踩（症状是随机失败，最难查）。所以第二个实例直接退出，不建窗口。
@@ -296,6 +315,9 @@ Future<void> main() async {
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
     serverBookStore: ServerBookStore(paths: ServerBookPaths.forCurrentPlatform()),
+    // 「上次用的信令服务器」：与服务器簿同目录的另一份文件 —— 那是**被控端**的簿，
+    // 信令地址写进去就会重演 NYCD-151（把信令服务器当被控端去拨）。
+    signalingMemory: SignalingServerStore(paths: SignalingMemoryPaths.forCurrentPlatform()),
     settingsStore: settingsStore,
     initialSettings: settings,
     // 身份（pin）来源：只看签名 manifest（W1.5）。验签走 native DLL 的 v1.11 原语；
@@ -315,6 +337,7 @@ Future<void> main() async {
     autoHost: autoHost,
     autoPort: autoPort,
     autoCode: autoCode,
+    autoSignaling: autoSignaling,
     controlled: controlled,
     navigatorKey: navigatorKey,
   ));
@@ -351,8 +374,10 @@ class NycDeskApp extends StatelessWidget {
     this.autoHost,
     this.autoPort,
     this.autoCode,
+    this.autoSignaling = false,
     this.endpointStore,
     this.serverBookStore,
+    this.signalingMemory,
     this.settingsStore,
     this.initialSettings = const DesktopSettings(),
     this.identityProbe,
@@ -387,11 +412,17 @@ class NycDeskApp extends StatelessWidget {
   final String? autoPort;
   final String? autoCode;
 
+  /// 自动连接走信令服务器（`NYCDESK_AUTOCONNECT=码@服务器:端口`）。
+  final bool autoSignaling;
+
   /// 端点配置来源；null = 不读写配置（测试默认）。
   final EndpointStore? endpointStore;
 
   /// 服务器簿（多服务器 + 每台的对端身份）。
   final ServerBookStore? serverBookStore;
+
+  /// 「上次用的信令服务器」；null = 不读写（测试默认）。
+  final SignalingServerStore? signalingMemory;
 
   /// 本机设置（被控参数 / 诊断开关）的读写与缓存。
   final SettingsStore? settingsStore;
@@ -443,11 +474,13 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              signalingMemory: signalingMemory,
               settingsStore: settingsStore,
               trust: trust,
               autoHost: autoHost,
               autoPort: autoPort,
               autoCode: autoCode,
+              autoSignaling: autoSignaling,
             )
           : AppShell(
               tabRequest: tabRequest,
@@ -464,6 +497,8 @@ class NycDeskApp extends StatelessWidget {
               autoHost: autoHost,
               autoPort: autoPort,
               autoCode: autoCode,
+              autoSignaling: autoSignaling,
+              signalingMemory: signalingMemory,
               logBuffer: logBuffer,
               logDirectory: logDirectory,
               autostart: autostart,

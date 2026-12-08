@@ -150,6 +150,107 @@ class FfiPairingGateway implements PairingGateway {
       case _StartOk():
         break;
     }
+    return _finish(request, attempt, null);
+  }
+
+  /// 经信令服务器连接（v1.21，NYCD-178）：先 lookup 配对码，再连被控端。
+  ///
+  /// 与 [pair] 的关系是「地址从哪来」不同，从握手上报之后两条路完全一样，
+  /// 所以统一的收尾在 [_finish] 里 —— 两份各写一遍的下场是信令那条忘了建纹理。
+  @override
+  bool get signalingCapable => native.supportsSignalingConnect;
+
+  @override
+  Future<PairingResult> pairViaSignaling(SignalingPairingRequest request) async {
+    if (!native.supportsSignalingConnect) {
+      return const PairingFailure(kSignalingUnsupportedWire);
+    }
+    if (request.serverPin.isEmpty) {
+      // 没有服务端身份就不连：不校验服务端的"信令"等于让任何人都能告诉你被控端在哪，
+      // 而用户看到的是一个绿色的"已连接"。
+      return const PairingFailure(kSessionPinMissingWire,
+          detail: '本端没有信令服务器的身份（pin）：没有可用的签名 manifest，'
+              '无法校验服务器证书，已拒绝连接（不会退回不校验）');
+    }
+    final int attempt = ++_attempt;
+    _observedPin = null;
+    _pinUsed = null;
+    final int rc = native.connectViaSignaling(
+      serverHost: request.serverHost,
+      serverPort: request.serverPort,
+      code: request.code,
+      serverSpkiPin: request.serverPin,
+      timeoutMs: timeout.inMilliseconds,
+    );
+    if (rc == nycdeskErrUnsupported) {
+      return const PairingFailure(kSignalingUnsupportedWire);
+    }
+    if (rc != nycdeskOk) {
+      return PairingFailure(wireForFfiError(rc), detail: native.lastError);
+    }
+    final _EarlyOutcome early = await _awaitHandshake(attempt);
+    switch (early) {
+      case _EarlyCancelled():
+        return const PairingCancelled();
+      case _EarlyError(code: final int code):
+        // 先把会话线程收掉再报：否则它会带着"正在跑"的句柄留到下一次 pair。
+        native.disconnect();
+        return PairingFailure(
+          wireForFfiError(code),
+          peerPin: native.peerPin,
+          // 原生层的句子比 wire 码具体得多（"服务器证书与 pin 不匹配" vs "连接失败"）。
+          detail: native.lastError,
+        );
+      case _EarlyNone():
+        break;
+    }
+    final SignalingSnapshot? snapshot = native.signalingInfo;
+    final String endpoint = native.signalingEndpoint;
+    // 会话身份凭据来自 lookup：被控端登记时上报的会话证书 SPKI。有它 = 这次真的钉住了
+    // 对面；没有 = 旧被控端没上报，身份由配对码承担（与直连的空 pin 同义）。
+    final bool pinned = snapshot?.sessionPinFromLookup ?? false;
+    _transport = pinned ? SessionTransport.tls : SessionTransport.tlsUnpinned;
+    _observedPin = native.peerPin;
+    _pinUsed = null;
+    _plaintextReasonText = null;
+    final PairingRequest target = endpoint.isEmpty
+        ? PairingRequest(host: request.serverHost, port: request.serverPort, code: request.code)
+        : _requestForEndpoint(endpoint, request.code);
+    return _finish(
+      target,
+      attempt,
+      SignalingInfo(
+        server: native.signalingServer,
+        endpoint: endpoint,
+        serverPinVerified: snapshot?.serverPinVerified ?? false,
+        lookupMs: snapshot?.lookupMs ?? 0,
+        channel: snapshot?.channel ?? SignalChannelCode.unknown,
+      ),
+      pinSourceLabel: pinned ? '服务器下发（lookup）' : request.sessionPinSourceLabel,
+    );
+  }
+
+  /// "host:port" → 会话摘要用的 [PairingRequest]。解析失败时退回服务器地址：
+  /// 摘要只用于显示"这次连的是谁"，不值得因为它让一次已建立的会话失败。
+  PairingRequest _requestForEndpoint(String endpoint, String code) {
+    final int colon = endpoint.lastIndexOf(':');
+    if (colon <= 0) {
+      return PairingRequest(host: endpoint, port: 0, code: code);
+    }
+    final int? port = int.tryParse(endpoint.substring(colon + 1));
+    if (port == null) {
+      return PairingRequest(host: endpoint, port: 0, code: code);
+    }
+    return PairingRequest(host: endpoint.substring(0, colon), port: port, code: code);
+  }
+
+  /// 握手出结果之后的公共收尾：订阅生命周期、建纹理、注册引擎纹理、出摘要。
+  Future<PairingResult> _finish(
+    PairingRequest request,
+    int attempt,
+    SignalingInfo? signaling, {
+    String? pinSourceLabel,
+  }) async {
     if (attempt != _attempt) {
       return const PairingCancelled();
     }
@@ -210,7 +311,7 @@ class FfiPairingGateway implements PairingGateway {
         transport: _transport,
         plaintextReason: _plaintextReasonText,
         pinSourceLabel:
-            _transport == SessionTransport.plaintext ? null : request.sessionPinSourceLabel,
+            _transport == SessionTransport.plaintext ? null : (pinSourceLabel ?? request.sessionPinSourceLabel),
         pinUsed: _pinUsed,
         peerPin: _observedPin,
         nativeBacked: true,
@@ -223,6 +324,7 @@ class FfiPairingGateway implements PairingGateway {
         // 收到首帧后 _onFrameReady 会立刻用真实尺寸覆盖并重建纹理）。
         remoteWidth: _frameWidth ?? (hasTexture ? textureWidth : null),
         remoteHeight: _frameHeight ?? (hasTexture ? textureHeight : null),
+        signaling: signaling,
       ),
     );
   }

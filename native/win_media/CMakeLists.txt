@@ -196,9 +196,14 @@ add_library(nycdesk_common STATIC
   # signaling_client.cpp 同一条理由只进平台工程（MinGW 单测不链接它）。
   ${NYCDESK_COMMON_DIR}/src/signaling/punch_source.cpp
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
+  # 「经信令解析被控端」的唯一实现（NYCD-178）：CLI 与桌面 FFI 共用这一份，
+  # 依赖 DialSignaling（平台 TLS），所以与 signaling_client.cpp 同一条理由只进平台工程。
+  ${NYCDESK_COMMON_DIR}/src/signaling/session_bootstrap.cpp
   # 信令存活监护（P0）：纯策略、无平台依赖，native/common 的 CMakeLists 里也有同一行
   # （MinGW 单测要编它）。这份是 MSVC 发布构建的口径，两处都要有 —— 缺这边就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/signaling/link_supervisor.cpp
+  # 信令解析的失败口径（NYCD-178）：纯判据，MinGW 单测与两份发布构建编的是同一份。
+  ${NYCDESK_COMMON_DIR}/src/signaling/bootstrap_outcome.cpp
   # 多候选竞速（NYCD-146）：client 薄壳按它选入口，纯策略无平台依赖。
   # native/common 的 CMakeLists 里也有同一行（MinGW 单测要编）；这份是 MSVC 发布口径，
   # 缺这边就是 LNK2019。

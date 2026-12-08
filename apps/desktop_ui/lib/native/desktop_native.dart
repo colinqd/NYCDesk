@@ -220,6 +220,36 @@ abstract class DesktopNative {
     int timeoutMs = 15000,
   });
 
+  /// 本 DLL 有没有信令入口（v1.21 `nycdesk_connect_via_signaling`）。
+  ///
+  /// 默认 false：假后端（预览/测试）没有原生实例，也就不该画一个按下去只会失败的
+  /// 信令按钮。界面据此说"本机库太老"，而不是把失败留给用户去猜。
+  bool get supportsSignalingConnect => false;
+
+  /// 经信令服务器连接（v1.21）：先 lookup 配对码拿到被控端地址（或中继票），再建会话。
+  ///
+  /// 与 [connectPersistentTls] 一样不阻塞：线程起来即返回，结果靠
+  /// [sessionEstablished] / [lastErrorCode] 轮询。语义差别只有一处 —— **地址从哪来**。
+  /// [serverSpkiPin] 是信令服务器**中间 CA** 的 SPKI（64 位 hex），必填：没有它就没有
+  /// 服务端身份，而"连不上就不校验"是本项目禁止的降级。
+  int connectViaSignaling({
+    required String serverHost,
+    required int serverPort,
+    required String code,
+    required String serverSpkiPin,
+    int timeoutMs = 15000,
+  }) =>
+      nycdeskErrUnsupported;
+
+  /// 信令诊断快照（v1.21）；null = 本机 DLL 没有这条导出 / 没经信令。
+  SignalingSnapshot? get signalingInfo => null;
+
+  /// 这次会话的信令服务器地址（host:port）；空 = 不适用。
+  String get signalingServer => '';
+
+  /// 最终拨到的被控端地址（host:port）；空 = 未解析（中继或直连）。
+  String get signalingEndpoint => '';
+
   /// DLL 落帧发出的通知流（带真实帧宽高；一帧一条）。
   Stream<DesktopFrame> get frameReadyEvents;
 
@@ -675,6 +705,46 @@ class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel 
       peerSpkiPin: peerSpkiPin,
       timeoutMs: timeoutMs,
     );
+  }
+
+  @override
+  bool get supportsSignalingConnect => _ffi.supportsSignalingConnect;
+
+  @override
+  int connectViaSignaling({
+    required String serverHost,
+    required int serverPort,
+    required String code,
+    required String serverSpkiPin,
+    int timeoutMs = 15000,
+  }) {
+    _ensureAlive();
+    return _ffi.connectViaSignaling(
+      _instance,
+      serverHost: serverHost,
+      serverPort: serverPort,
+      code: code,
+      serverSpkiPin: serverSpkiPin,
+      timeoutMs: timeoutMs,
+    );
+  }
+
+  @override
+  SignalingSnapshot? get signalingInfo {
+    _ensureAlive();
+    return _ffi.signalingInfo(_instance);
+  }
+
+  @override
+  String get signalingServer {
+    _ensureAlive();
+    return _ffi.signalingServer(_instance);
+  }
+
+  @override
+  String get signalingEndpoint {
+    _ensureAlive();
+    return _ffi.signalingEndpoint(_instance);
   }
 
   @override

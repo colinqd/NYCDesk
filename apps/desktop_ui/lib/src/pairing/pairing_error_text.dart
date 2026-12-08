@@ -22,6 +22,12 @@ const String kSessionTlsUnsupportedMessage =
     '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9），无法校验对端身份，已拒绝连接'
     '（不会退回明文）。';
 
+/// 本机 DLL 没有信令入口时的文案（v1.21）。与 [kSessionTlsUnsupportedMessage] 同一层：
+/// 处置是换库，不是检查服务器 —— 说成"连不上服务器"会让人去查网络。
+const String kSignalingUnsupportedMessage =
+    '本机 nycdesk_ffi.dll 没有信令入口（早于 v1.21），无法经服务器查找被控端；'
+    '请升级 nycdesk_ffi.dll，或改用直连。';
+
 /// 连上了却拿不到对端指纹时的文案（v1.19 的 `nycdesk_peer_pin`）。
 ///
 /// 空 pin 那条路的身份证据**只有**这个指纹：拿不到就没法记 TOFU，也没法在下次发现"换了张证书"。
@@ -46,6 +52,9 @@ String pairingErrorMessage(String wire) {
   }
   if (wire == kSessionPeerPinMissingWire) {
     return kSessionPeerPinMissingMessage;
+  }
+  if (wire == kSignalingUnsupportedWire) {
+    return kSignalingUnsupportedMessage;
   }
   if (wire == kTlsPinMismatchWire) {
     return '服务器证书不匹配（$kTlsPinMismatchWire）：对端证书公钥与配置里的 pin 不一致，'

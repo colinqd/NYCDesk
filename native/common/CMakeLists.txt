@@ -59,6 +59,9 @@ add_library(nycdesk_common STATIC
   # 纯策略（不含 IO、不睡眠），所以进 common 才能被 MinGW 单测用假时钟钉住。
   # 真正建连的 signaling_client.cpp 依赖平台 DialTls，仍只进平台工程。
   src/signaling/link_supervisor.cpp
+  # 「经信令连被控端」失败在哪一跳、该怎么说（NYCD-178）：纯判据，无 IO。
+  # 建连那一半（session_bootstrap.cpp）依赖平台 TLS，只进平台工程。
+  src/signaling/bootstrap_outcome.cpp
   src/session/receive_budget.cpp
   src/session/input_grant.cpp
   src/session/peer_session.cpp

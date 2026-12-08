@@ -19,7 +19,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010013;
+const int kNycdeskFfiAbi = 0x00010015;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -346,6 +346,41 @@ typedef _ConnectTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16,
 typedef _ConnectTlsDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, int);
 
+typedef _ConnectViaSignalingNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>, Pointer<Utf8>, Uint32);
+typedef _ConnectViaSignalingDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
+
+typedef _SignalingInfoNative = Int32 Function(Pointer<Void>, Pointer<NycdeskSignalingInfoC>);
+typedef _SignalingInfoDart = int Function(Pointer<Void>, Pointer<NycdeskSignalingInfoC>);
+
+/// `NycdeskSignalingInfo`（nycdesk_ffi.h v1.21）的 Dart 结构布局。
+final class NycdeskSignalingInfoC extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int used;
+
+  @Int32()
+  external int serverPinVerified;
+
+  @Uint32()
+  external int lookupMs;
+
+  @Int32()
+  external int channel;
+
+  @Uint32()
+  external int candidates;
+
+  @Uint32()
+  external int candidatesDialable;
+
+  @Int32()
+  external int sessionPinFromLookup;
+}
+
 typedef _ConnectPersistentTlsNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>, Pointer<Utf8>, Uint32);
 typedef _ConnectPersistentTlsDart = int Function(
@@ -614,6 +649,11 @@ class NycdeskFfi {
   // 而不是悄悄退回明文）。三个符号一起绑：只绑一半的 DLL 不存在，也没法安全使用。
   _ConnectTlsDart? _connectTls;
   _ConnectPersistentTlsDart? _connectPersistentTls;
+  // v1.21 信令（NYCD-178）；老 DLL 缺失 -> null，界面据此说"本机库太老"，不假装能用。
+  _ConnectViaSignalingDart? _connectViaSignaling;
+  _SignalingInfoDart? _signalingInfo;
+  _CharPtrInstanceDart? _signalingServer;
+  _CharPtrInstanceDart? _signalingEndpoint;
   _ListenTlsDart? _listenTls;
 
   /// 老 DLL 没有带认证参数的监听导出时为 null（调用方拿到 nycdeskErrUnsupported）。
@@ -727,6 +767,30 @@ class NycdeskFfi {
       // 只绑到一半时按"有 TLS"继续跑，会在真正的会话入口才发现符号缺失，那时更难解释。
       _connectTls = null;
       _connectPersistentTls = null;
+    }
+    // v1.21：信令入口 + 诊断快照。两个符号一起绑：只绑到一半的库不存在，
+    // 而"能连但看不到这次经没经服务器"正是本轮要消灭的状态。
+    _connectViaSignaling = null;
+    _signalingInfo = null;
+    _signalingServer = null;
+    _signalingEndpoint = null;
+    try {
+      _connectViaSignaling = _library.lookupFunction<_ConnectViaSignalingNative,
+          _ConnectViaSignalingDart>('nycdesk_connect_via_signaling');
+      _signalingInfo = _library.lookupFunction<_SignalingInfoNative, _SignalingInfoDart>(
+          'nycdesk_signaling_info');
+      _signalingServer =
+          _library.lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
+              'nycdesk_signaling_server');
+      _signalingEndpoint =
+          _library.lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
+              'nycdesk_signaling_endpoint');
+    } on Object {
+      // 老 DLL：整组保持 null。缺一半时报"没有信令能力"而不是"能连但不知道走哪条路"。
+      _connectViaSignaling = null;
+      _signalingInfo = null;
+      _signalingServer = null;
+      _signalingEndpoint = null;
     }
     // 被控端监听是**另一半能力**，不能和上面那组捆在一起：v1.16 的 DLL 有 connect_tls、
     // 没有 listen_tls_auth，捆在一起会让"能连别人"被误判成"连 TLS 都不支持"（SESSION_TLS_UNSUPPORTED 的文案还会说错版本）。
@@ -1111,6 +1175,90 @@ class NycdeskFfi {
       malloc.free(codeText);
       malloc.free(pinText);
     }
+  }
+
+  /// 本 DLL 有没有信令入口（v1.21）。没有时界面必须说"本机库太老"，
+  /// 而不是给一个按下去只会失败的信令按钮。
+  bool get supportsSignalingConnect => _connectViaSignaling != null;
+
+  /// 经信令服务器连接（v1.21）：先 lookup 配对码，再连被控端。语义与 [connectPersistentTls]
+  /// 相同（不阻塞、结果靠轮询），只是"地址从哪来"不同。
+  ///
+  /// [serverSpkiPin] 是信令服务器**中间 CA** 的 SPKI（64 位 hex），必填；空串会被 native
+  /// 拒成 [nycdeskErrInvalidArgument]。失败分类见 nycdesk_ffi.h §3.3 的注释。
+  int connectViaSignaling(Pointer<Void> instance,
+      {required String serverHost,
+      required int serverPort,
+      required String code,
+      required String serverSpkiPin,
+      int timeoutMs = 15000}) {
+    final _ConnectViaSignalingDart? bind = _connectViaSignaling;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    final Pointer<Utf8> hostText = serverHost.toNativeUtf8();
+    final Pointer<Utf8> codeText = code.toNativeUtf8();
+    final Pointer<Utf8> pinText = serverSpkiPin.toNativeUtf8();
+    try {
+      return bind(instance, hostText, serverPort, codeText, pinText, timeoutMs);
+    } finally {
+      malloc.free(hostText);
+      malloc.free(codeText);
+      malloc.free(pinText);
+    }
+  }
+
+  /// 信令诊断快照（v1.21）。null = 本机 DLL 没有这条导出。
+  SignalingSnapshot? signalingInfo(Pointer<Void> instance) {
+    final _SignalingInfoDart? bind = _signalingInfo;
+    if (bind == null) {
+      return null;
+    }
+    final Pointer<NycdeskSignalingInfoC> raw = malloc<NycdeskSignalingInfoC>();
+    try {
+      raw.ref.structSize = sizeOf<NycdeskSignalingInfoC>();
+      final int rc = bind(instance, raw);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return SignalingSnapshot(
+        used: raw.ref.used != 0,
+        serverPinVerified: raw.ref.serverPinVerified != 0,
+        lookupMs: raw.ref.lookupMs,
+        channel: SignalChannelCode.fromWire(raw.ref.channel),
+        candidates: raw.ref.candidates,
+        candidatesDialable: raw.ref.candidatesDialable,
+        sessionPinFromLookup: raw.ref.sessionPinFromLookup != 0,
+      );
+    } finally {
+      malloc.free(raw);
+    }
+  }
+
+  /// 这次会话的信令服务器地址（host:port）；没有经信令时为空串。
+  String signalingServer(Pointer<Void> instance) {
+    final _CharPtrInstanceDart? bind = _signalingServer;
+    if (bind == null) {
+      return '';
+    }
+    final Pointer<Utf8> text = bind(instance);
+    if (text == nullptr) {
+      return '';
+    }
+    return text.toDartString();
+  }
+
+  /// 最终拨到的被控端地址（host:port）；中继/未解析时为空串。
+  String signalingEndpoint(Pointer<Void> instance) {
+    final _CharPtrInstanceDart? bind = _signalingEndpoint;
+    if (bind == null) {
+      return '';
+    }
+    final Pointer<Utf8> text = bind(instance);
+    if (text == nullptr) {
+      return '';
+    }
+    return text.toDartString();
   }
 
   /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL 缺这条导出）。
@@ -1547,4 +1695,58 @@ class NycdeskFfi {
     }
     return utf8.decode(payload.asTypedList(length), allowMalformed: true);
   }
+}
+
+/// 最终走的通道（与 `nycdesk_ffi.h` 的 NYCDESK_CHANNEL_* 同值）。
+///
+/// [unknown] 是**诚实的缺省**：拿不到就写它，不许猜成"直连"——用户会据此判断
+/// "为什么这么慢"，猜错等于把中继的物理成本说成网络抖动。
+enum SignalChannelCode {
+  unknown(0, '未报告'),
+  direct(1, '直连'),
+  punch(2, '打洞'),
+  relay(3, '中继');
+
+  const SignalChannelCode(this.wire, this.label);
+
+  final int wire;
+  final String label;
+
+  static SignalChannelCode fromWire(int value) {
+    for (final SignalChannelCode code in SignalChannelCode.values) {
+      if (code.wire == value) {
+        return code;
+      }
+    }
+    return SignalChannelCode.unknown;
+  }
+}
+
+/// 一次信令解析的事实（v1.21 `nycdesk_signaling_info` 的 Dart 形态）。
+class SignalingSnapshot {
+  const SignalingSnapshot({
+    required this.used,
+    required this.serverPinVerified,
+    required this.lookupMs,
+    required this.channel,
+    required this.candidates,
+    required this.candidatesDialable,
+    this.sessionPinFromLookup = false,
+  });
+
+  /// 这次会话是否经信令服务器解析。
+  final bool used;
+
+  /// 信令 TLS 是否按 pin 校验通过。false 且 [used] 为真 = 没校验成（界面必须写明）。
+  final bool serverPinVerified;
+
+  /// 配对码 lookup 的往返毫秒；0 = 没走到/未测。
+  final int lookupMs;
+
+  final SignalChannelCode channel;
+  final int candidates;
+  final int candidatesDialable;
+
+  /// 被控端会话证书的 pin 是否来自服务器 lookup（= 这次确实严格校验了被控端身份）。
+  final bool sessionPinFromLookup;
 }

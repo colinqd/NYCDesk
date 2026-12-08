@@ -180,6 +180,8 @@ set(NYCDESK_TEST_SOURCES
   # 判据必须是纯函数才测得了——真实现场的输入（本机 10.69.x / 候选 192.168.110.x）
   # 在这里就是几行数据。
   ${NYCDESK_TEST_DIR}/candidate_reach_test.cpp
+  # 经信令连被控端的失败口径（NYCD-178）：五种失败态必须分得开，身份类失败不许被归成网络故障。
+  ${NYCDESK_TEST_DIR}/signaling_bootstrap_test.cpp
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
   # 静止检测 / 文字保护区 / 区域处理：都是产品判据（噪声不误判、脏区宏块对齐、
   # 强度为 0 时逐字节不变），用合成帧钉住。
@@ -354,6 +356,8 @@ set(NYCDESK_TEST_SUITES
     receive_sec
     relay_prelude
     candidate_reach
+    # 信令解析的失败分类（NYCD-178）：前缀即过滤词，拼错 = 一条都没跑。
+    signaling_bootstrap
     capture_plan
     # 「对端到底有没有画面」（NYCD-148）：用例名前缀即过滤词；不登记就是"写了但一条没跑"。
     peer_picture

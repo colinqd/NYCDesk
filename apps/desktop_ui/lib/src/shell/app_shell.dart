@@ -20,6 +20,7 @@ import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_gateway.dart';
+import '../connect/signaling_server_memory.dart';
 import '../pairing/pairing_page.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
@@ -67,6 +68,8 @@ class AppShell extends StatefulWidget {
     this.autoHost,
     this.autoPort,
     this.autoCode,
+    this.autoSignaling = false,
+    this.signalingMemory,
     this.logBuffer,
     this.logDirectory,
     this.autostart,
@@ -104,6 +107,12 @@ class AppShell extends StatefulWidget {
   final String? autoHost;
   final String? autoPort;
   final String? autoCode;
+
+  /// NYCDESK_AUTOCONNECT 的 `码@服务器:端口` 形式：自动填好后走信令，不直连那台地址。
+  final bool autoSignaling;
+
+  /// 「上一次用的信令服务器」落盘；null = 不读也不写（测试默认）。
+  final SignalingServerStore? signalingMemory;
 
   final LogBuffer? logBuffer;
   final String? logDirectory;
@@ -321,6 +330,8 @@ class _AppShellState extends State<AppShell> {
       autoHost: widget.autoHost,
       autoPort: widget.autoPort,
       autoCode: widget.autoCode,
+      autoSignaling: widget.autoSignaling,
+      signalingMemory: widget.signalingMemory,
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,

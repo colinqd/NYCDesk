@@ -44,8 +44,11 @@ extern "C" {
    v1.20：摄像头（NYCD-140）。协议（schema_rev 21）与宿主侧早就有了，桌面壳一直没有入口，
    所以「主控端有摄像头功能」只是文档里的话。新增 §3.x 的 nycdesk_camera_* 一组导出 +
    两个事件（CAMERA_STATE / CAMERA_FRAME_READY）；老导出与老事件一个都没动，没有摄像头
-   的调用方行为逐字节不变。 */
-#define NYCDESK_FFI_ABI 0x00010014
+   的调用方行为逐字节不变。
+   v1.21：主控端经信令服务器连接（NYCD-178）。CLI 早就能 `--via-signaling`，桌面壳没有
+   出口，于是界面上写着「本端暂不支持信令」。新增 nycdesk_connect_via_signaling 与
+   nycdesk_signaling_info 两个导出；老导出一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010015
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -253,6 +256,58 @@ NYCDESK_FFI_API int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance
                                                        uint16_t port, const char* code,
                                                        const char* peer_spki_pin_sha256_hex,
                                                        uint32_t timeout_ms);
+/* v1.21 经信令服务器连接（NYCD-178）：先向服务器 lookup 配对码，拿到被控端地址（或中继票）
+   再建会话。与上面几条的关系是「地址从哪来」不同，会话本身仍是同一个 runner。
+
+   参数：
+     server_host / server_port       信令服务器（不是被控端）
+     pair_code                       配对码；被控端重启后码会变
+     server_spki_pin_sha256_hex      信令服务器**中间 CA** 的 SPKI SHA-256（64 位 hex）。
+                                     **必填**：没有它就没有服务端身份，而"连不上就不校验"
+                                     是本项目明令禁止的降级。形状不对在入口就拒。
+     timeout_ms                      整轮预算（0 -> 15000）。
+
+   失败分类（nycdesk_last_error_code + nycdesk_last_error 给一句话）：
+     -11 TLS_PIN_MISMATCH  服务器证书与 pin 不符（换了服务器/证书，或 pin 抄错）
+     -5  IO                连不上信令服务器
+     -8  AUTH              配对码被拒（码错，或那台被控端已不在服务器上——服务端不区分）
+     -3  NOT_FOUND         码有效但被控端没有上报可用地址（刚下线）
+     -4  TIMEOUT           服务器没在预算内回话
+     -1  INVALID_ARGUMENT  参数缺失/形状不对（含空 pin、空码、地址里带端口）
+
+   诊断（这次经了服务器、pin 是否校验过、lookup 用时、最终走的通道）走
+   nycdesk_signaling_info 快照 —— 与 FRAME_READY 同一条纪律：值是快照，不是回调 payload。 */
+NYCDESK_FFI_API int32_t nycdesk_connect_via_signaling(NycdeskInstance* instance,
+                                                      const char* server_host, uint16_t server_port,
+                                                      const char* pair_code,
+                                                      const char* server_spki_pin_sha256_hex,
+                                                      uint32_t timeout_ms);
+
+/* v1.21 信令诊断快照。调用方先置 struct_size = sizeof(NycdeskSignalingInfo)。
+   只写 struct_size 覆盖到的字段。没有经信令的会话（直连）时 used=0，其余字段为 0/空。 */
+typedef struct NycdeskSignalingInfo {
+  uint32_t struct_size;
+  int32_t used;                 /* 1 = 本次会话经信令服务器解析 */
+  int32_t server_pin_verified;  /* 1 = 信令 TLS 已按 pin 校验通过（0 且 used=1 = 没校验成） */
+  uint32_t lookup_ms;           /* 配对码 lookup 的往返毫秒；0 = 没走到/未测 */
+  int32_t channel;              /* NYCDESK_CHANNEL_*：最终走的通道 */
+  uint32_t candidates;          /* 服务器给的候选条数 */
+  uint32_t candidates_dialable; /* 其中本机判为值得拨的条数 */
+  int32_t session_pin_from_lookup; /* 1 = 被控端会话证书的 pin 来自服务器 lookup（已严格校验） */
+} NycdeskSignalingInfo;
+
+/* 最终走的通道。UNKNOWN 是**诚实的缺省**：拿不到就写它，不许猜成"直连"。 */
+#define NYCDESK_CHANNEL_UNKNOWN 0
+#define NYCDESK_CHANNEL_DIRECT 1  /* 直连被控端（含经服务器 lookup 后直连） */
+#define NYCDESK_CHANNEL_PUNCH 2   /* UDP 打洞出来的可靠流 */
+#define NYCDESK_CHANNEL_RELAY 3   /* 中继（服务器转发） */
+
+NYCDESK_FFI_API int32_t nycdesk_signaling_info(NycdeskInstance* instance,
+                                               NycdeskSignalingInfo* out);
+/* 本次会话的信令服务器地址（host:port）与最终拨到的被控端地址。空串 = 不适用。
+   线程私有副本，下次同线程调用或 destroy 后失效；UTF-8、只读、不得 free。 */
+NYCDESK_FFI_API const char* nycdesk_signaling_server(NycdeskInstance* instance);
+NYCDESK_FFI_API const char* nycdesk_signaling_endpoint(NycdeskInstance* instance);
 /* v1.3 主控端运行时输入注入：把一条输入事件投入常驻会话的发送队列，由会话线程
    以裸 JSON session.input 发给被控端（seq 由 native 单调分配）。不阻塞；仅
    nycdesk_connect_persistent 建立的会话可用。队列满时 native 按安全策略丢弃最旧项

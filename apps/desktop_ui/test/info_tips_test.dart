@@ -47,7 +47,7 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
 const List<_TipCase> _kPairingTips = <_TipCase>[
   _TipCase('pairingCodeFormatTip', '旧式 6 位数字仍可用', '不分大小写、忽略空格与 -'),
   _TipCase('pairingFfiNoteTip', 'nycdesk_ffi.dll', 'docs/desktop-ffi-v1.md'),
-  _TipCase('pairingSignalingTip', '桌面主控不执行信令查找', '只用于配置展示'),
+  _TipCase('pairingSignalingTip', '本次连哪台以连接框里那一行', '本次连哪台以连接框里那一行'),
 ];
 
 const List<_TipCase> _kSessionTips = <_TipCase>[
