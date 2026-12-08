@@ -136,13 +136,7 @@ func tarStage(t *testing.T, stage string) []byte {
 			t.Fatalf("打包失败：%v", err)
 		}
 	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatalf("关闭 tar 失败：%v", err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatalf("关闭 gzip 失败：%v", err)
-	}
-	return buffer.Bytes()
+	return finishArchive(t, tarWriter, gzipWriter, &buffer)
 }
 
 // sumsEntry 必须同时收两种格式；`*` 与 `./` 都只是前缀，不是文件名的一部分。
@@ -209,22 +203,7 @@ func TestApplySucceedsWithScriptGeneratedBundle(t *testing.T) {
 	f := newFixture(t)
 	f.archive = scriptBundle(t, newContents())
 	runner := &fakeRunner{}
-	result, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{}))
-	if err != nil {
-		t.Fatalf("由打包脚本同构产物驱动的升级必须成功，实际：%v", err)
-	}
-	if len(result.Replaced) != 3 || len(result.Restarted) != 3 {
-		t.Fatalf("替换/重启数量不对：%+v", result)
-	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "new-") {
-			t.Fatalf("%s 没换成新内容：%q", file.Name, got)
-		}
-	}
-	record, present, err := Inspect(f.work)
-	if err != nil || !present || record.Phase != phaseHealthy {
-		t.Fatalf("journal 应为 healthy：present=%v phase=%s err=%v", present, record.Phase, err)
-	}
+	f.applyAndRequireHealthy(t, runner)
 	if _, err := os.Stat(filepath.Join(f.work, "staging-"+f.options(t, runner, &fakeHealth{}).Version.String())); !os.IsNotExist(err) {
 		t.Fatalf("成功路径应清掉 staging：%v", err)
 	}
@@ -249,11 +228,7 @@ func TestApplyBundleFailureLeavesInstalledBinariesUntouched(t *testing.T) {
 	if len(runner.calls) != 0 {
 		t.Fatalf("还没换文件就失败时不许碰任何单元，实际调用了 %v", runner.calls)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 被改动了：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 	if _, present, _ := Inspect(f.work); present {
 		t.Fatal("预检失败不该写 journal")
 	}

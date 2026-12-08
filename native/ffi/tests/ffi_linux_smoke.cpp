@@ -14,6 +14,7 @@
 #include "mini_test.hpp"
 
 #include "ffi_status.hpp"
+#include "ffi_status_contract.hpp"
 #include "nycdesk_ffi.h"
 
 #include <cstdint>
@@ -63,27 +64,7 @@ TEST(ffi_linux_abi_matches_header) {
 // 对应告警 —— 于是「Status 加了值、ToFfi 没跟上」只在 Linux 构建红。这里遍历
 // ffi_status.hpp 的同一张表（不另写一份清单），GCC/Clang/MSVC 三处都会跑它。
 TEST(ffi_linux_status_map_covers_every_status) {
-  using nycdesk::Status;
-  using nycdesk::ffi::kStatusValueCount;
-  using nycdesk::ffi::kUnmappedStatus;
-  using nycdesk::ffi::StatusToFfi;
-
-  for (int value = 0; value < kStatusValueCount; ++value) {
-    const int32_t code = StatusToFfi(static_cast<Status>(value));
-    CHECK(code != kUnmappedStatus);
-    CHECK(code <= NYCDESK_OK);
-  }
-  // NYCD-86 的两种新失败各占一个码：折叠成 INTERNAL 或彼此相同，用户就会看到
-  // 「内部错误」而不是「没权限」/「重名」。
-  CHECK_EQ(StatusToFfi(Status::AccessDenied), NYCDESK_ERR_ACCESS_DENIED);
-  CHECK_EQ(StatusToFfi(Status::AlreadyExists), NYCDESK_ERR_ALREADY_EXISTS);
-  CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_INTERNAL);
-  CHECK(NYCDESK_ERR_ALREADY_EXISTS != NYCDESK_ERR_INTERNAL);
-  CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_ALREADY_EXISTS);
-  // 既有映射不许在这次改动里漂移（-3 / -5 / -11 各代表一种处置）。
-  CHECK_EQ(StatusToFfi(Status::NotFound), NYCDESK_ERR_NOT_FOUND);
-  CHECK_EQ(StatusToFfi(Status::IoError), NYCDESK_ERR_IO);
-  CHECK_EQ(StatusToFfi(Status::PinMismatch), NYCDESK_ERR_TLS_PIN_MISMATCH);
+  nycdesk::test_support::CheckFfiStatusContract();
 }
 
 TEST(ffi_linux_frame_copy_without_frame_is_not_found) {

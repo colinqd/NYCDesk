@@ -95,13 +95,7 @@ func makeArchive(t *testing.T, files map[string][]byte) []byte {
 	if _, err := tarWriter.Write(sums.Bytes()); err != nil {
 		t.Fatalf("写摘要文件失败：%v", err)
 	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatalf("关闭 tar 失败：%v", err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatalf("关闭 gzip 失败：%v", err)
-	}
-	return buffer.Bytes()
+	return finishArchive(t, tarWriter, gzipWriter, &buffer)
 }
 
 // fixture 一套临时安装目录：三个二进制 + 假的 install-dir。
@@ -185,9 +179,22 @@ func (f *fixture) content(t *testing.T, name string) string {
 	return ""
 }
 
-func TestApplyReplacesAndRestarts(t *testing.T) {
-	f := newFixture(t)
-	runner := &fakeRunner{}
+// requireAllPrefixed 断言线上三个文件当前内容都以 prefix 开头。
+// 「校验失败 / 预检失败 / 回滚都必须把文件留在原样」是 8 条用例共同的终点；
+// 各写一遍会让口径分叉（一处写 old-、一处写 new-，两边都绿，但断言的不是一件事）。
+func (f *fixture) requireAllPrefixed(t *testing.T, prefix string) {
+	t.Helper()
+	for _, file := range f.files {
+		if got := f.content(t, file.Name); !strings.HasPrefix(got, prefix) {
+			t.Fatalf("%s 当前内容不是 %s*：%q", file.Name, prefix, got)
+		}
+	}
+}
+
+// applyAndRequireHealthy 跑一次升级并断言成功终态：三个文件换新、三个单元重启、journal 落到 healthy。
+// 合成包与脚本同构包两条入口的差别只在包怎么造，终点必须是同一份断言。
+func (f *fixture) applyAndRequireHealthy(t *testing.T, runner *fakeRunner) Result {
+	t.Helper()
 	result, err := Apply(context.Background(), f.options(t, runner, &fakeHealth{}))
 	if err != nil {
 		t.Fatalf("升级应成功：%v", err)
@@ -195,17 +202,33 @@ func TestApplyReplacesAndRestarts(t *testing.T) {
 	if len(result.Replaced) != 3 || len(result.Restarted) != 3 {
 		t.Fatalf("替换/重启数量不对：%+v", result)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "new-") {
-			t.Fatalf("%s 没有换成新内容：%q", file.Name, got)
-		}
-	}
-	if len(runner.calls) != 3 || !strings.Contains(runner.calls[0], "systemctl restart") {
-		t.Fatalf("重启命令不对：%v", runner.calls)
-	}
+	f.requireAllPrefixed(t, "new-")
 	record, present, err := Inspect(f.work)
 	if err != nil || !present || record.Phase != phaseHealthy {
 		t.Fatalf("journal 应为 healthy：present=%v phase=%s err=%v", present, record.Phase, err)
+	}
+	return result
+}
+
+// finishArchive 收尾 tar/gzip 并交回字节：合成包与脚本同构包两条打包路径共用这一步，
+// 少写一遍就少一处「忘了 Close，读端看到截断包」的机会。
+func finishArchive(t *testing.T, tarWriter *tar.Writer, gzipWriter *gzip.Writer, buffer *bytes.Buffer) []byte {
+	t.Helper()
+	if err := tarWriter.Close(); err != nil {
+		t.Fatalf("关闭 tar 失败：%v", err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatalf("关闭 gzip 失败：%v", err)
+	}
+	return buffer.Bytes()
+}
+
+func TestApplyReplacesAndRestarts(t *testing.T) {
+	f := newFixture(t)
+	runner := &fakeRunner{}
+	f.applyAndRequireHealthy(t, runner)
+	if len(runner.calls) != 3 || !strings.Contains(runner.calls[0], "systemctl restart") {
+		t.Fatalf("重启命令不对：%v", runner.calls)
 	}
 }
 
@@ -252,11 +275,7 @@ func TestApplyRefusesBadChecksumBeforeTouchingAnything(t *testing.T) {
 	if !errors.Is(err, upgrademanifest.ErrBadSHA256) {
 		t.Fatalf("必须报 bad_sha256：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 在校验失败时被动过：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 	if _, present, _ := Inspect(f.work); present {
 		t.Fatal("校验失败不该留下 journal（那是「有升级在路上」的信号）")
 	}
@@ -279,11 +298,7 @@ func TestApplyRollsBackWhenRenameFails(t *testing.T) {
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("必须报已回滚：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 没有回滚：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 }
 
 func TestApplyRollsBackWhenRestartFails(t *testing.T) {
@@ -293,11 +308,7 @@ func TestApplyRollsBackWhenRestartFails(t *testing.T) {
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("重启失败必须回滚：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 没有回滚：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 }
 
 func TestApplyRollsBackWhenHealthFails(t *testing.T) {
@@ -307,11 +318,7 @@ func TestApplyRollsBackWhenHealthFails(t *testing.T) {
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("健康检查失败必须回滚：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 没有回滚：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 	// 回滚也要重启一次旧版本：只把文件换回去、不重启，跑着的还是新进程。
 	if len(runner.calls) != 6 {
 		t.Fatalf("应重启两次（升级一次 + 回滚一次），实际：%v", runner.calls)
@@ -327,11 +334,7 @@ func TestApplyReportsUnhealthyAfterRollback(t *testing.T) {
 	if !errors.Is(err, ErrRollbackFailed) {
 		t.Fatalf("回滚后不健康必须报 ErrRollbackFailed：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 应已恢复成旧版本：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 }
 
 func TestApplyReportsRollbackFailure(t *testing.T) {
@@ -398,11 +401,7 @@ func TestRecoverRestoresHalfSwappedState(t *testing.T) {
 	if err := Recover(context.Background(), opts); err != nil {
 		t.Fatalf("恢复应成功：%v", err)
 	}
-	for _, file := range f.files {
-		if got := f.content(t, file.Name); !strings.HasPrefix(got, "old-") {
-			t.Fatalf("%s 没有恢复：%q", file.Name, got)
-		}
-	}
+	f.requireAllPrefixed(t, "old-")
 	record, _, _ = Inspect(f.work)
 	if record.Phase != phaseRolledBack {
 		t.Fatalf("恢复后 journal 应为 rolled_back：%s", record.Phase)

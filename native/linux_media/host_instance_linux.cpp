@@ -187,16 +187,7 @@ HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
   g_metadata_directory = request.metadata_directory;
   g_metadata_file = HostInstanceMetadataFileName(scope_key, request.profile);
   g_pid = static_cast<int>(::getpid());
-
-  HostInstanceRequest effective = request;
-  if (effective.exe_path.empty()) {
-    effective.exe_path = SelfExecutablePath();
-  }
-  std::uint64_t exe_size = 0;
-  std::uint64_t exe_mtime_ms = 0;
-  ExeFacts(effective.exe_path, &exe_size, &exe_mtime_ms);
-  return CompleteHostInstanceAcquisition(effective, scope_key, g_pid, ProcStartTime(g_pid),
-                                         exe_size, exe_mtime_ms, &HostInstanceProcessMatches);
+  return FinishHostInstanceAcquisition(request, scope_key, g_pid, &ExeFacts);
 }
 
 void ReleaseHostInstance() {
