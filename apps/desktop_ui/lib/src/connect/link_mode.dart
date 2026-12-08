@@ -135,7 +135,6 @@ class LinkPlan {
     required this.primaryEnabled,
     required this.notice,
     required this.alt,
-    required this.details,
   });
 
   final LinkRole role;
@@ -149,9 +148,6 @@ class LinkPlan {
   /// 不可用时那句原因（含「本端暂不支持」与缺口说明）；可用时为 null。
   final String? notice;
   final LinkAlt? alt;
-
-  /// 「详情」（pin、端点、诊断）只在本方式可用时给。
-  final bool details;
 }
 
 const String kUnsupportedLabel = '本端暂不支持';
@@ -181,7 +177,6 @@ LinkPlan planFor(LinkRole role, LinkMode mode, LinkCapability capability) {
     primaryEnabled: supported,
     notice: notice,
     alt: alt,
-    details: supported,
   );
 }
 

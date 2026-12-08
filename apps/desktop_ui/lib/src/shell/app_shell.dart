@@ -18,7 +18,6 @@ import 'package:flutter/material.dart';
 import '../camera/camera_window.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers_controller.dart';
-import '../controlled/autostart.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
@@ -94,7 +93,6 @@ class AppShell extends StatefulWidget {
     this.signalingServers,
     this.logBuffer,
     this.logDirectory,
-    this.autostart,
     this.unlockService,
     this.panelLayoutStore,
     this.initialTab,
@@ -142,8 +140,7 @@ class AppShell extends StatefulWidget {
   final LogBuffer? logBuffer;
   final String? logDirectory;
 
-  /// 登录自启与远程解锁服务的查询/开关（设置页「启动与远程服务」）。
-  final AutostartController? autostart;
+  /// 远程解锁服务的查询/开关（设置页「远程解锁服务」）。
   final UnlockServiceControl? unlockService;
 
   /// 会话浮动面板的布局落盘（位置/收起）。
@@ -392,8 +389,11 @@ class _AppShellState extends State<AppShell> {
       initialSettings: _settings,
       onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
-      autostart: widget.autostart,
       unlockService: widget.unlockService,
+      onStartPreview: () {
+        _setTab(ShellTab.control);
+        unawaited(_pairing.preview());
+      },
     );
     final Widget logsPage = LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory);
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。

@@ -472,6 +472,14 @@ class _ControlPanelState extends State<ControlPanel> {
             color: tls ? null : theme.colorScheme.error,
           ),
         ),
+        // 经信令连上时补一条「最终走哪条路」（直连 / 打洞 / 中继）与服务端 pin 校验结果：
+        // 这两件事在进程日志里都没有，而连接页在被会话页替换之后就不在了（NYCD-189）。
+        if (widget.session.signaling != null)
+          Text(
+            _signalingSummary(widget.session.signaling!),
+            key: const Key('controlPanelChannel'),
+            style: theme.textTheme.bodySmall,
+          ),
         Text(
           width == null ? '画面：等待首帧' : '画面：$width×$height',
           key: const Key('controlPanelFrame'),
@@ -497,6 +505,13 @@ class _ControlPanelState extends State<ControlPanel> {
           ),
       ],
     );
+  }
+
+  /// 本次通道那一行：通道 + 信令服务器 pin 的校验结果 + lookup 用时（只有真连过才有值）。
+  String _signalingSummary(SignalingInfo info) {
+    final String pin = info.serverPinVerified ? '信令服务器 pin 已校验' : '信令服务器 pin 未校验';
+    final String lookup = info.lookupMs > 0 ? ' · lookup ${info.lookupMs}ms' : '';
+    return '通道：${info.channelLabel} · $pin$lookup';
   }
 
   Widget _buildTextSection(ThemeData theme) {

@@ -1202,7 +1202,7 @@ class _ControlledPageState extends State<ControlledPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            '登录自启（设置 → 外观与启动）只决定"重启后进程会不会回来"，'
+            '登录自启（安装脚本注册的计划任务）只决定"重启后进程会不会回来"，'
             '**不会**替你授权：每次启动都停在未被控，仍然要你亲手点一次允许。',
             key: const Key('controlledAutostartSemantics'),
             style: theme.textTheme.bodySmall,

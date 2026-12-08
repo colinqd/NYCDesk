@@ -1,75 +1,35 @@
-// 设置页「启动与远程服务」：值实查、开关落到实处、无权限要说清。
+// 设置页「远程解锁服务」：值实查、开关落到实处、无权限要说清。
 //
-// 这些用例用假命令行（真的 reg/schtasks/ctl 会改这台机器的登录与服务状态），
+// 这些用例用假命令行（真的 ctl 会改这台机器的服务状态），
 // 但断言的文案与判据必须和真机一致：用户看到的就是这些字。
+//
+// 「启动」小节（开机自启 + 启动后最小化）在 NYCD-189 整段删除：自启由安装脚本注册的
+// 计划任务 / Run 键负责，界面不再提供开关（`AutostartController` 仍由托盘那一侧引用）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
 import 'package:nycdesk_desktop_ui/src/settings/unlock_service_control.dart';
 
-import 'support/fake_commands.dart';
 import 'support/expect_keys.dart';
+import 'support/fake_commands.dart';
 import 'support/settings_page_harness.dart';
 
 Future<void> pumpSettings(
   WidgetTester tester, {
-  AutostartController? autostart,
   UnlockServiceControl? unlockService,
 }) =>
-    pumpSettingsPage(
-      tester,
-      autostart: autostart,
-      unlockService: unlockService,
-    );
+    pumpSettingsPage(tester, unlockService: unlockService);
 
 void main() {
-  testWidgets('两格都不接线时不渲染这一节（widget 测试的默认路径）', (WidgetTester tester) async {
+  testWidgets('「启动」小节已删：旧 key 全部 findsNothing，同组其余仍在', (WidgetTester tester) async {
     await pumpSettings(tester);
     expectNoKey('settingsStartupSection');
-  });
-
-  testWidgets('未开启 → 副标题为「未开启」，打开后写 Run 键并变「已开启」',
-      (WidgetTester tester) async {
-    final FakeCommandRunner commands = autostartRunner();
-    await pumpSettings(
-      tester,
-      autostart: AutostartController(
-        commands: commands,
-        executablePath: r'C:\app\nycdesk_desktop_ui.exe',
-        isWindows: true,
-      ),
-    );
-
-    expect(find.textContaining('未开启'), findsWidgets);
-    // 设置页多了「画面质量」分区后这一节更靠下：先滚到可见再点（断言不变）。
-    final Finder autostartSwitch = find.byKey(const Key('settingsAutostartSwitch'));
-    await tester.scrollUntilVisible(autostartSwitch, 200, scrollable: find.byType(Scrollable).first);
-    await tester.tap(autostartSwitch);
-    await tester.pumpAndSettle();
-
-    expect(
-      commands.calls.any((call) => call.arguments.contains('add')),
-      isTrue,
-      reason: '开关必须真的写 Run 键，而不是只改界面',
-    );
-    expect(find.textContaining('用户级登录自启'), findsWidgets);
-  });
-
-  testWidgets('计划任务在管时开关禁用（避免登录起两份进程）', (WidgetTester tester) async {
-    await pumpSettings(
-      tester,
-      autostart: AutostartController(
-        commands: autostartRunner(taskExists: true),
-        executablePath: r'C:\app\nycdesk_desktop_ui.exe',
-        isWindows: true,
-      ),
-    );
-    final SwitchListTile tile =
-        tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutostartSwitch')));
-    expect(tile.onChanged, isNull);
-    expect(tile.value, isTrue);
-    expect(find.textContaining('计划任务'), findsWidgets);
+    expectNoKey('settingsStartupUnavailable');
+    expectNoKey('settingsAutostartSwitch');
+    expect(find.text('登录时自动启动'), findsNothing);
+    // 删的是这一小节，不是整张通用卡：安全与身份、远程解锁都还在。
+    expectKey('settingsManifestPathField');
+    expectKey('settingsUnlockUnavailable');
   });
 
   testWidgets('服务未安装 → 显示「不可用（未安装）」且开关禁用', (WidgetTester tester) async {

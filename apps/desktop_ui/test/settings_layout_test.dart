@@ -12,7 +12,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
-import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
 
 import 'support/expect_keys.dart';
 import 'support/fake_commands.dart';
@@ -23,11 +22,6 @@ Future<void> _pumpFull(WidgetTester tester, {Size size = kTallSettingsWindow}) a
   await pumpSettingsPage(
     tester,
     size: size,
-    autostart: AutostartController(
-      commands: autostartRunner(),
-      executablePath: r'C:\app\nycdesk_desktop_ui.exe',
-      isWindows: true,
-    ),
     unlockService: unlockControlWith(<CtlResponse>[
       (
         args: <String>['status', '--json'],
@@ -107,13 +101,14 @@ void main() {
     expectKey('settingsSignalingServersEmpty');
   });
 
-  testWidgets('通用组：启动 / 安全与身份 / 远程解锁 / 诊断 / 关于', (WidgetTester tester) async {
+  testWidgets('通用组：设备信息 / 媒体 / 安全与身份 / 远程解锁 / 诊断 / 关于', (WidgetTester tester) async {
     await _pumpFull(tester);
     expectKey('settingsGeneralGroup');
     // 设备信息卡是通用组的第一张（2026-12-08：从被控端页/主控端页搬到这里）。
     expectKey('settingsDeviceInfoCard');
-    expectKey('settingsStartupSection');
-    expectKey('settingsAutostartSwitch');
+    // NYCD-189：通用组的「启动」小节整段删除（开机自启由安装脚本注册的计划任务负责）。
+    expectNoKey('settingsStartupSection');
+    expectNoKey('settingsAutostartSwitch');
     expectKey('settingsUnlockServiceSwitch');
     expectKey('settingsDiagnosticsSwitch');
     expectKey('settingsResetIdentityButton');

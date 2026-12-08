@@ -505,6 +505,8 @@ void main() {
           ]),
           endpointStore: FakeEndpointStore(loadError: '端点配置 x：配置里没有任何端点'),
           serverBookStore: books,
+          // 端点来源那一行现在并进「连接日志」这一张卡（NYCD-189），所以这里要给日志缓冲。
+          logBuffer: memoryLogBuffer(),
         ),
       ));
       await tester.pumpAndSettle();
@@ -517,7 +519,7 @@ void main() {
       expect(find.textContaining('192.168.110.228'), findsNothing);
     });
 
-    testWidgets('有本地配置时按它预填，并显示「地址来源 / 身份来源」', (WidgetTester tester) async {
+    testWidgets('端点层是信令地址：不预填直连目标、不播种进服务器簿', (WidgetTester tester) async {
       final FakeServerBookStore books = FakeServerBookStore();
       await tester.pumpWidget(MaterialApp(
         home: PairingPage(
@@ -540,14 +542,16 @@ void main() {
       await tester.pumpAndSettle();
       // 端点层是**信令地址**，不是可直连的对端（docs/endpoint-config.md §1）。改前这里把它
       // 播种进服务器簿并当成对端去拨 —— 桌面端于是直拨信令服务器：TCP/TLS 都通、会话协议
-      // 永远没回应，12s 后只剩一句「握手超时」，服务端看不到 lookup、宿主看不到 session.start
-      // （2026-12-05 现场，NYCD-151）。所以：簿必须保持为空，且界面上说清那一串是什么。
+      // 永远没回应，12s 后只剩一句「握手超时」（2026-12-05 现场，NYCD-151）。
       expect(books.book.servers, isEmpty);
-      expect(find.textContaining('信令地址 signal.aisvr.asia:3443'), findsOneWidget);
-      expect(find.textContaining('不是被控端的直连地址'), findsOneWidget);
-      expect(find.textContaining('信令配置：本地配置'), findsOneWidget);
-      expect(find.textContaining('身份（pin）来源：本地配置'), findsOneWidget);
-      // 端点层带 session_pins → 显式 pin，严格校验，不做 TOFU。
+      expect(find.textContaining('还没有保存的被控端'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('pairingConnectField'))).controller!.text,
+        isEmpty,
+        reason: '不预填一个"看起来像目标"的地址',
+      );
+      // 下发身份仍然进到连接那一跳（严格校验）：列表行说的是 TOFU，这一行必须说清不是。
+      expectKey('pairingIdentitySource');
       expect(find.textContaining('运维下发的 pin'), findsOneWidget);
     });
 
@@ -616,16 +620,15 @@ void main() {
       expectNoKey('pairingModeNotice');
     });
 
-    testWidgets('切到信令服务器：字段可编辑、按钮可用、不出现「本端暂不支持」', (WidgetTester tester) async {
+    testWidgets('切到信令服务器：只剩配对码一格，按钮可用、不出现「本端暂不支持」',
+        (WidgetTester tester) async {
       await pumpSignalingPage(tester);
 
-      // 信令（v1.21，NYCD-178）是可用的：服务器与码都能填，主操作按得动。
-      expectKey('pairingSignalingServerField');
+      // 信令（v1.21，NYCD-178）可用；目标只从列表选，手填服务器那一格已删（NYCD-189）。
+      expectNoKey('pairingSignalingServerField');
       expectKey('pairingSignalingCodeField');
       expectNoKey('pairingServerSelect');
       expectNoKey('pairingConnectField');
-      expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingServerField'))).enabled,
-          isTrue);
       expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingCodeField'))).enabled,
           isTrue);
 
@@ -641,39 +644,61 @@ void main() {
       expect(find.text('连接'), findsWidgets);
     });
 
-    testWidgets('信令提交：缺服务端 pin 时当场拒绝，一个请求都不发', (WidgetTester tester) async {
-      final FakePairingGateway fake = await pumpSignalingPage(tester);
+    testWidgets('信令提交：串里那台没有 pin 时当场拒绝，一个请求都不发', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers(
+        list: SignalingServerList(servers: <SignalingServerEntry>[kPinlessServer]),
+      );
+      addTearDown(servers.dispose);
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+        home: PairingPage(gateway: fake, signalingServers: servers),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(const Key('pairingSignalingServerField')), '1.2.3.4:8443');
-      await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4@${kPinlessServer.addr}');
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
 
       // 没有信任来源 = 没有服务端身份。这条必须拦在拨号之前：不校验服务端的"信令"
       // 等于让任何人都能告诉你被控端在哪。
       expect(find.text(kSignalingMissingPinReason), findsOneWidget);
-      expect(fake.requests, isEmpty);
       expect(fake.signalingRequests, isEmpty);
     });
 
-    testWidgets('信令提交：读得懂「码@主机:端口」，服务器字段跟着更新', (WidgetTester tester) async {
-      await pumpSignalingPage(tester);
+    testWidgets('信令提交：「码@主机:端口」那台不在列表里 → 拒绝并说明先添加',
+        (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers();
+      addTearDown(servers.dispose);
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+        home: PairingPage(gateway: fake, signalingServers: servers),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
 
       await tester.enterText(
-          find.byKey(const Key('pairingSignalingCodeField')), 'a1b2c3d4@signal.example.com:9443');
+          find.byKey(const Key('pairingSignalingCodeField')), 'a1b2c3d4@other.example.com:9443');
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
 
-      // 串里的主机是**信令服务器**：它要写回服务器框，而不是被当成被控端地址。
-      expect(
-        tester.widget<TextField>(find.byKey(const Key('pairingSignalingServerField'))).controller!.text,
-        'signal.example.com:9443',
-      );
-      // 没有 manifest 时仍然拒绝（同一条安全前提），但"这串字读懂了"必须成立。
-      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
+      // 手填地址那条路删掉之后，串里的服务器只能指向列表里已有的那台（身份只来自列表条目）。
+      expect(find.textContaining('不在列表里'), findsOneWidget);
+      expect(find.textContaining('先在「信令服务器列表」里添加它'), findsOneWidget);
+      expect(fake.signalingRequests, isEmpty);
     });
 
-    testWidgets('详情能读出「直连还是信令 / 哪台服务器 / pin 从哪来」', (WidgetTester tester) async {
+    testWidgets('详情卡整张删除：那三件事在分段、列表行与状态条上原地可见',
+        (WidgetTester tester) async {
       final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
         servers: <ServerEntry>[ServerEntry(host: '192.168.1.20', port: 7812)],
         selectedAddress: '192.168.1.20:7812',
@@ -688,33 +713,18 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expectKey('pairingStaticInfo');
-      expect(find.text('详情'), findsOneWidget);
-      expect(find.textContaining('直连 · 对端 192.168.1.20:7812'), findsOneWidget);
-      expect(find.textContaining('信令服务器'), findsWidgets);
-      expect(find.textContaining('身份来源'), findsOneWidget);
-      expect(find.textContaining('未记录：首次连上后自动记住'), findsOneWidget);
-    });
-
-    testWidgets('详情可以收起（收起后那些行不再占屏幕）', (WidgetTester tester) async {
-      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
-        () async => const PairingTimeout(),
-      ]);
-      await pumpPage(tester, fake);
-      // 详情里的"连接方式"那一行：值形如「直连 · 对端 …」。
-      expect(find.textContaining('直连 · 对端'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('pairingDetailsToggle')));
-      await tester.pumpAndSettle();
-
-      // 收起后那些行不再占屏幕（卡片标题还在，所以断言的是行里的值）。
-      expect(find.textContaining('直连 · 对端'), findsNothing);
-      expect(find.text('身份来源'), findsNothing);
-      expectKey('pairingStaticInfo');
+      expectNoKey('pairingStaticInfo');
+      expectNoKey('pairingDetailsToggle');
+      expect(find.text('详情'), findsNothing);
+      // 连接方式在分段控件上，目标是列表里「已选」那一行，身份是行里的小字。
+      expect(find.text('直连'), findsWidgets);
+      expect(find.text('192.168.1.20:7812'), findsOneWidget);
+      expect(find.text('已选'), findsOneWidget);
+      expect(find.text('首次连上后自动记住对端证书'), findsOneWidget);
     });
   });
 
-  group('信令服务器列表（选择器 + 手填覆盖）', () {
+  group('信令服务器列表（唯一的目标来源）', () {
     Future<FakePairingGateway> pumpWithServers(
       WidgetTester tester,
       SignalingServersController servers,
@@ -731,7 +741,8 @@ void main() {
       return fake;
     }
 
-    testWidgets('列表列出/选择/删除：选中会写回服务器框，删除二次确认', (WidgetTester tester) async {
+    testWidgets('列表列出/选择/删除：选中项就是这次要连的那台，删除二次确认',
+        (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 1400));
       final SignalingServersController servers = await loadedSignalingServers(
         list: SignalingServerList(
@@ -745,15 +756,8 @@ void main() {
 
       await tester.tap(find.byKey(Key('pairingSignalingServerSelect-${kPinnedServer.addr}')));
       await tester.pumpAndSettle();
-      expect(servers.selectedAddress, kPinnedServer.addr);
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
-            .controller!
-            .text,
-        kPinnedServer.addr,
-        reason: '选中的那台要写回服务器框：列表与手填框说的是同一件事',
-      );
+      expect(servers.selectedAddress, kPinnedServer.addr,
+          reason: '选中项就是这次要连的那台（手填服务器那一格已删，列表是唯一来源）');
 
       await tester.tap(find.byKey(Key('pairingSignalingServerDelete-${kPinlessServer.addr}')));
       await tester.pumpAndSettle();
@@ -802,7 +806,8 @@ void main() {
       servers.dispose();
     });
 
-    testWidgets('端点配置里的 pins 只是建议值：同址但列表里没有该条目 → 不发请求', (WidgetTester tester) async {
+    testWidgets('端点配置里的 pins 只是建议值：串里指同一台但列表里没有 → 不发请求',
+        (WidgetTester tester) async {
       // 2026-12-08 口径：身份只来自「列表条目自带的 pin」或「签名 manifest 为同一地址签的那条」。
       // 未签名的 endpoint.json pins 只是建议值——旧实现会拿它去连（这就是这条用例的由来）。
       useFixedWindow(tester, const Size(1200, 1400));
@@ -834,26 +839,19 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pairingModeSignaling')));
       await tester.pumpAndSettle();
-      // 服务器框已被端点层预填成同一台；列表里没有它。
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
-            .controller!
-            .text,
-        'signal.aisvr.asia:3443',
-      );
+      // 端点层不再预填任何输入框：它是配置下发，不是"可以连的那台"。
       expect(servers.list.isEmpty, isTrue);
 
-      await tester.enterText(
-          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')),
+          'A1B2C3D4@signal.aisvr.asia:3443');
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
 
-      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
+      expect(find.textContaining('不在列表里'), findsOneWidget);
       expect(fake.signalingRequests, isEmpty, reason: '未签名的端点层 pins 不许当身份');
     });
 
-    testWidgets('手填「码@主机:端口」覆盖选择，但 pin 仍须来自某处（没有就拒绝）',
+    testWidgets('「码@主机:端口」指向列表里那台：选中它并用它的 pin 发送',
         (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 1400));
       final SignalingServersController servers = await loadedSignalingServers(
@@ -861,22 +859,15 @@ void main() {
       );
       final FakePairingGateway fake = await pumpWithServers(tester, servers);
 
-      await tester.enterText(
-          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4@other.example.com:9443');
+      await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')),
+          'A1B2C3D4@${kPinnedServer.addr}');
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
 
-      // 手填优先：服务器框被串里那台覆盖。
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
-            .controller!
-            .text,
-        'other.example.com:9443',
-      );
-      // 那台不在列表里、也没有运维下发的 pin → 拒绝，不拿别人的 pin 去校验。
-      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
-      expect(fake.signalingRequests, isEmpty);
+      // 目标仍是列表条目：串里的地址只是"指向哪一台"，身份与 lookup 用的都是它。
+      expect(servers.selectedAddress, kPinnedServer.addr);
+      expect(fake.signalingRequests, hasLength(1));
+      expect(fake.signalingRequests.single.serverPin, kPinnedServer.pin);
       servers.dispose();
     });
   });
