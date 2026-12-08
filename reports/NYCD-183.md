@@ -81,7 +81,7 @@ trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们�
 | 项 | 命令 | 结果 |
 |---|---|---|
 | Android 单测 | `./gradlew --init-script ~/.capy/work/NYCD-183/build-root.gradle :app:testDebugUnitTest --rerun-tasks`（构建输出在 `D:/CapyData/build/nycd183`，不在主工作区） | **1060 / 0 / 3**（基线 1050/0/3。新增 14 条：`ServerBookTest` 12→20、`ServerListModelTest` 9→15；另删掉 4 条随 `ServerIdentity.typedValue` 一起作废的归属用例） |
-| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 c344e184998a05e4653c53a8264f00d7dd1bfc6709743cb1fd688ff5fba0c5f1`（**没有装到任何手机上**） |
+| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 9fb7881bea6726553631f8e9dd63c460d0073dca861364068ce3b55f61e71a56`（**没有装到任何手机上**） |
 | 门禁 | `python tools/ci/runall.py` | **10/10 PASS**（dup 那行是 yellow，见下） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44** |
 | dup | 同上门禁行 | `20802/1391853`（1.49%），cap `20878`，**headroom 76**，`input_digest 8abedaabad3e`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
@@ -131,29 +131,26 @@ trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们�
 
 ## Needs
 
-1. **要不要删掉已经不可达的 TOFU 代码（建议单独开卡）**：本卡把判据补成「没有身份就不连」之后，
-   `SignalingTrust.Tofu` / `ServerIdentity.Decision.Tofu` / `recordTofu` / `promptIdentityChange` /
-   `ServerBook.withPin` 在**信令这条路线上**没有任何入口能走到。留着它们不改变行为（生产路径不会
-   构造 Tofu），但符合 CREW「能删就删」的做法是删掉；那要连 `ServerIdentity`（含它 15 条按地址
-   隔离的安全回归用例：`ServerIdentityTest` 10 条 + `PinByAddressTest` 5 条）与 `SignalingTofuTest`
-   的真实 TLS 用例一起处理，属于"改安全模型"，不是本卡的"补列表判据"。请裁决：**单独开卡删**（建议）
-   / 保持现状并在下批标注 / 本卡内删（会动到 3 个测试文件，本卡测试数字要重算）。
-2. **三端还有两处口径不一致，本卡只报告不改**：
-   - **身份来源**：桌面 `_signalingPinFor`（`pairing_page.dart:336`）除了列表与 `signaling.json` 的建议值，
-     还接受**端点层 pins**（未签名的 `endpoint.json`，仅在地址与解析出的端点相同、且 `_serverPins` 非空时）；
-     Android 只认「列表条目自带的 pin」与「**签名 manifest** 为同一地址签的那条」——
-     这是 Android `docs/pin-manifest.md` 与 NYCD-143/144 定的口径（未签名配置不能当身份源）。
-     若 Captain 要求两端一致，需要先定「端点层 pins 算不算可信」，那会动 Android 的信任层文档。
-   - **拒绝文案**：桌面是「这台服务器没有 pin，无法校验服务端身份，**不能使用**」，Android 按任务书
-     原句（「…无法校验服务端身份」）。要统一的话给我一句定稿，我改常量（只有一个常量，一行）。
-3. **被控端**：Android 这一端**没有**被控端实现（`ConnectScreen.Capability.ANDROID` 里
-   `controlledDirect/controlledSignaling=false`，页面只写「本端暂不支持」），所以「选中即注册」
-   在 Android 无落点；我做的只是让被控端页显示**同一份**列表结论。桌面两端的注册路径在别的线程。
-4. **真机**：按任务书与 2026-12-04 用户口径，**没有碰任何手机**，也没用模拟器/截图。
-   `DEFERRED: 真机复验` —— 三步验法（用户自己点）：
-   （a）装 `app-debug.apk`（sha256 见上），开连接页 → 服务器按钮应显示「100.27.204.28:8443（建议） · 点这里保存」；
-   （b）「添加服务器…」输入一个坏 pin（如 `abc`）→ 点保存 → 对话框**不关**、字段下红字说 64 位十六进制；
-   （c）存一台没有 pin 的 → 行上「缺 pin，不能使用」，点它出现「这台服务器没有 pin，无法校验服务端身份」，且连不上。
+**三处已由 Captain 于 2026-12-08 裁决，本卡无待决项。**
+
+1. **不可达的 TOFU 代码**：裁决「**单独开卡删，本卡不动**」——删它要连 `ServerIdentity` 与 15 条按地址
+   隔离的安全回归用例一起动，属于改安全模型，混进来会让本卡的测试数字失去可比性。Captain 已另开卡。
+   本卡只在 `buildTrust` 留了一行注释说明「信令路径上 Tofu 不可达」。
+2. **身份来源**：裁决「**以 Android 的口径为准，桌面改过来**」——身份只来自①列表条目自带的 pin
+   （用户确认过）或②签名 manifest 为同一地址签的那条；未签名的 `signaling.json` / `endpoint.json`
+   只作建议值、**不作身份源**。Android 一行未改（`identityPin` 本来就只认这两个来源）。
+3. **拒绝文案**：裁决「用桌面那句」，已统一为
+   `这台服务器没有 pin，无法校验服务端身份，不能使用`（`ServerListModel.PIN_MISSING_REFUSAL`，
+   全模块唯一常量；改完重跑：单测 1060/0/3、门禁 10/10、selftest 44/44 全绿）。
+4. **被控端**：Captain 确认 `controlledSignaling=false` 是既有事实，不为它造落点；被控页显示
+   同一份列表结论即可（本卡已做）。
+5. **真机**：`DEFERRED` 保留，Captain 不去碰手机；三步验法见下（用户自己点）。
+
+### 留给用户的三步真机验法（DEFERRED）
+
+（a）装 `app-debug.apk`（sha256 见上），开连接页 → 服务器按钮应显示「100.27.204.28:8443（建议） · 点这里保存」；
+（b）「添加服务器…」输入坏 pin（如 `abc`）→ 点保存 → 对话框**不关**、字段下红字说 64 位十六进制；
+（c）存一台没有 pin 的 → 行上「缺 pin，不能使用」，点它出现「这台服务器没有 pin，无法校验服务端身份，不能使用」，且连不上。
 
 ## Cost
 

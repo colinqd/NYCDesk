@@ -31,8 +31,12 @@ object ServerListModel {
     const val PIN_FIXED_TEXT = "已固定服务端身份"
     const val PIN_MISSING_TEXT = "缺 pin，不能使用"
 
-    /** 选中一台没有 pin 的服务器时给用户的那句话：说清缺什么、后果是什么。 */
-    const val PIN_MISSING_REFUSAL = "这台服务器没有 pin，无法校验服务端身份"
+    /**
+     * 没有 pin 的那台不能使用时给用户的那句话：说清缺什么、后果是什么。
+     *
+     * 措辞与桌面端统一（Captain 2026-12-08 定稿）：三端同一句，谁都不许各写一套。
+     */
+    const val PIN_MISSING_REFUSAL = "这台服务器没有 pin，无法校验服务端身份，不能使用"
 
     /**
      * 列表中的一行。
