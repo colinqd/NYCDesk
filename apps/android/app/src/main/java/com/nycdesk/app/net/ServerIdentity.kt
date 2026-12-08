@@ -1,14 +1,15 @@
 package com.nycdesk.app.net
 
 /**
- * 信令服务器的身份从哪来（方案 §P0：`手填 pin > 签名 manifest > TOFU`）。
+ * 信令服务器的身份从哪来（方案 §P0；NYCD-183 起 pin 属于服务器列表的每一条）。
  *
  * 这条判定单独成对象而不是写在 Activity 里，是因为它决定的是**安全语义**：
  * 判成 Pinned 就严格拒绝，判成 Tofu 就首次接受。UI 层只该搬值，不该做这个判断。
  *
  * 三条规则各自的理由：
- *   1. **手填优先**：用户改 pin 的唯一目的就是覆盖配置（换服务器、轮换中的新 pin、
- *      自建服务器自签证书）。悄悄与配置层合并会让「我明明填了」变成一句空话。
+ *   1. **列表里那一条的 pin 优先**：用户在服务器列表里为一台机器配的 pin 就是他的显式指令
+ *      （换服务器、轮换中的新 pin、自建服务器自签证书），必须压过 manifest。
+ *      NYCD-183 之前这个值来自「高级」里一个不分地址的输入框，那个框已经删掉。
  *   2. **任何一个身份只对它自己的地址有效**（[Identity.addr]）。这是旧实现最贵的一个坑：
  *      pin 与地址分开流传，于是配置里**任意一台**的 pin 都会拿去校验你**实际要连的**那台，
  *      报出来的却是 `TLS_PIN_MISMATCH` —— 用户看到的是「你配置的 pin 不对」，而他根本没为
@@ -23,7 +24,7 @@ object ServerIdentity {
 
     /** 判定的来源，只用于日志/界面说明，不参与判定。 */
     enum class Source(val label: String) {
-        TYPED("手填 pin"),
+        TYPED("列表里的 pin"),
         MANIFEST("签名 manifest"),
         TOFU("本机记录（TOFU）"),
         FIRST_USE("首次信任（TOFU）"),
@@ -49,11 +50,11 @@ object ServerIdentity {
 
     /**
      * @param targetAddr 这次要连的 `host:port`
-     * @param typedPin 用户在「高级」里手填、**且归属于 [targetAddr]** 的 pin；见 [typedValue]
+     * @param typedPin 服务器列表里**这条记录**自带的 pin（`null` = 这台没有配身份）
      * @param trusted 候选身份（每条自带地址；可以是 0 条）
      * @param knownTofuPin 本机为 [targetAddr] 记下的身份（没有记录则 null）
      *
-     * @throws IllegalArgumentException 手填的 pin 不是 64 位 hex（调用方直接把 message 给用户看）
+     * @throws IllegalArgumentException 配的 pin 不是 64 位 hex（调用方直接把 message 给用户看）
      */
     fun decide(
         targetAddr: String,
@@ -62,7 +63,7 @@ object ServerIdentity {
         knownTofuPin: String?,
     ): Decision {
         val typed = typedPin?.trim().orEmpty()
-        if (typed.isNotEmpty()) return Decision.Pinned(listOf(TlsPin.normalizePin(typed)), Source.TYPED, "pin 框")
+        if (typed.isNotEmpty()) return Decision.Pinned(listOf(TlsPin.normalizePin(typed)), Source.TYPED, "服务器列表")
 
         // 地址维度就是这一行：别的地址的身份不是这台的身份。
         // 没有它，配置里列了任意一台，它的 pin 就会去校验你实际要连的那台（NYCD-143）。
@@ -72,20 +73,6 @@ object ServerIdentity {
             return Decision.Pinned(match.pins.map { TlsPin.normalizePin(it) }, Source.MANIFEST, match.sourceLabel)
         }
         return Decision.Tofu(knownTofuPin?.let { TlsPin.normalizePin(it) }, "本机记录")
-    }
-
-    /**
-     * pin 框里的一个值能不能用于这个地址。
-     *
-     * 值可能**带着归属地址**（配置层预填、intent 带进来的），也可能没有（用户手敲——他刚刚
-     * 就是为眼前这个地址敲的）。归属不是本次地址的值**一律不算数**：旧实现不看归属，
-     * 于是「预填了另一台的 pin」等价于「用户填了一条错的 pin」。
-     */
-    fun typedValue(text: String?, boundAddr: String?, targetAddr: String): String? {
-        val value = text?.trim().orEmpty()
-        if (value.isEmpty()) return null
-        if (boundAddr == null || boundAddr == targetAddr) return value
-        return null
     }
 
     /**
