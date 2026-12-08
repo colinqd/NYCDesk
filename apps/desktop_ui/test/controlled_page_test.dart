@@ -1109,9 +1109,9 @@ void main() {
 
     // 2026-12-08：被控端页与主控端页各画一份同样的设备信息，用户没法判断哪一份权威，
     // 于是整张卡搬到设置页「通用 → 设备信息」。
-    expect(find.byKey(const Key('controlledIdentityCard')), findsNothing);
-    expect(find.byKey(const Key('controlledIdentityDeviceId')), findsNothing);
-    expect(find.byKey(const Key('controlledIdentityFingerprint')), findsNothing);
+    expectNoKey('controlledIdentityCard');
+    expectNoKey('controlledIdentityDeviceId');
+    expectNoKey('controlledIdentityFingerprint');
     expect(find.text('设备 ID'), findsNothing);
     expect(find.textContaining('密钥容器'), findsNothing);
     controller.dispose();
