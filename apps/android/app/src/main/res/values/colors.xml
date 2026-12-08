@@ -1,5 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 由 tools/icons/make_icons.py 生成，不要手改（颜色取自 UiPalette.SINK）。 -->
 <resources>
+    <!-- 由 tools/icons/make_icons.py 生成，不要手改（颜色取自 UiPalette.SINK）。 -->
     <color name="ic_launcher_background">#0D1117</color>
+
+    <!--
+      ycdesk 设计令牌（`D:/CapyData/work/briefs/nycd-ui-ycdesk-spec.md` §1）。
+      页面代码**只准**从这里取色：写死十六进制的页面会与桌面端同形不同色，下一次调色又得翻一遍布局。
+      会话内浮层（视频上的底栏 / 面板）仍走 `UiPalette`（深色半透明，压在画面上），
+      那一套不是这一套：它们的底色是「远端画面」，不是页面底。
+    -->
+    <color name="nyc_primary">#4A6CF7</color>
+    <color name="nyc_primary_dark">#3B5DE7</color>
+    <color name="nyc_primary_soft">#EEF1FE</color>
+    <color name="nyc_accent">#6C5CE7</color>
+    <color name="nyc_success">#00B894</color>
+    <color name="nyc_danger">#E17055</color>
+    <color name="nyc_warning">#FDCB6E</color>
+
+    <color name="nyc_bg">#F0F2F5</color>
+    <color name="nyc_surface">#FFFFFF</color>
+    <color name="nyc_rail">#1E2746</color>
+    <color name="nyc_rail_hover">#293358</color>
+    <color name="nyc_rail_ink">#9BA4C4</color>
+
+    <color name="nyc_border">#E8ECF1</color>
+    <color name="nyc_stroke">#E2E8F0</color>
+    <color name="nyc_input">#F7F8FA</color>
+
+    <color name="nyc_text">#2D3748</color>
+    <color name="nyc_text_muted">#718096</color>
+    <color name="nyc_text_weak">#A0AEC0</color>
+
+    <!-- 日志盒：机器说的话压在浅色页面上，深底让每一行都读得清（与远端画面那套浮层无关）。 -->
+    <color name="nyc_log_bg">#161B22</color>
+    <color name="nyc_log_ink">#E6EDF3</color>
 </resources>
