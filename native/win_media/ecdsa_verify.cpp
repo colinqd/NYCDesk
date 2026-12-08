@@ -32,6 +32,8 @@
 #include <cstring>
 #include <vector>
 
+#include "nycdesk/crypto/p256_spki.hpp"
+
 namespace nycdesk {
 namespace platform {
 namespace {
@@ -138,38 +140,13 @@ bool ToRawSignature(const std::uint8_t* der, const DerSignatureParts& parts,
   return true;
 }
 
-// P-256 SubjectPublicKeyInfo 的固定前缀（DER 逐字节）。
-//
-// 为什么按固定前缀严格匹配，而不是通用 ASN.1 解析：
-//   实测（native/win_media/tests/ecdsa_verify_test.cpp 的 DBG 分支，见本轮报告）
-//   `CryptDecodeObjectEx(X509_PUBLIC_KEY_INFO)` 对这份 91 字节的 ECC SPKI 返回
-//   0x8009310B（CRYPT_E_ASN1_BADTAG）——CryptoAPI 的公钥信息解码对 ECC 形态支持的
-//   范围不可依赖。契约（docs/pin-manifest.md §1.1/§5）只接受 **P-256 + 未压缩点**，
-//   而这个形态的 DER 前缀是唯一确定的：
-//     30 59                      SEQUENCE, 89 字节
-//       30 13                    AlgorithmIdentifier, 19 字节
-//         06 07 2A8648CE3D0201    OID 1.2.840.10045.2.1 (id-ecPublicKey)
-//         06 08 2A8648CE3D030107  OID 1.2.840.10045.3.1.7 (prime256v1)
-//       03 42 00                 BIT STRING, 66 字节, 0 个未用位
-//         04 || X || Y           SEC1 未压缩点
-//   于是"解析"退化成一个可以逐字节断言的匹配：不匹配就 kBadParams，**不猜**。
-//   Go 侧的 x509.MarshalPKIXPublicKey 产出的正是这段字节（对拍向量已固定住）。
-constexpr std::uint8_t kP256SpkiPrefix[] = {
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02,
-    0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
-    0x03, 0x42, 0x00,
-};
-constexpr std::size_t kP256SpkiBytes = sizeof(kP256SpkiPrefix) + 1 + 2 * kP256CoordinateBytes;
-
-bool LooksLikeP256Spki(const std::uint8_t* spki, std::size_t spki_len) {
-  return spki != nullptr && spki_len == kP256SpkiBytes &&
-         std::memcmp(spki, kP256SpkiPrefix, sizeof(kP256SpkiPrefix)) == 0 &&
-         spki[sizeof(kP256SpkiPrefix)] == 0x04;
-}
-
+// SPKI → CNG 的 BCRYPT_ECCKEY_BLOB。前缀的字节是契约（crypto/p256_spki.hpp）。
+// 为什么不用 `CryptDecodeObjectEx(X509_PUBLIC_KEY_INFO)`：实测（ecdsa_verify_test.cpp 的
+// DBG 分支）它对这份 91 字节的 ECC SPKI 返回 0x8009310B（CRYPT_E_ASN1_BADTAG）——CryptoAPI
+// 的公钥信息解码对 ECC 形态的支持范围不可依赖，所以"解析"退化成一个可逐字节断言的匹配。
 bool ImportPublicKey(const std::uint8_t* spki, std::size_t spki_len, BCRYPT_KEY_HANDLE* key,
                      BCRYPT_ALG_HANDLE* algorithm) {
-  if (!LooksLikeP256Spki(spki, spki_len)) {
+  if (!crypto::LooksLikeP256Spki(spki, spki_len)) {
     return false;
   }
   BCRYPT_ECCKEY_BLOB header{};
@@ -177,7 +154,7 @@ bool ImportPublicKey(const std::uint8_t* spki, std::size_t spki_len, BCRYPT_KEY_
   header.cbKey = static_cast<ULONG>(kP256CoordinateBytes);
   std::vector<std::uint8_t> blob(sizeof(header) + 2 * kP256CoordinateBytes);
   std::memcpy(blob.data(), &header, sizeof(header));
-  std::memcpy(blob.data() + sizeof(header), spki + sizeof(kP256SpkiPrefix) + 1,
+  std::memcpy(blob.data() + sizeof(header), spki + sizeof(crypto::kP256SpkiPrefix) + 1,
               2 * kP256CoordinateBytes);
   if (!StatusOk(::BCryptOpenAlgorithmProvider(algorithm, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0))) {
     return false;
@@ -246,7 +223,7 @@ EcdsaVerdict VerifyEcdsaP256Signature(const std::uint8_t* der_signature, std::si
   if (der_signature == nullptr || digest32 == nullptr || signature_len == 0) {
     return EcdsaVerdict::kBadParams;  // 参数错必须先于编码规则判：空指针不是"签名不对"
   }
-  if (!LooksLikeP256Spki(spki, spki_len)) {
+  if (!crypto::LooksLikeP256Spki(spki, spki_len)) {
     // 公钥形态先判：它是**配置**错误（调用方给错了 key），与"签名不对"是两回事，
     // 两种错误同时出现时也稳定落在这个分类上，测试与日志才有可预期的口径。
     return EcdsaVerdict::kBadParams;

@@ -188,6 +188,28 @@ bool HostInstanceTestProfileBlocked(const HostInstanceRequest& request,
 // 进程创建时间（与 HostInstanceOwner::start_time 同一口径）；取不到返回 0。
 std::uint64_t ProcessStartTime(int pid);
 
+// 拿到锁之后的最后一段：默认可执行路径 → 二进制事实 → 收尾（查前任记录 / 写自己 / 出结果）。
+// 两端逐字相同，差别只有「文件大小与修改时间怎么取」（Windows 用句柄信息，POSIX 用 stat），
+// 所以由平台把 exe_facts 交进来。这几项里任何一项漏填，接管都会静默退化成"新启动"。
+//
+// 为什么是 inline 定义在头里而不是 common 的 .cpp：common 至今不直接引用平台符号
+// （CompleteHostInstanceAcquisition 的存活判定也是由调用方传进来的），把它放进归档会让
+// 「只链 common、不带平台实现」的测试目标缺符号 —— 实测 nycdesk_tests.exe 链接失败。
+// 头里的 inline 只在使用它的平台 TU 里实例化，依赖方向不变。
+inline HostInstanceResult FinishHostInstanceAcquisition(
+    const HostInstanceRequest& request, const std::string& scope_key, int pid,
+    void (*exe_facts)(const std::string&, std::uint64_t*, std::uint64_t*)) {
+  HostInstanceRequest effective = request;
+  if (effective.exe_path.empty()) {
+    effective.exe_path = SelfExecutablePath();
+  }
+  std::uint64_t exe_size = 0;
+  std::uint64_t exe_mtime_ms = 0;
+  exe_facts(effective.exe_path, &exe_size, &exe_mtime_ms);
+  return CompleteHostInstanceAcquisition(effective, scope_key, pid, ProcessStartTime(pid), exe_size,
+                                         exe_mtime_ms, &HostInstanceProcessMatches);
+}
+
 // RAII：函数任何一条返回路径都放锁。空对象（没取到锁）什么也不做。
 class HostInstanceGuard {
  public:

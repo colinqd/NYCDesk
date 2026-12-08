@@ -17,6 +17,7 @@
 
 #include "win_text.hpp"
 
+#include "nycdesk/crypto/p256_spki.hpp"
 #include "nycdesk/platform/app_data_directory.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -45,7 +46,6 @@ constexpr const char* kIdEcPublicKeyOid = "1.2.840.10045.2.1";
 constexpr const char* kPrime256v1Oid = "1.2.840.10045.3.1.7";
 constexpr std::size_t kP256CoordinateBytes = 32;
 constexpr std::size_t kP256PublicBlobBytes = sizeof(BCRYPT_ECCKEY_BLOB) + 2 * kP256CoordinateBytes;
-constexpr std::size_t kP256SpkiBytes = 91;
 
 // CNG 的 NTSTATUS/SECURITY_STATUS 都是 32 位长整型，失败为负。不用 SUCCEEDED()
 // 宏是因为它在不同 SDK 上对 NTE_* 的判定口径不一致；只判符号位反而与文档一致。
@@ -184,7 +184,7 @@ bool EncodePublicKeySpki(const std::vector<std::uint8_t>& ecc_public_blob,
     return false;
   }
   spki->resize(spki_length);
-  if (spki->size() != kP256SpkiBytes) {
+  if (spki->size() != crypto::kP256SpkiBytes) {
     *error = "SPKI 长度不是 P-256 的 91 字节";
     return false;
   }

@@ -35,8 +35,11 @@ using mf_detail::ComPtr;
 constexpr std::uint32_t kAacProfileLc = 0x29;  // AAC-LC（HE-AAC v1/v2 的取值是 0x2B/0x5B）
 constexpr const char* kTag = "audio_encoder";
 
-// AAC 编码器的输出类型（PCM → AAC）。
-Status MakeAacInputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* out) {
+// PCM 输入与 AAC 输出两个媒体类型的骨架相同：主类型 + 子类型 + 声道 + 采样率 + 位深。
+// 骨架各写一遍的代价不只是行数 —— 漏掉一条属性时 MF 会接受这个类型，然后把错推到协商
+// 阶段（表现为"编码器起来了、格式不是想要的"），所以只在下面写一次。
+Status MakeAudioBaseType(const AudioEncoderConfig& config, const GUID& subtype,
+                         ComPtr<IMFMediaType>* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -46,7 +49,7 @@ Status MakeAacInputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* 
     hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
   }
   if (SUCCEEDED(hr)) {
-    hr = type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+    hr = type->SetGUID(MF_MT_SUBTYPE, subtype);
   }
   if (SUCCEEDED(hr)) {
     hr = type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, config.channels);
@@ -56,17 +59,6 @@ Status MakeAacInputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* 
   }
   if (SUCCEEDED(hr)) {
     hr = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT,
-                         static_cast<UINT32>(config.channels) * 2u);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                         static_cast<UINT32>(config.sample_rate) * config.channels * 2u);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
   }
   if (FAILED(hr)) {
     return mf_detail::FromHr(hr);
@@ -75,42 +67,38 @@ Status MakeAacInputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* 
   return Status::Ok;
 }
 
+// AAC 编码器的输入类型（PCM → AAC）。
+Status MakeAacInputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* out) {
+  const Status made = MakeAudioBaseType(config, MFAudioFormat_PCM, out);
+  if (!IsOk(made)) {
+    return made;
+  }
+  HRESULT hr = (*out)->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT,
+                                 static_cast<UINT32>(config.channels) * 2u);
+  if (SUCCEEDED(hr)) {
+    hr = (*out)->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                           static_cast<UINT32>(config.sample_rate) * config.channels * 2u);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = (*out)->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+  }
+  return FAILED(hr) ? mf_detail::FromHr(hr) : Status::Ok;
+}
+
 Status MakeAacOutputType(const AudioEncoderConfig& config, ComPtr<IMFMediaType>* out) {
-  if (out == nullptr) {
-    return Status::InvalidArgument;
+  const Status made = MakeAudioBaseType(config, MFAudioFormat_AAC, out);
+  if (!IsOk(made)) {
+    return made;
   }
-  ComPtr<IMFMediaType> type;
-  HRESULT hr = ::MFCreateMediaType(type.GetAddressOf());
+  HRESULT hr = (*out)->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, config.bitrate_kbps * 1000u / 8u);
   if (SUCCEEDED(hr)) {
-    hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, config.channels);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, config.sample_rate);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, config.bitrate_kbps * 1000u / 8u);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = type->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, kAacProfileLc);
+    hr = (*out)->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, kAacProfileLc);
   }
   if (SUCCEEDED(hr)) {
     // payload type = 0 → raw AAC（1 = ADTS）。见文件头为什么选 raw。
-    hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+    hr = (*out)->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
   }
-  if (FAILED(hr)) {
-    return mf_detail::FromHr(hr);
-  }
-  *out = type;
-  return Status::Ok;
+  return FAILED(hr) ? mf_detail::FromHr(hr) : Status::Ok;
 }
 
 class MfAacEncoder final : public AudioEncoder {

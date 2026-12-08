@@ -27,6 +27,8 @@
 #include <system_error>
 #include <vector>
 #include "check.hpp"
+#include "ffi_status_contract.hpp"
+#include "nycdesk/crypto/p256_spki.hpp"
 
 namespace {
 
@@ -434,25 +436,7 @@ int main() {
   //     /W4 默认不打开 C4061/C4062（switch 未覆盖枚举值），所以「Status 加了值、
   //     ToFfi 没跟上」在 Windows 构建里不会自己红 —— 那次 P0 就是这么只红在 Linux 的。
   //     表从 ffi_status.hpp 取，不在这里另写一份清单。
-  {
-    using nycdesk::Status;
-    using nycdesk::ffi::kStatusValueCount;
-    using nycdesk::ffi::kUnmappedStatus;
-    using nycdesk::ffi::StatusToFfi;
-    for (int value = 0; value < kStatusValueCount; ++value) {
-      const std::int32_t code = StatusToFfi(static_cast<Status>(value));
-      CHECK(code != kUnmappedStatus);
-      CHECK(code <= NYCDESK_OK);
-    }
-    CHECK(StatusToFfi(Status::AccessDenied) == NYCDESK_ERR_ACCESS_DENIED);
-    CHECK(StatusToFfi(Status::AlreadyExists) == NYCDESK_ERR_ALREADY_EXISTS);
-    CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_INTERNAL);
-    CHECK(NYCDESK_ERR_ALREADY_EXISTS != NYCDESK_ERR_INTERNAL);
-    CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_ALREADY_EXISTS);
-    CHECK(StatusToFfi(Status::NotFound) == NYCDESK_ERR_NOT_FOUND);
-    CHECK(StatusToFfi(Status::IoError) == NYCDESK_ERR_IO);
-    CHECK(StatusToFfi(Status::PinMismatch) == NYCDESK_ERR_TLS_PIN_MISMATCH);
-  }
+  nycdesk::test_support::CheckFfiStatusContract();
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
   //     正例（Go 侧签名通过）在 ecdsa_verify_test 里用跨语言向量验；这里只证明
@@ -469,11 +453,9 @@ int main() {
     CHECK(nycdesk_verify_ecdsa_p256(signature, sizeof(signature), digest, spki, sizeof(spki)) ==
           NYCDESK_ERR_INVALID_ARGUMENT);
     // 公钥前缀正确、签名是垃圾 DER → AUTH（安全拒绝，与"参数错"分开）。
-    const std::uint8_t prefix[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86,
-                                   0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
-                                   0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
-                                   0x42, 0x00, 0x04};
-    std::memcpy(spki, prefix, sizeof(prefix));
+    // 前缀从契约头取，不在这里另抄一份字节：两边一起抄错时断言照样绿。
+    std::memcpy(spki, nycdesk::crypto::kP256SpkiPrefix, sizeof(nycdesk::crypto::kP256SpkiPrefix));
+    spki[sizeof(nycdesk::crypto::kP256SpkiPrefix)] = 0x04;
     CHECK(nycdesk_verify_ecdsa_p256(signature, sizeof(signature), digest, spki, sizeof(spki)) ==
           NYCDESK_ERR_AUTH);
   }
