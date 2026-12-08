@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8683608c0c518ba0",
-          "value": 20676,
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "b2aa2cb3cd9109ff",
+          "value": 20687,
+          "why": "merge NYCD-177 controlled copy"
         },
         "abs_headroom": {
-          "digest": "00328ce57bbc14b3",
-          "value": 286,
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "7acc684a848a9b95",
+          "value": 335,
+          "why": "merge NYCD-177 controlled copy"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "956e96320245b2a4",
-          "value": 20390,
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "4c792722dbae35aa",
+          "value": 20352,
+          "why": "merge NYCD-177 controlled copy"
         },
         "files": {
-          "digest": "5538e771949ffec1",
-          "value": 950,
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "8a8b2d66735ed03d",
+          "value": 951,
+          "why": "merge NYCD-177 controlled copy"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "fd555263510b2e05",
-          "value": "12400db8d35cf79a0af4340776ec959381ac1684be44dfdd13e9ddc1ec5f3ade",
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "1b95eb9a3aec79dc",
+          "value": "d08ee23b41f27fc051581b58bc620c3a5ff21c610279fe23d6ba8be44999eafb",
+          "why": "merge NYCD-177 controlled copy"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fe8a98942bd21de4",
-          "value": 1378430,
-          "why": "NYCD-176 合并后刷新（阈值未改）"
+          "digest": "768643bfb2bdd4f4",
+          "value": 1379137,
+          "why": "merge NYCD-177 controlled copy"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
