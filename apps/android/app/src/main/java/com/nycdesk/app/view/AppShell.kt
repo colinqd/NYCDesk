@@ -14,7 +14,7 @@ object AppShell {
 
     const val BRAND = "NYCDesk"
 
-    /** 角色选择页的副标题：一句话说清这个 App 的两个角色是什么关系。 */
+    /** 主页的副标题：一句话说清这个 App 的两个角色是什么关系。 */
     const val HERO_SUBTITLE = "在一台设备上控制另一台：主控端发起连接，被控端接受控制。"
 
     /**
@@ -28,11 +28,14 @@ object AppShell {
     /**
      * 四个页面，顺序就是底部导航的顺序。
      *
-     * 角色选择排第一是这次改版的要点：改前首页直接是连接表单，用户先看到一排输入框，
+     * 主页排第一是这次改版的要点：改前首页直接是连接表单，用户先看到一排输入框，
      * 才在卡片上读到自己其实是「主控端」。先选角色，再谈怎么连。
+     *
+     * 这一页的名字用「主页」（NYCD-186，用户 2026-12-08）：它是这个 App 的首页，
+     * 旧名字描述的是页面的作用，不是用户要找的地方。
      */
     enum class Page(val title: String, val navLabel: String) {
-        ROLE("角色选择", "角色选择"),
+        ROLE("主页", "主页"),
         CONTROLLED("被控端", "被控端"),
         CONTROLLER("主控端", "主控端"),
         SETTINGS("设置", "设置"),
@@ -64,7 +67,7 @@ object AppShell {
 
     /** 导航项的 contentDescription：底部只有一两个词，读屏要读出完整的一句。 */
     fun navDescription(page: Page): String = when (page) {
-        Page.ROLE -> "角色选择：选择主控端还是被控端"
+        Page.ROLE -> "主页：选择主控端还是被控端"
         Page.CONTROLLED -> "被控端：允许别人控制这台设备"
         Page.CONTROLLER -> "主控端：控制另一台设备"
         Page.SETTINGS -> "设置：设备、安全、外观与关于"

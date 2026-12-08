@@ -25,7 +25,7 @@ class AppShellTest {
             ),
             AppShell.NAV,
         )
-        assertEquals(listOf("角色选择", "被控端", "主控端", "设置"), AppShell.NAV.map { it.navLabel })
+        assertEquals(listOf("主页", "被控端", "主控端", "设置"), AppShell.NAV.map { it.navLabel })
     }
 
     @Test

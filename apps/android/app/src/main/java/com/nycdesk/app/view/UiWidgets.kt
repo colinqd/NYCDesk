@@ -376,13 +376,24 @@ class Ui(private val ctx: Context) {
         private val ctx: Context,
         private var label: String,
         open: Boolean,
-        private val toggled: ((Boolean) -> Unit)?,
+        toggled: ((Boolean) -> Unit)?,
     ) : LinearLayout(ctx) {
 
         private val header: LinearLayout
         private val titleView: TextView
-        private val chevron: TextView
+
+        /**
+         * 标题行最右那个开关：**文字**「收起 / 展开」，不是三角。
+         *
+         * 原来这里画的是尖角字形（收起/展开各一个），日志盒右侧还并排着「查看全部」「清除」——用户把那个三角
+         * 当成又一个「去别处看」的按钮（NYCD-186 现场）。图标表达不了「就地收起」，文字能；
+         * 而且它自己就是那个「有展开没有收起」的出口。
+         */
+        private val toggle: TextView
         val body: LinearLayout
+
+        /** 状态变化回调（日志盒用它把展开态记进界面偏好）。 */
+        var toggled: ((Boolean) -> Unit)? = toggled
         var isOpen: Boolean = open
             private set
 
@@ -401,14 +412,22 @@ class Ui(private val ctx: Context) {
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_title))
                 setTextColor(ctx.getColor(R.color.nyc_text))
             }
-            chevron = TextView(ctx).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_title))
-                setTextColor(ctx.getColor(R.color.nyc_text_weak))
+            toggle = TextView(ctx).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_small))
+                setTextColor(ctx.getColor(R.color.nyc_primary))
                 gravity = Gravity.CENTER
+                minHeight = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
                 minWidth = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+                setPadding(
+                    ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0,
+                    ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0,
+                )
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { setOpen(!isOpen) }
             }
             header.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            header.addView(chevron)
+            header.addView(toggle)
             addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             body = LinearLayout(ctx).apply { orientation = VERTICAL }
             addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -423,7 +442,8 @@ class Ui(private val ctx: Context) {
         /**
          * 标题行右侧的动作（NYCD-186：日志盒标题行放「查看全部」「清除」）。
          *
-         * 加在展开箭头**左边**：箭头的位置是用户摸熟了的，动作不许把它挤走。
+         * 加在「收起/展开」**左边**：那个开关的位置是固定的，动作不许把它挤走（否则用户
+         * 会在不同页面里找不同的位置）。
          * TextView 自己可点会吃掉点击，不会连带触发展开/收起。
          */
         fun addHeaderAction(text: String, onClick: () -> Unit): TextView {
@@ -442,7 +462,7 @@ class Ui(private val ctx: Context) {
             }
             header.addView(
                 action,
-                header.indexOfChild(chevron),
+                header.indexOfChild(toggle),
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
             )
             return action
@@ -457,8 +477,9 @@ class Ui(private val ctx: Context) {
 
         private fun apply(open: Boolean) {
             body.visibility = if (open) View.VISIBLE else View.GONE
-            chevron.text = if (open) "▾" else "▸"
-            header.contentDescription = (if (open) "收起 " else "展开 ") + label
+            toggle.text = LogBoxActions.toggleLabel(open)
+            toggle.contentDescription = LogBoxActions.toggleLabel(open) + label
+            header.contentDescription = LogBoxActions.toggleLabel(open) + " " + label
         }
     }
 
@@ -505,6 +526,11 @@ class Ui(private val ctx: Context) {
         fun isOpen(): Boolean = box.isOpen
 
         fun setOpen(open: Boolean) = box.setOpen(open)
+
+        /** 展开/收起时回调：调用方拿它把状态记进界面偏好（不新增设置项）。 */
+        fun onToggled(block: (Boolean) -> Unit) {
+            box.toggled = block
+        }
     }
 
     /**
