@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3d8b5c1e72420d3a",
-          "value": 21546,
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "33167bac2de0a943",
+          "value": 21564,
+          "why": "merge NYCD-186 logbox home back"
         },
         "abs_headroom": {
-          "digest": "40510175845988f1",
-          "value": 1000,
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "4d0198f4905a0881",
+          "value": 947,
+          "why": "merge NYCD-186 logbox home back"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "ba522c2912756df2",
-          "value": 20546,
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "3d4e192dd701d24d",
+          "value": 20617,
+          "why": "merge NYCD-186 logbox home back"
         },
         "files": {
-          "digest": "40510175845988f1",
-          "value": 1000,
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "fe675fe7aaee830b",
+          "value": 1001,
+          "why": "merge NYCD-186 logbox home back"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "9130882fcf1af673",
-          "value": "13868fdbdaf5be58505914d05021446d9baeaad75e44249ea79a1b9fe6283460",
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "942dcfd687491774",
+          "value": "9ca860782010d0ce994b9bc23f920de6727b72163faec2362dabf683e8d78ed7",
+          "why": "merge NYCD-186 logbox home back"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d4c0f2e3181957de",
-          "value": 1436400,
-          "why": "merge NYCD-189 desktop cleanup"
+          "digest": "d199c880fa5e904f",
+          "value": 1437631,
+          "why": "merge NYCD-186 logbox home back"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
