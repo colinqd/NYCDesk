@@ -1031,6 +1031,10 @@ void main() {
 
       await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
       await tester.pumpAndSettle();
+      // 2026-12-08：pin 输入框收进「高级」折叠（正常人只填地址），要手填就得先展开。
+      expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
+      await tester.tap(find.byKey(const Key('signalingServerAdvancedPin')));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('signalingServerAddrField')), 'nope');
       await tester.enterText(find.byKey(const Key('signalingServerPinField')), 'abcd');
       await tester.tap(find.byKey(const Key('signalingServerSave')));
@@ -1062,6 +1066,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(servers.list.contains('suggested.example.com:1'), isTrue);
       expect(find.text('建议值 · 还没保存'), findsNothing);
+    });
+
+    testWidgets('内置配置：在这页添加官方服务器，pin 由程序带上（用户看不到 pin 输入框）',
+        (WidgetTester tester) async {
+      // 卡片只从 controller.suggestion 取内置配置（与 main() 读 signaling.json 同一条路），
+      // 所以这条用例钉的是"最后一跳接线"：页面 → 卡片 → 对话框 → 保存后的记录。
+      useFixedWindow(tester, const Size(1200, 2400));
+      final String bundledAddr = 'official.example.com:8443';
+      final String bundledPin = hexPin('aa');
+      final SignalingPageHarness page = await signalingPageHarness(
+        suggestion: SignalingSuggestion(addr: bundledAddr, pin: bundledPin),
+      );
+      addTearDown(page.dispose);
+      final SignalingServersController servers = page.servers;
+      await _pumpPage(tester, page.controller, signalingServers: servers);
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
+      await tester.enterText(find.byKey(const Key('signalingServerAddrField')), bundledAddr);
+      await tester.pump();
+      // 结论行跟着地址走：填上官方地址之后才说"内置配置"，填之前是"还没确认"。
+      expect(find.textContaining('内置配置'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('signalingServerSave')));
+      await tester.pumpAndSettle();
+
+      expect(servers.list.entryFor(bundledAddr)?.pin, bundledPin);
+      expect(servers.canSelect(bundledAddr), isTrue);
     });
   });
 

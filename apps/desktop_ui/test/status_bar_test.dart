@@ -98,7 +98,8 @@ void main() {
       expect(snapshot.linkPhase, LinkPhase.failed);
       expect(snapshot.linkValue, '失败');
       expect(snapshot.linkTone, StatusTone.error);
-      expect(snapshot.linkDetail, contains('服务器证书不匹配'));
+      // 2026-12-08：先给结论「服务器身份变了」，再点名证书与下一步。
+      expect(snapshot.linkDetail, contains('服务器身份变了'));
       expect(snapshot.linkDetail, contains('TLS_PIN_MISMATCH'));
     });
 

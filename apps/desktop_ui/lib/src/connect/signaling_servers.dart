@@ -25,7 +25,7 @@ const int kSignalingServersSchema = 1;
 const int kMaxSignalingServers = 16;
 
 /// 没有 pin 时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
-const String kSignalingMissingPinReason = '这台服务器没有 pin，无法校验服务端身份，不能使用';
+const String kSignalingMissingPinReason = '这台服务器还没确认身份，无法校验服务端身份，不能使用';
 
 final RegExp _kPinShape = RegExp(r'^[0-9a-fA-F]{64}$');
 
@@ -80,8 +80,11 @@ class SignalingServerEntry {
     return trimmed.isEmpty ? addr : trimmed;
   }
 
-  /// 副标题上的 pin 状态（只写"已固定/缺失"，pin 本身不进任何文案）。
-  String get pinStatus => hasPin ? '已固定服务端身份' : '缺 pin，不能使用';
+  /// 副标题上的 pin 状态（只写"已固定/未确认"，pin 本身不进任何文案）。
+  ///
+  /// 2026-12-08 起用「未确认身份」而不是「缺 pin」：用户不该被要求理解 pin 是什么，
+  /// 他只需要知道"这台还没确认过身份，现在不能连"。
+  String get pinStatus => hasPin ? '已固定服务端身份' : '未确认身份，不能使用';
 
   SignalingServerEntry copyWith({String? name, String? addr, String? pin, String? lastUsed}) =>
       SignalingServerEntry(
@@ -127,6 +130,55 @@ class SignalingServerEntry {
       lastUsed: lastUsed is String ? lastUsed : null,
     );
   }
+}
+
+/// 服务端 pin 从哪来。用户不该手打，也不该在没确认的情况下被静默信任。
+enum SignalingPinSource {
+  /// 产物目录 `signaling.json` 的 `addr` 与这一台相同 → 用它签发的 `ca_pin`（官方服务器）。
+  bundled('内置配置'),
+
+  /// 这条记录自己已经存过的 pin（改名字/改无关字段时保留）。
+  saved('已保存'),
+
+  /// 「高级」里手动指定的指纹（高安全场景，可选）。
+  manual('手动指定'),
+
+  /// 三条都没有：能保存，但这台**不可选**，界面标「未确认身份，不能使用」。
+  none('未确认');
+
+  const SignalingPinSource(this.label);
+
+  final String label;
+}
+
+/// 这台服务器该用哪个 pin：`内置配置 → 已保存 → 手填 → 未确认`。
+///
+/// 为什么是这个优先级：内置配置是**发布包**签发的身份（最权威，用户不用管）；
+/// 已保存的是上次确认过的；手填只用于高安全场景的那台新服务器。
+/// 返回的 pin 一律小写；空字符串表示"没确认"。
+(SignalingPinSource, String) resolveSignalingPin({
+  required String addr,
+  String? bundledAddr,
+  String? bundledPin,
+  String? savedPin,
+  String? manualPin,
+}) {
+  final String normalizedAddr = addr.trim().toLowerCase();
+  if (bundledAddr != null &&
+      bundledPin != null &&
+      isValidSignalingPin(bundledPin) &&
+      bundledAddr.trim().toLowerCase() == normalizedAddr) {
+    return (SignalingPinSource.bundled, bundledPin.trim().toLowerCase());
+  }
+  final String saved = (savedPin ?? '').trim().toLowerCase();
+  if (isValidSignalingPin(saved)) {
+    return (SignalingPinSource.saved, saved);
+  }
+  final String manual = (manualPin ?? '').trim().toLowerCase();
+  if (isValidSignalingPin(manual)) {
+    return (SignalingPinSource.manual, manual);
+  }
+  return (SignalingPinSource.none, '');
 }
 
 /// 内置建议值：产物目录 `signaling.json`（地址 + 服务端 pin）在界面上的样子。
