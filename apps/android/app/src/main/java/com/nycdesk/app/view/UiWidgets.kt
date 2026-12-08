@@ -420,6 +420,34 @@ class Ui(private val ctx: Context) {
             titleView.text = text
         }
 
+        /**
+         * 标题行右侧的动作（NYCD-186：日志盒标题行放「查看全部」「清除」）。
+         *
+         * 加在展开箭头**左边**：箭头的位置是用户摸熟了的，动作不许把它挤走。
+         * TextView 自己可点会吃掉点击，不会连带触发展开/收起。
+         */
+        fun addHeaderAction(text: String, onClick: () -> Unit): TextView {
+            val action = TextView(ctx).apply {
+                this.text = text
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_small))
+                setTextColor(ctx.getColor(R.color.nyc_primary))
+                gravity = Gravity.CENTER
+                minHeight = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+                minWidth = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+                setPadding(ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0, ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0)
+                isClickable = true
+                isFocusable = true
+                contentDescription = text
+                setOnClickListener { onClick() }
+            }
+            header.addView(
+                action,
+                header.indexOfChild(chevron),
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+            )
+            return action
+        }
+
         fun setOpen(open: Boolean) {
             if (isOpen == open && body.visibility == (if (open) View.VISIBLE else View.GONE)) return
             isOpen = open
@@ -470,6 +498,9 @@ class Ui(private val ctx: Context) {
         fun setText(text: String) {
             textView.text = text
         }
+
+        /** 标题行右侧的动作（[Collapsible.addHeaderAction]）：日志盒的两个按钮走这里。 */
+        fun addHeaderAction(text: String, onClick: () -> Unit): TextView = box.addHeaderAction(text, onClick)
 
         fun isOpen(): Boolean = box.isOpen
 

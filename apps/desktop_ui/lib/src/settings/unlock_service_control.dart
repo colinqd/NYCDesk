@@ -87,21 +87,27 @@ class UnlockServiceResult {
 List<String> unlockCtlCandidates({
   required String appDirectory,
   Map<String, String>? environment,
-  String exe = 'nycdesk_unlock_ctl.exe',
+  bool? isWindows,
 }) {
+  final bool windows = isWindows ?? Platform.isWindows;
+  final String executable = executableNameFor('nycdesk_unlock_ctl', isWindows: windows);
   final List<String> candidates = executableCandidates(
     appDirectory: appDirectory,
     environment: environment,
     envVariable: 'NYCDESK_UNLOCK_CTL_EXE',
-    executable: exe,
+    executable: executable,
     // 构建树与 portable 包把 ctl 放在 `unlock_service/` 子目录里。
     subdirectory: 'unlock_service',
+    isWindows: windows,
   );
-  final String separator = Platform.pathSeparator;
+  if (!windows) {
+    return candidates;
+  }
+  final String separator = pathSeparatorFor(windows);
   final String? programFiles = (environment ?? Platform.environment)['ProgramFiles'];
   if (programFiles != null && programFiles.trim().isNotEmpty) {
     candidates.add(
-        <String>[programFiles.trim(), 'NYCDesk', 'unlock', exe].join(separator));
+        <String>[programFiles.trim(), 'NYCDesk', 'unlock', executable].join(separator));
   }
   return candidates;
 }
@@ -109,11 +115,19 @@ List<String> unlockCtlCandidates({
 String? resolveUnlockCtl({
   required String appDirectory,
   Map<String, String>? environment,
+  bool? isWindows,
   bool Function(String path)? exists,
+  bool Function(String path)? isExecutable,
 }) =>
     resolveFirstExisting(
-      unlockCtlCandidates(appDirectory: appDirectory, environment: environment),
+      unlockCtlCandidates(
+        appDirectory: appDirectory,
+        environment: environment,
+        isWindows: isWindows,
+      ),
+      isWindows: isWindows,
       exists: exists,
+      isExecutable: isExecutable,
     );
 
 /// 解析 ctl 的单行 JSON。坏 JSON / 缺 `running` 一律 null —— 不猜状态。
@@ -152,9 +166,18 @@ class UnlockServiceControl {
   final Map<String, String> _environment;
   final bool _isWindows;
 
+  /// 给用户看的文件名：Linux 上没有 `.exe`，屏幕上的名字要与真实文件一致。
+  String get _ctlName =>
+      executableNameFor('nycdesk_unlock_ctl', isWindows: _isWindows);
+
   /// ctl 的绝对路径；找不到返回 null（界面据此说「本机没有 ctl」，而不是"服务未安装"）。
   String? get ctlPath =>
-      _ctlPath ?? resolveUnlockCtl(appDirectory: _appDirectory, environment: _environment);
+      _ctlPath ??
+      resolveUnlockCtl(
+        appDirectory: _appDirectory,
+        environment: _environment,
+        isWindows: _isWindows,
+      );
 
   String get _appDirectory => File(Platform.resolvedExecutable).parent.path;
 
@@ -171,7 +194,7 @@ class UnlockServiceControl {
   Future<CommandResult> _run(List<String> tail) async {
     final String? ctl = ctlPath;
     if (ctl == null) {
-      return (code: -1, output: '找不到 nycdesk_unlock_ctl.exe');
+      return (code: -1, output: '找不到 $_ctlName');
     }
     return _commands.run(ctl, tail);
   }
@@ -194,7 +217,7 @@ class UnlockServiceControl {
     if (json == null) {
       return UnlockServiceStatus(
         state: UnlockServiceState.unknown,
-        reason: code == -1 ? '找不到 nycdesk_unlock_ctl.exe' : 'ctl 输出不是 JSON',
+        reason: code == -1 ? '找不到 $_ctlName' : 'ctl 输出不是 JSON',
       );
     }
     if (!available && !running) {

@@ -117,30 +117,97 @@ void main() {
   });
 
   group('宿主可执行文件解析', () {
-    test('环境变量优先，其次同目录，再是上一级（portable 布局）', () {
+    test('Windows：环境变量优先，其次同目录，再是上一级（portable 布局）', () {
       final List<String> candidates = controlledHostCandidates(
         appDirectory: r'C:\pkg\desktop',
         environment: const <String, String>{'NYCDESK_HOST_EXE': r'C:\dev\host.exe'},
+        isWindows: true,
       );
-      expect(candidates.first, r'C:\dev\host.exe');
-      expect(candidates[1], r'C:\pkg\desktop\nycdesk_host.exe');
-      expect(candidates[2], r'C:\pkg\nycdesk_host.exe');
+      expect(candidates, <String>[
+        r'C:\dev\host.exe',
+        r'C:\pkg\desktop\nycdesk_host.exe',
+        r'C:\pkg\nycdesk_host.exe',
+        r'C:\pkg\desktop\bin\nycdesk_host.exe',
+        r'C:\pkg\bin\nycdesk_host.exe',
+      ]);
     });
 
-    test('只返回真实存在的那个；都不存在时返回 null', () {
+    test('Linux：无扩展名，环境变量 → 同目录 → 系统安装目录', () {
+      final List<String> candidates = controlledHostCandidates(
+        appDirectory: '/opt/nycdesk/app',
+        environment: const <String, String>{'NYCDESK_HOST_EXE': '/srv/dev/nycdesk_host'},
+        isWindows: false,
+      );
+      expect(candidates, <String>[
+        '/srv/dev/nycdesk_host',
+        '/opt/nycdesk/app/nycdesk_host',
+        '/usr/local/bin/nycdesk_host',
+        '/usr/bin/nycdesk_host',
+        '/opt/nycdesk/bin/nycdesk_host',
+      ]);
+    });
+
+    test('只返回真实存在的那个；都不存在时返回 null（两个平台各自断言）', () {
       expect(
         resolveControlledHostExecutable(
           appDirectory: r'C:\pkg\desktop',
+          environment: const <String, String>{},
+          isWindows: true,
           exists: (String path) => path == r'C:\pkg\nycdesk_host.exe',
         ),
         r'C:\pkg\nycdesk_host.exe',
       );
       expect(
         resolveControlledHostExecutable(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (String path) => path == '/usr/bin/nycdesk_host',
+          isExecutable: (_) => true,
+        ),
+        '/usr/bin/nycdesk_host',
+      );
+      expect(
+        resolveControlledHostExecutable(
           appDirectory: r'C:\pkg\desktop',
+          environment: const <String, String>{},
+          isWindows: true,
           exists: (_) => false,
         ),
         isNull,
+      );
+      expect(
+        resolveControlledHostExecutable(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (_) => false,
+        ),
+        isNull,
+      );
+    });
+
+    test('Linux：存在但没有可执行位的不算（Process.start 只会给 EACCES）', () {
+      expect(
+        resolveControlledHostExecutable(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (_) => true,
+          isExecutable: (_) => false,
+        ),
+        isNull,
+      );
+      // 同一份"都存在"，只有 /usr/local/bin 那份可执行 → 必须跳过前两条候选。
+      expect(
+        resolveControlledHostExecutable(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (_) => true,
+          isExecutable: (String path) => path == '/usr/local/bin/nycdesk_host',
+        ),
+        '/usr/local/bin/nycdesk_host',
       );
     });
   });

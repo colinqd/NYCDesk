@@ -33,17 +33,24 @@ class SignalingProbeResult {
   final Duration? duration;
 }
 
-/// `nycdesk_client.exe` 的候选路径（与宿主同一套三层规则）。
+/// `nycdesk_client` 的候选路径（与宿主同一套三层规则）。
+///
+/// Linux 上的文件名没有 `.exe`，候选目录是系统目录而不是上一级——与宿主同一个口径，
+/// 否则两件二进制会一个找得到、一个找不到。
 List<String> signalingClientCandidates({
   required String appDirectory,
   Map<String, String>? environment,
-}) =>
-    executableCandidates(
-      appDirectory: appDirectory,
-      environment: environment,
-      envVariable: 'NYCDESK_CLIENT_EXE',
-      executable: 'nycdesk_client.exe',
-    );
+  bool? isWindows,
+}) {
+  final bool windows = isWindows ?? Platform.isWindows;
+  return executableCandidates(
+    appDirectory: appDirectory,
+    environment: environment,
+    envVariable: 'NYCDESK_CLIENT_EXE',
+    executable: executableNameFor('nycdesk_client', isWindows: windows),
+    isWindows: windows,
+  );
+}
 
 /// 用一个必然无效的码做 lookup：收到业务错误 = 链路通。
 Future<SignalingProbeResult> probeSignaling({
@@ -54,19 +61,21 @@ Future<SignalingProbeResult> probeSignaling({
   Future<ProcessResult> Function(List<String> args, Duration timeout)? run,
   String? Function(List<String> candidates)? resolveExecutable,
 }) async {
-  final String separator = Platform.pathSeparator;
+  final bool windows = Platform.isWindows;
+  final String separator = pathSeparatorFor(windows);
+  final String clientName = executableNameFor('nycdesk_client', isWindows: windows);
   final String? executable = resolveExecutable != null
       ? resolveExecutable(signalingClientCandidates(appDirectory: appDirectory))
       : resolveFirstExisting(
           <String>[
             ...signalingClientCandidates(appDirectory: appDirectory),
-            '$appDirectory${separator}bin${separator}nycdesk_client.exe',
+            if (windows) '$appDirectory${separator}bin$separator$clientName',
           ],
         );
   if (executable == null) {
-    return const SignalingProbeResult(
+    return SignalingProbeResult(
       ok: false,
-      summary: '找不到 nycdesk_client.exe，无法自检（它和宿主一起随包分发）',
+      summary: '找不到 $clientName，无法自检（它和宿主一起随包分发）',
     );
   }
   final List<String> args = <String>[
