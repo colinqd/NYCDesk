@@ -1,0 +1,366 @@
+// 信令服务器列表的规则单测（规格 §1 每条规则一个用例），以及真实文件 IO 的落盘/迁移。
+//
+// 这一层就是读写磁盘的那一层，所以这里不拿内存替身测它——替身会把被测对象短路。
+// 每条用例都自带临时目录，结束即删（不留持久状态）。
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_server_memory.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
+
+import 'support/fixtures.dart';
+
+/// 一个合法 pin（测试自己造，不是仓库里的生产值）。
+String pin() => hexPin('ab');
+
+final DateTime t0 = DateTime.utc(2026, 12, 8, 5, 0);
+
+SignalingServerEntry server(String addr, {String? pinText, String? name}) =>
+    SignalingServerEntry(addr: addr, pin: pinText ?? pin(), name: name ?? '');
+
+void main() {
+  group('地址与 pin 的形状', () {
+    test('host:port 合法，缺端口 / 端口越界 / 带 scheme 都不合法', () {
+      expect(isValidSignalingAddress('signal.example.com:8443'), isTrue);
+      expect(isValidSignalingAddress('1.2.3.4:1'), isTrue);
+      expect(isValidSignalingAddress('1.2.3.4:65535'), isTrue);
+      expect(isValidSignalingAddress('1.2.3.4'), isFalse);
+      expect(isValidSignalingAddress('1.2.3.4:0'), isFalse);
+      expect(isValidSignalingAddress('1.2.3.4:65536'), isFalse);
+      expect(isValidSignalingAddress('https://1.2.3.4:8443'), isFalse);
+      expect(isValidSignalingAddress(''), isFalse);
+    });
+
+    test('pin 只认 64 位十六进制，大小写都行', () {
+      expect(isValidSignalingPin(pin()), isTrue);
+      expect(isValidSignalingPin(hexPin('AB').toUpperCase()), isTrue);
+      expect(isValidSignalingPin('abcd'), isFalse);
+      expect(isValidSignalingPin('g' * 64), isFalse);
+      expect(isValidSignalingPin(''), isFalse);
+    });
+  });
+
+  group('显示与可选性', () {
+    test('name 为空时显示 addr；有 name 时显示 name，副标题仍是 addr + pin 状态', () {
+      expect(server('a.example.com:1').title, 'a.example.com:1');
+      expect(server('a.example.com:1', name: '  生产  ').title, '生产');
+      expect(server('a.example.com:1').pinStatus, '已固定服务端身份');
+      expect(const SignalingServerEntry(addr: 'a.example.com:1').pinStatus, '缺 pin，不能使用');
+    });
+
+    test('没有 pin 的条目能被保存，但不能被选中，并给出明确理由', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(const SignalingServerEntry(addr: 'a.example.com:1'), now: t0);
+      expect(list.length, 1, reason: '无 pin 也可以存下来（先记地址，pin 待补）');
+      expect(list.selected, isNull);
+      expect(list.canSelect('a.example.com:1'), isFalse);
+      expect(list.refusalFor('a.example.com:1'), kSignalingMissingPinReason);
+      // select 原样返回：不静默地"选中一个不校验身份的服务器"。
+      expect(list.select('a.example.com:1', now: t0).selected, isNull);
+    });
+
+    test('选中一台有 pin 的：selected 存 addr（不是下标），并刷新最近使用', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('a.example.com:1'), now: t0)
+          .upsert(server('b.example.com:2'), now: t0.add(const Duration(minutes: 1)))
+          .select('a.example.com:1', now: t0.add(const Duration(minutes: 2)));
+      expect(list.selected, 'a.example.com:1');
+      expect(list.selectedEntry?.addr, 'a.example.com:1');
+      expect(list.servers.first.addr, 'a.example.com:1', reason: '刚用过的那台在最上面');
+    });
+  });
+
+  group('顺序与上限', () {
+    test('按 last_used 降序；没有 last_used 的排在有过记录的后面', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('old.example.com:1'), now: t0)
+          .upsert(server('new.example.com:2'), now: t0.add(const Duration(hours: 1)))
+          .upsert(const SignalingServerEntry(addr: 'never.example.com:3', pin: ''), now: t0);
+      expect(list.servers.map((SignalingServerEntry e) => e.addr).toList(), <String>[
+        'new.example.com:2',
+        'old.example.com:1',
+        // 从没用过的 last_used 是 null，排在有过记录的后面。
+        'never.example.com:3',
+      ]);
+    });
+
+    test('最多 16 台：第 17 台进来时丢最久没用的那台', () {
+      SignalingServerList list = SignalingServerList.empty;
+      for (int index = 0; index < kMaxSignalingServers; ++index) {
+        list = list.upsert(server('s$index.example.com:1'), now: t0.add(Duration(minutes: index)));
+      }
+      expect(list.length, kMaxSignalingServers);
+      list = list.upsert(server('extra.example.com:1'), now: t0.add(const Duration(hours: 1)));
+      expect(list.length, kMaxSignalingServers);
+      expect(list.contains('s0.example.com:1'), isFalse, reason: '最久没用的那台被挤掉');
+      expect(list.contains('extra.example.com:1'), isTrue);
+    });
+  });
+
+  group('删除与选中回落', () {
+    test('删掉当前选中项：选中落到表里最近使用的那台', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('older.example.com:1'), now: t0)
+          .upsert(server('newer.example.com:2'), now: t0.add(const Duration(minutes: 5)))
+          .select('newer.example.com:2', now: t0.add(const Duration(minutes: 6)))
+          .remove('newer.example.com:2');
+      expect(list.selected, 'older.example.com:1');
+      expect(list.length, 1);
+    });
+
+    test('删掉非当前项：选中不变', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('a.example.com:1'), now: t0)
+          .upsert(server('b.example.com:2'), now: t0.add(const Duration(minutes: 1)))
+          .select('a.example.com:1', now: t0.add(const Duration(minutes: 2)))
+          .remove('b.example.com:2');
+      expect(list.selected, 'a.example.com:1');
+    });
+
+    test('删到空表：selected = null', () {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('a.example.com:1'), now: t0)
+          .select('a.example.com:1', now: t0)
+          .remove('a.example.com:1');
+      expect(list.isEmpty, isTrue);
+      expect(list.selected, isNull);
+      expect(list.selectedEntry, isNull);
+    });
+
+    test('编辑把 pin 清空：那台立刻不再是选中项（选中的条目必须有 pin）', () {
+      final SignalingServerList selected = SignalingServerList.empty
+          .upsert(server('a.example.com:1'), now: t0)
+          .select('a.example.com:1', now: t0);
+      final SignalingServerList stripped = selected
+          .upsert(const SignalingServerEntry(addr: 'a.example.com:1'), now: t0);
+      expect(stripped.selected, isNull);
+      expect(stripped.contains('a.example.com:1'), isTrue);
+    });
+  });
+
+  group('坏文件当空表（读永不抛）', () {
+    test('非 JSON / 未知 schema / servers 不是数组都回空表 + 一条原因', () {
+      for (final String text in <String>[
+        '{oops',
+        '[]',
+        '{"schema": 2, "servers": []}',
+        '{"schema": 1, "servers": "nope"}',
+        '{"servers": []}',
+      ]) {
+        final ({SignalingServerList list, String? warning}) decoded =
+            SignalingServerList.decode(text);
+        expect(decoded.list.isEmpty, isTrue, reason: text);
+        expect(decoded.warning, isNotNull, reason: text);
+      }
+    });
+
+    test('单条读不懂只丢那条；pin 写成非 64 hex 的整条丢弃（不静默降级成"没有 pin"）', () {
+      final String text = jsonEncode(<String, Object?>{
+        'schema': 1,
+        'selected': 'good.example.com:1',
+        'servers': <Object?>[
+          <String, Object?>{'addr': 'good.example.com:1', 'pin': pin()},
+          <String, Object?>{'addr': 'bad-addr', 'pin': pin()},
+          <String, Object?>{'addr': 'bad-pin.example.com:2', 'pin': 'abcd'},
+          'not-a-map',
+        ],
+      });
+      final ({SignalingServerList list, String? warning}) decoded =
+          SignalingServerList.decode(text);
+      expect(decoded.list.length, 1);
+      expect(decoded.list.selected, 'good.example.com:1');
+      expect(decoded.warning, contains('3 条'));
+    });
+
+    test('selected 指向不在表里的 addr：视为没有选中', () {
+      final String text = jsonEncode(<String, Object?>{
+        'schema': 1,
+        'selected': 'gone.example.com:9',
+        'servers': <Object?>[
+          <String, Object?>{'addr': 'a.example.com:1', 'pin': pin()},
+        ],
+      });
+      expect(SignalingServerList.decode(text).list.selected, isNull);
+    });
+
+    test('selected 指向没有 pin 的那台：同样视为没有选中', () {
+      final String text = jsonEncode(<String, Object?>{
+        'schema': 1,
+        'selected': 'a.example.com:1',
+        'servers': <Object?>[
+          <String, Object?>{'addr': 'a.example.com:1'},
+        ],
+      });
+      expect(SignalingServerList.decode(text).list.selected, isNull);
+    });
+  });
+
+  group('落盘（真实文件 IO）', () {
+    late Directory dir;
+    late SignalingServerListStore store;
+
+    String pathOf() => '${dir.path}${Platform.pathSeparator}signaling-servers.json';
+
+    setUp(() {
+      dir = tempDirForTest('nycdesk-signaling-servers-');
+      store = SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf()));
+    });
+
+    test('写出去再读回来是同一张表（含选中项，两个独立实例）', () async {
+      final SignalingServerList list = SignalingServerList.empty
+          .upsert(server('a.example.com:1', name: '生产'), now: t0)
+          .select('a.example.com:1', now: t0);
+      await store.save(list);
+
+      final SignalingServerList restored =
+          await SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf())).load();
+      expect(restored.selected, 'a.example.com:1');
+      expect(restored.servers.single.name, '生产');
+      expect(restored.servers.single.pin, pin());
+    });
+
+    test('坏文件：按空表读 + 警告 + 原文件留一份 .bak', () async {
+      File(pathOf()).writeAsStringSync('{oops');
+      final SignalingServerList list = await store.load();
+      expect(list.isEmpty, isTrue);
+      expect(store.lastWarning, contains('不是合法 JSON'));
+      expect(File('${pathOf()}.bak').readAsStringSync(), '{oops');
+      // 原文件还在（读不覆盖用户数据）。
+      expect(File(pathOf()).existsSync(), isTrue);
+    });
+
+    test('已有 .bak 时不拿新的坏内容盖掉更早那份', () async {
+      File('${pathOf()}.bak').writeAsStringSync('{"schema":1,"servers":[]}');
+      File(pathOf()).writeAsStringSync('{oops');
+      await store.load();
+      expect(File('${pathOf()}.bak').readAsStringSync(), '{"schema":1,"servers":[]}');
+    });
+
+    test('文件不存在 = 空表，不报错不留警告', () async {
+      final SignalingServerList list = await store.load();
+      expect(list.isEmpty, isTrue);
+      expect(store.lastWarning, isNull);
+      expect(store.fileExists, isFalse);
+    });
+  });
+
+  group('迁移：旧 signaling-last.json 只导入一次', () {
+    late Directory dir;
+    late SignalingServerListStore store;
+
+    String pathOf() => '${dir.path}${Platform.pathSeparator}signaling-servers.json';
+
+    setUp(() {
+      dir = tempDirForTest('nycdesk-signaling-migrate-');
+      store = SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf()));
+    });
+
+    void writeLegacy(String address) {
+      File('${dir.path}${Platform.pathSeparator}signaling-last.json').writeAsStringSync(
+        SignalingServerMemory(address: address).encode(),
+      );
+    }
+
+    test('旧文件有地址、新表还不存在：导入成一台，pin 留空（因此不能使用）', () async {
+      writeLegacy('legacy.example.com:9443');
+      final SignalingServerList list = await store.load();
+      final String? imported = await store.importLegacyAddress();
+      expect(imported, 'legacy.example.com:9443');
+      expect(list.isEmpty, isTrue, reason: '迁移前新表是空的');
+
+      final SignalingServerList migrated =
+          await SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf())).load();
+      expect(migrated.length, 1);
+      expect(migrated.servers.single.addr, 'legacy.example.com:9443');
+      expect(migrated.servers.single.hasPin, isFalse);
+      expect(migrated.canSelect('legacy.example.com:9443'), isFalse);
+    });
+
+    test('导过一次就不再导：用户删掉那台之后，重启不会把它塞回来', () async {
+      writeLegacy('legacy.example.com:9443');
+      await store.load();
+      await store.importLegacyAddress();
+      await store.save(SignalingServerList.empty); // 用户删空了
+
+      final SignalingServerListStore next =
+          SignalingServerListStore(paths: SignalingServerListPaths(path: pathOf()));
+      await next.load();
+      expect(await next.importLegacyAddress(), isNull);
+      expect(next.current?.isEmpty, isTrue);
+    });
+
+    test('旧文件没有地址 / 地址不合法：不导入，也不写新文件', () async {
+      File('${dir.path}${Platform.pathSeparator}signaling-last.json')
+          .writeAsStringSync('{"schema": 1}');
+      await store.load();
+      expect(await store.importLegacyAddress(), isNull);
+      expect(File(pathOf()).existsSync(), isFalse);
+    });
+  });
+
+  group('路径：与服务器簿同目录（复用 sibling，不切字符串）', () {
+    test('Windows 形态：%APPDATA%\\nycdesk\\signaling-servers.json', () {
+      if (!Platform.isWindows) {
+        return;
+      }
+      const String appData = r'C:\Users\DHL\AppData\Roaming';
+      final SignalingServerListPaths paths =
+          SignalingServerListPaths.forCurrentPlatform(<String, String>{'APPDATA': appData});
+      expect(
+        paths.path,
+        '$appData${Platform.pathSeparator}nycdesk${Platform.pathSeparator}signaling-servers.json',
+      );
+    });
+
+    test('与 servers.json 落在同一个目录（两份判据不许漂移）', () {
+      final ServerBookPaths book = ServerBookPaths.forCurrentPlatform();
+      final SignalingServerListPaths servers = SignalingServerListPaths.forCurrentPlatform();
+      expect(File(servers.path).parent.path, File(book.path).parent.path);
+      expect(File(servers.path).uri.pathSegments.last, 'signaling-servers.json');
+    });
+  });
+
+  group('控制器：状态与建议值', () {
+    test('建议值不入库：没保存时只多一行「建议值」，保存后不再依赖它', () async {
+      final Directory dir = tempDirForTest('nycdesk-signaling-suggestion-');
+      final SignalingServersController controller = SignalingServersController(
+        store: SignalingServerListStore(
+          paths: SignalingServerListPaths(
+            path: '${dir.path}${Platform.pathSeparator}signaling-servers.json',
+          ),
+        ),
+        suggestion: SignalingSuggestion(addr: 'suggested.example.com:1', pin: pin()),
+      );
+      await controller.load();
+      expect(controller.list.isEmpty, isTrue);
+      expect(controller.hasUnsavedSuggestion, isTrue);
+      expect(controller.selectedAddress, isNull);
+
+      await controller.saveSuggestion();
+      expect(controller.list.contains('suggested.example.com:1'), isTrue);
+      expect(controller.hasUnsavedSuggestion, isFalse);
+      // 保存的是普通记录：能选中，且仍然必须带 pin。
+      expect(controller.canSelect('suggested.example.com:1'), isTrue);
+    });
+
+    test('选中无 pin 的服务器的请求被拒：返回 false、表不动、理由可读', () async {
+      final Directory dir = tempDirForTest('nycdesk-signaling-select-');
+      final SignalingServersController controller = SignalingServersController(
+        store: SignalingServerListStore(
+          paths: SignalingServerListPaths(
+            path: '${dir.path}${Platform.pathSeparator}signaling-servers.json',
+          ),
+        ),
+      );
+      await controller.load();
+      await controller.upsert(const SignalingServerEntry(addr: 'nopin.example.com:1'));
+      expect(await controller.select('nopin.example.com:1'), isFalse);
+      expect(controller.selectedAddress, isNull);
+      expect(controller.refusalFor('nopin.example.com:1'), kSignalingMissingPinReason);
+    });
+  });
+}

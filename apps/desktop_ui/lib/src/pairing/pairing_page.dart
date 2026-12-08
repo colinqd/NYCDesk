@@ -10,7 +10,9 @@ import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
 import '../connect/link_mode.dart';
 import '../connect/server_book.dart';
-import '../connect/signaling_server_memory.dart';
+import '../connect/signaling_servers.dart';
+import '../connect/signaling_servers_controller.dart';
+import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
@@ -21,6 +23,7 @@ import '../trust/peer_identity.dart';
 import '../session/control_panel.dart';
 import '../shell/info_tip.dart';
 import '../session/session_shell_page.dart';
+import '../shell/confirm_dialog.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
@@ -41,7 +44,7 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
-    this.signalingMemory,
+    this.signalingServers,
     this.settingsStore,
     this.trust,
     this.controlled,
@@ -103,8 +106,9 @@ class PairingPage extends StatefulWidget {
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
   final ServerBookStore? serverBookStore;
 
-  /// 「上次用的信令服务器」只记一个地址，供本页预填。null = 不读写（widget 测试默认）。
-  final SignalingServerStore? signalingMemory;
+  /// 信令服务器列表（与被控页、宿主启动参数共用同一份）。
+  /// null = 本页不显示选择器，只能手填地址（widget 测试默认）。
+  final SignalingServersController? signalingServers;
 
   /// 身份（pin）来源：签名 manifest（W1.5）。null = 不取信任值（widget 测试）。
   ///
@@ -135,7 +139,11 @@ class _PairingPageState extends State<PairingPage> {
   String? _signalingError;
 
   /// 运维下发 / 端点层给出的**信令服务器** pin（与设备会话 pin 不是同一张证书）。
+  /// 它只对端点配置里那台服务器成立，见 [_signalingPinFor]。
   List<String> _serverPins = const <String>[];
+
+  /// 上一次同步进服务器框的选中项（避免每次列表通知都覆盖手填值）。
+  String? _lastSelectedSignaling;
 
   /// 当前解析出的端点；null 表示还没读到或读取失败（见 [_endpointError]）。
   ResolvedEndpoint? _resolved;
@@ -171,7 +179,10 @@ class _PairingPageState extends State<PairingPage> {
     _connectController = TextEditingController(text: _controller.code);
     _signalingServerController = TextEditingController();
     _signalingCodeController = TextEditingController(text: _controller.code);
-    if (widget.endpointStore != null || widget.serverBookStore != null) {
+    widget.signalingServers?.addListener(_onSignalingServersChanged);
+    if (widget.endpointStore != null ||
+        widget.serverBookStore != null ||
+        widget.signalingServers != null) {
       unawaited(_bootstrap());
     } else if (widget.autoHost != null && widget.autoPort != null) {
       _applyAutoConnect();
@@ -182,7 +193,7 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _bootstrap() async {
     final bool autoConnect = widget.autoHost != null && widget.autoPort != null;
     await _loadEndpoint();
-    await _loadSignalingMemory();
+    await _loadSignalingServers();
     await _loadServerBook();
     if (!mounted || !autoConnect) {
       return;
@@ -293,19 +304,49 @@ class _PairingPageState extends State<PairingPage> {
     return trust.load();
   }
 
-  /// 读「上次用的信令服务器」：它只补预填，权威仍是端点层/用户输入。
-  Future<void> _loadSignalingMemory() async {
-    final SignalingServerStore? store = widget.signalingMemory;
-    if (store == null) {
+  /// 列表里的选中项（或建议值）作为服务器框的预填：用户上次选的那台就是这次要连的，
+  /// 而"预填一个空框"等于每次都要重新粘一遍地址。
+  ///
+  /// 手填的值永远优先：框里已经有内容时不动它（自动连接那几条入口会先写框）。
+  Future<void> _loadSignalingServers() async {
+    final SignalingServersController? servers = widget.signalingServers;
+    if (servers == null) {
       return;
     }
-    final SignalingServerMemory memory = await store.load();
-    if (!mounted || memory.address == null) {
+    if (!servers.loaded) {
+      await servers.load();
+    }
+    if (!mounted) {
       return;
     }
+    final SignalingServerEntry? selected = servers.selectedEntry;
+    final SignalingSuggestion? suggestion = servers.suggestion;
     setState(() {
-      _signalingServerController.text = memory.address!;
+      if (_signalingServerController.text.trim().isEmpty) {
+        _signalingServerController.text =
+            selected?.addr ?? (servers.hasUnsavedSuggestion ? suggestion?.addr : null) ?? '';
+      }
     });
+  }
+
+  /// 给这台目标服务器找 pin：列表里同一台 → 建议值（同地址）→ 运维下发的 pin（旧口径）。
+  ///
+  /// 第三条只在**目标就是端点配置里那台**时成立：manifest 里的 pin 属于那一台服务器，
+  /// 借给别的地址只会变成"连到一台陌生服务器再被证书校验拒掉"，不如直接说缺身份。
+  String? _signalingPinFor(String addr) {
+    final SignalingServersController? servers = widget.signalingServers;
+    final SignalingServerEntry? entry = servers?.list.entryFor(addr);
+    if (entry != null && entry.hasPin) {
+      return entry.pin;
+    }
+    final SignalingSuggestion? suggestion = servers?.suggestion;
+    if (suggestion != null && suggestion.addr == addr && isValidSignalingPin(suggestion.pin)) {
+      return suggestion.pin.trim().toLowerCase();
+    }
+    if (_serverPins.isNotEmpty && _resolved?.spec.addr == addr) {
+      return _serverPins.first;
+    }
+    return null;
   }
 
   /// 信令那一路的提交：先读懂两串字，再把"服务器 + 码 + 服务端 pin"交给网关。
@@ -334,7 +375,9 @@ class _PairingPageState extends State<PairingPage> {
       setState(() => _signalingServerController.text = serverText);
     }
     if (serverText.isEmpty) {
-      setState(() => _signalingError = '请填写信令服务器（主机:端口）');
+      // 没有选中、也没有手填：说清下一步该做什么，而不是发一个必然失败的请求。
+      setState(() => _signalingError =
+          '还没有选信令服务器：从上面的列表里选一台，或直接填「主机:端口」');
       return;
     }
     String host;
@@ -347,24 +390,21 @@ class _PairingPageState extends State<PairingPage> {
       setState(() => _signalingError = error.message);
       return;
     }
-    if (_serverPins.isEmpty) {
+    final String addr = '$host:$port';
+    final String? serverPin = _signalingPinFor(addr);
+    if (serverPin == null) {
       // 没有服务端身份就不发请求：不校验服务端的"信令"等于让任何人告诉你被控端在哪。
       // 这句话必须写在这里而不是网关里，因为用户要先知道"缺的是配置"。
       setState(() => _signalingError =
-          '本端没有信令服务器的身份（pin）：没有可用的签名 manifest，无法校验服务器证书，'
-          '已拒绝连接（不会退回不校验）');
+          '本端没有信令服务器的身份（pin）：这台服务器不在列表里，也没有运维下发的 pin，'
+          '无法校验服务器证书，已拒绝连接（不会退回不校验）');
       return;
     }
-    final SignalingServerStore? store = widget.signalingMemory;
-    if (store != null) {
-      try {
-        await store.save(serverText);
-      } on FileSystemException catch (error) {
-        if (mounted) {
-          setState(() => _persistWarning =
-              '未能记住这台信令服务器（${error.osError?.message ?? error.message}）：下次仍需手填');
-        }
-      }
+    // 连的这一台若是列表里的，顺手把它记成"最近使用"：下次它就在最上面，
+    // 用户不必在几台之间再猜一次哪个是刚才用的。
+    final SignalingServerEntry? known = widget.signalingServers?.list.entryFor(addr);
+    if (known != null && known.hasPin && widget.signalingServers != null) {
+      await widget.signalingServers!.select(addr);
     }
     if (!mounted) {
       return;
@@ -373,7 +413,7 @@ class _PairingPageState extends State<PairingPage> {
       serverHost: host,
       serverPort: port,
       code: input.code,
-      serverPin: _serverPins.first,
+      serverPin: serverPin,
       sessionPinSourceLabel: '服务器下发（lookup）',
     ));
   }
@@ -528,51 +568,41 @@ class _PairingPageState extends State<PairingPage> {
           '（${fingerprintPrefix(observed)}）：两次拨号之间证书变过。请重试。');
       return;
     }
-    final bool? proceed =
+    final bool proceed =
         await _confirmIdentityChange(host: host, port: port, stored: stored, observed: observed);
-    if (proceed != true || !mounted) {
+    if (!proceed || !mounted) {
       return;
     }
     await _rememberBook(_book.withIdentity('$host:$port', observed, DateTime.now()));
     await _connectTo(host: host, port: port, code: code);
   }
 
-  Future<bool?> _confirmIdentityChange({
+  Future<bool> _confirmIdentityChange({
     required String host,
     required int port,
     required String? stored,
     required String observed,
   }) {
-    return showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        key: const Key('pairingIdentityChangedDialog'),
-        title: const Text('服务器身份变了'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('$host:$port 出示的证书与上次记下的不是同一张。'),
-            const SizedBox(height: 8),
-            Text('之前：${stored == null ? '（无记录）' : fingerprintPrefix(stored)}'),
-            Text('现在：${fingerprintPrefix(observed)}'),
-            const SizedBox(height: 8),
-            const Text('你自己换过证书（重装、换机器、续期）就继续；没做过这件事就先停下，确认对面是谁。'),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-            key: const Key('pairingIdentityChangedCancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('停下'),
-          ),
-          FilledButton(
-            key: const Key('pairingIdentityChangedContinue'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('继续'),
-          ),
+    return showConfirmDialog(
+      context,
+      dialogKey: const Key('pairingIdentityChangedDialog'),
+      title: const Text('服务器身份变了'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('$host:$port 出示的证书与上次记下的不是同一张。'),
+          const SizedBox(height: 8),
+          Text('之前：${stored == null ? '（无记录）' : fingerprintPrefix(stored)}'),
+          Text('现在：${fingerprintPrefix(observed)}'),
+          const SizedBox(height: 8),
+          const Text('你自己换过证书（重装、换机器、续期）就继续；没做过这件事就先停下，确认对面是谁。'),
         ],
       ),
+      cancelLabel: '停下',
+      cancelKey: const Key('pairingIdentityChangedCancel'),
+      confirmLabel: '继续',
+      confirmKey: const Key('pairingIdentityChangedContinue'),
     );
   }
 
@@ -682,8 +712,23 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
+  /// 选中项变了就把服务器框同步过去：列表与手填框说的是同一件事，两份值不一致时
+  /// 用户会以为"我选了但它没生效"。
+  ///
+  /// 只在**选中项本身**变化时同步，别的通知（编辑、删除别的行）不动手填框——
+  /// 否则用户刚粘进去的临时地址会被一次列表变更顺手冲掉。
+  void _onSignalingServersChanged() {
+    final String? addr = widget.signalingServers?.selectedAddress;
+    if (addr == null || addr == _lastSelectedSignaling || !mounted) {
+      return;
+    }
+    _lastSelectedSignaling = addr;
+    setState(() => _signalingServerController.text = addr);
+  }
+
   @override
   void dispose() {
+    widget.signalingServers?.removeListener(_onSignalingServersChanged);
     _signalingServerController.dispose();
     _signalingCodeController.dispose();
     _connectController.dispose();
@@ -875,8 +920,24 @@ class _PairingPageState extends State<PairingPage> {
                 },
               ),
             ] else ...<Widget>[
-              // 信令（v1.21，NYCD-178）：先填服务器，再填码。服务器由服务器告诉你在哪，
+              // 信令（v1.21，NYCD-178）：先选服务器，再填码。服务器由服务器告诉你在哪，
               // 所以这里**不**出现被控端地址——那是直连那一组字段。
+              //
+              // 列表在上、手填在下：选中一台 = 用它 lookup；下面那两格仍然可以手填，
+              // 且**覆盖**选择（"临时指向别处"是现场很常见的一步，不许逼用户先入库）。
+              if (widget.signalingServers != null) ...<Widget>[
+                SignalingServerListCard(
+                  controller: widget.signalingServers!,
+                  keyPrefix: 'pairing',
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '下面两格可以手填；手填的服务器覆盖上面的选择。',
+                  key: const Key('pairingSignalingManualHint'),
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+              ],
               _field(
                 fieldKey: const Key('pairingSignalingServerField'),
                 controller: _signalingServerController,

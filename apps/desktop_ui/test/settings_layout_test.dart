@@ -153,7 +153,6 @@ void main() {
       'settingsListenPortField',
       'settingsAllowInputSwitch',
       'settingsTlsSwitch',
-      'settingsSignalingHostField',
       'settingsSaveControlledButton',
       'settingsFingerprint',
       'settingsResetIdentityButton',
@@ -176,6 +175,12 @@ void main() {
     expect(find.textContaining('不固定服务器身份'), findsNothing);
     // 「恢复配置默认」在配对页「高级」里已经有一个（endpointResetButton）。
     expectNoKey('settingsResetEndpointButton');
+    // 信令服务器改由列表管（被控页 / 配对页），设置页整段删掉：
+    // 三个旧字段与那段说明都不许再出现在任何折叠区里。
+    expectNoKey('settingsSignalingHostField');
+    expectNoKey('settingsSignalingPortField');
+    expectNoKey('settingsSignalingPinField');
+    expectNoKey('settingsSignalingTip');
     // 身份的内部路径与 CNG 容器名：用户无从操作，设备 ID 只是短指纹加前缀。
     expectNoKey('settingsIdentityDir');
     expectNoKey('settingsContainerName');

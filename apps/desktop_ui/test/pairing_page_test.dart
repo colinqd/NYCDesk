@@ -5,13 +5,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'support/expect_keys.dart';
+import 'support/fake_signaling_servers.dart';
 import 'support/fixtures.dart';
 import 'support/pairing_fakes.dart';
+import 'support/window.dart';
 
 /// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」。
 class LiveFakePairingGateway extends PairingGateway {
@@ -702,6 +706,122 @@ void main() {
 
       expect(find.textContaining('连接方式'), findsNothing);
       expectKey('pairingStaticInfo');
+    });
+  });
+
+  group('信令服务器列表（选择器 + 手填覆盖）', () {
+    Future<FakePairingGateway> pumpWithServers(
+      WidgetTester tester,
+      SignalingServersController servers,
+    ) async {
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+        home: PairingPage(gateway: fake, signalingServers: servers),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
+      return fake;
+    }
+
+    testWidgets('列表列出/选择/删除：选中会写回服务器框，删除二次确认', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers(
+        list: SignalingServerList(
+          servers: <SignalingServerEntry>[kPinnedServer, kPinlessServer],
+        ),
+      );
+      await pumpWithServers(tester, servers);
+
+      expectKey('pairingSignalingServerRow-${kPinnedServer.addr}');
+      expectKey('pairingSignalingServerRow-${kPinlessServer.addr}');
+
+      await tester.tap(find.byKey(Key('pairingSignalingServerSelect-${kPinnedServer.addr}')));
+      await tester.pumpAndSettle();
+      expect(servers.selectedAddress, kPinnedServer.addr);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
+            .controller!
+            .text,
+        kPinnedServer.addr,
+        reason: '选中的那台要写回服务器框：列表与手填框说的是同一件事',
+      );
+
+      await tester.tap(find.byKey(Key('pairingSignalingServerDelete-${kPinlessServer.addr}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
+      await tester.pumpAndSettle();
+      expect(servers.list.contains(kPinlessServer.addr), isFalse);
+      expectNoKey('pairingSignalingServerRow-${kPinlessServer.addr}');
+      servers.dispose();
+    });
+
+    testWidgets('选中一台有 pin 的服务器：连接时用它的 addr + pin（不是别的来源）',
+        (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers(
+        list: SignalingServerList(servers: <SignalingServerEntry>[kPinnedServer]),
+      );
+      final FakePairingGateway fake = await pumpWithServers(tester, servers);
+
+      await tester.tap(find.byKey(Key('pairingSignalingServerSelect-${kPinnedServer.addr}')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pumpAndSettle();
+
+      expect(fake.signalingRequests, hasLength(1));
+      final SignalingPairingRequest request = fake.signalingRequests.single;
+      expect(request.serverHost, '100.27.204.28');
+      expect(request.serverPort, 8443);
+      expect(request.serverPin, kPinnedServer.pin);
+      servers.dispose();
+    });
+
+    testWidgets('没有选中也没有手填：明确提示而不是静默失败', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers();
+      final FakePairingGateway fake = await pumpWithServers(tester, servers);
+
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('还没有选信令服务器'), findsOneWidget);
+      expect(fake.signalingRequests, isEmpty);
+      servers.dispose();
+    });
+
+    testWidgets('手填「码@主机:端口」覆盖选择，但 pin 仍须来自某处（没有就拒绝）',
+        (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 1400));
+      final SignalingServersController servers = await loadedSignalingServers(
+        list: SignalingServerList(servers: <SignalingServerEntry>[kPinnedServer]),
+      );
+      final FakePairingGateway fake = await pumpWithServers(tester, servers);
+
+      await tester.enterText(
+          find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4@other.example.com:9443');
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pumpAndSettle();
+
+      // 手填优先：服务器框被串里那台覆盖。
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('pairingSignalingServerField')))
+            .controller!
+            .text,
+        'other.example.com:9443',
+      );
+      // 那台不在列表里、也没有运维下发的 pin → 拒绝，不拿别人的 pin 去校验。
+      expect(find.textContaining('没有信令服务器的身份'), findsOneWidget);
+      expect(fake.signalingRequests, isEmpty);
+      servers.dispose();
     });
   });
 }

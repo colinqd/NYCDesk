@@ -1,0 +1,492 @@
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'connect_string.dart' show ConnectInputError, parseServerAddress;
+import 'server_book.dart' show ServerBookPaths;
+import 'signaling_server_memory.dart' show SignalingServerMemory;
+
+/// 信令服务器列表：用户保存过的几台服务器、当前选中的那台，以及每台的**服务端证书 pin**。
+///
+/// 为什么与服务器簿（`servers.json`）分开：那是**被控端**的簿，每台一条 TOFU 身份；
+/// 信令服务器是另一类对象（我们去连它，它告诉我们被控端在哪）。NYCD-151 现场就是把
+/// 信令地址写进服务器簿，桌面端照着簿直拨信令端口——TLS 通了、会话协议永远没回应，
+/// 界面只剩「握手超时」。
+///
+/// 为什么选中项存 addr 而不是下标：列表按「最近使用」重排（规格 §1），一次重排之后
+/// 下标就会指向另一台机器——而那一台的名字和身份可能完全不同。
+///
+/// 为什么这个文件零 Flutter：它要被单测在纯 Dart 环境里跑（每条规则一个用例），
+/// 也是 Android 那份同构实现的对照物。界面在 `signaling_servers_ui.dart`。
+const int kSignalingServersSchema = 1;
+
+/// 上限：够覆盖「家里 / 公司 / 临时」几种，又不至于把列表撑成一屏放不下。
+const int kMaxSignalingServers = 16;
+
+/// 没有 pin 时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
+const String kSignalingMissingPinReason = '这台服务器没有 pin，无法校验服务端身份，不能使用';
+
+final RegExp _kPinShape = RegExp(r'^[0-9a-fA-F]{64}$');
+
+/// pin 形状：服务端证书 SPKI SHA-256 的十六进制。
+bool isValidSignalingPin(String pin) => _kPinShape.hasMatch(pin.trim());
+
+/// `host:port` 形状是否合法（端口 1–65535）。
+///
+/// 判定只有一份：复用连接串那条解析（它又复用端点层的 `validateEndpoint`）。
+/// 另写一套正则必然与拨号路径走样，而走样的表现是「列表说合法、连的时候报地址非法」。
+bool isValidSignalingAddress(String addr) {
+  try {
+    parseServerAddress(addr);
+    return true;
+  } on ConnectInputError {
+    return false;
+  }
+}
+
+DateTime? _parseTime(String? text) {
+  if (text == null || text.isEmpty) {
+    return null;
+  }
+  return DateTime.tryParse(text)?.toUtc();
+}
+
+/// 一台信令服务器。
+class SignalingServerEntry {
+  const SignalingServerEntry({
+    this.name = '',
+    required this.addr,
+    this.pin = '',
+    this.lastUsed,
+  });
+
+  /// 显示名；空 = 用 [addr]。
+  final String name;
+
+  /// `host:port`。
+  final String addr;
+
+  /// 服务端证书 SPKI SHA-256（64 位小写 hex）；空 = 没固定身份，**不可选**。
+  final String pin;
+
+  /// 最近一次使用（RFC3339 UTC）；null = 从没被用过。
+  final String? lastUsed;
+
+  bool get hasPin => pin.isNotEmpty;
+
+  String get title {
+    final String trimmed = name.trim();
+    return trimmed.isEmpty ? addr : trimmed;
+  }
+
+  /// 副标题上的 pin 状态（只写"已固定/缺失"，pin 本身不进任何文案）。
+  String get pinStatus => hasPin ? '已固定服务端身份' : '缺 pin，不能使用';
+
+  SignalingServerEntry copyWith({String? name, String? addr, String? pin, String? lastUsed}) =>
+      SignalingServerEntry(
+        name: name ?? this.name,
+        addr: addr ?? this.addr,
+        pin: pin ?? this.pin,
+        lastUsed: lastUsed ?? this.lastUsed,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'name': name,
+        'addr': addr,
+        'pin': pin,
+        if (lastUsed != null) 'last_used': lastUsed,
+      };
+
+  /// 逐字段宽松解析；读不懂 / 形状不对返回 null。
+  ///
+  /// pin 写了但不是 64 位十六进制时**整条丢弃**，而不是当成"没有 pin"留下来：
+  /// 留下一条等价于把身份悄悄降级成不可校验（用户会以为 pin 还在，只是界面没显示）。
+  static SignalingServerEntry? fromJson(Object? raw) {
+    if (raw is! Map<String, Object?>) {
+      return null;
+    }
+    final Object? addr = raw['addr'];
+    if (addr is! String || !isValidSignalingAddress(addr)) {
+      return null;
+    }
+    final Object? pin = raw['pin'];
+    if (pin != null && pin is! String) {
+      return null;
+    }
+    final String pinText = (pin as String?)?.trim() ?? '';
+    if (pinText.isNotEmpty && !isValidSignalingPin(pinText)) {
+      return null;
+    }
+    final Object? name = raw['name'];
+    final Object? lastUsed = raw['last_used'];
+    return SignalingServerEntry(
+      name: name is String ? name.trim() : '',
+      addr: addr.trim(),
+      pin: pinText.toLowerCase(),
+      lastUsed: lastUsed is String ? lastUsed : null,
+    );
+  }
+}
+
+/// 内置建议值：产物目录 `signaling.json`（地址 + 服务端 pin）在界面上的样子。
+///
+/// 它**不入库**：换服务器只换发布包里的那个文件，用户保存之前列表里只多一行
+/// 「建议值 · 还没保存」。保存之后这条建议就不再影响任何行为。
+class SignalingSuggestion {
+  const SignalingSuggestion({required this.addr, required this.pin});
+
+  final String addr;
+  final String pin;
+
+  /// 建议值本身不完整（缺 pin / 地址不合法）时不可用：界面上不显示，也不允许保存。
+  bool get usable => isValidSignalingAddress(addr) && isValidSignalingPin(pin);
+
+  SignalingServerEntry toEntry() => SignalingServerEntry(addr: addr, pin: pin.trim().toLowerCase());
+}
+
+/// 整张表。所有变更都经 [_normalized]，所以不变量只有一处：
+/// 去重、按最近使用降序、至多 [kMaxSignalingServers] 台、选中项必须在表里且有 pin。
+class SignalingServerList {
+  const SignalingServerList({this.servers = const <SignalingServerEntry>[], this.selected});
+
+  final List<SignalingServerEntry> servers;
+
+  /// 选中项的 addr（**不是下标**）。不在表里或没有 pin = 没有选中。
+  final String? selected;
+
+  static const SignalingServerList empty = SignalingServerList();
+
+  int get length => servers.length;
+
+  bool get isEmpty => servers.isEmpty;
+
+  bool get isNotEmpty => servers.isNotEmpty;
+
+  SignalingServerEntry? get selectedEntry => entryFor(selected);
+
+  SignalingServerEntry? entryFor(String? addr) {
+    if (addr == null || addr.isEmpty) {
+      return null;
+    }
+    for (final SignalingServerEntry entry in servers) {
+      if (entry.addr == addr) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  bool contains(String addr) => entryFor(addr) != null;
+
+  /// 点这台会得到什么拒绝（null = 可以选）。
+  String? refusalFor(String addr) {
+    final SignalingServerEntry? entry = entryFor(addr);
+    if (entry == null) {
+      return '这台服务器不在列表里（可能刚被删除），请重新添加';
+    }
+    if (!entry.hasPin) {
+      return kSignalingMissingPinReason;
+    }
+    return null;
+  }
+
+  bool canSelect(String addr) => refusalFor(addr) == null;
+
+  /// 选中一台（并刷新它的「最近使用」时刻）。
+  ///
+  /// 没有 pin 的条目是**不能**被选中的：选中一台没有身份的服务器 = 每次连接都不知道
+  /// 对面是谁。拒绝时原样返回，调用方用 [refusalFor] 拿理由说给用户听。
+  SignalingServerList select(String addr, {DateTime? now}) {
+    if (!canSelect(addr)) {
+      return this;
+    }
+    final String stamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+    return _normalized(<SignalingServerEntry>[
+      for (final SignalingServerEntry entry in servers)
+        entry.addr == addr ? entry.copyWith(lastUsed: stamp) : entry,
+    ], addr);
+  }
+
+  /// 新增或按 addr 覆盖一条。
+  ///
+  /// 新加入的记 `lastUsed=now`，因此出现在顶部；这**不等于**被选中（没有 pin 的
+  /// 无论如何都选不上，有 pin 的也要用户再点一下）。
+  SignalingServerList upsert(SignalingServerEntry entry, {DateTime? now}) {
+    if (!isValidSignalingAddress(entry.addr)) {
+      return this;
+    }
+    final String stamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+    final String pin = entry.pin.trim().toLowerCase();
+    final List<SignalingServerEntry> next = <SignalingServerEntry>[];
+    bool replaced = false;
+    for (final SignalingServerEntry existing in servers) {
+      if (existing.addr != entry.addr.trim()) {
+        next.add(existing);
+        continue;
+      }
+      replaced = true;
+      next.add(SignalingServerEntry(
+        name: entry.name.trim(),
+        addr: existing.addr,
+        pin: pin,
+        lastUsed: existing.lastUsed ?? stamp,
+      ));
+    }
+    if (!replaced) {
+      next.add(SignalingServerEntry(
+        name: entry.name.trim(),
+        addr: entry.addr.trim(),
+        pin: pin,
+        lastUsed: entry.lastUsed ?? stamp,
+      ));
+    }
+    return _normalized(next, selected);
+  }
+
+  /// 删掉任意一行。删的若是当前项，选中落到表里**最近使用**的那台（列表已按它排序）。
+  SignalingServerList remove(String addr) {
+    final List<SignalingServerEntry> rest = <SignalingServerEntry>[
+      for (final SignalingServerEntry entry in servers)
+        if (entry.addr != addr) entry,
+    ];
+    final String? nextSelected = selected == addr
+        ? (rest.isEmpty ? null : rest.first.addr)
+        : selected;
+    return _normalized(rest, nextSelected);
+  }
+
+  Map<String, Object?> toJson() {
+    final String? current = selectedEntry?.addr;
+    return <String, Object?>{
+      'schema': kSignalingServersSchema,
+      if (current != null) 'selected': current,
+      'servers': <Object?>[for (final SignalingServerEntry entry in servers) entry.toJson()],
+    };
+  }
+
+  String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
+
+  /// 解析一份列表；坏内容 / 未知 schema 按空表处理（不抛），并把原因交给调用方显示。
+  static ({SignalingServerList list, String? warning}) decode(String text) {
+    Object? raw;
+    try {
+      raw = jsonDecode(text);
+    } on FormatException catch (error) {
+      return (
+        list: SignalingServerList.empty,
+        warning: '信令服务器列表不是合法 JSON（${error.message}），已按空表处理',
+      );
+    }
+    if (raw is! Map<String, Object?>) {
+      return (
+        list: SignalingServerList.empty,
+        warning: '信令服务器列表根节点必须是 JSON 对象，已按空表处理',
+      );
+    }
+    final Object? schema = raw['schema'];
+    if (schema is! int || schema != kSignalingServersSchema) {
+      return (
+        list: SignalingServerList.empty,
+        warning: '信令服务器列表 schema=$schema 不受支持（只认 $kSignalingServersSchema），已按空表处理',
+      );
+    }
+    final Object? servers = raw['servers'];
+    if (servers is! List<Object?>) {
+      return (
+        list: SignalingServerList.empty,
+        warning: '信令服务器列表缺 servers 数组，已按空表处理',
+      );
+    }
+    final List<SignalingServerEntry> entries = <SignalingServerEntry>[];
+    int dropped = 0;
+    for (final Object? item in servers) {
+      final SignalingServerEntry? entry = SignalingServerEntry.fromJson(item);
+      if (entry == null) {
+        dropped++;
+        continue;
+      }
+      entries.add(entry);
+    }
+    final Object? selected = raw['selected'];
+    return (
+      list: _normalized(entries, selected is String ? selected : null),
+      warning: dropped == 0 ? null : '信令服务器列表有 $dropped 条读不懂，已跳过',
+    );
+  }
+
+  /// 最近使用降序；`last_used` 相同时**保持原有先后**（Dart 的 sort 不稳定，所以带下标比）。
+  static SignalingServerList _normalized(
+    List<SignalingServerEntry> servers,
+    String? selected,
+  ) {
+    final List<SignalingServerEntry> unique = <SignalingServerEntry>[];
+    final Set<String> seen = <String>{};
+    for (final SignalingServerEntry entry in servers) {
+      if (seen.add(entry.addr)) {
+        unique.add(entry);
+      }
+    }
+    final List<(int, SignalingServerEntry)> indexed = <(int, SignalingServerEntry)>[
+      for (int index = 0; index < unique.length; ++index) (index, unique[index]),
+    ];
+    indexed.sort(((int, SignalingServerEntry) a, (int, SignalingServerEntry) b) {
+      final DateTime? left = _parseTime(a.$2.lastUsed);
+      final DateTime? right = _parseTime(b.$2.lastUsed);
+      if (left != null && right != null) {
+        final int byTime = right.compareTo(left);
+        return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
+      }
+      if (left != null) {
+        return -1;
+      }
+      if (right != null) {
+        return 1;
+      }
+      return a.$1.compareTo(b.$1);
+    });
+    List<SignalingServerEntry> ordered = <SignalingServerEntry>[
+      for (final (int, SignalingServerEntry) item in indexed) item.$2,
+    ];
+    if (ordered.length > kMaxSignalingServers) {
+      final List<SignalingServerEntry> capped = ordered.take(kMaxSignalingServers).toList();
+      // 超上限时丢最久没用的那台；但**选中的那台**不能因为重排被顺手丢掉。
+      if (selected != null) {
+        final int at = ordered.indexWhere((SignalingServerEntry entry) => entry.addr == selected);
+        if (at >= kMaxSignalingServers) {
+          capped[kMaxSignalingServers - 1] = ordered[at];
+        }
+      }
+      ordered = capped;
+    }
+    SignalingServerEntry? chosen;
+    if (selected != null) {
+      for (final SignalingServerEntry entry in ordered) {
+        if (entry.addr == selected && entry.hasPin) {
+          chosen = entry;
+          break;
+        }
+      }
+    }
+    return SignalingServerList(
+      servers: List<SignalingServerEntry>.unmodifiable(ordered),
+      selected: chosen?.addr,
+    );
+  }
+}
+
+/// 列表的位置：与服务器簿**同目录**（`%APPDATA%\nycdesk\signaling-servers.json`）。
+class SignalingServerListPaths {
+  const SignalingServerListPaths({required this.path});
+
+  final String path;
+
+  /// 同一目录下的另一份文件。目录只由 [ServerBookPaths] 推出——别处再切一次 [path]
+  /// 就是 NYCD-179 那个白屏的写法。
+  String sibling(String fileName) => ServerBookPaths(path: path).sibling(fileName);
+
+  factory SignalingServerListPaths.forCurrentPlatform([Map<String, String>? environment]) =>
+      SignalingServerListPaths(
+        path: ServerBookPaths.forCurrentPlatform(environment).sibling('signaling-servers.json'),
+      );
+}
+
+/// 列表的读写。读取永不抛（坏文件 = 空表 + 警告 + `.bak` 留底）；写入失败才抛。
+class SignalingServerListStore {
+  SignalingServerListStore({required this.paths});
+
+  final SignalingServerListPaths paths;
+
+  SignalingServerList? _cached;
+  bool _fileExists = false;
+
+  /// 最近一次 load/save 的结果；null = 还没读。
+  SignalingServerList? get current => _cached;
+
+  /// 最近一次读取的警告（坏文件 / 跳过的条目）；null = 正常。
+  String? lastWarning;
+
+  /// 磁盘上有没有这份文件。
+  ///
+  /// 迁移只在「从来没有过这份文件」时执行一次。不能用「表为空」当判据：用户把导入
+  /// 那台删掉之后表又空了，每次启动都会把它塞回来。
+  bool get fileExists => _fileExists;
+
+  Future<SignalingServerList> load() async {
+    final File file = File(paths.path);
+    lastWarning = null;
+    try {
+      _fileExists = await file.exists();
+    } on FileSystemException {
+      _fileExists = false;
+    }
+    if (!_fileExists) {
+      return _cached = SignalingServerList.empty;
+    }
+    final String text;
+    try {
+      text = await file.readAsString();
+    } on FileSystemException catch (error) {
+      lastWarning = '信令服务器列表读取失败（${error.osError?.message ?? error.message}），本次按空表处理';
+      return _cached = SignalingServerList.empty;
+    }
+    final ({SignalingServerList list, String? warning}) decoded = SignalingServerList.decode(text);
+    lastWarning = decoded.warning;
+    if (decoded.warning != null) {
+      await _keepBackup(file);
+    }
+    return _cached = decoded.list;
+  }
+
+  /// 坏文件先留一份 `.bak`：下一次保存会覆盖原文件，而用户手改坏的内容不该被我们的
+  /// 写入顺手抹掉。已有 `.bak` 时不覆盖——那可能是更早之前那份**能读懂**的内容。
+  Future<void> _keepBackup(File file) async {
+    try {
+      final File backup = File('${paths.path}.bak');
+      if (await backup.exists()) {
+        return;
+      }
+      await file.copy(backup.path);
+    } on FileSystemException {
+      // 备份失败不该拦读：本层已经按空表处理了，再失败一次也只是少一份留底。
+    }
+  }
+
+  Future<void> save(SignalingServerList list) async {
+    final File file = File(paths.path);
+    await file.parent.create(recursive: true);
+    await file.writeAsString(list.encode(), flush: true);
+    _cached = list;
+    _fileExists = true;
+  }
+
+  /// 一次性迁移：新表文件还不存在时，把旧 `signaling-last.json` 的地址导入成一台。
+  ///
+  /// 旧文件里没有 pin，所以导进来的这台**不能使用**（界面标「缺 pin」）——这是事实，
+  /// 不是缺陷：不给它编一个 pin 就等于明说"不校验服务端"，那正是规格 §4 禁止的。
+  /// 返回导入的地址；null = 没导入。
+  Future<String?> importLegacyAddress() async {
+    if (_fileExists) {
+      return null;
+    }
+    final File legacy = File(paths.sibling('signaling-last.json'));
+    final String text;
+    try {
+      if (!await legacy.exists()) {
+        return null;
+      }
+      text = await legacy.readAsString();
+    } on FileSystemException {
+      return null;
+    }
+    final SignalingServerMemory memory = SignalingServerMemory.decode(text);
+    final String? address = memory.address;
+    if (address == null || !isValidSignalingAddress(address)) {
+      return null;
+    }
+    final SignalingServerList next =
+        (_cached ?? SignalingServerList.empty).upsert(SignalingServerEntry(addr: address.trim()));
+    await save(next);
+    return address.trim();
+  }
+}

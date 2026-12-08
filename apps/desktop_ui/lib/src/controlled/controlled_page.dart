@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../connect/link_mode.dart';
+import '../connect/signaling_servers_controller.dart';
+import '../connect/signaling_servers_ui.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
 import '../settings/media_permission_title.dart';
@@ -33,6 +35,7 @@ class ControlledPage extends StatefulWidget {
     this.lanAddressProbe,
     this.settingsStore,
     this.onSettingsChanged,
+    this.signalingServers,
   });
 
   final ControlledSessionController controller;
@@ -56,6 +59,9 @@ class ControlledPage extends StatefulWidget {
 
   /// 端口写盘后把新设置交回壳：设置页那个同名字段靠它跟上，不会下次保存时把新值冲回去。
   final ValueChanged<DesktopSettings>? onSettingsChanged;
+
+  /// 信令服务器列表（与配对页、宿主启动参数共用同一份）。null = 不显示这一格（测试）。
+  final SignalingServersController? signalingServers;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -97,6 +103,10 @@ class _ControlledPageState extends State<ControlledPage> {
   bool _identityBusy = false;
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
+
+  /// 信令服务器列表默认展开：它决定"远端能不能找到我"，是首屏要看到的事实。
+  /// 收起时只在标题行显示当前选中的那一台，页面不至于被十几行服务器撑长。
+  bool _serversExpanded = true;
 
   /// 被控页当前显示哪一组设置。**只是视图状态**：桌面宿主同时监听本机端口并（可选）
   /// 注册信令，两条路同时成立；分段控件回答的是「先看哪一组」，不是「选哪一条」。
@@ -251,6 +261,13 @@ class _ControlledPageState extends State<ControlledPage> {
                   // 是为了不把「断开被控」这个紧急动作挤出最小窗口的首屏。
                   _buildMediaCard(context),
                   const SizedBox(height: 12),
+                  // 信令服务器列表在**分段之外**：宿主一边听本机端口、一边注册信令，
+                  // 两条路同时成立（NYCD-174 的版面口径）。放进分段里会让用户以为
+                  // "只有选了信令那一组，服务器才会生效"。
+                  if (widget.signalingServers != null) ...<Widget>[
+                    _buildSignalingServersCard(context),
+                    const SizedBox(height: 12),
+                  ],
                   _buildModeSelector(context),
                   const SizedBox(height: 12),
                   // 只摆当前那一组：直连的端口输入与信令的状态不再并排堆着。
@@ -604,6 +621,68 @@ class _ControlledPageState extends State<ControlledPage> {
       _listenPortMessage = '已保存：监听端口 $port。端口在下次「允许被控」时生效。';
     });
     widget.onSettingsChanged?.call(updated);
+  }
+
+  /// 信令服务器列表（分段之外）：选中一台 = 注册到它，没有"是否挂信令"的开关。
+  ///
+  /// 为什么单独一张卡：它是**持续存在的事实**（我这台机器注册到哪台服务器），与
+  /// "这次会话走直连还是经服务器"不是一回事。用户在两种分段下都该看得到它。
+  Widget _buildSignalingServersCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final SignalingServersController servers = widget.signalingServers!;
+    // 收起时把"当前是哪台、一共几台"压成标题行，展开时标题只说这一格是什么。
+    final String title = _serversExpanded
+        ? '信令服务器'
+        : '信令服务器 · ${servers.selectedEntry?.title ?? '未选择'}（列表里 ${servers.list.length} 台）';
+    return Card(
+      key: const Key('controlledSignalingServersCard'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.cloud_outlined, size: 20, color: theme.colorScheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    key: const Key('controlledSignalingServersTitle'),
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                const InfoTip(
+                  key: Key('controlledSignalingServersTip'),
+                  message: '选中一台 = 立刻用它注册（下一次允许被控时生效）。'
+                      '没有 pin 的条目不能使用：不校验服务端身份，任何人都能冒充服务器。'
+                      '列表里没有的就是直连部署，不影响本机端口上的连接。',
+                ),
+                IconButton(
+                  key: const Key('controlledSignalingServersToggle'),
+                  tooltip: _serversExpanded ? '收起列表' : '展开列表',
+                  icon: Icon(_serversExpanded ? Icons.expand_less : Icons.expand_more),
+                  onPressed: () => setState(() => _serversExpanded = !_serversExpanded),
+                ),
+              ],
+            ),
+            if (_serversExpanded) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                '没选中任何一台时只有直连可用。',
+                key: const Key('controlledSignalingServersHint'),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              SignalingServerListCard(
+                controller: servers,
+                keyPrefix: 'controlled',
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   /// 当前信令端点：正文一行，不进设置折叠区。

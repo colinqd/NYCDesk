@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../camera/camera_window.dart';
 import '../connect/server_book.dart';
+import '../connect/signaling_servers_controller.dart';
 import '../controlled/autostart.dart';
 import '../session/control_panel.dart';
 import '../controlled/controlled_page.dart';
@@ -20,7 +21,6 @@ import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_gateway.dart';
-import '../connect/signaling_server_memory.dart';
 import '../pairing/pairing_page.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
@@ -69,7 +69,7 @@ class AppShell extends StatefulWidget {
     this.autoPort,
     this.autoCode,
     this.autoSignaling = false,
-    this.signalingMemory,
+    this.signalingServers,
     this.logBuffer,
     this.logDirectory,
     this.autostart,
@@ -111,8 +111,9 @@ class AppShell extends StatefulWidget {
   /// NYCDESK_AUTOCONNECT 的 `码@服务器:端口` 形式：自动填好后走信令，不直连那台地址。
   final bool autoSignaling;
 
-  /// 「上一次用的信令服务器」落盘；null = 不读也不写（测试默认）。
-  final SignalingServerStore? signalingMemory;
+  /// 信令服务器列表（被控页、配对页与宿主启动参数共用同一份）。
+  /// null = 不显示相关入口（测试默认）。
+  final SignalingServersController? signalingServers;
 
   final LogBuffer? logBuffer;
   final String? logDirectory;
@@ -331,7 +332,7 @@ class _AppShellState extends State<AppShell> {
       autoPort: widget.autoPort,
       autoCode: widget.autoCode,
       autoSignaling: widget.autoSignaling,
-      signalingMemory: widget.signalingMemory,
+      signalingServers: widget.signalingServers,
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
@@ -343,6 +344,7 @@ class _AppShellState extends State<AppShell> {
       // 直连区块的端口写的就是设置页那一份：同一个 store，改完两边同步显示。
       settingsStore: widget.settingsStore,
       onSettingsChanged: _onSettingsChanged,
+      signalingServers: widget.signalingServers,
     );
     final Widget settingsPage = SettingsPage(
       endpointStore: widget.endpointStore,

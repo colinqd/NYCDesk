@@ -44,48 +44,6 @@ void main() {
       expect(badPin.available, isFalse);
       expect(badPin.error, contains('ca_pin'));
     });
-
-    test('手填设置优先，文件只补空位', () {
-      const SignalingConfig fromFile =
-          SignalingConfig(host: '100.27.204.28', port: 8443, caPin: _pin);
-      const ControlledSettings empty = ControlledSettings();
-      expect(empty.signalingEnabled, isFalse);
-      final ControlledSettings filled = empty.withSignalingDefaults(fromFile);
-      expect(filled.signalingHost, '100.27.204.28');
-      expect(filled.signalingPort, 8443);
-      expect(filled.signalingEnabled, isTrue);
-
-      const ControlledSettings manual = ControlledSettings(
-        signalingHost: '10.0.0.5',
-        signalingPort: 9443,
-        signalingPin: _pin,
-      );
-      final ControlledSettings kept = manual.withSignalingDefaults(fromFile);
-      expect(kept.signalingHost, '10.0.0.5');
-      expect(kept.signalingPort, 9443);
-    });
-  });
-  group('老默认值迁移', () {
-    test('三种历史默认值都清空（它们只是当年写死的默认，不代表用户选过）', () {
-      for (final String legacy in <String>['100.27.204.28', 'signal.aisvr.asia', '127.0.0.1']) {
-        final (ControlledSettings migrated, String? cleared) = migrateLegacySignalingHost(
-          ControlledSettings(signalingHost: legacy, signalingPort: 8443, signalingPin: 'x'),
-        );
-        expect(cleared, legacy, reason: '$legacy 应当被清掉');
-        expect(migrated.signalingHost, isEmpty);
-        expect(migrated.signalingPort, 0);
-        expect(migrated.signalingPin, isEmpty);
-      }
-    });
-
-    test('用户自己填的地址必须保留（清掉"我配过的东西"比不迁移更糟）', () {
-      final (ControlledSettings migrated, String? cleared) = migrateLegacySignalingHost(
-        const ControlledSettings(signalingHost: '10.0.0.5', signalingPort: 9443, signalingPin: 'abc'),
-      );
-      expect(cleared, isNull);
-      expect(migrated.signalingHost, '10.0.0.5');
-      expect(migrated.signalingPort, 9443);
-    });
   });
 
   group('信令连通性自检（只连不注册）', () {

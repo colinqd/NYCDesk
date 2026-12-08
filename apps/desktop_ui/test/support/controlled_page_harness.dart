@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
@@ -17,6 +18,7 @@ Future<void> pumpControlledPage(
   Future<List<String>> Function()? lanAddressProbe,
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
+  SignalingServersController? signalingServers,
 }) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
@@ -25,6 +27,7 @@ Future<void> pumpControlledPage(
       lanAddressProbe: lanAddressProbe,
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
+      signalingServers: signalingServers,
     ),
   ));
 }

@@ -91,12 +91,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late ControlledSettings _controlled = widget.initialSettings.controlled;
   late final TextEditingController _pairCode =
       TextEditingController(text: _controlled.pairCode);
-  late final TextEditingController _signalingHost =
-      TextEditingController(text: _controlled.signalingHost);
-  late final TextEditingController _signalingPort =
-      TextEditingController(text: _controlled.signalingPort.toString());
-  late final TextEditingController _signalingPin =
-      TextEditingController(text: _controlled.signalingPin);
   late final TextEditingController _listenPort =
       TextEditingController(text: widget.initialSettings.controlled.listenPort.toString());
   String? _controlledError;
@@ -187,9 +181,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _port.dispose();
     _listenPort.dispose();
     _pairCode.dispose();
-    _signalingHost.dispose();
-    _signalingPort.dispose();
-    _signalingPin.dispose();
     _manifestPath.dispose();
     super.dispose();
   }
@@ -380,26 +371,10 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() => _controlledError = '配对码必填：6 位数字');
       return;
     }
-    final String signalingHost = _signalingHost.text.trim();
-    final int? signalingPort = int.tryParse(_signalingPort.text.trim());
-    final String signalingPin = _signalingPin.text.trim();
-    if (signalingPin.isNotEmpty && !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(signalingPin)) {
-      setState(() => _controlledError = '信令 pin 必须是 64 位十六进制（留空 = 不挂信令）');
-      return;
-    }
-    if (signalingPin.isNotEmpty &&
-        (signalingHost.isEmpty || signalingPort == null || signalingPort <= 0 ||
-            signalingPort > 65535)) {
-      setState(() => _controlledError = '挂了信令 pin 就必须同时给信令地址与端口');
-      return;
-    }
     final DesktopSettings updated = _snapshot.copyWith(
       controlled: _controlled.copyWith(
         listenPort: port,
         pairCode: pairCode,
-        signalingHost: signalingHost,
-        signalingPort: signalingPort ?? _controlled.signalingPort,
-        signalingPin: signalingPin.toLowerCase(),
       ),
     );
     setState(() => _controlledBusy = true);
@@ -1282,56 +1257,6 @@ class _SettingsPageState extends State<SettingsPage> {
             text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
                 '仅限开发/联调，用完请改回 TLS。',
           ),
-        const SizedBox(height: 16),
-        _tipTitle(
-          theme,
-          '信令（可选）',
-          const Key('settingsSignalingTip'),
-          '给宿主挂 --via-signaling 后，被控端注册到信令服务器，主控端凭配对码查到它。'
-          'pin 来自运维下发的 manifest；三项不齐就不挂信令。',
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: <Widget>[
-            Expanded(
-              flex: 3,
-              child: TextField(
-                key: const Key('settingsSignalingHostField'),
-                controller: _signalingHost,
-                decoration: const InputDecoration(
-                  labelText: '信令地址',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 120,
-              child: TextField(
-                key: const Key('settingsSignalingPortField'),
-                controller: _signalingPort,
-                keyboardType: TextInputType.number,
-                inputFormatters: <TextInputFormatter>[
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(5),
-                ],
-                decoration: const InputDecoration(
-                  labelText: '端口',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('settingsSignalingPinField'),
-          controller: _signalingPin,
-          decoration: const InputDecoration(
-            labelText: '签发 CA 的 SPKI（可选；留空 = 不挂信令）',
-            border: OutlineInputBorder(),
-          ),
-        ),
         const SizedBox(height: 16),
         Wrap(
           spacing: 12,

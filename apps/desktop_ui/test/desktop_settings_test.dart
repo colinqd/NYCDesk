@@ -106,6 +106,33 @@ void main() {
       expect(reader.current?.controlled.listenPort, 40123);
     });
 
+    test('旧设置文件带 signaling_host/port/pin：忽略未知键，其它设置照旧读回', () async {
+      final Directory dir = tempDir('nycdesk-settings-legacy-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final File file = File('${dir.path}/s.json');
+      // 上一版「设置 → 信令（可选）」写进去的三个键。信令现在由列表管，
+      // 这三个键必须被当成未知键忽略：不崩、也不许把它们之外的东西清掉。
+      file.writeAsStringSync('{"schema":1,"controlled":{"fps":15,"listen_port":40123,'
+          '"pair_code":"310002","signaling_host":"10.0.0.5","signaling_port":9443,'
+          '"signaling_pin":"abcd"},"diagnostics_overlay":true}');
+
+      final SettingsStore store = SettingsStore(paths: SettingsPaths(path: file.path));
+      final DesktopSettings loaded = await store.load();
+      expect(loaded.loadWarning, isNull);
+      expect(loaded.controlled.fps, 15);
+      expect(loaded.controlled.listenPort, 40123);
+      expect(loaded.controlled.pairCode, '310002');
+      expect(loaded.diagnosticsOverlay, isTrue);
+
+      // 保存一次之后旧键自然消失（新版本不再写它们），其它值原样保留。
+      await store.save(loaded);
+      final String text = file.readAsStringSync();
+      expect(text, isNot(contains('signaling_host')));
+      expect(text, isNot(contains('signaling_port')));
+      expect(text, isNot(contains('signaling_pin')));
+      expect(text, contains('40123'));
+    });
+
     test('文件不存在 = 默认值，不报错也不留警告', () async {
       final Directory dir = tempDir('nycdesk-settings-');
       addTearDown(() => dir.deleteSync(recursive: true));
