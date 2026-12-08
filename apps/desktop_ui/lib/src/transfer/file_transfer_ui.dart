@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import '../shell/info_tip.dart';
 import 'file_transfer.dart';
 
 /// 控制面板里的互传区：一个入口按钮 + 最近几条传输的状态行。
@@ -191,7 +192,15 @@ class _IncomingFileDialogState extends State<_IncomingFileDialog> {
     final IncomingFileRequest request = widget.request;
     return AlertDialog(
       key: const Key('incomingFileDialog'),
-      title: const Text('收到文件'),
+      title: Row(
+        children: <Widget>[
+          const Flexible(child: Text('收到文件')),
+          InfoTip(
+            key: const Key('incomingFileNameTip'),
+            message: '重名会自动加序号（如 " (1)"）。',
+          ),
+        ],
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -202,7 +211,7 @@ class _IncomingFileDialogState extends State<_IncomingFileDialog> {
           _row('保存到', _directory),
           const SizedBox(height: 4),
           Text(
-            '重名会自动加序号（如 " (1)"）。不选就是拒绝，对端会立刻停下来。',
+            '不选就是拒绝，对端会立刻停下来。',
             key: const Key('incomingFileHint'),
             style: Theme.of(context).textTheme.bodySmall,
           ),

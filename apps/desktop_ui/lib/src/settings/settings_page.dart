@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import '../controlled/autostart.dart';
 import '../controlled/listen_port.dart';
 import '../endpoint/endpoint_config.dart';
+import '../shell/info_tip.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
 import '../trust/trust_keys.dart';
@@ -375,7 +376,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // 必填：服务端不再下发随机码，空码的注册会被 PAIR_CODE_REQUIRED 拒掉。
     // 与其让用户在「允许被控」上撞一个服务端错误，不如在这里当场拦住。
     if (!RegExp(r'^[0-9]{6}$').hasMatch(pairCode)) {
-      setState(() => _controlledError = '配对码必填：6 位数字（长期有效，改码后旧码立即失效）');
+      setState(() => _controlledError = '配对码必填：6 位数字');
       return;
     }
     final String signalingHost = _signalingHost.text.trim();
@@ -746,8 +747,17 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
           decoration: InputDecoration(
             labelText: '配对码（必填，6 位数字）',
-            helperText: '长期有效，直到你修改；改码后旧码立即失效。填满 6 位即保存。',
+            // 能改变下一步动作的只有"填满就保存"；有效期这种解释收进问号（NYCD-176）。
+            helperText: '填满 6 位即保存。',
             errorText: _pairCode.text.trim().length == 6 ? null : '需要 6 位数字',
+            suffixIcon: const Padding(
+              padding: EdgeInsets.only(right: 8),
+              child: InfoTip(
+                key: Key('settingsPairCodeTip'),
+                message: '长期有效，直到你修改；改码后旧码立即失效。',
+              ),
+            ),
+            suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
             border: const OutlineInputBorder(),
           ),
           onChanged: (String value) => unawaited(_onPairCodeChanged(value)),
@@ -964,7 +974,12 @@ class _SettingsPageState extends State<SettingsPage> {
         childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _groupTitle(theme, '端点地址'),
+          _groupTitle(
+            theme,
+            '端点地址',
+            tipKey: const Key('settingsEndpointTip'),
+            tip: '连接页粘贴「配对码@主机:端口」就会记下服务器；这里只是运维下发的默认地址。',
+          ),
           _buildEndpointSection(theme),
           const Divider(height: 32),
           _groupTitle(theme, '被控端参数'),
@@ -989,10 +1004,40 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _groupTitle(ThemeData theme, String text) {
+  Widget _groupTitle(ThemeData theme, String text, {Key? tipKey, String? tip}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Text(text, style: theme.textTheme.titleMedium),
+      child: tip == null
+          ? Text(text, style: theme.textTheme.titleMedium)
+          : Row(
+              children: <Widget>[
+                Flexible(child: Text(text, style: theme.textTheme.titleMedium)),
+                InfoTip(key: tipKey, message: tip),
+              ],
+            ),
+    );
+  }
+
+  /// 小节标题 + 问号：标题保持直白，解释只影响理解，收进 tooltip（NYCD-176）。
+  Widget _tipTitle(ThemeData theme, String text, Key tipKey, String tip) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: <Widget>[
+          Flexible(child: Text(text, style: theme.textTheme.titleSmall)),
+          InfoTip(key: tipKey, message: tip),
+        ],
+      ),
+    );
+  }
+
+  /// 输入框下面的「短句 + 问号」。短句是动作/后果，tooltip 是参数含义。
+  Widget _helperTip(ThemeData theme, Key tipKey, String? text, String tip) {
+    return Row(
+      children: <Widget>[
+        if (text != null) Flexible(child: Text(text, style: theme.textTheme.bodySmall)),
+        InfoTip(key: tipKey, message: tip),
+      ],
     );
   }
 
@@ -1072,11 +1117,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          '连接页粘贴「配对码@主机:端口」就会记下服务器；这里只是运维下发的默认地址。',
-          style: theme.textTheme.bodySmall,
-        ),
       ],
     );
   }
@@ -1092,10 +1132,15 @@ class _SettingsPageState extends State<SettingsPage> {
         DropdownButtonFormField<CapturePreference>(
           key: const Key('settingsCaptureDropdown'),
           value: _controlled.capture,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: '捕获级别',
-            helperText: '默认「自动」；画不出画面时才逐级换',
-            border: OutlineInputBorder(),
+            helper: _helperTip(
+              theme,
+              const Key('settingsCaptureTip'),
+              null,
+              '默认「自动」；画不出画面时才逐级换。',
+            ),
+            border: const OutlineInputBorder(),
           ),
           items: <DropdownMenuItem<CapturePreference>>[
             for (final CapturePreference value in CapturePreference.values)
@@ -1134,10 +1179,15 @@ class _SettingsPageState extends State<SettingsPage> {
         DropdownButtonFormField<int>(
           key: const Key('settingsBitrateDropdown'),
           value: _controlled.bitrateKbps,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: '目标码率',
-            helperText: '比地板低会被当场抬到地板；省流量请降分辨率',
-            border: OutlineInputBorder(),
+            helper: _helperTip(
+              theme,
+              const Key('settingsBitrateTip'),
+              null,
+              '比地板低会被当场抬到地板；省流量请降分辨率。',
+            ),
+            border: const OutlineInputBorder(),
           ),
           items: <DropdownMenuItem<int>>[
             for (final int kbps in kAllowedBitrates)
@@ -1160,11 +1210,21 @@ class _SettingsPageState extends State<SettingsPage> {
           controller: _listenPort,
           keyboardType: TextInputType.number,
           inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: '监听端口',
-            helperText: kListenPortHelperText,
-            helperMaxLines: 3,
-            border: OutlineInputBorder(),
+            // 留空＝默认端口是"动作"；为什么不能随机、改完何时生效，收进问号（NYCD-176）。
+            helperText: '留空 = 默认端口 $kListenPortDefault。',
+            suffixIcon: const Padding(
+              padding: EdgeInsets.only(right: 8),
+              child: InfoTip(
+                key: Key('settingsListenPortTip'),
+                message: '可填 1–65535 之间的固定端口。宿主不接受随机端口'
+                    '（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
+                    '改完要重新「允许被控」才换端口。',
+              ),
+            ),
+            suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            border: const OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
@@ -1214,14 +1274,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 '仅限开发/联调，用完请改回 TLS。',
           ),
         const SizedBox(height: 16),
-        Text('信令（可选）', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(
+        _tipTitle(
+          theme,
+          '信令（可选）',
+          const Key('settingsSignalingTip'),
           '给宿主挂 --via-signaling 后，被控端注册到信令服务器，主控端凭配对码查到它。'
           'pin 来自运维下发的 manifest；三项不齐就不挂信令。',
-          style: theme.textTheme.bodySmall,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         Row(
           children: <Widget>[
             Expanded(
@@ -1376,13 +1436,14 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
         ],
         const SizedBox(height: 16),
-        Text('导入 manifest', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(
-          '选择一份运维下发的 manifest，先验签再写入 ${widget.endpointStore?.paths.configPath ?? '本机配置'}。',
-          style: theme.textTheme.bodySmall,
+        _tipTitle(
+          theme,
+          '导入 manifest',
+          const Key('settingsManifestTip'),
+          '选择一份运维下发的 manifest，先验签再写入 '
+          '${widget.endpointStore?.paths.configPath ?? '本机配置'}。',
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         Row(
           children: <Widget>[
             Expanded(

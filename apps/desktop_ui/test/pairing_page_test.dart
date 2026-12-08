@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
+import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'support/expect_keys.dart';
 import 'support/fixtures.dart';
 import 'support/pairing_fakes.dart';
@@ -68,6 +69,12 @@ Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
   await tester.pumpWidget(MaterialApp(
     home: PairingPage(gateway: gateway),
   ));
+}
+
+/// 纹理编号从会话卡的正文挪进了问号（NYCD-176）：断言读气泡文字，不再要求它印在脸上。
+void expectTextureTip(WidgetTester tester, String sentence) {
+  final InfoTip tip = tester.widget<InfoTip>(find.byKey(const Key('sessionTextureTip')));
+  expect(tip.message, contains(sentence));
 }
 
 Future<void> fillValid(WidgetTester tester) async {
@@ -186,7 +193,7 @@ void main() {
     expect(find.byType(Texture), findsOneWidget);
     expectKey('sessionTexturePending');
     expectNoKey('videoPlaceholder');
-    expect(find.textContaining('FFI 纹理 #42'), findsOneWidget);
+    expectTextureTip(tester, 'FFI 纹理 #42');
   });
 
   testWidgets('引擎注册成功后显示已注册徽标而非 PARTIAL', (WidgetTester tester) async {
@@ -202,7 +209,7 @@ void main() {
     expectKey('sessionTexture');
     expectKey('sessionTextureActive');
     expectNoKey('sessionTexturePending');
-    expect(find.textContaining('FFI 纹理 #99'), findsOneWidget);
+    expectTextureTip(tester, 'FFI 纹理 #99');
   });
 
   testWidgets('会话页在窗口尺寸变化时不溢出', (WidgetTester tester) async {
@@ -239,13 +246,13 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
     // 配对快照里没有远端分辨率 → 按 16:9 猜；纹理 id 是 99。
-    expect(find.textContaining('FFI 纹理 #99'), findsOneWidget);
+    expectTextureTip(tester, 'FFI 纹理 #99');
 
     // 首帧告诉我们远端是 16:10（1680×1050），纹理也已重建并重新注册为 100。
     fake.live.value = const SessionLiveState(textureId: 100, remoteWidth: 1680, remoteHeight: 1050);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('FFI 纹理 #100'), findsOneWidget);
+    expectTextureTip(tester, 'FFI 纹理 #100');
     final Size texture = tester.getSize(find.byKey(const Key('sessionTexture')));
     expect(texture.width / texture.height, closeTo(1680 / 1050, 0.02));
   });
