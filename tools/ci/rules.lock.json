@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "0c0b402c6512bf20",
-          "value": 20844,
-          "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
+          "digest": "0a17925ce6afb7bf",
+          "value": 20847,
+          "why": "merge NYCD-179 signaling memory path"
         },
         "abs_headroom": {
-          "digest": "73475cb40a568e8d",
-          "value": 42,
-          "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
+          "digest": "811786ad1ae74adf",
+          "value": 45,
+          "why": "merge NYCD-179 signaling memory path"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
         },
         "files": {
-          "digest": "46d4c7c3285e2d04",
-          "value": 957,
-          "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
+          "digest": "debc96817a3523d6",
+          "value": 958,
+          "why": "merge NYCD-179 signaling memory path"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "270ece1cf3ce2c8a",
-          "value": "486e7856c990aa9e0eb066b2290b93721e4622e1667461fafc43a488e7c55540",
-          "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
+          "digest": "efe1ecc3d25231bf",
+          "value": "71a8dc959c2e0e0894f170faa688ebbaa0837b4e8ad0c766b8e2dd1a48151ef8",
+          "why": "merge NYCD-179 signaling memory path"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "5e04361fdfb8ac30",
-          "value": 1389596,
-          "why": "NYCD-178 提交前刷新 dup 棘轮基线（20802/1389596，headroom +42），阈值与公式未改"
+          "digest": "71cbce947cf088d7",
+          "value": 1389810,
+          "why": "merge NYCD-179 signaling memory path"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
