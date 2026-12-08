@@ -189,6 +189,21 @@ object ServerBook {
         return Book(servers, selected)
     }
 
+    /**
+     * 首次连接确认之后把身份写进这一条；表里还没有这个地址就先加一条并选中它。
+     *
+     * 为什么要能新增：首次确认时用户可能连的是「建议值」或粘贴的地址，那条并不在表里；
+     * 只写已有的记录会让「确认了身份」在下次启动后无迹可寻，列表又回到「未确认」。
+     */
+    fun withConfirmedPin(book: Book, server: ConnectCode.Server, pin: String, now: Long = 0L): Book {
+        val existing = book.entry(server.addr)
+        return if (existing != null) {
+            withPin(book, server.addr, pin)
+        } else {
+            upsert(book, Entry(server.host, server.port, pin = pin), now)
+        }
+    }
+
     /** 连接成功（或 TOFU 验过）之后把身份写回这一条：列表里的 pin 必须是**真的验过**的那个值。 */
     fun withPin(book: Book, addr: String, pin: String): Book {
         val entry = book.entry(addr) ?: return book
