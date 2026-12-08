@@ -16,6 +16,19 @@ object LogBoxActions {
 
     const val VIEW_ALL_TEXT = "查看全部"
 
+    /**
+     * 就地展开/收起的两个文字（标题行最右那个按钮）。
+     *
+     * 用文字而不是尖角字形：日志盒右侧已经有「查看全部」「清除」，一枚三角会被读成第三个
+     * 「去别处看」的按钮；而「有展开没有收起」正是用户报的那条（NYCD-186 现场）。
+     */
+    const val EXPAND_TEXT = "展开"
+
+    const val COLLAPSE_TEXT = "收起"
+
+    /** 收起时按钮写「展开」，展开时写「收起」——按钮上永远是**下一步能做的事**。 */
+    fun toggleLabel(open: Boolean): String = if (open) COLLAPSE_TEXT else EXPAND_TEXT
+
     /** 按钮旁必须写清的边界：清的只是界面缓冲。 */
     const val CLEAR_NOTE = "清除只清这份界面缓冲；连接日志不写磁盘文件，也不上传"
 
