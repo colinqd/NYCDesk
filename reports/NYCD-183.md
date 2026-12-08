@@ -76,7 +76,7 @@ Android 原来的信令身份判定是 `ServerIdentity.decide`：**手填 pin > 
 trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们要连 `ServerIdentity`
 与它的 15 条安全回归用例一起动 —— 见 Needs 第 1 条，本卡只补判据，不动安全模型。
 
-## 验证（命令 + 原文数字）
+### 验证（命令 + 原文数字）
 
 | 项 | 命令 | 结果 |
 |---|---|---|
@@ -124,8 +124,8 @@ trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们�
 无（按 CREW：不 push、不开 PR、不合并）。本地分支 + head：
 
 - 分支 `feat/NYCD-183-android-signaling-list`，**代码提交 `10ebabf0`**（`10ebabf0cfb284f29f885ced231cff964b9d3a3e`），
-  基点 `57e445ac`。本报告在它之后的 `docs(reports)` 提交里 —— 文件写不出自己那个 sha，
-  分支 head 以 `git rev-parse HEAD` 为准（前两条是代码与报告，最后一条只订正本行）。
+  基点 `57e445ac`。它之后是报告与两处修正（编辑对话框的身份状态、与已合并桌面端的判据对齐）——
+  本文件写不出自己那个 sha，**分支 head 以 `git rev-parse HEAD` 为准**（本线程收工时是 `b39fba5a`）。
 - 改动 11 个文件（其中 2 个新增）：`apps/android/README.md`、`MainActivity.kt`、`net/{PinHex,Rfc3339,ServerBook,ServerListModel,ServerIdentity,EndpointConfig}.kt`、`test/net/{ServerBookTest,ServerIdentityTest}.kt`、`reports/stage-b-metrics.md`（门禁自动重写的数字，随提交带上）。
 - `git status` 干净；worktree 已删（见 Cost），分支保留。
 
