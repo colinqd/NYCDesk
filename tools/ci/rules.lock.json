@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "17a0adc510f5a397",
-          "value": 21012,
-          "why": "merge NYCD-183 android signaling list"
+          "digest": "2fab4ecc4bf43554",
+          "value": 21026,
+          "why": "merge NYCD-182 v2"
         },
         "abs_headroom": {
-          "digest": "ee9c43424bb4c242",
-          "value": 1519,
-          "why": "merge NYCD-183 android signaling list"
+          "digest": "3c61752810703534",
+          "value": 1489,
+          "why": "merge NYCD-182 v2"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "302e1dbee5ab09ff",
-          "value": 19493,
-          "why": "merge NYCD-182 signaling list"
+          "digest": "bb495db6f0f7ac1f",
+          "value": 19537,
+          "why": "merge NYCD-182 v2"
         },
         "files": {
           "digest": "d6420a4ee44bc345",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "82ec8e667545235b",
-          "value": "6346f4aae973132a40446824ce3c606ee9521055913158b084f7796dc9b2bb61",
-          "why": "merge NYCD-183 android signaling list"
+          "digest": "5646ebcd1e81e475",
+          "value": "520dcf0fd36dd381607ff32ce81678c978cde797907467cbfa7b9c612391e284",
+          "why": "merge NYCD-182 v2"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "225068589961a977",
-          "value": 1400779,
-          "why": "merge NYCD-183 android signaling list"
+          "digest": "8c6cf08209294364",
+          "value": 1401758,
+          "why": "merge NYCD-182 v2"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
