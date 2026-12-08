@@ -5248,10 +5248,6 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 日志盒的展开态：重进页面保持上次（用户明确要求「要记住」，但**不是**一个设置项）。
-     * 默认收起 —— 日志是出问题时才看的东西，默认展开会把连接页顶长。
-     */
-    /**
      * 返回手势（用户 2026-12-08）：一次回上一页，主页上连滑两次才问要不要退出。
      *
      * 以前完全没有返回处理 —— 系统默认行为就是「一次就 finish()」，用户手里是「一不小心就没了」。
@@ -5307,6 +5303,15 @@ class MainActivity : Activity() {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ui.color(R.color.nyc_danger))
     }
 
+    /**
+     * 日志盒的展开态：重进页面保持上次（用户明确要求「要记住」，但**不是**一个设置项）。
+     * 默认收起 —— 日志是出问题时才看的东西，默认展开会把连接页顶长。
+     *
+     * 为什么它结构上不可能是设置项：设置页的每一行都要经 `settingsRow`/`settingsAction`，
+     * 而那两个入口开头就 `requireNotNull(SettingsCatalog.item(id))` —— 没登记进
+     * [com.nycdesk.app.view.SettingsCatalog] 的键根本渲染不出来（会直接崩）。所以这两个键
+     * 只活在这份界面偏好里（`PREFS_NAME`），不是设置清单的一项。
+     */
     private fun loadLogBoxOpen(key: String): Boolean =
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(key, false)
 
