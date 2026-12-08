@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5c2686000a69a3e5",
-          "value": 20981,
-          "why": "merge NYCD-182 signaling list"
+          "digest": "17a0adc510f5a397",
+          "value": 21012,
+          "why": "merge NYCD-183 android signaling list"
         },
         "abs_headroom": {
-          "digest": "cf23dc33d6aba135",
-          "value": 1488,
-          "why": "merge NYCD-182 signaling list"
+          "digest": "ee9c43424bb4c242",
+          "value": 1519,
+          "why": "merge NYCD-183 android signaling list"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "merge NYCD-182 signaling list"
         },
         "files": {
-          "digest": "339d9d13edbaa267",
-          "value": 966,
-          "why": "merge NYCD-182 signaling list"
+          "digest": "d6420a4ee44bc345",
+          "value": 968,
+          "why": "merge NYCD-183 android signaling list"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "6400ff5b9d4629c5",
-          "value": "f30ae765c7a913f4c3fc1ad55fec6c78c2b3bf2d9c8ad98686851472f3c753f0",
-          "why": "merge NYCD-182 signaling list"
+          "digest": "82ec8e667545235b",
+          "value": "6346f4aae973132a40446824ce3c606ee9521055913158b084f7796dc9b2bb61",
+          "why": "merge NYCD-183 android signaling list"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b2c00d9a3a3cd7c1",
-          "value": 1398736,
-          "why": "merge NYCD-182 signaling list"
+          "digest": "225068589961a977",
+          "value": 1400779,
+          "why": "merge NYCD-183 android signaling list"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
