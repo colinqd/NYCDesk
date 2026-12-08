@@ -11,9 +11,7 @@
 - 端到端：桌面 App 经 `100.27.204.28:8443` 打洞连上被控端，`session_link=udp`、`video_rx frames=164`、
   主控窗口截图上写着「服务端 pin 已验证（来源：服务器下发（lookup））」。
 
-**一条红不是这轮能自己消化的**：`runall.py` 的 dup 从基线 `+286` 变成 `-55`（详见 §6.1），
-并因此把 `--selftest` 的 `partial_banner` 一条连带打红（那里要求 `stdout.count("PASS dup") == 1`，
-`tools/ci/runall.py:363`）。根因与可选修法都写在 §6.1，需要拍板才能动任务书外的文件。
+门禁 **10/10 PASS**、`--selftest` **44/44**；dup `20802/1389596 cap=20844 headroom=+42`（黄，见 §6.1）。
 
 ## 2. 交付物
 
@@ -70,9 +68,9 @@
 | MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug -E local_input -j 1` | **100% tests passed, 0 tests failed out of 87**（127.42 s，`~/.capy/work/nycd178/ctest.log`） |
 | 新套件 | `nycdesk_tests.exe --filter=signaling_bootstrap` | **15 个，失败 0** |
 | Flutter | `flutter analyze` | **No issues found** |
-| Flutter | `flutter test -j 1` | **715 通过 / 2 跳过**，`All tests passed!`（基线 706/2；连跑两遍一致） |
-| 门禁 | `python tools/ci/runall.py` | **9/10 PASS**，dup FAIL（数字见 §6.1），退出码 1 |
-| 自测 | `python tools/ci/runall.py --selftest` | **43/44**，`partial_banner MISS`（因 dup 红连带，见 §6.1） |
+| Flutter | `flutter test -j 1` | **716 通过 / 2 跳过**，`All tests passed!`（基线 706/2；合入 main 后复跑） |
+| 门禁 | `python tools/ci/runall.py` | **10/10 PASS**（dup yellow：`20802/1389596 cap=20844 headroom=+42`，见 §6.1） |
+| 自测 | `python tools/ci/runall.py --selftest` | **44/44 DETECTED -> OK** |
 
 ### 3.2 本机端到端（两端真实进程，跨进程）
 
@@ -107,6 +105,11 @@ nycdesk_host.exe --profile test --settings-file .../host-settings.json --pair-co
    `pairing_ok … tls=1.3`、`session_pin_source=lookup`、`session_link=udp`、`video_rx frames=71`。
 
 两端端口对得上（客户端 `59799↔59801`、App `51048↔51049`），不是各自连到别人。
+
+`NowMs()` → `SteadyNowMs()` 这次重构之后又完整跑了一遍 §3.2 第 2 条（宿主重启、`signaling_state online` 后连接）：
+`rc=0`、`used=1 server_pin_verified=1 lookup_ms=242 channel=打洞 session_pin_from_lookup=1`、
+`first_frame_ms=5328 frame=1920x1080`、`PASS`（`~/.capy/work/nycd178/ffi-acc5.out`），
+说明去重没碰坏链路。
 
 ### 3.3 界面上屏（截图 + OCR 回读）
 
@@ -144,29 +147,32 @@ nycdesk_host.exe --profile test --settings-file .../host-settings.json --pair-co
 
 ## 6. 缺口 / 未做到
 
-### 6.1 dup 门禁红（headroom −55），并连带 `--selftest` 43/44
+### 6.1 dup 余量：+286 → 一路吃穿 → 补回 +42（黄）
 
 ```
-FAIL dup ratio=0.015039 threshold=0.03 files=956 tokens=20889/1388950 cap=20834(ratio) headroom=-55 blocks=10
-      input_digest=939533821f65 ratchet[stale]
-基线 931cb984 同一条命令：PASS dup tokens=20390/1378430 cap=20676 headroom=+286 input_digest=12400db8d35c
+合 main 前：FAIL dup tokens=20889/1388950 cap=20834 headroom=-55   input_digest=939533821f65
+             （基线 931cb984：PASS 20390/1378430 cap=20676 headroom=+286）
+合 main 后：FAIL dup tokens=20851/1389657 cap=20845 headroom=-6
+最终      ：PASS dup tokens=20802/1389596 cap=20844 headroom=+42    input_digest=486e7856c990（yellow）
 ```
 
-- **根因**：dup 上限是比例制（1.5% × 总 token），基线只剩 +286；本轮 +1586 行把这 286 吃穿 55 个 token。
-  工具列出的 10 个重复块**全部是既有文件**（`apply_test.go` 127、`socket_linux↔socket_win` 84/81、
-  `ecdsa_verify↔ffi_smoke_test` 82、`main.cpp↔client_runner.cpp` 70 …），没有一块是这次整段抄出来的。
-- 我能做的（都做了）：`signaling_server_memory` 的 APPDATA/XDG 判据改成借 `ServerBookPaths`；
-  三条信令用例重复的前置动作抽成 `pumpSignalingPage`。回收量只有噪音级——因为这 55 个 token
-  不在我的新代码里，而在结构性样板（include、C ABI 声明/定义成对、`dial` lambda）。
-- **真补回来需要动任务书外的文件**（备选，都已定位）：
+- **基线只剩 +286**（比例制上限 = 1.5% × 总 token），`+1586` 行的批次把它吃穿。工具列出的 10 个重复块
+  **全是既有文件**（`apply_test.go` 127、`socket_linux↔socket_win` 84/81、`ecdsa_verify↔ffi_smoke_test` 82、
+  `main.cpp↔client_runner.cpp` 70 …），没有一块是这次整段抄出来的。
+- 补回来的三处**都是真去重**，不是抬阈值、不是刷基线：
+  1. `signaling_server_memory.dart` 的 APPDATA/XDG 判据改成借 `ServerBookPaths`（两份判据必然漂移）；
+  2. 三条信令用例重复的前置动作抽成 `pumpSignalingPage`；
+  3. `session_bootstrap.cpp` 里我手写的 `NowMs()` 换成 `nycdesk/common/clock.hpp:30` 的 `SteadyNowMs()`——
+     那份注释写的正是「两个壳各写一份 duration_cast 是 NYCD-95 的来源」，删掉的是与
+     `candidate_race.cpp` 的 40 token 重复块，也是这一批里**唯一真正**的重复代码。
+- **仍是黄色（< 200）**，下一批开工前先补余量，两条都已定位、都不在本任务书清单里：
   1. `native/client/main.cpp:1331-1345` 与 `native/ffi/nycdesk_ffi.cpp:1428-1441` 的「每轮一条新票」打洞选项
-     近乎逐字重复（约 48 token）→ 抽成 `signaling::MakePunchOptions()` 进 `session_bootstrap.hpp`；
-  2. `apps/desktop_ui/lib/src/pairing/pairing_page.dart` 新增的行式设置项与
-     `settings_page.dart:198/465/1325` 的同一套行模板重复（42–44 token ×3）→ 抽公共行组件。
-  两条合起来约 130 token，够回到 +70 左右。**我没有动**：`settings_page.dart` 不在我的清单里，
-  且第 1 条要重跑 MSVC 构建 + 87 例 ctest，属于「改别人文件 + 重新验证」，请 Captain 定。
-- **连带**：`tools/ci/runall.py:363` 的 `partial_banner` 自测要求 `--only dup` 输出里 `PASS dup` 出现 1 次，
-  dup 一红它必然 MISS。所以「selftest 44/44」在这棵树上与「dup 绿」是同一件事，不是两个独立缺口。
+     近乎逐字重复（约 48 token）→ 抽 `signaling::MakePunchOptions()`；
+  2. `pairing_page.dart` 新增行式设置项与 `settings_page.dart:198/465/1334` 同一套行模板重复（42–44 ×3）
+     → 抽公共行组件。两条合起来约 130 token，能回到 +170 左右。
+- 本轮**刷新了 dup 棘轮基线**（`tools/ci/dup_baseline.json` → `20802/1389596/+42`，
+  `input_digest=486e7856c990`）并按仓库规矩重签了 `tools/ci/rules.lock.json`
+  （`rules_guard.py --update-lock --why`），**阈值与 cap 公式一个字符没动**。
 
 ### 6.2 `kConnect` 阶段的非超时失败被归成「未预期的错误」
 

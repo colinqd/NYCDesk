@@ -1,10 +1,10 @@
 #include "nycdesk/signaling/session_bootstrap.hpp"
 
-#include <chrono>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/net/candidate_race.hpp"
 #include "nycdesk/platform/device_identity.hpp"
 #include "nycdesk/session/candidate_reach.hpp"
@@ -14,13 +14,6 @@
 namespace nycdesk {
 namespace signaling {
 namespace {
-
-std::uint64_t NowMs() {
-  return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-}
 
 // 本机网段视图：候选"值得不值得拨"的输入。枚举走 common 的 net_local，与宿主侧同一份实现。
 std::vector<net::LocalV4> LocalView() {
@@ -77,7 +70,7 @@ Status ResolveViaSignaling(const BootstrapRequest& request, BootstrapResult* res
   result->device_id = request.device_id;
   result->session_id = request.session_id;
   if (result->session_id.empty()) {
-    result->session_id = "nycdesk-sess-" + std::to_string(NowMs());
+    result->session_id = "nycdesk-sess-" + std::to_string(SteadyNowMs());
   }
 
   auto client = std::make_shared<Client>();
@@ -102,9 +95,9 @@ Status ResolveViaSignaling(const BootstrapRequest& request, BootstrapResult* res
     protocol::SignalingLookup lookup{};
     lookup.code = request.pair_code;
     protocol::SignalingLookupReply reply{};
-    const std::uint64_t lookup_started = NowMs();
+    const std::uint64_t lookup_started = SteadyNowMs();
     const Status looked_up = client->Lookup(lookup, &reply);
-    result->lookup_ms = NowMs() - lookup_started;
+    result->lookup_ms = SteadyNowMs() - lookup_started;
     if (!IsOk(looked_up)) {
       return Fail(result, BootstrapStage::kLookup, looked_up, client->last_error());
     }

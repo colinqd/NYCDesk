@@ -39,13 +39,20 @@ void main() {
     });
 
     test('输入框说明与报错共用一套说法：留空 = 7812、1–65535、改完要重新允许', () {
+      // 界面上那一行只说"留空等于什么"；范围、为什么不能随机、何时生效在问号里
+      // （两页共用同一份，NYCD-177）。三条语义一条没丢，只是位置不同。
       expect(kListenPortHelperText, contains('留空'));
       expect(kListenPortHelperText, contains('7812'));
-      expect(kListenPortHelperText, contains('1–65535'));
-      expect(kListenPortHelperText, contains('不接受随机端口'));
-      expect(kListenPortHelperText, contains('允许被控'));
-      expect(kListenPortHelperText, isNot(contains('自动分配')));
-      expect(kListenPortHelperText, isNot(contains('由系统分配')));
+      expect(kListenPortHelperText, isNot(contains('1–65535')), reason: '范围属于理解，进问号');
+      expect(kListenPortHelperText, isNot(contains('不接受随机端口')));
+
+      expect(kListenPortExplanation, contains('1–65535'));
+      expect(kListenPortExplanation, contains('不接受随机端口'));
+      expect(kListenPortExplanation, contains('允许被控'));
+      for (final String text in <String>[kListenPortHelperText, kListenPortExplanation]) {
+        expect(text, isNot(contains('自动分配')));
+        expect(text, isNot(contains('由系统分配')));
+      }
 
       expect(kListenPortErrorText, contains('1–65535'));
       expect(kListenPortErrorText, contains('7812'));

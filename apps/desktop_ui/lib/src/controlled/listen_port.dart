@@ -20,13 +20,21 @@ bool isValidListenPort(int port) => port >= 1 && port <= 65535;
 int effectiveListenPort(int configured) =>
     isValidListenPort(configured) ? configured : kListenPortDefault;
 
-/// 输入框下面那句话：把「留空会发生什么」写在输入框旁边，而不是写在文档里。
-const String kListenPortHelperText =
-    '留空 = 默认端口 $kListenPortDefault；也可以填 1–65535 之间的固定端口。'
-    '宿主不接受随机端口（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
-    '改完要重新「允许被控」才换端口';
+/// 输入框下面那一行：只说「留空会发生什么」——它决定用户填不填。
+///
+/// 为什么不再把三句话都摆在这儿：设置页与被控页的输入框下面压着 3–4 行说明时，
+/// 「应用 / 保存」按钮被挤到注意力之外。为什么不能随机、改完何时生效属于理解，
+/// 收进输入框右侧的问号（[kListenPortExplanation]），两页共用同一份。
+const String kListenPortHelperText = '留空 = 默认端口 $kListenPortDefault。';
 
-/// 保存被拦时的原因。与 [kListenPortHelperText] 同一套说法，不另起一句"自动分配"。
+/// 输入框问号里的解释：范围、为什么不能随机、改完何时生效。
+const String kListenPortExplanation =
+    '也可以填 1–65535 之间的固定端口。宿主不接受随机端口'
+    '（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
+    '改完要重新「允许被控」才换端口。';
+
+/// 保存被拦时的原因。与 [kListenPortHelperText] / [kListenPortExplanation] 同一套说法，
+/// 不另起一句"自动分配"。
 const String kListenPortErrorText = '监听端口必须是 1–65535；留空 = 默认端口 $kListenPortDefault。'
     '不要填 0：0 既不是随机端口也不是默认端口';
 

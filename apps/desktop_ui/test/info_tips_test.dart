@@ -11,14 +11,19 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
+import 'support/controlled_fakes.dart';
+import 'support/controlled_page_harness.dart';
+import 'support/fake_settings_store.dart';
 import 'support/pairing_fakes.dart';
 import 'support/session_page.dart';
 import 'support/settings_page_harness.dart';
@@ -60,6 +65,32 @@ const List<_TipCase> _kTransferTips = <_TipCase>[
   _TipCase('incomingFileNameTip', '重名会自动加序号', '重名会自动加序号'),
 ];
 
+/// 被控页里**跟着分段走**的两条：端口说明在「直连」组，地址行也在「直连」组。
+const List<_TipCase> _kControlledDirectTips = <_TipCase>[
+  _TipCase('controlledDirectPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
+  _TipCase('controlledTellHostTip', '粘一行就能连', '粘一行就能连'),
+];
+
+/// 被控页里**在分段之外**的四条：媒体授权卡那两条是重点（两个开关下面原本各压着
+/// 2–3 行），加上「两条路同时成立」的摘要与卡片的作用域。这四条在直连与信令
+/// 两种分段下都必须成立。
+const List<_TipCase> _kControlledSharedTips = <_TipCase>[
+  _TipCase('controlledBothRoutesTip', '两者同时生效', '宿主一边听本机端口，一边（可选）注册信令'),
+  _TipCase(
+    'controlledMediaScopeTip',
+    '会话级同意',
+    '与连接方式无关：直连或经服务器连接进来的主控端都受这两个开关约束',
+  ),
+  _TipCase('controlledAllowCameraTip', '而不是一直转圈', '而不是一直转圈'),
+  _TipCase('controlledAllowAudioTip', '而不是一直转圈', '而不是一直转圈'),
+];
+
+/// 设置页那两行与被控页共用常量，所以问号的正文必须与之一致；键在两页不同。
+const List<_TipCase> _kSettingsMediaTips = <_TipCase>[
+  _TipCase('settingsAllowCameraTip', '而不是一直转圈', '而不是一直转圈'),
+  _TipCase('settingsAllowAudioTip', '而不是一直转圈', '而不是一直转圈'),
+];
+
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
 void _expectRelocated(WidgetTester tester, _TipCase testCase) {
   final Finder finder = find.byKey(Key(testCase.key));
@@ -82,6 +113,12 @@ void main() {
     for (final _TipCase testCase in _kSettingsTips) {
       _expectRelocated(tester, testCase);
     }
+    // 媒体授权两行与被控页同一份文案：这里也必须有问号，且开关下只剩一句后果。
+    for (final _TipCase testCase in _kSettingsMediaTips) {
+      _expectRelocated(tester, testCase);
+    }
+    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
   });
 
   testWidgets('连接页：格式、FFI 备注、信令作用域都收进问号', (WidgetTester tester) async {
@@ -168,6 +205,43 @@ void main() {
     expect(find.textContaining('不选就是拒绝'), findsOneWidget);
   });
 
+  testWidgets('被控页：说明收进问号，两种连接方式下媒体授权卡都在', (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(1200, 2400));
+    final FakeLauncher launcher = FakeLauncher();
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      // widget 测试里不排周期计时器：留着它只会在用例结束时变成"A Timer is still pending"。
+      adoptedProbeInterval: null,
+    );
+    addTearDown(controller.dispose);
+    await pumpControlledPage(tester, controller, settingsStore: FakeSettingsStore());
+    await tester.pump();
+
+    for (final _TipCase testCase in _kControlledDirectTips) {
+      _expectRelocated(tester, testCase);
+    }
+    for (final _TipCase testCase in _kControlledSharedTips) {
+      _expectRelocated(tester, testCase);
+    }
+    // 开关下面只剩"后果 + 默认值"这一句（两条开关各一份，措辞不同）。
+    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+
+    // 切到信令那一组：卡片与分段外的四个问号一个都不许跟着分段走；
+    // 直连组的两个问号必须跟着它那一组消失（否则信令页上挂着直连的说明）。
+    await showControlledSignalingMode(tester);
+    expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
+    for (final _TipCase testCase in _kControlledSharedTips) {
+      _expectRelocated(tester, testCase);
+    }
+    for (final _TipCase testCase in _kControlledDirectTips) {
+      expect(find.byKey(Key(testCase.key)), findsNothing,
+          reason: '${testCase.key} 属于直连组，不该出现在信令组');
+    }
+  });
+
   testWidgets('InfoTip 可点按展开，且宽度受限（不是拉满整窗的一段正文）', (WidgetTester tester) async {
     useFixedWindow(tester, const Size(900, 600));
     await tester.pumpWidget(const MaterialApp(
@@ -242,5 +316,8 @@ void main() {
     expect(_kPairingTips, isNotEmpty);
     expect(_kSessionTips, isNotEmpty);
     expect(_kTransferTips, isNotEmpty);
+    expect(_kControlledDirectTips, isNotEmpty);
+    expect(_kControlledSharedTips, isNotEmpty);
+    expect(_kSettingsMediaTips, isNotEmpty);
   });
 }
