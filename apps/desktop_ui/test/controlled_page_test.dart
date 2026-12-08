@@ -915,10 +915,7 @@ void main() {
       );
       expectKey('controlledMediaOpenSettings');
       expect(find.text('在设置里改'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('controlledMediaOpenSettings')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('controlledMediaOpenSettings')));
-      await tester.pumpAndSettle();
+      await tapVisible(tester, 'controlledMediaOpenSettings');
       expect(openedSettings, isTrue, reason: '「在设置里改」必须真的去设置页');
     });
 
@@ -1135,10 +1132,7 @@ void main() {
     expect(controller.hostLog, isNotEmpty);
 
     expect(find.byKey(const Key('controlledLogClear')), findsOneWidget);
-    await tester.ensureVisible(find.byKey(const Key('controlledLogClear')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('controlledLogClear')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'controlledLogClear');
     expect(controller.hostLog, isEmpty);
     expect(find.textContaining('还没有宿主日志'), findsOneWidget,
         reason: '清完必须当场回到空态，而不是留一屏旧行');

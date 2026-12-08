@@ -1,6 +1,7 @@
 # NYCD-186 修复批次：下拉只有一条 / 添加即覆盖 / 默认服务器删不掉 / 新建表单预填
 
-分支 `fix/NYCD-186-dropdown-bugs`（从 `main@9cde373e` 起），只动 `apps/android/`。
+分支 `fix/NYCD-186-dropdown-bugs`（从 `main@9cde373e` 起），只动 `apps/android/`，两次本地提交：
+`65ec31f5`（四条 bug + pin 自动驾驶）+ 本报告末尾的追加提交（`firstUse` 断言）。**未 push、未开 PR**。
 本轮把用户报的四条 bug 按根因修掉，并按用户 07:57 的裁定把「服务端 pin」改成自动驾驶（表单里不再让用户敲十六进制）。
 
 ## 根因（先归因）
@@ -84,17 +85,35 @@ ServerBookTest 21、ServerListModelTest 14、ServerPinPolicyTest 10、FormDefaul
 
 | 命令 | 结果 |
 | --- | --- |
-| `:app:testDebugUnitTest --rerun-tasks` | **1147 通过 / 0 失败 / 3 跳过**（121 个类；合并批次基线 1128/0/3，+19 条都是本轮新增） |
-| `:app:assembleDebug` | BUILD SUCCESSFUL，`D:/CapyData/build/nycd186fix/gradle/_app/outputs/apk/debug/app-debug.apk`，sha256 前 16 = `54c82df202f32d3a`；解包 dex 能查到本轮新文案（「高级：手动指定服务端指纹」「确认服务器身份」「未确认身份」「删除 = 忽略」）——证明打出来的不是旧包 |
+| `:app:testDebugUnitTest --rerun-tasks` | **1149 通过 / 0 失败 / 3 跳过**（121 个类；合并批次基线 1128/0/3，+21 条都是本轮新增） |
+| `:app:assembleDebug` | BUILD SUCCESSFUL，`D:/CapyData/build/nycd186fix/gradle/_app/outputs/apk/debug/app-debug.apk`，sha256 前 16 = `dc711336af799d76`；解包 dex 能查到本轮新文案（「高级：手动指定服务端指纹」「确认服务器身份」「未确认身份」「删除 = 忽略」）——证明打出来的不是旧包 |
 | `python tools/ci/runall.py` | **10/10 PASS** |
 | `python tools/ci/runall.py --selftest` | **44/44** |
 | `python protocol/codegen/gen.py --check` | 12 file(s) up to date（schema_rev=25, messages=55, errors=34） |
 
-门禁逐条：`dup` 0.014476（cap 21373，headroom **747**，digest `bbd95cda3dba`，ratchet `stale`：
+门禁逐条：`dup` 0.014441（cap 21375，headroom **796**，digest `60481c607930`，ratchet `stale`：
 与基线 `5544123ac92b` 不可比——代码变了，按规矩**不动基线、不抬阈值**，留给合并者在本批合入后
-`--update-baseline`；比例与绝对上限两侧都过）、`boundary` 0 违规（`apps/android/app/src/main` 12708 LOC < 15000）、
+`--update-baseline`；比例与绝对上限两侧都过）、`boundary` 0 违规（`apps/android/app/src/main` 12711 LOC < 15000）、
 `common_sync` missing=0 stale=0、`contract` checks=29 schema_rev=25、`scancode` 102×5 端、`secret` leaks=0、
 `trustpin` 0 违规、`authgate` unlisted=0 evidence=16/16、`metrics` reuse=0.7102、`rules_guard` changed/added/removed 全 0。
+
+## 追加：取消确认必须中止握手且不落盘（Captain 08:18 的硬约束）
+
+原来这条约束生活在 TLS 回调里，JVM 用例碰不到（无 instrumentation 就永远是「流程上对」）。改法是把它抽成
+**唯一实现** `ServerPinPolicy.firstUse(confirmed, remember)`（[ServerPinPolicy.kt:88](apps/android/app/src/main/java/com/nycdesk/app/net/ServerPinPolicy.kt:98)）：
+`confirmed == false` → 抛 `FirstUseDeclinedException`（调用方的 Tofu 回调直接把异常抛出去 → `SignalingTls` 中止握手）；
+`confirmed == true` → **先** `remember()` 落盘，才放行。`MainActivity` 的 Tofu 分支只调它（`MainActivity.kt:5870`），
+不再自己写 if。
+
+两条断言（`ServerPinPolicyTest` 12 条里的 2 条）：
+
+- `decliningFirstUseAbortsTheHandshakeWithoutPersistingAnything`：取消 → 抛 `TLS_FIRST_USE_DECLINED`，且 `remember` **一次都没被调用**；
+- `confirmingFirstUsePersistsTheIdentityBeforeTheHandshakeContinues`：确认 → `remember` 先于握手继续。
+
+改坏→红：把 `firstUse` 的 `if (!confirmed) throw ...` 删掉（变成无条件 `remember()`），
+`--tests com.nycdesk.app.net.ServerPinPolicyTest` → `12 tests completed, 1 failed`，红的正是
+`decliningFirstUseAbortsTheHandshakeWithoutPersistingAnything`；还原后全量 **1149/0/3**。
+「确认前不落盘」这条从此不是流程约定，是一条会红的断言。
 
 ## 三问
 

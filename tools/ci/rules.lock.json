@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6b9e71db7a650b55",
-          "value": 21328,
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "e319a44accf14caf",
+          "value": 21571,
+          "why": "merge NYCD-188 dup cleanup"
         },
         "abs_headroom": {
-          "digest": "6165d33e490f91db",
-          "value": 749,
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "0f0b82fae280ae9f",
+          "value": 1068,
+          "why": "merge NYCD-188 dup cleanup"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "886c349cb3c2bb50",
-          "value": 20579,
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "dbe87e412c1258de",
+          "value": 20503,
+          "why": "merge NYCD-188 dup cleanup"
         },
         "files": {
-          "digest": "926a7fc32c08e491",
-          "value": 989,
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "83cf8b609de60036",
+          "value": 999,
+          "why": "merge NYCD-188 dup cleanup"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "da5bd878d7147dd5",
-          "value": "5544123ac92b3d4a40062218b56affcebcd5ff16eb63935bea2ebe4f2bb62ba6",
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "e8989766c410e394",
+          "value": "6d13b02bd131af5f2aac12b8c1329cf5b04b907ed21053619d042f3cf12d8893",
+          "why": "merge NYCD-188 dup cleanup"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "19f986fe5c0168f5",
-          "value": 1421865,
-          "why": "merge NYCD-186 android dropdowns"
+          "digest": "682b9eaa4499fff1",
+          "value": 1438060,
+          "why": "merge NYCD-188 dup cleanup"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

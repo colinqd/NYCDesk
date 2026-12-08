@@ -182,6 +182,13 @@ Status PeerSession::SendPayload(ByteSpan payload, transport::SendClass cls) {
   return channel_.SendMessage(payload);
 }
 
+Status PeerSession::LogSendFailure(const Status& sent, const char* what) {
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: %s send failed (%s)\n", what, StatusName(sent));
+  }
+  return sent;
+}
+
 Status PeerSession::SendFileOffer(const protocol::FileOffer& offer) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -237,12 +244,12 @@ Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeVideoFeedback(feedback);
-  const Status sent = SendPayload(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  // 反馈发不出去不是会话错误（通道下一刻会自己判死），但必须留一行：否则「自适应
+  // 一直不生效」会被当成算法问题去查，而真因是这条上行被堵住了。
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "video_feedback");
   if (!IsOk(sent)) {
-    // 反馈发不出去不是会话错误（通道下一刻会自己判死），但必须留一行：否则「自适应
-    // 一直不生效」会被当成算法问题去查，而真因是这条上行被堵住了。
-    std::fprintf(stderr, "peer_session: video_feedback send failed (%s)\n", StatusName(sent));
     return sent;
   }
   ++video_feedback_sent_;
@@ -254,10 +261,10 @@ Status PeerSession::SendViewport(const protocol::Viewport& viewport) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeViewport(viewport);
-  const Status sent = SendPayload(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "viewport");
   if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: viewport send failed (%s)\n", StatusName(sent));
     return sent;
   }
   ++viewport_sent_;
@@ -269,10 +276,10 @@ Status PeerSession::SendViewportAck(const protocol::ViewportAck& ack) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeViewportAck(ack);
-  const Status sent = SendPayload(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "viewport_ack");
   if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: viewport_ack send failed (%s)\n", StatusName(sent));
     return sent;
   }
   ++viewport_acks_sent_;
@@ -284,10 +291,10 @@ Status PeerSession::SendStats(const protocol::Stats& stats) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeStats(stats);
-  const Status sent = SendPayload(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "stats");
   if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: stats send failed (%s)\n", StatusName(sent));
     return sent;
   }
   return Status::Ok;
@@ -298,12 +305,9 @@ Status PeerSession::SendCameraList(const protocol::CameraList& list) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeCameraList(list);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: camera_list send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "camera_list");
 }
 
 Status PeerSession::SendCameraStart(const protocol::CameraStart& start) {
@@ -311,12 +315,9 @@ Status PeerSession::SendCameraStart(const protocol::CameraStart& start) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeCameraStart(start);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: camera_start send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "camera_start");
 }
 
 Status PeerSession::SendCameraStop(const protocol::CameraStop& stop) {
@@ -324,12 +325,9 @@ Status PeerSession::SendCameraStop(const protocol::CameraStop& stop) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeCameraStop(stop);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: camera_stop send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "camera_stop");
 }
 
 Status PeerSession::SendCameraState(const protocol::CameraState& state) {
@@ -337,12 +335,9 @@ Status PeerSession::SendCameraState(const protocol::CameraState& state) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeCameraState(state);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: camera_state send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "camera_state");
 }
 
 Status PeerSession::SendAudioList(const protocol::AudioList& list) {
@@ -350,12 +345,9 @@ Status PeerSession::SendAudioList(const protocol::AudioList& list) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeAudioList(list);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: audio_list send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "audio_list");
 }
 
 Status PeerSession::SendAudioStart(const protocol::AudioStart& start) {
@@ -363,12 +355,9 @@ Status PeerSession::SendAudioStart(const protocol::AudioStart& start) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeAudioStart(start);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: audio_start send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "audio_start");
 }
 
 Status PeerSession::SendAudioStop(const protocol::AudioStop& stop) {
@@ -376,12 +365,9 @@ Status PeerSession::SendAudioStop(const protocol::AudioStop& stop) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeAudioStop(stop);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: audio_stop send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "audio_stop");
 }
 
 Status PeerSession::SendAudioState(const protocol::AudioState& state) {
@@ -389,12 +375,9 @@ Status PeerSession::SendAudioState(const protocol::AudioState& state) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeAudioState(state);
-  const Status sent = channel_.SendMessage(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-  if (!IsOk(sent)) {
-    std::fprintf(stderr, "peer_session: audio_state send failed (%s)\n", StatusName(sent));
-  }
-  return sent;
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "audio_state");
 }
 
 void PeerSession::PumpReceiverKeyframeRequests() {
@@ -455,12 +438,12 @@ Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::ui
   request.frame_id = frame_id;
   request.stream_id = stream_id;
   const std::string body = protocol::EncodeKeyframeRequest(request);
-  const Status sent = SendPayload(
-      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  // 发不出去不改会话结果（通道下一刻就会被判死），但必须留一行：静默失败的表现是
+  // 「丢包后花屏永不恢复」而日志里一条错都没有。
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "keyframe_request");
   if (!IsOk(sent)) {
-    // 发不出去不改会话结果（通道下一刻就会被判死），但必须留一行：静默失败的表现是
-    // 「丢包后花屏永不恢复」而日志里一条错都没有。
-    std::fprintf(stderr, "peer_session: keyframe_request send failed (%s)\n", StatusName(sent));
     return sent;
   }
   ++keyframe_requests_sent_;

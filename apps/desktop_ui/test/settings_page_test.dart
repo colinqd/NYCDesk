@@ -272,10 +272,7 @@ void main() {
     await pumpPage(tester, serverBookStore: books, advanced: false);
 
     expectKey('settingsHistoryRow-192.168.1.20:7812');
-    await tester.ensureVisible(find.byKey(const Key('settingsClearHistoryButton')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settingsClearHistoryButton')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'settingsClearHistoryButton');
 
     expect(books.book.servers, isEmpty, reason: '清空必须写回服务器簿，不是只改界面');
     expectKey('settingsHistoryEmpty');
