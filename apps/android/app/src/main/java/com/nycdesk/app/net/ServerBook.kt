@@ -1,6 +1,5 @@
 package com.nycdesk.app.net
 
-import com.nycdesk.app.protocol.Json
 
 /**
  * 服务器列表（用户自己的、客户的各一台，甚至更多）。
@@ -38,9 +37,12 @@ object ServerBook {
         val name: String? = null,
         val pin: String? = null,
         /** 上次使用时间（epoch ms）；0 = 没记过（旧数据迁移、或刚建出来还没连过）。 */
-        val lastUsed: Long = 0L,
-    ) {
-        val addr: String get() = "$host:$port"
+        override val lastUsed: Long = 0L,
+    ) : StoredBookCodec.Row {
+        override val addr: String get() = "$host:$port"
+
+        /** 服务器的「同一台」就是 `host:port` 本身（地址不含大小写无关的形态）。 */
+        override val key: String get() = addr
 
         /** 列表主标题：名称优先，没名称就显示地址（没有名字的东西也得能认出来）。 */
         val title: String get() = name?.takeIf { it.isNotBlank() } ?: addr
@@ -61,9 +63,9 @@ object ServerBook {
         val selected: String?,
     ) {
         /** 当前选中的服务器；选中项已经不在表里（被删、配置坏）时为 null。 */
-        fun selectedServer(): Entry? = servers.firstOrNull { it.addr == selected }
+        fun selectedServer(): Entry? = selected?.let { StoredBookCodec.entry(servers, it) }
 
-        fun entry(addr: String): Entry? = servers.firstOrNull { it.addr == addr }
+        fun entry(addr: String): Entry? = StoredBookCodec.entry(servers, addr)
     }
 
     /**
@@ -76,12 +78,9 @@ object ServerBook {
      * @param migratedAt 迁移时刻（调用方给时钟，纯函数不读系统时间）；只在条目没有任何时间时使用
      */
     fun decode(text: String?, migratedAt: Long = 0L): Book {
-        if (text.isNullOrBlank()) return Book(emptyList(), null)
-        val root = Json.parse(text) as? Map<*, *> ?: return Book(emptyList(), null)
-        val raw = root["servers"] as? List<*> ?: return Book(emptyList(), null)
-        val legacyTimes = StoredTime.legacyMap(root["used"])
-        val entries = ArrayList<Entry>(raw.size)
-        for (item in raw) {
+        val opened = StoredBookCodec.open(text, "servers") ?: return Book(emptyList(), null)
+        val entries = ArrayList<Entry>(opened.rows.size)
+        for (item in opened.rows) {
             val map = item as? Map<*, *> ?: continue
             val server = serverOf(map) ?: continue
             val addr = server.addr
@@ -90,30 +89,20 @@ object ServerBook {
                 port = server.port,
                 name = (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 pin = readPin(map["pin"]),
-                lastUsed = StoredTime.read(map["last_used"]) ?: legacyTimes[addr] ?: migratedAt,
+                lastUsed = StoredTime.read(map["last_used"]) ?: opened.legacyTimes[addr] ?: migratedAt,
             )
             if (entries.none { it.addr == addr } && entries.size < MAX_SERVERS) entries.add(entry)
         }
         // 顺序按最近使用：外部写下的文件（别的端、手改过）不必信它的行序。
         // sortedBy 是稳定排序，所以「同一时间」的旧数据保持原顺序。
         val ordered = entries.sortedByDescending { it.lastUsed }
-        val selected = (root["selected"] as? String)?.takeIf { addr -> ordered.any { it.addr == addr } }
+        val selected = StoredBookCodec.selectedOf(opened.root, ordered.associate { it.addr to it.addr })
         return Book(ordered, selected)
     }
 
-    fun encode(book: Book): String = Json.stringify(
-        Json.obj(
-            "schema" to SCHEMA,
-            "selected" to book.selected,
-            "servers" to book.servers.map {
-                Json.obj(
-                    "name" to it.name,
-                    "addr" to it.addr,
-                    "pin" to it.pin,
-                    "last_used" to Rfc3339.formatNull(it.lastUsed),
-                )
-            },
-        ),
+    fun encode(book: Book): String = StoredBookCodec.encode(
+        SCHEMA, book.selected, "servers",
+        book.servers.map { StoredBookCodec.rowWithPin(it.addr, it.name, it.pin, it.lastUsed) },
     )
 
     /**
@@ -126,37 +115,28 @@ object ServerBook {
      * 最近使用的排最前：[now] 是调用方给的时间（0 = 不记）。
      */
     fun upsert(book: Book, entry: Entry, now: Long = 0L): Book {
-        val existing = book.entry(entry.addr)
-        val merged = entry.copy(
-            name = entry.name ?: existing?.name,
-            pin = entry.pin ?: existing?.pin,
-            lastUsed = when {
-                now > 0L -> now
-                else -> existing?.lastUsed ?: entry.lastUsed
-            },
-        )
-        val kept = book.servers.filter { it.addr != entry.addr }
-        val servers = if (kept.size >= MAX_SERVERS) {
-            // 满了就丢掉最久没用的那台（表尾）：不加这一条，第 17 台会静默加不进来。
-            listOf(merged) + kept.dropLast(1)
-        } else {
-            listOf(merged) + kept
+        // 新给的 name/pin 为空表示「这次没说」，旧值必须留着 —— 否则「只输配对码、串里带地址」
+        // 那种连接会把用户配好的 pin 悄悄抹掉，下一次就变成「缺 pin，不能使用」。
+        val servers = StoredBookCodec.upsert(book.servers, entry, MAX_SERVERS) { next, existing ->
+            next.copy(
+                name = next.name ?: existing?.name,
+                pin = next.pin ?: existing?.pin,
+                lastUsed = when {
+                    now > 0L -> now
+                    else -> existing?.lastUsed ?: next.lastUsed
+                },
+            )
         }
-        return Book(servers, merged.addr)
+        return Book(servers, servers.first().addr)
     }
 
     /** 选中已存在的一台（不存在则原样返回：界面只该从表里挑）。 */
     fun select(book: Book, addr: String): Book =
-        if (book.servers.any { it.addr == addr }) book.copy(selected = addr) else book
+        book.copy(selected = StoredBookCodec.select(book.servers, book.selected, addr))
 
     /** 删掉一台；删的是当前选中项时选中项落到表头（或空表则无选中）。 */
     fun remove(book: Book, addr: String): Book {
-        val servers = book.servers.filter { it.addr != addr }
-        val selected = when {
-            book.selected != addr -> book.selected
-            servers.isEmpty() -> null
-            else -> servers.first().addr
-        }
+        val (servers, selected) = StoredBookCodec.remove(book.servers, book.selected, addr)
         return Book(servers, selected)
     }
 
@@ -171,20 +151,13 @@ object ServerBook {
      * 删除/选中都只命中第一条，另一条永远删不掉。
      */
     fun edit(book: Book, from: String, next: Entry): Book {
-        val current = book.entry(from) ?: return book
-        val merged = next.copy(
-            name = next.name?.trim()?.takeIf { it.isNotEmpty() },
-            pin = next.pin,
-            lastUsed = if (next.lastUsed > 0L) next.lastUsed else current.lastUsed,
-        )
-        val servers = book.servers
-            .map { if (it.addr == from) merged else it }
-            .filter { it.addr != merged.addr || it === merged }
-        val selected = when {
-            book.selected == from -> merged.addr
-            servers.any { it.addr == book.selected } -> book.selected
-            servers.isEmpty() -> null
-            else -> servers.first().addr
+        // 编辑对话框里的空名称/空 pin 就是用户要清掉它；添加走 upsert，那里的空值表示「没说」。
+        val (servers, selected) = StoredBookCodec.edit(book.servers, book.selected, from, next) { n, current ->
+            n.copy(
+                name = n.name?.trim()?.takeIf { it.isNotEmpty() },
+                pin = n.pin,
+                lastUsed = if (n.lastUsed > 0L) n.lastUsed else current.lastUsed,
+            )
         }
         return Book(servers, selected)
     }

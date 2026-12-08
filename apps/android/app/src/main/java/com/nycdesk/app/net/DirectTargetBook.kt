@@ -1,6 +1,5 @@
 package com.nycdesk.app.net
 
-import com.nycdesk.app.protocol.Json
 import java.util.Locale
 
 /**
@@ -35,13 +34,13 @@ object DirectTargetBook {
         val host: String,
         val port: Int,
         val name: String? = null,
-        val lastUsed: Long = 0L,
-    ) {
+        override val lastUsed: Long = 0L,
+    ) : StoredBookCodec.Row {
         /** 显示形态：IPv6 带方括号（与 [DirectAddress.Target.addr] 同一份实现）。 */
-        val addr: String get() = DirectAddress.Target(host, port).addr
+        override val addr: String get() = DirectAddress.Target(host, port).addr
 
         /** 认同一个地址的大小写差异：`[FE80::1]` 与 `[fe80::1]` 是同一台。 */
-        val key: String get() = addr.lowercase(Locale.US)
+        override val key: String get() = addr.lowercase(Locale.US)
 
         val title: String get() = name?.takeIf { it.isNotBlank() } ?: addr
 
@@ -59,9 +58,9 @@ object DirectTargetBook {
         val selected: String?,
     ) {
         /** 当前选中的目标；选中项已经不在表里（被删、配置坏）时为 null。 */
-        fun selectedTarget(): Entry? = targets.firstOrNull { it.addr == selected }
+        fun selectedTarget(): Entry? = selected?.let { StoredBookCodec.entry(targets, it) }
 
-        fun entry(addr: String): Entry? = targets.firstOrNull { it.addr == addr }
+        fun entry(addr: String): Entry? = StoredBookCodec.entry(targets, addr)
     }
 
     /**
@@ -73,23 +72,14 @@ object DirectTargetBook {
      * @param migratedAt 迁移时刻（调用方给时钟，纯函数不读系统时间）；只在条目没有任何时间时使用
      */
     fun decode(text: String?, migratedAt: Long = 0L): Book {
-        if (text.isNullOrBlank()) return Book(emptyList(), null)
-        val root = try {
-            Json.parse(text) as? Map<*, *>
-        } catch (_: RuntimeException) {
-            // 历史文件被手改坏、写到一半断电：历史/列表都是辅助信息，读不出来当空表，
-            // 不能让主控页打不开（与服务器列表同一口径，那边由调用方兜底）。
-            null
-        } ?: return Book(emptyList(), null)
-        val raw = root["targets"] as? List<*> ?: return Book(emptyList(), null)
-        val legacyTimes = StoredTime.legacyMap(root["used"])
-        val entries = ArrayList<Entry>(raw.size)
-        for (item in raw) {
+        val opened = StoredBookCodec.open(text, "targets") ?: return Book(emptyList(), null)
+        val entries = ArrayList<Entry>(opened.rows.size)
+        for (item in opened.rows) {
             val entry = entryOf(item) ?: continue
             val withTime = entry.copy(
                 lastUsed = StoredTime.read((item as? Map<*, *>)?.get("last_used"))
-                    ?: legacyTimes[entry.key]
-                    ?: legacyTimes[entry.addr]
+                    ?: opened.legacyTimes[entry.key]
+                    ?: opened.legacyTimes[entry.addr]
                     ?: migratedAt,
             )
             if (entries.none { it.key == withTime.key } && entries.size < MAX_TARGETS) entries.add(withTime)
@@ -97,23 +87,17 @@ object DirectTargetBook {
         // 顺序按最近使用：外部写下的文件（手改过、别的端）不必信它的行序。
         // sortedByDescending 是稳定排序，所以「同一时间」的旧数据保持原顺序。
         val ordered = entries.sortedByDescending { it.lastUsed }
-        val selected = (root["selected"] as? String)
-            ?.let { addr -> ordered.firstOrNull { it.addr == addr || it.key == addr.lowercase(Locale.US) }?.addr }
+        val selected = StoredBookCodec.selectedOf(
+            opened.root,
+            ordered.flatMap { listOf(it.addr to it.addr, it.key to it.addr) }.toMap(),
+            foldCase = true,
+        )
         return Book(ordered, selected)
     }
 
-    fun encode(book: Book): String = Json.stringify(
-        Json.obj(
-            "schema" to SCHEMA,
-            "selected" to book.selected,
-            "targets" to book.targets.map {
-                Json.obj(
-                    "name" to it.name,
-                    "addr" to it.addr,
-                    "last_used" to Rfc3339.formatNull(it.lastUsed),
-                )
-            },
-        ),
+    fun encode(book: Book): String = StoredBookCodec.encode(
+        SCHEMA, book.selected, "targets",
+        book.targets.map { StoredBookCodec.row(it.addr, it.name, it.lastUsed) },
     )
 
     /**
@@ -123,33 +107,23 @@ object DirectTargetBook {
      * 否则用户起的名字会在下一次连接成功时被悄悄抹掉。
      */
     fun upsert(book: Book, entry: Entry, now: Long = 0L): Book {
-        val existing = book.entry(entry.addr)
-        val merged = entry.copy(
-            name = entry.name?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.name,
-            lastUsed = if (now > 0L) now else existing?.lastUsed ?: entry.lastUsed,
-        )
-        val kept = book.targets.filter { it.key != merged.key }
-        val targets = if (kept.size >= MAX_TARGETS) {
-            // 满了就丢掉最久没连的那台（表尾）：不加这一条，第 17 台会静默加不进来。
-            listOf(merged) + kept.dropLast(1)
-        } else {
-            listOf(merged) + kept
+        // 自动记一笔时没有名称，旧名称必须留着 —— 否则用户起的名字会在下一次连接成功时被悄悄抹掉。
+        val targets = StoredBookCodec.upsert(book.targets, entry, MAX_TARGETS) { next, existing ->
+            next.copy(
+                name = next.name?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.name,
+                lastUsed = if (now > 0L) now else existing?.lastUsed ?: next.lastUsed,
+            )
         }
-        return Book(targets, merged.addr)
+        return Book(targets, targets.first().addr)
     }
 
     /** 选中已存在的一台（不存在则原样返回：界面只该从表里挑）。 */
     fun select(book: Book, addr: String): Book =
-        if (book.targets.any { it.addr == addr }) book.copy(selected = addr) else book
+        book.copy(selected = StoredBookCodec.select(book.targets, book.selected, addr))
 
     /** 删掉一台；删的是当前选中项时落到表头（= 最近连过的那台）。 */
     fun remove(book: Book, addr: String): Book {
-        val targets = book.targets.filter { it.addr != addr }
-        val selected = when {
-            book.selected != addr -> book.selected
-            targets.isEmpty() -> null
-            else -> targets.first().addr
-        }
+        val (targets, selected) = StoredBookCodec.remove(book.targets, book.selected, addr)
         return Book(targets, selected)
     }
 
@@ -160,19 +134,12 @@ object DirectTargetBook {
      * 新地址与表里另一台相同时**合并**，否则两条同地址记录会让删除只命中第一条。
      */
     fun edit(book: Book, from: String, next: Entry): Book {
-        val current = book.entry(from) ?: return book
-        val merged = next.copy(
-            name = next.name?.trim()?.takeIf { it.isNotEmpty() },
-            lastUsed = if (next.lastUsed > 0L) next.lastUsed else current.lastUsed,
-        )
-        val targets = book.targets
-            .map { if (it.addr == from) merged else it }
-            .filter { it.key != merged.key || it === merged }
-        val selected = when {
-            book.selected == from -> merged.addr
-            targets.any { it.addr == book.selected } -> book.selected
-            targets.isEmpty() -> null
-            else -> targets.first().addr
+        // 编辑框里的空名称就是用户要清掉它（添加时的空名称表示「没说」）。
+        val (targets, selected) = StoredBookCodec.edit(book.targets, book.selected, from, next) { n, current ->
+            n.copy(
+                name = n.name?.trim()?.takeIf { it.isNotEmpty() },
+                lastUsed = if (n.lastUsed > 0L) n.lastUsed else current.lastUsed,
+            )
         }
         return Book(targets, selected)
     }

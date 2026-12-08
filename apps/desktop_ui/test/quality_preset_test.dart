@@ -192,10 +192,7 @@ void main() {
     );
     expect(balanced.selected, isFalse, reason: '640/800 不属于任何预设，应显示为自定义');
 
-    await tester.ensureVisible(find.byKey(const Key('settingsQualityPreset_balanced')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settingsQualityPreset_balanced')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'settingsQualityPreset_balanced');
 
     expect(
       tester.widget<Text>(find.byKey(const Key('settingsQualityEffective'))).data,
@@ -219,10 +216,7 @@ void main() {
 
     expectKey('settingsQualityMigrationNotice');
 
-    await tester.ensureVisible(find.byKey(const Key('settingsQualityPreset_economy')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settingsQualityPreset_economy')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'settingsQualityPreset_economy');
 
     expectNoKey('settingsQualityMigrationNotice');
   });
@@ -272,10 +266,7 @@ void main() {
       onSettingsChanged: saved.add,
       advanced: true,
     );
-    await tester.ensureVisible(find.byKey(const Key('settingsBitrateDropdown')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settingsBitrateDropdown')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'settingsBitrateDropdown');
     await tester.tap(find.text('300 kbps（这一档会糊）').last);
     await tester.pumpAndSettle();
 
@@ -287,10 +278,7 @@ void main() {
     expect(find.textContaining('已改成 1500 kbps'), findsOneWidget,
         reason: '必须当面说清改成了什么');
 
-    await tester.ensureVisible(find.byKey(const Key('settingsSaveControlledButton')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settingsSaveControlledButton')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'settingsSaveControlledButton');
 
     expect(saved, isNotEmpty);
     expect(saved.last.controlled.bitrateKbps, 1500);
