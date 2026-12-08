@@ -125,7 +125,7 @@ trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们�
 
 - 分支 `feat/NYCD-183-android-signaling-list`，**代码提交 `10ebabf0`**（`10ebabf0cfb284f29f885ced231cff964b9d3a3e`），
   基点 `57e445ac`。它之后是报告与两处修正（编辑对话框的身份状态、与已合并桌面端的判据对齐）——
-  本文件写不出自己那个 sha，**分支 head 以 `git rev-parse HEAD` 为准**（本线程收工时是 `b39fba5a`）。
+  本文件写不出自己那个 sha，**分支 head 以 `git rev-parse HEAD` 为准**（`git log --oneline` 一路是代码 → 报告 → 两处修正）。
 - 改动 11 个文件（其中 2 个新增）：`apps/android/README.md`、`MainActivity.kt`、`net/{PinHex,Rfc3339,ServerBook,ServerListModel,ServerIdentity,EndpointConfig}.kt`、`test/net/{ServerBookTest,ServerIdentityTest}.kt`、`reports/stage-b-metrics.md`（门禁自动重写的数字，随提交带上）。
 - `git status` 干净；worktree 已删（见 Cost），分支保留。
 
