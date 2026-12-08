@@ -79,7 +79,7 @@ object ServerBook {
         if (text.isNullOrBlank()) return Book(emptyList(), null)
         val root = Json.parse(text) as? Map<*, *> ?: return Book(emptyList(), null)
         val raw = root["servers"] as? List<*> ?: return Book(emptyList(), null)
-        val legacyTimes = legacyTimes(root["used"])
+        val legacyTimes = StoredTime.legacyMap(root["used"])
         val entries = ArrayList<Entry>(raw.size)
         for (item in raw) {
             val map = item as? Map<*, *> ?: continue
@@ -90,7 +90,7 @@ object ServerBook {
                 port = server.port,
                 name = (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 pin = readPin(map["pin"]),
-                lastUsed = readTime(map["last_used"]) ?: legacyTimes[addr] ?: migratedAt,
+                lastUsed = StoredTime.read(map["last_used"]) ?: legacyTimes[addr] ?: migratedAt,
             )
             if (entries.none { it.addr == addr } && entries.size < MAX_SERVERS) entries.add(entry)
         }
@@ -197,18 +197,6 @@ object ServerBook {
         )
     }
 
-    /** 旧数据（`used` 表：addr → epoch ms）里的时间。 */
-    private fun legacyTimes(raw: Any?): Map<String, Long> {
-        val map = raw as? Map<*, *> ?: return emptyMap()
-        val out = LinkedHashMap<String, Long>()
-        for ((addr, ms) in map) {
-            val key = addr as? String ?: continue
-            val value = (ms as? Number)?.toLong() ?: continue
-            out[key] = value
-        }
-        return out
-    }
-
     /** 一条记录里的地址：新形态是 `addr` 字符串，旧形态是 host/port 两个字段。 */
     private fun serverOf(map: Map<*, *>): ConnectCode.Server? {
         val text = (map["addr"] as? String)
@@ -226,14 +214,4 @@ object ServerBook {
 
     private fun readPin(raw: Any?): String? = PinHex.normalizeOrNull(raw as? String)
 
-    private fun readTime(raw: Any?): Long? = when (raw) {
-        is String -> try {
-            Rfc3339.parse(raw).takeIf { it > 0L }
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-        // 兼容上一版可能写进来的数字时间：读得出来就用，读不出来当没记过。
-        is Number -> raw.toLong().takeIf { it > 0L }
-        else -> null
-    }
 }

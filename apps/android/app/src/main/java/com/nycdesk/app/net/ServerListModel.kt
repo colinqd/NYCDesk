@@ -15,22 +15,6 @@ object ServerListModel {
     /** 表空且没有建议值时的按钮文案：必须是一个能照做的动作，不是一块空白的按钮。 */
     const val EMPTY_TEXT = "还没有保存的服务器 —— 点这里添加"
 
-    const val ADD_TEXT = "＋ 添加服务器…"
-
-    /** 建议值还没入库时，行内那一颗按钮。 */
-    const val SAVE_TEXT = "保存这台"
-
-    const val EDIT_TEXT = "编辑"
-
-    const val DELETE_TEXT = "删除"
-
-    /** 建议值那一行的副标题：说清它为什么不在「已保存」里。 */
-    const val SUGGESTED_HINT = "端点配置的建议值 · 还没保存"
-
-    /** 行上的身份状态（两页共用同一句话，界面不另写）。 */
-    const val PIN_FIXED_TEXT = "已固定服务端身份"
-    const val PIN_MISSING_TEXT = "缺 pin，不能使用"
-
     /**
      * 没有 pin 的那台不能使用时给用户的那句话：说清缺什么、后果是什么。
      *
@@ -38,107 +22,130 @@ object ServerListModel {
      */
     const val PIN_MISSING_REFUSAL = "这台服务器没有 pin，无法校验服务端身份，不能使用"
 
-    /**
-     * 列表中的一行。
-     *
-     * [canDelete] / [canEdit] 对每一台保存过的服务器都为真 —— 旧对话框只肯删「当前这台」，
-     * 于是其余几台看得见、动不了；这里把「能不能动」变成每行自己的结论。
-     * 建议值不是保存过的服务器，只能被保存，删/编辑都无从谈起。
-     *
-     * [canSelect] 只由 pin 决定（[pinState]）：没有身份就没法校验对端，选中它只会在握手时
-     * 变成一条看不懂的失败。
-     */
-    data class Row(
+    // ---- 下拉（NYCD-186：主控页从「可折叠行列表」改成「下拉 + 添加/编辑/删除」） ----
+
+    /** 表里有东西但没选中时，下拉的第一行：不可选，只把「现在没有服务器」说出来。 */
+    const val UNSELECTED_TEXT = "未选择 · 点这里选一台"
+
+    /** 三个动作里「添加」的标签；编辑/删除的标签由控件自己给（[com.nycdesk.app.view.DropdownPicker]）。 */
+    const val ADD_BUTTON_TEXT = "添加"
+
+    /** 条目上的身份状态（两页共用同一句话，界面不另写）。 */
+    const val PIN_FIXED_TEXT = "已固定服务端身份"
+    const val PIN_MISSING_TEXT = "缺 pin，不能使用"
+
+    /** 下拉中的一项。[placeholder] 是说明行，不是服务器：不能选、不能编辑删除。 */
+    data class Option(
+        val label: String,
         val addr: String,
-        val title: String,
-        val subtitle: String,
-        val pinState: String,
-        val isCurrent: Boolean,
         val canSelect: Boolean,
-        val canDelete: Boolean,
-        val canEdit: Boolean,
-        val canSaveSuggested: Boolean,
+        val isCurrent: Boolean,
+        val suggested: Boolean,
+        val placeholder: Boolean = false,
+    )
+
+    /** 编辑/删除的可用性；不可用时 [editReason] 就是要跟着说明显示的那句话。 */
+    data class Buttons(
+        val editEnabled: Boolean,
+        val editReason: String?,
+        val deleteEnabled: Boolean,
+        val deleteReason: String?,
     )
 
     /**
      * 一次渲染的全部结论。
      *
-     * [items] 是列表里从上到下的行（建议值排最前，它才是当前生效的那台）；
-     * [count] 只数**保存过**的服务器，建议值不计入；[empty] 表示连建议值都没有。
+     * [label] 是下拉合上时显示的那一行，[selectedIndex] 指向 [options] 里的它。
+     * [hint] 一行说清「保存了几台、能不能选、按钮为什么是灰的」——把原因放在控件下面，
+     * 比在按钮上挂一个长按提示更可能被看到。
      */
-    data class Model(
-        val items: List<Row>,
-        val header: String,
-        val count: Int,
+    data class Dropdown(
+        val label: String,
+        val options: List<Option>,
+        val selectedIndex: Int,
+        val hint: String,
+        val buttons: Buttons,
         val empty: Boolean,
     )
 
     /**
-     * [suggested] 是端点配置给的建议值（可能为 null，也可能已经在表里）；
-     * [pinFor] 回答「这个地址的可信身份是什么」——条目自带的 pin，或签名 manifest 为**这个地址**
-     * 签的那条（调用方给，模型不碰信任层）；[now] 由调用方传入，纯函数不读系统时钟。
+     * 主控页信令分段的下拉结论。
+     *
+     * 判据与 [build] 一致（缺 pin 的项可见不可选、建议值算当前、当前项只有一台），
+     * 只是形状换成了「一项一行」。界面不再做任何判断：选项文字、哪项可点、按钮能不能按，
+     * 全部从这里取。
      */
-    fun build(
+    fun dropdown(
         book: ServerBook.Book,
         suggested: ConnectCode.Server?,
         pinFor: (String) -> String?,
-        now: Long,
-    ): Model {
+    ): Dropdown {
         val selected = book.selectedServer()?.addr
-        val pinned = book.servers.associate { it.addr to (pinFor(it.addr) != null) }
-        val suggestedSaved = suggested != null && book.servers.any { it.addr == suggested.addr }
-        val saved = book.servers.mapIndexed { index, server ->
-            val pinState = pinState(pinned[server.addr] == true)
-            Row(
+        val saved = book.servers.map { server ->
+            val pinned = pinFor(server.addr) != null
+            Option(
+                label = buildString {
+                    append(server.title)
+                    if (server.title != server.addr) append(" · ").append(server.addr)
+                    if (!pinned) append(" · ").append(PIN_MISSING_TEXT)
+                },
                 addr = server.addr,
-                title = server.title,
-                subtitle = subtitle(
-                    addr = server.addr,
-                    pinState = pinState,
-                    at = server.lastUsed.takeIf { it > 0L },
-                    now = now,
-                    index = index,
-                    current = server.addr == selected,
-                ),
-                pinState = pinState,
+                canSelect = pinned,
                 isCurrent = server.addr == selected,
-                canSelect = pinned[server.addr] == true,
-                canDelete = true,
-                canEdit = true,
-                canSaveSuggested = false,
+                suggested = false,
             )
         }
-        val suggestion = if (suggested != null && !suggestedSaved) {
-            val state = pinState(pinFor(suggested.addr) != null)
-            Row(
-                addr = suggested.addr,
-                title = "${suggested.addr}（建议）",
-                subtitle = "$SUGGESTED_HINT · $state",
-                pinState = state,
-                isCurrent = selected == null,
-                canSelect = state == PIN_FIXED_TEXT,
-                canDelete = false,
-                canEdit = false,
-                canSaveSuggested = true,
+        val suggestion = suggested
+            ?.takeIf { candidate -> book.servers.none { it.addr == candidate.addr } }
+            ?.let { candidate ->
+                val pinned = pinFor(candidate.addr) != null
+                Option(
+                    label = buildString {
+                        append(candidate.addr).append("（建议）")
+                        if (!pinned) append(" · ").append(PIN_MISSING_TEXT)
+                    },
+                    addr = candidate.addr,
+                    canSelect = pinned,
+                    isCurrent = selected == null,
+                    suggested = true,
+                )
+            }
+        val live = listOfNotNull(suggestion) + saved
+        val current = live.firstOrNull { it.isCurrent }
+        val options = when {
+            live.isEmpty() -> listOf(
+                Option(EMPTY_TEXT, "", canSelect = false, isCurrent = true, suggested = false, placeholder = true),
             )
-        } else {
-            null
+            current == null -> listOf(
+                Option(UNSELECTED_TEXT, "", canSelect = false, isCurrent = true, suggested = false, placeholder = true),
+            ) + live
+            else -> live
         }
-        val effectiveRow = saved.firstOrNull { it.isCurrent } ?: suggestion
-        val header = when {
-            saved.isEmpty() && suggestion == null -> EMPTY_TEXT
-            saved.isEmpty() -> "${suggested!!.addr}（建议） · 点这里保存"
-            effectiveRow == null -> "未选择 · ${saved.size} 台 ▾"
-            effectiveRow.canSelect ->
-                "${effectiveRow.title}${if (effectiveRow === suggestion) "（建议）" else ""} · ${saved.size} 台 ▾"
-            // 当前指向一台没有身份的服务器：顶栏就必须说，否则用户只会在按下连接时撞一次错。
-            else -> "$PIN_MISSING_TEXT · ${effectiveRow.title} · ${saved.size} 台 ▾"
+        val selectedIndex = options.indexOfFirst { it.isCurrent }.coerceAtLeast(0)
+        val savedCurrent = book.selectedServer()
+        val editEnabled = savedCurrent != null
+        val reason = when {
+            savedCurrent != null -> null
+            // 建议值算当前：它自己就是「为什么按钮是灰的」那个答案，要排在「表空」之前。
+            suggestion?.isCurrent == true -> "当前是建议值（还没保存），先点「$ADD_BUTTON_TEXT」存进列表"
+            book.servers.isEmpty() -> "先点「$ADD_BUTTON_TEXT」存一台服务器"
+            else -> "先在下拉里选一台已保存的服务器"
         }
-        return Model(
-            items = listOfNotNull(suggestion) + saved,
-            header = header,
-            count = saved.size,
-            empty = saved.isEmpty() && suggestion == null,
+        val hint = when {
+            live.isEmpty() -> "$EMPTY_TEXT · 缺 pin 的服务器可以保存，但不能选中使用"
+            current != null && !current.canSelect -> "$PIN_MISSING_REFUSAL · 已保存 ${saved.size} 台"
+            suggestion?.isCurrent == true ->
+                "已保存 ${saved.size} 台 · 当前是（建议）值，还没保存 · 先点「$ADD_BUTTON_TEXT」存进列表"
+            !editEnabled -> "已保存 ${saved.size} 台 · $reason"
+            else -> "已保存 ${saved.size} 台 · 缺 pin 的服务器不能选中使用"
+        }
+        return Dropdown(
+            label = options[selectedIndex].label,
+            options = options,
+            selectedIndex = selectedIndex,
+            hint = hint,
+            buttons = Buttons(editEnabled, reason, editEnabled, reason),
+            empty = live.isEmpty(),
         )
     }
 
@@ -147,20 +154,10 @@ object ServerListModel {
     /**
      * 这台地址现在能不能被选中使用；不能时给出要显示给用户的那句话。
      *
-     * 判据只有这一处：行上的「缺 pin，不能使用」、点击被拒、按下连接前的拒绝，全部问它。
+     * 判据只有这一处：下拉里的灰显、点击被拒、按下连接前的拒绝，全部问它。
      * [addressPinned] 回答「这个地址有没有可信身份」（条目自带或签名 manifest 给的）。
      */
     fun refusal(addressPinned: Boolean): String? = if (addressPinned) null else PIN_MISSING_REFUSAL
-
-    /** 列表里的副标题：地址 + 身份状态 + 多久以前用过（三样合起来才够认出一台服务器）。 */
-    fun subtitle(addr: String, pinState: String, at: Long?, now: Long, index: Int, current: Boolean): String {
-        val recency = when {
-            at != null -> ago(at, now)
-            index == 0 -> "最近使用"
-            else -> "最近使用次序 #${index + 1}"
-        }
-        return "$addr · $pinState · ${if (current) "当前使用 · $recency" else recency}"
-    }
 
     /**
      * 相对时间。只给一个粗粒度就够：用户要判断的是「这台是不是我上次用的」，

@@ -48,6 +48,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.R
@@ -96,6 +97,10 @@ import com.nycdesk.app.net.StunProbeResult
 import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.RelayTargets
 import com.nycdesk.app.net.ReconnectPath
+import com.nycdesk.app.net.ConnectionHistory
+import com.nycdesk.app.net.ConnectionHistoryModel
+import com.nycdesk.app.net.DirectTargetBook
+import com.nycdesk.app.net.DirectTargetListModel
 import com.nycdesk.app.net.ServerBook
 import com.nycdesk.app.net.ServerListModel
 import com.nycdesk.app.net.ServerIdentity
@@ -134,6 +139,10 @@ import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
+import com.nycdesk.app.view.DeviceInfoModel
+import com.nycdesk.app.view.DropdownPicker
+import com.nycdesk.app.view.LogBoxActions
+import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
@@ -255,7 +264,9 @@ class MainActivity : Activity() {
     /** 详情第一行：这次走的是哪个方式、连的是哪台（合并 main 后新增，见下方注释）。 */
     private lateinit var detailRoute: TextView
 
-    // 直连（无信令）的三个框：被控端地址 / 端口 / 配对码。与下面信令那组互不相干。
+    // 直连（无信令）：已保存目标的**下拉** + 地址 / 端口 / 配对码四个控件。与信令那组互不相干。
+    // 下拉只是「快速填入」：真正连的还是下面两个输入框，用户改完就地能连（不必先保存）。
+    private lateinit var directDropdown: DropdownPicker
     private lateinit var directHostInput: EditText
     private lateinit var directPortInput: EditText
     private lateinit var directCodeInput: EditText
@@ -823,6 +834,16 @@ class MainActivity : Activity() {
     /// 保存的服务器列表 + 上次选中的那台（方案 §P0「服务器列表 + 首次引导」）。
     private var serverBook: ServerBook.Book = ServerBook.Book(emptyList(), null)
 
+    /// 直连目标列表 + 上次选中的那台（JSON；[DirectTargetBook] 是格式的唯一权威）。
+    private var directBook: DirectTargetBook.Book = DirectTargetBook.Book(emptyList(), null)
+
+    /// 连接历史（最多 50 条、最新在前；[ConnectionHistory] 是格式的唯一权威）。
+    private var connectionHistory: List<ConnectionHistory.Entry> = emptyList()
+
+    /// 上一次渲染出来的下拉结论：点击回调按它执行（避免点一下就把模型重算一遍）。
+    private var serverDropdownModel: ServerListModel.Dropdown? = null
+    private var directDropdownModel: DirectTargetListModel.Model? = null
+
     /// 本机记下的服务器身份（TOFU）。键是 `host:port`，值是第一次见到的 SPKI 指纹。
     ///
     /// 列表里的 pin 是**配置的身份**；这一份是「第一次连上时见到的身份」。两者分开：
@@ -852,6 +873,8 @@ class MainActivity : Activity() {
         // 服务器列表必须在端点解析之后读：端点配置给的是**建议值**，保存的选择才是「上次用的那台」。
         loadServerBook()
         loadTofu()
+        loadDirectBook()
+        loadConnectionHistory()
         prefillFromIntent()
         wireEvents()
         renderState()
@@ -1243,7 +1266,8 @@ class MainActivity : Activity() {
             topBarTitle,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        bar.addView(ui.action(AppShell.LOG_TITLE) { showLogPage() })
+        // 顶栏不再有日志按钮（NYCD-186）：它与两页底部的日志盒重复，整条删掉。
+        // 整页日志的入口在两个日志盒的标题行（「查看全部」），见 LogBoxActions。
         topBadge = ui.badge()
         bar.addView(
             topBadge,
@@ -1417,8 +1441,11 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 主控端页（规格 §4.3）：page-top → 本机设备 ID → 连接方式（分段 + 当前方式的字段 + 主操作）
-     * → 详情（可折叠）→ 连接日志（可收起）。
+     * 主控端页（规格 §4.3，NYCD-186 调整）：page-top → 连接方式（分段 + 当前方式的字段 + 主操作）
+     * → 连接历史 → 详情（可折叠）→ 连接日志（可收起）。
+     *
+     * 设备信息卡去掉了：用户原话「主控端和被控端页面的设备信息卡片和内容都相同，同一移动到
+     * 设置页面显示」，现在只在设置页出现一次。
      */
     private fun buildControllerPage(): View {
         val host = FrameLayout(this)
@@ -1426,22 +1453,7 @@ class MainActivity : Activity() {
         val col = ui.column(scroll)
         controllerBadge = ui.pageTop(col, AppShell.Page.CONTROLLER.title)
 
-        // ① 本机设备 ID：被控端在会话里用它认出这台手机；点一下复制。
-        val idCard = ui.card("本机设备 ID", "点击复制")
-        deviceIdRow = ui.row("读取中…", "被控端在会话里用它认出这台手机")
-        deviceIdRow.row.isClickable = true
-        deviceIdRow.row.isFocusable = true
-        deviceIdRow.row.contentDescription = "本机设备 ID，点击复制"
-        deviceIdRow.row.setOnClickListener {
-            val id = deviceIdentity?.deviceId ?: return@setOnClickListener
-            copyText("本机设备 ID", id)
-        }
-        idCard.body.addView(deviceIdRow.row)
-        fingerprintText = ui.hint("指纹：读取中…")
-        idCard.body.addView(fingerprintText)
-        col.addView(idCard.root, ui.cardParams())
-
-        // ② 连接方式：分段 + 只摆当前方式需要的字段 + 每屏唯一的主动作（ConnectScreen.plan 给结论）。
+        // ① 连接方式：分段 + 只摆当前方式需要的字段 + 每屏唯一的主动作（ConnectScreen.plan 给结论）。
         val modeCard = ui.card("连接方式")
         modeSegmented = ui.segmented(
             listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
@@ -1453,6 +1465,16 @@ class MainActivity : Activity() {
         modeCard.body.addView(modeTagline)
 
         directGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 已保存的被控端：选中即填进下面两个框（真正连的仍是框里的值，允许一次性手填）。
+        directGroup.addView(ui.label("已保存的被控端"))
+        directDropdown = DropdownPicker(
+            this,
+            onPick = ::pickDirectTarget,
+            onAdd = { showDirectTargetDialog(editAddr = null) },
+            onEdit = { showDirectTargetDialog(editAddr = directBook.selected) },
+            onDelete = { directBook.selectedTarget()?.let { confirmDeleteDirectTarget(it.addr) } },
+        )
+        directGroup.addView(directDropdown, ui.matchWrap())
         directHostInput = ui.field(
             directGroup,
             ConnectScreen.Field.PEER_ADDRESS.label,
@@ -1471,13 +1493,15 @@ class MainActivity : Activity() {
         modeCard.body.addView(directGroup)
 
         signalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        signalingGroup.addView(
-            ui.hint("缺 pin 的服务器不能选中：pin 就是这台服务器的身份，不校验等于让任何人告诉你被控端在哪。"),
+        signalingGroup.addView(ui.label(ConnectScreen.Field.SERVER.label))
+        serverDropdown = DropdownPicker(
+            this,
+            onPick = ::pickServer,
+            onAdd = { showServerFormDialog(editAddr = null) },
+            onEdit = { serverBook.selectedServer()?.let { showServerFormDialog(editAddr = it.addr) } },
+            onDelete = { serverBook.selectedServer()?.let { confirmDeleteServer(it.addr) } },
         )
-        serverSection = ui.collapsible(ConnectScreen.Field.SERVER.label, true)
-        serverListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        serverSection.body.addView(serverListBox)
-        signalingGroup.addView(serverSection, ui.matchWrap())
+        signalingGroup.addView(serverDropdown, ui.matchWrap())
         serverNotice = ui.text("", R.dimen.nyc_text_small, R.color.nyc_success).apply {
             visibility = View.GONE
         }
@@ -1574,11 +1598,35 @@ class MainActivity : Activity() {
         detailCard.body.addView(detailSection)
         col.addView(detailCard.root, ui.cardParams())
 
+        // ⑦ 连接历史：设置页那三张角色卡删掉之后，「连过哪几台、成了没有」留在这里。
+        // 每行是 目标 + 「方式 · 多久以前 · 结果」；清空按钮的可用性由 ConnectionHistoryModel 给
+        // （没数据时它不出现，假按钮比没有按钮更糟）。
+        val historyCard = ui.card("连接历史", null)
+        val historyHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        connectionClearAction = ui.action(ConnectionHistoryModel.CLEAR_TEXT) {
+            confirmClearConnectionHistory()
+        }
+        // 清空放在卡片右上：占位文字吃掉剩余宽度，按钮就靠右了。
+        historyHead.addView(ui.hint(""), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        historyHead.addView(connectionClearAction)
+        historyCard.body.addView(historyHead, ui.matchWrap())
+        connectionHistoryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        historyCard.body.addView(connectionHistoryBox)
+        connectionHistoryEmpty = ui.emptyLine(ConnectionHistoryModel.EMPTY_TEXT)
+        historyCard.body.addView(connectionHistoryEmpty)
+        col.addView(historyCard.root, ui.cardParams())
+
         // ⑧ 连接日志（可收起）：现场出问题时「刚才那一步做了什么」只能靠这一份。
         val logCard = ui.card("连接日志", "只在本机内存里")
         val logBox = ui.logBox("最近记录", false)
+        logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
+        logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
         logBoxes.add(logBox)
         logCard.body.addView(logBox.view)
+        logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
         col.addView(logCard.root, ui.cardParams())
 
         // 会话页是一整块覆盖层：画面铺满整个主控区（否则全屏无从谈起）。
@@ -1598,9 +1646,10 @@ class MainActivity : Activity() {
             ),
         )
         setAdvancedOpen(loadAdvancedOpen(), persist = false)
-        renderDirectHistory()
         renderDirectIdentityInfo()
         renderServerRow()
+        renderDirectTargetRow()
+        renderConnectionHistory()
         renderScreen()
         return host
     }
@@ -1617,21 +1666,9 @@ class MainActivity : Activity() {
         val col = ui.column(scroll)
         controlledBadge = ui.pageTop(col, AppShell.Page.CONTROLLED.title)
 
-        val infoCard = ui.card("设备信息", "点击复制")
-        controlledIdentityRow = ui.row("读取中…", "与主控端页看到的是同一个设备 ID")
-        controlledIdentityRow.row.isClickable = true
-        controlledIdentityRow.row.isFocusable = true
-        controlledIdentityRow.row.contentDescription = "本机设备 ID，点击复制"
-        controlledIdentityRow.row.setOnClickListener {
-            val id = deviceIdentity?.deviceId ?: return@setOnClickListener
-            copyText("本机设备 ID", id)
-        }
-        infoCard.body.addView(controlledIdentityRow.row)
-        controlledFingerprintText = ui.hint("指纹：读取中…")
-        infoCard.body.addView(controlledFingerprintText)
+        // 设备信息卡去掉了（NYCD-186）：与主控页那张一字不差，现在只在设置页出现一次。
         controlledStatusLine = ui.hint("状态：" + controlledSupportLine + "，下面两种方式都只能看解释。")
-        infoCard.body.addView(controlledStatusLine)
-        col.addView(infoCard.root, ui.cardParams())
+        col.addView(controlledStatusLine, ui.matchWrap().apply { bottomMargin = dp(8) })
 
         val modeCard = ui.card("连接方式")
         controlledSegmented = ui.segmented(
@@ -1677,6 +1714,23 @@ class MainActivity : Activity() {
         ))
         col.addView(modeCard.root, ui.cardParams())
 
+        // 媒体授权：**只读**。开关只在设置 → 通用里（每个设置只有一个可编辑处），
+        // 这里念状态 + 一条「在设置里改」的出路。
+        val mediaCard = ui.card("媒体授权", "在设置里改")
+        controlledMediaCameraRow = ui.row("", "")
+        controlledMediaMicRow = ui.row("", "")
+        mediaCard.body.addView(controlledMediaCameraRow.row)
+        mediaCard.body.addView(controlledMediaMicRow.row)
+        mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
+        col.addView(mediaCard.root, ui.cardParams())
+
+        // 入站连接历史：本端还不能被控，所以这里给的是「为什么没有 + 不给清空按钮」。
+        // 能力落地那天，同一个入口换成 ConnectionHistoryModel.inbound(..., supported = true)。
+        val inboundCard = ui.card("入站连接历史", null)
+        val inbound = ConnectionHistoryModel.inbound(emptyList(), System.currentTimeMillis(), supported = false)
+        inboundCard.body.addView(ui.emptyLine(inbound.emptyText))
+        col.addView(inboundCard.root, ui.cardParams())
+
         val netCard = ui.card()
         val netSection = ui.collapsible("本机网络地址", false)
         localNetworkText = ui.text("读取中…", R.dimen.nyc_text_small, R.color.nyc_text_muted).apply {
@@ -1689,30 +1743,30 @@ class MainActivity : Activity() {
 
         val logCard = ui.card("连接日志", "只在本机内存里")
         val logBox = ui.logBox("最近记录", false)
+        logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
+        logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
         logBoxes.add(logBox)
         logCard.body.addView(logBox.view)
+        logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
         col.addView(logCard.root, ui.cardParams())
         return scroll
     }
 
-    /** 设置页（规格 §4.4）：设备 / 安全 / 外观与启动 / 关于 四张卡，行与说明来自 [SettingsCatalog]。 */
     /**
-     * 设置页（`nycd-settings-ia-spec.md`）：被控端 / 主控端 / 信令服务器 / 通用，四张卡、顺序固定。
+     * 设置页（NYCD-186 收口）：**只留「通用」**，第一张卡是「设备信息」。
      *
-     * 去重是这一页的重点：角色页只做当前动作，配置项都在这里，**每个设置只有一个可编辑处**。
-     * 行与分组的清单来自 [SettingsCatalog]（有断言钉住顺序与"只此一处"），这里只负责摆。
+     * 用户 2026-12-08 原话：三张角色卡「连同内容整张删除」—— 不是折叠、不是灰掉。
+     * 它们的内容现在在各自的页面上就地：信令服务器/直连目标在主控页的下拉 + 三按钮，
+     * 连接历史在主控页与（未实现的）被控页，设备信息只在这里出现一次。
+     *
+     * 行与分组的清单来自 [SettingsCatalog]（断言钉住「旧 id 不在清单里」与「三张卡不存在」），
+     * 这里只负责摆。
      */
     private fun buildSettingsPage(): View {
         val scroll = ui.page()
         val col = ui.column(scroll)
         ui.pageTop(col, AppShell.Page.SETTINGS.title)
         settingsValues = mutableMapOf()
-
-        fun card(group: SettingsCatalog.Group): Ui.Card {
-            val card = ui.card(group.title)
-            col.addView(card.root, ui.cardParams())
-            return card
-        }
 
         fun section(card: Ui.Card, title: String) {
             card.body.addView(
@@ -1723,75 +1777,24 @@ class MainActivity : Activity() {
             )
         }
 
-        // ① 被控端：本端暂不支持，只放配对码与只读说明（不造假入口）。
-        val controlled = card(SettingsCatalog.Group.CONTROLLED)
-        controlled.body.addView(ui.notice(
-            "Android 端目前只能当主控端。配对码由被控端生成并显示，它是唯一进门凭证。",
-        ), ui.matchWrap().apply { setMargins(0, 0, 0, dp(6)) })
-        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_CODE, "本端不生成"))
-        section(controlled, SettingsCatalog.DIRECT)
-        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_DIRECT, "本端未实现"))
-        section(controlled, SettingsCatalog.SIGNALING)
-        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_SIGNALING, "未注册"))
-        controlled.body.addView(ui.action("打开被控端页") { showPage(AppShell.Page.CONTROLLED) })
+        // ① 设备信息（通用组的第一张卡）：设备 ID / 指纹两行可复制 + 一行身份状态。
+        // 只读：私钥在 AndroidKeyStore 里，这一页不提供任何修改入口。
+        val deviceCard = ui.card(SettingsCatalog.item(SettingsCatalog.GENERAL_DEVICE_INFO)?.title ?: "设备信息")
+        settingsDeviceIdRow = ui.row("读取中…", "被控端在会话里用它认出这台手机")
+        settingsFingerprintRow = ui.row("读取中…", "设备公钥的缩写；身份变了会被对端拒绝")
+        settingsIdentityStatus = ui.hint("")
+        deviceCard.body.addView(settingsDeviceIdRow.row)
+        deviceCard.body.addView(settingsFingerprintRow.row)
+        deviceCard.body.addView(settingsIdentityStatus)
+        col.addView(deviceCard.root, ui.cardParams())
 
-        // ② 主控端：直连的默认端口与历史连接只在这里（连接页不放配置项）。
-        val controller = card(SettingsCatalog.Group.CONTROLLER)
-        section(controller, SettingsCatalog.DIRECT)
-        controller.body.addView(ui.label("默认端口"))
-        defaultPortField = EditText(this).apply {
-            setText(loadDefaultPort().toString())
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_body))
-            setTextColor(ui.color(R.color.nyc_text))
-            setHintTextColor(ui.color(R.color.nyc_text_weak))
-            isSingleLine = true
-            background = getDrawable(R.drawable.bg_field)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(t: Editable?) {
-                    val value = t?.toString()?.trim()?.toIntOrNull() ?: return
-                    if (value in 1..65535) {
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                            .putInt(KEY_DEFAULT_PORT, value)
-                            .apply()
-                    }
-                }
-            })
-        }
-        controller.body.addView(defaultPortField, ui.matchWrap().apply { bottomMargin = dp(8) })
-        controller.body.addView(ui.hint(SettingsCatalog.item(SettingsCatalog.CONTROLLER_DEFAULT_PORT)?.note ?: ""))
-
-        controller.body.addView(ui.label(SettingsCatalog.item(SettingsCatalog.CONTROLLER_HISTORY)?.title ?: "历史连接"))
-        settingsHistoryHint = ui.hint("")
-        controller.body.addView(settingsHistoryHint)
-        settingsHistoryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        controller.body.addView(settingsHistoryBox)
-        controller.body.addView(ui.action("清空历史") {
-            clearDirectIdentities()
-            renderDirectHistory()
-        })
-
-        section(controller, SettingsCatalog.SIGNALING)
-        val serverRow = settingsRow(SettingsCatalog.CONTROLLER_SERVER, "—")
-        serverRow.addView(ui.action("选择…") { showServerPickerDialog() })
-        controller.body.addView(serverRow)
-        controller.body.addView(ui.hint("添加 / 编辑 / 删除在下面的「信令服务器」卡里。"))
-
-        // ③ 信令服务器：全 App 唯一的管理面板。
-        val servers = card(SettingsCatalog.Group.SERVERS)
-        settingsServerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        servers.body.addView(settingsServerBox)
-
-        // ④ 通用
-        val general = card(SettingsCatalog.Group.GENERAL)
+        // ② 通用：启动 / 安全与身份 / 远程解锁服务 / 外观与操作 / 诊断 / 关于。
+        val general = ui.card(SettingsCatalog.Group.GENERAL.title)
+        col.addView(general.root, ui.cardParams())
         section(general, SettingsCatalog.STARTUP)
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_STARTUP, "角色选择页"))
 
         section(general, SettingsCatalog.IDENTITY)
-        general.body.addView(settingsRow(SettingsCatalog.GENERAL_FINGERPRINT, "读取中…"))
         sessionPinInput = ui.field(
             general.body,
             "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
@@ -1803,9 +1806,17 @@ class MainActivity : Activity() {
         })
         general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_DIRECT, "清除") {
             clearDirectIdentities()
-            renderDirectHistory()
         })
         general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_TOFU, "清除") { clearTofu() })
+
+        // 媒体支持：唯一可编辑处。被控端页那块只读状态读的是同一份值（renderMediaConsent）。
+        section(general, SettingsCatalog.MEDIA)
+        val (cameraRow, cameraSwitch) = mediaSwitchRow(SettingsCatalog.GENERAL_MEDIA_CAMERA, MediaConsent.KEY_CAMERA)
+        settingsMediaCameraSwitch = cameraSwitch
+        general.body.addView(cameraRow)
+        val (micRow, micSwitch) = mediaSwitchRow(SettingsCatalog.GENERAL_MEDIA_MICROPHONE, MediaConsent.KEY_MICROPHONE)
+        settingsMediaMicSwitch = micSwitch
+        general.body.addView(micRow)
 
         section(general, SettingsCatalog.UNLOCK)
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_UNLOCK, "由被控端提供"))
@@ -1864,8 +1875,8 @@ class MainActivity : Activity() {
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_BUILD, buildType()))
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_LICENSE, "见仓库根 LICENSE"))
 
-        renderDirectHistory()
-        renderServerRow()
+        renderDeviceInfo()
+        renderMediaConsent()
         refreshSettings()
         return scroll
     }
@@ -1917,8 +1928,7 @@ class MainActivity : Activity() {
             "日志回答「刚才那一步做了什么」：走了哪条路、卡在哪一级、错误原文。它不写 logcat，也不上传。",
         ))
         card.body.addView(ui.action("清空日志") {
-            connectLog.clear()
-            refreshLog()
+            clearConnectLog()
         }, ui.matchWrap())
         col.addView(card.root, ui.cardParams())
         return scroll
@@ -1987,10 +1997,6 @@ class MainActivity : Activity() {
     // ---- ycdesk 页面（规格 §4）用到的控件与状态 ----
     private lateinit var controllerBadge: Ui.StatusBadge
     private lateinit var controlledBadge: Ui.StatusBadge
-    private lateinit var deviceIdRow: Ui.RowView
-    private lateinit var fingerprintText: TextView
-    private lateinit var controlledIdentityRow: Ui.RowView
-    private lateinit var controlledFingerprintText: TextView
     private lateinit var controlledStatusLine: TextView
     private lateinit var localNetworkText: TextView
     private lateinit var controlledSegmented: Ui.Segmented
@@ -1998,13 +2004,22 @@ class MainActivity : Activity() {
     private lateinit var controlledDirectGroup: LinearLayout
     private lateinit var controlledSignalingGroup: LinearLayout
     private lateinit var controlledStartButton: TextView
-    private lateinit var settingsServerBox: LinearLayout
-    private lateinit var settingsHistoryBox: LinearLayout
-    private lateinit var settingsHistoryHint: TextView
     private lateinit var sessionPinStatus: TextView
-    private lateinit var defaultPortField: EditText
-    private lateinit var serverSection: Ui.Collapsible
-    private lateinit var serverListBox: LinearLayout
+    private lateinit var serverDropdown: DropdownPicker
+    /** 设置页「设备信息」卡：设备 ID / 指纹两行可复制 + 一行身份状态。 */
+    private lateinit var settingsDeviceIdRow: Ui.RowView
+    private lateinit var settingsFingerprintRow: Ui.RowView
+    private lateinit var settingsIdentityStatus: TextView
+    /** 设置 → 通用 → 媒体支持：两个开关（唯一可编辑处）。 */
+    private lateinit var settingsMediaCameraSwitch: Switch
+    private lateinit var settingsMediaMicSwitch: Switch
+    /** 被控端页那块**只读**的媒体授权状态：读的是同一份 prefs 值。 */
+    private lateinit var controlledMediaCameraRow: Ui.RowView
+    private lateinit var controlledMediaMicRow: Ui.RowView
+    /** 主控页的连接历史：行列表 + 空态文字（清空按钮由模型给可用性）。 */
+    private lateinit var connectionHistoryBox: LinearLayout
+    private lateinit var connectionHistoryEmpty: TextView
+    private lateinit var connectionClearAction: TextView
 
     /** 本机设备身份（异步读取；[deviceIdentityReason] 在不可用时给一句人话）。 */
     private var deviceIdentity: DeviceIdentity? = null
@@ -4527,6 +4542,12 @@ class MainActivity : Activity() {
         /// 保存的服务器列表 + 上次选中的那台（JSON；[ServerBook] 是格式的唯一权威）。
         const val KEY_SERVER_BOOK = "server_book"
 
+        /// 保存的直连目标 + 上次选中的那台（JSON；[DirectTargetBook] 是格式的唯一权威）。
+        const val KEY_DIRECT_TARGETS = "direct_targets"
+
+        /// 连接历史（JSON；[ConnectionHistory] 是格式的唯一权威，最多 50 条）。
+        const val KEY_CONNECTION_HISTORY = "connection_history"
+
         /// 服务器身份（TOFU）记录（JSON；[TofuStore] 是格式的唯一权威）。
         const val KEY_TOFU = "tofu_identities"
 
@@ -4793,6 +4814,10 @@ class MainActivity : Activity() {
         connectStatus.text = ConnectProgress.progress(ConnectStage.PREPARE, target.addr)
         connectStatus.visibility = View.VISIBLE
         sessionEndpoint = target.addr
+        // 设置页那张「主控端」卡删掉之后，默认端口改由主控页就地记：这次用的端口就是下次的预填值。
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putInt(KEY_DEFAULT_PORT, target.port)
+            .apply()
         applyEffects(lifecycle.beginConnect())
         requestNotificationPermission()
         renderState()
@@ -4829,6 +4854,11 @@ class MainActivity : Activity() {
                             },
                         )
                         runOnUiThread {
+                            rememberConnection(
+                                target.addr,
+                                ConnectionHistory.Mode.DIRECT,
+                                ConnectionHistory.Result.SUCCESS,
+                            )
                             signaling = null
                             session = opened.client
                             echoThread = echo
@@ -4888,6 +4918,14 @@ class MainActivity : Activity() {
     private fun failDirectConnect(message: String, detail: String) {
         decoderSlot.release()
         busy = false
+        // 失败也记一条：用户回来找「上次连的是谁、为什么没成」时，只有成功记录是不够的。
+        if (sessionEndpoint.isNotBlank()) {
+            rememberConnection(
+                sessionEndpoint,
+                ConnectionHistory.Mode.DIRECT,
+                ConnectionHistory.Result.FAILED,
+            )
+        }
         applyEffects(lifecycle.connectFailed())
         Log.w(TAG, "direct connect failed: $detail")
         connectStatus.text = "失败于：${connectStage.label}"
@@ -4905,7 +4943,7 @@ class MainActivity : Activity() {
         val head = if (remembered == 0) {
             "直连身份：还没有记住任何被控端（第一次连接会显示证书指纹让你确认）"
         } else {
-            "直连身份：已记住 $remembered 台被控端；身份变了会拒绝连接，只能在这里清除后重新确认"
+            "直连身份：已记住 $remembered 台被控端；身份变了会拒绝连接，要在设置里清除后重新确认"
         }
         directIdentityInfo.text =
             if (lastDirectDetail.isBlank()) head else "$head\n上次失败：$lastDirectDetail"
@@ -5074,110 +5112,51 @@ class MainActivity : Activity() {
         serverBook.entry(addr)?.pin ?: trust?.pinsFor(addr)?.firstOrNull()
 
     /**
-     * 连接页那一行：当前生效的服务器 + 已保存几台 + 「可展开」的箭头。
+     * 主控页「信令服务器」下拉：一项一台，缺 pin 的可见但不可选。
      *
-     * 旧版本只显示当前这台（多台只在对话框里），于是用户看到「只有一个服务器」——
-     * 界面从没告诉他还有别的。数量与入口必须在同一行里，不用点开才知道。
-     */
-    /**
-     * 服务器两处渲染，同一份数据：
-     *   - 主控页 = **选择器**（只切当前那台，外加去设置页的入口）；
-     *   - 设置 → 信令服务器 = **唯一的管理面板**（选择/编辑/删除/添加）。
-     *
-     * 管理动作只能在一处：两处都能删同一台时，删完的那一处看见的是新列表、另一处还是旧行，
-     * 而界面上没有任何提示说"你改的是同一份数据"。
+     * 判据全在 [ServerListModel.dropdown]；这里只把结论摆出来。被控端页那一行读的也是同一份
+     * 结论（列表与说法只有一份，换页面不该换一套话）。
      */
     private fun renderServerRow() {
-        val model = ServerListModel.build(
-            serverBook,
-            suggestedServer(),
-            pinFor = ::identityPin,
-            now = System.currentTimeMillis(),
-        )
-        if (::serverSection.isInitialized) {
-            serverSection.setTitle(ConnectScreen.Field.SERVER.label + " · " + model.header)
-            serverListBox.removeAllViews()
-            if (model.items.isEmpty()) {
-                serverListBox.addView(ui.emptyLine(ServerListModel.EMPTY_TEXT))
-            } else {
-                if (model.items.any { !it.canSelect }) {
-                    serverListBox.addView(ui.hint(ServerListModel.PIN_MISSING_REFUSAL))
-                }
-                for (row in model.items) serverListBox.addView(serverSelectorRow(row))
-            }
-            serverListBox.addView(ui.action("管理服务器…（设置）") { showPage(AppShell.Page.SETTINGS) })
+        val model = ServerListModel.dropdown(serverBook, suggestedServer(), ::identityPin)
+        serverDropdownModel = model
+        if (::serverDropdown.isInitialized) {
+            serverDropdown.render(
+                items = model.options.map { DropdownPicker.Item(it.label, it.canSelect) },
+                selectedIndex = model.selectedIndex,
+                hint = model.hint,
+                editEnabled = model.buttons.editEnabled,
+                deleteEnabled = model.buttons.deleteEnabled,
+            )
         }
-        if (::settingsServerBox.isInitialized) {
-            settingsServerBox.removeAllViews()
-            if (model.items.isEmpty()) {
-                settingsServerBox.addView(ui.emptyLine(ServerListModel.EMPTY_TEXT))
-            } else {
-                for (row in model.items) settingsServerBox.addView(serverListRow(row))
-            }
-            settingsServerBox.addView(ui.action(ServerListModel.ADD_TEXT) {
-                showServerFormDialog(editAddr = null)
-            })
-        }
-        // 被控端那一页读的是**同一份**结论：列表与判据只有一份，换页面不该换一套说法。
         if (::controlledServerLine.isInitialized) {
-            controlledServerLine.text = "信令服务器：" + model.header
+            controlledServerLine.text = "信令服务器：" + model.label
         }
         refreshSettings()
     }
 
-    /** 主控页的选择器一行：只看当前是谁、能不能选；编辑/删除在设置里。 */
-    private fun serverSelectorRow(row: ServerListModel.Row): View {
-        val line = ui.row(if (row.isCurrent) "✓ " + row.title else row.title, row.subtitle)
-        if (!row.canSelect) line.subtitle.setTextColor(ui.color(R.color.nyc_warning))
-        if (row.isCurrent) {
-            line.row.addView(ui.text("使用中", R.dimen.nyc_text_small, R.color.nyc_success))
-        } else {
-            line.row.addView(ui.action("选择") { pickServer(row) })
-        }
-        line.row.setOnClickListener { pickServer(row) }
-        return line.row
-    }
-
-    private fun pickServer(row: ServerListModel.Row) {
-        if (row.isCurrent) return
-        val refusal = ServerListModel.refusal(row.canSelect)
-        if (refusal != null) {
-            Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
-            return
-        }
-        selectServer(ServerBook.select(serverBook, row.addr), persist = true)
-    }
-
-    /** 设置 → 主控端 → 信令服务器「选择…」：只有选择动作的弹层（管理面板在下面那张卡）。 */
-    private fun showServerPickerDialog() {
-        val model = ServerListModel.build(
-            serverBook,
-            suggestedServer(),
-            pinFor = ::identityPin,
-            now = System.currentTimeMillis(),
-        )
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        lateinit var dialog: AlertDialog
-        for (row in model.items) {
-            val line = serverSelectorRow(row)
-            line.setOnClickListener {
-                pickServer(row)
-                dialog.dismiss()
+    /**
+     * 下拉里选了一项。
+     *
+     * 三种结论：说明行什么也不做；缺 pin 的项给那句拒绝并**把选择器拨回当前项**（重新渲染）；
+     * 还没保存的建议值被选中 = 保存它（否则「用了建议值却没记下来」，下次又得从头找）。
+     */
+    private fun pickServer(index: Int) {
+        val model = serverDropdownModel ?: return
+        val option = model.options.getOrNull(index) ?: return
+        when {
+            option.placeholder -> renderServerRow()
+            !option.canSelect -> {
+                Toast.makeText(this, ServerListModel.PIN_MISSING_REFUSAL, Toast.LENGTH_LONG).show()
+                note("拒绝：${option.addr} 缺 pin，不能使用")
+                renderServerRow()
             }
-            list.addView(line, ui.matchWrap())
+            option.suggested -> saveSuggestedServer()
+            else -> selectServer(ServerBook.select(serverBook, option.addr), persist = true)
         }
-        dialog = AlertDialog.Builder(this)
-            .setTitle("选择信令服务器")
-            .setView(ScrollView(this).apply { addView(list) })
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
     }
 
-    /** 选中之后的界面收尾：列表行、被控端那一行都跟着刷。 */
+    /** 选中之后的界面收尾：下拉、被控端那一行都跟着刷。 */
     private fun selectServer(book: ServerBook.Book, persist: Boolean) {
         serverBook = book
         if (persist) persistServerBook()
@@ -5206,7 +5185,7 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 删除一行：**先问一句**。删掉的是一台服务器的地址与身份，而这一行本身不解释后果；
+     * 删除一台：**先问一句**。删掉的是一台服务器的地址与身份，而这一行本身不解释后果；
      * 「已连接的会话不受影响」这句必须写出来，否则用户会以为删了就断线。
      */
     private fun confirmDeleteServer(addr: String) {
@@ -5231,46 +5210,318 @@ class MainActivity : Activity() {
         note("已保存服务器 ${next.addr}")
     }
 
-    /** 列表里的一行：左边是名称与「地址 · 身份 · 什么时候用过」，右边是这一行自己的动作。 */
-    private fun serverListRow(row: ServerListModel.Row): View {
-        val line = ui.row(if (row.isCurrent) "✓ " + row.title else row.title, row.subtitle)
-        // 缺 pin 的那一行用告警色：它就在「不能选」的那一侧，颜色必须与「能选」区分开。
-        if (!row.canSelect) line.subtitle.setTextColor(ui.color(R.color.nyc_warning))
+    // ---------- 直连目标列表（NYCD-186） ----------
 
-        if (row.canSaveSuggested) {
-            line.row.addView(ui.action(ServerListModel.SAVE_TEXT) { saveSuggestedServer() })
-        }
-        when {
-            row.isCurrent && !row.canSaveSuggested -> line.row.addView(
-                ui.text("使用中", R.dimen.nyc_text_small, R.color.nyc_success),
+    /** 主控页「直连」下拉：选中即把地址/端口填进下面的连接目标。判据在 [DirectTargetListModel]。 */
+    private fun renderDirectTargetRow() {
+        val model = DirectTargetListModel.build(directBook)
+        directDropdownModel = model
+        if (::directDropdown.isInitialized) {
+            directDropdown.render(
+                items = model.options.map { DropdownPicker.Item(it.label, !it.placeholder) },
+                selectedIndex = model.selectedIndex,
+                hint = model.hint,
+                editEnabled = model.buttons.editEnabled,
+                deleteEnabled = model.buttons.deleteEnabled,
             )
-            row.canSelect && !row.isCurrent -> line.row.addView(ui.action("选择") {
-                selectServer(ServerBook.select(serverBook, row.addr), persist = true)
-            })
         }
-        if (row.canEdit) {
-            line.row.addView(ui.action(ServerListModel.EDIT_TEXT) {
-                showServerFormDialog(editAddr = row.addr)
-            })
+    }
+
+    private fun pickDirectTarget(index: Int) {
+        val model = directDropdownModel ?: return
+        val option = model.options.getOrNull(index) ?: return
+        if (option.placeholder || option.addr.isEmpty()) {
+            renderDirectTargetRow()
+            return
         }
-        if (row.canDelete) {
-            line.row.addView(ui.action(ServerListModel.DELETE_TEXT, danger = true) {
-                confirmDeleteServer(row.addr)
-            })
+        selectDirectTarget(DirectTargetBook.select(directBook, option.addr), persist = true)
+    }
+
+    /** 选中之后：落盘、刷新下拉，并把这一台填进连接目标（真正连的仍是下面两个框）。 */
+    private fun selectDirectTarget(book: DirectTargetBook.Book, persist: Boolean) {
+        directBook = book
+        if (persist) persistDirectBook()
+        renderDirectTargetRow()
+        directBook.selectedTarget()?.let {
+            directHostInput.setText(it.host)
+            directPortInput.setText(it.port.toString())
         }
-        // 点整行 = 选择。没有 pin 的那一行点了不选：给一句为什么，指到「编辑」去补 pin。
-        if (row.canDelete) {
-            line.row.setOnClickListener {
-                if (row.isCurrent) return@setOnClickListener
-                val refusal = ServerListModel.refusal(row.canSelect)
-                if (refusal != null) {
-                    Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
+    }
+
+    /**
+     * 读直连目标列表。
+     *
+     * 第一次升级（prefs 里还没有这个键）时用 `direct_pins` 里记住的地址**迁一次**：以前连过的
+     * 那几台应当直接出现在下拉里，而不是让用户重新填一遍。只在那一次（raw == null）做，
+     * 删光之后不会再长回来。
+     */
+    private fun loadDirectBook() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DIRECT_TARGETS, null)
+        directBook = try {
+            DirectTargetBook.decode(raw, System.currentTimeMillis())
+        } catch (e: Exception) {
+            Log.w(TAG, "direct_targets unreadable: ${e.message}")
+            DirectTargetBook.Book(emptyList(), null)
+        }
+        if (raw == null) {
+            val seeded = seedDirectTargets()
+            if (seeded.targets.isNotEmpty()) {
+                directBook = seeded
+                persistDirectBook()
+                note("已把 ${seeded.targets.size} 台连过的被控端加进直连列表")
+            }
+        } else if (DirectTargetBook.encode(directBook) != raw) {
+            persistDirectBook()
+        }
+        renderDirectTargetRow()
+    }
+
+    private fun seedDirectTargets(): DirectTargetBook.Book {
+        var seeded = DirectTargetBook.Book(emptyList(), null)
+        for (address in directPins.addresses()) {
+            val entry = try {
+                DirectTargetBook.fromAddress(address)
+            } catch (e: DirectAddress.FormatException) {
+                Log.w(TAG, "direct_pins entry skipped: $address")
+                continue
+            }
+            seeded = DirectTargetBook.upsert(seeded, entry)
+        }
+        // 迁移只负责「让它们出现在下拉里」：不替用户选一台，也不往连接框里填任何东西。
+        return seeded.copy(selected = null)
+    }
+
+    private fun persistDirectBook() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_DIRECT_TARGETS, DirectTargetBook.encode(directBook))
+            .apply()
+    }
+
+    private fun confirmDeleteDirectTarget(addr: String) {
+        AlertDialog.Builder(this)
+            .setTitle("删除 $addr？")
+            .setMessage("删除后这台不再出现在直连列表里；已记住的身份记录不受影响（「清除直连身份」才清那个）。")
+            .setPositiveButton("删除") { _, _ -> deleteDirectTarget(addr) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun deleteDirectTarget(addr: String) {
+        selectDirectTarget(DirectTargetBook.remove(directBook, addr), persist = true)
+        if (directBook.selectedTarget() == null) {
+            // 表空了就别把刚删掉的那台留在连接框里：字段里还躺着它的话，用户以为它还在。
+            directHostInput.setText("")
+            directPortInput.setText(loadDefaultPort().toString())
+        }
+        note("已从直连列表删除 $addr")
+    }
+
+    /** 添加/编辑被控端的三个框 + 一行就地报错（错误就地显示，不关对话框）。 */
+    private class DirectTargetForm(
+        val body: LinearLayout,
+        val name: EditText,
+        val host: EditText,
+        val port: EditText,
+        val error: TextView,
+    )
+
+    private fun directTargetForm(existing: DirectTargetBook.Entry?): DirectTargetForm {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val name = labeledInput(body, "名称（可选）", "例如：家里 / 办公室 / 客户机房")
+        name.setText(existing?.name.orEmpty())
+        // 预填当前连接目标：多数时候「添加」就是把马上要连的那台存下来。
+        val host = labeledInput(body, "被控端地址", "例如 192.168.1.10（IPv6 写 fe80::1）")
+        host.setText(existing?.host ?: directHostInput.text.toString().trim())
+        val port = labeledInput(body, "端口", ConnectScreen.Field.PEER_PORT.hint)
+        port.setText(
+            (existing?.port ?: directPortInput.text.toString().trim().toIntOrNull() ?: loadDefaultPort()).toString(),
+        )
+        val error = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_danger))
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        body.addView(error)
+        return DirectTargetForm(body, name, host, port, error)
+    }
+
+    /**
+     * 添加/编辑被控端。保存按钮自己接管：校验失败时对话框必须留着，否则用户得重新敲地址。
+     *
+     * 校验只走 [DirectTargetBook.fromInput]（端口 1–65535、host 非空与「连接时」同一份实现）。
+     */
+    private fun showDirectTargetDialog(editAddr: String?) {
+        val existing = editAddr?.let { directBook.entry(it) }
+        if (editAddr != null && existing == null) return
+        val form = directTargetForm(existing)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "添加被控端" else "编辑被控端")
+            .setView(ScrollView(this).apply { addView(form.body) })
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val entry = try {
+                DirectTargetBook.fromInput(
+                    form.name.text.toString(),
+                    form.host.text.toString(),
+                    form.port.text.toString(),
+                )
+            } catch (e: DirectAddress.FormatException) {
+                form.error.text = e.message ?: DirectAddress.expectedForm()
+                form.error.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            form.error.visibility = View.GONE
+            val book = if (existing == null) {
+                DirectTargetBook.upsert(directBook, entry, System.currentTimeMillis())
+            } else {
+                DirectTargetBook.edit(directBook, existing.addr, entry)
+            }
+            selectDirectTarget(book, persist = true)
+            note("已保存被控端 ${entry.addr}")
+            dialog.dismiss()
+        }
+    }
+
+    // ---------- 连接历史（NYCD-186） ----------
+
+    private fun loadConnectionHistory() {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_CONNECTION_HISTORY, null)
+        connectionHistory = try {
+            ConnectionHistory.decode(raw)
+        } catch (e: Exception) {
+            Log.w(TAG, "connection_history unreadable: ${e.message}")
+            emptyList()
+        }
+        renderConnectionHistory()
+    }
+
+    private fun persistConnectionHistory() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_CONNECTION_HISTORY, ConnectionHistory.encode(connectionHistory))
+            .apply()
+    }
+
+    /** 连接成功/失败各记一条（直连与信令混在一张表里，靠「方式」分清）。 */
+    private fun rememberConnection(target: String, mode: ConnectionHistory.Mode, result: ConnectionHistory.Result) {
+        connectionHistory = ConnectionHistory.record(
+            connectionHistory, target, mode, result, System.currentTimeMillis(),
+        )
+        persistConnectionHistory()
+        renderConnectionHistory()
+    }
+
+    private fun renderConnectionHistory() {
+        if (!::connectionHistoryBox.isInitialized) return
+        val model = ConnectionHistoryModel.outbound(connectionHistory, System.currentTimeMillis())
+        connectionHistoryBox.removeAllViews()
+        connectionHistoryEmpty.text = model.emptyText
+        connectionHistoryEmpty.visibility = if (model.empty) View.VISIBLE else View.GONE
+        connectionClearAction.isEnabled = model.clearEnabled
+        connectionClearAction.alpha = if (model.clearEnabled) 1f else 0.45f
+        for (row in model.rows) {
+            val line = ui.row(row.target, row.subtitle)
+            if (row.failed) line.subtitle.setTextColor(ui.color(R.color.nyc_danger))
+            connectionHistoryBox.addView(line.row)
+        }
+    }
+
+    /** 清空要二次确认：它抹掉的是用户找回「上次连的是谁」的唯一线索。 */
+    private fun confirmClearConnectionHistory() {
+        if (connectionHistory.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("清空连接历史？")
+            .setMessage("只清这份记录，不影响已保存的服务器、直连目标与会话。")
+            .setPositiveButton("清空") { _, _ ->
+                connectionHistory = emptyList()
+                persistConnectionHistory()
+                renderConnectionHistory()
+                note("已清空连接历史")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 设置页「设备信息」卡：两行可复制 + 一行身份状态。判据在 [DeviceInfoModel] ——
+     * 身份不可用时两行只写原因，不给「复制一句不可用」。
+     */
+    private fun renderDeviceInfo() {
+        if (!::settingsDeviceIdRow.isInitialized) return
+        val identity = deviceIdentity
+        val model = DeviceInfoModel.build(
+            deviceId = identity?.deviceId,
+            fingerprint = identity?.fingerprintHex,
+            reason = if (identity == null) deviceIdentityReason else null,
+            hardwareBacked = identity?.hardwareBacked,
+        )
+        fun bind(row: Ui.RowView, id: String) {
+            val field = model.fields.first { it.id == id }
+            row.title.text = field.value
+            row.subtitle.text = field.note
+            row.row.isClickable = field.copyable
+            row.row.isFocusable = field.copyable
+            row.row.contentDescription =
+                if (field.copyable) field.label + "，点击复制" else field.label + "：" + field.value
+            row.row.setOnClickListener {
+                if (field.copyable) {
+                    DeviceInfoModel.copy(field) { label, value -> copyText(label, value) }
                 }
-                selectServer(ServerBook.select(serverBook, row.addr), persist = true)
             }
         }
-        return line.row
+        bind(settingsDeviceIdRow, "device_info_id")
+        bind(settingsFingerprintRow, "device_info_fingerprint")
+        val status = model.fields.first { it.id == "device_info_identity" }
+        settingsIdentityStatus.text = status.label + "：" + status.value + " · " + status.note
+    }
+
+    /**
+     * 设置 → 通用 → 媒体支持的一行：标题 + 说明 + 一个开关。
+     *
+     * 开关写进同一份 prefs（[MediaConsent.KEY_CAMERA] / [KEY_MICROPHONE]），改完立刻刷新
+     * 两处显示；真正的生效时机是「下一次被控连接」，说明里写着。
+     */
+    private fun mediaSwitchRow(id: String, key: String): Pair<View, Switch> {
+        val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
+        val row = ui.row(item.title, item.note)
+        val toggle = Switch(this).apply {
+            isChecked = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(key, MediaConsent.default())
+            contentDescription = item.title
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(key, checked).apply()
+                note((if (checked) "已允许" else "已拒绝") + "：" + item.title)
+                renderMediaConsent()
+            }
+        }
+        row.row.addView(toggle)
+        return row.row to toggle
+    }
+
+    /**
+     * 把同一份值写到两处：设置里的两个开关、被控端页那块只读状态。
+     *
+     * 判据（「已允许 / 未允许」与关闭时的口径）在 [MediaConsent]；这里只落字。
+     */
+    private fun renderMediaConsent() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val camera = prefs.getBoolean(MediaConsent.KEY_CAMERA, MediaConsent.default())
+        val mic = prefs.getBoolean(MediaConsent.KEY_MICROPHONE, MediaConsent.default())
+        if (::settingsMediaCameraSwitch.isInitialized) settingsMediaCameraSwitch.isChecked = camera
+        if (::settingsMediaMicSwitch.isInitialized) settingsMediaMicSwitch.isChecked = mic
+        val rows = MediaConsent.readonlyRows(camera, mic)
+        if (::controlledMediaCameraRow.isInitialized) {
+            controlledMediaCameraRow.title.text = rows[0].first
+            controlledMediaCameraRow.subtitle.text = rows[0].second
+            controlledMediaMicRow.title.text = rows[1].first
+            controlledMediaMicRow.subtitle.text = rows[1].second
+        }
     }
 
     /** 添加/编辑对话框里的三个框 + 一行就地报错。 */
@@ -5684,6 +5935,11 @@ class MainActivity : Activity() {
 
                 val sigRef = sig
                 runOnUiThread {
+                    rememberConnection(
+                        "$host:$port",
+                        ConnectionHistory.Mode.SIGNALING,
+                        ConnectionHistory.Result.SUCCESS,
+                    )
                     signaling = sigRef
                     session = sessionRef
                     echoThread = echo
@@ -5696,6 +5952,11 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     decoderSlot.release()
                     busy = false
+                    rememberConnection(
+                        "$host:$port",
+                        ConnectionHistory.Mode.SIGNALING,
+                        ConnectionHistory.Result.FAILED,
+                    )
                     // 握手失败：没有会话可保活，撤掉前台服务与通知。
                     applyEffects(lifecycle.connectFailed())
                     val detail = e.message ?: e.javaClass.simpleName
@@ -8079,13 +8340,21 @@ class MainActivity : Activity() {
         if (::fullLogText.isInitialized) fullLogText.text = text
     }
 
+    /**
+     * 日志盒标题行的「清除」：一键清空界面缓冲。
+     *
+     * 因为日志本来就不落盘，这里没有二次确认（它不是不可恢复的数据）；边界写在按钮下面的
+     * 那一行说明里（[LogBoxActions.CLEAR_NOTE]）。
+     */
+    private fun clearConnectLog() {
+        LogBoxActions.clear(connectLog)
+        refreshLog()
+        Toast.makeText(this, "已清空日志缓冲", Toast.LENGTH_SHORT).show()
+    }
+
     /** 设置页的当前值：只读状态，不改变任何东西（见 [SettingsCatalog]）。 */
     private fun refreshSettings() {
         if (!::settingsValues.isInitialized) return
-        val id = deviceIdentity
-        settingsValues[SettingsCatalog.GENERAL_FINGERPRINT]?.text =
-            (id?.deviceId ?: deviceIdentityReason) + " · " + (id?.shortFingerprint ?: "—")
-        settingsValues[SettingsCatalog.CONTROLLER_SERVER]?.text = currentServer()?.addr ?: "未选择"
         settingsValues[SettingsCatalog.GENERAL_ORIENTATION]?.text =
             orientationState.rotateLabel + " · " + orientationState.lockLabel(currentDirection())
         settingsValues[SettingsCatalog.GENERAL_WHEEL]?.text =
@@ -8095,11 +8364,6 @@ class MainActivity : Activity() {
         settingsValues[SettingsCatalog.GENERAL_BUILD]?.text = buildType()
         if (::settingsWheelLabel.isInitialized) {
             settingsWheelLabel.text = String.format(Locale.US, "当前 %.2f×", wheelSensitivity)
-        }
-        if (::settingsHistoryHint.isInitialized) {
-            val count = directPins.size()
-            settingsHistoryHint.text =
-                if (count == 0) "还没有连过任何被控端。" else "已记住 " + count + " 台"
         }
         if (::sessionPinStatus.isInitialized) {
             val typed = sessionPinInput.text.toString().trim()
@@ -8144,13 +8408,8 @@ class MainActivity : Activity() {
     }
 
     private fun applyDeviceIdentity() {
-        val id = deviceIdentity
-        val label = id?.deviceId ?: deviceIdentityReason
-        val fingerprint = "指纹：" + (id?.fingerprintHex ?: deviceIdentityReason)
-        if (::deviceIdRow.isInitialized) deviceIdRow.title.text = label
-        if (::fingerprintText.isInitialized) fingerprintText.text = fingerprint
-        if (::controlledIdentityRow.isInitialized) controlledIdentityRow.title.text = label
-        if (::controlledFingerprintText.isInitialized) controlledFingerprintText.text = fingerprint
+        // 设备 ID / 指纹只在设置页出现一次（NYCD-186）：主控页与被控页不再各有一张同样的卡。
+        renderDeviceInfo()
         refreshSettings()
     }
 
@@ -8177,32 +8436,6 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
-    }
-
-    /** 直连历史（设置 → 主控端 → 直连）：记住的地址 + 「填入」动作。 */
-    private fun renderDirectHistory() {
-        if (!::settingsHistoryBox.isInitialized) return
-        settingsHistoryBox.removeAllViews()
-        val addresses = directPins.addresses().sorted()
-        if (::settingsHistoryHint.isInitialized) {
-            settingsHistoryHint.text =
-                if (addresses.isEmpty()) "还没有连过任何被控端。" else "已记住 " + addresses.size + " 台"
-        }
-        for (address in addresses) {
-            val row = ui.row(address, "已记住这台的身份")
-            row.row.addView(ui.action("填入") {
-                try {
-                    val target = DirectAddress.parse(address)
-                    directHostInput.setText(target.host)
-                    directPortInput.setText(target.port.toString())
-                    switchMode(ConnectScreen.Mode.DIRECT)
-                    showPage(AppShell.Page.CONTROLLER)
-                } catch (e: Exception) {
-                    note("历史地址无法解析：" + address)
-                }
-            })
-            settingsHistoryBox.addView(row.row)
-        }
     }
 
     private fun copyText(label: String, value: String) {
