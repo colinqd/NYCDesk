@@ -12,8 +12,8 @@ import org.junit.Test
  * pin 去校验任何地址，于是自建服务器 100% 报 `TLS_PIN_MISMATCH`——用户看到的却是
  * 「你配置的 pin 不对」，而他根本没有配过。这条用例钉住的就是那个根因。
  *
- * NYCD-143 之后同一件事还有第二个入口：pin 框里的值也**带着归属地址**（[ServerIdentity.typedValue]），
- * 预填进来的值不是用户填的。
+ * NYCD-183 之后身份值只来自「服务器列表里那一条」或「为同一地址签的 manifest」，
+ * 不再有一个不分地址的输入框，也就没有第三种归属需要判。
  */
 class ServerIdentityTest {
 
@@ -133,32 +133,6 @@ class ServerIdentityTest {
             knownTofuPin = "e".repeat(64),
         )
         assertTrue("空 pins 的条目不能把连接变成严格校验：$decision", decision is ServerIdentity.Decision.Tofu)
-    }
-
-    // ---------------------------------------------------------------- pin 框里的值的归属
-
-    @Test
-    fun typedValueWithoutOwnerIsForThisAddress() {
-        assertEquals("用户手敲的值没有归属：他就是为眼前这个地址敲的", pin, ServerIdentity.typedValue(pin, null, addr))
-    }
-
-    @Test
-    fun typedValueBoundToThisAddressIsUsed() {
-        assertEquals(pin, ServerIdentity.typedValue(" $pin ", addr, addr))
-    }
-
-    @Test
-    fun typedValueBoundToAnotherAddressIsIgnored() {
-        assertNull(
-            "预填进来的值属于另一台：不许当成用户为这台填的 pin",
-            ServerIdentity.typedValue(pin, production, addr),
-        )
-    }
-
-    @Test
-    fun emptyTypedValueIsNothing() {
-        assertNull(ServerIdentity.typedValue("   ", addr, addr))
-        assertNull(ServerIdentity.typedValue(null, null, addr))
     }
 
     // ---------------------------------------------------------------- 日志

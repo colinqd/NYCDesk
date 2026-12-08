@@ -2,9 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
-import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 /**
  * 信令端点配置（`docs/endpoint-config.md` 是格式的唯一权威，本文件的判定必须与它逐字段一致）。
@@ -275,30 +273,19 @@ object EndpointConfig {
         val out = LinkedHashSet<String>()
         raw.forEachIndexed { index, item ->
             if (item !is String) throw ConfigException("endpoint 第 ${index + 1} 条 $field 必须是字符串")
-            if (item.length != 64 || !item.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) {
-                throw ConfigException("endpoint 第 ${index + 1} 条 $field 非法：必须是 64 位 hex")
+            if (!PinHex.isPin(item)) {
+                throw ConfigException("endpoint 第 ${index + 1} 条 $field 非法：必须是 ${PinHex.LENGTH} 位 hex")
             }
             out.add(item.lowercase(Locale.US))
         }
         return out.toList()
     }
 
-    private fun parseTime(field: String, text: String): Long {
-        // RFC3339，**带偏移也接受**（`+08:00` 与 `Z` 是同一时刻）。
-        // 只认 `Z` 会让三端判定不一致：Go 与 Dart 都接受偏移，同一份 manifest 在这里被拒，
-        // 而"同一份内容在不同端得到不同判定"正是验签契约最不能有的东西。
-        val utc = TimeZone.getTimeZone("UTC")
-        for (pattern in arrayOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss'Z'")) {
-            val format = SimpleDateFormat(pattern, Locale.US).apply {
-                timeZone = utc
-                isLenient = false
-            }
-            try {
-                format.parse(text)?.let { return it.time }
-            } catch (_: Exception) {
-                // 换下一个格式
-            }
-        }
+    private fun parseTime(field: String, text: String): Long = try {
+        // RFC3339，**带偏移也接受**（`+08:00` 与 `Z` 是同一时刻）。只认 `Z` 会让三端判定不一致：
+        // Go 与 Dart 都接受偏移，同一份 manifest 在这里被拒——验收契约最不能有的东西。
+        Rfc3339.parse(text)
+    } catch (_: IllegalArgumentException) {
         throw ConfigException("$field 不是 RFC3339 时间：$text")
     }
 
@@ -313,10 +300,7 @@ object EndpointConfig {
         }
     }
 
-    private fun iso(ms: Long): String =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-            .apply { timeZone = TimeZone.getTimeZone("UTC") }
-            .format(java.util.Date(ms))
+    private fun iso(ms: Long): String = Rfc3339.format(ms)
 
     /**
      * 按「内置默认 < 本地配置 < 用户填写」取值。

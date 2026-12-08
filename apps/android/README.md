@@ -72,6 +72,8 @@ app/src/main/java/com/nycdesk/app/
 ├── media/VideoDecoder.kt           MediaCodec(video/avc) 解码上屏（后台线程）
 ├── media/VideoSize.kt              从 format 宽高 + crop rect 解出可见尺寸（纯 Kotlin）
 ├── net/Framing.kt                  [u32 LE][payload] 帧 + 增量 FrameReader
+├── net/ServerBook.kt               信令服务器列表（名称 / 地址 / 服务端 pin / 最近使用）
+├── net/ServerListModel.kt          列表该显示什么、「缺 pin 不能选」的唯一判据
 ├── net/TlsPin.kt                   devcert pin/CA + 链校验 & pin 固定 TrustManager
 ├── net/SignalingClient.kt          TLS1.3+NDJSON 信令握手
 ├── net/SessionClient.kt            P2P 混流：裸 JSON 输入/echo + 媒体分流 + 可选 SRP 握手
@@ -100,6 +102,12 @@ JVM 单测覆盖 `InputMapper`、`Json`、`Base64`、`Msg`、`Framing`、`Srp6a`
 
 ## 真机联调（可选）
 
+信令服务器只在**服务器列表**里维护（`net/ServerBook.kt`）：每台一条 `名称 / 地址 / 服务端 pin`，
+选中即用它连接；没有 pin 的那台可以保存，但会被拒绝选中并提示「这台服务器没有 pin，无法校验
+服务端身份」（判据见 `net/ServerListModel.kt`）——**连接串里临时粘的地址也一样**，没有身份就不发
+请求（与桌面端同一口径）。连接页「详情」里不再有地址/端口/pin 输入框，
+配对码与**会话** pin 仍在。
+
 APK 支持 intent extras 预填/自动连接（配对二维码等深链场景）：
 
 ```bash
@@ -108,6 +116,9 @@ adb -s 192.168.110.7:5555 install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s 192.168.110.7:5555 shell am start -n com.nycdesk.app/.MainActivity \
   --es host <信令IP> --ei port <信令端口> --es code <6位配对码> --es pin <64位hex> --ez auto_connect true
 ```
+
+`--es host/port/pin` 现在是把这台**加进服务器列表并选中**（地址没有第二个输入框）；`--es pin` 只
+跟着同一个地址落盘，格式不对时丢弃 pin 并留一行日志（这台于是「缺 pin，不能使用」）。
 
 服务端需先注册被控端（candidate 指向 host 控制通道），注册/TLS 参数见 `server/signaling/cmd/{signaling-windows,signtool,devcert}`。
 防火墙放行规则：`NYCDeskSig39000`（信令）、`NYCDeskHost47777`（输入通道）。

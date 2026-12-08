@@ -104,6 +104,7 @@ import com.nycdesk.app.net.ControllerAuth
 import com.nycdesk.app.net.CandidateRouting
 import com.nycdesk.app.net.SessionPath
 import com.nycdesk.app.net.PinField
+import com.nycdesk.app.net.PinHex
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
@@ -251,11 +252,8 @@ class MainActivity : Activity() {
     private lateinit var directIdentityInfo: TextView
 
     // 连接页控件
-    private lateinit var hostInput: EditText
-    private lateinit var portInput: EditText
     private lateinit var endpointInfo: TextView
     private lateinit var codeInput: EditText
-    private lateinit var pinInput: EditText
 
     /**
      * 会话通道的服务端 pin（被控端叶子证书 SPKI）。
@@ -774,8 +772,8 @@ class MainActivity : Activity() {
     /// 本次生效的服务端身份（来自验签通过的 manifest 或显式 devtrust）。null = 没有可信身份。
     private var trust: ManifestTrust.Resolved? = null
 
-    /// 配置层（内置默认或 endpoint.json）给出的地址。用户层只在**与之不同**时才写盘：
-    /// 把配置层的值抄进用户层，会让运维后来下发的新地址被这条过期的用户层永久压住。
+    /// 配置层（内置默认或 endpoint.json）给出的地址。身份（pin）只在配置层描述的就是**这个地址**时
+    /// 才跟着它走（见 [configuredSessionPins]）。
     private var configLayerAddr: String? = null
 
     /// 上次解析/持久化时的端点地址（host:port）。换被控端就是它变了——会话 pin 跟着端点走，
@@ -797,14 +795,11 @@ class MainActivity : Activity() {
     private var serverBook: ServerBook.Book = ServerBook.Book(emptyList(), null)
 
     /// 本机记下的服务器身份（TOFU）。键是 `host:port`，值是第一次见到的 SPKI 指纹。
+    ///
+    /// 列表里的 pin 是**配置的身份**；这一份是「第一次连上时见到的身份」。两者分开：
+    /// 前者由用户/运维给出（选中一台没有它的服务器会被拒绝），后者只用于「这台是不是换了身份」
+    /// 的提示，并会在握手验过之后写回列表那一条（见 [recordTofu]）。
     private var tofu: Map<String, TofuStore.Record> = emptyMap()
-
-    /// pin 输入框里的值是**预填**的（不是用户手填）。预填值带着它所属的地址（[autoSignalingPinAddr]），
-    /// 只有用户真的改过框里的内容才算「为当前地址手填」。
-    private var autoSignalingPin: String? = null
-
-    /// [autoSignalingPin] 属于哪个地址。地址不一样就不参与握手（见 [typedSignalingPin]）。
-    private var autoSignalingPinAddr: String? = null
 
     /// 最近一次连接的身份判定与它的地址：失败文案要说清「这次用的是什么身份」，而不只是「pin 不匹配」。
     private var lastIdentity: ServerIdentity.Decision? = null
@@ -848,22 +843,15 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         // 只为副作用调用（它把结果写进 `trust`）：身份取值必须在端点解析之前完成。
         loadTrust()
-        val userText = prefs.getString(KEY_USER_ENDPOINT, null)
         val configFile = File(filesDir, EndpointConfig.CONFIG_FILE_NAME)
         val configText = if (configFile.exists()) runCatching { configFile.readText() }.getOrNull() else null
         try {
             val now = System.currentTimeMillis()
-            // 先解一次不带用户层的，拿到「配置层给出的地址」作为用户层是否该存在的判据。
-            val base = EndpointConfig.resolve(now, configText, configFile.path, null)
-            configLayerAddr = base.endpoint.addr
-            val user = EndpointConfig.decodeUserLayer(userText)?.let {
-                try {
-                    EndpointConfig.validate(it)
-                } catch (e: EndpointConfig.ConfigException) {
-                    throw EndpointConfig.ConfigException("用户层：${e.message}")
-                }
-            }
-            val resolved = if (user != null) EndpointConfig.resolve(now, configText, configFile.path, user) else base
+            // 端点只有「内置默认 / 运维下发的 endpoint.json」两层：用户从哪台服务器走，
+            // 答案现在只在一处 —— 服务器列表（NYCD-183）。旧版本那条用户层（KEY_USER_ENDPOINT）
+            // 因此不再读取：它还留在 prefs 里，但已经压不住运维下发的地址，也不会再被写。
+            val resolved = EndpointConfig.resolve(now, configText, configFile.path, null)
+            configLayerAddr = resolved.endpoint.addr
             endpoint = resolved
             lastEndpointAddr = resolved.endpoint.addr
             // 旧版本把 pin 与地址分开存，换被控端之后留下了「地址新、pin 旧」，现场表现
@@ -879,13 +867,8 @@ class MainActivity : Activity() {
                 if (migratedStalePin) append(" · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）")
             }
             endpointInfo.setTextColor(Color.parseColor("#8B949E"))
-            hostInput.setText(resolved.endpoint.host)
-            portInput.setText(resolved.endpoint.port.toString())
-            // 信令 pin 框**不预填配置层的值**（NYCD-143）：端点配置的 pins 不是本次握手的信任源
-            // （信任源只有手填 + 验签 manifest），把它填进框里等于给用户看一条"会生效的身份"，
-            // 而它其实只是另一台机器在文件里的残留。真正属于当前地址的身份由
-            // refreshSignalingPinPrefill() 从验签 manifest 里按地址取。
-            // 会话 pin 不同：它**确实**参与会话通道的判定，所以照旧预填。
+            // 信令身份不再有输入框：它跟着列表的每一条走（[identityPin]），预填这一层只剩会话 pin
+            // ——会话 pin **确实**参与会话通道的判定，所以照旧预填。
             resolved.identityElsewhere?.let {
                 Log.i(TAG, "endpoint.identity.elsewhere addr=${resolved.endpoint.addr} owner=$it")
             }
@@ -898,9 +881,6 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             endpoint = null
             configLayerAddr = null
-            hostInput.setText("")
-            portInput.setText("")
-            pinInput.setText("")
             endpointInfo.text = EndpointConfig.NO_ENDPOINT_MESSAGE
             endpointInfo.setTextColor(Color.parseColor("#F85149"))
             showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
@@ -991,19 +971,16 @@ class MainActivity : Activity() {
         return if (pins.isNotEmpty() && addr == configLayerAddr) pins else emptyList()
     }
 
-    /// 只有用户**真的改了地址**才写用户层；改回配置层的值就删掉用户层（让运维下发的地址重新生效）。
-    private fun persistUserLayer(host: String, port: Int) {
+    /**
+     * 把「这次连的是哪台」与它会话 pin 的对账结果落盘。
+     *
+     * 地址本身不进这里：它只存在于服务器列表（NYCD-183 之后不再有第二个能改它的地方）。
+     * 这里只保留会话 pin —— 它属于**被控端那一个地址**，换地址必须跟着清，否则用户会撞上一条
+     * 看不懂的 TLS_PIN_MISMATCH（见 [clearSavedSessionPin]）。
+     */
+    private fun persistSessionPin(addr: String) {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val addr = "$host:$port"
         val editor = prefs.edit()
-        if (addr == configLayerAddr) {
-            editor.remove(KEY_USER_ENDPOINT)
-        } else {
-            editor.putString(
-                KEY_USER_ENDPOINT,
-                EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint(host, port)),
-            )
-        }
         // 会话 pin 跟地址一起存：只存地址而 pin 留在内存里，重装/重启后就会出现
         // 「地址对、身份没了」，表现为一条看不懂的「会话通道没有可信身份」。
         // 反过来，换了地址却留着旧 pin 更糟：那是「身份对不上」，报的是 TLS_PIN_MISMATCH，
@@ -1034,12 +1011,11 @@ class MainActivity : Activity() {
         }
         val base = endpoint
         if (base != null) {
-            // 身份那一栏显示**这次真的会用的**那条（判定刚在 buildTrust 里做完）：并列
-            // 「地址来自用户、pin 来自本地配置」那种写法只会让人以为问题出在自己填的 pin 上。
-            val addrSource = if (addr == configLayerAddr) base.source else EndpointConfig.Source.USER
+            // 身份那一栏显示**这次真的会用的**那条（判定刚在 buildTrust 里做完）：
+            // 并列「地址来自某处、pin 来自另一处」只会让人以为问题出在自己填的 pin 上。
             val identity = lastIdentity?.takeIf { lastIdentityAddr == addr }?.source
                 ?: ServerIdentity.Source.FIRST_USE
-            endpointInfo.text = "端点来源：${addrSource.label} · 本次身份：${identity.label} · $addr"
+            endpointInfo.text = "端点建议值来源：${base.source.label} · 本次身份：${identity.label} · $addr"
             endpointInfo.setTextColor(Color.parseColor("#8B949E"))
         }
     }
@@ -1065,7 +1041,7 @@ class MainActivity : Activity() {
         val decision = lastIdentity
         if (lastIdentityAddr == addr && decision is ServerIdentity.Decision.Pinned) {
             if (decision.source == ServerIdentity.Source.TYPED) {
-                parts += "这次用的是你手填的 pin；清空高级里的 pin 就改成首次信任（TOFU）"
+                parts += "这次用的是服务器列表里那一条的 pin；在列表里编辑这台就能换掉它"
             } else {
                 parts += "这条 pin 来自${decision.source.label}（${decision.from}），它描述的地址就是 $addr"
             }
@@ -1077,39 +1053,16 @@ class MainActivity : Activity() {
         return "（" + parts.joinToString("；") + "）"
     }
 
-    /**
-     * 输入框（或连接串）此刻指向的地址；拿不到一个合法 `host:port` 时返回 null。
-     *
-     * 给「带进来的 pin 属于谁」用：预填值与 intent 传进来的值都必须钉在**当时那个地址**上，
-     * 否则用户改了地址之后它还会被当成"为当前地址手填的"。
-     */
-    private fun inputAddr(): String? {
-        val fromConnect = runCatching {
-            ConnectCode.parse(connectStringInput.text.toString())
-        }.getOrNull()?.server
-        if (fromConnect != null) return fromConnect.addr
-        val host = hostInput.text.toString().trim()
-        val port = portInput.text.toString().trim().toIntOrNull() ?: return null
-        return if (host.isEmpty() || port !in 1..65535) null else "$host:$port"
-    }
-
     /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
     private fun prefillFromIntent() {
         val intent = intent ?: return
-        intent.getStringExtra("host")?.let { hostInput.setText(it) }
-        val port = intent.getIntExtra("port", 0)
-        if (port in 1..65535) portInput.setText(port.toString())
         intent.getStringExtra("code")?.let { codeInput.setText(it) }
         // 连接串（`--es connect 'ABCD-1234@主机:端口'`）：真机联调、扫码回调都走这一个入口。
         intent.getStringExtra("connect")?.let { connectStringInput.setText(it) }
-        // 信令 pin（`--es pin <64 hex>`）：**记下它属于哪个地址**，否则用户随后把地址一改，
-        // 这条值还会被当成"为当前地址手填的"——现场 NYCD-143 就是这么把一台机器的 pin
-        // 用到了另一台上的。归属取这一刻输入框里的地址（上面的 host/port extras 已经写进去了）。
-        intent.getStringExtra("pin")?.let {
-            pinInput.setText(it)
-            autoSignalingPin = it.trim()
-            autoSignalingPinAddr = inputAddr()
-        }
+        // 地址与 pin（`--es host --es port --es pin`）：地址没有输入框了，这一组 extras 的语义
+        // 就是「把这台加进列表并选中」（自动化脚本与联调都靠它）。pin 只跟着**同一个地址**落盘：
+        // 旧实现把它放在一个不分地址的框里，现场 NYCD-143 因此把一台机器的 pin 用到了另一台上。
+        prefillServerFromIntent(intent)
         // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
         // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
         intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
@@ -1130,6 +1083,40 @@ class MainActivity : Activity() {
             // 手势叠加层只给自动化/排查用；顶部那条信息条的开关是按钮的事，这里不动它。
             inputPad?.showGestureDiag = true
         }
+    }
+
+    /**
+     * `--es host --es port --es pin`：把这台写进列表并选中。
+     *
+     * 写坏的值不当场连：pin 格式不对只记一行日志并丢弃 pin（地址仍然可用，只是「缺 pin，
+     * 不能使用」），地址不合法则整条忽略 —— 让自动化拿到一条看得懂的结果，而不是一个静默的空操作。
+     */
+    private fun prefillServerFromIntent(intent: android.content.Intent) {
+        val host = intent.getStringExtra("host")?.trim().orEmpty()
+        val port = intent.getIntExtra("port", 0)
+        if (host.isEmpty() || port !in 1..65535) return
+        val server = try {
+            ConnectCode.parseServerText("$host:$port")
+        } catch (e: ConnectCode.FormatException) {
+            Log.w(TAG, "intent.server.ignored reason=${e.message}")
+            return
+        }
+        val identity = try {
+            PinHex.normalize(intent.getStringExtra("pin"))
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "intent.identity.ignored addr=${server.addr} reason=${e.message}")
+            null
+        }
+        selectServer(
+            ServerBook.upsert(
+                serverBook,
+                ServerBook.Entry(server.host, server.port, pin = identity),
+                System.currentTimeMillis(),
+            ),
+            persist = true,
+        )
+        // 只记「有没有身份」，不记值本身：身份指纹是安全材料，`secret` 门禁对此零容忍。
+        Log.i(TAG, "intent.server addr=${server.addr} identity=${identity != null}")
     }
 
     // ---------- UI 构建 ----------
@@ -1489,18 +1476,10 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(8))
         }
         advancedBox.addView(endpointInfo)
-        // 提示串不给任何具体地址：默认值来自端点配置，写死一个局域网地址就是上一版的坑
-        // （host.ifEmpty { "192.168.110.228" } 会静默连到谁也说不清的机器）。
-        hostInput = labeledInput(advancedBox, "信令服务器地址", "来自端点配置")
-        portInput = labeledInput(advancedBox, "信令端口", "来自端点配置")
+        // 信令服务器地址/端口/pin 这里**不再有输入框**（NYCD-183）：它们只在服务器列表里改，
+        // 两处都能改同一个值的代价是「改了这处、连的是那处」，而界面上看不出任何异常。
+        // 留下的两个框是「配对码」与会话身份 —— 它们不属于服务器本身。
         codeInput = labeledInput(advancedBox, "配对码（8 位字母数字，兼容旧 6 位数字）", "ABCD-1234")
-        // 留空 = 首次信任（TOFU）。标签不再写「叶子」：钉的对象是**签发 CA**，
-        // 只有自签服务器才是它自己（见 TlsPin.identityOf），写「叶子」会让运维去钉错对象。
-        pinInput = labeledInput(
-            advancedBox,
-            "签发 CA 的 SPKI（可选，用于固定服务器身份）",
-            "留空 = 首次信任（TOFU）；填了就必须与服务端出示的身份一致",
-        )
         // 会话通道的身份：留空时先看端点配置的 session_pins，再由 lookup 下发的 pin 兜底，
         // 两者都没有时**拒绝明文**（见 SessionTransport），不是静默降级。
         sessionPinInput = labeledInput(
@@ -1536,7 +1515,7 @@ class MainActivity : Activity() {
         }
         advancedBox.addView(previewButton, matchWrap())
         advancedBox.addView(TextView(this@MainActivity).apply {
-            text = "信令走 TLS 1.3：第一次连会记住这台服务器的身份，之后身份变了先提示、点「继续」即可。" +
+            text = "信令走 TLS 1.3：服务器列表里的 pin 就是这台服务器的身份，对不上就拒绝连接。" +
                 "会话通道缺少身份时**不会**降级为明文"
             textSize = 12f
             setTextColor(Color.parseColor("#484F58"))
@@ -1578,6 +1557,8 @@ class MainActivity : Activity() {
     private lateinit var serverButton: TextView
     private lateinit var serverSaveButton: TextView
     private lateinit var serverNotice: TextView
+    /** 被控端那一页上的同一行：它读的是**同一份**列表结论（[renderServerRow]）。 */
+    private lateinit var controlledServerLine: TextView
 
     private fun loadAdvancedOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         .getBoolean(KEY_ADVANCED_OPEN, false)
@@ -3486,6 +3467,16 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#8B949E"))
         })
+        // 同一份列表、同一份判据（NYCD-183）：本端还不注册到信令服务器，但「现在选的是哪台、
+        // 它有没有身份」在这两页必须是同一个答案，否则用户切一下页面就看到两套说法。
+        controlledServerLine = TextView(this@MainActivity).apply {
+            text = "信令服务器：—"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(12), 0, 0)
+        }
+        addView(controlledServerLine)
         addView(TextView(this@MainActivity).apply {
             text = "回到主控端"
             textSize = 14f
@@ -3861,7 +3852,7 @@ class MainActivity : Activity() {
 
     private fun wireEvents() {
         // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 showRole/switchMode）。
-        listOf(connectStringInput, hostInput, portInput, codeInput, pinInput).forEach { field ->
+        listOf(connectStringInput, codeInput).forEach { field ->
             field.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -4091,9 +4082,8 @@ class MainActivity : Activity() {
         /// PARTIAL 占位诊断读数的刷新间隔：一秒一次，够用户念，也不每帧折腾 UI。
         const val VIDEO_DIAG_TICK_MS = 1_000L
 
-        /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
+        /// 本应用自己的 SharedPreferences（服务器列表、会话 pin、TOFU 记录都在这里）。
         const val PREFS_NAME = "nycdesk"
-        const val KEY_USER_ENDPOINT = "endpoint_user"
 
         /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
         const val KEY_SESSION_PIN = "session_pin"
@@ -4539,8 +4529,8 @@ class MainActivity : Activity() {
      *
      * 解析交给 [ConnectCode]（纯 Kotlin，三种形式 × 规范化都有单测钉住），这里只做三件事：
      *   1) 串里带了服务器就记进服务器列表（方案 §2「并把它记进服务器列表」）；
-     *   2) 把解析结果写回高级区 —— 会话 pin 对账、用户层落盘都沿用既有那条路，不另起一套；
-     *   3) 缺服务器/缺码时给一句能照着做的提示，而不是让人去猜该填哪个框。
+     *   2) 服务器从哪来只剩两处：串里，或**列表里选中的那一台**——没有第三个输入框能改它；
+     *   3) 缺服务器/缺码/缺 pin 时给一句能照着做的提示，而不是让人去猜该填哪个框。
      */
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
@@ -4558,24 +4548,27 @@ class MainActivity : Activity() {
             return
         }
         if (parsed.carriesServer) {
-            // 串里的服务器优先，并记住它：下次只输码就能连。
+            // 串里的服务器优先，并记住它：下次只输码就能连。串里没有 pin（连接串只写地址），
+            // 所以这里只补名称/pin 之外的东西：upsert 会把表里已有的 pin 与名称留着。
             val server = parsed.server!!
             val known = serverBook.servers.any { it.addr == server.addr }
             selectServer(
-                ServerBook.upsert(serverBook, server, System.currentTimeMillis()),
+                ServerBook.upsert(serverBook, ServerBook.Entry(server.host, server.port), System.currentTimeMillis()),
                 persist = true,
             )
             // 「存下来了」必须看得见：以前只有 contentDescription 变了，眼睛看到的还是原来那行。
             if (!known) showServerNotice("已加入服务器列表：${server.addr}")
         }
-        val server = try {
-            parsed.server ?: resolveServer(codeOnly = parsed.code != null)
-        } catch (e: ConnectCode.FormatException) {
-            showError(e.message ?: "服务器地址格式不对")
-            return
-        }
+        val server = parsed.server ?: currentServer()
         if (server == null) {
             showError(NO_SERVER_HINT)
+            return
+        }
+        // 没有身份就不发请求：这条判据对**每一个**信令服务器成立，不管它来自列表、建议值
+        // 还是串里临时粘的地址（与桌面端 NYCD-182 同一口径）。不校验服务端的「信令」等于
+        // 让任何人告诉你被控端在哪，所以这里没有"先连一次看看"的出路。
+        ServerListModel.refusal(identityPin(server.addr) != null)?.let {
+            showError(it)
             return
         }
         val code = parsed.code
@@ -4588,10 +4581,7 @@ class MainActivity : Activity() {
             showError("配对码格式不对（${ConnectCode.display(code)}）：${ConnectCode.expectedForm()}")
             return
         }
-        // 写回高级区：后续流程（会话 pin 对账、用户层落盘、界面展示）读的都是那几个框。
-        // 输入框里的值是**规范化后**的码，与服务端/宿主存的形式一致（方案 §3）。
-        hostInput.setText(server.host)
-        portInput.setText(server.port.toString())
+        // 写回高级区的配对码：它是**规范化后**的值，与服务端/宿主存的形式一致（方案 §3）。
         if (codeInput.text.toString() != code) codeInput.setText(code)
 
         if (simulated) {
@@ -4625,51 +4615,27 @@ class MainActivity : Activity() {
             showError(sessionDecision.error ?: "会话通道没有可信身份")
             return
         }
-        persistUserLayer(server.host, server.port)
+        persistSessionPin(server.addr)
         startRealConnect(server.host, server.port, code, trustPlan)
-    }
-
-    /**
-     * 服务器从哪来：串里带了就用串里的（已在调用点处理）；只输码时用**当前选中的**那台；
-     * 输入框为空时用「高级」里的地址。
-     *
-     * 为什么「高级」优先于选中项：那几个框就是手改地址的入口（老工作流与自动化 intent 都走它）。
-     * 只认选中项，用户会在高级里改了地址却连到另一台，而界面上看不出任何异常。
-     * 反过来，用户刚在列表里选了服务器又只输码时，地址必须以选中项为准——高级里的残值不许盖过它。
-     */
-    private fun resolveServer(codeOnly: Boolean): ConnectCode.Server? {
-        if (codeOnly) return currentServer()
-        val host = hostInput.text.toString().trim()
-        val port = portInput.text.toString().trim().toIntOrNull()
-        if (host.isEmpty() && port == null) return currentServer()
-        if (host.isEmpty()) throw ConnectCode.FormatException("请输入信令服务器地址")
-        if (port == null || port !in 1..65535) throw ConnectCode.FormatException("端口必须为 1..65535")
-        return try {
-            EndpointConfig.validate(EndpointConfig.Endpoint(host, port))
-            ConnectCode.Server(host, port)
-        } catch (e: EndpointConfig.ConfigException) {
-            throw ConnectCode.FormatException("服务器地址不合法：${e.message}")
-        }
     }
 
     // ---------- 服务器列表 ----------
 
-    /** 读服务器列表；选中项直接写回地址/端口输入框（「记住上次选择」）。 */
+    /**
+     * 读服务器列表。旧数据（只有 host/port）在这里补上名称/pin/时间的空位并**写回一次**：
+     * 迁移时间必须落盘，否则每次启动都拿到一个新的「迁移时间」，列表顺序会随启动漂移。
+     */
     private fun loadServerBook() {
         val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_SERVER_BOOK, null)
         serverBook = try {
-            ServerBook.decode(raw)
+            ServerBook.decode(raw, System.currentTimeMillis())
         } catch (e: Exception) {
             // 坏记录当「没保存过」处理，但**要留痕**：读不出来与从来没有记录是两件事，
             // 后者会让下次连接重新走首次信任，而第一条错误一旦只在界面上一闪就没人知道。
             Log.w(TAG, "server_book unreadable: ${e.message}")
             ServerBook.Book(emptyList(), null)
         }
-        serverBook.selectedServer()?.let {
-            hostInput.setText(it.host)
-            portInput.setText(it.port.toString())
-        }
-        refreshSignalingPinPrefill()
+        if (raw != null && ServerBook.encode(serverBook) != raw) persistServerBook()
         renderServerRow()
     }
 
@@ -4685,12 +4651,29 @@ class MainActivity : Activity() {
      * 后者是**建议值**而不是写死的默认：它来自随包/运维下发的端点配置，用户一旦选了别的，
      * 保存的选择就盖过它（方案约束「不内置唯一服务器」）。
      */
-    private fun currentServer(): ConnectCode.Server? =
-        serverBook.selectedServer() ?: suggestedServer()
+    private fun currentServer(): ConnectCode.Server? = currentEntry()?.asServer()
+
+    private fun currentEntry(): ServerBook.Entry? =
+        serverBook.selectedServer()
+            ?: suggestedServer()?.let { ServerBook.Entry(it.host, it.port, pin = identityPin(it.addr)) }
 
     /** 端点配置给的建议值（没配端点时为 null）。它只是建议，用户选了别的就被盖过。 */
     private fun suggestedServer(): ConnectCode.Server? =
         endpoint?.endpoint?.let { ConnectCode.Server(it.host, it.port) }
+
+    /**
+     * 这个地址有没有可信身份（信令这一跳只认它）。
+     *
+     * 两个来源，都必须是**为这个地址**给出的：列表里那一条自带的 pin，或签名 manifest 为同一个
+     * 地址签的那条。这就是旧实现最贵的那个坑的反面——拿配置里**任意一台**的 pin 去校验你实际
+     * 要连的那台，报出来的却是 `TLS_PIN_MISMATCH`（现场 NYCD-143）。
+     *
+     * **不读 endpoint.json 的 `pins`**：那份文件没有签名，身份只能来自列表（用户显式给出）
+     * 或验签通过的 manifest（`docs/pin-manifest.md` 的口径），否则「下发一个地址」就顺带
+     * 「下发了一个身份」。
+     */
+    private fun identityPin(addr: String): String? =
+        serverBook.entry(addr)?.pin ?: trust?.pinsFor(addr)?.firstOrNull()
 
     /**
      * 连接页那一行：当前生效的服务器 + 已保存几台 + 「可展开」的箭头。
@@ -4700,7 +4683,12 @@ class MainActivity : Activity() {
      */
     private fun renderServerRow() {
         if (!::serverButton.isInitialized) return
-        val model = ServerListModel.build(serverBook, suggestedServer(), System.currentTimeMillis())
+        val model = ServerListModel.build(
+            serverBook,
+            suggestedServer(),
+            pinFor = ::identityPin,
+            now = System.currentTimeMillis(),
+        )
         serverButton.text = model.header
         serverButton.contentDescription = "服务器：${model.header}，已保存 ${model.count} 台"
         if (::serverSaveButton.isInitialized) {
@@ -4708,21 +4696,16 @@ class MainActivity : Activity() {
             val canSave = model.items.any { it.canSaveSuggested && it.isCurrent }
             serverSaveButton.visibility = if (canSave) View.VISIBLE else View.GONE
         }
+        // 被控端那一页读的是**同一份**结论：列表与判据只有一份，换页面不该换一套说法。
+        if (::controlledServerLine.isInitialized) {
+            controlledServerLine.text = model.header
+        }
     }
 
-    /**
-     * 选中之后的界面收尾：高级区的地址/端口跟着走，TOFU 的预填跟着走，行也跟着刷。
-     *
-     * 选中项为空（删掉了最后一台）时写回**建议值**而不是留着刚删掉的地址：
-     * 否则「详情」里会显示一台已经不存在的服务器，看起来像删除没生效。
-     */
+    /** 选中之后的界面收尾：列表行、被控端那一行都跟着刷。 */
     private fun selectServer(book: ServerBook.Book, persist: Boolean) {
         serverBook = book
         if (persist) persistServerBook()
-        val shown = book.selectedServer() ?: suggestedServer()
-        hostInput.setText(shown?.host.orEmpty())
-        portInput.setText(shown?.port?.toString().orEmpty())
-        refreshSignalingPinPrefill()
         renderServerRow()
     }
 
@@ -4736,43 +4719,67 @@ class MainActivity : Activity() {
     private fun saveSuggestedServer() {
         val suggested = suggestedServer() ?: return
         selectServer(
-            ServerBook.upsert(serverBook, suggested, System.currentTimeMillis()),
+            ServerBook.upsert(
+                serverBook,
+                ServerBook.Entry(suggested.host, suggested.port, pin = identityPin(suggested.addr)),
+                System.currentTimeMillis(),
+            ),
             persist = true,
         )
         showServerNotice("已保存：${suggested.addr}")
     }
 
+    /**
+     * 删除一行：**先问一句**。删掉的是一台服务器的地址与身份，而这一行本身不解释后果；
+     * 「已连接的会话不受影响」这句必须写出来，否则用户会以为删了就断线。
+     */
+    private fun confirmDeleteServer(addr: String, dismiss: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("删除 $addr？")
+            .setMessage("删除后这台不再出现在列表里，已连接的会话不受影响。")
+            .setPositiveButton("删除") { _, _ ->
+                dismiss()
+                deleteServer(addr)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun deleteServer(addr: String) {
         selectServer(ServerBook.remove(serverBook, addr), persist = true)
-        val next = serverBook.selectedServer()?.addr
-            ?: suggestedServer()?.let { "${it.addr}（建议）" }
+        val next = serverBook.selectedServer()?.addr ?: suggestedServer()?.addr
         showServerNotice("已删除 $addr；当前：${next ?: "没有可用的服务器"}")
     }
 
-    private fun renameServer(from: String, to: ConnectCode.Server) {
-        selectServer(ServerBook.rename(serverBook, from, to), persist = true)
-        showServerNotice("已重命名：$from → ${to.addr}")
+    private fun editServer(from: String, next: ServerBook.Entry) {
+        selectServer(ServerBook.edit(serverBook, from, next), persist = true)
+        showServerNotice("已保存：${next.addr}")
     }
 
     /**
-     * 服务器列表：每台一行，各自带「改名 / 删除」；建议值没入库时单独一行带「保存这台」。
+     * 服务器列表：每台一行（名称 / 地址 + 身份状态 / 多久以前用过），行内「选择 · 编辑 · 删除」；
+     * 建议值没入库时单独一行带「保存这台」。
      *
-     * 旧对话框是一个 `setItems` 列表，只能点选，删除只肯删当前这台 —— 其余几台看得见、动不了。
      * 每行的动作必须在这一行上，否则用户得先选中它（于是改了「当前用的那台」）才能删掉它。
      */
     private fun showServerDialog() {
-        val model = ServerListModel.build(serverBook, suggestedServer(), System.currentTimeMillis())
+        val model = ServerListModel.build(
+            serverBook,
+            suggestedServer(),
+            pinFor = ::identityPin,
+            now = System.currentTimeMillis(),
+        )
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         lateinit var dialog: AlertDialog
         for (row in model.items) {
-            list.addView(serverListRow(row, dismiss = { dialog.dismiss() }), matchWrap())
+            list.addView(serverListRow(row) { dialog }, matchWrap())
         }
         list.addView(dialogActionRow(ServerListModel.ADD_TEXT) {
             dialog.dismiss()
-            showAddServerDialog()
+            showServerFormDialog(editAddr = null)
         }, matchWrap())
         dialog = AlertDialog.Builder(this)
             .setTitle("服务器（已保存 ${model.count} 台）")
@@ -4782,8 +4789,8 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    /** 列表里的一行：左边是地址与「什么时候用过」，右边是这一行自己的动作。 */
-    private fun serverListRow(row: ServerListModel.Row, dismiss: () -> Unit): View {
+    /** 列表里的一行：左边是名称与「地址 · 身份 · 什么时候用过」，右边是这一行自己的动作。 */
+    private fun serverListRow(row: ServerListModel.Row, dialog: () -> AlertDialog): View {
         val line = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -4800,32 +4807,61 @@ class MainActivity : Activity() {
         texts.addView(TextView(this).apply {
             text = row.subtitle
             textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
+            // 缺 pin 的那一行用告警色：它就在"不能选"的那一侧，颜色必须与「能选」区分开。
+            setTextColor(Color.parseColor(if (row.canSelect) "#8B949E" else "#D29922"))
         })
         line.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (row.canSaveSuggested) {
             line.addView(rowAction(ServerListModel.SAVE_TEXT, "#3FB950") {
                 saveSuggestedServer()
-                dismiss()
+                dialog().dismiss()
             })
         }
-        if (row.canRename) {
-            line.addView(rowAction(ServerListModel.RENAME_TEXT) {
-                dismiss()
-                showRenameServerDialog(row.addr)
+        when {
+            row.isCurrent && !row.canSaveSuggested -> line.addView(rowStatus("使用中"))
+            row.canSelect -> line.addView(rowAction("选择") {
+                selectServer(ServerBook.select(serverBook, row.addr), persist = true)
+                dialog().dismiss()
+            })
+        }
+        if (row.canEdit) {
+            line.addView(rowAction(ServerListModel.EDIT_TEXT) {
+                dialog().dismiss()
+                showServerFormDialog(editAddr = row.addr)
             })
         }
         if (row.canDelete) {
             line.addView(rowAction(ServerListModel.DELETE_TEXT, "#F85149") {
-                dismiss()
-                deleteServer(row.addr)
+                confirmDeleteServer(row.addr) { dialog().dismiss() }
             })
+        }
+        // 点整行 = 选择。没有 pin 的那一行点了不选：给一句为什么，并把弹层留着让他去编辑。
+        if (row.canDelete) {
             line.setOnClickListener {
+                val refusal = ServerListModel.refusal(row.canSelect)
+                if (refusal != null) {
+                    Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 selectServer(ServerBook.select(serverBook, row.addr), persist = true)
-                dismiss()
+                dialog().dismiss()
             }
         }
         return line
+    }
+
+    /** 当前项那一格：不可点，只是告诉用户「现在用的就是这台」。 */
+    private fun rowStatus(label: String): TextView = TextView(this).apply {
+        text = label
+        textSize = 12f
+        setTextColor(Color.parseColor("#3FB950"))
+        background = roundedBox(Color.parseColor("#21262D"))
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        minHeight = dp(36)
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) }
     }
 
     private fun rowAction(
@@ -4858,56 +4894,108 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun showRenameServerDialog(addr: String) {
-        val field = EditText(this).apply {
-            hint = "主机:端口"
-            setText(addr)
-            isSingleLine = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+    /** 添加/编辑对话框里的三个框 + 一行就地报错。 */
+    private class ServerForm(
+        val body: LinearLayout,
+        val name: EditText,
+        val addr: EditText,
+        val pin: EditText,
+        val error: TextView,
+    )
+
+    private fun serverForm(existing: ServerBook.Entry?): ServerForm {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
         }
-        AlertDialog.Builder(this)
-            .setTitle("重命名服务器")
-            .setView(field)
-            .setPositiveButton("保存") { _, _ ->
-                val server = try {
-                    ConnectCode.parseServerText(field.text.toString())
-                } catch (e: ConnectCode.FormatException) {
-                    showError(e.message ?: "服务器地址格式不对")
-                    return@setPositiveButton
-                }
-                renameServer(addr, server)
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val name = labeledInput(body, "名称（可选）", "例如：生产 / 客户机房")
+        name.setText(existing?.name.orEmpty())
+        // 整条连接串也收：用户往往是把宿主打印的串整段贴进来。
+        val addr = labeledInput(body, "地址 host:端口", "例如 100.27.204.28:8443")
+        addr.setText(existing?.addr ?: currentServer()?.addr.orEmpty())
+        val pin = labeledInput(body, "服务端 pin（64 位十六进制）", "留空可以保存，但无法校验身份、不能选中")
+        pin.setText(existing?.pin.orEmpty())
+        val error = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#F85149"))
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        body.addView(error)
+        if (existing != null) {
+            // 状态要与列表行同一口径（[identityPin]，不是只看这条记录自带的 pin）：
+            // 身份也可能来自签名 manifest 为这个地址签的那条，那时框里是空的、行上却是「已固定」。
+            val identity = identityPin(existing.addr)
+            val fromManifest = existing.pin == null && identity != null
+            body.addView(TextView(this).apply {
+                text = "身份状态：${ServerListModel.pinState(identity != null)}" +
+                    if (fromManifest) "（来自签名 manifest）" else ""
+                textSize = 12f
+                setTextColor(Color.parseColor("#8B949E"))
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+        return ServerForm(body, name, addr, pin, error)
     }
 
-    private fun showAddServerDialog() {
-        // 预填当前地址：多数情况是「把这台存下来」，让人从头敲一遍没有意义。
-        val field = EditText(this).apply {
-            hint = "主机:端口"
-            setText(currentServer()?.addr ?: "")
-            isSingleLine = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("添加服务器")
-            .setView(field)
-            .setPositiveButton("保存") { _, _ ->
-                val server = try {
-                    // 整条连接串也接受：用户往往是把宿主打印的串整段贴进来。
-                    ConnectCode.parseServerText(field.text.toString())
-                } catch (e: ConnectCode.FormatException) {
-                    showError(e.message ?: "服务器地址格式不对")
-                    return@setPositiveButton
-                }
+    /**
+     * 添加/编辑：三个字段就地校验，错误写在字段下面。
+     *
+     * 为什么按钮要自己接管（而不是用 `setPositiveButton` 的默认行为）：默认一点就关，
+     * 用户得重新打开对话框、重敲 64 位 hex。格式错时对话框必须留着。
+     */
+    private fun showServerFormDialog(editAddr: String?) {
+        val existing = editAddr?.let { serverBook.entry(it) }
+        if (editAddr != null && existing == null) return
+        val form = serverForm(existing)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "添加服务器" else "编辑服务器")
+            .setView(ScrollView(this).apply { addView(form.body) })
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val entry = readServerForm(form)
+            if (entry == null) return@setOnClickListener
+            if (existing == null) {
                 selectServer(
-                    ServerBook.upsert(serverBook, server, System.currentTimeMillis()),
+                    ServerBook.upsert(serverBook, entry, System.currentTimeMillis()),
                     persist = true,
                 )
-                showServerNotice("已加入服务器列表：${server.addr}")
+                showServerNotice("已加入服务器列表：${entry.addr}")
+            } else {
+                editServer(existing.addr, entry)
             }
-            .setNegativeButton("取消", null)
-            .show()
+            dialog.dismiss()
+        }
+    }
+
+    /** 表单 → 一条记录；不合格时把原因写在表单里并返回 null。 */
+    private fun readServerForm(form: ServerForm): ServerBook.Entry? {
+        val server = try {
+            ConnectCode.parseServerText(form.addr.text.toString())
+        } catch (e: ConnectCode.FormatException) {
+            return formError(form, e.message ?: "服务器地址格式不对")
+        }
+        val pin = try {
+            PinHex.normalize(form.pin.text.toString())
+        } catch (e: IllegalArgumentException) {
+            return formError(form, e.message ?: "服务端 pin 必须是 64 位十六进制")
+        }
+        form.error.visibility = View.GONE
+        return ServerBook.Entry(
+            host = server.host,
+            port = server.port,
+            name = form.name.text.toString().trim().takeIf { it.isNotEmpty() },
+            pin = pin,
+        )
+    }
+
+    private fun formError(form: ServerForm, message: String): ServerBook.Entry? {
+        form.error.text = message
+        form.error.visibility = View.VISIBLE
+        return null
     }
 
     // ---------- 服务器身份（TOFU） ----------
@@ -4937,6 +5025,14 @@ class MainActivity : Activity() {
      */
     private fun recordTofu(addr: String, pin: String) {
         val existing = tofu[addr]
+        // 验过的身份同时写回列表那一条：列表里的 pin 从此是**真的验过**的值，下次连它就是严格校验。
+        // 不写回去的话，第一次信任建立的身份只活在 TOFU 表里，而列表会一直说「缺 pin，不能使用」。
+        runOnUiThread {
+            val book = ServerBook.withPin(serverBook, addr, pin)
+            if (book != serverBook) {
+                selectServer(book, persist = true)
+            }
+        }
         if (existing != null && TlsPin.samePin(existing.pin, pin)) return
         tofu = tofu + (addr to TofuStore.Record(pin, System.currentTimeMillis()))
         persistTofu()
@@ -4946,68 +5042,34 @@ class MainActivity : Activity() {
     }
 
     /**
-     * pin 输入框的预填：只在「当前地址就是 manifest 描述的那台」时填，并且**记下这个值属于哪个地址**。
-     *
-     * 旧实现不看地址（也不记归属），把生产端点的 pin 填在任何地址旁边 —— 自建服务器于是必然报
-     * `TLS_PIN_MISMATCH`，而那句话读起来像「你填错了 pin」，实际上没有人为那台填过。
-     */
-    private fun refreshSignalingPinPrefill() {
-        val addr = currentServer()?.addr
-        val pins = addr?.let { trust?.pinsFor(it) }.orEmpty()
-        val typed = pinInput.text.toString().trim()
-        val mayOverwrite = typed.isEmpty() || typed == autoSignalingPin
-        if (addr != null && pins.isNotEmpty()) {
-            if (mayOverwrite) {
-                pinInput.setText(pins.first())
-                autoSignalingPin = pins.first()
-                autoSignalingPinAddr = addr
-            }
-        } else if (mayOverwrite) {
-            pinInput.setText("")
-            autoSignalingPin = null
-            autoSignalingPinAddr = null
-        }
-    }
-
-    /**
-     * pin 框里那个值能不能用于 [addr]。
-     *
-     * 框里的值可能**带着归属地址**（manifest 预填、intent 带进来的），也可能没有（用户手敲）：
-     * 用户刚刚就是为眼前这个地址敲的，预填值则只属于它被取出来的那个地址。
-     * 归属别的地址的值**不参与这一跳** —— 否则「配置里另一台的 pin」就等于「用户填了一条错的 pin」。
-     */
-    private fun typedSignalingPin(addr: String): String? {
-        val text = pinInput.text.toString().trim()
-        val owner = if (text == autoSignalingPin) autoSignalingPinAddr else null
-        val value = ServerIdentity.typedValue(text, owner, addr)
-        if (value == null && text.isNotEmpty() && owner != null) {
-            Log.i(TAG, "identity.typed.ignored addr=$addr owner=$owner")
-        }
-        return value
-    }
-
-    /**
      * 这一跳信不信、凭什么信（方案 §P0）。判定在 [ServerIdentity]，这里只搬值并记一行日志。
      *
-     * 日志每次连接都打：事后排查「这次凭什么信了这台」时，只有这一行能回答当时走的是哪条分支
-     * —— 地址、来源、身份指纹前缀。旧实现这里只记 `Pinned/Tofu` 与 manifest 名字，于是
-     * 「用的是哪一台的 pin」在日志里根本不存在（NYCD-143 现场无法从日志自证）。
+     * 身份值只有两个来源（见 [identityPin]）：列表里那一条的 pin，或签名 manifest 为**这个地址**
+     * 签的那条。旧实现还有第三个来源——「高级」里一个不分地址的输入框，于是把一台机器的 pin
+     * 用到了另一台上（NYCD-143）；那个框已经删掉，归属判断因此不需要再存在。
+     *
+     * 日志每次连接都打：事后排查「这次凭什么信了这台」时，只有这一行能回答当时走的是哪条分支。
      */
     private fun buildTrust(addr: String): SignalingTrust {
-        val typed = typedSignalingPin(addr)
+        // 只把**列表里那一条**的 pin 传进去：manifest 的来源标签由 ServerIdentity 自己按地址挑，
+        // 两者的区别要留在日志里（「这条是谁给的」是出事时唯一能查的东西）。
+        val pinned = serverBook.entry(addr)?.pin
         val decision = ServerIdentity.decide(
             targetAddr = addr,
-            typedPin = typed,
+            typedPin = pinned,
             trusted = trust?.identities().orEmpty(),
             knownTofuPin = tofu[addr]?.pin,
         )
-        Log.i(TAG, "identity " + ServerIdentity.describe(addr, decision) + " typed=${typed != null}")
+        Log.i(TAG, "identity " + ServerIdentity.describe(addr, decision) + " pinned=${pinned != null}")
         lastIdentity = decision
         lastIdentityAddr = addr
+        // 走到这里时 [identityPin] 一定非空（调用点已经先拒绝过），所以 Tofu 分支在信令这条路
+        // **当前不可达**；它留在这里是因为 TlsPin 的首次信任能力仍被 SignalingTofuTest 覆盖，
+        // 而「要不要连库一起删」是另一张卡的事（本卡不动安全模型，只补列表判据）。
         return when (decision) {
             is ServerIdentity.Decision.Pinned -> SignalingTrust.Pinned(decision.pins)
             is ServerIdentity.Decision.Tofu ->
-                SignalingTrust.Tofu(addr, decision.knownPin) { pin -> recordTofu(addr, pin) }
+                SignalingTrust.Tofu(addr, decision.knownPin) { learned -> recordTofu(addr, learned) }
         }
     }
 
@@ -5305,8 +5367,8 @@ class MainActivity : Activity() {
                                     "手填过 pin 的话也要先清掉。"
                             else ->
                                 "连接失败：${mismatch.message}。" +
-                                    "这一跳的 pin 是你填的（或签名 manifest 给的），必须与服务端出示的身份一致；" +
-                                    "把高级里的 pin 清空就改成首次信任（TOFU）。" +
+                                    "这一跳的 pin 是这台服务器在列表里的那一条（或签名 manifest 为它签的），" +
+                                    "必须与服务端出示的身份一致；确实换了证书就在列表里编辑这台、更新 pin。" +
                                     mismatchHint(host, port)
                         }
                     )
