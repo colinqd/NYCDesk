@@ -456,10 +456,12 @@ void main() {
     expect(kTlsPinMismatchWire, 'TLS_PIN_MISMATCH');
   });
 
-  test('证书不匹配的用户文案点名"证书"，不是笼统的"连接失败"', () {
+  test('证书不匹配的用户文案先给结论「服务器身份变了」，再点名证书与下一步', () {
     final String message = pairingErrorMessage(kTlsPinMismatchWire);
-    expect(message, contains('服务器证书不匹配'));
-    expect(message, contains('pin'));
+    // 2026-12-08：用户要先知道"对面不是上次那台"，而不是去查网络。
+    expect(message, contains('服务器身份变了'));
+    expect(message, contains('证书'));
+    expect(message, contains('高级'));
     expect(message, isNot(contains('未知错误')));
   });
 

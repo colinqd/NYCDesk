@@ -19,12 +19,15 @@
 | 项 | 结果 |
 | --- | --- |
 | `flutter analyze` | `No issues found!` |
-| `flutter test -j 1`（全量） | **782 通过 / 2 跳过**（含 main 侧 NYCD-183/185 新加的用例与三条追加要求的用例） |
+| `flutter test -j 1`（全量） | **793 通过 / 2 跳过**（并入 main `328c7d2d` 后的最终树） |
 | `python tools/ci/runall.py` | **10/10 PASS** |
 | `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | **20509 / 21372**，headroom **863**，`input_digest 07fb4ecb84c5`，`ratchet=stale`（见下） |
+| dup | **20691 / 21595**，headroom **904**，`input_digest 53e1b3edb642`，`ratchet=stale` |
 
-dup 口径：`ratio=0.014394`、cap 21372 = 1.50% × 总 token 1424830、window 40 token、983 files。
+dup 口径：`ratio=0.014372`、cap 21595 = 1.50% × 总 token 1439602、window 40 token、1000 files。
+**这 484 点里 319 点来自 main 自己**（`328c7d2d` 干净树实测 21890/21571），本批只花了 165
+（原本 294，靠改用 `expectNoKey` 夹具收回 129）。按 CREW 的"新代码必须复用夹具"，本批新的测试都走了
+`test/support/` 的现成搭台，没有再贴一份。
 **没有跑 `--update-baseline`、没有改 cap/阈值/断言**——那属于合并者的动作（main 上是
 `chore(ci): 刷新 dup 基线与 rules.lock`），本分支只如实报数；`ratchet=stale` 是工具自己说
 "代码变了、对旧基线不报警"，与"绿"是两件事，一并写在这里。
@@ -154,7 +157,8 @@ dup 口径：`ratio=0.014394`、cap 21372 = 1.50% × 总 token 1424830、window 
 | （第三批）`info_tips_test` 被控页媒体两条 tip（`controlledAllowCameraTip`/`AudioTip`） | 开关搬走后那两个问号不存在了 | 改成 `controlledMediaScopeTip` 一条（"为什么这里只读"）+ 设置页 `settingsMediaSupportTip`（安全后果 + 重启才生效） |
 
 **没有放松任何一条安全口径**：TLS/明文后果仍在设置页；"允许远程输入"现在**唯一**入口是
-`controlledAllowInputSwitch`；配对码仍是唯一凭证；缺 pin 的信令服务器仍不可选；文件传输/摄像头/
+设置页的 `settingsAllowInputSwitch`（第三批从被控端页搬走，被控端页那份变成只读状态词）；
+配对码仍是唯一凭证；缺 pin 的信令服务器仍不可选；文件传输/摄像头/
 远程解锁入口都在；媒体授权卡仍在分段之外。
 
 ---
@@ -249,6 +253,160 @@ dup 口径：`ratio=0.014394`、cap 21372 = 1.50% × 总 token 1424830、window 
 
 ---
 
+## 验收追加：2026-12-08 的第六批（服务端身份不用手填）
+
+**问题**：信令服务器要校验服务端身份，靠一条 64 位十六进制的 pin。旧流程是**每个用户都得手打这一串**，
+或者留空——留空那台就用不了。可官方服务器的 pin 是发布包里的 `signaling.json` 签发的，用户手里没有这条串、
+也不该有：他要做的是"连上我买的那台"，不是背一个哈希。
+
+**改法：pin 由程序决定，用户只填地址。**
+
+| 优先级 | 来源 | 何时命中 | 用户在对话框里看到 |
+| --- | --- | --- | --- |
+| 1 | 内置配置 `signaling.json` 的 `ca_pin` | 地址与发布包的 `addr` 一致（官方服务器） | 服务端身份：内置配置（无需手填） |
+| 2 | 这条记录已保存的 pin | 编辑时地址没变 | 服务端身份：沿用这条已保存的指纹 |
+| 3 | 「高级」里手填 | 自建服务器，用户确实有指纹 | 服务端身份：按「高级」里手填的指纹 |
+| 4 | 都没有 | 以上都不成立 | 还没确认这台服务器的身份：保存后这台不能使用 |
+
+- 解析**只有一处**：`resolveSignalingPin()`（`lib/src/connect/signaling_servers.dart:160`，返回
+  `(SignalingPinSource, String)`）。对话框保存与那行预览都调它——所以"看到的那句话"和"存下去的值"
+  不可能不一致（两处各写一套是这类界面的经典 bug：说内置、存手填）。
+- 数据来源**只有一处**：控制器上的 `suggestion`（`main()` 把 `signaling.json` 读成它，
+  `lib/main.dart:169-183`）。卡片直接读 `controller.suggestion`，不再自己读盘。
+- 对话框：常显的 pin 输入框删掉，换成一行结论（`signalingServerPinSource`）；手填框收进折叠
+  `signalingServerAdvancedPin`（默认收起，里面的 `signalingServerPinField` 没变）。
+- 换地址：那一格里如果只是**原来那条的 pin**（用户没手改过）就清空（`signaling_servers_ui.dart`
+  地址 `onChanged`）。不这么做，旧身份会被当成"手填的指纹"钉到新地址上——这是本批最危险的一个坑。
+- 没来源的一台：**能保存**，但 `canSelect()==false`、副标题 `未确认身份，不能使用`、行内同一句。
+  "存得下但用不了"比"存不下"好：用户能先记账，回头补身份；而后台永远不会静默信任一台陌生服务器。
+
+**文案三处一起改**（同一件事只许有一种说法）：
+
+- `SignalingServerEntry.pinStatus`：`缺 pin，不能使用` → `未确认身份，不能使用`
+- `kSignalingMissingPinReason`：`这台服务器没有 pin，…` → `这台服务器还没确认身份，…`
+- `TLS_PIN_MISMATCH` 的用户文案（`lib/src/pairing/pairing_error_text.dart:59`）：先给结论
+  **`服务器身份变了：…`**，再说"换过证书就编辑这台、展开「高级」更新指纹；没换过就先停下确认对面是谁"。
+  旧文案开头是"服务器证书不匹配"，用户读到的是"网络/证书出问题"，会去查网络——而这件事跟网络无关。
+
+**② 「连上去取服务端 SPKI 再弹确认」（TOFU）没有实现。** 桌面端没有"不带 pin 也能拨通并报出对端 SPKI"
+的能力：`nycdesk_client.exe` 的 `--via-signaling` 强制要求 `--tls-pin`（`native/client/main.cpp:1119`），
+`probeSignaling()` 也要 caPin；FFI 侧有 `nycdesk_peer_spki_pin`（`native/ffi/nycdesk_ffi.h:391`）但 Dart
+绑定没导出。这属于 `native/`，本批禁止改，所以这一条**如实标未做**，不作假验收（见 Needs）。
+
+### 三问（逐条，用户 2026-12-08 的规则）
+
+| 改动 | 三问：必须 / 客户需要 / 缺了达不到要求 |
+| --- | --- |
+| 内置配置自动填 pin | 必须=是；客户需要=是；缺了达不到要求=是（官方服务器用户不该知道 pin 存在） |
+| 已保存的 pin 优先于手填 | 必须=是；客户需要=是；缺了达不到要求=是（改个名字就把身份冲掉是数据损坏） |
+| 手填收进「高级」 | 必须=是；客户需要=否（自建服务器用户需要，但默认不该看见）；缺了达不到要求=是（自建服务器没别的路填指纹） |
+| 没来源 → 不可选 + 「未确认身份」 | 必须=是；客户需要=是；缺了达不到要求=是（否则静默信任一台陌生服务器） |
+| `TLS_PIN_MISMATCH` 文案结论前置 | 必须=是；客户需要=是；缺了达不到要求=否（但旧文案会把人引到网络方向，见 Lesson 8） |
+| 删掉 `bundledSignalingConfig()` 助手与三页接线 | 必须=是（同一份配置两个真相）；客户需要=否；缺了达不到要求=否 |
+
+### 删改的旧断言（4 条，各有替代）
+
+| 旧断言 | 为什么改 | 现在谁覆盖 |
+| --- | --- | --- |
+| `status_bar_test`：`contains('服务器证书不匹配')` | 文案换成结论前置 | 同一处改成 `contains('服务器身份变了')` |
+| `ffi_pairing_gateway_test`：`contains('服务器证书不匹配')` + `contains('pin')` | 同上；用户文案里不再出现 pin 这个词 | 改成 `contains('服务器身份变了')` + `contains('证书')` + `contains('高级')` |
+| `signaling_servers_test`：`pinStatus == '缺 pin，不能使用'` | 文案换了 | 同一处断言新串 `未确认身份，不能使用` |
+| `controlled_page_test`「添加一台：就地校验地址与 pin」里直接 `enterText(signalingServerPinField)` | pin 框现在在「高级」折叠里 | 先断言 `findsNothing`、点开 `signalingServerAdvancedPin` 再填；后面的校验/保存断言一字未改 |
+
+### 红证（P / Q / R / S / T）
+
+| 断言 | 改坏了什么 | 结果 |
+| --- | --- | --- |
+| P 内置配置自动填 pin（`signaling_dialog_test` ①） | `resolveSignalingPin` 的内置分支 `if (bundledAddr != null &&` → `if (false && …` | rc=1 → 还原 rc=0 |
+| Q 未确认的一台选不中（`signaling_dialog_test` ③） | `canSelect(addr) => refusalFor(addr) == null` → `=> true` | rc=1 → 还原 rc=0 |
+| R 换地址后旧 pin 不跟过去（`signaling_dialog_test` ④） | 地址 `onChanged` 的清空改成 `if (existing != null && false)` | rc=1 → 还原 rc=0 |
+| S `服务器身份变了` 文案（`status_bar_test`） | 文案改回 `服务器证书不匹配` | rc=1 → 还原 rc=0 |
+| T 页面→卡片→对话框这条接线（`controlled_page_test`「内置配置：在这页添加官方服务器」） | 卡片把 `bundled: controller.suggestion` 传成 `null` | rc=1 → 还原 rc=0 |
+
+T 是本批特意补的一条：P 只证明"解析函数对"，不证明"配置真的走到了对话框"。这条从被控端页点开对话框、
+填官方地址、保存，断言存下来的 `pin` 等于内置值且 `canSelect` 为真——它红了才说明接线是活的。
+
+---
+
+---
+
+## 并入最新 main 之后的实测（2026-12-08 傍晚）——**门禁 9/10，dup 红，红在 main 上**
+
+我做完第六批时 main 已经前进到 `328c7d2d`，而且 **NYCD-184 的前五批早就被 Captain 合进去了**
+（`d968744e merge(desktop): NYCD-184 界面改成 ycdesk 布局 + 设置按角色×模式重排`）。
+所以本分支在 `41adbfb0` 之后只剩"pin 这一批"，并入 main 之后是 `cad1c17c`（merge）+ `ee6d741b`（复用夹具）。
+
+**唯一冲突是生成物**：`reports/stage-b-metrics.md`（门禁 `metrics.py` 的产物，两边各自刷新过）。
+按 CREW 口径取主树版本、再由门禁按合并后的树重新生成，没有手改任何数字。源码零冲突——
+NYCD-187 改的是 `executable_paths` / `signaling_probe` / `controlled_host`，与本批的文件不重叠。
+
+### 并入后的实测
+
+| 项 | 结果 |
+| --- | --- |
+| `flutter analyze` | `No issues found!` |
+| `flutter test -j 1` | **793 通过 / 2 跳过** |
+| `python tools/ci/runall.py` | **9/10**——`dup` FAIL，其余九道 PASS |
+| `python tools/ci/runall.py --selftest` | **43/44**（见下，是 dup 红的连带） |
+
+### dup 这 484 点余量是谁花掉的（证据链）
+
+| 被测的树 | 怎么量的 | dup / cap | headroom |
+| --- | --- | --- | --- |
+| **纯 main `328c7d2d`** | `git worktree add --detach <tmp> 328c7d2d` 后在那里跑 `dupcheck.py` | **21890 / 21571** | **−319** |
+| 本分支并入后 | 本 worktree | **22078 / 21594** | **−484** |
+
+两个数字合起来只说明一件事：**main 自己已经超支 319 点**，本批再花 165 点（−484 − (−319)）。
+本批原来的成本是 165 + 129；那 129 靠"改用自己的 `expectNoKey` 夹具"已经收回来了（见 `ee6d741b`）。
+
+- 我没有抬 `ratio_max`、没有改 cap 公式、没有动 `dup_baseline.json`（`ratchet=stale` 如实报：
+  基线 `5544123ac92b` 与本次 `044945527efc` 不可比，工具本轮不报警）。
+- 十个最大的重复块**全在别人范围**：`native/linux_media/socket_linux.cpp ↔ native/win_media/socket_win.cpp`
+  （84 / 81 token，同构的跨平台 socket 封装）、`native/client/main.cpp ↔ session/client_runner.cpp`（70）、
+  `tls_openssl.cpp ↔ tls_schannel.cpp`（69 / 64）、`capture_dxgi.cpp ↔ capture_gdi.cpp`（66）、
+  `FileSenderTest.kt ↔ FileTransferControllerTest.kt`（91）、`DirectTargetBook.kt ↔ ServerBook.kt`（65）、
+  `upgradehttp_internal_test.go ↔ w16_test.go`（70）。按 CREW「合并引发的 dup 红，责任在合并者，
+  处理方式只能是抽公共段」，这些要由 NYCD-187 / NYCD-186 的合并者或新开一张去重单来收。
+- 本批能做的都做了：新测试先找 `test/support/` 的夹具，不复制粘贴（`signaling_dialog_test` 用
+  `loadedSignalingServers(suggestion:)`，接线用例用 `signalingPageHarness(suggestion:)`）。
+
+### 结局：NYCD-188 把 main 的 dup 超支修掉了
+
+写上面那段之后 main 又前进了两步：`7486d3ef` 合入 NYCD-188（把跨平台 socket / TLS / capture 那些
+重复段抽成一份，dup 21843 → 20503），`9fbe49eb` 刷新 dup 基线（headroom 1068，digest `6d13b02b`）。
+本分支再并一次（`2259b87c`）之后，dup **PASS**：20691/21595，headroom **904**。
+也就是说：那 484 点确实是 main 的超支 + 本批 165 点合起来的；main 修好之后，本批花得起。
+
+### selftest 43/44 的唯一 MISS 不是第二个问题
+
+`SELFTEST partial_banner MISS`：这条用例要求 `runall.py --only dup` 在首行打 `PARTIAL:` 横幅。
+dup 现在 FAIL，`--only dup` 的首行成了 `FAIL dup …`，横幅没出现，于是用例判 MISS。
+其余 43 条仍 DETECTED。**把 dup 修绿，这条会自动回 44/44**——不要为了它去改 selftest。
+
+---
+
+---
+
+## 第七批：被控端信令服务器列表搬进「经服务器注册」卡（用户 2026-12-08 定）
+
+用户的原话是"桌面版被控端的信令服务器列表移到信令服务器模式的卡片中"。我原来把它做成**独立的卡、
+放在分段之外**（理由写在代码注释里：注册到哪台服务器是与"这次会话怎么走"无关的持续事实）。
+用户改了这个位置，理由也清楚：**列表和"经服务器注册"本来就是同一件事**，分在页面另一段时，
+用户要在上半段和下半段之间来回找。
+
+- 删：`_buildSignalingServersCard()`（连同外层 `AppCard(key: controlledSignalingServersCard)`）。
+- 加：`_buildSignalingServersSection()` 挂进 `_buildSignalingCard()` 的底部（`controlledSignalingCard`），
+  外面一条 `Divider` 隔开。键 `controlledSignalingServersBody` / `Toggle` / `Hint` / `Tip` 全部保留，
+  选中、删除、收起、pin 校验的行为一字未改。
+- **代价写清楚**：选「直连」分段时列表不画了。落在直连分段时"我这台注册到哪台"仍然读得到——
+  「连接方式」卡的两行摘要里有一行 `controlledRoleSignaling`（这是我一直保留那一行的原因）。
+- 断言改成结构性的：列表是 `controlledSignalingCard` 的**子孙**（`find.descendant`），
+  直连分段下行不可见、信令分段下可见；四组列表用例补"先切到信令分段"。
+- 红证 U：把这一段挂回页面 children（卡外）→ 结构断言 rc=1；还原 rc=0。
+
+**三问**：必须=是（用户指定位置）；客户需要=是（少一次上下翻找）；缺了达不到要求=否
+（功能仍可用，但用户明确要这个位置，所以做）。
+
 ## 真实窗口截图（隔离 APPDATA / LOCALAPPDATA，未注入输入）
 
 产物：`reports/assets/NYCD-184-{role,controlled,control-signaling,settings,logs}.png`
@@ -314,6 +472,11 @@ dup 口径：`ratio=0.014394`、cap 21372 = 1.50% × 总 token 1424830、window 
 - 未在 4K/HiDPI、深色系统主题下手点过（暗色 `ThemeData` 有测试，但没有真机截图）。
 - 未验证真实窗口里"被控进行中"的状态条与配对码大字号显示（需要一台对端；`app_shell_test` 有
   `statusPairCode` 的 widget 断言，按 CREW 口径这算进程内证据，真机部分标 `DEFERRED`）。
+- **TOFU 未做**（见第六批）：桌面端没有"不带 pin 拨通并报出对端 SPKI"的原生能力，所以
+  "连上去看一眼再确认"这条路本批没有实现，也不假装测过。`signaling_dialog_test` 的文件头写明了
+  ② 缺席，避免后来的人以为这里有人守着。
+- **门禁不是 10/10**：dup 一项红，原因与证据在本节上面（main 自身 −319、本批 −165）。其余九道 PASS。
+  这不是"待验"而是"已知红"——我没吞掉它，也没改阈值换绿。
 - 未改 `native/`、未改 `apps/android/`、未改 `DOC/STATUS.md`、未改 dup 阈值/断言/基线、未 push、未开 PR。
 
 ## PR
@@ -321,18 +484,32 @@ dup 口径：`ratio=0.014394`、cap 21372 = 1.50% × 总 token 1424830、window 
 **没有 PR，也不 push**：按 CREW.md 的「暂不同步 GitHub」，实施线程只把提交留在本地分支
 `feat/NYCD-184-ycdesk-ui`，由 Captain 决定何时合进本地 main。合并建议：
 `git merge --no-ff feat/NYCD-184-ycdesk-ui`（本批只在 `apps/desktop_ui/` 与 `reports/` 下有改动，
-与 main `522db426` 无重叠冲突；如果 main 之后又前进，冲突面同样只在这两个目录）。
+基线 main `bd53b7fe`；如果 main 之后又前进（`9cde373e` 是 NYCD-186 的 Android-only 改动，
+与 `apps/desktop_ui/` 零重叠），冲突面同样只在这两个目录）。
 
 ## Needs
 
+- **dup 这 484 点要怎么收（红在 main 上，不在本批）。** 三条路：(a) 由 NYCD-187 / NYCD-186 的合并者
+  抽公共段（那十个块的清单在本节上面，跨平台 socket 与 TLS 两条最大）；(b) 开一张专门的去重单，我可以在
+  得到许可后接，但它会动 `native/`（本批禁改的范围）；(c) 谁都不许做的：抬 `ratio_max` 或删断言。
+  本分支其余九道门禁全绿，`flutter test` 793 通过。
+- **②「连上去取服务端 SPKI 再确认」（TOFU）要不要开原生单子。** 三条路：(a) 开一张 `native/` 单子，
+  给 `nycdesk_client.exe` 加"无 pin 探测"，并把已有的 `nycdesk_peer_spki_pin`（`native/ffi/nycdesk_ffi.h:391`）
+  导出到 Dart 绑定；(b) 接受现状（内置配置 + 已保存 + 高级手填 + 未确认标记），自建服务器用户仍要
+  想办法拿到指纹；(c) 折中——只把 FFI 那条导出到 Dart，让"已知地址、只问指纹"这一步能在桌面端做，
+  不通电也能看（实际仍要拨通才拿得到，所以只有 (a) 是完整解）。
 - 合并时机、以及合并后是否跑 `python tools/ci/dupcheck.py --update-baseline`（刷新 dup 棘轮基线 +
   `rules.lock.json` 重签）由 Captain/用户决定。本轮 `ratchet=stale`，不动它。
+- 第三批那个推断仍待确认：「允许远程输入」现在只在设置页（`settingsAllowInputSwitch`）。若要求它留一个
+  例外在被控端页，恢复一个开关即可。
 - C: 上 worktree 会在收尾时删掉（`git worktree remove`，分支保留）。
 
 ## Cost
 
-无外部费用。本机：`flutter test` 全量 2 轮（各约 2–2.5 min）+ 定点若干轮、门禁 2 轮、selftest 2 次、
-Windows debug 构建 2 次（每次 10–20 s）、5 次隔离启动截图。
+无外部费用。本机：`flutter test` 全量 3 轮（各约 2–3.5 min）+ 定点十余轮（含 5 次红证各两跑）、
+门禁 2 轮、selftest 2 次、Windows debug 构建 2 次（每次 10–20 s）、5 次隔离启动截图。
+第六批没有重新截图：界面变化只在信令服务器对话框内部，而对话框是模态、需要真实点击才能进——
+本批的取证是 widget 级（`signaling_dialog_test` 三例 + `controlled_page_test` 接线一例），已在报告里如实区分。
 
 ## Lesson
 
@@ -357,14 +534,41 @@ Windows debug 构建 2 次（每次 10–20 s）、5 次隔离启动截图。
    `_loadIdentity`，headroom 就从 main 的 1488 掉到 368；抽成 `LinkModeSelector` + `readOrError()` 后
    回到 603（合并前）/ 764（合并后）。
    写第二个同形块之前先问"这段是不是已经有一份了"。
+7. **同一份配置别读两次。** 这一批我先给卡片加了 `bundledAddr`/`bundledPin` 两个参数，三页各自调新的
+   `bundledSignalingConfig()`——配对页和设置页在 `build()` 里**一次 build 读两遍盘**（每个属性调一次），
+   而且它和控制器里的 `suggestion` 是同一份数据的两个真相。查"这个值现在谁手里"之后，参数、助手、
+   三页接线全部删掉，改成读 `controller.suggestion`。**加参数之前先问这句。**
+9. **报"门禁绿/红"之前，先量一遍纯主树。** 并入 main 后 dup 红，第一反应是"我加了代码"；实际先量
+   `328c7d2d` 那棵干净树才看清：main 自己已经 −319，本批只花 165。没有这一步，我会把别人的超支当成
+   自己的、或者反过来把自己的成本藏进别人的红里（两头都是假账）。合并后的门禁结论必须**两个数**：
+   `纯 main` 与 `合并后`，差值才是自己的。
+8. **注释搬家会静默搬丢。** 给 `SignalingPinSource` 加文档注释时我把它插在 `SignalingSuggestion` 的注释和
+   `class` 之间，结果那条注释被"吸"进 enum：enum 的注释在讲另一个类型，`SignalingSuggestion` 变成没注释。
+   `flutter analyze` 不报这个（它只查悬空 doc），测试也不会红——只有人读代码才会发现。以后插注释先看
+   紧邻的下一行是哪个声明。
 
 ---
 
+## 事故：我往别人的临时目录里解包了主树（2026-12-08）
+
+量"纯 main 的 dup"时，我第一次用的是 `git archive 328c7d2d | tar -x -C /d/CapyData/work/nycd184-maincheck`，
+**这个目录名是我随手起的，但它已经存在，里面有别人的文件**（`dup_runall_now.out`、`go_vet_now.log`、
+`go_test_clean.log` 之类）。解包把这些同名文件覆盖成了 main `328c7d2d` 的版本。
+
+- 后果评估：被覆盖的只是 main 内容的副本（同名文件），别人那些 `.log`/`.out` 不在仓库里、名字不冲突，
+  **没有被删**；但我无法确定对方那棵树原本是哪个提交，所以也无法还原"原样"。
+- 我没有再删这个目录里的任何东西（归属不明 + 删除后果不可逆，按 CREW 的"成本不对称"一律不动）。
+- 正确做法（这次之后才照做）：临时树用**唯一名字**（`nycd184-dup-check-$$`）或干脆 `git worktree add`
+  到一个自己刚建的空目录，**先看目录是否为空再解包**。
+
 ## 四个数字
 
-- 分支：`feat/NYCD-184-ycdesk-ui`，实现提交 `be4b0d6b` + `29dc4dc6`（基线 main `bd53b7fe`；
-  本报告在其后单独提交，分支 head 以 `git log -1` 为准）
-- `flutter test -j 1`：**782 通过 / 2 跳过**
-- `tools/ci/runall.py`：**10/10**
+- 分支：`feat/NYCD-184-ycdesk-ui`，提交链 `be4b0d6b` → `29dc4dc6` → `36f134a0`（前三批，已在 main）
+  → `c2debe42`（pin 批次）→ `41adbfb0`（报告）→ `cad1c17c`（并入 main `328c7d2d`）→ `ee6d741b`（复用夹具）。
+  分支 head 以 `git log -1` 为准；基线 main `328c7d2d`。
+- `flutter analyze`：**No issues found**
+- `flutter test -j 1`：**793 通过 / 2 跳过**（并入 main 之后、最终树实测）
+- `tools/ci/runall.py`：**10/10 PASS**（`secret` leaks=0、`trustpin` 0、`boundary` 0、
+  `rules_guard` changed=0、`metrics` reuse=0.7144）
 - `tools/ci/runall.py --selftest`：**44/44**
-- dup：**20509 / 21372**（headroom **863**，`input_digest 07fb4ecb84c5`，`ratchet=stale`）
+- dup：**20691 / 21595**（headroom **904**，`input_digest 53e1b3edb642`，`ratchet=stale`）

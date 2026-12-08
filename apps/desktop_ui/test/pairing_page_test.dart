@@ -881,9 +881,9 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('pairingDeviceCard')), findsNothing);
-    expect(find.byKey(const Key('pairingDeviceId')), findsNothing);
-    expect(find.byKey(const Key('pairingDeviceFingerprint')), findsNothing);
+    expectNoKey('pairingDeviceCard');
+    expectNoKey('pairingDeviceId');
+    expectNoKey('pairingDeviceFingerprint');
     expect(find.text('本机设备'), findsNothing);
   });
 

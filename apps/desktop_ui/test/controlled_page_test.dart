@@ -944,8 +944,9 @@ void main() {
     });
   });
 
-  group('信令服务器列表（分段之外，选中即注册）', () {
-    testWidgets('列出/选择/删除都在这一格里，且两种分段下都看得到', (WidgetTester tester) async {
+  group('信令服务器列表（住在「经服务器注册」卡里，选中即注册）', () {
+    testWidgets('列出/选择/删除都在「经服务器注册」这一格里，切到信令分段才出现',
+        (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingServersController servers = await loadedSignalingServers(
         list: SignalingServerList(
@@ -962,13 +963,23 @@ void main() {
       await _pumpPage(tester, sigController, signalingServers: servers);
       await tester.pump();
 
-      // 分段默认在「直连」：列表仍然在（它不是分段里的一组字段）。
-      expectKey('controlledSignalingServersCard');
+      // 分段默认在「直连」：列表不画（它现在属于信令那一组字段），
+      // 但"注册到哪台"这个事实仍然写在「连接方式」卡的两行摘要里，不会因此看不见。
+      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
+      expectKey('controlledRoleSignaling');
+      await _showSignaling(tester);
       expectKey('controlledSignalingServerRow-${kPinnedServer.addr}');
       expectKey('controlledSignalingServerRow-${kPinlessServer.addr}');
-      await _showSignaling(tester);
-      expectKey('controlledSignalingServersCard');
-
+      // 结构性断言（不是 y 序）：列表是「经服务器注册」那张卡的子孙，不在别处。
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('controlledSignalingCard')),
+          matching: find.byKey(const Key('controlledSignalingServersBody')),
+        ),
+        findsOneWidget,
+        reason: '列表住在这张卡里，不是页面上另一段',
+      );
+      expectNoKey('controlledSignalingServersCard');
       // 可收起：收起后只剩标题行（「收起」是为了不让十几台服务器把页面撑长）。
       await tester.tap(find.byKey(const Key('controlledSignalingServersToggle')));
       await tester.pump();
@@ -1008,6 +1019,8 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
+      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
+      await _showSignaling(tester);
 
       await tester.tap(find.byKey(Key('controlledSignalingServerSelect-${kPinlessServer.addr}')));
       await tester.pump();
@@ -1025,8 +1038,14 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
+      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
+      await _showSignaling(tester);
 
       await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tester.pumpAndSettle();
+      // 2026-12-08：pin 输入框收进「高级」折叠（正常人只填地址），要手填就得先展开。
+      expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
+      await tester.tap(find.byKey(const Key('signalingServerAdvancedPin')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('signalingServerAddrField')), 'nope');
       await tester.enterText(find.byKey(const Key('signalingServerPinField')), 'abcd');
@@ -1053,12 +1072,45 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
+      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
+      await _showSignaling(tester);
 
       expect(find.text('建议值 · 还没保存'), findsOneWidget);
       await tester.tap(find.byKey(const Key('controlledSignalingSuggestionSave')));
       await tester.pumpAndSettle();
       expect(servers.list.contains('suggested.example.com:1'), isTrue);
       expect(find.text('建议值 · 还没保存'), findsNothing);
+    });
+
+    testWidgets('内置配置：在这页添加官方服务器，pin 由程序带上（用户看不到 pin 输入框）',
+        (WidgetTester tester) async {
+      // 卡片只从 controller.suggestion 取内置配置（与 main() 读 signaling.json 同一条路），
+      // 所以这条用例钉的是"最后一跳接线"：页面 → 卡片 → 对话框 → 保存后的记录。
+      useFixedWindow(tester, const Size(1200, 2400));
+      final String bundledAddr = 'official.example.com:8443';
+      final String bundledPin = hexPin('aa');
+      final SignalingPageHarness page = await signalingPageHarness(
+        suggestion: SignalingSuggestion(addr: bundledAddr, pin: bundledPin),
+      );
+      addTearDown(page.dispose);
+      final SignalingServersController servers = page.servers;
+      await _pumpPage(tester, page.controller, signalingServers: servers);
+      await tester.pump();
+      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
+      await _showSignaling(tester);
+
+      await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
+      await tester.enterText(find.byKey(const Key('signalingServerAddrField')), bundledAddr);
+      await tester.pump();
+      // 结论行跟着地址走：填上官方地址之后才说"内置配置"，填之前是"还没确认"。
+      expect(find.textContaining('内置配置'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('signalingServerSave')));
+      await tester.pumpAndSettle();
+
+      expect(servers.list.entryFor(bundledAddr)?.pin, bundledPin);
+      expect(servers.canSelect(bundledAddr), isTrue);
     });
   });
 
@@ -1073,9 +1125,9 @@ void main() {
 
     // 2026-12-08：被控端页与主控端页各画一份同样的设备信息，用户没法判断哪一份权威，
     // 于是整张卡搬到设置页「通用 → 设备信息」。
-    expect(find.byKey(const Key('controlledIdentityCard')), findsNothing);
-    expect(find.byKey(const Key('controlledIdentityDeviceId')), findsNothing);
-    expect(find.byKey(const Key('controlledIdentityFingerprint')), findsNothing);
+    expectNoKey('controlledIdentityCard');
+    expectNoKey('controlledIdentityDeviceId');
+    expectNoKey('controlledIdentityFingerprint');
     expect(find.text('设备 ID'), findsNothing);
     expect(find.textContaining('密钥容器'), findsNothing);
     controller.dispose();

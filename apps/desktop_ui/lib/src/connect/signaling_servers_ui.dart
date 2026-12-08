@@ -178,15 +178,21 @@ class SignalingServerListCard extends StatelessWidget {
   }
 
   Future<void> _add(BuildContext context) async {
-    final SignalingServerEntry? created = await showSignalingServerDialog(context);
+    final SignalingServerEntry? created = await showSignalingServerDialog(
+      context,
+      bundled: controller.suggestion,
+    );
     if (created != null) {
       await controller.upsert(created);
     }
   }
 
   Future<void> _edit(BuildContext context, SignalingServerEntry existing) async {
-    final SignalingServerEntry? edited =
-        await showSignalingServerDialog(context, existing: existing);
+    final SignalingServerEntry? edited = await showSignalingServerDialog(
+      context,
+      existing: existing,
+      bundled: controller.suggestion,
+    );
     if (edited == null) {
       return;
     }
@@ -237,16 +243,23 @@ void _refuse(BuildContext context, String reason) {
 Future<SignalingServerEntry?> showSignalingServerDialog(
   BuildContext context, {
   SignalingServerEntry? existing,
+  // 发布包 `signaling.json` 的建议值：地址一致就自动带上服务端身份。唯一来源是控制器的
+  // suggestion —— 不在这里再读一次盘（同一份配置读两次会得到两个真相）。
+  SignalingSuggestion? bundled,
 }) =>
     showDialog<SignalingServerEntry>(
       context: context,
-      builder: (BuildContext dialogContext) => _SignalingServerDialog(existing: existing),
+      builder: (BuildContext dialogContext) => _SignalingServerDialog(
+        existing: existing,
+        bundled: bundled,
+      ),
     );
 
 class _SignalingServerDialog extends StatefulWidget {
-  const _SignalingServerDialog({this.existing});
+  const _SignalingServerDialog({this.existing, this.bundled});
 
   final SignalingServerEntry? existing;
+  final SignalingSuggestion? bundled;
 
   @override
   State<_SignalingServerDialog> createState() => _SignalingServerDialogState();
@@ -295,12 +308,53 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       });
       return;
     }
+    // 服务端 pin 由程序决定：内置配置 → 已保存 → 高级手填 → 未确认（这台将不可选）。
+    final (SignalingPinSource _, String resolvedPin) = resolveSignalingPin(
+      addr: addrText,
+      bundledAddr: widget.bundled?.addr,
+      bundledPin: widget.bundled?.pin,
+      // 地址没变才继承旧 pin：换地址 = 换了一台机器，旧身份不能跟过去。
+      savedPin: widget.existing != null && widget.existing!.addr == addrText
+          ? widget.existing!.pin
+          : null,
+      manualPin: pinText,
+    );
     Navigator.of(context).pop(SignalingServerEntry(
       name: _name.text.trim(),
       addr: addrText,
-      pin: pinText.toLowerCase(),
+      pin: resolvedPin,
       lastUsed: widget.existing?.lastUsed,
     ));
+  }
+
+  /// 服务端身份会从哪来：把**结论**写给用户看，而不是让他去理解 pin 是什么。
+  Widget _pinPreview(BuildContext context) {
+    final String addrText = _addr.text.trim();
+    final (SignalingPinSource source, String _) = resolveSignalingPin(
+      addr: addrText,
+      bundledAddr: widget.bundled?.addr,
+      bundledPin: widget.bundled?.pin,
+      savedPin: widget.existing != null && widget.existing!.addr == addrText
+          ? widget.existing!.pin
+          : null,
+      manualPin: _pin.text,
+    );
+    final String text = switch (source) {
+      SignalingPinSource.bundled => '服务端身份：内置配置（无需手填）',
+      SignalingPinSource.saved => '服务端身份：沿用这条已保存的指纹',
+      SignalingPinSource.manual => '服务端身份：按「高级」里手填的指纹',
+      SignalingPinSource.none =>
+        '还没确认这台服务器的身份：保存后这台不能使用（可以在「高级」里手动指定指纹）',
+    };
+    return Text(
+      text,
+      key: const Key('signalingServerPinSource'),
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: source == SignalingPinSource.none
+                ? Theme.of(context).colorScheme.error
+                : null,
+          ),
+    );
   }
 
   @override
@@ -335,26 +389,44 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
                 border: const OutlineInputBorder(),
               ),
               onChanged: (_) {
-                if (_addrError != null) {
-                  setState(() => _addrError = null);
-                }
+                setState(() {
+                  _addrError = null;
+                  // 换了地址 = 换了一台机器：那一格里如果只是原来的旧 pin（用户没手改过），
+                  // 必须清掉，否则旧身份会被当成"手填的指纹"钉到新地址上。
+                  final SignalingServerEntry? existing = widget.existing;
+                  if (existing != null &&
+                      _addr.text.trim() != existing.addr &&
+                      _pin.text == existing.pin) {
+                    _pin.clear();
+                  }
+                });
               },
             ),
             const SizedBox(height: 12),
-            TextField(
-              key: const Key('signalingServerPinField'),
-              controller: _pin,
-              decoration: InputDecoration(
-                labelText: '服务端 pin（64 位十六进制）',
-                helperText: '留空可以保存，但这一台不能被选中：没有 pin 就无法校验服务端身份',
-                errorText: _pinError,
-                border: const OutlineInputBorder(),
-              ),
-              onChanged: (_) {
-                if (_pinError != null) {
-                  setState(() => _pinError = null);
-                }
-              },
+            // 服务端身份由程序决定：正常人只填地址。这里只把**结论**说出来。
+            _pinPreview(context),
+            const SizedBox(height: 4),
+            // 高安全场景才需要手打 64 位十六进制：默认收起，不是必经之路。
+            ExpansionTile(
+              key: const Key('signalingServerAdvancedPin'),
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(top: 4),
+              title: Text('高级：手动指定服务端指纹', style: Theme.of(context).textTheme.bodySmall),
+              children: <Widget>[
+                TextField(
+                  key: const Key('signalingServerPinField'),
+                  controller: _pin,
+                  decoration: InputDecoration(
+                    labelText: '服务端指纹（64 位十六进制）',
+                    helperText: '留空 = 由程序按内置配置或已保存的指纹填写；填了就以这里为准',
+                    errorText: _pinError,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (_) {
+                    setState(() => _pinError = null);
+                  },
+                ),
+              ],
             ),
           ],
         ),

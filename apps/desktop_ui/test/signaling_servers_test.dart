@@ -49,7 +49,10 @@ void main() {
       expect(server('a.example.com:1').title, 'a.example.com:1');
       expect(server('a.example.com:1', name: '  生产  ').title, '生产');
       expect(server('a.example.com:1').pinStatus, '已固定服务端身份');
-      expect(const SignalingServerEntry(addr: 'a.example.com:1').pinStatus, '缺 pin，不能使用');
+      // 2026-12-08：文案从「缺 pin，不能使用」改成「未确认身份，不能使用」——用户不该被要求
+      // 理解 pin 是什么，他只需要知道这台还没确认过、现在不能连。
+      expect(const SignalingServerEntry(addr: 'a.example.com:1').pinStatus,
+          '未确认身份，不能使用');
     });
 
     test('没有 pin 的条目能被保存，但不能被选中，并给出明确理由', () {

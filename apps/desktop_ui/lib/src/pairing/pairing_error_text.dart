@@ -57,8 +57,11 @@ String pairingErrorMessage(String wire) {
     return kSignalingUnsupportedMessage;
   }
   if (wire == kTlsPinMismatchWire) {
-    return '服务器证书不匹配（$kTlsPinMismatchWire）：对端证书公钥与配置里的 pin 不一致，'
-        '已拒绝建立会话。多半是换了服务器或证书却没换 pin，或端点配置里的 pins 不是这台机器的。';
+    // 2026-12-08：先给结论（身份变了），再说病根与下一步——用户要先知道"对面不是上次那台"，
+    // 而不是去查网络。
+    return '服务器身份变了：对端证书的身份（$kTlsPinMismatchWire）与本端固定的不一致，已拒绝建立会话。'
+        '如果你换过证书（重装/续期/换机器），编辑这台服务器并展开「高级」更新指纹；'
+        '没换过就先停下，确认对面是谁。';
   }
   final ProtocolErrorCode? code = ProtocolErrorCode.parse(wire);
   if (code == null) {

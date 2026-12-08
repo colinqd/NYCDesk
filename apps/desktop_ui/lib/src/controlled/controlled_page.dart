@@ -213,8 +213,6 @@ class _ControlledPageState extends State<ControlledPage> {
             _buildConnectionCard(context),
             // 媒体授权在**分段之外**：它是会话级同意，两种连接方式下都停在同一位置（NYCD-174）。
             _buildMediaCard(context),
-            // 信令服务器列表同样在分段之外：宿主一边听端口、一边注册信令，两条路同时成立。
-            if (widget.signalingServers != null) _buildSignalingServersCard(context),
             _buildLanCard(context),
             _buildSessionCard(context),
             _buildLogCard(context),
@@ -555,56 +553,57 @@ class _ControlledPageState extends State<ControlledPage> {
     widget.onSettingsChanged?.call(updated);
   }
 
-  /// 信令服务器列表（分段之外）：选中一台 = 注册到它，没有"是否挂信令"的开关。
+  /// 信令服务器列表：住在「经服务器注册」这张卡里（用户 2026-12-08 定）。
   ///
-  /// 为什么单独一张卡：它是**持续存在的事实**（我这台机器注册到哪台服务器），与
-  /// "这次会话走直连还是经服务器"不是一回事。用户在两种分段下都该看得到它。
-  Widget _buildSignalingServersCard(BuildContext context) {
+  /// 为什么不再单独一张卡：这张卡说的就是"经服务器注册"，而列表决定"注册到哪一台"——
+  /// 两处分开时用户要在页面上半段和下半段之间来回找。挂进卡里之后，"这台机器注册到谁"
+  /// 与"现在经服务器在做什么"在同一格内。选直连分段时它不显示，但"注册到哪台"这个事实
+  /// 仍然写在「连接方式」卡的两行摘要里（`controlledRoleSignaling`），不会丢。
+  ///
+  /// 选中一台 = 立刻用它注册（下一次允许被控时生效）；没有 pin 的条目不能使用。
+  Widget _buildSignalingServersSection(BuildContext context) {
     final SignalingServersController servers = widget.signalingServers!;
     // 收起时把"当前是哪台、一共几台"压成标题行，展开时标题只说这一格是什么。
     final String title = _serversExpanded
         ? '信令服务器'
         : '信令服务器 · ${servers.selectedEntry?.title ?? '未选择'}（列表里 ${servers.list.length} 台）';
-    return AppCard(
-      key: const Key('controlledSignalingServersCard'),
-      child: CollapsibleSection(
-        title: title,
-        icon: Icons.cloud_outlined,
-        expanded: _serversExpanded,
-        onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
-        bodyKey: const Key('controlledSignalingServersBody'),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const InfoTip(
-              key: Key('controlledSignalingServersTip'),
-              message: '选中一台 = 立刻用它注册（下一次允许被控时生效）。'
-                  '没有 pin 的条目不能使用：不校验服务端身份，任何人都能冒充服务器。'
-                  '列表里没有的就是直连部署，不影响本机端口上的连接。',
-            ),
-            IconButton(
-              key: const Key('controlledSignalingServersToggle'),
-              tooltip: _serversExpanded ? '收起列表' : '展开列表',
-              icon: Icon(_serversExpanded ? Icons.expand_less : Icons.expand_more),
-              onPressed: () => setState(() => _serversExpanded = !_serversExpanded),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              '没选中任何一台时只有直连可用。',
-              key: const Key('controlledSignalingServersHint'),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            SignalingServerListCard(
-              controller: servers,
-              keyPrefix: 'controlled',
-            ),
-          ],
-        ),
+    return CollapsibleSection(
+      title: title,
+      icon: Icons.cloud_outlined,
+      expanded: _serversExpanded,
+      onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
+      bodyKey: const Key('controlledSignalingServersBody'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const InfoTip(
+            key: Key('controlledSignalingServersTip'),
+            message: '选中一台 = 立刻用它注册（下一次允许被控时生效）。'
+                '没有 pin 的条目不能使用：不校验服务端身份，任何人都能冒充服务器。'
+                '列表里没有的就是直连部署，不影响本机端口上的连接。',
+          ),
+          IconButton(
+            key: const Key('controlledSignalingServersToggle'),
+            tooltip: _serversExpanded ? '收起列表' : '展开列表',
+            icon: Icon(_serversExpanded ? Icons.expand_less : Icons.expand_more),
+            onPressed: () => setState(() => _serversExpanded = !_serversExpanded),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '没选中任何一台时只有直连可用。',
+            key: const Key('controlledSignalingServersHint'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          SignalingServerListCard(
+            controller: servers,
+            keyPrefix: 'controlled',
+          ),
+        ],
       ),
     );
   }
@@ -690,6 +689,13 @@ class _ControlledPageState extends State<ControlledPage> {
           const Key('controlledSignalingPairCode'),
           mono: true,
         ),
+        // 注册到哪一台：就是这张卡的一部分（用户 2026-12-08 定的位置）。
+        if (widget.signalingServers != null) ...<Widget>[
+          const SizedBox(height: 10),
+          const Divider(height: 1),
+          const SizedBox(height: 4),
+          _buildSignalingServersSection(context),
+        ],
       ],
     );
   }
