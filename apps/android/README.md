@@ -104,7 +104,8 @@ JVM 单测覆盖 `InputMapper`、`Json`、`Base64`、`Msg`、`Framing`、`Srp6a`
 
 信令服务器只在**服务器列表**里维护（`net/ServerBook.kt`）：每台一条 `名称 / 地址 / 服务端 pin`，
 选中即用它连接；没有 pin 的那台可以保存，但会被拒绝选中并提示「这台服务器没有 pin，无法校验
-服务端身份」（判据见 `net/ServerListModel.kt`）。连接页「详情」里不再有地址/端口/pin 输入框，
+服务端身份」（判据见 `net/ServerListModel.kt`）——**连接串里临时粘的地址也一样**，没有身份就不发
+请求（与桌面端同一口径）。连接页「详情」里不再有地址/端口/pin 输入框，
 配对码与**会话** pin 仍在。
 
 APK 支持 intent extras 预填/自动连接（配对二维码等深链场景）：

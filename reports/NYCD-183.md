@@ -7,7 +7,11 @@
 **已做，本地提交，未 push、未开 PR。** 分支 `feat/NYCD-183-android-signaling-list`，
 基点是 main `57e445ac`（任务书写的 `678dbae0` 之后又有一次**纯文档**提交
 `57e445ac docs(status): NYCD-180 更新当前状态与下一步`，只动 `DOC/STATUS.md` 与 `reports/NYCD-180.md`；
-本线程按 main 最新 head 取分支，没有碰那两个文件）。head = **`10ebabf0`**。
+本线程按 main 最新 head 取分支，没有碰那两个文件）。
+**合并时注意**：本线程工作期间 main 又前进了（`a76679cc merge(desktop): NYCD-182 …`）。
+本分支**没有**把 main 合进来（保持"只动 apps/android"可审计），预期**唯一冲突**是门禁自动重写的
+`reports/stage-b-metrics.md` —— 合并后重跑一次 `python tools/ci/runall.py` 就会得到新数字，
+直接取重跑结果即可。
 
 ### 做了哪几件（对应任务书 1–6）
 
@@ -25,9 +29,13 @@
      「这个地址有没有可信身份」；顶栏在被选中的那台缺 pin 时直接写「缺 pin，不能使用 …」（:131）；
    - 拒绝只有一句、只有一个函数：`refusal(addressPinned)`(:149) —— 行上的状态、点击被拒、
      按连接前的拒绝**全部问它**，两页共用同一份 `Model`。
-3. **选没有 pin 的那台不给连**：`MainActivity.kt:4571`（`attemptConnect` 里 `fromList` 分支，
-   :4564）；列表里点整行时也一样（:4843，给 Toast 并把弹层留着让用户去编辑），
-   **没有「跳过校验」入口**。
+3. **没有 pin 就不连**：`MainActivity.kt:4570`（`attemptConnect`）对**每一个**信令服务器判一次
+   ——列表里选的、端点配置给的建议值、以及连接串里临时粘的 `码@主机:端口`，一视同仁；
+   列表里点整行时也一样（:4843，给 Toast 并把弹层留着让用户去编辑）。**没有「跳过校验」入口**。
+   这一版的判据与**已合进 main 的桌面端**（NYCD-182 `pairing_page.dart:392`）逐条一致：
+   桌面原话是「没有服务端身份就不发请求 … 已拒绝连接（不会退回不校验）」。
+   （我最初的版本只对「列表里选的」拒绝、给连接串留了 manifest→TOFU 的首次信任；读了 NYCD-182
+   的实现后改用同一口径，见 Lesson 4。）
 4. **添加/编辑对话框**：`serverForm`(:4908) + `showServerFormDialog`(:4944) + `readServerForm`(:4972)。
    三字段 `名称（可选）` / `地址 host:端口` / `服务端 pin（64 位十六进制）`，就地校验；
    pin 允许留空（保存后行上写「缺 pin，不能使用」、不可选）；格式错时**对话框不关**，
@@ -62,20 +70,21 @@ Android 原来的信令身份判定是 `ServerIdentity.decide`：**手填 pin > 
 - `buildTrust`(:5050) 只把**列表那一条的 pin** 当显式身份传进去，manifest 仍走它自己的来源分支
   （否则日志与「详情」会把 manifest 的身份记成「列表里的 pin」，出事时查不出是谁给的）。
 
-TOFU 保留在**一条**路上：连接串里带地址（`码@主机:端口`，扫码/自动化）。握手验过之后
-`recordTofu`(:5023) 把验过的身份**写回列表那一条**（`ServerBook.withPin` :193），
-于是它下次是「已固定服务端身份」、走严格校验。**这条路径与规格 §4「没有 pin 就不连」有冲突**
-——见下面 Needs。
+于是**信令这条路线上 TOFU 不可达**：`buildTrust`(:5050) 只在两边都拿不到 pin 时才会走到 Tofu，
+而调用点已经先拒绝了那种情况（代码里写了注释）。`recordTofu`(:5023)、`ServerBook.withPin`(:193)
+与"身份变了、点继续"那条提示因此**都成了不可达代码**，只有 `SignalingTofuTest`（真实 TLS 的
+trust manager 用例）还在覆盖 `TlsPin.toTofu` 这个库能力。删它们要连 `ServerIdentity`
+与它的 15 条安全回归用例一起动 —— 见 Needs 第 1 条，本卡只补判据，不动安全模型。
 
 ## 验证（命令 + 原文数字）
 
 | 项 | 命令 | 结果 |
 |---|---|---|
 | Android 单测 | `./gradlew --init-script ~/.capy/work/NYCD-183/build-root.gradle :app:testDebugUnitTest --rerun-tasks`（构建输出在 `D:/CapyData/build/nycd183`，不在主工作区） | **1060 / 0 / 3**（基线 1050/0/3。新增 14 条：`ServerBookTest` 12→20、`ServerListModelTest` 9→15；另删掉 4 条随 `ServerIdentity.typedValue` 一起作废的归属用例） |
-| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 224fbfa6e563f8de26bbe7b7021a1bb1db06c39a19ccd03586e16f0d09cd5314`（**没有装到任何手机上**） |
+| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 c344e184998a05e4653c53a8264f00d7dd1bfc6709743cb1fd688ff5fba0c5f1`（**没有装到任何手机上**） |
 | 门禁 | `python tools/ci/runall.py` | **10/10 PASS**（dup 那行是 yellow，见下） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | 同上门禁行 | `20802/1391866`（1.49%），cap `20878`，**headroom 76**，`input_digest 2febe51cc978`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
+| dup | 同上门禁行 | `20802/1391853`（1.49%），cap `20878`，**headroom 76**，`input_digest 8abedaabad3e`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
 
 新增用例清单（都是 JVM、零 `android.*`）：
 `decodeLegacyEntriesMigratesWithoutJudgingThemBad`、`decodeLegacyEntriesWithoutTimeUsesMigrationTimeAndKeepsOrder`、
@@ -122,17 +131,25 @@ TOFU 保留在**一条**路上：连接串里带地址（`码@主机:端口`，�
 
 ## Needs
 
-1. **规格 §4 与既有 TOFU 的冲突要拍板**：规格写「服务端身份只认 pin；没有 pin 就不连，
-   不提供跳过校验」，而 Android 有一条**文档化**的首次信任路径（粘贴 `码@主机:端口` 时
-   manifest→TOFU，握手成功后把身份写回列表）。我按「列表里的服务器必须有 pin 才能选/才能连」
-   实现了规格，把 TOFU 只留在「连接串里带地址」这一条引导路径上：
-   - 若 Captain 认为 TOFU 也该删：那是连 `SignalingTrust.Tofu` 与 `SignalingTofuTest`（真 TLS 的
-     trust manager 用例）一起删的工程，且自建服务器的首次接入会变成「必须先从运维那里拿到 pin」，
-     建议单独开卡，不塞进本批。
-2. **被控端**：Android 这一端**没有**被控端实现（`ConnectScreen.Capability.ANDROID` 里
+1. **要不要删掉已经不可达的 TOFU 代码（建议单独开卡）**：本卡把判据补成「没有身份就不连」之后，
+   `SignalingTrust.Tofu` / `ServerIdentity.Decision.Tofu` / `recordTofu` / `promptIdentityChange` /
+   `ServerBook.withPin` 在**信令这条路线上**没有任何入口能走到。留着它们不改变行为（生产路径不会
+   构造 Tofu），但符合 CREW「能删就删」的做法是删掉；那要连 `ServerIdentity`（含它 15 条按地址
+   隔离的安全回归用例：`ServerIdentityTest` 10 条 + `PinByAddressTest` 5 条）与 `SignalingTofuTest`
+   的真实 TLS 用例一起处理，属于"改安全模型"，不是本卡的"补列表判据"。请裁决：**单独开卡删**（建议）
+   / 保持现状并在下批标注 / 本卡内删（会动到 3 个测试文件，本卡测试数字要重算）。
+2. **三端还有两处口径不一致，本卡只报告不改**：
+   - **身份来源**：桌面 `_signalingPinFor`（`pairing_page.dart:336`）除了列表与 `signaling.json` 的建议值，
+     还接受**端点层 pins**（未签名的 `endpoint.json`，仅在地址与解析出的端点相同、且 `_serverPins` 非空时）；
+     Android 只认「列表条目自带的 pin」与「**签名 manifest** 为同一地址签的那条」——
+     这是 Android `docs/pin-manifest.md` 与 NYCD-143/144 定的口径（未签名配置不能当身份源）。
+     若 Captain 要求两端一致，需要先定「端点层 pins 算不算可信」，那会动 Android 的信任层文档。
+   - **拒绝文案**：桌面是「这台服务器没有 pin，无法校验服务端身份，**不能使用**」，Android 按任务书
+     原句（「…无法校验服务端身份」）。要统一的话给我一句定稿，我改常量（只有一个常量，一行）。
+3. **被控端**：Android 这一端**没有**被控端实现（`ConnectScreen.Capability.ANDROID` 里
    `controlledDirect/controlledSignaling=false`，页面只写「本端暂不支持」），所以「选中即注册」
    在 Android 无落点；我做的只是让被控端页显示**同一份**列表结论。桌面两端的注册路径在别的线程。
-3. **真机**：按任务书与 2026-12-04 用户口径，**没有碰任何手机**，也没用模拟器/截图。
+4. **真机**：按任务书与 2026-12-04 用户口径，**没有碰任何手机**，也没用模拟器/截图。
    `DEFERRED: 真机复验` —— 三步验法（用户自己点）：
    （a）装 `app-debug.apk`（sha256 见上），开连接页 → 服务器按钮应显示「100.27.204.28:8443（建议） · 点这里保存」；
    （b）「添加服务器…」输入一个坏 pin（如 `abc`）→ 点保存 → 对话框**不关**、字段下红字说 64 位十六进制；
@@ -158,3 +175,7 @@ TOFU 保留在**一条**路上：连接串里带地址（`码@主机:端口`，�
    改回 `assertEquals(false, …)` 后归零。**新测试先想「这一行会不会让两个文件变成同一份」。**
 4. **身份来源多一条就多一个洞**：我一度把未签名的 `endpoint.json` pins 当身份源，
    读 `docs/pin-manifest.md` 才发现那与「身份只能来自验签 manifest」相反。加来源前先读那份文档。
+5. **「同一套口径」要把对端已经合进来的实现读一遍，读规格不够**：我按任务书的第 3 条只做了
+   「选列表里那台时拒绝」，读规格 §4 时还自我说服"连接串那条是既有引导路径、任务书没让删"。
+   桌面 NYCD-182 合进 main 之后一看，它对串里的地址也拒绝 —— 三端口径在**实现**里，不在任务书的
+   那一句里。以后涉及"三端同一套"的卡，落实现前先 `git log main` 看对端是否已经合入并读它的分支。

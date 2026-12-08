@@ -4559,19 +4559,17 @@ class MainActivity : Activity() {
             // 「存下来了」必须看得见：以前只有 contentDescription 变了，眼睛看到的还是原来那行。
             if (!known) showServerNotice("已加入服务器列表：${server.addr}")
         }
-        // 「从列表里选的」与「串里带的」是两条不同的来源：前者必须有 pin（没有就拒绝，
-        // 见 [ServerListModel.refusal]），后者是首次信任的引导路径（方案 §P0）。
-        val fromList = !parsed.carriesServer
         val server = parsed.server ?: currentServer()
         if (server == null) {
             showError(NO_SERVER_HINT)
             return
         }
-        if (fromList) {
-            ServerListModel.refusal(identityPin(server.addr) != null)?.let {
-                showError(it)
-                return
-            }
+        // 没有身份就不发请求：这条判据对**每一个**信令服务器成立，不管它来自列表、建议值
+        // 还是串里临时粘的地址（与桌面端 NYCD-182 同一口径）。不校验服务端的「信令」等于
+        // 让任何人告诉你被控端在哪，所以这里没有"先连一次看看"的出路。
+        ServerListModel.refusal(identityPin(server.addr) != null)?.let {
+            showError(it)
+            return
         }
         val code = parsed.code
             ?: ConnectCode.normalize(codeInput.text.toString()).takeIf { it.isNotEmpty() }
@@ -5065,6 +5063,9 @@ class MainActivity : Activity() {
         Log.i(TAG, "identity " + ServerIdentity.describe(addr, decision) + " pinned=${pinned != null}")
         lastIdentity = decision
         lastIdentityAddr = addr
+        // 走到这里时 [identityPin] 一定非空（调用点已经先拒绝过），所以 Tofu 分支在信令这条路
+        // **当前不可达**；它留在这里是因为 TlsPin 的首次信任能力仍被 SignalingTofuTest 覆盖，
+        // 而「要不要连库一起删」是另一张卡的事（本卡不动安全模型，只补列表判据）。
         return when (decision) {
             is ServerIdentity.Decision.Pinned -> SignalingTrust.Pinned(decision.pins)
             is ServerIdentity.Decision.Tofu ->
