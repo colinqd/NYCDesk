@@ -49,6 +49,7 @@ Future<void> pumpPanel(
   bool diagnosticsVisible = false,
   ValueChanged<bool>? onDiagnosticsChanged,
   VoidCallback? onDisconnect,
+  SessionSummary session = kSession,
   Size size = const Size(1000, 700),
 }) async {
   useFixedWindow(tester, size);
@@ -63,7 +64,7 @@ Future<void> pumpPanel(
               ControlPanel(
                 layout: layout,
                 onLayoutChanged: onLayoutChanged ?? (ControlPanelLayout _) {},
-                session: kSession,
+                session: session,
                 displays: displays,
                 selectedDisplayId: selectedDisplayId,
                 onSelectDisplay: onSelectDisplay,
@@ -289,5 +290,40 @@ void main() {
       expect(loaded.y, 0.2);
       expect(loaded.collapsed, isTrue);
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // 本次通道（NYCD-189：从配对页的「详情」卡搬到会话里，因为连上之后连接页就不在了）
+  // -------------------------------------------------------------------------
+  testWidgets('经信令的会话：连接详情里写「通道 + 信令服务器 pin + lookup」', (WidgetTester tester) async {
+    const SessionSummary signaling = SessionSummary(
+      host: '10.0.0.5',
+      port: 7812,
+      deviceName: '被控端 A',
+      transport: SessionTransport.tls,
+      pinSourceLabel: '服务器下发（lookup）',
+      nativeBacked: true,
+      remoteWidth: 1920,
+      remoteHeight: 1080,
+      signaling: SignalingInfo(
+        server: '100.27.204.28:8443',
+        endpoint: '10.0.0.5:7812',
+        serverPinVerified: true,
+        lookupMs: 42,
+        channel: SignalChannelCode.punch,
+      ),
+    );
+    await pumpPanel(tester, session: signaling);
+
+    expect(find.text('通道：打洞 · 信令服务器 pin 已校验 · lookup 42ms'), findsOneWidget);
+    // 这一行只说会话自己的事实，不复述会话通道：TLS 那一行已经在上方。
+    expect(find.textContaining('TLS 1.3'), findsWidgets);
+  });
+
+  testWidgets('直连的会话没有「通道」这一行（不给一个假的中继/打洞结论）',
+      (WidgetTester tester) async {
+    await pumpPanel(tester);
+    expectNoKey('controlPanelChannel');
+    expect(find.textContaining('通道：'), findsNothing);
   });
 }

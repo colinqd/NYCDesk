@@ -23,6 +23,7 @@ import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/expect_keys.dart';
 import 'support/controlled_page_harness.dart';
 import 'support/fake_signaling_servers.dart';
 import 'support/fake_settings_store.dart';
@@ -51,12 +52,6 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
   // NYCD-184（第三批）：媒体三项的唯一可编辑处搬到通用组，作用域与安全后果收进这张卡的问号。
   _TipCase('settingsMediaSupportTip', '被控端尚未允许', '这些开关关闭时，对方一直转圈'),
-];
-
-const List<_TipCase> _kPairingTips = <_TipCase>[
-  _TipCase('pairingCodeFormatTip', '旧式 6 位数字仍可用', '不分大小写、忽略空格与 -'),
-  _TipCase('pairingFfiNoteTip', 'nycdesk_ffi.dll', 'docs/desktop-ffi-v1.md'),
-  _TipCase('pairingSignalingTip', '本次连哪台以连接框里那一行', '本次连哪台以连接框里那一行'),
 ];
 
 const List<_TipCase> _kSessionTips = <_TipCase>[
@@ -118,7 +113,11 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('连接页：格式、FFI 备注、信令作用域都收进问号', (WidgetTester tester) async {
+  testWidgets('连接页：详情卡整张删除，那三个问号随之离开（旧 key 与原文都 findsNothing）',
+      (WidgetTester tester) async {
+    // 这三条原来挂在「详情」卡的三行上（配对码格式 / FFI 备注 / 信令作用域）。
+    // 卡片删掉之后没有"新位置"，所以只断言删除：旧 key 与原文都不再出现在界面上
+    // ——留一条 findsNothing，是防止以后有人把同一段说明又贴回来。
     useFixedWindow(tester, const Size(1200, 1400));
     await tester.pumpWidget(MaterialApp(
       home: PairingPage(
@@ -138,9 +137,13 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    for (final _TipCase testCase in _kPairingTips) {
-      _expectRelocated(tester, testCase);
-    }
+    expectNoKey('pairingCodeFormatTip');
+    expectNoKey('pairingFfiNoteTip');
+    expectNoKey('pairingSignalingTip');
+    expect(find.textContaining('旧式 6 位数字仍可用'), findsNothing);
+    expect(find.textContaining('不分大小写、忽略空格与 -'), findsNothing);
+    expect(find.textContaining('nycdesk_ffi.dll'), findsNothing);
+    expect(find.textContaining('本次连哪台'), findsNothing);
   });
 
   testWidgets('会话页与控制面板：纹理读数、键盘说明、输入法默认值收进问号', (WidgetTester tester) async {
@@ -326,7 +329,6 @@ void main() {
 
   test('对照表不是空的：每一页至少有一条搬迁', () {
     expect(_kSettingsTips, isNotEmpty);
-    expect(_kPairingTips, isNotEmpty);
     expect(_kSessionTips, isNotEmpty);
     expect(_kTransferTips, isNotEmpty);
     expect(_kControlledDirectTips, isNotEmpty);

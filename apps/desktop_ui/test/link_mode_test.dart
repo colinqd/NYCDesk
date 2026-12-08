@@ -22,12 +22,10 @@ void main() {
     expect(plan.alt?.mode, altMode, reason: '$where 出路');
     if (supported) {
       expect(plan.notice, isNull, reason: '$where 可用时不该有说明');
-      expect(plan.details, isTrue, reason: '$where 可用时给详情');
     } else {
       expect(plan.notice, isNotNull, reason: '$where 不可用时必须解释');
       expect(plan.notice, contains('本端暂不支持'), reason: '$where 必须写明本端暂不支持');
       expect(plan.notice, contains(capability.summary), reason: '$where 必须给出原因');
-      expect(plan.details, isFalse, reason: '$where 不可用时不给详情');
     }
   }
 

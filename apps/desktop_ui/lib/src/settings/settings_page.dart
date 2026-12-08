@@ -7,7 +7,7 @@
 // 信令地址在设置页又有一个列表），用户在两处看到不同的值时会以为"改了没生效"。
 // 现在的判据只有一条——**能改变下一步动作的授权必须紧挨着那个动作**：
 //   * 监听端口、允许远程输入/摄像头/麦克风 → 只在被控端页（改了要重启宿主，就地提示）；
-//   * 配对码、TLS、画面质量、登录自启、身份与信任 → 只在设置页；
+//   * 配对码、TLS、画面质量、身份与信任 → 只在设置页；登录自启由安装脚本注册，本页没有开关；
 //   * 信令服务器列表 → 只在「信令服务器」这一张卡里管理，另两处只放**选择器**（同一份数据）。
 //
 // 写入策略不变：画质/配对码/诊断这些固定候选或单值字段改完立刻写盘；
@@ -23,7 +23,6 @@ import '../connect/server_book.dart';
 import '../connect/signaling_servers.dart';
 import '../connect/signaling_servers_controller.dart';
 import '../connect/signaling_servers_ui.dart';
-import '../controlled/autostart.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../controlled/signaling_line.dart';
 import '../endpoint/endpoint_config.dart';
@@ -53,7 +52,6 @@ class SettingsPage extends StatefulWidget {
     this.onSettingsChanged,
     this.onEndpointChanged,
     this.inspectManifest,
-    this.autostart,
     this.unlockService,
   });
 
@@ -82,9 +80,6 @@ class SettingsPage extends StatefulWidget {
   /// 抽成回调是为了让"验签失败要显示原因"这条能在 widget 测试里断言，
   /// 而真实的验签数学仍由 `manifest_trust.dart` 的实现负责（见 manifest_import_test）。
   final Future<ManifestInspection> Function(String path)? inspectManifest;
-
-  /// 登录自启的查询/开关；null = 不显示这一格（widget 测试默认）。
-  final AutostartController? autostart;
 
   /// 远程解锁服务（SCM）的查询/启停；null = 不显示这一格。
   ///
@@ -129,8 +124,6 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 「画面质量」里的高级四项默认收起：首屏只给预设（规格 §3）。
   bool _qualityAdvancedOpen = false;
 
-  // ---- 启动与远程服务 ----
-  AutostartStatus? _autostartStatus;
   UnlockServiceStatus? _unlockStatus;
   String? _unlockMessage;
   bool _serviceBusy = false;
@@ -156,7 +149,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     unawaited(_loadTrust());
     unawaited(_loadIdentity());
-    unawaited(_loadAutostart());
     unawaited(_loadUnlockService());
     unawaited(_loadServerBook());
   }
@@ -512,29 +504,6 @@ class _SettingsPageState extends State<SettingsPage> {
     if (error == null) {
       await _loadTrust();
       widget.onEndpointChanged?.call();
-    }
-  }
-
-  Future<void> _loadAutostart() async {
-    final AutostartController? controller = widget.autostart;
-    if (controller == null) {
-      return;
-    }
-    final AutostartStatus status = await controller.query();
-    if (mounted) {
-      setState(() => _autostartStatus = status);
-    }
-  }
-
-  Future<void> _setAutostart(bool enable) async {
-    final AutostartController? controller = widget.autostart;
-    if (controller == null) {
-      return;
-    }
-    setState(() => _autostartStatus = null);
-    final AutostartStatus status = enable ? await controller.enable() : await controller.disable();
-    if (mounted) {
-      setState(() => _autostartStatus = status);
     }
   }
 
@@ -1161,7 +1130,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // -------------------------------------------------------------------------
-  // 通用（启动 / 安全与身份 / 远程解锁 / 诊断 / 关于）
+  // 通用（设备信息 / 媒体支持 / 安全与身份 / 远程解锁 / 诊断 / 关于）
   // -------------------------------------------------------------------------
 
   Widget _generalGroup(ThemeData theme) {
@@ -1178,19 +1147,6 @@ class _SettingsPageState extends State<SettingsPage> {
           // 摄像头/麦克风/远程输入的**唯一可编辑处**（2026-12-08 定）：它们原来在被控端页的
           // 媒体授权卡里，而那一页现在只读（显示已允许 / 未允许 + 去哪改）。
           _buildMediaSupportCard(theme),
-          const Divider(height: 28),
-          const SectionTitle(text: '启动'),
-          if (widget.autostart != null)
-            KeyedSubtree(
-              key: const Key('settingsStartupSection'),
-              child: _buildAutostartSwitch(),
-            )
-          else
-            Text(
-              '当前入口没有接线登录自启（测试/嵌入模式）。',
-              key: const Key('settingsStartupUnavailable'),
-              style: theme.textTheme.bodySmall,
-            ),
           const Divider(height: 28),
           const SectionTitle(text: '安全与身份'),
           const SizedBox(height: 8),
@@ -1288,29 +1244,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
-    );
-  }
-
-  /// 登录自启一格：值实查（注册表 / 计划任务），不缓存、不假装。
-  Widget _buildAutostartSwitch() {
-    final AutostartStatus? autostart = _autostartStatus;
-    return SwitchListTile(
-      key: const Key('settingsAutostartSwitch'),
-      contentPadding: EdgeInsets.zero,
-      title: const Text('登录时自动启动'),
-      subtitle: Text(
-        autostart == null
-            ? '查询中…'
-            : (autostart.owner == AutostartOwner.scheduledTask
-                ? '${autostart.owner.label}：由安装脚本注册，改它需要管理员'
-                : '${autostart.owner.label}${autostart.detail == null ? '' : ' · ${autostart.detail}'}'),
-        key: const Key('settingsAutostartStatus'),
-      ),
-      value: autostart?.enabled ?? false,
-      // 计划任务在管时禁用：从这里写 Run 键会变成"登录起两份进程"。
-      onChanged: autostart == null || autostart.owner == AutostartOwner.scheduledTask
-          ? null
-          : (bool value) => _setAutostart(value),
     );
   }
 

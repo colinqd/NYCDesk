@@ -5,7 +5,6 @@ import 'package:window_manager/window_manager.dart';
 
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
-import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
@@ -319,7 +318,7 @@ Future<void> main() async {
   }
 
   // 登录自启：`--autostart` 表示这次是自启拉起来的 —— 直接停在托盘，不抢前台。
-  // 只有显式开关（设置页）会写这个入口，且它只影响"谁把进程叫起来"，不影响授权。
+  // 写这个入口的是安装脚本注册的计划任务 / Run 键；它只影响"谁把进程叫起来"，不影响授权。
   final bool startedByAutostart = Platform.environment['NYCDESK_AUTOSTART'] == '1' ||
       (Platform.executableArguments.contains('--autostart'));
   if (startedByAutostart && tray != null) {
@@ -355,7 +354,6 @@ Future<void> main() async {
       devTrust: devTrustEnabled(),
     ),
     identityProbe: IdentityProbe(),
-    autostart: AutostartController(),
     unlockService: UnlockServiceControl(),
     panelLayoutStore: FileControlPanelLayoutStore(settings: SettingsPaths.forCurrentPlatform()),
     logBuffer: log,
@@ -414,7 +412,6 @@ class NycDeskApp extends StatelessWidget {
     this.controlled,
     this.initialTab,
     this.navigatorKey,
-    this.autostart,
     this.unlockService,
     this.panelLayoutStore,
     this.tabRequest,
@@ -473,8 +470,7 @@ class NycDeskApp extends StatelessWidget {
 
   final GlobalKey<NavigatorState>? navigatorKey;
 
-  /// 设置页「启动与远程服务」的两个控制器（null = 不显示那一节，测试默认）。
-  final AutostartController? autostart;
+  /// 设置页「远程解锁服务」的控制器（null = 不显示那一节，测试默认）。
   final UnlockServiceControl? unlockService;
 
   /// 会话浮动面板的布局落盘；null = 只在这一次会话里记住位置。
@@ -534,7 +530,6 @@ class NycDeskApp extends StatelessWidget {
               signalingServers: signalingServers,
               logBuffer: logBuffer,
               logDirectory: logDirectory,
-              autostart: autostart,
               unlockService: unlockService,
               panelLayoutStore: panelLayoutStore,
             ),

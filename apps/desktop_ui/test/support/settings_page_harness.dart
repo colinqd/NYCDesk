@@ -12,7 +12,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
-import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
@@ -38,7 +37,6 @@ Future<void> pumpSettingsPage(
   ServerBookStore? serverBookStore,
   SignalingServersController? signalingServers,
   ControlledSessionController? controlled,
-  AutostartController? autostart,
   UnlockServiceControl? unlockService,
   DesktopSettings initial = const DesktopSettings(),
   ValueChanged<DesktopSettings>? onSettingsChanged,
@@ -60,7 +58,6 @@ Future<void> pumpSettingsPage(
         onSettingsChanged: onSettingsChanged,
         onEndpointChanged: onEndpointChanged,
         inspectManifest: inspectManifest,
-        autostart: autostart,
         unlockService: unlockService,
       ),
     ),
