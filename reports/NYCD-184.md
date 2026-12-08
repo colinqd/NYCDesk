@@ -1,7 +1,7 @@
 # NYCD-184 桌面端换成 ycdesk 界面与布局（Windows + Linux，同一份 Dart）
 
 - 分支：`feat/NYCD-184-ycdesk-ui`（本地，**未 push、未开 PR**）
-- 实现提交：`69e4afac3960ec3b84b3299d2a82451a22050d35`（基线 main `522db426`）
+- 实现提交：`be4b0d6b`（rebase 到 main `bd53b7fe` 之后；本报告在其后单独提交，分支 head 以 `git log -1` 为准）
 - 只改 `apps/desktop_ui/`，加两份产物：`reports/NYCD-184.md`、`reports/assets/NYCD-184-*.png`
 - 规格：`D:/CapyData/work/briefs/nycd-ui-ycdesk-spec.md`、`D:/CapyData/work/briefs/nycd-settings-ia-spec.md`
 - 参考实现：`D:/CapyData/work/ycdesk-ref`（`windows/src/renderer/css/styles.css` 的 `:root`）
@@ -18,15 +18,30 @@
 | 项 | 结果 |
 | --- | --- |
 | `flutter analyze` | `No issues found!` |
-| `flutter test -j 1`（全量） | **770 通过 / 2 跳过**（基线 756/2） |
+| `flutter test -j 1`（全量） | **774 通过 / 2 跳过**（含 main 侧 NYCD-183/185 新加的用例） |
 | `python tools/ci/runall.py` | **10/10 PASS** |
 | `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | **20549 / 21152**，headroom **603**，`input_digest 788ff037e575`，`ratchet=stale`（见下） |
+| dup | **20593 / 21357**，headroom **764**，`input_digest c044821f7f31`，`ratchet=stale`（见下） |
 
-dup 口径：`ratio=0.014572`、cap 21152 = 1.50% × 总 token 1410157、window 40 token、972 files。
+dup 口径：`ratio=0.014463`、cap 21357 = 1.50% × 总 token 1423820、window 40 token、983 files。
 **没有跑 `--update-baseline`、没有改 cap/阈值/断言**——那属于合并者的动作（main 上是
 `chore(ci): 刷新 dup 基线与 rules.lock`），本分支只如实报数；`ratchet=stale` 是工具自己说
 "代码变了、对旧基线不报警"，与"绿"是两件事，一并写在这里。
+
+### rebase 到最新 main（2026-12-08）
+
+开工时基线是 `522db426`，做完发现 main 已前进到 `bd53b7fe`（NYCD-183/185 与 NYCD-182 v2 已合入），
+已 rebase。冲突**只有一处**：`pairing_page.dart` 的详情卡。
+
+- 卡头用我的结构（`AppCard(title:, titleTip:, trailing:, child:)`），上游那版 `child: Padding(...)` 的
+  旧包装被替换；
+- 正文保留 **NYCD-182 v2 的身份判据**：服务端 pin 只信任「列表里这台」或「签名 manifest」
+  （`_signedServerPins = trusted.trust?.pins`），未签名的 `endpoint.json`/`signaling.json` pins 只作建议值；
+  拒绝文案统一用 `kSignalingMissingPinReason`；详情卡「服务端 pin」的 tip 条件也换成 v2 的写法。
+- 冲突块里我这一侧还残留旧的 `_serverPins.isEmpty` 判据（那是 v1 语义），已按 v2 改掉；
+  全文件 `_serverPins` 残留引用 **0**（`grep -c` 实测）。
+- rebase 后：`flutter analyze` 干净、全量 **774/2**、`pairing_page_test`+`signaling_servers_test` 65/65、
+  门禁 10/10、selftest 44/44、主控端截图按合并后的代码**重截**（`NYCD-184-control-signaling.png`）。
 
 ---
 
@@ -107,7 +122,8 @@ dup 口径：`ratio=0.014572`、cap 21152 = 1.50% × 总 token 1410157、window 
 
 ### 去重（本批自查加的一条）
 
-第一版 dup headroom 只剩 **368**。按"新代码复用、不复制粘贴"把两处同构代码抽成一份，余量回到 **603**：
+第一版 dup headroom 只剩 **368**（合并前的总量口径）。按"新代码复用、不复制粘贴"把两处同构代码
+抽成一份，余量回到 **603**（合并前口径）/ **764**（rebase 到 `bd53b7fe` 之后的口径）：
 
 - `lib/src/connect/link_mode_selector.dart`（44 行）：两页的 `AppSegmentedControl<LinkMode>` 构造完全同形
   （只有 key 前缀不同），抽成一个组件，`keyPrefix` 决定 `pairingModeSelector`/`controlledModeSelector`；
@@ -241,16 +257,17 @@ Windows debug 构建 2 次（每次 10–20 s）、5 次隔离启动截图。
 3. **"位置"不是判据，"结构"才是。** 媒体授权卡第一版按 y 序断言"在分段之外"，换分段时上面的卡
    高度一变，断言就红——它检查的不是意图。真正该问的是"它是哪一段的子孙"。
 4. **dup 余量是每一条同构代码在花预算。** 两页各写一次 `AppSegmentedControl<LinkMode>` 与
-   `_loadIdentity`，headroom 就从 1488 掉到 368；抽成 `LinkModeSelector` + `readOrError()` 回到 603。
+   `_loadIdentity`，headroom 就从 main 的 1488 掉到 368；抽成 `LinkModeSelector` + `readOrError()` 后
+   回到 603（合并前）/ 764（合并后）。
    写第二个同形块之前先问"这段是不是已经有一份了"。
 
 ---
 
 ## 四个数字
 
-- 分支：`feat/NYCD-184-ycdesk-ui`，实现提交 `69e4afac3960ec3b84b3299d2a82451a22050d35`
-  （本报告在其后单独提交，分支 head 以 `git log -1` 为准）
-- `flutter test -j 1`：**770 通过 / 2 跳过**
+- 分支：`feat/NYCD-184-ycdesk-ui`，实现提交 `be4b0d6b`（基线 main `bd53b7fe`；本报告在其后单独提交，
+  分支 head 以 `git log -1` 为准）
+- `flutter test -j 1`：**774 通过 / 2 跳过**
 - `tools/ci/runall.py`：**10/10**
 - `tools/ci/runall.py --selftest`：**44/44**
-- dup：**20549 / 21152**（headroom **603**，`input_digest 788ff037e575`，`ratchet=stale`）
+- dup：**20593 / 21357**（headroom **764**，`input_digest c044821f7f31`，`ratchet=stale`）
