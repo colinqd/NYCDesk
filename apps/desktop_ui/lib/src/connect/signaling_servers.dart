@@ -391,6 +391,23 @@ class SignalingServerListPaths {
       );
 }
 
+/// 一次旧地址迁移的结果：导入了哪一台、有没有带上建议值的 pin、有没有被选中。
+class SignalingLegacyImport {
+  const SignalingLegacyImport({
+    required this.address,
+    required this.pinned,
+    required this.selected,
+  });
+
+  final String address;
+
+  /// true = 旧地址与建议值同一台，pin 已一起写入（这台**可以**直接用）。
+  final bool pinned;
+
+  /// true = 已经设成当前选中项（升级前在用它，升级后继续用）。
+  final bool selected;
+}
+
 /// 列表的读写。读取永不抛（坏文件 = 空表 + 警告 + `.bak` 留底）；写入失败才抛。
 class SignalingServerListStore {
   SignalingServerListStore({required this.paths});
@@ -462,10 +479,16 @@ class SignalingServerListStore {
 
   /// 一次性迁移：新表文件还不存在时，把旧 `signaling-last.json` 的地址导入成一台。
   ///
-  /// 旧文件里没有 pin，所以导进来的这台**不能使用**（界面标「缺 pin」）——这是事实，
-  /// 不是缺陷：不给它编一个 pin 就等于明说"不校验服务端"，那正是规格 §4 禁止的。
-  /// 返回导入的地址；null = 没导入。
-  Future<String?> importLegacyAddress() async {
+  /// **升级不能把人现有的配置弄失效**（2026-12-08 现场）：升级前被控端注册到产物目录
+  /// `signaling.json` 里那台服务器，pin 也来自那个文件；如果只把地址搬过来、pin 留空，
+  /// 导进来的这台就"缺 pin 不可选"，`selected` 为空 —— 用户升级完发现外网连不上了。
+  /// 所以旧地址**就是**建议值那台时，把建议值的 `ca_pin` 一起写上，并继续选中它。
+  ///
+  /// 地址与建议值不同时仍按原来的口径：pin 留空、不可选（不给它编 pin 等于明说"不校验服务端"，
+  /// 正是规格 §4 禁止的），界面标「缺 pin，补上之后才能使用」。
+  ///
+  /// 只在**新文件不存在**时执行：用户把导入的那台删掉之后表又空了，按表判会每次启动又塞回来。
+  Future<SignalingLegacyImport?> importLegacyAddress({SignalingSuggestion? suggestion}) async {
     if (_fileExists) {
       return null;
     }
@@ -484,9 +507,21 @@ class SignalingServerListStore {
     if (address == null || !isValidSignalingAddress(address)) {
       return null;
     }
-    final SignalingServerList next =
-        (_cached ?? SignalingServerList.empty).upsert(SignalingServerEntry(addr: address.trim()));
+    final String addr = address.trim();
+    final SignalingSuggestion? current = suggestion;
+    final bool pinned = current != null && current.usable && current.addr == addr;
+    SignalingServerList next = (_cached ?? SignalingServerList.empty).upsert(SignalingServerEntry(
+      addr: addr,
+      pin: pinned ? current.pin.trim().toLowerCase() : '',
+    ));
+    if (pinned) {
+      next = next.select(addr);
+    }
     await save(next);
-    return address.trim();
+    return SignalingLegacyImport(
+      address: addr,
+      pinned: pinned,
+      selected: next.selected == addr,
+    );
   }
 }

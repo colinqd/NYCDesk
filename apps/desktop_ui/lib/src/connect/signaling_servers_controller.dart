@@ -40,13 +40,19 @@ class SignalingServersController extends ChangeNotifier {
 
   Future<void> load() async {
     _list = await store.load();
-    final String? imported = await store.importLegacyAddress();
-    _warning = imported == null
-        ? store.lastWarning
-        : '已从旧的「上次用的信令服务器」导入 $imported：它没有 pin，补上之后才能使用';
+    final SignalingLegacyImport? imported = await store.importLegacyAddress(suggestion: suggestion);
+    _list = store.current ?? _list;
+    _warning = imported == null ? store.lastWarning : _migrationNotice(imported);
     _loaded = true;
     notifyListeners();
   }
+
+  /// 迁移那句话要说清"还能不能直接用"：带上 pin 的（旧地址 = 建议值那台）不需要用户做任何事，
+  /// 没带上的必须说"补上才能用"，否则用户看到被控端不注册也找不到原因。
+  String _migrationNotice(SignalingLegacyImport imported) => imported.pinned
+      ? '已从旧的「上次用的信令服务器」导入 ${imported.address}，并带上 signaling.json 的 pin'
+          '${imported.selected ? '（已设为当前服务器）' : ''}'
+      : '已从旧的「上次用的信令服务器」导入 ${imported.address}：它没有 pin，补上之后才能使用';
 
   String? refusalFor(String addr) => _list.refusalFor(addr);
 
