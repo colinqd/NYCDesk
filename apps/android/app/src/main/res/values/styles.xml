@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  页面主题：浅色 + 白底顶栏。ycdesk 只有浅色（规格 §5「深色模式不在本批范围」）。
+  导航栏用侧栏深色：系统导航栏的图标是浅色的，白底会让它们消失。
+-->
+<resources>
+    <style name="Theme.NYCDesk" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/nyc_bg</item>
+        <item name="android:statusBarColor">@color/nyc_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/nyc_rail</item>
+        <item name="android:colorAccent">@color/nyc_primary</item>
+        <item name="android:colorControlActivated">@color/nyc_primary</item>
+        <item name="android:textColorPrimary">@color/nyc_text</item>
+    </style>
+
+    <!-- 页面卡片：白底、圆角 10、1dp 描边（阴影由 elevation 给，形状本身不画阴影）。 -->
+    <style name="NycCard">
+        <item name="android:background">@drawable/bg_card</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:padding">@dimen/nyc_space_card_pad</item>
+    </style>
+</resources>

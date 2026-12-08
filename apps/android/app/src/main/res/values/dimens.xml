@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ycdesk 设计令牌的尺寸部分（规格 §1 / §2）：4dp 网格，圆角 6/10/14。 -->
+<resources>
+    <dimen name="nyc_space_page">16dp</dimen>
+    <dimen name="nyc_space_card">12dp</dimen>
+    <dimen name="nyc_space_card_pad">16dp</dimen>
+    <dimen name="nyc_space_gap">8dp</dimen>
+
+    <dimen name="nyc_radius_sm">6dp</dimen>
+    <dimen name="nyc_radius">10dp</dimen>
+    <dimen name="nyc_radius_lg">14dp</dimen>
+
+    <dimen name="nyc_topbar_height">48dp</dimen>
+    <dimen name="nyc_statusbar_height">32dp</dimen>
+    <dimen name="nyc_nav_height">60dp</dimen>
+    <dimen name="nyc_touch">44dp</dimen>
+    <dimen name="nyc_field_height">38dp</dimen>
+    <dimen name="nyc_log_max_height">180dp</dimen>
+
+    <dimen name="nyc_text_small">12sp</dimen>
+    <dimen name="nyc_text_body">13sp</dimen>
+    <dimen name="nyc_text_title">14sp</dimen>
+    <dimen name="nyc_text_page">18sp</dimen>
+    <dimen name="nyc_text_hero">24sp</dimen>
+</resources>

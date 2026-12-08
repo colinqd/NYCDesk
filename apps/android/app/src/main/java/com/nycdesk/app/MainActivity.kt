@@ -3,6 +3,8 @@ package com.nycdesk.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -22,6 +24,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
+import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.animation.AccelerateInterpolator
@@ -128,6 +131,8 @@ import com.nycdesk.app.session.MediaSwitch
 import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
+import com.nycdesk.app.view.AppShell
+import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -159,6 +164,9 @@ import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
 import com.nycdesk.app.view.CropPolicy
 import com.nycdesk.app.view.LinkRate
+import com.nycdesk.app.view.LocalAddresses
+import com.nycdesk.app.view.SettingsCatalog
+import com.nycdesk.app.view.Ui
 import com.nycdesk.app.view.ViewportMode
 import com.nycdesk.app.view.ViewportReport
 import com.nycdesk.app.view.SessionInfoState
@@ -171,6 +179,7 @@ import com.nycdesk.app.view.renderSummaryText
 import com.nycdesk.app.view.videoPlaceholderText
 import java.io.File
 import java.io.IOException
+import java.net.NetworkInterface
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -223,24 +232,26 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
 class MainActivity : Activity() {
-    private lateinit var tabController: LinearLayout
-    private lateinit var tabControlled: LinearLayout
-    private lateinit var controllerPane: View
-    private lateinit var controlledPane: View
-
     // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
-    private var selectedRole = ConnectScreen.Role.CONTROLLER
+    // 角色现在由当前页决定（主控端 / 被控端两页各一份），不再是同一屏上的两张卡片。
+    private val selectedRole: ConnectScreen.Role
+        get() = if (currentPage == AppShell.Page.CONTROLLED) {
+            ConnectScreen.Role.CONTROLLED
+        } else {
+            ConnectScreen.Role.CONTROLLER
+        }
     private var selectedMode = ConnectScreen.Mode.SIGNALING
-    private val roleCards = mutableMapOf<ConnectScreen.Role, LinearLayout>()
-    private lateinit var modeDirect: TextView
-    private lateinit var modeSignaling: TextView
+
+    /// 被控端那一页的分段（与本端能力无关：两段都只能"看解释"，不能真的选起来连）。
+    private var controlledMode = ConnectScreen.Mode.DIRECT
+    private lateinit var modeSegmented: Ui.Segmented
     private lateinit var modeTagline: TextView
     private lateinit var directGroup: LinearLayout
     private lateinit var signalingGroup: LinearLayout
     private lateinit var capabilityNotice: TextView
     private lateinit var statusText: TextView
     private lateinit var altButton: TextView
-    private lateinit var detailRow: LinearLayout
+    private lateinit var detailSection: Ui.Collapsible
     /** 详情第一行：这次走的是哪个方式、连的是哪台（合并 main 后新增，见下方注释）。 */
     private lateinit var detailRoute: TextView
 
@@ -253,7 +264,6 @@ class MainActivity : Activity() {
 
     // 连接页控件
     private lateinit var endpointInfo: TextView
-    private lateinit var codeInput: EditText
 
     /**
      * 会话通道的服务端 pin（被控端叶子证书 SPKI）。
@@ -262,8 +272,8 @@ class MainActivity : Activity() {
      * 就只能覆盖其中一跳，而缺的那一跳正是媒体与键鼠所在的通道。
      */
     private lateinit var sessionPinInput: EditText
-    private lateinit var connectButton: Button
-    private lateinit var previewButton: Button
+    private lateinit var connectButton: TextView
+    private lateinit var previewButton: TextView
     private lateinit var errorText: TextView
     /** 连接中/失败时的那一行：这一级叫什么、连的是谁。见 [ConnectProgress]。 */
     private lateinit var connectStatus: TextView
@@ -326,7 +336,6 @@ class MainActivity : Activity() {
     }
 
     // 会话页控件
-    private lateinit var connectPane: View
     private lateinit var sessionPane: View
     private lateinit var sessionMeta: TextView
     /// 常驻的「未加密」标识（仅调试明文会话可见，见 connectSessionChannel）。
@@ -461,9 +470,29 @@ class MainActivity : Activity() {
     /// 在每个 MOVE 之后把面板拽回原位，手感是「怎么拖都不动」（真机踩过）。
     /// 底栏同理（[dockDragging]）：两者都走同一个拖动安装器 [installAnchoredDrag]，
     /// 区别只在「怎么起步」——鼠标面板越过 slop 就拖，底栏要先长按（整条都是按钮，见那个函数的注释）。
-    /// 顶栏与页签：进入会话时隐藏，让画面占满整块屏幕；退出时恢复。
-    private lateinit var headerBar: View
-    private lateinit var tabBar: View
+    // ---- 页面骨架（规格 §2）：顶栏 / 页面 / 底部导航 / 状态条 ----
+    //
+    // 进入会话时三件固定件一起隐藏，让画面占满整块屏幕；退出时恢复 —— 与改前隐藏页签同一条理由。
+    private lateinit var topBar: View
+    private lateinit var bottomNav: View
+    private lateinit var statusBar: View
+    private lateinit var topBarTitle: TextView
+    private lateinit var topBadge: Ui.StatusBadge
+    private lateinit var navItems: LinkedHashMap<AppShell.Page, LinearLayout>
+    private lateinit var navIcons: LinkedHashMap<AppShell.Page, ImageView>
+    private lateinit var statusLeft: TextView
+    private lateinit var statusMiddle: TextView
+    private lateinit var statusRight: TextView
+    private lateinit var pageHost: FrameLayout
+    private lateinit var pageRole: View
+    private lateinit var pageController: View
+    private lateinit var pageControlled: View
+    private lateinit var pageSettings: View
+    private lateinit var pageLog: View
+    private var currentPage = AppShell.Page.ROLE
+
+    /** 设计令牌的唯一入口：颜色/尺寸/字号都从这里取，页面里不写十六进制。 */
+    private val ui by lazy { Ui(this) }
 
     /// 画面几何（宽高比 + 本地缩放）：视频视图与输入面共用这一份状态。
     private val viewport = RemoteViewport()
@@ -826,6 +855,11 @@ class MainActivity : Activity() {
         prefillFromIntent()
         wireEvents()
         renderState()
+        loadDeviceIdentity()
+        loadLocalAddresses()
+        note("界面就绪（版本 " + appVersion + "）")
+        // intent 里说「连上就开会话」：直接落到主控页，不让用户再点一次导航。
+        if (autoConnect) showPage(AppShell.Page.CONTROLLER)
         // 首帧之前也要按 16:9 摆好画面（否则会先按 MATCH_PARENT 拉伸一帧再跳）。
         refreshGeometry()
         // 把读完的方向偏好真正交给系统（自动 = UNSPECIFIED，等于没设过）。
@@ -866,7 +900,7 @@ class MainActivity : Activity() {
                 resolved.identityElsewhereNote?.let { append(" · ").append(it) }
                 if (migratedStalePin) append(" · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）")
             }
-            endpointInfo.setTextColor(Color.parseColor("#8B949E"))
+            endpointInfo.setTextColor(ui.color(R.color.nyc_text_muted))
             // 信令身份不再有输入框：它跟着列表的每一条走（[identityPin]），预填这一层只剩会话 pin
             // ——会话 pin **确实**参与会话通道的判定，所以照旧预填。
             resolved.identityElsewhere?.let {
@@ -882,7 +916,7 @@ class MainActivity : Activity() {
             endpoint = null
             configLayerAddr = null
             endpointInfo.text = EndpointConfig.NO_ENDPOINT_MESSAGE
-            endpointInfo.setTextColor(Color.parseColor("#F85149"))
+            endpointInfo.setTextColor(ui.color(R.color.nyc_danger))
             showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
         }
     }
@@ -1016,7 +1050,7 @@ class MainActivity : Activity() {
             val identity = lastIdentity?.takeIf { lastIdentityAddr == addr }?.source
                 ?: ServerIdentity.Source.FIRST_USE
             endpointInfo.text = "端点建议值来源：${base.source.label} · 本次身份：${identity.label} · $addr"
-            endpointInfo.setTextColor(Color.parseColor("#8B949E"))
+            endpointInfo.setTextColor(ui.color(R.color.nyc_text_muted))
         }
     }
 
@@ -1056,7 +1090,7 @@ class MainActivity : Activity() {
     /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
     private fun prefillFromIntent() {
         val intent = intent ?: return
-        intent.getStringExtra("code")?.let { codeInput.setText(it) }
+        intent.getStringExtra("code")?.let { connectStringInput.setText(it) }
         // 连接串（`--es connect 'ABCD-1234@主机:端口'`）：真机联调、扫码回调都走这一个入口。
         intent.getStringExtra("connect")?.let { connectStringInput.setText(it) }
         // 地址与 pin（`--es host --es port --es pin`）：地址没有输入框了，这一组 extras 的语义
@@ -1121,304 +1155,381 @@ class MainActivity : Activity() {
 
     // ---------- UI 构建 ----------
 
+    /**
+     * 应用骨架：顶栏 → 页面 → 底部导航 → 状态条（规格 §2 的 Material 等价物）。
+     *
+     * 页面只建一次、放在一个 FrameLayout 里：会话覆盖层挂在主控页上，每次切页重建会把
+     * 正在进行的连接界面一起丢掉。
+     */
     private fun buildRoot(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0D1117"))
+            setBackgroundColor(ui.color(R.color.nyc_bg))
         }
-        // 顶栏与页签在进入会话时隐藏：它们占掉的一百多 dp 正是画面最缺的高度，
-        // 而会话期间用户不需要「主控端/被控端」这个导航。
-        headerBar = buildHeader()
-        tabBar = buildTabs()
-        root.addView(headerBar)
-        root.addView(tabBar)
-        val body = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        }
-        controllerPane = buildControllerPane()
-        controlledPane = buildControlledPane()
-        body.addView(controllerPane)
-        body.addView(
-            controlledPane,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
+        topBar = buildTopBar()
+        root.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_topbar_height),
             ),
         )
-        root.addView(body)
+        pageHost = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        pageRole = buildRolePage()
+        pageController = buildControllerPage()
+        pageControlled = buildControlledPage()
+        pageSettings = buildSettingsPage()
+        pageLog = buildLogPage()
+        for (page in listOf(pageRole, pageController, pageControlled, pageSettings, pageLog)) {
+            pageHost.addView(
+                page,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        root.addView(pageHost)
+        bottomNav = buildBottomNav()
+        root.addView(
+            bottomNav,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_nav_height),
+            ),
+        )
+        statusBar = buildStatusBar()
+        root.addView(
+            statusBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_statusbar_height),
+            ),
+        )
+        showPage(AppShell.Page.ROLE)
         return root
     }
 
-    /**
-     * 顶栏只写产品名。
-     *
-     * 改前这里写的是「NYCDesk · Android 主控端（真实连接）」：角色写在标题里，切换却在下面，
-     * 两个地方说同一件事，用户还得先读一遍标题才知道自己在哪。角色现在只由下面那组分段控件表达。
-     */
-    private fun buildHeader(): View = TextView(this).apply {
-        text = "NYCDesk"
-        textSize = 20f
-        setTextColor(Color.parseColor("#E6EDF3"))
-        setPadding(dp(20), dp(20), dp(20), dp(8))
-    }
-
-    /**
-     * 本机角色：主控端 / 被控端。
-     *
-     * 用户 2026-12-07 的原话是「分清楚主控端和被控端」。每个卡片下面那句副标题就是为此加的：
-     * 「我在控制别人」与「允许别人控制我」是同一个界面里最容易搞反的一件事，靠名字记忆不可靠。
-     */
-    private fun buildTabs(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        setPadding(dp(16), 0, dp(16), dp(8))
-        tabController = roleCard(ConnectScreen.Role.CONTROLLER)
-        tabControlled = roleCard(ConnectScreen.Role.CONTROLLED)
-        addView(tabController, tabParams())
-        addView(tabControlled, tabParams())
-    }
-
-    private fun roleCard(role: ConnectScreen.Role): LinearLayout {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "${role.label}：${role.tagline}"
-            setOnClickListener { showRole(role) }
+    /** 顶栏：品牌方块 + 产品名 + 当前页标题 + 日志入口 + 状态徽标（规格 §2 顶栏的 Material 版）。 */
+    private fun buildTopBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ui.color(R.color.nyc_surface))
+            setPadding(dp(16), 0, dp(8), 0)
+            elevation = dp(1).toFloat()
         }
-        card.addView(TextView(this).apply {
-            text = role.label
-            textSize = 16f
-            setTextColor(Color.parseColor("#E6EDF3"))
+        bar.addView(TextView(this).apply {
+            text = "NY"
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(ui.color(R.color.nyc_primary))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(8) }
         })
-        card.addView(TextView(this).apply {
-            text = role.tagline
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(2), 0, 0)
+        bar.addView(TextView(this).apply {
+            text = AppShell.BRAND
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_page))
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(ui.color(R.color.nyc_text))
         })
-        roleCards[role] = card
+        topBarTitle = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_body))
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            setPadding(dp(8), 0, 0, 0)
+        }
+        bar.addView(
+            topBarTitle,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        bar.addView(ui.action(AppShell.LOG_TITLE) { showLogPage() })
+        topBadge = ui.badge()
+        bar.addView(
+            topBadge,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) },
+        )
+        return bar
+    }
+
+    /** 底部导航：角色选择 / 被控端 / 主控端 / 设置（规格 §2 侧栏的 Material 版）。 */
+    private fun buildBottomNav(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ui.color(R.color.nyc_surface))
+            elevation = dp(1).toFloat()
+        }
+        navItems = LinkedHashMap()
+        navIcons = LinkedHashMap()
+        for (page in AppShell.NAV) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                contentDescription = AppShell.navDescription(page)
+                setOnClickListener { showPage(page) }
+            }
+            val icon = ui.icon(navIcon(page), R.color.nyc_text_muted)
+            item.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
+            val label = TextView(this).apply {
+                text = page.navLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
+                setTextColor(ui.color(R.color.nyc_text_muted))
+                gravity = Gravity.CENTER
+            }
+            item.addView(
+                label,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2) },
+            )
+            item.tag = label
+            bar.addView(
+                item,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+            )
+            navItems[page] = item
+            navIcons[page] = icon
+        }
+        return bar
+    }
+
+    private fun navIcon(page: AppShell.Page): Int = when (page) {
+        AppShell.Page.ROLE -> R.drawable.ic_nav_role
+        AppShell.Page.CONTROLLED -> R.drawable.ic_nav_controlled
+        AppShell.Page.CONTROLLER -> R.drawable.ic_nav_controller
+        AppShell.Page.SETTINGS -> R.drawable.ic_nav_settings
+    }
+
+    /** 状态条：连接状态 · 被控状态 · 版本（规格 §2）。 */
+    private fun buildStatusBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ui.color(R.color.nyc_surface))
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+        statusLeft = statusCell()
+        statusMiddle = statusCell()
+        statusRight = statusCell()
+        bar.addView(statusLeft)
+        bar.addView(
+            statusMiddle,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        bar.addView(statusRight)
+        return bar
+    }
+
+    private fun statusCell(): TextView = TextView(this).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
+        setTextColor(ui.color(R.color.nyc_text_muted))
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    /**
+     * 角色选择页（新首页，规格 §4.1）：hero + 两张 role-card。
+     *
+     * 为什么要有这一页：改前首页直接是连接表单，用户先看到一排输入框，才在卡片上读到自己
+     * 其实是「主控端」。先选角色，再谈怎么连 —— 被控端的入口也才有地方摆（哪怕本端还没实现）。
+     */
+    private fun buildRolePage(): View {
+        val scroll = ui.page()
+        val col = ui.column(scroll)
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(32), 0, dp(24))
+        }
+        hero.addView(
+            ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) },
+            LinearLayout.LayoutParams(dp(64), dp(64)),
+        )
+        hero.addView(TextView(this).apply {
+            text = AppShell.BRAND
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_hero))
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(ui.color(R.color.nyc_text))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        })
+        hero.addView(TextView(this).apply {
+            text = AppShell.HERO_SUBTITLE
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_body))
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), 0)
+        })
+        col.addView(hero)
+        col.addView(
+            roleCard(
+                AppShell.Page.CONTROLLER,
+                "主控端",
+                "我在控制别人：连到另一台设备",
+                R.drawable.ic_nav_controller,
+            ).root,
+            ui.cardParams(),
+        )
+        col.addView(
+            roleCard(
+                AppShell.Page.CONTROLLED,
+                "被控端",
+                "允许别人控制我（本端暂不支持）",
+                R.drawable.ic_nav_controlled,
+            ).root,
+            ui.cardParams(),
+        )
+        col.addView(
+            ui.hint(
+                "两个角色要各选一次：手机当主控端时，被控设备在桌面端打开「被控端」。",
+            ),
+        )
+        return scroll
+    }
+
+    private fun roleCard(page: AppShell.Page, title: String, desc: String, iconRes: Int): Ui.Card {
+        val card = ui.card()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(ui.icon(iconRes), LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(
+            ui.text(title, R.dimen.nyc_text_page, R.color.nyc_text).apply {
+                setTypeface(Typeface.DEFAULT_BOLD)
+            },
+        )
+        texts.addView(ui.hint(desc))
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(ui.text("›", R.dimen.nyc_text_page, R.color.nyc_text_weak))
+        card.body.addView(row)
+        card.root.isClickable = true
+        card.root.isFocusable = true
+        card.root.contentDescription = title + "：" + desc
+        card.root.setOnClickListener { showPage(page) }
         return card
     }
 
-    private fun tabParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
-        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-    ).apply { setMargins(0, 0, dp(8), 0) }
+    /**
+     * 主控端页（规格 §4.3）：page-top → 本机设备 ID → 连接方式（分段 + 当前方式的字段 + 主操作）
+     * → 详情（可折叠）→ 连接日志（可收起）。
+     */
+    private fun buildControllerPage(): View {
+        val host = FrameLayout(this)
+        val scroll = ui.page()
+        val col = ui.column(scroll)
+        controllerBadge = ui.pageTop(col, AppShell.Page.CONTROLLER.title)
 
-    private fun buildControllerPane(): View {
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(24))
+        // ① 本机设备 ID：被控端在会话里用它认出这台手机；点一下复制。
+        val idCard = ui.card("本机设备 ID", "点击复制")
+        deviceIdRow = ui.row("读取中…", "被控端在会话里用它认出这台手机")
+        deviceIdRow.row.isClickable = true
+        deviceIdRow.row.isFocusable = true
+        deviceIdRow.row.contentDescription = "本机设备 ID，点击复制"
+        deviceIdRow.row.setOnClickListener {
+            val id = deviceIdentity?.deviceId ?: return@setOnClickListener
+            copyText("本机设备 ID", id)
         }
-        scroll.addView(
-            col,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
+        idCard.body.addView(deviceIdRow.row)
+        fingerprintText = ui.hint("指纹：读取中…")
+        idCard.body.addView(fingerprintText)
+        col.addView(idCard.root, ui.cardParams())
 
-        connectPane = buildConnectCard()
-        col.addView(connectPane, matchWrap())
-        // 会话页不再与连接卡片上下排列：它是一整块覆盖层，画面铺满整个主控区
-        // （否则画面永远只有「剩下多少就用多少」的那点高度，全屏也就无从谈起）。
-        sessionPane = buildSessionPane().apply {
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
+        // ② 连接方式：分段 + 只摆当前方式需要的字段 + 每屏唯一的主动作（ConnectScreen.plan 给结论）。
+        val modeCard = ui.card("连接方式")
+        modeSegmented = ui.segmented(
+            listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
+        ) { index ->
+            switchMode(if (index == 0) ConnectScreen.Mode.DIRECT else ConnectScreen.Mode.SIGNALING)
         }
-        return FrameLayout(this).apply {
-            addView(scroll)
-            addView(sessionPane)
-        }
-    }
+        modeCard.body.addView(modeSegmented, ui.matchWrap())
+        modeTagline = ui.hint("")
+        modeCard.body.addView(modeTagline)
 
-    private fun buildConnectCard(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = roundedBox(Color.parseColor("#161B22"))
-        setPadding(dp(16), dp(16), dp(16), dp(16))
-
-        // ① 连接方式：直连 / 信令服务器。
-        // 这两个入口**不是**同一个输入框的两种格式：直连要对方地址，信令要服务器地址。
-        // 改前只有一个输入框，用户只能靠「填的是不是 IP:端口」猜到自己在用哪条路。
-        val modeRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        modeDirect = modeChip(ConnectScreen.Mode.DIRECT)
-        modeSignaling = modeChip(ConnectScreen.Mode.SIGNALING)
-        modeRow.addView(modeDirect, tabParams())
-        modeRow.addView(modeSignaling, tabParams())
-        addView(modeRow)
-        modeTagline = TextView(this@MainActivity).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(6), 0, dp(10))
-        }
-        addView(modeTagline)
-
-        // ② 直连：只摆这一模式需要的三样（被控端地址 / 端口 / 配对码）。
-        // 三个都是**可编辑**的：直连的定义就是用户自己知道被控端在哪（NYCD-163）。
-        directGroup = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        directHostInput = labeledInput(
+        directGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        directHostInput = ui.field(
             directGroup,
             ConnectScreen.Field.PEER_ADDRESS.label,
             "被控端的地址，例如 192.168.1.10（IPv6 写 [fe80::1]）",
         )
-        directPortInput = labeledInput(
+        directPortInput = ui.field(
             directGroup,
             ConnectScreen.Field.PEER_PORT.label,
             ConnectScreen.Field.PEER_PORT.hint,
-        )
-        directCodeInput = labeledInput(
+        ).apply { setText(loadDefaultPort().toString()) }
+        directCodeInput = ui.field(
             directGroup,
             ConnectScreen.Field.PAIRING_CODE.label,
             "被控端显示的码，例如 ABCD-2345",
         )
-        addView(directGroup)
+        modeCard.body.addView(directGroup)
 
-        // ③ 信令服务器：服务器一行 + 配对码。
-        // 配对码沿用既有「一个输入框」的工作流：只输码 → 用选中的服务器；
-        // 粘贴「码@主机:端口」→ 用串里的服务器并记住它（DOC/plan/trust-bootstrap-2026-12-03.md §2）。
-        signalingGroup = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        val serverRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(4))
-        }
-        serverRow.addView(TextView(this@MainActivity).apply {
-            text = ConnectScreen.Field.SERVER.label
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, 0, dp(8), 0)
-        })
-        serverButton = TextView(this@MainActivity).apply {
-            textSize = 14f
-            setTextColor(Color.parseColor("#E6EDF3"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = roundedBox(Color.parseColor("#21262D"))
-            isClickable = true
-            isFocusable = true
-            minHeight = dp(44)
-            gravity = Gravity.CENTER_VERTICAL
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-            contentDescription = "选择或添加信令服务器"
-            setOnClickListener { showServerDialog() }
-        }
-        serverRow.addView(
-            serverButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        signalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        signalingGroup.addView(
+            ui.hint("缺 pin 的服务器不能选中：pin 就是这台服务器的身份，不校验等于让任何人告诉你被控端在哪。"),
         )
-        // 建议值不在表里时，这一颗是「一次点击」的入口：走列表还要先打开弹层再找那一行。
-        serverSaveButton = TextView(this@MainActivity).apply {
-            text = ServerListModel.SAVE_TEXT
-            textSize = 12f
-            setTextColor(Color.parseColor("#FFFFFF"))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = roundedBox(Color.parseColor("#238636"))
-            isClickable = true
-            isFocusable = true
-            minHeight = dp(44)
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setOnClickListener { saveSuggestedServer() }
-        }
-        serverRow.addView(
-            serverSaveButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(6) },
-        )
-        signalingGroup.addView(serverRow)
-
-        // 粘贴/添加/改名之后的一句话反馈：以前这些都只写在 contentDescription 里，
-        // 眼睛看不到 —— 用户于是以为「没存上」。
-        serverNotice = TextView(this@MainActivity).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#3FB950"))
-            setPadding(0, dp(2), 0, dp(4))
+        serverSection = ui.collapsible(ConnectScreen.Field.SERVER.label, true)
+        serverListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        serverSection.body.addView(serverListBox)
+        signalingGroup.addView(serverSection, ui.matchWrap())
+        serverNotice = ui.text("", R.dimen.nyc_text_small, R.color.nyc_success).apply {
             visibility = View.GONE
         }
         signalingGroup.addView(serverNotice)
-
-        signalingGroup.addView(TextView(this@MainActivity).apply {
-            text = ConnectScreen.Field.PAIRING_CODE.label
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(8), 0, dp(4))
-        })
-        connectStringInput = EditText(this@MainActivity).apply {
+        signalingGroup.addView(ui.label(ConnectScreen.Field.PAIRING_CODE.label))
+        connectStringInput = EditText(this).apply {
             hint = "ABCD-1234 或 ABCD-1234@主机:端口"
-            textSize = 18f
-            setTextColor(Color.parseColor("#E6EDF3"))
-            setHintTextColor(Color.parseColor("#484F58"))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_hero))
+            setTextColor(ui.color(R.color.nyc_text))
+            setHintTextColor(ui.color(R.color.nyc_text_weak))
             isSingleLine = true
-            background = roundedBox(Color.parseColor("#0D1117"))
-            setPadding(dp(12), dp(14), dp(12), dp(14))
+            background = getDrawable(R.drawable.bg_field)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            minHeight = dp(52)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(6)) }
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(0, dp(2), 0, dp(6)) }
         }
         signalingGroup.addView(connectStringInput)
-
-        inputHint = TextView(this@MainActivity).apply {
-            text = "只输配对码 → 用上面选中的服务器；粘贴「码@主机:端口」→ 用串里的服务器，并自动记住它"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, 0, 0, dp(10))
-        }
+        inputHint = ui.hint(
+            "只输配对码 → 用上面选中的服务器；粘贴「码@主机:端口」→ 用串里的服务器，并自动记住它",
+        )
         signalingGroup.addView(inputHint)
-        addView(signalingGroup)
+        modeCard.body.addView(signalingGroup)
 
         // ④ 能力说明：本端暂不支持时，这里说清缺什么、这次该用哪个方式（必须能照做）。
-        capabilityNotice = TextView(this@MainActivity).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#D29922"))
-            visibility = View.GONE
-            setPadding(0, dp(4), 0, 0)
-        }
-        addView(capabilityNotice)
+        capabilityNotice = ui.notice("").apply { visibility = View.GONE }
+        modeCard.body.addView(capabilityNotice, ui.matchWrap().apply { topMargin = dp(8) })
 
         // ⑤ 状态区：四个状态词一套口径（未连接 / 连接中 / 已连接 / 失败）。
-        statusText = TextView(this@MainActivity).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(10), 0, 0)
+        statusText = ui.text("", R.dimen.nyc_text_body, R.color.nyc_text_muted).apply {
+            setPadding(0, dp(8), 0, 0)
         }
-        addView(statusText)
-
-        errorText = TextView(this@MainActivity).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#F85149"))
+        modeCard.body.addView(statusText)
+        errorText = ui.text("", R.dimen.nyc_text_body, R.color.nyc_danger).apply {
             visibility = View.GONE
             setPadding(0, dp(4), 0, 0)
         }
-        addView(errorText)
-
-        // 连接进度行（NYCD-160）：从按下按钮到首帧，用户要知道现在卡在哪一级、连的是哪台；
-        // 失败后保留最后一级，与 errorText 一起回答「卡在探测/拨号/会话通道」。
-        // 与上面的四态状态行分工：那行说「处于哪个状态」，这行说「正做到哪一步」。
-        connectStatus = TextView(this@MainActivity).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(4), 0, dp(2))
+        modeCard.body.addView(errorText)
+        connectStatus = ui.text("", R.dimen.nyc_text_body, R.color.nyc_text_muted).apply {
             visibility = View.GONE
+            setPadding(0, dp(4), 0, 0)
         }
-        addView(connectStatus)
+        modeCard.body.addView(connectStatus)
 
-        // ⑥ 每屏只有一个主操作。不可用时它禁用，出路在下面的 altButton 上。
-        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        connectButton = Button(this@MainActivity).apply { text = "连接" }
-        row.addView(connectButton, btnParams())
-        addView(row)
-
-        altButton = TextView(this@MainActivity).apply {
-            textSize = 14f
+        // ⑥ 每屏只有一个主操作。不可用时禁用，出路在下面的 altButton 上。
+        connectButton = ui.button("连接", Ui.Kind.PRIMARY)
+        modeCard.body.addView(connectButton, ui.matchWrap().apply { topMargin = dp(10) })
+        altButton = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_title))
+            setTextColor(ui.color(R.color.nyc_primary))
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#2F81F7"))
-            setPadding(dp(8), dp(12), dp(8), dp(12))
             minHeight = dp(44)
             isClickable = true
             isFocusable = true
@@ -1428,119 +1539,435 @@ class MainActivity : Activity() {
                 plan.alt?.let { switchMode(it.mode) }
             }
         }
-        addView(altButton)
+        modeCard.body.addView(altButton)
+        col.addView(modeCard.root, ui.cardParams())
 
         // ⑦ 详情：pin、端点配置、诊断与「界面预览（模拟）」。默认收起，展开状态跨启动记住。
-        detailRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        detailRow.addView(TextView(this@MainActivity).apply {
-            text = "详情"
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        advancedToggle = TextView(this@MainActivity).apply {
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8B949E"))
-            // 热区 ≥44dp：字形只有几个 dp，点得着靠的是这块最小尺寸（无障碍下限）。
-            minWidth = dp(44)
-            minHeight = dp(44)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { setAdvancedOpen(!advancedOpen) }
-        }
-        detailRow.addView(advancedToggle)
-        addView(detailRow)
-
-        // ---- 详情：能手改的一切都在这儿，默认整块 GONE（不占位）----
-        advancedBox = LinearLayout(this@MainActivity).apply {
+        val detailCard = ui.card()
+        detailSection = ui.collapsible("详情（pin、端点与诊断）", false)
+        advancedBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
-        // 详情的第一行必须能一眼读出「这次用的是哪个方式、连的是哪台」：
-        // 调问题时先要回答的就是这两件，别让人去界面上找选中态。pin 来源紧跟在下一行
-        // （endpointInfo 的「本次身份」就是它）。
-        detailRoute = TextView(this@MainActivity).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, 0, 0, dp(4))
-        }
+        // 详情第一行必须能一眼读出「这次是哪个方式、连的是哪台」：调问题时先回答这两件。
+        detailRoute = ui.hint("")
         advancedBox.addView(detailRoute)
-        endpointInfo = TextView(this@MainActivity).apply {
-            text = "正在读取端点配置…"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, 0, 0, dp(8))
-        }
+        endpointInfo = ui.hint("正在读取端点配置…")
         advancedBox.addView(endpointInfo)
-        // 信令服务器地址/端口/pin 这里**不再有输入框**（NYCD-183）：它们只在服务器列表里改，
-        // 两处都能改同一个值的代价是「改了这处、连的是那处」，而界面上看不出任何异常。
-        // 留下的两个框是「配对码」与会话身份 —— 它们不属于服务器本身。
-        codeInput = labeledInput(advancedBox, "配对码（8 位字母数字，兼容旧 6 位数字）", "ABCD-1234")
-        // 会话通道的身份：留空时先看端点配置的 session_pins，再由 lookup 下发的 pin 兜底，
-        // 两者都没有时**拒绝明文**（见 SessionTransport），不是静默降级。
-        sessionPinInput = labeledInput(
-            advancedBox,
-            "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
-            "来自端点的 session_pins；留空回落到配置，两者都没有则拒绝明文",
-        )
-        // 一键清掉：换被控端之后旧 pin 必然对不上，而让用户去清空一个 64 位 hex 输入框
-        // 是没人会做的事。清完之后由 lookup 下发的 pin 兜底（schema_rev 15）。
-        advancedBox.addView(Button(this@MainActivity).apply {
-            text = "清除会话 pin"
-            isAllCaps = false
-            setOnClickListener { clearSavedSessionPin(notify = true) }
+        // 规格 `nycd-settings-ia-spec.md` §2：连接页详情不再放可编辑项（每个设置只有一个可编辑处）。
+        // 这里只留状态 + 去设置页的入口；配对码仍在连接卡里（那是连接时要填的，不是配置）。
+        sessionPinStatus = ui.hint("会话 pin：—")
+        advancedBox.addView(sessionPinStatus)
+        advancedBox.addView(ui.action("在设置里改会话 pin / 身份") {
+            showPage(AppShell.Page.SETTINGS)
         })
-        // 直连身份的清除入口：pin 变化的错误文案把用户指到这里。
-        // 与「清除会话 pin」分开：那一条属于信令链路，这一条属于直连被控端，
-        // 合在一起清会让用户在修一台的时候顺手把另一台的记录也弄没。
-        advancedBox.addView(Button(this@MainActivity).apply {
-            text = "清除直连身份"
-            isAllCaps = false
-            setOnClickListener { clearDirectIdentities() }
-        })
-        directIdentityInfo = TextView(this@MainActivity).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(4), 0, dp(8))
-        }
+        directIdentityInfo = ui.hint("")
         advancedBox.addView(directIdentityInfo)
         // 模拟预览是联调入口，不是用户要走的路：放进详情，主界面只留一个「连接」。
-        previewButton = Button(this@MainActivity).apply {
-            text = "界面预览（模拟）"
-            isAllCaps = false
-        }
-        advancedBox.addView(previewButton, matchWrap())
-        advancedBox.addView(TextView(this@MainActivity).apply {
-            text = "信令走 TLS 1.3：服务器列表里的 pin 就是这台服务器的身份，对不上就拒绝连接。" +
-                "会话通道缺少身份时**不会**降级为明文"
-            textSize = 12f
-            setTextColor(Color.parseColor("#484F58"))
-            setPadding(0, dp(10), 0, 0)
-        })
-        addView(advancedBox)
+        previewButton = ui.button("界面预览（模拟）", Ui.Kind.SECONDARY)
+        advancedBox.addView(previewButton, ui.matchWrap().apply { topMargin = dp(4) })
+        advancedBox.addView(ui.notice(
+            "信令走 TLS 1.3：服务器列表里的 pin 就是这台服务器的身份，对不上就拒绝连接。" +
+                "会话通道缺少身份时**不会**降级为明文。",
+        ), ui.matchWrap().apply { topMargin = dp(10) })
+        detailSection.body.addView(advancedBox)
+        detailCard.body.addView(detailSection)
+        col.addView(detailCard.root, ui.cardParams())
 
-        // 两个控件都建好之后再落状态：折叠偏好是上次退出时的那一个。
+        // ⑧ 连接日志（可收起）：现场出问题时「刚才那一步做了什么」只能靠这一份。
+        val logCard = ui.card("连接日志", "只在本机内存里")
+        val logBox = ui.logBox("最近记录", false)
+        logBoxes.add(logBox)
+        logCard.body.addView(logBox.view)
+        col.addView(logCard.root, ui.cardParams())
+
+        // 会话页是一整块覆盖层：画面铺满整个主控区（否则全屏无从谈起）。
+        sessionPane = buildSessionPane().apply {
+            visibility = View.GONE
+        }
+        host.addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        host.addView(
+            sessionPane,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         setAdvancedOpen(loadAdvancedOpen(), persist = false)
+        renderDirectHistory()
         renderDirectIdentityInfo()
         renderServerRow()
         renderScreen()
+        return host
     }
 
-    /** 连接方式的一枚分段按钮。点它只改 selectedMode，具体摆什么由 renderScreen() 决定。 */
-    private fun modeChip(mode: ConnectScreen.Mode): TextView = TextView(this).apply {
-        text = mode.label
-        textSize = 15f
-        gravity = Gravity.CENTER
-        setPadding(dp(8), dp(12), dp(8), dp(12))
-        minHeight = dp(44)
-        isClickable = true
-        isFocusable = true
-        background = roundedBox(Color.parseColor("#21262D"))
-        setOnClickListener { switchMode(mode) }
+    /**
+     * 被控端页（规格 §4.2）：page-top → 设备信息 → 连接方式（两段都只解释）→ 本机网络地址 → 日志。
+     *
+     * 本端还不能被控（`ConnectScreen.Capability.ANDROID.controlled*` 都是 false）。这一页因此
+     * 把「不能」摆明白：分段可以切（两种方式的解释不同），但主操作永远禁用，不画假入口。
+     * 也不做媒体授权卡：那是桌面端被控端的开关（NYCD-174），这里没有对应的权限可授。
+     */
+    private fun buildControlledPage(): View {
+        val scroll = ui.page()
+        val col = ui.column(scroll)
+        controlledBadge = ui.pageTop(col, AppShell.Page.CONTROLLED.title)
+
+        val infoCard = ui.card("设备信息", "点击复制")
+        controlledIdentityRow = ui.row("读取中…", "与主控端页看到的是同一个设备 ID")
+        controlledIdentityRow.row.isClickable = true
+        controlledIdentityRow.row.isFocusable = true
+        controlledIdentityRow.row.contentDescription = "本机设备 ID，点击复制"
+        controlledIdentityRow.row.setOnClickListener {
+            val id = deviceIdentity?.deviceId ?: return@setOnClickListener
+            copyText("本机设备 ID", id)
+        }
+        infoCard.body.addView(controlledIdentityRow.row)
+        controlledFingerprintText = ui.hint("指纹：读取中…")
+        infoCard.body.addView(controlledFingerprintText)
+        controlledStatusLine = ui.hint("状态：" + controlledSupportLine + "，下面两种方式都只能看解释。")
+        infoCard.body.addView(controlledStatusLine)
+        col.addView(infoCard.root, ui.cardParams())
+
+        val modeCard = ui.card("连接方式")
+        controlledSegmented = ui.segmented(
+            listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
+        ) { index ->
+            controlledMode = if (index == 0) ConnectScreen.Mode.DIRECT else ConnectScreen.Mode.SIGNALING
+            renderScreen()
+        }
+        modeCard.body.addView(controlledSegmented, ui.matchWrap())
+        controlledNotice = ui.notice("").apply { visibility = View.GONE }
+        modeCard.body.addView(controlledNotice, ui.matchWrap().apply { topMargin = dp(8) })
+
+        controlledDirectGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ui.field(
+            controlledDirectGroup,
+            ConnectScreen.Field.LOCAL_PORT.label,
+            ConnectScreen.Field.LOCAL_PORT.hint,
+        ).apply {
+            isEnabled = false
+            setText("7812")
+        }
+        controlledDirectGroup.addView(ui.hint(
+            "直连被控端要监听本机端口并广播配对码；本端还没有这一段实现，所以这里是只读的。",
+        ))
+        modeCard.body.addView(controlledDirectGroup)
+
+        controlledSignalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlledSignalingGroup.addView(ui.hint("信令服务器：—").also { controlledServerLine = it })
+        controlledSignalingGroup.addView(ui.hint("注册状态：未注册（本端不会向服务器登记自己）。"))
+        modeCard.body.addView(controlledSignalingGroup)
+
+        controlledStartButton = ui.button(
+            ConnectScreen.primaryLabelFor(ConnectScreen.Role.CONTROLLED),
+            Ui.Kind.PRIMARY,
+        ).apply {
+            isEnabled = false
+            alpha = 0.5f
+        }
+        modeCard.body.addView(controlledStartButton, ui.matchWrap().apply { topMargin = dp(10) })
+        modeCard.body.addView(ui.hint(
+            "要用被控端：在 Windows / Linux 桌面端打开「被控端」，再把它的地址、端口与配对码" +
+                "填到这台手机的主控端里。",
+        ))
+        col.addView(modeCard.root, ui.cardParams())
+
+        val netCard = ui.card()
+        val netSection = ui.collapsible("本机网络地址", false)
+        localNetworkText = ui.text("读取中…", R.dimen.nyc_text_small, R.color.nyc_text_muted).apply {
+            typeface = Typeface.MONOSPACE
+        }
+        netSection.body.addView(localNetworkText)
+        netSection.body.addView(ui.hint("把这块地址填到主控端的「被控端地址」里；端口用上面那个监听端口。"))
+        netCard.body.addView(netSection)
+        col.addView(netCard.root, ui.cardParams())
+
+        val logCard = ui.card("连接日志", "只在本机内存里")
+        val logBox = ui.logBox("最近记录", false)
+        logBoxes.add(logBox)
+        logCard.body.addView(logBox.view)
+        col.addView(logCard.root, ui.cardParams())
+        return scroll
+    }
+
+    /** 设置页（规格 §4.4）：设备 / 安全 / 外观与启动 / 关于 四张卡，行与说明来自 [SettingsCatalog]。 */
+    /**
+     * 设置页（`nycd-settings-ia-spec.md`）：被控端 / 主控端 / 信令服务器 / 通用，四张卡、顺序固定。
+     *
+     * 去重是这一页的重点：角色页只做当前动作，配置项都在这里，**每个设置只有一个可编辑处**。
+     * 行与分组的清单来自 [SettingsCatalog]（有断言钉住顺序与"只此一处"），这里只负责摆。
+     */
+    private fun buildSettingsPage(): View {
+        val scroll = ui.page()
+        val col = ui.column(scroll)
+        ui.pageTop(col, AppShell.Page.SETTINGS.title)
+        settingsValues = mutableMapOf()
+
+        fun card(group: SettingsCatalog.Group): Ui.Card {
+            val card = ui.card(group.title)
+            col.addView(card.root, ui.cardParams())
+            return card
+        }
+
+        fun section(card: Ui.Card, title: String) {
+            card.body.addView(
+                ui.text(title, R.dimen.nyc_text_small, R.color.nyc_text_muted).apply {
+                    setTypeface(Typeface.DEFAULT_BOLD)
+                    setPadding(0, dp(12), 0, dp(2))
+                },
+            )
+        }
+
+        // ① 被控端：本端暂不支持，只放配对码与只读说明（不造假入口）。
+        val controlled = card(SettingsCatalog.Group.CONTROLLED)
+        controlled.body.addView(ui.notice(
+            "Android 端目前只能当主控端。配对码由被控端生成并显示，它是唯一进门凭证。",
+        ), ui.matchWrap().apply { setMargins(0, 0, 0, dp(6)) })
+        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_CODE, "本端不生成"))
+        section(controlled, SettingsCatalog.DIRECT)
+        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_DIRECT, "本端未实现"))
+        section(controlled, SettingsCatalog.SIGNALING)
+        controlled.body.addView(settingsRow(SettingsCatalog.CONTROLLED_SIGNALING, "未注册"))
+        controlled.body.addView(ui.action("打开被控端页") { showPage(AppShell.Page.CONTROLLED) })
+
+        // ② 主控端：直连的默认端口与历史连接只在这里（连接页不放配置项）。
+        val controller = card(SettingsCatalog.Group.CONTROLLER)
+        section(controller, SettingsCatalog.DIRECT)
+        controller.body.addView(ui.label("默认端口"))
+        defaultPortField = EditText(this).apply {
+            setText(loadDefaultPort().toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_body))
+            setTextColor(ui.color(R.color.nyc_text))
+            setHintTextColor(ui.color(R.color.nyc_text_weak))
+            isSingleLine = true
+            background = getDrawable(R.drawable.bg_field)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(t: Editable?) {
+                    val value = t?.toString()?.trim()?.toIntOrNull() ?: return
+                    if (value in 1..65535) {
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                            .putInt(KEY_DEFAULT_PORT, value)
+                            .apply()
+                    }
+                }
+            })
+        }
+        controller.body.addView(defaultPortField, ui.matchWrap().apply { bottomMargin = dp(8) })
+        controller.body.addView(ui.hint(SettingsCatalog.item(SettingsCatalog.CONTROLLER_DEFAULT_PORT)?.note ?: ""))
+
+        controller.body.addView(ui.label(SettingsCatalog.item(SettingsCatalog.CONTROLLER_HISTORY)?.title ?: "历史连接"))
+        settingsHistoryHint = ui.hint("")
+        controller.body.addView(settingsHistoryHint)
+        settingsHistoryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controller.body.addView(settingsHistoryBox)
+        controller.body.addView(ui.action("清空历史") {
+            clearDirectIdentities()
+            renderDirectHistory()
+        })
+
+        section(controller, SettingsCatalog.SIGNALING)
+        val serverRow = settingsRow(SettingsCatalog.CONTROLLER_SERVER, "—")
+        serverRow.addView(ui.action("选择…") { showServerPickerDialog() })
+        controller.body.addView(serverRow)
+        controller.body.addView(ui.hint("添加 / 编辑 / 删除在下面的「信令服务器」卡里。"))
+
+        // ③ 信令服务器：全 App 唯一的管理面板。
+        val servers = card(SettingsCatalog.Group.SERVERS)
+        settingsServerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        servers.body.addView(settingsServerBox)
+
+        // ④ 通用
+        val general = card(SettingsCatalog.Group.GENERAL)
+        section(general, SettingsCatalog.STARTUP)
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_STARTUP, "角色选择页"))
+
+        section(general, SettingsCatalog.IDENTITY)
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_FINGERPRINT, "读取中…"))
+        sessionPinInput = ui.field(
+            general.body,
+            "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
+            "来自端点配置；留空则由 lookup 下发的身份兜底",
+        )
+        general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_SESSION_PIN, "清除") {
+            clearSavedSessionPin(notify = true)
+            refreshSettings()
+        })
+        general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_DIRECT, "清除") {
+            clearDirectIdentities()
+            renderDirectHistory()
+        })
+        general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_TOFU, "清除") { clearTofu() })
+
+        section(general, SettingsCatalog.UNLOCK)
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_UNLOCK, "由被控端提供"))
+
+        section(general, SettingsCatalog.LOOK)
+        val orientationRow = settingsRow(SettingsCatalog.GENERAL_ORIENTATION, "—")
+        orientationRow.addView(ui.action("旋转") {
+            rotateOrientation()
+            refreshSettings()
+        })
+        orientationRow.addView(ui.action("锁定") {
+            toggleOrientationLock()
+            refreshSettings()
+        })
+        general.body.addView(orientationRow)
+
+        val wheelBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wheelBox.addView(ui.label(SettingsCatalog.item(SettingsCatalog.GENERAL_WHEEL)?.title ?: "滚轮灵敏度"))
+        settingsWheelLabel = ui.hint("")
+        wheelBox.addView(settingsWheelLabel)
+        settingsWheelBar = SeekBar(this).apply {
+            max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
+                TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
+            progress = ((wheelSensitivity - TouchGestureTracker.MIN_WHEEL_SENSITIVITY) *
+                SENSITIVITY_STEPS_PER_UNIT).toInt()
+            contentDescription = "滚轮灵敏度"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        setWheelSensitivity(
+                            TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
+                                progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
+                        )
+                    }
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        wheelBox.addView(settingsWheelBar)
+        wheelBox.addView(ui.hint(SettingsCatalog.item(SettingsCatalog.GENERAL_WHEEL)?.note ?: ""))
+        general.body.addView(wheelBox)
+
+        section(general, SettingsCatalog.DIAG)
+        val diagRow = settingsRow(SettingsCatalog.GENERAL_DIAG, "—")
+        diagRow.addView(ui.action("切换") {
+            toggleDiag()
+            refreshSettings()
+        })
+        general.body.addView(diagRow)
+
+        section(general, SettingsCatalog.ABOUT)
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_VERSION, appVersion))
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_BUILD, buildType()))
+        general.body.addView(settingsRow(SettingsCatalog.GENERAL_LICENSE, "见仓库根 LICENSE"))
+
+        renderDirectHistory()
+        renderServerRow()
+        refreshSettings()
+        return scroll
+    }
+
+    /** 设置页的一行：标题 + 说明 + 当前值（表里没有的 id 直接报错，漏一行比写错字号更难发现）。 */
+    private fun settingsRow(id: String, initial: String): LinearLayout {
+        val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
+        val row = ui.row(item.title, item.note)
+        val value = ui.text(initial, R.dimen.nyc_text_small, R.color.nyc_text_muted)
+        row.row.addView(
+            value,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(2) },
+        )
+        settingsValues[id] = value
+        return row.row
+    }
+
+    /** 设置页的一个动作行（清除类）：后果写在行下方的说明里，按钮只写动作。 */
+    private fun settingsAction(id: String, actionLabel: String, onClick: () -> Unit): View {
+        val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
+        val row = ui.row(item.title, item.note)
+        row.row.addView(ui.action(actionLabel, danger = true) { onClick() })
+        return row.row
+    }
+
+    /** 顶栏「日志」整页（规格 §4.5）：等宽、可滚动；入口在顶栏右侧。 */
+    private fun buildLogPage(): View {
+        val scroll = ui.page()
+        val col = ui.column(scroll)
+        ui.pageTop(col, AppShell.LOG_TITLE)
+        val card = ui.card("连接日志", "只在本机内存里")
+        val box = ScrollView(this).apply {
+            setBackgroundColor(ui.color(R.color.nyc_log_bg))
+        }
+        fullLogText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
+            setTextColor(ui.color(R.color.nyc_log_ink))
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        box.addView(fullLogText)
+        card.body.addView(
+            box,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)),
+        )
+        card.body.addView(ui.hint(
+            "日志回答「刚才那一步做了什么」：走了哪条路、卡在哪一级、错误原文。它不写 logcat，也不上传。",
+        ))
+        card.body.addView(ui.action("清空日志") {
+            connectLog.clear()
+            refreshLog()
+        }, ui.matchWrap())
+        col.addView(card.root, ui.cardParams())
+        return scroll
+    }
+
+    /** 日志页：顶栏那一颗的落点。它不改变当前角色，只借走页面区域。 */
+    private fun showLogPage() {
+        for (page in listOf(pageRole, pageController, pageControlled, pageSettings)) {
+            page.visibility = View.GONE
+        }
+        pageLog.visibility = View.VISIBLE
+        topBarTitle.text = AppShell.LOG_TITLE
+        for ((page, item) in navItems) {
+            item.isSelected = false
+            navIcons[page]?.setColorFilter(ui.color(R.color.nyc_text_muted), PorterDuff.Mode.SRC_IN)
+            (item.tag as? TextView)?.setTextColor(ui.color(R.color.nyc_text_muted))
+        }
+        refreshLog()
+        renderStatus()
+    }
+
+    /** 切换页面：页面可见性、顶栏标题、导航选中态与状态条都只在这里改。 */
+    private fun showPage(page: AppShell.Page) {
+        if (!::pageHost.isInitialized) return
+        currentPage = page
+        for ((candidate, view) in mapOf(
+            AppShell.Page.ROLE to pageRole,
+            AppShell.Page.CONTROLLER to pageController,
+            AppShell.Page.CONTROLLED to pageControlled,
+            AppShell.Page.SETTINGS to pageSettings,
+        )) {
+            view.visibility = if (candidate == page) View.VISIBLE else View.GONE
+        }
+        pageLog.visibility = View.GONE
+        topBarTitle.text = page.title
+        for ((candidate, item) in navItems) {
+            val on = candidate == page
+            item.isSelected = on
+            navIcons[candidate]?.setColorFilter(
+                ui.color(if (on) R.color.nyc_primary else R.color.nyc_text_muted),
+                PorterDuff.Mode.SRC_IN,
+            )
+            (item.tag as? TextView)?.setTextColor(
+                ui.color(if (on) R.color.nyc_primary else R.color.nyc_text_muted),
+            )
+        }
+        if (page == AppShell.Page.CONTROLLER || page == AppShell.Page.CONTROLLED) renderScreen()
+        if (page == AppShell.Page.SETTINGS) refreshSettings()
+        renderStatus()
     }
 
     /**
@@ -1550,28 +1977,67 @@ class MainActivity : Activity() {
      * 错误提示 [errorText] 永远在外层可见 —— 把它也收进去等于让最该看见的那行字跟着折叠一起消失。
      */
     private var advancedOpen = false
-    private lateinit var advancedToggle: TextView
     private lateinit var advancedBox: LinearLayout
     private lateinit var connectStringInput: EditText
     private lateinit var inputHint: TextView
-    private lateinit var serverButton: TextView
-    private lateinit var serverSaveButton: TextView
     private lateinit var serverNotice: TextView
     /** 被控端那一页上的同一行：它读的是**同一份**列表结论（[renderServerRow]）。 */
     private lateinit var controlledServerLine: TextView
+
+    // ---- ycdesk 页面（规格 §4）用到的控件与状态 ----
+    private lateinit var controllerBadge: Ui.StatusBadge
+    private lateinit var controlledBadge: Ui.StatusBadge
+    private lateinit var deviceIdRow: Ui.RowView
+    private lateinit var fingerprintText: TextView
+    private lateinit var controlledIdentityRow: Ui.RowView
+    private lateinit var controlledFingerprintText: TextView
+    private lateinit var controlledStatusLine: TextView
+    private lateinit var localNetworkText: TextView
+    private lateinit var controlledSegmented: Ui.Segmented
+    private lateinit var controlledNotice: TextView
+    private lateinit var controlledDirectGroup: LinearLayout
+    private lateinit var controlledSignalingGroup: LinearLayout
+    private lateinit var controlledStartButton: TextView
+    private lateinit var settingsServerBox: LinearLayout
+    private lateinit var settingsHistoryBox: LinearLayout
+    private lateinit var settingsHistoryHint: TextView
+    private lateinit var sessionPinStatus: TextView
+    private lateinit var defaultPortField: EditText
+    private lateinit var serverSection: Ui.Collapsible
+    private lateinit var serverListBox: LinearLayout
+
+    /** 本机设备身份（异步读取；[deviceIdentityReason] 在不可用时给一句人话）。 */
+    private var deviceIdentity: DeviceIdentity? = null
+    private var deviceIdentityReason: String = "读取中…"
+
+    /** 连接日志：顶栏「日志」页与连接页的日志盒共用这一份（规格 §3 `log-box`）。 */
+    private val connectLog = ConnectLog()
+    private val logBoxes = ArrayList<Ui.LogBox>()
+    private lateinit var fullLogText: TextView
+
+    /** 设置页每一行的"当前值"视图；刷新只从这里落字（见 [refreshSettings]）。 */
+    private lateinit var settingsValues: MutableMap<String, TextView>
+    private lateinit var settingsWheelLabel: TextView
+    private var settingsWheelBar: SeekBar? = null
+
+    /** 版本号来自构建（gradle 从仓库根 VERSION 推导），状态条右侧就是它。 */
+    private val appVersion: String by lazy {
+        try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "—"
+        } catch (e: Exception) {
+            "—"
+        }
+    }
+
+    /** 被控端在本端的事实（`Capability.ANDROID.controlled*` 都是 false）。 */
+    private val controlledSupportLine: String = "被控端未实现"
 
     private fun loadAdvancedOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         .getBoolean(KEY_ADVANCED_OPEN, false)
 
     private fun setAdvancedOpen(open: Boolean, persist: Boolean = true) {
         advancedOpen = open
-        if (::advancedBox.isInitialized) {
-            advancedBox.visibility = if (open) View.VISIBLE else View.GONE
-        }
-        if (::advancedToggle.isInitialized) {
-            advancedToggle.text = if (open) "详情 ▾" else "详情 ▸"
-            advancedToggle.contentDescription = if (open) "收起详情" else "展开详情"
-        }
+        if (::detailSection.isInitialized) detailSection.setOpen(open)
         if (persist) {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putBoolean(KEY_ADVANCED_OPEN, open)
@@ -3126,6 +3592,7 @@ class MainActivity : Activity() {
         }
         diagInfoBlock?.visibility = if (diagReadout.on) View.VISIBLE else View.GONE
         setDockRowValue(SessionDock.ROW_DIAG, if (diagReadout.on) "开" else "关")
+        refreshSettings()
         setDockRowContentDescription(
             SessionDock.ROW_DIAG,
             "诊断读数：顶上那条调试读数与详情里的连接详情（当前" +
@@ -3428,99 +3895,28 @@ class MainActivity : Activity() {
      * 现在把它说成产品事实：缺什么、这一端能做什么、要用被控端该去哪，并给一条能点的回路。
      * 文案与主控页的能力说明同源（[ConnectScreen]），不另写一套。
      */
-    private fun buildControlledPane(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setBackgroundColor(Color.parseColor("#0D1117"))
-        setPadding(dp(24), dp(24), dp(24), dp(24))
-        addView(TextView(this@MainActivity).apply {
-            text = ConnectScreen.Role.CONTROLLED.label
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#E6EDF3"))
-        })
-        addView(TextView(this@MainActivity).apply {
-            text = ConnectScreen.Role.CONTROLLED.tagline
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(4), 0, dp(16))
-        })
-        val notice = ConnectScreen.plan(
-            ConnectScreen.Role.CONTROLLED,
-            ConnectScreen.Mode.DIRECT,
-            ConnectScreen.Capability.ANDROID,
-        ).notice
-        if (notice != null) {
-            addView(TextView(this@MainActivity).apply {
-                text = notice
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#D29922"))
-                setPadding(0, 0, 0, dp(12))
-            })
-        }
-        addView(TextView(this@MainActivity).apply {
-            text = "要用被控端：在 Windows / Linux 桌面端打开「被控端」，" +
-                "再把它的地址、端口与配对码填到这台手机的主控端里。"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8B949E"))
-        })
-        // 同一份列表、同一份判据（NYCD-183）：本端还不注册到信令服务器，但「现在选的是哪台、
-        // 它有没有身份」在这两页必须是同一个答案，否则用户切一下页面就看到两套说法。
-        controlledServerLine = TextView(this@MainActivity).apply {
-            text = "信令服务器：—"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(12), 0, 0)
-        }
-        addView(controlledServerLine)
-        addView(TextView(this@MainActivity).apply {
-            text = "回到主控端"
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#2F81F7"))
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            minHeight = dp(44)
-            isClickable = true
-            isFocusable = true
-            background = roundedBox(Color.parseColor("#161B22"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(16), 0, 0) }
-            setOnClickListener { showRole(ConnectScreen.Role.CONTROLLER) }
-        })
-    }
-
+    /** 带标签的输入框（服务器表单、详情里的框）：与 `ui.field` 同一套令牌，对话框里也是浅色。 */
     private fun labeledInput(parent: LinearLayout, label: String, hint: String): EditText {
         parent.addView(TextView(this).apply {
             text = label
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
+            setTextColor(ui.color(R.color.nyc_text_muted))
         })
         return EditText(this).apply {
             this.hint = hint
-            setTextColor(Color.parseColor("#E6EDF3"))
-            setHintTextColor(Color.parseColor("#484F58"))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_body))
+            setTextColor(ui.color(R.color.nyc_text))
+            setHintTextColor(ui.color(R.color.nyc_text_weak))
             isSingleLine = true
-            background = roundedBox(Color.parseColor("#0D1117"))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = getDrawable(R.drawable.bg_field)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            minHeight = dp(38)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(4), 0, dp(12)) }
+            ).apply { setMargins(0, dp(2), 0, dp(10)) }
             parent.addView(this)
         }
     }
-
-    private fun btnParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
-        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-    )
-
-    private fun matchWrap(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    )
 
     private fun roundedBox(color: Int): android.graphics.drawable.Drawable =
         android.graphics.drawable.GradientDrawable().apply {
@@ -3852,7 +4248,7 @@ class MainActivity : Activity() {
 
     private fun wireEvents() {
         // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 showRole/switchMode）。
-        listOf(connectStringInput, codeInput).forEach { field ->
+        listOf(connectStringInput).forEach { field ->
             field.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -4142,6 +4538,10 @@ class MainActivity : Activity() {
 
         /// 滚轮灵敏度（Float，0.5–3.0）。
         const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
+
+        /** 主控端直连的默认端口（设置 → 主控端 → 默认端口）。 */
+        const val KEY_DEFAULT_PORT = "default_port"
+        const val DEFAULT_DIRECT_PORT = 7812
 
         /// 特殊键一行几颗：十个挤一行时每颗只有 33dp，手指点不准（48dp 是下限）。
         const val KEY_PER_ROW = 5
@@ -4571,8 +4971,8 @@ class MainActivity : Activity() {
             showError(it)
             return
         }
+        // `parse` 在输入为空或缺码时直接抛 FormatException，所以这里拿到的码一定是规范化过的。
         val code = parsed.code
-            ?: ConnectCode.normalize(codeInput.text.toString()).takeIf { it.isNotEmpty() }
         if (code == null) {
             showError("请输入配对码：${ConnectCode.expectedForm()}")
             return
@@ -4581,8 +4981,6 @@ class MainActivity : Activity() {
             showError("配对码格式不对（${ConnectCode.display(code)}）：${ConnectCode.expectedForm()}")
             return
         }
-        // 写回高级区的配对码：它是**规范化后**的值，与服务端/宿主存的形式一致（方案 §3）。
-        if (codeInput.text.toString() != code) codeInput.setText(code)
 
         if (simulated) {
             // 模拟预览也要有地址可显示：没有配置就明确报错，绝不静默用一个内置局域网地址顶替。
@@ -4681,25 +5079,102 @@ class MainActivity : Activity() {
      * 旧版本只显示当前这台（多台只在对话框里），于是用户看到「只有一个服务器」——
      * 界面从没告诉他还有别的。数量与入口必须在同一行里，不用点开才知道。
      */
+    /**
+     * 服务器两处渲染，同一份数据：
+     *   - 主控页 = **选择器**（只切当前那台，外加去设置页的入口）；
+     *   - 设置 → 信令服务器 = **唯一的管理面板**（选择/编辑/删除/添加）。
+     *
+     * 管理动作只能在一处：两处都能删同一台时，删完的那一处看见的是新列表、另一处还是旧行，
+     * 而界面上没有任何提示说"你改的是同一份数据"。
+     */
     private fun renderServerRow() {
-        if (!::serverButton.isInitialized) return
         val model = ServerListModel.build(
             serverBook,
             suggestedServer(),
             pinFor = ::identityPin,
             now = System.currentTimeMillis(),
         )
-        serverButton.text = model.header
-        serverButton.contentDescription = "服务器：${model.header}，已保存 ${model.count} 台"
-        if (::serverSaveButton.isInitialized) {
-            // 只有「当前生效的是建议值、且它还没入库」才给这颗按钮：已经存过就没什么可保存的。
-            val canSave = model.items.any { it.canSaveSuggested && it.isCurrent }
-            serverSaveButton.visibility = if (canSave) View.VISIBLE else View.GONE
+        if (::serverSection.isInitialized) {
+            serverSection.setTitle(ConnectScreen.Field.SERVER.label + " · " + model.header)
+            serverListBox.removeAllViews()
+            if (model.items.isEmpty()) {
+                serverListBox.addView(ui.emptyLine(ServerListModel.EMPTY_TEXT))
+            } else {
+                if (model.items.any { !it.canSelect }) {
+                    serverListBox.addView(ui.hint(ServerListModel.PIN_MISSING_REFUSAL))
+                }
+                for (row in model.items) serverListBox.addView(serverSelectorRow(row))
+            }
+            serverListBox.addView(ui.action("管理服务器…（设置）") { showPage(AppShell.Page.SETTINGS) })
+        }
+        if (::settingsServerBox.isInitialized) {
+            settingsServerBox.removeAllViews()
+            if (model.items.isEmpty()) {
+                settingsServerBox.addView(ui.emptyLine(ServerListModel.EMPTY_TEXT))
+            } else {
+                for (row in model.items) settingsServerBox.addView(serverListRow(row))
+            }
+            settingsServerBox.addView(ui.action(ServerListModel.ADD_TEXT) {
+                showServerFormDialog(editAddr = null)
+            })
         }
         // 被控端那一页读的是**同一份**结论：列表与判据只有一份，换页面不该换一套说法。
         if (::controlledServerLine.isInitialized) {
-            controlledServerLine.text = model.header
+            controlledServerLine.text = "信令服务器：" + model.header
         }
+        refreshSettings()
+    }
+
+    /** 主控页的选择器一行：只看当前是谁、能不能选；编辑/删除在设置里。 */
+    private fun serverSelectorRow(row: ServerListModel.Row): View {
+        val line = ui.row(if (row.isCurrent) "✓ " + row.title else row.title, row.subtitle)
+        if (!row.canSelect) line.subtitle.setTextColor(ui.color(R.color.nyc_warning))
+        if (row.isCurrent) {
+            line.row.addView(ui.text("使用中", R.dimen.nyc_text_small, R.color.nyc_success))
+        } else {
+            line.row.addView(ui.action("选择") { pickServer(row) })
+        }
+        line.row.setOnClickListener { pickServer(row) }
+        return line.row
+    }
+
+    private fun pickServer(row: ServerListModel.Row) {
+        if (row.isCurrent) return
+        val refusal = ServerListModel.refusal(row.canSelect)
+        if (refusal != null) {
+            Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
+            return
+        }
+        selectServer(ServerBook.select(serverBook, row.addr), persist = true)
+    }
+
+    /** 设置 → 主控端 → 信令服务器「选择…」：只有选择动作的弹层（管理面板在下面那张卡）。 */
+    private fun showServerPickerDialog() {
+        val model = ServerListModel.build(
+            serverBook,
+            suggestedServer(),
+            pinFor = ::identityPin,
+            now = System.currentTimeMillis(),
+        )
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        lateinit var dialog: AlertDialog
+        for (row in model.items) {
+            val line = serverSelectorRow(row)
+            line.setOnClickListener {
+                pickServer(row)
+                dialog.dismiss()
+            }
+            list.addView(line, ui.matchWrap())
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("选择信令服务器")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
     }
 
     /** 选中之后的界面收尾：列表行、被控端那一行都跟着刷。 */
@@ -4727,20 +5202,18 @@ class MainActivity : Activity() {
             persist = true,
         )
         showServerNotice("已保存：${suggested.addr}")
+        note("已保存服务器 ${suggested.addr}")
     }
 
     /**
      * 删除一行：**先问一句**。删掉的是一台服务器的地址与身份，而这一行本身不解释后果；
      * 「已连接的会话不受影响」这句必须写出来，否则用户会以为删了就断线。
      */
-    private fun confirmDeleteServer(addr: String, dismiss: () -> Unit) {
+    private fun confirmDeleteServer(addr: String) {
         AlertDialog.Builder(this)
             .setTitle("删除 $addr？")
             .setMessage("删除后这台不再出现在列表里，已连接的会话不受影响。")
-            .setPositiveButton("删除") { _, _ ->
-                dismiss()
-                deleteServer(addr)
-            }
+            .setPositiveButton("删除") { _, _ -> deleteServer(addr) }
             .setNegativeButton("取消", null)
             .show()
     }
@@ -4749,149 +5222,55 @@ class MainActivity : Activity() {
         selectServer(ServerBook.remove(serverBook, addr), persist = true)
         val next = serverBook.selectedServer()?.addr ?: suggestedServer()?.addr
         showServerNotice("已删除 $addr；当前：${next ?: "没有可用的服务器"}")
+        note("删除服务器 $addr；当前：${next ?: "没有可用的服务器"}")
     }
 
     private fun editServer(from: String, next: ServerBook.Entry) {
         selectServer(ServerBook.edit(serverBook, from, next), persist = true)
         showServerNotice("已保存：${next.addr}")
-    }
-
-    /**
-     * 服务器列表：每台一行（名称 / 地址 + 身份状态 / 多久以前用过），行内「选择 · 编辑 · 删除」；
-     * 建议值没入库时单独一行带「保存这台」。
-     *
-     * 每行的动作必须在这一行上，否则用户得先选中它（于是改了「当前用的那台」）才能删掉它。
-     */
-    private fun showServerDialog() {
-        val model = ServerListModel.build(
-            serverBook,
-            suggestedServer(),
-            pinFor = ::identityPin,
-            now = System.currentTimeMillis(),
-        )
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        lateinit var dialog: AlertDialog
-        for (row in model.items) {
-            list.addView(serverListRow(row) { dialog }, matchWrap())
-        }
-        list.addView(dialogActionRow(ServerListModel.ADD_TEXT) {
-            dialog.dismiss()
-            showServerFormDialog(editAddr = null)
-        }, matchWrap())
-        dialog = AlertDialog.Builder(this)
-            .setTitle("服务器（已保存 ${model.count} 台）")
-            .setView(ScrollView(this).apply { addView(list) })
-            .setNegativeButton("关闭", null)
-            .create()
-        dialog.show()
+        note("已保存服务器 ${next.addr}")
     }
 
     /** 列表里的一行：左边是名称与「地址 · 身份 · 什么时候用过」，右边是这一行自己的动作。 */
-    private fun serverListRow(row: ServerListModel.Row, dialog: () -> AlertDialog): View {
-        val line = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(TextView(this).apply {
-            text = if (row.isCurrent) "✓ ${row.title}" else row.title
-            textSize = 15f
-            setTextColor(Color.parseColor(if (row.isCurrent) "#58A6FF" else "#E6EDF3"))
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        texts.addView(TextView(this).apply {
-            text = row.subtitle
-            textSize = 12f
-            // 缺 pin 的那一行用告警色：它就在"不能选"的那一侧，颜色必须与「能选」区分开。
-            setTextColor(Color.parseColor(if (row.canSelect) "#8B949E" else "#D29922"))
-        })
-        line.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    private fun serverListRow(row: ServerListModel.Row): View {
+        val line = ui.row(if (row.isCurrent) "✓ " + row.title else row.title, row.subtitle)
+        // 缺 pin 的那一行用告警色：它就在「不能选」的那一侧，颜色必须与「能选」区分开。
+        if (!row.canSelect) line.subtitle.setTextColor(ui.color(R.color.nyc_warning))
+
         if (row.canSaveSuggested) {
-            line.addView(rowAction(ServerListModel.SAVE_TEXT, "#3FB950") {
-                saveSuggestedServer()
-                dialog().dismiss()
-            })
+            line.row.addView(ui.action(ServerListModel.SAVE_TEXT) { saveSuggestedServer() })
         }
         when {
-            row.isCurrent && !row.canSaveSuggested -> line.addView(rowStatus("使用中"))
-            row.canSelect -> line.addView(rowAction("选择") {
+            row.isCurrent && !row.canSaveSuggested -> line.row.addView(
+                ui.text("使用中", R.dimen.nyc_text_small, R.color.nyc_success),
+            )
+            row.canSelect && !row.isCurrent -> line.row.addView(ui.action("选择") {
                 selectServer(ServerBook.select(serverBook, row.addr), persist = true)
-                dialog().dismiss()
             })
         }
         if (row.canEdit) {
-            line.addView(rowAction(ServerListModel.EDIT_TEXT) {
-                dialog().dismiss()
+            line.row.addView(ui.action(ServerListModel.EDIT_TEXT) {
                 showServerFormDialog(editAddr = row.addr)
             })
         }
         if (row.canDelete) {
-            line.addView(rowAction(ServerListModel.DELETE_TEXT, "#F85149") {
-                confirmDeleteServer(row.addr) { dialog().dismiss() }
+            line.row.addView(ui.action(ServerListModel.DELETE_TEXT, danger = true) {
+                confirmDeleteServer(row.addr)
             })
         }
-        // 点整行 = 选择。没有 pin 的那一行点了不选：给一句为什么，并把弹层留着让他去编辑。
+        // 点整行 = 选择。没有 pin 的那一行点了不选：给一句为什么，指到「编辑」去补 pin。
         if (row.canDelete) {
-            line.setOnClickListener {
+            line.row.setOnClickListener {
+                if (row.isCurrent) return@setOnClickListener
                 val refusal = ServerListModel.refusal(row.canSelect)
                 if (refusal != null) {
                     Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
                 selectServer(ServerBook.select(serverBook, row.addr), persist = true)
-                dialog().dismiss()
             }
         }
-        return line
-    }
-
-    /** 当前项那一格：不可点，只是告诉用户「现在用的就是这台」。 */
-    private fun rowStatus(label: String): TextView = TextView(this).apply {
-        text = label
-        textSize = 12f
-        setTextColor(Color.parseColor("#3FB950"))
-        background = roundedBox(Color.parseColor("#21262D"))
-        setPadding(dp(8), dp(6), dp(8), dp(6))
-        minHeight = dp(36)
-        gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(6) }
-    }
-
-    private fun rowAction(
-        label: String,
-        accent: String = "#E6EDF3",
-        onClick: () -> Unit,
-    ): TextView = TextView(this).apply {
-        text = label
-        textSize = 12f
-        setTextColor(Color.parseColor(accent))
-        setPadding(dp(8), dp(6), dp(8), dp(6))
-        background = roundedBox(Color.parseColor("#21262D"))
-        isClickable = true
-        isFocusable = true
-        minHeight = dp(36)
-        gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(6) }
-        setOnClickListener { onClick() }
-    }
-
-    private fun dialogActionRow(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = label
-        textSize = 14f
-        setTextColor(Color.parseColor("#58A6FF"))
-        setPadding(dp(8), dp(14), dp(8), dp(14))
-        isClickable = true
-        isFocusable = true
-        setOnClickListener { onClick() }
+        return line.row
     }
 
     /** 添加/编辑对话框里的三个框 + 一行就地报错。 */
@@ -4917,7 +5296,7 @@ class MainActivity : Activity() {
         pin.setText(existing?.pin.orEmpty())
         val error = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#F85149"))
+            setTextColor(ui.color(R.color.nyc_danger))
             visibility = View.GONE
             setPadding(0, 0, 0, dp(8))
         }
@@ -4931,7 +5310,7 @@ class MainActivity : Activity() {
                 text = "身份状态：${ServerListModel.pinState(identity != null)}" +
                     if (fromManifest) "（来自签名 manifest）" else ""
                 textSize = 12f
-                setTextColor(Color.parseColor("#8B949E"))
+                setTextColor(ui.color(R.color.nyc_text_muted))
                 setPadding(0, 0, 0, dp(8))
             })
         }
@@ -5104,6 +5483,7 @@ class MainActivity : Activity() {
     private fun setConnectStage(stage: ConnectStage, target: String? = null) {
         connectStage = stage
         val line = ConnectProgress.progress(stage, target)
+        note("连接阶段：" + line)
         runOnUiThread {
             if (!::connectStatus.isInitialized || !busy) return@runOnUiThread
             connectStatus.text = line
@@ -5129,6 +5509,7 @@ class MainActivity : Activity() {
     private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust) {
         val attemptIndex = realConnectAttempts++
         busy = true
+        note("开始连接 " + host + ":" + port + "（第 " + (attemptIndex + 1) + " 次）")
         errorText.visibility = View.GONE
         connectStage = ConnectStage.PREPARE
         connectStatus.text = ConnectProgress.progress(ConnectStage.PREPARE, null)
@@ -5638,7 +6019,6 @@ class MainActivity : Activity() {
         connectStatus.visibility = View.GONE
         // 会话已经在线：保活服务保持运行（从握手阶段就在跑），这里只把状态记进状态机。
         applyEffects(lifecycle.sessionReady())
-        connectPane.visibility = View.GONE
         enterSessionUi()
         val rtt = ping?.let { (it.serverAtMs - it.sentAtMs).coerceAtLeast(0) }
         // SRP 的结果优先取这条会话自己报的（直连用这个），其次才是全局那一位（信令路径）。
@@ -6545,6 +6925,7 @@ class MainActivity : Activity() {
      * 因故没转（例如已经在这一极），读数也必须立刻反映他按到了什么。
      */
     private fun refreshOrientationLabels() {
+        refreshSettings()
         setDockRowValue(SessionDock.ROW_ROTATE, orientationState.rotateLabel)
         setDockRowContentDescription(
             SessionDock.ROW_ROTATE,
@@ -6602,6 +6983,7 @@ class MainActivity : Activity() {
                 SENSITIVITY_STEPS_PER_UNIT).toInt()
             if (sensitivityBar.progress != progress) sensitivityBar.progress = progress
         }
+        refreshSettings()
         if (persist) {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putFloat(KEY_WHEEL_SENSITIVITY, wheelSensitivity)
@@ -6755,7 +7137,6 @@ class MainActivity : Activity() {
 
     private fun enterSimulatedSession(host: String, port: Int) {
         connected = true
-        connectPane.visibility = View.GONE
         enterSessionUi()
         sessionMeta.text = "$host:$port · 界面预览（模拟，未建立连接）· TLS 未协商 · pin 未校验"
         videoPlaceholder.text = "模拟画面占位（未建立真实连接）"
@@ -7221,7 +7602,6 @@ class MainActivity : Activity() {
         updateVideoPlaceholder()
         videoStats.visibility = View.GONE
         videoStats.text = ""
-        connectPane.visibility = View.VISIBLE
         sessionPane.visibility = View.GONE
         exitSessionUi()
         coordReadout.text = "坐标：—  ·  状态：未捕获"
@@ -7364,6 +7744,7 @@ class MainActivity : Activity() {
     private fun showError(message: String) {
         errorText.text = message
         errorText.visibility = View.VISIBLE
+        note("失败：" + message)
     }
 
     /**
@@ -7377,8 +7758,9 @@ class MainActivity : Activity() {
      * 退出时**必须全部反向恢复**：不恢复的话，退出会话后通知栏、返回键都摸不到。
      */
     private fun enterSessionUi() {
-        headerBar.visibility = View.GONE
-        tabBar.visibility = View.GONE
+        topBar.visibility = View.GONE
+        bottomNav.visibility = View.GONE
+        statusBar.visibility = View.GONE
         sessionPane.visibility = View.VISIBLE
         applyImmersive(true)
         // 还要再补两次：这一刻顶层 DecorView 往往还没附着/测量完，第一次 hide() 会被系统
@@ -7396,8 +7778,9 @@ class MainActivity : Activity() {
         // 标识只对「这一次会话」成立：会话结束就撤掉，下一次重新判定。
         sessionBadge = null
         if (::unencryptedBadge.isInitialized) unencryptedBadge.visibility = View.GONE
-        headerBar.visibility = View.VISIBLE
-        tabBar.visibility = View.VISIBLE
+        topBar.visibility = View.VISIBLE
+        bottomNav.visibility = View.VISIBLE
+        statusBar.visibility = View.VISIBLE
         applyImmersive(false)
         // 面板一律收起：会话结束了还开着输入区或详情，用户不知道该从哪下手。
         // 诊断读数与鼠标面板的位置仍然记住（它们跨会话有意义）。
@@ -7529,14 +7912,15 @@ class MainActivity : Activity() {
     }
 
     /** 切角色。界面只记「现在选了谁」，具体摆什么由 [renderScreen] 按 [ConnectScreen.plan] 决定。 */
+    /**
+     * 切角色：在新骨架里角色由页面表达（主控端页 / 被控端页），所以这就是一次切页。
+     *
+     * 保留这个入口是因为自动化与 intent 预填只认识「角色」，不该逼它们记页面枚举。
+     */
     private fun showRole(role: ConnectScreen.Role) {
-        if (selectedRole == role) return
-        selectedRole = role
-        // 换角色等于换了一整屏：上一个角色留下的失败提示不该跟着过来。
-        errorText.visibility = View.GONE
-        Log.i("NYCDESK", "role=" + role.name)
-        renderScreen()
-        renderState()
+        showPage(
+            if (role == ConnectScreen.Role.CONTROLLED) AppShell.Page.CONTROLLED else AppShell.Page.CONTROLLER,
+        )
     }
 
     /** 切连接方式。两个方式看到的是两套字段，切换时不需要保住另一套的输入。 */
@@ -7555,34 +7939,20 @@ class MainActivity : Activity() {
      * 判断全部交给 [ConnectScreen.plan]（纯 Kotlin，有表驱动单测）；这里只执行它的结论。
      * 为什么不在界面代码里再写一遍 if：三端要同一套结构，判断散在界面里就必然各自漂移。
      */
+    /**
+     * 按「方式」摆主控页的控件。
+     *
+     * 判断全部交给 [ConnectScreen.plan]（纯 Kotlin，有表驱动单测）；这里只执行它的结论。
+     * 被控端那一页也在这里刷，因为它同样要按「方式」解释「为什么这一种也不行」。
+     */
     private fun renderScreen() {
-        val plan = ConnectScreen.plan(selectedRole, selectedMode, ConnectScreen.Capability.ANDROID)
-        val active = Color.parseColor("#2F81F7")
-        val inactive = Color.parseColor("#21262D")
-        val inkActive = Color.parseColor("#E6EDF3")
-        val inkIdle = Color.parseColor("#8B949E")
-
-        if (::controllerPane.isInitialized) {
-            controllerPane.visibility =
-                if (plan.role == ConnectScreen.Role.CONTROLLER) View.VISIBLE else View.GONE
-            controlledPane.visibility =
-                if (plan.role == ConnectScreen.Role.CONTROLLER) View.GONE else View.VISIBLE
-        }
-        for (role in ConnectScreen.Role.entries) {
-            val card = roleCards[role] ?: continue
-            val on = role == plan.role
-            card.background = roundedBox(if (on) active else inactive)
-            (card.getChildAt(0) as? TextView)?.setTextColor(if (on) inkActive else inkIdle)
-            (card.getChildAt(1) as? TextView)?.setTextColor(Color.parseColor("#8B949E"))
-        }
-
-        // 方式：选中态用蓝色描出来，未选中保持灰底 —— 与角色卡片同一套视觉语言。
-        modeDirect.background = roundedBox(if (plan.mode == ConnectScreen.Mode.DIRECT) active else inactive)
-        modeSignaling.background = roundedBox(if (plan.mode == ConnectScreen.Mode.SIGNALING) active else inactive)
-        modeDirect.setTextColor(if (plan.mode == ConnectScreen.Mode.DIRECT) inkActive else inkIdle)
-        modeSignaling.setTextColor(if (plan.mode == ConnectScreen.Mode.SIGNALING) inkActive else inkIdle)
+        val plan = ConnectScreen.plan(
+            ConnectScreen.Role.CONTROLLER,
+            selectedMode,
+            ConnectScreen.Capability.ANDROID,
+        )
+        modeSegmented.select(if (plan.mode == ConnectScreen.Mode.DIRECT) 0 else 1)
         modeTagline.text = plan.mode.tagline
-
         directGroup.visibility =
             if (plan.mode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
         signalingGroup.visibility =
@@ -7609,11 +7979,32 @@ class MainActivity : Activity() {
         if (!plan.details) {
             // 不可用的方式不给详情：那里只有 pin 与诊断，与「这一模式怎么连」无关。
             setAdvancedOpen(false, persist = false)
-            detailRow.visibility = View.GONE
+            detailSection.visibility = View.GONE
         } else {
-            detailRow.visibility = View.VISIBLE
+            detailSection.visibility = View.VISIBLE
             setAdvancedOpen(advancedOpen, persist = false)
         }
+
+        if (::controlledSegmented.isInitialized) {
+            val controlledPlan = ConnectScreen.plan(
+                ConnectScreen.Role.CONTROLLED,
+                controlledMode,
+                ConnectScreen.Capability.ANDROID,
+            )
+            controlledSegmented.select(if (controlledMode == ConnectScreen.Mode.DIRECT) 0 else 1)
+            controlledNotice.text = controlledPlan.notice ?: ""
+            controlledNotice.visibility =
+                if (controlledPlan.notice == null) View.GONE else View.VISIBLE
+            controlledDirectGroup.visibility =
+                if (controlledMode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
+            controlledSignalingGroup.visibility =
+                if (controlledMode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
+            controlledStartButton.text = controlledPlan.primaryLabel
+            // 本端被控端未实现：这一颗永远不可点，文案也直说（不画能按的假入口）。
+            controlledStartButton.isEnabled = false
+        }
+        // 详情里的会话 pin 状态、设置页的当前值都从同一份状态推：切页时一起刷，不留旧字。
+        refreshSettings()
         renderStatus()
     }
 
@@ -7630,27 +8021,207 @@ class MainActivity : Activity() {
                     ConnectScreen.Phase.IDLE
                 }
         }
-        statusText.text = ConnectScreen.statusLine(phase)
-        statusText.setTextColor(
-            Color.parseColor(
-                when (phase) {
-                    ConnectScreen.Phase.IDLE -> "#8B949E"
-                    ConnectScreen.Phase.CONNECTING -> "#2F81F7"
-                    ConnectScreen.Phase.CONNECTED -> "#3FB950"
-                    ConnectScreen.Phase.FAILED -> "#F85149"
-                },
-            ),
-        )
+        val tone = AppShell.toneFor(phase)
+        if (::statusText.isInitialized) {
+            statusText.text = ConnectScreen.statusLine(phase)
+            statusText.setTextColor(toneColor(tone))
+        }
+        if (::statusLeft.isInitialized) {
+            statusLeft.text = phase.label
+            statusLeft.setTextColor(toneColor(tone))
+        }
+        if (::statusMiddle.isInitialized) statusMiddle.text = controlledSupportLine
+        if (::statusRight.isInitialized) statusRight.text = appVersion
+        if (::topBadge.isInitialized) topBadge.show(AppShell.badgeLabel(phase), tone)
+        if (::controllerBadge.isInitialized) controllerBadge.show(AppShell.badgeLabel(phase), tone)
+        if (::controlledBadge.isInitialized) {
+            controlledBadge.show("未实现", AppShell.Tone.NEUTRAL)
+        }
     }
 
+    /** 语气 → 颜色令牌。徽标、状态条、卡片状态行共用这一处映射。 */
+    private fun toneColor(tone: AppShell.Tone): Int = ui.color(
+        when (tone) {
+            AppShell.Tone.NEUTRAL -> R.color.nyc_text_muted
+            AppShell.Tone.PRIMARY -> R.color.nyc_primary
+            AppShell.Tone.SUCCESS -> R.color.nyc_success
+            AppShell.Tone.DANGER -> R.color.nyc_danger
+        },
+    )
+
     private fun renderState() {
-        previewButton.isEnabled = !busy && !connected
+        if (::previewButton.isInitialized) previewButton.isEnabled = !busy && !connected
         renderScreen()
         // 断线后仍停在会话页（浮层给出原因与出口）：不能因为 connected=false 就把人踢回
         // 连接页，那样「画面突然消失」正是这次要修的那类体验。
-        if (!connected && lifecycle.phase != SessionLifecycle.Phase.DROPPED) {
-            connectPane.visibility = View.VISIBLE
+        if (!connected && lifecycle.phase != SessionLifecycle.Phase.DROPPED &&
+            ::sessionPane.isInitialized
+        ) {
             sessionPane.visibility = View.GONE
         }
+    }
+
+    // ---------- ycdesk 页面用到的数据装配 ----------
+
+    /** 日志的一行：连接路径、失败原文、设置动作都走这里，界面只按 [ConnectLog] 的结论落字。 */
+    private fun note(line: String) {
+        val add = {
+            connectLog.add(line)
+            refreshLog()
+        }
+        // 连接线程也会写日志（阶段、握手失败），界面只能在主线程落字。
+        if (Looper.myLooper() == Looper.getMainLooper()) add() else runOnUiThread(add)
+    }
+
+    private fun refreshLog() {
+        val text = connectLog.text()
+        for (box in logBoxes) box.setText(text)
+        if (::fullLogText.isInitialized) fullLogText.text = text
+    }
+
+    /** 设置页的当前值：只读状态，不改变任何东西（见 [SettingsCatalog]）。 */
+    private fun refreshSettings() {
+        if (!::settingsValues.isInitialized) return
+        val id = deviceIdentity
+        settingsValues[SettingsCatalog.GENERAL_FINGERPRINT]?.text =
+            (id?.deviceId ?: deviceIdentityReason) + " · " + (id?.shortFingerprint ?: "—")
+        settingsValues[SettingsCatalog.CONTROLLER_SERVER]?.text = currentServer()?.addr ?: "未选择"
+        settingsValues[SettingsCatalog.GENERAL_ORIENTATION]?.text =
+            orientationState.rotateLabel + " · " + orientationState.lockLabel(currentDirection())
+        settingsValues[SettingsCatalog.GENERAL_WHEEL]?.text =
+            String.format(Locale.US, "%.2f×", wheelSensitivity)
+        settingsValues[SettingsCatalog.GENERAL_DIAG]?.text = if (diagReadout.on) "开" else "关"
+        settingsValues[SettingsCatalog.GENERAL_VERSION]?.text = appVersion
+        settingsValues[SettingsCatalog.GENERAL_BUILD]?.text = buildType()
+        if (::settingsWheelLabel.isInitialized) {
+            settingsWheelLabel.text = String.format(Locale.US, "当前 %.2f×", wheelSensitivity)
+        }
+        if (::settingsHistoryHint.isInitialized) {
+            val count = directPins.size()
+            settingsHistoryHint.text =
+                if (count == 0) "还没有连过任何被控端。" else "已记住 " + count + " 台"
+        }
+        if (::sessionPinStatus.isInitialized) {
+            val typed = sessionPinInput.text.toString().trim()
+            sessionPinStatus.text = "会话 pin：" + if (typed.isEmpty()) "未填写（回落到配置）" else "已填写"
+        }
+    }
+
+    /** debug / release：AGP 8 默认不生成 BuildConfig，所以读 applicationInfo 的 debuggable 位。 */
+    private fun buildType(): String =
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            "debug"
+        } else {
+            "release"
+        }
+
+    /** 主控端直连的默认端口（设置 → 主控端 → 默认端口）。 */
+    private fun loadDefaultPort(): Int = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .getInt(KEY_DEFAULT_PORT, DEFAULT_DIRECT_PORT)
+
+    /** 设备身份在后台线程读：首次会生成 P-256 密钥，不该拿它卡首帧。 */
+    private fun loadDeviceIdentity() {
+        Thread {
+            val state = try {
+                KeystoreIdentityProvider().loadOrCreate()
+            } catch (e: Exception) {
+                IdentityState.Absent(e.javaClass.simpleName + ": " + (e.message ?: "无详情"))
+            }
+            runOnUiThread {
+                when (state) {
+                    is IdentityState.Ready -> {
+                        deviceIdentity = state.identity
+                        deviceIdentityReason = "不可用"
+                    }
+                    is IdentityState.Absent -> {
+                        deviceIdentity = null
+                        deviceIdentityReason = "不可用：" + state.reason
+                    }
+                }
+                applyDeviceIdentity()
+            }
+        }.start()
+    }
+
+    private fun applyDeviceIdentity() {
+        val id = deviceIdentity
+        val label = id?.deviceId ?: deviceIdentityReason
+        val fingerprint = "指纹：" + (id?.fingerprintHex ?: deviceIdentityReason)
+        if (::deviceIdRow.isInitialized) deviceIdRow.title.text = label
+        if (::fingerprintText.isInitialized) fingerprintText.text = fingerprint
+        if (::controlledIdentityRow.isInitialized) controlledIdentityRow.title.text = label
+        if (::controlledFingerprintText.isInitialized) controlledFingerprintText.text = fingerprint
+        refreshSettings()
+    }
+
+    /** 本机网络地址：被控端页折叠区里的那一行（IPv4、非回环、网卡已启用）。 */
+    private fun loadLocalAddresses() {
+        Thread {
+            val entries = try {
+                NetworkInterface.getNetworkInterfaces().toList().flatMap { iface ->
+                    iface.inetAddresses.toList().mapNotNull { addr ->
+                        val host = addr.hostAddress ?: return@mapNotNull null
+                        if (LocalAddresses.usable(iface.name, host, iface.isUp, addr.isLoopbackAddress)) {
+                            LocalAddresses.Entry(iface.name, host)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (::localNetworkText.isInitialized) {
+                    localNetworkText.text = LocalAddresses.format(entries)
+                }
+            }
+        }.start()
+    }
+
+    /** 直连历史（设置 → 主控端 → 直连）：记住的地址 + 「填入」动作。 */
+    private fun renderDirectHistory() {
+        if (!::settingsHistoryBox.isInitialized) return
+        settingsHistoryBox.removeAllViews()
+        val addresses = directPins.addresses().sorted()
+        if (::settingsHistoryHint.isInitialized) {
+            settingsHistoryHint.text =
+                if (addresses.isEmpty()) "还没有连过任何被控端。" else "已记住 " + addresses.size + " 台"
+        }
+        for (address in addresses) {
+            val row = ui.row(address, "已记住这台的身份")
+            row.row.addView(ui.action("填入") {
+                try {
+                    val target = DirectAddress.parse(address)
+                    directHostInput.setText(target.host)
+                    directPortInput.setText(target.port.toString())
+                    switchMode(ConnectScreen.Mode.DIRECT)
+                    showPage(AppShell.Page.CONTROLLER)
+                } catch (e: Exception) {
+                    note("历史地址无法解析：" + address)
+                }
+            })
+            settingsHistoryBox.addView(row.row)
+        }
+    }
+
+    private fun copyText(label: String, value: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(this, "已复制" + label, Toast.LENGTH_SHORT).show()
+    }
+
+    /** 清除信令服务器的身份记录：下一次连接重新走首次信任（与直连身份分开）。 */
+    private fun clearTofu() {
+        val count = tofu.size
+        tofu = emptyMap()
+        persistTofu()
+        Toast.makeText(
+            this,
+            if (count == 0) "本来就没有记住任何服务器身份" else "已清除 " + count + " 台服务器的身份记录",
+            Toast.LENGTH_SHORT,
+        ).show()
+        note("已清除 " + count + " 台服务器的身份记录")
+        renderServerRow()
     }
 }
