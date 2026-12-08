@@ -81,6 +81,17 @@ class ServerBookTest {
     }
 
     @Test
+    fun threeDifferentAddressesStayThreeInRecencyOrder() {
+        var book = ServerBook.Book(emptyList(), null)
+        for (i in 1..3) book = ServerBook.upsert(book, entry("10.0.0.$i", 8443), now = i.toLong())
+        assertEquals("添加是追加，不是覆盖", 3, book.servers.size)
+        assertEquals(
+            listOf("10.0.0.3:8443", "10.0.0.2:8443", "10.0.0.1:8443"),
+            book.servers.map { it.addr },
+        )
+    }
+
+    @Test
     fun capDropsLeastRecentlyUsed() {
         var book = ServerBook.Book(emptyList(), null)
         repeat(ServerBook.MAX_SERVERS + 1) { i ->
@@ -280,18 +291,19 @@ class ServerListModelTest {
     }
 
     @Test
-    fun dropdown_pinlessServersStayVisibleButCarryTheRefusal() {
+    fun dropdown_unconfirmedServersStayVisibleAndSayHowTheyBecomeUsable() {
         val book = bookOf(recent, customer, pin = null)
         val model = dropdown(book)
-        assertEquals("缺 pin 也要出现在下拉里（能编辑、能删）", 2, model.options.size)
-        assertTrue("两项都不可选", model.options.none { it.canSelect })
+        assertEquals("未确认身份也要出现在下拉里（要能选中去连，连的时候才确认）", 2, model.options.size)
+        assertTrue("两项都还没确认", model.options.none { it.confirmed })
         assertTrue(
-            "后缀要说为什么不能选：${model.options[0].label}",
-            model.options[0].label.endsWith(ServerListModel.PIN_MISSING_TEXT),
+            "后缀要说清状态与出路：${model.options[0].label}",
+            model.options[0].label.contains(ServerListModel.PIN_MISSING_TEXT) &&
+                model.options[0].label.contains(ServerListModel.CONFIRM_ON_CONNECT),
         )
         assertTrue(
-            "当前指向一台没身份的服务器时，提示里直接给那句拒绝：${model.hint}",
-            model.hint.contains(ServerListModel.PIN_MISSING_REFUSAL),
+            "提示要写清连的时候先确认、确认后自动记住：${model.hint}",
+            model.hint.contains(ServerListModel.CONFIRM_ON_CONNECT),
         )
     }
 
@@ -300,7 +312,7 @@ class ServerListModelTest {
         // 条目自己没有 pin，但签名 manifest 为**这个地址**签了一条：身份是有的，能选。
         val book = bookOf(recent, pin = null)
         val option = dropdown(book, pinFor = { addr -> if (addr == recent.addr) pin else null }).options.single()
-        assertTrue(option.canSelect)
+        assertTrue(option.confirmed)
         assertEquals("有身份就不带那句后缀", false, option.label.contains(ServerListModel.PIN_MISSING_TEXT))
     }
 
@@ -328,7 +340,7 @@ class ServerListModelTest {
         val model = dropdown(ServerBook.Book(emptyList(), null), recent, pinFor = { pin })
         val option = model.options.single()
         assertTrue("建议值就是当前生效的那台", option.isCurrent && option.suggested)
-        assertTrue(option.canSelect)
+        assertTrue("内置配置给了身份就不必再确认", option.confirmed)
         assertTrue("不是保存过的服务器就没有编辑对象", !model.buttons.editEnabled)
         assertTrue(
             "原因要指到「保存」：${model.buttons.editReason}",
@@ -338,10 +350,11 @@ class ServerListModelTest {
     }
 
     @Test
-    fun dropdown_suggestionWithoutPinCannotBeSelected() {
+    fun dropdown_suggestionWithoutPinIsMarkedAndConfirmedOnConnect() {
         val model = dropdown(ServerBook.Book(emptyList(), null), recent, pinFor = { null })
-        assertEquals("没有身份的端点不能被选中使用", false, model.options.single().canSelect)
-        assertTrue(model.options.single().label.endsWith(ServerListModel.PIN_MISSING_TEXT))
+        assertEquals("没有身份的建议值仍然可选（要能走首次确认）", false, model.options.single().confirmed)
+        assertTrue(model.options.single().label.contains(ServerListModel.PIN_MISSING_TEXT))
+        assertTrue(model.hint.contains(ServerListModel.CONFIRM_ON_CONNECT))
     }
 
     @Test
@@ -388,13 +401,38 @@ class ServerListModelTest {
     }
 
     @Test
-    fun refusalIsTheOneSentenceBothPagesUse() {
-        assertEquals(ServerListModel.PIN_MISSING_REFUSAL, ServerListModel.refusal(addressPinned = false))
-        assertNull("有身份就没有理由拒绝", ServerListModel.refusal(addressPinned = true))
-        assertTrue(
-            "拒绝的话必须说清缺什么：${ServerListModel.PIN_MISSING_REFUSAL}",
-            ServerListModel.PIN_MISSING_REFUSAL.contains("没有 pin"),
+    fun dropdownListsEverySavedServer() {
+        val book = bookOf(recent, customer, office, selected = customer.addr)
+        val model = dropdown(book)
+        assertEquals("下拉必须列出全部已保存的服务器", 3, model.options.size)
+        assertEquals(listOf(recent.addr, customer.addr, office.addr), model.options.map { it.addr })
+    }
+
+    @Test
+    fun deleteOnAnUnsavedSuggestionMeansIgnore() {
+        val suggestion = dropdown(ServerBook.Book(emptyList(), null), recent, pinFor = { pin })
+        assertTrue("建议值不在表里，删除按钮对它是「忽略」，不能是灰的", suggestion.buttons.deleteEnabled)
+        assertTrue(suggestion.buttons.deleteIsIgnore)
+        assertTrue("提示要写清删除 = 忽略：${suggestion.hint}", suggestion.hint.contains("忽略"))
+
+        val saved = dropdown(bookOf(recent), pinFor = { pin })
+        assertTrue(saved.buttons.deleteEnabled)
+        assertEquals("已保存条目走的是真删除", false, saved.buttons.deleteIsIgnore)
+    }
+
+    @Test
+    fun ignoredSuggestionIsNotOfferedAtAll() {
+        val suggested = ConnectCode.Server("100.27.204.28", 8443)
+        assertNull(ServerListModel.visibleSuggestion(null, null))
+        assertEquals(suggested, ServerListModel.visibleSuggestion(suggested, null))
+        assertEquals("忽略的是地址，不是「永远不要建议」", suggested, ServerListModel.visibleSuggestion(suggested, "10.0.0.1:1"))
+        assertNull("忽略过的地址不许再出现", ServerListModel.visibleSuggestion(suggested, suggested.addr))
+        val afterIgnore = dropdown(
+            ServerBook.Book(emptyList(), null),
+            ServerListModel.visibleSuggestion(suggested, suggested.addr),
+            pinFor = { pin },
         )
+        assertTrue("忽略之后空表就是空表，不再留一条删不掉的幽灵", afterIgnore.empty)
     }
 
     @Test

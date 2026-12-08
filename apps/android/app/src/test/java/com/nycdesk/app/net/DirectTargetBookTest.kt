@@ -55,6 +55,17 @@ class DirectTargetBookTest {
     }
 
     @Test
+    fun threeDifferentTargetsStayThreeInRecencyOrder() {
+        var after = DirectTargetBook.Book(emptyList(), null)
+        for (i in 1..3) after = DirectTargetBook.upsert(after, entry("10.0.0.$i", 7812), now = i.toLong())
+        assertEquals("添加是追加，不是覆盖", 3, after.targets.size)
+        assertEquals(
+            listOf("10.0.0.3:7812", "10.0.0.2:7812", "10.0.0.1:7812"),
+            after.targets.map { it.addr },
+        )
+    }
+
+    @Test
     fun capDropsLeastRecentlyUsed() {
         var after = DirectTargetBook.Book(emptyList(), null)
         repeat(DirectTargetBook.MAX_TARGETS + 1) { i ->
