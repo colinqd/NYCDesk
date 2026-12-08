@@ -417,6 +417,9 @@ class PeerSession {
   // 所有出站消息的唯一出口：有队列就按类入队，没有就直发 Channel。
   Status SendPayload(ByteSpan payload,
                      transport::SendClass cls = transport::SendClass::Reliable);
+  // 「发不出去留一行」的统一出口：一批 Send* 每个都写一遍同段日志，格式一处错就对不上，
+  // 而这个日志是「自适应/恢复为什么不生效」唯一能查到原因的地方。
+  Status LogSendFailure(const Status& sent, const char* what);
   void Fire(const std::string& direction, ReleaseCause cause, std::uint64_t now_ms);
   void FireBoth(ReleaseCause cause, std::uint64_t now_ms);
   void Touch(const std::string& direction, std::uint64_t now_ms);

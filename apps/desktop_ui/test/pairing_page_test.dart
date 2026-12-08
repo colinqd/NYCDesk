@@ -915,10 +915,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('pairingLogClear')), findsOneWidget);
 
-    await tester.ensureVisible(find.byKey(const Key('pairingLogClear')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('pairingLogClear')));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, 'pairingLogClear');
     expect(buffer.lines, isEmpty);
     expect(find.text('本次运行还没有日志'), findsOneWidget);
 
