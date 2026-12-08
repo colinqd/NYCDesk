@@ -16,6 +16,7 @@ import '../../native/ffi.dart';
 import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/diagnostics_overlay.dart';
+import '../shell/info_tip.dart';
 import '../transfer/file_picker.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
@@ -737,10 +738,14 @@ class _SessionShellPageState extends State<SessionShellPage>
                   child: ListTile(
                     leading: const Icon(Icons.computer),
                     title: Text('${session.host}:${session.port}'),
-                    subtitle: Text(
-                      '${session.deviceName} · ${session.transportLabel}'
-                      '${_textureSummary()}',
-                    ),
+                    subtitle: Text('${session.deviceName} · ${session.transportLabel}'),
+                    // 纹理编号是排障读数的细节，不占正文（NYCD-176）。
+                    trailing: _textureTip() == null
+                        ? null
+                        : InfoTip(
+                            key: const Key('sessionTextureTip'),
+                            message: _textureTip()!,
+                          ),
                   ),
                 ),
                 if (session.transport == SessionTransport.plaintext && !session.simulated)
@@ -955,12 +960,15 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   int? get _remoteHeight => live?.remoteHeight ?? session.remoteHeight;
 
-  String _textureSummary() {
+  /// 远端画面纹理的排障读数；null = 这个网关本来就不走 FFI 纹理（不显示问号）。
+  String? _textureTip() {
     if (!widget.session.nativeBacked) {
-      return '';
+      return null;
     }
     final int? id = _textureId;
-    return id == null ? ' · FFI 纹理未创建' : ' · FFI 纹理 #$id';
+    return id == null
+        ? 'FFI 纹理未创建：远端画面还没有可用的纹理。'
+        : 'FFI 纹理 #$id：远端画面经由 FFI 共享纹理呈现。';
   }
 }
 

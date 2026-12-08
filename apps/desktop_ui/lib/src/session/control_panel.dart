@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import '../../native/ffi.dart';
 import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
+import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
@@ -503,7 +504,15 @@ class _ControlPanelState extends State<ControlPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text('键盘输入', style: theme.textTheme.labelLarge),
+        Row(
+          children: <Widget>[
+            Flexible(child: Text('键盘输入', style: theme.textTheme.labelLarge)),
+            InfoTip(
+              key: const Key('controlPanelTextTip'),
+              message: '文本框每次点击发送一段；物理键盘与输入法在会话页获得焦点时直接生效。',
+            ),
+          ],
+        ),
         const SizedBox(height: 4),
         Row(
           children: <Widget>[
@@ -530,10 +539,6 @@ class _ControlPanelState extends State<ControlPanel> {
               icon: const Icon(Icons.send, size: 18),
             ),
           ],
-        ),
-        Text(
-          '文本框每次点击发送一段；物理键盘与输入法在会话页获得焦点时直接生效',
-          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline),
         ),
       ],
     );
@@ -643,8 +648,15 @@ class _ControlPanelState extends State<ControlPanel> {
             contentPadding: EdgeInsets.zero,
             value: widget.localImeEnabled,
             onChanged: widget.onLocalImeChanged,
-            title: const Text('使用本机输入法'),
-            subtitle: const Text('关闭时按键原样发给远端（默认）', style: TextStyle(fontSize: 11)),
+            title: Row(
+              children: <Widget>[
+                const Flexible(child: Text('使用本机输入法')),
+                InfoTip(
+                  key: const Key('controlPanelLocalImeTip'),
+                  message: '关闭时按键原样发给远端（默认）。',
+                ),
+              ],
+            ),
           ),
         if (widget.onDisconnect != null)
           Align(

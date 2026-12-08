@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
+import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
@@ -262,7 +263,14 @@ void main() {
       '7812',
     );
     // 旧文案「0 = 由系统分配」与实际行为相反（宿主拒绝端口 0、落到 7812），这里钉住新文案。
-    expect(find.text(kListenPortHelperText), findsOneWidget);
+    // 留在脸上的是动作（留空＝默认端口）；为什么不能随机、改完何时生效在问号里（NYCD-176），
+    // 三条语义都要在，只是位置不同。
+    expect(find.text('留空 = 默认端口 $kListenPortDefault。'), findsOneWidget);
+    expect(
+      tester.widget<InfoTip>(find.byKey(const Key('settingsListenPortTip'))).message,
+      allOf(contains('宿主不接受随机端口'), contains('改完要重新「允许被控」才换端口')),
+    );
+    expect(find.text(kListenPortHelperText), findsNothing);
     expect(find.textContaining('由系统分配'), findsNothing);
     expect(find.textContaining('自动分配'), findsNothing);
 

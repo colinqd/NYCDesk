@@ -1,0 +1,246 @@
+// 「说明文字收进问号」的对照表：每一条都同时断言三件事——
+//   ① 这个位置有 InfoTip；② 气泡里的文字含着原文的关键句（没有搬丢信息）；
+//   ③ 那段长文字已经不在界面上（真的离开了，而不是又抄了一份）。
+//
+// 为什么必须三条一起：只断言图标存在，把原文留在页面上也能绿；只断言原文消失，删掉整段
+// 说明也能绿。三条合起来才等于「搬走了且没丢」。
+//
+// 判据（写进 docs/ui-ia.md §8）：能改变用户下一步动作的信息留在界面；只影响理解的搬进问号。
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
+import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
+import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
+import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
+import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
+
+import 'support/pairing_fakes.dart';
+import 'support/session_page.dart';
+import 'support/settings_page_harness.dart';
+import 'support/window.dart';
+
+/// 一条搬迁：图标在哪（[key]）、气泡里必须有的话（[sentence]）、界面上必须消失的原文
+/// （[removed]）。三者取自同一段原始说明，改文案时一起改。
+class _TipCase {
+  const _TipCase(this.key, this.sentence, this.removed);
+
+  final String key;
+  final String sentence;
+  final String removed;
+}
+
+const List<_TipCase> _kSettingsTips = <_TipCase>[
+  _TipCase('settingsPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
+  _TipCase('settingsEndpointTip', '这里只是运维下发的默认地址', '连接页粘贴「配对码@主机:端口」'),
+  _TipCase('settingsCaptureTip', '画不出画面时才逐级换', '默认「自动」；画不出画面时才逐级换'),
+  _TipCase('settingsBitrateTip', '省流量请降分辨率', '比地板低会被当场抬到地板'),
+  _TipCase('settingsListenPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
+  _TipCase('settingsSignalingTip', '被控端注册到信令服务器', '被控端注册到信令服务器'),
+  _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
+];
+
+const List<_TipCase> _kPairingTips = <_TipCase>[
+  _TipCase('pairingCodeFormatTip', '旧式 6 位数字仍可用', '不分大小写、忽略空格与 -'),
+  _TipCase('pairingFfiNoteTip', 'nycdesk_ffi.dll', 'docs/desktop-ffi-v1.md'),
+  _TipCase('pairingSignalingTip', '桌面主控不执行信令查找', '只用于配置展示'),
+];
+
+const List<_TipCase> _kSessionTips = <_TipCase>[
+  _TipCase('sessionTextureTip', 'FFI 纹理 #42', 'FFI 纹理 #42'),
+  _TipCase('controlPanelTextTip', '物理键盘与输入法在会话页获得焦点时直接生效', '文本框每次点击发送一段'),
+  _TipCase('controlPanelLocalImeTip', '关闭时按键原样发给远端', '关闭时按键原样发给远端'),
+];
+
+const List<_TipCase> _kTransferTips = <_TipCase>[
+  _TipCase('incomingFileNameTip', '重名会自动加序号', '重名会自动加序号'),
+];
+
+/// 三条一起查：图标在、气泡文对、原文已离开界面。
+void _expectRelocated(WidgetTester tester, _TipCase testCase) {
+  final Finder finder = find.byKey(Key(testCase.key));
+  expect(finder, findsOneWidget, reason: '缺少问号：${testCase.key}');
+  expect(
+    tester.widget<InfoTip>(finder).message,
+    contains(testCase.sentence),
+    reason: '${testCase.key} 的气泡文字没有含着原话',
+  );
+  expect(
+    find.textContaining(testCase.removed),
+    findsNothing,
+    reason: '${testCase.key} 的原文字仍然摆在界面上',
+  );
+}
+
+void main() {
+  testWidgets('设置页：七处说明收进问号，原文不再占版面', (WidgetTester tester) async {
+    await pumpSettingsPage(tester, advanced: true);
+    for (final _TipCase testCase in _kSettingsTips) {
+      _expectRelocated(tester, testCase);
+    }
+  });
+
+  testWidgets('连接页：格式、FFI 备注、信令作用域都收进问号', (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(1200, 1400));
+    await tester.pumpWidget(MaterialApp(
+      home: PairingPage(
+        gateway: FakePairingGateway(<Future<PairingResult> Function()>[
+          () async => const PairingTimeout(),
+        ]),
+        endpointStore: FakeEndpointStore(
+          resolved: ResolvedEndpoint(
+            spec: const EndpointSpec(host: 'signal.example.com', port: 8443),
+            source: EndpointSource.file,
+            pinSource: EndpointSource.file,
+            sessionPinSource: EndpointSource.file,
+            version: 1,
+          ),
+        ),
+        serverBookStore: FakeServerBookStore(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final _TipCase testCase in _kPairingTips) {
+      _expectRelocated(tester, testCase);
+    }
+  });
+
+  testWidgets('会话页与控制面板：纹理读数、键盘说明、输入法默认值收进问号', (WidgetTester tester) async {
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(textureId: 42),
+      enterCapture: false,
+    );
+    _expectRelocated(tester, _kSessionTips[0]);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ControlPanel(
+          layout: const ControlPanelLayout(),
+          onLayoutChanged: (ControlPanelLayout _) {},
+          session: sessionSummaryForTests(textureId: 42),
+          diagnosticsVisible: false,
+          onDiagnosticsChanged: (bool _) {},
+          localImeEnabled: false,
+          onLocalImeChanged: (bool _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    _expectRelocated(tester, _kSessionTips[1]);
+    _expectRelocated(tester, _kSessionTips[2]);
+  });
+
+  testWidgets('文件互传：重名规则收进问号，「不选就是拒绝」留在弹窗上', (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(720, 480));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (BuildContext context) => TextButton(
+            key: const Key('openIncoming'),
+            onPressed: () => showIncomingFileDialog(
+              context,
+              const IncomingFileRequest(
+                id: 'recv-1',
+                fileName: '会议纪要.pdf',
+                totalBytes: 1024,
+                peerName: 'DESKTOP-ABC',
+                savePath: 'unused',
+              ),
+              defaultDirectory: r'C:\Users\DHL\Downloads',
+              pickDirectory: () async => null,
+            ),
+            child: const Text('对端发来文件'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.byKey(const Key('openIncoming')));
+    await tester.pumpAndSettle();
+    for (final _TipCase testCase in _kTransferTips) {
+      _expectRelocated(tester, testCase);
+    }
+    // 没有收走的那半句必须还在：它决定用户按不按「接收」。
+    expect(find.textContaining('不选就是拒绝'), findsOneWidget);
+  });
+
+  testWidgets('InfoTip 可点按展开，且宽度受限（不是拉满整窗的一段正文）', (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(900, 600));
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: InfoTip(key: Key('tipTap'), message: '点按才展开的说明文字，用来确认气泡真的出现。'),
+        ),
+      ),
+    ));
+
+    expect(find.textContaining('点按才展开'), findsNothing);
+    await tester.tap(find.byKey(const Key('tipTap')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('点按才展开'), findsOneWidget);
+    final Size tipSize = tester.getSize(find.textContaining('点按才展开'));
+    expect(tipSize.width, lessThanOrEqualTo(InfoTip.maxWidth));
+    expect(tipSize.width, lessThan(900));
+  });
+
+  testWidgets('InfoTip 鼠标停留就展开；触摸长按也能看到', (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(900, 600));
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(child: InfoTip(key: Key('tipHover'), message: '悬停展开的说明文字。')),
+      ),
+    ));
+
+    final TestGesture mouse =
+        await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byKey(const Key('tipHover'))));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('悬停展开'), findsOneWidget);
+
+    Tooltip.dismissAllToolTips();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('悬停展开'), findsNothing);
+
+    await tester.longPress(find.byKey(const Key('tipHover')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('悬停展开'), findsOneWidget);
+  });
+
+  testWidgets('InfoTip 键盘聚焦即展开，且读屏能拿到全文', (WidgetTester tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    useFixedWindow(tester, const Size(900, 600));
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(child: InfoTip(key: Key('tipFocus'), message: '键盘用户也必须能读到这段。')),
+      ),
+    ));
+
+    // 读屏用户：图标节点自带整段正文，不需要先展开气泡。
+    expect(
+      tester.getSemantics(find.byKey(const Key('tipFocus'))),
+      matchesSemantics(
+        label: '键盘用户也必须能读到这段。',
+        isButton: true,
+        hasTapAction: true,
+      ),
+    );
+    semantics.dispose();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('键盘用户也必须能读到这段。'), findsOneWidget);
+  });
+
+  test('对照表不是空的：每一页至少有一条搬迁', () {
+    expect(_kSettingsTips, isNotEmpty);
+    expect(_kPairingTips, isNotEmpty);
+    expect(_kSessionTips, isNotEmpty);
+    expect(_kTransferTips, isNotEmpty);
+  });
+}

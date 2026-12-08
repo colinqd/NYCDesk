@@ -18,6 +18,7 @@ import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
 import '../trust/peer_identity.dart';
 import '../session/control_panel.dart';
+import '../shell/info_tip.dart';
 import '../session/session_shell_page.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
@@ -953,9 +954,6 @@ class _PairingPageState extends State<PairingPage> {
     final String route = plan.mode == LinkMode.direct
         ? '直连 · 对端 ${_book.selected?.address ?? '未选择'}'
         : '信令服务器（本端暂不支持）';
-    final String signaling = _resolved == null
-        ? '未配置'
-        : '${_resolved!.spec.addr}（只用于配置展示；桌面主控不执行信令查找）';
     return Card(
       key: const Key('pairingStaticInfo'),
       child: Padding(
@@ -966,6 +964,11 @@ class _PairingPageState extends State<PairingPage> {
             Row(
               children: <Widget>[
                 Expanded(child: Text('详情', style: theme.textTheme.titleLarge)),
+                InfoTip(
+                  key: const Key('pairingFfiNoteTip'),
+                  message: 'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
+                      '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
+                ),
                 IconButton(
                   key: const Key('pairingDetailsToggle'),
                   tooltip: _detailsOpen ? '收起详情' : '展开详情',
@@ -977,24 +980,24 @@ class _PairingPageState extends State<PairingPage> {
             if (_detailsOpen) ...<Widget>[
               const SizedBox(height: 8),
               _InfoRow(label: '连接方式', value: route),
-              _InfoRow(label: '信令服务器', value: signaling),
+              _InfoRow(
+                label: '信令服务器',
+                value: _resolved == null ? '未配置' : _resolved!.spec.addr,
+                tip: _resolved == null ? null : '只用于配置展示；桌面主控不执行信令查找。',
+                tipKey: const Key('pairingSignalingTip'),
+              ),
               _InfoRow(label: '身份来源', value: _identitySummary),
               const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
               const _InfoRow(
                   label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
-              const _InfoRow(
+              _InfoRow(
                 label: '配对码',
-                value:
-                    '$kPairCodeLength 位字母数字，旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）',
+                value: '$kPairCodeLength 位字母数字',
+                tip: '旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）。',
+                tipKey: const Key('pairingCodeFormatTip'),
               ),
               const SizedBox(height: 12),
               _buildEndpointOrigin(theme),
-              const SizedBox(height: 12),
-              Text(
-                'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
-                '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
-                style: theme.textTheme.bodySmall,
-              ),
             ],
           ],
         ),
@@ -1033,20 +1036,33 @@ class _PairingPageState extends State<PairingPage> {
 }
 
 class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.label, required this.value});
+  const _InfoRow({required this.label, required this.value, this.tip, this.tipKey});
 
   final String label;
   final String value;
 
+  /// 只影响理解的解释（格式细节、作用域）：值本身留在脸上，这一句收进问号。
+  final String? tip;
+  final Key? tipKey;
+
   @override
   Widget build(BuildContext context) {
+    final String? note = tip;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(width: 88, child: Text(label)),
-          Expanded(child: Text(value)),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Flexible(child: Text(value)),
+                if (note != null) InfoTip(key: tipKey, message: note),
+              ],
+            ),
+          ),
         ],
       ),
     );
