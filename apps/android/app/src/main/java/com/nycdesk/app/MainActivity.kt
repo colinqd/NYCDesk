@@ -4925,8 +4925,13 @@ class MainActivity : Activity() {
         }
         body.addView(error)
         if (existing != null) {
+            // 状态要与列表行同一口径（[identityPin]，不是只看这条记录自带的 pin）：
+            // 身份也可能来自签名 manifest 为这个地址签的那条，那时框里是空的、行上却是「已固定」。
+            val identity = identityPin(existing.addr)
+            val fromManifest = existing.pin == null && identity != null
             body.addView(TextView(this).apply {
-                text = "身份状态：${ServerListModel.pinState(existing.pin != null)}"
+                text = "身份状态：${ServerListModel.pinState(identity != null)}" +
+                    if (fromManifest) "（来自签名 manifest）" else ""
                 textSize = 12f
                 setTextColor(Color.parseColor("#8B949E"))
                 setPadding(0, 0, 0, dp(8))

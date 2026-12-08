@@ -72,7 +72,7 @@ TOFU 保留在**一条**路上：连接串里带地址（`码@主机:端口`，�
 | 项 | 命令 | 结果 |
 |---|---|---|
 | Android 单测 | `./gradlew --init-script ~/.capy/work/NYCD-183/build-root.gradle :app:testDebugUnitTest --rerun-tasks`（构建输出在 `D:/CapyData/build/nycd183`，不在主工作区） | **1060 / 0 / 3**（基线 1050/0/3。新增 14 条：`ServerBookTest` 12→20、`ServerListModelTest` 9→15；另删掉 4 条随 `ServerIdentity.typedValue` 一起作废的归属用例） |
-| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 bb96c462686a89f93c25fb22a20d90847f028cf0046b845457b229a8d3991601`（**没有装到任何手机上**） |
+| Debug 包 | 同上再加 `:app:assembleDebug` | **BUILD SUCCESSFUL**；`D:/CapyData/build/nycd183/gradle/_app/outputs/apk/debug/app-debug.apk`，`sha256 224fbfa6e563f8de26bbe7b7021a1bb1db06c39a19ccd03586e16f0d09cd5314`（**没有装到任何手机上**） |
 | 门禁 | `python tools/ci/runall.py` | **10/10 PASS**（dup 那行是 yellow，见下） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44** |
 | dup | 同上门禁行 | `20802/1391836`（1.49%），cap `20878`，**headroom 76**，`input_digest 6954c00e9ac3`；ratchet `stale`（代码变了，与 md 里的旧基线不可比），按任务书**没有**跑 `--update-baseline`、没有改 `rules.lock.json`。本分支净增 dup token **0**（旧基线 20802；中间版本因测试 import 块多一行 `assertFalse` 命中 20849/余量 28，已改回，见下） |
