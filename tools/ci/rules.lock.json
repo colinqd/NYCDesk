@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "33167bac2de0a943",
-          "value": 21564,
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "64c50151e532db5a",
+          "value": 21589,
+          "why": "merge NYCD-184 pin autofill"
         },
         "abs_headroom": {
-          "digest": "4d0198f4905a0881",
-          "value": 947,
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "f0ccd8e78b618cb5",
+          "value": 806,
+          "why": "merge NYCD-184 pin autofill"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3d4e192dd701d24d",
-          "value": 20617,
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "cae404ca238042de",
+          "value": 20783,
+          "why": "merge NYCD-184 pin autofill"
         },
         "files": {
-          "digest": "fe675fe7aaee830b",
-          "value": 1001,
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "b281bc2c616cb3c3",
+          "value": 1002,
+          "why": "merge NYCD-184 pin autofill"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "942dcfd687491774",
-          "value": "9ca860782010d0ce994b9bc23f920de6727b72163faec2362dabf683e8d78ed7",
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "35c4952e1c8db913",
+          "value": "4a68cf852f87db2b2db86e403afd799fb13df9d621146a3b12de98ef5045d441",
+          "why": "merge NYCD-184 pin autofill"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d199c880fa5e904f",
-          "value": 1437631,
-          "why": "merge NYCD-186 logbox home back"
+          "digest": "95da1b0b128abc94",
+          "value": 1439263,
+          "why": "merge NYCD-184 pin autofill"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
