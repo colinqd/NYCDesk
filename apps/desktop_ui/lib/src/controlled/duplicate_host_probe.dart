@@ -15,7 +15,7 @@ import 'dart:io';
 
 import 'controlled_host.dart';
 
-/// 一个已存在的 `nycdesk_host.exe` 进程。
+/// 一个已存在的 `nycdesk_host` / `nycdesk_host.exe` 进程。
 class RunningHostProcess {
   const RunningHostProcess({
     required this.pid,
@@ -28,8 +28,11 @@ class RunningHostProcess {
 
   final int pid;
 
-  /// 进程创建时间（Windows FILETIME 的十进制值）。与锁记录里的同一个口径：
-  /// PID 会被复用，只按 PID 认进程迟早认错。
+  /// 进程创建时间，与锁记录里的同一个口径：
+  ///   * Windows：FILETIME 的十进制值（100ns 自 1601-01-01）；
+  ///   * Linux：`/proc/<pid>/stat` 的 starttime（自开机的时钟 tick）。
+  /// PID 会被复用，只按 PID 认进程迟早认错。两个平台各自与宿主写记录时的量一致，
+  /// 但不许跨平台换算——所以界面上的启动时刻只在 Windows 上显示（见 [startedAt]）。
   final int? startFileTime;
   final String commandLine;
   final String? exePath;
@@ -48,7 +51,13 @@ class RunningHostProcess {
       commandLine.contains('--profile test') || commandLine.contains('--profile=test');
 
   /// 进程启动时刻（本地时区）；拿不到或不合理时 null —— 界面上宁可空着，也不要编一个。
+  ///
+  /// Linux 的 start_time 是开机 tick，不是时间戳：没有 `/proc/stat` 的 btime 就算不出
+  /// 挂钟时间，硬套 FILETIME 换算会显示一个 1970 年附近的日子。宁可不显示。
   DateTime? get startedAt {
+    if (!Platform.isWindows) {
+      return null;
+    }
     final int? ticks = startFileTime;
     if (ticks == null || ticks <= 0) {
       return null;
@@ -531,12 +540,19 @@ Future<Set<int>?> _ownersAlive(
 ///
 /// 只看**输出里有没有这个 PID**，不看本地化的 INFO 文案：中文 Windows 上
 /// "没有运行的任务..." 与英文完全不同，按文案判会静默变成"永远活着"。
+/// Linux 上 `/proc/<pid>` 存在即活着；没有 /proc 的系统一律"不知道"，不猜。
 Future<bool?> isProcessAlive(
   int pid, {
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
 }) async {
-  if (pid <= 0 || !Platform.isWindows) {
+  if (pid <= 0) {
     return null;
+  }
+  if (!Platform.isWindows) {
+    if (!Platform.isLinux) {
+      return null;
+    }
+    return Directory('/proc/$pid').existsSync();
   }
   final Future<ProcessResult> Function(String, List<String>) exec = run ??
       (String executable, List<String> arguments) => Process.run(executable, arguments);
@@ -554,18 +570,27 @@ Future<bool?> isProcessAlive(
   }
 }
 
-/// 列出本机正在运行的 `nycdesk_host.exe`（含命令行与创建时间）。起宿主前调用。
+/// 列出本机正在运行的宿主进程（含命令行与创建时间）。起宿主前调用。
 ///
-/// 用一条 CIM 查询取全量（旧实现是每个进程再查一次 CIM，进程一多就要几秒）。
-/// 失败时返回空表：宁可少一层保护，也不要因为查不到就让用户点不动「允许被控」。
+/// Windows 用一条 CIM 查询取全量（旧实现是每个进程再查一次 CIM，进程一多就要几秒）；
+/// Linux 用 `ps` 列进程、`/proc` 取身份。任何一边查不动都返回空表：宁可少一层保护，
+/// 也不要因为查不到就让用户点不动「允许被控」。
 Future<List<RunningHostProcess>> findRunningHostProcesses({
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
+  bool? isWindows,
+  int? Function(int pid)? startTicks,
+  String? Function(int pid)? executablePath,
 }) async {
-  if (!Platform.isWindows) {
-    return const <RunningHostProcess>[];
-  }
+  final bool windows = isWindows ?? Platform.isWindows;
   final Future<ProcessResult> Function(String, List<String>) exec = run ??
       (String executable, List<String> arguments) => Process.run(executable, arguments);
+  if (!windows) {
+    return _findHostProcessesFromPs(
+      exec,
+      startTicks: startTicks ?? _linuxProcessStartTicks,
+      executablePath: executablePath ?? _linuxProcessExecutable,
+    );
+  }
   try {
     final ProcessResult result = await exec('powershell', <String>[
       '-NoProfile',
@@ -608,13 +633,104 @@ Future<List<RunningHostProcess>> findRunningHostProcesses({
   }
 }
 
+/// Linux 侧的盘点：`ps` 回答"谁在跑、命令行是什么"，`/proc` 回答"它是谁、什么时候起的"。
+///
+/// 创建时间不能用 `ps` 的 `lstart`：宿主写进锁记录的是 `/proc/<pid>/stat` 的 starttime
+/// （native/linux_media/host_instance_linux.cpp），两边必须是同一个量，否则同一个进程会被
+/// 判成 stale，接管永远不成立。真实二进制路径同理——`/proc/<pid>/exe` 才是宿主自报的那个。
+///
+/// 两个来源都可注入，Linux 的解析因此在 Windows 机器上也能单测。
+Future<List<RunningHostProcess>> _findHostProcessesFromPs(
+  Future<ProcessResult> Function(String executable, List<String> arguments) exec, {
+  required int? Function(int pid) startTicks,
+  required String? Function(int pid) executablePath,
+}) async {
+  try {
+    final ProcessResult result = await exec('ps', <String>['-eo', 'pid=,ppid=,args=']);
+    final List<RunningHostProcess> found = <RunningHostProcess>[];
+    final RegExp pattern = RegExp(r'^\s*(\d+)\s+(\d+)\s+(.*)$');
+    for (final String line in '${result.stdout}'.split('\n')) {
+      final RegExpMatch? match = pattern.firstMatch(line.trimRight());
+      if (match == null) {
+        continue;
+      }
+      final int pid = int.parse(match.group(1)!);
+      final String commandLine = match.group(3)!.trim();
+      final String? resolved = executablePath(pid);
+      final String image =
+          (resolved == null || resolved.isEmpty) ? _firstArgument(commandLine) : resolved;
+      // 与 Windows 侧 `Name='nycdesk_host.exe'` 同一口径：只看文件名，不看参数里出现过的字样。
+      if (_baseName(image) != 'nycdesk_host') {
+        continue;
+      }
+      found.add(RunningHostProcess(
+        pid: pid,
+        startFileTime: startTicks(pid),
+        exePath: image.isEmpty ? null : image,
+        commandLine: commandLine,
+        usesDefaultIdentity: hostCommandUsesDefaultIdentity(commandLine),
+        parentPid: int.parse(match.group(2)!),
+      ));
+    }
+    return found;
+  } on Object {
+    return const <RunningHostProcess>[];
+  }
+}
+
+String _baseName(String path) {
+  final int index = path.lastIndexOf('/');
+  return index < 0 ? path : path.substring(index + 1);
+}
+
+String _firstArgument(String commandLine) {
+  final int space = commandLine.indexOf(RegExp(r'\s'));
+  return space < 0 ? commandLine : commandLine.substring(0, space);
+}
+
+/// `/proc/<pid>/stat` 的第 22 字段（starttime）。`)` 之后从 state（第 3 字段）开始数，
+/// 所以 starttime 的下标是 19；用 `lastIndexOf(')')` 是因为 comm（第 2 字段）自己可能带括号。
+int? _linuxProcessStartTicks(int pid) {
+  if (pid <= 0) {
+    return null;
+  }
+  try {
+    final String stat = File('/proc/$pid/stat').readAsStringSync();
+    final int close = stat.lastIndexOf(')');
+    if (close < 0) {
+      return null;
+    }
+    final List<String> rest = stat.substring(close + 1).trim().split(RegExp(r'\s+'));
+    if (rest.length <= 19) {
+      return null;
+    }
+    return int.tryParse(rest[19]);
+  } on Object {
+    return null;
+  }
+}
+
+String? _linuxProcessExecutable(int pid) {
+  try {
+    return File('/proc/$pid/exe').resolveSymbolicLinksSync();
+  } on Object {
+    return null;
+  }
+}
+
 /// 进程是否还活着（只看存活，不判断身份；接管后的轮询用）。
 Future<bool> isHostProcessAlive(
   int pid, {
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
 }) async {
+  if (pid <= 0) {
+    return false;
+  }
   if (!Platform.isWindows) {
-    return Process.killPid(pid);
+    // Linux：PID 上还是不是宿主。旧实现在这里调 `Process.killPid(pid)` 默发送 SIGTERM，
+    // 等于"查询即杀掉"——轮询会亲手把正在跑的被控端收掉。
+    final String? exe = _linuxProcessExecutable(pid);
+    return exe != null && _baseName(exe) == 'nycdesk_host';
   }
   final Future<ProcessResult> Function(String, List<String>) exec = run ??
       (String executable, List<String> arguments) => Process.run(executable, arguments);
@@ -643,9 +759,6 @@ Future<bool> stopHostProcess(
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
   Future<List<RunningHostProcess>> Function()? list,
 }) async {
-  if (!Platform.isWindows) {
-    return false;
-  }
   final Future<ProcessResult> Function(String, List<String>) exec = run ??
       (String executable, List<String> arguments) => Process.run(executable, arguments);
   final List<RunningHostProcess> processes =
@@ -664,6 +777,11 @@ Future<bool> stopHostProcess(
   if (target == null) {
     // 已经不在跑了：目的达到（"停止"是幂等的）。
     return true;
+  }
+  if (!Platform.isWindows) {
+    // Linux：核对过 PID + 创建时间之后才发 SIGTERM（给宿主写锁、退信令的机会）。
+    // 不支持的平台不猜——宁可如实报失败，也不要按 PID 杀一个可能已经复用的进程。
+    return Platform.isLinux && Process.killPid(pid);
   }
   try {
     final ProcessResult result = await exec('taskkill', <String>['/PID', '$pid', '/F']);

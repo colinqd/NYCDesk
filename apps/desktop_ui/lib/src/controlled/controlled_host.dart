@@ -302,38 +302,54 @@ class ControlledHostExecutableMissing implements Exception {
 
 /// 宿主可执行文件的候选路径，按优先级排列。
 ///
-/// 三层来源：显式环境变量（开发/验收用）→ 与本 App 同目录（安装包平铺）→
-/// 上一级目录（portable 包里 GUI 在 `desktop/`、CLI 在包根）。
+/// 三层来源：显式环境变量（开发/验收用）→ 与本 App 同目录（安装包平铺）→ 平台目录。
+/// Windows 的最后一层是上一级目录（portable 包里 GUI 在 `desktop/`、CLI 在包根）；
+/// Linux 没有扩展名，最后一层是系统目录（见 [kPosixExecutableDirectories]）。
 List<String> controlledHostCandidates({
   required String appDirectory,
   Map<String, String>? environment,
+  bool? isWindows,
 }) {
-  // 顺序：显式环境变量 → exe 同目录 → 上一级 → exe 同目录 \bin → 上一级 \bin。
+  final bool windows = isWindows ?? Platform.isWindows;
+  final String executable = executableNameFor('nycdesk_host', isWindows: windows);
+  // 顺序：显式环境变量 → exe 同目录 → 上一级（仅 Windows）→ exe 同目录 \bin → 上一级 \bin。
   // \bin 那两层是给"把依赖收进子目录"的发布布局用的；构建输出目录与三件平铺的打包布局
   // 都命中前两条，用户不需要知道自己在哪个布局里跑。
   final List<String> flat = executableCandidates(
     appDirectory: appDirectory,
     environment: environment,
     envVariable: 'NYCDESK_HOST_EXE',
-    executable: 'nycdesk_host.exe',
+    executable: executable,
+    isWindows: windows,
   );
-  final String separator = Platform.pathSeparator;
-  final String parent = Directory(appDirectory).parent.path;
+  if (!windows) {
+    return flat;
+  }
+  final String separator = pathSeparatorFor(windows);
+  final String parent = parentDirectoryOf(appDirectory, separator);
   return <String>[
     ...flat,
-    '$appDirectory${separator}bin${separator}nycdesk_host.exe',
-    '$parent${separator}bin${separator}nycdesk_host.exe',
+    '$appDirectory${separator}bin$separator$executable',
+    '$parent${separator}bin$separator$executable',
   ];
 }
 
 String? resolveControlledHostExecutable({
   required String appDirectory,
   Map<String, String>? environment,
+  bool? isWindows,
   bool Function(String path)? exists,
+  bool Function(String path)? isExecutable,
 }) =>
     resolveFirstExisting(
-      controlledHostCandidates(appDirectory: appDirectory, environment: environment),
+      controlledHostCandidates(
+        appDirectory: appDirectory,
+        environment: environment,
+        isWindows: isWindows,
+      ),
+      isWindows: isWindows,
       exists: exists,
+      isExecutable: isExecutable,
     );
 
 /// 被控宿主的启动参数。

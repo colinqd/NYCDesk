@@ -92,7 +92,7 @@ void main() {
         resolveExecutable: (_) => null,
       );
       expect(missing.ok, isFalse);
-      expect(missing.summary, contains('nycdesk_client.exe'));
+      expect(missing.summary, contains('nycdesk_client'));
     });
   });
   group('画质档位', () {
