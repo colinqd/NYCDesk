@@ -20,7 +20,6 @@ object SettingsCatalog {
     val GROUPS: List<Group> = listOf(Group.GENERAL)
 
     /** 组内小节标题。空字符串表示这一行直接挂在分组卡里，不另起小节。 */
-    const val STARTUP = "启动"
     const val IDENTITY = "安全与身份"
     const val MEDIA = "媒体支持"
     const val UNLOCK = "远程解锁服务"
@@ -29,7 +28,7 @@ object SettingsCatalog {
     const val ABOUT = "关于"
 
     /** 「通用」卡里的小节顺序（规格 §1 的树）。 */
-    val GENERAL_SECTIONS: List<String> = listOf(STARTUP, IDENTITY, MEDIA, UNLOCK, LOOK, DIAG, ABOUT)
+    val GENERAL_SECTIONS: List<String> = listOf(IDENTITY, MEDIA, UNLOCK, LOOK, DIAG, ABOUT)
 
     /**
      * 一行设置。
@@ -51,7 +50,6 @@ object SettingsCatalog {
     const val GENERAL_DEVICE_INFO = DeviceInfoModel.CARD_ID
 
     // ---- 通用 ----
-    const val GENERAL_STARTUP = "general_startup"
     const val GENERAL_SESSION_PIN = "general_session_pin"
     const val GENERAL_CLEAR_SESSION_PIN = "general_clear_session_pin"
     const val GENERAL_CLEAR_DIRECT = "general_clear_direct"
@@ -67,16 +65,11 @@ object SettingsCatalog {
     const val GENERAL_LICENSE = "general_about_license"
 
     val ITEMS: List<Item> = listOf(
-        // 设备信息卡排在最前（规格：通用组第一张卡，在「启动」之前）。
+        // 设备信息卡排在最前（通用组的第一张卡）。
         Item(
             GENERAL_DEVICE_INFO, "设备信息",
             "设备 ID 与指纹（点击复制）；私钥在 AndroidKeyStore 里，永不导出",
             Group.GENERAL,
-        ),
-        Item(
-            GENERAL_STARTUP, "启动",
-            "打开后停在角色选择页；Android 端没有开机自启与托盘",
-            Group.GENERAL, STARTUP,
         ),
         Item(
             GENERAL_SESSION_PIN, "会话 pin",

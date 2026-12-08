@@ -22,7 +22,7 @@ class SettingsCatalogTest {
     fun onlyTheGeneralGroupSurvives() {
         assertEquals(listOf("通用"), SettingsCatalog.GROUPS.map { it.title })
         assertEquals(
-            listOf("启动", "安全与身份", "媒体支持", "远程解锁服务", "外观与操作", "诊断", "关于"),
+            listOf("安全与身份", "媒体支持", "远程解锁服务", "外观与操作", "诊断", "关于"),
             SettingsCatalog.GENERAL_SECTIONS,
         )
     }
@@ -70,6 +70,17 @@ class SettingsCatalogTest {
                     it.id == "controller_signaling_server" ||
                     it.id == "controller_direct_default_port"
             },
+        )
+    }
+
+    @Test
+    fun startupSectionIsGoneBecauseAndroidHasNoAutostart() {
+        // 「启动」段在 Android 上只是自述：没有开机自启、没有托盘、没有开关可点（NYCD-186 简化）。
+        assertNull("「启动」不该再是设置项", SettingsCatalog.item("general_startup"))
+        assertFalse("「启动」不该再是通用组的一节", SettingsCatalog.GENERAL_SECTIONS.contains("启动"))
+        assertFalse(
+            "整份清单里也不许留着它",
+            SettingsCatalog.ITEMS.any { it.id == "general_startup" || it.section == "启动" },
         )
     }
 

@@ -92,7 +92,7 @@ object DirectTargetListModel {
         val hint = when {
             saved.isEmpty() -> "点下面的「$ADD_TEXT」保存一台被控端；连上一次之后也会自动记进来"
             !selectableCurrent -> "已保存 ${saved.size} 台 · $NEED_SELECTED"
-            else -> "已保存 ${saved.size} 台 · 选中会填入下面的地址与端口"
+            else -> "已保存 ${saved.size} 台 · 选中的那台就是连接目标"
         }
         return Model(
             options = options,
