@@ -1,8 +1,11 @@
-// 顶部状态条：一眼回答「现在连上了没有、谁在等我、配对码是多少、对面是谁」。
+// 底部状态栏（规格 §2）：一眼回答「现在连上了没有、谁在等我、配对码是多少、对面是谁」。
 //
 // 状态机做成纯函数（[buildStatusBarSnapshot]）而不是散在 widget 的 if 里：
 // 这些组合（连接中 + 正在被控 + 有配对码 + 失败原因）是排障时最常被问到的，
 // 必须能逐条断言，而不是靠"看着像"。
+//
+// NYCD-184 把它从顶部搬到 ycdesk 的位置：白底、上描边、32px、三段
+// （连接状态 · 被控状态 · 版本）。搬位置不动语义：同样的快照、同样的四个状态词。
 
 import 'package:flutter/material.dart';
 
@@ -10,9 +13,13 @@ import '../controlled/controlled_session_controller.dart';
 import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_error_text.dart';
 import '../pairing/pairing_gateway.dart';
+import '../theme/components.dart';
+import '../theme/desktop_theme.dart';
+import 'app_info.dart';
 
-/// 状态条的语气：决定颜色，不影响文案。
-enum StatusTone { neutral, progress, ok, warning, error }
+// StatusTone 由组件层定义（徽标与状态栏共用一套语气），这里转出去，
+// 让 `import 'status_bar.dart'` 的老调用点与测试照常拿到它。
+export '../theme/components.dart' show StatusTone;
 
 /// 连接（会话通道）的五个状态。
 ///
@@ -211,9 +218,10 @@ String? _elapsed(DateTime? since, DateTime? now) {
   return '$minutes:$seconds';
 }
 
-/// 顶部状态条本体。
+/// 底部状态栏本体：连接状态 · 被控状态 · 版本。
 ///
-/// 布局刻意用 [Wrap]：窗口最小 900×640，窄一点时两块内容要能换行而不是被裁掉。
+/// 三段用 [Expanded] 分配而不是固定宽度：最小窗口 900 宽时，右侧的版本号不该被
+/// 一段长状态词挤掉，而状态词自己是允许省略号的（完整原因在上面的 detail 行）。
 class StatusBar extends StatelessWidget {
   const StatusBar({super.key, required this.snapshot});
 
@@ -223,54 +231,64 @@ class StatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String? pairCode = snapshot.pairCode;
-    return Material(
-      color: theme.colorScheme.surfaceContainerHigh,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Expanded(
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  _Chip(
-                    key: const Key('statusLinkChip'),
-                    label: '连接',
-                    value: snapshot.linkValue,
-                    tone: snapshot.linkTone,
-                  ),
-                  _Chip(
-                    key: const Key('statusControlledChip'),
-                    label: '被控端',
-                    value: snapshot.controlledValue,
-                    tone: snapshot.controlledTone,
-                  ),
-                  if (snapshot.sessionPeer != null)
-                    Text(
-                      '对端 ${snapshot.sessionPeer}'
-                      '${snapshot.sessionElapsed == null ? '' : ' · 已持续 ${snapshot.sessionElapsed}'}',
-                      key: const Key('statusSessionPeer'),
-                      style: theme.textTheme.bodySmall,
-                    ),
-                ],
+    final String? elapsed = snapshot.sessionElapsed;
+    return Container(
+      key: const Key('statusBar'),
+      height: kStatusbarHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHigh,
+        border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Flexible(
+            child: _Segment(
+              key: const Key('statusLinkChip'),
+              label: '连接',
+              value: elapsed == null ? snapshot.linkValue : '${snapshot.linkValue} $elapsed',
+              tone: snapshot.linkTone,
+            ),
+          ),
+          if (snapshot.sessionPeer != null) ...<Widget>[
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                '对端 ${snapshot.sessionPeer}',
+                key: const Key('statusSessionPeer'),
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
               ),
             ),
-            if (pairCode != null) ...<Widget>[
-              const SizedBox(width: 16),
-              _PairCode(code: pairCode),
-            ],
           ],
-        ),
+          const SizedBox(width: 16),
+          Flexible(
+            child: _Segment(
+              key: const Key('statusControlledChip'),
+              label: '被控',
+              value: snapshot.controlledValue,
+              tone: snapshot.controlledTone,
+            ),
+          ),
+          const Spacer(),
+          if (pairCode != null) ...<Widget>[
+            _PairCode(code: pairCode),
+            const SizedBox(width: 12),
+          ],
+          Text(
+            'v$kAppVersion',
+            key: const Key('statusVersion'),
+            style: theme.textTheme.bodySmall?.copyWith(color: kTextMuted),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _Chip extends StatelessWidget {
-  const _Chip({super.key, required this.label, required this.value, required this.tone});
+/// 一段状态：圆点（语气色）+ 「连接 已连接」。
+class _Segment extends StatelessWidget {
+  const _Segment({super.key, required this.label, required this.value, required this.tone});
 
   final String label;
   final String value;
@@ -279,41 +297,38 @@ class _Chip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final (Color background, Color foreground) = _tones(theme, tone);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text.rich(
-        TextSpan(
-          children: <InlineSpan>[
-            // 不用 alpha 压暗标签：75% 透明度会把对比度从 4.5 以上拉到 3 左右。
-            TextSpan(text: '$label ', style: TextStyle(fontWeight: FontWeight.w400)),
-            TextSpan(text: value, style: const TextStyle(fontWeight: FontWeight.w600)),
-          ],
+    final Color dot = switch (tone) {
+      StatusTone.ok => kSuccess,
+      StatusTone.progress => kWarning,
+      StatusTone.warning => kWarning,
+      StatusTone.error => kDanger,
+      StatusTone.neutral => kTextMuted,
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
         ),
-        style: theme.textTheme.bodySmall?.copyWith(color: foreground),
-      ),
+        const SizedBox(width: 7),
+        Text(
+          '$label ',
+          style: theme.textTheme.bodySmall?.copyWith(color: kTextSecondaryAa),
+        ),
+        Flexible(
+          child: Text(
+            value,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurface,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
     );
-  }
-}
-
-/// 色板走主题的 container 角色，两种主题下都保持文字对比度（不用写死深色）。
-(Color, Color) _tones(ThemeData theme, StatusTone tone) {
-  final ColorScheme scheme = theme.colorScheme;
-  switch (tone) {
-    case StatusTone.neutral:
-      return (scheme.surfaceContainerHighest, scheme.onSurfaceVariant);
-    case StatusTone.progress:
-      return (scheme.secondaryContainer, scheme.onSecondaryContainer);
-    case StatusTone.ok:
-      return (scheme.primaryContainer, scheme.onPrimaryContainer);
-    case StatusTone.warning:
-      return (scheme.tertiaryContainer, scheme.onTertiaryContainer);
-    case StatusTone.error:
-      return (scheme.errorContainer, scheme.onErrorContainer);
   }
 }
 
@@ -330,23 +345,23 @@ class _PairCode extends StatelessWidget {
         code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : code;
     return Container(
       key: const Key('statusPairCode'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: theme.colorScheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(kRadiusSm),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(Icons.pin_outlined, size: 18, color: theme.colorScheme.onTertiaryContainer),
-          const SizedBox(width: 8),
+          Icon(Icons.pin_outlined, size: 13, color: theme.colorScheme.onTertiaryContainer),
+          const SizedBox(width: 6),
           Text(
             spaced,
-            style: theme.textTheme.headlineSmall?.copyWith(
+            style: uiMono(
+              size: 12,
+              weight: FontWeight.w600,
               color: theme.colorScheme.onTertiaryContainer,
-              fontFamily: 'monospace',
-              letterSpacing: 4,
-              fontWeight: FontWeight.w600,
+              letterSpacing: 1.5,
             ),
           ),
         ],

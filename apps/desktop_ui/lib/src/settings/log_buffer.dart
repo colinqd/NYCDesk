@@ -16,6 +16,36 @@ import 'package:flutter/foundation.dart';
 /// 默认保留行数。500 行足够覆盖一次"启动→配对→会话→断开"，再多面板也没人滚。
 const int kLogBufferLines = 500;
 
+/// 日志行的级别。只按**行内容**判，不引入结构化日志：现有所有调用点都是
+/// `debugPrint('...')`，改成带级别的 API 要动几十处，而这些行本来就是给人看的。
+enum LogLevel { info, warning, error }
+
+/// 按关键字判级别。判据取的是本仓库日志里真实出现的词（`ffi_error_map` 的
+/// "失败/拒绝"、`shouldRetry` 的 "重试"、Dart 侧的 "Error/Exception"）。
+///
+/// 为什么宁可粗：把一条普通行标成"错误"只是多一次误点进去看；把一条错误标成"信息"
+/// 会让"只看错误"这个过滤器在最需要它的时候藏起真问题。所以判据取"宽进错误"。
+LogLevel logLevelOf(String line) {
+  final String lower = line.toLowerCase();
+  if (lower.contains('error') ||
+      lower.contains('exception') ||
+      lower.contains('traceback') ||
+      line.contains('失败') ||
+      line.contains('错误') ||
+      line.contains('拒绝') ||
+      line.contains('无法')) {
+    return LogLevel.error;
+  }
+  if (lower.contains('warn') ||
+      line.contains('警告') ||
+      line.contains('重试') ||
+      line.contains('降级') ||
+      line.contains('不可用')) {
+    return LogLevel.warning;
+  }
+  return LogLevel.info;
+}
+
 /// 落盘文件的轮换阈值：超过就换成 `.1`，只保留一代。
 const int kLogRotateBytes = 4 * 1024 * 1024;
 

@@ -115,6 +115,18 @@ class IdentityProbe {
     return snapshot;
   }
 
+  /// 读一次身份，失败也返回一张能显示的卡（异常不许直接冲到界面）。
+  ///
+  /// 被控端与主控端都要在"读不到宿主"时照常显示端口/配对码/原因，
+  /// 所以三态（读到 / 不可用 / 读取失败）的收敛只有这一处。
+  Future<IdentitySnapshot> readOrError() async {
+    try {
+      return await read();
+    } on IdentityProbeException catch (error) {
+      return IdentitySnapshot(error: error.message);
+    }
+  }
+
   /// 删除并重建身份（调用方必须先二次确认）。
   ///
   /// 重置后再读一次：界面显示的身份必须是**重置之后真的在用**的那一个，

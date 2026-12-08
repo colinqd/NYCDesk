@@ -397,6 +397,7 @@ class DesktopSettings {
     this.loadWarning,
     this.qualityMigrationNotice,
     this.qualityMigrationApplied = false,
+    this.lastTab,
   });
 
   final int schema;
@@ -422,6 +423,13 @@ class DesktopSettings {
   /// 更糟的是他会在高级区把值调回那个糊组合，然后每个启动都被改一次、也不知道为什么。
   final String? qualityMigrationNotice;
 
+  /// 上次停在哪一页（`ShellTab.name`，如 `controlled`）。null = 还没有记录。
+  ///
+  /// 为什么写进这份文件：规格 §3 要求"首次启动落在角色选择页、之后记住上次的页"，
+  /// 而"上次停在哪个页"与帧率/端口一样属于这台机器的使用习惯。另开一份文件会让
+  /// 备份/迁移设置变成两件事，也让"设置文件坏了"的恢复路径多一种。
+  final String? lastTab;
+
   /// 旧值迁移是否已经做过。**迁移只做一次**：用户后来自己把宽度调回 640（高级区允许，
   /// 只要码率撑得起这一档），不该每次启动都被改回去。
   ///
@@ -433,6 +441,7 @@ class DesktopSettings {
     bool? diagnosticsOverlay,
     bool? closeToTrayNoticeDisabled,
     bool? qualityMigrationApplied,
+    String? lastTab,
   }) =>
       DesktopSettings(
         schema: schema,
@@ -440,6 +449,7 @@ class DesktopSettings {
         diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
         closeToTrayNoticeDisabled: closeToTrayNoticeDisabled ?? this.closeToTrayNoticeDisabled,
         qualityMigrationApplied: qualityMigrationApplied ?? this.qualityMigrationApplied,
+        lastTab: lastTab ?? this.lastTab,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -448,6 +458,7 @@ class DesktopSettings {
         'diagnostics_overlay': diagnosticsOverlay,
         'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
         'quality_migration': qualityMigrationApplied,
+        if (lastTab != null) 'last_tab': lastTab,
       };
 
   String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -473,6 +484,7 @@ class DesktopSettings {
     final Object? overlay = raw['diagnostics_overlay'];
     final Object? notice = raw['close_to_tray_notice_disabled'];
     final Object? migrated = raw['quality_migration'];
+    final Object? lastTab = raw['last_tab'];
     ControlledSettings settings = controlled is Map<String, Object?>
         ? ControlledSettings.fromJson(controlled)
         : const ControlledSettings();
@@ -503,6 +515,9 @@ class DesktopSettings {
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
       qualityMigrationApplied: qualityMigrated,
       qualityMigrationNotice: qualityNotice,
+      // 认不出的页名按"没有记录"处理（回落角色选择页），不写一句警告：页名不是安全输入，
+      // 旧版本删掉一个页签不该让用户看到一条错误。
+      lastTab: lastTab is String ? lastTab : null,
     );
   }
 }

@@ -1,14 +1,21 @@
-// 设置页三个用例文件（版面 / 表单 / 画质）共用的一套搭台。
+// 设置页四个用例文件（版面 / 表单 / 画质 / 启动）共用的一套搭台。
 //
-// 为什么抽出来：窗口尺寸、外壳、展开「高级」、按 Key 点一下这四段，在每个文件里都要
-// 一字不差地写一遍；改一处就得改三处，而 dup 门禁盯的正是这种复制（CREW.md 的
-// "新测试先找 support/ 里的夹具"）。
+// 为什么抽出来：窗口尺寸、外壳、展开「画面质量 → 高级」、按 Key 点一下这四段，
+// 在每个文件里都要一字不差地写一遍；改一处就得改四处，而 dup 门禁盯的正是这种复制
+// （CREW.md 的"新测试先找 support/ 里的夹具"）。
+//
+// NYCD-184（第二批）之后设置页是四张大卡（被控端 / 主控端 / 信令服务器 / 通用），
+// 全部展开、没有顶层折叠区；唯一会折叠的是「画面质量 → 高级」，`expandAdvanced`
+// 就是去展开它（名字保留，调用点不必改）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
-import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
 import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'package:nycdesk_desktop_ui/src/settings/unlock_service_control.dart';
@@ -25,24 +32,30 @@ const Size kTallSettingsWindow = Size(1200, 2400);
 Future<void> pumpSettingsPage(
   WidgetTester tester, {
   Size size = kTallSettingsWindow,
-  EndpointStore? endpointStore,
   SettingsStore? settingsStore,
   DesktopTrust? trust,
+  IdentityProbe? identityProbe,
+  ServerBookStore? serverBookStore,
+  SignalingServersController? signalingServers,
+  ControlledSessionController? controlled,
   AutostartController? autostart,
   UnlockServiceControl? unlockService,
   DesktopSettings initial = const DesktopSettings(),
   ValueChanged<DesktopSettings>? onSettingsChanged,
   VoidCallback? onEndpointChanged,
   Future<ManifestInspection> Function(String path)? inspectManifest,
-  bool advanced = false,
+  bool advanced = true,
 }) async {
   useFixedWindow(tester, size);
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: SettingsPage(
-        endpointStore: endpointStore,
         settingsStore: settingsStore,
         trust: trust,
+        identityProbe: identityProbe,
+        serverBookStore: serverBookStore,
+        signalingServers: signalingServers,
+        controlled: controlled,
         initialSettings: initial,
         onSettingsChanged: onSettingsChanged,
         onEndpointChanged: onEndpointChanged,
@@ -58,12 +71,20 @@ Future<void> pumpSettingsPage(
   }
 }
 
-/// 展开「高级」：先把折叠区滚进视口再点（窗口高度不同，不该让断言去管这个）。
+/// 展开「画面质量 → 高级」（帧率 / 码率 / 最大宽度 / 捕获源）。
+///
+/// 已经展开时不再点：再点一次会把它收起来，断言就会莫名其妙地失败。
 Future<void> expandAdvanced(WidgetTester tester) async {
-  final Finder tile = find.byKey(const Key('settingsAdvancedSection'));
-  await tester.ensureVisible(tile);
+  final Finder section = find.byKey(const Key('settingsQualityAdvanced'));
+  if (section.evaluate().isEmpty) {
+    return;
+  }
+  if (find.byKey(const Key('settingsQualityAdvancedBody')).evaluate().isNotEmpty) {
+    return;
+  }
+  await tester.ensureVisible(section);
   await tester.pumpAndSettle();
-  await tester.tap(tile);
+  await tester.tap(section);
   await tester.pumpAndSettle();
 }
 

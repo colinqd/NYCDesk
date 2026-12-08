@@ -699,12 +699,15 @@ void main() {
         () async => const PairingTimeout(),
       ]);
       await pumpPage(tester, fake);
-      expect(find.textContaining('连接方式'), findsOneWidget);
+      // 详情里的"连接方式"那一行：值形如「直连 · 对端 …」。
+      expect(find.textContaining('直连 · 对端'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('pairingDetailsToggle')));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('连接方式'), findsNothing);
+      // 收起后那些行不再占屏幕（卡片标题还在，所以断言的是行里的值）。
+      expect(find.textContaining('直连 · 对端'), findsNothing);
+      expect(find.text('身份来源'), findsNothing);
       expectKey('pairingStaticInfo');
     });
   });

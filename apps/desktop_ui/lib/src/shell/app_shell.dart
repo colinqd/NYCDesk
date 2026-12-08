@@ -1,11 +1,15 @@
-// 应用壳：左侧导航 + 顶部状态条 + 右侧内容区。
+// 应用壳：顶栏（品牌条）+ 深色侧栏 + 内容区 + 底部状态栏（规格 §2）。
 //
 // 为什么要有这一层：原来连接页是被控页的"入口"，被控页是 push 出来的一个页面，
 // 设置根本没有落点。用户要的是"一个能直接用的应用"——导航固定、状态常驻、
-// 设置与日志各有一格。push 的页面会把状态条一起盖掉，所以被控页改成嵌在内容区里。
+// 设置与日志各有一格。push 的页面会把状态栏一起盖掉，所以被控页改成嵌在内容区里。
 //
-// 状态条的数据源只有两个控制器（连接 / 被控），壳负责把它们拼起来；
+// 状态栏的数据源只有两个控制器（连接 / 被控），壳负责把它们拼起来；
 // 页面自己不再画状态，避免"两处都显示状态、两处说法不同"。
+//
+// 窗口边框（规格 §2 的二选一）：**保留系统标题栏**，顶栏做成应用内品牌条。
+// 理由写在 [build] 上面那段注释里（双击最大化 / 贴边吸附 / Alt+Space 是 OS 的
+// 非客户区行为，自绘顶栏要么丢掉它们、要么得自己复刻窗口管理器）。
 
 import 'dart:async';
 
@@ -15,26 +19,44 @@ import '../camera/camera_window.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers_controller.dart';
 import '../controlled/autostart.dart';
-import '../session/control_panel.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_gateway.dart';
 import '../pairing/pairing_page.dart';
+import '../session/control_panel.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
 import '../settings/log_buffer.dart';
 import '../settings/logs_page.dart';
 import '../settings/settings_page.dart';
 import '../settings/unlock_service_control.dart';
+import '../theme/components.dart';
+import '../theme/desktop_theme.dart';
 import '../transfer/file_transfer.dart';
 import '../trust/desktop_trust.dart';
+import 'app_info.dart';
 import 'diagnostics_overlay.dart';
+import 'role_page.dart';
 import 'status_bar.dart';
 
-/// 导航项。顺序就是用户的心智顺序：先连（控制端），再被控，然后配置，最后取证。
-enum ShellTab { control, controlled, settings, logs }
+/// 导航项。顺序 = 视觉顺序（Tab 顺序也照它走）：
+/// 角色选择 / 被控端 / 主控端，底部固定 设置 / 日志。
+enum ShellTab { role, controlled, control, settings, logs }
+
+/// 能从设置文件里读回来的页（`last_tab`）。名字写进 JSON，所以不能随便改。
+ShellTab? shellTabFromName(String? name) {
+  if (name == null) {
+    return null;
+  }
+  for (final ShellTab tab in ShellTab.values) {
+    if (tab.name == name) {
+      return tab;
+    }
+  }
+  return null;
+}
 
 /// 外部（托盘菜单）请求切到某一页：壳监听它，页面自己不去够托盘。
 ///
@@ -75,7 +97,7 @@ class AppShell extends StatefulWidget {
     this.autostart,
     this.unlockService,
     this.panelLayoutStore,
-    this.initialTab = ShellTab.control,
+    this.initialTab,
     this.tabRequest,
     this.fileTransfer,
     this.camera,
@@ -102,6 +124,8 @@ class AppShell extends StatefulWidget {
   final SettingsStore? settingsStore;
   final DesktopTrust? trust;
   final IdentityProbe? identityProbe;
+
+  /// 启动时读到的本机设置（含上次停在哪一页 `last_tab`）。
   final DesktopSettings initialSettings;
 
   final String? autoHost;
@@ -125,7 +149,8 @@ class AppShell extends StatefulWidget {
   /// 会话浮动面板的布局落盘（位置/收起）。
   final ControlPanelLayoutStore? panelLayoutStore;
 
-  final ShellTab initialTab;
+  /// 启动页。null = 跟着设置文件里的 `last_tab` 走；没有记录时落在角色选择页。
+  final ShellTab? initialTab;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -148,7 +173,9 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _settings = widget.initialSettings;
-    _tab = widget.initialTab;
+    _tab = widget.initialTab ??
+        shellTabFromName(_settings.lastTab) ??
+        ShellTab.role;
     widget.tabRequest?.addListener(_onTabRequested);
     _pairing = PairingController(gateway: widget.gateway);
     _pairing.addListener(_onPairingChanged);
@@ -160,7 +187,29 @@ class _AppShellState extends State<AppShell> {
     if (request == null || !mounted) {
       return;
     }
-    setState(() => _tab = request.tab);
+    _setTab(request.tab);
+  }
+
+  /// 切页并把"停在哪一页"写回设置文件（下次启动落在这里）。
+  ///
+  /// 写的是**整份**设置：`copyWith(lastTab:)` 以盘上那份为底，页面不显示的字段
+  /// （关窗提示、画质迁移标记）原样带回去——与设置页 `_snapshot` 同一条理由。
+  void _setTab(ShellTab tab) {
+    setState(() => _tab = tab);
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final DesktopSettings base = store.current ?? _settings;
+    if (base.lastTab == tab.name) {
+      return;
+    }
+    final DesktopSettings updated = base.copyWith(lastTab: tab.name);
+    _settings = updated;
+    unawaited(store.save(updated).catchError((Object error) {
+      // 记不住"上次停在哪"只是体验损失，不该让切页失败。
+      debugPrint('[nycdesk] 记住页签失败：$error');
+    }));
   }
 
   @override
@@ -218,6 +267,14 @@ class _AppShellState extends State<AppShell> {
     setState(() => _settings = settings);
   }
 
+  /// 顶栏是应用内的品牌条，窗口按钮仍由系统标题栏提供。
+  ///
+  /// 规格 §2 给了两条路：自绘无边框顶栏，或保留系统标题栏 + 应用内品牌条。这里选后者：
+  /// 双击最大化、拖到屏幕边缘吸附、Alt+Space 系统菜单都是 **非客户区** 行为，
+  /// 窗口一旦去掉系统标题栏（`setAsFrameless` / `TitleBarStyle.hidden`），这三件事就
+  /// 不再由系统提供——`window_manager` 0.5.2 只给了 `startDragging()`，没有系统菜单入口，
+  /// 要复刻就得自己接 Win32 的 WM_NCHITTEST / WM_SYSCOMMAND。为了"顶栏像"而弄丢
+  /// 三个窗口习惯，是拿用户每天要用的东西换一张图；规格也明确允许这条退路。
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -238,7 +295,39 @@ class _AppShellState extends State<AppShell> {
       body: SafeArea(
         child: Column(
           children: <Widget>[
-            StatusBar(snapshot: snapshot),
+            const _TopBar(),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _Sidebar(
+                    key: const Key('shellNavRail'),
+                    tab: _tab,
+                    onSelect: _setTab,
+                  ),
+                  Expanded(
+                    child: Container(
+                      color: theme.colorScheme.surface,
+                      child: Stack(
+                        children: <Widget>[
+                          Positioned.fill(child: _buildContent()),
+                          if (_settings.diagnosticsOverlay &&
+                              widget.controlled.phase != ControlledPhase.idle)
+                            Positioned(
+                              bottom: 12,
+                              right: 12,
+                              child: AppDiagnosticsOverlay(
+                                controlled: widget.controlled,
+                                session: _pairing.session,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             if (snapshot.linkDetail != null || snapshot.controlledDetail != null)
               _DetailLine(
                 link: snapshot.linkPhase == LinkPhase.failed ||
@@ -247,67 +336,7 @@ class _AppShellState extends State<AppShell> {
                     : null,
                 controlled: snapshot.controlledDetail,
               ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  final bool wide = constraints.maxWidth >= 1080;
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      NavigationRail(
-                        key: const Key('shellNavRail'),
-                        extended: wide,
-                        minExtendedWidth: 176,
-                        selectedIndex: _tab.index,
-                        labelType: wide ? NavigationRailLabelType.none : NavigationRailLabelType.all,
-                        onDestinationSelected: (int index) =>
-                            setState(() => _tab = ShellTab.values[index]),
-                        destinations: const <NavigationRailDestination>[
-                          NavigationRailDestination(
-                            icon: Icon(Icons.desktop_windows_outlined, key: Key('navControlIcon')),
-                            selectedIcon: Icon(Icons.desktop_windows, key: Key('navControlIcon')),
-                            label: Text('主控端'),
-                          ),
-                          NavigationRailDestination(
-                            icon: Icon(Icons.screen_share_outlined, key: Key('navControlledIcon')),
-                            selectedIcon: Icon(Icons.screen_share, key: Key('navControlledIcon')),
-                            label: Text('被控端'),
-                          ),
-                          NavigationRailDestination(
-                            icon: Icon(Icons.settings_outlined, key: Key('navSettingsIcon')),
-                            selectedIcon: Icon(Icons.settings, key: Key('navSettingsIcon')),
-                            label: Text('设置'),
-                          ),
-                          NavigationRailDestination(
-                            icon: Icon(Icons.receipt_long_outlined, key: Key('navLogsIcon')),
-                            selectedIcon: Icon(Icons.receipt_long, key: Key('navLogsIcon')),
-                            label: Text('日志'),
-                          ),
-                        ],
-                      ),
-                      VerticalDivider(width: 1, color: theme.colorScheme.outlineVariant),
-                      Expanded(
-                        child: Stack(
-                          children: <Widget>[
-                            Positioned.fill(child: _buildContent()),
-                            if (_settings.diagnosticsOverlay &&
-                                widget.controlled.phase != ControlledPhase.idle)
-                              Positioned(
-                                bottom: 12,
-                                right: 12,
-                                child: AppDiagnosticsOverlay(
-                                  controlled: widget.controlled,
-                                  session: _pairing.session,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
+            StatusBar(snapshot: snapshot),
           ],
         ),
       ),
@@ -315,8 +344,9 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _buildContent() {
-    // 每页先算成一个局部变量再交给 IndexedStack：四个页面的构造参数都很长，
+    // 每页先算成一个局部变量再交给 IndexedStack：五个页面的构造参数都很长，
     // 直接嵌在 children 里会变成一坨看不出结构的嵌套调用。
+    final Widget rolePage = RolePage(onSelect: _setTab);
     final Widget controlPage = PairingPage(
       gateway: widget.gateway,
       fileTransfer: widget.fileTransfer,
@@ -336,6 +366,10 @@ class _AppShellState extends State<AppShell> {
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
+      identityProbe: widget.identityProbe,
+      logBuffer: widget.logBuffer,
+      // 主控端页不放"默认端口/历史连接"这类配置项：给一个去设置页的入口。
+      onOpenSettings: () => _setTab(ShellTab.settings),
     );
     final Widget controlledPage = ControlledPage(
       controller: widget.controlled,
@@ -347,10 +381,13 @@ class _AppShellState extends State<AppShell> {
       signalingServers: widget.signalingServers,
     );
     final Widget settingsPage = SettingsPage(
-      endpointStore: widget.endpointStore,
       settingsStore: widget.settingsStore,
       trust: widget.trust,
       identityProbe: widget.identityProbe,
+      // 设置页的「主控端 → 历史连接」与「信令服务器」两张卡读的是主控页/被控页同一份数据。
+      serverBookStore: widget.serverBookStore,
+      signalingServers: widget.signalingServers,
+      controlled: widget.controlled,
       initialSettings: _settings,
       onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
@@ -359,17 +396,240 @@ class _AppShellState extends State<AppShell> {
     );
     final Widget logsPage = LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory);
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
+    //
+    // 但 IndexedStack 会把**所有**页面都排好版：不包一层 ExcludeFocus，Tab 会先走进
+    // 看不见的那几页的控件（实测：主控端的分段控件在角色页就被 Tab 到了），
+    // "Tab 顺序 = 视觉顺序"当场失效。ExcludeFocus 只挡焦点，不影响状态保留。
+    final List<Widget> pages = <Widget>[
+      rolePage,
+      controlledPage,
+      controlPage,
+      settingsPage,
+      logsPage,
+    ];
     return IndexedStack(
+      key: const Key('shellPages'),
       index: _tab.index,
-      children: <Widget>[controlPage, controlledPage, settingsPage, logsPage],
+      children: <Widget>[
+        for (int i = 0; i < pages.length; ++i)
+          ExcludeFocus(excluding: i != _tab.index, child: pages[i]),
+      ],
     );
   }
 }
 
-/// 状态条下面那行细节：失败/断开的具体原因与被控端的补充事实。
+/// 顶栏：品牌（圆角方块 logo + 产品名）。窗口按钮由系统标题栏提供（见 [_AppShellState.build]）。
+class _TopBar extends StatelessWidget {
+  const _TopBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      key: const Key('appTopBar'),
+      height: kTopbarHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHigh,
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: kSidebarActive,
+              borderRadius: BorderRadius.circular(kRadiusSm),
+            ),
+            child: Text(
+              kAppMark,
+              style: uiText(size: 12, weight: FontWeight.w800, color: kSurface),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            kAppName,
+            style: uiText(size: 15, weight: FontWeight.w700, color: kTextPrimary, letterSpacing: 0.5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 深色侧栏：角色选择 / 被控端 / 主控端，底部固定 设置 / 日志。
 ///
-/// 单独一行而不是塞进 chip：原因可能很长（TLS_PIN_MISMATCH 那段要说清"换了服务器没换 pin"），
-/// 挤在胶囊里会被省略号吃掉最关键的后半句。
+/// 每一项自己持有一个 [FocusNode] 并给 `debugLabel`：Tab 顺序 = 视觉顺序这条要求
+/// 需要一个能被断言的东西（`app_shell_test` 按标签记录 Tab 走过的顺序）。
+class _Sidebar extends StatefulWidget {
+  const _Sidebar({super.key, required this.tab, required this.onSelect});
+
+  final ShellTab tab;
+  final ValueChanged<ShellTab> onSelect;
+
+  @override
+  State<_Sidebar> createState() => _SidebarState();
+}
+
+class _SidebarState extends State<_Sidebar> {
+  final Map<ShellTab, FocusNode> _nodes = <ShellTab, FocusNode>{
+    for (final ShellTab tab in ShellTab.values)
+      tab: FocusNode(debugLabel: 'nav-${tab.name}'),
+  };
+
+  @override
+  void dispose() {
+    for (final FocusNode node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ShellTab tab = widget.tab;
+    final ValueChanged<ShellTab> onSelect = widget.onSelect;
+    return Container(
+      width: kSidebarWidth,
+      color: kSidebar,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _NavItem(
+                    tab: ShellTab.role,
+                    label: '角色选择',
+                    icon: Icons.hub_outlined,
+                    iconKey: const Key('navRoleIcon'),
+                    selected: tab == ShellTab.role,
+                    onTap: onSelect,
+                    focusNode: _nodes[ShellTab.role],
+                  ),
+                  _NavItem(
+                    tab: ShellTab.controlled,
+                    label: '被控端',
+                    icon: Icons.desktop_windows_outlined,
+                    iconKey: const Key('navControlledIcon'),
+                    selected: tab == ShellTab.controlled,
+                    onTap: onSelect,
+                    focusNode: _nodes[ShellTab.controlled],
+                  ),
+                  _NavItem(
+                    tab: ShellTab.control,
+                    label: '主控端',
+                    icon: Icons.mouse_outlined,
+                    iconKey: const Key('navControlIcon'),
+                    selected: tab == ShellTab.control,
+                    onTap: onSelect,
+                    focusNode: _nodes[ShellTab.control],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, thickness: 1, color: kSidebarHover),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _NavItem(
+                  tab: ShellTab.settings,
+                  label: '设置',
+                  icon: Icons.settings_outlined,
+                  iconKey: const Key('navSettingsIcon'),
+                  selected: tab == ShellTab.settings,
+                  onTap: onSelect,
+                  focusNode: _nodes[ShellTab.settings],
+                ),
+                _NavItem(
+                  tab: ShellTab.logs,
+                  label: '日志',
+                  icon: Icons.receipt_long_outlined,
+                  iconKey: const Key('navLogsIcon'),
+                  selected: tab == ShellTab.logs,
+                  onTap: onSelect,
+                  focusNode: _nodes[ShellTab.logs],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.tab,
+    required this.label,
+    required this.icon,
+    required this.iconKey,
+    required this.selected,
+    required this.onTap,
+    this.focusNode,
+  });
+
+  final ShellTab tab;
+  final String label;
+  final IconData icon;
+  final Key iconKey;
+  final bool selected;
+  final ValueChanged<ShellTab> onTap;
+  final FocusNode? focusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color foreground = selected ? kSurface : kSidebarText;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: AppTappable(
+        key: Key('navItem-${tab.name}'),
+        borderRadius: kRadius,
+        selected: selected,
+        semanticLabel: label,
+        hoverColor: kSidebarHover,
+        focusNode: focusNode,
+        onTap: () => onTap(tab),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected ? kSidebarActive : Colors.transparent,
+            borderRadius: BorderRadius.circular(kRadius),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, key: iconKey, size: 16, color: foreground),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: uiText(size: kFontSizeBody, weight: FontWeight.w500, color: foreground),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 状态栏上面那行细节：失败/断开的具体原因与被控端的补充事实。
+///
+/// 单独一行而不是塞进状态栏：原因可能很长（TLS_PIN_MISMATCH 那段要说清"换了服务器没换 pin"），
+/// 挤在 32px 的条里会被省略号吃掉最关键的后半句。
 class _DetailLine extends StatelessWidget {
   const _DetailLine({this.link, this.controlled});
 

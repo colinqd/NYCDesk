@@ -41,15 +41,17 @@ const Size kMinimumWindowSize = Size(900, 640);
 /// 为什么要它：验收要在真实窗口里截「被控端 / 配对页」两张图，而点导航栏意味着
 /// 往真实桌面投递输入（2026-11-30 事故之后一律禁止）。编译期常量在发布包里没有值，
 /// 行为与没有这段代码时完全一致——它不是运行期开关，改不了已发布二进制的行为。
+///
+/// 返回 null = 没有指定，跟着设置文件里的 `last_tab` 走（首次启动落在角色选择页）。
 const String kInitialTabDefine = String.fromEnvironment('NYCDESK_INITIAL_TAB');
 
-ShellTab initialTabFromDefine(String value) {
+ShellTab? initialTabFromDefine(String value) {
   for (final ShellTab tab in ShellTab.values) {
     if (tab.name == value) {
       return tab;
     }
   }
-  return ShellTab.control;
+  return null;
 }
 
 /// 单实例锁：`%LOCALAPPDATA%/NYCDesk/.instance.lock` 上的排他锁。
@@ -410,7 +412,7 @@ class NycDeskApp extends StatelessWidget {
     this.logDirectory,
     this.trust,
     this.controlled,
-    this.initialTab = ShellTab.control,
+    this.initialTab,
     this.navigatorKey,
     this.autostart,
     this.unlockService,
@@ -466,8 +468,8 @@ class NycDeskApp extends StatelessWidget {
   /// 被控状态机；null = 本壳不提供被控入口（widget 测试的默认路径）。
   final ControlledSessionController? controlled;
 
-  /// 壳的初始页签；发布构建固定是「主控端」（见 [kInitialTabDefine]）。
-  final ShellTab initialTab;
+  /// 壳的初始页签；null = 跟设置文件里的 `last_tab` 走（见 [kInitialTabDefine]）。
+  final ShellTab? initialTab;
 
   final GlobalKey<NavigatorState>? navigatorKey;
 
@@ -501,6 +503,8 @@ class NycDeskApp extends StatelessWidget {
               gateway: gateway,
               fileTransfer: fileTransfer,
               camera: camera,
+              identityProbe: identityProbe,
+              logBuffer: logBuffer,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
               signalingServers: signalingServers,

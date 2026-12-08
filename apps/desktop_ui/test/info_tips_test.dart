@@ -43,10 +43,11 @@ class _TipCase {
 
 const List<_TipCase> _kSettingsTips = <_TipCase>[
   _TipCase('settingsPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
-  _TipCase('settingsEndpointTip', '这里只是运维下发的默认地址', '连接页粘贴「配对码@主机:端口」'),
+  // NYCD-184（第二批）：端点配置整段删除、监听端口只读，两条问号随之离开设置页；
+  // 新增的是「信令服务器」管理面板的作用域说明。
+  _TipCase('settingsServersTip', '唯一的管理面板', '这是唯一的管理面板'),
   _TipCase('settingsCaptureTip', '画不出画面时才逐级换', '默认「自动」；画不出画面时才逐级换'),
   _TipCase('settingsBitrateTip', '省流量请降分辨率', '比地板低会被当场抬到地板'),
-  _TipCase('settingsListenPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
 ];
 
@@ -86,12 +87,6 @@ const List<_TipCase> _kControlledSharedTips = <_TipCase>[
   _TipCase('controlledAllowAudioTip', '而不是一直转圈', '而不是一直转圈'),
 ];
 
-/// 设置页那两行与被控页共用常量，所以问号的正文必须与之一致；键在两页不同。
-const List<_TipCase> _kSettingsMediaTips = <_TipCase>[
-  _TipCase('settingsAllowCameraTip', '而不是一直转圈', '而不是一直转圈'),
-  _TipCase('settingsAllowAudioTip', '而不是一直转圈', '而不是一直转圈'),
-];
-
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
 void _expectRelocated(WidgetTester tester, _TipCase testCase) {
   final Finder finder = find.byKey(Key(testCase.key));
@@ -109,17 +104,15 @@ void _expectRelocated(WidgetTester tester, _TipCase testCase) {
 }
 
 void main() {
-  testWidgets('设置页：七处说明收进问号，原文不再占版面', (WidgetTester tester) async {
+  testWidgets('设置页：五处说明收进问号，原文不再占版面', (WidgetTester tester) async {
     await pumpSettingsPage(tester, advanced: true);
     for (final _TipCase testCase in _kSettingsTips) {
       _expectRelocated(tester, testCase);
     }
-    // 媒体授权两行与被控页同一份文案：这里也必须有问号，且开关下只剩一句后果。
-    for (final _TipCase testCase in _kSettingsMediaTips) {
-      _expectRelocated(tester, testCase);
-    }
-    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
-    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+    // 媒体授权的三行现在只在被控页（唯一可编辑处）；设置页只留一句"去哪改"。
+    expect(find.text(kAllowRemoteCameraSubtitle), findsNothing);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsNothing);
+    expect(find.textContaining('会话级授权'), findsOneWidget);
   });
 
   testWidgets('连接页：格式、FFI 备注、信令作用域都收进问号', (WidgetTester tester) async {
@@ -327,6 +320,5 @@ void main() {
     expect(_kTransferTips, isNotEmpty);
     expect(_kControlledDirectTips, isNotEmpty);
     expect(_kControlledSharedTips, isNotEmpty);
-    expect(_kSettingsMediaTips, isNotEmpty);
   });
 }

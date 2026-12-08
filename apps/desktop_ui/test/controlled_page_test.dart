@@ -856,33 +856,36 @@ void main() {
       expectNoKey('controlledCopyAddress-192.168.1.5');
     });
 
-    testWidgets('媒体授权卡在分段之外：直连与信令两种模式下都在同一位置，且各只渲染一份',
+    testWidgets('媒体授权卡在分段之外：切到信令后位置不变、始终只有一份',
         (WidgetTester tester) async {
       await pumpDirect(tester);
+      // 三个开关是会话级授权：整组必须与「允许被控」在同一页，且不属于任何一段。
       expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
           reason: '直连模式下媒体授权卡必须在，且只有一份');
+      expect(find.byKey(const Key('controlledAllowInputSwitch')).evaluate().length, 1);
       expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
       expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
 
-      final double roleY =
-          tester.getTopLeft(find.byKey(const Key('controlledRoleCard'))).dy;
-      final double cardY =
-          tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy;
-      final double selectorY =
-          tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy;
-      expect(cardY, greaterThan(roleY),
-          reason: '媒体授权卡在「两条路同时成立」摘要之下');
-      expect(cardY, lessThan(selectorY),
-          reason: '媒体授权卡在分段控件之上——它不属于任何一段');
+      // 版面口径（规格 §4.2）：媒体授权是"连接方式"卡**之外**的独立卡。
+      // 判据直接问结构：它不是任何一段内容的子孙（放进去就证明它属于某一段）。
+      final Finder card = find.byKey(const Key('controlledMediaCard'));
+      expect(
+        find.descendant(of: find.byKey(const Key('controlledDirectCard')), matching: card),
+        findsNothing,
+        reason: '媒体授权卡不许放进「直连」那一组',
+      );
 
       await _showSignaling(tester);
-      expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
-          reason: '信令模式下同一张卡还在，且仍然只有一份');
-      expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
-      expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
       expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
-      expect(tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy,
-          lessThan(tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy));
+      expect(card, findsOneWidget, reason: '信令模式下同一张卡还在，且仍然只有一份');
+      expect(find.byKey(const Key('controlledAllowInputSwitch')), findsOneWidget);
+      expect(find.byKey(const Key('controlledAllowCameraSwitch')), findsOneWidget);
+      expect(find.byKey(const Key('controlledAllowAudioSwitch')), findsOneWidget);
+      expect(
+        find.descendant(of: find.byKey(const Key('controlledSignalingCard')), matching: card),
+        findsNothing,
+        reason: '媒体授权卡不许放进「信令服务器」那一组',
+      );
     });
 
     testWidgets('两行媒体授权默认关，卡片在分段之外，文案与设置页同一份',
@@ -928,8 +931,12 @@ void main() {
       await tester.tap(find.byKey(const Key('controlledAllowAudioSwitch')));
       await tester.pump();
 
-      final String notice =
-          tester.widget<Text>(find.byKey(const Key('controlledMediaRestartNotice'))).data!;
+      final String notice = tester
+          .widget<Text>(find.descendant(
+            of: find.byKey(const Key('controlledMediaRestartNotice')),
+            matching: find.byType(Text),
+          ).first)
+          .data!;
       expect(notice, contains('下一次「允许被控」'));
       expect(
         find.descendant(

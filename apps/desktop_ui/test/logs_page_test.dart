@@ -41,6 +41,50 @@ void main() {
     expect(copy.onPressed, isNull);
   });
 
+  testWidgets('按级别过滤：只显示该级别，计数写明「总数 · 显示数」', (WidgetTester tester) async {
+    final LogBuffer buffer = LogBuffer(capacity: 20);
+    buffer.add('[nycdesk] 普通一行');
+    buffer.add('[nycdesk] 连接失败：服务端拒绝');
+    buffer.add('[nycdesk] 警告：第 2 次重试');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: LogsPage(buffer: buffer))));
+    await tester.pump();
+
+    // 默认「全部」：三行都在。
+    expect(find.textContaining('普通一行'), findsOneWidget);
+    expect(find.textContaining('最近 3 行'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('logsFilterError')));
+    await tester.pump();
+    expect(find.textContaining('连接失败'), findsOneWidget);
+    expect(find.textContaining('普通一行'), findsNothing);
+    expect(find.textContaining('第 2 次重试'), findsNothing, reason: '警告不是错误');
+    expect(find.textContaining('最近 3 行 · 显示 1 行'), findsOneWidget,
+        reason: '过滤是视图不是裁剪：总数与显示数必须同时可读');
+
+    await tester.tap(find.byKey(const Key('logsFilterWarning')));
+    await tester.pump();
+    expect(find.textContaining('第 2 次重试'), findsOneWidget);
+    expect(find.textContaining('连接失败'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('logsFilterAll')));
+    await tester.pump();
+    expect(find.textContaining('普通一行'), findsOneWidget);
+    expect(find.textContaining('连接失败'), findsOneWidget);
+  });
+
+  testWidgets('导出：没有日志目录时如实说明，而不是静默失败', (WidgetTester tester) async {
+    final LogBuffer buffer = LogBuffer();
+    buffer.add('一行');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: LogsPage(buffer: buffer))));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('logsExportButton')));
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('logsOpenError'))).data,
+      contains('无法导出'),
+    );
+  });
+
   testWidgets('新日志到达后自动追加（面板跟着缓冲刷新）', (WidgetTester tester) async {
     final LogBuffer buffer = LogBuffer();
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: LogsPage(buffer: buffer))));
