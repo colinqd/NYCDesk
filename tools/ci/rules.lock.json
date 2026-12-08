@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a04c819193216298",
-          "value": 21186,
-          "why": "merge NYCD-185 android ycdesk ui"
+          "digest": "6b9e71db7a650b55",
+          "value": 21328,
+          "why": "merge NYCD-186 android dropdowns"
         },
         "abs_headroom": {
-          "digest": "3cc16f8f6eede20f",
-          "value": 1649,
-          "why": "merge NYCD-185 android ycdesk ui"
+          "digest": "6165d33e490f91db",
+          "value": 749,
+          "why": "merge NYCD-186 android dropdowns"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bb495db6f0f7ac1f",
-          "value": 19537,
-          "why": "merge NYCD-182 v2"
+          "digest": "886c349cb3c2bb50",
+          "value": 20579,
+          "why": "merge NYCD-186 android dropdowns"
         },
         "files": {
-          "digest": "3837e1aa083f578c",
-          "value": 977,
-          "why": "merge NYCD-185 android ycdesk ui"
+          "digest": "926a7fc32c08e491",
+          "value": 989,
+          "why": "merge NYCD-186 android dropdowns"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "56c4bbc10e3d721a",
-          "value": "dc2bfd316dcf63630eb2ede498c82e2631076aae57e2974cff622678cc508c3b",
-          "why": "merge NYCD-185 android ycdesk ui"
+          "digest": "da5bd878d7147dd5",
+          "value": "5544123ac92b3d4a40062218b56affcebcd5ff16eb63935bea2ebe4f2bb62ba6",
+          "why": "merge NYCD-186 android dropdowns"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a5ca1069b1869961",
-          "value": 1412399,
-          "why": "merge NYCD-185 android ycdesk ui"
+          "digest": "19f986fe5c0168f5",
+          "value": 1421865,
+          "why": "merge NYCD-186 android dropdowns"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
