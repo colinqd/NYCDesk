@@ -5138,7 +5138,8 @@ class MainActivity : Activity() {
      *
      * 确认之后**当场**在主线程把 pin 写进列表（表里没有就新增一条）并记进 TOFU ——
      * 先落盘再放行，否则「确认了但没记住」会让下一次又弹一遍。
-     * 用户取消/超时 → 不落盘，握手被中止（[FirstUseDeclinedException]），条目仍然不可选。
+     * 用户取消/超时 → 不落盘，握手被中止（[ServerPinPolicy.firstUse] 抛 [FirstUseDeclinedException]），
+     * 条目仍是未确认身份。
      */
     private fun askFirstUseConfirmation(server: ConnectCode.Server, pin: String): Boolean {
         if (isFinishing || isDestroyed) return false
@@ -5864,8 +5865,12 @@ class MainActivity : Activity() {
             is ServerIdentity.Decision.Pinned -> SignalingTrust.Pinned(decision.pins)
             is ServerIdentity.Decision.Tofu -> SignalingTrust.Tofu(addr, decision.knownPin) { learned ->
                 if (decision.knownPin == null) {
-                    // 这个地址从没见过：弹一次确认，确认才落盘，取消就中止握手。
-                    if (!askFirstUseConfirmation(server, learned)) throw FirstUseDeclinedException()
+                    // 这个地址从没见过：弹一次确认。落盘与中止都由 firstUse 一处决定
+                    // （确认才写身份并放行；取消/超时抛 FirstUseDeclinedException，握手到此为止）。
+                    ServerPinPolicy.firstUse(
+                        confirmed = askFirstUseConfirmation(server, learned),
+                        remember = { rememberConfirmedIdentity(server, learned) },
+                    )
                 } else {
                     // 有 TOFU 记录（老版本留下的）：不再打扰用户，但要把身份补写进列表那一条，
                     // 否则列表永远显示「未确认」而连接又走得通 —— 两处说法对不上。

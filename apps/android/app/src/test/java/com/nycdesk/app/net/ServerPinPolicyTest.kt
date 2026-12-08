@@ -3,6 +3,7 @@ package com.nycdesk.app.net
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,7 +11,7 @@ import org.junit.Test
  * 服务器 pin 的三条来源（NYCD-186 修复批次）：**用户不该手打 64 位十六进制，但 pin 必须存在**。
  *
  * 对应任务书的五条判据：① 地址命中内置配置 → 自动带 pin；② 不命中 → 首次连接确认；
- * ③ 取消确认 → 不落盘、不可选；④ 编辑地址未变 → pin 保留；⑤ 指纹变了 → 拒绝且文案说「身份变了」。
+ * ③ 取消确认 → 抛出去、不落盘（`firstUse` 里唯一一处）；④ 编辑地址未变 → pin 保留；⑤ 指纹变了 → 拒绝且文案说「身份变了」。
  */
 class ServerPinPolicyTest {
 
@@ -102,6 +103,24 @@ class ServerPinPolicyTest {
         assertTrue("换证书要重新确认：$message", message.contains("重新确认"))
         assertTrue("指纹要分组显示（同直连那套）：$message", message.contains(DirectPin.fingerprint(config)))
         assertTrue("要问一句能不能加：$message", message.contains("确认"))
+    }
+
+    @Test
+    fun decliningFirstUseAbortsTheHandshakeWithoutPersistingAnything() {
+        var persisted = false
+        val thrown = assertThrows(FirstUseDeclinedException::class.java) {
+            ServerPinPolicy.firstUse(confirmed = false, remember = { persisted = true })
+        }
+        assertEquals("TLS_FIRST_USE_DECLINED", thrown.message)
+        assertFalse("取消 = 不落盘：身份一个字节都不写", persisted)
+    }
+
+    @Test
+    fun confirmingFirstUsePersistsTheIdentityBeforeTheHandshakeContinues() {
+        val order = mutableListOf<String>()
+        ServerPinPolicy.firstUse(confirmed = true, remember = { order += "remember" })
+        order += "handshake"
+        assertEquals("先落盘再放行，否则下次又弹一遍", listOf("remember", "handshake"), order)
     }
 
     @Test

@@ -86,6 +86,19 @@ object ServerPinPolicy {
         existingAddr != null && existingAddr == typedAddr -> existingPin
         else -> configPin
     }
+
+    /**
+     * 首次连接确认的**结论**：确认 → 先把身份记住，握手才继续；取消/超时 → 抛
+     * [FirstUseDeclinedException]，握手立刻中止、一个字节都不落盘。
+     *
+     * 为什么单独成函数：这两条是一对不可分割的约束（「不落盘」只有在「抛出去」成立时才有意义），
+     * 而它们原先写在 TLS 回调里，JVM 用例碰不到。抽出来的这一份是唯一实现，
+     * [com.nycdesk.app.MainActivity] 的 Tofu 分支直接调它。
+     */
+    fun firstUse(confirmed: Boolean, remember: () -> Unit): Unit {
+        if (!confirmed) throw FirstUseDeclinedException()
+        remember()
+    }
 }
 
 /**
