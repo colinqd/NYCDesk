@@ -860,7 +860,36 @@ void main() {
       expectNoKey('controlledCopyAddress-192.168.1.5');
     });
 
-    testWidgets('两行媒体授权默认关，写在「直连」组里，文案与设置页同一份',
+    testWidgets('媒体授权卡在分段之外：直连与信令两种模式下都在同一位置，且各只渲染一份',
+        (WidgetTester tester) async {
+      await pumpDirect(tester);
+      expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
+          reason: '直连模式下媒体授权卡必须在，且只有一份');
+      expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
+      expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
+
+      final double roleY =
+          tester.getTopLeft(find.byKey(const Key('controlledRoleCard'))).dy;
+      final double cardY =
+          tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy;
+      final double selectorY =
+          tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy;
+      expect(cardY, greaterThan(roleY),
+          reason: '媒体授权卡在「两条路同时成立」摘要之下');
+      expect(cardY, lessThan(selectorY),
+          reason: '媒体授权卡在分段控件之上——它不属于任何一段');
+
+      await _showSignaling(tester);
+      expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
+          reason: '信令模式下同一张卡还在，且仍然只有一份');
+      expect(find.byKey(const Key('controlledAllowCameraSwitch')).evaluate().length, 1);
+      expect(find.byKey(const Key('controlledAllowAudioSwitch')).evaluate().length, 1);
+      expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
+      expect(tester.getTopLeft(find.byKey(const Key('controlledMediaCard'))).dy,
+          lessThan(tester.getTopLeft(find.byKey(const Key('controlledModeSelector'))).dy));
+    });
+
+    testWidgets('两行媒体授权默认关，卡片在分段之外，文案与设置页同一份',
         (WidgetTester tester) async {
       await pumpDirect(tester);
       expectKey('controlledAllowCameraSwitch');

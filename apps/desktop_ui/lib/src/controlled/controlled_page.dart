@@ -244,6 +244,11 @@ class _ControlledPageState extends State<ControlledPage> {
                   // 先报"本机已有一个被控端在跑"（要用户动手的事），再谈端口与信令。
                   _RunningHostCard(controller: controller),
                   const SizedBox(height: 12),
+                  // 媒体授权是会话级同意，与走直连还是经信令服务器无关：放在分段之外，
+                  // 两种模式下都停在同一位置（NYCD-174）。放在这两张会话卡之后，
+                  // 是为了不把「断开被控」这个紧急动作挤出最小窗口的首屏。
+                  _buildMediaCard(context),
+                  const SizedBox(height: 12),
                   _buildModeSelector(context),
                   const SizedBox(height: 12),
                   // 只摆当前那一组：直连的端口输入与信令的状态不再并排堆着。
@@ -524,7 +529,6 @@ class _ControlledPageState extends State<ControlledPage> {
             ),
             const SizedBox(height: 6),
             _buildPublicNote(context),
-            _buildMediaPermissionSection(context),
           ],
         ),
       ),
@@ -667,12 +671,6 @@ class _ControlledPageState extends State<ControlledPage> {
               _currentPairCode == null ? '（未设置）' : _currentPairCode!,
               const Key('controlledSignalingPairCode'),
               mono: true,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '媒体授权在「直连」组里设置：宿主是同一个进程，开关与走哪条路无关。',
-              key: const Key('controlledSignalingMediaNote'),
-              style: theme.textTheme.bodySmall,
             ),
           ],
         ),
@@ -1007,11 +1005,15 @@ class _ControlledPageState extends State<ControlledPage> {
         style: Theme.of(context).textTheme.bodySmall,
       );
 
-  /// 媒体授权：被控页的这两行与设置页「高级」里那两行是**同一个字段、同一份文案**。
+  /// 媒体授权：位于分段控件之外，直连与信令两种模式下都停在同一位置（NYCD-174）。
   ///
-  /// 为什么搬到这里：它们原来只藏在「设置 → 高级」且默认关，用户在手机上点摄像头被拒，
-  /// 在电脑上翻不到开关。放在被控页是因为"允许别人控制我"这件事本来就发生在这页。
-  Widget _buildMediaPermissionSection(BuildContext context) {
+  /// 为什么不能放进某一组：「允许主控端用我的摄像头/麦克风」是**会话级**同意，
+  /// 主控端走直连还是经信令服务器连进来都用同一份授权。放进「直连」组会让用户
+  /// 以为走信令不受它约束，在信令组里也找不到开关。
+  ///
+  /// 这两行与设置页「高级」里那两行是**同一个字段、同一份文案**（`kAllowRemote*`），
+  /// 默认关；改动立刻写盘，但要重启被控才交给宿主 —— 沿用 NYCD-169 的重启机制。
+  Widget _buildMediaCard(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final SettingsStore? store = widget.settingsStore;
     final ControlledSettings controlled =
@@ -1019,59 +1021,63 @@ class _ControlledPageState extends State<ControlledPage> {
     final String notice =
         '媒体授权已保存：它在下一次「允许被控」时交给宿主。正在运行的宿主仍按启动时的授权执行，'
         '点「$kRestartNowLabel」让它现在生效。';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        const SizedBox(height: 20),
-        const Divider(height: 1),
-        const SizedBox(height: 12),
-        Text('媒体授权', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(
-          '这两行是宿主的同意开关，与「直连 / 信令」无关：宿主是同一个进程，两条路共用这份授权。',
-          style: theme.textTheme.bodySmall,
-        ),
-        SwitchListTile(
-          key: const Key('controlledAllowCameraSwitch'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text(kAllowRemoteCameraTitle),
-          subtitle: const Text(kAllowRemoteCameraSubtitle),
-          value: controlled.allowRemoteCamera,
-          // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
-          onChanged: store == null
-              ? null
-              : (bool value) => unawaited(_applyMediaPermission(allowCamera: value)),
-        ),
-        SwitchListTile(
-          key: const Key('controlledAllowAudioSwitch'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text(kAllowRemoteAudioTitle),
-          subtitle: const Text(kAllowRemoteAudioSubtitle),
-          value: controlled.allowRemoteAudio,
-          onChanged: store == null
-              ? null
-              : (bool value) => unawaited(_applyMediaPermission(allowAudio: value)),
-        ),
-        if (_mediaRestartPending && controller.isListening) ...<Widget>[
-          Text(
-            notice,
-            key: const Key('controlledMediaRestartNotice'),
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-          ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.tonalIcon(
-              key: const Key('controlledMediaRestartButton'),
-              icon: const Icon(Icons.restart_alt, size: 18),
-              label: const Text(kRestartNowLabel),
-              onPressed: controller.inventoryBusy
-                  ? null
-                  : () => unawaited(controller.restartHost()),
+    return Card(
+      key: const Key('controlledMediaCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text('媒体授权', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '与连接方式无关：直连或经服务器连接进来的主控端都受这两个开关约束。默认关闭。',
+              key: const Key('controlledMediaScopeNote'),
+              style: theme.textTheme.bodySmall,
             ),
-          ),
-        ],
-      ],
+            SwitchListTile(
+              key: const Key('controlledAllowCameraSwitch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(kAllowRemoteCameraTitle),
+              subtitle: const Text(kAllowRemoteCameraSubtitle),
+              value: controlled.allowRemoteCamera,
+              // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
+              onChanged: store == null
+                  ? null
+                  : (bool value) => unawaited(_applyMediaPermission(allowCamera: value)),
+            ),
+            SwitchListTile(
+              key: const Key('controlledAllowAudioSwitch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(kAllowRemoteAudioTitle),
+              subtitle: const Text(kAllowRemoteAudioSubtitle),
+              value: controlled.allowRemoteAudio,
+              onChanged: store == null
+                  ? null
+                  : (bool value) => unawaited(_applyMediaPermission(allowAudio: value)),
+            ),
+            if (_mediaRestartPending && controller.isListening) ...<Widget>[
+              Text(
+                notice,
+                key: const Key('controlledMediaRestartNotice'),
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  key: const Key('controlledMediaRestartButton'),
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  label: const Text(kRestartNowLabel),
+                  onPressed: controller.inventoryBusy
+                      ? null
+                      : () => unawaited(controller.restartHost()),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
