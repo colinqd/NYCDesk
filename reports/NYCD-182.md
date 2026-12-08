@@ -307,3 +307,48 @@
 - `tools/ci/runall.py`：**10/10**
 - `tools/ci/runall.py --selftest`：**44/44**
 - dup：**20974 / 21004**（headroom **30**，`input_digest 725c6d027c80`，ratchet=stale）
+
+## 真进程复核（release 包，本机）
+
+光靠单测不足以证明"升级现场不失效"，所以用本分支打 `flutter build windows --release`，
+隔离 `APPDATA`/`LOCALAPPDATA`，只放一份旧 `signaling-last.json`、exe 同目录放同址的
+`signaling.json`（pin 为测试值 `abab…`，不是生产值），启动一次后直接读盘：
+
+**第一种：旧地址 == `signaling.json` 那台**
+
+```json
+{
+  "schema": 1,
+  "selected": "signal.example.com:8443",
+  "servers": [
+    {
+      "name": "",
+      "addr": "signal.example.com:8443",
+      "pin": "abababababababababababababababababababababababababababababababab",
+      "last_used": "2026-12-08T06:11:48.270291Z"
+    }
+  ]
+}
+```
+
+应用日志：`[nycdesk] 信令服务器列表：已从旧的「上次用的信令服务器」导入 signal.example.com:8443，并带上 signaling.json 的 pin（已设为当前服务器）`
+
+**第二种：旧地址 != `signaling.json` 那台**（删掉新文件、把旧地址换成别的一台再启动）
+
+```json
+{
+  "schema": 1,
+  "servers": [
+    {
+      "name": "",
+      "addr": "legacy.example.com:9443",
+      "pin": "",
+      "last_used": "2026-12-08T06:12:05.077272Z"
+    }
+  ]
+}
+```
+
+应用日志：`…导入 legacy.example.com:9443：它没有 pin，补上之后才能使用`
+
+两次都不是同一份文件的两次读，而是**两个独立进程**各写一次（进程退出后才读的盘）。
