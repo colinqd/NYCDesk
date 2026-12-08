@@ -213,13 +213,12 @@ void main() {
 
   group('生命周期参数：宿主跟着桌面端死', () {
     test('--parent-pid 走 describe 与 start 的同一条路（传本进程 PID）', () {
-      final Directory appDir = Directory.systemTemp.createTempSync('nycdesk_launch_');
-      addTearDown(() => appDir.deleteSync(recursive: true));
-      final File exe = File('${appDir.path}${Platform.pathSeparator}nycdesk_host.exe')
-        ..writeAsBytesSync(<int>[1, 2, 3]);
+      // 夹具用**真的可执行文件**（就是跑测试的 dart 本身）：Linux 上的解析器会查可执行位，
+      // 一个没 +x 的同名文件会被跳过，而这个用例只关心参数接线。
+      final String hostExe = Platform.resolvedExecutable;
       final ProcessControlledHostLauncher launcher = ProcessControlledHostLauncher(
-        appDirectory: appDir.path,
-        environment: <String, String>{'NYCDESK_HOST_EXE': exe.path},
+        appDirectory: File(hostExe).parent.path,
+        environment: <String, String>{'NYCDESK_HOST_EXE': hostExe},
         settings: () => const ControlledSettings(),
         currentPid: () => 4242,
       );

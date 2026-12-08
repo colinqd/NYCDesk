@@ -167,43 +167,106 @@ void main() {
   });
 
   group('ctl 路径解析', () {
-    test('环境变量优先，其次同目录，再是 unlock_service 子目录', () {
+    test('Windows：环境变量优先，其次同目录，再是 unlock_service 子目录与上一级', () {
       final List<String> candidates = unlockCtlCandidates(
         appDirectory: r'C:\pkg\desktop',
         environment: <String, String>{'NYCDESK_UNLOCK_CTL_EXE': r'D:\dev\ctl.exe'},
+        isWindows: true,
       );
-      expect(candidates.first, r'D:\dev\ctl.exe');
-      expect(candidates, contains(r'C:\pkg\desktop\nycdesk_unlock_ctl.exe'));
-      expect(
-          candidates,
-          contains(
-              'C:\\pkg\\desktop${Platform.pathSeparator}unlock_service${Platform.pathSeparator}nycdesk_unlock_ctl.exe'));
+      expect(candidates, <String>[
+        r'D:\dev\ctl.exe',
+        r'C:\pkg\desktop\nycdesk_unlock_ctl.exe',
+        r'C:\pkg\desktop\unlock_service\nycdesk_unlock_ctl.exe',
+        r'C:\pkg\nycdesk_unlock_ctl.exe',
+        r'C:\pkg\unlock_service\nycdesk_unlock_ctl.exe',
+      ]);
     });
 
-    test('管理员安装目录（Program Files）也在候选里', () {
+    test('Linux：无扩展名，unlock_service 子目录与系统目录都在候选里', () {
+      final List<String> candidates = unlockCtlCandidates(
+        appDirectory: '/opt/nycdesk/app',
+        environment: const <String, String>{},
+        isWindows: false,
+      );
+      expect(candidates, <String>[
+        '/opt/nycdesk/app/nycdesk_unlock_ctl',
+        '/opt/nycdesk/app/unlock_service/nycdesk_unlock_ctl',
+        '/usr/local/bin/nycdesk_unlock_ctl',
+        '/usr/bin/nycdesk_unlock_ctl',
+        '/opt/nycdesk/bin/nycdesk_unlock_ctl',
+      ]);
+    });
+
+    test('管理员安装目录（Program Files）只在 Windows 上追加', () {
       // 安装器把 ctl 放进 <ProgramFiles>\NYCDesk\unlock，桌面端不在那个目录里；
       // 少了这条候选，装好服务之后设置页照样报「找不到 ctl」。
-      final String sep = Platform.pathSeparator;
-      final List<String> candidates = unlockCtlCandidates(
+      final List<String> windows = unlockCtlCandidates(
         appDirectory: r'C:\pkg\desktop',
-        environment: <String, String>{'ProgramFiles': r'C:\Program Files'},
+        environment: const <String, String>{'ProgramFiles': r'C:\Program Files'},
+        isWindows: true,
       );
       expect(
-        candidates,
-        contains('C:\\Program Files${sep}NYCDesk${sep}unlock${sep}nycdesk_unlock_ctl.exe'),
+        windows,
+        contains(r'C:\Program Files\NYCDesk\unlock\nycdesk_unlock_ctl.exe'),
       );
+      final List<String> linux = unlockCtlCandidates(
+        appDirectory: '/opt/nycdesk/app',
+        environment: const <String, String>{'ProgramFiles': r'C:\Program Files'},
+        isWindows: false,
+      );
+      expect(linux.where((String path) => path.contains(r'\')), isEmpty);
+      expect(linux.every((String path) => path.startsWith('/')), isTrue);
     });
 
-    test('只返回真实存在的那个；都不存在返回 null', () {
+    test('只返回真实存在的那个；都不存在返回 null（两个平台各自断言）', () {
       expect(
         resolveUnlockCtl(
           appDirectory: r'C:\pkg\desktop',
+          environment: const <String, String>{},
+          isWindows: true,
           exists: (String path) => path.endsWith(r'unlock_service\nycdesk_unlock_ctl.exe'),
         ),
         r'C:\pkg\desktop\unlock_service\nycdesk_unlock_ctl.exe',
       );
       expect(
-        resolveUnlockCtl(appDirectory: r'C:\pkg\desktop', exists: (_) => false),
+        resolveUnlockCtl(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (String path) => path == '/usr/local/bin/nycdesk_unlock_ctl',
+          isExecutable: (_) => true,
+        ),
+        '/usr/local/bin/nycdesk_unlock_ctl',
+      );
+      expect(
+        resolveUnlockCtl(
+          appDirectory: r'C:\pkg\desktop',
+          environment: const <String, String>{},
+          isWindows: true,
+          exists: (_) => false,
+        ),
+        isNull,
+      );
+      expect(
+        resolveUnlockCtl(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (_) => false,
+        ),
+        isNull,
+      );
+    });
+
+    test('Linux：存在但没有可执行位的不算（Process.start 只会给 EACCES）', () {
+      expect(
+        resolveUnlockCtl(
+          appDirectory: '/opt/nycdesk/app',
+          environment: const <String, String>{},
+          isWindows: false,
+          exists: (_) => true,
+          isExecutable: (_) => false,
+        ),
         isNull,
       );
     });

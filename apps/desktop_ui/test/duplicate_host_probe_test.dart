@@ -9,8 +9,9 @@ import 'support/controlled_fakes.dart';
 
 void main() {
   group('进程盘点', () {
-    test('解析 PID|创建时间|镜像|父 PID|命令行；没有宿主时是空表', () async {
+    test('Windows：解析 PID|创建时间|镜像|父 PID|命令行', () async {
       final List<RunningHostProcess> found = await findRunningHostProcesses(
+        isWindows: true,
         run: (String exe, List<String> args) async => ProcessResult(
           0,
           0,
@@ -25,11 +26,66 @@ void main() {
       expect(found.single.parentPid, 900);
       expect(found.single.commandLine, contains('--serve'));
       expect(found.single.usesDefaultIdentity, isTrue);
+    });
 
-      final List<RunningHostProcess> none = await findRunningHostProcesses(
+    test('Linux：解析 ps 的 PID|父 PID|命令行，创建时间与镜像来自 /proc', () async {
+      final List<RunningHostProcess> found = await findRunningHostProcesses(
+        isWindows: false,
+        run: (String exe, List<String> args) async {
+          expect(exe, 'ps');
+          expect(args, <String>['-eo', 'pid=,ppid=,args=']);
+          return ProcessResult(
+            0,
+            0,
+            '  4102   900 /opt/nycdesk/bin/nycdesk_host --serve --listen 0.0.0.0:7812\n'
+                '    77     1 /usr/bin/bash -lc make\n',
+            '',
+          );
+        },
+        startTicks: (int pid) => pid == 4102 ? 987654321 : 0,
+        executablePath: (int pid) => pid == 4102
+            ? '/opt/nycdesk/bin/nycdesk_host'
+            : '/usr/bin/bash',
+      );
+      expect(found.single.pid, 4102);
+      // 与宿主写进锁记录的是同一个量：/proc/<pid>/stat 的 starttime（不是 FILETIME）。
+      expect(found.single.startFileTime, 987654321);
+      expect(found.single.exePath, '/opt/nycdesk/bin/nycdesk_host');
+      expect(found.single.parentPid, 900);
+      expect(found.single.commandLine, contains('--serve'));
+      expect(found.single.usesDefaultIdentity, isTrue);
+      // Linux 上 FILETIME 换算是错的：宁可空着，也不要显示 1970。
+      expect(found.single.startedAt, isNull);
+    });
+
+    test('没有宿主时是空表（两个平台）', () async {
+      final List<RunningHostProcess> windowsEmpty = await findRunningHostProcesses(
+        isWindows: true,
         run: (String exe, List<String> args) async => ProcessResult(0, 0, '', ''),
       );
-      expect(none, isEmpty);
+      expect(windowsEmpty, isEmpty);
+
+      final List<RunningHostProcess> linuxEmpty = await findRunningHostProcesses(
+        isWindows: false,
+        run: (String exe, List<String> args) async =>
+            ProcessResult(0, 0, '    1     0 /sbin/init\n', ''),
+        startTicks: (int pid) => 1,
+        executablePath: (int pid) => '/sbin/init',
+      );
+      expect(linuxEmpty, isEmpty);
+    });
+
+    test('盘点命令失败 / 不存在 → 空表，不抛（两个平台）', () async {
+      Future<ProcessResult> failing(String exe, List<String> args) async =>
+          throw ProcessException(exe, args);
+      expect(
+        await findRunningHostProcesses(isWindows: true, run: failing),
+        isEmpty,
+      );
+      expect(
+        await findRunningHostProcesses(isWindows: false, run: failing),
+        isEmpty,
+      );
     });
 
     test('别人的宿主不算冲突：--echo-only、自带 --identity-dir、--profile test 都跟本机身份无关', () {
