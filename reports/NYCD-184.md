@@ -20,11 +20,11 @@
 | --- | --- |
 | `flutter analyze` | `No issues found!` |
 | `flutter test -j 1`（全量） | **793 通过 / 2 跳过**（并入 main `328c7d2d` 后的最终树） |
-| `python tools/ci/runall.py` | **9/10**——`dup` FAIL，其余九道 PASS（原因与证据见「并入最新 main 之后」一节） |
-| `python tools/ci/runall.py --selftest` | **43/44**（唯一 MISS 是 `partial_banner`，dup 红的连带） |
-| dup | **22078 / 21594**，headroom **−484**，`input_digest 044945527efc`，`ratchet=stale` |
+| `python tools/ci/runall.py` | **10/10 PASS** |
+| `python tools/ci/runall.py --selftest` | **44/44** |
+| dup | **20691 / 21595**，headroom **904**，`input_digest 53e1b3edb642`，`ratchet=stale` |
 
-dup 口径：`ratio=0.015336`、cap 21594 = 1.50% × 总 token 1439602、window 40 token、999 files。
+dup 口径：`ratio=0.014372`、cap 21595 = 1.50% × 总 token 1439602、window 40 token、1000 files。
 **这 484 点里 319 点来自 main 自己**（`328c7d2d` 干净树实测 21890/21571），本批只花了 165
 （原本 294，靠改用 `expectNoKey` 夹具收回 129）。按 CREW 的"新代码必须复用夹具"，本批新的测试都走了
 `test/support/` 的现成搭台，没有再贴一份。
@@ -370,6 +370,13 @@ NYCD-187 改的是 `executable_paths` / `signaling_probe` / `controlled_host`，
 - 本批能做的都做了：新测试先找 `test/support/` 的夹具，不复制粘贴（`signaling_dialog_test` 用
   `loadedSignalingServers(suggestion:)`，接线用例用 `signalingPageHarness(suggestion:)`）。
 
+### 结局：NYCD-188 把 main 的 dup 超支修掉了
+
+写上面那段之后 main 又前进了两步：`7486d3ef` 合入 NYCD-188（把跨平台 socket / TLS / capture 那些
+重复段抽成一份，dup 21843 → 20503），`9fbe49eb` 刷新 dup 基线（headroom 1068，digest `6d13b02b`）。
+本分支再并一次（`2259b87c`）之后，dup **PASS**：20691/21595，headroom **904**。
+也就是说：那 484 点确实是 main 的超支 + 本批 165 点合起来的；main 修好之后，本批花得起。
+
 ### selftest 43/44 的唯一 MISS 不是第二个问题
 
 `SELFTEST partial_banner MISS`：这条用例要求 `runall.py --only dup` 在首行打 `PARTIAL:` 横幅。
@@ -377,6 +384,28 @@ dup 现在 FAIL，`--only dup` 的首行成了 `FAIL dup …`，横幅没出现�
 其余 43 条仍 DETECTED。**把 dup 修绿，这条会自动回 44/44**——不要为了它去改 selftest。
 
 ---
+
+---
+
+## 第七批：被控端信令服务器列表搬进「经服务器注册」卡（用户 2026-12-08 定）
+
+用户的原话是"桌面版被控端的信令服务器列表移到信令服务器模式的卡片中"。我原来把它做成**独立的卡、
+放在分段之外**（理由写在代码注释里：注册到哪台服务器是与"这次会话怎么走"无关的持续事实）。
+用户改了这个位置，理由也清楚：**列表和"经服务器注册"本来就是同一件事**，分在页面另一段时，
+用户要在上半段和下半段之间来回找。
+
+- 删：`_buildSignalingServersCard()`（连同外层 `AppCard(key: controlledSignalingServersCard)`）。
+- 加：`_buildSignalingServersSection()` 挂进 `_buildSignalingCard()` 的底部（`controlledSignalingCard`），
+  外面一条 `Divider` 隔开。键 `controlledSignalingServersBody` / `Toggle` / `Hint` / `Tip` 全部保留，
+  选中、删除、收起、pin 校验的行为一字未改。
+- **代价写清楚**：选「直连」分段时列表不画了。落在直连分段时"我这台注册到哪台"仍然读得到——
+  「连接方式」卡的两行摘要里有一行 `controlledRoleSignaling`（这是我一直保留那一行的原因）。
+- 断言改成结构性的：列表是 `controlledSignalingCard` 的**子孙**（`find.descendant`），
+  直连分段下行不可见、信令分段下可见；四组列表用例补"先切到信令分段"。
+- 红证 U：把这一段挂回页面 children（卡外）→ 结构断言 rc=1；还原 rc=0。
+
+**三问**：必须=是（用户指定位置）；客户需要=是（少一次上下翻找）；缺了达不到要求=否
+（功能仍可用，但用户明确要这个位置，所以做）。
 
 ## 真实窗口截图（隔离 APPDATA / LOCALAPPDATA，未注入输入）
 
@@ -539,7 +568,7 @@ dup 现在 FAIL，`--only dup` 的首行成了 `FAIL dup …`，横幅没出现�
   分支 head 以 `git log -1` 为准；基线 main `328c7d2d`。
 - `flutter analyze`：**No issues found**
 - `flutter test -j 1`：**793 通过 / 2 跳过**（并入 main 之后、最终树实测）
-- `tools/ci/runall.py`：**9/10**——`dup` FAIL（**main 自身已 −319，本批再花 165**），
-  其余九道 PASS（`secret` leaks=0、`trustpin` 0、`boundary` 0、`rules_guard` changed=0、`metrics` reuse=0.7144）
-- `tools/ci/runall.py --selftest`：**43/44**（唯一 MISS 是 `partial_banner`，dup 红的连带）
-- dup：**22078 / 21594**（headroom **−484**，`input_digest 044945527efc`，`ratchet=stale`）
+- `tools/ci/runall.py`：**10/10 PASS**（`secret` leaks=0、`trustpin` 0、`boundary` 0、
+  `rules_guard` changed=0、`metrics` reuse=0.7144）
+- `tools/ci/runall.py --selftest`：**44/44**
+- dup：**20691 / 21595**（headroom **904**，`input_digest 53e1b3edb642`，`ratchet=stale`）
