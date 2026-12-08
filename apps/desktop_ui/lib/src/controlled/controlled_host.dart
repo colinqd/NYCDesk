@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
 import 'listen_port.dart' show effectiveListenPort;
@@ -346,6 +347,7 @@ String? resolveControlledHostExecutable({
 List<String> controlledHostArguments({
   required String pairCode,
   required ControlledSettings settings,
+  SignalingServerEntry? signalingServer,
 }) {
   // 0 是旧设置文件里的遗留值（一次性会话时代"随便给个端口"），--serve 下没有这个自由度。
   final int listenPort = effectiveListenPort(settings.listenPort);
@@ -404,14 +406,18 @@ List<String> controlledHostArguments({
     // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
     arguments.add('--insecure-plaintext');
   }
-  if (settings.signalingEnabled) {
-    // 三样齐备才挂信令：地址由用户/配置给，pin 来自运维下发的 manifest（不写进代码）。
-    // 缺任何一样都不加这两个参数 —— 半个配置等于"以为注册了其实没有"。
+  // 列表里选中一台 = 注册到它（没有"是否挂信令"的开关）。
+  //
+  // pin 与地址必须一起给：只给地址就是"连一台我不校验身份的服务器"，而规格 §4 明确
+  // 没有 pin 就不连。列表层已经保证选中项一定有 pin，这里再挡一次——半个配置等于
+  // "以为注册了其实没有"，而用户看到的会是"远端找不到我"。
+  final SignalingServerEntry? server = signalingServer;
+  if (server != null && server.hasPin) {
     arguments.addAll(<String>[
       '--via-signaling',
-      '${settings.signalingHost}:${settings.signalingPort}',
+      server.addr,
       '--tls-pin',
-      settings.signalingPin,
+      server.pin,
     ]);
   }
   return arguments;
@@ -423,9 +429,11 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     this.appDirectory,
     Map<String, String>? environment,
     ControlledSettings Function()? settings,
+    SignalingServerEntry? Function()? signalingServer,
     int Function()? currentPid,
   })  : environment = environment ?? Platform.environment,
         _settings = settings ?? (() => const ControlledSettings()),
+        _signalingServer = signalingServer,
         _currentPid = currentPid ?? (() => pid);
 
   /// null = 用 `Platform.resolvedExecutable` 所在目录。
@@ -435,6 +443,10 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
   /// 每次启动时读一次设置：用户改完参数后**下一次**允许被控就生效，不需要重启 App。
   final ControlledSettings Function() _settings;
 
+  /// 每次启动时读一次列表里选中的那台信令服务器。用回调而不是构造时快照：
+  /// 用户在被控页换了服务器之后，下一次允许被控就该注册到新的那台。
+  final SignalingServerEntry? Function()? _signalingServer;
+
   /// 本进程 PID（被注入生命周期参数）。抽成可注入的函数只为让单测能断言"传的是谁"。
   final int Function() _currentPid;
 
@@ -443,7 +455,11 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
   /// describe 与 start 必须走**同一个**函数：两份参数一旦分叉，"我会传的那串"就和
   /// "实际传的那串"对不上，而接管判定正是拿前者的摘要去比后者写的记录。
   List<String> _launchArguments(String pairCode, ControlledSettings settings) => <String>[
-        ...controlledHostArguments(pairCode: pairCode, settings: settings),
+        ...controlledHostArguments(
+          pairCode: pairCode,
+          settings: settings,
+          signalingServer: _signalingServer?.call(),
+        ),
         // 壳退出（含崩溃、被强杀）后宿主靠这一位自己收工。少这一位留下的就是一个
         // 没有界面的孤儿：进程在、界面没了、锁被占，用户无路可走。
         kHostParentPidFlag, '${_currentPid()}',

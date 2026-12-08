@@ -15,6 +15,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../connect/signaling_servers.dart';
 import '../settings/signaling_file.dart';
 import 'controlled_host.dart';
 import 'listen_port.dart';
@@ -121,7 +122,7 @@ class ControlledSessionController extends ChangeNotifier {
     ControlledRestartPolicy restart = ControlledRestartPolicy.off,
     String Function()? fixedPairCode,
     SignalingFileResult? signaling,
-    String? signalingAddress,
+    SignalingServerEntry? Function()? signalingServer,
     HostInstanceService? hostInstances,
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
     Duration? signalingTickerInterval = const Duration(seconds: 1),
@@ -131,7 +132,7 @@ class ControlledSessionController extends ChangeNotifier {
         _signalingTickerInterval = signalingTickerInterval,
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
-        _signalingAddress = signalingAddress,
+        _signalingServer = signalingServer,
         _hostInstances = hostInstances ?? SystemHostInstanceService(),
         _adoptedProbeInterval = adoptedProbeInterval,
         _qualitySummary = qualitySummary,
@@ -150,7 +151,13 @@ class ControlledSessionController extends ChangeNotifier {
   /// 产物目录里 `signaling.json` 的读取结果：界面上要显示"当前信令地址"，
   /// 缺失时还要说清"缺 signaling.json"并给一个打开目录的入口。
   final SignalingFileResult? _signaling;
-  final String? _signalingAddress;
+
+  /// 列表里选中的那台信令服务器（读当前值，不是构造时快照）。
+  final SignalingServerEntry? Function()? _signalingServer;
+
+  /// 本次授权**启动时**用的那一台：宿主注册之后用户再换服务器不影响这一轮界面显示，
+  /// 否则会出现「界面写着 B、宿主正注册在 A」——正是"界面说在线、实际谁都找不到我"的成因。
+  SignalingServerEntry? _activeSignalingServer;
 
   /// 被控页那行「画质：≤640 宽 · ≤300 kbps · 15 fps」的数据源（读当前设置）。
   final String Function()? _qualitySummary;
@@ -190,8 +197,12 @@ class ControlledSessionController extends ChangeNotifier {
 
   SignalingFileResult? get signaling => _signaling;
 
-  /// 本次真正会传给宿主的信令地址（手填覆盖优先，其次 signaling.json）。
-  String? get signalingAddress => _signalingAddress ?? _signaling?.config?.address;
+  /// 本次真正会传给宿主的信令地址：在跑的宿主用它启动，没在跑时显示当前选中项。
+  /// null = 没有选中（宿主不会注册，主控端只能直连）。
+  String? get signalingAddress => (_activeSignalingServer ?? _signalingServer?.call())?.addr;
+
+  /// 选中项有没有 pin。没有 pin 的服务器不可能被选中（列表层已拦住），这里只做显示用。
+  bool get signalingServerPinned => (_activeSignalingServer ?? _signalingServer?.call())?.hasPin ?? false;
   final DateTime Function() _now;
   final ControlledRestartPolicy _restart;
 
@@ -577,6 +588,8 @@ class ControlledSessionController extends ChangeNotifier {
     _adoptedStartFileTime = record.startFileTime;
     _restartCount = 0;
     _pairCode = pairCode;
+    // 接管来的宿主用的是它自己启动时的配置；能显示的事实只有"当前选中哪一台"。
+    _activeSignalingServer = _signalingServer?.call();
     _port = record.port;
     _sessionPin = null;
     _appliedInputs = 0;
@@ -997,6 +1010,7 @@ class ControlledSessionController extends ChangeNotifier {
     _signalingAttempt = 0;
     _signalingRetryAt = null;
     _signalingLinkReason = null;
+    _activeSignalingServer = null;
     _stopSignalingTicker();
     _adoptedPid = null;
     _adoptedStartFileTime = null;

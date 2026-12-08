@@ -1,8 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+
+/// 64 位 hex：测试里**造**一个 pin，不是仓库里的生产 pin。
+const String kTestServerPin =
+    'b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f';
 
 void main() {
   List<String> argsFor(ControlledSettings settings) =>
@@ -88,17 +93,40 @@ void main() {
     expect(args, contains('--no-input'));
     expect(args, contains('--insecure-plaintext'));
   });
-  test('走信令：注册码与会话码同值，两个参数都出现（否则远端查到的码和 SRP 用的不是同一个）', () {
-    const ControlledSettings settings = ControlledSettings(
-      signalingHost: '100.27.204.28',
-      signalingPort: 8443,
-      signalingPin: 'b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f',
+  test('选中一台有 pin 的服务器：--via-signaling 带地址，--tls-pin 带 pin，码两处同值', () {
+    const SignalingServerEntry server = SignalingServerEntry(
+      name: '生产',
+      addr: '100.27.204.28:8443',
+      pin: kTestServerPin,
     );
-    final List<String> args = controlledHostArguments(pairCode: '739214', settings: settings);
+    final List<String> args = controlledHostArguments(
+      pairCode: '739214',
+      settings: const ControlledSettings(),
+      signalingServer: server,
+    );
     expect(args, contains('--via-signaling'));
     expect(valueOf(args, '--via-signaling'), '100.27.204.28:8443');
+    expect(valueOf(args, '--tls-pin'), kTestServerPin);
     expect(valueOf(args, '--require-code'), '739214');
     expect(valueOf(args, '--pair-code'), '739214');
+  });
+
+  test('没有选中服务器：不加任何信令参数（列表为空 = 直连部署）', () {
+    final List<String> args =
+        controlledHostArguments(pairCode: '739214', settings: const ControlledSettings());
+    expect(args, isNot(contains('--via-signaling')));
+    expect(args, isNot(contains('--tls-pin')));
+  });
+
+  test('列表里那条没有 pin：绝不挂信令（不校验服务端身份 = 任何人都能冒充服务器）', () {
+    // 列表层本来就不会让无 pin 的条目被选中；这里钉住"就算绕过了列表也不给参数"。
+    final List<String> args = controlledHostArguments(
+      pairCode: '739214',
+      settings: const ControlledSettings(),
+      signalingServer: const SignalingServerEntry(addr: '100.27.204.28:8443'),
+    );
+    expect(args, isNot(contains('--via-signaling')));
+    expect(args, isNot(contains('--tls-pin')));
   });
 
   test('摄像头默认不给：不加 --allow-camera（长驻被控 ≠ 默认把摄像头交出去）', () {

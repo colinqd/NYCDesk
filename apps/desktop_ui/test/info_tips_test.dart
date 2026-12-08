@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -23,6 +24,7 @@ import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
 import 'support/controlled_fakes.dart';
 import 'support/controlled_page_harness.dart';
+import 'support/fake_signaling_servers.dart';
 import 'support/fake_settings_store.dart';
 import 'support/pairing_fakes.dart';
 import 'support/session_page.dart';
@@ -45,7 +47,6 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
   _TipCase('settingsCaptureTip', '画不出画面时才逐级换', '默认「自动」；画不出画面时才逐级换'),
   _TipCase('settingsBitrateTip', '省流量请降分辨率', '比地板低会被当场抬到地板'),
   _TipCase('settingsListenPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
-  _TipCase('settingsSignalingTip', '被控端注册到信令服务器', '被控端注册到信令服务器'),
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
 ];
 
@@ -216,7 +217,15 @@ void main() {
       adoptedProbeInterval: null,
     );
     addTearDown(controller.dispose);
-    await pumpControlledPage(tester, controller, settingsStore: FakeSettingsStore());
+    // 信令服务器列表在分段之外：给它一份真实的（内存）控制器，那一格的问号才存在。
+    final SignalingServersController servers = await loadedSignalingServers();
+    addTearDown(servers.dispose);
+    await pumpControlledPage(
+      tester,
+      controller,
+      settingsStore: FakeSettingsStore(),
+      signalingServers: servers,
+    );
     await tester.pump();
 
     for (final _TipCase testCase in _kControlledDirectTips) {

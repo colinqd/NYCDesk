@@ -1,0 +1,376 @@
+// 信令服务器列表的界面：被控页与配对页**共用同一套**行、对话框与拒绝文案。
+//
+// 为什么抽成一个文件而不是各写一份：两页的行内操作（选择 / 编辑 / 删除）、pin 状态口径
+// 与二次确认文案必须一致；各写一份时，「被控页说缺 pin 不能选、配对页却放行」只是时间问题。
+// 这也是 dup 门禁盯的那类复制。
+
+import 'package:flutter/material.dart';
+
+import '../shell/confirm_dialog.dart';
+import 'connect_string.dart' show ConnectInputError, parseServerAddress;
+import 'signaling_servers.dart';
+import 'signaling_servers_controller.dart';
+
+/// 列表整块：一行一台、行内操作、底部「＋ 添加服务器…」，以及没保存的建议值那一行。
+///
+/// 选中一台 = 使用它（被控端立刻用它注册、主控端下次连接用它 lookup），没有单独开关。
+class SignalingServerListCard extends StatelessWidget {
+  const SignalingServerListCard({
+    super.key,
+    required this.controller,
+    required this.keyPrefix,
+  });
+
+  final SignalingServersController controller;
+
+  /// 两页的 Key 前缀（`controlled` / `pairing`）：同一个组件出现在两个页面上，
+  /// 断言要能指着其中一页说话。
+  final String keyPrefix;
+
+  String _key(String suffix) => '$keyPrefix$suffix';
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        final ThemeData theme = Theme.of(context);
+        final SignalingServerList list = controller.list;
+        final SignalingServerEntry? selected = list.selectedEntry;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final SignalingServerEntry entry in list.servers) ...<Widget>[
+              _row(context, theme, entry, selected?.addr == entry.addr),
+              const SizedBox(height: 4),
+            ],
+            if (list.isEmpty) ...<Widget>[
+              Text(
+                '还没有保存的信令服务器。添加一台（需要它的地址与服务端 pin）之后才能经它连接。',
+                key: Key(_key('SignalingServersEmpty')),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+            ],
+            if (controller.hasUnsavedSuggestion)
+              _suggestionRow(context, theme, controller.suggestion!),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: Key(_key('SignalingServerAdd')),
+                onPressed: () => _add(context),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('添加服务器…'),
+              ),
+            ),
+            if (controller.warning != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  controller.warning!,
+                  key: Key(_key('SignalingServersWarning')),
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    ThemeData theme,
+    SignalingServerEntry entry,
+    bool selected,
+  ) {
+    final bool usable = entry.hasPin;
+    return Container(
+      key: Key(_key('SignalingServerRow-${entry.addr}')),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: selected ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            Icons.dns_outlined,
+            size: 18,
+            color: usable ? theme.colorScheme.primary : theme.colorScheme.error,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(entry.title, style: theme.textTheme.bodyMedium),
+                Text(
+                  '${entry.addr} · ${entry.pinStatus}',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            key: Key(_key('SignalingServerSelect-${entry.addr}')),
+            onPressed: selected
+                ? null
+                : () async {
+                    final String? refusal = controller.refusalFor(entry.addr);
+                    if (refusal != null) {
+                      _refuse(context, refusal);
+                      return;
+                    }
+                    await controller.select(entry.addr);
+                  },
+            child: Text(selected ? '使用中' : '选择'),
+          ),
+          IconButton(
+            key: Key(_key('SignalingServerEdit-${entry.addr}')),
+            tooltip: '编辑',
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            onPressed: () => _edit(context, entry),
+          ),
+          IconButton(
+            key: Key(_key('SignalingServerDelete-${entry.addr}')),
+            tooltip: '删除',
+            icon: const Icon(Icons.delete_outline, size: 18),
+            onPressed: () => _delete(context, entry),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _suggestionRow(BuildContext context, ThemeData theme, SignalingSuggestion suggestion) {
+    return Container(
+      key: Key(_key('SignalingSuggestion')),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.auto_awesome_outlined, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text('建议值 · 还没保存'),
+                Text(
+                  '${suggestion.addr} · 来自产物目录的 signaling.json',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            key: Key(_key('SignalingSuggestionSave')),
+            onPressed: () => controller.saveSuggestion(),
+            child: const Text('保存这台'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _add(BuildContext context) async {
+    final SignalingServerEntry? created = await showSignalingServerDialog(context);
+    if (created != null) {
+      await controller.upsert(created);
+    }
+  }
+
+  Future<void> _edit(BuildContext context, SignalingServerEntry existing) async {
+    final SignalingServerEntry? edited =
+        await showSignalingServerDialog(context, existing: existing);
+    if (edited == null) {
+      return;
+    }
+    final bool wasSelected = controller.selectedAddress == existing.addr;
+    if (edited.addr != existing.addr) {
+      // 改地址 = 换了一台机器：按 addr 覆盖会留下旧的空壳，所以先删旧键再写新的。
+      await controller.remove(existing.addr);
+    }
+    await controller.upsert(edited);
+    if (wasSelected && edited.addr != existing.addr && edited.hasPin) {
+      await controller.select(edited.addr);
+    }
+  }
+
+  Future<void> _delete(BuildContext context, SignalingServerEntry entry) async {
+    final bool confirmed = await showConfirmDialog(
+      context,
+      dialogKey: const Key('signalingServerDeleteDialog'),
+      title: Text('删除「${entry.title}」？'),
+      content: const Text('删除后这台不再出现在列表里，已连接的会话不受影响。'),
+      cancelLabel: '取消',
+      cancelKey: const Key('signalingServerDeleteCancel'),
+      confirmLabel: '删除',
+      confirmKey: const Key('signalingServerDeleteConfirm'),
+    );
+    if (confirmed) {
+      await controller.remove(entry.addr);
+    }
+  }
+}
+
+/// 点了不可用的那一台（没有 pin）时的解释。
+///
+/// 为什么不是"按钮灰掉就完了"：灰按钮不解释原因，用户会以为程序坏了，然后去找
+/// 「跳过校验」这种不存在的开关。理由必须说出来，且不给绕过的入口（规格 §4）。
+void _refuse(BuildContext context, String reason) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      key: const Key('signalingServerRefusal'),
+      content: Text(reason),
+    ),
+  );
+}
+
+/// 添加 / 编辑对话框；返回 null = 取消。
+///
+/// 就地校验：错误写在字段下，不弹第二个对话框——第二个对话框会让人以为自己填对了。
+Future<SignalingServerEntry?> showSignalingServerDialog(
+  BuildContext context, {
+  SignalingServerEntry? existing,
+}) =>
+    showDialog<SignalingServerEntry>(
+      context: context,
+      builder: (BuildContext dialogContext) => _SignalingServerDialog(existing: existing),
+    );
+
+class _SignalingServerDialog extends StatefulWidget {
+  const _SignalingServerDialog({this.existing});
+
+  final SignalingServerEntry? existing;
+
+  @override
+  State<_SignalingServerDialog> createState() => _SignalingServerDialogState();
+}
+
+class _SignalingServerDialogState extends State<_SignalingServerDialog> {
+  late final TextEditingController _name =
+      TextEditingController(text: widget.existing?.name ?? '');
+  late final TextEditingController _addr =
+      TextEditingController(text: widget.existing?.addr ?? '');
+  late final TextEditingController _pin =
+      TextEditingController(text: widget.existing?.pin ?? '');
+
+  String? _addrError;
+  String? _pinError;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _addr.dispose();
+    _pin.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final String addrText = _addr.text.trim();
+    final String pinText = _pin.text.trim();
+    String? addrError;
+    if (addrText.isEmpty) {
+      addrError = '要填地址，例如 signal.example.com:8443';
+    } else {
+      try {
+        parseServerAddress(addrText);
+      } on ConnectInputError catch (error) {
+        addrError = error.message;
+      }
+    }
+    String? pinError;
+    if (pinText.isNotEmpty && !isValidSignalingPin(pinText)) {
+      pinError = 'pin 必须是 64 位十六进制（服务端证书 SPKI 的 SHA-256）；留空 = 不固定身份';
+    }
+    if (addrError != null || pinError != null) {
+      setState(() {
+        _addrError = addrError;
+        _pinError = pinError;
+      });
+      return;
+    }
+    Navigator.of(context).pop(SignalingServerEntry(
+      name: _name.text.trim(),
+      addr: addrText,
+      pin: pinText.toLowerCase(),
+      lastUsed: widget.existing?.lastUsed,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool editing = widget.existing != null;
+    return AlertDialog(
+      key: const Key('signalingServerDialog'),
+      title: Text(editing ? '编辑信令服务器' : '添加信令服务器'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            TextField(
+              key: const Key('signalingServerNameField'),
+              controller: _name,
+              decoration: InputDecoration(
+                labelText: '名称（可选）',
+                hintText: '例如 生产',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('signalingServerAddrField'),
+              controller: _addr,
+              decoration: InputDecoration(
+                labelText: '地址',
+                hintText: '例如 signal.example.com:8443',
+                errorText: _addrError,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (_) {
+                if (_addrError != null) {
+                  setState(() => _addrError = null);
+                }
+              },
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('signalingServerPinField'),
+              controller: _pin,
+              decoration: InputDecoration(
+                labelText: '服务端 pin（64 位十六进制）',
+                helperText: '留空可以保存，但这一台不能被选中：没有 pin 就无法校验服务端身份',
+                errorText: _pinError,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (_) {
+                if (_pinError != null) {
+                  setState(() => _pinError = null);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('signalingServerCancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('signalingServerSave'),
+          onPressed: _save,
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}

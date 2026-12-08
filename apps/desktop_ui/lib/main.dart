@@ -11,7 +11,8 @@ import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
 import 'src/connect/server_book.dart';
-import 'src/connect/signaling_server_memory.dart';
+import 'src/connect/signaling_servers.dart';
+import 'src/connect/signaling_servers_controller.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
@@ -26,6 +27,7 @@ import 'src/settings/signaling_file.dart';
 import 'src/settings/unlock_service_control.dart';
 import 'src/transfer/file_transfer.dart';
 import 'src/shell/app_shell.dart';
+import 'src/shell/confirm_dialog.dart';
 import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
 import 'src/trust/desktop_trust.dart';
@@ -33,6 +35,22 @@ import 'src/trust/dev_trust.dart';
 
 /// 窗口最小尺寸：低于这个宽度，左侧导航 + 内容区的两栏会开始互相挤压。
 const Size kMinimumWindowSize = Size(900, 640);
+
+/// 启动时停在哪个页签，由**编译期** define 决定（`--dart-define=NYCDESK_INITIAL_TAB=controlled`）。
+///
+/// 为什么要它：验收要在真实窗口里截「被控端 / 配对页」两张图，而点导航栏意味着
+/// 往真实桌面投递输入（2026-11-30 事故之后一律禁止）。编译期常量在发布包里没有值，
+/// 行为与没有这段代码时完全一致——它不是运行期开关，改不了已发布二进制的行为。
+const String kInitialTabDefine = String.fromEnvironment('NYCDESK_INITIAL_TAB');
+
+ShellTab initialTabFromDefine(String value) {
+  for (final ShellTab tab in ShellTab.values) {
+    if (tab.name == value) {
+      return tab;
+    }
+  }
+  return ShellTab.control;
+}
 
 /// 单实例锁：`%LOCALAPPDATA%/NYCDesk/.instance.lock` 上的排他锁。
 ///
@@ -144,14 +162,28 @@ Future<void> main() async {
   }
 
   // 信令端点来自产物目录的 signaling.json（打包时生成，不写进源码）：
-  // 换服务器就换文件，用户不必去高级设置里填 64 位 pin。
+  // 它现在只是列表里的**建议值**（「建议值 · 还没保存」那一行），用户保存之后就不再依赖它。
   final String appDirectory = File(Platform.resolvedExecutable).parent.path;
   final SignalingFileResult signalingFile = loadSignalingFile(appDirectory);
   if (signalingFile.error != null) {
     debugPrint('[nycdesk] 信令：${signalingFile.error}（${signalingFile.path}）');
   }
-  final ControlledSettings controlledSettings =
-      settingsStore.current!.controlled.withSignalingDefaults(signalingFile.config);
+
+  // 信令服务器列表：被控页、配对页与宿主启动参数读的都是这一份。
+  // 坏文件按空表读；旧版只记一个「上次用的地址」的 signaling-last.json 在这里一次性导入。
+  final SignalingServersController signalingServers = SignalingServersController(
+    store: SignalingServerListStore(paths: SignalingServerListPaths.forCurrentPlatform()),
+    suggestion: signalingFile.config == null
+        ? null
+        : SignalingSuggestion(
+            addr: signalingFile.config!.address,
+            pin: signalingFile.config!.caPin,
+          ),
+  );
+  await signalingServers.load();
+  if (signalingServers.warning != null) {
+    debugPrint('[nycdesk] 信令服务器列表：${signalingServers.warning}');
+  }
 
   // 窗口最小尺寸：内容区在这个尺寸之下会开始重叠（导航栏 + 两栏卡片）。
   if (Platform.isWindows || Platform.isLinux) {
@@ -166,10 +198,10 @@ Future<void> main() async {
   // 被控状态只活在这一次进程里：App 启动时一定是「未被控」，没有落盘、没有自动恢复。
   final ControlledSessionController controlled = ControlledSessionController(
     launcher: ProcessControlledHostLauncher(
-      // 信令默认值只在这条闭包里补齐，**不写回设置文件**：文件里的 pin 是运维给的，
-      // 把它抄进用户设置就成了"静默认的持久覆盖"，换服务器时旧的会一直赢。
-      settings: () => (settingsStore.current?.controlled ?? const ControlledSettings())
-          .withSignalingDefaults(signalingFile.config),
+      // 每次启动宿主时读一次当前设置与**当时选中**的那台服务器：换服务器之后，
+      // 下一次「允许被控」就该注册到新的那台，不需要重启 App。
+      settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
+      signalingServer: () => signalingServers.selectedEntry,
     ),
     signaling: signalingFile,
     // 被控页那行「画质：…」用当前设置拼，改完设置不必重启 App 才看到数字。
@@ -178,9 +210,8 @@ Future<void> main() async {
     // 被控页拿它对比"设置里写的端口"与"宿主实际在听的端口"：两者不一致时明说改端口
     // 只在下一次授权生效，而不是让用户以为设置已经改到了正在跑的宿主上。
     configuredListenPort: () => settingsStore.current?.controlled.listenPort ?? kListenPortDefault,
-    signalingAddress: controlledSettings.signalingEnabled
-        ? '${controlledSettings.signalingHost}:${controlledSettings.signalingPort}'
-        : null,
+    // 被控页那行「信令」与宿主启动参数读的是同一份选中项。
+    signalingServer: () => signalingServers.selectedEntry,
     // 用户在设置里固定过配对码就用它；没填（空）则每次授权现生成。
     fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
     // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。
@@ -251,24 +282,17 @@ Future<void> main() async {
         if (context == null) {
           return;
         }
-        final bool? goSettings = await showDialog<bool>(
-          context: context,
-          builder: (BuildContext dialogContext) => AlertDialog(
-            key: const Key('trayMissingPairCodeDialog'),
-            title: const Text('需要先设定 6 位配对码'),
-            content: const Text('配对码是唯一的进门凭证，没设码就没法被控。'
-                '它长期有效，直到你修改——设好之后把六位数告诉对方即可。'),
-            actions: <Widget>[
-              TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('知道了')),
-              FilledButton(
-                key: const Key('trayMissingPairCodeGoSettings'),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('去设置'),
-              ),
-            ],
-          ),
+        final bool goSettings = await showConfirmDialog(
+          context,
+          dialogKey: const Key('trayMissingPairCodeDialog'),
+          title: const Text('需要先设定 6 位配对码'),
+          content: const Text('配对码是唯一的进门凭证，没设码就没法被控。'
+              '它长期有效，直到你修改——设好之后把六位数告诉对方即可。'),
+          cancelLabel: '知道了',
+          confirmLabel: '去设置',
+          confirmKey: const Key('trayMissingPairCodeGoSettings'),
         );
-        if (goSettings == true) {
+        if (goSettings) {
           tabRequest.request(ShellTab.settings);
         }
       },
@@ -315,9 +339,9 @@ Future<void> main() async {
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
     serverBookStore: ServerBookStore(paths: ServerBookPaths.forCurrentPlatform()),
-    // 「上次用的信令服务器」：与服务器簿同目录的另一份文件 —— 那是**被控端**的簿，
+    // 信令服务器列表：与服务器簿同目录的另一份文件 —— 那是**被控端**的簿，
     // 信令地址写进去就会重演 NYCD-151（把信令服务器当被控端去拨）。
-    signalingMemory: SignalingServerStore(paths: SignalingMemoryPaths.forCurrentPlatform()),
+    signalingServers: signalingServers,
     settingsStore: settingsStore,
     initialSettings: settings,
     // 身份（pin）来源：只看签名 manifest（W1.5）。验签走 native DLL 的 v1.11 原语；
@@ -339,6 +363,7 @@ Future<void> main() async {
     autoCode: autoCode,
     autoSignaling: autoSignaling,
     controlled: controlled,
+    initialTab: initialTabFromDefine(kInitialTabDefine),
     navigatorKey: navigatorKey,
   ));
 }
@@ -377,7 +402,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoSignaling = false,
     this.endpointStore,
     this.serverBookStore,
-    this.signalingMemory,
+    this.signalingServers,
     this.settingsStore,
     this.initialSettings = const DesktopSettings(),
     this.identityProbe,
@@ -385,6 +410,7 @@ class NycDeskApp extends StatelessWidget {
     this.logDirectory,
     this.trust,
     this.controlled,
+    this.initialTab = ShellTab.control,
     this.navigatorKey,
     this.autostart,
     this.unlockService,
@@ -421,8 +447,8 @@ class NycDeskApp extends StatelessWidget {
   /// 服务器簿（多服务器 + 每台的对端身份）。
   final ServerBookStore? serverBookStore;
 
-  /// 「上次用的信令服务器」；null = 不读写（测试默认）。
-  final SignalingServerStore? signalingMemory;
+  /// 信令服务器列表；null = 不显示相关入口（测试默认）。
+  final SignalingServersController? signalingServers;
 
   /// 本机设置（被控参数 / 诊断开关）的读写与缓存。
   final SettingsStore? settingsStore;
@@ -439,6 +465,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 被控状态机；null = 本壳不提供被控入口（widget 测试的默认路径）。
   final ControlledSessionController? controlled;
+
+  /// 壳的初始页签；发布构建固定是「主控端」（见 [kInitialTabDefine]）。
+  final ShellTab initialTab;
 
   final GlobalKey<NavigatorState>? navigatorKey;
 
@@ -474,7 +503,7 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
-              signalingMemory: signalingMemory,
+              signalingServers: signalingServers,
               settingsStore: settingsStore,
               trust: trust,
               autoHost: autoHost,
@@ -484,6 +513,7 @@ class NycDeskApp extends StatelessWidget {
             )
           : AppShell(
               tabRequest: tabRequest,
+              initialTab: initialTab,
               gateway: gateway,
               fileTransfer: fileTransfer,
               camera: camera,
@@ -498,7 +528,7 @@ class NycDeskApp extends StatelessWidget {
               autoPort: autoPort,
               autoCode: autoCode,
               autoSignaling: autoSignaling,
-              signalingMemory: signalingMemory,
+              signalingServers: signalingServers,
               logBuffer: logBuffer,
               logDirectory: logDirectory,
               autostart: autostart,

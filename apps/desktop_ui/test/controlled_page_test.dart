@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
@@ -9,9 +11,11 @@ import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/fake_signaling_servers.dart';
 import 'support/controlled_page_harness.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_settings_store.dart';
+import 'support/fixtures.dart';
 import 'support/window.dart';
 
 Future<void> _pumpPage(
@@ -20,6 +24,7 @@ Future<void> _pumpPage(
   Future<List<String>> Function()? lanAddressProbe,
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
+  SignalingServersController? signalingServers,
 }) =>
     pumpControlledPage(
       tester,
@@ -27,6 +32,7 @@ Future<void> _pumpPage(
       lanAddressProbe: lanAddressProbe,
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
+      signalingServers: signalingServers,
     );
 
 Future<void> _showSignaling(WidgetTester tester) => showControlledSignalingMode(tester);
@@ -315,7 +321,7 @@ void main() {
       hostInstances: FakeHostInstanceService(),
       launcher: sigLauncher,
       fixedPairCode: () => '246810',
-      signalingAddress: '100.27.204.28:8443',
+      signalingServer: () => kPinnedServer,
       signalingTickerInterval: null,
       adoptedProbeInterval: null,
       now: () => DateTime(2026, 12, 2, 14, 30, 8),
@@ -366,7 +372,7 @@ void main() {
       hostInstances: FakeHostInstanceService(),
       launcher: sigLauncher,
       fixedPairCode: () => '246810',
-      signalingAddress: '100.27.204.28:8443',
+      signalingServer: () => kPinnedServer,
       signalingTickerInterval: null,
       adoptedProbeInterval: null,
     );
@@ -599,7 +605,7 @@ void main() {
         launcher: launcher,
         fixedPairCode: () => '246810',
         adoptedProbeInterval: null,
-        signalingAddress: '100.27.204.28:8443',
+        signalingServer: () => kPinnedServer,
       );
       final FakeHostProcess process = await listening(tester, lan: <String>['192.168.1.5']);
       await process.emit('signaling_state state=online attempt=0');
@@ -943,6 +949,124 @@ void main() {
       expect(launcher.argSets.last, contains('--allow-audio'));
       // 新宿主已经按新授权起来了，那句提示不该继续挂着。
       expectNoKey('controlledMediaRestartNotice');
+    });
+  });
+
+  group('信令服务器列表（分段之外，选中即注册）', () {
+    testWidgets('列出/选择/删除都在这一格里，且两种分段下都看得到', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      final SignalingServersController servers = await loadedSignalingServers(
+        list: SignalingServerList(
+          servers: <SignalingServerEntry>[kPinnedServer, kPinlessServer],
+        ),
+      );
+      final ControlledSessionController sigController = ControlledSessionController(
+        hostInstances: FakeHostInstanceService(),
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        signalingTickerInterval: null,
+      );
+      await _pumpPage(tester, sigController, signalingServers: servers);
+      await tester.pump();
+
+      // 分段默认在「直连」：列表仍然在（它不是分段里的一组字段）。
+      expectKey('controlledSignalingServersCard');
+      expectKey('controlledSignalingServerRow-${kPinnedServer.addr}');
+      expectKey('controlledSignalingServerRow-${kPinlessServer.addr}');
+      await _showSignaling(tester);
+      expectKey('controlledSignalingServersCard');
+
+      // 可收起：收起后只剩标题行（「收起」是为了不让十几台服务器把页面撑长）。
+      await tester.tap(find.byKey(const Key('controlledSignalingServersToggle')));
+      await tester.pump();
+      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
+      await tester.tap(find.byKey(const Key('controlledSignalingServersToggle')));
+      await tester.pump();
+      expectKey('controlledSignalingServerRow-${kPinnedServer.addr}');
+
+      // 选中一台：选中项是**共享**控制器里的那一份（宿主启动参数读的就是它）。
+      await tester.tap(find.byKey(Key('controlledSignalingServerSelect-${kPinnedServer.addr}')));
+      await tester.pump();
+      expect(servers.selectedAddress, kPinnedServer.addr);
+      expect(
+        find.descendant(
+          of: find.byKey(Key('controlledSignalingServerRow-${kPinnedServer.addr}')),
+          matching: find.text('使用中'),
+        ),
+        findsOneWidget,
+      );
+
+      // 删除（二次确认后真的从表和盘里消失）。
+      await tester.tap(find.byKey(Key('controlledSignalingServerDelete-${kPinnedServer.addr}')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已连接的会话不受影响'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
+      await tester.pumpAndSettle();
+      expect(servers.list.contains(kPinnedServer.addr), isFalse);
+      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
+    });
+
+    testWidgets('没有 pin 的那台：点「选择」给出明确理由，选中项不变', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      final SignalingPageHarness page = await signalingPageHarness(
+        list: SignalingServerList(servers: <SignalingServerEntry>[kPinlessServer]),
+      );
+      addTearDown(page.dispose);
+      final SignalingServersController servers = page.servers;
+      await _pumpPage(tester, page.controller, signalingServers: servers);
+      await tester.pump();
+
+      await tester.tap(find.byKey(Key('controlledSignalingServerSelect-${kPinlessServer.addr}')));
+      await tester.pump();
+      expect(find.text(kSignalingMissingPinReason), findsOneWidget);
+      expect(servers.selectedAddress, isNull);
+
+      // 理由里不许出现"跳过校验"这类入口（规格 §4）。
+      expect(find.textContaining('跳过'), findsNothing);
+    });
+
+    testWidgets('添加一台：就地校验地址与 pin，保存后出现在列表里', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      final SignalingPageHarness page = await signalingPageHarness();
+      addTearDown(page.dispose);
+      final SignalingServersController servers = page.servers;
+      await _pumpPage(tester, page.controller, signalingServers: servers);
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('signalingServerAddrField')), 'nope');
+      await tester.enterText(find.byKey(const Key('signalingServerPinField')), 'abcd');
+      await tester.tap(find.byKey(const Key('signalingServerSave')));
+      await tester.pump();
+      expect(find.textContaining('服务器地址要带端口'), findsOneWidget);
+      expect(find.textContaining('必须是 64 位十六进制'), findsOneWidget);
+
+      await tester.enterText(
+          find.byKey(const Key('signalingServerAddrField')), 'new.example.com:8443');
+      await tester.enterText(find.byKey(const Key('signalingServerPinField')), hexPin('cd'));
+      await tester.tap(find.byKey(const Key('signalingServerSave')));
+      await tester.pumpAndSettle();
+      expect(servers.list.contains('new.example.com:8443'), isTrue);
+      expectKey('controlledSignalingServerRow-new.example.com:8443');
+    });
+
+    testWidgets('建议值：没保存时多一行，点「保存这台」之后成为普通记录', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      final SignalingPageHarness page = await signalingPageHarness(
+        suggestion: SignalingSuggestion(addr: 'suggested.example.com:1', pin: hexPin('ef')),
+      );
+      addTearDown(page.dispose);
+      final SignalingServersController servers = page.servers;
+      await _pumpPage(tester, page.controller, signalingServers: servers);
+      await tester.pump();
+
+      expect(find.text('建议值 · 还没保存'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('controlledSignalingSuggestionSave')));
+      await tester.pumpAndSettle();
+      expect(servers.list.contains('suggested.example.com:1'), isTrue);
+      expect(find.text('建议值 · 还没保存'), findsNothing);
     });
   });
 }

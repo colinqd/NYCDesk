@@ -12,7 +12,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefault;
-import 'signaling_file.dart';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 
@@ -209,9 +208,6 @@ class ControlledSettings {
     this.allowRemoteAudio = false,
     this.tls = SessionTlsMode.tls,
     this.pairCode = '',
-    this.signalingHost = '',
-    this.signalingPort = 0,
-    this.signalingPin = '',
     this.maxWidth = 0,
     this.bitrateKbps = 0,
   });
@@ -269,31 +265,6 @@ class ControlledSettings {
   /// 码不是秘密，但它是**进门凭证**：所以只存在本机设置里，不写日志、不进报告。
   final String pairCode;
 
-  /// 信令地址与 pin：三者齐备才会给宿主加 `--via-signaling`/`--tls-pin`。
-  ///
-  /// **默认全空，值来自产物目录的 `signaling.json`**（见 `signaling_file.dart`）：换服务器
-  /// 就换那个文件，不必重新发版；写进源码会被 trustpin 门禁判成硬编码 pin。
-  /// 高级设置里手填的值优先级更高，用于临时指向别处。
-  final String signalingHost;
-  final int signalingPort;
-  final String signalingPin;
-
-  /// 是否给宿主挂信令（宿主会 `--via-signaling` 注册，拿到配对码后由信令回传设备信息）。
-  bool get signalingEnabled =>
-      signalingHost.isNotEmpty && signalingPort > 0 && signalingPin.isNotEmpty;
-
-  /// 用产物目录里的 `signaling.json` 补齐空字段：手填值优先，文件只补空位。
-  ControlledSettings withSignalingDefaults(SignalingConfig? config) {
-    if (config == null) {
-      return this;
-    }
-    return copyWith(
-      signalingHost: signalingHost.isEmpty ? config.host : signalingHost,
-      signalingPort: signalingPort > 0 ? signalingPort : config.port,
-      signalingPin: signalingPin.isEmpty ? config.caPin : signalingPin,
-    );
-  }
-
   ControlledSettings copyWith({
     CapturePreference? capture,
     int? fps,
@@ -303,9 +274,6 @@ class ControlledSettings {
     bool? allowRemoteAudio,
     SessionTlsMode? tls,
     String? pairCode,
-    String? signalingHost,
-    int? signalingPort,
-    String? signalingPin,
     int? maxWidth,
     int? bitrateKbps,
   }) =>
@@ -318,9 +286,6 @@ class ControlledSettings {
         allowRemoteAudio: allowRemoteAudio ?? this.allowRemoteAudio,
         tls: tls ?? this.tls,
         pairCode: pairCode ?? this.pairCode,
-        signalingHost: signalingHost ?? this.signalingHost,
-        signalingPort: signalingPort ?? this.signalingPort,
-        signalingPin: signalingPin ?? this.signalingPin,
         maxWidth: maxWidth ?? this.maxWidth,
         bitrateKbps: bitrateKbps ?? this.bitrateKbps,
       );
@@ -334,9 +299,6 @@ class ControlledSettings {
         'allow_remote_audio': allowRemoteAudio,
         'tls': tls.name,
         'pair_code': pairCode,
-        'signaling_host': signalingHost,
-        'signaling_port': signalingPort,
-        'signaling_pin': signalingPin,
         'max_width': maxWidth,
         'bitrate_kbps': bitrateKbps,
       };
@@ -350,9 +312,6 @@ class ControlledSettings {
     final Object? cameraAllowed = raw['allow_remote_camera'];
     final Object? audioAllowed = raw['allow_remote_audio'];
     final Object? pairCode = raw['pair_code'];
-    final Object? signalingHost = raw['signaling_host'];
-    final Object? signalingPort = raw['signaling_port'];
-    final Object? signalingPin = raw['signaling_pin'];
     final Object? maxWidth = raw['max_width'];
     final Object? bitrate = raw['bitrate_kbps'];
     return ControlledSettings(
@@ -371,13 +330,6 @@ class ControlledSettings {
       pairCode: pairCode is String && RegExp(r'^[0-9]{6}$').hasMatch(pairCode)
           ? pairCode
           : defaults.pairCode,
-      signalingHost: signalingHost is String ? signalingHost : defaults.signalingHost,
-      signalingPort: signalingPort is int && signalingPort > 0 && signalingPort <= 65535
-          ? signalingPort
-          : defaults.signalingPort,
-      signalingPin: signalingPin is String && RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(signalingPin)
-          ? signalingPin.toLowerCase()
-          : defaults.signalingPin,
       // 只认候选值：界面给的是固定档位，手改文件塞进来的怪值不该变成宿主的未知参数。
       maxWidth: maxWidth is int && kAllowedMaxWidths.contains(maxWidth)
           ? maxWidth
@@ -577,26 +529,6 @@ class SettingsPaths {
 }
 
 /// 设置文件的读写。解析永不抛异常（见 [DesktopSettings.decode]）；写入失败才抛。
-/// 历史默认值：这些值曾经写死在源码里当默认，用户设置里出现它们**不代表**他真选过。
-const Set<String> kLegacySignalingHosts = <String>{
-  '100.27.204.28',
-  'signal.aisvr.asia',
-  '127.0.0.1',
-};
-
-/// 一次性迁移：把"当年默认值"从设置里清掉，让产物目录的 `signaling.json` 生效。
-///
-/// 为什么只清这三个值：它们是发布版默认填进去的，用户从没编辑过；而换过服务器、
-/// 主动填过别的地址的人必须保留——把"我配过的东西"清掉，比不迁移更糟。
-/// 返回 (迁移后的设置, 被清掉的旧值)；第二项为 null 表示没动。
-(ControlledSettings, String?) migrateLegacySignalingHost(ControlledSettings settings) {
-  final String host = settings.signalingHost.trim();
-  if (!kLegacySignalingHosts.contains(host)) {
-    return (settings, null);
-  }
-  return (settings.copyWith(signalingHost: '', signalingPort: 0, signalingPin: ''), host);
-}
-
 class SettingsStore {
   SettingsStore({required this.paths});
 
@@ -621,13 +553,10 @@ class SettingsStore {
       );
     }
     final DesktopSettings decoded = DesktopSettings.decode(text);
-    final (ControlledSettings migrated, String? cleared) =
-        migrateLegacySignalingHost(decoded.controlled);
-    final DesktopSettings result =
-        cleared == null ? decoded : decoded.copyWith(controlled: migrated);
-    if (cleared != null) {
-      debugPrint('[nycdesk] settings.migrate cleared signaling_host=$cleared');
-    }
+    // 旧设置文件里可能有 signaling_host / signaling_port / signaling_pin：那是上一版
+    // 「设置 → 信令（可选）」留下的。现在信令服务器由列表管（connect/signaling_servers.dart），
+    // 所以这三个键**不读**（未知键一律忽略），下次保存时它们自然消失；其它设置照旧读回。
+    final DesktopSettings result = decoded;
     if (result.qualityMigrationNotice != null) {
       // 画质迁移必须**落盘**：只在内存里改，下次启动又会读到旧值并再提示一次；
       // 而且用户随后在高级区把值调回 640/300 时，没有这面旗子就会被再次覆盖。
