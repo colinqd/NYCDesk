@@ -53,6 +53,7 @@ class SettingsPage extends StatefulWidget {
     this.onEndpointChanged,
     this.inspectManifest,
     this.unlockService,
+    this.onStartPreview,
   });
 
   final SettingsStore? settingsStore;
@@ -85,6 +86,10 @@ class SettingsPage extends StatefulWidget {
   ///
   /// 与「被控端参数」是**两件事**：这里管的是系统服务，被控端授权管的是本机键鼠注入。
   final UnlockServiceControl? unlockService;
+
+  /// 「界面预览（模拟）」：原来在主控页的操作行里，2026-12-08 移到诊断（它是演示，不是连接）。
+  /// null = 没有壳可以切页（测试/嵌入模式）。
+  final VoidCallback? onStartPreview;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -1226,6 +1231,22 @@ class _SettingsPageState extends State<SettingsPage> {
             '日志与导出在左侧「日志」页（可打开日志目录）。',
             style: theme.textTheme.bodySmall,
           ),
+          if (widget.onStartPreview != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('settingsPreviewButton'),
+                onPressed: widget.onStartPreview,
+                icon: const Icon(Icons.play_circle_outline, size: 16),
+                label: const Text('界面预览（模拟）'),
+              ),
+            ),
+            Text(
+              '界面预览不连任何设备：它用假数据把会话页画出来，用来核对界面。',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
           const Divider(height: 28),
           const SectionTitle(text: '关于'),
           const SizedBox(height: 6),

@@ -116,8 +116,8 @@ class PairingPage extends StatefulWidget {
 
   /// 端点配置的三层来源。null = 不读写配置（widget 测试与旧调用点保持原行为）。
   ///
-  /// 它现在只承担两件事：**首次启动时给服务器簿一个种子地址**，以及给"高级"那一层
-  /// 提供显式 pin。连接地址的权威是 [serverBookStore]。
+  /// 它现在只承担一件事：给"运维签发的身份"提供显式 pin（签名 manifest 的 session_pins）。
+  /// 地址不再从这里出：直连目标由 [serverBookStore] 决定，信令目标由服务器列表决定。
   final EndpointStore? endpointStore;
 
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
@@ -212,7 +212,8 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
-  /// 先读端点层（种子地址 + 显式 pin）、再读服务器簿，最后才决定是否按 AUTOCONNECT 拨号。
+  /// 先读端点层（显式 pin / 签名 manifest 的地址）、再读服务器列表与服务器簿，
+  /// 最后才决定是否按 AUTOCONNECT 拨号。
   Future<void> _bootstrap() async {
     final bool autoConnect = widget.autoHost != null && widget.autoPort != null;
     await _loadEndpoint();
@@ -258,11 +259,11 @@ class _PairingPageState extends State<PairingPage> {
     });
   }
 
-  /// 读端点层：只取两样东西——**首次启动的种子地址**，以及运维下发的**显式 pin**。
+  /// 读端点层：拿运维下发的**显式 pin**，以及配置里的信令地址（后者只用来回答
+  /// "签名 manifest 签的是不是列表里这一台"）。
   ///
-  /// 地址的权威是服务器簿；端点层还留着是因为"已经在用的部署"升级上来时簿是空的，
-  /// 不给种子就要人手再粘一次连接串，等于把升级变成掉线。pin 仍按来源严格校验：
-  /// 只要有一份可用的下发身份，就**不做** TOFU。
+  /// 地址的权威是服务器簿与信令服务器列表：端点层不再预填任何输入框（NYCD-189）。
+  /// pin 仍按来源严格校验：只要有一份可用的下发身份，就**不做** TOFU。
   Future<void> _loadEndpoint() async {
     final EndpointStore? store = widget.endpointStore;
     if (store == null) {
@@ -447,7 +448,7 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
-  /// 读服务器簿；空簿时用端点层的地址做**一次**种子。
+  /// 读服务器簿。空簿就保持空：端点层的地址是**信令地址**，不是可以直拨的对端。
   Future<void> _loadServerBook() async {
     final ServerBookStore? store = widget.serverBookStore;
     if (store == null) {
@@ -548,7 +549,7 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   /// 会话通道拒绝了证书（`TLS_PIN_MISMATCH`）。两条路分开处置：
-  ///   * 显式 pin（运维下发 / 高级里手填）：**不**自动更新、不提供「继续」——钉住的身份只能由人改；
+  ///   * 显式 pin（运维下发的签名 manifest）：**不**自动更新、不提供「继续」——钉住的身份只能由人改；
   ///   * TOFU 记录：新指纹与记录并列给人看，由人决定是否接受（方案 §2「不阻断」）。
   ///
   /// "对面现在是谁"取自**这次失败握手里**观测到的值（`nycdesk_peer_pin` 成功失败都有），
@@ -570,7 +571,8 @@ class _PairingPageState extends State<PairingPage> {
       setState(() => _connectError = '服务器证书与本端配置的 pin 不一致。\n'
           '服务器出示的（叶子 SPKI）：$observed\n'
           '本端配置的：${_explicitPins.join('、')}\n'
-          '显式配置的身份不会自动更新：确认是换了证书，请改「高级」里的 pin。');
+          '显式配置的身份不会自动更新：确认是换了证书，请导入包含正确 pin 的 manifest'
+          '（设置 → 安全与身份）。');
       return;
     }
     final String? stored = _book.entryFor('$host:$port')?.identitySpki;
@@ -695,14 +697,14 @@ class _PairingPageState extends State<PairingPage> {
     await _rememberBook(_book.remove(selected.address));
   }
 
-  /// 高级那一层的地址是否还等于"当前选中的服务器"：不等就是用户自己在簿里换过。
+  /// 配置层的地址是否还等于"当前选中的服务器"：不等就是用户自己在簿里换过。
   EndpointSource _currentSource(ResolvedEndpoint resolved) =>
       _book.selected?.address == resolved.spec.addr ? resolved.source : EndpointSource.user;
 
   @override
   void didUpdateWidget(PairingPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 设置页保存了新的端点 → 重新读一次，否则"高级"那一行还停在上一个地址。
+    // 设置页写入新的 manifest/端点 → 重新读一次，否则显式 pin 还停在上一次导入的那份。
     if (oldWidget.endpointRevision != widget.endpointRevision &&
         widget.endpointStore != null) {
       unawaited(_loadEndpoint());
@@ -920,18 +922,7 @@ class _PairingPageState extends State<PairingPage> {
               tone: StatusTone.warning,
               child: Text(plan.notice!),
             ),
-          ],
-          // 配置下发的端点/身份读不出来时，身份就退回了 TOFU。这是安全口径的变化，
-          // 不能只在日志里；卡片删掉之后它留在这里（一行警告，不再是一张卡）。
-          if (_endpointError != null) ...<Widget>[
-            const SizedBox(height: 12),
-            AppNotice(
-              key: const Key('endpointOriginError'),
-              tone: StatusTone.warning,
-              child: Text('配置下发的端点/身份不可用：$_endpointError（本次按 TOFU 连接）'),
-            ),
-          ],
-          const SizedBox(height: 8),
+          ],          const SizedBox(height: 8),
           if (_controller.busy)
             const LinearProgressIndicator(key: Key('pairingProgress')),
           if (_controller.errorWire != null ||
@@ -967,11 +958,6 @@ class _PairingPageState extends State<PairingPage> {
                   onPressed: _controller.busy ? null : _controller.retry,
                   child: const Text('重试'),
                 ),
-              TextButton(
-                key: const Key('pairingPreviewButton'),
-                onPressed: _controller.busy ? null : _controller.preview,
-                child: const Text('界面预览（模拟）'),
-              ),
             ],
           ),
           if (_persistWarning != null) ...<Widget>[
@@ -1097,33 +1083,70 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   /// 连接日志（log-box，默认收起）：进程级日志里最近的那些行。
+  ///
+  /// 「详情」卡里唯一别处没有的诊断是**端点来源**（配置下发的地址/身份来自哪一层）。
+  /// 卡删掉之后它并到这里：写在日志行上方的同一张卡里，不单独开卡（2026-12-08）。
   Widget _buildLogBox() {
     final LogBuffer buffer = widget.logBuffer!;
-    return ListenableBuilder(
-      listenable: buffer,
-      builder: (BuildContext context, Widget? _) {
-        return LogBox(
-          key: const Key('pairingLogCard'),
-          keyPrefix: 'pairingLog',
-          title: '连接日志',
-          lines: buffer.lines,
-          emptyText: '本次运行还没有日志',
-          onClear: buffer.clear,
-          onOpenAll: widget.onOpenLogs,
-          trailing: <Widget>[
-            IconButton(
-              key: const Key('pairingLogCopy'),
-              tooltip: '复制日志',
-              style: IconButton.styleFrom(foregroundColor: kLogMuted),
-              onPressed: buffer.lines.isEmpty
-                  ? null
-                  : () => Clipboard.setData(ClipboardData(text: buffer.text)),
-              icon: const Icon(Icons.copy, size: 16),
+    final String? note = _endpointNote();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              note,
+              key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _endpointError == null ? null : Theme.of(context).colorScheme.error,
+                  ),
             ),
-          ],
-        );
-      },
+          ),
+        ListenableBuilder(
+          listenable: buffer,
+          builder: (BuildContext context, Widget? _) {
+            return LogBox(
+              key: const Key('pairingLogCard'),
+              keyPrefix: 'pairingLog',
+              title: '连接日志',
+              lines: buffer.lines,
+              emptyText: '本次运行还没有日志',
+              onClear: buffer.clear,
+              onOpenAll: widget.onOpenLogs,
+              trailing: <Widget>[
+                IconButton(
+                  key: const Key('pairingLogCopy'),
+                  tooltip: '复制日志',
+                  style: IconButton.styleFrom(foregroundColor: kLogMuted),
+                  onPressed: buffer.lines.isEmpty
+                      ? null
+                      : () => Clipboard.setData(ClipboardData(text: buffer.text)),
+                  icon: const Icon(Icons.copy, size: 16),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
     );
+  }
+
+  /// 端点来源那一行；没有可说的（还没读到、也没出错）时 null。
+  String? _endpointNote() {
+    final String? error = _endpointError;
+    if (error != null) {
+      return '配置下发的端点/身份不可用：$error（本次按 TOFU 连接）';
+    }
+    final ResolvedEndpoint? resolved = _resolved;
+    if (resolved == null) {
+      return null;
+    }
+    final ServerEntry? selected = _book.selected;
+    final String addr = selected != null
+        ? '服务器簿里选中的 ${selected.address}'
+        : '信令地址 ${resolved.spec.addr}（不是可直连的对端）';
+    return '信令配置：${resolved.source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr';
   }
 
   /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。

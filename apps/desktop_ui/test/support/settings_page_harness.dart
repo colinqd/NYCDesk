@@ -38,6 +38,7 @@ Future<void> pumpSettingsPage(
   SignalingServersController? signalingServers,
   ControlledSessionController? controlled,
   UnlockServiceControl? unlockService,
+  VoidCallback? onStartPreview,
   DesktopSettings initial = const DesktopSettings(),
   ValueChanged<DesktopSettings>? onSettingsChanged,
   VoidCallback? onEndpointChanged,
@@ -59,6 +60,7 @@ Future<void> pumpSettingsPage(
         onEndpointChanged: onEndpointChanged,
         inspectManifest: inspectManifest,
         unlockService: unlockService,
+        onStartPreview: onStartPreview,
       ),
     ),
   ));

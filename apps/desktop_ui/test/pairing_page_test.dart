@@ -505,6 +505,8 @@ void main() {
           ]),
           endpointStore: FakeEndpointStore(loadError: '端点配置 x：配置里没有任何端点'),
           serverBookStore: books,
+          // 端点来源那一行现在并进「连接日志」这一张卡（NYCD-189），所以这里要给日志缓冲。
+          logBuffer: memoryLogBuffer(),
         ),
       ));
       await tester.pumpAndSettle();
