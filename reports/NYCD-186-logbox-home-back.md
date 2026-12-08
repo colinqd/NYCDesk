@@ -83,6 +83,17 @@
 门禁数字：`dup` 0.014483 / cap 21387 / headroom **737** / digest `71c93cc76609`（ratchet `stale`，代码变了；不动基线）；
 `boundary` 0 违规（`apps/android/app/src/main` 12699 LOC < 15000）。
 
+## 追加：注释错位修复（零行为变化）
+
+合入前发现一处我自己造成的注释错位：返回处理插在 `loadLogBoxOpen` 上方，它的 KDoc 脱离了函数、
+叠在 `installBackHandler` 的文档前面。已把这段 KDoc 挪回函数上方，并补上「为什么它结构上不是设置项」：
+
+> 设置页的每一行都要经 `settingsRow`/`settingsAction`，而那两个入口开头就
+> `requireNotNull(SettingsCatalog.item(id))` —— 没登记进 `SettingsCatalog` 的键根本渲染不出来（会直接崩）。
+> 所以 `log_box_open_controller` / `log_box_open_controlled` 只活在界面偏好 `nycdesk` 里，不是设置清单的一项。
+
+这个论证比「我 grep 过没有」强：它把「不能是设置项」变成了结构约束。
+
 ## 没做到 / 未验证
 
 - **真机未验（DEFERRED）**：返回手势的实际手感（两次之间 2 秒是否够）、预测性返回在 33/34 上的表现、日志盒展开后与页面滚动的关系，都只能上机看。三步验法：
