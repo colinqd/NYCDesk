@@ -191,6 +191,15 @@ class ServerBookPaths {
 
   final String path;
 
+  /// 配置目录。从 [path] 用平台路径 API 反推，不做字符串切割——
+  /// NYCD-179 就是切出来的：`lastIndexOf(RegExp(r'[\/]'))` 的字符类里 `\/` 只是转义的
+  /// 斜杠，反斜杠不在里面，Windows 上 cut=-1 直接 `substring(0, -1)` 抛 RangeError；
+  /// 它跑在 `runApp` 之前，于是进程活着、窗口建好、一帧没画。
+  String get directory => File(path).parent.path;
+
+  /// 同一目录下的另一份文件。目录只由这里推出，别处不要再切 [path]。
+  String sibling(String fileName) => '$directory${Platform.pathSeparator}$fileName';
+
   factory ServerBookPaths.forCurrentPlatform([Map<String, String>? environment]) {
     final Map<String, String> env = environment ?? Platform.environment;
     final String appData = env['APPDATA'] ?? '';

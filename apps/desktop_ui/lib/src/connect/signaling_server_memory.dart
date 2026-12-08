@@ -52,11 +52,11 @@ class SignalingMemoryPaths {
   final String path;
 
   factory SignalingMemoryPaths.forCurrentPlatform([Map<String, String>? environment]) {
-    // 目录规则不在这里重写一遍：借服务器簿算出的那个路径，只换文件名。
+    // 目录规则不在这里重写一遍：服务器簿知道自己在哪个目录，这里只换文件名。
     // 两份 APPDATA/XDG 判据一定会漂移（改一处忘一处），而它们必须落在同一个目录里。
-    final String book = ServerBookPaths.forCurrentPlatform(environment).path;
-    final int cut = book.lastIndexOf(RegExp(r'[\/]'));
-    return SignalingMemoryPaths(path: '${book.substring(0, cut)}/signaling-last.json');
+    return SignalingMemoryPaths(
+      path: ServerBookPaths.forCurrentPlatform(environment).sibling('signaling-last.json'),
+    );
   }
 }
 

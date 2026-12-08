@@ -122,11 +122,12 @@ class DesktopTrust {
   }
 
   /// 副本与 manifest 同目录（docs/pin-manifest.md §8.4）。
+  ///
+  /// 目录走平台路径 API，不切字符串：手切分隔符遇上另一侧的斜杠（Windows 上给 `/`
+  /// 的路径）会退回 `.`，副本就落到进程工作目录而不是 manifest 旁边——同 NYCD-179 的形状。
   String _lastGoodPath() {
-    final String config = paths.configPath;
-    final int separator = config.lastIndexOf(Platform.pathSeparator);
-    final String dir = separator <= 0 ? '' : config.substring(0, separator);
-    return dir.isEmpty ? kLastGoodFileName : '$dir${Platform.pathSeparator}$kLastGoodFileName';
+    final String dir = File(paths.configPath).parent.path;
+    return dir == '.' ? kLastGoodFileName : '$dir${Platform.pathSeparator}$kLastGoodFileName';
   }
 
   Future<String?> _readOptional(String path) async {

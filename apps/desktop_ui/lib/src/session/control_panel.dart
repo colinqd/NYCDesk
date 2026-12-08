@@ -131,11 +131,10 @@ class FileControlPanelLayoutStore implements ControlPanelLayoutStore {
 
   String get path => _path;
 
-  static String _siblingPath(String settingsPath) {
-    final int separator = settingsPath.lastIndexOf(Platform.pathSeparator);
-    final String dir = separator <= 0 ? '.' : settingsPath.substring(0, separator);
-    return '$dir${Platform.pathSeparator}session-panel.json';
-  }
+  /// 目录走平台路径 API，不切字符串：手切分隔符遇上另一侧的斜杠就会退到 `.`
+  /// （NYCD-179 的同一种形状，见 `ServerBookPaths.directory`）。
+  static String _siblingPath(String settingsPath) =>
+      '${File(settingsPath).parent.path}${Platform.pathSeparator}session-panel.json';
 
   @override
   Future<ControlPanelLayout> load() async {
