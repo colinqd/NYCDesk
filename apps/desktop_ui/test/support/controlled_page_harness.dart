@@ -1,0 +1,40 @@
+// 被控页的搭台：被控页在五六个用例文件里都要被端起来（版面、文案搬迁、状态机）。
+//
+// 为什么抽出来：窗口、主题、`ControlledPage` 的三四个注入口在每个文件里都写一遍，
+// 改一个参数就得改五处；dup 门禁盯的正是这种复制（CREW.md 的"新测试先找 support/"）。
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+
+/// 把被控页端起来。[settingsStore] 为 null 时媒体授权开关是禁用的（没有地方存），
+/// 但文案与问号照常渲染 —— 文案类断言不需要一只能写的开关。
+Future<void> pumpControlledPage(
+  WidgetTester tester,
+  ControlledSessionController controller, {
+  Future<List<String>> Function()? lanAddressProbe,
+  SettingsStore? settingsStore,
+  ValueChanged<DesktopSettings>? onSettingsChanged,
+}) async {
+  await tester.pumpWidget(MaterialApp(
+    theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
+    home: ControlledPage(
+      controller: controller,
+      lanAddressProbe: lanAddressProbe,
+      settingsStore: settingsStore,
+      onSettingsChanged: onSettingsChanged,
+    ),
+  ));
+}
+
+/// 切到「信令服务器」那一组：被控页的字段按组显示，信令相关的断言必须先切过去。
+Future<void> showControlledSignalingMode(WidgetTester tester) async {
+  final Finder segment = find.byKey(const Key('controlledModeSignaling'));
+  // 页面可滚：小窗口下分段控件可能在首屏之外，先滚进来再点，别让断言去猜"它在不在视口里"。
+  await tester.ensureVisible(segment);
+  await tester.pump();
+  await tester.tap(segment);
+  await tester.pump();
+}
