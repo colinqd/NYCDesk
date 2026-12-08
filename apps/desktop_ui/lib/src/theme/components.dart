@@ -630,6 +630,9 @@ class LogBox extends StatefulWidget {
     this.trailing = const <Widget>[],
     this.initiallyExpanded = false,
     this.maxHeight = 200,
+    this.onClear,
+    this.onOpenAll,
+    this.clearHint = kLogClearHint,
   });
 
   final String title;
@@ -641,6 +644,15 @@ class LogBox extends StatefulWidget {
   final List<Widget> trailing;
   final bool initiallyExpanded;
   final double maxHeight;
+
+  /// 一键清空**界面缓冲**。null = 这一处不给清除（没有可清的来源）。
+  final VoidCallback? onClear;
+
+  /// 「查看全部」：跳到整页日志。null = 这个入口没有整页日志（独立测试/嵌入模式）。
+  final VoidCallback? onOpenAll;
+
+  /// 清除按钮的说明：日志文件在磁盘上，清缓冲不等于删文件。
+  final String clearHint;
 
   @override
   State<LogBox> createState() => _LogBoxState();
@@ -677,6 +689,28 @@ class _LogBoxState extends State<LogBox> {
               ),
               const Spacer(),
               ...widget.trailing,
+              if (widget.onClear != null)
+                IconButton(
+                  key: Key('${widget.keyPrefix}Clear'),
+                  tooltip: widget.clearHint,
+                  style: IconButton.styleFrom(foregroundColor: kLogMuted),
+                  onPressed: empty ? null : widget.onClear,
+                  icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                ),
+              if (widget.onOpenAll != null)
+                TextButton(
+                  key: Key('${widget.keyPrefix}OpenAll'),
+                  onPressed: widget.onOpenAll,
+                  style: TextButton.styleFrom(
+                    foregroundColor: kLogMuted,
+                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: Text(
+                    '查看全部',
+                    style: uiText(size: 11, weight: FontWeight.w600, color: kLogMuted),
+                  ),
+                ),
               TextButton(
                 key: Key('${widget.keyPrefix}Toggle'),
                 onPressed: () => setState(() => _expanded = !_expanded),
@@ -694,16 +728,21 @@ class _LogBoxState extends State<LogBox> {
               ),
             ],
           ),
-          if (_expanded) ...<Widget>[
-            const SizedBox(height: 8),
-            if (empty)
-              Text(
+          // 空态不受折叠影响：没有内容时"展开"没有意义，而清完日志的那一下
+          // 用户看到的必须是"没有了"，不是一片空白加一个还能点的按钮。
+          if (empty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
                 widget.emptyText,
                 key: Key('${widget.keyPrefix}Empty'),
                 style: uiText(size: 12, color: kLogMuted),
-              )
-            else
-              Container(
+              ),
+            )
+          else if (_expanded)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Container(
                 key: Key('${widget.keyPrefix}Box'),
                 constraints: BoxConstraints(maxHeight: widget.maxHeight),
                 child: SingleChildScrollView(
@@ -720,7 +759,7 @@ class _LogBoxState extends State<LogBox> {
                   ),
                 ),
               ),
-          ],
+            ),
         ],
       ),
     );
@@ -769,6 +808,7 @@ class ValueRow extends StatelessWidget {
     this.fontSize = 13,
     this.letterSpacing,
     this.copyable = true,
+    this.copyKey,
     this.labelWidth = 88,
     this.trailing,
   });
@@ -780,6 +820,9 @@ class ValueRow extends StatelessWidget {
   final double fontSize;
   final double? letterSpacing;
   final bool copyable;
+
+  /// 复制按钮的 key：调用方要断言"这一行能不能复制"时就靠它（同一页有两三行可复制）。
+  final Key? copyKey;
   final double labelWidth;
   final Widget? trailing;
 
@@ -807,6 +850,7 @@ class ValueRow extends StatelessWidget {
           if (trailing != null) trailing!,
           if (copyable)
             IconButton(
+              key: copyKey,
               tooltip: '复制$label',
               onPressed: value.trim().isEmpty
                   ? null

@@ -366,19 +366,20 @@ class _AppShellState extends State<AppShell> {
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
-      identityProbe: widget.identityProbe,
       logBuffer: widget.logBuffer,
       // 主控端页不放"默认端口/历史连接"这类配置项：给一个去设置页的入口。
       onOpenSettings: () => _setTab(ShellTab.settings),
+      onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget controlledPage = ControlledPage(
       controller: widget.controlled,
       embedded: true,
-      identityProbe: widget.identityProbe,
       // 直连区块的端口写的就是设置页那一份：同一个 store，改完两边同步显示。
       settingsStore: widget.settingsStore,
       onSettingsChanged: _onSettingsChanged,
       signalingServers: widget.signalingServers,
+      onOpenLogs: () => _setTab(ShellTab.logs),
+      onOpenSettings: () => _setTab(ShellTab.settings),
     );
     final Widget settingsPage = SettingsPage(
       settingsStore: widget.settingsStore,

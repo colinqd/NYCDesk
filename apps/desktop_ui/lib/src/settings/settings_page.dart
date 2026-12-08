@@ -678,7 +678,12 @@ class _SettingsPageState extends State<SettingsPage> {
               labelText: '配对码（必填，6 位数字）',
               // 能改变下一步动作的只有"填满就保存"；有效期这种解释收进问号（NYCD-176）。
               helperText: '填满 6 位即保存。',
-              errorText: _pairCode.text.trim().length == 6 ? null : '需要 6 位数字',
+              // 空 = 还没开始填，不是错误：一进设置页就红字，用户会以为配对码坏了。
+              // 只有"开始填了但不够 6 位"才报。
+              errorText: _pairCode.text.trim().isEmpty ||
+                      _pairCode.text.trim().length == 6
+                  ? null
+                  : '需要 6 位数字',
               suffixIcon: const Padding(
                 padding: EdgeInsets.only(right: 8),
                 child: InfoTip(
@@ -712,25 +717,8 @@ class _SettingsPageState extends State<SettingsPage> {
               text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
                   '仅限开发/联调，用完请改回 TLS。',
             ),
-          // 远程输入/摄像头/麦克风**不在这里**：它们是会话级授权，必须紧挨着
-          // 「允许被控」那个动作（被控端页的媒体授权卡）。
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Row(
-              children: <Widget>[
-                const Icon(Icons.info_outline, size: 15),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '允许远程输入、摄像头、麦克风在被控端页的「媒体授权」卡里改：'
-                    '那是会话级授权，必须与「允许被控」放在一起。',
-                    key: const Key('settingsMediaMovedNote'),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          // 远程输入/摄像头/麦克风不挂在这一组：它们在这张页面下方的「媒体支持」卡里
+          // （通用组），被控端页只读显示。提示语不再需要——同一页就能改到。
           const SizedBox(height: 12),
           _qualityCard(theme),
           const SizedBox(height: 12),
@@ -1183,6 +1171,14 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          // 设备信息只在**这一张卡**里出现（2026-12-08 定）：被控端页与主控端页曾经各画一份，
+          // 两张内容相同、位置不同，用户没法判断哪一份是权威。只读，可复制。
+          _buildDeviceInfoCard(theme),
+          const Divider(height: 28),
+          // 摄像头/麦克风/远程输入的**唯一可编辑处**（2026-12-08 定）：它们原来在被控端页的
+          // 媒体授权卡里，而那一页现在只读（显示已允许 / 未允许 + 去哪改）。
+          _buildMediaSupportCard(theme),
+          const Divider(height: 28),
           const SectionTitle(text: '启动'),
           if (widget.autostart != null)
             KeyedSubtree(
@@ -1411,29 +1407,157 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 身份：只显示"对方会看到的那一台"是谁，以及重新生成。
-  Widget _buildIdentitySection(ThemeData theme) {
+  /// 媒体支持卡：允许主控端看摄像头 / 听麦克风 / 操作键鼠。
+  ///
+  /// 为什么放在通用组而不是被控端页：这三项是**这台机器的**能力开关，与"这一次授权"
+  /// 无关；被控端页只该显示这次会话"允许了什么"，不该同时提供第二个改它的地方。
+  Widget _buildMediaSupportCard(ThemeData theme) {
+    return AppCard(
+      key: const Key('settingsMediaSupportCard'),
+      title: '媒体支持',
+      titleTip: const InfoTip(
+        key: Key('settingsMediaSupportTip'),
+        message: '关闭时对方的请求会被明确拒绝：对方看到「被控端尚未允许…」，而不是一直转圈等下去。'
+            '改完在下一次「允许被控」时生效：正在运行的宿主按启动时的授权执行。',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SwitchListTile(
+            key: const Key('settingsAllowInputSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('允许主控端操作本机键鼠'),
+            subtitle: const Text('关闭后只传画面：对方能看到屏幕，但点不动、也打不了字'),
+            value: _controlled.allowRemoteInput,
+            onChanged: (bool value) =>
+                unawaited(_applyMediaSupport(allowInput: value)),
+          ),
+          SwitchListTile(
+            key: const Key('settingsAllowCameraSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text(kAllowRemoteCameraTitle),
+            subtitle: const Text(kAllowRemoteCameraSubtitle),
+            value: _controlled.allowRemoteCamera,
+            onChanged: (bool value) =>
+                unawaited(_applyMediaSupport(allowCamera: value)),
+          ),
+          SwitchListTile(
+            key: const Key('settingsAllowAudioSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text(kAllowRemoteAudioTitle),
+            subtitle: const Text(kAllowRemoteAudioSubtitle),
+            value: _controlled.allowRemoteAudio,
+            onChanged: (bool value) =>
+                unawaited(_applyMediaSupport(allowAudio: value)),
+          ),
+          Text(
+            '改完在下一次「允许被控」时生效；正在运行的宿主按启动时的授权执行。',
+            key: const Key('settingsMediaRestartHint'),
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 媒体支持写盘：与其它开关同一条路（同一个 store、同一个回调），不用按保存。
+  Future<void> _applyMediaSupport({
+    bool? allowInput,
+    bool? allowCamera,
+    bool? allowAudio,
+  }) async {
+    setState(() {
+      _controlled = _controlled.copyWith(
+        allowRemoteInput: allowInput,
+        allowRemoteCamera: allowCamera,
+        allowRemoteAudio: allowAudio,
+      );
+    });
+    await _persist();
+  }
+
+  /// 设备信息卡：这台机器"是谁"（被控端页与主控端页都不再显示这一份）。
+  ///
+  /// 为什么住在设置页的通用组：它是**这台机器的身份**，不属于任何一种角色，
+  /// 也不因为切了连接方式而变；对方念出来、你对着看的还是这一串。
+  Widget _buildDeviceInfoCard(ThemeData theme) {
     final IdentitySnapshot? identity = _identity;
+    final bool ready = identity != null && identity.ready;
+    final String deviceId = ready ? (identity.deviceId ?? '') : '';
+    final String fingerprint = ready ? (identity.shortFingerprint ?? '') : '';
+    return AppCard(
+      key: const Key('settingsDeviceInfoCard'),
+      title: '设备信息',
+      titleTip: const InfoTip(
+        key: Key('settingsDeviceInfoTip'),
+        message: '对方核对"是不是这台机器"时念的就是这两串：设备 ID 与指纹。'
+            '换机器或重新生成身份后它们会变。',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (_identityError != null)
+            Text(
+              _identityError!,
+              key: const Key('settingsIdentityError'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            )
+          else if (identity == null)
+            Text(
+              widget.identityProbe == null
+                  ? '当前入口没有身份探针（测试/嵌入模式），无法读取本机身份'
+                  : '读取中…',
+              key: const Key('settingsIdentityPending'),
+              style: theme.textTheme.bodySmall,
+            )
+          else if (!ready)
+            Text(
+              '身份不可用：${identity.error ?? '未知原因'}',
+              key: const Key('settingsDeviceIdentityUnavailable'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            )
+          else ...<Widget>[
+            ValueRow(
+              label: '设备 ID',
+              value: deviceId,
+              keyValue: const Key('settingsDeviceId'),
+              copyKey: const Key('settingsDeviceIdCopy'),
+              mono: true,
+              labelWidth: 96,
+            ),
+            ValueRow(
+              label: '指纹',
+              value: fingerprint,
+              keyValue: const Key('settingsDeviceFingerprint'),
+              copyKey: const Key('settingsDeviceFingerprintCopy'),
+              mono: true,
+              labelWidth: 96,
+            ),
+            if (identity.containerName != null)
+              ValueRow(
+                label: '密钥容器',
+                value: identity.containerName!,
+                keyValue: const Key('settingsDeviceContainer'),
+                mono: true,
+                copyable: false,
+                labelWidth: 96,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 安全与身份：这里只留"重新生成身份"这类**动作**；读数是设备信息卡的事。
+  Widget _buildIdentitySection(ThemeData theme) {
     return Column(
       key: const Key('settingsIdentitySection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _factRow(theme, '设备指纹（短）', identity?.shortFingerprint ?? '—',
-            key: const Key('settingsFingerprint')),
-        if (_identityError != null)
-          Text(
-            _identityError!,
-            key: const Key('settingsIdentityError'),
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-          ),
-        if (identity == null && _identityError == null)
-          Text(
-            widget.identityProbe == null
-                ? '当前入口没有身份探针（测试/嵌入模式），无法读取本机身份'
-                : '读取中…',
-            key: const Key('settingsIdentityPending'),
-            style: theme.textTheme.bodySmall,
-          ),
+        Text(
+          '重新生成会让本机换一个新身份：已配对的对端会看到"设备身份变了"，需要重新配对。',
+          style: theme.textTheme.bodySmall,
+        ),
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,

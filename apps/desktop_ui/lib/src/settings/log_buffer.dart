@@ -69,6 +69,12 @@ class LogBuffer extends ChangeNotifier {
   /// 面板「复制」按钮的内容。
   String get text => _lines.join('\n');
 
+  /// 清空**内存里的**这一份：磁盘上已经写下的日志行不动（它有轮换，不靠界面清）。
+  void clear() {
+    _lines.clear();
+    notifyListeners();
+  }
+
   bool get appendFailed => _appendFailed;
 
   String? get directory => filePath == null ? null : File(filePath!).parent.path;

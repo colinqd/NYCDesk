@@ -100,7 +100,13 @@ void main() {
     final RegExpMatch? match = RegExp(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)', multiLine: true)
         .firstMatch(pubspec);
     expect(match, isNotNull);
-    expect(match!.group(1), kAppVersion,
-        reason: '状态栏、关于卡与 pubspec 不能各说一个版本号');
+    // 产品版本只有一份：仓库根 VERSION（升级清单与安装包都读它）。pubspec 是 Flutter 那套
+    // `+build` 口径，两者必须同步——不同步就会出现"状态栏写 1.0.0、包名写 0.4.1"。
+    final String product = File('../../VERSION').readAsStringSync().trim();
+    expect(product, isNotEmpty);
+    expect(match!.group(1), product,
+        reason: 'pubspec 的版本必须等于仓库根 VERSION（产品版本）');
+    expect(kAppVersion, product,
+        reason: '状态栏显示的就是产品版本，不能自己维护一个数');
   });
 }

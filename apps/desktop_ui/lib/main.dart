@@ -503,7 +503,6 @@ class NycDeskApp extends StatelessWidget {
               gateway: gateway,
               fileTransfer: fileTransfer,
               camera: camera,
-              identityProbe: identityProbe,
               logBuffer: logBuffer,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,

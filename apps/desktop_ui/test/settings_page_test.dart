@@ -17,6 +17,7 @@ import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
 import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
@@ -74,12 +75,14 @@ void main() {
     Future<ManifestInspection> Function(String path)? inspectManifest,
     SignalingServersController? signalingServers,
     ServerBookStore? serverBookStore,
+    IdentityProbe? identityProbe,
     bool advanced = true,
   }) {
     return pumpSettingsPage(
       tester,
       settingsStore: settingsStore,
       trust: trust,
+      identityProbe: identityProbe,
       initial: initial,
       onSettingsChanged: onSettingsChanged,
       onEndpointChanged: onEndpointChanged,
@@ -134,6 +137,23 @@ void main() {
     expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
   });
 
+  testWidgets('配对码：空着不报错，开始填但不足 6 位才红', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: false);
+
+    // 用户还没输入就红字 = "一进设置页就报错"，2026-12-08 实测截图就是这样。
+    expect(find.text('需要 6 位数字'), findsNothing);
+    expect(find.text('填满 6 位即保存。'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123');
+    await tester.pumpAndSettle();
+    expect(find.text('需要 6 位数字'), findsOneWidget);
+
+    // 填满之后红字必须消失（不是"一直红到写盘成功"）。
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    await tester.pumpAndSettle();
+    expect(find.text('需要 6 位数字'), findsNothing);
+  });
+
   testWidgets('保存被控端参数：写盘并回调新值；明文带红字警告', (WidgetTester tester) async {
     DesktopSettings? pushed;
     await pumpPage(tester, onSettingsChanged: (DesktopSettings value) => pushed = value);
@@ -168,14 +188,34 @@ void main() {
     expect(find.textContaining('在被控端页修改'), findsOneWidget);
   });
 
-  testWidgets('媒体三开关不在设置页，并说明它们在被控端页的媒体授权卡里',
-      (WidgetTester tester) async {
+  testWidgets('媒体支持：三个开关在通用组，切一下立刻写盘', (WidgetTester tester) async {
     await pumpPage(tester, advanced: false);
-    expectNoKey('settingsAllowInputSwitch');
-    expectNoKey('settingsAllowCameraSwitch');
-    expectNoKey('settingsAllowAudioSwitch');
-    expectKey('settingsMediaMovedNote');
-    expect(find.textContaining('会话级授权'), findsOneWidget);
+    expectKey('settingsMediaSupportCard');
+    expectKey('settingsMediaRestartHint');
+
+    // 默认：远程输入开、摄像头与麦克风关（长驻被控 ≠ 默认把摄像头交出去）。
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowCameraSwitch'))).value,
+      isFalse,
+    );
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowAudioSwitch'))).value,
+      isFalse,
+    );
+
+    await tester.tap(find.byKey(const Key('settingsAllowCameraSwitch')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.allowRemoteCamera, isTrue);
+    expect(settingsStore.savedSettings?.controlled.allowRemoteAudio, isFalse,
+        reason: '开摄像头不许顺手把麦克风也开了');
+
+    await tester.tap(find.byKey(const Key('settingsAllowAudioSwitch')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.allowRemoteAudio, isTrue);
+
+    await tester.tap(find.byKey(const Key('settingsAllowInputSwitch')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.allowRemoteInput, isFalse);
   });
 
   testWidgets('端点配置整段删除（信令服务器列表取代）；配对页仍读端点层', (WidgetTester tester) async {
@@ -310,12 +350,48 @@ void main() {
     expect(find.textContaining('没有内置 manifest 验签公钥'), findsOneWidget);
   });
 
+  testWidgets('设备信息卡：ID / 指纹 / 容器只读显示，两行都能复制', (WidgetTester tester) async {
+    final IdentitySnapshot snapshot = readyIdentity();
+    await pumpPage(tester, identityProbe: FakeIdentityProbe(snapshot));
+
+    await tester.ensureVisible(find.byKey(const Key('settingsDeviceInfoCard')));
+    await tester.pumpAndSettle();
+    expectKey('settingsDeviceInfoCard');
+
+    final SelectableText deviceId = tester.widget<SelectableText>(
+      find.byKey(const Key('settingsDeviceId')),
+    );
+    expect(deviceId.data, snapshot.deviceId);
+    final SelectableText fingerprint = tester.widget<SelectableText>(
+      find.byKey(const Key('settingsDeviceFingerprint')),
+    );
+    expect(fingerprint.data, snapshot.shortFingerprint);
+    final SelectableText container = tester.widget<SelectableText>(
+      find.byKey(const Key('settingsDeviceContainer')),
+    );
+    expect(container.data, snapshot.containerName);
+
+    expect(find.byKey(const Key('settingsDeviceIdCopy')), findsOneWidget);
+    expect(find.byKey(const Key('settingsDeviceFingerprintCopy')), findsOneWidget);
+
+    // 只读：这张卡里不许有可编辑控件（身份不是在这里改的，改它等于换一台机器）。
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('settingsDeviceInfoCard')),
+        matching: find.byType(TextField),
+      ),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('settingsDeviceContainerCopy')), findsNothing,
+        reason: '容器名只给人看，不提供复制');
+  });
+
   testWidgets('身份分区：没有探针时说明原因，不显示假的指纹', (WidgetTester tester) async {
     await pumpPage(tester);
+    expectKey('settingsDeviceInfoCard');
     expectKey('settingsIdentityPending');
-    final SelectableText fingerprint = tester.widget<SelectableText>(
-      find.byKey(const Key('settingsFingerprint')),
-    );
-    expect(fingerprint.data, '—');
+    // 指纹/设备 ID 只在真的读到身份时才出现：没有探针时一个都不许画（包括占位的 '—'）。
+    expect(find.byKey(const Key('settingsDeviceFingerprint')), findsNothing);
+    expect(find.byKey(const Key('settingsDeviceId')), findsNothing);
   });
 }

@@ -49,6 +49,8 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
   _TipCase('settingsCaptureTip', '画不出画面时才逐级换', '默认「自动」；画不出画面时才逐级换'),
   _TipCase('settingsBitrateTip', '省流量请降分辨率', '比地板低会被当场抬到地板'),
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
+  // NYCD-184（第三批）：媒体三项的唯一可编辑处搬到通用组，作用域与安全后果收进这张卡的问号。
+  _TipCase('settingsMediaSupportTip', '被控端尚未允许', '这些开关关闭时，对方一直转圈'),
 ];
 
 const List<_TipCase> _kPairingTips = <_TipCase>[
@@ -78,13 +80,12 @@ const List<_TipCase> _kControlledDirectTips = <_TipCase>[
 /// 两种分段下都必须成立。
 const List<_TipCase> _kControlledSharedTips = <_TipCase>[
   _TipCase('controlledBothRoutesTip', '两者同时生效', '宿主一边听本机端口，一边（可选）注册信令'),
+  // 2026-12-08：媒体三项的可编辑处搬到设置页，这张卡的问号改成"为什么这里只读"。
   _TipCase(
     'controlledMediaScopeTip',
-    '会话级同意',
-    '与连接方式无关：直连或经服务器连接进来的主控端都受这两个开关约束',
+    '改的地方在「设置 → 通用 → 媒体支持」',
+    '只显示这次会话允许了什么',
   ),
-  _TipCase('controlledAllowCameraTip', '而不是一直转圈', '而不是一直转圈'),
-  _TipCase('controlledAllowAudioTip', '而不是一直转圈', '而不是一直转圈'),
 ];
 
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
@@ -109,10 +110,12 @@ void main() {
     for (final _TipCase testCase in _kSettingsTips) {
       _expectRelocated(tester, testCase);
     }
-    // 媒体授权的三行现在只在被控页（唯一可编辑处）；设置页只留一句"去哪改"。
-    expect(find.text(kAllowRemoteCameraSubtitle), findsNothing);
-    expect(find.text(kAllowRemoteAudioSubtitle), findsNothing);
-    expect(find.textContaining('会话级授权'), findsOneWidget);
+    // 2026-12-08 起反过来：媒体开关搬到设置页通用组，它们的副标题（后果）就留在这里；
+    // 被控端页只剩只读状态。作用域与"重启才生效"收进这张卡的问号。
+    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+    expect(find.text('改完在下一次「允许被控」时生效；正在运行的宿主按启动时的授权执行。'),
+        findsOneWidget);
   });
 
   testWidgets('连接页：格式、FFI 备注、信令作用域都收进问号', (WidgetTester tester) async {
@@ -227,9 +230,17 @@ void main() {
     for (final _TipCase testCase in _kControlledSharedTips) {
       _expectRelocated(tester, testCase);
     }
-    // 开关下面只剩"后果 + 默认值"这一句（两条开关各一份，措辞不同）。
-    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
-    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
+    // 2026-12-08：开关本身搬到设置页，被控端页只剩只读状态行——
+    // 所以这里断言的是"状态写出来了"，而不是"开关的副标题还在"。
+    expect(find.text(kAllowRemoteCameraSubtitle), findsNothing);
+    expect(find.text(kAllowRemoteAudioSubtitle), findsNothing);
+    for (final String key in <String>[
+      'controlledMediaStateInputLabel',
+      'controlledMediaStateCameraLabel',
+      'controlledMediaStateAudioLabel',
+    ]) {
+      expect(find.byKey(Key(key)), findsOneWidget, reason: '缺少状态行：$key');
+    }
 
     // 切到信令那一组：卡片与分段外的四个问号一个都不许跟着分段走；
     // 直连组的两个问号必须跟着它那一组消失（否则信令页上挂着直连的说明）。

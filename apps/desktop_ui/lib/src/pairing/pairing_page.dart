@@ -17,7 +17,6 @@ import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
-import '../settings/identity_probe.dart';
 import '../settings/log_buffer.dart';
 import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
@@ -71,9 +70,9 @@ class PairingPage extends StatefulWidget {
     this.endpointRevision = 0,
     this.fileTransfer,
     this.camera,
-    this.identityProbe,
     this.logBuffer,
     this.onOpenSettings,
+    this.onOpenLogs,
   });
 
   final PairingGateway gateway;
@@ -134,15 +133,14 @@ class PairingPage extends StatefulWidget {
   /// 有它的时候**身份只从它来**：端点配置层不再自带 pin，也没有编译进来的兜底值。
   final DesktopTrust? trust;
 
-  /// 本机身份探针：页头的「设备信息」卡用它显示这台机器的设备 ID 与指纹。
-  /// null = 不显示那张卡（widget 测试与旧调用点保持原样）。
-  final IdentityProbe? identityProbe;
-
   /// 进程级日志缓冲；null = 不显示「连接日志」（测试默认）。
   final LogBuffer? logBuffer;
 
   /// 「在设置里改」：默认端口 / 历史连接这类配置项只在设置页，这里只给入口。
   final VoidCallback? onOpenSettings;
+
+  /// 「查看全部」：跳到整页日志。null = 没有整页日志（独立测试/嵌入模式）。
+  final VoidCallback? onOpenLogs;
   /// 被控状态机；null = 本页不显示被控入口（widget 测试与旧调用点的默认行为）。
   final ControlledSessionController? controlled;
 
@@ -192,8 +190,6 @@ class _PairingPageState extends State<PairingPage> {
   bool _serversExpanded = true;
 
   /// 本机身份（设备信息卡）。null = 还没读或没注入探针。
-  IdentitySnapshot? _identity;
-  bool _identityBusy = false;
   /// 详情卡默认展开：桌面端宽度够，收起只是给「只想连一次」的人少看点东西。
   bool _detailsOpen = true;
 
@@ -217,9 +213,6 @@ class _PairingPageState extends State<PairingPage> {
     _signalingServerController = TextEditingController();
     _signalingCodeController = TextEditingController(text: _controller.code);
     widget.signalingServers?.addListener(_onSignalingServersChanged);
-    if (widget.identityProbe != null) {
-      unawaited(_loadIdentity());
-    }
     if (widget.endpointStore != null ||
         widget.serverBookStore != null ||
         widget.signalingServers != null) {
@@ -227,22 +220,6 @@ class _PairingPageState extends State<PairingPage> {
     } else if (widget.autoHost != null && widget.autoPort != null) {
       _applyAutoConnect();
     }
-  }
-
-  Future<void> _loadIdentity() async {
-    final IdentityProbe? probe = widget.identityProbe;
-    if (probe == null || _identityBusy) {
-      return;
-    }
-    setState(() => _identityBusy = true);
-    final IdentitySnapshot snapshot = await probe.readOrError();
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _identity = snapshot;
-      _identityBusy = false;
-    });
   }
 
   /// 先读端点层（种子地址 + 显式 pin）、再读服务器簿，最后才决定是否按 AUTOCONNECT 拨号。
@@ -833,8 +810,8 @@ class _PairingPageState extends State<PairingPage> {
     final Widget body = AppPageBody(
       children: <Widget>[
         const PageHeader(title: '主控端'),
-        // 本机设备信息卡只在有身份探针时出现：没有探针就没有"这台机器是谁"可写。
-        if (widget.identityProbe != null) _buildLocalIdentityCard(context),
+        // 设备信息（ID / 指纹 / 密钥容器）只在设置页「通用 → 设备信息」那张卡里显示：
+        // 同一份身份在两页各写一遍，用户无从判断哪一份权威（2026-12-08 定）。
         _buildConnectionCard(theme, plan),
         _buildInfoCard(theme),
         if (widget.logBuffer != null) _buildLogBox(),
@@ -876,61 +853,6 @@ class _PairingPageState extends State<PairingPage> {
         ],
       ),
       body: body,
-    );
-  }
-
-  /// 「本机设备信息」：这台主控端的设备 ID 与指纹（对方核对"是不是这台机器"用）。
-  Widget _buildLocalIdentityCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final IdentitySnapshot? identity = _identity;
-    final bool ready = identity != null && identity.ready;
-    return AppCard(
-      key: const Key('pairingDeviceCard'),
-      header: Row(
-        children: <Widget>[
-          Text('本机设备', style: theme.textTheme.labelSmall?.copyWith(letterSpacing: 0.5)),
-          const Spacer(),
-          IconButton(
-            key: const Key('pairingDeviceRefresh'),
-            tooltip: '重新读取身份',
-            onPressed: _identityBusy ? null : () => _loadIdentity(),
-            icon: const Icon(Icons.refresh, size: 16),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (identity == null)
-            Text(
-              _identityBusy ? '读取中…' : '还没有读到本机身份',
-              key: const Key('pairingDevicePending'),
-              style: theme.textTheme.bodySmall,
-            )
-          else if (!ready)
-            Text(
-              '本机身份不可用：${identity.error ?? '未知原因'}',
-              key: const Key('pairingDeviceError'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-            )
-          else ...<Widget>[
-            ValueRow(
-              label: '设备 ID',
-              value: identity.deviceId ?? '',
-              keyValue: const Key('pairingDeviceId'),
-              mono: true,
-              copyable: true,
-            ),
-            ValueRow(
-              label: '指纹',
-              value: identity.shortFingerprint ?? '',
-              keyValue: const Key('pairingDeviceFingerprint'),
-              mono: true,
-              copyable: true,
-            ),
-          ],
-        ],
-      ),
     );
   }
 
@@ -1236,6 +1158,8 @@ class _PairingPageState extends State<PairingPage> {
           title: '连接日志',
           lines: buffer.lines,
           emptyText: '本次运行还没有日志',
+          onClear: buffer.clear,
+          onOpenAll: widget.onOpenLogs,
           trailing: <Widget>[
             IconButton(
               key: const Key('pairingLogCopy'),

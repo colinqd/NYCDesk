@@ -95,3 +95,24 @@ Future<void> tapKey(WidgetTester tester, String key) async {
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
+
+/// 假身份探针：本机没有宿主也能把「设备信息」卡渲染成"读到了"的样子。
+///
+/// 只在测试里用：真探针会起 `nycdesk_host.exe --print-identity`，widget 测试不能依赖本机安装。
+class FakeIdentityProbe extends IdentityProbe {
+  FakeIdentityProbe(this.snapshot)
+      : super(appDirectory: 'C:/nycdesk-test', environment: const <String, String>{});
+
+  final IdentitySnapshot snapshot;
+
+  @override
+  Future<IdentitySnapshot> read() async => snapshot;
+}
+
+/// 一张"读到了身份"的快照：ID / 指纹 / 容器名都在，和宿主真实输出的形状一致。
+IdentitySnapshot readyIdentity() => const IdentitySnapshot(
+      shortFingerprint: '0123456789abcdef',
+      deviceId: 'nycdesk-host-0123456789abcdef',
+      directory: r'C:\Users\x\AppData\Local\NYCDesk\identity',
+      containerName: 'NYCDesk.DeviceIdentity.0123456789abcdef',
+    );

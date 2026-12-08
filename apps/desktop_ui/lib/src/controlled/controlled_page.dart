@@ -14,8 +14,6 @@ import '../connect/link_mode_selector.dart';
 import '../connect/signaling_servers_controller.dart';
 import '../connect/signaling_servers_ui.dart';
 import '../settings/desktop_settings.dart';
-import '../settings/identity_probe.dart';
-import '../settings/media_permission_title.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
 import '../theme/components.dart';
@@ -34,21 +32,18 @@ class ControlledPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.embedded = false,
-    this.identityProbe,
     this.lanAddressProbe,
     this.settingsStore,
     this.onSettingsChanged,
     this.signalingServers,
+    this.onOpenLogs,
+    this.onOpenSettings,
   });
 
   final ControlledSessionController controller;
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
-
-  /// 设备身份探针：被控端要把"对方凭什么相信这台机器"摆出来（指纹），
-  /// null = 不显示这一格（widget 测试）。
-  final IdentityProbe? identityProbe;
 
   /// 本机地址探测的替身：null = 读真实网卡。
   ///
@@ -65,6 +60,12 @@ class ControlledPage extends StatefulWidget {
 
   /// 信令服务器列表（与配对页、宿主启动参数共用同一份）。null = 不显示这一格（测试）。
   final SignalingServersController? signalingServers;
+
+  /// 「查看全部」：跳到整页日志（以前顶栏那个入口的职责，2026-12-08 挪到这里）。
+  final VoidCallback? onOpenLogs;
+
+  /// 「在设置里改」：媒体支持的唯一可编辑处是设置页通用组。
+  final VoidCallback? onOpenSettings;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -102,8 +103,6 @@ class _ControlledPageState extends State<ControlledPage> {
     }
   }
 
-  IdentitySnapshot? _identity;
-  bool _identityBusy = false;
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
 
@@ -117,12 +116,6 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 被控页当前显示哪一组设置。**只是视图状态**：桌面宿主同时监听本机端口并（可选）
   /// 注册信令，两条路同时成立；分段控件回答的是「先看哪一组」，不是「选哪一条」。
   LinkMode _mode = LinkMode.direct;
-
-  /// 媒体授权刚改过、而正在跑的宿主还是按旧授权起的。
-  ///
-  /// 不直接说「已生效」：宿主的放行参数只在进程启动时读一次，改设置不会搬动一个跑着的
-  /// 进程。这里记一笔，等真正的下一次启动（分段重启 / 重新允许）再清掉。
-  bool _mediaRestartPending = false;
 
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
@@ -143,29 +136,10 @@ class _ControlledPageState extends State<ControlledPage> {
   @override
   void initState() {
     super.initState();
-    _loadIdentity();
     unawaited(_loadLanAddresses());
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
-    controller.addListener(_onControllerChanged);
-  }
-
-  /// 只要宿主开始新的一次启动，它就已经按最新设置取了参数：「重启才生效」那句提示该撤了。
-  ///
-  /// 监听来清，而不是在按钮回调里清：用户也可能先「断开被控」再「允许被控」，
-  /// 那条路上没有经过这个页面的任何按钮。
-  void _onControllerChanged() {
-    if (!_mediaRestartPending || !mounted) {
-      return;
-    }
-    final ControlledPhase phase = controller.phase;
-    if (phase == ControlledPhase.starting ||
-        phase == ControlledPhase.idle ||
-        phase == ControlledPhase.failed ||
-        phase == ControlledPhase.conflict) {
-      setState(() => _mediaRestartPending = false);
-    }
   }
 
   /// 别的页面（设置页）改了同一个端口后，壳把新设置传进来或重建本页：
@@ -184,7 +158,6 @@ class _ControlledPageState extends State<ControlledPage> {
 
   @override
   void dispose() {
-    controller.removeListener(_onControllerChanged);
     _listenPort.dispose();
     _listenPortFocus.dispose();
     super.dispose();
@@ -217,22 +190,6 @@ class _ControlledPageState extends State<ControlledPage> {
     setState(() => _lanAddresses = found);
   }
 
-  Future<void> _loadIdentity() async {
-    final IdentityProbe? probe = widget.identityProbe;
-    if (probe == null || _identityBusy) {
-      return;
-    }
-    setState(() => _identityBusy = true);
-    final IdentitySnapshot snapshot = await probe.readOrError();
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _identity = snapshot;
-      _identityBusy = false;
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final Widget body = ListenableBuilder(
@@ -251,7 +208,8 @@ class _ControlledPageState extends State<ControlledPage> {
                 phase == ControlledPhase.controlling)
               _StillControlledNotice(controller: controller),
             _RunningHostCard(controller: controller),
-            if (widget.identityProbe != null) _buildIdentityCard(context),
+            // 设备信息（ID / 指纹 / 密钥容器）**只有设置页通用组那一张卡**（2026-12-08 定）：
+            // 两页各显示一份，用户没法判断哪一份是权威。
             _buildConnectionCard(context),
             // 媒体授权在**分段之外**：它是会话级同意，两种连接方式下都停在同一位置（NYCD-174）。
             _buildMediaCard(context),
@@ -1097,74 +1055,48 @@ class _ControlledPageState extends State<ControlledPage> {
     final SettingsStore? store = widget.settingsStore;
     final ControlledSettings controlled =
         store?.current?.controlled ?? const ControlledSettings();
-    final String notice =
-        '媒体授权已保存：它在下一次「允许被控」时交给宿主。正在运行的宿主仍按启动时的授权执行，'
-        '点「$kRestartNowLabel」让它现在生效。';
     return AppCard(
       key: const Key('controlledMediaCard'),
       title: '媒体授权',
       titleTip: const InfoTip(
         key: Key('controlledMediaScopeTip'),
-        message: '这两个开关是会话级同意，不是某一次连接：所以它们放在「直连 / '
-            '信令服务器」分段之外，换一种连接方式也不会重置。',
+        message: '这三项是这台机器的能力开关，不是某一次连接：改的地方在「设置 → 通用 → '
+            '媒体支持」，这里只显示这次会话允许了什么。',
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // 作用域（两段都受约束）留在脸上；「为什么这张卡不在分段里」是解释，进问号。
+          // 作用域（两段都受约束）留在脸上；为什么这张卡不在分段里、为什么这里是只读，进问号。
           Text(
-            '与连接方式无关：直连或经服务器连进来的主控端都受这两个开关约束。',
+            '与连接方式无关：直连或经服务器连进来的主控端都受这三项约束。',
             key: const Key('controlledMediaScopeNote'),
             style: theme.textTheme.bodySmall,
           ),
-          const SizedBox(height: 4),
-          // 允许远程输入与摄像头/麦克风同理：会话级授权，必须在动作旁边（规格 §2）。
-          SwitchListTile(
-            key: const Key('controlledAllowInputSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('允许远程输入（键鼠）'),
-            subtitle: const Text('关闭后只传画面：对方能看到屏幕，但点不动、也打不了字'),
-            value: controlled.allowRemoteInput,
-            onChanged: store == null
-                ? null
-                : (bool value) => unawaited(_applyMediaPermission(allowInput: value)),
+          const SizedBox(height: 6),
+          _mediaStateRow(theme, '远程输入（键鼠）', controlled.allowRemoteInput,
+              keyPrefix: 'controlledMediaStateInput'),
+          _mediaStateRow(theme, kAllowRemoteCameraTitle, controlled.allowRemoteCamera,
+              keyPrefix: 'controlledMediaStateCamera'),
+          _mediaStateRow(theme, kAllowRemoteAudioTitle, controlled.allowRemoteAudio,
+              keyPrefix: 'controlledMediaStateAudio'),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '改完在下一次「允许被控」时生效；正在运行的宿主仍按启动时的授权执行。',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+              if (widget.onOpenSettings != null)
+                TextButton(
+                  key: const Key('controlledMediaOpenSettings'),
+                  onPressed: widget.onOpenSettings,
+                  child: const Text('在设置里改'),
+                ),
+            ],
           ),
-          const Divider(height: 8),
-          SwitchListTile(
-            key: const Key('controlledAllowCameraSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: MediaPermissionTitle(
-              title: kAllowRemoteCameraTitle,
-              help: kAllowRemoteCameraHelp,
-              tipKey: const Key('controlledAllowCameraTip'),
-            ),
-            subtitle: const Text(kAllowRemoteCameraSubtitle),
-            value: controlled.allowRemoteCamera,
-            // 没有设置存储（widget 测试 / 嵌入方没注入）时不给一个按下去没处存的开关。
-            onChanged: store == null
-                ? null
-                : (bool value) => unawaited(_applyMediaPermission(allowCamera: value)),
-          ),
-          SwitchListTile(
-            key: const Key('controlledAllowAudioSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: MediaPermissionTitle(
-              title: kAllowRemoteAudioTitle,
-              help: kAllowRemoteAudioHelp,
-              tipKey: const Key('controlledAllowAudioTip'),
-            ),
-            subtitle: const Text(kAllowRemoteAudioSubtitle),
-            value: controlled.allowRemoteAudio,
-            onChanged: store == null
-                ? null
-                : (bool value) => unawaited(_applyMediaPermission(allowAudio: value)),
-          ),
-          if (_mediaRestartPending && controller.isListening) ...<Widget>[
-            AppNotice(
-              key: const Key('controlledMediaRestartNotice'),
-              tone: StatusTone.warning,
-              child: Text(notice),
-            ),
+          if (controller.isListening) ...<Widget>[
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
@@ -1183,128 +1115,20 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
-  /// 媒体授权写盘：与端口输入同一条路（同一个 [SettingsStore]、同一个回调）。
-  Future<void> _applyMediaPermission({
-    bool? allowInput,
-    bool? allowCamera,
-    bool? allowAudio,
-  }) async {
-    final SettingsStore? store = widget.settingsStore;
-    if (store == null) {
-      return;
-    }
-    final DesktopSettings base = store.current ?? const DesktopSettings();
-    final DesktopSettings updated = base.copyWith(
-      controlled: base.controlled.copyWith(
-        allowRemoteInput: allowInput,
-        allowRemoteCamera: allowCamera,
-        allowRemoteAudio: allowAudio,
-      ),
-    );
-    try {
-      await store.save(updated);
-    } on Object catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('媒体授权没能保存：$error')));
-      }
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    // 只要有宿主在跑，它就是按旧参数起的；没在跑则下一次「允许被控」自然带新值。
-    setState(() => _mediaRestartPending = controller.isListening);
-    widget.onSettingsChanged?.call(updated);
-  }
-
-  /// 身份卡片：对方凭什么相信"这台机器就是上次那台"。
-  ///
-  /// 为什么必须显示：被控端最容易出的误解是"我允许了，所以对面一定是我以为的人"。
-  /// 指纹是用户唯一能自己核对的东西（对方念出来、你对着看），会话 pin 只是本次会话的。
-  Widget _buildIdentityCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final IdentitySnapshot? identity = _identity;
-    final bool ready = identity != null && identity.ready;
-    final String deviceId = ready ? (identity.deviceId ?? '') : '';
-    final String fingerprint = ready ? (identity.shortFingerprint ?? '') : '';
-    return AppCard(
-      key: const Key('controlledIdentityCard'),
-      header: Row(
+  /// 只读的一行：这次会话允许 / 未允许。**没有开关**——唯一可编辑处在设置页。
+  Widget _mediaStateRow(ThemeData theme, String label, bool allowed,
+      {required String keyPrefix}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
         children: <Widget>[
-          Text(
-            '设备信息',
-            style: theme.textTheme.labelSmall?.copyWith(letterSpacing: 0.5),
+          Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+          StatusBadge(
+            key: Key('${keyPrefix}Badge'),
+            labelKey: Key('${keyPrefix}Label'),
+            label: allowed ? '已允许' : '未允许',
+            tone: allowed ? StatusTone.ok : StatusTone.neutral,
           ),
-          const Spacer(),
-          if (ready)
-            Text(
-              '点击复制',
-              style: theme.textTheme.labelSmall?.copyWith(color: kTextMuted),
-            ),
-          IconButton(
-            key: const Key('controlledIdentityRefresh'),
-            tooltip: '重新读取身份',
-            onPressed: _identityBusy ? null : () => _loadIdentity(),
-            icon: const Icon(Icons.refresh, size: 16),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (identity == null)
-            Text(
-              _identityBusy ? '读取中…' : '还没有读到身份',
-              key: const Key('controlledIdentityPending'),
-              style: theme.textTheme.bodySmall,
-            )
-          else if (!identity.ready)
-            Text(
-              '身份不可用：${identity.error ?? '未知原因'}',
-              key: const Key('controlledIdentityError'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-            )
-          else ...<Widget>[
-            // 对方要念的那一串：大字、等宽、点一下就复制（ycdesk 的 device-id-display）。
-            AppTappable(
-              borderRadius: kRadius,
-              semanticLabel: '设备 ID $deviceId，点击复制',
-              onTap: () => _copyText(deviceId, '设备 ID'),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(kRadius),
-                  border: Border.all(color: theme.colorScheme.outline),
-                ),
-                child: Text(
-                  deviceId,
-                  key: const Key('controlledIdentityDeviceId'),
-                  textAlign: TextAlign.center,
-                  style: uiMono(size: 20, weight: FontWeight.w700, letterSpacing: 2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            _valueRow(
-              context,
-              '指纹',
-              fingerprint,
-              const Key('controlledIdentityFingerprint'),
-              mono: true,
-            ),
-            if (identity.containerName != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '密钥容器：${identity.containerName}',
-                  key: const Key('controlledIdentityContainer'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-          ],
         ],
       ),
     );
@@ -1322,6 +1146,8 @@ class _ControlledPageState extends State<ControlledPage> {
       title: '宿主日志',
       lines: lines,
       emptyText: '还没有宿主日志（未被控时宿主进程不存在）',
+      onClear: controller.clearHostLog,
+      onOpenAll: widget.onOpenLogs,
       trailing: <Widget>[
         IconButton(
           key: const Key('controlledLogOpen'),

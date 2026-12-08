@@ -110,11 +110,12 @@ void main() {
   testWidgets('通用组：启动 / 安全与身份 / 远程解锁 / 诊断 / 关于', (WidgetTester tester) async {
     await _pumpFull(tester);
     expectKey('settingsGeneralGroup');
+    // 设备信息卡是通用组的第一张（2026-12-08：从被控端页/主控端页搬到这里）。
+    expectKey('settingsDeviceInfoCard');
     expectKey('settingsStartupSection');
     expectKey('settingsAutostartSwitch');
     expectKey('settingsUnlockServiceSwitch');
     expectKey('settingsDiagnosticsSwitch');
-    expectKey('settingsFingerprint');
     expectKey('settingsResetIdentityButton');
     expectKey('settingsManifestPathField');
     expectKey('settingsImportManifestButton');
@@ -129,17 +130,18 @@ void main() {
 
     // ① 监听端口：可编辑的那一处在被控端页（controlledDirectPortField）。
     expectNoKey('settingsListenPortField');
-    // ② 允许远程输入 / 摄像头 / 麦克风：只在被控端页的媒体授权卡里。
-    expectNoKey('settingsAllowInputSwitch');
-    expectNoKey('settingsAllowCameraSwitch');
-    expectNoKey('settingsAllowAudioSwitch');
+    // ② 允许远程输入 / 摄像头 / 麦克风：2026-12-08 起**唯一可编辑处**是设置页通用组的
+    // 「媒体支持」卡（被控端页只剩只读状态），所以这里改成断言"在、且只有一份"。
+    expectKey('settingsMediaSupportCard');
+    expect(find.byKey(const Key('settingsAllowInputSwitch')), findsOneWidget);
+    expect(find.byKey(const Key('settingsAllowCameraSwitch')), findsOneWidget);
+    expect(find.byKey(const Key('settingsAllowAudioSwitch')), findsOneWidget);
     // ③ 端点配置（host/port 手填）：整段删除，被信令服务器管理面板取代。
     expectNoKey('settingsEndpointSection');
     expectNoKey('settingsHostField');
     expectNoKey('settingsPortField');
     expectNoKey('settingsSaveEndpointButton');
-    // 界面上要能读到"它们去哪了"，而不是无声消失。
-    expectKey('settingsMediaMovedNote');
+    // 监听端口仍然指回被控端页（那一项的唯一可编辑处还在那儿）。
     expect(find.textContaining('在被控端页修改'), findsOneWidget);
   });
 
@@ -185,10 +187,16 @@ void main() {
     expectNoKey('settingsSignalingPortField');
     expectNoKey('settingsSignalingPinField');
     expectNoKey('settingsSignalingTip');
-    // 身份的内部路径与 CNG 容器名：用户无从操作。
+    // 身份的内部路径（目录）仍然不显示：用户无从操作。
     expectNoKey('settingsIdentityDir');
+    // 2026-12-08 起反过来了：设备 ID / 指纹 / 容器名要在设置页的「设备信息」卡里**显示**
+    // （它是全应用唯一一处），但只读——旧的那套可编辑 key 仍然不许回来。
     expectNoKey('settingsContainerName');
-    expect(find.text('设备 ID'), findsNothing);
+    // 这张卡是本页唯一的身份读数处（`_pumpFull` 没有身份探针，所以卡在"读取中"，
+    // 断言卡本身在、且这一页不再有第二处）。
+    expectKey('settingsDeviceInfoCard');
+    expect(find.text('设备 ID'), findsNothing,
+        reason: '没有探针时不画假 ID；有探针的读数由 settings_page_test 的用例盯');
     // manifest 明细行（版本/key_id/有效期/pins）：排障看日志，不占设置页。
     expectNoKey('settingsTrustPins');
     expect(find.text('内容版本'), findsNothing);

@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
-import 'package:nycdesk_desktop_ui/src/shell/app_info.dart';
+import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 import 'package:nycdesk_desktop_ui/src/shell/app_shell.dart';
 import 'package:nycdesk_desktop_ui/src/shell/status_bar.dart';
 import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
@@ -20,6 +20,7 @@ import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
 import 'support/controlled_fakes.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_settings_store.dart';
+import 'support/log_buffer_fixture.dart';
 
 void main() {
   late FakeLauncher launcher;
@@ -41,6 +42,7 @@ void main() {
     ShellTab? initialTab,
     DesktopSettings initial = const DesktopSettings(),
     SettingsStore? settingsStore,
+    LogBuffer? logBuffer,
   }) async {
     await tester.pumpWidget(MaterialApp(
       theme: nycDeskLightTheme,
@@ -50,6 +52,7 @@ void main() {
         initialTab: initialTab,
         initialSettings: initial,
         settingsStore: settingsStore,
+        logBuffer: logBuffer,
       ),
     ));
     await tester.pumpAndSettle();
@@ -147,7 +150,9 @@ void main() {
     expectKey('statusVersion');
     expect(find.text('未连接'), findsWidgets);
     expect(find.text('未启动'), findsWidgets);
-    expect(find.text('v$kAppVersion'), findsOneWidget);
+    // 2026-12-08 修：这里曾经显示 pubspec 的 1.0.0，而产品版本是 0.4.1（仓库根 VERSION）。
+    expect(find.text('v0.4.1'), findsOneWidget,
+        reason: '状态栏的版本必须是产品版本（VERSION），不是 pubspec 那套');
     // 三段按视觉顺序排：连接在最左，版本在最右。
     final double linkX = tester.getCenter(find.byKey(const Key('statusLinkChip'))).dx;
     final double controlledX =
@@ -245,5 +250,45 @@ void main() {
     expect(tester.takeException(), isNull);
     expectKey('shellNavRail');
     expectKey('pairingConnectField');
+  });
+
+  testWidgets('顶栏不放日志入口；被控端底部日志的「查看全部」跳整页日志',
+      (WidgetTester tester) async {
+    final LogBuffer buffer = memoryLogBuffer();
+    addTearDown(buffer.dispose);
+    await pumpShell(tester, initialTab: ShellTab.controlled, logBuffer: buffer);
+
+    // 顶栏只剩品牌：日志入口只有"页底 + 侧栏"两处，顶栏不许再出现任何按钮。
+    expect(
+      find.descendant(of: find.byKey(const Key('appTopBar')), matching: find.byType(IconButton)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: find.byKey(const Key('appTopBar')), matching: find.byType(TextButton)),
+      findsNothing,
+    );
+
+    final Finder openAll = find.byKey(const Key('controlledLogOpenAll'));
+    expect(openAll, findsOneWidget);
+    await tester.ensureVisible(openAll);
+    await tester.pumpAndSettle();
+    await tester.tap(openAll);
+    await tester.pumpAndSettle();
+    expect(visibleTabIndex(tester), ShellTab.logs.index);
+    expect(find.byKey(const Key('logsPage')), findsOneWidget);
+  });
+
+  testWidgets('主控端底部日志的「查看全部」走同一个跳转', (WidgetTester tester) async {
+    final LogBuffer buffer = memoryLogBuffer();
+    addTearDown(buffer.dispose);
+    await pumpShell(tester, initialTab: ShellTab.control, logBuffer: buffer);
+
+    final Finder openAll = find.byKey(const Key('pairingLogOpenAll'));
+    expect(openAll, findsOneWidget);
+    await tester.ensureVisible(openAll);
+    await tester.pumpAndSettle();
+    await tester.tap(openAll);
+    await tester.pumpAndSettle();
+    expect(visibleTabIndex(tester), ShellTab.logs.index);
   });
 }
