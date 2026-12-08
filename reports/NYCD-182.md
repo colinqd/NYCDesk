@@ -192,3 +192,118 @@
 - `tools/ci/runall.py`：**10/10**
 - `tools/ci/runall.py --selftest`：**44/44**
 - dup：**20930 / 20989**（headroom **59**，`input_digest f8322aec55d6`，ratchet=stale）
+
+---
+
+# v2 追加提交（2026-12-08）：升级不再失效 + 身份来源收窄
+
+## 根因：迁移只搬了地址，没搬 pin
+
+升级前，被控端注册到产物目录 `signaling.json` 里那台服务器（pin 也来自那里），旧版只把
+**地址**记在 `signaling-last.json`。迁移把它导入成一台**没有 pin** 的条目 → 不可选、
+`selected` 为空 → **被控端不再注册信令，外网连不上**。这不是"提示不够"的问题，
+是升级把人现有的配置弄失效了。
+
+第二个根因：`pairing_page._signalingPinFor` 的第三档读的是 `trusted.merged.pins`，
+而 `merged` 在**没有签名 manifest 时会回落成 `endpoint.json` 里未签名的 pins**——
+等于让"改了本地文件的人"决定我们信任哪张证书，与 Android「身份只来自用户确认过的列表条目
+或签名 manifest」的口径不一致。
+
+## 改法
+
+1. `signaling_servers.dart` `importLegacyAddress({SignalingSuggestion? suggestion})`：
+   旧地址**就是**建议值那台时，把建议值的 `ca_pin` 写进导入的条目并把它 `select` 成当前项
+   （升级前在用它，升级后继续用）；地址不同时仍按原口径 pin 留空、不可选、不选中。
+   迁移仍只在**新文件不存在**时执行一次（判据没动）。返回值改成
+   `SignalingLegacyImport{address, pinned, selected}`，控制器据此说清"能不能直接用"。
+   —— 这是"沿用升级前已在用的配置"，不是放宽：那个 pin 升级前就在用于这条连接。
+2. 去重：`hasUnsavedSuggestion` 已经按"表里已有同 addr"屏蔽建议值行，补用例 ③ 钉住，
+   防止以后有人把判据改成只看 pin 是否为空。
+3. `pairing_page._signalingPinFor` 只剩两档：**列表条目自带的 pin** → **签名 manifest 为
+   同一地址签的那条**（`trusted.trust.pins`，不再用 `merged`）。删掉端点层 pins 与
+   `signaling.json` 建议值两档；建议值要先「保存这台」进列表（或由迁移带进来）才参与连接。
+4. 拒绝文案定稿为 `kSignalingMissingPinReason`（与 Android 逐字一致）：
+   `这台服务器没有 pin，无法校验服务端身份，不能使用`。
+5. 「服务端 pin」诊断行只说来源（列表条目 / 签名 manifest / 缺失），**不再印 pin 前缀**（规格 §4）。
+
+## 迁移前后 JSON（真实运行输出，地址用示例域）
+
+```json
+// 迁移前：signaling-last.json
+{
+  "schema": 1,
+  "server": "signal.example.com:8443"
+}
+```
+
+```json
+// 迁移后：signaling-servers.json（旧地址 == signaling.json 建议值那台）
+{
+  "schema": 1,
+  "selected": "signal.example.com:8443",
+  "servers": [
+    {
+      "name": "",
+      "addr": "signal.example.com:8443",
+      "pin": "abababababababababababababababababababababababababababababababab",
+      "last_used": "2026-12-08T06:05:06.120891Z"
+    }
+  ]
+}
+```
+
+`imported: address=signal.example.com:8443 pinned=true selected=true`
+
+对比修复前同一条路径（现场）：`{"schema":1,"servers":[{"name":"","addr":"100.27.204.28:8443","pin":"","last_used":"..."}]}`
+—— 没有 `selected`、`pin` 为空。
+
+## 先红后绿（v2 原文）
+
+① **旧迁移（pin 一律留空、不选中）**：
+
+```
+00:00 +0 -1: 迁移：旧 signaling-last.json 只导入一次 ① 旧地址 == 建议值地址：导入时带上建议值的 pin，并选为当前（升级后继续用） [E]
+  Expected: true
+    Actual: <false>          # imported.pinned
+```
+
+还原实现后：`00:00 +5: All tests passed!`。
+
+④ **旧口径（拿 `merged.pins` 当身份，= 未签名的 endpoint.json 也能连）**：
+
+```
+00:01 +0 -1: 信令服务器列表（选择器 + 手填覆盖） 端点配置里的 pins 只是建议值：同址但列表里没有该条目 → 不发请求 [E]
+  Expected: exactly one matching candidate
+    Actual: _TextWidgetFinder:<Found 0 widgets with text "这台服务器没有 pin，无法校验服务端身份，不能使用": []>
+```
+
+（旧实现直接拿端点层 pin 去连，界面上根本没有那句拒绝——所以这条用例在旧代码上是红的。）
+
+②③ 是防"改过头"的守卫：② 保证地址不同时**不**瞎认身份；③ 保证同址不出重复建议值行
+（这条在旧实现上本来就是绿的，作为回归断言留着）。
+
+## 数字（v2，本分支自报）
+
+- `flutter analyze` → **No issues found!**
+- `flutter test -j 1` → **760 通过 / 2 跳过**（上一版 756/2；+4 = 迁移 ①/②/③ 三条替换 1 条旧用例 +2、
+  控制器升级现场用例 +1、配对页端点层 pins 用例 +1）。
+- `python tools/ci/runall.py` → **10/10 PASS**；`dup 20974 / cap 21004`，**headroom 30**（YELLOW），
+  `input_digest 725c6d027c80`，`ratchet=stale`（本分支基点早于 main 刷新过的基线，按工具口径不报警）。
+  相对上一提交：dup +44、总 token +979，净吃 30 余量。main 合并后的余量请以合并树实测为准
+  （你报的 main 是 1488）。
+- `python tools/ci/runall.py --selftest` → **44/44**。
+
+## 这一版没做 / 边界
+
+- 未碰 `native/`、`DOC/STATUS.md`、dup 阈值/断言/基线；未 push、未开 PR。
+- `signaling.json` 的建议值仍然**只**出现在「建议值 · 还没保存」那一行；保存进列表之后才参与连接
+  （迁移带入的条目除外，见上）。
+- Android 侧同名口径由 NYCD-183 负责，本线程没有它的代码。
+
+## v2 四个数字
+
+- 分支：`feat/NYCD-182-signaling-list`，head：**`072a6d7f`**（v2；上一提交 `948cc522`）
+- `flutter test -j 1`：**760 通过 / 2 跳过**
+- `tools/ci/runall.py`：**10/10**
+- `tools/ci/runall.py --selftest`：**44/44**
+- dup：**20974 / 21004**（headroom **30**，`input_digest 725c6d027c80`，ratchet=stale）
