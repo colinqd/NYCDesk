@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9e8a2a741363fafe",
-          "value": 22312,
-          "why": "NYCD-193 合并后 dup 基线随代码变化重签"
+          "digest": "9b33b57b2259d120",
+          "value": 22333,
+          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
         },
         "abs_headroom": {
-          "digest": "155d1cf609cedded",
-          "value": 436,
-          "why": "NYCD-193 合并后 dup 基线随代码变化重签"
+          "digest": "9b15fed64ef16980",
+          "value": 371,
+          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26f77caff658eac2",
-          "value": 21876,
-          "why": "NYCD-193 合并后 dup 基线随代码变化重签"
+          "digest": "137b156629fccd08",
+          "value": 21962,
+          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
         },
         "files": {
           "digest": "02abf8fa7d9c4db0",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "36aa30b43b88511a",
-          "value": "faf75d939ffb5ec07b71cd8d25d32a913bed879a3830a61851d0a3e5dcdc256e",
-          "why": "NYCD-193 合并后 dup 基线随代码变化重签"
+          "digest": "2429493e6854ad0f",
+          "value": "f6c07160259d5f3fb2192dde2c8372bd23613ec36a4806d70023ac0030db9c39",
+          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8a013f915dd43bb8",
-          "value": 1487485,
-          "why": "NYCD-193 合并后 dup 基线随代码变化重签"
+          "digest": "6ae7236812563ec3",
+          "value": 1488840,
+          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
