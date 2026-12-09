@@ -618,6 +618,17 @@ class SwitchableCapture final : public CaptureBackend {
     return active_->SetFrameGeometry(geometry);
   }
 
+  // 光标烘焙开关跟着**当前**后端走（与 SetFrameGeometry 同一条理由）。没有活动后端时
+  // 如实 NotSupported：这时候"关掉了烘焙"是一个没有对象可谈的承诺。
+  Status SetCursorBaking(bool enabled) override {
+    if (active_ == nullptr) {
+      return Status::NotSupported;
+    }
+    return active_->SetCursorBaking(enabled);
+  }
+
+  bool cursor_baked() const override { return active_ != nullptr && active_->cursor_baked(); }
+
   std::vector<DisplayInfo> EnumerateDisplays() const override { return wgc_display_.EnumerateDisplays(); }
 
   void Shutdown() override {
@@ -701,6 +712,10 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
 
   CaptureBackend& capture() override { return *this; }
   InputBackend& input() override { return input_; }
+  // 光标通道的只读来源（schema_rev 26）。恒非空：这台机器一定有指针可读（会话 0 里读不到
+  // 时 ReadCursor 返回 false，由上层如实处理，而不是在这里假装"这个平台没有光标"）。
+  CursorSource* cursor_source() override { return &cursor_source_; }
+
   // 降规格（--max-width / --scale）的 Windows 实现。GDI 句柄在第一次 Scale 时才建：
   // 不缩放的会话（绝大多数）一个 GDI 表面都不该多出来。
   FrameScaler* scaler() override { return &scaler_; }
@@ -766,6 +781,10 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
     return capture_.SetFrameGeometry(geometry);
   }
 
+  Status SetCursorBaking(bool enabled) override { return capture_.SetCursorBaking(enabled); }
+
+  bool cursor_baked() const override { return capture_.cursor_baked(); }
+
   void Release(FrameBuffer* frame) override { capture_.Release(frame); }
 
   std::vector<DisplayInfo> EnumerateDisplays() const override { return capture_.EnumerateDisplays(); }
@@ -811,6 +830,9 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
 
   SwitchableCapture capture_;
   GdiFrameScaler scaler_;
+  // 光标通道的只读来源（schema_rev 26）。无状态：每次 ReadCursor 都现读系统光标，
+  // 所以不存在「缓存了已销毁的 HCURSOR」这种野指针（与 capture_cursor.cpp 的注释同一条理由）。
+  WinCursorSource cursor_source_;
   // 会话期的电源请求（显示器省电 / 整机休眠）。只在采集会话在的时候有值 ——
   // optional 是刻意的：它同时表达「现在有没有持锁」，reset 就等于还原（见 session_wakelock.hpp）。
   std::optional<SessionWakeLock> wake_lock_;

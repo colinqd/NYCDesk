@@ -39,6 +39,7 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/session/receive_budget.hpp"
@@ -141,6 +142,10 @@ struct State {
   // schema_rev 7（M6）：对端 START 报的「采集是否画了光标」。桌面壳据此决定锁定态
   // 藏不藏本地光标；没收到 START（无码主机/老对端）保持 0 = 不画 = 不藏（失败安全）。
   int32_t remote_cursor_baked{0};
+  // 光标通道的接收侧（schema_rev 26）。**自带锁**（CursorClient 内部有 mutex）：
+  // 会话线程写、Dart 的 UI 线程轮询读，状态机不能靠 State::mutex 一把锁兜住
+  // （它已经在很多热路径上，再塞进 60 Hz 的读会放大争用）。
+  nycdesk::session::CursorClient cursor_client;
   // v1.7（Q1）：最近一次 session.input_stats 快照。累计计数，读方自己算增量。
   nycdesk::protocol::InputStats input_stats{};
   // v1.8（Q2）：输入往返延迟（毫秒），0 = 还没测到样本。
@@ -686,6 +691,11 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     owner->peer_pin.assign(pin);
   };
 
+  // 光标通道（schema_rev 26）：接收侧状态机由 State 持有，RunClient 只往里写。
+  // 常驻会话与一次性会话都挂 —— 一次性会话里它只是"没人读"，不会发多余字节
+  // （协商声明只在 Active 且 cursor_client 非空时发一次）。
+  config.cursor_client = &state->cursor_client;
+
   config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
     const std::shared_ptr<State> owner = weak_state.lock();
     if (!owner) {
@@ -1188,6 +1198,57 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
   if (reported >= kCursorBakedEnd) {
     out->cursor_baked = instance->state->remote_cursor_baked;
   }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_cursor_state(NycdeskInstance* instance, NycdeskCursorState* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 与帧状态同一条纪律：结构体只在末尾追加字段，调用方报自己的 size。
+  constexpr std::size_t kBaseSize = offsetof(NycdeskCursorState, pixels_len) + sizeof(std::uint32_t);
+  if (out->struct_size < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  nycdesk::session::CursorClient::View view;
+  const bool drawable = instance->state->cursor_client.Snapshot(&view, nullptr);
+  out->enabled = view.enabled ? 1 : 0;
+  // 没有位图时 pixels_len 也要如实给（调用方据此知道"形状还没到，先别画"）。
+  out->visible = drawable && view.visible ? 1 : 0;
+  out->x_norm = view.x_norm;
+  out->y_norm = view.y_norm;
+  out->shape_id = view.shape_id;
+  out->transform_version = view.transform_version;
+  out->display_id = view.display_id;
+  out->width = view.width;
+  out->height = view.height;
+  out->hotspot_x = view.hotspot_x;
+  out->hotspot_y = view.hotspot_y;
+  out->pixels_len = static_cast<std::uint32_t>(
+      static_cast<std::size_t>(view.width) * static_cast<std::size_t>(view.height) * 4u);
+  if (offsetof(NycdeskCursorState, revision) + sizeof(std::uint64_t) <= out->struct_size) {
+    out->revision = view.revision;
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_cursor_pixels(NycdeskInstance* instance, uint8_t* out, uint32_t capacity,
+                              uint32_t* out_len) {
+  if (instance == nullptr || out_len == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  *out_len = 0;
+  nycdesk::session::CursorClient::View view;
+  std::vector<std::uint8_t> pixels;
+  if (!instance->state->cursor_client.Snapshot(&view, &pixels)) {
+    return NYCDESK_OK;  // 没有可画的形状：0 字节，不是错误
+  }
+  *out_len = static_cast<std::uint32_t>(pixels.size());
+  if (out == nullptr || capacity < pixels.size()) {
+    // 缓冲不够：如实返回需要多少（调用方按 pixels_len 重试），不写半张位图。
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::memcpy(out, pixels.data(), pixels.size());
   return NYCDESK_OK;
 }
 

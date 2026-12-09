@@ -89,6 +89,14 @@ DxgiCapture::~DxgiCapture() { Shutdown(); }
 
 CaptureLevel DxgiCapture::level() const noexcept { return CaptureLevel::DxgiDuplication; }
 
+Status DxgiCapture::SetCursorBaking(bool enabled) {
+  // 合成在本层（Acquire 里每帧 CompositeCursor），所以"关掉"就是别再合成 —— 不需要重建
+  // 复制会话。这一点与 WGC 不同，也是为什么这条开关必须留在后端接口上：调用方不该知道
+  // 「哪一级要重建、哪一级只是查一个 bool」。
+  cursor_baked_ = enabled;
+  return Status::Ok;
+}
+
 Status DxgiCapture::Init(const CaptureRequest& request) {
   Shutdown();
   MonitorRecord target;

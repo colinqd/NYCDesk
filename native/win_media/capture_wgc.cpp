@@ -243,6 +243,23 @@ bool LastWgcSessionBorderRequired() noexcept { return g_border_required; }
 // ---------------------------------------------------------------------------
 // 裁剪/缩放的请求登记。真正的判定（region 是否落在帧内、视频处理器能不能用）都推到
 // Acquire：只有那里知道这一帧的真实尺寸，而尺寸会随分辨率变化与帧池重建变化。
+Status WgcCapture::SetCursorBaking(bool enabled) {
+  // 会话对象不支持 session2 = 老系统：这条路径**没有**开关，必须如实回 NotSupported。
+  // 上层据此保持烘焙并放弃光标通道（"两个光标"比"一个都没有"更糟，但"一个都没有"更糟得多）。
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> session2;
+  if (FAILED(session_.As(&session2)) || session2 == nullptr) {
+    return Status::NotSupported;
+  }
+  const HRESULT cursor_hr = session2->put_IsCursorCaptureEnabled(enabled ? 1 : 0);
+  if (FAILED(cursor_hr)) {
+    // 设不上就是没生效：cursor_baked_ 保持原值（它描述的是**真实**状态，不是请求）。
+    ReportCaptureFailureHr(backend_name(), L"put_IsCursorCaptureEnabled", cursor_hr);
+    return StatusFromHr(cursor_hr);
+  }
+  cursor_baked_ = enabled;
+  return Status::Ok;
+}
+
 Status WgcCapture::SetFrameGeometry(const FrameGeometry& geometry) {
   if (gpu_scale_failed_) {
     // 已经判死（没有视频处理器 / BGRA 不能当输入输出）：不要再让上层抱着「它答应了」的

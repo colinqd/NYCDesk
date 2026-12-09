@@ -118,6 +118,12 @@ Status GdiCapture::RecreateSurface(std::uint32_t width, std::uint32_t height) {
   return Status::Ok;
 }
 
+Status GdiCapture::SetCursorBaking(bool enabled) {
+  // 与 DXGI 同一条：BitBlt 的结果里本来就没有指针，合成在本层，开关即时生效。
+  cursor_baked_ = enabled;
+  return Status::Ok;
+}
+
 Status GdiCapture::SetFrameGeometry(const FrameGeometry& geometry) {
   // GDI 只有一条便宜的杠杆：**少读几个像素**（BitBlt 只取 region）。它不做缩放 ——
   // 「BitBlt 完再 StretchDIBits」等于把 CPU 缩放搬进捕获层：耗时一分不省，却把缩放的成本

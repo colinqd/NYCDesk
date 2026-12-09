@@ -120,6 +120,31 @@ typedef struct NycdeskFrameStatus {
   int32_t cursor_baked;
 } NycdeskFrameStatus;
 
+/* v1.22 光标状态快照（schema_rev 26，NYCD-201）。调用方先置 struct_size = sizeof(NycdeskCursorState)。
+   为什么要轮询快照而不是事件：光标是 60 Hz 的连续状态，事件回调会把 Dart 侧的异步派发压垮，
+   而且"最新一条覆盖上一条"本来就是它的语义（单槽只保留最新，见 docs/session-channels.md §2.1）。
+   画不画、画在哪由调用方决定；本结构只回答"现在是哪一条、长什么样"。
+   字段只在 struct_size 覆盖到时才写（老调用方拿不到新字段，不会读越界）。 */
+typedef struct NycdeskCursorState {
+  uint32_t struct_size;
+  /* 1 = 应该画本地合成光标（被控端 cursor_baked=false 且已收到可画的形状） */
+  int32_t enabled;
+  /* 1 = 这一条要画；0 = 隐藏 / 形状还没到 / 烘焙着 */
+  int32_t visible;
+  /* 归一坐标（0..10000，相对被控端目标屏；映射到控件由 UI 侧按 letterbox 几何换算） */
+  uint32_t x_norm;
+  uint32_t y_norm;
+  uint32_t shape_id;         /* 内容哈希；0 = 没有形状 */
+  uint32_t transform_version; /* 几何版本（与视频帧同一口径，见 §3.5） */
+  uint32_t display_id;
+  int32_t width;             /* 位图尺寸（桌面物理像素） */
+  int32_t height;
+  int32_t hotspot_x;         /* 热点（桌面物理像素，左上为原点） */
+  int32_t hotspot_y;
+  uint32_t pixels_len;       /* 位图字节数（BGRA，width*height*4）；用 nycdesk_cursor_pixels 取 */
+  uint64_t revision;         /* 单调计数：变了就重绘（不必逐字段比较） */
+} NycdeskCursorState;
+
 /* v1.7 注入统计快照（session.input_stats）。调用方先置 struct_size = sizeof(NycdeskInputStats)。
    为什么是**轮询快照**而不是事件回调：input_stats 是被控端按 1s/20 条的节流推送，本身不需要
    实时性；而回调只带一个指针（异步派发后已失效），把数字搬出来用快照最省事也最不容易错。
@@ -191,6 +216,13 @@ NYCDESK_FFI_API int32_t nycdesk_last_error_code(NycdeskInstance* instance);
    NativeCallable.listener 是异步派发；异步消费者必须用这里取快照，不能去读 payload 指针。 */
 NYCDESK_FFI_API int32_t nycdesk_frame_status(NycdeskInstance* instance,
                                              NycdeskFrameStatus* out);
+
+/* v1.22 光标通道（schema_rev 26，NYCD-201）：状态快照 + 形状位图，见上面 NycdeskCursorState。
+   两条调用分开是为了让「形状没变」这一最常见的情形只花一次状态查询（位图只在 shape_id
+   真的切换时才拷）。 */
+NYCDESK_FFI_API int32_t nycdesk_cursor_state(NycdeskInstance* instance, NycdeskCursorState* out);
+NYCDESK_FFI_API int32_t nycdesk_cursor_pixels(NycdeskInstance* instance, uint8_t* out,
+                                              uint32_t capacity, uint32_t* out_len);
 
 /* v1.14（Linux 视频路径）：把最近一帧以 **RGBA8888** 拷进调用方缓冲。
    为什么 Linux 需要它：Flutter 的 Linux embedder 不对外暴露外部纹理（没有

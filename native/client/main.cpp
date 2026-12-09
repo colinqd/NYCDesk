@@ -48,6 +48,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/candidate_reach.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/signaling/punch_source.hpp"
@@ -728,6 +729,10 @@ int main(int argc, char** argv) {
   const bool inject_env_ok = nycdesk::session::AllowInjectEnv();
 
   nycdesk::session::ClientConfig config;
+  // 光标通道的接收侧（schema_rev 26）：CLI 没有人画光标，但**必须**有这一份状态机，
+  // 否则握手以后客户端一条 `cursor_shape_request` 都不发，被控端永远认为对面不支持通道
+  // （`--cursor-synthetic` 这条验收路径就是这么被堵死的）。它有东西可看时就打 `cursor_rx`。
+  nycdesk::session::CursorClient cursor_client;
   nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
   InputMode input_mode;
@@ -1506,6 +1511,7 @@ int main(int argc, char** argv) {
                                     3000ull;
     config.receive_sec = static_cast<std::uint32_t>((budget_ms + 999ull) / 1000ull);
   }
+  config.cursor_client = &cursor_client;
   auto run_session = [&]() -> Status {
     configure_udp_punch();
     return keyframe_selftest ? RunKeyframeSelftest(config)
