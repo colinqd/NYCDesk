@@ -149,6 +149,26 @@ class FrameChangeDetector {
   bool baseline_valid_{false};
 };
 
+/**
+ * 「指针动过就必须出一帧」的判据（2026-12-09 NYCD-200）。
+ *
+ * 为什么它必须是一个独立的纯函数：被控端把光标烘焙进帧时，指针的位置就是画面的一部分，
+ * 而静止判定是按像素差异做的 —— 一次只移动光标、背景没变的帧可能落在阈值以下
+ * （细描边被格子均值摊平、25 个采样点又没踩中），于是被当成「没变」丢掉。
+ * 用户看到的是「点击落地、指针不跟随」：按钮走输入通道，画面上却停在旧位置。
+ *
+ * 三个输入都是事实而不是阈值：后端有没有把光标画进帧、指针最后一次真的落地是什么时候、
+ * 最后一次发帧是什么时候。`last_pointer_move_us > last_tx_us` = 此后还没发过帧。
+ * 不烘焙光标的后端（X11 / 桌面壳自己叠本地光标）一律不看这条：那里的指针不在帧里。
+ */
+inline bool PointerNeedsFrame(bool cursor_baked, std::uint64_t last_pointer_move_us,
+                             std::uint64_t last_tx_us) noexcept {
+  if (!cursor_baked || last_pointer_move_us == 0) {
+    return false;
+  }
+  return last_pointer_move_us > last_tx_us;
+}
+
 }  // namespace media
 }  // namespace nycdesk
 

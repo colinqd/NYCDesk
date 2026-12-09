@@ -339,6 +339,28 @@ TEST(input_pipeline_delivers_every_move_across_ticks) {
   }
 }
 
+// 指针时刻只在**真的落地**时前进（NYCD-200）：被后端拒掉的移动没有改变屏幕像素，
+// 拿它去逼一帧只会白编一张一模一样的图。
+TEST(input_pipeline_pointer_clock_advances_only_on_delivery) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  CHECK_EQ(pipeline.last_pointer_move_us(), std::uint64_t{0});
+
+  clock.AdvanceMs(5);
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::Ok);
+  CHECK_EQ(pipeline.last_pointer_move_us(), clock.NowUs());
+
+  const std::uint64_t delivered = pipeline.last_pointer_move_us();
+  clock.AdvanceMs(16);
+  backend.fail_absolute = Status::IoError;   // UIPI / 桌面切换之类：注入没成功
+  // 移动是**挂起**下发的：Apply 只入 pending，失败在 Flush 那一刻才发生。
+  CHECK_EQ(pipeline.Apply(MakeMove(2, 6000, 6000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::IoError);
+  CHECK_EQ(pipeline.last_pointer_move_us(), delivered);   // 没落地就不许前进
+}
+
 // 相对位移同样走合并，但方向字段不能被丢掉。
 TEST(input_pipeline_merges_relative_moves) {
   FakeInputBackend backend;

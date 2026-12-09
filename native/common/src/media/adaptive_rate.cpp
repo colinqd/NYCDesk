@@ -69,6 +69,13 @@ constexpr std::uint32_t kHeadroomSamples = 2;
  * （或者一次调度抖动）不该因为这条被判成"没有证据"。
  */
 constexpr std::uint64_t kHeadroomGapMs = 5000;
+/**
+ * 升档的稳定期（毫秒）：最近这段时间里没有拥塞证据，才允许造价一档。
+ *
+ * 取 5 秒而不是 10 秒：NYCD-132 的验收条是「从地板回到 6400 kbps ≤ 10 秒」，
+ * 5 秒稳定期 + 两拍证据 + 1 秒间隔，实测仍在 10 秒内（reports/NYCD-200.md §修后指标）。
+ */
+constexpr std::uint64_t kImproveStableMs = 5000;
 /** 预热样本数：头 2 个反馈周期只记账不下判断（理由见 OnFeedback 里的注释）。 */
 constexpr std::uint32_t kMinSamplesBeforeJudge = 2;
 /** 升档上限：目标不超过上次失败峰值的 80%。 */
@@ -129,21 +136,13 @@ void AdaptiveRateController::SetMaxWidth(std::uint32_t width) noexcept {
   }
   limits_.max_width = width;
   BuildResolutionLadder();
-  // 目标回到最高档：新的上限就是"当前能给的最好画面"。不重置 resolution_level_ 的话，
-  // 控制器会停在旧档位的下标上 —— 上限调高时下标对应的宽度已经变了，画面会比上限还小。
-  resolution_level_ = 0;
-  target_.width = widths_[0];
-}
-
-bool AdaptiveRateController::RestoreResolution(std::uint64_t now_ms) noexcept {
-  if (resolution_level_ == 0) {
-    return false;
+  // 可视区只改**上限**，不改当前档位（2026-12-09 NYCD-200：两套策略各拉一次，实测
+  // 一分钟内 1920↔1280↔960↔1920 翻了一百多次）。这里只把当前档位夹进新档位表 ——
+  // 上限变大时画面变宽是"上限变了"，不是"升了一档"；真正的升档只走 Improve 那一条。
+  if (resolution_level_ >= width_count_) {
+    resolution_level_ = width_count_ - 1;
   }
-  const std::uint32_t from = target_.width;
-  resolution_level_ = 0;
-  target_.width = widths_[0];
-  NoteChange(AdaptiveStepKind::Resolution, from, target_.width, "viewport", now_ms);
-  return true;
+  target_.width = widths_[resolution_level_];
 }
 
 AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : limits_(limits) {
@@ -267,6 +266,13 @@ bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
   if (now_ms - last_change_ms_ < kImproveHoldMs) {
     return false;
   }
+  // 稳定期冷却（2026-12-09 NYCD-200，Captain 拍板）：最近 kImproveStableMs 内出现过拥塞
+  // 证据就不许升。旧实现只有「2 个连续余量样本 + 1 秒间隔」，于是"丢一包→降一档→下两拍
+  // 又升回去"可以一直循环（现场 4 秒内 1920→1280→960→1920）。损失信号只降不抬：
+  // 抬档必须踩在一段**没有损失**的时间上。
+  if (had_congestion_ && now_ms - last_congestion_ms_ < kImproveStableMs) {
+    return false;
+  }
   // 这次变化消费掉这段证据：下一次升档必须重新证一遍"链路装得下"，
   // 否则一个长窗口会把目标一路推上去，而中间谁也没再看链路一眼。
   headroom_streak_ = 0;
@@ -341,6 +347,8 @@ bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t 
   // （头注释第 2 条）。
   if (congestion_evidence > 0) {
     headroom_streak_ = 0;
+    last_congestion_ms_ = now_ms;
+    had_congestion_ = true;
     // reason 一律记 "loss"：它覆盖三种证据（序号跳空 / 队列积压 / 本端丢帧），
     // 哪一种在会话层那一行 `adaptive sample_ignored` 里分得清。
     return Degrade(now_ms, "loss");

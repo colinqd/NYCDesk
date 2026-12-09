@@ -266,9 +266,11 @@ void MfH264Encoder::NoteHr(const char* stage, long hr) {
 Status MfH264Encoder::OpenTransform(bool hardware) {
   Status status;
   if (hardware) {
+    // log_pick：把最后激活成功的那颗 MFT 名字写进日志 —— 硬编生效与否要能一眼看见。
     status = mf_detail::ActivateSyncTransformWithFlags(
         MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &transform_);
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &transform_,
+        nullptr, nullptr, MFMediaType_Video, /*log_pick=*/true);
     if (!IsOk(status)) {
       // SORTANDFILTER 不能与 ALL 组合，所以硬件侧只有这一档回退：去掉排序再枚举一次。
       status = mf_detail::ActivateSyncTransformWithFlags(

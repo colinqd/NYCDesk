@@ -312,3 +312,23 @@ TEST(frame_change_taskbar_clock_tick_is_not_static) {
   }
   CHECK_EQ(changed_frames, 2);
 }
+
+// 指针动过就必须出一帧（2026-12-09 NYCD-200）。
+//
+// 现场：点击能落地（按钮走输入通道），指针却不跟随 —— 因为被控端把光标烘焙进画面，
+// 而「只移动光标、背景没变」的帧可能落在静止判定的阈值以下（细描边被格子均值摊平、
+// 25 个采样点没踩中）。判据不用像素、只用事实：上次发帧之后指针被移动过就发。
+TEST(frame_change_pointer_move_forces_frame) {
+  using nycdesk::media::PointerNeedsFrame;
+  const std::uint64_t tx = 1000;
+  // 没烘焙光标的后端：指针不在帧里，这条永远为假（Linux / 桌面壳自己叠本地光标）。
+  CHECK(!PointerNeedsFrame(false, 2000, tx));
+  // 从未下发过移动：没有事实可说，不逼帧。
+  CHECK(!PointerNeedsFrame(true, 0, tx));
+  // 移动发生在上次发帧**之后** → 必须发。
+  CHECK(PointerNeedsFrame(true, 2000, tx));
+  // 移动发生在之后但上次发帧更晚 → 这一帧已经把它带出去了。
+  CHECK(!PointerNeedsFrame(true, 1000, tx));
+  // 边界：同一微秒（移动与发帧同拍）算「已经带出去了」。
+  CHECK(!PointerNeedsFrame(true, tx, tx));
+}
