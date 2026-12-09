@@ -29,6 +29,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "x11_display_opener.hpp"
 #include "x11_internal.hpp"
+#include "x11_io_guard.hpp"
 
 namespace nycdesk {
 namespace linux_media {
@@ -107,6 +108,10 @@ struct X11CaptureBackend::Impl {
   int screen{0};
   int depth{0};
   bool allow_shm{true};
+  // 这条连接已经死过（X server 重启/消失）。死连接上不再发任何请求，也不再 XCloseDisplay：
+  // 内部状态已经不可信，唯一安全的动作是丢掉指针、让下一次 Init 开一条新的。
+  bool display_lost{false};
+  std::uint64_t open_epoch{0};
   bool shm_active{false};
   XShmSegmentInfo shm{};
   XImage* shm_image{nullptr};
@@ -117,6 +122,7 @@ struct X11CaptureBackend::Impl {
 
   Status StartShm();
   void StopShm();
+  void CloseLost();
   Status CopyImage(const XImage& image);
 };
 
@@ -161,12 +167,33 @@ Status X11CaptureBackend::Impl::StartShm() {
   return Status::Ok;
 }
 
+// 连接已经死了：不发任何 X 请求（连 XCloseDisplay 都不发），只把本地状态丢干净。
+// SHM 段在 attach 成功时就 IPC_RMID 过了，进程退出/这里的 shmdt 都会让它自动回收。
+void X11CaptureBackend::Impl::CloseLost() {
+  display_lost = true;
+  if (shm_image != nullptr) {
+    shm_image->data = nullptr;
+    XDestroyImage(shm_image);
+    shm_image = nullptr;
+  }
+  if (shm_active && shm.shmaddr != nullptr) {
+    shmdt(shm.shmaddr);
+  }
+  shm = XShmSegmentInfo{};
+  shm_active = false;
+  display = nullptr;
+  root = 0;
+  visual = nullptr;
+  screen = 0;
+  depth = 0;
+}
+
 void X11CaptureBackend::Impl::StopShm() {
   if (!shm_active) {
     return;
   }
   char* address = shm.shmaddr;
-  if (display != nullptr) {
+  if (display != nullptr && !display_lost) {
     XShmDetach(display, &shm);
     XSync(display, False);
   }
@@ -232,12 +259,17 @@ Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
   Shutdown();
 
   Impl& state = *impl_;
+  // 先装处理器再开连接：Xlib 的默认 IO 处理器是 exit(1)，没装过时任何一次「X 没了」
+  // 都会把整个被控端带走（实测见 x11_io_guard.hpp 的注释）。
+  InstallXioHandler();
   state.display = OpenDisplayWithEnvRetry();
   if (state.display == nullptr) {
     // DISPLAY 未设置、或 X server 在整个重试窗口内连续拒绝。
     // 两者都只能是 IoError：说不清是哪一种时也不能返回 Ok 让上层去抓一帧黑图。
     return Status::IoError;
   }
+  state.display_lost = false;
+  state.open_epoch = XioEpoch();
   state.screen = DefaultScreen(state.display);
   state.root = RootWindow(state.display, state.screen);
   state.visual = DefaultVisual(state.display, state.screen);
@@ -293,8 +325,25 @@ Status X11CaptureBackend::Acquire(media::FrameBuffer* out) {
     return Status::InvalidArgument;
   }
   Impl& state = *impl_;
+  if (state.display_lost) {
+    return Status::IoError;  // 连接死过：宿主按采集失败处理，下一次会话的 Init 重开
+  }
   if (state.display == nullptr || state.buffer.empty()) {
     return Status::NotFound;  // 还没 Init 或已 Shutdown：明确报错，不出黑帧
+  }
+  if (XioEpoch() != state.open_epoch) {
+    // 上一次抓帧之后 X 连接死过（X server 重启、合成器重启）。不在这里重连：宿主每条会话
+    // 开始都会 Init，由那一步开新连接并重新枚举屏表 —— 比「抓帧线程偷偷换连接」可预期，
+    // 也不会让帧尺寸在中途变一次。
+    state.CloseLost();
+    return Status::IoError;
+  }
+
+  // Xlib 的 IO 错误会 siglongjmp 回这里：连接死了而不是整个进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.CloseLost();
+    return Status::IoError;
   }
 
   if (state.shm_active) {
