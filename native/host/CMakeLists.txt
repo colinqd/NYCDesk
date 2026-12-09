@@ -119,7 +119,8 @@ add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linu
 # 需要枚举本体），所以冒烟用例也要能看见它 —— 与 .so 自己那份 include 一致。
 target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi
                                                   ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
-                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native)
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
 target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)
 add_test(NAME ffi_linux_smoke COMMAND ffi_linux_smoke)
