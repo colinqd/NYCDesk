@@ -256,6 +256,51 @@ Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   return Status::Ok;
 }
 
+Status PeerSession::SendCursor(const protocol::Cursor& cursor) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCursor(cursor);
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "cursor");
+  if (!IsOk(sent)) {
+    return sent;
+  }
+  ++cursors_sent_;
+  return Status::Ok;
+}
+
+Status PeerSession::SendCursorShape(const protocol::CursorShape& shape) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCursorShape(shape);
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "cursor_shape");
+  if (!IsOk(sent)) {
+    return sent;
+  }
+  ++cursor_shapes_sent_;
+  return Status::Ok;
+}
+
+Status PeerSession::SendCursorShapeRequest(const protocol::CursorShapeRequest& request) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCursorShapeRequest(request);
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "cursor_shape_request");
+  if (!IsOk(sent)) {
+    return sent;
+  }
+  ++cursor_shape_requests_sent_;
+  return Status::Ok;
+}
+
 Status PeerSession::SendViewport(const protocol::Viewport& viewport) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -627,6 +672,56 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (viewport_ack_handler_) {
       try {
         viewport_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+
+  // 光标通道（schema_rev 26）：三条消息都必须排在 bye 之前判 —— cursor 带 seq 但不带
+  // code/reason（bye 的正面判据本来就不会误吃它），可是**顺序仍是判据的一部分**：
+  // cursor 与 cursor_shape_request 共用 shape_id，request 必须排在 cursor 之后判。
+  // （IsCursorJson 要求 pts_us，两者互斥，顺序只是双保险）。
+  if (protocol::IsCursorShapeJson(root)) {
+    protocol::CursorShape shape{};
+    if (!protocol::DecodeCursorShape(body, &shape)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++cursor_shapes_received_;
+    if (cursor_shape_handler_) {
+      try {
+        cursor_shape_handler_(shape);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsCursorJson(root)) {
+    protocol::Cursor cursor{};
+    if (!protocol::DecodeCursor(body, &cursor)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++cursors_received_;
+    if (cursor_handler_) {
+      try {
+        cursor_handler_(cursor);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsCursorShapeRequestJson(root)) {
+    protocol::CursorShapeRequest request{};
+    if (!protocol::DecodeCursorShapeRequest(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++cursor_shape_requests_received_;
+    if (cursor_shape_request_handler_) {
+      try {
+        cursor_shape_request_handler_(request);
       } catch (...) {
       }
     }

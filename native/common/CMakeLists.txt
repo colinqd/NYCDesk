@@ -104,6 +104,14 @@ add_library(nycdesk_common STATIC
   src/platform/host_instance_meta.cpp
   # 光标合成（GDI/DXGI 两条不含指针的捕获路径共用）：纯像素运算，与 BGRA→NV12 同性质。
   src/media/cursor_bake.cpp
+  # 光标通道的发送侧（schema_rev 26，NYCD-201）：单槽只保留最新 + 形状按内容哈希去重 +
+  # 归一坐标。与视频解耦的那条逻辑必须在 common 且有单测（平台层只提供只读的 CursorSource）。
+  src/session/cursor_channel.cpp
+  # 合成光标源：只服务自动化验收（宿主 --cursor-synthetic），不读也不写系统光标。
+  src/session/synthetic_cursor.cpp
+  # 光标通道的接收侧（schema_rev 26）：seq 丢旧值 + 形状 LRU + 帧时间戳对齐。
+  # 桌面壳经 FFI、Android 经 Kotlin 各自有一份 UI，但"该画哪一条"只能有一份判据。
+  src/session/cursor_client.cpp
   src/media/video_wire.cpp
   src/media/bmp.cpp
   src/media/quality.cpp

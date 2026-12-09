@@ -22,6 +22,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/file_transfer.hpp"
+#include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -397,6 +398,15 @@ struct ClientConfig {
   bool save_frame_last{false};
   // 非空时与解码帧逐帧比较，打印 video_quality。
   std::string reference_bmp;
+
+  // ---- 光标通道（schema_rev 26，NYCD-201）----
+  // 非空 = 本端接收光标通道的消息并维护 [session::CursorClient]。谁持有它谁决定 UI：
+  // 桌面壳经 FFI 轮询快照画本地光标，CLI 只打 `cursor_rx` 读数。
+  // 空指针 = 不发起、不消费（老行为，一条光标消息都不会被处理）。
+  CursorClient* cursor_client{nullptr};
+  // 收到光标消息后每秒打一行 `cursor_rx`（验收口径）。默认开：它的代价是每秒一行日志，
+  // 换来的是"视频 3 fps 时光标还在动"这件事有数可查。
+  bool cursor_report{true};
 
   // 可视区切换驱动与验收测量（schema_rev 22）。enabled=false 时整段不进，
   // 既有 CLI/FFI 行为逐字节不变。

@@ -17,6 +17,7 @@
 #include "mini_test.hpp"
 #include "check_text.hpp"
 #include "nycdesk/errors_gen.hpp"
+#include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 
@@ -399,6 +400,78 @@ TEST(protocol_codec_session_control_covers_unlock_family) {
   // 有 action 但取值不在枚举里：不是控制族（ParseControlAction 失败），
   // 也不能被当成已知消息静默吃掉。
   CHECK(!LooksLikeSessionControl(R"({"action":"NotARealAction","seq":7})"));
+}
+
+// 光标通道（schema_rev 26，NYCD-201）：三条消息的编解码 + 判别。
+//
+// 为什么判别要单独测：线上没有 id，`session.cursor` 与 `session.cursor_shape_request`
+// 共用 `shape_id`。判错的后果很具体 —— request（只有一个键）会被读成一条"位置 (0,0) 的
+// cursor"，主控端的指针会跳到屏幕左上角，而这条消息每秒只来一次，用户看到的是"指针偶尔
+// 自己蹦一下"。
+TEST(protocol_codec_cursor_family_roundtrip_and_dispatch) {
+  using namespace nycdesk::protocol;
+
+  Cursor cursor;
+  cursor.seq = 42;
+  cursor.visible = true;
+  cursor.x_norm = 1234;
+  cursor.y_norm = 9876;
+  cursor.shape_id = 0xDEADBEEFu;
+  cursor.pts_us = 123456789ull;
+  cursor.transform_version = 3;
+  cursor.display_id = 2;
+  CheckRoundTrip(MsgID::Cursor, cursor, "Cursor");
+  {
+    const std::string wire = EncodeCursor(cursor);
+    nycdesk::json::Value root;
+    CHECK(nycdesk::IsOk(nycdesk::json::Parse(wire, &root)));
+    CHECK(nycdesk::protocol::IsCursorJson(root));
+    CHECK(!nycdesk::protocol::IsCursorShapeJson(root));
+    CHECK(!nycdesk::protocol::IsCursorShapeRequestJson(root));
+    CHECK(!nycdesk::protocol::IsByeJson(root));
+    // seq 是唯一必填键：缺了必须拒收（一条没有序号的 cursor 会让"丢旧值"失去依据）。
+    Cursor missing_seq{};
+    CHECK(!DecodeCursor(R"({"visible":true,"x_norm":1,"y_norm":2})", &missing_seq));
+    // 越界（>10000）不在这里夹：归一化是被控端的责任，客户端按收到的值画，坏值由验收对比抓。
+  }
+
+  CursorShape shape;
+  shape.shape_id = 7;
+  shape.width = 2;
+  shape.height = 1;
+  shape.hotspot_x = -1;
+  shape.hotspot_y = 3;
+  shape.pixels = {0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0x00};
+  CheckRoundTrip(MsgID::CursorShape, shape, "CursorShape");
+  {
+    const std::string wire = EncodeCursorShape(shape);
+    nycdesk::json::Value root;
+    CHECK(nycdesk::IsOk(nycdesk::json::Parse(wire, &root)));
+    CHECK(nycdesk::protocol::IsCursorShapeJson(root));
+    // 位图必须是 base64（与 file_chunk.data 同一套 bytes 口径）：客户端按 base64 解。
+    CursorShape decoded{};
+    CHECK(DecodeCursorShape(wire, &decoded));
+    CHECK(decoded.pixels == shape.pixels);
+    CHECK_EQ(decoded.hotspot_x, -1);
+  }
+
+  CursorShapeRequest request;
+  request.shape_id = 0xDEADBEEFu;
+  CheckRoundTrip(MsgID::CursorShapeRequest, request, "CursorShapeRequest");
+  {
+    const std::string wire = EncodeCursorShapeRequest(request);
+    nycdesk::json::Value root;
+    CHECK(nycdesk::IsOk(nycdesk::json::Parse(wire, &root)));
+    CHECK(nycdesk::protocol::IsCursorShapeRequestJson(root));
+    CHECK(!nycdesk::protocol::IsCursorJson(root));
+    // 协商信号：shape_id = 0 必须能编解码（客户端用它声明"我支持光标通道"）。
+    CursorShapeRequest announce{};
+    announce.shape_id = 0;
+    CursorShapeRequest parsed{};
+    CHECK(DecodeCursorShapeRequest(EncodeCursorShapeRequest(announce), &parsed));
+    CHECK_EQ(parsed.shape_id, static_cast<std::uint32_t>(0));
+    CHECK(!DecodeCursorShapeRequest(R"({"shape_id":"x"})", &parsed));
+  }
 }
 
 TEST(protocol_codec_input_field_by_field) {

@@ -221,6 +221,16 @@ class PeerSession {
   using ViewportHandler = std::function<void(const protocol::Viewport&)>;
   using ViewportAckHandler = std::function<void(const protocol::ViewportAck&)>;
 
+  // 光标通道（schema_rev 26，NYCD-201）。三个处理器而不是一个"光标事件"：
+  //   * CursorHandler        —— 高频位置（被控端 → 主控端），接收端按 seq 丢旧值；
+  //   * CursorShapeHandler   —— 低频位图，接收端按 shape_id 进 LRU；
+  //   * CursorShapeRequestHandler —— 客户端要某个形状，被控端据此重发。
+  // 合成一个是把"收到一张 4 KB 位图"和"收到一条 60 B 位置"塞进同一个状态机，而它们的
+  // 处置（缓存一次 / 覆盖一次）本来就不同。
+  using CursorHandler = std::function<void(const protocol::Cursor&)>;
+  using CursorShapeHandler = std::function<void(const protocol::CursorShape&)>;
+  using CursorShapeRequestHandler = std::function<void(const protocol::CursorShapeRequest&)>;
+
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
 
   PeerSession(const PeerSession&) = delete;
@@ -283,6 +293,13 @@ class PeerSession {
   Status SendFileDone(const protocol::FileDone& done);
   Status SendFileCancel(const protocol::FileCancel& cancel);
 
+  // 光标通道（schema_rev 26）：三条消息各一个发送入口。与 input 同一条 Reliable 道 ——
+  // 它们都是"晚 100 ms 用户就看得出"的消息，而单槽只保留最新的语义在发送侧
+  // （session::CursorChannelSender），不在这一层。这一层只负责"编码 + 入队 + 计数"。
+  Status SendCursor(const protocol::Cursor& cursor);
+  Status SendCursorShape(const protocol::CursorShape& shape);
+  Status SendCursorShapeRequest(const protocol::CursorShapeRequest& request);
+
   // 发一条 session.viewport（id=32，schema_rev 22）：主控端在**手势结束**时上报可视区。
   // 会话层不节流、不去重 —— 那是主控端的策略（拖动中不发、300ms 防抖），放进这里会
   // 让"谁决定发多勤"变成两处各写一份。
@@ -325,6 +342,14 @@ class PeerSession {
   std::uint64_t viewport_received() const noexcept { return viewport_received_; }
   std::uint64_t viewport_acks_sent() const noexcept { return viewport_acks_sent_; }
   std::uint64_t viewport_acks_received() const noexcept { return viewport_acks_received_; }
+  std::uint64_t cursors_sent() const noexcept { return cursors_sent_; }
+  std::uint64_t cursors_received() const noexcept { return cursors_received_; }
+  std::uint64_t cursor_shapes_sent() const noexcept { return cursor_shapes_sent_; }
+  std::uint64_t cursor_shapes_received() const noexcept { return cursor_shapes_received_; }
+  std::uint64_t cursor_shape_requests_sent() const noexcept { return cursor_shape_requests_sent_; }
+  std::uint64_t cursor_shape_requests_received() const noexcept {
+    return cursor_shape_requests_received_;
+  }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   // 收到的 session.error 条数（含致命）。与 errors_sent() 成对：只记一个方向时，
   // 「对面在报错」与「我们在报错」在日志里长得一样。
@@ -374,6 +399,13 @@ class PeerSession {
   void SetViewportHandler(ViewportHandler handler) { viewport_handler_ = std::move(handler); }
   void SetViewportAckHandler(ViewportAckHandler handler) {
     viewport_ack_handler_ = std::move(handler);
+  }
+  void SetCursorHandler(CursorHandler handler) { cursor_handler_ = std::move(handler); }
+  void SetCursorShapeHandler(CursorShapeHandler handler) {
+    cursor_shape_handler_ = std::move(handler);
+  }
+  void SetCursorShapeRequestHandler(CursorShapeRequestHandler handler) {
+    cursor_shape_request_handler_ = std::move(handler);
   }
   void SetCameraListHandler(CameraListHandler handler) { camera_list_handler_ = std::move(handler); }
   void SetCameraStateHandler(CameraStateHandler handler) {
@@ -454,6 +486,9 @@ class PeerSession {
   ConfigHandler config_handler_;
   ViewportHandler viewport_handler_;
   ViewportAckHandler viewport_ack_handler_;
+  CursorHandler cursor_handler_;
+  CursorShapeHandler cursor_shape_handler_;
+  CursorShapeRequestHandler cursor_shape_request_handler_;
   ReleaseHandler release_handler_;
   ErrorHandler error_handler_;
   LockScreenHandler lock_screen_handler_;
@@ -515,6 +550,14 @@ class PeerSession {
   std::uint64_t viewport_received_{0};
   std::uint64_t viewport_acks_sent_{0};
   std::uint64_t viewport_acks_received_{0};
+  // 光标通道（schema_rev 26）的六条计数：两条消息 × 发/收，加形状请求 × 发/收。
+  // 分开记的理由与 viewport 那四条相同：只记总数时「对面从不发」「我们不收」分不开。
+  std::uint64_t cursors_sent_{0};
+  std::uint64_t cursors_received_{0};
+  std::uint64_t cursor_shapes_sent_{0};
+  std::uint64_t cursor_shapes_received_{0};
+  std::uint64_t cursor_shape_requests_sent_{0};
+  std::uint64_t cursor_shape_requests_received_{0};
   std::uint64_t errors_sent_{0};
   std::uint64_t errors_received_{0};
 };

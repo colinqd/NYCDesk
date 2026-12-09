@@ -24,6 +24,7 @@
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/camera.hpp"
+#include "nycdesk/media/cursor_source.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -224,6 +225,18 @@ struct HostConfig {
   // 缩放后端（可空）。空 + scale.requested() = 本平台没有实现：必须如实打一行
   // `video_scale available=0` 并**照原尺寸发**，不许假装缩了。
   media::FrameScaler* frame_scaler{nullptr};
+
+  // ---- 光标通道（schema_rev 26，NYCD-201）----
+  //
+  // 本平台的**只读**指针来源（Windows = GetCursorInfo；拿不到就是 nullptr）。
+  // nullptr = 本端不协商光标通道：`session.start.cursor_baked` 保持真实值（通常 true），
+  // 主控端把指针从画面里看到 —— 与 rev 25 逐字节相同的行为，一条光标消息都不发。
+  //
+  // 为什么协商要等客户端开口：要不要停止烘焙取决于**主控端支不支持光标通道**，而会话
+  // 建立时被控端不知道这件事（START 里没有这个字段，老客户端也不会发）。客户端的第一条
+  // `session.cursor_shape_request`（shape_id = 0，语义是"我要光标通道"）就是那个声明。
+  // 在它到达之前一律保持烘焙 —— 老客户端所以一个指针都不会丢。
+  media::CursorSource* cursor_source{nullptr};
 
   // ---- 文件互传（schema_rev 21）----
   // 与 --allow-input 同一哲学：**默认拒绝接收**。没有这个开关时收到的 file_offer 一律
