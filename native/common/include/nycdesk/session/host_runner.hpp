@@ -64,6 +64,14 @@ struct HostConfig {
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // 长驻循环持有的监听（非拥有；null = RunHost 自己开、自己关）。
+  //
+  // 为什么把这个洞开出来：`--serve` 的每条会话以前都在 RunHost 里 OpenListener/关闭一次，
+  // 会话之间有一段**端口没开**的窗口（失败后还要先睡 200ms 起翻倍的退避）。直连的第二次
+  // 连接（已信任地址不再弹确认框时几乎是立刻拨的）正好落在窗口里：排队中的 TCP 被
+  // closesocket 打成 RST，客户端看到 `SSLHandshakeException: connection closed`。
+  // 监听是一条**服务**的属性，不是一条**会话**的属性，所以由长驻循环开一次、活到最后。
+  transport::Listener* listener{nullptr};
   // 本机可供局域网主控端直连的 IPv4（壳探测、LanIPv4Candidates 过滤后填入）。
   // 只用于启动横幅 `lan_addr=<ip>:<port>`：用户要填的那个"地址"就是这里打印的值，
   // 不必自己去 ipconfig 找。空表 = 不打印（不猜、不写回环）。
@@ -308,6 +316,17 @@ void ReportHostAuthRefusal();
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。
 Status RunHost(const HostConfig& config);
+
+// 长驻会话循环（`--serve`）：监听只开一次，每条会话结束后**回到同一条 listener**。
+//
+// @param serve false = 等价于一次 RunHost（一次性宿主，行为与以前逐字节相同）。
+// @param backoff_max_ms `--serve-backoff-max`：连续失败时的最大重试间隔。
+//
+// 为什么端口不能在会话之间关：客户端在探测（只看证书）与会话（真正建链）之间是两条 TCP，
+// 已信任地址没有确认框，第二条几乎紧接第一条拨出；旧实现里 RunHost 每次返回都会
+// closesocket(listener)，排队中的第二条连接被 RST —— 用户看到的是「第一次能连，再连必失败」
+// （NYCD-202）。退避保留，但它现在只影响「多快再取一条连接」，不再让端口消失。
+Status RunHostServe(const HostConfig& config, bool serve, std::uint32_t backoff_max_ms);
 
 }  // namespace session
 }  // namespace nycdesk

@@ -360,7 +360,8 @@ Status SrpClientHandshake::OnStart(const protocol::Start& start, bool* auth_ok) 
 
 SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
                             std::uint32_t timeout_ms, std::string* client_device_id,
-                            bool cursor_baked, std::vector<protocol::Display> displays) {
+                            bool cursor_baked, std::vector<protocol::Display> displays,
+                            bool* client_spoke) {
   const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
   SrpHostHandshake handshake;
   handshake.SetCursorBaked(cursor_baked);
@@ -384,6 +385,9 @@ SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::stri
     }
     if (!IsOk(polled)) {
       return SrpOutcome::ChannelClosed;
+    }
+    if (client_spoke != nullptr) {
+      *client_spoke = true;  // 对端确实说话了：之后的断链是「握手没谈完」，不是"没来谈"
     }
     const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
 

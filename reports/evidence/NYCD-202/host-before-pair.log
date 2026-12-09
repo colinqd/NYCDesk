@@ -1,0 +1,79 @@
+host_instance pid=36848 lock=acquired owner_pid=36848 profile=test
+session_identity=stored created=1
+host: 首次生成会话身份（C:/Users/DHL/.capy/work/NYCD-202/id/host-identity-before2.pfx）。主控端需要重新确认一次指纹（TOFU）—— 这是预期行为，不是攻击。
+camera_authorization=denied reason=no-allow-camera
+audio_authorization=denied reason=no-allow-audio
+cursor_source=platform has_source=0
+signaling_state state=disabled
+srp_require_code canonical_len=6 sha8=8d969eef
+port=47927
+link_armed direct=1 relay=0 punch=0
+lan_addr=192.168.110.228:47927
+lan_addr=172.23.96.1:47927
+lan_addr=172.30.96.1:47927
+session_tls=on spki_pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd
+auth mode=srp
+session_tls=1.3 role=host peer_pin=
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=7933
+session_link=direct local=127.0.0.1:47927 remote=unknown rtt_ms=0
+srp_failed code=SRP_CHANNEL_CLOSED reason=ChannelClosed
+{"event":"auth.failed","timestamp":"2026-12-09T18:23:09.082Z","role":"host","transport":"tls","error_code":"SRP_CHANNEL_CLOSED"}
+log_summary event=auth.failed role=host transport=tls error_code=SRP_CHANNEL_CLOSED
+serve_session_end index=1 status=Internal
+host: 会话以 Internal 结束，200ms 后重新等会话（长驻模式）
+srp_require_code canonical_len=6 sha8=8d969eef
+port=47927
+link_armed direct=1 relay=0 punch=0
+lan_addr=192.168.110.228:47927
+lan_addr=172.23.96.1:47927
+lan_addr=172.30.96.1:47927
+session_tls=on spki_pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd
+auth mode=srp
+session_tls=1.3 role=host peer_pin=
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=1331
+session_link=direct local=127.0.0.1:47927 remote=unknown rtt_ms=0
+srp_failed code=SRP_CHANNEL_CLOSED reason=ChannelClosed
+{"event":"auth.failed","timestamp":"2026-12-09T18:23:10.631Z","role":"host","transport":"tls","error_code":"SRP_CHANNEL_CLOSED"}
+log_summary event=auth.failed role=host transport=tls error_code=SRP_CHANNEL_CLOSED
+serve_session_end index=2 status=Internal
+host: 会话以 Internal 结束，400ms 后重新等会话（长驻模式）
+srp_require_code canonical_len=6 sha8=8d969eef
+port=47927
+link_armed direct=1 relay=0 punch=0
+lan_addr=192.168.110.228:47927
+lan_addr=172.23.96.1:47927
+lan_addr=172.30.96.1:47927
+session_tls=on spki_pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd
+auth mode=srp
+session_tls=1.3 role=host peer_pin=
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=2008
+session_link=direct local=127.0.0.1:47927 remote=unknown rtt_ms=0
+srp_failed code=SRP_CHANNEL_CLOSED reason=ChannelClosed
+{"event":"auth.failed","timestamp":"2026-12-09T18:23:13.057Z","role":"host","transport":"tls","error_code":"SRP_CHANNEL_CLOSED"}
+log_summary event=auth.failed role=host transport=tls error_code=SRP_CHANNEL_CLOSED
+serve_session_end index=3 status=Internal
+host: 会话以 Internal 结束，800ms 后重新等会话（长驻模式）
+srp_require_code canonical_len=6 sha8=8d969eef
+port=47927
+link_armed direct=1 relay=0 punch=0
+lan_addr=192.168.110.228:47927
+lan_addr=172.23.96.1:47927
+lan_addr=172.30.96.1:47927
+session_tls=on spki_pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd
+auth mode=srp
+session_tls=1.3 role=host peer_pin=
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=775
+session_link=direct local=127.0.0.1:47927 remote=unknown rtt_ms=0
+srp_failed code=SRP_CHANNEL_CLOSED reason=ChannelClosed
+{"event":"auth.failed","timestamp":"2026-12-09T18:23:14.647Z","role":"host","transport":"tls","error_code":"SRP_CHANNEL_CLOSED"}
+log_summary event=auth.failed role=host transport=tls error_code=SRP_CHANNEL_CLOSED
+serve_session_end index=4 status=Internal
+host: 会话以 Internal 结束，1600ms 后重新等会话（长驻模式）
+srp_require_code canonical_len=6 sha8=8d969eef
+port=47927
+link_armed direct=1 relay=0 punch=0
+lan_addr=192.168.110.228:47927
+lan_addr=172.23.96.1:47927
+lan_addr=172.30.96.1:47927
+session_tls=on spki_pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd
+auth mode=srp

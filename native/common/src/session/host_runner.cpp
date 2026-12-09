@@ -598,29 +598,59 @@ void ReportHostAuthRefusal() {
                "host:   不认证：  --allow-unauthenticated（任何能连上端口的人都能看画面、发输入）\n");
 }
 
-Status RunHost(const HostConfig& config) {
-  // ---- 认证方式的唯一判定点（2026-12-01，NYCD-82）----
-  //
-  // 必须排在 OpenListener **之前**：拒绝启动意味着连端口都不开，而不是"开了端口、每来一个
-  // 连接拒一次"——后者仍然把"这台机器上有个 NYCDesk 在被控"告诉了同网段的任何人。
-  //
-  // 为什么空码不能是默认：这条 if 以前不存在，空 require_code 直接跳过 SRP，业务消息照常
-  // 放行；于是"忘了带 --require-code"与"故意不认证"在日志和界面上完全分不开。
+namespace {
+
+// 启动前的认证闸门：RunHost 与长驻循环共用一份判据。
+//
+// 必须在开监听之前：拒绝启动意味着连端口都不开，而不是"开了端口、每来一个连接拒一次"——
+// 后者仍然把"这台机器上有个 NYCDesk 在被控"告诉了同网段的任何人。长驻循环自己先开监听，
+// 所以它也得先过这一道，不能只靠 RunHost 兜底。
+Status ValidateHostStart(const HostConfig& config) {
   if (!HostAuthConfigured(config)) {
     ReportHostAuthRefusal();
     return Status::InvalidArgument;
   }
-  const bool auth_srp = !config.require_code.empty();
   // 码的格式在**开监听之前**就判：一个手滑的 require_code 会让每个客户端都走成
   // "SRP 协议错误"，而真实原因（给的不是码）只有宿主这边看得见。规范化与判定见
   // pair_code.hpp —— 与主控端、与服务端是同一套。
-  if (auth_srp && NormalizePairCode(config.require_code).empty()) {
+  if (!config.require_code.empty() && NormalizePairCode(config.require_code).empty()) {
     std::printf("auth mode=refused reason=invalid-code\n");
     std::fflush(stdout);
     std::fprintf(stderr,
                  "host: 拒绝启动：--require-code 不是合法的配对码（8 位字母数字，或 6 位数字）。\n");
     return Status::InvalidArgument;
   }
+  return Status::Ok;
+}
+
+// 监听横幅（`port=` / `link_armed` / `lan_addr`）。
+//
+// 长驻时由循环打一次；一次性会话仍由 RunHost 打。抽出来是为了"端口只报一次"与
+// "报的是不是真值"只有一份实现 —— 端口 0 时的值来自 bound_port()，不靠猜。
+void PrintListenBanner(const HostConfig& config, const transport::Listener& listener) {
+  if (!config.print_port) {
+    return;
+  }
+  const std::uint16_t port = listener.bound_port();
+  std::printf("port=%u\n", static_cast<unsigned>(port));
+  std::printf("link_armed direct=1 relay=%d punch=%d\n", config.relay_grant ? 1 : 0,
+              config.udp_punch ? 1 : 0);
+  std::fflush(stdout);
+  // 局域网直连入口：地址由壳探测，端口是内核分配后的**真实端口**（port= 已经是真值）。
+  // 主控端填「配对码@<这里打印的地址>」就能连，不必先去 ipconfig 找本机 IP。
+  for (const std::string& ip : config.lan_ipv4) {
+    std::printf("lan_addr=%s:%u\n", ip.c_str(), static_cast<unsigned>(port));
+  }
+}
+
+}  // namespace
+
+Status RunHost(const HostConfig& config) {
+  const Status start = ValidateHostStart(config);
+  if (!IsOk(start)) {
+    return start;
+  }
+  const bool auth_srp = !config.require_code.empty();
 
   // 规范化后口令的短指纹：只有它能跨端对照（主控端打同一口径的
   // `srp_code canonical_len=… sha8=…`），又不把口令本身写进日志。
@@ -636,33 +666,21 @@ Status RunHost(const HostConfig& config) {
                 digest[0], digest[1], digest[2], digest[3]);
     std::fflush(stdout);
   }
-  Listener* listener = nullptr;
+  Listener* listener = config.listener;
   std::unique_ptr<Listener> owned_listener;
   Status status = Status::Ok;
   // 监听**永远**开着：直连与中继是两条同时武装的路，不是二选一（2026-12-04，NYCD-145）。
   // 以前这里是 `if (!config.relay.configured())`：选中继就不监听，等于把局域网直连关掉；
   // 反过来只监听时，蜂窝网络上的主控端拿着一个私网地址，无论等多久都到不了。
-  status = transport::OpenListener(config.bind_addr, config.port, &listener);
-  if (!IsOk(status)) {
-    std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr, static_cast<unsigned>(config.port),
-                 StatusName(status));
-    return status;
-  }
-  owned_listener.reset(listener);
-  // 端口 0 时这里打印的是**内核分配的真实端口**：联调脚本靠它拿到端口，不靠猜。
-  // 紧跟一行 link_armed：报告与排障要能一眼看出"这一版是不是两条路都开着"，
-  // 而不是靠"日志里有没有 relay= 那一行"去猜。
-  if (config.print_port) {
-    std::printf("port=%u\n", static_cast<unsigned>(owned_listener->bound_port()));
-    std::printf("link_armed direct=1 relay=%d punch=%d\n", config.relay_grant ? 1 : 0,
-                config.udp_punch ? 1 : 0);
-    std::fflush(stdout);
-    // 局域网直连入口：地址由壳探测，端口是内核分配后的**真实端口**（port= 已经是真值）。
-    // 主控端填「配对码@<这里打印的地址>」就能连，不必先去 ipconfig 找本机 IP。
-    for (const std::string& ip : config.lan_ipv4) {
-      std::printf("lan_addr=%s:%u\n", ip.c_str(),
-                  static_cast<unsigned>(owned_listener->bound_port()));
+  if (listener == nullptr) {
+    status = transport::OpenListener(config.bind_addr, config.port, &listener);
+    if (!IsOk(status)) {
+      std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr,
+                   static_cast<unsigned>(config.port), StatusName(status));
+      return status;
     }
+    owned_listener.reset(listener);
+    PrintListenBanner(config, *listener);
   }
   // 会话通道的加密口径必须**在第一条连接之前**说清楚，否则"看起来连上了"可能其实是明文：
   //   TLS：打印本端证书 SPKI pin（客户端拿它做 --peer-tls-pin，值与身份一一对应）。
@@ -1450,7 +1468,9 @@ Status RunHost(const HostConfig& config) {
   const auto wait_began = std::chrono::steady_clock::now();
   {
     std::unique_ptr<Socket> acquired;
-    const Status acquired_status = AcquireSessionSocket(config, *owned_listener, event_sink, &acquired,
+    // listener 可能是调用方给的（长驻循环）：它由调用方持有，但**每场会话都必须还在**，
+    // 所以这里用的是裸指针（RunHost 的本地 owned_listener 只在自开监听时非空）。
+    const Status acquired_status = AcquireSessionSocket(config, *listener, event_sink, &acquired,
                                                        &link, &link_facts, &legs);
     if (!IsOk(acquired_status)) {
       return acquired_status;
@@ -1509,13 +1529,28 @@ Status RunHost(const HostConfig& config) {
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
   if (auth_srp) {
     std::string peer_device;
+    bool client_spoke = false;
     // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
     // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
     const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
                                                 &peer_device,
                                                 capture != nullptr && capture->cursor_baked(),
-                                                host_displays);
+                                                host_displays, &client_spoke);
     if (outcome != SrpOutcome::Ok) {
+      // 直连的探测（App 只看一次证书就关）会走到这里：TLS 握手成功、一条 SRP 消息都没来。
+      // 这不是认证失败，也不能当会话失败进退避 —— 若当成失败，探测本身就抬高管主的退避，
+      // 紧接着的第二次连接要等的正是它（NYCD-202 的 5029ms 实测）。记成"取消"、按 Ok 收工。
+      if (outcome == SrpOutcome::ChannelClosed && !client_spoke) {
+        std::printf("session_cancelled reason=closed-before-auth role=host\n");
+        std::fflush(stdout);
+        log::Event cancelled("session.cancelled");
+        cancelled.Role("host")
+            .Transport(session_tls ? "tls" : "tcp")
+            .Text("reason", "closed-before-auth");
+        event_sink.Write(cancelled);
+        channel->Close();
+        return Status::Ok;
+      }
       return FailHandshake(*channel, outcome, "host", session_tls ? "tls" : "tcp", event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,
@@ -4911,6 +4946,56 @@ Status RunHost(const HostConfig& config) {
     return Status::IoError;  // 文件没发成功：退出码必须与"正常收工"分开
   }
   return Status::Ok;
+}
+
+Status RunHostServe(const HostConfig& config, bool serve, std::uint32_t backoff_max_ms) {
+  if (!serve) {
+    // 一次性宿主：跑完就退（既有行为，退出码由调用方读）。
+    return RunHost(config);
+  }
+  const Status start = ValidateHostStart(config);
+  if (!IsOk(start)) {
+    return start;
+  }
+  Listener* listener = nullptr;
+  Status status = transport::OpenListener(config.bind_addr, config.port, &listener);
+  if (!IsOk(status) || listener == nullptr) {
+    std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr,
+                 static_cast<unsigned>(config.port), StatusName(status));
+    return IsOk(status) ? Status::Internal : status;
+  }
+  std::unique_ptr<Listener> owned_listener(listener);
+  // 会话配置是**拷贝**：listener 只在这条循环里有效，不能把它写回调用方的 config
+  // （否则调用方复制一份配置就等于持有一个已经销毁的指针）。
+  HostConfig session_config = config;
+  session_config.listener = listener;
+  PrintListenBanner(session_config, *listener);
+
+  // 退避只限制"多快再取一条连接"，不再让端口消失 —— 端口关掉的那 200ms 正是
+  // 「已信任地址再连必失败」的窗口（见 header 的 RunHostServe 注释）。
+  std::uint32_t backoff_ms = 200;
+  std::uint32_t session_index = 0;
+  while (true) {
+    status = RunHost(session_config);
+    ++session_index;
+    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+      // 外部要求停不是失败：停之前那一场会话哪怕以错误收尾，进程的退出码也该是 0。
+      status = Status::Ok;
+      break;
+    }
+    std::printf("serve_session_end index=%u status=%s\n", session_index, StatusName(status));
+    std::fflush(stdout);
+    if (IsOk(status)) {
+      backoff_ms = 200;
+      continue;
+    }
+    std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新等会话（长驻模式）\n",
+                 StatusName(status), backoff_ms);
+    std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+    backoff_ms = backoff_ms * 2 > backoff_max_ms ? backoff_max_ms : backoff_ms * 2;
+    status = Status::Ok;  // 重试本身不算失败
+  }
+  return status;
 }
 
 }  // namespace session

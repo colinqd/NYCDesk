@@ -176,6 +176,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/transport_contract_test.cpp
   # 真 socket 的回环用例：需要平台 net 实现，见下面的 socket_win.cpp。
   ${NYCDESK_TEST_DIR}/socket_loopback_test.cpp
+  # 长驻宿主的监听在会话之间不关闭（NYCD-202）：已信任地址的第二次连接不许落进
+  # 「端口关着」的收尾窗口。用例驱动真 RunHostServe + 真 socket，红点在第二次 Dial。
+  ${NYCDESK_TEST_DIR}/host_serve_test.cpp
   ${NYCDESK_TEST_DIR}/viewer_contract_test.cpp
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
@@ -360,6 +363,8 @@ set(NYCDESK_TEST_SUITES
     receive_sec
     relay_prelude
     candidate_reach
+    # 长驻宿主：会话之间的监听存活（NYCD-202）；前缀即过滤词，拼错 = 一条都没跑。
+    host_serve
     # 信令解析的失败分类（NYCD-178）：前缀即过滤词，拼错 = 一条都没跑。
     signaling_bootstrap
     capture_plan

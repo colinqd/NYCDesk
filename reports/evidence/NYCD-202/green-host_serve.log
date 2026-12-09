@@ -1,0 +1,5 @@
+== GREEN：监听只开一次 + 探测按取消（不进退避）==
+[ RUN      ] host_serve_listener_survives_between_sessions
+[       OK ] host_serve_listener_survives_between_sessions
+用例 1 个，失败 0 个，断言失败 0 处
+exit=0

@@ -2027,34 +2027,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "host: --serve 需要固定端口（--listen <addr>:<port>），端口 0 会每次换端口\n");
     return 2;
   }
-  {
-    std::uint32_t backoff_ms = 200;
-    std::uint32_t session_index = 0;
-    while (true) {
-      status = nycdesk::session::RunHost(config);
-      ++session_index;
-      if (config.stop_requested != nullptr && config.stop_requested->load()) {
-        break;
-      }
-      if (!serve_forever) {
-        // 一次性会话：跑完就退（既有行为，脚本按退出码判定）。
-        // 中继票还在往队列里来也无所谓 —— 一次性宿主不承诺"接下一张"。
-        break;
-      }
-      std::printf("serve_session_end index=%u status=%s\n", session_index, nycdesk::StatusName(status));
-      std::fflush(stdout);
-      // 正常收工就立刻回到等会话；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
-      if (nycdesk::IsOk(status)) {
-        backoff_ms = 200;
-        continue;
-      }
-      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新等会话（长驻模式）\n",
-                   nycdesk::StatusName(status), backoff_ms);
-      std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
-      backoff_ms = backoff_ms * 2 > serve_backoff_max_ms ? serve_backoff_max_ms : backoff_ms * 2;
-      status = nycdesk::Status::Ok;  // 重试本身不算失败
-    }
-  }
+  // 监听与循环都在 RunHostServe 里：端口只开一次，会话结束后回到同一条 listener
+  // （NYCD-202：会话之间关端口会让已信任地址的第二次连接被 RST）。
+  status = nycdesk::session::RunHostServe(config, serve_forever, serve_backoff_max_ms);
   stop_heartbeat();
   if (signaling != nullptr) {
     signaling->Close();

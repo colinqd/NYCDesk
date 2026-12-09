@@ -1,0 +1,13 @@
+== AFTER FIX：探测后 0ms 就连会话，连做 6 次 ==
+after1 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=241
+after1 session=ok delay_ms=0 session_ms=23
+after2 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=245
+after2 session=ok delay_ms=0 session_ms=26
+after3 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=230
+after3 session=ok delay_ms=0 session_ms=28
+after4 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=230
+after4 session=ok delay_ms=0 session_ms=26
+after5 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=288
+after5 session=ok delay_ms=0 session_ms=28
+after6 probe=ok pin=3c03bb95aa0002378ac6d9e174d673e295d92599041cdd1693d73b71976caf75 probe_ms=219
+after6 session=ok delay_ms=0 session_ms=26
