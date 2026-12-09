@@ -58,6 +58,11 @@ target_link_libraries(nycdesk_common INTERFACE nycdesk_linux_transport nycdesk_l
 target_sources(nycdesk_common PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/input/local_input_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/signaling_client.cpp
+  # --via-signaling 的两个入口：ResolveViaSignaling（lookup 回落）与
+  # MakeClientPunchSource（直连打洞）。Windows 侧一直在清单里；Linux 侧漏掉这两行时
+  # nycdesk_client 与 libnycdesk_ffi.so 在**链接期**就失败，整条信令路径等于不存在。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/punch_source.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/session_bootstrap.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/transport/relay.cpp
 )
 
