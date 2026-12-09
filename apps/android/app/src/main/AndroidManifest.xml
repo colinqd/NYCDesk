@@ -14,6 +14,11 @@
     <!-- 拒绝通知不等于不能开会话：服务照常保活，只是通知不显示（保活强度低一档）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 被控端（NYCD-191）：屏幕录制授权下的前台服务。Android 14 起每种前台服务类型
+         都要有同名权限，缺一条 startForeground 会抛 SecurityException。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
     <!-- allowBackup=false + dataExtractionRules 一起把「设备本地状态」钉在这台手机上：
          应用私有数据里装的是「连哪台、信哪张证书」（files/endpoint.json 与 last-good 副本、
          用户地址、会话 pin、服务器列表、TOFU 记录），换一台手机这些值一条都不成立。
@@ -51,6 +56,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 被控端服务（NYCD-191）：手机作为被控端时保活并显示「点按断开」通知。
+             stopWithTask=true：用户把 App 划掉就结束被控，端口与注入能力一起消失；
+             不留一条「还在被控」的假通知。 -->
+        <service
+            android:name=".net.host.HostService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|dataSync"
+            android:stopWithTask="true" />
 
         <!-- 会话保活服务：把进程钉在「有前台服务」这一档，MIUI 不会在切后台几秒后冻结它。 -->
         <service

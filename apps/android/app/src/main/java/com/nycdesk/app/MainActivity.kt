@@ -16,7 +16,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.PorterDuff
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -87,6 +89,11 @@ import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
+import com.nycdesk.app.net.host.HostEngine
+import com.nycdesk.app.net.host.HostPairCode
+import com.nycdesk.app.net.host.HostSession
+import com.nycdesk.app.net.host.HostTexts
+import com.nycdesk.app.net.host.HostUiController
 import com.nycdesk.app.net.ConnectProgress
 import com.nycdesk.app.net.ConnectStage
 import com.nycdesk.app.net.NatMapping
@@ -862,6 +869,11 @@ class MainActivity : Activity() {
         // 方向偏好要在 buildRoot 之前读：按钮一建出来就得是上次那条规则，
         // 否则会先闪一下「旋转·自动」再跳成「已锁定横」。
         orientationState = loadOrientation()
+        // 被控端引擎必须在建页之前就位：被控页要显示证书指纹，而指纹是异步读 Keystore 的。
+        hostEngine = HostEngine.get(this)
+        hostEngine.onChanged = {
+            if (::controlledStatusLine.isInitialized) renderControlled()
+        }
         setContentView(buildRoot())
         // 先回填用户上次手填的会话 pin，再解析端点：顺序反了会让配置层的值覆盖掉手填值。
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -1409,7 +1421,7 @@ class MainActivity : Activity() {
             roleCard(
                 AppShell.Page.CONTROLLED,
                 "被控端",
-                "允许别人控制我（本端暂不支持）",
+                "允许别人控制我：这台手机变成被控端",
                 R.drawable.ic_nav_controlled,
             ).root,
             ui.cardParams(),
@@ -1634,7 +1646,7 @@ class MainActivity : Activity() {
         controlledBadge = ui.pageTop(col, AppShell.Page.CONTROLLED.title)
 
         // 设备信息卡去掉了（NYCD-186）：与主控页那张一字不差，现在只在设置页出现一次。
-        controlledStatusLine = ui.hint("状态：" + controlledSupportLine + "，下面两种方式都只能看解释。")
+        controlledStatusLine = ui.hint("状态：未开启被控")
         col.addView(controlledStatusLine, ui.matchWrap().apply { bottomMargin = dp(8) })
 
         val modeCard = ui.card("连接方式")
@@ -1649,36 +1661,74 @@ class MainActivity : Activity() {
         modeCard.body.addView(controlledNotice, ui.matchWrap().apply { topMargin = dp(8) })
 
         controlledDirectGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        ui.field(
+        controlledPortInput = ui.field(
             controlledDirectGroup,
-            ConnectScreen.Field.LOCAL_PORT.label,
-            ConnectScreen.Field.LOCAL_PORT.hint,
+            HostTexts.PORT_LABEL,
+            HostTexts.PORT_HINT,
         ).apply {
-            isEnabled = false
-            setText("7812")
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(HostSession.DEFAULT_PORT.toString())
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) = renderControlled()
+            })
         }
-        controlledDirectGroup.addView(ui.hint(
-            "直连被控端要监听本机端口并广播配对码；本端还没有这一段实现，所以这里是只读的。",
-        ))
+        controlledPairCodeInput = ui.field(
+            controlledDirectGroup,
+            HostTexts.PAIR_CODE_LABEL,
+            HostTexts.PAIR_CODE_HINT,
+        ).apply {
+            typeface = Typeface.MONOSPACE
+            setText(HostPairCode.generate())
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) = renderControlled()
+            })
+        }
+        controlledDirectGroup.addView(ui.label(HostTexts.FINGERPRINT_LABEL))
+        controlledFingerprint = ui.text(
+            "读取中…",
+            R.dimen.nyc_text_small,
+            R.color.nyc_text_muted,
+        ).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        controlledDirectGroup.addView(controlledFingerprint)
+        controlledDirectGroup.addView(ui.hint(HostTexts.FINGERPRINT_HINT))
+        controlledDirectGroup.addView(
+            ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),
+        )
         modeCard.body.addView(controlledDirectGroup)
 
         controlledSignalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controlledSignalingGroup.addView(ui.hint("信令服务器：—").also { controlledServerLine = it })
-        controlledSignalingGroup.addView(ui.hint("注册状态：未注册（本端不会向服务器登记自己）。"))
+        controlledSignalingGroup.addView(ui.hint("注册状态：未支持（这一版被控端只走直连）。"))
         modeCard.body.addView(controlledSignalingGroup)
 
-        controlledStartButton = ui.button(
-            ConnectScreen.primaryLabelFor(ConnectScreen.Role.CONTROLLED),
-            Ui.Kind.PRIMARY,
-        ).apply {
-            isEnabled = false
-            alpha = 0.5f
+        controlledStartButton = ui.button(HostTexts.BUTTON_ALLOW, Ui.Kind.PRIMARY) {
+            onControlledPrimary()
         }
         modeCard.body.addView(controlledStartButton, ui.matchWrap().apply { topMargin = dp(10) })
-        modeCard.body.addView(ui.hint(
-            "要用被控端：在 Windows / Linux 桌面端打开「被控端」，再把它的地址、端口与配对码" +
-                "填到这台手机的主控端里。",
-        ))
+        controlledSessionHint = ui.hint("")
+        modeCard.body.addView(controlledSessionHint, ui.matchWrap().apply { topMargin = dp(6) })
+        controlledNotificationAction = ui.action("打开通知设置") {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            } catch (e: Exception) {
+                Toast.makeText(this, "打不开通知设置：${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }.apply { visibility = View.GONE }
+        modeCard.body.addView(controlledNotificationAction, ui.matchWrap())
+        modeCard.body.addView(
+            ui.hint("主控端（桌面或另一台手机）用「直连」填这台手机的地址、上面的端口与配对码。"),
+        )
         col.addView(modeCard.root, ui.cardParams())
 
         // 媒体授权：**只读**。开关只在设置 → 通用里（每个设置只有一个可编辑处），
@@ -1691,10 +1741,10 @@ class MainActivity : Activity() {
         mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
         col.addView(mediaCard.root, ui.cardParams())
 
-        // 入站连接历史：本端还不能被控，所以这里给的是「为什么没有 + 不给清空按钮」。
-        // 能力落地那天，同一个入口换成 ConnectionHistoryModel.inbound(..., supported = true)。
+        // 入站连接历史：这一版还没有落盘记录（授权只在本进程生命周期内有效），
+        // 所以用「被控已支持」的空态，而不是「本端暂不支持」——后者现在是假话。
         val inboundCard = ui.card("入站连接历史", null)
-        val inbound = ConnectionHistoryModel.inbound(emptyList(), System.currentTimeMillis(), supported = false)
+        val inbound = ConnectionHistoryModel.inbound(emptyList(), System.currentTimeMillis(), supported = true)
         inboundCard.body.addView(ui.emptyLine(inbound.emptyText))
         col.addView(inboundCard.root, ui.cardParams())
 
@@ -1718,6 +1768,163 @@ class MainActivity : Activity() {
         logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
         col.addView(logCard.root, ui.cardParams())
         return scroll
+    }
+
+    // ---------- 被控端（NYCD-191） ----------
+
+    /** 用户点「允许被控 / 断开被控」：状态机决定这一步做什么，界面不自己猜。 */
+    private fun onControlledPrimary() {
+        when (hostEngine.snapshot().state) {
+            HostUiController.State.IDLE -> beginHostAllowed()
+            HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> {
+                note("被控：用户断开")
+                hostEngine.stopByUser()
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * 启动被控前的三道闸：配对码/端口合法 → 通知权限（不阻塞）→ 屏幕录制授权（需要时）。
+     *
+     * 缺权限时一律**把原因写在按钮下面**并留在本页，不静默失败，也不假装已经启动。
+     */
+    private fun beginHostAllowed() {
+        val portText = controlledPortInput.text?.toString().orEmpty()
+        val codeText = controlledPairCodeInput.text?.toString().orEmpty()
+        val block = HostUiController.startBlock(codeText, portText)
+        if (block != null) {
+            controlledNotice.text = block
+            controlledNotice.visibility = View.VISIBLE
+            renderControlled()
+            return
+        }
+        val port = portText.trim().toInt()
+        requestNotificationPermission()
+
+        if (hostEngine.needsProjectionConsent()) {
+            if (!hostEngine.requestConsent()) return
+            pendingHostStart = port to codeText
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            if (manager == null) {
+                pendingHostStart = null
+                hostEngine.onProjectionResult(RESULT_CANCELED, null)
+                return
+            }
+            try {
+                startActivityForResult(manager.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+            } catch (e: Exception) {
+                pendingHostStart = null
+                hostEngine.onProjectionResult(RESULT_CANCELED, null)
+                note("被控：打不开屏幕录制授权（${e.message}）")
+            }
+            return
+        }
+
+        hostEngine.start(port, codeText, hostMediaCameraAllowed(), hostMediaMicAllowed())
+        note("被控：开始监听端口 $port")
+    }
+
+    private fun hostMediaCameraAllowed(): Boolean =
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(MediaConsent.KEY_CAMERA, MediaConsent.default())
+
+    private fun hostMediaMicAllowed(): Boolean =
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(MediaConsent.KEY_MICROPHONE, MediaConsent.default())
+
+    /** 按状态机重画被控页：状态行、端口/配对码、指纹、按钮、缺权限/缺能力的说明。 */
+    /** 底部状态条里的被控一句话（短，不挤掉版本号）。 */
+    private fun hostStatusShort(): String {
+        if (!::hostEngine.isInitialized) return "被控：未开启"
+        return when (hostEngine.snapshot().state) {
+            HostUiController.State.WAITING -> "被控：等待连接"
+            HostUiController.State.CONTROLLING -> "被控中"
+            HostUiController.State.CONSENT -> "被控：等授权"
+            HostUiController.State.STOPPING -> "被控：正在断开"
+            HostUiController.State.IDLE -> "被控：未开启"
+        }
+    }
+
+    private fun renderControlled() {
+        if (!::controlledStatusLine.isInitialized ||
+            !::controlledStartButton.isInitialized ||
+            !::controlledSessionHint.isInitialized ||
+            !::controlledNotificationAction.isInitialized
+        ) {
+            return
+        }
+        val snapshot = hostEngine.snapshot()
+        controlledStatusLine.text = "状态：" + HostTexts.status(snapshot)
+
+        // 断开即失效：下一次「允许被控」必须是**新**配对码，否则旧码在用户以为已断开之后
+        // 仍然能开门（这是"授权只在本机、本进程生命周期内有效"的执行点）。
+        if (renderedHostState != null &&
+            renderedHostState != HostUiController.State.IDLE &&
+            snapshot.state == HostUiController.State.IDLE
+        ) {
+            controlledPairCodeInput.setText(HostPairCode.generate())
+        }
+        renderedHostState = snapshot.state
+
+        val locked = snapshot.state != HostUiController.State.IDLE
+        controlledPortInput.isEnabled = !locked
+        controlledPairCodeInput.isEnabled = !locked
+        snapshot.activePairCode?.let { active ->
+            if (controlledPairCodeInput.text?.toString() != active) {
+                controlledPairCodeInput.setText(active)
+            }
+        }
+        if (!locked && controlledPairCodeInput.text.isNullOrBlank()) {
+            controlledPairCodeInput.setText(HostPairCode.generate())
+        }
+        controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty {
+            "读取中…（首次启动会生成一张自签证书）"
+        }
+
+        controlledStartButton.text = HostTexts.buttonLabel(snapshot)
+        controlledStartButton.isEnabled = hostButtonEnabled()
+        controlledStartButton.alpha = if (controlledStartButton.isEnabled) 1f else 0.5f
+
+        // 直接模式的"按钮为什么灰"：与启动闸门同一句话，不另写一套。
+        if (controlledMode == ConnectScreen.Mode.DIRECT) {
+            val reason = if (snapshot.state == HostUiController.State.IDLE) {
+                HostUiController.startBlock(
+                    controlledPairCodeInput.text?.toString().orEmpty(),
+                    controlledPortInput.text?.toString().orEmpty(),
+                )
+            } else {
+                snapshot.failure
+            }
+            controlledNotice.text = reason ?: ""
+            controlledNotice.visibility = if (reason == null) View.GONE else View.VISIBLE
+        }
+
+        controlledSessionHint.text = buildString {
+            hostEngine.inputUnavailableReason()?.let { append("输入：").append(it).append("\n") }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                append("通知权限未开：断开入口只在 App 内可见（通知栏没有「点按断开」）。")
+            }
+        }.trim()
+        controlledSessionHint.visibility =
+            if (controlledSessionHint.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun hostButtonEnabled(): Boolean {
+        if (controlledMode == ConnectScreen.Mode.SIGNALING) return false
+        val snapshot = hostEngine.snapshot()
+        return when (snapshot.state) {
+            HostUiController.State.IDLE ->
+                HostUiController.startBlock(
+                    controlledPairCodeInput.text?.toString().orEmpty(),
+                    controlledPortInput.text?.toString().orEmpty(),
+                ) == null
+            HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> true
+            else -> false
+        }
     }
 
     /**
@@ -1968,6 +2175,19 @@ class MainActivity : Activity() {
     private lateinit var controlledDirectGroup: LinearLayout
     private lateinit var controlledSignalingGroup: LinearLayout
     private lateinit var controlledStartButton: TextView
+    private lateinit var controlledPortInput: EditText
+    private lateinit var controlledPairCodeInput: EditText
+    private lateinit var controlledFingerprint: TextView
+    private lateinit var controlledSessionHint: TextView
+    /** 通知权限被拒时的唯一出路：直接打开本应用的通知设置页。 */
+    private lateinit var controlledNotificationAction: TextView
+
+    /** 被控端的进程级编排（Keystore 身份、前台服务、会话、状态机）。 */
+    private lateinit var hostEngine: HostEngine
+    /** 等 MediaProjection 系统对话框返回后要继续的启动参数（端口 + 配对码）。 */
+    private var pendingHostStart: Pair<Int, String>? = null
+    /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
+    private var renderedHostState: HostUiController.State? = null
     private lateinit var sessionPinStatus: TextView
     private lateinit var serverDropdown: DropdownPicker
     /** 设置页「设备信息」卡：设备 ID / 指纹两行可复制 + 一行身份状态。 */
@@ -2007,9 +2227,6 @@ class MainActivity : Activity() {
             "—"
         }
     }
-
-    /** 被控端在本端的事实（`Capability.ANDROID.controlled*` 都是 false）。 */
-    private val controlledSupportLine: String = "被控端未实现"
 
     /**
      * 工具条按钮：小字号、等分宽度、透明底。
@@ -3293,6 +3510,23 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            val pending = pendingHostStart
+            pendingHostStart = null
+            if (!hostEngine.onProjectionResult(resultCode, data)) {
+                note("被控：没有获得屏幕录制授权，未启动")
+                return
+            }
+            if (pending != null) {
+                hostEngine.start(
+                    pending.first,
+                    pending.second,
+                    hostMediaCameraAllowed(),
+                    hostMediaMicAllowed(),
+                )
+            }
+            return
+        }
         if (requestCode != REQ_PICK_FILE) return
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return
@@ -4482,6 +4716,9 @@ class MainActivity : Activity() {
 
         /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
         const val REQ_PICK_FILE = 0x4A21
+
+        /// 屏幕录制授权（被控端；MediaProjection 的系统对话框）。
+        const val REQ_MEDIA_PROJECTION = 0x4A22
 
         // 1 秒一次：读数要「现在」的值，比这更快只是在刷屏（没有帧时也不会更新，因为
         // 帧率本来就来自帧）。
@@ -8326,6 +8563,9 @@ class MainActivity : Activity() {
         // 回到前台：会话还活着就重绘（Surface 可能已被系统回收），已经死了就补报断线原因 ——
         // 断线发生在后台时界面没人看，那条通知只能在这里补上。
         applyEffects(lifecycle.appForegrounded())
+        // 被控端可能是在后台被通知栏「点按断开」停掉的：回到前台必须重画一次被控页，
+        // 否则用户看到的还是「被控中」而端口早已关闭。
+        if (::hostEngine.isInitialized) renderControlled()
     }
 
     override fun onStop() {
@@ -8347,6 +8587,8 @@ class MainActivity : Activity() {
             releaseMouseButtons("destroy")
             closeSessionResources()
         }
+        // 引擎是进程级的；Activity 销毁时必须摘掉回调，否则它握着已经销毁的 View。
+        if (::hostEngine.isInitialized) hostEngine.onChanged = null
         decoderSlot.release()
         videoDiagHandler.removeCallbacks(videoDiagTick)
         inputExecutor.shutdownNow()
@@ -8423,16 +8665,20 @@ class MainActivity : Activity() {
                 ConnectScreen.Capability.ANDROID,
             )
             controlledSegmented.select(if (controlledMode == ConnectScreen.Mode.DIRECT) 0 else 1)
-            controlledNotice.text = controlledPlan.notice ?: ""
-            controlledNotice.visibility =
-                if (controlledPlan.notice == null) View.GONE else View.VISIBLE
             controlledDirectGroup.visibility =
                 if (controlledMode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
             controlledSignalingGroup.visibility =
                 if (controlledMode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
-            controlledStartButton.text = controlledPlan.primaryLabel
-            // 本端被控端未实现：这一颗永远不可点，文案也直说（不画能按的假入口）。
-            controlledStartButton.isEnabled = false
+            if (controlledMode == ConnectScreen.Mode.SIGNALING) {
+                // 信令被控由 NYCD-193 交付；这一版只有直连，所以这一页如实说"不支持"。
+                controlledNotice.text = controlledPlan.notice ?: ""
+                controlledNotice.visibility =
+                    if (controlledPlan.notice == null) View.GONE else View.VISIBLE
+                controlledStartButton.text = controlledPlan.primaryLabel
+                controlledStartButton.isEnabled = false
+            }
+            // 直连这一条的文案/可用性由状态机给（renderControlled 是唯一出口）。
+            renderControlled()
         }
         // 详情里的会话 pin 状态、设置页的当前值都从同一份状态推：切页时一起刷，不留旧字。
         refreshSettings()
@@ -8461,12 +8707,19 @@ class MainActivity : Activity() {
             statusLeft.text = phase.label
             statusLeft.setTextColor(toneColor(tone))
         }
-        if (::statusMiddle.isInitialized) statusMiddle.text = controlledSupportLine
+        if (::statusMiddle.isInitialized) statusMiddle.text = hostStatusShort()
         if (::statusRight.isInitialized) statusRight.text = appVersion
         if (::topBadge.isInitialized) topBadge.show(AppShell.badgeLabel(phase), tone)
         if (::controllerBadge.isInitialized) controllerBadge.show(AppShell.badgeLabel(phase), tone)
         if (::controlledBadge.isInitialized) {
-            controlledBadge.show("未实现", AppShell.Tone.NEUTRAL)
+            val snapshot = if (::hostEngine.isInitialized) hostEngine.snapshot() else null
+            val (label, badgeTone) = when (snapshot?.state) {
+                HostUiController.State.WAITING -> "等待连接" to AppShell.Tone.PRIMARY
+                HostUiController.State.CONTROLLING -> "被控中" to AppShell.Tone.SUCCESS
+                HostUiController.State.STOPPING -> "正在断开" to AppShell.Tone.PRIMARY
+                else -> "未开启" to AppShell.Tone.NEUTRAL
+            }
+            controlledBadge.show(label, badgeTone)
         }
     }
 
