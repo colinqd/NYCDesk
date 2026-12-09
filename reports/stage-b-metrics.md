@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 214 | 34618 |
-| `apps/desktop_ui/lib` | 80 | 23670 |
-| `server/signaling/internal` | 101 | 20445 |
+| `native/common` | 214 | 34615 |
+| `apps/desktop_ui/lib` | 80 | 23665 |
+| `server/signaling/internal` | 101 | 20430 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 7 | 1219 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 72 | 8804 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 74 | 9345 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**88995** 行。
+共享合计：**89513** 行。
 
 ### 1.2 平台适配层代码
 
@@ -25,23 +25,23 @@
 |---|---|---|
 | `native/win_media` | 64 | 15047 |
 | `native/linux_media` | 50 | 7341 |
-| `apps/android/app/src/main` | 64 | 12964 |
+| `apps/android/app/src/main` | 82 | 14703 |
 
-平台合计：**35352** 行。
+平台合计：**37091** 行。
 
-**复用率 = 88995 / (88995 + 35352) = 71.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 89513 / (89513 + 37091) = 70.7%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 35352，分母可区分。
+> 判定依据：平台层 LOC = 37091，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：21671 / 1463355，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 21950 / 余量 279，input_digest `07d89e86a8bd`。
+重复 token：22054 / 1492712，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 22391 / 余量 337，input_digest `71e04e3fa6e0`。
 
-诊断口径（额外纳入 Python 工具链）：27661 / 1568732 token，**1.76%**。
+诊断口径（额外纳入 Python 工具链）：28044 / 1598089 token，**1.75%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
-- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.76%。
+- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.75%。
 - Stage B（本阶段门禁从「扫不到文件」变成「扫 45 个文件」后暴露的真实重复，全部按消除重复处理、没有放宽阈值）：
   1. `cmd/signaling-{windows,linux}/main.go` 逐行同构（184 token）→ flag 与生命周期收进 `internal/app/launch.go` 的 `Main`，两个入口各剩 10 行；
   2. `internal/app` 集成测试与 `test/e2e` 各自抄了一份「起服务/连接/收发/解析」夹具（354 token）→ 抽出 `test/harness`（单文件、只被 _test.go 引用）；
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 214 | 34618 | 共享 |
-| `apps/desktop_ui/lib` | 80 | 23670 | 共享 |
-| `server/signaling/internal` | 101 | 20445 | 共享 |
+| `native/common` | 214 | 34615 | 共享 |
+| `apps/desktop_ui/lib` | 80 | 23665 | 共享 |
+| `server/signaling/internal` | 101 | 20430 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 7 | 1219 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 72 | 8804 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 74 | 9345 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 64 | 15047 | 平台 |
 | `native/linux_media` | 50 | 7341 | 平台 |
-| `apps/android/app/src/main` | 64 | 12964 | 平台 |
+| `apps/android/app/src/main` | 82 | 14703 | 平台 |
 | `protocol` | 10 | 3194 | 工具/文档（不计入复用率） |
 | `tools` | 94 | 17258 | 工具/文档（不计入复用率） |
-| `tests` | 173 | 28920 | 工具/文档（不计入复用率） |
+| `tests` | 173 | 28914 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15100 行 → PASS。
@@ -83,10 +83,10 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 71.6% | ≥ 60% | PASS |
+| 复用率 | 70.7% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
-| 重复率（含 Python 工具链，诊断） | 1.76% | — | 观测项 |
-| 平台目录 LOC | 35352 | ≤ 15100 | PASS |
+| 重复率（含 Python 工具链，诊断） | 1.75% | — | 观测项 |
+| 平台目录 LOC | 37091 | ≤ 15100 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 

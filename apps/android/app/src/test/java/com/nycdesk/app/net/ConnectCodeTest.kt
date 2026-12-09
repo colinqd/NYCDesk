@@ -9,8 +9,9 @@ import org.junit.Test
 /**
  * 「一个输入框」的解析（方案 §2 三种形式 × §3 规范化）。
  *
- * 夹具用的是**方案里公布的共享向量**（ABCD-1234 / abcd1234 / ABCD 1234 / 123695 通过；
- * abc1234 与 ABCD123 拒绝），不是这里另编的数据：三端判定要一致，向量就必须是同一份。
+ * 受理判据与宿主/服务端/桌面设置页是**同一条**（用户 2026-12-09 定）：规范化后长度 ≥ 6、
+ * 字符不限。夹具取自 tests/fixtures/paircode_vectors.json 的同一批向量 —— 三端判定要一致，
+ * 向量就必须是同一份。
  */
 class ConnectCodeTest {
 
@@ -27,18 +28,29 @@ class ConnectCodeTest {
 
     @Test
     fun validVectors_pass() {
-        // Captain 2026-12-03 定的共享向量：生成侧用 31 字符集，解析侧接受 A-Z0-9、长度 6 或 8。
-        for (raw in listOf("ABCD-1234", "abcd1234", "ABCD 1234", "123695", "ABCD2345")) {
+        // 共享向量里合法的那些：6 位、7 位、8 位、9 位、带特殊字符，都必须受理。
+        for (raw in listOf(
+            "ABCD-1234", "abcd1234", "ABCD 1234", "123695", "ABCD2345",
+            "abc1234", "ABCD123", "ABCD12345", "ABCD_1234", "abc!@#123", "a b c d e f",
+        )) {
             assertEquals("规范化后应当合法：$raw", true, ConnectCode.isValid(ConnectCode.normalize(raw)))
         }
     }
 
     @Test
     fun invalidVectors_areRejected() {
-        // 长度 7 / 长度 9 / 下划线不是分隔符（规范化后留下非法字符）/ 空串。
-        for (raw in listOf("abc1234", "ABCD123", "ABCD-12345", "ABCD_1234", "")) {
+        // 反例只剩「不够长」：5 位及以下（空格与连字符不计入）。
+        for (raw in listOf("12345", "ab-12", "a-b-c-d", "     -  ", "")) {
             assertFalse("必须拒绝：$raw", ConnectCode.isValid(ConnectCode.normalize(raw)))
         }
+    }
+
+    @Test
+    fun specialCharacters_areKeptAndCaseStillFolded() {
+        // 用户 2026-12-09：字母、数字、特殊字符都收。空格与连字符仍不计入（抄写容错）。
+        assertEquals("ABC!@#123", ConnectCode.normalize("abc!@#123"))
+        assertEquals("ABCD1234", ConnectCode.normalize("AB-CD 1234"))
+        assertTrue(ConnectCode.isValid("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
     }
 
     @Test
@@ -92,8 +104,10 @@ class ConnectCodeTest {
         assertFails("缺端口") { ConnectCode.parse("ABCD1234@nyc.example.com") }
         assertFails("端口越界") { ConnectCode.parse("ABCD1234@nyc.example.com:70000") }
         assertFails("端口不是数字") { ConnectCode.parse("ABCD1234@nyc.example.com:https") }
-        assertFails("码里含非字母数字字符") { ConnectCode.parse("ABCD123!") }
-        assertFails("码过长") { ConnectCode.parse("ABCD12345") }
+        assertFails("码太短") { ConnectCode.parse("ABCD1@nyc.example.com:9443") }
+        // 特殊字符与更长的码现在都合法：@ 按**最后一个**分隔，码里的 @ 不再被当成两个分隔符。
+        assertEquals("ABCD123!", ConnectCode.parse("abcd123!@nyc.example.com:9443").code)
+        assertEquals("ABCD12345", ConnectCode.parse("ABCD12345").code)
     }
 
     @Test

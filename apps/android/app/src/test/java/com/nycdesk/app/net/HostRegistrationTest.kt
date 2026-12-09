@@ -65,7 +65,8 @@ class HostRegistrationTest {
     @Test
     fun `配对码格式不对同步拒绝`() {
         val harness = Harness()
-        harness.start(hostRequest(pairCode = "abc1234"))
+        // 2026-12-09 起受理只判「≥ 6 位、字符不限」，所以反例换成不够长的码。
+        harness.start(hostRequest(pairCode = "abc12"))
 
         val refused = harness.states.all.last() as HostRegistration.State.Refused
         assertEquals("PAIR_CODE_INVALID", refused.code)

@@ -31,9 +31,8 @@ func (failingReader) Read([]byte) (int, error) { return 0, errors.New("随机源
 // 是必然的，但"怎么规范化"只能有一个来源。
 type pairCodeFixture struct {
 	GenerationAlphabet string `json:"generation_alphabet"`
-	AcceptChars        string `json:"accept_chars"`
 	NewLength          int    `json:"new_length"`
-	ShortLength        int    `json:"short_length"`
+	MinLength          int    `json:"min_length"`
 	Vectors      []struct {
 		Input      string `json:"input"`
 		Normalized string `json:"normalized"`
@@ -97,12 +96,9 @@ func TestPairCodeVectorsMatchSharedFixture(t *testing.T) {
 	if fixture.GenerationAlphabet != PairCodeAlphabet {
 		t.Fatalf("生成字符表漂移：共享文件 %q，Go 侧 %q", fixture.GenerationAlphabet, PairCodeAlphabet)
 	}
-	if fixture.AcceptChars != PairCodeAcceptedChars {
-		t.Fatalf("受理字符表漂移：共享文件 %q，Go 侧 %q", fixture.AcceptChars, PairCodeAcceptedChars)
-	}
-	if fixture.NewLength != PairCodeLength || fixture.ShortLength != PairCodeShortLength {
-		t.Fatalf("长度漂移：共享文件 new=%d short=%d，Go 侧 %d/%d",
-			fixture.NewLength, fixture.ShortLength, PairCodeLength, PairCodeShortLength)
+	if fixture.NewLength != PairCodeLength || fixture.MinLength != PairCodeMinLength {
+		t.Fatalf("长度漂移：共享文件 new=%d min=%d，Go 侧 %d/%d",
+			fixture.NewLength, fixture.MinLength, PairCodeLength, PairCodeMinLength)
 	}
 	// 向量被删空时上面几条仍然全绿 —— 那种"契约文件还在、契约没了"的状态必须红。
 	if len(fixture.Vectors) < 20 {
@@ -151,26 +147,23 @@ func TestPairCodeGenerationAlphabetIs31EasyToCopy(t *testing.T) {
 //
 // 反例（受理侧沿用生成侧的 31 个字符）下，用户打一个含 0/O/I/L 的码就会被判"格式不合法"，
 // 而 Android 的解析层是放行的 —— 那正是"我打的就是它，却连不上"。
-func TestPairCodeAcceptanceIsAlnum36(t *testing.T) {
-	const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	if PairCodeAcceptedChars != alnum {
-		t.Fatalf("受理字符表应是 A-Z + 0-9（36 个），实际 %q", PairCodeAcceptedChars)
-	}
-	for _, character := range alnum {
-		eight := strings.Repeat(string(character), PairCodeLength)
-		if got, ok := NormalizePairCode(eight); !ok || string(got) != eight {
-			t.Fatalf("受理侧必须接受 %q，实际 (%q, %v)", eight, got, ok)
-		}
-		six := strings.Repeat(string(character), PairCodeShortLength)
-		if got, ok := NormalizePairCode(six); !ok || string(got) != six {
-			t.Fatalf("受理侧必须接受 6 位的 %q，实际 (%q, %v)", six, got, ok)
+func TestPairCodeAcceptanceIsAnyCharsAtLeastSix(t *testing.T) {
+	for _, good := range []string{"ABCDEF", "ABCD1234", "ABC1234", "ABCD12345", "ABCD_1234",
+		"ABCD.1234", "abc!@#123", "a b c d e f", "abcdefghijklmnop"} {
+		if _, ok := NormalizePairCode(good); !ok {
+			t.Fatalf("合法输入 %q 被拒", good)
 		}
 	}
-	// 长度之外的东西一律拒：这里只留真正的反例（长度不对、字符不在 A-Z0-9）。
-	for _, bad := range []string{"ABCD_1234", "ABCD.1234", "ABC1234", "12345", "ABCD12345", "ABCD 1234!"} {
+	for _, bad := range []string{"12345", "ab-12", "a-b-c-d", "     -  ", ""} {
 		if got, ok := NormalizePairCode(bad); ok {
 			t.Fatalf("非法输入 %q 被受理成 %q", bad, got)
 		}
+	}
+	if got, _ := NormalizePairCode("abc!@#123"); string(got) != "ABC!@#123" {
+		t.Fatalf("特殊字符应原样保留（小写转大写），实际 %q", got)
+	}
+	if got, _ := NormalizePairCode("AB-CD 1234"); string(got) != "ABCD1234" {
+		t.Fatalf("空格与连字符仍应折叠，实际 %q", got)
 	}
 }
 
@@ -185,9 +178,6 @@ func TestEveryGeneratableCodeIsAccepted(t *testing.T) {
 		t.Fatal("共享向量缺少 generation_alphabet")
 	}
 	for _, character := range fixture.GenerationAlphabet {
-		if !strings.ContainsRune(PairCodeAcceptedChars, character) {
-			t.Fatalf("生成字符 %q 不在受理字符表里：Android 能生成、宿主会拒", string(character))
-		}
 		code := strings.Repeat(string(character), PairCodeLength)
 		if got, ok := NormalizePairCode(code); !ok || string(got) != code {
 			t.Fatalf("可生成的码 %q 被宿主判成非法", code)
@@ -318,9 +308,9 @@ func TestRegisterRejectsMalformedCodeWithoutLeavingState(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	ctx := context.Background()
 
-	// 注意 ABCDO234 / 12345A 这类**现在是合法的**（受理侧 36 字符、长度 6/8），
-	// 所以这里的反例只能是长度不对或字符不在 A-Z0-9 的输入。
-	for _, raw := range []string{" ", "abc1234", "ABCD123", "ABCD_1234", "12345", "ABCD12345"} {
+	// 注意 ABCDO234 / abc!@#123 这类**现在是合法的**（受理侧字符不限、长度 ≥ 6），
+	// 所以这里的反例只能是长度不够的输入。
+	for _, raw := range []string{" ", "12345", "ab-12", "a-b-c-d"} {
 		expectRegisterRejected(t, reg, "dev-bad", PairCode(raw), string(protocol.ErrorPairCodeInvalid))
 	}
 	// 同一台设备紧接着用一个合法码注册必须成功：被拒的那几次不能占着 device_id。

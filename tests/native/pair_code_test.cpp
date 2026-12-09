@@ -130,20 +130,17 @@ TEST(pair_code_constants_match_shared_fixture) {
     return;
   }
 
-  // 两张表分开对账：生成侧（31 个）与受理侧（36 个）不是同一件事，漂任何一张都要红。
+  // 生成侧（31 个字母表）与受理侧（最小长度、字符不限）不是同一件事，漂任何一张都要红。
   std::string generation_alphabet;
-  std::string accept_chars;
   CHECK(ReadString(document, "generation_alphabet", &generation_alphabet));
-  CHECK(ReadString(document, "accept_chars", &accept_chars));
   CHECK(generation_alphabet == std::string(nycdesk::kPairCodeAlphabet));
-  CHECK(accept_chars == std::string(nycdesk::kPairCodeAcceptedChars));
 
   std::int64_t new_length = 0;
-  std::int64_t short_length = 0;
+  std::int64_t min_length = 0;
   CHECK(ReadInt(document, "new_length", &new_length));
-  CHECK(ReadInt(document, "short_length", &short_length));
+  CHECK(ReadInt(document, "min_length", &min_length));
   CHECK(new_length == static_cast<std::int64_t>(nycdesk::kPairCodeLength));
-  CHECK(short_length == static_cast<std::int64_t>(nycdesk::kPairCodeShortLength));
+  CHECK(min_length == static_cast<std::int64_t>(nycdesk::kPairCodeMinLength));
 
   const nycdesk::json::Value* vectors = document.Find("vectors");
   CHECK(vectors != nullptr && vectors->type() == nycdesk::json::Type::Array);
@@ -188,28 +185,28 @@ TEST(pair_code_generation_alphabet_is_31_easy_to_copy) {
   }
 }
 
-TEST(pair_code_acceptance_is_alnum36) {
-  // **受理**那一侧：A-Z 与 0-9 全部 36 个字符、长度 6 或 8。受理侧沿用生成侧的 31 个字符时，
-  // 用户打一个含 0/O/I/L 的码就会被判"格式不合法"，而 Android 解析层是放行的。
-  CHECK(std::string(nycdesk::kPairCodeAcceptedChars) == "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
-  const std::string alnum(nycdesk::kPairCodeAcceptedChars);
-  for (const char character : alnum) {
-    const std::string eight(nycdesk::kPairCodeLength, character);
-    const std::string six(nycdesk::kPairCodeShortLength, character);
-    CHECK(NormalizePairCode(eight) == eight);
-    CHECK(NormalizePairCode(six) == six);
+TEST(pair_code_acceptance_is_any_chars_at_least_six) {
+  // **受理**那一侧（用户 2026-12-09 定）：长度 ≥ 6、字符不限。
+  //
+  // 改前是「必须 6 或 8 位、只收 A-Z0-9」，而桌面设置页只收 `^[0-9]{6}$` —— 三种要求互相矛盾，
+  // 用户设的码能不能用取决于从哪条路设的。这一条钉住「只有一个要求：够长」。
+  for (const char* good : {"ABCDEF", "ABCD1234", "ABC1234", "ABCD12345", "ABCD_1234",
+                           "ABCD.1234", "abc!@#123", "a b c d e f", "abcdefghijklmnop"}) {
+    CHECK(!NormalizePairCode(good).empty());
   }
-  // 长度之外的东西一律拒 —— 只留真正的反例（长度不对、字符不在 A-Z0-9）。
-  for (const char* bad : {"ABCD_1234", "ABCD.1234", "ABC1234", "12345", "ABCD12345"}) {
+  // 反例只剩长度：5 个及以下（空格与连字符不计入）。
+  for (const char* bad : {"12345", "ab-12", "a-b-c-d", "     -  ", ""}) {
     CHECK(NormalizePairCode(bad).empty());
   }
+  // 大小写与分隔符仍然折叠（抄写容错），其余字符原样保留。
+  CHECK(NormalizePairCode("abc!@#123") == "ABC!@#123");
+  CHECK(NormalizePairCode("AB-CD 1234") == "ABCD1234");
 }
 
 TEST(pair_code_every_generatable_code_is_accepted) {
-  // 「Android 能生成的码，宿主一定受理」的一对一断言：生成字符集 ⊆ 受理字符集，长度已对齐，
-  // 所以对**任意**可生成的码成立（不是抽样）。逐字符验证是为了让红点落在具体字符上。
+  // 「Android 能生成的码，宿主一定受理」的一对一断言：生成长度 8 ≥ 受理下限 6，
+  // 且受理不再限字符，所以对**任意**可生成的码成立（不是抽样）。
   for (const char character : nycdesk::kPairCodeAlphabet) {
-    CHECK(std::string(nycdesk::kPairCodeAcceptedChars).find(character) != std::string::npos);
     const std::string eight(nycdesk::kPairCodeLength, character);
     CHECK(NormalizePairCode(eight) == eight);
   }
@@ -245,7 +242,9 @@ TEST(pair_code_srp_still_rejects_a_different_code) {
 TEST(pair_code_srp_refuses_input_that_is_not_a_code) {
   // 给的不是码时必须在握手之前就拒（ProtocolError），不能降级成"用一个奇怪的串当口令"：
   // 那会让"码打错了"与"码的格式不对"在日志里变成同一件事。
-  const SrpSession invalid = RunSrpSession("abc1234", "abc1234");
+  //
+  // 2026-12-09 起反例只剩「不够长」：abc1234（7 位）现在是合法码，所以这里换成 5 位。
+  const SrpSession invalid = RunSrpSession("abc12", "abc12");
   CHECK(invalid.host_outcome == nycdesk::session::SrpOutcome::ProtocolError);
   CHECK(invalid.client_outcome == nycdesk::session::SrpOutcome::ProtocolError);
 }
