@@ -64,7 +64,7 @@ Xvfb 里 `import`/`xwd` 抓到的窗口是应用 UI，抓图通道证不了上�
 | `python tools/ci/runall.py --selftest` | **44/44 DETECTED -> OK** |
 | dup | ratio **0.01444**、cap **21589**、**headroom 806**；`input_digest=630a7d3d018a`（基线 `4a68cf852f87`，digest 变了所以 ratchet 判 stale、不报警） |
 | Flutter Windows `flutter test -j 1` | **793 通过 / 2 跳过**（与基线一致） |
-| Flutter Linux（WSL2）`flutter test -j 1` | 见本轮日志（基线 789/2，只升不降） |
+| Flutter Linux（WSL2）`flutter test -j 1` | **793 通过 / 2 跳过**（与 Windows 同数；基线 789/2，只升不降） |
 | 原生 Windows 构建 | `bash tools/build/build_win_media.sh` → 237/237、**0 告警**（`/W4 /WX`），产出 host/client/ffi |
 
 ## 5. 三问
