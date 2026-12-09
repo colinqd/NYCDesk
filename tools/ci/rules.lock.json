@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9b33b57b2259d120",
-          "value": 22333,
-          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
+          "digest": "c615430ef56c829e",
+          "value": 22337,
+          "why": "NYCD-191 被控端模拟机修复合并后重签 dup 基线"
         },
         "abs_headroom": {
-          "digest": "9b15fed64ef16980",
-          "value": 371,
-          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
+          "digest": "de5872c6bb4494ce",
+          "value": 375,
+          "why": "NYCD-191 被控端模拟机修复合并后重签 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2429493e6854ad0f",
-          "value": "f6c07160259d5f3fb2192dde2c8372bd23613ec36a4806d70023ac0030db9c39",
-          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
+          "digest": "f45fdadf356c40dc",
+          "value": "ee175b99a103dc7e7105e89bed3a84be7483731b16cb3a93e3fdca317f8da85a",
+          "why": "NYCD-191 被控端模拟机修复合并后重签 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6ae7236812563ec3",
-          "value": 1488840,
-          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
+          "digest": "d69e2603bc0c7ba1",
+          "value": 1489151,
+          "why": "NYCD-191 被控端模拟机修复合并后重签 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
