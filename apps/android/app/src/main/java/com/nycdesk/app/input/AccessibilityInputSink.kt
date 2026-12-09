@@ -8,12 +8,10 @@ import android.graphics.Path
 import android.os.Bundle
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
+import com.nycdesk.app.net.host.InputSink
 
 /**
- * 被控端的注入实现：`InputSink`（thread 191 定义于 `net/host/InputSink.kt`）。
- *
- * 191 落地接口文件后，把类头改成 `class AccessibilityInputSink(...) : InputSink` 即可，
- * 方法签名与规格逐字一致，**不需要改实现**。接口没落地之前按规格原样提供同名方法。
+ * 被控端的注入实现：[InputSink]（由会话宿主 `net/host/` 定义，见 `HostInput.kt` 的单位口径）。
  *
  * 分工：
  *   - 决策与合并（按帧、清场、按键翻译）在 [InjectionEngine]，JVM 可测；
@@ -34,7 +32,7 @@ class AccessibilityInputSink(
     private val service: () -> NycdeskAccessibilityService? = { NycdeskAccessibilityService.connected },
     private val display: (AccessibilityService) -> ScreenGeometry.Bounds = { AndroidDisplay.currentBounds(it) },
     output: InjectionEngine.Output? = null,
-) {
+) : InputSink {
 
     private val output: InjectionEngine.Output = output ?: AndroidOutput(service)
     private val engine = InjectionEngine(
@@ -47,30 +45,30 @@ class AccessibilityInputSink(
     )
 
     /** 无障碍服务是否连着（`dispatchGesture` 只有在这个前提下才可能成功）。 */
-    fun isReady(): Boolean = engine.isReady()
+    override fun isReady(): Boolean = engine.isReady()
 
     /** 不可用原因；可用时为 null。文案可直接显示给用户。 */
-    fun notReadyReason(): String? = engine.notReadyReason()
+    override fun notReadyReason(): String? = engine.notReadyReason()
 
     /**
      * `deltaX`/`deltaY` 是协议 `dx`/`dy`（相对位移）。触屏注入只认绝对坐标，所以这里刻意不用它们：
      * 用相对位移去挪一个不存在的光标，只会让点击落在上一次的位置。滚轮另有 [onWheel]。
      */
     @Suppress("UNUSED_PARAMETER")
-    fun onPointer(action: Int, x: Float, y: Float, button: Int, deltaX: Float, deltaY: Float) {
+    override fun onPointer(action: Int, x: Float, y: Float, button: Int, deltaX: Float, deltaY: Float) {
         engine.onPointer(action, x, y, button)
     }
 
-    fun onKey(action: Int, keysym: Int, text: String?) {
+    override fun onKey(action: Int, keysym: Int, text: String?) {
         engine.onKey(action, keysym, text)
     }
 
-    fun onWheel(deltaX: Int, deltaY: Int) {
+    override fun onWheel(deltaX: Int, deltaY: Int) {
         engine.onWheel(deltaX, deltaY)
     }
 
     /** 断开被控时必须调用；见 [InjectionEngine.releaseAll]。 */
-    fun releaseAll() {
+    override fun releaseAll() {
         engine.releaseAll()
     }
 
