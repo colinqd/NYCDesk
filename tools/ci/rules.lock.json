@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f80769d6037219c0",
-          "value": 22351,
-          "why": "NYCD-197 合并后重签 dup 基线"
+          "digest": "142e3d919ff30444",
+          "value": 22402,
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "abs_headroom": {
-          "digest": "b98880883fd8d975",
-          "value": 389,
-          "why": "NYCD-197 合并后重签 dup 基线"
+          "digest": "06b2d82840e43ed8",
+          "value": 348,
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "137b156629fccd08",
-          "value": 21962,
-          "why": "NYCD-191 收尾批合并后 dup 基线随代码变化重签"
+          "digest": "476d2c8a91fac113",
+          "value": 22054,
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "files": {
-          "digest": "b910260d6ccd1fed",
-          "value": 1057,
-          "why": "NYCD-197 合并后重签 dup 基线"
+          "digest": "5d9e09b09389f1e4",
+          "value": 1061,
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d1f767c1a1a94b92",
-          "value": "dd2cfc2f21ceecc5d660295ff1a46a0c941b44e5847c4131349db36161db564c",
-          "why": "NYCD-197 合并后重签 dup 基线"
+          "digest": "abacf49d7d348c35",
+          "value": "db911f105b632891d89f97ebb1ee331f5ea3cfbe9d2644202041b2670eb7fabf",
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f8fc58c36c5fedb1",
-          "value": 1490048,
-          "why": "NYCD-197 合并后重签 dup 基线"
+          "digest": "72b4237fee44c3e4",
+          "value": 1493462,
+          "why": "NYCD-198 合并后重签 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
