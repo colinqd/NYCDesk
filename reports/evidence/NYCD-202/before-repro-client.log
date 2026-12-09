@@ -1,0 +1,8 @@
+== BEFORE FIX：首连（等价于用户点确认框，delay 1500ms）
+before-first probe=ok pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd probe_ms=229
+before-first session=ok delay_ms=1500 session_ms=30
+== BEFORE FIX：已信任再连（无确认框，delay 0ms）
+before-second probe=ok pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd probe_ms=243
+before-second session=FAIL delay_ms=0 session_ms=2 java.net.ConnectException: Connection refused: no further information
+before-third probe=ok pin=bf1632dc032882ee485e0a4c82e66c08c427bc3d257a8d6d06b7fee826da0fcd probe_ms=327
+before-third session=FAIL delay_ms=0 session_ms=4 java.net.ConnectException: Connection refused: no further information

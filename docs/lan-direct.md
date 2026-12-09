@@ -157,4 +157,4 @@ auth mode=srp
 | 「被控端 2 秒内没有应答」 | PC 是否还在等待连接；是否有另一台设备正连着 | 单会话被占用 / 被控端已退出 / 不在同一 WiFi |
 | 面板写「中继」 | `path plan` 行与 `SessionPath.fallbackLine` | 同网段判定失败（本机网卡/前缀不对），或直连真的不通 |
 | 有画面但一直黑 | 占位里的 `收帧 / 首帧 / 解码器` 与 `first_frame=none` 行 | 没收到 IDR（解码器/丢帧），不是网络 |
-| 断开后立刻重连失败 | PC 日志 `session.done` / `serve_session_end` | 旧会话还没收尾；等一秒再连，或确认宿主仍在跑 |
+| 断开后立刻重连失败 | PC 日志 `session.done` / `serve_session_end` / `session_cancelled` | NYCD-202 之前宿主在会话之间关掉监听并退避，第二条连接会「连接被拒」或被 RST（App 报 `SSLHandshakeException: connection closed`）；现在监听只开一次，正常应当立刻可连。仍失败时看 `serve_session_end` 后面还有没有 `port=`——有就说明跑的是旧宿主 |

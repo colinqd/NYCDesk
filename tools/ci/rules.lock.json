@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "83ef78326ea7d2f0",
-          "value": 22906,
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "5844797d1adfd124",
+          "value": 22930,
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "abs_headroom": {
-          "digest": "4eef24c6b8248c22",
-          "value": 562,
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "d4679c618f1af07e",
+          "value": 482,
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "cb88c9ac35ef5eee",
-          "value": 22344,
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "60fd88eca2575763",
+          "value": 22448,
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "files": {
-          "digest": "1090b9e9eba719a3",
-          "value": 1083,
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "9fbb55aa1ca6da90",
+          "value": 1084,
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "69882e54e4e98850",
-          "value": "e4409a5be8f0ff4605bf2e30cadbe19d33587797f8767a0e7012e326897fd8a7",
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "4167d76125cc026a",
+          "value": "6583bd77ecaedb6e2c47b7d9febbccb2a446c7db22a0d7f98e00d0c15e9f1774",
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "5ffa40f26ff50c63",
-          "value": 1527079,
-          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
+          "digest": "a44c87400d60ebd3",
+          "value": 1528691,
+          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

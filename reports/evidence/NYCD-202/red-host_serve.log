@@ -1,0 +1,6 @@
+== RED：RunHostServe 退回旧行为（每条会话自己开关监听 + 探测后 200ms 退避）==
+[ RUN      ] host_serve_listener_survives_between_sessions
+  FAIL C:/Users/DHL/.capy/worktrees/jam_01M9DXNDWM7RN7KNZ7ZQJNV8MD/repo/tests/native/host_serve_test.cpp:112 CHECK_EQ 失败: read == Status::Timeout，实际 5，期望 4
+[  FAILED  ] host_serve_listener_survives_between_sessions（1 处断言失败）
+用例 1 个，失败 1 个，断言失败 1 处
+exit=1

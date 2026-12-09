@@ -1,0 +1,7 @@
+--------- beginning of main
+12-09 18:14:27.252  6459  6612 I nycdesk : srp_ok role=client
+12-09 18:14:27.252  6459  6612 I nycdesk : direct_connected addr=127.0.0.1:47925 first_use=true identity=tofu
+12-09 18:14:27.365  6459  6459 I NycDeskMain: video decoder created for new surface
+12-09 18:14:27.536  6459  6459 I NycDeskMain: viewport_out rect=0.0000,0.0000 1.0000x1.0000 device=1080x608 scale=1.00 mode=full why=no_target
+12-09 18:14:29.356  6459  6459 W NycDeskMain: first_frame=none reason=no_output waited_ms=1991 frames=0 drop_timeout=0 drops_keyframe=0 decoder=true size=unreported request=keyframe_request
+12-09 18:14:31.385  6459  6459 W NycDeskMain: first_frame=none reason=no_output waited_ms=4020 frames=0 drop_timeout=0 drops_keyframe=0 decoder=true size=unreported request=keyframe_request
