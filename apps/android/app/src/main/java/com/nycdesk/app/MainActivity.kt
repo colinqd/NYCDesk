@@ -889,7 +889,12 @@ class MainActivity : Activity() {
             }
         }
         hostEngine.onChanged = {
-            if (::controlledStatusLine.isInitialized) renderControlled()
+            // 被控状态不只写正文：顶栏徽标、被控页标题徽标、底部状态栏都从 renderStatus 来。
+            // 只刷 renderControlled 会让「等待连接」时这三处仍停在「未开启」。
+            if (::controlledStatusLine.isInitialized) {
+                renderControlled()
+                renderStatus()
+            }
         }
         setContentView(buildRoot())
         // 先回填用户上次手填的会话 pin，再解析端点：顺序反了会让配置层的值覆盖掉手填值。
@@ -1865,6 +1870,15 @@ class MainActivity : Activity() {
 
     /** 按状态机重画被控页：状态行、端口/配对码、指纹、按钮、缺权限/缺能力的说明。 */
     /** 底部状态条里的被控一句话（短，不挤掉版本号）。 */
+    /** 被控三态的唯一文案与颜色（顶栏/标题徽标/底部状态栏共用，避免三处各写一套）。 */
+    private fun hostBadgeState(): Pair<String, AppShell.Tone> = when (hostEngine.snapshot().state) {
+        HostUiController.State.WAITING -> "等待连接" to AppShell.Tone.PRIMARY
+        HostUiController.State.CONTROLLING -> "被控中" to AppShell.Tone.SUCCESS
+        HostUiController.State.STOPPING -> "正在断开" to AppShell.Tone.PRIMARY
+        HostUiController.State.CONSENT -> "等授权" to AppShell.Tone.PRIMARY
+        HostUiController.State.IDLE -> "未开启" to AppShell.Tone.NEUTRAL
+    }
+
     private fun hostStatusShort(): String {
         if (!::hostEngine.isInitialized) return "被控：未开启"
         return when (hostEngine.snapshot().state) {
@@ -8839,6 +8853,24 @@ class MainActivity : Activity() {
 
     /** 状态区只认四个词（与三端共用的一份文案一致），颜色区分「在路上 / 好了 / 坏了」。 */
     private fun renderStatus() {
+        // 被控页只看被控状态：主控会话即使活着，这一页也不该显示「已连接」。
+        if (currentPage == AppShell.Page.CONTROLLED && ::hostEngine.isInitialized) {
+            val (label, hostTone) = hostBadgeState()
+            if (::statusText.isInitialized) {
+                statusText.text = hostStatusShort()
+                statusText.setTextColor(toneColor(hostTone))
+            }
+            if (::statusLeft.isInitialized) {
+                statusLeft.text = label
+                statusLeft.setTextColor(toneColor(hostTone))
+            }
+            if (::statusMiddle.isInitialized) statusMiddle.text = hostStatusShort()
+            if (::statusRight.isInitialized) statusRight.text = appVersion
+            if (::topBadge.isInitialized) topBadge.show(label, hostTone)
+            if (::controllerBadge.isInitialized) controllerBadge.show(label, hostTone)
+            if (::controlledBadge.isInitialized) controlledBadge.show(label, hostTone)
+            return
+        }
         val phase = when (lifecycle.phase) {
             SessionLifecycle.Phase.CONNECTING -> ConnectScreen.Phase.CONNECTING
             SessionLifecycle.Phase.LIVE -> ConnectScreen.Phase.CONNECTED

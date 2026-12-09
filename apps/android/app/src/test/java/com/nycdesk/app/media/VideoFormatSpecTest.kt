@@ -1,6 +1,7 @@
 package com.nycdesk.app.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
@@ -30,10 +31,11 @@ class VideoFormatSpecTest {
     }
 
     @Test
-    fun asksEncoderToPrependParameterSetsToIdr() {
-        // 附加保证（老系统忽略这个键）；真正的保证仍是 AnnexB.ensureParameterSets。
+    fun doesNotPassUnsupportedPrependHint() {
+        // 模拟机的 c2.android.avc.encoder 在 configure 阶段把这个「提示」判成 BAD_VALUE，
+        // 整条采集起不来（2026-12-09 模拟机复现）。参数集由 AnnexB.ensureParameterSets 保证。
         val fields = VideoFormatSpecs.forQuality(VideoSize(1280, 720), VideoQuality()).mediaFormatFields()
-        assertEquals(1, fields["prepend-sps-pps-to-idr-frames"])
+        assertFalse(fields.containsKey("prepend-sps-pps-to-idr-frames"))
     }
 
     @Test

@@ -44,7 +44,13 @@ class AndroidHostIdentityStore(
 
         val key: PrivateKey
         val pub: PublicKey
-        if (existingKey == null || existingPublic == null || !signProbe(existingKey, existingPublic)) {
+        // 用**TLS 实际会用的**两种签名各探一次：只探 SHA256 会让上一版只允许 SHA256 的旧 key
+        // 被判定为“可用”，然后每次握手都在 Keystore 里失败。裸签名探不过就换 key（指纹随之改变，
+        // 但旧 key 本来也签不出一次成功的握手）。
+        if (existingKey == null || existingPublic == null ||
+            !signProbe(existingKey, existingPublic) ||
+            !signProbe(existingKey, existingPublic, RAW_SIGNATURE)
+        ) {
             keyStore.deleteEntry(alias)
             val pair = generate(alias)
             key = pair.private
@@ -72,20 +78,28 @@ class AndroidHostIdentityStore(
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec(CURVE))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // TLS 1.3 的 CertificateVerify 由 Conscrypt 走**裸 ECDSA**（NONEwithECDSA，
+            // 摘要由它自己算 transcript hash）。只允许 SHA256 时 Keystore 会在握手那一刻抛
+            // INCOMPATIBLE_DIGEST（模拟机实测，见 NYCD-191 报告），连接直接断。
+            // 两个都留着：SHA256 给 signProbe/普通签名，NONE 给 TLS。
+            .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
             .build()
         generator.initialize(spec)
         return generator.generateKeyPair()
     }
 
-    /** 证明这把私钥与这份公钥是同一对；不成立就换身份（否则 TLS 握手必失败且原因难查）。 */
-    private fun signProbe(privateKey: PrivateKey, publicKey: PublicKey): Boolean = runCatching {
+    /** 证明这把私钥与这份公钥是同一对、且指定签名算法确实可用；不成立就换身份。 */
+    private fun signProbe(
+        privateKey: PrivateKey,
+        publicKey: PublicKey,
+        algorithm: String = SIGNATURE,
+    ): Boolean = runCatching {
         val payload = "nycdesk-host-identity".toByteArray(Charsets.US_ASCII)
-        val signature = Signature.getInstance(SIGNATURE).apply {
+        val signature = Signature.getInstance(algorithm).apply {
             initSign(privateKey)
             update(payload)
         }.sign()
-        Signature.getInstance(SIGNATURE).run {
+        Signature.getInstance(algorithm).run {
             initVerify(publicKey)
             update(payload)
             verify(signature)
@@ -116,6 +130,9 @@ class AndroidHostIdentityStore(
         const val DEFAULT_ALIAS = "nycdesk.host.session.v1"
         const val CURVE = "secp256r1"
         const val SIGNATURE = "SHA256withECDSA"
+
+        /** Conscrypt 在 TLS 1.3 里实际用的裸 ECDSA；摘要由它自己算。 */
+        const val RAW_SIGNATURE = "NONEwithECDSA"
         const val CERT_FILE = "host_session_cert.der"
         const val PUBLIC_KEY_FILE = "host_session_pub.der"
         val LOCK = Any()

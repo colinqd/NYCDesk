@@ -56,6 +56,11 @@ class VideoEncoder(
         val rebuilt = try {
             slot.ensure(spec) { handle -> onInputSurfaceChanged(handle.inputSurface) }
         } catch (t: Throwable) {
+            android.util.Log.w(
+                "nycdesk",
+                "host.encoder.error ${spec.width}x${spec.height}@${spec.fps} ${t.javaClass.simpleName}: ${t.message}",
+                t,
+            )
             onError("启动 H.264 编码器失败（${spec.width}x${spec.height}@${spec.fps}）：${t.message ?: t.javaClass.simpleName}")
             return false
         }
