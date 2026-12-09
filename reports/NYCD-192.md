@@ -1,6 +1,6 @@
 # NYCD-192 Android 被控端 · 屏幕采集与 H.264 编码
 
-分支 `feat/nycd-192-android-host-media`，head `2c54c4c9`（合并 main `956f5cab` 之后）。
+分支 `feat/nycd-192-android-host-media`，代码 head `2c54c4c9`（合并 main `956f5cab` 之后；本报告是紧随其后的文档提交）。
 范围：`apps/android/app/src/main/java/com/nycdesk/app/media/**` + 对应测试；
 另有一个按规格逐字落地的 `net/host/FrameSource.kt`（见 §4.1）。
 
@@ -174,7 +174,7 @@ app-debug.apk  1894089 字节  sha256=3ad96859fdb9e89a48d617aefa44e19068f9c23890
 
 ## 6. 收尾
 
-- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media` @ `2c54c4c9`（含 `git merge main 956f5cab`），
+- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media` @ `2c54c4c9`（代码 head，含 `git merge main 956f5cab`；文档提交在其后），
   单测 **1237 / 0 failed / 3 skipped**，门禁 10/10，selftest 44/44，APK sha256 前 16 `3ad96859fdb9e89a`。
 - 未 push、未开 PR（按 CREW 规则）。
 - worktree 已删（分支保留）。
