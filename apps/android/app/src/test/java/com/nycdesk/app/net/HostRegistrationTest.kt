@@ -191,6 +191,23 @@ class HostRegistrationTest {
     }
 
     @Test
+    fun `服务端把设备 Sweep 掉之后的心跳 DEVICE_OFFLINE 会重新注册`() {
+        val harness = Harness()
+        harness.start()
+        harness.await { it is HostRegistration.State.Online }
+
+        harness.link.heartbeatFailures.add(SignalingException("DEVICE_OFFLINE", "设备已被心跳清理"))
+        harness.await { it is HostRegistration.State.Reconnecting }
+        harness.await { state ->
+            state is HostRegistration.State.Online &&
+                synchronized(harness.states) {
+                    harness.states.count { it is HostRegistration.State.Online }
+                } >= 2
+        }
+        assertTrue("重新注册才能回到主控端视野：${harness.link.registers}", harness.link.registers >= 2)
+    }
+
+    @Test
     fun `stop 之后不再有状态推进`() {
         val harness = Harness()
         harness.start()

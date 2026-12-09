@@ -485,8 +485,15 @@ class HostRegistration(
         }
 
         companion object {
-            /** `errors.toml` 里 retryable=true 且注册路径真会遇到的码。 */
-            internal val RETRYABLE_CODES = setOf("BUSY", "TIMEOUT", "NETWORK_UNREACHABLE", "RATE_LIMITED")
+            /**
+             * `errors.toml` 里 retryable=true 且注册路径真会遇到的码。
+             *
+             * `DEVICE_OFFLINE` 必须在里面：服务端 30s 没收到心跳会 Sweep 掉设备，之后每次 ping
+             * 都回这个码。它是「重新注册就好」的信号，不是「这台机器不该在线」——
+             * 少了它，一次长一点的网络抖动就会把被控端永久钉在「已拒绝」上。
+             */
+            internal val RETRYABLE_CODES =
+                setOf("DEVICE_OFFLINE", "BUSY", "TIMEOUT", "NETWORK_UNREACHABLE", "RATE_LIMITED")
 
             internal const val NO_ADDRESS_NOTE =
                 "服务器已确认注册，但本机没有可公布的局域网地址：主控端只能靠其它网络路径连入。"
