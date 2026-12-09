@@ -4,6 +4,8 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:ffi/ffi.dart';
 
+import '../src/session/remote_cursor.dart';
+
 /// `nycdesk_ffi.h` 的逐函数 Dart 映射（薄绑定）。
 ///
 /// 纪律：
@@ -195,6 +197,51 @@ final class NycdeskFrameStatus extends Struct {
   external int cursorBaked;
 }
 
+/// v1.22 光标状态快照（schema_rev 26，NYCD-201）。与 `nycdesk_cursor_state` 一一对应。
+final class NycdeskCursorState extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int enabled;
+
+  @Int32()
+  external int visible;
+
+  @Uint32()
+  external int xNorm;
+
+  @Uint32()
+  external int yNorm;
+
+  @Uint32()
+  external int shapeId;
+
+  @Uint32()
+  external int transformVersion;
+
+  @Uint32()
+  external int displayId;
+
+  @Int32()
+  external int width;
+
+  @Int32()
+  external int height;
+
+  @Int32()
+  external int hotspotX;
+
+  @Int32()
+  external int hotspotY;
+
+  @Uint32()
+  external int pixelsLen;
+
+  @Uint64()
+  external int revision;
+}
+
 /// v1.7 注入统计快照（Q1）。全部是**累计计数**，调用方自己算增量。
 final class NycdeskInputStats extends Struct {
   @Uint32()
@@ -292,6 +339,12 @@ typedef _TransferIdNative = Int32 Function(Pointer<Void>, Uint32);
 typedef _TransferIdDart = int Function(Pointer<Void>, int);
 typedef _FrameStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
 typedef _FrameStatusDart = int Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
+typedef _CursorStateNative = Int32 Function(Pointer<Void>, Pointer<NycdeskCursorState>);
+typedef _CursorStateDart = int Function(Pointer<Void>, Pointer<NycdeskCursorState>);
+typedef _CursorPixelsNative = Int32 Function(
+    Pointer<Void>, Pointer<Uint8>, Uint32, Pointer<Uint32>);
+typedef _CursorPixelsDart = int Function(
+    Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint32>);
 
 typedef EventCallbackNative = Void Function(
     Pointer<Void> ctx, Int32 kind, Pointer<Uint8> payload, Uint32 len);
@@ -679,6 +732,9 @@ class NycdeskFfi {
   _SendTextDart? _sendText;
   // v1.4 新增；缺失时降级为「拿不到帧状态」（老 DLL 的 FRAME_READY 无尺寸）。
   _FrameStatusDart? _frameStatus;
+  // v1.22 光标通道；老 DLL 没有 → null（界面按「画面里没有本地合成光标」处理）。
+  _CursorStateDart? _cursorState;
+  _CursorPixelsDart? _cursorPixels;
   // v1.16 文件互传；老 DLL 没有这些导出 → 全部为 null，界面据此显示"未接入"。
   _Int32InstanceDart? _transferAvailable;
   _TransferSendDart? _transferSend;
@@ -877,6 +933,17 @@ class NycdeskFfi {
           'nycdesk_frame_status');
     } on Object {
       _frameStatus = null;
+    }
+    // 光标通道（v1.22）：两条导出必须**成对**存在 —— 只绑到一半时按「没有光标通道」处理，
+    // 半套符号能读到 shape_id 却拷不出位图，界面会画一个空指针。
+    try {
+      _cursorState = _library.lookupFunction<_CursorStateNative, _CursorStateDart>(
+          'nycdesk_cursor_state');
+      _cursorPixels = _library.lookupFunction<_CursorPixelsNative, _CursorPixelsDart>(
+          'nycdesk_cursor_pixels');
+    } on Object {
+      _cursorState = null;
+      _cursorPixels = null;
     }
     // 摄像头整组一起绑：只绑到一半时按「没有摄像头通道」处理。半套符号能让
     // start 成功、status 永远读不到 —— 用户看到的是「点了没反应」，比没有入口更糟。
@@ -1557,6 +1624,56 @@ class NycdeskFfi {
         textureHeight: out.ref.textureHeight,
         cursorBaked: out.ref.cursorBaked,
       );
+    });
+  }
+
+  /// 光标快照（v1.22，schema_rev 26）。null = 老 DLL 没有这条导出。
+  CursorSnapshot? cursorState(Pointer<Void> instance) {
+    final _CursorStateDart? bind = _cursorState;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskCursorState> out = arena<NycdeskCursorState>();
+      out.ref.structSize = sizeOf<NycdeskCursorState>();
+      final int rc = bind(instance, out);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return CursorSnapshot(
+        enabled: out.ref.enabled != 0,
+        visible: out.ref.visible != 0,
+        xNorm: out.ref.xNorm,
+        yNorm: out.ref.yNorm,
+        shapeId: out.ref.shapeId,
+        transformVersion: out.ref.transformVersion,
+        displayId: out.ref.displayId,
+        width: out.ref.width,
+        height: out.ref.height,
+        hotspotX: out.ref.hotspotX,
+        hotspotY: out.ref.hotspotY,
+        revision: out.ref.revision,
+      );
+    });
+  }
+
+  /// 光标位图（BGRA）。空 = 没有可画的形状 / 老 DLL / 缓冲不够。
+  ///
+  /// 为什么是按 `pixels_len` 的两段调用：形状最大 128×128×4 = 64 KB，每帧拷一次没有必要；
+  /// 它只在**形状变化**时被调用（见 SessionShellPage 的缓存）。
+  Uint8List? cursorPixels(Pointer<Void> instance, int length) {
+    final _CursorPixelsDart? bind = _cursorPixels;
+    if (bind == null || length <= 0) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<Uint8> buffer = arena<Uint8>(length);
+      final Pointer<Uint32> outLen = arena<Uint32>();
+      final int rc = bind(instance, buffer, length, outLen);
+      if (rc != nycdeskOk || outLen.value == 0) {
+        return null;
+      }
+      return Uint8List.fromList(buffer.asTypedList(outLen.value));
     });
   }
 

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/relative_pointer.dart';
+import '../session/remote_cursor.dart';
 
 /// 本端**拒绝建立会话**时的错误码（不属于协议错误码：拒绝发生在拨号之前，没有对端可问）。
 ///
@@ -258,6 +259,17 @@ class PairingTimeout extends PairingResult {
 
 class PairingCancelled extends PairingResult {
   const PairingCancelled();
+}
+
+/// 光标的只读来源（schema_rev 26）。null 实现 = 本版本没有光标通道（老 DLL / 测试夹具）。
+///
+/// 为什么单独抽一个接口而不是塞进 [PairingGateway]：会话页每 16 ms 轮询一次光标快照 ——
+/// 60 Hz 的连续状态不能被"帧到了"这种事件驱动（视频掉到 3 fps 时光标就冻住了，
+/// 那正是 NYCD-200 的病灶）。网关实现它只需要两条转发。
+abstract class CursorSource {
+  CursorSnapshot? get cursorSnapshot;
+
+  Uint8List? cursorPixels(int length);
 }
 
 /// 会话进行中的实时状态。

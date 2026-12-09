@@ -9,6 +9,7 @@ import '../../native/ffi_error_map.dart';
 import '../../native/frame_pull.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
+import '../session/remote_cursor.dart';
 import 'pairing_gateway.dart';
 
 /// 生产网关：把配对请求交给 `nycdesk_ffi.dll`，轮询既有会话线程的结束状态。
@@ -17,7 +18,7 @@ import 'pairing_gateway.dart';
 /// 回调期间有效；Dart 的 `NativeCallable.listener` 是异步派发，不能在回调后再读指针。
 /// v1 的会话结果只有「结束/成功/错误码」三个标量，轮询 `session_running` + 错误码
 /// 比跨线程回传更小、更不容易错。
-class FfiPairingGateway implements PairingGateway {
+class FfiPairingGateway implements PairingGateway, CursorSource {
   FfiPairingGateway({
     required this.native,
     this.textureRegistrar = const MethodChannelNativeTextureRegistrar(),
@@ -111,6 +112,16 @@ class FfiPairingGateway implements PairingGateway {
 
   @override
   ValueListenable<ui.Image?>? get cpuFrames => _cpuFrames?.frames;
+
+  // ---- 光标通道（schema_rev 26）：两条转发 ----
+  //
+  // 会话页每 16 ms 轮询一次，所以这两条必须是**最便宜的**调用：快照是一次结构体读，
+  // 位图只在 shape_id 变化时被调用（页面自己按 shape_id 缓存）。
+  @override
+  CursorSnapshot? get cursorSnapshot => native.cursorSnapshot;
+
+  @override
+  Uint8List? cursorPixels(int length) => native.cursorPixels(length);
 
   @override
   RelativePointerTransport? get relativePointer => NativeRelativePointer(native);

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/src/session/remote_cursor.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/native/ffi_error_map.dart';
 import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
@@ -26,6 +27,14 @@ class _AlwaysValidVerifier implements EcdsaVerifier {
 /// 不加载 DLL 的假原生桥；只模拟 FFI 返回的标量。
 class FakeDesktopNative implements DesktopNative {
   bool running = false;
+
+  /// 光标通道（schema_rev 26）：这个替身没有原生会话，快照恒为 null
+  /// —— 会话页于是整段不画本地光标，与本批改前一致。
+  @override
+  CursorSnapshot? get cursorSnapshot => null;
+
+  @override
+  Uint8List? cursorPixels(int length) => null;
   int connectResult = nycdeskOk;
   int errorCode = 0;
   int textureToken = 7;

@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../native/cursor_clip.dart';
+import 'remote_cursor.dart';
 import '../../native/desktop_native.dart';
 import '../../native/local_ime.dart';
 import '../../native/relative_pointer.dart';
@@ -63,6 +64,7 @@ class SessionShellPage extends StatefulWidget {
     this.supportsTextKeyDedup = false,
     this.modifierState,
     this.cursorClip,
+    this.cursorSource,
     this.relativePointer,
     this.onSelectDisplay,
     this.embedded = false,
@@ -130,6 +132,13 @@ class SessionShellPage extends StatefulWidget {
   /// 鼠标锁定的原生夹取（`ClipCursor`）。与 [relativePointer] 同时给出才启用锁定入口：
   /// 只夹取不给位移，光标被关在窗口里而远端指针不动，用户只会觉得鼠标坏了。
   final CursorClip? cursorClip;
+
+  /// 光标通道的只读来源（schema_rev 26）。null = 本版本没有光标通道 / 测试夹具：
+  /// 本地合成层整段不出现（指针仍来自画面像素，行为与改前逐字节相同）。
+  ///
+  /// 为什么是「轮询来源」而不是事件流：光标是 60 Hz 的连续状态，靠帧事件驱动就等于让它
+  /// 跟着视频帧率走 —— 视频掉到 3 fps 时光标冻住，正是这一批要修的病。
+  final CursorSource? cursorSource;
 
   /// 锁定态的相对位移通道（FFI v1.5 Raw Input 直送）。
   final RelativePointerTransport? relativePointer;
@@ -814,6 +823,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   onToggleMouseLock: _toggleMouseLock,
                   onSurfaceRect: _onSurfaceRect,
                   cpuFrames: widget.cpuFrames,
+                  cursorSource: widget.cursorSource,
                 ),
                 const SizedBox(height: 24),
                 Align(
@@ -1308,6 +1318,7 @@ class SessionVideoDock extends StatefulWidget {
     this.onToggleMouseLock,
     this.onSurfaceRect,
     this.cpuFrames,
+    this.cursorSource,
   });
 
   final int? textureId;
@@ -1353,6 +1364,13 @@ class SessionVideoDock extends StatefulWidget {
   /// CPU 上屏帧（Linux）。null = 没有这条通道，画面按纹理/占位显示（Windows 默认）。
   final ValueListenable<ui.Image?>? cpuFrames;
 
+  /// 光标通道的只读来源（schema_rev 26）。null = 没有这条通道（测试 / 老 DLL）：
+  /// 叠加层整段不出现，指针仍只来自画面像素，行为与改前逐字节相同。
+  ///
+  /// 为什么由**画面**持有轮询而不是页面：落点要用这份 build 算出的 letterbox 几何，
+  /// 只有这里同时有档位、系数与锚点；放在页面上就得再算一遍几何（两个真相）。
+  final CursorSource? cursorSource;
+
   @override
   State<SessionVideoDock> createState() => _SessionVideoDockState();
 }
@@ -1379,6 +1397,20 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
 
   /// 上一次上报的物理像素矩形：只在真的变了才回调，避免每帧一次 setState 链。
   Rect? _reportedSurfaceRect;
+
+  @override
+  void initState() {
+    super.initState();
+    _startCursorPolling();
+  }
+
+  @override
+  void dispose() {
+    _stopCursorPolling();
+    _cursorSprite?.dispose();
+    _cursorSprite = null;
+    super.dispose();
+  }
 
   /// 布局完成后把画面内容矩形的物理像素坐标算出来上报（锁定时光标夹在这里）。
   ///
@@ -1453,6 +1485,107 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     });
   }
 
+  /// 光标轮询定时器（60 Hz）。null = 本页没有光标来源（测试 / 老 DLL）。
+  Timer? _cursorTimer;
+
+  /// 当前要画的光标位图（按 shape_id 缓存；形状真的变了才重建）。
+  CursorSprite? _cursorSprite;
+  int _cursorSpriteShapeId = 0;
+
+  /// 当前这一拍的光标落点（null = 不画）。
+  Rect? _cursorRect;
+
+  /// 上一次读到的 revision：没变就不 setState（60 Hz 下每拍都重建是白烧 CPU）。
+  int _cursorRevision = -1;
+
+  /// 位图是异步解出来的；这一代用来丢弃「形状已经又变了」的旧结果。
+  int _cursorDecodeGeneration = 0;
+
+  /// 最近一次 build 算出的几何：落点必须在 build 之外重算，而用的必须是**同一份**
+  /// 几何（另算一份就等于把落点判据复制成两份，迟早不一致）。
+  SessionViewGeometry? _lastGeometry;
+
+  void _startCursorPolling() {
+    if (widget.cursorSource == null || _cursorTimer != null) {
+      return;
+    }
+    _cursorTimer = Timer.periodic(const Duration(milliseconds: 16), (_) => _pollCursor());
+  }
+
+  void _stopCursorPolling() {
+    _cursorTimer?.cancel();
+    _cursorTimer = null;
+  }
+
+  /// 一拍：读快照 → 形状变了就异步取位图 → 算落点 → 变了才重绘。
+  void _pollCursor() {
+    final CursorSource? source = widget.cursorSource;
+    if (source == null || !mounted) {
+      return;
+    }
+    final CursorSnapshot? snapshot = source.cursorSnapshot;
+    if (snapshot == null || !snapshot.drawable) {
+      // 这一拍不画（指针隐藏 / 形状没到 / 被控端还烘焙着）：清掉落点。
+      if (_cursorRect != null) {
+        setState(() => _cursorRect = null);
+      }
+      return;
+    }
+    if (snapshot.shapeId != _cursorSpriteShapeId) {
+      _fetchCursorSprite(source, snapshot);
+    }
+    final Rect? next = _computeCursorRect(snapshot);
+    final bool changed = next != _cursorRect || snapshot.revision != _cursorRevision;
+    if (changed) {
+      setState(() {
+        _cursorRect = next;
+        _cursorRevision = snapshot.revision;
+      });
+    }
+  }
+
+  void _fetchCursorSprite(CursorSource source, CursorSnapshot snapshot) {
+    final int generation = ++_cursorDecodeGeneration;
+    final Uint8List? pixels = source.cursorPixels(snapshot.width * snapshot.height * 4);
+    if (pixels == null) {
+      return;
+    }
+    _cursorSpriteShapeId = snapshot.shapeId;
+    unawaited(CursorSprite.decode(
+      shapeId: snapshot.shapeId,
+      width: snapshot.width,
+      height: snapshot.height,
+      hotspotX: snapshot.hotspotX,
+      hotspotY: snapshot.hotspotY,
+      bgra: pixels,
+    ).then((CursorSprite? sprite) {
+      if (!mounted || generation != _cursorDecodeGeneration) {
+        sprite?.dispose();
+        return;
+      }
+      setState(() {
+        _cursorSprite?.dispose();
+        _cursorSprite = sprite;
+      });
+    }));
+  }
+
+  /// 光标落点：与 Android 的 `CursorChannel.placement()` 同一套判据（见 [cursorPlacement]）。
+  ///
+  /// 用的是 build 里那份几何，算出来就是**背板坐标**（叠加层铺满同一个 Stack），
+  /// 所以不需要再减偏移。
+  Rect? _computeCursorRect(CursorSnapshot snapshot) {
+    final SessionViewGeometry? geometry = _lastGeometry;
+    if (geometry == null) {
+      return null;
+    }
+    return cursorPlacement(
+      snapshot: snapshot,
+      fit: geometry.fit,
+      remoteSize: geometry.remoteSize,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -1486,6 +1619,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
           viewAnchor: _viewAnchor,
           devicePixelRatio: dpr,
         );
+        _lastGeometry = geometry;
         final int Function(DesktopInputEvent)? emit = widget.onInput;
         if (widget.mouseLockEnabled) {
           _reportSurfaceRect(geometry);
@@ -1513,6 +1647,15 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                       rect: geometry.contentRect,
                       child: _buildVideo(theme),
                     ),
+                    // 本地合成光标（schema_rev 26）：压在画面上、输入层之下，不吃触摸。
+                    // 落点用的是与点击同一套几何，所以指针不会偏。
+                    if (_cursorRect != null && _cursorSprite != null)
+                      Positioned.fill(
+                        child: RemoteCursorLayer(
+                          sprite: _cursorSprite,
+                          rect: _cursorRect!,
+                        ),
+                      ),
                     if (widget.textureId != null) _buildTextureBadge(),
                     // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
                     // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
