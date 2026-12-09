@@ -58,10 +58,10 @@ target_link_libraries(nycdesk_common INTERFACE nycdesk_linux_transport nycdesk_l
 target_sources(nycdesk_common PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/input/local_input_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/signaling_client.cpp
-  # 经信令建连的两件（NYCD-166 打洞回调、NYCD-178 握手判据）：同样依赖平台 Dial，
-  # 在 Windows 侧只加进 win_media 的 common 目标。少加这两份时 GNU ld 在
-  # nycdesk_client 链接期报 undefined reference，而 .so 会「成功」带两个未定义符号
-  # 出产（dlopen 时才炸），所以两边必须同一份清单。
+  # --via-signaling 的两个入口：ResolveViaSignaling（lookup 回落）与 MakeClientPunchSource
+  # （直连打洞，NYCD-166/178）。Windows 侧一直在清单里；Linux 侧漏掉这两行时 nycdesk_client
+  # 与 libnycdesk_ffi.so 要么链接期 undefined reference，要么「成功」带两个未定义符号出产
+  # （dlopen 时才炸）。两边必须同一份清单。NYCD-194 与 NYCD-195 各自撞到一次。
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/punch_source.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/session_bootstrap.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/transport/relay.cpp
