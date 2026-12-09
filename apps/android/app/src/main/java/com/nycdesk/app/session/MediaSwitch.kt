@@ -64,7 +64,7 @@ class MediaSwitch(val kind: MediaKind) {
     var rate: Int = 0
         private set
 
-    /** 最近一次发送失败/超时的原因（显示给用户）。 */
+    /** 最近一次发送失败/超时的原因，或「开着但没有数据」的那一句（显示给用户）。 */
     var lastProblem: String = ""
         private set
 
@@ -97,6 +97,18 @@ class MediaSwitch(val kind: MediaKind) {
         lastProblem = reason
         errorCode = ""
         message = reason
+    }
+
+    /**
+     * 「已经开着，但这一路没有数据」。
+     *
+     * 为什么要在 `ON` 上再挂一句：`Streaming` 只说明**被控端答应了**，不说明帧/包真的到了
+     * 主控端。用户 2026-12-09 报的「点了没画面、没声音」正是这一种 —— 状态是 ON，屏幕上
+     * 却什么都没有，于是「已开」这句话本身就是骗人的。这里不改相位（流确实还开着，
+     * 断流是另一件事），只把那句原因挂到 [hint] 上；原因消失时传空串清掉。
+     */
+    fun noteProblem(reason: String) {
+        lastProblem = reason
     }
 
     /**
@@ -142,7 +154,8 @@ class MediaSwitch(val kind: MediaKind) {
         return when (phase) {
             MediaPhase.OFF -> "点一下打开被控端的$noun"
             MediaPhase.STARTING -> "正在打开被控端的$noun…"
-            MediaPhase.ON -> onHint()
+            // 开着也可能没数据（对端答应了但帧/包没到）：那一句比「已开」有用得多。
+            MediaPhase.ON -> if (lastProblem.isNotEmpty()) lastProblem else onHint()
             MediaPhase.DENIED -> deniedHint()
             MediaPhase.UNSUPPORTED -> unsupportedHint()
             MediaPhase.ERROR -> if (lastProblem.isNotEmpty()) {
@@ -155,20 +168,24 @@ class MediaSwitch(val kind: MediaKind) {
 
     private fun onHint(): String {
         val noun = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
-        // 摄像头这一版没有预览窗口：这句必须如实写出来，否则用户会在整块画面上找那路画面。
         return if (kind == MediaKind.CAMERA) {
-            "被控端" + noun + "正在推送（这一版没有预览窗口，帧在后台解码统计）"
+            "被控端" + noun + "正在推送（画面在右上角的小窗里，点小窗的 × 关闭）"
         } else {
             "被控端" + noun + "正在播放"
         }
     }
 
     // 拒绝的下一步在**电脑端界面上**，不是命令行参数：用户手里只有手机，看不到宿主参数。
-    // 路径与桌面被控页「直连」组里那两行开关一一对应（`controlled_page.dart` 的媒体授权）。
-  private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
-        "被控端尚未允许打开摄像头：请在电脑端『被控端 → 直连 → 允许主控端查看本机摄像头』打开后重试"
+    // 路径必须是**真实存在的那一处**（设置 → 通用 → 媒体支持）：改前写的是「被控端 → 直连」，
+    // 那个位置根本没有开关（被控端页只有一张只读的「媒体授权」卡），照着找的用户只会更迷路。
+    // 第二句同样不能省：开关只在下一次「允许被控」时生效，正在跑的宿主仍按启动时的授权执行 ——
+    // 少了它，用户改完开关立刻重试，看到的还是同一个拒绝。
+    private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
+        "被控端未允许摄像头：请在电脑端『设置 → 通用 → 媒体支持』打开「允许主控端查看本机摄像头」，" +
+            "然后重新点一次「允许被控」（正在运行的被控端仍按启动时的授权执行）"
     } else {
-        "被控端尚未允许打开麦克风：请在电脑端『被控端 → 直连 → 允许主控端听本机麦克风』打开后重试"
+        "被控端未允许麦克风：请在电脑端『设置 → 通用 → 媒体支持』打开「允许主控端听本机麦克风」，" +
+            "然后重新点一次「允许被控」（正在运行的被控端仍按启动时的授权执行）"
     }
 
     private fun unsupportedHint(): String = if (kind == MediaKind.CAMERA) {

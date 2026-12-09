@@ -75,6 +75,7 @@ import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
 import com.nycdesk.app.media.AndroidFrameSource
 import com.nycdesk.app.media.AndroidHostFrames
+import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
@@ -153,6 +154,7 @@ import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
+import com.nycdesk.app.view.CameraPreviewLayout
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.DeviceInfoModel
@@ -405,6 +407,30 @@ class MainActivity : Activity() {
     private val audioPlayer = AudioPlayer()
     private var audioAscReady = false
     private var audioLastPlayed = 0L
+
+    /// 「开着但没有声音」的判据（三种成因分开说，见 [AudioPlaybackWatch]）。
+    private val audioWatch = AudioPlaybackWatch()
+
+    /// 这一轮播放开始的时刻（`elapsedRealtime`；0 = 没在播）。
+    private var audioStartedAtMs = 0L
+
+    /// 音频诊断行的节拍计数（每 5 拍打一行，避免每秒刷屏）。
+    private var audioDiagTicks = 0
+
+    // ---- 摄像头画中画（2026-12-09：用户报「点了摄像头没有画面」）----
+    //
+    // 摄像头是**第二路视频流**（stream_id=1），与桌面共用一条通道但各自组帧。它的解码器与
+    // Surface 都独立于桌面那一块：换桌面分辨率/重建桌面解码器不许影响它，反之亦然。
+    private lateinit var cameraPanel: FrameLayout
+    private lateinit var cameraSurface: SurfaceView
+    private lateinit var cameraLabel: TextView
+    private val cameraDecoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
+    private var cameraFirstFrame = false
+    private var cameraShownFrames = 0L
+    private var cameraStartedAtMs = 0L
+    private var cameraAspect = CameraPreviewLayout.DEFAULT_ASPECT
+    private var cameraProblem = ""
+    private var cameraLastSize: VideoSize? = null
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -775,11 +801,16 @@ class MainActivity : Activity() {
             updateVideoPlaceholder()
             refreshAudioRate()
             watchFirstFrame()
+            watchCameraFirstFrame()
             // 摄像头这一路的实测帧率：小字上写着「相机 12/s」时，那是**真的在来帧**的证据，
-            // 而不是「按钮亮着」。这一版没有预览窗口，所以它是用户唯一能看到的证据。
+            // 而不是「按钮亮着」。画面在小窗里，这行字是同一件事的读数。
             val frames = session?.cameraFrames ?: lastCameraFrames
             mediaSwitches.camera.setRate((frames - lastCameraFrames).toInt().coerceAtLeast(0))
             lastCameraFrames = frames
+            if (cameraFirstFrame && ::cameraLabel.isInitialized) {
+                val shown = cameraLabelText()
+                if (cameraLabel.text != shown) cameraLabel.text = shown
+            }
             applyMediaUi()
             if (connected) videoDiagHandler.postDelayed(this, VIDEO_DIAG_TICK_MS)
         }
@@ -787,6 +818,12 @@ class MainActivity : Activity() {
 
     /// 上一次 1 秒节拍看到的摄像头完整帧数（差值 = 帧率）。
     private var lastCameraFrames: Long = 0
+
+    /**
+     * 摄像头首帧的等待上限：`Streaming` 只说明被控端答应了，帧到没到是另一件事。
+     * 4 秒 = 一个 GOP（摄像头编码器 keyframe_interval=30 @15fps）+ 建解码器的时间。
+     */
+    private val CAMERA_FIRST_FRAME_MS = 4000L
 
     /**
      * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
@@ -2871,6 +2908,7 @@ class MainActivity : Activity() {
         dockSlots[SessionDock.AUDIO]?.contentDescription =
             "声音开关：" + audio.label() + " —— " + audio.hint()
         setSlotActive(SessionDock.AUDIO, audio.isOn)
+        applyCameraPanel()
     }
 
     private fun clearErrorIfMedia() {
@@ -2909,6 +2947,15 @@ class MainActivity : Activity() {
                     audioPlayer.start(state.asc, state.sampleRate, state.channels)
                     audioAscReady = true
                     audioLastPlayed = 0L
+                    // 这一轮播放的起点：判「有没有声音」要有一个确定的时间轴
+                    // （见 [AudioPlaybackWatch]），否则「等了多久还没声」无从谈起。
+                    audioStartedAtMs = SystemClock.elapsedRealtime()
+                    audioWatch.reset()
+                    Log.i(
+                        TAG,
+                        "audio_playback_start sample_rate=" + state.sampleRate +
+                            " channels=" + state.channels + " asc=" + state.asc.size + "B",
+                    )
                 }
             }
             MediaSwitch.STATE_STOPPED -> stopAudioPlayback("peer_stopped")
@@ -2946,12 +2993,43 @@ class MainActivity : Activity() {
         val rate = if (played >= audioLastPlayed) (played - audioLastPlayed).toInt() else 0
         audioLastPlayed = played
         mediaSwitches.audio.setRate(rate)
+        val stats = audioPlayer.stats
+        // 「开着但没有声音」的三种成因分开判（没收到包 / 收到了但一帧没播 / 播过又停了）。
+        // 判据在 [AudioPlaybackWatch]（纯 Kotlin、JVM 单测），这里只负责把结论挂到界面上。
+        val problem = audioWatch.evaluate(
+            SystemClock.elapsedRealtime(),
+            audioStartedAtMs,
+            stats.packetsReceived,
+            stats.framesPlayed,
+            audioPlayer.lastError,
+        )
+        if (problem != null && problem != mediaSwitches.audio.lastProblem) {
+            Log.w(
+                TAG,
+                "audio_problem packets=" + stats.packetsReceived + " played=" + stats.framesPlayed +
+                    " error=" + (audioPlayer.lastError ?: "-") + " text=" + problem,
+            )
+            mediaSwitches.audio.noteProblem(problem)
+            if (mediaSwitches.audio.isOn) showError(problem)
+        } else if (problem == null && mediaSwitches.audio.lastProblem.isNotEmpty()) {
+            mediaSwitches.audio.noteProblem("")
+        }
+        // 每 5 秒一行中间量：用户说「听不到」时，这三行数字能直接指出断在哪一跳
+        // （收到 0 包 = 通道/对端；收到 N 包但 played=0 = 解码/输出；jitter=0 = 播放线程没跑）。
+        if (++audioDiagTicks % 5 == 0) {
+            Log.i(
+                TAG,
+                "audio_diag packets=" + stats.packetsReceived + " played=" + stats.framesPlayed +
+                    " silence=" + stats.silenceFrames + " gaps=" + stats.gapsSkipped +
+                    " late=" + stats.lateDropped + " overflow=" + stats.overflowDropped +
+                    " jitter_ms=" + stats.jitterMs + " playing=" + stats.playing +
+                    " error=" + (audioPlayer.lastError ?: "-"),
+            )
+        }
         audioPlayer.lastError?.let { error ->
-            if (mediaSwitches.audio.phase == MediaPhase.ON) {
+            if (mediaSwitches.audio.phase == MediaPhase.ON && mediaSwitches.audio.lastProblem.isEmpty()) {
                 Log.w(TAG, "audio_decoder_failed reason=" + error)
-                mediaSwitches.audio.onState(
-                    MediaSwitch.STATE_ERROR, "", "DECODER", error,
-                )
+                mediaSwitches.audio.noteProblem("解码器/音频输出失败：" + error)
                 stopAudioPlayback("decoder_error")
             }
         }
@@ -2966,6 +3044,8 @@ class MainActivity : Activity() {
         audioPlayer.stop()
         audioAscReady = false
         audioLastPlayed = 0L
+        audioStartedAtMs = 0L
+        audioWatch.reset()
         mediaSwitches.audio.setRate(0)
     }
 
@@ -4019,6 +4099,7 @@ class MainActivity : Activity() {
         stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyVideoGeometry()
             placeSheet()
+            placeCameraPanel()
             // 鼠标面板仍是归一化锚点：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
             // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
@@ -4069,6 +4150,9 @@ class MainActivity : Activity() {
         }
         stage.addView(pad)
         inputPad = pad
+
+        // 摄像头画中画：压在输入面之上（它自己要能收点击，见 × 按钮），在面板与底栏之下。
+        stage.addView(buildCameraPanel())
         // 判定器只认这两个字段：放大到有得挪了吗（双指平移 vs 滚远端页面），
         // 以及位移换算成几格。
         pad.panMode = viewport.isPannable
@@ -4200,6 +4284,197 @@ class MainActivity : Activity() {
         applyRemoteControlUi()
         updateDockStates()
         return stage
+    }
+
+    /**
+     * 摄像头画中画（第二路视频流，stream_id=1）。
+     *
+     * 为什么是「小窗」而不是「切整屏」：桌面画面是主控端真正在操作的东西，摄像头是旁证
+     * （看对方的脸/环境）。切走整屏会让正在做的手势丢掉参照物，而用户没有第二个「回桌面」
+     * 的按钮。位置与尺寸由 [CameraPreviewLayout] 算（纯几何、JVM 单测钉死）。
+     *
+     * 为什么它必须可点击：输入面铺满整个 stage，一块不可点击的小窗会把点击漏给桌面 ——
+     * 用户在摄像头画面上点一下，远端的桌面就挨了一下。× 与底栏那一枚是**同一件事**
+     * （关掉被控端摄像头）：拆成「收起小窗」与「关摄像头」两个状态，用户就分不清
+     * 「画面没了但摄像头还亮着」和「已经关了」，而前者意味着别人的摄像头还开着。
+     */
+    private fun buildCameraPanel(): View {
+        val panel = FrameLayout(this).apply {
+            background = roundedBox(Color.parseColor("#E60D1117"))
+            visibility = View.GONE
+            contentDescription = "摄像头画面"
+            isClickable = true
+            isFocusable = false
+        }
+        cameraPanel = panel
+        cameraSurface = SurfaceView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        // 与桌面那块同一个教训：Surface 会被系统重建，解码器必须按 surface 身份拆装，
+        // 否则新 Surface 上的解码器绑的是一块已经销毁的旧 Surface（画面永久黑、日志无错）。
+        cameraSurface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = launchCameraDecoder(holder.surface)
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                cameraDecoderSlot.releaseIf(holder.surface)
+            }
+        })
+        panel.addView(cameraSurface)
+        cameraLabel = TextView(this).apply {
+            text = "摄像头：等待画面…"
+            textSize = 11f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setBackgroundColor(Color.parseColor("#B3010409"))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.BOTTOM }
+        }
+        panel.addView(cameraLabel)
+        panel.addView(TextView(this).apply {
+            text = "×"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#F0F6FC"))
+            setBackgroundColor(Color.parseColor("#B3010409"))
+            contentDescription = "关闭摄像头画面（同时关闭被控端摄像头）"
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28)).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+            setOnClickListener { onCameraToggled() }
+        })
+        return panel
+    }
+
+    /**
+     * 小窗的显隐与几何：**唯一**入口，状态从 [MediaSwitches.camera] 推（界面不自己攒一份）。
+     *
+     * 每次进入「开着」都要把计时与读数归零：上一轮的首帧兜底/问题文案属于上一轮，
+     * 留着会让第二轮一开就显示「4 秒没有画面」。
+     */
+    private fun applyCameraPanel() {
+        if (!::cameraPanel.isInitialized) return
+        val on = mediaSwitches.camera.isOn
+        val wasVisible = cameraPanel.visibility == View.VISIBLE
+        if (on && !wasVisible) {
+            cameraStartedAtMs = SystemClock.elapsedRealtime()
+            cameraFirstFrame = false
+            cameraShownFrames = 0
+            cameraLastSize = null
+            cameraProblem = ""
+            cameraLabel.text = "摄像头：等待画面…"
+        }
+        cameraPanel.visibility = if (on) View.VISIBLE else View.GONE
+        if (!on) {
+            cameraStartedAtMs = 0
+            cameraDecoderSlot.release()
+        }
+        placeCameraPanel()
+    }
+
+    /** 按 stage 尺寸与真实宽高比摆小窗；尺寸没变就不动（每秒一次的节拍不该引起重排）。 */
+    private fun placeCameraPanel() {
+        if (!::cameraPanel.isInitialized || !::stage.isInitialized) return
+        if (cameraPanel.visibility != View.VISIBLE) return
+        val rect = CameraPreviewLayout.rect(
+            stage.width, stage.height, cameraAspect, resources.displayMetrics.density,
+        )
+        if (rect.isEmpty) return
+        val current = cameraPanel.layoutParams as? FrameLayout.LayoutParams
+        if (current != null && current.width == rect.width && current.height == rect.height &&
+            current.leftMargin == rect.left && current.topMargin == rect.top
+        ) {
+            return
+        }
+        cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height).apply {
+            leftMargin = rect.left
+            topMargin = rect.top
+        }
+    }
+
+    /** 给摄像头小窗接一个解码器（与桌面那一块同一个 [VideoDecoder]，只是 Surface 不同）。 */
+    private fun launchCameraDecoder(surface: android.view.Surface) {
+        runOnUiThread {
+            if (!connected || !::cameraPanel.isInitialized) return@runOnUiThread
+            if (cameraPanel.visibility != View.VISIBLE) return@runOnUiThread
+            cameraDecoderSlot.acquire(surface) {
+                VideoDecoder(
+                    surface = surface,
+                    onFirstFrame = {
+                        cameraFirstFrame = true
+                        cameraProblem = ""
+                        mediaSwitches.camera.noteProblem("")
+                        Log.i(
+                            TAG,
+                            "camera_first_frame frames=" + cameraShownFrames +
+                                " size=" + (cameraLastSize?.let { it.width.toString() + "x" + it.height }
+                                    ?: "unknown"),
+                        )
+                        runOnUiThread {
+                            cameraLabel.text = cameraLabelText()
+                            applyMediaUi()
+                        }
+                    },
+                    onError = { message ->
+                        cameraProblem = "摄像头画面解码失败：$message"
+                        Log.w(TAG, "camera_decoder_failed reason=$message")
+                        runOnUiThread {
+                            cameraLabel.text = cameraLabelText()
+                            mediaSwitches.camera.noteProblem(cameraProblem)
+                            showError(cameraProblem)
+                            applyMediaUi()
+                        }
+                    },
+                    onVideoSizeChanged = { size ->
+                        if (size.width > 0 && size.height > 0) {
+                            cameraLastSize = size
+                            cameraAspect = size.width.toFloat() / size.height.toFloat()
+                            runOnUiThread {
+                                cameraLabel.text = cameraLabelText()
+                                placeCameraPanel()
+                            }
+                        }
+                    },
+                    // 提示值取被控端摄像头的默认格式：模拟机的软解会把提示值当真实尺寸报一次，
+                    // 用 1920x1080 提示会让 4:3 的画面按 16:9 摆（脸被拉宽）。
+                    hintWidth = 640,
+                    hintHeight = 480,
+                ).also { it.start() }
+            }
+        }
+    }
+
+    /** 小窗底部那行字：有画面就报真实尺寸，没有就说没有（绝不写「已开」冒充有画面）。 */
+    private fun cameraLabelText(): String {
+        if (cameraProblem.isNotEmpty()) return cameraProblem
+        val size = cameraLastSize
+        return if (cameraFirstFrame && size != null) {
+            "摄像头 " + size.width + "×" + size.height + " · " + cameraShownFrames + " 帧"
+        } else {
+            "摄像头：等待画面…"
+        }
+    }
+
+    /**
+     * 首帧兜底：被控端答应了 `Streaming` 不等于帧到了主控端。
+     *
+     * 用户 2026-12-09 报的正是「点了没画面」—— 那一刻界面上的小窗是空的、没有任何解释。
+     * 这里按时间判（与桌面的 [FirstFrameWatchdog] 同一条纪律）：等不到就说等不到，
+     * 并把原因挂到开关的 hint 上，用户点一下底栏就能读到。
+     */
+    private fun watchCameraFirstFrame() {
+        if (cameraStartedAtMs <= 0L || cameraFirstFrame) return
+        val waited = SystemClock.elapsedRealtime() - cameraStartedAtMs
+        if (waited < CAMERA_FIRST_FRAME_MS) return
+        val problem = "被控端已开摄像头，但 " + waited / 1000 + " 秒没有画面（没有出帧，或被画面通道挤掉）"
+        if (cameraProblem == problem) return
+        cameraProblem = problem
+        cameraLabel.text = problem
+        mediaSwitches.camera.noteProblem(problem)
+        Log.w(TAG, "camera_no_frame waited_ms=" + waited)
+        applyMediaUi()
     }
 
     /**
@@ -7029,6 +7304,16 @@ class MainActivity : Activity() {
         sess.onAudioPacket = { packet ->
             audioPlayer.push(AudioPlayer.Packet(packet.seq, packet.aac, packet.durationMs))
         }
+        // 摄像头那一路（stream_id=1）：第二块 Surface、第二个解码器。
+        //
+        // 为什么帧在小窗不可见时直接丢：没有 Surface 的解码器解出来的东西没人看，
+        // 白耗 CPU 与内存；重新打开时靠下一个 GOP（2 秒）接上，比留一个空转的解码器便宜。
+        sess.onCameraFrame = { frame ->
+            cameraShownFrames = sess.cameraFrames
+            if (::cameraPanel.isInitialized && cameraPanel.visibility == View.VISIBLE) {
+                cameraDecoderSlot.current()?.submit(frame)
+            }
+        }
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
@@ -7083,8 +7368,11 @@ class MainActivity : Activity() {
                                     if (waited < 0) "-" else (SystemClock.elapsedRealtime() - waited).toString(),
                             )
                             videoPlaceholder.visibility = View.GONE
-                            // 首帧上屏后占位不再显示，节拍也就没有意义了。
-                            videoDiagHandler.removeCallbacks(videoDiagTick)
+                            // 首帧上屏只说明**桌面画面**起来了。这一拍（videoDiagTick）还负责
+                            // 摄像头/声音两路的实测帧率与「开着却没有数据」的兜底 —— 2026-12-09
+                            // 之前这里把它一起 remove 了，于是每一场会话在首帧之后就不再有任何
+                            // 媒体读数：声音永远是 0/s、摄像头永远不报「没有画面」，解码器失败
+                            // 也没有人显示。症状就是用户报的「点了没声音、没画面，也没有任何提示」。
                             sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
                         }
                     },
