@@ -66,6 +66,16 @@ enum class SrpOutcome : std::uint8_t {
 
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept;
 
+// 失败时写进日志与事件审计的**错误码**（与线缆上的 `error.code` 不是一回事：
+// 那一条只在真的 M1/M2 不匹配时才发 AUTH_FAILED）。
+//
+// 为什么必须分档（2026-12-09，NYCD-201）：以前只分「超时」与「其它」，于是
+//   * 客户端在 TOFU 确认框上停住、超时后关链 → 宿主印 AUTH_FAILED；
+//   * 缺字段/组不符 → 也就是 AUTH_FAILED。
+// 排障的人（包括 Captain 与我）据此去查配对码，而真因是「对端关链」或「协议错误」。
+// 一次真实的误诊就发生在这条日志上：模拟机连不上被读成「码不对」，实际是 TOFU 没点。
+const char* SrpFailureCode(SrpOutcome outcome) noexcept;
+
 // 被控端（服务端）状态机：Begin 生成 salt/b/B；OnClientHello 校验并出挑战；
 // OnAuthResponse 校验 M1 并出 M2。所有失败都通过返回值表达，不抛异常。
 class SrpHostHandshake {

@@ -19,6 +19,8 @@ using nycdesk::protocol::AuthResponse;
 using nycdesk::protocol::Hello;
 using nycdesk::protocol::Start;
 using nycdesk::session::SrpClientHandshake;
+using nycdesk::session::SrpFailureCode;
+using nycdesk::session::SrpOutcome;
 using nycdesk::session::SrpHostHandshake;
 
 // 跑一遍完整四拍，返回两端各自的认证结论。
@@ -160,4 +162,22 @@ TEST(srp_handshake_client_rejects_tampered_m2) {
   bool client_ok = true;
   CHECK(IsOk(client.OnStart(start, &client_ok)));
   CHECK(!client_ok);
+}
+
+// 失败错误码必须分档：这组断言守的是「排障时读到的那个词是不是真因」。
+//
+// 红过的方式（2026-12-09，NYCD-201 实测）：把 SrpFailureCode 换回老写法
+// `outcome == Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED"`，ChannelClosed 与 ProtocolError
+// 两条立刻红。真因是客户端停在 TOFU 确认框上超时关链，宿主印 AUTH_FAILED，
+// 我和 Captain 都据此去查配对码。
+TEST(srp_failure_codes_are_not_collapsed) {
+  CHECK(std::string(SrpFailureCode(SrpOutcome::AuthFailed)) == "AUTH_FAILED");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::Timeout)) == "SRP_TIMEOUT");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::ChannelClosed)) == "SRP_CHANNEL_CLOSED");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::ProtocolError)) == "SRP_PROTOCOL_ERROR");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::ReplayRejected)) == "SRP_REPLAY_REJECTED");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::PinMismatch)) == "TLS_PIN_MISMATCH");
+  CHECK(std::string(SrpFailureCode(SrpOutcome::ChainIncomplete)) == "TLS_CHAIN_INCOMPLETE");
+  // 「没要求配对」不是失败，不许被印成 AUTH_FAILED。
+  CHECK(std::string(SrpFailureCode(SrpOutcome::NotRequired)) == "OK");
 }

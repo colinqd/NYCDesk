@@ -99,6 +99,29 @@ SrpOutcome OutcomeFromSend(Status status) {
 
 }  // namespace
 
+const char* SrpFailureCode(SrpOutcome outcome) noexcept {
+  switch (outcome) {
+    case SrpOutcome::Ok:
+    case SrpOutcome::NotRequired:
+      return "OK";
+    case SrpOutcome::AuthFailed:
+      return "AUTH_FAILED";
+    case SrpOutcome::ReplayRejected:
+      return "SRP_REPLAY_REJECTED";
+    case SrpOutcome::ProtocolError:
+      return "SRP_PROTOCOL_ERROR";
+    case SrpOutcome::Timeout:
+      return "SRP_TIMEOUT";
+    case SrpOutcome::ChannelClosed:
+      return "SRP_CHANNEL_CLOSED";
+    case SrpOutcome::PinMismatch:
+      return "TLS_PIN_MISMATCH";
+    case SrpOutcome::ChainIncomplete:
+      return "TLS_CHAIN_INCOMPLETE";
+  }
+  return "SRP_UNKNOWN";
+}
+
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
   switch (outcome) {
     case SrpOutcome::Ok:
@@ -528,7 +551,7 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
 
 Status FailHandshake(transport::Channel& channel, SrpOutcome outcome, const char* role,
                      std::string_view transport, log::EventSink& event_sink) {
-  const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+  const char* code = SrpFailureCode(outcome);
   std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
   std::fflush(stdout);
 

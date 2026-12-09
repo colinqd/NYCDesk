@@ -1623,7 +1623,30 @@ class SessionClient(
      * @param code 6 位配对码（与 host --require-code 一致）；@param timeoutMs 单条消息等待上限。
      * 成功后才允许发 input；任一步校验不过返回 Failed，调用方必须关链并如实报错。
      */
+    /**
+     * 规范化后口令的短指纹（前 8 个 hex）：只有它能跨端对照，又不把口令本身写进日志。
+     * 宿主那边打的是同一口径（`srp_require_code canonical_len=… sha8=…`）。
+     */
+    private fun sha8(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        val out = StringBuilder(8)
+        for (index in 0 until 4) {
+            val byte = digest[index].toInt() and 0xFF
+            out.append("0123456789abcdef"[byte ushr 4]).append("0123456789abcdef"[byte and 0x0F])
+        }
+        return out.toString()
+    }
+
     fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult {
+        // 口令必须是规范形式：宿主拿到 --require-code 后先 NormalizePairCode 再用，本端要是
+        // 用原始串（大小写/连字符不同）就永远对不上，症状只有 AUTH_FAILED。与
+        // native SrpClientHandshake 的构造函数同一条纪律：规范化的地方只有一处实现
+        // （ConnectCode.normalize），这里再调一次是幂等的，也是最靠近报文的那一层。
+        val canonical = ConnectCode.normalize(code)
+        // 只打长度与 8 位指纹：这是排查「两端规范化后到底一不一样」的唯一手段，
+        // 而口令本身一个字符都不进日志（secret 门禁也盯着这一条）。
+        Log.i(TAG, "srp_code canonical_len=${canonical.length} sha8=${sha8(canonical)}")
         val srp = Srp6a()
         val a = java.security.SecureRandom().let { rnd ->
             val raw = ByteArray(32)
@@ -1689,7 +1712,7 @@ class SessionClient(
         // 拍 3：算 M1 并发送 AUTH_RESPONSE
         val salt = challenge.salt
         val premaster = try {
-            srp.clientPremaster(Srp6a.SRP_USERNAME, code, salt, a, challenge.serverB)
+            srp.clientPremaster(Srp6a.SRP_USERNAME, canonical, salt, a, challenge.serverB)
         } catch (e: Exception) {
             return SrpResult.Failed("共享秘密计算失败：${e.message}")
         }

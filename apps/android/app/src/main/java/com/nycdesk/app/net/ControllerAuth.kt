@@ -51,10 +51,21 @@ object ControllerAuth {
      */
     fun srpCode(typedCode: String?, srpIntentExtra: String?): String? {
         val explicit = srpIntentExtra?.trim().orEmpty()
-        if (explicit.isNotEmpty()) return explicit
+        if (explicit.isNotEmpty()) return canonOrNull(explicit)
         val typed = typedCode?.trim().orEmpty()
-        return nonEmptyOrNull(typed)
+        return canonOrNull(typed)
     }
+
+    /**
+     * SRP 口令只能取 [ConnectCode.normalize] 的**规范形式**。
+     *
+     * 2026-12-09 实测：宿主按 `NormalizePairCode` 比（去空格/连字符、转大写），而这里以前只
+     * `trim()` —— 于是界面上敲 `abcd-2345` 的主控端和嗒 `ABCD2345` 的宿主算出来是两个不同的
+     * 口令，被控端只会回 `AUTH_FAILED`（NYCD-201 的模拟机取证就卡在这里）。规范化必须是
+     * 两端逐字节同一份规则，`ConnectCode.normalize` 就是那份（三端同口径，带单测）。
+     */
+    private fun canonOrNull(code: String): String? =
+        ConnectCode.normalize(code).let { if (it.isEmpty()) null else it }
 
     private fun nonEmptyOrNull(code: String): String? = if (code.isEmpty()) null else code
 }

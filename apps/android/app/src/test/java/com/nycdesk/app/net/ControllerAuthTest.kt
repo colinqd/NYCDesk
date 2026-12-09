@@ -63,6 +63,18 @@ class ControllerAuthTest {
     }
 
     @Test
+    fun srpCodeIsCanonicalNotRaw() {
+        // 2026-12-09（NYCD-201）：宿主按 NormalizePairCode 比（去空格/连字符、转大写），
+        // 本端以前只 trim —— 界面上敲 `abcd-2345` 就永远对不上（被控端只会回 AUTH_FAILED）。
+        // 这条**红过**：改口径之前 srpCode("abcd-2345") 返回 "abcd-2345"。
+        assertEquals("ABCD2345", ControllerAuth.srpCode("abcd-2345", null))
+        assertEquals("ABCD2345", ControllerAuth.srpCode(" ab cd-23 45 ", null))
+        assertEquals("ABCD2345", ControllerAuth.srpCode(null, " abcd-2345 "))
+        // 6 位数字码原样（规范化对它没有可见影响，但必须不被转坏）。
+        assertEquals("123456", ControllerAuth.srpCode("12-34 56", null))
+    }
+
+    @Test
     fun noCodeMeansNoSrp() {
         assertNull(ControllerAuth.srpCode(null, null))
         assertNull(ControllerAuth.srpCode("", null))
