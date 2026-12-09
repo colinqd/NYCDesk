@@ -17,7 +17,8 @@ import org.junit.Test
  * 连接页「角色 × 连接方式」的表驱动断言（`docs/ui-ia.md` §3）。
  *
  * 两个能力表不是随手编的，是三端今天的**事实**（同文档 §4，证据在报告里）：
- *   - Android 可作为主控端：直连（NYCD-163）或经信令服务器；被控端未实现；
+ *   - Android 可作为主控端：直连（NYCD-163）或经信令服务器；被控端**直连**（NYCD-191），
+ *     信令被控未实现；
  *   - 桌面端（Windows/Linux）只能直连，且能当被控端。
  * 表驱动就是为这件事服务的：同一份 `plan()` 换一张能力表，界面结构不变、只是入口的
  * 可用性和文案变 —— 这正是三端共用一套信息架构的意思。
@@ -28,6 +29,13 @@ class ConnectScreenTest {
         name = "Android 端",
         controllerDirect = true,
         controllerSignaling = true,
+        controlledDirect = true,
+        controlledSignaling = false,
+        summary = "Android 端可作主控端直连或经信令连接；被控端支持直连（监听端口 + 配对码），信令被控还未支持。",
+    )
+
+    /** NYCD-191 之前的事实：被控端整端未实现。用来钉「角色级缺口」那条文案。 */
+    private val androidWithoutControlled = android.copy(
         controlledDirect = false,
         controlledSignaling = false,
         summary = "Android 端作为主控端可以直连被控端、或经信令服务器连接；被控端（允许别人控制我）还未实现。",
@@ -71,7 +79,7 @@ class ConnectScreenTest {
     }
 
     @Test
-    fun androidCapability_controllerBothModesOnlyControlledMissing() {
+    fun androidCapability_controllerBothModesAndControlledDirect() {
         val rows = listOf(
             Row(Role.CONTROLLER, Mode.DIRECT, true,
                 listOf(Field.PEER_ADDRESS, Field.PEER_PORT, Field.PAIRING_CODE),
@@ -79,12 +87,12 @@ class ConnectScreenTest {
             Row(Role.CONTROLLER, Mode.SIGNALING, true,
                 listOf(Field.SERVER, Field.PAIRING_CODE),
                 "连接", null),
-            Row(Role.CONTROLLED, Mode.DIRECT, false,
+            Row(Role.CONTROLLED, Mode.DIRECT, true,
                 listOf(Field.LOCAL_PORT, Field.PAIRING_CODE),
-                "本端暂不支持", null),
+                "开始允许被控", null),
             Row(Role.CONTROLLED, Mode.SIGNALING, false,
                 listOf(Field.SERVER, Field.PAIRING_CODE),
-                "本端暂不支持", null),
+                "本端暂不支持", Mode.DIRECT),
         )
         rows.forEach { assertRow(android, it) }
     }
@@ -110,6 +118,20 @@ class ConnectScreenTest {
     }
 
     @Test
+    fun shippedAndroidCapability_supportsControlledDirect() {
+        val plan = ConnectScreen.plan(Role.CONTROLLED, Mode.DIRECT, Capability.ANDROID)
+        assertTrue("被控端直连的主操作必须能按（NYCD-191）", plan.primaryEnabled)
+        assertEquals("开始允许被控", plan.primaryLabel)
+        assertEquals(
+            "被控端直连的字段就是本机端口/配对码",
+            listOf(Field.LOCAL_PORT, Field.PAIRING_CODE),
+            plan.fields,
+        )
+        val signaling = ConnectScreen.plan(Role.CONTROLLED, Mode.SIGNALING, Capability.ANDROID)
+        assertFalse("信令被控还没实现", signaling.primaryEnabled)
+    }
+
+    @Test
     fun desktopCapability_controllerDirectAndControlledBothModes() {
         val rows = listOf(
             Row(Role.CONTROLLER, Mode.DIRECT, true,
@@ -131,7 +153,7 @@ class ConnectScreenTest {
     /** 「改用另一个方式」这条出路必须真的能走：目标模式在同一能力表下可用。 */
     @Test
     fun altAction_alwaysLeadsToSupportedMode() {
-        for (cap in listOf(android, desktop)) {
+        for (cap in listOf(android, desktop, androidWithoutControlled)) {
             for (role in Role.entries) {
                 for (mode in Mode.entries) {
                     val plan = ConnectScreen.plan(role, mode, cap)
@@ -153,7 +175,7 @@ class ConnectScreenTest {
     /** 角色级的能力缺口不能被说成「这个方式不支持」：整端没做就是整端没做。 */
     @Test
     fun unsupportedRole_blamesTheRoleNotTheMode() {
-        val plan = ConnectScreen.plan(Role.CONTROLLED, Mode.DIRECT, android)
+        val plan = ConnectScreen.plan(Role.CONTROLLED, Mode.DIRECT, androidWithoutControlled)
         assertTrue(plan.notice!!.contains("本端暂不支持被控端"))
     }
 
