@@ -66,6 +66,22 @@
             android:foregroundServiceType="mediaProjection|dataSync"
             android:stopWithTask="true" />
 
+        <!-- 被控端输入注入（NYCD-193）：系统绑定的无障碍服务。
+             BIND_ACCESSIBILITY_SERVICE 由系统持有、在服务上声明，不是一条新权限。
+             只申请 canPerformGestures + canRetrieveWindowContent，flags=0（见 res/xml/accessibility_service_config.xml）。 -->
+        <service
+            android:name=".input.NycdeskAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- 会话保活服务：把进程钉在「有前台服务」这一档，MIUI 不会在切后台几秒后冻结它。 -->
         <service
             android:name=".session.SessionForegroundService"

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_label">NYCDesk 输入</string>
+    <string name="accessibility_service_description">允许主控端点击、滑动与输入文字。只在「允许被控」期间可用；在系统设置里关闭后立即失效。</string>
+</resources>

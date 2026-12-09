@@ -188,6 +188,25 @@ class HostSessionTest {
     }
 
     @Test
+    fun `注入后端不可用时输入被拒且一条都不落地`() {
+        val host = rig(inputReady = false)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        client.sendPoint(NormalizedPoint(5000, 2500))
+        client.sendClick(NormalizedPoint(5000, 2500), Msg.BUTTON_LEFT, true)
+
+        assertTrue(
+            "无障碍没开时，主控端发来的输入必须被拒绝并计数（实际 ${host.session.inputRejected}）",
+            waitUntil { host.session.inputRejected >= 2 },
+        )
+        assertTrue("不可用就不许调用注入端：${host.sink.pointers}", host.sink.pointers.isEmpty())
+        assertTrue("会话本身不受影响（拒绝的是输入，不是连接）", host.session.isRunning)
+    }
+
+    @Test
     fun `摄像头与麦克风未授权时明确回 Denied 与错误码`() {
         val host = rig(allowCamera = false, allowMicrophone = false)
         host.start()

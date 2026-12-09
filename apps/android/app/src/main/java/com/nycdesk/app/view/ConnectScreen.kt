@@ -75,17 +75,17 @@ object ConnectScreen {
              * 直连在 NYCD-163 之前是 false（当时 Android 只有信令这一条路）。现在两条都能连，
              * 区别只在于「谁告诉你被控端在哪」：直连是用户填的地址，信令是服务器按码 lookup。
              *
-             * 被控端（NYCD-191）：**直连**这一条已实现（监听端口 + TLS + 配对码 + 前台服务）；
-             * **信令**那条要等注册客户端（NYCD-193）落地，所以 controlledSignaling 仍然是 false。
-             * 这两条不许一起改：一个"允许别人控制我"的入口，走信令或直连是两种部署形态。
+             * 被控端（NYCD-191/193）：**直连**（监听端口 + TLS + 配对码 + 前台服务）与**信令**
+             * （注册到服务器、由服务器按码 lookup）两条都已实现。这里记的是「客户端存在」，
+             * 不保证这一次真的注册成功 —— 注册失败由被控页的状态行如实显示，能力位不跟着来回跳。
              */
             val ANDROID = Capability(
                 name = "Android 端",
                 controllerDirect = true,
                 controllerSignaling = true,
                 controlledDirect = true,
-                controlledSignaling = false,
-                summary = "Android 端可作主控端直连或经信令连接；被控端支持直连（监听端口 + 配对码），信令被控还未支持。",
+                controlledSignaling = true,
+                summary = "Android 端可作主控端直连或经信令连接；被控端支持直连（监听端口 + 配对码）与信令注册。",
             )
         }
     }

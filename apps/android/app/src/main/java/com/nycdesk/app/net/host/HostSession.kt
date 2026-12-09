@@ -123,6 +123,15 @@ class HostSession(
 
     var inputErrors: Long = 0L
         private set
+
+    /**
+     * 因注入后端**不可用**而被拒的输入条数（无障碍服务没开等）。
+     *
+     * 与 [inputErrors] 分开：那是"实现抛异常"，这是"本端根本没人能注入"。混在一起会让
+     * 「服务没开」看起来像「注入代码坏了」，处置完全不同。
+     */
+    var inputRejected: Long = 0L
+        private set
     var sentFrames: Long = 0L
         private set
 
@@ -440,6 +449,12 @@ class HostSession(
     private fun dispatchInput(frame: ByteArray, root: Map<*, *>) {
         val event = HostInput.parse(frame)
         if (event === HostInput.Event.Ignore) return
+        // 注入后端不可用时在**这里**拒，不把事件交给它再指望它自己拒绝：主机侧要能数出来
+        // 「主控端发了、本端一条都没落地」，而不是所有计数都正常、屏幕却不动。
+        if (!input.isReady()) {
+            inputRejected++
+            return
+        }
         val seq = root.long("seq")
         try {
             dispatcher.dispatch(event, seq)
