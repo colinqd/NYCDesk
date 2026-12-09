@@ -17,11 +17,19 @@
 | OpenH264 | 软件编码 / 测试侧解码 | 自行编译或发行版 `libopenh264-dev` |
 | OpenSSL 3 | 会话通道 TLS 1.3 + 设备身份（ECDSA P-256） | `libssl-dev` |
 | CMake ≥ 3.20 + Ninja + 支持 C++17 的编译器 | 构建 | `cmake ninja-build g++` |
+| Xvfb | **验证用**：被控端跑在一个不碰真实桌面的 X 服务器上（见 §10） | `xvfb` |
+| xterm / xdotool / xev | **验证用**：注入落点的独立观察者（`xev` 印 X 服务器真正收到的事件、`xdotool` 读指针、`xterm` 读回字符） | `xterm xdotool x11-utils` |
+| ImageMagick `display` / `import` + `python3-pil` | **验证用**：把基准图铺到 root 窗口、生成基准 BMP、读回帧尺寸 | `imagemagick python3-pil` |
 
 ```bash
 sudo apt-get install -y build-essential cmake ninja-build libva-dev \
-    libx11-dev libxrandr-dev libxext-dev libxtst-dev libssl-dev
+    libx11-dev libxrandr-dev libxext-dev libxtst-dev libssl-dev \
+    xvfb xterm xdotool x11-utils imagemagick python3-pil
 ```
+
+后三行只有验证用（`tools/test/e2e/linux_host_matrix_e2e.sh`），运行时不依赖它们；
+但**没有它们的验证等于没验**：被控端自报的 `input_stats applied=` 只是旁证，
+落点与字符必须由 X 服务器那一侧的程序读回来（理由见 `docs/test-injection-gate.md`）。
 
 `libva-dev` 不是可选项：`native/host` 把 `NYCDESK_LINUX_CAPTURE` 强制成 ON，
 而 `native/linux_media/CMakeLists.txt` 用 `pkg_check_modules(... REQUIRED)` 查 `libva` 与
@@ -29,19 +37,25 @@ sudo apt-get install -y build-essential cmake ninja-build libva-dev \
 这一个包同时提供 `va/va.h` 与两个 `.pc`（`libva2` / `libva-drm2` 只是运行期库，装了也不够）。
 2026-12-02 实测：Ubuntu 22.04 的 `libva-dev` 是 2.14.0，`vaInitialize` 在 WSLg 上能跑通。
 
-OpenH264 没有放进 `apt` 的发行版，编译一份前缀即可（下面用 `$HOME/oh264/prefix/usr`）：
+OpenH264 没有放进 `apt` 的发行版，编译一份前缀即可。**2026-12-09 实测的前缀是 `$HOME/oh264/usr`**
+（库在 `$HOME/oh264/usr/lib/x86_64-linux-gnu/libopenh264.so.2.2.0`、头在 `$HOME/oh264/usr/include/wels/`；
+本文旧版写的 `~/oh264/prefix/usr` 在这台 WSL2 上并不存在，照抄会在 configure 期报
+「找不到 wels/codec_api.h 或 libopenh264」）：
 
 ```bash
 git clone --depth 1 https://github.com/cisco/openh264.git ~/oh264/src
-make -C ~/oh264/src -j"$(nproc)" BUILDTYPE=Release PREFIX="$HOME/oh264/prefix/usr" install
+make -C ~/oh264/src -j"$(nproc)" BUILDTYPE=Release PREFIX="$HOME/oh264/usr" install
 ```
+
+`lib/` 与 `lib/x86_64-linux-gnu/` 两种布局 CMake 都会找（`native/linux_media/CMakeLists.txt:177`），
+把上面那个前缀原样传给 `-DNYCDESK_OPENH264_ROOT=` 即可。
 
 ## 2. 构建（一条命令）
 
 ```bash
 cmake -S native/host -B build/linux_host -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DNYCDESK_OPENH264_ROOT="$HOME/oh264/prefix/usr" \
+      -DNYCDESK_OPENH264_ROOT="$HOME/oh264/usr" \
   && cmake --build build/linux_host -j"$(nproc)"
 ```
 
@@ -237,3 +251,44 @@ macOS）都要照此处理，否则 Windows 主控连不上。
 | Wayland 会话 / WSLg 的 `:0` | **抓不到窗口内容**（2026-12-04 实测） | 捕获与注入都基于 X11；Wayland 会话里连的是 **rootless Xwayland**，根窗口里没有画面：`XShmGetImage(root)` 会「成功」地交回一张全零图、`XGetImage(root)` 直接 `BadMatch`（WSL2 + WSLg 1.0.79 实测，证据见 [reports/NYCD-130.md](../reports/NYCD-130.md)），而宿主此时仍报 `capture_degraded=0`。注入（XTest）不受影响。**WSL 里调试请用 Xvfb**：`Xvfb :130 -screen 0 1600x900x24` 后 `DISPLAY=:130 ./nycdesk_host ...`，同一批二进制在两个显示上的 A/B 是 `x11_capture` 失败 vs 全过。`Init` 检出 `XWAYLAND` 扩展时会打一行 `x11_capture: 检出 XWAYLAND 扩展…` |
 | 会话通道的 manifest ECDSA 验签 | **UNSUPPORTED** | `nycdesk_verify_ecdsa_p256` 在 Linux 侧如实返回 `NYCDESK_ERR_UNSUPPORTED`（未移植），Windows 侧照旧 |
 | 硬件编码（VA-API） | 未接 | 只走 OpenH264 软编；`encoder=openh264` 是当前唯一取值 |
+
+## 10. 交叉验证（W→L / L↔L）与 X server 重启
+
+一条命令跑完两个方向的自动化部分（在 WSL2 里跑；Xvfb `:99`，**不使用 WSLg 的 `:0`**）：
+
+```bash
+# L↔L（WSL 主控端 → WSL 被控端）
+bash tools/test/e2e/linux_host_matrix_e2e.sh --directions l-l
+# W→L（Windows 主控端 exe → WSL 被控端），两个方向一起跑
+bash tools/test/e2e/linux_host_matrix_e2e.sh
+```
+
+产物目录（日志、帧、xev 记录、双向互传的 sha 对照）在脚本末尾打印；退出码 0 =
+每一格 PASS 或**如实标注的** DEFERRED。
+
+判据选的是「目标那一侧的独立观察者」，不是被控端自报的计数：
+
+| 格 | 判据 |
+|---|---|
+| TLS + 配对码 | 对码成功（`session_tls=1.3` + `srp_ok`）；错码失败且错误归到认证（`srp_failed code=AUTH_FAILED`，**不是** `SRP_TIMEOUT`） |
+| 视频 | 基准图铺在 root 上（`display -window root`，逐像素等于基准），主控端收 300 帧、落一帧 BMP 与基准比：PSNR_Y ≥ 40 dB、SSIM_Y ≥ 0.995、丢帧 0、实测 fps 在 30±20% |
+| 鼠标 | `x_norm/y_norm=2500` 在 1920x1080 上必须是 (480,270)：`xev` 印出的 `ButtonPress root:(480,270)` 与 `xdotool getmouselocation` 两边都要对上（原样透传会得到 2500） |
+| 键盘 | 扫描码敲 `nycd194`+Enter 进 `xterm` 里的 `read`，断言它读到的字符串逐字节相等 |
+| 文本 | `--text-script` 发 `nycd194-中文`，同上读回比对（走的是「借 keycode + keysym」那条注入路径） |
+| 文件 | 双向 1 MB / 10 MB，两端 sha256 相同 |
+| 重连 | 主控端按住 Ctrl 时被 `kill -9`：宿主存活、第二会话收满 10 帧、`xev` 里那个 Ctrl 有按下也有抬起 |
+| 分辨率 | Xvfb 换成 1280x720：宿主存活、新会话帧是 1280x720、`x_norm=2500` 落在 (320,180)（注入也重开了） |
+| 音频 | WSL2 无 PulseAudio 且平台层返回 `pipewire_not_implemented` → 如实 `DEFERRED`，探测证据落盘 |
+| 剪贴板 | 协议里没有剪贴板消息（`protocol/schema` 命中 0 处）→ `DEFERRED` |
+
+**X server 重启不再带走宿主（2026-12-09，NYCD-194）**：Xvfb/显示服务消失时 Xlib 的默认
+IO 错误处理器是 `exit(1)`，宿主会当场退出（日志只有一行 `XIO: fatal IO error`），
+实例锁、会话、按着的键一起丢。现在两个 X11 后端（捕获、注入）都装了
+`native/linux_media/x11_io_guard.{hpp,cpp}` 的处理器：把「连接已死」表达成一次
+`siglongjmp` 回调用方，捕获在下一次会话 `Init` 重开连接（顺带重新枚举屏表，所以新尺寸
+自然生效），注入在 `EnsureOpen` 里退避 1 s 重开。**这条路径没被覆盖时仍按 Xlib 默认退出**——
+那说明还有一处没装 Guard，别指望它自己好。
+
+主控端在无 WM 的 Xvfb 上要显式给键盘焦点：脚本用 `xdotool windowfocus` 扮演窗口管理器的角色，
+然后断言**字符**到位。指针落在窗口里并不自动等于键盘落到它上面（实测同一个 `xterm`，
+指针在其内部时按键一个都没落地）。

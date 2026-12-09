@@ -58,6 +58,12 @@ target_link_libraries(nycdesk_common INTERFACE nycdesk_linux_transport nycdesk_l
 target_sources(nycdesk_common PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/input/local_input_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/signaling_client.cpp
+  # 经信令建连的两件（NYCD-166 打洞回调、NYCD-178 握手判据）：同样依赖平台 Dial，
+  # 在 Windows 侧只加进 win_media 的 common 目标。少加这两份时 GNU ld 在
+  # nycdesk_client 链接期报 undefined reference，而 .so 会「成功」带两个未定义符号
+  # 出产（dlopen 时才炸），所以两边必须同一份清单。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/punch_source.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/session_bootstrap.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/transport/relay.cpp
 )
 
@@ -119,7 +125,8 @@ add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linu
 # 需要枚举本体），所以冒烟用例也要能看见它 —— 与 .so 自己那份 include 一致。
 target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi
                                                   ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
-                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native)
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
 target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)
 add_test(NAME ffi_linux_smoke COMMAND ffi_linux_smoke)
