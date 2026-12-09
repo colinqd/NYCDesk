@@ -42,6 +42,8 @@ const char* SendClassName(SendClass cls) noexcept {
       return "file";
     case SendClass::Video:
       return "video";
+    case SendClass::Camera:
+      return "camera";
   }
   return "unknown";
 }
@@ -63,6 +65,8 @@ SendQueue::Lane& SendQueue::LaneFor(SendClass cls) noexcept {
   switch (cls) {
     case SendClass::Audio:
       return audio_;
+    case SendClass::Camera:
+      return camera_;
     case SendClass::File:
       return file_;
     case SendClass::Video:
@@ -77,6 +81,8 @@ const SendQueue::Lane& SendQueue::LaneFor(SendClass cls) const noexcept {
   switch (cls) {
     case SendClass::Audio:
       return audio_;
+    case SendClass::Camera:
+      return camera_;
     case SendClass::File:
       return file_;
     case SendClass::Video:
@@ -101,9 +107,10 @@ Status SendQueue::Send(SendClass cls, ByteSpan payload) {
   if (cls != SendClass::Reliable) {
     // 三类的上限各自回答一个不同的问题（见 SendQueueConfig），不能用三元表达式挤成两档 ——
     // 那样音频会拿到视频的 4 MB 上限，而它的"安全阀"语义是 256 KB。
-    const std::size_t limit = cls == SendClass::Audio ? config_.max_audio_queue_bytes
-                              : cls == SendClass::File ? config_.max_file_queue_bytes
-                                                       : config_.max_video_queue_bytes;
+    const std::size_t limit = cls == SendClass::Audio    ? config_.max_audio_queue_bytes
+                              : cls == SendClass::Camera ? config_.max_camera_queue_bytes
+                              : cls == SendClass::File   ? config_.max_file_queue_bytes
+                                                         : config_.max_video_queue_bytes;
     if (lane.queued_bytes + payload.size > limit) {
       ++stats_.enqueue_rejected;
       return Status::Busy;
@@ -200,6 +207,9 @@ Status SendQueue::Pump() {
   ++stats_.pumps;
   UpdateRateEstimate(clock_.NowUs());
   std::size_t budget = config_.max_bytes_per_pump;
+  // 背压时的"保底一条"**整拍只给一次**：Pump 内部会连跑多轮（每轮都发过东西就再来一轮），
+  // 若在每轮里都给一次保底，一次 Pump 就能把整条摄像头队列灌进已经顶满的通道。
+  bool camera_floor_taken = false;
   for (;;) {
     bool sent_any = false;
     ++stats_.rounds;
@@ -215,6 +225,7 @@ Status SendQueue::Pump() {
       }
       if (!IsOk(sent)) {
         DropQueued(SendClass::Reliable);
+        DropQueued(SendClass::Camera);
         DropQueued(SendClass::File);
         DropQueued(SendClass::Video);
         return sent;
@@ -242,6 +253,7 @@ Status SendQueue::Pump() {
       }
       if (!IsOk(sent)) {
         DropQueued(SendClass::Audio);
+        DropQueued(SendClass::Camera);
         DropQueued(SendClass::File);
         DropQueued(SendClass::Video);
         return sent;
@@ -250,7 +262,39 @@ Status SendQueue::Pump() {
       budget = size >= budget ? 0 : budget - size;
     }
 
-    // 3) File：最多 file_burst_chunks 块，然后让出。通道缓冲已满就整段跳过（下一拍再来）。
+    // 3) Camera：**保底配额**，然后才是文件与桌面视频。
+    //
+    // 两条硬要求（2026-12-09 真机：摄像头已打开但没有帧）：
+    //   * 通道背压时也至少放行**一条**摄像头分片 —— 否则桌面那一路（码率是摄像头的十倍）
+    //     永远把 channel buffer 顶满，摄像头在这里被 `ChannelBackedUp` 判成"整段跳过"，
+    //     用户看到的就是「已打开、0 帧」；
+    //   * 一轮最多 `camera_burst_messages` 条，避免它把文件传输饿死。
+    //
+    // 为什么排在 File 之前：摄像头的时效性比一次文件传输强（用户在看的是一张脸/一个环境），
+    // 而文件块本来就是后台任务，晚一轮没有可感知的差别。
+    if (ChannelBackedUp() ? !camera_floor_taken : true) {
+      const bool backed_up = ChannelBackedUp();
+      camera_floor_taken = camera_floor_taken || backed_up;
+      const std::size_t burst = backed_up ? 1 : config_.camera_burst_messages;
+      for (std::size_t index = 0; index < burst && budget > 0 && !camera_.queue.empty(); ++index) {
+        const std::size_t size = camera_.queue.front().payload.size();
+        const Status sent = SendFront(camera_, SendClass::Camera);
+        if (sent == Status::Busy) {
+          ++stats_.deferred_for_backpressure;
+          break;
+        }
+        if (!IsOk(sent)) {
+          DropQueued(SendClass::Camera);
+          DropQueued(SendClass::File);
+          DropQueued(SendClass::Video);
+          return sent;
+        }
+        sent_any = true;
+        budget = size >= budget ? 0 : budget - size;
+      }
+    }
+
+    // 4) File：最多 file_burst_chunks 块，然后让出。通道缓冲已满就整段跳过（下一拍再来）。
     if (!ChannelBackedUp()) {
       // 每块之前都复核一次：一轮 8 个块是"让路粒度"，不是"可以超发的许可证"。
       // 只在循环外查一次，实测积压会冲到 allowance + 8 块（24 KB/s 上多压出 200 ms）。
@@ -275,7 +319,7 @@ Status SendQueue::Pump() {
       ++stats_.deferred_for_backpressure;
     }
 
-    // 4) Video：让路一次 = 一条消息（一个分片）。分片本身不可再切（见 session-channels §2.2）。
+    // 5) Video：让路一次 = 一条消息（一个分片）。分片本身不可再切（见 session-channels §2.2）。
     if (!video_.queue.empty()) {
       if (ChannelBackedUp()) {
         ++stats_.deferred_for_backpressure;
@@ -301,18 +345,22 @@ Status SendQueue::Pump() {
 
   RecomputeDelayStats(reliable_);
   RecomputeDelayStats(audio_);
+  RecomputeDelayStats(camera_);
   RecomputeDelayStats(file_);
   RecomputeDelayStats(video_);
   stats_.reliable = reliable_.stats;
   stats_.audio = audio_.stats;
+  stats_.camera = camera_.stats;
   stats_.file = file_.stats;
   stats_.video = video_.stats;
   stats_.reliable.queued_messages = reliable_.queue.size();
   stats_.audio.queued_messages = audio_.queue.size();
+  stats_.camera.queued_messages = camera_.queue.size();
   stats_.file.queued_messages = file_.queue.size();
   stats_.video.queued_messages = video_.queue.size();
   stats_.reliable.queued_bytes = reliable_.queued_bytes;
   stats_.audio.queued_bytes = audio_.queued_bytes;
+  stats_.camera.queued_bytes = camera_.queued_bytes;
   stats_.file.queued_bytes = file_.queued_bytes;
   stats_.video.queued_bytes = video_.queued_bytes;
   return Status::Ok;

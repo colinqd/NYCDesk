@@ -77,6 +77,13 @@ struct SendQueueConfig {
   // 正常路径永远碰不到（一秒 8 KB）。它只兜「发送侧彻底停了」的意外 —— 那时宁可让
   // Send 返回 Busy 让调用方丢帧，也不要让 32 秒前的音频在恢复后一股脑涌出来。
   std::size_t max_audio_queue_bytes{256u * 1024u};
+  // 摄像头队列的上限：640x480@15fps@800kbps 下 256 KB ≈ 2.5 秒，够吸收一次网络抖动，
+  // 又不会在链路恢复后把十秒前的画面一股脑推出来。
+  std::size_t max_camera_queue_bytes{256u * 1024u};
+  // 一轮里最多连发几条摄像头分片（正常路径一条 640x480 帧 1–3 片）。
+  //
+  // 为什么要一个上界：摄像头 lane 排在文件之前，一轮里让它无界地发就会把文件传输饿死。
+  std::size_t camera_burst_messages{8};
   std::size_t max_file_queue_bytes{8u * 1024u * 1024u};
   std::size_t max_video_queue_bytes{4u * 1024u * 1024u};
   // 延迟采样窗口：每发出一条记一条 enqueue→send 的微秒数，用于报 P50/P95。
@@ -99,6 +106,8 @@ struct SendClassStats {
 struct SendQueueStats {
   SendClassStats reliable;
   SendClassStats audio;
+  // 摄像头与桌面视频**分开记账**：合在一起时「摄像头 0 帧」在统计里看不出来（2026-12-09）。
+  SendClassStats camera;
   SendClassStats file;
   SendClassStats video;
   std::uint64_t pumps{0};
@@ -157,6 +166,7 @@ class SendQueue final : public MessageSink {
   SendQueueConfig config_;
   Lane reliable_;
   Lane audio_;
+  Lane camera_;
   Lane file_;
   Lane video_;
   // 链路速率估计（EMA，字节/秒）。样本来自 Channel::stats().bytes_sent 的差分 ——

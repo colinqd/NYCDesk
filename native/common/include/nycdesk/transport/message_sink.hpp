@@ -33,6 +33,18 @@ enum class SendClass : std::uint8_t {
   Audio = 1,
   File = 2,
   Video = 3,
+  // 摄像头（stream_id=1）：与桌面视频是**两条流**，必须有各自的队列与配额。
+  //
+  // 为什么单开一档而不是复用 Video：2026-12-09 真机上「摄像头已打开但没有帧」，宿主侧
+  // `video_live fps=4.1 kbps=13.4 target_kbps=8000`、`video_static` 频繁进出 —— 桌面这一路
+  // 把 video lane 的队列顶满了，摄像头帧在 `pump_camera` 里按**同一个** queued_bytes 判据
+  // 被当成「积压」丢掉（dropped_stale），一帧都发不出去。两条流共用一个 lane 就等于让
+  // 「谁先入队谁占住队列」，而桌面帧的码率是摄像头的十倍。
+  //
+  // 档位顺序即优先级：Reliable > Audio > Camera > File > Video。摄像头排在文件之前，
+  // 是因为它的时效性（人脸/环境）比一次文件传输强；排在音频之后，是因为音频的帧长只有
+  // 21 ms，丢一帧就是一次可听见的断音。
+  Camera = 4,
 };
 
 const char* SendClassName(SendClass cls) noexcept;

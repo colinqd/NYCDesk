@@ -98,6 +98,25 @@ std::uint32_t VideoBacklogMs(std::size_t queued_bytes, std::uint32_t link_kbps) 
   return static_cast<std::uint32_t>(ms > 0xFFFFFFFFull ? 0xFFFFFFFFull : ms);
 }
 
+// 摄像头积压预算：判据只看**摄像头这一条道**的队列，与桌面那一路无关。
+//
+// 2026-12-09 真机"摄像头已打开但没有帧"的根因就在这里：原来读的是 `stats().video.queued_bytes`
+// （桌面那条道），桌面一有积压就把摄像头帧整帧丢掉，camera_tx 从头到尾是 0。两条流共用一条道，
+// 就等于让先入队的、码率是摄像头十倍的桌面流决定摄像头能不能发。
+//
+// 400 ms 是「还能看」的上界：超过它，画面里的人和动作就已经对不上了。
+constexpr std::uint32_t kCameraBacklogBudgetMs = 400;
+// 单颗关键帧可能就超过 400 ms 的额度（1080p 的 IDR 几十 KB），所以给一个地板，
+// 否则每次 IDR 之后的第一帧都会被自己丢掉，摄像头变成"每 30 帧出一帧"。
+constexpr std::size_t kCameraBacklogFloorBytes = 128u * 1024u;
+
+std::size_t CameraBacklogLimit(std::uint32_t camera_kbps) noexcept {
+  const std::uint32_t kbps = camera_kbps == 0 ? 800u : camera_kbps;
+  const std::size_t by_budget =
+      static_cast<std::size_t>(kbps) * 1000u / 8u * kCameraBacklogBudgetMs / 1000u;
+  return by_budget > kCameraBacklogFloorBytes ? by_budget : kCameraBacklogFloorBytes;
+}
+
 // echo-only（或宿主没拿到平台后端）时的占位实现：只吞事件、不碰 OS。
 // 有了它，InputPipeline 的统计仍然可观测，E2E 脚本也能断言策略层确实跑了。
 class NullInputBackend final : public media::InputBackend {
@@ -872,8 +891,6 @@ Status RunHost(const HostConfig& config) {
   // 必须分开。以前只有一个 dropped，现场分不清"我们没发""编码器跟不上""链路丢了"。
   std::uint64_t capture_frames = 0;
   std::vector<std::uint32_t> encode_latency_us_ring;
-  // 这一拍桌面流有没有真的发出帧：摄像头取帧的条件是「没有」（桌面优先的唯一落点）。
-  bool desktop_sent_this_tick = false;
 
   // 把控制器的新目标落到编码器/节拍/缩放上。三件事必须同一次做完：
   // 分开做会出现「码率降了但 fps 还是 30」这种半档状态，日志里查不出来。
@@ -1221,6 +1238,13 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t camera_dropped_stale = 0;
   std::uint64_t camera_send_failures = 0;
   bool camera_congested = false;
+  // 每秒一行的 camera_live（判据要能回答"这一秒是 0 帧"）。
+  //
+  // 为什么不在发帧成功时打：老写法只有发出帧才有日志，而这次要查的正是"一帧都没发出去"，
+  // 那一刻恰恰什么都不会打。节拍必须来自会话循环，与有没有帧无关。
+  std::uint64_t camera_live_last_ms = 0;
+  std::uint64_t camera_live_last_frames = 0;
+  std::uint64_t camera_live_last_bytes = 0;
 
   // ---- 麦克风（schema_rev 24）----
   //
@@ -1815,7 +1839,6 @@ Status RunHost(const HostConfig& config) {
         std::fflush(stdout);
       }
       last_tx_us = clock.NowUs();
-      desktop_sent_this_tick = true;
       ++video_tx_frames;
       video_tx_bytes += packet.size;
       frame_wire_bytes += packet.size;
@@ -2020,7 +2043,6 @@ Status RunHost(const HostConfig& config) {
 
   const auto pump_video = [&]() {
     ++pump_video_calls;
-    desktop_sent_this_tick = false;
     if (video_done) {
       return;
     }
@@ -3943,9 +3965,16 @@ Status RunHost(const HostConfig& config) {
         release_camera_encoder();
         break;
       }
-      const Status sent = media::SendEncodedFrame(
-          send_queue, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
-          0, 1);
+      // 摄像头走自己的道（SendClass::Camera）：与桌面同一条道时，桌面那一路的积压会
+      // 让摄像头的每一片都在 SendFront 上撞 Busy（实测 15 fps 下 0 帧发出）。
+      media::EncodedPacket wire{};
+      wire.data = packet.data;
+      wire.size = packet.size;
+      wire.pts_us = packet.pts_us;
+      const Status sent = media::SendMediaPacket(
+          send_queue, transport::SendClass::Camera, protocol::MediaKind::Video, wire,
+          packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          /*display_id=*/0, kCameraStreamId, /*duration_ms=*/0);
       if (!IsOk(sent)) {
         ++camera_send_failures;
         const CameraAdjustment adjustment = camera.NoteCongestion();
@@ -3994,8 +4023,14 @@ Status RunHost(const HostConfig& config) {
   };
 
   const auto pump_camera = [&]() {
-    if (!camera.streaming() || desktop_sent_this_tick) {
-      return;  // 桌面这一拍有帧 → 摄像头这一拍不动（优先级规则）
+    // 摄像头按**自己的节拍**取帧，不再看桌面这一拍有没有帧。
+    //
+    // 老规则是"桌面这一拍有帧 → 摄像头这一拍不动"，实机上后果是：桌面有动作时（正是用户
+    // 最需要摄像头的时候）每一拍都有桌面帧，于是 camera 一拍都不跑；桌面静止一两秒后才
+    // 偶尔跑一次，用户看到的是"摄像头已打开、画面偶尔跳一下"。桌面优先应该体现在**发送
+    // 队列的优先级**上（Camera 排在 Video 之前、有保底一条），而不是体现在"这一拍不许取帧"。
+    if (!camera.streaming()) {
+      return;
     }
     const std::uint64_t now_us = clock.NowUs();
     if (next_camera_us != 0 && now_us < next_camera_us) {
@@ -4017,11 +4052,13 @@ Status RunHost(const HostConfig& config) {
       camera.Release(&frame);
       return;
     }
-    // 与桌面同一条「最新帧优先」判据：视频道已经积压时，摄像头帧直接丢 ——
-    // 它的优先级更低，排队只会把桌面的延迟一起推高。判据与 pump_video 同源
-    // （VideoBacklogLimit），否则两路视频会在"什么时候算积压"上给出两个答案。
-    if (send_queue.stats().video.queued_bytes >=
-        VideoBacklogLimit(feedback_link_kbps)) {
+    // 最新帧优先：**摄像头自己的道**积压超过预算时丢这一帧。
+    //
+    // 判据只看 camera 道（CameraBacklogLimit），不看桌面那一路 —— 桌面有积压就去丢摄像头
+    // 的帧，正是"摄像头 0 帧"那条现场结论（见 CameraBacklogLimit 的注释）。桌面那一路的
+    // 优先级由发送队列保证，不由这里保证。
+    if (send_queue.stats().camera.queued_bytes >=
+        CameraBacklogLimit(camera.effective_kbps())) {
       ++camera_dropped_stale;
       camera.Release(&frame);
       return;
@@ -4257,6 +4294,40 @@ Status RunHost(const HostConfig& config) {
     }
     pump_camera();
     pump_audio();
+    // 摄像头每秒一行：**与有没有发出帧无关**。
+    //
+    // 逐流可观测是这次任务的要求，而"摄像头 0 帧"那次现场拿不到任何证据，正是因为老写法
+    // 只在发帧成功时打日志。这里带上 queued（自己这条道的积压）、target（编码器承诺）、
+    // dropped_stale（本端主动丢）与 state（会话状态机），四者合起来才能区分
+    // "没开""开但没帧可采""采到了但发不出去"。
+    if (config.allow_camera) {
+      const std::uint64_t camera_now_ms = clock.NowUs() / 1000ull;
+      if (camera_live_last_ms == 0) {
+        camera_live_last_ms = camera_now_ms;
+        camera_live_last_frames = camera_tx_frames;
+        camera_live_last_bytes = camera_tx_bytes;
+      } else if (camera_now_ms - camera_live_last_ms >= 1000ull) {
+        const double window_s = static_cast<double>(camera_now_ms - camera_live_last_ms) / 1000.0;
+        const double camera_fps =
+            static_cast<double>(camera_tx_frames - camera_live_last_frames) / window_s;
+        const double camera_kbps = static_cast<double>(camera_tx_bytes - camera_live_last_bytes) *
+                                   8.0 / (window_s * 1000.0);
+        const std::string_view camera_state_name = protocol::CameraStreamStateName(camera.state());
+        std::printf(
+            "camera_live fps=%.1f kbps=%.1f target_fps=%u target_kbps=%u queued_bytes=%llu "
+            "dropped_stale=%llu send_failures=%llu state=%.*s\n",
+            camera_fps, camera_kbps, static_cast<unsigned>(camera.effective_fps()),
+            static_cast<unsigned>(camera.effective_kbps()),
+            static_cast<unsigned long long>(send_queue.stats().camera.queued_bytes),
+            static_cast<unsigned long long>(camera_dropped_stale),
+            static_cast<unsigned long long>(camera_send_failures),
+            static_cast<int>(camera_state_name.size()), camera_state_name.data());
+        std::fflush(stdout);
+        camera_live_last_ms = camera_now_ms;
+        camera_live_last_frames = camera_tx_frames;
+        camera_live_last_bytes = camera_tx_bytes;
+      }
+    }
     if (config.video && congestion_reported) {
       const std::uint64_t stats_now_ms = clock.NowUs() / 1000ull;
       if (stats_now_ms - last_stats_push_ms >= 1000ull) {
