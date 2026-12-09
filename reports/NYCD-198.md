@@ -115,6 +115,81 @@ camera_live fps=15.0 kbps=25.1 target_fps=15 target_kbps=800 queued_bytes=0 drop
 - **`net=未知`**：直连路径在会话层没有 RTT 测量点，`rtt_ms=0`，所以 e2e 标「不完整」。
   打洞/中继路径会带上实测值。没有编一个数来凑完整。
 
+
+## 0.7 第三批（2026-12-09 深夜）：摄像头最后一跳闭环
+
+第二批把「帧发不出去」修好了，但主控端小窗仍然只有「等待画面」。这一批查到底，两个根因，
+**都在我自己的改动里**。
+
+### 根因一：宿主漏发关键帧位（决定性）
+
+`drain_camera_encoded` 为了走 `SendClass::Camera` 把编码包重装进一个 `EncodedPacket wire{}`，
+只拷了 `data/size/pts_us`，**漏了 `keyframe`**。线上于是每一片摄像头帧都是 delta，而主控端的
+`KeyframeGate` 只从 IDR 起解 —— 帧到得整整齐齐（`assembled_frames` 一路涨到 1764）、解码器
+一个输出都不给、日志里**一行错误都没有**。
+
+证据（同一台模拟机，前后各一次）：
+
+```
+修前  camera_no_frame … assembled_frames=1764（没有任何 camera_first_frame，也没有解码器日志）
+修后  NycdeskVideo: first input queued: bytes=1357 keyframe=true frameId=30
+      NycdeskVideo: first output rendered (flags=0)
+      NycdeskMain:  camera_first_frame frames=37 size=640x480
+```
+
+修法一行：`wire.keyframe = packet.keyframe;`。
+
+### 根因二：关掉再打开时 Surface 不再回调
+
+关摄像头时 `DecoderSlot.release()` 拆了解码器，但面板只是 `GONE`，SurfaceView 的 Surface
+**没有销毁**，于是再打开时 `surfaceCreated` 不会再回调 —— 建解码器的唯一入口就此错过，
+日志是 `camera_no_frame … decoder=false`。现在面板变可见时若 Surface 已有效就直接建
+（判据在 `CameraSurfaceGate`，JVM 单测四条）。证据：第二次打开时
+`codec started (surface=…mNativeObject=126425618569984)` → `camera_first_frame frames=186`，
+同一个 Surface 对象、解码器重建成功。
+
+### 三条硬指标（模拟机，宿主 `--camera-synthetic`）
+
+| 指标 | 实测 |
+|---|---|
+| `camera_first_frame` 出现 | 每次打开都有；关掉再打开再来一次（`frames=33` / `frames=186`） |
+| 小窗区域像素随时间变化 | **24.1 %**（`screenrecord` 抽两帧，间隔 1.5 s，视频区 31570 px 差 7620 px） |
+| 关掉后区域回到背景 | 均值 **4.7**、标准差 **0.000**（纯色）；开着时同一区域均值 45.9，开关两态差 55.7 % |
+
+**这里有一条测量教训**：一开始我用 `screencap` 连拍两张比像素，得到 0.0 % 变化，差点判成
+「画面冻住」。而同一时刻 `dumpsys SurfaceFlinger --latency <摄像头层>` 显示这一层每 ~67 ms
+一帧（15 fps）、`render diag rendered=… inputs=…` 也在每秒 +15。换 `screenrecord` 抽帧才看到
+24.1 % —— **这个模拟机（swiftshader）的 `screencap` 对 SurfaceView 层返回的是旧快照**。
+以后验"画面在动"一律用 `screenrecord` 抽帧，不拿单张截图当证据。
+
+### 失败路径有话 + 两条文案
+
+* 摄像头：统一抬头「**摄像头画面解码没能启动：**」+ 四种原因（没 Surface / 被控端没发 /
+  收到了但解不出来（带帧数）/ 解码器原话），判据在 `CameraProblemText`（JVM 单测四条）。
+  实测那一轮日志原文：`reason=摄像头画面解码没能启动：画面输出还没就绪（小窗的 Surface 或解码器没建起来）`。
+* 连接失败行改成 `失败于：<阶段>（直连 / 中继 / 服务器模式）`（`ConnectProgress.failureStatus`）：
+  `connectStage` 是整页共用的字段，上一次服务器模式的「连接信令服务器」会留下来，
+  直连失败就报成信令。
+* 信令页的输入框只收配对码：贴「码@主机:端口」会被挡下并指到「直连」页；
+  文案写明两种串的语义。intent `--es connect` 那条自动化入口照同一条规矩拆开
+  （服务器写进列表、字段只留码），联调不会失效。
+
+### 本轮数字
+
+- Android：`./gradlew :app:testDebugUnitTest --rerun-tasks` → **1366 / 0 失败 / 3 跳过**（上一轮 1348；本轮新增 9 条判据用例）。
+- 原生：`ctest` → **87/87**；MSVC `win_media` 零告警。
+- 门禁 **10/10**（`contract checks=30`）；`--selftest` **44/44**；`gen.py --check` 12 文件最新。
+- dup：**22128 / cap 22567，余量 439**（`input_digest=a1455e45b528`，按实测重签，阈值未改）。
+- 签名 release APK：`app-release.apk`，versionName **0.5.1**、versionCode **501**、1355044 字节、
+  sha256 前 16 位 **f59a01f64d228331**，`apksigner verify` 证书 SHA-256 `eaec04c8…9ca6`（CN=NYCDesk）。
+- 三问（本轮新增）：关键帧位修复=必须（没它画面永不出）；Surface 复用判据=必须；
+  `render diag` 一行=必须（"帧在到"与"帧在上屏"必须能分开）；两条文案=必须（用户实测撞到）。
+
+### 仍然 DEFERRED
+
+真机（`.7` 今天不碰）：装 0.5.1 包 → 连一台电脑 → 开摄像头，看小窗是否出画；
+若不出，`logcat | grep -E "camera_first_frame|camera_no_frame"` 那一行会直接给原因。
+
 ## 1. 一句话结论
 
 - **摄像头**断在**主控端呈现这一跳**：Windows 被控端一直是对的（合成摄像头 766 帧、编码器 `mf_software 640x480`、CLI 收 20 帧零解码错误），

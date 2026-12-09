@@ -158,6 +158,8 @@ import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
 import com.nycdesk.app.view.CameraPreviewLayout
+import com.nycdesk.app.view.CameraProblemText
+import com.nycdesk.app.view.CameraSurfaceGate
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.DeviceInfoModel
@@ -1190,7 +1192,27 @@ class MainActivity : Activity() {
         val intent = intent ?: return
         intent.getStringExtra("code")?.let { connectStringInput.setText(it) }
         // 连接串（`--es connect 'ABCD-1234@主机:端口'`）：真机联调、扫码回调都走这一个入口。
-        intent.getStringExtra("connect")?.let { connectStringInput.setText(it) }
+        // 带服务器的串在界面上只属于「直连」页，信令这一页只收码 —— 所以 intent 这条
+        // 自动化入口也照同一条规矩拆开：服务器写进列表并选中，字段里只留码。
+        // 不拆的话，`--es connect 'CODE@server:port'` 会被上面的防线挡下来，联调直接失效。
+        intent.getStringExtra("connect")?.let { raw ->
+            val parsed = runCatching { ConnectCode.parse(raw) }.getOrNull()
+            if (parsed?.carriesServer == true) {
+                parsed.server?.let { server ->
+                    selectServer(
+                        ServerBook.upsert(
+                            serverBook,
+                            ServerBook.Entry(server.host, server.port),
+                            System.currentTimeMillis(),
+                        ),
+                        persist = true,
+                    )
+                }
+                connectStringInput.setText(parsed.code.orEmpty())
+            } else {
+                connectStringInput.setText(raw)
+            }
+        }
         // 地址与 pin（`--es host --es port --es pin`）：地址没有输入框了，这一组 extras 的语义
         // 就是「把这台加进列表并选中」（自动化脚本与联调都靠它）。pin 只跟着**同一个地址**落盘：
         // 旧实现把它放在一个不分地址的框里，现场 NYCD-143 因此把一台机器的 pin 用到了另一台上。
@@ -1578,7 +1600,7 @@ class MainActivity : Activity() {
         signalingGroup.addView(serverNotice)
         signalingGroup.addView(ui.label(ConnectScreen.Field.PAIRING_CODE.label))
         connectStringInput = EditText(this).apply {
-            hint = "ABCD-1234 或 ABCD-1234@主机:端口"
+            hint = "ABCD-1234（只填配对码；服务器在上面选）"
             setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_hero))
             setTextColor(ui.color(R.color.nyc_text))
             setHintTextColor(ui.color(R.color.nyc_text_weak))
@@ -1592,7 +1614,8 @@ class MainActivity : Activity() {
         }
         signalingGroup.addView(connectStringInput)
         inputHint = ui.hint(
-            "只输配对码 → 用上面选中的服务器；粘贴「码@主机:端口」→ 用串里的服务器，并自动记住它",
+            "这一页只填配对码，连的是上面选中的**信令服务器**。「码@主机:端口」是**直连**写法" +
+                "（主机:端口是被控端本身），请到「直连」页用 —— 填在这一页会把它当成信令服务器去连。",
         )
         signalingGroup.addView(inputHint)
         modeCard.body.addView(signalingGroup)
@@ -4424,6 +4447,20 @@ class MainActivity : Activity() {
             cameraStartedAtMs = 0
             cameraDecoderSlot.release()
         }
+        // 关掉再打开时 Surface **没有**销毁（面板只是 GONE），`surfaceCreated` 不会再回调一次 —
+        // 只认那一个入口的话，第二轮永远建不出解码器（实测 `camera_no_frame … decoder=false`）。
+        // 所以这里补一条：Surface 已经有效就直接建。已有解码器时不重建（判据在 CameraSurfaceGate）。
+        if (::cameraSurface.isInitialized) {
+            val surface = cameraSurface.holder.surface
+            if (CameraSurfaceGate.shouldLaunch(
+                    panelVisible = on,
+                    surfaceValid = surface != null && surface.isValid,
+                    hasDecoder = cameraDecoderSlot.current() != null,
+                )
+            ) {
+                launchCameraDecoder(surface)
+            }
+        }
         placeCameraPanel()
     }
 
@@ -4471,7 +4508,11 @@ class MainActivity : Activity() {
                         }
                     },
                     onError = { message ->
-                        cameraProblem = "摄像头画面解码失败：$message"
+                        cameraProblem = CameraProblemText.reason(
+                            hasDecoder = true,
+                            framesSeen = cameraShownFrames,
+                            decoderError = message,
+                        )
                         Log.w(TAG, "camera_decoder_failed reason=$message")
                         runOnUiThread {
                             cameraLabel.text = cameraLabelText()
@@ -4521,7 +4562,11 @@ class MainActivity : Activity() {
         if (cameraStartedAtMs <= 0L || cameraFirstFrame) return
         val waited = SystemClock.elapsedRealtime() - cameraStartedAtMs
         if (waited < CAMERA_FIRST_FRAME_MS) return
-        val problem = "被控端已开摄像头，但 " + waited / 1000 + " 秒没有画面（没有出帧，或被画面通道挤掉）"
+        // 四种「没有画面」的成因各说各的（见 CameraProblemText）：这句话要能指向唯一下一跳。
+        val problem = CameraProblemText.reason(
+            hasDecoder = cameraDecoderSlot.current() != null,
+            framesSeen = session?.cameraFrames ?: 0L,
+        )
         if (cameraProblem == problem) return
         cameraProblem = problem
         cameraLabel.text = problem
@@ -4531,7 +4576,9 @@ class MainActivity : Activity() {
         Log.w(
             TAG,
             "camera_no_frame waited_ms=" + waited +
-                " assembled_frames=" + (session?.cameraFrames ?: 0L),
+                " assembled_frames=" + (session?.cameraFrames ?: 0L) +
+                " decoder=" + (cameraDecoderSlot.current() != null) +
+                " reason=" + problem,
         )
         applyMediaUi()
     }
@@ -5628,7 +5675,9 @@ class MainActivity : Activity() {
         }
         applyEffects(lifecycle.connectFailed())
         Log.w(TAG, "direct connect failed: $detail")
-        connectStatus.text = "失败于：${connectStage.label}"
+        // 路径要写在句子里：`connectStage` 是**整页共用**的一个字段，上一次服务器模式的
+        // 「连接信令服务器」会留在这儿 —— 直连失败却报信令，用户会去查一台根本没参与的服务器。
+        connectStatus.text = ConnectProgress.failureStatus(connectStage, direct = true)
         connectStatus.visibility = View.VISIBLE
         note("直连失败详情：$detail")
         showError(message)
@@ -5673,18 +5722,19 @@ class MainActivity : Activity() {
             return
         }
         if (parsed.carriesServer) {
-            // 串里的服务器优先，并记住它：下次只输码就能连。串里没有 pin（连接串只写地址），
-            // 所以这里只补名称/pin 之外的东西：upsert 会把表里已有的 pin 与名称留着。
-            val server = parsed.server!!
-            val known = serverBook.servers.any { it.addr == server.addr }
-            selectServer(
-                ServerBook.upsert(serverBook, ServerBook.Entry(server.host, server.port), System.currentTimeMillis()),
-                persist = true,
+            // 「码@主机:端口」在被控端直连页是正确写法，在这一页却是另一件事：
+            // 主机:端口会被当成**信令服务器**。2026-12-09 实测撞到过 —— 用户按提示把直连
+            // 地址贴进来，报的是「信令连接被服务端关闭」，而两台机器都不在一个语义里。
+            // 直连串只属于直连页：这里不猜、不自动改写，说清并停下。
+            showError(
+                "「码@主机:端口」是直连写法，这一页不认：这里的主机:端口会被当成信令服务器。" +
+                    "要直连被控端请到「直连」页；要用服务器模式，这一页只填配对码。",
             )
-            // 「存下来了」必须看得见：以前只有 contentDescription 变了，眼睛看到的还是原来那行。
-            if (!known) showServerNotice("已加入服务器列表：${server.addr}")
+            return
         }
-        val server = parsed.server ?: currentServer()
+        // 服务器只有一个来源：上面选中的那一台。带服务器的串在上一段已经被挡下来了 ——
+        // 两个来源（下拉与串）写同一件事时，界面显示的与实际连的必然会对不上（NYCD-186 的老账）。
+        val server = currentServer()
         if (server == null) {
             showError(NO_SERVER_HINT)
             return
@@ -6887,7 +6937,7 @@ class MainActivity : Activity() {
                     Log.w(TAG, "connect failed: $detail")
                     // 先把「停在哪一级」写死，再写错误原因：用户看到的两行合起来就是
                     // 「卡在哪里 + 下一步做什么」。
-                    connectStatus.text = "失败于：${connectStage.label}"
+                    connectStatus.text = ConnectProgress.failureStatus(connectStage, direct = pathIsDirect)
                     connectStatus.visibility = View.VISIBLE
                     val failureHint =
                         ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)

@@ -66,6 +66,7 @@ class VideoDecoder(
     @Volatile
     private var running = false
     private var queuedInputs = 0
+    private var renderedTotal = 0
     private var thread: Thread? = null
 
     fun start() {
@@ -159,6 +160,17 @@ class VideoDecoder(
                         firstFrameDone = true
                         Log.i(TAG, "first output rendered (flags=${bufferInfo.flags})")
                         onFirstFrame()
+                    }
+                    renderedTotal++
+                    // 每 60 帧一行：把「帧在到」与「帧在上屏」分成两个数。2026-12-09 的现场
+                    // 是装配计数一路涨、小窗一动不动，而这两件事在老日志里长得一模一样 ——
+                    // 这一行就是用来分开它们的（那一轮的真凶是宿主漏发关键帧位，不是解码器）。
+                    if (renderedTotal % 60 == 1) {
+                        Log.i(
+                            TAG,
+                            "render diag rendered=" + renderedTotal + " queued=" + queue.size +
+                                " inputs=" + queuedInputs,
+                        )
                     }
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }

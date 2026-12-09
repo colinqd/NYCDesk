@@ -257,4 +257,31 @@ class ConnectProgressTest {
         val direct = ConnectProgress.connectedLine(viaPunch = false, viaRelay = false, target = "192.168.110.228:7812", rttMs = null)
         assertTrue("没有测量点就明写未测量，不许拿别的数字冒充：$direct", direct.contains("rtt 未测量"))
     }
+
+    @Test
+    fun `失败行把路径写进句子里——直连失败不许报信令`() {
+        // 2026-12-09 实测：直连失败时状态行写「失败于：连接信令服务器」，
+        // 因为 connectStage 是整页共用的字段，上一次服务器模式的值留在了那儿。
+        assertEquals(
+            "失败于：核实被控端身份（直连）",
+            ConnectProgress.failureStatus(ConnectStage.IDENTITY, direct = true),
+        )
+        assertEquals(
+            "失败于：建立会话通道（直连）",
+            ConnectProgress.failureStatus(ConnectStage.CHANNEL, direct = true),
+        )
+        // 服务器模式下停在信令那一级才允许出现「信令」字样，而且要标明模式。
+        assertEquals(
+            "失败于：连接信令服务器（服务器模式）",
+            ConnectProgress.failureStatus(ConnectStage.SIGNALING, direct = null),
+        )
+        assertEquals(
+            "失败于：建立会话通道（中继）",
+            ConnectProgress.failureStatus(ConnectStage.CHANNEL, direct = false),
+        )
+        assertEquals(
+            "失败于：等待首帧",
+            ConnectProgress.failureStatus(ConnectStage.FIRST_FRAME, direct = null),
+        )
+    }
 }
