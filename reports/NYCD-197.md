@@ -141,15 +141,25 @@ $ javap -p android/media/projection/MediaProjectionConfig.class
 
 ## APK
 
-- `versionName = 0.5.0`，`versionCode = 500`
-- `sha256` 前 16：`aafc516ca145acd4`
+- `versionName = 0.5.1`，`versionCode = 501`（交付给用户的这一版；`aapt2 dump badging` 实读）
+- `sha256` 前 16：`14e4cfeaf5aa77c0`
+- 说明：功能提交 `ce01c0f0` 上出的那版是 `0.5.0`/`500`（`aafc516ca145acd4`，模拟机对照用的就是它，
+  所以本报告里对照表格写的是 0.5.0/500 那枚）；随后按 COL-219 交付口径追加了只有版本号的提交
+  `7f02e8d1`（`VERSION` → 0.5.1、`kAppVersion`、`pubspec 0.5.1+501`、状态栏断言改事实）。
+  两者代码完全相同，只有版本号不同。
 - 构建：worktree 内 `NYCDESK_KEYSTORE_PROPERTIES=D:/CapyData/keys/keystore.properties ./gradlew :app:assembleRelease`
   （`lintVitalRelease` 同轮通过——API 34 的 `MediaProjectionConfig` 用法没有被判 NewApi）
 - 路径：`apps/android/app/build/outputs/apk/release/app-release.apk`（worktree 内，未拷到 `D:/CapyData/build/`）
 
+### 版本号提交后的复跑（不跑门禁、不碰模拟机）
+
+- Android 单测：**1336 / 0 / 3**（与功能提交一致，没有变）。
+- `flutter analyze`：No issues found；`flutter test -j 1 test/app_shell_test.dart test/theme_tokens_test.dart`：15 passed。
+- `apps/android_server` 的 `:app:testDebugUnitTest`：BUILD SUCCESSFUL（服务端 App 的版本也从 `VERSION` 推导，跟着到 0.5.1/501）。
+
 ## 分支
 
-- 分支 `nycd197`（从 `f8e08033` 起），head sha 见提交。
+- 分支 `nycd197`（从 `f8e08033` 起），head = `7f02e8d1`（版本号）；功能提交 `ce01c0f0`。
 - **未 push、未开 PR**（CREW 第 4 条：用户未授权同步 GitHub）。
 
 ## 门禁
