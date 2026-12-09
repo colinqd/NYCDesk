@@ -42,6 +42,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/audio_session.hpp"
 #include "nycdesk/session/audio_wire.hpp"
+#include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -1268,6 +1269,41 @@ Status RunHost(const HostConfig& config) {
   // 减掉第一块的时间戳，主控端的抖动缓冲才有可比的时间轴。
   std::uint64_t audio_first_pts_us = 0;
   bool audio_have_first_pts = false;
+  // ---- 电平/增益/延迟（NYCD-198「声音特别小」那一半）----
+  //
+  // 每秒一行 audio_live，四个数是用户的一句话拆出来的：「特别小」→ rms_dbfs，
+  // 「调大了有杂音」→ gain_applied_db 与 limited_blocks，「听起来延迟大」→ enc_ms/queue_ms。
+  // 累计量在这里，窗口量在 audio_live_* 里（窗口每秒清零，累计值要给 session 结束那行）。
+  std::uint64_t audio_level_samples = 0;
+  double audio_level_sum_squares = 0.0;
+  double audio_level_peak_dbfs = media::kSilentDbfs;
+  std::uint64_t audio_gain_limited_blocks = 0;
+  std::uint64_t audio_gain_clipped_samples = 0;
+  double audio_gain_applied_db_min = 0.0;
+  double audio_gain_applied_db_max = 0.0;
+  bool audio_gain_seen = false;
+  std::uint64_t audio_live_window_ms = 0;
+  std::uint64_t audio_live_window_frames = 0;
+  std::uint64_t audio_live_window_bytes = 0;
+  std::uint64_t audio_live_window_samples = 0;
+  double audio_live_window_sum_squares = 0.0;
+  double audio_live_window_peak_dbfs = media::kSilentDbfs;
+  std::uint64_t audio_live_window_limited = 0;
+  std::uint64_t audio_live_window_clipped = 0;
+  std::uint64_t audio_live_window_enc_us = 0;
+  std::uint64_t audio_live_window_queue_us = 0;
+  std::uint64_t audio_live_window_latency_frames = 0;
+  // 最近一次 Encode 提交的时刻。
+  //
+  // 为什么只留**一个**时刻而不是按块排队的队列：采集块的粒度与编码包的粒度不一样
+  // （10 ms 的 PCM 块攒成 21 ms 的 AAC 帧），队列会以 2:1 的比例越长越长 ——
+  // 实测 enc_ms 每秒涨 550 ms，而帧率完全正常。那个数字看起来非常像"编码器越来越慢"，
+  // 实际是记账口径错了。用最近一次提交时刻算出的，是"编码器里最年轻的那份 PCM 已经等了
+  // 多久"，有界、可解释，且不会随会话时长漂移。
+  std::uint64_t audio_last_submit_us = 0;
+  // 施加增益要改样本，而 CaptureBackend 给的是**只读**视图（它指向后端自己的环形缓冲）：
+  // 就地改会污染后端，所以复制到这个缓冲再改。容量按会话复用，不在 21 ms 的路径上分配。
+  std::vector<std::int16_t> audio_gain_buffer;
   // 退出时释放麦克风（隐私设备不能留在后台采着）。
   struct AudioShutdownGuard {
     AudioSession* session{nullptr};
@@ -4094,6 +4130,8 @@ Status RunHost(const HostConfig& config) {
       if (taken == Status::NotFound) {
         break;
       }
+      const std::uint64_t taken_us = clock.NowUs();
+      const std::uint64_t submit_us = audio_last_submit_us;
       if (!IsOk(taken)) {
         ++audio_send_failures;
         release_audio_encoder();
@@ -4119,6 +4157,17 @@ Status RunHost(const HostConfig& config) {
       }
       ++audio_tx_frames;
       audio_tx_bytes += packet.size;
+      // 分段延迟（两个都只在本端时钟上量，不含网络）：
+      //   enc_ms   = 提交编码 → 取到包（含 AAC 的 1024 样本成帧，48 kHz 下约 21 ms）
+      //   queue_ms = 取到包 → 真正写进发送队列（背压时是唯一会变大的那一段）
+      // 用户说"声音越来越晚"时，要看的是 queue_ms 在涨还是在 enc_ms 在涨 ——
+      // 两者一个怪链路、一个怪本机。
+      ++audio_live_window_latency_frames;
+      audio_live_window_enc_us += submit_us == 0 || taken_us < submit_us ? 0 : taken_us - submit_us;
+      const std::uint64_t sent_us = clock.NowUs();
+      audio_live_window_queue_us += sent_us < taken_us ? 0 : sent_us - taken_us;
+      ++audio_live_window_frames;
+      audio_live_window_bytes += packet.size;
     }
   };
 
@@ -4165,9 +4214,45 @@ Status RunHost(const HostConfig& config) {
       }
       const std::uint64_t pts_us =
           block.timestamp_us >= audio_first_pts_us ? block.timestamp_us - audio_first_pts_us : 0;
+      // 增益与电平：两级都作用在**复制出来**的 PCM 上（后端的缓冲是只读视图）。
+      const std::uint8_t channels = audio.channels() == 0 ? 1 : audio.channels();
+      const std::size_t sample_count =
+          static_cast<std::size_t>(block.frames) * static_cast<std::size_t>(channels);
+      audio_gain_buffer.resize(sample_count);
+      std::memcpy(audio_gain_buffer.data(), block.data, sample_count * sizeof(std::int16_t));
+      const media::PcmLevel level = media::MeasurePcm(audio_gain_buffer.data(), sample_count);
+      const media::GainResult gain =
+          media::ApplyGain(audio_gain_buffer.data(), sample_count, config.audio_gain_db);
+      // 电平按平方和累计，再在 audio_live 那一行开方 —— 平均的是功率，不是 dB。
+      // "平均 dB" 在安静段会被一个很低的数拉下去，读起来像"麦克风坏了"。
+      const double block_power =
+          level.rms_dbfs <= media::kSilentDbfs ? 0.0 : std::pow(10.0, level.rms_dbfs / 10.0);
+      audio_live_window_sum_squares += block_power * static_cast<double>(sample_count);
+      audio_live_window_samples += sample_count;
+      audio_level_sum_squares += block_power * static_cast<double>(sample_count);
+      audio_level_samples += sample_count;
+      if (level.peak_dbfs > audio_live_window_peak_dbfs) {
+        audio_live_window_peak_dbfs = level.peak_dbfs;
+      }
+      if (level.peak_dbfs > audio_level_peak_dbfs) {
+        audio_level_peak_dbfs = level.peak_dbfs;
+      }
+      audio_live_window_limited += gain.limited_blocks;
+      audio_live_window_clipped += gain.clipped_samples;
+      audio_gain_limited_blocks += gain.limited_blocks;
+      audio_gain_clipped_samples += gain.clipped_samples;
+      if (!audio_gain_seen) {
+        audio_gain_applied_db_min = gain.applied_db;
+        audio_gain_applied_db_max = gain.applied_db;
+        audio_gain_seen = true;
+      } else {
+        audio_gain_applied_db_min = std::min(audio_gain_applied_db_min, gain.applied_db);
+        audio_gain_applied_db_max = std::max(audio_gain_applied_db_max, gain.applied_db);
+      }
+      audio_last_submit_us = clock.NowUs();
       const Status encoded = audio_encoder.encoder->Encode(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(block.data),
-                   static_cast<std::size_t>(block.frames) * sizeof(std::int16_t)),
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(audio_gain_buffer.data()),
+                   sample_count * sizeof(std::int16_t)),
           block.frames, pts_us);
       if (!IsOk(encoded)) {
         std::printf("audio_fault encode=%s\n", StatusName(encoded));
@@ -4300,6 +4385,55 @@ Status RunHost(const HostConfig& config) {
     // 只在发帧成功时打日志。这里带上 queued（自己这条道的积压）、target（编码器承诺）、
     // dropped_stale（本端主动丢）与 state（会话状态机），四者合起来才能区分
     // "没开""开但没帧可采""采到了但发不出去"。
+    // 麦克风每秒一行，判据同摄像头那条：**与有没有发出帧无关**。
+    //
+    // 「声音特别小」只能靠 rms_dbfs 说话：没有这个数，谁也分不清是麦克风电平低、
+    // 系统采集音量低、还是编码器把它压了。gain_applied_db 与 gain_db 的差、
+    // 以及 limited/clipped 两列，回答的是「调大之后为什么有杂音」——
+    // 限幅次数在涨说明加得太多了，削顶样本非 0 说明这一层有问题。
+    if (config.allow_audio) {
+      const std::uint64_t audio_now_ms = clock.NowUs() / 1000ull;
+      if (audio_live_window_ms == 0) {
+        audio_live_window_ms = audio_now_ms;
+      } else if (audio_now_ms - audio_live_window_ms >= 1000ull) {
+        const double window_s = static_cast<double>(audio_now_ms - audio_live_window_ms) / 1000.0;
+        const double audio_fps = static_cast<double>(audio_live_window_frames) / window_s;
+        const double audio_kbps =
+            static_cast<double>(audio_live_window_bytes) * 8.0 / (window_s * 1000.0);
+        const double window_rms_dbfs =
+            audio_live_window_samples == 0
+                ? media::kSilentDbfs
+                : media::AmplitudeToDbfs(
+                      std::sqrt(audio_live_window_sum_squares /
+                                static_cast<double>(audio_live_window_samples)));
+        const double latency_frames = static_cast<double>(
+            audio_live_window_latency_frames == 0 ? 1 : audio_live_window_latency_frames);
+        const std::string_view audio_state_name = protocol::AudioStreamStateName(audio.state());
+        std::printf(
+            "audio_live fps=%.1f kbps=%.1f rms_dbfs=%.1f peak_dbfs=%.1f gain_db=%.1f "
+            "gain_applied_db=%.1f gain_limited=%llu clipped=%llu enc_ms=%.1f queue_ms=%.1f "
+            "state=%.*s\n",
+            audio_fps, audio_kbps, window_rms_dbfs, audio_live_window_peak_dbfs,
+            config.audio_gain_db, audio_gain_seen ? audio_gain_applied_db_max : 0.0,
+            static_cast<unsigned long long>(audio_live_window_limited),
+            static_cast<unsigned long long>(audio_live_window_clipped),
+            static_cast<double>(audio_live_window_enc_us) / 1000.0 / latency_frames,
+            static_cast<double>(audio_live_window_queue_us) / 1000.0 / latency_frames,
+            static_cast<int>(audio_state_name.size()), audio_state_name.data());
+        std::fflush(stdout);
+        audio_live_window_ms = audio_now_ms;
+        audio_live_window_frames = 0;
+        audio_live_window_bytes = 0;
+        audio_live_window_samples = 0;
+        audio_live_window_sum_squares = 0.0;
+        audio_live_window_peak_dbfs = media::kSilentDbfs;
+        audio_live_window_limited = 0;
+        audio_live_window_clipped = 0;
+        audio_live_window_enc_us = 0;
+        audio_live_window_queue_us = 0;
+        audio_live_window_latency_frames = 0;
+      }
+    }
     if (config.allow_camera) {
       const std::uint64_t camera_now_ms = clock.NowUs() / 1000ull;
       if (camera_live_last_ms == 0) {

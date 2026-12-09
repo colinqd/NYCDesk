@@ -6,16 +6,22 @@
 // 这两种病情在用户那里听起来都是「声音偶尔卡一下」，而它们的原因正好相反 ——
 // 所以这条累计误差必须由用例钉住，而不是靠"听起来还行"。
 
+#include <cmath>
 #include <cstdint>
 
 #include "mini_test.hpp"
+#include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/media/audio_timing.hpp"
 
 namespace {
 
+using nycdesk::media::AmplitudeToDbfs;
+using nycdesk::media::ApplyGain;
 using nycdesk::media::AudioCumulativeMs;
 using nycdesk::media::AudioFrameDurationMs;
 using nycdesk::media::AudioFramePtsUs;
+using nycdesk::media::kSilentDbfs;
+using nycdesk::media::MeasurePcm;
 
 constexpr std::uint32_t kRate = 48000;
 constexpr std::uint32_t kSamples = 1024;
@@ -49,3 +55,94 @@ TEST(audio_timing_frame_duration_never_zero_and_clamped) {
 }
 
 }  // namespace
+
+// 电平与增益（NYCD-198「声音特别小」）：判据是用户的一句话拆成的两个数。
+//
+// 这一组钉住三件容易写错、写错之后数字看起来仍然"合理"的事：
+//   1. 静音不许报 0 dBFS（0 = 满刻度，报 0 等于把静音说成最响）；
+//   2. 满刻度的正弦 RMS 是 -3 dBFS（峰值才是 0）—— 拿峰值当 RMS 会把所有读数报高 3 dB 以上；
+//   3. 加增益过头时**不许静默削顶**：实际应用值必须低于请求值，并且限幅次数要能数到。
+TEST(audio_timing_level_reports_silence_at_floor_not_zero) {
+  std::int16_t silence[64] = {0};
+  const auto level = MeasurePcm(silence, 64);
+  CHECK_EQ(level.rms_dbfs, kSilentDbfs);
+  CHECK_EQ(level.peak_dbfs, kSilentDbfs);
+  // 空指针/零长度同样按"测不出来"处理，不许除零。
+  const auto empty = MeasurePcm(nullptr, 0);
+  CHECK_EQ(empty.rms_dbfs, kSilentDbfs);
+  // 幅度 1（16 bit 的最低位）远低于 -90 dBFS：边界上不许回 NaN/inf。
+  std::int16_t single[1] = {1};
+  const auto tiny = MeasurePcm(single, 1);
+  CHECK(tiny.rms_dbfs < -90.0);
+  CHECK(tiny.rms_dbfs >= kSilentDbfs);
+}
+
+TEST(audio_timing_level_distinguishes_rms_from_peak) {
+  // 满刻度方波：RMS 与峰值都是满刻度（0 dBFS）。
+  std::int16_t square[64];
+  for (int index = 0; index < 64; ++index) {
+    square[index] = (index % 2 == 0) ? 32767 : -32767;
+  }
+  const auto square_level = MeasurePcm(square, 64);
+  CHECK(square_level.peak_dbfs > -0.1);
+  CHECK(square_level.rms_dbfs > -0.1);
+  // 半满刻度方波：RMS 与峰值都低 6 dB。
+  for (int index = 0; index < 64; ++index) {
+    square[index] = (index % 2 == 0) ? 16384 : -16384;
+  }
+  const auto half = MeasurePcm(square, 64);
+  CHECK(half.peak_dbfs < -5.9 && half.peak_dbfs > -6.1);
+  CHECK(half.rms_dbfs < -5.9 && half.rms_dbfs > -6.1);
+  // 一个 1 kHz 正弦（幅度 0.5 满刻度）：峰值 -6 dBFS，RMS -9 dBFS。
+  // 两个数差 3 dB 是正弦的固有值，把它钉住才能守住"RMS 不是峰值"这条口径。
+  std::int16_t sine[480];
+  for (int index = 0; index < 480; ++index) {
+    const double phase = 2.0 * 3.14159265358979323846 * 1000.0 * index / 48000.0;
+    sine[index] = static_cast<std::int16_t>(16384.0 * std::sin(phase));
+  }
+  const auto sine_level = MeasurePcm(sine, 480);
+  CHECK(sine_level.peak_dbfs < -5.8 && sine_level.peak_dbfs > -6.2);
+  CHECK(sine_level.rms_dbfs < -8.7 && sine_level.rms_dbfs > -9.3);
+}
+
+TEST(audio_timing_gain_never_clips_silently) {
+  // 0 dB：一个样本都不许变。
+  std::int16_t pcm[4] = {1000, -1000, 20000, -20000};
+  const auto unity = ApplyGain(pcm, 4, 0.0);
+  CHECK_EQ(unity.applied_db, 0.0);
+  CHECK_EQ(pcm[2], static_cast<std::int16_t>(20000));
+  // 衰减精确执行：-6 dB 后 20000 → 10024（20000×10^-0.3，取整误差 ±1）。
+  const auto attenuated = ApplyGain(pcm, 4, -6.0);
+  CHECK(attenuated.limited_blocks == 0);
+  CHECK(attenuated.clipped_samples == 0);
+  CHECK(attenuated.applied_db < -5.9 && attenuated.applied_db > -6.1);
+  CHECK(pcm[2] > 10022 && pcm[2] < 10026);
+
+  // +12 dB 而峰值已到 0.61 满刻度：会削顶 → 必须限幅。实际值必须低于请求值，
+  // 削顶样本必须是 0（限幅就是不削顶），并且这一块要被记成"没能加到请求值"。
+  std::int16_t loud[4] = {20000, -20000, 100, 0};
+  const auto limited = ApplyGain(loud, 4, 12.0);
+  CHECK(limited.limited_blocks == 1);
+  CHECK(limited.clipped_samples == 0);
+  CHECK(limited.applied_db < 12.0);
+  CHECK(limited.applied_db > 3.0);
+  CHECK(loud[0] <= 32767);
+
+  // 安静段（峰值很低）按请求值精确加：这里不该出现限幅。
+  std::int16_t quiet[4] = {100, -100, 50, 0};
+  const auto amplified = ApplyGain(quiet, 4, 12.0);
+  CHECK(amplified.limited_blocks == 0);
+  CHECK(amplified.applied_db > 11.9 && amplified.applied_db < 12.1);
+  CHECK(quiet[0] > 395 && quiet[0] < 405);
+
+  // 全静音：乘多少都还是 0，如实报"按请求加了"，不许报限幅（否则日志里会一直有噪声）。
+  std::int16_t silent[4] = {0, 0, 0, 0};
+  const auto on_silence = ApplyGain(silent, 4, 18.0);
+  CHECK(on_silence.limited_blocks == 0);
+  CHECK(on_silence.applied_db > 17.9);
+
+  // AmplitudeToDbfs 的边界：>=0 与负值都回地板，不许回 -inf/NaN。
+  CHECK_EQ(AmplitudeToDbfs(0.0), kSilentDbfs);
+  CHECK_EQ(AmplitudeToDbfs(-1.0), kSilentDbfs);
+  CHECK(AmplitudeToDbfs(1.0) > -0.01);
+}

@@ -131,4 +131,20 @@ class AudioJitterBufferTest {
         assertNotNull("欠载也要交帧（静音），不许让播放时钟停住", silence)
         assertEquals(21 * AudioJitterBuffer.SAMPLE_RATE / 1000, silence!!.size)
     }
+
+    @Test
+    fun `交出的帧带序号而补的静音报负一`() {
+        val buffer = AudioJitterBuffer(targetMs = 40, minMs = 30, maxMs = 120)
+        val now = 0L
+        buffer.push(frame(7), now)
+        buffer.push(frame(8), now)
+        assertEquals("还没出帧时必须是 -1，不许留着上一拍的序号", -1L, buffer.lastPolledSeq)
+        assertNotNull(buffer.poll(now))
+        assertEquals("交出的这一帧就是 push 进来的那一帧", 7L, buffer.lastPolledSeq)
+        assertNotNull(buffer.poll(now + 21))
+        assertEquals(8L, buffer.lastPolledSeq)
+        // 欠载补静音：必须报 -1。报上一帧的序号会让延迟算到一个不存在的包上。
+        assertNotNull(buffer.poll(now + 42))
+        assertEquals("补的静音没有序号", -1L, buffer.lastPolledSeq)
+    }
 }

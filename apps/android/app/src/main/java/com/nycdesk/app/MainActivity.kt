@@ -16,6 +16,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.PorterDuff
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
+import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.provider.Settings
@@ -3023,8 +3024,21 @@ class MainActivity : Activity() {
                     " silence=" + stats.silenceFrames + " gaps=" + stats.gapsSkipped +
                     " late=" + stats.lateDropped + " overflow=" + stats.overflowDropped +
                     " jitter_ms=" + stats.jitterMs + " playing=" + stats.playing +
+                    " music_vol=" + musicVolumeText() +
+                    " latency=[" + (stats.latency?.describe() ?: "-") + "]" +
+                    " rtt_ms=" + audioPlayer.rttMs +
                     " error=" + (audioPlayer.lastError ?: "-"),
             )
+        }
+        // 媒体音量被调到 0（或手滑按了静音）时，其它三个判据都是"正常"的：
+        // 包在收、帧在播、抖动水位也满 —— 用户听到的仍是静音。这一条单独说出来，
+        // 否则最省事的那个原因会一直是最后一个被想到的。
+        val muted = musicVolume() == 0
+        if (muted && mediaSwitches.audio.isOn && mediaSwitches.audio.lastProblem.isEmpty()) {
+            Log.w(TAG, "audio_volume music_stream=0 hint=按音量键调大")
+            mediaSwitches.audio.noteProblem("系统媒体音量是 0（按音量键调大）")
+        } else if (!muted && mediaSwitches.audio.lastProblem.startsWith("系统媒体音量")) {
+            mediaSwitches.audio.noteProblem("")
         }
         audioPlayer.lastError?.let { error ->
             if (mediaSwitches.audio.phase == MediaPhase.ON && mediaSwitches.audio.lastProblem.isEmpty()) {
@@ -3034,6 +3048,33 @@ class MainActivity : Activity() {
             }
         }
         applyMediaUi()
+    }
+
+    /**
+     * 媒体流当前音量（null = 读不到）。
+     *
+     * 为什么读的是 `STREAM_MUSIC`：AudioAttributes 用的是 `USAGE_MEDIA`，它按定义由
+     * 媒体流承载 —— 也就是说**音量键调的就是它**。读出来是为了在"明明在播却没声音"
+     * 时说清原因；不读出来，用户只能看到一句"没声音"。
+     */
+    private fun musicVolume(): Int? {
+        val manager = getSystemService(AudioManager::class.java) ?: return null
+        return try {
+            manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun musicVolumeText(): String {
+        val manager = getSystemService(AudioManager::class.java) ?: return "unknown"
+        val pairs = try {
+            manager.getStreamVolume(AudioManager.STREAM_MUSIC) to
+                manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        } catch (_: Exception) {
+            return "unknown"
+        }
+        return "" + pairs.first + "/" + pairs.second
     }
 
     /** 停播（幂等）：状态机已经在别处改好了，这里只负责把声音与账清零。 */
@@ -4473,7 +4514,13 @@ class MainActivity : Activity() {
         cameraProblem = problem
         cameraLabel.text = problem
         mediaSwitches.camera.noteProblem(problem)
-        Log.w(TAG, "camera_no_frame waited_ms=" + waited)
+        // 装配器收到的**整帧数**要一起打：0 = 包没到（传输/流号），>0 = 解码器或小窗没接上。
+        // 这两个结果指向完全不同的下一步，少了这个数只能靠猜。
+        Log.w(
+            TAG,
+            "camera_no_frame waited_ms=" + waited +
+                " assembled_frames=" + (session?.cameraFrames ?: 0L),
+        )
         applyMediaUi()
     }
 
@@ -7087,6 +7134,10 @@ class MainActivity : Activity() {
             opened.client.viaRelay -> signalingRttMs
             else -> null
         }
+        // 音频延迟分段里的"网络"一栏只能来自实测：打洞走 UDP RTT、中继走信令往返。
+        // 直连（明文/TCP）在会话层没有测量点，这里留 0 = 未测量，宁可那一栏写"未知"，
+        // 也不用一个编出来的数把 e2e≈ 变得不可反驳。
+        audioPlayer.rttMs = (pathRttMs ?: 0L).toInt()
         val connectedLine = ConnectProgress.connectedLine(
             viaPunch = opened.client.viaUdpPunched,
             viaRelay = opened.client.viaRelay,

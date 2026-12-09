@@ -29,7 +29,14 @@ import java.nio.ByteOrder
 class AudioPlayer {
 
     /** 一帧入站 AAC（raw，无 ADTS 头）及其序号与名义时长。 */
-    data class Packet(val seq: Long, val aac: ByteArray, val durationMs: Int)
+    data class Packet(
+        val seq: Long,
+        val aac: ByteArray,
+        val durationMs: Int,
+        // 到达本机的单调时刻（SystemClock.elapsedRealtime）。延迟分段的起点就是它：
+        // 没有它，本端能算的只有"解码之后到播出"，而那段恰好是最不容易出问题的一段。
+        val arrivedMs: Long = 0L,
+    )
 
     /** 读数（主控端「详情」与底栏标签读它；语义见各自字段）。 */
     data class Stats(
@@ -41,11 +48,22 @@ class AudioPlayer {
         val lateDropped: Long,
         val overflowDropped: Long,
         val playing: Boolean,
+        // 最近一帧的五段延迟；null = 还没有可算的帧（刚起播/全在补静音）。
+        val latency: AudioLatency.Segments? = null,
     )
 
     @Volatile
     var stats: Stats = Stats(0, 0, 0, 0, 0, 0, 0, false)
         private set
+
+    /**
+     * 本端测到的路径往返时延（ms）。0 = 未测量（直连路径在会话层没有测量点）。
+     *
+     * 必须由外面注入而不是在这里编一个：延迟分段里的"网络"一栏只能是测量值，
+     * 编出来的数会让整行 `e2e≈` 变成一个既不能复现也不能反驳的结论。
+     */
+    @Volatile
+    var rttMs: Int = 0
 
     private val queue = ArrayDeque<Packet>()
     private val queueLock = Any()
@@ -83,11 +101,18 @@ class AudioPlayer {
 
     /** 投递一帧。队列上限 200 帧（≈4 秒）：超了就丢最旧的，宁可丢音频也不让内存无界。 */
     fun push(packet: Packet) {
+        // 到达时刻在这里补：调用方（网络读线程）只需要关心包内容，延迟分段的起点
+        // 由本类负责。已经带时刻的包原样保留（重放/测试可以自己给时间轴）。
+        val stamped = if (packet.arrivedMs > 0L) {
+            packet
+        } else {
+            packet.copy(arrivedMs = SystemClock.elapsedRealtime())
+        }
         synchronized(queueLock) {
             if (queue.size >= 200) {
                 queue.removeFirst()
             }
-            queue.addLast(packet)
+            queue.addLast(stamped)
         }
     }
 
@@ -145,9 +170,14 @@ class AudioPlayer {
             track.play()
             val info = MediaCodec.BufferInfo()
             val pendingSeqs = ArrayDeque<Long>()
+            // seq → 这一帧的三段本地时刻。只在播放线程里读写；条数按在途帧数有界
+            // （解码器输出与抖动缓冲各留几帧），超出就丢最旧的，绝不无界增长。
+            val traces = HashMap<Long, AudioLatency.Trace>()
             var lastSeq = -1L
             var packetsReceived = 0L
             var framesPlayed = 0L
+            var writtenFrames = 0L
+            var lastLatency: AudioLatency.Segments? = null
 
             while (running) {
                 var idle = true
@@ -163,6 +193,13 @@ class AudioPlayer {
                         pendingSeqs.addLast(next.seq)
                         lastSeq = next.seq
                         ++packetsReceived
+                        if (traces.size >= 64) {
+                            traces.remove(traces.keys.first())
+                        }
+                        traces[next.seq] = AudioLatency.Trace(
+                            arrivedMs = next.arrivedMs,
+                            decodeStartMs = SystemClock.elapsedRealtime(),
+                        )
                         idle = false
                     } else {
                         // 输入缓冲暂时没有：把包放回去（顺序不能乱）。
@@ -183,6 +220,11 @@ class AudioPlayer {
                         val durationMs = maxOf(1, samples * 1000 / sampleRate)
                         val seq = pendingSeqs.removeFirstOrNull() ?: (lastSeq + 1)
                         if (seq > lastSeq) lastSeq = seq
+                        // 解码完成时刻（同一帧的第三段）：解码耗时是这一行里唯一能
+                        // 直接怪到"本机性能"上的一段。
+                        val decodedAtMs = SystemClock.elapsedRealtime()
+                        traces[seq] = traces[seq]?.copy(decodedMs = decodedAtMs)
+                            ?: AudioLatency.Trace(0L, 0L, decodedAtMs)
                         jitter.push(
                             AudioJitterBuffer.Frame(seq, pcm, durationMs),
                             SystemClock.elapsedRealtime(),
@@ -194,9 +236,34 @@ class AudioPlayer {
                 // 3) 到点就播（写调用自己按播放速度返回）。
                 val due = jitter.poll(SystemClock.elapsedRealtime())
                 if (due != null) {
+                    val writeStartMs = SystemClock.elapsedRealtime()
                     track.write(due, 0, due.size)
                     ++framesPlayed
                     idle = false
+                    // 设备缓冲里还没播出去的时长：AudioTrack 的播放头与"已写入帧数"的差。
+                    // 这一段是用户最容易忽略、却经常是最大的一块（设备缓冲按硬件周期走）。
+                    writtenFrames += (due.size / channels).toLong()
+                    val head = try {
+                        track.playbackHeadPosition.toLong()
+                    } catch (_: Exception) {
+                        0L
+                    }
+                    val playoutMs = if (writtenFrames > head) {
+                        (((writtenFrames - head) * 1000L) / sampleRate).toInt()
+                    } else {
+                        0
+                    }
+                    // 序号从抖动缓冲要：交出来的若是补的静音，它是 -1（那样就没有可算的分段，
+                    // 而不是把延迟错记到上一帧头上）。
+                    val trace = jitter.lastPolledSeq.takeIf { it >= 0L }?.let { traces.remove(it) }
+                    if (trace != null) {
+                        lastLatency = AudioLatency.segments(
+                            trace = trace,
+                            playedMs = writeStartMs,
+                            playoutMs = playoutMs,
+                            rttMs = rttMs,
+                        )
+                    }
                 }
                 stats = Stats(
                     jitterMs = jitter.jitterMs,
@@ -207,6 +274,7 @@ class AudioPlayer {
                     lateDropped = jitter.lateDropped,
                     overflowDropped = jitter.overflowDropped,
                     playing = jitter.playing,
+                    latency = lastLatency,
                 )
                 if (idle) {
                     Thread.sleep(2)

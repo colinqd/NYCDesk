@@ -51,6 +51,14 @@ class AudioJitterBuffer(
     /** 当前缓冲里有多少毫秒的音频（含补进去的静音帧）。 */
     var jitterMs: Int = 0
         private set
+    /**
+     * 最近一次 [poll] 交出的那一帧的序号；-1 = 这一拍交的是补的静音（或没有出帧）。
+     *
+     * 播放端用它对上"这一帧什么时候到的"，延迟分段才有起点。补静音必须报 -1：
+     * 报上一帧的序号会让延迟算到一个根本不存在的包上，而且永远不会红。
+     */
+    var lastPolledSeq: Long = -1L
+        private set
     /** 补静音的次数（每次补一帧）。 */
     var silenceFrames: Long = 0
         private set
@@ -122,6 +130,10 @@ class AudioJitterBuffer(
      * @return 该播的 PCM；null = 这一刻不该播（还没攒够 / 还没到点）
      */
     fun poll(nowMs: Long): ShortArray? {
+        // 序号要跟着 PCM 一起交出去：播放端靠它把"这一帧是什么时候到的"对上，
+        // 才能给出延迟分段。交出去的若是补的静音，序号必须是 -1（不是上一帧的），
+        // 否则延迟会被算到一帧根本不存在的包上。
+        lastPolledSeq = -1L
         if (!started) {
             if (queuedMs < targetMs || queue.isEmpty()) {
                 return null
@@ -146,6 +158,7 @@ class AudioJitterBuffer(
         queuedMs -= frame.durationMs
         nextDueMs += frame.durationMs
         jitterMs = queuedMs
+        lastPolledSeq = frame.seq
         return frame.pcm
     }
 

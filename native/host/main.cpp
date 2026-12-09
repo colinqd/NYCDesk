@@ -160,6 +160,8 @@ void PrintUsage() {
       "  --camera-synthetic     用合成摄像头替代真实设备（没有摄像头的机器/CI；仍需 --allow-camera）\n"
       "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
       "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
+      "  --audio-gain-db <db>   采集增益（默认 0）。按块峰值自动限幅，加过头时实际值会低于请求值，\n"
+      "                         每秒的 audio_live 行同时给出 rms_dbfs 与实际应用值（-24..24）\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
@@ -426,6 +428,7 @@ int main(int argc, char** argv) {
   // 它与 --allow-camera **互不牵连**：只开麦克风、只开摄像头、两个都开都是合法配置。
   bool allow_audio = false;
   bool audio_synthetic = false;
+  double audio_gain_db = 0.0;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
@@ -842,6 +845,19 @@ int main(int argc, char** argv) {
     }
     if (is("--audio-synthetic")) {
       audio_synthetic = true;
+      continue;
+    }
+    if (is("--audio-gain-db") && has_value) {
+      // 只收有限范围内的数：+40 dB 的请求在实现里会一路限幅到 0 dB 附近，用户会以为
+      // "参数没生效"。范围外的值当场报错，比在日志里出现一个永远达不到的请求值好。
+      char* end = nullptr;
+      const double parsed = std::strtod(argv[++index], &end);
+      if (end == nullptr || *end != '\0' || parsed < -24.0 || parsed > 24.0) {
+        std::fprintf(stderr, "host: --audio-gain-db 需要 -24..24 之间的数（收到 \"%s\"）\n",
+                     argv[index]);
+        return 2;
+      }
+      audio_gain_db = parsed;
       continue;
     }
     if (is("--serve")) {
@@ -1445,6 +1461,7 @@ int main(int argc, char** argv) {
   }
   config.allow_audio = allow_audio;
   config.audio_backend = audio_backend.get();
+  config.audio_gain_db = audio_gain_db;
 
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;
