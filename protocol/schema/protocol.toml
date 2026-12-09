@@ -226,7 +226,19 @@ protocol_version = 2
 # observed 是同一个公网 IP 的不同端口，互相打过去会绕回 NAT 再被丢弃 —— 只有"本机地址 +
 # local_port"这条路能通。rev 24 只有 local_port 没有地址，这一支在任何一端都写不出来。
 # 老对端不发即为空串，接收侧按"没有本机候选"处理（退回只用 observed），行为与 rev 24 相同。
-schema_rev = "25"
+# schema_rev 26（光标通道，NYCD-201）：新增 session.cursor(42) / cursor_shape(43) /
+#   cursor_shape_request(44)，三条都是**新增消息**，既有字段一个字节没动。
+# 为什么升 rev 而不是给 session.input 加字段：光标的发送方恒是被控端，而 input 是主控端 →
+#   被控端的控制通道；塞进去在双向互控下就是两个用途争同一个方向。更要紧的是频率与语义：
+#   input 每条都要求"可靠且有序、一条不丢"，而光标是"可以丢、只要保留最新"（§2.1 单槽）——
+#   两种投递语义放同一条消息里，接收端就只能靠字段猜"这条该不该丢"。
+# 为什么 cursor_baked 的语义也在这一 rev 落地（字段本身 rev 7 就有）：它是**互斥开关**——
+#   光标通道启用后它必须为 false（采集不烘光标），为 true 时主控端必须停用通道并不隐藏
+#   本地光标。两边同时"有指针"就是两个光标（§3.7 判据直接判失败）。
+# 为什么不是破坏性变更：老被控端不发这三条（主控端见不到光标消息，行为与 rev 25 完全
+#   一致：指针仍靠视频像素）；老主控端收到 42/43/44 走"未知消息 → VERSION_UNSUPPORTED"，
+#   会话继续（bye 是正面判据，见 protocol_dispatch.hpp），只是不画本地光标。
+schema_rev = "26"
 generator_version = "1"
 
 [constants]
@@ -1511,6 +1523,87 @@ channels = { type = "u8", doc = "实际声道数（当前固定 1）" }
 kbps = { type = "u32", doc = "实际目标码率（kbps）" }
 frame_ms = { type = "u16", doc = "一帧编码数据的名义时长（毫秒，48 kHz AAC 为 21）" }
 asc = { type = "bytes", doc = "AAC AudioSpecificConfig（Android csd-0）；streaming 时必有" }
+
+# ---------------------------------------------------------------------------
+# 光标通道（schema_rev 26，NYCD-201）：三条消息 + session.start.cursor_baked 的新语义
+# ---------------------------------------------------------------------------
+# 为什么光标要有自己的逻辑通道：指针是**纯合成元素**（位置/形状由被控端 OS 给出，像素
+# 32×32），烘进视频的代价是「移动鼠标 = 整帧变化」——静止检测失效、整帧照常编码，而弱网
+# 上视频掉到 3 fps 时指针就跟着一起冻住（NYCD-200 的实测归因：输入链四跳全通，指针不动
+# 是因为它只以视频像素存在）。口径见 docs/session-channels.md §3。
+#
+# 三条消息的分工（缺一条就有一种可以做对的事做不了）：
+#   * cursor       —— 高频（≤60 Hz），只带状态，40–80 B。走 Reliable 道（与输入同级），
+#                     但发送端**单槽只保留最新**：没有新位置就不产生流量（§2.1）。
+#   * cursor_shape —— 低频，形状真的变了才发。位图随它走一次，之后客户端按 shape_id 复用。
+#   * cursor_shape_request —— 客户端的 LRU 淘汰掉某个 shape_id 之后再要一次（§3.7）。
+# 为什么不是「把光标塞进 session.input」：input 是**主控端 → 被控端**的控制通道，
+# 双向互控下同一个方向会被两个用途争用，而光标的发送方恒是被控端。混用的后果是
+# 主控端把自己发出去的输入回显当成光标状态画在屏幕上。
+
+[session.cursor]
+id = 42
+direction = "server_to_client"
+encoding = "json"
+doc = "CURSOR：指针位置/可见性/形状引用（高频，单槽只保留最新；schema_rev 26）"
+
+[session.cursor.fields]
+# 单调递增，用于丢旧值（与 session.input.seq 同一语义）：乱序到达时**按 seq 丢弃旧值**，
+# 不按到达顺序。TCP 不会乱序，但重连/中继换路时同一个 seq 空间会重叠。
+seq = { type = "u32", required = true, doc = "单调递增序号（用于丢弃旧值/重放）" }
+# 只有 CURSOR_SHOWING 才是「用户现在真的看得到」。窗口把光标设成 nullptr 时这一位为 false，
+# 此时主控端必须**不画**——画一个用户没在用的指针比不画更糟。
+visible = { type = "bool", doc = "指针是否可见（false = 这一刻屏上没有指针）" }
+# 归一坐标以**被控端视频帧**为参照（0..10000，与 session.input.x_norm 同一口径）：
+# 主控端拿到的手位置与它正在显示的那张图是同一个坐标系，缩放/letterbox 由主控端自己换算。
+# 分辨率或缩放变化时被控端立即同步一次位置（不要把映射写死在客户端）。
+x_norm = { type = "u32", doc = "归一化 X：0..10000（视频帧坐标系，同 session.input）" }
+y_norm = { type = "u32", doc = "归一化 Y：0..10000（视频帧坐标系，同 session.input）" }
+# 0 = 无形状（形状还没到 / 客户端还没缓存到）。客户端遇到不认识的 shape_id 时发
+# session.cursor_shape_request 要一次，不许把热点当 (0,0) 硬画（§3.6）。
+shape_id = { type = "u32", doc = "形状内容哈希；0 = 没有形状（客户端保持上一个或先不画）" }
+# 被控端单调时钟的采集时刻，**与视频帧的 pts_us 同一时间线**（被控端的视频时间线是
+# 帧号 × 帧间隔的虚拟时间，所以这里取「采样时最近一帧的 pts_us」而不是墙钟）：
+# 客户端只在「正在显示的那一帧的 pts_us >= cursor.pts_us」时才画，宁可慢一帧，也不把
+# 指针画到错误的位置（§3.5）。
+pts_us = { type = "u64", doc = "采集时刻（被控端视频时间线；与帧 pts_us 可比）" }
+# 每次**视频几何变化**（分辨率缩放、letterbox、换屏、DPI、--max-width 生效/失效）+1。
+# 客户端丢弃与当前帧不一致的光标消息，等下一帧到齐再对齐；不允许把旧几何的归一坐标
+# 硬套到新几何上（那样指针会突然跳到画面角落）。
+transform_version = { type = "u32", doc = "这条坐标是在哪一版视频几何下算出来的（变化 +1）" }
+# 多屏时归一化到**该屏的视频帧**，不是虚拟桌面坐标。屏间移动时被控端先发一条
+# display_id 变化的消息（此时 visible 允许短暂为 false），再切帧。
+display_id = { type = "u32", doc = "坐标所属显示器 ID（0 = 主屏，同 session.input.display_id）" }
+
+[session.cursor_shape]
+id = 43
+direction = "server_to_client"
+encoding = "json"
+doc = "CURSOR_SHAPE：光标形状位图 + 热点（低频，形状变了才发；schema_rev 26）"
+
+[session.cursor_shape.fields]
+# 内容哈希（像素 + 尺寸 + 热点）：同形状不同实例复用同一个 id，被控端对同一个 id 只发一次，
+# 除非收到 cursor_shape_request。
+shape_id = { type = "u32", required = true, doc = "内容哈希（像素 + 尺寸 + 热点）" }
+width = { type = "u16", doc = "形状位图宽（物理像素，采集 DPI 下）" }
+height = { type = "u16", doc = "形状位图高（物理像素）" }
+# 热点是「哪个像素算点击点」（箭头 (0,0)、I 形在中线、手型在食指指尖）。缺了它就只能把
+# 热点当 (0,0)，用户看到的是「点哪儿偏一点」。单位同样是物理像素，左上为原点，可负。
+hotspot_x = { type = "i16", doc = "热点 X（物理像素，左上为原点）" }
+hotspot_y = { type = "i16", doc = "热点 Y（物理像素）" }
+# BGRA 行优先，长度必须等于 width*height*4（客户端校验后才会用它画；长度不符按坏包丢弃，
+# 不许按声明的宽高去读越界）。老式 1bpp AND/XOR 光标在**平台层**就被翻译成 BGRA + 全透明，
+# 所以这条消息里只有一种像素格式。
+pixels = { type = "bytes", doc = "BGRA 行优先，width*height*4" }
+
+[session.cursor_shape_request]
+id = 44
+direction = "client_to_server"
+encoding = "json"
+doc = "CURSOR_SHAPE_REQUEST：客户端按 shape_id 请求重发形状（LRU 淘汰后再遇到；schema_rev 26）"
+
+[session.cursor_shape_request.fields]
+shape_id = { type = "u32", required = true, doc = "要重发的形状哈希（客户端缓存里没有它）" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

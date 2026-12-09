@@ -30,7 +30,12 @@
 # 通用 ErrorCode：那五种原因的处置各不相同（换目录 / 开授权 / 稍后重试 / 放弃 / 升级），
 # 而通用错误码是"会话级"的，用它表达一次传输的拒绝会让客户端分不清"会话坏了"还是
 # "这一份文件不行"。版本号仍然上移：三份事实源必须声明同一个 schema_rev。
-schema_rev = "25"
+# rev 26（光标通道，NYCD-201）：**没有新增错误码**，理由与 rev 21 相同 —— 光标通道没有
+# "失败回包"这回事：形状缺了由 cursor_shape_request 再要一次，通道本身不可用由
+# session.start.cursor_baked 在协商期就说清楚（true = 回退到"指针烘进视频"，那是一条
+# 合法的老路径，不是错误）。给一条 CURSOR_UNSUPPORTED 只会让客户端多一个"要不要重试"的分叉，
+# 而正确的处置恒是"按 cursor_baked 决定画不画"。版本号仍然上移，三份事实源同 rev。
+schema_rev = "26"
 generator_version = "1"
 
 [error.AUTH_FAILED]
