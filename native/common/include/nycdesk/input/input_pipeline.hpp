@@ -133,6 +133,16 @@ class InputPipeline {
 
   const InputStats& stats() const noexcept { return stats_; }
 
+  /**
+   * 最近一次**真的下发成功**的鼠标移动时刻（本管道的时钟口径）；0 = 从未下发过。
+   *
+   * 为什么需要它（2026-12-09 NYCD-200）：被控端把光标画进视频帧（`cursor_baked`），
+   * 于是「指针动了」这件事只体现在像素上；而静止闸门是按像素差异判的，一条只移动光标、
+   * 背景没变的帧可能被判成「没变」丢掉——用户看到的是「点击落地、指针不跟随」。
+   * 会话层拿这个时刻说：此后还没发过帧，就必须发。
+   */
+  std::uint64_t last_pointer_move_us() const noexcept { return last_pointer_move_us_; }
+
   /** 看门狗累计释放次数（宿主侧自保计数，不上线，不进 input_stats）。 */
   std::uint64_t stuck_key_released() const noexcept { return stuck_key_released_; }
 
@@ -165,6 +175,9 @@ class InputPipeline {
   bool seq_seen_{false};
   std::uint32_t seq_max_{0};
   std::array<std::uint64_t, kSeqWindowSize / 64u> seq_bits_{};
+
+  // 最近一次下发成功的移动时刻（见 last_pointer_move_us 的理由）。
+  std::uint64_t last_pointer_move_us_{0};
 
   // 待下发的移动（同 tick 只保留最后一条）。
   bool has_pending_move_{false};

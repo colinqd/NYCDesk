@@ -159,15 +159,6 @@ class AdaptiveRateController {
    */
   void SetMaxWidth(std::uint32_t width) noexcept;
 
-  /**
-   * 撤销分辨率降档（主控端上报可视区时调）。
-   *
-   * 为什么单列一个入口：可视区大小在一次会话里几乎不变，SetMaxWidth 的"变了才重建"那条
-   * 路因此不会触发；而**每一次上报都是一次「用户要像素」的声明** —— 缩放到 1:1、放大看
-   * 细节时，编码器还停在 960 宽就等于替用户把刚要到的那点清晰度又拿走了。
-   * 返回 true = 档位真的回去了（调用方据此重配编码器并请求 IDR）。
-   */
-  bool RestoreResolution(std::uint64_t now_ms) noexcept;
 
  private:
   /** 分辨率档位（宽的绝对值）：下标越大越低。0 表示"按源分辨率"。 */
@@ -201,6 +192,10 @@ class AdaptiveRateController {
   /** 上次降档前的目标：升档不许超过它的 80%（只记**最高**的那一次，见 Degrade）。 */
   std::uint32_t peer_peak_kbps_{0};
   std::uint64_t last_change_ms_{0};
+  /** 最近一次出现拥塞证据的时刻：升档的稳定期从这个时刻起算（见 kImproveStableMs）。 */
+  std::uint64_t last_congestion_ms_{0};
+  /** 本会话是否出现过拥塞证据。0 是合法时间戳（测试里 t=0 就降档），不能拿它当"没发生过"。 */
+  bool had_congestion_{false};
   /** 分辨率档位表（宽），下标 0 = 最高档。 */
   std::uint32_t widths_[3]{0, 0, 0};
   std::uint32_t width_count_{0};

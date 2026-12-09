@@ -418,6 +418,9 @@ Status InputPipeline::DeliverPendingMove() {
   }
   if (IsOk(status)) {
     ++stats_.applied;
+    // 只记「真的落地」的那一次：被后端拒掉的移动没有改变屏幕上的像素，
+    // 拿它去逼一帧只会白白编码一张一模一样的图。
+    last_pointer_move_us_ = clock_.NowUs();
   } else {
     ++stats_.delivery_errors;
   }

@@ -216,13 +216,15 @@ TEST(adaptive_rate_upgrade_needs_two_headroom_samples) {
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   CHECK_EQ(controller.target().fps, 10u);
   CHECK_EQ(controller.target().kbps, 1700u);
-  // 链路恢复。第一个有余量的样本只记账：**一个数都不许动**。
+  // 链路恢复，但**稳定期还没走完**（2026-12-09 NYCD-200：最近 5 秒内有拥塞证据就不许升）。
+  // 两个有余量的样本也照样一个数都不许动 —— 证据攒着，但升档要等稳定期。
   CHECK(!Feed(&controller, 5000, t + 1000));
+  CHECK(!Feed(&controller, 5000, t + 1500));
   CHECK_EQ(controller.target().width, 960u);
   CHECK_EQ(controller.target().fps, 10u);
   CHECK_EQ(controller.target().kbps, 1700u);
-  // 第二个样本 → 一次升档事件：分辨率、帧率各上一档，码率 ×2。
-  CHECK(Feed(&controller, 5000, t + 2000));
+  // 稳定期一过：攒够的证据立刻兑现成一次升档事件（分辨率、帧率各上一档，码率 ×2）。
+  CHECK(Feed(&controller, 5000, t + 6000));
   CHECK_EQ(controller.target().width, 1280u);
   CHECK_EQ(controller.target().fps, 15u);
   CHECK_EQ(controller.target().kbps, 3400u);
@@ -231,8 +233,8 @@ TEST(adaptive_rate_upgrade_needs_two_headroom_samples) {
   CHECK(std::string(controller.last_reason()) == "recover");
   CHECK_EQ(controller.last_from(), 960u);
   CHECK_EQ(controller.last_to(), 1280u);
-  // 第三个样本还不足以再来一次：上一次变化把那段证据消费掉了。
-  CHECK(!Feed(&controller, 5000, t + 3000));
+  // 紧接着的样本还不足以再来一次：上一次变化把那段证据消费掉了（且 1 秒间隔未到）。
+  CHECK(!Feed(&controller, 5000, t + 6100));
   CHECK_EQ(controller.target().kbps, 3400u);
 }
 
@@ -247,10 +249,10 @@ TEST(adaptive_rate_low_measured_rate_still_counts_as_headroom) {
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   const std::uint32_t target = controller.target().kbps;   // 1700
-  // 只有目标的 55%：判据该看拥塞证据，不看这个比值。
-  CHECK(!Feed(&controller, target * 55u / 100u, t + 1000));
+  // 只有目标的 55%：判据该看拥塞证据，不看这个比值；稳定期（5 秒）之后两个样本即升档。
+  CHECK(!Feed(&controller, target * 55u / 100u, t + 6000));
   CHECK_EQ(controller.target().kbps, target);
-  CHECK(Feed(&controller, target * 55u / 100u, t + 2000));
+  CHECK(Feed(&controller, target * 55u / 100u, t + 7000));
   CHECK_EQ(controller.target().kbps, target * 2u);
 }
 
@@ -261,10 +263,10 @@ TEST(adaptive_rate_headroom_streak_breaks_after_a_gap) {
   Warm(&controller);
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));   // 目标 1700
-  CHECK(!Feed(&controller, 2000, t + 1000));         // 第 1 个证据
-  CHECK(!Feed(&controller, 2000, t + 8000));         // 断了 7 秒（> kHeadroomGapMs）：重新从 1 数
+  CHECK(!Feed(&controller, 2000, t + 6000));         // 第 1 个证据（稳定期刚过）
+  CHECK(!Feed(&controller, 2000, t + 12000));        // 断了 6 秒（> kHeadroomGapMs）：重新从 1 数
   CHECK_EQ(controller.target().kbps, 1700u);
-  CHECK(Feed(&controller, 2000, t + 9000));          // 紧跟着的第 2 个才算连续
+  CHECK(Feed(&controller, 2000, t + 13000));         // 紧跟着的第 2 个才算连续
   CHECK_EQ(controller.target().kbps, 3400u);
 }
 
@@ -278,11 +280,14 @@ TEST(adaptive_rate_congestion_resets_the_headroom_streak) {
   CHECK(!Feed(&controller, 6000, t));          // 第 1 个有余量的样本
   CHECK(Feed(&controller, 1000, t + 1000, 3)); // 拥塞：证据作废，并降一档
   CHECK_EQ(controller.target().kbps, 2300u);   // 800 被 1920 档地板夹住
-  // 只有一个有余量的样本：不许升（旧实现等够 3 秒就升了）。
+  // 稳定期之内一律不许升（2026-12-09 NYCD-200：损失信号只降不抬）。
   CHECK(!Feed(&controller, 2300, t + 2000));
   CHECK_EQ(controller.target().kbps, 2300u);
+  // 稳定期之后：只有一个有余量的样本 → 还不许升。
+  CHECK(!Feed(&controller, 2300, t + 5000));
+  CHECK_EQ(controller.target().kbps, 2300u);
   // 第二个 → 升档，×2（不越过 8000×80% 的天花板）。
-  CHECK(Feed(&controller, 2300, t + 3000));
+  CHECK(Feed(&controller, 2300, t + 6000));
   CHECK_EQ(controller.target().kbps, 4600u);
   CHECK(controller.last_step() == AdaptiveStepKind::Bitrate);
 }
@@ -327,8 +332,9 @@ TEST(adaptive_rate_recovers_without_overshoot) {
   CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().fps, 10u);
   CHECK_EQ(controller.target().width, 960u);
-  // 链路恢复：每秒一个**没有**超发余量的样本（实测正好等于目标）。旧判据在这里永不升档，
-  // 升上去之后也涨不过一档——现在每一维都真的回去了。
+  // 链路恢复：稳定期过了之后再喂每秒一个**没有**超发余量的样本（实测正好等于目标）。
+  // 旧判据在这里永不升档，升上去之后也涨不过一档——现在每一维都真的回去了。
+  t += 6000;
   for (int round = 0; round < 2; ++round) {
     t += 1000;
     (void)Feed(&controller, controller.target().kbps, t);   // 第 1 个：只记账
@@ -369,8 +375,8 @@ TEST(adaptive_rate_peak_does_not_follow_the_descent) {
   t += 1000;
   CHECK(Feed(&controller, 900, t, 3));
   CHECK_EQ(controller.target().kbps, 2300u);   // 夹到地板，不跟着实测继续掉
-  // 链路恢复：两个有余量的样本之后必升（旧实现在这里要等 3 秒，而且只 +25%）。
-  t += 1000;
+  // 链路恢复：稳定期（5 秒无损失）之后，两个有余量的样本即升。
+  t += 6000;
   CHECK(!Feed(&controller, 2300, t));
   t += 1000;
   CHECK(Feed(&controller, 2300, t));
@@ -502,42 +508,50 @@ TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
 
 // ---- 可视区上报 = 用户要像素（2026-12-03，NYCD-125）----
 //
-// 现场：拖完手松手要看清细节时，编码器还停在降档后的 960 宽 —— 用户刚要到的那点清晰度
-// 又被替她拿走了。可视区大小一次会话里几乎不变，SetMaxWidth 的"变了才重建"不会触发，
-// 所以必须有一个显式的"撤销分辨率降档"。
+// 可视区**只改上限、不改当前档位**（2026-12-09 NYCD-200）。
+//
+// 旧契约是"每一次上报都撤销分辨率降档"（reason=viewport）。现场证明它与拥塞降档互斗：
+// 一分钟内 1920↔1280↔960↔1920 切了一百多次，每次重配编码器 + 请求 IDR，画面与指针一起抖。
+// 现在的契约：上限变 → 档位表重建、当前档位夹进新表；升档只走 Improve（要稳定期 + 证据）。
 
-TEST(adaptive_rate_viewport_restores_resolution) {
+TEST(adaptive_rate_viewport_cap_does_not_restore_the_level) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 先按主控端可视区把上限收到 1080（手机竖屏），再被拥塞降到 960。
   controller.SetMaxWidth(1080);
   CHECK_EQ(controller.target().width, 1080u);
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   CHECK_EQ(controller.target().width, 960u);
-  // 用户上报可视区：立刻回到上限档，并留下一条可解释的 step（reason=viewport）。
-  CHECK(controller.RestoreResolution(t + 100));
-  CHECK_EQ(controller.target().width, 1080u);
-  CHECK(controller.last_step() == AdaptiveStepKind::Resolution);
-  CHECK(std::string(controller.last_reason()) == "viewport");
-  CHECK_EQ(controller.last_from(), 960u);
-  CHECK_EQ(controller.last_to(), 1080u);
-  // 再报一次：已经在最高档 → 空操作（不然每次上报都会白请求一颗 IDR）。
-  CHECK(!controller.RestoreResolution(t + 200));
+  const AdaptiveStepKind before = controller.last_step();
+  // 用户上报可视区（同值）：**一个数都不许动**，也不许留一条 viewport step。
+  (void)controller.OnFeedback(0, 0, 0, 0, 0, 0);   // 畸形样本，不影响
+  CHECK_EQ(controller.target().width, 960u);
+  CHECK(controller.last_step() == before);
 }
 
-TEST(adaptive_rate_viewport_never_exceeds_the_new_cap) {
-  // 撤销降档不能把宽度还回到"比用户的可视区还大"的档上去。
+TEST(adaptive_rate_viewport_cap_rebuild_clamps_the_level) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   controller.SetMaxWidth(1280);
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
-  // 用户把窗口变小了：上限变成 1080 时档位表重建、目标回到 1080；此时再撤销也只是同一档。
+  // 上限变小：档位表 {1080, 960}，当前下标 2 越界 → 夹到最后一档 960（不回最高档）。
   controller.SetMaxWidth(1080);
-  CHECK_EQ(controller.target().width, 1080u);
-  (void)controller.RestoreResolution(t + 100);
-  CHECK_EQ(controller.target().width, 1080u);
+  CHECK_EQ(controller.target().width, 960u);
+  // 上限变大：档位表 {1920, 1280, 960}，**下标**保持在原来那一档（1）—— 于是宽度回到
+  // 1280。这不是"升档"，是上限变宽之后同一档位对应的目标宽度变了；真正的升档交给 Improve。
+  controller.SetMaxWidth(1920);
+  CHECK_EQ(controller.target().width, 1280u);
+}
+
+TEST(adaptive_rate_viewport_cap_never_exceeds_the_cap) {
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  controller.SetMaxWidth(1280);
+  CHECK_EQ(controller.target().width, 1280u);
+  // 上限调大之后，当前档位仍不许超过它自己那一档：SetMaxWidth 只重建表，不搬运档位。
+  controller.SetMaxWidth(1080);
+  CHECK(controller.target().width <= 1080u);
 }
 
 // ---- 启动期的地板兜底（2026-12-01）----

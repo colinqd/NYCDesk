@@ -1177,11 +1177,21 @@ Status RunHost(const HostConfig& config) {
         video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind()) : "none";
     // requested 与 actual 必须分开打：用户要硬编、实际拿到软编，就是一次回退，
     // 而"回退发生了"这件事只能从这两列的差里看出来（平台层的 encoder_fallback 行给原因）。
-    std::printf("encoder_choice requested=%s actual=%s\n",
+    // 「选了什么、为什么」必须同一条：requested/actual 两列只能看出有没有回退，
+    // 看不出这一轮凭什么做了这个决定（2026-12-09 NYCD-200）。why 的取值就是决策表的四行。
+    const char* encoder_why =
+        video_encoder.encoder == nullptr
+            ? "create_failed"
+            : video_encoder.encoder->kind() == media::EncoderKind::MfHardware
+                  ? "hardware_usable"
+                  : (config.encoder_choice == HostConfig::EncoderChoice::MfSoftware
+                         ? "explicit_software"
+                         : "hardware_unavailable_fallback");
+    std::printf("encoder_choice requested=%s actual=%s why=%s\n",
                 config.encoder_choice == HostConfig::EncoderChoice::MfHardware ? "mf_hardware"
                 : config.encoder_choice == HostConfig::EncoderChoice::Auto   ? "auto"
                                                                              : "mf_software",
-                encoder_name);
+                encoder_name, encoder_why);
     std::fflush(stdout);
     std::printf("host_state capture_level=%s capture_degraded=%d encoder=%s\n", level_name,
                 capture_degraded ? 1 : 0, encoder_name);
@@ -2741,9 +2751,17 @@ Status RunHost(const HostConfig& config) {
           (void)request_idr_gated("peer_norecv", 0, /*bypass_gate=*/true);
         }
       }
+      // 指针也是画面的一部分（2026-12-09 NYCD-200）：后端把光标烘焙进帧时，一次只移动光标、
+      // 背景没变的帧可能落在静止判定的阈值以下（细描边被格子均值摊平、25 个采样点又没踩中）。
+      // 判据不看像素、只看事实：**上次发帧之后指针被移动过**，就必须发。
+      // 不烘焙光标的后端（Linux/X11、桌面壳自己叠本地光标）不受影响：那里的指针不在帧里。
+      const bool pointer_needs_frame =
+          media::PointerNeedsFrame(capture != nullptr && capture->cursor_baked(),
+                                   pipeline.last_pointer_move_us(), last_tx_us);
       const bool must_send = change.changed || !change_detector.static_mode() ||
                              forced_keyframe_pending || video_tx_frames == 0 ||
-                             viewport_refresh_pending || peer_decision.force_send;
+                             viewport_refresh_pending || peer_decision.force_send ||
+                             pointer_needs_frame;
       if (!must_send) {
         if (from_capture) {
           (void)capture->Release(&frame);
@@ -3473,23 +3491,26 @@ Status RunHost(const HostConfig& config) {
     // 主控端上报的可视区像素宽度就是这一轮「最多发多宽」，它取代 --max-width 的静态上限
     // （即 ToDesk 那条「传输分辨率跟随控制端窗口」）。裁剪开启之后这个上限仍然生效，
     // 只是作用在**输出**上：带宽不足只降输出，裁剪窗口不动。
-    //
-    // 每一次上报都是一次「用户要像素」的声明（缩放到 1:1、放大看细节、拖完手回正）：分辨率
-    // 降档不许跨过它。可视区大小在一次会话里几乎不变，SetMaxWidth 的"变了才重建"因此不会
-    // 触发，必须显式撤销（2026-12-03：用户要清晰的那一刻，编码器还停在 960 宽）。
+    // 可视区只改**上限**，不改当前档位（2026-12-09 NYCD-200）：旧实现每次上报都
+    // `RestoreResolution()` 直接跳回最高档，于是「拥塞降一档」与「上报拉回最高档」两套策略
+    // 在同一秒里各拉一次 —— 现场一分钟内 1920<->1280<->960<->1920 切了一百多次，每次都要
+    // 重配编码器 + 请求 IDR，画面与指针一起抖。现在升/降档只由自适应那一个决策器做，
+    // 这里的上限变化只在**真的改了输出宽度**时留一行日志。
     if (viewport.device_px_width > 0) {
+      const std::uint32_t previous_width = active_scale.max_width;
       adaptive.SetMaxWidth(viewport.device_px_width);
-      if (adaptive.RestoreResolution(clock.NowUs() / 1000ull)) {
-        std::printf("adaptive step=resolution from=%u to=%u reason=viewport target_kbps=%u "
+      active_scale.max_width = adaptive.target().width;
+      if (active_scale.max_width != previous_width) {
+        std::printf("adaptive step=resolution from=%u to=%u reason=viewport_cap target_kbps=%u "
                     "target_fps=%u target_width=%u measured_kbps=%u\n",
-                    static_cast<unsigned>(adaptive.last_from()),
-                    static_cast<unsigned>(adaptive.last_to()),
+                    static_cast<unsigned>(previous_width),
+                    static_cast<unsigned>(active_scale.max_width),
                     static_cast<unsigned>(adaptive.target().kbps),
                     static_cast<unsigned>(adaptive.target().fps),
                     static_cast<unsigned>(adaptive.target().width),
                     static_cast<unsigned>(adaptive.measured_kbps()));
+        std::fflush(stdout);
       }
-      active_scale.max_width = adaptive.target().width;
     }
   });
 

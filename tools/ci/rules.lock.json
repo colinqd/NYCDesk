@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "142e3d919ff30444",
-          "value": 22402,
-          "why": "NYCD-198 合并后重签 dup 基线"
+          "digest": "0149a11012e7f15a",
+          "value": 22422,
+          "why": "NYCD-200 B+C：自适应决策器与硬编默认改动后 dup 基线重测（tokens 22054，cap 22402->22422 为比例制随总 token 自然变化，非阈值放宽；input_digest 10b835c3dd5e）"
         },
         "abs_headroom": {
-          "digest": "06b2d82840e43ed8",
-          "value": 348,
-          "why": "NYCD-198 合并后重签 dup 基线"
+          "digest": "8e6aee9efac8086e",
+          "value": 368,
+          "why": "NYCD-200 B+C：自适应决策器与硬编默认改动后 dup 基线重测（tokens 22054，cap 22402->22422 为比例制随总 token 自然变化，非阈值放宽；input_digest 10b835c3dd5e）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-198 合并后重签 dup 基线"
         },
         "files": {
-          "digest": "5d9e09b09389f1e4",
-          "value": 1061,
-          "why": "NYCD-198 合并后重签 dup 基线"
+          "digest": "ae4def1ecaae8be2",
+          "value": 1062,
+          "why": "NYCD-200 B+C：自适应决策器与硬编默认改动后 dup 基线重测（tokens 22054，cap 22402->22422 为比例制随总 token 自然变化，非阈值放宽；input_digest 10b835c3dd5e）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "abacf49d7d348c35",
-          "value": "db911f105b632891d89f97ebb1ee331f5ea3cfbe9d2644202041b2670eb7fabf",
-          "why": "NYCD-198 合并后重签 dup 基线"
+          "digest": "b87ccd301a6accb2",
+          "value": "10b835c3dd5ec0a1d1eef368cd43498a050b356926a2afb12cfc68c6325ed13b",
+          "why": "NYCD-200 B+C：自适应决策器与硬编默认改动后 dup 基线重测（tokens 22054，cap 22402->22422 为比例制随总 token 自然变化，非阈值放宽；input_digest 10b835c3dd5e）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "72b4237fee44c3e4",
-          "value": 1493462,
-          "why": "NYCD-198 合并后重签 dup 基线"
+          "digest": "a50ba811823b19c2",
+          "value": 1494824,
+          "why": "NYCD-200 B+C：自适应决策器与硬编默认改动后 dup 基线重测（tokens 22054，cap 22402->22422 为比例制随总 token 自然变化，非阈值放宽；input_digest 10b835c3dd5e）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

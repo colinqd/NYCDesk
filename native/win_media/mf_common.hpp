@@ -139,12 +139,17 @@ inline void ReleaseMf() noexcept {
 // 不带这个标志时 MFTEnumEx 返回的是系统默认（通常是软件 MFT），"硬件"就只是日志里的一句话。
 // 同理，MFT_ENUM_FLAG_SYNCMFT 也不能少 —— 异步 MFT 要额外的事件循环，本层不支持。
 // major_type 默认视频：当前唯一的不同用户是 AAC 编码器（MFMediaType_Audio）。
+// 硬件 MFT 不再按属性排序（2026-12-09 NYCD-200）：低延迟标志由 ConfigureSyncTransform 统一
+// 打开（MF_LOW_LATENCY），激活期读到的全是 0，按它排序等于没排；真正决定体验的是「用不用
+// 硬编」，那一层在 encoder_choice 上。这里只保留一条决策日志：最后激活成功的是哪一颗。
+
 inline Status ActivateSyncTransformWithFlags(REFGUID category, const GUID& input_subtype,
                                              const GUID& output_subtype, UINT32 enum_flags,
                                              ComPtr<IMFTransform>* out,
                                              IMFActivate*** activations_out = nullptr,
                                              UINT32* count_out = nullptr,
-                                             const GUID& major_type = MFMediaType_Video) {
+                                             const GUID& major_type = MFMediaType_Video,
+                                             bool log_pick = false) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -163,8 +168,17 @@ inline Status ActivateSyncTransformWithFlags(REFGUID category, const GUID& input
   }
   for (UINT32 index = 0; index < count && out->Get() == nullptr; ++index) {
     IMFTransform* raw = nullptr;
-    if (SUCCEEDED(activations[index]->ActivateObject(IID_PPV_ARGS(&raw))) && raw != nullptr) {
-      out->Attach(raw);
+    if (FAILED(activations[index]->ActivateObject(IID_PPV_ARGS(&raw))) || raw == nullptr) {
+      continue;
+    }
+    out->Attach(raw);
+    if (log_pick) {
+      LPWSTR name = nullptr;
+      activations[index]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, nullptr);
+      std::printf("encoder_pick index=%u name=%ls\n", static_cast<unsigned>(index),
+                  name != nullptr ? name : L"?");
+      ::CoTaskMemFree(name);
+      std::fflush(stdout);
     }
   }
   if (activations_out != nullptr && count_out != nullptr) {

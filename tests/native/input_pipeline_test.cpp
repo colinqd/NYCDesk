@@ -309,6 +309,58 @@ TEST(input_pipeline_merges_moves_within_tick) {
   CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
 }
 
+// 拖动的主路径：**每拍一条**的绝对定位帧一条都不能少（NYCD-200）。
+//
+// 与"同一拍合并"是同一枚硬币的两面：合并只在同一时钟读数内发生，而生产侧每条消息处理完
+// 都 Flush 一次，所以 60Hz 的拖动必须是 60 次下发、坐标逐拍推进。真机报「指针不跟随」时，
+// 这条用例是判"断在接收侧"还是"断在别处"的唯一分界 —— 它红就意味着阈值去重吃掉了位移。
+TEST(input_pipeline_delivers_every_move_across_ticks) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  constexpr std::uint32_t kMoves = 20;
+  for (std::uint32_t i = 0; i < kMoves; ++i) {
+    clock.AdvanceMs(16);  // 约 60Hz：每一拍都是新的时钟读数
+    CHECK_EQ(pipeline.Apply(MakeMove(i + 1, 1000 + static_cast<std::int32_t>(i) * 300,
+                                     2000 + static_cast<std::int32_t>(i) * 200)),
+             Status::Ok);
+    CHECK_EQ(pipeline.Flush(), Status::Ok);
+  }
+
+  CHECK_EQ(backend.calls.size(), static_cast<std::size_t>(kMoves));
+  CHECK_EQ(pipeline.stats().applied, static_cast<std::uint64_t>(kMoves));
+  CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{0});
+  // 归一化换算逐条对齐：wire 的 0..10000 线性映射到 [0,1]，不是"取整成同一格"。
+  for (std::uint32_t i = 0; i < kMoves; ++i) {
+    CHECK_EQ(backend.calls[i].kind, Call::Kind::Absolute);
+    CHECK_NEAR(backend.calls[i].u, (1000.0 + static_cast<double>(i) * 300.0) / 10000.0, 1e-6);
+    CHECK_NEAR(backend.calls[i].v, (2000.0 + static_cast<double>(i) * 200.0) / 10000.0, 1e-6);
+  }
+}
+
+// 指针时刻只在**真的落地**时前进（NYCD-200）：被后端拒掉的移动没有改变屏幕像素，
+// 拿它去逼一帧只会白编一张一模一样的图。
+TEST(input_pipeline_pointer_clock_advances_only_on_delivery) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  CHECK_EQ(pipeline.last_pointer_move_us(), std::uint64_t{0});
+
+  clock.AdvanceMs(5);
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::Ok);
+  CHECK_EQ(pipeline.last_pointer_move_us(), clock.NowUs());
+
+  const std::uint64_t delivered = pipeline.last_pointer_move_us();
+  clock.AdvanceMs(16);
+  backend.fail_absolute = Status::IoError;   // UIPI / 桌面切换之类：注入没成功
+  // 移动是**挂起**下发的：Apply 只入 pending，失败在 Flush 那一刻才发生。
+  CHECK_EQ(pipeline.Apply(MakeMove(2, 6000, 6000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::IoError);
+  CHECK_EQ(pipeline.last_pointer_move_us(), delivered);   // 没落地就不许前进
+}
+
 // 相对位移同样走合并，但方向字段不能被丢掉。
 TEST(input_pipeline_merges_relative_moves) {
   FakeInputBackend backend;
