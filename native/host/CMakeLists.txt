@@ -58,6 +58,12 @@ target_link_libraries(nycdesk_common INTERFACE nycdesk_linux_transport nycdesk_l
 target_sources(nycdesk_common PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/input/local_input_stub.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/signaling_client.cpp
+  # --via-signaling 的两个入口：ResolveViaSignaling（lookup 回落）与 MakeClientPunchSource
+  # （直连打洞，NYCD-166/178）。Windows 侧一直在清单里；Linux 侧漏掉这两行时 nycdesk_client
+  # 与 libnycdesk_ffi.so 要么链接期 undefined reference，要么「成功」带两个未定义符号出产
+  # （dlopen 时才炸）。两边必须同一份清单。NYCD-194 与 NYCD-195 各自撞到一次。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/punch_source.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/signaling/session_bootstrap.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/transport/relay.cpp
 )
 
@@ -119,7 +125,8 @@ add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linu
 # 需要枚举本体），所以冒烟用例也要能看见它 —— 与 .so 自己那份 include 一致。
 target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi
                                                   ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
-                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native)
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
 target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)
 add_test(NAME ffi_linux_smoke COMMAND ffi_linux_smoke)

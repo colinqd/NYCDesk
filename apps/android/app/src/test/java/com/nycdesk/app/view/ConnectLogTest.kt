@@ -60,6 +60,33 @@ class ConnectLogTest {
         assertEquals("09:07:03", ConnectLog.clock(32_823_000, TimeZone.getTimeZone("UTC")))
     }
 
+    @Test
+    fun tailTextKeepsOnlyTheLatestLines() {
+        val log = ConnectLog()
+        log.add("一", atMs = 0)
+        log.add("二", atMs = 1_000)
+        log.add("三", atMs = 2_000)
+        assertEquals(
+            "日志盒只放最近两行：出问题时要看的是刚才那一步",
+            "00:00:01  二\n00:00:02  三",
+            log.tailText(2, TimeZone.getTimeZone("UTC")),
+        )
+        assertEquals("一行的时候就是最后一行", "00:00:02  三", log.tailText(1, TimeZone.getTimeZone("UTC")))
+    }
+
+    @Test
+    fun tailTextOnAnEmptyBufferSaysTheSameEmptyState() {
+        // 盒子里和整页里必须说同一句话：两处空态文案不一样，用户会以为是两个日志。
+        val log = ConnectLog()
+        assertEquals(ConnectLog.EMPTY, log.tailText(2, TimeZone.getTimeZone("UTC")))
+        assertEquals(log.text(TimeZone.getTimeZone("UTC")), log.tailText(2, TimeZone.getTimeZone("UTC")))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsANonPositivePreviewLineCount() {
+        ConnectLog().tailText(0)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsANonPositiveLimit() {
         ConnectLog(limit = 0)

@@ -1701,6 +1701,31 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   }
 
   Widget _buildVideo(ThemeData theme) {
+    // Linux 的 CPU 帧源必须**先**判：那边的 `texture_create` 会成功（CPU 渲染器不挑
+    // 句柄），于是 gateway 会带回一个 token 当 textureId，而引擎里根本没有这份纹理。
+    // 旧顺序先取 textureId，Linux 上就画成一块纯色空白 —— 帧一直在到（video_rx 正常），
+    // 只是永远进不了 RawImage。Windows 的 cpuFrames 恒为 null，顺序变了行为不变。
+    final ValueListenable<ui.Image?>? frames = widget.cpuFrames;
+    if (frames != null) {
+      // 还没有帧时仍显示原占位：这块地方在首帧到达前就存在，用户看到的是
+      // 「等帧」而不是一块突然出现的黑。
+      return ValueListenableBuilder<ui.Image?>(
+        valueListenable: frames,
+        builder: (BuildContext context, ui.Image? image, Widget? _) {
+          if (image == null) {
+            return _buildVideoPlaceholder(theme);
+          }
+          return RawImage(
+            key: const Key('sessionCpuFrame'),
+            image: image,
+            // 与 Texture 路径同口径：画面不拉伸（contentRect 已按远端比例算好），
+            // 低过滤质量换来逐像素清晰度，远端文字才看得清。
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.low,
+          );
+        },
+      );
+    }
     final int? id = widget.textureId;
     if (id != null) {
       return Texture(
@@ -1709,29 +1734,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         filterQuality: FilterQuality.low,
       );
     }
-    final ValueListenable<ui.Image?>? frames = widget.cpuFrames;
-    if (frames == null) {
-      // 没有纹理也没有 CPU 帧源：保持原占位（Windows 的既有行为）。
-      return _buildVideoPlaceholder(theme);
-    }
-    // 还没有帧时仍显示原占位：这块地方在首帧到达前就存在，用户看到的是
-    // 「等帧」而不是一块突然出现的黑。
-    return ValueListenableBuilder<ui.Image?>(
-      valueListenable: frames,
-      builder: (BuildContext context, ui.Image? image, Widget? _) {
-        if (image == null) {
-          return _buildVideoPlaceholder(theme);
-        }
-        return RawImage(
-          key: const Key('sessionCpuFrame'),
-          image: image,
-          // 与 Texture 路径同口径：画面不拉伸（contentRect 已按远端比例算好），
-          // 低过滤质量换来逐像素清晰度，远端文字才看得清。
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.low,
-        );
-      },
-    );
+    // 没有纹理也没有 CPU 帧源：保持原占位（Windows 的既有行为）。
+    return _buildVideoPlaceholder(theme);
   }
 
   Widget _buildVideoPlaceholder(ThemeData theme) {

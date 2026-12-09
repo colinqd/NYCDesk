@@ -423,13 +423,17 @@ int main() {
   //                          会话 pin 降为可选（空 pin 必须配配对码；信任引导方案 §P1）
   //   v1.20 / 无协议变更   ：nycdesk_camera_* + CAMERA_STATE / CAMERA_FRAME_READY
   //                          （协议是 schema_rev 21 就有的；NYCD-140 补的是主控端入口）
+  //   v1.21 / 无协议变更   ：桌面主控端经信令服务器连接（NYCD-178）—— 升版时漏改这里与
+  //                          Linux 侧的 ffi_linux_smoke 两处字面量，2026-12-09 由 NYCD-194
+  //                          在 Linux 构建上撞红后补齐；「升 ABI 必须来改这一处」的空档
+  //                          与 2026-11-29 那次同形：MSVC 与 Linux 两套构建都不在门禁里。
   // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010014);
+  CHECK(NYCDESK_FFI_ABI == 0x00010015);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.20.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.21.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
