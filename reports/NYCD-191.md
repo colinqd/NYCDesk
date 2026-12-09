@@ -19,25 +19,91 @@ Android 第一次能当**被控端**：手机监听用户端口，用 Keystore �
   非法转移一律忽略（有单测）。
 - `MainActivity` 被控页接线：端口/配对码/指纹/开始/断开；缺通知权限时给「打开通知设置」；
   MediaProjection 授权流程已接（等 192 的帧源声明 `needsUserConsent=true` 就会真正弹出）。
-- `ConnectScreen.Capability.ANDROID.controlledDirect = true`；`controlledSignaling` 仍为 false
-  （信令被控属 NYCD-193）。
+- `ConnectScreen.Capability.ANDROID.controlledDirect = true`；`controlledSignaling` 已改为 true
+  （NYCD-193 的注册客户端已交付并接上）。
 
-**这一版没有画面与注入**：`NullFrameSource` / `UnavailableInputSink` 是显式占位，
-页面上会写「输入：输入注入尚未就绪」。这不是静默降级——会话其余部分（TLS/SRP/端口/通知/
-断开/媒体包格式）都是真的，且已被跨端用例逐条验过。
+**本批之后已接上 192 的采集与 193 的注入/注册**，占位实现只在接线前使用：
+
+- `MainActivity.onCreate`：`hostEngine.frames = AndroidHostFrames(applicationContext)`；
+  `hostEngine.inputSink = AccessibilityInputSink()`。
+- `HostSession` 的 `camera_list` / `audio_list` 的 `allowed` 改成「用户授权 **且** 本端做得到」；
+  192 报 `camera=0`、音频只有 PCM 没有 AAC，所以两路都如实为 false，不报自己做不了的能力。
+- 信令模式在会话进入 WAITING/CONTROLLING 后注册到选中的服务器（必须有 pin），断开、切回直连、
+  页面销毁时 `stop()`；被控页显示注册中/已注册/重连/被拒的真实状态，拒绝原因是原样的
+  `code + reason`。
+- 无障碍服务未开时 `HostSession` 在分发前就拒绝输入并单独计数 `inputRejected`，一条都不进注入端；
+  被控页显示「输入：无障碍服务未开启，去设置里打开 NYCDesk 输入」。
+
+能力边界仍然如实：**摄像头未交付**、**麦克风只有 PCM 无 AAC**（本批被控端不出声）。
+这两条不是占位，是 192 的交付范围，界面上有一行能力说明。
 
 ## PR
 
 按 CREW 规则本批**不 push、不开 PR**。分支与 head sha 见文末。
 
+## 合并后修掉的测试竞态（Captain 在 main 的 head 上复现）
+
+**现象**：`HostSessionTest` 偶发 `ConcurrentModificationException`，堆栈落在
+`HostTestSupport.kt:165 waitUntil`（测试线程正在 `any {}` 遍历记账列表）。
+
+**根因（在测试夹具，不在产品代码）**：`RecordingInputSink` 的 `pointers/keys/wheels` 与
+`HostSessionTest.echoes` 用的是 `Collections.synchronizedList`。这个包装只给**单个方法**加锁，
+`iterator()` 返回的仍是原列表的迭代器；`any {}` 在测试线程遍历时，会话/echo 线程 append，
+就会在迭代器里抛 CME。原线程没撞到只是因为窗口很窄：遍历发生在断言前的毫秒级，
+而 append 只在客户端发帧/回包那一刻发生；CI 更忙时窗口变大。
+
+**产品侧排查结论**：`net/host` 没有向外部暴露共享可变集合——
+`HostFrameQueue` 的 `ArrayDeque` 只在锁内访问；`HostSession.Wire.pending` 只有读线程写；
+`HostMedia` 的 `ArrayList` 是每次调用内部的局部量。唯一共享的记账容器都在测试里。
+
+**修法**：夹具与用例的 `pointers/keys/wheels/echoes` 全部改成 `CopyOnWriteArrayList`
+（快照迭代：遍历期间 append 不会 CME）。没有加 sleep、没有重试、没有 `@Ignore`。
+提交 `ff46b4b9`。100 轮定向探针 0 次失败；随后两次全量 `--rerun-tasks` 均 0 失败。
+
+## NYCD-192 接线（帧源 + 能力位）
+
+- `MainActivity.kt`：`hostEngine.frames = AndroidHostFrames(applicationContext)`。
+  用 `applicationContext` 是因为 `HostEngine` 是进程级单例，钉住 Activity 会漏一整个界面；
+  `getMediaProjection` 在应用上下文下可用。
+- `HostSession.Config` 新增 `cameraSupported` / `audioSupported`（默认 false），
+  `camera_list.allowed = allowCamera && cameraSupported`、`audio_list.allowed = allowMicrophone && audioSupported`。
+  `HostEngine.start(...)` 新增同名参数，`MainActivity` 传
+  `AndroidFrameSource.CAMERA_SUPPORTED` / `AUDIO_SUPPORTED`（当前都是 false）。
+- 被控页媒体卡新增一行：「摄像头本批未交付（capability.camera=0）；麦克风只到 PCM 采集，
+  还没有 AAC 编码，本批不出声。」
+- 测试：能力位 false 时 `allowed=false`（即使授权开着）、能力位 true 时 `allowed` 跟随授权
+  （证明不是恒 false）；`NullFrameSource` 接上后会话保持、零帧、不崩。
+
+## NYCD-193 接线（注入 + 信令注册）
+
+- 清单新增 `.input.NycdeskAccessibilityService`（`BIND_ACCESSIBILITY_SERVICE` +
+  `android.accessibilityservice.AccessibilityService` intent-filter +
+  `@xml/accessibility_service_config`）；配置只申请 `canPerformGestures` /
+  `canRetrieveWindowContent`，`flags=0`，**没有新权限**。
+- `res/values/strings.xml` 新增服务名与说明两条；`res/xml/accessibility_service_config.xml` 新建。
+- `MainActivity`：`hostEngine.inputSink = AccessibilityInputSink()`；`HostRegistration().attach { … }`；
+  会话 `WAITING`/`CONTROLLING` 且模式为 SIGNALING 时
+  `start(Request(serverBook.selectedServer()!!, code, listenPort, sessionPin = fingerprintHex))`，
+  `IDLE`/`STOPPING`/切回直连/`onDestroy` 时 `stop()`；同一组 `(服务器, 端口, 配对码)` 不重复 start。
+- 被控页 `controlledSignaling` 状态行改成真实状态：注册中、已注册（含配对码与地址）、
+  重连中（含次数/退避/原因）、被拒（`code + reason`）；无 pin 的服务器与未选服务器在启动闸门处
+  直接给出原因，按钮禁用。
+- `ConnectScreen.Capability.ANDROID.controlledSignaling = true`，summary 同步。
+- `HostSession`：`input.isReady()` 为 false 时在分发前拒绝并 `inputRejected++`，
+  不把事件交给 sink 再指望它自己拒绝。
+- 测试：无障碍未开 → 输入被拒、`sink.pointers` 为空、会话不崩；能力位 true 后
+  `ConnectScreenTest` 的旧期望（「本端暂不支持」）更新为新事实。
+
 ## Needs
 
-- NYCD-192：把 `MediaProjection` 结果交给自己的采集实现，并在 `MainActivity` 接线处把
-  `HostEngine.frames` 换成 `HostFrames`（`needsUserConsent()=true`、`create(projection)` 返回
-  `AndroidFrameSource`）。接口零改动。
-- NYCD-193：把 `HostEngine.inputSink` 换成 `AccessibilityInputSink`；被控端信令注册交回后，
-  再由 191 或 193 把 `controlledSignaling` 改成 true（本批按任务书保持 false）。
-- 真机验证按任务书 **DEFERRED**，交给用户自己装 APK 点（三步见下）。
+- 真机验证 **DEFERRED**（没有授权测试机，用户自己装 APK 点，三步见下）。未验的点：
+  `AndroidHostFrames(applicationContext)` 拿 `MediaProjection`、`getMediaProjection` 在
+  `mediaProjection` 前台服务之后调用（代码顺序满足，无真机日志）、无障碍服务的系统绑定、
+  信令注册在真实服务器上的心跳/重连。
+- `AndroidFrameSource` 的音频 `updateGrants` 没有接线；`AUDIO_SUPPORTED=false`，
+  所以本批不会启动 PCM 采集，也不出声。等音频编码（AAC）交付时再补这一跳。
+- 信令注册真连需要在手机上有一台带 pin 的服务器条目；没有时被控页会如实显示
+  「这台服务器还没有 pin」，不会拿未认证的服务器注册。
 
 ## Cost
 
@@ -134,20 +200,26 @@ sequenceDiagram
   `stopWithTask="true"`（用户划掉 App = 结束被控）。
 - 通知权限（API 33+）：启动时不阻塞流程；被拒时被控页显示原因并提供「打开通知设置」。
 - MediaProjection：`FrameSource.needsUserConsent()` 为 true 时先弹系统授权，拒绝则状态机
-  回到 `idle` 并写明「没有屏幕录制授权」，不启动服务。当前占位帧源不采集，所以返回 false。
+  回到 `idle` 并写明「没有屏幕录制授权」，不启动服务。192 的 `AndroidHostFrames` 恒为 true，
+  所以现在每次开会话都会请求一次屏幕录制。
+- 无障碍服务（193）：`.input.NycdeskAccessibilityService` 声明 `BIND_ACCESSIBILITY_SERVICE`
+  （系统持有，不是新权限）、`canPerformGestures` + `canRetrieveWindowContent`、`flags=0`；
+  未在系统设置里打开时注入侧每次读活值，全部拒绝并给出可显示的原因。
 
 ## 测试与证据
 
-`./gradlew :app:testDebugUnitTest --rerun-tasks`（合并 main 后的树）：**1222 / 0 / 3**。
-相对开工基线 1162/0/3 增加 60：本线程新增 54（53 条 `net.host.*` + 1 条被控能力表断言），
-另外 6 条来自合并进来的 main（NYCD-196 日志页/日志盒用例）。
+`./gradlew :app:testDebugUnitTest --rerun-tasks`（最终 head `b39cba80`，连跑两次）：
+**1328 / 0 / 3**，两次退出码都是 0（日志 `~/.capy/work/nycd191/final-{1,2}.log`，`FAILED` 计数 0）。
+`1222` 是合并 192 后的数；本批并入 193 的用例并新增能力位/输入拒绝用例后为 1328。
 
 新增用例覆盖：
 
-- `HostSessionTest`（10）：真 TLS 1.3 协商、客户端 `verifiedPin ==` 被控端指纹、真 SRP 成功、
+- `HostSessionTest`（14）：真 TLS 1.3 协商、客户端 `verifiedPin ==` 被控端指纹、真 SRP 成功、
   配对码错误 `AUTH_FAILED` 且监听继续、无配对码构造即拒绝、帧逐字节下发、输入落到假注入端
   （坐标/按钮/按键/滚轮/releaseAll）、摄像头/麦克风未授权回 Denied、采集端报错保留原因、
-  断开后端口不可达且 releaseAll/停帧源、降规格转发、nonce 重放窗口。
+  断开后端口不可达且 releaseAll/停帧源、降规格转发、nonce 重放窗口；
+  **新增**：能力位 false 时列表 `allowed=false`（授权开着也不许报 true）、能力位 true 时跟随授权、
+  `NullFrameSource` 零帧不崩、输入后端不可用时输入被拒且 `sink.pointers` 为空。
 - `HostSrpTest`（7）：与生产客户端 `crypto/Srp6a` 跨端互验、M2 一致、错码/篡改 M1/越界 A 拒绝、
   挑战不可复用、规范化向量。
 - `HostCertificateTest`（7）：EC/RSA 自签证书可解析、`verify(leaf.publicKey)` 通过、
@@ -160,25 +232,22 @@ sequenceDiagram
 真 TLS 证据是**客户端对象**读出来的，不是服务端参数自证：
 `assertEquals("TLSv1.3", client.negotiatedProtocol)`、`assertEquals(host.fingerprint, client.verifiedPin)`。
 
-门禁（本树，收尾值）：
-
-- `python tools/ci/runall.py` → **10/10**；dup `tokens=21671 cap=21950 headroom=279`，
-  `input_digest=07d89e86a8bd`。ratchet 判 stale（基线 821cdc3dbf94 来自 main，本分支改了代码），
-  **未改基线/阈值**，按 print 的提示交下一次 `--update-baseline` 处理。
-- `python tools/ci/runall.py --selftest` → **44/44**。
-- `python protocol/codegen/gen.py --check` → `12 file(s) up to date (schema_rev=25, messages=55, errors=34)`。
+门禁：Captain 明确这批只交 Android 单测、不用重跑，所以**本批未重跑**门禁。
+上一批在 `cc761abc` 上实测 `runall.py` 10/10、`--selftest` 44/44、`gen.py --check`
+`12 file(s) up to date (schema_rev=25, messages=55, errors=34)`；本批只改 Android 源码/资源/测试，
+未动协议生成物。
 
 ## 真机三步验法（用户自己点，DEFERRED）
 
-1. 装 APK（路径与 sha256 见文末）→ 首页「被控端」→ 直连：记下**端口 / 配对码 / 会话指纹**，
-   点「允许被控（开始等待连接）」。首次会请求通知权限；同意后状态应为「等待连接 · 端口 7812」，
-   通知栏出现「NYCDesk 被控中 · 点按断开」。
-   （192 接入后这里会先弹屏幕录制授权；当前构建不采集画面，所以不会弹。）
-2. 桌面主控端用「直连」填手机 IP:端口 + 那个配对码连接。预期：主控端完成 TLS + SRP，
-   手机状态变「被控中 · <设备名>」。**当前构建没有画面与输入**（192/193 未接），
-   这一步只验证握手与状态；画面/操作要等它们交回。
-3. 下拉通知栏点「NYCDesk 被控中 · 点按断开」→ 手机回到「未开启」，通知消失；
-   此时从桌面再连同一端口应连接失败（端口已关）。配对码已换新，旧码不再可用。
+1. 装 APK（路径与 sha256 见文末）→ 系统设置里打开「NYCDesk 输入」无障碍服务 → 首页「被控端」。
+   先试**直连**：记下端口/配对码/指纹，点「允许被控」；会先弹屏幕录制授权，同意后状态为
+   「等待连接 · 端口 7812」，通知栏出现「NYCDesk 被控中 · 点按断开」。
+2. 桌面主控端直连填手机 IP:端口 + 配对码。预期：TLS + SRP 完成、状态「被控中」、**有画面**；
+   用主控端点/滑/打字，手机应真的响应（无障碍没开时被控页会显示原因、主控端操作不落地）。
+   再试**信令**：选一台带 pin 的服务器，切到「信令服务器」→ 允许被控；被控页应显示
+   「已注册：host:port」+ 配对码 + 地址；主控端按配对码 lookup 连接。
+3. 下拉通知栏点「NYCDesk 被控中 · 点按断开」→ 回到「未开启」、注册状态「已停止」，
+   通知消失；再从桌面连同一端口应失败。配对码已换新，旧码不再可用。
 
 日志：`adb logcat -s nycdesk NycDeskMain`（不出现配对码/pin/画面内容）。
 
@@ -186,7 +255,11 @@ sequenceDiagram
 
 - **真机 DEFERRED**：Keystore 生成的 EC 私钥走 TLS 1.3 服务端、Conscrypt 对自签证书的接受、
   Android 14 的 `startForeground(mediaProjection)`、MIUI 前台保活——都未在手机上点过。
-- 192 的采集/编码、193 的注入/信令注册未做（占位实现明确报不可用）。
+- 真机上的画面/注入/注册未验：`AndroidHostFrames(applicationContext)` 与
+  `getMediaProjection` 的调用时序、无障碍服务由系统绑定后的 `dispatchGesture`、
+  注册在真实服务器上的心跳与重连，都没有手机日志。
+- 摄像头未交付（`capability.camera=0`）；麦克风只到 PCM，没有 AAC 编码，`AUDIO_SUPPORTED=false`，
+  本批被控端不出声。`AndroidFrameSource.updateGrants` 未接，音频授权开关打开也不会启动 PCM 采集。
 - 没有实现 `session.stats`/`video_feedback` 的自适应消费（本批只做输入/媒体/授权/断开子集）；
   未知消息只回一条非致命 `VERSION_UNSUPPORTED`，不发明新消息。
 - 入站连接历史仍是空表（本版不落盘记录，避免把配对码/地址写进历史）。
@@ -196,27 +269,35 @@ sequenceDiagram
 三问：必须=是；客户需要=是；缺了达不到要求=是（被控端是用户 2026-12-08 明确要开的功能；
 TLS/SRP/前台服务/断开入口都是它的硬前提）。
 
-## 交接给 192 / 193 的一行接线
+## 192 / 193 的实际接线（本批已落地）
 
 ```kotlin
-// 192：MainActivity.onCreate 里
-hostEngine.frames = object : HostEngine.HostFrames {
-    override fun needsUserConsent() = true
-    override fun create(projection: Intent?) = AndroidFrameSource(this@MainActivity, projection)
-}
-// 193：
-hostEngine.inputSink = AccessibilityInputSink(this)
+// MainActivity.onCreate
+hostEngine.frames = AndroidHostFrames(applicationContext)
+hostEngine.inputSink = AccessibilityInputSink()
+hostRegistration.attach { state -> runOnUiThread { hostRegistrationState = state; renderControlled() } }
+// 会话进入 WAITING/CONTROLLING 且在 SIGNALING 模式：
+hostRegistration.start(
+    HostRegistration.Request(
+        server = serverBook.selectedServer()!!,
+        pairCode = snapshot.activePairCode!!,
+        listenPort = snapshot.listeningPort!!,
+        sessionPin = snapshot.fingerprintHex,
+        capabilities = listOf("input", "video"),
+    ),
+)
+// 断开/切回直连/onDestroy：hostRegistration.stop()
 ```
 
 ## 分支 + head sha + 测试数字
 
 - 分支：`feat/android-host-session`
-- 代码提交：`7f697019d03a34c766d3b7e8f736e3d1854a0a7c`（其后两次提交只改本报告，分支 head 见 `git log -1`）
-- Android 单测：**1222 / 0 / 3**（`testDebugUnitTest --rerun-tasks`，合并 main 后实测）
-- APK（debug，含本提交）：**保留副本** `C:/Users/DHL/.capy/work/nycd191/app-debug.apk`
-  （构建原位置是 worktree 里的 `apps/android/app/build/outputs/apk/debug/app-debug.apk`；worktree 按规程删除，
-  副本与构建产物 sha 一致）。sha256 `3d9e75dab9ac93b4f046ef98996707481466efb4d661f4e0ea98b75422182182`
-  （前 16 位 `3d9e75dab9ac93b4`），**1,740,263 字节**，`versionName 0.4.1 / versionCode 401`。
+- head：`b39cba80`（`feat(android): 接上 NYCD-193 输入注入与信令注册`；其上 `8c3617d6` 合并 193、
+  `0ec08a0b` 接 192、`ffec5477` 合并 main、`ff46b4b9` 竞态修复；报告提交会在此之后再一个 commit）
+- Android 单测（同一 head，连跑两次）：**1328 / 0 / 3**、**1328 / 0 / 3**，两次 `exit=0`
+- APK（debug，本 head 构建）：`C:/Users/DHL/.capy/work/nycd191/app-debug.apk`
+  sha256 `aaeb4b974da26b92b6203ed8d8fa045d7e5ca7fb26dfc62a4f78501ee31ec445`
+  （前 16 位 `aaeb4b974da26b92`），**1,811,141 字节**，`versionName 0.4.1 / versionCode 401`。
   重建：`git checkout feat/android-host-session` 后 `./gradlew :app:assembleDebug`。
 - 门禁：10/10；selftest 44/44；`gen.py --check` 12 文件 up to date
 - 合并：`a4486703`（main 956f5cab；日志页/日志盒一律保留 main 版本）
