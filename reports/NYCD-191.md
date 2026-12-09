@@ -211,9 +211,12 @@ hostEngine.inputSink = AccessibilityInputSink(this)
 ## 分支 + head sha + 测试数字
 
 - 分支：`feat/android-host-session`
-- head sha：`7f697019d03a34c766d3b7e8f736e3d1854a0a7c`
+- 代码提交：`7f697019d03a34c766d3b7e8f736e3d1854a0a7c`（其后两次提交只改本报告，分支 head 见 `git log -1`）
 - Android 单测：**1222 / 0 / 3**（`testDebugUnitTest --rerun-tasks`，合并 main 后实测）
-- APK：`outputs/apk/debug/app-debug.apk`，sha256 `3d9e75dab9ac93b4f046ef98996707481466efb4d661f4e0ea98b75422182182`
-  （前 16 位 `3d9e75dab9ac93b4`）
+- APK（debug，含本提交）：**保留副本** `C:/Users/DHL/.capy/work/nycd191/app-debug.apk`
+  （构建原位置是 worktree 里的 `apps/android/app/build/outputs/apk/debug/app-debug.apk`；worktree 按规程删除，
+  副本与构建产物 sha 一致）。sha256 `3d9e75dab9ac93b4f046ef98996707481466efb4d661f4e0ea98b75422182182`
+  （前 16 位 `3d9e75dab9ac93b4`），**1,740,263 字节**，`versionName 0.4.1 / versionCode 401`。
+  重建：`git checkout feat/android-host-session` 后 `./gradlew :app:assembleDebug`。
 - 门禁：10/10；selftest 44/44；`gen.py --check` 12 文件 up to date
 - 合并：`a4486703`（main 956f5cab；日志页/日志盒一律保留 main 版本）
