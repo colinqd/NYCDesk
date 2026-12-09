@@ -160,6 +160,10 @@ object ConnectProgress {
         val unreachable = lower.contains("unreachable") || lower.contains("no route") ||
             lower.contains("ehostunreach") || lower.contains("enetunreach")
         val handshake = lower.contains("sslhandshake") || lower.contains("handshake")
+        // 对端在握手期关链必须先于 handshake 判：`SSLHandshakeException: connection closed`
+        // 里也有 "sslhandshake"，归进「对端可能不是被控端」会把人引去改端口（NYCD-202）。
+        val closed = lower.contains("connection closed") || lower.contains("connection reset") ||
+            lower.contains("econnreset") || lower.contains("broken pipe") || lower.contains("eofexception")
         // 直连失败回落中继后，调用方仍以为"这一跳是直连"；错误码里写着 RELAY_ 就说明
         // 真正失败的是中继那一跳，不能让用户去查自家的 WiFi。
         val relayFailure = lower.contains("relay_")
@@ -169,6 +173,10 @@ object ConnectProgress {
                     "这里要填信令服务器地址，不是被控端 IP。"
             refused ->
                 "被控端 $where 没有在监听这个端口（连接被拒绝）：它可能已经退出，或换了端口。"
+            closed ->
+                "已经连上 $where，但它在握手时关闭了连接（不是配对码错，也不是超时）：" +
+                    "可能是被控端刚结束上一条会话、还没回到等待状态 —— 等一两秒再试；" +
+                    "连续出现请看被控端日志的 session.done / serve_session_end。"
             // 握手失败排在超时前面：JSSE 的握手超时也带 "timed out"，但处置是「对端不是被控端」。
             handshake ->
                 "已经连上 $where，但 TLS 没握上手：对端可能不是被控端（端口填成了别的服务），" +

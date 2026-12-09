@@ -123,11 +123,30 @@ object DirectLink {
     fun refuse(stage: Stage, e: Throwable, target: DirectAddress.Target): Outcome.Refused {
         val detail = describe(e)
         val text = detail.lowercase()
+        // 身份类失败要把**新旧两个指纹**摆出来：只说「证书不对」时，用户分不清是自己重装过
+        // 还是有人在中间。包在 SSLHandshakeException 里也要取到（JSSE 会把 cause 藏一层）。
+        val changed = e.findCause<TlsIdentityChangedException>()
+        val mismatch = e.findCause<TlsPinMismatchException>()
         val message = when {
+            changed != null ->
+                "被控端 ${target.addr} 的身份变了：上次 ${TofuStore.prefix(changed.knownPin)}，" +
+                    "这次 ${TofuStore.prefix(changed.presentedPin)}。已拒绝连接 —— 可能是被控端" +
+                    "重装了或换了证书；确认是它本人之后，在「详情」里清除这台机器的直连身份再重连。"
+            mismatch != null ->
+                "被控端 ${target.addr} 出示的证书与记录的不是同一张：" +
+                    "记录 ${mismatch.expected.joinToString("、") { TofuStore.prefix(it) }}，" +
+                    "这次 ${TofuStore.prefix(mismatch.actual)}。已拒绝连接；如果你确实换过证书，" +
+                    "在「详情」里清除这台机器的直连身份后重连。"
+            // 关链不是认证失败：以前这句被归进「TLS 没握上手 → 对端可能不是被控端」，
+            // 用户照着那句去改端口，而真实原因是上一场会话刚收尾（NYCD-202）。
+            stage == Stage.SESSION && linkClosedByPeer(detail) ->
+                "被控端 ${target.addr} 在建立会话通道时关闭了连接（不是配对码错，也不是超时）。" +
+                    "通常是它刚结束上一条会话、还没回到等待状态：等一两秒再试；" +
+                    "连续出现请查看被控端日志里的 session.done / serve_session_end。"
             stage == Stage.SESSION && detail.contains("TLS_PIN_MISMATCH") ->
                 "被控端 ${target.addr} 出示的证书与刚刚确认的不是同一张，已拒绝连接。" +
                     "中间可能有人换掉了它 —— 先查清网络，再重连。"
-            detail.contains("TLS_IDENTITY_CHANGED") || detail.contains("TLS_CHAIN_INCOMPLETE") ||
+            detail.contains("TLS_CHAIN_INCOMPLETE") ||
                 detail.contains("TLS_CERT_") ->
                 "被控端 ${target.addr} 的证书不可用（${e.javaClass.simpleName}），已拒绝连接。" +
                     "如果确实是你换了证书，请在「详情」里清除这台机器的直连身份后重连。"
@@ -150,6 +169,14 @@ object DirectLink {
                 ?: "连不上 ${target.addr}：$detail"
         }
         return Outcome.Refused(message, "${stage.label}：$detail")
+    }
+
+    /** 对端在 TLS 握手期关掉连接（RST/EOF）：说"关链"，不许说成认证失败或超时。 */
+    private fun linkClosedByPeer(detail: String): Boolean {
+        val lower = detail.lowercase()
+        return lower.contains("connection closed") || lower.contains("connection reset") ||
+            lower.contains("econnreset") || lower.contains("broken pipe") ||
+            lower.contains("eofexception")
     }
 
     /** 异常链的简短描述（类名 + 消息）；`详情` 与日志共用一份。 */

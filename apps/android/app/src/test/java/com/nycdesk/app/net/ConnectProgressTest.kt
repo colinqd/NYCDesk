@@ -284,4 +284,19 @@ class ConnectProgressTest {
             ConnectProgress.failureStatus(ConnectStage.FIRST_FRAME, direct = null),
         )
     }
+
+    @Test
+    fun `握手期被对端关链说关链，不把人引去改端口`() {
+        val hint = ConnectProgress.failureHint(
+            ConnectStage.CHANNEL,
+            "SSLHandshakeException: connection closed ← EOFException: connection closed",
+            "192.168.1.10:7812",
+            true,
+        )
+        assertNotNull(hint)
+        assertTrue(hint!!, hint.contains("关闭了连接"))
+        assertTrue(hint, hint.contains("192.168.1.10:7812"))
+        assertFalse("关链不是「对端不是被控端」：$hint", hint.contains("不是被控端"))
+        assertFalse("关链不是超时：$hint", hint.contains("没有应答"))
+    }
 }

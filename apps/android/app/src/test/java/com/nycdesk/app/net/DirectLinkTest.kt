@@ -164,4 +164,38 @@ class DirectLinkTest {
         assertTrue(notAHost.message, notAHost.message.contains("端口"))
         assertFalse(notAHost.message, notAHost.message.contains("配对码不对"))
     }
+
+    @Test
+    fun `会话通道被对端关掉说关链，不说成认证失败`() {
+        val pinned = storeWith(target.key to pinA)
+        val closed = DirectLink.open(
+            target, "ABCD-2345", pinned,
+            FakeFactory(
+                pinA,
+                sessionError = java.io.IOException(
+                    "SSLHandshakeException: connection closed",
+                    java.io.EOFException("connection closed"),
+                ),
+            ),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue(closed.message, closed.message.contains("关闭了连接"))
+        assertTrue(closed.message, closed.message.contains(target.addr))
+        // 这句以前落在「TLS 没握上手 → 对端可能不是被控端」，把用户引去改端口。
+        assertFalse(closed.message, closed.message.contains("认证失败"))
+        assertFalse(closed.message, closed.message.contains("配对码不对"))
+        assertFalse(closed.message, closed.message.contains("不是被控端"))
+    }
+
+    @Test
+    fun `身份变了给出新旧指纹对照`() {
+        val pinned = storeWith(target.key to pinA)
+        val changed = DirectLink.open(
+            target, "ABCD-2345", pinned,
+            FakeFactory(pinA, sessionError = TlsIdentityChangedException(target.addr, pinA, pinB)),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue(changed.message, changed.message.contains("身份变了"))
+        assertTrue("旧指纹要在文案里：${changed.message}", changed.message.contains(TofuStore.prefix(pinA)))
+        assertTrue("新指纹要在文案里：${changed.message}", changed.message.contains(TofuStore.prefix(pinB)))
+        assertFalse(changed.message, changed.message.contains("认证失败"))
+    }
 }
