@@ -60,6 +60,7 @@ import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
+import com.nycdesk.app.input.AccessibilityInputSink
 import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.InputMapper
 import com.nycdesk.app.input.MouseButtons
@@ -72,6 +73,8 @@ import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
+import com.nycdesk.app.media.AndroidFrameSource
+import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
@@ -90,6 +93,7 @@ import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
 import com.nycdesk.app.net.host.HostEngine
+import com.nycdesk.app.net.HostRegistration
 import com.nycdesk.app.net.host.HostPairCode
 import com.nycdesk.app.net.host.HostSession
 import com.nycdesk.app.net.host.HostTexts
@@ -871,6 +875,19 @@ class MainActivity : Activity() {
         orientationState = loadOrientation()
         // 被控端引擎必须在建页之前就位：被控页要显示证书指纹，而指纹是异步读 Keystore 的。
         hostEngine = HostEngine.get(this)
+        // 帧源工厂跟着进程级引擎活，所以用 applicationContext：钉住 Activity 会漏一整个界面。
+        // 授权结果 → MediaProjection 的那一跳在 192 的 AndroidHostFrames 里。
+        hostEngine.frames = AndroidHostFrames(applicationContext)
+        // 注入后端（NYCD-193）：服务没开时它自己拒绝每一次注入并给出可显示的原因，
+        // 引擎默认的 UnavailableInputSink 只是 193 落地前的占位。
+        hostEngine.inputSink = AccessibilityInputSink()
+        hostRegistration.attach { state ->
+            // 回调在注册线程；界面只在主线程改。
+            runOnUiThread {
+                hostRegistrationState = state
+                renderControlled()
+            }
+        }
         hostEngine.onChanged = {
             if (::controlledStatusLine.isInitialized) renderControlled()
         }
@@ -1705,7 +1722,10 @@ class MainActivity : Activity() {
 
         controlledSignalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controlledSignalingGroup.addView(ui.hint("信令服务器：—").also { controlledServerLine = it })
-        controlledSignalingGroup.addView(ui.hint("注册状态：未支持（这一版被控端只走直连）。"))
+        controlledRegistrationLine = ui.hint("注册状态：未开始").apply {
+            setTextIsSelectable(true)
+        }
+        controlledSignalingGroup.addView(controlledRegistrationLine)
         modeCard.body.addView(controlledSignalingGroup)
 
         controlledStartButton = ui.button(HostTexts.BUTTON_ALLOW, Ui.Kind.PRIMARY) {
@@ -1737,6 +1757,11 @@ class MainActivity : Activity() {
         controlledMediaMicRow = ui.row("", "")
         mediaCard.body.addView(controlledMediaCameraRow.row)
         mediaCard.body.addView(controlledMediaMicRow.row)
+        // 授权位和能力位是两件事：用户允许了，本批也仍然没有摄像头、也编不出 AAC。
+        // 这里把能力如实说出来，省得主控端连上后等一路永远不来的画面/声音。
+        mediaCard.body.addView(
+            ui.hint("能力：摄像头本批未交付（capability.camera=0）；麦克风只到 PCM 采集，还没有 AAC 编码，本批不出声。"),
+        )
         mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
         col.addView(mediaCard.root, ui.cardParams())
 
@@ -1819,7 +1844,14 @@ class MainActivity : Activity() {
             return
         }
 
-        hostEngine.start(port, codeText, hostMediaCameraAllowed(), hostMediaMicAllowed())
+        hostEngine.start(
+            port,
+            codeText,
+            hostMediaCameraAllowed(),
+            hostMediaMicAllowed(),
+            cameraSupported = AndroidFrameSource.CAMERA_SUPPORTED,
+            audioSupported = AndroidFrameSource.AUDIO_SUPPORTED,
+        )
         note("被控：开始监听端口 $port")
     }
 
@@ -1884,18 +1916,24 @@ class MainActivity : Activity() {
         controlledStartButton.isEnabled = hostButtonEnabled()
         controlledStartButton.alpha = if (controlledStartButton.isEnabled) 1f else 0.5f
 
-        // 直接模式的"按钮为什么灰"：与启动闸门同一句话，不另写一套。
-        if (controlledMode == ConnectScreen.Mode.DIRECT) {
-            val reason = if (snapshot.state == HostUiController.State.IDLE) {
+        // 两种模式的"按钮为什么灰"都在这里给，与启动闸门同一句话，不另写一套。
+        val reason = when {
+            controlledMode == ConnectScreen.Mode.DIRECT && snapshot.state == HostUiController.State.IDLE ->
                 HostUiController.startBlock(
                     controlledPairCodeInput.text?.toString().orEmpty(),
                     controlledPortInput.text?.toString().orEmpty(),
                 )
-            } else {
-                snapshot.failure
-            }
-            controlledNotice.text = reason ?: ""
-            controlledNotice.visibility = if (reason == null) View.GONE else View.VISIBLE
+            controlledMode == ConnectScreen.Mode.DIRECT -> snapshot.failure
+            snapshot.state == HostUiController.State.IDLE -> signalingStartBlock(snapshot)
+            else -> (hostRegistrationState as? HostRegistration.State.Refused)?.let {
+                "注册被拒（${it.code}）：${it.reason}"
+            } ?: snapshot.failure
+        }
+        controlledNotice.text = reason ?: ""
+        controlledNotice.visibility = if (reason == null) View.GONE else View.VISIBLE
+
+        if (::controlledRegistrationLine.isInitialized) {
+            controlledRegistrationLine.text = hostRegistrationText()
         }
 
         controlledSessionHint.text = buildString {
@@ -1909,18 +1947,103 @@ class MainActivity : Activity() {
         }.trim()
         controlledSessionHint.visibility =
             if (controlledSessionHint.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+
+        syncHostRegistration(snapshot)
+    }
+
+    /**
+     * 信令模式的启动闸门：注册对象是「服务器 + 配对码 + 会话证书」，缺一条都不许开始。
+     *
+     * 与直连模式分开是因为两者缺的东西不同：直连只缺端口/码，信令还缺一台**带 pin** 的服务器
+     * （没有 pin 的条目可以存，但不能拿来注册 —— 那等于把配对码入口交给陌生人）。
+     */
+    private fun signalingStartBlock(snapshot: HostUiController.Snapshot): String? {
+        if (controlledMode != ConnectScreen.Mode.SIGNALING) return null
+        val server = serverBook.selectedServer()
+        if (server == null) return "先在主控页选一台信令服务器"
+        if (server.pin.isNullOrBlank()) return "这台服务器还没有 pin：先核对并保存它的证书指纹"
+        if (snapshot.state == HostUiController.State.IDLE) {
+            return HostUiController.startBlock(
+                controlledPairCodeInput.text?.toString().orEmpty(),
+                controlledPortInput.text?.toString().orEmpty(),
+            )
+        }
+        return null
+    }
+
+    /** 会话监听起来之后才注册；断开、切回直连、进程退出一律撤掉，不留一条幽灵注册。 */
+    private fun syncHostRegistration(snapshot: HostUiController.Snapshot) {
+        val active = snapshot.state == HostUiController.State.WAITING ||
+            snapshot.state == HostUiController.State.CONTROLLING
+        val server = serverBook.selectedServer()
+        val port = snapshot.listeningPort
+        if (controlledMode != ConnectScreen.Mode.SIGNALING || !active || server == null || port == null) {
+            if (hostRegistrationKey != null) {
+                hostRegistrationKey = null
+                hostRegistration.stop()
+                hostRegistrationState = HostRegistration.State.Stopped
+            }
+            return
+        }
+        val code = snapshot.activePairCode ?: controlledPairCodeInput.text?.toString().orEmpty()
+        val key = server.addr + "|" + port + "|" + code
+        if (hostRegistrationKey == key) return
+        hostRegistrationKey = key
+        runCatching {
+            hostRegistration.start(
+                HostRegistration.Request(
+                    server = server,
+                    pairCode = code,
+                    listenPort = port,
+                    sessionPin = snapshot.fingerprintHex.takeIf { it.isNotEmpty() },
+                    // 192 报 camera=0、音频无 AAC，所以只报真的交付了的两条。
+                    capabilities = listOf("input", "video"),
+                ),
+            )
+        }.onFailure {
+            hostRegistrationState = HostRegistration.State.Refused(
+                server.addr,
+                "REGISTRATION_ERROR",
+                it.message ?: it.javaClass.simpleName,
+            )
+        }
+    }
+
+    private fun hostRegistrationText(): String = when (val state = hostRegistrationState) {
+        is HostRegistration.State.Idle ->
+            if (controlledMode == ConnectScreen.Mode.SIGNALING) {
+                "注册状态：未开始（点「允许被控」并等监听起来后自动注册）"
+            } else {
+                "注册状态：未开始"
+            }
+        is HostRegistration.State.Stopped -> "注册状态：已停止"
+        is HostRegistration.State.Connecting ->
+            "注册中：${state.server}（第 ${state.attempt} 次）"
+        is HostRegistration.State.Online -> buildString {
+            append("已注册：").append(state.server)
+            append("\n配对码：").append(state.pairCode)
+            if (state.addresses.isNotEmpty()) {
+                append("\n地址：").append(state.addresses.joinToString("、"))
+            }
+            state.note?.let { append("\n").append(it) }
+        }
+        is HostRegistration.State.Reconnecting ->
+            "重连中（第 ${state.attempt} 次，${state.retryInMs}ms 后重试）：${state.reason}"
+        is HostRegistration.State.Refused ->
+            "注册被拒（${state.code}）：${state.reason}"
     }
 
     private fun hostButtonEnabled(): Boolean {
-        if (controlledMode == ConnectScreen.Mode.SIGNALING) return false
         val snapshot = hostEngine.snapshot()
         return when (snapshot.state) {
             HostUiController.State.IDLE ->
-                HostUiController.startBlock(
-                    controlledPairCodeInput.text?.toString().orEmpty(),
-                    controlledPortInput.text?.toString().orEmpty(),
-                ) == null
-            HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> true
+                signalingStartBlock(snapshot) == null &&
+                    HostUiController.startBlock(
+                        controlledPairCodeInput.text?.toString().orEmpty(),
+                        controlledPortInput.text?.toString().orEmpty(),
+                    ) == null
+            HostUiController.State.WAITING, HostUiController.State.CONTROLLING ->
+                signalingStartBlock(snapshot) == null
             else -> false
         }
     }
@@ -2200,6 +2323,7 @@ class MainActivity : Activity() {
     private lateinit var controlledNotice: TextView
     private lateinit var controlledDirectGroup: LinearLayout
     private lateinit var controlledSignalingGroup: LinearLayout
+    private lateinit var controlledRegistrationLine: TextView
     private lateinit var controlledStartButton: TextView
     private lateinit var controlledPortInput: EditText
     private lateinit var controlledPairCodeInput: EditText
@@ -2210,6 +2334,11 @@ class MainActivity : Activity() {
 
     /** 被控端的进程级编排（Keystore 身份、前台服务、会话、状态机）。 */
     private lateinit var hostEngine: HostEngine
+    /** 被控端到信令服务器的注册（NYCD-193）；只在 SIGNALING 模式与会话监听期间运行。 */
+    private val hostRegistration = HostRegistration()
+    private var hostRegistrationState: HostRegistration.State = HostRegistration.State.Idle
+    /** 当前这次注册的输入摘要（服务器|端口|配对码）：同一组参数不重复 start。 */
+    private var hostRegistrationKey: String? = null
     /** 等 MediaProjection 系统对话框返回后要继续的启动参数（端口 + 配对码）。 */
     private var pendingHostStart: Pair<Int, String>? = null
     /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
@@ -3549,6 +3678,8 @@ class MainActivity : Activity() {
                     pending.second,
                     hostMediaCameraAllowed(),
                     hostMediaMicAllowed(),
+                    cameraSupported = AndroidFrameSource.CAMERA_SUPPORTED,
+                    audioSupported = AndroidFrameSource.AUDIO_SUPPORTED,
                 )
             }
             return
@@ -8616,6 +8747,9 @@ class MainActivity : Activity() {
             releaseMouseButtons("destroy")
             closeSessionResources()
         }
+        // 注册线程跟着界面走：界面没了就别再持有旧 Activity 的回调。
+        hostRegistration.stop()
+        hostRegistrationKey = null
         // 引擎是进程级的；Activity 销毁时必须摘掉回调，否则它握着已经销毁的 View。
         if (::hostEngine.isInitialized) hostEngine.onChanged = null
         decoderSlot.release()
@@ -8688,24 +8822,13 @@ class MainActivity : Activity() {
         altButton.visibility = if (plan.alt == null) View.GONE else View.VISIBLE
 
         if (::controlledSegmented.isInitialized) {
-            val controlledPlan = ConnectScreen.plan(
-                ConnectScreen.Role.CONTROLLED,
-                controlledMode,
-                ConnectScreen.Capability.ANDROID,
-            )
             controlledSegmented.select(if (controlledMode == ConnectScreen.Mode.DIRECT) 0 else 1)
             controlledDirectGroup.visibility =
                 if (controlledMode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
             controlledSignalingGroup.visibility =
                 if (controlledMode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
-            if (controlledMode == ConnectScreen.Mode.SIGNALING) {
-                // 信令被控由 NYCD-193 交付；这一版只有直连，所以这一页如实说"不支持"。
-                controlledNotice.text = controlledPlan.notice ?: ""
-                controlledNotice.visibility =
-                    if (controlledPlan.notice == null) View.GONE else View.VISIBLE
-                controlledStartButton.text = controlledPlan.primaryLabel
-                controlledStartButton.isEnabled = false
-            }
+            // 信令模式的通知/按钮可用性由 renderControlled 统一给（它知道注册状态与服务器 pin）：
+            // 两者都在这里再写一次会让「能力已支持」与「这次注册失败」两个结论互相覆盖。
             // 直连这一条的文案/可用性由状态机给（renderControlled 是唯一出口）。
             renderControlled()
         }

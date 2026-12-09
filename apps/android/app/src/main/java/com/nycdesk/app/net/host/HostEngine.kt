@@ -105,6 +105,8 @@ class HostEngine private constructor(private val context: Context) {
         pairCode: String,
         allowCamera: Boolean,
         allowMicrophone: Boolean,
+        cameraSupported: Boolean = false,
+        audioSupported: Boolean = false,
     ): Boolean {
         val normalized = HostSrp.normalize(pairCode)
         if (normalized.isEmpty()) {
@@ -124,6 +126,8 @@ class HostEngine private constructor(private val context: Context) {
             pairCode = normalized,
             allowCamera = allowCamera,
             allowMicrophone = allowMicrophone,
+            cameraSupported = cameraSupported,
+            audioSupported = audioSupported,
             displayWidth = metrics.widthPixels.coerceAtLeast(1),
             displayHeight = metrics.heightPixels.coerceAtLeast(1),
             displayDensity = metrics.density.takeIf { it > 0f } ?: 1f,
