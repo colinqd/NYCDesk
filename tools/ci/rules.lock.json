@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c094d25753234c72",
-          "value": 21603,
-          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
+          "digest": "5309619d59588f13",
+          "value": 21616,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "abs_headroom": {
-          "digest": "062f50753b9095ee",
-          "value": 871,
-          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
+          "digest": "f44b7809595e5ebe",
+          "value": 884,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "files": {
-          "digest": "b281bc2c616cb3c3",
-          "value": 1002,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "8c9a013ab70c0434",
+          "value": 1003,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3ba49221ef233248",
-          "value": "b3786ec165094f66db643e779dba2e6d09a83d0668ecb74746354f4c7a888b6a",
-          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
+          "digest": "d5861d820a5079a4",
+          "value": "87e0b76b52392b22c29189cf43079911e85695e944a7f421e9c22a39805d5b57",
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a9d799dd9e13168e",
-          "value": 1440204,
-          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
+          "digest": "cc5863e63a62ba96",
+          "value": 1441085,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
