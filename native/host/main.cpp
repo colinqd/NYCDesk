@@ -118,7 +118,7 @@ void PrintUsage() {
       "  --echo-input           收到 Input 解码后再编码回发，并向 stdout 打印 input_rx <json>\n"
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
-      "  --require-code <配对码> 会话前强制 SRP-6a 配对（6 或 8 位，A-Z、0-9；客户端须给 --code）\n"
+      "  --require-code <配对码> 会话前强制 SRP-6a 配对（6–64 位，字符不限，不能用 @；客户端须给 --code）\n"
       "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
       "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
@@ -161,6 +161,8 @@ void PrintUsage() {
       "  --camera-synthetic     用合成摄像头替代真实设备（没有摄像头的机器/CI；仍需 --allow-camera）\n"
       "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
       "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
+      "  --audio-gain-db <db>   采集增益（默认 0）。按块峰值自动限幅，加过头时实际值会低于请求值，\n"
+      "                         每秒的 audio_live 行同时给出 rms_dbfs 与实际应用值（-24..24）\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
@@ -169,7 +171,7 @@ void PrintUsage() {
       "                         且生产宿主在跑时拒绝启动（残留的测试台不会再顶掉正在用的被控端）。\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
-      "  --pair-code <配对码>  自设配对码：长期有效，直到下次改码（6 或 8 位，A-Z、0-9；空格与连字符忽略）\n"
+      "  --pair-code <配对码>  自设配对码：长期有效，直到下次改码（6–64 位，字符不限，不能用 @；空格与连字符忽略）\n"
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
@@ -427,6 +429,7 @@ int main(int argc, char** argv) {
   // 它与 --allow-camera **互不牵连**：只开麦克风、只开摄像头、两个都开都是合法配置。
   bool allow_audio = false;
   bool audio_synthetic = false;
+  double audio_gain_db = 0.0;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
@@ -493,8 +496,10 @@ int main(int argc, char** argv) {
       config.require_code = nycdesk::NormalizePairCode(raw);
       if (config.require_code.empty()) {
         // 不回显收到的值：用户可能把别的凭证粘到了这个参数上。
-        std::fprintf(stderr,
-                     "--require-code 不是合法的配对码（6 或 8 位字母数字，A-Z、0-9；空格与连字符忽略）\n");
+        // 具体原因（太短 / 太长 / 哪个字符）比一句"不合法"有用：码是用户自己起的。
+        const nycdesk::PairCodeCheck check = nycdesk::ParsePairCode(raw);
+        std::fprintf(stderr, "--require-code 不能用：%s\n",
+                     check.ok() ? "不是合法的配对码" : check.error.c_str());
         return 2;
       }
       continue;
@@ -843,6 +848,19 @@ int main(int argc, char** argv) {
       audio_synthetic = true;
       continue;
     }
+    if (is("--audio-gain-db") && has_value) {
+      // 只收有限范围内的数：+40 dB 的请求在实现里会一路限幅到 0 dB 附近，用户会以为
+      // "参数没生效"。范围外的值当场报错，比在日志里出现一个永远达不到的请求值好。
+      char* end = nullptr;
+      const double parsed = std::strtod(argv[++index], &end);
+      if (end == nullptr || *end != '\0' || parsed < -24.0 || parsed > 24.0) {
+        std::fprintf(stderr, "host: --audio-gain-db 需要 -24..24 之间的数（收到 \"%s\"）\n",
+                     argv[index]);
+        return 2;
+      }
+      audio_gain_db = parsed;
+      continue;
+    }
     if (is("--serve")) {
       serve_forever = true;
       continue;
@@ -906,8 +924,9 @@ int main(int argc, char** argv) {
       // 不回显收到的值：用户可能把别的凭证粘到了这个参数上。
       preset_pair_code = nycdesk::NormalizePairCode(argv[++index]);
       if (preset_pair_code.empty()) {
-        std::fprintf(stderr,
-                     "--pair-code 需要 6 或 8 位字母数字，A-Z、0-9（空格与连字符会忽略）\n");
+        const nycdesk::PairCodeCheck check = nycdesk::ParsePairCode(argv[index]);
+        std::fprintf(stderr, "--pair-code 不能用：%s\n",
+                     check.ok() ? "不是合法的配对码" : check.error.c_str());
         return 2;
       }
       pair_code_from_cli = true;
@@ -1443,6 +1462,7 @@ int main(int argc, char** argv) {
   }
   config.allow_audio = allow_audio;
   config.audio_backend = audio_backend.get();
+  config.audio_gain_db = audio_gain_db;
 
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;
@@ -1570,7 +1590,7 @@ int main(int argc, char** argv) {
     // 在连信令**之前**就拒，用户拿到的是一条能照做的提示，而不是一条网络错误。
     if (preset_pair_code.empty()) {
       std::fprintf(stderr,
-                   "host: 走信令必须自设配对码：--pair-code <配对码>（6 或 8 位，A-Z、0-9）\n"
+                   "host: 走信令必须自设配对码：--pair-code <配对码>（6–64 位，字符不限，不能用 @）\n"
                    "host: （设过一次会存到 %s，以后不用再带；服务端不会再替你生成随机码）\n",
                    settings_target.c_str());
       std::printf("pair_code_required reason=missing-preset\n");
@@ -1767,7 +1787,7 @@ int main(int argc, char** argv) {
         // 只会让主控端输的码与服务器认的码不是同一个，表现为"码填对了却连不上"。
         std::fprintf(stderr,
                      "host: 这台信令服务器要求被控端自己设配对码（服务端 PAIR_CODE_REQUIRED）。\n"
-                     "host: 设一个 6 或 8 位字母数字的码再来：--pair-code <配对码>"
+                     "host: 设一个 6–64 位的码再来：--pair-code <配对码>"
                      "（设过一次就会存进 %s，以后不用再带）\n"
                      "host: 本次启动已终止，没有注册，也没有改用随机码。\n",
                      settings_target.c_str());

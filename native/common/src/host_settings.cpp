@@ -82,12 +82,14 @@ HostSettingsResult LoadHostSettings(const std::string& path) {
   // 读进来就换成规范形式：文件是用户手写的（也可能被别的版本写过），保存一份
   // "ABCD-1234" 与保存一份 "ABCD1234" 必须是同一件事，否则下一次比较要再规范化一次，
   // 而漏掉的某一处就是"设上了、连不上"。
-  const std::string normalized = NormalizePairCode(code_text);
-  if (normalized.empty()) {
+  const PairCodeCheck check = ParsePairCode(code_text);
+  if (!check.ok()) {
     result.status = HostSettingsLoad::kUnreadable;
-    result.error = "设置文件里的 pair_code 不是 8 位字母数字或 6 位数字";
+    // 带上具体原因（哪一位/哪个字符）：文件是用户手写的，只说"不是合法码"没法修。
+    result.error = "设置文件里的 pair_code 不合法：" + check.error;
     return result;
   }
+  const std::string& normalized = check.normalized;
 
   result.status = HostSettingsLoad::kLoaded;
   result.settings.pair_code.assign(normalized);

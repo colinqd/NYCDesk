@@ -9,17 +9,16 @@ import (
 
 // 配对码（schema_rev 19 起由**用户**在被控端设定）。
 //
-// 受理：规范化后长度 ≥ 6、**字符不限**（字母/数字/特殊字符都收），忽略空格与连字符、转大写。
-// 生成/展示：长度 8、字符取自 PairCodeAlphabet（31 个，去掉 0/O/1/I/L）。
+// 规则（Captain 2026-12-09 定稿，四端逐条一致：C++ / Go / Kotlin / Dart）：
+//  1. 规范化只做两件事：删掉所有 U+0020（空格）与 U+002D（连字符）；ASCII a-z 转大写。
+//     其它字符一律原样保留（不做 NFKC、不动全角、不删其它空白）。
+//  2. 长度：规范化后 6–64 个 **Unicode 码点**。
+//  3. 拒绝：除 U+0020 外的任何空白、任何控制字符、以及 `@`（连接串的分隔符）；
+//     拒绝时文案里点名那一个字符。
+//  4. 生成/展示：31 字符表、8 位、展示按 4 分组加 `-`（那个 `-` 会被规则 1 吃掉）。
 //
-// 用户 2026-12-09 定：两个模式（直连 / 信令）的要求必须一致，而且「6 位以上就行、字母数字与
-// 特殊字符都收、额外的要求不要」。改前这里是「长度必须 6 或 8、只收 A-Z0-9」，桌面设置页又是
-// `^[0-9]{6}$` —— 用户设的码能不能用取决于从哪条路设的。
-//
-// 规范化是三端同一套契约（Go / C++ 宿主与客户端 / 客户端 UI）。取值向量放在
-// tests/fixtures/paircode_vectors.json，Go 与 C++ 的单测读**同一份**文件：
-// 三种语言各写一份实现是必然的，但「怎么规范化」只能有一个来源 —— 大小写或连字符
-// 差一位，用户看到的就是「码明明对，却配对失败」。
+// 取值向量放在 tests/fixtures/paircode_vectors.json，四个测试**直接读同一份文件**
+// （Go / C++ / Kotlin / Dart）。三种语言各写一份实现是必然的，但「怎么规范化」只能有一个来源。
 //
 // 为什么新码是字母数字而不是更长的数字串：8 位十进制仍是同一类可猜空间的问题，
 // 而 31 个易认字符取 8 位是 2^39.6，比 6 位十进制（10^6）高三个数量级，手输长度只多两位。
@@ -32,8 +31,11 @@ import (
 const (
 	// PairCodeLength 新码长度（**只约束生成/展示**；受理按 PairCodeMinLength 判下限）。
 	PairCodeLength = 8
-	// PairCodeMinLength 受理的最小长度（用户 2026-12-09 定：6 位以上即可，没有上限）。
+	// PairCodeMinLength 受理的最小长度（按 Unicode 码点）。
 	PairCodeMinLength = 6
+	// PairCodeMaxLength 受理的最大长度（按 Unicode 码点）：没有上限会让「码」变成一段任意文本，
+	// 而它在 wire 上、在 SRP 口令里、在设置文件里各存一份。
+	PairCodeMaxLength = 64
 	// PairCodeAlphabet **生成/展示**用的字符集：31 个，去掉 0/O/1/I/L（手抄会互相认错）。
 	// 只影响我们自己生成与文档示例，不影响受理。
 	PairCodeAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -43,33 +45,97 @@ const (
 //
 // 抽成常量是因为它出现在两条错误（缺失 / 格式不合法）里：手抄两遍就会漂成两种说法，
 // 而用户「照第一句改完还是连不上」是最贵的一类支持成本。
-const pairCodeFormatHint = "6 位以上，字母、数字、特殊字符都可以（空格与连字符会被忽略）"
+const pairCodeFormatHint = "6 到 64 位，字母、数字、特殊字符都可以（空格与连字符会被忽略，不能用 @）"
 
-// NormalizePairCode 把用户输入变成存进码表的形式：去掉所有空格与连字符、小写转大写，
-// 然后判长度（≥ PairCodeMinLength）。字符不再受限 —— 空格与连字符仍然不计入（抄写容错），
-// 其余字符（含特殊字符与 `@`）原样保留。
+// PairCodeError 是「这个输入不能当码用」的带原因版本。
 //
-// 合法返回 (规范形式, true)；不合法返回 ("", false)。空串不是「一个空的码」，而是
-// 「这个输入不能当码用」—— 两者在调用方那里的处置不同（PAIR_CODE_REQUIRED vs
-// PAIR_CODE_INVALID），所以用一个显式的 bool 表达，而不是让调用方去比空串。
-func NormalizePairCode(raw string) (PairCode, bool) {
+// 为什么不是只返回 bool：拒绝时必须点名那一个字符（`U+0009` / `@` / `U+00A0`），
+// 否则用户只知道"不行"，不知道要删哪个键 —— 而这三个在输入框里都看不见。
+type PairCodeError struct {
+	Message string
+}
+
+func (e *PairCodeError) Error() string { return e.Message }
+
+// isOtherWhitespace 是 Unicode White_Space 去掉 U+0020（它已在规范化里被删掉）。
+func isOtherWhitespace(r rune) bool {
+	switch r {
+	case 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
+		return true
+	}
+	return r >= 0x2000 && r <= 0x200A
+}
+
+// isControl 是 C0 控制字符、DEL 与 C1 控制字符。
+func isControl(r rune) bool {
+	return r < 0x20 || (r >= 0x7F && r <= 0x9F)
+}
+
+// ParsePairCode 规范化并校验：合法返回规范形式与 nil，否则返回 ("", 带原因的错误)。
+//
+// 判定顺序固定：先长度、再逐字符 —— "太短"永远不会被报成"含非法字符"（用户改的方向相反）。
+func ParsePairCode(raw string) (PairCode, error) {
 	var builder strings.Builder
 	builder.Grow(len(raw))
-	for index := 0; index < len(raw); index++ {
-		character := raw[index]
-		switch {
-		case character == ' ' || character == '-':
+	for _, character := range raw {
+		if character == ' ' || character == '-' {
 			continue
-		case character >= 'a' && character <= 'z':
+		}
+		if character >= 'a' && character <= 'z' {
 			character -= 'a' - 'A'
 		}
-		builder.WriteByte(character)
+		builder.WriteRune(character)
 	}
 	text := builder.String()
-	if len(text) < PairCodeMinLength {
+	length := len([]rune(text))
+	if length < PairCodeMinLength {
+		return "", &PairCodeError{Message: "配对码至少 " + itoa(PairCodeMinLength) + " 位（当前 " + itoa(length) + " 位）"}
+	}
+	if length > PairCodeMaxLength {
+		return "", &PairCodeError{Message: "配对码最多 " + itoa(PairCodeMaxLength) + " 位（当前 " + itoa(length) + " 位）"}
+	}
+	for _, character := range text {
+		switch {
+		case character == '@':
+			return "", &PairCodeError{Message: "配对码不能包含 @（连接串用它分隔码与地址）"}
+		case isOtherWhitespace(character):
+			return "", &PairCodeError{Message: "配对码不能包含空白字符 " + codePointName(character)}
+		case isControl(character):
+			return "", &PairCodeError{Message: "配对码不能包含控制字符 " + codePointName(character)}
+		}
+	}
+	return PairCode(text), nil
+}
+
+// NormalizePairCode 把用户输入变成存进码表的形式；不合法返回 ("", false)。
+func NormalizePairCode(raw string) (PairCode, bool) {
+	code, err := ParsePairCode(raw)
+	if err != nil {
 		return "", false
 	}
-	return PairCode(text), true
+	return code, true
+}
+
+func itoa(value int) string {
+	if value == 0 {
+		return "0"
+	}
+	digits := make([]byte, 0, 4)
+	for value > 0 {
+		digits = append([]byte{byte('0' + value%10)}, digits...)
+		value /= 10
+	}
+	return string(digits)
+}
+
+func codePointName(r rune) string {
+	const hex = "0123456789ABCDEF"
+	buffer := []byte{'U', '+', '0', '0', '0', '0'}
+	for index := 5; index >= 2; index-- {
+		buffer[index] = hex[r&0xF]
+		r >>= 4
+	}
+	return string(buffer)
 }
 
 // ValidPairCode 报告 code 是否**已经是**规范形式且合法。

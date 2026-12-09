@@ -9,16 +9,18 @@ import '../endpoint/endpoint_config.dart';
 /// 命令行自动连接）必须用同一套判定，否则会出现"连接页接受了、网关又拒绝"的分裂，
 /// 而用户看到的是"同样的码有时能连有时不能"。
 ///
-/// 规范化口径（与 Android 端逐条一致，测试向量也同一组）：
-///   * 大小写不敏感 → 统一大写；
-///   * 忽略空白与 `-`（`ABCD-1234`、`ABCD 1234`、`abcd1234` 三者等价）；
-///   * 只接受 8 位字母数字，或**旧式** 6 位纯数字（迁移期不断老用户）。
-/// 为什么 8 位不限制成"去掉易混字符"的子集：服务端生成用子集，但**输入**若也按子集拒，
-/// 既有的、别的工具生成的码就会输不进去；输入放宽不降低熵（熵在生成那一侧）。
+/// 规则（Captain 2026-12-09 定稿，四端逐条一致：C++ / Go / Kotlin / Dart）：
+///   1. 规范化**只做两件事**：删掉所有 U+0020（空格）与 U+002D（连字符）；ASCII a-z 转大写。
+///      其它字符一律原样保留（不做 NFKC、不动全角、不删其它空白）。
+///   2. 长度：规范化后 6–64 个 **Unicode 码点**。
+///   3. 拒绝：除 U+0020 外的任何空白、任何控制字符、以及 `@`（连接串的分隔符），
+///      并在文案里点名那一个字符。
+///   4. 生成/展示：31 字符表、8 位、展示按 4 分组加 `-`（那个 `-` 会被规则 1 吃掉）。
+///
+/// 向量在 `tests/fixtures/paircode_vectors.json`，四个测试（C++/Go/Kotlin/Dart）读同一份。
 const int kPairCodeLength = 8;
-
-/// 旧式纯数字码长度（迁移期继续接受）。
-const int kLegacyPairCodeLength = 6;
+const int kPairCodeMinLength = 6;
+const int kPairCodeMaxLength = 64;
 
 /// 输入错误。文案直接给用户看，所以每条都要说清"是什么 / 该是什么"。
 class ConnectInputError implements Exception {
@@ -46,29 +48,70 @@ class ConnectInput {
   String toString() => server == null ? code : '$code@$server';
 }
 
-final RegExp _separators = RegExp(r'[\s\-]');
-final RegExp _digits = RegExp(r'^[0-9]+$');
+/// Unicode White_Space 去掉 U+0020（它已在规范化里被删掉）。
+bool _isOtherWhitespace(int codePoint) {
+  switch (codePoint) {
+    case 0x09:
+    case 0x0A:
+    case 0x0B:
+    case 0x0C:
+    case 0x0D:
+    case 0x85:
+    case 0xA0:
+    case 0x1680:
+    case 0x2028:
+    case 0x2029:
+    case 0x202F:
+    case 0x205F:
+    case 0x3000:
+      return true;
+    default:
+      return codePoint >= 0x2000 && codePoint <= 0x200A;
+  }
+}
 
-/// 规范化配对码；不合法时抛 [ConnectInputError]。
+/// C0 控制字符、DEL、C1 控制字符。
+bool _isControl(int codePoint) =>
+    codePoint < 0x20 || (codePoint >= 0x7F && codePoint <= 0x9F);
+
+String _codePointName(int codePoint) =>
+    'U+${codePoint.toRadixString(16).toUpperCase().padLeft(4, '0')}';
+
+/// 规范化配对码；不合法时抛 [ConnectInputError]（文案点名出问题的那个字符）。
 String normalizePairCode(String raw) {
-  final String compact = raw.replaceAll(_separators, '').toUpperCase();
-  if (compact.isEmpty) {
-    throw ConnectInputError('配对码不能为空');
+  final StringBuffer buffer = StringBuffer();
+  for (final int codePoint in raw.runes) {
+    if (codePoint == 0x20 || codePoint == 0x2D) {
+      continue; // 空格与连字符：抄写容错，不是码的一部分
+    }
+    buffer.writeCharCode(
+        codePoint >= 0x61 && codePoint <= 0x7A ? codePoint - 0x20 : codePoint);
   }
-  final String? bad = RegExp('[^0-9A-Z]').firstMatch(compact)?.group(0);
-  if (bad != null) {
-    throw ConnectInputError('配对码含非法字符「$bad」：只能是数字与英文字母');
+  final String compact = buffer.toString();
+  // 空输入走**长度**那一条（"至少 6 位（当前 0 位）"），不单开一句"不能为空"：
+  // 四端对同一个输入必须给同一句话，否则「码是空的」与「码太短」在不同端会被分到不同处置。
+  final int length = compact.runes.length;
+  if (length < kPairCodeMinLength) {
+    throw ConnectInputError('配对码至少 $kPairCodeMinLength 位（当前 $length 位）');
   }
-  final bool legacy = compact.length == kLegacyPairCodeLength && _digits.hasMatch(compact);
-  if (!legacy && compact.length != kPairCodeLength) {
-    throw ConnectInputError(
-        '配对码应为 $kPairCodeLength 位字母数字（如 A1B2-C3D4），旧式 $kLegacyPairCodeLength 位数字码也接受；'
-        '当前 ${compact.length} 位');
+  if (length > kPairCodeMaxLength) {
+    throw ConnectInputError('配对码最多 $kPairCodeMaxLength 位（当前 $length 位）');
+  }
+  for (final int codePoint in compact.runes) {
+    if (codePoint == 0x40) {
+      throw ConnectInputError('配对码不能包含 @（连接串用它分隔码与地址）');
+    }
+    if (_isOtherWhitespace(codePoint)) {
+      throw ConnectInputError('配对码不能包含空白字符 ${_codePointName(codePoint)}');
+    }
+    if (_isControl(codePoint)) {
+      throw ConnectInputError('配对码不能包含控制字符 ${_codePointName(codePoint)}');
+    }
   }
   return compact;
 }
 
-/// 展示用的分组形态：8 位按 4-4 分组（`A1B2-C3D4`），旧式 6 位原样。
+/// 展示用的分组形态：8 位按 4-4 分组（`A1B2-C3D4`），其它长度原样。
 String formatPairCode(String code) => code.length == kPairCodeLength
     ? '${code.substring(0, 4)}-${code.substring(4)}'
     : code;

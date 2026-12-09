@@ -29,12 +29,13 @@ object ConnectCode {
     const val CODE_LENGTH = 8
 
     /**
-     * 受理的最小长度（用户 2026-12-09 定）：规范化后 ≥ 6 即合法，**没有上限、字符不限**。
+     * 受理的长度区间（按 **Unicode 码点** 数，不是 UTF-16 单元）：用户 2026-12-09 定。
      *
-     * 改前是「必须 6 或 8 位、只收 A-Z0-9」，而桌面设置页又是 `^[0-9]{6}$` —— 三种要求互相
-     * 矛盾，用户设的码能不能用取决于从哪条路设的。现在三端只有一条：够 6 位就行。
+     * 改前是「必须 6 或 8 位、只收 A-Z0-9」，桌面设置页又是 `^[0-9]{6}$` —— 三种要求互相
+     * 矛盾，用户设的码能不能用取决于从哪条路设的。现在四端只有一条：6 到 64 位。
      */
     const val MIN_LENGTH = 6
+    const val MAX_LENGTH = 64
 
     /** 展示分组：`ABCD-1234`。4 位一组，手抄时不容易串行。 */
     const val GROUP = 4
@@ -58,23 +59,57 @@ object ConnectCode {
         val carriesServer: Boolean get() = server != null
     }
 
-    /** 规范化：去空白与连字符，再转大写。旧 6 位数字码走同一条（数字大写不变）。 */
+    /**
+     * 规范化：**只做两件事** —— 删掉所有空格（U+0020）与连字符（U+002D），再把 ASCII a-z 转大写。
+     *
+     * 其它字符一律原样保留：不做 NFKC、不动全角、不删其它空白。这条必须与 C++/Go/Dart
+     * 逐字节相同，否则同一个输入会产生两个不同的 SRP 口令 —— 那正是「码明明对却连不上」。
+     */
     fun normalize(raw: String): String = buildString(raw.length) {
         for (ch in raw) {
-            if (ch == '-' || ch.isWhitespace()) continue
-            append(ch.uppercaseChar())
+            if (ch == ' ' || ch == '-') continue
+            append(if (ch in 'a'..'z') ch - 32 else ch)
         }
     }
 
     /**
-     * 规范化后的串是不是一个可用的码：长度 ≥ [MIN_LENGTH]，字符不限。
+     * 规范化后的串的问题描述（null = 合法）。
      *
-     * **生成严格、受理宽松**：
-     *   - 生成/展示用 [ALPHABET]（31 个，去掉 `0/O/1/I/L`），抄写不容易错；
-     *   - 受理层不判字符集：码是与宿主存的值逐字符相等，不是靠字符集算概率。判「这个字符
-     *     不该出现」只会把能连的码挡在门外，而用户看不出差别。
+     * 拒绝时必须**点名那一个字符**：`U+0009`、`U+00A0`、`@` 在输入框里都看不见，
+     * 只说「格式错误」等于让用户自己猜要删哪个键。
      */
-    fun isValid(normalized: String): Boolean = normalized.length >= MIN_LENGTH
+    fun problem(normalized: String): String? {
+        val codePoints = normalized.codePointCount(0, normalized.length)
+        if (codePoints < MIN_LENGTH) return "配对码至少 $MIN_LENGTH 位（当前 $codePoints 位）"
+        if (codePoints > MAX_LENGTH) return "配对码最多 $MAX_LENGTH 位（当前 $codePoints 位）"
+        var index = 0
+        while (index < normalized.length) {
+            val codePoint = normalized.codePointAt(index)
+            index += Character.charCount(codePoint)
+            when {
+                codePoint == '@'.code -> return "配对码不能包含 @（连接串用它分隔码与地址）"
+                isOtherWhitespace(codePoint) -> return "配对码不能包含空白字符 " + codePointName(codePoint)
+                isControl(codePoint) -> return "配对码不能包含控制字符 " + codePointName(codePoint)
+            }
+        }
+        return null
+    }
+
+    /** 规范化后的串是不是一个可用的码（长度 6–64、无空白/控制字符/`@`）。 */
+    fun isValid(normalized: String): Boolean = problem(normalized) == null
+
+    /** Unicode White_Space 去掉 U+0020（它已在规范化里被删掉）。 */
+    private fun isOtherWhitespace(codePoint: Int): Boolean = when (codePoint) {
+        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 -> true
+        else -> codePoint in 0x2000..0x200A
+    }
+
+    /** C0 控制字符、DEL、C1 控制字符。 */
+    private fun isControl(codePoint: Int): Boolean =
+        codePoint < 0x20 || codePoint in 0x7F..0x9F
+
+    private fun codePointName(codePoint: Int): String =
+        "U+" + codePoint.toString(16).uppercase().padStart(4, '0')
 
     /**
      * 展示形态：8 位码带连字符分组（`ABCD-2345`），短码原样。
@@ -89,10 +124,10 @@ object ConnectCode {
             normalized
         }
 
-    /** 校验失败时给用户的「应该长什么样」——只有一处文案，避免三处各说各的。 */
+    /** 校验失败时给用户的「应该长什么样」——只有一处文案，避免三端各说各的。 */
     fun expectedForm(): String =
-        "配对码应为 $MIN_LENGTH 位以上（字母、数字、特殊字符都可以；空格与连字符不计入，" +
-            "大小写不限）"
+        "配对码应为 $MIN_LENGTH–$MAX_LENGTH 位（字母、数字、特殊字符都可以；空格与连字符不计入，" +
+            "不能用 @"
 
     /**
      * 解析整个输入框。
@@ -120,9 +155,9 @@ object ConnectCode {
             // 没有码那个串本身就没有意义，不要拿界面上残留的旧码去凑。
             throw FormatException("连接串缺少配对码：应该是「配对码@主机:端口」")
         }
-        if (!isValid(code)) {
-            throw FormatException("配对码格式不对（$code）：${expectedForm()}")
-        }
+        // 具体的拒绝原因（点名那个字符）比一句「格式不对」有用得多：U+0009 / U+00A0 / @
+        // 在输入框里都看不见。
+        problem(code)?.let { throw FormatException("配对码不对：$it") }
         return Parsed(code, serverPart?.let { parseServer(it, wholeString = true) })
     }
 

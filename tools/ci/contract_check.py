@@ -1449,6 +1449,35 @@ def check_manifest(root: Path, manifest_path: Path, expected_rev: str, header: s
 
 
 
+def check_pair_code_vectors_shared(root: Path) -> Check:
+    """四端测试必须**直接读**同一份配对码向量文件。
+
+    为什么这条要进门禁：2026-12-09 那版「统一配对码」只把规则抄到了四个实现里，测试却各写
+    一份硬编码清单 —— 任一端回到自己的副本，四条测试照样全绿，而用户看到的是「同一个码在
+    连接页能过、在设置页过不去」。向量文件是唯一来源，四个测试必须都引用它。
+    """
+    vector_rel = Path("tests/fixtures/paircode_vectors.json")
+    if not (root / vector_rel).is_file():
+        return Check("pair_code_vectors", False, f"缺少共享向量文件 {vector_rel}")
+    readers = {
+        "C++": Path("tests/native/pair_code_test.cpp"),
+        "Go": Path("server/signaling/internal/registry/paircode_test.go"),
+        "Kotlin": Path("apps/android/app/src/test/java/com/nycdesk/app/net/ConnectCodeTest.kt"),
+        "Dart": Path("apps/desktop_ui/test/connect_string_test.dart"),
+    }
+    missing: list[str] = []
+    for language, rel in readers.items():
+        path = root / rel
+        if not path.is_file():
+            missing.append(f"{language}（{rel} 不存在）")
+            continue
+        if vector_rel.name not in path.read_text(encoding="utf-8", errors="replace"):
+            missing.append(f"{language}（{rel} 没引用 {vector_rel.name}）")
+    if missing:
+        return Check("pair_code_vectors", False, "没有读共享向量的测试：" + "、".join(missing))
+    return Check("pair_code_vectors", True, f"四端测试都引用 {vector_rel}（{len(readers)} 个）")
+
+
 def run_checks(
     root: Path,
     artifacts: Artifacts | None = None,
@@ -1485,6 +1514,8 @@ def run_checks(
     checks.append(check_input_consumer_fields(root))
     checks.append(check_start_roles(root))
     checks.append(check_new_errors(artifacts))
+    # 配对码向量：四个测试必须读同一份文件（2026-12-09 的教训：规则抄四份、测试各写一份清单）。
+    checks.append(check_pair_code_vectors_shared(root))
     return checks
 
 

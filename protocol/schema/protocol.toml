@@ -144,8 +144,8 @@ protocol_version = 2
 # 为什么不是破坏性变更：字段可选，老客户端不发 → 服务器照旧随机生成、TTL 不变；老服务端不认
 #   这个键（解码忽略未知键）→ 客户端行为与 rev 16 完全一致。错误码新增同理（未知码落回失败分支）。
 # 同一 rev 补上 register_reply / lookup / lookup_reply 的文档口径：自设码**长期有效、可重复
-#   查询**（一次性码不变），expires_at_ms = 0 表示无到期。取值格式（6 位十进制）三端同源，
-#   理由写在 pair_code 字段上。
+#   查询**（一次性码不变），expires_at_ms = 0 表示无到期。取值格式四端同源（6–64 个码点、
+#   字符不限），理由写在 pair_code 字段上。
 # schema_rev 18（拥塞自适应）：新增 session.video_feedback（id=25，接收端每秒上报实收），
 # session.stats 追加 target_kbps/target_fps/target_width/target_height。
 # 为什么必须是新消息而不是复用 session.stats：stats 是**状态快照**（被控端→主控端的"我现在
@@ -1222,15 +1222,17 @@ pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 
 # 客户端拿到的就是一句"内部错误"，而不是能照做的 PAIR_CODE_REQUIRED。
 #
 # 取值格式（NYCD-119，三端同源，向量在 tests/fixtures/paircode_vectors.json）：
-#   * **受理**：长度 6 或 8，字符取自 A-Z 与 0-9（36 个），忽略空格与连字符、转大写；
-#   * **生成/展示**：长度 8，字符取自 31 个易认字符（去掉 0/O/1/I/L）。
+#   * **受理**：规范化后 6–64 个 Unicode 码点，**字符不限**；规范化只删 U+0020/U+002D
+#     并把 ASCII a-z 转大写，其它字符原样保留；拒绝除空格外的一切空白、控制字符与 `@`。
+#   * **生成/展示**：长度 8，字符取自 31 个易认字符（去掉 0/O/1/I/L），展示按 4 分组加 `-`。
 # 受理比生成宽是刻意的：码靠「与另一端存的值逐字符相等」认证，不是靠字符集算概率，
 # 而客户端允许手输 —— 把"像 O 的 0"判成格式错误，只会让用户以为连不上。
-# 为什么不再写死"6 位十进制"：那条口径的前提（主控端输入框按 6 位设计）随 P2 一起作废；
-# 旧 6 位码在迁移期继续受理，所以 6 这个长度留着。
+# 为什么 2026-12-09 把「6 或 8 位、A-Z0-9」改掉：桌面连接页、设置页、宿主、服务端曾是三套
+# 要求，用户设的码能不能用取决于从哪条路设的。四端现在只有一条规则（C++/Go/Kotlin/Dart），
+# 向量在 tests/fixtures/paircode_vectors.json，四个测试读同一份。
 # 为什么长期有效必须由服务器知道：码→设备的映射在服务器，一次性语义（查完即焚）也在服务器；
 # 宿主自己"记得这个码"不足以让它可重复使用。
-pair_code = { type = "string", doc = "自设配对码：6 或 8 位，受理 A-Z0-9（忽略空格与连字符），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED" }
+pair_code = { type = "string", doc = "自设配对码：受理 6–64 个码点、字符不限（忽略空格与连字符，不能用 @），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED" }
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }
@@ -1252,7 +1254,7 @@ encoding = "json"
 doc = "LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）"
 
 [signaling.lookup.fields]
-code = { type = "string", required = true, doc = "6 位数字配对码" }
+code = { type = "string", required = true, doc = "配对码（6–64 个码点、字符不限；规范化后逐字符比较）" }
 requester_addr = { type = "string", doc = "请求方地址，用于限流与审计" }
 
 [signaling.connect]

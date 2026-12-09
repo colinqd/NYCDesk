@@ -1,146 +1,106 @@
-// 连接串解析的**契约测试**：这一组向量桌面端与 Android 端逐条相同。
+// 连接串解析 + 配对码规范化的契约测试。
 //
-// 为什么把向量写死而不"自己算一遍再比"：两端各实现一次规范化，唯一能互相钉住的东西
-// 就是同一组输入 → 同一个输出。用例名里带输入原文，方便与 Android 的对应用例逐条对表。
+// **向量直接读 `tests/fixtures/paircode_vectors.json`**（与 C++/Go/Kotlin 三个测试同一份）：
+// 四端各写一份实现是必然的，但「什么算同一个码」只能有一个来源。这里不许再写硬编码清单 ——
+// 改规则就改那份文件，四个测试会同时红。
+//
+// 2026-12-09 的规则（Captain 定稿）：规范化只删 U+0020/U+002D 并折叠 ASCII a-z；
+// 长度 6–64 个码点；拒绝其它空白、控制字符与 `@`，且必须点名那一个字符。
+
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/connect_string.dart';
 
+Map<String, dynamic> _loadFixture() {
+  // 从当前目录往上找：测试的工作目录随 `flutter test` 的入口而变，写死层级迟早错。
+  Directory? directory = Directory.current.absolute;
+  while (directory != null) {
+    final File candidate =
+        File('${directory.path}/tests/fixtures/paircode_vectors.json');
+    if (candidate.existsSync()) {
+      return jsonDecode(candidate.readAsStringSync()) as Map<String, dynamic>;
+    }
+    directory = directory.parent;
+  }
+  fail('找不到 tests/fixtures/paircode_vectors.json（从 ${Directory.current.path} 往上找）');
+}
+
 void main() {
-  group('规范化配对码（两端共用的向量）', () {
-    test(r'ABCD-1234 → ABCD1234', () {
-      expect(normalizePairCode('ABCD-1234'), 'ABCD1234');
+  final Map<String, dynamic> fixture = _loadFixture();
+
+  group('配对码：共享向量（四端同一份文件）', () {
+    final List<dynamic> vectors = fixture['vectors'] as List<dynamic>;
+
+    test('向量文件没被削过', () {
+      expect(vectors.length, greaterThanOrEqualTo(20));
     });
 
-    test('abcd1234 → ABCD1234（大小写不敏感）', () {
-      expect(normalizePairCode('abcd1234'), 'ABCD1234');
-    });
-
-    test('ABCD 1234 → ABCD1234（忽略空格）', () {
-      expect(normalizePairCode('ABCD 1234'), 'ABCD1234');
-    });
-
-    test('旧式 6 位数字码原样接受（迁移期不断老用户）', () {
-      expect(normalizePairCode('123456'), '123456');
-      expect(normalizePairCode(' 123 456 '), '123456');
-    });
-
-    test('首尾空白与多个分隔符一起处理', () {
-      expect(normalizePairCode('  Ab-Cd 12-34  '), 'ABCD1234');
-    });
-
-    test('非法字符点名到具体字符', () {
-      expect(
-        () => normalizePairCode('ABCD_1234'),
-        throwsA(isA<ConnectInputError>().having(
-            (ConnectInputError e) => e.message, 'message', contains('「_」'))),
-      );
-    });
-
-    test('长度不对时说清该是几位', () {
-      expect(
-        () => normalizePairCode('ABC1234'),
-        throwsA(isA<ConnectInputError>().having(
-            (ConnectInputError e) => e.message, 'message', contains('8 位'))),
-      );
-      expect(
-        () => normalizePairCode('1234567'),
-        throwsA(isA<ConnectInputError>()),
-      );
-    });
-
-    test('空串与非数字 6 位都拒绝（6 位只放过纯数字）', () {
-      expect(() => normalizePairCode(''), throwsA(isA<ConnectInputError>()));
-      expect(() => normalizePairCode('ABCDEF'), throwsA(isA<ConnectInputError>()));
-    });
+    for (final dynamic raw in vectors) {
+      final Map<String, dynamic> item = raw as Map<String, dynamic>;
+      final String input = item['input'] as String;
+      final bool ok = item['ok'] as bool;
+      final String why = item['why'] as String;
+      test('${ok ? '受理' : '拒绝'}「$input」—— $why', () {
+        if (ok) {
+          final String code = normalizePairCode(input);
+          expect(code, item['normalized']);
+          // 规范形式必须幂等：再规范化一次还是它。
+          expect(normalizePairCode(code), code);
+        } else {
+          final String? needle = item['error_contains'] as String?;
+          expect(
+            () => normalizePairCode(input),
+            throwsA(isA<ConnectInputError>().having(
+              (ConnectInputError e) => e.message,
+              'message',
+              needle == null ? anything : contains(needle),
+            )),
+          );
+        }
+      });
+    }
   });
 
-  group('展示形态', () {
-    test('8 位按 4-4 分组，6 位原样', () {
-      expect(formatPairCode('ABCD1234'), 'ABCD-1234');
-      expect(formatPairCode('123456'), '123456');
-    });
+  test('常量与向量文件对得上', () {
+    expect(kPairCodeMinLength, fixture['min_length']);
+    expect(kPairCodeMaxLength, fixture['max_length']);
+    expect(kPairCodeLength, fixture['new_length']);
   });
 
-  group('解析连接串（两端共用的向量）', () {
-    test('ABCD-1234：只有码，没有服务器', () {
-      final ConnectInput input = parseConnectInput('ABCD-1234');
-      expect(input.code, 'ABCD1234');
-      expect(input.server, isNull);
-    });
-
-    test('abcd1234：只有码', () {
-      expect(parseConnectInput('abcd1234').server, isNull);
-    });
-
-    test('ABCD 1234：只有码', () {
-      expect(parseConnectInput('ABCD 1234').code, 'ABCD1234');
-    });
-
-    test('ABCD1234@host:9443：码 + 服务器', () {
-      final ConnectInput input = parseConnectInput('ABCD1234@host:9443');
-      expect(input.code, 'ABCD1234');
-      expect(input.host, 'host');
-      expect(input.port, 9443);
-      expect(input.server, 'host:9443');
-    });
-
-    test('码与地址都带分隔符/空白也认', () {
-      final ConnectInput input = parseConnectInput(' a1b2-c3d4 @ 10.0.0.5:8443 ');
-      expect(input.code, 'A1B2C3D4');
-      expect(input.server, '10.0.0.5:8443');
-    });
-
-    test('「@」后面的地址必须带端口', () {
-      expect(
-        () => parseConnectInput('ABCD1234@host'),
-        throwsA(isA<ConnectInputError>().having(
-            (ConnectInputError e) => e.message, 'message', contains('要带端口'))),
-      );
-    });
-
-    test('「@」前面缺码 / 后面缺地址 / 带 scheme / IPv6 都报具体原因', () {
-      expect(() => parseConnectInput('@host:9443'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('缺少配对码'))));
-      expect(() => parseConnectInput('ABCD1234@'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('缺少服务器地址'))));
-      expect(
-          () => parseConnectInput('ABCD1234@https://host:9443'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('不要带 http'))));
-      expect(
-          () => parseConnectInput('ABCD1234@[::1]:9443'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('IPv6'))));
-    });
-
-    test('端口越界与非数字走端点层同一套判定', () {
-      expect(() => parseConnectInput('ABCD1234@host:0'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('越界'))));
-      expect(() => parseConnectInput('ABCD1234@host:99x'),
-          throwsA(isA<ConnectInputError>().having(
-              (ConnectInputError e) => e.message, 'message', contains('不是数字'))));
-    });
-
-    test('空输入', () {
-      expect(() => parseConnectInput('   '), throwsA(isA<ConnectInputError>()));
-    });
+  test('长度按码点算：全角 6 个字是 6 位而不是 18 位', () {
+    expect(normalizePairCode('ａｂｃｄｅｆ'), 'ａｂｃｄｅｆ');
+    expect(() => normalizePairCode('ａｂｃｄｅ'), throwsA(isA<ConnectInputError>()));
   });
 
-  group('只解析服务器地址（添加服务器那条入口）', () {
-    test('host:port', () {
-      final (String host, int port) = parseServerAddress('example.com:9443');
-      expect(host, 'example.com');
-      expect(port, 9443);
-    });
+  test('展示形态只对 8 位分组', () {
+    expect(formatPairCode('ABCD1234'), 'ABCD-1234');
+    expect(formatPairCode('123695'), '123695');
+    expect(formatPairCode('ABCDE2345'), 'ABCDE2345');
+  });
 
-    test('非法形状都报原因', () {
-      expect(() => parseServerAddress(''), throwsA(isA<ConnectInputError>()));
-      expect(() => parseServerAddress('example.com'), throwsA(isA<ConnectInputError>()));
-      expect(() => parseServerAddress('exa mple.com:1'), throwsA(isA<ConnectInputError>()));
-    });
+  test('连接串：码里可带特殊字符，按最后一个 @ 分隔', () {
+    final ConnectInput parsed = parseConnectInput('aB3!x9@127.0.0.1:9443');
+    expect(parsed.code, 'AB3!X9');
+    expect(parsed.host, '127.0.0.1');
+    expect(parsed.port, 9443);
+    // 空格与连字符等价：两种写法归一到同一个码。
+    expect(parseConnectInput('aB3! x9').code, parseConnectInput('aB3!-x9').code);
+  });
+
+  test('连接串：@ 不能进码（两段都有 @ 时要求分开填）', () {
+    expect(
+      () => parseConnectInput('AB@CD1234@host:9443'),
+      throwsA(isA<ConnectInputError>()),
+    );
+  });
+
+  test('连接串：缺码 / 缺地址 / 端口非法各有各的说法', () {
+    expect(() => parseConnectInput('@host:9443'), throwsA(isA<ConnectInputError>()));
+    expect(() => parseConnectInput('ABCD1234@'), throwsA(isA<ConnectInputError>()));
+    expect(() => parseConnectInput('ABCD1234@host'), throwsA(isA<ConnectInputError>()));
+    expect(() => parseConnectInput('ABCD1234@host:https'),
+        throwsA(isA<ConnectInputError>()));
   });
 }

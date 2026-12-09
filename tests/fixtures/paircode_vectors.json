@@ -1,198 +1,181 @@
 {
-  "doc": "配对码规范化与格式的**唯一取值来源**。Go（server/signaling/internal/registry/paircode_test.go）、C++（tests/native/pair_code_test.cpp）与 Android（ConnectCodeTest.kt）各自读这份文件 —— 三端各写一份实现是必然的（三种语言、三个进程），但『怎么规范化、什么算合法』只能有一个来源：大小写或连字符差一位，用户看到的就是『码明明对，却配对失败』。要改格式就改这里 + 三端常量，三侧单测会同时红。",
+  "doc": "配对码规范化与格式的**唯一取值来源**。C++（tests/native/pair_code_test.cpp）、Go（server/signaling/internal/registry/paircode_test.go）、Kotlin（apps/android/app/src/test/java/com/nycdesk/app/net/ConnectCodeTest.kt）与 Dart（apps/desktop_ui/test/connect_string_test.dart）四个测试**直接读这个文件**，不许各自硬编码清单；tools/ci/contract_check.py 会检查这四处都引用了它。改规则就改这里 + 四端实现，四个测试会同时红。",
   "generation_alphabet": "23456789ABCDEFGHJKMNPQRSTUVWXYZ",
-  "generation_note": "生成/展示用（31 个，去掉 0/O/1/I/L：它们在等宽与手写里互认）。只影响我们自己生成与文档示例；Android 的 ConnectCode.ALPHABET 必须与它逐字节相同。**生成严格、受理宽松**。",
-  "min_length": 6,
-  "min_length_note": "受理的最小长度（用户 2026-12-09 定）：规范化后 ≥ 6 即合法，**字符不限**（字母、数字、特殊字符都收），也**没有上限**。改前是「必须 6 或 8 位、只收 A-Z0-9」，而桌面设置页只收 `^[0-9]{6}$` —— 三种要求互相矛盾，用户设的码能不能用取决于从哪条路设的。",
+  "generation_note": "生成/展示用（31 个，去掉 0/O/1/I/L）。生成严格、受理宽松：只影响我们自己生成与文档示例。展示时 8 位按 4 分组加 `-`，那个 `-` 是展示，不是码的一部分（会被规范化吃掉）。",
   "new_length": 8,
-  "short_length": 6,
-  "normalization": "去掉所有空格与连字符（抄写容错，不算码的一部分），拉丁小写转大写；规范化后长度 ≥ 6 即合法，字符不再受限（`@` 也收：连接串按**最后一个** `@` 分隔码与地址）。",
+  "min_length": 6,
+  "max_length": 64,
+  "length_note": "长度按**Unicode 码点**数（不是字节、不是 UTF-16 单元）：全角字母 6 个就是 6 位。",
+  "normalization": "只做两件事：删掉**所有** U+0020（空格）与 U+002D（连字符）；再把 ASCII a-z 转大写。其它字符一律原样保留（不做 NFKC、不动全角、不删其它空白）。",
+  "reject": "除 U+0020 外的任何空白（U+0009–U+000D、U+0085、U+00A0、U+1680、U+2000–U+200A、U+2028、U+2029、U+202F、U+205F、U+3000）、任何控制字符（U+0000–U+001F、U+007F–U+009F）、以及 `@`（连接串 `码@主机:端口` 的分隔符）。拒绝时必须在文案里点名那一个字符（可打印的直接给字符，不可打印的给 `U+XXXX`）。",
   "vectors": [
     {
       "input": "ABCD-1234",
       "normalized": "ABCD1234",
-      "valid": true,
-      "why": "带连字符的新码（方案 §2 的输入示例）"
+      "ok": true,
+      "why": "带连字符的新码：连字符是展示，不是码的一部分",
+      "error_contains": ""
     },
     {
       "input": "abcd1234",
       "normalized": "ABCD1234",
-      "valid": true,
-      "why": "小写"
+      "ok": true,
+      "why": "大小写折叠（ASCII a-z → A-Z）",
+      "error_contains": ""
     },
     {
       "input": "ABCD 1234",
       "normalized": "ABCD1234",
-      "valid": true,
-      "why": "带空格"
+      "ok": true,
+      "why": "空格被吃掉",
+      "error_contains": ""
     },
     {
-      "input": " A1B2-C3D4 ",
+      "input": "  A1B2-C3D4  ",
       "normalized": "A1B2C3D4",
-      "valid": true,
-      "why": "方案 §3 的展示形式，首尾还有空格"
-    },
-    {
-      "input": "a1b2 c3d4",
-      "normalized": "A1B2C3D4",
-      "valid": true,
-      "why": "展示形式的小写 + 空格"
-    },
-    {
-      "input": "ABCD1234",
-      "normalized": "ABCD1234",
-      "valid": true,
-      "why": "已经是规范形式"
+      "ok": true,
+      "why": "首尾空格与中间连字符一起吃掉",
+      "error_contains": ""
     },
     {
       "input": "ABCD--1234",
       "normalized": "ABCD1234",
-      "valid": true,
-      "why": "重复分隔符一并去掉"
-    },
-    {
-      "input": "ABCDE234",
-      "normalized": "ABCDE234",
-      "valid": true,
-      "why": "纯字母的新码"
-    },
-    {
-      "input": "12345678",
-      "normalized": "12345678",
-      "valid": true,
-      "why": "纯数字新码"
-    },
-    {
-      "input": "ABCD0234",
-      "normalized": "ABCD0234",
-      "valid": true,
-      "why": "受理侧允许 0（生成侧不用它）"
-    },
-    {
-      "input": "ABCDO234",
-      "normalized": "ABCDO234",
-      "valid": true,
-      "why": "受理侧允许 O"
-    },
-    {
-      "input": "ABCDI234",
-      "normalized": "ABCDI234",
-      "valid": true,
-      "why": "受理侧允许 I"
-    },
-    {
-      "input": "ABCDL234",
-      "normalized": "ABCDL234",
-      "valid": true,
-      "why": "受理侧允许 L"
-    },
-    {
-      "input": "00000000",
-      "normalized": "00000000",
-      "valid": true,
-      "why": "8 位全 0 也是合法输入形态"
+      "ok": true,
+      "why": "连续连字符一并吃掉",
+      "error_contains": ""
     },
     {
       "input": "123695",
       "normalized": "123695",
-      "valid": true,
-      "why": "旧 6 位纯数字码，迁移期必须继续可用"
-    },
-    {
-      "input": "000000",
-      "normalized": "000000",
-      "valid": true,
-      "why": "旧 6 位码"
-    },
-    {
-      "input": "AB12CD",
-      "normalized": "AB12CD",
-      "valid": true,
-      "why": "6 位字母数字混排"
-    },
-    {
-      "input": "abcdef",
-      "normalized": "ABCDEF",
-      "valid": true,
-      "why": "6 位纯字母"
-    },
-    {
-      "input": "abc1234",
-      "normalized": "ABC1234",
-      "valid": true,
-      "why": "7 位：2026-12-09 起长度只判下限"
-    },
-    {
-      "input": "ABCD123",
-      "normalized": "ABCD123",
-      "valid": true,
-      "why": "7 位"
-    },
-    {
-      "input": "ABCD12345",
-      "normalized": "ABCD12345",
-      "valid": true,
-      "why": "9 位：没有上限"
-    },
-    {
-      "input": "ABCD_1234",
-      "normalized": "ABCD_1234",
-      "valid": true,
-      "why": "下划线是特殊字符，原样保留"
-    },
-    {
-      "input": "ABCD.1234",
-      "normalized": "ABCD.1234",
-      "valid": true,
-      "why": "点是特殊字符，原样保留"
-    },
-    {
-      "input": "abc!@#123",
-      "normalized": "ABC!@#123",
-      "valid": true,
-      "why": "特殊字符 + 小写：桌面设置页与宿主必须给出同一个答案"
-    },
-    {
-      "input": "pass word!",
-      "normalized": "PASSWORD!",
-      "valid": true,
-      "why": "空格不计入，其余原样"
-    },
-    {
-      "input": "a-b-c-d",
-      "normalized": "",
-      "valid": false,
-      "why": "连字符不计入，规范化后长度 4"
-    },
-    {
-      "input": "  ",
-      "normalized": "",
-      "valid": false,
-      "why": "规范化后为空"
-    },
-    {
-      "input": "",
-      "normalized": "",
-      "valid": false,
-      "why": "空串"
+      "ok": true,
+      "why": "旧 6 位纯数字码（迁移期继续可用）",
+      "error_contains": ""
     },
     {
       "input": "12345",
       "normalized": "",
-      "valid": false,
-      "why": "长度 5"
+      "ok": false,
+      "error_contains": "至少 6",
+      "why": "5 位：少于下限"
     },
     {
-      "input": "ab-12",
+      "input": "abc12",
       "normalized": "",
-      "valid": false,
-      "why": "长度 4"
+      "ok": false,
+      "error_contains": "至少 6",
+      "why": "5 位：少于下限（小写也一样）"
+    },
+    {
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "normalized": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "ok": true,
+      "why": "64 位：正好等于上限",
+      "error_contains": ""
+    },
+    {
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "最多 64",
+      "why": "65 位：超过上限"
+    },
+    {
+      "input": "aB3!x9",
+      "normalized": "AB3!X9",
+      "ok": true,
+      "why": "合法特殊字符（6 位）",
+      "error_contains": ""
+    },
+    {
+      "input": "aB3!x9-Z",
+      "normalized": "AB3!X9Z",
+      "ok": true,
+      "why": "特殊字符与连字符混排：连字符被吃掉后 7 位",
+      "error_contains": ""
+    },
+    {
+      "input": "pass word!",
+      "normalized": "PASSWORD!",
+      "ok": true,
+      "why": "内部空格被吃掉，其余原样",
+      "error_contains": ""
+    },
+    {
+      "input": "P@ssw0rd",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "@",
+      "why": "@ 是连接串分隔符，码里不许有"
+    },
+    {
+      "input": "ABCDE\t2345",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "U+0009",
+      "why": "制表符：除空格外的一切空白都不收"
+    },
+    {
+      "input": "ABCDE\n2345",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "U+000A",
+      "why": "换行：同上"
+    },
+    {
+      "input": "ABCDE 2345",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "U+00A0",
+      "why": "NBSP（U+00A0）：看起来是空格，但不是 U+0020，必须拒"
+    },
+    {
+      "input": "ABCDE\u00002345",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "U+0000",
+      "why": "控制字符 U+0000：必须拒"
+    },
+    {
+      "input": "ABCDE2345",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "U+007F",
+      "why": "控制字符 U+007F（DEL）：必须拒"
+    },
+    {
+      "input": "ａｂｃｄｅｆ",
+      "normalized": "ａｂｃｄｅｆ",
+      "ok": true,
+      "why": "全角字母原样保留（6 个码点，合法；但不等价于半角 ABCDEF）",
+      "error_contains": ""
+    },
+    {
+      "input": "ABCDEF",
+      "normalized": "ABCDEF",
+      "ok": true,
+      "why": "半角 6 位：与全角那条不是同一个码",
+      "error_contains": ""
     },
     {
       "input": "     -  ",
       "normalized": "",
-      "valid": false,
-      "why": "只有分隔符"
+      "ok": false,
+      "error_contains": "至少 6",
+      "why": "只有分隔符：规范化后为空"
+    },
+    {
+      "input": "",
+      "normalized": "",
+      "ok": false,
+      "error_contains": "至少 6",
+      "why": "空串"
+    },
+    {
+      "input": "AB-CD-12",
+      "normalized": "ABCD12",
+      "ok": true,
+      "why": "吃掉连字符后 6 位",
+      "error_contains": ""
     }
   ]
 }

@@ -33,11 +33,13 @@ type pairCodeFixture struct {
 	GenerationAlphabet string `json:"generation_alphabet"`
 	NewLength          int    `json:"new_length"`
 	MinLength          int    `json:"min_length"`
-	Vectors      []struct {
-		Input      string `json:"input"`
-		Normalized string `json:"normalized"`
-		Valid      bool   `json:"valid"`
-		Why        string `json:"why"`
+	MaxLength          int    `json:"max_length"`
+	Vectors            []struct {
+		Input         string `json:"input"`
+		Normalized    string `json:"normalized"`
+		Ok            bool   `json:"ok"`
+		ErrorContains string `json:"error_contains"`
+		Why           string `json:"why"`
 	} `json:"vectors"`
 }
 
@@ -96,9 +98,11 @@ func TestPairCodeVectorsMatchSharedFixture(t *testing.T) {
 	if fixture.GenerationAlphabet != PairCodeAlphabet {
 		t.Fatalf("生成字符表漂移：共享文件 %q，Go 侧 %q", fixture.GenerationAlphabet, PairCodeAlphabet)
 	}
-	if fixture.NewLength != PairCodeLength || fixture.MinLength != PairCodeMinLength {
-		t.Fatalf("长度漂移：共享文件 new=%d min=%d，Go 侧 %d/%d",
-			fixture.NewLength, fixture.MinLength, PairCodeLength, PairCodeMinLength)
+	if fixture.NewLength != PairCodeLength || fixture.MinLength != PairCodeMinLength ||
+		fixture.MaxLength != PairCodeMaxLength {
+		t.Fatalf("长度漂移：共享文件 new=%d min=%d max=%d，Go 侧 %d/%d/%d",
+			fixture.NewLength, fixture.MinLength, fixture.MaxLength,
+			PairCodeLength, PairCodeMinLength, PairCodeMaxLength)
 	}
 	// 向量被删空时上面几条仍然全绿 —— 那种"契约文件还在、契约没了"的状态必须红。
 	if len(fixture.Vectors) < 20 {
@@ -106,15 +110,29 @@ func TestPairCodeVectorsMatchSharedFixture(t *testing.T) {
 	}
 
 	for _, item := range fixture.Vectors {
-		normalized, valid := NormalizePairCode(item.Input)
-		if valid != item.Valid {
-			t.Fatalf("NormalizePairCode(%q) 合法性 = %v，期望 %v（%s）", item.Input, valid, item.Valid, item.Why)
+		code, err := ParsePairCode(item.Input)
+		if (err == nil) != item.Ok {
+			t.Fatalf("ParsePairCode(%q) ok = %v，期望 %v（%s）", item.Input, err == nil, item.Ok, item.Why)
 		}
-		if string(normalized) != item.Normalized {
-			t.Fatalf("NormalizePairCode(%q) = %q，期望 %q（%s）", item.Input, normalized, item.Normalized, item.Why)
+		if item.Ok && string(code) != item.Normalized {
+			t.Fatalf("ParsePairCode(%q) = %q，期望 %q（%s）", item.Input, code, item.Normalized, item.Why)
 		}
-		if got := ValidPairCode(PairCode(item.Normalized)); got != item.Valid {
-			t.Fatalf("ValidPairCode(%q) = %v，期望 %v（%s）", item.Normalized, got, item.Valid, item.Why)
+		if !item.Ok {
+			if err == nil {
+				t.Fatalf("ParsePairCode(%q) 应被拒（%s）", item.Input, item.Why)
+			}
+			if item.ErrorContains != "" && !strings.Contains(err.Error(), item.ErrorContains) {
+				t.Fatalf("ParsePairCode(%q) 的文案 %q 没点名 %q（%s）",
+					item.Input, err.Error(), item.ErrorContains, item.Why)
+			}
+			continue
+		}
+		// 合法时规范形式必须幂等（再规范化一次还是它），且 ValidPairCode 认它。
+		if again, err := ParsePairCode(string(code)); err != nil || string(again) != string(code) {
+			t.Fatalf("规范形式不幂等：%q -> %q err=%v（%s）", code, again, err, item.Why)
+		}
+		if !ValidPairCode(code) {
+			t.Fatalf("ValidPairCode(%q) 应为 true（%s）", code, item.Why)
 		}
 	}
 }
@@ -147,23 +165,44 @@ func TestPairCodeGenerationAlphabetIs31EasyToCopy(t *testing.T) {
 //
 // 反例（受理侧沿用生成侧的 31 个字符）下，用户打一个含 0/O/I/L 的码就会被判"格式不合法"，
 // 而 Android 的解析层是放行的 —— 那正是"我打的就是它，却连不上"。
-func TestPairCodeAcceptanceIsAnyCharsAtLeastSix(t *testing.T) {
-	for _, good := range []string{"ABCDEF", "ABCD1234", "ABC1234", "ABCD12345", "ABCD_1234",
-		"ABCD.1234", "abc!@#123", "a b c d e f", "abcdefghijklmnop"} {
-		if _, ok := NormalizePairCode(good); !ok {
-			t.Fatalf("合法输入 %q 被拒", good)
+func TestPairCodeNormalizationDoesExactlyTwoThings(t *testing.T) {
+	// 规则 1 的可执行版本：只删 U+0020/U+002D、只折叠 ASCII a-z。其它一概原样。
+	cases := map[string]string{
+		"aB3!x9":      "AB3!X9",
+		"aB3! x9":     "AB3!X9",
+		"aB3!-x9":     "AB3!X9",
+		"  A1B2-C3D4": "A1B2C3D4",
+		"ａｂｃｄｅｆ":      "ａｂｃｄｅｆ", // 全角字母不折半角、也不大写（它不是 ASCII a-z）
+		"ABCDE_2345":  "ABCDE_2345",
+	}
+	for input, want := range cases {
+		got, err := ParsePairCode(input)
+		if err != nil || string(got) != want {
+			t.Fatalf("ParsePairCode(%q) = (%q, %v)，期望 %q", input, got, err, want)
 		}
 	}
-	for _, bad := range []string{"12345", "ab-12", "a-b-c-d", "     -  ", ""} {
-		if got, ok := NormalizePairCode(bad); ok {
-			t.Fatalf("非法输入 %q 被受理成 %q", bad, got)
+	// 规则 2：6–64 个码点。全角 6 个字是 6 个码点（18 字节），必须按码点数而不是字节数判。
+	if _, err := ParsePairCode("ａｂｃｄｅｆ"); err != nil {
+		t.Fatalf("全角 6 位应按码点数判成合法：%v", err)
+	}
+	if _, err := ParsePairCode("12345"); err == nil {
+		t.Fatal("5 位必须被拒")
+	}
+	if _, err := ParsePairCode(strings.Repeat("A", 65)); err == nil {
+		t.Fatal("65 位必须被拒")
+	}
+	// 规则 3：三类字符各点名一次。
+	for input, needle := range map[string]string{
+		"ABCDE\t2345":     "U+0009",
+		"ABCDE\n2345":     "U+000A",
+		"ABCDE\u00a02345": "U+00A0",
+		"ABCDE\u00002345": "U+0000",
+		"P@ssw0rd":        "@",
+	} {
+		_, err := ParsePairCode(input)
+		if err == nil || !strings.Contains(err.Error(), needle) {
+			t.Fatalf("ParsePairCode(%q) 应点名 %q，实际 %v", input, needle, err)
 		}
-	}
-	if got, _ := NormalizePairCode("abc!@#123"); string(got) != "ABC!@#123" {
-		t.Fatalf("特殊字符应原样保留（小写转大写），实际 %q", got)
-	}
-	if got, _ := NormalizePairCode("AB-CD 1234"); string(got) != "ABCD1234" {
-		t.Fatalf("空格与连字符仍应折叠，实际 %q", got)
 	}
 }
 
@@ -245,6 +284,36 @@ func TestRegisterAndLookupNormalizeTheSameWay(t *testing.T) {
 	if _, err := reg.Lookup(ctx, LookupRequest{Code: " 123 695 ", RemoteAddr: "203.0.113.72:1"}); err != nil {
 		t.Fatalf("用另一种写法查旧码失败：%v", err)
 	}
+	// 2026-12-09：特殊字符的码同样要「注册一种写法、任何等价写法都能查到」。
+	// 这条走的是**服务端**的规范化（lookup 的入口与 register 是同一个函数），
+	// 所以它钉住的是「信令 lookup 与直连 SRP 对同一个输入算出同一个码」。
+	if _, err := reg.Register(ctx, RegisterRequest{
+		DeviceID: "dev-special",
+		PubKey:   []byte{0x44},
+		PairCode: "aB3!x9",
+	}); err != nil {
+		t.Fatalf("特殊字符码注册失败：%v", err)
+	}
+	for _, form := range []string{"AB3!X9", "aB3! x9", "aB3!-x9", "ab3!X9"} {
+		reply, err := reg.Lookup(ctx, LookupRequest{Code: PairCode(form), RemoteAddr: "203.0.113.73:1"})
+		if err != nil {
+			t.Fatalf("用写法 %q 查特殊字符码失败：%v", form, err)
+		}
+		if reply.Device.ID != "dev-special" {
+			t.Fatalf("写法 %q 查到错误的设备：%q", form, reply.Device.ID)
+		}
+	}
+	// 含 @ 的码在注册口就要被拒（它是连接串分隔符），错误码是 PAIR_CODE_INVALID 而不是 TAKEN。
+	if _, err := reg.Register(ctx, RegisterRequest{
+		DeviceID: "dev-at",
+		PubKey:   []byte{0x55},
+		PairCode: "aB3@x9",
+	}); err == nil {
+		t.Fatal("含 @ 的码必须被拒")
+	} else if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("含 @ 的码错误码 = %s，期望 PAIR_CODE_INVALID", got)
+	}
+
 	// 冲突判据必须建立在规范形式上：另一台设备用规范写法注册同一个码要 PAIR_CODE_TAKEN。
 	_, err := reg.Register(ctx, RegisterRequest{
 		DeviceID: "dev-impostor",

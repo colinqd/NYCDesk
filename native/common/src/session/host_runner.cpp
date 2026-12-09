@@ -42,6 +42,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/audio_session.hpp"
 #include "nycdesk/session/audio_wire.hpp"
+#include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -96,6 +97,25 @@ std::uint32_t VideoBacklogMs(std::size_t queued_bytes, std::uint32_t link_kbps) 
   const std::uint64_t ms =
       static_cast<std::uint64_t>(queued_bytes) * 8000ull / static_cast<std::uint64_t>(link_kbps);
   return static_cast<std::uint32_t>(ms > 0xFFFFFFFFull ? 0xFFFFFFFFull : ms);
+}
+
+// 摄像头积压预算：判据只看**摄像头这一条道**的队列，与桌面那一路无关。
+//
+// 2026-12-09 真机"摄像头已打开但没有帧"的根因就在这里：原来读的是 `stats().video.queued_bytes`
+// （桌面那条道），桌面一有积压就把摄像头帧整帧丢掉，camera_tx 从头到尾是 0。两条流共用一条道，
+// 就等于让先入队的、码率是摄像头十倍的桌面流决定摄像头能不能发。
+//
+// 400 ms 是「还能看」的上界：超过它，画面里的人和动作就已经对不上了。
+constexpr std::uint32_t kCameraBacklogBudgetMs = 400;
+// 单颗关键帧可能就超过 400 ms 的额度（1080p 的 IDR 几十 KB），所以给一个地板，
+// 否则每次 IDR 之后的第一帧都会被自己丢掉，摄像头变成"每 30 帧出一帧"。
+constexpr std::size_t kCameraBacklogFloorBytes = 128u * 1024u;
+
+std::size_t CameraBacklogLimit(std::uint32_t camera_kbps) noexcept {
+  const std::uint32_t kbps = camera_kbps == 0 ? 800u : camera_kbps;
+  const std::size_t by_budget =
+      static_cast<std::size_t>(kbps) * 1000u / 8u * kCameraBacklogBudgetMs / 1000u;
+  return by_budget > kCameraBacklogFloorBytes ? by_budget : kCameraBacklogFloorBytes;
 }
 
 // echo-only（或宿主没拿到平台后端）时的占位实现：只吞事件、不碰 OS。
@@ -872,8 +892,6 @@ Status RunHost(const HostConfig& config) {
   // 必须分开。以前只有一个 dropped，现场分不清"我们没发""编码器跟不上""链路丢了"。
   std::uint64_t capture_frames = 0;
   std::vector<std::uint32_t> encode_latency_us_ring;
-  // 这一拍桌面流有没有真的发出帧：摄像头取帧的条件是「没有」（桌面优先的唯一落点）。
-  bool desktop_sent_this_tick = false;
 
   // 把控制器的新目标落到编码器/节拍/缩放上。三件事必须同一次做完：
   // 分开做会出现「码率降了但 fps 还是 30」这种半档状态，日志里查不出来。
@@ -1231,6 +1249,13 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t camera_dropped_stale = 0;
   std::uint64_t camera_send_failures = 0;
   bool camera_congested = false;
+  // 每秒一行的 camera_live（判据要能回答"这一秒是 0 帧"）。
+  //
+  // 为什么不在发帧成功时打：老写法只有发出帧才有日志，而这次要查的正是"一帧都没发出去"，
+  // 那一刻恰恰什么都不会打。节拍必须来自会话循环，与有没有帧无关。
+  std::uint64_t camera_live_last_ms = 0;
+  std::uint64_t camera_live_last_frames = 0;
+  std::uint64_t camera_live_last_bytes = 0;
 
   // ---- 麦克风（schema_rev 24）----
   //
@@ -1254,6 +1279,41 @@ Status RunHost(const HostConfig& config) {
   // 减掉第一块的时间戳，主控端的抖动缓冲才有可比的时间轴。
   std::uint64_t audio_first_pts_us = 0;
   bool audio_have_first_pts = false;
+  // ---- 电平/增益/延迟（NYCD-198「声音特别小」那一半）----
+  //
+  // 每秒一行 audio_live，四个数是用户的一句话拆出来的：「特别小」→ rms_dbfs，
+  // 「调大了有杂音」→ gain_applied_db 与 limited_blocks，「听起来延迟大」→ enc_ms/queue_ms。
+  // 累计量在这里，窗口量在 audio_live_* 里（窗口每秒清零，累计值要给 session 结束那行）。
+  std::uint64_t audio_level_samples = 0;
+  double audio_level_sum_squares = 0.0;
+  double audio_level_peak_dbfs = media::kSilentDbfs;
+  std::uint64_t audio_gain_limited_blocks = 0;
+  std::uint64_t audio_gain_clipped_samples = 0;
+  double audio_gain_applied_db_min = 0.0;
+  double audio_gain_applied_db_max = 0.0;
+  bool audio_gain_seen = false;
+  std::uint64_t audio_live_window_ms = 0;
+  std::uint64_t audio_live_window_frames = 0;
+  std::uint64_t audio_live_window_bytes = 0;
+  std::uint64_t audio_live_window_samples = 0;
+  double audio_live_window_sum_squares = 0.0;
+  double audio_live_window_peak_dbfs = media::kSilentDbfs;
+  std::uint64_t audio_live_window_limited = 0;
+  std::uint64_t audio_live_window_clipped = 0;
+  std::uint64_t audio_live_window_enc_us = 0;
+  std::uint64_t audio_live_window_queue_us = 0;
+  std::uint64_t audio_live_window_latency_frames = 0;
+  // 最近一次 Encode 提交的时刻。
+  //
+  // 为什么只留**一个**时刻而不是按块排队的队列：采集块的粒度与编码包的粒度不一样
+  // （10 ms 的 PCM 块攒成 21 ms 的 AAC 帧），队列会以 2:1 的比例越长越长 ——
+  // 实测 enc_ms 每秒涨 550 ms，而帧率完全正常。那个数字看起来非常像"编码器越来越慢"，
+  // 实际是记账口径错了。用最近一次提交时刻算出的，是"编码器里最年轻的那份 PCM 已经等了
+  // 多久"，有界、可解释，且不会随会话时长漂移。
+  std::uint64_t audio_last_submit_us = 0;
+  // 施加增益要改样本，而 CaptureBackend 给的是**只读**视图（它指向后端自己的环形缓冲）：
+  // 就地改会污染后端，所以复制到这个缓冲再改。容量按会话复用，不在 21 ms 的路径上分配。
+  std::vector<std::int16_t> audio_gain_buffer;
   // 退出时释放麦克风（隐私设备不能留在后台采着）。
   struct AudioShutdownGuard {
     AudioSession* session{nullptr};
@@ -1825,7 +1885,6 @@ Status RunHost(const HostConfig& config) {
         std::fflush(stdout);
       }
       last_tx_us = clock.NowUs();
-      desktop_sent_this_tick = true;
       ++video_tx_frames;
       video_tx_bytes += packet.size;
       frame_wire_bytes += packet.size;
@@ -2030,7 +2089,6 @@ Status RunHost(const HostConfig& config) {
 
   const auto pump_video = [&]() {
     ++pump_video_calls;
-    desktop_sent_this_tick = false;
     if (video_done) {
       return;
     }
@@ -3964,9 +4022,16 @@ Status RunHost(const HostConfig& config) {
         release_camera_encoder();
         break;
       }
-      const Status sent = media::SendEncodedFrame(
-          send_queue, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
-          0, 1);
+      // 摄像头走自己的道（SendClass::Camera）：与桌面同一条道时，桌面那一路的积压会
+      // 让摄像头的每一片都在 SendFront 上撞 Busy（实测 15 fps 下 0 帧发出）。
+      media::EncodedPacket wire{};
+      wire.data = packet.data;
+      wire.size = packet.size;
+      wire.pts_us = packet.pts_us;
+      const Status sent = media::SendMediaPacket(
+          send_queue, transport::SendClass::Camera, protocol::MediaKind::Video, wire,
+          packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          /*display_id=*/0, kCameraStreamId, /*duration_ms=*/0);
       if (!IsOk(sent)) {
         ++camera_send_failures;
         const CameraAdjustment adjustment = camera.NoteCongestion();
@@ -4015,8 +4080,14 @@ Status RunHost(const HostConfig& config) {
   };
 
   const auto pump_camera = [&]() {
-    if (!camera.streaming() || desktop_sent_this_tick) {
-      return;  // 桌面这一拍有帧 → 摄像头这一拍不动（优先级规则）
+    // 摄像头按**自己的节拍**取帧，不再看桌面这一拍有没有帧。
+    //
+    // 老规则是"桌面这一拍有帧 → 摄像头这一拍不动"，实机上后果是：桌面有动作时（正是用户
+    // 最需要摄像头的时候）每一拍都有桌面帧，于是 camera 一拍都不跑；桌面静止一两秒后才
+    // 偶尔跑一次，用户看到的是"摄像头已打开、画面偶尔跳一下"。桌面优先应该体现在**发送
+    // 队列的优先级**上（Camera 排在 Video 之前、有保底一条），而不是体现在"这一拍不许取帧"。
+    if (!camera.streaming()) {
+      return;
     }
     const std::uint64_t now_us = clock.NowUs();
     if (next_camera_us != 0 && now_us < next_camera_us) {
@@ -4038,11 +4109,13 @@ Status RunHost(const HostConfig& config) {
       camera.Release(&frame);
       return;
     }
-    // 与桌面同一条「最新帧优先」判据：视频道已经积压时，摄像头帧直接丢 ——
-    // 它的优先级更低，排队只会把桌面的延迟一起推高。判据与 pump_video 同源
-    // （VideoBacklogLimit），否则两路视频会在"什么时候算积压"上给出两个答案。
-    if (send_queue.stats().video.queued_bytes >=
-        VideoBacklogLimit(feedback_link_kbps)) {
+    // 最新帧优先：**摄像头自己的道**积压超过预算时丢这一帧。
+    //
+    // 判据只看 camera 道（CameraBacklogLimit），不看桌面那一路 —— 桌面有积压就去丢摄像头
+    // 的帧，正是"摄像头 0 帧"那条现场结论（见 CameraBacklogLimit 的注释）。桌面那一路的
+    // 优先级由发送队列保证，不由这里保证。
+    if (send_queue.stats().camera.queued_bytes >=
+        CameraBacklogLimit(camera.effective_kbps())) {
       ++camera_dropped_stale;
       camera.Release(&frame);
       return;
@@ -4078,6 +4151,8 @@ Status RunHost(const HostConfig& config) {
       if (taken == Status::NotFound) {
         break;
       }
+      const std::uint64_t taken_us = clock.NowUs();
+      const std::uint64_t submit_us = audio_last_submit_us;
       if (!IsOk(taken)) {
         ++audio_send_failures;
         release_audio_encoder();
@@ -4103,6 +4178,17 @@ Status RunHost(const HostConfig& config) {
       }
       ++audio_tx_frames;
       audio_tx_bytes += packet.size;
+      // 分段延迟（两个都只在本端时钟上量，不含网络）：
+      //   enc_ms   = 提交编码 → 取到包（含 AAC 的 1024 样本成帧，48 kHz 下约 21 ms）
+      //   queue_ms = 取到包 → 真正写进发送队列（背压时是唯一会变大的那一段）
+      // 用户说"声音越来越晚"时，要看的是 queue_ms 在涨还是在 enc_ms 在涨 ——
+      // 两者一个怪链路、一个怪本机。
+      ++audio_live_window_latency_frames;
+      audio_live_window_enc_us += submit_us == 0 || taken_us < submit_us ? 0 : taken_us - submit_us;
+      const std::uint64_t sent_us = clock.NowUs();
+      audio_live_window_queue_us += sent_us < taken_us ? 0 : sent_us - taken_us;
+      ++audio_live_window_frames;
+      audio_live_window_bytes += packet.size;
     }
   };
 
@@ -4149,9 +4235,45 @@ Status RunHost(const HostConfig& config) {
       }
       const std::uint64_t pts_us =
           block.timestamp_us >= audio_first_pts_us ? block.timestamp_us - audio_first_pts_us : 0;
+      // 增益与电平：两级都作用在**复制出来**的 PCM 上（后端的缓冲是只读视图）。
+      const std::uint8_t channels = audio.channels() == 0 ? 1 : audio.channels();
+      const std::size_t sample_count =
+          static_cast<std::size_t>(block.frames) * static_cast<std::size_t>(channels);
+      audio_gain_buffer.resize(sample_count);
+      std::memcpy(audio_gain_buffer.data(), block.data, sample_count * sizeof(std::int16_t));
+      const media::PcmLevel level = media::MeasurePcm(audio_gain_buffer.data(), sample_count);
+      const media::GainResult gain =
+          media::ApplyGain(audio_gain_buffer.data(), sample_count, config.audio_gain_db);
+      // 电平按平方和累计，再在 audio_live 那一行开方 —— 平均的是功率，不是 dB。
+      // "平均 dB" 在安静段会被一个很低的数拉下去，读起来像"麦克风坏了"。
+      const double block_power =
+          level.rms_dbfs <= media::kSilentDbfs ? 0.0 : std::pow(10.0, level.rms_dbfs / 10.0);
+      audio_live_window_sum_squares += block_power * static_cast<double>(sample_count);
+      audio_live_window_samples += sample_count;
+      audio_level_sum_squares += block_power * static_cast<double>(sample_count);
+      audio_level_samples += sample_count;
+      if (level.peak_dbfs > audio_live_window_peak_dbfs) {
+        audio_live_window_peak_dbfs = level.peak_dbfs;
+      }
+      if (level.peak_dbfs > audio_level_peak_dbfs) {
+        audio_level_peak_dbfs = level.peak_dbfs;
+      }
+      audio_live_window_limited += gain.limited_blocks;
+      audio_live_window_clipped += gain.clipped_samples;
+      audio_gain_limited_blocks += gain.limited_blocks;
+      audio_gain_clipped_samples += gain.clipped_samples;
+      if (!audio_gain_seen) {
+        audio_gain_applied_db_min = gain.applied_db;
+        audio_gain_applied_db_max = gain.applied_db;
+        audio_gain_seen = true;
+      } else {
+        audio_gain_applied_db_min = std::min(audio_gain_applied_db_min, gain.applied_db);
+        audio_gain_applied_db_max = std::max(audio_gain_applied_db_max, gain.applied_db);
+      }
+      audio_last_submit_us = clock.NowUs();
       const Status encoded = audio_encoder.encoder->Encode(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(block.data),
-                   static_cast<std::size_t>(block.frames) * sizeof(std::int16_t)),
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(audio_gain_buffer.data()),
+                   sample_count * sizeof(std::int16_t)),
           block.frames, pts_us);
       if (!IsOk(encoded)) {
         std::printf("audio_fault encode=%s\n", StatusName(encoded));
@@ -4278,6 +4400,89 @@ Status RunHost(const HostConfig& config) {
     }
     pump_camera();
     pump_audio();
+    // 摄像头每秒一行：**与有没有发出帧无关**。
+    //
+    // 逐流可观测是这次任务的要求，而"摄像头 0 帧"那次现场拿不到任何证据，正是因为老写法
+    // 只在发帧成功时打日志。这里带上 queued（自己这条道的积压）、target（编码器承诺）、
+    // dropped_stale（本端主动丢）与 state（会话状态机），四者合起来才能区分
+    // "没开""开但没帧可采""采到了但发不出去"。
+    // 麦克风每秒一行，判据同摄像头那条：**与有没有发出帧无关**。
+    //
+    // 「声音特别小」只能靠 rms_dbfs 说话：没有这个数，谁也分不清是麦克风电平低、
+    // 系统采集音量低、还是编码器把它压了。gain_applied_db 与 gain_db 的差、
+    // 以及 limited/clipped 两列，回答的是「调大之后为什么有杂音」——
+    // 限幅次数在涨说明加得太多了，削顶样本非 0 说明这一层有问题。
+    if (config.allow_audio) {
+      const std::uint64_t audio_now_ms = clock.NowUs() / 1000ull;
+      if (audio_live_window_ms == 0) {
+        audio_live_window_ms = audio_now_ms;
+      } else if (audio_now_ms - audio_live_window_ms >= 1000ull) {
+        const double window_s = static_cast<double>(audio_now_ms - audio_live_window_ms) / 1000.0;
+        const double audio_fps = static_cast<double>(audio_live_window_frames) / window_s;
+        const double audio_kbps =
+            static_cast<double>(audio_live_window_bytes) * 8.0 / (window_s * 1000.0);
+        const double window_rms_dbfs =
+            audio_live_window_samples == 0
+                ? media::kSilentDbfs
+                : media::AmplitudeToDbfs(
+                      std::sqrt(audio_live_window_sum_squares /
+                                static_cast<double>(audio_live_window_samples)));
+        const double latency_frames = static_cast<double>(
+            audio_live_window_latency_frames == 0 ? 1 : audio_live_window_latency_frames);
+        const std::string_view audio_state_name = protocol::AudioStreamStateName(audio.state());
+        std::printf(
+            "audio_live fps=%.1f kbps=%.1f rms_dbfs=%.1f peak_dbfs=%.1f gain_db=%.1f "
+            "gain_applied_db=%.1f gain_limited=%llu clipped=%llu enc_ms=%.1f queue_ms=%.1f "
+            "state=%.*s\n",
+            audio_fps, audio_kbps, window_rms_dbfs, audio_live_window_peak_dbfs,
+            config.audio_gain_db, audio_gain_seen ? audio_gain_applied_db_max : 0.0,
+            static_cast<unsigned long long>(audio_live_window_limited),
+            static_cast<unsigned long long>(audio_live_window_clipped),
+            static_cast<double>(audio_live_window_enc_us) / 1000.0 / latency_frames,
+            static_cast<double>(audio_live_window_queue_us) / 1000.0 / latency_frames,
+            static_cast<int>(audio_state_name.size()), audio_state_name.data());
+        std::fflush(stdout);
+        audio_live_window_ms = audio_now_ms;
+        audio_live_window_frames = 0;
+        audio_live_window_bytes = 0;
+        audio_live_window_samples = 0;
+        audio_live_window_sum_squares = 0.0;
+        audio_live_window_peak_dbfs = media::kSilentDbfs;
+        audio_live_window_limited = 0;
+        audio_live_window_clipped = 0;
+        audio_live_window_enc_us = 0;
+        audio_live_window_queue_us = 0;
+        audio_live_window_latency_frames = 0;
+      }
+    }
+    if (config.allow_camera) {
+      const std::uint64_t camera_now_ms = clock.NowUs() / 1000ull;
+      if (camera_live_last_ms == 0) {
+        camera_live_last_ms = camera_now_ms;
+        camera_live_last_frames = camera_tx_frames;
+        camera_live_last_bytes = camera_tx_bytes;
+      } else if (camera_now_ms - camera_live_last_ms >= 1000ull) {
+        const double window_s = static_cast<double>(camera_now_ms - camera_live_last_ms) / 1000.0;
+        const double camera_fps =
+            static_cast<double>(camera_tx_frames - camera_live_last_frames) / window_s;
+        const double camera_kbps = static_cast<double>(camera_tx_bytes - camera_live_last_bytes) *
+                                   8.0 / (window_s * 1000.0);
+        const std::string_view camera_state_name = protocol::CameraStreamStateName(camera.state());
+        std::printf(
+            "camera_live fps=%.1f kbps=%.1f target_fps=%u target_kbps=%u queued_bytes=%llu "
+            "dropped_stale=%llu send_failures=%llu state=%.*s\n",
+            camera_fps, camera_kbps, static_cast<unsigned>(camera.effective_fps()),
+            static_cast<unsigned>(camera.effective_kbps()),
+            static_cast<unsigned long long>(send_queue.stats().camera.queued_bytes),
+            static_cast<unsigned long long>(camera_dropped_stale),
+            static_cast<unsigned long long>(camera_send_failures),
+            static_cast<int>(camera_state_name.size()), camera_state_name.data());
+        std::fflush(stdout);
+        camera_live_last_ms = camera_now_ms;
+        camera_live_last_frames = camera_tx_frames;
+        camera_live_last_bytes = camera_tx_bytes;
+      }
+    }
     if (config.video && congestion_reported) {
       const std::uint64_t stats_now_ms = clock.NowUs() / 1000ull;
       if (stats_now_ms - last_stats_push_ms >= 1000ull) {

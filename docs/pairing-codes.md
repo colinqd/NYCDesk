@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 |---|---|
-| 谁生成 | 用户（`nycdesk_host --pair-code <6 位数字>`，或被控端设置界面） |
+| 谁生成 | 用户（`nycdesk_host --pair-code <码>`，或被控端设置界面） |
 | 服务端角色 | 只保存 `码 → 设备` 的映射并做冲突检查，**不生成、不回传** |
 | 有效期 | 没有到期时间（`expires_at_ms` 恒为 0），直到被控端改码或离线 |
 | 用几次 | 不限次数：主控端可以反复用同一个码连接 |
@@ -41,19 +41,31 @@ nycdesk_host --reset-pair-code
   不给 `--settings-file` 时位置是：
   - Windows：`%LOCALAPPDATA%\NYCDesk\host-settings.json`
   - Linux：`$XDG_CONFIG_HOME/nycdesk/host-settings.json`，没有该变量则 `~/.config/nycdesk/host-settings.json`
-- **格式**：6 位十进制数字。**不放宽到 6–12 位**是刻意的：主控端（Android 与桌面壳）的输入框
-  与 SRP 口令都按 6 位设计，服务端放长只会产出用户打不进去的码 —— 那不是更安全，是永远连不上。
+- **格式（2026-12-09 定稿，四端只有一条规则）**：
+  - 规范化**只做两件事**：删掉所有 U+0020（空格）与 U+002D（连字符）；ASCII `a-z` 转大写。
+    其它字符一律原样保留（不做 NFKC、不动全角、不删其它空白）。
+  - 长度：规范化后 **6–64 个 Unicode 码点**（按码点算，不按字节：全角 6 个字就是 6 位）。
+  - 拒绝：除空格外的一切空白（制表、换行、NBSP…）、任何控制字符、以及 `@`
+    （它是连接串 `码@主机:端口` 的分隔符）。拒绝时文案**点名那一个字符**（`U+0009` / `U+00A0` / `@`）。
+  - 生成/展示：31 个易认字符（去掉 `0/O/1/I/L`）取 8 位，展示按 4 分组加 `-`；
+    那个 `-` 是展示，不是码的一部分（会被规范化吃掉）。
+
+  改前这里写的是「6 位十进制数字，不放宽」，桌面设置页又是 `^[0-9]{6}$`，宿主/服务端是
+  「6 或 8 位、A-Z0-9」，Android 与桌面连接页各自一套 —— 用户设的码能不能用取决于从哪条路设的。
+  四端实现：`native/common/include/nycdesk/common/pair_code.hpp`、
+  `server/signaling/internal/registry/paircode.go`、
+  `apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt`、
+  `apps/desktop_ui/lib/src/connect/connect_string.dart`。
+  向量在 `tests/fixtures/paircode_vectors.json`，**四个测试直接读同一份文件**，
+  `tools/ci/contract_check.py` 会检查这四处都引用了它（缺一个就红）。
 - **走信令必须带码**：缺失时宿主在**连接之前**就打印中文提示并以退出码 2 退出：
   ```
-  host: 走信令必须自设配对码：--pair-code <6 位数字>
+  host: 走信令必须自设配对码：--pair-code <码>（6–64 位，字符不限，不能用 @）
 
-  > **2026-12-03（P0，桌面壳）：客户端的输入先规范化再比较。** 桌面连接页现在只有一个输入框，
-  > 接受「配对码」或「配对码@主机:端口」，规范化规则：去空白与 `-`、转大写；接受 8 位字母数字，
-  > 也接受**旧式 6 位纯数字**。规范化后的码才会发给网关（`abcd-1234` 与 `ABCD 1234` 都发 `ABCD1234`）。
-  > **宿主与服务端仍然是 6 位数字**（放宽到字母数字是 P2）：桌面端输入一个 8 位码时，对端会回
-  > `PAIR_CODE_INVALID`，这是预期行为，不是客户端 bug。实现与向量：
-  > `apps/desktop_ui/lib/src/connect/connect_string.dart`、
-  > `apps/desktop_ui/test/connect_string_test.dart`（与 Android 端同一组向量）。
+  > **2026-12-09（定稿，四端一致）：输入侧与受理侧是同一条规则。** 桌面连接页、设置页、
+  > Android 主控端、宿主、服务端都按上面「格式」那一条判：规范化后 6–64 个码点、字符不限。
+  > 规范化后的码才会发给网关（`abcd-1234`、`ABCD 1234`、`aB3! x9` 都发规范形式）。
+  > 向量文件是唯一来源：`tests/fixtures/paircode_vectors.json`。
   host: （设过一次会存到 <path>，以后不用再带；服务端不会再替你生成随机码）
   ```
 
@@ -62,7 +74,7 @@ nycdesk_host --reset-pair-code
 | 情况 | 行为 |
 |---|---|
 | 文件不存在 | 没有码：走信令直接退出码 2（不再有"静默走随机码"这条退路） |
-| 文件损坏 / 版本不认识 / `pair_code` 不是 6 位数字 | **大声告警**（stderr + `pair_code_settings=unreadable`）并**退出码 2**，不注册 |
+| 文件损坏 / 版本不认识 / `pair_code` 不合规（太短、太长、含空白/控制字符/`@`） | **大声告警**（stderr + `pair_code_settings=unreadable`，文案点名那个字符）并**退出码 2**，不注册 |
 | 写失败（例如目录不可写、盘不是 NTFS） | 码**本次仍然生效**（服务端已确认），但打 `pair_code_persist=failed` 并说明"重启后要重新设码" |
 
 权限：写入走 `crypto::WriteFileAtomically` —— Windows 显式 DACL（本用户 FULL、SYSTEM FULL、
@@ -81,7 +93,7 @@ ERROR code=PAIR_CODE_TAKEN message="配对码 123456 已被另一台在线被控
 
 ```
 host: 自设配对码 123456 已被另一台**在线**被控端占用（服务端 PAIR_CODE_TAKEN）。
-host: 换一个码重试：--pair-code <6 位数字>；查看本机保存的位置：<path>
+host: 换一个码重试：--pair-code <码>（6–64 位，字符不限，不能用 @）；查看本机保存的位置：<path>
 host: 本次启动已终止，没有注册，也不会改成随机码。
 ```
 

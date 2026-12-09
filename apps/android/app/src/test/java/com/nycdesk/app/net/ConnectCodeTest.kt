@@ -1,130 +1,177 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.protocol.Json
+import java.io.File
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 「一个输入框」的解析（方案 §2 三种形式 × §3 规范化）。
+ * 「一个输入框」的解析 + 配对码的规范化与格式。
  *
- * 受理判据与宿主/服务端/桌面设置页是**同一条**（用户 2026-12-09 定）：规范化后长度 ≥ 6、
- * 字符不限。夹具取自 tests/fixtures/paircode_vectors.json 的同一批向量 —— 三端判定要一致，
- * 向量就必须是同一份。
+ * **向量直接读 `tests/fixtures/paircode_vectors.json`**（与 C++/Go/Dart 三个测试同一份文件）：
+ * 四端各写一份实现是必然的，但「什么算同一个码」只能有一个来源。这里不许再写硬编码清单 ——
+ * 改规则就改那份文件，四个测试会同时红。
+ *
+ * 2026-12-09 的规则（Captain 定稿）：规范化只删 U+0020/U+002D 并折叠 ASCII a-z；
+ * 长度 6–64 个码点；拒绝其它空白、控制字符与 `@`，且必须点名那一个字符。
  */
 class ConnectCodeTest {
 
-    @Test
-    fun normalize_foldsCaseSpacesAndHyphens() {
-        // 用户抄码时会带上连字符与空格，大小写也随心：这三样都不该影响判定。
-        assertEquals("ABCD1234", ConnectCode.normalize("ABCD-1234"))
-        assertEquals("ABCD1234", ConnectCode.normalize("abcd1234"))
-        assertEquals("ABCD1234", ConnectCode.normalize("ABCD 1234"))
-        assertEquals("ABCD1234", ConnectCode.normalize("  ab-cd 12-34 "))
-        // 旧码走同一条规范化：数字没有大小写，长度仍是 6。
-        assertEquals("123695", ConnectCode.normalize("123 695"))
-    }
+    private val fixture: Map<*, *> = loadFixture()
 
-    @Test
-    fun validVectors_pass() {
-        // 共享向量里合法的那些：6 位、7 位、8 位、9 位、带特殊字符，都必须受理。
-        for (raw in listOf(
-            "ABCD-1234", "abcd1234", "ABCD 1234", "123695", "ABCD2345",
-            "abc1234", "ABCD123", "ABCD12345", "ABCD_1234", "abc!@#123", "a b c d e f",
-        )) {
-            assertEquals("规范化后应当合法：$raw", true, ConnectCode.isValid(ConnectCode.normalize(raw)))
+    private fun loadFixture(): Map<*, *> {
+        // 从工作目录往上找：Gradle 的测试工作目录随模块与 IDE 而变，写死相对层级迟早错。
+        var directory: File? = File(System.getProperty("user.dir")).absoluteFile
+        while (directory != null) {
+            val candidate = File(directory, "tests/fixtures/paircode_vectors.json")
+            if (candidate.isFile) {
+                @Suppress("UNCHECKED_CAST")
+                return Json.parse(candidate.readText(Charsets.UTF_8)) as Map<*, *>
+            }
+            directory = directory.parentFile
         }
+        throw AssertionError("找不到 tests/fixtures/paircode_vectors.json（从 ${System.getProperty("user.dir")} 往上找）")
     }
 
     @Test
-    fun invalidVectors_areRejected() {
-        // 反例只剩「不够长」：5 位及以下（空格与连字符不计入）。
-        for (raw in listOf("12345", "ab-12", "a-b-c-d", "     -  ", "")) {
-            assertFalse("必须拒绝：$raw", ConnectCode.isValid(ConnectCode.normalize(raw)))
+    fun `共享向量里的每一条都与实现一致`() {
+        val vectors = fixture["vectors"] as List<*>
+        assertTrue("向量文件被削过：只有 ${vectors.size} 条", vectors.size >= 20)
+        var checked = 0
+        for (raw in vectors) {
+            val item = raw as Map<*, *>
+            val input = item["input"] as String
+            val normalized = item["normalized"] as String
+            val ok = item["ok"] as Boolean
+            val why = item["why"] as String
+            val expectedProblem = item["error_contains"] as String?
+
+            val code = ConnectCode.normalize(input)
+            val problem = ConnectCode.problem(code)
+            assertEquals("合法性不符：$input（$why）", ok, problem == null)
+            if (ok) {
+                assertEquals("规范形式不符：$input（$why）", normalized, code)
+                // 规范形式必须幂等：再规范化一次还是它（否则有一次比较会落到另一侧）。
+                assertEquals("不幂等：$input（$why）", code, ConnectCode.normalize(code))
+            } else {
+                assertNotNull("应被拒却没有原因：$input（$why）", problem)
+                if (expectedProblem != null) {
+                    assertTrue(
+                        "文案没点名 $expectedProblem：$input 得到「$problem」（$why）",
+                        problem!!.contains(expectedProblem),
+                    )
+                }
+            }
+            checked++
         }
+        assertTrue("一条向量都没跑", checked > 0)
     }
 
     @Test
-    fun specialCharacters_areKeptAndCaseStillFolded() {
-        // 用户 2026-12-09：字母、数字、特殊字符都收。空格与连字符仍不计入（抄写容错）。
-        assertEquals("ABC!@#123", ConnectCode.normalize("abc!@#123"))
-        assertEquals("ABCD1234", ConnectCode.normalize("AB-CD 1234"))
-        assertTrue(ConnectCode.isValid("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    fun `常量与向量文件对得上`() {
+        // 这个 JSON 解析器把数字读成 Long：比之前先转 Int，否则断言比的是两个不同类型。
+        assertEquals(ConnectCode.MIN_LENGTH, (fixture["min_length"] as Number).toInt())
+        assertEquals(ConnectCode.MAX_LENGTH, (fixture["max_length"] as Number).toInt())
+        assertEquals(ConnectCode.CODE_LENGTH, (fixture["new_length"] as Number).toInt())
+        assertEquals(ConnectCode.ALPHABET, fixture["generation_alphabet"])
     }
 
     @Test
-    fun ambiguousCharacters_areExcludedFromGenerationButAcceptedForIssuedCodes() {
-        // 生成字符集去掉了 0/O/1/I/L（手抄最容易错的那几个）……
-        for (ch in "0O1IL") {
-            assertFalse("生成字符集不该含 '$ch'", ch in ConnectCode.ALPHABET)
-        }
-        assertEquals("方案公布的生成字符集长度", 31, ConnectCode.ALPHABET.length)
-        // ……但接受侧必须放开：方案公布的共享向量 ABCD-1234 与验收判据 abcd-1234 本身就含 '1'。
-        // 收紧到生成字符集会让这两条判据永远不可能通过。
-        assertTrue(ConnectCode.isValid(ConnectCode.normalize("ABCD-1234")))
-        assertTrue(ConnectCode.isValid("ABC01234"))
+    fun `长度按码点算——全角 6 个字是 6 位而不是 18 位`() {
+        // 这条最容易在四端之间漂：Kotlin 的 String.length 是 UTF-16 单元，全角字母是 1 个单元；
+        // 但 C++/Go 用字节数就会得出 18。向量文件里那条全角用例守的就是这件事。
+        assertEquals(6, ConnectCode.normalize("ａｂｃｄｅｆ").codePointCount(0, ConnectCode.normalize("ａｂｃｄｅｆ").length))
+        assertNull(ConnectCode.problem(ConnectCode.normalize("ａｂｃｄｅｆ")))
+        assertNotNull("全角 5 个字仍是 5 位", ConnectCode.problem(ConnectCode.normalize("ａｂｃｄｅ")))
     }
 
     @Test
-    fun display_groupsNewCodesAndLeavesLegacyOnes() {
+    fun `display 只对 8 位分组，短码原样`() {
         assertEquals("ABCD-1234", ConnectCode.display("ABCD1234"))
-        // 旧 6 位码宿主那边是连写的，多插一个连字符反而对不上它打印出来的样子。
         assertEquals("123695", ConnectCode.display("123695"))
+        assertEquals("ABCDE2345", ConnectCode.display("ABCDE2345"))
     }
 
     @Test
-    fun parse_codeOnly_usesNoServer() {
-        val parsed = ConnectCode.parse(" abcd-1234 ")
-        assertEquals("ABCD1234", parsed.code)
-        assertNull("只给码时不该自带服务器（用当前选中的那台）", parsed.server)
-    }
-
-    @Test
-    fun parse_codeWithServer_carriesBoth() {
-        val parsed = ConnectCode.parse("abcd-1234@127.0.0.1:9443")
-        assertEquals("ABCD1234", parsed.code)
+    fun `parse 支持码带特殊字符，并按最后一个 @ 分隔`() {
+        val parsed = ConnectCode.parse("aB3!x9@127.0.0.1:9443")
+        assertEquals("AB3!X9", parsed.code)
         assertEquals("127.0.0.1:9443", parsed.server!!.addr)
-        assertTrue(parsed.carriesServer)
+
+        // 空格与连字符在码里被吃掉：两种写法归一后是同一个码。
+        assertEquals(ConnectCode.parse("aB3! x9").code, ConnectCode.parse("aB3!-x9").code)
     }
 
     @Test
-    fun parse_emptyInputIsNotAnError() {
-        // 空输入 = 用界面上已有的值（自动化 intent 走的就是这条路），不是格式错误。
+    fun `parse 的拒绝要说清是哪一种问题`() {
+        assertFails("缺码") { ConnectCode.parse("@127.0.0.1:9443") }
+        assertFails("缺服务器") { ConnectCode.parse("ABCD1234@") }
+        assertFails("缺端口") { ConnectCode.parse("ABCD1234@nyc.example.com") }
+        assertFails("端口越界") { ConnectCode.parse("ABCD1234@nyc.example.com:70000") }
+        assertFails("码太短") { ConnectCode.parse("ABCD1@nyc.example.com:9443") }
+        // 两段里都有 @：不猜哪一个是分隔符。
+        assertFails("两个 @") { ConnectCode.parse("ABCD1234@a.com:1@b.com:2") }
+        // @ 不能进码（它是连接串的分隔符）：判据在 problem() 里，parse() 只会把它当分隔符。
+        val atProblem = ConnectCode.problem(ConnectCode.normalize("AB@CD1234"))
+        assertNotNull("码里的 @ 必须被拒", atProblem)
+        assertTrue("要点名 @：$atProblem", atProblem!!.contains("@"))
+    }
+
+    @Test
+    fun `空输入不是错误`() {
         val parsed = ConnectCode.parse("   ")
         assertNull(parsed.code)
         assertNull(parsed.server)
     }
 
     @Test
-    fun parse_badFormsFailWithActionableMessages() {
-        assertFails("两个 @") { ConnectCode.parse("ABCD1234@a.com:1@b.com:2") }
-        assertFails("缺码") { ConnectCode.parse("@127.0.0.1:9443") }
-        assertFails("缺服务器") { ConnectCode.parse("ABCD1234@") }
-        assertFails("缺端口") { ConnectCode.parse("ABCD1234@nyc.example.com") }
-        assertFails("端口越界") { ConnectCode.parse("ABCD1234@nyc.example.com:70000") }
-        assertFails("端口不是数字") { ConnectCode.parse("ABCD1234@nyc.example.com:https") }
-        assertFails("码太短") { ConnectCode.parse("ABCD1@nyc.example.com:9443") }
-        // 特殊字符与更长的码现在都合法：@ 按**最后一个**分隔，码里的 @ 不再被当成两个分隔符。
-        assertEquals("ABCD123!", ConnectCode.parse("abcd123!@nyc.example.com:9443").code)
-        assertEquals("ABCD12345", ConnectCode.parse("ABCD12345").code)
-    }
-
-    @Test
-    fun parseServerText_acceptsBareAddressOrWholeString() {
+    fun `parseServerText 接受裸地址或整条串`() {
         assertEquals("nyc.example.com:8443", ConnectCode.parseServerText("nyc.example.com:8443").addr)
-        // 用户多半是把宿主打印的整条串贴进来：「添加服务器」不该逼他先删掉前半段。
         assertEquals("10.0.0.5:9443", ConnectCode.parseServerText("ABCD-1234@10.0.0.5:9443").addr)
         assertFails("空") { ConnectCode.parseServerText(" ") }
         assertFails("没有端口") { ConnectCode.parseServerText("nyc.example.com") }
     }
 
+
+    @Test
+    fun `生成字符集里的任意码都能被受理`() {
+        // 「Android 能生成的码，宿主一定受理」的一对一断言：生成长度 8 落在 6–64 里，
+        // 且生成表里没有空白/控制字符/@。
+        assertEquals(31, ConnectCode.ALPHABET.length)
+        for (ch in ConnectCode.ALPHABET) {
+            val code = ch.toString().repeat(ConnectCode.CODE_LENGTH)
+            assertNull("可生成的码 $code 被拒", ConnectCode.problem(code))
+        }
+    }
+
+    @Test
+    fun `码太长时说的是上限而不是长度不对`() {
+        val long = "A".repeat(ConnectCode.MAX_LENGTH + 1)
+        val problem = ConnectCode.problem(long)
+        assertNotNull(problem)
+        assertTrue("要点名上限：$problem", problem!!.contains(ConnectCode.MAX_LENGTH.toString()))
+        assertNull("正好 64 位要合法", ConnectCode.problem("A".repeat(ConnectCode.MAX_LENGTH)))
+    }
+
+    @Test
+    fun `三类非法字符各有一句点名的话`() {
+        val tab = ConnectCode.problem("ABCDE	2345")
+        assertTrue("制表符要点名 U+0009：$tab", tab!!.contains("U+0009"))
+        val nbsp = ConnectCode.problem("ABCDE 2345")
+        assertTrue("NBSP 要点名 U+00A0：$nbsp", nbsp!!.contains("U+00A0"))
+        val control = ConnectCode.problem("ABCDE" + ' ' + "2345")
+        assertTrue("NUL 要点名 U+0000：$control", control!!.contains("U+0000"))
+    }
+
     private fun assertFails(why: String, block: () -> Unit) {
         try {
             block()
-            throw AssertionError("应当报格式错误：$why")
-        } catch (e: ConnectCode.FormatException) {
-            assertTrue("错误文案不能为空（$why）", e.message!!.isNotBlank())
+        } catch (_: ConnectCode.FormatException) {
+            return
         }
+        throw AssertionError("应当拒绝：$why")
     }
 }

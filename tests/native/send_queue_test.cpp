@@ -207,3 +207,62 @@ TEST(send_queue_audio_queue_cap_returns_busy) {
   // 别的道不受影响：音频满了不许把视频一起挡掉。
   CHECK_EQ(SendText(queue, SendClass::Video, "V"), Status::Ok);
 }
+
+// 摄像头是**第三条视频流**（stream_id=1），2026-12-09 真机上「摄像头已打开、0 帧」的根因
+// 就是它与桌面共用 Video 道：桌面那一路的积压让摄像头帧在 SendFront 上撞 Busy、在
+// pump_camera 里被当积压丢掉。这条用例钉住两件事，两件都是需求本身：
+//   1. 摄像头排在自己的道上、排在 File 与 Video **之前**（桌面积压不影响它出队）；
+//   2. 通道背压时摄像头仍有「保底一条」——不是整段跳过，那是 0 帧的另一条入口。
+// 同时钉住记账分道：stats.camera 与 stats.video 各自计数，合起来就再也说不清谁挨饿了。
+TEST(send_queue_camera_lane_priority_and_floor) {
+  RecordingChannel channel;
+  FakeClock clock;
+  SendQueueConfig config;
+  SendQueue queue(channel, clock, config);
+
+  CHECK_EQ(SendText(queue, SendClass::Video, "V"), Status::Ok);
+  for (int index = 0; index < 4; ++index) {
+    CHECK_EQ(SendText(queue, SendClass::File, "F" + std::to_string(index)), Status::Ok);
+  }
+  for (int index = 0; index < 3; ++index) {
+    CHECK_EQ(SendText(queue, SendClass::Camera, "C" + std::to_string(index)), Status::Ok);
+  }
+  CHECK_EQ(SendText(queue, SendClass::Reliable, "R"), Status::Ok);
+  CHECK_EQ(queue.Pump(), Status::Ok);
+
+  // 期望：R → C0..C2（一轮发完 3 条，burst 上限 8）→ 文件块 → 视频。
+  std::vector<std::string> expected{"R", "C0", "C1", "C2"};
+  for (int index = 0; index < 4; ++index) {
+    expected.push_back("F" + std::to_string(index));
+  }
+  expected.push_back("V");
+  CHECK_EQ(channel.sent.size(), expected.size());
+  if (channel.sent.size() == expected.size()) {
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+      CHECK_EQ(channel.sent[index], expected[index]);
+    }
+  }
+  CHECK_EQ(queue.stats().camera.messages_sent, static_cast<std::uint64_t>(3));
+  CHECK_EQ(queue.stats().video.messages_sent, static_cast<std::uint64_t>(1));
+
+  // 背压：摄像头仍要放行一条，文件与视频整段让路（顺序与「有没有出帧」无关）。
+  channel.sent.clear();
+  channel.queue_bytes = config.channel_queue_limit_bytes;
+  CHECK_EQ(SendText(queue, SendClass::Camera, "C3"), Status::Ok);
+  CHECK_EQ(SendText(queue, SendClass::Camera, "C4"), Status::Ok);
+  CHECK_EQ(SendText(queue, SendClass::File, "F9"), Status::Ok);
+  CHECK_EQ(queue.Pump(), Status::Ok);
+  // 一次 Pump 内连跑多轮，保底只给一次：否则一拍就能把整条摄像头队列灌进顶满的通道。
+  CHECK_EQ(channel.sent.size(), static_cast<std::size_t>(1));
+  if (channel.sent.size() == 1) {
+    CHECK_EQ(channel.sent[0], std::string("C3"));
+  }
+  // 下一拍照样放行一条：背压下也不会把摄像头挤成 0 帧。
+  channel.sent.clear();
+  CHECK_EQ(queue.Pump(), Status::Ok);
+  CHECK_EQ(channel.sent.size(), static_cast<std::size_t>(1));
+  if (channel.sent.size() == 1) {
+    CHECK_EQ(channel.sent[0], std::string("C4"));
+  }
+  CHECK_EQ(queue.stats().file.queued_messages, static_cast<std::size_t>(1));
+}

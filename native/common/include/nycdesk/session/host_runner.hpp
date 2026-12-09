@@ -253,6 +253,13 @@ struct HostConfig {
   bool allow_audio{false};
   // 平台后端（由壳注入）。空 = 本平台没有麦克风实现；--audio-synthetic 时壳注入合成后端。
   media::AudioCaptureBackend* audio_backend{nullptr};
+  // 采集增益（dB，--audio-gain-db）。默认 0 = 一个字节都不改。
+  //
+  // 为什么增益放在**宿主**而不是主控端：麦克风电平低的现场在采集侧就已经低了
+  // （-40 dBFS 的输入，主控端把它乘 10 倍只是把量化噪声一起放大）。这一级的实际值会
+  // 随 audio_live 每秒上报，并且**按块峰值限幅**——加过头时 applied < requested，
+  // 用户听到的是"没能更响"，不是"噼啪"。
+  double audio_gain_db{0.0};
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制

@@ -3241,7 +3241,7 @@ class SignalingRegister {
   /// `pub_key`（`bytes`）：必填。设备公钥（P1 起用于 PAKE 绑定）
   final List<int> pubKey;
 
-  /// `pair_code`（`string`）：可选。自设配对码：6 或 8 位，受理 A-Z0-9（忽略空格与连字符），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED
+  /// `pair_code`（`string`）：可选。自设配对码：受理 6–64 个码点、字符不限（忽略空格与连字符，不能用 @），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED
   final String pairCode;
 
   /// `candidates`（`list<Candidate>`）：可选。本机候选地址列表
@@ -3305,7 +3305,7 @@ class SignalingLookup {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 102;
 
-  /// `code`（`string`）：必填。6 位数字配对码
+  /// `code`（`string`）：必填。配对码（6–64 个码点、字符不限；规范化后逐字符比较）
   final String code;
 
   /// `requester_addr`（`string`）：可选。请求方地址，用于限流与审计
