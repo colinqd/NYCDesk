@@ -1,8 +1,8 @@
 # NYCD-193 Android 被控端 · 输入注入 + 信令注册
 
 - 分支 `feat/nycd-193-android-host-input-signaling`（从 `main@12d605bc` 起）
-- 收尾前并入 `main@cc761abc`（含 NYCD-191 会话宿主、NYCD-196 日志页重写），合并提交 `e26a2d7e`
-- 代码提交：`5a91c0fd`（注入）、`53f6c10d`（注册）、`ae4e25cc`（DEVICE_OFFLINE）、`8ec208d4`（实现 InputSink）
+- 收尾前并入 `main@0833cba5`（含 NYCD-191 会话宿主、NYCD-192 采集编码、NYCD-196 日志页重写），合并提交 `5ad2e75f`
+- 代码提交：`5a91c0fd`（注入）、`53f6c10d`（注册）、`ae4e25cc`（DEVICE_OFFLINE）、`8ec208d4`（实现 InputSink）、`4d14e2cf`（TlsWire 抽公共传输）
 - 报告提交在代码之后；`git log -1` 就是分支 head
 - 只动 `apps/android/.../input/**`、`net/HostRegistration.kt` 与对应测试；未改 `net/host/**`、`MainActivity.kt`、`media/**`、`AndroidManifest.xml`
 
@@ -34,7 +34,8 @@
 | `input/InjectionEngine.kt` | `:29` `:131` `:190` `:227` `:276` | 手势攒批/合并、滚轮短滑动、按键翻译、`releaseAll`、未就绪拒绝 |
 | `input/AccessibilityInputSink.kt` | `:31` `:35` `:58` | 实现 `net.host.InputSink`；`dispatchGesture` + `ACTION_SET_TEXT` + `performGlobalAction` |
 | `input/NycdeskAccessibilityService.kt` | `:27` `:49` `:77` | 只申请注入必需能力；断开置空 `connected`；`isEnabled()` 供 UI 区分「没勾选」与「被系统停了」 |
-| `net/HostRegistration.kt` | `:65` `:192` `:198` `:218` `:336` `:460` | 注册驱动、状态机、错误分类、TLS 连接、`signaling.register` 线格式 |
+| `net/TlsWire.kt` | 全文 | TCP→TLS 1.3→按行读写；`SignalingClient` 与 `TlsRegistrationLink` 共用一份 |
+| `net/HostRegistration.kt` | `:65` `:192` `:198` `:218` `:336` `:460` | 注册驱动、状态机、错误分类、`signaling.register` 线格式 |
 | 测试 | `test/.../input/ScreenGeometryTest.kt`、`InjectionEngineTest.kt`、`net/HostRegistrationTest.kt`、`HostRegistrationTlsTest.kt`、`RegistrationFixtures.kt` | 39 条新用例 |
 
 ### 3.1 坐标口径（以 191 的 `HostInput` 为准）
@@ -61,9 +62,10 @@ BUILD SUCCESSFUL in 2m 29s
 （合并 191 后的最终树：1255 tests / 0 failures / 0 errors / 3 skipped）
 ```
 
-- 分支自己的增量（并入 191 之前、从基线 1162 起）：**1201 / 0 / 0 / 3**，即 **+39 条**
+- 本批自身的增量（并入 191 之前、从基线 1162 起）：**1201 / 0 / 0 / 3**，即 **+39 条**
 - 基线（任务书）：1162 / 0 / 3
-- 合并 `main@cc761abc`（含 191 的 54 条）后：**1255 / 0 / 3**
+- 合并 `main@cc761abc`（含 191）后：**1255 / 0 / 3**；再并 `main@0833cba5`（含 192）后：**1324 / 0 / 3**
+- **连跑两次**（`--rerun-tasks`，两次都是 0 失败）：RUN1 **1324 / 0 / 0 / 3**，RUN2 **1324 / 0 / 0 / 3**
 - 数字来源：`app/build/test-results/testDebugUnitTest/*.xml` 逐文件汇总
 
 新增用例覆盖：四个旋转 + 不同分辨率 + 错方向必须不同（`ScreenGeometryTest` 6 条）；
@@ -78,24 +80,24 @@ BUILD SUCCESSFUL in 2m 29s
 
 ```
 $ sha256sum apps/android/app/build/outputs/apk/debug/app-debug.apk | cut -c1-16
-3175245e424c3579
+bab1614c13f629fc
 ```
 
-产物路径：`apps/android/app/build/outputs/apk/debug/app-debug.apk`（合并 191 后的最终树）。
+可装副本（worktree 删除后仍保留）：`~/.capy/work/nycd193/nycdesk-android-nycd193.apk`，同一个 sha。
 
 ### 4.3 门禁
 
 ```
 $ python tools/ci/runall.py
-PASS dup ratio=0.014929 files=1034 tokens=22044/1476576 cap=22149 headroom=105 blocks=10 (yellow)
-PASS boundary files=182 violations=0
+PASS dup ratio=0.014707 files=1055 tokens=21876/1487485 cap=22312 headroom=436 blocks=10 (pass)
+PASS boundary files=194 violations=0
 PASS common_sync common=80 win=81 excluded=4 missing=0 stale=0
 PASS contract checks=29 files=11 schema_rev=25
 PASS scancode 102 条共用期望
-PASS secret files=1130 leaks=0
-PASS trustpin files=619 violations=0
-PASS authgate files=1250 declarations=40 unlisted=0
-PASS metrics reuse=0.7145 dup=0.014929 platform_loc=35759
+PASS secret files=1151 leaks=0
+PASS trustpin files=632 violations=0
+PASS authgate files=1271 declarations=40 unlisted=0
+PASS metrics reuse=0.7095 dup=0.014707 platform_loc=36651
 PASS rules_guard files=2 keys=50 changed=0 added=0 removed=0
 
 $ python tools/ci/runall.py --selftest
@@ -105,12 +107,20 @@ $ python protocol/codegen/gen.py --check
 codegen check: 12 file(s) up to date (schema_rev=25, messages=55, errors=34)
 ```
 
-**10/10 全绿，但 dup 是黄色：headroom 105（< 200），input_digest `a13bfc5a24d1`。**
-这不是某一处坏提交：并入 191 的 4000+ 行用例把余量从 700 量级压到 105。本批自己最大的重复块是
-`HostRegistration.kt:10` 与 `SignalingClient.kt:3` 的 73 token（socket/TLS 的 import 段）。
-**下一批的补法**：把「TCP→TLS→BufferedReader/Writer」抽成 `net/TlsWire.kt`（注册与主控各用一份），
-再抽掉 Android 测试里重复的 Harness 构造；**不抬 cap**。本轮没有改阈值/基线（`dup_baseline.json` 保持原样，
-所以 ratchet 显示 stale；门禁按设计不报警）。
+**10/10 全绿；dup 回到绿色：headroom 436（≥ 200），input_digest `faf75d939ffb`，未抬 cap、未改基线。**
+
+本轮按 Captain 的硬线做了两处抽公共段（提交 `4d14e2cf`）：
+
+1. `net/TlsWire.kt`：把 `HostRegistration.kt` 与 `SignalingClient.kt` 各自建 socket / 设 TLS 1.3 /
+   包 BufferedReader 的那 73 token 重复收成一份，两边复用它（行为逐字不变）。
+2. `RegistrationFixtures.StateLog`：两个注册 Harness 里各写一份的
+   `Collections.synchronizedList` + 等待工具收成一份（与 191 `HostTestSupport.waitUntil` 同口径）。
+
+合并 191 后的 105 → 抽完 436；**本批主代码与夹具的重复块为 0**。`dupcheck` 里仍然会看到
+`HostRegistrationTest.kt:1` / `InjectionEngineTest.kt:3` 这些位置，那是**所有 123 个 Android 测试文件
+共有的 `package` + `org.junit` import 前缀**（40 token 窗口），不是夹具复制；没有用通配 import 去
+"消掉"它（那只是把指标做绿，不是少写重复）。
+`dup_baseline.json` 保持原样，所以 ratchet 显示 stale —— 门禁按设计不报警，刷新基线是合并者的动作。
 
 ## 5. 191 需要在 `AndroidManifest.xml` / 资源里加什么
 
@@ -227,12 +237,13 @@ hostRegistration.stop()
    文字、Enter、Backspace、Tab、Back 可用。
 5. **多屏**：`HostInput` 的 `display_id` 在 `InputSink` 签名里没有承载字段，本批按单屏处理；
    多屏要等接口扩字段（属于 191/规格的改动，不在本批）。
-6. **dup 黄色（headroom 105）**：见 §4.3，下一批抽公共传输段，不抬 cap。
+6. **dup 余量 436**：见 §4.3；本批主代码/夹具重复块 0，剩余是测试文件共有的 import 前缀。
 
 ## 10. 分支 + head + 数字
 
 - 分支：`feat/nycd-193-android-host-input-signaling`
-- head：报告提交在代码之后，`git log -1` 即分支 head（代码 head 为 `8ec208d4`）
-- Android 单测：**1255 / 0 / 3**（合并 191 后的最终树；本批自身增量 **+39**，基线 1162/0/3）
+- head：报告提交在代码之后，`git log -1` 即分支 head（代码 head 为 `4d14e2cf`）
+- Android 单测：连跑两次 **1324 / 0 / 3**（RUN1 = RUN2；本批自身增量 **+39**，基线 1162/0/3）
 - 门禁：**10/10**，selftest **44/44**，`gen.py --check` 12 个文件最新
-- APK sha256 前 16：**3175245e424c3579**
+- dup：tokens 21876 / cap 22312 / **headroom 436**（digest `faf75d939ffb`）
+- APK sha256 前 16：**bab1614c13f629fc**
