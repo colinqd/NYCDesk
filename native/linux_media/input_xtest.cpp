@@ -12,6 +12,7 @@
 
 #include "display_enum.hpp"
 #include "x11_display_opener.hpp"
+#include "x11_io_guard.hpp"
 #include "keymap_evdev.hpp"
 #include "x11_internal.hpp"
 
@@ -162,6 +163,10 @@ struct XTestInputBackend::Impl {
   int keysyms_per_code{0};
   Status open_status{Status::NotFound};
   char detail[160]{"not initialized"};
+  // 连接死过（X server 重启/消失）：下一次输入调用先重开，而不是在死连接上继续发请求。
+  bool lost{false};
+  std::uint64_t open_epoch{0};
+  std::chrono::steady_clock::time_point last_open_attempt{};
 
   void Note(const char* text) noexcept {
     std::snprintf(detail, sizeof(detail), "%s", text == nullptr ? "" : text);
@@ -169,13 +174,41 @@ struct XTestInputBackend::Impl {
 
   bool usable() const noexcept { return display != nullptr; }
 
-  Status EnsureOpen() noexcept {
+  // 连过又断了（X server 重启）：重开。从没连上过时不重试 —— 宿主启动时已经报过原因，
+  // 每条输入都去连一次只会把「没有 X」刷成一片日志。重开本身有 1s 的退避：
+  // 连着来一堆输入事件时不该每个事件都等一次 XOpenDisplay 的重试窗口。
+  Status Open();
+
+  Status EnsureOpen() {
     if (usable()) {
-      return Status::Ok;
+      if (!lost && XioEpoch() == open_epoch) {
+        return Status::Ok;
+      }
+      MarkLost();
     }
-    // 未 Init 时返回 Init 的结果（而不是再去连一次）：宿主已经在启动时报过原因了，
-    // 这里再连一次只会让「没有 X」变成一条每次输入都刷屏的日志。
-    return open_status == Status::Ok ? Status::IoError : open_status;
+    if (!lost) {
+      return open_status == Status::Ok ? Status::IoError : open_status;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_open_attempt < std::chrono::seconds(1)) {
+      return Status::IoError;
+    }
+    last_open_attempt = now;
+    Status reopened = Open();
+    if (IsOk(reopened)) {
+      Note("reconnected to the X server after the previous connection died");
+    }
+    return reopened;
+  }
+
+  void MarkLost() noexcept {
+    lost = true;
+    // 不 XCloseDisplay：死连接上发请求会立刻再触发一次 IO 错误。
+    display = nullptr;
+    pressed_keys.clear();
+    pressed_buttons.clear();
+    spare_keycode = 0;
+    keysyms_per_code = 0;
   }
 
   // 把事件立刻送到服务端：XTest 的调用只是排队，不 flush 的话事件会等下一次
@@ -306,11 +339,12 @@ XTestInputBackend::~XTestInputBackend() {
   }
 }
 
-Status XTestInputBackend::Init() {
-  Impl& state = *impl_;
+Status XTestInputBackend::Impl::Open() {
+  Impl& state = *this;
   if (state.display != nullptr) {
     return Status::Ok;
   }
+  InstallXioHandler();
 
   // 与捕获同一条入口：X server 在连接那一瞬间偶发拒绝（实测 300 次里 2 次），
   // 一次瞬时失败不该等于「这台机器不能注入」。
@@ -356,12 +390,16 @@ Status XTestInputBackend::Init() {
   }
 
   state.open_status = Status::Ok;
+  state.lost = false;
+  state.open_epoch = XioEpoch();
   char text[96] = {0};
   std::snprintf(text, sizeof(text), "xtest ok (%d.%d) root=%dx%d monitors=%zu", major, minor,
                 state.root_width, state.root_height, state.monitors.size());
   state.Note(text);
   return Status::Ok;
 }
+
+Status XTestInputBackend::Init() { return impl_->Open(); }
 
 bool XTestInputBackend::ready() const noexcept { return impl_ != nullptr && impl_->usable(); }
 
@@ -371,6 +409,12 @@ const char* XTestInputBackend::detail() const noexcept {
 
 Status XTestInputBackend::MouseAbsolute(NormPoint point, std::uint32_t display_id) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -401,6 +445,12 @@ Status XTestInputBackend::MouseAbsolute(NormPoint point, std::uint32_t display_i
 
 Status XTestInputBackend::MouseRelative(RelDelta delta) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -417,6 +467,12 @@ Status XTestInputBackend::MouseRelative(RelDelta delta) {
 
 Status XTestInputBackend::MouseButton(protocol::MouseButton button, bool down) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -449,6 +505,12 @@ Status XTestInputBackend::MouseButton(protocol::MouseButton button, bool down) {
 
 Status XTestInputBackend::MouseWheel(std::int16_t delta) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -467,6 +529,12 @@ Status XTestInputBackend::MouseWheel(std::int16_t delta) {
 
 Status XTestInputBackend::MouseWheelX(std::int16_t delta) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -488,6 +556,12 @@ Status XTestInputBackend::Key(ScanCode code, bool down, Modifiers modifiers) {
   // 修饰键状态在这里没有用武之地：本后端只释放**自己按下**的键（pressed_keys），
   // 用户手按着的键不在表里，也就不会被误抬。这是「只抬自己按下的」那条纪律的实现。
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -524,6 +598,12 @@ Status XTestInputBackend::Key(ScanCode code, bool down, Modifiers modifiers) {
 
 Status XTestInputBackend::Text(std::string_view utf8) {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   const Status open = state.EnsureOpen();
   if (!IsOk(open)) {
     return open;
@@ -580,6 +660,12 @@ Status XTestInputBackend::Text(std::string_view utf8) {
 
 Status XTestInputBackend::ReleaseAll() {
   Impl& state = *impl_;
+  // 连接死掉时 Xlib 会 siglongjmp 回这里（见 x11_io_guard.hpp）：注入失败而不是进程退出。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    return Status::IoError;
+  }
   if (state.display == nullptr) {
     // 从未建连 = 从未按下过任何键，没有残留可释放。返回 Ok 是事实而不是宽容
     // （返回 NotSupported 会让正常退出路径报「关停失败」）。
