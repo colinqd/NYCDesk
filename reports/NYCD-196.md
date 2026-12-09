@@ -144,9 +144,11 @@ text="00:51:50  连接阶段：正在连接信令服务器：10.0.0.11:7812…&#
   6. 日志盒仍 `box.setText(text)`（全文）→ `theLogBoxKeepsOnlyTheLatestLinesInView` 红。
   （首轮 4 红，第 5、6 两条第一版写得只盯到注释/中间变量，加严后重跑各红一次，才计入。）
 - APK（debug，含本提交）：
-  `C:\Users\DHL\.capy\worktrees\jam_01M9C3F7GHNRA977Y19B64XN8C\repo\apps\android\app\build\outputs\apk\debug\app-debug.apk`
+  **保留副本** `C:\Users\DHL\.capy\work\nycd196\app-debug.apk`（构建原位置是 worktree 里的
+  `apps/android/app/build/outputs/apk/debug/app-debug.apk`；worktree 已按规程删除，副本与构建产物 sha 一致）。
   sha256 `baa26e3b5de154bf372157fbe48e459ab6e4ef7cebd0f831f141d216fda23e34`（前 16 位 `baa26e3b5de154bf`），
   **1,859,930 字节**，`versionName 0.4.1 / versionCode 401`（`VERSION` 未变）。
+  重建同一份：`git checkout nycd196` 后 `./gradlew :app:assembleDebug`。
 - 门禁：`python tools/ci/runall.py` **10/10 PASS**；`--selftest` **44/44**。
   dup：`ratio=0.014395`，`cap=21603`，`headroom=871`，`tokens=20732/1440204`，`files=1002`，
   `input_digest=b3786ec16509`（与基线 `4a68cf852f87` 不可比 → 报 `stale`，**未刷新基线、未改阈值**；
