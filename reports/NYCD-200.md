@@ -98,15 +98,77 @@ dup 余量 360（基线 348，未抬 cap）。`reports/stage-b-metrics.md` 随�
 3. 取同一时刻的 `%LOCALAPPDATA%/NYCDesk/host-*.log`：看 `video_live fps=` 与 `video_static … silent_ms=`
    —— 若 fps < 10 而 `input_stats applied` 一直在涨，就复现了本报告的结论（输入通、画面饿）。
 
-**未验证**：真机上指针跟随（DEFERRED）；选项 A/B/C 都还没实现。
+**未验证**：真机上指针跟随（DEFERRED）；B+C 已实现（见 §7），A 不在本线程范围。
+
+### 7. 修后：B+C 落地与修前/修后对照（2026-12-09 第二段）
+
+Captain 拍板做 B+C，A（光标本地合成）留给另一条线程，今天只做模拟机验收。
+
+#### 7.1 改了什么
+
+| 项 | 位置 | 内容 |
+|---|---|---|
+| C1 硬编默认 | `native/common/include/nycdesk/session/host_runner.hpp:217` | `encoder_choice` 默认 `MfSoftware` → `Auto`；`--encoder` 帮助文本同步（`native/host/main.cpp:135`） |
+| C2 决策日志 | `native/common/src/session/host_runner.cpp:1180-1194` | `encoder_choice requested= actual= why=`，why 四取值：`hardware_usable` / `hardware_unavailable_fallback` / `explicit_software` / `create_failed` |
+| C3 选型可看见 | `native/win_media/mf_common.hpp:152,175` + `native/win_media/encoder_mf.cpp:269` | 激活成功后打 `encoder_pick index= name=`：硬编到底生效没有，一行可读 |
+| C4 单一决策器 | `native/common/src/media/adaptive_rate.cpp:133-146` | 删除 `RestoreResolution()`（头文件入口一并删）；`SetMaxWidth` 只重建档位表 + 把当前档位夹进新表，绝不回 0 |
+| C5 稳定期 | `native/common/src/media/adaptive_rate.cpp:78,269-276` | 升档新增 `kImproveStableMs=5000`：最近 5 秒内有拥塞证据就不许升（损失信号只降不抬） |
+| C6 日志口径 | `native/common/src/session/host_runner.cpp:3494-3516` | 可视区上报只在**输出宽度真的变了**时打 `reason=viewport_cap`；`reason=viewport` 那条跳档日志随之消失 |
+| B1 指针强制出帧 | `native/common/include/nycdesk/media/frame_change.hpp:164` | 纯函数 `PointerNeedsFrame(cursor_baked, last_pointer_move_us, last_tx_us)`：指针动过、此后没发过帧 → 必须发 |
+| B2 指针时刻 | `native/common/src/input/input_pipeline.cpp:418-424` | `last_pointer_move_us_` 只在移动**真的落地**后前进（被后端拒掉的移动不逼帧，否则白编一张一样的图） |
+| B3 接线 | `native/common/src/session/host_runner.cpp:2754-2763` | 静止闸门加 `pointer_needs_frame`，与 `changed`/`viewport_refresh_pending` 同级 |
+
+#### 7.2 修前 / 修后（实测）
+
+修前 = 用户 2026-12-09 07:35 那场真实会话（`%LOCALAPPDATA%/NYCDesk/host-20261209-073506.log`）；
+修后 = 本机受控 A/B，同一棵树、`--stimulus-seq` 20 帧 1920×1080、240 帧、回环，只换 `--encoder`。
+
+| 验收指标 | 修前 | 修后 | 判定 |
+|---|---|---|---|
+| `video_tx` fps | **3.1**（530 帧 / 171 s） | 软编 30.4 / 硬编 30.2（240 帧 8.46 s / 8.60 s）；高熵画面（1080p 随机噪声、8 Mbps 目标）25.2 | **≥ 20 ✓（回环口径）** |
+| 编码器 | `encoder=mf_software`（默认），同期 `encoder_cap … NVIDIA H.264 Encoder MFT usable=1` | `encoder_choice requested=auto actual=mf_hardware why=hardware_usable` + `encoder_pick index=2 name=NVIDIA H.264 Encoder MFT` | 硬编生效 ✓ |
+| 同帧数码流 | — | 720 407 B（软） → 176 342 B（硬），**-75.5%** | 带宽成本下降 ✓ |
+| `silent_ms` 峰值（指针拖动期间） | **7074 ms** | 结构上不再可能：`PointerNeedsFrame` 真值表用例（4 组输入两两互斥）+ `last_pointer_move_us` 只记落地用例 | 单测 ✓ / 端到端 **DEFERRED** |
+| 分辨率切换次数 / 分钟 | **约 120**（1920↔1280↔960↔1920，≈2 次/秒） | 结构上没有这条路：`RestoreResolution()` 删除、`SetMaxWidth` 只夹档；升档需 5 s 无损失 + 2 个余量样本 + 1 s 间隔 | 单测 ✓ / 端到端 **DEFERRED** |
+
+**必须说清楚的两件事**：
+
+1. **现场的 3.1 fps 在回环上复现不出来。** 软编在回环 + 激励帧下也能跑满 30 fps——那 3.1 fps 是「真桌面 1080p 捕获 + 机器忙 + 软编」的组合，回环里的捕获路径被 `--stimulus-seq` 短路了。所以「fps ≥ 20」是**在可测场景下达标**，不是「复现并消灭了现场那个数」；真值必须靠用户真机那一场。
+2. **决策器的降档事件数没能端到端量到。** 试了两种拥塞注入（客户端 `--max-recv-kbps` 60 与 300），都被本机 TCP 缓冲吸收（25 s 内仍收下 22 MB），宿主一次降档证据都没看到，`reason=loss` 事件 = 0。这条只能用确定性单测（§7.3）兜住，不冒充测过。
+
+#### 7.3 用例与门禁
+
+- `tests/native/adaptive_rate_test.cpp`：可视区契约重写为 3 条（只改上限不跳档 / 上限变宽时下标保持 / 上限变窄时夹档），5 条升档时序按 5 s 稳定期重排（含「稳定期内两个余量样本也一个数不动」）。
+- `tests/native/frame_change_test.cpp`：`PointerNeedsFrame` 真值表（不烘焙/没动过/动过未发/发过之后再动）。
+- `tests/native/input_pipeline_test.cpp`：`last_pointer_move_us` 只在落地后前进；被拒的移动不推进。
+
+| 验证 | 结果 |
+|---|---|
+| MinGW `ctest --test-dir build/ci/common-mingw-debug` | **87/87 passed**（140 s） |
+| MinGW `nycdesk_tests.exe` | **776 用例 / 0 失败** |
+| MSVC `bash tools/build/build_win_media.sh` | **PASS：构建成功，零告警**（`/W4 /WX`） |
+| `python tools/ci/runall.py` | **10/10 PASS**；dup ratio 1.4754%、cap 22422、headroom **368**、`input_digest=10b835c3dd5e`；`platform_loc` `native/win_media` **15058**（预算 15100）、linux_media 7341、android 14759 |
+| `python tools/ci/runall.py --selftest` | **44/44 DETECTED -> OK** |
+| `python protocol/codegen/gen.py --check` | 12 file(s) up to date（schema_rev=25） |
+| Android `:app:testDebugUnitTest --rerun-tasks` | **1353 用例 / 0 失败 / 3 跳过**（146 个 XML；`BUILD SUCCESSFUL in 2m 22s`） |
+
+#### 7.4 一个被实测推翻的自作聪明
+
+我最初按 `MF_LOW_LATENCY=1 > MF_SA_D3D11_AWARE=1` 给硬件候选做稳定排序（理由：现场日志里默认先给的是
+`low_latency=0` 的那颗）。实测：`MF_LOW_LATENCY` 在 `IMFActivate` 上**四颗候选全是 0**，
+而 `ConfigureSyncTransform` 本来就会给每一颗设 `MF_LOW_LATENCY=TRUE`（`native/win_media/mf_common.hpp:272`）；
+NVIDIA 那颗「`low_latency=0`」只是它不回读这个属性，不代表它有帧攒着。也就是说排序是**空转**。
+按「能删就删」把排序与 `DeclaresLowLatency` 全删了，只留 `encoder_pick` 这一行决策日志。
+教训与 §9 同源：**没有实测的排序口径，写进注释也只是注释。**
 
 ## PR
 
-无（本队规矩：本地分支 + head sha，不 push、不开 PR）。分支 `nycd200`，head `10dea3a3`。
+无（本队规矩：本地分支 + head sha，不 push、不开 PR）。分支 `nycd200`，B+C 实施提交 `cd24e578`（报告提交在其后）。
 
 ## Needs
 
-- **需要你拍板**：走 A / B / C 哪条（见 §3）。B 我可以直接做；C 是默认值决定；A 动协议，必须先过你。
+- 无阻塞。B+C 已落地并验证（§7）；A（光标本地合成）按你的分工留给另一条线程。
+- 真机验收仍是 `DEFERRED`：`silent_ms` 与「切换 ≤ 2 次/分钟」这两条要用户真机那一场才能收口（三步见 §6）。
 - 三问（本轮新增的两条契约用例）：**必须=是**（移动链曾两次无声退化，NYCD-51 与本次都只能靠真机发现）；
   **客户需要=否**（用例不是客户可见功能）；**缺了达不到要求=否**（输入链已通，缺的是指针通道）。
 
