@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3a0d2b7efd9090a2",
-          "value": 22391,
-          "why": "NYCD-198 + 配对码统一：dup 基线按实测重签（cap 公式未改）"
+          "digest": "37fa120e6e602611",
+          "value": 22437,
+          "why": "配对码四端统一（向量 + 门禁第 30 条）：dup 基线按实测重签"
         },
         "abs_headroom": {
-          "digest": "8ede6b26343305e0",
-          "value": 337,
-          "why": "NYCD-198 + 配对码统一：dup 基线按实测重签（cap 公式未改）"
+          "digest": "20e9c64c05a54d19",
+          "value": 311,
+          "why": "配对码四端统一（向量 + 门禁第 30 条）：dup 基线按实测重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "476d2c8a91fac113",
-          "value": 22054,
-          "why": "NYCD-198 + 配对码统一：dup 基线按实测重签（cap 公式未改）"
+          "digest": "aaf010c801ae5cf9",
+          "value": 22126,
+          "why": "配对码四端统一（向量 + 门禁第 30 条）：dup 基线按实测重签"
         },
         "files": {
           "digest": "12051e9967d26fab",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "47d64fa050f24562",
-          "value": "71e04e3fa6e06c87aa35662ecd3f7ad21beb01503ee7512ac9092b911cfc3311",
-          "why": "NYCD-198 + 配对码统一：dup 基线按实测重签（cap 公式未改）"
+          "digest": "3e3a6ee258964ebc",
+          "value": "f33b3b0f29723a95efdf8a92241f1539c9146f078485e2643de0664aad605919",
+          "why": "配对码四端统一（向量 + 门禁第 30 条）：dup 基线按实测重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9b698ec9b79f7808",
-          "value": 1492712,
-          "why": "NYCD-198 + 配对码统一：dup 基线按实测重签（cap 公式未改）"
+          "digest": "980737db1b7c22f1",
+          "value": 1495776,
+          "why": "配对码四端统一（向量 + 门禁第 30 条）：dup 基线按实测重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

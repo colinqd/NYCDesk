@@ -183,7 +183,7 @@ TEST(host_settings_pair_code_formats) {
   CHECK(ValidPresetPairCode("ab12cd"));
   CHECK(ValidPresetPairCode("ABCD_1234"));
   CHECK(ValidPresetPairCode("ABCD12345"));
-  CHECK(ValidPresetPairCode("abc!@#123"));
+  CHECK(!ValidPresetPairCode("abc!@#123"));  // 含 @：连接串用它分隔码与地址，码里不许有
   CHECK(ValidPresetPairCode("１２３４５６"));  // 全角数字也是字符：两个模式都不该替用户挑字符
 }
 

@@ -137,10 +137,13 @@ TEST(pair_code_constants_match_shared_fixture) {
 
   std::int64_t new_length = 0;
   std::int64_t min_length = 0;
+  std::int64_t max_length = 0;
   CHECK(ReadInt(document, "new_length", &new_length));
   CHECK(ReadInt(document, "min_length", &min_length));
+  CHECK(ReadInt(document, "max_length", &max_length));
   CHECK(new_length == static_cast<std::int64_t>(nycdesk::kPairCodeLength));
   CHECK(min_length == static_cast<std::int64_t>(nycdesk::kPairCodeMinLength));
+  CHECK(max_length == static_cast<std::int64_t>(nycdesk::kPairCodeMaxLength));
 
   const nycdesk::json::Value* vectors = document.Find("vectors");
   CHECK(vectors != nullptr && vectors->type() == nycdesk::json::Type::Array);
@@ -155,19 +158,33 @@ TEST(pair_code_constants_match_shared_fixture) {
     }
     std::string input;
     std::string expected;
-    bool valid = false;
+    bool ok = false;
     if (!ReadString(*item, "input", &input) || !ReadString(*item, "normalized", &expected)) {
       return;
     }
-    if (!ReadBool(*item, "valid", &valid)) {
+    if (!ReadBool(*item, "ok", &ok)) {
       return;
     }
+    std::string error_needle;
+    (void)ReadString(*item, "error_contains", &error_needle);
+    std::string why;
+    (void)ReadString(*item, "why", &why);
+
     seen++;
-    const std::string normalized = NormalizePairCode(input);
-    CHECK(normalized == expected);
-    CHECK(ValidPairCode(expected) == valid);
-    // 规范形式必须是把规范化再做一遍也不变（幂等）：不幂等就说明有一次比较会落到另一侧。
-    CHECK(NormalizePairCode(expected) == (valid ? expected : std::string()));
+    const nycdesk::PairCodeCheck check = nycdesk::ParsePairCode(input);
+    CHECK(check.ok() == ok);
+    if (ok) {
+      CHECK(check.normalized == expected);
+      // 规范形式必须幂等：再规范化一次还是它（不幂等就说明有一次比较会落到另一侧）。
+      CHECK(NormalizePairCode(expected) == expected);
+      CHECK(ValidPairCode(expected));
+    } else {
+      CHECK(!check.error.empty());
+      // 拒绝时必须点名那一个字符：只说「格式错误」等于让用户自己猜要删哪个键。
+      if (!error_needle.empty()) {
+        CHECK(check.error.find(error_needle) != std::string::npos);
+      }
+    }
   }
   // 向量文件被删空时上面全绿 —— "契约文件还在、契约没了"必须红。
   CHECK(seen >= 20);
@@ -185,27 +202,47 @@ TEST(pair_code_generation_alphabet_is_31_easy_to_copy) {
   }
 }
 
-TEST(pair_code_acceptance_is_any_chars_at_least_six) {
-  // **受理**那一侧（用户 2026-12-09 定）：长度 ≥ 6、字符不限。
-  //
-  // 改前是「必须 6 或 8 位、只收 A-Z0-9」，而桌面设置页只收 `^[0-9]{6}$` —— 三种要求互相矛盾，
-  // 用户设的码能不能用取决于从哪条路设的。这一条钉住「只有一个要求：够长」。
-  for (const char* good : {"ABCDEF", "ABCD1234", "ABC1234", "ABCD12345", "ABCD_1234",
-                           "ABCD.1234", "abc!@#123", "a b c d e f", "abcdefghijklmnop"}) {
-    CHECK(!NormalizePairCode(good).empty());
+TEST(pair_code_normalization_does_exactly_two_things) {
+  // 规则 1 的可执行版本：只删 U+0020/U+002D、只折叠 ASCII a-z；其它一概原样。
+  const char* const inputs[] = {"aB3!x9", "aB3! x9", "aB3!-x9", "  A1B2-C3D4", "ABCDE_2345"};
+  const char* const expected[] = {"AB3!X9", "AB3!X9", "AB3!X9", "A1B2C3D4", "ABCDE_2345"};
+  for (std::size_t index = 0; index < sizeof(inputs) / sizeof(inputs[0]); ++index) {
+    const nycdesk::PairCodeCheck check = nycdesk::ParsePairCode(inputs[index]);
+    CHECK(check.ok());
+    CHECK(check.normalized == expected[index]);
   }
-  // 反例只剩长度：5 个及以下（空格与连字符不计入）。
-  for (const char* bad : {"12345", "ab-12", "a-b-c-d", "     -  ", ""}) {
-    CHECK(NormalizePairCode(bad).empty());
-  }
-  // 大小写与分隔符仍然折叠（抄写容错），其余字符原样保留。
-  CHECK(NormalizePairCode("abc!@#123") == "ABC!@#123");
-  CHECK(NormalizePairCode("AB-CD 1234") == "ABCD1234");
+  // 全角字母**不**折半角、也**不**大写（它不是 ASCII a-z）：合法但不等价于半角。
+  const nycdesk::PairCodeCheck full_width = nycdesk::ParsePairCode("ａｂｃｄｅｆ");
+  CHECK(full_width.ok());
+  CHECK(full_width.normalized == "ａｂｃｄｅｆ");
+  CHECK(NormalizePairCode("ABCDEF") != full_width.normalized);
+
+  // 规则 2：6–64 个**码点**。全角 6 个字是 6 个码点、18 字节 —— 按字节判会算成 18 位。
+  CHECK(!nycdesk::ParsePairCode("12345").ok());
+  CHECK(nycdesk::ParsePairCode(std::string(64, 'A')).ok());
+  CHECK(!nycdesk::ParsePairCode(std::string(65, 'A')).ok());
+
+  // 规则 3：三类字符各点名一次（文案里必须有 U+XXXX 或 @）。
+  const nycdesk::PairCodeCheck tab = nycdesk::ParsePairCode("ABCDE\t2345");
+  CHECK(!tab.ok());
+  CHECK(tab.error.find("U+0009") != std::string::npos);
+  const nycdesk::PairCodeCheck newline = nycdesk::ParsePairCode("ABCDE\n2345");
+  CHECK(!newline.ok());
+  CHECK(newline.error.find("U+000A") != std::string::npos);
+  const nycdesk::PairCodeCheck nbsp = nycdesk::ParsePairCode("ABCDE\u00a02345");
+  CHECK(!nbsp.ok());
+  CHECK(nbsp.error.find("U+00A0") != std::string::npos);
+  const nycdesk::PairCodeCheck control = nycdesk::ParsePairCode(std::string("ABCDE" "\0" "2345", 10));
+  CHECK(!control.ok());
+  CHECK(control.error.find("U+0000") != std::string::npos);
+  const nycdesk::PairCodeCheck at = nycdesk::ParsePairCode("P@ssw0rd");
+  CHECK(!at.ok());
+  CHECK(at.error.find("@") != std::string::npos);
 }
 
 TEST(pair_code_every_generatable_code_is_accepted) {
-  // 「Android 能生成的码，宿主一定受理」的一对一断言：生成长度 8 ≥ 受理下限 6，
-  // 且受理不再限字符，所以对**任意**可生成的码成立（不是抽样）。
+  // 「Android 能生成的码，宿主一定受理」的一对一断言：生成长度 8 落在 6–64 里，
+  // 且生成字符集里没有空白/控制字符/@，所以对**任意**可生成的码成立（不是抽样）。
   for (const char character : nycdesk::kPairCodeAlphabet) {
     const std::string eight(nycdesk::kPairCodeLength, character);
     CHECK(NormalizePairCode(eight) == eight);

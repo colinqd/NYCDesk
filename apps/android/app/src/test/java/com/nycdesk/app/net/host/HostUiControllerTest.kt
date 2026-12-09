@@ -161,7 +161,8 @@ class HostUiControllerTest {
         // 受理侧（用户 2026-12-09 定）：≥ 6 位、字符不限 —— 下划线这类特殊字符原样保留。
         assertEquals("ABCD_234", HostPairCode.normalize("abcd_234"))
         assertTrue(HostPairCode.isValid("123456"))
-        assertTrue(HostPairCode.isValid("abc!@#123"))
+        assertTrue(HostPairCode.isValid("abc!#123"))
+        assertFalse("含 @ 的码不能用：它是连接串分隔符", HostPairCode.isValid("abc@#123"))
         assertFalse("不够长才是反例", HostPairCode.isValid("ABC"))
     }
 
