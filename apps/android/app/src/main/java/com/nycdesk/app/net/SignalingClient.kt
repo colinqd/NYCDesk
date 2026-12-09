@@ -2,18 +2,8 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.Msg
 import com.nycdesk.app.protocol.Reply
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.Closeable
-import java.io.EOFException
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.nio.charset.StandardCharsets
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
 
 /**
  * 信令客户端：TCP + TLS 1.3 + SPKI pin → NDJSON 信封收发。
@@ -34,9 +24,7 @@ class SignalingClient(
     private val trust: SignalingTrust,
     private val timeoutMs: Int = 10_000,
 ) : Closeable {
-    private var socket: SSLSocket? = null
-    private var reader: BufferedReader? = null
-    private var writer: BufferedWriter? = null
+    private var wire: TlsWire? = null
 
     /** 实际协商到的 TLS 版本（如 TLSv1.3），仅 startHandshake 成功后非空。 */
     var negotiatedProtocol: String? = null
@@ -48,31 +36,11 @@ class SignalingClient(
 
     /** 建连 + TLS 握手 + 身份校验；任一步失败抛 IOException/CertificateException。 */
     fun connect() {
-        val context = SSLContext.getInstance("TLS").apply {
-            init(null, trust.trustManagers(), null)
-        }
-        val raw = Socket()
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
-        raw.soTimeout = timeoutMs
-        val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
-        try {
-            // 服务端最低 TLS 1.3；显式优先 1.3，老设备不支持时沿用默认协商（由服务端拒绝低版本）。
-            try {
-                ssl.enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2")
-            } catch (_: IllegalArgumentException) {
-                // 该设备协议列表不含 TLSv1.3 字面量，保留默认集合
-            }
-            ssl.startHandshake()
-            negotiatedProtocol = ssl.session.protocol
-            // 对端身份：链上有签发 CA 就是 CA，只有自签叶子就是叶子（见 TlsPin.identityOf）。
-            verifiedPin = TlsPin.identityPinOf(ssl.session.peerCertificates)
-            socket = ssl
-            reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
-            writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))
-        } catch (e: Exception) {
-            try { ssl.close() } catch (_: Exception) { }
-            throw unwrapTlsCause(e)
-        }
+        val opened = TlsWire(host, port, trust.trustManagers(), timeoutMs)
+        opened.connect()
+        wire = opened
+        negotiatedProtocol = opened.tlsVersion
+        verifiedPin = opened.verifiedPin
     }
 
     /**
@@ -194,28 +162,16 @@ class SignalingClient(
     }
 
     private fun send(line: String) {
-        val w = writer ?: throw IOException("信令未连接")
-        w.write(line)
-        w.newLine()
-        w.flush()
+        (wire ?: throw IOException("信令未连接")).sendLine(line)
     }
 
-    private fun receiveReply(): Reply {
-        val r = reader ?: throw IOException("信令未连接")
-        while (true) {
-            val line = r.readLine() ?: throw EOFException("信令连接被服务端关闭")
-            if (line.isNotBlank()) return Reply.parse(line)
-        }
-    }
+    private fun receiveReply(): Reply = Reply.parse((wire ?: throw IOException("信令未连接")).readLine())
 
-    private fun localAddress(): String =
-        socket?.localSocketAddress?.toString()?.substringBefore(':') ?: ""
+    private fun localAddress(): String = wire?.localAddress() ?: ""
 
     override fun close() {
-        try { socket?.close() } catch (_: Exception) { }
-        socket = null
-        reader = null
-        writer = null
+        wire?.close()
+        wire = null
     }
 
     companion object {

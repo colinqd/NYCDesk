@@ -9,21 +9,12 @@ import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import com.nycdesk.app.protocol.Reply
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.Socket
 import java.net.SocketTimeoutException
-import java.nio.charset.StandardCharsets
 import java.security.cert.CertificateException
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
 import kotlin.random.Random
 
 /**
@@ -551,53 +542,25 @@ internal class TlsRegistrationLink(
     private val timeoutMs: Int = 10_000,
 ) : HostRegistration.RegistrationLink {
 
-    private var socket: SSLSocket? = null
-    private var raw: Socket? = null
-    private var reader: BufferedReader? = null
-    private var writer: BufferedWriter? = null
+    private var wire: TlsWire? = null
 
-    override var tlsVersion: String? = null
-        private set
-
-    override var verifiedPin: String? = null
-        private set
+    override val tlsVersion: String? get() = wire?.tlsVersion
+    override val verifiedPin: String? get() = wire?.verifiedPin
 
     override fun connect() {
         drop()
-        val context = SSLContext.getInstance("TLS").apply {
-            init(null, TlsPin.trustManagers(listOf(pinHex)), null)
-        }
-        val plain = Socket()
-        raw = plain
+        val opened = TlsWire(host, port, TlsPin.trustManagers(listOf(pinHex)), timeoutMs)
         try {
-            plain.connect(InetSocketAddress(host, port), timeoutMs)
-        } catch (e: Exception) {
-            drop()
-            throw e
-        }
-        plain.soTimeout = timeoutMs
-        val ssl = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
-        try {
-            try {
-                ssl.enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2")
-            } catch (_: IllegalArgumentException) {
-                // 设备协议列表不含 TLSv1.3 字面量时保留默认；服务端自己会拒绝低于 1.3 的握手。
-            }
-            ssl.startHandshake()
-            tlsVersion = ssl.session.protocol
-            val actual = TlsPin.identityPinOf(ssl.session.peerCertificates)
+            opened.connect()
+            val actual = opened.verifiedPin
                 ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 取不到服务端身份指纹")
-            // 双保险：TrustManager 已经比过一次，这里再比一次。理由是注册是"把本机地址交给谁"
-            // 的动作，一处回归就足以把配对码入口交出去；多一次比较不增加任何状态。
+            // 双保险：TrustManager 已经比过一次，这里再比一次。注册是"把本机地址交给谁"的动作，
+            // 一处回归就足以把配对码入口交出去；多一次比较不增加任何状态。
             if (actual != pinHex) throw TlsPinMismatchException(listOf(pinHex), actual)
-            verifiedPin = actual
-            socket = ssl
-            raw = null
-            reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
-            writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))
+            wire = opened
         } catch (e: Exception) {
-            runCatching { ssl.close() }
-            throw unwrapTlsCause(e)
+            opened.close()
+            throw e
         }
     }
 
@@ -630,31 +593,17 @@ internal class TlsRegistrationLink(
     }
 
     override fun drop() {
-        runCatching { socket?.close() }
-        // 还在 TCP 建连/握手阶段的 socket 也要关：stop() 必须能立刻打断一次阻塞中的 connect。
-        runCatching { raw?.close() }
-        raw = null
-        socket = null
-        reader = null
-        writer = null
+        wire?.close()
+        wire = null
     }
 
     override fun close() = drop()
 
     private fun send(line: String) {
-        val target = writer ?: throw IOException("信令未连接")
-        target.write(line)
-        target.newLine()
-        target.flush()
+        (wire ?: throw IOException("信令未连接")).sendLine(line)
     }
 
-    private fun readReply(): Reply {
-        val source = reader ?: throw IOException("信令未连接")
-        while (true) {
-            val line = source.readLine() ?: throw EOFException("服务器关闭了连接")
-            if (line.isNotBlank()) return Reply.parse(line)
-        }
-    }
+    private fun readReply(): Reply = Reply.parse((wire ?: throw IOException("信令未连接")).readLine())
 
     companion object {
         private const val REPLY_DEPTH = 16

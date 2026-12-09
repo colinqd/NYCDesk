@@ -4,6 +4,7 @@ import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityProvider
 import com.nycdesk.app.crypto.IdentityState
 import java.io.IOException
+import java.util.Collections
 
 /**
  * 注册用例的共享夹具。
@@ -132,6 +133,30 @@ internal fun hostRequest(
     advertise = advertise,
     manifestPin = manifestPin,
 )
+
+/**
+ * 线程安全的状态记录器 + 等待工具：191 与 193 的用例都只准有这一份。
+ *
+ * 为什么不是各写一个 `synchronizedList`：等待逻辑（轮询到某个状态/超时把见过的状态打出来）
+ * 和记账容器是同一个契约的两半；两边各写一份时，"等待"这件事的判据会慢慢分叉。
+ * 191 的 `HostTestSupport.waitUntil` 是同一口径（超时没用就返回 false），这里保留
+ * "超时抛 AssertionError 并带出已见状态"，因为注册用例断言的是状态序列。
+ */
+internal class StateLog {
+    private val items = Collections.synchronizedList(mutableListOf<HostRegistration.State>())
+
+    /** 当前已记录的状态快照（调用方遍历时不会与回调线程打架）。 */
+    val all: List<HostRegistration.State> get() = synchronized(items) { items.toList() }
+
+    fun record(state: HostRegistration.State) {
+        items += state
+    }
+
+    fun count(predicate: (HostRegistration.State) -> Boolean): Int = all.count(predicate)
+
+    fun await(predicate: (HostRegistration.State) -> Boolean, timeoutMs: Long = 3_000L):
+        HostRegistration.State = awaitState(items, timeoutMs, predicate)
+}
 
 /** 轮询到一个满足条件的终态/中间态；超时直接失败（不靠固定 sleep 等竞态）。 */
 internal fun awaitState(

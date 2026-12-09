@@ -7,7 +7,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
-import java.util.Collections
 
 /**
  * 注册状态机：校验失败、成功、网络失败重连、心跳失败重注册、安全失败终态、停止。
@@ -38,11 +37,10 @@ class HostRegistrationTest {
             sleeper = { ms -> clock.advance(ms) },
             clock = clock::read,
         )
-        val states: MutableList<HostRegistration.State> =
-            Collections.synchronizedList(mutableListOf())
+        val states = StateLog()
 
         init {
-            registration.attach { state -> states += state }
+            registration.attach { state -> states.record(state) }
         }
 
         fun start(request: HostRegistration.Request = hostRequest()) {
@@ -50,7 +48,7 @@ class HostRegistrationTest {
         }
 
         fun await(predicate: (HostRegistration.State) -> Boolean): HostRegistration.State =
-            awaitState(states, predicate = predicate)
+            states.await(predicate)
     }
 
     @Test
@@ -58,7 +56,7 @@ class HostRegistrationTest {
         val harness = Harness()
         harness.start(hostRequest(server = serverEntry(pin = null)))
 
-        val refused = harness.states.last() as HostRegistration.State.Refused
+        val refused = harness.states.all.last() as HostRegistration.State.Refused
         assertEquals("SERVER_PIN_MISSING", refused.code)
         assertTrue(refused.reason.contains("pin"))
         assertEquals("没有 pin 就不许连：明文之外，连身份都不验更不允许", 0, harness.factory.createCount)
@@ -69,7 +67,7 @@ class HostRegistrationTest {
         val harness = Harness()
         harness.start(hostRequest(pairCode = "abc1234"))
 
-        val refused = harness.states.last() as HostRegistration.State.Refused
+        val refused = harness.states.all.last() as HostRegistration.State.Refused
         assertEquals("PAIR_CODE_INVALID", refused.code)
         assertEquals(0, harness.factory.createCount)
     }
@@ -79,7 +77,7 @@ class HostRegistrationTest {
         val harness = Harness(identity = FakeIdentity.absent("Keystore 坏了"))
         harness.start()
 
-        val refused = harness.states.last() as HostRegistration.State.Refused
+        val refused = harness.states.all.last() as HostRegistration.State.Refused
         assertEquals("IDENTITY_UNAVAILABLE", refused.code)
         assertTrue(refused.reason.contains("Keystore 坏了"))
         assertEquals(0, harness.factory.createCount)
@@ -125,7 +123,7 @@ class HostRegistrationTest {
 
         val online = harness.await { it is HostRegistration.State.Online }
         assertEquals(HostRegistration.State.Online::class.java, online.javaClass)
-        val retries = harness.states.filterIsInstance<HostRegistration.State.Reconnecting>()
+        val retries = harness.states.all.filterIsInstance<HostRegistration.State.Reconnecting>()
         assertEquals(2, retries.size)
         assertEquals(1, retries[0].attempt)
         assertEquals(1_000L, retries[0].retryInMs)
@@ -148,7 +146,7 @@ class HostRegistrationTest {
                 harness.states.count { it is HostRegistration.State.Online } >= onlineStates
         }
 
-        val reconnecting = harness.states.filterIsInstance<HostRegistration.State.Reconnecting>().first()
+        val reconnecting = harness.states.all.filterIsInstance<HostRegistration.State.Reconnecting>().first()
         assertTrue("原因要如实带出：${reconnecting.reason}", reconnecting.reason.contains("心跳断了"))
         assertEquals("第一次重连退避 1s", 1_000L, reconnecting.retryInMs)
         assertTrue("断线必须重新注册，否则服务端 30s 后把设备清掉", harness.link.registers >= 2)
@@ -168,7 +166,7 @@ class HostRegistrationTest {
         assertTrue("要把两侧指纹给用户看", refused.reason.contains("服务器给的是"))
         Thread.sleep(150)
         assertEquals("安全失败不许被重试逻辑洗掉", 1, harness.link.connects)
-        assertTrue(harness.states.none { it is HostRegistration.State.Reconnecting })
+        assertTrue(harness.states.all.none { it is HostRegistration.State.Reconnecting })
     }
 
     @Test
@@ -185,7 +183,7 @@ class HostRegistrationTest {
         limited.link.registerFailures.add(SignalingException("RATE_LIMITED", "太快了"))
         limited.start()
         limited.await { it is HostRegistration.State.Online }
-        val retry = limited.states.filterIsInstance<HostRegistration.State.Reconnecting>().first()
+        val retry = limited.states.all.filterIsInstance<HostRegistration.State.Reconnecting>().first()
         assertTrue("限流是可重试码：${retry.reason}", retry.reason.contains("RATE_LIMITED"))
         assertEquals(2, limited.link.registers)
     }
@@ -215,10 +213,10 @@ class HostRegistrationTest {
 
         harness.registration.stop()
 
-        assertEquals(HostRegistration.State.Stopped, harness.states.last())
-        val count = harness.states.size
+        assertEquals(HostRegistration.State.Stopped, harness.states.all.last())
+        val count = harness.states.all.size
         Thread.sleep(120)
-        assertEquals("停止后不许再发状态", count, harness.states.size)
-        assertFalse(harness.states.last() is HostRegistration.State.Online)
+        assertEquals("停止后不许再发状态", count, harness.states.all.size)
+        assertFalse(harness.states.all.last() is HostRegistration.State.Online)
     }
 }

@@ -10,7 +10,6 @@ import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.SSLSocket
 
@@ -108,8 +107,7 @@ class HostRegistrationTlsTest {
 
     private class Harness(port: Int, pin: String) {
         val clock = RegistrationClock()
-        val states: MutableList<HostRegistration.State> =
-            Collections.synchronizedList(mutableListOf())
+        val states = StateLog()
         val registration = HostRegistration(
             identity = FakeIdentity.ready(),
             addresses = FixedAddresses.lan("192.168.1.5"),
@@ -119,7 +117,7 @@ class HostRegistrationTlsTest {
                 minStepMs = 50L,
                 jitterPercent = 0,
             ),
-        ).attach { states += it }
+        ).attach { states.record(it) }
 
         private val request = hostRequest(
             server = serverEntry(host = "127.0.0.1", port = port, pin = pin),
@@ -131,7 +129,7 @@ class HostRegistrationTlsTest {
         fun start() = registration.start(request)
         fun stop() = registration.stop()
         fun await(predicate: (HostRegistration.State) -> Boolean): HostRegistration.State =
-            awaitState(states, timeoutMs = 5_000L, predicate = predicate)
+            states.await(predicate, timeoutMs = 5_000L)
     }
 
     @Test
@@ -146,7 +144,7 @@ class HostRegistrationTlsTest {
                 assertTrue(refused.reason.contains("服务器给的是"))
                 Thread.sleep(150)
                 assertTrue("握手没通过就不该有 register", server.bodies.isEmpty())
-                assertTrue(harness.states.none { it is HostRegistration.State.Reconnecting })
+                assertTrue(harness.states.all.none { it is HostRegistration.State.Reconnecting })
             } finally {
                 harness.stop()
             }
@@ -189,9 +187,7 @@ class HostRegistrationTlsTest {
                 harness.await { it is HostRegistration.State.Reconnecting }
                 harness.await { state ->
                     state is HostRegistration.State.Online &&
-                        synchronized(harness.states) {
-                            harness.states.count { it is HostRegistration.State.Online }
-                        } >= 2
+                        harness.states.count { it is HostRegistration.State.Online } >= 2
                 }
                 assertTrue("断线后必须重新注册：${server.bodies.size}", server.bodies.size >= 2)
                 assertNotNull("第二次注册同样带配对码", server.bodies[1]["pair_code"])
