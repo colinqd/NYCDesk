@@ -1,7 +1,7 @@
 # NYCD-196 Android 连接日志：整页日志关不掉 + 删掉「展开」
 
 分支 `nycd196`，代码提交 `769a6f6adaff22dff9f7e3e67ea7a2050810987d`（父提交 `12d605bc`），
-报告提交 `03ebeb1f4a5d600a8a65fed36effbf172c2b4991`（本文件）。
+报告提交在它后面（`git log -1 nycd196` 就是分支 head）。
 所有构建在 worktree `C:\Users\DHL\.capy\worktrees\jam_01M9C3F7GHNRA977Y19B64XN8C\repo` 里跑，主工作区只读。
 
 ## 1. 一句话结论
@@ -154,7 +154,7 @@ text="00:51:50  连接阶段：正在连接信令服务器：10.0.0.11:7812…&#
   dup：`ratio=0.014395`，`cap=21603`，`headroom=871`，`tokens=20732/1440204`，`files=1002`，
   `input_digest=b3786ec16509`（与基线 `4a68cf852f87` 不可比 → 报 `stale`，**未刷新基线、未改阈值**；
   cap 比任务书里的 21589 高 14 是比例制跟着总 token 涨，`rules_guard changed=0`）。
-- 分支 + head：`nycd196`，代码提交 `769a6f6adaff22dff9f7e3e67ea7a2050810987d`，报告提交/分支 head `03ebeb1f4a5d600a8a65fed36effbf172c2b4991`
+- 分支 + head：`nycd196`，代码提交 `769a6f6adaff22dff9f7e3e67ea7a2050810987d`，分支 head 见 `git log -1 nycd196`
   （本地提交，未 push、未开 PR）。
 
 ## 5. 三问
