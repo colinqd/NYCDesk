@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "10600521e9fa51b5",
-          "value": 22551,
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "f9c2e3ce38c7f973",
+          "value": 22567,
+          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
         },
         "abs_headroom": {
-          "digest": "814bb6b8dc12188a",
-          "value": 423,
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "050a010ce24d0896",
+          "value": 439,
+          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-198 第二批合并后重签 dup 基线"
         },
         "files": {
-          "digest": "4f95c3cf2c7c5bb5",
-          "value": 1065,
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "0f0b82fae280ae9f",
+          "value": 1068,
+          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "990da74ed63782b7",
-          "value": "841d1446ac287eaacabd4f7833dafc6fa042c470e0db5ae35321f936f75ab3fa",
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "e4027038deb163ef",
+          "value": "a1455e45b52879a9ac6e0c7d8b0f0652c4df5f8383ad2bc541a85716cdfb3efc",
+          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "7e6743b469bb80d3",
-          "value": 1503403,
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "cc80ed0cd36933d6",
+          "value": 1504483,
+          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

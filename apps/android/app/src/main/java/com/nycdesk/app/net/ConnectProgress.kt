@@ -116,6 +116,20 @@ object ConnectProgress {
         "配对码",
     )
 
+    /**
+     * 失败时那一行：**路径写进句子里**。
+     *
+     * 为什么不能只写 `失败于：${stage.label}`：`connectStage` 是整页共用的一个字段，
+     * 上一次服务器模式留下的「连接信令服务器」会留在那儿 —— 于是直连失败会报「失败于：
+     * 连接信令服务器」，用户跑去查一台根本没参与的服务器（2026-12-09 实测撞到）。
+     */
+    fun failureStatus(stage: ConnectStage, direct: Boolean?): String = when {
+        direct == true -> "失败于：" + stage.label + "（直连）"
+        direct == false -> "失败于：" + stage.label + "（中继）"
+        stage == ConnectStage.SIGNALING -> "失败于：" + stage.label + "（服务器模式）"
+        else -> "失败于：" + stage.label
+    }
+
     /** 连接中那一行（有目标地址时带上，用户据此核对"连的是哪台"）。 */
     fun progress(stage: ConnectStage, target: String?): String {
         val where = target?.trim()?.takeIf { it.isNotEmpty() }

@@ -4028,6 +4028,11 @@ Status RunHost(const HostConfig& config) {
       wire.data = packet.data;
       wire.size = packet.size;
       wire.pts_us = packet.pts_us;
+      // ★ 关键帧位必须跟着帧走。2026-12-09 实测：漏掉这一行之后，摄像头每一片在线上都是
+      // 「delta」，而主控端的 KeyframeGate 只从 IDR 起解 —— 帧到得整整齐齐、装配计数一路涨
+      // （assembled_frames=1764），解码器却一个输出都不给，界面上是「已开、等待画面」，
+      // 日志里**没有一行错误**。这条字段是「能不能出画面」的唯一开关，不是可选的元数据。
+      wire.keyframe = packet.keyframe;
       const Status sent = media::SendMediaPacket(
           send_queue, transport::SendClass::Camera, protocol::MediaKind::Video, wire,
           packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
