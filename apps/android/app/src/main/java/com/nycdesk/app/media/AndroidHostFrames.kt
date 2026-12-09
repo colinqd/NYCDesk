@@ -16,9 +16,11 @@ import com.nycdesk.app.net.host.HostEngine
  * `MediaProjection`。这一层就是那一跳，接线方只需一行：`hostEngine.frames = AndroidHostFrames(this)`。
  *
  * 两条约束决定了这里的形状：
- *   * `getMediaProjection()` 必须在 `mediaProjection` 类型的前台服务已经起来之后调用
- *     （Android 14 起系统直接拒绝）。191 的 `HostService.start(...)` 在 `launch()` 之前就跑完了，
- *     所以这里只需要「拿不到就返回 null」这一种失败处理。
+ *   * `getMediaProjection()` 必须在 `mediaProjection` 类型的前台服务**真的进入前台**之后调用
+ *     （Android 14 起系统直接拒绝）。`HostService.start(...)` 只是发出 start 请求，服务是在
+ *     另一条线程上 `startForeground` 的；在 `create()` 里立刻取会在模拟机上拿到 null
+ *     （表现就是「已连接、零帧、随后断开」）。所以这里只传一个**惰性**供应函数，
+ *     真正取 projection 的时机是会话建立后的 `FrameSource.start()`。
  *   * [needsUserConsent] 恒为 true：授权只在本进程本次会话内有效（规格 §3），撤销之后同一个
  *     `MediaProjection` 永久失效，复用只会再黑一次。每次开会话重新问一次是唯一不会骗人的选择。
  *
@@ -37,8 +39,11 @@ class AndroidHostFrames(
 
     override fun create(projectionData: Intent?): FrameSource {
         // 191 的 onProjectionResult 只在 RESULT_OK 且 data 非空时保存 data，所以到这里非空即已授权。
+        // 每次调用都重新问一次系统：第一次可能因为前台服务尚未就绪而拿不到，等真正要开采集时
+        // 再问就能拿到。`getMediaProjection` 对同一个 Intent 是幂等的。
         val data = projectionData ?: return AndroidFrameSource(context) { null }
-        val projection = runCatching { obtainProjection(data) }.getOrNull()
-        return AndroidFrameSource(context) { projection }
+        return AndroidFrameSource(context) {
+            runCatching { obtainProjection(data) }.getOrNull()
+        }
     }
 }

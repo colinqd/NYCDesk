@@ -257,6 +257,10 @@ class HostSession(
             totalDropped.addAndGet(queue.dropped)
             runCatching { frames.stop() }
             input.releaseAll()
+            android.util.Log.w(
+                "nycdesk",
+                if (connected) "host.session.closed reason=$reason" else "host.session.rejected reason=$reason",
+            )
             if (connected) listener.onClientClosed(reason) else listener.onClientRejected(reason)
         }
     }

@@ -122,7 +122,10 @@ class KeystoreIdentityProvider(
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec(CURVE))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // 与 net/host/AndroidHostIdentityStore 同一原因：TLS 1.3 的 CertificateVerify 走
+            // 裸 ECDSA，只允许 SHA256 会在握手时抛 INCOMPATIBLE_DIGEST。这张身份目前只做展示/
+            // deviceId，但将来若拿去做客户端证书，不能让同一个坑再出现一次。
+            .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
             // 身份密钥不是"每次用都要用户在场"的东西：被控端无人值守，要求认证会让主控端
             // 每次连接都要指纹，而它保护的是「这台设备是谁」，不是「谁在操作它」。
             .setUserAuthenticationRequired(false)

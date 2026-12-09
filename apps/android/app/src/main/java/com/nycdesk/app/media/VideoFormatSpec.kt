@@ -48,9 +48,9 @@ data class VideoFormatSpec(
         MediaFormat.KEY_I_FRAME_INTERVAL to keyframeIntervalSec,
         MediaFormat.KEY_BITRATE_MODE to bitrateMode,
         MediaFormat.KEY_PROFILE to profile,
-        // 让编码器自己在 IDR 前带 SPS/PPS（API 27 起的提示键，老系统会忽略）。
-        // 它只是**附加**保证：真正的保证在 AnnexB.ensureParameterSets（厂商实现的这个提示并不可靠）。
-        MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES to 1,
+        // 不传 KEY_PREPEND_HEADER_TO_SYNC_FRAMES：它只是「提示」，但 c2.android.avc.encoder
+        // 在 configure 阶段就把它判成 BAD_VALUE（模拟机实测，2026-12-09），整条采集起不来。
+        // 参数集由 AnnexB.ensureParameterSets 在每帧上补齐，不依赖这个键。
     )
 }
 

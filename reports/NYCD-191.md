@@ -208,8 +208,8 @@ sequenceDiagram
 
 ## 测试与证据
 
-`./gradlew :app:testDebugUnitTest --rerun-tasks`（最终 head `b39cba80`，连跑两次）：
-**1328 / 0 / 3**，两次退出码都是 0（日志 `~/.capy/work/nycd191/final-{1,2}.log`，`FAILED` 计数 0）。
+`./gradlew :app:testDebugUnitTest --rerun-tasks`（最终 head `410c6128`，连跑两次）：
+**1328 / 0 / 3**，两次退出码都是 0（日志 `~/.capy/work/nycd191/emu-{1,2}.log`，`FAILED` 计数 0）。
 `1222` 是合并 192 后的数；本批并入 193 的用例并新增能力位/输入拒绝用例后为 1328。
 
 新增用例覆盖：
@@ -236,6 +236,66 @@ sequenceDiagram
 上一批在 `cc761abc` 上实测 `runall.py` 10/10、`--selftest` 44/44、`gen.py --check`
 `12 file(s) up to date (schema_rev=25, messages=55, errors=34)`；本批只改 Android 源码/资源/测试，
 未动协议生成物。
+
+## 模拟机实测（2026-12-09，AVD `nycdesk-test` android-34 / emulator-5556）
+
+本轮是 Captain 在模拟机上真跑后交回的缺陷；修复后在同一台模拟机上验到端到端。
+
+### A. TLS 握手：Keystore 摘要不兼容（阻塞级）
+
+**根因**：`AndroidHostIdentityStore.generate` 只允许 `DIGEST_SHA256`。TLS 1.3 的
+CertificateVerify 由 Conscrypt 走**裸 ECDSA**（`NONEwithECDSA`），Keystore 直接抛
+`KeyStoreException: Incompatible digest (INCOMPATIBLE_DIGEST)`，握手在建连处断。
+**修法**：key 改为 `setDigests(DIGEST_NONE, DIGEST_SHA256)`；旧 key 的探针增加一次
+`NONEwithECDSA` 签名，签不过就删掉重生成（否则重装后仍复用坏 key）。
+`crypto/DeviceIdentity.kt` 同一写法一并改（当前只做展示/deviceId，但将来做客户端证书会撞同一堵墙）。
+
+**模拟机证据（原始输出）**：
+
+```
+session_tls=1.3 role=client peer=127.0.0.1:17812 peer_pin=19f79da7d7aeaea060e0387e2104787cc033963ceaa288c51d7a3f9f6f0a57e1
+srp_ok method=srp6a group=rfc5054-2048 role=client
+video_rx frames=30 bytes=1060698 fps=17.7 keyframes=1 dropped=0 ... reconnects=0 frame_gap_p50_ms=46 frame_gap_p95_ms=91
+```
+
+BMP：`C:/Users/DHL/.capy/work/nycd191/video.bmp`，886x1920，6,804,534 字节；
+逐像素检查 1,701,120 个像素**全部非黑**（`sum(rgb)>24`），808 种颜色，中心像素 `(239,239,243)`。
+不是黑帧、不是占位图。
+
+同轮还修掉两个 JVM 单测照不到、模拟机必现的问题：
+
+1. `AndroidHostFrames.create()` 在调用时立刻 `getMediaProjection`，而 `HostService.start()`
+   只是发出请求、`startForeground` 在另一条线程上；取早了就是 null。改成惰性供应函数，
+   等 `FrameSource.start()`（会话建立后）再取。
+2. `VideoFormatSpec` 传了 `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`，模拟机的
+   `c2.android.avc.encoder` 在 `configure` 阶段判 `BAD_VALUE`（logcat：
+   `Failed to set KEY_PREPEND_HEADER_TO_SYNC_FRAMES` / `configure failed err 0xffffffea`），
+   采集整条起不来。该键只是提示，参数集本来由 `AnnexB.ensureParameterSets` 补齐，已删除；
+   用例改成断言「不再传这个提示」。
+
+**已知限制（如实记）**：一张 MediaProjection 授权只能服务一条会话。客户端断开后被控端仍停在
+「等待连接」，第二条连接会因系统拒绝复用同一个 projection 而失败，必须点「断开被控」再
+「允许被控」重新授权。这是 Android 14 的约束，不是连接失败后自动重试能绕过的；是否要在
+会话结束时自动回 IDLE 由下一批决定。
+
+### B. 被控状态没进顶栏/标题徽标/底部状态栏
+
+**根因**：`hostEngine.onChanged` 只调 `renderControlled()`（页面正文），而顶栏徽标、
+`controlledBadge`、底部 `statusText/statusLeft` 都在 `renderStatus()` 里，且只认主控会话的
+`lifecycle.phase`。所以状态机到了 WAITING，这三处仍显示「未开启」。
+
+**修法**：`renderStatus()` 在 `currentPage == CONTROLLED` 时直接取 `hostBadgeState()`
+（WAITING→等待连接 / CONTROLLING→被控中 / STOPPING→正在断开 / CONSENT→等授权 / IDLE→未开启），
+四处用同一个 `(label, tone)`；`onChanged` 同时刷新 `renderControlled()` 与 `renderStatus()`。
+
+**前后对比（同一页的 uiautomator 文本，按出现顺序）**：
+
+```
+断开时 before.xml： 11 未开启 | 19 未开启 | 63 未开启 | 64 被控：未开启
+等待时 after.xml ： 11 等待连接 | 19 等待连接 | 63 等待连接 | 64 被控：等待连接
+```
+
+（11 = 顶栏右侧徽标；19 = 「被控端」标题右侧徽标；63 = 底部左侧；64 = 底部中间。）
 
 ## 真机三步验法（用户自己点，DEFERRED）
 
@@ -292,12 +352,13 @@ hostRegistration.start(
 ## 分支 + head sha + 测试数字
 
 - 分支：`feat/android-host-session`
-- head：`b39cba80`（`feat(android): 接上 NYCD-193 输入注入与信令注册`；其上 `8c3617d6` 合并 193、
-  `0ec08a0b` 接 192、`ffec5477` 合并 main、`ff46b4b9` 竞态修复；报告提交会在此之后再一个 commit）
+- head：`410c6128`（模拟机修复；其上 `714b40d9` 报告、`b39cba80` 接 193、`8c3617d6` 合并 193、
+  `0ec08a0b` 接 192、`ffec5477` 合并 main、`ff46b4b9` 竞态修复）
 - Android 单测（同一 head，连跑两次）：**1328 / 0 / 3**、**1328 / 0 / 3**，两次 `exit=0`
+  （`~/.capy/work/nycd191/emu-{1,2}.log`）
 - APK（debug，本 head 构建）：`C:/Users/DHL/.capy/work/nycd191/app-debug.apk`
-  sha256 `aaeb4b974da26b92b6203ed8d8fa045d7e5ca7fb26dfc62a4f78501ee31ec445`
-  （前 16 位 `aaeb4b974da26b92`），**1,811,141 字节**，`versionName 0.4.1 / versionCode 401`。
+  sha256 `2e0670d6d2188ac7cd2ce43262c62e5db77803660e61dc0ae6945de425b06e99`
+  （前 16 位 `2e0670d6d2188ac`），**1,876,711 字节**，`versionName 0.4.1 / versionCode 401`。
   重建：`git checkout feat/android-host-session` 后 `./gradlew :app:assembleDebug`。
 - 门禁：10/10；selftest 44/44；`gen.py --check` 12 文件 up to date
 - 合并：`a4486703`（main 956f5cab；日志页/日志盒一律保留 main 版本）
