@@ -17,6 +17,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
@@ -621,6 +622,20 @@ Status RunHost(const HostConfig& config) {
     return Status::InvalidArgument;
   }
 
+  // 规范化后口令的短指纹：只有它能跨端对照（主控端打同一口径的
+  // `srp_code canonical_len=… sha8=…`），又不把口令本身写进日志。
+  // 出现 AUTH_FAILED 时第一件事就是对这两个 sha8：不相等 = 规范化没统一，
+  // 相等 = 对端真给了别的码（2026-12-09 NYCD-201 的模拟机取证就是靠这一行定性的）。
+  if (auth_srp) {
+    const std::string canonical = NormalizePairCode(config.require_code);
+    const crypto::Sha256Digest digest =
+        crypto::Sha256(MakeSpan(reinterpret_cast<const std::uint8_t*>(canonical.data()),
+                                canonical.size()));
+    std::printf("srp_require_code canonical_len=%zu sha8=%02x%02x%02x%02x\n",
+                canonical.size(),
+                digest[0], digest[1], digest[2], digest[3]);
+    std::fflush(stdout);
+  }
   Listener* listener = nullptr;
   std::unique_ptr<Listener> owned_listener;
   Status status = Status::Ok;
@@ -1905,6 +1920,12 @@ Status RunHost(const HostConfig& config) {
         std::fflush(stdout);
       }
       last_tx_us = clock.NowUs();
+      // 光标打戳用**真的发出去过的那一帧**的 pts（不是最新采集的那一帧）。客户端按
+      // `cursor.pts <= 已上屏帧的 pts` 决定画不画（§3.5 的时间对齐），而我们采集到的帧
+      // 可能因为静态画面/限流根本没发出去：拿它的 pts 打戳，指针就会永远等在「那一帧」
+      // 上，画面越静、指针越不动（2026-12-09 模拟机现场：cursor_rx 每秒 22 条、delta 有值，
+      // 屏幕上的箭头却钉在第一次落地的位置上一动不动）。
+      cursor_last_pts_us = packet.pts_us;
       ++video_tx_frames;
       video_tx_bytes += packet.size;
       frame_wire_bytes += packet.size;
@@ -3088,8 +3109,9 @@ Status RunHost(const HostConfig& config) {
     }
     const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint64_t pts_us = video_frame_index * frame_interval_us;
-    // 光标采样用这一帧的时间戳打戳（见 cursor_last_pts_us 的声明处）。
-    cursor_last_pts_us = pts_us;
+    // 这里**不**给光标打戳：这一帧还没发出去（限流/静态跳过都可能让它留在本地），
+    // 用它的 pts 打戳会让主控端把光标一直等在一帧永远不会上屏的画面上。
+    // 打戳在 drain_encoded 里「真的发出去」之后做（见 cursor_last_pts_us 的声明处）。
     cursor_frame_width = width;
     cursor_frame_height = height;
     ++video_submitted;
@@ -4491,14 +4513,23 @@ Status RunHost(const HostConfig& config) {
       if (target == nullptr && capture_display_id == 0 && !host_displays.empty()) {
         target = &host_displays.front();
       }
+      // 没有采集（`--echo-only --stimulus-bmp`）时没有屏表，但**帧尺寸就是那块桌面**：
+      // 归一坐标相对整帧，合成源必须知道它多大才算得出像素。少了这一步的表现是
+      // `cursor_tx rows=0`（2026-12-09 模拟机取证就卡在这里：通道开着、一行都没发）。
       // 合成源需要知道目标屏的尺寸才能把归一坐标换算成像素（真实来源直接读 OS 坐标）。
       if (auto* synthetic = dynamic_cast<SyntheticCursorSource*>(config.cursor_source)) {
         if (target != nullptr) {
           synthetic->SetDisplay(target->x, target->y, target->width, target->height);
+        } else if (cursor_frame_width > 0 && cursor_frame_height > 0) {
+          synthetic->SetDisplay(0, 0, cursor_frame_width, cursor_frame_height);
         }
       }
       CursorFrameGeometry geometry{};
       geometry.display_id = capture_display_id;
+      if (target == nullptr && cursor_frame_width > 0 && cursor_frame_height > 0) {
+        geometry.display_width = cursor_frame_width;
+        geometry.display_height = cursor_frame_height;
+      }
       if (target != nullptr) {
         geometry.display_x = target->x;
         geometry.display_y = target->y;

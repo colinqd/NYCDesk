@@ -196,7 +196,7 @@ import com.nycdesk.app.view.SessionDock
 import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
 import com.nycdesk.app.view.CropPolicy
-import com.nycdesk.app.view.CursorChannel
+import com.nycdesk.app.net.CursorChannel
 import com.nycdesk.app.view.CursorOverlayView
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.LocalAddresses
@@ -5636,7 +5636,9 @@ class MainActivity : Activity() {
                             onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
                             onError = { e ->
                                 val detail = e.message ?: e.javaClass.simpleName
-                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail")
+                                // 带上异常本体：读循环一死会话就哑了，而这里原先只留类名与 message，
+                                // 栈和出错位置全丢 —— 一条格式串写错就会让现场只剩「died: xxx: yyy」。
+                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail", e)
                                 runOnUiThread { if (connected) applyEffects(lifecycle.sessionDied(detail)) }
                             },
                         )
@@ -6939,7 +6941,7 @@ class MainActivity : Activity() {
                         // 文案按原因分开（SessionDropNotice）：宿主单会话是真的，但「配对码只能用
                         // 一次」只对服务器随机码成立，自设配对码长期有效、断开重连不需要换码。
                         val detail = e.message ?: e.javaClass.simpleName
-                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail")
+                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail", e)
                         runOnUiThread {
                             if (connected) applyEffects(lifecycle.sessionDied(detail))
                         }
@@ -7427,12 +7429,19 @@ class MainActivity : Activity() {
         val sess = session
         Log.i(
             TAG,
-            "cursor_rx rows/s=%.1f rows=%d total=%d.%d shapes=%d cached=%d req=%d delta=%d at=%d,%d " +
-                "stale=%d baked=%d video_fps=%d".format(
+            // 格式串必须**一个**字面量、占位符个数与实参一一对得上：`"a" + "b".format(...)` 里的
+            // `.format` 只作用于 "b"，实参却从第一个开始对位 —— 少一个 `%d`/多一个实参，都会让某个
+            // `%d` 吃到一个 Double，抛 IllegalFormatConversionException 把整条会话读循环打死
+            // （2026-12-09 模拟机现场：`died: ... d != java.lang.Double`，画面还在动、消息全停）。
+            // pts/presented 一并打：光标要落在 `pts <= 已上屏帧的 pts` 之后，这两个数对不上就会
+            // 一直不落地（画面静止时尤其明显）。
+            ("cursor_rx rows/s=%.1f rows=%d total=%d.%d cached=%d req=%d delta=%d at=%d,%d " +
+                "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d").format(
                     stats.rowsPerSecond, stats.rows, sess?.cursorRows ?: 0L, sess?.cursorShapes ?: 0L,
                     stats.shapesCached, stats.shapeRequests, stats.lastDeltaNorm,
                     stats.lastXNorm, stats.lastYNorm, stats.droppedStale,
                     if (stats.cursorBaked) 1 else 0, infoRate.fps(),
+                    stats.lastPtsUs, stats.presentedPtsUs,
                 ),
         )
     }

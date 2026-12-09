@@ -146,7 +146,11 @@ void CursorChannelSender::Flush(const State& state) {
   cursor.x_norm = state.x_norm;
   cursor.y_norm = state.y_norm;
   cursor.shape_id = state.shape_id;
-  cursor.pts_us = geometry_.video_pts_us;
+  // 打戳要**按客户端看得到的粒度**截断到毫秒：帧头里的 pts 是毫秒（SendEncodedFrame
+  // 传的是 pts_us/1000），主控端上屏后报回来的自然是 333000 us 而不是 333333 us。
+  // 拿未截断的 333333 去比 "pts <= 已上屏帧的 pts" 永远差 333 us，指针就卡在第一帧上
+  // （2026-12-09 模拟机现场：宿主 36 条 cursor、App 只落地 1 条，pts=0 presented=333000）。
+  cursor.pts_us = geometry_.video_pts_us / 1000ull * 1000ull;
   cursor.transform_version = state.transform_version;
   cursor.display_id = state.display_id;
   const Status sent = session_.SendCursor(cursor);

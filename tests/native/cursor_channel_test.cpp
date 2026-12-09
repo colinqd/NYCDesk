@@ -24,6 +24,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/session/cursor_channel.hpp"
+#include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/peer_session.hpp"
 
 namespace {
@@ -411,4 +412,53 @@ TEST(cursor_sender_reports_an_invisible_cursor_once) {
   sender.Poll(absent);
   CHECK(DrainRows(*harness.client_channel, *session).empty());
   CHECK_EQ(sender.stats().read_failures, static_cast<std::uint64_t>(1));
+}
+
+TEST(cursor_client_unbakes_on_the_first_cursor_row) {
+  // 收侧的初始态是「烘焙」（没收到 START 就按最安全的假设：画面里可能已经有指针）。
+  // 但**收到一条 cursor 就说明对端正在跑通道** —— 被控端只在 SetCursorBaking(false)
+  // 成功之后才激活（host_runner 的 activate_cursor_channel），激活才会发 cursor。
+  // 停在 baked 上不解除，本地合成光标永远不画，而日志里一切正常（2026-12-09 模拟机现场：
+  // cursor_rx rows=1 applied=1 baked=1 enabled=0，屏幕上一颗指针都没有）。
+  session::CursorClient client;
+  const media::CursorShape arrow = ArrowShape(0x20);
+  protocol::CursorShape wire{};
+  wire.shape_id = CursorShapeHash(arrow);
+  wire.width = static_cast<std::uint16_t>(arrow.width);
+  wire.height = static_cast<std::uint16_t>(arrow.height);
+  wire.pixels = arrow.color;
+  client.OnShape(wire);
+  client.OnFramePresented(1000);
+
+  session::CursorClient::View view;
+  CHECK(!client.Snapshot(&view, nullptr));  // 一条 cursor 都还没收到：不该画
+  CHECK(client.stats().cursor_baked);
+  CHECK(!client.stats().enabled);
+
+  protocol::Cursor row{};
+  row.seq = 1;
+  row.visible = true;
+  row.x_norm = 5000;
+  row.y_norm = 5000;
+  row.shape_id = wire.shape_id;
+  row.pts_us = 900;
+  client.OnCursor(row);
+
+  CHECK(!client.stats().cursor_baked);
+  CHECK(client.stats().enabled);
+  std::vector<std::uint8_t> pixels;
+  CHECK(client.Snapshot(&view, &pixels));
+  CHECK(view.enabled);
+  CHECK(view.visible);
+  CHECK_EQ(view.x_norm, static_cast<std::uint32_t>(5000));
+
+  // 之后又来一条过期的 START（baked=true）：下一次 cursor 必须重新解除烘焙，
+  // 不能因为一条过时的 START 把本地光标永久关掉。
+  client.SetCursorBaked(true);
+  CHECK(!client.stats().enabled);
+  protocol::Cursor next = row;
+  next.seq = 2;
+  next.x_norm = 6000;
+  client.OnCursor(next);
+  CHECK(client.stats().enabled);
 }

@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
 
+import com.nycdesk.app.net.CursorChannel
+
 /**
  * 本地合成本地光标的那一层（盖在视频面上，不吃触摸）。
  *

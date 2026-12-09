@@ -24,6 +24,16 @@ void CursorClient::OnCursor(const protocol::Cursor& cursor) {
     ++stats_.rows_stale;
     return;
   }
+  // 收到一条 cursor = 对端正在跑通道，而通道只在对端**停止烘焙之后**才激活
+  // （host_runner 的 activate_cursor_channel 先 SetCursorBaking(false)，失败就放弃通道）。
+  // 所以这一刻必须解除烘焙。少了它，客户端会停留在初始的 baked=true 上：activation 那条
+  // session.start 一旦错过（回调注册晚于 START 到达，或对端只发那一条），本地合成光标就
+  // 永远不画，而日志看起来一切正常（2026-12-09 模拟机现场：rows=1 applied=1 baked=1
+  // enabled=0，屏幕上一颗指针都没有）。
+  if (cursor_baked_) {
+    cursor_baked_ = false;
+    ++revision_;
+  }
   has_seq_ = true;
   last_seq_ = cursor.seq;
   stats_.last_pts_us = cursor.pts_us;

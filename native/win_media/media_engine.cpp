@@ -621,10 +621,7 @@ class SwitchableCapture final : public CaptureBackend {
   // 光标烘焙开关跟着**当前**后端走（与 SetFrameGeometry 同一条理由）。没有活动后端时
   // 如实 NotSupported：这时候"关掉了烘焙"是一个没有对象可谈的承诺。
   Status SetCursorBaking(bool enabled) override {
-    if (active_ == nullptr) {
-      return Status::NotSupported;
-    }
-    return active_->SetCursorBaking(enabled);
+    return active_ != nullptr ? active_->SetCursorBaking(enabled) : Status::NotSupported;
   }
 
   bool cursor_baked() const override { return active_ != nullptr && active_->cursor_baked(); }

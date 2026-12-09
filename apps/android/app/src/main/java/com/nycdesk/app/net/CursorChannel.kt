@@ -1,10 +1,16 @@
-package com.nycdesk.app.view
+package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.CursorMsg
+import com.nycdesk.app.view.LetterboxFit
 import kotlin.math.abs
 
 /**
  * 主控端的光标通道状态机（纯 Kotlin，零 `android.*` 依赖，JVM 单测直跑）。
+ *
+ * 为什么它住 `net/` 而不是 `view/`：这里是**协议接收侧**的状态机（seq 丢旧、pts 对齐、
+ * 形状 LRU 与重发请求、烘焙开关、读数），与 [SessionClient] 的回包解析同一层；`view/` 只留
+ * 绘制（[com.nycdesk.app.view.RemoteViewport] 与覆盖层）。平台层 LOC 预算也不是原因，
+ * 归宿是原因：`net/ViewportAck.kt` 早就按同一条规则 import `view.SourceRect`，方向不新。
  *
  * 它回答四个问题，每一个都对应一条**肉眼可见**的错误：
  *   1. **什么时候画哪一条 cursor**：按 `pts_us` 对齐到正在显示的那一帧（§3.5）。画早了 =
@@ -49,6 +55,9 @@ class CursorChannel(
         val lastYNorm: Int,
         /** 与上一条相比的归一化位移（0..10000 空间）：验收用它证明「真的在动」。 */
         val lastDeltaNorm: Int,
+        /** 最后一条落地的 cursor 的 pts 与那一刻已上屏帧的 pts：对不上就永远不落地。 */
+        val lastPtsUs: Long,
+        val presentedPtsUs: Long,
     )
 
     /**
@@ -65,6 +74,8 @@ class CursorChannel(
             }
             lastSeq = cursor.seq
             ++rowsReceived
+            // 来了 cursor = 对端在跑通道 = 它已经不烘焙了（见 cursorBaked 的注释）。
+            if (cursorBaked) cursorBaked = false
             pending = cursor
             if (cursor.shapeId != 0L && !cache.containsKey(cursor.shapeId)) {
                 // 同一张形状在途时不重复请求：60 Hz 的光标每秒来 60 条，每条都发就是把上行打满，
@@ -145,10 +156,16 @@ class CursorChannel(
     }
 
     /**
-     * 被控端在 `session.start.cursor_baked` 里报的真值。
+     * 被控端在 `session.start.cursor_baked` 里报的真值，外加一条更强的证据：[onCursor]。
      *
      * 为什么它是硬开关而不是尽力而为：true = 画面里**已经有**一个指针，本地再画一个就是两个
      * （§3.7 判据直接判失败）；false = 画面里没有指针，本地不画就是"一个都没有"。
+     *
+     * 为什么收到 cursor 就置 false：通道只在对端**停止烘焙之后**才激活（被控端先
+     * SetCursorBaking(false)，失败就放弃通道并继续烘焙），所以「来了 cursor」本身就证明
+     * 画面里没有指针。只信 START 的话，那条 START 一旦错过（老路径、回调注册晚于到达），
+     * 就会永远停在 baked=true 上：一条都不画，而日志全是正常的（2026-12-09 模拟机现场
+     * `rows=1 applied=1 baked=1 enabled=0`，屏幕上一颗指针都没有）。
      */
     var cursorBaked: Boolean = true
         private set
@@ -237,6 +254,8 @@ class CursorChannel(
                 lastXNorm = lastXNorm,
                 lastYNorm = lastYNorm,
                 lastDeltaNorm = lastDeltaNorm,
+                lastPtsUs = lastPtsUs,
+                presentedPtsUs = presented,
             )
             if (rollWindow) {
                 windowStartMs = now
@@ -267,6 +286,7 @@ class CursorChannel(
     private var lastXNorm: Int = 0
     private var lastYNorm: Int = 0
     private var lastDeltaNorm: Int = 0
+    private var lastPtsUs: Long = 0L
     private var lastLeft: Float? = null
     private var lastTop: Float? = null
 
@@ -281,6 +301,7 @@ class CursorChannel(
         }
         shown = cursor
         pending = null
+        lastPtsUs = cursor.ptsUs
         if (lastXNorm != cursor.xNorm || lastYNorm != cursor.yNorm) {
             lastDeltaNorm = abs(cursor.xNorm - lastXNorm) + abs(cursor.yNorm - lastYNorm)
             lastXNorm = cursor.xNorm

@@ -120,8 +120,7 @@ Status GdiCapture::RecreateSurface(std::uint32_t width, std::uint32_t height) {
 
 Status GdiCapture::SetCursorBaking(bool enabled) {
   // 与 DXGI 同一条：BitBlt 的结果里本来就没有指针，合成在本层，开关即时生效。
-  cursor_baked_ = enabled;
-  return Status::Ok;
+  return cursor_baked_ = enabled, Status::Ok;
 }
 
 Status GdiCapture::SetFrameGeometry(const FrameGeometry& geometry) {

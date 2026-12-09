@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.net.CursorChannel
+
 import com.nycdesk.app.protocol.CursorMsg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +22,8 @@ import kotlin.math.abs
  *   * 节流/对齐 —— 去掉 `pts>presented` 的判断，第一条 cursor 会立刻落地（帧还没到）；
  *   * LRU —— 把缓存容量调到 1，淘汰后必须发请求的那条断言会红；
  *   * 几何 —— 把 source 范围判断删掉，裁剪帧外的那条会用非空落点红；
- *   * baked —— 把 `cursorBaked` 当软开关，烘焙时仍会给出落点。
+ *   * baked —— 把 `cursorBaked` 当软开关，烘焙时仍会给出落点；
+ *   * 解除烘焙 —— 删掉 `onCursor` 里那句 `cursorBaked = false`，"来了 cursor 就画"直接红。
  */
 class CursorChannelTest {
 
@@ -127,19 +130,42 @@ class CursorChannelTest {
     }
 
     @Test
-    fun `烘焙时不画，收到 cursor_baked=false 才画`() {
+    fun `一条 cursor 都没来时按烘焙处理，来了之后立刻画`() {
+        val channel = channel()
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        // 默认 baked = true（没收到 START 的老被控端）：画面里可能已经有指针，本地不许先画。
+        assertTrue(channel.cursorBaked)
+        assertFalse(channel.enabled)
+        assertNull(channel.placement())
+
+        channel.onFramePresented(100L)
+        channel.onCursor(cursor(1L, 5000, 5000, pts = 10L), 100L)
+        // 来了 cursor = 对端在跑通道 = 它已经停止烘焙（被控端只在 SetCursorBaking(false)
+        // 成功之后才激活）。此时还不画就永远不会画了 —— 2026-12-09 模拟机现场就是这样：
+        // 一条 cursor 都没少收，屏幕上一颗指针都没有。
+        assertFalse(channel.cursorBaked)
+        assertTrue(channel.enabled)
+        assertNotNull(channel.placement())
+    }
+
+    @Test
+    fun `显式烘焙仍然优先于本地合成，下一行 cursor 再解除`() {
         val channel = channel()
         channel.onShape(shape(1L))
         channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
         channel.onFramePresented(100L)
         channel.onCursor(cursor(1L, 5000, 5000, pts = 10L), 100L)
-        // 默认 baked = true（没收到 START 的老被控端）：画面里已经有指针，本地不许再画。
+        assertNotNull(channel.placement())
+
+        // 一条真的 baked=true 的 START（对端把指针画回帧里）：本地立刻停手，不许两个指针。
+        channel.setCursorBaked(true)
         assertNull(channel.placement())
         assertFalse(channel.enabled)
 
-        channel.setCursorBaked(false)
-        assertNotNull(channel.placement())
+        channel.onCursor(cursor(2L, 6000, 5000, pts = 20L), 100L)
         assertTrue(channel.enabled)
+        assertNotNull(channel.placement())
     }
 
     @Test

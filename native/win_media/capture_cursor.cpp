@@ -93,11 +93,7 @@ bool WinCursorSource::ReadCursor(CursorSample* out) {
     // 指针未显示 / 读不到形状：**不填假样本**（假样本会把主控端的指针画到左上角）。
     return false;
   }
-  *out = CursorSample{};
-  out->visible = true;
-  out->screen_x = state.screen_x;
-  out->screen_y = state.screen_y;
-  out->shape = std::move(state.shape);
+  *out = CursorSample{true, state.screen_x, state.screen_y, std::move(state.shape)};
   return true;
 }
 
