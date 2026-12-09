@@ -1903,13 +1903,16 @@ class MainActivity : Activity() {
 
         // 断开即失效：下一次「允许被控」必须是**新**配对码，否则旧码在用户以为已断开之后
         // 仍然能开门（这是"授权只在本机、本进程生命周期内有效"的执行点）。
-        if (renderedHostState != null &&
-            renderedHostState != HostUiController.State.IDLE &&
+        // 先记下新状态再改文本框：setText 会同步触发 afterTextChanged → renderControlled，
+        // 如果状态还没落账，这个分支会在重入时再次成立，一直递归到 StackOverflow（模拟机实测）。
+        val previousState = renderedHostState
+        renderedHostState = snapshot.state
+        if (previousState != null &&
+            previousState != HostUiController.State.IDLE &&
             snapshot.state == HostUiController.State.IDLE
         ) {
             controlledPairCodeInput.setText(HostPairCode.generate())
         }
-        renderedHostState = snapshot.state
 
         val locked = snapshot.state != HostUiController.State.IDLE
         controlledPortInput.isEnabled = !locked

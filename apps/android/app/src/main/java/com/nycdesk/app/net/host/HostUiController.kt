@@ -139,11 +139,20 @@ class HostUiController {
         return true
     }
 
-    /** 对端断开：回到等待（授权仍在，用户可以再连一次）。 */
+    /**
+     * 会话结束（对端 Bye / 断开 / 采集出错）：**直接回 IDLE**，不留在「等待连接」。
+     *
+     * 为什么不能回 WAITING：一张 MediaProjection 授权只能服务一条会话，端口虽然还开着，
+     * 下一次连接必然被系统拒绝复用同一个 projection。写「等待连接」就是在骗人。回 IDLE 同时
+     * 清掉端口与配对码，用户再点「允许被控」会重新走一次屏幕录制授权（[beginConsent] 的入口）。
+     */
     fun clientClosed(reason: String): Boolean {
         if (state != State.CONTROLLING) return false
-        state = State.WAITING
+        state = State.IDLE
+        listeningPort = null
+        activePairCode = null
         clientLabel = null
+        failure = null
         detail = reason
         return true
     }
@@ -238,7 +247,9 @@ object HostTexts {
 
     fun status(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
         HostUiController.State.IDLE ->
-            snapshot.failure ?: "未开启被控"
+            // detail 是「上一场会话为什么结束」：回 IDLE 之后仍要能读到，否则用户只看到
+            // 「未开启」而不知道刚才发生了什么、下一步该点哪里。
+            snapshot.failure ?: snapshot.detail ?: "未开启被控"
         HostUiController.State.CONSENT -> "等待系统授权（屏幕录制）…"
         HostUiController.State.WAITING ->
             if (snapshot.listeningPort == null) {
