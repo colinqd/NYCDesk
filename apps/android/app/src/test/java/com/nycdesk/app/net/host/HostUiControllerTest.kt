@@ -45,10 +45,7 @@ class HostUiControllerTest {
         assertEquals(HostUiController.State.CONTROLLING, fresh.state)
         assertEquals("Pixel 8（Android）", fresh.snapshot().clientLabel)
 
-        assertTrue(fresh.clientClosed("对端断开了会话"))
-        assertEquals(HostUiController.State.WAITING, fresh.state)
-        assertEquals("对端断开了会话", fresh.snapshot().detail)
-
+        // 用户主动断开走 STOPPING → IDLE 那一支；对端结束走下面的专用用例。
         assertTrue(fresh.stopRequested())
         assertEquals(HostUiController.State.STOPPING, fresh.state)
 
@@ -56,6 +53,32 @@ class HostUiControllerTest {
         assertEquals(HostUiController.State.IDLE, fresh.state)
         assertNull(fresh.snapshot().listeningPort)
         assertNull(fresh.snapshot().activePairCode)
+    }
+
+    /**
+     * 会话结束必须回 IDLE，不能留在 WAITING：一张 MediaProjection 授权只能服务一条会话，
+     * 端口还开着但下一次连接必然被系统拒绝复用。回 IDLE 之后「允许被控」要重新走授权。
+     */
+    @Test
+    fun `会话结束后回 IDLE，下一次允许重新走屏幕录制授权`() {
+        val controller = HostUiController()
+        assertTrue(controller.beginStart("ABCD2345"))
+        assertTrue(controller.listening(7812))
+        assertTrue(controller.clientConnected("Pixel 8（Android）"))
+
+        val ended = "会话已结束：对端断开了会话。要再次被控请重新点「允许被控」（会重新请求屏幕录制授权）。"
+        assertTrue(controller.clientClosed(ended))
+        assertEquals(HostUiController.State.IDLE, controller.state)
+        assertNull("端口必须回到未知：它已经关了", controller.snapshot().listeningPort)
+        assertNull("旧配对码必须作废", controller.snapshot().activePairCode)
+        assertEquals(ended, controller.snapshot().detail)
+        assertTrue(
+            "IDLE 也要能读到会话结束原因，不能只剩一句未开启",
+            HostTexts.status(controller.snapshot()).contains("重新点「允许被控」"),
+        )
+
+        assertTrue("再次允许必须重新走系统授权", controller.beginConsent())
+        assertEquals(HostUiController.State.CONSENT, controller.state)
     }
 
     @Test

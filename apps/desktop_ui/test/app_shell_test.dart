@@ -150,8 +150,8 @@ void main() {
     expectKey('statusVersion');
     expect(find.text('未连接'), findsWidgets);
     expect(find.text('未启动'), findsWidgets);
-    // 2026-12-08 修：这里曾经显示 pubspec 的 1.0.0，而产品版本是 0.4.1（仓库根 VERSION）。
-    expect(find.text('v0.4.1'), findsOneWidget,
+    // 2026-12-08 修：这里曾经显示 pubspec 的 1.0.0，而产品版本是仓库根 VERSION（0.5.0）。
+    expect(find.text('v0.5.0'), findsOneWidget,
         reason: '状态栏的版本必须是产品版本（VERSION），不是 pubspec 那套');
     // 三段按视觉顺序排：连接在最左，版本在最右。
     final double linkX = tester.getCenter(find.byKey(const Key('statusLinkChip'))).dx;
