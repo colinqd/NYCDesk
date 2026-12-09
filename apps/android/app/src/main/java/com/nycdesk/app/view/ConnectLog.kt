@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * 连接日志的环形缓冲（规格 §3 `log-box`：默认收起，展开后等宽可滚动）。
+ * 连接日志的环形缓冲（规格 §3 `log-box`：日志盒只做最近两行的预览，全程在整页日志里看）。
  *
  * 为什么 App 里要自己留一份：日志一直只写 logcat，而用户手里没有 logcat —— 现场出问题时
  * 「刚才那一步到底做了什么」只能靠复述。这一份只记**用户下一步要判断的事**（走了哪条路、
@@ -38,11 +38,26 @@ class ConnectLog(private val limit: Int = DEFAULT_LIMIT) {
 
     fun clear() = lines.clear()
 
-    /** 展开后的正文：`HH:mm:ss  文本`，一行一条；空的时候也要有一句能照做的话。 */
+    /** 整页日志的正文：`HH:mm:ss  文本`，一行一条；空的时候也要有一句能照做的话。 */
     fun text(zone: TimeZone = TimeZone.getDefault()): String {
         if (lines.isEmpty()) return EMPTY
-        return lines.joinToString("\n") { clock(it.atMs, zone) + "  " + it.text }
+        return render(lines.toList(), zone)
     }
+
+    /**
+     * 日志盒的固定预览：最近 [maxLines] 行（NYCD-196）。
+     *
+     * 取尾部而不是头部：出问题时要看的是「刚才那一步」，最旧的一行早被后续动作埋掉了。
+     * 空态与 [text] 同一句 —— 盒子里和整页里说的是同一件事。
+     */
+    fun tailText(maxLines: Int, zone: TimeZone = TimeZone.getDefault()): String {
+        require(maxLines > 0) { "预览行数必须为正数：$maxLines" }
+        if (lines.isEmpty()) return EMPTY
+        return render(lines.toList().takeLast(maxLines), zone)
+    }
+
+    private fun render(picked: List<Line>, zone: TimeZone): String =
+        picked.joinToString("\n") { clock(it.atMs, zone) + "  " + it.text }
 
     companion object {
         const val DEFAULT_LIMIT = 80

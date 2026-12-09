@@ -15,7 +15,6 @@
     <dimen name="nyc_nav_height">60dp</dimen>
     <dimen name="nyc_touch">44dp</dimen>
     <dimen name="nyc_field_height">38dp</dimen>
-    <dimen name="nyc_log_max_height">180dp</dimen>
 
     <dimen name="nyc_text_small">12sp</dimen>
     <dimen name="nyc_text_body">13sp</dimen>

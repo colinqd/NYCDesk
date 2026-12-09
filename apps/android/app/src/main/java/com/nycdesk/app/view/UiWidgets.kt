@@ -5,6 +5,7 @@ import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -201,8 +202,8 @@ class Ui(private val ctx: Context) {
     fun collapsible(title: String, open: Boolean = false): Collapsible =
         Collapsible(ctx, title, open, toggled = null)
 
-    /** 可收起日志盒（规格 §3 `log-box`）：等宽、深色底、最大高 180。 */
-    fun logBox(title: String, open: Boolean = false): LogBox = LogBox(ctx, title, open)
+    /** 日志盒（规格 §3 `log-box`）：等宽、深色底、固定两行预览。 */
+    fun logBox(title: String): LogBox = LogBox(ctx, title)
 
     /** 列表行：左图标 + 主副标题 + 右侧行内动作（规格 §3 `history-list`）。 */
     fun row(title: String, subtitle: String? = null, iconRes: Int? = null): RowView {
@@ -477,41 +478,69 @@ class Ui(private val ctx: Context) {
 
         private fun apply(open: Boolean) {
             body.visibility = if (open) View.VISIBLE else View.GONE
-            toggle.text = LogBoxActions.toggleLabel(open)
-            toggle.contentDescription = LogBoxActions.toggleLabel(open) + label
-            header.contentDescription = LogBoxActions.toggleLabel(open) + " " + label
+            toggle.text = toggleLabel(open)
+            toggle.contentDescription = toggleLabel(open) + label
+            header.contentDescription = toggleLabel(open) + " " + label
         }
+
+        /** 收起时写「展开」，展开时写「收起」——按钮上永远是**下一步能做的事**。 */
+        private fun toggleLabel(open: Boolean): String = if (open) "收起" else "展开"
     }
 
     /**
-     * 日志盒：折叠标题 + 深色等宽正文。
+     * 日志盒：标题行（标题 + 「查看全部」「清除」）+ 最近两行的固定预览（NYCD-196）。
+     *
+     * 以前它套着 [Collapsible]，标题行最右还有一个「展开/收起」：那个按钮与「查看全部」是同一件事
+     * （都是「多看一点日志」），用户 2026-12-08 报的就是这条重复。现在没有折叠开关，也没有展开态 ——
+     * 盒子固定两行，「看全程」只有「查看全部」一条路，于是也不存在「打开了关不掉」的那个状态。
      *
      * 深色底是刻意的：日志是「机器说的话」，与页面上的产品文字要在视觉上分开；
      * 而它压在浅色页面上，深底也让每一行都读得清。
      */
-    class LogBox internal constructor(ctx: Context, title: String, open: Boolean) {
-        private val box = Collapsible(ctx, title, open, toggled = null)
-        private val textView = TextView(ctx).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_small))
-            setTextColor(ctx.getColor(R.color.nyc_log_ink))
+    class LogBox internal constructor(context: Context, title: String) {
+
+        private val ctx: Context = context
+        private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        private val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+        }
+        private val textView = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, context.resources.getDimension(R.dimen.nyc_text_small))
+            setTextColor(context.getColor(R.color.nyc_log_ink))
             typeface = Typeface.MONOSPACE
             setPadding(
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
+                context.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
+                context.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
+                context.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
+                context.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
             )
-            setBackgroundColor(ctx.getColor(R.color.nyc_log_bg))
+            setBackgroundColor(context.getColor(R.color.nyc_log_bg))
+            maxLines = LogBoxActions.PREVIEW_LINES
+            ellipsize = TextUtils.TruncateAt.END
         }
-        val view: View get() = box
+        val view: View get() = root
 
         init {
-            // 固定高度 + 可滚动：日志再长也不会把整页顶长，展开后仍然能翻到最旧那一行。
-            box.body.addView(
-                ScrollView(ctx).apply { addView(textView) },
+            header.addView(
+                TextView(context).apply {
+                    text = title
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, context.resources.getDimension(R.dimen.nyc_text_title))
+                    setTextColor(context.getColor(R.color.nyc_text))
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            root.addView(
+                header,
                 LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    ctx.resources.getDimensionPixelSize(R.dimen.nyc_log_max_height),
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            root.addView(
+                textView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ),
             )
         }
@@ -520,16 +549,25 @@ class Ui(private val ctx: Context) {
             textView.text = text
         }
 
-        /** 标题行右侧的动作（[Collapsible.addHeaderAction]）：日志盒的两个按钮走这里。 */
-        fun addHeaderAction(text: String, onClick: () -> Unit): TextView = box.addHeaderAction(text, onClick)
-
-        fun isOpen(): Boolean = box.isOpen
-
-        fun setOpen(open: Boolean) = box.setOpen(open)
-
-        /** 展开/收起时回调：调用方拿它把状态记进界面偏好（不新增设置项）。 */
-        fun onToggled(block: (Boolean) -> Unit) {
-            box.toggled = block
+        /** 标题行右侧的动作：日志盒的「查看全部」「清除」走这里（加在标题右边，位置不变）。 */
+        fun addHeaderAction(text: String, onClick: () -> Unit): TextView {
+            val action = TextView(ctx).apply {
+                this.text = text
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, ctx.resources.getDimension(R.dimen.nyc_text_small))
+                setTextColor(ctx.getColor(R.color.nyc_primary))
+                gravity = Gravity.CENTER
+                minHeight = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+                minWidth = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch)
+                setPadding(ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0, ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap), 0)
+                isClickable = true
+                isFocusable = true
+                contentDescription = text
+                setOnClickListener { onClick() }
+            }
+            header.addView(action, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+            return action
         }
     }
 

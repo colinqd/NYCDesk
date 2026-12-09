@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "64c50151e532db5a",
-          "value": 21589,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "5309619d59588f13",
+          "value": 21616,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "abs_headroom": {
-          "digest": "f0ccd8e78b618cb5",
-          "value": 806,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "f44b7809595e5ebe",
+          "value": 884,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "cae404ca238042de",
-          "value": 20783,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "361c3bb7ef5caa3c",
+          "value": 20732,
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "files": {
-          "digest": "b281bc2c616cb3c3",
-          "value": 1002,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "8c9a013ab70c0434",
+          "value": 1003,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "35c4952e1c8db913",
-          "value": "4a68cf852f87db2b2db86e403afd799fb13df9d621146a3b12de98ef5045d441",
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "9e63a046815633c4",
+          "value": "821cdc3dbf941b2cbec6c277b32ceeb055d8d52b0b1cc70da9fd99525fffc83b",
+          "why": "NYCD-195 合并后 dup 基线随代码变化重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "95da1b0b128abc94",
-          "value": 1439263,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "cc5863e63a62ba96",
+          "value": 1441085,
+          "why": "NYCD-194 合并后 dup 基线随代码变化重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

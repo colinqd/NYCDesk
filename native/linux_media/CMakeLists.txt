@@ -229,6 +229,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # W3.3：RandR 屏表 + X11 捕获。两者的坐标语义只有一个出口 —— common 的 DisplayMap；
     # 这里只产「根窗口里的矩形」和「主屏原点为基准的像素矩形」。
     display_enum.cpp
+    # X 连接死掉时不让 Xlib 把整个进程带走（X server 重启/消失，见 x11_io_guard.hpp）。
+    x11_io_guard.cpp
     x11_capture.cpp
     # W3.8：XTest 注入后端（被控端把键鼠真正打进 X server）。
     input_xtest.cpp
