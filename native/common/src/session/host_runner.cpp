@@ -1529,13 +1529,28 @@ Status RunHost(const HostConfig& config) {
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
   if (auth_srp) {
     std::string peer_device;
+    bool client_spoke = false;
     // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
     // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
     const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
                                                 &peer_device,
                                                 capture != nullptr && capture->cursor_baked(),
-                                                host_displays);
+                                                host_displays, &client_spoke);
     if (outcome != SrpOutcome::Ok) {
+      // 直连的探测（App 只看一次证书就关）会走到这里：TLS 握手成功、一条 SRP 消息都没来。
+      // 这不是认证失败，也不能当会话失败进退避 —— 若当成失败，探测本身就抬高管主的退避，
+      // 紧接着的第二次连接要等的正是它（NYCD-202 的 5029ms 实测）。记成"取消"、按 Ok 收工。
+      if (outcome == SrpOutcome::ChannelClosed && !client_spoke) {
+        std::printf("session_cancelled reason=closed-before-auth role=host\n");
+        std::fflush(stdout);
+        log::Event cancelled("session.cancelled");
+        cancelled.Role("host")
+            .Transport(session_tls ? "tls" : "tcp")
+            .Text("reason", "closed-before-auth");
+        event_sink.Write(cancelled);
+        channel->Close();
+        return Status::Ok;
+      }
       return FailHandshake(*channel, outcome, "host", session_tls ? "tls" : "tcp", event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,

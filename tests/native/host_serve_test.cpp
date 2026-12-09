@@ -92,8 +92,8 @@ TEST(host_serve_listener_survives_between_sessions) {
     host.join();
     return;
   }
-  // 探测连接：宿主会把它当成一场「客户端没发 SRP 就关了」的会话结束。旧实现从这里开始
-  // 关监听、睡 200ms 退避；新实现只是回到同一个 listener 继续 Accept。
+  // 探测连接：宿主把它记成一次「认证前离开」（session.cancelled），不是失败。旧实现
+  // 从这里开始关监听、睡 200ms 退避；新实现只是回到同一个 listener 继续 Accept。
   probe->Close();
   delete probe;
 

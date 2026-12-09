@@ -139,10 +139,16 @@ class SrpClientHandshake {
 
 // 在已建立的通道上跑一遍四次握手；成功时输出对端 device_id（可空）。
 // 失败时（AuthFailed 等）由调用方打印 srp_failed/AUTH_FAILED，不在本层打日志。
+//
+// client_spoke 非空时回填「握手期间有没有收到过对端任何一条消息」。直连的探测是一次
+// 只看证书的 TLS 握手就关，宿主收到 ChannelClosed 但一条消息都没见到 —— 那不是认证失败，
+// 是客户端在认证前离开（NYCD-202）。判定必须在这里给，因为「关链」与「关链且没说话」
+// 只有读循环这一层分得开。
 SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
                             std::uint32_t timeout_ms, std::string* client_device_id,
                             bool cursor_baked = false,
-                            std::vector<protocol::Display> displays = {});
+                            std::vector<protocol::Display> displays = {},
+                            bool* client_spoke = nullptr);
 
 // 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
 SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
