@@ -44,6 +44,16 @@ class VideoDecoder(
      * 调用方在这里同步等主线程落地（上限几十毫秒，一次手势 0~2 次）。
      */
     private val onBeforePresent: () -> Unit = {},
+    /**
+     * configure 时给的**提示**尺寸（不是真实尺寸）。
+     *
+     * 为什么必须能改：部分解码器（模拟机的 C2 软解就是）在第一次
+     * INFO_OUTPUT_FORMAT_CHANGED 里报的是 configure 的提示值，而不是码流 SPS 里的真实值。
+     * 桌面那一路提示 1920x1080 无所谓（它本来就接近），但摄像头的 640x480 流被报成
+     * 1920x1080 时，小窗会按 16:9 摆一块 4:3 的内容 —— 脸被拉宽。
+     */
+    private val hintWidth: Int = CONFIG_HINT_WIDTH,
+    private val hintHeight: Int = CONFIG_HINT_HEIGHT,
 ) : AutoCloseable {
     private val queue = LinkedBlockingQueue<VideoFrameAssembler.CompleteFrame>()
     private var codec: MediaCodec? = null
@@ -76,7 +86,7 @@ class VideoDecoder(
         try {
             val c = MediaCodec.createDecoderByType("video/avc")
             val format = MediaFormat.createVideoFormat(
-                MediaFormat.MIMETYPE_VIDEO_AVC, CONFIG_HINT_WIDTH, CONFIG_HINT_HEIGHT
+                MediaFormat.MIMETYPE_VIDEO_AVC, hintWidth, hintHeight
             )
             c.configure(format, surface, null, 0)
             c.start()

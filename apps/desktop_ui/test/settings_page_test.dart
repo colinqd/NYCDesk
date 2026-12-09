@@ -125,33 +125,34 @@ void main() {
         reason: '壳写下的"上次停在哪一页"同样不许被冲掉');
   });
 
-  testWidgets('配对码：填满 6 位立刻写盘，不满 6 位不写', (WidgetTester tester) async {
+  testWidgets('配对码：填够 6 位立刻写盘，不满 6 位不写；字母与特殊字符都收', (WidgetTester tester) async {
     await pumpPage(tester, advanced: false);
     await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '12345');
     await tester.pumpAndSettle();
     expect(settingsStore.savedSettings, isNull);
-    expect(find.textContaining('需要 6 位数字'), findsOneWidget);
+    expect(find.textContaining('需要 6 位以上'), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    // 用户 2026-12-09：两个模式的配对码要求必须一致，6 位以上、字母数字与特殊字符都收。
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), 'abc!@#123');
     await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
+    expect(settingsStore.savedSettings?.controlled.pairCode, 'abc!@#123');
   });
 
   testWidgets('配对码：空着不报错，开始填但不足 6 位才红', (WidgetTester tester) async {
     await pumpPage(tester, advanced: false);
 
     // 用户还没输入就红字 = "一进设置页就报错"，2026-12-08 实测截图就是这样。
-    expect(find.text('需要 6 位数字'), findsNothing);
-    expect(find.text('填满 6 位即保存。'), findsOneWidget);
+    expect(find.text('需要 6 位以上'), findsNothing);
+    expect(find.text('填够 6 位即保存（字母、数字、特殊字符都可以）。'), findsOneWidget);
 
     await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123');
     await tester.pumpAndSettle();
-    expect(find.text('需要 6 位数字'), findsOneWidget);
+    expect(find.text('需要 6 位以上'), findsOneWidget);
 
-    // 填满之后红字必须消失（不是"一直红到写盘成功"）。
+    // 填够之后红字必须消失（不是"一直红到写盘成功"）。
     await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
     await tester.pumpAndSettle();
-    expect(find.text('需要 6 位数字'), findsNothing);
+    expect(find.text('需要 6 位以上'), findsNothing);
   });
 
   testWidgets('保存被控端参数：写盘并回调新值；明文带红字警告', (WidgetTester tester) async {

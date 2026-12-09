@@ -25,11 +25,16 @@ object ConnectCode {
      */
     const val ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
-    /** 新码长度。 */
+    /** 生成/展示用的长度（只影响我们自己生成的码，不约束用户手输）。 */
     const val CODE_LENGTH = 8
 
-    /** 旧码长度（纯数字，迁移期继续可用——老用户的码还贴在机器上）。 */
-    const val LEGACY_CODE_LENGTH = 6
+    /**
+     * 受理的最小长度（用户 2026-12-09 定）：规范化后 ≥ 6 即合法，**没有上限、字符不限**。
+     *
+     * 改前是「必须 6 或 8 位、只收 A-Z0-9」，而桌面设置页又是 `^[0-9]{6}$` —— 三种要求互相
+     * 矛盾，用户设的码能不能用取决于从哪条路设的。现在三端只有一条：够 6 位就行。
+     */
+    const val MIN_LENGTH = 6
 
     /** 展示分组：`ABCD-1234`。4 位一组，手抄时不容易串行。 */
     const val GROUP = 4
@@ -62,18 +67,14 @@ object ConnectCode {
     }
 
     /**
-     * 规范化后的串是不是一个可用的码：长度 6 或 8、只含 `A-Z0-9`。
+     * 规范化后的串是不是一个可用的码：长度 ≥ [MIN_LENGTH]，字符不限。
      *
-     * **生成严格、输入宽松**（Captain 2026-12-03 定）：
+     * **生成严格、受理宽松**：
      *   - 生成/展示用 [ALPHABET]（31 个，去掉 `0/O/1/I/L`），抄写不容易错；
-     *   - 解析层接受 `A-Z0-9` 全部 36 个字符：旧码是 6 位纯数字，用户手抄还会写出 `1`/`0`，
-     *     解析层替用户判「这个字符不该出现」只会把能连的码挡在门外（方案公布的共享向量
-     *     `ABCD-1234` 本身就含 `1`）。多接受几个字符不降低安全性——码是与宿主存的值逐字符相等，
-     *     不是靠字符集算概率。
+     *   - 受理层不判字符集：码是与宿主存的值逐字符相等，不是靠字符集算概率。判「这个字符
+     *     不该出现」只会把能连的码挡在门外，而用户看不出差别。
      */
-    fun isValid(normalized: String): Boolean =
-        (normalized.length == CODE_LENGTH || normalized.length == LEGACY_CODE_LENGTH) &&
-            normalized.all { it in 'A'..'Z' || it in '0'..'9' }
+    fun isValid(normalized: String): Boolean = normalized.length >= MIN_LENGTH
 
     /**
      * 展示形态：8 位码带连字符分组（`ABCD-2345`），短码原样。
@@ -90,24 +91,27 @@ object ConnectCode {
 
     /** 校验失败时给用户的「应该长什么样」——只有一处文案，避免三处各说各的。 */
     fun expectedForm(): String =
-        "配对码应为 $CODE_LENGTH 位字母数字（可写作 ABCD-1234，大小写与连字符不限），" +
-            "旧的 $LEGACY_CODE_LENGTH 位码（多为纯数字）仍然可用"
+        "配对码应为 $MIN_LENGTH 位以上（字母、数字、特殊字符都可以；空格与连字符不计入，" +
+            "大小写不限）"
 
     /**
      * 解析整个输入框。
      *
-     * `@` 之前是码、之后是 `host:port`。**只有一个 @**：地址里不允许出现 `@`（EndpointConfig
-     * 的 host 校验也不接受它），所以第二个 @ 一定是输入错了，报错比猜测安全。
+     * 以**最后一个** `@` 分隔：之前是码、之后是 `host:port`。用最后一个而不是「只允许一个」，
+     * 是因为受理侧现在允许特殊字符（`@` 也在内），码里带 `@` 时必须仍能解析；而地址里不允许
+     * 出现 `@`（[EndpointConfig] 的 host 校验也不接受它），所以最后一个 `@` 一定是分隔符。
      */
     fun parse(raw: String): Parsed {
         val text = raw.trim()
         if (text.isEmpty()) return Parsed(null, null)
 
-        if (text.count { it == '@' } > 1) {
-            throw FormatException("连接串里只能有一个 @：应该是「配对码@主机:端口」")
-        }
-        val at = text.indexOf('@')
+        val at = text.lastIndexOf('@')
         val codePart = if (at >= 0) text.substring(0, at) else text
+        // 码里允许 `@`，但它与「码@地址」的写法会撞车：两段里都有 @ 时无法判断哪一个是分隔符。
+        // 不猜（猜错就是「拿别人的码去连一台机器」），直接要用户分开填。
+        if (codePart.contains('@')) {
+            throw FormatException("连接串里有多个 @：码里带 @ 时请把码与地址分开填")
+        }
         val serverPart = if (at >= 0) text.substring(at + 1) else null
 
         val code = normalize(codePart)

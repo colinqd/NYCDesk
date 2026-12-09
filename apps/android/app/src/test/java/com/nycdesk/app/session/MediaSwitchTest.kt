@@ -88,28 +88,51 @@ class MediaSwitchTest {
         val hint = s.camera.hint()
         assertTrue(
             "被拒的下一步是去电脑端的具体位置开授权：$hint",
-            hint.contains("电脑端") && hint.contains("被控端 → 直连 → 允许主控端查看本机摄像头"),
+            hint.contains("电脑端") && hint.contains("设置 → 通用 → 媒体支持") &&
+                hint.contains("允许主控端查看本机摄像头"),
         )
         assertFalse("被拒不是「再试一次」：文案里不许出现重试", s.camera.label().contains("…"))
     }
 
     @Test
     fun `被拒的文案指出电脑端的具体路径，而不是让人去加命令行参数`() {
+        // 2026-12-09：改前这两句指向「被控端 → 直连」，那个位置只有一张**只读**的媒体授权卡，
+        // 开关实际在「设置 → 通用 → 媒体支持」。照着旧文案找的用户永远找不到开关，
+        // 于是「摄像头/声音测不通」被记成了功能坏了。这两条断言钉住真实路径与「要重启被控端」。
         val camera = switches()
         camera.toggleCamera(RecordingLink())
         camera.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
-        assertEquals(
-            "被控端尚未允许打开摄像头：请在电脑端『被控端 → 直连 → 允许主控端查看本机摄像头』打开后重试",
-            camera.camera.hint(),
-        )
+        val cameraHint = camera.camera.hint()
+        assertTrue(cameraHint, cameraHint.contains("设置 → 通用 → 媒体支持"))
+        assertTrue("开关只在下一次「允许被控」时生效，少这一句用户改完立刻重试还是被拒", cameraHint.contains("允许被控"))
+        assertFalse("旧文案指向一个不存在的开关位置", cameraHint.contains("被控端 → 直连"))
 
         val audio = switches()
         audio.toggleAudio(RecordingLink())
         audio.onState(MediaKind.AUDIO, "", "Denied", "AUDIO_DENIED", "")
-        assertEquals(
-            "被控端尚未允许打开麦克风：请在电脑端『被控端 → 直连 → 允许主控端听本机麦克风』打开后重试",
-            audio.audio.hint(),
-        )
+        val audioHint = audio.audio.hint()
+        assertTrue(audioHint, audioHint.contains("设置 → 通用 → 媒体支持"))
+        assertTrue(audioHint, audioHint.contains("允许主控端听本机麦克风"))
+        assertFalse("旧文案指向一个不存在的开关位置", audioHint.contains("被控端 → 直连"))
+    }
+
+    @Test
+    fun `开着但没有数据时，界面说的是那一句而不是「已开」`() {
+        // 2026-12-09 用户现场：点了摄像头/声音，状态是开着，屏幕上什么都没有。
+        // 「已开」在这种情况下就是骗人 —— 必须让那一路能挂一句真实原因。
+        val s = switches()
+        s.toggleCamera(RecordingLink())
+        s.onState(MediaKind.CAMERA, "cam-1", "Streaming", "", "")
+        assertEquals(MediaPhase.ON, s.camera.phase)
+        assertFalse("没挂问题时仍是「正在推送」", s.camera.hint().contains("没有画面"))
+
+        s.camera.noteProblem("被控端已开摄像头，但 4 秒没有画面")
+        assertTrue("挂上的问题要盖住「已开」那句：${s.camera.hint()}", s.camera.hint().contains("没有画面"))
+        assertEquals("挂问题不改相位：流确实还开着，断流是另一件事", MediaPhase.ON, s.camera.phase)
+        assertEquals("小字（读数）不受问题文案影响", "相机 已开", s.camera.label())
+
+        s.camera.noteProblem("")
+        assertFalse("问题消失后要回到正常那句", s.camera.hint().contains("没有画面"))
     }
 
     @Test

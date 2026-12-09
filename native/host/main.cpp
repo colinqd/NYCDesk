@@ -156,6 +156,8 @@ void PrintUsage() {
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
+      "  --allow-camera         显式授权采集本机摄像头并推给主控端（默认**拒绝**；与 --allow-audio 互不牵连）\n"
+      "  --camera-synthetic     用合成摄像头替代真实设备（没有摄像头的机器/CI；仍需 --allow-camera）\n"
       "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
       "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"

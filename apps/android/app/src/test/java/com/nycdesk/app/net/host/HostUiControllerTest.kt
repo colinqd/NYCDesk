@@ -158,9 +158,11 @@ class HostUiControllerTest {
         assertTrue(code.all { it in "23456789ABCDEFGHJKMNPQRSTUVWXYZ" })
         assertTrue(HostPairCode.isValid(code))
         assertEquals("ABCD-2345", HostPairCode.display("abcd2345"))
-        assertEquals("", HostPairCode.normalize("ABCD_234"))
+        // 受理侧（用户 2026-12-09 定）：≥ 6 位、字符不限 —— 下划线这类特殊字符原样保留。
+        assertEquals("ABCD_234", HostPairCode.normalize("abcd_234"))
         assertTrue(HostPairCode.isValid("123456"))
-        assertFalse(HostPairCode.isValid("ABC"))
+        assertTrue(HostPairCode.isValid("abc!@#123"))
+        assertFalse("不够长才是反例", HostPairCode.isValid("ABC"))
     }
 
     @Test

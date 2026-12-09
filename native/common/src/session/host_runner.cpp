@@ -3100,8 +3100,13 @@ Status RunHost(const HostConfig& config) {
   std::fflush(stdout);
   // 一条 camera_state 的**唯一**出口：协议回报、日志行、可见指示三件事必须同时发生，
   // 分开写就会出现「客户端收到 denied、宿主日志里没有」这种事后无法取证的状态。
-  const auto publish_camera_state = [&](const protocol::CameraState& state) {
-    (void)session.SendCameraState(state);
+  //
+  // 拆成 report / publish 两层是**必须**的，不是洁癖：camera_start/stop 的响应由 PeerSession
+  // 在处理器返回后统一发出，处理器里再 publish 一次，线上就有两条一模一样的 camera_state
+  // （2026-12-09 用 CLI 实测：一次 camera_start 收到两条 Streaming）。客户端的状态机是幂等的，
+  // 所以它不会坏，但它让「一条状态 = 一次状态变化」这个前提失效 —— 排查时数状态条数会数错。
+  // 与麦克风那一路同构（见 report_audio_state）。
+  const auto report_camera_state = [&](const protocol::CameraState& state) {
     PrintCameraStateLine(state);
     log::Event camera_event("camera.state");
     camera_event.Role("host")
@@ -3121,6 +3126,11 @@ Status RunHost(const HostConfig& config) {
                 static_cast<int>(protocol::CameraStreamStateName(state.state).size()),
                 protocol::CameraStreamStateName(state.state).data());
     std::fflush(stdout);
+  };
+  // 主动推送（不是对某条请求的响应）：记账 + 上线。
+  const auto publish_camera_state = [&](const protocol::CameraState& state) {
+    report_camera_state(state);
+    (void)session.SendCameraState(state);
   };
 
   // 设备表：会话建立时推一次（未授权也推 —— allowed=false 与空表是两件事，客户端要能
@@ -3282,7 +3292,8 @@ Status RunHost(const HostConfig& config) {
                     static_cast<unsigned>(request.kbps), config.allow_camera ? 1 : 0);
         std::fflush(stdout);
         *response = camera.Start(request);
-        publish_camera_state(*response);
+        // 只记账，不发：响应由 PeerSession 在处理器返回后统一发出（发两次 = 线上两条同样的状态）。
+        report_camera_state(*response);
         if (camera.streaming()) {
           // 每次起流都重建编码器：分辨率的参考链上一段已经不存在了，复用旧实例只会
           // 让客户端先花屏一段再自愈（而且 IDR 未必紧接着出现）。
@@ -3305,7 +3316,7 @@ Status RunHost(const HostConfig& config) {
         *response = camera.Stop(request.detail);
         release_camera_encoder();
         next_camera_us = 0;
-        publish_camera_state(*response);
+        report_camera_state(*response);
       });
 
   // ---- 麦克风消息接线（schema_rev 24）----

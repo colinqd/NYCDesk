@@ -17,7 +17,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../connect/server_book.dart';
 import '../connect/signaling_servers.dart';
@@ -259,11 +258,16 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.onSettingsChanged?.call(updated);
   }
 
-  /// 配对码：够 6 位数字就落盘（它是唯一凭证，改完就该生效，不该等一个保存按钮）。
+  /// 配对码：够 6 位就落盘（它是唯一凭证，改完就该生效，不该等一个保存按钮）。
+  ///
+  /// 判据与宿主/服务端/Android 是**同一条**（用户 2026-12-09 定）：规范化后长度 ≥ 6，
+  /// 字符不限（字母、数字、特殊字符都收）。改前这里是 `^[0-9]{6}$` —— 只能 6 位纯数字，
+  /// 而宿主受理的是 6/8 位字母数字，两个模式的要求互相矛盾，用户设的码能不能用取决于
+  /// 从哪条路设的。
   Future<void> _onPairCodeChanged(String raw) async {
     final String code = raw.trim();
     setState(() {});
-    if (!RegExp(r'^[0-9]{6}$').hasMatch(code) || code == _controlled.pairCode) {
+    if (code.length < 6 || code == _controlled.pairCode) {
       return;
     }
     _controlled = _controlled.copyWith(pairCode: code);
@@ -290,8 +294,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final String pairCode = _pairCode.text.trim();
     // 必填：服务端不再下发随机码，空码的注册会被 PAIR_CODE_REQUIRED 拒掉。
     // 与其让用户在「允许被控」上撞一个服务端错误，不如在这里当场拦住。
-    if (!RegExp(r'^[0-9]{6}$').hasMatch(pairCode)) {
-      setState(() => _controlledError = '配对码必填：6 位数字');
+    if (pairCode.length < 6) {
+      setState(() => _controlledError = '配对码必填：6 位以上，字母、数字、特殊字符都可以');
       return;
     }
     final DesktopSettings updated = _snapshot.copyWith(
@@ -643,21 +647,18 @@ class _SettingsPageState extends State<SettingsPage> {
           TextField(
             key: const Key('settingsPairCodeField'),
             controller: _pairCode,
-            keyboardType: TextInputType.number,
-            inputFormatters: <TextInputFormatter>[
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(6),
-            ],
+            // 不再限数字、也不限 6 位：码由用户自己定，字符集与长度上限都不该由界面替宿主决定。
+            keyboardType: TextInputType.text,
             decoration: InputDecoration(
-              labelText: '配对码（必填，6 位数字）',
-              // 能改变下一步动作的只有"填满就保存"；有效期这种解释收进问号（NYCD-176）。
-              helperText: '填满 6 位即保存。',
+              labelText: '配对码（必填，6 位以上）',
+              // 能改变下一步动作的只有"填够就保存"；有效期这种解释收进问号（NYCD-176）。
+              helperText: '填够 6 位即保存（字母、数字、特殊字符都可以）。',
               // 空 = 还没开始填，不是错误：一进设置页就红字，用户会以为配对码坏了。
               // 只有"开始填了但不够 6 位"才报。
               errorText: _pairCode.text.trim().isEmpty ||
-                      _pairCode.text.trim().length == 6
+                      _pairCode.text.trim().length >= 6
                   ? null
-                  : '需要 6 位数字',
+                  : '需要 6 位以上',
               suffixIcon: const Padding(
                 padding: EdgeInsets.only(right: 8),
                 child: InfoTip(
