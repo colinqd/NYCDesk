@@ -211,7 +211,7 @@ hostEngine.inputSink = AccessibilityInputSink(this)
 ## 分支 + head sha + 测试数字
 
 - 分支：`feat/android-host-session`
-- head sha：`HEAD_SHA_PLACEHOLDER`
+- head sha：`7f697019d03a34c766d3b7e8f736e3d1854a0a7c`
 - Android 单测：**1222 / 0 / 3**（`testDebugUnitTest --rerun-tasks`，合并 main 后实测）
 - APK：`outputs/apk/debug/app-debug.apk`，sha256 `3d9e75dab9ac93b4f046ef98996707481466efb4d661f4e0ea98b75422182182`
   （前 16 位 `3d9e75dab9ac93b4`）
