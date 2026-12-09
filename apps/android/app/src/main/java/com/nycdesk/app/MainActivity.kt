@@ -1587,12 +1587,11 @@ class MainActivity : Activity() {
         historyCard.body.addView(connectionHistoryEmpty)
         col.addView(historyCard.root, ui.cardParams())
 
-        // ⑧ 连接日志（可收起）：现场出问题时「刚才那一步做了什么」只能靠这一份。
+        // ⑧ 连接日志（固定两行预览）：现场出问题时「刚才那一步做了什么」只能靠这一份。
         val logCard = ui.card("连接日志", "只在本机内存里")
-        val logBox = ui.logBox("最近记录", loadLogBoxOpen(KEY_LOG_BOX_OPEN_CONTROLLER))
+        val logBox = ui.logBox("最近记录")
         logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
         logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
-        logBox.onToggled { open -> saveLogBoxOpen(KEY_LOG_BOX_OPEN_CONTROLLER, open) }
         logBoxes.add(logBox)
         logCard.body.addView(logBox.view)
         logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
@@ -1709,10 +1708,9 @@ class MainActivity : Activity() {
         col.addView(netCard.root, ui.cardParams())
 
         val logCard = ui.card("连接日志", "只在本机内存里")
-        val logBox = ui.logBox("最近记录", loadLogBoxOpen(KEY_LOG_BOX_OPEN_CONTROLLED))
+        val logBox = ui.logBox("最近记录")
         logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
         logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
-        logBox.onToggled { open -> saveLogBoxOpen(KEY_LOG_BOX_OPEN_CONTROLLED, open) }
         logBoxes.add(logBox)
         logCard.body.addView(logBox.view)
         logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
@@ -1876,11 +1874,35 @@ class MainActivity : Activity() {
         return row.row
     }
 
-    /** 顶栏「日志」整页（规格 §4.5）：等宽、可滚动；入口在顶栏右侧。 */
+    /**
+     * 整页日志（规格 §4.5）：等宽、可滚动；入口在两个日志盒的标题行。
+     *
+     * 这一页的出口必须**看得见**（NYCD-196）：标题行最左是页内关闭控件，系统返回落同一处
+     * （[handleBack] → [closeLogPage]），两条路都回到打开它的那一页，不会触发退出确认。
+     * 它借走的是页面区域而不是浮层，所以没有「点外面关掉」这种形态（见报告）。
+     */
     private fun buildLogPage(): View {
         val scroll = ui.page()
         val col = ui.column(scroll)
-        ui.pageTop(col, AppShell.LOG_TITLE)
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(12))
+        }
+        head.addView(
+            ui.action(LogBoxActions.CLOSE_TEXT) { closeLogPage() }.apply {
+                contentDescription = LogBoxActions.CLOSE_DESC
+            },
+        )
+        head.addView(
+            ui.text(AppShell.LOG_TITLE, R.dimen.nyc_text_page, R.color.nyc_text).apply {
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setPadding(dp(8), 0, 0, 0)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        head.addView(ui.badge())
+        col.addView(head, ui.matchWrap())
         val card = ui.card("连接日志", "只在本机内存里")
         val box = ScrollView(this).apply {
             setBackgroundColor(ui.color(R.color.nyc_log_bg))
@@ -1906,8 +1928,12 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    /** 日志页：顶栏那一颗的落点。它不改变当前角色，只借走页面区域。 */
+    /**
+     * 日志页：从日志盒的「查看全部」进来。它不改变当前角色，只借走页面区域 ——
+     * 所以打开时记下来源页，关闭时回到那里（[closeLogPage]）。
+     */
     private fun showLogPage() {
+        logReturnPage = currentPage
         for (page in listOf(pageRole, pageController, pageControlled, pageSettings)) {
             page.visibility = View.GONE
         }
@@ -4497,10 +4523,6 @@ class MainActivity : Activity() {
         /// 连接历史（JSON；[ConnectionHistory] 是格式的唯一权威，最多 50 条）。
         const val KEY_CONNECTION_HISTORY = "connection_history"
 
-        /// 两页日志盒的展开态（界面状态，不是设置项）。
-        const val KEY_LOG_BOX_OPEN_CONTROLLER = "log_box_open_controller"
-        const val KEY_LOG_BOX_OPEN_CONTROLLED = "log_box_open_controlled"
-
         /// 被用户忽略的建议值地址（端点配置还在给，但不再显示、不再兜底）。
         const val KEY_IGNORED_SUGGESTION = "ignored_suggested_addr"
 
@@ -5266,9 +5288,9 @@ class MainActivity : Activity() {
     /** 距上一次「在主页按返回」的毫秒数；没按过（或已经用掉了）为 null。 */
     private var lastHomeBackAt: Long? = null
 
-    /** 主页 = 主页这一页正在显示（整页日志盖在上面时不算：那时返回应当回主页）。 */
+    /** 主页 = 主页这一页正在显示（整页日志盖在上面时不算：那时返回应当关日志）。 */
     private fun onHomePage(): Boolean =
-        currentPage == AppShell.Page.ROLE && pageLog.visibility != View.VISIBLE
+        currentPage == AppShell.Page.ROLE && !isLogPageOpen()
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -5276,6 +5298,13 @@ class MainActivity : Activity() {
     }
 
     private fun handleBack() {
+        // 整页日志开着：一次返回只关这一层（回打开它的那一页），不许落到两级退出的判据上。
+        // 判据在 [LogBoxActions.backClosesLogPage] —— 页面开着时它恒为 true，单测钉住这条顺序。
+        if (LogBoxActions.backClosesLogPage(isLogPageOpen())) {
+            lastHomeBackAt = null
+            closeLogPage()
+            return
+        }
         val since = lastHomeBackAt?.let { System.currentTimeMillis() - it }
         when (BackPolicy.decide(onHomePage(), since)) {
             BackPolicy.Action.NavigateBack -> {
@@ -5304,19 +5333,19 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 日志盒的展开态：重进页面保持上次（用户明确要求「要记住」，但**不是**一个设置项）。
-     * 默认收起 —— 日志是出问题时才看的东西，默认展开会把连接页顶长。
+     * 整页日志是从哪一页打开的：关闭时回到那里，而不是固定回主页（NYCD-196）。
      *
-     * 为什么它结构上不可能是设置项：设置页的每一行都要经 `settingsRow`/`settingsAction`，
-     * 而那两个入口开头就 `requireNotNull(SettingsCatalog.item(id))` —— 没登记进
-     * [com.nycdesk.app.view.SettingsCatalog] 的键根本渲染不出来（会直接崩）。所以这两个键
-     * 只活在这份界面偏好里（`PREFS_NAME`），不是设置清单的一项。
+     * 整页日志借走页面区域（不是独立页面，导航里也没有它），所以「从哪来回哪去」只能自己记：
+     * 从主控端点「查看全部」再返回，落在主控页 —— 用户才认为日志被关掉了。
      */
-    private fun loadLogBoxOpen(key: String): Boolean =
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(key, false)
+    private var logReturnPage = AppShell.Page.ROLE
 
-    private fun saveLogBoxOpen(key: String, open: Boolean) {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(key, open).apply()
+    private fun isLogPageOpen(): Boolean =
+        ::pageLog.isInitialized && pageLog.visibility == View.VISIBLE
+
+    /** 关闭整页日志：页内「返回」控件与系统返回都走这里（判据见 [LogBoxActions.returnPageOnClose]）。 */
+    private fun closeLogPage() {
+        showPage(LogBoxActions.returnPageOnClose(logReturnPage))
     }
 
     private fun loadIgnoredSuggestion() {
@@ -8505,7 +8534,8 @@ class MainActivity : Activity() {
 
     private fun refreshLog() {
         val text = connectLog.text()
-        for (box in logBoxes) box.setText(text)
+        // 日志盒只放最近两行（NYCD-196）：「刚刚发生了什么」一眼看到，全程走「查看全部」。
+        for (box in logBoxes) box.setText(connectLog.tailText(LogBoxActions.PREVIEW_LINES))
         if (::fullLogText.isInitialized) fullLogText.text = text
     }
 
