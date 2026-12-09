@@ -47,12 +47,25 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# 有 W→L 方向时全部产物落在 C: 上：Windows 主控端要**读**基准图、**写**帧与接收目录，
+# 而它访问 \wsl.localhost\... 的 UNC 路径会中途失败（实测 2026-12-09：--frames 300 在
+# 约 9.5 s 处提前退出，日志里没有 video_rx）。WSL 侧读写 /mnt/c 是同一份文件，两边都能用。
+case " $DIRECTIONS " in *" w-l "*)
+  WORK=${NYCD_WIN_MATRIX:-/mnt/c/Users/DHL/.capy/work/nycd-194/matrix} ;;
+esac
 mkdir -p "$WORK"
+# cmd.exe 不能以 UNC 路径（\wsl.localhost\...）为当前目录，所以 Windows 侧的启动器放在
+# C: 上的一个固定目录里，调用时把当前目录切过去。
+WIN_TMP=${NYCD_WIN_TMP:-/mnt/c/Users/DHL/.capy/work/nycd-194/win-shell}
+mkdir -p "$WIN_TMP"
 OUT="$WORK/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 export DISPLAY=$DPY
 
 say() { printf '%s\n' "$*"; }
+# 从 "k=v k=v" 这类行里按字段名取值。不能用 `.*k=` 的 sed：greedy 会命中 keyframes= 这种后缀字段，
+# 2026-12-09 第一次跑就这样把 300 帧读成了 5 帧。
+field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # 结果表：方向|格|结论|证据
@@ -112,9 +125,32 @@ im.save(sys.argv[3])
 im.save(sys.argv[4])
 PY
   [ -f "$WORK/ref-$geo.bmp" ] || fatal "基准图没生成"
+  [ -n "${DISPLAY_PID:-}" ] && kill "$DISPLAY_PID" 2>/dev/null
   display -immutable -window root "$WORK/ref-$geo.png" > "$OUT/display-$geo.log" 2>&1 &
   DISPLAY_PID=$!
   sleep 1.5
+}
+
+# 基准图有没有真的进到采集里，只能用**被测链路**自己确认：对 root 单独截图（ImageMagick 的
+# import）会顺手把 root 的背景弄没了。2026-12-09 实测：`import -window root` 之后同一个
+# Xvfb 上宿主的每一帧都是纯黑（non_black=0.0000），不截图则 normal；于是「用 import 校验」
+# 既证明不了什么，还把要验的东西弄坏了。这里改成收 4 帧看 non_black_ratio，不足就重铺一次。
+ensure_reference() {  # $1 = tag  $2 = WxH
+  local tag="$1" geo="$2" i q
+  for i in 1 2 3; do
+    client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN"       --identity-dir "$(client_path "$OUT/id/client-$tag")" --frames 4       --reference-bmp "$(client_path "$WORK/ref-$geo.bmp")"       > "$OUT/preflight-$tag-$i.log" 2>&1
+    q=$(field "$(grep -m1 '^video_quality' "$OUT/preflight-$tag-$i.log")" non_black_ratio)
+    if awk -v q="${q:-0}" 'BEGIN{exit !(q >= 0.9)}'; then
+      return 0
+    fi
+    say "  基准图没进采集（non_black=${q:-0}），重铺一次"
+    kill "${DISPLAY_PID:-0}" 2>/dev/null
+    sleep 0.5
+    display -immutable -window root "$WORK/ref-$geo.png" > "$OUT/display-$geo.log" 2>&1 &
+    DISPLAY_PID=$!
+    sleep 1.5
+  done
+  return 1
 }
 
 host_start() {  # $1 = tag; $2.. = 额外参数
@@ -140,8 +176,19 @@ client_path() {  # WSL 路径 → 客户端自己看得懂的路径
   if [ "$KIND" = windows ]; then wslpath -w "$1"; else printf '%s' "$1"; fi
 }
 client_bin() { if [ "$KIND" = windows ]; then printf '%s' "$WIN_CLIENT"; else printf '%s' "$CLIENT_BIN"; fi }
-# 回放输入/文本都要显式授权：这两条路径能对真实宿主发键（产品闸门，不在这里绕过）。
-client_env() { printf 'NYCDESK_ALLOW_INJECT=1'; }
+# 跑一次主控端。两个方向的差别只有两处：
+#   * Linux 主控端：环境闸门 NYCDESK_ALLOW_INJECT=1 直接放在 env 里；
+#   * Windows 主控端：WSL 启动的 interop 进程**拿不到** WSL 的环境变量（实测 2026-12-09：
+#     不经过 .cmd 时客户端报「需要 NYCDESK_ALLOW_INJECT=1，已拒绝」，而命令里已经设了）。
+#     所以走一个现场生成的 .cmd，在 Windows 侧 set 后再调用同目录的 exe。
+# 闸门本身是产品的一部分（回放能对真实宿主发键），测试只是显式打开它，不绕过。
+client_run() {
+  if [ "$KIND" = windows ]; then
+    ( cd "$WIN_TMP" && cmd.exe /c "$(wslpath -w "$WIN_LAUNCHER")" "$@" )
+  else
+    env NYCDESK_ALLOW_INJECT=1 "$CLIENT_BIN" "$@"
+  fi
+}
 client_kill9() {  # $1 = pid
   if [ "$KIND" = windows ]; then
     # interop 进程的 Windows pid 在 /proc/<pid>/winpid；kill -9 对它的语义不可靠。
@@ -160,20 +207,21 @@ client_kill9() {  # $1 = pid
 stage_tls() {  # TLS + 配对码 SRP：对码成功、错码被拒且错误码是 SRP 那一类
   local tag="$1"
   local good="$OUT/tls-good-$tag.log" bad="$OUT/tls-bad-$tag.log"
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" --frames 5 > "$good" 2>&1
   local rc_ok=$?
   # 错码：必须失败，而且失败要归到 SRP 认证（不是超时/网络），否则用户看到的是「连不上」。
-  env "$(client_env)" "$(client_bin)" --port 7812 --code 999999 --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code 999999 --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" --frames 5 > "$bad" 2>&1
   local rc_bad=$?
   local verdict=FAIL
   if [ $rc_ok -eq 0 ] && grep -q '^session_tls=1.3' "$good" && grep -q '^srp_ok' "$good" \
-     && [ $rc_bad -ne 0 ] && grep -q 'error_code="SRP_' "$bad" \
+     && [ $rc_bad -ne 0 ] \
+     && grep -qE 'srp_failed code=(AUTH_FAILED|SRP_[A-Z_]+)' "$bad" \
      && ! grep -q 'SRP_TIMEOUT' "$bad"; then
     verdict=PASS
   fi
-  record "$DIR" tls "$verdict" "tls-good-$tag.log rc=$rc_ok $(grep -m1 '^session_tls=1.3' "$good" | cut -c1-40); tls-bad-$tag.log rc=$rc_bad $(grep -m1 -o 'error_code="[A-Z_]*"' "$bad")"
+  record "$DIR" tls "$verdict" "tls-good-$tag.log rc=$rc_ok $(grep -m1 '^session_tls=1.3' "$good" | cut -c1-40); tls-bad-$tag.log rc=$rc_bad $(grep -m1 -o 'srp_failed code=[A-Z_]*' "$bad")"
 }
 
 stage_video() {  # 300 帧，落一帧 BMP，与基准图做 PSNR/SSIM
@@ -181,7 +229,7 @@ stage_video() {  # 300 帧，落一帧 BMP，与基准图做 PSNR/SSIM
   local log="$OUT/video-$tag.log" frame="$OUT/frame-$tag.bmp"
   local t0 t1
   t0=$(date +%s.%N)
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" \
     --frames "$FRAMES" --save-frame "$(client_path "$frame")" \
     --reference-bmp "$(client_path "$WORK/ref-$GEO.bmp")" > "$log" 2>&1
@@ -193,9 +241,9 @@ stage_video() {  # 300 帧，落一帧 BMP，与基准图做 PSNR/SSIM
   psnr=$(printf '%s\n' "$q" | sed -n 's/.*psnr_y_db=\([0-9.]*\).*/\1/p')
   ssim=$(printf '%s\n' "$q" | sed -n 's/.*ssim_y=\([0-9.]*\).*/\1/p')
   nonblack=$(printf '%s\n' "$q" | sed -n 's/.*non_black_ratio=\([0-9.]*\).*/\1/p')
-  frames=$(printf '%s\n' "$rx" | sed -n 's/.*frames=\([0-9]*\).*/\1/p')
-  dropped=$(printf '%s\n' "$rx" | sed -n 's/.* dropped=\([0-9]*\).*/\1/p')
-  fps=$(printf '%s\n' "$rx" | sed -n 's/.* fps=\([0-9.]*\).*/\1/p')
+  frames=$(field "$rx" frames)
+  dropped=$(field "$rx" dropped)
+  fps=$(field "$rx" fps)
   local verdict=FAIL
   if [ $rc -eq 0 ] && [ "${frames:-0}" -eq "$FRAMES" ] && [ "${dropped:-1}" -eq 0 ] \
      && awk -v p="${psnr:-0}" -v s="${ssim:-0}" -v nb="${nonblack:-0}" \
@@ -221,7 +269,7 @@ stage_mouse() {
 {"kind":"MouseButton","seq":1,"button":"Left","down":true}
 {"kind":"MouseButton","seq":2,"button":"Left","down":false}
 JS
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" \
     --input-script "$(client_path "$OUT/mouse-$tag.ndjson")" > "$OUT/mouse-$tag.log" 2>&1
   local rc=$?
@@ -241,7 +289,7 @@ stage_keyboard() {
   local tag="$1"
   local name="nycd194-$tag-kbd" out="$OUT/kbd-$tag.txt" want="nycd194"
   rm -f "$out"
-  xterm -geometry 60x8+100+100 -name "$name" -e sh -c "read -r line; printf %s \"\$line\" > $out" \
+  xterm -geometry 60x8+100+100 -T "$name" -e sh -c "read -r line; printf %s \"\$line\" > $out" \
     > "$OUT/xterm-kbd-$tag.log" 2>&1 &
   local tpid=$!
   sleep 1.5
@@ -259,7 +307,7 @@ stage_keyboard() {
   printf '{"kind":"Key","seq":%d,"scan_code":28,"down":true}\n' "$seq" >> "$OUT/kbd-$tag.ndjson"
   seq=$((seq+1))
   printf '{"kind":"Key","seq":%d,"scan_code":28,"down":false}\n' "$seq" >> "$OUT/kbd-$tag.ndjson"
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" \
     --input-script "$(client_path "$OUT/kbd-$tag.ndjson")" > "$OUT/kbd-client-$tag.log" 2>&1
   local rc=$?
@@ -276,7 +324,7 @@ stage_text() {
   local tag="$1"
   local name="nycd194-$tag-text" out="$OUT/text-$tag.txt" want="nycd194-中文"
   rm -f "$out"
-  xterm -geometry 60x8+100+100 -name "$name" -e sh -c "read -r line; printf %s \"\$line\" > $out" \
+  xterm -geometry 60x8+100+100 -T "$name" -e sh -c "read -r line; printf %s \"\$line\" > $out" \
     > "$OUT/xterm-text-$tag.log" 2>&1 &
   local tpid=$!
   sleep 1.5
@@ -284,11 +332,11 @@ stage_text() {
   printf '{"text":"%s","seq":0}\n' "$want" > "$OUT/text-$tag.ndjson"
   printf '{"kind":"Key","seq":0,"scan_code":28,"down":true}\n{"kind":"Key","seq":1,"scan_code":28,"down":false}\n' \
     > "$OUT/text-enter-$tag.ndjson"
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" \
     --text-script "$(client_path "$OUT/text-$tag.ndjson")" > "$OUT/text-client-$tag.log" 2>&1
   local rc=$?
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" \
     --input-script "$(client_path "$OUT/text-enter-$tag.ndjson")" > "$OUT/text-enter-client-$tag.log" 2>&1
   sleep 0.8
@@ -315,25 +363,40 @@ focus_window() {
   sleep 0.4
 }
 
-stage_file() {  # 双向 1 MB / 10 MB，sha256 一致
+stage_file() {  # 双向 1 MB / 10 MB：判据是两端 sha256 相同（大小一致不算）
   local tag="$1"
-  local verdict=PASS notes=""
-  local dir="$WORK/files-$tag"; rm -rf "$dir"; mkdir -p "$dir/from-host" "$dir/from-client" "$dir/to-host" "$dir/to-client"
-  local size
+  local verdict=PASS notes="" size
+  local up="$OUT/recv-$tag" down="$OUT/send-$tag" back="$OUT/back-$tag"
+  rm -rf "$up" "$down" "$back"; mkdir -p "$up" "$down" "$back"
   for size in 1 10; do
-    head -c $((size * 1024 * 1024)) /dev/urandom > "$dir/from-client/payload-${size}m.bin"
-    head -c $((size * 1024 * 1024)) /dev/urandom > "$dir/from-host/payload-${size}m.bin"
-    env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+    head -c $((size * 1024 * 1024)) /dev/urandom > "$OUT/up-$size.bin"
+    client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
       --identity-dir "$(client_path "$OUT/id/client-$tag")" \
-      --send-file "$(client_path "$dir/from-client/payload-${size}m.bin")" \
-      > "$OUT/file-up-${size}m-$tag.log" 2>&1 || { verdict=FAIL; notes="$notes 上传${size}MB rc≠0"; }
-    local want got
-    want=$(sha256sum "$dir/from-client/payload-${size}m.bin" | cut -d' ' -f1)
-    got=$(sha256sum "$dir/to-host/payload-${size}m.bin" 2>/dev/null | cut -d' ' -f1)
-    [ "$want" = "$got" ] || { verdict=FAIL; notes="$notes 上传${size}MB sha 不符"; }
+      --send-file "$(client_path "$OUT/up-$size.bin")" > "$OUT/file-up-$tag-$size.log" 2>&1 \
+      || { verdict=FAIL; notes="$notes up${size}MB rc≠0"; }
+    if [ "$(sha256sum "$OUT/up-$size.bin" | cut -d' ' -f1)" != \
+         "$(sha256sum "$up/up-$size.bin" 2>/dev/null | cut -d' ' -f1)" ]; then
+      verdict=FAIL; notes="$notes up${size}MB sha≠"
+    fi
   done
-  record "$DIR" file "$verdict" "双向 1MB/10MB sha256 一致（见 files-$tag/）；$notes"
+  # 下行要宿主自己发（--send-file 是启动参数），所以每个尺寸重起一次宿主——这也是部署侧的真实形态。
+  for size in 1 10; do
+    head -c $((size * 1024 * 1024)) /dev/urandom > "$down/down-$size.bin"
+    host_stop
+    host_start "$tag-dl$size" --video --fps "$FPS" --no-static-skip --allow-input \
+      --allow-file-transfer --file-recv-dir "$up" --send-file "$down/down-$size.bin"
+    client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+      --identity-dir "$(client_path "$OUT/id/client-$tag")" \
+      --recv-dir "$(client_path "$back")" > "$OUT/file-down-$tag-$size.log" 2>&1 \
+      || { verdict=FAIL; notes="$notes down${size}MB rc≠0"; }
+    if [ "$(sha256sum "$down/down-$size.bin" | cut -d' ' -f1)" != \
+         "$(sha256sum "$back/down-$size.bin" 2>/dev/null | cut -d' ' -f1)" ]; then
+      verdict=FAIL; notes="$notes down${size}MB sha≠"
+    fi
+  done
+  record "$DIR" file "$verdict" "双向 1MB/10MB sha256 一致（recv-$tag/ 与 back-$tag/）；$notes"
 }
+
 
 stage_clipboard() {  # 协议里没有剪贴板消息：如实 DEFERRED，并给出「确实没有」的证据
   local hits
@@ -354,62 +417,97 @@ stage_audio() {  # WSL2 没有 PulseAudio/PipeWire：如实 DEFERRED，不假装
   record "$DIR" audio DEFERRED "$reason；证据 audio-$1.log"
 }
 
-stage_reconnect() {  # 主控端被 kill -9：宿主不崩、能建第二会话、按下的键被抬起
+stage_reconnect() {  # 主控端被 kill -9：宿主不崩、按住不放的键被抬起、第二会话可建
   local tag="$1"
-  local before after keylog="$OUT/release-$tag.log"
-  printf '{"kind":"Key","seq":0,"scan_code":30,"down":true}\n' > "$OUT/hold-$tag.ndjson"
-  before=$(grep -o 'release_all=[0-9]*' "$HLOG" | tail -1 | cut -d= -f2)
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
-    --identity-dir "$(client_path "$OUT/id/client-$tag")" --receive-sec 30 --frames 0 \
-    > "$OUT/reconnect-victim-$tag.log" 2>&1 &
-  local vpid=$!
-  sleep 2
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
-    --identity-dir "$(client_path "$OUT/id/client-$tag")" \
-    --input-script "$(client_path "$OUT/hold-$tag.ndjson")" > "$OUT/hold-client-$tag.log" 2>&1
+  local name="nycd194-$tag-rel" before after
+  xev -geometry 400x300+700+100 -name "$name" > "$OUT/xev-rel-$tag.log" 2>&1 &
+  local xpid=$!
   sleep 1
+  focus_window "$name"
+  # 先把一个键按下去不放，再让脚本继续跑一串移动：会话被杀时这个键仍在「按着」的状态。
+  {
+    printf '{"kind":"Key","seq":0,"scan_code":29,"down":true}\n'
+    local i
+    for i in $(seq 1 400); do
+      printf '{"kind":"MouseMove","seq":%d,"x_norm":%d,"y_norm":%d}\n' "$i" $((200 + i * 10)) $((200 + i * 9))
+    done
+  } > "$OUT/hold-$tag.ndjson"
+  before=$(grep -o 'release_all=[0-9]*' "$HLOG" | tail -1 | cut -d= -f2)
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+    --identity-dir "$(client_path "$OUT/id/client-$tag")" \
+    --input-script "$(client_path "$OUT/hold-$tag.ndjson")" > "$OUT/reconnect-victim-$tag.log" 2>&1 &
+  local vpid=$!
+  sleep 1.2
   client_kill9 $vpid
   wait $vpid 2>/dev/null
   sleep 1.5
-  after=$(grep -o 'release_all=[0-9]*' "$HLOG" | tail -1 | cut -d= -f2)
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+  local press release
+  press=$(grep -c '^KeyPress event' "$OUT/xev-rel-$tag.log" 2>/dev/null)
+  release=$(grep -c '^KeyRelease event' "$OUT/xev-rel-$tag.log" 2>/dev/null)
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
     --identity-dir "$(client_path "$OUT/id/client-$tag")" --frames 10 \
     > "$OUT/reconnect-second-$tag.log" 2>&1
   local rc2=$?
-  local frames2; frames2=$(grep -m1 '^video_rx' "$OUT/reconnect-second-$tag.log" | sed -n 's/.*frames=\([0-9]*\).*/\1/p')
+  local frames2 alive
+  frames2=$(field "$(grep -m1 '^video_rx' "$OUT/reconnect-second-$tag.log")" frames)
+  # input_stats 是**每会话**的统计（pipeline 在会话里建），所以不能跨会话比大小；
+  # 「归零」的判据是 X 服务器真的看到了那个键被抬起（下面 xev 的 1/1），这里只确认
+  # 收尾那条 input_stats 真的打出来了（release_all ≥ 1 = 走了 ReleaseAll 出口）。
+  after=$(grep -o 'release_all=[0-9]*' "$HLOG" | tail -1 | cut -d= -f2)
+  alive=$(kill -0 "${HOST_PID:-0}" 2>/dev/null && echo yes || echo no)
   local verdict=FAIL
-  if host_alive && [ $rc2 -eq 0 ] && [ "${frames2:-0}" -ge 10 ] \
-     && [ "${before:-0}" != "" ] && [ "${after:-0}" -gt "${before:-0}" ]; then
+  if [ "$alive" = yes ] && [ $rc2 -eq 0 ] && [ "${frames2:-0}" -ge 10 ] \
+     && [ "${press:-0}" -ge 1 ] && [ "${release:-0}" -ge 1 ] && [ "${after:-0}" -ge 1 ]; then
     verdict=PASS
   fi
-  record "$DIR" reconnect "$verdict" "宿主存活=$(host_alive); 第二会话 frames=$frames2; release_all ${before:-?}→${after:-?}（第二会话日志 reconnect-second-$tag.log）"
+  kill $xpid 2>/dev/null; wait $xpid 2>/dev/null
+  record "$DIR" reconnect "$verdict" "宿主存活=$alive；第二会话 frames=$frames2；被杀前按住的 Ctrl 在 xev 里按下/抬起各 $press/$release 次；收尾 input_stats release_all=${after:-?}（会话级计数，kill 前打印的是 ${before:-?}）"
 }
 
-stage_resolution() {  # 换一个屏幕尺寸后主控端能跟上：新尺寸帧
+stage_resolution() {  # Xvfb 中途换成另一尺寸：宿主不崩、新会话给新尺寸帧、注入落点按新屏换算
   local tag="$1"
-  local geo=1280x720
+  local geo=1280x720 alive dims psnr loc verdict=FAIL
   xvfb_stop; sleep 0.5
   xvfb_start "$geo"
   paint_reference "$geo"
-  local frame="$OUT/frame-$tag-$geo.bmp"
-  env "$(client_env)" "$(client_bin)" --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
-    --identity-dir "$(client_path "$OUT/id/client-$tag")" \
-    --frames 30 --save-frame-last --save-frame "$(client_path "$frame")" \
-    --reference-bmp "$(client_path "$WORK/ref-$geo.bmp")" > "$OUT/res-$tag.log" 2>&1
-  local rc=$? dims psnr
+  ensure_reference "$tag-res" "$geo"
+  alive=$(kill -0 "${HOST_PID:-0}" 2>/dev/null && echo yes || echo no)
+  local frame="$OUT/frame-$tag-$geo.bmp" rc=1 attempt nonblack
+  # X server 换尺寸之后，root 上的基准图有一次「看起来铺好了、采集里全是黑」，所以量完
+  # 一帧要看 non_black：不足就重铺再量一次（最多两次），不拿黑帧当通过。
+  for attempt in 1 2; do
+    client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+      --identity-dir "$(client_path "$OUT/id/client-$tag")" \
+      --frames 30 --save-frame-last --save-frame "$(client_path "$frame")" \
+      --reference-bmp "$(client_path "$WORK/ref-$geo.bmp")" > "$OUT/res-$tag.log" 2>&1
+    rc=$?
+    nonblack=$(field "$(grep -m1 '^video_quality' "$OUT/res-$tag.log")" non_black_ratio)
+    awk -v q="${nonblack:-0}" 'BEGIN{exit !(q >= 0.9)}' && break
+    say "  换尺寸后采到黑帧（non_black=${nonblack:-0}），重铺基准图再量一次"
+    kill "${DISPLAY_PID:-0}" 2>/dev/null
+    sleep 0.5
+    display -immutable -window root "$WORK/ref-$geo.png" > "$OUT/display-$geo.log" 2>&1 &
+    DISPLAY_PID=$!
+    sleep 1.5
+  done
   dims=$(python3 -c "
 import sys
 try:
     from PIL import Image
     print('%dx%d' % Image.open(sys.argv[1]).size)
-except Exception as e:
+except Exception:
     print('unreadable')
 " "$frame" 2>/dev/null)
   psnr=$(grep -m1 '^video_quality' "$OUT/res-$tag.log" | sed -n 's/.*psnr_y_db=\([0-9.]*\).*/\1/p')
-  local verdict=FAIL
-  [ $rc -eq 0 ] && [ "$dims" = "$geo" ] && awk -v p="${psnr:-0}" -v pm="$PSNR_MIN" 'BEGIN{exit !(p>=pm)}' \
-    && host_alive && verdict=PASS
-  record "$DIR" resolution "$verdict" "Xvfb 1920x1080 → $geo；帧尺寸=$dims psnr_y=${psnr}dB 宿主存活=$(host_alive)（res-$tag.log）"
+  # 注入也要跟着重开：x_norm=2500 在 1280x720 上应落在 (320,180)，原样透传会得到 2500。
+  printf '{"kind":"MouseMove","seq":0,"x_norm":2500,"y_norm":2500}\n' > "$OUT/res-$tag.ndjson"
+  client_run --port 7812 --code "$CODE" --peer-tls-pin "$PIN" \
+    --identity-dir "$(client_path "$OUT/id/client-$tag")" \
+    --input-script "$(client_path "$OUT/res-$tag.ndjson")" > "$OUT/res-input-$tag.log" 2>&1
+  loc=$(xdotool getmouselocation 2>/dev/null | sed 's/ screen.*//')
+  [ "$alive" = yes ] && [ $rc -eq 0 ] && [ "$dims" = "$geo" ] && [ "$loc" = "x:320 y:180" ] \
+    && awk -v p="${psnr:-0}" -v pm="$PSNR_MIN" 'BEGIN{exit !(p>=pm)}' && verdict=PASS
+  record "$DIR" resolution "$verdict" "Xvfb 1920x1080 → $geo（X server 重启）；宿主存活=$alive；帧尺寸=$dims psnr_y=${psnr}dB；注入 x_norm=2500 落在 ($loc)（res-$tag.log / res-input-$tag.log）"
 }
 
 # ===========================================================================
@@ -420,16 +518,21 @@ run_direction() {  # $1 = l-l | w-l
   case "$DIR" in
     l-l) KIND=linux; GEO=1920x1080 ;;
     w-l) KIND=windows; GEO=1920x1080
-         [ -x "$WIN_CLIENT" ] || { say "跳过 w-l：缺 $WIN_CLIENT"; record "$DIR" tls FAIL "缺 Windows 主控端二进制"; return; } ;;
+         [ -x "$WIN_CLIENT" ] || { say "跳过 w-l：缺 $WIN_CLIENT"; record "$DIR" tls FAIL "缺 Windows 主控端二进制"; return; }
+         WIN_LAUNCHER="$WIN_TMP/win-client-$DIR.cmd"
+         printf '@echo off\r\nset NYCDESK_ALLOW_INJECT=1\r\n"%s" %%*\r\n' \
+           "$(wslpath -w "$WIN_CLIENT")" > "$WIN_LAUNCHER" ;;
     *) fatal "未知方向 $DIR" ;;
   esac
   say "=== 方向 $DIR（客户端 $KIND: $(client_bin)）==="
   xvfb_start "$GEO"
   paint_reference "$GEO"
   # --no-static-skip：静止桌面会被静态跳帧吃掉帧数，那样「300 帧」就变成了「首帧 + 几张」。
+  # 文件上传落在本方向自己的目录（stage_file 用同一个路径）：两个方向之间不串文件。
+  mkdir -p "$OUT/recv-$DIR"
   host_start "$DIR" --video --fps "$FPS" --no-static-skip --allow-input --allow-file-transfer \
-    --file-recv-dir "$WORK/to-host"
-  mkdir -p "$WORK/to-host"
+    --file-recv-dir "$OUT/recv-$DIR"
+  ensure_reference "$DIR" "$GEO"
   local stage
   for stage in tls video mouse keyboard text file; do
     "stage_$stage" "$DIR"
