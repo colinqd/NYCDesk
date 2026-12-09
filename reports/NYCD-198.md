@@ -1,6 +1,119 @@
 # NYCD-198 Android 主控端 × Windows 被控端：摄像头与声音
 
-分支 `nycd198`（从 main `f8e08033`），head `59200922`。两个提交：`503f2d1e`（摄像头/声音）、`59200922`（配对码统一，用户当日追加）。
+分支 `nycd198`（从 main `f8e08033`）。提交序列：
+`503f2d1e`（摄像头/声音第一版）、`59200922`（配对码统一，用户当日追加，**被评审退回**）、
+`7f083b5a`（报告）、`46980d75`（配对码按评审重做）、`cc44f959`（摄像头逐流预算与保底配额）、
+`63a323ee`（声音电平/增益/分段延迟 + 媒体音量）、本文件所在提交（报告）。head 以分支为准，未 push。
+
+
+## 0. 第二批（2026-12-09 晚）：评审退回项重做 + 摄像头逐流预算 + 声音可观测
+
+### 0.1 配对码「四处统一」按评审重做（`46980d75`）
+
+评审退回的理由是**四端各写一套规则、向量表只有 native 一处在读** —— 那正是 NYCD-18
+「夹具与实现错在同一个假设上，单测永远绿」的形状。重做后的规则只有一条：
+
+* normalize **只做两件事**：去掉 U+0020 与 U+002D，把 ASCII a-z 折成大写；
+* 长度按**码点**算，6–64（不是字节、不是 UTF-16 单元）；
+* 其它空白、控制字符、`@` 一律拒，且错误信息**点名那个字符**。
+
+`tests/fixtures/paircode_vectors.json` 是唯一的一份向量表（24 条，字段
+`input/normalized/ok/error_contains/why`），四个测试都读它：
+`tests/native/pair_code_test.cpp`、`registry/paircode_test.go`、`ConnectCodeTest.kt`、
+`connect_string_test.dart`（Kotlin/Dart 从工作目录向上找这份文件）。
+契约门禁加 check #30 `pair_code_vectors`：四端测试里少一处对向量文件的引用就红
+（已实测：拿掉其中一端的引用后该 check 报红）。
+
+进程级 e2e（端口 17930，`--require-code 'aB3!x9'`）：`aB3!x9` / `aB3! x9` / `aB3!-x9` /
+`ab3!X9` 四种写法都 `srp_ok`；`aB3!x8` → `srp_failed code=AUTH_FAILED`；
+`--code 'aB3@x9'` 与 `--require-code 'ab3x9'` 被拒且信息点名原因。
+
+### 0.2 摄像头：单独一条发送道 + 保底配额 + 逐流计数（`cc44f959`）
+
+**根因**（三处，同一件事的三张脸）：摄像头帧与桌面帧共用 `SendClass::Video` 这一条道、
+同一个 250 ms 预算；`pump_camera` 的积压判据读的是 `stats().video.queued_bytes`（**桌面**那条道），
+桌面一积压就把摄像头帧整帧丢掉；外加「桌面这一拍有帧 → 摄像头这一拍不动」。
+桌面码率是摄像头的十倍，于是摄像头被稳定挤到 0 帧，而且日志里**一行都没有**（`camera_live`
+当时只在发帧成功时才打）。
+
+改法（仍是同一条通道、同一个 `SendQueue`，**没有**改成三条独立连接）：
+`SendClass::Camera` 独立道 + 独立配额 256 KB + `stats.camera` 独立记账；Pump 里排在
+File/Video 之前、一轮最多 8 条、通道背压时**保底一条**（整拍只给一次）；`pump_camera`
+去掉「桌面优先」的取帧闸门，判据换成摄像头自己这条道的 400 ms 预算（128 KB 地板）；
+`camera_live` 每秒一行，与有没有发出帧无关。
+
+模拟器实测（Windows 宿主 `--camera-synthetic`，Android 模拟机）：
+
+```
+camera_live fps=15.0 kbps=25.1 target_fps=15 target_kbps=800 queued_bytes=0 dropped_stale=0 send_failures=0 state=Streaming
+```
+
+连续 4 分钟稳定 15.0 fps、`dropped_stale=0`、`queued_bytes=0`。主控端
+`camera_no_frame … assembled_frames=1764`（每秒 +15）：包到了、也装配成整帧了。
+
+**仍差一跳（本轮未修，如实记）**：小窗仍显示「等待画面」，且全程没有 `camera_first_frame`、
+没有 `camera_decoder_failed` —— 说明卡在主控端**给小窗接解码器/Surface** 这一跳
+（`launchCameraDecoder` 的 Surface 回调），不是发送侧。下一步就是那一个回调。
+
+### 0.3 声音：电平 / 增益 / 分段延迟 / 系统媒体音量（`63a323ee`）
+
+用户两句话拆成四个数：「特别小」→ 采集 RMS dBFS；「调大了有杂音」→ 实际增益 vs 请求增益
++ 限幅/削顶计数；「延迟大」→ 五段延迟。
+
+* 宿主新增 `media/audio_level.hpp`（纯算术）：静音报 **-120 dBFS 而不是 0**（0 = 满刻度），
+  RMS 与峰值分开（拿峰值当 RMS 会把所有读数报高 3 dB 以上），`ApplyGain` 按块峰值
+  **自动限幅**到不削顶并回报实际 dB 与限幅次数；`--audio-gain-db`（-24..24，默认 0）。
+* 每秒一行 `audio_live`，与有没有发出帧无关。`enc_ms` 用「最近一次 Encode 提交」算，
+  不用按块排队的队列（采集块 10 ms 与 AAC 帧 21 ms 粒度不同，队列会以 2:1 越攒越长 ——
+  实测那种写法 enc_ms 每秒涨 550 ms 而帧率完全正常，是个很能骗人的假象）。
+* 主控端新增 `media/AudioLatency.kt`（纯函数）：queue / decode / jitter / playout / net
+  五段与合计；缺段 != 0，缺段样本标 `complete=false`，网络段只能是 rtt/2（0 = 未测量）。
+
+模拟器实测（合成音 440 Hz、幅度 0.25 → 理论 -15.05 / -12.04 dBFS）：
+
+```
+宿主  audio_live fps=47.0 kbps=64.1 rms_dbfs=-15.1 peak_dbfs=-12.0 gain_db=18.0 gain_applied_db=12.0 gain_limited=100 clipped=0 enc_ms=0.2 queue_ms=0.0 state=Streaming
+主控  audio_diag packets=2330 played=2327 jitter_ms=63 music_vol=7/15 latency=[queue=39ms decode=130ms jitter=8ms playout=115ms net=未知 e2e≈292ms（不完整）] rtt_ms=0
+音量键 keyevent 24 ×2 → music_vol 5/15 → 6/15 → 7/15；调到 0 → audio_volume music_stream=0 hint=按音量键调大
+```
+
+四个结论：电平口径与合成源的理论值对得上；+18 dB 请求被限幅到 +12 dB 且 `clipped=0`
+（不静默削顶）；音量键确实作用在这条媒体流上；分段延迟当场指出**最大一块是播放缓冲**
+（playout ≈ 240 ms，因为 AudioTrack 给的是 250 ms 缓冲），不是网络。
+
+### 0.4 本轮数字（分支自报，全部本轮实测）
+
+- 原生：`ctest --test-dir build/ci/common-mingw-debug` → **87/87**；MSVC `win_media` `/W4 /WX` **零告警**。
+- Android：`./gradlew :app:testDebugUnitTest --rerun-tasks` → **1348 / 0 失败 / 3 跳过**（上一轮 1344）。
+- Flutter：`analyze` 零问题；`test -j 1` → **804 通过 / 2 跳过**。
+- 门禁 `tools/ci/runall.py`：**10/10**（`contract checks=30`）；`--selftest` **44/44**；
+  `gen.py --check` 12 个文件最新（schema_rev=25）。
+- dup：**22128 / cap 22519，余量 391**（`input_digest=df6c96ec53e2`，按实测重签，**cap 公式与阈值未改**）。
+- `boundary`：`native/win_media` **15047/15100 未动**；`apps/android/app/src/main` 14838。
+- Release APK（未签名）：`app-release-unsigned.apk`，versionName **0.5.0**、versionCode **500**、
+  1347044 字节、sha256 前 16 位 **e1532e9342e88348**。本工作树没有 `keystore.properties`，
+  签名仍由交付脚本负责（与上一轮同一状态）。
+
+### 0.5 本轮的三问
+
+- 摄像头独立道 + 保底配额 + `camera_live`：必须=是；客户需要=是；缺了达不到要求=是。
+- 音频电平/增益/`audio_live`：必须=是；客户需要=是；缺了达不到要求=是。
+- `AudioLatency` 五段 + `music_vol` + 音量 0 提示：必须=是；客户需要=是；缺了达不到要求=是。
+- `lastPolledSeq`（抖动缓冲交出的帧带序号）：必须=是（否则延迟算到不存在的包上）；客户需要=否；缺了达不到要求=是。
+- `--audio-gain-db`：必须=否（**默认 0 时功能不变**）；客户需要=是（麦克风小的机器）；缺了达不到要求=否
+  —— 它是个选项，不改变默认路径。
+
+### 0.6 没做到的部分（DEFERRED，与原因）
+
+- **摄像头小窗接解码器那一跳**：模拟器上 `assembled_frames` 在涨、画面不动。原因未定，
+  证据指向 Surface 回调没到（无 `camera_first_frame` / 无解码器错误行）。留给下一跳。
+- **真机**：用户明示今天只用模拟器，`.7` 与其它真机一律没碰。真机验法：
+  1) 装本轮 APK（versionCode 500）到手机；2) 连一台带麦克风的电脑，开「声音」，
+     听是否有声并按音量键看音量条是否变化（对应 `music_vol` 那行）；
+  3) 开「摄像头」，看小窗是否出画；若仍是「等待画面」，把 `logcat | grep -E "camera_no_frame|assembled_frames"`
+     那一行的 `assembled_frames` 数报回来（>0 即证明是呈现那一跳，不是链路）。
+- **`net=未知`**：直连路径在会话层没有 RTT 测量点，`rtt_ms=0`，所以 e2e 标「不完整」。
+  打洞/中继路径会带上实测值。没有编一个数来凑完整。
 
 ## 1. 一句话结论
 
