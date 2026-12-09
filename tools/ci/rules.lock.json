@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9489ad23fa023cac",
-          "value": 22721,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26。只加三条会话消息（42/43/44），既有字段一字节未动；平台层 LOC 上限不动（15098/15093，靠删重复代码腾出，不抬阈值）。"
+          "digest": "83ef78326ea7d2f0",
+          "value": 22906,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "abs_headroom": {
-          "digest": "d83c7ee736be931d",
-          "value": 453,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26；dup 基线随本批代码刷新（input_digest 变了）。平台层 LOC 上限不动。"
+          "digest": "4eef24c6b8248c22",
+          "value": 562,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "5609ae9eca3aad41",
-          "value": 22268,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26；dup 基线随本批代码刷新（input_digest 变了）。平台层 LOC 上限不动。"
+          "digest": "cb88c9ac35ef5eee",
+          "value": 22344,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "files": {
-          "digest": "337b02741a9561b6",
-          "value": 1075,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26。只加三条会话消息（42/43/44），既有字段一字节未动；平台层 LOC 上限不动（15098/15093，靠删重复代码腾出，不抬阈值）。"
+          "digest": "1090b9e9eba719a3",
+          "value": 1083,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "705f3efa966d769b",
-          "value": "faa6ffcc59789b806cf7b6b30abeaa4076c391b8174e8f255b3980d609858fa1",
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26；dup 基线随本批代码刷新（input_digest 变了）。平台层 LOC 上限不动。"
+          "digest": "69882e54e4e98850",
+          "value": "e4409a5be8f0ff4605bf2e30cadbe19d33587797f8767a0e7012e326897fd8a7",
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d42828776b85c3ec",
-          "value": 1514727,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26；dup 基线随本批代码刷新（input_digest 变了）。平台层 LOC 上限不动。"
+          "digest": "5ffa40f26ff50c63",
+          "value": 1527079,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
