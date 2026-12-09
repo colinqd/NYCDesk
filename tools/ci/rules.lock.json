@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "64c50151e532db5a",
-          "value": 21589,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "c094d25753234c72",
+          "value": 21603,
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "abs_headroom": {
-          "digest": "f0ccd8e78b618cb5",
-          "value": 806,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "062f50753b9095ee",
+          "value": 871,
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "cae404ca238042de",
-          "value": 20783,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "361c3bb7ef5caa3c",
+          "value": 20732,
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "files": {
           "digest": "b281bc2c616cb3c3",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "35c4952e1c8db913",
-          "value": "4a68cf852f87db2b2db86e403afd799fb13df9d621146a3b12de98ef5045d441",
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "3ba49221ef233248",
+          "value": "b3786ec165094f66db643e779dba2e6d09a83d0668ecb74746354f4c7a888b6a",
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "95da1b0b128abc94",
-          "value": 1439263,
-          "why": "merge NYCD-184 pin autofill"
+          "digest": "a9d799dd9e13168e",
+          "value": 1440204,
+          "why": "NYCD-196 合并后 dup 基线随代码变化重签（dup=20732 cap=21603 headroom=871）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
