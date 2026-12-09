@@ -1,8 +1,7 @@
 # NYCD-192 Android 被控端 · 屏幕采集与 H.264 编码
 
-分支 `feat/nycd-192-android-host-media`，head `ce39e866`（合并 main `956f5cab` 之后）。
-范围：`apps/android/app/src/main/java/com/nycdesk/app/media/**` + 对应测试；
-另有一个按规格逐字落地的 `net/host/FrameSource.kt`（见 §4.1）。
+分支 `feat/nycd-192-android-host-media`。范围：`apps/android/app/src/main/java/com/nycdesk/app/media/**`
++ 对应测试。191（会话宿主）已合入 main `cc761abc`，本分支已把 main 并进来（零冲突）。
 
 ## 0. 结论
 
@@ -12,16 +11,17 @@
 | H.264 编码（`avc` / `COLOR_FormatSurface` / 2 s 关键帧 / VBR / Annex-B） | 已实现；关键帧缺 SPS/PPS 时前置 |
 | `updateQuality` 降规格 | **真的重建编码器**（不是改字段假装接受） |
 | 麦克风采集 | 已实现（48 kHz/16 bit/单声道/10 ms 块，streamId=3），只在授权开启时起、关掉立刻停 |
+| `AndroidHostFrames`（191 的 `HostEngine.HostFrames`） | 已实现：`getMediaProjection` 那一跳 + `AndroidFrameSource` 工厂 |
 | 摄像头 | **未交付**，`capability.camera = 0` |
 | 音频上协议 | **未交付 AAC 编码** → `AUDIO_SUPPORTED = false`，接线方不要报音频能力 |
-| 真机验证 | **DEFERRED**（装配在 191，见 §5） |
-| 单测 | **1237 / 0 failed / 3 skipped**（基线 1162，本批 +69，main 合并带入 +6） |
+| 真机验证 | **DEFERRED**（需 191 把 `hostEngine.frames` 换成 `AndroidHostFrames`，见 §4.1） |
+| 单测 | **1291 / 0 failed / 3 skipped**（基线 1162；本批 +69，main 带入 +60） |
 | 门禁 | 10/10 PASS；`--selftest` 44/44；`gen.py --check` 12 文件 up to date |
-| APK | `apps/android/app/build/outputs/apk/debug/app-debug.apk`，1894089 字节，sha256 前 16 = `3ad96859fdb9e89a` |
+| APK | `app-debug.apk` 1772759 字节，sha256 前 16 = `ae5fa2fda314b38f` |
 
 ## 1. 改了什么（file:line）
 
-新增（生产代码 1383 行）：
+新增（生产代码 1422 行）：
 
 | 文件 | 行 | 职责 |
 |---|---|---|
@@ -29,6 +29,7 @@
 | `media/VideoEncoder.kt` | 206 | `MediaCodec` AVC surface 输入；Annex-B 输出 + 参数集前缀；重建后立刻要 IDR |
 | `media/AudioCapture.kt` | 134 | `AudioRecord` 采集，10 ms 一块；`stop()` 同步 join 并释放设备 |
 | `media/AndroidFrameSource.kt` | 200 | 实现 `FrameSource`；`needsUserConsent`（:55）、`start`（:60）、`updateQuality`（:111）、能力常量（:192/:198） |
+| `media/AndroidHostFrames.kt` | 39 | 191 的 `HostEngine.HostFrames`：`getMediaProjection` → `AndroidFrameSource` |
 | `media/ScreenGeometry.kt` | 93 | `VideoQuality` 夹取（:20）+ 采集尺寸换算（:81） |
 | `media/VideoFormatSpec.kt` | 80 | 宽/高/帧率/码率 → `MediaFormat` 键值 |
 | `media/AnnexB.kt` | 220 | 起始码扫描、csd→前缀（:87）、关键帧前缀补全（:100）、`ParameterSetCache`（:165） |
@@ -36,7 +37,9 @@
 | `media/CaptureState.kt` | 71 | 采集相位状态机；撤销上报一次（:46） |
 | `media/MediaGrants.kt` | 60 | 授权 → 音频/摄像头启停闸门（:40） |
 | `media/AudioSpec.kt` | 77 | 音频口径 + 码率夹取（:31）+ 块时间戳（:57） |
-| `net/host/FrameSource.kt` | 20 | 规格里的接口（占位，见 §4.1） |
+
+`net/host/FrameSource.kt` 没有改动：它已由 191 落在 main 上，与我分支上的版本逐字节相同
+（合并前我先把占位换成了 191 的原文，见 §4.2）。
 
 测试（843 行，7 个文件 + 1 份夹具）：`AnnexBTest`(18) `VideoFormatSpecTest`(9) `ScreenGeometryTest`(11)
 `CaptureStateTest`(9) `MediaGrantGateTest`(9) `AudioSpecTest`(6) `VideoCodecSlotTest`(7)，夹具 `AnnexBFixtures.kt`。
@@ -72,11 +75,11 @@
 
 ## 3. 验证
 
-### 3.1 单测（合并后的树，`main 956f5cab` 已并入）
+### 3.1 单测（并入 main `cc761abc` 之后的树）
 
 ```
 cd apps/android && ./gradlew :app:testDebugUnitTest --rerun-tasks
-tests 1237 failures 0 errors 0 skipped 3      （基线 1162/0/3；本批 +69，main 带入 +6）
+tests 1291 failures 0 errors 0 skipped 3      （基线 1162；本批 +69，main 带入 +60）
 ```
 
 ### 3.2 新断言「怎么让它红过」（变异实验）
@@ -97,67 +100,53 @@ tests 1237 failures 0 errors 0 skipped 3      （基线 1162/0/3；本批 +69，
 真正的去重是逐路字段比较（`previous.microphone != next.microphone`），那行只是省一次比较。
 它不是我任何断言的判据。
 
-### 3.3 门禁（合并后的树）
+**未单测的部分**：`AndroidHostFrames`（12 行胶水）与三个 `MediaCodec`/`AudioRecord`/`VirtualDisplay`
+宿主类只能在真机验（JVM 上没有 `Context`/`Surface`/图形栈），见 §4.4。
+
+### 3.3 门禁（并入 main `cc761abc` 之后）
 
 ```
 python tools/ci/runall.py            → 10/10 PASS
-  dup ratio=0.014345 cap=21776(ratio) headroom=950 blocks=10 input_digest=bf3b219d8d40 ratchet[stale]
-  boundary files=189 violations=0   secret leaks=0   trustpin violations=0   authgate 40/40   metrics reuse=0.7077
+  dup ratio=0.014764 cap=22113(ratio) headroom=348 blocks=10 input_digest=1e5e3ec134f4 ratchet[stale]
+  boundary files=190 violations=0   secret leaks=0   trustpin violations=0   authgate 40/40   metrics reuse=0.7106
 python tools/ci/runall.py --selftest → SELFTEST 44/44 DETECTED -> OK
 python protocol/codegen/gen.py --check → codegen check: 12 file(s) up to date (schema_rev=25)
 ```
 
-dup 的 `ratchet[stale]` 是「代码变了、旧基线不可比」的正常提示；重签基线是合并动作，留给 Captain
-（本批没动 `tools/ci/**`）。
+dup 的 `headroom=348`（>200，不黄）比合并 191 之前（950）少了 600：191 那批净增代码吃掉了余量，
+本批没有再复制夹具（新测试只用一份 `AnnexBFixtures`）。`ratchet[stale]` 是「代码变了、旧基线不可比」
+的正常提示；重签基线是合并动作，留给 Captain（本批没动 `tools/ci/**`）。
 
 ### 3.4 APK
 
 ```
 cd apps/android && ./gradlew :app:assembleDebug
-app-debug.apk  1894089 字节  sha256=3ad96859fdb9e89a48d617aefa44e19068f9c23890a43c0210eac29ef63e36c7
+app-debug.apk  1772759 字节  sha256=ae5fa2fda314b38fc0b6c5cc0ed21e5d6225496233ced8496ed297a437944b2d
 ```
 
-**这个 APK 里 media 类没有调用者**（191 的宿主还没落地），装上去不会出现被控入口。
+**这个 APK 里 media 类仍没有调用者**：`hostEngine.frames` 还是 `NullHostFrames`（191 的接线点），
+装上去不会出现被控画面。
 
 ## 4. 未交付 / 需要别人接的部分
 
-### 4.1 `net/host/FrameSource.kt` 占位（已与 191 分支对齐，合并零冲突）
-
-`net/host/` 在 main 上不存在，而 `media/**` 要按它的签名编译、要能在 JVM 单测里跑，所以我先按规格
-逐字落了这一个文件。**后来发现 191 已在本地分支 `feat/android-host-session`（head `7f697019`）上落地了
-完整 `net/host/**`**，其 `FrameSource`/`EncodedFrame` 与规格逐字一致、和我的占位只差 KDoc。
-于是我把占位文件换成了**191 的原文**（`diff` 逐字节相同，提交 `ce39e866`）——191 合进 main 时
-这个文件零差异，不需要人工解冲突。不碰 `net/host/**` 其它任何东西。
-
-### 4.1.1 191 接线片段（`getMediaProjection` 目前全仓无人调用）
-
-191 的接缝是 `HostEngine.HostFrames { needsUserConsent(); create(projectionData: Intent?) }`，
-而 `getMediaProjection(resultCode, data)` 还没有任何调用者。按 191 的写法（`projectionData` 非空即
-`RESULT_OK`，且 `HostService` 已在 `launch()` 之前起来）补一个工厂即可：
+### 4.1 191 接线：一行
 
 ```kotlin
-class AndroidHostFrames(private val context: Context) : HostEngine.HostFrames {
-    // 每次开会话都重新要一次系统授权：授权只在本进程本次会话内有效（规格 §3），
-    // 撤销之后旧 projection 永久失效，复用只会再黑一次。
-    override fun needsUserConsent(): Boolean = true
-
-    override fun create(projectionData: Intent?): FrameSource {
-        val data = projectionData ?: return AndroidFrameSource(context) { null }
-        val manager = context.getSystemService(MediaProjectionManager::class.java)
-            ?: return AndroidFrameSource(context) { null }
-        val projection = runCatching {
-            manager.getMediaProjection(Activity.RESULT_OK, data)
-        }.getOrNull()
-        // 拿不到就把 null 交给帧源：start() 会以「缺少屏幕共享授权」上报，不静默。
-        return AndroidFrameSource(context) { projection }
-    }
-}
+hostEngine.frames = AndroidHostFrames(this)   // MainActivity（191 的文件）
 ```
 
-接线一行：`hostEngine.frames = AndroidHostFrames(this)`（`MainActivity` 是 191 的文件）。
-摄像头/麦克风开关由 `AndroidFrameSource.updateGrants(MediaGrants(...))` 下发；`audioSink` 接 AAC（§4.3）。
+`AndroidHostFrames`（`media/AndroidHostFrames.kt`）负责 `getMediaProjection(Activity.RESULT_OK, data)`，
+把结果包成 `AndroidFrameSource`。`needsUserConsent()` 恒 true：授权只在本进程本次会话内有效，
+撤销后旧 projection 永久失效，复用只会再黑一次。拿不到 projection 时交给帧源 `{ null }`，
+`start()` 会以「缺少屏幕共享授权（MediaProjection）」上报，不静默。
+摄像头/麦克风开关用 `AndroidFrameSource.updateGrants(MediaGrants(...))` 下发；`audioSink` 接 AAC（§4.3）。
 
-### 4.2 摄像头：本批不做，`capability.camera = 0`
+### 4.2 `net/host/FrameSource.kt`（已对齐，无需人工处理）
+
+191 未落地时我按规格逐字落了占位；191 分支落地后我把占位换成了它的原文（`diff` 逐字节相同），
+所以 191 合进 main 时这个文件零差异。现在 main 上的就是 191 的版本，我的分支与它一致。
+
+### 4.3 摄像头：本批不做，`capability.camera = 0`
 
 `AndroidFrameSource.CAMERA_SUPPORTED = false`（:192）。评估理由：
 - Camera2 取景 → 第二路 `MediaCodec`（`streamId=1`）要真机逐项验（会话重配、旋转、切前后摄、
@@ -166,25 +155,21 @@ class AndroidHostFrames(private val context: Context) : HostEngine.HostFrames {
   主控端就不会发 `camera_start`，不会出现「一直正在启动」。
 授权开关打开时 `AndroidFrameSource` 会**明确上报**「摄像头这一路本批未交付」，不静默。
 
-### 4.3 音频：只到 PCM，没有 AAC
+### 4.4 音频：只到 PCM，没有 AAC
 
 协议里音频帧是 AAC（`native/common/include/nycdesk/media/audio_encoder.hpp`），本批只做了
 `AudioRecord` 采集（48 kHz/16 bit/单声道/10 ms，`streamId=3`，`startMs/durationMs` 已按协议口径算好）。
 所以 `AUDIO_SUPPORTED = false`（:198）。接线方若要报音频能力，得先补 `MediaCodec` 的 AAC-LC 那一跳；
 `AndroidFrameSource.audioSink` 是留下接那一跳的出口。
 
-### 4.4 191 接线时必须补的（不在本线程权限内）
+### 4.5 能力上报口径（191 用）
 
-1. **Manifest**：`RECORD_AUDIO`（麦克风）；`FOREGROUND_SERVICE_MEDIA_PROJECTION` +
-   `foregroundServiceType="mediaProjection"`。Android 14 起 `getMediaProjection()` 之前必须已有这一档前台服务，
-   否则拿到的 projection 一 `createVirtualDisplay` 就抛。
-2. **能力的上报**：`h264` 可以报；`camera` / 音频按 §4.2/§4.3 **不要报**。
-3. **`audioSink`**：接 AAC 编码 + `MediaHeader(kind=1, streamId=3, duration_ms=…)` 分片。
-4. **授权链**：`projectionProvider` 返回 null 时 `needsUserConsent()` 为 true；撤销后即使仍返回旧对象也是 true。
+`h264` 可以报；`camera` 与音频按 §4.3/§4.4 **不要报**。`AndroidHostFrames` 的 `needsUserConsent()=true`
+意味着每次「允许被控」都会先弹系统录屏授权——这是规格 §3 的口径，不是缺陷。
 
-### 4.5 真机验证：DEFERRED（三步验法，交用户自己点）
+### 4.6 真机验证：DEFERRED（三步验法，交用户自己点）
 
-前置：191 接线完成、装的是上面那个 APK（sha256 前 16 `3ad96859fdb9e89a`）。**不碰任何手机**。
+前置：191 接上 `AndroidHostFrames`、装的是按本分支构建的 APK。**不碰任何手机**。
 
 1. **屏幕 + 撤销**：被控页点「允许被控」→ 系统录屏授权 → 桌面主控端连上看到实时画面；转一下手机，
    画面比例正常（不是拉伸/裁切）；下拉通知栏点「停止投屏」→ 被控端**立刻**出现「屏幕共享授权被系统撤销…」，
@@ -204,7 +189,7 @@ class AndroidHostFrames(private val context: Context) : HostEngine.HostFrames {
 
 ## 6. 收尾
 
-- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media` @ `ce39e866`（含 `git merge main 956f5cab`），
-  单测 **1237 / 0 failed / 3 skipped**，门禁 10/10，selftest 44/44，APK sha256 前 16 `3ad96859fdb9e89a`。
+- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media`，单测 **1291 / 0 failed / 3 skipped**，
+  门禁 10/10，selftest 44/44，APK sha256 前 16 `ae5fa2fda314b38f`（head 见文末提交）。
 - 未 push、未开 PR（按 CREW 规则）。
 - worktree 已删（分支保留）。
