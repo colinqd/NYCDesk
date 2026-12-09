@@ -76,10 +76,12 @@ import com.nycdesk.app.input.WheelFeel
 import com.nycdesk.app.media.AndroidFrameSource
 import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlayer
+import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.FirstFrameWatchdog
 import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
@@ -1840,9 +1842,13 @@ class MainActivity : Activity() {
                 return
             }
             try {
-                startActivityForResult(manager.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+                // 要看请求的范围：Android 14+ 不带 config 的对话框默认选「单个应用」（NYCD-197）。
+                val request = ScreenCaptureConsent.request(manager)
+                captureScope = request.scope
+                startActivityForResult(request.intent, REQ_MEDIA_PROJECTION)
             } catch (e: Exception) {
                 pendingHostStart = null
+                captureScope = null
                 hostEngine.onProjectionResult(RESULT_CANCELED, null)
                 note("被控：打不开屏幕录制授权（${e.message}）")
             }
@@ -1899,7 +1905,8 @@ class MainActivity : Activity() {
             return
         }
         val snapshot = hostEngine.snapshot()
-        controlledStatusLine.text = "状态：" + HostTexts.status(snapshot)
+        controlledStatusLine.text =
+            CaptureScope.statusText("状态：" + HostTexts.status(snapshot), captureScope)
 
         // 断开即失效：下一次「允许被控」必须是**新**配对码，否则旧码在用户以为已断开之后
         // 仍然能开门（这是"授权只在本机、本进程生命周期内有效"的执行点）。
@@ -1912,6 +1919,8 @@ class MainActivity : Activity() {
             snapshot.state == HostUiController.State.IDLE
         ) {
             controlledPairCodeInput.setText(HostPairCode.generate())
+            // 会话结束就没有「当前」范围了；下一次授权会重新记。
+            captureScope = null
         }
 
         val locked = snapshot.state != HostUiController.State.IDLE
@@ -2358,6 +2367,8 @@ class MainActivity : Activity() {
     private var hostRegistrationKey: String? = null
     /** 等 MediaProjection 系统对话框返回后要继续的启动参数（端口 + 配对码）。 */
     private var pendingHostStart: Pair<Int, String>? = null
+    /** 这次授权请求的范围：没有会话时为 null（被控页据此决定写不写「捕获范围」）。 */
+    private var captureScope: CaptureScope? = null
     /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
     private var renderedHostState: HostUiController.State? = null
     private lateinit var sessionPinStatus: TextView
@@ -3686,6 +3697,7 @@ class MainActivity : Activity() {
             val pending = pendingHostStart
             pendingHostStart = null
             if (!hostEngine.onProjectionResult(resultCode, data)) {
+                captureScope = null
                 note("被控：没有获得屏幕录制授权，未启动")
                 return
             }
