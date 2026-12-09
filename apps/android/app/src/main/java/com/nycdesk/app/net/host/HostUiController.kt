@@ -1,0 +1,266 @@
+package com.nycdesk.app.net.host
+
+import com.nycdesk.app.net.ConnectCode
+
+/**
+ * 被控端的状态机（纯 Kotlin，零 Android 依赖，JVM 单测直接驱动）。
+ *
+ * 状态与桌面端被控页同一套语义：
+ *
+ * ```
+ * IDLE ──启动(需系统授权)──► CONSENT ──允许──┐
+ *  │                                          ▼
+ *  └──启动(不需授权)──────────────────────► WAITING ──对端握手成功──► CONTROLLING
+ *                                            ▲                          │
+ *                                            └────对端断开──────────────┘
+ * 任意非 IDLE ──用户断开──► STOPPING ──收尾完成──► IDLE
+ * ```
+ *
+ * 为什么状态机单独成类：它决定"按钮能不能点、界面写什么"，这些正是最容易在真机上
+ * 出错的判断。activity 里写 `if (waiting) ...` 无法单测，而这里每条非法转移都能断言
+ * "被忽略且状态不变"——例如"正在断开时又点了一次允许被控"不能把服务从收尾流程里拽回来。
+ */
+class HostUiController {
+
+    enum class State {
+        /** 没有在监听，也没有待处理的授权。 */
+        IDLE,
+
+        /** 已请求 MediaProjection 授权，等系统对话框结果。 */
+        CONSENT,
+
+        /** 监听已开始，等主控端连接。 */
+        WAITING,
+
+        /** 一条会话正在进行。 */
+        CONTROLLING,
+
+        /** 用户已要求断开，正在释放端口/注入能力。 */
+        STOPPING,
+    }
+
+    /** 界面一次渲染需要的全部事实。 */
+    data class Snapshot(
+        val state: State,
+        val listeningPort: Int?,
+        /** 本次会话的配对码（展示形态）；只在 WAITING/CONTROLLING 有值。 */
+        val activePairCode: String?,
+        val fingerprintHex: String,
+        /** 当前连进来的主控端（设备名/平台），只在 CONTROLLING 有值。 */
+        val clientLabel: String?,
+        /** 最近一次结果（断线原因、拒绝原因）。 */
+        val detail: String?,
+        /** 启动失败的原因；非空时界面必须显示。 */
+        val failure: String?,
+    )
+
+    var state: State = State.IDLE
+        private set
+
+    private var listeningPort: Int? = null
+    private var activePairCode: String? = null
+    private var fingerprint = ""
+    private var clientLabel: String? = null
+    private var detail: String? = null
+    private var failure: String? = null
+
+    fun snapshot(): Snapshot = Snapshot(
+        state = state,
+        listeningPort = listeningPort,
+        activePairCode = activePairCode,
+        fingerprintHex = fingerprint,
+        clientLabel = clientLabel,
+        detail = detail,
+        failure = failure,
+    )
+
+    fun setFingerprint(hex: String) {
+        fingerprint = hex
+    }
+
+    /** 启动失败（端口占用、证书不可用、权限缺失）：回到 IDLE 并留下原因。 */
+    fun fail(reason: String) {
+        state = State.IDLE
+        listeningPort = null
+        activePairCode = null
+        clientLabel = null
+        failure = reason
+        detail = null
+    }
+
+    /** 用户点了「允许被控」，且采集需要系统授权：等对话框。 */
+    fun beginConsent(): Boolean {
+        if (state != State.IDLE) return false
+        state = State.CONSENT
+        failure = null
+        detail = null
+        return true
+    }
+
+    /** 用户在系统对话框里拒绝了授权。 */
+    fun consentDenied(reason: String): Boolean {
+        if (state != State.CONSENT) return false
+        state = State.IDLE
+        failure = reason
+        return true
+    }
+
+    /**
+     * 开始监听（服务与会话创建已受理）。[code] 是**规范形式**，展示时才分组。
+     * 返回 false 表示当前状态不允许（重复点击、正在收尾）。
+     */
+    fun beginStart(code: String): Boolean {
+        // CONSENT 也是合法入口：用户先点了允许（需要屏幕录制授权），系统对话框通过后
+        // 才真正建会话。把 CONSENT 排掉会让"需要在启动前授权的设备"永远启动不了。
+        if (state != State.IDLE && state != State.CONSENT) return false
+        state = State.WAITING
+        listeningPort = null
+        activePairCode = HostPairCode.display(code)
+        clientLabel = null
+        failure = null
+        detail = "正在启动被控…"
+        return true
+    }
+
+    /** 端口真的绑上了。 */
+    fun listening(port: Int): Boolean {
+        if (state != State.WAITING) return false
+        listeningPort = port
+        detail = null
+        return true
+    }
+
+    /** 对端完成 SRP 握手，会话进入被控中。 */
+    fun clientConnected(label: String): Boolean {
+        if (state != State.WAITING) return false
+        state = State.CONTROLLING
+        clientLabel = label.ifBlank { "一台设备" }
+        detail = null
+        return true
+    }
+
+    /** 对端断开：回到等待（授权仍在，用户可以再连一次）。 */
+    fun clientClosed(reason: String): Boolean {
+        if (state != State.CONTROLLING) return false
+        state = State.WAITING
+        clientLabel = null
+        detail = reason
+        return true
+    }
+
+    /** 一次连接被拒（配对码错、协议不符）：监听继续，只更新一行原因。 */
+    fun clientRejected(reason: String): Boolean {
+        if (state != State.WAITING && state != State.CONTROLLING) return false
+        detail = reason
+        return true
+    }
+
+    /** 用户点了「断开被控」。 */
+    fun stopRequested(): Boolean {
+        if (state == State.IDLE || state == State.STOPPING) return false
+        state = State.STOPPING
+        clientLabel = null
+        detail = null
+        return true
+    }
+
+    /** 收尾完成，回到 IDLE。 */
+    fun stopped(reason: String?): Boolean {
+        if (state != State.STOPPING) return false
+        state = State.IDLE
+        listeningPort = null
+        activePairCode = null
+        clientLabel = null
+        failure = null
+        detail = reason
+        return true
+    }
+
+    companion object {
+        /**
+         * 启动前的闸门：没码、码格式不对、端口不合法都返回**可以直接显示给用户**的原因。
+         * 返回 null = 可以启动。
+         *
+         * 没设码要单独说：桌面端同一句「配对码必填」——它是唯一的进门凭证，
+         * 点下去只会得到一次 AUTH_FAILED。
+         */
+        fun startBlock(pairCode: String, portText: String): String? {
+            val raw = pairCode.trim()
+            if (raw.isEmpty()) return HostTexts.PAIR_CODE_REQUIRED
+            val normalized = ConnectCode.normalize(raw)
+            if (!ConnectCode.isValid(normalized)) {
+                return "配对码格式不对：${ConnectCode.expectedForm()}"
+            }
+            val port = portText.trim().toIntOrNull()
+            if (port == null || port !in 1..65535) return HostTexts.PORT_INVALID
+            return null
+        }
+    }
+}
+
+/**
+ * 被控端界面的全部文案（一处定义，状态机、通知、报告都从这里取）。
+ *
+ * 与桌面端口径一致的三句：配对码是唯一进门凭证、媒体授权默认关闭、面板只显示事实。
+ */
+object HostTexts {
+
+    const val BUTTON_ALLOW = "允许被控（开始等待连接）"
+    const val BUTTON_STOP = "断开被控"
+    const val BUTTON_STARTING = "正在启动被控…"
+    const val BUTTON_STOPPING = "正在断开…"
+    const val BUTTON_CONSENT = "等待系统授权…"
+
+    const val PAIR_CODE_LABEL = "配对码"
+    const val PAIR_CODE_HINT = "8 位字母数字；主控端要用它认证"
+    const val PORT_LABEL = "本机端口"
+    const val PORT_HINT = "例如 7812"
+    const val FINGERPRINT_LABEL = "会话指纹（SPKI SHA-256）"
+    const val FINGERPRINT_HINT = "主控端会用它核对这台手机的身份"
+
+    const val PAIR_CODE_REQUIRED = "需要先设定配对码——它是唯一的进门凭证。"
+    const val PORT_INVALID = "端口必须是 1..65535 的整数。"
+
+    const val NOTIFICATION_TITLE = "NYCDesk 被控中 · 点按断开"
+    const val NOTIFICATION_CHANNEL_ID = "nycdesk.host"
+    const val NOTIFICATION_CHANNEL_NAME = "被控中"
+
+    const val CAMERA_DENIED = "被控端尚未允许打开摄像头"
+    const val MICROPHONE_DENIED = "被控端尚未允许打开麦克风"
+
+    /** 设备未实现但仍需如实回绝时用（不是"没有设备"，也不是链路故障）。 */
+    const val CAMERA_UNSUPPORTED = "本端摄像头推流尚未提供"
+    const val MICROPHONE_UNSUPPORTED = "本端麦克风推流尚未提供"
+
+    const val CONSENT_DENIED = "没有屏幕录制授权：系统拒绝了这次授权，被控没有启动。"
+
+    fun notificationText(port: Int): String = "端口 $port · 点按断开"
+
+    fun status(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE ->
+            snapshot.failure ?: "未开启被控"
+        HostUiController.State.CONSENT -> "等待系统授权（屏幕录制）…"
+        HostUiController.State.WAITING ->
+            if (snapshot.listeningPort == null) {
+                "正在启动被控…"
+            } else {
+                "等待连接 · 端口 ${snapshot.listeningPort}" +
+                    (snapshot.detail?.let { " · $it" } ?: "")
+            }
+        HostUiController.State.CONTROLLING ->
+            "被控中 · ${snapshot.clientLabel ?: "一台设备"}"
+        HostUiController.State.STOPPING -> BUTTON_STOPPING
+    }
+
+    fun buttonLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE -> BUTTON_ALLOW
+        HostUiController.State.CONSENT -> BUTTON_CONSENT
+        HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> BUTTON_STOP
+        HostUiController.State.STOPPING -> BUTTON_STOPPING
+    }
+
+    fun canStart(snapshot: HostUiController.Snapshot): Boolean = snapshot.state == HostUiController.State.IDLE
+
+    fun canStop(snapshot: HostUiController.Snapshot): Boolean =
+        snapshot.state == HostUiController.State.WAITING || snapshot.state == HostUiController.State.CONTROLLING
+}

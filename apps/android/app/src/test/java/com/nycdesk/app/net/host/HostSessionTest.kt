@@ -1,0 +1,257 @@
+package com.nycdesk.app.net.host
+
+import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.protocol.Msg
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+
+/**
+ * 被控会话的**跨端**验收：主控端用 App 里真正的 [SessionClient] 连真的 TLS 端口，
+ * 跑真的 SRP，收真的媒体分片，发真的输入帧。
+ *
+ * 假的东西只有两处：帧源（[FakeFrameSource]）与注入端（[RecordingInputSink]）。
+ * 这正是规格要的"先用假帧源/假注入跑通整条会话"——协议、证书、线程、端口都是生产路径。
+ *
+ * 证据口径：TLS 版本与 pin 从**客户端会话对象**读，不从服务端参数自证；
+ * 输入断言看注入端**收到了什么**，不看宿主自己的计数。
+ */
+class HostSessionTest {
+
+    private val clients = ArrayList<SessionClient>()
+    private val rigs = ArrayList<HostRig>()
+
+    @After
+    fun tearDown() {
+        clients.forEach { runCatching { it.close() } }
+        rigs.forEach { runCatching { it.close() } }
+        clients.clear()
+        rigs.clear()
+    }
+
+    private fun rig(
+        code: String = "ABCD-2345",
+        allowCamera: Boolean = false,
+        allowMicrophone: Boolean = false,
+        inputReady: Boolean = true,
+    ): HostRig = HostRig(code, allowCamera, allowMicrophone, inputReady).also { rigs += it }
+
+    private fun connect(host: HostRig, pairingCode: String = host.code): SessionClient =
+        host.connect(pairingCode = pairingCode).also { clients += it }
+
+    @Test
+    fun `真 TLS1_3 + 真 SRP 建立会话，客户端读到的 pin 与被控端一致`() {
+        val host = rig()
+        host.start()
+        val client = connect(host)
+
+        assertEquals("会话必须协商到 TLS 1.3", "TLSv1.3", client.negotiatedProtocol)
+        assertEquals(
+            "客户端看到的叶子 SPKI pin 必须就是被控端显示的那个指纹",
+            host.listener.fingerprint,
+            client.verifiedPin,
+        )
+
+        val outcome = client.srpHandshake("ABCD2345", timeoutMs = 6_000)
+        assertTrue("正确配对码必须通过，实际 $outcome", outcome is SessionClient.SrpResult.Ok)
+        assertTrue("被控端必须报告已连接", await(host.listener.connected))
+        assertEquals("TLSv1.3 已协商", "TLSv1.3", client.negotiatedProtocol)
+    }
+
+    @Test
+    fun `配对码错误时明确拒绝且监听继续可用`() {
+        val host = rig()
+        host.start()
+        val bad = connect(host, pairingCode = "ZZZZ-2345")
+
+        val outcome = bad.srpHandshake("ZZZZ2345", timeoutMs = 6_000)
+        assertTrue("错误配对码必须失败", outcome is SessionClient.SrpResult.Failed)
+        assertTrue(
+            "失败原因必须是 AUTH_FAILED，不能洗成超时：$outcome",
+            (outcome as SessionClient.SrpResult.Failed).reason.contains("AUTH_FAILED"),
+        )
+        assertTrue("被控端必须报告这次连接被拒", await(host.listener.rejected))
+        assertTrue("一次拒绝不许停掉监听", host.session.isRunning)
+
+        // 监听还在：换一个正确码的连接必须能走通。
+        val good = connect(host)
+        assertTrue(good.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(await(host.listener.connected))
+    }
+
+    @Test
+    fun `没有配对码时构造就失败，不留一个能监听的半成品`() {
+        assertThrows(HostSessionException::class.java) {
+            HostSession(
+                config = HostSession.Config(port = 0, pairCode = ""),
+                identity = HostTestCerts.ec,
+                frames = FakeFrameSource(),
+                input = RecordingInputSink(),
+                listener = HostListener(),
+            )
+        }
+        assertThrows(HostSessionException::class.java) {
+            HostSession(
+                config = HostSession.Config(port = 0, pairCode = "ABC"),
+                identity = HostTestCerts.ec,
+                frames = FakeFrameSource(),
+                input = RecordingInputSink(),
+                listener = HostListener(),
+            )
+        }
+    }
+
+    @Test
+    fun `编出一帧就下发一帧，客户端组帧后内容逐字节相同`() {
+        val host = rig()
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        val received = CountDownLatch(1)
+        var complete: VideoFrameAssembler.CompleteFrame? = null
+        client.onFrame = {
+            complete = it
+            received.countDown()
+        }
+        client.startEchoLoop({ }, { })
+        val frame = sampleFrame(size = 3_000, keyframe = true)
+        host.frames.emit(frame)
+
+        assertTrue("客户端必须收到一帧", await(received))
+        val got = complete!!
+        assertArrayEquals(frame.data, got.annexB)
+        assertTrue(got.keyframe)
+        assertEquals(0, got.streamId)
+    }
+
+    @Test
+    fun `input 帧落到假注入端：坐标、按钮、按键、滚轮、releaseAll`() {
+        val host = rig()
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        client.sendPoint(NormalizedPoint(5000, 2500))
+        assertTrue(
+            "注入端必须收到移动",
+            waitUntil { host.sink.pointers.isNotEmpty() },
+        )
+        val move = host.sink.pointers.first()
+        assertEquals(HostInput.ACTION_MOVE, move.action)
+        assertEquals(0.5f, move.x, 0.0001f)
+        assertEquals(0.25f, move.y, 0.0001f)
+
+        client.sendClick(NormalizedPoint(2500, 7500), Msg.BUTTON_LEFT, true)
+        assertTrue(
+            "注入端必须收到按下",
+            waitUntil { host.sink.pointers.any { it.action == HostInput.ACTION_DOWN } },
+        )
+        val down = host.sink.pointers.first { it.action == HostInput.ACTION_DOWN }
+        assertEquals(HostInput.BUTTON_LEFT, down.button)
+        assertEquals(0.25f, down.x, 0.0001f)
+        assertEquals(0.75f, down.y, 0.0001f)
+
+        client.sendKey(30, true)
+        assertTrue("注入端必须收到按键", waitUntil { host.sink.keys.any { it.action == HostInput.KEY_DOWN } })
+        assertEquals(30, host.sink.keys.first { it.action == HostInput.KEY_DOWN }.keysym)
+
+        client.sendWheel(-120)
+        assertTrue("注入端必须收到滚轮", waitUntil { host.sink.wheels.isNotEmpty() })
+        assertEquals(0 to -120, host.sink.wheels.first())
+
+        val before = host.sink.releaseAlls
+        client.sendRelease()
+        assertTrue("releaseAll 必须落地", waitUntil { host.sink.releaseAlls > before })
+    }
+
+    @Test
+    fun `摄像头与麦克风未授权时明确回 Denied 与错误码`() {
+        val host = rig(allowCamera = false, allowMicrophone = false)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        val echoes = Collections.synchronizedList(ArrayList<String>())
+        client.startEchoLoop({ echoes += it }, { })
+
+        client.startCamera()
+        assertTrue(
+            "未授权时主控端必须看到 CAMERA_DENIED",
+            waitUntil { echoes.any { it.contains("CAMERA_DENIED") } },
+        )
+
+        client.startAudio()
+        assertTrue(
+            "未授权时主控端必须看到 AUDIO_DENIED",
+            waitUntil { echoes.any { it.contains("AUDIO_DENIED") } },
+        )
+    }
+
+    @Test
+    fun `采集端报错会结束会话但保持监听，并如实上报原因`() {
+        val host = rig()
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        host.frames.fail("屏幕录制被系统撤销")
+        assertTrue("被控端必须报告会话结束", await(host.listener.closed))
+        assertTrue(
+            "原因必须来自采集端，而不是一句『连接已关闭』：${host.listener.closeReason}",
+            host.listener.closeReason.contains("屏幕录制被系统撤销"),
+        )
+        assertTrue("会话结束后监听仍在（用户可以再连）", host.session.isRunning)
+    }
+
+    @Test
+    fun `stop 之后端口不可达并释放按住的键`() {
+        val host = rig()
+        val port = host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        assertFalse("运行中端口应当可达", connectionRefused(port))
+        host.session.stop()
+
+        assertTrue("断开后端口必须不可达", waitUntil(timeoutMs = 3_000) { connectionRefused(port) })
+        assertFalse(host.session.isRunning)
+        assertTrue("断开必须 releaseAll", host.sink.releaseAlls >= 1)
+        assertTrue("断开必须停掉帧源", host.frames.stopped >= 1)
+    }
+
+    @Test
+    fun `降规格请求转给帧源`() {
+        val host = rig()
+        host.start()
+        host.session.updateQuality(720, 15, 500)
+        assertEquals(Triple(720, 15, 500), host.frames.lastQuality)
+    }
+
+    @Test
+    fun `同一配对码不能重放同一个 nonce`() {
+        val window = HostReplayWindow(capacity = 4)
+        assertTrue(window.accept(11L))
+        assertFalse("重复 nonce 必须拒", window.accept(11L))
+        assertFalse("0 必须拒", window.accept(0L))
+        assertTrue(window.accept(12L))
+        assertTrue(window.accept(13L))
+        assertTrue(window.accept(14L))
+        assertTrue(window.accept(15L))
+        assertEquals("窗口只保留最近 4 条", 4, window.size)
+        assertTrue("最旧的已被淘汰，可以再进", window.accept(11L))
+    }
+}
