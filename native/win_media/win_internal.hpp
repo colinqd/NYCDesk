@@ -63,6 +63,7 @@
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/media/capture_plan.hpp"
 #include "nycdesk/media/cursor_bake.hpp"
+#include "nycdesk/media/cursor_source.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewer.hpp"
 
@@ -154,6 +155,19 @@ struct CursorState {
 // 上层必须据此**不要**假装画了 —— cursor_baked 说的是「本路径负责画光标」，
 // 而这一帧到底有没有指针由返回值回答。
 bool ReadSystemCursor(CursorState* out) noexcept;
+
+// 光标通道的只读来源（schema_rev 26）：GetCursorInfo + GetIconInfo 的一次快照。
+//
+// 为什么复用 ReadSystemCursor 而不是再写一份 GetCursorInfo：合成（capture_gdi/dxgi 每帧
+// 把指针画进帧）与上报（光标通道）读的必须是**同一份**事实 —— 两份读法迟早对「单色光标的
+// 掩码高度是两倍」这类细节有不同的处理，于是画面里的指针与合成出来的指针在形状切换时
+// 差一瞬间，肉眼可见。
+//
+// 只读：本类没有任何注入能力，测试也不得借它移动真实指针。
+class WinCursorSource final : public CursorSource {
+ public:
+  bool ReadCursor(CursorSample* out) override;
+};
 
 // 把指定的图标/光标形状读成 CursorShape（alpha 与 AND/XOR 两条来源都在这里翻译）。
 // 与 ReadSystemCursor 分开的唯一理由是**可测**：系统当前用的是哪个光标由用户的手决定，
@@ -359,6 +373,9 @@ class WgcCapture final : public CaptureBackend {
   std::vector<DisplayInfo> EnumerateDisplays() const override;
   void Shutdown() override;
   Status SetFrameGeometry(const FrameGeometry& geometry) override;
+  // 光标通道（schema_rev 26）：客户的显卡会话对象支持 IGraphicsCaptureSession2 时才有这条开关。
+  // 拿不到 session2 的老系统返回 NotSupported —— 调用方必须保持烘焙（双光标比无光标更糟）。
+  Status SetCursorBaking(bool enabled) override;
   // 光标是否真的被合进了画面（WGC 的 IsCursorCaptureEnabled 生效才算 true）。
   // 上层据此决定本地是否要再叠一个光标，报告里也必须如实写 —— 猜 true 会导致双光标。
   bool cursor_baked() const noexcept override { return cursor_baked_; }
@@ -438,6 +455,9 @@ class DxgiCapture final : public CaptureBackend {
 
   // 本路径把光标合进帧（桌面复制本身不含指针，由本层补）。
   bool cursor_baked() const noexcept override { return cursor_baked_; }
+  // 光标通道（schema_rev 26）：本层自己合成指针，开关就是查/置一个 bool —— 立刻生效，
+  // 不重建复制会话（重建会丢掉那一整段桌面更新）。
+  Status SetCursorBaking(bool enabled) override;
 
   // 复制会话是否已失效（DXGI_ERROR_ACCESS_LOST）：上层必须重新 Init 才能继续。
   bool access_lost() const noexcept { return access_lost_; }
@@ -478,6 +498,8 @@ class GdiCapture final : public CaptureBackend {
 
   // BitBlt 不含指针，由本层每帧把系统光标合进来（见 capture_cursor.cpp）。
   bool cursor_baked() const noexcept override { return cursor_baked_; }
+  // 光标通道（schema_rev 26）：与 DXGI 同一条取舍（合成在本层，开关即时生效）。
+  Status SetCursorBaking(bool enabled) override;
 
  private:
   Status RecreateSurface(std::uint32_t width, std::uint32_t height);

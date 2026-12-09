@@ -440,6 +440,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 「START 根本没到」——这两种情况在主控端看起来完全一样（都是没有选择入口）。
   // 只在有表时打，单屏/老被控端线上与日志都逐字节不变。
   session.SetStartHandler([&config](const protocol::Start& start) {
+    // 光标通道（schema_rev 26）：被控端报的 cursor_baked 决定本端画不画本地合成光标。
+    // 没收到 START 的老被控端保持 true（"画面里有指针"）—— 不画最安全。
+    if (config.cursor_client != nullptr) {
+      config.cursor_client->SetCursorBaked(start.cursor_baked);
+    }
     if (!start.displays.empty()) {
       std::printf("session_start displays=%u\n", static_cast<unsigned>(start.displays.size()));
       std::fflush(stdout);
@@ -451,6 +456,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     }
   });
+  // 光标通道（schema_rev 26）：位置/形状。两条都在会话线程上回调，只更新状态；
+  // 画不画、画在哪由 UI 侧（CFI/Android）按 [cursor_client] 的快照决定。
+  session.SetCursorHandler([&config](const protocol::Cursor& cursor) {
+    if (config.cursor_client != nullptr) {
+      config.cursor_client->OnCursor(cursor);
+    }
+  });
+  session.SetCursorShapeHandler([&config](const protocol::CursorShape& shape) {
+    if (config.cursor_client != nullptr) {
+      config.cursor_client->OnShape(shape);
+    }
+  });
+
   // 摄像头（schema_rev 21）：设备表与状态。状态行必须**无条件**打印 ——
   // denied 是最需要被看见的一条，而它恰恰是最容易被"只处理成功"的代码吞掉的。
   session.SetCameraListHandler([&config](const protocol::CameraList& list) {
@@ -584,6 +602,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
       if (config.viewport.enabled) {
         note_viewport_frame(frame.width, frame.height, keyframe);
+      }
+      // 光标时间对齐（§3.5）：这一帧就是屏上现在的那一帧，此后 pts <= 它的光标才落地。
+      if (config.cursor_client != nullptr) {
+        config.cursor_client->OnFramePresented(frame.pts_us);
       }
       // 可选帧落地回调：在落盘/质量比较之前把这一帧交给上层（如 FFI 共享纹理）。
       // 回调异常不得穿透会话线程；未设置时零开销（只有一个 std::function 判空）。
@@ -831,6 +853,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     std::fflush(stdout);
   }
 
+  bool cursor_announced = false;
+  std::uint64_t cursor_report_ms = 0;
+  std::uint64_t cursor_rows_seen = 0;
+  std::uint64_t cursor_rows_base = 0;
+  std::uint64_t cursor_report_base_ms = NowMs(clock);
   while (!camera_finished && (!has_frame_target || frames_done < config.frames) &&
          (!config.viewport.enabled || !vp_finished)) {
     const std::uint64_t now_ms = NowMs(clock);
@@ -998,7 +1025,54 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     }
 
+    // 0) 光标通道（schema_rev 26）：会话一建立就声明支持（shape_id = 0 = 协商信号）。
+    //    被控端收到后才停止把指针烘进视频，并回一条 session.start{cursor_baked=false}。
+    //    只发一次：它是"本端有这个能力"的声明，不是周期心跳。
+    if (config.cursor_client != nullptr && !cursor_announced &&
+        session.phase() == SessionPhase::Active) {
+      if (IsOk(session.SendCursorShapeRequest(protocol::CursorShapeRequest{}))) {
+        cursor_announced = true;
+      }
+    }
+
     (void)session.Pump();
+
+    // 0.5) 形状缓存缺片：按被控端给的 shape_id 要一次（LRU 淘汰后再遇到）。
+    if (config.cursor_client != nullptr) {
+      const std::uint32_t wanted = config.cursor_client->TakeShapeRequest();
+      if (wanted != 0u) {
+        protocol::CursorShapeRequest request{};
+        request.shape_id = wanted;
+        (void)session.SendCursorShapeRequest(request);
+      }
+      // 每秒一行读数：验收要证明"视频 3 fps 时光标仍按 60 Hz 量级在动"。
+      if (config.cursor_report && now_ms - cursor_report_ms >= 1000u) {
+        cursor_report_ms = now_ms;
+        const CursorClientStats cursor = config.cursor_client->stats();
+        if (cursor.rows_received != cursor_rows_seen) {
+          cursor_rows_seen = cursor.rows_received;
+          const double hz = static_cast<double>(cursor.rows_received - cursor_rows_base) *
+                            1000.0 / static_cast<double>(now_ms - cursor_report_base_ms);
+          cursor_rows_base = cursor.rows_received;
+          cursor_report_base_ms = now_ms;
+          std::printf("cursor_rx rows/s=%.1f rows=%llu applied=%llu stale=%llu shapes=%llu "
+                      "invalid=%llu cached_req=%llu x=%u y=%u shape_id=%u baked=%d enabled=%d\n",
+                      hz,
+                      static_cast<unsigned long long>(cursor.rows_received),
+                      static_cast<unsigned long long>(cursor.rows_applied),
+                      static_cast<unsigned long long>(cursor.rows_stale),
+                      static_cast<unsigned long long>(cursor.shapes_received),
+                      static_cast<unsigned long long>(cursor.shapes_invalid),
+                      static_cast<unsigned long long>(cursor.shape_requests),
+                      static_cast<unsigned>(cursor.last_x_norm),
+                      static_cast<unsigned>(cursor.last_y_norm),
+                      static_cast<unsigned>(cursor.last_shape_id),
+                      cursor.cursor_baked ? 1 : 0,
+                      cursor.enabled ? 1 : 0);
+          std::fflush(stdout);
+        }
+      }
+    }
 
     // 1.5) 文件互传：每拍给 2 ms 上限。放在 session.Pump 之后、喂帧之前，
     //      这样文件块只会推迟视频一拍，而不会与解码抢同一拍的时间。

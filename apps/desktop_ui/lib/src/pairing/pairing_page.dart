@@ -743,6 +743,9 @@ class _PairingPageState extends State<PairingPage> {
             onSelectDisplay: _controller.selectDisplay,
             cpuFrames: widget.gateway.cpuFrames,
             cursorClip: widget.cursorClip,
+            // 网关是 FFI 实现时它同时是光标来源（同一份会话状态）；测试替身没有这一项，
+            // 于是页面整段不画本地光标，行为与改前一致。
+            cursorSource: widget.gateway is CursorSource ? widget.gateway as CursorSource : null,
             relativePointer: widget.gateway.relativePointer,
             embedded: widget.embedded,
             showDiagnostics: widget.showDiagnostics,

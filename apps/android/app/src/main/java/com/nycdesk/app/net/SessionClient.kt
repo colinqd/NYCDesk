@@ -10,6 +10,7 @@ import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.AudioMsg
+import com.nycdesk.app.protocol.CursorMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
@@ -439,6 +440,50 @@ class SessionClient(
     @Volatile
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
+    /**
+     * 光标通道（schema_rev 26，NYCD-201）：高频位置。在**读线程**上回调，只更新状态，别碰 UI。
+     *
+     * 与 stats/viewport_ack 同一条纪律：这是**推送**，不是谁在等它。塞进 [pending] 会让它一直涨 ——
+     * 一场会话里没有人调用 readEcho。
+     */
+    @Volatile
+    var onCursor: ((CursorMsg.Cursor) -> Unit)? = null
+
+    /** 光标形状位图（低频）。同样在读线程上。 */
+    @Volatile
+    var onCursorShape: ((CursorMsg.Shape) -> Unit)? = null
+
+    /**
+     * 被控端的 `session.start`（host → client）：这里只消费 `cursor_baked`。
+     *
+     * 为什么要单独一个回调：`cursor_baked` 回答的是「这个后端会不会把指针画进帧」，它决定
+     * 本端画不画本地合成光标。烘焙着的时候再画一个 = 用户看到两个指针（§3.7 判据直接判失败）。
+     * 缺省 true（没收到 START 的老被控端按"烘焙"处理）—— 那条路下画面里有指针，本端不画。
+     */
+    @Volatile
+    var onSessionStart: ((Boolean) -> Unit)? = null
+
+    /** 收到的光标消息条数（读数/验收用；断开时清零）。 */
+    @Volatile
+    var cursorRows: Long = 0
+        private set
+
+    /** 收到的光标形状条数。 */
+    @Volatile
+    var cursorShapes: Long = 0
+        private set
+
+    /** 声明支持光标通道并申请首个形状：`shape_id = 0` 是协商信号（见 protocol.toml 的 42..44）。 */
+    fun requestCursorChannel() {
+        sendRaw(CursorMsg.shapeRequest(0L), label = "cursor_shape_request")
+    }
+
+    /** 按 shape_id 申请重发一张形状（LRU 淘汰后再遇到时用）。 */
+    fun requestCursorShape(shapeId: Long) {
+        if (shapeId == 0L) return
+        sendRaw(CursorMsg.shapeRequest(shapeId), label = "cursor_shape_request")
+    }
+
     /** 分流一条完整帧：媒体包按**流号**喂各自的组帧器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         framesReceived++
@@ -486,6 +531,8 @@ class SessionClient(
             // session.stats 是每秒一条的**推送**，不是谁在等它。原来一律塞进 pending，
             // 而 pending 只在等回包时被取走 —— 一场没人回包的会话里它会一直涨。
             // 这里就地消费：更新自适应目标，不再入队。
+            // 光标通道（schema_rev 26）：高频推送，就地消费（与 stats 同一条纪律）。
+            if (consumeCursorIfAny(text)) return
             if (consumeStatsIfAny(text)) return
             // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
             // 一直涨到下一场比赛没人来取。
@@ -510,6 +557,39 @@ class SessionClient(
      * 且没有 `kind` / `recv_bytes` / `applied` / `profile` / `session_id` / `role` ——
      * 少排任何一条都会互相吃：input_stats 也带 fps，session.config 也带 fps+bitrate_kbps。
      */
+    /**
+     * 若 [text] 是光标通道的两条服务端推送（`session.cursor` / `session.cursor_shape`），
+     * 就地消费并返回 true（**不入队**）。
+     *
+     * 判据与 native 侧 `protocol_dispatch.hpp` 的 IsCursorJson / IsCursorShapeJson 逐条对应。
+     * `session.start` **不在这里**：它承载 SRP 的 `proof_m2`，必须留给 [srpHandshake] 读
+     * （见那里的 `cursor_baked` 一行）。
+     */
+    private fun consumeCursorIfAny(text: String): Boolean {
+        if (!text.startsWith("{")) return false
+        if (!text.contains("\"pts_us\"") && !text.contains("\"pixels\"")) {
+            return false  // 快筛：绝大多数控制消息（输入回显等）走这一行就出去
+        }
+        val body = try {
+            Json.parse(text) as? Map<*, *> ?: return false
+        } catch (_: RuntimeException) {
+            return false
+        }
+        if (CursorMsg.isShape(body)) {
+            val shape = CursorMsg.parseShape(body) ?: return true  // 坏包：认领并丢掉，不冒充其它消息
+            cursorShapes++
+            onCursorShape?.invoke(shape)
+            return true
+        }
+        if (CursorMsg.isCursor(body)) {
+            val cursor = CursorMsg.parseCursor(body) ?: return true
+            cursorRows++
+            onCursor?.invoke(cursor)
+            return true
+        }
+        return false
+    }
+
     private fun consumeStatsIfAny(text: String): Boolean {
         // 快筛：没有 target_* 就不可能是 rev18 的自适应目标回报，不必解析。
         // 绝大多数控制消息（输入回显）走到这一行就返回。
@@ -1543,7 +1623,30 @@ class SessionClient(
      * @param code 6 位配对码（与 host --require-code 一致）；@param timeoutMs 单条消息等待上限。
      * 成功后才允许发 input；任一步校验不过返回 Failed，调用方必须关链并如实报错。
      */
+    /**
+     * 规范化后口令的短指纹（前 8 个 hex）：只有它能跨端对照，又不把口令本身写进日志。
+     * 宿主那边打的是同一口径（`srp_require_code canonical_len=… sha8=…`）。
+     */
+    private fun sha8(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        val out = StringBuilder(8)
+        for (index in 0 until 4) {
+            val byte = digest[index].toInt() and 0xFF
+            out.append("0123456789abcdef"[byte ushr 4]).append("0123456789abcdef"[byte and 0x0F])
+        }
+        return out.toString()
+    }
+
     fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult {
+        // 口令必须是规范形式：宿主拿到 --require-code 后先 NormalizePairCode 再用，本端要是
+        // 用原始串（大小写/连字符不同）就永远对不上，症状只有 AUTH_FAILED。与
+        // native SrpClientHandshake 的构造函数同一条纪律：规范化的地方只有一处实现
+        // （ConnectCode.normalize），这里再调一次是幂等的，也是最靠近报文的那一层。
+        val canonical = ConnectCode.normalize(code)
+        // 只打长度与 8 位指纹：这是排查「两端规范化后到底一不一样」的唯一手段，
+        // 而口令本身一个字符都不进日志（secret 门禁也盯着这一条）。
+        Log.i(TAG, "srp_code canonical_len=${canonical.length} sha8=${sha8(canonical)}")
         val srp = Srp6a()
         val a = java.security.SecureRandom().let { rnd ->
             val raw = ByteArray(32)
@@ -1609,7 +1712,7 @@ class SessionClient(
         // 拍 3：算 M1 并发送 AUTH_RESPONSE
         val salt = challenge.salt
         val premaster = try {
-            srp.clientPremaster(Srp6a.SRP_USERNAME, code, salt, a, challenge.serverB)
+            srp.clientPremaster(Srp6a.SRP_USERNAME, canonical, salt, a, challenge.serverB)
         } catch (e: Exception) {
             return SrpResult.Failed("共享秘密计算失败：${e.message}")
         }
@@ -1641,6 +1744,10 @@ class SessionClient(
             return SrpResult.Failed("M2 校验失败：对端不是合法宿主")
         }
         srpAuthenticated = true
+        // 光标通道（schema_rev 26）：`cursor_baked` 决定本端画不画本地合成光标。
+        // 必须在这里读、不能在上面的通用分流里认领 —— 那会把这条 START 从 SRP 手里抢走，
+        // 症状就是「start 缺少 proof_m2」（本机 HostSessionTest 11 条用例一起红过）。
+        (root["cursor_baked"] as? Boolean)?.let { onSessionStart?.invoke(it) }
         return SrpResult.Ok
     }
 

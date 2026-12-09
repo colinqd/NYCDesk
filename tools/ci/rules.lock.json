@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f9c2e3ce38c7f973",
-          "value": 22567,
-          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
+          "digest": "83ef78326ea7d2f0",
+          "value": 22906,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "abs_headroom": {
-          "digest": "050a010ce24d0896",
-          "value": 439,
-          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
+          "digest": "4eef24c6b8248c22",
+          "value": 562,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "14ea2b95b815bc7e",
-          "value": 22128,
-          "why": "NYCD-198 第二批合并后重签 dup 基线"
+          "digest": "cb88c9ac35ef5eee",
+          "value": 22344,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "files": {
-          "digest": "0f0b82fae280ae9f",
-          "value": 1068,
-          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
+          "digest": "1090b9e9eba719a3",
+          "value": 1083,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "e4027038deb163ef",
-          "value": "a1455e45b52879a9ac6e0c7d8b0f0652c4df5f8383ad2bc541a85716cdfb3efc",
-          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
+          "digest": "69882e54e4e98850",
+          "value": "e4409a5be8f0ff4605bf2e30cadbe19d33587797f8767a0e7012e326897fd8a7",
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cc80ed0cd36933d6",
-          "value": 1504483,
-          "why": "NYCD-198 第三批：dup 基线按实测重签（22128 / cap 22567，余量 439），阈值与 cap 公式未改"
+          "digest": "5ffa40f26ff50c63",
+          "value": 1527079,
+          "why": "schema_rev 26 光标通道（nycd201）：dup 基准随新增代码上移，cap 由 ratio 公式给出"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "b7a56873cd771f2c",
-          "value": 25,
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "5f9c4ab08cac7457",
+          "value": 26,
+          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26。只加三条会话消息（42/43/44），既有字段一字节未动；平台层 LOC 上限不动（15098/15093，靠删重复代码腾出，不抬阈值）。"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

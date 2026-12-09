@@ -98,6 +98,10 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/channel_test.cpp
   ${NYCDESK_TEST_DIR}/color_convert_test.cpp
   ${NYCDESK_TEST_DIR}/cursor_bake_test.cpp
+  # 光标通道发送侧（schema_rev 26，NYCD-201）：单槽只保留最新 / 60 Hz 节流 /
+  # 形状按内容哈希去重 / 几何版本 +1 立刻同步位置。判据错的表现是「指针不跟手」
+  # 或「每秒 60 条无用字节」，两种都只有真链路才看得出来，所以在这里钉住。
+  ${NYCDESK_TEST_DIR}/cursor_channel_test.cpp
   # 降规格的尺寸决策（--max-width / --scale）：奇数宽高、极端长条、倍率夹取都在这里钉住。
   ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
   # 可视区裁剪（schema_rev 22）：裁剪矩形算错 = 落点错位，所以断言的是具体像素。

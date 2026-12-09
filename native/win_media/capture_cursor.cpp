@@ -87,6 +87,16 @@ bool ReadSystemCursor(CursorState* out) noexcept {
   return true;
 }
 
+bool WinCursorSource::ReadCursor(CursorSample* out) {
+  CursorState state;
+  if (out == nullptr || !ReadSystemCursor(&state)) {
+    // 指针未显示 / 读不到形状：**不填假样本**（假样本会把主控端的指针画到左上角）。
+    return false;
+  }
+  *out = CursorSample{true, state.screen_x, state.screen_y, std::move(state.shape)};
+  return true;
+}
+
 bool ReadCursorShapeFromIcon(HICON icon_handle, CursorShape* out) noexcept {
   if (icon_handle == nullptr || out == nullptr) {
     return false;

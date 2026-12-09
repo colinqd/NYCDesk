@@ -47,6 +47,7 @@
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
+#include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/signaling/link_supervisor.hpp"
@@ -163,6 +164,9 @@ void PrintUsage() {
       "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
       "  --audio-gain-db <db>   采集增益（默认 0）。按块峰值自动限幅，加过头时实际值会低于请求值，\n"
       "                         每秒的 audio_live 行同时给出 rms_dbfs 与实际应用值（-24..24）\n"
+      "  --cursor-synthetic    光标通道用「合成指针」验收：指针位置 = 最近一条入站输入的位置，\n"
+      "                         不读也不写系统光标、不注入。只给自动化验收用（日志打\n"
+      "                         cursor_source=synthetic），产品路径不要开。\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
@@ -430,6 +434,9 @@ int main(int argc, char** argv) {
   bool allow_audio = false;
   bool audio_synthetic = false;
   double audio_gain_db = 0.0;
+  // 光标通道的合成源（只服务自动化验收，三条边界见
+  // native/common/include/nycdesk/session/synthetic_cursor.hpp）。
+  bool cursor_synthetic = false;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
@@ -859,6 +866,10 @@ int main(int argc, char** argv) {
         return 2;
       }
       audio_gain_db = parsed;
+      continue;
+    }
+    if (is("--cursor-synthetic")) {
+      cursor_synthetic = true;
       continue;
     }
     if (is("--serve")) {
@@ -1412,6 +1423,8 @@ int main(int argc, char** argv) {
   // --print-caps 只是问能力：它不需要注入，也不需要捕获，但必须建引擎（QueryCaps 在引擎上）。
   const bool need_engine = !config.echo_only || need_capture || config.print_caps;
   std::unique_ptr<nycdesk::media::MediaEngine> engine;
+  // 合成光标源的生命周期必须盖住整场会话（config 里只存裸指针）。
+  std::unique_ptr<nycdesk::session::SyntheticCursorSource> cursor_source_synthetic;
   std::unique_ptr<nycdesk::media::CameraBackend> camera_backend;
   if (allow_camera) {
     nycdesk::media::CameraBackend* raw_camera = nullptr;
@@ -1540,6 +1553,21 @@ int main(int argc, char** argv) {
       return 0;
     }
   }
+
+  // 光标通道的**只读**指针来源（schema_rev 26）：平台引擎给真实指针，--cursor-synthetic
+  // 换成合成源。这一段**不在 need_engine 里**：`--echo-only --stimulus-bmp` 是光标通道的
+  // 主验收路径（没有采集就没有烘焙，合成源的位移直接来自入站输入），要求「必须有引擎」
+  // 会把这条路整条堵死。日志必须留下这一行，否则「这组数字是不是真指针」无从判断。
+  if (cursor_synthetic) {
+    cursor_source_synthetic = std::make_unique<nycdesk::session::SyntheticCursorSource>();
+    config.cursor_source = cursor_source_synthetic.get();
+  } else if (engine) {
+    config.cursor_source = engine->cursor_source();
+  }
+  std::printf("cursor_source=%s has_source=%d\n",
+              cursor_synthetic ? "synthetic" : "platform",
+              config.cursor_source != nullptr ? 1 : 0);
+  std::fflush(stdout);
 
   // E7：走信令服务时，先把「我在这里监听」登记到信令服务，再启动原有监听循环。
   // 信令连接只负责 register/heartbeat；会话本身仍是 RunHost 建立的那**同一条** TCP。

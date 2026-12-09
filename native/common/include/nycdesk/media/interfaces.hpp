@@ -19,6 +19,7 @@
 
 #include "nycdesk/common/black_frame.hpp"
 #include "nycdesk/common/capture_ladder.hpp"
+#include "nycdesk/media/cursor_source.hpp"
 #include "nycdesk/common/display_map.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/types.hpp"
@@ -159,6 +160,22 @@ class CaptureBackend {
     (void)geometry;
     return Status::NotSupported;
   }
+
+  // 运行期开关「把光标合进帧」（schema_rev 26 的光标通道）。
+  //
+  // 为什么必须是运行期开关而不是 CaptureRequest 里的一个字段：要不要烘焙取决于**主控端
+  // 支不支持光标通道**，而那件事只在会话建立之后才知道（客户端第一条
+  // cursor_shape_request 就是它的声明）。Init 时定死只有两条路，两条都错：先烘后不烘
+  // （要重建整条捕获会话，丢帧 + 关键帧 + 阶梯重爬），或者干脆永不烘焙（老客户端就会
+  // 一个指针都看不到 —— 那正是「宁可两个也不能一个都没有」要防的）。
+  //
+  // 返回 Ok = 之后的帧按请求执行，cursor_baked() 随之更新；NotSupported = 本后端没有这条
+  // 开关（WGC 拿不到 session2 的老系统），调用方**必须**保持 cursor_baked 的旧值并放弃
+  // 光标通道 —— 假装关掉了就会画出两个指针。
+  virtual Status SetCursorBaking(bool enabled) {
+    (void)enabled;
+    return Status::NotSupported;
+  }
 };
 
 // 帧缩放后端（降规格）：把采集/激励图的一帧缩到更小的分辨率再送编码器。
@@ -263,6 +280,15 @@ class MediaEngine {
   virtual Status Stop() = 0;
   virtual CaptureBackend& capture() = 0;
   virtual InputBackend& input() = 0;
+  // 光标来源（schema_rev 26 的光标通道）；nullptr = 本平台没有只读指针来源。
+  //
+  // 为什么挂在引擎上而不是另开一个平台导出符号：每个平台只允许导出 CreateMediaEngine
+  // 一个符号（四层归属表的硬规则）。宿主壳已经持有 MediaEngine*，多一个虚函数就能拿到它，
+  // 而另开工厂函数会让「这个平台的指针能不能单独读」变成第二个 ABI 面。
+  // 默认 nullptr 而不是纯虚：测试夹具与其他平台的实现不该因为一次能力扩展而编译中断
+  // （与 scaler()/SetCursorBaking 同一条理由）。
+  virtual CursorSource* cursor_source() { return nullptr; }
+
   // 帧缩放后端；nullptr = 本平台没有实现（Linux 目前如此）。
   // 调用方必须如实报"没有缩放"（`video_scale available=0`），不许假装缩了：
   // 弱网下用户看到的仍然是 1080p 的关键帧，而日志里写着 640 —— 这类谎最难查。

@@ -204,8 +204,12 @@ manifest = "protocol/gen/manifest.json"
 #   互相打过去会被 NAT 回环丢掉 —— 只有"本机地址 + local_port"那条路能通，而 rev 24 的
 #   端点里根本没有地址字段，这一支在任何一端都写不出来。老对端不发 = 空串，接收侧按
 #   "没有本机候选"处理（退回只用 observed），行为与 rev 24 逐字节相同。
+# 26（光标通道，NYCD-201）：新增三条会话消息 cursor(42) / cursor_shape(43) /
+#   cursor_shape_request(44)。理由是 NYCD-200 的归因：输入链四跳全通，指针不动是因为
+#   它只以视频像素存在，而视频在弱网上掉到 3 fps。三条都是新增消息，既有 wire 字段一个
+#   没动；老被控端不发、老主控端收到回 VERSION_UNSUPPORTED 且会话继续。
 #   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 25
+schema_rev_max = 26
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

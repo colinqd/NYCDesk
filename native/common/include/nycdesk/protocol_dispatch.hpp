@@ -384,6 +384,41 @@ inline bool IsViewportAckJson(const json::Value& root) noexcept {
   return root.Find("crop_x") != nullptr && root.Find("out_width") != nullptr;
 }
 
+// 光标通道（schema_rev 26）：cursor(42) / cursor_shape(43) / cursor_shape_request(44)。
+//
+// 三者的判别键互斥，且都必须**排除 bye / keyframe_request**：
+//   * cursor        : 有 `pts_us`（全协议里只有它用这个键）且没有 `pixels`；
+//   * cursor_shape  : 有 `pixels`（形状位图，全协议唯一）—— 它的 pixels 与 file_chunk 的
+//                     data 是两回事，判据不靠长度猜；
+//   * cursor_shape_request : 键集合只有 `shape_id` 一个。cursor 也带 shape_id，所以这条
+//                     必须排在 cursor 之后判（顺序在这里是判据的一部分，已写死在下标里）。
+//
+// 为什么 cursor 不能只看 `shape_id`：cursor 与 request 共用这个键，而 request 没有 seq /
+// 位置 —— 按 shape_id 判会把 request 读成一条"位置 (0,0) 的 cursor"，主控端的指针会跳到左上角。
+inline bool IsCursorShapeJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  return root.Find("pixels") != nullptr && root.Find("shape_id") != nullptr;
+}
+
+inline bool IsCursorJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (root.Find("pixels") != nullptr) {
+    return false;
+  }
+  return root.Find("pts_us") != nullptr && root.Find("seq") != nullptr;
+}
+
+inline bool IsCursorShapeRequestJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.size() != 1) {
+    return false;
+  }
+  return root.Find("shape_id") != nullptr;
+}
+
 // 统计/控制/ACK 各类推送在「只等某一条回包」的循环里要能跳过（见 client_runner 的探针循环）。
 inline bool LooksLikeViewportAck(std::string_view text) {
   json::Value root;

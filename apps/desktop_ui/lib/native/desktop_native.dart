@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
+import '../src/session/remote_cursor.dart';
 import '../src/transfer/file_transfer_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
@@ -261,6 +263,15 @@ abstract class DesktopNative {
   /// 与事件流的区别：事件是通知，快照是状态。异步回调里读 payload 指针是不合法的，
   /// 所以凡是需要**值**的地方都走这里。
   FrameStatusSnapshot? get frameStatus;
+
+  /// 光标快照（schema_rev 26）。null = 本版本没有光标通道（老 DLL / 测试夹具）。
+  ///
+  /// 给默认实现而不是纯虚：DesktopNative 有 FFI 实现与测试夹具两套，一次能力扩展
+  /// 不该变成"所有实现都得改一遍"的编译中断（与 common 侧 MediaEngine::cursor_source 同一条）。
+  CursorSnapshot? get cursorSnapshot => null;
+
+  /// 光标位图（BGRA）。空 = 没有可画的形状 / 老 DLL。
+  Uint8List? cursorPixels(int length) => null;
 
   /// 测试/开发用模拟帧源；老 DLL 不支持时返回 NYCDESK_ERR_UNSUPPORTED。
   int simulateFrame({required int width, required int height});
@@ -752,6 +763,18 @@ class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel 
 
   @override
   Stream<DesktopFrameFailure> get frameFailures => _frameFailed.stream;
+
+  @override
+  CursorSnapshot? get cursorSnapshot {
+    _ensureAlive();
+    return _ffi.cursorState(_instance);
+  }
+
+  @override
+  Uint8List? cursorPixels(int length) {
+    _ensureAlive();
+    return _ffi.cursorPixels(_instance, length);
+  }
 
   @override
   FrameStatusSnapshot? get frameStatus {

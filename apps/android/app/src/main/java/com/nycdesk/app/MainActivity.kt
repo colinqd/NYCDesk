@@ -196,6 +196,8 @@ import com.nycdesk.app.view.SessionDock
 import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
 import com.nycdesk.app.view.CropPolicy
+import com.nycdesk.app.net.CursorChannel
+import com.nycdesk.app.view.CursorOverlayView
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.LocalAddresses
 import com.nycdesk.app.view.SettingsCatalog
@@ -779,6 +781,34 @@ class MainActivity : Activity() {
      */
     private var sessionBadge: String? = null
     private var session: SessionClient? = null
+
+    /**
+     * 本地合成光标（schema_rev 26，NYCD-201）。
+     *
+     * 为什么光标要由主控端自己画：指针原先只以视频像素存在，视频一旦掉到 3 fps（弱网、
+     * 大关键帧）指针就跟着冻住 —— 而输入链其实是通的。现在被控端把「位置/可见性/形状」
+     * 单独发过来（≤60 Hz、40–80 B），本端按帧时间戳对齐后自己合成，指针与画面帧率解耦。
+     */
+    private val cursorChannel = CursorChannel()
+
+    /// 叠在视频面上的光标层（不吃触摸，见 [CursorOverlayView]）。
+    private lateinit var cursorOverlay: CursorOverlayView
+
+    /// 上一次打 `cursor_rx` 读数的时刻（每秒一行；只在收到过光标消息时打，不刷屏）。
+    private var cursorLogAtMs: Long = 0L
+
+    /** 当前**已上屏**那一帧的 pts（解码器报告，微秒）；还没有帧时为 -1。 */
+    @Volatile
+    private var lastPresentedPtsUs: Long = -1L
+
+    /**
+     * 被控端的「视频几何版本」（最近一条 cursor 的 transform_version）。
+     *
+     * 它由被控端在解码尺寸/缩放/换屏/DPI 变化时 +1，客户端用它丢弃旧几何下算出来的坐标。
+     * 本端只记录"当前这一帧属于哪一版"——一帧上屏时若手里有更新版本的光标，就采纳新版本
+     * （见 [CursorChannel.onFramePresented]）；版本号本身不是本端算出来的东西。
+     */
+    private var cursorTransformVersion: Long = 0L
     private var echoThread: Thread? = null
     // 解码器与 Surface 的绑定交给 DecoderSlot（见 media/DecoderSlot.kt）。
     // 为什么不让 Activity 自己攥着 videoDecoder：SurfaceView 的 surface 会被系统销毁重建
@@ -4203,6 +4233,13 @@ class MainActivity : Activity() {
         })
         stage.addView(videoSurface)
 
+        // 光标层：压在视频面上、输入面之下。它不吃触摸（输入面在上面），
+        // 所以在哪儿点都还是落在输入面上。
+        cursorOverlay = CursorOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(matched, matched)
+        }
+        stage.addView(cursorOverlay)
+
         videoPlaceholder = TextView(this).apply {
             // 未连接时就是原文；会话建立后由 updateVideoPlaceholder() 每秒补一行读数。
             text = PARTIAL_HEADER
@@ -5231,6 +5268,9 @@ class MainActivity : Activity() {
         /// PARTIAL 占位诊断读数的刷新间隔：一秒一次，够用户念，也不每帧折腾 UI。
         const val VIDEO_DIAG_TICK_MS = 1_000L
 
+        /// 光标读数（`cursor_rx`）的打点间隔：一秒一行，验收按它读"每秒条数"。
+        const val CURSOR_LOG_INTERVAL_MS = 1_000L
+
         /// 本应用自己的 SharedPreferences（服务器列表、会话 pin、TOFU 记录都在这里）。
         const val PREFS_NAME = "nycdesk"
 
@@ -5596,7 +5636,9 @@ class MainActivity : Activity() {
                             onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
                             onError = { e ->
                                 val detail = e.message ?: e.javaClass.simpleName
-                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail")
+                                // 带上异常本体：读循环一死会话就哑了，而这里原先只留类名与 message，
+                                // 栈和出错位置全丢 —— 一条格式串写错就会让现场只剩「died: xxx: yyy」。
+                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail", e)
                                 runOnUiThread { if (connected) applyEffects(lifecycle.sessionDied(detail)) }
                             },
                         )
@@ -6899,7 +6941,7 @@ class MainActivity : Activity() {
                         // 文案按原因分开（SessionDropNotice）：宿主单会话是真的，但「配对码只能用
                         // 一次」只对服务器随机码成立，自设配对码长期有效、断开重连不需要换码。
                         val detail = e.message ?: e.javaClass.simpleName
-                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail")
+                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail", e)
                         runOnUiThread {
                             if (connected) applyEffects(lifecycle.sessionDied(detail))
                         }
@@ -7368,6 +7410,42 @@ class MainActivity : Activity() {
         sess?.requestKeyframe()
     }
 
+    /**
+     * 光标通道的每秒读数（验收口径）：`cursor_rx rows/s=… total=… shapes=… cached=… delta=… baked=…`。
+     *
+     * 为什么要这一行：验收要证明的是「视频 3 fps 时光标仍按 60 Hz 量级在动」。它给两个数：
+     * 每秒收到的条数，以及**相邻两条之间的归一化位移**（位移为 0 = 指针其实没动，
+     * 只有条数没有位移就是"看起来很忙"）。它只在真收到过光标消息时打，不刷屏。
+     */
+    private fun logCursorRate() {
+        if (!connected) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - cursorLogAtMs < CURSOR_LOG_INTERVAL_MS) return
+        val first = cursorLogAtMs == 0L
+        cursorLogAtMs = now
+        if (first) return  // 第一拍只起算窗口，不给出一个 0.0/s 的假读数
+        val stats = cursorChannel.stats(rollWindow = true)
+        if (stats.rows == 0L) return
+        val sess = session
+        Log.i(
+            TAG,
+            // 格式串必须**一个**字面量、占位符个数与实参一一对得上：`"a" + "b".format(...)` 里的
+            // `.format` 只作用于 "b"，实参却从第一个开始对位 —— 少一个 `%d`/多一个实参，都会让某个
+            // `%d` 吃到一个 Double，抛 IllegalFormatConversionException 把整条会话读循环打死
+            // （2026-12-09 模拟机现场：`died: ... d != java.lang.Double`，画面还在动、消息全停）。
+            // pts/presented 一并打：光标要落在 `pts <= 已上屏帧的 pts` 之后，这两个数对不上就会
+            // 一直不落地（画面静止时尤其明显）。
+            ("cursor_rx rows/s=%.1f rows=%d total=%d.%d cached=%d req=%d delta=%d at=%d,%d " +
+                "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d").format(
+                    stats.rowsPerSecond, stats.rows, sess?.cursorRows ?: 0L, sess?.cursorShapes ?: 0L,
+                    stats.shapesCached, stats.shapeRequests, stats.lastDeltaNorm,
+                    stats.lastXNorm, stats.lastYNorm, stats.droppedStale,
+                    if (stats.cursorBaked) 1 else 0, infoRate.fps(),
+                    stats.lastPtsUs, stats.presentedPtsUs,
+                ),
+        )
+    }
+
     private fun updateVideoPlaceholder() {
         if (videoPlaceholder.visibility != View.VISIBLE) return
         val sess = session
@@ -7402,6 +7480,33 @@ class MainActivity : Activity() {
         firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
         // 可视区的回答在这里落地：收到 ack 才知道被控端实际裁了哪一块、输出多大。
         sess.onViewportAck = { ack -> onViewportAck(ack) }
+        // 光标通道（schema_rev 26）：新会话从零开始 —— 形状缓存也清（shape_id 是**被控端**
+        // 的内容哈希，换一台机器同一个 id 未必是同一张位图）。
+        cursorChannel.reset()
+        cursorOverlay.show(null)
+        sess.onSessionStart = { baked ->
+            cursorChannel.setCursorBaked(baked)
+            Log.i(TAG, "cursor_start baked=${if (baked) 1 else 0}")
+            runOnUiThread { cursorOverlay.show(null) }
+        }
+        sess.onCursor = { cursor ->
+            cursorTransformVersion = cursor.transformVersion
+            val presented = lastPresentedPtsUs
+            if (cursorChannel.onCursor(cursor, presented)) {
+                cursorChannel.takeShapeRequest().takeIf { it != 0L }?.let { sess.requestCursorShape(it) }
+                runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
+            } else {
+                cursorChannel.takeShapeRequest().takeIf { it != 0L }?.let { sess.requestCursorShape(it) }
+            }
+            logCursorRate()
+        }
+        sess.onCursorShape = { shape ->
+            cursorChannel.onShape(shape)
+            runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
+        }
+        // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
+        // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
+        sess.requestCursorChannel()
         // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
         // （否则第一次上报会被判成"与上一份相同"而永远不发）。
         viewportReportGate.reset()
@@ -7505,6 +7610,13 @@ class MainActivity : Activity() {
                     onWaitingForIdr = { session?.onDecoderWaitingForIdr() },
                     // 几何与帧同拍落地：解码线程在上屏前同步等主线程（见 onFrameAboutToPresent）。
                     onBeforePresent = { onFrameAboutToPresent() },
+                    // 光标的时间对齐（schema_rev 26，§3.5）：这一帧上屏之后才轮到 pts <= 它的光标。
+                    onPresented = { ptsUs ->
+                        lastPresentedPtsUs = ptsUs
+                        if (cursorChannel.onFramePresented(ptsUs)) {
+                            runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
+                        }
+                    },
                 ).also { it.start() }
             }) {
                 Log.i(TAG, "video decoder created for new surface")
@@ -7596,6 +7708,19 @@ class MainActivity : Activity() {
         val boxHeight = stage.height
         if (boxWidth <= 0 || boxHeight <= 0) return
         val fit = viewport.fit(boxWidth.toDouble(), boxHeight.toDouble())
+        // 光标层与视频面用**同一个** fit：两边各算一次就迟早对不上（而"指针偏一点"这种事
+        // 只能靠肉眼发现）。桌面物理宽度 = 帧像素宽 ÷ 这一帧覆盖桌面的比例，用来把位图
+        // （桌面像素口径）换算到控件像素。
+        val framePx = remoteVideoSize
+        val desktopPx = if (framePx != null && viewport.source.width > 0.0) {
+            framePx.width / viewport.source.width
+        } else {
+            0.0
+        }
+        if (::cursorOverlay.isInitialized) {
+            cursorChannel.onGeometry(fit, selectedDisplayId, cursorTransformVersion, desktopPx)
+            cursorOverlay.show(cursorChannel.placement())
+        }
         val current = videoSurface.layoutParams as? FrameLayout.LayoutParams ?: return
         if (fit.isEmpty) {
             if (current.width != ViewGroup.LayoutParams.MATCH_PARENT) {

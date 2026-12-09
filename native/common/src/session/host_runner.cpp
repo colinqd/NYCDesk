@@ -17,6 +17,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
@@ -45,6 +46,8 @@
 #include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
+#include "nycdesk/session/cursor_channel.hpp"
+#include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/p2p_path.hpp"
@@ -619,6 +622,20 @@ Status RunHost(const HostConfig& config) {
     return Status::InvalidArgument;
   }
 
+  // 规范化后口令的短指纹：只有它能跨端对照（主控端打同一口径的
+  // `srp_code canonical_len=… sha8=…`），又不把口令本身写进日志。
+  // 出现 AUTH_FAILED 时第一件事就是对这两个 sha8：不相等 = 规范化没统一，
+  // 相等 = 对端真给了别的码（2026-12-09 NYCD-201 的模拟机取证就是靠这一行定性的）。
+  if (auth_srp) {
+    const std::string canonical = NormalizePairCode(config.require_code);
+    const crypto::Sha256Digest digest =
+        crypto::Sha256(MakeSpan(reinterpret_cast<const std::uint8_t*>(canonical.data()),
+                                canonical.size()));
+    std::printf("srp_require_code canonical_len=%zu sha8=%02x%02x%02x%02x\n",
+                canonical.size(),
+                digest[0], digest[1], digest[2], digest[3]);
+    std::fflush(stdout);
+  }
   Listener* listener = nullptr;
   std::unique_ptr<Listener> owned_listener;
   Status status = Status::Ok;
@@ -1090,6 +1107,19 @@ Status RunHost(const HostConfig& config) {
   bool capture_idle = false;
   bool gap_pending = false;
 
+  // ---- 光标通道（schema_rev 26，NYCD-201）----
+  //
+  // 协商状态 + 最近一帧的几何与时间戳。为什么视频几何要在这里留一份：光标坐标必须与
+  // **正在显示的那一帧**同一时间线（§3.5），而帧的 pts 是「帧号 × 帧间隔」的虚拟时间，
+  // 墙钟换不出来。采样光标时用最近一帧的 pts 打戳，主控端据此把光标对齐到那一帧。
+  bool cursor_channel_active = false;
+  std::uint32_t cursor_frame_width = 0;
+  std::uint32_t cursor_frame_height = 0;
+  std::uint64_t cursor_last_pts_us = 0;
+  // 主控端自报的会话标识（只有它发过 START 才有；空串不是错误，START 里的 session_id 可缺省）。
+  std::string cursor_session_id;
+  std::uint64_t cursor_report_ms = 0;
+
   if (config.video) {
     if (!config.stimulus_bmp.empty()) {
       const Status loaded =
@@ -1124,6 +1154,9 @@ Status RunHost(const HostConfig& config) {
       media::CaptureRequest request;
       request.display_id = config.display_id;
       request.max_fps = config.video_fps;
+    request.allow_cursor = !cursor_channel_active;
+      // 光标通道已经生效时，重建采集也不能把指针重新烘进帧（否则客户端会画出两个光标）。
+      request.allow_cursor = !cursor_channel_active;
       for (std::size_t i = start_index; i < end_index; ++i) {
         request.preferred = ladder[i];
         const Status capture_status = config.capture->Init(request);
@@ -1683,6 +1716,7 @@ Status RunHost(const HostConfig& config) {
     media::CaptureRequest request;
     request.display_id = capture_display_id;
     request.max_fps = config.video_fps;
+    request.allow_cursor = !cursor_channel_active;
     request.preferred = capture->level();  // 不升不降：只重建同一级
     const Status status = capture->Init(request);
     if (!IsOk(status)) {
@@ -1746,6 +1780,7 @@ Status RunHost(const HostConfig& config) {
     media::CaptureRequest request;
     request.display_id = capture_display_id;
     request.max_fps = config.video_fps;
+    request.allow_cursor = !cursor_channel_active;
     for (std::size_t i = first_candidate; i < ladder.size(); ++i) {
       request.preferred = ladder[i];
       if (!IsOk(capture->Init(request))) {
@@ -1885,6 +1920,12 @@ Status RunHost(const HostConfig& config) {
         std::fflush(stdout);
       }
       last_tx_us = clock.NowUs();
+      // 光标打戳用**真的发出去过的那一帧**的 pts（不是最新采集的那一帧）。客户端按
+      // `cursor.pts <= 已上屏帧的 pts` 决定画不画（§3.5 的时间对齐），而我们采集到的帧
+      // 可能因为静态画面/限流根本没发出去：拿它的 pts 打戳，指针就会永远等在「那一帧」
+      // 上，画面越静、指针越不动（2026-12-09 模拟机现场：cursor_rx 每秒 22 条、delta 有值，
+      // 屏幕上的箭头却钉在第一次落地的位置上一动不动）。
+      cursor_last_pts_us = packet.pts_us;
       ++video_tx_frames;
       video_tx_bytes += packet.size;
       frame_wire_bytes += packet.size;
@@ -3068,6 +3109,11 @@ Status RunHost(const HostConfig& config) {
     }
     const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint64_t pts_us = video_frame_index * frame_interval_us;
+    // 这里**不**给光标打戳：这一帧还没发出去（限流/静态跳过都可能让它留在本地），
+    // 用它的 pts 打戳会让主控端把光标一直等在一帧永远不会上屏的画面上。
+    // 打戳在 drain_encoded 里「真的发出去」之后做（见 cursor_last_pts_us 的声明处）。
+    cursor_frame_width = width;
+    cursor_frame_height = height;
     ++video_submitted;
     const std::uint64_t encode_start_us = clock.NowUs();
     Status encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
@@ -3138,6 +3184,68 @@ Status RunHost(const HostConfig& config) {
   // 所有出站控制消息与视频/文件块都经过同一个分级队列：Input.reliable 插在最前，
   // 文件块每 8 块让一次视频（口径见 transport/send_queue.hpp）。
   session.SetSendQueue(&send_queue);
+
+  // ---- 光标通道（schema_rev 26，NYCD-201）----
+  //
+  // 发送侧的取舍（单槽只保留最新 / 形状按内容哈希去重 / 归一化）全在
+  // session::CursorChannelSender 里；这里只做编排：谁触发协商、几何从哪里来、每拍采一次。
+  CursorChannelSender cursor_channel(session, clock);
+  // 客户端的第一条 cursor_shape_request（shape_id = 0）就是「我支持光标通道」的声明。
+  // 在它到达之前**保持烘焙** —— 老客户端所以一个指针都不会丢（它不认这条消息，只会照旧
+  // 从视频像素里看指针）。
+  const auto activate_cursor_channel = [&]() {
+    if (cursor_channel_active) {
+      return;
+    }
+    // 没有采集后端（激励图 / 纯回显）时画面里本来就不含指针，烘焙这件事不存在：
+    // 只要有一个光标来源就可以开通道。要求「必须有 capture」会把 --stimulus-bmp
+    // 这条验收路径整条堵死（合成源永远发不出去）。
+    if (config.cursor_source == nullptr) {
+      std::printf("cursor_channel active=0 reason=%s\n",
+                  "no_cursor_source");
+      std::fflush(stdout);
+      return;
+    }
+    if (capture != nullptr && capture->cursor_baked()) {
+      const Status stopped = capture->SetCursorBaking(false);
+      if (!IsOk(stopped)) {
+        // 后端没有这条开关（WGC 拿不到 session2 的老系统）：保持烘焙并放弃光标通道。
+        // 假装关掉就是两个光标 —— 「宁可两个也不能一个都没有」里的那"两个"只该出现在
+        // 协商失败这一种情况里，而不该是我们自己造出来的。
+        std::printf("cursor_channel active=0 reason=backend_baked status=%s\n",
+                    StatusName(stopped));
+        std::fflush(stdout);
+        return;
+      }
+    }
+    cursor_channel_active = true;
+    cursor_channel.Activate();
+    // 让主控端知道烘焙已经关掉：cursor_baked 只出现在 session.start 上（rev 7 的字段，
+    // 语义在这里变成「这个后端会不会把指针画进帧」）。单屏主机也要发这一条 —— 主控端
+    // 靠它才敢画本地合成光标，靠屏表判断该不该发会让单屏用户永远看不到指针。
+    protocol::Start report{};
+    report.session_id = cursor_session_id;
+    report.role = protocol::Role::Host;
+    report.profile = protocol::ProfileId::Office;
+    report.display_id = capture_display_id;
+    // 没有采集后端（激励图 / 纯回显）时不存在烘焙这回事：`capture` 为空是合法状态，
+    // 这里直接解引用过一次空指针（2026-12-09 模拟机取证时 nycdesk_host 0xc0000005，
+    // 读地址 0x0）。
+    report.cursor_baked = capture != nullptr && capture->cursor_baked();
+    report.displays = host_displays;
+    (void)session.SendStart(report);
+    std::printf("cursor_channel active=1 baked=%d transform_version=%u\n",
+                report.cursor_baked ? 1 : 0,
+                static_cast<unsigned>(cursor_channel.stats().transform_version));
+    std::fflush(stdout);
+  };
+  session.SetCursorShapeRequestHandler([&](const protocol::CursorShapeRequest& request) {
+    if (request.shape_id == 0) {
+      activate_cursor_channel();
+      return;
+    }
+    cursor_channel.OnShapeRequest(request);
+  });
 
   FileReceivePolicy file_policy;
   file_policy.enabled = config.allow_file_transfer;
@@ -3304,6 +3412,9 @@ Status RunHost(const HostConfig& config) {
     if (!host_displays.empty()) {
       protocol::Start report{};
       report.session_id = start.session_id;
+      // 光标通道回的那条 START 沿用**客户端自报**的会话标识：同一场会话里两条 START 用两个
+      // id，客户端会以为这是另一条会话（TOFU/能力缓存都可能按 id 存）。
+      cursor_session_id = start.session_id;
       report.role = protocol::Role::Host;
       report.profile = protocol::ProfileId::Office;
       report.display_id = capture_display_id;
@@ -3329,12 +3440,14 @@ Status RunHost(const HostConfig& config) {
     media::CaptureRequest request;
     request.display_id = requested;
     request.max_fps = config.video_fps;
+    request.allow_cursor = !cursor_channel_active;
     request.preferred = capture->level();
     const Status switched = capture->Init(request);
     if (!IsOk(switched)) {
       media::CaptureRequest rollback;
       rollback.display_id = capture_display_id;
       rollback.max_fps = config.video_fps;
+      rollback.allow_cursor = !cursor_channel_active;
       rollback.preferred = capture->level();
       const Status restored = capture->Init(rollback);
       std::fprintf(stderr, "host: 切屏到 display_id=%u 失败（%s），%s\n", static_cast<unsigned>(requested),
@@ -3904,6 +4017,14 @@ Status RunHost(const HostConfig& config) {
                   static_cast<unsigned long long>(WallClockUs()));
       std::fflush(stdout);
     }
+    // 合成光标源（只服务 --cursor-synthetic，见 synthetic_cursor.hpp）：把这条输入的位置
+    // 当成本机指针位置。真实指针的移动需要注入，而测试禁止注入 —— 这一句是验收链路上
+    // 唯一的替身，其余（归一化、形状、单槽、客户端合成）全是生产代码。
+    if (auto* synthetic = dynamic_cast<SyntheticCursorSource*>(config.cursor_source)) {
+      if (input.kind == protocol::InputKind::MouseMove) {
+        synthetic->SetPositionNorm(input.x_norm, input.y_norm);
+      }
+    }
     const Status applied = pipeline.Apply(input);
     if (!IsOk(applied)) {
       std::fprintf(stderr, "host: 输入被策略层拒绝（%s）\n", StatusName(applied));
@@ -4377,6 +4498,55 @@ Status RunHost(const HostConfig& config) {
       std::fflush(stdout);
     }
     pump_video();
+    // 光标采样（schema_rev 26）：**独立于视频的每一拍**，所以视频卡到 3 fps 时光标仍然
+    // 60 Hz 地动（这正是用户实测的那条「指针不跟手」的修复点）。
+    if (cursor_channel_active && config.cursor_source != nullptr) {
+      // 目标屏的虚拟桌面矩形：归一坐标相对它（与 session.input 同一口径，§3.4/§3.6）。
+      const protocol::Display* target = nullptr;
+      for (const protocol::Display& display : host_displays) {
+        if (display.id == capture_display_id) {
+          target = &display;
+          break;
+        }
+      }
+      // display_id 0 是「主屏」别名（协议口径）：平台 id 从 1 起，所以 0 按第一块屏解释。
+      if (target == nullptr && capture_display_id == 0 && !host_displays.empty()) {
+        target = &host_displays.front();
+      }
+      // 没有采集（`--echo-only --stimulus-bmp`）时没有屏表，但**帧尺寸就是那块桌面**：
+      // 归一坐标相对整帧，合成源必须知道它多大才算得出像素。少了这一步的表现是
+      // `cursor_tx rows=0`（2026-12-09 模拟机取证就卡在这里：通道开着、一行都没发）。
+      // 合成源需要知道目标屏的尺寸才能把归一坐标换算成像素（真实来源直接读 OS 坐标）。
+      if (auto* synthetic = dynamic_cast<SyntheticCursorSource*>(config.cursor_source)) {
+        if (target != nullptr) {
+          synthetic->SetDisplay(target->x, target->y, target->width, target->height);
+        } else if (cursor_frame_width > 0 && cursor_frame_height > 0) {
+          synthetic->SetDisplay(0, 0, cursor_frame_width, cursor_frame_height);
+        }
+      }
+      CursorFrameGeometry geometry{};
+      geometry.display_id = capture_display_id;
+      if (target == nullptr && cursor_frame_width > 0 && cursor_frame_height > 0) {
+        geometry.display_width = cursor_frame_width;
+        geometry.display_height = cursor_frame_height;
+      }
+      if (target != nullptr) {
+        geometry.display_x = target->x;
+        geometry.display_y = target->y;
+        geometry.display_width = target->width;
+        geometry.display_height = target->height;
+      }
+      geometry.frame_width = cursor_frame_width;
+      geometry.frame_height = cursor_frame_height;
+      geometry.video_pts_us = cursor_last_pts_us;
+      cursor_channel.OnGeometry(geometry);
+      cursor_channel.Poll(*config.cursor_source);
+      const std::uint64_t cursor_now_ms = clock.NowUs() / 1000ull;
+      if (cursor_now_ms - cursor_report_ms >= 1000ull) {
+        cursor_report_ms = cursor_now_ms;
+        cursor_channel.Report();
+      }
+    }
     if (viewport_ack_pending) {
       viewport_ack_pending = false;
       (void)session.SendViewportAck(viewport_ack_out);

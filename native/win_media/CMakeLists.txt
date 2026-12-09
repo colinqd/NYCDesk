@@ -135,6 +135,11 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
   # 光标合成（GDI/DXGI 共用）：纯像素运算，但必须在 MSVC /W4 /WX 下编过一份。
   ${NYCDESK_COMMON_DIR}/src/media/cursor_bake.cpp
+  # 光标通道（schema_rev 26，NYCD-201）：发送侧 + 接收侧 + 合成源。host/client 两个壳与
+  # FFI 都直接链它们，MinGW 那套收在 native/common 的清单里，这份手写清单少一行就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/session/cursor_channel.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/cursor_client.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/synthetic_cursor.cpp
   # 捕获计划（选适配器 / 单帧等待预算）：WGC 与 DXGI 两条路径都问它，
   # 因此发布构建也必须编同一份 —— 只编到 MinGW 单测里等于没在这一侧验过。
   # 降规格：host 壳按 --max-width/--scale 调用它，缺这一行就是 LNK2019（common_sync 门禁
