@@ -33,6 +33,9 @@ Android 第一次能当**被控端**：手机监听用户端口，用 Keystore �
   `code + reason`。
 - 无障碍服务未开时 `HostSession` 在分发前就拒绝输入并单独计数 `inputRejected`，一条都不进注入端；
   被控页显示「输入：无障碍服务未开启，去设置里打开 NYCDesk 输入」。
+- 会话结束（对端 Bye / 断开 / 出错）自动回 IDLE：端口关闭、配对码作废、前台服务停止，
+  页面写明「会话已结束…请重新点允许被控（会重新请求屏幕录制授权）」。
+- 产品版本 `VERSION` 提到 **0.5.0**，Android 包 `versionCode 500`；Dart `kAppVersion`/pubspec 同步。
 
 能力边界仍然如实：**摄像头未交付**、**麦克风只有 PCM 无 AAC**（本批被控端不出声）。
 这两条不是占位，是 192 的交付范围，界面上有一行能力说明。
@@ -208,9 +211,9 @@ sequenceDiagram
 
 ## 测试与证据
 
-`./gradlew :app:testDebugUnitTest --rerun-tasks`（最终 head `410c6128`，连跑两次）：
-**1328 / 0 / 3**，两次退出码都是 0（日志 `~/.capy/work/nycd191/emu-{1,2}.log`，`FAILED` 计数 0）。
-`1222` 是合并 192 后的数；本批并入 193 的用例并新增能力位/输入拒绝用例后为 1328。
+`./gradlew :app:testDebugUnitTest --rerun-tasks`（最终 head `58b6f826`，连跑两次）：
+**1329 / 0 / 3**，两次退出码都是 0（日志 `~/.capy/work/nycd191/last-{1,2}.log`，`FAILED` 计数 0）。
+`1222` 是合并 192 后的数；并入 193 与新增用例后为 1328，再加「会话结束回 IDLE」一条为 1329。
 
 新增用例覆盖：
 
@@ -273,10 +276,15 @@ BMP：`C:/Users/DHL/.capy/work/nycd191/video.bmp`，886x1920，6,804,534 字节�
    采集整条起不来。该键只是提示，参数集本来由 `AnnexB.ensureParameterSets` 补齐，已删除；
    用例改成断言「不再传这个提示」。
 
-**已知限制（如实记）**：一张 MediaProjection 授权只能服务一条会话。客户端断开后被控端仍停在
-「等待连接」，第二条连接会因系统拒绝复用同一个 projection 而失败，必须点「断开被控」再
-「允许被控」重新授权。这是 Android 14 的约束，不是连接失败后自动重试能绕过的；是否要在
-会话结束时自动回 IDLE 由下一批决定。
+**会话结束（Captain 2026-12-09 拍板）**：一张 MediaProjection 授权只能服务一条会话，
+所以会话结束（对端 Bye / 断开 / 采集出错）后**自动回 IDLE**：端口关闭、配对码作废、
+前台服务停止，页面详情写「会话已结束：<原因>。要再次被控请重新点「允许被控」
+（会重新请求屏幕录制授权）」。不再停在「等待连接」——端口还开着但下一次连接必被系统拒绝，
+那是骗人的状态。用户再点「允许被控」会重新走 `beginConsent` → 系统屏幕录制授权。
+
+这条路径还逼出一个旧崩溃：`renderControlled` 在 IDLE 切换时先 `setText(新配对码)`、之后才
+记 `renderedHostState`，`afterTextChanged` 重入时条件仍成立，递归到 `StackOverflowError`
+（logcat 有栈，PID 7195）。改成先落账状态再改控件后不再重入；模拟机完整链路复验通过。
 
 ### B. 被控状态没进顶栏/标题徽标/底部状态栏
 
@@ -296,6 +304,39 @@ BMP：`C:/Users/DHL/.capy/work/nycd191/video.bmp`，886x1920，6,804,534 字节�
 ```
 
 （11 = 顶栏右侧徽标；19 = 「被控端」标题右侧徽标；63 = 底部左侧；64 = 底部中间。）
+
+### 自动回 IDLE 的模拟机复验（0.5.0 release）
+
+客户端 `--frames 30` 收满后发 Bye；被控端自动停端口/服务并回 IDLE，App 全程在前台：
+
+```
+video_rx frames=30 bytes=1330388 fps=18.6 keyframes=1 ... reconnects=0
+```
+
+页面文本（uiautomator，`ended3top.xml`）：
+
+```
+ 4 未开启        ← 顶栏右侧徽标
+ 6 未开启        ← 「被控端」标题右侧徽标
+ 7 状态：会话已结束：对端断开了会话。要再次被控请重新点「允许被控」（会重新请求屏幕录制授权）。
+30 未开启        ← 底部状态栏左侧
+31 被控：未开启  ← 底部状态栏中间
+32 0.5.0
+```
+
+端口已关（HostSession.stop），配对码换成新的（`D7HFSG3S`），没有再停在「等待连接」。
+
+## 版本号 0.5.0 / 500（COL-219）
+
+产品版本唯一真源是仓库根 `VERSION`，`apps/android/app/build.gradle.kts` 从它算
+`versionName`/`versionCode`（`major*10000 + minor*100 + patch`）。把 `VERSION` 改为 `0.5.0`
+后 Android 包实测 `versionName=0.5.0 / versionCode=500`。Dart 侧同步：
+`apps/desktop_ui/lib/src/shell/app_info.dart` 的 `kAppVersion`、`pubspec.yaml` 的
+`0.5.0+500`、`app_shell_test.dart` 的状态栏断言。`theme_tokens_test` 本来就断言
+「pubspec == VERSION == kAppVersion」，这次一起过。
+
+Release 包（`assemblesRelease`，`NYCDESK_KEYSTORE_PROPERTIES=D:/CapyData/keys/keystore.properties`）
+实测 `versionCode=500 versionName=0.5.0`。
 
 ## 真机三步验法（用户自己点，DEFERRED）
 
@@ -352,13 +393,16 @@ hostRegistration.start(
 ## 分支 + head sha + 测试数字
 
 - 分支：`feat/android-host-session`
-- head：`410c6128`（模拟机修复；其上 `714b40d9` 报告、`b39cba80` 接 193、`8c3617d6` 合并 193、
-  `0ec08a0b` 接 192、`ffec5477` 合并 main、`ff46b4b9` 竞态修复）
-- Android 单测（同一 head，连跑两次）：**1328 / 0 / 3**、**1328 / 0 / 3**，两次 `exit=0`
-  （`~/.capy/work/nycd191/emu-{1,2}.log`）
-- APK（debug，本 head 构建）：`C:/Users/DHL/.capy/work/nycd191/app-debug.apk`
-  sha256 `2e0670d6d2188ac7cd2ce43262c62e5db77803660e61dc0ae6945de425b06e99`
-  （前 16 位 `2e0670d6d2188ac`），**1,876,711 字节**，`versionName 0.4.1 / versionCode 401`。
-  重建：`git checkout feat/android-host-session` 后 `./gradlew :app:assembleDebug`。
+- head：`58b6f826`（会话结束回 IDLE + 0.5.0；其前 `e9c01ad4` 报告、`410c6128` 模拟机修复、
+  `714b40d9` 报告、`b39cba80` 接 193、`8c3617d6` 合并 193、`0ec08a0b` 接 192、
+  `ffec5477` 合并 main、`ff46b4b9` 竞态修复）
+- Android 单测（同一 head，连跑两次）：**1329 / 0 / 3**、**1329 / 0 / 3**，两次 `exit=0`
+  （`~/.capy/work/nycd191/last-{1,2}.log`）
+- **Release APK**（本 head，`assembleRelease` + `NYCDESK_KEYSTORE_PROPERTIES`）：
+  `C:/Users/DHL/.capy/work/nycd191/nycdesk-0.5.0-release.apk`
+  sha256 `53359e7905736a390e9b91758e011de7a6ddf388ca90ee4288af4c3153696b5f`
+  （前 16 位 `53359e7905736a39`），**1,342,476 字节**，`versionName 0.5.0 / versionCode 500`。
+  重建：`git checkout feat/android-host-session` 后
+  `NYCDESK_KEYSTORE_PROPERTIES=D:/CapyData/keys/keystore.properties ./gradlew :app:assembleRelease`。
 - 门禁：10/10；selftest 44/44；`gen.py --check` 12 文件 up to date
 - 合并：`a4486703`（main 956f5cab；日志页/日志盒一律保留 main 版本）
