@@ -97,7 +97,11 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
 * `session.start.cursor_baked` 的语义不变：它回答的是「这个后端会不会把指针画进帧」，
   在光标通道启用后必须为 `false`，否则客户端会画出**两个光标**。
 
-### 3.3 消息口径（**[已设计]**，schema_rev +1，本批只改设计不写代码）
+### 3.3 消息口径（**[已实现]**，schema_rev 26，消息号 42/43/44）
+
+三条消息在 `protocol/schema/protocol.toml` 的 `session` 通道里（`session.cursor` = 42、
+`session.cursor_shape` = 43、`session.cursor_shape_request` = 44），生成物由
+`python protocol/codegen/gen.py` 产出，没有一处手写结构体。
 
 `sesssion.cursor`（高频，只带状态）：
 
@@ -120,12 +124,23 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
 | `hotspot_x` / `hotspot_y` | i16 | 热点，单位同样是物理像素（左上为原点） |
 | `pixels` | bytes | BGRA，行优先，`width*height*4` |
 
-`session.cursor_shape_request`（客户端 → 被控端，低频）：`shape_id`。用途见 3.7 的缓存淘汰。
+`session.cursor_shape_request`（客户端 → 被控端，低频）：`shape_id`。两个用途：
+
+1. **协商信号**：客户端支持光标通道时，`session.start` 之后发一条
+   `shape_id = 0` 的请求。被控端收到后才调 `CaptureBackend::SetCursorBaking(false)`，
+   成功才启用通道并在 `session.start` 的回发里改成 `cursor_baked=false`；
+   老客户端一条都不发，被控端全程保持烘焙 —— 指针不会因为升级一端而消失。
+   为什么用「一条空请求」当信号而不是新增一条能力消息：只加三条消息是这一批的硬约束，
+   而 `shape_id=0` 在协议里本来就是非法的形状 id（0 = 无形状），不会与正常的缓存请求混淆。
+2. **缓存淘汰**：形状被 LRU 淘汰后再遇到同一个 `shape_id`，请求把它拉回来（见 3.7）。
 
 ### 3.4 坐标口径
 
-* 归一坐标以**被控端视频帧**为参照（不是显示器像素）：主控端拿到的位置与它正在显示的
-  那张图是同一个坐标系，缩放/letterbox 由主控端自己换算；
+* 归一坐标以**被控端目标屏的完整矩形**为参照（0..10000，与 `session.input` 同一口径，
+  不是显示器像素）：主控端拿到的位置与它正在显示的那张图是同一个坐标系，缩放/letterbox
+  由主控端自己换算。为什么不用「视频帧」而是「目标屏」：被控端按可视区裁剪后
+  （schema_rev 22）帧只代表桌面的一小块，而指针属于**整块屏**；用同一口径才有一份换算
+  （`LetterboxFit.source` / Android `CursorChannel.placement()`），不会在裁剪时整体偏一段；
 * 分辨率或缩放变化时，**立即**同步一次位置（不要把映射写死在客户端）；
 * 判据：1920×1080 源、客户端 640 宽 letterbox 显示，点四角与中心，被控端收到的坐标误差 ≤ 2 px。
 
@@ -140,6 +155,10 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
 1. **时间戳对齐**：客户端把光标按 `pts_us` 排进「待显示」队列，只有当**正在显示的帧**的
    `pts_us >= cursor.pts_us` 时才把它画出来；帧比光标旧时保持上一个光标位置（宁可慢一帧，
    也不要画到错误的位置）。乱序到达（`pts_us` 回退）按 `seq` 丢掉旧值，与 Input.fast 同一条规则。
+   实现口径：被控端视频是「帧号 × 帧间隔」的虚拟时间线，采样时取**最近一帧已产出的
+   `pts_us`**（`CursorChannelSender::OnCursorSample` 的 `pts_us` 入参），所以正常情况下一到客户端
+   就满足 `presented >= pts`，不需要额外等待；只有视频真的滞后时那条光标才等下一帧上屏
+   （`CursorClient::OnFramePresented` / Android `VideoDecoder.onPresented`）。
 2. **几何版本**：`transform_version` 在每次**视频几何变化**时 +1（分辨率缩放、letterbox 变化、
    换屏、DPI 变化、`--max-width` 生效/失效）。客户端丢弃 `transform_version` 与当前帧不一致的
    光标消息，并在下一帧到达后重新对齐；**不允许**把旧几何的归一坐标硬套到新几何上。
@@ -159,25 +178,36 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
   再切帧；客户端在 `display_id` 与当前帧不一致时不画光标。
   判据：双屏 1.5 倍缩放并排，跨屏拖动时指针不出现「穿屏瞬间跳到屏角」。
 
-### 3.7 形状版本缓存与降级
+### 3.7 形状版本缓存与降级（**[已实现]**：缓存与协商期降级；运行期回退 **[未实现]**）
 
-* **缓存**：客户端按 `shape_id` 缓存形状位图，容量 32 个，LRU 淘汰；被淘汰后再次遇到同一个
-  `shape_id` 时发 `session.cursor_shape_request` 拉回来（否则用户会看到一个空光标）。
-  被控端对同一个 `shape_id` 只发一次，除非收到请求。
+* **缓存**（已实现）：客户端按 `shape_id` 缓存形状位图，容量 32 个，LRU 淘汰；被淘汰后再次
+  遇到同一个 `shape_id` 时发 `session.cursor_shape_request` 拉回来（否则用户会看到一个空光标）。
+  被控端对同一个 `shape_id` 只发一次，除非收到请求（桌面壳 `CursorClient`、Android
+  `CursorChannel` 各自的 LRU；被控端 `CursorChannelSender` 按内容哈希去重）。
+  计数字段：被控端每秒打 `cursor_tx sent=… shapes=… dedup=… resend=… miss=…`，
+  主控端打 `cursor_rx rows=… stale=… shapes=… invalid=… req=… x=… y=… baked=…`。
 * **降级（硬要求：绝不出现双光标或无光标）**：
-  1. 协商期：客户端不支持光标通道 → 被控端保持 `cursor_baked=true`（指针烘进视频），
-     客户端**不隐藏**本地光标。这是今天的行为，作为一条合法路径保留。
-  2. 运行期失败：形状消息在 `transform_version` 变化后 1 秒内仍没到、或连续 3 秒没有光标消息
-     → 被控端置 `cursor_baked=true` 并在下一次采集重建时打开 `IsCursorCaptureEnabled(1)`，
-     同时给客户端一条 `session.cursor_fallback{baked=true, reason=...}`；
-     客户端收到后立刻隐藏自己的合成光标并停止插值。
-  3. 任何时刻 `cursor_baked` 与光标通道**互斥**：`cursor_baked=true` 期间客户端必须停用通道，
-     反向亦然；两边状态不一致就是「两个光标」，验收直接判失败。
-  4. 降级是**单向**的（本次会话内不再切回）：在弱网下来回切会让用户看到指针忽隐忽现。
-     要恢复请重开会话。
+  1. **协商期（已实现）**：客户端不支持光标通道（`session.start` 之后一条
+     `cursor_shape_request` 都不发）→ 被控端全程保持 `cursor_baked=true`（指针烘进视频），
+     客户端**不隐藏**本地光标。这也是老客户端遇到新被控端时走的那条路。
+     被控端只有在 `SetCursorBaking(false)` **返回 Ok** 之后才启用通道；WGC 拿不到
+     `IGraphicsCaptureSession2` 时该调用返回 `NotSupported`，通道不启用、`cursor_baked`
+     保持 `true` —— 这条路径 `docs/session-channels.md` 的验收里必须能复现。
+  2. **运行期回退（未实现，等你拍板）**：原设计要求「形状 1 秒没到 / 3 秒没光标消息 →
+     被控端切回烘焙 + 发一条 `session.cursor_fallback{baked, reason}`」。这条需要**第四条**
+     消息，而本批的硬约束是只加三条；今天的行为是：客户端在没有 `cursor_baked=false`
+     的情况下一个像素都不画（`CursorClient::View::enabled`、`CursorSnapshot.drawable`），
+     所以断流的表现是「本地光标消失、画面里也没有指针」，持续到会话结束。
+     要么下一批补 `session.cursor_fallback`（schema_rev 27），要么把「3 秒无消息」做成
+     客户端本地判据（不需要新消息，但两端不过问被控端状态）。**不要留着一条永远绿不了的
+     验收**：本节的第 2 条在做出选择之前算「未实现」，第 5 节的 7–10 条同此口径。
+  3. **互斥（已实现）**：`cursor_baked` 与光标通道互斥 —— 被控端把 `cursor_baked=false`
+     写进回发的 `session.start`，客户端在收到它之前（`CursorClient::SetCursorBaked` 初值
+     `true`）一个像素都不画；Android 侧同一判据在 `SessionClient` 的 START 处理里。
+  4. **单向（已实现，因为是第 2 条未实现才成立）**：本次会话内不会来回切 —— 从来不切。
 
-判据（新增验收，见第 5 节 7–10 条）：拔掉光标通道（人为丢包 100% 1 秒）后，画面内光标
-重新出现、本地合成光标在 100 ms 内消失，且任一时刻屏上只有**一个**指针。
+判据（第 5 节 7–10 条）：`cursor_baked=0` 时屏上只有一个指针、且它是**本地合成**的那个；
+WGC 配成 `cursor_baked=1` 时本地一个像素都不画。拔线回退那一条按上面的口径记「未实现」。
 
 ## 4. 与视频画质的四条优化的关系
 
@@ -222,3 +252,16 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
 9. 热点与 DPI：箭头/I 形/手型三个形状各点一次，热点误差 ≤ 2 px；客户端 150% 缩放下同样 ≤ 2 px。
 10. 降级：人为丢掉 100% 光标消息 1 秒 → 画面内光标重新出现、本地合成光标 100 ms 内消失，
     任一时刻屏上只有一个指针；降级后本次会话不再切回。
+
+第 1–10 条的实现口径（2026-12-09，NYCD-201 落地这一批）：
+
+| 条 | 状态 | 怎么验的 |
+|---|---|---|
+| 1（只动鼠标时视频帧为 0） | 部分：光标已移出视频 | 宿主 `--echo-only --cursor-synthetic` + 视频限速 3 fps 实测，见 `reports/NYCD-201.md` |
+| 2（视频卡顿时光标仍可动） | 是 | 同上，`cursor_rx` 每秒条数与拖拽位移对得上 |
+| 4（形状切换不等视频帧） | 单测 + 端到端各一次 | `cursor_channel_test`（被控端按内容哈希去重、resend 记账）、模拟机截图 |
+| 5（四角与中心 ≤ 2 px） | 是 | `remote_cursor_test.dart` 与 `CursorChannelTest.kt` 的同一组四角用例 |
+| 7（时间戳对齐） | 单测 | `CursorClient::OnFramePresented` 的对齐用例（pts 落后一帧时不画） |
+| 8（几何版本） | 单测 | 几何变化才 +1；客户端丢弃版本不一致的坐标 |
+| 9（热点与 DPI） | 单测 | 热点参与换算的用例（`hotspot * scale`） |
+| 10（运行期回退） | **未实现** | 需要第四条消息 `session.cursor_fallback`，见 §3.7 第 2 条 |
