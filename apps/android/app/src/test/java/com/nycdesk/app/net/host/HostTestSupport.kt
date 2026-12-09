@@ -2,6 +2,7 @@ package com.nycdesk.app.net.host
 
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -11,6 +12,12 @@ import java.util.concurrent.TimeUnit
  * 为什么集中在这里：跨端用例、端口用例、输入用例都要「一张真证书 + 一个假帧源 +
  * 一个记账的注入端 + 一个记录回调的监听器」。各写一份的下场是四套夹具对"什么算已连接"
  * 各执一词，而这类断言正是最该统一的（CREW：新测试先找共享夹具，不许复制粘贴）。
+ *
+ * **记账容器一律用 [CopyOnWriteArrayList]**：记录发生在会话/注入线程，断言发生在测试线程。
+ * `Collections.synchronizedList` 只同步单次调用，**它的迭代器不同步**——测试线程在
+ * `any { }` 里遍历、会话线程同时 append，就会撞 `ConcurrentModificationException`
+ * （Captain 在合并 head 上实测到 1 次）。COW 的迭代器是快照，从结构上消掉这个竞态，
+ * 而不是靠"跑得慢一点"。
  */
 internal object HostTestCerts {
 
@@ -90,9 +97,9 @@ internal class RecordingInputSink(
 
     data class KeyCall(val action: Int, val keysym: Int, val text: String?)
 
-    val pointers = java.util.Collections.synchronizedList(ArrayList<PointerCall>())
-    val keys = java.util.Collections.synchronizedList(ArrayList<KeyCall>())
-    val wheels = java.util.Collections.synchronizedList(ArrayList<Pair<Int, Int>>())
+    val pointers = CopyOnWriteArrayList<PointerCall>()
+    val keys = CopyOnWriteArrayList<KeyCall>()
+    val wheels = CopyOnWriteArrayList<Pair<Int, Int>>()
 
     @Volatile var releaseAlls: Int = 0
         private set

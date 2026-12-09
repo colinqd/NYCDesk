@@ -11,7 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
 /**
@@ -183,7 +183,7 @@ class HostSessionTest {
         assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
         assertTrue(waitUntil { host.frames.started })
 
-        val echoes = Collections.synchronizedList(ArrayList<String>())
+        val echoes = CopyOnWriteArrayList<String>()
         client.startEchoLoop({ echoes += it }, { })
 
         client.startCamera()
