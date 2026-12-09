@@ -1,0 +1,148 @@
+package com.nycdesk.app.net.host
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 状态机与启动闸门：每条"不该发生的转移"都必须被忽略且状态不变。 */
+class HostUiControllerTest {
+
+    @Test
+    fun `启动闸门——没设码、码格式不对、端口不合法都要给出可直接显示的原因`() {
+        assertEquals(HostTexts.PAIR_CODE_REQUIRED, HostUiController.startBlock("", "7812"))
+        assertEquals(HostTexts.PAIR_CODE_REQUIRED, HostUiController.startBlock("   ", "7812"))
+        assertTrue(HostUiController.startBlock("ABC", "7812")!!.contains("配对码格式不对"))
+        assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "0"))
+        assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "70000"))
+        assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "abc"))
+        assertNull(HostUiController.startBlock("abcd-2345", " 7812 "))
+        assertNull(HostUiController.startBlock("123456", "1"))
+    }
+
+    @Test
+    fun `完整状态流转 idle-consent-waiting-controlling-stopping-idle`() {
+        val controller = HostUiController()
+        assertEquals(HostUiController.State.IDLE, controller.state)
+
+        assertTrue(controller.beginConsent())
+        assertEquals(HostUiController.State.CONSENT, controller.state)
+
+        // 系统授权通过：进入监听中（端口还没绑上时先显示"正在启动"）。
+        assertFalse("CONSENT 不能直接跳到 WAITING 的 listening；由启动流程改状态", controller.listening(7812))
+
+        val fresh = HostUiController()
+        assertTrue(fresh.beginStart("ABCD2345"))
+        assertEquals(HostUiController.State.WAITING, fresh.state)
+        assertEquals("ABCD-2345", fresh.snapshot().activePairCode)
+        assertNull(fresh.snapshot().listeningPort)
+
+        assertTrue(fresh.listening(7812))
+        assertEquals(7812, fresh.snapshot().listeningPort)
+
+        assertTrue(fresh.clientConnected("Pixel 8（Android）"))
+        assertEquals(HostUiController.State.CONTROLLING, fresh.state)
+        assertEquals("Pixel 8（Android）", fresh.snapshot().clientLabel)
+
+        assertTrue(fresh.clientClosed("对端断开了会话"))
+        assertEquals(HostUiController.State.WAITING, fresh.state)
+        assertEquals("对端断开了会话", fresh.snapshot().detail)
+
+        assertTrue(fresh.stopRequested())
+        assertEquals(HostUiController.State.STOPPING, fresh.state)
+
+        assertTrue(fresh.stopped("被控已断开"))
+        assertEquals(HostUiController.State.IDLE, fresh.state)
+        assertNull(fresh.snapshot().listeningPort)
+        assertNull(fresh.snapshot().activePairCode)
+    }
+
+    @Test
+    fun `非法转移被忽略且不改状态`() {
+        val controller = HostUiController()
+        assertFalse("空闲时不能 report 已连接", controller.clientConnected("x"))
+        assertFalse("空闲时不能请求断开", controller.stopRequested())
+        assertFalse(controller.clientClosed("x"))
+        assertFalse(controller.stopped(null))
+
+        assertTrue(controller.beginStart("ABCD2345"))
+        assertFalse("重复点允许被控不能开第二个会话", controller.beginStart("ABCD2345"))
+        assertFalse("等待中不能再次进入授权", controller.beginConsent())
+
+        assertTrue(controller.clientConnected("x"))
+        assertFalse("被控中不能再 beginStart", controller.beginStart("ABCD2345"))
+
+        assertTrue(controller.stopRequested())
+        assertFalse("正在断开时不能再次请求断开", controller.stopRequested())
+        assertFalse("正在断开时不能被对端断开拉回等待", controller.clientClosed("x"))
+        assertEquals(HostUiController.State.STOPPING, controller.state)
+    }
+
+    @Test
+    fun `先等屏幕录制授权再启动时，允许从 CONSENT 进入等待`() {
+        val controller = HostUiController()
+        assertTrue(controller.beginConsent())
+        assertEquals(HostUiController.State.CONSENT, controller.state)
+        assertTrue("授权回来后必须能真正启动", controller.beginStart("ABCD2345"))
+        assertEquals(HostUiController.State.WAITING, controller.state)
+        assertTrue(controller.listening(7812))
+    }
+
+    @Test
+    fun `一次被拒的连接不结束监听，只留下原因`() {
+        val controller = HostUiController()
+        controller.beginStart("ABCD2345")
+        controller.listening(7812)
+        assertTrue(controller.clientRejected("配对码不匹配"))
+        assertEquals(HostUiController.State.WAITING, controller.state)
+        assertEquals("配对码不匹配", controller.snapshot().detail)
+    }
+
+    @Test
+    fun `启动失败回到空闲但保留原因`() {
+        val controller = HostUiController()
+        controller.beginStart("ABCD2345")
+        controller.fail("端口 7812 已被占用")
+        assertEquals(HostUiController.State.IDLE, controller.state)
+        assertEquals("端口 7812 已被占用", controller.snapshot().failure)
+        assertTrue(HostTexts.status(controller.snapshot()).contains("端口 7812 已被占用"))
+    }
+
+    @Test
+    fun `界面文案随状态给出端口、被控对象与按钮`() {
+        val controller = HostUiController()
+        controller.beginStart("ABCD2345")
+        assertTrue(HostTexts.status(controller.snapshot()).contains("正在启动"))
+        controller.listening(7812)
+        assertTrue(HostTexts.status(controller.snapshot()).contains("端口 7812"))
+        assertEquals(HostTexts.BUTTON_STOP, HostTexts.buttonLabel(controller.snapshot()))
+        assertFalse(HostTexts.canStart(controller.snapshot()))
+        assertTrue(HostTexts.canStop(controller.snapshot()))
+
+        controller.clientConnected("Pixel")
+        assertTrue(HostTexts.status(controller.snapshot()).contains("被控中"))
+
+        controller.stopRequested()
+        assertEquals(HostTexts.BUTTON_STOPPING, HostTexts.buttonLabel(controller.snapshot()))
+        assertFalse(HostTexts.canStop(controller.snapshot()))
+    }
+
+    @Test
+    fun `配对码生成长度与字符集符合生成口径`() {
+        val code = HostPairCode.generate()
+        assertEquals(8, code.length)
+        assertTrue(code.all { it in "23456789ABCDEFGHJKMNPQRSTUVWXYZ" })
+        assertTrue(HostPairCode.isValid(code))
+        assertEquals("ABCD-2345", HostPairCode.display("abcd2345"))
+        assertEquals("", HostPairCode.normalize("ABCD_234"))
+        assertTrue(HostPairCode.isValid("123456"))
+        assertFalse(HostPairCode.isValid("ABC"))
+    }
+
+    @Test
+    fun `通知文案点名断开动作`() {
+        assertEquals("NYCDesk 被控中 · 点按断开", HostTexts.NOTIFICATION_TITLE)
+        assertEquals("端口 7812 · 点按断开", HostTexts.notificationText(7812))
+    }
+}
