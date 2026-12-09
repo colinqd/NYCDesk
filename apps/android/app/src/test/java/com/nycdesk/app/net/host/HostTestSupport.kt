@@ -213,8 +213,14 @@ internal class HostRig(
     allowCamera: Boolean = false,
     allowMicrophone: Boolean = false,
     inputReady: Boolean = true,
+    cameraSupported: Boolean = false,
+    audioSupported: Boolean = false,
+    extraFrames: FrameSource? = null,
 ) {
     val frames = FakeFrameSource()
+
+    /** 这次会话真正接上的帧源；[extraFrames] 为空时就是 [frames]（测试自己 emit/fail）。 */
+    val frameSource: FrameSource = extraFrames ?: frames
     val sink = RecordingInputSink(ready = inputReady)
     val listener = HostListener()
     val session = HostSession(
@@ -223,13 +229,15 @@ internal class HostRig(
             pairCode = code,
             allowCamera = allowCamera,
             allowMicrophone = allowMicrophone,
+            cameraSupported = cameraSupported,
+            audioSupported = audioSupported,
             displayWidth = 1080,
             displayHeight = 2400,
             displayDensity = 2.75f,
             handshakeTimeoutMs = 8_000,
         ),
         identity = HostTestCerts.ec,
-        frames = frames,
+        frames = frameSource,
         input = sink,
         listener = listener,
     )

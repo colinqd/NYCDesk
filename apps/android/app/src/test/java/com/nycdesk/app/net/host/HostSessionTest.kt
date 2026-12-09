@@ -3,6 +3,7 @@ package com.nycdesk.app.net.host
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -42,7 +43,18 @@ class HostSessionTest {
         allowCamera: Boolean = false,
         allowMicrophone: Boolean = false,
         inputReady: Boolean = true,
-    ): HostRig = HostRig(code, allowCamera, allowMicrophone, inputReady).also { rigs += it }
+        cameraSupported: Boolean = false,
+        audioSupported: Boolean = false,
+        extraFrames: FrameSource? = null,
+    ): HostRig = HostRig(
+        code = code,
+        allowCamera = allowCamera,
+        allowMicrophone = allowMicrophone,
+        inputReady = inputReady,
+        cameraSupported = cameraSupported,
+        audioSupported = audioSupported,
+        extraFrames = extraFrames,
+    ).also { rigs += it }
 
     private fun connect(host: HostRig, pairingCode: String = host.code): SessionClient =
         host.connect(pairingCode = pairingCode).also { clients += it }
@@ -197,6 +209,64 @@ class HostSessionTest {
             "未授权时主控端必须看到 AUDIO_DENIED",
             waitUntil { echoes.any { it.contains("AUDIO_DENIED") } },
         )
+    }
+
+    @Test
+    fun `能力位为 false 时列表 allowed 必须是 false，哪怕用户授权开着`() {
+        val host = rig(allowCamera = true, allowMicrophone = true)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+
+        val lists = readMediaLists(client)
+        assertEquals(
+            "摄像头本批未交付（capability.camera=0），用户允许了也只能报 allowed=false",
+            false,
+            lists.camera,
+        )
+        assertEquals("音频只有 PCM、没有 AAC，allowed 同样必须是 false", false, lists.audio)
+    }
+
+    @Test
+    fun `能力位为 true 时列表 allowed 跟随用户授权，不是恒 false`() {
+        val host = rig(allowCamera = true, cameraSupported = true)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+
+        val lists = readMediaLists(client)
+        assertEquals("做得到又允许了，就必须如实报 true", true, lists.camera)
+        assertEquals("这一路仍然没有编码器，allowed 必须是 false", false, lists.audio)
+    }
+
+    @Test
+    fun `占位帧源接上后不崩、零帧、也不补黑帧`() {
+        val host = rig(extraFrames = NullFrameSource())
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(await(host.listener.connected))
+
+        Thread.sleep(400)
+
+        assertEquals("没有采集端就一帧都不许发，更不许补黑帧冒充有画面", 0, client.frameCount)
+        assertTrue("零帧不等于会话崩了：监听与会话都还在", host.session.isRunning)
+    }
+
+    private class MediaLists(val camera: Boolean?, val audio: Boolean?)
+
+    /** 握手后读媒体两条推送；判据只能是 cameras / devices 这两个键（线上是裸 JSON，没有 type）。 */
+    private fun readMediaLists(client: SessionClient): MediaLists {
+        var camera: Boolean? = null
+        var audio: Boolean? = null
+        val deadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < deadline && (camera == null || audio == null)) {
+            val line = client.readEcho() ?: continue
+            val obj = Json.parse(line) as? Map<*, *> ?: continue
+            if (obj.containsKey("cameras")) camera = obj["allowed"] as? Boolean
+            if (obj.containsKey("devices")) audio = obj["allowed"] as? Boolean
+        }
+        return MediaLists(camera, audio)
     }
 
     @Test

@@ -72,6 +72,8 @@ import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
+import com.nycdesk.app.media.AndroidFrameSource
+import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
@@ -871,6 +873,9 @@ class MainActivity : Activity() {
         orientationState = loadOrientation()
         // 被控端引擎必须在建页之前就位：被控页要显示证书指纹，而指纹是异步读 Keystore 的。
         hostEngine = HostEngine.get(this)
+        // 帧源工厂跟着进程级引擎活，所以用 applicationContext：钉住 Activity 会漏一整个界面。
+        // 授权结果 → MediaProjection 的那一跳在 192 的 AndroidHostFrames 里。
+        hostEngine.frames = AndroidHostFrames(applicationContext)
         hostEngine.onChanged = {
             if (::controlledStatusLine.isInitialized) renderControlled()
         }
@@ -1737,6 +1742,11 @@ class MainActivity : Activity() {
         controlledMediaMicRow = ui.row("", "")
         mediaCard.body.addView(controlledMediaCameraRow.row)
         mediaCard.body.addView(controlledMediaMicRow.row)
+        // 授权位和能力位是两件事：用户允许了，本批也仍然没有摄像头、也编不出 AAC。
+        // 这里把能力如实说出来，省得主控端连上后等一路永远不来的画面/声音。
+        mediaCard.body.addView(
+            ui.hint("能力：摄像头本批未交付（capability.camera=0）；麦克风只到 PCM 采集，还没有 AAC 编码，本批不出声。"),
+        )
         mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
         col.addView(mediaCard.root, ui.cardParams())
 
@@ -1819,7 +1829,14 @@ class MainActivity : Activity() {
             return
         }
 
-        hostEngine.start(port, codeText, hostMediaCameraAllowed(), hostMediaMicAllowed())
+        hostEngine.start(
+            port,
+            codeText,
+            hostMediaCameraAllowed(),
+            hostMediaMicAllowed(),
+            cameraSupported = AndroidFrameSource.CAMERA_SUPPORTED,
+            audioSupported = AndroidFrameSource.AUDIO_SUPPORTED,
+        )
         note("被控：开始监听端口 $port")
     }
 
@@ -3549,6 +3566,8 @@ class MainActivity : Activity() {
                     pending.second,
                     hostMediaCameraAllowed(),
                     hostMediaMicAllowed(),
+                    cameraSupported = AndroidFrameSource.CAMERA_SUPPORTED,
+                    audioSupported = AndroidFrameSource.AUDIO_SUPPORTED,
                 )
             }
             return

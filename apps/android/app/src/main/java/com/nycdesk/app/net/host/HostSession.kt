@@ -64,6 +64,16 @@ class HostSession(
         val pairCode: String,
         val allowCamera: Boolean = false,
         val allowMicrophone: Boolean = false,
+        /**
+         * 采集端**真的能出**这一路吗（能力位，不是授权位）。
+         *
+         * 当前是 false：NYCD-192 报 `capability.camera=0`（摄像头未交付）、
+         * `AUDIO_SUPPORTED=false`（只有 PCM，没有 AAC 编码）。列表里的 `allowed`
+         * 必须是「用户允许 && 本端做得到」，否则主控端会按能力去请求，然后一直等一张
+         * 永远不会来的帧。
+         */
+        val cameraSupported: Boolean = false,
+        val audioSupported: Boolean = false,
         val displayWidth: Int = 1080,
         val displayHeight: Int = 2400,
         val displayDensity: Float = 3f,
@@ -355,8 +365,18 @@ class HostSession(
                 "proof_m2" to Base64.encode(result.proofM2),
             ),
         )
-        wire.sendJson(Json.obj("allowed" to config.allowCamera, "cameras" to emptyList<Any>()))
-        wire.sendJson(Json.obj("allowed" to config.allowMicrophone, "devices" to emptyList<Any>()))
+        wire.sendJson(
+            Json.obj(
+                "allowed" to (config.allowCamera && config.cameraSupported),
+                "cameras" to emptyList<Any>(),
+            ),
+        )
+        wire.sendJson(
+            Json.obj(
+                "allowed" to (config.allowMicrophone && config.audioSupported),
+                "devices" to emptyList<Any>(),
+            ),
+        )
 
         return Hello(
             deviceId = hello.str("device_id").orEmpty(),
