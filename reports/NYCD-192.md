@@ -1,6 +1,6 @@
 # NYCD-192 Android 被控端 · 屏幕采集与 H.264 编码
 
-分支 `feat/nycd-192-android-host-media`，代码 head `2c54c4c9`（合并 main `956f5cab` 之后；本报告是紧随其后的文档提交）。
+分支 `feat/nycd-192-android-host-media`，head `ce39e866`（合并 main `956f5cab` 之后）。
 范围：`apps/android/app/src/main/java/com/nycdesk/app/media/**` + 对应测试；
 另有一个按规格逐字落地的 `net/host/FrameSource.kt`（见 §4.1）。
 
@@ -121,11 +121,41 @@ app-debug.apk  1894089 字节  sha256=3ad96859fdb9e89a48d617aefa44e19068f9c23890
 
 ## 4. 未交付 / 需要别人接的部分
 
-### 4.1 `net/host/FrameSource.kt` 占位（需要 191 覆盖）
+### 4.1 `net/host/FrameSource.kt` 占位（已与 191 分支对齐，合并零冲突）
 
-`net/host/` 在 main 上不存在，而 `media/**` 要按它的签名编译、要能在 JVM 单测里跑。所以我按规格
-**逐字**新建了这一个文件（20 行，无任何自加内容）。191 落地后直接用自己的版本覆盖，或删掉我的再提交；
-**签名不要变**。不碰 `net/host/**` 其它任何东西。
+`net/host/` 在 main 上不存在，而 `media/**` 要按它的签名编译、要能在 JVM 单测里跑，所以我先按规格
+逐字落了这一个文件。**后来发现 191 已在本地分支 `feat/android-host-session`（head `7f697019`）上落地了
+完整 `net/host/**`**，其 `FrameSource`/`EncodedFrame` 与规格逐字一致、和我的占位只差 KDoc。
+于是我把占位文件换成了**191 的原文**（`diff` 逐字节相同，提交 `ce39e866`）——191 合进 main 时
+这个文件零差异，不需要人工解冲突。不碰 `net/host/**` 其它任何东西。
+
+### 4.1.1 191 接线片段（`getMediaProjection` 目前全仓无人调用）
+
+191 的接缝是 `HostEngine.HostFrames { needsUserConsent(); create(projectionData: Intent?) }`，
+而 `getMediaProjection(resultCode, data)` 还没有任何调用者。按 191 的写法（`projectionData` 非空即
+`RESULT_OK`，且 `HostService` 已在 `launch()` 之前起来）补一个工厂即可：
+
+```kotlin
+class AndroidHostFrames(private val context: Context) : HostEngine.HostFrames {
+    // 每次开会话都重新要一次系统授权：授权只在本进程本次会话内有效（规格 §3），
+    // 撤销之后旧 projection 永久失效，复用只会再黑一次。
+    override fun needsUserConsent(): Boolean = true
+
+    override fun create(projectionData: Intent?): FrameSource {
+        val data = projectionData ?: return AndroidFrameSource(context) { null }
+        val manager = context.getSystemService(MediaProjectionManager::class.java)
+            ?: return AndroidFrameSource(context) { null }
+        val projection = runCatching {
+            manager.getMediaProjection(Activity.RESULT_OK, data)
+        }.getOrNull()
+        // 拿不到就把 null 交给帧源：start() 会以「缺少屏幕共享授权」上报，不静默。
+        return AndroidFrameSource(context) { projection }
+    }
+}
+```
+
+接线一行：`hostEngine.frames = AndroidHostFrames(this)`（`MainActivity` 是 191 的文件）。
+摄像头/麦克风开关由 `AndroidFrameSource.updateGrants(MediaGrants(...))` 下发；`audioSink` 接 AAC（§4.3）。
 
 ### 4.2 摄像头：本批不做，`capability.camera = 0`
 
@@ -174,7 +204,7 @@ app-debug.apk  1894089 字节  sha256=3ad96859fdb9e89a48d617aefa44e19068f9c23890
 
 ## 6. 收尾
 
-- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media` @ `2c54c4c9`（代码 head，含 `git merge main 956f5cab`；文档提交在其后），
+- 分支 + head sha + 测试数字：`feat/nycd-192-android-host-media` @ `ce39e866`（含 `git merge main 956f5cab`），
   单测 **1237 / 0 failed / 3 skipped**，门禁 10/10，selftest 44/44，APK sha256 前 16 `3ad96859fdb9e89a`。
 - 未 push、未开 PR（按 CREW 规则）。
 - worktree 已删（分支保留）。
