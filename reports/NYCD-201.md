@@ -96,7 +96,7 @@
 
 ## 5. 分支、提交、产物
 
-- 分支：`nycd201`，基线 `756c5a24`，提交见本节末尾（提交完补 head sha）。
+- 分支 `nycd201`，基线 `756c5a24`；代码 head `ebe7def1`，本报告这一版是它之后的补丁提交（分支最终 head 以 `git rev-parse nycd201` 为准，Captain 合并时按它取）。
 - APK（release，本分支构建）：`apps/android/app/build/outputs/apk/release/app-release.apk`，sha256 `f5c00761a9da079d…`（已装到 AVD `nycdesk-test`，`adb install -r`，没有卸载任何东西）。
 - 二进制：`build/win_media/nycdesk_host.exe` / `nycdesk_client.exe` / `nycdesk_ffi.dll`（本分支 MSVC 构建）。
 - 未 push、未 `pr_create`。
