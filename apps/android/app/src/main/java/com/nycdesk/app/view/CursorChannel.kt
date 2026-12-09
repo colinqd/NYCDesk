@@ -1,0 +1,297 @@
+package com.nycdesk.app.view
+
+import com.nycdesk.app.protocol.CursorMsg
+import kotlin.math.abs
+
+/**
+ * 主控端的光标通道状态机（纯 Kotlin，零 `android.*` 依赖，JVM 单测直跑）。
+ *
+ * 它回答四个问题，每一个都对应一条**肉眼可见**的错误：
+ *   1. **什么时候画哪一条 cursor**：按 `pts_us` 对齐到正在显示的那一帧（§3.5）。画早了 =
+ *      指针先于画面跳到新位置；宁可慢一帧，也不把指针画到错误的位置上。
+ *   2. **形状从哪来**：按 `shape_id` 缓存 32 张位图（LRU），被淘汰后再遇到就发
+ *      `cursor_shape_request` 要回来（§3.7）。没有形状时不画，绝不把热点当 (0,0) 硬画。
+ *   3. **画在哪**：归一坐标（0..10000，相对被控端**目标屏**）经 [LetterboxFit] 换算成
+ *      控件像素 —— 缩放 / letterbox / 平移 / 裁剪窗口全都在那一个对象里。
+ *      落在这一帧覆盖范围之外（黑边、或裁剪帧没覆盖到的桌面）就不画。
+ *   4. **该不该画**：`visible=false`、`transform_version` 与当前帧不一致、`display_id`
+ *      与当前帧不一致、`cursor_baked=true`，四种情况都不画（§3.5 / §3.6 / §3.7）。
+ *
+ * 线程模型：读线程写（[onCursor] / [onShape]），UI 线程读（[placement] / [stats]）。
+ * 一把锁保护全部状态 —— 与 [RemoteViewport] 不同（它只在 UI 线程上跑）。
+ */
+class CursorChannel(
+    /** 缓存容量（§3.7 定的是 32 张）。 */
+    private val cacheCapacity: Int = DEFAULT_CAPACITY,
+    /** 单调时钟（毫秒）。测试注入假时钟，产品用 [System.nanoTime]。 */
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    /** 本端算出来的落点（控件像素）与要用的位图。 */
+    data class Placement(
+        /** 位图左上角（已扣掉热点、已按显示缩放换算）。 */
+        val left: Float,
+        val top: Float,
+        /** 显示尺寸（位图尺寸 × 缩放）。 */
+        val width: Float,
+        val height: Float,
+        val shape: CursorMsg.Shape,
+    )
+
+    /** 收包读数（每秒一行的 `cursor_rx` 用它）。 */
+    data class Stats(
+        val cursorBaked: Boolean,
+        val rows: Long,
+        val rowsPerSecond: Double,
+        val droppedStale: Long,
+        val shapesCached: Int,
+        val shapeRequests: Long,
+        val lastXNorm: Int,
+        val lastYNorm: Int,
+        /** 与上一条相比的归一化位移（0..10000 空间）：验收用它证明「真的在动」。 */
+        val lastDeltaNorm: Int,
+    )
+
+    /**
+     * 一条 cursor 到达。返回 `true` = 状态变了（调用方据此安排重绘）。
+     *
+     * @param presentedPtsUs 当前**已经上屏**那一帧的 pts（还没有帧时传 -1）。
+     */
+    fun onCursor(cursor: CursorMsg.Cursor, presentedPtsUs: Long): Boolean {
+        synchronized(lock) {
+            // 乱序/重放：seq 不增就丢（TCP 不乱序，但重连/换路时同一个 seq 空间会重叠）。
+            if (cursor.seq <= lastSeq) {
+                ++droppedStale
+                return false
+            }
+            lastSeq = cursor.seq
+            ++rowsReceived
+            pending = cursor
+            if (cursor.shapeId != 0L && !cache.containsKey(cursor.shapeId)) {
+                // 同一张形状在途时不重复请求：60 Hz 的光标每秒来 60 条，每条都发就是把上行打满，
+                // 被控端还会一秒重发 60 次同一张位图。
+                if (pendingShapeRequest != cursor.shapeId) {
+                    pendingShapeRequest = cursor.shapeId
+                    ++shapeRequests
+                }
+            }
+            presented = presentedPtsUs
+            return commitLocked()
+        }
+    }
+
+    /** 形状位图到达（长度不符/不认识的直接丢，绝不用它画）。返回 `true` = 可以重绘了。 */
+    fun onShape(shape: CursorMsg.Shape): Boolean {
+        if (!shape.isValid()) return false
+        synchronized(lock) {
+            cache.remove(shape.shapeId)
+            cache[shape.shapeId] = shape
+            while (cache.size > cacheCapacity) {
+                val eldest = cache.keys.first()
+                cache.remove(eldest)
+            }
+            if (pendingShapeRequest == shape.shapeId) pendingShapeRequest = 0L
+            return commitLocked()
+        }
+    }
+
+    /** 一帧上屏（解码器报告的 pts）。返回 `true` = 光标落地了。 */
+    fun onFramePresented(ptsUs: Long): Boolean {
+        synchronized(lock) {
+            presented = ptsUs
+            return commitLocked()
+        }
+    }
+
+    /**
+     * 当前这一帧的几何（UI 线程每帧同步一次）。[fit] 是 [RemoteViewport.fit] 的出口 ——
+     * 它已经带着 source（这一帧覆盖桌面的哪一块），所以黑边与裁剪都在它里面。
+     *
+     * [desktopPixelWidth] 是**桌面**有多少物理像素宽（= 帧像素宽 ÷ source.width）。位图
+     * （shape.pixels）是桌面物理像素口径，缩放系数只能按「控件里这一帧多宽 ÷ 桌面多宽」算;
+     * 用帧宽算会在裁剪帧上把指针放大/缩小一个 source 宽度的倍数。
+     */
+    fun onGeometry(
+        fit: LetterboxFit,
+        displayId: Int,
+        transformVersion: Long,
+        desktopPixelWidth: Double,
+    ) {
+        synchronized(lock) {
+            frame = fit
+            desktopWidthPx = desktopPixelWidth
+            if (!fit.isEmpty && fit.source.width > 0.0 && fit.source.height > 0.0) {
+                desktopId = displayId
+                transformVersionAtFrame = transformVersion
+                revealed = true
+            }
+        }
+    }
+
+    /** 会话结束/重连：清空一切。 */
+    fun reset() {
+        synchronized(lock) {
+            cache.clear()
+            pending = null
+            shown = null
+            lastSeq = -1L
+            presented = -1L
+            frame = null
+            revealed = false
+            desktopId = -1
+            transformVersionAtFrame = -1L
+            desktopWidthPx = 0.0
+            pendingShapeRequest = 0L
+        }
+    }
+
+    /**
+     * 被控端在 `session.start.cursor_baked` 里报的真值。
+     *
+     * 为什么它是硬开关而不是尽力而为：true = 画面里**已经有**一个指针，本地再画一个就是两个
+     * （§3.7 判据直接判失败）；false = 画面里没有指针，本地不画就是"一个都没有"。
+     */
+    var cursorBaked: Boolean = true
+        private set
+
+    fun setCursorBaked(baked: Boolean) {
+        synchronized(lock) {
+            cursorBaked = baked
+            if (baked) {
+                shown = null
+                pending = null
+            }
+        }
+    }
+
+    /** 需要发给被控端的 shape_id（0 = 不需要）。取走后清零 —— 同一张形状只请求一次。 */
+    fun takeShapeRequest(): Long = synchronized(lock) {
+        val id = pendingShapeRequest
+        pendingShapeRequest = 0L
+        id
+    }
+
+    /** 本地合成是否生效：协商过（[setCursorBaked] 收到 false）且没有烘焙。 */
+    val enabled: Boolean
+        get() = synchronized(lock) { !cursorBaked }
+
+    /**
+     * 当前该画的那个光标（UI 线程每次重绘前取一次）。`null` = 不画。
+     *
+     * 判据按顺序（每一条都对应 §3.5/§3.6 的一句，见类注释）。
+     */
+    fun placement(): Placement? {
+        synchronized(lock) {
+            if (cursorBaked || !revealed) return null
+            val cursor = shown ?: return null
+            val fit = frame ?: return null
+            if (!cursor.visible) return null
+            if (cursor.transformVersion != transformVersionAtFrame) return null
+            if (desktopId >= 0 && cursor.displayId != desktopId) return null
+            val shape = cache[cursor.shapeId] ?: return null
+
+            val u = cursor.xNorm.coerceIn(0, NORM_MAX) / NORM_MAX.toDouble()
+            val v = cursor.yNorm.coerceIn(0, NORM_MAX) / NORM_MAX.toDouble()
+            val source = fit.source
+            val s1 = source.left + source.width
+            val t1 = source.top + source.height
+            // 落在这一帧覆盖的桌面范围之外：不画。letterbox 里的点击会被夹到画面边缘，
+            // 但指针不是"操作"，画到黑边上就是凭空一个指针漂在框外。
+            if (u < source.left - EPS || u > s1 + EPS || v < source.top - EPS || v > t1 + EPS) {
+                return null
+            }
+            val (screenX, screenY) = fit.denormalize(cursor.xNorm, cursor.yNorm)
+            if (screenX < fit.offsetX - EPS || screenX > fit.offsetX + fit.contentWidth + EPS) {
+                return null
+            }
+            if (screenY < fit.offsetY - EPS || screenY > fit.offsetY + fit.contentHeight + EPS) {
+                return null
+            }
+            // 位图是**桌面物理像素**口径：缩放 = 控件里这一帧的宽 ÷ 桌面的宽。
+            // 热点随位图一起缩（§3.6 最后一句：不能只缩图像不缩热点）。
+            val scale = if (desktopWidthPx > 0.0) fit.contentWidth / desktopWidthPx else 1.0
+            lastLeft = (screenX - shape.hotspotX * scale).toFloat()
+            lastTop = (screenY - shape.hotspotY * scale).toFloat()
+            return Placement(
+                left = lastLeft!!,
+                top = lastTop!!,
+                width = (shape.width * scale).toFloat(),
+                height = (shape.height * scale).toFloat(),
+                shape = shape,
+            )
+        }
+    }
+
+    /** 每秒一行的读数。[rollWindow] 为 true 时把「每秒条数」的窗口重新起算。 */
+    fun stats(rollWindow: Boolean): Stats {
+        synchronized(lock) {
+            val now = nowMs()
+            val span = (now - windowStartMs).coerceAtLeast(1L)
+            val rate = rowsReceived * 1000.0 / span
+            val snapshot = Stats(
+                cursorBaked = cursorBaked,
+                rows = rowsReceived,
+                rowsPerSecond = rate,
+                droppedStale = droppedStale,
+                shapesCached = cache.size,
+                shapeRequests = shapeRequests,
+                lastXNorm = lastXNorm,
+                lastYNorm = lastYNorm,
+                lastDeltaNorm = lastDeltaNorm,
+            )
+            if (rollWindow) {
+                windowStartMs = now
+                rowsReceived = 0
+            }
+            return snapshot
+        }
+    }
+
+    // ---- 内部状态（全部在 lock 下访问）----
+    private val lock = Any()
+    // 插入顺序 + 「命中先删再放」= LRU（避免依赖 accessOrder 的两种等价写法各写一份）。
+    private val cache = LinkedHashMap<Long, CursorMsg.Shape>(16, 0.75f, false)
+    private var pending: CursorMsg.Cursor? = null
+    private var shown: CursorMsg.Cursor? = null
+    private var lastSeq: Long = -1L
+    private var presented: Long = -1L
+    private var frame: LetterboxFit? = null
+    private var revealed = false
+    private var desktopId: Int = -1
+    private var transformVersionAtFrame: Long = -1L
+    private var desktopWidthPx: Double = 0.0
+    private var pendingShapeRequest: Long = 0L
+    private var windowStartMs: Long = nowMs()
+    private var rowsReceived: Long = 0L
+    private var droppedStale: Long = 0L
+    private var shapeRequests: Long = 0L
+    private var lastXNorm: Int = 0
+    private var lastYNorm: Int = 0
+    private var lastDeltaNorm: Int = 0
+    private var lastLeft: Float? = null
+    private var lastTop: Float? = null
+
+    /** 待显示的那一条能否落地：帧比它新才算（宁可慢一帧，不画错位置）。 */
+    private fun commitLocked(): Boolean {
+        val cursor = pending ?: return false
+        // presented < 0 = 还没有任何一帧上过屏：此刻画出来就是画在"没有画面"的位置上。
+        if (presented < 0 || cursor.ptsUs > presented) return false
+        if (!cache.containsKey(cursor.shapeId)) {
+            // 形状还没到：位置记下来（它不依赖形状），等形状到了 [onShape] 再落地。
+            return false
+        }
+        shown = cursor
+        pending = null
+        if (lastXNorm != cursor.xNorm || lastYNorm != cursor.yNorm) {
+            lastDeltaNorm = abs(cursor.xNorm - lastXNorm) + abs(cursor.yNorm - lastYNorm)
+            lastXNorm = cursor.xNorm
+            lastYNorm = cursor.yNorm
+        }
+        return true
+    }
+
+    companion object {
+        const val DEFAULT_CAPACITY: Int = 32
+        const val NORM_MAX: Int = 10000
+        private const val EPS = 1.0 / NORM_MAX
+    }
+}

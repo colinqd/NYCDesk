@@ -45,6 +45,14 @@ class VideoDecoder(
      */
     private val onBeforePresent: () -> Unit = {},
     /**
+     * 一帧**已经上屏**时的 pts（解码器报告的值，微秒）。
+     *
+     * 光标通道用它做时间对齐（docs/session-channels.md §3.5）：只有当正在显示的那一帧的
+     * pts >= cursor.pts_us 时才把指针画上去。取 `onBeforePresent` 的时机不行 —— 那一跳在
+     * releaseOutputBuffer **之前**，此刻屏幕上的还是上一帧。
+     */
+    private val onPresented: (Long) -> Unit = {},
+    /**
      * configure 时给的**提示**尺寸（不是真实尺寸）。
      *
      * 为什么必须能改：部分解码器（模拟机的 C2 软解就是）在第一次
@@ -156,6 +164,8 @@ class VideoDecoder(
                     // 先落地与这一帧配对的几何，再上屏（见 onBeforePresent 的说明）。
                     onBeforePresent()
                     c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
+                    // 光标对齐（§3.5）：这一帧的时间戳就是"屏上现在是哪一帧"的唯一事实。
+                    onPresented(bufferInfo.presentationTimeUs)
                     if (!firstFrameDone) {
                         firstFrameDone = true
                         Log.i(TAG, "first output rendered (flags=${bufferInfo.flags})")
