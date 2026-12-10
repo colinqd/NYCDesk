@@ -509,6 +509,81 @@ def _annotation_section(text: str, limit: int = 15) -> list[str]:
     return lines[-limit:]
 
 
+# ctest 的失败现场不在「关键字」里：断言文本被夹在 `Start 87: <用例>` 与下一段之间，
+# 日志尾部只剩 `0% tests passed, 1 tests failed out of 88`。曾经只看尾部，于是
+# 2026-12-10 的 `unlock_service_json` 失败在 annotation 里只留下「Start 87」，
+# 看不出是断言还是崩溃 —— 只能本地重跑 60 遍去猜，那是一次纯浪费的验证。
+_CTEST_FAILED_HEADER = "The following tests FAILED:"
+_CTEST_FAILED_LINE = re.compile(r"^\s*(?P<num>\d+)\s*-\s*(?P<name>\S+)\s*\((?P<verdict>[^)]*)\)\s*$")
+_CTEST_VERDICT_LINE = re.compile(r"^\s*(?P<num>\d+)/(?P<total>\d+)\s+Test\s+#(?P<idx>\d+):\s+(?P<name>\S+).*?(?P<verdict>Passed|Failed|\*\*\*.*)")
+_CTEST_START = re.compile(r"^\s*(?:Start\s+(?P<num>\d+):|(?P<vnum>\d+):\s)")
+# 失败现场里真正说明原因的形态（断言、异常、崩溃、超时）。命中就优先贴这些行。
+_CTEST_REASON = re.compile(
+    r"FAIL|assert|Assert|expect|Expect|Exception|SegFault|terminate|abort|Abort|signal|SIGSEGV|SIGABRT"
+    r"|ERROR|Error|error:|timeout|Timeout|not found|missing"
+)
+
+
+def _ctest_failed_tests(text: str) -> list[dict]:
+    """把 ctest 日志里失败用例的「名字 + 判词 + 该用例自己的输出」取出来。
+
+    兼容两种调用：`--output-on-failure`（用例输出不带行号前缀）与 `-V`（每行以 `NN: ` 开头）。
+    取不到就返回空表，调用方退回原来的尾部贴法。
+    """
+    lines = text.splitlines()
+    header = None
+    for index, line in enumerate(lines):
+        if _CTEST_FAILED_HEADER in line:
+            header = index
+            break
+    if header is None:
+        return []
+    failures: list[dict] = []
+    for line in lines[header + 1 :]:
+        match = _CTEST_FAILED_LINE.match(line)
+        if not match:
+            continue
+        failures.append({"num": match.group("num"), "name": match.group("name"), "verdict": match.group("verdict")})
+        if len(failures) >= 3:  # annotation 有配额：贴前三条就够定位，其余在 LOG 里
+            break
+    for failure in failures:
+        num = failure["num"]
+        # `--output-on-failure` 把用例输出紧贴在该用例判词行之后（`87/88 Test #87: name ***Failed 0.01 sec`），
+        # `-V` 则夹在 `Start 87: Test command:` 与判词行之间、每行带 `NN: ` 前缀。两种都要认。
+        block: list[str] = []
+        collecting = False
+        for line in lines:
+            if re.match(rf"^\s*(?:Start\s+{num}:|{num}:)", line) and not collecting:
+                collecting = True
+                continue
+            verdict_match = re.match(rf"^\s*\d+/\d+\s+Test\s+#{num}:", line)
+            if verdict_match:
+                # -V 口径：输出在判词行**之前**，此时 block 非空，判词行就是本用例的结尾。
+                # --output-on-failure 口径：输出紧跟判词行**之后**，此时 block 还是空的，继续收。
+                if collecting and block:
+                    break
+                collecting = True
+                continue
+            if collecting and (re.match(r"^\s*\d+/\d+\s+Test\s+#", line) or re.match(r"^\s*Start\s+\d+:", line)):
+                break
+            if collecting and line.strip():
+                block.append(re.sub(rf"^{num}:\s?", "", line.rstrip()))
+        reasons = [line for line in block if _CTEST_REASON.search(line)]
+        failure["lines"] = (reasons or block)[-6:]
+        failure["lines_total"] = len(block)
+    return failures
+
+
+def _step_exit_code(text: str) -> str:
+    """`_run_command` 在日志末尾写的 `# exit=<code> elapsed=…`：进程退出码，崩溃时是最直接的证据。"""
+    for line in reversed(text.splitlines()):
+        match = re.match(r"^# exit=(-?\d+) elapsed=", line)
+        if match:
+            return match.group(1)
+    return ""
+
+
+
 def _print_probe_warnings(job_id: str, limit: int) -> int:
     """把 build/ci/logs/probe.*.log（job 里 shell 探针的产物）的关键行打成 warning。
 
@@ -562,7 +637,32 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
         # GitHub 每步只保留 10 条 error + 10 条 warning，超出静默丢弃。
         # 所以：error 给「GATE 行 + 关键字段落（最多 6 行）+ LOG」，
         # warning 给其余尾部行（最多 8 行）——这样最坏情况也不会把 LOG 行挤掉。
-        section = _annotation_section(text)
+        # ctest 类步骤：先贴「哪一条用例、什么判词、它自己的输出」。退出码一起给，
+        # 因为「断言失败」与「进程被信号打死」在 ctest 里长得几乎一样（都是 failed），
+        # 但修法完全不同 —— 前者改代码，后者查共享状态/环境。
+        ctest_failures = _ctest_failed_tests(text)
+        exit_code = _step_exit_code(text)
+        if ctest_failures:
+            names = ", ".join(item["name"] for item in ctest_failures)
+            print(
+                f"::error title={job_id}::FAILED-TESTS {names} "
+                f"(step exit={exit_code or '?'}, "
+                + ", ".join(f"{item['name']}: {item['verdict']}" for item in ctest_failures)
+                + ")"
+            )
+            # `all_suites` 是汇总入口，它的「输出」就是全部用例的日志（1822 行）；排到最后，
+            # 否则最有信息量的那条用例会被它挤出 annotation 的配额。
+            ordered = sorted(ctest_failures, key=lambda item: (item["name"] == "all_suites", not item["lines"]))
+            for item in ordered[:2]:
+                if not item["lines"]:
+                    continue
+                print(
+                    f"::error title={job_id}::{item['name']} 输出（共 {item['lines_total']} 行，取末尾 "
+                    f"{len(item['lines'])} 行）"
+                )
+                for line in item["lines"][:5]:
+                    print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
+        section = _annotation_section(text) if not ctest_failures else []
         for line in section[:6]:
             print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
         print(f"::error title={job_id}::LOG build/ci/logs/{step['id']}.log")

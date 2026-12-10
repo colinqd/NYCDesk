@@ -344,3 +344,45 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
   `bind: An attempt was made to access a socket in a way forbidden by its access permissions`。
   2026-12-10 实测：首次 `127.0.0.1:49669` 红，同一包的 `go test ./internal/stun -race` 重跑即绿。
   这是本机 OS 端口策略，不是代码回归；远端 ubuntu 没有这个排除段。
+
+## 9. 定向验证（`verify.py`）：为什么、什么时候用哪一档
+
+`ci_local.sh` 与远端 CI 都是**全量**：19 个步骤，本机实测 987 秒。它的价值在于「CI 红必须能在本机
+用同一条命令复现」，不在于「每次改一行都跑一遍全部」。改一个 Dart 文件也会连带跑 Android 1406 例、
+MinGW 88 例、Go race、101 秒的门禁编码矩阵——这些与那一行代码无关。
+
+`tools/ci/verify.py` 用**内容**决定跑不跑，而不是靠人记清单：
+
+```bash
+python tools/ci/verify.py --affected main      # 迭代期：只跑改动涉及的车道/步骤，允许复用
+python tools/ci/verify.py --full               # 收尾 / 交给 Captain 合并前：全部车道全部步骤，不复用
+python tools/ci/verify.py --affected main --explain   # 每条车道为何入选、摘要、缺失产物
+python tools/ci/verify.py --only flutter       # 单条车道（定向红/绿，同样是局部结果）
+python tools/ci/verify.py --status             # 共享缓存里有什么
+```
+
+- **车道** = `steps.json` 的 job（`gates`/`go`/`android`/`flutter`/`flutter-build`/`native-mingw`/
+  `native-msvc`/`linux-media`），**命令仍只写在 `steps.json`**：`verify.py` 通过
+  `ci_step.py --step <id>` 执行，不复制一份命令行。
+- **输入集合**写在 `tools/ci/affected.json`：车道级 `inputs` 决定车道要不要跑，步骤级 `inputs`
+  决定车道里哪些步骤要跑（改一个 Dart 文件时 `gates` 只跑 `runall`，不跑 101 秒的 `encoding`——
+  后者的输入是门禁脚本自己）。`gates` 的输入是整棵树：dup/metrics/boundary/contract 本来就是
+  全树函数，任何改动都可能改它们的数，它是每轮必跑的兜底网。
+- **摘要** = 输入下每个文件的 sha256 + 步骤命令 + `verify.py`/`affected.json`/`steps.json` 自身
+  的 sha256 + 工具链版本（`go version`、`flutter --version`、`cmake --version`）。摘要相同、上次
+  PASS、产物还在 → `LANE <车道>=REUSED`，不重跑。`--full` 不复用：收尾那一轮要的就是
+  「这些命令现在真的跑过一遍」这个事实。
+- **失败不进缓存**：红的结论永远重跑，免得一次 flake 被当成「这台机器上就是红的」。
+- 共享缓存目录默认 `D:/CapyData/cache/nycdesk-verify`（`NYCDESK_VERIFY_CACHE` 覆盖）。同一台机器
+  上第二条线程只要工作树内容一致就直接命中——这是「跨线程重复跑」的解药。
+- **口径**：`--affected` / `--only` 的绿**不构成全绿证据**（末行固定声明，与 `runall.py --only`
+  的 `PARTIAL:` 同一条约定）。交给 Captain 合并前跑 `--full`；远端 CI 仍是唯一放行依据。
+- 跑完全量时 `verify.py` 会按 `affected.json` 的 `needs` 排序：`flutter-build` 排在 `native-msvc`
+  之后。`ci_local.sh` 按 `steps.json` 的 job 顺序跑，干净树里 `flutter.build` 会因
+  `copy_runtime_deps.cmake` 找不到宿主 exe 而 FAIL——那是本地缺 `needs: native-msvc` 这层
+  artifact 传递，不是构建坏了。
+
+**已知未消掉的重复（2026-12-10 实测，见 `reports/COL-250.md`）**：`native/CMakeLists.txt:407` 的
+`all_suites` 把 88 个用例在同一次 ctest 里再跑一遍（MinGW ctest 156.6 秒里 51.5 秒是这一遍）。
+它守的是「有用例没登记进 `NYCDESK_TEST_SUITES`」——换成 `nycdesk_tests --list` 的前缀覆盖断言即可
+在不跑第二遍的前提下守住同一件事，尚未实施。
