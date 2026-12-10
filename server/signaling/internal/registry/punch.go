@@ -52,23 +52,48 @@ func (r *registry) SubmitPunch(ctx context.Context, sid SessionID, fromPeerID st
 	session.punch[fromPeerID] = self
 
 	var result PunchResult
+	// 对端**明确说过自己不支持打洞**（supports=false）时，这条腿今天就没有意义：
+	// 与其让两端各等满一个打洞预算，不如当场把这件事说出去（refused）。
+	peerRefused := false
 	for id, stored := range session.punch {
 		if id == fromPeerID {
 			continue
 		}
 		// 会话正常情况下只有两端；出现第三个连接时取"第一个非本端"而不是报错 ——
 		// 报错会让一次多开的主控端把整条会话打死，而它未必是恶意的（重连瞬间可能并存两条）。
-		result = PunchResult{Matched: true, Peer: stored}
-		break
+		if !result.Matched {
+			result = PunchResult{Matched: true, Peer: stored}
+		}
+		if !stored.Supports {
+			peerRefused = true
+		}
 	}
-	targets := peerTargetsLocked(session, fromPeerID)
+	// 三个事件各自只在「第一次」时发：重复提交等于重新打洞（见文件头第 1 条），
+	// 每次都重发会让主控端把一次正常的重打洞当成新事实，界面上的"重试中"永远归不了零。
+	events := make([]protocol.PeerState, 0, 2)
+	if result.Matched && !session.punchArrived {
+		session.punchArrived = true
+		events = append(events, protocol.PeerStatePeerArrived)
+	}
+	if peerRefused && !session.punchRefused {
+		session.punchRefused = true
+		events = append(events, protocol.PeerStateRefused)
+	}
+	others := peerTargetsLocked(session, fromPeerID)
+	everyone := peerTargetsLocked(session, "")
 	r.mu.Unlock()
 
-	if len(targets) > 0 {
-		deliverAll(targets, protocol.MsgSignalingPunchOffer, protocol.SignalingPunchOffer{
+	if len(others) > 0 {
+		deliverAll(others, protocol.MsgSignalingPunchOffer, protocol.SignalingPunchOffer{
 			SessionID: string(sid),
 			Endpoint:  self,
 		})
+		// offering 的含义就是「对端已经把打洞端点交出来了」：收的一方据此启动
+		// 自己的首字节预算，而不是从自己的本地时刻起算（那会在一端还没开始打洞时就开始跑）。
+		deliverPeerState(others, r.peerStateEvent(sid, protocol.PeerLegPunch, protocol.PeerStateOffering))
+	}
+	for _, state := range events {
+		deliverPeerState(everyone, r.peerStateEvent(sid, protocol.PeerLegPunch, state))
 	}
 	return result, nil
 }

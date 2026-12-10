@@ -14,13 +14,20 @@ import (
 // 这里用**内存 Peer** 代替真实连接：Deliver 被调用就说明转推发生了，
 // 比开两条 socket 更直接，也不依赖端口/时序。
 
+// collectPeer 收**内容流**（候选 / 打洞端点 / 授权）。
+//
+// schema_rev 28 起把 peer_state 事件过滤掉：这类断言写的都是「转推了几条 offer」，
+// 而事件是每次都会多发的一条旁路消息，混进来只会把一个内容条数的断言变成两个流的总和。
+// 事件流有它自己的夹具（peer_state_test.go 的 collectPeerStates），两边各记各的。
 func collectPeer(id string, device DeviceID, sink *[]any) Peer {
 	return Peer{
 		ID:     id,
 		Device: device,
 		Deliver: func(msgID protocol.MsgID, body any) error {
+			if msgID == protocol.MsgSignalingPeerState {
+				return nil
+			}
 			*sink = append(*sink, body)
-			_ = msgID
 			return nil
 		},
 	}
