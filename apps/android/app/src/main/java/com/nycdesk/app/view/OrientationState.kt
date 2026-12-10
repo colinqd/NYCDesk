@@ -1,7 +1,5 @@
 package com.nycdesk.app.view
 
-import java.util.Locale
-
 /**
  * 会话方向偏好的纯状态机：**谁说了算**（系统 / App 强制 / 钉住当前）。
  *
@@ -41,7 +39,7 @@ enum class ScreenDirection { PORTRAIT, LANDSCAPE }
 /** 要交给 `Activity.setRequestedOrientation` 的期望值（映射成 ActivityInfo 常量由调用方做）。 */
 enum class RequestedOrientation { UNSPECIFIED, LANDSCAPE, PORTRAIT }
 
-/** 方向偏好的两个自由度 + 落盘/文案，见 [OrientationChoice] 的类注释。 */
+/** 方向偏好的两个自由度 + 文案，见 [OrientationChoice] 的类注释。 */
 data class OrientationState(
     val choice: OrientationChoice = OrientationChoice.AUTO,
     val locked: Boolean = false,
@@ -90,27 +88,23 @@ data class OrientationState(
             "锁定"
         }
 
-    /** 落盘成一行可读字符串；坏值在读回时逐段回落（与 [ToolbarAnchor] 同一套容错口径）。 */
-    fun encode(): String =
-        choice.name.lowercase(Locale.US) + "," + if (locked) "1" else "0"
-
     companion object {
+        /**
+         * 冷启动那一刻该请求什么方向。
+         *
+         * 为什么不从上次退出时的状态推：用户要的是「每次启动都回到竖屏」，上一次的横屏是他在会话里
+         * 按「旋转」按出来的临时视图，不是要带到下次的偏好（COL-247）。
+         * 为什么已经竖屏时什么都不请求：请求 PORTRAIT 会把竖屏钉死，用户在会话中把手机横过来
+         * 就再也转不动 —— 那与 manifest 写 `screenOrientation="portrait"` 是同一种锁死。
+         */
+        fun launchRequest(current: ScreenDirection): RequestedOrientation =
+            OrientationState().requested(current)
+
         private fun directionOf(direction: ScreenDirection): RequestedOrientation =
             if (direction == ScreenDirection.LANDSCAPE) {
                 RequestedOrientation.LANDSCAPE
             } else {
                 RequestedOrientation.PORTRAIT
             }
-
-        fun decode(raw: String?): OrientationState {
-            if (raw.isNullOrBlank()) return OrientationState()
-            val parts = raw.split(',')
-            val head = parts.getOrNull(0)?.trim()?.lowercase(Locale.US)
-            val choice = OrientationChoice.values().firstOrNull {
-                it.label == head || it.name.lowercase(Locale.US) == head
-            } ?: OrientationChoice.AUTO
-            val tail = parts.getOrNull(1)?.trim()?.lowercase(Locale.US)
-            return OrientationState(choice, locked = tail == "1" || tail == "true")
-        }
     }
 }

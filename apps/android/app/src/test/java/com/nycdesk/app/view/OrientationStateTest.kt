@@ -84,15 +84,20 @@ class OrientationStateTest {
     }
 
     @Test
-    fun encodeDecode_roundTripsAndFallsBackOnGarbage() {
-        val state = OrientationState(choice = OrientationChoice.PORTRAIT, locked = true)
-        assertEquals(state, OrientationState.decode(state.encode()))
-        // 坏值逐段回落：整条作废会让用户因为一个手改坏的 prefs 值突然回到自动。
-        assertEquals(OrientationState(), OrientationState.decode("nonsense,0"))
+    fun launch_requestsPortraitWhenTheAppComesUpLandscape() {
+        // 上次退出时方向停在横屏、Activity 也起在横屏：冷启动必须自己扳回竖屏（COL-247）。
         assertEquals(
-            OrientationState(choice = OrientationChoice.LANDSCAPE),
-            OrientationState.decode("landscape,0"),
+            RequestedOrientation.PORTRAIT,
+            OrientationState.launchRequest(ScreenDirection.LANDSCAPE),
         )
-        assertEquals(OrientationState(locked = true), OrientationState.decode(null).copy(locked = true))
+    }
+
+    @Test
+    fun launch_leavesRotationToTheSystemWhenAlreadyPortrait() {
+        // 已经竖屏就什么都别请求：请求 PORTRAIT 等于把竖屏钉死，会话中把手机横过来就转不动了。
+        assertEquals(
+            RequestedOrientation.UNSPECIFIED,
+            OrientationState.launchRequest(ScreenDirection.PORTRAIT),
+        )
     }
 }
