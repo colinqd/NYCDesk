@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c913513f3738b6b2",
-          "value": 23042,
-          "why": "COL-242 merge 重签"
+          "digest": "863219f41610a7cf",
+          "value": 23044,
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "abs_headroom": {
-          "digest": "e2fa8f5b4364b8ef",
-          "value": 594,
-          "why": "COL-242 merge 重签"
+          "digest": "deeeb5df3f2cee6b",
+          "value": 350,
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "60fd88eca2575763",
-          "value": 22448,
-          "why": "NYCD-202 dup 基线随新增宿主用例刷新：22448/cap 22930/headroom 482，input_digest 6583bd77ecae（ratio 阈值与 cap 公式一字未动）"
+          "digest": "0cc0813aa8e635c8",
+          "value": 22694,
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "files": {
-          "digest": "0c0ad5934ba82dd2",
-          "value": 1085,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "084ae23e6996e701",
+          "value": 1086,
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f109c2deaf89666b",
-          "value": "a4dd61cfd2baba4e7be06f7f37ffdfe5ec3763cb1e209520c80ca77a44d22b88",
-          "why": "COL-242 merge 重签"
+          "digest": "7557f108df9d6321",
+          "value": "56b422e02e21384b1829ae04025dd31a3faae0f04bf3195dea8a8c1276f7b796",
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "ded2d80a3f27d7ba",
-          "value": 1536112,
-          "why": "COL-242 merge 重签"
+          "digest": "2e2004e3e871a22b",
+          "value": 1536290,
+          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
