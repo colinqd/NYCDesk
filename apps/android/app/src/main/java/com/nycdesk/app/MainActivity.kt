@@ -4411,6 +4411,7 @@ class MainActivity : Activity() {
      * 「画面没了但摄像头还亮着」和「已经关了」，而前者意味着别人的摄像头还开着。
      */
     private fun buildCameraPanel(): View {
+        val bar = CameraPreviewLayout.barPx(resources.displayMetrics.density)
         val panel = FrameLayout(this).apply {
             background = roundedBox(Color.parseColor("#E60D1117"))
             visibility = View.GONE
@@ -4420,9 +4421,11 @@ class MainActivity : Activity() {
         }
         cameraPanel = panel
         cameraSurface = SurfaceView(this).apply {
+            // 下边距 = 控件条的高度：画面区恰好是「面板 − 控件条」，× 与 label 落在条上而不是画面上
+            // （用 padding 不行 —— FrameLayout 的 BOTTOM 重力也按 padding 算，两者会重新叠在一起）。
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+            ).apply { bottomMargin = bar }
         }
         // 与桌面那块同一个教训：Surface 会被系统重建，解码器必须按 surface 身份拆装，
         // 否则新 Surface 上的解码器绑的是一块已经销毁的旧 Surface（画面永久黑、日志无错）。
@@ -4440,9 +4443,10 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#C9D1D9"))
             setBackgroundColor(Color.parseColor("#B3010409"))
             setPadding(dp(6), dp(2), dp(6), dp(2))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { gravity = Gravity.BOTTOM }
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bar).apply {
+                gravity = Gravity.BOTTOM
+                rightMargin = bar
+            }
         }
         panel.addView(cameraLabel)
         panel.addView(TextView(this).apply {
@@ -4452,8 +4456,8 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#F0F6FC"))
             setBackgroundColor(Color.parseColor("#B3010409"))
             contentDescription = "关闭摄像头画面（同时关闭被控端摄像头）"
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28)).apply {
-                gravity = Gravity.TOP or Gravity.END
+            layoutParams = FrameLayout.LayoutParams(bar, bar).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
             }
             setOnClickListener { onCameraToggled() }
         })
@@ -4508,17 +4512,26 @@ class MainActivity : Activity() {
             stage.width, stage.height, cameraAspect, resources.displayMetrics.density,
         )
         if (rect.isEmpty) return
+        val height = CameraPreviewLayout.panelHeight(rect, resources.displayMetrics.density)
+        val top = rect.top + safeTopPx()
         val current = cameraPanel.layoutParams as? FrameLayout.LayoutParams
-        if (current != null && current.width == rect.width && current.height == rect.height &&
-            current.leftMargin == rect.left && current.topMargin == rect.top
+        if (current != null && current.width == rect.width && current.height == height &&
+            current.leftMargin == rect.left && current.topMargin == top
         ) {
             return
         }
-        cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height).apply {
+        cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, height).apply {
             leftMargin = rect.left
-            topMargin = rect.top
+            topMargin = top
         }
     }
+
+    /**
+     * 屏幕顶部不可被遮挡的高度（刘海/挖孔）。沉浸式全屏下系统栏不占位，但**挖孔区**仍然会
+     * 把压在里面的那一截画成黑色 —— 小窗贴 12dp 摆正是挖孔那一带，用户会看到「画面少了一条」。
+     */
+    private fun safeTopPx(): Int =
+        if (Build.VERSION.SDK_INT < 28) 0 else cameraPanel.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0
 
     /** 给摄像头小窗接一个解码器（与桌面那一块同一个 [VideoDecoder]，只是 Surface 不同）。 */
     private fun launchCameraDecoder(surface: android.view.Surface) {

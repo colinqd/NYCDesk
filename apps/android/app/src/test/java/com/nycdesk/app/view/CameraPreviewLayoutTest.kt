@@ -83,6 +83,63 @@ class CameraPreviewLayoutTest {
         assertEquals((CameraPreviewLayout.MAX_WIDTH_DP * density).toInt(), rect.width)
     }
 
+    /**
+     * 2026-12-10 用户真机「画面显示不全」的那一条：**控件不许压在画面上**。
+     *
+     * 实测（模拟机 Pixel 5 截图）：× 压在画面右上角 77×77px、底部 label 条压住画面最后一截，
+     * 画面被盖掉约 18% 面积。面板必须比画面**高一条控件条**，画面占上面那块。
+     *
+     * 怎么让它红：`panelHeight` 改成返回 `picture.height`（或 `barPx` 返回 0）→ 第一条红。
+     */
+    @Test
+    fun `面板比画面高一条控件条，控件不压画面`() {
+        val picture = CameraPreviewLayout.rect(1080, 2340, 4f / 3f, 2.75f)
+        val bar = CameraPreviewLayout.barPx(2.75f)
+        assertEquals("控件条 = 28dp × 2.75（× 的触摸目标不许变小）", 77, bar)
+        assertEquals(
+            "面板 = 画面 + 控件条",
+            picture.height + bar,
+            CameraPreviewLayout.panelHeight(picture, 2.75f),
+        )
+        assertTrue("画面底边在控件条上方", picture.height <= CameraPreviewLayout.panelHeight(picture, 2.75f) - bar)
+    }
+
+    /**
+     * 常见宽高比 × 常见容器：画面区比例与帧的比例误差 ≤1%（`rect` 的取整误差），
+     * 且加上控件条后小窗仍整块落在 stage 内。
+     *
+     * 怎么让它红：把 `height = (width / safeAspect).toInt()` 改成 `width * 9 / 16` → 4:3/1:1/竖屏三组红。
+     */
+    @Test
+    fun `常见比例与容器下画面区比例误差不超过 1%`() {
+        val aspects = listOf(4f / 3f, 16f / 9f, 1f, 3f / 4f)
+        val stages = listOf(
+            1080 to 2340, 2340 to 1080, 720 to 1600, 800 to 300, 300 to 420, 3200 to 2000,
+        )
+        for ((sw, sh) in stages) {
+            for (aspect in aspects) {
+                for (density in listOf(1f, 2f, 2.75f, 3f)) {
+                    val picture = CameraPreviewLayout.rect(sw, sh, aspect, density)
+                    val got = picture.width.toFloat() / picture.height
+                    val error = kotlin.math.abs(got - aspect) / aspect
+                    assertTrue(
+                        "stage ${sw}x$sh 比例 $aspect @${density}x：画面 ${picture.width}x${picture.height}，误差 $error",
+                        error <= 0.01f,
+                    )
+                    val panel = CameraPreviewLayout.panelHeight(picture, density)
+                    assertTrue(
+                        "stage ${sw}x$sh 比例 $aspect @${density}x：右边界 ${picture.left + picture.width} > $sw",
+                        picture.left + picture.width <= sw,
+                    )
+                    assertTrue(
+                        "stage ${sw}x$sh 比例 $aspect @${density}x：下边界 ${picture.top + panel} > $sh",
+                        picture.top + panel <= sh,
+                    )
+                }
+            }
+        }
+    }
+
     @Test
     fun `stage 还没测量时给出空矩形，调用方据此跳过摆放`() {
         assertTrue(CameraPreviewLayout.rect(0, 0, 4f / 3f, density).isEmpty)
