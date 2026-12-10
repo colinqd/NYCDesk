@@ -13,6 +13,12 @@ name: CI
 # 静态检查（detekt/ktlint/ruff）不在这里跑：`.github/workflows/lint.yml`（COL-237）拥有它们，
 # 这里重复跑只会在两处各维护一份版本 pin。发布打包在 release.yml，同样不重叠。
 #
+# 2026-12-10 远端首跑教训：需要下载/解包/装依赖的第三方 action 在 Node 24 强制迁移后不稳定
+# （subosito/flutter-action@v2 在 windows 上 exit 127，android-actions/setup-android@v3 exit 1）。
+# 因此 Flutter 与 Android SDK 改为**脚本 + 固定版本**安装：工具版本写死在本文件，不依赖 action
+# 的内部实现；彼此独立的 action 仍用官方的 checkout / setup-python / setup-java@v5 / cache /
+# upload-artifact / setup-go / setup-msys2。
+#
 # 需要什么、哪些步骤本机不可验证、check 名清单：docs/ci.md。
 
 on:
@@ -34,7 +40,7 @@ env:
 jobs:
   gates:
     name: checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +65,9 @@ jobs:
         run: python tools/ci/ci_step.py --step gates.encoding
       - name: CHANGELOG 与历史一致（无 git-cliff 2.14.2 时显式 SKIP）
         run: python tools/ci/ci_step.py --step gates.changelog
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate gates
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,7 +77,7 @@ jobs:
 
   go:
     name: go
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +95,9 @@ jobs:
         run: python tools/ci/ci_step.py --step go.vet
       - name: go test -race
         run: python tools/ci/ci_step.py --step go.test
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate go
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -95,20 +107,31 @@ jobs:
 
   android:
     name: android-unit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17.0.12"
-      - uses: android-actions/setup-android@v3
-      - name: Android SDK 版本 pin（compileSdk 34 / build-tools 34.0.0）
-        run: sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - name: Android SDK 组件（用 runner 自带 cmdline-tools，显式装 pin 的版本）
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk=$sdk"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager || true)"; fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::runner 镜像里找不到 sdkmanager（$sdk）"
+            exit 1
+          fi
+          "$sdkmanager" --version
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
       - uses: actions/cache@v4
         with:
           path: |
@@ -119,8 +142,18 @@ jobs:
             gradle-${{ runner.os }}-
       - name: 工具链 pin
         run: python tools/ci/ci_step.py --check-versions python,java
+      - name: probe（失败时注解里能看到工具路径）
+        shell: bash
+        run: |
+          for tool in python java sdkmanager; do
+            found="$(command -v "$tool" 2>/dev/null || true)"
+            echo "probe $tool=${found:-MISSING}"
+          done
       - name: 单测（--rerun-tasks：无缓存命中时也真的跑）
         run: python tools/ci/ci_step.py --step android.unit
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate android
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -132,7 +165,7 @@ jobs:
 
   flutter:
     name: flutter-desktop
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 22
     defaults:
       run:
@@ -142,11 +175,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          flutter-version: "3.29.3"
-          channel: stable
-          cache: true
+          path: build/ci/tools/flutter
+          key: flutter-3.29.3-${{ runner.os }}
+      - name: Flutter 3.29.3（固定版本直接下载，不走第三方 action）
+        shell: bash
+        run: |
+          url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
+          sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
+          root="$PWD/build/ci/tools"
+          if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
+            mkdir -p "$root"
+            curl -fsSL --retry 3 -o "$root/flutter.zip" "$url"
+            echo "$sha  $root/flutter.zip" | sha256sum -c -
+            if [ -x /c/Windows/System32/tar.exe ]; then
+              /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
+            else
+              python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$root/flutter.zip" "$root"
+            fi
+            rm -f "$root/flutter.zip"
+          fi
+          echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
+          echo "flutter-bin=$root/flutter/bin"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/Pub/Cache
@@ -155,12 +206,22 @@ jobs:
             pub-${{ runner.os }}-
       - name: 工具链 pin
         run: python tools/ci/ci_step.py --check-versions python,flutter
+      - name: probe（失败时注解里能看到工具路径）
+        shell: bash
+        run: |
+          for tool in python flutter dart; do
+            found="$(command -v "$tool" 2>/dev/null || true)"
+            echo "probe $tool=${found:-MISSING}"
+          done
       - name: pub get
         run: python tools/ci/ci_step.py --step flutter.pub
       - name: analyze
         run: python tools/ci/ci_step.py --step flutter.analyze
       - name: test（-j 1：并行会假红，见 CREW 2026-12-01）
         run: python tools/ci/ci_step.py --step flutter.test
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate flutter
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -170,7 +231,7 @@ jobs:
 
   flutter-build:
     name: flutter-build
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 20
     defaults:
       run:
@@ -180,11 +241,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          flutter-version: "3.29.3"
-          channel: stable
-          cache: true
+          path: build/ci/tools/flutter
+          key: flutter-3.29.3-${{ runner.os }}
+      - name: Flutter 3.29.3（固定版本直接下载，不走第三方 action）
+        shell: bash
+        run: |
+          url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
+          sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
+          root="$PWD/build/ci/tools"
+          if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
+            mkdir -p "$root"
+            curl -fsSL --retry 3 -o "$root/flutter.zip" "$url"
+            echo "$sha  $root/flutter.zip" | sha256sum -c -
+            if [ -x /c/Windows/System32/tar.exe ]; then
+              /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
+            else
+              python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$root/flutter.zip" "$root"
+            fi
+            rm -f "$root/flutter.zip"
+          fi
+          echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
+          echo "flutter-bin=$root/flutter/bin"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/Pub/Cache
@@ -193,6 +272,13 @@ jobs:
             pub-${{ runner.os }}-
       - name: 固定 cmake / ninja（build_win_media.sh 用）
         run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
+        shell: bash
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "pip-scripts=$scripts"
+          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
+          echo "$scripts" >> "$GITHUB_PATH"
       - name: 工具链 pin
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,flutter
       - name: 构建 win_media（flutter build 的 copy_runtime_deps 需要 build/win_media）
@@ -201,6 +287,9 @@ jobs:
         run: python tools/ci/ci_step.py --step flutter.pub
       - name: Windows Debug 构建
         run: python tools/ci/ci_step.py --step flutter.build
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate flutter-build
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -210,7 +299,7 @@ jobs:
 
   native-mingw:
     name: native-mingw
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 18
     defaults:
       run:
@@ -240,6 +329,9 @@ jobs:
         run: python tools/ci/ci_step.py --step mingw.build
       - name: CTest
         run: python tools/ci/ci_step.py --step mingw.ctest
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate native-mingw
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -249,7 +341,7 @@ jobs:
 
   native-msvc:
     name: native-msvc
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 22
     defaults:
       run:
@@ -261,12 +353,29 @@ jobs:
           python-version: "3.12.10"
       - name: 固定 cmake / ninja（不依赖镜像自带的版本）
         run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
+        shell: bash
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "pip-scripts=$scripts"
+          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
+          echo "$scripts" >> "$GITHUB_PATH"
       - name: 工具链 pin（MSVC 版本由 runner 镜像决定，构建日志里记录 MSVC/SDK 路径）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja
+      - name: probe（失败时注解里能看到工具路径）
+        shell: bash
+        run: |
+          for tool in python cmake ctest ninja; do
+            found="$(command -v "$tool" 2>/dev/null || true)"
+            echo "probe $tool=${found:-MISSING}"
+          done
       - name: 构建 win_media（/W4 /WX 零告警）
         run: python tools/ci/ci_step.py --step msvc.build
       - name: CTest（win_media 套件）
         run: python tools/ci/ci_step.py --step msvc.ctest
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate native-msvc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -278,7 +387,7 @@ jobs:
 
   linux-media:
     name: linux-media-transport
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -289,10 +398,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential
       - name: 固定 cmake / ninja
         run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
+        shell: bash
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "pip-scripts=$scripts"
+          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
+          echo "$scripts" >> "$GITHUB_PATH"
       - name: 工具链 pin（gcc 版本只记录）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
+      - name: probe（失败时注解里能看到工具路径）
+        shell: bash
+        run: |
+          for tool in python cmake ctest ninja gcc; do
+            found="$(command -v "$tool" 2>/dev/null || true)"
+            echo "probe $tool=${found:-MISSING}"
+          done
       - name: linux_media transport 级构建 + ctest（与本地容器同一条入口）
         run: python tools/ci/ci_step.py --step linux-media.transport
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate linux-media
       - uses: actions/upload-artifact@v4
         if: always()
         with:

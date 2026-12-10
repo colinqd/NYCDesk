@@ -258,9 +258,13 @@ def run_step(step: dict, platform: str, wsl: bool) -> dict:
         status, detail = "PASS", _detail(step, text, code)
     else:
         status, detail = "FAIL", _detail(step, text, code)
+    _record_gate(log_path, step["gate"], status, detail)
     print(f"GATE {step['gate']}={status} detail={detail}", flush=True)
     print(f"LOG  {log_path.relative_to(ROOT).as_posix()}", flush=True)
     if status == "FAIL":
+        # 同一条信息再打一份 workflow 命令：它会变成 GitHub 的 annotation，
+        # 这样即使拿不到 job 日志，也能在 run 页面/API 上看到是哪一门、什么明细。
+        print(f"::error::GATE {step['gate']}=FAIL detail={detail}", flush=True)
         tail = [line.rstrip() for line in text.strip().splitlines() if line.strip()][-15:]
         for line in tail:
             print(f"  | {line}", flush=True)
@@ -274,10 +278,19 @@ def _included(step: dict, platform: str) -> bool:
     return platform in step["platforms"]
 
 
+def _record_gate(log_path: Path, gate: str, status: str, detail: str) -> None:
+    """把 GATE 行也写进该 step 的日志：--annotate 只读日志，不依赖 stdout。"""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(f"GATE {gate}={status} detail={detail}\n")
+
+
 def _skipped(step: dict, platform: str) -> dict:
+    detail = f"platform={platform}"
     print(f"\n=== STEP {step['id']} (gate={step['gate']}, platform={platform}) ===")
-    print(f"GATE {step['gate']}=SKIP detail=platform={platform} not runnable on this host", flush=True)
-    return {"id": step["id"], "gate": step["gate"], "status": "SKIP", "detail": f"platform={platform}", "exit": 0}
+    _record_gate(LOG_DIR / f"{step['id']}.log", step["gate"], "SKIP", detail)
+    print(f"GATE {step['gate']}=SKIP detail={detail} not runnable on this host", flush=True)
+    return {"id": step["id"], "gate": step["gate"], "status": "SKIP", "detail": detail, "exit": 0}
 
 
 def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool) -> int:
@@ -310,11 +323,13 @@ def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool)
     return 1 if failed else 0
 
 
-def _parse_workflow(path: Path) -> dict[str, list[str]]:
-    jobs: dict[str, list[str]] = {}
+def _walk_jobs(path: Path) -> dict[str, dict[str, list[str]]]:
+    """按 job 收集 ci_step 的 `--step` 与 `--annotate` 引用（annotate 用来核对注解步骤没写错 job）。"""
+    jobs: dict[str, dict[str, list[str]]] = {}
     current: str | None = None
     in_jobs = False
     step_re = re.compile(r"ci_step\.py --step ([A-Za-z0-9_.-]+)")
+    annotate_re = re.compile(r"ci_step\.py --annotate ([A-Za-z0-9_.-]+)")
     job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
     for raw in path.read_text(encoding="utf-8").splitlines():
         if raw.startswith("jobs:"):
@@ -323,18 +338,25 @@ def _parse_workflow(path: Path) -> dict[str, list[str]]:
             continue
         if not in_jobs:
             continue
-        if raw and not raw.startswith(" "):
+        # 只把顶格的 `key:`（如 `on:`）当成 jobs 段结束；run 块里的 heredoc 正文
+        # （`import sys, zipfile` 这种）也是顶格，不能据此判定 jobs 结束。
+        if raw and not raw.startswith(" ") and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*:", raw):
             in_jobs = False
             current = None
             continue
         match = job_re.match(raw)
         if match and match.group(1) not in _NOT_JOBS:
             current = match.group(1)
-            jobs[current] = []
+            jobs[current] = {"steps": [], "annotations": []}
             continue
         if current:
-            jobs[current].extend(step_re.findall(raw))
+            jobs[current]["steps"].extend(step_re.findall(raw))
+            jobs[current]["annotations"].extend(annotate_re.findall(raw))
     return jobs
+
+
+def _parse_workflow(path: Path) -> dict[str, list[str]]:
+    return {job_id: entry["steps"] for job_id, entry in _walk_jobs(path).items()}
 
 
 def cmd_verify_workflow(registry: dict, path: Path) -> int:
@@ -363,6 +385,17 @@ def cmd_verify_workflow(registry: dict, path: Path) -> int:
         duplicates = {step_id for step_id in step_ids if step_ids.count(step_id) > 1}
         for step_id in sorted(duplicates):
             problems.append(f"step {step_id} 在 job {job_id} 里被重复执行")
+    # 注解步骤自己也得有门禁：写错 job id 会让 `--annotate` 返回 2，
+    # 而它带 `if: always()`，会把本来绿的 job 变成红的（比漏注解更糟）。
+    annotations = {job_id: entry["annotations"] for job_id, entry in _walk_jobs(path).items()}
+    for job_id in registry_jobs:
+        found = annotations.get(job_id, [])
+        if found != [job_id]:
+            problems.append(f"job {job_id} 的 --annotate 步骤应为恰好一条 `--annotate {job_id}`，实际 {found}")
+    for job_id, found in annotations.items():
+        for target in found:
+            if target not in registry_jobs:
+                problems.append(f"job {job_id} 的 --annotate 指向不存在的 job：{target}")
     if problems:
         for problem in problems:
             print(f"WORKFLOW-MISMATCH {problem}", file=sys.stderr)
@@ -386,6 +419,8 @@ def cmd_check_versions(registry: dict, names: list[str]) -> int:
             proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             output = (proc.stdout or "") + (proc.stderr or "")
         except (OSError, subprocess.TimeoutExpired) as exc:
+            # ::error:: 让原因直接进 GitHub 的 annotation（没有 job 日志权限时也能看到）。
+            print(f"::error::TOOL {name}=MISSING ({exc})")
             print(f"TOOL {name}=MISSING ({exc})", file=sys.stderr)
             failures += 1
             continue
@@ -398,6 +433,7 @@ def cmd_check_versions(registry: dict, names: list[str]) -> int:
         if actual == expected:
             print(f"TOOL {name}={actual} expected={expected} OK")
         else:
+            print(f"::error::TOOL {name}={actual} expected={expected} MISMATCH")
             print(f"TOOL {name}={actual} expected={expected} MISMATCH", file=sys.stderr)
             failures += 1
     return 1 if failures else 0
@@ -409,6 +445,43 @@ def cmd_list(registry: dict) -> int:
         print(f"\njob {job['id']}  runner={job['runner']}  timeout={job['timeout_min']}min")
         for step in _steps_of_job(registry, job["id"]):
             print(f"  {step['id']:<24} gate={step['gate']:<24} platforms={','.join(step['platforms'])}")
+    return 0
+
+
+def _escape_annotation(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "").replace("\n", " ")[:400]
+
+
+def cmd_annotate(registry: dict, job_id: str) -> int:
+    """把一个 job 的失败原因打成 GitHub annotation（不需要 job 日志权限）。
+
+    只读 build/ci/logs/<step>.log 里最后一条 GATE 行与失败 step 的最后几行：
+    annotation 有数量上限（每步 10 条），所以不整段转发日志。
+    """
+    job = next((item for item in registry["jobs"] if item["id"] == job_id), None)
+    if job is None:
+        print(f"未知 job：{job_id}", file=sys.stderr)
+        return 2
+    records: list[tuple[dict, str, str]] = []
+    for step in _steps_of_job(registry, job_id):
+        log_path = LOG_DIR / f"{step['id']}.log"
+        if not log_path.is_file():
+            continue
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        gates = [line for line in text.splitlines() if line.startswith("GATE ")]
+        if gates:
+            records.append((step, gates[-1], text))
+    passed = sum(1 for _, gate, _ in records if "=PASS " in gate)
+    failed = [item for item in records if "=FAIL " in item[1]]
+    skipped = sum(1 for _, gate, _ in records if "=SKIP " in gate)
+    if failed:
+        step, gate, text = failed[0]
+        print(f"::error title={job_id}::{_escape_annotation(gate)}")
+        tail = [line.rstrip() for line in text.splitlines() if line.strip() and not line.startswith("GATE ")][-8:]
+        for line in tail:
+            print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
+        print(f"::error title={job_id}::LOG build/ci/logs/{step['id']}.log")
+    print(f"::notice title={job_id}::SUMMARY job={job_id} pass={passed} fail={len(failed)} skip={skipped}")
     return 0
 
 
@@ -428,6 +501,9 @@ def main(argv: list[str]) -> int:
         "--verify-workflow", default="", metavar="PATH", help="校验 workflow 与 steps.json 是否逐条一致"
     )
     parser.add_argument("--check-versions", default="", metavar="A,B", help="断言工具版本等于 steps.json 的 pin")
+    parser.add_argument(
+        "--annotate", default="", metavar="JOB", help="把 job 的失败原因打成 ::error:: annotation（CI 用）"
+    )
     args = parser.parse_args(argv)
     registry = load_registry()
     if args.list:
@@ -436,6 +512,8 @@ def main(argv: list[str]) -> int:
         return cmd_verify_workflow(registry, Path(args.verify_workflow))
     if args.check_versions:
         return cmd_check_versions(registry, [item.strip() for item in args.check_versions.split(",") if item.strip()])
+    if args.annotate:
+        return cmd_annotate(registry, args.annotate)
     if args.step:
         by_id = {step["id"]: step for step in registry["steps"]}
         step = by_id.get(args.step)

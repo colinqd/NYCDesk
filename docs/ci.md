@@ -17,14 +17,14 @@
 
 | check 名（GitHub UI 显示为 `CI / <名字>`） | runner | 步骤（steps.json id） | 超时 |
 |---|---|---|---|
-| `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
-| `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
-| `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
-| `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
-| `flutter-build` | windows-2022 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
-| `native-mingw` | windows-2022 | mingw.configure / build / ctest | 18 min |
-| `native-msvc` | windows-2022 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
-| `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
+| `checks` | ubuntu-latest | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
+| `go` | ubuntu-latest | go.vet、go.test（`-race -count=1`） | 12 min |
+| `android-unit` | ubuntu-latest | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
+| `flutter-desktop` | windows-latest | flutter.pub、analyze、test（`-j 1`） | 22 min |
+| `flutter-build` | windows-latest | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
+| `native-mingw` | windows-latest | mingw.configure / build / ctest | 18 min |
+| `native-msvc` | windows-latest | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
+| `linux-media-transport` | ubuntu-latest | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
 
 job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
 `android-unit` 约 4 分钟；拆出 `flutter-build` 是为了不让构建把测试 job 推过 25 分钟）。
@@ -56,8 +56,8 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 | Ninja | 1.13.2 | `pip install ninja==1.13.2` |
 | Go | 1.26.3 | `actions/setup-go` |
 | JDK | Temurin 17.0.12 | `actions/setup-java` |
-| Flutter | 3.29.3（Dart 3.7.2） | `subosito/flutter-action` |
-| Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | `android-actions/setup-android` + `sdkmanager` |
+| Flutter | 3.29.3（Dart 3.7.2） | 本文件里直接下载 stable zip（sha256 写死）+ `--check-versions` 断言 |
+| Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | runner 镜像自带 `cmdline-tools` + 显式 `sdkmanager --install` |
 | Gradle | wrapper 8.10.2（仓库内） | `./gradlew` |
 | AGP / Kotlin | 8.7.3 / 1.9.22（仓库内） | Gradle |
 | git-cliff | 2.14.2（sha256 见 `tools/ci/changelog_gate.sh`） | 脚本按平台下载；装不上显式 SKIP |
@@ -68,7 +68,7 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 `git push origin --tags`。
 
 每个 job 在跑验证前先 `ci_step.py --check-versions …`，版本对不上直接红（不会带着错的工具链跑出
-一版「看起来绿」的结果）。**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-2022` 镜像滚动，
+一版「看起来绿」的结果）。**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-latest` 镜像滚动，
 msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，
 `--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
 
@@ -76,6 +76,45 @@ msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进�
 **项目的 `build/` 目录不缓存**：Ninja 按 mtime 判定，缓存还原后的对象必然被重编，而
 Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 2026-12-01 的 WinError 1920 事故），
 还原缓存只会制造「本机绿、CI 红」或反过来。git-cliff 的下载落在 `build/ci/tools`。
+
+## 4.1 2026-12-10 远端首跑结果与修复
+
+第一次真跑（run `48467519382`，提交 `a5e62bb2`）8 个 job 里 3 绿 5 红。按 GitHub jobs API 的逐步结论：
+
+| job | 红在哪一步 | 原因与修法 |
+|---|---|---|
+| `flutter-desktop` / `flutter-build` | `subosito/flutter-action@v2` 本身（exit 127） | Node 20→24 强制迁移后该 action 在 windows 上失败；改为脚本下载 stable zip（sha256 写死）+ 版本断言 |
+| `android-unit` | `android-actions/setup-android@v3`（exit 1） | 同一类问题；改为用 runner 自带 `cmdline-tools` 显式 `sdkmanager --install`，`setup-java` 升 v5 |
+| `native-msvc` / `linux-media-transport` | `ci_step.py --check-versions`（exit 1） | pip 装的 cmake/ninja 不在 PATH 最前，断言读到镜像自带版本；增加「把 sysconfig scripts 目录写进 GITHUB_PATH」步骤 |
+
+同一轮把 `runs-on` 统一成 `ubuntu-latest` / `windows-latest`（标签可用性交给 GitHub 自己维护），
+并让 `ci_step.py` 在失败时补打 `::error::GATE …=FAIL detail=…`：没有 job 日志权限时，annotation 里也能看到
+是哪一门、什么明细。
+
+### 4.2 失败原因进 annotation：不依赖 job 日志权限
+
+公共仓库的 annotations 可以匿名读（`GET /repos/{owner}/{repo}/check-runs/{id}/annotations`），
+job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
+
+```yaml
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate <job-id>
+```
+
+`--annotate` 不碰网络，只读 `build/ci/logs/<step>.log` 里**最后一条** `GATE …` 行（`ci_step.py` 的
+`_record_gate` 会把它写进日志，SKIP 也写），然后：
+
+- 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟该 step 日志尾 8 行
+  （前 400 字符、换行压成空格），最后一条 `::error title=<job>::LOG build/ci/logs/<step>.log`；
+- 无论红绿都打 `::notice title=<job>::SUMMARY job=<job> pass=<n> fail=<n> skip=<n>`，
+  这样「绿但少跑了门」在 run 页面上也能一眼看出来。
+
+`annotations` 步骤带 `if: always()`，所以它自己写错 job id（`--annotate` 未知 job 退出 2）会把绿 job 变红。
+为此 `--verify-workflow` 增加断言：每个 job 必须**恰好有一条** `--annotate <它自己的 id>`，且不得指向不存在的 job。
+试红记录（2026-12-10，本机）：把 `native-msvc` 的注解写成 `--annotate gates` → `WORKFLOW-MISMATCH job native-msvc 的
+--annotate 步骤应为恰好一条 …实际 ['gates']` rc=1；删掉 `flutter-build` 的整段注解步骤 → `… 实际 []` rc=1；
+还原后 `workflow OK: 8 jobs, 21 steps` rc=0。
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 
@@ -114,13 +153,13 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 - `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/33`
   （`inject_gate` / `session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
 - `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 为 `passed=809 skipped=2 failed=0`。
-- 任一 `FAIL`：把该 step 的 `GATE` 行 + `LOG` 文件（artifact `logs-<job>`）整段贴回线程，命令可在本机用
-  `bash tools/ci/ci_local.sh --job <job>` 复现。
+- 任一 `FAIL`：先看该 job 的 **annotation**（§4.2，`::error title=<job>::GATE …` 已带失败门与日志尾），
+  需要全文时用 artifact `logs-<job>`；命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
 
 ## 8. 本机不可验证的清单
 
 - Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
-- `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-latest` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
 - JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
 - Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
 - git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。
