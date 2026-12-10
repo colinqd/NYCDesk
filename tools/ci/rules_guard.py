@@ -26,7 +26,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import shutil
@@ -257,11 +256,21 @@ def main(argv: list[str]) -> int:
             for relative, report in comparison["files"].items()
             for item in report["changed"]
         ],
-        "added": [{"file": relative, "key": key} for relative, report in comparison["files"].items() for key in report["added"]],
-        "removed": [
-            {"file": relative, "key": key} for relative, report in comparison["files"].items() for key in report["removed"]
+        "added": [
+            {"file": relative, "key": key}
+            for relative, report in comparison["files"].items()
+            for key in report["added"]
         ],
-        "no_why": [{"file": relative, "key": key} for relative, report in comparison["files"].items() for key in report["no_why"]],
+        "removed": [
+            {"file": relative, "key": key}
+            for relative, report in comparison["files"].items()
+            for key in report["removed"]
+        ],
+        "no_why": [
+            {"file": relative, "key": key}
+            for relative, report in comparison["files"].items()
+            for key in report["no_why"]
+        ],
         "absent": [relative for relative, report in comparison["files"].items() if report.get("absent")],
     }
 

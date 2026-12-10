@@ -1,0 +1,289 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:AndroidHostIdentityStore.kt$AndroidHostIdentityStore$existingKey == null || existingPublic == null || !signProbe(existingKey, existingPublic) || !signProbe(existingKey, existingPublic, RAW_SIGNATURE)</ID>
+    <ID>ComplexCondition:CursorChannel.kt$CursorChannel$u &lt; source.left - EPS || u &gt; s1 + EPS || v &lt; source.top - EPS || v &gt; t1 + EPS</ID>
+    <ID>ComplexCondition:EndpointConfig.kt$EndpointConfig$!label.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }</ID>
+    <ID>ComplexCondition:LetterboxFit.kt$LetterboxFit.Companion$width == null || height == null || width &lt;= 0 || height &lt;= 0</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$!::controlledStatusLine.isInitialized || !::controlledStartButton.isInitialized || !::controlledSessionHint.isInitialized || !::controlledNotificationAction.isInitialized</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$controlledMode != ConnectScreen.Mode.SIGNALING || !active || server == null || port == null</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$current != null &amp;&amp; current.width == rect.width &amp;&amp; current.height == rect.height &amp;&amp; current.leftMargin == rect.left &amp;&amp; current.topMargin == rect.top</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$current.width == width &amp;&amp; current.height == height &amp;&amp; current.leftMargin == left &amp;&amp; current.topMargin == top</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$lp.width != bar.width || lp.height != bar.height || lp.leftMargin != bar.left || lp.topMargin != bar.top</ID>
+    <ID>ComplexCondition:MainActivity.kt$MainActivity$lp.width == rect.width &amp;&amp; lp.height == rect.height &amp;&amp; lp.leftMargin == rect.left &amp;&amp; lp.topMargin == rect.top</ID>
+    <ID>ComplexCondition:ManifestTrust.kt$ManifestTrust$r.signum() &lt;= 0 || r &gt;= order || s.signum() &lt;= 0 || s &gt; half</ID>
+    <ID>ComplexCondition:P2pChannel.kt$P2pChannel$!stun.ok &amp;&amp; (exchanged == null || !(peer.observed.valid || peer.local.valid))</ID>
+    <ID>ComplexCondition:RemoteViewport.kt$RemoteViewport$declaredWidth != null &amp;&amp; declaredHeight != null &amp;&amp; declaredWidth!! &gt; 0 &amp;&amp; declaredHeight!! &gt; 0</ID>
+    <ID>ComplexCondition:SessionClient.kt$SessionClient$body["kind"] != null || body["recv_bytes"] != null || body["applied"] != null || body["profile"] != null || body["session_id"] != null || body["role"] != null</ID>
+    <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("pair_code_invalid") || text.contains("pair_code_taken") || text.contains("配对失败") || text.contains("配对码")</ID>
+    <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("timeout") || text.contains("timed out") || text.contains("超时") || text.contains("unreachable") || text.contains("no route") || text.contains("network is unreachable") || text.contains("enetunreach")</ID>
+    <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("对端关闭") || text.contains("eof") || text.contains("reset") || text.contains("broken pipe") || text.contains("closed") || text.contains("关闭")</ID>
+    <ID>ComplexCondition:SourceRect.kt$SourceRect.Companion$left &lt; 0.0 || top &lt; 0.0 || left + width &gt; 1.0001 || top + height &gt; 1.0001</ID>
+    <ID>ComplexCondition:SourceRect.kt$SourceRect.Companion$sourceWidth &lt;= 0 || sourceHeight &lt;= 0 || cropWidth &lt;= 0 || cropHeight &lt;= 0</ID>
+    <ID>ComplexCondition:StunChainTest.kt$StunChainTest$bytes.size == Stun.HEADER_BYTES &amp;&amp; bytes[1] == 0x01.toByte() &amp;&amp; sent.host == "203.0.113.200" &amp;&amp; sent.port == 3479</ID>
+    <ID>ComplexCondition:StunChainTest.kt$StunChainTest$bytes.size == Stun.HEADER_BYTES &amp;&amp; bytes[1] == 0x01.toByte() &amp;&amp; sent.host == KNOWN_GOOD.host &amp;&amp; sent.port == KNOWN_GOOD.port</ID>
+    <ID>ComplexCondition:TouchGestureTracker.kt$TouchGestureTracker$lastTapTimeMs != NO_TIME &amp;&amp; timeMs != NO_TIME &amp;&amp; !tooFar &amp;&amp; timeMs - lastTapTimeMs in 1..DOUBLE_TAP_WINDOW_MS</ID>
+    <ID>ComplexCondition:VideoDiagText.kt$sourceIsFull &amp;&amp; ackDesktopWidth != null &amp;&amp; derivedDesktopWidth != null &amp;&amp; Math.abs(ackDesktopWidth - derivedDesktopWidth) &gt; 2</ID>
+    <ID>ComplexCondition:VideoGeometry.kt$VideoGeometry$!slotWidth.isFinite() || !slotHeight.isFinite() || slotWidth &lt;= 0.0 || slotHeight &lt;= 0.0</ID>
+    <ID>ComplexCondition:VideoGeometry.kt$VideoGeometry$!source.width.isFinite() || !source.height.isFinite() || source.width &lt;= 0.0 || source.height &lt;= 0.0</ID>
+    <ID>ComplexCondition:VideoGeometry.kt$VideoGeometry$declaredWidth != null &amp;&amp; declaredHeight != null &amp;&amp; declaredWidth &gt; 0 &amp;&amp; declaredHeight &gt; 0</ID>
+    <ID>ComplexCondition:VideoSize.kt$VideoSizeResolver$crop.left &gt;= 0 &amp;&amp; crop.top &gt;= 0 &amp;&amp; w &gt; 0 &amp;&amp; h &gt; 0</ID>
+    <ID>CyclomaticComplexMethod:AudioPlayer.kt$AudioPlayer$private fun runLoop(asc: ByteArray, sampleRate: Int, channels: Int)</ID>
+    <ID>CyclomaticComplexMethod:ConnectProgress.kt$ConnectProgress$fun failureHint( stage: ConnectStage, detail: String?, target: String, direct: Boolean?, ): String?</ID>
+    <ID>CyclomaticComplexMethod:ConnectionHistory.kt$ConnectionHistory$fun decode(text: String?): List&lt;Entry&gt;</ID>
+    <ID>CyclomaticComplexMethod:DirectLink.kt$DirectLink$fun refuse(stage: Stage, e: Throwable, target: DirectAddress.Target): Outcome.Refused</ID>
+    <ID>CyclomaticComplexMethod:FileMsg.kt$FileMsg$fun parse(text: String): FileInbound?</ID>
+    <ID>CyclomaticComplexMethod:HostInput.kt$HostInput$fun parse(frame: ByteArray): Event</ID>
+    <ID>CyclomaticComplexMethod:HostSession.kt$HostSession$private fun handshake(wire: Wire): Hello</ID>
+    <ID>CyclomaticComplexMethod:HostSession.kt$HostSession$private fun readLoop(wire: Wire)</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun applyVideoGeometry()</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun buildControllerPage(): View</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun connectSessionChannel( plan: SessionPath.Plan, pins: List&lt;String&gt;, fromLookup: String, pairingCode: String?, /** 选路竞速的过程文案（每一步一行），见 [SessionChannel.openPlanned] 的 onProgress。 */ onProgress: ((String) -&gt; Unit)? = null, /** 信令往返毫秒（中继与信令共享入口，用它当中继那条腿的 RTT；0 = 没量到）。 */ signalingRttMs: Long = 0, udpOffer: P2pChannel.Offer?, /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */ signalingHost: String, signalingPort: Int, /** 0 = 首次连接；&gt;0 = 换网/掉线后的重连（面板要说明三态与原因）。 */ attemptIndex: Int, ): SessionClient</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun enterRealSession( host: String, port: Int, sig: SignalingClient?, ping: Reply.Ping?, lookup: Reply.Lookup?, candidate: Candidate?, directOpened: SessionChannel.Opened? = null, )</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun refreshAudioRate()</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun renderControlled()</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun renderStatus()</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust)</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun wireEvents()</ID>
+    <ID>CyclomaticComplexMethod:Msg.kt$Reply.Companion$fun parse(text: String): Reply</ID>
+    <ID>CyclomaticComplexMethod:P2pChannel.kt$P2pChannel$fun attempt( offer: Offer, openIo: () -&gt; UdpIo = { UdpIo.SocketIo(DatagramSocket()) }, /** * 单调毫秒时钟。**必须与这张 io 是同一个时间源**：状态机超时/退避全按它算， * 而假传输用假时钟；两把时钟混用会让"3 秒预算"在单测里变成 1 毫秒。 */ nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: (() -&gt; ByteArray)? = null, ): Outcome</ID>
+    <ID>CyclomaticComplexMethod:ServerListModel.kt$ServerListModel$fun dropdown( book: ServerBook.Book, suggested: ConnectCode.Server?, pinFor: (String) -&gt; String?, ): Dropdown</ID>
+    <ID>CyclomaticComplexMethod:ServerRuntime.kt$ServerRuntime$fun start(): StartOutcome</ID>
+    <ID>CyclomaticComplexMethod:SessionClient.kt$SessionClient$fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult</ID>
+    <ID>CyclomaticComplexMethod:SessionDropNotice.kt$SessionDropNotice.Companion$internal fun classify(detail: String?): SessionDropKind</ID>
+    <ID>CyclomaticComplexMethod:SessionRoute.kt$SessionRoute$internal fun isPrivateAddress(addr: String): Boolean</ID>
+    <ID>CyclomaticComplexMethod:TouchGestureTracker.kt$TouchGestureTracker$fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN, timeMs: Long = NO_TIME)</ID>
+    <ID>CyclomaticComplexMethod:TouchGestureTracker.kt$TouchGestureTracker$fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0)</ID>
+    <ID>CyclomaticComplexMethod:UpdateManifest.kt$UpdateManifests$fun parse(json: String): Pair&lt;UpdateManifest?, UpdateRejection?&gt;</ID>
+    <ID>CyclomaticComplexMethod:VideoDecoder.kt$VideoDecoder$private fun decodeLoop()</ID>
+    <ID>CyclomaticComplexMethod:VideoGeometry.kt$VideoGeometry$fun audit( computed: RenderRect, applied: RenderRect, frameWidth: Int?, frameHeight: Int?, viewportWidth: Double, viewportHeight: Double, scale: Double, usedDesktopAspect: Double, ackDesktopAspect: Double?, source: SourceRect, ): GeomAudit</ID>
+    <ID>EmptyFunctionBlock:DropdownPicker.kt$DropdownPicker.&lt;no name provided&gt;${}</ID>
+    <ID>EmptyFunctionBlock:FileSenderTest.kt$FileSenderTest.&lt;no name provided&gt;${}</ID>
+    <ID>EmptyFunctionBlock:MainActivity.kt$MainActivity.&lt;no name provided&gt;${}</ID>
+    <ID>ImplicitDefaultLocale:MainActivity.kt$MainActivity$String.format("%.1f", stats.peakDbfs)</ID>
+    <ID>LargeClass:MainActivity.kt$MainActivity : Activity</ID>
+    <ID>LargeClass:SessionClient.kt$SessionClient : CloseableMediaLink</ID>
+    <ID>LargeClass:TouchGestureTrackerTest.kt$TouchGestureTrackerTest</ID>
+    <ID>LongMethod:AudioPlayer.kt$AudioPlayer$private fun runLoop(asc: ByteArray, sampleRate: Int, channels: Int)</ID>
+    <ID>LongMethod:DebugGestureProbe.kt$DebugGestureProbe.&lt;no name provided&gt;$override fun onReceive(context: Context, intent: Intent)</ID>
+    <ID>LongMethod:HostSession.kt$HostSession$private fun handshake(wire: Wire): Hello</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildControlledPage(): View</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildControllerPage(): View</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildLayout(): View</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildSessionPane(): View</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildSettingsPage(): View</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust)</ID>
+    <ID>LongMethod:MainActivity.kt$MainActivity$private fun wireEvents()</ID>
+    <ID>LongMethod:P2pChannel.kt$P2pChannel$fun attempt( offer: Offer, openIo: () -&gt; UdpIo = { UdpIo.SocketIo(DatagramSocket()) }, /** * 单调毫秒时钟。**必须与这张 io 是同一个时间源**：状态机超时/退避全按它算， * 而假传输用假时钟；两把时钟混用会让"3 秒预算"在单测里变成 1 毫秒。 */ nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: (() -&gt; ByteArray)? = null, ): Outcome</ID>
+    <ID>LongMethod:ServerListModel.kt$ServerListModel$fun dropdown( book: ServerBook.Book, suggested: ConnectCode.Server?, pinFor: (String) -&gt; String?, ): Dropdown</ID>
+    <ID>LongMethod:ServerRuntime.kt$ServerRuntime$fun start(): StartOutcome</ID>
+    <ID>LongMethod:SessionChannel.kt$SessionChannel$private fun directFirst( plan: SessionPath.Plan.DirectFirst, decision: SessionTransport.Decision, pairingCode: String?, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, onProgress: ((String) -&gt; Unit)?, ): Opened</ID>
+    <ID>LongMethod:SessionClient.kt$SessionClient$fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult</ID>
+    <ID>LongParameterList:AbsoluteLandingTest.kt$AbsoluteLandingTest$( viewport: RemoteViewport, boxWidth: Double, boxHeight: Double, padX: Double, padY: Double, expectX: Double, expectY: Double, reason: String, desktopX: Int = desktopW, desktopY: Int = desktopH, )</ID>
+    <ID>LongParameterList:CursorChannelTest.kt$CursorChannelTest$( seq: Long, x: Int, y: Int, pts: Long, shapeId: Long = 1L, version: Long = 0L, displayId: Int = 0, visible: Boolean = true, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( activity: Activity, padProvider: () -&gt; InputPadView?, fieldProvider: () -&gt; EditText? = { null }, resetProvider: (() -&gt; Unit)? = null, toolbarProvider: () -&gt; View? = { null }, chipProvider: () -&gt; View? = { null }, panelProvider: () -&gt; View? = { null }, zoomProvider: ((String) -&gt; Unit)? = null, sensitivityProvider: ((Int) -&gt; Unit)? = null, statsProvider: (() -&gt; String)? = null, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( pad: InputPadView, dx: Int, dy: Int, frames: Int, holdMs: Int, onDone: () -&gt; Unit, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( pad: InputPadView, dx: Int, dy: Int, frames: Int, spanDriftPx: Int, onLive: () -&gt; Unit, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( pad: InputPadView, dx: Int, dy: Int, jitterMm: Float, driftDp: Float, frames: Int, phase: Float = 0f, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( pad: InputPadView, dx: Int, dy: Int, spanJitterDp: Int = 0, spreadDp: Int = 0, stepPx: Float = 8f, frameMs: Long = 16L, )</ID>
+    <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( pad: InputPadView, xPx: Int, yPx: Int, gapMs: Int, dyPx: Int, frames: Int, )</ID>
+    <ID>LongParameterList:DirectLink.kt$DirectLink$( target: DirectAddress.Target, code: String, pins: DirectPinStore, factory: ConnectionFactory, onStage: (Stage) -&gt; Unit = {}, confirm: (DirectPin.Verdict.FirstUse, DirectAddress.Target) -&gt; Boolean, )</ID>
+    <ID>LongParameterList:DirectTestSupport.kt$( outcome: DirectLink.Outcome, store: DirectPinStore, target: DirectAddress.Target, stored: String, sessionCalls: Int, signalingCalls: Int, )</ID>
+    <ID>LongParameterList:EdgeAutoPan.kt$EdgeAutoPan$( boxWidth: Float, boxHeight: Float, contentLeft: Float, contentTop: Float, contentWidth: Float, contentHeight: Float, )</ID>
+    <ID>LongParameterList:FileMsg.kt$FileMsg$( transferId: String, direction: String, name: String, size: Long, sha256: ByteArray, resumeFrom: Long = 0, )</ID>
+    <ID>LongParameterList:FloatingToolbar.kt$FloatingToolbar$( anchor: ToolbarAnchor, barWidth: Int, barHeight: Int, boxWidth: Int, boxHeight: Int, marginPx: Int, )</ID>
+    <ID>LongParameterList:FloatingToolbar.kt$FloatingToolbar$( centerX: Int, centerY: Int, barWidth: Int, barHeight: Int, boxWidth: Int, boxHeight: Int, marginPx: Int, snapPx: Int, current: ToolbarAnchor, )</ID>
+    <ID>LongParameterList:FloatingToolbarTest.kt$FloatingToolbarTest$( centerX: Int, centerY: Int, boxWidth: Int = portraitWidth, boxHeight: Int = portraitHeight, current: ToolbarAnchor = ToolbarAnchor(), width: Int = barWidth, height: Int = barHeight, )</ID>
+    <ID>LongParameterList:HostEngine.kt$HostEngine$( port: Int, pairCode: String, allowCamera: Boolean, allowMicrophone: Boolean, cameraSupported: Boolean = false, audioSupported: Boolean = false, )</ID>
+    <ID>LongParameterList:HostMedia.kt$HostMedia$( out: ByteArray, flags: Int, frameId: Long, fragIndex: Int, fragTotal: Int, timestampMs: Long, streamId: Int, displayId: Int, kind: Int = KIND_VIDEO, durationMs: Int = 0, )</ID>
+    <ID>LongParameterList:HostSessionTest.kt$HostSessionTest$( code: String = "ABCD-2345", allowCamera: Boolean = false, allowMicrophone: Boolean = false, inputReady: Boolean = true, cameraSupported: Boolean = false, audioSupported: Boolean = false, extraFrames: FrameSource? = null, )</ID>
+    <ID>LongParameterList:HostTestSupport.kt$HostRig$( val code: String = "ABCD-2345", allowCamera: Boolean = false, allowMicrophone: Boolean = false, inputReady: Boolean = true, cameraSupported: Boolean = false, audioSupported: Boolean = false, extraFrames: FrameSource? = null, )</ID>
+    <ID>LongParameterList:InjectionEngine.kt$InjectionEngine$( /** 无障碍服务是否可用。每次注入前都问一遍：服务可能刚被系统关掉。 */ private val ready: () -&gt; Boolean, /** 当前显示（当前旋转方向）的像素尺寸。**每次**注入都重新读，不缓存。 */ private val bounds: () -&gt; ScreenGeometry.Bounds, private val output: Output, private val nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, /** 帧长：同一帧内的多个 move 只保留最后一个点。 */ private val frameMs: Long = 16L, /** 点击的最小注入时长：太短的 gesture 有些 ROM 会直接丢掉。 */ private val tapMs: Long = 40L, /** 长按判据（与 Android 默认 ViewConfiguration 同量级；只在报告/测试里用，不参与注入时长）。 */ private val longPressMs: Long = 500L, /** 一条 gesture 最多保留的路径点数。 */ private val maxPoints: Int = 64, )</ID>
+    <ID>LongParameterList:InputSink.kt$InputSink$(action: Int, x: Float, y: Float, button: Int, deltaX: Float, deltaY: Float)</ID>
+    <ID>LongParameterList:LaunchPlan.kt$LaunchPlans$( bin: NativeBinaries, paths: ServerPaths, ports: ServerPorts, advertisedHost: String?, advertisedPort: Int? = null, ipv6: Boolean, )</ID>
+    <ID>LongParameterList:MainActivity.kt$MainActivity$( handle: View, target: () -&gt; View?, anchorRead: () -&gt; ToolbarAnchor, anchorWrite: (ToolbarAnchor) -&gt; Unit, place: () -&gt; Unit, draggingWrite: (Boolean) -&gt; Unit, startDelayMs: Long, onTap: ((Float, Float) -&gt; Boolean)? = null, )</ID>
+    <ID>LongParameterList:MainActivity.kt$MainActivity$( host: String, port: Int, sig: SignalingClient?, ping: Reply.Ping?, lookup: Reply.Lookup?, candidate: Candidate?, directOpened: SessionChannel.Opened? = null, )</ID>
+    <ID>LongParameterList:MainActivity.kt$MainActivity$( plan: SessionPath.Plan, pins: List&lt;String&gt;, fromLookup: String, pairingCode: String?, /** 选路竞速的过程文案（每一步一行），见 [SessionChannel.openPlanned] 的 onProgress。 */ onProgress: ((String) -&gt; Unit)? = null, /** 信令往返毫秒（中继与信令共享入口，用它当中继那条腿的 RTT；0 = 没量到）。 */ signalingRttMs: Long = 0, udpOffer: P2pChannel.Offer?, /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */ signalingHost: String, signalingPort: Int, /** 0 = 首次连接；&gt;0 = 换网/掉线后的重连（面板要说明三态与原因）。 */ attemptIndex: Int, )</ID>
+    <ID>LongParameterList:MainActivity.kt$MainActivity$( sig: SignalingClient, sessionId: String, serverHost: String, stun: List&lt;PunchAddress&gt;, baselineRttMs: Long, selfLocalHost: String, )</ID>
+    <ID>LongParameterList:MainActivity.kt$MainActivity.ServerForm$( val body: LinearLayout, val name: EditText, val addr: EditText, val advanced: CheckBox, val pinBox: LinearLayout, val pin: EditText, val error: TextView, )</ID>
+    <ID>LongParameterList:MediaPacketFixtures.kt$( frameId: Long, fragIndex: Int, fragTotal: Int, payload: ByteArray, timestampMs: Long = 1000L, streamId: Int = 0, flags: Int = 0, displayId: Int = 0, )</ID>
+    <ID>LongParameterList:Msg.kt$Msg$( recvBytes: Long, intervalMs: Long, recvFrames: Long, lostFrames: Long, rttMs: Int = 0, streamId: Int = 0, idleMs: Long = 0, partialFrameDrops: Long = 0, lateDropped: Long = 0, )</ID>
+    <ID>LongParameterList:Msg.kt$Msg$( seq: Long, kind: String, xNorm: Int = 0, yNorm: Int = 0, dx: Int = 0, dy: Int = 0, button: String = BUTTON_NONE, down: Boolean = false, wheel: Int = 0, hwheel: Int = 0, scanCode: Int = 0, modifiers: Int = 0, displayId: Int = 0, )</ID>
+    <ID>LongParameterList:Msg.kt$Msg$( seq: Long, left: Int, top: Int, width: Int, height: Int, devicePxWidth: Int, devicePxHeight: Int, scale: Double, )</ID>
+    <ID>LongParameterList:P2pChannel.kt$P2pChannel.Outcome.Punched$( val socket: Socket, val peer: PunchAddress, val rttMs: Long, val stun: StunProbeResult, val punch: PunchStats, val comparison: PathSpeed.Verdict, val line: String, )</ID>
+    <ID>LongParameterList:P2pChannelTest.kt$P2pChannelTest$( stunTargets: List&lt;PunchAddress&gt; = listOf(PunchAddress("stun.example", 3478)), peerMapping: NatMapping = NatMapping.EndpointIndependent, localMapping: NatMapping = NatMapping.EndpointIndependent, baselineRttMs: Long? = 890, punchTimeoutMs: Long = 3000, secondTarget: String? = null, )</ID>
+    <ID>LongParameterList:P2pTestSupport.kt$( stunTargets: List&lt;PunchAddress&gt;, ticket: Long = 0x51L, punchTimeoutMs: Long = 3000, stunTimeoutMs: Int = 500, onLocalReady: ((PunchAddress?) -&gt; Unit)? = null, onProbed: ((StunProbeResult, PunchAddress?) -&gt; PunchPeer?)? = null, )</ID>
+    <ID>LongParameterList:PunchLoopTest.kt$PunchLoopTest$( io: ScriptedIo, clock: FakeClock, delayMs: Long = 10, replyFrom: PunchAddress = PEER_OBSERVED, sendProbe: Boolean = true, sendAck: Boolean = true, )</ID>
+    <ID>LongParameterList:RegistrationFixtures.kt$( server: ServerBook.Entry = serverEntry(), pairCode: String = "abcd1234", listenPort: Int = 7812, sessionPin: String? = "e".repeat(64), advertise: String? = null, manifestPin: String? = null, )</ID>
+    <ID>LongParameterList:RelayPrelude.kt$RelayPrelude$( endpoint: RelayEndpoint, candidates: List&lt;RelayTargets.Candidate&gt;, timeoutMs: Int, nowMs: Long = System.currentTimeMillis(), opener: (String, Int, Int) -&gt; Socket = ::connectTcp, /** 每失败一跳回调一次：调用方据此把"换过目标"写进日志与面板（不许静默换）。 */ onFailed: (RelayTargets.Attempt) -&gt; Unit = {}, )</ID>
+    <ID>LongParameterList:RemoteControlState.kt$RemoteControlState$( seq: Long, ok: Boolean, enabled: Boolean, captureExcluded: Boolean, errorCode: String, message: String, )</ID>
+    <ID>LongParameterList:RemoteViewportTest.kt$RemoteViewportTest$( expectedX: Double, expectedY: Double, fit: LetterboxFit, u: Double, v: Double, tolRatio: Double, reason: String, )</ID>
+    <ID>LongParameterList:ServerPinPolicy.kt$ServerPinPolicy$( existingAddr: String?, existingPin: String?, typedAddr: String, advancedOpen: Boolean, advancedPin: String?, configPin: String?, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( candidate: Candidate, configuredPins: List&lt;String&gt;, typedPin: String, fromLookup: String?, pairingCode: String?, allowPlaintext: Boolean, relay: RelayEndpoint? = null, /** * 直连那一段 TCP 的建连预算（见 [SessionClient.connectTimeoutMs]）。 * 由调用方按候选的可达性给出：局域网直连 2s，公网直连保持既有 6s。 */ directConnectTimeoutMs: Int = CandidateRouting.WAN_DIAL_TIMEOUT_MS, /** 打洞参数；null = 这次不试打洞（既有路径一行未改）。 */ udpOffer: P2pChannel.Offer? = null, /** 中继候选链（广告地址 → 本次会话已验证的信令入口）；空 = 只拨授权里的地址。 */ relayTargets: List&lt;RelayTargets.Candidate&gt; = emptyList(), )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( decision: SessionTransport.Decision, pairingCode: String?, candidate: Candidate, client: SessionClient, /** 已经建好但**还没跑会话 TLS**的原始流；null = 这个客户端自己 `connect()` 过了。 */ raw: Socket? = null, fallback: String? = null, raced: String? = null, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( decision: SessionTransport.Decision, pairingCode: String?, candidate: Candidate, relay: RelayEndpoint?, connectTimeoutMs: Int, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( pins: List&lt;String&gt;, candidate: Candidate, relay: RelayEndpoint?, directConnectTimeoutMs: Int, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( plan: SessionPath.Plan, configuredPins: List&lt;String&gt;, typedPin: String, fromLookup: String?, pairingCode: String?, allowPlaintext: Boolean, /** 打洞参数；null = 这次不试打洞（既有路径一行未改）。 */ udpOffer: P2pChannel.Offer? = null, /** 中继候选链（[RelayTargets.chain]）；只有走中继那两支用它。 */ relayTargets: List&lt;RelayTargets.Candidate&gt; = emptyList(), /** 过程文案（选路竞速的每一步）；null = 不关心。 */ onProgress: ((String) -&gt; Unit)? = null, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( plan: SessionPath.Plan, decision: SessionTransport.Decision, pairingCode: String?, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, onProgress: ((String) -&gt; Unit)?, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( plan: SessionPath.Plan.DirectFirst, decision: SessionTransport.Decision, pairingCode: String?, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, onProgress: ((String) -&gt; Unit)?, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel$( plan: SessionPath.Plan.RelayFirst, decision: SessionTransport.Decision, pairingCode: String?, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, onProgress: ((String) -&gt; Unit)?, )</ID>
+    <ID>LongParameterList:SessionChannel.kt$SessionChannel.Opened$( val client: SessionClient, val label: String, val route: SessionRouteKind, /** 常驻未加密标识；只有调试明文那条非空。 */ val badge: String?, /** SRP 的结果；null = 本次没有码，没跑。 */ val srp: SessionClient.SrpResult?, /** * 回落事实：可直连的候选先拨了、没通，才用中继。null = 这次没发生回落。 * * 单独一个字段而不是拼进 [label]：面板那行要能说「直连失败→中继」， * 而 [label] 说的是"这一跳加密到哪一档"。两件事分开，界面才能各放各的位置。 */ val fallback: String? = null, /** 本次选路的竞速事实（`path=raced winner=relay elapsed_ms=418 leg=…`），没有竞速时为 null。 */ val raced: String? = null, )</ID>
+    <ID>LongParameterList:SessionClient.kt$SessionClient$( left: Int, top: Int, width: Int, height: Int, devicePxWidth: Int, devicePxHeight: Int, scale: Double, )</ID>
+    <ID>LongParameterList:SessionClient.kt$SessionClient$( private val host: String, private val port: Int, private val timeoutMs: Int = 6_000, /** * 被控端叶子证书 SPKI pin（64 位 hex），来自端点配置的 `pins`。 * * **可选**（v1.19，方案 §P1）： * * 非空 = 用户钉了身份，握手内部严格比对； * * 空 = 不钉身份，由 [pairingCode]（SRP-6a）认两端。见 [connect] 的三种组合。 * * `null` 或空串都按"没填"处理；明文只剩"没 pin 也没码"这一条（只有单测的假 host 与 * DevTrust 的联调模式会走），与 native 的「认证不能两头都空」同一条判据。 */ private val pinHex: String? = null, /** * 本次会话的配对码（非空 = 会用 [srpHandshake] 认身份）。 * * 它参与的是**传输口径**的选择，不只是握手参数：没有它，空 pin 的会话既没有身份也 * 没有兜底，只能退到明文（那是测试/联调口径）。有了它，空 pin 也能走 TLS —— 身份由 * SRP 承担，这正是「留空则由配对码认证」的落地方式。 */ private val pairingCode: String? = null, /** * 中继授权（信令 105 推送）。null = 直连候选，**既有路径一行未改**。 * * 非 null 时唯一的差别是"谁先说话"：直连是 TCP 之后立刻 TLS；中继是 TCP 之后先跑 * [RelayPrelude]（一次性票据 + 配对），配上了才轮到 TLS。TLS 与 pin 校验本身完全复用 * 下面同一段代码——中继只换传输，不换身份判据。 */ private val relay: RelayEndpoint? = null, /** * **直连**那一段 TCP 的建连预算（毫秒）。默认与 [timeoutMs] 相同 = 既有行为。 * * 单独一个参数是因为它回答的问题不一样：`timeoutMs` 是"这一段链路允许有多慢"（公网可行）， * 而直连到局域网候选时同网段 RTT 是个位数毫秒，2 秒不答就是不在了——等 6 秒只是把 * 一次必然失败的连接拖长给用户看（见 [CandidateRouting]）。 * 中继路径不看这个值：中继地址是公网，票据还是一次性的，预算仍按 [timeoutMs]。 */ private val connectTimeoutMs: Int = timeoutMs, /** * UDP 打洞参数（NYCD-158）。null = 本次会话不试打洞，**既有路径一行未改**。 * * 非 null 时先试打洞：成功则把"已经打通的可靠流"当成原始流交给会话 TLS（pin/SRP 一字不改）； * 失败则回落下面原有的 TCP/中继路径，并把**卡在哪一级**写进 [udpFallbackLine]。 */ private val udpOffer: P2pChannel.Offer? = null, /** * 中继候选链（[RelayTargets.chain]）：广告地址只是第一个，后面还跟着本次会话**已经验证过** * 的信令入口。空 = 只拨授权里的那个地址（旧的单目标行为）。 */ private val relayTargets: List&lt;RelayTargets.Candidate&gt; = emptyList(), )</ID>
+    <ID>LongParameterList:SessionDock.kt$SessionDockLayout$( stageWidth: Int, stageHeight: Int, density: Float, bar: DockRect, widthDp: Int, heightDp: Int, )</ID>
+    <ID>LongParameterList:SessionDockLayoutTest.kt$SessionDockLayoutTest$(name: String, w: Int, h: Int, anchor: ToolbarAnchor, slots: Int, d: Float = density)</ID>
+    <ID>LongParameterList:SessionTransport.kt$SessionTransport$( configured: List&lt;String&gt;, typed: String?, allowPlaintext: Boolean, fromLookup: String? = null, lookupPending: Boolean = false, pairingCode: String? = null, )</ID>
+    <ID>LongParameterList:SourceRect.kt$SourceRect.Companion$( sourceWidth: Int, sourceHeight: Int, cropX: Int, cropY: Int, cropWidth: Int, cropHeight: Int, )</ID>
+    <ID>LongParameterList:StunProbe.kt$StunProbe$( io: UdpIo, host: String, port: Int, timeoutMs: Int, attempts: Int, nowMs: () -&gt; Long, txid: () -&gt; ByteArray, )</ID>
+    <ID>LongParameterList:StunProbe.kt$StunProbe$( io: UdpIo, serverHost: String, serverPort: Int, secondTarget: String? = null, timeoutMs: Int = DEFAULT_TIMEOUT_MS, attempts: Int = DEFAULT_ATTEMPTS, nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: () -&gt; ByteArray = { randomTxid() }, )</ID>
+    <ID>LongParameterList:StunProbe.kt$StunProbe$( io: UdpIo, targets: List&lt;PunchAddress&gt;, timeoutMs: Int = DEFAULT_TIMEOUT_MS, maxTargets: Int = 3, attempts: Int = DEFAULT_ATTEMPTS, nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: () -&gt; ByteArray = { randomTxid() }, )</ID>
+    <ID>LongParameterList:StunProbeTest.kt$StunProbeTest$( io: UdpIo, clock: FakeClock, host: String = "test.stun.invalid", port: Int = 3478, attempts: Int = StunProbe.DEFAULT_ATTEMPTS, secondTarget: String? = null, )</ID>
+    <ID>LongParameterList:TestSupport.kt$( key: SigningKey, endpoints: List&lt;ManifestEndpoint&gt;, version: Long = 20261201, validFrom: String = "2026-11-01T00:00:00Z", validUntil: String = "2027-03-01T00:00:00Z", keyId: String = "nycd-test-2026a", )</ID>
+    <ID>LongParameterList:UpdateFixtures.kt$( version: String = "0.5.0", minFrom: String = "0.4.0", channel: String = "prod", platform: String = "android-arm64", sha: String = "ab".repeat(32), size: Long = 4096, signature: String = "cafe", url: String = "https://signal.example.com/upgrade/app.apk", )</ID>
+    <ID>LongParameterList:VideoDecoder.kt$VideoDecoder$( private val surface: Surface, private val onFirstFrame: () -&gt; Unit, private val onError: (String) -&gt; Unit, private val onVideoSizeChanged: (VideoSize) -&gt; Unit = {}, /** * 闸门在等 IDR 时回调（每丢一个 delta 调一次）。 * * 为什么要回调：等下一个 GOP（3s）的代价是画面白卡三秒，而协议里有 * `session.keyframe_request` —— 主动要一个 IDR 通常几百毫秒就有。 * 限频不在这一层（这里每帧都可能被调），由 [com.nycdesk.app.media.KeyframeResync] 决定发不发。 */ private val onWaitingForIdr: () -&gt; Unit = {}, /** * 每一帧**上屏之前**的一跳（解码线程）。 * * 存在的唯一理由：`viewport_ack` 描述的是「下一帧覆盖桌面的哪一块」，它与那一帧是两条 * 消息、到达时刻不同。几何必须在那一帧真的上屏的同一刻落地 —— 先落地就是「旧帧按新矩形 * 摆一帧」，后落地就是「新帧按旧矩形摆一帧」，两种都是用户眼里的跳一下。 * 调用方在这里同步等主线程落地（上限几十毫秒，一次手势 0~2 次）。 */ private val onBeforePresent: () -&gt; Unit = {}, /** * 一帧**已经上屏**时的 pts（解码器报告的值，微秒）。 * * 光标通道用它做时间对齐（docs/session-channels.md §3.5）：只有当正在显示的那一帧的 * pts &gt;= cursor.pts_us 时才把指针画上去。取 `onBeforePresent` 的时机不行 —— 那一跳在 * releaseOutputBuffer **之前**，此刻屏幕上的还是上一帧。 */ private val onPresented: (Long) -&gt; Unit = {}, /** * configure 时给的**提示**尺寸（不是真实尺寸）。 * * 为什么必须能改：部分解码器（模拟机的 C2 软解就是）在第一次 * INFO_OUTPUT_FORMAT_CHANGED 里报的是 configure 的提示值，而不是码流 SPS 里的真实值。 * 桌面那一路提示 1920x1080 无所谓（它本来就接近），但摄像头的 640x480 流被报成 * 1920x1080 时，小窗会按 16:9 摆一块 4:3 的内容 —— 脸被拉宽。 */ private val hintWidth: Int = CONFIG_HINT_WIDTH, private val hintHeight: Int = CONFIG_HINT_HEIGHT, )</ID>
+    <ID>LongParameterList:VideoDiagText.kt$( fit: LetterboxFit, viewportWidth: Double, viewportHeight: Double, frameWidth: Int?, frameHeight: Int?, ackDesktopWidth: Int?, ackDesktopHeight: Int?, derivedDesktopWidth: Int?, sourceIsFull: Boolean, )</ID>
+    <ID>LongParameterList:VideoDiagTextTest.kt$VideoDiagTextTest$( frameCount: Int = 0, firstFrameRendered: Boolean = false, droppedTimeout: Int = 0, droppedMismatch: Int = 0, droppedStream: Int = 0, droppedOverflow: Int = 0, decoderStarted: Boolean = false, size: VideoSize? = null, error: String? = null, )</ID>
+    <ID>LongParameterList:VideoGeometry.kt$VideoGeometry$( computed: RenderRect, applied: RenderRect, frameWidth: Int?, frameHeight: Int?, viewportWidth: Double, viewportHeight: Double, scale: Double, usedDesktopAspect: Double, ackDesktopAspect: Double?, source: SourceRect, )</ID>
+    <ID>LongParameterList:VideoGeometry.kt$VideoGeometry$( frameWidth: Int?, frameHeight: Int?, viewportWidth: Double, viewportHeight: Double, scale: Double = 1.0, panX: Double = 0.0, panY: Double = 0.0, )</ID>
+    <ID>NestedBlockDepth:AnnexB.kt$AnnexB$fun scan(data: ByteArray, offset: Int = 0, size: Int = data.size - offset): NalScan</ID>
+    <ID>NestedBlockDepth:AudioPlayer.kt$AudioPlayer$private fun runLoop(asc: ByteArray, sampleRate: Int, channels: Int)</ID>
+    <ID>NestedBlockDepth:ContentFileSource.kt$ContentFileSource.Companion$private fun displayName(resolver: ContentResolver, uri: Uri): String</ID>
+    <ID>NestedBlockDepth:ManifestTrust.kt$MiniJson.Parser$private fun parseString(): String</ID>
+    <ID>NestedBlockDepth:RelayPrelude.kt$RelayPrelude$fun dial( endpoint: RelayEndpoint, timeoutMs: Int, nowMs: Long = System.currentTimeMillis(), opener: (String, Int, Int) -&gt; Socket = ::connectTcp, ): Socket</ID>
+    <ID>NestedBlockDepth:SessionClient.kt$SessionClient$private fun enqueueFrame(payload: ByteArray, cls: FrameClass, label: String): Boolean</ID>
+    <ID>NestedBlockDepth:TouchGestureTracker.kt$TouchGestureTracker$fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN, timeMs: Long = NO_TIME)</ID>
+    <ID>SwallowedException:AndroidUpdateDeps.kt$UpdatePinAssets$missing: FileNotFoundException</ID>
+    <ID>SwallowedException:ConnectCode.kt$ConnectCode$e: EndpointConfig.ConfigException</ID>
+    <ID>SwallowedException:DirectAddress.kt$DirectAddress$e: EndpointConfig.ConfigException</ID>
+    <ID>SwallowedException:EndpointConfig.kt$EndpointConfig$e: ConfigException</ID>
+    <ID>SwallowedException:EndpointConfig.kt$EndpointConfig$e: Exception</ID>
+    <ID>SwallowedException:HostSession.kt$HostSession$e: EOFException</ID>
+    <ID>SwallowedException:HostSession.kt$HostSession$e: RuntimeException</ID>
+    <ID>SwallowedException:HostSession.kt$HostSession.Wire$e: SocketTimeoutException</ID>
+    <ID>SwallowedException:MainActivity.kt$MainActivity$e: DirectAddress.FormatException</ID>
+    <ID>SwallowedException:MainActivity.kt$MainActivity$e: Exception</ID>
+    <ID>SwallowedException:MainActivity.kt$MainActivity$e: java.util.concurrent.RejectedExecutionException</ID>
+    <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: EndpointConfig.ConfigException</ID>
+    <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: Exception</ID>
+    <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: TrustException</ID>
+    <ID>SwallowedException:ProcessRunner.kt$RuntimeProcessRunner.RuntimeProcess$error: Exception</ID>
+    <ID>SwallowedException:ProcessRunner.kt$RuntimeProcessRunner.RuntimeProcess$error: IllegalThreadStateException</ID>
+    <ID>SwallowedException:RelayPrelude.kt$RelayPrelude$e: SocketTimeoutException</ID>
+    <ID>SwallowedException:ServerRuntime.kt$ServerRuntime$error: Exception</ID>
+    <ID>SwallowedException:SessionChannel.kt$SessionChannel$e: PathRace.Failed</ID>
+    <ID>SwallowedException:SessionClient.kt$SessionClient.Companion$e: Exception</ID>
+    <ID>SwallowedException:TlsPin.kt$TlsPin$e: CertificateExpiredException</ID>
+    <ID>SwallowedException:TlsPin.kt$TlsPin$e: CertificateNotYetValidException</ID>
+    <ID>SwallowedException:UpdateFlow.kt$UpdateFlow$error: Exception</ID>
+    <ID>SwallowedException:UpdateFlow.kt$UpdateInstaller$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:AndroidFrameSource.kt$AndroidFrameSource$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:AndroidUpdateDeps.kt$PackageInstallerSessionFactory$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:AndroidUpdateDeps.kt$PackageInstallerSessionFactory.&lt;no name provided&gt;$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:AudioCapture.kt$AudioCapture$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:AudioPlayer.kt$AudioPlayer$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:DeviceIdentity.kt$KeystoreIdentityProvider$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DirectLink.kt$DirectLink$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:EndpointConfig.kt$EndpointConfig$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HostEngine.kt$HostEngine$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HostRegistration.kt$HostRegistration.RegistrationCore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HostRegistration.kt$TlsRegistrationLink$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HostSession.kt$HostSession$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:HostSession.kt$HostSession$e: RuntimeException</ID>
+    <ID>TooGenericExceptionCaught:HostTls.kt$HostTls$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:MainActivity.kt$MainActivity$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ManifestTrust.kt$ManifestTrust$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PathRace.kt$PathRace$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PathRace.kt$PathRace$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ProcessRunner.kt$RuntimeProcessRunner$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:ProcessRunner.kt$RuntimeProcessRunner.RuntimeProcess$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:RelayPrelude.kt$RelayPrelude$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:RelaySelfCheck.kt$TcpRelayProbeSocket$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:ServerController.kt$ServerController$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:ServerRuntime.kt$ServerRuntime$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:SessionChannel.kt$SessionChannel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SessionClient.kt$SessionClient$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SessionClient.kt$SessionClient$e: RuntimeException</ID>
+    <ID>TooGenericExceptionCaught:SessionClient.kt$SessionClient.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TlsWire.kt$TlsWire$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:UpdateFlow.kt$UpdateFlow$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:UpdateFlow.kt$UpdateInstaller$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:VideoDecoder.kt$VideoDecoder$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:VideoEncoder.kt$H264SurfaceCodec$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:VideoEncoder.kt$VideoEncoder$t: Throwable</ID>
+    <ID>TooManyFunctions:AndroidFrameSource.kt$AndroidFrameSource : FrameSource</ID>
+    <ID>TooManyFunctions:AndroidUpdateDeps.kt$AndroidUpdateDeps : Deps</ID>
+    <ID>TooManyFunctions:ConnectCode.kt$ConnectCode</ID>
+    <ID>TooManyFunctions:ConnectProgress.kt$ConnectProgress</ID>
+    <ID>TooManyFunctions:DebugGestureProbe.kt$DebugGestureProbe</ID>
+    <ID>TooManyFunctions:EndpointConfig.kt$EndpointConfig</ID>
+    <ID>TooManyFunctions:FileSender.kt$FileSender</ID>
+    <ID>TooManyFunctions:FileTransferController.kt$FileTransferController</ID>
+    <ID>TooManyFunctions:HostCertificate.kt$HostCertificate</ID>
+    <ID>TooManyFunctions:HostEngine.kt$HostEngine</ID>
+    <ID>TooManyFunctions:HostRegistration.kt$HostRegistration$RegistrationCore</ID>
+    <ID>TooManyFunctions:HostSession.kt$HostSession</ID>
+    <ID>TooManyFunctions:HostUiController.kt$HostUiController</ID>
+    <ID>TooManyFunctions:InputPadView.kt$InputPadView : View</ID>
+    <ID>TooManyFunctions:LinkReachability.kt$LinkReachability</ID>
+    <ID>TooManyFunctions:MainActivity.kt$MainActivity : Activity</ID>
+    <ID>TooManyFunctions:ManifestTrust.kt$ManifestTrust</ID>
+    <ID>TooManyFunctions:ManifestTrust.kt$MiniJson$Parser</ID>
+    <ID>TooManyFunctions:MediaSwitch.kt$MediaSwitch</ID>
+    <ID>TooManyFunctions:MousePanelLayout.kt$MousePanelLayout</ID>
+    <ID>TooManyFunctions:MousePanelView.kt$MousePanelView : FrameLayout</ID>
+    <ID>TooManyFunctions:Msg.kt$Msg</ID>
+    <ID>TooManyFunctions:P2pChannel.kt$P2pSocket : Socket</ID>
+    <ID>TooManyFunctions:RemoteControlState.kt$RemoteControlState</ID>
+    <ID>TooManyFunctions:RemoteUnlockState.kt$RemoteUnlockState</ID>
+    <ID>TooManyFunctions:RemoteViewport.kt$RemoteViewport</ID>
+    <ID>TooManyFunctions:ServerRuntime.kt$ServerRuntime</ID>
+    <ID>TooManyFunctions:ServerService.kt$ServerService : Service</ID>
+    <ID>TooManyFunctions:SessionChannel.kt$SessionChannel</ID>
+    <ID>TooManyFunctions:SessionClient.kt$SessionClient : CloseableMediaLink</ID>
+    <ID>TooManyFunctions:SignalingClient.kt$SignalingClient : Closeable</ID>
+    <ID>TooManyFunctions:Srp6a.kt$Srp6a</ID>
+    <ID>TooManyFunctions:TlsPin.kt$TlsPin</ID>
+    <ID>TooManyFunctions:TouchGestureTracker.kt$TouchGestureTracker</ID>
+    <ID>TooManyFunctions:UdpStream.kt$UdpStream</ID>
+    <ID>TooManyFunctions:UiWidgets.kt$Ui</ID>
+    <ID>TooManyFunctions:VideoGeometry.kt$VideoGeometry</ID>
+    <ID>UnusedImports:AudioPlaybackWatchTest.kt$import org.junit.Assert.assertEquals</ID>
+    <ID>UnusedImports:ConnectionHistoryTest.kt$import org.junit.Assert.assertNull</ID>
+    <ID>UnusedImports:DeviceIdentity.kt$import java.security.interfaces.ECPublicKey</ID>
+    <ID>UnusedImports:FileTransferControllerTest.kt$import org.junit.Assert.fail</ID>
+    <ID>UnusedImports:HostCertificateTest.kt$import org.junit.Assert.assertArrayEquals</ID>
+    <ID>UnusedImports:HostSession.kt$import java.net.Socket</ID>
+    <ID>UnusedImports:InjectionEngine.kt$import kotlin.math.min</ID>
+    <ID>UnusedImports:InputPadView.kt$import com.nycdesk.app.input.GestureVerdict</ID>
+    <ID>UnusedImports:MainActivity.kt$import com.nycdesk.app.R</ID>
+    <ID>UnusedImports:MousePanelView.kt$import android.os.Build</ID>
+    <ID>UnusedImports:MousePanelView.kt$import android.view.View</ID>
+    <ID>UnusedImports:PlatformCompatTest.kt$import java.io.File</ID>
+    <ID>UnusedImports:PunchLoopTest.kt$import org.junit.Assert.assertFalse</ID>
+    <ID>UnusedImports:SessionClient.kt$import com.nycdesk.app.protocol.long</ID>
+    <ID>UnusedImports:SessionClient.kt$import com.nycdesk.app.session.MediaSwitches</ID>
+    <ID>UnusedImports:SessionDockTest.kt$import org.junit.Assert.assertNotEquals</ID>
+    <ID>UnusedImports:UdpStreamTest.kt$import org.junit.Assert.assertNotNull</ID>
+    <ID>UnusedImports:UpdateManifest.kt$import org.json.JSONArray</ID>
+    <ID>UnusedImports:UpdateManifestTest.kt$import com.nycdesk.server.core.ApkVerification</ID>
+    <ID>UnusedImports:VideoCodecSlot.kt$import android.view.Surface</ID>
+    <ID>UnusedImports:ViewportModeTest.kt$import org.junit.Assert.assertNotNull</ID>
+    <ID>UnusedParameter:DevTrust.kt$DevTrust$debugBuild: Boolean = false</ID>
+    <ID>UnusedParameter:DevTrust.kt$DevTrust$intent: android.content.Intent?</ID>
+    <ID>UnusedParameter:DevTrust.kt$DevTrust$reason: String</ID>
+    <ID>UnusedParameter:DevTrust.kt$DevTrust$requested: Boolean = false</ID>
+    <ID>UnusedParameter:DropdownPicker.kt$DropdownPicker.OptionAdapter$parent: ViewGroup?</ID>
+    <ID>UnusedParameter:PunchLoopTest.kt$PunchLoopTest$clock: FakeClock</ID>
+    <ID>UnusedParameter:SessionDock.kt$SessionDockLayout$density: Float</ID>
+    <ID>UnusedParameter:UdpStream.kt$UdpStream$now: Long</ID>
+    <ID>UnusedPrivateMember:ConnectionHistoryTest.kt$ConnectionHistoryTest$private fun entry(target: String, at: Long, mode: ConnectionHistory.Mode = ConnectionHistory.Mode.DIRECT)</ID>
+    <ID>UnusedPrivateMember:ControllerAuth.kt$ControllerAuth$private fun nonEmptyOrNull(code: String): String?</ID>
+    <ID>UnusedPrivateMember:MainActivity.kt$MainActivity$private fun showRole(role: ConnectScreen.Role)</ID>
+    <ID>UnusedPrivateMember:SessionFileQueueTest.kt$SessionFileQueueTest$private fun inputText(n: Int): String</ID>
+    <ID>UnusedPrivateProperty:AudioJitterBufferTest.kt$AudioJitterBufferTest$index</ID>
+    <ID>UnusedPrivateProperty:Crc32c.kt$Crc32c$bit</ID>
+    <ID>UnusedPrivateProperty:HostRegistration.kt$HostRegistration$private val lock = Any()</ID>
+    <ID>UnusedPrivateProperty:StunProbe.kt$StunProbe$val last = skipped.lastOrNull()</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -25,7 +25,6 @@ STATUS 写了 `0.9961 / 47 ms / 1.00 颗 IDR / 8/8` 而全仓根本没有 bench 
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 import sys
@@ -277,7 +276,11 @@ def render(summary: dict) -> list[str]:
         lines.append(
             f"  L{item['line']:>4} {item['verdict']:<4} {item['display']:<20} {item['evidence']}（{item['row']}）"
         )
-    ok_preview = [f"L{item['line']} {item['display']} → {item['evidence']}" for item in summary["findings"] if item["verdict"] == "ok"]
+    ok_preview = [
+        f"L{item['line']} {item['display']} → {item['evidence']}"
+        for item in summary["findings"]
+        if item["verdict"] == "ok"
+    ]
     lines.append(f"  ok 明细（前 {min(20, len(ok_preview))} 条）：")
     lines.extend(f"    {text}" for text in ok_preview[:20])
     return lines

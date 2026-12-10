@@ -164,7 +164,10 @@ def read_tokens(path: Path) -> list[tuple[int, str]]:
 
 
 def _is_excluded(relative: str, patterns: list[str]) -> bool:
-    return any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(Path(relative).name, pattern) for pattern in patterns)
+    return any(
+        fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(Path(relative).name, pattern)
+        for pattern in patterns
+    )
 
 
 def collect_sources(root: Path, rules: dict, include_tooling: bool = False) -> list[Path]:
@@ -353,7 +356,10 @@ def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
     if baseline is None:
         return {
             "status": "missing",
-            "detail": f"{BASELINE_REL.as_posix()} 不存在：没有基线就没有棘轮（删基线 = 关这条闸），跑 --update-baseline 生成",
+            "detail": (
+                f"{BASELINE_REL.as_posix()} 不存在：没有基线就没有棘轮（删基线 = 关这条闸），"
+                "跑 --update-baseline 生成"
+            ),
             "baseline_dup_tokens": None,
         }
     base = baseline.get("dup_tokens")
@@ -362,13 +368,18 @@ def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
         return {
             "status": "stale",
             "detail": (
-                f"与基线不可比：input_digest 变了（基线 {str(base_digest)[:12]} → 本次 {report.input_digest[:12]}，代码变了）。"
+                f"与基线不可比：input_digest 变了（基线 {str(base_digest)[:12]} → 本次 "
+                f"{report.input_digest[:12]}，代码变了）。"
                 "本轮不报警；提交前跑 --update-baseline 把本次实测值写成新记录"
             ),
             "baseline_dup_tokens": base,
         }
     if not isinstance(base, int) or base <= 0:
-        return {"status": "drift", "detail": "基线里 dup_tokens 缺失或非法，需人工确认后 --update-baseline 重写", "baseline_dup_tokens": base}
+        return {
+            "status": "drift",
+            "detail": "基线里 dup_tokens 缺失或非法，需人工确认后 --update-baseline 重写",
+            "baseline_dup_tokens": base,
+        }
     if report.dup_tokens != base:
         drop = 1.0 - (report.dup_tokens / float(base))
         where = (
@@ -624,7 +635,11 @@ def _selftest_ratchet(root: Path) -> list[dict]:
         }
         state = ratchet(first, rules["dup"], inflated_baseline)
         base_tokens = inflated_baseline["dup_tokens"]
-        if state["status"] == "drift" and str(base_tokens) in state["detail"] and str(first.dup_tokens) in state["detail"]:
+        if (
+            state["status"] == "drift"
+            and str(base_tokens) in state["detail"]
+            and str(first.dup_tokens) in state["detail"]
+        ):
             detected.append(
                 {
                     "fixture": "dup_ratchet_drop_over_20pct",
