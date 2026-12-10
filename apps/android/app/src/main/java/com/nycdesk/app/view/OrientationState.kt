@@ -98,7 +98,11 @@ data class OrientationState(
          * 就再也转不动 —— 那与 manifest 写 `screenOrientation="portrait"` 是同一种锁死。
          */
         fun launchRequest(current: ScreenDirection): RequestedOrientation =
-            OrientationState().requested(current)
+            if (current == ScreenDirection.LANDSCAPE) {
+                RequestedOrientation.PORTRAIT
+            } else {
+                RequestedOrientation.UNSPECIFIED
+            }
 
         private fun directionOf(direction: ScreenDirection): RequestedOrientation =
             if (direction == ScreenDirection.LANDSCAPE) {
