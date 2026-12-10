@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c990080cd9ff749f",
-          "value": 22951,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "99fff4380aca7789",
+          "value": 23005,
+          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
         },
         "abs_headroom": {
-          "digest": "7182dd431b5c8833",
-          "value": 503,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "5fbc314fb0b51134",
+          "value": 557,
+          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f5ca9354c0b3f8c4",
-          "value": "73803c61e9d6d0ebf55f18dc6c13d6d32161dcdfe7260d631e5ff40c01668a9c",
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "eaf320f838ca2294",
+          "value": "0462791f00155186fce4c764cfae594e5e2b6aa26929c8a7a2b9dbdc7aa5063a",
+          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6aae313fed36fe2f",
-          "value": 1530093,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "02bf4a39a26941a2",
+          "value": 1533637,
+          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "5f9c4ab08cac7457",
-          "value": 26,
-          "why": "schema_rev 26（光标通道 NYCD-201）：contract.schema_rev_max 25→26。只加三条会话消息（42/43/44），既有字段一字节未动；平台层 LOC 上限不动（15098/15093，靠删重复代码腾出，不抬阈值）。"
+          "digest": "670671cd97404156",
+          "value": 27,
+          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

@@ -195,8 +195,8 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
      保持 `true` —— 这条路径 `docs/session-channels.md` 的验收里必须能复现。
   2. **运行期回退（已实现，schema_rev 27 / COL-228）**：被控端在通道启用后**3 秒没有新的
      `session.cursor` 上线**（或这一轮出现过发送失败）就切回烘焙，并发一条
-     `session.cursor_fallback{baked, reason, last_seq, timestamp_us}`（原因：`IdleTimeout` /
-     `ShapeTimeout` / `ChannelClosed` / `BackendRejected` / `SendFailed`）。主控端收到后按
+     `session.cursor_fallback{baked, reason, last_seq, timestamp_us}`（原因只有两个：
+     `IdleTimeout` / `SendFailed`）。主控端收到后按
      `baked` 决定画不画本地光标，并把 `< = last_seq` 的迟到光标一律当旧值丢掉。
      * 为什么被控端要发 **1 Hz 心跳**：静止桌面本来就不产生新状态，没有心跳时「静止」与
        「断了」在客户端和日志里完全一样，3 秒判据会每秒来回抖一次。心跳只有一条
@@ -205,6 +205,10 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
        `IGraphicsCaptureSession2` 时切不回来）。**没有采集后端**（激励图 / 纯回显）时它
        如实报 `baked=false`，主控端继续画本地光标 —— 报 `true` 的后果是「回退之后一个指针
        都没有」，比回退本身更糟。
+     * 为什么原因码只有两个：`ShapeTimeout`（形状 1 秒没送到）/ `ChannelClosed`（会话或发送
+       队列不再接受 cursor）/ `BackendRejected`（采集后端拒绝停止烘焙）**今天都没有生产者**
+       —— 枚举里每多一个值，就多一条永远走不到的分支，读代码的人会以为「这种情况有人处理」。
+       等采集后端真的能报「烘焙切不回来」、形状请求有了超时判据，再连同生产者与用例一起加。
      * 恢复：回退把通道置回未激活，主控端 1 秒后重新发 `cursor_shape_request{shape_id:0}`
        （协商信号）就能再激活，**一次回退不许把通道锁死**。
      * 实测（模拟机，挂起宿主 4.5 秒制造真空窗）：宿主 `cursor_fallback reason=IdleTimeout
@@ -277,4 +281,4 @@ WGC 配成 `cursor_baked=1` 时本地一个像素都不画；断流 3 秒后必�
 | 7（时间戳对齐） | 单测 | `CursorClient::OnFramePresented` 的对齐用例（pts 落后一帧时不画） |
 | 8（几何版本） | 单测 | 几何变化才 +1；客户端丢弃版本不一致的坐标 |
 | 9（热点与 DPI） | 单测 | 热点参与换算的用例（`hotspot * scale`） |
-| 10（运行期回退） | 是（模拟机实测） | 挂起宿主 4.5 秒：宿主 `cursor_fallback reason=IdleTimeout baked=0 last_seq=69 sent=1`、App 同名一行 + `enabled=1`，随后 `cursor_channel active=1` 恢复、单指针继续跟手（`reports/COL-228.md`） |
+| 10（运行期回退） | 是（模拟机实测） | 挂起宿主 4.5 秒：宿主 `cursor_fallback reason=IdleTimeout baked=0 last_seq=61 sent=1`、App 同名一行 + `enabled=1`，随后 `cursor_channel active=1` 恢复、单指针继续跟手（`reports/COL-228.md`） |
