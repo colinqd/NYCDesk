@@ -106,11 +106,6 @@ object AnnexB {
         return out
     }
 
-    fun startsWithStartCode(data: ByteArray): Boolean =
-        data.size >= 3 && data[0].toInt() == 0 && data[1].toInt() == 0 &&
-            (data[2].toInt() == 1 ||
-                (data.size >= 4 && data[2].toInt() == 0 && data[3].toInt() == 1))
-
     /**
      * 剥掉起始码与尾部零字节，留下 NAL 本体
      * （`csd` 给的往往没有起始码，码流里抄出来的则带起始码）。

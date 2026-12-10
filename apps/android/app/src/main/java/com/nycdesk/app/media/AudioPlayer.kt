@@ -6,8 +6,11 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
+import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.log10
 
 /**
  * 远端麦克风的播放端（NYCD-154）：MediaCodec 解 AAC-LC → [AudioJitterBuffer] → AudioTrack。
@@ -50,6 +53,10 @@ class AudioPlayer {
         val playing: Boolean,
         // 最近一帧的五段延迟；null = 还没有可算的帧（刚起播/全在补静音）。
         val latency: AudioLatency.Segments? = null,
+        // 音量键放大之前的电平：分清「源就小」与「混音后音量小」只能靠它。
+        val peakDbfs: Double = SILENT_DBFS,
+        val latencyP50Ms: Int = 0,
+        val latencyP95Ms: Int = 0,
     )
 
     @Volatile
@@ -156,8 +163,9 @@ class AudioPlayer {
                         )
                         .build(),
                 )
-                // 约 250 ms 的硬件缓冲：比抖动上限（120 ms）大，写调用才不会卡住解码。
-                .setBufferSizeInBytes(maxOf(minBuffer, sampleRate * channels * 2 / 4))
+                // 只要设备的最小缓冲（模拟机 8720 B ≈ 90 ms，原来写死 250 ms）：COL-230 实测它是
+                // 整条链路 p50 的 238/358 ms，而 MODE_STREAM 的写调用本就按硬件节拍返回。
+                .setBufferSizeInBytes(maxOf(minBuffer, sampleRate * channels * 2 * 21 / 1000))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
         } catch (error: Exception) {
@@ -166,6 +174,10 @@ class AudioPlayer {
             codec.release()
             return
         }
+        // 音量键只作用在媒体流上：volumeControlStream 不是 STREAM_MUSIC(3) 时键永远够不到这段声音。
+        Log.i(TAG, "audio_route stream=" + track.audioAttributes.volumeControlStream + " usage=" +
+            track.audioAttributes.usage + " buffer_bytes=" + track.bufferSizeInFrames * channels * 2 +
+            " min_buffer=" + minBuffer + " rate=" + sampleRate + " ch=" + channels)
         try {
             track.play()
             val info = MediaCodec.BufferInfo()
@@ -178,38 +190,11 @@ class AudioPlayer {
             var framesPlayed = 0L
             var writtenFrames = 0L
             var lastLatency: AudioLatency.Segments? = null
-
-            while (running) {
-                var idle = true
-                // 1) 喂入站包。
-                val next = synchronized(queueLock) { queue.removeFirstOrNull() }
-                if (next != null) {
-                    val index = codec.dequeueInputBuffer(2_000)
-                    if (index >= 0) {
-                        val buffer = codec.getInputBuffer(index) ?: ByteBuffer.allocate(0)
-                        buffer.clear()
-                        buffer.put(next.aac)
-                        codec.queueInputBuffer(index, 0, next.aac.size, 0, 0)
-                        pendingSeqs.addLast(next.seq)
-                        lastSeq = next.seq
-                        ++packetsReceived
-                        if (traces.size >= 64) {
-                            traces.remove(traces.keys.first())
-                        }
-                        traces[next.seq] = AudioLatency.Trace(
-                            arrivedMs = next.arrivedMs,
-                            decodeStartMs = SystemClock.elapsedRealtime(),
-                        )
-                        idle = false
-                    } else {
-                        // 输入缓冲暂时没有：把包放回去（顺序不能乱）。
-                        synchronized(queueLock) { queue.addFirst(next) }
-                    }
-                }
-                // 2) 取解码结果，交给抖动缓冲。
+            // 取走所有已解出的帧。局部函数而不是内联：喂输入那一段在「拿不到输入缓冲」时
+            // 也要调它（那是唯一的解锁路径），内联就会出现两份同样的代码。
+            fun drainOutputs() {
                 var outIndex = codec.dequeueOutputBuffer(info, 0)
                 while (outIndex >= 0) {
-                    idle = false
                     val buffer = codec.getOutputBuffer(outIndex)
                     if (buffer != null && info.size > 0) {
                         val pcm = ShortArray(info.size / 2)
@@ -220,8 +205,6 @@ class AudioPlayer {
                         val durationMs = maxOf(1, samples * 1000 / sampleRate)
                         val seq = pendingSeqs.removeFirstOrNull() ?: (lastSeq + 1)
                         if (seq > lastSeq) lastSeq = seq
-                        // 解码完成时刻（同一帧的第三段）：解码耗时是这一行里唯一能
-                        // 直接怪到"本机性能"上的一段。
                         val decodedAtMs = SystemClock.elapsedRealtime()
                         traces[seq] = traces[seq]?.copy(decodedMs = decodedAtMs)
                             ?: AudioLatency.Trace(0L, 0L, decodedAtMs)
@@ -233,6 +216,48 @@ class AudioPlayer {
                     codec.releaseOutputBuffer(outIndex, false)
                     outIndex = codec.dequeueOutputBuffer(info, 0)
                 }
+            }
+            // 一秒一格的读数：峰值（音量键放大之前的电平）与延迟分位数（p95 才是「卡」的那段）。
+            val latencyWindow = LatencyWindow()
+            var windowPeakDbfs = SILENT_DBFS
+            var windowStartMs = SystemClock.elapsedRealtime()
+
+            while (running) {
+                var idle = true
+                // 1) 喂入站包：**一轮把能喂的都喂掉**。
+                //
+                // 原来一轮只喂一个包，其余的留在内部队列里等下一轮 —— 实测「到达 → 交给解码器」
+                // 这一段占了 117 ms，而一帧只有 21 ms。一轮喂多条之后这段只剩一两帧的量。
+                var fed = 0
+                while (fed < MAX_FEED_PER_TURN) {
+                    val next = synchronized(queueLock) { queue.removeFirstOrNull() } ?: break
+                    // 先非阻塞要输入缓冲：要不到说明解码器还攥着输入等输出，而唯一解法是现在取走输出，
+                    // 原来阻塞等 2 s 会让两端互相等（最坏整段静音）。
+                    var index = codec.dequeueInputBuffer(0)
+                    if (index < 0) { drainOutputs(); index = codec.dequeueInputBuffer(INPUT_WAIT_US) }
+                    if (index < 0) {
+                        synchronized(queueLock) { queue.addFirst(next) }  // 拿不到就按原序放回，下一轮再来
+                        break
+                    }
+                    val buffer = codec.getInputBuffer(index) ?: ByteBuffer.allocate(0)
+                    buffer.clear()
+                    buffer.put(next.aac)
+                    codec.queueInputBuffer(index, 0, next.aac.size, 0, 0)
+                    pendingSeqs.addLast(next.seq)
+                    lastSeq = next.seq
+                    ++packetsReceived
+                    if (traces.size >= 64) {
+                        traces.remove(traces.keys.first())
+                    }
+                    traces[next.seq] = AudioLatency.Trace(
+                        arrivedMs = next.arrivedMs,
+                        decodeStartMs = SystemClock.elapsedRealtime(),
+                    )
+                    idle = false
+                    ++fed
+                }
+                // 2) 取解码结果，交给抖动缓冲。
+                drainOutputs()
                 // 3) 到点就播（写调用自己按播放速度返回）。
                 val due = jitter.poll(SystemClock.elapsedRealtime())
                 if (due != null) {
@@ -255,6 +280,9 @@ class AudioPlayer {
                     }
                     // 序号从抖动缓冲要：交出来的若是补的静音，它是 -1（那样就没有可算的分段，
                     // 而不是把延迟错记到上一帧头上）。
+                    // 峰值取这一帧真正写下去的数据，补的静音也算 —— 用户听到的正是它。
+                    val framePeak = pcmPeakDbfs(due)
+                    if (framePeak > windowPeakDbfs) windowPeakDbfs = framePeak
                     val trace = jitter.lastPolledSeq.takeIf { it >= 0L }?.let { traces.remove(it) }
                     if (trace != null) {
                         lastLatency = AudioLatency.segments(
@@ -263,6 +291,7 @@ class AudioPlayer {
                             playoutMs = playoutMs,
                             rttMs = rttMs,
                         )
+                        latencyWindow.add(lastLatency.endToEndMs)
                     }
                 }
                 stats = Stats(
@@ -275,7 +304,13 @@ class AudioPlayer {
                     overflowDropped = jitter.overflowDropped,
                     playing = jitter.playing,
                     latency = lastLatency,
+                    peakDbfs = windowPeakDbfs,
+                    latencyP50Ms = latencyWindow.p50,
+                    latencyP95Ms = latencyWindow.p95,
                 )
+                if (SystemClock.elapsedRealtime() - windowStartMs >= 1000L) {
+                    windowStartMs = SystemClock.elapsedRealtime(); windowPeakDbfs = SILENT_DBFS
+                }
                 if (idle) {
                     Thread.sleep(2)
                 }
@@ -308,8 +343,19 @@ class AudioPlayer {
     companion object {
         const val MIME_AAC = "audio/mp4a-latm"
 
-        /** 需求给的抖动区间：目标 60–120 ms。 */
-        const val JITTER_MIN_MS = 60
-        const val JITTER_MAX_MS = 120
+        private const val TAG = "NycDeskAudio"
+        // 一轮最多喂几帧：够清积压，又不会在异常数据上转圈。拿不到输入缓冲时最多等这么久（微秒）。
+        private const val MAX_FEED_PER_TURN = 4
+        private const val INPUT_WAIT_US = 5_000L
     }
+}
+
+// 电平必须是**能被音量键放大之前**的量：只有把「源就小」与「混音后音量小」分开，才知道修哪一端。
+internal const val SILENT_DBFS = -120.0
+
+/** 一块交错 PCM 的峰值 dBFS；全零回地板而不是 0（0 dBFS 是「最响」，报成静音会读反）。 */
+internal fun pcmPeakDbfs(samples: ShortArray): Double {
+    var peak = 0
+    for (value in samples) peak = maxOf(peak, abs(value.toInt()))
+    return if (peak == 0) SILENT_DBFS else maxOf(20.0 * log10(peak / 32767.0), SILENT_DBFS)
 }

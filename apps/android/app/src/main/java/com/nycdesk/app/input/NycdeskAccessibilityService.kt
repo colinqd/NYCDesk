@@ -86,9 +86,5 @@ class NycdeskAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** 打开系统「无障碍」设置页的 Intent（不指定包名：各 ROM 的入口不同，指定了反而打不开）。 */
-        fun settingsIntent(): Intent =
-            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }

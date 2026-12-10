@@ -82,7 +82,6 @@ import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.FirstFrameWatchdog
-import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
@@ -168,7 +167,6 @@ import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
-import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
@@ -2462,7 +2460,6 @@ class MainActivity : Activity() {
     private var captureScope: CaptureScope? = null
     /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
     private var renderedHostState: HostUiController.State? = null
-    private lateinit var sessionPinStatus: TextView
     private lateinit var serverDropdown: DropdownPicker
     /** 设置页「设备信息」卡：设备 ID / 指纹两行可复制 + 一行身份状态。 */
     private lateinit var settingsDeviceIdRow: Ui.RowView
@@ -3089,6 +3086,8 @@ class MainActivity : Activity() {
                     " late=" + stats.lateDropped + " overflow=" + stats.overflowDropped +
                     " jitter_ms=" + stats.jitterMs + " playing=" + stats.playing +
                     " music_vol=" + musicVolumeText() +
+                    " peak_dbfs=" + String.format("%.1f", stats.peakDbfs) +
+                    " lat_p50=" + stats.latencyP50Ms + "ms lat_p95=" + stats.latencyP95Ms + "ms" +
                     " latency=[" + (stats.latency?.describe() ?: "-") + "]" +
                     " rtt_ms=" + audioPlayer.rttMs +
                     " error=" + (audioPlayer.lastError ?: "-"),
@@ -4840,32 +4839,6 @@ class MainActivity : Activity() {
         )
     }
 
-    /**
-     * 锁存键的底色：锁住时是实心强调色，没锁时是工具条按钮那种几乎透明的底。
-     *
-     * 只靠文字变化不够：面板上三颗按钮的底字永远是键名（要用来认「点哪个」），
-     * 工具条那两颗在画面上只有 11sp，余光扫过去只看得到颜色。
-     */
-    private fun latchButtonBackground(latched: Boolean): Drawable {
-        val solid = GradientDrawable().apply {
-            cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
-            setColor(if (latched) MousePanelPalette.LATCH_ARGB else UiPalette.TILE_ARGB)
-            if (latched) setStroke(dp(UiPalette.STROKE_DP), MousePanelPalette.LATCH_EDGE_ARGB)
-        }
-        return StateListDrawable().apply {
-            if (!latched) {
-                addState(
-                    intArrayOf(android.R.attr.state_pressed),
-                    GradientDrawable().apply {
-                        setColor(Color.parseColor("#40FFFFFF"))
-                        cornerRadius = dp(8).toFloat()
-                    },
-                )
-            }
-            addState(intArrayOf(), solid)
-        }
-    }
-
     // ---------- 目标屏（多屏） ----------
 
     /**
@@ -5287,9 +5260,6 @@ class MainActivity : Activity() {
 
         /// 上面那条 pin 属于哪个端点（host:port）。换被控端必须换 pin，对账靠它。
         const val KEY_SESSION_PIN_ADDR = "session_pin_addr"
-
-        /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
-        const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
 
         /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
         const val KEY_ORIENTATION = "orientation"

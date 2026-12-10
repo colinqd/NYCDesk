@@ -72,9 +72,6 @@ class AccessibilityInputSink(
         engine.releaseAll()
     }
 
-    /** 测试用：内部状态（按住的键、正在攒的手势点数）。 */
-    internal fun engineState(): Pair<Set<Int>, Int> = engine.held to engine.pendingPoints
-
     /** 平台层的出口：把 [InjectionEngine.Output] 翻成 Android API。 */
     private class AndroidOutput(
         private val service: () -> AccessibilityService?,
