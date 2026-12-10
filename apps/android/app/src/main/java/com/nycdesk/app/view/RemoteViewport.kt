@@ -375,8 +375,6 @@ class RemoteViewport(
             }
     }
 
-    /** ack 声明的桌面宽度（像素）；没有时 null。给运行期自查用（见 [VideoGeometry.audit]）。 */
-    val declaredDesktopWidth: Int? get() = declaredWidth
 
     /** ack 声明的桌面宽高比；没声明时 null。 */
     val declaredAspect: Double?
@@ -388,13 +386,6 @@ class RemoteViewport(
             null
         }
 
-    /** 解码器报的帧像素尺寸（形状事实）；还没上屏过任何一帧时为 null。 */
-    val framePixelSize: Pair<Int, Int>?
-        get() {
-            val w = frameWidth
-            val h = frameHeight
-            return if (w != null && h != null && w > 0 && h > 0) w to h else null
-        }
 
     /**
      * 「100%」对应的缩放倍数：1 远端**桌面**像素对 1 设备像素。

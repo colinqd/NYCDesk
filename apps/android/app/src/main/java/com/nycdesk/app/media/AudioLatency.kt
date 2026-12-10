@@ -84,3 +84,30 @@ object AudioLatency {
         return if (delta > Int.MAX_VALUE) Int.MAX_VALUE else delta.toInt()
     }
 }
+
+/**
+ * 最近 capacity 帧端到端延迟的 p50 / p95。取分位数而不是平均值：偶发几帧超大延迟才决定
+ * 「卡不卡」，平均值会被正常帧稀释；满了丢最旧，口径描述的是「现在」。
+ */
+class LatencyWindow(private val capacity: Int = 120) {
+
+    private val samples = ArrayDeque<Int>()
+
+    fun add(ms: Int) {
+        if (ms < 0) return
+        samples.addLast(ms)
+        while (samples.size > capacity) samples.removeFirst()
+    }
+
+    /** 没有样本回 0（0 = 还没有可说的数，不伪造一个「很快」）。 */
+    val p50: Int get() = percentile(50)
+    val p95: Int get() = percentile(95)
+    fun clear() = samples.clear()
+
+    private fun percentile(percent: Int): Int {
+        if (samples.isEmpty()) return 0
+        val sorted = samples.sorted()
+        // 线性插值会给出小数毫秒，对「延迟」没有意义：四舍五入到整数。
+        return sorted[Math.round(percent * (sorted.size - 1) / 100.0).toInt().coerceIn(0, sorted.size - 1)]
+    }
+}
