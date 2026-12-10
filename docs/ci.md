@@ -1,0 +1,131 @@
+# CI：唯一门禁执行者
+
+本文件写「远端跑什么、本地怎么复现、失败怎么定位」。改 CI 只改三处：步骤清单
+`tools/ci/steps.json`、workflow `.github/workflows/ci.yml`、本地入口 `tools/ci/ci_local.sh`。
+
+## 1. 口径
+
+- **合并前必须远端 CI（`.github/workflows/ci.yml`）全绿。** 分支保护里把下表 8 个 check 全部设为 required。
+- `python tools/ci/runall.py`（11 道门禁 + `--selftest`）是 **local mirror of ci steps**：
+  它是 `checks` job 里的两步，不是另一套放行依据。本机全绿不替代远端绿。
+- 静态检查（detekt / ktlint / ruff）在 `.github/workflows/lint.yml`（COL-237），不在 ci.yml 重复。
+  发布打包在 `release.yml`，同样不重复。
+- 每道验证打一行 `GATE <名字>=PASS|FAIL|SKIP detail=…`，日志落在 `build/ci/logs/<step-id>.log`
+  并作为 artifact 上传。失败时先看 GATE 行，再看同一 step 的日志尾部（执行器会直接打印最后 15 行）。
+
+## 2. job 与 check 名
+
+| check 名（GitHub UI 显示为 `CI / <名字>`） | runner | 步骤（steps.json id） | 超时 |
+|---|---|---|---|
+| `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
+| `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
+| `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
+| `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
+| `flutter-build` | windows-2022 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
+| `native-mingw` | windows-2022 | mingw.configure / build / ctest | 18 min |
+| `native-msvc` | windows-2022 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
+| `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
+
+job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
+`android-unit` 约 4 分钟；拆出 `flutter-build` 是为了不让构建把测试 job 推过 25 分钟）。
+
+## 3. 本地镜像
+
+```bash
+bash tools/ci/ci_local.sh          # 本机平台的全部 job，逐步打 GATE 行
+bash tools/ci/ci_local.sh --wsl    # 追加 Linux 专属步骤（经默认 WSL 发行版）
+bash tools/ci/ci_local.sh --job go # 只跑一个 job
+bash tools/ci/ci_local.sh --list   # 看清单
+```
+
+它跑的命令与 ci.yml 逐字相同：两处都只调 `tools/ci/ci_step.py`，命令只写在 `steps.json`。
+`ci_local.sh` 先跑 `ci_step.py --verify-workflow .github/workflows/ci.yml`：yml 里多写一条命令、
+漏掉一个 step、或重复执行，这里直接红。
+
+本机缺的东西**显式 SKIP 并写原因**（例如没有 WSL 时 `linux-media-transport`、没有
+git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给出 pass / fail / skip。
+
+## 4. 版本 pin
+
+`steps.json` 的 `toolchains` 同时是「文档」和「断言」：
+
+| 工具 | pin | 谁来装 |
+|---|---|---|
+| Python | 3.12.10 | `actions/setup-python` |
+| CMake | 4.3.1 | `pip install cmake==4.3.1`（PyPI 官方 wheel） |
+| Ninja | 1.13.2 | `pip install ninja==1.13.2` |
+| Go | 1.26.3 | `actions/setup-go` |
+| JDK | Temurin 17.0.12 | `actions/setup-java` |
+| Flutter | 3.29.3（Dart 3.7.2） | `subosito/flutter-action` |
+| Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | `android-actions/setup-android` + `sdkmanager` |
+| Gradle | wrapper 8.10.2（仓库内） | `./gradlew` |
+| AGP / Kotlin | 8.7.3 / 1.9.22（仓库内） | Gradle |
+| git-cliff | 2.14.2（sha256 见 `tools/ci/changelog_gate.sh`） | 脚本按平台下载；装不上显式 SKIP |
+
+`changelog` 门禁还有一个**仓库状态前置**：`changelog.sh` 按 `上一个 tag..本 tag` 切段，origin 上至少要
+有两个 `v*` 版本 tag。CI 是干净检出，tag 没推上去时该步骤打
+`GATE changelog=SKIP detail=skip reason=no-version-tags`（不报与代码无关的红）；补推后重跑：
+`git push origin --tags`。
+
+每个 job 在跑验证前先 `ci_step.py --check-versions …`，版本对不上直接红（不会带着错的工具链跑出
+一版「看起来绿」的结果）。**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-2022` 镜像滚动，
+msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，
+`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+
+缓存：`~/.gradle`（gradle caches/wrapper）、pub cache、Go 模块与构建缓存（setup-go）。
+**项目的 `build/` 目录不缓存**：Ninja 按 mtime 判定，缓存还原后的对象必然被重编，而
+Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 2026-12-01 的 WinError 1920 事故），
+还原缓存只会制造「本机绿、CI 红」或反过来。git-cliff 的下载落在 `build/ci/tools`。
+
+## 5. 历史上「必然跑不起来」的步骤与处置
+
+| 旧 job | 结论 | 证据 / 处置 |
+|---|---|---|
+| `native-linux`（gcc/clang） | **不能删的命令本来就跑不了**：顶层 `native/` 工程是 MinGW 口径，`native/CMakeLists.txt:260` 无条件编 `win_media/socket_win.cpp`（需要 `winsock2.h`），Linux 上直接 fatal error | WSL 22.04 实测：`socket_win.cpp:17:10: fatal error: winsock2.h`。已从 ci.yml 移除；Linux 覆盖由 `linux-media-transport` 承担 |
+| `native-linux-media-capture`（Docker + Xvfb） | 需要 Docker 镜像、X11/libva 头与虚拟屏；本机无 Docker，无法保证「CI 红 = 本地红」 | 移出 ci.yml；入口仍是 `bash native/linux_media/container/run-ci.sh`（`NYCDESK_LINUX_CAPTURE=ON`），本地有 Docker 时手工跑 |
+| Windows runner 上的 `local_input` | 旧注释说靠 SKIP_RETURN_CODE 77 跳过；实际 2026-11-30 起用例只走假后端，**正常 Passed** | 无需 SKIP；run 在 `msvc-ctest` 里 |
+| Android 单测 | 旧命令没有 `--rerun-tasks`，缓存命中会「构建成功但一条用例没跑」 | 已加 `--rerun-tasks`（CREW 2026-11-30 实测） |
+| Go | 旧命令没有 `-race` | 已改为 `go test ./... -race -count=1` |
+| Flutter | 旧命令默认并行，负载高时会假红 | 已改为 `flutter test -j 1`（CREW 2026-12-01） |
+| `runall.py` | 每个门禁被跑了两遍（`489136fa` 的编辑把循环复制了一份），CI 时间翻倍 | 已删除重复循环，`--gate-lines` 只多一行输出，不改判据 |
+
+`tools/ci/docs_drift.py`（文档漂移，当前 0 drift）是**候选第 12 道门禁**：它只读、无第三方依赖，
+但红的标准是「文档里的路径/版本/行号」而不是代码，放进 required check 前需要先决定文档改坏时是否
+允许合并。本轮只评估、不接入。
+
+## 6. 远端启用前置（历史 `BLOCKED-EXTERNAL`）
+
+Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions are disabled` 或没有触发记录，
+按顺序检查（只有仓库管理员/账户所有人能做）：
+
+1. 仓库 **Settings → Actions → General → Actions permissions**：选
+   “Allow all actions and reusable workflows”（或至少 “Allow enterprise/owner/select actions” 且包含本文件用到的 action），Save。
+2. 账户 **Settings → Billing and plans → Plans and usage**：私有仓库的 Actions 按分钟计费；
+   免费额度用完或未绑支付方式时，workflow 会**静默不执行**（不报错，只在 Billing 里看得到）。
+3. 仓库 **Settings → Actions → General → Workflow permissions**：选 “Read repository contents and packages permissions”
+   （本 workflow 只声明 `contents: read`），并确认 fork PR 的策略允许运行。
+
+启用后推送任意分支即触发（`on: push` 不限分支），不需要先开 PR。
+
+## 7. 远端首次真跑时看什么
+
+- 每个 job 的第一段日志应出现 `TOOL … expected=… OK`；出现 `MISMATCH` 说明镜像或 action 漂移。
+- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `49/49 detected OK`。
+- `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/33`
+  （`inject_gate` / `session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
+- `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 为 `passed=809 skipped=2 failed=0`。
+- 任一 `FAIL`：把该 step 的 `GATE` 行 + `LOG` 文件（artifact `logs-<job>`）整段贴回线程，命令可在本机用
+  `bash tools/ci/ci_local.sh --job <job>` 复现。
+
+## 8. 本机不可验证的清单
+
+- Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
+- `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
+- Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
+- git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。
+- Windows 本机跑 `go.test` 时，`TestServerBindsAlternatePort` 会随机撞上 Windows 的 UDP 排除端口段
+  （`netsh interface ipv4 show excludedportrange protocol=udp`），报
+  `bind: An attempt was made to access a socket in a way forbidden by its access permissions`。
+  2026-12-10 实测：首次 `127.0.0.1:49669` 红，同一包的 `go test ./internal/stun -race` 重跑即绿。
+  这是本机 OS 端口策略，不是代码回归；远端 ubuntu 没有这个排除段。

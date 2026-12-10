@@ -57,19 +57,14 @@ docs/                五份接口契约索引（contracts.md）
 # 1) 生成三语言协议代码 + manifest（幂等，无时间戳）
 python protocol/codegen/gen.py
 
-# 2) 校验无漂移（CI 第一道）
-python protocol/codegen/gen.py --check
-
-# 3) 门禁（复制检测 / 模块边界 / common 同步 / 契约一致 / 跨端语义镜像 / 扫描码三端一致 /
-#    日志泄漏 / 硬编码信任值 / 认证模式 / 规模复用率；道数与清单以 `python tools/ci/runall.py --help` 为准）
-python tools/ci/runall.py
-
-# 4) 门禁自测（EXPECTED_FIXTURES 里的违规夹具必须全部 DETECTED）
-python tools/ci/runall.py --selftest
-
-# 5) 本机等价 CI（与 .github/workflows/ci.yml 同口径；Windows MinGW 示例）
-cd native && cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug && ctest --preset common-mingw-debug
+# 2) 本机镜像 CI：与远端 .github/workflows/ci.yml 同一份步骤清单（tools/ci/steps.json）
+bash tools/ci/ci_local.sh          # 本机平台的全部 job，每步一行 GATE <名字>=PASS|FAIL|SKIP
+bash tools/ci/ci_local.sh --wsl    # 追加 Linux 专属步骤（linux_media transport）
 ```
+
+> **合并前必须远端 CI 全绿。** `python tools/ci/runall.py`（11 道门禁 + `--selftest`）只是
+> `ci_local.sh` 里的一个步骤，是 local mirror of ci steps，**不作为放行依据**。
+> check 名、版本 pin、失败定位与远端启用前置见 [docs/ci.md](docs/ci.md)。
 
 MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwinpthread**（`-static`
 一族开关见 `native/CMakeLists.txt` 的 `nycdesk_mingw_static_runtime`）。所以

@@ -199,7 +199,19 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
   外加协议事实源一条 `data` 组件（版本取 `protocol.toml`）。
 - 不伪造第三方版本：OS 组件（Schannel/Media Foundation）与系统运行库不在包内，故不列为组件。
 
-## 7. CI
+## 7. CI 与合并门禁
+
+- **合并只认远端 `.github/workflows/ci.yml` 的 8 个 check**：`checks`、`go`、`android-unit`、
+  `flutter-desktop`、`flutter-build`、`native-mingw`、`native-msvc`、`linux-media-transport`。每个 job 的步骤、版本 pin、
+  超时与排障入口见 [`ci.md`](ci.md)。
+- 本机入口 `bash tools/ci/ci_local.sh` 跑的是与 ci.yml **同一份** `tools/ci/steps.json`，用来复现 CI 红；
+  `python tools/ci/runall.py` 是 local mirror of ci steps。**本机结果（包括 runall 全绿）不构成放行依据。**
+- 静态检查（detekt / ktlint / ruff）在 `.github/workflows/lint.yml`（COL-237），不在 ci.yml 重复；
+  发布打包在 `release.yml`（见下），同样不重复。
+- 失败定位：日志里先找 `GATE <名字>=FAIL detail=…` 与紧随其后的 `LOG build/ci/logs/<step>.log`，
+  再取 artifact `logs-<job>`。同一条命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
+- 远端从未执行过：首次推送分支后若 Actions 页没有运行记录，按 [`ci.md`](ci.md) §6 检查
+  仓库的 Actions 权限与账户计费（私有仓库按分钟计费，额度用尽时 workflow 静默不执行）。
 
 `.github/workflows/release.yml`：
 
@@ -214,7 +226,8 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 ## 8. 发布检查单
 
-1. `python tools/ci/runall.py` 全 PASS（道数与实测值看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
+1. 远端 CI（`.github/workflows/ci.yml`）8 个 required check 全绿；本机 `bash tools/ci/ci_local.sh` 只是镜像
+   （`python tools/ci/runall.py` 是其中一步，不作为放行依据；道数看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
 2. `run_matrix.ps1 -Direction w-w` 五段 PASS（其余方向按 `DEFERRED` 记录）。
 3. `longrun_matrix.ps1 -Direction w-w -Minutes 30` PASS。
 4. portable 生命周期四步 PASS；SBOM 已生成且组件数与包内文件一致。
