@@ -238,7 +238,16 @@ protocol_version = 2
 # 为什么不是破坏性变更：老被控端不发这三条（主控端见不到光标消息，行为与 rev 25 完全
 #   一致：指针仍靠视频像素）；老主控端收到 42/43/44 走"未知消息 → VERSION_UNSUPPORTED"，
 #   会话继续（bye 是正面判据，见 protocol_dispatch.hpp），只是不画本地光标。
-schema_rev = "26"
+# schema_rev 27（COL-228，运行期回退）：新增 session.cursor_fallback(45)，一条新消息，
+#   既有 44 条消息的字段一个字节没动。
+# 为什么要有它：§3.7 的硬要求是「绝不出现双光标或无光标」。光标通道启用后主控端不再画
+#   本地光标，通道一断就是"一个都没有"；这条消息把「被控端已切回烘焙」这件事显式说出来，
+#   主控端据此收起本地光标 —— 用户看到的那颗指针由视频像素回来。只靠客户端本地 3 秒
+#   超时会猜错被控端状态（被控端可能仍在烘焙失败态），所以必须由被控端说。
+# 为什么不是破坏性变更：老主控端收到 45 走"未知消息 → VERSION_UNSUPPORTED"但会话继续
+#   （bye 才是正面判据），行为与 rev 26 一致（断流就是没有指针）；老被控端不发这条，
+#   主控端也不会因为收不到而改变任何行为（它只在收到时收起本地光标）。
+schema_rev = "27"
 generator_version = "1"
 
 [constants]
@@ -322,6 +331,16 @@ ViewportReason = ["Normal", "Bandwidth", "Geometry", "Static"]
 # AddressDependent：按目标 IP 换（同一 IP 不同端口仍复用，仍可打）；
 # AddressPortDependent：按目标 IP:端口换（对称型，两端都是它时打洞概率为零）。
 NatMapping = ["Unknown", "EndpointIndependent", "AddressDependent", "AddressPortDependent"]
+
+# schema_rev 27（COL-228，COL-228 运行期回退）：被控端为什么把指针切回烘焙。
+# 零值 IdleTimeout 是「真的断了」这一侧，刻意不给 None 哨兵 —— 这条消息只在回退发生时
+# 发出，不存在"没有原因"的合法帧（与 KeyframeReason / FileRejectReason / ViewportReason 同）。
+#   IdleTimeout    —— 通道启用后 3 秒没有新的 cursor 上线（本端发不出去或对端收不到）；
+#   ShapeTimeout   —— 形状位图 1 秒没送到客户端（客户端拿不到位图就画不出指针）；
+#   ChannelClosed  —— 会话/发送队列已经不接受 cursor（链路关或对端 bye）；
+#   BackendRejected —— 采集后端拒绝停止烘焙（WGC 拿不到 IGraphicsCaptureSession2）；
+#   SendFailed     —— 连续发送失败，通道不可用。
+CursorFallbackReason = ["IdleTimeout", "ShapeTimeout", "ChannelClosed", "BackendRejected", "SendFailed"]
 
 # schema_rev 21（被控端摄像头）：相机这一路的状态。**不能**叫 CameraState —— 那已经是
 # session.camera_state 的 struct 名，同名 enum 会让 C++ 生成物直接冲突。
@@ -1604,6 +1623,31 @@ doc = "CURSOR_SHAPE_REQUEST：客户端按 shape_id 请求重发形状（LRU 淘
 
 [session.cursor_shape_request.fields]
 shape_id = { type = "u32", required = true, doc = "要重发的形状哈希（客户端缓存里没有它）" }
+
+# schema_rev 27（COL-228）：运行期回退。§3.7 第 2 条要求的第四条消息。
+#
+# 为什么必须有它：光标通道启用后，主控端**停止**画本地光标、改成画被控端发来的位置。
+# 这条通道一断（被控端发不出去、链路关掉、形状位图丢了），主控端就既没有本地光标、
+# 画面里也没有被控端烘进去的指针 —— 用户看到的是「没有鼠标」，而视频还在动，
+# 看起来像"指针功能坏了"。回退消息把这一刻的状态明确告诉主控端：被控端已经重新把指针
+# 画回帧里（baked=true），本地合成光标必须收起；否则就是两个指针（§3.7 直接判失败）。
+#
+# 为什么带 last_seq：主控端按 seq 丢旧值，回退之后可能还有几条迟到的 cursor 在路上
+# （单槽/队列里已经排好的）。带上「回退前最后一条的 seq」，主控端就能把 <= 它的迟到
+# 消息一律丢掉，不会出现"刚回退，指针又被一条旧位置拽走"。
+[session.cursor_fallback]
+id = 45
+direction = "server_to_client"
+encoding = "json"
+doc = "CURSOR_FALLBACK：被控端运行期回退（重新烘焙指针），主控端据此收起本地合成光标（schema_rev 27）"
+
+[session.cursor_fallback.fields]
+# true = 被控端又把指针画进视频了（主控端收起本地光标）；false = 被控端仍然不烘焙
+# （目前不会出现，留作将来"只降级不发位置"的空档；主控端按它决定画不画本地光标）。
+baked = { type = "bool", required = true, doc = "回退之后指针在哪里：true = 已重新烘焙进视频" }
+reason = { type = "enum:CursorFallbackReason", required = true, doc = "回退原因（判别键之一）" }
+last_seq = { type = "u32", doc = "回退前最后一条 session.cursor 的 seq；<= 它的迟到消息一律丢弃" }
+timestamp_us = { type = "u64", doc = "被控端回退时刻（单调时钟，微秒）；排查「3 秒空窗从哪一刻算起」用" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）
