@@ -1,0 +1,230 @@
+# NYCDesk Kotlin 静态检查（detekt 1.23.8）—— 唯一配置，CI 与本地共用。
+#
+# 选型原则：只保留「单测抓不到、且在本仓库真的会出事」的规则族；格式化由 ktlint 负责，
+# detekt 的 style/naming 与 ktlint 大量重叠，且存量基数大，逐条豁免等于没有门禁，故整族关闭。
+#
+# 存量冻结：apps/android/detekt-baseline.xml 只冻结本门禁接入**之前**的告警。
+# 之后一行都不许再往 baseline 里加：新代码触发任何一条已启用规则，CI 和本地都必须红。
+# 收紧方向是「修掉存量 -> 从 baseline 删除对应条目」，不是调阈值、不是加新豁免。
+#
+# 覆盖范围：脚本传入 apps/android/app/src、apps/android_server/app/src、
+# apps/android_server/buildSrc/src 三棵树（见 tools/lint/run_kotlin_lint.sh）。
+# tests/fixtures/violations 下的 .kt 是门禁故意写坏的夹具，不是产品代码，不在扫描范围。
+
+build:
+  maxIssues: 0
+
+complexity:
+  active: true
+  # 默认 60 行。现有网络/渲染主循环按「一次事务从解析到落帧」组织，压到 60 会逼着为了规则拆函数；
+  # 80 仍能抓住新写的巨型函数（当前最长的几个函数进 baseline，待后续按事务拆开）。
+  LongMethod:
+    active: true
+    threshold: 80
+  # 默认 15。同上：协议状态机分支多；20 仍能抓住新写的「分支炸弹」（当前超阈值的函数在 baseline）。
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 20
+
+comments:
+  # 注释「为什么」的价值没法用静态规则判；KDoc 完整性下批随文档一起做。
+  active: false
+
+coroutines:
+  # 本仓库 0 处协程（CoroutineScope/suspend/GlobalScope 全无）；等真正引入协程时再按当时的用法开。
+  active: false
+
+naming:
+  # 现有协议字段与 Android 回调沿用上游命名（x_norm、onXxx），改名会破坏与生成物的对应关系。
+  active: false
+
+performance:
+  # 性能微优化建议（SpreadOperator 等）需要基准数据支撑；没有实测依据的规则不开。
+  active: false
+
+style:
+  active: true
+  # detekt 1.23.8 没有顶层 `unused:` 键：unused 规则族已并入 style（默认配置可查）。
+  # 所以这里只放行 Unused*，其余 82 条逐条关闭，保证「unused 开着」而 style 的存量噪音不进来。
+
+  # ---- 组 S1：unused（本批要求开着的规则，等价于旧 unused 规则族）----
+  UnusedImports:
+    active: true
+  UnusedParameter:
+    active: true
+  UnusedPrivateClass:
+    active: true
+  UnusedPrivateMember:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+
+  # ---- 组 S2：与 ktlint 重叠的格式/排版规则（ktlint 是格式化唯一入口，两套会互相打脸）----
+  BracesOnIfStatements:
+    active: false
+  BracesOnWhenStatements:
+    active: false
+  CascadingCallWrapping:
+    active: false
+  EqualsOnSignatureLine:
+    active: false
+  ExplicitCollectionElementAccessMethod:
+    active: false
+  ExplicitItLambdaParameter:
+    active: false
+  ExpressionBodySyntax:
+    active: false
+  MaxChainedCallsOnSameLine:
+    active: false
+  MaxLineLength:
+    active: false
+  ModifierOrder:
+    active: false
+  MultilineLambdaItParameter:
+    active: false
+  MultilineRawStringIndentation:
+    active: false
+  NewLineAtEndOfFile:
+    active: false
+  NoTabs:
+    active: false
+  OptionalUnit:
+    active: false
+  PreferToOverPairSyntax:
+    active: false
+  SpacingBetweenPackageAndImports:
+    active: false
+  StringShouldBeRawString:
+    active: false
+  TrailingWhitespace:
+    active: false
+  TrimMultilineRawString:
+    active: false
+  UnderscoresInNumericLiterals:
+    active: false
+  WildcardImport:
+    active: false
+
+  # ---- 组 S3：纯建议/风格类（改写不改变行为，先不开；开了就等于要求全仓重排）----
+  AlsoCouldBeApply:
+    active: false
+  CanBeNonNullable:
+    active: false
+  ClassOrdering:
+    active: false
+  CollapsibleIfStatements:
+    active: false
+  DataClassContainsFunctions:
+    active: false
+  DataClassShouldBeImmutable:
+    active: false
+  DestructuringDeclarationWithTooManyEntries:
+    active: false
+  DoubleNegativeLambda:
+    active: false
+  EqualsNullCall:
+    active: false
+  ForbiddenAnnotation:
+    active: false
+  ForbiddenComment:
+    active: false
+  ForbiddenImport:
+    active: false
+  ForbiddenMethodCall:
+    active: false
+  ForbiddenSuppress:
+    active: false
+  ForbiddenVoid:
+    active: false
+  FunctionOnlyReturningConstant:
+    active: false
+  LoopWithTooManyJumpStatements:
+    active: false
+  MagicNumber:
+    active: false
+  MandatoryBracesLoops:
+    active: false
+  MayBeConst:
+    active: false
+  NestedClassesVisibility:
+    active: false
+  NullableBooleanCheck:
+    active: false
+  ObjectLiteralToLambda:
+    active: false
+  OptionalAbstractKeyword:
+    active: false
+  ProtectedMemberInFinalClass:
+    active: false
+  RedundantExplicitType:
+    active: false
+  RedundantHigherOrderMapUsage:
+    active: false
+  RedundantVisibilityModifierRule:
+    active: false
+  ReturnCount:
+    active: false
+  SafeCast:
+    active: false
+  SerialVersionUIDInSerializableClass:
+    active: false
+  ThrowsCount:
+    active: false
+  UnnecessaryAbstractClass:
+    active: false
+  UnnecessaryAnnotationUseSiteTarget:
+    active: false
+  UnnecessaryApply:
+    active: false
+  UnnecessaryBackticks:
+    active: false
+  UnnecessaryBracesAroundTrailingLambda:
+    active: false
+  UnnecessaryFilter:
+    active: false
+  UnnecessaryInheritance:
+    active: false
+  UnnecessaryInnerClass:
+    active: false
+  UnnecessaryLet:
+    active: false
+  UnnecessaryParentheses:
+    active: false
+  UntilInsteadOfRangeTo:
+    active: false
+  UseArrayLiteralsInAnnotations:
+    active: false
+  UseEmptyCounterpart:
+    active: false
+  UseSumOfInsteadOfFlatMapSize:
+    active: false
+  UselessCallOnNotNull:
+    active: false
+  UtilityClassWithPublicConstructor:
+    active: false
+  VarCouldBeVal:
+    active: false
+
+  # ---- 组 S4：会改变控制流/异常/类型语义的规则（要改代码才能过，须逐条评审后再开）----
+  UseAnyOrNoneInsteadOfFind:
+    active: false
+  UseCheckNotNull:
+    active: false
+  UseCheckOrError:
+    active: false
+  UseDataClass:
+    active: false
+  UseIfEmptyOrIfBlank:
+    active: false
+  UseIfInsteadOfWhen:
+    active: false
+  UseIsNullOrEmpty:
+    active: false
+  UseLet:
+    active: false
+  UseOrEmpty:
+    active: false
+  UseRequire:
+    active: false
+  UseRequireNotNull:
+    active: false

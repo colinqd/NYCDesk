@@ -404,7 +404,11 @@ def main(argv: list[str]) -> int:
         default="",
         help=f"只跑逗号分隔的门禁（可选：{','.join(name for name, _ in GATES)}）",
     )
-    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）")
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()

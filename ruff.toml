@@ -1,0 +1,17 @@
+# NYCDesk Python 静态检查（ruff 0.17.6）—— 唯一配置，CI 与本地共用。
+#
+# 覆盖范围：tools/ci（门禁工具链）。产品代码里没有 Python。
+# 规则集：E/F/B/I 基础集。E=pycodestyle 错误，F=Pyflakes（未用导入、未定义名），
+# B=bugbear（zip 不带 strict、循环变量未用这类真易错写法），I=import 排序。
+# 不加 --exit-zero：ruff 非零退出就是门禁失败。
+#
+# 行宽 120：仓库 Python 注释与日志行大量是中文，ruff 按显示宽度计（中文算 2）。
+# 默认 88 会一次性报 557 条存量，等于逼人把可 grep 的证据行拆碎；120 是
+# 现有代码基本守得住的宽度，剩下的 39 条已实际修复。新代码超过 120 照样红。
+
+target-version = "py312"
+
+line-length = 120
+
+[lint]
+select = ["E", "F", "B", "I"]

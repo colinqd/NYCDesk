@@ -134,16 +134,34 @@ def check_source(relative: str, own_platform: str, text: str, config: dict) -> l
                 for name in platform_names:
                     if name != own_platform and name in segments:
                         issues.append(
-                            Issue("rule1", relative, number, f"平台目录互引：include/import 了 {target}（另一平台目录 {name}）")
+                            Issue(
+                                "rule1",
+                                relative,
+                                number,
+                                f"平台目录互引：include/import 了 {target}"
+                                f"（另一平台目录 {name}）",
+                            )
                         )
             base = normalized.rsplit("/", 1)[-1].lower()
             if base in logic_headers:
                 issues.append(
-                    Issue("rule2", relative, number, f"业务逻辑下沉：平台层 include 了 {base}（必须在 native/common 复用）")
+                    Issue(
+                        "rule2",
+                        relative,
+                        number,
+                        f"业务逻辑下沉：平台层 include 了 {base}"
+                        f"（必须在 native/common 复用）",
+                    )
                 )
             if base in profile_headers:
                 issues.append(
-                    Issue("rule5", relative, number, f"profile 参数表下沉：平台层 include 了 {base}（参数只能由 Session 注入）")
+                    Issue(
+                        "rule5",
+                        relative,
+                        number,
+                        f"profile 参数表下沉：平台层 include 了 {base}"
+                        f"（参数只能由 Session 注入）",
+                    )
                 )
         if PROFILE_BRANCH_RE.search(line) and PROFILE_WORD_RE.search(line):
             issues.append(
@@ -154,7 +172,13 @@ def check_source(relative: str, own_platform: str, text: str, config: dict) -> l
         for qualifier in qualifiers:
             if qualifier in line:
                 issues.append(
-                    Issue("rule5", relative, number, f"profile 限定名 {qualifier}：{line.strip()[:80]}（平台层不得感知 profile）")
+                    Issue(
+                        "rule5",
+                        relative,
+                        number,
+                        f"profile 限定名 {qualifier}：{line.strip()[:80]}"
+                        f"（平台层不得感知 profile）",
+                    )
                 )
                 break
         if derived_re is not None:

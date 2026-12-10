@@ -101,7 +101,9 @@ GO_CONST_VAR_RE = re.compile(r"(?m)^var ([A-Za-z0-9_]+) = (\[.*)$")
 GO_STRUCT_RE = re.compile(r"(?ms)^type ([A-Za-z0-9_]+) struct \{\n(.*?)^\}$")
 GO_FIELD_RE = re.compile(r'^\t([A-Za-z0-9_]+)\s+(\S+)\s+`json:"([^"]*)"`$')
 GO_MSGID_CONST_RE = re.compile(r"(?m)^\tMsg([A-Za-z0-9_]+) MsgID = (\d+)$")
-GO_MSGID_METHOD_RE = re.compile(r"(?m)^func \(m \*([A-Za-z0-9_]+)\) MessageID\(\) MsgID \{ return Msg([A-Za-z0-9_]+) \}$")
+GO_MSGID_METHOD_RE = re.compile(
+    r"(?m)^func \(m \*([A-Za-z0-9_]+)\) MessageID\(\) MsgID \{ return Msg([A-Za-z0-9_]+) \}$"
+)
 GO_META_RE = re.compile(
     r'(?m)^\tMsg([A-Za-z0-9_]+):\s+\{ID: Msg[A-Za-z0-9_]+, Name: "([^"]+)", '
     r'Namespace: "([^"]+)", Direction: "([^"]+)", Encoding: "([^"]+)"'
@@ -120,7 +122,9 @@ CPP_MEMBER_RE = re.compile(r"^  ([A-Za-z0-9_:<>, ]+?) ([A-Za-z0-9_]+)\{\};")
 CPP_MSGID_REF_RE = re.compile(r"(?m)^  static constexpr MsgID kMessageId = MsgID::([A-Za-z0-9_]+);$")
 CPP_CONST_LINE_RE = re.compile(r"(?m)^inline constexpr .*? (k[A-Za-z0-9_]+)(?: =|\{)(.*)$")
 CPP_ERR_WIRE_RE = re.compile(r'case ErrorCode::([A-Za-z0-9_]+):\n      return "([A-Z0-9_]+)";')
-CPP_SWITCH_FUNC_RE = re.compile(r"(?ms)^inline constexpr bool (IsRetryable|IsAddedError)\(ErrorCode code\) noexcept \{(.*?)^\}$")
+CPP_SWITCH_FUNC_RE = re.compile(
+    r"(?ms)^inline constexpr bool (IsRetryable|IsAddedError)\(ErrorCode code\) noexcept \{(.*?)^\}$"
+)
 CPP_SWITCH_CASE_RE = re.compile(r"(?m)^    case ErrorCode::([A-Za-z0-9_]+):$")
 
 DART_CLASS_RE = re.compile(r"(?ms)^class ([A-Za-z0-9_]+) \{\n(.*?)^\}$")
@@ -546,12 +550,21 @@ def parse_go_errors(text: str) -> dict[str, object]:
     """Go 错误码：const 名 -> wire、声明顺序、retryable/added 映射。"""
     const_to_wire = dict(GO_ERR_CONST_RE.findall(text))
     order_block = GO_ERR_ORDER_RE.search(text)
-    order = [item.strip().rstrip(",") for item in order_block.group(1).splitlines() if item.strip()] if order_block else []
+    order = (
+        [item.strip().rstrip(",") for item in order_block.group(1).splitlines() if item.strip()]
+        if order_block
+        else []
+    )
     flags: dict[str, dict[str, bool]] = {"errorRetryable": {}, "errorAdded": {}}
     for name, body in GO_ERR_BOOL_MAP_RE.findall(text):
         for entry, value in GO_ERR_MAP_ENTRY_RE.findall(body):
             flags[name][entry] = value == "true"
-    return {"const_to_wire": const_to_wire, "order": order, "retryable": flags["errorRetryable"], "added": flags["errorAdded"]}
+    return {
+        "const_to_wire": const_to_wire,
+        "order": order,
+        "retryable": flags["errorRetryable"],
+        "added": flags["errorAdded"],
+    }
 
 
 def parse_cpp_errors(text: str) -> dict[str, object]:
@@ -605,7 +618,7 @@ def seq_problems(label: str, actual: list, expected: list) -> list[str]:
         return []
     if len(actual) != len(expected):
         return [f"{label} 数量 {len(actual)} != schema {len(expected)}"]
-    for index, (left, right) in enumerate(zip(actual, expected)):
+    for index, (left, right) in enumerate(zip(actual, expected, strict=False)):
         if left != right:
             return [f"{label} 第 {index + 1} 项 {left!r} != schema {right!r}"]
     return [f"{label} 与 schema 不一致"]
@@ -738,10 +751,26 @@ def check_messages(artifacts: Artifacts, expected: Expected) -> list[Check]:
             if actual is None:
                 problems.append(f"id={message.id} {message.namespace}.{message.name} 缺少 Go 结构体")
                 continue
-            problems.extend(seq_problems(f"id={message.id} 字段名", [item[2] for item in actual], [f.name for f in message.fields]))
-            problems.extend(seq_problems(f"id={message.id} 字段类型", [item[1] for item in actual], [go_type(f.type) for f in message.fields]))
+            problems.extend(
+                seq_problems(
+                    f"id={message.id} 字段名",
+                    [item[2] for item in actual],
+                    [f.name for f in message.fields],
+                )
+            )
+            problems.extend(
+                seq_problems(
+                    f"id={message.id} 字段类型",
+                    [item[1] for item in actual],
+                    [go_type(f.type) for f in message.fields],
+                )
+            )
         checks.append(
-            verdict("go_messages", problems, f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，名字/顺序/类型全等")
+            verdict(
+                "go_messages",
+                problems,
+                f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，名字/顺序/类型全等",
+            )
         )
 
         meta_problems: list[str] = []
@@ -758,7 +787,13 @@ def check_messages(artifacts: Artifacts, expected: Expected) -> list[Check]:
                 meta_problems.append(f"id={message.id} 缺少 meta 表条目")
             elif got != want:
                 meta_problems.append(f"id={message.id} meta {got} != schema {want}")
-        checks.append(verdict("go_message_meta", meta_problems, f"{len(expected.messages)} 条 meta（名/命名空间/方向/编码）全等"))
+        checks.append(
+            verdict(
+                "go_message_meta",
+                meta_problems,
+                f"{len(expected.messages)} 条 meta（名/命名空间/方向/编码）全等",
+            )
+        )
 
     cpp_path = artifacts.cpp_protocol
     if not cpp_path.is_file():
@@ -770,10 +805,26 @@ def check_messages(artifacts: Artifacts, expected: Expected) -> list[Check]:
             if actual is None:
                 problems.append(f"id={message.id} {message.namespace}.{message.name} 缺少 C++ 结构体")
                 continue
-            problems.extend(seq_problems(f"id={message.id} 字段名", [item[0] for item in actual], [f.name for f in message.fields]))
-            problems.extend(seq_problems(f"id={message.id} 字段类型", [item[1] for item in actual], [cpp_type(f.type) for f in message.fields]))
+            problems.extend(
+                seq_problems(
+                    f"id={message.id} 字段名",
+                    [item[0] for item in actual],
+                    [f.name for f in message.fields],
+                )
+            )
+            problems.extend(
+                seq_problems(
+                    f"id={message.id} 字段类型",
+                    [item[1] for item in actual],
+                    [cpp_type(f.type) for f in message.fields],
+                )
+            )
         checks.append(
-            verdict("cpp_messages", problems, f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，名字/顺序/类型全等")
+            verdict(
+                "cpp_messages",
+                problems,
+                f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，名字/顺序/类型全等",
+            )
         )
 
     dart_path = artifacts.dart_messages
@@ -788,9 +839,19 @@ def check_messages(artifacts: Artifacts, expected: Expected) -> list[Check]:
                 continue
             wire_names, declared = actual
             problems.extend(seq_problems(f"id={message.id} wire 字段名", wire_names, [f.name for f in message.fields]))
-            problems.extend(seq_problems(f"id={message.id} 字段类型", declared, [dart_type(f.type) for f in message.fields]))
+            problems.extend(
+                seq_problems(
+                    f"id={message.id} 字段类型",
+                    declared,
+                    [dart_type(f.type) for f in message.fields],
+                )
+            )
         checks.append(
-            verdict("dart_messages", problems, f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，wire 名/顺序/类型全等")
+            verdict(
+                "dart_messages",
+                problems,
+                f"{len(expected.messages)} 条消息 × {expected.field_total} 字段，wire 名/顺序/类型全等",
+            )
         )
     return checks
 
@@ -830,7 +891,13 @@ def check_errors(artifacts: Artifacts, expected: Expected) -> list[Check]:
         wire_by_name: dict[str, str] = parsed["wire_by_name"]  # type: ignore[assignment]
         id_by_name: dict[str, int] = parsed["id_by_name"]  # type: ignore[assignment]
         problems.extend(seq_problems("wire 名", sorted(set(wire_by_name.values())), sorted(want_names)))
-        problems.extend(seq_problems("声明顺序", [wire_by_name.get(item, f"<未知 {item}>") for item in parsed["order"]], want_names))  # type: ignore[union-attr]
+        problems.extend(
+            seq_problems(
+                "声明顺序",
+                [wire_by_name.get(item, f"<未知 {item}>") for item in parsed["order"]],  # type: ignore[union-attr]
+                want_names,
+            )
+        )
         enum_name_by_wire = {wire: name for name, wire in wire_by_name.items()}
         for error in expected.errors:
             enum_name = enum_name_by_wire.get(error.name)
@@ -989,7 +1056,7 @@ def check_v2_guard(root: Path, expected: Expected, artifacts: Artifacts) -> Chec
     if current is None:
         return Check("v2_field_guard", False, f"schema_rev={expected.schema_rev!r} 不是数字，无法判定 v2 字段是否偷跑")
     texts = {"protocol/schema/protocol.toml": read_text(root / "protocol/schema/protocol.toml")}
-    for label, path in (
+    for _label, path in (
         ("cpp_codec", artifacts.cpp_codec),
         ("cpp_protocol", artifacts.cpp_protocol),
         ("go_messages", artifacts.go_messages),
@@ -1188,7 +1255,11 @@ def check_input_norm(root: Path, protocol_override: dict | None = None) -> Check
             problems.append(f"{name} 的 doc 未标 DEPRECATED")
         if spec.get("required"):
             problems.append(f"{name} 已废弃，不得 required=true")
-    return verdict("input_norm_fields", problems, "x_norm/y_norm 为唯一写入坐标（MouseMove 必填），x/y 仅解码兼容（DEPRECATED）")
+    return verdict(
+        "input_norm_fields",
+        problems,
+        "x_norm/y_norm 为唯一写入坐标（MouseMove 必填），x/y 仅解码兼容（DEPRECATED）",
+    )
 
 
 def check_deprecated_not_written(root: Path, extra_json: Path | None = None) -> Check:
@@ -1442,7 +1513,11 @@ def check_manifest(root: Path, manifest_path: Path, expected_rev: str, header: s
 
     bad_header = [path.relative_to(root).as_posix() for path in generated_files(root) if not header_ok(path, header)]
     checks.append(
-        Check("generated_header", not bad_header, "全部含 Code generated 头" if not bad_header else f"缺头={bad_header}")
+        Check(
+            "generated_header",
+            not bad_header,
+            "全部含 Code generated 头" if not bad_header else f"缺头={bad_header}",
+        )
     )
     return checks
 
@@ -1581,7 +1656,10 @@ def _case_manifest_roundtrip(root: Path, expected: Expected, rules: dict) -> tup
         position = first_diff(bytes(tampered), original)
 
         # 3) 去掉头部标记：generated_header 必须 FAIL
-        no_header = original.replace(b"Code generated by protocol/codegen; DO NOT EDIT.", b"Code generated by hand; DO NOT EDIT.")
+        no_header = original.replace(
+            b"Code generated by protocol/codegen; DO NOT EDIT.",
+            b"Code generated by hand; DO NOT EDIT.",
+        )
         target.write_bytes(no_header)
         write_manifest({relative: sha256_bytes(no_header)})
         headerless = run()

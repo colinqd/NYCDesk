@@ -25,3 +25,54 @@ indent_style = tab
 
 [*.{sh}]
 indent_size = 2
+
+# NYCDesk Kotlin 风格门禁（ktlint 1.4.1，COL-237）
+#
+# ktlint 1.x 已移除 CLI 的 --disabled_rules，等价机制就是这里的
+# `ktlint_standard_<rule> = disabled`：历史豁免必须逐条列名，不允许整族关闭。
+# 下列 42 条是接入门禁前的存量违规（7633 条），按「每条至少 1 个违规」筛出；
+# 其余 standard 规则保持默认开启，当前全仓 0 违规 —— 新代码违反任何一条都会红。
+# 收紧方向：修掉某条规则的存量后，把对应行删掉，不在本清单里加新条目。
+[*.{kt,kts}]
+ktlint_standard_function-signature = disabled
+ktlint_standard_multiline-expression-wrapping = disabled
+ktlint_standard_argument-list-wrapping = disabled
+ktlint_standard_class-signature = disabled
+ktlint_standard_no-empty-first-line-in-class-body = disabled
+ktlint_standard_chain-method-continuation = disabled
+ktlint_standard_wrapping = disabled
+ktlint_standard_statement-wrapping = disabled
+ktlint_standard_comment-spacing = disabled
+ktlint_standard_no-multi-spaces = disabled
+ktlint_standard_blank-line-before-declaration = disabled
+ktlint_standard_try-catch-finally-spacing = disabled
+ktlint_standard_condition-wrapping = disabled
+ktlint_standard_indent = disabled
+ktlint_standard_spacing-between-declarations-with-comments = disabled
+ktlint_standard_if-else-wrapping = disabled
+ktlint_standard_multiline-if-else = disabled
+ktlint_standard_no-consecutive-comments = disabled
+ktlint_standard_trailing-comma-on-call-site = disabled
+ktlint_standard_spacing-between-declarations-with-annotations = disabled
+ktlint_standard_import-ordering = disabled
+ktlint_standard_no-unused-imports = disabled
+ktlint_standard_string-template-indent = disabled
+ktlint_standard_no-wildcard-imports = disabled
+ktlint_standard_max-line-length = disabled
+ktlint_standard_no-blank-line-before-rbrace = disabled
+ktlint_standard_function-literal = disabled
+ktlint_standard_no-consecutive-blank-lines = disabled
+ktlint_standard_string-template = disabled
+ktlint_standard_parameter-list-wrapping = disabled
+ktlint_standard_property-naming = disabled
+ktlint_standard_binary-expression-wrapping = disabled
+ktlint_standard_no-unit-return = disabled
+ktlint_standard_trailing-comma-on-declaration-site = disabled
+ktlint_standard_filename = disabled
+ktlint_standard_function-expression-body = disabled
+ktlint_standard_final-newline = disabled
+ktlint_standard_function-return-type-spacing = disabled
+ktlint_standard_multiline-loop = disabled
+ktlint_standard_no-empty-first-line-in-method-block = disabled
+ktlint_standard_parameter-list-spacing = disabled
+ktlint_standard_property-wrapping = disabled

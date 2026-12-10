@@ -123,7 +123,9 @@ def collect(root: Path, rules: dict) -> dict:
         "platform_loc": platform_loc,
         "tool_loc": sum(stat.loc for stat in tools),
         "reuse_ratio": reuse,
-        "reuse_status": "n/a" if reuse is None else ("pass" if reuse >= float(config.get("reuse_min", 0.6)) else "fail"),
+        "reuse_status": (
+            "n/a" if reuse is None else ("pass" if reuse >= float(config.get("reuse_min", 0.6)) else "fail")
+        ),
         "reuse_reason": reuse_reason,
         "reuse_min": float(config.get("reuse_min", 0.6)),
         "platform_loc_max": int(config.get("platform_loc_max", config.get("platform_loc_max", 15000))),
@@ -212,7 +214,8 @@ def render_markdown(metrics: dict) -> str:
             "> 为什么不给一个百分比：平台层 LOC = 0 时分母为零，任何比值都恒等于 100%，",
             "> 把 100% 打印成 PASS 就是用退化数字冒充达标（Stage A 报告里的 1.0 就是这个问题，QA 已列为 P3 缺陷）。",
             "> 现在的写法是 `n/a` + 原因，并且挪出 PASS/FAIL 判定；`shared_loc` 绝对值仍被完整记录，可做趋势基线：",
-            f"> 本阶段共享代码 **{metrics['shared_loc']}** 行（`native/common` 手写 C++ + Dart 共享层 + Go 信令核心 + 三语言生成物）。",
+            f"> 本阶段共享代码 **{metrics['shared_loc']}** 行（`native/common` 手写 C++ + Dart 共享层 + "
+            f"Go 信令核心 + 三语言生成物）。",
             "> 等 P1 平台层（win_media/linux_media/android）真正落地、platform_loc > 0 之后，这门禁恢复判定能力。",
             "",
         ]
@@ -288,9 +291,11 @@ def render_markdown(metrics: dict) -> str:
         "|---|---|---|---|",
         f"| 复用率 | {reuse_pct_text} | ≥ {metrics['reuse_min'] * 100:.0f}% | "
         + ("n/a（平台层为空，不判定）" if reuse_ok is None else f"{'PASS' if reuse_ok else 'FAIL'}") + " |",
-        f"| 重复率（门禁口径） | {metrics['dup_ratio'] * 100:.2f}% | ≤ {metrics['dup_max'] * 100:.0f}% | {'PASS' if dup_ok else 'FAIL'} |",
+        f"| 重复率（门禁口径） | {metrics['dup_ratio'] * 100:.2f}% | "
+        f"≤ {metrics['dup_max'] * 100:.0f}% | {'PASS' if dup_ok else 'FAIL'} |",
         f"| 重复率（含 Python 工具链，诊断） | {metrics['dup_ratio_tooling'] * 100:.2f}% | — | 观测项 |",
-        f"| 平台目录 LOC | {metrics['platform_loc']} | ≤ {metrics['platform_loc_limit']} | {'PASS' if platform_ok else 'FAIL'} |",
+        f"| 平台目录 LOC | {metrics['platform_loc']} | "
+        f"≤ {metrics['platform_loc_limit']} | {'PASS' if platform_ok else 'FAIL'} |",
         "",
         "## 5. QA 缺陷修复（F1–F11）对本报告指标的影响",
         "",
@@ -310,7 +315,8 @@ def render_markdown(metrics: dict) -> str:
         "共享代码量中含该文件 |",
         "| 新增 `tests/native/protocol_header_test.cpp`（F10） | — | 8 个用例覆盖媒体头字节序/越界/非对齐/布局 | "
         "不影响本报告的代码规模指标（测试不计入共享 LOC） |",
-        f"| 协议元数据：`lookup_reply.device` 标 `required = true`（生成器暂不消费） | 无 | 元数据已立、校验未自动生效 | "
+        "| 协议元数据：`lookup_reply.device` 标 `required = true`（生成器暂不消费） | 无 | "
+        "元数据已立、校验未自动生效 | "
         "不影响生成物结构与门禁项（`checks=18` 不变）；e2e 兜底 |",
         "| 平台层 LOC（未变） | 0 | 0 | 复用率仍然 `n/a`（分母为零，不判定） |",
         "| 重复率（收尾轮） | 2.87%（新增 ws 客户端与真进程用例后） | "

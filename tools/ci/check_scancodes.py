@@ -226,7 +226,14 @@ def check_scancode_tables(root: Path, overrides: dict[Path, str] | None = None) 
     """三端（Dart / Kotlin / C++ VK + Linux evdev）扫描码表与共用 fixture 逐项比对。"""
     name = "scancode_tables"
     overrides = overrides or {}
-    required = (SCANCODE_FIXTURE, DART_SCANCODE_MAP, DART_EXT_BIT_SITE, KOTLIN_SCANCODES, CPP_VK_KEYMAP, CPP_EVDEV_KEYMAP)
+    required = (
+        SCANCODE_FIXTURE,
+        DART_SCANCODE_MAP,
+        DART_EXT_BIT_SITE,
+        KOTLIN_SCANCODES,
+        CPP_VK_KEYMAP,
+        CPP_EVDEV_KEYMAP,
+    )
     missing = [path.as_posix() for path in required if not (root / path).is_file() and (root / path) not in overrides]
     if missing:
         return Check(name, False, f"缺少输入文件 {missing}")
@@ -266,7 +273,10 @@ def check_scancode_tables(root: Path, overrides: dict[Path, str] | None = None) 
                 if actual is None:
                     problems.append(f"{key}: {end} 表里没有 {ident}")
                 elif actual != expected:
-                    problems.append(f"{key}: {end} 的 {ident} = {scancode_text(actual)}，期望 {scancode_text(expected)}")
+                    problems.append(
+                        f"{key}: {end} 的 {ident} = {scancode_text(actual)}，"
+                        f"期望 {scancode_text(expected)}"
+                    )
         for const in entry.get("kotlin_consts", ()):
             claimed["kotlin_const"].add(const)
             actual = kotlin_consts.get(const)
@@ -309,7 +319,10 @@ def check_scancode_tables(root: Path, overrides: dict[Path, str] | None = None) 
     elif "ProtocolConstants.scancodeExtendedBit" not in dart_site:
         problems.append("shared_modifier_state.dart 的 scancodeExtendedBit 来源不明（既非生成常量也非字面量）")
     if kotlin_consts.get("EXTENDED") != extended_bit:
-        problems.append(f"Kotlin EXTENDED = {kotlin_consts.get('EXTENDED')}，与 fixture extended_bit={extended_bit} 不一致")
+        problems.append(
+            f"Kotlin EXTENDED = {kotlin_consts.get('EXTENDED')}，"
+            f"与 fixture extended_bit={extended_bit} 不一致"
+        )
     for relative in (CPP_VK_KEYMAP, CPP_EVDEV_KEYMAP):
         # 只看代码行：注释里写「bit 0x0100」是在解释规则，不是手写常量。
         code = "\n".join(line.split("//", 1)[0] for line in read(relative).splitlines())
