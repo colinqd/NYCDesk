@@ -32,6 +32,14 @@ constexpr std::size_t kPunchHeaderBytes = 16;
 constexpr std::size_t kTokenHistory = 64;
 constexpr std::uint32_t kMaxDatagramsPerStep = 32;
 
+// 一个候选地址的**双向证据**（见头文件「双向成立」那一段）：两个计数按地址分开记，
+// 不是一个全局布尔 —— 全局布尔会把"探测来自 A、ack 来自 B"拼成一次假成功。
+struct Hop {
+  UdpAddress addr;
+  std::uint32_t probes_received{0};
+  std::uint32_t acks_received{0};
+};
+
 class PuncherImpl final : public UdpPuncher {
  public:
   PuncherImpl(std::unique_ptr<UdpSocket> socket, PunchPeer peer, std::uint64_t ticket,
@@ -40,10 +48,10 @@ class PuncherImpl final : public UdpPuncher {
     buffer_.resize(1500);
     deadline_ms_ = NowMs() + config_.timeout_ms;
     if (peer_.observed.valid()) {
-      targets_.push_back(peer_.observed);
+      hops_.push_back(Hop{peer_.observed});
     }
     if (peer_.local.valid() && peer_.local != peer_.observed) {
-      targets_.push_back(peer_.local);
+      hops_.push_back(Hop{peer_.local});
     }
     // 判死优先于任何发包：两端都是端口相关型 NAT 时，对端看到的端口与它发包用的映射
     // 必然不同，打洞概率为零 —— 再打 3 秒只会把回退推后 3 秒。
@@ -52,7 +60,7 @@ class PuncherImpl final : public UdpPuncher {
       Fail(PunchFailure::kSymmetricToSymmetric);
     } else if (!peer_.supports) {
       Fail(PunchFailure::kPeerUnsupported);
-    } else if (targets_.empty()) {
+    } else if (hops_.empty()) {
       Fail(PunchFailure::kNoPeerAddress);
     }
   }
@@ -82,9 +90,10 @@ class PuncherImpl final : public UdpPuncher {
     if (last_probe_ms_ == 0 || now - last_probe_ms_ >= config_.probe_interval_ms) {
       SendProbes(now);
     }
-    // 双向成立：我们收到过对端的探测（它进得来），对端的 ack 也回来过（我们出得去）。
-    if (got_probe_ && got_ack_) {
-      punched_peer_ = last_probe_source_.valid() ? last_probe_source_ : peer_.observed;
+    // 双向成立：**同一个地址**发过探测给我们，我们也收到过它至少 kAcksForPunched 条 ack。
+    // 只用这个地址：它就是接下来整段字节的目的地，没回过我们的地址不许交出去。
+    if (const Hop* usable = UsableHop()) {
+      punched_peer_ = usable->addr;
       state_ = PunchState::kPunched;
     }
     return state_;
@@ -108,7 +117,14 @@ class PuncherImpl final : public UdpPuncher {
 
   PunchStats stats() const override { return stats_; }
 
-  std::vector<UdpAddress> targets() const override { return targets_; }
+  std::vector<UdpAddress> targets() const override {
+    std::vector<UdpAddress> out;
+    out.reserve(hops_.size());
+    for (const Hop& hop : hops_) {
+      out.push_back(hop.addr);
+    }
+    return out;
+  }
 
   std::unique_ptr<UdpStreamSocket> TakeStream(const UdpStreamConfig& config) override {
     if (state_ != PunchState::kPunched || socket_ == nullptr) {
@@ -124,14 +140,33 @@ class PuncherImpl final : public UdpPuncher {
  private:
   std::uint32_t NowMs() const { return static_cast<std::uint32_t>(clock_.NowUs() / 1000u); }
 
+  Hop* FindHop(const UdpAddress& addr) {
+    for (Hop& hop : hops_) {
+      if (hop.addr == addr) {
+        return &hop;
+      }
+    }
+    return nullptr;
+  }
+
+  // 第一个"两向都成立"的地址；没有就返回 nullptr（继续打，别拿半条证据就宣布成功）。
+  const Hop* UsableHop() const {
+    for (const Hop& hop : hops_) {
+      if (hop.probes_received > 0 && hop.acks_received >= kAcksForPunched) {
+        return &hop;
+      }
+    }
+    return nullptr;
+  }
+
   void SendProbes(std::uint32_t now) {
     last_probe_ms_ = now == 0 ? 1 : now;  // 0 是"还没发过"的哨兵，撞上就挪一毫秒
     token_ = static_cast<std::uint16_t>(rounds_ + 1);
     const std::size_t slot = token_ % kTokenHistory;
     token_sent_ms_[slot] = last_probe_ms_;
     token_valid_[slot] = true;
-    for (const UdpAddress& target : targets_) {
-      SendPunchDatagram(target, kKindProbe, token_);
+    for (const Hop& hop : hops_) {
+      SendPunchDatagram(hop.addr, kKindProbe, token_);
       ++stats_.probes_sent;
     }
     ++rounds_;
@@ -165,14 +200,14 @@ class PuncherImpl final : public UdpPuncher {
     const std::uint8_t kind = buffer_[5];
     if (kind == kKindProbe) {
       ++stats_.probes_received;
-      got_probe_ = true;
-      last_probe_source_ = from;
       // 来自意料之外的地址（对端是对称型 NAT）：把它加进目标 —— 这条路径已经由对端
       // 主动建立，是唯一能回得去的路。不加的后果是"我们收到了探测却永远回不去"。
-      if (from.valid() && std::find(targets_.begin(), targets_.end(), from) == targets_.end() &&
-          targets_.size() < config_.max_targets) {
-        targets_.push_back(from);
+      if (from.valid() && FindHop(from) == nullptr && hops_.size() < config_.max_targets) {
+        hops_.push_back(Hop{from});
         ++stats_.peer_reflexive_targets;
+      }
+      if (Hop* hop = FindHop(from)) {
+        ++hop->probes_received;
       }
       // ack 回带 probe 的 token：对端据此得到一条真实 RTT 样本（见 NoteRttSample）。
       SendPunchDatagram(from, kKindAck, wire::ReadU16(buffer_.data() + 6));
@@ -183,8 +218,8 @@ class PuncherImpl final : public UdpPuncher {
       ++stats_.acks_received;
       NoteRttSample(wire::ReadU16(buffer_.data() + 6), now);
       // ack 也必须来自我们对得上的地址，否则"打向某个空闲端口得到 ICMP/杂包"会被当成成功。
-      if (std::find(targets_.begin(), targets_.end(), from) != targets_.end()) {
-        got_ack_ = true;
+      if (Hop* hop = FindHop(from)) {
+        ++hop->acks_received;
       }
     }
   }
@@ -217,7 +252,7 @@ class PuncherImpl final : public UdpPuncher {
     std::snprintf(text, sizeof(text),
                   "打洞超时 %ums：%u 轮探测、目标 %zu 个、收到 %u 个探测 / %u 个 ack —— "
                   "两侧之外的路径被 NAT 过滤掉了",
-                  config_.timeout_ms, rounds_, targets_.size(), stats_.probes_received,
+                  config_.timeout_ms, rounds_, hops_.size(), stats_.probes_received,
                   stats_.acks_received);
     failure_reason_ = text;
   }
@@ -228,15 +263,12 @@ class PuncherImpl final : public UdpPuncher {
   PunchConfig config_;
   Clock& clock_;
   std::vector<std::uint8_t> buffer_;
-  std::vector<UdpAddress> targets_;
+  std::vector<Hop> hops_;
 
   PunchState state_{PunchState::kProbing};
   PunchFailure failure_{PunchFailure::kNone};
   std::string failure_reason_;
   UdpAddress punched_peer_;
-  UdpAddress last_probe_source_;
-  bool got_probe_{false};
-  bool got_ack_{false};
   std::uint32_t deadline_ms_{0};
   std::uint32_t last_probe_ms_{0};
   std::uint32_t rounds_{0};
