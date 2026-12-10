@@ -110,4 +110,62 @@ class CursorMsgTest {
         val bad = mapOf("shape_id" to 1L, "width" to 1, "height" to 1, "pixels" to "!!!")
         assertNull(CursorMsg.parseShape(bad))
     }
+
+    @Test
+    fun `BGRA 转 ARGB 的通道序`() {
+        // 一个像素、四个字节：B G R A = 1 2 3 4 → ARGB = 0x04030201。
+        // 通道序反了的表现是「指针颜色不对」，小尺寸位图上肉眼几乎看不出来，所以钉在这里。
+        val one = CursorMsg.Shape(5L, 1, 1, 0, 0, byteArrayOf(1, 2, 3, 4))
+        val argb = one.argbPixels()
+        assertNotNull(argb)
+        assertEquals(0x04030201, argb!![0])
+        // 长度不符：不给半条像素去画（调用方拿到 null 就这一帧不画）。
+        assertNull(CursorMsg.Shape(5L, 2, 2, 0, 0, ByteArray(12)).argbPixels())
+    }
+
+    private fun fallbackWire(
+        baked: Boolean = true,
+        reason: String = "IdleTimeout",
+        lastSeq: Long = 9L,
+        timestampUs: Long = 1234567L,
+    ): Map<*, *> = mapOf(
+        "baked" to baked,
+        "reason" to reason,
+        "last_seq" to lastSeq,
+        "timestamp_us" to timestampUs,
+    )
+
+    @Test
+    fun `fallback 与 bye、cursor、请求互不吃错`() {
+        val fallback = fallbackWire()
+        assertTrue(CursorMsg.isFallback(fallback))
+        assertFalse(CursorMsg.isCursor(fallback))
+        assertFalse(CursorMsg.isShape(fallback))
+        assertFalse(CursorMsg.isShapeRequest(fallback))
+
+        // bye 也带 reason（而且键集合小），绝不能读成回退。
+        val bye = mapOf("code" to "NORMAL", "reason" to "user")
+        assertFalse(CursorMsg.isFallback(bye))
+        // keyframe_request 也带 reason。
+        assertFalse(CursorMsg.isFallback(mapOf("reason" to "Nack", "frame_id" to 3L)))
+        // cursor 带 seq/pts_us，没有 baked/reason。
+        assertFalse(CursorMsg.isFallback(cursorWire()))
+        // 缺 timestamp_us 的半条：不认（宁可当未知消息，也不要拿半条状态去切开关）。
+        assertFalse(CursorMsg.isFallback(fallbackWire().minus("timestamp_us")))
+    }
+
+    @Test
+    fun `fallback 解码 baked 与 reason`() {
+        val parsed = CursorMsg.parseFallback(
+            Json.parse(Json.stringify(fallbackWire(baked = false, reason = "SendFailed"))) as Map<*, *>,
+        )
+        assertNotNull(parsed)
+        // 只解主控端真正要用的两件事：画不画本地光标（baked）与水位（last_seq）。
+        // timestamp_us 在 Android 侧不参与判据（对齐用的是视频帧 pts），刻意不解析。
+        assertEquals(false, parsed!!.first)
+        assertEquals("SendFailed", parsed.second)
+        assertEquals(9L, parsed.third)
+        // reason 缺失 = 坏包（reason 是 required）。
+        assertNull(CursorMsg.parseFallback(mapOf("baked" to true, "timestamp_us" to 1L)))
+    }
 }

@@ -37,7 +37,10 @@ class CursorOverlayView(context: Context) : View(context) {
         placement = next
         if (next != null && next.shape.shapeId != bitmapShapeId) {
             bitmapShapeId = next.shape.shapeId
-            bitmap = toBitmap(next)
+            // 换算在 CursorMsg.Shape 里（共享层，JVM 单测钉通道序）；这里只留 Canvas 需要的位图。
+            bitmap = next.shape.argbPixels()?.let {
+                Bitmap.createBitmap(it, next.shape.width, next.shape.height, Bitmap.Config.ARGB_8888)
+            }
         }
         invalidate()
     }
@@ -48,21 +51,5 @@ class CursorOverlayView(context: Context) : View(context) {
         // 热点已经在上游扣掉（placement.left/top 是位图左上角），这里只按目标矩形铺。
         val target = RectF(current.left, current.top, current.left + current.width, current.top + current.height)
         canvas.drawBitmap(image, null, target, paint)
-    }
-
-    /** BGRA（行优先，width*height*4）→ ARGB_8888 位图一次，之后按 shape_id 复用。 */
-    private fun toBitmap(placement: CursorChannel.Placement): Bitmap? {
-        val shape = placement.shape
-        if (!shape.isValid()) return null
-        val pixels = IntArray(shape.width * shape.height)
-        for (index in pixels.indices) {
-            val base = index * 4
-            val b = shape.pixels[base].toInt() and 0xFF
-            val g = shape.pixels[base + 1].toInt() and 0xFF
-            val r = shape.pixels[base + 2].toInt() and 0xFF
-            val a = shape.pixels[base + 3].toInt() and 0xFF
-            pixels[index] = (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        return Bitmap.createBitmap(pixels, shape.width, shape.height, Bitmap.Config.ARGB_8888)
     }
 }

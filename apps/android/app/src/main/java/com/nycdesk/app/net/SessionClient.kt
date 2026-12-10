@@ -453,6 +453,10 @@ class SessionClient(
     @Volatile
     var onCursorShape: ((CursorMsg.Shape) -> Unit)? = null
 
+    /** 运行期回退（schema_rev 27）：被控端把指针切回烘焙 / 或明确说"本地画"。读线程。 */
+    @Volatile
+    var onCursorFallback: ((baked: Boolean, reason: String, lastSeq: Long) -> Unit)? = null
+
     /**
      * 被控端的 `session.start`（host → client）：这里只消费 `cursor_baked`。
      *
@@ -567,13 +571,23 @@ class SessionClient(
      */
     private fun consumeCursorIfAny(text: String): Boolean {
         if (!text.startsWith("{")) return false
-        if (!text.contains("\"pts_us\"") && !text.contains("\"pixels\"")) {
-            return false  // 快筛：绝大多数控制消息（输入回显等）走这一行就出去
+        // 快筛：光标三条都带 pts_us / pixels / baked 之一，其余控制消息（输入回显等）在这里就出去。
+        if (!text.contains("\"pts_us\"") && !text.contains("\"pixels\"") &&
+            !text.contains("\"baked\"")
+        ) {
+            return false
         }
         val body = try {
             Json.parse(text) as? Map<*, *> ?: return false
         } catch (_: RuntimeException) {
             return false
+        }
+        // 必须在 cursor 之前判：fallback 带 baked+reason，cursor 只带 seq/pts_us。
+        if (CursorMsg.isFallback(body)) {
+            CursorMsg.parseFallback(body)?.let { (baked, reason, seq) ->
+                onCursorFallback?.invoke(baked, reason, seq)
+            }
+            return true
         }
         if (CursorMsg.isShape(body)) {
             val shape = CursorMsg.parseShape(body) ?: return true  // 坏包：认领并丢掉，不冒充其它消息

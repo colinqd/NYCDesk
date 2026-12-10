@@ -3257,7 +3257,9 @@ Status RunHost(const HostConfig& config) {
       }
     }
     cursor_channel_active = true;
-    cursor_channel.Activate();
+    // 用 Reactivate：回退之后被控端已经重新烘焙过指针，客户端的 last_sent/几何都作废，
+    // 第一条状态必须真的上线（否则用户要继续等一次指针移动才看得见指针）。
+    cursor_channel.Reactivate();
     // 让主控端知道烘焙已经关掉：cursor_baked 只出现在 session.start 上（rev 7 的字段，
     // 语义在这里变成「这个后端会不会把指针画进帧」）。单屏主机也要发这一条 —— 主控端
     // 靠它才敢画本地合成光标，靠屏表判断该不该发会让单屏用户永远看不到指针。
@@ -4580,6 +4582,46 @@ Status RunHost(const HostConfig& config) {
       geometry.video_pts_us = cursor_last_pts_us;
       cursor_channel.OnGeometry(geometry);
       cursor_channel.Poll(*config.cursor_source);
+      // 运行期回退（schema_rev 27，COL-228）：3 秒没有 cursor 上线（心跳也没发出去）或
+      // 这一轮出现过发送失败 → 切回烘焙，并显式告诉主控端"指针现在在哪"。
+      //
+      // 为什么必须发消息而不是让主控端自己超时：只有被控端知道**烘焙有没有真的切回来**
+      // （WGC 拿不到 IGraphicsCaptureSession2 时切不回来）。报 baked=true 而实际没烘焙，
+      // 用户就一个指针都没有；报 baked=false 却烘焙了，就是两个指针 —— 两种都违反 §3.7。
+      if (cursor_channel_active) {
+        const std::optional<protocol::CursorFallbackReason> reason =
+            cursor_channel.NeedsFallback(clock.NowUs());
+        if (reason.has_value()) {
+          protocol::CursorFallback fallback{};
+          // 能不能把指针交回给视频，取决于**采集后端在不在**：没有采集（激励图 / 纯回显）
+          // 时没有任何东西会把指针画进帧里，这时只能如实报 baked=false，让主控端继续画
+          // 本地光标。报 true 的后果是"回退之后一个指针都没有"，比回退本身更糟。
+          bool baked = false;
+          if (capture != nullptr) {
+            const Status back = capture->SetCursorBaking(true);
+            if (!IsOk(back)) {
+              std::fprintf(stderr,
+                           "host: 回退时重新烘焙失败（%s），主控端继续画本地光标\n",
+                           StatusName(back));
+            }
+            baked = capture->cursor_baked();
+          }
+          fallback.baked = baked;
+          fallback.reason = *reason;
+          fallback.last_seq = cursor_channel.stats().last_seq;
+          fallback.timestamp_us = clock.NowUs();
+          const Status told = session.SendCursorFallback(fallback);
+          std::printf("cursor_fallback reason=%s baked=%d last_seq=%u sent=%d\n",
+                      std::string(protocol::CursorFallbackReasonName(*reason)).c_str(),
+                      baked ? 1 : 0, static_cast<unsigned>(fallback.last_seq),
+                      IsOk(told) ? 1 : 0);
+          std::fflush(stdout);
+          // 通道置回未激活：客户端重发协商信号（cursor_shape_request{0}）就重新激活。
+          // 一次回退不许把通道锁死（§3.7 第 2 条的恢复要求）。
+          cursor_channel_active = false;
+        }
+      }
+      // 每秒一行的读数：与有没有发生回退无关，验收按它读每秒条数。
       const std::uint64_t cursor_now_ms = clock.NowUs() / 1000ull;
       if (cursor_now_ms - cursor_report_ms >= 1000ull) {
         cursor_report_ms = cursor_now_ms;

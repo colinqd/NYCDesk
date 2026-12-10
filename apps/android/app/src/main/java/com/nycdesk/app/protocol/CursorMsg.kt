@@ -41,6 +41,27 @@ object CursorMsg {
         fun isValid(): Boolean =
             width > 0 && height > 0 && pixels.size.toLong() == width.toLong() * height * 4L &&
                 shapeId != 0L
+
+        /**
+         * BGRA（行优先，width*height*4）→ ARGB 像素，长度不符时给 `null`。
+         *
+         * 为什么在共享层而不是绘制层：这是**字节布局**的换算（协议那一侧定下来的格式），
+         * 不是 Canvas 调用。放在这里才能用 JVM 单测钉住通道序（BGR 与 RGB 反了的表现是
+         * 指针颜色不对，肉眼在小尺寸位图上几乎看不出来）。
+         */
+        fun argbPixels(): IntArray? {
+            if (!isValid()) return null
+            val out = IntArray(width * height)
+            for (index in out.indices) {
+                val base = index * 4
+                val b = pixels[base].toInt() and 0xFF
+                val g = pixels[base + 1].toInt() and 0xFF
+                val r = pixels[base + 2].toInt() and 0xFF
+                val a = pixels[base + 3].toInt() and 0xFF
+                out[index] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            return out
+        }
     }
 
     /**
@@ -54,6 +75,21 @@ object CursorMsg {
     /** `IsCursorShapeJson`：有 `pixels` + `shape_id`。 */
     fun isShape(body: Map<*, *>): Boolean =
         body["pixels"] != null && body["shape_id"] != null
+
+    /**
+     * 判据与 native 侧 `IsCursorFallbackJson` 逐条对应：`baked` + `reason` + `timestamp_us`
+     * 三把键同时在场，且没有 bye 的 `code`。**不能只看 reason** —— bye 与
+     * keyframe_request 都带它。
+     */
+    fun isFallback(body: Map<*, *>): Boolean =
+        body["code"] == null && body["baked"] != null && body["reason"] != null &&
+            body["timestamp_us"] != null
+
+    /** 解码 `session.cursor_fallback`：`(baked, reason, lastSeq)`；缺 reason = 坏包。 */
+    fun parseFallback(body: Map<*, *>): Triple<Boolean, String, Long>? {
+        val reason = body["reason"] as? String ?: return null
+        return Triple(body["baked"] == true, reason, (body["last_seq"] as? Number)?.toLong() ?: 0L)
+    }
 
     /** `IsCursorShapeRequestJson`：键集合只有 `shape_id`（被控端收到时用它判"要形状"）。 */
     fun isShapeRequest(body: Map<*, *>): Boolean =

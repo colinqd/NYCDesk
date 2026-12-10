@@ -230,6 +230,9 @@ class PeerSession {
   using CursorHandler = std::function<void(const protocol::Cursor&)>;
   using CursorShapeHandler = std::function<void(const protocol::CursorShape&)>;
   using CursorShapeRequestHandler = std::function<void(const protocol::CursorShapeRequest&)>;
+  // 运行期回退（schema_rev 27，COL-228）：被控端说"我又把指针烘回视频了"。主控端据此
+  // 收起本地合成光标 —— 两个方向共用一个处理器，因为客户端只需要知道"现在画不画"。
+  using CursorFallbackHandler = std::function<void(const protocol::CursorFallback&)>;
 
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
 
@@ -299,6 +302,7 @@ class PeerSession {
   Status SendCursor(const protocol::Cursor& cursor);
   Status SendCursorShape(const protocol::CursorShape& shape);
   Status SendCursorShapeRequest(const protocol::CursorShapeRequest& request);
+  Status SendCursorFallback(const protocol::CursorFallback& fallback);
 
   // 发一条 session.viewport（id=32，schema_rev 22）：主控端在**手势结束**时上报可视区。
   // 会话层不节流、不去重 —— 那是主控端的策略（拖动中不发、300ms 防抖），放进这里会
@@ -350,6 +354,8 @@ class PeerSession {
   std::uint64_t cursor_shape_requests_received() const noexcept {
     return cursor_shape_requests_received_;
   }
+  std::uint64_t cursor_fallbacks_sent() const noexcept { return cursor_fallbacks_sent_; }
+  std::uint64_t cursor_fallbacks_received() const noexcept { return cursor_fallbacks_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   // 收到的 session.error 条数（含致命）。与 errors_sent() 成对：只记一个方向时，
   // 「对面在报错」与「我们在报错」在日志里长得一样。
@@ -406,6 +412,9 @@ class PeerSession {
   }
   void SetCursorShapeRequestHandler(CursorShapeRequestHandler handler) {
     cursor_shape_request_handler_ = std::move(handler);
+  }
+  void SetCursorFallbackHandler(CursorFallbackHandler handler) {
+    cursor_fallback_handler_ = std::move(handler);
   }
   void SetCameraListHandler(CameraListHandler handler) { camera_list_handler_ = std::move(handler); }
   void SetCameraStateHandler(CameraStateHandler handler) {
@@ -489,6 +498,7 @@ class PeerSession {
   CursorHandler cursor_handler_;
   CursorShapeHandler cursor_shape_handler_;
   CursorShapeRequestHandler cursor_shape_request_handler_;
+  CursorFallbackHandler cursor_fallback_handler_;
   ReleaseHandler release_handler_;
   ErrorHandler error_handler_;
   LockScreenHandler lock_screen_handler_;
@@ -558,6 +568,8 @@ class PeerSession {
   std::uint64_t cursor_shapes_received_{0};
   std::uint64_t cursor_shape_requests_sent_{0};
   std::uint64_t cursor_shape_requests_received_{0};
+  std::uint64_t cursor_fallbacks_sent_{0};
+  std::uint64_t cursor_fallbacks_received_{0};
   std::uint64_t errors_sent_{0};
   std::uint64_t errors_received_{0};
 };

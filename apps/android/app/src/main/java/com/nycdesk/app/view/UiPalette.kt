@@ -18,14 +18,8 @@ object UiPalette {
 
     // ---------------- 底与面 ----------------
 
-    /** 画面底色（stage 背景，黑边就落在这上面）。 */
-    const val SCRIM_ARGB: Int = 0xFF010409.toInt()
-
     /** 面板 / 底栏底色：94% 不透明 —— 远端画面透得出来，字还读得清。 */
     const val SURFACE_ARGB: Int = 0xF0161B22.toInt()
-
-    /** 实色面（承载边界判据的块：抽屉表头、危险按钮底）。 */
-    const val SURFACE_SOLID_ARGB: Int = 0xFF161B22.toInt()
 
     /** 输入框 / 凹槽底：比面板再深一档，靠明度差区分「能打字的地方」与「只是显示的地方」。 */
     const val SINK_ARGB: Int = 0xFF0D1117.toInt()

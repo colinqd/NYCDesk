@@ -301,6 +301,24 @@ Status PeerSession::SendCursorShapeRequest(const protocol::CursorShapeRequest& r
   return Status::Ok;
 }
 
+// 运行期回退（schema_rev 27，COL-228）：被控端把光标切回烘焙时发一条。为什么不做成
+// session.start 的复用：START 带屏表/SRP 证明等一堆字段，用它表达"我改主意了"会让
+// 客户端以为换了一条会话（TOFU/能力缓存都可能按 session_id 存），而这条只描述一个开关。
+Status PeerSession::SendCursorFallback(const protocol::CursorFallback& fallback) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCursorFallback(fallback);
+  const Status sent = LogSendFailure(
+      SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "cursor_fallback");
+  if (!IsOk(sent)) {
+    return sent;
+  }
+  ++cursor_fallbacks_sent_;
+  return Status::Ok;
+}
+
 Status PeerSession::SendViewport(const protocol::Viewport& viewport) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -672,6 +690,24 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (viewport_ack_handler_) {
       try {
         viewport_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+
+  // 运行期回退（schema_rev 27，COL-228）必须排在 bye 之前判：两者都带 reason，
+  // 而这条额外要求 baked + timestamp_us（见 IsCursorFallbackJson）。
+  if (protocol::IsCursorFallbackJson(root)) {
+    protocol::CursorFallback fallback{};
+    if (!protocol::DecodeCursorFallback(body, &fallback)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++cursor_fallbacks_received_;
+    if (cursor_fallback_handler_) {
+      try {
+        cursor_fallback_handler_(fallback);
       } catch (...) {
       }
     }
