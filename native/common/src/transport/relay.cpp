@@ -28,7 +28,27 @@ namespace transport {
 namespace {
 
 constexpr std::uint32_t kPreludePollMs = 250;
-constexpr int kPreludeMaxLines = 4;
+constexpr int kPreludeMaxLines = 8;
+
+// 换事件驱动之前的口径：等 PAIRED 7 秒。留作**没有票据寿命**时的兜底，也让单测能把
+// 新旧两种口径放在同一张票上对比（见 RelayPairBudgetMs）。
+constexpr std::uint32_t kLegacyPairBudgetMs = 7000;
+// 票据过期前留出的余量：过期之后中继一定拒，而这 5 秒是给"配上之后的会话 TLS"的。
+constexpr std::uint64_t kPairWindowMarginMs = 5000;
+
+// 墙钟毫秒，只用于算票据剩余与打日志。判定不读系统时钟（票据的过期是服务器给的绝对值）。
+std::uint64_t WallClockMs() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+std::uint64_t SteadyMs() {
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count());
+}
 
 // 读一行（不含换行符）。带超时语义：Timeout 是"还没到"，IoError 才是断链。
 //
@@ -66,7 +86,37 @@ Status ReadLine(Socket& socket, std::string* pending, std::string* line) {
 
 }  // namespace
 
-Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error_reason) {
+std::int64_t RelayTicketLeftMs(const RelayEndpoint& endpoint) {
+  if (endpoint.expires_at_ms == 0) {
+    return 0;  // 这张票没带过期时刻：不知道，不是"已过期"
+  }
+  const std::uint64_t now = WallClockMs();
+  if (endpoint.expires_at_ms <= now) {
+    return -static_cast<std::int64_t>(now - endpoint.expires_at_ms);
+  }
+  return static_cast<std::int64_t>(endpoint.expires_at_ms - now);
+}
+
+std::uint32_t RelayPairBudgetMs(const RelayEndpoint& endpoint) {
+  if (endpoint.pair_budget_ms != 0) {
+    return endpoint.pair_budget_ms;
+  }
+  if (endpoint.expires_at_ms == 0) {
+    return kLegacyPairBudgetMs;
+  }
+  const std::int64_t left = RelayTicketLeftMs(endpoint);
+  if (left <= 0) {
+    return 0;
+  }
+  const std::uint64_t usable = static_cast<std::uint64_t>(left);
+  if (usable <= kPairWindowMarginMs) {
+    return 0;
+  }
+  return static_cast<std::uint32_t>(usable - kPairWindowMarginMs);
+}
+
+Status DialRelayAuth(const RelayEndpoint& endpoint, Socket** out, std::string* pending,
+                     std::string* error_reason) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -80,7 +130,7 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
   const std::size_t host_length = std::string_view(endpoint.host).size();
   const std::size_t copy_length = host_length < sizeof(target.host) - 1 ? host_length : sizeof(target.host) - 1;
   std::memcpy(target.host, endpoint.host, copy_length);
-  target.host[copy_length] = '\0';
+  target.host[copy_length] = 0;
   target.port = endpoint.port;
 
   const std::uint32_t timeout_ms = endpoint.timeout_ms == 0 ? 5000u : endpoint.timeout_ms;
@@ -103,15 +153,14 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
     return wrote;
   }
 
-  bool paired = false;
+  // 只等 `OK`：`PAIRED` 可能晚几十秒（对端还没来），而等它不该占着这条线程。
+  // 预算按 timeout_ms 换算成轮数：Socket 只暴露相对超时，不在这里读时钟语义等价。
   bool authenticated = false;
-  // 总预算 = 单次轮询超时 × 轮数。用轮数而不是绝对 deadline，是因为 Socket 只暴露
-  // 相对超时；轮数按 timeout_ms 换算，语义等价且不需要在 common 里读时钟。
-  const int max_polls = static_cast<int>(timeout_ms / kPreludePollMs) + 8;
-  std::string pending;
-  for (int polls = 0; polls < max_polls && !paired; ++polls) {
+  const int max_polls = static_cast<int>(timeout_ms / kPreludePollMs) + 1;
+  std::string buffered;
+  for (int polls = 0; polls < max_polls && !authenticated; ++polls) {
     std::string line;
-    const Status read = ReadLine(*socket, &pending, &line);
+    const Status read = ReadLine(*socket, &buffered, &line);
     if (read == Status::Timeout) {
       continue;
     }
@@ -127,7 +176,7 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
         authenticated = true;
         break;
       case RelayReplyKind::Paired:
-        paired = true;
+        // 对端在鉴权的同一个读里就已经到了：分不清先来后到也没关系 —— 下一步照样认。
         break;
       case RelayReplyKind::Error:
         socket->Close();
@@ -144,13 +193,105 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
     }
   }
 
-  if (!paired || !authenticated) {
+  if (!authenticated) {
     socket->Close();
     if (error_reason != nullptr) {
-      *error_reason = "pair_timeout";
+      *error_reason = "auth_timeout";
     }
-    std::printf("relay_prelude=failed reason=pair_timeout role=%s\n", endpoint.role.c_str());
+    std::printf("relay_prelude=failed reason=auth_timeout role=%s\n", endpoint.role.c_str());
     std::fflush(stdout);
+    return Status::Timeout;
+  }
+
+  if (pending != nullptr) {
+    // 已经读进缓冲但还没解析的字节必须交回调用方：OK 与 PAIRED 会被 TCP 并成一次读，
+    // 丢掉它们等于让"对端已到"永久丢失（中继认为配上了，本端却一直等到预算耗尽）。
+    *pending = buffered;
+  }
+  *out = socket.release();
+  return Status::Ok;
+}
+
+RelayPairPoll PollRelayPaired(Socket& socket, std::string* pending, std::string* error_reason) {
+  std::string local;
+  std::string* buffer = pending == nullptr ? &local : pending;
+  // 一轮里把当前可读的行全读完：中继可能先写 OK 再写 PAIRED，两条都在缓冲里。
+  for (int lines = 0; lines < kPreludeMaxLines; ++lines) {
+    std::string line;
+    const Status read = ReadLine(socket, buffer, &line);
+    if (read == Status::Timeout) {
+      return RelayPairPoll::Waiting;
+    }
+    if (!IsOk(read)) {
+      if (error_reason != nullptr) {
+        *error_reason = "closed";
+      }
+      return RelayPairPoll::Failed;
+    }
+    const RelayReply reply = ParseRelayReply(line);
+    if (reply.kind == RelayReplyKind::Paired) {
+      return RelayPairPoll::Paired;
+    }
+    if (reply.kind == RelayReplyKind::Error) {
+      if (error_reason != nullptr) {
+        *error_reason = reply.detail;
+      }
+      std::printf("relay_prelude=failed reason=%s\n", reply.detail.c_str());
+      std::fflush(stdout);
+      return RelayPairPoll::Failed;
+    }
+    // Ok（重复的鉴权行）与 Unknown（中继多发的一行说明）都不改变判定，继续读。
+  }
+  return RelayPairPoll::Waiting;
+}
+
+// 一步到底的版本：给"没有别的腿要照看"的调用方（CLI 建链、重新授权）。
+Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error_reason) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  Socket* raw = nullptr;
+  std::string pending;
+  std::string reason;
+  const Status authed = DialRelayAuth(endpoint, &raw, &pending, &reason);
+  if (!IsOk(authed) || raw == nullptr) {
+    if (error_reason != nullptr) {
+      *error_reason = reason;
+    }
+    return authed;
+  }
+  std::unique_ptr<Socket> socket(raw);
+
+  const std::uint32_t budget_ms = RelayPairBudgetMs(endpoint);
+  const std::uint64_t began = SteadyMs();
+  RelayPairPoll poll = RelayPairPoll::Waiting;
+  for (;;) {
+    poll = PollRelayPaired(*socket, &pending, &reason);
+    if (poll != RelayPairPoll::Waiting) {
+      break;
+    }
+    if (SteadyMs() - began >= budget_ms) {
+      poll = RelayPairPoll::Failed;
+      reason = "pair_timeout";
+      break;
+    }
+  }
+
+  const std::uint64_t waited = SteadyMs() - began;
+  // 一行说清这次等了对端多久、票据还剩多少、对端到底来了没有（COL-248 的判据行）。
+  // ticket_left_ms 用墙钟算，只用于排障：判定已经由上面的预算完成。
+  std::printf("relay_wait ms=%llu ticket_left_ms=%lld peer_arrived=%d budget_ms=%u outcome=%s role=%s\n",
+              static_cast<unsigned long long>(waited), static_cast<long long>(RelayTicketLeftMs(endpoint)),
+              poll == RelayPairPoll::Paired ? 1 : 0, static_cast<unsigned>(budget_ms),
+              poll == RelayPairPoll::Paired ? "paired" : reason.c_str(), endpoint.role.c_str());
+  std::fflush(stdout);
+
+  if (poll != RelayPairPoll::Paired) {
+    socket->Close();
+    if (error_reason != nullptr) {
+      *error_reason = reason.empty() ? "pair_timeout" : reason;
+    }
     return Status::Timeout;
   }
 

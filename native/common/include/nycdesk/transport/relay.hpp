@@ -35,10 +35,33 @@ struct RelayEndpoint {
   std::string session_id;
   // "host" / "viewer"：中继按（session_id, role）配对，角色必须与票据里的一致。
   std::string role;
+  // TCP 拨号与读 OK 的预算（票据鉴权那一段）。
   std::uint32_t timeout_ms{5000};
+  // 票据过期时刻（Unix 毫秒，来自 signaling.relay 的 expires_at_ms；0 = 不知道）。
+  //
+  // 它是「等对端」这件事**唯一**的权威上界：票过期了中继一定拒，所以在那之前放弃
+  // 任何等待都是自己跟自己抢。COL-248 之前这里是拍脑袋的 7 秒，于是宿主 7 秒放弃、
+  // 主控端 8 秒才到，一条本来能成的路径被判死。
+  std::uint64_t expires_at_ms{0};
+  // 等 PAIRED 的预算（毫秒；0 = 由 expires_at_ms 推导，见 RelayPairBudgetMs）。
+  //
+  // 为什么留一个显式口：单测要复现"旧口径 7 秒"与"新口径"的差别，而那个差别只有
+  // 在同一张票、同一个假中继上跑两遍才说得清。生产路径永远留 0。
+  std::uint32_t pair_budget_ms{0};
 
   bool configured() const { return port != 0 && host[0] != '\0'; }
 };
+
+// 等 PAIRED 的预算。优先级：显式 pair_budget_ms → 票据剩余 − 5 秒 → 7 秒（老口径）。
+//
+// 为什么留 5 秒余量：票据过期之后中继一定拒，而这 5 秒是给"配上之后的会话 TLS 与
+// 第一条业务消息"的 —— 掐着过期时刻去握手，等于把成功建链留给一次必然的拒绝。
+// 票据已经不足 5 秒时返回 0：这一刻就没有可等的时间，立即失败比再等一轮诚实。
+std::uint32_t RelayPairBudgetMs(const RelayEndpoint& endpoint);
+
+// 票据还剩多少毫秒（负数 = 已过期；0 = 这张票没带 expires_at_ms）。
+// 只用于日志与排障：判定永远走 RelayPairBudgetMs。
+std::int64_t RelayTicketLeftMs(const RelayEndpoint& endpoint);
 
 // 前导行：`NYCDESK-RELAY/1 <role> <session_id> <token>\n`。
 std::string FormatRelayPrelude(const RelayEndpoint& endpoint);
@@ -62,6 +85,29 @@ RelayReply ParseRelayReply(std::string_view line);
 // 拨号 + 前导握手。成功时 *out 是一条**已配对、未加密**的流（调用方在其上做会话 TLS）。
 // 失败时 *out 保持 nullptr，error_reason（非空）填入拒绝原因，便于日志与脚本断言。
 Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error_reason = nullptr);
+
+// 第一步：TCP + 票据前导，读到 `OK` 为止（预算 = endpoint.timeout_ms）。
+//
+// 成功时 *out 是一条**已鉴权、还没配对**的流，*pending 带回已经读到但还没解析的字节
+// （OK 与 PAIRED 是两条独立的写，TCP 可能把它们并进同一次读 —— 丢掉 pending 会让
+// 后到的那行永远读不到，而中继那边已经认为配上了）。
+//
+// 为什么要拆成两步：第二步的预算现在是由票据寿命决定的（可达几十秒），而宿主的等会话
+// 循环**每一拍**都得看一眼直连与打洞。一个阻塞几十秒的 DialRelay 会让这两条腿在整段
+// 时间里无人照看 —— 那正是 COL-243 那种"两条路都死、界面还在转"的形态。
+Status DialRelayAuth(const RelayEndpoint& endpoint, Socket** out, std::string* pending,
+                     std::string* error_reason = nullptr);
+
+enum class RelayPairPoll : std::uint8_t {
+  Paired = 0,   // 收到 PAIRED：这条流从此是纯字节
+  Waiting = 1,  // 这一刻还没来（不是错误）
+  Failed = 2,   // 中继拒绝 / 流断了（error_reason 给原因）
+};
+
+// 第二步：问一次「配上了没有」。每次只阻塞一个 250ms 的读超时，所以调用方可以在
+// 两次之间继续轮询别的腿 —— 这正是「等对端」不该由本地计时器说了算的那一半。
+RelayPairPoll PollRelayPaired(Socket& socket, std::string* pending,
+                              std::string* error_reason = nullptr);
 
 // 「直连或中继」的唯一建链入口：relay.configured() 时先过票据前导，再在流上做会话 TLS。
 //
