@@ -136,6 +136,17 @@ def _detail(step: dict, text: str, code: int) -> str:
         if last is None:
             return f"exit={code}"
         groups = {key: (value if value is not None else "0") for key, value in last.groupdict().items()}
+        if spec.get("skip_regex"):
+            # ctest 把跳过单独打一段（"The following tests did not run:" 后跟 "(Skipped)"），
+            # 不并进同一行的话，GATE 行会看不出「有几条没跑」。
+            groups["skipped"] = str(len(re.findall(spec["skip_regex"], text, re.MULTILINE)))
+        if spec.get("reason_regex"):
+            # 跳过原因（用例自己打的 "SKIP reason=…"）也搬进 GATE 行：否则「跳过了」与
+            # 「因为这台机器没有 X 而跳过」在 CI 页面上长得一样。
+            found = re.search(spec["reason_regex"], text, re.MULTILINE)
+            reason = found.group("reason").strip() if found else ""
+            # 花括号会把 format 打穿，方括号替换掉；长度也要有限（GATE 行是一条日志）。
+            groups["reason"] = f" reason={reason.replace('{', '(').replace('}', ')')[:100]}" if reason else ""
         return spec["format"].format(**groups)
     return f"exit={code}"
 
@@ -258,9 +269,13 @@ def run_step(step: dict, platform: str, wsl: bool) -> dict:
         status, detail = "PASS", _detail(step, text, code)
     else:
         status, detail = "FAIL", _detail(step, text, code)
+    _record_gate(log_path, step["gate"], status, detail)
     print(f"GATE {step['gate']}={status} detail={detail}", flush=True)
     print(f"LOG  {log_path.relative_to(ROOT).as_posix()}", flush=True)
     if status == "FAIL":
+        # 同一条信息再打一份 workflow 命令：它会变成 GitHub 的 annotation，
+        # 这样即使拿不到 job 日志，也能在 run 页面/API 上看到是哪一门、什么明细。
+        print(f"::error::GATE {step['gate']}=FAIL detail={detail}", flush=True)
         tail = [line.rstrip() for line in text.strip().splitlines() if line.strip()][-15:]
         for line in tail:
             print(f"  | {line}", flush=True)
@@ -274,10 +289,19 @@ def _included(step: dict, platform: str) -> bool:
     return platform in step["platforms"]
 
 
+def _record_gate(log_path: Path, gate: str, status: str, detail: str) -> None:
+    """把 GATE 行也写进该 step 的日志：--annotate 只读日志，不依赖 stdout。"""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(f"GATE {gate}={status} detail={detail}\n")
+
+
 def _skipped(step: dict, platform: str) -> dict:
+    detail = f"platform={platform}"
     print(f"\n=== STEP {step['id']} (gate={step['gate']}, platform={platform}) ===")
-    print(f"GATE {step['gate']}=SKIP detail=platform={platform} not runnable on this host", flush=True)
-    return {"id": step["id"], "gate": step["gate"], "status": "SKIP", "detail": f"platform={platform}", "exit": 0}
+    _record_gate(LOG_DIR / f"{step['id']}.log", step["gate"], "SKIP", detail)
+    print(f"GATE {step['gate']}=SKIP detail={detail} not runnable on this host", flush=True)
+    return {"id": step["id"], "gate": step["gate"], "status": "SKIP", "detail": detail, "exit": 0}
 
 
 def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool) -> int:
@@ -310,11 +334,13 @@ def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool)
     return 1 if failed else 0
 
 
-def _parse_workflow(path: Path) -> dict[str, list[str]]:
-    jobs: dict[str, list[str]] = {}
+def _walk_jobs(path: Path) -> dict[str, dict[str, list[str]]]:
+    """按 job 收集 ci_step 的 `--step` 与 `--annotate` 引用（annotate 用来核对注解步骤没写错 job）。"""
+    jobs: dict[str, dict[str, list[str]]] = {}
     current: str | None = None
     in_jobs = False
     step_re = re.compile(r"ci_step\.py --step ([A-Za-z0-9_.-]+)")
+    annotate_re = re.compile(r"ci_step\.py --annotate ([A-Za-z0-9_.-]+)")
     job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
     for raw in path.read_text(encoding="utf-8").splitlines():
         if raw.startswith("jobs:"):
@@ -323,18 +349,25 @@ def _parse_workflow(path: Path) -> dict[str, list[str]]:
             continue
         if not in_jobs:
             continue
-        if raw and not raw.startswith(" "):
+        # 只把顶格的 `key:`（如 `on:`）当成 jobs 段结束；run 块里的 heredoc 正文
+        # （`import sys, zipfile` 这种）也是顶格，不能据此判定 jobs 结束。
+        if raw and not raw.startswith(" ") and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*:", raw):
             in_jobs = False
             current = None
             continue
         match = job_re.match(raw)
         if match and match.group(1) not in _NOT_JOBS:
             current = match.group(1)
-            jobs[current] = []
+            jobs[current] = {"steps": [], "annotations": []}
             continue
         if current:
-            jobs[current].extend(step_re.findall(raw))
+            jobs[current]["steps"].extend(step_re.findall(raw))
+            jobs[current]["annotations"].extend(annotate_re.findall(raw))
     return jobs
+
+
+def _parse_workflow(path: Path) -> dict[str, list[str]]:
+    return {job_id: entry["steps"] for job_id, entry in _walk_jobs(path).items()}
 
 
 def cmd_verify_workflow(registry: dict, path: Path) -> int:
@@ -363,6 +396,23 @@ def cmd_verify_workflow(registry: dict, path: Path) -> int:
         duplicates = {step_id for step_id in step_ids if step_ids.count(step_id) > 1}
         for step_id in sorted(duplicates):
             problems.append(f"step {step_id} 在 job {job_id} 里被重复执行")
+    # msvc.build 只能出现在 native-msvc：flutter-build 跑在 windows-2022（Flutter 需要 VS 17），
+    # 而那个镜像的 Windows SDK 缺 WGC 的 wdf/winrt 头，编不了 win_media —— 产物靠 artifact 传过去。
+    # 谁哪天把它加回 flutter-build，这里直接红。
+    build_jobs = sorted(job_id for job_id, steps in workflow.items() if "msvc.build" in steps)
+    if build_jobs != ["native-msvc"]:
+        problems.append(f"msvc.build 只允许出现在 native-msvc（现在：{build_jobs or '无'}）")
+    # 注解步骤自己也得有门禁：写错 job id 会让 `--annotate` 返回 2，
+    # 而它带 `if: always()`，会把本来绿的 job 变成红的（比漏注解更糟）。
+    annotations = {job_id: entry["annotations"] for job_id, entry in _walk_jobs(path).items()}
+    for job_id in registry_jobs:
+        found = annotations.get(job_id, [])
+        if found != [job_id]:
+            problems.append(f"job {job_id} 的 --annotate 步骤应为恰好一条 `--annotate {job_id}`，实际 {found}")
+    for job_id, found in annotations.items():
+        for target in found:
+            if target not in registry_jobs:
+                problems.append(f"job {job_id} 的 --annotate 指向不存在的 job：{target}")
     if problems:
         for problem in problems:
             print(f"WORKFLOW-MISMATCH {problem}", file=sys.stderr)
@@ -386,6 +436,8 @@ def cmd_check_versions(registry: dict, names: list[str]) -> int:
             proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             output = (proc.stdout or "") + (proc.stderr or "")
         except (OSError, subprocess.TimeoutExpired) as exc:
+            # ::error:: 让原因直接进 GitHub 的 annotation（没有 job 日志权限时也能看到）。
+            print(f"::error::TOOL {name}=MISSING ({exc})")
             print(f"TOOL {name}=MISSING ({exc})", file=sys.stderr)
             failures += 1
             continue
@@ -395,12 +447,31 @@ def cmd_check_versions(registry: dict, names: list[str]) -> int:
         if expected is None:
             print(f"TOOL {name}={actual} (recorded, no assertion)")
             continue
-        if actual == expected:
+        if _version_matches(actual, expected, spec.get("match", "exact")):
             print(f"TOOL {name}={actual} expected={expected} OK")
         else:
+            print(f"::error::TOOL {name}={actual} expected={expected} MISMATCH")
             print(f"TOOL {name}={actual} expected={expected} MISMATCH", file=sys.stderr)
             failures += 1
     return 1 if failures else 0
+
+
+def _version_matches(actual: str, expected: str, match: str) -> bool:
+    """`match: prefix` 用于「上游自己给版本号加后缀」的工具。
+
+    两种真实情况：runner 的 setup-python 在 Ubuntu 26.04 上没有 3.12.10（只有 3.12.x），
+    而 PyPI 的 ninja 1.13.2 wheel 自报 `1.13.2.git.kitware.jobserver-pipe-1`。
+    段号边界按 `.` 切，避免 `3.1` 前缀匹配上 `3.12`。
+    """
+    if match == "exact":
+        return actual == expected
+    if actual == expected:
+        return True
+    wanted = expected.count(".") + 1
+    actual_parts = actual.split(".")
+    if len(actual_parts) < wanted:
+        return False
+    return ".".join(actual_parts[:wanted]) == expected
 
 
 def cmd_list(registry: dict) -> int:
@@ -409,6 +480,115 @@ def cmd_list(registry: dict) -> int:
         print(f"\njob {job['id']}  runner={job['runner']}  timeout={job['timeout_min']}min")
         for step in _steps_of_job(registry, job["id"]):
             print(f"  {step['id']:<24} gate={step['gate']:<24} platforms={','.join(step['platforms'])}")
+    return 0
+
+
+# 失败日志里最有信息量的几段：CMake 配置错误、Gradle 的 What went wrong、
+# 编译器/链接器的 error、Python traceback 之外的 fatal error。
+_ANNOTATE_KEYWORDS = (
+    "CMake Error",
+    "FAILURE:",
+    "What went wrong",
+    "fatal error",
+    "error C",
+    "error:",
+)
+
+
+def _annotation_section(text: str, limit: int = 15) -> list[str]:
+    """从失败日志里取「关键字段落」：命中第一个关键字后连续 limit 行。
+
+    命中优先按 _ANNOTATE_KEYWORDS 的顺序，所以 `FAILURE:`（Gradle）与
+    `CMake Error` 都比零散的 `error:` 行更早被选中；都没命中时退回日志尾部。
+    """
+    lines = [line.rstrip() for line in text.splitlines() if line.strip() and not line.startswith("GATE ")]
+    for keyword in _ANNOTATE_KEYWORDS:
+        for index, line in enumerate(lines):
+            if keyword in line:
+                return lines[index : index + limit]
+    return lines[-limit:]
+
+
+def _print_probe_warnings(job_id: str, limit: int) -> int:
+    """把 build/ci/logs/probe.*.log（job 里 shell 探针的产物）的关键行打成 warning。
+
+    探针不参与门禁判定，只回答「这台 runner 上到底有没有 X」；失败时它们比 step 日志更早
+    给出结论（例如 setup-python 挂掉时，build/ci/logs 里一条 GATE 都不会有）。
+    """
+    printed = 0
+    for path in sorted(LOG_DIR.glob("probe.*.log")):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if printed >= limit:
+                return printed
+            if not line.strip():
+                continue
+            print(f"::warning title={job_id}::probe {path.stem}: {_escape_annotation(line.rstrip())}")
+            printed += 1
+    return printed
+
+
+def _escape_annotation(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "").replace("\n", " ")[:400]
+
+
+def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
+    """把一个 job 的失败原因打成 GitHub annotation（不需要 job 日志权限）。
+
+    只读 build/ci/logs/<step>.log 里最后一条 GATE 行与失败 step 的最后几行：
+    annotation 有数量上限（每步 10 条），所以不整段转发日志。
+    `job_status` 来自 `${{ job.status }}`：没有任何 GATE 记录时，是它告诉我们是「红了」还是「还没跑到」。
+    """
+    job = next((item for item in registry["jobs"] if item["id"] == job_id), None)
+    if job is None:
+        print(f"未知 job：{job_id}", file=sys.stderr)
+        return 2
+    records: list[tuple[dict, str, str]] = []
+    for step in _steps_of_job(registry, job_id):
+        log_path = LOG_DIR / f"{step['id']}.log"
+        if not log_path.is_file():
+            continue
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        gates = [line for line in text.splitlines() if line.startswith("GATE ")]
+        if gates:
+            records.append((step, gates[-1], text))
+    passed = sum(1 for _, gate, _ in records if "=PASS " in gate)
+    failed = [item for item in records if "=FAIL " in item[1]]
+    skipped = sum(1 for _, gate, _ in records if "=SKIP " in gate)
+    logged = {step["id"] for step, _, _ in records}
+    suffix = ""
+    if failed:
+        step, gate, text = failed[0]
+        print(f"::error title={job_id}::{_escape_annotation(gate)}")
+        # GitHub 每步只保留 10 条 error + 10 条 warning，超出静默丢弃。
+        # 所以：error 给「GATE 行 + 关键字段落（最多 6 行）+ LOG」，
+        # warning 给其余尾部行（最多 8 行）——这样最坏情况也不会把 LOG 行挤掉。
+        section = _annotation_section(text)
+        for line in section[:6]:
+            print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
+        print(f"::error title={job_id}::LOG build/ci/logs/{step['id']}.log")
+        shown = {line.strip() for line in section}
+        tail = [
+            line.rstrip()
+            for line in text.splitlines()
+            if line.strip() and not line.startswith("GATE ") and line.strip() not in shown
+        ][-8:]
+        # warning 配额（每步 10 条）先给探针：工具链/环境类失败，step 日志往往是空的，
+        # 而 job 里 shell 探针写下的 build/ci/logs/probe.*.log 才是唯一有信息量的东西。
+        used = _print_probe_warnings(job_id, limit=6)
+        for line in tail[: 8 - used]:
+            print(f"::warning title={job_id}::{_escape_annotation('  ' + line)}")
+    elif job_status and job_status != "success":
+        # 一条 GATE 都没有还红：红在装工具链或第三方 action 上，我们的步骤根本没跑。
+        # 这时打 0/0/0 的 SUMMARY 是误导，必须明说是哪一段没跑到。
+        no_log = [step["id"] for step in _steps_of_job(registry, job_id) if step["id"] not in logged]
+        print(
+            f"::error title={job_id}::GATE ?=FAIL detail=job status={job_status}，"
+            "没有任何 step 产生 GATE 记录（失败发生在装工具链/action 阶段）"
+        )
+        if no_log:
+            print(f"::error title={job_id}::NO-LOG 未跑到的 step：{', '.join(no_log)}")
+        suffix = " no-gate-records"
+    print(f"::notice title={job_id}::SUMMARY job={job_id} pass={passed} fail={len(failed)} skip={skipped}{suffix}")
     return 0
 
 
@@ -428,6 +608,9 @@ def main(argv: list[str]) -> int:
         "--verify-workflow", default="", metavar="PATH", help="校验 workflow 与 steps.json 是否逐条一致"
     )
     parser.add_argument("--check-versions", default="", metavar="A,B", help="断言工具版本等于 steps.json 的 pin")
+    parser.add_argument(
+        "--annotate", default="", metavar="JOB", help="把 job 的失败原因打成 ::error:: annotation（CI 用）"
+    )
     args = parser.parse_args(argv)
     registry = load_registry()
     if args.list:
@@ -436,6 +619,8 @@ def main(argv: list[str]) -> int:
         return cmd_verify_workflow(registry, Path(args.verify_workflow))
     if args.check_versions:
         return cmd_check_versions(registry, [item.strip() for item in args.check_versions.split(",") if item.strip()])
+    if args.annotate:
+        return cmd_annotate(registry, args.annotate, os.environ.get("JOB_STATUS", ""))
     if args.step:
         by_id = {step["id"]: step for step in registry["steps"]}
         step = by_id.get(args.step)

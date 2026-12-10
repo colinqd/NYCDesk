@@ -21,9 +21,9 @@
 | `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
 | `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
 | `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
-| `flutter-build` | windows-2022 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
-| `native-mingw` | windows-2022 | mingw.configure / build / ctest | 18 min |
-| `native-msvc` | windows-2022 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
+| `flutter-build` | windows-2022 | 下载 artifact `win_media-msvc`（`needs: native-msvc`）、flutter.pub、build windows --debug | 20 min |
+| `native-mingw` | windows-2025 | mingw.configure / build / ctest | 18 min |
+| `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
 
 job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
@@ -51,13 +51,13 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 
 | 工具 | pin | 谁来装 |
 |---|---|---|
-| Python | 3.12.10 | `actions/setup-python` |
+| Python | 3.12（`match: prefix`，补丁号随镜像） | `actions/setup-python`，`python-version: "3.12"` |
 | CMake | 4.3.1 | `pip install cmake==4.3.1`（PyPI 官方 wheel） |
-| Ninja | 1.13.2 | `pip install ninja==1.13.2` |
+| Ninja | 1.13.2（`match: prefix`，见 §4.3） | `pip install ninja==1.13.2` |
 | Go | 1.26.3 | `actions/setup-go` |
 | JDK | Temurin 17.0.12 | `actions/setup-java` |
-| Flutter | 3.29.3（Dart 3.7.2） | `subosito/flutter-action` |
-| Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | `android-actions/setup-android` + `sdkmanager` |
+| Flutter | 3.29.3（Dart 3.7.2） | 本文件里直接下载 stable zip（sha256 写死）+ `--check-versions` 断言 |
+| Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | runner 镜像自带 `cmdline-tools` + 显式 `sdkmanager --install` |
 | Gradle | wrapper 8.10.2（仓库内） | `./gradlew` |
 | AGP / Kotlin | 8.7.3 / 1.9.22（仓库内） | Gradle |
 | git-cliff | 2.14.2（sha256 见 `tools/ci/changelog_gate.sh`） | 脚本按平台下载；装不上显式 SKIP |
@@ -68,14 +68,228 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 `git push origin --tags`。
 
 每个 job 在跑验证前先 `ci_step.py --check-versions …`，版本对不上直接红（不会带着错的工具链跑出
-一版「看起来绿」的结果）。**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-2022` 镜像滚动，
-msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，
-`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+一版「看起来绿」的结果）。**runner 镜像本身也钉住**：`ubuntu-24.04` / `windows-2025`。2026-12-10 实测 `ubuntu-latest`
+在两次运行之间从 24.04 跳到 26.04，`setup-python` 找不到 3.12.10，4 个 job 一起红（§4.3）。
+钉住的代价是镜像退役时要手动升一次（GitHub 会提前公告），换来的是「本机验证过的镜像 = CI 跑的镜像」。
+
+**不可 pin 的部分**：MSVC 与 Windows SDK 随镜像滚动，msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本
+打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+
+**runner 的 Visual Studio 大版本也是不受控输入**，与 Python 补丁号、ninja 版本串同一类：我们**依赖**的其实
+只有「主版本 = 17」这一条（`flutter_tools` 的 `visual_studio.dart` 把 17 映射成生成器
+`Visual Studio 17 2022`，其它任何版本一律映射成 `Visual Studio 16 2019`）。2026-12-10 实测
+`windows-2025` 上是 VS **18.12.12412.261**（VS 2026），`flutter build windows` 因此退回 2019 生成器、
+报 `could not find any instance of Visual Studio`。所以两个 flutter job 钉 `windows-2022`，并在 job 里断言
+`vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion`
+的大版本必须是 17 —— 镜像再换时它第一时间红，而不是让 Flutter 去退一个不存在的生成器。
+`native-msvc` / `native-mingw` 仍在 `windows-2025`：它们走 `-G Ninja` + `cl.exe`，不经过 VS 的 CMake 生成器。
 
 缓存：`~/.gradle`（gradle caches/wrapper）、pub cache、Go 模块与构建缓存（setup-go）。
 **项目的 `build/` 目录不缓存**：Ninja 按 mtime 判定，缓存还原后的对象必然被重编，而
 Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 2026-12-01 的 WinError 1920 事故），
 还原缓存只会制造「本机绿、CI 红」或反过来。git-cliff 的下载落在 `build/ci/tools`。
+
+## 4.1 远端首跑结果与修复（`bf0ce3d0` 那版 ci.yml）
+
+第一次真跑（run `48467519382`，提交 `a5e62bb2`）8 个 job 里 3 绿 5 红。按 GitHub jobs API 的逐步结论：
+
+| job | 红在哪一步 | 原因与修法 |
+|---|---|---|
+| `flutter-desktop` / `flutter-build` | `subosito/flutter-action@v2` 本身（exit 127） | Node 20→24 强制迁移后该 action 在 windows 上失败；改为脚本下载 stable zip（sha256 写死）+ 版本断言 |
+| `android-unit` | `android-actions/setup-android@v3`（exit 1） | 同一类问题；改为用 runner 自带 `cmdline-tools` 显式 `sdkmanager --install`，`setup-java` 升 v5 |
+| `native-msvc` / `linux-media-transport` | `ci_step.py --check-versions`（exit 1） | pip 装的 cmake/ninja 不在 PATH 最前，断言读到镜像自带版本；增加「把 sysconfig scripts 目录写进 GITHUB_PATH」步骤 |
+
+同一轮把 `runs-on` 统一成 `ubuntu-latest` / `windows-latest`，**这个决定在第二次复跑被推翻**
+（`ubuntu-latest` 从 24.04 跳到 26.04，4 个 job 一起红）：现在钉 `ubuntu-24.04` / `windows-2025`，见 §4 与 §4.3。
+另外 `ci_step.py` 在失败时补打 `::error::GATE …=FAIL detail=…`：没有 job 日志权限时，annotation 里也能看到
+是哪一门、什么明细。
+
+## 4.2 失败原因进 annotation：不依赖 job 日志权限
+
+公共仓库的 annotations 可以匿名读（`GET /repos/{owner}/{repo}/check-runs/{id}/annotations`），
+job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
+
+```yaml
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        run: python tools/ci/ci_step.py --annotate <job-id>
+```
+
+`--annotate` 不碰网络，只读 `build/ci/logs/<step>.log` 里**最后一条** `GATE …` 行（`ci_step.py` 的
+`_record_gate` 会把它写进日志，SKIP 也写），外加同一目录下 `probe.*.log`（job 里 shell 探针的产物，
+失败时前 6 行发成 warning annotation——装工具链阶段的失败往往一条 GATE 都没有，探针是唯一信息源），然后：
+
+- 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟**关键字段落**
+  （在日志里按 `CMake Error` → `FAILURE:` → `What went wrong` → `fatal error` → `error C` → `error:`
+  的顺序找第一个命中，从该行起最多 15 行，取前 6 行进 error），最后一条
+  `::error title=<job>::LOG build/ci/logs/<step>.log`；其余尾部 8 行进 **warning** annotation。
+  为什么拆成 error/warning 两档：GitHub 每步只保留 10 条 error + 10 条 warning，超出的静默丢弃——
+  全打成 error 的话，最关键的 `LOG` 行会先被丢掉；
+- 无论红绿都打 `::notice title=<job>::SUMMARY job=<job> pass=<n> fail=<n> skip=<n>`，
+  这样「绿但少跑了门」在 run 页面上也能一眼看出来；job 红但**一条 GATE 都没有**时 SUMMARY 追加
+  `no-gate-records`，同时打 `::error title=<job>::GATE ?=FAIL detail=job status=<status>，没有任何 step
+  产生 GATE 记录（失败发生在装工具链/action 阶段）` 与 `NO-LOG 未跑到的 step：…`。这一支靠注解步骤上的
+  `env: JOB_STATUS: ${{ job.status }}` 区分「红了」与「还没跑到」。
+
+`annotations` 步骤带 `if: always()`，所以它自己写错 job id（`--annotate` 未知 job 退出 2）会把绿 job 变红。
+为此 `--verify-workflow` 增加断言：每个 job 必须**恰好有一条** `--annotate <它自己的 id>`，且不得指向不存在的 job。
+试红记录（2026-12-10，本机）：把 `native-msvc` 的注解写成 `--annotate gates` → `WORKFLOW-MISMATCH job native-msvc 的
+--annotate 步骤应为恰好一条 …实际 ['gates']` rc=1；删掉 `flutter-build` 的整段注解步骤 → `… 实际 []` rc=1；
+还原后 `workflow OK: 8 jobs, 21 steps` rc=0。
+
+## 4.3 第二次复跑（`d0de1296`）：2 绿 6 红，全在镜像漂移与断言过严
+
+绿：`flutter-desktop`（首轮红在旧 action 上，改自下 zip 后转绿）、`native-mingw`。
+6 个红，三类原因，**没有一条是代码回归**（`checks` / `go` 首轮是绿的，这两轮之间只改了 CI 文件）：
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `checks`、`go`、`android-unit`、`linux-media-transport` 红在 `setup-python`：`The version '3.12.10' with architecture 'x64' was not found for Ubuntu 26.04` | `ubuntu-latest` 已滚到 Ubuntu 26.04，setup-python 在那里没有 3.12.10 这个构建 | ① `runs-on` 钉回 `ubuntu-24.04`（本机验证过的镜像）② `python-version: "3.12"`，`steps.json` 里 Python `expect: "3.12"` + `match: prefix`（断言 major.minor，补丁号交给镜像） |
+| `native-msvc`、`flutter-build` 红在 `--check-versions`：`TOOL ninja=1.13.2.git.kitware.jobserver-pipe-1 expected=1.13.2 MISMATCH` | PyPI 的 `ninja==1.13.2` wheel 自报带 kitware 后缀；PATH 前置其实已经生效 | `steps.json` 里 Ninja 加 `match: prefix`（按段号比对，`1.13.3` 仍判红）。**CMake 保持 exact 4.3.1**：它来自我们自己的 pip pin，放成前缀就等于允许镜像自带的 cmake 混进来 |
+| 所有红 job 的 annotation 都是 `SUMMARY … pass=0 fail=0 skip=0` | 步骤根本没跑到时，`--annotate` 没有 GATE 行可读，只能打全零 | annotation 步骤带 `env: JOB_STATUS: ${{ job.status }}`；`--annotate` 在「job 红且零 GATE 记录」时改打 `::error title=<job>::GATE ?=FAIL detail=job status=failure，没有任何 step 产生 GATE 记录（失败发生在装工具链/action 阶段）` + `NO-LOG 未跑到的 step：…`，SUMMARY 追加 `no-gate-records` |
+
+`match: prefix` 的比对按 `.` 切段，不做裸字符串前缀（`3.1` 不会匹配 `3.12`）。试红记录
+（本机 `_version_matches` 直调）：
+
+```
+OK actual='3.12.10' expected='3.12' match=prefix -> True
+OK actual='3.13.1' expected='3.12' match=prefix -> False
+OK actual='3.1'    expected='3.12' match=prefix -> False
+OK actual='1.13.2.git.kitware.jobserver-pipe-1' expected='1.13.2' match=prefix -> True
+OK actual='1.13.3' expected='1.13.2' match=prefix -> False
+OK actual='4.3.1'  expected='4.3.1' match=exact  -> True
+OK actual='4.3.2'  expected='4.3.1' match=exact  -> False
+```
+
+## 4.4 第三次复跑（`0a7a13a9`）：5 绿 3 红，剩下的都是真问题
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`native-mingw`。趋势 3 → 2 → 5 绿。
+三条红：
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `native-msvc` | `31 - d3d_scale Failed`（其余 32 项过） | 用例在拿不到 D3D11 设备时**已经**以 77 退出，但 `native/win_media/CMakeLists.txt` 没登记 `SKIP_RETURN_CODE`，ctest 把 77 当失败。CI 的 windows runner 没有显卡 | 登记 `set_tests_properties(d3d_scale PROPERTIES SKIP_RETURN_CODE 77)`，并把跳过原因写成固定词 `SKIP reason=no-d3d11-adapter`。判定仍只用 `D3D11CreateDevice` 的真实返回值（硬件 + WARP 都失败才跳过），没有环境变量开关 |
+| `flutter-build` | `Unable to generate build files`（配置阶段，2.3 s） | Flutter 用的是 **Visual Studio 自带的 cmake**（`visual_studio.dart` 的 `cmakePath`），不是 PATH 里的 pip cmake；它的报错只有一句，真正的 CMake 错误在更前面 | annotation 改为按关键字截取（`CMake Error` 等），把配置错误原文放进 annotation |
+| `android-unit` | `BUILD FAILED in 4m`，23 个 task 执行 | 原因在 Gradle 的 `What went wrong:` 段里，而原来只打日志尾 8 行 | 同一处改动：`FAILURE:` / `What went wrong` 优先，取 6 行进 error |
+
+同时 `msvc.ctest` 的 GATE 明细加了 `skipped=` 计数（`skip_regex: "\(Skipped\)"`）：
+带跳过时行是 `100% passed failed=0/33 skipped=1`，不写的话「跳了几条」在 GATE 行上看不见。
+
+skip 机制的试红（本机，临时 CMake 工程，两个都以 77 退出的用例）：
+
+```
+# 登记了 SKIP_RETURN_CODE 77 的那个
+The following tests did not run:
+	  1 - registered (Skipped)
+The following tests FAILED:
+	  2 - unregistered (Failed)
+```
+
+**Flutter 的 windows 构建不用 PATH 上的 cmake** 这一条值得记住：我们 pin 的 CMake 4.3.1 只影响
+`build_win_media.sh`（`-G Ninja`），`flutter build windows` 走 VS 内的 cmake + `Visual Studio 17 2022`
+生成器（`visual_studio.dart` 的 `cmakeGenerator` 把主版本 17 映射成这个名字，其它版本一律映射成 2019）。
+
+## 4.5 第四次复跑（`93a230b8`）：6 绿 2 红
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`android-unit`、`native-mingw`。剩两条：
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `native-msvc` | `31 - d3d_scale Failed`，这次是 `scale frame=2 NotSupported` / `FAIL: 第一次 Scale 必须交出输出纹理` | runner 上**只有 WARP 软件适配器**：`D3D11CreateDevice` 成功（所以上一版只判设备是否建成是不够的），但 WARP 没有 VideoProcessor，缩放快路必然 `NotSupported` | 用例改成**按硬件适配器判**：枚举 `IDXGIFactory1::EnumAdapters1`，跳过 `DXGI_ADAPTER_FLAG_SOFTWARE` 与 `VendorId == 0x1414`（WARP / Basic Render Driver）；没有硬件适配器 → `SKIP reason=no-hardware-gpu adapter=…`。第一帧就 `NotSupported`（硬件在但驱动不给 VideoProcessor）→ `SKIP reason=no-video-processor`；**之后的帧再报 NotSupported 照常判红**，那是回归 |
+| `flutter-build` | `CMake Error … Generator: Could not find any instance of Visual Studio` / 生成器退回 `Visual Studio 16 2019` | Flutter 的 VS 探测（vswhere + workload/组件要求）在这台 runner 上选中的安装主版本不是 17，生成器就退成 2019；镜像实际装的是 VS 2022 17.14 | 加探针步骤：把 `vswhere` 的全部安装（路径 + 版本）、按 `VC.Tools.x86.x64` / `VC.CMake.Project` 过滤后的安装、以及 `flutter doctor -v` 的 Visual Studio 段写进 `build/ci/logs/probe.flutter-vs.log`；`--annotate` 失败时把这些行发成 warning annotation。按结论再修（缺 workload / 换镜像 / 让 flutter 在 pwsh 下跑） |
+
+同轮的两处基础设施改动：
+
+- `msvc.ctest` 加 `-V`：ctest 默认只转发**失败**用例的输出，跳过用例自己打的 `SKIP reason=…` 会被丢掉。
+  实测 33 条套件全量 `-V` 是 1647 行 / 128 KB，可以接受。
+- `steps.json` 的 `detail.reason_regex`：把日志里的 `SKIP reason=(?P<reason>…)` 搬进 GATE 行。
+  现在跳过时的 GATE 行是
+  `GATE msvc-ctest=PASS detail=100% passed failed=0/33 skipped=1 reason=no-hardware-gpu adapter=… vendor=0x1414 software=1`
+  —— 「跳过了」和「因为这台机器没有 X 而跳过」在页面上不再长得一样。
+
+**适配器选择放在 `tests/support/d3d11_device.hpp`**，没有留在 `native/win_media/tests/`：win_media 是平台层
+（`rules.toml` 的 `platform_max_loc = 15100`，本就贴着上限），而这段是夹具不是产品逻辑，与同目录的
+`check.hpp` 同一定位。挪完之后 `win_media` 是 **15099** 行，比改动前还少一行，**阈值与断言一条没动**。
+
+本机实测（有 NVIDIA 4050 + AMD 780M + WARP 三块「适配器」的机器）：
+
+```
+adapter index=0 vendor=0x10de software=0 name=NVIDIA GeForce RTX 4050 Laptop GPU
+adapter index=1 vendor=0x1002 software=0 name=AMD Radeon(TM) 780M
+adapter index=2 vendor=0x1414 software=1 name=Microsoft Basic Render Driver
+adapter NVIDIA GeForce RTX 4050 Laptop GPU vendor=0x10de software=0
+scale frame=2 Ok out=1080x1072 refcount=2
+```
+
+**跳过分支本机跑不出来**（这台机器有硬件 GPU）：`no-hardware-gpu` / `no-video-processor` 两条只在
+runner 上才会走到，本轮只保证「枚举 + 选硬件 + 正常路径」在本机实测通过，跳过分支等第五轮日志确认。
+`SKIP_RETURN_CODE` 的登记机制已用临时 CMake 工程试红过（§4.4）。
+
+## 4.6 第五轮（`6aad9166`）：7 绿 1 红，剩下的是 Flutter 与 VS 2026 的生成器映射
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`android-unit`、`native-mingw`、`native-msvc`
+（`d3d_scale` 的适配器判据生效）。只剩 `flutter-build`，探针给出了定论：
+
+```
+installs（含 VC.Tools.x86.x64）: 18.12.12412.261
+Flutter: could not find any instance of Visual Studio. Generator: Visual Studio 16 2019
+```
+
+runner 上是 VS 2026（18.x），而 Flutter 3.29.3 的 `cmakeGenerator` 只把主版本 17 映射成
+`Visual Studio 17 2022`、其它一律映射成 `Visual Studio 16 2019` —— 那台机器上没有 2019，配置必然失败。
+**这不是我们代码的问题，也不改 Flutter 的映射**：两个 flutter job 改钉 `windows-2022`（镜像里是 VS 2022 17.14），
+并加一条断言把「我们真正依赖的东西」钉住：`vswhere -latest -requires VC.Tools.x86.x64 -property
+installationVersion` 的大版本必须是 17，否则 `::error::runner 的 VS 大版本是 …` 直接红。
+
+为什么钉镜像而不是升级 Flutter：升级 Flutter 会动 Dart 版本（当前 pin 3.29.3 / Dart 3.7.2），
+而本机唯一的 Flutter 也是 3.29.3，换了之后「本机能验的 = CI 跑的」这条就断了。等需要升 Dart 时再一起升。
+
+## 4.7 第六轮（`cdee7a45`）：7 绿 1 红，两个镜像约束打架
+
+VS 断言生效（`vswhere` 在 windows-2022 上读到 17.14.37906.3），`flutter-build` 的红点因此往前移到
+`msvc.build`：
+
+```
+ERROR: Windows SDK wdf 缺少 winrt/ 头目录（WGC 的 ABI 头就在这里）   # exit=1, 0.4s
+```
+
+同一个 `msvc.build` 在 `windows-2025`（`native-msvc` job）上是绿的。于是两个约束撞在一起：
+
+| 约束 | 原因 |
+|---|---|
+| `flutter build windows` 只能在 **windows-2022** | Flutter 3.29.3 的生成器映射只认 VS 17，windows-2025 已是 VS 18 |
+| `build_win_media.sh` 只能在 **windows-2025** | windows-2022 镜像的 Windows SDK 没有 WGC 需要的 `wdf/winrt` 头 |
+
+解法是**拆开，不将就**：
+
+- `native-msvc`（windows-2025）构建后把运行时依赖 `build/win_media/{nycdesk_host.exe, nycdesk_client.exe,
+  nycdesk_ffi.dll}` 上传成 artifact `win_media-msvc`（`if-no-files-found: error`）；
+- `flutter-build`（windows-2022）加 `needs: native-msvc`，第一步 `download-artifact` 落到
+  `build/win_media`，**自己不再跑 `msvc.build`**；pip 的 cmake/ninja 与该 job 里「让 pip 先于镜像」
+  的两步一并删掉（它们本来就只为 `build_win_media.sh` 存在），工具链断言改成 `python,flutter`；
+- `steps.json` 里 `flutter-build` 的步骤变成 `flutter.pub` + `flutter.build`；
+- `--verify-workflow` 新增断言：**`msvc.build` 只允许出现在 `native-msvc`**。试红：把它加回
+  `flutter-build` → `WORKFLOW-MISMATCH msvc.build 只允许出现在 native-msvc（现在：['flutter-build', 'native-msvc']）` rc=1。
+
+`copy_runtime_deps.cmake` 只认这三个文件（宿主 exe 是必需的，缺了直接 `FATAL_ERROR`；client 与 ffi dll
+是可选拷贝），所以 artifact 就是这三个。本机按「只有这三个文件的 `build/win_media`」重跑
+`flutter.pub` + `flutter.build` 验证过这条交接契约（见 `reports/COL-239.md`）。
+
+## 4.8 第七轮（`efd0f3e3`）：6 绿 2 红，两条都是代码级真问题
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `flutter-build` | `ime_bridge.cpp(82,38): warning C4566 … (1252)` → `error C2220` | 源文件是 **UTF-8 带 BOM**，MSVC 因此按 UTF-8 解码源码；但窄字面量按**执行字符集**（= 系统 ANSI 代码页）编码。本机 CP936 能表示中文所以无告警，en-US 的 runner 是 CP1252 → 无法表示 → C4566，配 `/WX` 直接 C2220 | `apps/desktop_ui/windows/CMakeLists.txt` 的 `APPLY_STANDARD_SETTINGS` 加 `/utf-8`（= 源码与执行字符集都用 UTF-8），与 `native/win_media/CMakeLists.txt:59-61` 同一套口径 |
+| `android-unit` | `HostSessionTest > 采集端报错会结束会话但保持监听…` 在 `closeReason.contains("屏幕录制被系统撤销")` 失败 | 采集端报错时先记 `sessionFailure` 再关 socket，而读循环看到的是 `EOFException` 还是 `SocketException` 取决于时序：走 `EOFException` 分支时会把 `sessionFailure` **覆盖**成"对端关闭了会话通道"。2 核的 runner 上走到了这条分支，28 核的本机走不到 | 新增 `noteSessionFailure()`：**只记第一条原因**（起因赢过后果），读循环的 EOF 分支与发送线程的失败分支都改用它 |
+
+两处的验证方式不同，如实记录：
+
+- `/utf-8`：本机无法复现 C4566（系统 CP936），且本机 MSVC 拒绝 `/execution-charset:1252`（`error C3435: 不支持字符集 1252`），
+  所以**证据是两头**：CI 的红（C4566 → C2220）+ 改完后生成的 `apps/desktop_ui/build/windows/x64/runner/nycdesk_desktop_ui.vcxproj`
+  里 `/utf-8` 确实出现在各配置的 `AdditionalOptions` 上 + 本机 `flutter.build` 全绿。
+- `HostSession` 的竞态：本机改前 3/3 绿、改后 3/3 绿——**本机复现不出来**，所以不能声称「试红过」。
+  依据是分支穷举：读循环只有 EOF 与异常两条出口，修复后两条都以 `sessionFailure`（采集端那一句）为准，
+  真正的仲裁是 CI 那台 2 核机器。
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 
@@ -114,13 +328,14 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 - `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/33`
   （`inject_gate` / `session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
 - `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 为 `passed=809 skipped=2 failed=0`。
-- 任一 `FAIL`：把该 step 的 `GATE` 行 + `LOG` 文件（artifact `logs-<job>`）整段贴回线程，命令可在本机用
-  `bash tools/ci/ci_local.sh --job <job>` 复现。
+- 任一 `FAIL`：先看该 job 的 **annotation**（§4.2，`::error title=<job>::GATE …` + 关键字段落 +
+  `LOG` 路径），需要全文时用 artifact `logs-<job>`；命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
 
 ## 8. 本机不可验证的清单
 
 - Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
-- `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-2025` / `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-2022` 上的 VS 大版本：靠 job 里的 vswhere 断言钉住（必须是 17），不是靠文档。
 - JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
 - Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
 - git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。

@@ -406,7 +406,7 @@ class HostSession(
             val frame = try {
                 wire.read(READ_POLL_MS)
             } catch (e: EOFException) {
-                sessionFailure = "对端关闭了会话通道"
+                noteSessionFailure("对端关闭了会话通道")
                 return
             }
             if (frame == null) continue
@@ -593,7 +593,7 @@ class HostSession(
                     }
                     sentFrames++
                 } catch (e: Exception) {
-                    sessionFailure = "发送画面失败：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim()
+                    noteSessionFailure("发送画面失败：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim())
                     closeClient()
                     return@Thread
                 }
@@ -603,6 +603,17 @@ class HostSession(
             start()
         }
         return thread
+    }
+
+    /**
+     * 只记**第一条**失败原因：起因（采集端报错）必须赢过后果（通道关闭 / 发送失败）。
+     *
+     * 为什么不能直接赋值：采集端报错时先记原因再关 socket，而读循环看到的是 EOF 还是
+     * SocketException 取决于时序（2026-12-10 CI 的 2 核机器上走到了 EOF），
+     * 直接赋值会让后到的"对端关闭了会话通道"盖掉"屏幕录制被撤销"这种用户能处置的事实。
+     */
+    private fun noteSessionFailure(message: String) {
+        if (sessionFailure == null) sessionFailure = message
     }
 
     private fun closeClient() {

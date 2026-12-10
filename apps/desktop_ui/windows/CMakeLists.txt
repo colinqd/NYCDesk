@@ -40,6 +40,11 @@ add_definitions(-DUNICODE -D_UNICODE)
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_17)
   target_compile_options(${TARGET} PRIVATE /W4 /WX /wd"4100")
+  # 源文件是 UTF-8 无 BOM，而 MSVC 默认按**系统 ANSI 代码页**读源文件：en-US 的 CI（CP1252）上，
+  # runner 里的中文窄字面量（ime_bridge.cpp:82 的错误提示）会报 C4566，配上 /WX 就是 C2220。
+  # /utf-8 = /source-charset:utf-8 + /execution-charset:utf-8，与 native/win_media 同一套口径
+  # （native/win_media/CMakeLists.txt:59-61），也与 Flutter 侧 std::string 一律 UTF-8 的约定一致。
+  target_compile_options(${TARGET} PRIVATE /utf-8)
   target_compile_options(${TARGET} PRIVATE /EHsc)
   target_compile_definitions(${TARGET} PRIVATE "_HAS_EXCEPTIONS=0")
   target_compile_definitions(${TARGET} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")
