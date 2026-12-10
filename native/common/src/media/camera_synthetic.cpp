@@ -22,6 +22,9 @@ namespace {
 // 合成设备的标识：带 `synthetic:` 前缀，主控端与日志里一眼能认出这不是真摄像头。
 constexpr const char* kSyntheticId = "synthetic:pattern";
 constexpr const char* kSyntheticName = "Synthetic camera (NYCDesk)";
+// 四角标记离边缘的像素数：2px 足够让「贴边白框」单独占住最外一圈，
+// 于是切掉 1px 与切掉一整块在画面上是两个不同的现象。
+constexpr std::uint32_t kMarkerInset = 2;
 
 class SyntheticCameraBackend final : public CameraBackend {
  public:
@@ -105,6 +108,56 @@ class SyntheticCameraBackend final : public CameraBackend {
   }
 
   // 移动的亮块 + 帧号格：内容逐帧不同，编码器有真实的帧间预测工作要做。
+  // 「这一帧有没有被裁」只能靠**角落参考点**判：屏幕上的像素被切掉 1px 与整帧被裁掉一角，
+  // 在画面上都是"少了一点"，没有标记时谁也说不清少了多少。所以合成图画三样东西：
+  //   1. 贴边的 1px 白框（最外圈）—— 只要哪条边被切 1px，那一整条就消失；
+  //   2. 四角 2px 处的方块，四角颜色各不相同（红/绿/蓝/黄）—— 少了哪个角一眼就知道；
+  //   3. 原有的横带与移动块（静止检测与帧间预测需要内容逐帧变化）。
+  // 标记尺寸跟着帧宽缩放（帧宽/32），640x480 下是 20px，320x240 下是 10px。
+  void PaintMarker(std::uint32_t x, std::uint32_t y, std::uint8_t* px) const {
+    if (x == 0 || y == 0 || x + 1 == width_ || y + 1 == height_) {
+      // 最外一圈白框：任一条边被切 1px，那一整条就没了。
+      px[0] = 255;
+      px[1] = 255;
+      px[2] = 255;
+      px[3] = 255;
+      return;
+    }
+    const std::uint32_t size = MarkerSize();
+    const std::uint32_t near = kMarkerInset;
+    const std::uint32_t far_x = width_ - kMarkerInset - size;
+    const std::uint32_t far_y = height_ - kMarkerInset - size;
+    const bool left = x >= near && x < near + size;
+    const bool right = x >= far_x && x < far_x + size;
+    const bool top = y >= near && y < near + size;
+    const bool bottom = y >= far_y && y < far_y + size;
+    std::uint8_t bgr[3] = {0, 0, 0};
+    bool marked = true;
+    if (left && top) {
+      bgr[2] = 255;  // 左上：红
+    } else if (right && top) {
+      bgr[1] = 255;  // 右上：绿
+    } else if (left && bottom) {
+      bgr[0] = 255;  // 左下：蓝
+    } else if (right && bottom) {
+      bgr[1] = 255;  // 右下：黄
+      bgr[2] = 255;
+    } else {
+      marked = false;
+    }
+    if (!marked) {
+      return;
+    }
+    px[0] = bgr[0];
+    px[1] = bgr[1];
+    px[2] = bgr[2];
+    px[3] = 255;
+  }
+
+  std::uint32_t MarkerSize() const {
+    return std::max<std::uint32_t>(8u, static_cast<std::uint32_t>(width_) / 32u);
+  }
+
   void Paint(std::uint64_t now_us) {
     const std::uint32_t motion = static_cast<std::uint32_t>((now_us / 20000ull) % width_);
     const std::uint32_t block = std::max<std::uint32_t>(8u, width_ / 16u);
@@ -120,6 +173,7 @@ class SyntheticCameraBackend final : public CameraBackend {
         px[1] = lit ? 200 : static_cast<std::uint8_t>(base + 24);  // G
         px[2] = lit ? 240 : base;                                 // R
         px[3] = 255;
+        PaintMarker(x, y, px);
       }
     }
   }

@@ -36,7 +36,25 @@ object CameraPreviewLayout {
     const val MAX_HEIGHT_FRACTION = 0.5f
 
     /**
-     * 算出预览矩形。[aspect] = 宽 / 高（解码器上报的真实比例；非法值按默认比例处理）。
+     * 小窗底部**控件条**的高度（label 与 × 住在这里）。
+     *
+     * 2026-12-10 真机「画面显示不全」：实测 × 压在画面右上角 77×77px、label 条压住画面最后一截
+     * （右下角标记被盖成 30% 亮度）。控件盖在画面上就是另一种「切边」，所以画面区与控件区必须
+     * 分开。28dp = × 原来的触摸目标，不许变小。
+     */
+    const val BAR_DP = 28
+
+    /** 控件条的像素高：面板总高 = 画面高 + 它。 */
+    fun barPx(density: Float): Int =
+        (BAR_DP * (if (density > 0f) density else 1f)).toInt().coerceAtLeast(1)
+
+    /** 面板总高 = 画面高 + 控件条。写成 `picture.height` 就是把控件条叠回画面上。 */
+    fun panelHeight(picture: CameraPreviewRect, density: Float): Int =
+        picture.height + barPx(density)
+
+    /**
+     * 算出**画面区**矩形（不含底部控件条）；[aspect] = 宽 / 高（非法值按默认比例）。
+     * 调用方据此摆面板 (width, height + [barPx])：面板直接等于它再把控件叠上去就会盖掉画面。
      */
     fun rect(stageW: Int, stageH: Int, aspect: Float, density: Float): CameraPreviewRect {
         if (stageW <= 0 || stageH <= 0) {
