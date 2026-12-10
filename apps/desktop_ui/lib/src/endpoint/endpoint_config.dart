@@ -34,9 +34,9 @@ final RegExp kPinPattern = RegExp(r'^[0-9A-Fa-f]{64}$');
 /// 而不是生产化计划稿里的占位域名 `signal.aisvr.asia:3000`（那台从来没部署过）。
 /// 换个服务器不需要重新发版：产物目录里的 `signaling.json` 会覆盖这一项。
 const String kBundledEndpointJson =
-    '{"schema":1,"version":20261126,"endpoints":[{"host":"100.27.204.28","port":8443,'
+    '{"schema":1,"version":20261128,"endpoints":[{"host":"100.27.204.28","port":8443,'
     '"pins":[]}],'
-    '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",'
+    '"valid_from":"2026-11-28T00:00:00Z","valid_until":"2029-03-02T00:00:00Z",'
     '"signing_key_id":null,"signature":null}';
 
 /// 端点取值来源，用于界面显示「当前实际生效的是哪一级」。

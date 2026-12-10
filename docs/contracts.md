@@ -44,6 +44,7 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 - `boundary_check.py`：规则 ① 平台目录互引；② 平台目录引用业务逻辑头（`black_frame.hpp`/`capture_ladder.hpp`/`session_state.hpp`/`frame_assembler.hpp`/`display_map.hpp`）；
   ③ 平台目录出现 `if (cad|office)` 类 profile 分支或 JSON 字样；④ 各平台目录 LOC ≤ 15000。
 - `contract_check.py`：`gen.py --check` 零漂移 + `manifest.json` 哈希 + 生成物符号数 = schema 消息数 + `Code generated` 头。
+- `semantic_sync.py`：桌面 Dart 与 Android Kotlin 之间**手写的同语义镜像**（配对码限制、连接状态词、能力表、内置端点、profile 缺省值、协议常量……）按 `tools/ci/semantic_pairs.toml` 显式配对逐**值**比对；配对表之外不许靠名字猜，符号被改名/删除判缺失。
 - `metrics.py`：复用率（common + Dart 共享 + Go core）≥ 60%，平台 LOC ≤ 15000。
 
 ## 4. 输入编码约定（契约 ① 的实现约定，P0 定稿）

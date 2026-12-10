@@ -45,6 +45,10 @@ GATES: tuple[tuple[str, str], ...] = (
     # 所以「MinGW 绿 + 门禁绿」在当时不构成证据。
     ("common_sync", "common_source_sync.py"),
     ("contract", "contract_check.py"),
+    # 2026-12-10（COL-236）：契约门禁只对**同一棵生成树**做字段比对；桌面 Dart 与 Android Kotlin
+    # 之间手写的同语义镜像（配对码限制、连接状态词、能力表、内置端点、profile 缺省值……）
+    # 它管不到。`dup` 只数 token，也管不到「两边值不一样」。这道门禁读显式配对表比对**值**。
+    ("semantic", "semantic_sync.py"),
     ("scancode", "check_scancodes.py"),
     ("secret", "secret_leak_check.py"),
     ("trustpin", "trust_pin_check.py"),
@@ -88,6 +92,13 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("contract", "deprecated_input_coordinates.json"),
     ("contract", "start_roles_wrong_type.toml"),
     ("contract", "lease_expired_id_swapped.hpp"),
+    # 跨端同语义镜像（COL-236）：清绿、改一侧值必红并点名两侧 file:line、符号改名必缺失、改回必绿。
+    ("semantic", "semantic_clean_pass"),
+    ("semantic", "semantic_value_drift"),
+    ("semantic", "semantic_symbol_renamed"),
+    # 配对表本身被删到 <8 组（含写成空表）必须红：否则「删配对」就是关门禁。
+    ("semantic", "semantic_pair_table_too_small"),
+    ("semantic", "semantic_restored_green"),
     # 扫描码表三端一致（P2-K5，独立门禁）：三个场景（NumLock 漂移 / Dart 丢 E0 位 / 手写扩展位常量）
     ("scancode", "scancode_numlock_plain"),
     ("scancode", "scancode_dart_ext_bit_dropped"),
@@ -127,6 +138,7 @@ SELFTEST_GATES: tuple[str, ...] = (
     "dup",
     "boundary",
     "contract",
+    "semantic",
     "scancode",
     "secret",
     "trustpin",
@@ -201,6 +213,11 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
             f"checks={len(payload.get('checks', []))} files={payload.get('files')} "
             f"schema_rev={payload.get('schema_rev')}"
         )
+    if name == "semantic":
+        drifts = payload.get("drifts") or []
+        first = drifts[0] if drifts else None
+        where = f" first={first['pair']}: {str(first.get('detail', ''))[:90]}" if first else ""
+        return f"pairs={payload.get('pairs')} drifts={len(drifts)}{where}"
     if name == "scancode":
         check = (payload.get("checks") or [{}])[0]
         return check.get("detail", "(无明细)")

@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c990080cd9ff749f",
-          "value": 22951,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "4911a35c9d15a888",
+          "value": 22952,
+          "why": "COL-236 跨端语义门禁落地，Dart 侧修正能力表/内置端点/连接页文案的镜像值后代码输入变化，按 --update-baseline 重签 dup 棘轮（22448 块 / cap 22952 / 余量 504，input_digest 52ed5cfe7258）；ratio 阈值与 cap 公式未改"
         },
         "abs_headroom": {
-          "digest": "7182dd431b5c8833",
-          "value": 503,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "ba689abd93c9c6a7",
+          "value": 504,
+          "why": "COL-236 跨端语义门禁落地，Dart 侧修正能力表/内置端点/连接页文案的镜像值后代码输入变化，按 --update-baseline 重签 dup 棘轮（22448 块 / cap 22952 / 余量 504，input_digest 52ed5cfe7258）；ratio 阈值与 cap 公式未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f5ca9354c0b3f8c4",
-          "value": "73803c61e9d6d0ebf55f18dc6c13d6d32161dcdfe7260d631e5ff40c01668a9c",
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "95ff3179c653fc26",
+          "value": "52ed5cfe7258ac1eb14c55ee9934302900701aceff13c1c9827bc27bf625cf02",
+          "why": "COL-236 跨端语义门禁落地，Dart 侧修正能力表/内置端点/连接页文案的镜像值后代码输入变化，按 --update-baseline 重签 dup 棘轮（22448 块 / cap 22952 / 余量 504，input_digest 52ed5cfe7258）；ratio 阈值与 cap 公式未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6aae313fed36fe2f",
-          "value": 1530093,
-          "why": "COL-230 音频延迟修复改动 apps/android 播放侧与 native 音频 AGC，dup 输入变化后重签 dup 基线（22448 块 / cap 22951 / 余量 503，input_digest 73803c61e9d6）；阈值与 cap 公式未改"
+          "digest": "8438f03651ed98b9",
+          "value": 1530117,
+          "why": "COL-236 跨端语义门禁落地，Dart 侧修正能力表/内置端点/连接页文案的镜像值后代码输入变化，按 --update-baseline 重签 dup 棘轮（22448 块 / cap 22952 / 余量 504，input_digest 52ed5cfe7258）；ratio 阈值与 cap 公式未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

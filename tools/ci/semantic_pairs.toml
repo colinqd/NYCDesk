@@ -1,0 +1,454 @@
+# 跨端同语义配对表（唯一真源：本文件显式声明，不做名字启发式）
+#
+# 每组的四个必填项：
+#   name        稳定标识（报告与 --json 用它）
+#   category    语义分类（报告按类别汇总覆盖率）
+#   semantics   这条语义到底是什么（人读，不是符号名翻译）
+#   truth       漂移时以哪一侧为真值：dart / kotlin / fixture / file
+#   why         为什么这一侧是真值（fixture/file 写唯一来源；两侧都错的输入必须能说出来）
+#
+# 定位符：
+#   { file, kind = "const", symbol }
+#   { file, kind = "object_field", symbol, field }       Dart const 对象 / Kotlin 具名对象字面量
+#   { file, kind = "enum_arg", enum, member, index }     枚举成员的第 N 个位置实参（从 0 起）
+#   { file, kind = "param", symbol }                     Kotlin 缺省参数（如 RetryConfig.heartbeatMs）
+#   { file, kind = "json_field", symbol, field }         常量字符串是 JSON 时取字段（支持 a.0.b）
+#
+# 纪律：配对的是**值**，不是行数/相似度。符号被改名或删除 = 缺失 = 红，不许静默退化成空表。
+
+# ---------------------------------------------------------------------------
+# 配对码受理规则：唯一取值来源是 tests/fixtures/paircode_vectors.json
+# （docs/pairing-codes.md §2；C++/Go/Kotlin/Dart 四个测试直接读同一份向量）
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "paircode.min_length"
+category = "pairing_code"
+semantics = "规范化后配对码的最小长度（Unicode 码点，不是字节/UTF-16 单元）"
+truth = "fixture"
+truth_file = "tests/fixtures/paircode_vectors.json"
+truth_key = "min_length"
+why = "四端唯一的受理规则在向量文件里；Dart/Kotlin 的常量只是镜像，任何一侧漂移都必须回到 fixture 值"
+dart = { file = "apps/desktop_ui/lib/src/connect/connect_string.dart", kind = "const", symbol = "kPairCodeMinLength" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt", kind = "const", symbol = "MIN_LENGTH" }
+
+[[pair]]
+name = "paircode.max_length"
+category = "pairing_code"
+semantics = "规范化后配对码的最大长度（Unicode 码点）"
+truth = "fixture"
+truth_file = "tests/fixtures/paircode_vectors.json"
+truth_key = "max_length"
+why = "同上：长度区间是四端共读的 fixture 值，不是某一端自己的实现细节"
+dart = { file = "apps/desktop_ui/lib/src/connect/connect_string.dart", kind = "const", symbol = "kPairCodeMaxLength" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt", kind = "const", symbol = "MAX_LENGTH" }
+
+[[pair]]
+name = "paircode.generated_length"
+category = "pairing_code"
+semantics = "本端生成/展示的配对码长度（8 位，展示按 4 分组）"
+truth = "fixture"
+truth_file = "tests/fixtures/paircode_vectors.json"
+truth_key = "new_length"
+why = "生成长度与字符集在 fixture 的 generation_alphabet/new_length；改生成规则必须四端同改"
+dart = { file = "apps/desktop_ui/lib/src/connect/connect_string.dart", kind = "const", symbol = "kPairCodeLength" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt", kind = "const", symbol = "CODE_LENGTH" }
+
+# ---------------------------------------------------------------------------
+# 连接页信息架构（docs/ui-ia.md §3 是文案权威；两侧逐字一致）
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "link.role.controller_label"
+category = "connect_ui"
+semantics = "角色「主控端」的界面文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.1 是最终依据；当前两侧逐字相同，以出货的 Android 实现为镜像基准，Dart 跟随"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkRole", member = "controller", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Role", member = "CONTROLLER", index = 0 }
+
+[[pair]]
+name = "link.role.controlled_label"
+category = "connect_ui"
+semantics = "角色「被控端」的界面文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkRole", member = "controlled", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Role", member = "CONTROLLED", index = 0 }
+
+[[pair]]
+name = "link.mode.direct_label"
+category = "connect_ui"
+semantics = "连接方式「直连」的界面文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkMode", member = "direct", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Mode", member = "DIRECT", index = 0 }
+
+[[pair]]
+name = "link.mode.signaling_label"
+category = "connect_ui"
+semantics = "连接方式「信令服务器」的界面文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkMode", member = "signaling", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Mode", member = "SIGNALING", index = 0 }
+
+[[pair]]
+name = "link.field.peer_address_label"
+category = "connect_ui"
+semantics = "字段「被控端地址」的标签"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2（角色×方式字段表）；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "peerAddress", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PEER_ADDRESS", index = 0 }
+
+[[pair]]
+name = "link.field.peer_address_hint"
+category = "connect_ui"
+semantics = "字段「被控端地址」的示例文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2 的示例是 192.168.1.10；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "peerAddress", index = 1 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PEER_ADDRESS", index = 1 }
+
+[[pair]]
+name = "link.field.peer_port_label"
+category = "connect_ui"
+semantics = "字段「端口」的标签"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "peerPort", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PEER_PORT", index = 0 }
+
+[[pair]]
+name = "link.field.peer_port_hint"
+category = "connect_ui"
+semantics = "字段「端口」的示例文案（默认端口 7812）"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "peerPort", index = 1 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PEER_PORT", index = 1 }
+
+[[pair]]
+name = "link.field.server_label"
+category = "connect_ui"
+semantics = "字段「服务器」的标签"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "server", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "SERVER", index = 0 }
+
+[[pair]]
+name = "link.field.server_hint"
+category = "connect_ui"
+semantics = "字段「服务器」的提示文案（服务器是选择/添加出来的，不是填一个示例域名）"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2 写的是「服务器（选择/添加）」；Kotlin 与文档一致，Dart 还停在旧的示例域名"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "server", index = 1 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "SERVER", index = 1 }
+
+[[pair]]
+name = "link.field.pairing_code_label"
+category = "connect_ui"
+semantics = "字段「配对码」的标签"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "pairingCode", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PAIRING_CODE", index = 0 }
+
+[[pair]]
+name = "link.field.pairing_code_hint"
+category = "connect_ui"
+semantics = "字段「配对码」的示例文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2 的示例是 ABCD-1234；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "pairingCode", index = 1 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "PAIRING_CODE", index = 1 }
+
+[[pair]]
+name = "link.field.local_port_label"
+category = "connect_ui"
+semantics = "字段「本机端口」的标签"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "localPort", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "LOCAL_PORT", index = 0 }
+
+[[pair]]
+name = "link.field.local_port_hint"
+category = "connect_ui"
+semantics = "字段「本机端口」的示例文案（默认端口 7812）"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkField", member = "localPort", index = 1 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Field", member = "LOCAL_PORT", index = 1 }
+
+[[pair]]
+name = "link.phase.idle_label"
+category = "connection_state"
+semantics = "连接状态机的「未连接」取值文案（三端共用四个词）"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.4 固定四词；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "idle", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "IDLE", index = 0 }
+
+[[pair]]
+name = "link.phase.connecting_label"
+category = "connection_state"
+semantics = "连接状态机的「连接中」取值文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "connecting", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "CONNECTING", index = 0 }
+
+[[pair]]
+name = "link.phase.connected_label"
+category = "connection_state"
+semantics = "连接状态机的「已连接」取值文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "connected", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "CONNECTED", index = 0 }
+
+[[pair]]
+name = "link.phase.failed_label"
+category = "connection_state"
+semantics = "连接状态机的「失败」取值文案"
+truth = "kotlin"
+why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "failed", index = 0 }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "FAILED", index = 0 }
+
+[[pair]]
+name = "link.unsupported_label"
+category = "connect_ui"
+semantics = "某角色/方式不可用时主操作的固定词「本端暂不支持」"
+truth = "kotlin"
+why = "docs/ui-ia.md §4 要求不可用必须有一句原因，且主操作不显示「连接」；两侧共用同一个固定词"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "const", symbol = "kUnsupportedLabel" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "const", symbol = "UNSUPPORTED" }
+
+# ---------------------------------------------------------------------------
+# Android 能力表：Dart 是镜像，Kotlin 是出货实现（NYCD-163/191/193 已把四条路打开）
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "capability.android.name"
+category = "connection_state"
+semantics = "Android 端在跨端能力表里的端名"
+truth = "kotlin"
+why = "Dart 文件注释自己写着「与 ConnectScreen.Capability.ANDROID 同一份」；Kotlin 是出货实现"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "name" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "name" }
+
+[[pair]]
+name = "capability.android.controller_direct"
+category = "connection_state"
+semantics = "Android 端能否作为主控端直连（不经信令）"
+truth = "kotlin"
+why = "NYCD-163 已交付直连，Kotlin 有 ConnectScreenTest 钉住出货常量；Dart 的 false 是旧值"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "controllerDirect" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "controllerDirect" }
+
+[[pair]]
+name = "capability.android.controller_signaling"
+category = "connection_state"
+semantics = "Android 端能否作为主控端经信令服务器连接"
+truth = "kotlin"
+why = "Kotlin 是出货实现；Dart 是镜像"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "controllerSignaling" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "controllerSignaling" }
+
+[[pair]]
+name = "capability.android.controlled_direct"
+category = "connection_state"
+semantics = "Android 端能否作为被控端直连（监听端口 + 配对码）"
+truth = "kotlin"
+why = "NYCD-191 已交付被控端直连，Kotlin 出货常量是 true；Dart 的 false 是旧值"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "controlledDirect" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "controlledDirect" }
+
+[[pair]]
+name = "capability.android.controlled_signaling"
+category = "connection_state"
+semantics = "Android 端能否作为被控端经信令注册"
+truth = "kotlin"
+why = "NYCD-193 已交付信令被控，Kotlin 出货常量是 true；Dart 的 false 是旧值"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "controlledSignaling" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "controlledSignaling" }
+
+[[pair]]
+name = "capability.android.summary"
+category = "connection_state"
+semantics = "Android 能力缺口的一句人话解释（不可用时的 notice 文案）"
+truth = "kotlin"
+why = "能力位改了两端却没同步解释文案，用户会看到「四条路都可用」配一句「直连与被控端还未实现」；Kotlin 是出货文案"
+dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "object_field", symbol = "kAndroidCapability", field = "summary" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "object_field", symbol = "ANDROID", field = "summary" }
+
+# ---------------------------------------------------------------------------
+# 信令端点配置：docs/endpoint-config.md 是格式权威；内置默认必须与 pki/manifest.json 同步
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "endpoint.schema"
+category = "endpoint_config"
+semantics = "endpoint 配置文档的 schema 版本（不认识的版本一律拒绝）"
+truth = "kotlin"
+why = "docs/endpoint-config.md §2；Kotlin 侧最近一次跟进（含 stun 与会话 pin），Dart 是镜像"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "const", symbol = "kEndpointSchema" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "const", symbol = "SCHEMA" }
+
+[[pair]]
+name = "endpoint.max_pins"
+category = "endpoint_config"
+semantics = "单个端点最多保存几条 SPKI pin（与 Go secure.MaxPins 一致）"
+truth = "kotlin"
+why = "上限同时受 Go MaxPins 约束；Kotlin 注释指明「不许另造数字」，Dart 是镜像"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "const", symbol = "kMaxPins" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "const", symbol = "MAX_PINS" }
+
+[[pair]]
+name = "endpoint.bundled.version"
+category = "endpoint_config"
+semantics = "随包内置端点文档的版本号（回滚防护的单调值）"
+truth = "kotlin"
+why = "唯一真值是 pki/manifest.json（version=20261128，BundledManifestTest 钉住 asset 逐字节相同）；Android BUNDLED_JSON 与它同步，Dart 还停在 20261126"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "json_field", symbol = "kBundledEndpointJson", field = "version" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "json_field", symbol = "BUNDLED_JSON", field = "version" }
+
+[[pair]]
+name = "endpoint.bundled.valid_from"
+category = "endpoint_config"
+semantics = "随包内置端点文档的生效起点"
+truth = "kotlin"
+why = "与 pki/manifest.json（2026-11-28 签发）同批；Dart 的 2026-11-26 是上一版证书窗口"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "json_field", symbol = "kBundledEndpointJson", field = "valid_from" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "json_field", symbol = "BUNDLED_JSON", field = "valid_from" }
+
+[[pair]]
+name = "endpoint.bundled.valid_until"
+category = "endpoint_config"
+semantics = "随包内置端点文档的失效时间（必须覆盖当前生产证书有效期）"
+truth = "kotlin"
+why = "生产证书到 2029-03-02（pki/manifest.json 与 Android 内置 doc 一致）；Dart 的 2027-02-26 会提前把内置默认判过期"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "json_field", symbol = "kBundledEndpointJson", field = "valid_until" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "json_field", symbol = "BUNDLED_JSON", field = "valid_until" }
+
+[[pair]]
+name = "endpoint.bundled.host"
+category = "endpoint_config"
+semantics = "随包内置的生产信令主机"
+truth = "kotlin"
+why = "生产地址 100.27.204.28:8443（NYCD-62 部署）；两端必须指向同一台，否则「内置默认」在桌面上是另一套"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "json_field", symbol = "kBundledEndpointJson", field = "endpoints.0.host" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "json_field", symbol = "BUNDLED_JSON", field = "endpoints.0.host" }
+
+[[pair]]
+name = "endpoint.bundled.port"
+category = "endpoint_config"
+semantics = "随包内置的生产信令端口"
+truth = "kotlin"
+why = "同一台生产端点必须是同一个端口；Dart 是镜像"
+dart = { file = "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart", kind = "json_field", symbol = "kBundledEndpointJson", field = "endpoints.0.port" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt", kind = "json_field", symbol = "BUNDLED_JSON", field = "endpoints.0.port" }
+
+# ---------------------------------------------------------------------------
+# profile 参数表：唯一真值是 protocol/profiles.toml → Dart 生成物 profiles_gen.dart
+# Android 今天没有 Kotlin 生成物，VideoQuality 的手写缺省值是对 office profile 的镜像。
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "profile.office.max_width"
+category = "profile_params"
+semantics = "office profile 的编码宽度上限"
+truth = "dart"
+why = "protocol/profiles.toml [profile.office] max_width 由 gen.py 生成到 profiles_gen.dart；Kotlin 是手写镜像"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart", kind = "object_field", symbol = "office", field = "maxWidth" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt", kind = "const", symbol = "DEFAULT_MAX_WIDTH" }
+
+[[pair]]
+name = "profile.office.fps"
+category = "profile_params"
+semantics = "office profile 的目标帧率"
+truth = "dart"
+why = "profiles.toml 生成物是唯一来源；Kotlin VideoQuality 的缺省值必须跟随"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart", kind = "object_field", symbol = "office", field = "fps" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt", kind = "const", symbol = "DEFAULT_FPS" }
+
+[[pair]]
+name = "profile.office.bitrate_kbps"
+category = "profile_params"
+semantics = "office profile 的目标码率（kbps）"
+truth = "dart"
+why = "profiles.toml 生成物是唯一来源；Kotlin 的 8000 是镜像"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart", kind = "object_field", symbol = "office", field = "bitrateKbps" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt", kind = "const", symbol = "DEFAULT_BITRATE_KBPS" }
+
+# ---------------------------------------------------------------------------
+# 协议常量：Dart 是 gen.py 生成物；Android 手写 Msg/HostMedia/ScanCodes 是对它的镜像。
+# 这里也是「版本号读取」的落点：HELLO 协商用的 protocol_version 只有一份真源。
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "protocol.version"
+category = "protocol_constant"
+semantics = "会话协议版本号（HELLO 协商，超出范围回 VERSION_UNSUPPORTED）"
+truth = "dart"
+why = "protocol/schema/protocol.toml [constants] protocol_version → Dart 生成物；Android 手写常量必须跟随（Kotlin 暂无生成物）"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/messages_gen.dart", kind = "const", symbol = "protocolVersion" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostSession.kt", kind = "const", symbol = "PROTOCOL_VERSION" }
+
+[[pair]]
+name = "protocol.max_fragment_payload"
+category = "protocol_constant"
+semantics = "媒体分片最大负载字节数（20 字节头之外的部分）"
+truth = "dart"
+why = "protocol.toml [constants] max_fragment_payload；Kotlin HostMedia 注释也指向它"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/messages_gen.dart", kind = "const", symbol = "maxFragmentPayload" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostMedia.kt", kind = "const", symbol = "MAX_FRAGMENT_PAYLOAD" }
+
+[[pair]]
+name = "protocol.scancode_extended_bit"
+category = "protocol_constant"
+semantics = "PC 扫描码的 E0 前缀位（协议约定 bit8，不是 0xE0 高字节）"
+truth = "dart"
+why = "protocol.toml [constants] scancode_extended_bit → Dart 生成物；Kotlin ScanCodes 是镜像"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/messages_gen.dart", kind = "const", symbol = "scancodeExtendedBit" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt", kind = "const", symbol = "EXTENDED" }
+
+# ---------------------------------------------------------------------------
+# 默认端口：7812 是产品默认；Android 两处（被控监听 / 主控直连缺省）都是镜像
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "network.default_listen_port"
+category = "network_default"
+semantics = "被控端监听会话端口的默认值"
+truth = "dart"
+why = "桌面 listen_port.dart 是唯一手写默认值（宿主同一默认）；Android HostSession 是镜像"
+dart = { file = "apps/desktop_ui/lib/src/controlled/listen_port.dart", kind = "const", symbol = "kListenPortDefault" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostSession.kt", kind = "const", symbol = "DEFAULT_PORT" }
+
+[[pair]]
+name = "network.default_direct_port"
+category = "network_default"
+semantics = "主控端直连被控端的默认端口"
+truth = "dart"
+why = "同上：7812 是产品默认值，Android 主控端缺省是镜像（Kotlin 内部两处也必须同值）"
+dart = { file = "apps/desktop_ui/lib/src/controlled/listen_port.dart", kind = "const", symbol = "kListenPortDefault" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt", kind = "const", symbol = "DEFAULT_DIRECT_PORT" }
+
+# ---------------------------------------------------------------------------
+# 超时常量/心跳：protocol.toml heartbeat_ms → Dart 生成物；Android 被控注册的心跳间隔
+# ---------------------------------------------------------------------------
+
+[[pair]]
+name = "timeout.heartbeat_ms"
+category = "timeout"
+semantics = "信令连接的心跳间隔（毫秒）；服务端按 30s 窗口判超时"
+truth = "dart"
+why = "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
+dart = { file = "apps/desktop_ui/lib/protocol/gen/messages_gen.dart", kind = "const", symbol = "heartbeatMs" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/HostRegistration.kt", kind = "param", symbol = "heartbeatMs" }
