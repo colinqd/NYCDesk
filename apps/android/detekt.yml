@@ -21,7 +21,7 @@ complexity:
   LongMethod:
     active: true
     threshold: 80
-  # 默认 15。同上：协议状态机分支多；20 与 native/common 的审查口径一致。
+  # 默认 15。同上：协议状态机分支多；20 仍能抓住新写的「分支炸弹」（当前超阈值的函数在 baseline）。
   CyclomaticComplexMethod:
     active: true
     threshold: 20
@@ -31,7 +31,7 @@ comments:
   active: false
 
 coroutines:
-  # 本仓库协程只用于 UI 线程切换，默认规则（GlobalScope 等）与现有结构化并发写法冲突。
+  # 本仓库 0 处协程（CoroutineScope/suspend/GlobalScope 全无）；等真正引入协程时再按当时的用法开。
   active: false
 
 naming:
