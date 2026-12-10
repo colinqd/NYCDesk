@@ -14,6 +14,7 @@
    `apps/android/app/build.gradle.kts` 文件头），不要手写第二份版本事实源。
 2. **出 CHANGELOG 段**：`bash tools/release/changelog.sh <新版本>` 重生成 `CHANGELOG.md`，
    该版本段必须有实质条目（每条带短 sha，能对上 `git log`），随仓库提交。
+   用户视角的前后数字写进 `docs/release-notes/<新版本>.md`（一版一页，见 §2.5），一起提交。
 3. **打注解 tag**：`git tag -a v<版本> -m "NYCDesk <版本>（versionCode Z）"`。
    实施线程只在本机打，**不 push**；推送与合并由负责合并的人做。
 
@@ -94,13 +95,28 @@ bash tools/release/changelog.sh --check
 | `v0.5.0` | `73b2bb62` merge: NYCD-191 收尾（…版本 0.5.0/500） | 主干上第一个携带 `VERSION=0.5.0` 的合并提交 |
 | `v0.5.1` | `ef0108bc` merge: NYCD-197 版本 0.5.1 / 501 | 同上，0.5.1 |
 | `v0.5.2` | `d892bc72` merge: 版本 0.5.2 / 502 | 同上，0.5.2 |
-| `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 主干 head，交付版本 503 |
+| `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 同上，0.5.3 |
+| `v0.5.4` | `9753e788` chore(release): 版本 0.5.3 -> 0.5.4（versionCode 504） | 同上，0.5.4（COL-230 批交付版本） |
 
 tag 打在 `chore(release)` 那个提交上，而不是打在写 CHANGELOG 的提交上：CHANGELOG 的提交是
 「描述这次交付」，不是「这次交付的代码」；它若进了区间，下次重生成时这一版条目里就会多出一条
 写 CHANGELOG 的自我引用。这样做的代价是 tag 的树里没有 `CHANGELOG.md`，它随仓库在 tag 之后补齐。
 
-### 2.5 交付说明（notes.sh）
+### 2.5 交付要点（人工，一版一页）
+
+生成的条目是「提交主行」，说得出改了什么，说不出用户视角的前后数字（`358 → 172 ms`、
+`−12 → −3 dBFS` 这种对比，以及「这条修复从哪一版开始有」）。这类话放在
+`docs/release-notes/<版本>.md`，一版一份，生成时插在该版本标题之后，标成「交付要点」：
+
+```bash
+docs/release-notes/0.5.4.md     # 3 条：延迟、响度、长驻监听（含 0.5.3 落地的说明）
+```
+
+- 它是**生成输入**，不是生成物：改它就重跑 `changelog.sh`，不要手改 CHANGELOG。
+- 只有需要给用户解释「这版最该知道什么」的版本才写；没有这个文件就没有这一段。
+- 条目里不写短 sha（那部分由提交条目负责），写用户看得懂的事实与数字，数字必须能在同一版的报告里查到。
+
+### 2.6 交付说明（notes.sh）
 
 ```bash
 bash tools/release/notes.sh 0.5.3      # 输出该版本的 markdown 段，末尾带一行版本事实

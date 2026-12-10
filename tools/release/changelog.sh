@@ -49,7 +49,8 @@ if [ -n "$new" ]; then
 fi
 
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+sec=$(mktemp)
+trap 'rm -f "$tmp" "$sec" "$sec.merged"' EXIT
 
 newest=$(( ${#tags[@]} - 1 ))
 for ((i = newest; i >= 1; i--)); do
@@ -60,10 +61,32 @@ for ((i = newest; i >= 1; i--)); do
     end=HEAD
   fi
   if [ "$i" -eq "$newest" ]; then
-    "$cliff" --config cliff.toml --tag "$cur" "$prev..$end" >"$tmp"
+    "$cliff" --config cliff.toml --tag "$cur" "$prev..$end" >"$sec"
+  else
+    "$cliff" --config cliff.toml --tag "$cur" --strip header "$prev..$end" >"$sec"
+  fi
+
+  # 交付要点：用户视角的「这版最该知道的三件事」在提交主行里盛不下（前后对比的数字、跨版本的
+  # 口径都在别处）。每个版本可选配一份 docs/release-notes/<版本>.md，生成时插在标题之后。
+  notes="docs/release-notes/${cur#v}.md"
+  if [ -f "$notes" ]; then
+    awk -v f="$notes" '
+      /^## \[/ && !done {
+        print; print ""; print "### 交付要点"
+        while ((getline line < f) > 0) print line
+        print ""; done = 1; blank = 1; next
+      }
+      blank && /^$/ { blank = 0; next }
+      { print }
+    ' "$sec" >"$sec.merged"
+    mv "$sec.merged" "$sec"
+  fi
+
+  if [ "$i" -eq "$newest" ]; then
+    cp "$sec" "$tmp"
   else
     echo >>"$tmp"
-    "$cliff" --config cliff.toml --tag "$cur" --strip header "$prev..$end" >>"$tmp"
+    cat "$sec" >>"$tmp"
   fi
 done
 
