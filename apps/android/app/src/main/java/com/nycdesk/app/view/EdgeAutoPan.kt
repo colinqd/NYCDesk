@@ -1,6 +1,5 @@
 package com.nycdesk.app.view
 
-import kotlin.math.abs
 
 /**
  * 放大态的**边缘自动平移**：光标推进可见区四周的窄带时，视口跟着往外让。
@@ -115,9 +114,4 @@ object EdgeAutoPan {
         }
     }
 
-    /** 两点之间是否「在往外推」：用于「手指停住就停」的判据（留在带子里但不动不算推）。 */
-    fun isOutward(push: Push, dx: Float, dy: Float): Boolean =
-        (push.x != 0f && dx * push.x > 0f) || (push.y != 0f && dy * push.y > 0f) ||
-            // 手指几乎不动、但确实在带子里往里顶：一帧内的抖动方向不可信，交给调用方的超时判断。
-            (push.active && abs(dx) < 1f && abs(dy) < 1f)
 }

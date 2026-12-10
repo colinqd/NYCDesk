@@ -1335,6 +1335,9 @@ Status RunHost(const HostConfig& config) {
   // 每秒一行 audio_live，四个数是用户的一句话拆出来的：「特别小」→ rms_dbfs，
   // 「调大了有杂音」→ gain_applied_db 与 limited_blocks，「听起来延迟大」→ enc_ms/queue_ms。
   // 累计量在这里，窗口量在 audio_live_* 里（窗口每秒清零，累计值要给 session 结束那行）。
+  // 自动增益（COL-230）：把采集电平自动抬到接近满刻度。用户报「音量偏小且调不动」的
+  // 根因是**源就小**（媒体音量顶格时音量键只能往小调），不是播放端被压。
+  media::AudioAgc audio_agc;
   std::uint64_t audio_level_samples = 0;
   double audio_level_sum_squares = 0.0;
   double audio_level_peak_dbfs = media::kSilentDbfs;
@@ -3567,6 +3570,7 @@ Status RunHost(const HostConfig& config) {
             audio_send_failures = 0;
             audio_dropped_frames = 0;
             audio_have_first_pts = false;
+            audio_agc.Reset();
             // ASC 必须随这条 streaming 状态一起到客户端（MediaCodec 的 csd-0），
             // 而发送在 PeerSession 那一侧、处理器返回之后 —— 所以在这里填好。
             if (audio_encoder.encoder != nullptr) {
@@ -4404,7 +4408,7 @@ Status RunHost(const HostConfig& config) {
       std::memcpy(audio_gain_buffer.data(), block.data, sample_count * sizeof(std::int16_t));
       const media::PcmLevel level = media::MeasurePcm(audio_gain_buffer.data(), sample_count);
       const media::GainResult gain =
-          media::ApplyGain(audio_gain_buffer.data(), sample_count, config.audio_gain_db);
+          audio_agc.Process(audio_gain_buffer.data(), sample_count, config.audio_gain_db);
       // 电平按平方和累计，再在 audio_live 那一行开方 —— 平均的是功率，不是 dB。
       // "平均 dB" 在安静段会被一个很低的数拉下去，读起来像"麦克风坏了"。
       const double block_power =
@@ -4641,10 +4645,10 @@ Status RunHost(const HostConfig& config) {
             audio_live_window_latency_frames == 0 ? 1 : audio_live_window_latency_frames);
         const std::string_view audio_state_name = protocol::AudioStreamStateName(audio.state());
         std::printf(
-            "audio_live fps=%.1f kbps=%.1f rms_dbfs=%.1f peak_dbfs=%.1f gain_db=%.1f "
+            "audio_live fps=%.1f kbps=%.1f rms_dbfs=%.1f peak_dbfs=%.1f agc_db=%.1f gain_db=%.1f "
             "gain_applied_db=%.1f gain_limited=%llu clipped=%llu enc_ms=%.1f queue_ms=%.1f "
             "state=%.*s\n",
-            audio_fps, audio_kbps, window_rms_dbfs, audio_live_window_peak_dbfs,
+            audio_fps, audio_kbps, window_rms_dbfs, audio_live_window_peak_dbfs, audio_agc.gainDb(),
             config.audio_gain_db, audio_gain_seen ? audio_gain_applied_db_max : 0.0,
             static_cast<unsigned long long>(audio_live_window_limited),
             static_cast<unsigned long long>(audio_live_window_clipped),

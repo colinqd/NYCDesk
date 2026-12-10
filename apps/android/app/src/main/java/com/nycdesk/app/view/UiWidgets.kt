@@ -245,11 +245,6 @@ class Ui(private val ctx: Context) {
         setOnClickListener { onClick() }
     }
 
-    /** 1dp 分隔线：行与行之间用它，不用额外背景色（列表行本身是白底）。 */
-    fun divider(): View = View(ctx).apply {
-        setBackgroundColor(color(R.color.nyc_border))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-    }
 
     fun icon(resId: Int, tintRes: Int = R.color.nyc_primary): ImageView = ImageView(ctx).apply {
         setImageResource(resId)
