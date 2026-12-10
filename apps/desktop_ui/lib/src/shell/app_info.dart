@@ -9,6 +9,6 @@ const String kAppName = 'NYCDesk';
 /// 品牌方块里的字（顶栏左上角那块 28×28 的圆角方块）。
 const String kAppMark = 'NY';
 
-const String kAppVersion = '0.5.3';
+const String kAppVersion = '0.5.4';
 
 const String kAppTagline = '安全、高效的远程桌面控制工具';
