@@ -295,7 +295,7 @@ why = "被控宿主的唯一产品入口：默认拒绝（缺码 exit 3），广
 
 [[authgate.allow]]
 path = "tests/native/host_serve_test.cpp"
-count = 1
+count = 2
 why = "长驻/收工用例只验监听与会话生命周期，不验身份：显式不认证，免得每条用例都造一套 SRP 夹具（COL-242）"
 
 [[authgate.allow]]

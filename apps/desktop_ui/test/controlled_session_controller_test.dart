@@ -489,6 +489,35 @@ void main() {
       controller.dispose();
     });
 
+    // 2026-12-10 现场：宿主崩了三次之后，界面只剩「被控未启动」和「重新允许」，
+    // 用户明明还在同一场授权里，却要重做一遍刚才的动作。授权没被撤回，
+    // 一键重启这条路就必须通（`_failAfterCrash` 保 `_pairCode`、`restartHost` 认 failed）。
+    test('自愈用尽后「重启被控」还能用，不必让用户重新授权', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = ControlledSessionController(hostInstances: FakeHostInstanceService(),
+        launcher: launcher,
+        fixedPairCode: () => '135790',
+        restart: const ControlledRestartPolicy(maxAttempts: 1, delay: Duration.zero),
+      );
+      await controller.allow();
+      launcher.started.single.finish(1);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      launcher.started[1].finish(2);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.phase, ControlledPhase.failed);
+      expect(controller.pairCode, '135790', reason: '失败的只是进程，授权仍然是用户点的那一次');
+      expect(controller.hostLog.any((String line) => line.contains('── 宿主退出 code=2')), isTrue,
+          reason: '退出码与阶段要进日志：现场只有 `meta host exited code=-1` 一行，事后查不动');
+
+      await controller.restartHost();
+      expect(launcher.started.length, 3, reason: 'failed 也要能从界面上重启，不该逼用户重走授权');
+      expect(launcher.codes.last, '135790');
+      expect(controller.phase, ControlledPhase.starting);
+      controller.dispose();
+    });
+
     test('启动途中断开：迟到的进程被立刻收掉，状态停在 idle', () async {
       final Completer<ControlledHostProcess> pending = Completer<ControlledHostProcess>();
       final _SlowLauncher launcher = _SlowLauncher(pending);

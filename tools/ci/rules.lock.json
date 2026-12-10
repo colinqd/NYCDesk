@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "863219f41610a7cf",
-          "value": 23044,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "68bb20af0947ce76",
+          "value": 23057,
+          "why": "COL-242：dup 基线随本批代码重签（22694/23057/headroom 363，input 35e6392b）；authgate 的 host_serve_test.cpp count 1→2 是因为新增了 host_serve_reclaims_silent_peer_without_exiting 用例"
         },
         "abs_headroom": {
-          "digest": "deeeb5df3f2cee6b",
-          "value": 350,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "a43231c2216f23db",
+          "value": 363,
+          "why": "COL-242：dup 基线随本批代码重签（22694/23057/headroom 363，input 35e6392b）；authgate 的 host_serve_test.cpp count 1→2 是因为新增了 host_serve_reclaims_silent_peer_without_exiting 用例"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7557f108df9d6321",
-          "value": "56b422e02e21384b1829ae04025dd31a3faae0f04bf3195dea8a8c1276f7b796",
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "fdcd64279d4dd38d",
+          "value": "35e6392b08628f7108ac173e436579a51dea25c572e28edc7fe683c085d97af2",
+          "why": "COL-242：dup 基线随本批代码重签（22694/23057/headroom 363，input 35e6392b）；authgate 的 host_serve_test.cpp count 1→2 是因为新增了 host_serve_reclaims_silent_peer_without_exiting 用例"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2e2004e3e871a22b",
-          "value": 1536290,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "fbf2ff2cdba01c9e",
+          "value": 1537165,
+          "why": "COL-242：dup 基线随本批代码重签（22694/23057/headroom 363，input 35e6392b）；authgate 的 host_serve_test.cpp count 1→2 是因为新增了 host_serve_reclaims_silent_peer_without_exiting 用例"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -57,7 +57,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "a081e8eb6cfde1c2",
+          "digest": "0303d657b37660a2",
           "value": [
             {
               "count": 3,
@@ -65,7 +65,7 @@
               "why": "被控宿主的唯一产品入口：默认拒绝（缺码 exit 3），广播/无码演示靠这个旗标显式放行"
             },
             {
-              "count": 1,
+              "count": 2,
               "path": "tests/native/host_serve_test.cpp",
               "why": "长驻/收工用例只验监听与会话生命周期，不验身份：显式不认证，免得每条用例都造一套 SRP 夹具（COL-242）"
             },
@@ -200,7 +200,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "COL-242 merge 重签"
+          "why": "COL-242：新增 host_serve_reclaims_silent_peer_without_exiting 用例（长驻宿主里对端静默只许关会话、不许结束进程），它在同一个文件里新增第二处 allow_unauthenticated，authgate 的 count 1→2；不是放宽阈值"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",

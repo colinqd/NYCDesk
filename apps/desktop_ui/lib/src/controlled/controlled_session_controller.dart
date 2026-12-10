@@ -707,9 +707,12 @@ class ControlledSessionController extends ChangeNotifier {
   /// 用户很容易以为流程结束了——然后拿着一张写着新端口的界面去连一个没人监听的端口。
   Future<void> restartHost() async {
     final ControlledPhase phase = _phase;
+    // failed 也要能重启：宿主异常退出后停在 failed 的意思是"授权还在、进程没了"，
+    // 不是"用户没允许"。不给这条路，唯一出路就是重新点允许——重做他刚做过的事。
     if (phase != ControlledPhase.waiting &&
         phase != ControlledPhase.controlling &&
-        phase != ControlledPhase.starting) {
+        phase != ControlledPhase.starting &&
+        phase != ControlledPhase.failed) {
       return;
     }
     await deny();
@@ -956,6 +959,10 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _process = null;
     _cancelStreams();
+    // 退出这件事本身要留一行（2026-12-10，COL-242）：现场只有 `meta host exited code=-1`，
+    // 没有阶段、没有自愈余量，事后分不清「用户断开」「自愈用尽」还是「我们杀错了人」。
+    _appendLog('── 宿主退出 code=$code phase=${_phase.name} '
+        'restart=$_restartCount/${_restart.maxAttempts} ──');
     // 端口绑不上是**确定性**失败：退避重启三次只会让用户晚三倍看到同一句真话。
     // 身份/配置类错误不进重试是同一条纪律（见 CREW.md「安全错误不许被重试逻辑洗掉」）。
     final ListenPortFailure? portFailure = _listenPortFailure;
@@ -997,11 +1004,15 @@ class ControlledSessionController extends ChangeNotifier {
       });
       return;
     }
-    _resetSessionFields();
     if (abnormal) {
-      _fail(_lastHostError ?? '被控宿主异常退出（退出码 $code）');
+      // 自愈预算用尽：端口已经没有主人，但**授权仍然是用户点的那一次**——配对码要留着，
+      // 否则「重启被控」拿不到码，用户只能从头再点一遍允许（现场就卡在这里：
+      // 明明只是宿主崩了，界面却说「被控未启动」，唯一的出路是重新授权）。
+      _failAfterCrash('被控宿主异常退出（${_lastHostError ?? '退出码 $code'}），'
+          '已重启 $_restartCount 次仍失败；点「重启被控」再试一次');
       return;
     }
+    _resetSessionFields();
     // 正常退出 = 会话结束或宿主被停：两种都回到未授权，不留在「等待」。
     _restartCount = 0;
     _setPhase(ControlledPhase.idle);
@@ -1010,6 +1021,20 @@ class ControlledSessionController extends ChangeNotifier {
   void _fail(String message) {
     _failureMessage = message;
     _resetSessionFields();
+    _setPhase(ControlledPhase.failed);
+  }
+
+  /// 崩过之后的失败：**保留授权**（配对码），只清这一场会话的量。
+  ///
+  /// 与 [_fail] 的唯一差别是 `_pairCode` 不清。把它清掉的代价不是"少一个字段"，
+  /// 而是界面上再也说不清"这个人是被控状态还是没被控状态"，用户被迫重新授权。
+  void _failAfterCrash(String message) {
+    final String? code = _pairCode;
+    _failureMessage = message;
+    // 信令在线、端口、对端这些"这一场"的量照旧清掉（宿主已经没了，界面不许还写着在线），
+    // 只把授权放回去。
+    _resetSessionFields();
+    _pairCode = code;
     _setPhase(ControlledPhase.failed);
   }
 
