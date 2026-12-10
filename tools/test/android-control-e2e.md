@@ -241,8 +241,10 @@ g++ -O2 -o build/win_media/.e2e/win32_target.exe tools/test/e2e/win32_target.cpp
 
 ## 8. 调试变体注入口（为什么必须有，以及它替换了什么）
 
-`apps/android/app/src/main/java/com/nycdesk/app/DebugGestureProbe.kt`，**只在 `android:debuggable`
-构建里注册**（`attach()` 先查 `ApplicationInfo.FLAG_DEBUGGABLE`，release 构建里这条路径根本不存在）。
+`apps/android/app/src/debug/java/com/nycdesk/app/DebugGestureProbe.kt`（2026-12-10 起在 **debug 源集**：
+release 构建编的是 `src/release/.../DebugGestureProbe.kt` 的空实现，生产二进制里根本没有这条路径；
+`attach()` 里另有一道 `ApplicationInfo.FLAG_DEBUGGABLE` 判断，两者都是"不存在"而不是"存在但关着"）。
+为什么不在 `src/main`：那是平台目录，655 行 adb 注入口占着平台 LOC 预算，而它一行都不属于产品路径。
 
 它只做两件系统层面无法从 adb 表达的事：
 
