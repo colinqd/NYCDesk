@@ -136,6 +136,10 @@ def _detail(step: dict, text: str, code: int) -> str:
         if last is None:
             return f"exit={code}"
         groups = {key: (value if value is not None else "0") for key, value in last.groupdict().items()}
+        if spec.get("skip_regex"):
+            # ctest 把跳过单独打一段（"The following tests did not run:" 后跟 "(Skipped)"），
+            # 不并进同一行的话，GATE 行会看不出「有几条没跑」。
+            groups["skipped"] = str(len(re.findall(spec["skip_regex"], text, re.MULTILINE)))
         return spec["format"].format(**groups)
     return f"exit={code}"
 
@@ -466,6 +470,32 @@ def cmd_list(registry: dict) -> int:
     return 0
 
 
+# 失败日志里最有信息量的几段：CMake 配置错误、Gradle 的 What went wrong、
+# 编译器/链接器的 error、Python traceback 之外的 fatal error。
+_ANNOTATE_KEYWORDS = (
+    "CMake Error",
+    "FAILURE:",
+    "What went wrong",
+    "fatal error",
+    "error C",
+    "error:",
+)
+
+
+def _annotation_section(text: str, limit: int = 15) -> list[str]:
+    """从失败日志里取「关键字段落」：命中第一个关键字后连续 limit 行。
+
+    命中优先按 _ANNOTATE_KEYWORDS 的顺序，所以 `FAILURE:`（Gradle）与
+    `CMake Error` 都比零散的 `error:` 行更早被选中；都没命中时退回日志尾部。
+    """
+    lines = [line.rstrip() for line in text.splitlines() if line.strip() and not line.startswith("GATE ")]
+    for keyword in _ANNOTATE_KEYWORDS:
+        for index, line in enumerate(lines):
+            if keyword in line:
+                return lines[index : index + limit]
+    return lines[-limit:]
+
+
 def _escape_annotation(text: str) -> str:
     return text.replace("%", "%25").replace("\r", "").replace("\n", " ")[:400]
 
@@ -498,10 +528,21 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
     if failed:
         step, gate, text = failed[0]
         print(f"::error title={job_id}::{_escape_annotation(gate)}")
-        tail = [line.rstrip() for line in text.splitlines() if line.strip() and not line.startswith("GATE ")][-8:]
-        for line in tail:
+        # GitHub 每步只保留 10 条 error + 10 条 warning，超出静默丢弃。
+        # 所以：error 给「GATE 行 + 关键字段落（最多 6 行）+ LOG」，
+        # warning 给其余尾部行（最多 8 行）——这样最坏情况也不会把 LOG 行挤掉。
+        section = _annotation_section(text)
+        for line in section[:6]:
             print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
         print(f"::error title={job_id}::LOG build/ci/logs/{step['id']}.log")
+        shown = {line.strip() for line in section}
+        tail = [
+            line.rstrip()
+            for line in text.splitlines()
+            if line.strip() and not line.startswith("GATE ") and line.strip() not in shown
+        ][-8:]
+        for line in tail:
+            print(f"::warning title={job_id}::{_escape_annotation('  ' + line)}")
     elif job_status and job_status != "success":
         # 一条 GATE 都没有还红：红在装工具链或第三方 action 上，我们的步骤根本没跑。
         # 这时打 0/0/0 的 SUMMARY 是误导，必须明说是哪一段没跑到。

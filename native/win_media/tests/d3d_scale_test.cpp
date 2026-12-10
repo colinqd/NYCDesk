@@ -139,8 +139,11 @@ bool ReadPixel(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture
 int main() {
   Scene scene;
   if (!BuildScene(&scene)) {
-    std::fprintf(stderr, "SKIP: 这台机器上拿不到 D3D11 设备（硬/WARP 都建不起来）\n");
-    return 77;  // ctest 的 skip 口径
+    // 判定只用真实探测结果（BuildScene 里 D3D11CreateDevice 的返回），不靠环境变量开闸：
+    // CI 的 windows runner 没有显卡，硬件与 WARP 都可能建不起来，那时这条用例是**没跑**，
+    // 不是失败。reason 用固定词，日志与 annotation 里能一眼搜到。
+    std::fprintf(stderr, "SKIP reason=no-d3d11-adapter: 这台机器上拿不到 D3D11 设备（硬/WARP 都建不起来）\n");
+    return 77;  // ctest 的 skip 口径（CMakeLists 里登记了 SKIP_RETURN_CODE）
   }
 
   D3dFrameDownscaler scaler;

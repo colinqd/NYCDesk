@@ -527,7 +527,8 @@
       "detail": {
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
-        "format": "{pct}% passed failed={failed}/{total}"
+        "skip_regex": "\\(Skipped\\)",
+        "format": "{pct}% passed failed={failed}/{total} skipped={skipped}"
       }
     },
     {

@@ -110,8 +110,12 @@ job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
 `--annotate` 不碰网络，只读 `build/ci/logs/<step>.log` 里**最后一条** `GATE …` 行（`ci_step.py` 的
 `_record_gate` 会把它写进日志，SKIP 也写），然后：
 
-- 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟该 step 日志尾 8 行
-  （前 400 字符、换行压成空格），最后一条 `::error title=<job>::LOG build/ci/logs/<step>.log`；
+- 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟**关键字段落**
+  （在日志里按 `CMake Error` → `FAILURE:` → `What went wrong` → `fatal error` → `error C` → `error:`
+  的顺序找第一个命中，从该行起最多 15 行，取前 6 行进 error），最后一条
+  `::error title=<job>::LOG build/ci/logs/<step>.log`；其余尾部 8 行进 **warning** annotation。
+  为什么拆成 error/warning 两档：GitHub 每步只保留 10 条 error + 10 条 warning，超出的静默丢弃——
+  全打成 error 的话，最关键的 `LOG` 行会先被丢掉；
 - 无论红绿都打 `::notice title=<job>::SUMMARY job=<job> pass=<n> fail=<n> skip=<n>`，
   这样「绿但少跑了门」在 run 页面上也能一眼看出来；job 红但**一条 GATE 都没有**时 SUMMARY 追加
   `no-gate-records`，同时打 `::error title=<job>::GATE ?=FAIL detail=job status=<status>，没有任何 step
@@ -147,6 +151,34 @@ OK actual='1.13.3' expected='1.13.2' match=prefix -> False
 OK actual='4.3.1'  expected='4.3.1' match=exact  -> True
 OK actual='4.3.2'  expected='4.3.1' match=exact  -> False
 ```
+
+## 4.4 第三次复跑（`0a7a13a9`）：5 绿 3 红，剩下的都是真问题
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`native-mingw`。趋势 3 → 2 → 5 绿。
+三条红：
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `native-msvc` | `31 - d3d_scale Failed`（其余 32 项过） | 用例在拿不到 D3D11 设备时**已经**以 77 退出，但 `native/win_media/CMakeLists.txt` 没登记 `SKIP_RETURN_CODE`，ctest 把 77 当失败。CI 的 windows runner 没有显卡 | 登记 `set_tests_properties(d3d_scale PROPERTIES SKIP_RETURN_CODE 77)`，并把跳过原因写成固定词 `SKIP reason=no-d3d11-adapter`。判定仍只用 `D3D11CreateDevice` 的真实返回值（硬件 + WARP 都失败才跳过），没有环境变量开关 |
+| `flutter-build` | `Unable to generate build files`（配置阶段，2.3 s） | Flutter 用的是 **Visual Studio 自带的 cmake**（`visual_studio.dart` 的 `cmakePath`），不是 PATH 里的 pip cmake；它的报错只有一句，真正的 CMake 错误在更前面 | annotation 改为按关键字截取（`CMake Error` 等），把配置错误原文放进 annotation |
+| `android-unit` | `BUILD FAILED in 4m`，23 个 task 执行 | 原因在 Gradle 的 `What went wrong:` 段里，而原来只打日志尾 8 行 | 同一处改动：`FAILURE:` / `What went wrong` 优先，取 6 行进 error |
+
+同时 `msvc.ctest` 的 GATE 明细加了 `skipped=` 计数（`skip_regex: "\(Skipped\)"`）：
+带跳过时行是 `100% passed failed=0/33 skipped=1`，不写的话「跳了几条」在 GATE 行上看不见。
+
+skip 机制的试红（本机，临时 CMake 工程，两个都以 77 退出的用例）：
+
+```
+# 登记了 SKIP_RETURN_CODE 77 的那个
+The following tests did not run:
+	  1 - registered (Skipped)
+The following tests FAILED:
+	  2 - unregistered (Failed)
+```
+
+**Flutter 的 windows 构建不用 PATH 上的 cmake** 这一条值得记住：我们 pin 的 CMake 4.3.1 只影响
+`build_win_media.sh`（`-G Ninja`），`flutter build windows` 走 VS 内的 cmake + `Visual Studio 17 2022`
+生成器（`visual_studio.dart` 的 `cmakeGenerator` 把主版本 17 映射成这个名字，其它版本一律映射成 2019）。
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 
@@ -185,13 +217,13 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 - `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/33`
   （`inject_gate` / `session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
 - `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 为 `passed=809 skipped=2 failed=0`。
-- 任一 `FAIL`：先看该 job 的 **annotation**（§4.2，`::error title=<job>::GATE …` 已带失败门与日志尾），
-  需要全文时用 artifact `logs-<job>`；命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
+- 任一 `FAIL`：先看该 job 的 **annotation**（§4.2，`::error title=<job>::GATE …` + 关键字段落 +
+  `LOG` 路径），需要全文时用 artifact `logs-<job>`；命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
 
 ## 8. 本机不可验证的清单
 
 - Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
-- `windows-latest` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-2025` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
 - JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
 - Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
 - git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。
