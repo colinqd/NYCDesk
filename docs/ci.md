@@ -20,8 +20,8 @@
 | `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
 | `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
 | `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
-| `flutter-desktop` | windows-2025 | flutter.pub、analyze、test（`-j 1`） | 22 min |
-| `flutter-build` | windows-2025 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
+| `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
+| `flutter-build` | windows-2022 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
 | `native-mingw` | windows-2025 | mingw.configure / build / ctest | 18 min |
 | `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
@@ -72,9 +72,17 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 在两次运行之间从 24.04 跳到 26.04，`setup-python` 找不到 3.12.10，4 个 job 一起红（§4.3）。
 钉住的代价是镜像退役时要手动升一次（GitHub 会提前公告），换来的是「本机验证过的镜像 = CI 跑的镜像」。
 
-**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-2025` 镜像滚动，
-msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，
-`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+**不可 pin 的部分**：MSVC 与 Windows SDK 随镜像滚动，msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本
+打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+
+**runner 的 Visual Studio 大版本也是不受控输入**，与 Python 补丁号、ninja 版本串同一类：我们**依赖**的其实
+只有「主版本 = 17」这一条（`flutter_tools` 的 `visual_studio.dart` 把 17 映射成生成器
+`Visual Studio 17 2022`，其它任何版本一律映射成 `Visual Studio 16 2019`）。2026-12-10 实测
+`windows-2025` 上是 VS **18.12.12412.261**（VS 2026），`flutter build windows` 因此退回 2019 生成器、
+报 `could not find any instance of Visual Studio`。所以两个 flutter job 钉 `windows-2022`，并在 job 里断言
+`vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion`
+的大版本必须是 17 —— 镜像再换时它第一时间红，而不是让 Flutter 去退一个不存在的生成器。
+`native-msvc` / `native-mingw` 仍在 `windows-2025`：它们走 `-G Ninja` + `cl.exe`，不经过 VS 的 CMake 生成器。
 
 缓存：`~/.gradle`（gradle caches/wrapper）、pub cache、Go 模块与构建缓存（setup-go）。
 **项目的 `build/` 目录不缓存**：Ninja 按 mtime 判定，缓存还原后的对象必然被重编，而
@@ -217,6 +225,25 @@ scale frame=2 Ok out=1080x1072 refcount=2
 runner 上才会走到，本轮只保证「枚举 + 选硬件 + 正常路径」在本机实测通过，跳过分支等第五轮日志确认。
 `SKIP_RETURN_CODE` 的登记机制已用临时 CMake 工程试红过（§4.4）。
 
+## 4.6 第五轮（`6aad9166`）：7 绿 1 红，剩下的是 Flutter 与 VS 2026 的生成器映射
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`android-unit`、`native-mingw`、`native-msvc`
+（`d3d_scale` 的适配器判据生效）。只剩 `flutter-build`，探针给出了定论：
+
+```
+installs（含 VC.Tools.x86.x64）: 18.12.12412.261
+Flutter: could not find any instance of Visual Studio. Generator: Visual Studio 16 2019
+```
+
+runner 上是 VS 2026（18.x），而 Flutter 3.29.3 的 `cmakeGenerator` 只把主版本 17 映射成
+`Visual Studio 17 2022`、其它一律映射成 `Visual Studio 16 2019` —— 那台机器上没有 2019，配置必然失败。
+**这不是我们代码的问题，也不改 Flutter 的映射**：两个 flutter job 改钉 `windows-2022`（镜像里是 VS 2022 17.14），
+并加一条断言把「我们真正依赖的东西」钉住：`vswhere -latest -requires VC.Tools.x86.x64 -property
+installationVersion` 的大版本必须是 17，否则 `::error::runner 的 VS 大版本是 …` 直接红。
+
+为什么钉镜像而不是升级 Flutter：升级 Flutter 会动 Dart 版本（当前 pin 3.29.3 / Dart 3.7.2），
+而本机唯一的 Flutter 也是 3.29.3，换了之后「本机能验的 = CI 跑的」这条就断了。等需要升 Dart 时再一起升。
+
 ## 5. 历史上「必然跑不起来」的步骤与处置
 
 | 旧 job | 结论 | 证据 / 处置 |
@@ -260,7 +287,8 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 ## 8. 本机不可验证的清单
 
 - Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
-- `windows-2025` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-2025` / `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
+- `windows-2022` 上的 VS 大版本：靠 job 里的 vswhere 断言钉住（必须是 17），不是靠文档。
 - JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
 - Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
 - git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。
