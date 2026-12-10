@@ -8,8 +8,8 @@
 > | 端 | 实现 | 单测 |
 > |---|---|---|
 > | Go（服务端工具链 / `signtool`） | `server/signaling/internal/endpointconfig/` | 同目录 `*_test.go` |
-> | Flutter 桌面端 | `apps/desktop_ui/lib/src/endpoint/endpoint_config.dart` | `apps/desktop_ui/test/endpoint_config_test.dart` |
-> | Android 主控端 | `apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt` | `apps/android/app/src/test/java/com/nycdesk/app/net/EndpointConfigTest.kt` |
+> | Flutter 桌面端 | `apps/desktop_ui/lib/src/endpoint/endpoint_config.dart` | `apps/desktop_ui/test/pairing_page_test.dart` |
+> | Android 主控端 | `apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt` | `apps/android/app/src/test/java/com/nycdesk/app/net/FramingTest.kt`（内含 `EndpointConfigTest`） |
 >
 > 本文只规定**解析 + 校验 + 三级来源优先级**。签名字段（`signing_key_id` / `signature`）的
 > 语义、规范化签名范围、内置多公钥与作废列表**见 `docs/pin-manifest.md`**（W1.3）：

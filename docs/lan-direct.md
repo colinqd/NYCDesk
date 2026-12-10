@@ -1,160 +1,148 @@
-# 局域网直连：从输入地址到看见画面
+---
+status: current
+as_of: 2026-12-10
+owner: project-maintainer
+scope: 主控端「直连」与「信令服务器」两条建链路径；区分点是不经/经信令服务器
+---
 
-> 状态：**已实现并通过本树三端测试**（2026-12-07，NYCD-160）。真机项标 `DEFERRED`，按 §6 由用户点。
-> 关联：`net/CandidateRouting.kt`、`net/SessionPath.kt`、`net/ConnectProgress.kt`、
-> `native/common/src/session/host_runner.cpp`、`docs/relay.md`、`docs/controlled-mode.md`。
+# 直连与信令：从输入地址到看见画面
 
-## 1. 「局域网直连」在本产品里指什么
+本文按 **2026-12-10 的代码**重写。两条路必须分开读：
 
-主控端（Android）先连**信令服务器**，用配对码 `lookup` 到被控端；被控端在注册时上报了它
-自己的局域网地址（`candidate.kind=host`）。主控端判断「本机与那个地址在同一网段」后，
-**直接拨被控端的 `addr:port`**，媒体与键鼠不经过服务器。服务器只负责「告诉双方对方在哪」，
-以及在没有直连条件时提供中继。
+| 入口 | 是否经过信令服务器 | 代码入口 |
+|---|---|---|
+| **直连** | **不经过**。主控端直接拨被控端 `host:port` | Android `apps/android/app/src/main/java/com/nycdesk/app/net/DirectLink.kt` |
+| **信令服务器** | 经过。先 `lookup` 找到被控端，再拨候选/中继 | Android `apps/android/app/src/main/java/com/nycdesk/app/net/SessionPath.kt`、`MainActivity.kt` |
 
-```
-手机 ──TLS 1.3 + pin──▶ 信令服务器 ──lookup(code)──▶ 「被控端在 192.168.110.228:7812」
-  └────────── TCP + TLS 1.3（会话 pin / 配对码）──────────────────────────▶ 被控端
-```
+界面上的字段按 `docs/ui-ia.md` §3.2 分开：直连只出现被控端地址/端口 + 配对码；信令只出现
+服务器 + 配对码。**不要把被控端 IP 填进信令服务器输入框** —— 它的失败提示会明确说这里要填服务器。
 
-**输入框里的 `host:port` 是信令服务器，不是被控端。** 被控端的地址由 `lookup` 下发，
-这是当前设计。直接把被控端 IP 填进来会被当成信令服务器去连；本次收尾把这种失败的提示
-改成了「这里要填信令服务器地址，不是被控端 IP」（见 §4）。
+## 1. 直连（不经信令服务器）
 
-> 无信令直连（不填服务器、只填被控端 IP）**已在 Android 主控实现**（NYCD-163，2026-12-07），
-> 走的是连接页的「直连」方式，不是本文这条「信令 lookup 之后拨候选」的路径 ——
-> 两者不要混着看：本文的 `host:port` 输入框永远是信令服务器。细节见 `docs/android-direct.md`。
->
-> **界面入口以 `docs/ui-ia.md` 为准**（2026-12-07 起）：连接页把「直连」与「信令服务器」分成两个
-> 入口。「信令服务器」才是本文上面那条链路（先连服务器 `lookup`，再拨被控端）；「直连」是真正
-> **不经信令**的那条路（Android 已于 NYCD-163 实现，界面上可用）。旧版把两者混在
-> 同一个输入框里、只靠格式猜，正是本轮重排的原因。
+Android 的直连入口是 `MainActivity.connectDirect()`，它只调用 `DirectLink.open()`；后者的
+`ConnectionFactory` 里虽然有一个 `signaling()` 方法，但直连路径从头到尾不调用它 ——
+`DirectLinkTest` 用「一被调用就 fail 的桩」把这条结构事实钉住，而不是靠在日志里找不到地址来反推。
 
-## 2. 输入与记住的规则
+建链顺序是安全语义：
 
-| 输入 | 行为 |
-|---|---|
-| `ABCD-2345`（只给码） | 用**当前选中**的服务器；没有选中项时用端点配置建议的那台 |
-| `ABCD-2345@host:port` | 用串里的服务器，并写入服务器列表（下次只输码即可） |
-| 二维码 | 内容就是上面那条串，走同一条解析（`ConnectCode`） |
-| 高级里的 `主机/端口` | 手改地址的入口；只输码时它作为兜底，但**选中服务器优先** |
+1. **探测身份**（`DirectProbe`）：只做一次 TLS 握手，取对端**叶子证书的 SPKI**（64 位 hex），
+   校验有效期；这一跳不发送配对码、不发送任何会话帧、不做 SRP。
+2. **确认身份**（`DirectPin`）：
+   - 记录一致 → 直接建会话；
+   - 第一次见 → 必须用户确认（TOFU）；
+   - 记录变了 → **拒绝**，没有「继续」按钮。身份变了还继续，等于把中间人当成新设备。
+3. **建会话**（`SessionChannel.open`）：仍用第 1 步的 pin 钉住这次 TLS 会话，再走 SRP/配对码。
+   探测与会话是两条 TCP；中间被换证书时第二段以 `TLS_PIN_MISMATCH` 失败，不会换一张证书继续聊。
 
-- 配对码规范化（去空白/连字符、转大写）只有一份：`net/ConnectCode.kt`。
-- 地址/端口错误在**连接之前**就报，文案说清应该长什么样：
-  - 缺端口 → 「服务器地址缺少端口：应为 主机:端口（例如 nyc.example.com:8443）」
-  - 端口非数字/越界 → 点名那个值
-  - 一个串里有多个 `@` → 「连接串里只能有一个 @」
-- 服务器地址的语义：**信令服务器**。服务器列表里记住的是它，不是被控端。
+直连地址的格式由 `DirectAddress.parse` 校验：`主机:端口`，IPv6 必须写 `[fe80::1]:7812`；
+空串、缺端口、端口越界、多个冒号都在连接之前报错，不把底层 `UnknownHostException` 直接丢给用户。
 
-## 3. 选路：什么时候直连、什么时候中继
+## 2. 信令服务器
 
-判定分两层，都只依据本端能观测到的事实：
+### 2.1 先连服务器
 
-1. **可达性**（`CandidateRouting`）：候选是私有地址（RFC1918 / 链路本地 / 100.64/10）时，
-   只有本机某块网卡与它在**同一网段**才判 Direct；候选是公网地址则照旧直连。
-   - 局域网直连的 TCP 预算是 **2 秒**（同网段 RTT 个位数毫秒）；公网/中继仍是 6 秒。
-   - 不可直连且服务器没给中继 → **一次都不拨**，直接给「连同一个 WiFi，或让被控端启用中继」。
-2. **计划**（`SessionPath`）：可直连时**直连优先**，中继票据只作后备；只有
-   超时/拒绝/路由不可达/socket 异常/握手失败（白名单）才回落中继，并留
-   `path=direct→relay from=… to=… reason=…`。身份类错误（pin 不符、身份变更、SRP 失败、
-   明文被拒）**绝不**回落——换了路它们还会以同样方式失败，还会把「身份变了」洗成
-   「直连偶发不通」（NYCD-34/NYCD-40）。
+`SignalingClient` 用 TLS 连服务器，身份来自：签名 manifest / 端点配置 / 用户手填 pin / TOFU
+（`ServerPinPolicy`、`SignalingTrust`）。然后 `ping` 确认协议口径，再用配对码 `lookup`：
 
-界面上的对应读数（会话页信息面板）：
+- 配对码经 `ConnectCode` 规范化：只删空格与 `-`、只把 ASCII a-z 转大写；长度 6–64 码点。
+- `lookup_reply` 给出被控端候选（`Candidate`）、会话 pin（`session_pin`）与屏表。
+- 随机码用后失效；自设码（`--pair-code` / 设置里的长期码）可以重复 `lookup`，所以重连不必换码。
 
-| 事实 | 界面那一行 |
-|---|---|
-| 直连成功 | `链路：TLSv1.3 · 直连（不经服务器） · pin 已校验` |
-| 直连失败回落中继 | `链路：TLSv1.3 · 中继… · 直连 192.168.110.228:7812 不通（SocketTimeoutException） · pin 已校验` |
-| 只能中继 | `链路：TLSv1.3 · 中继… · pin 已校验`，日志 `path=relay reason=candidate-unreachable` |
+### 2.2 选第一条候选（`CandidateRouting`）
 
-## 4. 连接过程：每一级都能在界面上读出来
+`CandidateRouting.plan()` 只依据本端能观测到的事实：
 
-按下「连接」后，连接页会持续显示一行「正在…」，并按下面的顺序推进
-（`net/ConnectProgress.kt`）：
+1. 丢掉空地址、端口不在 1..65535、通配地址、以及「本机不在回环上却指向回环」的候选。
+2. 用 `LinkReachability.classify()` 判三段：
+   - **同链路**（本机某块网卡与候选同网段）→ 拨，TCP 预算 **2 秒**（`LAN_DIAL_TIMEOUT_MS`）；
+   - **公网** → 拨，预算 **6 秒**（`WAN_DIAL_TIMEOUT_MS`）；
+   - **私有地址但跨链路** → 不拨，直接 `Route.Relay`；拨出去只换来一次超时。
+3. 判不出来的（主机名）保持既有行为去拨，但 `directConfirmed=false`：调用方必须同时准备中继，
+   界面也不许写「（直连）」。
+
+### 2.3 再排路径（`SessionPath`）
+
+- 可直连：`DirectFirst`，中继票据只作后备；直连失败按**白名单**回落中继
+  （超时/拒绝/路由不可达/socket 异常/握手失败）。
+- 只能中继：`RelayFirst`；票据过期/缺字段就是明确失败，不换成一条一定不可达的直连。
+- 两条都不通：`Unreachable`，把每条腿的原因都写出来（`ConnectProgress.allLegsFailed`）。
+
+UDP 打洞（`PunchExchange` / `StunProbe` / `PathRace`）是有候选时才尝试的一条腿；打洞失败
+回到 TCP 直连或中继。实际走哪条路只在 `ConnectProgress.connectedLine` 里写**真的量到的**
+那一条（打洞 / 中继 / 直连），直连没有会话层 RTT 时就写「rtt 未测量」。
+
+## 3. 连接过程的每一级
+
+`ConnectStage`（`apps/android/app/src/main/java/com/nycdesk/app/net/ConnectProgress.kt`）：
 
 | 级别 | 显示 | 事实来源 |
 |---|---|---|
-| `PREPARE` | 正在检查地址与配对码… | `ConnectCode` / `SessionTransport.decide` |
-| `SIGNALING` | 正在连接信令服务器：`host:port`… | `SignalingClient.connect/ping` |
-| `LOOKUP` | 正在核实配对码… | `signaling.lookup` |
-| `ROUTE` | 正在判定直连是否可达… | `CandidateRouting.plan` |
-| `CHANNEL` | 正在建立会话通道：`目标`… | `SessionChannel.openPlanned`（TLS / pin / SRP 都在这一级） |
-| `FIRST_FRAME` | 会话页占位：收帧 / 首帧 / 解码器 | `SessionClient` 帧回调 |
+| `PREPARE` | 检查地址与配对码 | `DirectAddress` / `ConnectCode` |
+| `IDENTITY` | 核实被控端身份 | `DirectProbe`（仅直连） |
+| `SIGNALING` | 连接信令服务器 | `SignalingClient.connect/ping` |
+| `LOOKUP` | 核实配对码 | `signaling.lookup` |
+| `ROUTE` | 判定直连是否可达 | `CandidateRouting.plan` |
+| `CHANNEL` | 建立会话通道 | `SessionChannel.open` / `SessionPath` |
+| `FIRST_FRAME` | 等待首帧 | 会话帧回调 |
 
-失败时这一行改成 **「失败于：<级别>」**，下面红字给出能照做的解释（由
-`ConnectProgress.failureHint` 生成）：
+失败时那一行必须带路径：`failureStatus(stage, direct)` 会写「失败于：…（直连）」或
+「失败于：…（中继）」。路径不能省：`connectStage` 是整页共用的字段，直连失败时若沿用上一次
+服务器模式的阶段，用户会跑去查一台根本没参与的服务器。
 
-- 信令超时/被拒 → 「连不上信令服务器 …：确认地址与端口、服务器已启动。**这里要填信令服务器
-  地址，不是被控端 IP**。」
-- 直连超时 → 「被控端 … 在 2 秒内没有应答：确认它还在等待连接、手机和它在同一个 WiFi。
-  **被控端一次只服务一条会话** —— 另一台设备正连着它时，等对方断开后再连。」
-- 中继超时 → 「中继 … 没有应答（超时）：确认被控端仍然在线；回到 WiFi 后重连，或稍后再试。」
-- TLS 握不上 → 「已经连上 …，但 TLS 没握上手：对端可能不是被控端（端口填成了别的服务）。」
-- 身份类失败（pin / 身份变更 / SRP / 配对码）**不翻译**，沿用各自的精确文案。
+身份/策略类错误（`TLS_PIN_MISMATCH`、`TLS_IDENTITY_CHANGED`、`SRP`、`AUTH_FAILED`、
+`PAIR_CODE`）**不翻译**成「网络不通」，也不进入中继回落 —— 换条路它们还会以同样方式失败。
 
-## 5. 首帧、断开与重连
+## 4. 被控端：监听与单会话
 
-- **首帧**：会话页在画面出现前显示 `PARTIAL_HEADER` 占位，每秒刷新
-  `收帧 N · 首帧=有/无 · drop 计数 · 解码器: 已启动/未启动/错误`。解码器起来 1 秒还没有输出帧，
-  就主动要一颗 IDR（`FirstFrameWatchdog`，退避 1s→2s→4s→8s→10s），日志一行
-  `first_frame=none reason=no_output waited_ms=… frames=… decoder=…`；首帧上屏记
-  `first_frame=ok waited_ms=…`。
-- **主动断开**：`leaveSession()` 先 `connected=false` 再关 socket，宿主侧必然走到
-  `session.done`（`host_runner.cpp` 的每条退出路径都发）。宿主是**单会话**：这条结束之前
-  不 accept 下一条。
-- **重连**：被控端若用自设配对码（`--pair-code` / 设置里的长期码），**不用换码**；随机码是
-  一次性的。重连时会重新 `lookup` 并重新选路：同网段仍然直连，切到蜂窝则按可达性走中继或
-  明确失败。断线浮层给原因与「返回连接页」，不把人踢回去。
-
-## 6. 真机收尾测试（用户三步，我不碰手机）
-
-准备：手机与 PC 在同一个 WiFi；PC 上被控端已启动（桌面 App「允许被控」，或 CLI）
-并且日志里能看到：
+宿主 `--serve` 的启动横幅（`native/common/src/session/host_runner.cpp`）：
 
 ```
-port=<端口>
-lan_addr=<PC 的局域网 IP>:<端口>        ← 本次新增：直接抄这个地址
+port=<真实端口>
+lan_addr=<本机局域网 IP>:<端口>
 session_tls=on spki_pin=<64 hex>
 auth mode=srp
 ```
 
-1. **连上**：手机上服务器仍填**信令服务器**；在输入框粘贴 `配对码@信令服务器:端口`（或只输码）。
-   预期：连接页依次出现「正在检查… → 正在连接信令服务器 → 正在核实配对码 →
-   正在判定直连是否可达 → 正在建立会话通道」；随后进入会话。
-2. **确认走的是直连**：打开会话页的信息面板，预期看到
-   `链路：TLSv1.3 · 直连（不经服务器） · pin 已校验`，且 `logcat` 有
-   `candidate plan=Direct addr=<PC IP>:<端口>` 与 `path plan path=direct … fallback=…`。
-   若看到「中继」或 `path=direct→relay`，把那一行原文记下来 —— 它是排障入口。
-3. **断开与重连**：点「更多 → 断开连接」。预期：手机回到连接页并提示「已断开」；
-   PC 日志出现 `session.done`，随后 `serve_session_end`（`--serve` 模式）。
-   再连一次（同 WiFi、同一个自设码）：预期仍然直连成功，不需要重新取码。
-   最后把手机切到移动网络再连：预期要么走中继（若服务器配了），要么在看到
-   「被控端只公布了局域网地址…要么连到同一个 WiFi…」/ 中继超时的明确原因后停下，
-   **不允许**只显示英文底层异常。
+- 监听**只开一次**；会话结束后回到同一个 accept 循环，不关监听、不退避（NYCD-202）。
+- 同一时刻仍只服务**一条**会话；第二台主控端在第一条结束前连不进来，界面提示「被控端一次只服务一条会话」。
+- 每条会话结束打 `serve_session_end index=… status=…`；日志里 `port=` 只应在启动时出现一次，
+  会话之间再出现 `port=` 说明跑的是旧宿主。
+- 被控端没有配对码时，只有显式声明「本会话不认证」才允许启动；不允许静默明文。
 
-真机项在不碰手机的前提下均为 `DEFERRED`；上面的预期是验收判据，不是已跑结果。
+## 5. 首帧、断开与重连
 
-## 7. 安全口径
+- 首帧：解码器起来后 1 秒没有输出帧，客户端要一颗 IDR；首帧上屏记 `first_frame=ok waited_ms=…`，
+  没有则记 `first_frame=none reason=…`。这段属于会话层，不属于选路。
+- 主动断开：先置 `connected=false` 再关 socket；宿主必然走到 `session.done`。
+- 重连：重新 `lookup` 并重新选路；同网段仍直连，换到蜂窝按可达性走中继或明确失败。
+  重连那行由 `ReconnectPath.line()` 固定为 `重连：打洞|中继|直连 reason=…`，不写「已重连」了事。
 
-- **信令**：TLS 1.3 + 中间 CA 的 SPKI pin（来自验签 manifest）或首次信任（TOFU）；
-  身份变了先提示、可一键继续（桌面/Android 同口径）。
-- **会话通道**：TLS 1.3。身份优先级：手填 pin > 签名 manifest / 端点配置 > `lookup` 下发
-  的会话 pin > 配对码认证；即「空 pin + 配对码」也**仍然加密**，只是不钉身份，由 SRP-6a
-  认两端。两者都没有时**拒绝**（不会静默明文）。
-- **被控端**：没有配对码（`--require-code`）也没有**显式的“本会话不认证”声明**时
-  **拒绝启动**；直连端口只在授权期间打开。
-- **残余风险（如实写）**：只靠配对码认证时，TLS 不钉 pin，同一局域网内的主动中间人理论上
-  可以转发两条 TLS 连接。需要更强保证时，在被控端启动横幅抄 `session_pin` 填进手机
-  高级里的「会话 pin」；它是这台被控端当前证书的指纹，填了就会严格校验。
-- **单会话**：被控端同一时刻只服务一条会话。第二台主控端在第一条结束前连不进来，
-  界面给出的解释见 §4（不是「网络坏了」）。
+## 6. 安全边界
+
+- **信令**：TLS 1.3 + 服务端身份（签名 manifest / 端点配置 / 手填 pin / TOFU）。
+- **会话**：TLS 1.3。身份优先级：手填 pin > 签名 manifest / 端点配置 > `lookup` 下发的会话 pin >
+  配对码认证。空 pin + 配对码也仍然加密，由 SRP-6a 认两端；两者都没有时拒绝，不会静默明文。
+- **直连**：TOFU 钉的是被控端**叶子证书**的 SPKI；变了就拒绝，不提供「继续」。
+- **残余风险（如实写）**：只靠配对码认证时，TLS 不钉 pin，同一局域网的主动中间人理论上可以
+  转发两条 TLS 连接。需要更强保证时，在被控端启动横幅抄 `spki_pin` 填进主控端的会话 pin；
+  填了就会严格校验。
+
+## 7. 当前验证状态
+
+| 路径 | 验证到哪一跳 | 证据 |
+|---|---|---|
+| 直连：探测 → TOFU → 建会话 | JVM 单测（含真 TLS 桩） | `apps/android/app/src/test/java/com/nycdesk/app/net/DirectLinkTest.kt`、`DirectLinkRealTlsTest.kt`、`DirectPinTest.kt` |
+| 候选可达性判定 | JVM 单测（经 `CandidateRouting.plan`） | `CandidateRoutingTest.kt` |
+| 选路/回落/不可达 | JVM 单测 | `SessionPathPlanTest.kt`、`SessionPathFallbackTest.kt` |
+| 监听只开一次、会话之间可再连 | 宿主 CLI 三连 | `reports/NYCD-202.md` |
+| 真机同 WiFi / 换蜂窝 | **DEFERRED**（本机不碰真机） | 按 `reports/NYCD-160.md` 三步由用户点 |
 
 ## 8. 排障对照
 
 | 现象 | 先看哪里 | 通常是什么 |
 |---|---|---|
-| 「连不上信令服务器…超时」 | 地址/端口、服务器进程 | 填的是被控端 IP；或手机与服务器不在同一网络 |
-| 「被控端 2 秒内没有应答」 | PC 是否还在等待连接；是否有另一台设备正连着 | 单会话被占用 / 被控端已退出 / 不在同一 WiFi |
-| 面板写「中继」 | `path plan` 行与 `SessionPath.fallbackLine` | 同网段判定失败（本机网卡/前缀不对），或直连真的不通 |
-| 有画面但一直黑 | 占位里的 `收帧 / 首帧 / 解码器` 与 `first_frame=none` 行 | 没收到 IDR（解码器/丢帧），不是网络 |
-| 断开后立刻重连失败 | PC 日志 `session.done` / `serve_session_end` / `session_cancelled` | NYCD-202 之前宿主在会话之间关掉监听并退避，第二条连接会「连接被拒」或被 RST（App 报 `SSLHandshakeException: connection closed`）；现在监听只开一次，正常应当立刻可连。仍失败时看 `serve_session_end` 后面还有没有 `port=`——有就说明跑的是旧宿主 |
+| 「连不上信令服务器…」 | 地址/端口、服务器进程 | 填的是被控端 IP；或手机与服务器不在同一网络 |
+| 「被控端 2 秒内没有应答」 | 被控端是否还在等待连接；是否已有另一台连着 | 单会话被占用 / 被控端已退出 / 不在同一 WiFi |
+| 面板写「中继」 | `path plan` 行与 `SessionPath.describe()` | 同网段判定失败（网卡/前缀不对），或直连真的不通 |
+| 直连时「身份变了」 | `DirectPin` 记录与启动横幅 `spki_pin` | 被控端换了证书；没有「继续」，需要用户确认或清记录 |
+| 断开后立刻重连失败 | `session.done` / `serve_session_end` 后是否又出现 `port=` | 有第二次 `port=` 说明跑的是旧宿主（NYCD-202 之前会关监听） |

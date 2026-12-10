@@ -19,7 +19,7 @@
 
 | 层 | 目录 | 允许放什么 | 禁止放什么 | 一条判据 |
 |---|---|---|---|---|
-| **platform** | `native/win_media/`、`native/linux_media/`、`apps/android/android/` | **只允许 OS API 调用**（WGC/DXGI/NVENC/SendInput；X11/VAAPI/XTest；MediaCodec/SurfaceView）与 `MediaEngine`/`CaptureBackend`/`InputBackend` 的唯一实现 | 业务逻辑、协议结构体、坐标数学、黑帧判决、`if (cad)` 分支、JSON 编解码、引用其它平台目录 | 出现第二行业务逻辑即违规 |
+| **platform** | `native/win_media/`、`native/linux_media/`、`apps/android/app/src/main/` | **只允许 OS API 调用**（WGC/DXGI/NVENC/SendInput；X11/VAAPI/XTest；MediaCodec/SurfaceView）与 `MediaEngine`/`CaptureBackend`/`InputBackend` 的唯一实现 | 业务逻辑、协议结构体、坐标数学、黑帧判决、`if (cad)` 分支、JSON 编解码、引用其它平台目录 | 出现第二行业务逻辑即违规 |
 | **common** | `native/common/`（C++17 静态库 `nycdesk_common`） | 协议常量使用、帧组装/FEC/NACK/抖动缓冲、码控、黑帧检测与回退决策、多屏/DPI 坐标映射、会话状态机、加解密原语 | 任何 `Windows.h`/`X11`/`d3d11`/`objc` 等平台头；网络 I/O；UI | `grep -r "Windows.h\|X11\|d3d11" native/common` 必须为空 |
 | **Dart-shared** | `apps/desktop_ui/lib/` | Flutter UI、`Session` 状态机（UI 侧）、协议绑定使用、托盘/权限等少量 `Platform.isXxx` | 帧处理（任何帧不得经过 Flutter 图像管线）、手写协议结构体、平台媒体实现 | 条件编译超过 ~10 处必须评审是否下沉 |
 | **Go-core** | `server/signaling/internal/` | 注册表、配对码、心跳清理、限流、候选交换、`wire`（NDJSON/WebSocket）、`app.Run` 编排 | 平台特有 API、媒体帧处理、UI 文案拼接 | 薄壳 `cmd/*/main.go` ≤40 行且无业务判断 |

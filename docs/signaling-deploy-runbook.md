@@ -530,7 +530,7 @@ P0 落地后这两处都会收敛成一个输入框：粘连接串或扫码，�
   自建场景**不需要给任何客户端分发 pin，也不需要公信 CA** —— 自签证书完全够用，因为客户端信任的是
   「第一次见到的那台服务器」，不是系统根证书。中间人拿不到配对码，做不到冒充（同一份方案 §5）。
 - **当前实现的差额**（照实写，别当已验证）：仓库 main 上的客户端**还没落地 TOFU**——
-  `endpointconfig` 允许 `pins` 为空（`server/signaling/internal/endpointconfig/config.go:149,184`），
+  `endpointconfig` 允许 `pins` 为空（`server/signaling/internal/endpointconfig/config.go:149` 与 `:184`），
   但客户端仍要求 pin。P0 合入前，自建部署的一次性动作是：把脚本打印的**签发 CA pin** 填进客户端
   （Android 的「TLS pin」框）或 `--tls-pin`。P0 合入后这一项变成「高级（可选）」。
 - **服务端侧今天就没有要分发的东西**：脚本只是把 pin 打出来给你参考/核对，
