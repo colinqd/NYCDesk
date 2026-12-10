@@ -60,7 +60,8 @@ void main() {
       (WidgetTester tester) async {
     await _pumpFull(tester);
 
-    expectKey('settingsPairCodeField');
+    // 配对码不在这张页面里（COL-244：挪到被控端页两张卡片下的输入格）。
+    expect(find.byKey(const Key('settingsPairCodeField')), findsNothing);
     // 同一句"保存在本机…"只出现一次（规格 §3）。
     expect(find.textContaining('保存在本机'), findsOneWidget);
 

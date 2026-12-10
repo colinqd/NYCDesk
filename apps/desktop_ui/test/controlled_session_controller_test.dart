@@ -8,6 +8,32 @@ import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 import 'support/controlled_fakes.dart';
 
 void main() {
+  // COL-244：配对码的判据只许有一份（connect_string.dart 的 normalizePairCode，
+  // 与宿主 NormalizePairCode、服务端、Android 同一套）。这里原先是 `^[0-9]{6}$`：
+  // 用户按界面允许的规则设一个带字母的码，点「允许被控」会被反过来说"还没有设定 6 位配对码"。
+  group('usablePairCode 走同一份规范化', () {
+    ControlledSessionController controllerFor(String code) => ControlledSessionController(
+          hostInstances: FakeHostInstanceService(),
+          launcher: FakeLauncher(),
+          fixedPairCode: () => code,
+          adoptedProbeInterval: null,
+        );
+
+    test('带字母/空格/连字符的码按同一份规则规范化后可用', () {
+      final ControlledSessionController controller = controllerFor('abc 12-3');
+      addTearDown(controller.dispose);
+      expect(controller.usablePairCode, 'ABC123');
+    });
+
+    test('不足 6 位、太长、带 @ 或空白的码当没设（不猜，也不放行）', () {
+      for (final String raw in <String>['', '12345', 'a' * 65, 'abc@123', 'ab　c123']) {
+        final ControlledSessionController controller = controllerFor(raw);
+        addTearDown(controller.dispose);
+        expect(controller.usablePairCode, isNull, reason: 'raw=$raw 必须被判为不可用');
+      }
+    });
+  });
+
   group('宿主输出行解析', () {
     test('port= 行给端口，其余行返回 null', () {
       expect(parseControlledHostLine('port=51234')?.port, 51234);

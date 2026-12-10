@@ -15,6 +15,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../connect/connect_string.dart';
 import '../connect/signaling_servers.dart';
 import '../settings/signaling_file.dart';
 import 'controlled_host.dart';
@@ -346,15 +347,25 @@ class ControlledSessionController extends ChangeNotifier {
   /// 与本机身份无关的测试进程提示（不阻止启动，但给一个一键停止的入口）。
   List<HostInstanceConflict> get hostNotices => _notices;
 
-  /// 设置里那份配对码，格式不对时当"没设"（三处共用一份判据，见 [usablePairCode]）。
+  /// 设置里那份配对码，规范化后不合法时当"没设"。
+  ///
+  /// 判据只有一份：[normalizePairCode]（与宿主 `NormalizePairCode`、服务端、Android 同一套）——
+  /// 这里原先自己写了一遍 `^[0-9]{6}$`，于是用户按界面允许的规则设一个带字母的码（`abcdef`），
+  /// 点「允许被控」会被反过来说"还没有设定 6 位配对码"。2026-12-10（COL-244）删掉那份重复实现。
   String? get usablePairCode {
     final String? raw = _fixedPairCode?.call();
     if (raw == null) {
       return null;
     }
-    final String code = raw.trim();
-    return RegExp(r'^[0-9]{6}$').hasMatch(code) ? code : null;
+    try {
+      return normalizePairCode(raw);
+    } on ConnectInputError {
+      return null;
+    }
   }
+
+  /// 设置里那份配对码的原文（界面初始化输入框用；是否可用看 [usablePairCode]）。
+  String? get configuredPairCode => _fixedPairCode?.call();
 
   /// 本机此刻还活着的那个被控端（不是本界面这一条授权起的）。null = 没有。
   ///
