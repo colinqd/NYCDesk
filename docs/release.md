@@ -4,13 +4,131 @@
 `.github/workflows/release.yml`。**当前状态见 [`DOC/STATUS.md`](../DOC/STATUS.md)**，
 本文只写稳定的流程与判定，不写「现在到哪一步」。
 
+## 0. 每次交付必须做三件事
+
+一次交付算完成，必须同时满足下面三条；缺任何一条都不算交付。理由很具体：交付包附件里没有一页
+「这版修了什么」时，用户看到的只有版本号变了，他没法判断该不该升级。
+
+1. **升版本**：改仓库根 `VERSION`，并按 `chore(release): 版本 X -> Y（versionCode Z）` 提交。
+   Android 的 `versionCode` 由 `VERSION` 推导（`major*10000 + minor*100 + patch`，见
+   `apps/android/app/build.gradle.kts` 文件头），不要手写第二份版本事实源。
+2. **出 CHANGELOG 段**：`bash tools/release/changelog.sh <新版本>` 重生成 `CHANGELOG.md`，
+   该版本段必须有实质条目（每条带短 sha，能对上 `git log`），随仓库提交。
+   用户视角的前后数字写进 `docs/release-notes/<新版本>.md`（一版一页，见 §2.5），一起提交。
+3. **打注解 tag**：`git tag -a v<版本> -m "NYCDesk <版本>（versionCode Z）"`。
+   实施线程只在本机打，**不 push**；推送与合并由负责合并的人做。
+
+交付时把 `bash tools/release/notes.sh <版本>` 的输出直接贴给用户：它就是第 2 条那段，
+并在生成时核对第 1、3 条真的做了（见 §2.5）。
+
 ## 1. 版本号
 
-- 版本号由打包脚本参数给出（默认 `0.1.0-w5`），出现在包内 `VERSION` 与 SBOM `metadata.component.version`。
-- MSIX 的 `Identity/@Version` 由脚本归一成四段数字（`0.1.0-w5` → `0.1.0.0`）。
+- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.3`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
+- 打包脚本另有 `-Version` 参数，`packaging/windows/build-portable.ps1` 的默认值仍是 `0.1.0-w5`（陈旧）。
+  出包时**必须显式传** `-Version "$(cat VERSION)"`：不传的话，包内 `VERSION` 与 SBOM 的版本会和仓库不一致，
+  包上写的版本与 CHANGELOG/tag 对不上，这一版就没有可信的「这版修了什么」。
+- MSIX 的 `Identity/@Version` 由脚本归一成四段数字（`0.5.3` → `0.5.3.0`，见 `packaging/windows/build-msix.ps1`）。
 - 不引入第二份版本事实源：协议版本仍在 `protocol/schema/protocol.toml`，SBOM 读取它并单独记一条组件。
 
-## 2. 产物矩阵
+## 2. CHANGELOG 与 tag
+
+`CHANGELOG.md` 是**生成物**，唯一真源是根目录的 `cliff.toml` 加真实的提交历史。
+不要手改 `CHANGELOG.md`：下一次生成会覆盖它，而「这版修了什么」就变成没人守的一句话。
+
+### 2.1 装 git-cliff
+
+需要 git-cliff 2.14（本机实测 2.14.2）。二选一：
+
+- 从 GitHub Releases 取 `git-cliff-2.14.2-x86_64-pc-windows-msvc.zip`，解压后把 `git-cliff.exe` 放进 PATH
+  （本机下载实测 sha256 `6ece2112b3f4af462190ecbea4aeb1315fff6af415629b597f84319073c31131`）；
+- 不装也行：`GIT_CLIFF=<可执行文件路径> bash tools/release/changelog.sh`。
+
+### 2.2 生成与校验
+
+```bash
+# 还没打 tag 的新版本：下界 = 最新 tag，上界 = HEAD
+bash tools/release/changelog.sh 0.5.4
+
+# 打完 tag 之后按已有 tag 全量重生成（发布后自检）
+bash tools/release/changelog.sh
+
+# 只校验：重生成到临时文件，与入库的 CHANGELOG.md 逐字节比对，不一致退出 1
+bash tools/release/changelog.sh --check
+```
+
+为什么不直接 `git-cliff -o CHANGELOG.md`：git-cliff 按 tag 切版本，而本仓库从 0.5.x 才开始打版本 tag。
+只要最老的 tag 是 `v0.4.1` 这种锚点，一条命令就会把它之前的全部历史算进 0.5.0 那一段。
+所以生成脚本按 `上一个 tag..本 tag` 逐段生成再拼起来。
+
+### 2.3 分组与隐藏
+
+分组、隐藏规则都在 `cliff.toml` 的 `commit_parsers` 里，改完重生成，不要在生成物上手改。
+
+| 分组 | 匹配的主行 |
+|---|---|
+| 新功能 | `feat...` |
+| 修复 | `fix...` |
+| 性能 | `perf...` |
+| 重构 | `refactor...` |
+| 文档 | `docs...` |
+| 合并批次 | `merge: ...` / `merge(scope): ...` |
+| 发布 | `chore(release)...` / `release...` |
+| 其他 | 以上都不匹配的（兜底，不静默丢条目） |
+
+默认隐藏的**纯内部提交**：
+
+| 形态 | 为什么隐藏 |
+|---|---|
+| `chore(ci)` / `chore(metrics)` / `chore(android)` / `chore(refactor)` | 重签 dup 基线、刷指标，不是交付内容 |
+| `test(...)` | 测试自身的改动 |
+| `docs(report)` / `docs(reports)` / `docs(STATUS)` / `docs(NYCD-...)` / `<工单> 报告` | 报告与状态文档的修订 |
+| `Merge branch` / `merge: main` / `merge(main)` / `merge: 版本` | 同步 main、版本合并，不带交付语义 |
+| `release: VERSION 0.4...` | 0.5 线之前的历史版本收口（v0.4.1 被重切过一次，落在 0.5.0 的区间里） |
+
+### 2.4 tag 清单
+
+本轮补齐的版本 tag（之前仓库里没有任何版本 tag，`git tag` 只有 `archive/*` 与 `backup-*` 两个非版本命名空间）：
+
+| tag | 落点 | 理由 |
+|---|---|---|
+| `v0.4.1` | `10365817` release: VERSION 0.4.1（NYCD-162 归档） | 0.5.0 段的区间下界。没有它，git-cliff 会把 0.5.0 之前的全部历史算进 0.5.0 |
+| `v0.5.0` | `73b2bb62` merge: NYCD-191 收尾（…版本 0.5.0/500） | 主干上第一个携带 `VERSION=0.5.0` 的合并提交 |
+| `v0.5.1` | `ef0108bc` merge: NYCD-197 版本 0.5.1 / 501 | 同上，0.5.1 |
+| `v0.5.2` | `d892bc72` merge: 版本 0.5.2 / 502 | 同上，0.5.2 |
+| `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 同上，0.5.3 |
+| `v0.5.4` | `9753e788` chore(release): 版本 0.5.3 -> 0.5.4（versionCode 504） | 同上，0.5.4（COL-230 批交付版本） |
+
+tag 打在 `chore(release)` 那个提交上，而不是打在写 CHANGELOG 的提交上：CHANGELOG 的提交是
+「描述这次交付」，不是「这次交付的代码」；它若进了区间，下次重生成时这一版条目里就会多出一条
+写 CHANGELOG 的自我引用。这样做的代价是 tag 的树里没有 `CHANGELOG.md`，它随仓库在 tag 之后补齐。
+
+### 2.5 交付要点（人工，一版一页）
+
+生成的条目是「提交主行」，说得出改了什么，说不出用户视角的前后数字（`358 → 172 ms`、
+`−12 → −3 dBFS` 这种对比，以及「这条修复从哪一版开始有」）。这类话放在
+`docs/release-notes/<版本>.md`，一版一份，生成时插在该版本标题之后，标成「交付要点」：
+
+```bash
+docs/release-notes/0.5.4.md     # 3 条：延迟、响度、长驻监听（含 0.5.3 落地的说明）
+```
+
+- 它是**生成输入**，不是生成物：改它就重跑 `changelog.sh`，不要手改 CHANGELOG。
+- 只有需要给用户解释「这版最该知道什么」的版本才写；没有这个文件就没有这一段。
+- 条目里不写短 sha（那部分由提交条目负责），写用户看得懂的事实与数字，数字必须能在同一版的报告里查到。
+
+### 2.6 交付说明（notes.sh）
+
+```bash
+bash tools/release/notes.sh 0.5.3      # 输出该版本的 markdown 段，末尾带一行版本事实
+```
+
+它不是简单的截取：产出之前会核对三件事，任何一件不成立就退出 1 并打印原因。
+
+1. `v<版本>` 这个 tag 存在，且是**注解 tag**（轻量 tag 没有作者、日期与说明，事后分不清是谁在哪个树上打的）；
+2. tag 树里的 `VERSION` 与参数一致，并按 `major*10000 + minor*100 + patch` 算出 `versionCode` 印在末行；
+3. `CHANGELOG.md` 有该版本段、段里至少一条条目，且每条尾巴上的短 sha 都落在「上一个版本 tag..本 tag」区间。
+
+## 3. 产物矩阵
 
 | 平台 | 渠道 | 脚本 | 产物 |
 |---|---|---|---|
@@ -22,7 +140,7 @@
 
 前置：Windows 需先 `bash tools/build/build_win_media.sh` 产出 `build/win_media/*.exe`。
 
-## 3. 构建命令
+## 4. 构建命令
 
 ```powershell
 # Windows portable + 生命周期证据
@@ -42,7 +160,7 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 退出码约定：`0` 成功；`1` 失败；`2` 前置失败；`3` `DEFERRED`（缺工具链/产物，不算 PASS）。
 
-## 4. 安装 / 卸载 / 升级 / 回滚判定
+## 5. 安装 / 卸载 / 升级 / 回滚判定
 
 ### portable（本机可全量验证）
 
@@ -69,14 +187,14 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 - Android：debug 变体可本地构建；release 签名需要 `app/build.gradle.kts` 的 `signingConfigs`（W4 范围），
   缺失时脚本 `DEFERRED`。真机安装/卸载需 `adb` 与真机（W4.4）。
 
-## 5. SBOM
+## 6. SBOM
 
 - 格式：CycloneDX 1.5 JSON，随包发布（`packaging/dist/sbom/`）。
 - 组件：包内每个可执行文件一条 `application` 组件（含 SHA-256）、文档一条 `file` 组件，
   外加协议事实源一条 `data` 组件（版本取 `protocol.toml`）。
 - 不伪造第三方版本：OS 组件（Schannel/Media Foundation）与系统运行库不在包内，故不列为组件。
 
-## 6. CI
+## 7. CI
 
 `.github/workflows/release.yml`：
 
@@ -89,10 +207,12 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 > 该 workflow 尚未在远端运行过；首次推送标签后需补运行链接，未跑不算通过。
 
-## 7. 发布检查单
+## 8. 发布检查单
 
 1. `python tools/ci/runall.py` 全 PASS（道数与实测值看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
 2. `run_matrix.ps1 -Direction w-w` 五段 PASS（其余方向按 `DEFERRED` 记录）。
 3. `longrun_matrix.ps1 -Direction w-w -Minutes 30` PASS。
 4. portable 生命周期四步 PASS；SBOM 已生成且组件数与包内文件一致。
 5. MSIX / Linux / Android 的 `DEFERRED` 项在发布说明里逐条写明解锁条件。
+6. `bash tools/release/changelog.sh --check` 通过（CHANGELOG 与 `cliff.toml` + 提交历史一致）。
+7. `bash tools/release/notes.sh <版本>` 能产出交付段，且它内部的 tag / VERSION / 条目归属三项核对全过。
