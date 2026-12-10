@@ -418,6 +418,12 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 	}
 	r.devices[req.DeviceID] = state
 	r.codes[code] = req.DeviceID
+	// 码的主人回来了，这张码的失败计数必须清零（2026-12-10，COL-242）。
+	// 掉线那十几秒里主控端的每次重试都被记成一次「猜错」；不清零的话宿主早已重新注册，
+	// 主控端却继续吃 RATE_LIMITED —— 而那条文案里带「配对码」三个字，界面上翻出来就是
+	// 「配对码无效」，用户看着一张没改过的码被拒。防猜不受影响：攻击者没有办法让别人的
+	// 设备重新注册（TOFU 绑公钥、PAIR_CODE_TAKEN 挡住占码）。
+	r.codeGuard.reset(code)
 
 	return RegisterReply{DeviceID: req.DeviceID}, nil
 }
