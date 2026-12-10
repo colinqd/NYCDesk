@@ -792,7 +792,7 @@ add_test(NAME crash_handler COMMAND crash_handler_test)
 add_executable(d3d_scale_test tests/d3d_scale_test.cpp)
 target_include_directories(d3d_scale_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_ROOT}/tests/support)
 target_compile_options(d3d_scale_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(d3d_scale_test PRIVATE nycdesk_win_media d3d11)
+target_link_libraries(d3d_scale_test PRIVATE nycdesk_win_media d3d11 dxgi)
 add_test(NAME d3d_scale COMMAND d3d_scale_test)
 # 用例在「拿不到 D3D11 设备」时以 77 退出（探测见 d3d_scale_test.cpp 的 BuildScene）。
 # 没有这一行，ctest 把 77 当失败 —— CI 的 windows runner 没有显卡，2026-12-10 实测

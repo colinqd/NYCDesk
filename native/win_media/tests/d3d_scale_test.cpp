@@ -28,6 +28,7 @@
 
 #include "../d3d_scale.hpp"
 #include "check.hpp"
+#include "d3d11_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using nycdesk::Status;
@@ -46,30 +47,19 @@ constexpr std::uint32_t kOutBWidth = 1080;
 constexpr std::uint32_t kOutBHeight = 1014;
 
 struct Scene {
-  ComPtr<ID3D11Device> device;
-  ComPtr<ID3D11DeviceContext> context;
+  nycdesk::test_support::D3d11Device gpu;
   ComPtr<ID3D11Texture2D> source;
   RECT region{0, 0, static_cast<LONG>(kSrcWidth), static_cast<LONG>(kSrcHeight)};
 };
 
-// 真设备优先；拿不到就退 WARP（本机没有独显/被占用时用例仍然要能跑，
-// 这条契约与用什么驱动无关）。
-bool BuildScene(Scene* scene) {
-  const D3D_DRIVER_TYPE drivers[] = {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-  const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-  for (const D3D_DRIVER_TYPE driver : drivers) {
-    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    const HRESULT hr = D3D11CreateDevice(nullptr, driver, nullptr, flags, nullptr, 0,
-                                         D3D11_SDK_VERSION, scene->device.ReleaseAndGetAddressOf(),
-                                         &level, scene->context.ReleaseAndGetAddressOf());
-    if (SUCCEEDED(hr) && scene->device != nullptr) {
-      break;
-    }
-    scene->device.Reset();
-    scene->context.Reset();
-  }
-  if (scene->device == nullptr) {
-    return false;
+// 场景结论。NoHardwareGpu / NoVideoProcessor 都是**环境**结论（跳过），Broken 才是代码问题。
+enum class SceneStatus { kOk, kNoHardwareGpu, kBroken };
+
+// 只用**硬件**适配器（选择逻辑在 tests/support/d3d11_device.hpp）：这条用例钉的是 GPU 缩放
+// 快路的所有权契约，WARP 上 VideoProcessor 不可用，拿它往下跑只会得到一条与代码无关的红。
+SceneStatus BuildScene(Scene* scene) {
+  if (!scene->gpu.Create()) {
+    return SceneStatus::kNoHardwareGpu;
   }
 
   D3D11_TEXTURE2D_DESC desc{};
@@ -81,8 +71,9 @@ bool BuildScene(Scene* scene) {
   desc.SampleDesc.Count = 1;
   desc.Usage = D3D11_USAGE_DEFAULT;
   desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-  if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, scene->source.ReleaseAndGetAddressOf()))) {
-    return false;
+  if (FAILED(scene->gpu.device->CreateTexture2D(&desc, nullptr, scene->source.ReleaseAndGetAddressOf()))) {
+    std::fprintf(stderr, "adapter %s: 源纹理建不起来\n", scene->gpu.adapter);
+    return SceneStatus::kBroken;
   }
 
   // 填一个确定的颜色：Blt 之后读回来要能认出"确实缩过这张图"，
@@ -91,14 +82,15 @@ bool BuildScene(Scene* scene) {
   view_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   view_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
   ComPtr<ID3D11RenderTargetView> view;
-  if (FAILED(scene->device->CreateRenderTargetView(scene->source.Get(), &view_desc,
+  if (FAILED(scene->gpu.device->CreateRenderTargetView(scene->source.Get(), &view_desc,
                                                    view.ReleaseAndGetAddressOf()))) {
-    return false;
+    std::fprintf(stderr, "adapter %s: 源纹理的 RTV 建不起来\n", scene->gpu.adapter);
+    return SceneStatus::kBroken;
   }
   const FLOAT color[4] = {0.25f, 0.5f, 0.75f, 1.0f};
-  scene->context->ClearRenderTargetView(view.Get(), color);
-  scene->context->Flush();
-  return true;
+  scene->gpu.context->ClearRenderTargetView(view.Get(), color);
+  scene->gpu.context->Flush();
+  return SceneStatus::kOk;
 }
 
 // 读一次引用计数（AddRef 再 Release 不改语义，只是把它读出来）。
@@ -138,14 +130,19 @@ bool ReadPixel(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture
 
 int main() {
   Scene scene;
-  if (!BuildScene(&scene)) {
-    // 判定只用真实探测结果（BuildScene 里 D3D11CreateDevice 的返回），不靠环境变量开闸：
-    // CI 的 windows runner 没有显卡，硬件与 WARP 都可能建不起来，那时这条用例是**没跑**，
-    // 不是失败。reason 用固定词，日志与 annotation 里能一眼搜到。
-    std::fprintf(stderr, "SKIP reason=no-d3d11-adapter: 这台机器上拿不到 D3D11 设备（硬/WARP 都建不起来）\n");
-    return 77;  // ctest 的 skip 口径（CMakeLists 里登记了 SKIP_RETURN_CODE）
+  const SceneStatus built = BuildScene(&scene);
+  if (built != SceneStatus::kOk) {
+    // 判定只用真实探测结果（枚举到的适配器 + D3D11CreateDevice 的返回），不靠环境变量开闸：
+    // CI 的 windows runner 只有 WARP，那时这条用例是**没跑**，不是失败。reason 用固定词并带
+    // 适配器信息，日志与 annotation 里能一眼搜到「在哪块卡上、为什么跳过」。
+    if (built == SceneStatus::kNoHardwareGpu) {
+      std::fprintf(stderr, "SKIP reason=no-hardware-gpu adapter=%s\n", scene.gpu.adapter);
+      return 77;  // ctest 的 skip 口径（CMakeLists 里登记了 SKIP_RETURN_CODE）
+    }
+    // 硬件适配器在、但源纹理或 RTV 建不起来：这不是「环境缺 GPU」，是契约问题，必须红。
+    Check(false, "硬件适配器拿到了，但场景（源纹理/RTV）建不起来");
+    return nycdesk::test_support::Finish("d3d_scale");
   }
-
   D3dFrameDownscaler scaler;
 
   // ---- 第 1 帧：与 capture_wgc.cpp 的调用点逐字同形（ComPtr + GetAddressOf）----
@@ -153,9 +150,16 @@ int main() {
   // 这里**故意**照着现场那份代码写：用例要钉的正是「这样写会不会把别人的对象释放掉」。
   {
     ComPtr<ID3D11Texture2D> scaled;
-    const Status status = scaler.Scale(scene.device.Get(), scene.context.Get(), scene.source.Get(),
+    const Status status = scaler.Scale(scene.gpu.device.Get(), scene.gpu.context.Get(), scene.source.Get(),
                                        scene.region, kOutAWidth, kOutAHeight,
                                        scaled.GetAddressOf());
+    if (status == Status::NotSupported) {
+      // 硬件适配器在，但驱动不给 VideoProcessor（部分虚拟 GPU / 精简驱动）。这是环境结论，
+      // 与「代码把缩放写坏了」不是一回事；只有第一帧就报 NotSupported 才按环境处理，
+      // 之后的帧再报就照常判红 —— 那属于本次改动引入的回归。
+      std::fprintf(stderr, "SKIP reason=no-video-processor adapter=%s\n", scene.gpu.adapter);
+      return 77;
+    }
     Check(IsOk(status), "第一次 Scale 必须成功（GPU 缩放快路可用）");
     Check(scaled != nullptr, "第一次 Scale 必须交出输出纹理");
     if (scaled != nullptr) {
@@ -164,7 +168,7 @@ int main() {
       Check(desc.Width == kOutAWidth && desc.Height == kOutAHeight,
             "输出尺寸必须等于请求的目标尺寸（不是整帧）");
       std::uint8_t pixel[4] = {0, 0, 0, 0};
-      Check(ReadPixel(scene.device.Get(), scene.context.Get(), scaled.Get(),
+      Check(ReadPixel(scene.gpu.device.Get(), scene.gpu.context.Get(), scaled.Get(),
                       kOutAWidth / 2, kOutAHeight / 2, pixel),
             "输出纹理必须可读回");
       // ClearRenderTargetView 的 (0.25,0.5,0.75) → BGRA (191,128,64)。
@@ -190,7 +194,7 @@ int main() {
     const bool use_a = (frame % 2) == 0;
     ComPtr<ID3D11Texture2D> scaled;
     const Status status =
-        scaler.Scale(scene.device.Get(), scene.context.Get(), scene.source.Get(), scene.region,
+        scaler.Scale(scene.gpu.device.Get(), scene.gpu.context.Get(), scene.source.Get(), scene.region,
                      use_a ? kOutAWidth : kOutBWidth, use_a ? kOutAHeight : kOutBHeight,
                      scaled.GetAddressOf());
     // 逐帧打进度是刻意的：这一条的红是**崩溃**而不是返回失败，进程死了就没有后文，

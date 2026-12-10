@@ -521,14 +521,15 @@
         "ctest",
         "--test-dir",
         "build/win_media",
-        "--output-on-failure"
+        "-V"
       ],
       "timeout_min": 8,
       "detail": {
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "skip_regex": "\\(Skipped\\)",
-        "format": "{pct}% passed failed={failed}/{total} skipped={skipped}"
+        "reason_regex": "SKIP reason=(?P<reason>[^\r\n]+)",
+        "format": "{pct}% passed failed={failed}/{total} skipped={skipped}{reason}"
       }
     },
     {

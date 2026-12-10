@@ -108,7 +108,8 @@ job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
 ```
 
 `--annotate` 不碰网络，只读 `build/ci/logs/<step>.log` 里**最后一条** `GATE …` 行（`ci_step.py` 的
-`_record_gate` 会把它写进日志，SKIP 也写），然后：
+`_record_gate` 会把它写进日志，SKIP 也写），外加同一目录下 `probe.*.log`（job 里 shell 探针的产物，
+失败时前 6 行发成 warning annotation——装工具链阶段的失败往往一条 GATE 都没有，探针是唯一信息源），然后：
 
 - 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟**关键字段落**
   （在日志里按 `CMake Error` → `FAILURE:` → `What went wrong` → `fatal error` → `error C` → `error:`
@@ -179,6 +180,38 @@ The following tests FAILED:
 **Flutter 的 windows 构建不用 PATH 上的 cmake** 这一条值得记住：我们 pin 的 CMake 4.3.1 只影响
 `build_win_media.sh`（`-G Ninja`），`flutter build windows` 走 VS 内的 cmake + `Visual Studio 17 2022`
 生成器（`visual_studio.dart` 的 `cmakeGenerator` 把主版本 17 映射成这个名字，其它版本一律映射成 2019）。
+
+## 4.5 第四次复跑（`93a230b8`）：6 绿 2 红
+
+绿：`checks`、`go`、`linux-media-transport`、`flutter-desktop`、`android-unit`、`native-mingw`。剩两条：
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `native-msvc` | `31 - d3d_scale Failed`，这次是 `scale frame=2 NotSupported` / `FAIL: 第一次 Scale 必须交出输出纹理` | runner 上**只有 WARP 软件适配器**：`D3D11CreateDevice` 成功（所以上一版只判设备是否建成是不够的），但 WARP 没有 VideoProcessor，缩放快路必然 `NotSupported` | 用例改成**按硬件适配器判**：枚举 `IDXGIFactory1::EnumAdapters1`，跳过 `DXGI_ADAPTER_FLAG_SOFTWARE` 与 `VendorId == 0x1414`（WARP / Basic Render Driver）；没有硬件适配器 → `SKIP reason=no-hardware-gpu adapter=…`。第一帧就 `NotSupported`（硬件在但驱动不给 VideoProcessor）→ `SKIP reason=no-video-processor`；**之后的帧再报 NotSupported 照常判红**，那是回归 |
+| `flutter-build` | `CMake Error … Generator: Could not find any instance of Visual Studio` / 生成器退回 `Visual Studio 16 2019` | Flutter 的 VS 探测（vswhere + workload/组件要求）在这台 runner 上选中的安装主版本不是 17，生成器就退成 2019；镜像实际装的是 VS 2022 17.14 | 加探针步骤：把 `vswhere` 的全部安装（路径 + 版本）、按 `VC.Tools.x86.x64` / `VC.CMake.Project` 过滤后的安装、以及 `flutter doctor -v` 的 Visual Studio 段写进 `build/ci/logs/probe.flutter-vs.log`；`--annotate` 失败时把这些行发成 warning annotation。按结论再修（缺 workload / 换镜像 / 让 flutter 在 pwsh 下跑） |
+
+同轮的两处基础设施改动：
+
+- `msvc.ctest` 加 `-V`：ctest 默认只转发**失败**用例的输出，跳过用例自己打的 `SKIP reason=…` 会被丢掉。
+  实测 33 条套件全量 `-V` 是 1647 行 / 128 KB，可以接受。
+- `steps.json` 的 `detail.reason_regex`：把日志里的 `SKIP reason=(?P<reason>…)` 搬进 GATE 行。
+  现在跳过时的 GATE 行是
+  `GATE msvc-ctest=PASS detail=100% passed failed=0/33 skipped=1 reason=no-hardware-gpu adapter=… vendor=0x1414 software=1`
+  —— 「跳过了」和「因为这台机器没有 X 而跳过」在页面上不再长得一样。
+
+本机实测（有 NVIDIA 4050 + AMD 780M + WARP 三块「适配器」的机器）：
+
+```
+adapter index=0 vendor=0x10de software=0 name=NVIDIA GeForce RTX 4050 Laptop GPU
+adapter index=1 vendor=0x1002 software=0 name=AMD Radeon(TM) 780M
+adapter index=2 vendor=0x1414 software=1 name=Microsoft Basic Render Driver
+adapter NVIDIA GeForce RTX 4050 Laptop GPU vendor=0x10de software=0
+scale frame=2 Ok out=1080x1072 refcount=2
+```
+
+**跳过分支本机跑不出来**（这台机器有硬件 GPU）：`no-hardware-gpu` / `no-video-processor` 两条只在
+runner 上才会走到，本轮只保证「枚举 + 选硬件 + 正常路径」在本机实测通过，跳过分支等第五轮日志确认。
+`SKIP_RETURN_CODE` 的登记机制已用临时 CMake 工程试红过（§4.4）。
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 

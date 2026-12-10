@@ -140,6 +140,13 @@ def _detail(step: dict, text: str, code: int) -> str:
             # ctest 把跳过单独打一段（"The following tests did not run:" 后跟 "(Skipped)"），
             # 不并进同一行的话，GATE 行会看不出「有几条没跑」。
             groups["skipped"] = str(len(re.findall(spec["skip_regex"], text, re.MULTILINE)))
+        if spec.get("reason_regex"):
+            # 跳过原因（用例自己打的 "SKIP reason=…"）也搬进 GATE 行：否则「跳过了」与
+            # 「因为这台机器没有 X 而跳过」在 CI 页面上长得一样。
+            found = re.search(spec["reason_regex"], text, re.MULTILINE)
+            reason = found.group("reason").strip() if found else ""
+            # 花括号会把 format 打穿，方括号替换掉；长度也要有限（GATE 行是一条日志）。
+            groups["reason"] = f" reason={reason.replace('{', '(').replace('}', ')')[:100]}" if reason else ""
         return spec["format"].format(**groups)
     return f"exit={code}"
 
@@ -496,6 +503,24 @@ def _annotation_section(text: str, limit: int = 15) -> list[str]:
     return lines[-limit:]
 
 
+def _print_probe_warnings(job_id: str, limit: int) -> int:
+    """把 build/ci/logs/probe.*.log（job 里 shell 探针的产物）的关键行打成 warning。
+
+    探针不参与门禁判定，只回答「这台 runner 上到底有没有 X」；失败时它们比 step 日志更早
+    给出结论（例如 setup-python 挂掉时，build/ci/logs 里一条 GATE 都不会有）。
+    """
+    printed = 0
+    for path in sorted(LOG_DIR.glob("probe.*.log")):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if printed >= limit:
+                return printed
+            if not line.strip():
+                continue
+            print(f"::warning title={job_id}::probe {path.stem}: {_escape_annotation(line.rstrip())}")
+            printed += 1
+    return printed
+
+
 def _escape_annotation(text: str) -> str:
     return text.replace("%", "%25").replace("\r", "").replace("\n", " ")[:400]
 
@@ -541,7 +566,10 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
             for line in text.splitlines()
             if line.strip() and not line.startswith("GATE ") and line.strip() not in shown
         ][-8:]
-        for line in tail:
+        # warning 配额（每步 10 条）先给探针：工具链/环境类失败，step 日志往往是空的，
+        # 而 job 里 shell 探针写下的 build/ci/logs/probe.*.log 才是唯一有信息量的东西。
+        used = _print_probe_warnings(job_id, limit=6)
+        for line in tail[: 8 - used]:
             print(f"::warning title={job_id}::{_escape_annotation('  ' + line)}")
     elif job_status and job_status != "success":
         # 一条 GATE 都没有还红：红在装工具链或第三方 action 上，我们的步骤根本没跑。

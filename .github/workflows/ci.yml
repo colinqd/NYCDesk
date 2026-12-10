@@ -289,6 +289,28 @@ jobs:
           echo "$scripts" >> "$GITHUB_PATH"
       - name: 工具链 pin
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,flutter
+      - name: probe（Visual Studio 检测与 flutter doctor，失败时进 annotation）
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/ci/logs
+          out=build/ci/logs/probe.flutter-vs.log
+          : > "$out"
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          if [ -x "$vswhere" ]; then
+            echo "vswhere: $("$vswhere" -version 2>&1 | head -1)" >> "$out"
+            echo "installs（全部）:" >> "$out"
+            "$vswhere" -products '*' -property installationPath -property installationVersion >> "$out" 2>&1 || true
+            echo "installs（含 VC.Tools.x86.x64）:" >> "$out"
+            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64               -property installationPath -property installationVersion >> "$out" 2>&1 || true
+            echo "installs（含 VC.CMake.Project）:" >> "$out"
+            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.CMake.Project               -property installationPath -property installationVersion >> "$out" 2>&1 || true
+          else
+            echo "vswhere MISSING: $vswhere" >> "$out"
+          fi
+          echo "flutter doctor（Visual Studio 段）:" >> "$out"
+          flutter doctor -v 2>&1 | grep -i -A6 'visual studio' >> "$out" || echo "flutter doctor: 没有 Visual Studio 段" >> "$out"
+          cat "$out"
       - name: 构建 win_media（flutter build 的 copy_runtime_deps 需要 build/win_media）
         run: python tools/ci/ci_step.py --step msvc.build
       - name: pub get
