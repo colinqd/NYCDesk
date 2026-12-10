@@ -37,7 +37,8 @@ grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests tool
 `native/unlock_service/{inject_win,helper_win}.cpp`（解锁时真打口令）是**产品能力**，保留；
 但它们必须有显式入口与闸门，并且在文档里写清什么情况下闸门会被绕过。
 
-被控端的注入闸门现在是两道，缺一不注入：宿主 CLI 的 `--allow-input`（显式授权，默认拒绝；宿主级的
+被控端的注入闸门现在是两道，缺一不注入：宿主 CLI 的 `--allow-input`（显式授权，默认拒绝；桌面壳恒定传它，
+反方向只有测试用的 `--no-input`；宿主级的
 `NYCDESK_ALLOW_INJECT` 判定 2026-12-01 已删除），以及平台层 `WinInput::Send()` 里对进程环境
 `NYCDESK_ALLOW_INJECT=1` 的判定（`native/common/src/session/inject_gate.cpp`，收敛后只剩这一处在用）。
 桌面壳走被控模式时由 `controlled_host.dart` 两样一起给

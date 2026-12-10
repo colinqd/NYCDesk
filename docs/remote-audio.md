@@ -95,7 +95,8 @@
 - 可观测：`jitterMs / framesPlayed / silenceFrames / gapsSkipped / lateDropped / overflowDropped`。
 - UI：底栏第 4 枚「声音」（一级入口，与键盘/文件同级），三态标签
   `声音` / `声音…` / `声音 48/s`；未授权时给可执行文案
-  「对方未允许打开麦克风：需要在被控端启动时加 --allow-audio」。
+  「对方未允许打开麦克风」（宿主没拿到 `--allow-audio`；桌面壳里它恒给，见
+  `docs/desktop-settings.md` §2.2）。
 - 界面状态**只由被控端的 `audio_state` 推进**：点开关只发请求并把状态置成「正在开」，
   真正的「已开」要等对端说 `streaming` —— 否则「对方没允许」会被抢先画成「已开」。
 - 只开音频不开视频是正常路径：音频不经过 `session.start` 与视频解码器；`session.start`
@@ -117,11 +118,14 @@
 ## 8. 怎么开
 
 ```
-# 被控端（默认**拒绝**）
+# 被控端（宿主 CLI 默认**拒绝**）
 nycdesk_host.exe --allow-audio                 # 真实麦克风
 nycdesk_host.exe --allow-audio --audio-synthetic  # 没有声卡的机器/CI（合成 440 Hz）
 ```
-与 `--allow-camera` / `--allow-input` 同级、互不牵连；没有任何"默认开启"的后门。
+与 `--allow-camera` / `--allow-input` 同级、互不牵连。宿主 CLI 仍然不给就拒绝；
+但**产品路径上桌面壳恒定给这三个参数**（用户 2026-12-10，COL-249：被控端默认授权，
+界面上没有开关）。反方向的开关只有测试/取证的 `--deny-media`（摄像头 + 麦克风一起拒）与
+`--no-input`（键鼠），见 `docs/desktop-settings.md` §2.2。
 
 ## 9. 边界与未验证
 
