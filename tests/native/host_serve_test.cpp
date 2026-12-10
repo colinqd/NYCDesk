@@ -119,3 +119,69 @@ TEST(host_serve_listener_survives_between_sessions) {
   host.join();
   CHECK_EQ(result.load(), Status::Ok);
 }
+
+// COL-242：会话里对端彻底静默（切网络之后最常见的样子 —— socket 还在，一个字节都不来）。
+//
+// 钉的是**宿主自己那条判据**，所以传输层的心跳窗口在本用例里被挪到 30 分钟之外：
+// 传输层的 9 秒静默判死一旦参与，用例就测不到宿主这一层了。
+//
+// 现场为什么必须有这一条（2026-12-10，pid=14956）：会话循环卡在 GDI 回退后的重配里，
+// 对端的 FIN 早到了、socket 一直停在 CLOSE_WAIT，而唯一的判活（Pump 里的心跳超时）
+// 跟采集/编码在同一条线程上 —— 循环不动，判死也就不动，界面全程写着「被控制中」。
+TEST(host_reclaims_session_when_peer_goes_silent) {
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+  if (port == 0) {
+    return;
+  }
+  HostConfig config;
+  std::strncpy(config.bind_addr, "127.0.0.1", sizeof(config.bind_addr) - 1);
+  config.port = port;
+  config.print_port = false;
+  config.echo_only = true;
+  config.allow_unauthenticated = true;
+  config.channel.heartbeat_ms = 600000;  // 传输层判死挪开：见本用例开头的说明
+  config.channel.heartbeat_miss = 3;
+  config.peer_silent_ms = 400;
+  config.host_stall_exit_ms = 0;         // 卡死退出由壳负责，单测里关掉
+  std::atomic<bool> stop{false};
+  config.stop_requested = &stop;
+  std::atomic<Status> result{Status::Internal};
+  std::atomic<bool> finished{false};
+  const Endpoint endpoint = Loopback(port);
+  // serve=false：一场会话收工就返回，于是"宿主收工了没有"就变成一个可以直接读的事实。
+  std::thread host([&config, &result, &finished]() {
+    result.store(RunHostServe(config, false, 2000));
+    finished.store(true);
+  });
+
+  Socket* peer = nullptr;
+  for (int attempt = 0; attempt < 60 && peer == nullptr; ++attempt) {
+    peer = DialOnce(endpoint, 100);
+    if (peer == nullptr) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  CHECK(peer != nullptr);
+  if (peer == nullptr) {
+    stop.store(true);
+    host.join();
+    return;
+  }
+  // 连上之后**不读不写、也不关**：这就是半开/对端已经消失的形状。
+  const auto began = std::chrono::steady_clock::now();
+  while (!finished.load() &&
+         std::chrono::steady_clock::now() - began < std::chrono::milliseconds(5000)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - began)
+                              .count();
+  // 先红后绿：没有宿主侧判据时这条会是 false（传输层那一侧被挪开了）。
+  CHECK(finished.load());
+  CHECK(elapsed_ms < 3000);
+  peer->Close();
+  delete peer;
+  stop.store(true);
+  host.join();
+}

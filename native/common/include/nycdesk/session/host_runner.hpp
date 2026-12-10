@@ -47,6 +47,23 @@ struct HostConfig {
   transport::TlsServerIdentity* tls_identity{nullptr};
   // 服务端握手预算（accept 之后、Channel 之前）。与 connect_timeout_ms 无关。
   std::uint32_t tls_handshake_timeout_ms{5000};
+  // ---- 对端静默与自家卡死（2026-12-10，COL-242）----
+  //
+  // 判活**不能只活在会话循环里**。现场（pid=14956）的循环卡在 GDI 回退后的重配里 16 分钟，
+  // 对端早已发过 FIN —— `netstat` 上那条会话一直停在 CLOSE_WAIT，因为没有任何线程再去读它；
+  // 而九秒静默判死只在 `session.Pump()` 里跑，循环不动，判死也就不动。用户看到的是
+  // 界面一直写「被控制中」，单会话宿主也不再接第二条连接。
+  //
+  // 所以这里有两道判据，都由**会话循环之外的线程**执行：
+  //   * peer_silent_ms —— 一个字节都收不到持续这么久：宿主主动收工（`session.end
+  //     reason=peer_silent` + 关通道），循环下一拍走既有出口（放键、统计、回等会话）。
+  //     它比传输层的 9 秒窗口长，是**兜底**：传输层自己判死时它一次都不会开火。
+  //   * host_stall_exit_ms —— 循环整整这么久没有推进过一拍：本进程已经失去收工的能力
+  //     （采集/编码/写其中的某一跳卡死），只能让壳重启它。配对码不变（见
+  //     ControlledRestartPolicy），重启后界面自然回到「在线」。
+  // 两者都 0 = 关（单测/诊断用；产品路径不要两个都关）。
+  std::uint32_t peer_silent_ms{12000};
+  std::uint32_t host_stall_exit_ms{45000};
   // 可选出参：建链后填入协商版本与对端 pin（宿主据此写 session.tls 日志，测试据此断言版本）。
   transport::SessionTlsInfo* tls_info{nullptr};
   // 外部停止信号（可空）：置位后 accept 循环退出并返回 Ok。FFI 的 disconnect 与自动化用它；

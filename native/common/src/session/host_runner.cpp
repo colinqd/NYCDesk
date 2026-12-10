@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -65,6 +66,11 @@ using transport::Listener;
 using transport::Socket;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+// 会话循环卡死时的退出码（COL-242）。与 0（正常收工）、1（启动/运行失败）、
+// 3（本机已有另一个宿主、壳改走接管判定）都不同：壳读到它就按"异常退出"自愈重启，
+// 而重启沿用同一个配对码（ControlledRestartPolicy），远端不需要换码。
+constexpr int kHostStalledExitCode = 70;
 
 // ---- 视频积压预算（NYCD-129）----
 //
@@ -4489,6 +4495,70 @@ Status RunHost(const HostConfig& config) {
       window.Add(dur_us);
     }
   };
+  // ---- 会话存活与自家卡死：判活的节拍必须在这条循环**之外** ----
+  //
+  // 为什么不能留在循环里（2026-12-10，COL-242 现场）：唯一的判活是 `session.Pump()` 里的
+  // 心跳超时，而 Pump 和采集/编码在**同一个线程**上。现场那条宿主（pid=14956）的循环卡在
+  // GDI 回退后的重配里 16 分钟：进程 CPU 冻在 224.3s、日志停在 10:15、对端那条 TCP 一直
+  // 停在 CLOSE_WAIT（FIN 早就到了，没人再读），界面全程写着「被控制中」，而单会话宿主
+  // 也不再接第二条连接 —— 用户切了移动网络之后怎么重连都进不来。
+  //
+  // 两个时刻由循环每拍刷新，看门狗只读原子量：①这一拍是什么时候；②最后一次收到字节是什么
+  // 时候。两个判据的处置不同，别把它们并成一条：
+  //   * 对端静默 → 关通道，让循环走既有出口（放键、统计、等下一场）。**不在这里放键**：
+  //     键的释放只在会话出口做一次，两处都做会放两遍。
+  //   * 循环卡死 → 本进程已经没有收工的能力（出口代码永远走不到），只能打一行
+  //     `session.end reason=host_stalled` 后直接退出，由壳按「配对码不变」重启。
+  std::atomic<std::uint64_t> watch_loop_ms{NowMs(clock)};
+  std::atomic<std::uint64_t> watch_peer_ms{NowMs(clock)};
+  std::atomic<std::uint64_t> watch_received{0};
+  std::atomic<bool> watch_stop{false};
+  std::atomic<bool> watch_peer_ended{false};
+  std::thread watchdog([&]() {
+    const std::uint32_t silent_limit = config.peer_silent_ms;
+    const std::uint32_t stall_limit = config.host_stall_exit_ms;
+    if (silent_limit == 0 && stall_limit == 0) {
+      return;
+    }
+    while (!watch_stop.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      if (watch_stop.load()) {
+        break;
+      }
+      const std::uint64_t now = NowMs(clock);
+      const std::uint64_t loop_ms = watch_loop_ms.load();
+      const std::uint64_t peer_ms = watch_peer_ms.load();
+      const std::uint64_t loop_idle = now >= loop_ms ? now - loop_ms : 0;
+      const std::uint64_t peer_idle = now >= peer_ms ? now - peer_ms : 0;
+      if (stall_limit != 0 && loop_idle >= stall_limit) {
+        // 不打 EventSink：那是有锁的两个 ostream 写入，而卡死的循环随时可能回来插一脚。
+        std::printf("session.end reason=host_stalled loop_idle_ms=%llu peer_idle_ms=%llu\n",
+                    static_cast<unsigned long long>(loop_idle),
+                    static_cast<unsigned long long>(peer_idle));
+        std::fflush(stdout);
+        // 退出码 70 与 0/1/3 都不冲突：壳按「异常退出」走自愈重启，配对码不变。
+        std::_Exit(kHostStalledExitCode);
+      }
+      if (silent_limit != 0 && peer_idle >= silent_limit &&
+          !watch_peer_ended.exchange(true)) {
+        std::printf("session.end reason=peer_silent silent_ms=%llu loop_idle_ms=%llu\n",
+                    static_cast<unsigned long long>(peer_idle),
+                    static_cast<unsigned long long>(loop_idle));
+        std::fflush(stdout);
+        channel->Close();
+      }
+    }
+  });
+  struct WatchdogJoin {
+    std::thread& thread;
+    std::atomic<bool>& stop;
+    ~WatchdogJoin() {
+      stop.store(true);
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+  } watchdog_join{watchdog, watch_stop};
   while (config.max_messages == 0 || handled < config.max_messages) {
     LoopSpanMark loop_span_mark{clock, loop_span, clock.NowUs()};
     if (config.stop_requested != nullptr && config.stop_requested->load()) {
@@ -4508,6 +4578,15 @@ Status RunHost(const HostConfig& config) {
     const transport::ChannelStats tick_before = channel->stats();
     const std::size_t txbuf_before = tick_before.send_queue_bytes;
     (void)session.Pump();
+    // 看门狗的两个时刻（见上面那段注释）：这一拍什么时候跑过、最后一次真的收到字节是什么时候。
+    // 用 bytes_received 而不是"有没有消息"：心跳帧也算活着，这正是心跳要证明的事。
+    const std::uint64_t loop_now_ms = NowMs(clock);
+    watch_loop_ms.store(loop_now_ms);
+    const std::uint64_t received_now = channel->stats().bytes_received;
+    if (received_now != watch_received.load()) {
+      watch_received.store(received_now);
+      watch_peer_ms.store(loop_now_ms);
+    }
     const std::uint64_t tick_us = clock.NowUs() - tick_begin_us;
     // 记录每一拍（上界 kTickUsWindowCap）：验收要的是这一跳的**分布**，
     // 见 tick_us_window 的注释。超上限后不再采集，宁可少报也不让诊断拖垮会话循环。
