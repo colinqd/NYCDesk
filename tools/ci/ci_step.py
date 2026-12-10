@@ -267,6 +267,13 @@ def run_step(step: dict, platform: str, wsl: bool) -> dict:
     return {"id": step["id"], "gate": step["gate"], "status": status, "detail": detail, "exit": code}
 
 
+def _included(step: dict, platform: str) -> bool:
+    """平台选择：wsl 只跑 Linux 专属步骤（两端命令相同的 gates/go/android 已在宿主机跑过）。"""
+    if platform == "wsl":
+        return "linux" in step["platforms"] and "windows" not in step["platforms"]
+    return platform in step["platforms"]
+
+
 def _skipped(step: dict, platform: str) -> dict:
     print(f"\n=== STEP {step['id']} (gate={step['gate']}, platform={platform}) ===")
     print(f"GATE {step['gate']}=SKIP detail=platform={platform} not runnable on this host", flush=True)
@@ -286,7 +293,7 @@ def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool)
     for job in jobs:
         print(f"\n##### JOB {job['id']} (runner={job['runner']}, timeout={job['timeout_min']}min) #####", flush=True)
         for step in _steps_of_job(registry, job["id"]):
-            if platform != "wsl" and platform not in step["platforms"]:
+            if not _included(step, platform):
                 results.append(_skipped(step, platform))
                 continue
             result = run_step(step, platform, wsl=(platform == "wsl"))
@@ -438,7 +445,7 @@ def main(argv: list[str]) -> int:
         platform = args.platform or "host"
         if platform == "host":
             platform = "windows" if os.name == "nt" else "linux"
-        if platform != "wsl" and platform not in step["platforms"]:
+        if not _included(step, platform):
             print(f"step {step['id']} 不支持平台 {platform}（支持：{','.join(step['platforms'])}）", file=sys.stderr)
             return 2
         result = run_step(step, platform, wsl=(platform == "wsl"))
