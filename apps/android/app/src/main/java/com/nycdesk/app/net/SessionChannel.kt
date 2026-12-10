@@ -67,6 +67,24 @@ object SessionChannel {
     const val RELAY_HEAD_START_MS = 300L
 
     /**
+     * 打洞阶段的总预算（COL-243，Captain 定的 8 秒）。
+     *
+     * 打洞那条腿里串着 STUN 候选链、端点交换、打洞状态机、可靠流首片 —— 每一段都有自己的
+     * 预算，合起来却没有上限。现场因此停在「正在尝试打洞」一直到用户放弃。到点就判这条腿
+     * 没成，改拨中继，界面**必须**换一句话（见 [ConnectProgress.relayAfterPunch]）。
+     */
+    const val PUNCH_BUDGET_MS = 8_000L
+
+    /**
+     * 洞打通之后，会话握手最多再等多久（COL-243）。
+     *
+     * "探测一来一往"不等于"这条流能用"：现场打洞宣布成功之后，同一条通道上的会话 TLS 整整
+     * 10 秒一条记录都收不到。这里给一个比一次握手预算短得多的窗口 —— 真能用的路径，对端的
+     * 第一片在一个 RTT 内就到了；收不到就是这条流不成立，改拨中继。
+     */
+    const val PUNCH_HANDOFF_MS = 5_000L
+
+    /**
      * 判定并建立会话通道。
      *
      * @param pairingCode 本次会话**真的会拿去跑 SRP-6a** 的码（`null` = 没有码）。
@@ -244,25 +262,53 @@ object SessionChannel {
     ): Opened {
         val target = plan.target
         val directLabel = "${target.addr}:${target.port}"
-        val directClient = newClient(
+        var directClient = newClient(
             decision, pairingCode, target, null, plan.dialTimeoutMs, udpOffer, relayTargets,
         )
         var punchFailure: String? = null
         if (udpOffer != null) {
             onProgress?.invoke(ConnectProgress.punchTrying(directLabel))
-            val punched = runCatching { directClient.openLeg(PathRace.Leg.Punch) }
-            if (punched.isSuccess) {
-                return finish(
-                    decision,
-                    pairingCode,
-                    target,
-                    directClient,
-                    punched.getOrThrow(),
-                    raced = "path=punch winner=punch",
-                )
+            // 打洞这条腿有**总预算**（COL-243）：没有它，任何一段卡住都让界面永远停在
+            // 「正在尝试打洞」，而下面改拨中继的那几行一次都走不到。
+            val punched = runCatching {
+                LegDeadline.await(PUNCH_BUDGET_MS, {
+                    directClient.openLeg(PathRace.Leg.Punch)
+                }) { it.close() }
             }
-            punchFailure = directClient.udpFallbackLine ?: punched.exceptionOrNull().toString()
+            if (punched.isSuccess) {
+                // 洞通了、但流上的会话可能还是不成立（对端不开口 / 握手没成）。同样有预算：
+                // 一条打不通的流不许把等待拖成"没有进展也没人接手"。
+                val opened = runCatching {
+                    LegDeadline.await(PUNCH_HANDOFF_MS, {
+                        finish(
+                            decision,
+                            pairingCode,
+                            target,
+                            directClient,
+                            punched.getOrThrow(),
+                            raced = "path=punch winner=punch",
+                        )
+                    }) { it.client.close() }
+                }
+                if (opened.isSuccess) return opened.getOrThrow()
+                val failure = opened.exceptionOrNull()!!
+                // 身份类失败换路也一样失败（NYCD-34 的老病），只有连接类才允许改拨中继。
+                if (!SessionPath.isConnectivityFailure(failure)) throw failure
+                punchFailure = "打洞通道上的会话没成（${failure.javaClass.simpleName}）"
+                Log.w(TAG, "punch handoff failed: ${failure.javaClass.simpleName}: ${failure.message}")
+            } else {
+                punchFailure = if (punched.exceptionOrNull() is LegDeadline.Expired) {
+                    "打洞 ${PUNCH_BUDGET_MS / 1000} 秒没有结果（stage=punch reason=punch_deadline）"
+                } else {
+                    directClient.udpFallbackLine ?: punched.exceptionOrNull().toString()
+                }
+            }
             onProgress?.invoke(ConnectProgress.punchFailed(punchFailure))
+            // 旧实例身上可能还挂着一条卡在打洞里的 socket：直连那条腿换一个新实例，
+            // 免得两个线程同时用一个客户端（"一次会话一次握手"的前提是每条腿各有一个实例）。
+            directClient = newClient(
+                decision, pairingCode, target, null, plan.dialTimeoutMs, udpOffer, relayTargets,
+            )
         }
         val grant = plan.relayFallback
         if (grant == null) {
@@ -273,7 +319,15 @@ object SessionChannel {
         val relayClient = newClient(
             decision, pairingCode, target, grant, plan.dialTimeoutMs, udpOffer, relayTargets,
         )
-        onProgress?.invoke(ConnectProgress.racing(directLabel, relayLabel))
+        // 打洞已经花过时间了：这一句必须换成"正在通过中继连接"，而不是继续给用户看
+        // "正在尝试打洞"（COL-243 现场就是这么停住的）。
+        onProgress?.invoke(
+            if (punchFailure != null) {
+                ConnectProgress.relayAfterPunch(relayLabel)
+            } else {
+                ConnectProgress.racing(directLabel, relayLabel)
+            },
+        )
         val won = try {
             PathRace.run(
                 attempts = listOf(

@@ -38,6 +38,21 @@ class ConnectProgressTest {
         assertEquals("正在检查地址与配对码…", ConnectProgress.progress(ConnectStage.PREPARE, null))
     }
 
+    /**
+     * 打洞没成之后那一句必须换成"正在通过中继连接"（COL-243）。
+     *
+     * 现场：界面一直停在「正在尝试打洞（同链路最好的一条路）…」，用户没有任何办法知道
+     * 已经改走中继了。怎么让它红过：把 directFirst 里的 relayAfterPunch 换回 racing，
+     * 这条断言（文案含"通过中继连接"）红。
+     */
+    @Test
+    fun `打洞没成之后要说正在通过中继连接`() {
+        val line = ConnectProgress.relayAfterPunch("100.27.204.28:8443")
+        assertTrue(line, line.contains("通过中继连接"))
+        assertTrue(line, line.contains("100.27.204.28:8443"))
+        assertFalse("不许还写着「正在尝试打洞」：$line", line.contains("正在尝试打洞"))
+    }
+
     @Test
     fun `信令拨号超时要说清这里填的是信令服务器`() {
         val hint = ConnectProgress.failureHint(

@@ -212,7 +212,11 @@ object P2pChannel {
             }
             val stream = UdpStream(
                 io = io,
-                peer = punch.currentTargets.firstOrNull() ?: offer.peerObserved,
+                // 首包目的地只能是**两向都成立**的那个地址（COL-243）。以前取
+                // `currentTargets.firstOrNull()`（= 第一个候选，通常是 srflx），于是现场出现了
+                // 「打洞宣布成功之后，会话 TLS 一条记录都到不了对端」：探测是从本机地址打通的，
+                // 字节却全发向那条从未回过我们的观测地址。
+                peer = punch.punchedPeer ?: offer.peerObserved,
                 ticket = offer.ticket,
                 // 初值 RTO 由**这条路径自己量到的 RTT** 推（裁决 1）：打洞是唯一知道 RTT 的一层。
                 config = UdpStreamConfig(rtoMs = punch.initialRtoMs),
