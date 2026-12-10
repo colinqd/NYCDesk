@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "21e9ccf3f539baac",
-          "value": 23114,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "dbee15cf23cf5444",
+          "value": 23142,
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "abs_headroom": {
-          "digest": "12e2c8df501501b2",
-          "value": 376,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "62a0eae98b9fc0bd",
+          "value": 358,
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "f4c40ce2d07f2452",
-          "value": 22738,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "e315e62e10dbf0ec",
+          "value": 22784,
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "files": {
-          "digest": "9dacbde326501c9f",
-          "value": 1088,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "b7768fbb1847758d",
+          "value": 1090,
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d5c8f117cb676e38",
-          "value": "df820db6af65a2a589f818c0d1d5a740525e0759394463e3f772501127344d51",
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "506492e104f4da70",
+          "value": "0ca02be1609a64cf5d48261b6e4c1efd7f5a4232cd6938750c6570308d0f3ef9",
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "db9f92518dddc68d",
-          "value": 1540940,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "92acce44f5172023",
+          "value": 1542818,
+          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
