@@ -65,8 +65,6 @@ class InjectionEngine(
     object GlobalAction {
         const val BACK = 1
         const val HOME = 2
-        const val RECENTS = 3
-        const val NOTIFICATIONS = 4
     }
 
     /** 指针动作：取值与 `net/host/HostInput.ACTION_*` **逐字相同**（0=移动，1=按下，2=抬起）。 */

@@ -111,6 +111,18 @@ class CursorMsgTest {
         assertNull(CursorMsg.parseShape(bad))
     }
 
+    @Test
+    fun `BGRA 转 ARGB 的通道序`() {
+        // 一个像素、四个字节：B G R A = 1 2 3 4 → ARGB = 0x04030201。
+        // 通道序反了的表现是「指针颜色不对」，小尺寸位图上肉眼几乎看不出来，所以钉在这里。
+        val one = CursorMsg.Shape(5L, 1, 1, 0, 0, byteArrayOf(1, 2, 3, 4))
+        val argb = one.argbPixels()
+        assertNotNull(argb)
+        assertEquals(0x04030201, argb!![0])
+        // 长度不符：不给半条像素去画（调用方拿到 null 就这一帧不画）。
+        assertNull(CursorMsg.Shape(5L, 2, 2, 0, 0, ByteArray(12)).argbPixels())
+    }
+
     private fun fallbackWire(
         baked: Boolean = true,
         reason: String = "IdleTimeout",
