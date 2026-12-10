@@ -323,13 +323,27 @@ class PunchLeg {
     result_.reset();
   }
 
+  // 会话层退掉了这条打洞通道：对端在那条流上一个字节都没说过（或流上的握手没成）。
+  //
+  // 为什么不是"就让它这样"：`Publish(Ok)` 之后打洞线程已经自行退出，`won_` 也置了位 ——
+  // 不在这里翻案，本次等待剩下的时间里 UDP 这条路永久作废，而 `session_race` 还会在
+  // 最终（多半是中继）的会话上写 `punch=ok`，日志从此与事实相反（COL-243 现场就是这样）。
+  // 重新武装的理由与"打洞失败不结束这条腿"同一条：一条路这次没成，不等于这个会话不再需要它。
+  void Reject() {
+    rejected_.store(true);
+    won_.store(false);
+    Rearm();
+  }
+
   // 把这条腿的结局写进 `session_race` 的原料。放在 Stop() 之后调：abandoned 只有收工时
   // 才能确定（"取消的那一刻它是不是真的还在跑"）。
   void Report(LegFacts* legs) const {
     if (legs == nullptr || !armed_) {
       return;
     }
-    if (won_.load()) {
+    if (rejected_.load()) {
+      legs->punch = "rejected";
+    } else if (won_.load()) {
       legs->punch = "ok";
     } else if (abandoned_.load()) {
       legs->punch = "abandoned";
@@ -374,6 +388,23 @@ class PunchLeg {
     }
   }
 
+  // 重新起一条打洞线程（上一次的结论已经被会话层退掉）。
+  // join 是安全的：成功时 Run() 在 Publish 之后立刻返回，这里只是等它真的退出。
+  void Rearm() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    cancelled_.store(false);
+    failed_.store(false);
+    abandoned_.store(false);
+    began_ = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      result_.reset();
+    }
+    thread_ = std::thread([this] { Run(); });
+  }
+
   void PauseUntilNextPoll() {
     std::unique_lock<std::mutex> lock(mu_);
     cv_.wait_for(lock, std::chrono::milliseconds(kPunchPollMs),
@@ -410,6 +441,7 @@ class PunchLeg {
   std::atomic<bool> abandoned_{false};
   std::atomic<bool> failed_{false};
   std::atomic<bool> won_{false};
+  std::atomic<bool> rejected_{false};
   // 这条腿的耗时：成功/失败取那一次尝试的时间，被叫停取"跑到第几毫秒被收掉"。
   std::atomic<std::uint64_t> elapsed_ms_{0};
   bool armed_{false};
@@ -433,12 +465,18 @@ struct PunchLegReporter {
   }
 };
 
-enum class PunchStep : std::uint8_t { kNothing, kWon, kLost };
+enum class PunchStep : std::uint8_t { kNothing, kStream, kLost };
 
-// 打洞腿的结论 → 会话 socket。返回 kWon 时 out / kind / facts 已填。
-// 会话 TLS 在这里做（等待线程上），与直连/中继走的是同一份 AcceptSession。
-PunchStep PollPunchLeg(PunchLeg& punch, const HostConfig& config, std::unique_ptr<Socket>* out,
-                       LinkKind* kind, LinkFacts* facts) {
+// 打洞宣布成功之后，这条流必须先用**对端的一个字节**证明它能用（COL-243）：
+// 现场是 `p2p_path=udp_punched` 之后同一条通道上的会话 TLS 整整 10 秒收不到一条记录，
+// 而那 10 秒里等待线程一次都没有回去看中继票与直连 —— 两条路都死，界面还在转。
+// 3 秒与打洞预算同一个量级：真能用的路径，对端的第一片在一个 RTT 内就到了。
+constexpr std::uint32_t kPunchedFirstByteMs = 3000;
+
+// 打洞腿的结论 → 一条**还没握手**的原始流（kStream 时 *stream / *facts 已填）。
+// 会话 TLS 不在这里做：见 kPunchedFirstByteMs 的理由（握手是 10 秒级的阻塞动作，
+// 而这条规则的原话是"凡是可能阻塞一个预算的取流动作都不许出现在等待线程上"）。
+PunchStep TakePunchLeg(PunchLeg& punch, std::unique_ptr<Socket>* stream, LinkFacts* facts) {
   std::unique_ptr<PunchLegResult> result = punch.Take();
   if (result == nullptr) {
     return PunchStep::kNothing;
@@ -450,21 +488,40 @@ PunchStep PollPunchLeg(PunchLeg& punch, const HostConfig& config, std::unique_pt
     std::fflush(stdout);
     return PunchStep::kLost;
   }
-  std::unique_ptr<Socket> session_socket;
-  const Status udp_tls = AcceptSessionOverPunchedUdp(
-      std::move(result->socket), config.tls_identity, config.tls_handshake_timeout_ms,
-      &session_socket, config.tls_info);
-  if (!IsOk(udp_tls) || session_socket == nullptr) {
-    std::fprintf(stderr, "host: 打洞通道上的会话 TLS 握手失败（%s），继续等直连/中继\n",
-                 StatusName(udp_tls));
-    return PunchStep::kLost;
-  }
-  *kind = LinkKind::kUdp;
   if (facts != nullptr) {
     *facts = std::move(result->facts);
   }
+  *stream = std::move(result->socket);
+  return PunchStep::kStream;
+}
+
+// 这条流上有没有对端的**任何**字节（推进收发但不交付：第一片仍留给会话 TLS 去读）。
+// 不是可靠流的替身（测试里的 FakeSocket / 明文通道）没有这一层判据，直接放行。
+bool PunchedStreamSpoke(transport::Socket& stream) {
+  auto* udp = dynamic_cast<transport::UdpStreamSocket*>(&stream);
+  if (udp == nullptr) {
+    return true;
+  }
+  udp->PumpFirstBytes(0);
+  return udp->stats().bytes_received > 0;
+}
+
+// 打洞流上的会话握手（等待线程上，与直连/中继走的是同一份 AcceptSession）。
+// 只在**对端已经开始说话**之后调用：那之后的握手与一条 TCP 直连没有区别。
+bool AcceptOnPunchedStream(const HostConfig& config, std::unique_ptr<Socket> stream,
+                           std::unique_ptr<Socket>* out, LinkKind* kind) {
+  std::unique_ptr<Socket> session_socket;
+  const Status udp_tls =
+      AcceptSessionOverPunchedUdp(std::move(stream), config.tls_identity,
+                                  config.tls_handshake_timeout_ms, &session_socket, config.tls_info);
+  if (!IsOk(udp_tls) || session_socket == nullptr) {
+    std::fprintf(stderr, "host: 打洞通道上的会话 TLS 握手失败（%s），继续等直连/中继\n",
+                 StatusName(udp_tls));
+    return false;
+  }
+  *kind = LinkKind::kUdp;
   *out = std::move(session_socket);
-  return PunchStep::kWon;
+  return true;
 }
 
 Status AcquireSessionSocket(const HostConfig& config, transport::Listener& listener,
@@ -477,9 +534,46 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
   PunchLeg punch(config.udp_punch);
   PunchLegReporter punch_reporter{&punch, legs};
   punch.Start();
+  // 已打通、但还没证明"对端在这条流上说话"的那条通道。
+  // `punched_deadline_ms` 是相对 wait_began 的收工时刻（0 = 现在没有待定通道）。
+  std::unique_ptr<Socket> punched_candidate;
+  LinkFacts punched_facts;
+  std::uint64_t punched_deadline_ms = 0;
+  // 打洞通道的准入：**对端先开口**，然后才允许把等待线程交给一次会话握手。
+  //
+  // 这一拍与中继票/直连在**同一拍**里轮询，所以"探测通、流不通"只花一个 3 秒窗口，
+  // 而不是一次握手的完整预算（现场 10 秒，那段时间里另外两条路一次都没被看过）。
+  // 返回 true = 这条流握手成功，本次等待结束。
+  const auto accept_punched = [&]() -> bool {
+    if (punched_candidate == nullptr || !PunchedStreamSpoke(*punched_candidate)) {
+      return false;
+    }
+    const bool ok = AcceptOnPunchedStream(config, std::move(punched_candidate), out, kind);
+    punched_candidate.reset();
+    if (ok) {
+      if (facts != nullptr) {
+        *facts = punched_facts;
+      }
+      return true;
+    }
+    // 握手没成：这条通道作废，打洞腿重新武装，回到"继续等直连/中继"。
+    punch.Reject();
+    return false;
+  };
   while (true) {
     if (config.stop_requested != nullptr && config.stop_requested->load()) {
       return Status::Ok;
+    }
+    if (accept_punched()) {
+      return Status::Ok;
+    }
+    if (punched_candidate != nullptr && SinceMs(wait_began) >= punched_deadline_ms) {
+      std::printf(
+          "session_link=udp_skipped reason=打洞通道 %ums 内没有收到对端任何字节（探测通、流不通）\n",
+          kPunchedFirstByteMs);
+      std::fflush(stdout);
+      punched_candidate.reset();
+      punch.Reject();
     }
     Socket* raw_socket = nullptr;
     const Status accepted = listener.Accept(&raw_socket, kDirectPollMs);
@@ -514,8 +608,13 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     }
     // 第三路：打洞。它在自己的线程上跑，这里只收结论 —— 所以下面取中继票的那几行
     // 一秒都不会被它挡住（这正是 NYCD-170 要的那件事）。
-    if (PollPunchLeg(punch, config, out, kind, facts) == PunchStep::kWon) {
-      return Status::Ok;
+    // 已经交出一条流：对端要是已经开口就当场握（局域网里它就在同一个 RTT 内），
+    // 否则留在这里等下一拍 —— 中继票与直连在等待期间照常轮询。
+    if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
+      punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
+      if (accept_punched()) {
+        return Status::Ok;
+      }
     }
     if (!config.relay_grant) {
       continue;  // 只听直连：没有第二路可等
@@ -547,8 +646,11 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     // 拨中继之前**最后**看一眼打洞腿：票已经到手，但一条已经打通的 UDP 流比中继少一跳。
     // 先成的先用 —— 这一眼让"两条腿真的在并发"成为日志里可验证的事实
     // （`session_race winner=udp punch=ok relay=granted`），而不只是一句设计说明。
-    if (PollPunchLeg(punch, config, out, kind, facts) == PunchStep::kWon) {
-      return Status::Ok;
+    if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
+      punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
+      if (accept_punched()) {
+        return Status::Ok;
+      }
     }
     std::string reason;
     Socket* relayed_raw = nullptr;
