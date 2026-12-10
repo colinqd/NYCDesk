@@ -61,6 +61,40 @@ CursorChannelSender::CursorChannelSender(PeerSession& session, Clock& clock,
       clock_(clock),
       min_interval_us_(1000000ull / static_cast<std::uint64_t>(max_hz == 0 ? 1u : max_hz)) {}
 
+void CursorChannelSender::Activate() {
+  active_ = true;
+  const std::uint64_t now_us = clock_.NowUs();
+  active_since_us_ = now_us;
+  last_row_us_ = now_us;
+  // 基线：激活之前（以及上一轮回退期间）的发送失败不算这一轮的账，
+  // 否则一次回退之后的重新激活会被历史失败立刻再判一次回退。
+  send_failures_base_ = stats_.send_failures;
+}
+
+void CursorChannelSender::Reactivate() {
+  // 回退已经让被控端重新烘焙过指针：客户端那边的 last_sent 与几何都作废，
+  // 第一条状态必须真的上线（否则客户端要等到下一次指针移动才看见指针）。
+  last_sent_ = State{};
+  slot_ = State{};
+  Activate();
+}
+
+std::optional<protocol::CursorFallbackReason> CursorChannelSender::NeedsFallback(
+    std::uint64_t now_us) {
+  if (!active_) {
+    return std::nullopt;
+  }
+  // 发送失败优先于空闲：写不出去的时候"再等 3 秒"没有任何意义，而且 3 秒之后
+  // 原因会被记成 IdleTimeout —— 把"通道坏了"错报成"没数据"，正是本轮要消灭的那类日志。
+  if (stats_.send_failures > send_failures_base_) {
+    return protocol::CursorFallbackReason::SendFailed;
+  }
+  if (now_us > last_row_us_ && now_us - last_row_us_ >= kCursorIdleFallbackUs) {
+    return protocol::CursorFallbackReason::IdleTimeout;
+  }
+  return std::nullopt;
+}
+
 void CursorChannelSender::OnGeometry(const CursorFrameGeometry& geometry) {
   // 第一次给几何不算变化：版本号从 0 起，会话开头不需要再对齐一次。
   const bool changed = geometry_.usable() &&
@@ -160,6 +194,7 @@ void CursorChannelSender::Flush(const State& state) {
   }
   ++next_seq_;
   ++stats_.rows_sent;
+  last_row_us_ = clock_.NowUs();
   stats_.last_x_norm = state.x_norm;
   stats_.last_y_norm = state.y_norm;
   stats_.last_shape_id = state.shape_id;
@@ -172,6 +207,18 @@ void CursorChannelSender::Poll(media::CursorSource& source) {
     return;
   }
   const std::uint64_t now_us = clock_.NowUs();
+  // 空窗优先于采样：3 秒没有上线时，这一拍**什么都不发**（连心跳也不发），
+  // 让 NeedsFallback 看见的窗口保持真实。
+  //
+  // 为什么必须在发送之前判：心跳与"空窗"共用 last_row_us_，先发一条心跳就把窗口刷新了 ——
+  // 宿主被挂起 4.5 秒之后的第一拍会先补一条心跳，再判"刚发过、没断"，于是永远不回退
+  // （2026-12-10 模拟机实测：挂起 4.5 秒后日志里只有 cursor_channel active=1，一条
+  // cursor_fallback 都没有）。
+  if (active_ && last_row_us_ != 0 && now_us > last_row_us_ &&
+      now_us - last_row_us_ >= kCursorIdleFallbackUs) {
+    ++stats_.idle_gaps;
+    return;
+  }
   if (sampled_once_ && now_us - last_sample_us_ < min_interval_us_) {
     return;
   }
@@ -221,7 +268,20 @@ void CursorChannelSender::Poll(media::CursorSource& source) {
 
   if (SameState(next, last_sent_) && !shape_pending_) {
     ++stats_.rows_unchanged;
-    return;  // 槽空：一个字节都不写
+    // 1 Hz 心跳（schema_rev 27，COL-228）：状态没变也每秒发一条。
+    //
+    // 为什么值得多花这 ~60 B/s：静止桌面本来就不产生新状态，而运行期回退的判据是
+    // 「3 秒没有 cursor 上线」。没有心跳的话，客户端看到的空窗与被控端断流一模一样 ——
+    // 一次静止就把指针判成"没有"，回退与恢复每秒来回抖一次。有心跳之后，空窗就只可能
+    // 来自真的发不出去（发送失败会在 NeedsFallback 里先被判成 SendFailed）。
+    if (now_us > last_row_us_ && now_us - last_row_us_ >= kCursorKeepaliveUs) {
+      const std::uint64_t rows_before = stats_.rows_sent;
+      Flush(next);
+      if (stats_.rows_sent > rows_before) {
+        ++stats_.rows_keepalive;
+      }
+    }
+    return;  // 槽空：没有新位置就不写（心跳除外）
   }
   // 单槽只保留最新：上一次没发出去的状态直接覆盖（它描述的是一个已经不存在的时刻）。
   if (slot_.valid && !SameState(slot_, last_sent_)) {

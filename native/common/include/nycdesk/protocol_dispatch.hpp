@@ -419,6 +419,23 @@ inline bool IsCursorShapeRequestJson(const json::Value& root) noexcept {
   return root.Find("shape_id") != nullptr;
 }
 
+// 运行期回退（schema_rev 27，COL-228）：cursor_fallback(45)。
+//
+// 判别键是 baked + reason + timestamp_us 这三把键同时在场。为什么不用单一的 reason：
+// session.bye 与 session.keyframe_request 都带 reason，而 cursor 带 seq/shape_id。
+// 三者的交集为空，但**顺序仍是判据的一部分**：这条要排在 bye 之前判（都带 reason），
+// 所以额外显式排除 bye 的 code 键，不靠"bye 的正面判据本来只认 code"来兜。
+inline bool IsCursorFallbackJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (root.Find("code") != nullptr) {
+    return false;
+  }
+  return root.Find("baked") != nullptr && root.Find("reason") != nullptr &&
+         root.Find("timestamp_us") != nullptr;
+}
+
 // 统计/控制/ACK 各类推送在「只等某一条回包」的循环里要能跳过（见 client_runner 的探针循环）。
 inline bool LooksLikeViewportAck(std::string_view text) {
   json::Value root;

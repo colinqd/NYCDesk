@@ -44,6 +44,8 @@ struct CursorClientStats {
   std::uint64_t last_presented_pts_us{0};
   bool enabled{false};
   bool cursor_baked{true};
+  // 收到过几条 session.cursor_fallback（每次回退 +1；重新激活不会减）。
+  std::uint64_t fallbacks{0};
 };
 
 class CursorClient {
@@ -77,6 +79,9 @@ class CursorClient {
   void OnFramePresented(std::uint64_t pts_us);
   // 被控端报的 `session.start.cursor_baked`。true = 画面里已有指针，本地**不画**。
   void SetCursorBaked(bool baked);
+  // 运行期回退（schema_rev 27，COL-228）：被控端已把指针切回烘焙。等价于 SetCursorBaked
+  // 加一次可核对的记账（stats().fallbacks），因为「为什么指针突然改由视频提供」必须有据可查。
+  void OnFallback(const protocol::CursorFallback& fallback);
   // 取一条待发的 `cursor_shape_request`（0 = 没有）。会话线程发出去。
   std::uint32_t TakeShapeRequest();
 

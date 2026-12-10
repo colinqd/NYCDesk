@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/cursor_bake.hpp"
@@ -34,6 +35,15 @@ namespace session {
 // 光标发送节拍上限。60 Hz 是「跟手」的公认下限（一帧 16.7 ms），再高只是多占带宽：
 // 主控端的显示刷新与触摸采样本身就在这个量级。
 inline constexpr std::uint32_t kCursorMaxHz = 60;
+
+// 运行期回退（schema_rev 27，COL-228）的两个窗口。
+//
+// 3 秒无 cursor 上线 = 通道坏了：被控端每秒发一条心跳（kCursorKeepaliveUs），所以
+// 「静」不等于「没发」——静止桌面照样有一条 60 B 的心跳，真断了才会空 3 秒。
+// 为什么是 3 秒而不是 1 秒：一次 GC 抖动或一帧大关键帧就能让链路堵上几百毫秒，
+// 1 秒会把正常的慢拍判成断流，而回退本身是有代价的（重新烘焙 + 主控端收起本地光标）。
+inline constexpr std::uint64_t kCursorKeepaliveUs = 1'000'000ull;
+inline constexpr std::uint64_t kCursorIdleFallbackUs = 3'000'000ull;
 
 // 客户端缓存容量（§3.7：32 个，LRU）。被控端保留的历史形状数量与它**不必**一致：
 // 被控端多留几个只是让「客户端淘汰后立刻回来要」这条路径能秒答，留多了是内存，
@@ -75,12 +85,14 @@ struct CursorChannelStats {
   std::uint64_t rows_sent{0};          // 真正上线的 cursor 条数
   std::uint64_t rows_coalesced{0};     // 被单槽覆盖掉的采样数（链路慢时的直接证据）
   std::uint64_t rows_unchanged{0};     // 状态没变的采样数（"没有新位置不产生流量"）
+  std::uint64_t rows_keepalive{0};     // 其中真正发出去的心跳条数（1 Hz，见 §3.7 回退）
   std::uint64_t shapes_sent{0};
   std::uint64_t shape_bytes{0};
   std::uint64_t shape_requests{0};
   std::uint64_t shape_resends{0};
   std::uint64_t shape_resend_miss{0};  // 请求的 id 已经不在历史里（只能等它下一次出现）
   std::uint64_t read_failures{0};      // 读不到可画指针的采样数（含未显示）
+  std::uint64_t idle_gaps{0};          // 超过 kCursorIdleFallbackUs 没有上线的拍数（回退判据）
   std::uint64_t send_failures{0};      // 本拍没发出去（队列 Busy/通道关），槽里留着最新值
   std::uint64_t transform_version{0};
   std::uint32_t last_x_norm{0};
@@ -98,8 +110,22 @@ class CursorChannelSender {
   CursorChannelSender& operator=(const CursorChannelSender&) = delete;
 
   // 协商成功（客户端证明它支持光标通道）：开始采样与发送。幂等。
-  void Activate() noexcept { active_ = true; }
+  void Activate();
   bool active() const noexcept { return active_; }
+
+  // 运行期回退（schema_rev 27，COL-228）：这一拍该不该回退？nullopt = 通道正常。
+  //
+  // 两条判据：3 秒没有任何一条 cursor 上线（IdleTimeout），或这一轮激活之后出现过
+  // 发送失败（SendFailed —— 通道已经不可写，再等只会让用户一直看不到指针）。
+  // 判定放在发送侧而不是 host_runner：这两个计数只有这里看得全，且单测能直接驱动。
+  std::optional<protocol::CursorFallbackReason> NeedsFallback(std::uint64_t now_us);
+
+  // 回退之后再激活（客户端重发协商信号）：把 last_sent 作废，让第一条状态立刻上线，
+  // 心跳窗口从这一刻重算 —— 一次回退不许把通道锁死。
+  void Reactivate();
+
+  // 上一次真正发出 cursor 的时刻（墙钟微秒）。host_runner 用它写回退消息的 last_seq 对照。
+  std::uint64_t last_row_us() const noexcept { return last_row_us_; }
 
   // 客户端点名要某个形状（LRU 淘汰后再遇到）。shape_id = 0 是**协商信号**（"我要光标
   // 通道"），由调用方处理，这里只记账并且不重发任何形状。
@@ -139,6 +165,11 @@ class CursorChannelSender {
   PeerSession& session_;
   Clock& clock_;
   std::uint64_t min_interval_us_{0};
+  // 运行期回退的窗口（3 秒）与心跳间隔（1 秒）。心跳是回退判据的前提：静止桌面本来
+  // 就不产生新状态，没有心跳就分不清「静止」与「断了」。
+  std::uint64_t last_row_us_{0};
+  std::uint64_t active_since_us_{0};
+  std::uint64_t send_failures_base_{0};
   std::uint64_t last_sample_us_{0};
   // 有没有采过样。用独立标志而不是 last_sample_us_ != 0：FakeClock 从 0 起步时
   // 第二次采样会被当成第一次放行（单测实测：1 ms 内连发 2 条）。

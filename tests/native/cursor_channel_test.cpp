@@ -462,3 +462,199 @@ TEST(cursor_client_unbakes_on_the_first_cursor_row) {
   client.OnCursor(next);
   CHECK(client.stats().enabled);
 }
+
+// ---------------------------------------------------------------------------
+// 运行期回退（schema_rev 27，COL-228）：3 秒空窗 / 通道关 / 空窗后恢复
+// ---------------------------------------------------------------------------
+
+// 空窗：宿主这一拍根本没跑（卡住、被挂起、链路堵死），3 秒之后必须判回退。
+// 心跳（1 Hz）是这条判据的前提，所以这里同时钉住"静不等于没发"。
+TEST(cursor_fallback_fires_after_three_seconds_of_silence) {
+  FakeClock clock;
+  Harness harness = MakeHarness(clock);
+  auto session = MakeHostSession(harness, clock);
+  FakeCursorSource source;
+  source.SetShape(ArrowShape(0x40));
+  source.Set(600, 400);
+
+  CursorChannelSender sender(*session, clock);
+  sender.OnGeometry(Geometry(1, 0, 0, 1920, 1080, 0));
+  sender.Activate();
+  sender.Poll(source);
+  CHECK_EQ(CursorsOf(DrainRows(*harness.client_channel, *session)).size(),
+           static_cast<std::size_t>(1));
+
+  // 静止 2 秒：指针没动、状态没变，但心跳每秒一条 —— 通道是活的，不许判回退。
+  for (int index = 0; index < 2; ++index) {
+    clock.AdvanceUs(1000000);
+    sender.Poll(source);
+  }
+  CHECK(!sender.NeedsFallback(clock.NowUs()).has_value());
+  CHECK(sender.stats().rows_keepalive >= static_cast<std::uint64_t>(2));
+  // 心跳真的上线了（不是只加了计数）：两条，位置与上次相同。
+  const std::vector<protocol::Cursor> beats =
+      CursorsOf(DrainRows(*harness.client_channel, *session));
+  CHECK_EQ(beats.size(), static_cast<std::size_t>(2));
+
+  // 再静 3.2 秒（宿主被挂起）：恢复后的**第一拍**也不许用一条心跳把窗口刷新掉 ——
+  // 否则"刚发过"会让回退永远不触发（2026-12-10 模拟机实测就是这么漏的）。
+  clock.AdvanceUs(3200000);
+  sender.Poll(source);
+  CHECK(DrainRows(*harness.client_channel, *session).empty());
+  CHECK(sender.stats().idle_gaps >= static_cast<std::uint64_t>(1));
+  const std::optional<protocol::CursorFallbackReason> reason =
+      sender.NeedsFallback(clock.NowUs());
+  CHECK(reason.has_value());
+  if (reason.has_value()) {
+    CHECK(*reason == protocol::CursorFallbackReason::IdleTimeout);
+  }
+}
+
+// 通道关：写不出去时"再等 3 秒"没有意义，而且 3 秒后原因会被记成 IdleTimeout ——
+// 把"通道坏了"错报成"没数据"正是这一轮要消灭的那类日志。
+TEST(cursor_fallback_reports_a_dead_channel_before_idle) {
+  FakeClock clock;
+  Harness harness = MakeHarness(clock);
+  auto session = MakeHostSession(harness, clock);
+  FakeCursorSource source;
+  source.SetShape(ArrowShape(0x41));
+  source.Set(100, 100);
+
+  CursorChannelSender sender(*session, clock);
+  sender.OnGeometry(Geometry(1, 0, 0, 1920, 1080, 0));
+  sender.Activate();
+  sender.Poll(source);
+  CHECK_EQ(CursorsOf(DrainRows(*harness.client_channel, *session)).size(),
+           static_cast<std::size_t>(1));
+
+  // 链路关掉（对端 bye / 被拒）：位置一变就写不出去。
+  harness.host_channel->Close();
+  clock.AdvanceUs(20000);
+  source.Set(900, 700);
+  sender.Poll(source);
+  CHECK(sender.stats().send_failures >= static_cast<std::uint64_t>(1));
+
+  const std::optional<protocol::CursorFallbackReason> reason =
+      sender.NeedsFallback(clock.NowUs());
+  CHECK(reason.has_value());
+  if (reason.has_value()) {
+    CHECK(*reason == protocol::CursorFallbackReason::SendFailed);
+  }
+}
+
+// 空窗之后恢复：回退不许把通道锁死 —— 重新激活后位置照常上线，第二次空窗仍能再回退。
+TEST(cursor_channel_recovers_after_a_fallback) {
+  FakeClock clock;
+  Harness harness = MakeHarness(clock);
+  auto session = MakeHostSession(harness, clock);
+  FakeCursorSource source;
+  source.SetShape(ArrowShape(0x42));
+  source.Set(300, 300);
+
+  CursorChannelSender sender(*session, clock);
+  sender.OnGeometry(Geometry(1, 0, 0, 1920, 1080, 0));
+  sender.Activate();
+  sender.Poll(source);
+  (void)DrainRows(*harness.client_channel, *session);
+
+  clock.AdvanceUs(3200000);
+  CHECK(sender.NeedsFallback(clock.NowUs()).has_value());
+
+  // 客户端重新声明支持 → Reactivate：第一条状态必须立刻上线（上次发过的位置也要重发）。
+  sender.Reactivate();
+  CHECK(!sender.NeedsFallback(clock.NowUs()).has_value());
+  sender.Poll(source);
+  const std::vector<protocol::Cursor> resumed =
+      CursorsOf(DrainRows(*harness.client_channel, *session));
+  CHECK_EQ(resumed.size(), static_cast<std::size_t>(1));
+
+  // 第二次空窗：仍然能判回退（不是一次性开关）。
+  clock.AdvanceUs(3200000);
+  const std::optional<protocol::CursorFallbackReason> again =
+      sender.NeedsFallback(clock.NowUs());
+  CHECK(again.has_value());
+  if (again.has_value()) {
+    CHECK(*again == protocol::CursorFallbackReason::IdleTimeout);
+  }
+}
+
+// 线上格式与判别：cursor_fallback 与 bye / cursor / keyframe_request 都不能互相吃错。
+TEST(cursor_fallback_message_is_recognised_on_the_wire) {
+  FakeClock clock;
+  Harness harness = MakeHarness(clock);
+  auto session = MakeHostSession(harness, clock);
+
+  protocol::CursorFallback out{};
+  out.baked = true;
+  out.reason = protocol::CursorFallbackReason::BackendRejected;
+  out.last_seq = 7;
+  out.timestamp_us = 1234567u;
+  CHECK(IsOk(session->SendCursorFallback(out)));
+
+  const std::vector<std::string> rows = DrainRows(*harness.client_channel, *session);
+  CHECK_EQ(rows.size(), static_cast<std::size_t>(1));
+  nycdesk::json::Value root;
+  CHECK(IsOk(nycdesk::json::Parse(rows[0], &root)));
+  CHECK(protocol::IsCursorFallbackJson(root));
+  // 三条光标消息的判据必须互不吃：这条既不是 cursor 也不是 shape/请求。
+  CHECK(!protocol::IsCursorJson(root));
+  CHECK(!protocol::IsCursorShapeJson(root));
+  CHECK(!protocol::IsCursorShapeRequestJson(root));
+
+  protocol::CursorFallback back{};
+  CHECK(protocol::DecodeCursorFallback(rows[0], &back));
+  CHECK(back.baked);
+  CHECK(back.reason == protocol::CursorFallbackReason::BackendRejected);
+  CHECK_EQ(back.last_seq, static_cast<std::uint32_t>(7));
+  CHECK_EQ(back.timestamp_us, static_cast<std::uint64_t>(1234567));
+}
+
+// 收侧：回退之后本地光标收起；被控端再说不烘焙时恢复（§3.7 绝不双光标 / 绝不无指针）。
+TEST(cursor_client_follows_the_fallback_switch) {
+  session::CursorClient client;
+  const media::CursorShape arrow = ArrowShape(0x43);
+  protocol::CursorShape wire{};
+  wire.shape_id = CursorShapeHash(arrow);
+  wire.width = static_cast<std::uint16_t>(arrow.width);
+  wire.height = static_cast<std::uint16_t>(arrow.height);
+  wire.pixels = arrow.color;
+  client.OnShape(wire);
+  client.OnFramePresented(1000);
+
+  protocol::Cursor row{};
+  row.seq = 1;
+  row.visible = true;
+  row.x_norm = 4000;
+  row.y_norm = 4000;
+  row.shape_id = wire.shape_id;
+  row.pts_us = 0;
+  client.OnCursor(row);
+
+  session::CursorClient::View view;
+  CHECK(client.Snapshot(&view, nullptr));
+  CHECK(view.enabled);
+
+  protocol::CursorFallback baked{};
+  baked.baked = true;
+  baked.reason = protocol::CursorFallbackReason::IdleTimeout;
+  baked.last_seq = 1;
+  client.OnFallback(baked);
+  CHECK(!client.Snapshot(&view, nullptr));
+  CHECK(!client.stats().enabled);
+  CHECK(client.stats().cursor_baked);
+  CHECK_EQ(client.stats().fallbacks, static_cast<std::uint64_t>(1));
+
+  // 恢复：被控端说不烘焙了（采集没烘），本地必须重新画，否则一个指针都没有。
+  protocol::CursorFallback unbaked{};
+  unbaked.baked = false;
+  unbaked.reason = protocol::CursorFallbackReason::ChannelClosed;
+  unbaked.last_seq = 1;
+  client.OnFallback(unbaked);
+  protocol::Cursor next = row;
+  next.seq = 2;
+  next.x_norm = 4200;
+  client.OnCursor(next);
+  CHECK(client.Snapshot(&view, nullptr));
+  CHECK(view.enabled);
+  CHECK_EQ(client.stats().fallbacks, static_cast<std::uint64_t>(2));
+}

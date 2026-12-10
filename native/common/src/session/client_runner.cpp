@@ -469,6 +469,32 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
   });
 
+  // 协商状态在 fallback 处理器里也要读写（回退之后要重新声明），所以声明在这里，
+  // 不是下面那批"每秒读数"的局部变量里。
+  bool cursor_announced = false;
+  // 回退之后的重新声明时刻（见下面的 SetCursorFallbackHandler）；0 = 立刻可以声明。
+  std::uint64_t cursor_announce_at_ms = 0;
+
+  // 运行期回退（schema_rev 27，COL-228）：被控端把指针切回烘焙。两件事——收起本地
+  // 合成光标（否则就是两个指针），并把这一刻写进日志（`cursor_fallback reason=…`）。
+  session.SetCursorFallbackHandler([&config, &clock, &cursor_announced,
+                                    &cursor_announce_at_ms](const protocol::CursorFallback& fallback) {
+    if (config.cursor_client != nullptr) {
+      config.cursor_client->OnFallback(fallback);
+    }
+    // 恢复：被控端回退时把自己的通道置成未激活，本端重新声明一次支持就能再激活
+    // （§3.7 第 2 条：一次回退不许把通道锁死）。1 秒后重发，避开"断流→立刻重试→再断流"。
+    cursor_announced = false;
+    cursor_announce_at_ms = NowMs(clock) + 1000u;
+    const CursorClientStats stats =
+        config.cursor_client != nullptr ? config.cursor_client->stats() : CursorClientStats{};
+    std::printf("cursor_fallback reason=%s baked=%d last_seq=%u timestamp_us=%llu enabled=%d\n",
+                std::string(protocol::CursorFallbackReasonName(fallback.reason)).c_str(),
+                fallback.baked ? 1 : 0, static_cast<unsigned>(fallback.last_seq),
+                static_cast<unsigned long long>(fallback.timestamp_us), stats.enabled ? 1 : 0);
+    std::fflush(stdout);
+  });
+
   // 摄像头（schema_rev 21）：设备表与状态。状态行必须**无条件**打印 ——
   // denied 是最需要被看见的一条，而它恰恰是最容易被"只处理成功"的代码吞掉的。
   session.SetCameraListHandler([&config](const protocol::CameraList& list) {
@@ -853,7 +879,6 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     std::fflush(stdout);
   }
 
-  bool cursor_announced = false;
   std::uint64_t cursor_report_ms = 0;
   std::uint64_t cursor_rows_seen = 0;
   std::uint64_t cursor_rows_base = 0;
@@ -1029,7 +1054,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     //    被控端收到后才停止把指针烘进视频，并回一条 session.start{cursor_baked=false}。
     //    只发一次：它是"本端有这个能力"的声明，不是周期心跳。
     if (config.cursor_client != nullptr && !cursor_announced &&
-        session.phase() == SessionPhase::Active) {
+        session.phase() == SessionPhase::Active && now_ms >= cursor_announce_at_ms) {
       if (IsOk(session.SendCursorShapeRequest(protocol::CursorShapeRequest{}))) {
         cursor_announced = true;
       }

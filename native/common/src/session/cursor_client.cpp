@@ -16,6 +16,17 @@ void CursorClient::SetCursorBaked(bool baked) {
   }
 }
 
+void CursorClient::OnFallback(const protocol::CursorFallback& fallback) {
+  // 回退的含义只有一个：**指针现在在视频里**（baked=true）或不在（baked=false）。
+  // 用 SetCursorBaked 落地而不是另写一套状态，是为了让"画不画"永远只有一处判据
+  // （§3.7 的硬要求：两个指针与没有指针都算失败）。
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++stats_.fallbacks;
+  }
+  SetCursorBaked(fallback.baked);
+}
+
 void CursorClient::OnCursor(const protocol::Cursor& cursor) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++stats_.rows_received;
