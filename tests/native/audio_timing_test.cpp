@@ -17,6 +17,7 @@ namespace {
 
 using nycdesk::media::AmplitudeToDbfs;
 using nycdesk::media::ApplyGain;
+using nycdesk::media::AudioAgc;
 using nycdesk::media::AudioCumulativeMs;
 using nycdesk::media::AudioFrameDurationMs;
 using nycdesk::media::AudioFramePtsUs;
@@ -145,4 +146,76 @@ TEST(audio_timing_gain_never_clips_silently) {
   CHECK_EQ(AmplitudeToDbfs(0.0), kSilentDbfs);
   CHECK_EQ(AmplitudeToDbfs(-1.0), kSilentDbfs);
   CHECK(AmplitudeToDbfs(1.0) > -0.01);
+}
+
+// 自动增益（COL-230）：把「源就小」抬到接近满刻度，且不许抬过头、不许把响的压小。
+//
+// 现场分解：播放轨确实在媒体流上（volume_control_stream=3），客户端峰值与宿主发出来的
+// 一模一样（-12.0 对 -12.0）——链路没压它，是麦克风本身就低。媒体音量顶格时音量键只能
+// 往小调，用户看到的就是「调不动」。
+TEST(audio_timing_agc_raises_quiet_input_to_target) {
+  AudioAgc agc;
+  // -24 dBFS 峰值的输入（幅度 0.063 满刻度）→ 目标 -3 dBFS，差 21 dB，被 +18 dB 上限截住。
+  std::int16_t quiet[64];
+  for (int index = 0; index < 64; ++index) {
+    quiet[index] = (index % 2 == 0) ? 2064 : -2064;
+  }
+  double applied = 0.0;
+  // 平滑是逐块推进的：跑 20 块（约 0.4 s）让它收敛到上限。
+  for (int block = 0; block < 20; ++block) {
+    for (int index = 0; index < 64; ++index) {
+      quiet[index] = (index % 2 == 0) ? 2064 : -2064;
+    }
+    applied = agc.Process(quiet, 64, 0.0).applied_db;
+  }
+  CHECK(applied > 17.0 && applied <= AudioAgc::kMaxGainDb + 0.01);
+  CHECK(agc.gainDb() > 17.0);
+  // 抬过之后峰值明显上去了（不许"报了增益但样本没变"）。
+  const auto level = MeasurePcm(quiet, 64);
+  CHECK(level.peak_dbfs > -8.0);
+}
+
+TEST(audio_timing_agc_never_turns_loud_input_down_and_respects_manual_offset) {
+  AudioAgc agc;
+  // 已经是 -1 dBFS：自动增益必须回 0（只抬不放），手动值原样叠加。
+  std::int16_t loud[64];
+  for (int block = 0; block < 10; ++block) {
+    for (int index = 0; index < 64; ++index) {
+      loud[index] = (index % 2 == 0) ? 29200 : -29200;
+    }
+    (void)agc.Process(loud, 64, 0.0);
+  }
+  CHECK(agc.gainDb() < 0.5);
+  // 手动 -6 dB 在自动增益之上照样生效（内容仍然够响，自动那一份是 0）。
+  std::int16_t pcm[64];
+  for (int index = 0; index < 64; ++index) {
+    pcm[index] = (index % 2 == 0) ? 29200 : -29200;
+  }
+  const auto manual = agc.Process(pcm, 64, -6.0);
+  CHECK(manual.applied_db < -5.0 && manual.applied_db > -7.0);
+}
+
+TEST(audio_timing_agc_leaves_silence_alone) {
+  // 全静音不许被放大成底噪轰鸣：目标增益在这里必须是 0，不是 +18。
+  AudioAgc agc;
+  std::int16_t silence[64] = {0};
+  for (int block = 0; block < 50; ++block) {
+    const auto result = agc.Process(silence, 64, 0.0);
+    CHECK(result.limited_blocks == 0);
+  }
+  CHECK(agc.gainDb() < 0.01);
+}
+
+TEST(audio_timing_agc_reset_forgets_previous_envelope) {
+  AudioAgc agc;
+  std::int16_t quiet[32];
+  for (int index = 0; index < 32; ++index) {
+    quiet[index] = (index % 2 == 0) ? 1000 : -1000;
+  }
+  for (int block = 0; block < 10; ++block) {
+    (void)agc.Process(quiet, 32, 0.0);
+  }
+  CHECK(agc.gainDb() > 1.0);
+  agc.Reset();
+  CHECK(agc.gainDb() == 0.0);
 }

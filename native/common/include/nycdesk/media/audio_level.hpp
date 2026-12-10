@@ -139,6 +139,91 @@ inline GainResult ApplyGain(std::int16_t* data, std::size_t samples, double requ
   return result;
 }
 
+/**
+ * 自动增益（COL-230「音量偏小」的根因处置）。
+ *
+ * 用户的那句话「音量偏小，无法调整」在实测里的分解是：主控端的播放轨确实在媒体流上
+ * （`volume_control_stream=3`）、解码后的峰值与宿主发出来的**一模一样**（-12.0 dBFS 对
+ * -12.0 dBFS），也就是说链路上没有任何一级在压低它 —— 声音小是因为**麦克风送进来的
+ * 电平本来就低**（笔记本内置麦常见 -35…-45 dBFS RMS），而媒体音量早就顶格，音量键只能
+ * 往小调，用户看到的自然是「调不动」。
+ *
+ * 修法不能是"把播放音量乘个系数"（那同样会被顶格卡死），必须在**采集侧**把内容抬到
+ * 接近满刻度：这样媒体音量放到中段就已经很响，音量键两个方向都有余量。
+ *
+ * 目标与边界：
+ *   * 目标峰值 [kTargetPeakDbfs]（-3 dBFS）：留 3 dB 给爆破音与限幅器的四舍五入；
+ *   * 最多抬 [kMaxGainDb]（+18 dB）：再高就是把底噪当内容放大（安静房间里会听到"嘶"）；
+ *   * 只抬不放：内容本来就够响时增益回 0，不把本来就大的声音压小（那会让人觉得"忽大忽小"）；
+ *   * 增益按块平滑：攻击快（跟得上突然变小的声音）、释放慢（不在句子间隙里泵动）。
+ *
+ * 与 [ApplyGain] 的关系：本类给出的 applied_db 仍走 ApplyGain 的限幅，所以"抬过头会削顶"
+ * 这条永远不会发生 —— 抬不够时如实报 applied_db 与 limited_blocks。
+ */
+class AudioAgc {
+ public:
+  /** 目标峰值电平。 */
+  static constexpr double kTargetPeakDbfs = -3.0;
+  /** 最多抬多少 dB。+18 dB 已能把 -21 dBFS 的输入顶到目标。 */
+  static constexpr double kMaxGainDb = 18.0;
+
+  /** 攻击/释放系数（每块一步）：0.35 ≈ 3 块（60 ms）跟上，0.03 ≈ 1.5 s 回落。 */
+  static constexpr double kAttack = 0.35;
+  static constexpr double kRelease = 0.03;
+
+  /**
+   * 处理一块 PCM：算出这一块该加的增益并施加，返回**实际**施加值。
+   *
+   * @param manual_db 用户的 `--audio-gain-db`（手动偏移，默认 0）。手动值直接叠加在自动增益上，
+   *                  于是"自动抬到目标"与"用户还要再响一点"是两件可以同时成立的事。
+   */
+  GainResult Process(std::int16_t* data, std::size_t samples, double manual_db) noexcept {
+    GainResult result;
+    if (data == nullptr || samples == 0) {
+      result.applied_db = manual_db;
+      return result;
+    }
+    const PcmLevel level = MeasurePcm(data, samples);
+    double desired_db = 0.0;
+    if (level.peak_dbfs > kSilentDbfs + 1.0) {
+      desired_db = kTargetPeakDbfs - level.peak_dbfs;
+      if (desired_db < 0.0) {
+        desired_db = 0.0;  // 已经够响：只抬不放
+      }
+      if (desired_db > kMaxGainDb) {
+        desired_db = kMaxGainDb;
+      }
+    }
+    if (!have_gain_) {
+      gain_db_ = desired_db;
+      have_gain_ = true;
+    } else if (desired_db > gain_db_) {
+      gain_db_ += (desired_db - gain_db_) * kAttack;
+    } else {
+      gain_db_ += (desired_db - gain_db_) * kRelease;
+    }
+    const double applied_request = gain_db_ + manual_db;
+    result = ApplyGain(data, samples, applied_request);
+    if (result.applied_db > applied_request - 0.01) {
+      result.applied_db = applied_request;  // ApplyGain 报的是它自己算的，这里以平滑后的值为准
+    }
+    return result;
+  }
+
+  /** 当前自动增益（dB，不含手动偏移）。诊断用。 */
+  double gainDb() const noexcept { return have_gain_ ? gain_db_ : 0.0; }
+
+  /** 起流/重开设备时复位：上一段的包络不该带到下一段。 */
+  void Reset() noexcept {
+    gain_db_ = 0.0;
+    have_gain_ = false;
+  }
+
+ private:
+  double gain_db_{0.0};
+  bool have_gain_{false};
+};
+
 }  // namespace media
 }  // namespace nycdesk
 
