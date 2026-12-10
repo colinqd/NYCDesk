@@ -400,6 +400,8 @@ set(NYCDESK_TEST_SUITES
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。
     candidate_race
     port_map
+    # 中继等配对的预算（schema_rev 28 / COL-248）：用例名前缀即过滤词。
+    relay_pair_budget
   )
 if(WIN32)
   list(APPEND NYCDESK_TEST_SUITES host_parent_gone)

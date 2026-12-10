@@ -928,8 +928,9 @@ class _PairingPageState extends State<PairingPage> {
           ],          const SizedBox(height: 8),
           if (_controller.busy)
             const LinearProgressIndicator(key: Key('pairingProgress')),
-          if (_controller.errorWire != null ||
-              _controller.failureKind == PairingFailureKind.timeout)
+          if (_controller.failureKind != PairingFailureKind.none ||
+              _controller.errorWire != null ||
+              _controller.failureReasons.isNotEmpty)
             _buildErrorBox(theme),
           const SizedBox(height: 16),
           Wrap(
@@ -949,7 +950,7 @@ class _PairingPageState extends State<PairingPage> {
                       _controller.busy ? null : () => _switchMode(plan.alt!.mode),
                   child: Text(plan.alt!.label),
                 ),
-              if (_controller.busy)
+              if (_controller.busy || _controller.retrying)
                 OutlinedButton(
                   key: const Key('pairingCancelButton'),
                   onPressed: _controller.cancel,
@@ -1164,9 +1165,40 @@ class _PairingPageState extends State<PairingPage> {
     });
   }
 
+  /// 失败框：**逐条**列出每条已终结路径的原因，并在后台重试时写明「重试中（第 n 次）」。
+  ///
+  /// 为什么不是一句"连接失败"（COL-248）：用户要的是"哪条路为什么不行"——"端口被拒"
+  /// 要查防火墙、"对端未到"要等人到、"票过期"要重发授权，三件事的下一步动作完全不同。
   Widget _buildErrorBox(ThemeData theme) {
-    final bool timeout = _controller.failureKind == PairingFailureKind.timeout;
     final String? wire = _controller.errorWire;
+    final List<String> reasons = _controller.failureReasons;
+    final TextStyle style = TextStyle(color: theme.colorScheme.onErrorContainer);
+    final List<String> lines = <String>['连不上${_targetLabel()}'];
+    if (reasons.isEmpty) {
+      lines.add(_controller.failureKind == PairingFailureKind.timeout
+          ? kPairingTimeoutMessage
+          // 原生层给的具体原因优先：ABI 的错误码只有十来个，而信令这一跳的失败态有五种
+          // 以上（码不对/服务器没了/被控端下线/限流/超时），折叠成一句等于什么都没说。
+          : _controller.errorDetail ??
+              (wire == null ? kPairingTimeoutMessage : pairingErrorMessage(wire)));
+    } else {
+      for (final String reason in reasons) {
+        lines.add('· $reason');
+      }
+    }
+    // 身份被拒时的"两处来源不同源"提示必须**无论**成功与否都在：它是排查方向，
+    // 而不是某一条腿的细节（旧实现把它挂在单句文案后面，逐条列出之后就丢了）。
+    if (wire != null) {
+      final String hint = _identityMismatchHint(wire).trim();
+      if (hint.isNotEmpty) {
+        lines.add(hint);
+      }
+    }
+    if (_controller.retrying) {
+      // 重试是**后台**的事：它不该把界面拉回"连接中"（那会盖掉上面这几条原因），
+      // 也不该让用户以为要自己再点一次。
+      lines.add('重试中（第 ${_controller.retryAttempt} 次）');
+    }
     return Container(
       key: const Key('pairingErrorText'),
       margin: const EdgeInsets.only(top: 8),
@@ -1175,15 +1207,24 @@ class _PairingPageState extends State<PairingPage> {
         color: theme.colorScheme.errorContainer,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Text(
-        timeout
-            ? kPairingTimeoutMessage
-            // 原生层给的具体原因优先：ABI 的错误码只有十来个，而信令这一跳的失败态有五种
-            // 以上（码不对/服务器没了/被控端下线/限流/超时），折叠成一句等于什么都没说。
-            : '${_controller.errorDetail ?? pairingErrorMessage(wire!)}${_identityMismatchHint(wire!)}',
-        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+      // 逐条一行一个 Text：失败原因是一张表，不是一句话（也不靠换行符排版）。
+      child: Column(
+        key: const Key('pairingErrorLines'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (final String line in lines) Text(line, style: style),
+        ],
       ),
     );
+  }
+
+  /// 失败框第一行的"对象"：信令模式下是配对码@服务器，直连模式是地址:端口。
+  String _targetLabel() {
+    final SignalingPairingRequest? signaling = _controller.lastSignaling;
+    if (signaling != null) {
+      return ' ${signaling.code}@${signaling.serverHost}:${signaling.serverPort}';
+    }
+    return ' ${_controller.host}:${_controller.port}';
   }
 
   /// 证书/pin 被拒时，若地址与身份来自不同层级，必须明说病根。

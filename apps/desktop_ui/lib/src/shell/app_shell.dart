@@ -286,6 +286,7 @@ class _AppShellState extends State<AppShell> {
       controlledPort: widget.controlled.port,
       controlledFailure: widget.controlled.failureMessage,
       endedNote: _endedNote,
+      retryAttempt: _pairing.retryAttempt,
       now: DateTime.now(),
     );
     return Scaffold(
