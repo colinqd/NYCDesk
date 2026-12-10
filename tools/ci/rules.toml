@@ -209,7 +209,14 @@ manifest = "protocol/gen/manifest.json"
 #   它只以视频像素存在，而视频在弱网上掉到 3 fps。三条都是新增消息，既有 wire 字段一个
 #   没动；老被控端不发、老主控端收到回 VERSION_UNSUPPORTED 且会话继续。
 #   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 26
+# 27（光标通道运行期回退，COL-228）：新增第四条会话消息 cursor_fallback(45)，带
+#   baked / reason / last_seq / timestamp_us。理由是 rev 26 只解决了"指针在视频像素里"，
+#   没解决"光标通道自己断了"：客户端在没收到 cursor_baked=false 时一个像素都不画，断流
+#   的表现就是"本地光标消失、画面里也没有指针"，一直持续到会话结束。这条消息让被控端
+#   在 3 秒没有新光标上线时如实说"我切回烘焙了 / 没切回来"，主控端据此决定画不画本地
+#   光标。仍是新增消息，既有 wire 字段一个没动；老主控端收到回 VERSION_UNSUPPORTED，
+#   会话继续。上限**随 schema 走**，不是质量线：dup / ratio / metrics 本轮一个都没动。
+schema_rev_max = 27
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

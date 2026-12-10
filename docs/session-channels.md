@@ -178,7 +178,7 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
   再切帧；客户端在 `display_id` 与当前帧不一致时不画光标。
   判据：双屏 1.5 倍缩放并排，跨屏拖动时指针不出现「穿屏瞬间跳到屏角」。
 
-### 3.7 形状版本缓存与降级（**[已实现]**：缓存与协商期降级；运行期回退 **[未实现]**）
+### 3.7 形状版本缓存与降级（**[已实现]**：缓存、协商期降级、运行期回退）
 
 * **缓存**（已实现）：客户端按 `shape_id` 缓存形状位图，容量 32 个，LRU 淘汰；被淘汰后再次
   遇到同一个 `shape_id` 时发 `session.cursor_shape_request` 拉回来（否则用户会看到一个空光标）。
@@ -193,21 +193,34 @@ send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verif
      被控端只有在 `SetCursorBaking(false)` **返回 Ok** 之后才启用通道；WGC 拿不到
      `IGraphicsCaptureSession2` 时该调用返回 `NotSupported`，通道不启用、`cursor_baked`
      保持 `true` —— 这条路径 `docs/session-channels.md` 的验收里必须能复现。
-  2. **运行期回退（未实现，等你拍板）**：原设计要求「形状 1 秒没到 / 3 秒没光标消息 →
-     被控端切回烘焙 + 发一条 `session.cursor_fallback{baked, reason}`」。这条需要**第四条**
-     消息，而本批的硬约束是只加三条；今天的行为是：客户端在没有 `cursor_baked=false`
-     的情况下一个像素都不画（`CursorClient::View::enabled`、`CursorSnapshot.drawable`），
-     所以断流的表现是「本地光标消失、画面里也没有指针」，持续到会话结束。
-     要么下一批补 `session.cursor_fallback`（schema_rev 27），要么把「3 秒无消息」做成
-     客户端本地判据（不需要新消息，但两端不过问被控端状态）。**不要留着一条永远绿不了的
-     验收**：本节的第 2 条在做出选择之前算「未实现」，第 5 节的 7–10 条同此口径。
+  2. **运行期回退（已实现，schema_rev 27 / COL-228）**：被控端在通道启用后**3 秒没有新的
+     `session.cursor` 上线**（或这一轮出现过发送失败）就切回烘焙，并发一条
+     `session.cursor_fallback{baked, reason, last_seq, timestamp_us}`（原因：`IdleTimeout` /
+     `ShapeTimeout` / `ChannelClosed` / `BackendRejected` / `SendFailed`）。主控端收到后按
+     `baked` 决定画不画本地光标，并把 `< = last_seq` 的迟到光标一律当旧值丢掉。
+     * 为什么被控端要发 **1 Hz 心跳**：静止桌面本来就不产生新状态，没有心跳时「静止」与
+       「断了」在客户端和日志里完全一样，3 秒判据会每秒来回抖一次。心跳只有一条
+       `session.cursor`（约 60 B/s），换来的是「空窗」这件事本身有意义。
+     * 为什么 `baked` 必须由被控端说：只有它知道烘焙有没有真的切回来（WGC 拿不到
+       `IGraphicsCaptureSession2` 时切不回来）。**没有采集后端**（激励图 / 纯回显）时它
+       如实报 `baked=false`，主控端继续画本地光标 —— 报 `true` 的后果是「回退之后一个指针
+       都没有」，比回退本身更糟。
+     * 恢复：回退把通道置回未激活，主控端 1 秒后重新发 `cursor_shape_request{shape_id:0}`
+       （协商信号）就能再激活，**一次回退不许把通道锁死**。
+     * 实测（模拟机，挂起宿主 4.5 秒制造真空窗）：宿主 `cursor_fallback reason=IdleTimeout
+       baked=0 last_seq=61 sent=1` → `cursor_channel active=1`；App `cursor_fallback
+       reason=IdleTimeout baked=0 last_seq=61 enabled=1`，1 秒后 `cursor_rx` 从 `seq=62`
+       继续（`rows/s=1.0`），单指针继续跟手。原文见 `reports/COL-228.md`。
   3. **互斥（已实现）**：`cursor_baked` 与光标通道互斥 —— 被控端把 `cursor_baked=false`
      写进回发的 `session.start`，客户端在收到它之前（`CursorClient::SetCursorBaked` 初值
      `true`）一个像素都不画；Android 侧同一判据在 `SessionClient` 的 START 处理里。
-  4. **单向（已实现，因为是第 2 条未实现才成立）**：本次会话内不会来回切 —— 从来不切。
+  4. **可来回切（已实现）**：回退之后可以被重新协商激活（见第 2 条的「恢复」），
+     但两个方向都只有一个指针 —— 切换只改「指针由谁画」，不改「有几个指针」。
 
 判据（第 5 节 7–10 条）：`cursor_baked=0` 时屏上只有一个指针、且它是**本地合成**的那个；
-WGC 配成 `cursor_baked=1` 时本地一个像素都不画。拔线回退那一条按上面的口径记「未实现」。
+WGC 配成 `cursor_baked=1` 时本地一个像素都不画；断流 3 秒后必须看到一条
+`cursor_fallback`，并且屏上**仍然只有一个**指针（回退后 `baked=false` 时是本地合成那颗，
+`baked=true` 时是视频里那颗）。
 
 ## 4. 与视频画质的四条优化的关系
 
@@ -264,4 +277,4 @@ WGC 配成 `cursor_baked=1` 时本地一个像素都不画。拔线回退那一�
 | 7（时间戳对齐） | 单测 | `CursorClient::OnFramePresented` 的对齐用例（pts 落后一帧时不画） |
 | 8（几何版本） | 单测 | 几何变化才 +1；客户端丢弃版本不一致的坐标 |
 | 9（热点与 DPI） | 单测 | 热点参与换算的用例（`hotspot * scale`） |
-| 10（运行期回退） | **未实现** | 需要第四条消息 `session.cursor_fallback`，见 §3.7 第 2 条 |
+| 10（运行期回退） | 是（模拟机实测） | 挂起宿主 4.5 秒：宿主 `cursor_fallback reason=IdleTimeout baked=0 last_seq=69 sent=1`、App 同名一行 + `enabled=1`，随后 `cursor_channel active=1` 恢复、单指针继续跟手（`reports/COL-228.md`） |
