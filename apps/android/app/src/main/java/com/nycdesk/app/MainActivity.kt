@@ -6988,7 +6988,9 @@ class MainActivity : Activity() {
                         when {
                             // 码相关失败单独给口径：随机码一次性、自设码长期有效。
                             // 混进「连接失败：<原始异常>」里，用户只会看到一串码。
-                            detail.contains("PAIR_CODE") -> {
+                            // RATE_LIMITED 也走这里（2026-12-10，COL-242）：它的文案带「配对码」，
+                            // 以前被当成码错，实际只是「等十几秒再试」。
+                            detail.contains("PAIR_CODE") || detail.contains("RATE_LIMITED") -> {
                                 val notice = SessionDropNotice.forConnectFailure(detail)
                                 "${notice.title}：${notice.guidance}"
                             }
