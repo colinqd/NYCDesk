@@ -5,6 +5,38 @@
 
 每次交付必须同时满足三件：`VERSION`/`versionCode` 已升、本文件有该版本的实质条目、`v<版本>` 注解 tag 已打。
 
+## [0.5.5] — 2026-12-10
+
+### 交付要点
+- 光标通道兜底：3 秒收不到光标消息（或通道被拒）自动回退到本地烘焙，两端各发一条 `session.cursor_fallback`（schema_rev 27）；原因码只保留 `IdleTimeout` / `SendFailed`
+- 零警告 lint 门禁：Kotlin detekt + ktlint、Python ruff 接进 CI，存量冻结成棘轮（detekt baseline 283 条、ktlint 豁免 42 行），新增告警直接判红
+- 本机构建无源码回归：Android 1393 / 0 失败 / 3 跳过、Flutter 809 / 2 跳过、门禁 10/10（COL-228 批实测）
+
+### 新功能
+- feat(protocol): schema_rev 27 —— 新增 session.cursor_fallback(45) (5e3a65d)
+- feat(cursor): 运行期回退 —— 3 秒空窗/通道被拒就切回烘焙并发 cursor_fallback (1530231)
+- feat(android): 接住 cursor_fallback —— 抬水位、按 baked 决定画不画本地光标、1 秒重协商 (01bd960)
+
+### 重构
+- refactor(cursor): 原因码砍到两个 —— 没有生产者的枚举值就是永远走不到的分支 (d720d61)
+- refactor(android): 平台层 LOC 压回 15087 —— 删 4 个零引用常量 + 把 BGRA 换算搬进共享层 (a0e513b)
+
+### 文档
+- docs(cursor): 运行期回退从「未实现」改成「已实现」，STATUS 数字跟到 schema_rev 27 (36757ac)
+- docs(cursor): rebase 到 9753e788 后的口径 —— 行数账、原因码两个、验收数字全部换成本轮实测 (3f5a434)
+
+### 合并批次
+- merge: COL-238 CHANGELOG + tag 发布面 (d10cc51)
+- merge: COL-237 Kotlin/Python 零警告 lint 门禁（baseline 283） (f37cf9a)
+- merge: COL-228 光标兜底 session.cursor_fallback（schema_rev 27） (a76571b)
+
+### 发布
+- chore(release): 版本 0.5.4 -> 0.5.5（versionCode 505） (a5daea2)
+
+### 其他
+- chore(lint): Kotlin detekt/ktlint + Python ruff 零新增门禁（COL-237） (74a54e8)
+- chore(lint): detekt 禁用理由按实测改写（协程 0 处，去掉跨语言口径断言） (e10fa9e)
+
 ## [0.5.4] — 2026-12-10
 
 ### 交付要点
