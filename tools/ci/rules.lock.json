@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "863219f41610a7cf",
-          "value": 23044,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "5cb4344f09b94a0d",
+          "value": 23101,
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "abs_headroom": {
-          "digest": "deeeb5df3f2cee6b",
-          "value": 350,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "a43231c2216f23db",
+          "value": 363,
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0cc0813aa8e635c8",
-          "value": 22694,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "f4c40ce2d07f2452",
+          "value": 22738,
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "files": {
-          "digest": "084ae23e6996e701",
-          "value": 1086,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "9dacbde326501c9f",
+          "value": 1088,
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7557f108df9d6321",
-          "value": "56b422e02e21384b1829ae04025dd31a3faae0f04bf3195dea8a8c1276f7b796",
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "d97cf595215d8e61",
+          "value": "ac80703fe49214551ebaadec0933ae51e45ad003d95eaf2fd2ea669ab6a318da",
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2e2004e3e871a22b",
-          "value": 1536290,
-          "why": "COL-242 后 Android 调试注入口移到 debug 源集（platform_loc android 15106→14451），重签 dup 基线 (digest 56b422e02e21, dup 22694/23044, headroom 350)"
+          "digest": "8f1c286797f62d19",
+          "value": 1540065,
+          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

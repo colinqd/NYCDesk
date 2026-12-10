@@ -68,7 +68,19 @@ Android 的直连入口是 `MainActivity.connectDirect()`，它只调用 `Direct
 - 两条都不通：`Unreachable`，把每条腿的原因都写出来（`ConnectProgress.allLegsFailed`）。
 
 UDP 打洞（`PunchExchange` / `StunProbe` / `PathRace`）是有候选时才尝试的一条腿；打洞失败
-回到 TCP 直连或中继。实际走哪条路只在 `ConnectProgress.connectedLine` 里写**真的量到的**
+回到 TCP 直连或中继。
+
+打洞这条腿有两道**硬预算**（COL-243，2026-12-10 真机）：
+
+- **整段 8 秒**（`SessionChannel.PUNCH_BUDGET_MS`）：STUN 候选链 + 端点交换 + 探测 + 首片串起来
+  没有上限，任何一段卡住都让界面永远停在「正在尝试打洞」。到点判这条腿没成，改拨中继，界面换成
+  「打洞没成 → 正在通过中继连接 …」（`ConnectProgress.relayAfterPunch`）。
+- **洞通了之后 5 秒**（`PUNCH_HANDOFF_MS`）：探测一来一往不等于这条流能用。现场打洞宣布成功后，
+  同一条通道上的会话 TLS 整整 10 秒一条记录都收不到。收不到对端的首片就改拨中继。
+
+判定「打通」的口径是**同一个地址**上的两向证据（该地址发过探测给我们、我们打给它的探测被它 ack
+过至少 2 条，`kAcksForPunched`）—— 两个全局布尔会把「探测来自 A、ack 来自 B」拼成一次成功，
+而交给可靠流的地址是 A，那段字节从此全发进一个从没回过我们的地址。实际走哪条路只在 `ConnectProgress.connectedLine` 里写**真的量到的**
 那一条（打洞 / 中继 / 直连），直连没有会话层 RTT 时就写「rtt 未测量」。
 
 ## 3. 连接过程的每一级
