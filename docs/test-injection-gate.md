@@ -53,11 +53,11 @@ grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests tool
 | 位置 | 删掉的 | 为什么 |
 |---|---|---|
 | `native/client/main.cpp` | `--input-selftest`、`--input-echo-wait`、`SendSelftest`（含固定的 `A`/左方向/小键盘回车载荷）、它的环境闸门与 `exit 3` 映射 | 唯一会打出一个 `a` 的入口；加闸门留着的坏路径仍然是坏路径 |
-| `tools/test/smoke-input-e2e.ps1` | 整个脚本 | 只服务 `--input-selftest`；而且自 2026-11-30 起本来就跑不动（没设 `NYCDESK_ALLOW_INJECT` → 客户端 `exit 2`） |
-| `tools/test/smoke-relay-e2e.sh` | 整个脚本 | 同上（中继路径下的同一套自检断言） |
-| `tools/lan-test/a4-cross-runner.ps1` | 整个脚本 | 同上（跨机方向） |
+| `smoke-input-e2e.ps1` | 整个脚本 | 只服务 `--input-selftest`；而且自 2026-11-30 起本来就跑不动（没设 `NYCDESK_ALLOW_INJECT` → 客户端 `exit 2`） |
+| `smoke-relay-e2e.sh` | 整个脚本 | 同上（中继路径下的同一套自检断言） |
+| `a4-cross-runner.ps1` | 整个脚本 | 同上（跨机方向） |
 | `tools/test/matrix/run_matrix.ps1` | 输入段（第 3 段）与它的证据文件命名 | 它调的就是上面那个脚本。矩阵现在**不再声明**覆盖输入通道 |
-| `docs/input-selftest.md` | 整个文件 | 描述的是一个已不存在的开关 |
+| `input-selftest.md` | 整个文件 | 描述的是一个已不存在的开关 |
 
 留下的输入通道验收，只有三处是**不会注入**的：native 单测（假后端，零 OS 调用）、
 `--input-script` / `--text-script` 对 `host --echo-input --echo-only` 的手动回放（回声宿主没有注入后端），

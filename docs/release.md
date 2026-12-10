@@ -23,7 +23,7 @@
 
 ## 1. 版本号
 
-- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.3`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
+- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.5`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
 - 打包脚本另有 `-Version` 参数，`packaging/windows/build-portable.ps1` 的默认值仍是 `0.1.0-w5`（陈旧）。
   出包时**必须显式传** `-Version "$(cat VERSION)"`：不传的话，包内 `VERSION` 与 SBOM 的版本会和仓库不一致，
   包上写的版本与 CHANGELOG/tag 对不上，这一版就没有可信的「这版修了什么」。
@@ -42,6 +42,10 @@
 - 从 GitHub Releases 取 `git-cliff-2.14.2-x86_64-pc-windows-msvc.zip`，解压后把 `git-cliff.exe` 放进 PATH
   （本机下载实测 sha256 `6ece2112b3f4af462190ecbea4aeb1315fff6af415629b597f84319073c31131`）；
 - 不装也行：`GIT_CLIFF=<可执行文件路径> bash tools/release/changelog.sh`。
+- **本机现实（2026-12-10）**：这台机器 PATH 里没有 `git-cliff`，且到 `github.com` 的 HTTPS 不通，
+  上面的 zip 下载不了。要出 CHANGELOG 只能用已有的可执行文件显式指定：
+  `GIT_CLIFF=/path/to/git-cliff.exe bash tools/release/changelog.sh <版本>`。
+  没有可执行文件时脚本会以退出码 2 报「找不到 git-cliff」，不会静默生成空 CHANGELOG。
 
 ### 2.2 生成与校验
 
@@ -95,8 +99,9 @@ bash tools/release/changelog.sh --check
 | `v0.5.0` | `73b2bb62` merge: NYCD-191 收尾（…版本 0.5.0/500） | 主干上第一个携带 `VERSION=0.5.0` 的合并提交 |
 | `v0.5.1` | `ef0108bc` merge: NYCD-197 版本 0.5.1 / 501 | 同上，0.5.1 |
 | `v0.5.2` | `d892bc72` merge: 版本 0.5.2 / 502 | 同上，0.5.2 |
-| `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 同上，0.5.3 |
-| `v0.5.4` | `9753e788` chore(release): 版本 0.5.3 -> 0.5.4（versionCode 504） | 同上，0.5.4（COL-230 批交付版本） |
+| `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 同上，0.5.3（历史 tag） |
+| `v0.5.4` | `9753e788` chore(release): 版本 0.5.3 -> 0.5.4（versionCode 504） | 同上，0.5.4（COL-230 批交付版本，历史 tag） |
+| `v0.5.5` | `a5daea2c` chore(release): 版本 0.5.4 -> 0.5.5（versionCode 505） | 同上，0.5.5 |
 
 tag 打在 `chore(release)` 那个提交上，而不是打在写 CHANGELOG 的提交上：CHANGELOG 的提交是
 「描述这次交付」，不是「这次交付的代码」；它若进了区间，下次重生成时这一版条目里就会多出一条

@@ -70,4 +70,4 @@
 - 真窗口/真通知（MSVC）：`native/win_media/tests/session_control_test.cpp`；
 - 客户端：`apps/android/app/src/test/java/com/nycdesk/app/protocol/RemoteControlAckTest.kt`、
   `.../session/RemoteControlStateTest.kt`；
-- 真机手工验收步骤与证据口径见报告 `reports/NYCD-60.md`（Captain 的 drive）。
+- 真机手工验收步骤与证据口径见报告 `NYCD-60`（Captain drive 里的报告）。

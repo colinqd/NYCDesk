@@ -202,7 +202,7 @@ revoked_from: { "<key_id>": <manifest version> }
    | Windows 原生（C++/CNG） | `BCryptVerifySignature` + `BCRYPT_ECDSA_P256_ALGORITHM` | 系统 |
    | Linux 原生 / mbedTLS（W3.6） | `mbedtls_ecdsa_verify` | 现有依赖 |
    | Dart（Flutter） | 标准库没有 ECDSA/Ed25519 任一实现 | **走 FFI 到原生，见 §5 末**
-2. **与现有代码同一族**。仓库现有全部非对称材料都是 P-256：`internal/secure/devcert/devcert.go:101`
+2. **与现有代码同一族**。仓库现有全部非对称材料都是 P-256：`server/signaling/internal/secure/devcert/devcert.go:120`
    （CA 与叶子都用 `elliptic.P256()`）、`internal/identity` 的 91 字节 SPKI。再引入一族曲线，
    等于给「证书链、pin、manifest」三件事各配一套参数与测试。
 3. **签名格式三端原生**：DER `ECDSA-Sig-Value` 是 JCA / CNG / mbedTLS / Go 的共同输出格式；
@@ -497,7 +497,7 @@ python tools/ci/runall.py                        # 全部门禁一起跑（本�
 `runall.py` 7/7、`--selftest` 36/36，**不要拿它当今天**。变异测试（往
 `server/signaling/internal/manifesttrust/keys.go` 塞一条 64 hex 的"兜底 pin"）实测
 `FAIL trustpin files=235 violations=1 … keys.go:11`，`git checkout` 后回到 `PASS`；
-两次输出都记在 `reports/NYCD-41.md`（工作区那份），并写进了本线程的报告。
+两次输出都记在 `NYCD-41`（Captain drive 里的报告），并写进了本线程的报告。
 
 本门禁只拦"把可信身份写进源码"，**不判断**运维下发的 manifest 内容是否可信（那是三端验签判定的事），
 也不拦文档示例里的 pin 字符串——文档不是可执行路径。
