@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """CI 门禁编排：一条命令按固定顺序跑完全部门禁。
 
+本文件是**本地镜像**（local mirror of ci steps），不是放行依据：
+远端 CI（`.github/workflows/ci.yml`，步骤清单 `tools/ci/steps.json`）才是唯一门禁执行者；
+本地入口 `bash tools/ci/ci_local.sh` 跑的是与远端逐字相同的命令。
+这里保留一条命令是为了让「CI 红」能在本机用同一条命令复现，而不是靠人记步骤。
+
 门禁清单与顺序的唯一真源是本文件的 `GATES`：当前有几道、都是哪些，跑 `--help` 看，
 不在这里抄数字（抄一份就漂一份）。
 
 正常模式：每道门禁一行 PASS，任一 FAIL -> exit 1。
+`--gate-lines`：每道门禁打一行 `GATE <名字>=PASS|FAIL detail=…`，末尾一行 `GATES <通过>/<总数>`，
+供 CI 日志与 `tools/ci/ci_step.py` 一眼定位（默认输出格式不变，兼容既有脚本）。
 自测模式（--selftest）：对 EXPECTED_FIXTURES 里的每个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
     python tools/ci/runall.py                     # 全部门禁（人读，每道一行 PASS/FAIL）
+    python tools/ci/runall.py --gate-lines        # 同上，GATE 行（CI 用）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
     python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选清单见 --help）
     python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
@@ -267,7 +275,7 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
     return "(unknown gate)"
 
 
-def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
+def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool = False) -> int:
     """跑全部门禁，返回退出码。"""
     selected = [(name, script) for name, script in GATES if not only or name in only]
     if not selected:
@@ -287,18 +295,13 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
     results: list[dict] = []
     payloads: dict[str, dict | None] = {}
     failed = False
+    passed = 0
     for name, script in selected:
         code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
         payloads[name] = payload
         ok = code == 0 and payload is not None and payload.get("status") == "pass"
         failed = failed or not ok
-    payloads: dict[str, dict | None] = {}
-    failed = False
-    for name, script in selected:
-        code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
-        payloads[name] = payload
-        ok = code == 0 and payload is not None and payload.get("status") == "pass"
-        failed = failed or not ok
+        passed += 1 if ok else 0
         results.append(
             {
                 "gate": name,
@@ -309,10 +312,16 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
             }
         )
         if not as_json:
-            print(f"{'PASS' if ok else 'FAIL'} {name} {_summarise(name, payload, stdout)}")
+            if gate_lines:
+                print(f"GATE {name}={'PASS' if ok else 'FAIL'} detail={_summarise(name, payload, stdout)}")
+            else:
+                print(f"{'PASS' if ok else 'FAIL'} {name} {_summarise(name, payload, stdout)}")
             if not ok:
                 for line in stderr.strip().splitlines()[:6]:
                     print(f"     {line}")
+
+    if gate_lines and not as_json:
+        print(f"GATES {passed}/{len(selected)} {'PASS' if not failed else 'FAIL'}")
 
     if as_json:
         dup_payload = payloads.get("dup") or {}
@@ -426,13 +435,18 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）",
     )
+    parser.add_argument(
+        "--gate-lines",
+        action="store_true",
+        help="每道门禁打一行 GATE <名字>=PASS|FAIL detail=…（CI 日志用；默认输出格式不变）",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
     only = [item.strip() for item in args.only.split(",") if item.strip()]
     if args.selftest:
         return run_selftest(root, args.json)
-    return run_all(root, only, args.json)
+    return run_all(root, only, args.json, args.gate_lines)
 
 
 if __name__ == "__main__":
