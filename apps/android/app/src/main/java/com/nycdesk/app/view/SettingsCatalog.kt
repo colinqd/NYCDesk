@@ -108,7 +108,7 @@ object SettingsCatalog {
         ),
         Item(
             GENERAL_ORIENTATION, "屏幕方向",
-            "自动 / 锁定，跨启动记住",
+            "自动 / 锁定，每次启动回到竖屏",
             Group.GENERAL, LOOK,
         ),
         Item(

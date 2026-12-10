@@ -474,8 +474,12 @@ class MainActivity : Activity() {
     private val remoteKeys = RemoteKeyLatch()
     private var diagInfoBlock: LinearLayout? = null
 
-    /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；抽屉里那一行直接显示当前规则。
+    /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。只在本次会话里有效，不跨启动；
+    /// 抽屉里那一行直接显示当前规则。启动一律竖屏见 [snapLaunchToPortrait]。
     private var orientationState: OrientationState = OrientationState()
+
+    /// 冷启动那一下的竖屏请求还没被 [releaseLaunchSnap] 撤销（只在这个窗口里压过传感器）。
+    private var launchSnapPending = false
 
     /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在「更多」抽屉的最后一行。
     private var wheelSensitivity: Float = TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY
@@ -940,9 +944,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 方向偏好要在 buildRoot 之前读：按钮一建出来就得是上次那条规则，
-        // 否则会先闪一下「旋转·自动」再跳成「已锁定横」。
-        orientationState = loadOrientation()
+        // 方向偏好刻意**不**从上次退出时读回：用户在会话里按「旋转」按出来的横屏是临时视图，
+        // 不是要带到下次的偏好（COL-247）。启动那一刻的方向由 snapLaunchToPortrait 保证。
         // 被控端引擎必须在建页之前就位：被控页要显示证书指纹，而指纹是异步读 Keystore 的。
         hostEngine = HostEngine.get(this)
         // 帧源工厂跟着进程级引擎活，所以用 applicationContext：钉住 Activity 会漏一整个界面。
@@ -993,8 +996,9 @@ class MainActivity : Activity() {
         if (autoConnect) showPage(AppShell.Page.CONTROLLER)
         // 首帧之前也要按 16:9 摆好画面（否则会先按 MATCH_PARENT 拉伸一帧再跳）。
         refreshGeometry()
-        // 把读完的方向偏好真正交给系统（自动 = UNSPECIFIED，等于没设过）。
+        // 规则本身从「自动」起步（UNSPECIFIED），再单独把启动这一刻扳成竖屏。
         applyOrientation(orientationState)
+        snapLaunchToPortrait()
         if (autoConnect) attemptConnect(simulated = false)
     }
 
@@ -5274,9 +5278,6 @@ class MainActivity : Activity() {
         /// 上面那条 pin 属于哪个端点（host:port）。换被控端必须换 pin，对账靠它。
         const val KEY_SESSION_PIN_ADDR = "session_pin_addr"
 
-        /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
-        const val KEY_ORIENTATION = "orientation"
-
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
@@ -8288,10 +8289,6 @@ class MainActivity : Activity() {
             ScreenDirection.PORTRAIT
         }
 
-    private fun loadOrientation(): OrientationState = OrientationState.decode(
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_ORIENTATION, null),
-    )
-
     private fun rotateOrientation() = applyOrientation(orientationState.rotate())
 
     private fun toggleOrientationLock() = applyOrientation(orientationState.toggleLock())
@@ -8322,24 +8319,53 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 落定方向偏好：按钮文案、落盘、把期望方向交给系统。
+     * 落定方向偏好：按钮文案 + 把期望方向交给系统。刻意不落盘（COL-247）。
      *
      * 为什么文案要在这里刷：`onConfigurationChanged` 只在**真的转了**的时候来；
      * 用户按了按钮而系统因故没转（例如已经在这一极），按钮也必须立刻反映他按到了什么。
      */
     private fun applyOrientation(state: OrientationState) {
         orientationState = state
+        // 用户自己按出来的规则永远压过启动那一下的竖屏扳正（见 [snapLaunchToPortrait]）。
+        launchSnapPending = false
         refreshOrientationLabels()
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_ORIENTATION, state.encode())
-            .apply()
-        val requested = when (state.requested(currentDirection())) {
-            RequestedOrientation.UNSPECIFIED -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            RequestedOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            RequestedOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-        requestedOrientation = requested
-        Log.i("NYCDESK", "orientation=${state.encode()} requested=$requested")
+        requestedOrientation = activityInfoOrientation(state.requested(currentDirection()))
+        Log.i(
+            "NYCDESK",
+            "orientation choice=" + state.choice + " locked=" + state.locked +
+                " requested=" + requestedOrientation,
+        )
+    }
+
+    /** 冷启动那一刻把上一次留下的横屏扳回竖屏；只扳一次，落地后由 [releaseLaunchSnap] 交回系统。 */
+    private fun snapLaunchToPortrait() {
+        val requested = OrientationState.launchRequest(currentDirection())
+        if (requested == RequestedOrientation.UNSPECIFIED) return
+        launchSnapPending = true
+        requestedOrientation = activityInfoOrientation(requested)
+        Log.i("NYCDESK", "launch_snap=portrait requested=" + requestedOrientation)
+    }
+
+    /**
+     * 撤销启动那一下的竖屏请求，把方向规则交回 [orientationState]（冷启动是「自动」）。
+     *
+     * 为什么不一直接在 onCreate 里请求 PORTRAIT 了事：那就是「一刀锁死」，会话中把手机横过来
+     * 再也不会转 —— 横屏看远程桌面是用户明确要的体验（COL-247）。所以只保住「启动进主界面这一下」。
+     */
+    private fun releaseLaunchSnap(newConfig: Configuration) {
+        if (!launchSnapPending) return
+        if (newConfig.orientation != Configuration.ORIENTATION_PORTRAIT) return
+        launchSnapPending = false
+        requestedOrientation =
+            activityInfoOrientation(orientationState.requested(ScreenDirection.PORTRAIT))
+        Log.i("NYCDESK", "launch_snap_released requested=" + requestedOrientation)
+    }
+
+    /** 期望方向 → `ActivityInfo` 常量。放这一层是因为 [OrientationState] 是零 `android.*` 的纯状态机。 */
+    private fun activityInfoOrientation(requested: RequestedOrientation): Int = when (requested) {
+        RequestedOrientation.UNSPECIFIED -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        RequestedOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        RequestedOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
@@ -9234,6 +9260,8 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 启动那一下的竖屏请求落地了就把规则交回系统，否则它会挡住会话中的转屏。
+        releaseLaunchSnap(newConfig)
         // 转屏刻意**不重建** Activity（见 manifest 的 configChanges）：连接、解码器、手势状态
         // 都跟着保留，否则一转屏会话就断了。这里只重算几何 —— 画面尺寸变了，内容矩形、
         // 黑边、输入面的归一化基准、相对位移增益全都要跟着变。
