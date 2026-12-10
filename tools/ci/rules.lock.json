@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5cb4344f09b94a0d",
-          "value": 23101,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "21e9ccf3f539baac",
+          "value": 23114,
+          "why": "COL-242 host-exit merge 重签"
         },
         "abs_headroom": {
-          "digest": "a43231c2216f23db",
-          "value": 363,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "12e2c8df501501b2",
+          "value": 376,
+          "why": "COL-242 host-exit merge 重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d97cf595215d8e61",
-          "value": "ac80703fe49214551ebaadec0933ae51e45ad003d95eaf2fd2ea669ab6a318da",
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "d5c8f117cb676e38",
+          "value": "df820db6af65a2a589f818c0d1d5a740525e0759394463e3f772501127344d51",
+          "why": "COL-242 host-exit merge 重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8f1c286797f62d19",
-          "value": 1540065,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "db9f92518dddc68d",
+          "value": 1540940,
+          "why": "COL-242 host-exit merge 重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -57,7 +57,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "a081e8eb6cfde1c2",
+          "digest": "0303d657b37660a2",
           "value": [
             {
               "count": 3,
@@ -65,7 +65,7 @@
               "why": "被控宿主的唯一产品入口：默认拒绝（缺码 exit 3），广播/无码演示靠这个旗标显式放行"
             },
             {
-              "count": 1,
+              "count": 2,
               "path": "tests/native/host_serve_test.cpp",
               "why": "长驻/收工用例只验监听与会话生命周期，不验身份：显式不认证，免得每条用例都造一套 SRP 夹具（COL-242）"
             },
@@ -200,7 +200,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "COL-242 merge 重签"
+          "why": "COL-242 host-exit merge 重签"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",
