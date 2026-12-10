@@ -7474,6 +7474,17 @@ class MainActivity : Activity() {
             cursorChannel.onShape(shape)
             runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
         }
+        // 运行期回退（schema_rev 27，COL-228）：被控端把指针切回烘焙（或明确说"它没烘"）。
+        // 一条日志 + 一次落地就够了 —— 画不画的最终判据仍在 CursorChannel 里（§3.7 双指针）。
+        sess.onCursorFallback = { baked, reason, lastSeq ->
+            cursorChannel.onFallback(baked, lastSeq)
+            Log.i(TAG, "cursor_fallback reason=$reason baked=${if (baked) 1 else 0} last_seq=$lastSeq " +
+                "enabled=${if (cursorChannel.enabled) 1 else 0}")
+            runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
+            // 恢复：回退把被控端的通道置成未激活，重新声明一次支持就能再激活（不许锁死）。
+            // 1 秒延迟避开"断流 → 立刻重试 → 再断流"。
+            if (!baked) viewportHandler.postDelayed({ if (connected) session?.requestCursorChannel() }, 1000L)
+        }
         // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
         // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
         sess.requestCursorChannel()

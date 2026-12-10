@@ -245,4 +245,32 @@ class CursorChannelTest {
         assertEquals(200, stats.lastDeltaNorm)
         assertEquals(1200, stats.lastXNorm)
     }
+
+    @Test
+    fun `回退收起本地光标，被控端再说不烘焙时恢复`() {
+        val channel = channel()
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(100L)
+        channel.onCursor(cursor(1L, 4000, 4000, pts = 10L), 100L)
+        assertNotNull(channel.placement())
+
+        // baked=true：被控端把指针画回视频了，本地必须收起（否则两个指针）。
+        channel.onFallback(baked = true, lastSeq = 1L)
+        assertNull(channel.placement())
+        assertFalse(channel.enabled)
+
+        // baked=false：它没烘，本地不画就是一个都没有 —— 开关必须回到"该画"。
+        channel.onFallback(baked = false, lastSeq = 1L)
+        assertTrue(channel.enabled)
+        // 位置在 baked=true 那一刻被作废（刻意的：不让旧位置的指针闪一下），
+        // 所以要等被控端的下一行（心跳 1 Hz，最多 1 秒）才重新有落点。
+        assertNull(channel.placement())
+        channel.onCursor(cursor(2L, 4000, 4000, pts = 10L), 100L)
+        assertNotNull(channel.placement())
+
+        // 迟到的那条（seq <= last_seq=1）一律丢掉，不许把指针拽回断流前的位置。
+        channel.onCursor(cursor(1L, 100, 100, pts = 10L), 100L)
+        assertEquals(4000, channel.stats(rollWindow = false).lastXNorm)
+    }
 }

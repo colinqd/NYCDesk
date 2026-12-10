@@ -170,6 +170,21 @@ class CursorChannel(
     var cursorBaked: Boolean = true
         private set
 
+    /**
+     * 被控端的 `session.cursor_fallback`（schema_rev 27，COL-228）：运行期回退。
+     *
+     * 语义只有一条 —— `baked` 说指针现在在哪：true = 它重新烘进视频了（本地收起），
+     * false = 它仍然不烘（本地继续画）。回退之后 [lastSeq] 之前的光标一律当旧值丢弃，
+     * 否则队列里迟到的两条会把指针又拽回断流前的位置。
+     */
+    fun onFallback(baked: Boolean, lastSeq: Long) {
+        synchronized(lock) {
+            // 回退前最后一条的 seq 就是水位：<= 它的迟到 cursor 在 onCursor 里按旧值丢掉。
+            if (lastSeq > this.lastSeq) this.lastSeq = lastSeq
+        }
+        setCursorBaked(baked)
+    }
+
     fun setCursorBaked(baked: Boolean) {
         synchronized(lock) {
             cursorBaked = baked

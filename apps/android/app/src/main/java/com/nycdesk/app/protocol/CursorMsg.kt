@@ -55,6 +55,21 @@ object CursorMsg {
     fun isShape(body: Map<*, *>): Boolean =
         body["pixels"] != null && body["shape_id"] != null
 
+    /**
+     * 判据与 native 侧 `IsCursorFallbackJson` 逐条对应：`baked` + `reason` + `timestamp_us`
+     * 三把键同时在场，且没有 bye 的 `code`。**不能只看 reason** —— bye 与
+     * keyframe_request 都带它。
+     */
+    fun isFallback(body: Map<*, *>): Boolean =
+        body["code"] == null && body["baked"] != null && body["reason"] != null &&
+            body["timestamp_us"] != null
+
+    /** 解码 `session.cursor_fallback`：`(baked, reason, lastSeq)`；缺 reason = 坏包。 */
+    fun parseFallback(body: Map<*, *>): Triple<Boolean, String, Long>? {
+        val reason = body["reason"] as? String ?: return null
+        return Triple(body["baked"] == true, reason, (body["last_seq"] as? Number)?.toLong() ?: 0L)
+    }
+
     /** `IsCursorShapeRequestJson`：键集合只有 `shape_id`（被控端收到时用它判"要形状"）。 */
     fun isShapeRequest(body: Map<*, *>): Boolean =
         body.size == 1 && body["shape_id"] != null
