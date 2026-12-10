@@ -7,6 +7,8 @@
   ② schema  文档写出的 ``schema_rev=N`` 不等于 protocol/schema/protocol.toml 的真值
   ③ version 文档写出的当前版本号/versionCode 不等于 VERSION / build.gradle.kts 的真值
   ④ line    ``file:line`` / ``file:start-end`` 指向的文件不存在或行号越界
+  ⑤ const   文档写出的 semantic_pairs.toml 常量值不等于该配对解析出的真值
+  ⑥ conflict 已经提交到主干的未解决合并冲突标记（<<<<<<< / >>>>>>>）
 
 用法：
     python tools/ci/docs_drift.py                # 默认检查 docs/**/*.md + README.md
@@ -287,6 +289,11 @@ def check_file(
             if resolved is None and not is_artifact(candidate):
                 drifts.append(Drift("path", rel, number, f"代码路径不存在：{candidate}"))
 
+    # ⑥ 未解决的合并冲突标记：已提交到主干的冲突块会让整份文档自相矛盾
+    for number, line in enumerate(lines, 1):
+        if line.startswith("<<<<<<< ") or line.startswith(">>>>>>> "):
+            drifts.append(Drift("conflict", rel, number, f"未解决的冲突标记：{line[:24]}"))
+
     # ② schema_rev=N
     if not archived:
         for number, line in enumerate(lines, 1):
@@ -391,6 +398,7 @@ def selftest() -> int:
         ("version", "docs/__selftest__.md", "当前版本：0.0.0" + chr(10)),
         ("line", "docs/__selftest__.md", "native/win_media/README.md:99999" + chr(10)),
         ("const", "docs/__selftest__.md", "paircode.min_length=99" + chr(10)),
+        ("conflict", "docs/__selftest__.md", "<<<<<<< HEAD" + chr(10)),
     ]
     passed = 0
     for kind, rel, body in cases:
