@@ -30,11 +30,9 @@ Future<void> _pumpFull(WidgetTester tester, {Size size = kTallSettingsWindow}) a
 }
 
 void main() {
-  testWidgets('只剩「通用」一张卡：四张角色卡整段不在树里', (WidgetTester tester) async {
+  testWidgets('只剩「通用」一张卡：三张角色卡的 key 都不在树里', (WidgetTester tester) async {
     await pumpSettingsPage(tester);
     expectKey('settingsGeneralGroup');
-    expect(find.text('通用'), findsOneWidget);
-    // 四组连标题都不许出现：卡片删掉而标题还在，是最容易漏的一种"删到一半"。
     for (final String key in <String>[
       'settingsControlledGroup',
       'settingsControllerGroup',
@@ -42,6 +40,11 @@ void main() {
     ]) {
       expectNoKey(key);
     }
+  });
+
+  testWidgets('只剩「通用」一张卡：四组的标题文字也不许留下', (WidgetTester tester) async {
+    await pumpSettingsPage(tester);
+    // 卡片删掉而标题还在，是最容易漏的一种"删到一半"。
     for (final String title in <String>['被控端', '主控端', '信令服务器', '媒体支持']) {
       expect(find.text(title), findsNothing, reason: '「$title」这组已经搬到它自己的页面');
     }
@@ -64,11 +67,8 @@ void main() {
     expect(find.textContaining('Windows / Linux 桌面端'), findsOneWidget);
   });
 
-  testWidgets('去重：角色相关的设置项一个都不在设置页（它们在被控端页 / 主控端页）',
-      (WidgetTester tester) async {
+  testWidgets('去重① 被控端相关项：端口 / 配对码 / 画质 / TLS 都不在设置页', (WidgetTester tester) async {
     await _pumpFull(tester);
-
-    // ① 监听端口 / 配对码 / 画面质量 / TLS / 媒体与注入授权 → 被控端页。
     for (final String key in <String>[
       'settingsListenPortFact',
       'settingsListenPortHint',
@@ -84,6 +84,49 @@ void main() {
       'settingsMaxWidthDropdown',
       'settingsCaptureDropdown',
       'settingsSaveControlledButton',
+    ]) {
+      expectNoKey(key);
+    }
+    expect(find.textContaining('保存在本机'), findsNothing);
+    expect(find.textContaining('在被控端页修改'), findsNothing);
+  });
+
+  testWidgets('去重② 主控端相关项：默认端口说明 / 历史连接 / 选择器都不在设置页',
+      (WidgetTester tester) async {
+    await _pumpFull(tester);
+    for (final String key in <String>[
+      'settingsControllerDefaultPort',
+      'settingsClearHistoryButton',
+      'settingsHistoryEmpty',
+      'settingsHistoryRow-192.168.1.20:7812',
+      'settingsControllerSignalingSelector',
+      'settingsSignalingRegistration',
+      'settingsSignalingSelected',
+    ]) {
+      expectNoKey(key);
+    }
+  });
+
+  testWidgets('去重③ 信令服务器：管理面板与「管理服务器…」入口都不在设置页',
+      (WidgetTester tester) async {
+    await _pumpFull(tester);
+    for (final String key in <String>[
+      'settingsControlledSignalingSelector',
+      'settingsControlledSignalingChip-100.27.204.28:8443',
+      'settingsControllerSignalingChip-100.27.204.28:8443',
+      'settingsSignalingServerAdd',
+      'settingsSignalingServersEmpty',
+      'settingsSignalingServerRow-100.27.204.28:8443',
+    ]) {
+      expectNoKey(key);
+    }
+    expect(find.text('管理服务器…'), findsNothing);
+  });
+
+  testWidgets('去重④ 媒体与注入授权：设置项本身已删除，设置页不留任何痕迹',
+      (WidgetTester tester) async {
+    await _pumpFull(tester);
+    for (final String key in <String>[
       'settingsMediaSupportCard',
       'settingsAllowInputSwitch',
       'settingsAllowCameraSwitch',
@@ -92,26 +135,8 @@ void main() {
     ]) {
       expectNoKey(key);
     }
-    expect(find.textContaining('保存在本机'), findsNothing);
-    expect(find.textContaining('在被控端页修改'), findsNothing);
-
-    // ② 历史连接（被控端地址列表）与信令服务器列表 → 主控端页；被控端页也有一份服务器列表。
-    for (final String key in <String>[
-      'settingsControllerDefaultPort',
-      'settingsClearHistoryButton',
-      'settingsHistoryEmpty',
-      'settingsHistoryRow-192.168.1.20:7812',
-      'settingsControlledSignalingSelector',
-      'settingsControllerSignalingSelector',
-      'settingsSignalingRegistration',
-      'settingsSignalingSelected',
-      'settingsSignalingServerAdd',
-      'settingsSignalingServersEmpty',
-      'settingsSignalingServerRow-100.27.204.28:8443',
-    ]) {
-      expectNoKey(key);
-    }
-    expect(find.text('管理服务器…'), findsNothing);
+    expect(find.textContaining('摄像头'), findsNothing);
+    expect(find.textContaining('麦克风'), findsNothing);
   });
 
   testWidgets('1200×800 下不溢出（长页面靠滚动）', (WidgetTester tester) async {

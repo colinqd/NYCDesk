@@ -1024,6 +1024,10 @@ void main() {
       expectNoKey('controlledMediaStateAudioLabel');
       expectNoKey('controlledMediaOpenSettings');
       expectNoKey('controlledMediaRestartButton');
+    });
+
+    testWidgets('媒体授权整段删除：文案与状态词一个都不留', (WidgetTester tester) async {
+      await pumpDirect(tester);
       expect(find.text('媒体授权'), findsNothing);
       expect(find.textContaining('摄像头'), findsNothing);
       expect(find.textContaining('麦克风'), findsNothing);
@@ -1081,6 +1085,23 @@ void main() {
       await tester.tap(find.byKey(const Key('controlledFps-60')));
       await tester.pumpAndSettle();
       expect(store.savedSettings?.controlled.fps, 60);
+    });
+
+    testWidgets('画质写盘经 onSettingsChanged 交回壳：壳据此更新宿主参数与其它页面',
+        (WidgetTester tester) async {
+      final List<DesktopSettings> pushed = <DesktopSettings>[];
+      useFixedWindow(tester, const Size(1200, 2400));
+      await _pumpPage(tester, controller,
+          settingsStore: store, onSettingsChanged: pushed.add);
+      await tester.pump();
+
+      await tapVisible(tester, 'controlledQualityPreset_economy');
+
+      expect(pushed, isNotEmpty, reason: '不回调的话，壳里那份设置还停在旧画质');
+      expect(pushed.last.controlled.maxWidth, 960);
+      expect(pushed.last.controlled.bitrateKbps, 800);
+      // 只改画质：别的字段（配对码）不许被整份重建冲掉。
+      expect(pushed.last.controlled.pairCode, store.current!.controlled.pairCode);
     });
 
     testWidgets('TLS 开关：两种模式下都在；关掉立刻写盘并带红字警告',

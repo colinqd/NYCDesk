@@ -117,15 +117,25 @@ void main() {
     expect(saved?.lastTab, 'controlled');
   });
 
-  testWidgets('配对码与端口不在设置页里改：这一页没有那两格（都在被控端页）',
+  testWidgets('配对码不在设置页里改：这一页没有那一格（改到被控端页两张卡片下）',
       (WidgetTester tester) async {
     await pumpPage(tester);
+    // 用户 2026-12-10（COL-244）：配对码不要藏在设置里，改到被控端页。
+    // 两个入口会让状态对不上，所以这里是**没有**输入框，不是只读回显。
     expect(find.byKey(const Key('settingsPairCodeField')), findsNothing);
-    expect(find.byKey(const Key('settingsListenPortField')), findsNothing);
     expect(find.textContaining('填够 6 位即保存'), findsNothing);
   });
 
-  testWidgets('媒体与注入授权没有任何设置项：不是置灰、不是默认选中，是整段不在',
+  testWidgets('监听端口不在设置页里改：连只读那一格也删掉了', (WidgetTester tester) async {
+    await pumpPage(tester,
+        initial: const DesktopSettings(controlled: ControlledSettings(listenPort: 9000)));
+    // COL-249：端口唯一可编辑处是被控端页「直连设置」；只读回显同样不留（它是第二个说法）。
+    expectNoKey('settingsListenPortField');
+    expectNoKey('settingsListenPortFact');
+    expectNoKey('settingsListenPortHint');
+  });
+
+  testWidgets('媒体与注入授权：设置页没有任何开关（不是置灰、不是默认选中）',
       (WidgetTester tester) async {
     await pumpPage(tester);
     expectNoKey('settingsMediaSupportCard');
@@ -133,10 +143,30 @@ void main() {
     expectNoKey('settingsAllowInputSwitch');
     expectNoKey('settingsAllowCameraSwitch');
     expectNoKey('settingsAllowAudioSwitch');
-    // 连文案都不许留（用户 2026-12-10：「不需要的没有用的不要留」）。
+  });
+
+  testWidgets('媒体与注入授权：连文案都不留（用户 2026-12-10：「不要留」）',
+      (WidgetTester tester) async {
+    await pumpPage(tester);
     expect(find.textContaining('摄像头'), findsNothing);
     expect(find.textContaining('麦克风'), findsNothing);
     expect(find.textContaining('键鼠'), findsNothing);
+  });
+
+  testWidgets('画面质量不在设置页：这一页没有可写盘的画质入口', (WidgetTester tester) async {
+    await pumpPage(tester);
+    for (final String key in <String>[
+      'settingsQualityGroup',
+      'settingsQualityPreset_balanced',
+      'settingsFpsSelector',
+      'settingsBitrateDropdown',
+    ]) {
+      expectNoKey(key);
+    }
+    // 改一次诊断开关：写出去的那份设置里画质字段必须原样（这一页根本没碰它们）。
+    await tapVisible(tester, 'settingsDiagnosticsSwitch');
+    expect(settingsStore.savedSettings?.controlled.maxWidth, 0);
+    expect(settingsStore.savedSettings?.controlled.bitrateKbps, 0);
   });
 
   testWidgets('端点配置整段删除（信令服务器列表取代）；设置页也没有那张管理面板',

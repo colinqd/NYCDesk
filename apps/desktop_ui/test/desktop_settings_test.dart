@@ -50,6 +50,14 @@ void main() {
       expect(decoded.encode(), isNot(contains('allow_remote_audio')));
     });
 
+    test('默认设置写出去就不带 allow_remote_*：授权没有"字段"了', () {
+      const DesktopSettings defaults = DesktopSettings();
+      final String json = defaults.encode();
+      expect(json, isNot(contains('allow_remote')));
+      // 往返之后仍然是同一份（不存在"读回来多一个默认关的字段"这种发散）。
+      expect(DesktopSettings.decode(json).controlled, defaults.controlled);
+    });
+
     test('缺字段的旧文件只回落缺的那几项，已写的值仍然生效', () {
       final DesktopSettings decoded =
           DesktopSettings.decode('{"schema":1,"controlled":{"fps":15}}');
