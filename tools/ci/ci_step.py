@@ -515,7 +515,10 @@ def _annotation_section(text: str, limit: int = 15) -> list[str]:
 # 看不出是断言还是崩溃 —— 只能本地重跑 60 遍去猜，那是一次纯浪费的验证。
 _CTEST_FAILED_HEADER = "The following tests FAILED:"
 _CTEST_FAILED_LINE = re.compile(r"^\s*(?P<num>\d+)\s*-\s*(?P<name>\S+)\s*\((?P<verdict>[^)]*)\)\s*$")
-_CTEST_VERDICT_LINE = re.compile(r"^\s*(?P<num>\d+)/(?P<total>\d+)\s+Test\s+#(?P<idx>\d+):\s+(?P<name>\S+).*?(?P<verdict>Passed|Failed|\*\*\*.*)")
+_CTEST_VERDICT_LINE = re.compile(
+    r"^\s*(?P<num>\d+)/(?P<total>\d+)\s+Test\s+#(?P<idx>\d+):\s+"
+    r"(?P<name>\S+).*?(?P<verdict>Passed|Failed|\*\*\*.*)"
+)
 _CTEST_START = re.compile(r"^\s*(?:Start\s+(?P<num>\d+):|(?P<vnum>\d+):\s)")
 # 失败现场里真正说明原因的形态（断言、异常、崩溃、超时）。命中就优先贴这些行。
 _CTEST_REASON = re.compile(

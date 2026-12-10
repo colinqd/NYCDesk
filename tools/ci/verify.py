@@ -53,6 +53,9 @@ LANES_PATH = _HERE / "affected.json"
 _SELF_FILES = ("tools/ci/verify.py", "tools/ci/affected.json", "tools/ci/steps.json")
 
 
+import ci_step  # noqa: E402  （workflow 解析只此一份实现）
+
+
 def _configure_utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -131,12 +134,19 @@ def load_plan() -> dict:
     return json.loads(LANES_PATH.read_text(encoding="utf-8"))
 
 
-def _lane_steps(lane: str, steps: dict[str, dict]) -> list[str]:
-    """车道 → 步骤 id（保持 steps.json 的 job 顺序；平台不符的步骤在这里被剔掉）。"""
+def _lane_commands(lane: str, spec: dict, steps: dict[str, dict]) -> list[tuple[str, list[str]]]:
+    """车道 → 有序的 (标识, argv)。
+
+    steps.json 的 job 车道按 job 顺序展开并剔掉平台不符的步骤；`lint-*` 这类不是 steps.json 的
+    车道（它们在 `.github/workflows/lint.yml` 里）直接带 argv——CI 与本地必须是同一条命令，
+    否则「本地绿、推上去 lint 红」对本地不可见。
+    """
+    if spec.get("argv"):
+        return [(lane, [str(item) for item in spec["argv"]])]
     data = json.loads(STEPS_PATH.read_text(encoding="utf-8"))
     job = next(item for item in data["jobs"] if item["id"] == lane)
     host = _host_platform()
-    return [step_id for step_id in job["steps"] if host in steps[step_id]["platforms"]]
+    return [(step_id, steps[step_id]["argv"]) for step_id in job["steps"] if host in steps[step_id]["platforms"]]
 
 
 def cache_dir(plan: dict) -> Path:
@@ -167,11 +177,13 @@ def save_entry(cache: Path, lane: str, entry: dict) -> None:
     tmp.replace(path)
 
 
-def lane_digest(root: Path, lane: str, spec: dict, step_ids: list[str], steps: dict[str, dict], hashes: dict[str, str]) -> str:
+def lane_digest(
+    root: Path, lane: str, spec: dict, commands: list[tuple[str, list[str]]], hashes: dict[str, str]
+) -> str:
     digest = hashlib.sha256()
     digest.update(f"lane={lane}\n".encode())
-    for step_id in step_ids:
-        digest.update(f"step={step_id} argv={' '.join(steps[step_id]['argv'])}\n".encode())
+    for step_id, argv in commands:
+        digest.update(f"step={step_id} argv={' '.join(argv)}\n".encode())
     for rel in sorted(hashes):
         digest.update(f"{rel}:{hashes[rel]}\n".encode())
     for self_file in _SELF_FILES:
@@ -207,7 +219,42 @@ def _run_step(root: Path, step_id: str) -> tuple[int, str, float]:
     return result.returncode, detail or f"{step_id}=FAIL detail=no-gate-line", elapsed
 
 
-def select(plan: dict, steps: dict[str, dict], changed: list[str], only: list[str], full: bool) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
+def _run_argv(root: Path, argv: list[str]) -> tuple[int, str, float]:
+    """跑一条「CI workflow 里的命令」（lint 车道）：不经 steps.json，但同一份 argv。"""
+    started = time.time()
+    command = list(argv)
+    if command and command[0] in ("python", "python3"):
+        command[0] = sys.executable
+    result = subprocess.run(
+        command, cwd=root, capture_output=True, text=False, check=False, env={**os.environ, "PYTHONIOENCODING": "utf-8"}
+    )
+    elapsed = time.time() - started
+    text = ((result.stdout or b"") + (result.stderr or b"")).decode("utf-8", errors="replace")
+    tail = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    detail = f"argv={' '.join(argv)} exit={result.returncode}"
+    if tail:
+        detail += f" last={tail[-1][:160]}"
+    return result.returncode, detail, elapsed
+
+
+def _local_skip(spec: dict) -> str:
+    """车道声明了 `local_skip.probe` 且探测失败时，返回跳过原因（否则空串）。
+
+    这类车道（本机的 kotlin lint）不是「没实现」，而是「这台机器上跑不了」：显式 SKIP + 原因，
+    不许静默缺席——静默缺席会让「本地全绿」多出一块看不见的区域。
+    """
+    probe = (spec.get("local_skip") or {}).get("probe")
+    if not probe:
+        return ""
+    result = subprocess.run(list(probe), capture_output=True, check=False)
+    if result.returncode == 0:
+        return ""
+    return (spec["local_skip"].get("reason") or "本机缺工具").strip()
+
+
+def select(
+    plan: dict, steps: dict[str, dict], changed: list[str], only: list[str], full: bool
+) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
     """按内容选车道与步骤。
 
     车道级 inputs 决定「这条车道要不要跑」，步骤级 inputs（可选）决定「这条车道里哪些步骤要跑」：
@@ -224,7 +271,13 @@ def select(plan: dict, steps: dict[str, dict], changed: list[str], only: list[st
         hits = [path for path in changed if _matches(path, spec["inputs"])]
         if not (only or hits or full):
             continue
-        available = _lane_steps(lane, steps)
+        skip = _local_skip(spec)
+        if skip:
+            reasons[lane] = skip
+            step_plan[lane] = []
+            selected.append(lane)
+            continue
+        available = [name for name, _argv in _lane_commands(lane, spec, steps)]
         if not available:
             reasons[lane] = f"本平台（{_host_platform()}）没有可跑的步骤"
             step_plan[lane] = []
@@ -244,7 +297,9 @@ def select(plan: dict, steps: dict[str, dict], changed: list[str], only: list[st
             reasons[lane] = f"改动命中车道（{len(hits)} 个路径）但没命中任何步骤"
             continue
         reasons[lane] = (
-            "显式 --only" if only and not hits else f"{len(hits)} 个改动路径命中" + (f"（例：{hits[0]}）" if hits else "")
+            "显式 --only"
+            if only and not hits
+            else f"{len(hits)} 个改动路径命中" + (f"（例：{hits[0]}）" if hits else "")
         )
         selected.append(lane)
         step_plan[lane] = runnable
@@ -274,7 +329,16 @@ def order_lanes(selected: list[str], plan: dict) -> list[str]:
     return ordered
 
 
-def run(mode: str, root: Path, selected: list[str], reasons: dict[str, str], step_plan: dict[str, list[str]], as_json: bool, explain: bool, reuse: bool) -> int:
+def run(
+    mode: str,
+    root: Path,
+    selected: list[str],
+    reasons: dict[str, str],
+    step_plan: dict[str, list[str]],
+    as_json: bool,
+    explain: bool,
+    reuse: bool,
+) -> int:
     plan = load_plan()
     steps = load_steps()
     cache = cache_dir(plan)
@@ -290,7 +354,8 @@ def run(mode: str, root: Path, selected: list[str], reasons: dict[str, str], ste
             if not as_json:
                 print(f"LANE {lane}=SKIP detail={reasons.get(lane, '')}")
             continue
-        digest = lane_digest(root, lane, spec, step_ids, steps, hashes)
+        commands = [(name, argv) for name, argv in _lane_commands(lane, spec, steps) if name in step_ids]
+        digest = lane_digest(root, lane, spec, commands, hashes)
         missing = _missing_artifacts(root, spec)
         entry = load_entry(cache, lane)
         reusable = (
@@ -302,16 +367,23 @@ def run(mode: str, root: Path, selected: list[str], reasons: dict[str, str], ste
             and not missing
         )
         if reusable:
-            rows.append({"lane": lane, "status": "REUSED", "detail": entry.get("detail", ""), "sec": 0.0, "digest": digest})
+            rows.append(
+                {"lane": lane, "status": "REUSED", "detail": entry.get("detail", ""), "sec": 0.0, "digest": digest}
+            )
             if not as_json:
-                print(f"LANE {lane}=REUSED detail={entry.get('detail', '')} digest={digest[:12]} age={_age_text(entry.get('at', ''))}")
+                detail = entry.get("detail", "")
+                age = _age_text(entry.get("at", ""))
+                print(f"LANE {lane}=REUSED detail={detail} digest={digest[:12]} age={age}")
             continue
 
         started = time.time()
         status = "PASS"
         details: list[str] = []
-        for step_id in step_ids:
-            code, detail, _elapsed = _run_step(root, step_id)
+        for step_id, argv in commands:
+            if spec.get("argv"):
+                code, detail, _elapsed = _run_argv(root, argv)
+            else:
+                code, detail, _elapsed = _run_step(root, step_id)
             details.append(detail)
             if code != 0:
                 status = "FAIL"
@@ -334,7 +406,15 @@ def run(mode: str, root: Path, selected: list[str], reasons: dict[str, str], ste
         else:
             # 失败不进缓存：红的结论永远重跑，免得一次 flake 被当成「这台机器上就是红的」。
             _entry_path(cache, lane).unlink(missing_ok=True)
-        rows.append({"lane": lane, "status": status, "detail": details[-1] if details else "", "sec": round(seconds, 1), "digest": digest})
+        rows.append(
+            {
+                "lane": lane,
+                "status": status,
+                "detail": details[-1] if details else "",
+                "sec": round(seconds, 1),
+                "digest": digest,
+            }
+        )
         if not as_json:
             print(f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} detail={details[-1] if details else ''}")
             if explain:
@@ -377,6 +457,30 @@ def _age_text(stamp: str) -> str:
     return f"{int(delta)}s" if delta < 3600 else f"{delta / 3600:.1f}h"
 
 
+def _ci_jobs() -> dict[str, str]:
+    """CI 侧的全部 job → 来源 workflow 文件。
+
+    `ci.yml`（8 个 required check）与 `lint.yml`（ruff / detekt+ktlint）都是放行依据，
+    但本地车道集里可能只镜像了其中一部分。**没有本地车道的 CI job = 本地看不见的红**，
+    2026-12-10 的 PR #1 就是靠这条观念才被翻出来的（ruff 红了，本地全绿）。
+    """
+    jobs: dict[str, str] = {}
+    for workflow in (".github/workflows/ci.yml", ".github/workflows/lint.yml"):
+        path = REPO_ROOT_DEFAULT / workflow
+        if not path.is_file():
+            continue
+        for job_id in ci_step._walk_jobs(path):
+            jobs[job_id] = workflow
+    return jobs
+
+
+def _lane_for_job(job_id: str, plan: dict) -> str | None:
+    for lane, spec in plan["lanes"].items():
+        if spec.get("ci_job") == job_id or lane == job_id:
+            return lane
+    return None
+
+
 def cmd_status() -> int:
     plan = load_plan()
     cache = cache_dir(plan)
@@ -390,6 +494,17 @@ def cmd_status() -> int:
                 f"  {lane:<16} {entry.get('status')} digest={str(entry.get('digest'))[:12]} "
                 f"age={_age_text(entry.get('at', ''))} root={entry.get('root')}"
             )
+    # CI job ↔ 本地车道的一致表：缺哪一条，本地就看不见那一类红。
+    print("CI-JOB 覆盖（本地车道 = 远端 job 的命令）")
+    missing = 0
+    for job_id, workflow in sorted(_ci_jobs().items()):
+        lane = _lane_for_job(job_id, plan)
+        if lane:
+            print(f"  {job_id:<24} lane={lane:<16} ({workflow})")
+        else:
+            missing += 1
+            print(f"  {job_id:<24} 无本地车道 —— 这类红本地看不见（{workflow}）")
+    print(f"CI-JOB 覆盖 {len(_ci_jobs()) - missing}/{len(_ci_jobs())}（缺 {missing}）")
     return 0
 
 
@@ -402,6 +517,7 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--full", action="store_true", help="全部车道全部步骤全跑，不复用（收尾/合并前用）")
     parser.add_argument("--only", default="", help="逗号分隔的车道 id（定向红/绿；同样是局部结果）")
     parser.add_argument("--explain", action="store_true", help="每条车道为何入选、摘要与缺失产物")
+    parser.add_argument("--plan", action="store_true", help="只打印会跑哪些车道/步骤，不执行")
     parser.add_argument("--no-reuse", action="store_true", help="affected 模式下也不复用（诊断缓存用）")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--status", action="store_true", help="打印缓存里已有的记录")
@@ -427,12 +543,30 @@ def main(argv: list[str]) -> int:
         print(f"AFFECTED: 相对 {args.affected} 没有改动命中任何车道（改动 {len(changed)} 个路径）")
         print("VERIFY 0/0 AFFECTED lanes（没有车道受影响，这不是全绿证据）")
         return 0
+    if args.plan:
+        base = args.affected or "(full)"
+        print(f"PLAN base={base} changed={len(changed)} lanes={len(selected)}/{len(plan['lanes'])}")
+        for lane in selected:
+            print(f"  {lane:<16} steps={','.join(step_plan.get(lane) or []) or '-'}  why={reasons.get(lane, '')}")
+        for lane in plan["lanes"]:
+            if lane not in selected:
+                print(f"  {lane:<16} 不跑（输入未命中）")
+        return 0
     if not full and not args.json:
         print(f"AFFECTED: base={args.affected} changed={len(changed)} lanes={len(selected)}/{len(plan['lanes'])}")
         if args.explain:
             for lane in selected:
                 print(f"     {lane}: {reasons.get(lane, '')} steps={','.join(step_plan.get(lane) or []) or '-'}")
-    return run("full" if full else "affected", root, selected, reasons, step_plan, args.json, args.explain, not args.no_reuse)
+    return run(
+        "full" if full else "affected",
+        root,
+        selected,
+        reasons,
+        step_plan,
+        args.json,
+        args.explain,
+        not args.no_reuse,
+    )
 
 
 if __name__ == "__main__":

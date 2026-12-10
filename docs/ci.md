@@ -386,3 +386,19 @@ python tools/ci/verify.py --status             # 共享缓存里有什么
 `all_suites` 把 88 个用例在同一次 ctest 里再跑一遍（MinGW ctest 156.6 秒里 51.5 秒是这一遍）。
 它守的是「有用例没登记进 `NYCDESK_TEST_SUITES`」——换成 `nycdesk_tests --list` 的前缀覆盖断言即可
 在不跑第二遍的前提下守住同一件事，尚未实施。
+
+### 9.1 lint 车道：本地必须看得见 CI 的 lint 红（2026-12-10 PR #1）
+
+`.github/workflows/lint.yml` 的两个 job（`lint-python` = ruff 0.17.6、`lint-kotlin` = detekt + ktlint）
+不是 `ci.yml` 的 job，所以 `steps.json` 里没有它们；结果就是「本地 7/8 车道 + 11/11 门全绿 → 推上去
+ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
+
+现在 `affected.json` 里它们各是一条**带 argv 的车道**（CI 与本地同一条命令，口径由 `ruff.toml` 锁定）：
+
+- `tools/ci/**`、`tools/test/**`、`tools/lint/**`、`ruff.toml` 变动 → `lint-python` 一定跑（0.1 秒）。
+- `apps/android/**`、`tools/lint/**`、`.editorconfig` 变动 → `lint-kotlin`。本机没有 detekt/ktlint jar
+  （脚本按 sha256 从 github 下载，本机实测 `curl: (23)` 写盘失败），于是**显式 SKIP** 并写明原因；
+  远端 `lint-kotlin` job 照跑。
+- `verify.py --status` 末尾有一张 **CI-JOB 覆盖表**：每个远端 job 对应哪条本地车道，没有车道的会写
+  「无本地车道 —— 这类红本地看不见」。当前 10/10（`ci.yml` 8 + `lint.yml` 2）。
+- `verify.py --plan` 只打印会跑哪些车道/步骤，不执行。
