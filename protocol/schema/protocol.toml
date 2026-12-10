@@ -335,12 +335,15 @@ NatMapping = ["Unknown", "EndpointIndependent", "AddressDependent", "AddressPort
 # schema_rev 27（COL-228，COL-228 运行期回退）：被控端为什么把指针切回烘焙。
 # 零值 IdleTimeout 是「真的断了」这一侧，刻意不给 None 哨兵 —— 这条消息只在回退发生时
 # 发出，不存在"没有原因"的合法帧（与 KeyframeReason / FileRejectReason / ViewportReason 同）。
+# **只留今天真的有生产者的两个值**（2026-12-10 定）：枚举里每多一个值，就多一条永远
+# 走不到的分支，读代码的人会以为「这种情况有人处理」。
 #   IdleTimeout    —— 通道启用后 3 秒没有新的 cursor 上线（本端发不出去或对端收不到）；
-#   ShapeTimeout   —— 形状位图 1 秒没送到客户端（客户端拿不到位图就画不出指针）；
-#   ChannelClosed  —— 会话/发送队列已经不接受 cursor（链路关或对端 bye）；
-#   BackendRejected —— 采集后端拒绝停止烘焙（WGC 拿不到 IGraphicsCaptureSession2）；
-#   SendFailed     —— 连续发送失败，通道不可用。
-CursorFallbackReason = ["IdleTimeout", "ShapeTimeout", "ChannelClosed", "BackendRejected", "SendFailed"]
+#   SendFailed     —— 连续发送失败，通道不可用（优先于 IdleTimeout：把"通道坏了"错报成
+#                     "没数据"正是本轮要消灭的那类日志）。
+# 曾经的 ShapeTimeout（形状 1 秒没送到）/ ChannelClosed（会话或发送队列不再接受 cursor）/
+# BackendRejected（采集后端拒绝停止烘焙）**没有生产者**，已删除：等采集后端真的能报
+# "烘焙切不回来"、等形状请求有超时判据时再加回来（加值要连同生产者和用例一起加）。
+CursorFallbackReason = ["IdleTimeout", "SendFailed"]
 
 # schema_rev 21（被控端摄像头）：相机这一路的状态。**不能**叫 CameraState —— 那已经是
 # session.camera_state 的 struct 名，同名 enum 会让 C++ 生成物直接冲突。

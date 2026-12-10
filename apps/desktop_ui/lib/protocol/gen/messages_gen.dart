@@ -186,9 +186,6 @@ enum ControlAction {
 /// CursorFallbackReason 协议枚举（wire 值为枚举名，与 Go/C++ 完全一致）。
 enum CursorFallbackReason {
   idleTimeout('IdleTimeout'),
-  shapeTimeout('ShapeTimeout'),
-  channelClosed('ChannelClosed'),
-  backendRejected('BackendRejected'),
   sendFailed('SendFailed');
 
   const CursorFallbackReason(this.wire);

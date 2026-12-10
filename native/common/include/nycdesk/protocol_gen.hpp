@@ -259,10 +259,7 @@ inline constexpr bool ParseControlAction(std::string_view text, ControlAction* o
 // CursorFallbackReason 协议枚举（源 [enums].CursorFallbackReason）。
 enum class CursorFallbackReason : std::uint8_t {
   IdleTimeout = 0,
-  ShapeTimeout = 1,
-  ChannelClosed = 2,
-  BackendRejected = 3,
-  SendFailed = 4,
+  SendFailed = 1,
 };
 
 // CursorFallbackReasonName 返回 wire 名（与 JSON / 日志一致）。
@@ -270,12 +267,6 @@ inline constexpr std::string_view CursorFallbackReasonName(CursorFallbackReason 
   switch (value) {
     case CursorFallbackReason::IdleTimeout:
       return "IdleTimeout";
-    case CursorFallbackReason::ShapeTimeout:
-      return "ShapeTimeout";
-    case CursorFallbackReason::ChannelClosed:
-      return "ChannelClosed";
-    case CursorFallbackReason::BackendRejected:
-      return "BackendRejected";
     case CursorFallbackReason::SendFailed:
       return "SendFailed";
   }
@@ -284,11 +275,8 @@ inline constexpr std::string_view CursorFallbackReasonName(CursorFallbackReason 
 
 // ParseCursorFallbackReason 解析 wire 名；未知取值返回 false 且不改动 out。
 inline constexpr bool ParseCursorFallbackReason(std::string_view text, CursorFallbackReason* out) noexcept {
-  constexpr std::array<std::string_view, 5> kNames{
+  constexpr std::array<std::string_view, 2> kNames{
       "IdleTimeout",
-      "ShapeTimeout",
-      "ChannelClosed",
-      "BackendRejected",
       "SendFailed",
   };
   for (std::size_t index = 0; index < kNames.size(); ++index) {

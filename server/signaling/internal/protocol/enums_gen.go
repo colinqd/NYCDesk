@@ -251,26 +251,17 @@ const (
 	// CursorFallbackReasonIdleTimeout IdleTimeout
 	CursorFallbackReasonIdleTimeout CursorFallbackReason = "IdleTimeout"
 
-	// CursorFallbackReasonShapeTimeout ShapeTimeout
-	CursorFallbackReasonShapeTimeout CursorFallbackReason = "ShapeTimeout"
-
-	// CursorFallbackReasonChannelClosed ChannelClosed
-	CursorFallbackReasonChannelClosed CursorFallbackReason = "ChannelClosed"
-
-	// CursorFallbackReasonBackendRejected BackendRejected
-	CursorFallbackReasonBackendRejected CursorFallbackReason = "BackendRejected"
-
 	// CursorFallbackReasonSendFailed SendFailed
 	CursorFallbackReasonSendFailed CursorFallbackReason = "SendFailed"
 )
 
 // CursorFallbackReasonValues 按 schema 声明顺序列出全部取值。
-var CursorFallbackReasonValues = [...]CursorFallbackReason{CursorFallbackReasonIdleTimeout, CursorFallbackReasonShapeTimeout, CursorFallbackReasonChannelClosed, CursorFallbackReasonBackendRejected, CursorFallbackReasonSendFailed}
+var CursorFallbackReasonValues = [...]CursorFallbackReason{CursorFallbackReasonIdleTimeout, CursorFallbackReasonSendFailed}
 
 // Valid 报告取值是否属于 CursorFallbackReason（零值 "" 不合法）。
 func (v CursorFallbackReason) Valid() bool {
 	switch v {
-	case CursorFallbackReasonIdleTimeout, CursorFallbackReasonShapeTimeout, CursorFallbackReasonChannelClosed, CursorFallbackReasonBackendRejected, CursorFallbackReasonSendFailed:
+	case CursorFallbackReasonIdleTimeout, CursorFallbackReasonSendFailed:
 		return true
 	}
 	return false

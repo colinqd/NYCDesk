@@ -586,7 +586,7 @@ TEST(cursor_fallback_message_is_recognised_on_the_wire) {
 
   protocol::CursorFallback out{};
   out.baked = true;
-  out.reason = protocol::CursorFallbackReason::BackendRejected;
+  out.reason = protocol::CursorFallbackReason::SendFailed;
   out.last_seq = 7;
   out.timestamp_us = 1234567u;
   CHECK(IsOk(session->SendCursorFallback(out)));
@@ -604,7 +604,7 @@ TEST(cursor_fallback_message_is_recognised_on_the_wire) {
   protocol::CursorFallback back{};
   CHECK(protocol::DecodeCursorFallback(rows[0], &back));
   CHECK(back.baked);
-  CHECK(back.reason == protocol::CursorFallbackReason::BackendRejected);
+  CHECK(back.reason == protocol::CursorFallbackReason::SendFailed);
   CHECK_EQ(back.last_seq, static_cast<std::uint32_t>(7));
   CHECK_EQ(back.timestamp_us, static_cast<std::uint64_t>(1234567));
 }
@@ -647,7 +647,7 @@ TEST(cursor_client_follows_the_fallback_switch) {
   // 恢复：被控端说不烘焙了（采集没烘），本地必须重新画，否则一个指针都没有。
   protocol::CursorFallback unbaked{};
   unbaked.baked = false;
-  unbaked.reason = protocol::CursorFallbackReason::ChannelClosed;
+  unbaked.reason = protocol::CursorFallbackReason::IdleTimeout;
   unbaked.last_seq = 1;
   client.OnFallback(unbaked);
   protocol::Cursor next = row;
