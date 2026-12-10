@@ -125,47 +125,34 @@ void main() {
         reason: '壳写下的"上次停在哪一页"同样不许被冲掉');
   });
 
-  testWidgets('配对码：填够 6 位立刻写盘，不满 6 位不写；字母与特殊字符都收', (WidgetTester tester) async {
+  testWidgets('配对码不在设置页里改：这一页没有那一格（改到被控端页两张卡片下）',
+      (WidgetTester tester) async {
     await pumpPage(tester, advanced: false);
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '12345');
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings, isNull);
-    expect(find.textContaining('需要 6 位以上'), findsOneWidget);
-
-    // 用户 2026-12-09：两个模式的配对码要求必须一致，6 位以上、字母数字与特殊字符都收。
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), 'abc!@#123');
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.pairCode, 'abc!@#123');
-  });
-
-  testWidgets('配对码：空着不报错，开始填但不足 6 位才红', (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
-
-    // 用户还没输入就红字 = "一进设置页就报错"，2026-12-08 实测截图就是这样。
-    expect(find.text('需要 6 位以上'), findsNothing);
-    expect(find.text('填够 6 位即保存（字母、数字、特殊字符都可以）。'), findsOneWidget);
-
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123');
-    await tester.pumpAndSettle();
-    expect(find.text('需要 6 位以上'), findsOneWidget);
-
-    // 填够之后红字必须消失（不是"一直红到写盘成功"）。
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
-    await tester.pumpAndSettle();
-    expect(find.text('需要 6 位以上'), findsNothing);
+    // 用户 2026-12-10（COL-244）：配对码不要藏在设置里，改到被控端页。
+    // 两个入口会让状态对不上，所以这里是**没有**输入框，不是只读回显。
+    expect(find.byKey(const Key('settingsPairCodeField')), findsNothing);
+    expect(find.textContaining('填够 6 位即保存'), findsNothing);
   });
 
   testWidgets('保存被控端参数：写盘并回调新值；明文带红字警告', (WidgetTester tester) async {
     DesktopSettings? pushed;
-    await pumpPage(tester, onSettingsChanged: (DesktopSettings value) => pushed = value);
+    // 初始设置里带一个码：它由被控端页写，设置页整份重建时必须原样带回去（不许被冲掉）。
+    await pumpPage(
+      tester,
+      initial: const DesktopSettings(
+        controlled: ControlledSettings(pairCode: '123456'),
+      ),
+      onSettingsChanged: (DesktopSettings value) => pushed = value,
+    );
 
     await tapKey(tester, 'settingsTlsSwitch');
     expectKey('settingsPlaintextWarning');
 
-    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
     await tapKey(tester, 'settingsSaveControlledButton');
 
     expect(settingsStore.savedSettings?.controlled.tls, SessionTlsMode.plaintext);
+    // 配对码不在这一页改，但保存别的字段时**不许把它冲掉**（它由被控端页写）；
+    // 这里用初始设置里的码来钉：整份重建后它必须原样还在。
     expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
     expect(pushed?.controlled.tls, SessionTlsMode.plaintext);
     expect(

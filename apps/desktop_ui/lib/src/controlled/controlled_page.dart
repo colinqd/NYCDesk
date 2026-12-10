@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../connect/connect_string.dart';
 import '../connect/link_mode.dart';
 import '../connect/link_mode_selector.dart';
 import '../connect/signaling_servers_controller.dart';
@@ -133,6 +134,21 @@ class _ControlledPageState extends State<ControlledPage> {
             kListenPortDefault,
       );
 
+  /// 配对码：直连卡与信令卡里各一格，绑的是**同一个** controller ——
+  /// 两处改的是同一个值，所以改一处另一处立刻同步（用户 2026-12-10 定：一台被控机对同一台主控
+  /// 不该有两套码）。保存判据只有 [normalizePairCode] 一份，界面不再自己写规则。
+  late final TextEditingController _pairCode =
+      TextEditingController(text: _storedPairCode());
+  final FocusNode _pairCodeFocus = FocusNode();
+  String? _pairCodeError;
+  String? _pairCodeMessage;
+
+  /// 设置里那份配对码的原文（空 = 还没设）。
+  String _storedPairCode() =>
+      widget.settingsStore?.current?.controlled.pairCode ??
+      controller.configuredPairCode ??
+      '';
+
   @override
   void initState() {
     super.initState();
@@ -140,6 +156,13 @@ class _ControlledPageState extends State<ControlledPage> {
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
+    // 失焦即保存（用户 2026-12-10 定：不要一个"保存"按钮卡在中间）。回车走 onSubmitted，
+    // 两条路进的是同一个 [_commitPairCode]，不会长出两套判据。
+    _pairCodeFocus.addListener(() {
+      if (!_pairCodeFocus.hasFocus) {
+        unawaited(_commitPairCode());
+      }
+    });
   }
 
   /// 别的页面（设置页）改了同一个端口后，壳把新设置传进来或重建本页：
@@ -154,12 +177,21 @@ class _ControlledPageState extends State<ControlledPage> {
     if (_listenPort.text != stored) {
       _listenPort.text = stored;
     }
+    if (_pairCodeFocus.hasFocus) {
+      return;
+    }
+    final String storedCode = _storedPairCode();
+    if (_pairCode.text != storedCode) {
+      _pairCode.text = storedCode;
+    }
   }
 
   @override
   void dispose() {
     _listenPort.dispose();
     _listenPortFocus.dispose();
+    _pairCode.dispose();
+    _pairCodeFocus.dispose();
     super.dispose();
   }
 
@@ -381,7 +413,6 @@ class _ControlledPageState extends State<ControlledPage> {
     // 端口绑不上时宿主还活着（--serve 一直在重试），用户改完端口必须能一键让它用新端口重来；
     // 否则"改了设置却没人重试"和改之前一样。
     final bool portStuck = failure != null && actual == null;
-    final String? pairCode = _currentPairCode;
     return Column(
       key: const Key('controlledDirectCard'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -500,13 +531,150 @@ class _ControlledPageState extends State<ControlledPage> {
           ),
         ],
         const SizedBox(height: 12),
-        _valueRow(
-          context,
-          '配对码',
-          (pairCode == null || pairCode.trim().isEmpty) ? '（未设置）' : pairCode,
-          const Key('controlledPairCode'),
-          mono: true,
+        // 配对码在这里就能改（用户 2026-12-10 定：不要藏在设置里）。与信令卡那一格同值。
+        _buildPairCodeEditor(context, 'controlledDirect'),
+      ],
+    );
+  }
+
+  /// 配对码输入 → 设置，并让它**当场生效**。
+  ///
+  /// 生效这件事为什么不能只写一句"下次生效"：配对码是唯一凭证，用户在卡片里改完就想拿去连，
+  /// 而我们这边宿主进程仍按启动参数里的旧码受理。所以：
+  ///   * 宿主没在听 → 保存即可，下次「允许被控」用新码；
+  ///   * 宿主在听、**当前没有会话** → 立刻重启监听（`restartHost()` = 断开 + 按当前设置允许），
+  ///     新码对新连接马上生效，且不会打断任何人；
+  ///   * 宿主在听、**正在被人操作** → 只保存不重启：重启监听 = 杀掉宿主进程 = 掐断当前会话
+  ///     （`ControlledHostProcess.kill()`，见 controlled_host.dart 头注释）。这时如实告诉用户
+  ///     「当前会话保持旧码，断开后生效」，而不是替他断线。
+  Future<void> _commitPairCode() async {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final String raw = _pairCode.text;
+    final String code;
+    try {
+      code = normalizePairCode(raw);
+    } on ConnectInputError catch (error) {
+      setState(() {
+        _pairCodeError = error.message;
+        _pairCodeMessage = null;
+      });
+      return;
+    }
+    final DesktopSettings base = store.current ?? const DesktopSettings();
+    final String previous = base.controlled.pairCode;
+    if (code == previous) {
+      setState(() {
+        _pairCode.text = code;
+        _pairCodeError = null;
+        _pairCodeMessage = null;
+      });
+      return;
+    }
+    final DesktopSettings updated = base.copyWith(
+      controlled: base.controlled.copyWith(pairCode: code),
+    );
+    try {
+      await store.save(updated);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _pairCodeError = '配对码没能保存：$error';
+        _pairCodeMessage = null;
+      });
+      return;
+    }
+    widget.onSettingsChanged?.call(updated);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _pairCode.text = code;
+      _pairCodeError = null;
+    });
+    if (!controller.isListening) {
+      setState(() => _pairCodeMessage = '已保存：下次「允许被控」时使用 $code。');
+      return;
+    }
+    if (controller.isBeingControlled) {
+      setState(
+        () => _pairCodeMessage = '已保存：当前会话仍在用旧码 $previous，断开后 $code 生效'
+            '（重启监听会掐断正在进行的会话，所以没有替你断开）。',
+      );
+      return;
+    }
+    await controller.restartHost();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _pairCodeMessage = '已保存并重启监听：新配对码 $code 现在生效。');
+  }
+
+  /// 配对码输入格：直连卡与信令卡各放一份，绑同一个 controller。
+  Widget _buildPairCodeEditor(BuildContext context, String keyPrefix) {
+    final ThemeData theme = Theme.of(context);
+    final String? inUse = controller.pairCode;
+    final bool differs = inUse != null &&
+        inUse.isNotEmpty &&
+        inUse != _storedPairCode();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        TextField(
+          key: Key('${keyPrefix}PairCodeField'),
+          controller: _pairCode,
+          focusNode: _pairCodeFocus,
+          keyboardType: TextInputType.text,
+          textCapitalization: TextCapitalization.characters,
+          onSubmitted: (String _) => unawaited(_commitPairCode()),
+          decoration: InputDecoration(
+            labelText: '配对码（6–64 位，改完立即保存）',
+            helperText: '宿主与手机都用这一个码：空格与连字符会被忽略，字母折成大写。',
+            suffixIcon: Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: InfoTip(
+                key: Key('${keyPrefix}PairCodeTip'),
+                message: '长期有效，直到你修改；改码后旧码立即失效。'
+                    '主控端在「连接与配对」里填的是同一个码（配对码@地址:端口）。',
+              ),
+            ),
+            suffixIconConstraints:
+                const BoxConstraints(minWidth: 40, minHeight: 40),
+          ),
         ),
+        if (_pairCodeError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _pairCodeError!,
+              key: Key('${keyPrefix}PairCodeError'),
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.error),
+            ),
+          ),
+        if (_pairCodeMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _pairCodeMessage!,
+              key: Key('${keyPrefix}PairCodeSaved'),
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.primary),
+            ),
+          ),
+        if (differs)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '宿主正在用的还是 $inUse：它在这次启动时拿到的就是那个码。',
+              key: Key('${keyPrefix}PairCodeInUse'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
       ],
     );
   }
@@ -682,13 +850,8 @@ class _ControlledPageState extends State<ControlledPage> {
         // 这一组要回答的两件事：注册到哪台服务器、对方用哪个码查到我。
         _buildServerRoute(context),
         const SizedBox(height: 2),
-        _valueRow(
-          context,
-          '配对码',
-          _currentPairCode == null ? '（未设置）' : _currentPairCode!,
-          const Key('controlledSignalingPairCode'),
-          mono: true,
-        ),
+        // 与直连卡那一格是同一个值（同一台被控机、同一台主控，不该有两个码）。
+        _buildPairCodeEditor(context, 'controlledSignaling'),
         // 注册到哪一台：就是这张卡的一部分（用户 2026-12-08 定的位置）。
         if (widget.signalingServers != null) ...<Widget>[
           const SizedBox(height: 10),

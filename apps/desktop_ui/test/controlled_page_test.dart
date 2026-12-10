@@ -624,6 +624,160 @@ void main() {
     });
   });
 
+  // 用户 2026-12-10（COL-244）：配对码不要藏在设置里，直连与信令两张卡片下面各放一格，
+  // 两格绑的是同一个值；改完立刻生效（能重启监听就重启，正在被控就不替用户断线）。
+  group('配对码：两张卡片下各一格，同一个值', () {
+    late FakeSettingsStore store;
+    late ControlledSessionController pairController;
+
+    setUp(() {
+      store = FakeSettingsStore(
+        initial: const DesktopSettings(
+          controlled: ControlledSettings(pairCode: '246810'),
+        ),
+      );
+      pairController = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        // 生产入口（main.dart）就是从这里读设置里的码：替身照抄，页面与控制器才看同一个值。
+        fixedPairCode: () => store.current!.controlled.pairCode,
+        adoptedProbeInterval: null,
+        restart: const ControlledRestartPolicy(),
+        configuredListenPort: () => store.current!.controlled.listenPort,
+      );
+      launcher.settings = () => store.current!.controlled;
+    });
+
+    tearDown(() => pairController.dispose());
+
+    Future<void> pumpPair(
+      WidgetTester tester, {
+      SignalingServersController? signalingServers,
+    }) async {
+      useFixedWindow(tester, const Size(1200, 2200));
+      await pumpControlledPage(
+        tester,
+        pairController,
+        settingsStore: store,
+        signalingServers: signalingServers,
+      );
+    }
+
+    TextField directField(WidgetTester tester) =>
+        tester.widget<TextField>(find.byKey(const Key('controlledDirectPairCodeField')));
+
+    /// 失焦即保存：点一下别处让输入框交出焦点（用户 2026-12-10 定：不要中间那颗保存按钮）。
+    Future<void> commit(WidgetTester tester) async {
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.pump();
+    }
+
+    testWidgets('直连卡下的那一格显示设置里的码，改完失焦即写盘并说明何时生效',
+        (WidgetTester tester) async {
+      await pumpPair(tester);
+      expect(directField(tester).controller!.text, '246810');
+
+      // 规范化只有一份（connect_string.dart 的 normalizePairCode）：空格与连字符忽略、字母折大写。
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc 12-3');
+      await commit(tester);
+
+      expect(store.savedSettings?.controlled.pairCode, 'ABC123',
+          reason: '写盘的是规范化之后的码，界面不该自己写第二套规则');
+      expect(directField(tester).controller!.text, 'ABC123');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
+        contains('下次「允许被控」时使用 ABC123'),
+        reason: '没在监听时如实说"下次生效"，不假装已经生效',
+      );
+    });
+
+    testWidgets('不合规的码就地报错且不写盘（文案来自同一份判据）', (WidgetTester tester) async {
+      await pumpPair(tester);
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), '23456');
+      await commit(tester);
+
+      expect(store.savedSettings, isNull, reason: '不合规不许落盘');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeError'))).data,
+        contains('配对码至少 6 位'),
+      );
+
+      // @ 是连接串的分隔符，宿主也不收：这条判据同样来自 normalizePairCode。
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc@123');
+      await commit(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeError'))).data,
+        contains('不能包含 @'),
+      );
+      expect(store.savedSettings, isNull);
+    });
+
+    testWidgets('信令卡下那一格与直连卡是同一个值：改一处，另一处立刻同步',
+        (WidgetTester tester) async {
+      final SignalingServersController servers = await loadedSignalingServers();
+      await pumpPair(tester, signalingServers: servers);
+
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'sig12345');
+      await commit(tester);
+      expect(store.savedSettings?.controlled.pairCode, 'SIG12345');
+
+      await showControlledSignalingMode(tester);
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('controlledSignalingPairCodeField')))
+            .controller!
+            .text,
+        'SIG12345',
+        reason: '一台被控机对同一台主控不该有两套码：两格绑的是同一个 controller',
+      );
+    });
+
+    testWidgets('正在监听且没有会话：改码后立刻重启监听，新码当场生效', (WidgetTester tester) async {
+      await pumpPair(tester);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess first = launcher.started.single;
+      await first.emit('port=7812');
+      await tester.pump();
+
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc123');
+      await commit(tester);
+
+      expect(launcher.started.length, 2, reason: '没有会话在跑，就该重启监听让新码生效');
+      expect(launcher.codes.last, 'ABC123', reason: '新起的宿主必须带新的码');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
+        contains('现在生效'),
+      );
+    });
+
+    testWidgets('正在被控：只保存不重启（重启 = 掐断当前会话），并如实说明断开后生效',
+        (WidgetTester tester) async {
+      await pumpPair(tester);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess first = launcher.started.single;
+      await first.emit('port=7812');
+      await first.emit('srp_ok peer=phone');
+      await tester.pump();
+      expect(pairController.isBeingControlled, isTrue);
+
+      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc123');
+      await commit(tester);
+
+      expect(launcher.started.length, 1, reason: '正在被控时不许替用户断线');
+      expect(first.killed, isFalse);
+      expect(store.savedSettings?.controlled.pairCode, 'ABC123');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
+        contains('当前会话仍在用旧码 246810'),
+      );
+    });
+  });
+
   group('直连区块：端口就地可改，默认 7812', () {
     late FakeSettingsStore store;
     late ControlledSessionController directController;

@@ -7,10 +7,11 @@
 // 信令地址在设置页又有一个列表），用户在两处看到不同的值时会以为"改了没生效"。
 // 现在的判据只有一条——**能改变下一步动作的授权必须紧挨着那个动作**：
 //   * 监听端口、允许远程输入/摄像头/麦克风 → 只在被控端页（改了要重启宿主，就地提示）；
-//   * 配对码、TLS、画面质量、身份与信任 → 只在设置页；登录自启由安装脚本注册，本页没有开关；
+//   * TLS、画面质量、身份与信任 → 只在设置页（配对码 2026-12-10 起在被控端页两张卡片下）；
+//     登录自启由安装脚本注册，本页没有开关；
 //   * 信令服务器列表 → 只在「信令服务器」这一张卡里管理，另两处只放**选择器**（同一份数据）。
 //
-// 写入策略不变：画质/配对码/诊断这些固定候选或单值字段改完立刻写盘；
+// 写入策略不变：画质/诊断这些固定候选或单值字段改完立刻写盘；
 // 监听端口不再在这里，所以本页没有"端口还没保存"这种中间态。
 
 import 'dart:async';
@@ -97,8 +98,6 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   // ---- 被控端参数 ----
   late ControlledSettings _controlled = widget.initialSettings.controlled;
-  late final TextEditingController _pairCode =
-      TextEditingController(text: _controlled.pairCode);
   String? _controlledError;
   String? _controlledMessage;
   bool _controlledBusy = false;
@@ -158,7 +157,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// 别的页面（被控端）也写这几个字段：它写完会通过壳把新设置传进来。
-  /// 不跟上的话，这一页下一次保存（哪怕只是改配对码）就会拿旧值把刚写的冲回去。
+  /// 不跟上的话，这一页下一次保存（哪怕只是改画面质量）就会拿旧值把刚写的冲回去。
   @override
   void didUpdateWidget(SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -186,7 +185,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    _pairCode.dispose();
     _manifestPath.dispose();
     super.dispose();
   }
@@ -217,7 +215,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 画面质量：值只可能来自固定候选，改完立刻写盘。
   ///
   /// 为什么不要「保存」按钮：这几项没有跨字段校验以外的状态，一个按钮只能换来
-  /// 一个"忘了按"的坑。配对码同理（填满 6 位即写盘）。
+  /// 一个"忘了按"的坑。
   Future<void> _applyQuality(ControlledSettings next) async {
     setState(() {
       _controlled = next;
@@ -258,22 +256,6 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.onSettingsChanged?.call(updated);
   }
 
-  /// 配对码：够 6 位就落盘（它是唯一凭证，改完就该生效，不该等一个保存按钮）。
-  ///
-  /// 判据与宿主/服务端/Android 是**同一条**（用户 2026-12-09 定）：规范化后长度 ≥ 6，
-  /// 字符不限（字母、数字、特殊字符都收）。改前这里是 `^[0-9]{6}$` —— 只能 6 位纯数字，
-  /// 而宿主受理的是 6/8 位字母数字，两个模式的要求互相矛盾，用户设的码能不能用取决于
-  /// 从哪条路设的。
-  Future<void> _onPairCodeChanged(String raw) async {
-    final String code = raw.trim();
-    setState(() {});
-    if (code.length < 6 || code == _controlled.pairCode) {
-      return;
-    }
-    _controlled = _controlled.copyWith(pairCode: code);
-    await _persist();
-  }
-
   Future<void> _saveControlled() async {
     setState(() {
       _controlledError = null;
@@ -291,16 +273,9 @@ class _SettingsPageState extends State<SettingsPage> {
       });
       return;
     }
-    final String pairCode = _pairCode.text.trim();
-    // 必填：服务端不再下发随机码，空码的注册会被 PAIR_CODE_REQUIRED 拒掉。
-    // 与其让用户在「允许被控」上撞一个服务端错误，不如在这里当场拦住。
-    if (pairCode.length < 6) {
-      setState(() => _controlledError = '配对码必填：6 位以上，字母、数字、特殊字符都可以');
-      return;
-    }
-    final DesktopSettings updated = _snapshot.copyWith(
-      controlled: _controlled.copyWith(pairCode: pairCode),
-    );
+    // 配对码不在这一页改（COL-244：改到被控端页两张卡片下的输入格，改完即刻生效），
+    // 所以这里既不校验也不回写它——照旧从 _controlled 原样带上，别把别处的改动冲掉。
+    final DesktopSettings updated = _snapshot.copyWith(controlled: _controlled);
     setState(() => _controlledBusy = true);
     try {
       await widget.settingsStore?.save(updated);
@@ -626,7 +601,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // -------------------------------------------------------------------------
-  // 被控端（配对码 / 直连模式 / 信令服务器模式）
+  // 被控端（直连模式 / 信令服务器模式；配对码 2026-12-10 起在被控端页两张卡片下）
   // -------------------------------------------------------------------------
 
   Widget _controlledGroup(ThemeData theme) {
@@ -642,34 +617,9 @@ class _SettingsPageState extends State<SettingsPage> {
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 12),
-          // 配对码是**唯一凭证**：没有码就起不了被控端，而服务端拒的是"没带码的注册"，
-          // 用户会以为是网络问题。它是被控端组的第一个字段，也是全应用唯一可编辑处。
-          TextField(
-            key: const Key('settingsPairCodeField'),
-            controller: _pairCode,
-            // 不再限数字、也不限 6 位：码由用户自己定，字符集与长度上限都不该由界面替宿主决定。
-            keyboardType: TextInputType.text,
-            decoration: InputDecoration(
-              labelText: '配对码（必填，6 位以上）',
-              // 能改变下一步动作的只有"填够就保存"；有效期这种解释收进问号（NYCD-176）。
-              helperText: '填够 6 位即保存（字母、数字、特殊字符都可以）。',
-              // 空 = 还没开始填，不是错误：一进设置页就红字，用户会以为配对码坏了。
-              // 只有"开始填了但不够 6 位"才报。
-              errorText: _pairCode.text.trim().isEmpty ||
-                      _pairCode.text.trim().length >= 6
-                  ? null
-                  : '需要 6 位以上',
-              suffixIcon: const Padding(
-                padding: EdgeInsets.only(right: 8),
-                child: InfoTip(
-                  key: Key('settingsPairCodeTip'),
-                  message: '长期有效，直到你修改；改码后旧码立即失效。',
-                ),
-              ),
-              suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-            ),
-            onChanged: (String value) => unawaited(_onPairCodeChanged(value)),
-          ),
+          // 配对码**不在这里改**（COL-244，用户 2026-12-10 定）：它就在被控端页
+          // 「直连设置」与「信令服务器」两张卡片下面各一格，改完立即生效。两个入口会让状态对不上，
+          // 所以设置页这一格连同它的写盘路径一起删掉了。
           const Divider(height: 28),
           const SectionTitle(text: '直连模式'),
           const SizedBox(height: 4),
@@ -900,7 +850,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 保存按钮：配对码有格式校验、画质组合有跨字段校验，所以走显式保存。
+  /// 保存按钮：画质组合有跨字段校验，所以走显式保存（配对码不在这一页，见 COL-244）。
   Widget _buildControlledSave(ThemeData theme) {
     return Wrap(
       spacing: 12,

@@ -43,7 +43,6 @@ class _TipCase {
 }
 
 const List<_TipCase> _kSettingsTips = <_TipCase>[
-  _TipCase('settingsPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
   // NYCD-184（第二批）：端点配置整段删除、监听端口只读，两条问号随之离开设置页；
   // 新增的是「信令服务器」管理面板的作用域说明。
   _TipCase('settingsServersTip', '唯一的管理面板', '这是唯一的管理面板'),
@@ -67,6 +66,8 @@ const List<_TipCase> _kTransferTips = <_TipCase>[
 /// 被控页里**跟着分段走**的两条：端口说明在「直连」组，地址行也在「直连」组。
 const List<_TipCase> _kControlledDirectTips = <_TipCase>[
   _TipCase('controlledDirectPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
+  // 2026-12-10（COL-244）：配对码的说明从设置页搬到这张卡片的输入格上。
+  _TipCase('controlledDirectPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
   _TipCase('controlledTellHostTip', '粘一行就能连', '粘一行就能连'),
 ];
 
