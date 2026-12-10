@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""CI 步骤执行器：`tools/ci/steps.json` 的唯一执行入口。
+
+远端 `.github/workflows/ci.yml` 的每个 job 只做三件事：装工具链、`--check-versions`、
+逐条 `python tools/ci/ci_step.py --step <id>`；本地 `tools/ci/ci_local.sh` 调同一份清单。
+命令只写在 steps.json 里，两端的差别只有「谁把工具链装好」（远端由 action 装，本地是开发机现成的）。
+这样「CI 红」永远可以用本地同一条命令复现，不会变成第二套谜团。
+
+输出契约（CI 日志与本地都靠它定位）：
+    GATE <gate>=PASS|FAIL|SKIP detail=<一行摘要>
+    LOG  build/ci/logs/<step-id>.log
+失败时额外打印日志尾部；`--verify-workflow` 校验 yml 与清单没有漂移。
+
+用法：
+    python tools/ci/ci_step.py --list
+    python tools/ci/ci_step.py --step gates.runall
+    python tools/ci/ci_step.py --job native-msvc
+    python tools/ci/ci_step.py --platform windows      # 本机平台的全部 job
+    python tools/ci/ci_step.py --platform wsl          # 仅 Linux 专属步骤，经 WSL 执行
+    python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml
+    python tools/ci/ci_step.py --check-versions python,cmake,ninja
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+REGISTRY_PATH = Path(__file__).resolve().parent / "steps.json"
+LOG_DIR = ROOT / "build" / "ci" / "logs"
+
+# 2 空格缩进的 job 级键里这些不是 job（job_re 会把 `  steps:` 也当成 job 名）。
+_NOT_JOBS = {
+    "name",
+    "runs-on",
+    "timeout-minutes",
+    "strategy",
+    "steps",
+    "env",
+    "permissions",
+    "defaults",
+    "concurrency",
+    "needs",
+    "if",
+    "outputs",
+    "uses",
+    "with",
+    "run",
+    "shell",
+    "working-directory",
+    "continue-on-error",
+}
+
+
+def _configure_utf8_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def load_registry() -> dict:
+    data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    if data.get("schema") != 1:
+        raise SystemExit(f"steps.json schema={data.get('schema')!r}，只认识 1")
+    steps = {}
+    for step in data["steps"]:
+        step_id = step["id"]
+        if step_id in steps:
+            raise SystemExit(f"steps.json 里 id 重复：{step_id}")
+        steps[step_id] = step
+    job_ids = {job["id"] for job in data["jobs"]}
+    for step in data["steps"]:
+        if step.get("job") not in job_ids:
+            raise SystemExit(f"step {step['id']} 的 job 字段 {step.get('job')!r} 不是已知 job")
+    for job in data["jobs"]:
+        for step_id in job["steps"]:
+            if step_id not in steps:
+                raise SystemExit(f"job {job['id']} 引用了不存在的 step：{step_id}")
+    return data
+
+
+def _steps_of_job(registry: dict, job_id: str) -> list[dict]:
+    by_id = {step["id"]: step for step in registry["steps"]}
+    job = next(j for j in registry["jobs"] if j["id"] == job_id)
+    return [by_id[step_id] for step_id in job["steps"]]
+
+
+def _detail(step: dict, text: str, code: int) -> str:
+    spec = step.get("detail") or {"kind": "exit"}
+    kind = spec.get("kind", "exit")
+    if kind == "exit":
+        return f"exit={code}"
+    if kind == "junit":
+        pattern = ROOT / spec["glob"]
+        tests = failed = skipped = 0
+        files = sorted(glob.glob(str(pattern)))
+        for path in files:
+            try:
+                tree = ET.parse(path)
+            except ET.ParseError:
+                continue
+            for suite in tree.getroot().iter("testsuite"):
+                tests += int(suite.get("tests") or 0)
+                failed += int(suite.get("failures") or 0) + int(suite.get("errors") or 0)
+                skipped += int(suite.get("skipped") or 0)
+        if not files:
+            return f"junit_files=0 (glob {spec['glob']})"
+        return spec["format"].format(tests=tests, failed=failed, skipped=skipped)
+    if kind == "flutter_test":
+        last = None
+        for match in re.finditer(r"\+(?P<passed>\d+)(?: ~(?P<skipped>\d+))?(?: -(?P<failed>\d+))?", text):
+            last = match
+        if last is None:
+            return f"exit={code}"
+        groups = {key: (value or "0") for key, value in last.groupdict().items()}
+        return "passed={passed} skipped={skipped} failed={failed}".format(**groups)
+    if kind == "count":
+        count = len(re.findall(spec["regex"], text, re.MULTILINE))
+        return spec["format"].format(count=count)
+    if kind == "regex":
+        last = None
+        for match in re.finditer(spec["regex"], text, re.MULTILINE):
+            last = match
+        if last is None:
+            return f"exit={code}"
+        groups = {key: (value if value is not None else "0") for key, value in last.groupdict().items()}
+        return spec["format"].format(**groups)
+    return f"exit={code}"
+
+
+def _bash_path() -> str:
+    """找到非 WSL 的 bash。
+
+    Windows 的 PATH 里 `bash.exe` 首先是 System32 里的 WSL 入口（本机实测：它会打印
+    localhost 转发警告，并把 C: 路径当成不存在），拿它跑步骤会得到「No such file or directory」
+    这种看起来像仓库缺文件的失败。所以显式优先 Git Bash，并拒绝 system32 下的那个。
+    """
+    if os.name != "nt":
+        return shutil.which("bash") or "/bin/bash"
+    for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
+        if Path(candidate).is_file():
+            return candidate
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    raise SystemExit(
+        "找不到 Git Bash：Windows 上执行 .sh / ./gradlew 需要它"
+        "（PATH 里的 System32\\bash.exe 是 WSL，不可用）"
+    )
+
+
+def _host_argv(argv: list[str]) -> list[str]:
+    """把 shell 脚本类命令交给 bash / cmd，其余按原样执行（不经 shell 转发）。"""
+    head = argv[0]
+    if head in ("bash", "sh"):
+        return [_bash_path(), *argv[1:]]
+    if head.startswith("./"):
+        return [_bash_path(), *argv]
+    if os.name == "nt" and head == "flutter":
+        # flutter 在 Windows 上是 flutter.bat：CreateProcess 不认 .bat，交给 cmd。
+        return ["cmd.exe", "/c", *argv]
+    return argv
+
+
+def _to_wsl_path(path: Path) -> str:
+    text = str(path).replace("\\", "/")
+    match = re.match(r"^([A-Za-z]):/(.*)$", text)
+    if match:
+        return f"/mnt/{match.group(1).lower()}/{match.group(2)}"
+    return text
+
+
+def _run_command(command: list[str], log_path: Path, timeout_s: int, cwd: Path, extra_env: dict | None) -> int:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    # 子进程的 stdout 是管道不是终端：不设这个，Python 子脚本会整段缓冲，CI 日志要到
+    # 步骤结束才有内容（长步骤看起来像挂了）。
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.update(extra_env or {})
+    started = time.time()
+    code = 124
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            bufsize=1,
+            cwd=str(cwd),
+        )
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            code = proc.wait(timeout=max(1, timeout_s))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            timeout_line = f"\nTIMEOUT step exceeded {timeout_s}s\n"
+            log.write(timeout_line)
+            log.flush()
+            sys.stdout.write(timeout_line)
+            code = 124
+        elapsed = time.time() - started
+        log.write(f"\n# exit={code} elapsed={elapsed:.1f}s\n")
+    return code
+
+
+def run_step(step: dict, platform: str, wsl: bool) -> dict:
+    cwd = ROOT / step.get("cwd", ".")
+    argv = list(step["argv"])
+    step_env = {key: str(value) for key, value in (step.get("env") or {}).items()}
+    if wsl:
+        inner = [f"cd {shlex.quote(_to_wsl_path(cwd))}"]
+        for key, value in step_env.items():
+            inner.append(f"export {key}={shlex.quote(value)}")
+        inner.append("exec " + " ".join(shlex.quote(arg) for arg in argv))
+        command = ["wsl.exe", "--", "bash", "-lc", " && ".join(inner)]
+        run_env = {"WSL_UTF8": "1"}
+    else:
+        command = _host_argv(argv)
+        run_env = step_env
+    timeout_s = int(step.get("timeout_min", 10) * 60)
+    log_path = LOG_DIR / f"{step['id']}.log"
+    print(f"\n=== STEP {step['id']} (gate={step['gate']}, platform={platform}) ===", flush=True)
+    code = _run_command(command, log_path, timeout_s, cwd, run_env)
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    skip_regex = step.get("skip_regex")
+    skip = None
+    if skip_regex:
+        match = re.search(skip_regex, text, re.MULTILINE)
+        if match and code == 0:
+            skip = match.groupdict().get("reason") or match.group(0)
+    if skip is not None:
+        status, detail = "SKIP", f"skip {skip}"
+    elif code == 0:
+        status, detail = "PASS", _detail(step, text, code)
+    else:
+        status, detail = "FAIL", _detail(step, text, code)
+    print(f"GATE {step['gate']}={status} detail={detail}", flush=True)
+    print(f"LOG  {log_path.relative_to(ROOT).as_posix()}", flush=True)
+    if status == "FAIL":
+        tail = [line.rstrip() for line in text.strip().splitlines() if line.strip()][-15:]
+        for line in tail:
+            print(f"  | {line}", flush=True)
+    return {"id": step["id"], "gate": step["gate"], "status": status, "detail": detail, "exit": code}
+
+
+def _skipped(step: dict, platform: str) -> dict:
+    print(f"\n=== STEP {step['id']} (gate={step['gate']}, platform={platform}) ===")
+    print(f"GATE {step['gate']}=SKIP detail=platform={platform} not runnable on this host", flush=True)
+    return {"id": step["id"], "gate": step["gate"], "status": "SKIP", "detail": f"platform={platform}", "exit": 0}
+
+
+def cmd_run(registry: dict, platform: str, job_ids: list[str], keep_going: bool) -> int:
+    if platform == "host":
+        platform = "windows" if os.name == "nt" else "linux"
+    results: list[dict] = []
+    jobs = registry["jobs"] if not job_ids else [job for job in registry["jobs"] if job["id"] in job_ids]
+    if job_ids and len(jobs) != len(job_ids):
+        known = ", ".join(job["id"] for job in registry["jobs"])
+        missing = [job_id for job_id in job_ids if job_id not in {job["id"] for job in jobs}]
+        print(f"未知 job：{', '.join(missing)}（可选：{known}）", file=sys.stderr)
+        return 2
+    for job in jobs:
+        print(f"\n##### JOB {job['id']} (runner={job['runner']}, timeout={job['timeout_min']}min) #####", flush=True)
+        for step in _steps_of_job(registry, job["id"]):
+            if platform != "wsl" and platform not in step["platforms"]:
+                results.append(_skipped(step, platform))
+                continue
+            result = run_step(step, platform, wsl=(platform == "wsl"))
+            results.append(result)
+            if result["status"] == "FAIL" and not keep_going:
+                break
+    passed = sum(1 for item in results if item["status"] == "PASS")
+    failed = sum(1 for item in results if item["status"] == "FAIL")
+    skipped = sum(1 for item in results if item["status"] == "SKIP")
+    print(
+        f"\nSUMMARY platform={platform} pass={passed} fail={failed} skip={skipped} total={len(results)}",
+        flush=True,
+    )
+    return 1 if failed else 0
+
+
+def _parse_workflow(path: Path) -> dict[str, list[str]]:
+    jobs: dict[str, list[str]] = {}
+    current: str | None = None
+    in_jobs = False
+    step_re = re.compile(r"ci_step\.py --step ([A-Za-z0-9_.-]+)")
+    job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if raw.startswith("jobs:"):
+            in_jobs = True
+            current = None
+            continue
+        if not in_jobs:
+            continue
+        if raw and not raw.startswith(" "):
+            in_jobs = False
+            current = None
+            continue
+        match = job_re.match(raw)
+        if match and match.group(1) not in _NOT_JOBS:
+            current = match.group(1)
+            jobs[current] = []
+            continue
+        if current:
+            jobs[current].extend(step_re.findall(raw))
+    return jobs
+
+
+def cmd_verify_workflow(registry: dict, path: Path) -> int:
+    if not path.is_file():
+        print(f"找不到 workflow：{path}", file=sys.stderr)
+        return 2
+    workflow = _parse_workflow(path)
+    problems: list[str] = []
+    registry_jobs = {job["id"]: job for job in registry["jobs"]}
+    for job_id, job in registry_jobs.items():
+        if job_id not in workflow:
+            problems.append(f"ci.yml 缺少 job {job_id}")
+            continue
+        if workflow[job_id] != job["steps"]:
+            problems.append(f"job {job_id} 的步骤与 steps.json 不一致：yml={workflow[job_id]} json={job['steps']}")
+    for job_id in workflow:
+        if job_id not in registry_jobs:
+            problems.append(f"ci.yml 有 steps.json 里不存在的 job：{job_id}")
+    all_ids = [step["id"] for step in registry["steps"]]
+    referenced = [step_id for steps in workflow.values() for step_id in steps]
+    for step_id in referenced:
+        if step_id not in all_ids:
+            problems.append(f"ci.yml 引用了不存在的 step：{step_id}")
+    # 同一个 step 可以在不同 job 里重复（如 flutter.pub），但同一个 job 里出现两次一定是复制粘贴的错误。
+    for job_id, step_ids in workflow.items():
+        duplicates = {step_id for step_id in step_ids if step_ids.count(step_id) > 1}
+        for step_id in sorted(duplicates):
+            problems.append(f"step {step_id} 在 job {job_id} 里被重复执行")
+    if problems:
+        for problem in problems:
+            print(f"WORKFLOW-MISMATCH {problem}", file=sys.stderr)
+        return 1
+    step_count = sum(len(steps) for steps in workflow.values())
+    print(f"workflow OK: {len(workflow)} jobs, {step_count} steps, 与 steps.json 逐条一致")
+    return 0
+
+
+def cmd_check_versions(registry: dict, names: list[str]) -> int:
+    toolchains = registry["toolchains"]
+    failures = 0
+    for name in names:
+        spec = toolchains.get(name)
+        if spec is None:
+            print(f"未知工具：{name}（steps.json toolchains 里没有）", file=sys.stderr)
+            failures += 1
+            continue
+        argv = _host_argv(list(spec["argv"]))
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            output = (proc.stdout or "") + (proc.stderr or "")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"TOOL {name}=MISSING ({exc})", file=sys.stderr)
+            failures += 1
+            continue
+        match = re.search(spec["regex"], output, re.MULTILINE)
+        actual = match.group(1) if match else "(未解析)"
+        expected = spec.get("expect")
+        if expected is None:
+            print(f"TOOL {name}={actual} (recorded, no assertion)")
+            continue
+        if actual == expected:
+            print(f"TOOL {name}={actual} expected={expected} OK")
+        else:
+            print(f"TOOL {name}={actual} expected={expected} MISMATCH", file=sys.stderr)
+            failures += 1
+    return 1 if failures else 0
+
+
+def cmd_list(registry: dict) -> int:
+    print(f"runners: ubuntu={registry['runners']['ubuntu']} windows={registry['runners']['windows']}")
+    for job in registry["jobs"]:
+        print(f"\njob {job['id']}  runner={job['runner']}  timeout={job['timeout_min']}min")
+        for step in _steps_of_job(registry, job["id"]):
+            print(f"  {step['id']:<24} gate={step['gate']:<24} platforms={','.join(step['platforms'])}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    _configure_utf8_output()
+    parser = argparse.ArgumentParser(
+        prog="ci_step.py", description="按 steps.json 执行 CI 步骤（远端与本地同一份清单）"
+    )
+    parser.add_argument("--list", action="store_true", help="列出 job / step")
+    parser.add_argument("--step", default="", help="只跑一个 step id")
+    parser.add_argument("--job", action="append", default=[], help="只跑指定 job（可重复）")
+    parser.add_argument("--platform", default="", choices=["host", "windows", "linux", "wsl"], help="按平台选择步骤")
+    parser.add_argument(
+        "--keep-going", action="store_true", help="step 失败后继续跑完（本地诊断；CI 由 workflow 逐步中断）"
+    )
+    parser.add_argument(
+        "--verify-workflow", default="", metavar="PATH", help="校验 workflow 与 steps.json 是否逐条一致"
+    )
+    parser.add_argument("--check-versions", default="", metavar="A,B", help="断言工具版本等于 steps.json 的 pin")
+    args = parser.parse_args(argv)
+    registry = load_registry()
+    if args.list:
+        return cmd_list(registry)
+    if args.verify_workflow:
+        return cmd_verify_workflow(registry, Path(args.verify_workflow))
+    if args.check_versions:
+        return cmd_check_versions(registry, [item.strip() for item in args.check_versions.split(",") if item.strip()])
+    if args.step:
+        by_id = {step["id"]: step for step in registry["steps"]}
+        step = by_id.get(args.step)
+        if step is None:
+            print(f"未知 step：{args.step}", file=sys.stderr)
+            return 2
+        platform = args.platform or "host"
+        if platform == "host":
+            platform = "windows" if os.name == "nt" else "linux"
+        if platform != "wsl" and platform not in step["platforms"]:
+            print(f"step {step['id']} 不支持平台 {platform}（支持：{','.join(step['platforms'])}）", file=sys.stderr)
+            return 2
+        result = run_step(step, platform, wsl=(platform == "wsl"))
+        return 0 if result["status"] in ("PASS", "SKIP") else 1
+    if not args.platform:
+        parser.error("需要 --platform（或 --step / --list / --verify-workflow / --check-versions）")
+    return cmd_run(registry, args.platform, args.job, args.keep_going)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
