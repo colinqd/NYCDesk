@@ -17,14 +17,14 @@
 
 | check 名（GitHub UI 显示为 `CI / <名字>`） | runner | 步骤（steps.json id） | 超时 |
 |---|---|---|---|
-| `checks` | ubuntu-latest | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
-| `go` | ubuntu-latest | go.vet、go.test（`-race -count=1`） | 12 min |
-| `android-unit` | ubuntu-latest | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
-| `flutter-desktop` | windows-latest | flutter.pub、analyze、test（`-j 1`） | 22 min |
-| `flutter-build` | windows-latest | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
-| `native-mingw` | windows-latest | mingw.configure / build / ctest | 18 min |
-| `native-msvc` | windows-latest | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
-| `linux-media-transport` | ubuntu-latest | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
+| `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
+| `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
+| `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
+| `flutter-desktop` | windows-2025 | flutter.pub、analyze、test（`-j 1`） | 22 min |
+| `flutter-build` | windows-2025 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
+| `native-mingw` | windows-2025 | mingw.configure / build / ctest | 18 min |
+| `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
+| `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
 
 job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
 `android-unit` 约 4 分钟；拆出 `flutter-build` 是为了不让构建把测试 job 推过 25 分钟）。
@@ -51,9 +51,9 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 
 | 工具 | pin | 谁来装 |
 |---|---|---|
-| Python | 3.12.10 | `actions/setup-python` |
+| Python | 3.12（`match: prefix`，补丁号随镜像） | `actions/setup-python`，`python-version: "3.12"` |
 | CMake | 4.3.1 | `pip install cmake==4.3.1`（PyPI 官方 wheel） |
-| Ninja | 1.13.2 | `pip install ninja==1.13.2` |
+| Ninja | 1.13.2（`match: prefix`，见 §4.3） | `pip install ninja==1.13.2` |
 | Go | 1.26.3 | `actions/setup-go` |
 | JDK | Temurin 17.0.12 | `actions/setup-java` |
 | Flutter | 3.29.3（Dart 3.7.2） | 本文件里直接下载 stable zip（sha256 写死）+ `--check-versions` 断言 |
@@ -68,7 +68,11 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 `git push origin --tags`。
 
 每个 job 在跑验证前先 `ci_step.py --check-versions …`，版本对不上直接红（不会带着错的工具链跑出
-一版「看起来绿」的结果）。**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-latest` 镜像滚动，
+一版「看起来绿」的结果）。**runner 镜像本身也钉住**：`ubuntu-24.04` / `windows-2025`。2026-12-10 实测 `ubuntu-latest`
+在两次运行之间从 24.04 跳到 26.04，`setup-python` 找不到 3.12.10，4 个 job 一起红（§4.3）。
+钉住的代价是镜像退役时要手动升一次（GitHub 会提前公告），换来的是「本机验证过的镜像 = CI 跑的镜像」。
+
+**不可 pin 的部分**：MSVC 与 Windows SDK 随 `windows-2025` 镜像滚动，
 msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，
 `--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
 
@@ -77,7 +81,7 @@ msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本打进�
 Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 2026-12-01 的 WinError 1920 事故），
 还原缓存只会制造「本机绿、CI 红」或反过来。git-cliff 的下载落在 `build/ci/tools`。
 
-## 4.1 2026-12-10 远端首跑结果与修复
+## 4.1 远端首跑结果与修复（`bf0ce3d0` 那版 ci.yml）
 
 第一次真跑（run `48467519382`，提交 `a5e62bb2`）8 个 job 里 3 绿 5 红。按 GitHub jobs API 的逐步结论：
 
@@ -87,11 +91,12 @@ Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 20
 | `android-unit` | `android-actions/setup-android@v3`（exit 1） | 同一类问题；改为用 runner 自带 `cmdline-tools` 显式 `sdkmanager --install`，`setup-java` 升 v5 |
 | `native-msvc` / `linux-media-transport` | `ci_step.py --check-versions`（exit 1） | pip 装的 cmake/ninja 不在 PATH 最前，断言读到镜像自带版本；增加「把 sysconfig scripts 目录写进 GITHUB_PATH」步骤 |
 
-同一轮把 `runs-on` 统一成 `ubuntu-latest` / `windows-latest`（标签可用性交给 GitHub 自己维护），
-并让 `ci_step.py` 在失败时补打 `::error::GATE …=FAIL detail=…`：没有 job 日志权限时，annotation 里也能看到
+同一轮把 `runs-on` 统一成 `ubuntu-latest` / `windows-latest`，**这个决定在第二次复跑被推翻**
+（`ubuntu-latest` 从 24.04 跳到 26.04，4 个 job 一起红）：现在钉 `ubuntu-24.04` / `windows-2025`，见 §4 与 §4.3。
+另外 `ci_step.py` 在失败时补打 `::error::GATE …=FAIL detail=…`：没有 job 日志权限时，annotation 里也能看到
 是哪一门、什么明细。
 
-### 4.2 失败原因进 annotation：不依赖 job 日志权限
+## 4.2 失败原因进 annotation：不依赖 job 日志权限
 
 公共仓库的 annotations 可以匿名读（`GET /repos/{owner}/{repo}/check-runs/{id}/annotations`），
 job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
@@ -108,13 +113,40 @@ job 日志要 admin 权限。所以每个 job 的最后一个步骤是：
 - 有 `=FAIL`：打 `::error title=<job>::GATE <gate>=FAIL detail=<detail>`，紧跟该 step 日志尾 8 行
   （前 400 字符、换行压成空格），最后一条 `::error title=<job>::LOG build/ci/logs/<step>.log`；
 - 无论红绿都打 `::notice title=<job>::SUMMARY job=<job> pass=<n> fail=<n> skip=<n>`，
-  这样「绿但少跑了门」在 run 页面上也能一眼看出来。
+  这样「绿但少跑了门」在 run 页面上也能一眼看出来；job 红但**一条 GATE 都没有**时 SUMMARY 追加
+  `no-gate-records`，同时打 `::error title=<job>::GATE ?=FAIL detail=job status=<status>，没有任何 step
+  产生 GATE 记录（失败发生在装工具链/action 阶段）` 与 `NO-LOG 未跑到的 step：…`。这一支靠注解步骤上的
+  `env: JOB_STATUS: ${{ job.status }}` 区分「红了」与「还没跑到」。
 
 `annotations` 步骤带 `if: always()`，所以它自己写错 job id（`--annotate` 未知 job 退出 2）会把绿 job 变红。
 为此 `--verify-workflow` 增加断言：每个 job 必须**恰好有一条** `--annotate <它自己的 id>`，且不得指向不存在的 job。
 试红记录（2026-12-10，本机）：把 `native-msvc` 的注解写成 `--annotate gates` → `WORKFLOW-MISMATCH job native-msvc 的
 --annotate 步骤应为恰好一条 …实际 ['gates']` rc=1；删掉 `flutter-build` 的整段注解步骤 → `… 实际 []` rc=1；
 还原后 `workflow OK: 8 jobs, 21 steps` rc=0。
+
+## 4.3 第二次复跑（`d0de1296`）：2 绿 6 红，全在镜像漂移与断言过严
+
+绿：`flutter-desktop`（首轮红在旧 action 上，改自下 zip 后转绿）、`native-mingw`。
+6 个红，三类原因，**没有一条是代码回归**（`checks` / `go` 首轮是绿的，这两轮之间只改了 CI 文件）：
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `checks`、`go`、`android-unit`、`linux-media-transport` 红在 `setup-python`：`The version '3.12.10' with architecture 'x64' was not found for Ubuntu 26.04` | `ubuntu-latest` 已滚到 Ubuntu 26.04，setup-python 在那里没有 3.12.10 这个构建 | ① `runs-on` 钉回 `ubuntu-24.04`（本机验证过的镜像）② `python-version: "3.12"`，`steps.json` 里 Python `expect: "3.12"` + `match: prefix`（断言 major.minor，补丁号交给镜像） |
+| `native-msvc`、`flutter-build` 红在 `--check-versions`：`TOOL ninja=1.13.2.git.kitware.jobserver-pipe-1 expected=1.13.2 MISMATCH` | PyPI 的 `ninja==1.13.2` wheel 自报带 kitware 后缀；PATH 前置其实已经生效 | `steps.json` 里 Ninja 加 `match: prefix`（按段号比对，`1.13.3` 仍判红）。**CMake 保持 exact 4.3.1**：它来自我们自己的 pip pin，放成前缀就等于允许镜像自带的 cmake 混进来 |
+| 所有红 job 的 annotation 都是 `SUMMARY … pass=0 fail=0 skip=0` | 步骤根本没跑到时，`--annotate` 没有 GATE 行可读，只能打全零 | annotation 步骤带 `env: JOB_STATUS: ${{ job.status }}`；`--annotate` 在「job 红且零 GATE 记录」时改打 `::error title=<job>::GATE ?=FAIL detail=job status=failure，没有任何 step 产生 GATE 记录（失败发生在装工具链/action 阶段）` + `NO-LOG 未跑到的 step：…`，SUMMARY 追加 `no-gate-records` |
+
+`match: prefix` 的比对按 `.` 切段，不做裸字符串前缀（`3.1` 不会匹配 `3.12`）。试红记录
+（本机 `_version_matches` 直调）：
+
+```
+OK actual='3.12.10' expected='3.12' match=prefix -> True
+OK actual='3.13.1' expected='3.12' match=prefix -> False
+OK actual='3.1'    expected='3.12' match=prefix -> False
+OK actual='1.13.2.git.kitware.jobserver-pipe-1' expected='1.13.2' match=prefix -> True
+OK actual='1.13.3' expected='1.13.2' match=prefix -> False
+OK actual='4.3.1'  expected='4.3.1' match=exact  -> True
+OK actual='4.3.2'  expected='4.3.1' match=exact  -> False
+```
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 

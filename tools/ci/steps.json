@@ -12,7 +12,8 @@
         "--version"
       ],
       "regex": "Python (\\S+)",
-      "expect": "3.12.10"
+      "expect": "3.12",
+      "match": "prefix"
     },
     "cmake": {
       "argv": [
@@ -28,7 +29,8 @@
         "--version"
       ],
       "regex": "(\\S+)",
-      "expect": "1.13.2"
+      "expect": "1.13.2",
+      "match": "prefix"
     },
     "go": {
       "argv": [

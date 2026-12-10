@@ -430,13 +430,31 @@ def cmd_check_versions(registry: dict, names: list[str]) -> int:
         if expected is None:
             print(f"TOOL {name}={actual} (recorded, no assertion)")
             continue
-        if actual == expected:
+        if _version_matches(actual, expected, spec.get("match", "exact")):
             print(f"TOOL {name}={actual} expected={expected} OK")
         else:
             print(f"::error::TOOL {name}={actual} expected={expected} MISMATCH")
             print(f"TOOL {name}={actual} expected={expected} MISMATCH", file=sys.stderr)
             failures += 1
     return 1 if failures else 0
+
+
+def _version_matches(actual: str, expected: str, match: str) -> bool:
+    """`match: prefix` 用于「上游自己给版本号加后缀」的工具。
+
+    两种真实情况：runner 的 setup-python 在 Ubuntu 26.04 上没有 3.12.10（只有 3.12.x），
+    而 PyPI 的 ninja 1.13.2 wheel 自报 `1.13.2.git.kitware.jobserver-pipe-1`。
+    段号边界按 `.` 切，避免 `3.1` 前缀匹配上 `3.12`。
+    """
+    if match == "exact":
+        return actual == expected
+    if actual == expected:
+        return True
+    wanted = expected.count(".") + 1
+    actual_parts = actual.split(".")
+    if len(actual_parts) < wanted:
+        return False
+    return ".".join(actual_parts[:wanted]) == expected
 
 
 def cmd_list(registry: dict) -> int:
@@ -452,11 +470,12 @@ def _escape_annotation(text: str) -> str:
     return text.replace("%", "%25").replace("\r", "").replace("\n", " ")[:400]
 
 
-def cmd_annotate(registry: dict, job_id: str) -> int:
+def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
     """把一个 job 的失败原因打成 GitHub annotation（不需要 job 日志权限）。
 
     只读 build/ci/logs/<step>.log 里最后一条 GATE 行与失败 step 的最后几行：
     annotation 有数量上限（每步 10 条），所以不整段转发日志。
+    `job_status` 来自 `${{ job.status }}`：没有任何 GATE 记录时，是它告诉我们是「红了」还是「还没跑到」。
     """
     job = next((item for item in registry["jobs"] if item["id"] == job_id), None)
     if job is None:
@@ -474,6 +493,8 @@ def cmd_annotate(registry: dict, job_id: str) -> int:
     passed = sum(1 for _, gate, _ in records if "=PASS " in gate)
     failed = [item for item in records if "=FAIL " in item[1]]
     skipped = sum(1 for _, gate, _ in records if "=SKIP " in gate)
+    logged = {step["id"] for step, _, _ in records}
+    suffix = ""
     if failed:
         step, gate, text = failed[0]
         print(f"::error title={job_id}::{_escape_annotation(gate)}")
@@ -481,7 +502,18 @@ def cmd_annotate(registry: dict, job_id: str) -> int:
         for line in tail:
             print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
         print(f"::error title={job_id}::LOG build/ci/logs/{step['id']}.log")
-    print(f"::notice title={job_id}::SUMMARY job={job_id} pass={passed} fail={len(failed)} skip={skipped}")
+    elif job_status and job_status != "success":
+        # 一条 GATE 都没有还红：红在装工具链或第三方 action 上，我们的步骤根本没跑。
+        # 这时打 0/0/0 的 SUMMARY 是误导，必须明说是哪一段没跑到。
+        no_log = [step["id"] for step in _steps_of_job(registry, job_id) if step["id"] not in logged]
+        print(
+            f"::error title={job_id}::GATE ?=FAIL detail=job status={job_status}，"
+            "没有任何 step 产生 GATE 记录（失败发生在装工具链/action 阶段）"
+        )
+        if no_log:
+            print(f"::error title={job_id}::NO-LOG 未跑到的 step：{', '.join(no_log)}")
+        suffix = " no-gate-records"
+    print(f"::notice title={job_id}::SUMMARY job={job_id} pass={passed} fail={len(failed)} skip={skipped}{suffix}")
     return 0
 
 
@@ -513,7 +545,7 @@ def main(argv: list[str]) -> int:
     if args.check_versions:
         return cmd_check_versions(registry, [item.strip() for item in args.check_versions.split(",") if item.strip()])
     if args.annotate:
-        return cmd_annotate(registry, args.annotate)
+        return cmd_annotate(registry, args.annotate, os.environ.get("JOB_STATUS", ""))
     if args.step:
         by_id = {step["id"]: step for step in registry["steps"]}
         step = by_id.get(args.step)
