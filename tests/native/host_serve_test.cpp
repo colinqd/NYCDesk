@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "mini_test.hpp"
+#include "nycdesk/common/bytes.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -128,7 +129,7 @@ TEST(host_serve_listener_survives_between_sessions) {
 // 现场为什么必须有这一条（2026-12-10，pid=14956）：会话循环卡在 GDI 回退后的重配里，
 // 对端的 FIN 早到了、socket 一直停在 CLOSE_WAIT，而唯一的判活（Pump 里的心跳超时）
 // 跟采集/编码在同一条线程上 —— 循环不动，判死也就不动，界面全程写着「被控制中」。
-TEST(host_reclaims_session_when_peer_goes_silent) {
+TEST(host_serve_reclaims_session_when_peer_goes_silent) {
   const std::uint16_t port = ReserveFreePort();
   CHECK(port != 0);
   if (port == 0) {
@@ -184,4 +185,81 @@ TEST(host_reclaims_session_when_peer_goes_silent) {
   delete peer;
   stop.store(true);
   host.join();
+}
+
+// COL-242（2026-12-10）：对端静默只许**关掉那一场会话**，不许结束进程。
+//
+// 现场二次归因时最要紧的一条：壳记下的 `meta host exited code=-1` 有两种来源——
+// 进程被外面杀掉（TerminateProcess 读作 -1），或者进程内 `std::_Exit(70)` 的看门狗。
+// 两者在日志里长得一样，所以必须有一条用例把后半句钉死：长驻宿主里挂着一个静默对端，
+// 判活到点之后宿主仍然是**活的、仍在 Accept、仍在等 SRP hello**。
+//
+// 现有 `host_serve_reclaims_session_when_peer_goes_silent` 钉的是 serve=false 那一场会收工；
+// 这条钉的是长驻形态：收工之后还得继续服务，而且进程不许退出。
+TEST(host_serve_reclaims_silent_peer_without_exiting) {
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+  if (port == 0) {
+    return;
+  }
+  HostConfig config;
+  std::strncpy(config.bind_addr, "127.0.0.1", sizeof(config.bind_addr) - 1);
+  config.port = port;
+  config.print_port = false;
+  config.echo_only = true;
+  // 免认证：要走到**会话循环**里去（看门狗建在那里），而 SRP 之前的等待不属于会话。
+  config.allow_unauthenticated = true;
+  config.channel.heartbeat_ms = 600000;  // 传输层判死挪开：这里量的是宿主侧判据
+  config.peer_silent_ms = 150;
+  config.host_stall_exit_ms = 0;         // 卡死退出由壳负责，本用例只钉"静默不结束进程"
+  std::atomic<bool> stop{false};
+  config.stop_requested = &stop;
+  std::atomic<Status> result{Status::Internal};
+  std::atomic<bool> finished{false};
+  std::thread host([&config, &result, &finished]() {
+    result.store(RunHostServe(config, true, 100));
+    finished.store(true);
+  });
+  const Endpoint endpoint = Loopback(port);
+  Socket* silent = nullptr;
+  for (int attempt = 0; attempt < 60 && silent == nullptr; ++attempt) {
+    silent = DialOnce(endpoint, 100);
+    if (silent == nullptr) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  CHECK(silent != nullptr);
+  if (silent == nullptr) {
+    stop.store(true);
+    host.join();
+    return;
+  }
+  // 连上之后不读不写也不关：判活到点后宿主应当关掉这一场，然后回来继续 Accept。
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  CHECK(!finished.load());
+  silent->Close();
+  delete silent;
+
+  Socket* next = nullptr;
+  for (int attempt = 0; attempt < 40 && next == nullptr; ++attempt) {
+    next = DialOnce(endpoint, 200);
+    if (next == nullptr) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  CHECK(next != nullptr);
+  if (next != nullptr) {
+    (void)next->SetTimeout(1500, 1500);
+    std::uint8_t byte = 0;
+    std::size_t got = 0;
+    // 读得到东西（免认证下宿主直接开讲）或安静地等着，都是"这条连接被**宿主**接住了"；
+    // IoError / NotFound 才是"对面已经关了"——那种时候端口多半只是内核 backlog 里的残影。
+    const Status read = next->Recv(&byte, sizeof(byte), &got);
+    CHECK(read == Status::Ok || read == Status::Timeout);
+    next->Close();
+    delete next;
+  }
+  stop.store(true);
+  host.join();
+  CHECK_EQ(result.load(), Status::Ok);
 }

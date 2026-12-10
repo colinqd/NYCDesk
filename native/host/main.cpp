@@ -387,7 +387,7 @@ class LinkStateReporter final : public nycdesk::signaling::Observer {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int RunMain(int argc, char** argv) {
 #if defined(_WIN32)
   // 第一件事就装，参数解析期崩了也要有归因。没有开关：宿主一旦崩了，日志里没有
   // `host_crash` 那一行本身就是「这次没走到取证」的证据，而不是「取证被关掉了」。
@@ -2050,4 +2050,20 @@ int main(int argc, char** argv) {
     return 1;
   }
   return 0;
+}
+
+// 退出漏斗（2026-12-10，COL-242）。
+//
+// 现场：`meta host exited code=-1` 之前**一行都没有**，于是"宿主为什么没了"只能靠猜。
+// 这一行把"进程自己走出去"的每种结局都留成证据：0 = 正常收工，1 = 运行失败，
+// 2 = 参数错误，3 = 本机已有另一个宿主，70 = 会话循环卡死（见 host_runner.cpp 的看门狗）。
+// **本行缺席**恰好是另一类事实：进程被外部终止——Dart 的 `Process.kill()` 在 Windows 上
+// 走 TerminateProcess(-1)，壳记下的就是 `host exited code=-1`（本地实测 kill() → -1）。
+// 那种情况下任何进程内代码都没有机会执行，所以"壳为什么杀它"必须由壳自己记
+// （见 controlled_host.dart 的 `shell kill requested` 行）。
+int main(int argc, char** argv) {
+  const int code = RunMain(argc, argv);
+  std::printf("host_exit code=%d reason=%s\n", code, code == 0 ? "ok" : "abnormal");
+  std::fflush(stdout);
+  return code;
 }

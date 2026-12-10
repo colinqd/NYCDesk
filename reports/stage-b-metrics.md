@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 222 | 36895 |
-| `apps/desktop_ui/lib` | 81 | 24198 |
+| `native/common` | 222 | 36783 |
+| `apps/desktop_ui/lib` | 81 | 24210 |
 | `server/signaling/internal` | 101 | 20684 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 8 | 1306 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 76 | 9760 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 75 | 9698 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**93082** 行。
+共享合计：**92920** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**36892** 行。
 
-**复用率 = 93082 / (93082 + 36892) = 71.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 92920 / (92920 + 36892) = 71.6%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 36892，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：22738 / 1540065，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23101 / 余量 363，input_digest `ac80703fe492`。
+重复 token：22694 / 1537165，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23057 / 余量 363，input_digest `35e6392b0862`。
 
-诊断口径（额外纳入 Python 工具链）：28970 / 1657173 token，**1.75%**。
+诊断口径（额外纳入 Python 工具链）：28926 / 1654273 token，**1.75%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 222 | 36895 | 共享 |
-| `apps/desktop_ui/lib` | 81 | 24198 | 共享 |
+| `native/common` | 222 | 36783 | 共享 |
+| `apps/desktop_ui/lib` | 81 | 24210 | 共享 |
 | `server/signaling/internal` | 101 | 20684 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 8 | 1306 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 76 | 9760 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 75 | 9698 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 64 | 15100 | 平台 |
 | `native/linux_media` | 50 | 7341 | 平台 |
 | `apps/android/app/src/main` | 87 | 14451 | 平台 |
 | `protocol` | 10 | 3238 | 工具/文档（不计入复用率） |
 | `tools` | 103 | 19058 | 工具/文档（不计入复用率） |
-| `tests` | 175 | 30090 | 工具/文档（不计入复用率） |
+| `tests` | 175 | 29978 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15100 行 → PASS。

@@ -612,6 +612,10 @@ class _DartHostProcess implements ControlledHostProcess {
 
   @override
   void kill() {
+    // 先留一行再杀：被 TerminateProcess 收掉的进程没有机会写遗言，而现场
+    // `meta host exited code=-1` 缺的正是"谁杀的"这一半（2026-12-10，COL-242；
+    // 本地实测 Dart 的 `Process.kill()` 在 Windows 上让 exitCode 读作 -1）。
+    _write('meta', 'shell kill requested pid=${_process.pid}');
     // SIGTERM 在 Windows 上等同于 TerminateProcess：阻断中的 Accept 不会挡路。
     _process.kill();
   }
