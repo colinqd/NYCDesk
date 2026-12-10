@@ -74,6 +74,14 @@ object ConnectProgress {
     fun punchFailed(reason: String): String =
         "打洞没成（${oneLine(reason)}）→ 改拨直连/中继…"
 
+    /**
+     * 打洞没成、并且这次有中继授权时的那一句（COL-243）。
+     *
+     * 为什么要单独一句：打洞用完自己的预算之后，用户看到的字必须**换**一次 —— 上一句是
+     * 「正在尝试打洞」，若不换，他没法知道已经在改走中继了（现场就是一直停在那句上）。
+     */
+    fun relayAfterPunch(relay: String): String = "打洞没成 → 正在通过中继连接 $relay…"
+
     fun punchAfterRelayFailed(relay: String, e: Throwable): String =
         "中继 $relay 不通（${oneLine(e.javaClass.simpleName + ": " + (e.message ?: ""))}）→ 改试打洞…"
 

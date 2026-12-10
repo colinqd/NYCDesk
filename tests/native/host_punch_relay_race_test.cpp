@@ -31,6 +31,8 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/transport/udp_socket.hpp"
+#include "nycdesk/transport/udp_stream.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -384,4 +386,88 @@ TEST(host_punch_relay_race_direct_still_wins) {
   CHECK(Mentions(log, "session_link=direct "));
   // 直连没有被那条正在跑的打洞腿挡住。
   CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < 1000);
+}
+
+
+// 5) 打洞宣布成功、但那条流上一个字节都没有：必须在 3 秒内退回中继，且不许谎报 punch=ok。
+//
+// 现场（COL-243，2026-12-10 宿主日志 host-20261210-115137.log）：
+//   11:52:39.409 p2p_path=udp_punched 打洞成功 peer=192.168.110.217:35828 rounds=1 probe_tx=2 probe_rx=3 ack_rx=1
+//   11:52:44.469 relay_prelude=failed reason=pair_timeout role=host     ← 这 5 秒被挡在中继前导里
+//   11:52:49.669 session_tls=failed role=host                          ← 打洞通道上的握手又白等了 10 秒
+// 也就是说：探测一来一往过了 ≠ 这条流能用。旧实现把它直接交给会话握手（10 秒预算），
+// 那段时间里等待线程一次都没有回去看中继票与直连 —— 两条路都死，界面还在转。
+//
+// 判据：宿主要在 ~3 秒（kPunchedFirstByteMs）内打出 `udp_skipped` 并回到取票；
+// 最终会话走中继，且 `session_race` 里打洞那条腿写 rejected（stream 被退掉），不是 ok。
+//
+// 怎么让它红过：把 host_runner.cpp 里 accept_punched 的准入判据换回"拿到流就直接握手"
+// （即旧的 PollPunchLeg）—— 本用例在 WaitingHostConfig 的明文通道下会当场把这条静默流
+// 当成会话（winner=udp、零 grant_ms），三条断言全红。
+TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
+  // 假中继要等"打洞通道被退掉"之后再建：它的 accept 只有 3 秒预算，提前建好会在
+  // 这段 3 秒等待里自己超时，于是用例会以"中继没人接"失败 —— 那验的是替身，不是产品。
+  std::unique_ptr<FakeRelay> relay;
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  auto granted = std::make_shared<std::atomic<bool>>(false);
+  auto served = std::make_shared<std::atomic<bool>>(false);
+  nycdesk::SteadyClock stream_clock;
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.print_port = false;
+  // "打洞成功"交出一条真可靠流，对端是一个不会回任何包的端口：探测那一步已经过去了，
+  // 这条流上一个字节都不会有 —— 这正是现场那一跳。
+  config.udp_punch = [&stream_clock, served](const std::atomic<bool>*, std::unique_ptr<Socket>* out,
+                                             std::string* reason, LinkFacts*) -> Status {
+    if (served->exchange(true)) {
+      return Status::NotFound;  // 之后没有对端再提交 punch_offer（正常的空轮询）
+    }
+    nycdesk::transport::UdpSocket* raw = nullptr;
+    if (!nycdesk::IsOk(nycdesk::transport::OpenUdpSocket("127.0.0.1", 0, &raw)) || raw == nullptr) {
+      if (reason != nullptr) {
+        *reason = "测试替身开不出 UDP socket";
+      }
+      return Status::IoError;
+    }
+    nycdesk::transport::UdpAddress silent{};
+    std::snprintf(silent.host, sizeof(silent.host), "%s", "127.0.0.1");
+    silent.port = 9;  // discard 端口：这个替身连一个字节都不会收到
+    *out = nycdesk::transport::MakeUdpStreamSocket(
+        std::unique_ptr<nycdesk::transport::UdpSocket>(raw), silent, 0x243243ULL,
+        nycdesk::transport::UdpStreamConfig{}, stream_clock);
+    return Status::Ok;
+  };
+  // 票只在"打洞通道被退掉"之后才发：这条用例要证的是"退掉之后立刻回到取票这条路上"。
+  config.relay_grant = [&relay, &granted](RelayEndpoint* out) -> Status {
+    if (!granted->load() || relay == nullptr) {
+      return Status::Timeout;
+    }
+    *out = relay->Grant();
+    return Status::Ok;
+  };
+
+  const std::string log = nycdesk::test::RunHostWhile(
+      config, "col243-silent-punch", [&](const std::string& path) {
+        const std::string saw_skip =
+            nycdesk::test::WaitForLogLine(path, "session_link=udp_skipped reason=打洞通道", 8000);
+        CHECK(!saw_skip.empty());
+        relay = std::make_unique<FakeRelay>();
+        CHECK(relay->port() != 0);
+        granted->store(true);
+        (void)nycdesk::test::WaitForLogLine(path, "session_link=relay ", 4000);
+        relay->Release();
+        stop->store(true);
+      });
+  const std::string race = RaceLine(log);
+  std::printf("    race=[%s]\n", race.c_str());
+
+  // 前提：那条"打洞成功"的流真的交出去过（否则"退回中继"会被"根本没打洞"满足）。
+  CHECK(served->load());
+  CHECK(Mentions(log, "session_link=udp_skipped reason=打洞通道 3000ms 内没有收到对端任何字节"));
+  CHECK(Mentions(race, "winner=relay"));
+  // 判据：打洞那条腿被退掉，不是 ok；而且整段没花满一次握手预算。
+  CHECK(Mentions(race, "punch=rejected"));
+  CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < 6000);
+  // 反向断言：静默的打洞流**没有**被当成一次会话。
+  CHECK(!Mentions(log, "session_link=udp "));
 }

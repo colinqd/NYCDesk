@@ -110,6 +110,10 @@ struct UdpStreamStats {
 class UdpStreamSocket : public Socket {
  public:
   virtual UdpStreamStats stats() const = 0;
+  // 只推进收发（收包/确认/重传），**不交付字节**：已收到的载荷留在流内部，下一次 Recv 取。
+  // 用途是会话层在把这条流交给 TLS 之前的"对端到底在不在说话"判据（COL-243）：
+  // 打洞成功只证明探测一来一往过了，首片字节才证明**这条流**通。
+  virtual void PumpFirstBytes(std::uint32_t wait_ms) = 0;
   // 当前对端端点（打洞阶段可能从"服务器给的观测地址"换成"对端实际发包的地址"）。
   virtual UdpAddress peer() const = 0;
 };

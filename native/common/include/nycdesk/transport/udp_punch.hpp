@@ -12,7 +12,12 @@
 // token：probe 带本轮序号，ack **原样回带** —— 一来一往就是一条真实的 RTT 样本。
 // （NYCD-147 里这两个字节是 reserved；现在用它，是因为可靠流的初始 RTO 必须由实测 RTT 推。）
 // kind：1 = probe（我要打进你），2 = ack（我收到了，并且这个地址对我可达）。
-// 「双向成立」的判据是**两头都收到过 probe**（只有 ack 不够：ack 只证明一个方向）。
+//
+// 「双向成立」是**按地址**判的，而且只认**同一个地址**上的两向证据（COL-243）：
+// 该地址发过探测给我们（它进得来），我们打给它的探测也被它 ack 过至少 kAcksForPunched 条
+// （我们出得去，且不是一条孤包）。不能用两个全局布尔 —— 那会把「探测来自 A、ack 来自 B」
+// 拼成一次成功，而交出去的对端地址是 A，于是后面一整段字节都发往一个从没回过我们的地址
+// （现场：打洞宣布成功，同一通道上的会话 TLS 10 秒收不到一条记录）。
 
 #ifndef NYCDESK_TRANSPORT_UDP_PUNCH_HPP_
 #define NYCDESK_TRANSPORT_UDP_PUNCH_HPP_
@@ -37,6 +42,10 @@ namespace transport {
 inline constexpr std::size_t kPunchDatagramBytes = 16;
 inline constexpr std::uint8_t kPunchKindProbe = 1;
 inline constexpr std::uint8_t kPunchKindAck = 2;
+// 判定"打得通"需要的 ack 条数（同一个地址）。1 条只证明**一个数据报**过了 NAT：
+// 对端换映射之后残留的旧 ack、或一个正在消失的映射，都能给出唯一那一条。2 条意味着
+// 至少两轮（路程 150ms）双向都成立。代价上限是一轮探测间隔（150ms），远小于预算。
+inline constexpr std::uint32_t kAcksForPunched = 2;
 void EncodePunchDatagram(std::uint8_t kind, std::uint16_t token, std::uint64_t ticket,
                          std::uint8_t out[kPunchDatagramBytes]);
 

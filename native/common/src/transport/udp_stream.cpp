@@ -128,6 +128,25 @@ class UdpStreamImpl final : public UdpStreamSocket {
 
   UdpAddress peer() const override { return peer_; }
 
+  void PumpFirstBytes(std::uint32_t wait_ms) override {
+    const std::uint32_t deadline = NowMs() + wait_ms;
+    for (;;) {
+      Pump(NowMs(), 0);
+      if (!rx_bytes_.empty() || closed_) {
+        return;
+      }
+      const std::uint32_t now = NowMs();
+      if (now >= deadline) {
+        return;
+      }
+      // 与 Recv 同一切片：控制权按 recv_poll_slice_ms 拿回，调用方能按自己的节奏判超时。
+      Pump(now, std::min(deadline - now, config_.recv_poll_slice_ms));
+      if (!rx_bytes_.empty() || closed_) {
+        return;
+      }
+    }
+  }
+
  private:
   std::uint32_t NowMs() const { return static_cast<std::uint32_t>(clock_.NowUs() / 1000u); }
 

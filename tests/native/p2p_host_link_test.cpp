@@ -180,9 +180,13 @@ TEST(p2p_host_link_udp_session_end_to_end) {
     client_attempt = RunPunchExchange(PunchRole::kClient, client_exchange, punch, clock, nullptr);
   });
 
-  // 先让客户端把打洞跑完（真 UDP 往返），再等宿主把会话建立那一行打出来。
+  // 先让客户端把打洞跑完（真 UDP 往返），再等宿主那一级自己宣布打通。
+  //
+  // 等的是 ，**不是** ：从 COL-243 起，宿主拿到打洞流之后
+  // 要等对端的第一个字节才跑会话握手（"探测通 ≠ 流通"），而这条用例的对端就是下面这个
+  // 客户端 —— 它不先开口，宿主那一行永远不会出现（等它 = 双方互相等到超时）。
   client.join();
-  (void)WaitForLogLine(path, "session_link=", 8000);
+  (void)WaitForLogLine(path, "p2p_path=udp_punched", 8000);
   // 把这场会话真的跑起来：配对码握手也走这条 UDP 可靠流。否则宿主会在 SRP 上等满
   // 超时（慢 10 秒），而"链路能建起来"也少了一半证据。
   bool srp_ok = false;

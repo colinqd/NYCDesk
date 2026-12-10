@@ -41,8 +41,12 @@ class PunchLoopTest {
         clock: FakeClock,
         delayMs: Long = 10,
         replyFrom: PunchAddress = PEER_OBSERVED,
+        /** ack 从哪个地址回。默认与探测同源；不同源专门用来造"映射不一致"的反例。 */
+        ackFrom: PunchAddress = replyFrom,
         sendProbe: Boolean = true,
         sendAck: Boolean = true,
+        /** 前几轮回 ack（默认全部）：1 = 只有一条 ack，用来造"孤包"的反例。 */
+        ackRounds: Int = Int.MAX_VALUE,
     ) {
         var peerRound = 0
         io.onSend = { sent ->
@@ -56,11 +60,11 @@ class PunchLoopTest {
                         replyFrom.host, replyFrom.port,
                     )
                 }
-                if (sendAck) {
+                if (sendAck && peerRound <= ackRounds) {
                     io.replyAfter(
                         delayMs,
                         P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, TICKET),
-                        replyFrom.host, replyFrom.port,
+                        ackFrom.host, ackFrom.port,
                     )
                 }
             }
@@ -121,6 +125,46 @@ class PunchLoopTest {
         assertTrue("判死时不许发包：${io.sent.size}", io.sent.isEmpty())
         assertEquals("判死时不许耗时间", 0L, clock.now)
         assertEquals(PunchState.Failed, punch.step())
+    }
+
+    /**
+     * 探测来自一个地址、ack 只来自另一个地址：**不是**一次成功（COL-243）。
+     *
+     * 现场：打洞宣布成功之后，会话 TLS 在那条通道上一条记录都到不了 —— 因为"成功"是靠
+     * 全局的 gotProbe/gotAck 拼出来的，而交给可靠流的地址是探测来源那一个，它从没回过我们。
+     *
+     * 怎么让它红过：把 `step()` 里的判据换回全局 `gotProbe && gotAck`（两个布尔），
+     * 本用例第一轮就 Punched。
+     */
+    @Test
+    fun probeAndAckFromDifferentAddressesIsNotSuccess() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        peerAnswers(io, clock, delayMs = 10, replyFrom = PEER_LOCAL, ackFrom = PEER_OBSERVED)
+        val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
+        assertEquals(PunchState.Failed, punch.run())
+        assertEquals(PunchFailure.Timeout, punch.currentFailure)
+        // 前提：它真的在打，而且两种包都真的到过（否则这条用例会被"什么都没收到"满足）。
+        assertTrue(punch.stats.probesSent >= 6)
+        assertTrue(punch.stats.probesReceived > 0)
+        assertTrue(punch.stats.acksReceived > 0)
+        assertEquals(null, punch.punchedPeer)
+    }
+
+    /**
+     * 同一地址只回一条 ack 也不算：一条包不能证明映射稳定（与 native `kAcksForPunched=2` 同值）。
+     *
+     * 怎么让它红过：把判据里的 `acksReceived >= ACKS_FOR_PUNCHED` 改成 `> 0`，第一轮就 Punched。
+     */
+    @Test
+    fun singleAckIsNotEnough() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        peerAnswers(io, clock, delayMs = 10, ackRounds = 1)
+        val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
+        assertEquals(PunchState.Failed, punch.run())
+        assertEquals(1, punch.stats.acksReceived)
+        assertEquals(PunchFailure.Timeout, punch.currentFailure)
     }
 
     /**

@@ -12,6 +12,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -437,4 +439,170 @@ TEST(udp_punch_unsupported_peer_fails_fast) {
   CHECK(puncher->Step(0) == PunchState::kFailed);
   CHECK(puncher->failure() == PunchFailure::kPeerUnsupported);
   CHECK(puncher->reason().find("不支持") != std::string::npos);
+}
+
+// ---- 打洞的「双向成立」必须按**同一个地址**判（COL-243） ----
+//
+// 现场（2026-12-10，宿主日志 host-20261210-115137.log）：打洞宣布
+//   `rounds=1 probe_tx=2 probe_rx=3 ack_rx=1`
+// 随后同一条通道上的会话 TLS 10 秒收不到一条记录。旧判据两个洞：
+//   1. `got_probe_` / `got_ack_` 是**全局**布尔：探测来自 A、ack 来自 B 也算成功，
+//      而交出去的对端地址是 A —— A 从来没有回过我们一个包；
+//   2. 一条 ack 就当成"出得去"：对端换映射前残留的旧 ack 也能给出一条。
+// 现在要求：**同一个地址**发过探测、且打给它的探测得到 ≥ kAcksForPunched 条 ack。
+namespace {
+
+// 到货清单里的一条：谁发给我们、是不是 ack。清单按**探测发出的次序**逐条递出。
+struct InboxItem {
+  const char* host;
+  std::uint16_t port;
+  bool ack;
+};
+
+//
+// 只有一件事与真实套接字不同：到货的时刻由用例脚本给，其余（票据校验、编码、状态机超时）
+// 全走生产路径 —— 判据要是被替身短路了，这几条用例会一起变绿而毫无意义。
+class ScriptedPunchSocket final : public nycdesk::transport::UdpSocket {
+ public:
+  ScriptedPunchSocket(nycdesk::FakeClock* clock, std::vector<InboxItem> inbox)
+      : clock_(clock), inbox_(std::move(inbox)) {}
+
+  nycdesk::Status SendTo(const nycdesk::transport::UdpAddress& to,
+                         nycdesk::ByteSpan payload) override {
+    if (payload.size < 16 || std::memcmp(payload.data, "NYCP", 4) != 0) {
+      return nycdesk::Status::Ok;  // 这个替身只关心打洞报文
+    }
+    sent_to_.push_back(to);
+    if (delivered_ < inbox_.size()) {
+      queue_.push_back(inbox_[delivered_++]);
+    }
+    return nycdesk::Status::Ok;
+  }
+
+  nycdesk::Status RecvFrom(void* out, std::size_t cap, std::size_t* got,
+                           nycdesk::transport::UdpAddress* from,
+                           std::uint32_t timeout_ms) override {
+    if (queue_.empty()) {
+      clock_->AdvanceMs(timeout_ms == 0 ? 1 : timeout_ms);
+      return nycdesk::Status::Timeout;
+    }
+    const InboxItem item = queue_.front();
+    queue_.pop_front();
+    nycdesk::transport::UdpAddress source;
+    std::snprintf(source.host, sizeof(source.host), "%s", item.host);
+    source.port = item.port;
+    std::uint8_t datagram[16] = {0};
+    nycdesk::transport::EncodePunchDatagram(
+        item.ack ? nycdesk::transport::kPunchKindAck : nycdesk::transport::kPunchKindProbe, 1,
+        kTicket, datagram);
+    const std::size_t size = sizeof(datagram) > cap ? cap : sizeof(datagram);
+    std::memcpy(out, datagram, size);
+    if (got != nullptr) {
+      *got = size;
+    }
+    if (from != nullptr) {
+      *from = source;
+    }
+    return nycdesk::Status::Ok;
+  }
+
+  std::uint16_t bound_port() const override { return 41001; }
+  void Close() override {}
+
+  // 真的打出去多少条探测：用来证明"没提前宣布成功"不是因为根本没在打。
+  std::size_t probes_sent() const { return sent_to_.size(); }
+  // 最后一条探测打给了谁：交出去的应当就是"两向都成立"的那个地址。
+  nycdesk::transport::UdpAddress last_target() const {
+    return sent_to_.empty() ? nycdesk::transport::UdpAddress{} : sent_to_.back();
+  }
+
+ private:
+  nycdesk::FakeClock* clock_;
+  std::vector<InboxItem> inbox_;
+  std::deque<InboxItem> queue_;
+  std::vector<nycdesk::transport::UdpAddress> sent_to_;
+  std::size_t delivered_{0};
+};
+
+// 对端的两个候选：observed 203.0.113.7:51000、本机地址 192.168.1.5:41002。
+PunchPeer ConePeerTwoTargets() {
+  PunchPeer peer;
+  std::snprintf(peer.observed.host, sizeof(peer.observed.host), "%s", "203.0.113.7");
+  peer.observed.port = 51000;
+  std::snprintf(peer.local.host, sizeof(peer.local.host), "%s", "192.168.1.5");
+  peer.local.port = 41002;
+  peer.supports = true;
+  peer.mapping = NatMapping::EndpointIndependent;
+  return peer;
+}
+
+// 跑满一次打洞预算，返回结论；socket 交出所有权，`view` 用来回读"打了几条、打给谁"。
+PunchState RunScriptedPunch(std::vector<InboxItem> inbox, ScriptedPunchSocket** view,
+                            std::unique_ptr<nycdesk::transport::UdpPuncher>* out, FakeClock* clock) {
+  PunchConfig config;
+  auto socket = std::make_unique<ScriptedPunchSocket>(clock, std::move(inbox));
+  *view = socket.get();
+  auto puncher = MakeUdpPuncher(std::move(socket), ConePeerTwoTargets(), kTicket, config, *clock);
+  const PunchState state = nycdesk::transport::RunPunch(puncher.get(), *clock, 4096, nullptr);
+  *out = std::move(puncher);
+  return state;
+}
+
+}  // namespace
+
+// 探测来自 observed、ack 只来自 local（两个不同的地址）：**不是**一次成功。
+//
+// 怎么让它红过：把 Step 里的判据换回"全局 got_probe_ && got_ack_"（两个布尔），
+// 本用例第一轮就 kPunched —— 那正是 COL-243 现场的一条。
+TEST(udp_punch_requires_probe_and_acks_on_the_same_address) {
+  FakeClock clock;
+  ScriptedPunchSocket* view = nullptr;
+  std::unique_ptr<nycdesk::transport::UdpPuncher> puncher;
+  const PunchState state = RunScriptedPunch(
+      {InboxItem{"203.0.113.7", 51000, false}, InboxItem{"192.168.1.5", 41002, true},
+       InboxItem{"192.168.1.5", 41002, true}},
+      &view, &puncher, &clock);
+  std::printf("    [mixed addresses] state=%d probes=%zu reason=%s\n", static_cast<int>(state),
+              view->probes_sent(), puncher->reason().c_str());
+  CHECK(state == PunchState::kFailed);
+  CHECK(puncher->failure() == PunchFailure::kTimeout);
+  // 前提：它真的在打（否则"没成功"会被"根本没发包"满足）。
+  CHECK(view->probes_sent() >= 18);
+}
+
+// 同一地址只回一条 ack：也不许算成功（一条包不能证明映射稳定）。
+//
+// 怎么让它红过：把 Step 里的 `acks_received >= kAcksForPunched` 去掉（>0 即可），
+// 本用例第一轮就 kPunched。
+TEST(udp_punch_single_ack_is_not_enough) {
+  FakeClock clock;
+  ScriptedPunchSocket* view = nullptr;
+  std::unique_ptr<nycdesk::transport::UdpPuncher> puncher;
+  const PunchState state = RunScriptedPunch(
+      {InboxItem{"203.0.113.7", 51000, false}, InboxItem{"203.0.113.7", 51000, true}}, &view,
+      &puncher, &clock);
+  std::printf("    [single ack] state=%d probes=%zu reason=%s\n", static_cast<int>(state),
+              view->probes_sent(), puncher->reason().c_str());
+  CHECK(state == PunchState::kFailed);
+  CHECK(puncher->failure() == PunchFailure::kTimeout);
+}
+
+// 正对照：同一地址既有探测、又有两条 ack → 成立，且交出去的就是这个地址。
+//
+// 这一条防的是"把判据收得过严"：收紧之后仍要能打成，否则真机上所有 UDP 路径都会掉回中继。
+TEST(udp_punch_two_acks_from_probe_source_succeeds) {
+  FakeClock clock;
+  ScriptedPunchSocket* view = nullptr;
+  std::unique_ptr<nycdesk::transport::UdpPuncher> puncher;
+  const PunchState state = RunScriptedPunch(
+      {InboxItem{"203.0.113.7", 51000, false}, InboxItem{"203.0.113.7", 51000, true},
+       InboxItem{"203.0.113.7", 51000, true}},
+      &view, &puncher, &clock);
+  std::printf("    [two acks] state=%d probes=%zu reason=%s\n", static_cast<int>(state),
+              view->probes_sent(), puncher->reason().c_str());
+  CHECK(state == PunchState::kPunched);
+  // 交出去的流必须打向**回过我们**的那个地址，而不是第一个候选。
+  CHECK_EQ(view->last_target().port, static_cast<std::uint16_t>(51000));
+  CHECK(std::strcmp(view->last_target().host, "203.0.113.7") == 0);
+  CHECK(puncher->TakeStream(UdpStreamConfig{}) != nullptr);
 }

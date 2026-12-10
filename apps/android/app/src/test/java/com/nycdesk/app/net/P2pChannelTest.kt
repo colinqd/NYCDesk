@@ -48,21 +48,27 @@ class P2pChannelTest {
      *
      * 它只在**收到**相应的包之后回包 —— 这条性质让"我们真的发出了那一步"也成为被测事实。
      */
-    private fun fullPeer(io: ScriptedIo, streamReply: String? = "PONG", secondMappedPort: Int = 62000) {
+    private fun fullPeer(
+        io: ScriptedIo,
+        streamReply: String? = "PONG",
+        secondMappedPort: Int = 62000,
+        /** 对端从哪个地址回包（探测、ack、流都是同一个 socket）。 */
+        peerFrom: PunchAddress = PEER,
+    ) {
         // STUN 那一半交给共用夹具；这里只补打洞与流。第二个目标的映射端口不同 = 端口相关型。
         answerStun(io, mappedPort = 62000, secondMappedPort = secondMappedPort) { sent ->
             val bytes = sent.bytes
             val header = P2pWire.decodeStreamHeader(bytes)
             val punch = P2pWire.decodePunchDatagram(bytes, expectedTicket = TICKET)
             if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
-                replyPunch(io, sent, TICKET, PEER)
+                replyPunch(io, sent, TICKET, peerFrom)
             } else if (header != null && bytes.size > P2pWire.STREAM_HEADER_BYTES) {
                 // 流上的数据：先确认收到（累计 ack = seq+1），再把 PONG 发回去。
                 io.replyAfter(10, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0),
-                    PEER.host, PEER.port)
+                    peerFrom.host, peerFrom.port)
                 if (streamReply != null) {
                     io.replyAfter(20, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0) +
-                        streamReply.toByteArray(Charsets.US_ASCII), PEER.host, PEER.port)
+                        streamReply.toByteArray(Charsets.US_ASCII), peerFrom.host, peerFrom.port)
                 }
             }
             Unit
@@ -102,6 +108,36 @@ class P2pChannelTest {
         assertTrue("必须真的按流格式发过包", streamed)
         socket.close()
         assertTrue(socket.isClosed)
+    }
+
+    /**
+     * 首包必须发往**真正打通的那个地址**，不是第一个候选（COL-243）。
+     *
+     * 现场（2026-12-10）：宿主日志 `p2p_path=udp_punched peer=192.168.110.217:35828`，紧接着
+     * 同一条通道上的会话 TLS 10 秒一条记录都没收到。原因在这里：对端只在**本机地址**上回包
+     * （srflx 那条映射是上一次蜂窝网络留下的），而旧实现把可靠流的首包目的地取成
+     * `currentTargets.firstOrNull()`（= 观测地址）—— 探测是从本机地址打通的，字节却全发进死地址。
+     *
+     * 怎么让它红过：把 `peer = punch.punchedPeer ?: offer.peerObserved` 换回
+     * `punch.currentTargets.firstOrNull() ?: offer.peerObserved`，本用例三条断言全红。
+     */
+    @Test
+    fun streamStartsAtTheAddressThatActuallyAnswered() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        fullPeer(io, peerFrom = PEER_LOCAL)
+        val outcome = P2pChannel.attempt(offer(), openIo = { io }, nowMs = { clock.now })
+        assertTrue(outcome is P2pChannel.Outcome.Punched)
+        val punched = outcome as P2pChannel.Outcome.Punched
+        assertEquals("交出去的流必须打向回过我们的那个地址", PEER_LOCAL, punched.peer)
+        // 流包（20 字节头以上）的目的地也只许是本机地址：观测地址一个字节都不许打到。
+        val streamTargets = io.sent.filter { P2pWire.decodeStreamHeader(it.bytes) != null }
+        assertTrue("必须真的发出过流包：${io.sent.size}", streamTargets.isNotEmpty())
+        assertTrue(
+            "流包不许发往观测地址 ${PEER.text()}：${streamTargets.map { it.host + ":" + it.port }}",
+            streamTargets.none { it.host == PEER.host && it.port == PEER.port },
+        )
+        punched.socket.close()
     }
 
     /**
