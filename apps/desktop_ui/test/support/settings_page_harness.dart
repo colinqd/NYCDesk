@@ -1,18 +1,14 @@
-// 设置页四个用例文件（版面 / 表单 / 画质 / 启动）共用的一套搭台。
+// 设置页几个用例文件（版面 / 表单 / 说明文字）共用的一套搭台。
 //
-// 为什么抽出来：窗口尺寸、外壳、展开「画面质量 → 高级」、按 Key 点一下这四段，
-// 在每个文件里都要一字不差地写一遍；改一处就得改四处，而 dup 门禁盯的正是这种复制
-// （CREW.md 的"新测试先找 support/ 里的夹具"）。
+// 为什么抽出来：窗口尺寸、外壳、按 Key 点一下这几段在每个文件里都要一字不差地写一遍；
+// 改一处就得改四处，而 dup 门禁盯的正是这种复制（CREW.md 的"新测试先找 support/ 里的夹具"）。
 //
-// NYCD-184（第二批）之后设置页是四张大卡（被控端 / 主控端 / 信令服务器 / 通用），
-// 全部展开、没有顶层折叠区；唯一会折叠的是「画面质量 → 高级」，`expandAdvanced`
-// 就是去展开它（名字保留，调用点不必改）。
+// COL-249（2026-12-10）之后设置页只剩**一张「通用」卡**：角色相关的四组（被控端 /
+// 主控端 / 信令服务器 / 媒体支持）已删，画质与高级折叠跟着搬到被控端页
+// （夹具在 `controlled_page_harness.dart`，键前缀 `controlledQuality*`）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
-import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
-import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
@@ -34,16 +30,12 @@ Future<void> pumpSettingsPage(
   SettingsStore? settingsStore,
   DesktopTrust? trust,
   IdentityProbe? identityProbe,
-  ServerBookStore? serverBookStore,
-  SignalingServersController? signalingServers,
-  ControlledSessionController? controlled,
   UnlockServiceControl? unlockService,
   VoidCallback? onStartPreview,
   DesktopSettings initial = const DesktopSettings(),
   ValueChanged<DesktopSettings>? onSettingsChanged,
   VoidCallback? onEndpointChanged,
   Future<ManifestInspection> Function(String path)? inspectManifest,
-  bool advanced = true,
 }) async {
   useFixedWindow(tester, size);
   await tester.pumpWidget(MaterialApp(
@@ -52,9 +44,6 @@ Future<void> pumpSettingsPage(
         settingsStore: settingsStore,
         trust: trust,
         identityProbe: identityProbe,
-        serverBookStore: serverBookStore,
-        signalingServers: signalingServers,
-        controlled: controlled,
         initialSettings: initial,
         onSettingsChanged: onSettingsChanged,
         onEndpointChanged: onEndpointChanged,
@@ -64,26 +53,6 @@ Future<void> pumpSettingsPage(
       ),
     ),
   ));
-  await tester.pumpAndSettle();
-  if (advanced) {
-    await expandAdvanced(tester);
-  }
-}
-
-/// 展开「画面质量 → 高级」（帧率 / 码率 / 最大宽度 / 捕获源）。
-///
-/// 已经展开时不再点：再点一次会把它收起来，断言就会莫名其妙地失败。
-Future<void> expandAdvanced(WidgetTester tester) async {
-  final Finder section = find.byKey(const Key('settingsQualityAdvanced'));
-  if (section.evaluate().isEmpty) {
-    return;
-  }
-  if (find.byKey(const Key('settingsQualityAdvancedBody')).evaluate().isNotEmpty) {
-    return;
-  }
-  await tester.ensureVisible(section);
-  await tester.pumpAndSettle();
-  await tester.tap(section);
   await tester.pumpAndSettle();
 }
 

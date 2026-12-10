@@ -17,7 +17,6 @@ import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
-import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
@@ -43,14 +42,9 @@ class _TipCase {
 }
 
 const List<_TipCase> _kSettingsTips = <_TipCase>[
-  // NYCD-184（第二批）：端点配置整段删除、监听端口只读，两条问号随之离开设置页；
-  // 新增的是「信令服务器」管理面板的作用域说明。
-  _TipCase('settingsServersTip', '唯一的管理面板', '这是唯一的管理面板'),
-  _TipCase('settingsCaptureTip', '画不出画面时才逐级换', '默认「自动」；画不出画面时才逐级换'),
-  _TipCase('settingsBitrateTip', '省流量请降分辨率', '比地板低会被当场抬到地板'),
+  // COL-249（2026-12-10）：设置页只剩全局项，信令服务器管理面板与画质/媒体两张卡
+  // 连同它们的问号一起搬走或删除；留在设置页的只剩这条 manifest 说明。
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
-  // NYCD-184（第三批）：媒体三项的唯一可编辑处搬到通用组，作用域与安全后果收进这张卡的问号。
-  _TipCase('settingsMediaSupportTip', '被控端尚未允许', '这些开关关闭时，对方一直转圈'),
 ];
 
 const List<_TipCase> _kSessionTips = <_TipCase>[
@@ -71,17 +65,12 @@ const List<_TipCase> _kControlledDirectTips = <_TipCase>[
   _TipCase('controlledTellHostTip', '粘一行就能连', '粘一行就能连'),
 ];
 
-/// 被控页里**在分段之外**的四条：媒体授权卡那两条是重点（两个开关下面原本各压着
-/// 2–3 行），加上「两条路同时成立」的摘要与卡片的作用域。这四条在直连与信令
-/// 两种分段下都必须成立。
+/// 被控页里**在分段之外**的两条：「两条路同时成立」的摘要与画面质量的说明。
+/// 这两条在直连与信令两种分段下都必须成立。
 const List<_TipCase> _kControlledSharedTips = <_TipCase>[
   _TipCase('controlledBothRoutesTip', '两者同时生效', '宿主一边听本机端口，一边（可选）注册信令'),
-  // 2026-12-08：媒体三项的可编辑处搬到设置页，这张卡的问号改成"为什么这里只读"。
-  _TipCase(
-    'controlledMediaScopeTip',
-    '改的地方在「设置 → 通用 → 媒体支持」',
-    '只显示这次会话允许了什么',
-  ),
+  // COL-249：画质从设置页搬回被控页，解释收在卡片标题旁。
+  _TipCase('controlledQualityTip', '弱网想省流量请降分辨率', '分辨率与码率合起来才是「清晰度」'),
 ];
 
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
@@ -101,17 +90,14 @@ void _expectRelocated(WidgetTester tester, _TipCase testCase) {
 }
 
 void main() {
-  testWidgets('设置页：五处说明收进问号，原文不再占版面', (WidgetTester tester) async {
-    await pumpSettingsPage(tester, advanced: true);
+  testWidgets('设置页：留下的说明收进问号，原文不再占版面', (WidgetTester tester) async {
+    await pumpSettingsPage(tester);
     for (final _TipCase testCase in _kSettingsTips) {
       _expectRelocated(tester, testCase);
     }
-    // 2026-12-08 起反过来：媒体开关搬到设置页通用组，它们的副标题（后果）就留在这里；
-    // 被控端页只剩只读状态。作用域与"重启才生效"收进这张卡的问号。
-    expect(find.text(kAllowRemoteCameraSubtitle), findsOneWidget);
-    expect(find.text(kAllowRemoteAudioSubtitle), findsOneWidget);
-    expect(find.text('改完在下一次「允许被控」时生效；正在运行的宿主按启动时的授权执行。'),
-        findsOneWidget);
+    // COL-249：媒体与画质整段搬走/删除之后，设置页连它们的标题都不该有。
+    expect(find.text('媒体支持'), findsNothing);
+    expect(find.text('画面质量'), findsNothing);
   });
 
   testWidgets('连接页：详情卡整张删除，那三个问号随之离开（旧 key 与原文都 findsNothing）',
@@ -206,7 +192,8 @@ void main() {
     expect(find.textContaining('不选就是拒绝'), findsOneWidget);
   });
 
-  testWidgets('被控页：说明收进问号，两种连接方式下媒体授权卡都在', (WidgetTester tester) async {
+  testWidgets('被控页：说明收进问号；媒体授权整段删除，画面质量的说明在分段之外',
+      (WidgetTester tester) async {
     useFixedWindow(tester, const Size(1200, 2400));
     final FakeLauncher launcher = FakeLauncher();
     final ControlledSessionController controller = ControlledSessionController(
@@ -234,17 +221,19 @@ void main() {
     for (final _TipCase testCase in _kControlledSharedTips) {
       _expectRelocated(tester, testCase);
     }
-    // 2026-12-08：开关本身搬到设置页，被控端页只剩只读状态行——
-    // 所以这里断言的是"状态写出来了"，而不是"开关的副标题还在"。
-    expect(find.text(kAllowRemoteCameraSubtitle), findsNothing);
-    expect(find.text(kAllowRemoteAudioSubtitle), findsNothing);
+    // COL-249（用户 2026-12-10）：媒体授权连开关、状态行、说明一起删干净。
     for (final String key in <String>[
+      'controlledMediaCard',
+      'controlledMediaScopeTip',
+      'controlledMediaScopeNote',
       'controlledMediaStateInputLabel',
       'controlledMediaStateCameraLabel',
       'controlledMediaStateAudioLabel',
+      'controlledMediaOpenSettings',
     ]) {
-      expect(find.byKey(Key(key)), findsOneWidget, reason: '缺少状态行：$key');
+      expect(find.byKey(Key(key)), findsNothing, reason: '媒体授权残留：$key');
     }
+    expect(find.text('媒体授权'), findsNothing);
 
     // 切到信令那一组：卡片与分段外的四个问号一个都不许跟着分段走；
     // 直连组的两个问号必须跟着它那一组消失（否则信令页上挂着直连的说明）。

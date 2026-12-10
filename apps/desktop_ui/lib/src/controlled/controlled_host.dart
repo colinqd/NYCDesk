@@ -398,26 +398,13 @@ List<String> controlledHostArguments({
     // 不传 = 宿主按平台档位表自己选（Windows: WGC→DXGI→GDI）。
     arguments.addAll(<String>['--capture', capture]);
   }
-  if (settings.allowRemoteCamera) {
-    // 摄像头默认拒绝（宿主侧 --allow-camera 是唯一放行入口）。这里是把用户的
-    // 显式同意传过去；不加这一条时宿主回 session.camera_state(denied)，
-    // 主控端会看到「被控端尚未允许打开摄像头」。
-    arguments.add('--allow-camera');
-  }
-  // 麦克风与摄像头各管各的：宿主侧是两个独立参数，只开一个都是合法配置。
-  // 这里漏掉时宿主会打 audio_authorization=denied，界面却无从打开 —— 所以开关与参数
-  // 必须在同一条单测里逐一对应。
-  if (settings.allowRemoteAudio) {
-    arguments.add('--allow-audio');
-  }
-  if (!settings.allowRemoteInput) {
-    arguments.add('--no-input');
-  } else {
-    // 显式授权（2026-11-30 事故后）：宿主两个平台都要求 --allow-input，且进程环境里
-    // 必须有 NYCDESK_ALLOW_INJECT=1 —— 平台层还有一道同样的闸门。用户关掉「允许远程
-    // 输入」时这条不加，注入后端根本不会被创建。
-    arguments.add('--allow-input');
-  }
+  // 摄像头 / 麦克风 / 键鼠注入：**一律显式放行**（用户 2026-12-10 定）。
+  //
+  // 界面上没有这三个开关，所以这里不是"把用户的选择传过去"，而是产品决定本身 ——
+  // 参数与决定写在同一处，读代码的人不用去界面里找"默认值在哪"。
+  // 宿主侧三个参数仍是显式授权入口（不给就拒绝），CLI 的 `--no-input` / `--deny-media`
+  // 是测试与取证用的反方向开关，桌面壳永远不传它们。
+  arguments.addAll(<String>['--allow-camera', '--allow-audio', '--allow-input']);
   if (settings.tls == SessionTlsMode.plaintext) {
     // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
     arguments.add('--insecure-plaintext');
@@ -514,11 +501,12 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     }
     final File logFile = _newLogFile();
     final ControlledSettings current = _settings();
-    // 只有用户明确允许远程输入时，才把注入闸门打开给这个子进程；其余情况环境里
-    // 没有这个变量，平台层的 Send() 会直接拒绝（双保险，任何一侧漏了都不会注入）。
+    // NYCDESK_ALLOW_INJECT：Windows 平台层那条注入闸门（见 main.cpp 的
+    // PlatformInjectGateOpen）。与 --allow-input 一样**一律给**——两段闸门同时打开才注入，
+    // 少一段的症状是「日志说 granted、目标窗口一动不动」。
     final Map<String, String> childEnvironment = <String, String>{
       ...environment,
-      if (current.allowRemoteInput) 'NYCDESK_ALLOW_INJECT': '1',
+      'NYCDESK_ALLOW_INJECT': '1',
     };
     final Process process = await Process.start(
       exe,

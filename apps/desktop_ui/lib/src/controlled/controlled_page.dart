@@ -38,7 +38,6 @@ class ControlledPage extends StatefulWidget {
     this.onSettingsChanged,
     this.signalingServers,
     this.onOpenLogs,
-    this.onOpenSettings,
   });
 
   final ControlledSessionController controller;
@@ -64,9 +63,6 @@ class ControlledPage extends StatefulWidget {
 
   /// 「查看全部」：跳到整页日志（以前顶栏那个入口的职责，2026-12-08 挪到这里）。
   final VoidCallback? onOpenLogs;
-
-  /// 「在设置里改」：媒体支持的唯一可编辑处是设置页通用组。
-  final VoidCallback? onOpenSettings;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -142,6 +138,11 @@ class _ControlledPageState extends State<ControlledPage> {
   final FocusNode _pairCodeFocus = FocusNode();
   String? _pairCodeError;
   String? _pairCodeMessage;
+
+  /// 「画面质量」高级四项默认收起：首屏只给预设（与旧设置页同一口径）。
+  bool _qualityAdvancedOpen = false;
+  String? _qualityError;
+  String? _qualityNotice;
 
   /// 设置里那份配对码的原文（空 = 还没设）。
   String _storedPairCode() =>
@@ -243,8 +244,7 @@ class _ControlledPageState extends State<ControlledPage> {
             // 设备信息（ID / 指纹 / 密钥容器）**只有设置页通用组那一张卡**（2026-12-08 定）：
             // 两页各显示一份，用户没法判断哪一份是权威。
             _buildConnectionCard(context),
-            // 媒体授权在**分段之外**：它是会话级同意，两种连接方式下都停在同一位置（NYCD-174）。
-            _buildMediaCard(context),
+            _buildQualityCard(context),
             _buildLanCard(context),
             _buildSessionCard(context),
             _buildLogCard(context),
@@ -335,9 +335,72 @@ class _ControlledPageState extends State<ControlledPage> {
             _buildDirectCard(context)
           else
             _buildSignalingCard(context),
+          ..._buildTlsBlock(),
         ],
       ),
     );
+  }
+
+  /// 会话通道是否加密：两种连接方式共用一行（2026-12-10 从设置页搬来）。
+  ///
+  /// 为什么放在「连接方式」卡里、并且在分段之外：TLS 与走直连还是走信令无关，
+  /// 它决定的是**这条路本来就加密不加密**。放到某一段里会让另一段看起来没有这回事。
+  ///
+  /// 明文是显式的开发选项，不是"兼容模式"：默认 TLS，选明文必须点一次并看着红字。
+  List<Widget> _buildTlsBlock() {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return const <Widget>[];
+    }
+    final DesktopSettings settings = store.current ?? const DesktopSettings();
+    final bool plaintext = settings.controlled.tls == SessionTlsMode.plaintext;
+    return <Widget>[
+      const Divider(height: 28),
+      SwitchListTile(
+        key: const Key('controlledTlsSwitch'),
+        contentPadding: EdgeInsets.zero,
+        title: const Text('会话通道使用 TLS'),
+        subtitle: const Text('默认开启。关闭意味着媒体与键鼠在网络上明文传输'),
+        value: !plaintext,
+        onChanged: (bool value) => unawaited(_applyTls(value)),
+      ),
+      if (plaintext)
+        AppNotice(
+          key: const Key('controlledPlaintextWarning'),
+          tone: StatusTone.error,
+          text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
+              '仅限开发/联调，用完请改回 TLS。',
+        ),
+    ];
+  }
+
+  /// TLS 开关写盘：与画质同一个口子，改完在下次「允许被控」时交给宿主。
+  Future<void> _applyTls(bool enabled) async {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final DesktopSettings base = store.current ?? const DesktopSettings();
+    final DesktopSettings updated = base.copyWith(
+      controlled: base.controlled.copyWith(
+        tls: enabled ? SessionTlsMode.tls : SessionTlsMode.plaintext,
+      ),
+    );
+    try {
+      await store.save(updated);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('会话加密设置没能保存：$error')),
+      );
+      return;
+    }
+    widget.onSettingsChanged?.call(updated);
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   /// 两条路的事实摘要（键 `controlledRoleCard`）：与分段分工不同，它回答"现在哪条路在跑"。
@@ -827,7 +890,7 @@ class _ControlledPageState extends State<ControlledPage> {
           Padding(
             padding: const EdgeInsets.only(left: 28, top: 4),
             child: Text(
-              '画质：${controller.qualitySummary}（改设置后需重启被控端生效）',
+              '画质：${controller.qualitySummary}（改「画面质量」后需重启被控端生效）',
               key: const Key('controlledQuality'),
               style: theme.textTheme.bodySmall,
             ),
@@ -1211,96 +1274,234 @@ class _ControlledPageState extends State<ControlledPage> {
         style: Theme.of(context).textTheme.bodySmall,
       );
 
-  /// 媒体授权：位于分段控件之外，直连与信令两种模式下都停在同一位置（NYCD-174）。
+  // -------------------------------------------------------------------------
+  // 画面质量（2026-12-10 从设置页搬来：它是被控端的采集参数，归这一页）
+  // -------------------------------------------------------------------------
+
+  /// 画面质量卡：预设 + 「高级」折叠（帧率 / 码率 / 最大宽度 / 捕获源）。
   ///
-  /// 为什么不能放进某一组：「允许主控端用我的摄像头/麦克风」是**会话级**同意，
-  /// 主控端走直连还是经信令服务器连进来都用同一份授权。放进「直连」组会让用户
-  /// 以为走信令不受它约束，在信令组里也找不到开关。
-  ///
-  /// 这两行与设置页「高级」里那两行是**同一个字段、同一份文案**（`kAllowRemote*`），
-  /// 默认关；改动立刻写盘，但要重启被控才交给宿主 —— 沿用 NYCD-169 的重启机制。
-  Widget _buildMediaCard(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
+  /// 为什么在这里而不在设置页：这些值只影响**本机怎么发画面**，属于被控端；
+  /// 用户在设置页改完还要回到这一页才能看到效果，两个页面各自为真等于没说。
+  /// 没有设置存储（嵌入/测试）时不画这张卡：给一个改不动的控件更糟。
+  Widget _buildQualityCard(BuildContext context) {
     final SettingsStore? store = widget.settingsStore;
-    final ControlledSettings controlled =
-        store?.current?.controlled ?? const ControlledSettings();
+    if (store == null) {
+      return const SizedBox.shrink();
+    }
+    final ThemeData theme = Theme.of(context);
+    final DesktopSettings settings = store.current ?? const DesktopSettings();
+    final ControlledSettings controlled = settings.controlled;
+    final String? migration = settings.qualityMigrationNotice;
     return AppCard(
-      key: const Key('controlledMediaCard'),
-      title: '媒体授权',
+      key: const Key('controlledQualityCard'),
+      title: '画面质量',
       titleTip: const InfoTip(
-        key: Key('controlledMediaScopeTip'),
-        message: '这三项是这台机器的能力开关，不是某一次连接：改的地方在「设置 → 通用 → '
-            '媒体支持」，这里只显示这次会话允许了什么。',
+        key: Key('controlledQualityTip'),
+        message: '分辨率与码率合起来才是"清晰度"：只降码率会得到「码率稳定、字一直是糊的」，'
+            '弱网想省流量请降分辨率。改完在下次「允许被控」时生效；'
+            '正在跑的被控仍按启动时的那组值发画面。',
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // 作用域（两段都受约束）留在脸上；为什么这张卡不在分段里、为什么这里是只读，进问号。
-          Text(
-            '与连接方式无关：直连或经服务器连进来的主控端都受这三项约束。',
-            key: const Key('controlledMediaScopeNote'),
-            style: theme.textTheme.bodySmall,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final QualityPreset preset in QualityPreset.values)
+                ChoiceChip(
+                  key: Key('controlledQualityPreset_${preset.name}'),
+                  label: Text(preset.label),
+                  selected: controlled.qualityPreset == preset,
+                  onSelected: (bool selected) {
+                    if (!selected) {
+                      return;
+                    }
+                    unawaited(_applyQuality(controlled.withQualityPreset(preset)));
+                  },
+                ),
+            ],
           ),
           const SizedBox(height: 6),
-          _mediaStateRow(theme, '远程输入（键鼠）', controlled.allowRemoteInput,
-              keyPrefix: 'controlledMediaStateInput'),
-          _mediaStateRow(theme, kAllowRemoteCameraTitle, controlled.allowRemoteCamera,
-              keyPrefix: 'controlledMediaStateCamera'),
-          _mediaStateRow(theme, kAllowRemoteAudioTitle, controlled.allowRemoteAudio,
-              keyPrefix: 'controlledMediaStateAudio'),
+          Text(
+            '当前生效：${describeControlledQuality(controlled)}',
+            key: const Key('controlledQualityEffective'),
+            style: theme.textTheme.bodySmall,
+          ),
+          if (migration != null) ...<Widget>[
+            const SizedBox(height: 8),
+            AppNotice(
+              key: const Key('controlledQualityMigrationNotice'),
+              tone: StatusTone.warning,
+              text: migration,
+            ),
+          ],
+          if (_qualityError != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _qualityError!,
+              key: const Key('controlledQualityError'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
+          ],
+          if (_qualityNotice != null) ...<Widget>[
+            const SizedBox(height: 8),
+            AppNotice(
+              key: const Key('controlledQualityNotice'),
+              tone: StatusTone.warning,
+              text: _qualityNotice!,
+            ),
+          ],
+          const SizedBox(height: 8),
+          CollapsibleSection(
+            key: const Key('controlledQualityAdvanced'),
+            title: '高级：帧率 / 码率 / 最大宽度 / 捕获源',
+            icon: Icons.tune,
+            expanded: _qualityAdvancedOpen,
+            onToggle: () => setState(() => _qualityAdvancedOpen = !_qualityAdvancedOpen),
+            bodyKey: const Key('controlledQualityAdvancedBody'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const SectionTitle(text: '帧率'),
+                const SizedBox(height: 6),
+                AppSegmentedControl<int>(
+                  key: const Key('controlledFpsSelector'),
+                  value: controlled.fps,
+                  height: 34,
+                  segments: <AppSegment<int>>[
+                    for (final int fps in kAllowedFps)
+                      AppSegment<int>(
+                        value: fps,
+                        label: '$fps fps',
+                        key: Key('controlledFps-$fps'),
+                      ),
+                  ],
+                  onChanged: (int fps) => unawaited(_applyQuality(
+                      controlled.copyWith(fps: fps))),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  key: const Key('controlledBitrateDropdown'),
+                  value: controlled.bitrateKbps,
+                  decoration: const InputDecoration(
+                    labelText: '目标码率',
+                    helperText: '比地板低会被当场抬到地板；省流量请降分辨率。',
+                  ),
+                  items: <DropdownMenuItem<int>>[
+                    for (final int kbps in kAllowedBitrates)
+                      DropdownMenuItem<int>(
+                        value: kbps,
+                        child: Text(kbps == 0 ? '不限制' : '$kbps kbps'),
+                      ),
+                  ],
+                  onChanged: (int? kbps) {
+                    if (kbps == null) {
+                      return;
+                    }
+                    unawaited(_applyQuality(controlled.copyWith(bitrateKbps: kbps)));
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  key: const Key('controlledMaxWidthDropdown'),
+                  value: controlled.maxWidth,
+                  decoration: const InputDecoration(labelText: '分辨率上限'),
+                  items: <DropdownMenuItem<int>>[
+                    for (final int width in kAllowedMaxWidths)
+                      DropdownMenuItem<int>(
+                        value: width,
+                        child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
+                      ),
+                  ],
+                  onChanged: (int? width) {
+                    if (width == null) {
+                      return;
+                    }
+                    unawaited(_applyQuality(controlled.copyWith(maxWidth: width)));
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<CapturePreference>(
+                  key: const Key('controlledCaptureDropdown'),
+                  value: controlled.capture,
+                  decoration: const InputDecoration(
+                    labelText: '捕获源',
+                    helperText: '默认「自动」；画不出画面时才逐级换。',
+                  ),
+                  items: <DropdownMenuItem<CapturePreference>>[
+                    for (final CapturePreference value in CapturePreference.values)
+                      DropdownMenuItem<CapturePreference>(
+                        value: value,
+                        child: Text(value.label),
+                      ),
+                  ],
+                  onChanged: (CapturePreference? value) {
+                    if (value == null) {
+                      return;
+                    }
+                    unawaited(_applyQuality(controlled.copyWith(capture: value)));
+                  },
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 8),
           Row(
             children: <Widget>[
               Expanded(
                 child: Text(
-                  '改完在下一次「允许被控」时生效；正在运行的宿主仍按启动时的授权执行。',
+                  '改完在下次「允许被控」时生效；正在运行的宿主仍按启动时的那组值发画面。',
+                  key: const Key('controlledQualityRestartHint'),
                   style: theme.textTheme.bodySmall,
                 ),
               ),
-              if (widget.onOpenSettings != null)
+              if (controller.isListening)
                 TextButton(
-                  key: const Key('controlledMediaOpenSettings'),
-                  onPressed: widget.onOpenSettings,
-                  child: const Text('在设置里改'),
+                  key: const Key('controlledQualityRestartButton'),
+                  onPressed: controller.inventoryBusy
+                      ? null
+                      : () => unawaited(controller.restartHost()),
+                  child: const Text(kRestartNowLabel),
                 ),
             ],
           ),
-          if (controller.isListening) ...<Widget>[
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.tonalIcon(
-                key: const Key('controlledMediaRestartButton'),
-                icon: const Icon(Icons.restart_alt, size: 18),
-                label: const Text(kRestartNowLabel),
-                onPressed: controller.inventoryBusy
-                    ? null
-                    : () => unawaited(controller.restartHost()),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 
-  /// 只读的一行：这次会话允许 / 未允许。**没有开关**——唯一可编辑处在设置页。
-  Widget _mediaStateRow(ThemeData theme, String label, bool allowed,
-      {required String keyPrefix}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: <Widget>[
-          Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
-          StatusBadge(
-            key: Key('${keyPrefix}Badge'),
-            labelKey: Key('${keyPrefix}Label'),
-            label: allowed ? '已允许' : '未允许',
-            tone: allowed ? StatusTone.ok : StatusTone.neutral,
-          ),
-        ],
-      ),
-    );
+  /// 画质写盘：与端口/配对码同一条路（同一个 store、同一个回调），不用按保存。
+  ///
+  /// 违规组合（码率低于该分辨率的地板）在这里就纠正并当面说清，与宿主启动时的兜底
+  /// 同一条规则（[fixQualityFloor]）：非法值一旦留在盘上，下一次启动又是一屏幕糊字。
+  Future<void> _applyQuality(ControlledSettings next) async {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    final QualityFloorFix? fix = fixQualityFloor(next.maxWidth, next.bitrateKbps);
+    final ControlledSettings fixed =
+        fix == null ? next : next.copyWith(bitrateKbps: fix.bitrateKbps);
+    final DesktopSettings base = store.current ?? const DesktopSettings();
+    final DesktopSettings updated = base.copyWith(controlled: fixed);
+    try {
+      await store.save(updated);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _qualityError = '画面质量没能保存：$error');
+      return;
+    }
+    widget.onSettingsChanged?.call(updated);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _qualityError = null;
+      _qualityNotice = fix?.message;
+    });
   }
 
   /// 宿主日志区：这一台宿主进程说的话。

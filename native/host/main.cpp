@@ -156,11 +156,13 @@ void PrintUsage() {
       "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
       "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
-      "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
+      "  --no-input             只传画面、不注入键鼠（反方向的调试开关；桌面壳不传它）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
       "  --allow-camera         显式授权采集本机摄像头并推给主控端（默认**拒绝**；与 --allow-audio 互不牵连）\n"
       "  --camera-synthetic     用合成摄像头替代真实设备（没有摄像头的机器/CI；仍需 --allow-camera）\n"
       "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
+      "  --deny-media           测试与取证用（不是产品开关）：即使给了 --allow-camera/--allow-audio\n"
+      "                         也按拒绝处理，日志打 reason=deny-media\n"
       "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
       "  --audio-gain-db <db>   采集增益（默认 0）。按块峰值自动限幅，加过头时实际值会低于请求值，\n"
       "                         每秒的 audio_live 行同时给出 rms_dbfs 与实际应用值（-24..24）\n"
@@ -428,12 +430,17 @@ int RunMain(int argc, char** argv) {
   std::string send_file_flag;
   // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
   [[maybe_unused]] bool allow_input_explicit = false;
-  // 摄像头默认拒绝：--allow-camera 是唯一放行入口（与 --allow-input 同一条纪律）。
+  // 摄像头：--allow-camera 是唯一放行入口（与 --allow-input 同一条纪律）。
   bool allow_camera = false;
   bool camera_synthetic = false;
-  // 麦克风默认拒绝：--allow-audio 是唯一放行入口（与 --allow-input / --allow-camera 同一条纪律）。
+  // 麦克风：--allow-audio 是唯一放行入口（与 --allow-input / --allow-camera 同一条纪律）。
   // 它与 --allow-camera **互不牵连**：只开麦克风、只开摄像头、两个都开都是合法配置。
   bool allow_audio = false;
+  // 测试与取证用，**不是产品开关**（用户 2026-12-10 定：桌面壳默认授权摄像头/麦克风/键鼠，
+  // 界面上没有关闭入口）。它只让测试能证明「未授权时确实不采集、不注入」：给了 --allow-*
+  // 也照样压回拒绝，日志里的 reason 会写成 deny-media 而不是 no-allow-*，取证时一眼能分开
+  // 「调用方没给」与「这一轮故意关掉」。产品路径永远不传它。
+  bool deny_media = false;
   bool audio_synthetic = false;
   double audio_gain_db = 0.0;
   // 光标通道的合成源（只服务自动化验收，三条边界见
@@ -851,6 +858,10 @@ int RunMain(int argc, char** argv) {
     }
     if (is("--allow-audio")) {
       allow_audio = true;
+      continue;
+    }
+    if (is("--deny-media")) {
+      deny_media = true;
       continue;
     }
     if (is("--audio-synthetic")) {
@@ -1427,6 +1438,13 @@ int RunMain(int argc, char** argv) {
   config.session_control = session_control;
 #endif
 
+  // --deny-media 在参数全部解析完之后才生效：它压的是「本轮最终结果」，
+  // 与 --allow-camera / --allow-audio 谁先谁后无关（见该参数的定义处注释）。
+  if (deny_media) {
+    allow_camera = false;
+    allow_audio = false;
+  }
+
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
   // --echo-only 时**不创建**引擎，从进程层面就保证不会注入。
   // 例外：--video 且没有 --stimulus-bmp 时必须捕获，即使 echo-only 也要建引擎。
@@ -1455,7 +1473,10 @@ int RunMain(int argc, char** argv) {
       std::fflush(stdout);
     }
   } else {
-    std::printf("camera_authorization=denied reason=no-allow-camera\n");
+    // reason 分开写：deny-media = 这一轮故意关掉（测试/取证），no-allow-camera = 调用方没给授权。
+    // 合成一个词会让「这一轮没授权」和「这个版本不授权」在日志里长得一样。
+    std::printf("camera_authorization=denied reason=%s\n",
+                deny_media ? "deny-media" : "no-allow-camera");
     std::fflush(stdout);
   }
   config.allow_camera = allow_camera;
@@ -1481,7 +1502,8 @@ int RunMain(int argc, char** argv) {
       std::fflush(stdout);
     }
   } else {
-    std::printf("audio_authorization=denied reason=no-allow-audio\n");
+    std::printf("audio_authorization=denied reason=%s\n",
+                deny_media ? "deny-media" : "no-allow-audio");
     std::fflush(stdout);
   }
   config.allow_audio = allow_audio;
@@ -1527,6 +1549,10 @@ int RunMain(int argc, char** argv) {
     if (no_input) {
       // 不注入时也要说清：日志里"没有输入"与"输入被关了"是两件事。
       std::fprintf(stderr, "host: 远程输入已禁用（--no-input），本次会话只传画面\n");
+      // 关掉也是一种状态，必须如实上报（理由与摄像头/麦克风相同）：只写 stderr 时，
+      // 读 stdout 的主控端与排障脚本会分不清「没授权」和「这个版本根本不报这行」。
+      std::printf("input_authorization=denied reason=no-input\n");
+      std::fflush(stdout);
     } else if (!input_authorized) {
       // 这条必须打：运维看到「点了没反应」时，第一件事是确认被控端到底授没授权。
       std::fprintf(stderr,

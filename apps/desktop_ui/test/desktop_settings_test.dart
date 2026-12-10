@@ -10,13 +10,12 @@ import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 void main() {
   group('默认值与 JSON 往返', () {
-    test('默认：自动捕获 / 30fps / 默认端口 7812 / TLS / 允许输入', () {
+    test('默认：自动捕获 / 30fps / 默认端口 7812 / TLS', () {
       const DesktopSettings settings = DesktopSettings();
       expect(settings.controlled.capture, CapturePreference.auto);
       expect(settings.controlled.fps, 30);
       // 首次安装就该是 7812：输入框里显示的就是这个数，"留空"只作为等价的写法保留。
       expect(settings.controlled.listenPort, kListenPortDefault);
-      expect(settings.controlled.allowRemoteInput, isTrue);
       expect(settings.controlled.tls, SessionTlsMode.tls);
       expect(settings.diagnosticsOverlay, isFalse);
       expect(settings.loadWarning, isNull);
@@ -28,7 +27,6 @@ void main() {
           capture: CapturePreference.dxgi,
           fps: 60,
           listenPort: 47000,
-          allowRemoteInput: false,
           tls: SessionTlsMode.plaintext,
         ),
         diagnosticsOverlay: true,
@@ -38,6 +36,18 @@ void main() {
       expect(decoded.controlled, settings.controlled);
       expect(decoded.diagnosticsOverlay, isTrue);
       expect(decoded.schema, kDesktopSettingsSchema);
+    });
+
+    test('旧文件里的 allow_remote_* 被忽略：授权已不是设置项（COL-249）', () {
+      // 用户 2026-12-10：摄像头 / 麦克风 / 键鼠注入默认授权，界面上没有开关。
+      // 旧文件里写着的 false 不许再变成"关掉"，保存一次之后这些键也应当消失。
+      final DesktopSettings decoded = DesktopSettings.decode(
+          '{"schema":1,"controlled":{"allow_remote_input":false,'
+          '"allow_remote_camera":false,"allow_remote_audio":false}}');
+      expect(decoded.loadWarning, isNull);
+      expect(decoded.encode(), isNot(contains('allow_remote_input')));
+      expect(decoded.encode(), isNot(contains('allow_remote_camera')));
+      expect(decoded.encode(), isNot(contains('allow_remote_audio')));
     });
 
     test('缺字段的旧文件只回落缺的那几项，已写的值仍然生效', () {

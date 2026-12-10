@@ -41,7 +41,7 @@ const Size kMinimumWindowSize = Size(900, 640);
 /// 往真实桌面投递输入（2026-11-30 事故之后一律禁止）。编译期常量在发布包里没有值，
 /// 行为与没有这段代码时完全一致——它不是运行期开关，改不了已发布二进制的行为。
 ///
-/// 返回 null = 没有指定，跟着设置文件里的 `last_tab` 走（首次启动落在角色选择页）。
+/// 返回 null = 没有指定，跟着设置文件里的 `last_tab` 走（首次启动落在首页）。
 const String kInitialTabDefine = String.fromEnvironment('NYCDESK_INITIAL_TAB');
 
 ShellTab? initialTabFromDefine(String value) {

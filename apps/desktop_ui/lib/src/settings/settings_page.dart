@@ -1,30 +1,23 @@
-// 设置页：按「角色 × 模式」分组，每个设置只有**一个**可编辑的地方（NYCD-184 第二批）。
+// 设置页：只放**全局项**（与某个角色无关、也不在那两页上重复出现的东西）。
 //
-// 结构（`D:/CapyData/work/briefs/nycd-settings-ia-spec.md` §1，顺序固定）：
-//   被控端 · 主控端 · 信令服务器 · 通用
+// 结构（用户 2026-12-10 定，COL-249）：设置页只剩一张「通用」卡：
+//   设备信息 · 安全与身份（身份 / manifest / 信任来源） · 远程解锁服务 · 诊断 · 关于
 //
-// 为什么这么分：原来同一件事散在两处（端口在被控页与设置页、摄像头授权在被控页与设置页、
-// 信令地址在设置页又有一个列表），用户在两处看到不同的值时会以为"改了没生效"。
-// 现在的判据只有一条——**能改变下一步动作的授权必须紧挨着那个动作**：
-//   * 监听端口、允许远程输入/摄像头/麦克风 → 只在被控端页（改了要重启宿主，就地提示）；
-//   * TLS、画面质量、身份与信任 → 只在设置页（配对码 2026-12-10 起在被控端页两张卡片下）；
-//     登录自启由安装脚本注册，本页没有开关；
-//   * 信令服务器列表 → 只在「信令服务器」这一张卡里管理，另两处只放**选择器**（同一份数据）。
+// 为什么把其余四组整段删掉：它们全都在别的页面有一份**可编辑**的同名入口，
+// 两个入口只会让用户看到两个不同的值，然后以为"改了没生效"。
+//   * 监听端口 / 配对码 / 画面质量 / TLS / 媒体授权 → 被控端页（那一页才是动作发生的地方，
+//     而且改完要重启被控才能生效，提示必须紧挨着「允许被控」）；
+//   * 历史连接（被控端地址列表）与信令服务器列表 → 主控端页；信令服务器列表在被控端页也有一份；
+//   * 端点地址手填 → 早已被信令服务器列表取代。
+// 删除依据与逐项落点见 `reports/COL-249.md`。
 //
-// 写入策略不变：画质/诊断这些固定候选或单值字段改完立刻写盘；
-// 监听端口不再在这里，所以本页没有"端口还没保存"这种中间态。
+// 写入策略不变：诊断叠加层是本端界面开关，改完立刻写盘。
 
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import '../connect/server_book.dart';
-import '../connect/signaling_servers.dart';
-import '../connect/signaling_servers_controller.dart';
-import '../connect/signaling_servers_ui.dart';
-import '../controlled/controlled_session_controller.dart';
-import '../controlled/signaling_line.dart';
 import '../endpoint/endpoint_config.dart';
 import '../shell/app_info.dart';
 import '../shell/info_tip.dart';
@@ -45,9 +38,6 @@ class SettingsPage extends StatefulWidget {
     this.settingsStore,
     this.trust,
     this.identityProbe,
-    this.serverBookStore,
-    this.signalingServers,
-    this.controlled,
     this.initialSettings = const DesktopSettings(),
     this.onSettingsChanged,
     this.onEndpointChanged,
@@ -59,15 +49,6 @@ class SettingsPage extends StatefulWidget {
   final SettingsStore? settingsStore;
   final DesktopTrust? trust;
   final IdentityProbe? identityProbe;
-
-  /// 主控端「历史连接」用的服务器簿；null = 不显示这一节（测试默认）。
-  final ServerBookStore? serverBookStore;
-
-  /// 信令服务器列表：本页只在这里**管理**，另两处是同一个控制器的选择器。
-  final SignalingServersController? signalingServers;
-
-  /// 被控状态机：只读地显示"当前选中哪台服务器 / 是否已注册"。
-  final ControlledSessionController? controlled;
 
   final DesktopSettings initialSettings;
 
@@ -84,7 +65,7 @@ class SettingsPage extends StatefulWidget {
 
   /// 远程解锁服务（SCM）的查询/启停；null = 不显示这一格。
   ///
-  /// 与「被控端参数」是**两件事**：这里管的是系统服务，被控端授权管的是本机键鼠注入。
+  /// 它管的是**系统服务**，与任何一种角色都无关，所以留在全局项里。
   final UnlockServiceControl? unlockService;
 
   /// 「界面预览（模拟）」：原来在主控页的操作行里，2026-12-08 移到诊断（它是演示，不是连接）。
@@ -96,12 +77,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  // ---- 被控端参数 ----
-  late ControlledSettings _controlled = widget.initialSettings.controlled;
-  String? _controlledError;
-  String? _controlledMessage;
-  bool _controlledBusy = false;
-
   // ---- 身份 ----
   IdentitySnapshot? _identity;
   String? _identityError;
@@ -120,67 +95,17 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool _diagnosticsOverlay = widget.initialSettings.diagnosticsOverlay;
   String? _settingsWarning;
 
-  /// 本次启动把旧的低画质设置挪到均衡档了；用户改一下档位就撤掉这句。
-  late String? _qualityMigrationNotice = widget.initialSettings.qualityMigrationNotice;
-  late final bool _qualityMigrationApplied = widget.initialSettings.qualityMigrationApplied;
-
-  /// 「画面质量」里的高级四项默认收起：首屏只给预设（规格 §3）。
-  bool _qualityAdvancedOpen = false;
-
   UnlockServiceStatus? _unlockStatus;
   String? _unlockMessage;
   bool _serviceBusy = false;
-
-  // ---- 主控端历史连接 ----
-  ServerBook _book = const ServerBook();
-
-  /// 「管理服务器…」要滚到的那张卡（唯一管理面板）。
-  final GlobalKey _serversKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
     _settingsWarning = widget.initialSettings.loadWarning;
-    // 设置层（decode）已经纠正过违规组合，这里再兜一次是因为 SettingsPage 也会被测试/嵌入方
-    // 直接构造，传进来的 initialSettings 不经过 decode。必须纠正：两个下拉框的 value
-    // 只有在候选列表里才成立，非法值留在 _controlled 里等于把界面挂掉。
-    final QualityFloorFix? initialFix =
-        fixQualityFloor(_controlled.maxWidth, _controlled.bitrateKbps);
-    if (initialFix != null) {
-      _controlled = _controlled.copyWith(bitrateKbps: initialFix.bitrateKbps);
-      _qualityMigrationNotice ??= initialFix.message;
-    }
     unawaited(_loadTrust());
     unawaited(_loadIdentity());
     unawaited(_loadUnlockService());
-    unawaited(_loadServerBook());
-  }
-
-  /// 别的页面（被控端）也写这几个字段：它写完会通过壳把新设置传进来。
-  /// 不跟上的话，这一页下一次保存（哪怕只是改画面质量）就会拿旧值把刚写的冲回去。
-  @override
-  void didUpdateWidget(SettingsPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final ControlledSettings oldControlled = oldWidget.initialSettings.controlled;
-    final ControlledSettings newControlled = widget.initialSettings.controlled;
-    if (newControlled.allowRemoteInput != oldControlled.allowRemoteInput) {
-      _learnControlledField(allowInput: newControlled.allowRemoteInput);
-    }
-    if (newControlled.allowRemoteCamera != oldControlled.allowRemoteCamera) {
-      _learnControlledField(allowCamera: newControlled.allowRemoteCamera);
-    }
-    if (newControlled.allowRemoteAudio != oldControlled.allowRemoteAudio) {
-      _learnControlledField(allowAudio: newControlled.allowRemoteAudio);
-    }
-  }
-
-  /// 只更新从别处学到的那几位，其余保持本页正在编辑的值（用户可能刚改了一半）。
-  void _learnControlledField({bool? allowInput, bool? allowCamera, bool? allowAudio}) {
-    _controlled = _controlled.copyWith(
-      allowRemoteInput: allowInput,
-      allowRemoteCamera: allowCamera,
-      allowRemoteAudio: allowAudio,
-    );
   }
 
   @override
@@ -189,54 +114,14 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  /// 落一次「分辨率 × 码率」的改动，并保证结果合法。
-  ///
-  /// 为什么改下拉框时就纠正、而不是等到保存：非法组合一旦留在表单里，下一个下拉框的
-  /// value 就不在候选列表里，界面先崩；而且"改完能看"比"保存时被拒"更早、更清楚。
-  /// 纠正方向与宿主启动兜底一致：保分辨率、抬码率（见 [fixQualityFloor]）。
-  void _setQuality({int? maxWidth, int? bitrateKbps, int? fps, CapturePreference? capture}) {
-    ControlledSettings next = _controlled.copyWith(
-      maxWidth: maxWidth,
-      bitrateKbps: bitrateKbps,
-      fps: fps,
-      capture: capture,
-    );
-    final QualityFloorFix? fix = fixQualityFloor(next.maxWidth, next.bitrateKbps);
-    if (fix != null) {
-      next = next.copyWith(bitrateKbps: fix.bitrateKbps);
-      _qualityMigrationNotice = fix.message;
-    } else if (maxWidth != null || bitrateKbps != null) {
-      // 用户自己把组合调回合法值：之前那条迁移/纠正说明不再适用。
-      _qualityMigrationNotice = null;
-    }
-    _controlled = next;
-  }
-
-  /// 画面质量：值只可能来自固定候选，改完立刻写盘。
-  ///
-  /// 为什么不要「保存」按钮：这几项没有跨字段校验以外的状态，一个按钮只能换来
-  /// 一个"忘了按"的坑。
-  Future<void> _applyQuality(ControlledSettings next) async {
-    setState(() {
-      _controlled = next;
-      if (next.qualityPreset != QualityPreset.custom) {
-        _qualityMigrationNotice = null;
-      }
-    });
-    await _persist();
-  }
-
   /// 本机偏好的当前快照：以盘上那份为底，只覆盖这一页管的字段。
   ///
   /// 为什么不是 new 一份：`DesktopSettings` 还有页面不显示的字段（`close_to_tray_notice_disabled`
-  /// 是托盘那边写的、`last_tab` 是壳写的）。整份重建会把它们静默冲回默认值。
+  /// 是托盘那边写的、`last_tab` 是壳写的、`controlled` 是被控端页写的）。整份重建会把它们
+  /// 静默冲回默认值。
   DesktopSettings get _snapshot {
     final DesktopSettings base = widget.settingsStore?.current ?? widget.initialSettings;
-    return base.copyWith(
-      controlled: _controlled,
-      diagnosticsOverlay: _diagnosticsOverlay,
-      qualityMigrationApplied: _qualityMigrationApplied,
-    );
+    return base.copyWith(diagnosticsOverlay: _diagnosticsOverlay);
   }
 
   /// 写一份本机偏好；失败只留一条可见警告（这是体验偏好，不该把用户挡在外面）。
@@ -254,50 +139,6 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     }
     widget.onSettingsChanged?.call(updated);
-  }
-
-  Future<void> _saveControlled() async {
-    setState(() {
-      _controlledError = null;
-      _controlledMessage = null;
-    });
-    // 硬约束的最后一层：_setQuality 已经让表单不可能停在违规组合上，但保存是唯一写盘的口子，
-    // 这里必须自己再判一次——判不过就不写盘，把表单改成合法值并当面说清改成了什么。
-    final QualityFloorFix? floorFix =
-        fixQualityFloor(_controlled.maxWidth, _controlled.bitrateKbps);
-    if (floorFix != null) {
-      setState(() {
-        _controlled = _controlled.copyWith(bitrateKbps: floorFix.bitrateKbps);
-        _qualityMigrationNotice = floorFix.message;
-        _controlledError = '这组值没有保存（见「画面质量」里的说明）；已改成合法组合，请确认后再点保存';
-      });
-      return;
-    }
-    // 配对码不在这一页改（COL-244：改到被控端页两张卡片下的输入格，改完即刻生效），
-    // 所以这里既不校验也不回写它——照旧从 _controlled 原样带上，别把别处的改动冲掉。
-    final DesktopSettings updated = _snapshot.copyWith(controlled: _controlled);
-    setState(() => _controlledBusy = true);
-    try {
-      await widget.settingsStore?.save(updated);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _controlled = updated.controlled;
-        _settingsWarning = null;
-        _controlledMessage = '已保存：下次点「允许被控」时生效';
-      });
-      widget.onSettingsChanged?.call(updated);
-    } on FileSystemException catch (error) {
-      if (mounted) {
-        setState(() => _controlledError =
-            '保存失败：${error.osError?.message ?? error.message}');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _controlledBusy = false);
-      }
-    }
   }
 
   /// 诊断叠加层是**本端界面**开关，立即生效（不经过宿主进程），所以立即写盘。
@@ -551,29 +392,6 @@ class _SettingsPageState extends State<SettingsPage> {
     await _loadUnlockService();
   }
 
-  Future<void> _loadServerBook() async {
-    final ServerBookStore? store = widget.serverBookStore;
-    if (store == null) {
-      return;
-    }
-    final ServerBook book = await store.load();
-    if (mounted) {
-      setState(() => _book = book);
-    }
-  }
-
-  /// 清空历史连接：只清"连过哪些机器"，不动身份与 pin（那些在信任清单里）。
-  Future<void> _clearHistory() async {
-    final ServerBookStore? store = widget.serverBookStore;
-    if (store == null) {
-      return;
-    }
-    await store.save(const ServerBook());
-    if (mounted) {
-      setState(() => _book = const ServerBook());
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -592,501 +410,13 @@ class _SettingsPageState extends State<SettingsPage> {
             tone: StatusTone.warning,
             text: _settingsWarning!,
           ),
-        _controlledGroup(theme),
-        _controllerGroup(theme),
-        KeyedSubtree(key: _serversKey, child: _serversGroup(theme)),
         _generalGroup(theme),
       ],
     );
   }
 
   // -------------------------------------------------------------------------
-  // 被控端（直连模式 / 信令服务器模式；配对码 2026-12-10 起在被控端页两张卡片下）
-  // -------------------------------------------------------------------------
-
-  Widget _controlledGroup(ThemeData theme) {
-    return AppCard(
-      key: const Key('settingsControlledGroup'),
-      title: '被控端',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // 这句只在被控端组里出现一次（规格 §3）。
-          Text(
-            '保存在本机；改完下次点「允许被控」时生效。',
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 12),
-          // 配对码**不在这里改**（COL-244，用户 2026-12-10 定）：它就在被控端页
-          // 「直连设置」与「信令服务器」两张卡片下面各一格，改完立即生效。两个入口会让状态对不上，
-          // 所以设置页这一格连同它的写盘路径一起删掉了。
-          const Divider(height: 28),
-          const SectionTitle(text: '直连模式'),
-          const SizedBox(height: 4),
-          _listenPortFact(theme),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            key: const Key('settingsTlsSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('会话通道使用 TLS'),
-            subtitle: const Text('默认开启。关闭意味着媒体与键鼠在网络上明文传输'),
-            value: _controlled.tls == SessionTlsMode.tls,
-            onChanged: (bool value) => setState(() => _controlled = _controlled.copyWith(
-                  tls: value ? SessionTlsMode.tls : SessionTlsMode.plaintext,
-                )),
-          ),
-          if (_controlled.tls == SessionTlsMode.plaintext)
-            _Banner(
-              key: const Key('settingsPlaintextWarning'),
-              tone: _BannerTone.error,
-              text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
-                  '仅限开发/联调，用完请改回 TLS。',
-            ),
-          // 远程输入/摄像头/麦克风不挂在这一组：它们在这张页面下方的「媒体支持」卡里
-          // （通用组），被控端页只读显示。提示语不再需要——同一页就能改到。
-          const SizedBox(height: 12),
-          _qualityCard(theme),
-          const SizedBox(height: 12),
-          _buildControlledSave(theme),
-          const Divider(height: 28),
-          const SectionTitle(text: '信令服务器模式'),
-          const SizedBox(height: 8),
-          _signalingSelector(theme, keyPrefix: 'settingsControlled'),
-          const SizedBox(height: 8),
-          _signalingRegistrationStatus(theme),
-        ],
-      ),
-    );
-  }
-
-  /// 监听端口：**只读**一格 + 去哪改。可编辑的那一处在被控端页（规格 §2）。
-  Widget _listenPortFact(ThemeData theme) {
-    final int port = widget.settingsStore?.current?.controlled.listenPort ??
-        widget.initialSettings.controlled.listenPort;
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 88,
-          child: Text('监听端口', style: theme.textTheme.bodyMedium),
-        ),
-        Expanded(
-          child: Text(
-            '$port',
-            key: const Key('settingsListenPortFact'),
-            style: uiMono(size: 13),
-          ),
-        ),
-        Text(
-          '在被控端页修改（改完要重启被控）',
-          key: const Key('settingsListenPortHint'),
-          style: theme.textTheme.labelSmall,
-        ),
-      ],
-    );
-  }
-
-  /// 画面质量：预设 + 「高级」折叠（帧率 / 码率 / 最大宽度 / 捕获源）合成一张卡。
-  Widget _qualityCard(ThemeData theme) {
-    return Container(
-      key: const Key('settingsQualityGroup'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(kRadius),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const SectionTitle(text: '画面质量'),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final QualityPreset preset in QualityPreset.values)
-                ChoiceChip(
-                  key: Key('settingsQualityPreset_${preset.name}'),
-                  label: Text(preset.label),
-                  selected: _controlled.qualityPreset == preset,
-                  onSelected: (bool selected) {
-                    if (!selected) {
-                      return;
-                    }
-                    unawaited(_applyQuality(_controlled.withQualityPreset(preset)));
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '当前生效：${describeControlledQuality(_controlled)}',
-            key: const Key('settingsQualityEffective'),
-            style: theme.textTheme.bodySmall,
-          ),
-          if (_qualityMigrationNotice != null) ...<Widget>[
-            const SizedBox(height: 8),
-            AppNotice(
-              key: const Key('settingsQualityMigrationNotice'),
-              tone: StatusTone.warning,
-              text: _qualityMigrationNotice!,
-            ),
-          ],
-          const SizedBox(height: 8),
-          CollapsibleSection(
-            key: const Key('settingsQualityAdvanced'),
-            title: '高级：帧率 / 码率 / 最大宽度 / 捕获源',
-            icon: Icons.tune,
-            expanded: _qualityAdvancedOpen,
-            onToggle: () => setState(() => _qualityAdvancedOpen = !_qualityAdvancedOpen),
-            bodyKey: const Key('settingsQualityAdvancedBody'),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const SectionTitle(text: '帧率'),
-                const SizedBox(height: 6),
-                AppSegmentedControl<int>(
-                  key: const Key('settingsFpsSelector'),
-                  value: _controlled.fps,
-                  height: 34,
-                  segments: <AppSegment<int>>[
-                    for (final int fps in kAllowedFps)
-                      AppSegment<int>(
-                        value: fps,
-                        label: '$fps fps',
-                        key: Key('settingsFps-$fps'),
-                      ),
-                  ],
-                  onChanged: (int fps) => unawaited(
-                      _applyQuality(_controlled.copyWith(fps: fps))),
-                ),
-                const SizedBox(height: 12),
-                _bitrateDropdown(theme),
-                const SizedBox(height: 12),
-                _maxWidthDropdown(),
-                const SizedBox(height: 12),
-                _captureDropdown(theme),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _bitrateDropdown(ThemeData theme) {
-    final int floorKbps = qualityFloorKbps(_controlled.maxWidth);
-    return DropdownButtonFormField<int>(
-      key: const Key('settingsBitrateDropdown'),
-      value: _controlled.bitrateKbps,
-      decoration: InputDecoration(
-        labelText: '目标码率',
-        helper: _helperTip(
-          theme,
-          const Key('settingsBitrateTip'),
-          null,
-          '比地板低会被当场抬到地板；省流量请降分辨率。',
-        ),
-      ),
-      items: <DropdownMenuItem<int>>[
-        for (final int kbps in kAllowedBitrates)
-          DropdownMenuItem<int>(
-            value: kbps,
-            child: Text(kbps == 0
-                ? '不限制'
-                : (kbps < floorKbps ? '$kbps kbps（这一档会糊）' : '$kbps kbps')),
-          ),
-      ],
-      onChanged: (int? value) {
-        if (value != null) {
-          setState(() => _setQuality(bitrateKbps: value));
-        }
-      },
-    );
-  }
-
-  Widget _maxWidthDropdown() {
-    return DropdownButtonFormField<int>(
-      key: const Key('settingsMaxWidthDropdown'),
-      value: _controlled.maxWidth,
-      decoration: const InputDecoration(labelText: '分辨率上限'),
-      items: <DropdownMenuItem<int>>[
-        for (final int width in kAllowedMaxWidths)
-          DropdownMenuItem<int>(
-            value: width,
-            child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
-          ),
-      ],
-      onChanged: (int? value) {
-        if (value != null) {
-          setState(() => _setQuality(maxWidth: value));
-        }
-      },
-    );
-  }
-
-  Widget _captureDropdown(ThemeData theme) {
-    return DropdownButtonFormField<CapturePreference>(
-      key: const Key('settingsCaptureDropdown'),
-      value: _controlled.capture,
-      decoration: InputDecoration(
-        labelText: '捕获源',
-        helper: _helperTip(
-          theme,
-          const Key('settingsCaptureTip'),
-          null,
-          '默认「自动」；画不出画面时才逐级换。',
-        ),
-      ),
-      items: <DropdownMenuItem<CapturePreference>>[
-        for (final CapturePreference value in CapturePreference.values)
-          DropdownMenuItem<CapturePreference>(value: value, child: Text(value.label)),
-      ],
-      onChanged: (CapturePreference? value) {
-        if (value != null) {
-          setState(() => _setQuality(capture: value));
-        }
-      },
-    );
-  }
-
-  /// 保存按钮：画质组合有跨字段校验，所以走显式保存（配对码不在这一页，见 COL-244）。
-  Widget _buildControlledSave(ThemeData theme) {
-    return Wrap(
-      spacing: 12,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        FilledButton(
-          key: const Key('settingsSaveControlledButton'),
-          onPressed: _controlledBusy ? null : _saveControlled,
-          child: Text(_controlledBusy ? '保存中…' : '保存被控端参数'),
-        ),
-        if (_controlledMessage != null)
-          Text(_controlledMessage!,
-              key: const Key('settingsControlledMessage'), style: theme.textTheme.bodySmall),
-        if (_controlledError != null)
-          Text(_controlledError!,
-              key: const Key('settingsControlledError'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
-      ],
-    );
-  }
-
-  /// 只读的注册状态：当前选中哪台、宿主报的注册状态、最近一次失败原因。
-  ///
-  /// 跟着服务器控制器重建：选中项变了，"当前服务器"这一行必须当场跟着变。
-  Widget _signalingRegistrationStatus(ThemeData theme) {
-    final SignalingServersController? servers = widget.signalingServers;
-    if (servers == null) {
-      return _registrationLine(theme);
-    }
-    return ListenableBuilder(
-      listenable: servers,
-      builder: (BuildContext context, Widget? _) => _registrationLine(theme),
-    );
-  }
-
-  Widget _registrationLine(ThemeData theme) {
-    final ControlledSessionController? controlled = widget.controlled;
-    final SignalingServerEntry? selected = widget.signalingServers?.selectedEntry;
-    final String line = controlled == null
-        ? '注册状态见被控端页'
-        : controlledSignalingLine(
-            address: controlled.signalingAddress,
-            state: controlled.signalingLinkState,
-            attempt: controlled.signalingAttempt,
-            retryRemaining: controlled.signalingRetryRemaining,
-            reason: controlled.signalingLinkReason,
-          );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          '当前服务器：${selected?.title ?? '未选择'}',
-          key: const Key('settingsSignalingSelected'),
-          style: theme.textTheme.bodySmall,
-        ),
-        const SizedBox(height: 2),
-        Text(
-          line,
-          key: const Key('settingsSignalingRegistration'),
-          style: theme.textTheme.bodySmall,
-        ),
-      ],
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // 主控端（直连模式 / 信令服务器模式）
-  // -------------------------------------------------------------------------
-
-  Widget _controllerGroup(ThemeData theme) {
-    return AppCard(
-      key: const Key('settingsControllerGroup'),
-      title: '主控端',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const SectionTitle(text: '直连模式'),
-          const SizedBox(height: 6),
-          Text(
-            '默认端口：连接串里带端口（配对码@主机:端口），这里不单独存一个默认值。',
-            key: const Key('settingsControllerDefaultPort'),
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 10),
-          SectionTitle(
-            text: '历史连接',
-            trailing: TextButton(
-              key: const Key('settingsClearHistoryButton'),
-              onPressed: _book.servers.isEmpty ? null : () => unawaited(_clearHistory()),
-              child: const Text('清空'),
-            ),
-          ),
-          const SizedBox(height: 4),
-          if (_book.servers.isEmpty)
-            Text(
-              '还没有被控端记录：在主控端页连上一台之后，它会出现在这里。',
-              key: const Key('settingsHistoryEmpty'),
-              style: theme.textTheme.bodySmall,
-            )
-          else
-            for (final ServerEntry entry in _book.servers)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  key: Key('settingsHistoryRow-${entry.address}'),
-                  children: <Widget>[
-                    Icon(Icons.history, size: 15, color: theme.colorScheme.onSurfaceVariant),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(entry.address, style: uiMono(size: 13))),
-                    Text(
-                      entry.hasIdentity ? '身份已记录' : '首次连接后记住证书',
-                      style: theme.textTheme.labelSmall,
-                    ),
-                  ],
-                ),
-              ),
-          const Divider(height: 28),
-          const SectionTitle(text: '信令服务器模式'),
-          const SizedBox(height: 8),
-          _signalingSelector(theme, keyPrefix: 'settingsController'),
-          const SizedBox(height: 6),
-          Text(
-            '配对码在连接时填（主控端页），不在这里预设。',
-            style: theme.textTheme.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // 信令服务器（唯一的管理面板）
-  // -------------------------------------------------------------------------
-
-  Widget _serversGroup(ThemeData theme) {
-    return AppCard(
-      key: const Key('settingsServersGroup'),
-      title: '信令服务器',
-      titleTip: const InfoTip(
-        key: Key('settingsServersTip'),
-        message: '这是唯一的管理面板：添加、编辑、删除、设为当前都只在这里。'
-            '被控端 / 主控端里的选择器用的是同一份数据，不复制这一张卡。'
-            '没有 pin 的服务器不能被选中：不校验服务端身份时任何人都能冒充它。',
-      ),
-      child: widget.signalingServers == null
-          ? Text(
-              '当前入口没有接线信令服务器列表（测试/嵌入模式）。',
-              key: const Key('settingsServersUnavailable'),
-              style: theme.textTheme.bodySmall,
-            )
-          : SignalingServerListCard(
-              controller: widget.signalingServers!,
-              keyPrefix: 'settings',
-            ),
-    );
-  }
-
-  /// 选择器（被控端 / 主控端各一个，同一份数据）：只能选，不能增删改。
-  Widget _signalingSelector(ThemeData theme, {required String keyPrefix}) {
-    final SignalingServersController? servers = widget.signalingServers;
-    if (servers == null) {
-      return Text(
-        '当前入口没有接线信令服务器列表（测试/嵌入模式）。',
-        key: Key('${keyPrefix}SignalingUnavailable'),
-        style: theme.textTheme.bodySmall,
-      );
-    }
-    return ListenableBuilder(
-      listenable: servers,
-      builder: (BuildContext context, Widget? _) {
-        final SignalingServerEntry? selected = servers.selectedEntry;
-        return Column(
-          key: Key('${keyPrefix}SignalingSelector'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            if (servers.list.isEmpty)
-              Text(
-                '还没有保存的信令服务器。去「信令服务器」那一张卡里添加。',
-                key: Key('${keyPrefix}SignalingEmpty'),
-                style: theme.textTheme.bodySmall,
-              )
-            else
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  for (final SignalingServerEntry entry in servers.list.servers)
-                    ChoiceChip(
-                      key: Key('${keyPrefix}SignalingChip-${entry.addr}'),
-                      label: Text(entry.title),
-                      selected: selected?.addr == entry.addr,
-                      onSelected: (bool value) {
-                        if (!value) {
-                          return;
-                        }
-                        final String? refusal = servers.refusalFor(entry.addr);
-                        if (refusal != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              key: const Key('signalingServerRefusal'),
-                              content: Text(refusal),
-                            ),
-                          );
-                          return;
-                        }
-                        unawaited(servers.select(entry.addr));
-                      },
-                    ),
-                ],
-              ),
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: Key('${keyPrefix}ManageServers'),
-                onPressed: () => _scrollToServers(),
-                icon: const Icon(Icons.settings_outlined, size: 16),
-                label: const Text('管理服务器…'),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  void _scrollToServers() {
-    final BuildContext? target = _serversKey.currentContext;
-    if (target != null) {
-      Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 150));
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 通用（设备信息 / 媒体支持 / 安全与身份 / 远程解锁 / 诊断 / 关于）
+  // 通用（设备信息 / 安全与身份 / 远程解锁 / 诊断 / 关于）——全局项
   // -------------------------------------------------------------------------
 
   Widget _generalGroup(ThemeData theme) {
@@ -1099,10 +429,6 @@ class _SettingsPageState extends State<SettingsPage> {
           // 设备信息只在**这一张卡**里出现（2026-12-08 定）：被控端页与主控端页曾经各画一份，
           // 两张内容相同、位置不同，用户没法判断哪一份是权威。只读，可复制。
           _buildDeviceInfoCard(theme),
-          const Divider(height: 28),
-          // 摄像头/麦克风/远程输入的**唯一可编辑处**（2026-12-08 定）：它们原来在被控端页的
-          // 媒体授权卡里，而那一页现在只读（显示已允许 / 未允许 + 去哪改）。
-          _buildMediaSupportCard(theme),
           const Divider(height: 28),
           const SectionTitle(text: '安全与身份'),
           const SizedBox(height: 8),
@@ -1300,85 +626,6 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
-  }
-
-  /// 输入框下面的「短句 + 问号」。短句是动作/后果，tooltip 是参数含义。
-  Widget _helperTip(ThemeData theme, Key tipKey, String? text, String tip) {
-    return Row(
-      children: <Widget>[
-        if (text != null) Flexible(child: Text(text, style: theme.textTheme.bodySmall)),
-        InfoTip(key: tipKey, message: tip),
-      ],
-    );
-  }
-
-  /// 媒体支持卡：允许主控端看摄像头 / 听麦克风 / 操作键鼠。
-  ///
-  /// 为什么放在通用组而不是被控端页：这三项是**这台机器的**能力开关，与"这一次授权"
-  /// 无关；被控端页只该显示这次会话"允许了什么"，不该同时提供第二个改它的地方。
-  Widget _buildMediaSupportCard(ThemeData theme) {
-    return AppCard(
-      key: const Key('settingsMediaSupportCard'),
-      title: '媒体支持',
-      titleTip: const InfoTip(
-        key: Key('settingsMediaSupportTip'),
-        message: '关闭时对方的请求会被明确拒绝：对方看到「被控端尚未允许…」，而不是一直转圈等下去。'
-            '改完在下一次「允许被控」时生效：正在运行的宿主按启动时的授权执行。',
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          SwitchListTile(
-            key: const Key('settingsAllowInputSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('允许主控端操作本机键鼠'),
-            subtitle: const Text('关闭后只传画面：对方能看到屏幕，但点不动、也打不了字'),
-            value: _controlled.allowRemoteInput,
-            onChanged: (bool value) =>
-                unawaited(_applyMediaSupport(allowInput: value)),
-          ),
-          SwitchListTile(
-            key: const Key('settingsAllowCameraSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text(kAllowRemoteCameraTitle),
-            subtitle: const Text(kAllowRemoteCameraSubtitle),
-            value: _controlled.allowRemoteCamera,
-            onChanged: (bool value) =>
-                unawaited(_applyMediaSupport(allowCamera: value)),
-          ),
-          SwitchListTile(
-            key: const Key('settingsAllowAudioSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text(kAllowRemoteAudioTitle),
-            subtitle: const Text(kAllowRemoteAudioSubtitle),
-            value: _controlled.allowRemoteAudio,
-            onChanged: (bool value) =>
-                unawaited(_applyMediaSupport(allowAudio: value)),
-          ),
-          Text(
-            '改完在下一次「允许被控」时生效；正在运行的宿主按启动时的授权执行。',
-            key: const Key('settingsMediaRestartHint'),
-            style: theme.textTheme.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 媒体支持写盘：与其它开关同一条路（同一个 store、同一个回调），不用按保存。
-  Future<void> _applyMediaSupport({
-    bool? allowInput,
-    bool? allowCamera,
-    bool? allowAudio,
-  }) async {
-    setState(() {
-      _controlled = _controlled.copyWith(
-        allowRemoteInput: allowInput,
-        allowRemoteCamera: allowCamera,
-        allowRemoteAudio: allowAudio,
-      );
-    });
-    await _persist();
   }
 
   /// 设备信息卡：这台机器"是谁"（被控端页与主控端页都不再显示这一份）。

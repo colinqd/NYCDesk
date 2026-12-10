@@ -25,7 +25,6 @@ Future<void> _pumpPage(
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
-  VoidCallback? onOpenSettings,
 }) =>
     pumpControlledPage(
       tester,
@@ -34,7 +33,6 @@ Future<void> _pumpPage(
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,
-      onOpenSettings: onOpenSettings,
     );
 
 Future<void> _showSignaling(WidgetTester tester) => showControlledSignalingMode(tester);
@@ -800,9 +798,6 @@ void main() {
 
     tearDown(() => directController.dispose());
 
-    /// 「在设置里改」点下去真的会去设置页（壳才管导航，页面只交意图）。
-    bool openedSettings = false;
-
     /// 这一格在页面下半部分：给一个足够高的视口，断言才不会被"滚没滚到"绑架。
     Future<void> pumpDirect(
       WidgetTester tester, {
@@ -814,7 +809,6 @@ void main() {
         directController,
         settingsStore: store,
         lanAddressProbe: lanAddressProbe,
-        onOpenSettings: () => openedSettings = true,
       );
     }
 
@@ -1017,84 +1011,109 @@ void main() {
       expectNoKey('controlledCopyAddress-192.168.1.5');
     });
 
-    testWidgets('媒体授权卡在分段之外：只读状态 + 一个「在设置里改」入口',
+    testWidgets('媒体授权整段删除：没有卡、没有开关、没有状态行、没有文案',
         (WidgetTester tester) async {
       await pumpDirect(tester);
-      // 2026-12-08：媒体三项的唯一可编辑处搬到设置页通用组，这一页只显示状态。
-      expect(find.byKey(const Key('controlledMediaCard')).evaluate().length, 1,
-          reason: '直连模式下媒体授权卡必须在，且只有一份');
-      expectKey('controlledMediaStateInputLabel');
-      expectKey('controlledMediaStateCameraLabel');
-      expectKey('controlledMediaStateAudioLabel');
+      // 用户 2026-12-10（COL-249）：摄像头 / 麦克风 / 键鼠注入默认授权，界面上不留任何东西。
+      // 「不需要的没有用的不要留」——连一行只读状态都不留，所以这里连文案一起断言。
+      expectNoKey('controlledMediaCard');
+      expectNoKey('controlledMediaScopeNote');
+      expectNoKey('controlledMediaScopeTip');
+      expectNoKey('controlledMediaStateInputLabel');
+      expectNoKey('controlledMediaStateCameraLabel');
+      expectNoKey('controlledMediaStateAudioLabel');
+      expectNoKey('controlledMediaOpenSettings');
+      expectNoKey('controlledMediaRestartButton');
+      expect(find.text('媒体授权'), findsNothing);
+      expect(find.textContaining('摄像头'), findsNothing);
+      expect(find.textContaining('麦克风'), findsNothing);
+      expect(find.textContaining('远程输入'), findsNothing);
+      // 注意：「键鼠」两个字在 TLS 开关的副标题里仍然出现（那是加密警告，不是授权开关），
+      // 所以这里只钉授权那条路用的说法。
+      expect(find.textContaining('已允许'), findsNothing);
+      expect(find.textContaining('未允许'), findsNothing);
 
-      // 版面口径（规格 §4.2）：媒体授权是"连接方式"卡**之外**的独立卡。
-      // 判据直接问结构：它不是任何一段内容的子孙（放进去就证明它属于某一段）。
-      final Finder card = find.byKey(const Key('controlledMediaCard'));
-      expect(
-        find.descendant(of: find.byKey(const Key('controlledDirectCard')), matching: card),
-        findsNothing,
-        reason: '媒体授权卡不许放进「直连」那一组',
-      );
-
+      // 切到信令那一组也不许冒出来：删的是整张卡，不是某一段里的一份。
       await _showSignaling(tester);
-      expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
-      expect(card, findsOneWidget, reason: '信令模式下同一张卡还在，且仍然只有一份');
-      expect(
-        find.descendant(of: find.byKey(const Key('controlledSignalingCard')), matching: card),
-        findsNothing,
-        reason: '媒体授权卡不许放进「信令服务器」那一组',
-      );
+      expect(find.textContaining('摄像头'), findsNothing);
+      expect(find.textContaining('麦克风'), findsNothing);
     });
+  });
 
-    testWidgets('媒体授权卡里没有可编辑开关：只有已允许/未允许 + 去设置里改',
-        (WidgetTester tester) async {
-      await pumpDirect(tester);
-      final Finder card = find.byKey(const Key('controlledMediaCard'));
-      // 每个设置只有一个可编辑处：这里出现开关就等于第二个编辑入口。
-      expect(find.descendant(of: card, matching: find.byType(Switch)), findsNothing);
-      expect(find.descendant(of: card, matching: find.byType(SwitchListTile)), findsNothing);
-      expectNoKey('controlledAllowInputSwitch');
-      expectNoKey('controlledAllowCameraSwitch');
-      expectNoKey('controlledAllowAudioSwitch');
+  group('画面质量与 TLS：从设置页搬到被控页（COL-249）', () {
+    late FakeSettingsStore store;
 
-      // 两行媒体授权默认关：状态词必须写出来（不是一片空白）。
-      expect(
-        tester.widget<Text>(find.byKey(const Key('controlledMediaStateCameraLabel'))).data,
-        '未允许',
-        reason: '长驻被控 ≠ 默认把摄像头交出去',
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('controlledMediaStateAudioLabel'))).data,
-        '未允许',
-      );
-      expectKey('controlledMediaOpenSettings');
-      expect(find.text('在设置里改'), findsOneWidget);
-      await tapVisible(tester, 'controlledMediaOpenSettings');
-      expect(openedSettings, isTrue, reason: '「在设置里改」必须真的去设置页');
-    });
-
-    testWidgets('设置里打开摄像头后：这一页显示「已允许」，宿主启动参数也真的是放行',
-        (WidgetTester tester) async {
-      // 同一份设置：设置页写的值，这一页读到的就是它（两处不许各算一份）。
-      store = FakeSettingsStore(
-        initial: const DesktopSettings(
-          controlled: ControlledSettings(allowRemoteCamera: true),
-        ),
-      );
+    setUp(() {
+      store = FakeSettingsStore(initial: const DesktopSettings());
       launcher.settings = () => store.current!.controlled;
-      await listening(tester);
+    });
 
+    Future<void> pumpWithSettings(WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      await _pumpPage(tester, controller, settingsStore: store);
+      await tester.pump();
+    }
+
+    testWidgets('画质卡：预设改完立刻写盘，高级四项默认收起', (WidgetTester tester) async {
+      await pumpWithSettings(tester);
+      expectKey('controlledQualityCard');
+      expectKey('controlledQualityPreset_sharp');
+      expectKey('controlledQualityEffective');
+      // 高级四项默认不在树里（收起）。
+      expectNoKey('controlledFpsSelector');
+      expectNoKey('controlledBitrateDropdown');
+      expectNoKey('controlledMaxWidthDropdown');
+      expectNoKey('controlledCaptureDropdown');
+
+      await tapVisible(tester, 'controlledQualityPreset_economy');
+      expect(store.savedSettings?.controlled.maxWidth, 960);
+      expect(store.savedSettings?.controlled.bitrateKbps, 800);
+
+      await expandQualityAdvanced(tester);
+      for (final String key in <String>[
+        'controlledFpsSelector',
+        'controlledBitrateDropdown',
+        'controlledMaxWidthDropdown',
+        'controlledCaptureDropdown',
+      ]) {
+        expectKey(key);
+      }
+      await tester.tap(find.byKey(const Key('controlledFps-60')));
+      await tester.pumpAndSettle();
+      expect(store.savedSettings?.controlled.fps, 60);
+    });
+
+    testWidgets('TLS 开关：两种模式下都在；关掉立刻写盘并带红字警告',
+        (WidgetTester tester) async {
+      await pumpWithSettings(tester);
+      expectKey('controlledTlsSwitch');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledMediaStateCameraLabel'))).data,
-        '已允许',
+        tester.widget<SwitchListTile>(find.byKey(const Key('controlledTlsSwitch'))).value,
+        isTrue,
+        reason: '默认 TLS',
       );
+      await _showSignaling(tester);
+      expectKey('controlledTlsSwitch');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledMediaStateAudioLabel'))).data,
-        '未允许',
-        reason: '摄像头与麦克风互不牵连',
+        find.descendant(
+          of: find.byKey(const Key('controlledDirectCard')),
+          matching: find.byKey(const Key('controlledTlsSwitch')),
+        ),
+        findsNothing,
+        reason: 'TLS 与走哪条路无关，不许塞进直连那一组',
       );
-      expect(launcher.argSets.single, contains('--allow-camera'));
-      expect(launcher.argSets.single, isNot(contains('--allow-audio')));
+
+      await tapVisible(tester, 'controlledTlsSwitch');
+      expect(store.savedSettings?.controlled.tls, SessionTlsMode.plaintext);
+      expectKey('controlledPlaintextWarning');
+    });
+
+    testWidgets('没有设置存储时不画这两块：给一个改不动的控件更糟', (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      await _pumpPage(tester, controller);
+      await tester.pump();
+      expectNoKey('controlledQualityCard');
+      expectNoKey('controlledTlsSwitch');
     });
   });
 
