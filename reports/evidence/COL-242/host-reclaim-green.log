@@ -1,0 +1,26 @@
+[ RUN      ] host_reclaims_session_when_peer_goes_silent
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+auth mode=unauthenticated
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=159
+session_link=direct local=127.0.0.1:61977 remote=unknown rtt_ms=0
+auth mode=unauthenticated peer=unverified
+file_transfer=disabled recv_dir= send_file=
+session_lock_watch watching=0 source=none
+config param=bitrate_kbps set=8000 effective=8000 actual=unmeasured status=ok reason=-
+config param=fps set=30 effective=30 actual=unmeasured status=ok reason=-
+config param=max_width set=0 effective=0 actual=unmeasured status=ok reason=-
+config param=static_media_heartbeat_fps set=0 effective=0 actual=unmeasured status=ok reason=-
+audio_list allowed=0 devices=0
+session.end reason=peer_silent silent_ms=408 loop_idle_ms=0
+host: 已释放全部注入键（通道关闭）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 text_applied=0 text_rejected=0
+{"event":"input.stats","timestamp":"2026-12-10T02:56:59.772Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1,"text_applied":0,"text_rejected":0}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 text_applied=0 text_rejected=0
+{"event":"session.done","timestamp":"2026-12-10T02:56:59.772Z","role":"host","transport":"tcp","link":"direct"}
+log_summary event=session.done role=host transport=tcp link=direct
+[       OK ] host_reclaims_session_when_peer_goes_silent
+
+用例 1 个，失败 0 个，断言失败 0 处

@@ -1,0 +1,27 @@
+[ RUN      ] host_reclaims_session_when_peer_goes_silent
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+auth mode=unauthenticated
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+session_race winner=direct punch=off punch_ms=0 relay=off grant_ms=0 dial_ms=0 elapsed_ms=168
+session_link=direct local=127.0.0.1:56119 remote=unknown rtt_ms=0
+auth mode=unauthenticated peer=unverified
+file_transfer=disabled recv_dir= send_file=
+session_lock_watch watching=0 source=none
+config param=bitrate_kbps set=8000 effective=8000 actual=unmeasured status=ok reason=-
+config param=fps set=30 effective=30 actual=unmeasured status=ok reason=-
+config param=max_width set=0 effective=0 actual=unmeasured status=ok reason=-
+config param=static_media_heartbeat_fps set=0 effective=0 actual=unmeasured status=ok reason=-
+audio_list allowed=0 devices=0
+host: 已释放全部注入键（通道关闭）
+  FAIL C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/tests/native/host_serve_test.cpp:181 CHECK 失败: finished.load()
+  FAIL C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/tests/native/host_serve_test.cpp:182 CHECK 失败: elapsed_ms < 3000
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 text_applied=0 text_rejected=0
+{"event":"input.stats","timestamp":"2026-12-10T02:55:19.773Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1,"text_applied":0,"text_rejected":0}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 text_applied=0 text_rejected=0
+{"event":"session.done","timestamp":"2026-12-10T02:55:19.773Z","role":"host","transport":"tcp","link":"direct"}
+log_summary event=session.done role=host transport=tcp link=direct
+[  FAILED  ] host_reclaims_session_when_peer_goes_silent（2 处断言失败）
+
+用例 1 个，失败 1 个，断言失败 2 处
