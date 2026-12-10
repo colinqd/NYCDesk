@@ -157,10 +157,26 @@ def tokenize(cleaned: str) -> list[tuple[int, str]]:
     return tokens
 
 
+# 按 (路径, mtime, 大小) 记忆化：metrics.py 要同一棵树的两种口径（生产源码 / 含工具链），
+# 两次 scan 的读盘与分词完全一样，只有后面的分析不同。不记忆化的话第二轮是纯重做——
+# 实测 metrics 一跑 12.6 秒，其中约 5.6 秒是重复分词（与 dup 门禁单独一次 scan 同量）。
+_TOKEN_CACHE: dict[tuple[str, int, int], list[tuple[int, str]]] = {}
+
+
 def read_tokens(path: Path) -> list[tuple[int, str]]:
     """读取文件并返回 token 流（编码问题按替换处理，不因单文件失败中断门禁）。"""
+    try:
+        stat = path.stat()
+        key: tuple[str, int, int] | None = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    except OSError:  # pragma: no cover - 读不到就照旧尝试读，让上层拿到原样的异常语义
+        key = None
+    if key is not None and key in _TOKEN_CACHE:
+        return _TOKEN_CACHE[key]
     text = path.read_text(encoding="utf-8", errors="replace")
-    return tokenize(strip_noise(text, path.suffix.lower()))
+    tokens = tokenize(strip_noise(text, path.suffix.lower()))
+    if key is not None:
+        _TOKEN_CACHE[key] = tokens
+    return tokens
 
 
 def _is_excluded(relative: str, patterns: list[str]) -> bool:

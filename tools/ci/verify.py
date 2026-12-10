@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""按「受影响」或「全量」跑验证车道，并用内容摘要复用上次通过的结果。
+
+为什么要有它：`ci_local.sh` 与远端 CI 是**全量**——它为「CI 红必须能在本机复现」而存，
+不以「每次改动都跑一遍全部」为目的。一个典型小改动要跑 19 个步骤、本机实测约 16 分钟，
+其中绝大部分与被改的那行代码无关：改一个 Dart 文件也会跑 Android 1406 例、MinGW 88 例、
+msvc 33 例、Go race、还有 101 秒的门禁编码矩阵。
+
+这里的判据不靠人记清单，而靠**内容**：
+
+  * 车道（= steps.json 的 job）与步骤各声明自己的输入前缀（`affected.json`）；
+  * 改动路径与输入前缀求交，得到受影响的步骤；一条车道一条步骤都没命中就不跑；
+  * 每条车道算一个摘要：输入下**每个文件的 sha256** + 步骤命令 + 本工具与两份清单自身的 sha256
+    + 工具链版本。摘要相同、上次是 PASS、产物还在 → `REUSED`，不重跑。
+
+所以「同一件事被跑两遍」不可能靠记得住来避免：输入没变摘要就不变，输入变了摘要必然变。
+摘要落在共享目录（默认 `D:/CapyData/cache/nycdesk-verify`），同一台机器上第二条线程只要
+工作树内容一致就直接命中。
+
+两档用法：
+    python tools/ci/verify.py --affected <BASE_SHA>   # 迭代期：只跑受影响的车道/步骤，允许复用
+    python tools/ci/verify.py --full                  # 收尾/合并前：全部车道全部步骤，不复用
+
+`--full` 刻意不复用：收尾那一轮要的就是「这些命令现在真的跑过一遍」这个事实本身。
+`--affected` 的绿**不构成全绿证据**（与 runall 的 `PARTIAL:` 同一约定，末行固定声明）。
+
+用法：
+    python tools/ci/verify.py --affected main
+    python tools/ci/verify.py --affected HEAD~1 --explain   # 每条车道为何入选
+    python tools/ci/verify.py --full --json
+    python tools/ci/verify.py --only flutter                # 单条车道（定向红/绿）
+    python tools/ci/verify.py --status                      # 缓存里有什么
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+REPO_ROOT_DEFAULT = _HERE.parents[1]
+STEPS_PATH = _HERE / "steps.json"
+LANES_PATH = _HERE / "affected.json"
+
+# 本工具与两份清单自己的内容进摘要：改了判据或改了命令，旧结果自动失效。
+_SELF_FILES = ("tools/ci/verify.py", "tools/ci/affected.json", "tools/ci/steps.json")
+
+
+def _configure_utf8_output() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _git(root: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} 失败：{result.stderr.strip()}")
+    return result.stdout
+
+
+def tree_files(root: Path) -> list[str]:
+    """参与验证的文件（已跟踪 + 未跟踪但未被忽略）。
+
+    刻意不用目录遍历：遍历会把 `build/`、`.dart_tool/` 这些产物算进输入，
+    于是改一行源码之后摘要也永远在变，复用等于没做。
+    """
+    tracked = _git(root, "ls-files", "-z").split("\0")
+    untracked = _git(root, "ls-files", "-o", "--exclude-standard", "-z").split("\0")
+    return sorted({item for item in tracked + untracked if item})
+
+
+def changed_files(root: Path, base: str) -> list[str]:
+    """相对 base 的改动：已提交的差异 + 索引/工作树差异 + 未跟踪文件。"""
+    names: set[str] = set()
+    for args in (
+        ("diff", "--name-only", "--no-renames", base),
+        ("diff", "--name-only", "--no-renames", "HEAD"),
+        ("ls-files", "-o", "--exclude-standard"),
+    ):
+        names.update(line.strip() for line in _git(root, *args).splitlines() if line.strip())
+    return sorted(names)
+
+
+def _matches(path: str, prefixes: list[str]) -> bool:
+    return any(prefix == "*" or path == prefix.rstrip("/") or path.startswith(prefix) for prefix in prefixes)
+
+
+def _toolchain_marker(argv: list[str]) -> str:
+    """工具链版本进摘要：换了大版本，旧结果不该被当成「现在也过」。"""
+    if not argv:
+        return ""
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"missing:{exc.__class__.__name__}"
+    lines = (result.stdout or result.stderr or "").strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
+def _host_platform() -> str:
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return "windows"
+
+
+def load_steps() -> dict[str, dict]:
+    data = json.loads(STEPS_PATH.read_text(encoding="utf-8"))
+    return {step["id"]: step for step in data["steps"]}
+
+
+def load_plan() -> dict:
+    return json.loads(LANES_PATH.read_text(encoding="utf-8"))
+
+
+def _lane_steps(lane: str, steps: dict[str, dict]) -> list[str]:
+    """车道 → 步骤 id（保持 steps.json 的 job 顺序；平台不符的步骤在这里被剔掉）。"""
+    data = json.loads(STEPS_PATH.read_text(encoding="utf-8"))
+    job = next(item for item in data["jobs"] if item["id"] == lane)
+    host = _host_platform()
+    return [step_id for step_id in job["steps"] if host in steps[step_id]["platforms"]]
+
+
+def cache_dir(plan: dict) -> Path:
+    spec = plan["cache"]
+    override = os.environ.get(spec["env"])
+    return Path(override) if override else Path(spec["default"])
+
+
+def _entry_path(cache: Path, lane: str) -> Path:
+    return cache / "results" / f"{lane}.json"
+
+
+def load_entry(cache: Path, lane: str) -> dict | None:
+    path = _entry_path(cache, lane)
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+
+
+def save_entry(cache: Path, lane: str, entry: dict) -> None:
+    path = _entry_path(cache, lane)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entry, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def lane_digest(root: Path, lane: str, spec: dict, step_ids: list[str], steps: dict[str, dict], hashes: dict[str, str]) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"lane={lane}\n".encode())
+    for step_id in step_ids:
+        digest.update(f"step={step_id} argv={' '.join(steps[step_id]['argv'])}\n".encode())
+    for rel in sorted(hashes):
+        digest.update(f"{rel}:{hashes[rel]}\n".encode())
+    for self_file in _SELF_FILES:
+        path = root / self_file
+        if path.is_file():
+            digest.update(f"{self_file}:{_sha256_file(path)}\n".encode())
+    digest.update(f"toolchain={_toolchain_marker(spec.get('toolchain') or [])}\n".encode())
+    return digest.hexdigest()
+
+
+def _missing_artifacts(root: Path, spec: dict) -> list[str]:
+    return [rel for rel in spec.get("artifacts") or [] if not (root / rel).exists()]
+
+
+def _run_step(root: Path, step_id: str) -> tuple[int, str, float]:
+    """经 ci_step.py 执行一个步骤——命令只写在 steps.json，这里不复制一份。"""
+    started = time.time()
+    result = subprocess.run(
+        [sys.executable, str(_HERE / "ci_step.py"), "--step", step_id],
+        cwd=root,
+        capture_output=True,
+        text=False,
+        check=False,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    elapsed = time.time() - started
+    text = (result.stdout or b"").decode("utf-8", errors="replace")
+    detail = ""
+    for line in reversed(text.splitlines()):
+        if line.startswith("GATE "):
+            detail = line[len("GATE ") :]
+            break
+    return result.returncode, detail or f"{step_id}=FAIL detail=no-gate-line", elapsed
+
+
+def select(plan: dict, steps: dict[str, dict], changed: list[str], only: list[str], full: bool) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
+    """按内容选车道与步骤。
+
+    车道级 inputs 决定「这条车道要不要跑」，步骤级 inputs（可选）决定「这条车道里哪些步骤要跑」：
+    改一个 Dart 文件时 gates 车道只该跑 `runall`，不该连带跑 101 秒的 encoding 矩阵——
+    后者测的是门禁脚本自身在三种代码页下的输出，它的输入是 `tools/ci/` 与 `tools/test/`。
+    `inputs: []` 的步骤是「只有 --full 才跑」。
+    """
+    selected: list[str] = []
+    reasons: dict[str, str] = {}
+    step_plan: dict[str, list[str]] = {}
+    for lane, spec in plan["lanes"].items():
+        if only and lane not in only:
+            continue
+        hits = [path for path in changed if _matches(path, spec["inputs"])]
+        if not (only or hits or full):
+            continue
+        available = _lane_steps(lane, steps)
+        if not available:
+            reasons[lane] = f"本平台（{_host_platform()}）没有可跑的步骤"
+            step_plan[lane] = []
+            selected.append(lane)
+            continue
+        overrides: dict[str, list[str]] = spec.get("steps") or {}
+        runnable: list[str] = []
+        for step_id in available:
+            own = overrides.get(step_id)
+            if own is not None:
+                if full or (own and any(_matches(path, own) for path in changed)):
+                    runnable.append(step_id)
+                continue
+            if full or only or hits:
+                runnable.append(step_id)
+        if not runnable:
+            reasons[lane] = f"改动命中车道（{len(hits)} 个路径）但没命中任何步骤"
+            continue
+        reasons[lane] = (
+            "显式 --only" if only and not hits else f"{len(hits)} 个改动路径命中" + (f"（例：{hits[0]}）" if hits else "")
+        )
+        selected.append(lane)
+        step_plan[lane] = runnable
+    return selected, reasons, step_plan
+
+
+def order_lanes(selected: list[str], plan: dict) -> list[str]:
+    """按 needs 排序：flutter-build 要 native-msvc 先产出宿主 exe。
+
+    `ci_local.sh` 按 steps.json 的 job 顺序跑，于是干净树里本地 `flutter.build` 必报
+    「找不到 nycdesk_host.exe」——远端靠 `needs: native-msvc` + artifact 下载，本地没有这层。
+    这里按 needs 拓扑排序：只改顺序，不改任何命令。
+    """
+    remaining = list(selected)
+    ordered: list[str] = []
+    while remaining:
+        ready = [
+            lane
+            for lane in remaining
+            if not [item for item in (plan["lanes"][lane].get("needs") or []) if item in remaining]
+        ]
+        if not ready:  # 有环：按原顺序收尾，不静默丢车道
+            ordered.extend(remaining)
+            break
+        ordered.extend(ready)
+        remaining = [lane for lane in remaining if lane not in ready]
+    return ordered
+
+
+def run(mode: str, root: Path, selected: list[str], reasons: dict[str, str], step_plan: dict[str, list[str]], as_json: bool, explain: bool, reuse: bool) -> int:
+    plan = load_plan()
+    steps = load_steps()
+    cache = cache_dir(plan)
+    files = tree_files(root)
+    hashes = {rel: _sha256_file(root / rel) for rel in files if (root / rel).is_file()}
+
+    rows: list[dict] = []
+    for lane in order_lanes(selected, plan):
+        spec = plan["lanes"][lane]
+        step_ids = step_plan.get(lane) or []
+        if not step_ids:
+            rows.append({"lane": lane, "status": "SKIP", "detail": reasons.get(lane, ""), "sec": 0.0, "digest": ""})
+            if not as_json:
+                print(f"LANE {lane}=SKIP detail={reasons.get(lane, '')}")
+            continue
+        digest = lane_digest(root, lane, spec, step_ids, steps, hashes)
+        missing = _missing_artifacts(root, spec)
+        entry = load_entry(cache, lane)
+        reusable = (
+            mode == "affected"
+            and reuse
+            and entry is not None
+            and entry.get("status") == "pass"
+            and entry.get("digest") == digest
+            and not missing
+        )
+        if reusable:
+            rows.append({"lane": lane, "status": "REUSED", "detail": entry.get("detail", ""), "sec": 0.0, "digest": digest})
+            if not as_json:
+                print(f"LANE {lane}=REUSED detail={entry.get('detail', '')} digest={digest[:12]} age={_age_text(entry.get('at', ''))}")
+            continue
+
+        started = time.time()
+        status = "PASS"
+        details: list[str] = []
+        for step_id in step_ids:
+            code, detail, _elapsed = _run_step(root, step_id)
+            details.append(detail)
+            if code != 0:
+                status = "FAIL"
+                break
+        seconds = time.time() - started
+        if status == "PASS":
+            save_entry(
+                cache,
+                lane,
+                {
+                    "lane": lane,
+                    "status": "pass",
+                    "digest": digest,
+                    "detail": " | ".join(details)[:400],
+                    "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "root": str(root),
+                    "steps": step_ids,
+                },
+            )
+        else:
+            # 失败不进缓存：红的结论永远重跑，免得一次 flake 被当成「这台机器上就是红的」。
+            _entry_path(cache, lane).unlink(missing_ok=True)
+        rows.append({"lane": lane, "status": status, "detail": details[-1] if details else "", "sec": round(seconds, 1), "digest": digest})
+        if not as_json:
+            print(f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} detail={details[-1] if details else ''}")
+            if explain:
+                print(f"     why: {reasons.get(lane, '')} digest={digest[:12]} artifacts_missing={missing or '-'}")
+
+    failed = [row for row in rows if row["status"] == "FAIL"]
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": mode,
+                    "lanes": rows,
+                    "ok": not failed,
+                    "selected": selected,
+                    "partial": mode == "affected",
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        ok_count = len([row for row in rows if row["status"] in ("PASS", "REUSED")])
+        reused = len([row for row in rows if row["status"] == "REUSED"])
+        print(
+            f"VERIFY {ok_count}/{len(rows)} {'AFFECTED' if mode == 'affected' else 'FULL'} lanes "
+            f"(ran={len(rows) - reused - len([r for r in rows if r['status'] == 'SKIP'])} "
+            f"reused={reused} skipped={len([r for r in rows if r['status'] == 'SKIP'])} "
+            f"total_sec={sum(row['sec'] for row in rows):.1f})"
+        )
+        if mode == "affected":
+            print("VERIFY 注：affected 只跑受影响的车道，不构成全绿证据；收尾用 --full。")
+    return 0 if not failed else 1
+
+
+def _age_text(stamp: str) -> str:
+    try:
+        then = datetime.fromisoformat(stamp)
+    except ValueError:
+        return "?"
+    delta = (datetime.now(timezone.utc) - then).total_seconds()
+    return f"{int(delta)}s" if delta < 3600 else f"{delta / 3600:.1f}h"
+
+
+def cmd_status() -> int:
+    plan = load_plan()
+    cache = cache_dir(plan)
+    print(f"CACHE {cache}")
+    for lane in plan["lanes"]:
+        entry = load_entry(cache, lane)
+        if entry is None:
+            print(f"  {lane:<16} (无记录)")
+        else:
+            print(
+                f"  {lane:<16} {entry.get('status')} digest={str(entry.get('digest'))[:12]} "
+                f"age={_age_text(entry.get('at', ''))} root={entry.get('root')}"
+            )
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    _configure_utf8_output()
+    parser = argparse.ArgumentParser(prog="verify.py", description="按受影响/全量跑验证车道，内容摘要命中即复用")
+    parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT))
+    mode = parser.add_mutually_exclusive_group(required=False)
+    mode.add_argument("--affected", metavar="BASE_SHA", help="只跑被 BASE_SHA 以来改动涉及的车道/步骤（允许复用）")
+    mode.add_argument("--full", action="store_true", help="全部车道全部步骤全跑，不复用（收尾/合并前用）")
+    parser.add_argument("--only", default="", help="逗号分隔的车道 id（定向红/绿；同样是局部结果）")
+    parser.add_argument("--explain", action="store_true", help="每条车道为何入选、摘要与缺失产物")
+    parser.add_argument("--no-reuse", action="store_true", help="affected 模式下也不复用（诊断缓存用）")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--status", action="store_true", help="打印缓存里已有的记录")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    if args.status:
+        return cmd_status()
+    if not args.affected and not args.full and not args.only:
+        parser.error("需要 --affected <BASE_SHA> 或 --full（或 --only 做定向）")
+
+    plan = load_plan()
+    steps = load_steps()
+    only = [item.strip() for item in args.only.split(",") if item.strip()]
+    unknown = [lane for lane in only if lane not in plan["lanes"]]
+    if unknown:
+        parser.error(f"未知车道 {unknown}（可选：{','.join(plan['lanes'])}）")
+
+    full = bool(args.full)
+    changed = [] if full else changed_files(root, args.affected) if args.affected else []
+    selected, reasons, step_plan = select(plan, steps, changed, only, full)
+    if not selected:
+        print(f"AFFECTED: 相对 {args.affected} 没有改动命中任何车道（改动 {len(changed)} 个路径）")
+        print("VERIFY 0/0 AFFECTED lanes（没有车道受影响，这不是全绿证据）")
+        return 0
+    if not full and not args.json:
+        print(f"AFFECTED: base={args.affected} changed={len(changed)} lanes={len(selected)}/{len(plan['lanes'])}")
+        if args.explain:
+            for lane in selected:
+                print(f"     {lane}: {reasons.get(lane, '')} steps={','.join(step_plan.get(lane) or []) or '-'}")
+    return run("full" if full else "affected", root, selected, reasons, step_plan, args.json, args.explain, not args.no_reuse)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
