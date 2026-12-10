@@ -275,6 +275,22 @@ ERROR: Windows SDK wdf 缺少 winrt/ 头目录（WGC 的 ABI 头就在这里） 
 是可选拷贝），所以 artifact 就是这三个。本机按「只有这三个文件的 `build/win_media`」重跑
 `flutter.pub` + `flutter.build` 验证过这条交接契约（见 `reports/COL-239.md`）。
 
+## 4.8 第七轮（`efd0f3e3`）：6 绿 2 红，两条都是代码级真问题
+
+| job | 现象 | 根因 | 处置 |
+|---|---|---|---|
+| `flutter-build` | `ime_bridge.cpp(82,38): warning C4566 … (1252)` → `error C2220` | 源文件是 **UTF-8 带 BOM**，MSVC 因此按 UTF-8 解码源码；但窄字面量按**执行字符集**（= 系统 ANSI 代码页）编码。本机 CP936 能表示中文所以无告警，en-US 的 runner 是 CP1252 → 无法表示 → C4566，配 `/WX` 直接 C2220 | `apps/desktop_ui/windows/CMakeLists.txt` 的 `APPLY_STANDARD_SETTINGS` 加 `/utf-8`（= 源码与执行字符集都用 UTF-8），与 `native/win_media/CMakeLists.txt:59-61` 同一套口径 |
+| `android-unit` | `HostSessionTest > 采集端报错会结束会话但保持监听…` 在 `closeReason.contains("屏幕录制被系统撤销")` 失败 | 采集端报错时先记 `sessionFailure` 再关 socket，而读循环看到的是 `EOFException` 还是 `SocketException` 取决于时序：走 `EOFException` 分支时会把 `sessionFailure` **覆盖**成"对端关闭了会话通道"。2 核的 runner 上走到了这条分支，28 核的本机走不到 | 新增 `noteSessionFailure()`：**只记第一条原因**（起因赢过后果），读循环的 EOF 分支与发送线程的失败分支都改用它 |
+
+两处的验证方式不同，如实记录：
+
+- `/utf-8`：本机无法复现 C4566（系统 CP936），且本机 MSVC 拒绝 `/execution-charset:1252`（`error C3435: 不支持字符集 1252`），
+  所以**证据是两头**：CI 的红（C4566 → C2220）+ 改完后生成的 `apps/desktop_ui/build/windows/x64/runner/nycdesk_desktop_ui.vcxproj`
+  里 `/utf-8` 确实出现在各配置的 `AdditionalOptions` 上 + 本机 `flutter.build` 全绿。
+- `HostSession` 的竞态：本机改前 3/3 绿、改后 3/3 绿——**本机复现不出来**，所以不能声称「试红过」。
+  依据是分支穷举：读循环只有 EOF 与异常两条出口，修复后两条都以 `sessionFailure`（采集端那一句）为准，
+  真正的仲裁是 CI 那台 2 核机器。
+
 ## 5. 历史上「必然跑不起来」的步骤与处置
 
 | 旧 job | 结论 | 证据 / 处置 |
