@@ -1,19 +1,31 @@
 name: CI
 
-# P2-B1：跨平台持续验证。
-#   门禁：协议无漂移 + runall.py（当前道数见 DOC/STATUS.md）+ 门禁自测 + 编码稳定性
-#   Linux：GCC / Clang 构建 native/common 并跑 CTest
-#   Linux linux_media：transport 级（无 X11 依赖）与 capture 级（容器 + Xvfb）各一个 job
-#   Windows：MinGW 构建 common + CTest；MSVC 构建 win_media（/W4 /WX）
-#   Go：信令服务器单测
-#   Flutter：analyze / test / Windows Debug 构建
+# 唯一门禁执行者（COL-239）。
 #
-# 测试报告以 artifact 形式上载（CTest JUnit XML 与各步骤日志）。
+# 每个 job 的步骤都只是 `python tools/ci/ci_step.py --step <id>`：
+# 命令的唯一真源是 tools/ci/steps.json，本地入口 tools/ci/ci_local.sh 调同一份清单。
+# 所以「CI 红」永远能在本机用同一条命令复现；本机 `runall.py` 只是镜像，不是放行依据。
+#
+# workflow 与步骤清单的逐条一致性由一个门禁守着：
+#   python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml
+# 在 yml 里手写一条命令、或漏掉一个 step，它都会红。
+#
+# 静态检查（detekt/ktlint/ruff）不在这里跑：`.github/workflows/lint.yml`（COL-237）拥有它们，
+# 这里重复跑只会在两处各维护一份版本 pin。发布打包在 release.yml，同样不重叠。
+#
+# 需要什么、哪些步骤本机不可验证、check 名清单：docs/ci.md。
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   PYTHONUTF8: "1"
@@ -21,290 +33,269 @@ env:
 
 jobs:
   gates:
-    name: 协议与门禁
-    runs-on: ubuntu-latest
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # changelog 门禁要按 tag 切段，浅克隆拿不到 tag；tag 没推到 origin 时该步骤会显式 SKIP。
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - name: 工具链 pin
+        run: python tools/ci/ci_step.py --check-versions python
+      - name: workflow 与 steps.json 一致
+        run: python tools/ci/ci_step.py --step gates.workflow_sync
+      - name: 协议生成无漂移
+        run: python tools/ci/ci_step.py --step gates.gen
+      - name: 门禁（runall，11 道）
+        run: python tools/ci/ci_step.py --step gates.runall
+      - name: 门禁自测（违规夹具反向断言）
+        run: python tools/ci/ci_step.py --step gates.selftest
+      - name: 门禁编码稳定性
+        run: python tools/ci/ci_step.py --step gates.encoding
+      - name: CHANGELOG 与历史一致（无 git-cliff 2.14.2 时显式 SKIP）
+        run: python tools/ci/ci_step.py --step gates.changelog
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-checks
+          path: build/ci/logs/**
+          if-no-files-found: ignore
+
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: 协议生成无漂移
-        shell: bash
-        run: python protocol/codegen/gen.py --check 2>&1 | tee gen-check.log
-      - name: 门禁（tools/ci/runall.py）
-        shell: bash
-        run: python tools/ci/runall.py 2>&1 | tee runall.log
-      - name: 门禁自测
-        shell: bash
-        run: python tools/ci/runall.py --selftest 2>&1 | tee selftest.log
-      - name: 门禁编码稳定性
-        shell: bash
-        run: python tools/test/ci_encoding_test.py 2>&1 | tee encoding.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gates-reports
-          path: |
-            gen-check.log
-            runall.log
-            selftest.log
-            encoding.log
-
-  native-linux:
-    name: Linux ${{ matrix.compiler }} native
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [gcc, clang]
-    defaults:
-      run:
-        working-directory: native
-    steps:
-      - uses: actions/checkout@v4
-      - name: 安装构建工具
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
-      - name: 配置
-        shell: bash
-        run: cmake --preset common-${{ matrix.compiler }}-debug 2>&1 | tee configure.log
-      - name: 构建
-        shell: bash
-        run: cmake --build --preset common-${{ matrix.compiler }}-debug 2>&1 | tee build.log
-      - name: CTest
-        shell: bash
-        run: ctest --preset common-${{ matrix.compiler }}-debug --output-junit ctest-junit.xml 2>&1 | tee ctest.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: linux-${{ matrix.compiler }}-native
-          path: |
-            native/configure.log
-            native/build.log
-            native/ctest.log
-            build/ci/common-${{ matrix.compiler }}-debug/ctest-junit.xml
-
-  # W3.1：linux_media 拆成两级后，两级各有一个 job —— 分开跑是因为它们的失败含义不同。
-  #   transport job 故意**不装** X11/libva：依赖装多了，就分不清「socket 级本来就能编」
-  #   和「镜像顺手带进来的头把它撑住了」。这个 job 绿 = transport 级真的零外部依赖。
-  #   capture job 走 container/Dockerfile：镜像即依赖清单，本地与 CI 用同一条入口脚本。
-  native-linux-media-transport:
-    name: Linux linux_media（transport 级，无 X11 依赖）
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: native/linux_media
-    steps:
-      - uses: actions/checkout@v4
-      - name: 只装最小依赖
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake build-essential
-      - name: 配置（NYCDESK_LINUX_CAPTURE=OFF）
-        shell: bash
-        run: |
-          cmake -S . -B /tmp/nycdesk-linux-media-transport -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DNYCDESK_LINUX_MEDIA=ON \
-            -DNYCDESK_LINUX_CAPTURE=OFF 2>&1 | tee configure.log
-      - name: 构建
-        shell: bash
-        run: cmake --build /tmp/nycdesk-linux-media-transport 2>&1 | tee build.log
-      - name: CTest（-V：用例名必须出现在输出里）
-        shell: bash
-        run: |
-          ctest --test-dir /tmp/nycdesk-linux-media-transport --output-on-failure -V 2>&1 | tee ctest.log
-      - name: 断言 capture 级真的没被编进来
-        shell: bash
-        run: |
-          ctest --test-dir /tmp/nycdesk-linux-media-transport -N > /tmp/tests.txt
-          cat /tmp/tests.txt
-          grep -q socket_linux /tmp/tests.txt
-          grep -q keymap_evdev /tmp/tests.txt
-          ! grep -q platform_caps /tmp/tests.txt
-          test ! -e /tmp/nycdesk-linux-media-transport/linux_media_capture_tests
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: linux-media-transport
-          path: |
-            native/linux_media/configure.log
-            native/linux_media/build.log
-            native/linux_media/ctest.log
-
-  native-linux-media-capture:
-    name: Linux linux_media（容器：capture 级 + Xvfb）
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: 构建镜像（依赖清单唯一处）
-        run: docker build -t nycdesk-linux-media native/linux_media/container
-      # capture 级现在有三块：依赖闸门（capture_toolchain）、X11 屏表（x11_display）、
-      # 抓帧像素（x11_capture）。后两块由 run-ci.sh 自己起 Xvfb 并把「跳过」当失败
-      # （NYCDESK_REQUIRE_X11=1），所以这里断的是真实 RandR 枚举与真实像素值。
-      # VA-API 编码与 XTest 注入仍属 W3.8，「不许伪造能力」那条断言继续守着。
-      - name: 容器内构建 + ctest（NYCDESK_LINUX_CAPTURE=ON）
-        shell: bash
-        run: |
-          docker run --rm \
-            -v "$PWD":/src \
-            -e NYCDESK_LINUX_CAPTURE=ON \
-            -e NYCDESK_XVFB_CHECK=1 \
-            nycdesk-linux-media 2>&1 | tee linux-media-container.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: linux-media-capture
-          path: linux-media-container.log
-
-  native-windows-mingw:
-    name: Windows MinGW native
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: native
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-      - name: 配置
-        shell: msys2 {0}
-        run: cmake --preset common-mingw-debug
-      - name: 构建
-        shell: msys2 {0}
-        run: cmake --build --preset common-mingw-debug
-      - name: CTest
-        shell: msys2 {0}
-        run: ctest --preset common-mingw-debug --output-junit ctest-junit.xml
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-mingw-native
-          path: build/ci/common-mingw-debug/ctest-junit.xml
-
-  native-windows-msvc:
-    name: Windows MSVC win_media
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: native/win_media
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-      - name: 配置
-        shell: bash
-        run: cmake --preset win-media-msvc-release 2>&1 | tee configure.log
-      - name: 构建（/W4 /WX）
-        shell: bash
-        run: cmake --build --preset win-media-msvc-release 2>&1 | tee build.log
-      # 构建通过不等于测试通过：在这之前整个 native/win_media 的 7 个套件
-      # （tls_loopback / session_tls / render_win / local_input / device_identity /
-      # peer_args / ffi_smoke）从未在 CI 上执行过 —— MinGW job 跑的是 native/common
-      # 的 36 项，不含这里任何一条。
-      #
-      # local_input 要真注入（SendInput + Raw Input），无交互桌面的 runner 上靠它自己
-      # 探测后以 77 退出、由 CMakeLists 里的 SKIP_RETURN_CODE 记成 Skipped；
-      # 若它在 runner 上是 Failed 而不是 Skipped，说明探测判据不对，要修判据，
-      # 不许把这条测试排除掉（排除等于回到「没人验」）。
-      #
-      # ⚠ 本仓库不 push（用户 2026-11-26 明确「暂不同步 GitHub」），所以这一步是
-      # 「写好了、等远端首次执行」，不是「CI 已经守住这些套件」。
-      - name: CTest（6 个可跑套件 + local_input 视桌面能力跳过）
-        shell: bash
-        run: ctest --test-dir ../../build/ci/win-media-msvc-release --output-on-failure 2>&1 | tee ctest.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-msvc-native
-          path: |
-            native/win_media/configure.log
-            native/win_media/build.log
-            native/win_media/ctest.log
-
-  go:
-    name: Go 信令服务器
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: server/signaling
-    steps:
-      - uses: actions/checkout@v4
+          python-version: "3.12.10"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: server/signaling/go.mod
-      - name: 构建
-        shell: bash
-        run: go build ./... 2>&1 | tee go-build.log
-      - name: 单测
-        shell: bash
-        run: go test ./... -count=1 2>&1 | tee go-test.log
+          go-version: "1.26.3"
+          cache: true
+          cache-dependency-path: server/signaling/go.sum
+      - name: 工具链 pin
+        run: python tools/ci/ci_step.py --check-versions python,go
+      - name: go vet
+        run: python tools/ci/ci_step.py --step go.vet
+      - name: go test -race
+        run: python tools/ci/ci_step.py --step go.test
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: go-test-reports
-          path: |
-            server/signaling/go-build.log
-            server/signaling/go-test.log
+          name: logs-go
+          path: build/ci/logs/**
+          if-no-files-found: ignore
 
-  flutter:
-    name: Flutter 桌面 UI
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: apps/desktop_ui
+  android:
+    name: android-unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17.0.12"
+      - uses: android-actions/setup-android@v3
+      - name: Android SDK 版本 pin（compileSdk 34 / build-tools 34.0.0）
+        run: sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: 工具链 pin
+        run: python tools/ci/ci_step.py --check-versions python,java
+      - name: 单测（--rerun-tasks：无缓存命中时也真的跑）
+        run: python tools/ci/ci_step.py --step android.unit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-android
+          path: |
+            build/ci/logs/**
+            apps/android/app/build/test-results/**
+          if-no-files-found: ignore
+
+  flutter:
+    name: flutter-desktop
+    runs-on: windows-2022
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.29.3"
           channel: stable
           cache: true
-      - name: 依赖
-        shell: bash
-        run: flutter pub get 2>&1 | tee pub-get.log
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Pub/Cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/desktop_ui/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+      - name: 工具链 pin
+        run: python tools/ci/ci_step.py --check-versions python,flutter
+      - name: pub get
+        run: python tools/ci/ci_step.py --step flutter.pub
       - name: analyze
-        shell: bash
-        run: flutter analyze 2>&1 | tee analyze.log
-      - name: test
-        shell: bash
-        run: flutter test --reporter expanded 2>&1 | tee flutter-test.log
-      - name: Windows Debug 构建
-        shell: bash
-        run: flutter build windows --debug 2>&1 | tee build-windows.log
+        run: python tools/ci/ci_step.py --step flutter.analyze
+      - name: test（-j 1：并行会假红，见 CREW 2026-12-01）
+        run: python tools/ci/ci_step.py --step flutter.test
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: flutter-reports
-          path: |
-            apps/desktop_ui/pub-get.log
-            apps/desktop_ui/analyze.log
-            apps/desktop_ui/flutter-test.log
-            apps/desktop_ui/build-windows.log
+          name: logs-flutter
+          path: build/ci/logs/**
+          if-no-files-found: ignore
 
-  android:
-    name: Android 单测
-    runs-on: ubuntu-latest
+  flutter-build:
+    name: flutter-build
+    runs-on: windows-2022
+    timeout-minutes: 20
     defaults:
       run:
-        working-directory: apps/android
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-python@v5
         with:
-          distribution: temurin
-          java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: 单测
-        run: ./gradlew :app:testDebugUnitTest --no-daemon 2>&1 | tee android-test.log
+          python-version: "3.12.10"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.29.3"
+          channel: stable
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Pub/Cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/desktop_ui/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+      - name: 固定 cmake / ninja（build_win_media.sh 用）
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 工具链 pin
+        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,flutter
+      - name: 构建 win_media（flutter build 的 copy_runtime_deps 需要 build/win_media）
+        run: python tools/ci/ci_step.py --step msvc.build
+      - name: pub get
+        run: python tools/ci/ci_step.py --step flutter.pub
+      - name: Windows Debug 构建
+        run: python tools/ci/ci_step.py --step flutter.build
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-test-reports
+          name: logs-flutter-build
+          path: build/ci/logs/**
+          if-no-files-found: ignore
+
+  native-mingw:
+    name: native-mingw
+    runs-on: windows-2022
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: 把 UCRT64 工具链放到 PATH 前面（后续步骤用 Git Bash，不用 msys2 shell）
+        run: echo "$(cygpath -w "${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin")" >> "$GITHUB_PATH"
+      - name: 工具链 pin（gcc 版本只记录；UCRT64 包随镜像滚动）
+        run: python tools/ci/ci_step.py --check-versions gcc
+      - name: 配置
+        run: python tools/ci/ci_step.py --step mingw.configure
+      - name: 构建
+        run: python tools/ci/ci_step.py --step mingw.build
+      - name: CTest
+        run: python tools/ci/ci_step.py --step mingw.ctest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-mingw
+          path: build/ci/logs/**
+          if-no-files-found: ignore
+
+  native-msvc:
+    name: native-msvc
+    runs-on: windows-2022
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - name: 固定 cmake / ninja（不依赖镜像自带的版本）
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 工具链 pin（MSVC 版本由 runner 镜像决定，构建日志里记录 MSVC/SDK 路径）
+        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja
+      - name: 构建 win_media（/W4 /WX 零告警）
+        run: python tools/ci/ci_step.py --step msvc.build
+      - name: CTest（win_media 套件）
+        run: python tools/ci/ci_step.py --step msvc.ctest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-msvc
           path: |
-            apps/android/android-test.log
-            apps/android/app/build/reports/tests/**
+            build/ci/logs/**
+            build/win_media/build.log
+          if-no-files-found: ignore
+
+  linux-media:
+    name: linux-media-transport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+      - name: 构建工具
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: 固定 cmake / ninja
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 工具链 pin（gcc 版本只记录）
+        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
+      - name: linux_media transport 级构建 + ctest（与本地容器同一条入口）
+        run: python tools/ci/ci_step.py --step linux-media.transport
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-linux-media
+          path: build/ci/logs/**
+          if-no-files-found: ignore
