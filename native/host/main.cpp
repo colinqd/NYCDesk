@@ -174,6 +174,8 @@ void PrintUsage() {
       "  --profile <prod|test>  档位（默认 prod）。test = 测试台：独立身份/锁作用域、不读写生产设置，\n"
       "                         且生产宿主在跑时拒绝启动（残留的测试台不会再顶掉正在用的被控端）。\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
+      "  --peer-silent-ms <ms>   对端一个字节都不发持续这么久就收工（默认 12000；0 = 关）\n"
+      "  --host-stall-ms <ms>    会话循环这么久没有推进就按卡死退出、由壳重启（默认 45000；0 = 关）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
       "  --pair-code <配对码>  自设配对码：长期有效，直到下次改码（6–64 位，字符不限，不能用 @；空格与连字符忽略）\n"
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
@@ -921,6 +923,15 @@ int main(int argc, char** argv) {
     }
     if (is("--serve-backoff-max") && has_value) {
       serve_backoff_max_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--peer-silent-ms") && has_value) {
+      config.peer_silent_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--host-stall-ms") && has_value) {
+      // 两个阈值都落在 HostConfig：RunHost 是唯一用它们的地方，壳再存一份就是第二份事实源。
+      config.host_stall_exit_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     if (is("--reset-identity")) {

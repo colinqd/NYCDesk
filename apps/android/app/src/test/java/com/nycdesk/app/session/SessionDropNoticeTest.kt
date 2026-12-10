@@ -52,9 +52,9 @@ class SessionDropNoticeTest {
             SessionDropKind.CODE_EXPIRED,
             SessionDropNotice.classify("配对失败 [PAIR_CODE_EXPIRED] 已过期"),
         )
-        // 自设码被别人占着：对主控端来说就是「这个码现在连不上」。
+        // 自设码被别人占着：处置是「停掉那一台 / 换一个码」，与「码打错了」不是同一件事。
         assertEquals(
-            SessionDropKind.CODE_INVALID,
+            SessionDropKind.CODE_TAKEN,
             SessionDropNotice.classify("配对失败 [PAIR_CODE_TAKEN] 码已被另一台在线设备使用"),
         )
     }
@@ -62,14 +62,42 @@ class SessionDropNoticeTest {
     @Test
     fun `连接阶段的两条码文案分别说清随机码与自设码`() {
         val invalid = SessionDropNotice.forConnectFailure("配对失败 [PAIR_CODE_INVALID]")
-        assertEquals("配对码无效", invalid.title)
-        assertTrue(invalid.guidance.contains("自设配对码是长期有效"))
+        assertEquals("配对码没对上", invalid.title)
+        assertTrue(invalid.guidance.contains("自设配对码长期有效"))
         assertFalse(invalid.guidance.contains("只能用一次"))
+        // 服务端故意不区分「输错了」与「设备不在线」，界面也不许替用户断言打错了。
+        assertTrue(invalid.guidance.contains("输错了，或者被控端"))
 
         val expired = SessionDropNotice.forConnectFailure("配对失败 [PAIR_CODE_EXPIRED]")
         assertEquals("配对码已过期", expired.title)
         assertTrue("要说清随机码有 TTL", expired.guidance.contains("10 分钟"))
         assertTrue("并且自设码不受影响", expired.guidance.contains("不会过期"))
+    }
+
+    /**
+     * 限流（COL-242）不许被翻成「配对码无效」。
+     *
+     * 现场：手机切移动网络、宿主在服务器上短暂缺失的那十几秒里，主控端每次重试都被记成一次
+     * 「猜错」，单码预算用完后服务端回 RATE_LIMITED —— 文案里带「配对码」，旧分类器就把它
+     * 翻成「配对码无效」，用户看着一张没改过的码被告知无效。真正要做的是等十几秒再试。
+     */
+    @Test
+    fun `限流是暂时性的而不是码错了`() {
+        val coded = SessionDropNotice.forConnectFailure(
+            "配对失败 [RATE_LIMITED] 该配对码尝试次数过多（上限 5 次）（建议 9m 后重试）",
+        )
+        assertEquals(SessionDropKind.RATE_LIMITED, coded.kind)
+        assertEquals("暂时被限流", coded.title)
+        assertTrue("要告诉用户码不用改", coded.guidance.contains("码不用改"))
+        // 没有错误码、只有中文文案的老服务端同样要分开（旧分类器在这一条上翻成「配对码无效」）。
+        assertEquals(
+            SessionDropKind.RATE_LIMITED,
+            SessionDropNotice.classify("该配对码尝试次数过多（上限 5 次）"),
+        )
+        // 占着码是另一件事：处置是停掉那一台或换码。
+        val taken = SessionDropNotice.forConnectFailure("配对失败 [PAIR_CODE_TAKEN] 码已被占用")
+        assertEquals(SessionDropKind.CODE_TAKEN, taken.kind)
+        assertEquals("配对码被占着", taken.title)
     }
 
     /**

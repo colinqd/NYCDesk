@@ -1,0 +1,70 @@
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:checkDebugAarMetadata
+> Task :app:generateDebugResValues
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources
+> Task :app:mergeDebugResources
+> Task :app:packageDebugResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :app:parseDebugLocalResources
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:javaPreCompileDebug
+> Task :app:processDebugManifestForPackage
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:processDebugResources
+> Task :app:compileDebugKotlin
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:7074:28 Name shadowed: stun
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:7102:26 Name shadowed: stun
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:7283:41 Variable 'srp' is never used
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:9171:56 'FLAG_FULLSCREEN: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:9173:58 'FLAG_FULLSCREEN: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/ManifestTrust.kt:204:41 Variable 'rejected' initializer is redundant
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/StunProbe.kt:257:13 Variable 'last' is never used
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/TlsPin.kt:156:43 No cast needed
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/TlsPin.kt:185:47 No cast needed
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/TlsPin.kt:185:83 No cast needed
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/TlsPin.kt:259:43 No cast needed
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/net/UdpStream.kt:271:51 Parameter 'now' is never used
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/view/DropdownPicker.kt:150:60 Parameter 'parent' is never used
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/main/java/com/nycdesk/app/view/SessionDock.kt:280:46 Parameter 'density' is never used
+
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:processDebugJavaRes
+> Task :app:compileDebugUnitTestKotlin
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/test/java/com/nycdesk/app/crypto/HelloCapabilityTest.kt:29:73 No cast needed
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/test/java/com/nycdesk/app/input/InputCoalescerTest.kt:51:22 Variable 'latest' initializer is redundant
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/test/java/com/nycdesk/app/net/ConnectCodeTest.kt:27:37 Type mismatch: inferred type is String? but String was expected
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/test/java/com/nycdesk/app/net/PunchLoopTest.kt:41:9 Parameter 'clock' is never used
+w: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/src/test/java/com/nycdesk/app/view/FloatingToolbarTest.kt:234:9 Name contains characters which can cause problems on Windows: %
+
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+
+> Task :app:testDebugUnitTest FAILED
+
+SessionDropNoticeTest > 限流是暂时性的而不是码错了 FAILED
+    java.lang.AssertionError at SessionDropNoticeTest.kt:89
+
+SessionDropNoticeTest > 码相关失败排在断线判定之前 FAILED
+    java.lang.AssertionError at SessionDropNoticeTest.kt:56
+
+10 tests completed, 2 failed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///C:/Users/DHL/.capy/worktrees/jam_01M9EVW7BJ2A4B4BD2NP2ZWWRN/repo/apps/android/app/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 1m 48s
+23 actionable tasks: 23 executed

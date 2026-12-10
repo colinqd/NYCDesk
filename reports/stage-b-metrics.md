@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 222 | 36724 |
+| `native/common` | 222 | 36740 |
 | `apps/desktop_ui/lib` | 81 | 24198 |
-| `server/signaling/internal` | 101 | 20646 |
+| `server/signaling/internal` | 101 | 20684 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 8 | 1306 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 75 | 9698 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**92811** 行。
+共享合计：**92865** 行。
 
 ### 1.2 平台适配层代码
 
@@ -25,19 +25,19 @@
 |---|---|---|
 | `native/win_media` | 64 | 15100 |
 | `native/linux_media` | 50 | 7341 |
-| `apps/android/app/src/main` | 88 | 15098 |
+| `apps/android/app/src/main` | 88 | 15095 |
 
-平台合计：**37539** 行。
+平台合计：**37536** 行。
 
-**复用率 = 92811 / (92811 + 37539) = 71.2%** → PASS（阈值 ≥ 60%）
+**复用率 = 92865 / (92865 + 37536) = 71.2%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 37539，分母可区分。
+> 判定依据：平台层 LOC = 37536，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：22448 / 1534523，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23018 / 余量 570，input_digest `2c37c83d0c4d`。
+重复 token：22448 / 1535250，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23029 / 余量 581，input_digest `c21a17642f63`。
 
-诊断口径（额外纳入 Python 工具链）：28462 / 1645068 token，**1.73%**。
+诊断口径（额外纳入 Python 工具链）：28542 / 1648739 token，**1.73%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 222 | 36724 | 共享 |
+| `native/common` | 222 | 36740 | 共享 |
 | `apps/desktop_ui/lib` | 81 | 24198 | 共享 |
-| `server/signaling/internal` | 101 | 20646 | 共享 |
+| `server/signaling/internal` | 101 | 20684 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 8 | 1306 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 75 | 9698 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 64 | 15100 | 平台 |
 | `native/linux_media` | 50 | 7341 | 平台 |
-| `apps/android/app/src/main` | 88 | 15098 | 平台 |
+| `apps/android/app/src/main` | 88 | 15095 | 平台 |
 | `protocol` | 10 | 3238 | 工具/文档（不计入复用率） |
-| `tools` | 99 | 18501 | 工具/文档（不计入复用率） |
-| `tests` | 175 | 29862 | 工具/文档（不计入复用率） |
+| `tools` | 100 | 18517 | 工具/文档（不计入复用率） |
+| `tests` | 175 | 29915 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15100 行 → PASS。
@@ -86,7 +86,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 71.2% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.46% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.73% | — | 观测项 |
-| 平台目录 LOC | 37539 | ≤ 15100 | PASS |
+| 平台目录 LOC | 37536 | ≤ 15100 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 

@@ -409,3 +409,56 @@ func TestRelayTokenIsHex32(t *testing.T) {
 		t.Fatal("随机源失败时 relayToken 必须报错")
 	}
 }
+
+// TestCodeGuardResetsWhenOwnerReregisters：被控端「掉线 → 回来」之后，同一张码必须立刻可用。
+//
+// 现场（2026-12-10，COL-242）：手机切到移动网络、宿主在服务器上短暂缺失的那十几秒里，
+// 客户端的每次重试都算一次「猜错」。单码预算只有 5 次、锁 10 分钟，于是宿主早就重新注册了，
+// 主控端却继续吃 RATE_LIMITED（那条错误文案里带「配对码」三个字，界面上就翻成「配对码无效」）。
+// 判据：谁也不会为了让码解锁去重新注册 —— 只有**真的**在被控端上点一次。所以「设备重新
+// 注册自己的码」必须把这张码的失败计数清零。
+func TestCodeGuardResetsWhenOwnerReregisters(t *testing.T) {
+	reg, clock := newTestRegistry(t, func(o *Options) {
+		o.MaxAttemptsPerCode = 3
+		o.CodeLock = 10 * time.Minute
+		o.MaxFailPerIP = 1000 // 隔离变量：本用例只关心单码维度
+		o.FailWindow = time.Hour
+	})
+	ctx := context.Background()
+	device := registerDevice(t, reg, "dev-dropout")
+	code := device.PairCode
+
+	// 被控端掉线：心跳停了足够久，Sweep 把设备连同它的码一起删掉（heartbeat.go 的既有语义）。
+	clock.Advance(heartbeatWindow(t, reg) + time.Second)
+	if removed := reg.Sweep(ctx); removed == 0 {
+		t.Fatal("Sweep 没有清掉掉线的设备：用例前提不成立")
+	}
+
+	// 掉线期间主控端在重试：每次都查不到，每次都计入单码预算，直到锁定。
+	for i := 0; i < 3; i++ {
+		if _, err := reg.Lookup(ctx, LookupRequest{Code: code, RemoteAddr: "203.0.113.90:1"}); err == nil {
+			t.Fatalf("第 %d 次查询应当失败（设备已掉线）", i+1)
+		}
+	}
+	if _, err := reg.Lookup(ctx, LookupRequest{Code: code, RemoteAddr: "203.0.113.90:1"}); err == nil {
+		t.Fatal("预算用完之后应当限流")
+	} else if got := tupleOf(t, err).code; got != string(protocol.ErrorRateLimited) {
+		t.Fatalf("锁定期的错误码 = %s，期望 RATE_LIMITED", got)
+	}
+
+	// 被控端回来了，重新注册自己的码。
+	if _, err := reg.Register(ctx, RegisterRequest{
+		DeviceID: "dev-dropout",
+		PubKey:   []byte{0x01, 0x02},
+		PairCode: code,
+	}); err != nil {
+		t.Fatalf("掉线回来的同一台设备重新注册失败：%v", err)
+	}
+	// 同一张码必须立刻能查到 —— 否则用户看到的就是「配对码无效/尝试次数过多」，
+	// 而他什么都没输错，宿主也确实在线。
+	if reply, err := reg.Lookup(ctx, LookupRequest{Code: code, RemoteAddr: "203.0.113.90:1"}); err != nil {
+		t.Fatalf("设备回来之后同一张码仍然不可用：%v", err)
+	} else if reply.Device.ID != "dev-dropout" {
+		t.Fatalf("查到错误的设备：%q", reply.Device.ID)
+	}
+}
