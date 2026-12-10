@@ -1,0 +1,556 @@
+{
+  "schema": 1,
+  "description": "CI 步骤清单：远端 .github/workflows/ci.yml 与本地 tools/ci/ci_local.sh 的共同真源。ci.yml 的每个 job 只调用 tools/ci/ci_step.py --step <id>，命令只写在这里；改命令改这一处。",
+  "runners": {
+    "ubuntu": "ubuntu-24.04",
+    "windows": "windows-2022"
+  },
+  "toolchains": {
+    "python": {
+      "argv": [
+        "python",
+        "--version"
+      ],
+      "regex": "Python (\\S+)",
+      "expect": "3.12.10"
+    },
+    "cmake": {
+      "argv": [
+        "cmake",
+        "--version"
+      ],
+      "regex": "cmake version (\\S+)",
+      "expect": "4.3.1"
+    },
+    "ninja": {
+      "argv": [
+        "ninja",
+        "--version"
+      ],
+      "regex": "(\\S+)",
+      "expect": "1.13.2"
+    },
+    "go": {
+      "argv": [
+        "go",
+        "version"
+      ],
+      "regex": "go version (\\S+)",
+      "expect": "go1.26.3"
+    },
+    "java": {
+      "argv": [
+        "java",
+        "-version"
+      ],
+      "regex": "version \"(\\S+)\"",
+      "expect": "17.0.12"
+    },
+    "flutter": {
+      "argv": [
+        "flutter",
+        "--version"
+      ],
+      "regex": "Flutter (\\S+)",
+      "expect": "3.29.3"
+    },
+    "gcc": {
+      "argv": [
+        "gcc",
+        "--version"
+      ],
+      "regex": "(\\d+\\.\\d+\\.\\d+)",
+      "expect": null
+    },
+    "clang": {
+      "argv": [
+        "clang++",
+        "--version"
+      ],
+      "regex": "clang version (\\S+)",
+      "expect": null
+    },
+    "git-cliff": {
+      "argv": [
+        "git-cliff",
+        "--version"
+      ],
+      "regex": "git-cliff (\\S+)",
+      "expect": "2.14.2"
+    }
+  },
+  "jobs": [
+    {
+      "id": "gates",
+      "title": "checks",
+      "runner": "ubuntu",
+      "timeout_min": 22,
+      "steps": [
+        "gates.workflow_sync",
+        "gates.gen",
+        "gates.runall",
+        "gates.selftest",
+        "gates.encoding",
+        "gates.changelog"
+      ]
+    },
+    {
+      "id": "go",
+      "title": "go",
+      "runner": "ubuntu",
+      "timeout_min": 12,
+      "steps": [
+        "go.vet",
+        "go.test"
+      ]
+    },
+    {
+      "id": "android",
+      "title": "android-unit",
+      "runner": "ubuntu",
+      "timeout_min": 25,
+      "steps": [
+        "android.unit"
+      ]
+    },
+    {
+      "id": "flutter",
+      "title": "flutter-desktop",
+      "runner": "windows",
+      "timeout_min": 22,
+      "steps": [
+        "flutter.pub",
+        "flutter.analyze",
+        "flutter.test"
+      ]
+    },
+    {
+      "id": "flutter-build",
+      "title": "flutter-build",
+      "runner": "windows",
+      "timeout_min": 20,
+      "steps": [
+        "msvc.build",
+        "flutter.pub",
+        "flutter.build"
+      ]
+    },
+    {
+      "id": "native-mingw",
+      "title": "native-mingw",
+      "runner": "windows",
+      "timeout_min": 18,
+      "steps": [
+        "mingw.configure",
+        "mingw.build",
+        "mingw.ctest"
+      ]
+    },
+    {
+      "id": "native-msvc",
+      "title": "native-msvc",
+      "runner": "windows",
+      "timeout_min": 22,
+      "steps": [
+        "msvc.build",
+        "msvc.ctest"
+      ]
+    },
+    {
+      "id": "linux-media",
+      "title": "linux-media-transport",
+      "runner": "ubuntu",
+      "timeout_min": 15,
+      "steps": [
+        "linux-media.transport"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "gates.workflow_sync",
+      "gate": "workflow-sync",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "tools/ci/ci_step.py",
+        "--verify-workflow",
+        ".github/workflows/ci.yml"
+      ],
+      "timeout_min": 1,
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "gates.gen",
+      "gate": "gen",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "protocol/codegen/gen.py",
+        "--check"
+      ],
+      "timeout_min": 3,
+      "detail": {
+        "kind": "regex",
+        "regex": "codegen check: (?P<files>\\d+) file\\(s\\) up to date \\(schema_rev=(?P<rev>\\d+), messages=(?P<messages>\\d+), errors=(?P<errors>\\d+)\\)",
+        "format": "files={files} schema_rev={rev} messages={messages} errors={errors}"
+      }
+    },
+    {
+      "id": "gates.runall",
+      "gate": "runall",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "tools/ci/runall.py",
+        "--gate-lines"
+      ],
+      "timeout_min": 6,
+      "detail": {
+        "kind": "regex",
+        "regex": "^GATES (?P<passed>\\d+)/(?P<total>\\d+) (?P<verdict>PASS|FAIL)$",
+        "format": "{passed}/{total} gates {verdict}"
+      }
+    },
+    {
+      "id": "gates.selftest",
+      "gate": "selftest",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "tools/ci/runall.py",
+        "--selftest"
+      ],
+      "timeout_min": 8,
+      "detail": {
+        "kind": "regex",
+        "regex": "SELFTEST (?P<detected>\\d+)/(?P<expected>\\d+) DETECTED -> (?P<verdict>OK|FAIL)",
+        "format": "{detected}/{expected} detected {verdict}"
+      }
+    },
+    {
+      "id": "gates.encoding",
+      "gate": "encoding",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "tools/test/ci_encoding_test.py"
+      ],
+      "timeout_min": 18,
+      "detail": {
+        "kind": "regex",
+        "regex": "summary: (?P<verdict>PASS|FAIL) \\((?P<failures>\\d+) failure",
+        "format": "encoding {verdict} failures={failures}"
+      }
+    },
+    {
+      "id": "gates.changelog",
+      "gate": "changelog",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "bash",
+        "tools/ci/changelog_gate.sh"
+      ],
+      "timeout_min": 5,
+      "skip_regex": "^CHANGELOG-SKIP (?P<reason>.*)$",
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "go.vet",
+      "gate": "go-vet",
+      "job": "go",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": "server/signaling",
+      "argv": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "timeout_min": 4,
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "go.test",
+      "gate": "go-test",
+      "job": "go",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": "server/signaling",
+      "argv": [
+        "go",
+        "test",
+        "./...",
+        "-race",
+        "-count=1"
+      ],
+      "timeout_min": 10,
+      "detail": {
+        "kind": "count",
+        "regex": "^ok\\s+\\S+",
+        "format": "packages_ok={count}"
+      }
+    },
+    {
+      "id": "android.unit",
+      "gate": "android-unit",
+      "job": "android",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": "apps/android",
+      "argv": [
+        "./gradlew",
+        ":app:testDebugUnitTest",
+        "--rerun-tasks",
+        "--no-daemon"
+      ],
+      "timeout_min": 23,
+      "detail": {
+        "kind": "junit",
+        "glob": "apps/android/app/build/test-results/testDebugUnitTest/*.xml",
+        "format": "tests={tests} failed={failed} skipped={skipped}"
+      }
+    },
+    {
+      "id": "flutter.pub",
+      "gate": "flutter-pub",
+      "job": "flutter",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "apps/desktop_ui",
+      "argv": [
+        "flutter",
+        "pub",
+        "get"
+      ],
+      "timeout_min": 4,
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "flutter.analyze",
+      "gate": "flutter-analyze",
+      "job": "flutter",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "apps/desktop_ui",
+      "argv": [
+        "flutter",
+        "analyze"
+      ],
+      "timeout_min": 4,
+      "detail": {
+        "kind": "count",
+        "regex": "^\\s*(?:info|warning|error) •",
+        "format": "findings={count}"
+      }
+    },
+    {
+      "id": "flutter.test",
+      "gate": "flutter-test",
+      "job": "flutter",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "apps/desktop_ui",
+      "argv": [
+        "flutter",
+        "test",
+        "-j",
+        "1"
+      ],
+      "timeout_min": 16,
+      "detail": {
+        "kind": "flutter_test"
+      }
+    },
+    {
+      "id": "flutter.build",
+      "gate": "flutter-build",
+      "job": "flutter-build",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "apps/desktop_ui",
+      "argv": [
+        "flutter",
+        "build",
+        "windows",
+        "--debug"
+      ],
+      "timeout_min": 10,
+      "detail": {
+        "kind": "regex",
+        "regex": "Built (?P<out>[^\\r\\n]+)",
+        "format": "built {out}"
+      }
+    },
+    {
+      "id": "mingw.configure",
+      "gate": "mingw-configure",
+      "job": "native-mingw",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "native",
+      "argv": [
+        "cmake",
+        "--preset",
+        "common-mingw-debug"
+      ],
+      "timeout_min": 4,
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "mingw.build",
+      "gate": "mingw-build",
+      "job": "native-mingw",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "native",
+      "argv": [
+        "cmake",
+        "--build",
+        "--preset",
+        "common-mingw-debug"
+      ],
+      "timeout_min": 10,
+      "detail": {
+        "kind": "exit"
+      }
+    },
+    {
+      "id": "mingw.ctest",
+      "gate": "mingw-ctest",
+      "job": "native-mingw",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": "native",
+      "argv": [
+        "ctest",
+        "--preset",
+        "common-mingw-debug",
+        "--output-on-failure"
+      ],
+      "timeout_min": 6,
+      "detail": {
+        "kind": "regex",
+        "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
+        "format": "{pct}% passed failed={failed}/{total}"
+      }
+    },
+    {
+      "id": "msvc.build",
+      "gate": "msvc-build",
+      "job": "native-msvc",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "bash",
+        "tools/build/build_win_media.sh"
+      ],
+      "timeout_min": 12,
+      "detail": {
+        "kind": "regex",
+        "regex": "告警行数\\s*:\\s*(?P<warnings>\\d+)",
+        "format": "warnings={warnings} (/W4 /WX)"
+      }
+    },
+    {
+      "id": "msvc.ctest",
+      "gate": "msvc-ctest",
+      "job": "native-msvc",
+      "platforms": [
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "build/win_media",
+        "--output-on-failure"
+      ],
+      "timeout_min": 8,
+      "detail": {
+        "kind": "regex",
+        "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
+        "format": "{pct}% passed failed={failed}/{total}"
+      }
+    },
+    {
+      "id": "linux-media.transport",
+      "gate": "linux-media-transport",
+      "job": "linux-media",
+      "platforms": [
+        "linux"
+      ],
+      "cwd": ".",
+      "env": {
+        "NYCDESK_SRC": ".",
+        "NYCDESK_LINUX_CAPTURE": "OFF",
+        "NYCDESK_BUILD_DIR": "/tmp/nycdesk-linux-media-transport"
+      },
+      "argv": [
+        "bash",
+        "native/linux_media/container/run-ci.sh"
+      ],
+      "timeout_min": 12,
+      "detail": {
+        "kind": "regex",
+        "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
+        "format": "{pct}% passed failed={failed}/{total}"
+      }
+    }
+  ]
+}
