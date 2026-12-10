@@ -42,11 +42,14 @@ commit_parsers = [
   { message = "^merge: main", skip = true },
   { message = "^merge\\(main\\)", skip = true },
   { message = "^merge: 版本", skip = true },
+  # CHANGELOG/tag 这套发布工具的提交：它们是生成这份文件的机器，不进交付说明。
+  { message = "^feat\\(release\\)", skip = true },
   # —— 纯内部：门禁基线重签、指标刷新、报告修订、测试 ——
   { message = "^chore\\((ci|metrics|android|refactor)\\)", skip = true },
   { message = "^test(\\(|:)", skip = true },
   { message = "^docs\\((reports?|status|STATUS)\\)", skip = true },
-  { message = "^docs\\(NYCD-", skip = true },
+  # 报告类文档提交：docs(report)/docs(reports) 之外还有直接写工单号的形态（docs(NYCD-201)、docs(COL-237)）。
+  { message = "^docs\\([A-Z]+-[0-9]+\\)", skip = true },
   { message = "^[A-Z]+-[0-9]+ 报告", skip = true },
   # 0.5 线之前的历史版本提交：v0.4.1 被重切过一次，那次收口落在 0.5.0 的区间里，
   # 但它不是 0.5 线的交付内容。
