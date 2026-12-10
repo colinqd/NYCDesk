@@ -52,28 +52,27 @@ void main() {
         primaryLabel: '开始允许被控');
   });
 
-  test('Android：只能主控 + 信令（与 ConnectScreen.kt 同一张表）', () {
+  test('Android：主控与被控、直连与信令四条路都成立（与 ConnectScreen.kt 同一张表）', () {
     assertRow(kAndroidCapability, LinkRole.controller, LinkMode.direct,
-        supported: false,
+        supported: true,
         fields: const <LinkField>[
           LinkField.peerAddress,
           LinkField.peerPort,
           LinkField.pairingCode,
         ],
-        primaryLabel: '本端暂不支持',
-        altMode: LinkMode.signaling);
+        primaryLabel: '连接');
     assertRow(kAndroidCapability, LinkRole.controller, LinkMode.signaling,
         supported: true,
         fields: const <LinkField>[LinkField.server, LinkField.pairingCode],
         primaryLabel: '连接');
     assertRow(kAndroidCapability, LinkRole.controlled, LinkMode.direct,
-        supported: false,
+        supported: true,
         fields: const <LinkField>[LinkField.localPort, LinkField.pairingCode],
-        primaryLabel: '本端暂不支持');
+        primaryLabel: '开始允许被控');
     assertRow(kAndroidCapability, LinkRole.controlled, LinkMode.signaling,
-        supported: false,
+        supported: true,
         fields: const <LinkField>[LinkField.server, LinkField.pairingCode],
-        primaryLabel: '本端暂不支持');
+        primaryLabel: '开始允许被控');
   });
 
   test('「改用另一个方式」这条出路必须真的能走', () {
@@ -95,8 +94,18 @@ void main() {
   });
 
   test('角色级的能力缺口不能被说成「这个方式不支持」', () {
+    // 用合成的能力表钉 planFor 的规则：真实出货表（Android）四条路都已打开，
+    // 不能再拿它当「整端没做」的样本。
+    const LinkCapability noControlled = LinkCapability(
+      name: '测试端',
+      controllerDirect: true,
+      controllerSignaling: true,
+      controlledDirect: false,
+      controlledSignaling: false,
+      summary: '本端没有实现被控端。',
+    );
     final LinkPlan plan =
-        planFor(LinkRole.controlled, LinkMode.direct, kAndroidCapability);
+        planFor(LinkRole.controlled, LinkMode.direct, noControlled);
     expect(plan.notice, contains('本端暂不支持被控端'));
   });
 

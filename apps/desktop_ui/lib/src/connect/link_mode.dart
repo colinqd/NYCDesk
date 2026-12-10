@@ -35,7 +35,7 @@ enum LinkMode {
 enum LinkField {
   peerAddress('被控端地址', '例如 192.168.1.10'),
   peerPort('端口', '例如 7812'),
-  server('服务器', '例如 signal.example.com:8443'),
+  server('服务器', '选择或添加一台信令服务器'),
   pairingCode('配对码', '例如 ABCD-1234'),
   localPort('本机端口', '例如 7812');
 
@@ -110,11 +110,11 @@ const LinkCapability kDesktopCapability = LinkCapability(
 /// Android 今天的事实（与 `ConnectScreen.Capability.ANDROID` 同一份，用于跨端一致性测试）。
 const LinkCapability kAndroidCapability = LinkCapability(
   name: 'Android 端',
-  controllerDirect: false,
+  controllerDirect: true,
   controllerSignaling: true,
-  controlledDirect: false,
-  controlledSignaling: false,
-  summary: 'Android 端目前只能作为主控端、经信令服务器连接；直连与被控端还未实现。',
+  controlledDirect: true,
+  controlledSignaling: true,
+  summary: 'Android 端可作主控端直连或经信令连接；被控端支持直连（监听端口 + 配对码）与信令注册。',
 );
 
 /// 本方式不可用时的出路。只指向**同一角色下真的可用**的另一种方式。
