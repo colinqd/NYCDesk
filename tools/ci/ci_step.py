@@ -396,6 +396,12 @@ def cmd_verify_workflow(registry: dict, path: Path) -> int:
         duplicates = {step_id for step_id in step_ids if step_ids.count(step_id) > 1}
         for step_id in sorted(duplicates):
             problems.append(f"step {step_id} 在 job {job_id} 里被重复执行")
+    # msvc.build 只能出现在 native-msvc：flutter-build 跑在 windows-2022（Flutter 需要 VS 17），
+    # 而那个镜像的 Windows SDK 缺 WGC 的 wdf/winrt 头，编不了 win_media —— 产物靠 artifact 传过去。
+    # 谁哪天把它加回 flutter-build，这里直接红。
+    build_jobs = sorted(job_id for job_id, steps in workflow.items() if "msvc.build" in steps)
+    if build_jobs != ["native-msvc"]:
+        problems.append(f"msvc.build 只允许出现在 native-msvc（现在：{build_jobs or '无'}）")
     # 注解步骤自己也得有门禁：写错 job id 会让 `--annotate` 返回 2，
     # 而它带 `if: always()`，会把本来绿的 job 变成红的（比漏注解更糟）。
     annotations = {job_id: entry["annotations"] for job_id, entry in _walk_jobs(path).items()}

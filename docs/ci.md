@@ -21,7 +21,7 @@
 | `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
 | `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
 | `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
-| `flutter-build` | windows-2022 | msvc.build（前置：`copy_runtime_deps.cmake` 要 `build/win_media`）、flutter.pub、build windows --debug | 20 min |
+| `flutter-build` | windows-2022 | 下载 artifact `win_media-msvc`（`needs: native-msvc`）、flutter.pub、build windows --debug | 20 min |
 | `native-mingw` | windows-2025 | mingw.configure / build / ctest | 18 min |
 | `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
@@ -243,6 +243,37 @@ installationVersion` 的大版本必须是 17，否则 `::error::runner 的 VS �
 
 为什么钉镜像而不是升级 Flutter：升级 Flutter 会动 Dart 版本（当前 pin 3.29.3 / Dart 3.7.2），
 而本机唯一的 Flutter 也是 3.29.3，换了之后「本机能验的 = CI 跑的」这条就断了。等需要升 Dart 时再一起升。
+
+## 4.7 第六轮（`cdee7a45`）：7 绿 1 红，两个镜像约束打架
+
+VS 断言生效（`vswhere` 在 windows-2022 上读到 17.14.37906.3），`flutter-build` 的红点因此往前移到
+`msvc.build`：
+
+```
+ERROR: Windows SDK wdf 缺少 winrt/ 头目录（WGC 的 ABI 头就在这里）   # exit=1, 0.4s
+```
+
+同一个 `msvc.build` 在 `windows-2025`（`native-msvc` job）上是绿的。于是两个约束撞在一起：
+
+| 约束 | 原因 |
+|---|---|
+| `flutter build windows` 只能在 **windows-2022** | Flutter 3.29.3 的生成器映射只认 VS 17，windows-2025 已是 VS 18 |
+| `build_win_media.sh` 只能在 **windows-2025** | windows-2022 镜像的 Windows SDK 没有 WGC 需要的 `wdf/winrt` 头 |
+
+解法是**拆开，不将就**：
+
+- `native-msvc`（windows-2025）构建后把运行时依赖 `build/win_media/{nycdesk_host.exe, nycdesk_client.exe,
+  nycdesk_ffi.dll}` 上传成 artifact `win_media-msvc`（`if-no-files-found: error`）；
+- `flutter-build`（windows-2022）加 `needs: native-msvc`，第一步 `download-artifact` 落到
+  `build/win_media`，**自己不再跑 `msvc.build`**；pip 的 cmake/ninja 与该 job 里「让 pip 先于镜像」
+  的两步一并删掉（它们本来就只为 `build_win_media.sh` 存在），工具链断言改成 `python,flutter`；
+- `steps.json` 里 `flutter-build` 的步骤变成 `flutter.pub` + `flutter.build`；
+- `--verify-workflow` 新增断言：**`msvc.build` 只允许出现在 `native-msvc`**。试红：把它加回
+  `flutter-build` → `WORKFLOW-MISMATCH msvc.build 只允许出现在 native-msvc（现在：['flutter-build', 'native-msvc']）` rc=1。
+
+`copy_runtime_deps.cmake` 只认这三个文件（宿主 exe 是必需的，缺了直接 `FATAL_ERROR`；client 与 ffi dll
+是可选拷贝），所以 artifact 就是这三个。本机按「只有这三个文件的 `build/win_media`」重跑
+`flutter.pub` + `flutter.build` 验证过这条交接契约（见 `reports/COL-239.md`）。
 
 ## 5. 历史上「必然跑不起来」的步骤与处置
 

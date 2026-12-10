@@ -132,7 +132,6 @@
       "runner": "windows",
       "timeout_min": 20,
       "steps": [
-        "msvc.build",
         "flutter.pub",
         "flutter.build"
       ]

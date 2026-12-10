@@ -249,6 +249,10 @@ jobs:
 
   flutter-build:
     name: flutter-build
+    # win_media 在 windows-2022 上编不了（该镜像的 Windows SDK 没有 WGC 需要的 wdf/winrt 头），
+    # 而 flutter build 又只能在这台镜像上跑（Flutter 3.29.3 的生成器映射只认 VS 17）。
+    # 所以产物由 native-msvc（windows-2025）构建并上传，这里下载 —— 两个约束各自满足，互不将就。
+    needs: native-msvc
     runs-on: windows-2022
     timeout-minutes: 20
     defaults:
@@ -298,17 +302,8 @@ jobs:
           key: pub-${{ runner.os }}-${{ hashFiles('apps/desktop_ui/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-
-      - name: 固定 cmake / ninja（build_win_media.sh 用）
-        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
-      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
-        shell: bash
-        run: |
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "pip-scripts=$scripts"
-          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
-          echo "$scripts" >> "$GITHUB_PATH"
-      - name: 工具链 pin
-        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,flutter
+      - name: 工具链 pin（cmake/ninja 不在这里断言：win_media 由 native-msvc 构建，本 job 只跑 Flutter）
+        run: python tools/ci/ci_step.py --check-versions python,flutter
       - name: probe（Visual Studio 检测与 flutter doctor，失败时进 annotation）
         if: always()
         shell: bash
@@ -322,17 +317,24 @@ jobs:
             echo "installs（全部）:" >> "$out"
             "$vswhere" -products '*' -property installationPath -property installationVersion >> "$out" 2>&1 || true
             echo "installs（含 VC.Tools.x86.x64）:" >> "$out"
-            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64               -property installationPath -property installationVersion >> "$out" 2>&1 || true
+            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+              -property installationPath -property installationVersion >> "$out" 2>&1 || true
             echo "installs（含 VC.CMake.Project）:" >> "$out"
-            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.CMake.Project               -property installationPath -property installationVersion >> "$out" 2>&1 || true
+            "$vswhere" -products '*' -requires Microsoft.VisualStudio.Component.VC.CMake.Project \
+              -property installationPath -property installationVersion >> "$out" 2>&1 || true
           else
             echo "vswhere MISSING: $vswhere" >> "$out"
           fi
           echo "flutter doctor（Visual Studio 段）:" >> "$out"
           flutter doctor -v 2>&1 | grep -i -A6 'visual studio' >> "$out" || echo "flutter doctor: 没有 Visual Studio 段" >> "$out"
           cat "$out"
-      - name: 构建 win_media（flutter build 的 copy_runtime_deps 需要 build/win_media）
-        run: python tools/ci/ci_step.py --step msvc.build
+      - uses: actions/download-artifact@v4
+        with:
+          name: win_media-msvc
+          path: build/win_media
+      - name: 确认 win_media 产物到位（copy_runtime_deps 找不到宿主 exe 会直接 FATAL_ERROR）
+        shell: bash
+        run: ls -l build/win_media
       - name: pub get
         run: python tools/ci/ci_step.py --step flutter.pub
       - name: Windows Debug 构建
@@ -427,6 +429,15 @@ jobs:
         run: python tools/ci/ci_step.py --step msvc.build
       - name: CTest（win_media 套件）
         run: python tools/ci/ci_step.py --step msvc.ctest
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: win_media-msvc
+          path: |
+            build/win_media/nycdesk_host.exe
+            build/win_media/nycdesk_client.exe
+            build/win_media/nycdesk_ffi.dll
+          if-no-files-found: error
       - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
         if: always()
         env:
