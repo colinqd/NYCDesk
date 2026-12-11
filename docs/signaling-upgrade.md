@@ -149,7 +149,7 @@ bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh \
 
 ### 2.1 版本号从哪来
 
-- 仓库根 `VERSION` 是唯一真源（当前 `0.5.9`）。`build-deploy.sh` 校验它是 semver，
+- 仓库根 `VERSION` 是唯一真源（当前 `0.5.10`）。`build-deploy.sh` 校验它是 semver，
   用 `-X main.version=` 注入 `signaling-linux` / `muxd` / `nycdesk-relay` / `nycdesk-upgrade`。
 - 四个二进制都支持 `--version`，输出 `<名字> <版本>`。这一条**在任何其它参数之前**处理：
   升级工具正是在"服务可能已经装坏"的场景下来问它。
