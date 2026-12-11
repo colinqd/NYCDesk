@@ -105,6 +105,8 @@ libstdc++ 走 `tools/ci/mingw_toolchain_version.py` 读上面那份表。表不�
 **项目的 `build/` 目录不缓存**：Ninja 按 mtime 判定，缓存还原后的对象必然被重编，而
 Flutter 的 `windows/flutter/ephemeral` 里是绝对路径符号链接（CREW 2026-12-01 的 WinError 1920 事故），
 还原缓存只会制造「本机绿、CI 红」或反过来。git-cliff 的下载落在 `build/ci/tools`。
+**只缓存「下载来的工具」**（git-cliff、钉死的 mingw 包、两个 lint jar、Flutter SDK），
+逐个列在 §10；这些目录里没有编译产物，还原它们是纯粹省流量。
 
 ## 4.1 远端首跑结果与修复（`bf0ce3d0` 那版 ci.yml）
 
@@ -423,3 +425,44 @@ ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
 - `verify.py --status` 末尾有一张 **CI-JOB 覆盖表**：每个远端 job 对应哪条本地车道，没有车道的会写
   「无本地车道 —— 这类红本地看不见」。当前 10/10（`ci.yml` 8 + `lint.yml` 2）。
 - `verify.py --plan` 只打印会跑哪些车道/步骤，不执行。
+
+**上面那条 `curl: (23)` 已在 COL-261 根治**：下载统一走 `tools/ci/fetch_pinned.sh`，
+输出路径进 curl 前一律过 `cygpath -w`，本机与 CI 同一条命令即可。
+
+## 10. 外部依赖 ↔ 缓存策略（COL-261，2026-12-11）
+
+起因：`lint-kotlin` 在 job 149716070167 红在 `curl: (22) … 429` —— Maven Central 限流，
+四个 `--retry` 重试全部打在同一秒的限流窗口里。**工具拿不到被当成代码红**，这是这一类故障的共性：
+日志第一屏只有 `curl` 的字样，读的人会先去怀疑被检对象。
+
+两条规矩：
+
+1. **取不到 ≠ 不合格。** 所有下载都走 `tools/ci/fetch_pinned.sh`（退避 2s/8s/30s、429/5xx 才重试、
+   404 立刻停、sha256 必校验），它用**退出码 3** 表示基础设施故障。调用方据此打
+   `::error::LINT-INFRA …` / `::error::TOOLCHAIN-INFRA …` 并以退出码 2 结束；
+   检出问题仍然是退出码 1。三档退出码写进各自脚本头部。
+2. **能缓存就不该每次下。** key 由**脚本按 pin 的 sha256 / 版本算**（`--print-cache-key`），
+   yml 里不重复写版本号 —— 两处各写一份迟早不一致，而不一致的缓存会命中错的工具。
+
+| 依赖 | 谁取 | pin 方式 | 缓存 | 429/5xx 会怎样 |
+|---|---|---|---|---|
+| detekt 1.23.8 / ktlint 1.4.1 jar | `tools/lint/run_kotlin_lint.sh` | 版本 + sha256 写死在脚本里 | `actions/cache` → `~/.cache/nycdesk-lint`，key = `kotlin-lint-detekt-<sha>-ktlint-<sha>` | 退避重试 4 次；仍失败 → `::error::LINT-INFRA`，exit 2 |
+| git-cliff 2.14.2 | `tools/ci/changelog_gate.sh` | 版本 + 平台各自的 sha256 | `actions/cache` → `build/ci/tools`，key = `ci-tools-git-cliff-2.14.2-<os>` | 退避重试后仍是 `GATE changelog=SKIP reason=no-git-cliff`（保持既不假绿也不假红的原设计） |
+| MSYS2 GCC 家族 6 包 | `tools/ci/pin_mingw_gcc.sh` | 整族 16.2.0-7 / binutils 2.47-5，逐包 sha256 + 字节数 | `actions/cache` → `build/ci/mingw-cache`，key = `mingw-gcc-16.2.0-7-binutils-2.47-5-<os>` | 退避重试；仍失败 → `::error::TOOLCHAIN-INFRA`，exit 2（装不齐就不装，不做半个事务） |
+| Flutter 3.29.3 SDK（两个 job） | `ci.yml` 里直接用 `fetch_pinned.sh` | 版本 + sha256 写死 | `actions/cache` → `build/ci/tools/flutter`，key = `flutter-3.29.3-<os>` | 退避重试；仍失败 → `::error::TOOLCHAIN-INFRA`，exit 2 |
+| cmake 4.3.1 / ninja 1.13.2 wheel | `python -m pip install`（msvc / linux-media） | 版本号写在命令行 | `actions/cache` → `~/.cache/pip`、`~/AppData/Local/pip/Cache`，key 含两个版本 | pip 自身报错即红（PyPI 限流极少见）；命中缓存后不联网 |
+| ruff 0.17.6 wheel | `lint.yml` 的 `lint-python` | 版本号 | 同上，key = `pip-ruff-0.17.6-<os>` | 同上 |
+| Go 1.26.3 + 模块 | `actions/setup-go` | `go-version` + `go.sum` | 内建（`cache: true`） | setup-go 自己重试 |
+| JDK Temurin 17 | `actions/setup-java` | `java-version` | 内建 toolchain 缓存 | — |
+| Android SDK 组件 | `sdkmanager --install`（pin 版本） | 包名 + 修订号 | Gradle caches 已缓存；SDK 本身靠镜像 | 红在装 SDK 那一步（镜像问题） |
+| Ubuntu 包（`build-essential`） | `apt-get install` | 镜像自带版本 | 不缓存（镜像已含） | 红在 apt 那一步 |
+
+**为什么缓存 key 不写 `restore-keys`**：部分命中会还原出「版本不对的 jar/包」，脚本虽然会按 sha256
+把它丢掉重下，但那一次运行的意图就是「命中即可用」；与其半命中再重下，不如干脆不命中。
+`gradle` / `pub` / `go` 那几个缓存保留 `restore-keys`，因为它们的内容是内容寻址的依赖包，半命中仍然正确。
+
+**仍然没有缓存的两类**：`build/` 的编译产物（Ninja mtime 与 ephemeral 符号链接，见 §4）、
+`apt-get`（镜像已含，自己缓存不划算）。
+
+排查入口：任何 `*-INFRA` 注解 → 重跑 job（不是改代码）；连续 INFRA → 看这一节对应的那一行，
+把那一步的日志整段贴出来，再决定是换镜像地址还是改 pin。

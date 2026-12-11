@@ -8,6 +8,11 @@
 #
 # 0 新告警 = 当前告警全部在 apps/android/detekt-baseline.xml 里，且 baseline 只许删不许加。
 # ktlint 没有 baseline 机制：历史豁免逐条写在根 .editorconfig 的 ktlint_standard_* = disabled。
+#
+# 退出码三档（COL-261）：0 = 干净；1 = 检出告警/棘轮越界（代码问题）；2 = 工具没准备好（基础设施）。
+# 分成两档是因为 2026-12-11 撞过：Maven 429 让 `lint-kotlin` 红在下载步，日志里只有 `curl: (22)`，
+# 读的人先怀疑代码。下载走 tools/ci/fetch_pinned.sh（带退避，429/5xx 不会一次就判死），
+# 仍然取不到时打 `::error::LINT-INFRA` 并 exit 2 —— 这种红重跑就行，不是代码问题。
 set -euo pipefail
 
 DETEKT_VERSION=1.23.8
@@ -20,6 +25,14 @@ CACHE_DIR="${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}"
 DETEKT_JAR="$CACHE_DIR/detekt-cli-$DETEKT_VERSION-all.jar"
 KTLINT_JAR="$CACHE_DIR/ktlint-cli-$KTLINT_VERSION-all.jar"
 
+# CI 的 actions/cache 用这个 key：把两个 sha256 串进去，jar 一换 key 就换，缓存不会命中旧版本。
+# key 由脚本自己算，yml 里不重复写一份版本号与 sha —— 两处各写一份迟早不一致。
+if [ "${1:-}" = "--print-cache-key" ]; then
+    printf 'kotlin-lint-detekt-%s-ktlint-%s
+' "$DETEKT_SHA256" "$KTLINT_SHA256"
+    exit 0
+fi
+
 # java 在 Windows 上不认 MSYS 的 /c/... 路径。
 to_native_path() {
     if command -v cygpath >/dev/null 2>&1; then
@@ -29,16 +42,16 @@ to_native_path() {
     fi
 }
 
+# 缓存命中（CI 的 actions/cache 或本机上次的下载）走同一个入口：fetch_pinned.sh 命中时只做 sha256 校验，
+# 不联网，所以「命中」和「新下载」在日志里是两句不同的行，能直接看出行走的是哪条。
 fetch_jar() {
     local url="$1" jar="$2" want="$3" name="$4"
-    [ -f "$jar" ] || curl -fsSL --retry 3 -o "$jar" "$url"
-    local got
-    got="$(cd "$CACHE_DIR" && sha256sum "$name" | cut -d' ' -f1)"
-    if [ "$got" != "$want" ]; then
-        echo "sha256 mismatch for $name: want $want got $got" >&2
-        rm -f "$jar"
-        exit 1
+    if bash "$REPO_ROOT/tools/ci/fetch_pinned.sh" --url "$url" --sha256 "$want" --out "$jar" --name "$name"; then
+        return 0
     fi
+    echo "::error::LINT-INFRA $name 取不到或校验不过（$url）"
+    echo "lint 工具链没准备好：这是基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
+    exit 2
 }
 
 mkdir -p "$CACHE_DIR"
