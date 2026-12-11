@@ -187,6 +187,32 @@ def test_uncacheable_lanes_are_declared() -> None:
     check("cacheable-lanes-declare-inputs", not undeclared, f"undeclared={undeclared}")
 
 
+
+
+def test_consumed_artifact_change_invalidates_lane() -> None:
+    """`flutter-build` 消费 native-msvc 产出的宿主 exe：产物变了、源码没变，也必须失效。"""
+    spec = PLAN["lanes"]["flutter-build"]
+    commands = V._lane_commands("flutter-build", spec, STEPS, JOBS)
+    hashes = {"apps/desktop_ui/lib/main.dart": "c" * 64}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        # 产物不存在：不许缓存（干净树首次跑之前没有可复核的 PASS）。
+        check("consumes-missing-not-cached", not V.cache_allowed(spec, root), "artifacts absent -> cache=off")
+        d_missing = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+        artifact = root / spec["consumes"][0]
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        for rel in spec["consumes"]:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"host-exe-A")
+        check("consumes-present-cached", V.cache_allowed(spec, root), "artifacts present -> cache=on")
+        d_a = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+        artifact.write_bytes(b"host-exe-B")  # 只换编译器产出的字节，源码没动
+        d_b = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+        check("artifact-change-invalidates", d_a != d_b, f"{d_a[:8]} -> {d_b[:8]}")
+        check("missing-artifact-never-matches", d_missing != d_a, f"{d_missing[:8]} != {d_a[:8]}")
+
+
 def main() -> int:
     for test in (
         test_only_runs_every_step,
@@ -197,6 +223,7 @@ def main() -> int:
         test_plan_matches_declared_lanes,
         test_fixture_change_invalidates_lane,
         test_uncacheable_lanes_are_declared,
+        test_consumed_artifact_change_invalidates_lane,
     ):
         test()
     # 汇总块放在最后：CI 的 annotation 只贴日志尾部 15 行，失败行必须落在这里，

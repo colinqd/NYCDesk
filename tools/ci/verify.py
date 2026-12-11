@@ -202,18 +202,47 @@ def save_entry(cache: Path, lane: str, entry: dict) -> None:
             time.sleep(0.01 * (attempt + 1))
 
 
-def cache_allowed(spec: dict) -> bool:
+def _consumed_digest(root: Path, spec: dict) -> str:
+    """车道消费的**产物**（别的车道产出的文件）的 sha256。
+
+    为什么要有：`flutter-build` 把 `native-msvc` 产出的宿主 exe 拷进构建目录再打包。
+    产物由 MSVC/Windows SDK 决定，源码没动时摘要不会变 —— 于是「换了一个编译器产出的 exe」
+    会被旧 PASS 复用，等于用旧 exe 验新 shell。把产物内容算进摘要，只在产物真变时失效。
+    产物缺失时记 `missing:`，与任何历史摘要都不相等（干净树首次跑之前不可能命中）。
+    """
+    parts: list[str] = []
+    for rel in spec.get("consumes") or []:
+        path = root / rel
+        parts.append(f"{rel}:{_sha256_file(path) if path.is_file() else 'missing'}")
+    return "consumes[" + ",".join(parts) + "]"
+
+
+def cache_allowed(spec: dict, root: Path | None = None) -> bool:
     """这条车道的结果能不能进复用缓存。
 
     唯一禁止的理由是「输入集合声明不全」：步骤跑起来还会读夹具、baseline、工具链版本，
     声明不出来的车道（例如 `native-msvc` 依赖的 MSVC/SDK 版本）宁可每轮重跑，
     也不许拿一份「输入其实变了但摘要没变」的旧 PASS 给现在背书。
     """
-    return not spec.get("uncacheable")
+    if spec.get("uncacheable"):
+        return False
+    if root is not None and spec.get("consumes"):
+        # 产物不在就没有「它消费什么」可言：宁可这一轮不进缓存，也不给下一次留一条无法复核的 PASS。
+        return all((Path(root) / rel).is_file() for rel in spec["consumes"])
+    return True
 
 
 def _uncacheable_reason(spec: dict) -> str:
     return str(spec.get("uncacheable") or "").strip()
+
+
+def _cache_off_reason(spec: dict, root: Path) -> str:
+    """`cache=off` 的原因：声明不全，或它消费的产物这轮不在。"""
+    reason = _uncacheable_reason(spec)
+    if reason:
+        return reason
+    missing = [rel for rel in spec.get("consumes") or [] if not (Path(root) / rel).is_file()]
+    return f"消费的产物不在：{', '.join(missing)}" if missing else ""
 
 
 def lane_digest(
@@ -233,6 +262,7 @@ def lane_digest(
         if path.is_file():
             digest.update(f"{self_file}:{_sha256_file(path)}\n".encode())
     digest.update(f"toolchain={_toolchain_marker(spec.get('toolchain') or [])}\n".encode())
+    digest.update(f"{_consumed_digest(root, spec)}\n".encode())
     return digest.hexdigest()
 
 
@@ -447,7 +477,7 @@ def run(
         reusable = (
             mode == "affected"
             and reuse
-            and cache_allowed(spec)
+            and cache_allowed(spec, root)
             and entry is not None
             and entry.get("status") == "pass"
             and entry.get("digest") == digest
@@ -476,7 +506,7 @@ def run(
                 status = "FAIL"
                 break
         seconds = time.time() - started
-        if status == "PASS" and cache_allowed(spec):
+        if status == "PASS" and cache_allowed(spec, root):
             save_entry(
                 cache,
                 lane,
@@ -503,7 +533,7 @@ def run(
             }
         )
         if not as_json:
-            cache_note = "" if cache_allowed(spec) else f" cache=off（{_uncacheable_reason(spec)}）"
+            cache_note = "" if cache_allowed(spec, root) else f" cache=off（{_cache_off_reason(spec, root)}）"
             print(
                 f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} "
                 f"detail={details[-1] if details else ''}{cache_note}"
@@ -578,8 +608,8 @@ def cmd_status() -> int:
     print(f"CACHE {cache}")
     for lane, spec in plan["lanes"].items():
         entry = load_entry(cache, lane)
-        if not cache_allowed(spec):
-            print(f"  {lane:<16} 不进缓存（{_uncacheable_reason(spec)}）")
+        if not cache_allowed(spec, REPO_ROOT_DEFAULT):
+            print(f"  {lane:<16} 不进缓存（{_cache_off_reason(spec, REPO_ROOT_DEFAULT)}）")
         elif entry is None:
             print(f"  {lane:<16} (无记录)")
         else:
@@ -588,7 +618,7 @@ def cmd_status() -> int:
                 f"age={_age_text(entry.get('at', ''))} root={entry.get('root')}"
             )
     # CI job ↔ 本地车道的一致表：缺哪一条，本地就看不见那一类红。
-    uncacheable = [lane for lane, spec in plan["lanes"].items() if not cache_allowed(spec)]
+    uncacheable = [lane for lane, spec in plan["lanes"].items() if not cache_allowed(spec, REPO_ROOT_DEFAULT)]
     print(
         "CACHE 可复用车道 "
         f"{len(plan['lanes']) - len(uncacheable)}/{len(plan['lanes'])}"
