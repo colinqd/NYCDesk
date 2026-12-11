@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -353,9 +354,13 @@ inline WaitOutcome WaitForAudioWork(const HANDLE waits[2]) {
 // 采集环与渲染环的整圈骨架：等一次 → 收工就停；超时继续等；等待出错按"设备没了"。
 // on_ready 返回 false = 这一处理完就该退出（设备消失 / 收工信号）。
 // 返回值与 out_device_lost 一起区分三种结局，调用方不必各写一遍判据。
+// on_timeout（可选）：等待超时那一拍的回调，返回 false = 设备没了、线程该退出。
+// 为什么需要它：共享模式下渲染事件停了**不会**进 on_ready —— 如果只在那里判设备，设备被
+// 失效之后线程会一直空转（每 100 ms 一次 WAIT_TIMEOUT），会话层永远等不到 DeviceLost。
 template <typename OnReady>
 inline bool RunAudioLoop(std::atomic<bool>* running, const HANDLE waits[2], bool* out_device_lost,
-                         OnReady on_ready) {
+                         OnReady on_ready,
+                         const std::function<bool()>& on_timeout = std::function<bool()>()) {
   if (running == nullptr || waits == nullptr) {
     return false;
   }
@@ -365,6 +370,12 @@ inline bool RunAudioLoop(std::atomic<bool>* running, const HANDLE waits[2], bool
       return false;
     }
     if (step == WaitOutcome::Timeout) {
+      if (on_timeout && !on_timeout()) {
+        if (out_device_lost != nullptr) {
+          *out_device_lost = true;
+        }
+        return false;
+      }
       continue;
     }
     if (step != WaitOutcome::Ready) {

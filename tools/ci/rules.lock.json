@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "73d509323a9a753a",
-          "value": 23730,
-          "why": "COL-255 review 修复后按实测刷新 dup 基线（23386，headroom 344）；阈值一个都没动"
+          "digest": "a325529148f76ade",
+          "value": 23732,
+          "why": "COL-255 review 第二条（超时空转不上报设备丢失）修复后按实测刷新 dup 基线（23386，headroom 346）；阈值一个都没动"
         },
         "abs_headroom": {
-          "digest": "02e6295d8f522840",
-          "value": 344,
-          "why": "COL-255 review 修复后按实测刷新 dup 基线（23386，headroom 344）；阈值一个都没动"
+          "digest": "6aac0cf87a32e631",
+          "value": 346,
+          "why": "COL-255 review 第二条（超时空转不上报设备丢失）修复后按实测刷新 dup 基线（23386，headroom 346）；阈值一个都没动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1263092e720eac35",
-          "value": "a2b79f4688d226531c1fc36d3231fb31acc6d996af6cf6470a96e3bb2c9df65f",
-          "why": "COL-255 review 修复后按实测刷新 dup 基线（23386，headroom 344）；阈值一个都没动"
+          "digest": "d6621ff6727a3aaa",
+          "value": "b25d9d4ebd743527cd76967a373326778594f3adabef95e16008012de1cb986c",
+          "why": "COL-255 review 第二条（超时空转不上报设备丢失）修复后按实测刷新 dup 基线（23386，headroom 346）；阈值一个都没动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "95a82a72ab0985e9",
-          "value": 1582002,
-          "why": "COL-255 review 修复后按实测刷新 dup 基线（23386，headroom 344）；阈值一个都没动"
+          "digest": "68ef19de8012388b",
+          "value": 1582156,
+          "why": "COL-255 review 第二条（超时空转不上报设备丢失）修复后按实测刷新 dup 基线（23386，headroom 346）；阈值一个都没动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

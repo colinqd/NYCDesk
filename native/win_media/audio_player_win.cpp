@@ -480,9 +480,27 @@ void WasapiAacPlayer::RenderLoop() {
   if (audio_client_ != nullptr) {
     audio_client_->GetBufferSize(&buffer_frames);
   }
-  mf_detail::RunAudioLoop(&running_, waits, nullptr, [this, buffer_frames]() {
+  // 等待出错（WAIT_FAILED）与"超时且设备已失效"都要落成 DeviceLost：只靠 RenderOnce 判的话，
+  // 设备被失效之后渲染事件再也不会来，线程会在超时分支里永远空转，会话层一直显示正在播放。
+  bool wait_failed = false;
+  const auto idle_check = [this]() {
+    if (!running_.load() || audio_client_ == nullptr) {
+      return true;
+    }
+    UINT32 padding = 0;
+    if (FAILED(audio_client_->GetCurrentPadding(&padding))) {
+      std::printf("audio_playout device_lost while idle\n");
+      std::fflush(stdout);
+      return false;
+    }
+    return true;
+  };
+  mf_detail::RunAudioLoop(&running_, waits, &wait_failed, [this, buffer_frames]() {
     return RenderOnce(buffer_frames);
-  });
+  }, idle_check);
+  if (wait_failed) {
+    device_lost_.store(true);
+  }
   (void)::CoUninitialize();
 }
 
