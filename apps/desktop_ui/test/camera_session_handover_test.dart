@@ -39,6 +39,27 @@ class _HangingCameraGateway implements CameraGateway {
   Future<void> stop() async => stops++;
 }
 
+/// 起流立即成功、停流悬着的网关：模拟「用户点了关窗/关摄像头，camera_stop 还没回来」。
+class _HangStopCameraGateway implements CameraGateway {
+  _HangStopCameraGateway(this.stopPending);
+
+  final Completer<void> stopPending;
+  int starts = 0;
+  int stops = 0;
+
+  @override
+  bool get available => true;
+
+  @override
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async => starts++;
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    await stopPending.future;
+  }
+}
+
 /// 立即成功的网关：新会话开摄像头。
 class _InstantCameraGateway implements CameraGateway {
   int starts = 0;
@@ -110,5 +131,113 @@ void main() {
     );
     expectKey('cameraWindow');
     expect(second.stops, 0, reason: '旧会话回调更不该去停新会话的摄像头');
+  });
+
+  testWidgets('关窗的 stop 还在途时换了会话：迟到回流不得关新会话 lane', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 2000);
+    addTearDown(tester.view.reset);
+
+    final MediaLanes lanes = MediaLanes();
+    final Completer<void> stopPending = Completer<void>();
+    final _HangStopCameraGateway first = _HangStopCameraGateway(stopPending);
+
+    Future<void> pumpSession(CameraGateway camera) async {
+      await tester.pumpWidget(MaterialApp(
+        home: SessionShellPage(
+          session: sessionSummaryForTests(),
+          onDisconnect: () {},
+          media: lanes,
+          cameraGateway: camera,
+        ),
+      ));
+      await tester.pump();
+    }
+
+    // 1. 旧会话：摄像头开着，点关窗（camera_stop 悬着）。
+    await pumpSession(first);
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pump();
+    expect(lanes.statusOf(MediaLane.camera).isOn, isTrue);
+    await tester.tap(find.byKey(const Key('cameraWindowClose')));
+    await tester.pump();
+    expect(first.stops, 1);
+
+    // 2. 断开 + 重连，新会话开摄像头成功（旧的 stop 还没回来）。
+    lanes.resetAll();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pump();
+    final _InstantCameraGateway second = _InstantCameraGateway();
+    await pumpSession(second);
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pump();
+    expect(lanes.statusOf(MediaLane.camera).isOn, isTrue);
+
+    // 3. 旧会话的 stop 现在才回来。
+    stopPending.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      lanes.statusOf(MediaLane.camera).isOn,
+      isTrue,
+      reason: '关窗那条 await 之后的 lane 写入没有身份护栏（PR #5 review medium）',
+    );
+    expectKey('cameraWindow');
+    expect(second.stops, 0);
+  });
+
+  testWidgets('工具栏关摄像头的 stop 还在途时换了会话：迟到回流不得关新会话 lane',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 2000);
+    addTearDown(tester.view.reset);
+
+    final MediaLanes lanes = MediaLanes();
+    final Completer<void> stopPending = Completer<void>();
+    final _HangStopCameraGateway first = _HangStopCameraGateway(stopPending);
+
+    Future<void> pumpSession(CameraGateway camera) async {
+      await tester.pumpWidget(MaterialApp(
+        home: SessionShellPage(
+          session: sessionSummaryForTests(),
+          onDisconnect: () {},
+          media: lanes,
+          cameraGateway: camera,
+        ),
+      ));
+      await tester.pump();
+    }
+
+    await pumpSession(first);
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pump();
+    expect(lanes.statusOf(MediaLane.camera).isOn, isTrue);
+
+    // 关摄像头：lane 要等 stop 回来才归零，这一刻它是悬着的。
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pump();
+    expect(first.stops, 1);
+
+    lanes.resetAll();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pump();
+    final _InstantCameraGateway second = _InstantCameraGateway();
+    await pumpSession(second);
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pump();
+    expect(lanes.statusOf(MediaLane.camera).isOn, isTrue);
+
+    stopPending.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      lanes.statusOf(MediaLane.camera).isOn,
+      isTrue,
+      reason: '工具栏关摄像头那条 await 之后的 lane 写入没有身份护栏（PR #5 review medium）',
+    );
+    expectKey('cameraWindow');
+    expect(second.stops, 0);
   });
 }
