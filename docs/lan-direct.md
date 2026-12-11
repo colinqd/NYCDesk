@@ -83,10 +83,21 @@ UDP 打洞（`PunchExchange` / `StunProbe` / `PathRace`）是有候选时才尝�
 就中继，没有就普通 TCP 直连）。这一条是 COL-259 的根因修复 —— 以前它不在白名单，5 秒一到整次
 连接被抛掉，而旁边那条好好的 TCP 直连一次都没拨过。
 
+预算是**活性预算**（COL-259 第二轮）：5000ms 仍然是 5000ms，但按 `ActiveBudget` 的「前台毫秒」
+记账 —— `MainActivity` 在 `onStop` 里 `pause()`、`onStart` 里 `resume()`，App 在后台时时钟**冻结**。
+用户切到别的 App 那几秒不是「对端没回应」，不该把一次能成的握手判死；而真正的死连接仍然在 5 秒
+前台时间内到点。判据有两半（`LegDeadlineTest`）：前台 50ms + 后台 250ms 墙钟 + 前台 40ms、预算 100ms
+必须**成功**；前台 300ms 无进展、预算 100ms 必须**超时**。
+
+「超时」这条事实必须活过改拨：交接的 `Expired` 本来会被转成一句字符串，改拨的腿再失败时界面就只
+剩一个普通 socket 异常。现在最终失败由 `ChannelDeadlineFailure` 包一层（`Expired` 进 cause 链保留
+stage 与实际预算，原失败进 suppressed），身份类失败**不包**（换条路它一样失败，NYCD-34 的老病）。
+
 界面文案按**同一个事实**给：`ConnectProgress.channelDeadlineHint` 写「建立会话通道超时
 （打洞交接）：5000ms 内 192.168.x.x:7812 没有回应」，并在这次连接期间 App 退到过后台时点名
 「进程可能被系统挂起、握手停在原地」。**它不提 pin**：预算到点与本端有没有 pin 无关，把原因写成
-pin 会让人去改那个 64 位 hex。CLI 侧同一时刻的证据是 logcat 的
+pin 会让人去改那个 64 位 hex。选哪一句由 `ConnectProgress.channelDeadlineText`（纯函数）决定，
+不写在 Activity 里。CLI 侧同一时刻的证据是 logcat 的
 `channel_deadline budget_ms=5000 stage=punch_handoff backgrounded=true direct=true`。
 
 握手全程在保活前台服务（`SessionForegroundService`，类型 `connectedDevice`）下进行：

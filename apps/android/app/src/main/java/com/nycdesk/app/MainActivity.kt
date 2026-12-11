@@ -103,6 +103,7 @@ import com.nycdesk.app.net.host.HostTexts
 import com.nycdesk.app.net.host.HostUiController
 import com.nycdesk.app.net.ConnectProgress
 import com.nycdesk.app.net.ConnectStage
+import com.nycdesk.app.net.ActiveBudget
 import com.nycdesk.app.net.LegDeadline
 import com.nycdesk.app.net.NatMapping
 import com.nycdesk.app.net.P2pChannel
@@ -7000,16 +7001,14 @@ class MainActivity : Activity() {
                                 "backgrounded=$connectWentBackground direct=$pathIsDirect",
                         )
                     }
-                    val failureHint = if (deadline != null) {
-                        ConnectProgress.channelDeadlineHint(
-                            deadline,
-                            pathTarget,
-                            pathIsDirect,
-                            connectWentBackground,
-                        )
-                    } else {
-                        ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)
-                    }
+                    // 硬预算到点的结构化事实可能藏在 cause 链里（ChannelDeadlineFailure）：
+                    // 「这一句算哪一种失败」交给纯函数判断，这里不拼字。
+                    val failureHint = ConnectProgress.channelDeadlineText(
+                        e,
+                        pathTarget,
+                        pathIsDirect,
+                        connectWentBackground,
+                    ) ?: ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)
                     // 身份变了不是「连不上」，是「要不要继续」（方案 §P0：提示 + 一键继续，不阻断）。
                     // 这一支必须排在 TLS_PIN_MISMATCH 之前：两者都是 CertificateException，
                     // 混在一起处理就会把「换过证书」报成「你填错了 pin」。
@@ -7053,8 +7052,7 @@ class MainActivity : Activity() {
                             }
                             // 兜底句不贴 pin 诊断（COL-259）：认不出来的失败与 pin 无关。
                             // pin 那句只在真的 pin 校验失败的两支里出现（mismatch != null）。
-                            mismatch == null ->
-                                failureHint ?: "连接失败：$detail"
+                            mismatch == null -> failureHint ?: "连接失败：$detail"
                             phase == "会话通道" ->
                                 "连接失败：这台被控端的会话证书 pin 变了（换机器、换证书、重装都会换）。" +
                                     "点下面的「清除会话 pin」后重连 —— 会话身份会由被控端重新下发；" +
@@ -9336,6 +9334,8 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        // 握手预算按「前台时间」记账（COL-259）：回到前台继续走剩余额度。
+        ActiveBudget.resume()
         // 回到前台：会话还活着就重绘（Surface 可能已被系统回收），已经死了就补报断线原因 ——
         // 断线发生在后台时界面没人看，那条通知只能在这里补上。
         applyEffects(lifecycle.appForegrounded())
@@ -9352,6 +9352,8 @@ class MainActivity : Activity() {
         // 握手期间切走是 COL-259 的现场：这一位让失败文案能说「本端可能被挂起」，
         // 而不是把原因推给一台其实在等的被控端。
         if (busy) connectWentBackground = true
+        // 后台期间预算是停住的：用户切走的那几秒不该算成「对端没回应」（COL-259）。
+        ActiveBudget.pause()
         releaseMouseButtons("background")
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()

@@ -34,14 +34,32 @@ object LegDeadline {
         "会话通道超时：超过 ${budgetMs}ms 没有结果（stage=$stage reason=channel_deadline）",
     )
 
+    /** 预算是按「前台时间」算的：每推进这么久核一次账（不靠中断唤醒）。 */
+    private const val POLL_SLICE_MS = 50L
+
+    /** 生产调用方用这一条：[clock] 默认取 [ActiveBudget]（由界面的 onStop / onStart 驱动）。 */
+    fun <T> await(budgetMs: Long, stage: String, open: () -> T, close: (T) -> Unit): T =
+        await(budgetMs, stage, open, close, ActiveBudget)
+
     /**
      * 在 [budgetMs] 内等 [open] 的结果；超时就抛 [Expired]。
+     *
+     * 预算是**活性预算**（COL-259）：按 [clock] 的「前台毫秒」记账，App 在后台时时钟停住。
+     * 用户切走 6 秒再回来，不会把一次能成的握手判死；真正的死连接仍然在 5 秒前台时间内到点。
+     * 默认 [ActiveBudget] 由 `MainActivity` 的 onStop/onStart 驱动；墙钟只在没有界面的调用方
+     * （用例、纯网络层）里显式传入。
      *
      * 用独立的守护线程而不是中断：STUN 收包、TLS 读、信令读都在阻塞系统调用里，中断
      * 不会让它们提前返回（Android 上也拿不到可移植的行为）。守护线程 + 产物兜底关闭是
      * 唯一确定成立的做法。
      */
-    fun <T> await(budgetMs: Long, stage: String, open: () -> T, close: (T) -> Unit): T {
+    fun <T> await(
+        budgetMs: Long,
+        stage: String,
+        open: () -> T,
+        close: (T) -> Unit,
+        clock: ForegroundClock,
+    ): T {
         val settled = CountDownLatch(1)
         val outcome = AtomicReference<Result<T>?>(null)
         val abandoned = AtomicBoolean(false)
@@ -54,9 +72,13 @@ object LegDeadline {
             outcome.set(result)
             settled.countDown()
         }, "leg-deadline").apply { isDaemon = true }.start()
-        if (!settled.await(budgetMs, TimeUnit.MILLISECONDS)) {
-            abandoned.set(true)
-            throw Expired(budgetMs, stage)
+        val until = clock.nowMs() + budgetMs
+        // 分片等：每一片只核一次「前台时间用掉多少」，所以后台那一段天然不计入。
+        while (!settled.await(POLL_SLICE_MS, TimeUnit.MILLISECONDS)) {
+            if (clock.nowMs() >= until) {
+                abandoned.set(true)
+                throw Expired(budgetMs, stage)
+            }
         }
         return outcome.get()!!.getOrThrow()
     }
