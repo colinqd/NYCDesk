@@ -311,7 +311,7 @@ def _run_step(root: Path, step_id: str) -> tuple[int, str, float]:
 # （0 秒就死），要么被跳过时把理由写成「本机没有 detekt/ktlint jar」—— 而真正缺的是 Git Bash。
 NO_GIT_BASH_REASON = (
     "找不到可用的 Git Bash（已拒绝 System32 里的 WSL 启动器：它会把 C: 路径当不存在）。"
-    "装 Git for Windows，或把 <Git 安装目录>\bin 放进 PATH 后重试。"
+    "装 Git for Windows，或把 <Git 安装目录>/bin 放进 PATH 后重试。"
     "这是本机工具缺失，不是仓库问题。"
 )
 
@@ -334,11 +334,18 @@ def _resolve_argv(argv: list[str]) -> tuple[list[str], str]:
     command = list(argv)
     if command and command[0] in ("python", "python3"):
         command[0] = sys.executable
-    if command and (command[0] in ("bash", "sh") or command[0].startswith("./")):
+    if command and command[0] in ("bash", "sh"):
         bash = _require_bash()
         if bash is None:
             return [], NO_GIT_BASH_REASON
         return [bash, *command[1:]], ""
+    if command and command[0].startswith("./"):
+        # 相对脚本交给 bash 解释，但**脚本路径要留着**（只换解释器，不动 argv[0]）：
+        # 丢成 `[bash, *尾参]` 的话脚本根本没跑，而无参 bash 会安静地 exit 0（review 2026-12-11）。
+        bash = _require_bash()
+        if bash is None:
+            return [], NO_GIT_BASH_REASON
+        return [bash, *command], ""
     try:
         return ci_step._host_argv(command), ""
     except SystemExit:

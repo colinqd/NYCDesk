@@ -187,11 +187,27 @@ def test_present_git_bash_executes_and_is_not_blamed() -> None:
         code == 0 and "956f8c" in detail,
         f"exit={code} detail={detail[:90]}",
     )
+    # 与常量**逐字**比：用 `"Git Bash" in reason` 这类子串判断会被无关文案误伤
+    # （CI 的 checks job 没有 jar，跳过理由是另一句；2026-12-11 review 就在这里红过）。
     check(
         "present-git-bash-not-blamed",
-        all("Git Bash" not in reason for reason in reasons.values()),
+        all(reason != V.NO_GIT_BASH_REASON for reason in reasons.values()),
         f"reasons={[r[:60] for r in reasons.values()]}",
     )
+    check(
+        "no-git-bash-reason-is-printable",
+        "" not in V.NO_GIT_BASH_REASON and "/bin" in V.NO_GIT_BASH_REASON,
+        f"reason={V.NO_GIT_BASH_REASON[:60]!r}",
+    )
+
+
+def test_relative_script_keeps_its_path() -> None:
+    """`./x.sh` 必须带着脚本路径交给 bash：丢了就变成「什么都没跑却 exit 0」（review 2026-12-11）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "echo_marker.sh"
+        script.write_text("#!/usr/bin/env bash\nprintf 3a1b9c\n", encoding="utf-8")
+        code, detail, _elapsed = V._run_argv(Path(tmp), ["./" + script.name])
+    check("relative-script-runs", code == 0 and "3a1b9c" in detail, f"exit={code} detail={detail[:90]}")
 
 
 def test_plan_matches_declared_lanes() -> None:
@@ -310,6 +326,7 @@ def main() -> int:
         test_executor_comes_from_requested_root,
         test_missing_git_bash_skips_with_its_own_reason,
         test_present_git_bash_executes_and_is_not_blamed,
+        test_relative_script_keeps_its_path,
         test_plan_matches_declared_lanes,
         test_fixture_change_invalidates_lane,
         test_uncacheable_lanes_are_declared,
