@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../native/desktop_native.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
+import '../session/media_lanes.dart';
 import 'pairing_error_text.dart';
 import 'pairing_gateway.dart';
 
@@ -186,6 +187,13 @@ class PairingController extends ChangeNotifier {
   /// 会话页的实时状态；null 表示没有（预览/测试网关）。
   SessionLiveState? get live => _live;
 
+  /// 四路媒体/功能开关的唯一状态源（COL-254）。
+  ///
+  /// 为什么归控制器而不是会话页：会话断开必须让四路全部回 off，而"断开"这件事
+  /// 有两种来源——用户点断开（[disconnect]）和对端先断（实时状态里 sessionRunning
+  /// 变 false）。两个入口都在这里，页面只在它上面读写状态。
+  late final MediaLanes media = MediaLanes(onChanged: notifyListeners);
+
   /// 远端真实分辨率（收到首帧后才有）。
   int? get remoteWidth => _live?.remoteWidth;
   int? get remoteHeight => _live?.remoteHeight;
@@ -359,6 +367,13 @@ class PairingController extends ChangeNotifier {
     if (!_settled && _live != null && _live!.indicatesConnected) {
       _settleConnected(_session);
     }
+    // 对端先断（COL-254）：实时状态说会话线程已经不在跑了，四路开关必须跟着回 off。
+    // 留着 on 的话，用户在下一次会话里会看到一个"已经在看"的摄像头/远程桌面，
+    // 而那一路其实什么都没连。两条规则互不相干：一条是"事实说连上了"，一条是
+    // "事实说没了"，同一次回调里至多成立一条。
+    if (_live != null && _live!.sessionRunning == false) {
+      media.resetAll();
+    }
     notifyListeners();
   }
 
@@ -376,6 +391,7 @@ class PairingController extends ChangeNotifier {
     _failureReasons.clear();
     _settled = false;
     _unbindLive();
+    media.resetAll();
     unawaited(_activeGateway?.disconnect() ?? Future<void>.value());
     notifyListeners();
   }
@@ -392,6 +408,7 @@ class PairingController extends ChangeNotifier {
     _failureReasons.clear();
     _settled = false;
     _phase = PairingPhase.idle;
+    media.resetAll();
     unawaited(gateway.disconnect());
     notifyListeners();
   }
@@ -424,6 +441,9 @@ class PairingController extends ChangeNotifier {
     _failureReasons.clear();
     _retryAttempt = 0;
     _settled = false;
+    // 新的一次连接意图从"什么都没开"开始（COL-254）：上一轮失败后页面已经退回表单，
+    // 若 lane 还留着 on，下一次连上时摄像头/远程桌面会一进来就是开着的。
+    media.resetAll();
     // 信令那一路的地址/码由页面校验过（它们是"服务器"与"码@服务器"两种形状，
     // 与这里的 host/port 三件套不是同一组字段），所以只在直连路径上做表单校验。
     String code = '';
@@ -640,6 +660,8 @@ class PairingController extends ChangeNotifier {
     }
     _errorDetail = _failureReasons.length == 1 ? _failureReasons.first : _failureReasons.join('\n');
     _phase = PairingPhase.failed;
+    // 失败会把界面退回表单（会话页卸载），四路开关跟着归零（COL-254）。
+    media.resetAll();
   }
 
   /// 停掉退避等待：取消定时器并让等待方立刻返回。

@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
 import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
 import 'support/render_fonts.dart';
@@ -23,7 +24,7 @@ class _Camera implements CameraGateway {
   bool get available => true;
 
   @override
-  Future<void> start() async {}
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {}
 
   @override
   Future<void> stop() async {}
@@ -45,15 +46,14 @@ const SessionSummary kSession = SessionSummary(
 );
 
 void main() {
-  testWidgets('控制面板里出现「发送文件…」与摄像头开关', (WidgetTester tester) async {
+  testWidgets('控制面板里出现「发送文件…」；摄像头开关不在这里（COL-254 挪到会话工具栏）',
+      (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(1000, 760);
     addTearDown(tester.view.reset);
 
     final FileTransferController transfer =
         FileTransferController(gateway: FakeTransferGateway());
-    final CameraController camera = CameraController(gateway: _Camera())..bindPeer('DESKTOP-ABC');
-
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Stack(children: <Widget>[
@@ -64,7 +64,6 @@ void main() {
             diagnosticsVisible: false,
             onDiagnosticsChanged: (bool _) {},
             transfer: transfer,
-            camera: camera,
           ),
         ]),
       ),
@@ -72,8 +71,7 @@ void main() {
     await tester.pump();
 
     expectKey('sendFileButton');
-    expectKey('controlPanelCamera');
-    expect(find.text('打开对端摄像头'), findsOneWidget);
+    expectNoKey('controlPanelCamera');
   });
 
   testWidgets('把三块界面渲染成一张图（评审用，不是真机截图）',
@@ -159,7 +157,6 @@ void main() {
               diagnosticsVisible: true,
               onDiagnosticsChanged: (bool _) {},
               transfer: transfer,
-              camera: camera,
               onDisconnect: () {},
             ),
             Positioned(

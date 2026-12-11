@@ -10,12 +10,15 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../session/media_lanes.dart' show CameraStreamParams;
+
 /// 摄像头会话的状态。`denied` 与 `failed` 必须分开：前者是对面点了拒绝（不用重试），
 /// 后者是本机/链路出错（值得重试一次）。
 enum CameraState { off, starting, on, denied, failed }
 
 abstract class CameraGateway {
-  Future<void> start();
+  /// 起流。[params] 由会话页从会话上下文给出（默认 640×480 / 15 fps）。
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()});
 
   Future<void> stop();
 
@@ -43,7 +46,8 @@ class UnavailableCameraGateway implements CameraGateway {
   bool get available => false;
 
   @override
-  Future<void> start() async => throw UnsupportedError('摄像头后端未接入');
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async =>
+      throw UnsupportedError('摄像头后端未接入');
 
   @override
   Future<void> stop() async {}
@@ -59,6 +63,23 @@ class CameraController extends ChangeNotifier {
   String? _message;
   String? _peerName;
 
+  /// 每一次 start/stop 的代次：晚到的起流结果只认自己那一代。
+  ///
+  /// 真实时序：网关的 start 可能悬 12 秒（FfiCameraGateway 的起流超时），期间用户可能
+  /// 关窗、断开、甚至换了会话。旧 start 的结论回来时，不能把已经关掉/已销毁的状态改回去。
+  int _epoch = 0;
+  bool _disposed = false;
+
+  bool _isCurrent(int epoch) => !_disposed && epoch == _epoch;
+
+  /// 已销毁就不再通知：调试态下 `notifyListeners` 会直接断言，而迟到的摄像头回调
+  /// 恰好会走到这里（PR #5 review 的现场）。
+  void _notify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   CameraState get state => _state;
   String? get message => _message;
   String? get peerName => _peerName;
@@ -73,7 +94,7 @@ class CameraController extends ChangeNotifier {
       : '$_peerName 的摄像头';
 
   Future<void> toggle() async {
-    if (!gateway.available) {
+    if (_disposed || !gateway.available) {
       return;
     }
     if (_state == CameraState.off || _state == CameraState.denied || _state == CameraState.failed) {
@@ -83,27 +104,39 @@ class CameraController extends ChangeNotifier {
     }
   }
 
-  Future<void> start() async {
-    if (!gateway.available) {
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
+    if (_disposed || !gateway.available) {
       return;
     }
+    final int epoch = ++_epoch;
     _state = CameraState.starting;
     _message = null;
-    notifyListeners();
+    _notify();
     try {
-      await gateway.start();
+      await gateway.start(params: params);
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.on;
     } on CameraDeniedException catch (error) {
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.denied;
       _message = error.message;
     } on Object catch (error) {
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.failed;
       _message = '摄像头打不开：${error.toString()}';
     }
-    notifyListeners();
+    _notify();
   }
 
   Future<void> stop() async {
+    // 先换代：在途的 start 从此不是"当前"，它的结论回来时会被丢弃。
+    final int epoch = ++_epoch;
     if (_state == CameraState.off) {
       return;
     }
@@ -111,19 +144,32 @@ class CameraController extends ChangeNotifier {
       await gateway.stop();
     } on Object catch (error) {
       // 关不掉也要回到 off：界面停在"正在关"会让用户以为还在被看。
-      _message = '关闭摄像头时出错：${error.toString()}';
+      if (_isCurrent(epoch)) {
+        _message = '关闭摄像头时出错：${error.toString()}';
+      }
+    }
+    if (!_isCurrent(epoch)) {
+      return;
     }
     _state = CameraState.off;
-    notifyListeners();
+    _notify();
   }
 
   /// 会话建立时记下对端名字，小窗标题用它。
   void bindPeer(String? name) {
-    if (_peerName == name) {
+    if (_disposed || _peerName == name) {
       return;
     }
     _peerName = name;
-    notifyListeners();
+    _notify();
+  }
+
+  @override
+  void dispose() {
+    // 销毁即换代：任何还悬着的起流/停流结果都必须在 `_isCurrent` 上被挡掉。
+    _disposed = true;
+    _epoch++;
+    super.dispose();
   }
 }
 
@@ -145,10 +191,17 @@ class CameraWindow extends StatefulWidget {
     required this.controller,
     this.size = const Size(320, 200),
     this.initialOffset = const Offset(24, 120),
+    this.onClose,
   });
 
   final CameraController controller;
   final Size size;
+
+  /// 关窗动作。null = 直接停流（独立使用小窗时的默认）。
+  ///
+  /// 会话页传它，因为「关窗」不只停流：camera lane 必须一起回 off，
+  /// 否则工具栏上那盏灯还亮着，用户以为自己还在看对端。
+  final Future<void> Function()? onClose;
 
   /// 第一次出现的位置。默认让开会话页左上角的控制面板。
   final Offset initialOffset;
@@ -161,6 +214,11 @@ class _CameraWindowState extends State<CameraWindow> {
   late Offset _offset = widget.initialOffset;
 
   Future<void> _close() async {
+    final Future<void> Function()? onClose = widget.onClose;
+    if (onClose != null) {
+      await onClose();
+      return;
+    }
     await widget.controller.stop();
   }
 

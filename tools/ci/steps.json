@@ -158,7 +158,7 @@
       "id": "native-mingw",
       "title": "native-mingw",
       "runner": "windows",
-      "timeout_min": 18,
+      "timeout_min": 27,
       "steps": [
         "mingw.configure",
         "mingw.build",
@@ -169,7 +169,7 @@
       "id": "native-msvc",
       "title": "native-msvc",
       "runner": "windows",
-      "timeout_min": 22,
+      "timeout_min": 27,
       "steps": [
         "msvc.build",
         "msvc.ctest"
@@ -485,6 +485,10 @@
       "timeout_min": 4,
       "detail": {
         "kind": "exit"
+      },
+      "measured": {
+        "wall_sec": 3,
+        "provenance": "2026-12-11 本机实测（冷构建目录，热文件缓存）；CI runner 通常更慢，预算按 caps 算，不按这里算"
       }
     },
     {
@@ -504,6 +508,10 @@
       "timeout_min": 10,
       "detail": {
         "kind": "exit"
+      },
+      "measured": {
+        "wall_sec": 43,
+        "provenance": "2026-12-11 本机实测（冷构建目录，热文件缓存）；CI runner 通常更慢，预算按 caps 算，不按这里算"
       }
     },
     {
@@ -528,7 +536,13 @@
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "format": "{pct}% passed failed={failed}/{total}"
       },
-      "note": "until-pass:2 是止血（COL-257 根治）：真实时间/节奏断言在忙机器上会抖，重试一次；重试被 _ctest_retries 检出并打 WARNING，不许静默绿。"
+      "note": "until-pass:2 是止血（COL-257 根治）：真实时间/节奏断言在忙机器上会抖，重试一次；重试被 _ctest_retries 检出并打 WARNING，不许静默绿。",
+      "measured": {
+        "slowest_case_sec": 58,
+        "suite_sec": 182,
+        "provenance": "2026-12-11 本机 mingw.ctest 实测：89 例 182s（含一次重试；最慢 all_suites 58s）",
+        "wall_sec": 182
+      }
     },
     {
       "id": "msvc.build",
@@ -547,6 +561,10 @@
         "kind": "regex",
         "regex": "告警行数\\s*:\\s*(?P<warnings>\\d+)",
         "format": "warnings={warnings} (/W4 /WX)"
+      },
+      "measured": {
+        "wall_sec": 44,
+        "provenance": "2026-12-11 本机实测（冷构建目录，热文件缓存）；CI runner 通常更慢，预算按 caps 算，不按这里算"
       }
     },
     {
@@ -561,15 +579,24 @@
         "ctest",
         "--test-dir",
         "build/win_media",
-        "-V"
+        "-V",
+        "--repeat",
+        "until-pass:2"
       ],
-      "timeout_min": 8,
+      "timeout_min": 10,
       "detail": {
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "skip_regex": "\\(Skipped\\)",
         "reason_regex": "SKIP reason=(?P<reason>[^\r\n]+)",
         "format": "{pct}% passed failed={failed}/{total} skipped={skipped}{reason}"
+      },
+      "note": "until-pass:2 与 mingw.ctest 同规则：真实时间/资源敏感的用例在忙 runner 上会抖（COL-257 根治）；重试由 _ctest_retries 检出并打 WARNING，不许静默绿。",
+      "measured": {
+        "slowest_case_sec": 66,
+        "suite_sec": 195,
+        "provenance": "2026-12-11 本机 msvc.ctest 实测：33 例 195s（含 file_transfer_limited 首跑 66s + 重跑 34s）",
+        "wall_sec": 195
       }
     },
     {

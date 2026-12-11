@@ -15,6 +15,7 @@ import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
 
 class FakeCameraChannel implements CameraChannel {
   FakeCameraChannel({this.supported = true, this.available = true});
@@ -156,14 +157,26 @@ class FakeCameraGateway implements CameraGateway, CameraTextureSource {
   int starts = 0;
   int stops = 0;
 
+  /// 最近一次起流拿到的参数：断言"640×480/15fps 真的一路到了网关"。
+  CameraStreamParams? lastParams;
+
+  /// 非 null 时 start 会一直等到它完成：模拟"请求已发出、对端还没回话"。
+  /// 会话换代/关窗的用例靠它把旧的起流结果压到**之后**再交付。
+  Completer<void>? gate;
+
   final ValueNotifier<int?> texture = ValueNotifier<int?>(null);
 
   @override
   ValueListenable<int?> get textureId => texture;
 
   @override
-  Future<void> start() async {
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
     starts++;
+    lastParams = params;
+    final Completer<void>? pending = gate;
+    if (pending != null) {
+      await pending.future;
+    }
     if (deny) {
       throw const CameraDeniedException();
     }

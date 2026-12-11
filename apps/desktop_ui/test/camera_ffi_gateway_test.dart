@@ -84,6 +84,26 @@ void main() {
     tight.dispose();
   });
 
+  test('stop 结算悬着的 start：调用方不用等到 12 秒超时', () async {
+    final Future<void> started = gateway.start();
+    // 先挂断言再停：取消是同步结算的，晚一步挂就会把它当成未处理异常。
+    final Future<void> expectation = expectLater(started, throwsA(isA<CameraStartCancelledException>()));
+    await gateway.stop();
+    await expectation;
+  });
+
+  test('dispose 结算悬着的 start', () async {
+    final FfiCameraGateway local = FfiCameraGateway(
+      channel: channel,
+      registrar: registrar,
+      startTimeout: const Duration(seconds: 30),
+    );
+    final Future<void> started = local.start();
+    final Future<void> expectation = expectLater(started, throwsA(isA<CameraStartCancelledException>()));
+    local.dispose();
+    await expectation;
+  });
+
   test('stop 发出 camera_stop 并注销/释放纹理', () async {
     final Future<void> started = gateway.start();
     channel.emitState(nycdeskCameraStateStreaming);

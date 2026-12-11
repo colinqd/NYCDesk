@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bf157bfa1da1aa4e",
-          "value": 23256,
-          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
+          "digest": "c309a7d35f7a398a",
+          "value": 23338,
+          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
         },
         "abs_headroom": {
-          "digest": "a4e00d7e6aa82111",
-          "value": 198,
-          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
+          "digest": "5966abd0cbfc86f9",
+          "value": 218,
+          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a49b1e7b32d931db",
-          "value": 23058,
-          "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
+          "digest": "a987ca4743e828b1",
+          "value": 23120,
+          "why": "COL-261：lint 下载统一到 fetch_pinned.sh 后 token 从 23120 降到实测值，刷新 dup 棘轮基线（digest 随代码变）"
         },
         "files": {
-          "digest": "8352dd9eb8b64669",
-          "value": 1096,
-          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
+          "digest": "36ab771eba23f49d",
+          "value": 1101,
+          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3b1285fdcb6bfb8a",
-          "value": "13a1b3d9ae506de7f5b291b43a02a91b3e401583f725f1d4f3625d9c2dadffb0",
-          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
+          "digest": "b1e2ffa3acd8ac9c",
+          "value": "4ef6aa2a8c9a24d704259ea037053afe7a11b73900f5ffb4fe89b146359b2b80",
+          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "da54a976c3d9a82a",
-          "value": 1550380,
-          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
+          "digest": "c7c337280810ecac",
+          "value": 1555881,
+          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -34,8 +34,22 @@ packages=(
   "binutils:${BINUTILS}:5a7d1127df76c2a06e37659cee57b18a3e4a59b2714e71469aa90049831a667d:6625711"
 )
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# CI 的 actions/cache 用这个 key：家族版本一变 key 就换，缓存里不会留着别的版本的包。
+if [ "${1:-}" = "--print-cache-key" ]; then
+  printf 'mingw-gcc-%s-binutils-%s
+' "$FAMILY" "$BINUTILS"
+  exit 0
+fi
+
+# 包留在稳定目录而不是 mktemp：CI 用 actions/cache 缓存这一份（六包合计 55MB），
+# 命中就不再打 repo.msys2.org —— 2026-12-11 的教训是这种下载一被 429/5xx 撞上，
+# job 就死在「装工具链」，日志里却看不到任何编译错误。
+CACHE_DIR="${NYCDESK_MINGW_CACHE:-$HOME/.cache/nycdesk-mingw}"
+# CI 传进来的是 Windows 路径（${{ github.workspace }}/build/ci/mingw-cache），msys2 里得换成 POSIX。
+if command -v cygpath >/dev/null 2>&1; then
+  CACHE_DIR="$(cygpath -u "$CACHE_DIR")"
+fi
+mkdir -p "$CACHE_DIR"
 
 files=()
 for spec in "${packages[@]}"; do
@@ -45,19 +59,14 @@ for spec in "${packages[@]}"; do
   size="$(cut -d: -f4 <<<"$spec")"
   file="mingw-w64-ucrt-x86_64-${name}-${version}-any.pkg.tar.zst"
   echo "== 取 ${file}"
-  curl -fsSL --retry 3 --retry-delay 2 -o "$work/$file" "${BASE_URL}/${file}"
-  actual_size="$(wc -c <"$work/$file" | tr -d ' ')"
-  if [ "$actual_size" != "$size" ]; then
-    echo "ERROR: ${file} 大小不符：期望 ${size}，实际 ${actual_size}（下载被截断？）" >&2
-    exit 1
+  # 下载 + 退避 + sha256/字节数校验都在 fetch_pinned.sh；包被换过、被截断、地址过期，
+  # 三种都在那一步就停住，不会有半个包装进去。
+  if ! bash "$(dirname "${BASH_SOURCE[0]}")/fetch_pinned.sh" --url "${BASE_URL}/${file}"       --sha256 "$expect" --size "$size" --out "$CACHE_DIR/$file" --name "$file"; then
+    echo "::error::TOOLCHAIN-INFRA ${file} 取不到或校验不过（${BASE_URL}/${file}）"
+    echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
+    exit 2
   fi
-  actual="$(sha256sum "$work/$file" | cut -d' ' -f1)"
-  if [ "$actual" != "$expect" ]; then
-    echo "ERROR: ${file} sha256 不符：期望 ${expect}，实际 ${actual}" >&2
-    echo "       包被换过 / 下载被篡改 / 上面的 SHA256 过期，三种都不许继续装。" >&2
-    exit 1
-  fi
-  files+=("$work/$file")
+  files+=("$CACHE_DIR/$file")
 done
 
 # 一次事务装完整族。`--overwrite '*'` 是必要的：镜像里的同名文件由 16.2.0-7 自己的包占有，
