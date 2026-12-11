@@ -75,13 +75,21 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 **不可 pin 的部分**：MSVC 与 Windows SDK 随镜像滚动；它们每次运行都把实际版本打进日志
 （`build_win_media.sh` 打 MSVC/SDK 路径），升级镜像时按日志追溯。
 
-**gcc 例外（COL-252，2026-12-11 已钉死）**：`native-mingw` 的 gcc 原来由 `msys2/setup-msys2` 从滚动仓库装，
-版本随 runner 变；同一天里三次「同一棵树换个 SHA 就红」，而本地同一版本跑 88/88 全绿 —— 差异只可能来自编译器。
-现在 `tools/ci/pin_mingw_gcc.sh` 按**版本号**取 `repo.msys2.org` 上的包（`mingw-w64-ucrt-x86_64-gcc-15.2.0-14` +
-同版本 `gcc-libs`），逐包校验 **sha256 与字节数**后 `pacman -U` 安装；随后
-`ci_step.py --check-versions python,mingw-gcc` 断言 `gcc --version` 必须是 **15.2.0**。
-版本一变就红在「工具链 pin」这一条，而不是红在某个随机用例上。升级流程写在脚本头部：
-改 `VERSION` 与两个 sha256、同步 `steps.json` 的 `toolchains.mingw-gcc.expect`、跑一遍 mingw 车道再提交。
+**GCC 家族例外（COL-252，2026-12-11 已钉死）**：`native-mingw` 的编译器原来由 `msys2/setup-msys2`
+从滚动仓库装，版本随 runner 变。2026-12-11 一天里四次红，读 CI job 日志找到真因：镜像的 UCRT64
+家族已是 `16.2.0-7`，而早期脚本只换了 `gcc`、没换同族的 `libgcc` / `libstdc++` / `cc-libs`，
+pacman 直接拒绝事务（`in conflict … breaks dependency`），job 在装工具链阶段就死了，
+`mingw.configure/build/ctest` 一步都没跑。
+
+现在 `tools/ci/pin_mingw_gcc.sh` 钉**整族同一个版本**（`16.2.0-7`，`binutils 2.47-5`）：
+按带版本号的文件名从 `repo.msys2.org` 取六个包，逐包校验 **sha256 + 字节数**，一次
+`pacman -U --overwrite '*'` 事务装完，装完再用 `pacman -Qi` 逐包打印并断言家族一致（不一致红在这一步，
+带出版本表），结果写进 `build/ci/mingw-toolchain.txt`。
+
+断言：`ci_step.py --check-versions python,mingw-gcc,mingw-libstdcxx` —— gcc 走 `gcc --version`，
+libstdc++ 走 `tools/ci/mingw_toolchain_version.py` 读上面那份表。表不在（pin 步骤没跑/失败）输出
+`MISSING`，同样是红，不会静默通过。升级流程写在脚本头部：改 `FAMILY` / `BINUTILS` 与六个哈希、
+同步 `steps.json` 的两个 expect、跑一遍 mingw 车道再提交。
 `toolchains.gcc`（无断言、只记录）留给 `linux-media` 那条路径继续打印版本。
 
 **runner 的 Visual Studio 大版本也是不受控输入**，与 Python 补丁号、ninja 版本串同一类：我们**依赖**的其实
