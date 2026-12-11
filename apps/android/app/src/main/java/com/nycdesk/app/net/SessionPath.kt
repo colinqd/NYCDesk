@@ -203,6 +203,28 @@ object SessionPath {
         else -> SECURITY_MARKERS.any { marker -> e.message?.contains(marker) == true }
     }
 
+    /**
+     * 这次失败是不是「等不到回应」这一类（与「被明确拒绝」相对）。
+     *
+     * 为什么单列一条：本端预算到点（[LegDeadline.Expired]）是**本端**没等到，它只在与
+     * 「另一条腿也是等不到」时才配得上超时口径。`ConnectException`（refused）、
+     * `NoRouteToHostException`、`UnknownHostException`、`SocketException`（reset/closed）
+     * 都是对方或路由给了明确答复 —— 把它们说成超时会让用户去干等，而真正该做的是查端口/进程。
+     * 白名单，不是黑名单：新异常默认不算超时。
+     */
+    fun isTimeoutFailure(e: Throwable): Boolean {
+        var node: Throwable? = e
+        while (node != null) {
+            when (node) {
+                is SocketTimeoutException, is SSLHandshakeException, is LegDeadline.Expired -> return true
+                is ConnectException, is NoRouteToHostException, is UnknownHostException,
+                is SocketException -> return false
+            }
+            node = node.cause
+        }
+        return false
+    }
+
     private fun isTransportFailure(e: Throwable): Boolean = when (e) {
         // `SSLHandshakeException` 的 cause 链里没有身份类错误 = 这条路没握上（中间设备、
         // 对端根本不是被控端）。换中继是合理的下一跳。

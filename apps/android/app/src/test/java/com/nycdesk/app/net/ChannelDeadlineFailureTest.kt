@@ -28,6 +28,14 @@ class ChannelDeadlineFailureTest {
     private val expired = LegDeadline.Expired(5_000, LegDeadline.STAGE_PUNCH_HANDOFF)
     private val addr = "192.168.110.228:7812"
 
+    private fun context(detail: String) = ConnectProgress.FailureContext(
+        stage = ConnectStage.CHANNEL,
+        detail = detail,
+        target = addr,
+        direct = true,
+        wasBackgrounded = false,
+    )
+
     @Test
     fun `交接超时之后直连也失败：最终错误仍说出打洞交接超时`() {
         val finalFailure = SocketTimeoutException("connect timed out")
@@ -47,6 +55,44 @@ class ChannelDeadlineFailureTest {
         assertTrue("切过后台时要点名可能被挂起：$line", line.contains("挂起"))
         assertFalse("与 pin 无关：$line", line.contains("pin"))
         assertFalse("不许退到兜底句：$line", line == "连接失败：${thrown.message}")
+    }
+
+    // ------------------------------------------------------------------
+    // 打洞那条腿的超时，不许盖住「后来被明确拒绝」这件事（PR #5 review）
+    //
+    // 现场链条：打洞 8 秒预算用尽 → 改拨普通直连 → 被控端**明确拒绝**（ConnectException）。
+    // 拒绝是主因、也是用户唯一能照着做的那条（查端口/进程）；把整句改写成「打洞超时」会让人去前台干等。
+    //
+    // 怎么让它红过：把 deadlineOrFinal 改回「连接类一律包」，第一条用例立刻红。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `打洞超时之后直连被拒：界面报拒绝，超时只作补充`() {
+        val punchExpired = LegDeadline.Expired(8_000, LegDeadline.STAGE_PUNCH)
+        val refused = ConnectException("Connection refused")
+
+        val thrown = SessionChannel.deadlineOrFinal(refused, punchExpired)
+
+        assertSame("明确拒绝必须原样上抛：主因是拒绝，不是超时", refused, thrown)
+        val line = ConnectProgress.failureText(thrown, context(detail = "Connection refused"))
+        assertTrue("必须是拒绝类文案：$line", line.contains("没有在监听"))
+        assertFalse("主因不是超时，句子不许出现打洞那条腿的 8000ms：$line", line.contains("8000ms"))
+        assertTrue("但「打洞曾超时」要作为补充事实留下：$line", line.contains("打洞"))
+        assertFalse("与 pin 无关：$line", line.contains("pin"))
+    }
+
+    @Test
+    fun `打洞超时之后直连也超时：界面报打洞超时`() {
+        val punchExpired = LegDeadline.Expired(8_000, LegDeadline.STAGE_PUNCH)
+        val timedOut = SocketTimeoutException("connect timed out")
+
+        val thrown = SessionChannel.deadlineOrFinal(timedOut, punchExpired)
+
+        assertTrue("同一条腿上的超时必须被结构化保留：${thrown.javaClass.simpleName}", thrown is ChannelDeadlineFailure)
+        val line = ConnectProgress.failureText(thrown, context(detail = "connect timed out"))
+        assertTrue("必须是超时那一支：$line", line.contains("建立会话通道超时"))
+        assertTrue("要说清哪条腿、多少毫秒：$line", line.contains("打洞") && line.contains("8000ms"))
+        assertFalse("与 pin 无关：$line", line.contains("pin"))
     }
 
     @Test

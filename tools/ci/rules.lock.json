@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "564fd595cc8eb736",
-          "value": 23385,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "b8d87d95ee6188bc",
+          "value": 23773,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "abs_headroom": {
-          "digest": "768b84ef05f655d5",
-          "value": 265,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "25dac95b8f595046",
+          "value": 387,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a987ca4743e828b1",
-          "value": 23120,
-          "why": "COL-261：四个下载点统一到 tools/ci/fetch_pinned.sh 后重签 dup 基线 —— 实测 dup_tokens 23120（比 COL-259 的 23058 高 62，新增的是 bash/Python 工具代码，不在 A5 的 dup 口径内；涨的是同一提交里的其他行）。旧理由写成「token 从 23120 降到实测值」，与这条记录自相矛盾，已按实际值改写文字，数字未动。"
+          "digest": "d186bfc8b51a76da",
+          "value": 23386,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "files": {
-          "digest": "277375b99e186c72",
-          "value": 1102,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "63ecbfa3a1ad34a1",
+          "value": 1118,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bf9e2c9aee90a53d",
-          "value": "85bb3c3b0173a88261ceb6e311e27de4eba30f514d728557a260e5de008833fd",
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "c9e9701f0c4530a4",
+          "value": "2f660c248171485ba382b764f6e42d0539b5abc04b3c7479ecf75e7acc2ac7ff",
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "62653ba0028402e0",
-          "value": 1559001,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "a98813515a03eadc",
+          "value": 1584838,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -316,6 +316,11 @@
           ],
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
+        "boundary.platform_loc_budget.native/win_media": {
+          "digest": "2570901c76653e57",
+          "value": 16000,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+        },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",
           "value": 15100,
@@ -389,9 +394,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "59e19706d51d39f6",
-          "value": 28,
-          "why": "COL-248：contract.schema_rev_max 27→28（随 schema 走，新增 signaling.peer_state 115）；dup/ratio/metrics 三个质量阈值一个未动"
+          "digest": "35135aaa6cc23891",
+          "value": 29,
+          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

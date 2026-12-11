@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 20
+#define NYCDESK_FFI_VERSION_MINOR 22
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -47,8 +47,12 @@ extern "C" {
    的调用方行为逐字节不变。
    v1.21：主控端经信令服务器连接（NYCD-178）。CLI 早就能 `--via-signaling`，桌面壳没有
    出口，于是界面上写着「本端暂不支持信令」。新增 nycdesk_connect_via_signaling 与
-   nycdesk_signaling_info 两个导出；老导出一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010015
+   nycdesk_signaling_info 两个导出；老导出一个都没动。
+   v1.22：声音与静音（schema_rev 29，COL-255）。声音 = 被控端麦克风下行 → 本机播放；
+   静音 = **被控端本机扬声器**的开关（远端静音，不是关掉本端播放）。新增 §3.x 的
+   nycdesk_audio_* / nycdesk_host_audio_* 一组导出、两个事件（AUDIO_STATE /
+   HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010016
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -685,6 +689,85 @@ NYCDESK_FFI_API const char* nycdesk_transfer_name(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_peer(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_path(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_detail(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 声音与静音（v1.22，schema_rev 29 / COL-255）                          */
+/* ------------------------------------------------------------------------- */
+/* 两件事必须分开，这是本节的唯一要点：
+   * **声音**：被控端麦克风收音 → 本端 AAC-LC 解码 → 本机扬声器播放（session.audio_*）；
+   * **静音**：被控端**本机扬声器**的开关（session.host_audio*）—— 远端静音。
+   用户说"静音"时指的是后者：关掉本端播放不会让对面房间安静下来。 */
+
+/* 声音这一路的状态变化（payload = 8 字节小端：int32 state、int32 error_code）。
+   只在状态或错误码真的变了时发一次。 */
+#define NYCDESK_EVENT_AUDIO_STATE 13
+/* 被控端外放的真实静音状态（payload = 8 字节小端：int32 ok、int32 muted）。
+   ★ 按钮只跟这条走：主控端不做乐观置位，否则一次失败之后按钮与被控端长期相反。 */
+#define NYCDESK_EVENT_HOST_AUDIO_STATE 14
+
+#define NYCDESK_AUDIO_STATE_OFF 0       /* 没在听（被控端已确认停止 / 还没请求） */
+#define NYCDESK_AUDIO_STATE_STARTING 1  /* 请求已发出，等对端回状态 */
+#define NYCDESK_AUDIO_STATE_STREAMING 2 /* 正在播放 */
+#define NYCDESK_AUDIO_STATE_DENIED 3    /* 对端未允许麦克风（--allow-audio）；重试不会变对 */
+#define NYCDESK_AUDIO_STATE_ERROR 4     /* 无设备 / 被占用 / 本机播放设备打不开 */
+
+#define NYCDESK_AUDIO_ERR_NONE 0
+#define NYCDESK_AUDIO_ERR_NO_DEVICE 1  /* AUDIO_NO_DEVICE：换设备 / 插耳机 */
+#define NYCDESK_AUDIO_ERR_BUSY 2       /* AUDIO_BUSY：关掉占用设备的程序再试 */
+#define NYCDESK_AUDIO_ERR_DENIED 3     /* AUDIO_DENIED：对方没授权，重试无用 */
+#define NYCDESK_AUDIO_ERR_FAILED 4     /* INTERNAL：看 message */
+#define NYCDESK_AUDIO_ERR_UNSUPPORTED 5 /* CAPABILITY_UNSUPPORTED：本端没有播放实现 */
+
+#define NYCDESK_HOST_AUDIO_ERR_NONE 0
+#define NYCDESK_HOST_AUDIO_ERR_UNSUPPORTED 1 /* HOST_AUDIO_UNSUPPORTED：被控端本版没有实现 */
+#define NYCDESK_HOST_AUDIO_ERR_FAILED 2      /* HOST_AUDIO_FAILED：设备被切走/被卸载，可重试 */
+
+/* 声音状态快照。调用方先置 struct_size = sizeof(NycdeskAudioStatus)；
+   只写 struct_size 覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。 */
+typedef struct NycdeskAudioStatus {
+  uint32_t struct_size;
+  int32_t state;      /* NYCDESK_AUDIO_STATE_* */
+  int32_t error_code; /* NYCDESK_AUDIO_ERR_* */
+} NycdeskAudioStatus;
+
+/* 静音状态快照。have_state=0 表示**还没收到过**被控端的真实状态 ——
+   界面此时必须显示"未知"而不是默认的"未静音"（后者是猜的）。 */
+typedef struct NycdeskHostAudioStatus {
+  uint32_t struct_size;
+  int32_t have_state; /* 1 = 收到过 host_audio_state */
+  int32_t ok;         /* 最近一次动作是否执行成功 */
+  int32_t muted;      /* 被控端默认输出设备此刻是否静音（真实值） */
+  int32_t error_code; /* NYCDESK_HOST_AUDIO_ERR_* */
+} NycdeskHostAudioStatus;
+
+/* 声音通道是否可用：常驻会话在跑 + 本构建有播放后端。
+   0 = 界面不显示声音开关（宁可没有入口，也不要一个按下去永远静默的按钮）。 */
+NYCDESK_FFI_API int32_t nycdesk_audio_available(NycdeskInstance* instance);
+/* 请求开声音（只入队）。audio_id 为空 = 让被控端用系统默认麦克风；kbps 为 0 = 协议默认。
+   结果（含 denied / no_device）经 AUDIO_STATE 事件回来。 */
+NYCDESK_FFI_API int32_t nycdesk_audio_start(NycdeskInstance* instance, const char* audio_id,
+                                            int32_t kbps);
+/* 请求关声音（只入队）。关声音不等于静音：它只是不再听被控端的麦克风，
+   对面房间照样听得见自己的声音。 */
+NYCDESK_FFI_API int32_t nycdesk_audio_stop(NycdeskInstance* instance);
+/* 声音状态快照。没有音频会话时返回全零（state=OFF），不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_audio_status(NycdeskInstance* instance,
+                                             NycdeskAudioStatus* out);
+/* 最近一次声音状态里的说明文字（denied / 设备打不开的原因）。空串 = 没有说明。
+   线程私有副本，下次同线程调用或 destroy 后失效；UTF-8、只读、不得 free。 */
+NYCDESK_FFI_API const char* nycdesk_audio_message(NycdeskInstance* instance);
+
+/* 静音通道是否可用（常驻会话在跑）。0 = 界面不显示静音开关。
+   ★ 与 nycdesk_audio_available 是**两个**判据：本端没有播放设备照样可以请对端静音。 */
+NYCDESK_FFI_API int32_t nycdesk_host_audio_available(NycdeskInstance* instance);
+/* 请求把被控端本机扬声器静音/取消静音（只入队）。界面**不得**在这里改按钮状态：
+   真实状态经 HOST_AUDIO_STATE 事件回来。 */
+NYCDESK_FFI_API int32_t nycdesk_host_audio_set_mute(NycdeskInstance* instance, int32_t muted);
+/* 被控端外放状态快照（含"还没收到过"的 have_state）。 */
+NYCDESK_FFI_API int32_t nycdesk_host_audio_status(NycdeskInstance* instance,
+                                                  NycdeskHostAudioStatus* out);
+/* 最近一次失败原因（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED 的说明）。 */
+NYCDESK_FFI_API const char* nycdesk_host_audio_message(NycdeskInstance* instance);
 
 #ifdef __cplusplus
 } /* extern "C" */

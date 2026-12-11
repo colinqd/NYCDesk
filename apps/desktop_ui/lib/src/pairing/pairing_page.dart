@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../native/cursor_clip.dart';
+import '../../native/desktop_native.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
@@ -69,6 +70,8 @@ class PairingPage extends StatefulWidget {
     this.endpointRevision = 0,
     this.fileTransfer,
     this.camera,
+    this.audioChannel,
+    this.hostAudioChannel,
     this.logBuffer,
     this.onOpenLogs,
   });
@@ -81,6 +84,10 @@ class PairingPage extends StatefulWidget {
   /// 摄像头网关；null = 本机没有 v1.20 的摄像头导出（或测试没注入）。
   /// 会话页据此不显示入口，而不是显示一个必然失败的按钮。
   final CameraGateway? camera;
+
+  /// 声音与被控端外放静音通道（v1.22）；null = 本版本没有这条能力。
+  final AudioChannel? audioChannel;
+  final HostAudioChannel? hostAudioChannel;
 
   /// 外部（应用壳）持有的控制器：壳要读它的状态来画顶部状态条。
   /// null = 本页自己建一个（旧调用点/测试保持原行为）。
@@ -729,6 +736,8 @@ class _PairingPageState extends State<PairingPage> {
             transferGateway: widget.fileTransfer,
             cameraGateway: widget.camera,
             media: _controller.media,
+            audioChannel: widget.audioChannel,
+            hostAudioChannel: widget.hostAudioChannel,
             live: _controller.live,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,

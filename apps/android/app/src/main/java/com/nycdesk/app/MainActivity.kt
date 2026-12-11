@@ -405,6 +405,11 @@ class MainActivity : Activity() {
     /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
     private val mediaSwitches = MediaSwitches()
 
+    // 被控端外放静音（schema_rev 29）：null = 还没收到过真实状态（界面必须显示"未知"）。
+    private var hostAudioMuted: Boolean? = null
+    private var hostAudioUnsupported: Boolean = false
+    private var hostAudioLastMessage: String = ""
+
     /**
      * 远端音频的播放器（schema_rev 24）：自己的线程、自己的抖动缓冲。
      *
@@ -3002,6 +3007,18 @@ class MainActivity : Activity() {
      *     不猜一份 —— 猜错只会让对端静默不出声，那是最难查的一种失败；
      *  3. 停止/被拒/出错一律停播：声音不许在状态已经变了之后还在响。
      */
+    /**
+     * 被控端外放的**真实**静音状态（schema_rev 29，COL-255）。
+     *
+     * 只记账，不做乐观置位：`muted == null` 表示还没收到过，界面必须显示"未知"；
+     * `unsupported` 表示被控端这一版没有实现（Linux 被控端），重试无用。
+     */
+    private fun onHostAudioState(state: RemoteControlInbound.HostAudioState) {
+        hostAudioMuted = state.muted
+        hostAudioUnsupported = state.unsupported
+        hostAudioLastMessage = state.message
+    }
+
     private fun onAudioState(state: RemoteControlInbound.AudioState) {
         val changed = mediaSwitches.onState(
             MediaKind.AUDIO,
@@ -6993,6 +7010,7 @@ class MainActivity : Activity() {
                     // 硬预算到点有它自己的事实：它发生在「这次连接期间 App 退到过后台」之后吗？
                     // 这一位决定文案说「本端可能被挂起」还是「对端没回应」——两者下一步完全不同。
                     val deadline = e.findCause<LegDeadline.Expired>()
+                        ?: e.suppressed.filterIsInstance<LegDeadline.Expired>().firstOrNull()
                     if (deadline != null) {
                         // 界面之外留一行证据：切走/锁屏时用户看不到任何字，事后只能靠 logcat。
                         Log.w(
@@ -7001,14 +7019,17 @@ class MainActivity : Activity() {
                                 "backgrounded=$connectWentBackground direct=$pathIsDirect",
                         )
                     }
-                    // 硬预算到点的结构化事实可能藏在 cause 链里（ChannelDeadlineFailure）：
-                    // 「这一句算哪一种失败」交给纯函数判断，这里不拼字。
-                    val failureHint = ConnectProgress.channelDeadlineText(
+                    // 「这一句算哪一种失败」交给纯函数判断（超时 / 阶段化诊断 / 补充事实），这里不拼字。
+                    val failureHint = ConnectProgress.failureText(
                         e,
-                        pathTarget,
-                        pathIsDirect,
-                        connectWentBackground,
-                    ) ?: ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)
+                        ConnectProgress.FailureContext(
+                            stage = connectStage,
+                            detail = detail,
+                            target = pathTarget,
+                            direct = pathIsDirect,
+                            wasBackgrounded = connectWentBackground,
+                        ),
+                    )
                     // 身份变了不是「连不上」，是「要不要继续」（方案 §P0：提示 + 一键继续，不阻断）。
                     // 这一支必须排在 TLS_PIN_MISMATCH 之前：两者都是 CertificateException，
                     // 混在一起处理就会把「换过证书」报成「你填错了 pin」。
@@ -7052,7 +7073,7 @@ class MainActivity : Activity() {
                             }
                             // 兜底句不贴 pin 诊断（COL-259）：认不出来的失败与 pin 无关。
                             // pin 那句只在真的 pin 校验失败的两支里出现（mismatch != null）。
-                            mismatch == null -> failureHint ?: "连接失败：$detail"
+                            mismatch == null -> failureHint
                             phase == "会话通道" ->
                                 "连接失败：这台被控端的会话证书 pin 变了（换机器、换证书、重装都会换）。" +
                                     "点下面的「清除会话 pin」后重连 —— 会话身份会由被控端重新下发；" +
@@ -8992,6 +9013,12 @@ class MainActivity : Activity() {
             // 麦克风这一路的状态（schema_rev 24）：与摄像头同一条链，只在解码/播放这一侧多一步。
             is RemoteControlInbound.AudioState -> {
                 onAudioState(inbound)
+                return
+            }
+            // 被控端外放静音的真值（schema_rev 29，COL-255）。合成的状态类上界里必须有这一支：
+            // 漏掉它会让带 muted 的帧落进 `null ->`（"无关帧"），按钮就永远停在"未知"。
+            is RemoteControlInbound.HostAudioState -> {
+                onHostAudioState(inbound)
                 return
             }
             null -> Unit

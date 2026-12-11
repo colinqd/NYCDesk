@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'native/desktop_native.dart';
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
 import 'src/controlled/controlled_host.dart';
@@ -341,6 +342,8 @@ Future<void> main() async {
     // 界面据此禁用入口而不是给一个按下去必失败的按钮。
     fileTransfer: platform.fileTransfer,
     camera: platform.camera,
+    audioChannel: platform.audioChannel,
+    hostAudioChannel: platform.hostAudioChannel,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
@@ -422,6 +425,8 @@ class NycDeskApp extends StatelessWidget {
     this.tabRequest,
     this.fileTransfer,
     this.camera,
+    this.audioChannel,
+    this.hostAudioChannel,
   });
 
   /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
@@ -436,6 +441,10 @@ class NycDeskApp extends StatelessWidget {
   /// 摄像头通道；null = 原生库没有 v1.20 的 camera 导出（或测试没注入）。
   /// 会话页据此不显示摄像头入口 —— 这是 NYCD-140 之前的状态：入口永远不出现。
   final CameraGateway? camera;
+
+  /// 声音与被控端外放静音通道（v1.22）。null = 本版本没有这条能力。
+  final AudioChannel? audioChannel;
+  final HostAudioChannel? hostAudioChannel;
 
   /// 仅进程启动时由 NYCDESK_AUTOCONNECT 注入；widget 测试保持 null。
   final String? autoHost;
@@ -504,6 +513,8 @@ class NycDeskApp extends StatelessWidget {
               gateway: gateway,
               fileTransfer: fileTransfer,
               camera: camera,
+              audioChannel: audioChannel,
+              hostAudioChannel: hostAudioChannel,
               logBuffer: logBuffer,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
@@ -521,6 +532,8 @@ class NycDeskApp extends StatelessWidget {
               gateway: gateway,
               fileTransfer: fileTransfer,
               camera: camera,
+              audioChannel: audioChannel,
+              hostAudioChannel: hostAudioChannel,
               controlled: session,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,

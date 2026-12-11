@@ -17,6 +17,11 @@
 #   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
 #   list<<ElemType>>     元素可为标量 / enum:X / struct:X
 #
+# # schema_rev 29（COL-255，被控端外放静音）：新增 session.host_audio(46) / host_audio_state(47)。
+# 为什么必须进协议：「静音」在用户语义里是**被控端本机扬声器**的开关（房间里的人还听不听得见），
+# 不是主控端关掉自己的播放。它必须由被控端执行、并把**执行后的真实状态**回给主控端 —— 主控端
+# 只有播放权，没有那台机器的音量设备，猜不出也改不了。状态回包同时是「按钮什么时候变」的唯一依据：
+# 主控端不许乐观置灰，否则一次失败之后按钮显示的状态与被控端长期相反。
 # schema_rev 28（COL-248，事件驱动的连接判定）：新增 signaling.peer_state（id=115）。
 # 为什么必须进协议： 「连不上」以前是各端各自计时猜的（宿主 7s / 主控端 8s），而"对端到
 # 了没有"是服务器本来就知道的事实。把事实推成事件之后，时间只做兜底。详见该消息处注释。
@@ -250,7 +255,7 @@ protocol_version = 2
 # 为什么不是破坏性变更：老主控端收到 45 走"未知消息 → VERSION_UNSUPPORTED"但会话继续
 #   （bye 才是正面判据），行为与 rev 26 一致（断流就是没有指针）；老被控端不发这条，
 #   主控端也不会因为收不到而改变任何行为（它只在收到时收起本地光标）。
-schema_rev = "28"
+schema_rev = "29"
 generator_version = "1"
 
 [constants]
@@ -371,6 +376,11 @@ CameraStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
 # 线上判别**不能**靠 audio_id：它可缺省（denied / 无设备时生成器不写空串），
 # 判别键是 sample_rate（只有 audio_state 带它），见 protocol_dispatch.hpp。
 AudioStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
+
+# schema_rev 29（COL-255，被控端外放静音）：主控端请求哪个方向。两个取值即"静音/取消静音"，
+# 零值 Mute 是**安全的一侧**（反序列化拿到一条没说清方向的消息时，把对方静音比替对方开外放安全）。
+# 不叫 …Mute 而是动作名，是因为它同时是 host_audio 的判别键的值（线上无 id，只能按键识别）。
+HostAudioAction = ["Mute", "Unmute"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -1707,6 +1717,50 @@ baked = { type = "bool", required = true, doc = "回退之后指针在哪里：t
 reason = { type = "enum:CursorFallbackReason", required = true, doc = "回退原因（判别键之一）" }
 last_seq = { type = "u32", doc = "回退前最后一条 session.cursor 的 seq；<= 它的迟到消息一律丢弃" }
 timestamp_us = { type = "u64", doc = "被控端回退时刻（单调时钟，微秒）；排查「3 秒空窗从哪一刻算起」用" }
+
+# ---------------------------------------------------------------------------
+# 被控端外放静音（schema_rev 29，COL-255）：id 46..47。
+#
+# 这一族解决的是「主控端让对方那台机器安静下来」——**远端外放**，不是主控端自己的播放。
+# 两者的差别在用户那里是物理事实：主控端关掉播放，被控端房间里的人照样听得见；
+# 而被控端的扬声器只有被控端进程能碰（主控端没有那台机器的音量设备）。
+#
+# 为什么是两条消息而不是一条带 action=state 的消息：本协议对「有应答的请求」一律要求
+#   自己的回包（QA F1，见信令消息段头），而且两条的判别键在全协议里各自唯一 ——
+#   host_audio 的 action 只取 HostAudioAction 的两个值（ControlAction 是另一组取值，
+#   两组 wire 名不相交），host_audio_state 的 muted 是整条协议里唯一的键。合成一条之后
+#   「这条是请求还是执行结果」只能靠字段猜，正是 protocol_dispatch.hpp 文件头记录过的
+#   那类判别漂移。
+# 为什么状态回包是 muted 而不是 ok：ok 只说「这次动作受理了」，muted 说的是**现在真实开着
+#   还是关着**。设备被卸载、另一条控制链改过音量时两者会不一致，而按钮必须跟 muted 走。
+# 为什么不是破坏性变更：纯新增消息与枚举；老主控端不发 host_audio，老被控端收到它走
+#   「未知消息」分支并回 VERSION_UNSUPPORTED（客户端据此显示「被控端不支持」而不是静默）。
+# ---------------------------------------------------------------------------
+
+[session.host_audio]
+id = 46
+direction = "client_to_server"
+encoding = "json"
+doc = "HOST_AUDIO：请求切换被控端本机扬声器的静音（mute / unmute；结果走 host_audio_state）"
+
+[session.host_audio.fields]
+action = { type = "enum:HostAudioAction", required = true, doc = "Mute / Unmute：本消息的判别键（线上无 id，只能按键识别）" }
+seq = { type = "u32", required = true, doc = "请求序号（客户端单调递增；回包原样回显）" }
+
+[session.host_audio_state]
+id = 47
+direction = "server_to_client"
+encoding = "json"
+doc = "HOST_AUDIO_STATE：被控端外放的**真实**静音状态（含「本平台不支持」的明确回绝）"
+
+[session.host_audio_state.fields]
+# 判别键是 muted（required bool，生成器恒写出，且全协议唯一）——不靠 ok：
+# 失败时 ok=false 但 muted 仍然要写「现在到底怎样」。
+seq = { type = "u32", required = true, doc = "回显 host_audio.seq；被控端主动上报（例如成功后设备被换）时为上一次的 seq" }
+ok = { type = "bool", required = true, doc = "true = 这次请求已执行（muted 即执行后的真实状态）" }
+muted = { type = "bool", required = true, doc = "被控端默认输出设备此刻是否静音（真实值，不是回显请求）" }
+error_code = { type = "string", doc = "失败错误码（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明（失败原因；不含本机路径之外的信息）" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

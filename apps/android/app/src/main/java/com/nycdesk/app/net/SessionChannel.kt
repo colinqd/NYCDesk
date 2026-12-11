@@ -410,14 +410,18 @@ object SessionChannel {
      * 用户看到的还是兜底句。包一层之后 `findCause<LegDeadline.Expired>()` 仍找得到（stage + 实际预算），
      * message 保留**最终那条腿**的原文，原失败留在 suppressed 里。
      *
-     * 只给**连接类**失败换口径：配对码/SRP/协议类失败换条路还会一样失败，把它们改写成「超时」
-     * 会让用户去把 App 放前台重试，而他真正该改的是配对码 —— 这正是 NYCD-34 的老病
-     *（安全错误被重试/换路洗掉）。判据用白名单，不用「除了身份类都包」的黑名单。
+     * 只给**连接类、且本身就是「等不到回应」**的失败换口径（两条都是白名单）：
+     *   * 配对码/SRP/协议类失败：换条路还会一样失败，改写成「超时」= NYCD-34 的老病；
+     *   * 明确拒绝/路由不通：对方回了话，主因是它，句子要照实说（PR #5 review）。
      */
     internal fun deadlineOrFinal(e: Exception, expired: LegDeadline.Expired?): Exception {
         if (expired == null) return e
         if (!SessionPath.isConnectivityFailure(e)) return e
-        return ChannelDeadlineFailure(expired, e)
+        if (SessionPath.isTimeoutFailure(e)) return ChannelDeadlineFailure(expired, e)
+        // 明确拒绝/路由不通：主因是对方回了话（端口没开、进程没了），不是那条预算。
+        // 把「这一腿曾超时」挂成**补充事实**（suppressed，不进 cause 链），不抢主因。
+        if (e.suppressed.none { it === expired }) e.addSuppressed(expired)
+        return e
     }
 
     /** `java.net.ConnectException: Connection refused` → `ConnectException`（面板只放类型）。 */

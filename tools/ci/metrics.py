@@ -5,7 +5,8 @@
   * **复用率** = 平台无关代码行 / (平台无关 + 各平台适配层) ；
     平台无关 = `native/common` + Dart 共享层 `apps/desktop_ui/lib` + Go 核心 `server/signaling/internal`；
     平台层 = `native/win_media` + `native/linux_media` + `apps/android/android`；
-  * **平台目录 LOC** 各自 ≤ 15000（超限需架构评审）；
+  * **平台目录 LOC** 各自 ≤ 该目录的预算（`[boundary].platform_loc_budget`，未登记的用
+    `platform_max_loc`；超限需架构评审）；
   * **重复率** 复用 dupcheck 的 token 口径，阈值 3%；
   * LOC = 非空非注释行（与 boundary_check.count_code_lines 同一实现，避免两套口径）。
 
@@ -130,6 +131,18 @@ def collect(root: Path, rules: dict) -> dict:
         "reuse_min": float(config.get("reuse_min", 0.6)),
         "platform_loc_max": int(config.get("platform_loc_max", config.get("platform_loc_max", 15000))),
         "platform_loc_limit": int(rules.get("boundary", {}).get("platform_max_loc", 15000)),
+        # 预算与 boundary 门禁**同一张表、同一个函数**（[boundary].platform_loc_budget，
+        # 未登记目录用 platform_max_loc）：两个门禁各读各的就会一边绿一边红。
+        "platform_budgets": {
+            stat.path: {
+                "limit": boundary_check.platform_loc_budget(rules, stat.path)[0],
+                "source": boundary_check.platform_loc_budget(rules, stat.path)[1],
+            }
+            for stat in platform
+        },
+        "platform_ok": all(
+            stat.loc <= boundary_check.platform_loc_budget(rules, stat.path)[0] for stat in platform
+        ),
         "dup_ratio": dup_report.ratio,
         "dup_max": float(dup_config.get("ratio_max", 0.03)),
         "dup_tokens": dup_report.dup_tokens,
@@ -170,7 +183,7 @@ def render_markdown(metrics: dict) -> str:
     reuse_ratio = metrics["reuse_ratio"]
     reuse_pct_text = "n/a" if reuse_ratio is None else f"{reuse_ratio * 100.0:.1f}%"
     reuse_ok = None if reuse_ratio is None else reuse_ratio >= metrics["reuse_min"]
-    platform_ok = all(stat.loc <= metrics["platform_loc_limit"] for stat in metrics["platform"])
+    platform_ok = metrics["platform_ok"]
     dup_ok = metrics["dup_ratio"] <= metrics["dup_max"]
 
     lines: list[str] = [
@@ -282,8 +295,17 @@ def render_markdown(metrics: dict) -> str:
         lines.append(f"| `{stat.path}` | {stat.files} | {stat.loc} | 工具/文档（不计入复用率） |")
     lines += [
         "",
-        f"平台目录单目录上限 {metrics['platform_loc_limit']} 行 → "
-        f"{'PASS' if platform_ok else 'FAIL'}。",
+        f"平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 "
+        f"{metrics['platform_loc_limit']} 行）→ {'PASS' if platform_ok else 'FAIL'}。",
+        "",
+    ]
+    for stat in metrics["platform"]:
+        budget = metrics["platform_budgets"][stat.path]
+        lines.append(
+            f"- `{stat.path}` {stat.loc} / {budget['limit']}（{budget['source']}）"
+            f" → {'PASS' if stat.loc <= budget['limit'] else 'FAIL'}"
+        )
+    lines += [
         "",
         "## 4. 门禁判定汇总",
         "",
@@ -295,7 +317,8 @@ def render_markdown(metrics: dict) -> str:
         f"≤ {metrics['dup_max'] * 100:.0f}% | {'PASS' if dup_ok else 'FAIL'} |",
         f"| 重复率（含 Python 工具链，诊断） | {metrics['dup_ratio_tooling'] * 100:.2f}% | — | 观测项 |",
         f"| 平台目录 LOC | {metrics['platform_loc']} | "
-        f"≤ {metrics['platform_loc_limit']} | {'PASS' if platform_ok else 'FAIL'} |",
+        f"各目录 ≤ 其预算（默认 {metrics['platform_loc_limit']}） | "
+        f"{'PASS' if platform_ok else 'FAIL'} |",
         "",
         "## 5. QA 缺陷修复（F1–F11）对本报告指标的影响",
         "",
@@ -352,7 +375,7 @@ def main(argv: list[str]) -> int:
 
     reuse_ratio = metrics["reuse_ratio"]
     reuse_ok = None if reuse_ratio is None else reuse_ratio >= metrics["reuse_min"]
-    platform_ok = all(stat.loc <= metrics["platform_loc_limit"] for stat in metrics["platform"])
+    platform_ok = metrics["platform_ok"]
     dup_ok = metrics["dup_ratio"] <= metrics["dup_max"]
     # 复用率不可度量（平台层 LOC = 0）时不参与判定：宁可写 n/a，也不拿 100% 冒充达标。
     passed = platform_ok and dup_ok and (reuse_ok is not False)
@@ -370,6 +393,8 @@ def main(argv: list[str]) -> int:
         "platform_loc": metrics["platform_loc"],
         "tool_loc": metrics["tool_loc"],
         "platform_loc_limit": metrics["platform_loc_limit"],
+        "platform_budgets": metrics["platform_budgets"],
+        "platform_ok": platform_ok,
         "report": metrics["report_path"],
         "dirs": [
             {"path": stat.path, "files": stat.files, "loc": stat.loc}

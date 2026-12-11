@@ -164,11 +164,19 @@ class SessionPathFallbackTest {
      *
      * 怎么让它红过：把 `SessionChannel.relayFirst` 的 attempts 里那条 Punch 腿删掉
      * （回到 167 的 `punch=skipped reason=relay-first`），`submitted` 立刻变 0，第一条断言红。
+     *
+     * **计时必须钉在夹具上，不能钉在等待时长上**（PR #13 run 48720300267 红在 `submitted >= 1`）：
+     * 中继在本机几毫秒就握完手，打洞那条腿若还没被调度上，`PathRace` 会按设计判它 `skipped`
+     * ——"中继赢了就不发包"是**对的**行为，不会因为主线程多等 5 秒而补上。上一版把固定
+     * `Thread.sleep(300)` 改成条件等待，红期只是往后挪了，判据仍然在量"这台机器先把哪个线程调度上"。
+     * 这里改成中继**先挂 400ms 不说话**（[ForwardingHost.acceptDelayMs]），打洞那条腿于是必然
+     * 开拨并提交，而"中继不为打洞白等"仍由 `elapsed_ms < 1500` 钉住（旧行为要等满打洞的
+     * 2000ms 预算，`elapsed_ms` 必然 ≥ 2000 → 红）。
      */
     @Test
     fun `跨链路候选 → 中继立刻开拨，打洞同时提交且中继不等它`() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
-            FakeRelay(host.port).use { relay ->
+            FakeRelay(host.port, acceptDelayMs = RELAY_ACCEPT_DELAY_MS).use { relay ->
                 val plan = SessionPath.Plan.RelayFirst(
                     candidate(7812),
                     grant(relay.port),
@@ -202,9 +210,7 @@ class SessionPathFallbackTest {
                     assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
                     assertEquals("中继必须被拨一次", 1, relay.accepted.get())
                     // 打洞那条腿在竞速里跑，它的 STUN 会白等到自己的预算结束。"确实提交了 punch_offer"
-                    // 这件事要等到打洞线程被调度上才看得见 —— 固定 sleep 300ms 在 CI 2 核机器上会红
-                    //（PR #8 run 48710295015：TLS 几十毫秒就接上了，但打洞线程 300ms 内没跑）。
-                    // 改成条件等待：意图不变（没提交就红），红的判据不再取决于机器有多慢。
+                    // 这件事要等到打洞线程被调度上才看得见 —— 中继被夹具压慢 400ms 之后它必然先到。
                     val submitWaitMs = awaitSubmitted(submitted)
                     assertTrue(
                         "跨链路必须仍然提交 punch_offer：等了 ${submitWaitMs.first}ms 计数仍是 " +
@@ -224,6 +230,14 @@ class SessionPathFallbackTest {
                 }
             }
         }
+    }
+
+    private companion object {
+        /**
+         * 中继接上之后先挂多久再握完手。取值要同时满足两条：远大于线程调度抖动（打洞那条腿必然先提交），
+         * 又远小于打洞的 2000ms 预算与 `elapsed_ms < 1500` 的判据（旧行为仍然会红）。
+         */
+        const val RELAY_ACCEPT_DELAY_MS = 400L
     }
 
     /** 等打洞那条腿真的提交过 punch_offer；返回 (实际等了多久, 计数)。 */
@@ -322,7 +336,18 @@ class SessionPathFallbackTest {
  * @param prelude true = 先读一行前导、回 `OK` + `PAIRED` 再转发（中继），收到的行记进 [lines]；
  *   false = 直接转发，并把**第一段字节**记进 [firstChunks]（直连：要断言客户端先说的是 TLS）。
  */
-internal class ForwardingHost(private val upstreamPort: Int, private val prelude: Boolean = false) : Closeable {
+internal class ForwardingHost(
+    private val upstreamPort: Int,
+    private val prelude: Boolean = false,
+    /**
+     * 接上之后**先不说话**多少毫秒再回前导/转字节。
+     *
+     * 竞速用例需要「中继晚于打洞到手」这件事是**确定**的（见 [SessionPathFallbackTest] 那条
+     * 跨链路用例）：不延迟的话中继在本机几毫秒就握完手，打洞那条腿还在等线程调度就已经输了、
+     * 被判成 `skipped`，于是用例在量的其实是「谁先被调度」。
+     */
+    private val acceptDelayMs: Long = 0,
+) : Closeable {
 
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     private val threads = CopyOnWriteArrayList<Thread>()
@@ -356,6 +381,7 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
 
     private fun serve(client: Socket) {
         try {
+            if (acceptDelayMs > 0) Thread.sleep(acceptDelayMs)
             val input = client.getInputStream()
             val pending: ByteArray? = if (prelude) greet(input, client) else firstChunk(client, input)
             if (pending == null) return
@@ -440,9 +466,9 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
 }
 
 /** 假中继：读一行前导、回 `OK` + `PAIRED`，然后把字节原样转给 [upstreamPort]（真 TLS 服务端）。 */
-private class FakeRelay(upstreamPort: Int) : Closeable {
+private class FakeRelay(upstreamPort: Int, acceptDelayMs: Long = 0) : Closeable {
 
-    private val host = ForwardingHost(upstreamPort, prelude = true)
+    private val host = ForwardingHost(upstreamPort, prelude = true, acceptDelayMs = acceptDelayMs)
 
     /** 被拨过几次（用来证明"身份类错误没换路"）。 */
     val accepted: AtomicInteger get() = host.accepted

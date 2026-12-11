@@ -21,6 +21,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/audio_client.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -496,6 +497,16 @@ struct ClientConfig {
   //   * 每一拍检查还有没有未发出的起/停请求，通道忙就下一拍重发。
   // 留空 = 老行为（request_camera 一次性起流，CLI/脚本一个字节都不变）。
   std::shared_ptr<CameraControl> camera_control;
+
+  // 主控端音频（schema_rev 29，COL-255）：三件都由壳注入，语义见 session/audio_client.hpp。
+  // 留空时 CLI/一次性会话逐字节不变。
+  media::AudioPlaybackBackend* audio_playback{nullptr};
+  std::shared_ptr<AudioControl> audio_control;
+  std::shared_ptr<HostAudioControl> host_audio_control;
+  // 异步通知（运行在会话线程，回调内不得阻塞）：壳据此把状态推到 UI。
+  // 与 camera 那两条同一条纪律：状态由 common 决定，壳只搬运。
+  std::function<void(const protocol::AudioState&)> on_audio_state;
+  std::function<void(const protocol::HostAudioState&)> on_host_audio_state;
 
   // 被控端注入统计（session.input_stats，Q1）。默认空，CLI 行为完全不变。
   //

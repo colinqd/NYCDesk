@@ -39,6 +39,8 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/media/audio_player.hpp"
+#include "nycdesk/session/audio_client.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
@@ -56,7 +58,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.21.0";
+constexpr char kVersionString[] = "1.22.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -73,6 +75,56 @@ int32_t ToFfi(Status status) noexcept {
 }
 
 struct State;
+
+namespace {
+
+// 声音状态 → FFI 枚举。映射只此一份：界面按枚举分支，字符串分支一旦漂移，
+// 同一个 denied 会出现两种文案。
+int32_t FfiAudioState(nycdesk::protocol::AudioStreamState state) {
+  switch (state) {
+    case nycdesk::protocol::AudioStreamState::Starting:
+      return NYCDESK_AUDIO_STATE_STARTING;
+    case nycdesk::protocol::AudioStreamState::Streaming:
+      return NYCDESK_AUDIO_STATE_STREAMING;
+    case nycdesk::protocol::AudioStreamState::Denied:
+      return NYCDESK_AUDIO_STATE_DENIED;
+    case nycdesk::protocol::AudioStreamState::Error:
+      return NYCDESK_AUDIO_STATE_ERROR;
+    case nycdesk::protocol::AudioStreamState::Stopped:
+      return NYCDESK_AUDIO_STATE_OFF;
+  }
+  return NYCDESK_AUDIO_STATE_OFF;
+}
+
+// 错误码字符串 → FFI 枚举。四条各有不同的下一步动作（插设备 / 关占用者 / 等对端授权 /
+// 本端不支持），合并成一个"失败"会让界面只能说一句"失败了"。
+int32_t FfiAudioError(const std::string& code) {
+  if (code == "AUDIO_NO_DEVICE") {
+    return NYCDESK_AUDIO_ERR_NO_DEVICE;
+  }
+  if (code == "AUDIO_BUSY") {
+    return NYCDESK_AUDIO_ERR_BUSY;
+  }
+  if (code == "AUDIO_DENIED") {
+    return NYCDESK_AUDIO_ERR_DENIED;
+  }
+  if (code == "CAPABILITY_UNSUPPORTED") {
+    return NYCDESK_AUDIO_ERR_UNSUPPORTED;
+  }
+  return code.empty() ? NYCDESK_AUDIO_ERR_NONE : NYCDESK_AUDIO_ERR_FAILED;
+}
+
+int32_t FfiHostAudioError(const std::string& code) {
+  if (code == "HOST_AUDIO_UNSUPPORTED") {
+    return NYCDESK_HOST_AUDIO_ERR_UNSUPPORTED;
+  }
+  if (code == "HOST_AUDIO_FAILED") {
+    return NYCDESK_HOST_AUDIO_ERR_FAILED;
+  }
+  return code.empty() ? NYCDESK_HOST_AUDIO_ERR_NONE : NYCDESK_HOST_AUDIO_ERR_FAILED;
+}
+
+}  // namespace
 
 // 落帧回调的 ctx。
 // 为什么不是 NycdeskInstance*：nycdesk_destroy 等不到 session_done 时会 detach 会话线程
@@ -172,6 +224,25 @@ struct State {
   // 事件 payload 缓冲：回调是异步派发的，指针必须指向活到下一次派发的地方。
   std::array<std::uint8_t, 4> camera_state_payload{{0, 0, 0, 0}};
   std::array<std::uint8_t, 8> camera_frame_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+
+  // v1.22 声音与静音（schema_rev 29，COL-255）。
+  //   audio_playback：本机播放后端（解码 + 外放）。由一个 unique_ptr 持有 —— 会话线程可能
+  //     在 destroy 之后还活着（detach），State 被 shared_ptr 续命，后端也必须跟着它活。
+  //   audio_control / host_audio_control：两份请求通道 + 对端回报的**真实**状态。
+  // 三者都只在常驻会话里挂载：一次性会话（connect）不该因为这一族多出任何一行行为。
+  std::unique_ptr<nycdesk::media::AudioPlaybackBackend> audio_playback;
+  std::shared_ptr<nycdesk::session::AudioControl> audio_control{nullptr};
+  std::shared_ptr<nycdesk::session::HostAudioControl> host_audio_control{nullptr};
+  int32_t audio_state{NYCDESK_AUDIO_STATE_OFF};
+  int32_t audio_error{NYCDESK_AUDIO_ERR_NONE};
+  std::string audio_message;
+  int32_t host_audio_have_state{0};
+  int32_t host_audio_ok{0};
+  int32_t host_audio_muted{0};
+  int32_t host_audio_error{NYCDESK_HOST_AUDIO_ERR_NONE};
+  std::string host_audio_message;
+  std::array<std::uint8_t, 8> audio_state_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+  std::array<std::uint8_t, 8> host_audio_state_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
 
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
@@ -524,6 +595,31 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 按下按钮才发生的事，会话建立不等于同意被看。
     auto camera_control = std::make_shared<nycdesk::session::CameraControl>();
     config.camera_control = camera_control;
+    // v1.22 声音与静音（schema_rev 29）：两个请求通道 + 一个播放后端。
+    // 播放后端在这里建、**不**在这里打开设备 —— 设备要等对端回 streaming 才开
+    // （没按"听声音"之前不碰用户的音频设备）。
+    std::shared_ptr<nycdesk::session::AudioControl> audio_control =
+        std::make_shared<nycdesk::session::AudioControl>();
+    std::shared_ptr<nycdesk::session::HostAudioControl> host_audio_control =
+        std::make_shared<nycdesk::session::HostAudioControl>();
+    config.audio_control = audio_control;
+    config.host_audio_control = host_audio_control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->audio_playback == nullptr) {
+        nycdesk::media::AudioPlaybackBackend* raw_playback = nullptr;
+        const nycdesk::Status created =
+            nycdesk::media::CreateAudioPlaybackBackend(&raw_playback);
+        if (!nycdesk::IsOk(created) || raw_playback == nullptr) {
+          // Linux 桌面壳就是这条路：界面显示"本端不支持播放"，而不是按下去毫无反应。
+          std::printf("audio_playout backend ok=0 reason=%s\n", nycdesk::StatusName(created));
+          std::fflush(stdout);
+        } else {
+          state->audio_playback.reset(raw_playback);
+        }
+      }
+      config.audio_playback = state->audio_playback.get();
+    }
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector = std::move(injector);
     state->display_target = std::move(display_target);
@@ -535,12 +631,26 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->camera_stream_width = 0;
     state->camera_stream_height = 0;
     state->camera_stream_fps = 0;
+    state->audio_control = std::move(audio_control);
+    state->host_audio_control = std::move(host_audio_control);
+    // 新一轮会话：上一轮的声音/静音状态不能残留（否则按钮会显示上一场的"正在播放"）。
+    // have_state 归零是刻意的：新会话里还没收到被控端的真实静音状态，界面必须显示"未知"。
+    state->audio_state = NYCDESK_AUDIO_STATE_OFF;
+    state->audio_error = NYCDESK_AUDIO_ERR_NONE;
+    state->audio_message.clear();
+    state->host_audio_have_state = 0;
+    state->host_audio_ok = 0;
+    state->host_audio_muted = 0;
+    state->host_audio_error = NYCDESK_HOST_AUDIO_ERR_NONE;
+    state->host_audio_message.clear();
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector.reset();
     state->display_target.reset();
     state->camera_control.reset();
+    state->audio_control.reset();
+    state->host_audio_control.reset();
     state->selected_display = 0;
   }
   if (code != nullptr) {
@@ -620,6 +730,61 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     EmitEvent(owner, NYCDESK_EVENT_CAMERA_STATE, owner->camera_state_payload.data(),
               static_cast<std::uint32_t>(owner->camera_state_payload.size()));
+  };
+
+  // 声音状态（v1.22）：以 audio_control 的快照为唯一真相。客户端已经把"本机播放设备
+  // 打不开"盖在对端 streaming 之上（common/session/audio_client），这里读同一个快照，
+  // 界面与日志就不可能各说一套。
+  config.on_audio_state = [weak_state](const nycdesk::protocol::AudioState&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ffi_state = NYCDESK_AUDIO_STATE_OFF;
+    int32_t ffi_error = NYCDESK_AUDIO_ERR_NONE;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::AudioControl::Snapshot snapshot =
+          owner->audio_control != nullptr ? owner->audio_control->snapshot()
+                                          : nycdesk::session::AudioControl::Snapshot{};
+      ffi_state = FfiAudioState(snapshot.state);
+      ffi_error = FfiAudioError(snapshot.error_code);
+      owner->audio_state = ffi_state;
+      owner->audio_error = ffi_error;
+      owner->audio_message = snapshot.message;
+      std::memcpy(owner->audio_state_payload.data(), &ffi_state, sizeof(ffi_state));
+      std::memcpy(owner->audio_state_payload.data() + sizeof(ffi_state), &ffi_error,
+                  sizeof(ffi_error));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_AUDIO_STATE, owner->audio_state_payload.data(),
+              static_cast<std::uint32_t>(owner->audio_state_payload.size()));
+  };
+
+  // 被控端外放静音的真值（v1.22）：★ 按钮只跟这条走，不做乐观置位。
+  config.on_host_audio_state = [weak_state](const nycdesk::protocol::HostAudioState&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ok = 0;
+    int32_t muted = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::HostAudioControl::Snapshot snapshot =
+          owner->host_audio_control != nullptr ? owner->host_audio_control->snapshot()
+                                               : nycdesk::session::HostAudioControl::Snapshot{};
+      owner->host_audio_have_state = snapshot.have_state ? 1 : 0;
+      owner->host_audio_ok = snapshot.ok ? 1 : 0;
+      owner->host_audio_muted = snapshot.muted ? 1 : 0;
+      owner->host_audio_error = FfiHostAudioError(snapshot.error_code);
+      owner->host_audio_message = snapshot.message;
+      ok = owner->host_audio_ok;
+      muted = owner->host_audio_muted;
+      std::memcpy(owner->host_audio_state_payload.data(), &ok, sizeof(ok));
+      std::memcpy(owner->host_audio_state_payload.data() + sizeof(ok), &muted, sizeof(muted));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_HOST_AUDIO_STATE, owner->host_audio_state_payload.data(),
+              static_cast<std::uint32_t>(owner->host_audio_state_payload.size()));
   };
 
   // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
@@ -2419,6 +2584,185 @@ int32_t nycdesk_camera_status(NycdeskInstance* instance, NycdeskCameraStatus* ou
     return NYCDESK_OK;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_audio_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    // 两个条件缺一不可：请求通道挂上了（常驻会话）+ 本构建有播放后端。
+    // 没有后者时"听得到"这件事根本不存在，给一个按钮只会让用户对着静默反复点。
+    return (state->audio_control != nullptr && state->session_running.load() &&
+            state->audio_playback != nullptr)
+               ? 1
+               : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_audio_start(NycdeskInstance* instance, const char* audio_id, int32_t kbps) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (kbps < 0) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::AudioControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->audio_control;
+      if (control == nullptr) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有声音通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // 只登记"正在启动"：真实结论要等对端回 audio_state（denied/no_device 都在那里）。
+      state->audio_state = NYCDESK_AUDIO_STATE_STARTING;
+      state->audio_error = NYCDESK_AUDIO_ERR_NONE;
+      state->audio_message.clear();
+    }
+    nycdesk::session::AudioRequest request{};
+    request.start = true;
+    request.audio_id = audio_id != nullptr ? audio_id : "";
+    request.kbps = kbps > 0 ? static_cast<std::uint32_t>(kbps) : 0u;
+    control->RequestStart(request);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_audio_stop(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::AudioControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->audio_control;
+      if (control == nullptr) {
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+    }
+    control->RequestStop();
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_audio_status(NycdeskInstance* instance, NycdeskAudioStatus* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr || out->struct_size < sizeof(NycdeskAudioStatus)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->state = state->audio_state;
+    out->error_code = state->audio_error;
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_audio_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->audio_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int32_t nycdesk_host_audio_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    // 与声音的判据分开：本端没有播放设备照样可以请对端静音（这是那条链路唯一的用处）。
+    return (state->host_audio_control != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_host_audio_set_mute(NycdeskInstance* instance, int32_t muted) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::HostAudioControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->host_audio_control;
+      if (control == nullptr) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有静音通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // ★ 这里**不**改 any muted/ok 字段：真实状态只能由 host_audio_state 回来。
+    }
+    control->RequestMute(muted != 0);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_host_audio_status(NycdeskInstance* instance, NycdeskHostAudioStatus* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr || out->struct_size < sizeof(NycdeskHostAudioStatus)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->have_state = state->host_audio_have_state;
+    out->ok = state->host_audio_ok;
+    out->muted = state->host_audio_muted;
+    out->error_code = state->host_audio_error;
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_host_audio_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->host_audio_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
   }
 }
 
