@@ -312,6 +312,14 @@ def _run_argv(root: Path, argv: list[str]) -> tuple[int, str, float]:
     command = list(argv)
     if command and command[0] in ("python", "python3"):
         command[0] = sys.executable
+    # 与探测用同一份 shell 解析（review 2026-12-11）：探测走 Git Bash 而执行走裸 `bash` 时，
+    # Windows 上执行会落到 System32 的 WSL 启动器 —— 探测说「能跑」、真正跑的时候 0 秒就死，
+    # 恰好把这次修复变成「不再跳过、改成必红」。ci_step._host_argv 是全仓库唯一那份解析
+    #（bash/sh、./脚本、flutter→cmd）。
+    try:
+        command = ci_step._host_argv(command)
+    except SystemExit:
+        pass
     result = subprocess.run(
         command, cwd=root, capture_output=True, text=False, check=False, env={**os.environ, "PYTHONIOENCODING": "utf-8"}
     )
