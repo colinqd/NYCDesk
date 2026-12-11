@@ -256,12 +256,12 @@ class CursorChannelTest {
         assertNotNull(channel.placement())
 
         // baked=true：被控端把指针画回视频了，本地必须收起（否则两个指针）。
-        channel.onFallback(baked = true, lastSeq = 1L)
+        channel.setCursorBaked(baked = true, lastSeq = 1L)
         assertNull(channel.placement())
         assertFalse(channel.enabled)
 
         // baked=false：它没烘，本地不画就是一个都没有 —— 开关必须回到"该画"。
-        channel.onFallback(baked = false, lastSeq = 1L)
+        channel.setCursorBaked(baked = false, lastSeq = 1L)
         assertTrue(channel.enabled)
         // 位置在 baked=true 那一刻被作废（刻意的：不让旧位置的指针闪一下），
         // 所以要等被控端的下一行（心跳 1 Hz，最多 1 秒）才重新有落点。

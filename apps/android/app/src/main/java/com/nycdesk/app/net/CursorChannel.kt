@@ -171,22 +171,18 @@ class CursorChannel(
         private set
 
     /**
-     * 被控端的 `session.cursor_fallback`（schema_rev 27，COL-228）：运行期回退。
+     * 换掉「指针在不在视频里」这个真值（`baked` = true 表示它重新烘进视频了），本地跟着收起/继续画。
      *
-     * 语义只有一条 —— `baked` 说指针现在在哪：true = 它重新烘进视频了（本地收起），
-     * false = 它仍然不烘（本地继续画）。回退之后 [lastSeq] 之前的光标一律当旧值丢弃，
-     * 否则队列里迟到的两条会把指针又拽回断流前的位置。
+     * 两个来源共用这一个入口，因为它们是**同一次状态转移**：
+     *  * `session.start.cursor_baked`（协商时，不带水位）—— 只换真值；
+     *  * `session.cursor_fallback`（schema_rev 27，COL-228，运行期回退）—— 同时带一个水位：
+     *    [lastSeq] 之前的光标一律当旧值丢弃，否则队列里迟到的两条会把指针又拽回断流前的位置。
+     * 合在一个锁里做，两件事就不会在中间被一条 cursor 插队。
      */
-    fun onFallback(baked: Boolean, lastSeq: Long) {
+    fun setCursorBaked(baked: Boolean, lastSeq: Long = -1L) {
         synchronized(lock) {
             // 回退前最后一条的 seq 就是水位：<= 它的迟到 cursor 在 onCursor 里按旧值丢掉。
             if (lastSeq > this.lastSeq) this.lastSeq = lastSeq
-        }
-        setCursorBaked(baked)
-    }
-
-    fun setCursorBaked(baked: Boolean) {
-        synchronized(lock) {
             cursorBaked = baked
             if (baked) {
                 shown = null

@@ -157,6 +157,7 @@ import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
 import com.nycdesk.app.view.CameraPreviewLayout
+import com.nycdesk.app.view.CameraPreviewRect
 import com.nycdesk.app.view.CameraProblemText
 import com.nycdesk.app.view.CameraSurfaceGate
 import com.nycdesk.app.view.ConnectLog
@@ -4518,17 +4519,29 @@ class MainActivity : Activity() {
         if (rect.isEmpty) return
         val height = CameraPreviewLayout.panelHeight(rect, resources.displayMetrics.density)
         val top = rect.top + safeTopPx()
-        val current = cameraPanel.layoutParams as? FrameLayout.LayoutParams
-        if (current != null && current.width == rect.width && current.height == height &&
-            current.leftMargin == rect.left && current.topMargin == top
-        ) {
-            return
-        }
+        if (samePanelLayout(cameraPanel.layoutParams, rect, height, top)) return
         cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, height).apply {
             leftMargin = rect.left
             topMargin = top
         }
     }
+
+    /**
+     * 相机小窗的布局参数是否已经等于目标尺寸与位置（相等就别重设，见 [placeCameraPanel]）。
+     *
+     * 为什么拆成函数：五个条件写在 `if` 里会撞 detekt 的 ComplexCondition（阈值 4），
+     * 而这些条件本来就是一个「同一个布局」的判据，给个名字比拆成两层 if 更说得清。
+     */
+    private fun samePanelLayout(
+        params: ViewGroup.LayoutParams?,
+        rect: CameraPreviewRect,
+        height: Int,
+        top: Int,
+    ): Boolean = params is FrameLayout.LayoutParams &&
+        params.width == rect.width &&
+        params.height == height &&
+        params.leftMargin == rect.left &&
+        params.topMargin == top
 
     /**
      * 屏幕顶部不可被遮挡的高度（刘海/挖孔）。沉浸式全屏下系统栏不占位，但**挖孔区**仍然会
@@ -7493,7 +7506,7 @@ class MainActivity : Activity() {
         // 运行期回退（schema_rev 27，COL-228）：被控端把指针切回烘焙（或明确说"它没烘"）。
         // 一条日志 + 一次落地就够了 —— 画不画的最终判据仍在 CursorChannel 里（§3.7 双指针）。
         sess.onCursorFallback = { baked, reason, lastSeq ->
-            cursorChannel.onFallback(baked, lastSeq)
+            cursorChannel.setCursorBaked(baked, lastSeq)
             Log.i(TAG, "cursor_fallback reason=$reason baked=${if (baked) 1 else 0} last_seq=$lastSeq " +
                 "enabled=${if (cursorChannel.enabled) 1 else 0}")
             runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
