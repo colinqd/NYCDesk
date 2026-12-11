@@ -192,7 +192,7 @@
           "-c",
           "test -f \"${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}/detekt-cli-1.23.8-all.jar\" && test -f \"${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}/ktlint-cli-1.4.1-all.jar\""
         ],
-        "reason": "本机没有 detekt/ktlint jar（脚本按 sha256 从 github 下载，本机实测 curl 23 写盘失败）；远端 lint-kotlin job 照跑"
+        "reason": "本机没有 detekt/ktlint jar（默认缓存在 $HOME/.cache/nycdesk-lint）：跑一次 `bash tools/lint/run_kotlin_lint.sh` 会按 sha256 下载并校验，之后这条车道本地可执行。缺 Git Bash 时用的是另一句原因，不会拿这句顶替。"
       }
     }
   }

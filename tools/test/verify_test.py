@@ -138,6 +138,62 @@ def test_executor_comes_from_requested_root() -> None:
         del detail
 
 
+def _probe_lanes() -> dict[str, dict]:
+    return {lane: spec for lane, spec in PLAN["lanes"].items() if (spec.get("local_skip") or {}).get("probe")}
+
+
+def test_missing_git_bash_skips_with_its_own_reason() -> None:
+    """没有 Git Bash 时不许退回裸 `bash`：理由必须点名 Git Bash，且不许冒充「缺 jar」。
+
+    review 2026-12-11（PR #5 low）：`try/except SystemExit: pass` 把 `_bash_path()` 拒绝 System32
+    WSL 启动器的报错吞了，于是退回裸 `bash` —— 要么落到 WSL（0 秒就死），要么以「本机没有
+    detekt/ktlint jar」为由被跳过。两种都把「缺 Git Bash」这个真原因藏起来。
+    """
+    probes = _probe_lanes()
+    original = V.ci_step._bash_path
+    try:
+        def _refuse() -> str:
+            raise SystemExit("找不到 Git Bash：Windows 上执行 .sh 需要它")
+
+        V.ci_step._bash_path = _refuse
+        reasons = {lane: V._local_skip(spec) for lane, spec in probes.items()}
+        argv_code, argv_detail, _elapsed = V._run_argv(REPO_ROOT, ["bash", "-c", "exit 0"])
+    finally:
+        V.ci_step._bash_path = original
+
+    blamed_git_bash = all("Git Bash" in reason for reason in reasons.values())
+    no_lane_blames_jars = not any(
+        marker in reason for reason in reasons.values() for marker in ("jar", "detekt", "ktlint")
+    )
+    check(
+        "missing-git-bash-reason",
+        bool(reasons) and blamed_git_bash and no_lane_blames_jars,
+        f"probe_lanes={sorted(reasons)} reasons={[r[:60] for r in reasons.values()]}",
+    )
+    check(
+        "missing-git-bash-no-bare-bash-exec",
+        argv_code != 0 and argv_detail.startswith("SKIP ") and "Git Bash" in argv_detail,
+        f"exit={argv_code} detail={argv_detail[:90]}",
+    )
+
+
+def test_present_git_bash_executes_and_is_not_blamed() -> None:
+    """有 Git Bash 时必须真的执行，且跳过理由不许再拿 Git Bash 说事（有工具就不该被当成缺工具）。"""
+    probes = _probe_lanes()
+    reasons = {lane: V._local_skip(spec) for lane, spec in probes.items()}
+    code, detail, _elapsed = V._run_argv(REPO_ROOT, ["bash", "-c", "printf 956f8c"])
+    check(
+        "present-git-bash-executes",
+        code == 0 and "956f8c" in detail,
+        f"exit={code} detail={detail[:90]}",
+    )
+    check(
+        "present-git-bash-not-blamed",
+        all("Git Bash" not in reason for reason in reasons.values()),
+        f"reasons={[r[:60] for r in reasons.values()]}",
+    )
+
+
 def test_plan_matches_declared_lanes() -> None:
     """affected.json 里每条车道都要能在 steps.json 找到 job，或自带 argv（lint-*）。"""
     steps_json = json.loads((REPO_ROOT / "tools/ci/steps.json").read_text(encoding="utf-8"))
@@ -252,6 +308,8 @@ def main() -> int:
         test_save_entry_is_concurrency_safe,
         test_dependencies_are_materialized,
         test_executor_comes_from_requested_root,
+        test_missing_git_bash_skips_with_its_own_reason,
+        test_present_git_bash_executes_and_is_not_blamed,
         test_plan_matches_declared_lanes,
         test_fixture_change_invalidates_lane,
         test_uncacheable_lanes_are_declared,
