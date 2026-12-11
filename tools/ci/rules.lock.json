@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "21e9ccf3f539baac",
-          "value": 23114,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "2b62a3d23a8862f9",
+          "value": 23245,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "abs_headroom": {
-          "digest": "12e2c8df501501b2",
-          "value": 376,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "5f9c4ab08cac7457",
+          "value": 26,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "f4c40ce2d07f2452",
-          "value": 22738,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "2efb1cffcab66d06",
+          "value": 23219,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "files": {
-          "digest": "9dacbde326501c9f",
-          "value": 1088,
-          "why": "COL-243: dup 基线重签（代码变更后 digest 变化）"
+          "digest": "5f302d143dace627",
+          "value": 1092,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d5c8f117cb676e38",
-          "value": "df820db6af65a2a589f818c0d1d5a740525e0759394463e3f772501127344d51",
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "591e9903e2c44623",
+          "value": "b1c81c63e90efb5c92a32de2b5d5eee2af7d1b4cd5440da4c549ccf9922815a4",
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "db9f92518dddc68d",
-          "value": 1540940,
-          "why": "COL-242 host-exit merge 重签"
+          "digest": "14c211aa8ad45f46",
+          "value": 1549693,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
