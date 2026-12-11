@@ -154,6 +154,10 @@ import com.nycdesk.app.session.MediaKind
 import com.nycdesk.app.session.MediaPhase
 import com.nycdesk.app.session.MediaSwitch
 import com.nycdesk.app.session.MediaSwitches
+import com.nycdesk.app.session.ControlLane
+import com.nycdesk.app.session.ControlLink
+import com.nycdesk.app.session.LanePhase
+import com.nycdesk.app.session.SessionControl
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
@@ -404,6 +408,31 @@ class MainActivity : Activity() {
 
     /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
     private val mediaSwitches = MediaSwitches()
+
+    /**
+     * 会话控制页的五条通道（COL-267）：默认全关、各自独立、只认回执。
+     *
+     * 它与 [mediaSwitches] **共用同一份**摄像头/麦克风状态：控制页写着「声音 已开」而进画面后
+     * 底栏写着「声音」，就是同一个会话两份真相。画面与文件是本地动作（起解码器 / 开面板），
+     * 没有对应的协议消息，由 [controlLink] 落成界面动作。
+     */
+    private val sessionControl = SessionControl(mediaSwitches)
+    private lateinit var controlPane: View
+    private lateinit var controlMetaText: TextView
+    private lateinit var controlNotice: TextView
+    private val controlTiles = mutableMapOf<ControlLane, LinearLayout>()
+    private val controlTileLabels = mutableMapOf<ControlLane, TextView>()
+    private val controlTileHints = mutableMapOf<ControlLane, TextView>()
+    private lateinit var controlFileBody: LinearLayout
+    private lateinit var controlFileEmpty: TextView
+    private lateinit var controlFileOffers: LinearLayout
+    private lateinit var controlFileRows: LinearLayout
+
+    /** 视频解码器是否已经为本次会话起过：进画面只在第一次起，退出画面不重建。 */
+    private var pictureDecoderStarted = false
+
+    /** `host_audio` 的 seq 是必填回显键；每次请求自增（被控端只拿它对应回执）。 */
+    private var hostAudioSeq: Long = 0
 
     // 被控端外放静音（schema_rev 29）：null = 还没收到过真实状态（界面必须显示"未知"）。
     private var hostAudioMuted: Boolean? = null
@@ -1758,6 +1787,15 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        // 会话控制页（COL-267）：连接成功后的落地页。它必须**先**存在（而不是连上时才建）：
+        // 连接线程落回界面时要立刻换页，现场建视图会让第一帧闪一下旧页面。
+        controlPane = buildControlPage().apply { visibility = View.GONE }
+        host.addView(
+            controlPane,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         renderServerRow()
         renderDirectTargetRow()
         renderConnectionHistory()
@@ -2991,6 +3029,9 @@ class MainActivity : Activity() {
             "声音开关：" + audio.label() + " —— " + audio.hint()
         setSlotActive(SessionDock.AUDIO, audio.isOn)
         applyCameraPanel()
+        // 控制页的「声音 / 摄像头」与底栏是同一份状态（都读 [mediaSwitches]）：一处变，
+        // 另一处必须在同一拍变，否则两个页面会各说各话。
+        applyControlUi()
     }
 
     private fun clearErrorIfMedia() {
@@ -3017,6 +3058,9 @@ class MainActivity : Activity() {
         hostAudioMuted = state.muted
         hostAudioUnsupported = state.unsupported
         hostAudioLastMessage = state.message
+        // 控制页那一枚静音按钮只认这条回执：不支持/失败当场变灰并写明原因，不许转圈。
+        sessionControl.onHostAudioState(state.ok, state.muted, state.errorCode, state.message)
+        applyControlUi()
     }
 
     private fun onAudioState(state: RemoteControlInbound.AudioState) {
@@ -3960,15 +4004,46 @@ class MainActivity : Activity() {
     private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
         fileSnapshot = snapshot
         updateDockStates()
-        val rows = fileRowsContainer
-        val offers = fileOffersContainer
+        fillTransferLists(fileRowsContainer, fileOffersContainer, fileEmptyHint, snapshot)
+        // 控制页里那份面板（COL-267）：同一份快照画两处，面板在哪一页打开都看得见同一条进度。
+        if (::controlFileRows.isInitialized) {
+            fillTransferLists(controlFileRows, controlFileOffers, controlFileEmpty, snapshot)
+        }
+        noteFileRejection(snapshot)
+        applyControlUi()
+    }
+
+    /** 把一份快照画进一组（行 / 要约 / 空提示）控件。两处面板共用，避免第二份渲染逻辑漂移。 */
+    private fun fillTransferLists(
+        rows: LinearLayout?,
+        offers: LinearLayout?,
+        empty: TextView?,
+        snapshot: FileTransferSnapshot,
+    ) {
         if (rows == null || offers == null) return
         rows.removeAllViews()
         for (row in snapshot.rows) rows.addView(fileRowView(row))
         offers.removeAllViews()
         for (offer in snapshot.offers) offers.addView(fileOfferView(offer))
-        fileEmptyHint?.visibility =
+        empty?.visibility =
             if (snapshot.rows.isEmpty() && snapshot.offers.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 对端拒收文件：把原因交给控制页，文件按钮当场变灰（COL-267 用例⑨）。
+     *
+     * 判据用 [FileTransferText] 自己那两句，而不是在这里另拼一份中文：两处各写一份，
+     * 改了一处另一处就永远不命中，表现是「对端不支持文件」时按钮照旧可点 —— 而用户点
+     * 提交之后仍然什么也不会发生。
+     */
+    private fun noteFileRejection(snapshot: FileTransferSnapshot) {
+        val unsupported = FileTransferText.rejectReason(com.nycdesk.app.protocol.FileRejectReason.Unsupported)
+        val denied = FileTransferText.rejectReason(com.nycdesk.app.protocol.FileRejectReason.Denied)
+        val hit = snapshot.rows.firstOrNull {
+            it.stage == TransferStage.FAILED && (it.detail == unsupported || it.detail == denied)
+        } ?: return
+        if (sessionControl.fileProblem == hit.detail) return
+        sessionControl.onFileRejected(hit.detail)
     }
 
     /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
@@ -6141,6 +6216,21 @@ class MainActivity : Activity() {
             closeLogPage()
             return
         }
+        // 会话里两层各自只管一层（COL-267，用户原话是「进入画面与退出画面都可返回处理」）：
+        //  * 画面：返回 = 回控制页，会话不断；
+        //  * 控制页：返回 = 问要不要断开（它已经是会话的主界面，没有「上一页」可退）。
+        if (::sessionPane.isInitialized && sessionPane.visibility == View.VISIBLE) {
+            lastHomeBackAt = null
+            // 模型不知道这块画面（模拟预览直接进了画面）时，界面自己退：会话并不因此结束。
+            if (sessionControl.desktopOn) sessionControl.toggleDesktop(controlLink) else leavePictureUi()
+            applyControlUi()
+            return
+        }
+        if (::controlPane.isInitialized && controlPane.visibility == View.VISIBLE) {
+            lastHomeBackAt = null
+            confirmDisconnect()
+            return
+        }
         val since = lastHomeBackAt?.let { System.currentTimeMillis() - it }
         when (BackPolicy.decide(onHomePage(), since)) {
             BackPolicy.Action.NavigateBack -> {
@@ -7355,7 +7445,12 @@ class MainActivity : Activity() {
         connectStatus.visibility = View.GONE
         // 会话已经在线：保活服务保持运行（从握手阶段就在跑），这里只把状态记进状态机。
         applyEffects(lifecycle.sessionReady())
-        enterSessionUi()
+        // 落地在**控制页**而不是画面（COL-267，用户原话「连接后不直接进入远程桌面」）：
+        // 视频解码、摄像头、麦克风都由用户在控制页逐条打开，连上这一刻一条都不发。
+        enterControlUi()
+        // 会话的媒体回调在这里挂上：声音/摄像头/文件都可能在**没进画面**时被打开，
+        // 回调晚挂一拍，用户在控制页点开声音就听不见（包到了没人接）。
+        attachSessionStreams()
         val rtt = ping?.let { (it.serverAtMs - it.sentAtMs).coerceAtLeast(0) }
         // SRP 的结果优先取这条会话自己报的（直连用这个），其次才是全局那一位（信令路径）。
         val srpOk: Boolean? = when (val srp = directOpened?.srp) {
@@ -7393,7 +7488,10 @@ class MainActivity : Activity() {
                 StunTargets.candidates(endpoint?.endpoint?.stun, host), host,
             )
         }
-        sessionMeta.text = meta.filter { it.isNotBlank() }.joinToString(" · ") + srpLabel + identityLabel
+        val metaLine = meta.filter { it.isNotBlank() }.joinToString(" · ") + srpLabel + identityLabel
+        sessionMeta.text = metaLine
+        // 控制页那一行写同一句话（对端 / 链路 / RTT）：两个页面各拼一份迟早不一致。
+        if (::controlMetaText.isInitialized) controlMetaText.text = metaLine
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
         // 直连没有 lookup，被控端的屏表由它自己上报（applyDisplays 收到空表就隐藏选择器）。
@@ -7406,15 +7504,12 @@ class MainActivity : Activity() {
         }
         // PARTIAL 占位在首帧真正上屏前一直显示，期间由 videoDiagTick 每秒补一行读数。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
-        startVideoDecoder()
+        // 解码器**不在这里**起（COL-267）：用户还没点「远程桌面」，这时解码就是「自动进入画面」
+        // 的另一半 —— 见 [enterPictureUi]。首帧占位与每秒读数也随之挪过去。
         // 解锁服务真值：一进会话就问一次（SCM 实查）。不问的话底栏那一格会停在「不知道」，
         // 用户第一次点它只会得到「正在查询」—— 那是可以避免的一次等待。
         requestUnlockServiceState()
         applyMediaUi()
-        // 首帧前那块占位要能自证：立刻写一次，之后每秒刷一次（不跟帧走，见 videoDiagTick）。
-        videoDiagHandler.removeCallbacks(videoDiagTick)
-        updateVideoPlaceholder()
-        videoDiagHandler.postDelayed(videoDiagTick, VIDEO_DIAG_TICK_MS)
         renderState()
         Toast.makeText(
             this,
@@ -7522,12 +7617,16 @@ class MainActivity : Activity() {
      * 挂接媒体帧回调并启动解码器。SurfaceView 的 surface 可能尚未创建，
      * 用 SurfaceHolder.Callback 在 surfaceCreated 时再 configure MediaCodec。
      */
-    private fun startVideoDecoder() {
+    /**
+     * 挂接这条会话的媒体回调（COL-267）。
+     *
+     * 为什么与「起解码器」拆开：声音（被控端麦克风下行）的包回调原先写死在起解码器那一段里，
+     * 而那段只在**进画面**时跑。控制页上把「声音」打开，包照常到、回调却没人接 ——
+     * 按钮写着「已开」（回执是真的），用户听到的是沉默。会话回调属于**会话**，
+     * 画面与解码器属于**画面**，两件事从这一批起各自有入口。
+     */
+    private fun attachSessionStreams() {
         val sess = session ?: return
-        firstFrameRendered = false
-        // 每段会话都重新武装首帧兜底：第二次连接的解码器是干净的，等不到 IDR 就是黑屏
-        // （2026-12-05 第三次现场），而这条等待只能按时间判（见 [FirstFrameWatchdog]）。
-        firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
         // 可视区的回答在这里落地：收到 ack 才知道被控端实际裁了哪一块、输出多大。
         sess.onViewportAck = { ack -> onViewportAck(ack) }
         // 光标通道（schema_rev 26）：新会话从零开始 —— 形状缓存也清（shape_id 是**被控端**
@@ -7565,20 +7664,6 @@ class MainActivity : Activity() {
             // 1 秒延迟避开"断流 → 立刻重试 → 再断流"。
             if (!baked) viewportHandler.postDelayed({ if (connected) session?.requestCursorChannel() }, 1000L)
         }
-        // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
-        // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
-        sess.requestCursorChannel()
-        // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
-        // （否则第一次上报会被判成"与上一份相同"而永远不发）。
-        viewportReportGate.reset()
-        // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
-        // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
-        requestViewportReport()
-        // 起步就要一颗 IDR（NYCD-157）：宿主自己的 GOP 最长 2s，2026-12-05 现场那颗关键帧
-        // 比解码器起来晚 1.1 秒才发出——而这 1.1 秒只是"在等下一个 GOP"。要一颗比等 GOP 快。
-        // 限频在 SessionClient 的 KeyframeResync 里：这一次算"第一次"，同一秒内解码闸门与
-        // 首帧兜底再来要都属于合并，不会变成 IDR 风暴。
-        sess.onDecoderWaitingForIdr()
         // 远端音频：读线程只投递，解码与播放都在 AudioPlayer 自己的线程。
         sess.onAudioPacket = { packet ->
             audioPlayer.push(AudioPlayer.Packet(packet.seq, packet.aac, packet.durationMs))
@@ -7611,6 +7696,33 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /**
+     * 起画面：首帧兜底、光标通道声明、可视区上报与解码器都在这里。
+     *
+     * 只有「远程桌面」这一条入口会调它 —— 连上就调，等于「连上自动进画面」。
+     */
+    private fun startVideoDecoder() {
+        val sess = session ?: return
+        firstFrameRendered = false
+        // 每段会话都重新武装首帧兜底：第二次连接的解码器是干净的，等不到 IDR 就是黑屏
+        // （2026-12-05 第三次现场），而这条等待只能按时间判（见 [FirstFrameWatchdog]）。
+        firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
+        // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
+        // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
+        sess.requestCursorChannel()
+        // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
+        // （否则第一次上报会被判成"与上一份相同"而永远不发）。
+        viewportReportGate.reset()
+        // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
+        // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
+        requestViewportReport()
+        // 起步就要一颗 IDR（NYCD-157）：宿主自己的 GOP 最长 2s，2026-12-05 现场那颗关键帧
+        // 比解码器起来晚 1.1 秒才发出——而这 1.1 秒只是"在等下一个 GOP"。要一颗比等 GOP 快。
+        // 限频在 SessionClient 的 KeyframeResync 里：这一次算"第一次"，同一秒内解码闸门与
+        // 首帧兜底再来要都属于合并，不会变成 IDR 风暴。
+        sess.onDecoderWaitingForIdr()
         // Surface 的创建回调已在 buildSessionPane 里注册（转屏/回后台都可能重建它），
         // 这里只负责「现在就有一个可用 surface」的那条常见路径。
         val holder = videoSurface.holder
@@ -9046,6 +9158,9 @@ class MainActivity : Activity() {
         // 摄像头 / 麦克风是**被控端的设备**：断开前先发 stop，别在别人机器上留一支亮着的摄像头。
         mediaSwitches.stopAll(session)
         stopAudioPlayback("leave_session")
+        // 控制页的五条通道一起回到不可用：上一场「开着」的状态带进下一场就是骗人。
+        sessionControl.onSessionEnded()
+        pictureDecoderStarted = false
         applyMediaUi()
         closeSessionResources()
         // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。
@@ -9133,6 +9248,15 @@ class MainActivity : Activity() {
         droppedReason.text = reason
         droppedGuidance.text = notice.guidance
         droppedOverlay.visibility = View.VISIBLE
+        // 会话在控制页（没进画面）上死掉时，断线浮层在画面那一层里，用户看不到：
+        // 控制页自己说出原因，并让五条通道一起变灰 —— 否则按钮还写着「关」，点了只会收到
+        // 「尚未连接」这种对一个刚断的会话没有意义的回答。
+        sessionControl.onSessionEnded()
+        if (::controlPane.isInitialized) {
+            controlNotice.text = notice.title + "：" + reason + "\n" + notice.guidance
+            controlNotice.visibility = View.VISIBLE
+            applyControlUi()
+        }
     }
 
     /**
@@ -9225,6 +9349,322 @@ class MainActivity : Activity() {
         note("失败：" + message)
     }
 
+    // ---------------- 会话控制页（COL-267） ----------------
+
+    /**
+     * 控制页：连接成功后的落地页。会话状态 + 五条通道 + 断开，**不进入画面**。
+     *
+     * 为什么风格与连接页同一套（卡片流）：用户在同一个 App 里从主控端页发起连接，落回来的是
+     * 同一张皮的另一个页面才不突兀；而画面是全屏沉浸式的另一层（[enterSessionUi]），两者
+     * 互相切换，不叠在一起。
+     */
+    private fun buildControlPage(): View {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(ui.color(R.color.nyc_bg))
+            isFillViewport = true
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(16))
+        }
+        scroll.addView(
+            col,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val head = TextView(this).apply {
+            text = "会话控制"
+            textSize = 20f
+            setTextColor(ui.color(R.color.nyc_text))
+            contentDescription = "会话控制页：五条通道各自开关，点远程桌面才进入画面"
+        }
+        col.addView(head)
+
+        // 会话状态（对端 / 链路 / RTT）：用户的第一个问题永远是「我连到哪了」。
+        val statusCard = ui.card("会话状态", null)
+        controlMetaText = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+        }
+        statusCard.body.addView(controlMetaText, ui.matchWrap())
+        controlNotice = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_danger))
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        statusCard.body.addView(controlNotice, ui.matchWrap())
+        col.addView(statusCard.root, ui.cardParams())
+
+        // 五条通道：一张卡里五行，顺序固定（远程桌面 / 声音 / 摄像头 / 静音 / 文件互传）。
+        val lanesCard = ui.card("通道（每条各自开关，互不牵连）", null)
+        for (lane in ControlLane.values()) {
+            lanesCard.body.addView(buildControlTile(lane))
+        }
+        col.addView(lanesCard.root, ui.cardParams())
+
+        // 文件互传：面板就在控制页里，不需要先进画面（先有画面再传文件正是上一版的形状）。
+        val fileCard = ui.card("文件互传", null)
+        controlFileBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        controlFileBody.addView(
+            barButton("发送文件…") { pickFileForSend() }.apply {
+                contentDescription = "发送文件：打开系统文件选择器"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
+        controlFileEmpty = TextView(this).apply {
+            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, dp(8), 0, 0)
+        }
+        controlFileBody.addView(controlFileEmpty, ui.matchWrap())
+        controlFileOffers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileOffers, ui.matchWrap())
+        controlFileRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileRows, ui.matchWrap())
+        fileCard.body.addView(controlFileBody, ui.matchWrap())
+        col.addView(fileCard.root, ui.cardParams())
+
+        val disconnect = barButton("断开") { confirmDisconnect() }.apply {
+            contentDescription = "断开当前会话"
+            setTextColor(ui.color(R.color.nyc_danger))
+        }
+        col.addView(disconnect, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+        ))
+        return scroll
+    }
+
+    /** 一枚通道按钮：标题行（名字 + 状态词）+ 副标题（灰态的原因 / 开关的说明）。 */
+    private fun buildControlTile(lane: ControlLane): View {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = controlTileBackground(LanePhase.OFF)
+            minimumHeight = dp(UiPalette.TOUCH_DP)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+        }
+        val label = TextView(this).apply {
+            text = lane.label
+            textSize = 15f
+            setTextColor(ui.color(R.color.nyc_text))
+        }
+        val hint = TextView(this).apply {
+            textSize = 11f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            setPadding(0, dp(2), 0, 0)
+        }
+        tile.addView(label, ui.matchWrap())
+        tile.addView(hint, ui.matchWrap())
+        tile.setOnClickListener { onControlLaneTapped(lane) }
+        controlTiles[lane] = tile
+        controlTileLabels[lane] = label
+        controlTileHints[lane] = hint
+        return tile
+    }
+
+    /** 三态底色：开 = 强调色描边，关 = 常态，不可用 = 半透明（原因写在副标题里，不靠颜色暗示）。 */
+    private fun controlTileBackground(phase: LanePhase): Drawable {
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+            setColor(
+                when (phase) {
+                    LanePhase.ON -> UiPalette.TILE_PRESSED_ARGB
+                    LanePhase.OFF -> UiPalette.SURFACE_ARGB
+                    LanePhase.UNAVAILABLE -> UiPalette.TILE_PRESSED_ARGB
+                },
+            )
+            setStroke(
+                dp(UiPalette.STROKE_DP),
+                if (phase == LanePhase.ON) UiPalette.ACCENT_ARGB else UiPalette.STROKE_ARGB,
+            )
+        }
+        val list = StateListDrawable()
+        list.addState(
+            intArrayOf(android.R.attr.state_pressed),
+            GradientDrawable().apply {
+                cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+                setColor(UiPalette.TILE_PRESSED_ARGB)
+            },
+        )
+        list.addState(intArrayOf(), bg)
+        return list
+    }
+
+    /**
+     * 点一条通道：转发给 [sessionControl]，界面只负责刷新。
+     *
+     * 不在这里写任何「点声音顺手也进画面」之类的组合动作 —— 五条通道互相独立正是这一批的
+     * 唯一产品事实（见 `SessionControlTest`）；组合逻辑一旦进了点击回调，就再也测不红了。
+     */
+    private fun onControlLaneTapped(lane: ControlLane) {
+        val reason = when (lane) {
+            ControlLane.DESKTOP -> sessionControl.toggleDesktop(controlLink)
+            ControlLane.AUDIO -> sessionControl.toggleAudio(controlLink)
+            ControlLane.CAMERA -> sessionControl.toggleCamera(controlLink)
+            ControlLane.MUTE -> sessionControl.toggleMute(controlLink)
+            ControlLane.FILE -> sessionControl.toggleFiles(controlLink)
+        }
+        Log.i(
+            TAG,
+            "control_tap=" + lane.name.lowercase() +
+                " phase=" + sessionControl.lane(lane).phase +
+                " desktop=" + sessionControl.desktopOn +
+                " reason=" + (reason ?: "-"),
+        )
+        applyControlUi()
+        if (reason != null) Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * 五条通道的界面投影：标题里的状态词、副标题的原因、底色、读屏文案一起刷。
+     *
+     * 灰态**必须**带原因（对端不支持 / 被拒 / 未连接）：只把字变灰，用户会一直点一个
+     * 永远不会变的东西 —— 这正是用户之前报过的「点了没反应」。
+     */
+    private fun applyControlUi() {
+        if (!::controlPane.isInitialized) return
+        for (lane in ControlLane.values()) {
+            val view = sessionControl.lane(lane)
+            val word = when (view.phase) {
+                LanePhase.ON -> "开"
+                LanePhase.OFF -> "关"
+                LanePhase.UNAVAILABLE -> "不可用"
+            }
+            controlTileLabels[lane]?.text = lane.label + " · " + word
+            controlTileHints[lane]?.text = view.hint
+            controlTiles[lane]?.apply {
+                background = controlTileBackground(view.phase)
+                alpha = if (view.phase == LanePhase.UNAVAILABLE) 0.6f else 1f
+                contentDescription = lane.label + "：" + word + " —— " + view.hint
+            }
+            controlTileLabels[lane]?.setTextColor(
+                if (view.phase == LanePhase.UNAVAILABLE) {
+                    ui.color(R.color.nyc_text_muted)
+                } else {
+                    ui.color(R.color.nyc_text)
+                },
+            )
+        }
+        if (::controlFileBody.isInitialized) {
+            controlFileBody.visibility = if (sessionControl.filesOpen) View.VISIBLE else View.GONE
+        }
+    }
+
+    /**
+     * 五条通道的发送端：媒体两路直接交给会话（与底栏同一个发送实现），
+     * 画面与文件是本地界面动作（没有对应的协议消息，见报告里的协议缺口）。
+     */
+    private val controlLink = object : ControlLink {
+        // 画面与文件是本地界面动作，除了「还没连上」之外没有别的失败形态：不包 try/catch，
+        // 因为一个兜底的 RuntimeException 会把真正的编程错误（例如空指针）藏成一句提示语。
+        override fun startDesktop(): String? {
+            enterPictureUi()
+            return null
+        }
+
+        override fun stopDesktop(): String? {
+            leavePictureUi()
+            return null
+        }
+
+        override fun startAudio(): String? = session?.startAudio() ?: SessionControl.NOT_CONNECTED
+
+        override fun stopAudio(audioId: String): String? =
+            session?.stopAudio(audioId) ?: SessionControl.NOT_CONNECTED
+
+        override fun startCamera(): String? = session?.startCamera() ?: SessionControl.NOT_CONNECTED
+
+        override fun stopCamera(cameraId: String): String? =
+            session?.stopCamera(cameraId) ?: SessionControl.NOT_CONNECTED
+
+        override fun setHostMute(muted: Boolean): String? =
+            session?.setHostAudioMuted(muted, ++hostAudioSeq) ?: SessionControl.NOT_CONNECTED
+
+        override fun openFiles(): String? {
+            openControlFilePanel()
+            return null
+        }
+
+        override fun closeFiles(): String? = null
+    }
+
+    /** 在控制页里展开文件面板（滚动到能看到发送按钮的位置）。 */
+    private fun openControlFilePanel() {
+        if (!::controlPane.isInitialized) return
+        controlFileBody.visibility = View.VISIBLE
+        // 面板在页面最下面：展开之后滚到底部，否则用户点完看不到任何变化（以为没生效）。
+        (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** 连接成功后的落地：控制页（不是画面）。 */
+    private fun enterControlUi() {
+        sessionControl.onSessionReady(controlLink)
+        topBar.visibility = View.GONE
+        bottomNav.visibility = View.GONE
+        statusBar.visibility = View.GONE
+        sessionPane.visibility = View.GONE
+        controlPane.visibility = View.VISIBLE
+        applyImmersive(false)
+        // 断线提示只属于上一次断掉的那条会话：新会话落地时必须清掉。
+        controlNotice.visibility = View.GONE
+        controlNotice.text = ""
+        applyControlUi()
+    }
+
+    /**
+     * 进入画面：只有这一条路会起视频解码。
+     *
+     * 解码器每段会话只起一次：退出画面再进来不该重建（重建会把首帧闸门与像素尺寸全部重来
+     * 一遍，用户看到的是第二块黑屏）。会话断开时那个标志由 [leaveSession] 清掉。
+     */
+    private fun enterPictureUi() {
+        if (!::controlPane.isInitialized) return
+        controlPane.visibility = View.GONE
+        enterSessionUi()
+        if (!pictureDecoderStarted) {
+            pictureDecoderStarted = true
+            startVideoDecoder()
+            videoDiagHandler.removeCallbacks(videoDiagTick)
+            updateVideoPlaceholder()
+            videoDiagHandler.postDelayed(videoDiagTick, VIDEO_DIAG_TICK_MS)
+        }
+    }
+
+    /**
+     * 退出画面回控制页：会话不断、五条通道的状态一条不动。
+     *
+     * 这里刻意**不做**任何 stop：画面是本地解码，退出它不等于结束会话（用户的原话是
+     * 「退出来还在这个会话里」）；摄像头/麦克风是**被控端的设备**，它们只能由各自的开关关。
+     */
+    private fun leavePictureUi() {
+        if (!::controlPane.isInitialized) return
+        // 画面上按住的键与鼠标键先放掉：离开这一层之后没有任何界面能再收到它们的抬起事件。
+        releaseAllKeys("leave_picture")
+        releaseMouseButtons("leave_picture")
+        hideIme()
+        applyOverlay(SessionOverlay.NONE, "leave_picture")
+        sessionPane.visibility = View.GONE
+        applyImmersive(false)
+        controlPane.visibility = View.VISIBLE
+        applyControlUi()
+    }
+
     /**
      * 进入会话界面：画面占满整块屏幕。
      *
@@ -9239,6 +9679,7 @@ class MainActivity : Activity() {
         topBar.visibility = View.GONE
         bottomNav.visibility = View.GONE
         statusBar.visibility = View.GONE
+        if (::controlPane.isInitialized) controlPane.visibility = View.GONE
         sessionPane.visibility = View.VISIBLE
         applyImmersive(true)
         // 还要再补两次：这一刻顶层 DecorView 往往还没附着/测量完，第一次 hide() 会被系统
@@ -9256,6 +9697,8 @@ class MainActivity : Activity() {
         // 标识只对「这一次会话」成立：会话结束就撤掉，下一次重新判定。
         sessionBadge = null
         if (::unencryptedBadge.isInitialized) unencryptedBadge.visibility = View.GONE
+        // 控制页也是会话层：会话结束时一起收掉，不然返回按钮会落在一块没有会话的页面上。
+        if (::controlPane.isInitialized) controlPane.visibility = View.GONE
         topBar.visibility = View.VISIBLE
         bottomNav.visibility = View.VISIBLE
         statusBar.visibility = View.VISIBLE
@@ -9559,6 +10002,8 @@ class MainActivity : Activity() {
             ::sessionPane.isInitialized
         ) {
             sessionPane.visibility = View.GONE
+            // 控制页同理：它描述的是**这条会话**，会话没了就不该继续占着屏幕。
+            if (::controlPane.isInitialized) controlPane.visibility = View.GONE
         }
     }
 
