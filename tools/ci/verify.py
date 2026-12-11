@@ -202,6 +202,64 @@ def save_entry(cache: Path, lane: str, entry: dict) -> None:
             time.sleep(0.01 * (attempt + 1))
 
 
+def _consumed_entries(spec: dict) -> list[tuple[str, bool]]:
+    """`consumes` 的规范化形式：[(相对路径, 是否必需)]。字符串条目视为可选。"""
+    entries: list[tuple[str, bool]] = []
+    for item in spec.get("consumes") or []:
+        if isinstance(item, str):
+            entries.append((item, False))
+        else:
+            entries.append((str(item["path"]), bool(item.get("required"))))
+    return entries
+
+
+def _consumed_digest(root: Path, spec: dict) -> str:
+    """车道消费的**产物**（别的车道产出的文件）的 sha256。
+
+    为什么要有：`flutter-build` 把 `native-msvc` 产出的宿主 exe 拷进构建目录再打包。
+    产物由 MSVC/Windows SDK 决定，源码没动时摘要不会变 —— 于是「换了一个编译器产出的 exe」
+    会被旧 PASS 复用，等于用旧 exe 验新 shell。把产物内容算进摘要，只在产物真变时失效。
+    产物缺失时记 `missing:`，与任何历史摘要都不相等（干净树首次跑之前不可能命中）。
+    """
+    parts: list[str] = []
+    for rel, _required in _consumed_entries(spec):
+        path = Path(root) / rel
+        # absent 也进摘要：可选产物「后来才编出来」与「一直都在」不是同一份输入。
+        parts.append(f"{rel}:{_sha256_file(path) if path.is_file() else 'absent'}")
+    return "consumes[" + ",".join(parts) + "]"
+
+
+def cache_allowed(spec: dict, root: Path | None = None) -> bool:
+    """这条车道的结果能不能进复用缓存。
+
+    唯一禁止的理由是「输入集合声明不全」：步骤跑起来还会读夹具、baseline、工具链版本，
+    声明不出来的车道（例如 `native-msvc` 依赖的 MSVC/SDK 版本）宁可每轮重跑，
+    也不许拿一份「输入其实变了但摘要没变」的旧 PASS 给现在背书。
+    """
+    if spec.get("uncacheable"):
+        return False
+    if root is not None and spec.get("consumes"):
+        # 只有**必需**产物缺了才叫「无法复核」；可选产物（客户端 exe、FFI DLL）缺了 cmake 自己会跳过，
+        # 它的 absent 已进摘要，所以缓存仍然成立 —— 否则干净树永远不可复用。
+        return all((Path(root) / rel).is_file() for rel, required in _consumed_entries(spec) if required)
+    return True
+
+
+def _uncacheable_reason(spec: dict) -> str:
+    return str(spec.get("uncacheable") or "").strip()
+
+
+def _cache_off_reason(spec: dict, root: Path) -> str:
+    """`cache=off` 的原因：声明不全，或它消费的产物这轮不在。"""
+    reason = _uncacheable_reason(spec)
+    if reason:
+        return reason
+    missing = [
+        rel for rel, required in _consumed_entries(spec) if required and not (Path(root) / rel).is_file()
+    ]
+    return f"消费的产物不在：{', '.join(missing)}" if missing else ""
+
+
 def lane_digest(
     root: Path, lane: str, spec: dict, commands: list[tuple[str, list[str]]], hashes: dict[str, str]
 ) -> str:
@@ -219,6 +277,7 @@ def lane_digest(
         if path.is_file():
             digest.update(f"{self_file}:{_sha256_file(path)}\n".encode())
     digest.update(f"toolchain={_toolchain_marker(spec.get('toolchain') or [])}\n".encode())
+    digest.update(f"{_consumed_digest(root, spec)}\n".encode())
     return digest.hexdigest()
 
 
@@ -433,6 +492,7 @@ def run(
         reusable = (
             mode == "affected"
             and reuse
+            and cache_allowed(spec, root)
             and entry is not None
             and entry.get("status") == "pass"
             and entry.get("digest") == digest
@@ -461,7 +521,7 @@ def run(
                 status = "FAIL"
                 break
         seconds = time.time() - started
-        if status == "PASS":
+        if status == "PASS" and cache_allowed(spec, root):
             save_entry(
                 cache,
                 lane,
@@ -488,7 +548,11 @@ def run(
             }
         )
         if not as_json:
-            print(f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} detail={details[-1] if details else ''}")
+            cache_note = "" if cache_allowed(spec, root) else f" cache=off（{_cache_off_reason(spec, root)}）"
+            print(
+                f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} "
+                f"detail={details[-1] if details else ''}{cache_note}"
+            )
             if explain:
                 print(f"     why: {reasons.get(lane, '')} digest={digest[:12]} artifacts_missing={missing or '-'}")
 
@@ -557,9 +621,11 @@ def cmd_status() -> int:
     plan = load_plan(REPO_ROOT_DEFAULT)
     cache = cache_dir(plan)
     print(f"CACHE {cache}")
-    for lane in plan["lanes"]:
+    for lane, spec in plan["lanes"].items():
         entry = load_entry(cache, lane)
-        if entry is None:
+        if not cache_allowed(spec, REPO_ROOT_DEFAULT):
+            print(f"  {lane:<16} 不进缓存（{_cache_off_reason(spec, REPO_ROOT_DEFAULT)}）")
+        elif entry is None:
             print(f"  {lane:<16} (无记录)")
         else:
             print(
@@ -567,6 +633,12 @@ def cmd_status() -> int:
                 f"age={_age_text(entry.get('at', ''))} root={entry.get('root')}"
             )
     # CI job ↔ 本地车道的一致表：缺哪一条，本地就看不见那一类红。
+    uncacheable = [lane for lane, spec in plan["lanes"].items() if not cache_allowed(spec, REPO_ROOT_DEFAULT)]
+    print(
+        "CACHE 可复用车道 "
+        f"{len(plan['lanes']) - len(uncacheable)}/{len(plan['lanes'])}"
+        + (f"；不进缓存：{', '.join(uncacheable)}" if uncacheable else "")
+    )
     print("CI-JOB 覆盖（本地车道 = 远端 job 的命令）")
     missing = 0
     for job_id, workflow in sorted(_ci_jobs().items()):

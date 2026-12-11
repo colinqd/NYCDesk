@@ -41,7 +41,7 @@ _FAILURES: list[str] = []
 def check(name: str, condition: bool, detail: str) -> None:
     print(f"[{'PASS' if condition else 'FAIL'}] {name} {detail}")
     if not condition:
-        _FAILURES.append(name)
+        _FAILURES.append(f"{name}: {detail}")
 
 
 def test_only_runs_every_step() -> None:
@@ -105,10 +105,15 @@ def test_dependencies_are_materialized() -> None:
         if "flutter-build" not in selected:
             return
         resolved, resolved_plan = V.with_dependencies(root, PLAN, STEPS, JOBS, selected, step_plan)
+        # 平台无关：Linux 上 native-msvc 的步骤是 windows-only，_lane_commands 会返回空表；
+        # 「补进来了」看 lanes，「步骤对」看该平台上真正可跑的步骤，两件事分开断言。
+        expected_steps = [
+            name for name, _argv in V._lane_commands("native-msvc", PLAN["lanes"]["native-msvc"], STEPS, JOBS)
+        ]
         check(
             "needs-materialized-when-artifact-missing",
-            "native-msvc" in resolved and (resolved_plan.get("native-msvc") or []),
-            f"resolved={resolved}",
+            "native-msvc" in resolved and resolved_plan.get("native-msvc", None) == expected_steps,
+            f"resolved={resolved} steps={resolved_plan.get('native-msvc')} expected={expected_steps}",
         )
         host = root / "build/win_media/nycdesk_host.exe"
         host.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +150,101 @@ def test_plan_matches_declared_lanes() -> None:
     check("lanes-are-resolvable", not dangling, f"dangling={dangling}")
 
 
+
+
+def test_fixture_change_invalidates_lane() -> None:
+    """夹具是三端共用向量：改了 `tests/fixtures/**`，读过它的车道必须换摘要（否则缓存替坏人背书）。"""
+    fixture = "tests/fixtures/paircode_vectors.json"
+    before = {"server/signaling/go.mod": "a" * 64, fixture: "1" * 64}
+    after = {"server/signaling/go.mod": "a" * 64, fixture: "2" * 64}
+    for lane in ("go", "flutter", "android", "native-mingw"):
+        spec = PLAN["lanes"][lane]
+        commands = V._lane_commands(lane, spec, STEPS, JOBS)
+        d0 = V.lane_digest(REPO_ROOT, lane, spec, commands, before)
+        d1 = V.lane_digest(REPO_ROOT, lane, spec, commands, after)
+        check(f"fixture-invalidates-{lane}", d0 != d1, f"{d0[:8]} -> {d1[:8]}")
+    # 反过来：只改 Go 源码，flutter 车道必须仍然 REUSED（否则去重白做）。
+    spec = PLAN["lanes"]["flutter"]
+    commands = V._lane_commands("flutter", spec, STEPS, JOBS)
+    base = {"apps/desktop_ui/lib/main.dart": "c" * 64}
+    go_changed = dict(base)
+    go_changed["server/signaling/main.go"] = "d" * 64
+    d0 = V.lane_digest(REPO_ROOT, "flutter", spec, commands, base)
+    d1 = V.lane_digest(REPO_ROOT, "flutter", spec, commands, go_changed)
+    check("unaffected-lane-still-reusable", d0 == d1, f"flutter {d0[:8]} == {d1[:8]}")
+
+
+def test_uncacheable_lanes_are_declared() -> None:
+    """输入声明不全的车道必须显式 uncacheable，并且 `--status` 能把它列出来。"""
+    msvc = PLAN["lanes"]["native-msvc"]
+    check("msvc-not-cached", not V.cache_allowed(msvc), f"reason={V._uncacheable_reason(msvc)[:40]}")
+    check("go-cached", V.cache_allowed(PLAN["lanes"]["go"]), "go cache=on")
+    undeclared = [
+        lane
+        for lane, spec in PLAN["lanes"].items()
+        if V.cache_allowed(spec) and not spec.get("inputs")
+    ]
+    check("cacheable-lanes-declare-inputs", not undeclared, f"undeclared={undeclared}")
+
+
+
+
+def test_consumed_artifact_change_invalidates_lane() -> None:
+    """`flutter-build` 消费 native-msvc 产出的**每一个**二进制：任一变了、源码没变，都必须失效。"""
+    import re
+
+    spec = PLAN["lanes"]["flutter-build"]
+    commands = V._lane_commands("flutter-build", spec, STEPS, JOBS)
+    hashes = {"apps/desktop_ui/lib/main.dart": "c" * 64}
+    entries = V._consumed_entries(spec)
+    check("consumes-declared", len(entries) >= 3, f"consumes={[rel for rel, _ in entries]}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        check("consumes-missing-not-cached", not V.cache_allowed(spec, root), "必需产物不在 -> cache=off")
+        for rel, _required in entries:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"A")
+        check("consumes-present-cached", V.cache_allowed(spec, root), "必需产物在 -> cache=on")
+        baseline = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+        # 逐个元素改字节：只查 consumes[0] 会让「列表漏项」永远通过。
+        for index, (rel, _required) in enumerate(entries):
+            path = root / rel
+            original = path.read_bytes()
+            path.write_bytes(original + b"-changed")
+            changed = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+            check(
+                f"consumes[{index}]-change-invalidates",
+                changed != baseline,
+                f"{rel} {baseline[:8]} -> {changed[:8]}",
+            )
+            path.write_bytes(original)
+        # 可选产物缺失：仍然可缓存（absent 已进摘要），但摘要与「全在」不同。
+        optional = [rel for rel, required in entries if not required]
+        if optional:
+            (root / optional[0]).unlink()
+            check("optional-absent-still-cacheable", V.cache_allowed(spec, root), f"{optional[0]} absent")
+            check(
+                "optional-absent-changes-digest",
+                V.lane_digest(root, "flutter-build", spec, commands, hashes) != baseline,
+                f"{optional[0]} absent -> digest differs",
+            )
+
+    # 对照 cmake：consumes 与 copy_runtime_deps.cmake 的拷贝清单必须互相对得上（漏一个就红）。
+    raw = (REPO_ROOT / "apps/desktop_ui/windows/copy_runtime_deps.cmake").read_text(encoding="utf-8")
+    # 只看真正的拷贝语句与候选列表：注释里提到的 exe（被测应用自己的 nycdesk_desktop_ui.exe）不是拷贝对象。
+    cmake = " ".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+    referenced = set(re.findall(r"(nycdesk_[a-z_]+\.(?:exe|dll))", cmake))
+    declared = {Path(rel).name for rel, _required in entries}
+    check(
+        "consumes-covers-cmake-copies",
+        referenced <= declared,
+        f"cmake={sorted(referenced)} declared={sorted(declared)}",
+    )
+    check("consumes-has-no-phantom", declared <= referenced, f"phantom={sorted(declared - referenced)}")
+
+
 def main() -> int:
     for test in (
         test_only_runs_every_step,
@@ -153,8 +253,16 @@ def main() -> int:
         test_dependencies_are_materialized,
         test_executor_comes_from_requested_root,
         test_plan_matches_declared_lanes,
+        test_fixture_change_invalidates_lane,
+        test_uncacheable_lanes_are_declared,
+        test_consumed_artifact_change_invalidates_lane,
     ):
         test()
+    # 汇总块放在最后：CI 的 annotation 只贴日志尾部 15 行，失败行必须落在这里，
+    # 否则看注释只知道「红了」，不知道红在哪一条（2026-12-11 为此重推过一次 CI）。
+    print(f"SUMMARY failures={len(_FAILURES)} platform={sys.platform}")
+    for failure in _FAILURES:
+        print(f"SUMMARY-FAIL {failure[:300]}")
     print(f"verify-selftest: {len(_FAILURES)} failure(s)")
     return 1 if _FAILURES else 0
 
