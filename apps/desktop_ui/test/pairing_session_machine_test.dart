@@ -154,6 +154,43 @@ void main() {
   // 现场形态：本端 15 秒没等到结论就判"这一轮失败"，而原生那条会话线程还在建链；
   // 后台重试 1 秒后又拨一次 —— 两条腿各自计时、重复开洞，先成功的那次还会被后到的
   // 失败覆盖。判据：上一轮的原生调用没返回之前，不许发起第二次尝试。
+  // review #3-1（PR #3，high）：第一次**成功**的连接不许把会话摘要丢掉。
+  //
+  // 现场形态：`FfiPairingGateway._finish()` 先发布 `sessionRunning=true`，再返回
+  // `PairingSuccess`。新装的 live listener 在摘要还没落地时就调了 `_settleConnected(null)`
+  // （连上即终态置位），随后 `_attemptLoop` 的 `_settled` 判断把那次**成功的返回**整个丢掉 ——
+  // 界面显示「已连接」，`session` 却是 null（对端/时长那一行退化成「未知对端」）。
+  // 判据：首次成功之后 `session` 非空，且后续 live 事件不许把它改掉。
+  testWidgets('首次成功连接后会话摘要不会丢，后续 live 事件也不覆盖它', (WidgetTester tester) async {
+    late _LivePairingGateway gateway;
+    gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async {
+        // 顺序与真实网关一致：先把「会话在跑」推给界面，再返回成功。
+        gateway.publishLive(const SessionLiveState(sessionRunning: true));
+        return PairingSuccess(_summary());
+      },
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(controller.dispose);
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.connected);
+    // 再推两拍：成功返回要能落到 _session 上，不能因为"已经 settled"被丢掉。
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.session, isNotNull, reason: '连上就终态，但摘要必须跟着落地（否则界面对端未知）');
+    expect(controller.session!.deviceName, 'dhl198');
+
+    // 后续 live 事件（例如对端改了分辨率）不得清掉摘要。
+    gateway.publishLive(const SessionLiveState(sessionRunning: true, remoteWidth: 2560, remoteHeight: 1440));
+    await tester.pump();
+    expect(controller.session, isNotNull, reason: 'live 事件只更新实时状态，不该覆盖会话摘要');
+    expect(controller.session!.deviceName, 'dhl198');
+    expect(controller.remoteWidth, 2560);
+  });
+
   testWidgets('上一轮调用还没返回时，后台重试不得再拨一次', (WidgetTester tester) async {
     final Completer<PairingResult> slowCall = Completer<PairingResult>();
     final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[

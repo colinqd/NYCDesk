@@ -459,15 +459,19 @@ class PairingController extends ChangeNotifier {
       attempt++;
       final _AttemptOutcome outcome =
           await _attemptOnce(generation, selected, request, signaling);
-      if (generation != _generation || _settled) {
-        return; // 已取消、被新请求取代，或已经连上：晚到的结论一律丢弃。
-      }
-      if (outcome.isDiscarded) {
-        return;
+      if (generation != _generation) {
+        return; // 已取消或被新请求取代：晚到的结论一律丢弃。
       }
       if (outcome.isSuccess) {
+        // 成功**先于** `_settled` 判断（PR #3 review #1）：首帧/`sessionRunning` 会在
+        // 网关返回之前就把界面切成「已连接」，那时的摘要还是 null。若在这里因为"已经
+        // settled"把这次**成功返回**丢掉，摘要就永远落不下来 —— 界面「已连接」、
+        // 对端那一行却是「未知对端」。所以：同一代里的成功一律补装摘要（幂等）。
         _settleConnected(outcome.session);
         notifyListeners();
+        return;
+      }
+      if (_settled || outcome.isDiscarded) {
         return;
       }
       _recordFailure(outcome);
@@ -540,9 +544,11 @@ class PairingController extends ChangeNotifier {
     _beginInflight(call);
     try {
       final PairingResult result = await call.timeout(timeout);
-      if (generation != _generation || _settled) {
-        return const _AttemptOutcome.discarded(); // 已取消/已连上：结论丢弃（调用方也不看）
+      if (generation != _generation) {
+        return const _AttemptOutcome.discarded(); // 已取消/被新请求取代：结论丢弃
       }
+      // 这里**不**因为 `_settled` 丢弃：首帧可能在网关返回之前就把界面切成「已连接」，
+      // 而这次的返回值正是会话摘要唯一的来源（PR #3 review #1）。调用方会幂等地补上它。
       switch (result) {
         case PairingSuccess(session: final SessionSummary session):
           return _AttemptOutcome.success(session);
@@ -564,9 +570,11 @@ class PairingController extends ChangeNotifier {
       // 超时只是**本端这一轮**的结论，不是"连不上"：原生会话线程可能还在建链，
       // 而且真建起来之后画面会自己出来（现场就是这样）。所以迟到的成功照样认。
       unawaited(call.then((PairingResult late) {
-        if (generation != _generation || _settled) {
+        if (generation != _generation) {
           return;
         }
+        // 与上面同一条理由：这一代里迟到的成功要能把摘要补上，即使界面已经被
+        // 首帧切成「已连接」（`_settleConnected` 幂等，只会补 session）。
         if (late is PairingSuccess) {
           _settleConnected(late.session);
           notifyListeners();
