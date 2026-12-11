@@ -41,7 +41,7 @@ _FAILURES: list[str] = []
 def check(name: str, condition: bool, detail: str) -> None:
     print(f"[{'PASS' if condition else 'FAIL'}] {name} {detail}")
     if not condition:
-        _FAILURES.append(name)
+        _FAILURES.append(f"{name}: {detail}")
 
 
 def test_only_runs_every_step() -> None:
@@ -105,10 +105,15 @@ def test_dependencies_are_materialized() -> None:
         if "flutter-build" not in selected:
             return
         resolved, resolved_plan = V.with_dependencies(root, PLAN, STEPS, JOBS, selected, step_plan)
+        # 平台无关：Linux 上 native-msvc 的步骤是 windows-only，_lane_commands 会返回空表；
+        # 「补进来了」看 lanes，「步骤对」看该平台上真正可跑的步骤，两件事分开断言。
+        expected_steps = [
+            name for name, _argv in V._lane_commands("native-msvc", PLAN["lanes"]["native-msvc"], STEPS, JOBS)
+        ]
         check(
             "needs-materialized-when-artifact-missing",
-            "native-msvc" in resolved and (resolved_plan.get("native-msvc") or []),
-            f"resolved={resolved}",
+            "native-msvc" in resolved and resolved_plan.get("native-msvc", None) == expected_steps,
+            f"resolved={resolved} steps={resolved_plan.get('native-msvc')} expected={expected_steps}",
         )
         host = root / "build/win_media/nycdesk_host.exe"
         host.parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +199,11 @@ def main() -> int:
         test_uncacheable_lanes_are_declared,
     ):
         test()
+    # 汇总块放在最后：CI 的 annotation 只贴日志尾部 15 行，失败行必须落在这里，
+    # 否则看注释只知道「红了」，不知道红在哪一条（2026-12-11 为此重推过一次 CI）。
+    print(f"SUMMARY failures={len(_FAILURES)} platform={sys.platform}")
+    for failure in _FAILURES:
+        print(f"SUMMARY-FAIL {failure[:300]}")
     print(f"verify-selftest: {len(_FAILURES)} failure(s)")
     return 1 if _FAILURES else 0
 
