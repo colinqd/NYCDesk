@@ -7,6 +7,8 @@
 // COL-254 起入口从浮动控制面板挪到了画面右上角的会话工具栏：同一件事（看对端摄像头）
 // 在界面上只能有一个按钮。入口的灰/亮只看 lane 状态。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
@@ -186,6 +188,40 @@ void main() {
 
     expectNoKey('cameraWindow');
     expect(gateway.stops, greaterThanOrEqualTo(1), reason: 'lane 关了却还开着摄像头＝骗用户');
+  });
+
+  test('关窗（stop）之后迟到的 start 结果不再改状态', () async {
+    final FakeCameraGateway gateway = FakeCameraGateway()..gate = Completer<void>();
+    addTearDown(gateway.dispose);
+    final CameraController controller = CameraController(gateway: gateway);
+
+    final Future<void> started = controller.start();
+    expect(controller.state, CameraState.starting);
+
+    await controller.stop();
+    expect(controller.state, CameraState.off);
+    gateway.gate!.complete();
+    await started;
+
+    expect(
+      controller.state,
+      CameraState.off,
+      reason: '在途 start 的结论不得把已经关掉的窗口改回 starting/on/failed',
+    );
+    expect(controller.message, isNull);
+  });
+
+  test('dispose 之后迟到的 start 结果不崩（不 notify 已销毁的 controller）', () async {
+    final FakeCameraGateway gateway = FakeCameraGateway()..gate = Completer<void>();
+    addTearDown(gateway.dispose);
+    final CameraController controller = CameraController(gateway: gateway);
+
+    final Future<void> started = controller.start();
+    controller.dispose();
+    gateway.gate!.complete();
+
+    // 旧实现在这里会抛 "A CameraController was used after being disposed"（PR #5 review）。
+    await started;
   });
 
   testWidgets('控制器没有纹理时小窗显示占位说明，不摆假画面', (WidgetTester tester) async {

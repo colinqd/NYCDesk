@@ -98,6 +98,25 @@ void main() {
     expect(resetCalls, 1, reason: '已经是 off 时不能反复通知');
   });
 
+  test('resetAll 换代：旧代的异步结论可以据此整个丢弃', () {
+    final MediaLanes lanes = MediaLanes();
+    final int before = lanes.generation;
+    expect(lanes.isCurrent(before), isTrue);
+
+    lanes.resetAll();
+    expect(lanes.generation, before + 1);
+    expect(lanes.isCurrent(before), isFalse, reason: '断开之后旧会话的结论必须作废');
+    expect(lanes.isCurrent(lanes.generation), isTrue);
+  });
+
+  test('四路本来都是 off 时，resetAll 也要换代（否则旧回调无法识别）', () {
+    final MediaLanes lanes = MediaLanes();
+    final int before = lanes.generation;
+    lanes.resetAll();
+    expect(lanes.generation, before + 1);
+    expect(lanes.anyOn, isFalse);
+  });
+
   test('mediaErrorText 取 errors.toml 的原文，只去掉变更标记', () {
     expect(mediaErrorText(ProtocolErrorCode.cameraDenied), startsWith('被控端未授权摄像头'));
     expect(mediaErrorText(ProtocolErrorCode.cameraDenied), isNot(contains('新增：')));
