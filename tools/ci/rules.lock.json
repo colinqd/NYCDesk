@@ -316,6 +316,11 @@
           ],
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
+        "boundary.platform_loc_budget.apps/android/app/src/main": {
+          "digest": "9ecd8d14b33e6d7b",
+          "value": 16500,
+          "why": "COL-265：按目录登记 apps/android/app/src/main 预算 16500（Captain 2026-12-11 裁决）。Android 端 0.5.13 键盘面板重做新增纯 view 层代码，可下沉部分已在 shared_dirs，无可再下沉；默认 platform_max_loc 仍 15100。"
+        },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",
           "value": 16000,

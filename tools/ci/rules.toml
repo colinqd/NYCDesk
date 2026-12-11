@@ -135,6 +135,12 @@ platform_max_loc = 15100
 # IAudioEndpointVolume 静音（协议 29），平台 API 胶水 +620 行不可下沉；逻辑（抖动缓冲、播放后端接口、
 # 请求状态机、静音控制器）已在 native/common。评审：Captain 2026-12-11，COL-255。
 "native/win_media" = 16000
+# Android 端整个应用（view 层 + 会话控制 + 音频/摄像头接线 + 输入）。0.5.13 键盘面板重做（回车换行 +
+# 发送键 + 特殊键重排 + 整体拖动）新增 ~694 行纯 view 层代码；Android 可下沉的部分（protocol/net/crypto）
+# 已全部在 shared_dirs 里，键盘的键位表/几何/发送时序也只能在这一层（它们是 View 的邻居，没有第二个消费者）。
+# 逻辑上「整个 App」不该用一条平台胶水的上限去卡 —— 卡得住的时候，结果只能是拆目录或删功能。
+# 评审：Captain 2026-12-11，COL-265。
+"apps/android/app/src/main" = 16500
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）
