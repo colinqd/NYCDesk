@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
@@ -617,6 +618,56 @@ void main() {
       expect(controller.adoptedHostPid, 4242);
       expect(controller.phase, ControlledPhase.waiting);
       expect(launcher.started, isEmpty, reason: '接管＝用已在的那个，不是再起一个');
+    });
+
+    test('接管之后日志从磁盘追读：有动态、清空有效、新行仍然进来', () async {
+      // 用户 2026-12-11 现场：接管一台已在跑的宿主之后，「宿主日志」空白、清空按钮还是灰的。
+      // 根因是接管路径没有进程句柄 → 没有 stdout → 日志缓冲永远空。修法是按 PID 追读磁盘上的
+      // 那一份 host-<ts>.log；这条用例把「有动态 / 清空有效 / 新行还能来」三件事钉在一起。
+      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-adopt-log-');
+      addTearDown(() {
+        if (dir.existsSync()) {
+          dir.deleteSync(recursive: true);
+        }
+      });
+      final File log = File('${dir.path}${Platform.pathSeparator}host-20261211-170000.log');
+      log.writeAsStringSync(
+        '2026-12-11T17:00:00.000000 out host_instance pid=4242 lock=adopted owner_pid=4242\n'
+        '2026-12-11T17:00:00.100000 out port=7812\n',
+      );
+
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: FakeHostInstanceService(
+          surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+        ),
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        // null = 关掉定时器，由用例手动 drain（否则断言在跟 1 秒的节拍赛跑）。
+        adoptedLogPollInterval: null,
+        adoptedLogPath: (int pid) async => log.path,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.refreshInventory();
+      await controller.adoptRunningHost();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.hostLogPath, log.path, reason: '接管也要有「打开日志文件」的落点');
+      expect(controller.hostLog.join('\n'), contains('port=7812'),
+          reason: '接管之后日志必须有动态，否则界面就是「一直空白」');
+
+      controller.clearHostLog();
+      expect(controller.hostLog, isEmpty);
+
+      // 清空之后的一拍不能把旧行读回来（否则用户看到的就是"清空无效"）。
+      await controller.adoptedLogTail?.drainOnce();
+      expect(controller.hostLog, isEmpty, reason: '清空＝把水位推到末尾，不是删文件');
+
+      log.writeAsStringSync('2026-12-11T17:00:05.000000 out session.start\n', mode: FileMode.append);
+      await controller.adoptedLogTail?.drainOnce();
+      expect(controller.hostLog.join('\n'), contains('session.start'),
+          reason: '清空不等于停掉日志：新行仍要追得到');
     });
 
     test('「停止它」核对 PID 后停掉，并把界面收回未启动', () async {
