@@ -77,7 +77,10 @@ SESSION_COUNT = 45
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。
 # schema_rev 23 起 14 条：UDP 打洞撮合（NYCD-147）追加 punch_offer(113) / punch_reply(114)。
 # 公网映射走标准 STUN（RFC 5389），不占本协议的 id。
-SIGNALING_COUNT = 14
+# schema_rev 28（COL-248）起 15 条：服务器主动推送的 peer_state(115)。
+# 为什么它必须进信令而不是让两端各自计时：「对端到了没有」是服务器本来就看得见的事实，
+# 两端各猜一个秒数才会出现「宿主等 7 秒、主控端 8 秒才到」这种把能成的路径判死的失败。
+SIGNALING_COUNT = 15
 MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # schema_rev 16 起 26 条：中继授权在客户端侧的三种失败（RELAY_GRANT_EXPIRED 24 /
 # RELAY_UNAVAILABLE 25 / RELAY_REJECTED 26）。它们不是信令服务端发出的错误，而是

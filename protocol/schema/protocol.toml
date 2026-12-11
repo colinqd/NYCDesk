@@ -17,6 +17,9 @@
 #   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
 #   list<<ElemType>>     元素可为标量 / enum:X / struct:X
 #
+# schema_rev 28（COL-248，事件驱动的连接判定）：新增 signaling.peer_state（id=115）。
+# 为什么必须进协议： 「连不上」以前是各端各自计时猜的（宿主 7s / 主控端 8s），而"对端到
+# 了没有"是服务器本来就知道的事实。把事实推成事件之后，时间只做兜底。详见该消息处注释。
 # schema_rev 21（画质四件套的可观测面）：session.stats 增加编码侧内容判定的指标
 # （dirty_block_count / dirty_area_ratio / dirty_bbox_area_ratio / dirty_regions_count /
 # dirty_motion_score / content_skip / bytes_saved）。全部可选、缺省 0，rev ≤ 20 的
@@ -247,7 +250,7 @@ protocol_version = 2
 # 为什么不是破坏性变更：老主控端收到 45 走"未知消息 → VERSION_UNSUPPORTED"但会话继续
 #   （bye 才是正面判据），行为与 rev 26 一致（断流就是没有指针）；老被控端不发这条，
 #   主控端也不会因为收不到而改变任何行为（它只在收到时收起本地光标）。
-schema_rev = "27"
+schema_rev = "28"
 generator_version = "1"
 
 [constants]
@@ -331,6 +334,19 @@ ViewportReason = ["Normal", "Bandwidth", "Geometry", "Static"]
 # AddressDependent：按目标 IP 换（同一 IP 不同端口仍复用，仍可打）；
 # AddressPortDependent：按目标 IP:端口换（对称型，两端都是它时打洞概率为零）。
 NatMapping = ["Unknown", "EndpointIndependent", "AddressDependent", "AddressPortDependent"]
+
+# schema_rev 28（COL-248，对端状态事件）：signaling.peer_state 的两列。
+# PeerLeg 的三个取值即三条腿，与 session_race 日志、LinkKind 的一路命名对齐。
+# Direct 今天没有生产者（保留给路径预估那一期），网络上永远不会出现 —— 它不是"预留的坑"，
+# 而是让下一期加直连事件时不必再升一次 schema_rev。
+PeerLeg = ["Direct", "Punch", "Relay"]
+# PeerState 的四个取值各有**一条**明确的含义，界面文案与日志都从这里派生：
+#   Offering    —— 对端已把打洞端点交给服务器（它开始打洞了；宿主据此启动首字节预算）；
+#   PeerArrived —— 两端都在（打洞端点齐了 / 中继票都发下去了）；
+#   PeerLost    —— 对端在这次会话里断开了（不必再等它）；
+#   Refused     —— 对端明确表示不支持这条路（supports=false），别在它身上花预算。
+# 零值 Offering 不是"无"：这条消息只在真有状态时才发，不存在"没有状态"的合法帧。
+PeerState = ["Offering", "PeerArrived", "PeerLost", "Refused"]
 
 # schema_rev 27（COL-228，COL-228 运行期回退）：被控端为什么把指针切回烘焙。
 # 零值 IdleTimeout 是「真的断了」这一侧，刻意不给 None 哨兵 —— 这条消息只在回退发生时
@@ -1469,6 +1485,46 @@ doc = "PUNCH_REPLY：offer 回执，并附上服务器当前已知的对端 endp
 session_id = { type = "string", required = true, doc = "会话标识" }
 matched = { type = "bool", doc = "服务器是否已经有对端 endpoint（false 时 peer 的各字段一律为空/0）" }
 peer = { type = "PunchEndpoint", doc = "对端打洞端点；matched=false 时为空" }
+
+# ---------------------------------------------------------------------------
+# 对端状态事件：id 115（schema_rev 28，COL-248）
+#
+# 为什么必须有这一条：以前「连不上」是各端**各自计时**猜出来的 —— 宿主等中继配对 7 秒、
+# 主控端 8 秒，任一端慢一秒就把一条本来能成的路径判死（2026-12-10 真机：配对差 1 秒被判失败）。
+# 而「对端到了没有 / 对端还会不会来」是服务器**本来就看得见**的事实（它收到过谁的
+# punch_offer、谁的中继票已经发下去、谁断开了），只是从来没说出来。这一条把这个事实
+# 变成事件推给两端，时间从此只用来兜底（票据过期），不再用来判断事实。
+#
+# 谁能发：只有服务器（server_to_client）。客户端不需要上报它 —— 它自己的状态服务器
+# 已经通过 113 / 105 / 连接断开知道了。
+#
+# leg 的今天口径（写清楚，免得有人 grep 一个不存在的生产者）：
+#   * punch —— offering / peer_arrived / peer_lost / refused 四个状态都有生产者；
+#   * relay —— 只有 offering（服务器把中继票发下去了）与 peer_lost（对端在票据有效期内
+#     断开）；**relay 的 peer_arrived 不在信令里**：中继是独立进程，按设计没有回连信令的
+#     通道（见 relay.go 的 admitGeneration 注释），而它在配对成功时本来就直接给两侧那条
+#     中继连接写了 `PAIRED` —— 那才是中继腿上「对端已到」的权威来源，客户端读那条前导，
+#     不读这里；
+#   * direct —— 保留给路径预估那一期（直连优先/并行中继），今天没有生产者。
+# 为什么不是破坏性变更：纯新增消息；老客户端收到 115 走「未知消息」分支（BYE 才是正面判据），
+# 行为与 rev 27 逐字节相同。
+# ---------------------------------------------------------------------------
+
+[signaling.peer_state]
+id = 115
+direction = "server_to_client"
+encoding = "json"
+doc = "PEER_STATE：对端在某条腿上的状态（offering / peer_arrived / peer_lost / refused），服务器主动推送"
+
+[signaling.peer_state.fields]
+session_id = { type = "string", required = true, doc = "会话标识" }
+leg = { type = "enum:PeerLeg", required = true, doc = "这条状态说的是哪条腿" }
+# 判别键不用 state：四个取值里没有任何一个是"未知"，收不到消息本身就是"没有事件"
+# （与 KeyframeReason / ViewportReason 同一条惯例，不加 None 哨兵）。
+state = { type = "enum:PeerState", required = true, doc = "对端在这条腿上的状态" }
+# 服务器时钟，收发两端可以拿它比对"这个事件比我的本地等待早还是晚"。只用于日志与排障，
+# 不参与判定（两端时钟没有同步，拿它做判据等于换一种猜）。
+at_ms = { type = "u64", doc = "服务器发出这条事件的时刻（Unix 毫秒）" }
 
 # ---------------------------------------------------------------------------
 # 被控端麦克风（schema_rev 24，NYCD-154）：id 38..41。

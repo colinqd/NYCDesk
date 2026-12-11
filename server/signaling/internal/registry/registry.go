@@ -261,6 +261,12 @@ type sessionState struct {
 	// 为什么按连接而不是按设备：打洞端点是**这条连接这次会话**的映射，设备重连之后
 	// NAT 可能已经换了端口，按设备存会让新连接继承一个必然失效的旧值。
 	punch map[string]PunchEndpoint
+	// punchArrived / punchRefused 记这一对事件是不是已经发过（schema_rev 28）。
+	// 为什么需要：两端可以反复提交打洞端点（重打洞就是重新提交），而「两端都报了」
+	// 这个事实只该在**第一次**成立时告诉两端 —— 否则主控端每次重打洞都会看到一次
+	// "对端已到"，把它当成新事件去重置界面状态。peer_lost 会把它们清回 false。
+	punchArrived bool
+	punchRefused bool
 }
 
 type registry struct {
@@ -581,16 +587,19 @@ func (r *registry) Sweep(ctx context.Context) int {
 		return 0
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return 0
 	}
 	now := r.opts.Now()
-	removed := r.sweepLocked(now)
+	removed, losses := r.sweepLocked(now)
 	// 两张节流表同样要清理：不加这一步，随机码/换址洪泛（每个键一条记录）
 	// 会让节流表变成内存放大面——它恰恰是攻击者最容易触发的路径。
 	_ = r.codeGuard.sweep(now)
 	_ = r.limiter.sweep(now)
+	r.mu.Unlock()
+	// peer_lost 在解锁之后送（锁内不做 IO）；被清掉的设备的那条连接同样算"它走了"。
+	r.deliverLosses(losses)
 	return removed
 }
 

@@ -82,24 +82,87 @@ func (r *registry) AttachPeer(ctx context.Context, peer Peer) error {
 }
 
 // DetachPeer 连接结束时清理（幂等）。不删设备本身：设备由 heartbeat/Sweep 决定去留。
+//
+// schema_rev 28 起它同时是 `peer_lost` 的生产者：一端断开之后，另一端继续等它就是纯浪费
+// 预算（宿主会白等一整个中继票据寿命，主控端会白打一次洞）。所以这里把「它走了」说出来，
+// 发给会话里**剩下的**连接。事件在解锁之后送（锁内不做 IO，与 Deliver 的纪律同）。
 func (r *registry) DetachPeer(ctx context.Context, peerID string) {
 	if peerID == "" {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	delete(r.peers, peerID)
-	for _, session := range r.sessions {
-		delete(session.peers, peerID)
-		// 打洞端点只在"这条连接"有效：连接没了，它记的 NAT 映射也随时可能被回收，
-		// 留着会让重连的那一端拿到一个必然打不通的旧端口（表现为 3 秒超时而不是新打洞）。
-		delete(session.punch, peerID)
-	}
+	losses := r.dropPeerFromSessionsLocked(peerID)
 	for _, state := range r.devices {
 		if state.peerID == peerID {
 			state.peerID = ""
 		}
 	}
+	r.mu.Unlock()
+	r.deliverLosses(losses)
+}
+
+// dropPeerFromSessionsLocked 把一条**已经不在**的连接从所有会话里摘干净，交出
+// 「留下谁 + 哪条腿没了」。调用方必须持锁；投递由 deliverLosses 在解锁之后做。
+//
+// 为什么只留这一处：连接消失有两个入口 —— 客户端关了连接（DetachPeer）与心跳超时被
+// 清掉（sweepLocked）。两处各写一遍清理必然漂移，实测漏掉的就是 punch 条目：
+// 被清掉的连接上报过的 UDP 端点是**上一条连接的 NAT 映射**，留在会话里，下一个连接
+// offer 时服务器把它当"对端"回执出去（matched=true、endpoint 是旧映射、还会多发一条
+// peer_arrived）—— 正是本轮要消灭的状态串位，只是换了个入口（COL-248 review #1）。
+func (r *registry) dropPeerFromSessionsLocked(peerID string) []peerLoss {
+	var losses []peerLoss
+	for sid, session := range r.sessions {
+		if _, still := session.peers[peerID]; !still {
+			// 打洞条目不能按 peers 判断：sweep 以前就是在这一步之前已经把 peers 删了。
+			if _, hadPunch := session.punch[peerID]; !hadPunch {
+				continue
+			}
+		}
+		_, hadPunch := session.punch[peerID]
+		hadGrant := session.grant.Token != ""
+		delete(session.peers, peerID)
+		// 打洞端点只在"这条连接"有效：连接没了，它记的 NAT 映射也随时可能被回收，
+		// 留着会让下一个连接拿到一个必然打不通的旧端口。
+		delete(session.punch, peerID)
+		// 能不能重打洞取决于"对端还在不在"，所以到达/拒绝两位跟着清零：
+		// 剩下的那一端重连之后照常会再收到一次 peer_arrived。
+		session.punchArrived = false
+		session.punchRefused = false
+		loss := peerLoss{sid: sid, peers: peerTargetsLocked(session, "")}
+		if hadPunch {
+			// punch 与 relay 各发一条：两者对客户端的处置不同（"别再打洞了" vs
+			// "别等中继配对了"），合成一条会让它只能二选一地猜。
+			loss.events = append(loss.events, protocol.SignalingPeerState{
+				Leg: protocol.PeerLegPunch, State: protocol.PeerStatePeerLost,
+			})
+		}
+		if hadGrant {
+			loss.events = append(loss.events, protocol.SignalingPeerState{
+				Leg: protocol.PeerLegRelay, State: protocol.PeerStatePeerLost,
+			})
+		}
+		if len(loss.peers) > 0 && len(loss.events) > 0 {
+			losses = append(losses, loss)
+		}
+	}
+	return losses
+}
+
+// deliverLosses 在解锁之后发「某条腿没了」。锁内不做 IO（与 Deliver 的纪律同）。
+func (r *registry) deliverLosses(losses []peerLoss) {
+	for _, loss := range losses {
+		for _, pending := range loss.events {
+			deliverPeerState(loss.peers, r.peerStateEvent(loss.sid, pending.Leg, pending.State))
+		}
+	}
+}
+
+// peerLoss 是一端断开时对某个会话的影响：留下谁，以及告诉它们哪些腿没了。
+type peerLoss struct {
+	sid    SessionID
+	peers  []Peer
+	events []protocol.SignalingPeerState
 }
 
 // ConnectWithPeer 建立/绑定会话，并把请求方与目标设备（如在线）加入会话的对端集合。
@@ -344,6 +407,14 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 		live.grant = requesterGrant
 	}
 	r.mu.Unlock()
+
+	// 中继腿的 peer_state=offering（schema_rev 28）：票已经发到两端手上，说明对端
+	// **会去**中继那头报到了。收的一方据此把中继腿的等待从"我猜它来不来"改成"它已经在路上"。
+	//
+	// 为什么不是 peer_arrived：中继是独立进程，按设计没有回连信令的通道（见 relay.go
+	// 的 admitGeneration 注释），所以"两端都在中继上"这件事信令根本看不见。它在配对成功
+	// 时直接给两侧的中继连接写了 `PAIRED` —— 那才是中继腿上「对端已到」的权威来源。
+	deliverPeerState(targets, r.peerStateEvent(sid, protocol.PeerLegRelay, protocol.PeerStateOffering))
 	return requesterGrant, nil
 }
 

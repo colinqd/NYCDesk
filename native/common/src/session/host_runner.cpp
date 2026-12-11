@@ -539,6 +539,13 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
   std::unique_ptr<Socket> punched_candidate;
   LinkFacts punched_facts;
   std::uint64_t punched_deadline_ms = 0;
+  // 中继腿的状态（schema_rev 28）：已鉴权但还没配对的那条流，以及「等到什么时候」。
+  // 它们跨拍持有，所以等到对端这件事不再由一次阻塞调用占着等待线程。
+  std::unique_ptr<Socket> relay_stream;
+  std::string relay_pending;
+  transport::RelayEndpoint relay_endpoint;
+  std::chrono::steady_clock::time_point relay_dial_began{};
+  std::uint64_t relay_pair_deadline_ms = 0;
   // 打洞通道的准入：**对端先开口**，然后才允许把等待线程交给一次会话握手。
   //
   // 这一拍与中继票/直连在**同一拍**里轮询，所以"探测通、流不通"只花一个 3 秒窗口，
@@ -616,55 +623,98 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
         return Status::Ok;
       }
     }
-    if (!config.relay_grant) {
+    // ---- 中继腿（schema_rev 28 / COL-248）----
+    //
+    // 以前这里是「一次 DialRelay 阻塞到底，预算 7 秒」。7 秒是拍的：中继自己允许 10 秒
+    // 配对，而主控端 8 秒才到过 —— 真机 14:14 就是这样把一条能成的路径判死。现在预算
+    // 由**票据寿命**决定（剩余 − 5 秒），并且拆成两步：鉴权一次，之后每一拍问一次
+    // 「配上了没有」。为什么必须拆：预算可以长到几十秒，而这段时间直连 accept 与打洞
+    // 结论每拍都得被看一眼（COL-243 的"两条路都死、界面还在转"就是这样来的）。
+    if (!config.relay_grant && relay_stream == nullptr) {
       continue;  // 只听直连：没有第二路可等
     }
-    transport::RelayEndpoint grant;
-    const Status polled = config.relay_grant(&grant);
-    if (polled == Status::Timeout || polled == Status::Busy) {
-      if (legs != nullptr) {
-        legs->relay = "none";
+    if (relay_stream == nullptr) {
+      transport::RelayEndpoint grant;
+      const Status polled = config.relay_grant(&grant);
+      if (polled == Status::Timeout || polled == Status::Busy) {
+        if (legs != nullptr) {
+          legs->relay = "none";
+        }
+        continue;  // 这一刻没有票（或信令在重连）：正常空轮询，不是错误
       }
-      continue;  // 这一刻没有票（或信令在重连）：正常空轮询，不是错误
+      if (!IsOk(polled)) {
+        // 票本身不可用（过期/字段缺失）：壳已打过具体原因，这里只留一行归属清楚的记录。
+        std::printf("relay_grant_skipped reason=%s\n", StatusName(polled));
+        std::fflush(stdout);
+        if (legs != nullptr) {
+          legs->relay = "failed";
+        }
+        continue;
+      }
+      if (!grant.configured()) {
+        continue;
+      }
+      if (legs != nullptr) {
+        legs->relay = "granted";
+        legs->grant_ms = SinceMs(wait_began);
+      }
+      // 拨中继之前**最后**看一眼打洞腿：票已经到手，但一条已经打通的 UDP 流比中继少一跳。
+      // 先成的先用 —— 这一眼让"两条腿真的在并发"成为日志里可验证的事实
+      // （`session_race winner=udp punch=ok relay=granted`），而不只是一句设计说明。
+      if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
+        punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
+        if (accept_punched()) {
+          return Status::Ok;
+        }
+      }
+      Socket* authed_raw = nullptr;
+      std::string auth_reason;
+      const Status authed = transport::DialRelayAuth(grant, &authed_raw, &relay_pending, &auth_reason);
+      if (!IsOk(authed) || authed_raw == nullptr) {
+        std::fprintf(stderr, "host: 中继接入失败（%s reason=%s），继续等直连会话\n", StatusName(authed),
+                     auth_reason.c_str());
+        if (legs != nullptr) {
+          legs->relay = "failed";
+        }
+        continue;
+      }
+      relay_stream.reset(authed_raw);
+      relay_endpoint = grant;
+      relay_dial_began = std::chrono::steady_clock::now();
+      // 等对端的预算：票据剩余 − 5 秒（见 RelayPairBudgetMs）。票没带过期时刻时退回老口径。
+      relay_pair_deadline_ms = SinceMs(wait_began) + transport::RelayPairBudgetMs(grant);
     }
-    if (!IsOk(polled)) {
-      // 票本身不可用（过期/字段缺失）：壳已打过具体原因，这里只留一行归属清楚的记录。
-      std::printf("relay_grant_skipped reason=%s\n", StatusName(polled));
+
+    std::string wait_reason;
+    const transport::RelayPairPoll paired =
+        transport::PollRelayPaired(*relay_stream, &relay_pending, &wait_reason);
+    if (paired == transport::RelayPairPoll::Waiting) {
+      if (SinceMs(wait_began) < relay_pair_deadline_ms) {
+        continue;  // 对端还没来：这一拍结束，下一拍照常看直连与打洞
+      }
+      wait_reason = "pair_timeout";
+    }
+    if (paired != transport::RelayPairPoll::Paired) {
+      // 判据行（COL-248 要求的口径）：等了对端多久、票据还剩多少、对端到底来了没有。
+      // peer_arrived 恒为 0 —— 这一行只在**没配上**时打，配上时由下面 pairing_done 记。
+      std::printf("relay_wait role=host ms=%llu ticket_left_ms=%lld peer_arrived=0 budget_ms=%u outcome=%s\n",
+                  static_cast<unsigned long long>(SinceMs(wait_began)),
+                  static_cast<long long>(transport::RelayTicketLeftMs(relay_endpoint)),
+                  static_cast<unsigned>(transport::RelayPairBudgetMs(relay_endpoint)), wait_reason.c_str());
       std::fflush(stdout);
+      relay_stream.reset();
+      relay_pending.clear();
       if (legs != nullptr) {
-        legs->relay = "failed";
+        legs->relay = "pair_timeout";
       }
       continue;
     }
-    if (!grant.configured()) {
-      continue;
-    }
-    if (legs != nullptr) {
-      legs->relay = "granted";
-      legs->grant_ms = SinceMs(wait_began);
-    }
-    // 拨中继之前**最后**看一眼打洞腿：票已经到手，但一条已经打通的 UDP 流比中继少一跳。
-    // 先成的先用 —— 这一眼让"两条腿真的在并发"成为日志里可验证的事实
-    // （`session_race winner=udp punch=ok relay=granted`），而不只是一句设计说明。
-    if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
-      punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
-      if (accept_punched()) {
-        return Status::Ok;
-      }
-    }
-    std::string reason;
-    Socket* relayed_raw = nullptr;
-    const auto dial_began = std::chrono::steady_clock::now();
-    const Status relayed = transport::DialRelay(grant, &relayed_raw, &reason);
-    if (!IsOk(relayed) || relayed_raw == nullptr) {
-      std::fprintf(stderr, "host: 中继接入失败（%s reason=%s），继续等直连会话\n", StatusName(relayed),
-                   reason.c_str());
-      if (legs != nullptr) {
-        legs->relay = "failed";
-      }
-      continue;
-    }
-    std::unique_ptr<Socket> joined(relayed_raw);
+    std::printf("relay_wait role=host ms=%llu ticket_left_ms=%lld peer_arrived=1 budget_ms=%u outcome=paired\n",
+                static_cast<unsigned long long>(SinceMs(wait_began)),
+                static_cast<long long>(transport::RelayTicketLeftMs(relay_endpoint)),
+                static_cast<unsigned>(transport::RelayPairBudgetMs(relay_endpoint)));
+    std::fflush(stdout);
+    std::unique_ptr<Socket> joined(std::move(relay_stream));
     std::unique_ptr<Socket> session_socket;
     const Status relay_tls =
         transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
@@ -678,12 +728,13 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     }
     if (legs != nullptr) {
       legs->relay = "ok";
-      legs->dial_ms = SinceMs(dial_began);
+      legs->dial_ms = SinceMs(relay_dial_began);
     }
     *kind = LinkKind::kRelay;
     if (facts != nullptr) {
       // 中继会话的本端是一条临时 TCP 连接，本端地址这一层拿不到；只写对端（中继入口）。
-      facts->remote = std::string(grant.host) + ":" + std::to_string(static_cast<unsigned>(grant.port));
+      facts->remote = std::string(relay_endpoint.host) + ":" +
+                      std::to_string(static_cast<unsigned>(relay_endpoint.port));
     }
     *out = std::move(session_socket);
     return Status::Ok;

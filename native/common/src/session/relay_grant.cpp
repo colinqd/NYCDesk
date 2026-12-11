@@ -44,6 +44,9 @@ Status ApplyRelayGrant(const protocol::SignalingRelay& grant, transport::RelayEn
   filled.token = grant.token;
   filled.session_id = grant.session_id;
   filled.role = local_role;
+  // 票据过期时刻必须带下去：等对端的预算就是「剩余 − 5 秒」（RelayPairBudgetMs），
+  // 丢掉它等于又退回那个拍脑袋的 7 秒（COL-248）。
+  filled.expires_at_ms = grant.expires_at_ms;
   *out = std::move(filled);
   return Status::Ok;
 }
