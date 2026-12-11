@@ -196,7 +196,7 @@ def test_present_git_bash_executes_and_is_not_blamed() -> None:
     )
     check(
         "no-git-bash-reason-is-printable",
-        "" not in V.NO_GIT_BASH_REASON and "/bin" in V.NO_GIT_BASH_REASON,
+        chr(8) not in V.NO_GIT_BASH_REASON and "/bin" in V.NO_GIT_BASH_REASON,
         f"reason={V.NO_GIT_BASH_REASON[:60]!r}",
     )
 
