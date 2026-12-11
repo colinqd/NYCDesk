@@ -52,9 +52,6 @@ func (r *registry) SubmitPunch(ctx context.Context, sid SessionID, fromPeerID st
 	session.punch[fromPeerID] = self
 
 	var result PunchResult
-	// 对端**明确说过自己不支持打洞**（supports=false）时，这条腿今天就没有意义：
-	// 与其让两端各等满一个打洞预算，不如当场把这件事说出去（refused）。
-	peerRefused := false
 	for id, stored := range session.punch {
 		if id == fromPeerID {
 			continue
@@ -64,8 +61,18 @@ func (r *registry) SubmitPunch(ctx context.Context, sid SessionID, fromPeerID st
 		if !result.Matched {
 			result = PunchResult{Matched: true, Peer: stored}
 		}
+	}
+	// 只要**已知端点里**有一个明确说"不支持打洞"（supports=false），这条腿今天就没有意义：
+	// 与其让两端各等满一个打洞预算，不如当场说出去（refused）。
+	//
+	// 判据必须与提交顺序无关（PR #3 review #3）：两端谁先报是网络决定的（主控端要 STUN 完
+	// 才报、宿主收到 offer 才回），只看"除自己之外"会漏掉**自己就是那个不支持者**的情形 ——
+	// 那样只有 peer_arrived、永远没有 refused，用户白等一个预算。
+	peerRefused := false
+	for _, stored := range session.punch {
 		if !stored.Supports {
 			peerRefused = true
+			break
 		}
 	}
 	// 三个事件各自只在「第一次」时发：重复提交等于重新打洞（见文件头第 1 条），
