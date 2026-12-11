@@ -64,9 +64,13 @@ class SessionForegroundService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         true
-    } catch (e: RuntimeException) {
-        // SecurityException（类型权限缺失）与 ForegroundServiceStartNotAllowedException
-        //（Android 12+ 从后台启动）都落在这一支；两种都必须留证据，不许静默降级。
+    } catch (e: SecurityException) {
+        // 类型权限被收回 / 声明缺失（Android 14+ 每种类型都要有同名权限）。
+        Log.w(TAG, "fgs.foreground_refused cause=${e.javaClass.simpleName}: ${e.message}")
+        false
+    } catch (e: IllegalStateException) {
+        // ServiceStartNotAllowedException（Android 12+ 从后台启动）与
+        // MissingForegroundServiceTypeException 都是 IllegalStateException 的子类。
         Log.w(TAG, "fgs.foreground_refused cause=${e.javaClass.simpleName}: ${e.message}")
         false
     }
@@ -136,8 +140,7 @@ class SessionForegroundService : Service() {
          * 调用方保证只在 Activity 还可见时调用（状态机在 CONNECTING 阶段就返回
          * StartKeepAlive），因为 Android 12 起后台启动前台服务会抛
          * ForegroundServiceStartNotAllowedException。
-         */
-        /**
+         *
          * @return false = 系统当场拒绝了这次启动（原因已进日志）。调用方照常继续握手，
          * 但这一次没有保活 —— 切走就可能被冻结，这一点必须能从日志里查出来。
          */
@@ -151,7 +154,11 @@ class SessionForegroundService : Service() {
                     context.startService(intent)
                 }
                 true
-            } catch (e: RuntimeException) {
+            } catch (e: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException：Activity 已经不满足「可见」条件。
+                Log.w(TAG, "fgs.start_refused cause=${e.javaClass.simpleName}: ${e.message}")
+                false
+            } catch (e: SecurityException) {
                 Log.w(TAG, "fgs.start_refused cause=${e.javaClass.simpleName}: ${e.message}")
                 false
             }
