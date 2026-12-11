@@ -78,6 +78,23 @@ UDP 打洞（`PunchExchange` / `StunProbe` / `PathRace`）是有候选时才尝�
 - **洞通了之后 5 秒**（`PUNCH_HANDOFF_MS`）：探测一来一往不等于这条流能用。现场打洞宣布成功后，
   同一条通道上的会话 TLS 整整 10 秒一条记录都收不到。收不到对端的首片就改拨中继。
 
+两道预算到点都是**这条路没成**，不是整次连接的结论：`LegDeadline.Expired` 在
+`SessionPath.isTransportFailure` 的白名单里，于是 `directFirst` 会继续拨下一条腿（有后备票据
+就中继，没有就普通 TCP 直连）。这一条是 COL-259 的根因修复 —— 以前它不在白名单，5 秒一到整次
+连接被抛掉，而旁边那条好好的 TCP 直连一次都没拨过。
+
+界面文案按**同一个事实**给：`ConnectProgress.channelDeadlineHint` 写「建立会话通道超时
+（打洞交接）：5000ms 内 192.168.x.x:7812 没有回应」，并在这次连接期间 App 退到过后台时点名
+「进程可能被系统挂起、握手停在原地」。**它不提 pin**：预算到点与本端有没有 pin 无关，把原因写成
+pin 会让人去改那个 64 位 hex。CLI 侧同一时刻的证据是 logcat 的
+`channel_deadline budget_ms=5000 stage=punch_handoff backgrounded=true direct=true`。
+
+握手全程在保活前台服务（`SessionForegroundService`，类型 `connectedDevice`）下进行：
+`SessionLifecycle.beginConnect()` 在用户点连接、界面仍可见的那一刻就返回 `StartKeepAlive`，
+失败/取消（`connectFailed` / `userDisconnect`）返回 `StopKeepAlive`。服务把「起没起来」写进
+logcat（`fgs.foreground type=connected_device ok=…`、`fgs.start_refused`、`fgs.foreground_refused`），
+被 ROM 拒绝时降级成没有保活的会话而不是崩掉 —— 这一行日志是「握手为什么停住」的唯一现场证据。
+
 判定「打通」的口径是**同一个地址**上的两向证据（该地址发过探测给我们、我们打给它的探测被它 ack
 过至少 2 条，`kAcksForPunched`）—— 两个全局布尔会把「探测来自 A、ack 来自 B」拼成一次成功，
 而交给可靠流的地址是 A，那段字节从此全发进一个从没回过我们的地址。实际走哪条路只在 `ConnectProgress.connectedLine` 里写**真的量到的**
