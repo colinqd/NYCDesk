@@ -10,7 +10,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 本文按 **2026-12-10 的代码**重写，只写能在代码里核对的东西。协议字段与消息号以
 `protocol/schema/protocol.toml` 为唯一事实源，生成物由 `python protocol/codegen/gen.py` 产出；
 本文不复制 schema 的完整字段表（那份表由 `protocol/gen/manifest.json` 与三语言生成物共同校验）。
-当前 `schema_rev=27`、`protocol_version=2`，会话消息 45 条（id 1–45）、信令消息 14 条（101–114）。
+当前 `schema_rev=28`、`protocol_version=2`，会话消息 45 条（id 1–45）、信令消息 14 条（101–114）。
 
 ## 1. 为什么需要「档位」而不是多条 TCP 连接
 
@@ -109,7 +109,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 1. **协商期**：客户端不支持光标通道 → 被控端全程 `cursor_baked=true`，客户端不隐藏本地光标。
    WGC 拿不到 `IGraphicsCaptureSession2` 时 `SetCursorBaking(false)` 返回 `NotSupported`，
    通道不启用，`cursor_baked` 保持 `true`。
-2. **运行期**（`schema_rev=27`，COL-228）：3 秒无 cursor 或发送失败 → 被控端切回烘焙并发
+2. **运行期**（`schema_rev=28`，COL-228）：3 秒无 cursor 或发送失败 → 被控端切回烘焙并发
    `session.cursor_fallback{baked, reason, last_seq, timestamp_us}`；主控端收起本地合成光标。
    回退后主控端 1 秒重发协商信号即可再激活，一次回退不锁死。
 3. **互斥**：`cursor_baked` 与光标通道互斥；客户端在收到 `cursor_baked=false` 之前一个像素都不画。
