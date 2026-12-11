@@ -185,6 +185,62 @@ class ConnectProgressTest {
     }
 
     // ------------------------------------------------------------------
+    // 会话通道的硬预算到点（COL-259）
+    //
+    // 现场（2026-12-11，0.5.11，OPPO/Android 16，局域网直连，切到别的 App）：
+    //   连接失败：超过 5000ms 没有结果（这次用的是服务器列表里那一条的 pin；在列表里编辑这台就能换掉它）
+    // 那句话在两个地方都错了：5000ms 是**本端** `LegDeadline` 的预算，跟 pin 一点关系没有；
+    // 而「没等到回应」与「pin 不符」是完全不同的下一步（等在前台重试 vs 换 pin 会把人引错方向）。
+    //
+    // 怎么让它红过：删掉 [ConnectProgress.channelDeadlineHint]，三条用例编译不过；
+    // 把句子里的「保持 App 在前台」换成任何不带处置的写法，第二条断言红。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `通道硬预算到点要说建立会话通道超时，并让用户保持前台再试`() {
+        val hint = ConnectProgress.channelDeadlineHint(
+            LegDeadline.Expired(5_000, LegDeadline.STAGE_PUNCH_HANDOFF),
+            target = "192.168.110.228:7812",
+            direct = true,
+            wasBackgrounded = false,
+        )
+        assertTrue(hint, hint.contains("建立会话通道超时"))
+        assertTrue("要说清多少毫秒内没有回应：$hint", hint.contains("5000ms"))
+        assertTrue("要给出可执行的一步：$hint", hint.contains("前台"))
+        assertTrue(hint, hint.contains("192.168.110.228:7812"))
+        assertTrue("停在打洞交接那一级要写出来：$hint", hint.contains("打洞交接"))
+        assertFalse("没有任何 pin 校验参与，句子不许提 pin：$hint", hint.contains("pin"))
+    }
+
+    @Test
+    fun `握手期间退到过后台要说进程可能被挂起`() {
+        val hint = ConnectProgress.channelDeadlineHint(
+            LegDeadline.Expired(5_000, LegDeadline.STAGE_PUNCH_HANDOFF),
+            target = "192.168.110.228:7812",
+            direct = true,
+            wasBackgrounded = true,
+        )
+        assertTrue("要指出这次连的过程里 App 退到过后台：$hint", hint.contains("后台"))
+        assertTrue("要点名原因是进程可能被挂起，而不是对端没开：$hint", hint.contains("挂起"))
+        assertTrue(hint, hint.contains("前台"))
+        assertFalse(hint, hint.contains("pin"))
+    }
+
+    @Test
+    fun `通道超时的原文交给中央映射也不许落回 pin 那一支`() {
+        val detail = LegDeadline.Expired(5_000, LegDeadline.STAGE_PUNCH_HANDOFF).message!!
+        val hint = ConnectProgress.failureHint(
+            ConnectStage.CHANNEL,
+            detail,
+            "192.168.110.228:7812",
+            direct = true,
+        )
+        assertNotNull("这条不是「认不出来的失败」：拿到 null 会退到带 pin 的兜底句", hint)
+        assertTrue(hint!!, hint.contains("建立会话通道超时"))
+        assertFalse(hint, hint.contains("pin"))
+    }
+
+    // ------------------------------------------------------------------
     // 连接中的每个字都要对应一个事实（NYCD-167）
     // ------------------------------------------------------------------
 

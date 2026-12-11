@@ -18,8 +18,21 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object LegDeadline {
 
-    /** 超过预算没有结论。message 里的人读原因直接进界面（"打洞 8 秒没成"）。 */
-    class Expired(val budgetMs: Long) : Exception("超过 ${budgetMs}ms 没有结果")
+    /** 这条例外来自哪一条腿：界面按它说「卡在打洞还是打洞交接」，不许笼统一句超时。 */
+    const val STAGE_CHANNEL = "channel"
+    const val STAGE_PUNCH = "punch"
+    const val STAGE_PUNCH_HANDOFF = "punch_handoff"
+
+    /**
+     * 超过预算没有结论。
+     *
+     * message 里的人读原因会直接进界面（`失败于：建立会话通道…` 下面那一行），所以它必须
+     * 说清「是本端预算到点，不是 pin、不是对端拒绝」，并且带一个机器标记
+     * （`reason=channel_deadline`）—— 上层按标记映射成独立文案，不再靠猜。
+     */
+    class Expired(val budgetMs: Long, val stage: String = STAGE_CHANNEL) : Exception(
+        "会话通道超时：超过 ${budgetMs}ms 没有结果（stage=$stage reason=channel_deadline）",
+    )
 
     /**
      * 在 [budgetMs] 内等 [open] 的结果；超时就抛 [Expired]。
@@ -28,7 +41,7 @@ object LegDeadline {
      * 不会让它们提前返回（Android 上也拿不到可移植的行为）。守护线程 + 产物兜底关闭是
      * 唯一确定成立的做法。
      */
-    fun <T> await(budgetMs: Long, open: () -> T, close: (T) -> Unit): T {
+    fun <T> await(budgetMs: Long, stage: String, open: () -> T, close: (T) -> Unit): T {
         val settled = CountDownLatch(1)
         val outcome = AtomicReference<Result<T>?>(null)
         val abandoned = AtomicBoolean(false)
@@ -43,7 +56,7 @@ object LegDeadline {
         }, "leg-deadline").apply { isDaemon = true }.start()
         if (!settled.await(budgetMs, TimeUnit.MILLISECONDS)) {
             abandoned.set(true)
-            throw Expired(budgetMs)
+            throw Expired(budgetMs, stage)
         }
         return outcome.get()!!.getOrThrow()
     }

@@ -28,7 +28,7 @@ class LegDeadlineTest {
     @Test
     fun returnsTheProductInsideTheBudget() {
         val product = Product()
-        val got = LegDeadline.await(1_000, { product }) { it.close() }
+        val got = LegDeadline.await(1_000, LegDeadline.STAGE_CHANNEL, { product }) { it.close() }
         assertSame(product, got)
         assertEquals(0, product.closeCount)
     }
@@ -44,13 +44,14 @@ class LegDeadlineTest {
         val product = Product()
         var threw = false
         try {
-            LegDeadline.await(50, {
+            LegDeadline.await(50, LegDeadline.STAGE_PUNCH_HANDOFF, {
                 Thread.sleep(300)
                 product
             }) { it.close() }
         } catch (e: LegDeadline.Expired) {
             threw = true
             assertEquals(50L, e.budgetMs)
+            assertEquals("失败的那一条腿要跟着异常走，界面才知道卡在打洞还是打洞交接", LegDeadline.STAGE_PUNCH_HANDOFF, e.stage)
         }
         assertTrue("预算到点必须抛 Expired", threw)
         // 等那个后台线程把晚到的产物关掉（它睡 300ms）。
@@ -67,7 +68,7 @@ class LegDeadlineTest {
         val original = IOException("punch failed")
         var caught: Throwable? = null
         try {
-            LegDeadline.await(1_000, { throw original }) { }
+            LegDeadline.await(1_000, LegDeadline.STAGE_PUNCH, { throw original }) { }
         } catch (e: Throwable) {
             caught = e
         }

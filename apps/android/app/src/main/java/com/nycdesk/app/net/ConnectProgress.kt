@@ -75,6 +75,15 @@ object ConnectProgress {
         "打洞没成（${oneLine(reason)}）→ 改拨直连/中继…"
 
     /**
+     * 打洞没成、这次也没有中继后备：下一步就是普通直连（COL-259）。
+     *
+     * 没有这一句，界面会一直停在「打洞通道上的会话没成」而实际上已经在拨 TCP —— 用户看到的
+     * 字必须对应正在发生的那件事。
+     */
+    fun punchToDirect(direct: String, reason: String): String =
+        "打洞通道没成（${oneLine(reason)}）→ 改试普通直连 $direct…"
+
+    /**
      * 打洞没成、并且这次有中继授权时的那一句（COL-243）。
      *
      * 为什么要单独一句：打洞用完自己的预算之后，用户看到的字必须**换**一次 —— 上一句是
@@ -124,6 +133,53 @@ object ConnectProgress {
         "配对码",
     )
 
+    /** [LegDeadline.Expired] 的机器标记：它说的是「本端没等到」，与 pin/对端拒绝完全不同。 */
+    private const val DEADLINE_MARKER = "reason=channel_deadline"
+
+    /**
+     * 会话通道的硬预算到点（COL-259）。
+     *
+     * 现场（0.5.11，局域网直连，连接过程中切到别的 App）报的是
+     * `连接失败：超过 5000ms 没有结果（这次用的是服务器列表里那一条的 pin…）`——
+     * 5000ms 是**本端** `LegDeadline` 的预算，那次一次 pin 校验都没走到；把原因写成 pin，
+     * 用户会去列表里改那个 64 位 hex，而真正该做的是把 App 留在前台再试一次。
+     *
+     * @param wasBackgrounded 这次连接期间 App 退到过后台：这是「本端被系统挂起」的**事实**，
+     *   没有它就只能说「对端没回应」，把原因推给一台可能完全正常的机器。
+     */
+    fun channelDeadlineHint(
+        expired: LegDeadline.Expired,
+        target: String,
+        direct: Boolean?,
+        wasBackgrounded: Boolean,
+    ): String = channelTimeoutText(expired.stage, expired.budgetMs, target, direct, wasBackgrounded)
+
+    private fun channelTimeoutText(
+        stage: String?,
+        budgetMs: Long?,
+        target: String,
+        direct: Boolean?,
+        wasBackgrounded: Boolean,
+    ): String {
+        val where = target.trim().ifEmpty { "对端" }
+        val leg = when (stage) {
+            LegDeadline.STAGE_PUNCH -> "（打洞）"
+            LegDeadline.STAGE_PUNCH_HANDOFF -> "（打洞交接）"
+            else -> ""
+        }
+        val waited = budgetMs?.let { "${it}ms 内 " } ?: "在预算内"
+        val head = "建立会话通道超时$leg：${waited}$where 没有回应"
+        return when {
+            wasBackgrounded ->
+                "$head —— 这次连接期间 App 退到过后台，进程可能被系统挂起、握手停在原地。" +
+                    "保持 App 在前台再点一次连接。"
+            direct == false -> "$head。保持 App 在前台重连，或稍后再试：中继那边可能正忙。"
+            else ->
+                "$head。保持 App 在前台再点一次连接；连续出现就确认被控端还在等待连接" +
+                    "（它一次只服务一条会话）。"
+        }
+    }
+
     /**
      * 失败时那一行：**路径写进句子里**。
      *
@@ -162,6 +218,11 @@ object ConnectProgress {
         if (SECURITY_MARKERS.any { text.contains(it, ignoreCase = true) }) return null
         val lower = text.lowercase()
         val where = target.trim().ifEmpty { "对端" }
+        // 硬预算到点先判：它的原文里没有 "timed out"，落到下面的分支只会得到「认不出来」，
+        // 而调用方在「认不出来」时会给句子贴一段 pin 诊断（COL-259 现场就是这句话）。
+        if (lower.contains(DEADLINE_MARKER)) {
+            return channelTimeoutText(null, null, where, direct, wasBackgrounded = false)
+        }
         val refused = lower.contains("econnrefused") || lower.contains("connection refused")
         val timeout = lower.contains("timed out") || lower.contains("timeout") ||
             lower.contains("failed to connect to")
