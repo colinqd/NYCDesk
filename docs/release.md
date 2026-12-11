@@ -23,7 +23,7 @@
 
 ## 1. 版本号
 
-- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.13`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
+- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.14`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
 - 打包脚本另有 `-Version` 参数，`packaging/windows/build-portable.ps1` 的默认值仍是 `0.1.0-w5`（陈旧）。
   出包时**必须显式传** `-Version "$(cat VERSION)"`：不传的话，包内 `VERSION` 与 SBOM 的版本会和仓库不一致，
   包上写的版本与 CHANGELOG/tag 对不上，这一版就没有可信的「这版修了什么」。

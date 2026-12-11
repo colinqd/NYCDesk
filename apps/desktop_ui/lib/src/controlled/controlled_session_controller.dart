@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart';
 import '../connect/connect_string.dart';
 import '../connect/signaling_servers.dart';
 import '../settings/signaling_file.dart';
+import 'adopted_host_log.dart';
 import 'controlled_host.dart';
 import 'listen_port.dart';
 import 'duplicate_host_probe.dart';
@@ -251,6 +252,8 @@ class ControlledSessionController extends ChangeNotifier {
     SignalingServerEntry? Function()? signalingServer,
     HostInstanceService? hostInstances,
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
+    Duration? adoptedLogPollInterval = const Duration(seconds: 1),
+    Future<String?> Function(int pid)? adoptedLogPath,
     Duration? externalWatchInterval = const Duration(seconds: 2),
     Duration? signalingTickerInterval = const Duration(seconds: 1),
     String Function()? qualitySummary,
@@ -262,6 +265,8 @@ class ControlledSessionController extends ChangeNotifier {
         _signalingServer = signalingServer,
         _hostInstances = hostInstances ?? SystemHostInstanceService(),
         _adoptedProbeInterval = adoptedProbeInterval,
+        _adoptedLogPollInterval = adoptedLogPollInterval,
+        _adoptedLogPath = adoptedLogPath ?? findAdoptedHostLogPath,
         _externalWatchInterval = externalWatchInterval,
         _qualitySummary = qualitySummary,
         _configuredListenPort = configuredListenPort,
@@ -316,6 +321,15 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 接管别人的宿主之后，隔多久确认它还在（null = 不轮询，测试用）。
   final Duration? _adoptedProbeInterval;
+
+  /// 接管来的宿主日志的追读：没有它，接管之后日志框永远是空的（用户 2026-12-11 现场）。
+  AdoptedHostLogTail? _adoptedTail;
+
+  /// 追读的轮询间隔；null = 不追（单测里关掉定时器，手动 [AdoptedHostLogTail.drainOnce]）。
+  final Duration? _adoptedLogPollInterval;
+
+  /// 按 PID 找日志文件：默认实现翻 `%LOCALAPPDATA%/NYCDesk/host-*.log`，单测里注入临时目录。
+  final Future<String?> Function(int pid) _adoptedLogPath;
 
   /// 「本机有外部宿主在服务」的探活间隔（null = 不探，测试用）。
   ///
@@ -805,12 +819,19 @@ class ControlledSessionController extends ChangeNotifier {
   /// 宿主日志尾部（只读快照，最新在后）。
   List<String> get hostLog => List<String>.unmodifiable(_hostLog);
 
+  /// 单测用：接管时那条追读的句柄（生产代码不需要它）。
+  @visibleForTesting
+  AdoptedHostLogTail? get adoptedLogTail => _adoptedTail;
+
   /// 清空界面上的宿主日志。**不删磁盘日志文件**：宿主还在往那个文件里写，
   /// 清界面只是让"这一屏"回到空态（下次拉起宿主会重新开始记）。
   void clearHostLog() {
     if (_hostLog.isEmpty) {
       return;
     }
+    // 接管中：日志还在宿主的文件里长着，只清缓冲会在下一拍原样长回来（1 秒后"清空无效"）。
+    // 清界面 = 把读取水位推到文件末尾；不删文件（宿主还握着句柄）。
+    _adoptedTail?.skipToEnd();
     _hostLog.clear();
     notifyListeners();
   }
@@ -1011,6 +1032,7 @@ class ControlledSessionController extends ChangeNotifier {
     _adoptedStartFileTime = null;
     _adoptedStartedAt = null;
     _cancelAdoptedWatch();
+    _hostLogPath = null;
     _pairCode = pairCode;
     _port = null;
     _sessionPin = null;
@@ -1029,6 +1051,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// 接管后确认它真的还在：我们没有它的退出事件，只能轮询 PID。
   void _startAdoptedWatch(int generation) {
     _cancelAdoptedWatch();
+    unawaited(_startAdoptedLogTail(generation));
     final Duration? interval = _adoptedProbeInterval;
     if (interval == null) {
       return;
@@ -1055,6 +1078,48 @@ class ControlledSessionController extends ChangeNotifier {
   void _cancelAdoptedWatch() {
     _adoptedTimer?.cancel();
     _adoptedTimer = null;
+    _cancelAdoptedLogTail();
+  }
+
+  /// 接管来的宿主没有 stdout：它的日志只能从磁盘上那一份按 PID 追读。
+  ///
+  /// 读到的行一律走 [_onStdout]（同一条解析、同一份日志缓冲）：接管与自启在界面上必须
+  /// 等价，否则「接管之后状态不动、日志空白」就是必然结果——而不是偶发的显示问题。
+  Future<void> _startAdoptedLogTail(int generation) async {
+    final int? pid = _adoptedPid;
+    if (pid == null) {
+      return;
+    }
+    String? path;
+    try {
+      path = await _adoptedLogPath(pid);
+    } on Object {
+      path = null;
+    }
+    if (generation != _generation || _adoptedPid != pid) {
+      return;
+    }
+    if (path == null) {
+      // 找不到就如实说一句：界面宁可显示"拿不到这台宿主的日志"，也不要装成空日志。
+      _appendLog('controlled adopt_log_missing pid=$pid');
+      _notify();
+      return;
+    }
+    _hostLogPath = path;
+    final AdoptedHostLogTail tail = AdoptedHostLogTail(
+      logPath: path,
+      onLine: (String line) => _onStdout(generation, line),
+      // 构造参数默认 1 秒；显式传 null = 关掉定时器（单测手动 drainOnce，避免时钟与测试抢节奏）。
+      pollInterval: _adoptedLogPollInterval ?? const Duration(days: 1),
+    );
+    _adoptedTail = tail;
+    _notify();
+    await tail.start();
+  }
+
+  void _cancelAdoptedLogTail() {
+    _adoptedTail?.stop();
+    _adoptedTail = null;
   }
 
   /// 「立即重启被控」：断开（杀掉正听老端口的宿主）再按**当前设置**重新允许。
