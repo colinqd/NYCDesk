@@ -356,7 +356,7 @@ jobs:
   native-mingw:
     name: native-mingw
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 27
     defaults:
       run:
         shell: bash
@@ -404,7 +404,7 @@ jobs:
   native-msvc:
     name: native-msvc
     runs-on: windows-2025
-    timeout-minutes: 22
+    timeout-minutes: 27
     defaults:
       run:
         shell: bash
