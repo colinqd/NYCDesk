@@ -9160,7 +9160,12 @@ class MainActivity : Activity() {
         return false
     }
 
-    /** 请求宿主立刻发一个关键帧；不在会话中或输入线程已关闭时什么也不做。 */
+    /**
+     * 请求宿主立刻发一个关键帧；不在会话中或输入线程已关闭时什么也不做。
+     *
+     * reason 用 `Recovery`（[SessionClient.requestKeyframe] 的默认值）：这一条只在
+     * 「换过 Surface、新解码器没有参考帧」时发，宿主据此**不走**按帧数的退避（COL-264）。
+     */
     private fun requestKeyframe() {
         val client = session ?: return
         try {

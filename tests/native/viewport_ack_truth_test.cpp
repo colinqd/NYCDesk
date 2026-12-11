@@ -25,6 +25,7 @@
 #include "nycdesk/input/keymap.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
+#include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -1080,4 +1081,144 @@ TEST(session_first_frame_idr_on_every_session) {
   CHECK_EQ(sessions_with_frames, 2);
   // 同一场会话里也不许刷屏：一拍一颗就够（闸门的 500ms 合并窗口之外没有别的请求方）。
   CHECK(first_log.find(kMark) != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// 解码器重建之后，对端的恢复请求不许被闸门压掉（COL-264）
+// ---------------------------------------------------------------------------
+// 现场（2026-12-11，0.5.12 / PKT110）：锁屏 5 秒再解锁，会话还在、画面不回来。客户端
+// `first_frame=none … frames=16 decoder=true size=unreported`（新解码器一个 IDR 都没吃到，
+// 连 OUTPUT_FORMAT_CHANGED 都没来过），宿主 `video_tx frames=16 keyframes=3 skipped=575`
+// —— 16 帧之后再也没发过一帧，而对端一直在请求。
+//
+// 成因：锁屏销毁 Surface 的那几秒里对端**没有解码器**，收到的帧被它直接丢掉；解锁后新的
+// 解码器必须从 IDR 起解，于是它发 `keyframe_request`。而按需 IDR 闸门把"对端自报收到过帧"
+// 当成"上一颗 IDR 到了对端（还能解开）"的证据 —— 那几帧正是在没有解码器时收到的。
+// 静止桌面上 `frames_since_idr` 永远到不了闸门的 30 帧窗口（`skipped=575` 就是这个死寂），
+// 于是**之后每一次**请求都被 Backoff：与 NYCD-150 同一个闩死形状，只是这次闩在另一条
+// 同样"看起来像证据"的量上。
+//
+// 判据两条同时成立才算真的做到：宿主把请求交给编码器（`request_calls` 长大）、且**线上**
+// 真的出现一颗 keyframe 包。只断言"某行没出现"会被"什么都没跑"满足（CREW：好东西存在）。
+
+namespace {
+
+/** 「静止桌面 + 对端说我没有画面」这一次请求的全过程留痕。 */
+struct StaticDesktopRequest {
+  bool started{false};
+  bool handshook{false};
+  bool first_frame_on_wire{false};
+  std::uint32_t wire_keyframes{0};
+  std::uint32_t request_calls{0};
+  std::string log;
+};
+
+/**
+ * 三个条件缺一不可，缺了就不再是现场形状：
+ *   * 静止桌面（`static_skip`）：现场 `skipped=575`，`frames_since_idr` 到不了 30 帧窗口；
+ *   * 对端自报收到过帧：闸门只在"有证据"时才走退避分支（不发反馈的老客户端由 NYCD-150
+ *     那条路覆盖，行为与改前逐字节相同）；
+ *   * 对端请求：这是它唯一能说"我没有画面"的出口。
+ */
+StaticDesktopRequest RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason reason) {
+  namespace proto = nycdesk::protocol;
+  namespace t = nycdesk::test;
+  t::ResetEncoderPacketRecord();
+  t::SetEncoderPacketMode(t::EncoderPacketMode::kEmitPackets);
+  t::SetEncoderIgnoredRequests(0);
+
+  StaticDesktopRequest out;
+  const std::string path = t::TempLogPath("idr_recovery");
+  StdoutCapture capture(path);
+  {
+    t::InProcessHost host;
+    nycdesk::session::HostConfig config = MakePacketConfig();
+    config.static_skip = true;  // 桌面一动不动：按产品语义只该发首帧与 IDR
+    out.started = host.Start(config);
+    if (out.started) {
+      out.handshook = host.Handshake(kPairCode);
+    }
+    nycdesk::transport::Channel* channel = host.channel();
+    const auto count_wire = [&out](std::string_view message) {
+      // 只用产品自己的判别键认定"这是媒体包"：UnpackMediaHeader 不做魔数校验，
+      // 拿 JSON 帧去解也能解出一组像模像样的字段（真发生过：一条 30 字节的 JSON
+      // 被算成一颗 keyframe）。
+      const nycdesk::ByteSpan span =
+          nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(message.data()), message.size());
+      if (!nycdesk::media::LooksLikeMediaPacket(span)) {
+        return;
+      }
+      proto::MediaHeader header{};
+      if (!proto::UnpackMediaHeader(span.data, span.size, &header)) {
+        return;
+      }
+      if ((header.flags & (1u << static_cast<unsigned>(proto::MediaFlags::Keyframe))) != 0) {
+        ++out.wire_keyframes;
+      }
+    };
+    if (out.handshook) {
+      out.first_frame_on_wire = t::PumpUntil(
+          *channel, host.clock(), 3000,
+          []() { return t::ReadEncoderPacketRecord().packets >= 1; }, count_wire);
+    }
+    if (out.first_frame_on_wire) {
+      // 对端自报「这一秒我收到 1 帧」：现场那几帧的等价物 —— 它们在**没有解码器**时收到。
+      proto::VideoFeedback feedback{};
+      feedback.recv_bytes = 900;
+      feedback.interval_ms = 1000;
+      feedback.recv_frames = 1;
+      (void)SendJson(*channel, proto::EncodeVideoFeedback(feedback));
+      // 让宿主先吃掉这条反馈（闸门的证据来自它的处理器），再发请求：否则同一个 tick 里
+      // 两条消息的先后就变成了判据的一部分。
+      const std::uint64_t until_us = host.clock().NowUs() + 700ull * 1000ull;
+      (void)t::PumpUntil(*channel, host.clock(), 1000,
+                         [&host, until_us]() { return host.clock().NowUs() >= until_us; },
+                         count_wire);
+      proto::KeyframeRequest request{};
+      request.reason = reason;
+      request.frame_id = 0;
+      request.stream_id = 0;
+      (void)SendJson(*channel, proto::EncodeKeyframeRequest(request));
+      // 等到线上出现第二颗 keyframe（改前：永远等不到，预算耗尽后返回 false）。
+      (void)t::PumpUntil(*channel, host.clock(), 2500,
+                         [&out]() { return out.wire_keyframes >= 2; }, count_wire);
+    }
+    out.request_calls = static_cast<std::uint32_t>(t::ReadEncoderPacketRecord().request_calls);
+    host.Stop();  // 收工时产品才会打 video_idr 那一行
+  }
+  out.log = capture.Read();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(path), ignored);
+  t::SetEncoderPacketMode(t::EncoderPacketMode::kNone);
+  return out;
+}
+
+}  // namespace
+
+// 现场形状：静止桌面 + 对端自报收到帧 + 一次 Recovery 请求 → 必须给 IDR。
+TEST(host_idr_recovery_survives_static_desktop) {
+  const StaticDesktopRequest result = RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason::Recovery);
+  CHECK(result.started);
+  CHECK(result.handshook);
+  // 好东西存在：首帧真的上路了（否则下面"没等到第二颗"会被"一颗都没发"满足）。
+  CHECK(result.first_frame_on_wire);
+  // ★ 红点：闸门拿"对端收到过帧"当证据时，这两条同时红 —— 请求停在会话开头那一颗，
+  //   线上也永远只有那一颗 IDR。
+  CHECK(result.request_calls >= 2);
+  CHECK(result.wire_keyframes >= 2);
+  CHECK(result.log.find("keyframe_force reason=Recovery") != std::string::npos);
+  // 真正该被压的是"雪崩"那条路，不是"对端没有参考帧"这条：允许的请求这里一次都不该压。
+  CHECK(result.log.find("keyframe_suppressed") == std::string::npos);
+}
+
+// 雪崩防线必须留着：Gap（组帧器判出跨帧跳跃，解码器本身活着）在同样的静止桌面上照旧退避
+// —— 对端收到了帧、`frames_since_idr` 还没到 30，再发一颗大 IDR 只会把链路拖得更糟。
+TEST(host_idr_gap_request_still_backs_off) {
+  const StaticDesktopRequest result = RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason::Gap);
+  CHECK(result.started);
+  CHECK(result.handshook);
+  CHECK(result.first_frame_on_wire);
+  CHECK_EQ(static_cast<int>(result.request_calls), 1);
+  CHECK_EQ(static_cast<int>(result.wire_keyframes), 1);
+  CHECK(result.log.find("keyframe_suppressed reason=backoff") != std::string::npos);
 }

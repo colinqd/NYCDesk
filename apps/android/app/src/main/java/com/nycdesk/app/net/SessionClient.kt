@@ -276,7 +276,8 @@ class SessionClient(
             return
         }
         if (keyframeResync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
-            sendKeyframeRequest("dropped")
+            // 只丢了一帧、解码器还活着 → Gap：这条请求该受宿主的雪崩退避约束。
+            sendKeyframeRequest("dropped", Msg.KEYFRAME_REASON_GAP)
         }
     }
 
@@ -1503,10 +1504,18 @@ class SessionClient(
      * （[com.nycdesk.app.media.KeyframeGate] 会把之前的 delta 全丢掉），而宿主 GOP 最长 2s。
      * 主动要一帧比等下一个 GOP 快得多。
      *
+     * [reason] 不是给人看的注释，**宿主按它决定要不要退避**（`idr_gate.hpp`）：
+     *   * [Msg.KEYFRAME_REASON_RECOVERY] = 本端解码器**没有参考帧**（新建/重置过）。这种
+     *     情况下只有 IDR 能救，宿主不许按"上一颗 IDR 之后对端收到了几帧"退避 ——
+     *     那几帧正是没有解码器时收到的（COL-264：锁屏 5 秒解锁后画面永久黑）。
+     *   * [Msg.KEYFRAME_REASON_GAP] = 只丢了一帧、解码器还活着。这一条该退避：
+     *     否则弱网里每丢一帧就多一颗大 IDR，链路只会更糟。
+     *
      * 这条消息**不进 seq 序列**：它不是输入事件，宿主按顶层字段判别（`reason`），
      * 混进 input 的 seq 窗口只会让宿主的 stale 判定算错。
      */
-    fun requestKeyframe() = sendRaw(Msg.keyframeRequest(), label = "keyframe_request")
+    fun requestKeyframe(reason: String = Msg.KEYFRAME_REASON_RECOVERY) =
+        sendRaw(Msg.keyframeRequest(reason), label = "keyframe_request")
 
     /**
      * 解码闸门在等 IDR（每丢一个 delta 调一次）：第一次立刻要，之后每满一秒再要。
@@ -1516,14 +1525,24 @@ class SessionClient(
      */
     fun onDecoderWaitingForIdr() {
         if (keyframeResync.whileWaitingForIdr(SystemClock.elapsedRealtime())) {
-            sendKeyframeRequest("waiting-idr")
+            // 闸门在等 IDR = 手上没有能当参考的那一帧 → Recovery（见 [requestKeyframe]）。
+            sendKeyframeRequest("waiting-idr", Msg.KEYFRAME_REASON_RECOVERY)
         }
     }
 
-    /** 真的发一条 keyframe_request 并留痕（发送本身在写锁里，任意线程可调）。 */
-    private fun sendKeyframeRequest(reason: String) {
-        Log.i(TAG, "keyframe_request sent reason=$reason count=${keyframeResync.requestCount}")
-        requestKeyframe()
+    /**
+     * 真的发一条 keyframe_request 并留痕（发送本身在写锁里，任意线程可调）。
+     *
+     * [logReason] 与 [wireReason] 分开：前者是"哪条触发路径"（现场读数要分辨），后者进协议，
+     * 宿主按它决定退避。两个混成一个，日志里就再也分不出是哪条路在要 IDR 了。
+     */
+    private fun sendKeyframeRequest(logReason: String, wireReason: String) {
+        Log.i(
+            TAG,
+            "keyframe_request sent reason=$logReason wire=$wireReason" +
+                " count=${keyframeResync.requestCount}",
+        )
+        requestKeyframe(wireReason)
     }
 
     /** 关键帧被丢的次数（含未触发请求的），供诊断读数。 */

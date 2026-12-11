@@ -503,6 +503,11 @@ add_test(NAME host_tick_span COMMAND viewport_ack_truth_tests --filter=host_tick
 add_test(NAME session_first_frame_idr COMMAND viewport_ack_truth_tests --filter=session_first_frame_idr)
 # 三条媒体源的独立性（NYCD-154）：用例名前缀即这条 ctest 的过滤词。
 add_test(NAME host_audio COMMAND viewport_ack_truth_tests --filter=host_audio)
+# 解码器重建之后对端的恢复请求不许被闸门压掉（COL-264）：锁屏销毁 Surface → 新解码器 →
+# 静止桌面上对端反复要 IDR。用例名前缀即过滤词，两条各自一条 ctest（一条是红点、一条是
+# 雪崩防线必须留着）。
+add_test(NAME host_idr_recovery COMMAND viewport_ack_truth_tests --filter=host_idr_recovery)
+add_test(NAME host_idr_gap_backoff COMMAND viewport_ack_truth_tests --filter=host_idr_gap)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

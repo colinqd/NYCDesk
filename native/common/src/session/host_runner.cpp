@@ -2273,8 +2273,10 @@ Status RunHost(const HostConfig& config) {
   // 为什么 viewport 的输出尺寸变化可以 bypass 闸门：编码器刚被 Configure 成新尺寸，解码器的
   // 参考帧与新几何不匹配，这时压掉 IDR 换来的是长时间黑屏。而**裁剪窗口平移**（缩放倍数不变）
   // 不进这条路：编码器没重配，P 帧照常解，一颗 IDR 都不需要（见 PlanNeedsReconfigure）。
+  // `peer_needs_reference`：这条请求来自对端自己说"我的解码器没有参考帧"（Recovery）。
+  // 它不是"要不要再发一颗"的判断题，而是对端唯一那个能恢复的出口 —— 判据见 idr_gate.hpp。
   const auto request_idr_gated = [&](const std::string& reason, std::uint32_t frame_id,
-                                     bool bypass_gate) -> Status {
+                                     bool bypass_gate, bool peer_needs_reference = false) -> Status {
     if (video_encoder.encoder == nullptr) {
       return Status::NotSupported;
     }
@@ -2292,6 +2294,7 @@ Status RunHost(const HostConfig& config) {
     idr_in.peer_feedback_seen = feedback_samples_received > 0;
     idr_in.peer_recv_frames = peer_recv_frames_total;
     idr_in.peer_recv_at_last_idr = peer_recv_at_last_idr;
+    idr_in.peer_needs_reference = peer_needs_reference;
     const media::IdrVerdict verdict = media::DecideIdrRequest(idr_in);
     if (verdict != media::IdrVerdict::Allow) {
       ++keyframe_suppressed;
@@ -3841,7 +3844,10 @@ Status RunHost(const HostConfig& config) {
       return Status::NotSupported;
     }
     // 闸门的判据与日志都在 request_idr_gated 里（pump_video 之前），这里只负责取名。
-    return request_idr_gated(reason, request.frame_id, /*bypass_gate=*/false);
+    // Recovery = 对端明确说"我没有参考帧"（新建/重置过的解码器）：这种情况下按帧数退避
+    // 只会闩死（COL-264，锁屏销毁 Surface 之后新解码器永远等不到 IDR）。
+    const bool needs_reference = request.reason == protocol::KeyframeReason::Recovery;
+    return request_idr_gated(reason, request.frame_id, /*bypass_gate=*/false, needs_reference);
   });
 
   // 可视区（schema_rev 22）：主控端发来的几何先落到状态里，真正的重配发生在下一拍
