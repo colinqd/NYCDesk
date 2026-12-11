@@ -39,7 +39,7 @@ on:
       - "docs/**"
       - "DOC/**"
   push:
-    branches: [main]
+    branches: [main, ci/col-270-kotlin-probe]
   schedule:
     # 每周一 03:37 UTC（北京时间 11:37）。挑这个点是因为周中有人在线，红了当天就能处理；
     # 分针用 37 是避开整点那波全局排队。
@@ -117,7 +117,7 @@ jobs:
   #   详见 docs/ci.md §11 —— 跑不动就删掉本 job，并在文档里如实写「Kotlin 未被 CodeQL 覆盖」。
   analyze-kotlin:
     name: analyze (java-kotlin, weekly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # PROBE：本分支只为实测 kotlin autobuild 能不能跑、要多久，不合入。
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
