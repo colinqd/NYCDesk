@@ -70,7 +70,7 @@ pacman -U --noconfirm --noprogressbar --overwrite '*' "${files[@]}"
 echo "== 编译器"
 g++ --version | head -n 1
 echo "== 家族版本（pacman -Qi）"
-: >build/ci/mingw-toolchain.txt
+# 先建目录再截断：干净检出时 build/ci 还不存在，先重定向会被 set -e 当场打死。
 mkdir -p build/ci
 : >build/ci/mingw-toolchain.txt
 problems=0
