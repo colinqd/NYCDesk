@@ -346,6 +346,7 @@ def _walk_jobs(path: Path) -> dict[str, dict[str, list[str]]]:
     step_re = re.compile(r"ci_step\.py --step ([A-Za-z0-9_.-]+)")
     annotate_re = re.compile(r"ci_step\.py --annotate ([A-Za-z0-9_.-]+)")
     job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+    timeout_re = re.compile(r"^    timeout-minutes:\s*(\d+)")
     for raw in path.read_text(encoding="utf-8").splitlines():
         if raw.startswith("jobs:"):
             in_jobs = True
@@ -362,9 +363,12 @@ def _walk_jobs(path: Path) -> dict[str, dict[str, list[str]]]:
         match = job_re.match(raw)
         if match and match.group(1) not in _NOT_JOBS:
             current = match.group(1)
-            jobs[current] = {"steps": [], "annotations": []}
+            jobs[current] = {"steps": [], "annotations": [], "timeout": ""}
             continue
         if current:
+            timeout_match = timeout_re.match(raw)
+            if timeout_match:
+                jobs[current]["timeout"] = timeout_match.group(1)
             jobs[current]["steps"].extend(step_re.findall(raw))
             jobs[current]["annotations"].extend(annotate_re.findall(raw))
     return jobs
@@ -390,11 +394,52 @@ def cmd_verify_workflow(registry: dict, path: Path) -> int:
     for job_id in workflow:
         if job_id not in registry_jobs:
             problems.append(f"ci.yml 有 steps.json 里不存在的 job：{job_id}")
+    # 超时是两处各写一份（yml 是 GitHub 真正执行的，steps.json 是清单）：不一致就等于没钉住。
+    timeouts = {job_id: entry.get("timeout", "") for job_id, entry in _walk_jobs(path).items()}
+    for job_id, job in registry_jobs.items():
+        actual = timeouts.get(job_id, "")
+        if actual and actual != str(job["timeout_min"]):
+            problems.append(f"job {job_id} 的 timeout-minutes 两处不一致：yml={actual} json={job['timeout_min']}")
     all_ids = [step["id"] for step in registry["steps"]]
     referenced = [step_id for steps in workflow.values() for step_id in steps]
     for step_id in referenced:
         if step_id not in all_ids:
             problems.append(f"ci.yml 引用了不存在的 step：{step_id}")
+    # 超时预算：job 的 timeout-minutes 必须容得下「它那些**有实测数据**的步骤上限之和 + 预留」。
+    # 为什么按步骤上限而不是实测墙钟：上限才是某一步可能真的跑到的地方，跑到上限时 job 若先被 GitHub
+    # 掐掉，GATE 行 / 重试 WARNING / SUMMARY 全都没写出来 —— 红的现场就没了。2026-12-11 就是这么踩到的：
+    # msvc.build 12 + msvc.ctest 10 = 22，正好等于 native-msvc 的 22 分钟。
+    # 只对有 `measured.wall_sec` 的步骤断言：没有实测的车道这里不做任何声称（宁可少断言，不拍脑袋）。
+    reserve_min = 5
+    steps_by_id = {step["id"]: step for step in registry["steps"]}
+    for job in registry["jobs"]:
+        measured_steps = [steps_by_id[step_id] for step_id in job["steps"] if steps_by_id[step_id].get("measured")]
+        if len(measured_steps) != len(job["steps"]):
+            continue
+        budget = sum(int(step.get("timeout_min", 0)) for step in measured_steps)
+        if job["timeout_min"] < budget + reserve_min:
+            problems.append(
+                f"job {job['id']} 的 timeout_min={job['timeout_min']} 不够：有实测的步骤上限合计 {budget} 分钟 "
+                f"+ 预留 {reserve_min} 分钟（checkout/装工具链/上传）"
+            )
+    # ctest 步骤还额外要求容得下「最慢用例再跑一遍」：--repeat until-pass:N 下最坏是
+    # 套件时长 + 最慢用例 ×(N-1)。measured 来自实测，写在 steps.json 里并注明出处。
+    for step in registry["steps"]:
+        measured = step.get("measured") or {}
+        if "ctest" not in step["argv"] or "suite_sec" not in measured:
+            continue
+        repeats = 1
+        if "--repeat" in step["argv"]:
+            spec = step["argv"][step["argv"].index("--repeat") + 1]
+            repeats = int(spec.split(":")[-1]) if ":" in spec else 2
+        worst = float(measured["suite_sec"]) + float(measured["slowest_case_sec"]) * (repeats - 1)
+        cap = int(step.get("timeout_min", 0)) * 60
+        if cap < worst + 60:
+            problems.append(
+                f"step {step['id']} 的 timeout_min={step.get('timeout_min')} 容不下重试：实测套件 "
+                f"{measured['suite_sec']}s + 最慢用例 {measured['slowest_case_sec']}s×(repeat-1) = {worst:.0f}s，"
+                f"还要留 60s 给写 GATE/annotation"
+            )
     # 同一个 step 可以在不同 job 里重复（如 flutter.pub），但同一个 job 里出现两次一定是复制粘贴的错误。
     for job_id, step_ids in workflow.items():
         duplicates = {step_id for step_id in step_ids if step_ids.count(step_id) > 1}
