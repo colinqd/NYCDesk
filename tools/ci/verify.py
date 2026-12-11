@@ -312,6 +312,14 @@ def _run_argv(root: Path, argv: list[str]) -> tuple[int, str, float]:
     command = list(argv)
     if command and command[0] in ("python", "python3"):
         command[0] = sys.executable
+    # 与探测用同一份 shell 解析（review 2026-12-11）：探测走 Git Bash 而执行走裸 `bash` 时，
+    # Windows 上执行会落到 System32 的 WSL 启动器 —— 探测说「能跑」、真正跑的时候 0 秒就死，
+    # 恰好把这次修复变成「不再跳过、改成必红」。ci_step._host_argv 是全仓库唯一那份解析
+    #（bash/sh、./脚本、flutter→cmd）。
+    try:
+        command = ci_step._host_argv(command)
+    except SystemExit:
+        pass
     result = subprocess.run(
         command, cwd=root, capture_output=True, text=False, check=False, env={**os.environ, "PYTHONIOENCODING": "utf-8"}
     )
@@ -333,7 +341,17 @@ def _local_skip(spec: dict) -> str:
     probe = (spec.get("local_skip") or {}).get("probe")
     if not probe:
         return ""
-    result = subprocess.run(list(probe), capture_output=True, check=False)
+    argv = list(probe)
+    if argv[0] in ("bash", "sh"):
+        # Windows 上 PATH 里的 bash.exe 首先是 System32 里的 WSL 入口：用它跑探测会拿到 WSL 的
+        # 「没有已安装的分发」警告并 rc=1，于是**jar 明明在**也判成「本机缺工具」，lint-kotlin
+        # 车道被静默跳过（2026-12-11 实测：探测 rc=1，而 $HOME/.cache/nycdesk-lint 两个 jar 都在）。
+        # 与 ci_step._bash_path 用同一份解析。
+        try:
+            argv = [ci_step._bash_path(), *argv[1:]]
+        except SystemExit:
+            pass
+    result = subprocess.run(argv, capture_output=True, check=False)
     if result.returncode == 0:
         return ""
     return (spec["local_skip"].get("reason") or "本机缺工具").strip()

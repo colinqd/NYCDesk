@@ -20,7 +20,7 @@
         "dup_tokens": {
           "digest": "a987ca4743e828b1",
           "value": 23120,
-          "why": "COL-261：lint 下载统一到 fetch_pinned.sh 后 token 从 23120 降到实测值，刷新 dup 棘轮基线（digest 随代码变）"
+          "why": "COL-261：四个下载点统一到 tools/ci/fetch_pinned.sh 后重签 dup 基线 —— 实测 dup_tokens 23120（比 COL-259 的 23058 高 62，新增的是 bash/Python 工具代码，不在 A5 的 dup 口径内；涨的是同一提交里的其他行）。旧理由写成「token 从 23120 降到实测值」，与这条记录自相矛盾，已按实际值改写文字，数字未动。"
         },
         "files": {
           "digest": "36ab771eba23f49d",
