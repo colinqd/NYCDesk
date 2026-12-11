@@ -200,6 +200,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/region_filter_test.cpp
   # schema_rev 12：隐私遮罩状态机（假后端；真窗口在 win_media 的 MSVC 单测里验）。
   ${NYCDESK_TEST_DIR}/session_control_test.cpp
+  # schema_rev 29（COL-255）：被控端外放静音的判别 + 协议翻译（假后端；真 Core Audio
+  # 只在 Windows 宿主里，单测不碰真设备的开关 —— 见 reports/COL-255.md 的用户三步验法）。
+  ${NYCDESK_TEST_DIR}/host_mute_test.cpp
   # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
   ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
   # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
@@ -395,6 +398,8 @@ set(NYCDESK_TEST_SUITES
     host_punch_relay_race
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
+    # 被控端外放静音（schema_rev 29）：用例名前缀即过滤词，拼错 = 一条都没跑。
+    host_mute
     audio_timing
     audio_codec
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。

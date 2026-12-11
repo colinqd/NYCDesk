@@ -81,6 +81,9 @@ add_library(nycdesk_common STATIC
   src/session/camera_session.cpp
   # 麦克风会话状态机（schema_rev 24，NYCD-154）：与摄像头同构，但同意开关独立。
   src/session/audio_session.cpp
+  # 被控端外放静音（schema_rev 29，COL-255）：平台接口 + 协议翻译。平台后端由壳注入，
+  # 所以这条纯逻辑能在 MinGW 单测里用假后端把"不支持/失败/成功回读"三条路径钉住。
+  src/session/host_mute.cpp
   # 合成麦克风：没有麦克风的机器也能跑第三路流的端到端验证（宿主 --audio-synthetic 显式选择）。
   src/media/audio_synthetic.cpp
   # 采集侧的 PCM 环形缓冲（引擎线程 push、主循环 take）与 AAC 攒帧/ASC 解析：

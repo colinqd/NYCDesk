@@ -28,6 +28,7 @@
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/link_info.hpp"
+#include "nycdesk/session/host_mute.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -298,6 +299,13 @@ struct HostConfig {
   // 随 audio_live 每秒上报，并且**按块峰值限幅**——加过头时 applied < requested，
   // 用户听到的是"没能更响"，不是"噼啪"。
   double audio_gain_db{0.0};
+
+  // 被控端外放静音（schema_rev 29，COL-255）。平台后端由壳注入；空 = 本平台没有实现，
+  // 会话层如实回 HOST_AUDIO_UNSUPPORTED（**不是**静默失败，也不是假装成功）。
+  //
+  // 为什么它与上面的 allow_audio 无关：那条是「允许远端听本机麦克风」，这条是「让本机的
+  // 扬声器安静」。两者互不授权 —— 允许听麦克风并不等于允许替用户关外放，反过来也一样。
+  session::HostMuteBackend* host_mute{nullptr};
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制
