@@ -93,6 +93,7 @@
         "gates.runall",
         "gates.selftest",
         "gates.encoding",
+        "gates.verify_test",
         "gates.changelog"
       ]
     },
@@ -269,6 +270,26 @@
         "kind": "regex",
         "regex": "summary: (?P<verdict>PASS|FAIL) \\((?P<failures>\\d+) failure",
         "format": "encoding {verdict} failures={failures}"
+      }
+    },
+    {
+      "id": "gates.verify_test",
+      "gate": "verify-selftest",
+      "job": "gates",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": ".",
+      "argv": [
+        "python",
+        "tools/test/verify_test.py"
+      ],
+      "timeout_min": 3,
+      "detail": {
+        "kind": "regex",
+        "regex": "verify-selftest: (?P<failures>\\d+) failure",
+        "format": "failures={failures}"
       }
     },
     {

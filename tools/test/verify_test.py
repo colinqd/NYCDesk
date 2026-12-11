@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""`tools/ci/verify.py` 的回归断言（PR review 2026-12-11 抓到的 5 条）。
+
+为什么要有它：`verify.py` 的判据是「哪些车道要跑、能不能复用」，它错了的后果不是报错，
+而是**安静地多跑**或**安静地少跑**（后者更糟：一条通过的缓存可以从一棵坏树上写出来）。
+这类错用眼睛看不出来，只能用「注入一个必须变红的输入」钉住，所以每条修复都留一条断言。
+
+用法：python tools/test/verify_test.py   （全绿 exit 0；任一失败打印 FAIL 并 exit 1）
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+VERIFY = REPO_ROOT / "tools" / "ci" / "verify.py"
+
+
+def _load() -> object:
+    spec = importlib.util.spec_from_file_location("verify_under_test", VERIFY)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载 {VERIFY}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+V = _load()
+STEPS = V.load_steps(REPO_ROOT)
+JOBS = V.load_jobs(REPO_ROOT)
+PLAN = V.load_plan(REPO_ROOT)
+
+_FAILURES: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str) -> None:
+    print(f"[{'PASS' if condition else 'FAIL'}] {name} {detail}")
+    if not condition:
+        _FAILURES.append(name)
+
+
+def test_only_runs_every_step() -> None:
+    """`--only gates` + 无改动：必须给出 gates 的**全部**步骤，而不是「0 车道成功退出」。"""
+    selected, _reasons, step_plan = V.select(PLAN, STEPS, JOBS, [], ["gates"], False)
+    planned = step_plan.get("gates") or []
+    # 条数取自 steps.json 的声明，不写死：写死的数字会随加步骤变成假红（CREW 2026-12-02 的教训）。
+    expected = JOBS["gates"]
+    check(
+        "only-gates-keeps-all-steps",
+        selected == ["gates"] and planned == expected,
+        f"lanes={selected} steps={len(planned)}/{len(expected)}",
+    )
+
+
+def test_digest_ignores_other_lane_inputs() -> None:
+    """改 Android 不许让 Go 的摘要变：摘要只算车道自己声明的输入。"""
+    spec = PLAN["lanes"]["go"]
+    commands = V._lane_commands("go", spec, STEPS, JOBS)
+    base = {"server/signaling/go.mod": "a" * 64, "protocol/schema/protocol.toml": "b" * 64}
+    with_android = dict(base)
+    with_android["apps/android/app/src/main/java/X.kt"] = "c" * 64
+    with_dart = dict(base)
+    with_dart["apps/desktop_ui/lib/main.dart"] = "d" * 64
+    d0 = V.lane_digest(REPO_ROOT, "go", spec, commands, base)
+    d1 = V.lane_digest(REPO_ROOT, "go", spec, commands, with_android)
+    d2 = V.lane_digest(REPO_ROOT, "go", spec, commands, with_dart)
+    d3 = V.lane_digest(REPO_ROOT, "go", spec, commands, {**base, "server/signaling/go.mod": "e" * 64})
+    check("digest-ignores-android", d0 == d1, f"go={d0[:8]} +android={d1[:8]}")
+    check("digest-ignores-dart", d0 == d2, f"go={d0[:8]} +dart={d2[:8]}")
+    check("digest-tracks-own-input", d0 != d3, f"go={d0[:8]} changed-go={d3[:8]}")
+
+
+def test_save_entry_is_concurrency_safe() -> None:
+    """同一车道同时完成的两个进程都在写缓存：不许 FileNotFoundError，也不许把别人的写覆盖掉。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp)
+        errors: list[str] = []
+
+        def writer(index: int) -> None:
+            try:
+                V.save_entry(cache, "go", {"lane": "go", "status": "pass", "digest": f"{index:064d}", "at": "x"})
+            except OSError as exc:  # pragma: no cover - 修复前这里会是 FileNotFoundError
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+        threads = [threading.Thread(target=writer, args=(index,)) for index in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        entry = V.load_entry(cache, "go")
+        check("save-entry-concurrent", not errors and entry is not None, f"errors={errors[:1]} entry={bool(entry)}")
+
+
+def test_dependencies_are_materialized() -> None:
+    """flutter-build 被选中而 native-msvc 产物不在时，必须把 native-msvc 补进来（否则宿主 exe 缺失是假红）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        selected, _reasons, step_plan = V.select(PLAN, STEPS, JOBS, ["apps/desktop_ui/lib/a.dart"], [], False)
+        check("select-flutter-build", "flutter-build" in selected, f"selected={selected}")
+        if "flutter-build" not in selected:
+            return
+        resolved, resolved_plan = V.with_dependencies(root, PLAN, STEPS, JOBS, selected, step_plan)
+        check(
+            "needs-materialized-when-artifact-missing",
+            "native-msvc" in resolved and (resolved_plan.get("native-msvc") or []),
+            f"resolved={resolved}",
+        )
+        host = root / "build/win_media/nycdesk_host.exe"
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_text("stub", encoding="utf-8")
+        (root / "build/win_media/nycdesk_ffi.dll").write_text("stub", encoding="utf-8")
+        again, _plan2 = V.with_dependencies(root, PLAN, STEPS, JOBS, selected, step_plan)
+        check("needs-skipped-when-artifact-present", "native-msvc" not in again, f"resolved={again}")
+
+
+def test_executor_comes_from_requested_root() -> None:
+    """执行器必须是 `--root` 那棵树里的 `ci_step.py`：否则会拿原 checkout 的结果给别的树发 PASS。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tools/ci").mkdir(parents=True)
+        # 这个 stub 只存在于 root：执行器若仍是「原 checkout 的 ci_step.py」，拿到的是真实门禁结果（PASS）。
+        (root / "tools/ci/ci_step.py").write_text(
+            "import sys\nprint('STUB-EXECUTED', sys.argv[-1])\nsys.exit(3)\n", encoding="utf-8"
+        )
+        code, detail, _elapsed = V._run_step(root, "gates.gen")
+        # exit=3 只可能来自 root 里的 stub；若执行器是原 checkout 的 ci_step.py，这里会是 0（真实门禁）。
+        check("executor-from-root", code == 3 and "no-gate-line" in detail, f"exit={code} detail={detail[:60]}")
+        del detail
+
+
+def test_plan_matches_declared_lanes() -> None:
+    """affected.json 里每条车道都要能在 steps.json 找到 job，或自带 argv（lint-*）。"""
+    steps_json = json.loads((REPO_ROOT / "tools/ci/steps.json").read_text(encoding="utf-8"))
+    job_ids = {job["id"] for job in steps_json["jobs"]}
+    dangling = [
+        lane
+        for lane, spec in PLAN["lanes"].items()
+        if lane not in job_ids and not spec.get("argv") and not spec.get("local_skip")
+    ]
+    check("lanes-are-resolvable", not dangling, f"dangling={dangling}")
+
+
+def main() -> int:
+    for test in (
+        test_only_runs_every_step,
+        test_digest_ignores_other_lane_inputs,
+        test_save_entry_is_concurrency_safe,
+        test_dependencies_are_materialized,
+        test_executor_comes_from_requested_root,
+        test_plan_matches_declared_lanes,
+    ):
+        test()
+    print(f"verify-selftest: {len(_FAILURES)} failure(s)")
+    return 1 if _FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

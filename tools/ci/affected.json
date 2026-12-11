@@ -32,7 +32,11 @@
           "tools/ci/",
           "tools/test/"
         ],
-        "gates.changelog": []
+        "gates.changelog": [],
+        "gates.verify_test": [
+          "tools/ci/",
+          "tools/test/"
+        ]
       }
     },
     "go": {

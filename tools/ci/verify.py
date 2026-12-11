@@ -46,13 +46,15 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
-STEPS_PATH = _HERE / "steps.json"
-LANES_PATH = _HERE / "affected.json"
+# 清单与执行器一律从**被验证的那棵树**（--root）解析；`_HERE` 只用于定位本脚本默认的 root。
 
 # 本工具与两份清单自己的内容进摘要：改了判据或改了命令，旧结果自动失效。
 _SELF_FILES = ("tools/ci/verify.py", "tools/ci/affected.json", "tools/ci/steps.json")
 
 
+# 被别的脚本 import 时（tools/test/verify_test.py），CI 目录不在 sys.path 上。
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 import ci_step  # noqa: E402  （workflow 解析只此一份实现）
 
 
@@ -125,16 +127,25 @@ def _host_platform() -> str:
     return "windows"
 
 
-def load_steps() -> dict[str, dict]:
-    data = json.loads(STEPS_PATH.read_text(encoding="utf-8"))
+def load_steps(root: Path) -> dict[str, dict]:
+    """读**被验证的那棵树**的 steps.json（不是本脚本所在树）。"""
+    data = json.loads((Path(root) / "tools/ci/steps.json").read_text(encoding="utf-8"))
     return {step["id"]: step for step in data["steps"]}
 
 
-def load_plan() -> dict:
-    return json.loads(LANES_PATH.read_text(encoding="utf-8"))
+def load_jobs(root: Path) -> dict[str, list[str]]:
+    """job id → 步骤 id（steps.json 里声明的顺序）；不在这里筛平台。"""
+    data = json.loads((Path(root) / "tools/ci/steps.json").read_text(encoding="utf-8"))
+    return {job["id"]: list(job["steps"]) for job in data["jobs"]}
 
 
-def _lane_commands(lane: str, spec: dict, steps: dict[str, dict]) -> list[tuple[str, list[str]]]:
+def load_plan(root: Path) -> dict:
+    return json.loads((Path(root) / "tools/ci/affected.json").read_text(encoding="utf-8"))
+
+
+def _lane_commands(
+    lane: str, spec: dict, steps: dict[str, dict], jobs: dict[str, list[str]]
+) -> list[tuple[str, list[str]]]:
     """车道 → 有序的 (标识, argv)。
 
     steps.json 的 job 车道按 job 顺序展开并剔掉平台不符的步骤；`lint-*` 这类不是 steps.json 的
@@ -143,10 +154,12 @@ def _lane_commands(lane: str, spec: dict, steps: dict[str, dict]) -> list[tuple[
     """
     if spec.get("argv"):
         return [(lane, [str(item) for item in spec["argv"]])]
-    data = json.loads(STEPS_PATH.read_text(encoding="utf-8"))
-    job = next(item for item in data["jobs"] if item["id"] == lane)
     host = _host_platform()
-    return [(step_id, steps[step_id]["argv"]) for step_id in job["steps"] if host in steps[step_id]["platforms"]]
+    return [
+        (step_id, steps[step_id]["argv"])
+        for step_id in jobs.get(lane, [])
+        if host in steps[step_id]["platforms"]
+    ]
 
 
 def cache_dir(plan: dict) -> Path:
@@ -172,9 +185,21 @@ def load_entry(cache: Path, lane: str) -> dict | None:
 def save_entry(cache: Path, lane: str, entry: dict) -> None:
     path = _entry_path(cache, lane)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    # 并发完成同一条车道的两个进程会同时写：临时名必须带 pid + 随机后缀，
+    # 否则另一个进程的 tmp.replace() 会把文件名抢走（FileNotFoundError 或互相覆盖）。
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     tmp.write_text(json.dumps(entry, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    # Windows 上两个进程几乎同时 os.replace 到同一个目标会拿到 WinError 5（文件被占用一瞬），
+    # 那是「谁先谁后」而不是「谁错了」：重试几次即可，不许把一次通过的检查变成异常退出。
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.01 * (attempt + 1))
 
 
 def lane_digest(
@@ -184,7 +209,10 @@ def lane_digest(
     digest.update(f"lane={lane}\n".encode())
     for step_id, argv in commands:
         digest.update(f"step={step_id} argv={' '.join(argv)}\n".encode())
-    for rel in sorted(hashes):
+    # 只算这条车道声明过的输入：把整仓 hash 都算进去会让「改一个 Android 文件」
+    # 顺手把 Go / native 的缓存全部作废 —— 那正是这次要消掉的浪费。
+    inputs = spec.get("inputs") or ["*"]
+    for rel in sorted(rel for rel in hashes if _matches(rel, inputs)):
         digest.update(f"{rel}:{hashes[rel]}\n".encode())
     for self_file in _SELF_FILES:
         path = root / self_file
@@ -202,7 +230,7 @@ def _run_step(root: Path, step_id: str) -> tuple[int, str, float]:
     """经 ci_step.py 执行一个步骤——命令只写在 steps.json，这里不复制一份。"""
     started = time.time()
     result = subprocess.run(
-        [sys.executable, str(_HERE / "ci_step.py"), "--step", step_id],
+        [sys.executable, str(Path(root) / "tools/ci/ci_step.py"), "--step", step_id],
         cwd=root,
         capture_output=True,
         text=False,
@@ -253,7 +281,12 @@ def _local_skip(spec: dict) -> str:
 
 
 def select(
-    plan: dict, steps: dict[str, dict], changed: list[str], only: list[str], full: bool
+    plan: dict,
+    steps: dict[str, dict],
+    jobs: dict[str, list[str]],
+    changed: list[str],
+    only: list[str],
+    full: bool
 ) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
     """按内容选车道与步骤。
 
@@ -277,11 +310,18 @@ def select(
             step_plan[lane] = []
             selected.append(lane)
             continue
-        available = [name for name, _argv in _lane_commands(lane, spec, steps)]
+        available = [name for name, _argv in _lane_commands(lane, spec, steps, jobs)]
         if not available:
             reasons[lane] = f"本平台（{_host_platform()}）没有可跑的步骤"
             step_plan[lane] = []
             selected.append(lane)
+            continue
+        # 显式 --only 就是「我只想跑这条车道」：步骤级 inputs 不再参与筛选，
+        # 否则 `--only gates`（main 上没有改动）会把每一步都丢掉，然后以「0 车道」假装成功。
+        if only:
+            reasons[lane] = "显式 --only"
+            selected.append(lane)
+            step_plan[lane] = list(available)
             continue
         overrides: dict[str, list[str]] = spec.get("steps") or {}
         runnable: list[str] = []
@@ -304,6 +344,37 @@ def select(
         selected.append(lane)
         step_plan[lane] = runnable
     return selected, reasons, step_plan
+
+
+def with_dependencies(
+    root: Path,
+    plan: dict,
+    steps: dict[str, dict],
+    jobs: dict[str, list[str]],
+    selected: list[str],
+    step_plan: dict[str, list[str]]
+) -> tuple[list[str], dict[str, list[str]]]:
+    """执行前补齐 `needs`：依赖车道的产物不在，就得先把它跑出来。
+
+    `needs` 原来只用来排序，于是干净树上「只改一个 Dart 文件」会选中 flutter-build 却跳过
+    native-msvc，`copy_runtime_deps.cmake` 找不到 `nycdesk_host.exe` 直接 FATAL —— 那是假红。
+    这里按产物判断：依赖的 artifacts 全在就跳过，否则把依赖车道（连同它自己的依赖）加进来。
+    """
+    selected = list(selected)
+    step_plan = dict(step_plan)
+    index = 0
+    while index < len(selected):
+        lane = selected[index]
+        index += 1
+        for dependency in plan["lanes"][lane].get("needs") or []:
+            if dependency in selected:
+                continue
+            if not _missing_artifacts(root, plan["lanes"][dependency]):
+                continue
+            commands = _lane_commands(dependency, plan["lanes"][dependency], steps, jobs)
+            selected.append(dependency)
+            step_plan[dependency] = [name for name, _argv in commands]
+    return selected, step_plan
 
 
 def order_lanes(selected: list[str], plan: dict) -> list[str]:
@@ -339,8 +410,9 @@ def run(
     explain: bool,
     reuse: bool,
 ) -> int:
-    plan = load_plan()
-    steps = load_steps()
+    plan = load_plan(root)
+    steps = load_steps(root)
+    jobs = load_jobs(root)
     cache = cache_dir(plan)
     files = tree_files(root)
     hashes = {rel: _sha256_file(root / rel) for rel in files if (root / rel).is_file()}
@@ -354,7 +426,7 @@ def run(
             if not as_json:
                 print(f"LANE {lane}=SKIP detail={reasons.get(lane, '')}")
             continue
-        commands = [(name, argv) for name, argv in _lane_commands(lane, spec, steps) if name in step_ids]
+        commands = [(name, argv) for name, argv in _lane_commands(lane, spec, steps, jobs) if name in step_ids]
         digest = lane_digest(root, lane, spec, commands, hashes)
         missing = _missing_artifacts(root, spec)
         entry = load_entry(cache, lane)
@@ -482,7 +554,7 @@ def _lane_for_job(job_id: str, plan: dict) -> str | None:
 
 
 def cmd_status() -> int:
-    plan = load_plan()
+    plan = load_plan(REPO_ROOT_DEFAULT)
     cache = cache_dir(plan)
     print(f"CACHE {cache}")
     for lane in plan["lanes"]:
@@ -529,8 +601,9 @@ def main(argv: list[str]) -> int:
     if not args.affected and not args.full and not args.only:
         parser.error("需要 --affected <BASE_SHA> 或 --full（或 --only 做定向）")
 
-    plan = load_plan()
-    steps = load_steps()
+    plan = load_plan(root)
+    steps = load_steps(root)
+    jobs = load_jobs(root)
     only = [item.strip() for item in args.only.split(",") if item.strip()]
     unknown = [lane for lane in only if lane not in plan["lanes"]]
     if unknown:
@@ -538,7 +611,8 @@ def main(argv: list[str]) -> int:
 
     full = bool(args.full)
     changed = [] if full else changed_files(root, args.affected) if args.affected else []
-    selected, reasons, step_plan = select(plan, steps, changed, only, full)
+    selected, reasons, step_plan = select(plan, steps, jobs, changed, only, full)
+    selected, step_plan = with_dependencies(root, plan, steps, jobs, selected, step_plan)
     if not selected:
         print(f"AFFECTED: 相对 {args.affected} 没有改动命中任何车道（改动 {len(changed)} 个路径）")
         print("VERIFY 0/0 AFFECTED lanes（没有车道受影响，这不是全绿证据）")
