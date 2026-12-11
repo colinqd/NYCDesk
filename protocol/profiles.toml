@@ -21,7 +21,7 @@
 # profile 参数一个都没动（文件传输与画质档位无关）。
 # 25 -> 26 同理：只随「光标通道」三条消息上移版本号，profile 参数一个都没动
 # （光标是独立的逻辑通道，与码率/帧率档位无关）。
-schema_rev = "28"
+schema_rev = "29"
 generator_version = "1"
 
 [profile.office]

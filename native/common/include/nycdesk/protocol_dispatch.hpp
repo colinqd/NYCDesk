@@ -419,6 +419,35 @@ inline bool IsCursorShapeRequestJson(const json::Value& root) noexcept {
   return root.Find("shape_id") != nullptr;
 }
 
+// 被控端外放静音（schema_rev 29，COL-255）：host_audio(46) / host_audio_state(47)。
+//
+// 两条的判别键各自唯一，且与既有控制消息不相交：
+//   * host_audio       : `action` 能解析成 **HostAudioAction**（Mute/Unmute）。必须按取值判，
+//                        不能按"有 action"判 —— unlock_ack 也带 action（ControlAction::Unlock），
+//                        按键判会把一条解锁回执读成"请静音"。
+//   * host_audio_state : `muted`（required bool，生成器恒写出，全协议只有这一条带它）+ `ok`。
+//                        不靠 ok 单独判：lock_screen_ack / privacy_screen_ack 也带 ok，
+//                        它们与 muted 的组合不存在，所以 muted 是充分判据。
+inline bool IsHostAudioJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("muted") != nullptr) {
+    return false;
+  }
+  const json::Value* action = root.Find("action");
+  if (action == nullptr) {
+    return false;
+  }
+  std::string_view text;
+  if (!action->AsString(&text)) {
+    return false;
+  }
+  HostAudioAction parsed{};
+  return ParseHostAudioAction(text, &parsed);
+}
+
+inline bool IsHostAudioStateJson(const json::Value& root) noexcept {
+  return root.IsObject() && root.Find("muted") != nullptr && root.Find("ok") != nullptr;
+}
+
 // 运行期回退（schema_rev 27，COL-228）：cursor_fallback(45)。
 //
 // 判别键是 baked + reason + timestamp_us 这三把键同时在场。为什么不用单一的 reason：
@@ -600,7 +629,7 @@ inline bool IsSessionControlJson(const json::Value& root) noexcept {
   return IsLockScreenJson(root) || IsLockScreenAckJson(root) || IsPrivacyScreenJson(root) ||
          IsPrivacyScreenAckJson(root) || IsLockStateJson(root) || IsUnlockJson(root) ||
          IsUnlockAckJson(root) || IsUnlockServiceGetJson(root) || IsUnlockServiceSetJson(root) ||
-         IsUnlockServiceStateJson(root);
+         IsUnlockServiceStateJson(root) || IsHostAudioJson(root) || IsHostAudioStateJson(root);
 }
 
 // 只有 wire 文本、还没解析的消费方用这个入口。
