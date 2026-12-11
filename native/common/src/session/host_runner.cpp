@@ -685,14 +685,14 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       relay_pair_deadline_ms = SinceMs(wait_began) + transport::RelayPairBudgetMs(grant);
     }
 
-    std::string pair_reason;
+    std::string wait_reason;
     const transport::RelayPairPoll paired =
-        transport::PollRelayPaired(*relay_stream, &relay_pending, &pair_reason);
+        transport::PollRelayPaired(*relay_stream, &relay_pending, &wait_reason);
     if (paired == transport::RelayPairPoll::Waiting) {
       if (SinceMs(wait_began) < relay_pair_deadline_ms) {
         continue;  // 对端还没来：这一拍结束，下一拍照常看直连与打洞
       }
-      pair_reason = "pair_timeout";
+      wait_reason = "pair_timeout";
     }
     if (paired != transport::RelayPairPoll::Paired) {
       // 判据行（COL-248 要求的口径）：等了对端多久、票据还剩多少、对端到底来了没有。
@@ -700,7 +700,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       std::printf("relay_wait role=host ms=%llu ticket_left_ms=%lld peer_arrived=0 budget_ms=%u outcome=%s\n",
                   static_cast<unsigned long long>(SinceMs(wait_began)),
                   static_cast<long long>(transport::RelayTicketLeftMs(relay_endpoint)),
-                  static_cast<unsigned>(transport::RelayPairBudgetMs(relay_endpoint)), pair_reason.c_str());
+                  static_cast<unsigned>(transport::RelayPairBudgetMs(relay_endpoint)), wait_reason.c_str());
       std::fflush(stdout);
       relay_stream.reset();
       relay_pending.clear();

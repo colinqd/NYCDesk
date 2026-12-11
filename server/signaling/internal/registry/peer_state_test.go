@@ -16,27 +16,10 @@ import (
 // 实现（例如每次重打洞都发 peer_arrived）在"收到了 PeerArrived"这条断言下照样是绿的，
 // 而它会让主控端每次都把界面状态重置一遍 —— 那正是本轮要消灭的那类抖动。
 
-// peerStateSink 记录 peer_state 事件的连接（其余消息照样收进 sink，便于断言没有串台）。
+// peerStateSink 记一条连接上的两条流：内容（其他消息）与 peer_state 事件。
 type peerStateSink struct {
 	events []protocol.SignalingPeerState
 	other  []protocol.MsgID
-}
-
-func collectPeerStates(id string, device DeviceID, sink *peerStateSink) Peer {
-	return Peer{
-		ID:     id,
-		Device: device,
-		Deliver: func(msgID protocol.MsgID, body any) error {
-			if msgID == protocol.MsgSignalingPeerState {
-				if event, ok := body.(protocol.SignalingPeerState); ok {
-					sink.events = append(sink.events, event)
-					return nil
-				}
-			}
-			sink.other = append(sink.other, msgID)
-			return nil
-		},
-	}
 }
 
 // newPeerStateSession 建一个 host+viewer 的会话，两个连接各自把 peer_state 记进自己的 sink。
@@ -46,8 +29,8 @@ func newPeerStateSession(t *testing.T, sessionID SessionID) (Registry, Peer, Pee
 	ctx := context.Background()
 	registerDevice(t, reg, "dev-host")
 	hostSink, viewerSink := &peerStateSink{}, &peerStateSink{}
-	hostPeer := collectPeerStates("p-host", "dev-host", hostSink)
-	viewerPeer := collectPeerStates("p-view", "", viewerSink)
+	hostPeer := collectPeerWithStates("p-host", "dev-host", nil, &hostSink.events)
+	viewerPeer := collectPeerWithStates("p-view", "", nil, &viewerSink.events)
 	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
 		t.Fatalf("AttachPeer(host): %v", err)
 	}

@@ -389,9 +389,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "670671cd97404156",
-          "value": 27,
-          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
+          "digest": "59e19706d51d39f6",
+          "value": 28,
+          "why": "COL-248：contract.schema_rev_max 27→28（随 schema 走，新增 signaling.peer_state 115）；dup/ratio/metrics 三个质量阈值一个未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
