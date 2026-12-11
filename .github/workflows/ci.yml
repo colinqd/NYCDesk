@@ -63,6 +63,8 @@ jobs:
         run: python tools/ci/ci_step.py --step gates.selftest
       - name: 门禁编码稳定性
         run: python tools/ci/ci_step.py --step gates.encoding
+      - name: verify.py 自测（缓存/选道/依赖注入的回归）
+        run: python tools/ci/ci_step.py --step gates.verify_test
       - name: CHANGELOG 与历史一致（无 git-cliff 2.14.2 时显式 SKIP）
         run: python tools/ci/ci_step.py --step gates.changelog
       - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
