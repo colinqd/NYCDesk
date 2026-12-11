@@ -357,7 +357,6 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
     private fun serve(client: Socket) {
         try {
             val input = client.getInputStream()
-            client.soTimeout = 4_000
             if (prelude) {
                 lines.add(readLine(input))
                 client.getOutputStream().apply {
@@ -365,6 +364,8 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
                     flush()
                 }
             } else {
+                // 只有记录模式需要一个上界：那条流是客户端先说，等不到就是用例自己的问题。
+                client.soTimeout = 4_000
                 val buffer = ByteArray(512)
                 val got = input.read(buffer)
                 if (got <= 0) return
@@ -374,20 +375,26 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
                         write(firstChunks.last())
                         flush()
                     }
-                    pipe(input, upstream.getOutputStream()).join(5_000)
-                    pipe(upstream.getInputStream(), client.getOutputStream()).join(5_000)
+                    forward(input, client.getOutputStream(), upstream)
                 }
                 return
             }
             Socket(InetAddress.getByName("127.0.0.1"), upstreamPort).use { upstream ->
-                pipe(input, upstream.getOutputStream()).join(5_000)
-                pipe(upstream.getInputStream(), client.getOutputStream()).join(5_000)
+                forward(input, client.getOutputStream(), upstream)
             }
         } catch (_: Exception) {
             // 客户端主动关连接是正常收尾。
         } finally {
             runCatching { client.close() }
         }
+    }
+
+    /** 双向转发：两个方向必须**同时**在跑，先等一个方向结束再起另一个会把握手卡住一整个超时。 */
+    private fun forward(input: InputStream, output: OutputStream, upstream: Socket) {
+        val up = pipe(input, upstream.getOutputStream())
+        val down = pipe(upstream.getInputStream(), output)
+        up.join(5_000)
+        down.join(5_000)
     }
 
     private fun pipe(from: InputStream, to: OutputStream): Thread {
