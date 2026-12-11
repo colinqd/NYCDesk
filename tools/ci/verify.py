@@ -202,6 +202,20 @@ def save_entry(cache: Path, lane: str, entry: dict) -> None:
             time.sleep(0.01 * (attempt + 1))
 
 
+def cache_allowed(spec: dict) -> bool:
+    """这条车道的结果能不能进复用缓存。
+
+    唯一禁止的理由是「输入集合声明不全」：步骤跑起来还会读夹具、baseline、工具链版本，
+    声明不出来的车道（例如 `native-msvc` 依赖的 MSVC/SDK 版本）宁可每轮重跑，
+    也不许拿一份「输入其实变了但摘要没变」的旧 PASS 给现在背书。
+    """
+    return not spec.get("uncacheable")
+
+
+def _uncacheable_reason(spec: dict) -> str:
+    return str(spec.get("uncacheable") or "").strip()
+
+
 def lane_digest(
     root: Path, lane: str, spec: dict, commands: list[tuple[str, list[str]]], hashes: dict[str, str]
 ) -> str:
@@ -433,6 +447,7 @@ def run(
         reusable = (
             mode == "affected"
             and reuse
+            and cache_allowed(spec)
             and entry is not None
             and entry.get("status") == "pass"
             and entry.get("digest") == digest
@@ -461,7 +476,7 @@ def run(
                 status = "FAIL"
                 break
         seconds = time.time() - started
-        if status == "PASS":
+        if status == "PASS" and cache_allowed(spec):
             save_entry(
                 cache,
                 lane,
@@ -488,7 +503,11 @@ def run(
             }
         )
         if not as_json:
-            print(f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} detail={details[-1] if details else ''}")
+            cache_note = "" if cache_allowed(spec) else f" cache=off（{_uncacheable_reason(spec)}）"
+            print(
+                f"LANE {lane}={status} {seconds:.1f}s steps={len(details)} "
+                f"detail={details[-1] if details else ''}{cache_note}"
+            )
             if explain:
                 print(f"     why: {reasons.get(lane, '')} digest={digest[:12]} artifacts_missing={missing or '-'}")
 
@@ -557,9 +576,11 @@ def cmd_status() -> int:
     plan = load_plan(REPO_ROOT_DEFAULT)
     cache = cache_dir(plan)
     print(f"CACHE {cache}")
-    for lane in plan["lanes"]:
+    for lane, spec in plan["lanes"].items():
         entry = load_entry(cache, lane)
-        if entry is None:
+        if not cache_allowed(spec):
+            print(f"  {lane:<16} 不进缓存（{_uncacheable_reason(spec)}）")
+        elif entry is None:
             print(f"  {lane:<16} (无记录)")
         else:
             print(
@@ -567,6 +588,12 @@ def cmd_status() -> int:
                 f"age={_age_text(entry.get('at', ''))} root={entry.get('root')}"
             )
     # CI job ↔ 本地车道的一致表：缺哪一条，本地就看不见那一类红。
+    uncacheable = [lane for lane, spec in plan["lanes"].items() if not cache_allowed(spec)]
+    print(
+        "CACHE 可复用车道 "
+        f"{len(plan['lanes']) - len(uncacheable)}/{len(plan['lanes'])}"
+        + (f"；不进缓存：{', '.join(uncacheable)}" if uncacheable else "")
+    )
     print("CI-JOB 覆盖（本地车道 = 远端 job 的命令）")
     missing = 0
     for job_id, workflow in sorted(_ci_jobs().items()):

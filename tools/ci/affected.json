@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。 lint-* 两条车道不是 steps.json 的 job（它们在 .github/workflows/lint.yml 里），所以带 argv：CI 的 lint 与本地必须同一条命令，否则「本地绿、推上去 lint 红」对本地不可见——2026-12-10 PR #1 就是这么红的。",
+  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。 lint-* 两条车道不是 steps.json 的 job（它们在 .github/workflows/lint.yml 里），所以带 argv：CI 的 lint 与本地必须同一条命令，否则「本地绿、推上去 lint 红」对本地不可见——2026-12-10 PR #1 就是这么红的。 输入必须包含**步骤真正读取的一切**：tests/fixtures/** 是三端共用的向量（Go/Kotlin/Dart/native 各读同一份），漏了它就会「改了夹具仍然 REUSED」。声明不出来的（例如 MSVC 版本）写 uncacheable，该车道永远不进缓存。",
   "cache": {
     "env": "NYCDESK_VERIFY_CACHE",
     "default": "D:/CapyData/cache/nycdesk-verify"
@@ -42,7 +42,8 @@
     "go": {
       "inputs": [
         "server/",
-        "protocol/"
+        "protocol/",
+        "tests/"
       ],
       "toolchain": [
         "go",
@@ -53,7 +54,8 @@
     "android": {
       "inputs": [
         "apps/android/",
-        "protocol/"
+        "protocol/",
+        "tests/"
       ],
       "artifacts": [
         "apps/android/app/build/test-results/testDebugUnitTest"
@@ -63,7 +65,8 @@
     "flutter": {
       "inputs": [
         "apps/desktop_ui/",
-        "protocol/"
+        "protocol/",
+        "tests/"
       ],
       "toolchain": [
         "flutter",
@@ -79,7 +82,8 @@
         "apps/desktop_ui/",
         "protocol/",
         "native/win_media/",
-        "native/common/"
+        "native/common/",
+        "tests/"
       ],
       "needs": [
         "native-msvc"
@@ -95,7 +99,8 @@
         "native/",
         "protocol/",
         "tests/native/",
-        "tests/support/"
+        "tests/support/",
+        "tests/"
       ],
       "toolchain": [
         "cmake",
@@ -111,12 +116,14 @@
         "protocol/",
         "tests/native/",
         "tests/support/",
-        "tools/build/"
+        "tools/build/",
+        "tests/"
       ],
       "artifacts": [
         "build/win_media/nycdesk_host.exe",
         "build/win_media/nycdesk_ffi.dll"
-      ]
+      ],
+      "uncacheable": "MSVC 与 Windows SDK 的版本不在摘要里（cl.exe 只能在 vcvars 环境里探测），镜像升级时无法判等，宁可每轮重跑也不给旧结果背书"
     },
     "linux-media": {
       "inputs": [
