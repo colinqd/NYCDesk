@@ -11,7 +11,7 @@ plugins {
 }
 
 /**
- * 版本号的唯一来源是仓库根的 `VERSION`（现在是 `0.5.12`）。
+ * 版本号的唯一来源是仓库根的 `VERSION`（现在是 `0.5.13`）。
  *
  * 规则与 `apps/android_server/buildSrc/src/main/kotlin/NycdVersion.kt` **逐条相同**
  * （那边是 NYCD-162 为服务端 App 写的，注释里就写着「NYCD-163 要给主控 App 用同一套规则」）：

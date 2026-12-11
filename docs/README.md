@@ -13,10 +13,10 @@ scope: docs/ 的文档索引、真值映射与写作约定；机器检查入口�
 ## 0. 写作约定（`docs_drift.py` 按这些约定核对）
 
 - **协议/消息号/字段**：只指向 `protocol/schema/protocol.toml`、`protocol/schema/errors.toml`
-  或 `protocol/gen/manifest.json`，不复制完整 schema 表。当前 `schema_rev=28`、`protocol_version=2`。
-  历史沿革写成 `schema_rev 6（历史）`（空格，不带等号），当前值才写 `schema_rev=28`。
-- **版本/构建号**：只指向仓库根 `VERSION`（当前版本：0.5.12）。文档写当前版本时用
-  `当前版本：0.5.12` / `versionName 0.5.12` / `versionCode 512`；发布说明里的历史版本要带「历史」字样。
+  或 `protocol/gen/manifest.json`，不复制完整 schema 表。当前 `schema_rev=29`、`protocol_version=2`。
+  历史沿革写成 `schema_rev 6（历史）`（空格，不带等号），当前值才写 `schema_rev=29`。
+- **版本/构建号**：只指向仓库根 `VERSION`（当前版本：0.5.13）。文档写当前版本时用
+  `当前版本：0.5.13` / `versionName 0.5.13` / `versionCode 513`；发布说明里的历史版本要带「历史」字样。
 - **相对路径**：跨仓库引用从顶层目录写起（`apps/`、`native/`、`server/`、`tools/`、`docs/`，
   以及 `README.md`、`DOC/STATUS.md`）。`net/Foo.kt` 这类“相对某个子工程”的简写无法唯一解析，
   机器检查不覆盖；写它时必须在同一句里说明根目录。
