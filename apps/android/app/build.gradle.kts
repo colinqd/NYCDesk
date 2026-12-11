@@ -128,6 +128,8 @@ android {
     testOptions {
         // 单测只跑纯 Kotlin 逻辑，不 mock Android 框架返回值。
         unitTests.isReturnDefaultValues = true
+        // Robolectric 需要真实资源与 View 测量（键盘面板的布局/渲染测试）。
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -148,4 +150,6 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
 }

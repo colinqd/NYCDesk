@@ -35,4 +35,8 @@ object DebugGestureProbe {
         sensitivityProvider: ((Int) -> Unit)? = null,
         statsProvider: (() -> String)? = null,
     ) = Unit
+
+    /** 同上：生产构建没有「发送」探针动作，签名为与 debug 源集对齐而存在。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun bindSend(action: () -> Unit) = Unit
 }

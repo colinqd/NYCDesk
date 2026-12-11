@@ -251,7 +251,8 @@ release 构建编的是 `src/release/.../DebugGestureProbe.kt` 的空实现，�
 | 广播 | 被替换的部分 | **没有**被替换的部分（产品链路） |
 |---|---|---|
 | `--es gesture scroll --ei dy N` | 两根手指 | 真实的多指 `MotionEvent` → `InputPadView` → `TouchGestureTracker`（判定滚动还是捏合）→ 归一化 → 发 `MouseWheel` |
-| `--es gesture type --es text ...` | 手指敲软键盘 / 系统输入法 | `EditText` 文本变化 → `TextWatcher` → `SoftKeyboardBridge` → `TextDiffPlanner` → `session.input`（ASCII 扫描码）/ `session.text` |
+| `--es gesture type --es text ...` | 手指敲软键盘 / 系统输入法 | 键盘面板 `EditText` 文本变化 → `TextWatcher` → 本地草稿（COL-265 起**不再逐字符发送**） |
+| `--es gesture send` | 点面板上的「发送」 | 本地草稿 → `KeyboardComposer` 按字符顺序切块 → `TextDiffPlanner` → `session.input`（ASCII 扫描码）/ `session.text` |
 
 为什么不能不用它：`adb shell input` 只发单指；本机无 root，`sendevent` 写 `/dev/input` 被 SELinux 拒绝；
 instrumentation 在这台机器上起不来（`NYCD-16` 已记录）。而 `adb shell input text` 在这个 ROM 上会

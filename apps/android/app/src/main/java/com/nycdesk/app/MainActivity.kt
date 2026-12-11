@@ -37,7 +37,6 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowInsetsController
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -69,8 +68,7 @@ import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
 import com.nycdesk.app.input.RemoteKeyLatch
-import com.nycdesk.app.input.ScanCodes
-import com.nycdesk.app.input.SoftKeyboardBridge
+import com.nycdesk.app.input.KeyboardComposer
 import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
@@ -189,7 +187,9 @@ import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
-import com.nycdesk.app.view.MousePanelPalette
+import com.nycdesk.app.view.KeyboardPad
+import com.nycdesk.app.view.KeyboardPanelView
+import com.nycdesk.app.view.KeyboardShelf
 import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.PARTIAL_HEADER
@@ -477,10 +477,12 @@ class MainActivity : Activity() {
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
 
-    /// 四块面板：更多 / 详情 / 文件 / 键盘输入。共用 [SessionDockLayout.sheet] 这一块几何。
+    /// 三块抽屉（更多 / 详情 / 文件）：共用 [SessionDockLayout.sheet] 这一块几何。
     private var moreSheet: LinearLayout? = null
     private var detailSheet: LinearLayout? = null
-    private var keyboardSheet: LinearLayout? = null
+
+    /// 键盘面板（COL-265）：**不**走 [SessionDockLayout.sheet] —— 它有自己的锚点，可拖到任意位置。
+    private var keyboardPanel: KeyboardPanelView? = null
 
     /// 抽屉里每一行的整行视图与「当前值」：状态只从状态机推、只经 [setDockRowValue] 落字。
     private val dockRows = LinkedHashMap<String, View>()
@@ -731,8 +733,55 @@ class MainActivity : Activity() {
     private var panelWidth = 0
     private var panelHeight = 0
 
-    /// 输入区（底栏「键盘」槽展开的那块）：输入框 + 两行特殊键，落在底栏上方。
-    private var softKeyboardField: EditText? = null
+    /// 键盘面板的位置（归一化位置，跨会话记住）。默认底部居中、躲开底栏。
+    private var keyboardAnchor: ToolbarAnchor = KeyboardShelf.DEFAULT
+
+    /// 键盘面板与 Activity 之间的接线：只做「把一块文本真的写进 socket」，其余在面板里。
+    private val keyboardHost = object : KeyboardPanelView.Host {
+        override fun onDeliverChunk(chunk: KeyboardComposer.Chunk) {
+            deliverKeyboardChunk(session, chunk)
+        }
+
+        override fun onActionKey(key: KeyboardPad.Key) {
+            if (key.toggle) toggleModifierKey(key) else sendSpecialKey(key)
+        }
+
+        override fun onToggleKey(key: KeyboardPad.Key) {
+            toggleModifierKey(key)
+        }
+
+        override fun onClose() {
+            applyOverlay(SessionOverlay.NONE, "close_keyboard")
+        }
+
+        override fun onResetPosition() {
+            keyboardAnchor = KeyboardShelf.DEFAULT
+            persistKeyboardAnchor()
+            placeKeyboardPanel()
+            Log.i(
+                "NYCDESK",
+                "keyboard_panel reset anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction,
+            )
+        }
+
+        override fun onDragged(left: Int, top: Int) {
+            val panel = keyboardPanel ?: return
+            if (!::stage.isInitialized) return
+            keyboardAnchor = KeyboardShelf.normalize(
+                left,
+                top,
+                KeyboardShelf.Box(panel.width, panel.height),
+                keyboardArea(),
+                keyboardAnchor,
+            )
+            persistKeyboardAnchor()
+            Log.i(
+                "NYCDESK",
+                "keyboard_panel rect=" + left + "," + top + "," + panel.width + "x" + panel.height +
+                    " anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction,
+            )
+        }
+    }
 
     /// 输入语义（绝对定位 / 相对位移）。
     ///
@@ -747,12 +796,6 @@ class MainActivity : Activity() {
     /// 粘滞锁存的修饰键（Ctrl/Alt）。软键盘输入与特殊键共用这一份状态，不各算各的，
     /// 否则一边锁着 Ctrl、另一边按掩码 0 发键，远端会把 Ctrl 掐掉。
     private val modifierState = ModifierState()
-
-    /// 修饰键按钮 → 锁存可视化。锁存时高亮，用户才知道现在按着 Ctrl。
-    private val modifierButtons = LinkedHashMap<SpecialKey, TextView>()
-
-    /// 软键盘桥：把 EditText 的编辑动作经 [SoftKeyboardBridge] 转成协议发送（输入框本身在输入区里）。
-    private var softKeyboardBridge: SoftKeyboardBridge? = null
 
     // 真实连接句柄（后台线程创建，UI 线程持有）
     private var signaling: SignalingClient? = null
@@ -3261,7 +3304,7 @@ class MainActivity : Activity() {
         val previous = overlay
         overlay = next
         if (previous.keyboard && !next.keyboard) {
-            softKeyboardField?.clearFocus()
+            keyboardPanel?.field?.clearFocus()
             hideIme()
             // 收起时特殊键行一起藏起来：锁存的 Ctrl/Alt 不再有任何地方显示它，
             // 留着就是「看不见但按着」（COL-86 的同一条理由）。
@@ -3272,7 +3315,7 @@ class MainActivity : Activity() {
         showSheet(moreSheet, SessionDock.MORE)
         showSheet(detailSheet, SessionDock.DETAIL)
         showSheet(filePanel, SessionDock.FILE)
-        showSheet(keyboardSheet, SessionDock.KEYBOARD)
+        showSheet(keyboardPanel, SessionDock.KEYBOARD)
 
         mousePanel?.let { panel ->
             panelAnchor = panelAnchor.withCollapsed(!next.mouse)
@@ -3288,7 +3331,7 @@ class MainActivity : Activity() {
             stopInfoTicker()
         }
         if (next.file) renderFileSnapshot(fileSnapshot)
-        if (next.keyboard) keyboardSheet?.post { focusKeyboardField() }
+        if (next.keyboard) keyboardPanel?.post { focusKeyboardField() }
 
         updateDockStates()
         placeSheet()
@@ -3410,7 +3453,8 @@ class MainActivity : Activity() {
         placeOneSheet(moreSheet, SessionDock.MORE, bar, MORE_SHEET_HEIGHT_DP)
         placeOneSheet(detailSheet, SessionDock.DETAIL, bar, DETAIL_SHEET_HEIGHT_DP)
         placeOneSheet(filePanel, SessionDock.FILE, bar, FILE_SHEET_HEIGHT_DP)
-        placeOneSheet(keyboardSheet, SessionDock.KEYBOARD, bar, KEYBOARD_SHEET_HEIGHT_DP)
+        // 键盘面板不跟底栏走：它有自己的锚点（可拖到任意位置），见 [placeKeyboardPanel]。
+        placeKeyboardPanel()
     }
 
     private fun loadDockAnchor(): ToolbarAnchor {
@@ -3747,85 +3791,125 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 键盘输入区（底栏「键盘」槽展开的那块）。
+     * 键盘面板（底栏「键盘」槽展开的那块，COL-265）。
      *
      * 点一次就进「能打字」：面板出现 + 拿焦点 + 请求输入法（见 [applyOverlay] 与
-     * [focusKeyboardField]）。它落在底栏**上方**，而 Activity 声明了 adjustResize ——
-     * 输入法弹出时整块被顶到键盘上方，不会被自己的键盘盖住（改前把输入区放在屏幕顶部，
-     * 正是为了绕开这一点；有了 adjustResize 就不必再牺牲位置）。
+     * [focusKeyboardField]）。面板自己的结构、键位与拖动在 [KeyboardPanelView] 里，这里
+     * 只负责两件它不该知道的事：把面板摆到**用户上次放的位置**，以及把事件接回发包路径。
      *
-     * 十个特殊键分两行排：一行十个在 360dp 宽的屏上每颗只有 33dp，手指点不准。
+     * 位置不再跟着底栏走：用户 2026-12-11 要求「能整体拖到屏幕任意位置，并记住」。
+     * 于是它与抽屉分开摆（[placeKeyboardPanel]），锚点存 [KEY_KEYBOARD_PANEL_ANCHOR]。
      */
-    private fun buildKeyboardSheet(): LinearLayout {
-        val sheet = sheetContainer("键盘输入", "收起键盘")
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
+    private fun buildKeyboardPanel(): KeyboardPanelView {
+        keyboardAnchor = loadKeyboardAnchor()
+        val panel = KeyboardPanelView(this).apply {
+            host = keyboardHost
+            lockedModifiers = { modifierState.lockedScanCodes }
+            // 投递走与特殊键同一个单线程：两条通道各有独立 seq，必须按用户顺序发出。
+            runOnIo = { block -> inputExecutor.execute(block) }
+            runOnUi = { block -> runOnUiThread(block) }
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
         }
-        val field = EditText(this).apply {
-            hint = "点这里输入英文或中文…"
-            textSize = 14f
-            setTextColor(UiPalette.INK_ARGB)
-            setHintTextColor(UiPalette.INK_MUTED_ARGB)
-            setBackgroundColor(UiPalette.SINK_ARGB)
-            setPadding(dp(8), 0, dp(8), 0)
-            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
-            inputType = 0x00000001 // TYPE_CLASS_TEXT
-            isSingleLine = true
-            contentDescription = "输入框：输入的文字按字符发给远端"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-            )
-        }
-        softKeyboardField = field
-        body.addView(field)
-
-        // 特殊键：软键盘上的「回车」在单行输入框里不产生 '\n'（被 IME 当成 action），
-        // 方向键/Delete/Home 更打不出来。这些必须用独立按钮发扫描码。
-        var row: LinearLayout? = null
-        for ((index, spec) in SPECIAL_KEYS.withIndex()) {
-            if (index % KEY_PER_ROW == 0) {
-                row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, dp(4), 0, 0)
-                }
-                body.addView(row)
-            }
-            val btn = barButton(spec.label) {
-                if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
-            }.apply {
-                contentDescription = if (spec.toggle) {
-                    "锁存 " + spec.label + "（再按一次松开，下一次击键时生效）"
-                } else {
-                    "发送 " + spec.label + " 键"
-                }
-                layoutParams = LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f)
-            }
-            if (spec.toggle) modifierButtons[spec] = btn
-            row?.addView(btn)
-        }
-        refreshModifierButtons()
-        sheet.addView(body, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        keyboardSheet = sheet
-        return sheet
+        keyboardPanel = panel
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeKeyboardPanel() }
+        panel.post { placeKeyboardPanel() }
+        refreshLatchedKeys()
+        return panel
     }
 
     /**
-     * 拿焦点 + 弹输入法。放在 post 里是因为输入区刚刚从 GONE 变成 VISIBLE：
+     * 键盘面板落位：宽度「能用多少用多少」（上限 [KeyboardPad.WIDTH_DP]），高度取内容
+     * 高度再被可视区的 [KeyboardPad.MAX_HEIGHT_FRACTION] 夹一次，位置由归一化锚点反解。
+     *
+     * 每次 stage 布局都会走到这里（转屏、弹收输入法），所以输入法把 stage 压矮时，面板会
+     * 在同一帧内被夹进**当下**的可见区 —— 而不是留在屏幕外那一块。
+     */
+    private fun placeKeyboardPanel() {
+        val panel = keyboardPanel ?: return
+        if (!::stage.isInitialized) return
+        val stageW = stage.width
+        val stageH = stage.height
+        if (stageW <= 0 || stageH <= 0) return
+        val density = resources.displayMetrics.density
+        val margin = dp(UiPalette.MARGIN_DP)
+        val width = minOf(
+            (stageW - 2 * margin).coerceAtLeast(0),
+            UiPalette.px(KeyboardPad.WIDTH_DP, density),
+        )
+        if (width <= 0) return
+        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+        val contentHeight = panel.contentHeightFor(width, stageH)
+        val height = minOf(contentHeight, KeyboardPad.cappedHeight(contentHeight, stageH))
+        if (lp.width == width && lp.height == height) {
+            // 尺寸没变也要重算位置：转屏后同一个锚点落在另一个像素上。
+            applyKeyboardPosition(panel, width, height)
+            return
+        }
+        lp.width = width
+        lp.height = height
+        panel.layoutParams = lp
+        applyKeyboardPosition(panel, width, height)
+    }
+
+    /** 按锚点算出左上角并落到 layoutParams（真实像素记进日志，真机验收读它）。 */
+    private fun applyKeyboardPosition(panel: KeyboardPanelView, width: Int, height: Int) {
+        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+        val pos = KeyboardShelf.place(
+            keyboardAnchor,
+            KeyboardShelf.Box(width, height),
+            keyboardArea(),
+        )
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        panel.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "keyboard_panel_rect=" + pos.left + "," + pos.top + "," + width + "x" + height +
+                " anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction +
+                " stage=" + stage.width + "x" + stage.height,
+        )
+    }
+
+    /** 键盘面板当前的可见区（stage 已经被 adjustResize 缩过，所以它就是「当下能看见的那块」）。 */
+    private fun keyboardArea(): KeyboardShelf.Area = KeyboardShelf.Area(
+        width = stage.width,
+        height = stage.height,
+        minVisiblePx = dp(KeyboardShelf.MIN_VISIBLE_DP),
+        bottomInsetPx = KeyboardShelf.bottomInsetPx(resources.displayMetrics.density),
+    )
+
+    private fun loadKeyboardAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_KEYBOARD_PANEL_ANCHOR, null)
+            ?: return KeyboardShelf.DEFAULT
+        return KeyboardShelf.decode(raw)
+    }
+
+    private fun persistKeyboardAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_KEYBOARD_PANEL_ANCHOR, keyboardAnchor.encode())
+            .apply()
+    }
+
+    /**
+     * 拿焦点 + 弹输入法。放在 post 里是因为面板刚刚从 GONE 变成 VISIBLE：
      * 不可见的 EditText 拿不到焦点，而同一帧里请求输入法会被系统当成「窗口还没准备好」忽略。
      */
     private fun focusKeyboardField() {
         // 连点两下时，同步执行的那次「收起」可能已经先于这条 post 落地：
-        // 此刻再去拿焦点就会留下一个「输入区已藏起来、输入法却还弹着」的状态。
+        // 此刻再去拿焦点就会留下一个「键盘面板已藏起来、输入法却还弹着」的状态。
         if (!overlay.keyboard) return
-        val field = softKeyboardField ?: return
-        field.requestFocus()
+        val panel = keyboardPanel ?: return
+        panel.focusField()
         val manager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        manager?.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+        manager?.showSoftInput(panel.field, InputMethodManager.SHOW_IMPLICIT)
         // 真机验收读这一行：hasFocus=1 且 ime=requested 才算「点一下就进了输入态」。
-        Log.i("NYCDESK", "keyboard_input focus=" + (if (field.hasFocus()) 1 else 0) + " ime=requested")
+        Log.i("NYCDESK", "keyboard_input focus=" + (if (panel.field.hasFocus()) 1 else 0) + " ime=requested")
     }
 
     /**
@@ -4231,7 +4315,7 @@ class MainActivity : Activity() {
         }
         // 远端已经全抬了，本地的锁存显示必须跟着清，否则界面在骗人。
         modifierState.releaseAll()
-        refreshModifierButtons()
+        refreshLatchedKeys()
         refreshMouseButtons()
     }
 
@@ -4284,7 +4368,7 @@ class MainActivity : Activity() {
      *     ├ moreSheet        ┐
      *     ├ detailSheet      │ 四块面板，共用一块几何（[SessionDockLayout.sheet]），
      *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
-     *     ├ keyboardSheet    ┘
+     *     ├ keyboardPanel    ┘（键盘面板也在这层，但位置由它自己的锚点决定）
      *     ├ mousePanel       —— 浮动鼠标面板（唯一可拖动的一块，位置走 ToolbarAnchor）
      *     ├ dock             —— 常驻底栏：键盘 / 文件 / 鼠标 / 画面 / 详情 / 更多（≤6 槽）
      *     └ droppedOverlay   —— 断线浮层
@@ -4478,8 +4562,7 @@ class MainActivity : Activity() {
         stage.addView(detail)
         val fileWindow = buildFileSheet()
         stage.addView(fileWindow)
-        val keyboard = buildKeyboardSheet()
-        stage.addView(keyboard)
+        stage.addView(buildKeyboardPanel())
 
         stage.addView(buildMousePanel())
 
@@ -5157,8 +5240,6 @@ class MainActivity : Activity() {
 
         connectButton.setOnClickListener { attemptConnect(simulated = false) }
 
-        wireSoftKeyboard()
-
         // 输入面：坐标已相对**画面内容矩形**归一化（0..10000），直接构造协议输入帧。
         inputPad?.let { pad ->
             // 画面几何与视频共用一份：输入面据此把归一化基准落在「画面内容矩形」上，
@@ -5321,7 +5402,7 @@ class MainActivity : Activity() {
         DebugGestureProbe.attach(
             this,
             { inputPad },
-            { softKeyboardField },
+            { keyboardPanel?.field },
             {
                 viewport.reset()
                 planner.reset()
@@ -5345,22 +5426,8 @@ class MainActivity : Activity() {
                 if (s == null) "sent=- echo=- session=none" else "sent=${s.sentCount} echo=${s.echoCount}"
             },
         )
+        DebugGestureProbe.bindSend { keyboardPanel?.sendButton?.performClick() }
     }
-
-    /**
-     * 软键盘连不上、但实际常用的一组「非文本键」。
-     *
-     * 为什么必须单独做按钮：EditText 的文本差异只能表达**字符**。回车在单行输入框里
-     * 被 IME 当成 action 吞掉（不产生 '\n'）、方向键/Delete/Home/Tab 根本不改变文本、
-     * Ctrl 组合更是无从表达。这些键只能直接发扫描码。
-     *
-     * Esc / Tab / 方向键 / Delete 在 Set-1 里是 E0 前缀键，扫描码必须带 [ScanCodes.EXTENDED]。
-     *
-     * Ctrl / Alt 是**粘滞开关**（[toggle]），语义与桌面端 `input_pad_state.dart` 一致：
-     * 按一下锁存、再按一下释放。锁存只记状态，不真的按住键——Android 主控随时可能断线，
-     * 按住的修饰键会留在远端卡死；击键时由 [TextDiffPlanner.strokeActions] 现场展开。
-     */
-    private data class SpecialKey(val label: String, val scanCode: Int, val toggle: Boolean = false)
 
     private companion object {
         /// 远程解锁等待上限：被控端给助手进程 30s（输入 + 等 WTS 判定），这里留 5s 余量。
@@ -5406,7 +5473,6 @@ class MainActivity : Activity() {
         const val MORE_SHEET_HEIGHT_DP = 420
         const val DETAIL_SHEET_HEIGHT_DP = 380
         const val FILE_SHEET_HEIGHT_DP = 340
-        const val KEYBOARD_SHEET_HEIGHT_DP = 176
 
         /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
         const val REQ_PICK_FILE = 0x4A21
@@ -5446,9 +5512,6 @@ class MainActivity : Activity() {
         const val KEY_DEFAULT_PORT = "default_port"
         const val DEFAULT_DIRECT_PORT = 7812
 
-        /// 特殊键一行几颗：十个挤一行时每颗只有 33dp，手指点不准（48dp 是下限）。
-        const val KEY_PER_ROW = 5
-
         /// 灵敏度滑杆每一单位对应几档（0.05 一档：0.5–3.0 是 50 档，手指够分）。
         const val SENSITIVITY_STEPS_PER_UNIT = 20f
 
@@ -5463,6 +5526,9 @@ class MainActivity : Activity() {
 
         /// 鼠标面板的位置与展开态（与工具条同一套归一化格式）。
         const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
+
+        /// 键盘面板的位置（COL-265，同一套归一化格式）。「复位」把它写回默认值。
+        const val KEY_KEYBOARD_PANEL_ANCHOR = "keyboard_panel_anchor"
 
         /// 底栏的位置（归一化）。默认右下角 = 改前「贴底 / 贴右」的同一个位置，
         /// 所以老用户升级后看到的还是那条贴着边缘的底栏，只是现在可以拖走（用户 2026-12-05）。
@@ -5494,43 +5560,33 @@ class MainActivity : Activity() {
         /// 增益上限：再高就"太飘"，1px 手抖光标跳十几个像素，点不中。
         const val MAX_POINTER_GAIN = 8.0
 
-        val SPECIAL_KEYS = listOf(
-            SpecialKey("Ctrl", ScanCodes.LEFT_CTRL, toggle = true),
-            SpecialKey("Alt", ScanCodes.LEFT_ALT, toggle = true),
-            SpecialKey("Esc", ScanCodes.ESCAPE),
-            SpecialKey("Tab", ScanCodes.TAB),
-            SpecialKey("↵", ScanCodes.ENTER),
-            SpecialKey("←", ScanCodes.ARROW_LEFT),
-            SpecialKey("↑", ScanCodes.ARROW_UP),
-            SpecialKey("↓", ScanCodes.ARROW_DOWN),
-            SpecialKey("→", ScanCodes.ARROW_RIGHT),
-            SpecialKey("Del", ScanCodes.DELETE),
-        )
     }
 
     /**
      * 发送一次完整击键（锁存修饰键 down → 键 down/up → 修饰键逆序 up）。
      *
-     * 为什么同一个 executor 排队：与软键盘文本共用单线程，保证「先打字后按回车」
+     * 为什么同一个 executor 排队：与「发送」那份文本共用单线程，保证「先打字后按回车」
      * 的顺序。若回车走别的线程，可能抢在最后一个字符前面到达远端。
      *
      * 动作序列在 UI 线程算好再入队：用户点按钮那一刻看到的锁存状态，就是他期望发出的
      * 状态。放进 executor 里算，可能已经被后来的点击改掉了。
      */
-    private fun sendSpecialKey(spec: SpecialKey) {
+    private fun sendSpecialKey(key: KeyboardPad.Key) {
         val s = session
         if (s == null) {
-            coordReadout.text = "键盘：${spec.label}（未连接，未发包）"
+            coordReadout.text = "键盘：${key.label}（未连接，未发包）"
             return
         }
-        val keys = TextDiffPlanner.strokeActions(spec.scanCode, modifierState.lockedScanCodes)
+        val keys = TextDiffPlanner.strokeActions(key.scanCode, modifierState.lockedScanCodes)
         inputExecutor.execute {
             try {
-                for (key in keys) {
-                    s.sendKey(key.scanCode, down = key.down, modifiers = key.modifiers)
+                for (action in keys) {
+                    s.sendKey(action.scanCode, down = action.down, modifiers = action.modifiers)
+                    remoteKeys.note(action.scanCode, action.down)
                 }
             } catch (e: Exception) {
-                runOnUiThread { coordReadout.text = "按键 ${spec.label} 发送失败：${e.message}" }
+                runOnUiThread { coordReadout.text = "按键 ${key.label} 发送失败：${e.message}" }
+                releaseAllKeys("key_send_failed")
             }
         }
     }
@@ -5541,115 +5597,50 @@ class MainActivity : Activity() {
      * 锁存状态只影响后续击键，本身不发包——所以断线时点它也不会有「未发包」的假失败，
      * 锁存与否是纯本地状态，重连后立刻生效。
      */
-    private fun toggleModifierKey(spec: SpecialKey) {
-        val locked = modifierState.toggle(spec.scanCode)
-        refreshModifierButtons()
+    private fun toggleModifierKey(key: KeyboardPad.Key) {
+        val locked = modifierState.toggle(key.scanCode)
+        refreshLatchedKeys()
         coordReadout.text = if (locked) {
-            "键盘：${spec.label} 已锁存（接下来每次击键都带 ${spec.label}，软键盘字符也会变成快捷键）"
+            "键盘：${key.label} 已锁存（接下来每次发送都带 ${key.label}，整段文字也会变成快捷键）"
         } else {
-            "键盘：${spec.label} 已释放"
+            "键盘：${key.label} 已释放"
         }
     }
 
-    /** 锁存可视化：锁存 → 高亮底色，未锁存 → 常态底色。 */
-    /** 锁存可视化：锁存 → 强调色填充，未锁存 → 凹槽底（与输入框同色，一眼看得出谁按着）。 */
-    private fun refreshModifierButtons() {
-        for ((spec, button) in modifierButtons) {
-            val locked = modifierState.isLocked(spec.scanCode)
-            button.background = roundedBox(
-                if (locked) MousePanelPalette.LATCH_ARGB else UiPalette.SINK_ARGB,
-            )
-            button.setTextColor(
-                if (locked) MousePanelPalette.LATCH_INK_ARGB else UiPalette.INK_ARGB,
-            )
-        }
+    /** 锁存可视化：面板上的 Ctrl/Alt 填充强调色，未锁存时是常态底（一眼看得出谁按着）。 */
+    private fun refreshLatchedKeys() {
+        keyboardPanel?.pad?.refreshLatches(modifierState.lockedScanCodes)
     }
 
     /** 断开/重连时清掉锁存：跨会话残留会让下一个被控端莫名其妙收到带 Ctrl 的按键。 */
     private fun resetModifierLatch() {
         modifierState.releaseAll()
-        refreshModifierButtons()
+        refreshLatchedKeys()
     }
 
     /**
-     * 软键盘接线（K4 + I4）。
-     * 数据流：EditText 内容变化 → [SoftKeyboardBridge] → [TextDiffPlanner] 算差异 →
-     * ASCII 走 `session.input`（按键扫描码），中文/emoji 走 `session.text`（文本通道）。
+     * 投递一块文本：动作由 [TextDiffPlanner] 算好（含锁存修饰键的展开），这里只按顺序写 socket。
      *
-     * 为什么统一挂在 [inputExecutor] 单线程上：两条通道各有独立 seq，但都必须按用户
-     * 输入顺序发出。若散到多线程，「先按 a 再删」可能变成「先删再按 a」。
-     *
-     * 会话未建立时不发包，只更新提示——与触摸板口径一致，不伪造成功。
+     * 异常原样抛给 [KeyboardComposer.send]：它才知道这一块算不算发出去了。会话不在时抛
+     * 而不是静默返回，是为了让「未连接」也走失败提示那条路（用户点发送后必须有回音）。
      */
-    private fun wireSoftKeyboard() {
-        val field = softKeyboardField ?: return
-        val bridge = SoftKeyboardBridge(
-            sendKey = { scanCode, down, modifiers ->
-                // COL-86 取证：每一条按键帧都留一行。App 到底发了什么，只能从这里看，
-                // 靠猜会得出「双投」这种听起来合理却查不下去的结论。
-                Log.i("NYCDESK", "kb_out key scan=0x" + scanCode.toString(16) + " down=" + down + " mod=" + modifiers)
-                val s = session
-                if (s == null) {
-                    coordReadout.text = "键盘：扫描码 0x${scanCode.toString(16)} ${if (down) "down" else "up"}（未连接，未发包）"
-                } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendKey(scanCode, down, modifiers)
-                            remoteKeys.note(scanCode, down)
-                        } catch (e: Exception) {
-                            // 一条发不出去就说明通道已经不可信：这条 down 可能已经到了、
-                            // 随后的 up 到不了。那一刻远端就开始无限重复 —— 必须整批抬掉。
-                            runOnUiThread { coordReadout.text = "键盘发送失败：${e.message}" }
-                            releaseAllKeys("key_send_failed")
-                        }
+    private fun deliverKeyboardChunk(s: SessionClient?, chunk: KeyboardComposer.Chunk) {
+        val client = s ?: throw IllegalStateException("会话未连接")
+        try {
+            for (action in chunk.actions) {
+                when (action) {
+                    is TextDiffPlanner.Action.Key -> {
+                        client.sendKey(action.scanCode, down = action.down, modifiers = action.modifiers)
+                        remoteKeys.note(action.scanCode, action.down)
                     }
+                    is TextDiffPlanner.Action.Text -> client.sendText(action.text, action.replaceLen)
                 }
-            },
-            sendText = { text, replaceLen ->
-                // 同上：只记长度与回改长度，不把用户输入的内容写进日志。
-                Log.i("NYCDESK", "kb_out text len=" + text.length + " replace=" + replaceLen)
-                val s = session
-                if (s == null) {
-                    coordReadout.text = "键盘：文本「${text.take(12)}」（未连接，未发包）"
-                } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendText(text, replaceLen)
-                        } catch (e: Exception) {
-                            runOnUiThread { coordReadout.text = "文本发送失败：${e.message}" }
-                        }
-                    }
-                }
-            },
-            // 组合中不放行：拼音串上屏前不发给远端（见 SoftKeyboardBridge 注释）。
-            isComposing = { editable ->
-                // API 24 起 Editable 本身带组合区间语义，但只有 InputConnection 侧的
-                // Spannable 才可靠；这里用 BaseInputConnection 的通用判据：
-                // 有未提交的组合 span 即视为组合中。
-                editable != null && hasComposingSpan(editable)
-            },
-            // 锁存状态每次取实时值：构造时快照会让「点了 Ctrl 之后打的字」仍然不带 Ctrl。
-            lockedModifiers = { modifierState.lockedScanCodes },
-        )
-        field.addTextChangedListener(bridge)
-        softKeyboardBridge = bridge
-        // 失焦 = 用户已经不在打字了：远端不能还留着一个按着的键（COL-86）。
-        field.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) releaseAllKeys("keyboard_blur")
+            }
+        } catch (e: Exception) {
+            // 一条发不出去就说明通道不可信：这条 down 可能已经到了一半，远端会开始无限重复。
+            releaseAllKeys("kb_send_failed")
+            throw e
         }
-    }
-
-    /**
-     * 判定 Editable 是否处于 IME 组合态（拼音串尚未选词上屏）。
-     *
-     * 用 `BaseInputConnection` 的组合区间而不是「字符串是否变化」：用户打英文时组合串
-     * 恰好等于最终文字，字符串层面完全分不出来；而组合区间由框架维护，选词提交后
-     * 自动收回 -1，语义精确。
-     */
-    private fun hasComposingSpan(editable: Editable): Boolean {
-        val start = BaseInputConnection.getComposingSpanStart(editable)
-        val end = BaseInputConnection.getComposingSpanEnd(editable)
-        return start >= 0 && end >= 0 && start != end
     }
 
     /**
@@ -9145,14 +9136,9 @@ class MainActivity : Activity() {
         applyEffects(lifecycle.userDisconnect())
         connectStatus.visibility = View.GONE
 
-        // 清空软键盘输入框，且必须静音：否则「清空」会被差异算法当成用户按了一串退格，
-        // 在断开瞬间往远端灌 Backspace。
-        // 监听器**不摘**：bridge 的回调每次都重新读 `session`，跨会话复用是安全的；
-        // 摘掉反而会让下一次会话没有输入通道。
-        softKeyboardBridge?.let { bridge ->
-            softKeyboardField?.let { field -> bridge.muted { field.setText("") } }
-        }
-        softKeyboardField?.clearFocus()
+        // 清空键盘面板的草稿：草稿从来没走到远端，所以「清空」不发任何东西（COL-265）。
+        keyboardPanel?.clearDraft()
+        keyboardPanel?.field?.clearFocus()
         hideIme()
 
         // 摄像头 / 麦克风是**被控端的设备**：断开前先发 stop，别在别人机器上留一支亮着的摄像头。
@@ -9803,7 +9789,7 @@ class MainActivity : Activity() {
     /** 收起系统软键盘（断开/切页时用，避免键盘悬在一个已关闭的会话上）。 */
     private fun hideIme() {
         val manager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        val token = softKeyboardField?.windowToken ?: currentFocus?.windowToken ?: return
+        val token = keyboardPanel?.field?.windowToken ?: currentFocus?.windowToken ?: return
         manager.hideSoftInputFromWindow(token, 0)
     }
 

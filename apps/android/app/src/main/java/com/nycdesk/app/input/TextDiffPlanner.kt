@@ -5,8 +5,8 @@ package com.nycdesk.app.input
  *
  * 抽出来的理由：Android 单元测试里 `Editable`/`SpannableStringBuilder` 是桩实现，
  * 通过 TextWatcher 测不了。把「该发什么」压成纯函数后，这段最容易出错的逻辑
- * （漏字、重发、顺序错乱）可以完全用 JVM 单测钉死；[SoftKeyboardBridge] 只剩
- * 「把动作转成网络调用」这一层无逻辑的翻译。
+ * （漏字、重发、顺序错乱）可以完全用 JVM 单测钉死；`KeyboardComposer` 只剩
+ * 「按序投递、失败保留未发出的部分」这一层。
  */
 object TextDiffPlanner {
 

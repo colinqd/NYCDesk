@@ -45,6 +45,26 @@ object ScanCodes {
     const val DELETE: Int = 0x53 or EXTENDED
     const val NUMPAD_ENTER: Int = 0x1C or EXTENDED
 
+    /** 左 Windows / Super 键（COL-265 键盘面板）：Set-1 里是 `E0 5B`，漏掉 E0 会落到 5B 那个空码上。 */
+    const val LEFT_WIN: Int = 0x5B or EXTENDED
+
+    /**
+     * 功能键 F1–F12 的 Set-1 扫描码。
+     *
+     * **不是**连续 12 个：F1–F10 是 `0x3B..0x44`，而 F11/F12 跳到了 `0x57`/`0x58`
+     * （7010/PCI 时代的遗留排布）。照「0x3A + n」写公式会在 F11/F12 上落到 `0x45/0x46`
+     * ——那两个码位在 Set-1 里根本不存在，远端什么都不会收到，也不会报错。
+     * 这条是 `TextDiffPlannerTest` 里按码位逐条钉住的。
+     */
+    private val FUNCTION_CODES: List<Int> =
+        listOf(0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58)
+
+    /** 第 [number] 个功能键（1..12）的扫描码。 */
+    fun function(number: Int): Int {
+        require(number in 1..12) { "功能键只有 F1..F12，收到 F$number" }
+        return FUNCTION_CODES[number - 1]
+    }
+
     /**
      * 字符 → (扫描码, 是否需要 Shift)。
      *

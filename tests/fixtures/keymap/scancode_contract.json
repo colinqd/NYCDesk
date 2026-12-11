@@ -1789,6 +1789,9 @@
       ],
       "evdev": [
         "LeftWin"
+      ],
+      "kotlin_consts": [
+        "LEFT_WIN"
       ]
     },
     {
