@@ -1108,10 +1108,38 @@ struct StaticDesktopRequest {
   bool started{false};
   bool handshook{false};
   bool first_frame_on_wire{false};
+  bool feedback_consumed{false};
   std::uint32_t wire_keyframes{0};
   std::uint32_t request_calls{0};
+  /** 产品自己的账：`video_idr requests=… gate_suppressed=…`（宿主收工时打）。 */
+  std::uint32_t idr_requests{0};
+  std::uint32_t gate_suppressed{0};
   std::string log;
 };
+
+/**
+ * 从宿主收工时那一行里读**计数**（只取字段名 + 数字，判据是数不是措辞）。
+ *
+ * 为什么不直接 `find("reason=backoff")`：那一位取决于 `frames_since_idr` 与 500ms 合并窗口
+ * 哪个先命中 —— 2 核 CI runner 上会换成 `reason=rate`，断言就成了"判机器快慢"
+ * （2026-12-11 PR #16 的守卫用例正是这样红的两次）。
+ */
+std::uint32_t CountInLine(const std::string& log, const char* field) {
+  const std::size_t at = log.find(field);
+  if (at == std::string::npos) {
+    return 0;
+  }
+  std::size_t index = at;
+  while (index < log.size() && (log[index] < '0' || log[index] > '9')) {
+    ++index;
+  }
+  std::uint32_t value = 0;
+  while (index < log.size() && log[index] >= '0' && log[index] <= '9') {
+    value = value * 10u + static_cast<std::uint32_t>(log[index] - '0');
+    ++index;
+  }
+  return value;
+}
 
 /**
  * 三个条件缺一不可，缺了就不再是现场形状：
@@ -1156,10 +1184,32 @@ StaticDesktopRequest RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason r
         ++out.wire_keyframes;
       }
     };
+    // 宿主把收到的 `session.video_feedback` 转述进 `session.stats.rx_frames`
+    // （host_runner.cpp:5024）。等到它非 0，才算"这条反馈真的被吃了" —— 否则闸门那一边
+    // 的 `peer_feedback_seen` 还是 false，判据会跳到另一条分支（CI 上就这样红过一次）。
+    const auto tick_and_watch = [&](std::string_view message) {
+      count_wire(message);
+      if (message.empty() || message[0] != '{') {
+        return;
+      }
+      const std::size_t at = message.find("\"rx_frames\":");
+      if (at == std::string_view::npos) {
+        return;
+      }
+      std::size_t index = at + 12;
+      long value = 0;
+      while (index < message.size() && message[index] >= '0' && message[index] <= '9') {
+        value = value * 10 + (message[index] - '0');
+        ++index;
+      }
+      if (value > 0) {
+        out.feedback_consumed = true;
+      }
+    };
     if (out.handshook) {
       out.first_frame_on_wire = t::PumpUntil(
           *channel, host.clock(), 3000,
-          []() { return t::ReadEncoderPacketRecord().packets >= 1; }, count_wire);
+          []() { return t::ReadEncoderPacketRecord().packets >= 1; }, tick_and_watch);
     }
     if (out.first_frame_on_wire) {
       // 对端自报「这一秒我收到 1 帧」：现场那几帧的等价物 —— 它们在**没有解码器**时收到。
@@ -1168,12 +1218,15 @@ StaticDesktopRequest RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason r
       feedback.interval_ms = 1000;
       feedback.recv_frames = 1;
       (void)SendJson(*channel, proto::EncodeVideoFeedback(feedback));
-      // 让宿主先吃掉这条反馈（闸门的证据来自它的处理器），再发请求：否则同一个 tick 里
-      // 两条消息的先后就变成了判据的一部分。
-      const std::uint64_t until_us = host.clock().NowUs() + 700ull * 1000ull;
-      (void)t::PumpUntil(*channel, host.clock(), 1000,
+      // 先把「反馈已被宿主吃掉」变成可观测的事实（stats 里出现它），再等过闸门的 500ms
+      // 合并窗口。按时间猜在忙碌的 CI runner 上会换判据（Merge 而不是 Backoff）——
+      // 2026-12-11 的 PR #16 就这样红过一次。
+      (void)t::PumpUntil(*channel, host.clock(), 4000,
+                         [&out]() { return out.feedback_consumed; }, tick_and_watch);
+      const std::uint64_t until_us = host.clock().NowUs() + 600ull * 1000ull;
+      (void)t::PumpUntil(*channel, host.clock(), 2000,
                          [&host, until_us]() { return host.clock().NowUs() >= until_us; },
-                         count_wire);
+                         tick_and_watch);
       proto::KeyframeRequest request{};
       request.reason = reason;
       request.frame_id = 0;
@@ -1181,12 +1234,14 @@ StaticDesktopRequest RunStaticDesktopRequest(nycdesk::protocol::KeyframeReason r
       (void)SendJson(*channel, proto::EncodeKeyframeRequest(request));
       // 等到线上出现第二颗 keyframe（改前：永远等不到，预算耗尽后返回 false）。
       (void)t::PumpUntil(*channel, host.clock(), 2500,
-                         [&out]() { return out.wire_keyframes >= 2; }, count_wire);
+                         [&out]() { return out.wire_keyframes >= 2; }, tick_and_watch);
     }
     out.request_calls = static_cast<std::uint32_t>(t::ReadEncoderPacketRecord().request_calls);
     host.Stop();  // 收工时产品才会打 video_idr 那一行
   }
   out.log = capture.Read();
+  out.idr_requests = CountInLine(out.log, "video_idr requests=");
+  out.gate_suppressed = CountInLine(out.log, "gate_suppressed=");
   std::error_code ignored;
   std::filesystem::remove(std::filesystem::path(path), ignored);
   t::SetEncoderPacketMode(t::EncoderPacketMode::kNone);
@@ -1202,13 +1257,14 @@ TEST(host_idr_recovery_survives_static_desktop) {
   CHECK(result.handshook);
   // 好东西存在：首帧真的上路了（否则下面"没等到第二颗"会被"一颗都没发"满足）。
   CHECK(result.first_frame_on_wire);
+  CHECK(result.feedback_consumed);
   // ★ 红点：闸门拿"对端收到过帧"当证据时，这两条同时红 —— 请求停在会话开头那一颗，
   //   线上也永远只有那一颗 IDR。
   CHECK(result.request_calls >= 2);
   CHECK(result.wire_keyframes >= 2);
-  CHECK(result.log.find("keyframe_force reason=Recovery") != std::string::npos);
-  // 真正该被压的是"雪崩"那条路，不是"对端没有参考帧"这条：允许的请求这里一次都不该压。
-  CHECK(result.log.find("keyframe_suppressed") == std::string::npos);
+  // 产品自己的账对得上：请求都被答应（≥2）、闸门一次都没压。
+  CHECK(result.idr_requests >= 2);
+  CHECK_EQ(static_cast<int>(result.gate_suppressed), 0);
 }
 
 // 雪崩防线必须留着：Gap（组帧器判出跨帧跳跃，解码器本身活着）在同样的静止桌面上照旧退避
@@ -1218,7 +1274,11 @@ TEST(host_idr_gap_request_still_backs_off) {
   CHECK(result.started);
   CHECK(result.handshook);
   CHECK(result.first_frame_on_wire);
+  CHECK(result.feedback_consumed);
+  // 判事实：Gap 请求**没有**到编码器、线上没有第二颗 IDR，而产品账上多了一次"被闸门压掉"。
+  // 压它的理由是 rate（500ms 合并）还是 backoff（雪崩窗口）取决于机器快慢，不是判据。
   CHECK_EQ(static_cast<int>(result.request_calls), 1);
   CHECK_EQ(static_cast<int>(result.wire_keyframes), 1);
-  CHECK(result.log.find("keyframe_suppressed reason=backoff") != std::string::npos);
+  CHECK_EQ(static_cast<int>(result.idr_requests), 1);
+  CHECK(result.gate_suppressed >= 1);
 }
