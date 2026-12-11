@@ -518,14 +518,17 @@
         "ctest",
         "--preset",
         "common-mingw-debug",
-        "--output-on-failure"
+        "--output-on-failure",
+        "--repeat",
+        "until-pass:2"
       ],
-      "timeout_min": 6,
+      "timeout_min": 8,
       "detail": {
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "format": "{pct}% passed failed={failed}/{total}"
-      }
+      },
+      "note": "until-pass:2 是止血（COL-257 根治）：真实时间/节奏断言在忙机器上会抖，重试一次；重试被 _ctest_retries 检出并打 WARNING，不许静默绿。"
     },
     {
       "id": "msvc.build",

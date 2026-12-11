@@ -269,6 +269,10 @@ def run_step(step: dict, platform: str, wsl: bool) -> dict:
         status, detail = "PASS", _detail(step, text, code)
     else:
         status, detail = "FAIL", _detail(step, text, code)
+    # 重试的痕迹必须在 step 日志与 job 输出里都留下：PASS 也要打，否则「抖过」就没了。
+    retried = _print_ctest_retries(text)
+    if retried and status == "PASS":
+        detail = f"{detail} retried={'|'.join(retried)}"
     _record_gate(log_path, step["gate"], status, detail)
     print(f"GATE {step['gate']}={status} detail={detail}", flush=True)
     print(f"LOG  {log_path.relative_to(ROOT).as_posix()}", flush=True)
@@ -577,6 +581,38 @@ def _ctest_failed_tests(text: str) -> list[dict]:
     return failures
 
 
+# 首跑那行带 `N/M ` 前缀（`1/88 Test #88: … ***Failed`），重跑那行**没有**
+# （实测：`    Test #88: …   Passed`）。所以前缀必须可选，否则重试永远数不到。
+_CTEST_RESULT_LINE = re.compile(
+    r"^\s*(?:\d+/\d+\s+)?Test\s+#(?P<idx>\d+):\s+(?P<name>\S+)\s+.*?(?P<verdict>Passed|Failed|\*\*\*.*)"
+)
+
+
+def _ctest_retries(text: str) -> list[str]:
+    """返回「首跑没过、重跑才过」的用例名。
+
+    `ctest --repeat until-pass:N` 会把同一个用例跑多遍，日志里就有多行结果；只看最后一行会把
+    重试吞掉 —— 于是「这台机器上它抖了一下」被记成干净的绿。重试本身是止血手段（真实时间/节奏
+    断言在忙机器上会抖），但**抖过这件事必须可见**，否则下一次它变成稳定红时没人知道它早就抖了。
+    """
+    seen: dict[str, dict] = {}
+    for line in text.splitlines():
+        match = _CTEST_RESULT_LINE.match(line)
+        if not match:
+            continue
+        entry = seen.setdefault(match.group("idx"), {"name": match.group("name"), "count": 0, "last": ""})
+        entry["count"] += 1
+        entry["last"] = match.group("verdict").strip()
+    return [entry["name"] for entry in seen.values() if entry["count"] > 1 and entry["last"].startswith("Passed")]
+
+
+def _print_ctest_retries(text: str) -> list[str]:
+    retries = _ctest_retries(text)
+    for name in retries:
+        print(f"WARNING ctest-retry {name}（首跑未通过，重跑通过；见 COL-257）", flush=True)
+    return retries
+
+
 def _step_exit_code(text: str) -> str:
     """`_run_command` 在日志末尾写的 `# exit=<code> elapsed=…`：进程退出码，崩溃时是最直接的证据。"""
     for line in reversed(text.splitlines()):
@@ -653,6 +689,12 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
         gates = [line for line in text.splitlines() if line.startswith("GATE ")]
         if gates:
             records.append((step, gates[-1], text))
+    retried: list[tuple[str, str]] = []
+    for step, _gate, text in records:
+        for name in _ctest_retries(text):
+            retried.append((step["id"], name))
+    for step_id, name in retried[:6]:
+        print(f"::warning title={job_id}::ctest-retry {name} (step={step_id}) 首跑未通过，重跑通过")
     passed = sum(1 for _, gate, _ in records if "=PASS " in gate)
     failed = [item for item in records if "=FAIL " in item[1]]
     skipped = sum(1 for _, gate, _ in records if "=SKIP " in gate)
@@ -722,6 +764,7 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
         if no_log:
             print(f"::error title={job_id}::NO-LOG 未跑到的 step：{', '.join(no_log)}")
         suffix = " no-gate-records"
+    suffix += f" retried={len(retried)}" if retried else ""
     print(f"::notice title={job_id}::SUMMARY job={job_id} pass={passed} fail={len(failed)} skip={skipped}{suffix}")
     return 0
 
