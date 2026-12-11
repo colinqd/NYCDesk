@@ -134,6 +134,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/p2p_host_link_test.cpp
   # 打洞与中继**并发**（NYCD-170）：打洞占着预算时中继照样 1 秒内拿票；打洞先成时那张票
   # 不会被拨出去；两条腿都失败时的归类；直连仍然优先。判据全在 `session_race` 的数上。
+  # 另含 COL-256：中继在等配对的那几秒里直连必须照样被接住（真机第二次连接的死因）。
   ${NYCDESK_TEST_DIR}/host_punch_relay_race_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp

@@ -314,61 +314,95 @@ class SessionPathFallbackTest {
 }
 
 /**
- * 假中继：读一行前导、回 `OK` + `PAIRED`，然后把字节原样转给 [upstreamPort]（真 TLS 服务端）。
+ * 一条会转发的假对端：把接到的字节原样交给 [upstreamPort]（真 TLS 服务端）。
  *
- * 与 `RelayPreludeTest` 里那个"只回一行就关"的假中继不同：这里要的是一条**能跑完 TLS** 的流，
- * 所以多一段双向转发；前导字符串的契约仍以 `RelayPreludeTest` 为准，这里只数"拨了几次"。
+ * 抽成一个类而不是两处各写一份（CREW 的 dup 纪律）：中继用例与直连用例（COL-256）差的只是
+ * "前面要不要先说一句前导"，转发这一段必须逐字节相同，各写一份迟早各自漂移。
+ *
+ * @param prelude true = 先读一行前导、回 `OK` + `PAIRED` 再转发（中继），收到的行记进 [lines]；
+ *   false = 直接转发，并把**第一段字节**记进 [firstChunks]（直连：要断言客户端先说的是 TLS）。
  */
-private class FakeRelay(private val upstreamPort: Int) : Closeable {
+internal class ForwardingHost(private val upstreamPort: Int, private val prelude: Boolean = false) : Closeable {
 
-    private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     private val threads = CopyOnWriteArrayList<Thread>()
 
-    /** 被拨过几次（用来证明"身份类错误没换路"）。 */
+    /** 被拨过几次（用来证明"拨没拨"）。 */
     val accepted = AtomicInteger()
 
-    /** 依次收到的前导行。 */
-    val preludes = CopyOnWriteArrayList<String>()
+    /** prelude 模式下依次收到的前导行。 */
+    val lines = CopyOnWriteArrayList<String>()
+
+    /** 直连模式下每条连接的第一段字节（ClientHello 或别的什么）。 */
+    val firstChunks = CopyOnWriteArrayList<ByteArray>()
 
     val port: Int get() = server.localPort
 
-    private val acceptLoop = Thread({ loop() }, "fake-relay").apply { isDaemon = true; start() }
-
-    private fun loop() {
+    private val acceptLoop = Thread({
         while (true) {
             val client = try {
                 server.accept()
             } catch (_: Exception) {
-                return
+                return@Thread
             }
             accepted.incrementAndGet()
-            Thread({ serve(client) }, "fake-relay-conn").apply {
+            Thread({ serve(client) }, "forwarding-host-conn").apply {
                 isDaemon = true
                 threads.add(this)
                 start()
             }
         }
-    }
+    }, "forwarding-host").apply { isDaemon = true; start() }
 
     private fun serve(client: Socket) {
         try {
             val input = client.getInputStream()
-            preludes.add(readLine(input))
-            client.getOutputStream().apply {
-                write("OK android-1764925632000\nPAIRED\n".toByteArray())
-                flush()
-            }
+            val pending: ByteArray? = if (prelude) greet(input, client) else firstChunk(client, input)
+            if (pending == null) return
             Socket(InetAddress.getByName("127.0.0.1"), upstreamPort).use { upstream ->
-                val up = pipe(input, upstream.getOutputStream())
-                val down = pipe(upstream.getInputStream(), client.getOutputStream())
-                up.join(5_000)
-                down.join(5_000)
+                send(upstream, pending)
+                forward(input, client.getOutputStream(), upstream)
             }
         } catch (_: Exception) {
             // 客户端主动关连接是正常收尾。
         } finally {
             runCatching { client.close() }
         }
+    }
+
+    /** 中继模式：读一行前导、回 `OK` + `PAIRED`；之后这条流全是纯字节，没有"第一段"要记。 */
+    private fun greet(input: InputStream, client: Socket): ByteArray {
+        lines.add(readLine(input))
+        send(client, "OK android-1764925632000\nPAIRED\n".toByteArray())
+        return ByteArray(0)
+    }
+
+    /** 把已经读进来的那段先交给上游（前导模式没有这一段）。 */
+    private fun send(endpoint: Socket, pending: ByteArray) {
+        if (pending.isEmpty()) return
+        val out = endpoint.getOutputStream()
+        out.write(pending)
+        out.flush()
+    }
+
+    /** 直连模式：记下第一段字节（要断言客户端先说的是 TLS）；对端先关则返回 null。 */
+    private fun firstChunk(client: Socket, input: InputStream): ByteArray? {
+        // 只有这条流是客户端先说：给它一个上界，等不到就是用例自己的问题。
+        client.soTimeout = 4_000
+        val buffer = ByteArray(512)
+        val got = input.read(buffer)
+        if (got <= 0) return null
+        val first = buffer.copyOf(got)
+        firstChunks.add(first)
+        return first
+    }
+
+    /** 双向转发：两个方向必须**同时**在跑，先等一个方向结束再起另一个会把握手卡住一整个超时。 */
+    private fun forward(input: InputStream, output: OutputStream, upstream: Socket) {
+        val up = pipe(input, upstream.getOutputStream())
+        val down = pipe(upstream.getInputStream(), output)
+        up.join(5_000)
+        down.join(5_000)
     }
 
     private fun pipe(from: InputStream, to: OutputStream): Thread {
@@ -383,7 +417,7 @@ private class FakeRelay(private val upstreamPort: Int) : Closeable {
                 }
             } catch (_: Exception) {
             }
-        }, "fake-relay-pipe").apply { isDaemon = true; start() }
+        }, "forwarding-host-pipe").apply { isDaemon = true; start() }
         threads.add(thread)
         return thread
     }
@@ -403,4 +437,20 @@ private class FakeRelay(private val upstreamPort: Int) : Closeable {
         acceptLoop.join(1_000)
         threads.forEach { runCatching { it.join(500) } }
     }
+}
+
+/** 假中继：读一行前导、回 `OK` + `PAIRED`，然后把字节原样转给 [upstreamPort]（真 TLS 服务端）。 */
+private class FakeRelay(upstreamPort: Int) : Closeable {
+
+    private val host = ForwardingHost(upstreamPort, prelude = true)
+
+    /** 被拨过几次（用来证明"身份类错误没换路"）。 */
+    val accepted: AtomicInteger get() = host.accepted
+
+    /** 依次收到的前导行。 */
+    val preludes: List<String> get() = host.lines
+
+    val port: Int get() = host.port
+
+    override fun close() = host.close()
 }
