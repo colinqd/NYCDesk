@@ -73,6 +73,9 @@ StatusBarSnapshot buildStatusBarSnapshot({
   /// 状态词仍然只留四个 —— 重试是"失败还在继续自救"，不是第五种状态。
   int retryAttempt = 0,
   required ControlledPhase controlledPhase,
+  /// 本机此刻谁在服务（见 [HostServingStatus]）。只有"外部实例"会改变状态词：
+  /// 那时写「未启动 / 本机不监听任何端口」就是在说假话。
+  HostServingSource controlledServing = HostServingSource.none,
   String? pairCode,
   int? controlledPort,
   String? controlledFailure,
@@ -91,6 +94,7 @@ StatusBarSnapshot buildStatusBarSnapshot({
   );
   final _Controlled controlled = _controlled(
     phase: controlledPhase,
+    serving: controlledServing,
     pairCode: pairCode,
     port: controlledPort,
     failure: controlledFailure,
@@ -180,6 +184,7 @@ class _Controlled {
 
 _Controlled _controlled({
   required ControlledPhase phase,
+  HostServingSource serving = HostServingSource.none,
   String? pairCode,
   int? port,
   String? failure,
@@ -187,6 +192,15 @@ _Controlled _controlled({
   final String portText = port == null ? '端口待分配' : '端口 $port';
   switch (phase) {
     case ControlledPhase.idle:
+      // 外部宿主在服务时不能写「未启动」：底部状态栏是用户最先看到的那一行，
+      // 而手机此刻可能正连着（2026-12-11 现场）。
+      if (serving == HostServingSource.external) {
+        return _Controlled(
+          '在服务（外部）',
+          StatusTone.warning,
+          detail: '${port == null ? '外部实例在监听' : '端口 $port · 外部实例在监听'} · 不是本 App 起的',
+        );
+      }
       return const _Controlled('未启动', StatusTone.neutral, detail: '本机不监听任何端口');
     case ControlledPhase.starting:
       return const _Controlled('启动被控中…', StatusTone.progress);

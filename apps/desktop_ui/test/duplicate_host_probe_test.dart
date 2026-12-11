@@ -368,7 +368,7 @@ void main() {
   });
 
   group('控制器的三级处置', () {
-    test('同版本同配置：接管，不起第二个宿主，界面显示 PID/端口', () async {
+    test('同版本同配置且正在服务：点允许先给接管提示，确认后才停掉它并按自己的参数重起', () async {
       final FakeLauncher launcher = FakeLauncher();
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
         surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(port: 52001)),
@@ -378,17 +378,25 @@ void main() {
         launcher: launcher,
         fixedPairCode: () => '246810',
         adoptedProbeInterval: null,
+        externalWatchInterval: null,
       );
       addTearDown(controller.dispose);
 
       await controller.allow();
 
-      expect(controller.phase, ControlledPhase.waiting);
-      expect(controller.isAdopted, isTrue);
-      expect(controller.adoptedHostPid, 4242);
-      expect(launcher.started, isEmpty, reason: '接管就是不起第二个宿主');
-      expect(controller.failureMessage, isNull);
-      expect(controller.port, 52001, reason: '端口来自锁记录，不靠连一次去猜');
+      // 2026-12-11 用户裁决：不许静默抢占，也不许静默失败——先问一句。
+      expect(controller.takeoverPending, isTrue);
+      expect(controller.takeoverPromptText, contains('端口 52001'));
+      expect(controller.takeoverPromptText, contains('PID 4242'));
+      expect(launcher.started, isEmpty, reason: '提示期间一个进程都不许起');
+      expect(hostInstances.stopped, isEmpty, reason: '提示期间一个进程都不许停');
+
+      await controller.confirmTakeover();
+
+      expect(hostInstances.stopped.single.$1, 4242, reason: '接管＝停掉它');
+      expect(launcher.started.length, 1, reason: '再用自己的参数起一个');
+      expect(launcher.codes.single, '246810', reason: '配对码沿用设置');
+      expect(controller.phase, ControlledPhase.starting);
     });
 
     test('有同身份宿主但不能接管：进入 conflict，给出一键重启，而不是红字死路', () async {
@@ -504,7 +512,8 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      await controller.allow();
+      // 走被控页那张「接管它」卡：接管＝直接用已在的那个（不新起、不停它）。
+      await controller.adoptRunningHost();
       await controller.deny();
 
       expect(hostInstances.stopped.single.$1, 4242);

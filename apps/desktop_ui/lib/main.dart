@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -221,6 +222,10 @@ Future<void> main() async {
     // **它不等于授权**：重启沿用用户点过的那一次授权，永远不会自己发起授权。
     restart: const ControlledRestartPolicy(),
   );
+  // App 一启动就盘一次"本机有没有别的宿主在服务"：命令行手工起的那个会让手机直接连上，
+  // 而用户眼里界面还停在首页——不盘的话，第一句问话就是「我没开被控，它怎么连上的？」
+  // （2026-12-11 现场）。被控页每次进入也会再盘一次，两处走同一个盘点。
+  unawaited(controlled.refreshInventory());
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   // 托盘菜单「设置」用它把壳切到设置页（壳自己不去够托盘）。
   final ShellTabRequest tabRequest = ShellTabRequest();

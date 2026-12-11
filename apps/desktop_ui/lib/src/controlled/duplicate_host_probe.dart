@@ -189,6 +189,7 @@ class HostInstanceConflict {
     required this.pid,
     this.record,
     this.startedAt,
+    this.listening,
   });
 
   final HostConflictKind kind;
@@ -197,6 +198,24 @@ class HostInstanceConflict {
 
   /// 进程启动时刻（界面上的"启动于 z"）。null = 盘点没拿到，界面就不显示这一格。
   final DateTime? startedAt;
+
+  /// 锁记录里的端口此刻是不是**真的有东西在听**（TCP 连一下）。
+  ///
+  /// null = 没探（没有端口记录、或探针不可用）。为什么不能只凭"进程还在"：
+  /// `--serve` 的宿主端口绑不上时不退出、只退避重试，那时进程活着但没有任何人在服务；
+  /// 反过来，进程名也挡不住"别的程序占着这个端口"。判断"在服务"只能靠连一下。
+  final bool? listening;
+
+  /// 它此刻真的在服务（进程在跑 + 端口有响应）。
+  bool get isServing => listening == true && (record?.port ?? 0) > 0;
+
+  HostInstanceConflict withListening(bool? value) => HostInstanceConflict(
+        kind: kind,
+        pid: pid,
+        record: record,
+        startedAt: startedAt,
+        listening: value,
+      );
 
   /// 界面上一句话。红字只在"自动处理也失败"时出现，所以这里的文案是**陈述 + 出路**，
   /// 不是"请你去任务管理器里杀掉它"。
@@ -443,12 +462,38 @@ bool _samePath(String left, String right) {
   return normalize(left) == normalize(right);
 }
 
-/// 真实盘点：列出宿主进程 + 读锁记录 + 折算成冲突。
+/// 端口此刻有没有人在听：连一下、立刻断开。
+///
+/// 为什么不看 netstat / 进程名：进程名挡不住"另一个程序占了 7812"，
+/// 而监听表在 Windows 上要再 shell 一次；一次本机 TCP 握手是这里最便宜、最直接的事实。
+/// 连不上（拒绝 / 超时 / 端口 0）= 没有在服务，不区分原因——界面要说的只是"没有响应"。
+Future<bool> portIsListening(
+  int port, {
+  Duration timeout = const Duration(milliseconds: 400),
+  Future<Socket> Function(String host, int port, {Duration? timeout})? connect,
+}) async {
+  if (port <= 0 || port > 65535) {
+    return false;
+  }
+  final Future<Socket> Function(String, int, {Duration? timeout}) dial = connect ??
+      (String host, int port, {Duration? timeout}) =>
+          Socket.connect(host, port, timeout: timeout);
+  try {
+    final Socket socket = await dial(InternetAddress.loopbackIPv4.address, port, timeout: timeout);
+    socket.destroy();
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
+/// 真实盘点：列出宿主进程 + 读锁记录 + 连一次端口 + 折算成冲突。
 Future<HostInstanceSurvey> surveyHostInstances({
   String? directory,
   HostLaunchDescriptor? expected,
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
   FileStat Function(String path)? stat,
+  Future<bool> Function(int port)? portProbe,
 }) async {
   final String? target = directory ?? defaultHostInstanceDirectory();
   if (target == null) {
@@ -489,7 +534,7 @@ Future<HostInstanceSurvey> surveyHostInstances({
       expectedStat = null;
     }
   }
-  return classifyHostInstances(
+  final HostInstanceSurvey survey = classifyHostInstances(
     HostInstanceSources(
       processes: processes,
       records: records,
@@ -497,6 +542,22 @@ Future<HostInstanceSurvey> surveyHostInstances({
     ),
     expected: expected,
     expectedStat: expectedStat,
+  );
+  final Future<bool> Function(int port) probe = portProbe ?? portIsListening;
+  Future<HostInstanceConflict> withProbe(HostInstanceConflict conflict) async {
+    final int port = conflict.record?.port ?? 0;
+    return conflict.withListening(port <= 0 ? null : await probe(port));
+  }
+
+  final HostInstanceConflict? adoptable =
+      survey.adoptable == null ? null : await withProbe(survey.adoptable!);
+  final List<HostInstanceConflict> blocking =
+      await Future.wait(survey.blocking.map(withProbe));
+  return HostInstanceSurvey(
+    adoptable: adoptable,
+    blocking: List<HostInstanceConflict>.unmodifiable(blocking),
+    notices: survey.notices,
+    stale: survey.stale,
   );
 }
 
@@ -810,22 +871,39 @@ abstract class HostInstanceService {
   Future<HostInstanceSurvey> survey({HostLaunchDescriptor? expected});
   Future<bool> stop(int pid, int? startFileTime);
   Future<bool> isAlive(int pid);
+
+  /// 这个端口此刻有没有人在听（"在服务"的最后一条事实）。
+  Future<bool> probePort(int port);
 }
 
-/// 真实实现：读 `%LOCALAPPDATA%\NYCDesk` 下的锁记录 + 查进程。
+/// 真实实现：读 `%LOCALAPPDATA%\NYCDesk` 下的锁记录 + 查进程 + 连一次端口。
+///
+/// [run] / [portProbe] 只为测试留的口子：把 tasklist / powershell / TCP 换成假的，
+/// 用例就能用**真的**盘点代码（真的读锁文件）而不去 shell 或连真实端口。
 class SystemHostInstanceService implements HostInstanceService {
-  SystemHostInstanceService({this.directory});
+  SystemHostInstanceService({this.directory, this.run, this.portProbe});
 
   /// null = 按平台默认目录。
   final String? directory;
 
-  @override
-  Future<HostInstanceSurvey> survey({HostLaunchDescriptor? expected}) =>
-      surveyHostInstances(directory: directory, expected: expected);
+  final Future<ProcessResult> Function(String executable, List<String> arguments)? run;
+  final Future<bool> Function(int port)? portProbe;
 
   @override
-  Future<bool> stop(int pid, int? startFileTime) => stopHostProcess(pid, startFileTime);
+  Future<HostInstanceSurvey> survey({HostLaunchDescriptor? expected}) => surveyHostInstances(
+        directory: directory,
+        expected: expected,
+        run: run,
+        portProbe: portProbe,
+      );
 
   @override
-  Future<bool> isAlive(int pid) => isHostProcessAlive(pid);
+  Future<bool> stop(int pid, int? startFileTime) =>
+      stopHostProcess(pid, startFileTime, run: run);
+
+  @override
+  Future<bool> isAlive(int pid) => isHostProcessAlive(pid, run: run);
+
+  @override
+  Future<bool> probePort(int port) => (portProbe ?? portIsListening)(port);
 }

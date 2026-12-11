@@ -98,6 +98,7 @@ class FakeHostInstanceService implements HostInstanceService {
     this.surveyResult = const HostInstanceSurvey(),
     this.stopResult = true,
     this.alive = true,
+    this.portListening = true,
   });
 
   HostInstanceSurvey surveyResult;
@@ -128,6 +129,17 @@ class FakeHostInstanceService implements HostInstanceService {
 
   @override
   Future<bool> isAlive(int pid) async => alive;
+
+  /// 端口探活的结果。默认 true：夹具造出来的宿主都是"真在服务"的；
+  /// 要演"进程还在、端口没人听"，把这个翻成 false。
+  bool portListening;
+  final List<int> probedPorts = <int>[];
+
+  @override
+  Future<bool> probePort(int port) async {
+    probedPorts.add(port);
+    return portListening && port > 0;
+  }
 }
 
 /// 一条"本机已经有一个被控端在跑"的盘点结论（pid / 端口 / 启动时刻都可改）。
@@ -139,6 +151,7 @@ HostInstanceConflict runningHostConflict({
   int pid = 4242,
   int port = 7812,
   DateTime? startedAt,
+  bool? listening = true,
 }) =>
     HostInstanceConflict(
       kind: kind,
@@ -155,4 +168,5 @@ HostInstanceConflict runningHostConflict({
         argsSha256: 'a' * 64,
       ),
       startedAt: startedAt ?? DateTime(2026, 12, 2, 9, 2, 11),
+      listening: listening,
     );

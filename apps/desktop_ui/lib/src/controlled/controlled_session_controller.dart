@@ -48,7 +48,14 @@ enum ControlledPhase {
 
 /// 被控阶段的中文文案。托盘菜单与诊断叠加层共用一份：两处各写一套，
 /// 迟早出现「托盘说正在被控、叠加层说等待配对」这种自相矛盾的界面。
-String controlledPhaseLabel(ControlledPhase phase) {
+///
+/// [serving] 只有在"本机有另一个宿主在服务、而本 App 没被授权"时改变结果：
+/// 那时阶段是 idle，但界面说「未启动」就是在说假话（2026-12-11 现场）。
+String controlledPhaseLabel(ControlledPhase phase, {HostServingStatus? serving}) {
+  final HostServingStatus current = serving ?? HostServingStatus.none;
+  if (phase == ControlledPhase.idle && current.source == HostServingSource.external) {
+    return '在服务（外部）';
+  }
   switch (phase) {
     case ControlledPhase.idle:
       return '未启动';
@@ -69,8 +76,126 @@ String controlledPhaseLabel(ControlledPhase phase) {
 
 /// 「当前状态：…」这一行。托盘菜单的状态项与被控页的说明格共用一份：
 /// 同一时刻两处给出不同的阶段名，用户就没法判断界面说的是不是同一件事。
-String controlledStateLine(ControlledPhase phase) =>
-    '当前状态：${controlledPhaseLabel(phase)}';
+String controlledStateLine(ControlledPhase phase, {HostServingStatus? serving}) {
+  final HostServingStatus current = serving ?? HostServingStatus.none;
+  return '当前状态：${controlledPhaseLabel(phase, serving: current)}';
+}
+
+/// 本机此刻是谁在**服务**（端口真的有人应答）。阶段机只说「我这一条授权」，
+/// 而本机完全可能有另一个宿主在服务——那时 phase 仍是 idle。
+enum HostServingSource {
+  /// 没有任何人在服务。
+  none,
+
+  /// 本 App 自己起的宿主进程（有它的 stdout 与退出事件）。
+  selfApp,
+
+  /// 本 App 接管来的外部宿主（没有 stdout，只靠 PID 轮询确认它还在）。
+  adopted,
+
+  /// 不是本 App 起的：命令行手工起的、上一次留下的、或别的测试留下的。
+  external,
+}
+
+/// 「已在服务」的单一事实来源：谁在服务、哪个端口、哪个配对码、什么时候起的。
+///
+/// 为什么必须单独有一份：2026-12-11 现场，用户在命令行起了 `--serve` 的宿主，
+/// 手机连上了、能出画面，而 App 停在首页写着「未启动 / 本机不监听任何端口」。
+/// 用户第一反应是「我没开被控，它怎么连上的？」——那不是安全问题（配对码仍在），
+/// 是界面在说假话。阶段（phase）与"本机有没有人在服务"是两件事，不能互相顶替。
+class HostServingStatus {
+  const HostServingStatus({
+    required this.source,
+    this.pid,
+    this.port,
+    this.pairCode,
+    this.startedAt,
+    this.pairCodeMismatch = false,
+  });
+
+  /// 没有人在服务。
+  static const HostServingStatus none = HostServingStatus(source: HostServingSource.none);
+
+  final HostServingSource source;
+
+  /// 在服务的那个进程；本 App 起的宿主拿不到 PID（没有对外暴露），所以为 null。
+  final int? pid;
+
+  final int? port;
+
+  /// 它服务时生效的配对码；null = 不知道。外部实例的配置与当前设置不一致时不许猜一个码
+  /// （猜错就是显示一个假的凭证），这时 [pairCodeMismatch] 为真。
+  final String? pairCode;
+
+  final DateTime? startedAt;
+
+  final bool pairCodeMismatch;
+
+  bool get isServing => source != HostServingSource.none;
+
+  /// 界面上的"来源"一格。
+  String get sourceLabel {
+    switch (source) {
+      case HostServingSource.none:
+        return '';
+      case HostServingSource.selfApp:
+        return '本 App 启动';
+      case HostServingSource.adopted:
+        return '外部实例（已接管）';
+      case HostServingSource.external:
+        return '外部实例';
+    }
+  }
+
+  /// 「端口 7812 · 配对码 246810 · 来源：外部实例 · 启动于 2026-12-11 05:57:45（已运行 12 分钟）」
+  ///
+  /// 只写拿得到的事实：端口未知就不写端口，码不知道就写明"与当前设置不一致"，
+  /// 启动时刻拿不到（Linux 的 tick 换算不出来）就整格不写。
+  String factsLine({DateTime? now}) {
+    final List<String> parts = <String>[];
+    if (port != null && port! > 0) {
+      parts.add('端口 $port');
+    }
+    if (pairCode != null) {
+      parts.add('配对码 $pairCode');
+    } else if (pairCodeMismatch) {
+      parts.add('配对码与当前设置不一致');
+    }
+    parts.add('来源：$sourceLabel');
+    final DateTime? since = startedAt;
+    if (since != null) {
+      parts.add('启动于 ${formatHostTimestamp(since)}');
+      final Duration running = (now ?? DateTime.now()).difference(since);
+      if (!running.isNegative) {
+        parts.add('已运行 ${formatHostUptime(running)}');
+      }
+    }
+    return parts.join(' · ');
+  }
+}
+
+/// `2026-12-11 05:57:45`（本地时区，两位补零）。
+String formatHostTimestamp(DateTime moment) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${moment.year}-${two(moment.month)}-${two(moment.day)} '
+      '${two(moment.hour)}:${two(moment.minute)}:${two(moment.second)}';
+}
+
+/// 人读的"已运行"时长：`不到 1 分钟` / `12 分钟` / `3 小时 5 分钟` / `2 天 3 小时`。
+String formatHostUptime(Duration running) {
+  if (running.inMinutes < 1) {
+    return '不到 1 分钟';
+  }
+  if (running.inHours < 1) {
+    return '${running.inMinutes} 分钟';
+  }
+  if (running.inDays < 1) {
+    final int minutes = running.inMinutes.remainder(60);
+    return minutes == 0 ? '${running.inHours} 小时' : '${running.inHours} 小时 $minutes 分钟';
+  }
+  final int hours = running.inHours.remainder(24);
+  return hours == 0 ? '${running.inDays} 天' : '${running.inDays} 天 $hours 小时';
+}
 
 /// 「停掉被控」与「退出程序」这两个动作在界面上的名字。
 ///
@@ -126,6 +251,7 @@ class ControlledSessionController extends ChangeNotifier {
     SignalingServerEntry? Function()? signalingServer,
     HostInstanceService? hostInstances,
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
+    Duration? externalWatchInterval = const Duration(seconds: 2),
     Duration? signalingTickerInterval = const Duration(seconds: 1),
     String Function()? qualitySummary,
     int Function()? configuredListenPort,
@@ -136,6 +262,7 @@ class ControlledSessionController extends ChangeNotifier {
         _signalingServer = signalingServer,
         _hostInstances = hostInstances ?? SystemHostInstanceService(),
         _adoptedProbeInterval = adoptedProbeInterval,
+        _externalWatchInterval = externalWatchInterval,
         _qualitySummary = qualitySummary,
         _configuredListenPort = configuredListenPort,
         _now = now ?? DateTime.now,
@@ -189,6 +316,13 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 接管别人的宿主之后，隔多久确认它还在（null = 不轮询，测试用）。
   final Duration? _adoptedProbeInterval;
+
+  /// 「本机有外部宿主在服务」的探活间隔（null = 不探，测试用）。
+  ///
+  /// 外部宿主不是本进程起的，拿不到它的退出事件；它被 kill 之后唯一的信号是
+  /// "这个 PID 没了"。2 秒查一次（一次 tasklist / 一次 /proc 查询），换来的是
+  /// 「它在 3 秒内从『在服务』变回『未开启』」这条可以断言的事实。
+  final Duration? _externalWatchInterval;
 
   /// 重连倒计时刷新间隔（null = 不排周期计时器）。
   ///
@@ -264,6 +398,21 @@ class ControlledSessionController extends ChangeNotifier {
   /// （2026-12-02：用户从界面里看不到、也停不掉那个占着锁的孤儿）。
   HostInstanceSurvey? _inventory;
   bool _inventoryBusy = false;
+
+  /// 外部宿主"在服务"的探活定时器（见 [_externalWatchInterval]）。
+  Timer? _externalTimer;
+
+  /// 本 App 起的宿主进程是什么时候起的（界面的"启动于 / 已运行"）。
+  DateTime? _selfStartedAt;
+
+  /// 接管来的外部宿主是什么时候起的（来自进程创建时间；Linux 上可能为 null）。
+  DateTime? _adoptedStartedAt;
+
+  /// 用户点了「允许被控」而本机已有外部宿主在服务：等他在提示里选「接管 / 取消」。
+  ///
+  /// 为什么不能直接接管或直接起进程：接管是**停掉别人的进程**，起进程会撞端口；
+  /// 两条路都在用户背后改变了他机器上的状态。这个字段就是那道闸门。
+  HostInstanceConflict? _takeoverPrompt;
 
   /// 接管的是别人的宿主：我们没有它的 stdout，只能靠 PID 轮询确认它还在。
   int? _adoptedPid;
@@ -385,6 +534,94 @@ class ControlledSessionController extends ChangeNotifier {
   /// 盘点进行中（界面用它把按钮置灰，避免连点出两条 PowerShell）。
   bool get inventoryBusy => _inventoryBusy;
 
+  /// 本机此刻谁在服务（单一事实来源）。阶段机之外的那一半真相。
+  HostServingStatus get serving {
+    if (_phase == ControlledPhase.waiting || _phase == ControlledPhase.controlling) {
+      if (_adoptedPid != null) {
+        return HostServingStatus(
+          source: HostServingSource.adopted,
+          pid: _adoptedPid,
+          port: _port,
+          pairCode: _pairCode,
+          startedAt: _adoptedStartedAt,
+        );
+      }
+      if (_process != null) {
+        return HostServingStatus(
+          source: HostServingSource.selfApp,
+          port: _port,
+          pairCode: _pairCode,
+          startedAt: _selfStartedAt,
+        );
+      }
+    }
+    final HostInstanceConflict? host = _servingExternal(_inventory);
+    if (host == null) {
+      return HostServingStatus.none;
+    }
+    return HostServingStatus(
+      source: HostServingSource.external,
+      pid: host.pid,
+      port: host.record?.port,
+      // 外部实例只有"与本 App 要起的那个逐字节同源"时，设置里的码才确定是它的码；
+      // 其余情况写"不一致"，不拿一个可能是错的码去冒充凭证。
+      pairCode: host.kind == HostConflictKind.adoptable ? usablePairCode : null,
+      pairCodeMismatch: host.kind != HostConflictKind.adoptable,
+      startedAt: host.startedAt,
+    );
+  }
+
+  /// 本机此刻是否有一个**不是本 App 起的**宿主在服务。
+  bool get hasExternalServingHost => _servingExternal(_inventory) != null;
+
+  /// 用户点了「允许被控」、正等着在提示里选「接管 / 取消」的那个外部宿主。
+  HostInstanceConflict? get takeoverHost => _takeoverPrompt;
+
+  bool get takeoverPending => _takeoverPrompt != null;
+
+  /// 提示原文：端口 + PID + 来源 + 已运行，缺一样用户就没法判断自己在停谁。
+  String get takeoverPromptText {
+    final HostInstanceConflict? host = _takeoverPrompt;
+    if (host == null) {
+      return '';
+    }
+    final String port = (host.record?.port ?? 0) > 0 ? '${host.record!.port}' : '未知';
+    final List<String> inside = <String>['PID ${host.pid}', '外部实例'];
+    final DateTime? since = host.startedAt;
+    if (since != null) {
+      final Duration running = _now().difference(since);
+      if (!running.isNegative) {
+        inside.add('已运行 ${formatHostUptime(running)}');
+      }
+    }
+    return '端口 $port 已被另一个宿主占用（${inside.join('，')}），是否接管？';
+  }
+
+  /// 提示里"接管"会做的事，逐项写清（用哪个码、哪个端口、要不要停别人的进程）。
+  String get takeoverPlanText {
+    final int port = effectiveListenPort(configuredListenPort ?? kListenPortDefault);
+    final String code = usablePairCode ?? '（未设）';
+    return '接管会停掉它，并按当前设置重新启动宿主（配对码 $code，端口 $port）；'
+        '取消则什么都不做，它会继续在服务。';
+  }
+
+  /// 盘点里那个"在服务"的外部宿主：优先能接管的那个，其次任一端口有响应的。
+  HostInstanceConflict? _servingExternal(HostInstanceSurvey? survey) {
+    if (survey == null) {
+      return null;
+    }
+    final HostInstanceConflict? adoptable = survey.adoptable;
+    if (adoptable != null && adoptable.isServing) {
+      return adoptable;
+    }
+    for (final HostInstanceConflict conflict in survey.blocking) {
+      if (conflict.isServing) {
+        return conflict;
+      }
+    }
+    return null;
+  }
+
   /// 刷一次「本机有哪些被控端」。进入被控页时调，停止它之后也调。
   ///
   /// 自己这条被控在跑时不刷：那个宿主是本界面的，状态卡已经显示它了，
@@ -406,11 +643,101 @@ class ControlledSessionController extends ChangeNotifier {
       }
       _inventory = survey;
       _appendLog('controlled inventory adoptable=${survey.adoptable?.pid ?? '-'} '
-          'blocking=${survey.blocking.length} stale=${survey.stale.length}');
+          'blocking=${survey.blocking.length} stale=${survey.stale.length} '
+          'serving=${_servingExternal(survey)?.pid ?? '-'}');
+      _syncExternalWatch();
     } finally {
       _inventoryBusy = false;
       _notify();
     }
+  }
+
+  /// 外部宿主在服务时挂一个探活；没有了就立刻撤掉（空闲时不空转）。
+  void _syncExternalWatch() {
+    final Duration? interval = _externalWatchInterval;
+    final bool needed = interval != null &&
+        _takeoverPrompt == null &&
+        (_phase == ControlledPhase.idle ||
+            _phase == ControlledPhase.failed ||
+            _phase == ControlledPhase.conflict) &&
+        _servingExternal(_inventory) != null;
+    if (!needed) {
+      _externalTimer?.cancel();
+      _externalTimer = null;
+      return;
+    }
+    _externalTimer ??= Timer.periodic(
+      interval,
+      (Timer _) => unawaited(_probeServingExternal()),
+    );
+  }
+
+  /// 外部宿主还在吗？查 PID 存活——它被 kill 之后最直接的信号就是"这个 PID 没了"。
+  ///
+  /// 为什么不每秒去连一次它的端口：那次连接会被宿主当成一次对端接入记进它自己的日志，
+  /// 而那条日志正是用户在界面上要读的东西。查 PID 不碰宿主的任何状态。
+  /// 端口这一半事实由盘点负责（进页面、启动、以及这里一旦发现它没了的重盘）。
+  Future<void> _probeServingExternal() async {
+    final HostInstanceConflict? host = _servingExternal(_inventory);
+    if (host == null) {
+      _syncExternalWatch();
+      return;
+    }
+    final bool alive = await _hostInstances.isAlive(host.pid);
+    if (_disposed || alive) {
+      return;
+    }
+    _appendLog('controlled serving_lost pid=${host.pid} port=${host.record?.port ?? '-'}');
+    _externalTimer?.cancel();
+    _externalTimer = null;
+    // 先把界面收回到"没有人在服务"，再重盘确认：不让一次进程清单查询的耗时拖慢这句真话。
+    _inventory = null;
+    _notify();
+    await refreshInventory();
+    _syncExternalWatch();
+  }
+
+  /// 提示里选「接管」：停掉那个外部宿主，再用**自己的参数**起一个。
+  ///
+  /// 为什么不是"直接用它"：它的参数、配对码、端口都是它自己启动时的，界面既不能保证
+  /// 与用户当前设置一致，也无法显示一个可靠的码。接管＝停掉它、按当前设置重起，
+  /// 端口与配对码沿用设置（用户刚才在页面上看到的那两个值）。
+  Future<void> confirmTakeover() async {
+    final HostInstanceConflict? host = _takeoverPrompt;
+    if (host == null) {
+      return;
+    }
+    final String? code = usablePairCode;
+    _takeoverPrompt = null;
+    if (code == null) {
+      _fail('还没有设定 6 位配对码：先到设置里设一个，再接管已在运行的被控端');
+      return;
+    }
+    final int generation = ++_generation;
+    _setPhase(ControlledPhase.starting);
+    final bool stopped = await _hostInstances.stop(host.pid, host.record?.startFileTime);
+    if (generation != _generation || _disposed) {
+      return;
+    }
+    _appendLog('controlled takeover_stop pid=${host.pid} ok=$stopped');
+    if (!stopped) {
+      _fail('没能停掉正在服务的宿主（PID ${host.pid}）：它可能已经退出，或需要管理员权限。');
+      return;
+    }
+    _conflicts = const <HostInstanceConflict>[];
+    _notices = const <HostInstanceConflict>[];
+    await _startAuthorized(code);
+  }
+
+  /// 提示里选「取消」：什么都不做，只是重新盘一次，让界面继续如实显示「外部实例在服务」。
+  Future<void> cancelTakeover() async {
+    if (_takeoverPrompt == null) {
+      return;
+    }
+    _takeoverPrompt = null;
+    _appendLog('controlled takeover_cancelled');
+    _notify();
+    await refreshInventory();
   }
 
   /// 「接管它」：把已经在跑的那个宿主交给本界面。
@@ -436,6 +763,9 @@ class ControlledSessionController extends ChangeNotifier {
     final HostInstanceConflict? host = runningHost;
     if (host == null) {
       return;
+    }
+    if (_takeoverPrompt?.pid == host.pid) {
+      _takeoverPrompt = null;
     }
     final bool stopped = await _hostInstances.stop(host.pid, host.record?.startFileTime);
     if (_disposed) {
@@ -537,6 +867,17 @@ class ControlledSessionController extends ChangeNotifier {
     _appendLog('controlled survey adoptable=${survey.adoptable?.pid ?? '-'} '
         'blocking=${survey.blocking.length} notices=${survey.notices.length} '
         'stale=${survey.stale.length}');
+    // 本机已有宿主在服务：先问用户"要不要接管"，绝不静默停掉别人的进程、也绝不
+    // 硬起一个去撞端口（2026-12-11 用户裁决）。取消就退回 idle，界面继续显示它在服务。
+    final HostInstanceConflict? serving = _servingExternal(survey);
+    if (serving != null) {
+      _takeoverPrompt = serving;
+      _appendLog('controlled takeover_prompt pid=${serving.pid} '
+          'port=${serving.record?.port ?? '-'} kind=${serving.kind.name}');
+      _syncExternalWatch();
+      _notify();
+      return;
+    }
     if (survey.adoptable != null) {
       _adopt(survey.adoptable!, code);
       return;
@@ -607,6 +948,7 @@ class ControlledSessionController extends ChangeNotifier {
     _cancelStreams();
     _adoptedPid = record.pid;
     _adoptedStartFileTime = record.startFileTime;
+    _adoptedStartedAt = conflict.startedAt;
     _restartCount = 0;
     _pairCode = pairCode;
     // 接管来的宿主用的是它自己启动时的配置；能显示的事实只有"当前选中哪一台"。
@@ -663,8 +1005,11 @@ class ControlledSessionController extends ChangeNotifier {
     // 起自己的宿主之前那份盘点就过期了：留着它会让"被控端正在运行"那张卡在本界面
     // 起的那个人身上复活（它显示的是上一次盘中看到的别人）。
     _inventory = null;
+    _takeoverPrompt = null;
+    _selfStartedAt = null;
     _adoptedPid = null;
     _adoptedStartFileTime = null;
+    _adoptedStartedAt = null;
     _cancelAdoptedWatch();
     _pairCode = pairCode;
     _port = null;
@@ -755,6 +1100,7 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     _process = process;
+    _selfStartedAt = _now();
     _hostLogPath = process.logPath;
     _stdout = process.stdoutLines.listen((String line) => _onStdout(generation, line));
     _stderr = process.stderrLines.listen((String line) => _onStderr(generation, line));
@@ -766,6 +1112,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// 接管来的宿主没有进程句柄，走另一条路：核对 PID + 创建时间后停掉它。
   /// "停止被控"只有一个含义——注入能力消失；接管不等于没有进程要停。
   Future<void> deny() async {
+    _takeoverPrompt = null;
     final int? adopted = _adoptedPid;
     if (adopted != null) {
       _cancelAdoptedWatch();
@@ -1087,6 +1434,9 @@ class ControlledSessionController extends ChangeNotifier {
 
   void _setPhase(ControlledPhase phase) {
     _phase = phase;
+    // 阶段一变，「外部宿主在服务」这条探活要不要挂也跟着变：只有不在授权里
+    // （idle/failed/conflict）时才需要别人替我们盯着它。
+    _syncExternalWatch();
     _notify();
   }
 
@@ -1102,6 +1452,8 @@ class ControlledSessionController extends ChangeNotifier {
     _stopSignalingTicker();
     ++_generation;
     _cancelAdoptedWatch();
+    _externalTimer?.cancel();
+    _externalTimer = null;
     _process?.kill();
     _process = null;
     super.dispose();

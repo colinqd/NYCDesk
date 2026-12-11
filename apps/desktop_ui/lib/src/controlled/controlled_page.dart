@@ -150,6 +150,9 @@ class _ControlledPageState extends State<ControlledPage> {
       controller.configuredPairCode ??
       '';
 
+  /// 接管提示是否已经打开（showDialog 是异步的，开两次会叠两层）。
+  bool _takeoverDialogOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -157,6 +160,7 @@ class _ControlledPageState extends State<ControlledPage> {
     // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
     // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
     unawaited(controller.refreshInventory());
+    controller.addListener(_syncTakeoverDialog);
     // 失焦即保存（用户 2026-12-10 定：不要一个"保存"按钮卡在中间）。回车走 onSubmitted，
     // 两条路进的是同一个 [_commitPairCode]，不会长出两套判据。
     _pairCodeFocus.addListener(() {
@@ -189,6 +193,7 @@ class _ControlledPageState extends State<ControlledPage> {
 
   @override
   void dispose() {
+    controller.removeListener(_syncTakeoverDialog);
     _listenPort.dispose();
     _listenPortFocus.dispose();
     _pairCode.dispose();
@@ -221,6 +226,23 @@ class _ControlledPageState extends State<ControlledPage> {
       return;
     }
     setState(() => _lanAddresses = found);
+  }
+
+  /// 用户点了「允许被控」而本机已有外部宿主在服务：把提示弹出来。
+  ///
+  /// 打开/关闭都由 [ControlledSessionController.takeoverPending] 说了算：对话框自己
+  /// 监听控制器，prompt 一清（接管 / 取消 / 断开）就关，所以这里不需要记路由。
+  void _syncTakeoverDialog() {
+    if (!mounted || !controller.takeoverPending || _takeoverDialogOpen) {
+      return;
+    }
+    _takeoverDialogOpen = true;
+    showDialog<void>(
+      context: context,
+      // 点遮罩不算"取消"：两个动作的代价不对称，不能让一次误点替用户做选择。
+      barrierDismissible: false,
+      builder: (BuildContext context) => _TakeoverDialog(controller: controller),
+    ).whenComplete(() => _takeoverDialogOpen = false);
   }
 
   @override
@@ -1734,6 +1756,84 @@ class _RunningHostCard extends StatelessWidget {
   }
 }
 
+/// 接管提示：只有「点了允许被控 + 本机已有外部宿主在服务」才会出现。
+///
+/// 两个动作的代价不对称（停掉别人的进程 vs 什么都不做），所以它不许点遮罩关闭，
+/// 也把端口、PID、来源、已运行多久一次写全：用户要能认出自己停的是哪个进程。
+class _TakeoverDialog extends StatefulWidget {
+  const _TakeoverDialog({required this.controller});
+
+  final ControlledSessionController controller;
+
+  @override
+  State<_TakeoverDialog> createState() => _TakeoverDialogState();
+}
+
+class _TakeoverDialogState extends State<_TakeoverDialog> {
+  /// 打开那一刻的文案快照：prompt 一被清掉，控制器就说不出这句话了，
+  /// 而对话框还要等一帧才关，不能在这一帧里变成空字符串。
+  late final String _prompt = widget.controller.takeoverPromptText;
+  late final String _plan = widget.controller.takeoverPlanText;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  /// prompt 一清（接管 / 取消 / 断开）就关：关不关由控制器那一个事实决定，
+  /// 对话框不去猜"刚才点的是哪颗按钮"。
+  void _onChanged() {
+    if (!mounted || widget.controller.takeoverPending) {
+      return;
+    }
+    unawaited(Navigator.of(context).maybePop());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AlertDialog(
+      key: const Key('controlledTakeoverDialog'),
+      title: const Text('本机已有宿主在服务'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(_prompt, key: const Key('controlledTakeoverPrompt')),
+          const SizedBox(height: 8),
+          Text(
+            _plan,
+            key: const Key('controlledTakeoverPlan'),
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('controlledTakeoverCancel'),
+          onPressed: () => unawaited(widget.controller.cancelTakeover()),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('controlledTakeoverConfirm'),
+          // 没设配对码就接管不了：接管＝按当前设置重起，没有码就没有能起的那一个。
+          onPressed: widget.controller.hasPairCode
+              ? () => unawaited(widget.controller.confirmTakeover())
+              : null,
+          child: const Text('接管'),
+        ),
+      ],
+    );
+  }
+}
+
 /// 被控进行中（在线 / 有会话）时那一格：说清"窗口关掉之后会怎样"，并给一个能当场停掉的动作。
 ///
 /// 为什么单独一格而不是并进状态卡：用户点右上角 × 时，窗口消失得比任何说明都快，
@@ -1970,6 +2070,19 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
   final ControlledPhase phase = controller.phase;
   switch (phase) {
     case ControlledPhase.idle:
+      // 本机有另一个宿主在服务而本 App 没被授权：这时写「未启动 / 本机不监听任何端口」
+      // 就是在说假话（2026-12-11 现场：手机连得上，界面写着未启动）。
+      final HostServingStatus serving = controller.serving;
+      if (serving.source == HostServingSource.external) {
+        return _StatusStyle(
+          title: '在服务（外部）',
+          detail: '本机有另一个宿主在服务（${serving.factsLine()}）。'
+              '它不是本 App 起的，App 也没有授权被控；点下面的「允许被控」由你决定要不要接管它。',
+          icon: Icons.dns,
+          background: theme.colorScheme.tertiaryContainer,
+          foreground: theme.colorScheme.onTertiaryContainer,
+        );
+      }
       return _StatusStyle(
         title: '未启动',
         detail: '本机不监听任何端口，也不接受远程控制。',
@@ -2001,9 +2114,13 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
       return _StatusStyle(
         title: '在线',
-        detail: controller.isAdopted
-            ? '正在使用已运行的被控端（PID ${controller.adoptedHostPid}，'
-                '端口 ${controller.port ?? '（未报告）'}）：不再另起一个进程。'
+        // 端口 / 配对码 / 来源 / 启动时间放在同一行：对面要的三样东西与"这是谁的宿主"
+        // 是同一个问题的两面（本 App 起的，还是接管来的）。
+        detail: controller.serving.isServing
+            ? '${controller.isAdopted ? '正在使用已运行的被控端' : '已授权'}：'
+                '${controller.serving.factsLine()}。'
+                '${controller.isAdopted ? '不再另起一个进程；' : ''}'
+                '还没有主控端接入。不需要了就「$kControlledStopLabel」。'
             : '已授权：端口已打开，还没有主控端接入。不需要了就「$kControlledStopLabel」。',
         icon: Icons.wifi_tethering,
         background: theme.colorScheme.secondaryContainer,

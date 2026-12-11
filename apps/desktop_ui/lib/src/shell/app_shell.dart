@@ -282,6 +282,7 @@ class _AppShellState extends State<AppShell> {
       session: _pairing.session,
       connectedAt: _connectedAt,
       controlledPhase: widget.controlled.phase,
+      controlledServing: widget.controlled.serving.source,
       pairCode: widget.controlled.pairCode,
       controlledPort: widget.controlled.port,
       controlledFailure: widget.controlled.failureMessage,

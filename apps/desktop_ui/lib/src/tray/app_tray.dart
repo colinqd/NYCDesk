@@ -22,6 +22,9 @@ const String kTrayIconControlled = 'assets/tray/tray_controlled.ico';
 /// 两件事永远不会同时可点 —— 授权入口只有一个，断开入口也只有一个。
 List<MenuItem> controlledTrayMenuItems(
   ControlledPhase phase, {
+  /// 本机此刻谁在服务（见 [HostServingStatus]）。只影响"状态"那一项：
+  /// 外部宿主在服务时菜单不能再写「未启动」。
+  HostServingStatus? serving,
   required void Function() onShow,
   void Function()? onOpenSettings,
   required void Function() onAllow,
@@ -38,7 +41,7 @@ List<MenuItem> controlledTrayMenuItems(
     MenuItem.separator(),
     MenuItem(
       key: 'state',
-      label: controlledStateLine(phase),
+      label: controlledStateLine(phase, serving: serving),
       disabled: true,
     ),
     MenuItem(
@@ -296,6 +299,7 @@ class AppTrayController with TrayListener, WindowListener {
       await _tray.setContextMenu(Menu(
         items: controlledTrayMenuItems(
           session.phase,
+          serving: session.serving,
           onShow: () => unawaited(_showWindow()),
           onOpenSettings: openSettingsPage == null
               ? null
@@ -337,7 +341,11 @@ class AppTrayController with TrayListener, WindowListener {
     final StringBuffer buffer = StringBuffer();
     switch (session.phase) {
       case ControlledPhase.idle:
-        buffer.write('NYCDesk · 未启动（本机不监听端口）');
+        // 外部宿主在服务时这里不能写「未启动」：用户悬停托盘看到的第一个词就是它，
+        // 而手机此刻可能正连着（2026-12-11 现场）。
+        buffer.write(session.serving.source == HostServingSource.external
+            ? 'NYCDesk · 外部实例在服务（端口 ${session.serving.port ?? '未知'}）'
+            : 'NYCDesk · 未启动（本机不监听端口）');
       case ControlledPhase.starting:
         buffer.write('NYCDesk · 注册中…');
       case ControlledPhase.waiting:
