@@ -137,6 +137,22 @@ object ConnectProgress {
     private const val DEADLINE_MARKER = "reason=channel_deadline"
 
     /**
+     * 失败里带着「本端预算到点」的结构化事实时，用户看到的那一句；否则 null（交给 [failureHint]）。
+     *
+     * 为什么要这一层：硬预算的事实**可以藏在 cause 链里**（交接超时被转成字符串之后，改拨的腿再
+     * 失败，[ChannelDeadlineFailure] 把 `Expired` 放回 cause）。判断「这次到底算什么」不许写在
+     * Activity 里 —— 那里没法单测，而写错的代价就是现场那句假 pin 诊断。
+     */
+    fun channelDeadlineText(
+        e: Throwable,
+        target: String,
+        direct: Boolean?,
+        wasBackgrounded: Boolean,
+    ): String? = e.findCause<LegDeadline.Expired>()?.let {
+        channelDeadlineHint(it, target, direct, wasBackgrounded)
+    }
+
+    /**
      * 会话通道的硬预算到点（COL-259）。
      *
      * 现场（0.5.11，局域网直连，连接过程中切到别的 App）报的是
