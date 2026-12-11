@@ -22,6 +22,7 @@ import '../../native/ffi.dart' show nycdeskCameraStateDenied, nycdeskCameraState
     nycdeskCameraStateError, nycdeskCameraStateOff, nycdeskCameraStateStreaming,
     nycdeskErrBusy, nycdeskErrUnsupported, nycdeskOk;
 import '../../native/texture_registrar.dart';
+import '../session/media_lanes.dart' show CameraStreamParams;
 import 'camera_window.dart';
 
 /// 起流要等多久才判定"对面没回话"。
@@ -35,19 +36,14 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     required this.channel,
     this.registrar = const MethodChannelNativeTextureRegistrar(),
     this.startTimeout = kCameraStartTimeout,
-    this.width = 640,
-    this.height = 480,
-    this.fps = 15,
-    this.kbps = 800,
   });
 
   final CameraChannel channel;
   final NativeTextureRegistrar registrar;
   final Duration startTimeout;
-  final int width;
-  final int height;
-  final int fps;
-  final int kbps;
+
+  /// 本次起流用的参数（由会话页给出）；还没起流时是默认档，纹理尺寸按它兜底。
+  CameraStreamParams _params = const CameraStreamParams();
 
   final ValueNotifier<int?> _texture = ValueNotifier<int?>(null);
   StreamSubscription<CameraStateEvent>? _stateSubscription;
@@ -68,23 +64,23 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   /// 抛其它异常（本机/链路失败）。**不在这里重试**：重试属于用户按第二次按钮，
   /// 不属于网关 —— 自动重试会把"对面拒绝"变成"一直在转圈"。
   @override
-  Future<void> start() async {
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
     if (!available) {
       throw UnsupportedError('本机 DLL 没有摄像头通道（需要 FFI v1.20）');
     }
     if (!channel.cameraAvailable) {
       throw StateError('会话还没建立，起不了摄像头');
     }
+    _params = params;
     _listen();
     final Completer<void> pending = Completer<void>();
     _pendingStart = pending;
     final int rc = channel.cameraStart(
-      // 空 = 让被控端选第一台设备：主控端不知道对方有几台摄像头，猜一台更坏。
-      cameraId: '',
-      width: width,
-      height: height,
-      fps: fps,
-      kbps: kbps,
+      cameraId: params.cameraId,
+      width: params.width,
+      height: params.height,
+      fps: params.fps,
+      kbps: params.kbps,
     );
     if (rc != nycdeskOk) {
       _pendingStart = null;
@@ -171,8 +167,8 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     }
     _listen();
     final int token = channel.createCameraTexture(
-      width: width > 0 ? width : this.width,
-      height: height > 0 ? height : this.height,
+      width: width > 0 ? width : _params.width,
+      height: height > 0 ? height : _params.height,
     );
     if (token <= 0) {
       // 建不出纹理不是致命错：状态是 streaming，界面会显示"画面由对端推送"占位。
@@ -189,8 +185,8 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     final int? engineId = await registrar.register(
       token: token,
       sharedHandle: sharedHandle,
-      width: width > 0 ? width : this.width,
-      height: height > 0 ? height : this.height,
+      width: width > 0 ? width : _params.width,
+      height: height > 0 ? height : _params.height,
     );
     if (engineId == null || engineId <= 0 || _disposed) {
       channel.releaseCameraTexture();

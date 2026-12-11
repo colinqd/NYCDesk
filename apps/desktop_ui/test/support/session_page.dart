@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 /// 会话页 widget 测试的挂载与摘要夹具。
@@ -54,7 +55,9 @@ Future<void> pumpSessionShellPage(
   SessionLiveState? live,
   bool initialLocalImeEnabled = false,
   CameraGateway? cameraGateway,
+  MediaLanes? media,
   int pumps = 1,
+  bool openDesktop = true,
   bool enterCapture = true,
 }) async {
   tester.view.devicePixelRatio = 1.0;
@@ -70,9 +73,16 @@ Future<void> pumpSessionShellPage(
       onText: onText,
       live: live,
       cameraGateway: cameraGateway,
+      media: media ?? MediaLanes(),
     ),
   ));
   for (int index = 0; index < pumps; ++index) {
+    await tester.pump();
+  }
+  // COL-254：连接本身不打开画面。既有用例要画面/输入，就得走用户真实的一步——
+  // 点「远程桌面」，而不是给页面塞一个"初始已打开"的开关（那样测的就不是真路径了）。
+  if (openDesktop && session.sessionRunning) {
+    await tester.tap(find.byKey(const Key('sessionLaneDesktop')), warnIfMissed: false);
     await tester.pump();
   }
   // 键盘只在捕获态里转发（用户点了画面才算把键盘交给远端）。夹具走真实手势，

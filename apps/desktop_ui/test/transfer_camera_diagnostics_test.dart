@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
 import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
@@ -25,7 +26,7 @@ class _FakeCamera implements CameraGateway {
   int stops = 0;
 
   @override
-  Future<void> start() async {
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
     starts++;
     if (deny) {
       throw const CameraDeniedException();

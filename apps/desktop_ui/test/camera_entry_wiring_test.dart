@@ -1,75 +1,91 @@
-// 主控端「打开对端摄像头」这条线的界面契约（NYCD-140）。
+// 主控端「打开对端摄像头」这条线的界面契约（NYCD-140 / COL-254）。
 //
 // 这里测的不是 CameraWindow 自己（那个在 transfer_camera_diagnostics_test 里），
 // 而是**接线**：会话页拿到一个真实网关之后，入口真的出现、点得动、点下去真的请求、
 // 对面拒绝时说的是"对方未允许"、关窗真的停流。
 //
-// 为什么必须单独一条用例守「入口出现」：NYCD-140 之前的缺陷就是入口永远不出现
-// —— session_shell_page 里 `widget.cameraGateway ?? UnavailableCameraGateway()`
-// 在整仓库没有任何一处传值，于是 available=false、按钮被隐藏，而所有下层用例
-// （网关、状态机、小窗）都各自绿着。
+// COL-254 起入口从浮动控制面板挪到了画面右上角的会话工具栏：同一件事（看对端摄像头）
+// 在界面上只能有一个按钮。入口的灰/亮只看 lane 状态。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 
 import 'support/camera_fakes.dart';
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
 
+bool _enabled(WidgetTester tester, String key) =>
+    tester.widget<IconButton>(find.byKey(Key(key))).onPressed != null;
+
 void main() {
-  testWidgets('接入网关后控制面板出现摄像头入口', (WidgetTester tester) async {
+  testWidgets('工具栏出现摄像头入口；没连上时是灰的', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway();
     addTearDown(gateway.dispose);
     await pumpSessionShellPage(
       tester,
-      session: sessionSummaryForTests(),
+      session: sessionSummaryForTests(running: false),
       cameraGateway: gateway,
+      enterCapture: false,
     );
 
-    expectKey('controlPanelCamera');
-    expect(find.text('打开摄像头'), findsOneWidget);
+    expectKey('sessionLaneCamera');
     expect(
-      tester.widget<Text>(find.byKey(const Key('controlPanelCameraStatus'))).data,
-      '打开对端摄像头',
+      _enabled(tester, 'sessionLaneCamera'),
+      isFalse,
+      reason: '会话没连上时四个按钮都必须不可点（用户原始要求的第一条）',
     );
     expectNoKey('cameraWindow');
   });
 
-  testWidgets('没有网关时如实说"未接入"，而不是留一个必失败的按钮', (WidgetTester tester) async {
-    await pumpSessionShellPage(tester, session: sessionSummaryForTests());
-
-    expectKey('controlPanelCamera');
-    expect(
-      tester.widget<Text>(find.byKey(const Key('controlPanelCameraStatus'))).data,
-      '本版本未接入摄像头后端',
-    );
-    expect(
-      tester.widget<TextButton>(find.byKey(const Key('controlPanelCamera'))).onPressed,
-      isNull,
-      reason: '没有后端时按钮必须是禁用的：可点但必然失败比没有按钮更误导',
-    );
-  });
-
-  testWidgets('点「打开摄像头」触发 start，成功后小窗出现', (WidgetTester tester) async {
+  testWidgets('连接后点「摄像头」触发 start，成功后小窗出现', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway();
     addTearDown(gateway.dispose);
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(deviceName: 'DESKTOP-ABC'),
       cameraGateway: gateway,
+      enterCapture: false,
     );
 
-    await tester.tap(find.byKey(const Key('controlPanelCamera')));
+    expect(_enabled(tester, 'sessionLaneCamera'), isTrue, reason: '连上之后才可点');
+    expectNoKey('cameraWindow');
+    expect(gateway.starts, 0, reason: '连接本身不许主动打开摄像头');
+
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
     await tester.pumpAndSettle();
 
     expect(gateway.starts, 1, reason: '点了按钮就必须真的请求对端起流');
+    expect(gateway.lastParams?.width, 640);
+    expect(gateway.lastParams?.height, 480);
+    expect(gateway.lastParams?.fps, 15);
     expectKey('cameraWindow');
     expect(
       tester.widget<Text>(find.byKey(const Key('cameraWindowTitle'))).data,
       'DESKTOP-ABC 的摄像头',
       reason: '屏幕上同时有会话画面和小窗时，标题必须写清是哪一边的摄像头',
     );
+  });
+
+  testWidgets('没有网关时点下去有明确结局，而不是假装能用', (WidgetTester tester) async {
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      enterCapture: false,
+    );
+
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pumpAndSettle();
+
+    expectNoKey('cameraWindow');
+    expect(
+      find.byTooltip('本版本未接入摄像头后端'),
+      findsOneWidget,
+      reason: '失败原因挂在按钮气泡上：点过之后必须看得到为什么没开成',
+    );
+    expectKey('sessionLaneErrorDot');
   });
 
   testWidgets('对方拒绝时显示拒绝文案，且不会自己重试', (WidgetTester tester) async {
@@ -79,16 +95,13 @@ void main() {
       tester,
       session: sessionSummaryForTests(),
       cameraGateway: gateway,
+      enterCapture: false,
     );
 
-    await tester.tap(find.byKey(const Key('controlPanelCamera')));
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
     await tester.pumpAndSettle();
 
     expect(gateway.starts, 1);
-    expect(
-      tester.widget<Text>(find.byKey(const Key('controlPanelCameraStatus'))).data,
-      '对方未允许打开摄像头',
-    );
     expect(
       tester.widget<Text>(
         find.descendant(
@@ -99,19 +112,25 @@ void main() {
       '对方未允许打开摄像头',
       reason: '拒绝的说明要留在窗口里，用户看得见对面为什么没开',
     );
+    expect(
+      find.byTooltip(mediaErrorText(ProtocolErrorCode.cameraDenied)),
+      findsOneWidget,
+      reason: '原因气泡的文案取 errors.toml 生成的中文，不自造',
+    );
     expect(gateway.starts, 1, reason: 'denied 是终态：自动重试只会变成一个永远在转圈的窗口');
   });
 
-  testWidgets('关窗触发 stop（否则用户以为关了，其实摄像头还开着）', (WidgetTester tester) async {
+  testWidgets('关窗触发 stop，且 lane 回到「可再打开」', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway();
     addTearDown(gateway.dispose);
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(),
       cameraGateway: gateway,
+      enterCapture: false,
     );
 
-    await tester.tap(find.byKey(const Key('controlPanelCamera')));
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
     await tester.pumpAndSettle();
     expectKey('cameraWindow');
 
@@ -121,29 +140,52 @@ void main() {
     expect(gateway.stops, 1);
     expectNoKey('cameraWindow');
     expect(
-      tester.widget<Text>(find.byKey(const Key('controlPanelCameraStatus'))).data,
-      '打开对端摄像头',
+      find.byTooltip('打开摄像头（看对端）'),
+      findsOneWidget,
       reason: '关掉之后入口要回到"能再打开"的状态，而不是停在"正在看"',
     );
+    expect(_enabled(tester, 'sessionLaneCamera'), isTrue);
   });
 
-  testWidgets('起流失败时状态行说的是失败，而不是一直"正在启动"', (WidgetTester tester) async {
+  testWidgets('起流失败时按钮挂原因，而不是一直"正在启动"', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway(fail: true);
     addTearDown(gateway.dispose);
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(),
       cameraGateway: gateway,
+      enterCapture: false,
     );
 
-    await tester.tap(find.byKey(const Key('controlPanelCamera')));
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
     await tester.pumpAndSettle();
 
-    expect(
-      tester.widget<Text>(find.byKey(const Key('controlPanelCameraStatus'))).data,
-      '打开失败，可以再试一次',
+    expect(find.byTooltip('摄像头打不开：Bad state: 对端摄像头打不开'), findsOneWidget);
+    expect(_enabled(tester, 'sessionLaneCamera'), isTrue, reason: '失败后允许再点一次（重试）');
+    expectKey('sessionLaneErrorDot');
+  });
+
+  testWidgets('关闭摄像头 lane 会关窗（关 lane 即关窗）', (WidgetTester tester) async {
+    final FakeCameraGateway gateway = FakeCameraGateway();
+    addTearDown(gateway.dispose);
+    final MediaLanes lanes = MediaLanes();
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      cameraGateway: gateway,
+      media: lanes,
+      enterCapture: false,
     );
-    expect(find.text('重试打开摄像头'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pumpAndSettle();
+    expectKey('cameraWindow');
+
+    lanes.turnOff(MediaLane.camera);
+    await tester.pumpAndSettle();
+
+    expectNoKey('cameraWindow');
+    expect(gateway.stops, greaterThanOrEqualTo(1), reason: 'lane 关了却还开着摄像头＝骗用户');
   });
 
   testWidgets('控制器没有纹理时小窗显示占位说明，不摆假画面', (WidgetTester tester) async {

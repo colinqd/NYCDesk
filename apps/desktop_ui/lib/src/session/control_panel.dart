@@ -20,7 +20,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../native/ffi.dart';
-import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
@@ -185,7 +184,6 @@ class ControlPanel extends StatefulWidget {
     this.onLocalImeChanged,
     this.onDisconnect,
     this.transfer,
-    this.camera,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -222,8 +220,8 @@ class ControlPanel extends StatefulWidget {
   /// 文件互传。null = 本会话没有互传通道（不给一个按下去永远失败的入口）。
   final FileTransferController? transfer;
 
-  /// 摄像头开关。null = 本会话没有摄像头通道。
-  final CameraController? camera;
+  // 摄像头开关不在这里：COL-254 起它和声音/远程桌面/静音一起放在画面右上角的
+  // 会话工具栏里。同一件事（看对端摄像头）在界面上只能有一个入口。
 
   /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
   static const double width = 312;
@@ -322,9 +320,9 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildDetailsSection(theme),
                               const SizedBox(height: 10),
                               _buildTextSection(theme),
-                              if (widget.transfer != null || widget.camera != null) ...<Widget>[
+                              if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                _buildTransferAndCamera(theme),
+                                _buildTransfer(theme),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -558,89 +556,13 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 互传与摄像头：两件"会话中才用得上的外设"，放在文字输入之后、开关之前。
-  Widget _buildTransferAndCamera(ThemeData theme) {
+  /// 文件互传：会话中才用得上的外设，放在文字输入之后、开关之前。
+  Widget _buildTransfer(ThemeData theme) {
     final FileTransferController? transfer = widget.transfer;
-    final CameraController? camera = widget.camera;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (transfer != null) FileTransferSection(controller: transfer),
-        if (transfer != null && camera != null) const SizedBox(height: 10),
-        if (camera != null)
-          ListenableBuilder(
-            listenable: camera,
-            builder: (BuildContext context, Widget? _) {
-              final bool unavailable = !camera.available;
-              final bool busy = camera.state == CameraState.starting;
-              final bool on = camera.state == CameraState.on;
-              final String? message = camera.message;
-              // 一个**写明动作**的按钮，而不是一个要人猜此刻含义的开关：
-              // 开关状态 = 「现在是不是在看」，而用户要决定的是「按下去会发生什么」。
-              final String action = unavailable
-                  ? '不可用'
-                  : on
-                      ? '关闭摄像头'
-                      : busy
-                          ? '正在打开…'
-                          : (camera.state == CameraState.denied ||
-                                  camera.state == CameraState.failed)
-                              ? '重试打开摄像头'
-                              : '打开摄像头';
-              final String status = unavailable
-                  ? '本版本未接入摄像头后端'
-                  : switch (camera.state) {
-                      CameraState.off => '打开对端摄像头',
-                      CameraState.starting => '正在启动：已请求对端打开摄像头…',
-                      CameraState.on => '正在看对端摄像头（关闭即停止）',
-                      CameraState.denied => '对方未允许打开摄像头',
-                      CameraState.failed => '打开失败，可以再试一次',
-                    };
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(Icons.videocam,
-                          size: 16,
-                          color: unavailable
-                              ? theme.colorScheme.outline
-                              : theme.colorScheme.primary),
-                      const SizedBox(width: 6),
-                      const Text('摄像头'),
-                      const Spacer(),
-                      TextButton(
-                        key: const Key('controlPanelCamera'),
-                        onPressed: unavailable || busy ? null : () => camera.toggle(),
-                        child: Text(action),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    status,
-                    key: const Key('controlPanelCameraStatus'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: 11,
-                      color: camera.state == CameraState.on
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.outline,
-                    ),
-                  ),
-                  if (message != null &&
-                      message.isNotEmpty &&
-                      camera.state != CameraState.off)
-                    Text(
-                      message,
-                      key: const Key('controlPanelCameraMessage'),
-                      style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
-                    ),
-                ],
-              );
-            },
-          ),
-      ],
-    );
+    if (transfer == null) {
+      return const SizedBox.shrink();
+    }
+    return FileTransferSection(controller: transfer);
   }
 
   Widget _buildSwitches() {

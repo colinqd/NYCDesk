@@ -10,12 +10,15 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../session/media_lanes.dart' show CameraStreamParams;
+
 /// 摄像头会话的状态。`denied` 与 `failed` 必须分开：前者是对面点了拒绝（不用重试），
 /// 后者是本机/链路出错（值得重试一次）。
 enum CameraState { off, starting, on, denied, failed }
 
 abstract class CameraGateway {
-  Future<void> start();
+  /// 起流。[params] 由会话页从会话上下文给出（默认 640×480 / 15 fps）。
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()});
 
   Future<void> stop();
 
@@ -43,7 +46,8 @@ class UnavailableCameraGateway implements CameraGateway {
   bool get available => false;
 
   @override
-  Future<void> start() async => throw UnsupportedError('摄像头后端未接入');
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async =>
+      throw UnsupportedError('摄像头后端未接入');
 
   @override
   Future<void> stop() async {}
@@ -83,7 +87,7 @@ class CameraController extends ChangeNotifier {
     }
   }
 
-  Future<void> start() async {
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
     if (!gateway.available) {
       return;
     }
@@ -91,7 +95,7 @@ class CameraController extends ChangeNotifier {
     _message = null;
     notifyListeners();
     try {
-      await gateway.start();
+      await gateway.start(params: params);
       _state = CameraState.on;
     } on CameraDeniedException catch (error) {
       _state = CameraState.denied;
@@ -145,10 +149,17 @@ class CameraWindow extends StatefulWidget {
     required this.controller,
     this.size = const Size(320, 200),
     this.initialOffset = const Offset(24, 120),
+    this.onClose,
   });
 
   final CameraController controller;
   final Size size;
+
+  /// 关窗动作。null = 直接停流（独立使用小窗时的默认）。
+  ///
+  /// 会话页传它，因为「关窗」不只停流：camera lane 必须一起回 off，
+  /// 否则工具栏上那盏灯还亮着，用户以为自己还在看对端。
+  final Future<void> Function()? onClose;
 
   /// 第一次出现的位置。默认让开会话页左上角的控制面板。
   final Offset initialOffset;
@@ -161,6 +172,11 @@ class _CameraWindowState extends State<CameraWindow> {
   late Offset _offset = widget.initialOffset;
 
   Future<void> _close() async {
+    final Future<void> Function()? onClose = widget.onClose;
+    if (onClose != null) {
+      await onClose();
+      return;
+    }
     await widget.controller.stop();
   }
 
