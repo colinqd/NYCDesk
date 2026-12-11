@@ -357,29 +357,10 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
     private fun serve(client: Socket) {
         try {
             val input = client.getInputStream()
-            if (prelude) {
-                lines.add(readLine(input))
-                client.getOutputStream().apply {
-                    write("OK android-1764925632000\nPAIRED\n".toByteArray())
-                    flush()
-                }
-            } else {
-                // 只有记录模式需要一个上界：那条流是客户端先说，等不到就是用例自己的问题。
-                client.soTimeout = 4_000
-                val buffer = ByteArray(512)
-                val got = input.read(buffer)
-                if (got <= 0) return
-                firstChunks.add(buffer.copyOf(got))
-                Socket(InetAddress.getByName("127.0.0.1"), upstreamPort).use { upstream ->
-                    upstream.getOutputStream().apply {
-                        write(firstChunks.last())
-                        flush()
-                    }
-                    forward(input, client.getOutputStream(), upstream)
-                }
-                return
-            }
+            val pending: ByteArray? = if (prelude) greet(input, client) else firstChunk(client, input)
+            if (pending == null) return
             Socket(InetAddress.getByName("127.0.0.1"), upstreamPort).use { upstream ->
+                send(upstream, pending)
                 forward(input, client.getOutputStream(), upstream)
             }
         } catch (_: Exception) {
@@ -387,6 +368,33 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
         } finally {
             runCatching { client.close() }
         }
+    }
+
+    /** 中继模式：读一行前导、回 `OK` + `PAIRED`；之后这条流全是纯字节，没有"第一段"要记。 */
+    private fun greet(input: InputStream, client: Socket): ByteArray {
+        lines.add(readLine(input))
+        send(client, "OK android-1764925632000\nPAIRED\n".toByteArray())
+        return ByteArray(0)
+    }
+
+    /** 把已经读进来的那段先交给上游（前导模式没有这一段）。 */
+    private fun send(endpoint: Socket, pending: ByteArray) {
+        if (pending.isEmpty()) return
+        val out = endpoint.getOutputStream()
+        out.write(pending)
+        out.flush()
+    }
+
+    /** 直连模式：记下第一段字节（要断言客户端先说的是 TLS）；对端先关则返回 null。 */
+    private fun firstChunk(client: Socket, input: InputStream): ByteArray? {
+        // 只有这条流是客户端先说：给它一个上界，等不到就是用例自己的问题。
+        client.soTimeout = 4_000
+        val buffer = ByteArray(512)
+        val got = input.read(buffer)
+        if (got <= 0) return null
+        val first = buffer.copyOf(got)
+        firstChunks.add(first)
+        return first
     }
 
     /** 双向转发：两个方向必须**同时**在跑，先等一个方向结束再起另一个会把握手卡住一整个超时。 */
