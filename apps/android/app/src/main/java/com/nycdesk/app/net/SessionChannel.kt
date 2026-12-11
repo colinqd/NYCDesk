@@ -271,7 +271,7 @@ object SessionChannel {
             // 打洞这条腿有**总预算**（COL-243）：没有它，任何一段卡住都让界面永远停在
             // 「正在尝试打洞」，而下面改拨中继的那几行一次都走不到。
             val punched = runCatching {
-                LegDeadline.await(PUNCH_BUDGET_MS, {
+                LegDeadline.await(PUNCH_BUDGET_MS, LegDeadline.STAGE_PUNCH, {
                     directClient.openLeg(PathRace.Leg.Punch)
                 }) { it.close() }
             }
@@ -279,7 +279,7 @@ object SessionChannel {
                 // 洞通了、但流上的会话可能还是不成立（对端不开口 / 握手没成）。同样有预算：
                 // 一条打不通的流不许把等待拖成"没有进展也没人接手"。
                 val opened = runCatching {
-                    LegDeadline.await(PUNCH_HANDOFF_MS, {
+                    LegDeadline.await(PUNCH_HANDOFF_MS, LegDeadline.STAGE_PUNCH_HANDOFF, {
                         finish(
                             decision,
                             pairingCode,
@@ -312,6 +312,9 @@ object SessionChannel {
         }
         val grant = plan.relayFallback
         if (grant == null) {
+            // 打洞没成、又没有中继后备：接下来拨的是普通 TCP 直连，界面必须换一句说清
+            // （COL-259：到这一步界面还停在「打洞通道上的会话没成」，用户不知道路已经换了）。
+            punchFailure?.let { onProgress?.invoke(ConnectProgress.punchToDirect(directLabel, it)) }
             val raw = directClient.openLeg(PathRace.Leg.Direct)
             return finish(decision, pairingCode, target, directClient, raw)
         }

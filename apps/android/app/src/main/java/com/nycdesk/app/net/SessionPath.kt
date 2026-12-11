@@ -208,6 +208,9 @@ object SessionPath {
         // 对端根本不是被控端）。换中继是合理的下一跳。
         is SocketTimeoutException, is ConnectException, is NoRouteToHostException,
         is UnknownHostException, is SSLHandshakeException -> true
+        // 本端的硬预算到点（LegDeadline）就是「这一条腿没成」，不是身份失败（COL-259）：
+        // 现场 5 秒打洞交接到点时整次连接被抛掉了，而旁边那条 TCP 直连一次都没拨过。
+        is LegDeadline.Expired -> true
         // "Connection reset" 这类：TCP 层已经被对端/中间设备掐断。
         is SocketException -> true
         else -> false
