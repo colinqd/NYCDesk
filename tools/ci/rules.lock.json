@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9ea7f0a3dcc9d2dd",
-          "value": 23235,
-          "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
+          "digest": "bf157bfa1da1aa4e",
+          "value": 23256,
+          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
         },
         "abs_headroom": {
-          "digest": "8cd2510271575d84",
-          "value": 177,
-          "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
+          "digest": "a4e00d7e6aa82111",
+          "value": 198,
+          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
         },
         "files": {
-          "digest": "1ff7b91c979ea344",
-          "value": 1093,
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "8352dd9eb8b64669",
+          "value": 1096,
+          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c392bf56ec1eaa04",
-          "value": "00b8f09b30b58cf81704ca3863602ca5f21d4b50dbee0e72e8d7f7d4de6749a0",
-          "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
+          "digest": "3b1285fdcb6bfb8a",
+          "value": "13a1b3d9ae506de7f5b291b43a02a91b3e401583f725f1d4f3625d9c2dadffb0",
+          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3fc7c06df0af2a36",
-          "value": 1549029,
-          "why": "COL-259：代码变更后刷新 dup 棘轮基线（23058/23235），abs_cap 随实测上移 23211->23235"
+          "digest": "da54a976c3d9a82a",
+          "value": 1550380,
+          "why": "COL-259：活性预算 + 交接超时结构化（代码变更后刷新 dup 基线）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
