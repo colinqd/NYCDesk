@@ -64,7 +64,8 @@ std::uint64_t ClockMs(nycdesk::SteadyClock& clock) { return clock.NowUs() / 1000
 // 握手那一拍就会读到断链并结束这次会话 —— 用例因此不必等满 SRP 的 10 秒预算。
 class FakeRelay {
  public:
-  FakeRelay() {
+  // pair=false 时只回 `OK`、永远不发 `PAIRED`：COL-256 要的是"宿主正在等配对"这一拍。
+  explicit FakeRelay(bool pair = true) : pair_(pair) {
     Listener* listener = nullptr;
     if (nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &listener))) {
       listener_ = listener;
@@ -92,14 +93,16 @@ class FakeRelay {
   // 配好对之后由用例放手：宿主在 SRP 里读到断链才会立刻收工（不必等满 10 s 握手预算）。
   void Release() { release_.store(true); }
 
-  RelayEndpoint Grant() const {
+  // timeout_ms = TCP + 前导那一跳的预算；pair_budget_ms = 等配对的那段（0 = 由票据剩余推导）。
+  RelayEndpoint Grant(std::uint32_t pair_budget_ms = 0) const {
     RelayEndpoint grant{};
     std::snprintf(grant.host, sizeof(grant.host), "%s", "127.0.0.1");
     grant.port = port();
     grant.token = "nrt1.nycd170.race";
     grant.session_id = "sess-170";
     grant.role = "host";
-    grant.timeout_ms = 2000;
+    grant.timeout_ms = 5000;
+    grant.pair_budget_ms = pair_budget_ms;
     return grant;
   }
 
@@ -133,7 +136,7 @@ class FakeRelay {
       }
       prelude.append(chunk, got);
     }
-    const std::string reply = "OK sess-170\nPAIRED\n";
+    const std::string reply = pair_ ? "OK sess-170\nPAIRED\n" : "OK sess-170\n";
     (void)socket->Send(
         nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(reply.data()), reply.size()));
     // 断开由**用例**决定（[Release]），不靠睡够时间：DialRelay 读这两行是 250 ms 一拍的
@@ -149,6 +152,7 @@ class FakeRelay {
   std::thread thread_;
   std::atomic<int> accepted_{0};
   std::atomic<bool> release_{false};
+  bool pair_{true};
 };
 
 // 一条"空转"的假打洞腿：第一拍说没有对端想打洞，之后就阻塞到被叫停为止。
@@ -470,4 +474,117 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
   CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < 6000);
   // 反向断言：静默的打洞流**没有**被当成一次会话。
   CHECK(!Mentions(log, "session_link=udp "));
+}
+
+// ---- COL-256：中继在等配对的这 7 秒里，直连必须照样被接住 ----
+//
+// 现场（2026-12-11 真机，宿主日志 host-20261211-093056.log 第 231-241 行）：
+//   09:45:43.826 relay_grant role=host session=android-…
+//   09:45:51.058 relay_prelude=failed reason=pair_timeout role=host   ← 7.23 s
+//   09:45:51.094 tls: 服务端握手读记录失败（对端不是 TLS，或已关闭）
+// 直连在 `relay_grant` 之后就到过门口，却直到配对超时**之后 36 ms** 才被 accept（等配对
+// 以前是等待线程上一次阻塞调用）。同一次真机的第一次连接是同一个形状，只是它的直连恰好在
+// 超时前一秒才拨进来、ClientHello 还在缓冲区里，于是侥幸成功 —— 所以这个缺陷只在"第二次"
+// 露头。
+//
+// 怎么让它红过：把 host_runner.cpp 的中继那一段换回一次 DialRelay(...)（0.5.10 的写法），
+// 用例 6 的 session_link=direct 会晚 7 秒才出现（断言超时），用例 7 也一样。
+TEST(host_relay_pair_wait_keeps_accepting_direct) {
+  FakeRelay relay(/*pair=*/false);  // 只回 OK、永不 PAIRED：宿主停在"等配对"那一拍
+  CHECK(relay.port() != 0);
+  const std::uint16_t port = nycdesk::test::ReserveFreePort();
+  CHECK(port != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  auto granted = std::make_shared<std::atomic<bool>>(false);
+  auto direct_served = std::make_shared<std::atomic<bool>>(false);
+  auto direct_ms = std::make_shared<std::atomic<std::uint64_t>>(0);
+  nycdesk::SteadyClock clock;
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.port = port;
+  config.print_port = false;
+  config.relay_grant = [&relay, granted](RelayEndpoint* out) -> Status {
+    if (granted->exchange(true)) {
+      return Status::Timeout;
+    }
+    // 0 = 由票据推导（没有票据到期时刻就退回老口径 7 s，正是 0.5.10 那一整段阻塞）。
+    *out = relay.Grant();
+    return Status::Ok;
+  };
+
+  const std::string log = nycdesk::test::RunHostWhile(
+      config, "col256-relay-wait", [&](const std::string& path) {
+        // 等宿主真的拨到中继上：没进"等配对"就拨直连，验的是一个不存在的场景。
+        const std::uint64_t began = ClockMs(clock);
+        while (relay.accepted() == 0 && ClockMs(clock) - began < 3000) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        nycdesk::transport::Endpoint endpoint{};
+        std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+        endpoint.port = port;
+        Socket* dialed = nullptr;
+        if (nycdesk::IsOk(nycdesk::test::DialWithRetry(endpoint, 1000, &dialed)) && dialed != nullptr) {
+          const std::uint64_t dial_began = ClockMs(clock);
+          direct_served->store(!nycdesk::test::WaitForLogLine(path, "session_link=direct ", 2000).empty());
+          direct_ms->store(ClockMs(clock) - dial_began);
+          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+          dialed->Close();
+          delete dialed;
+        }
+        stop->store(true);
+      });
+
+  std::printf("    relay_accepted=%d served=%d direct_ms=%llu\n", relay.accepted(),
+              direct_served->load() ? 1 : 0, static_cast<unsigned long long>(direct_ms->load()));
+  // 前提：中继那条腿真的开拨了（否则"直连很快"会被"根本没在等中继"满足）。
+  CHECK(relay.accepted() >= 1);
+  CHECK(direct_served->load());
+  // 判据：从拨进来 到 被接住，远小于中继的配对预算。
+  CHECK(direct_ms->load() < 1500);
+  CHECK(!Mentions(log, "relay_prelude=pairing_done"));
+}
+
+// 等配对超时仍然要留痕，之后直连照样能接（修的是"别挡着直连"，不是"砍掉中继这条腿"）。
+TEST(host_relay_pair_timeout_still_reported_then_direct_served) {
+  FakeRelay relay(/*pair=*/false);
+  CHECK(relay.port() != 0);
+  const std::uint16_t port = nycdesk::test::ReserveFreePort();
+  CHECK(port != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  auto granted = std::make_shared<std::atomic<bool>>(false);
+  auto timed_out = std::make_shared<std::atomic<bool>>(false);
+  auto direct_served = std::make_shared<std::atomic<bool>>(false);
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.port = port;
+  config.print_port = false;
+  config.relay_grant = [&relay, granted](RelayEndpoint* out) -> Status {
+    if (granted->exchange(true)) {
+      return Status::Timeout;
+    }
+    *out = relay.Grant(/*pair_budget_ms=*/600);  // 小预算让这条用例跑得快，语义相同
+    return Status::Ok;
+  };
+
+  const std::string log = nycdesk::test::RunHostWhile(
+      config, "col256-relay-timeout", [&](const std::string& path) {
+        timed_out->store(!nycdesk::test::WaitForLogLine(path, "outcome=pair_timeout", 6000).empty());
+        nycdesk::transport::Endpoint endpoint{};
+        std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+        endpoint.port = port;
+        Socket* dialed = nullptr;
+        if (nycdesk::IsOk(nycdesk::test::DialWithRetry(endpoint, 1000, &dialed)) && dialed != nullptr) {
+          direct_served->store(!nycdesk::test::WaitForLogLine(path, "session_link=direct ", 2000).empty());
+          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+          dialed->Close();
+          delete dialed;
+        }
+        stop->store(true);
+      });
+
+  CHECK(timed_out->load());
+  CHECK(direct_served->load());
+  CHECK(Mentions(log, "relay_wait role=host"));
+  CHECK(Mentions(log, "outcome=pair_timeout"));
+  CHECK(Mentions(log, "session_link=direct "));
 }
