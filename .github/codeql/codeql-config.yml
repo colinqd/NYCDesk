@@ -1,0 +1,25 @@
+name: "NYCDesk CodeQL"
+
+# 只声明「扫哪些文件、扫哪些查询」，不改判据（CodeQL 不参与合并）。
+#
+# 查询集刻意用默认（security，等价于 default setup）：`security-and-quality` 会多出几百条
+# 代码风格/可维护性告警，本仓已经有 detekt / ktlint / ruff / 11 道门禁在管这些，
+# 再让 CodeQL 报一遍只会把「安全」这个信号淹掉。要加就单独立项，别在安全 workflow 里夹带。
+
+# 排除的都是「不是本仓交付代码」的目录 —— 每一条都要能回答「为什么它不是我们要修的东西」。
+# 排除本身不掩盖风险：这里没有一条能装下产品源码。
+paths-ignore:
+  # 构建产物（CMake/Ninja 的 CompilerId 探针、Gradle 中间件）。被 .gitignore 忽略，但 CodeQL 只看
+  # 工作区，不认 .gitignore —— 不排除就会把第三方生成的探测代码算成我们的告警。
+  # 刻意**不写** `**/build/**`：那会把入库的 `tools/build/`（构建入口脚本）一起排除掉。
+  # 这条与 tools/ci/rules.toml 的 dup exclude_globs 同一条理由、同一种写法。
+  - "apps/*/build/**"
+  - "native/**/build/**"
+  - "server/**/build/**"
+  - "protocol/**/build/**"
+  - "**/.dart_tool/**"
+  - "apps/desktop_ui/**/ephemeral/**"
+  - "**/CMakeFiles/**"
+  # 门禁夹具：故意写坏的输入（重复块、假密钥、坏 scancode 之类），它们存在的意义就是不合格。
+  # 当成「真实代码」报出来会训练出「告警都是假的」这种习惯，而那正是安全扫描死掉的方式。
+  - "tests/fixtures/**"

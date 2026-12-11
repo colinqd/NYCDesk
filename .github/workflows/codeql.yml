@@ -1,0 +1,172 @@
+name: CodeQL
+
+# 安全信号，**不进合并判据**（COL-270，2026-12-11）。
+#
+# 为什么单开一个 workflow 而不是加进 ci.yml：
+#   ① 合并判据是 ci.yml 的 8 个 required check，不移位；这条红了不许改名成「CI 红」混过去，
+#      但也不许让它在 branch protection 里决定能不能合 —— 它能查出的东西比门禁宽得多，误报也更多。
+#   ② CodeQL 需要 `security-events: write`，而 ci.yml 只需 `contents: read`。权限按 job 给，
+#      不把写安全事件的权限带进编译/测试那些 job。
+#
+# 语言集按仓库真实构成挑（证据 2026-12-11，`git ls-files`）：
+#   c-cpp   564 个 .c/.h/.cpp/.hpp（native/ 约 99k 行）→ 本仓最大的攻击面（输入注入、socket、TLS pin）
+#   go       142 个 .go（server/signaling）
+#   python    59 个 .py（tools/ci、protocol/codegen）
+#   kotlin   388 个 .kt（apps/android）—— 见下面 analyze-kotlin job 的说明，**不在 PR 矩阵里**
+#   dart     171 个 .dart（apps/desktop_ui）—— CodeQL 不支持 Dart，这里没有它的位置，别硬塞。
+#
+# build-mode 的选择（都是实测/官方文档依据，不是拍脑袋）：
+#   c-cpp  = none。C/C++ 的 none 是 public preview，靠源文件后缀推断编译单元。本仓有 CMakePresets
+#            与 Windows/Linux 两套后端，autobuild 猜不中（`cmake` 在根目录没有现成 build 命令），
+#            manual 则要把 win_media 的 MSVC 工具链搬进 job，15 分钟预算装不下。
+#   go     = autobuild。`none` 明确**不支持 Go**（codeql-action README：`none` is not yet supported
+#            by Swift, Go, or Kotlin）；Go 的 autobuild 就是 `go build ./...`，在 server/signaling 里跑。
+#   python = none。解释型语言只支持 none。
+#
+# 时长预算：PR 上整条 workflow ≤ 15 分钟（issue 硬约束），所以 analyze job 的 timeout 就是 15 ——
+# 宁可被掐断成「超预算」这种明确信号，也不许悄悄跑到 GitHub 的 6 小时默认值。
+# 超了砍语言（先 kotlin、再 python），不降频率：安全信号的价值在「每次 PR 都看」，不在「偶尔看一次」。
+#
+# 告警分类（首跑后写进 docs/ci.md §11 与报告 reports/COL-270.md）：真漏洞修或开票、
+# 误报写 query-filter 理由、历史存量记票。「有告警」不等于通过，也不等于失败 —— 它是一份待办清单。
+
+on:
+  pull_request:
+    branches: [main]
+    # 纯文档改动不跑：CodeQL 扫的是代码，扫不出 markdown 里的问题，跑一次只烧 runner 分钟。
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "DOC/**"
+  push:
+    branches: [main]
+  schedule:
+    # 每周一 03:37 UTC（北京时间 11:37）。挑这个点是因为周中有人在线，红了当天就能处理；
+    # 分针用 37 是避开整点那波全局排队。
+    - cron: "37 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 顶层只读：写安全事件的权限只给下面真正需要的 job。
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # 三件，一件不多：传 SARIF 要 security-events: write；取代码与读 workflow run 各一个 read。
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: none
+          - language: go
+            build-mode: autobuild
+          - language: python
+            build-mode: none
+    steps:
+      - uses: actions/checkout@v4
+      # autobuild 会调用 go：runner 镜像自带的 Go 版本随镜像漂移（「-latest 是不受控输入」那条教训），
+      # 所以显式钉成与 ci.yml 同一个 1.26.3。
+      - if: matrix.build-mode == 'autobuild'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.3"
+          cache: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+      - if: matrix.build-mode == 'autobuild'
+        uses: github/codeql-action/autobuild@v4
+      # output 显式落到工作区 + 下面把 SARIF 当 artifact 传出来：
+      # 分类告警的人（以及没有 security-events 读权限的人）不必去网页上一页页翻。
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+          output: ${{ github.workspace }}/results-${{ matrix.language }}.sarif
+          # 部分查询失败也把已有结果传上去：全有或全无会让一次查询崩溃把整轮结果吞掉。
+          upload: always
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: results-${{ matrix.language }}.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Kotlin 单独一个 job，**只在 schedule 与手动触发时跑**（不进 PR 预算）。
+  # 为什么不能塞进上面的矩阵：`none` 不支持 Kotlin（codeql-action README 原文），
+  # 带 Kotlin 的 java-kotlin 分析必须真的编译（build-options-for-compiled-languages：
+  # "Kotlin analysis requires a build"）。而 gradle 在冷缓存上跑一个 Android 工程
+  # 动不动 15 分钟以上 —— 放 PR 上就违背「≤15 分钟」那条硬约束。
+  # 反过来，「java-kotlin + none」在本仓是一条假验收：全仓只有 2 个 .java（tools/hil 的探针脚手架），
+  # 388 个 .kt 一个都进不了数据库，check 却会显示成功。所以这里要么真跑 autobuild，要么不跑。
+  # 2026-12-11 用 workflow_dispatch 实测这条：
+  #   详见 docs/ci.md §11 —— 跑不动就删掉本 job，并在文档里如实写「Kotlin 未被 CodeQL 覆盖」。
+  analyze-kotlin:
+    name: analyze (java-kotlin, weekly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17.0.12"
+      # autobuild 会调 gradlew，gradlew 要能找到 SDK：runner 镜像自带 cmdline-tools，
+      # 这里只补 pin 的平台与 build-tools（与 ci.yml 的 android job 同一组版本）。
+      - name: Android SDK 组件
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager || true)"; fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::runner 镜像里找不到 sdkmanager（$sdk）"
+            exit 1
+          fi
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: codeql-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/gradle.properties') }}
+          restore-keys: |
+            codeql-gradle-${{ runner.os }}-
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: autobuild
+          config-file: ./.github/codeql/codeql-config.yml
+      - uses: github/codeql-action/autobuild@v4
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:java-kotlin"
+          output: ${{ github.workspace }}/results-java-kotlin.sarif
+          upload: always
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-sarif-java-kotlin
+          path: results-java-kotlin.sarif
+          if-no-files-found: ignore
+          retention-days: 14
