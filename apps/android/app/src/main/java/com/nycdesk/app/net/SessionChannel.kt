@@ -266,6 +266,9 @@ object SessionChannel {
             decision, pairingCode, target, null, plan.dialTimeoutMs, udpOffer, relayTargets,
         )
         var punchFailure: String? = null
+        // 最后一次用光本端预算的是哪一跳（COL-259）：它是结构化事实，最终失败时要跟着走，
+        // 不能只剩下 `punchFailure` 里那一句字符串。
+        var lastExpired: LegDeadline.Expired? = null
         if (udpOffer != null) {
             onProgress?.invoke(ConnectProgress.punchTrying(directLabel))
             // 打洞这条腿有**总预算**（COL-243）：没有它，任何一段卡住都让界面永远停在
@@ -294,14 +297,13 @@ object SessionChannel {
                 val failure = opened.exceptionOrNull()!!
                 // 身份类失败换路也一样失败（NYCD-34 的老病），只有连接类才允许改拨中继。
                 if (!SessionPath.isConnectivityFailure(failure)) throw failure
-                punchFailure = "打洞通道上的会话没成（${failure.javaClass.simpleName}）"
+                lastExpired = failure as? LegDeadline.Expired
+                punchFailure = punchFailureText(failure)
                 Log.w(TAG, "punch handoff failed: ${failure.javaClass.simpleName}: ${failure.message}")
             } else {
-                punchFailure = if (punched.exceptionOrNull() is LegDeadline.Expired) {
-                    "打洞 ${PUNCH_BUDGET_MS / 1000} 秒没有结果（stage=punch reason=punch_deadline）"
-                } else {
-                    directClient.udpFallbackLine ?: punched.exceptionOrNull().toString()
-                }
+                val cause = punched.exceptionOrNull()
+                lastExpired = cause as? LegDeadline.Expired
+                punchFailure = punchFailureText(cause, directClient.udpFallbackLine)
             }
             onProgress?.invoke(ConnectProgress.punchFailed(punchFailure))
             // 旧实例身上可能还挂着一条卡在打洞里的 socket：直连那条腿换一个新实例，
@@ -315,8 +317,13 @@ object SessionChannel {
             // 打洞没成、又没有中继后备：接下来拨的是普通 TCP 直连，界面必须换一句说清
             // （COL-259：到这一步界面还停在「打洞通道上的会话没成」，用户不知道路已经换了）。
             punchFailure?.let { onProgress?.invoke(ConnectProgress.punchToDirect(directLabel, it)) }
-            val raw = directClient.openLeg(PathRace.Leg.Direct)
-            return finish(decision, pairingCode, target, directClient, raw)
+            return try {
+                val raw = directClient.openLeg(PathRace.Leg.Direct)
+                finish(decision, pairingCode, target, directClient, raw)
+            } catch (e: Exception) {
+                // 交接刚用光本端预算、这条直连也没成：说出「这次是本端超时」，而不是一句普通连不上。
+                throw deadlineOrFinal(e, lastExpired)
+            }
         }
         val relayLabel = "${grant.addr}:${grant.port}"
         val relayClient = newClient(
@@ -344,7 +351,11 @@ object SessionChannel {
             )
         } catch (e: PathRace.Failed) {
             // 两条都不通：把**每条腿的原因**都带上，界面才分得清"直连不通"与"中继也不通"。
-            throw IOException(ConnectProgress.allLegsFailed(directLabel, relayLabel, e.steps.map { it.line() }), e.cause)
+            val allFailed = IOException(
+                ConnectProgress.allLegsFailed(directLabel, relayLabel, e.steps.map { it.line() }),
+                e.cause,
+            )
+            throw deadlineOrFinal(allFailed, lastExpired)
         }
         Log.i(TAG, won.summary())
         val directFailure = won.step(PathRace.Leg.Direct)?.takeIf { it.event == "failed" }
@@ -367,7 +378,7 @@ object SessionChannel {
             // 又让位，票据是一次性的，**不重拨**（重拨只会拿到 bad_token，把真原因盖掉）。
             val relayAlreadyDialed = won.step(PathRace.Leg.Relay)?.event in setOf("started", "abandoned")
             if (won.leg != PathRace.Leg.Direct || relayAlreadyDialed || !SessionPath.isConnectivityFailure(e)) {
-                throw e
+                throw deadlineOrFinal(e, lastExpired)
             }
             Log.w(TAG, SessionPath.fallbackLine(directLabel, relayLabel, e))
             onProgress?.invoke(ConnectProgress.directFailed(directLabel, relayLabel, e.toString()))
@@ -382,6 +393,29 @@ object SessionChannel {
                 raced = won.summary(),
             )
         }
+    }
+
+    /** 打洞/交接失败在过程文案里怎么叫（`Expired` 要说清是哪条腿、多少毫秒的预算）。 */
+    private fun punchFailureText(failure: Throwable?, udpFallbackLine: String? = null): String {
+        if (failure !is LegDeadline.Expired) return udpFallbackLine ?: failure?.toString().orEmpty()
+        val leg = if (failure.stage == LegDeadline.STAGE_PUNCH_HANDOFF) "打洞交接" else "打洞"
+        return "$leg ${failure.budgetMs}ms 没有结果（stage=${failure.stage} reason=punch_deadline）"
+    }
+
+    /**
+     * 交接那一跳用光本端预算之后，最终仍然失败：把「这次是超时」的结构化信息带出去（COL-259）。
+     *
+     * 为什么需要它：交接的 `Expired` 被转成 `punchFailure` 字符串后就不再是类型，改拨的腿再失败时
+     * 界面只拿到一个普通 socket 异常 —— 专用文案（`ConnectProgress.channelDeadlineHint`）永远不触发，
+     * 用户看到的还是兜底句。包一层之后 `findCause<LegDeadline.Expired>()` 仍找得到（stage + 实际预算），
+     * message 保留**最终那条腿**的原文，原失败留在 suppressed 里。
+     *
+     * 身份类失败**不包**：换条路它还会一样失败，把它改写成「超时」正是 NYCD-34 的老病。
+     */
+    internal fun deadlineOrFinal(e: Exception, expired: LegDeadline.Expired?): Exception {
+        if (expired == null) return e
+        if (SessionPath.isIdentityFailure(e)) return e
+        return ChannelDeadlineFailure(expired, e)
     }
 
     /** `java.net.ConnectException: Connection refused` → `ConnectException`（面板只放类型）。 */
@@ -614,4 +648,21 @@ internal fun isPinMismatch(e: Throwable): Boolean {
         current = current.cause
     }
     return false
+}
+
+/**
+ * 「交接用光了本端预算」之后的最终失败（COL-259）。
+ *
+ * 它不是新的失败原因：最终那条腿确实没成（[message] 就是它的原文），但**这次失败的性质**是
+ * 本端 5 秒活性预算到点 —— 界面按这个事实说「保持前台再试」，而不是把它当普通的连不上，
+ * 更不是把它当 pin 问题。
+ */
+class ChannelDeadlineFailure(
+    val expired: LegDeadline.Expired,
+    finalFailure: Throwable,
+) : IOException((finalFailure.message ?: expired.message).orEmpty(), expired) {
+    init {
+        // 原失败不在 cause 链上（cause 要让 Expired 占位，界面靠它拿 stage 与预算），但排查时不能丢。
+        if (finalFailure !== expired) addSuppressed(finalFailure)
+    }
 }
