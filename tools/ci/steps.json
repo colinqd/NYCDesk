@@ -86,7 +86,16 @@
         "--version"
       ],
       "regex": "(\\d+\\.\\d+\\.\\d+)",
-      "expect": "15.2.0"
+      "expect": "16.2.0"
+    },
+    "mingw-libstdcxx": {
+      "argv": [
+        "python",
+        "tools/ci/mingw_toolchain_version.py",
+        "libstdc++"
+      ],
+      "regex": "MINGW-libstdc\\+\\+ (\\S+)",
+      "expect": "16.2.0-7"
     }
   },
   "jobs": [

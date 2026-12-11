@@ -378,11 +378,11 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
       - name: 把 UCRT64 工具链放到 PATH 前面（后续步骤用 Git Bash，不用 msys2 shell）
         run: echo "$(cygpath -w "${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin")" >> "$GITHUB_PATH"
-      - name: 钉死 gcc（按版本号取包 + sha256 校验；升级流程见脚本头部注释）
+      - name: 钉死 GCC 家族（gcc/gcc-libs/libgcc/libstdc++/cc-libs/binutils 整族同版，sha256 校验，装完自检）
         shell: msys2 {0}
         run: bash tools/ci/pin_mingw_gcc.sh
-      - name: 工具链 pin（mingw-gcc 必须是 15.2.0，不符就红在这一条）
-        run: python tools/ci/ci_step.py --check-versions python,mingw-gcc
+      - name: 工具链 pin（mingw-gcc 与 libstdc++ 必须是钉住的那一版，不符就红在这一条）
+        run: python tools/ci/ci_step.py --check-versions python,mingw-gcc,mingw-libstdcxx
       - name: 配置
         run: python tools/ci/ci_step.py --step mingw.configure
       - name: 构建
