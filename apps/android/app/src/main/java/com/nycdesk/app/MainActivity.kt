@@ -164,6 +164,8 @@ import com.nycdesk.app.view.CameraPreviewLayout
 import com.nycdesk.app.view.CameraPreviewRect
 import com.nycdesk.app.view.CameraProblemText
 import com.nycdesk.app.view.CameraSurfaceGate
+import com.nycdesk.app.view.CameraSurfaceTarget
+import com.nycdesk.app.view.chooseCameraSurfaceTarget
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.DeviceInfoModel
@@ -465,6 +467,15 @@ class MainActivity : Activity() {
     // Surface 都独立于桌面那一块：换桌面分辨率/重建桌面解码器不许影响它，反之亦然。
     private lateinit var cameraPanel: FrameLayout
     private lateinit var cameraSurface: SurfaceView
+
+    /**
+     * 控制页上的摄像头预览。
+     *
+     * 用户 2026-12-11 报「摄像头按钮不好用，没有打开小窗口，也没有图像」：采集没问题
+     * （宿主日志 `camera_tx frames=272`），问题是小窗只建在画面层，控制页上没有落点。
+     * 这块 Surface 与画面层小窗共用 [cameraDecoderSlot]（按 surface 身份拆装）。
+     */
+    private var controlCameraSurface: SurfaceView? = null
     private lateinit var cameraLabel: TextView
     private val cameraDecoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
     private var cameraFirstFrame = false
@@ -4680,7 +4691,10 @@ class MainActivity : Activity() {
         // 关掉再打开时 Surface **没有**销毁（面板只是 GONE），`surfaceCreated` 不会再回调一次 —
         // 只认那一个入口的话，第二轮永远建不出解码器（实测 `camera_no_frame … decoder=false`）。
         // 所以这里补一条：Surface 已经有效就直接建。已有解码器时不重建（判据在 CameraSurfaceGate）。
-        if (::cameraSurface.isInitialized) {
+        // 控制页在前台时接流的是控制页那一块（见 [chooseCameraSurfaceTarget]）：这里让路，
+        // 否则每次刷新都会把解码器抢回看不见的小窗，用户那头就是「有按钮没图像」。
+        val controlShowing = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE
+        if (!controlShowing && ::cameraSurface.isInitialized) {
             val surface = cameraSurface.holder.surface
             if (CameraSurfaceGate.shouldLaunch(
                     panelVisible = on,
@@ -4739,7 +4753,9 @@ class MainActivity : Activity() {
     private fun launchCameraDecoder(surface: android.view.Surface) {
         runOnUiThread {
             if (!connected || !::cameraPanel.isInitialized) return@runOnUiThread
-            if (cameraPanel.visibility != View.VISIBLE) return@runOnUiThread
+            // 接流的可能是控制页上的预览那一块：这里只认「摄像头开着」，不再认
+            // 「画面层小窗可见」—— 后者会把控制页上的预览永远挡在门外。
+            if (!mediaSwitches.camera.isOn) return@runOnUiThread
             cameraDecoderSlot.acquire(surface) {
                 VideoDecoder(
                     surface = surface,
@@ -9462,6 +9478,9 @@ class MainActivity : Activity() {
         }
         tile.addView(label, ui.matchWrap())
         tile.addView(hint, ui.matchWrap())
+        if (lane == ControlLane.CAMERA) {
+            tile.addView(buildControlCameraPreview())
+        }
         tile.setOnClickListener { onControlLaneTapped(lane) }
         controlTiles[lane] = tile
         controlTileLabels[lane] = label
@@ -9555,6 +9574,7 @@ class MainActivity : Activity() {
         if (::controlFileBody.isInitialized) {
             controlFileBody.visibility = if (sessionControl.filesOpen) View.VISIBLE else View.GONE
         }
+        applyControlCameraPreview()
     }
 
     /**
@@ -9603,6 +9623,70 @@ class MainActivity : Activity() {
         (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
     }
 
+    /**
+     * 控制页上的摄像头预览：一块 Surface，摄像头开着且控制页在前台时接流。
+     *
+     * 为什么必须在控制页有一块：用户的原话是「不进入远程桌面也能单独开摄像头」。
+     * 小窗原先只建在画面层，所以点了按钮确实把被控端摄像头打开了（宿主日志 `camera_tx`
+     * 一直在涨），但主控端屏幕上什么都不出现 —— 用户看到的只有「按钮没反应」。
+     */
+    private fun buildControlCameraPreview(): View {
+        val preview = SurfaceView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(200),
+            ).apply { topMargin = dp(8) }
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#010409"))
+            contentDescription = "摄像头预览"
+        }
+        preview.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                val target = chooseCameraSurfaceTarget(
+                    cameraOn = mediaSwitches.camera.isOn,
+                    controlPageVisible = ::controlPane.isInitialized &&
+                        controlPane.visibility == View.VISIBLE,
+                    picturePageVisible = false,
+                )
+                if (target == CameraSurfaceTarget.CONTROL_PREVIEW) {
+                    launchCameraDecoder(holder.surface)
+                }
+            }
+
+            override fun surfaceChanged(
+                holder: SurfaceHolder,
+                format: Int,
+                width: Int,
+                height: Int,
+            ) = Unit
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                cameraDecoderSlot.releaseIf(holder.surface)
+            }
+        })
+        controlCameraSurface = preview
+        return preview
+    }
+
+    /** 控制页预览的显隐与接流：与画面层小窗共用同一条判据 [chooseCameraSurfaceTarget]。 */
+    private fun applyControlCameraPreview() {
+        val preview = controlCameraSurface ?: return
+        val target = chooseCameraSurfaceTarget(
+            cameraOn = mediaSwitches.camera.isOn,
+            controlPageVisible = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE,
+            picturePageVisible = ::sessionPane.isInitialized && sessionPane.visibility == View.VISIBLE,
+        )
+        val show = target == CameraSurfaceTarget.CONTROL_PREVIEW
+        preview.visibility = if (show) View.VISIBLE else View.GONE
+        val surface = preview.holder.surface
+        if (!show) {
+            cameraDecoderSlot.releaseIf(surface)
+            return
+        }
+        if (connected && surface != null && surface.isValid) {
+            launchCameraDecoder(surface)
+        }
+    }
+
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
         sessionControl.onSessionReady(controlLink)
@@ -9628,6 +9712,8 @@ class MainActivity : Activity() {
         if (!::controlPane.isInitialized) return
         controlPane.visibility = View.GONE
         enterSessionUi()
+        // 控制页的预览这一拍起不在屏幕上了：把接流目标交还给画面层小窗。
+        applyCameraPanel()
         if (!pictureDecoderStarted) {
             pictureDecoderStarted = true
             startVideoDecoder()
