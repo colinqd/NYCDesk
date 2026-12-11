@@ -149,6 +149,43 @@ void main() {
     expect(controller.failureReasons, isEmpty);
   });
 
+  // review #2（COL-248）：后台重试必须和用户点按钮走**同一个**守卫。
+  //
+  // 现场形态：本端 15 秒没等到结论就判"这一轮失败"，而原生那条会话线程还在建链；
+  // 后台重试 1 秒后又拨一次 —— 两条腿各自计时、重复开洞，先成功的那次还会被后到的
+  // 失败覆盖。判据：上一轮的原生调用没返回之前，不许发起第二次尝试。
+  testWidgets('上一轮调用还没返回时，后台重试不得再拨一次', (WidgetTester tester) async {
+    final Completer<PairingResult> slowCall = Completer<PairingResult>();
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async => const PairingFailure('NETWORK_UNREACHABLE', detail: '腿 A 失败'),
+      () => slowCall.future,
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(() {
+      controller.dispose();
+      if (!slowCall.isCompleted) {
+        slowCall.complete(PairingSuccess(_summary()));
+      }
+    });
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.failed);
+    expect(controller.phase, PairingPhase.failed);
+
+    // 退避窗口（10ms）早就过了：后台重试这时会试图拨第二次。
+    // 但第一次调用的 future 还没返回，所以必须等它，而不是并存第二条腿。
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(gateway.signalingRequests.length, 2,
+        reason: '这条用例里第二次尝试发起后即挂起；不允许出现第三次（重试叠加）');
+
+    // 那条挂起的调用最终成功：连上即终态，且不许再拨第三次。
+    slowCall.complete(PairingSuccess(_summary()));
+    await tester.pump();
+    await tester.pump();
+    expect(controller.phase, PairingPhase.connected);
+    expect(gateway.signalingRequests.length, 2, reason: '连上之后不许再发起新尝试');
+  });
+
   testWidgets('超时先报失败、首帧后到：界面必须改回「已连接」并清掉失败文案', (WidgetTester tester) async {
     // 尝试一直不返回（原生会话线程还在建链），本端 50ms 后按超时处理。
     // 用可控的 Completer 而不是"永不完成"的 future：测试结束时把它们收掉。

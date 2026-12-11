@@ -97,6 +97,14 @@ class PairingController extends ChangeNotifier {
   /// 连上即终态：一旦置位，任何晚到的腿失败/成功事件都不许再改界面（幂等丢弃）。
   bool _settled = false;
 
+  /// 当前这一轮**网关调用**（`pair` / `pairViaSignaling`）本身，以及它的完成口。
+  ///
+  /// 为什么必须记住它：本端超时只是"我不等了"，不等于原生那条会话线程结束了。没有这个
+  /// 占位，后台重试会在上一条腿还活着时再拨一次 —— 两条腿各自计时、重复开洞，先成功的
+  /// 那次还会被后到的失败覆盖（review #2）。同一个守卫用户点按钮与后台重试共用。
+  Future<PairingResult>? _inflight;
+  Completer<void>? _inflightDone;
+
   /// 退避等待的定时器与唤醒口。存下来是为了 [cancel] / [dispose] 能真的把它停掉：
   /// 一个还活着的重试定时器会在页面销毁后继续拨号（也让 widget 测试报"pending timer"）。
   Timer? _retryTimer;
@@ -473,6 +481,15 @@ class PairingController extends ChangeNotifier {
       }
       _retryAttempt = attempt;
       notifyListeners();
+      // 上一轮的原生调用可能还活着：**等它收尾再决定下一轮**，而不是并存第二条腿。
+      // 用户点按钮那条路同样被 _attemptOnce 的同一把守卫挡着（两处共用 _inflight）。
+      final Completer<void>? pending = _inflightDone;
+      if (pending != null) {
+        await pending.future;
+        if (generation != _generation || _settled) {
+          return;
+        }
+      }
       final Duration wait = _backoffFor(attempt);
       // 重试前把上一次的会话线程收干净（原生那边可能还挂着半条会话）。
       await _sleep(wait);
@@ -513,8 +530,14 @@ class PairingController extends ChangeNotifier {
 
   Future<_AttemptOutcome> _attemptOnce(int generation, PairingGateway selected,
       PairingRequest request, SignalingPairingRequest? signaling) async {
-    Future<PairingResult> call =
+    if (_inflight != null) {
+      // 已经有一轮在跑（用户重复点击 / 后台重试撞上仍然活着的上一次调用）：
+      // 入口作废，不产生第二条腿。
+      return const _AttemptOutcome.discarded();
+    }
+    final Future<PairingResult> call =
         signaling == null ? selected.pair(request) : selected.pairViaSignaling(signaling);
+    _beginInflight(call);
     try {
       final PairingResult result = await call.timeout(timeout);
       if (generation != _generation || _settled) {
@@ -550,6 +573,28 @@ class PairingController extends ChangeNotifier {
         }
       }, onError: (Object _) {}));
       return const _AttemptOutcome.timedOut();
+    }
+  }
+
+  /// 占住「这一轮调用」；它真的返回（成功/失败/异常）时才让位。
+  void _beginInflight(Future<PairingResult> call) {
+    _inflight = call;
+    _inflightDone = Completer<void>();
+    void release(PairingResult _) {}
+    unawaited(call.then((PairingResult _) => _endInflight(call),
+        onError: (Object _, StackTrace __) => _endInflight(call)));
+    release(const PairingCancelled());
+  }
+
+  void _endInflight(Future<PairingResult> call) {
+    if (!identical(_inflight, call)) {
+      return;
+    }
+    _inflight = null;
+    final Completer<void>? done = _inflightDone;
+    _inflightDone = null;
+    if (done != null && !done.isCompleted) {
+      done.complete();
     }
   }
 
