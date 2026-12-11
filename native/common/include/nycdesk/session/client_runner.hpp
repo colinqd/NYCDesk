@@ -510,6 +510,10 @@ struct ClientConfig {
   media::AudioPlaybackBackend* audio_playback{nullptr};
   std::shared_ptr<AudioControl> audio_control;
   std::shared_ptr<HostAudioControl> host_audio_control;
+  // 异步通知（运行在会话线程，回调内不得阻塞）：壳据此把状态推到 UI。
+  // 与 camera 那两条同一条纪律：状态由 common 决定，壳只搬运。
+  std::function<void(const protocol::AudioState&)> on_audio_state;
+  std::function<void(const protocol::HostAudioState&)> on_host_audio_state;
 
   // 被控端注入统计（session.input_stats，Q1）。默认空，CLI 行为完全不变。
   //

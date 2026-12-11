@@ -217,8 +217,11 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenDecoder(const AudioPlaybackConfig& con
                                                   std::string* detail) {
   ComPtr<IMFTransform> transform;
   // 显式的 AAC → PCM 类型对：没有这一对时 MFTEnumEx 会把 PCM 以外的解码器也列出来。
-  const Status activated = mf_detail::ActivateSyncTransform(
-      MFT_CATEGORY_AUDIO_DECODER, MFAudioFormat_AAC, MFAudioFormat_PCM, &transform,
+  // 显式的 AAC → PCM 类型对 + 音频主类型：MFTEnumEx 按类型过滤，缺主类型会把视频解码器
+  // 也列出来，之后的 SetInputType 会以"不支持"失败，而那个错看起来像"没有 AAC 解码器"。
+  const Status activated = mf_detail::ActivateSyncTransformWithFlags(
+      MFT_CATEGORY_AUDIO_DECODER, MFAudioFormat_AAC, MFAudioFormat_PCM,
+      MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &transform, nullptr, nullptr,
       MFMediaType_Audio);
   if (!IsOk(activated) || transform == nullptr) {
     if (detail != nullptr) {

@@ -398,6 +398,73 @@ abstract class CameraChannel {
   void releaseCameraTexture();
 }
 
+/// 声音通道（v1.22）：被控端麦克风下行 → 本机播放。
+///
+/// 与摄像头同一条纪律：`supported == false`（老 DLL）或 `available == false`（会话不在跑）
+/// 时界面**不显示**入口，而不是给一个按下去永远静默的按钮。
+abstract class AudioChannel {
+  bool get audioSupported;
+
+  /// 现在能不能开声音（常驻会话 + 本构建有播放后端）。
+  bool get audioAvailable;
+
+  int audioStart({String audioId = '', int kbps = 0});
+  int audioStop();
+
+  /// 状态快照；null = 老 DLL 没有这条导出。
+  AudioStatusSnapshot? get audioStatus;
+
+  /// 对端/本端给的原因（denied、本机没有播放设备都在这里）。
+  String get audioMessage;
+
+  Stream<AudioStateEvent> get audioStateEvents;
+}
+
+/// 被控端外放静音通道（v1.22）：**远端静音**，不是关掉本端播放。
+///
+/// 它的可用性与播放后端无关：本端没有扬声器照样可以请对面安静下来。
+abstract class HostAudioChannel {
+  bool get hostAudioSupported;
+  bool get hostAudioAvailable;
+
+  /// 只入队。界面**不得**在这里改按钮状态：真实状态经 hostAudioStateEvents 回来。
+  int hostAudioSetMute({required bool muted});
+
+  HostAudioStatusSnapshot? get hostAudioStatus;
+  String get hostAudioMessage;
+  Stream<HostAudioStateEvent> get hostAudioStateEvents;
+}
+
+/// 一次声音状态变化（快照后的值，不是指针）。
+class AudioStateEvent {
+  const AudioStateEvent({required this.state, required this.errorCode, required this.message});
+
+  final int state;
+  final int errorCode;
+  final String message;
+}
+
+/// 一次被控端外放静音状态变化。`haveState == false` 表示被控端还没报过真实状态。
+class HostAudioStateEvent {
+  const HostAudioStateEvent({
+    required this.haveState,
+    required this.ok,
+    required this.muted,
+    required this.errorCode,
+    required this.message,
+    required this.pending,
+  });
+
+  final bool haveState;
+  final bool ok;
+  final bool muted;
+  final int errorCode;
+  final String message;
+
+  /// 界面是否点了还没等到回包。用它做"请求中"的视觉（而不是改 muted）。
+  final bool pending;
+}
+
 /// 一次摄像头状态变化（快照后的值，不是指针）。
 class CameraStateEvent {
   const CameraStateEvent({
@@ -416,7 +483,8 @@ class CameraStateEvent {
 }
 
 /// `nycdesk_ffi.dll` 上的实现。
-class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel {
+class FfiDesktopNative
+    implements DesktopNative, TransferChannel, CameraChannel, AudioChannel, HostAudioChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
     if (_instance == nullptr) {
@@ -492,6 +560,54 @@ class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel 
   @override
   void releaseCameraTexture() => _ffi.cameraTextureRelease(_instance);
 
+  // ---- v1.22 声音与静音 ----
+
+  @override
+  bool get audioSupported => _ffi.supportsAudio;
+
+  @override
+  bool get audioAvailable => audioSupported && _ffi.audioAvailable(_instance) != 0;
+
+  @override
+  int audioStart({String audioId = '', int kbps = 0}) =>
+      _ffi.audioStart(_instance, audioId: audioId, kbps: kbps);
+
+  @override
+  int audioStop() => _ffi.audioStop(_instance);
+
+  @override
+  AudioStatusSnapshot? get audioStatus => _ffi.audioStatus(_instance);
+
+  @override
+  String get audioMessage => _ffi.audioMessage(_instance);
+
+  @override
+  Stream<AudioStateEvent> get audioStateEvents => _audioStates.stream;
+
+  @override
+  bool get hostAudioSupported => _ffi.supportsHostAudio;
+
+  @override
+  bool get hostAudioAvailable => hostAudioSupported && _ffi.hostAudioAvailable(_instance) != 0;
+
+  @override
+  int hostAudioSetMute({required bool muted}) =>
+      _ffi.hostAudioSetMute(_instance, muted: muted);
+
+  @override
+  HostAudioStatusSnapshot? get hostAudioStatus => _ffi.hostAudioStatus(_instance);
+
+  @override
+  String get hostAudioMessage => _ffi.hostAudioMessage(_instance);
+
+  @override
+  Stream<HostAudioStateEvent> get hostAudioStateEvents => _hostAudioStates.stream;
+
+  final StreamController<AudioStateEvent> _audioStates =
+      StreamController<AudioStateEvent>.broadcast();
+  final StreamController<HostAudioStateEvent> _hostAudioStates =
+      StreamController<HostAudioStateEvent>.broadcast();
+
   final StreamController<CameraStateEvent> _cameraStates =
       StreamController<CameraStateEvent>.broadcast();
   final StreamController<DesktopFrame> _cameraFrames =
@@ -525,6 +641,30 @@ class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel 
         peer: _ffi.transferPeer(_instance),
         path: _ffi.transferPath(_instance),
         detail: _ffi.transferDetail(_instance),
+      ));
+    } else if (kind == nycdeskEventAudioState) {
+      // 真实值一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
+      final AudioStatusSnapshot? status = _ffi.audioStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _audioStates.add(AudioStateEvent(
+        state: status.state,
+        errorCode: status.errorCode,
+        message: _ffi.audioMessage(_instance),
+      ));
+    } else if (kind == nycdeskEventHostAudioState) {
+      final HostAudioStatusSnapshot? status = _ffi.hostAudioStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _hostAudioStates.add(HostAudioStateEvent(
+        haveState: status.haveState,
+        ok: status.ok,
+        muted: status.muted,
+        errorCode: status.errorCode,
+        message: _ffi.hostAudioMessage(_instance),
+        pending: false,
       ));
     } else if (kind == nycdeskEventCameraState) {
       // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。

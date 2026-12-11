@@ -29,8 +29,8 @@ namespace nycdesk {
 namespace session {
 namespace {
 
-using mf_detail::ComPtr;
-using mf_detail::EnsureCom;
+using media::mf_detail::ComPtr;
+using media::mf_detail::EnsureCom;
 
 // 这套 COM 对象每次动作都重建：默认设备会变（见文件头），缓存等于把「问题」缓存下来。
 // Release 由 ComPtr 负责，不写手工 Release。
@@ -89,7 +89,7 @@ class CoreAudioMuteBackend final : public HostMuteBackend {
     }
     const Status com = EnsureCom();
     if (!IsOk(com)) {
-      *os_error = static_cast<std::uint32_t>(mf_detail::g_com_hr);
+      *os_error = static_cast<std::uint32_t>(media::mf_detail::g_com_hr);
       return HostMuteOutcome::Failed;
     }
     ComPtr<IAudioEndpointVolume> volume;

@@ -556,12 +556,24 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         config.audio_control->SetStatus(state.state, state.error_code, state.message);
       }
     }
+    if (config.on_audio_state) {
+      try {
+        config.on_audio_state(state);
+      } catch (...) {
+      }
+    }
   });
   // 被控端外放静音的真值（host_audio_state）。按钮只跟它走，不跟"我点过什么"走。
   session.SetHostAudioStateHandler([&config](const protocol::HostAudioState& state) {
     PrintHostMuteLine(state, 0);
     if (config.host_audio_control != nullptr) {
       config.host_audio_control->OnState(state);
+    }
+    if (config.on_host_audio_state) {
+      try {
+        config.on_host_audio_state(state);
+      } catch (...) {
+      }
     }
   });
   // 被控端的自适应目标（schema_rev 18）：没有这条就只剩"画面变糊了"这一个观感。

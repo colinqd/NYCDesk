@@ -9,7 +9,7 @@ namespace nycdesk {
 namespace media {
 namespace {
 // 一帧至少 1 ms，避免 duration_ms=0 的坏帧把水位算成 0（那会让缓冲一直"够不着目标"）。
-std::uint32_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uint32_t rate) {
+std::uint16_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uint32_t rate) {
   if (duration_ms > 0) {
     return duration_ms;
   }
@@ -17,7 +17,10 @@ std::uint32_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uin
     return 1;
   }
   const std::uint32_t ms = static_cast<std::uint32_t>(count * 1000u / rate);
-  return ms > 0 ? ms : 1u;
+  if (ms == 0) {
+    return 1;
+  }
+  return static_cast<std::uint16_t>(ms > 65535u ? 65535u : ms);
 }
 }  // namespace
 
