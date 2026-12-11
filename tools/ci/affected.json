@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。 lint-* 两条车道不是 steps.json 的 job（它们在 .github/workflows/lint.yml 里），所以带 argv：CI 的 lint 与本地必须同一条命令，否则「本地绿、推上去 lint 红」对本地不可见——2026-12-10 PR #1 就是这么红的。 输入必须包含**步骤真正读取的一切**：tests/fixtures/** 是三端共用的向量（Go/Kotlin/Dart/native 各读同一份），漏了它就会「改了夹具仍然 REUSED」。声明不出来的（例如 MSVC 版本）写 uncacheable，该车道永远不进缓存。",
+  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。 lint-* 两条车道不是 steps.json 的 job（它们在 .github/workflows/lint.yml 里），所以带 argv：CI 的 lint 与本地必须同一条命令，否则「本地绿、推上去 lint 红」对本地不可见——2026-12-10 PR #1 就是这么红的。 输入必须包含**步骤真正读取的一切**：tests/fixtures/** 是三端共用的向量（Go/Kotlin/Dart/native 各读同一份），漏了它就会「改了夹具仍然 REUSED」。声明不出来的（例如 MSVC 版本）写 uncacheable，该车道永远不进缓存。 车道还可以声明 consumes：它消费的**产物**（别的车道产出的文件）的 sha256 也进摘要，否则「源码没变、产物变了」会被复用。",
   "cache": {
     "env": "NYCDESK_VERIFY_CACHE",
     "default": "D:/CapyData/cache/nycdesk-verify"
@@ -92,7 +92,12 @@
         "apps/desktop_ui/build/windows/x64/runner/Debug/nycdesk_desktop_ui.exe",
         "build/win_media/nycdesk_host.exe"
       ],
-      "why_artifacts": "宿主 exe 由 native-msvc 提供（apps/desktop_ui/windows/copy_runtime_deps.cmake）"
+      "why_artifacts": "宿主 exe 由 native-msvc 提供（apps/desktop_ui/windows/copy_runtime_deps.cmake）",
+      "consumes": [
+        "build/win_media/nycdesk_host.exe",
+        "build/win_media/nycdesk_ffi.dll"
+      ],
+      "note": "消费者：宿主 exe 与 FFI DLL 由 native-msvc 产出（copy_runtime_deps.cmake 拷进构建目录）。它们的 sha256 进摘要——MSVC/SDK 升级后 exe 变了却没有源码改动时，这里必须失效；产物不存在则本车道不进缓存（干净树首次跑之前不该有复用）。"
     },
     "native-mingw": {
       "inputs": [
