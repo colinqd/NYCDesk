@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
 import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
 import 'support/render_fonts.dart';
@@ -23,7 +24,7 @@ class _Camera implements CameraGateway {
   bool get available => true;
 
   @override
-  Future<void> start() async {}
+  Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {}
 
   @override
   Future<void> stop() async {}

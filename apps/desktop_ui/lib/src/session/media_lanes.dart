@@ -23,10 +23,10 @@ enum MediaLanePhase { off, starting, on, failed }
 /// 用户能据此决定下一步的文案（协议错误码取 errors.toml 生成的中文）。
 class MediaLaneStatus {
   const MediaLaneStatus(this.phase, {this.reason})
-      : assert(
-          phase == MediaLanePhase.failed || reason == null,
-          'reason 只对 failed 有意义：其它状态下用户看不到它，留着只会让两份状态不一致',
-        );
+    : assert(
+        phase == MediaLanePhase.failed || reason == null,
+        'reason 只对 failed 有意义：其它状态下用户看不到它，留着只会让两份状态不一致',
+      );
 
   static const MediaLaneStatus off = MediaLaneStatus(MediaLanePhase.off);
 
@@ -46,7 +46,8 @@ class MediaLaneStatus {
   int get hashCode => Object.hash(phase, reason);
 
   @override
-  String toString() => reason == null ? 'MediaLaneStatus($phase)' : 'MediaLaneStatus($phase, $reason)';
+  String toString() =>
+      reason == null ? 'MediaLaneStatus($phase)' : 'MediaLaneStatus($phase, $reason)';
 }
 
 /// 四路状态的持有者。迁移规则集中在这里，调用方只能通过下面的方法改状态：
@@ -135,6 +136,28 @@ class MediaLanes {
     _lanes[lane] = status;
     onChanged?.call();
   }
+}
+
+/// 摄像头起流参数。
+///
+/// 默认值固定成被控端 Media Foundation 的保守档（640×480 / 15 fps / 800 kbps），
+/// 由会话页在按下「摄像头」时从会话上下文取值——不在网关构造函数里写死，那样
+/// 同一进程里的每一路会话都只能有一套参数。
+class CameraStreamParams {
+  const CameraStreamParams({
+    this.cameraId = '',
+    this.width = 640,
+    this.height = 480,
+    this.fps = 15,
+    this.kbps = 800,
+  });
+
+  /// 空 = 让被控端选第一台设备：主控端不知道对面有几台摄像头，猜一台更坏。
+  final String cameraId;
+  final int width;
+  final int height;
+  final int fps;
+  final int kbps;
 }
 
 /// 协议错误码 → 用户看的一句话（取 errors.toml 生成的 `description`，不自造）。
