@@ -19,23 +19,6 @@ import 'support/log_buffer_fixture.dart';
 import 'support/pairing_fakes.dart';
 import 'support/window.dart';
 
-/// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」。
-class LiveFakePairingGateway extends PairingGateway {
-  LiveFakePairingGateway(this.session);
-
-  final SessionSummary session;
-  final ValueNotifier<SessionLiveState> live = ValueNotifier<SessionLiveState>(const SessionLiveState());
-
-  @override
-  Future<PairingResult> pair(PairingRequest request) async => PairingSuccess(session);
-
-  @override
-  ValueListenable<SessionLiveState> get liveState => live;
-
-  @override
-  Future<void> disconnect() async {}
-}
-
 const SessionSummary kSession = SessionSummary(
   host: '127.0.0.1',
   port: 3389,

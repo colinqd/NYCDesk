@@ -3,6 +3,8 @@
 // 为什么集中放这里：连接页与 TOFU 的用例需要同一套替身，而复制门禁（dupcheck.py）会把
 // 每个文件里再贴一遍的骨架算成重复。夹具本身不产生新断言。
 
+import 'package:flutter/foundation.dart';
+
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -101,4 +103,25 @@ class FakeEndpointStore extends EndpointStore {
 
   @override
   Future<void> clearUser() async => clearCalls++;
+}
+
+/// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」，也能模拟
+/// 对端先断（`sessionRunning` 变 false）。
+///
+/// 为什么放在夹具里：连接页与 lane 断线清理都要用它，各写一份会让"实时状态怎么变"
+/// 出现两套说法（NYCD-18：夹具与实现错在同一个假设上，单测会永远绿）。
+class LiveFakePairingGateway extends PairingGateway {
+  LiveFakePairingGateway(this.session);
+
+  final SessionSummary session;
+  final ValueNotifier<SessionLiveState> live = ValueNotifier<SessionLiveState>(const SessionLiveState());
+
+  @override
+  Future<PairingResult> pair(PairingRequest request) async => PairingSuccess(session);
+
+  @override
+  ValueListenable<SessionLiveState> get liveState => live;
+
+  @override
+  Future<void> disconnect() async {}
 }
