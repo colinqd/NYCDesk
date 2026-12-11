@@ -361,9 +361,7 @@ internal class ForwardingHost(private val upstreamPort: Int, private val prelude
             if (prelude) {
                 lines.add(readLine(input))
                 client.getOutputStream().apply {
-                    write("OK android-1764925632000
-PAIRED
-".toByteArray())
+                    write("OK android-1764925632000\nPAIRED\n".toByteArray())
                     flush()
                 }
             } else {
@@ -413,8 +411,7 @@ PAIRED
         val text = StringBuilder()
         while (true) {
             val byte = input.read()
-            if (byte < 0 || byte == '
-'.code) break
+            if (byte < 0 || byte == '\n'.code) break
             text.append(byte.toChar())
         }
         return text.toString()
