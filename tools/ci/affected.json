@@ -113,7 +113,9 @@
         "protocol/",
         "tests/native/",
         "tests/support/",
-        "tests/"
+        "tests/",
+        "tools/ci/fetch_pinned.sh",
+        "tools/ci/pin_mingw_gcc.sh"
       ],
       "toolchain": [
         "cmake",
@@ -174,7 +176,8 @@
       "inputs": [
         "apps/android/",
         "tools/lint/",
-        ".editorconfig"
+        ".editorconfig",
+        "tools/ci/fetch_pinned.sh"
       ],
       "argv": [
         "bash",

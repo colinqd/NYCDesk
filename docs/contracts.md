@@ -10,7 +10,7 @@ scope: 五份接口契约的索引与判定规则；schema 以 protocol/schema/*
 本文是**索引与判定规则**，不是 schema 的第二份拷贝。消息号、字段、错误码以
 `protocol/schema/protocol.toml`、`protocol/schema/errors.toml` 为唯一权威；
 生成物由 `python protocol/codegen/gen.py` 产出，改生成物即违约。
-当前版本以仓库根 `VERSION` 为准（当前版本：0.5.11）；协议 `schema_rev=28`、`protocol_version=2`。
+当前版本以仓库根 `VERSION` 为准（当前版本：0.5.12）；协议 `schema_rev=28`、`protocol_version=2`。
 
 ## 1. 契约总表
 

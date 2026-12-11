@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "94d9ed355b18f5e9",
-          "value": 23354,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "ed17d7ce07fa9d12",
+          "value": 23362,
+          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "114bd151f8fb0c58",
-          "value": 234,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "14063697603e22d6",
+          "value": 242,
+          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -20,7 +20,7 @@
         "dup_tokens": {
           "digest": "a987ca4743e828b1",
           "value": 23120,
-          "why": "COL-261：lint 下载统一到 fetch_pinned.sh 后 token 从 23120 降到实测值，刷新 dup 棘轮基线（digest 随代码变）"
+          "why": "COL-261：四个下载点统一到 tools/ci/fetch_pinned.sh 后重签 dup 基线 —— 实测 dup_tokens 23120（比 COL-259 的 23058 高 62，新增的是 bash/Python 工具代码，不在 A5 的 dup 口径内；涨的是同一提交里的其他行）。旧理由写成「token 从 23120 降到实测值」，与这条记录自相矛盾，已按实际值改写文字，数字未动。"
         },
         "files": {
           "digest": "36ab771eba23f49d",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8cf19bedff627af2",
-          "value": "39aae6d6cd3ced9edb366cac93c2b4cc6ea5607d1d0d57d24aefc6044b494cff",
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "d7d5ba4fa2161b68",
+          "value": "147729cd0b7b3f6ed034cf01f9dcd885f51f6374a81f483e8a0f8eea5fec7f30",
+          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4a3bcf9e090ea14d",
-          "value": 1556901,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "80bd4c710968d79d",
+          "value": 1557437,
+          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

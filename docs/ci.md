@@ -413,6 +413,11 @@ python tools/ci/verify.py --status             # 共享缓存里有什么
   PASS、产物还在 → `LANE <车道>=REUSED`，不重跑。`--full` 不复用：收尾那一轮要的就是
   「这些命令现在真的跑过一遍」这个事实。
 - **失败不进缓存**：红的结论永远重跑，免得一次 flake 被当成「这台机器上就是红的」。
+- **受影响输入必须覆盖步骤真正读到的全部文件**，包括它调用的脚本与下载器：命令写在 `steps.json`、
+  输入写在 `affected.json`，两处分开就一定会漏（2026-12-11 review 实测：`lint-kotlin` 从
+  `tools/ci/fetch_pinned.sh` 下载 jar，输入却只列了 `apps/android/`、`tools/lint/`、`.editorconfig`，
+  于是改了下载器后本地 `verify.py` 复用陈旧的 lint 结果、报假绿；`native-mingw` 漏 `pin_mingw_gcc.sh`
+  是同一类，历史遗留）。**新增下载器或被步骤调用的脚本时，同一个提交里改 `affected.json`。**
 - 共享缓存目录默认 `D:/CapyData/cache/nycdesk-verify`（`NYCDESK_VERIFY_CACHE` 覆盖）。同一台机器
   上第二条线程只要工作树内容一致就直接命中——这是「跨线程重复跑」的解药。
 - **口径**：`--affected` / `--only` 的绿**不构成全绿证据**（末行固定声明，与 `runall.py --only`
