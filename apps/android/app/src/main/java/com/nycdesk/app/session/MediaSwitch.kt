@@ -206,7 +206,12 @@ class MediaSwitch(val kind: MediaKind) {
 
     private fun kindLabel() = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
 
-    private fun reset() {
+    /**
+     * 新会话从零开始：上一场被拒/出错的那一路不能把 DENIED/ERROR 带进下一场
+     * （COL-267：控制页第一次出现就已经是灰的，而用户这次什么都还没点）。
+     */
+    fun reset() {
+        phase = MediaPhase.OFF
         deviceId = ""
         errorCode = ""
         message = ""
@@ -268,6 +273,17 @@ class MediaSwitches {
     ): Boolean = when (kind) {
         MediaKind.CAMERA -> camera.onState(state, deviceId, errorCode, message)
         MediaKind.AUDIO -> audio.onState(state, deviceId, errorCode, message)
+    }
+
+    /**
+     * 新会话的起点：两条都回到 OFF，不发任何消息。
+     *
+     * 与 [stopAll] 分开：那条会往**上一场**的被控端发 stop，这一条是在新会话里什么都没开过，
+     * 发消息反而是在没人听的时候写通道。
+     */
+    fun reset() {
+        camera.reset()
+        audio.reset()
     }
 
     /** 会话结束/断开：两条都停（能发就发，发不出去也不改本地状态）。 */
