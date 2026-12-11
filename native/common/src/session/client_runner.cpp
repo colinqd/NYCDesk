@@ -6,6 +6,8 @@
 //   顺带把 TCP 流量控制真正跑起来。
 
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/audio_client.hpp"
+#include "nycdesk/session/audio_wire.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 
 #include <algorithm>
@@ -294,6 +296,15 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   session_config.auto_active = true;  // 兼容既有 smoke：不发 hello/start
   PeerSession session(channel, clock, session_config);
 
+  // 主控端播放（schema_rev 29，COL-255）：后端由壳注入（FFI 在实例创建时建一次）。
+  // 留空 = 本构建没有播放实现（Linux 桌面），此时 audio_state=Streaming 会翻成
+  // CAPABILITY_UNSUPPORTED 交给界面，而不是静默无声。
+  AudioClient audio_client(config.audio_playback);
+  struct AudioShutdownGuard {
+    AudioClient& client;
+    ~AudioShutdownGuard() { client.Shutdown(); }
+  } audio_guard{audio_client};
+
   // session.error（id=10）：可继续的错误只上报，不结束会话（NYCD-87）。致命错误由
   // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。
   session.SetErrorHandler([&event_sink](const protocol::Error& error) {
@@ -472,6 +483,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 协商状态在 fallback 处理器里也要读写（回退之后要重新声明），所以声明在这里，
   // 不是下面那批"每秒读数"的局部变量里。
   bool cursor_announced = false;
+  // 音频这一路当前那台设备（从 audio_state 里学来）：停流必须带它 —— audio_stop 的
+  // audio_id 是必填，客户端只有从对端状态里才拿得到实际设备 id。
+  std::string audio_active_id;
   // 回退之后的重新声明时刻（见下面的 SetCursorFallbackHandler）；0 = 立刻可以声明。
   std::uint64_t cursor_announce_at_ms = 0;
 
@@ -520,6 +534,34 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         config.on_camera_state(state);
       } catch (...) {
       }
+    }
+  });
+  // 音频（schema_rev 29，COL-255）。状态行无条件打印：denied / no_device 正是最需要被
+  // 看见的两条，而它们恰恰最容易被"只处理成功"的代码吞掉。
+  session.SetAudioStateHandler([&config, &audio_client,
+                                &audio_active_id](const protocol::AudioState& state) {
+    PrintAudioStateLine(state);
+    if (!state.audio_id.empty()) {
+      audio_active_id = state.audio_id;
+    }
+    audio_client.OnState(state);
+    if (config.audio_control != nullptr) {
+      if (!audio_client.last_error_code().empty()) {
+        // 本机播放设备打不开（AUDIO_NO_DEVICE / AUDIO_BUSY）：这是本端的事实，必须盖过
+        // 对端的 streaming —— 否则界面显示"正在播放"，而用户什么也听不到。
+        config.audio_control->SetStatus(protocol::AudioStreamState::Error,
+                                        audio_client.last_error_code(),
+                                        audio_client.last_error_message());
+      } else {
+        config.audio_control->SetStatus(state.state, state.error_code, state.message);
+      }
+    }
+  });
+  // 被控端外放静音的真值（host_audio_state）。按钮只跟它走，不跟"我点过什么"走。
+  session.SetHostAudioStateHandler([&config](const protocol::HostAudioState& state) {
+    PrintHostMuteLine(state, 0);
+    if (config.host_audio_control != nullptr) {
+      config.host_audio_control->OnState(state);
     }
   });
   // 被控端的自适应目标（schema_rev 18）：没有这条就只剩"画面变糊了"这一个观感。
@@ -1141,6 +1183,55 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
+    // 主控端音频（schema_rev 29，COL-255）：按钮请求 → 会话线程发 audio_start / audio_stop。
+    // 与摄像头同一条纪律：发不出去就挂回去，下一拍重发最新值，不在这里死等。
+    if (config.audio_control != nullptr) {
+      AudioRequest audio_request;
+      if (config.audio_control->TakePending(&audio_request)) {
+        Status audio_sent = Status::InvalidArgument;
+        if (audio_request.start) {
+          protocol::AudioStart start{};
+          start.audio_id = audio_request.audio_id;
+          start.kbps = audio_request.kbps;
+          audio_sent = session.SendAudioStart(start);
+          if (IsOk(audio_sent)) {
+            std::printf("audio_start_sent audio_id=%s kbps=%u\n", start.audio_id.c_str(),
+                        static_cast<unsigned>(start.kbps));
+            std::fflush(stdout);
+          }
+        } else if (!audio_active_id.empty()) {
+          protocol::AudioStop stop{};
+          stop.audio_id = audio_active_id;
+          audio_sent = session.SendAudioStop(stop);
+          if (IsOk(audio_sent)) {
+            std::printf("audio_stop_sent audio_id=%s\n", stop.audio_id.c_str());
+            std::fflush(stdout);
+          }
+        } else {
+          // 没有起过流：没有可停的设备。本地直接回到 Stopped，**不**发一条带空 id 的 stop
+          // （那会被对端判别成 start 或直接被拒，线上多一条永远解释不清的消息）。
+          config.audio_control->SetStatus(protocol::AudioStreamState::Stopped, {}, {});
+          audio_sent = Status::Ok;
+        }
+        if (!IsOk(audio_sent)) {
+          config.audio_control->MarkPending();
+        }
+      }
+    }
+    // 被控端外放静音（schema_rev 29）：UI 线程登记、会话线程发出。
+    if (config.host_audio_control != nullptr) {
+      protocol::HostAudio mute_request{};
+      if (config.host_audio_control->TakePending(&mute_request)) {
+        if (!IsOk(session.SendHostAudio(mute_request))) {
+          config.host_audio_control->MarkPending();
+        } else {
+          std::printf("host_audio_sent action=%s seq=%u\n",
+                      std::string(protocol::HostAudioActionName(mute_request.action)).c_str(),
+                      static_cast<unsigned>(mute_request.seq));
+          std::fflush(stdout);
+        }
+      }
+    }
     if (config.camera_control != nullptr) {
     // 摄像头由 UI 按钮驱动：这里只把请求送出去。发不出去（通道忙）就挂回去，
     // 下一拍重发最新值 —— 与切屏同一条纪律，不在这里死等。
@@ -1254,6 +1345,13 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                              1u << static_cast<unsigned>(protocol::MediaFlags::Keyframe))) != 0
               ? 1
               : 0;
+      if (header.stream_id == 3) {
+        // 第三路流（麦克风，schema_rev 24）：AAC-LC raw 帧 → 播放侧解码 + 抖动缓冲。
+        // duration_ms 是包头里的 u8（schema_rev 24 起），抖动缓冲靠它算水位。
+        audio_client.OnFrame(header.frame_id, assembled.data(), assembled.size(),
+                             header.duration_ms);
+        continue;
+      }
       if (header.stream_id == 1) {
         // 第二路流（摄像头）：独立解码器，独立计数。没有摄像头解码器（未请求）时直接丢，
         // 绝不能送进桌面解码器 —— 那会把桌面参考链打断，表现是「开了摄像头桌面就花屏」。

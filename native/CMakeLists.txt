@@ -203,6 +203,9 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 29（COL-255）：被控端外放静音的判别 + 协议翻译（假后端；真 Core Audio
   # 只在 Windows 宿主里，单测不碰真设备的开关 —— 见 reports/COL-255.md 的用户三步验法）。
   ${NYCDESK_TEST_DIR}/host_mute_test.cpp
+  # schema_rev 29（COL-255）：主控端播放侧的抖动缓冲 + 状态机（假后端；真播放设备
+  # 只由用户在真机上验，单测不碰真外放）。
+  ${NYCDESK_TEST_DIR}/audio_playback_test.cpp
   # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
   ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
   # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
@@ -400,6 +403,9 @@ set(NYCDESK_TEST_SUITES
     audio_session
     # 被控端外放静音（schema_rev 29）：用例名前缀即过滤词，拼错 = 一条都没跑。
     host_mute
+    # 主控端播放（schema_rev 29）：抖动缓冲与状态机各一条 ctest。
+    audio_jitter
+    audio_client
     audio_timing
     audio_codec
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。

@@ -253,6 +253,8 @@ if(NYCDESK_LINUX_CAPTURE)
     audio_backend_linux.cpp
     # schema_rev 29（COL-255）：外放静音。同样未接 —— 如实 NotSupported（宿主回"不支持"）。
     host_mute_linux.cpp
+    # schema_rev 29（COL-255）：主控端播放。未接 —— 如实 NotSupported（界面说本端不支持）。
+    audio_player_linux.cpp
     # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份。
     # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
     tls_openssl.cpp

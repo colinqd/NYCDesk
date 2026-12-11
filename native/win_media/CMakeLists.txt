@@ -118,6 +118,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/session_control.cpp
   # schema_rev 29（COL-255）：被控端外放静音的协议翻译。host 壳直接调它，少这行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/session/host_mute.cpp
+  # schema_rev 29（COL-255）：主控端播放的抖动缓冲与状态机（FFI 与用例都链它们）。
+  ${NYCDESK_COMMON_DIR}/src/media/audio_jitter.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/audio_client.cpp
   ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
   # 双向文件互传（schema_rev 21）：两个薄壳的 --send-file/--recv-dir 直接链它。
   ${NYCDESK_COMMON_DIR}/src/session/file_transfer.cpp
@@ -240,6 +243,8 @@ add_library(nycdesk_win_media STATIC
   session_control_win.cpp
   # schema_rev 29（COL-255）：外放静音（IAudioEndpointVolume::SetMute/GetMute）。
   host_mute_win.cpp
+  # schema_rev 29（COL-255）：主控端播放（MF AAC 解码 + WASAPI 共享模式）。
+  audio_player_win.cpp
   # 宿主单实例：命名互斥 + 元数据记录 + 进程核对（OS API，判定在 common/桌面壳）。
   host_instance_win.cpp
   # 生命周期归属：桌面壳退出后宿主自己收工（等父进程句柄，判定在 native/host/main.cpp）。

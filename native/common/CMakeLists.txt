@@ -81,6 +81,9 @@ add_library(nycdesk_common STATIC
   src/session/camera_session.cpp
   # 麦克风会话状态机（schema_rev 24，NYCD-154）：与摄像头同构，但同意开关独立。
   src/session/audio_session.cpp
+  # 主控端播放（schema_rev 29，COL-255）：抖动缓冲（口径移植自 Android）+ 播放状态机。
+  src/media/audio_jitter.cpp
+  src/session/audio_client.cpp
   # 被控端外放静音（schema_rev 29，COL-255）：平台接口 + 协议翻译。平台后端由壳注入，
   # 所以这条纯逻辑能在 MinGW 单测里用假后端把"不支持/失败/成功回读"三条路径钉住。
   src/session/host_mute.cpp
