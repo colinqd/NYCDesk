@@ -498,15 +498,8 @@ struct ClientConfig {
   // 留空 = 老行为（request_camera 一次性起流，CLI/脚本一个字节都不变）。
   std::shared_ptr<CameraControl> camera_control;
 
-  // ---- 主控端音频（schema_rev 29，COL-255）----
-  //
-  // audio_playback：平台播放后端，由壳（FFI）注入并持有。空 = 本构建没有播放实现，
-  //   此时对端回 streaming 会被翻成 CAPABILITY_UNSUPPORTED 交给界面（不静默无声）。
-  // audio_control：被控端麦克风这一路的起停（UI 线程登记、会话线程发）。
-  // host_audio_control：被控端**外放**静音（远端静音，不是关掉本端播放）。
-  //
-  // 三件都留空时 CLI/一次性会话逐字节不变 —— 老的视频冒烟路径不该因为这一族的存在
-  // 多出一行日志。
+  // 主控端音频（schema_rev 29，COL-255）：三件都由壳注入，语义见 session/audio_client.hpp。
+  // 留空时 CLI/一次性会话逐字节不变。
   media::AudioPlaybackBackend* audio_playback{nullptr};
   std::shared_ptr<AudioControl> audio_control;
   std::shared_ptr<HostAudioControl> host_audio_control;

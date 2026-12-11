@@ -9,26 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/media/audio_player_win.dart';
-import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 
 import 'support/audio_fakes.dart';
+import 'support/session_summary.dart';
 import 'support/window.dart';
-
-const SessionSummary kSession = SessionSummary(
-  host: '127.0.0.1',
-  port: 47777,
-  deviceName: '原生会话（FFI v1）',
-  transport: SessionTransport.tls,
-  pinSourceLabel: '开发信任值',
-  nativeBacked: true,
-  textureId: 7,
-  textureRegistered: true,
-  sessionRunning: true,
-  persistent: true,
-  remoteWidth: 1920,
-  remoteHeight: 1080,
-);
 
 Future<void> pumpPanel(
   WidgetTester tester, {

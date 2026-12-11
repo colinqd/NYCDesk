@@ -207,13 +207,15 @@ sealed class RemoteControlInbound {
          * 先做字符串预筛再 parse：这条函数在输入回显通道上（拖动时 60–120 帧/秒），
          * 每帧都完整解一遍 JSON 是白烧 CPU，而 ack/error 一秒钟最多几条。
          */
+        /** 这些键任意一个出现才可能是控制回执；`muted` 只有外放静音那一条带（rev 29）。 */
+        private val CONTROL_KEYS = listOf("action", "code", "state", "muted")
+
+        private fun hasControlKey(text: String): Boolean =
+            CONTROL_KEYS.any { text.contains("\"" + it + "\"") }
+
         fun parse(text: String): RemoteControlInbound? {
             if (!text.startsWith("{")) return null
-            if (!text.contains("\"action\"") && !text.contains("\"code\"") &&
-                !text.contains("\"state\"") && !text.contains("\"muted\"")
-            ) {
-                return null
-            }
+            if (!hasControlKey(text)) return null
             val root = try {
                 Json.parse(text) as? Map<*, *> ?: return null
             } catch (_: Exception) {

@@ -220,7 +220,14 @@ manifest = "protocol/gen/manifest.json"
 #   理由是「连不上」以前由各端各自计时猜（宿主 7 秒、主控端 8 秒），而「对端到了没有」
 #   是服务器本来就看得见的事实。纯新增消息，老客户端收到回 VERSION_UNSUPPORTED 且会话
 #   继续；上限**随 schema 走**，不是质量线：dup / ratio / metrics 本轮一个都没动。
-schema_rev_max = 28
+# 29（主控端播放与被控端外放静音，COL-255）：新增会话消息 host_audio(46) /
+#   host_audio_state(47) 与错误码 HOST_AUDIO_UNSUPPORTED(35) / HOST_AUDIO_FAILED(36)。
+#   理由是「被控端麦克风的声音」与「被控端外放要不要静音」是两件不同的事：前者走媒体流
+#   （AudioStreamState 已有），后者是对端**本机扬声器**的开关，rev 28 之前两端都没有这条
+#   请求/回包，界面只能猜。host_audio 是带 seq 的请求；host_audio_state 是它的回包
+#   （ok / muted / error_code），老对端收到回 VERSION_UNSUPPORTED，会话继续。
+#   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 29
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

@@ -409,7 +409,6 @@ class MainActivity : Activity() {
     private var hostAudioMuted: Boolean? = null
     private var hostAudioUnsupported: Boolean = false
     private var hostAudioLastMessage: String = ""
-    private var hostAudioSeq: Long = 0L
 
     /**
      * 远端音频的播放器（schema_rev 24）：自己的线程、自己的抖动缓冲。
@@ -3018,18 +3017,6 @@ class MainActivity : Activity() {
         hostAudioMuted = state.muted
         hostAudioUnsupported = state.unsupported
         hostAudioLastMessage = state.message
-    }
-
-    /**
-     * 请求切换被控端外放静音（供界面按钮调用；本批未加底栏按钮，见 reports/COL-255.md）。
-     *
-     * 为什么序号在客户端自增：回包要能对上"这是我对第几次请求的答复"，否则两条并发请求的
-     * 回包顺序颠倒时，界面会把旧结论当成最新的。
-     */
-    private fun requestHostAudioMute(muted: Boolean) {
-        hostAudioSeq += 1
-        val reason = session?.setHostAudioMuted(muted, hostAudioSeq)
-        if (reason != null) showError(reason)
     }
 
     private fun onAudioState(state: RemoteControlInbound.AudioState) {

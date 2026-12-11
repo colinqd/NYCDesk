@@ -142,6 +142,7 @@ class WasapiAacPlayer final : public AudioPlaybackBackend {
   AudioPlaybackOutcome OpenRender(std::uint32_t rate, std::uint16_t channels,
                                   std::string* detail);
   void RenderLoop();
+  bool RenderOnce(std::uint32_t buffer_frames);
   // 把解码器已经产出的 PCM 全部取走。返回值只表示"管线还活着"（false = 解码器坏了）。
   bool DrainOutput(std::uint64_t seq, std::uint16_t duration_ms);
   void CloseAll();
@@ -296,12 +297,10 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
     return fail(AudioPlaybackOutcome::Failed, "COM initialization failed");
   }
   ComPtr<IMMDeviceEnumerator> enumerator;
-  HRESULT hr = ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                  __uuidof(IMMDeviceEnumerator),
-                                  reinterpret_cast<void**>(enumerator.GetAddressOf()));
-  if (FAILED(hr) || enumerator == nullptr) {
+  if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
     return fail(AudioPlaybackOutcome::Failed, "audio endpoint enumerator unavailable");
   }
+  HRESULT hr = S_OK;
   ComPtr<IMMDevice> device;
   hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
   if (FAILED(hr) || device == nullptr) {
@@ -314,15 +313,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   if (FAILED(hr) || client == nullptr) {
     return fail(AudioPlaybackOutcome::Failed, "audio client activation failed");
   }
-  WAVEFORMATEX format = {};
-  format.wFormatTag = WAVE_FORMAT_PCM;
-  format.nChannels = channels;
-  format.nSamplesPerSec = rate;
-  format.wBitsPerSample = 16;
-  format.nBlockAlign = static_cast<WORD>(format.nChannels * format.wBitsPerSample / 8);
-  format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-  format.cbSize = 0;
-  // AUTOCONVERTPCM + SRC_DEFAULT_QUALITY：设备混音格式（常见 48k 立体声浮点）与本端
+  WAVEFORMATEX format = mf_detail::MakePcmWaveFormat(channels, rate);  // AUTOCONVERTPCM + SRC_DEFAULT_QUALITY：设备混音格式（常见 48k 立体声浮点）与本端
   // 48k/16bit/单声道 不同也没关系，转换交给音频引擎（与采集侧同一条判断）。
   const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                       AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -372,30 +363,16 @@ void WasapiAacPlayer::Submit(std::uint64_t seq, const std::uint8_t* data, std::s
     std::lock_guard<std::mutex> lock(stats_mutex_);
     ++submitted_;
   }
+  // 打包 sample 的唯一实现（与 H.264 解码器喂 Annex-B 同一份）：手抄一遍的结果是
+  // 某个字段（容量校验 / SetCurrentLength / 时间戳）只在一条路径上被记得。
   ComPtr<IMFSample> sample;
-  ComPtr<IMFMediaBuffer> buffer;
-  HRESULT hr = ::MFCreateSample(sample.GetAddressOf());
-  if (SUCCEEDED(hr)) {
-    hr = ::MFCreateMemoryBuffer(static_cast<DWORD>(size), buffer.GetAddressOf());
-  }
-  if (SUCCEEDED(hr) && buffer != nullptr) {
-    BYTE* target = nullptr;
-    hr = buffer->Lock(&target, nullptr, nullptr);
-    if (SUCCEEDED(hr) && target != nullptr) {
-      std::memcpy(target, data, size);
-      buffer->Unlock();
-      hr = buffer->SetCurrentLength(static_cast<DWORD>(size));
-    }
-  }
-  if (SUCCEEDED(hr) && sample != nullptr) {
-    hr = sample->AddBuffer(buffer.Get());
-  }
-  if (FAILED(hr)) {
+  const Status packed = mf_detail::MakeSampleFromBytes(data, size, 0, &sample);
+  if (!IsOk(packed) || sample == nullptr) {
     std::lock_guard<std::mutex> lock(stats_mutex_);
     ++decode_errors_;
     return;
   }
-  hr = decoder_->ProcessInput(0, sample.Get(), 0);
+  HRESULT hr = decoder_->ProcessInput(0, sample.Get(), 0);
   if (hr == MF_E_NOTACCEPTING) {
     // 上一帧的输出还没排空：先排空再喂（不丢这一帧 —— 丢了就是一帧可听的缺口）。
     (void)DrainOutput(seq, duration_ms);
@@ -492,43 +469,38 @@ void WasapiAacPlayer::RenderLoop() {
   if (audio_client_ != nullptr) {
     audio_client_->GetBufferSize(&buffer_frames);
   }
-  while (running_.load() && render_client_ != nullptr) {
-    const DWORD waited = ::WaitForMultipleObjects(2, waits, FALSE, 100);
-    if (!running_.load()) {
-      break;
-    }
-    if (waited == WAIT_OBJECT_0) {
-      break;  // 收工
-    }
-    if (waited == WAIT_TIMEOUT) {
-      continue;  // 引擎没给节拍：继续等（不是设备消失）
-    }
-    if (waited != WAIT_OBJECT_0 + 1) {
-      break;
-    }
-    UINT32 padding = 0;
-    if (FAILED(audio_client_->GetCurrentPadding(&padding)) || buffer_frames <= padding) {
-      continue;
-    }
-    const UINT32 available = buffer_frames - padding;
-    BYTE* target = nullptr;
-    if (FAILED(render_client_->GetBuffer(available, &target)) || target == nullptr) {
-      // 设备被切走/被卸载：按"设备没了"收工，让下一帧 audio_state 重新起播。
-      // 这里不假装继续写静音 —— 那会让用户以为对端在安静，实际上播放设备已经没了。
-      std::printf("audio_playout device_lost while rendering\n");
-      std::fflush(stdout);
-      break;
-    }
-    const std::size_t want = static_cast<std::size_t>(available) * out_channels_;
-    const std::size_t real =
-        jitter_.Pull(reinterpret_cast<std::int16_t*>(target), want);
-    (void)render_client_->ReleaseBuffer(available, 0);
-    if (real > 0) {
-      std::lock_guard<std::mutex> lock(stats_mutex_);
-      played_samples_ += real / (out_channels_ > 0 ? out_channels_ : 1);
-    }
-  }
+  mf_detail::RunAudioLoop(&running_, waits, nullptr, [this, buffer_frames]() {
+    return RenderOnce(buffer_frames);
+  });
   (void)::CoUninitialize();
+}
+
+// 引擎给了一拍：把能塞的帧填进去。返回 false = 设备没了（线程收工）。
+bool WasapiAacPlayer::RenderOnce(std::uint32_t buffer_frames) {
+  if (audio_client_ == nullptr || render_client_ == nullptr) {
+    return false;
+  }
+  UINT32 padding = 0;
+  if (FAILED(audio_client_->GetCurrentPadding(&padding)) || buffer_frames <= padding) {
+    return true;  // 缓冲还满：这一拍没地方写，继续等
+  }
+  const UINT32 available = buffer_frames - padding;
+  BYTE* target = nullptr;
+  if (FAILED(render_client_->GetBuffer(available, &target)) || target == nullptr) {
+    // 设备被切走/被卸载：按"设备没了"收工，让下一帧 audio_state 重新起播。
+    // 这里不假装继续写静音 —— 那会让用户以为对端在安静，实际上播放设备已经没了。
+    std::printf("audio_playout device_lost while rendering\n");
+    std::fflush(stdout);
+    return false;
+  }
+  const std::size_t want = static_cast<std::size_t>(available) * out_channels_;
+  const std::size_t real = jitter_.Pull(reinterpret_cast<std::int16_t*>(target), want);
+  (void)render_client_->ReleaseBuffer(available, 0);
+  if (real > 0) {
+    std::lock_guard<std::mutex> lock(stats_mutex_);
+    played_samples_ += real / (out_channels_ > 0 ? out_channels_ : 1);
+  }
+  return true;
 }
 
 void WasapiAacPlayer::CloseAll() {
