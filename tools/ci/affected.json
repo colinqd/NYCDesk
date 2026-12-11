@@ -1,42 +1,85 @@
 {
   "schema": 1,
-  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。",
+  "note": "车道（= steps.json 的 job）的输入集合。verify.py 只读本文件决定「哪些车道受影响」，命令仍只写在 steps.json。inputs 是仓库相对前缀，'*' 表示整棵树。漏写一个前缀的后果是「改了东西却没人跑它」，所以 gates 车道的输入是整棵树：dup/metrics/boundary/contract 本来就是全树函数，任何改动都可能改它们的数，而它是每轮必跑的兜底网。 lint-* 两条车道不是 steps.json 的 job（它们在 .github/workflows/lint.yml 里），所以带 argv：CI 的 lint 与本地必须同一条命令，否则「本地绿、推上去 lint 红」对本地不可见——2026-12-10 PR #1 就是这么红的。",
   "cache": {
     "env": "NYCDESK_VERIFY_CACHE",
     "default": "D:/CapyData/cache/nycdesk-verify"
   },
   "lanes": {
     "gates": {
-      "inputs": ["*"],
+      "inputs": [
+        "*"
+      ],
       "reason": "静态扫描是全树函数，任何改动都可能改它的数",
       "steps": {
-        "gates.workflow_sync": ["tools/ci/", ".github/"],
-        "gates.gen": ["protocol/"],
-        "gates.runall": ["*"],
-        "gates.selftest": ["tools/ci/", "tests/fixtures/", "tests/contract/", "tests/qa/"],
-        "gates.encoding": ["tools/ci/", "tools/test/"],
+        "gates.workflow_sync": [
+          "tools/ci/",
+          ".github/"
+        ],
+        "gates.gen": [
+          "protocol/"
+        ],
+        "gates.runall": [
+          "*"
+        ],
+        "gates.selftest": [
+          "tools/ci/",
+          "tests/fixtures/",
+          "tests/contract/",
+          "tests/qa/"
+        ],
+        "gates.encoding": [
+          "tools/ci/",
+          "tools/test/"
+        ],
         "gates.changelog": []
       }
     },
     "go": {
-      "inputs": ["server/", "protocol/"],
-      "toolchain": ["go", "version"],
+      "inputs": [
+        "server/",
+        "protocol/"
+      ],
+      "toolchain": [
+        "go",
+        "version"
+      ],
       "why_toolchain": "-race 的判据与 Go 版本绑定，工具链变了旧结果不算数"
     },
     "android": {
-      "inputs": ["apps/android/", "protocol/"],
-      "artifacts": ["apps/android/app/build/test-results/testDebugUnitTest"],
+      "inputs": [
+        "apps/android/",
+        "protocol/"
+      ],
+      "artifacts": [
+        "apps/android/app/build/test-results/testDebugUnitTest"
+      ],
       "why_artifacts": "没有 junit 报告就等于一条用例都没跑（FROM-CACHE 假绿的形态）"
     },
     "flutter": {
-      "inputs": ["apps/desktop_ui/", "protocol/"],
-      "toolchain": ["flutter", "--version"],
-      "artifacts": ["apps/desktop_ui/.dart_tool/package_config.json"],
+      "inputs": [
+        "apps/desktop_ui/",
+        "protocol/"
+      ],
+      "toolchain": [
+        "flutter",
+        "--version"
+      ],
+      "artifacts": [
+        "apps/desktop_ui/.dart_tool/package_config.json"
+      ],
       "why_artifacts": "package_config 不在就等于没跑过 pub"
     },
     "flutter-build": {
-      "inputs": ["apps/desktop_ui/", "protocol/", "native/win_media/", "native/common/"],
-      "needs": ["native-msvc"],
+      "inputs": [
+        "apps/desktop_ui/",
+        "protocol/",
+        "native/win_media/",
+        "native/common/"
+      ],
+      "needs": [
+        "native-msvc"
+      ],
       "artifacts": [
         "apps/desktop_ui/build/windows/x64/runner/Debug/nycdesk_desktop_ui.exe",
         "build/win_media/nycdesk_host.exe"
@@ -44,17 +87,86 @@
       "why_artifacts": "宿主 exe 由 native-msvc 提供（apps/desktop_ui/windows/copy_runtime_deps.cmake）"
     },
     "native-mingw": {
-      "inputs": ["native/", "protocol/", "tests/native/", "tests/support/"],
-      "toolchain": ["cmake", "--version"],
-      "artifacts": ["build/ci/common-mingw-debug/nycdesk_tests.exe"]
+      "inputs": [
+        "native/",
+        "protocol/",
+        "tests/native/",
+        "tests/support/"
+      ],
+      "toolchain": [
+        "cmake",
+        "--version"
+      ],
+      "artifacts": [
+        "build/ci/common-mingw-debug/nycdesk_tests.exe"
+      ]
     },
     "native-msvc": {
-      "inputs": ["native/", "protocol/", "tests/native/", "tests/support/", "tools/build/"],
-      "artifacts": ["build/win_media/nycdesk_host.exe", "build/win_media/nycdesk_ffi.dll"]
+      "inputs": [
+        "native/",
+        "protocol/",
+        "tests/native/",
+        "tests/support/",
+        "tools/build/"
+      ],
+      "artifacts": [
+        "build/win_media/nycdesk_host.exe",
+        "build/win_media/nycdesk_ffi.dll"
+      ]
     },
     "linux-media": {
-      "inputs": ["native/linux_media/", "native/common/", "protocol/", "tests/native/"],
+      "inputs": [
+        "native/linux_media/",
+        "native/common/",
+        "protocol/",
+        "tests/native/"
+      ],
       "note": "本机是 Windows，这条车道只能在 WSL/远端跑；verify.py 打 SKIP 并写原因"
+    },
+    "lint-python": {
+      "inputs": [
+        "tools/ci/",
+        "tools/test/",
+        "tools/lint/",
+        "ruff.toml"
+      ],
+      "toolchain": [
+        "python",
+        "-m",
+        "ruff",
+        "--version"
+      ],
+      "argv": [
+        "python",
+        "-m",
+        "ruff",
+        "check",
+        "tools/ci"
+      ],
+      "ci_job": "lint-python",
+      "ci_workflow": ".github/workflows/lint.yml"
+    },
+    "lint-kotlin": {
+      "inputs": [
+        "apps/android/",
+        "tools/lint/",
+        ".editorconfig"
+      ],
+      "argv": [
+        "bash",
+        "tools/lint/run_kotlin_lint.sh"
+      ],
+      "ci_job": "lint-kotlin",
+      "ci_workflow": ".github/workflows/lint.yml",
+      "note": "脚本按 sha256 下载 detekt/ktlint 到 ~/.cache/nycdesk-lint；本机无网时它会自己报错，不冒充绿",
+      "local_skip": {
+        "probe": [
+          "bash",
+          "-c",
+          "test -f \"${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}/detekt-cli-1.23.8-all.jar\" && test -f \"${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}/ktlint-cli-1.4.1-all.jar\""
+        ],
+        "reason": "本机没有 detekt/ktlint jar（脚本按 sha256 从 github 下载，本机实测 curl 23 写盘失败）；远端 lint-kotlin job 照跑"
+      }
     }
   }
 }
