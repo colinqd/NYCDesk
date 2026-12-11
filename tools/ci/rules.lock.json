@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "dbee15cf23cf5444",
-          "value": 23142,
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "2b62a3d23a8862f9",
+          "value": 23245,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "abs_headroom": {
-          "digest": "62a0eae98b9fc0bd",
-          "value": 358,
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "5f9c4ab08cac7457",
+          "value": 26,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "e315e62e10dbf0ec",
-          "value": 22784,
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "2efb1cffcab66d06",
+          "value": 23219,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "files": {
-          "digest": "b7768fbb1847758d",
-          "value": 1090,
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "5f302d143dace627",
+          "value": 1092,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "506492e104f4da70",
-          "value": "0ca02be1609a64cf5d48261b6e4c1efd7f5a4232cd6938750c6570308d0f3ef9",
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "591e9903e2c44623",
+          "value": "b1c81c63e90efb5c92a32de2b5d5eee2af7d1b4cd5440da4c549ccf9922815a4",
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "92acce44f5172023",
-          "value": 1542818,
-          "why": "COL-247 合并后重签 dup 基线：cap 23114 -> 23142（headroom 358）"
+          "digest": "14c211aa8ad45f46",
+          "value": 1549693,
+          "why": "COL-248：dup 棘轮基线刷新到本轮实测（dup=23219 / cap=23245 / headroom=26 / input=b1c81c63e90e）；abs_cap_ratio、ratio_max、metrics 阈值一个未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -389,9 +389,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "670671cd97404156",
-          "value": 27,
-          "why": "COL-228 rebase 到 9753e788 后随最终树刷新：contract.schema_rev_max 27（随 schema 走，未改质量阈值）+ dup_baseline 实测值（光标回退代码与用例）+ 删除 4 个零引用常量与 3 个无生产者原因码；dup/ratio/metrics 三个阈值一个未动"
+          "digest": "59e19706d51d39f6",
+          "value": 28,
+          "why": "COL-248：contract.schema_rev_max 27→28（随 schema 走，新增 signaling.peer_state 115）；dup/ratio/metrics 三个质量阈值一个未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

@@ -129,6 +129,19 @@ func TestRelayBranchIsReachable(t *testing.T) {
 		t.Fatal("两端拿到同一张中继票：一次性票据无法被两方各用一次")
 	}
 
+	// schema_rev 28：票发下去的同时，两端各收一条中继腿的 peer_state（offering）——
+	// 「对端已经拿着票在去中继的路上」正是宿主据此把 7 秒盲等换成事件驱动的依据。
+	// 它排在授权之后，所以必须在这里显式消费掉，否则下面那条"下一条消息是错误"会被它顶掉。
+	stateEnvelope := viewer.Recv()
+	if stateEnvelope.ID != protocol.MsgSignalingPeerState {
+		t.Fatalf("授权之后应收到 peer_state(115)，实际 id=%d", stateEnvelope.ID)
+	}
+	state := harness.Decode[protocol.SignalingPeerState](t, stateEnvelope)
+	if state.Leg != protocol.PeerLegRelay || state.State != protocol.PeerStateOffering ||
+		state.SessionID != "sess-relay" {
+		t.Fatalf("中继腿的 peer_state 不对：%+v", state)
+	}
+
 	// 缺 session_id 的申请必须走生成物的 Validate()，不是服务端手写分支。
 	viewer.Send(protocol.MsgSignalingRelay, protocol.SignalingRelay{})
 	if body := harness.Decode[protocol.SignalingError](t, viewer.Recv()); body.Code != string(protocol.ErrorInternal) {

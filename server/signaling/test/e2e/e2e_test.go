@@ -212,6 +212,18 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 		t.Fatalf("对端也应收到 relay 授权(%d)，实际 %d", protocol.MsgSignalingRelay, hostRelay.ID)
 	}
 
+	// 4d) 票发下去的同时两端各收一条中继腿的 peer_state（115，schema_rev 28）：
+	// 「对端已经拿着票在去中继的路上」。它排在授权之后、心跳回包之前，必须在这里消费掉，
+	// 否则下面那条"ping 回包是 112"会被它顶掉（而那不是服务端回了错的包）。
+	hostState := host.Recv()
+	if hostState.ID != protocol.MsgSignalingPeerState {
+		t.Fatalf("授权之后应收到 peer_state(%d)，实际 %d", protocol.MsgSignalingPeerState, hostState.ID)
+	}
+	state := harness.Decode[protocol.SignalingPeerState](t, hostState)
+	if state.Leg != protocol.PeerLegRelay || state.State != protocol.PeerStateOffering {
+		t.Fatalf("中继腿 peer_state 不对：%+v", state)
+	}
+
 	// 5) ping：回包是 ping_reply（112），nonce 必须逐字节回显。
 	host.Send(protocol.MsgSignalingPing, protocol.SignalingPing{Nonce: 0xDEAD, SentAtMs: 111})
 	pingEnvelope := host.Recv()

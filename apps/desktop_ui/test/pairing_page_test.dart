@@ -160,7 +160,9 @@ void main() {
     expect(find.textContaining('不会退回明文'), findsOneWidget);
   });
 
-  testWidgets('超时后重试成功', (WidgetTester tester) async {
+  // COL-248：超时不再是死路 —— 它只是**本端这一轮**的结论，后台自己重试。
+  // 断言从"用户点重试"改成"用户不用动手"，其余口径不变（最终进会话壳、只拨了两次）。
+  testWidgets('超时之后自行重试成功（用户不用点重试）', (WidgetTester tester) async {
     final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
       () async => const PairingTimeout(),
       () async => const PairingSuccess(kSession),
@@ -168,15 +170,20 @@ void main() {
     await pumpPage(tester, fake);
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    // 这一轮的结论落地：界面是「失败 + 原因」，并且已经排上后台重试（1 秒后）。
+    await tester.pump();
 
     expect(find.textContaining('连接超时'), findsOneWidget);
-    expectKey('pairingRetryButton');
+    expect(find.textContaining('重试中（第 1 次）'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('pairingRetryButton')));
+    // 退避窗口（1 秒）到点：自动重试，成功后进会话壳，失败文案与重试徽标一起消失。
+    await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
 
     expectKey('sessionShellPage');
+    expect(find.textContaining('连接超时'), findsNothing);
+    expect(find.textContaining('重试中'), findsNothing);
     expect(fake.calls, 2);
   });
 

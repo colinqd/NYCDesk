@@ -35,7 +35,7 @@
 # session.start.cursor_baked 在协商期就说清楚（true = 回退到"指针烘进视频"，那是一条
 # 合法的老路径，不是错误）。给一条 CURSOR_UNSUPPORTED 只会让客户端多一个"要不要重试"的分叉，
 # 而正确的处置恒是"按 cursor_baked 决定画不画"。版本号仍然上移，三份事实源同 rev。
-schema_rev = "27"
+schema_rev = "28"
 generator_version = "1"
 
 [error.AUTH_FAILED]

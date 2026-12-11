@@ -261,6 +261,12 @@ type sessionState struct {
 	// 为什么按连接而不是按设备：打洞端点是**这条连接这次会话**的映射，设备重连之后
 	// NAT 可能已经换了端口，按设备存会让新连接继承一个必然失效的旧值。
 	punch map[string]PunchEndpoint
+	// punchArrived / punchRefused 记这一对事件是不是已经发过（schema_rev 28）。
+	// 为什么需要：两端可以反复提交打洞端点（重打洞就是重新提交），而「两端都报了」
+	// 这个事实只该在**第一次**成立时告诉两端 —— 否则主控端每次重打洞都会看到一次
+	// "对端已到"，把它当成新事件去重置界面状态。peer_lost 会把它们清回 false。
+	punchArrived bool
+	punchRefused bool
 }
 
 type registry struct {

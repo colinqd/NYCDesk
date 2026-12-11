@@ -3,15 +3,44 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
+import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
+import 'pairing_error_text.dart';
 import 'pairing_gateway.dart';
 
 /// 连接页状态机（任务卡口径）：idle → connecting → connected / failed。
 /// 失败原因分 wire 错误码与超时两种，供 UI 选择文案。
+///
+/// schema_rev 28 / COL-248 起，它同时是"会话意图"的状态机：腿（打洞/中继/直连）只提供
+/// 候选，失败只落日志与候选表（[failureReasons]），**不写用户可见的失败**；`connected`
+/// 是终态，晚到的腿事件一律幂等丢弃；只有「全腿终结 + 没有存活连接」才进 `failed`，
+/// 并且逐条列出每条路径的原因，然后在后台按 1/2/4…15 秒重试（界面显示「重试中（第 n 次）」）。
 enum PairingPhase { idle, connecting, connected, failed }
 
 /// 失败原因；只有 [PairingPhase.failed] 时有意义。
 enum PairingFailureKind { none, wire, timeout }
+
+/// 一次尝试的结论（内部用）。
+class _AttemptOutcome {
+  const _AttemptOutcome.success(this.session) : failure = null, timedOut = false;
+  const _AttemptOutcome.failure(this.failure) : session = null, timedOut = false;
+  const _AttemptOutcome.timedOut()
+      : session = null,
+        failure = null,
+        timedOut = true;
+  /// 结论作废（已取消 / 已被新请求取代 / 已经连上）：既不算失败也不算成功。
+  const _AttemptOutcome.discarded()
+      : session = null,
+        failure = null,
+        timedOut = false;
+
+  final SessionSummary? session;
+  final PairingResult? failure;
+  final bool timedOut;
+
+  bool get isSuccess => session != null;
+  bool get isDiscarded => session == null && failure == null && !timedOut;
+}
 
 /// 连接/配对表单控制器。只依赖 [PairingGateway]，不碰 FFI/网络。
 class PairingController extends ChangeNotifier {
@@ -21,12 +50,25 @@ class PairingController extends ChangeNotifier {
     String host = '',
     String port = '3389',
     String code = '',
+    List<Duration> retryBackoff = const <Duration>[
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+      Duration(seconds: 15),
+    ],
   })  : _host = host,
         _port = port,
-        _code = code;
+        _code = code,
+        _retryBackoff = retryBackoff;
 
   final PairingGateway gateway;
   final Duration timeout;
+
+  /// 后台重试的退避表：第 n 次失败后等 `_retryBackoff[min(n-1, len-1)]`。
+  /// 最后一项是上限（15 秒），之后的每次都用它 —— 不给"上限"另写一个字段，
+  /// 否则两个数会各自漂移。测试注入全零表，生产用默认。
+  final List<Duration> _retryBackoff;
 
   String _host;
   String _port;
@@ -44,6 +86,21 @@ class PairingController extends ChangeNotifier {
   /// 失败时原生库给的具体原因（信令那一跳的失败态比 ABI 错误码细）。
   /// 界面优先显示它：把"码不对"与"服务器没了"折叠成同一句话，用户就不知道下一步做什么。
   String? _errorDetail;
+
+  /// 每条已终结的路径各自的原因（COL-248）。界面逐条列出 —— 用户要的是"哪条路为什么不行"，
+  /// 而不是一句"连接失败"。成功一次就清空（连上即终态，旧的失败不该还挂在旁边）。
+  final List<String> _failureReasons = <String>[];
+
+  /// 已发生的后台重试次数（0 = 没有在重试）。界面上的「第 n 次」就是它。
+  int _retryAttempt = 0;
+
+  /// 连上即终态：一旦置位，任何晚到的腿失败/成功事件都不许再改界面（幂等丢弃）。
+  bool _settled = false;
+
+  /// 退避等待的定时器与唤醒口。存下来是为了 [cancel] / [dispose] 能真的把它停掉：
+  /// 一个还活着的重试定时器会在页面销毁后继续拨号（也让 widget 测试报"pending timer"）。
+  Timer? _retryTimer;
+  Completer<void>? _retryWake;
 
   /// 上一次提交是不是经信令（[retry] 要重走同一条路）。
   SignalingPairingRequest? _lastSignaling;
@@ -95,6 +152,21 @@ class PairingController extends ChangeNotifier {
   String? get portError => _portError;
   String? get codeError => _codeError;
   bool get busy => _phase == PairingPhase.connecting;
+
+  /// 每条已终结路径的原因（只读副本）。空 = 没有失败过，或已经连上。
+  List<String> get failureReasons => List<String>.unmodifiable(_failureReasons);
+
+  /// 已经发生的后台重试次数（0 = 没有在重试）。
+  int get retryAttempt => _retryAttempt;
+
+  /// 是否处于「失败后仍在后台重试」：界面据此显示「重试中（第 n 次）」而不是一条死路。
+  bool get retrying => _phase == PairingPhase.failed && _retryAttempt > 0;
+
+  /// 是否已经连上（终态）。晚到的腿事件必须按它幂等丢弃。
+  bool get connected => _phase == PairingPhase.connected;
+
+  /// 上一次提交经信令时的请求（失败框中"连不上 码@服务器"用它）。null = 直连。
+  SignalingPairingRequest? get lastSignaling => _lastSignaling;
 
   /// 会话页的实时状态；null 表示没有（预览/测试网关）。
   SessionLiveState? get live => _live;
@@ -236,10 +308,17 @@ class PairingController extends ChangeNotifier {
     _errorWire = null;
     _errorDetail = null;
     _failureKind = PairingFailureKind.none;
+    _retryAttempt = 0;
+    _failureReasons.clear();
     return _run(gateway, signaling: _lastSignaling);
   }
 
   void _bindLive(PairingGateway source) {
+    if (identical(_liveSource, source)) {
+      // 同一个网关：只刷新当前值，不重复订阅（重试时每轮都调一次，重复监听会叠加回调）。
+      _live = source.liveState.value;
+      return;
+    }
     _unbindLive();
     _liveSource = source;
     // 先读当前值再订阅：网关可能在配对期间就已经收到首帧。
@@ -255,16 +334,28 @@ class PairingController extends ChangeNotifier {
 
   void _onLiveChanged() {
     _live = _liveSource?.liveState.value;
+    // 连上即终态（COL-248）：首帧/会话已跑起来本身就是"连上了"的证据，比任何一次
+    // 本端等待的结论都强。现场是「界面已经报连接失败，画面其实已经出来了」——
+    // 那正是把"本地计时"当成判据的后果。这里反过来由事实改界面。
+    if (!_settled && _live != null && _live!.indicatesConnected) {
+      _settleConnected(_session);
+    }
     notifyListeners();
   }
 
   void cancel() {
-    if (!busy) {
+    if (!busy && !retrying && _phase != PairingPhase.failed) {
       return;
     }
+    // 取消后台重试：代数先加一，循环在下一个检查点看到它就不再发起新的一次；
+    // 已经在退避里的那一拍当场唤醒（否则用户点了取消，界面还要等完这一拍才有反应）。
     _generation++;
+    _wakeRetry();
     _phase = PairingPhase.idle;
     _failureKind = PairingFailureKind.none;
+    _retryAttempt = 0;
+    _failureReasons.clear();
+    _settled = false;
     _unbindLive();
     unawaited(_activeGateway?.disconnect() ?? Future<void>.value());
     notifyListeners();
@@ -272,14 +363,34 @@ class PairingController extends ChangeNotifier {
 
   void disconnect() {
     _generation++;
+    _wakeRetry();
     _unbindLive();
     _session = null;
     _errorWire = null;
     _failurePeerPin = null;
     _failureKind = PairingFailureKind.none;
+    _retryAttempt = 0;
+    _failureReasons.clear();
+    _settled = false;
     _phase = PairingPhase.idle;
     unawaited(gateway.disconnect());
     notifyListeners();
+  }
+
+  /// 连上即终态：一次进入就不再出来，并且**清掉一切失败痕迹**（文案、wire 码、原因表、
+  /// 重试计数）。晚到的失败事件因此没有东西可改（[_settled] 之后的写入一律被丢）。
+  void _settleConnected(SessionSummary? session) {
+    _settled = true;
+    if (session != null) {
+      _session = session;
+    }
+    _phase = PairingPhase.connected;
+    _failureKind = PairingFailureKind.none;
+    _errorWire = null;
+    _errorDetail = null;
+    _failurePeerPin = null;
+    _failureReasons.clear();
+    _retryAttempt = 0;
   }
 
   Future<void> _run(PairingGateway selected, {SignalingPairingRequest? signaling}) async {
@@ -289,6 +400,9 @@ class PairingController extends ChangeNotifier {
     _errorWire = null;
     _errorDetail = null;
     _failurePeerPin = null;
+    _failureReasons.clear();
+    _retryAttempt = 0;
+    _settled = false;
     // 信令那一路的地址/码由页面校验过（它们是"服务器"与"码@服务器"两种形状，
     // 与这里的 host/port 三件套不是同一组字段），所以只在直连路径上做表单校验。
     String code = '';
@@ -309,7 +423,6 @@ class PairingController extends ChangeNotifier {
     _activeGateway = selected;
     _phase = PairingPhase.connecting;
     _failureKind = PairingFailureKind.none;
-    _errorWire = null;
     notifyListeners();
 
     final PairingRequest request = PairingRequest(
@@ -320,49 +433,183 @@ class PairingController extends ChangeNotifier {
       sessionPins: _sessionPins,
       sessionPinSourceLabel: _sessionPinSourceLabel,
     );
-    PairingResult result;
-    try {
-      result = signaling == null
-          ? await selected.pair(request).timeout(timeout)
-          : await selected.pairViaSignaling(signaling).timeout(timeout);
-    } on TimeoutException {
-      result = const PairingTimeout();
-    }
-    if (generation != _generation) {
-      return; // 已取消或被新请求取代，迟到结果必须丢弃。
-    }
-    switch (result) {
-      case PairingSuccess(session: final SessionSummary session):
-        _session = session;
-        _phase = PairingPhase.connected;
-        _failureKind = PairingFailureKind.none;
-        _bindLive(selected);
-      case PairingFailure(
-          wire: final String wire,
-          peerPin: final String? peerPin,
-          detail: final String? detail
-        ):
-        _errorWire = wire;
-        _failurePeerPin = peerPin;
-        _errorDetail = detail;
-        _phase = PairingPhase.failed;
-        _failureKind = PairingFailureKind.wire;
-      case PairingTimeout():
-        _unbindLive();
-        _phase = PairingPhase.failed;
-        _failureKind = PairingFailureKind.timeout;
-        // 原生会话线程仍可能在跑；释放纹理并请求断开，避免超时后残留资源。
-        unawaited(selected.disconnect());
-      case PairingCancelled():
-        _phase = PairingPhase.idle;
-        _failureKind = PairingFailureKind.none;
-    }
+    // 先订阅再拨号：首帧可能在这一轮返回之前就到了（那也是一种"已连上"的证据）。
+    _bindLive(selected);
     notifyListeners();
+    await _attemptLoop(generation, selected, request, signaling);
+  }
+
+  /// 一轮会话意图：拨一次 → 成功即终态；失败记原因、进 failed、退避后再来。
+  ///
+  /// 为什么失败之后还继续：设计稿 §3 的口径是「连不上」需要三个条件同时成立，
+  /// 其中一条是重试已达上限。所以 failed 只是**当前这一轮**的结论，后台照常重试，
+  /// 用户点取消才停（[cancel]）。
+  Future<void> _attemptLoop(int generation, PairingGateway selected, PairingRequest request,
+      SignalingPairingRequest? signaling) async {
+    var attempt = 0;
+    while (true) {
+      attempt++;
+      final _AttemptOutcome outcome =
+          await _attemptOnce(generation, selected, request, signaling);
+      if (generation != _generation || _settled) {
+        return; // 已取消、被新请求取代，或已经连上：晚到的结论一律丢弃。
+      }
+      if (outcome.isDiscarded) {
+        return;
+      }
+      if (outcome.isSuccess) {
+        _settleConnected(outcome.session);
+        notifyListeners();
+        return;
+      }
+      _recordFailure(outcome);
+      // 身份/配置类失败**不进重试**（CREW：安全错误不许被重试逻辑洗掉）。
+      // 判据取协议的 retryable 位（errors.toml 的单一事实源），这里只补一条本端口径：
+      // 超时是本端某一轮的结论，永远可重试。
+      if (!_retryable(outcome)) {
+        _retryAttempt = 0;
+        notifyListeners();
+        return;
+      }
+      _retryAttempt = attempt;
+      notifyListeners();
+      final Duration wait = _backoffFor(attempt);
+      // 重试前把上一次的会话线程收干净（原生那边可能还挂着半条会话）。
+      await _sleep(wait);
+      if (generation != _generation || _settled) {
+        return;
+      }
+      await selected.disconnect();
+      if (generation != _generation || _settled) {
+        return;
+      }
+    }
+  }
+
+  /// 这一轮的结论值不值得再来一次。白名单：只有协议标了 retryable 的码与"本端超时"可重试。
+  ///
+  /// 为什么白名单而不是黑名单：黑名单会让**新加的错误码自动变成可重试**，于是"证书不匹配"
+  /// 被洗成"连接超时"（NYCD-34 的现场），用户看到的是"请重试"，而重试一万次也不会变对。
+  bool _retryable(_AttemptOutcome outcome) {
+    if (outcome.timedOut) {
+      return true;
+    }
+    final PairingResult? failure = outcome.failure;
+    if (failure is! PairingFailure) {
+      return false;
+    }
+    final ProtocolErrorCode? code = ProtocolErrorCode.parse(failure.wire);
+    return code != null && code.retryable;
+  }
+
+  /// 退避：第 n 次失败后等 `backoff[min(n-1, len-1)]`（默认 1/2/4/8/15 秒，15 秒封顶）。
+  Duration _backoffFor(int attempt) {
+    if (_retryBackoff.isEmpty) {
+      return Duration.zero;
+    }
+    final int index = attempt - 1 < _retryBackoff.length ? attempt - 1 : _retryBackoff.length - 1;
+    return _retryBackoff[index < 0 ? 0 : index];
+  }
+
+  Future<_AttemptOutcome> _attemptOnce(int generation, PairingGateway selected,
+      PairingRequest request, SignalingPairingRequest? signaling) async {
+    Future<PairingResult> call =
+        signaling == null ? selected.pair(request) : selected.pairViaSignaling(signaling);
+    try {
+      final PairingResult result = await call.timeout(timeout);
+      if (generation != _generation || _settled) {
+        return const _AttemptOutcome.discarded(); // 已取消/已连上：结论丢弃（调用方也不看）
+      }
+      switch (result) {
+        case PairingSuccess(session: final SessionSummary session):
+          return _AttemptOutcome.success(session);
+        case PairingFailure(
+            wire: final String wire,
+            peerPin: final String? peerPin,
+            detail: final String? detail
+          ):
+          _errorWire = wire;
+          _failurePeerPin = peerPin;
+          _errorDetail = detail;
+          return _AttemptOutcome.failure(result);
+        case PairingTimeout():
+          return const _AttemptOutcome.timedOut();
+        case PairingCancelled():
+          return const _AttemptOutcome.discarded();
+      }
+    } on TimeoutException {
+      // 超时只是**本端这一轮**的结论，不是"连不上"：原生会话线程可能还在建链，
+      // 而且真建起来之后画面会自己出来（现场就是这样）。所以迟到的成功照样认。
+      unawaited(call.then((PairingResult late) {
+        if (generation != _generation || _settled) {
+          return;
+        }
+        if (late is PairingSuccess) {
+          _settleConnected(late.session);
+          notifyListeners();
+        }
+      }, onError: (Object _) {}));
+      return const _AttemptOutcome.timedOut();
+    }
+  }
+
+  /// 把这一轮每条腿的结论记进候选表。**不**改 phase：phase 只有在整轮终结时才由
+  /// [_attemptLoop] 改成 failed（那才是用户可见的"失败"）。
+  void _recordFailure(_AttemptOutcome outcome) {
+    final String reason;
+    if (outcome.timedOut) {
+      _failureKind = PairingFailureKind.timeout;
+      reason = kPairingTimeoutMessage;
+    } else {
+      _failureKind = PairingFailureKind.wire;
+      final PairingResult? failure = outcome.failure;
+      final String? wire = failure is PairingFailure ? failure.wire : null;
+      _errorWire = wire;
+      reason = failure is PairingFailure && failure.detail != null && failure.detail!.isNotEmpty
+          ? failure.detail!
+          : (wire == null ? kPairingTimeoutMessage : pairingErrorMessage(wire));
+    }
+    if (!_failureReasons.contains(reason)) {
+      _failureReasons.add(reason);
+    }
+    _errorDetail = _failureReasons.length == 1 ? _failureReasons.first : _failureReasons.join('\n');
+    _phase = PairingPhase.failed;
+  }
+
+  /// 停掉退避等待：取消定时器并让等待方立刻返回。
+  void _wakeRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final Completer<void>? wake = _retryWake;
+    _retryWake = null;
+    if (wake != null && !wake.isCompleted) {
+      wake.complete();
+    }
+  }
+
+  /// 等一个退避窗口。用可取消的 Timer 而不是 `Future.delayed`：后者没法在
+  /// [cancel]/[dispose] 时收掉，页面关了还会再拨一次号。
+  Future<void> _sleep(Duration wait) {
+    if (wait <= Duration.zero) {
+      return Future<void>.value();
+    }
+    final Completer<void> wake = Completer<void>();
+    _retryWake = wake;
+    _retryTimer = Timer(wait, () {
+      _retryTimer = null;
+      if (!wake.isCompleted) {
+        wake.complete();
+      }
+    });
+    return wake.future;
   }
 
   @override
   void dispose() {
-    // 不摘监听会让网关的 ValueNotifier 留着一个已销毁的 controller 回调。
+    // 不摘监听会让网关的 ValueNotifier 留着一个已销毁的 controller 回调；
+    // 不收定时器会在页面销毁之后继续重试（widget 测试会直接报 pending timer）。
+    _generation++;
+    _wakeRetry();
     _unbindLive();
     super.dispose();
   }

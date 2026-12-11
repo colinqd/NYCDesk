@@ -151,8 +151,8 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // audio_stop / audio_state（麦克风这一族）。
   // schema_rev 26（NYCD-201）起 58 = 44 会话 + 14 信令：42..44 = cursor / cursor_shape /
   // cursor_shape_request（光标通道）。
-  // schema_rev 27（COL-228）起 59 = 45 会话 + 14 信令：45 = cursor_fallback（运行期回退）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 59);
+  // schema_rev 28（COL-248）起 60 = 45 会话 + 15 信令：115 = peer_state（对端状态事件）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 60);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。

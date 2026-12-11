@@ -216,7 +216,11 @@ manifest = "protocol/gen/manifest.json"
 #   在 3 秒没有新光标上线时如实说"我切回烘焙了 / 没切回来"，主控端据此决定画不画本地
 #   光标。仍是新增消息，既有 wire 字段一个没动；老主控端收到回 VERSION_UNSUPPORTED，
 #   会话继续。上限**随 schema 走**，不是质量线：dup / ratio / metrics 本轮一个都没动。
-schema_rev_max = 27
+# 28（事件驱动的连接判定，COL-248）：新增信令消息 peer_state(115)，带 leg / state / at_ms。
+#   理由是「连不上」以前由各端各自计时猜（宿主 7 秒、主控端 8 秒），而「对端到了没有」
+#   是服务器本来就看得见的事实。纯新增消息，老客户端收到回 VERSION_UNSUPPORTED 且会话
+#   继续；上限**随 schema 走**，不是质量线：dup / ratio / metrics 本轮一个都没动。
+schema_rev_max = 28
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

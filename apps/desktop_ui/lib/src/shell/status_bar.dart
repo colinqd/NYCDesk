@@ -69,6 +69,9 @@ StatusBarSnapshot buildStatusBarSnapshot({
   String? errorWire,
   SessionSummary? session,
   DateTime? connectedAt,
+  /// 失败后仍在后台重试的次数（COL-248）：0 = 没有在重试。明细那行据此写「重试中（第 n 次）」，
+  /// 状态词仍然只留四个 —— 重试是"失败还在继续自救"，不是第五种状态。
+  int retryAttempt = 0,
   required ControlledPhase controlledPhase,
   String? pairCode,
   int? controlledPort,
@@ -83,6 +86,7 @@ StatusBarSnapshot buildStatusBarSnapshot({
     session: session,
     connectedAt: connectedAt,
     endedNote: endedNote,
+    retryAttempt: retryAttempt,
     now: now,
   );
   final _Controlled controlled = _controlled(
@@ -123,6 +127,7 @@ _Link _link({
   SessionSummary? session,
   DateTime? connectedAt,
   String? endedNote,
+  int retryAttempt = 0,
   DateTime? now,
 }) {
   switch (phase) {
@@ -159,7 +164,8 @@ _Link _link({
       final String reason = failureKind == PairingFailureKind.timeout
           ? kPairingTimeoutMessage
           : pairingErrorMessage(errorWire ?? '');
-      return _Link(LinkPhase.failed, '失败', StatusTone.error, detail: reason);
+      return _Link(LinkPhase.failed, '失败', StatusTone.error,
+          detail: retryAttempt > 0 ? '重试中（第 $retryAttempt 次）· $reason' : reason);
   }
 }
 

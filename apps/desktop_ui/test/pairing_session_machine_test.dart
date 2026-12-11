@@ -1,0 +1,196 @@
+// 会话意图状态机（COL-248，schema_rev 28）：连上即终态 / 逐腿原因 / 后台重试。
+//
+// 这几条是**用户看得见**的判据，所以断言全部落在"用户最终看到什么"上，而不是内部字段：
+//   1. 腿 A 失败 + 腿 B 成功 → 最终只有「已连接」，失败文案与失败原因表都必须是空的；
+//   2. 全部腿都失败 → 「失败」且每一条原因都在（不是一句"连接失败"）；
+//   3. 失败之后后台重试（第 n 次递增），连上之后计数清零、原因表清空；
+//   4. 连上之后再来的失败事件一律幂等丢弃；
+//   5. 首帧到达（原生会话其实早就跑起来了）也能把界面从"失败"改回"已连接" ——
+//      这就是现场那句"提示连不上但已出画面"。
+//
+// 一律用 `testWidgets` + `tester.pump()` 驱动假时钟（CREW 2026-12-01 的教训）：
+// 普通 `test()` 里的 `await Future.delayed(...)` 在这套 harness 下是死等，
+// 单独跑这个文件看不出来，和别的测试文件一起跑就会整轮卡住。
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_controller.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_error_text.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+
+import 'support/pairing_fakes.dart';
+
+/// 带可控 liveState 的网关：腿的结论由 responses 给，首帧由 [publishLive] 推。
+class _LivePairingGateway extends FakePairingGateway {
+  _LivePairingGateway(super.responses);
+
+  final ValueNotifier<SessionLiveState> live = ValueNotifier<SessionLiveState>(
+    const SessionLiveState(),
+  );
+
+  @override
+  ValueListenable<SessionLiveState> get liveState => live;
+
+  void publishLive(SessionLiveState state) {
+    live.value = state;
+  }
+}
+
+SignalingPairingRequest _request() => SignalingPairingRequest(
+      serverHost: 'signaling.example.test',
+      serverPort: 8443,
+      code: 'ABCD1234',
+      serverPin: 'aa' * 32,
+    );
+
+SessionSummary _summary() => const SessionSummary(
+      host: '192.168.110.16',
+      port: 24800,
+      deviceName: 'dhl198',
+      transport: SessionTransport.tls,
+      nativeBacked: true,
+    );
+
+PairingController _controller(PairingGateway gateway) => PairingController(
+      gateway: gateway,
+      timeout: const Duration(milliseconds: 50),
+      // 退避不能用 0：0 会让重试循环在同一拍里无限自旋（假时钟永远推不动），
+      // 表现是整轮测试卡死而不是一条红。10/20 毫秒足够 pump 出结果。
+      retryBackoff: const <Duration>[Duration(milliseconds: 10), Duration(milliseconds: 20)],
+    );
+
+/// 推进假时钟直到 [done]，最多 40 拍；返回是否达成。
+Future<bool> _pumpUntil(WidgetTester tester, bool Function() done) async {
+  for (int step = 0; step < 40; step++) {
+    if (done()) {
+      return true;
+    }
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+  return done();
+}
+
+void main() {
+  testWidgets('腿 A 失败 + 腿 B 成功：最终只有「已连接」，不留任何失败字样', (WidgetTester tester) async {
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async => const PairingFailure('NETWORK_UNREACHABLE', detail: '打洞 3 秒无回包（对端未开始打洞）'),
+      () async => PairingSuccess(_summary()),
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(controller.dispose);
+
+    unawaited(controller.submitViaSignaling(_request()));
+    final bool reached = await _pumpUntil(tester, () => controller.phase == PairingPhase.connected);
+    expect(reached, isTrue, reason: '腿 B 成功之后必须进「已连接」');
+
+    expect(controller.failureKind, PairingFailureKind.none);
+    expect(controller.errorWire, isNull, reason: '连上之后不该还挂着 wire 错误码');
+    expect(controller.errorDetail, isNull, reason: '连上之后不该还挂着失败文案');
+    expect(controller.failureReasons, isEmpty, reason: '连上之后的失败原因表必须清空');
+    expect(controller.retryAttempt, 0);
+    expect(controller.retrying, isFalse);
+    expect(gateway.signalingRequests.length, 2, reason: '第一次失败之后应该真的重试过一次');
+  });
+
+  testWidgets('全部腿都失败：出「失败」且两条原因都在，后台继续重试', (WidgetTester tester) async {
+    const PairingFailure legA = PairingFailure(
+      'NETWORK_UNREACHABLE',
+      detail: '打洞 58.58.42.170:34674 —— 3 秒无回包（对端未开始打洞）',
+    );
+    const PairingFailure legB = PairingFailure(
+      'RELAY_REQUIRED',
+      detail: '中继 100.27.204.28:8443 —— 对端未到（票据 12 秒后过期）',
+    );
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async => legA,
+      () async => legB,
+      () async => legB, // 之后的重试同一条原因，不该被重复列出来
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(controller.dispose);
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.failureReasons.length >= 2);
+
+    expect(controller.phase, PairingPhase.failed);
+    expect(controller.failed, isTrue);
+    expect(controller.failureReasons.length, 2, reason: '两条路径各一条原因，重复的不再列');
+    expect(controller.failureReasons[0], contains('打洞'));
+    expect(controller.failureReasons[1], contains('中继'));
+    expect(controller.retrying, isTrue, reason: '失败之后必须还在后台重试');
+    expect(controller.retryAttempt, greaterThan(0));
+
+    // 用户点取消：重试必须停，界面回到未连接（不是永远转着）。
+    final int callsBeforeCancel = gateway.signalingRequests.length;
+    controller.cancel();
+    await tester.pump(const Duration(seconds: 20));
+    expect(controller.phase, PairingPhase.idle);
+    expect(controller.retrying, isFalse);
+    expect(gateway.signalingRequests.length, callsBeforeCancel,
+        reason: '取消之后不许再发起新的尝试');
+  });
+
+  testWidgets('连上即终态：晚到的失败事件被幂等丢弃', (WidgetTester tester) async {
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async => PairingSuccess(_summary()),
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(controller.dispose);
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.connected);
+    expect(controller.phase, PairingPhase.connected);
+
+    // 首帧之后再来一次"腿失败"的 live 状态：不许把界面拉回失败。
+    gateway.publishLive(const SessionLiveState(sessionRunning: true, frameError: null));
+    await tester.pump();
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.failureReasons, isEmpty);
+  });
+
+  testWidgets('超时先报失败、首帧后到：界面必须改回「已连接」并清掉失败文案', (WidgetTester tester) async {
+    // 尝试一直不返回（原生会话线程还在建链），本端 50ms 后按超时处理。
+    // 用可控的 Completer 而不是"永不完成"的 future：测试结束时把它们收掉。
+    final List<Completer<PairingResult>> pending = <Completer<PairingResult>>[];
+    Future<PairingResult> hang() {
+      final Completer<PairingResult> pendingCall = Completer<PairingResult>();
+      pending.add(pendingCall);
+      return pendingCall.future;
+    }
+
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      hang,
+      hang,
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(() {
+      controller.dispose();
+      for (final Completer<PairingResult> call in pending) {
+        if (!call.isCompleted) {
+          call.complete(PairingSuccess(_summary()));
+        }
+      }
+    });
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.failed);
+    expect(controller.phase, PairingPhase.failed, reason: '本端这一轮确实没在预算内建链');
+    expect(controller.failureReasons, contains(kPairingTimeoutMessage));
+
+    // 事实来了：原生那边其实已经建起了会话（首帧）。
+    gateway.publishLive(
+        const SessionLiveState(sessionRunning: true, remoteWidth: 1920, remoteHeight: 1080));
+    await tester.pump();
+
+    expect(controller.phase, PairingPhase.connected, reason: '首帧到达就是连上了，界面必须改');
+    expect(controller.failureReasons, isEmpty, reason: '连上即终态要清掉失败文案');
+    expect(controller.retrying, isFalse);
+    expect(controller.errorDetail, isNull);
+
+    // 把已经排上的那一拍退避走完：它醒来只会看到「已连上」然后退出。
+    // 不推完的话，harness 的 invariants 会以"还有定时器在跑"判这条用例失败。
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(controller.phase, PairingPhase.connected, reason: '退避醒来也不许把终态改回去');
+  });
+}

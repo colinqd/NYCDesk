@@ -340,6 +340,13 @@ class SessionLiveState {
   /// 快照值。为什么摘要不够：摘要是**配对那一刻**拍的，远端断开以后它永远写着「进行中」。
   final bool? sessionRunning;
 
+  /// 「连上了」的**事实**判据（COL-248）。
+  ///
+  /// 为什么不用本端计时：现场是「界面报连接失败，画面其实已经出来了」—— 一次本地等待
+  /// 的结论不能否定一个已经存在的事实。两条都算：原生报告会话已跑起来（srp_ok 之后），
+  /// 或者已经解出远端帧（首帧）。
+  bool get indicatesConnected => (sessionRunning ?? false) || remoteWidth != null;
+
   /// 会话级失败文案（FAILED 事件）。null = 这一轮没有失败。
   final String? sessionError;
 
