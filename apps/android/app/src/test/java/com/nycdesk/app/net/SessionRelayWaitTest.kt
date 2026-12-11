@@ -17,9 +17,9 @@ import org.junit.Test
  * 中继腿让位时，直连那条腿上到底发出了什么字节（COL-256）。
  *
  * 2026-12-11 真机：第一次连上，第二次失败，界面写「已经连上 192.168.110.228:7812，但它在握手时
- * 关闭了连接」。宿主侧那条根因（等会话的线程被中继配对挡住 7.2 s）由
- * `tests/native/host_relay_pair_wait_test.cpp` 钉住；这里钉的是更省事的那个猜测的**反面**：
- * 回退路径没有把中继前导写进直连 socket。
+ * 关闭了连接」。宿主侧那条根因（等会话的线程被中继配对挡住 7.2 s）由原生用例
+ * `host_punch_relay_race_direct_accepted_while_relay_pairs` 钉住（`tests/native/host_punch_relay_race_test.cpp`）；
+ * 这里钉的是更省事的那个猜测的**反面**：回退路径没有把中继前导写进直连 socket。
  *
  *   1. 中继腿让位（直连先成）时，直连 socket 上的第一段字节必须是 **TLS 握手记录**，绝不能是
  *      `NYCDESK-RELAY` 那一行明文；而且中继那头**一次连接都没收到**（可达的计数对端做探针 —
