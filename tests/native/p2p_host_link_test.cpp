@@ -38,6 +38,7 @@
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/link_info.hpp"
+#include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
@@ -58,16 +59,27 @@ using nycdesk::session::RunPunchExchange;
 using nycdesk::transport::UdpAddress;
 using nycdesk::transport::UdpSocket;
 
-// 打洞配置：真回环 UDP socket + 共享的信令替身。两端用同一份构造。
-PunchWiringConfig LoopbackPunch() {
+// 打洞预算 / 等待上限**只作卡死护栏**，不作成功判据（COL-257）。
+//
+// 为什么旧用例会红：两端的探测循环各带 2.5s 预算，而成功要求两端在同一个窗口里都被调度上。
+// 2 核 runner 上实测过两种红法（reports/COL-257.md 有原文）：
+//   * 客户端跑满 16 轮、收到 2 个探测 / 1 个 ack —— 探测本身没到齐，判成超时；
+//   * 客户端打通了，宿主那 2.5s 里收到 **0** 个探测 —— 宿主的打洞线程整窗没被调度上。
+// 现在成功判据是事件：两端**都到了**打洞阶段（栅栏）→ 交换到探测包 → 打出
+// `p2p_path=udp_punched` → SRP 握上。下面这个数只在"真卡死"时才会打满，失败时把
+// 实测耗时与它一起打印出来。
+constexpr std::uint32_t kGuardMs = 20000;
+
+// 打洞配置：真回环 UDP socket + 共享的信令替身 + 共享的"可以开打了"栅栏。两端用同一份构造。
+PunchWiringConfig LoopbackPunch(const std::shared_ptr<nycdesk::test::PunchBarrier>& barrier) {
   PunchWiringConfig punch;
   punch.session_id = "sess-164";
   punch.ticket = 0x164164164ULL;
   // 现场缺陷的复现点：以前这里没有 self_local_host，RunPunchExchange 把本端报成
   // 0.0.0.0 —— 对端拿到一个不可用的 local 候选。同网段本该走的那条路正是这条。
   punch.self_local_host = "127.0.0.1";
-  punch.peer_wait_ms = 2500;
-  punch.punch.timeout_ms = 2500;
+  punch.peer_wait_ms = kGuardMs;
+  punch.punch.timeout_ms = kGuardMs;
   punch.stun_timeout_ms = 100;
   punch.open_socket = [](std::uint16_t) -> std::unique_ptr<UdpSocket> {
     UdpSocket* raw = nullptr;
@@ -75,6 +87,21 @@ PunchWiringConfig LoopbackPunch() {
       return nullptr;
     }
     return std::unique_ptr<UdpSocket>(raw);
+  };
+  // 两端都到齐才开打：把"同一个时间窗里两段都被调度上"换成"两端各自走到同一格"。
+  // 不这么做的话，慢机器上先到的一端会把预算烧在空等上（上面那两种红法）。
+  punch.run_punch = [barrier](nycdesk::session::UdpPathRequest request, nycdesk::Clock& clock,
+                              const std::function<void(std::string_view)>& log) {
+    if (!barrier->ArriveAndWait(kGuardMs)) {
+      nycdesk::session::UdpPathResult early;
+      early.punch_failure = nycdesk::transport::PunchFailure::kTimeout;
+      early.reason = std::string("两端没有同时到达打洞阶段（栅栏等满 ") +
+                     std::to_string(kGuardMs) + "ms）";
+      early.fallback_required = true;
+      nycdesk::session::EmitPathLog(log, "p2p_path=udp_failed stage=punch reason=" + early.reason);
+      return early;
+    }
+    return nycdesk::session::OpenUdpPath(std::move(request), clock, log);
   };
   return punch;
 }
@@ -129,14 +156,22 @@ TEST(p2p_host_link_offline_poll_is_silent) {
     return Status::IoError;
   };
 
-  // 800ms ≈ 4 个空轮询（kDirectPollMs=200）；main 上这里会产生 4~5 对错误行。
-  const std::string log = nycdesk::test::RunHostForMs(config, "p2p-offline", 800, stop.get());
+  // 前提落成事件：两个回调都真的被轮询到 3 次以上才收工（旧口径是"800ms 内轮询 3 次"，
+  // 那在 2 核 runner 上量的是机器有多慢 —— 见文件头 kGuardMs 的注释）。
+  const auto polls_done = [&] { return punch_polls->load() >= 3 && relay_polls->load() >= 3; };
+  const nycdesk::test::HostRun run =
+      nycdesk::test::RunHostUntil(config, "p2p-offline", polls_done, kGuardMs, stop.get());
+  const std::string& log = run.log;
 
   const bool ran = nycdesk::test::HasLine(log, "link_armed direct=1");
-  std::printf("    offline_poll ran=%d punch_polls=%d relay_polls=%d len=%zu\n", ran ? 1 : 0,
-              punch_polls->load(), relay_polls->load(), log.size());
+  std::printf(
+      "    offline_poll ran=%d punch_polls=%d relay_polls=%d len=%zu elapsed_ms=%llu guard_ms=%u\n",
+      ran ? 1 : 0, punch_polls->load(), relay_polls->load(), log.size(),
+      static_cast<unsigned long long>(run.elapsed_ms), kGuardMs);
   CHECK(ran);
-  // 前提：两个回调都被真的轮询过（800ms / 200ms ≈ 4 次）。否则下面三条会被"没进循环"满足。
+  // 前提：两个回调都被真的轮询过。否则下面三条会被"没进循环"满足。
+  // satisfied=false 时把实测耗时与上限一起打出来：红的是"没轮询到"，不是"跑得慢"。
+  CHECK(run.satisfied);
   CHECK(punch_polls->load() >= 3);
   CHECK(relay_polls->load() >= 3);
   // 红的时候把原文摆出来：这两行才是"同源"的证据（同一拍、同一理由）。
@@ -154,6 +189,7 @@ TEST(p2p_host_link_offline_poll_is_silent) {
 // 3) 真 RunHost + 真回环 UDP + 假信令：会话必须落在 UDP 上，并打出地址与 RTT。
 TEST(p2p_host_link_udp_session_end_to_end) {
   auto rv = std::make_shared<nycdesk::test::Rendezvous>();
+  auto barrier = std::make_shared<nycdesk::test::PunchBarrier>();
   nycdesk::test::RendezvousExchange host_exchange(rv, 0, "sess-164");
   nycdesk::test::RendezvousExchange client_exchange(rv, 1, "sess-164");
   nycdesk::SteadyClock clock;
@@ -163,10 +199,10 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   config.print_port = false;
   // 走的是**生产壳同一个入口**（RunPunchSource）：这一条用例要钉的正是"壳把打洞结果
   // 怎么交给会话"，不是另写一份等价的交接代码。
-  config.udp_punch = [&host_exchange, &clock](const std::atomic<bool>*,
-                                              std::unique_ptr<nycdesk::transport::Socket>* out,
-                                              std::string* reason, LinkFacts* facts) -> Status {
-    PunchWiringConfig punch = LoopbackPunch();
+  config.udp_punch = [&host_exchange, &clock, barrier](const std::atomic<bool>*,
+                                                       std::unique_ptr<nycdesk::transport::Socket>* out,
+                                                       std::string* reason, LinkFacts* facts) -> Status {
+    PunchWiringConfig punch = LoopbackPunch(barrier);
     return nycdesk::session::RunPunchSource(PunchRole::kHost, host_exchange, punch, clock, out,
                                             reason, facts);
   };
@@ -175,37 +211,54 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   const std::string path = nycdesk::test::TempLogPath("p2p-udp");
   nycdesk::test::StdoutCapture capture(path);
   std::thread host([config]() { (void)nycdesk::session::RunHost(config); });
-  std::thread client([&]() {
-    PunchWiringConfig punch = LoopbackPunch();
-    client_attempt = RunPunchExchange(PunchRole::kClient, client_exchange, punch, clock, nullptr);
-  });
-
-  // 先让客户端把打洞跑完（真 UDP 往返），再等宿主那一级自己宣布打通。
+  const auto punch_began = std::chrono::steady_clock::now();
+  // 打洞与握手都在**客户端这条线程**上完成，中间不回到测试线程。
   //
-  // 等的是 ，**不是** ：从 COL-243 起，宿主拿到打洞流之后
-  // 要等对端的第一个字节才跑会话握手（"探测通 ≠ 流通"），而这条用例的对端就是下面这个
-  // 客户端 —— 它不先开口，宿主那一行永远不会出现（等它 = 双方互相等到超时）。
-  client.join();
-  (void)WaitForLogLine(path, "p2p_path=udp_punched", 8000);
-  // 把这场会话真的跑起来：配对码握手也走这条 UDP 可靠流。否则宿主会在 SRP 上等满
-  // 超时（慢 10 秒），而"链路能建起来"也少了一半证据。
+  // 为什么：宿主拿到打洞流之后只等对端**3 秒内**的第一次开口（COL-243 的"探测通 ≠ 流通"）；
+  // 以前这里 client.join() 之后由测试线程再建通道、再握手 —— 被调度器按住的恰恰是那个线程时，
+  // 3 秒窗口在它恢复之前就过了，宿主打出 udp_skipped，用例看起来像"打洞失败"（COL-257 现场）。
+  // 让同一个线程紧接着握手，第一次开口与打洞成功之间只剩一次函数调用。
   bool srp_ok = false;
-  std::unique_ptr<nycdesk::transport::Channel> client_channel;
-  if (client_attempt.stream != nullptr) {
-    client_channel = nycdesk::test::MakeOpenChannel(std::move(client_attempt.stream), clock);
-    if (client_channel != nullptr) {
-      srp_ok = nycdesk::session::RunClientHandshake(*client_channel, clock, config.require_code, 3000) ==
-               nycdesk::session::SrpOutcome::Ok;
-      client_channel->Close();
+  std::uint64_t srp_ms = 0;
+  std::thread client([&]() {
+    PunchWiringConfig punch = LoopbackPunch(barrier);
+    client_attempt = RunPunchExchange(PunchRole::kClient, client_exchange, punch, clock, nullptr);
+    if (client_attempt.outcome != PunchOutcome::kPunched || client_attempt.stream == nullptr) {
+      return;
     }
-  }
+    std::unique_ptr<nycdesk::transport::Channel> channel =
+        nycdesk::test::MakeOpenChannel(std::move(client_attempt.stream), clock);
+    if (channel == nullptr) {
+      return;
+    }
+    const auto srp_began = std::chrono::steady_clock::now();
+    srp_ok = nycdesk::session::RunClientHandshake(*channel, clock, config.require_code, kGuardMs) ==
+             nycdesk::session::SrpOutcome::Ok;
+    srp_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              srp_began)
+            .count());
+    channel->Close();
+  });
+  client.join();
+  const std::uint64_t client_ms = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                            punch_began)
+          .count());
+  CHECK(client_attempt.outcome == PunchOutcome::kPunched);
+  // 宿主宣布打通是一个**事件**：握手成功之后它一定已经在日志里（失败时这条也能帮上归因）。
+  const bool host_punched = !WaitForLogLine(path, "p2p_path=udp_punched", kGuardMs).empty();
+  CHECK(host_punched);
   stop->store(true);
   host.join();
   const std::string log = capture.Read();
 
-  std::printf("    udp_client outcome=%d reason=%s\n", static_cast<int>(client_attempt.outcome),
-              client_attempt.reason.c_str());
-  CHECK(client_attempt.outcome == PunchOutcome::kPunched);
+  // 打印放在 capture.Read() 之后：宿主那一段 stdout 被接走了，期间的 printf 会进日志文件。
+  std::printf(
+      "    udp_client outcome=%d reason=%s elapsed_ms=%llu srp_ok=%d srp_ms=%llu guard_ms=%u\n",
+              static_cast<int>(client_attempt.outcome), client_attempt.reason.c_str(),
+              static_cast<unsigned long long>(client_ms), srp_ok ? 1 : 0,
+              static_cast<unsigned long long>(srp_ms), kGuardMs);
   CHECK(srp_ok);
   CHECK(nycdesk::test::HasLine(log, "srp_ok method=srp6a"));
   CHECK(!nycdesk::test::HasLine(log, "InvalidArgument"));
@@ -249,8 +302,10 @@ TEST(p2p_host_link_client_uses_same_fields) {
   std::snprintf(client.endpoint.host, sizeof(client.endpoint.host), "%s", "127.0.0.1");
   client.endpoint.port = 1;  // 打洞成功时不会用到（走的就是回环那条流）
   client.tls.enabled = false;
-  client.count = 1;
-  client.timeout_ms = 300;  // 对端不回包：本条只读建路那一行，随后超时是预期的
+  // count=0：本条只读**建路时打印的那一行**。以前是 count=1 + 300ms 超时，于是一次
+  // "打开通道"如果比 300ms 慢（2 核 runner 上会），用例读到的是空串而不是它要验的行 ——
+  // 判据变成了"通道打开得够快"。count=0 让 RunClient 打完这一行就直接走收尾，零墙钟。
+  client.count = 0;
   client.udp_punch = [&dialed](const std::atomic<bool>*,
                                std::unique_ptr<nycdesk::transport::Socket>* out, std::string*,
                                LinkFacts* facts) -> Status {

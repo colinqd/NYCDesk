@@ -31,6 +31,29 @@ struct Rendezvous {
   std::atomic<int> socket_opens{0};
 };
 
+/**
+ * 两端的"可以开打了"栅栏（COL-257）。
+ *
+ * 为什么需要：探测循环的成败不该取决于两个线程谁先被调度上。旧用例两端各自带着 2.5s
+ * 预算开打，2 核 runner 上出现过"一端跑满 16 轮、另一端一个探测包都没收到"的假红
+ * （reports/COL-257.md 的红原文）。这里让两端**都到了** open 之后那一步才放行探测：
+ * 成功判据变成"两端真的交换到包"这个事件，而不是"它在 2.5 秒内被调度上"。
+ *
+ * [timeout_ms] 只是卡死护栏：另一端根本没走到这一步时返回 false，由调用方把原因打出来。
+ */
+struct PunchBarrier {
+  std::mutex mu;
+  std::condition_variable cv;
+  int arrived{0};
+
+  bool ArriveAndWait(std::uint32_t timeout_ms) {
+    std::unique_lock<std::mutex> lock(mu);
+    ++arrived;
+    cv.notify_all();
+    return cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return arrived >= 2; });
+  }
+};
+
 class RendezvousExchange final : public session::PunchExchange {
  public:
   RendezvousExchange(std::shared_ptr<Rendezvous> rv, int side, const char* session_id = "sess-158")
