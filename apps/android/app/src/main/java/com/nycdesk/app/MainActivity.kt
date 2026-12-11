@@ -103,6 +103,7 @@ import com.nycdesk.app.net.host.HostTexts
 import com.nycdesk.app.net.host.HostUiController
 import com.nycdesk.app.net.ConnectProgress
 import com.nycdesk.app.net.ConnectStage
+import com.nycdesk.app.net.LegDeadline
 import com.nycdesk.app.net.NatMapping
 import com.nycdesk.app.net.P2pChannel
 import com.nycdesk.app.net.PunchAddress
@@ -874,6 +875,14 @@ class MainActivity : Activity() {
 
     /// 本次会话的「host:port」，只用于保活通知的副标题（用户下拉通知要能认出是哪一台）。
     private var sessionEndpoint: String = ""
+
+    /**
+     * 这次连接期间 App 退到过后台吗（COL-259）。
+     *
+     * 它是失败文案里唯一能区分「本端被系统挂起」与「对端没回应」的事实：两者的下一步
+     * 完全相反（等在前台重试 vs 去查被控端）。只在这一刻成立，所以每次连接开始时清零。
+     */
+    private var connectWentBackground = false
 
     /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
     private lateinit var droppedOverlay: View
@@ -5598,6 +5607,7 @@ class MainActivity : Activity() {
         connectStatus.text = ConnectProgress.progress(ConnectStage.PREPARE, target.addr)
         connectStatus.visibility = View.VISIBLE
         sessionEndpoint = target.addr
+        connectWentBackground = false
         // 设置页那张「主控端」卡删掉之后，默认端口改由主控页就地记：这次用的端口就是下次的预填值。
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
             .putInt(KEY_DEFAULT_PORT, target.port)
@@ -6783,6 +6793,7 @@ class MainActivity : Activity() {
         // 直接拒绝（ForegroundServiceStartNotAllowedException），而握手期间用户随时可能切走。
         // 先起服务，握手本身也不会因为进程被冻结而卡死。
         sessionEndpoint = "$host:$port"
+        connectWentBackground = false
         applyEffects(lifecycle.beginConnect())
         requestNotificationPermission()
 
@@ -6978,8 +6989,27 @@ class MainActivity : Activity() {
                     // 「卡在哪里 + 下一步做什么」。
                     connectStatus.text = ConnectProgress.failureStatus(connectStage, direct = pathIsDirect)
                     connectStatus.visibility = View.VISIBLE
-                    val failureHint =
+                    // 硬预算到点有它自己的事实：它发生在「这次连接期间 App 退到过后台」之后吗？
+                    // 这一位决定文案说「本端可能被挂起」还是「对端没回应」——两者下一步完全不同。
+                    val deadline = e.findCause<LegDeadline.Expired>()
+                    if (deadline != null) {
+                        // 界面之外留一行证据：切走/锁屏时用户看不到任何字，事后只能靠 logcat。
+                        Log.w(
+                            TAG,
+                            "channel_deadline budget_ms=${deadline.budgetMs} stage=${deadline.stage} " +
+                                "backgrounded=$connectWentBackground direct=$pathIsDirect",
+                        )
+                    }
+                    val failureHint = if (deadline != null) {
+                        ConnectProgress.channelDeadlineHint(
+                            deadline,
+                            pathTarget,
+                            pathIsDirect,
+                            connectWentBackground,
+                        )
+                    } else {
                         ConnectProgress.failureHint(connectStage, detail, pathTarget, pathIsDirect)
+                    }
                     // 身份变了不是「连不上」，是「要不要继续」（方案 §P0：提示 + 一键继续，不阻断）。
                     // 这一支必须排在 TLS_PIN_MISMATCH 之前：两者都是 CertificateException，
                     // 混在一起处理就会把「换过证书」报成「你填错了 pin」。
@@ -7021,8 +7051,10 @@ class MainActivity : Activity() {
                                 val notice = SessionDropNotice.forConnectFailure(detail)
                                 "${notice.title}：${notice.guidance}"
                             }
+                            // 兜底句不贴 pin 诊断（COL-259）：认不出来的失败与 pin 无关。
+                            // pin 那句只在真的 pin 校验失败的两支里出现（mismatch != null）。
                             mismatch == null ->
-                                failureHint ?: "连接失败：$detail${mismatchHint(host, port)}"
+                                failureHint ?: "连接失败：$detail"
                             phase == "会话通道" ->
                                 "连接失败：这台被控端的会话证书 pin 变了（换机器、换证书、重装都会换）。" +
                                     "点下面的「清除会话 pin」后重连 —— 会话身份会由被控端重新下发；" +
@@ -9087,8 +9119,12 @@ class MainActivity : Activity() {
     private fun applyEffects(effects: List<SessionLifecycle.Effect>) {
         for (effect in effects) {
             when (effect) {
-                SessionLifecycle.Effect.StartKeepAlive ->
-                    SessionForegroundService.start(this, sessionEndpoint)
+                SessionLifecycle.Effect.StartKeepAlive -> {
+                    // 握手全程在 FGS 下进行是「切后台不掉线」的前提；这一行与服务的
+                    // fgs.foreground 一起证明它真的起来了（被系统拒绝时服务自己会记一行）。
+                    val ok = SessionForegroundService.start(this, sessionEndpoint)
+                    Log.i(TAG, "fgs.start endpoint=$sessionEndpoint requested=$ok")
+                }
                 SessionLifecycle.Effect.StopKeepAlive -> SessionForegroundService.stop(this)
                 SessionLifecycle.Effect.ResumeVideo -> resumeVideo()
                 is SessionLifecycle.Effect.SessionDropped -> sessionDropped(effect.reason)
@@ -9313,6 +9349,9 @@ class MainActivity : Activity() {
         // 这里只记状态，不停服务 —— 停了就等于把会话交给系统随时掐断。
         // 锁存的鼠标键必须在切后台前放掉：用户在别的应用里没法松开它，回来时远端
         // 会一直处于「按住」——「一点就变成拖」且找不到原因。
+        // 握手期间切走是 COL-259 的现场：这一位让失败文案能说「本端可能被挂起」，
+        // 而不是把原因推给一台其实在等的被控端。
+        if (busy) connectWentBackground = true
         releaseMouseButtons("background")
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()
