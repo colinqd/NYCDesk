@@ -306,20 +306,62 @@ def _run_step(root: Path, step_id: str) -> tuple[int, str, float]:
     return result.returncode, detail or f"{step_id}=FAIL detail=no-gate-line", elapsed
 
 
-def _run_argv(root: Path, argv: list[str]) -> tuple[int, str, float]:
-    """跑一条「CI workflow 里的命令」（lint 车道）：不经 steps.json，但同一份 argv。"""
-    started = time.time()
+# 缺 Git Bash 的文案必须是「照做就能好」的：这条 low（2026-12-11 review）抓住的是，
+# 吞掉 `_bash_path()` 的 SystemExit 再退回裸 `bash` 之后，车道要么落到 System32 的 WSL 启动器
+# （0 秒就死），要么被跳过时把理由写成「本机没有 detekt/ktlint jar」—— 而真正缺的是 Git Bash。
+NO_GIT_BASH_REASON = (
+    "找不到可用的 Git Bash（已拒绝 System32 里的 WSL 启动器：它会把 C: 路径当不存在）。"
+    "装 Git for Windows，或把 <Git 安装目录>/bin 放进 PATH 后重试。"
+    "这是本机工具缺失，不是仓库问题。"
+)
+
+
+def _require_bash() -> str | None:
+    """拿 Git Bash 的绝对路径；拿不到返回 None。
+
+    绝不在这里退回裸 `bash`：Windows 上 PATH 里的 `bash.exe` 首先是 System32 的 WSL 启动器，
+    `ci_step._bash_path()` 明确拒绝它并 `raise SystemExit` —— 吞掉这个异常再退回裸 `bash`，
+    等于把「拒绝 WSL」的努力原路撤销。
+    """
+    try:
+        return ci_step._bash_path()
+    except SystemExit:
+        return None
+
+
+def _resolve_argv(argv: list[str]) -> tuple[list[str], str]:
+    """argv → 可直接执行的命令；返回 (command, reason)。reason 非空表示这条命令本机跑不了。"""
     command = list(argv)
     if command and command[0] in ("python", "python3"):
         command[0] = sys.executable
-    # 与探测用同一份 shell 解析（review 2026-12-11）：探测走 Git Bash 而执行走裸 `bash` 时，
-    # Windows 上执行会落到 System32 的 WSL 启动器 —— 探测说「能跑」、真正跑的时候 0 秒就死，
-    # 恰好把这次修复变成「不再跳过、改成必红」。ci_step._host_argv 是全仓库唯一那份解析
-    #（bash/sh、./脚本、flutter→cmd）。
+    if command and command[0] in ("bash", "sh"):
+        bash = _require_bash()
+        if bash is None:
+            return [], NO_GIT_BASH_REASON
+        return [bash, *command[1:]], ""
+    if command and command[0].startswith("./"):
+        # 相对脚本交给 bash 解释，但**脚本路径要留着**（只换解释器，不动 argv[0]）：
+        # 丢成 `[bash, *尾参]` 的话脚本根本没跑，而无参 bash 会安静地 exit 0（review 2026-12-11）。
+        bash = _require_bash()
+        if bash is None:
+            return [], NO_GIT_BASH_REASON
+        return [bash, *command], ""
     try:
-        command = ci_step._host_argv(command)
+        return ci_step._host_argv(command), ""
     except SystemExit:
-        pass
+        # `_host_argv` 只在拿不到 Git Bash 时抛这个（flutter→cmd 不抛）。
+        return [], NO_GIT_BASH_REASON
+
+
+def _run_argv(root: Path, argv: list[str]) -> tuple[int, str, float]:
+    """跑一条「CI workflow 里的命令」（lint 车道）：不经 steps.json，但同一份 argv。"""
+    started = time.time()
+    # 与探测用同一份 shell 解析：探测走 Git Bash 而执行走裸 `bash` 时，Windows 上执行会落到
+    # System32 的 WSL 启动器 —— 探测说「能跑」、真正跑的时候 0 秒就死。
+    command, reason = _resolve_argv(argv)
+    if reason:
+        # 以 `SKIP ` 开头：run() 据此把这条车道记成 SKIP（原因可见），而不是一次看不清来路的 FAIL。
+        return 2, f"SKIP argv={' '.join(argv)} 未执行：{reason}", time.time() - started
     result = subprocess.run(
         command, cwd=root, capture_output=True, text=False, check=False, env={**os.environ, "PYTHONIOENCODING": "utf-8"}
     )
@@ -346,11 +388,11 @@ def _local_skip(spec: dict) -> str:
         # Windows 上 PATH 里的 bash.exe 首先是 System32 里的 WSL 入口：用它跑探测会拿到 WSL 的
         # 「没有已安装的分发」警告并 rc=1，于是**jar 明明在**也判成「本机缺工具」，lint-kotlin
         # 车道被静默跳过（2026-12-11 实测：探测 rc=1，而 $HOME/.cache/nycdesk-lint 两个 jar 都在）。
-        # 与 ci_step._bash_path 用同一份解析。
-        try:
-            argv = [ci_step._bash_path(), *argv[1:]]
-        except SystemExit:
-            pass
+        # 拿不到 Git Bash 时**直接这么说**：不许用车道自己那句「缺 jar」冒充原因（review 2026-12-11）。
+        bash = _require_bash()
+        if bash is None:
+            return NO_GIT_BASH_REASON
+        argv = [bash, *argv[1:]]
     result = subprocess.run(argv, capture_output=True, check=False)
     if result.returncode == 0:
         return ""
@@ -536,7 +578,9 @@ def run(
                 code, detail, _elapsed = _run_step(root, step_id)
             details.append(detail)
             if code != 0:
-                status = "FAIL"
+                # `SKIP ` 是 _run_argv 的「本机跑不了这条命令」（缺 Git Bash）：如实记成 SKIP，
+                # 让它进 skipped 计数并带着原因出现，而不是混成一次 FAIL。
+                status = "SKIP" if detail.startswith("SKIP ") else "FAIL"
                 break
         seconds = time.time() - started
         if status == "PASS" and cache_allowed(spec, root):
