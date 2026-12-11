@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "20e73de24f2ebf1e",
-          "value": 23196,
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "0d870dc135575dde",
+          "value": 23211,
+          "why": "COL-248 复审后刷新 dup 棘轮基线（dup=23158 / cap=23211 / headroom=53 / input=b6b2ac09e30b）；质量阈值与 cap 公式一个未动"
         },
         "abs_headroom": {
-          "digest": "98a3ab7c340e8a03",
-          "value": 79,
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "2858dcd1057d3eae",
+          "value": 53,
+          "why": "COL-248 复审后刷新 dup 棘轮基线（dup=23158 / cap=23211 / headroom=53 / input=b6b2ac09e30b）；质量阈值与 cap 公式一个未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "890afd271aa90068",
-          "value": 23117,
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "f6121e9cec01d2dc",
+          "value": 23158,
+          "why": "COL-248 复审后刷新 dup 棘轮基线（dup=23158 / cap=23211 / headroom=53 / input=b6b2ac09e30b）；质量阈值与 cap 公式一个未动"
         },
         "files": {
           "digest": "1ff7b91c979ea344",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "afbfb7952f5d84cf",
-          "value": "14ff34df5c52c4870f14fac3bbe220cef998d16580ce860f476b5b9c4e61d156",
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "4ae8e3ba604150a5",
+          "value": "b6b2ac09e30b64dd325d1404a39c4be39745199ff1a3541e72ee524eaa497ee3",
+          "why": "COL-248 复审后刷新 dup 棘轮基线（dup=23158 / cap=23211 / headroom=53 / input=b6b2ac09e30b）；质量阈值与 cap 公式一个未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "804b718dedc82b71",
-          "value": 1546375,
-          "why": "合并 216(lint)+218(shell)+217(peer_state schema_rev 28) 后重签"
+          "digest": "11ef893116f02246",
+          "value": 1547412,
+          "why": "COL-248 复审后刷新 dup 棘轮基线（dup=23158 / cap=23211 / headroom=53 / input=b6b2ac09e30b）；质量阈值与 cap 公式一个未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
