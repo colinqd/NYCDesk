@@ -174,6 +174,12 @@ class SessionPathPlanTest {
                 SSLHandshakeException("handshake").apply { initCause(ConnectException("reset")) },
             ),
         )
+        // COL-259：本端的硬预算到点 = 这一条腿没成。它曾经不在白名单里，于是打洞交接花光
+        // 5 秒之后整次连接被抛掉了 —— 旁边那条好好的 TCP 直连一次都没被拨过。
+        assertTrue(
+            "打洞交接的预算到点必须能改拨另一条腿",
+            SessionPath.isConnectivityFailure(LegDeadline.Expired(5_000, LegDeadline.STAGE_PUNCH_HANDOFF)),
+        )
     }
 
     @Test

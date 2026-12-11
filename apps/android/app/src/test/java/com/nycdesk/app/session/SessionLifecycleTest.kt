@@ -145,6 +145,23 @@ class SessionLifecycleTest {
         assertEquals(emptyList<Effect>(), lifecycle.userDisconnect())
     }
 
+    /**
+     * 握手期就被取消（返回上一页 / 划掉 App）：保活必须当场撤掉（COL-259）。
+     *
+     * 只测 LIVE 那条会漏掉它 —— 握手期间的取消是「连接页点了连接、又退出去」这条常见路径，
+     * 服务留着就是一条「会话进行中」的假通知。
+     */
+    @Test
+    fun stopsServiceWhenHandshakeIsCancelled() {
+        val lifecycle = started()
+
+        val effects = lifecycle.userDisconnect()
+
+        assertEquals(Phase.IDLE, lifecycle.phase)
+        assertEquals(listOf(Effect.StopKeepAlive), effects)
+        assertFalse(lifecycle.keepAliveWanted)
+    }
+
     @Test
     fun allowsReconnectAfterDrop() {
         val lifecycle = started()
