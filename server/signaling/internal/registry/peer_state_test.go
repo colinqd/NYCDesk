@@ -126,31 +126,71 @@ func TestPeerStateLostWhenOneSideDetaches(t *testing.T) {
 	}
 }
 
-// 对端声明不支持打洞（supports=false）→ hurt 之外那一端收到 refused，而不是白等一个预算。
+// 对端声明不支持打洞（supports=false）→ 会话里的另一端**当场**收到 refused，且只发一次。
+//
+// 口径（PR #3 review #3 起）：判据是「已知端点里存在不支持者」，与谁先报无关。所以不支持
+// 的那一端一报，另一端立刻就知道这条腿没意义 —— 不必先等它自己也报一遍。
 func TestPeerStateRefusedWhenPeerDoesNotSupportPunch(t *testing.T) {
 	ctx := context.Background()
-	reg, hostPeer, viewerPeer, hostSink, viewerSink := newPeerStateSession(t, "sess-ps-refuse")
+	reg, hostPeer, viewerPeer, _, viewerSink := newPeerStateSession(t, "sess-ps-refuse")
 
 	noPunch := punchHost()
 	noPunch.Supports = false
 	if _, err := reg.SubmitPunch(ctx, "sess-ps-refuse", hostPeer.ID, noPunch); err != nil {
 		t.Fatalf("SubmitPunch(host): %v", err)
 	}
-	// 主机先声明不支持：此时主控端还没 offer，服务器替它记下"这一端说不行"。
-	if countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused) != 0 {
-		t.Fatalf("对端还没上报时不该凭空说 refused：%+v", viewerSink.events)
+	if countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused) != 1 {
+		t.Fatalf("对端声明不支持时，另一端应立刻收到 1 条 punch/Refused，实际 %+v", viewerSink.events)
 	}
+
+	// 主控端随后报自己支持：refused 不该重复发（重复会让界面把同一件事当成新事件）。
 	if _, err := reg.SubmitPunch(ctx, "sess-ps-refuse", viewerPeer.ID, punchViewer()); err != nil {
 		t.Fatalf("SubmitPunch(viewer): %v", err)
 	}
-	if countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused) != 1 {
-		t.Fatalf("主控端应收到 1 条 punch/Refused，实际 %+v", viewerSink.events)
+	if got := countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused); got != 1 {
+		t.Fatalf("refused 重复发了：共 %d 条", got)
 	}
-	// 同时也会收到 peer_arrived（两端都报过端点）—— 两条事实并存，由客户端决定先信谁。
+	// 同时仍会收到 peer_arrived（两端都报过端点）—— 两条事实并存，由客户端决定先信谁。
 	if countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStatePeerArrived) != 1 {
 		t.Fatalf("两端都报过端点，应同时收到 1 条 peer_arrived，实际 %+v", viewerSink.events)
 	}
-	_ = hostSink
+}
+
+// refused 的判定必须与提交顺序无关（PR #3 review #3）。
+//
+// 两种顺序在线上都真实存在：主控端先报（STUN 完才报），或宿主先收到 offer 再回。
+// 判据只看"已知端点里有没有不支持的那一个"，不看它是谁在第几步报的。
+func TestPeerStateRefusedRegardlessOfOrder(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("主控端先报、宿主后报不支持", func(t *testing.T) {
+		reg, hostPeer, viewerPeer, _, viewerSink := newPeerStateSession(t, "sess-refuse-order-a")
+		if _, err := reg.SubmitPunch(ctx, "sess-refuse-order-a", viewerPeer.ID, punchViewer()); err != nil {
+			t.Fatalf("SubmitPunch(viewer): %v", err)
+		}
+		noPunch := punchHost()
+		noPunch.Supports = false
+		if _, err := reg.SubmitPunch(ctx, "sess-refuse-order-a", hostPeer.ID, noPunch); err != nil {
+			t.Fatalf("SubmitPunch(host): %v", err)
+		}
+		if countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused) != 1 {
+			t.Fatalf("后报的不支持者也要让对端收到 refused，实际 %+v", viewerSink.events)
+		}
+	})
+
+	t.Run("双方都支持时不得凭空发 refused", func(t *testing.T) {
+		reg, hostPeer, viewerPeer, hostSink, viewerSink := newPeerStateSession(t, "sess-refuse-order-b")
+		if _, err := reg.SubmitPunch(ctx, "sess-refuse-order-b", viewerPeer.ID, punchViewer()); err != nil {
+			t.Fatalf("SubmitPunch(viewer): %v", err)
+		}
+		if _, err := reg.SubmitPunch(ctx, "sess-refuse-order-b", hostPeer.ID, punchHost()); err != nil {
+			t.Fatalf("SubmitPunch(host): %v", err)
+		}
+		if n := countState(viewerSink, protocol.PeerLegPunch, protocol.PeerStateRefused) +
+			countState(hostSink, protocol.PeerLegPunch, protocol.PeerStateRefused); n != 0 {
+			t.Fatalf("两端都支持打洞时不该有 refused，实际 %d 条", n)
+		}
+	})
 }
 
 func statesOf(sink *peerStateSink, leg protocol.PeerLeg) []protocol.PeerState {
