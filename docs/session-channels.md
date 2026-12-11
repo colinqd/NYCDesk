@@ -109,7 +109,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 1. **协商期**：客户端不支持光标通道 → 被控端全程 `cursor_baked=true`，客户端不隐藏本地光标。
    WGC 拿不到 `IGraphicsCaptureSession2` 时 `SetCursorBaking(false)` 返回 `NotSupported`，
    通道不启用，`cursor_baked` 保持 `true`。
-2. **运行期**（`schema_rev=29`，COL-228 引入、schema_rev 29 沿用）：3 秒无 cursor 或发送失败 → 被控端切回烘焙并发
+2. **运行期**（COL-228 引入，历史 `schema_rev 27`）：3 秒无 cursor 或发送失败 → 被控端切回烘焙并发
    `session.cursor_fallback{baked, reason, last_seq, timestamp_us}`；主控端收起本地合成光标。
    回退后主控端 1 秒重发协商信号即可再激活，一次回退不锁死。
 3. **互斥**：`cursor_baked` 与光标通道互斥；客户端在收到 `cursor_baked=false` 之前一个像素都不画。
