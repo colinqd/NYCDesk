@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b12054c3d27f4ed6",
-          "value": 24167,
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "d5b8952d85394afa",
+          "value": 24189,
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "abs_headroom": {
-          "digest": "dd8e8c8c9dae8978",
-          "value": 558,
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "b2cc86ae48fd3b87",
+          "value": 578,
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "97eae470fe88a153",
-          "value": 23609,
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "3f1c49a0e9c21b50",
+          "value": 23611,
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "files": {
-          "digest": "af6b495dd2d7c117",
-          "value": 1131,
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "6cc6eefb674286f7",
+          "value": 1134,
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "032f332cb376e105",
-          "value": "28e4baca972c6690fcabe18e148b46aab71cddadc98ce25b8db616c5470bbe93",
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "3ddea6ccb245de9f",
+          "value": "553b8764ffa5a00efdb6ecdfd123deb78d02254b5c2dd13ac3001c4e1e1453f4",
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "1f45ff82a578af3a",
-          "value": 1611162,
-          "why": "COL-272：接管宿主日志追读（desktop）+ 版本 0.5.14；dup 基线随新增代码刷新，阈值未改"
+          "digest": "093a2f7134262268",
+          "value": 1612582,
+          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
