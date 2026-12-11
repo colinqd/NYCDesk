@@ -22,12 +22,33 @@
 | `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
 | `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
 | `flutter-build` | windows-2022 | 下载 artifact `win_media-msvc`（`needs: native-msvc`）、flutter.pub、build windows --debug | 20 min |
-| `native-mingw` | windows-2025 | mingw.configure / build / ctest | 18 min |
-| `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 22 min |
+| `native-mingw` | windows-2025 | mingw.configure / build / ctest | 27 min |
+| `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 27 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
 
 job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
 `android-unit` 约 4 分钟；拆出 `flutter-build` 是为了不让构建把测试 job 推过 25 分钟）。
+
+### 2.1 job 超时怎么算（COL-253/261，2026-12-11）
+
+**算式：`job 预算 ≥ Σ(该 job 每个步骤的 timeout_min) + 5`**，5 分钟是 checkout / 装工具链 / 上传产物的固定开销。
+`ci_step.py --verify-workflow` 会把这条断言跑一遍，`ci.yml` 与 `steps.json` 两处的
+`timeout-minutes` 还必须同值。两个算例（数字都来自实际 pin 的步骤上限）：
+
+| job | 步骤上限 | Σ | +5 | job 预算 |
+|---|---|---|---|---|
+| `native-msvc` | msvc.build 12 + msvc.ctest 10 | 22 | 27 | **27** |
+| `native-mingw` | mingw.configure 4 + mingw.build 10 + mingw.ctest 8 | 22 | 27 | **27** |
+
+为什么按步骤上限而不是按实测墙钟（本机 mingw 合计 228 s、msvc 239 s）：**上限才是某一步可能真的跑到的地方。**
+步骤跑到自己的上限时，job 若先被 GitHub 掐掉，`GATE` 行、重试 `WARNING`、`SUMMARY` 一个都写不出来，
+失败就退化成一个没有原因的「job timed out」——2026-12-11 之前 `native-msvc` 的 22 分钟**正好等于**
+msvc.build 12 + msvc.ctest 10，就是这么一种「看着有余量、其实零余量」的状态。实测数字只用来判断
+「离上限还有多远」，写在 `steps.json` 的 `measured` 里并注明出处。
+
+**加步骤或抬步骤上限时**：先改 `steps.json` 的 `timeout_min`，再按算式抬 job 预算，两处一起改，
+否则 `--verify-workflow` 报 `timeout_min=… 不够` 或 `两处不一致`。ctest 步骤还有一条更硬的约束：
+上限必须容得下 `--repeat until-pass:N` 的最坏情况——`套件时长 + 最慢用例 ×(N−1) + 60 s`。
 
 ## 3. 本地镜像
 

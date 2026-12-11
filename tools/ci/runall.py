@@ -136,7 +136,16 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("rules_guard", "rules_guard_lock_deleted"),
     # 2026-12-03：--only 的局部结果不许冒充全绿——首行必须 PARTIAL:（编排层自检）。
     ("runall", "partial_banner"),
-    # dup 棘轮三条：同 digest 凭空降值必须红、代码真变了不报警、YELLOW 边界 199/200/-1。
+    # COL-261 的下载器（tools/ci/fetch_pinned.sh）不是门禁，但它守的是**所有下载**这条公共路径：
+    # 2026-12-11 review 抓到的真 bug 是「传输中途断（rc!=0 但 http_code 已是 200）被当成 4xx 判死」，
+    # 没有假 curl 只能靠读代码发现。五条各对应一个分支：重试后成功 / 一直断 / 404 不重试 /
+    # 内容不对也要重试 / 命中缓存一次都不下载。
+    ("fetchpin", "transient_reset_then_success"),
+    ("fetchpin", "midtransfer_200_exits_3"),
+    ("fetchpin", "http_404_no_retry"),
+    ("fetchpin", "badsha_retries_then_exit3"),
+    ("fetchpin", "cache_hit_skips_download"),
+    # dup 棘轮三条：同 digest 凭空降值必红、代码真变了不报警、YELLOW 边界 199/200/-1。
     ("dup", "dup_ratchet_drop_over_20pct"),
     ("dup", "dup_ratchet_digest_changed_no_alarm"),
     ("dup", "dup_status_boundary_199_200_neg1"),
@@ -172,6 +181,37 @@ def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int
                     payload = None
                 break
     return result.returncode, payload, stdout, stderr
+
+
+def _run_fetchpin_selftest(root: Path) -> tuple[int, dict | None, str, str]:
+    """跑 tools/ci/fetch_pinned.sh --selftest --json。
+
+    bash 调不动时（没 bash 的平台）返回 payload=None —— 那时 EXPECTED_FIXTURES 里那五条会 MISS，
+    selftest 如实变红，而不是假装通过。
+    """
+    # bash 路径借 ci_step._bash_path：Windows 上 PATH 里的 bash.exe 首先是 System32 的 WSL 入口，
+    # 用它跑脚本会报「No such file or directory」，看起来像仓库缺文件（ci_step 里有实测记录）。
+    try:
+        from ci_step import _bash_path
+        bash = _bash_path()
+    except (ImportError, SystemExit) as exc:
+        return 1, None, "", f"找不到可用的 Git Bash: {exc}"
+    command = [bash, str(root / "tools" / "ci" / "fetch_pinned.sh"), "--selftest", "--json"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=False, check=False, cwd=str(root))
+    except OSError as exc:
+        return 1, None, "", f"跑不动 bash: {exc}"
+    stdout = _decode_output(result.stdout)
+    payload: dict | None = None
+    for line in reversed(stdout.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                payload = None
+            break
+    return result.returncode, payload, stdout, _decode_output(result.stderr)
 
 
 def _short(item: dict) -> str:
@@ -358,6 +398,16 @@ def run_selftest(root: Path, as_json: bool) -> int:
     """对违规夹具做反向断言，返回退出码。"""
     detected: dict[tuple[str, str], str] = {}
     gate_output: dict[str, str] = {}
+
+    # fetch_pinned.sh 是 bash 不是门禁模块（没有 PASS/FAIL 判据），_run_gate 的
+    # `python <script>` 跑不动它，所以单独走一条：位置在这里而不是另起 runner。
+    fetch_code, fetch_payload, fetch_out, fetch_err = _run_fetchpin_selftest(root)
+    if fetch_payload is not None:
+        for item in fetch_payload.get("detected", []):
+            detected[("fetchpin", str(item.get("fixture", "")))] = str(item.get("detail", ""))
+    else:
+        gate_output["fetchpin"] = (fetch_err or fetch_out).strip()[-500:]
+
     for name, script in GATES:
         if name not in SELFTEST_GATES:
             continue
