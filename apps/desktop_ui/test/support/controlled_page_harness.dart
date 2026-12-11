@@ -10,8 +10,8 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
-/// 把被控页端起来。[settingsStore] 为 null 时媒体授权开关是禁用的（没有地方存），
-/// 但文案与问号照常渲染 —— 文案类断言不需要一只能写的开关。
+/// 把被控页端起来。[settingsStore] 为 null 时「画面质量」与 TLS 那一行不画
+/// （没有地方存，给一个改不动的控件更糟）——所以断言这两块的用例必须注入一个 store。
 Future<void> pumpControlledPage(
   WidgetTester tester,
   ControlledSessionController controller, {
@@ -20,7 +20,6 @@ Future<void> pumpControlledPage(
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
   VoidCallback? onOpenLogs,
-  VoidCallback? onOpenSettings,
 }) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
@@ -31,7 +30,6 @@ Future<void> pumpControlledPage(
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,
       onOpenLogs: onOpenLogs,
-      onOpenSettings: onOpenSettings,
     ),
   ));
 }
@@ -44,4 +42,21 @@ Future<void> showControlledSignalingMode(WidgetTester tester) async {
   await tester.pump();
   await tester.tap(segment);
   await tester.pump();
+}
+
+/// 展开被控页「画面质量 → 高级」（帧率 / 码率 / 最大宽度 / 捕获源）。
+///
+/// 已经展开时不再点：再点一次会把它收起来，断言就会莫名其妙地失败。
+Future<void> expandQualityAdvanced(WidgetTester tester) async {
+  final Finder section = find.byKey(const Key('controlledQualityAdvanced'));
+  if (section.evaluate().isEmpty) {
+    return;
+  }
+  if (find.byKey(const Key('controlledQualityAdvancedBody')).evaluate().isNotEmpty) {
+    return;
+  }
+  await tester.ensureVisible(section);
+  await tester.pumpAndSettle();
+  await tester.tap(section);
+  await tester.pumpAndSettle();
 }

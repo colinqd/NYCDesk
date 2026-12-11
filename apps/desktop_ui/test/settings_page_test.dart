@@ -1,32 +1,28 @@
-// 设置页的行为口径（NYCD-184 第二批）：写盘时机、错误提示、去重后的落点。
+// 设置页的行为口径（NYCD-184 第二批 → COL-249）：写盘时机、错误提示、去重后的落点。
 //
-// 与旧版的差别（IA 重排，规格 `nycd-settings-ia-spec.md`）：
-//   * 端点地址（host/port/pin 手填）整段删除 → 那四条 UI 用例随之删除。它们的**底层行为**
-//     （EndpointStore 的 saveUser / clearUser / 三级优先级）仍由 pairing_page_test 与
-//     desktop_settings_test 直接覆盖；删掉的只是"在设置页里编辑它"这条路，而这条路
-//     被规格明确取消（信令服务器列表取代）。
-//   * 三个媒体开关与监听端口从设置页删除 → 覆盖搬到 controlled_page_test（同一个 store、
-//     同一份写盘断言，且那才是唯一可编辑处）。这里改为断言"设置页不再出现它们、并说明去哪改"。
-//   * 画面质量四项进「高级」折叠 → 用例先 expandAdvanced 再操作。
+// COL-249（用户 2026-12-10）：设置页只剩全局项，角色相关的四组整段删除。被删掉的
+// 行为并没有消失，只是换了家 —— 覆盖也一起搬走：
+//   * 画面质量 / TLS / 监听端口 / 配对码 → `controlled_page_test` 与
+//     `quality_preset_test`（同一个 store、同一份写盘断言，且那才是唯一可编辑处）；
+//   * 历史连接 / 信令服务器列表 → `pairing_page_test`；
+//   * 媒体与注入授权 → 设置项本身已删除，由 `controlled_host_arguments_test` 钉住
+//     "宿主参数恒放行"。
+// 这里保留的是**设置页自己**的行为：诊断开关写盘、不冲掉别处写的字段、身份 / 信任 /
+// manifest 的读数与失败态。
 
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
-import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
-import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
+import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
 import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
-import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 
 import 'support/expect_keys.dart';
 import 'support/fake_settings_store.dart';
-import 'support/fake_signaling_servers.dart';
-import 'support/pairing_fakes.dart';
 import 'support/settings_page_harness.dart';
 
 class FakeTrust extends DesktopTrust {
@@ -73,10 +69,7 @@ void main() {
     ValueChanged<DesktopSettings>? onSettingsChanged,
     VoidCallback? onEndpointChanged,
     Future<ManifestInspection> Function(String path)? inspectManifest,
-    SignalingServersController? signalingServers,
-    ServerBookStore? serverBookStore,
     IdentityProbe? identityProbe,
-    bool advanced = true,
   }) {
     return pumpSettingsPage(
       tester,
@@ -87,189 +80,105 @@ void main() {
       onSettingsChanged: onSettingsChanged,
       onEndpointChanged: onEndpointChanged,
       inspectManifest: inspectManifest,
-      signalingServers: signalingServers,
-      serverBookStore: serverBookStore,
-      advanced: advanced,
     );
   }
 
-  testWidgets('画面质量改完立刻写盘（不用按保存）；帧率在「高级」里也立即写盘',
-      (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
-
-    await tester.tap(find.byKey(const Key('settingsQualityPreset_economy')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.maxWidth, 960);
-    expect(settingsStore.savedSettings?.controlled.bitrateKbps, 800,
-        reason: '预设不是"一次只改一个字段"，改完这一次就已经落盘');
-
-    await expandAdvanced(tester);
-    await tester.tap(find.byKey(const Key('settingsFps-60')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.fps, 60);
+  testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {
+    await pumpPage(tester);
+    await tapVisible(tester, 'settingsDiagnosticsSwitch');
+    expect(settingsStore.savedSettings?.diagnosticsOverlay, isTrue);
   });
 
-  testWidgets('写盘不会把「关窗提示已关闭」「上次停在哪一页」冲回默认（页面不显示的字段要原样带回去）',
+  testWidgets('写盘不会把被控端页写的字段冲回默认（页面不显示的字段要原样带回去）',
       (WidgetTester tester) async {
-    const DesktopSettings initial =
-        DesktopSettings(closeToTrayNoticeDisabled: true, lastTab: 'controlled');
+    // 被控端页写下的端口 / 帧率 / 配对码、托盘写下的关窗提示、壳写下的 last_tab：
+    // 设置页只改诊断开关，其余一个都不许动。
+    const DesktopSettings initial = DesktopSettings(
+      controlled: ControlledSettings(
+        listenPort: 47000,
+        fps: 15,
+        pairCode: '123456',
+        maxWidth: 1280,
+        bitrateKbps: 2000,
+      ),
+      closeToTrayNoticeDisabled: true,
+      lastTab: 'controlled',
+    );
     settingsStore.savedSettings = initial;
-    await pumpPage(tester, initial: initial, advanced: false);
+    await pumpPage(tester, initial: initial);
 
-    await tester.tap(find.byKey(const Key('settingsQualityPreset_sharp')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.maxWidth, 0);
-    expect(settingsStore.savedSettings?.closeToTrayNoticeDisabled, isTrue,
-        reason: '托盘那边写下的字段不许被这一页的整份重建冲掉');
-    expect(settingsStore.savedSettings?.lastTab, 'controlled',
-        reason: '壳写下的"上次停在哪一页"同样不许被冲掉');
+    await tapVisible(tester, 'settingsDiagnosticsSwitch');
+
+    final DesktopSettings? saved = settingsStore.savedSettings;
+    expect(saved?.diagnosticsOverlay, isTrue);
+    expect(saved?.controlled, initial.controlled,
+        reason: '整份重建把别的页面写的值冲掉，是这一页最容易犯的错');
+    expect(saved?.closeToTrayNoticeDisabled, isTrue);
+    expect(saved?.lastTab, 'controlled');
   });
 
   testWidgets('配对码不在设置页里改：这一页没有那一格（改到被控端页两张卡片下）',
       (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
+    await pumpPage(tester);
     // 用户 2026-12-10（COL-244）：配对码不要藏在设置里，改到被控端页。
     // 两个入口会让状态对不上，所以这里是**没有**输入框，不是只读回显。
     expect(find.byKey(const Key('settingsPairCodeField')), findsNothing);
     expect(find.textContaining('填够 6 位即保存'), findsNothing);
   });
 
-  testWidgets('保存被控端参数：写盘并回调新值；明文带红字警告', (WidgetTester tester) async {
-    DesktopSettings? pushed;
-    // 初始设置里带一个码：它由被控端页写，设置页整份重建时必须原样带回去（不许被冲掉）。
-    await pumpPage(
-      tester,
-      initial: const DesktopSettings(
-        controlled: ControlledSettings(pairCode: '123456'),
-      ),
-      onSettingsChanged: (DesktopSettings value) => pushed = value,
-    );
-
-    await tapKey(tester, 'settingsTlsSwitch');
-    expectKey('settingsPlaintextWarning');
-
-    await tapKey(tester, 'settingsSaveControlledButton');
-
-    expect(settingsStore.savedSettings?.controlled.tls, SessionTlsMode.plaintext);
-    // 配对码不在这一页改，但保存别的字段时**不许把它冲掉**（它由被控端页写）；
-    // 这里用初始设置里的码来钉：整份重建后它必须原样还在。
-    expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
-    expect(pushed?.controlled.tls, SessionTlsMode.plaintext);
-    expect(
-      tester.widget<Text>(find.byKey(const Key('settingsControlledMessage'))).data,
-      contains('下次点「允许被控」时生效'),
-    );
-  });
-
-  testWidgets('监听端口在设置页只读：显示当前值并指向被控端页（唯一可编辑处）',
-      (WidgetTester tester) async {
-    await pumpPage(
-      tester,
-      initial: const DesktopSettings(controlled: ControlledSettings(listenPort: 9000)),
-      advanced: false,
-    );
+  testWidgets('监听端口不在设置页里改：连只读那一格也删掉了', (WidgetTester tester) async {
+    await pumpPage(tester,
+        initial: const DesktopSettings(controlled: ControlledSettings(listenPort: 9000)));
+    // COL-249：端口唯一可编辑处是被控端页「直连设置」；只读回显同样不留（它是第二个说法）。
     expectNoKey('settingsListenPortField');
-    expect(
-      tester.widget<Text>(find.byKey(const Key('settingsListenPortFact'))).data,
-      '9000',
-    );
-    expect(find.textContaining('在被控端页修改'), findsOneWidget);
+    expectNoKey('settingsListenPortFact');
+    expectNoKey('settingsListenPortHint');
   });
 
-  testWidgets('媒体支持：三个开关在通用组，切一下立刻写盘', (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
-    expectKey('settingsMediaSupportCard');
-    expectKey('settingsMediaRestartHint');
-
-    // 默认：远程输入开、摄像头与麦克风关（长驻被控 ≠ 默认把摄像头交出去）。
-    expect(
-      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowCameraSwitch'))).value,
-      isFalse,
-    );
-    expect(
-      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAllowAudioSwitch'))).value,
-      isFalse,
-    );
-
-    await tester.tap(find.byKey(const Key('settingsAllowCameraSwitch')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.allowRemoteCamera, isTrue);
-    expect(settingsStore.savedSettings?.controlled.allowRemoteAudio, isFalse,
-        reason: '开摄像头不许顺手把麦克风也开了');
-
-    await tester.tap(find.byKey(const Key('settingsAllowAudioSwitch')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.allowRemoteAudio, isTrue);
-
-    await tester.tap(find.byKey(const Key('settingsAllowInputSwitch')));
-    await tester.pumpAndSettle();
-    expect(settingsStore.savedSettings?.controlled.allowRemoteInput, isFalse);
+  testWidgets('媒体与注入授权：设置页没有任何开关（不是置灰、不是默认选中）',
+      (WidgetTester tester) async {
+    await pumpPage(tester);
+    expectNoKey('settingsMediaSupportCard');
+    expectNoKey('settingsMediaRestartHint');
+    expectNoKey('settingsAllowInputSwitch');
+    expectNoKey('settingsAllowCameraSwitch');
+    expectNoKey('settingsAllowAudioSwitch');
   });
 
-  testWidgets('端点配置整段删除（信令服务器列表取代）；配对页仍读端点层', (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
+  testWidgets('媒体与注入授权：连文案都不留（用户 2026-12-10：「不要留」）',
+      (WidgetTester tester) async {
+    await pumpPage(tester);
+    expect(find.textContaining('摄像头'), findsNothing);
+    expect(find.textContaining('麦克风'), findsNothing);
+    expect(find.textContaining('键鼠'), findsNothing);
+  });
+
+  testWidgets('画面质量不在设置页：这一页没有可写盘的画质入口', (WidgetTester tester) async {
+    await pumpPage(tester);
+    for (final String key in <String>[
+      'settingsQualityGroup',
+      'settingsQualityPreset_balanced',
+      'settingsFpsSelector',
+      'settingsBitrateDropdown',
+    ]) {
+      expectNoKey(key);
+    }
+    // 改一次诊断开关：写出去的那份设置里画质字段必须原样（这一页根本没碰它们）。
+    await tapVisible(tester, 'settingsDiagnosticsSwitch');
+    expect(settingsStore.savedSettings?.controlled.maxWidth, 0);
+    expect(settingsStore.savedSettings?.controlled.bitrateKbps, 0);
+  });
+
+  testWidgets('端点配置整段删除（信令服务器列表取代）；设置页也没有那张管理面板',
+      (WidgetTester tester) async {
+    await pumpPage(tester);
     expectNoKey('settingsEndpointSection');
     expectNoKey('settingsEndpointSource');
     expectNoKey('settingsHostField');
     expectNoKey('settingsPortField');
     expectNoKey('settingsSaveEndpointButton');
     expectNoKey('settingsEndpointMessage');
-    // 留下的是唯一的管理面板。
-    expectKey('settingsServersGroup');
-  });
-
-  testWidgets('信令服务器：管理面板三操作都在；两个选择器用的是同一份数据',
-      (WidgetTester tester) async {
-    final SignalingServersController servers = await loadedSignalingServers(
-      list: SignalingServerList(
-        servers: <SignalingServerEntry>[kPinnedServer, kPinlessServer],
-      ),
-    );
-    addTearDown(servers.dispose);
-    await pumpPage(tester, signalingServers: servers);
-
-    // 管理面板（唯一一份可编辑列表）。
-    expectKey('settingsSignalingServerRow-${kPinnedServer.addr}');
-    expectKey('settingsSignalingServerSelect-${kPinnedServer.addr}');
-    expectKey('settingsSignalingServerEdit-${kPinnedServer.addr}');
-    expectKey('settingsSignalingServerDelete-${kPinnedServer.addr}');
-
-    // 被控端模式的选择器：点一台有 pin 的即选中（与宿主启动参数读同一份）。
-    await tester.tap(
-        find.byKey(Key('settingsControlledSignalingChip-${kPinnedServer.addr}')));
-    await tester.pump();
-    expect(servers.selectedAddress, kPinnedServer.addr);
-    expect(
-      tester.widget<Text>(find.byKey(const Key('settingsSignalingSelected'))).data,
-      contains('生产'),
-    );
-
-    // 主控端模式的选择器：同一份数据；没有 pin 的那台点了要给理由、且选中项不变。
-    await tester.tap(
-        find.byKey(Key('settingsControllerSignalingChip-${kPinlessServer.addr}')));
-    await tester.pump();
-    expect(find.text(kSignalingMissingPinReason), findsOneWidget);
-    expect(servers.selectedAddress, kPinnedServer.addr);
-  });
-
-  testWidgets('主控端历史连接：列出记录，清空要真的写盘', (WidgetTester tester) async {
-    final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
-      servers: <ServerEntry>[ServerEntry(host: '192.168.1.20', port: 7812)],
-      selectedAddress: '192.168.1.20:7812',
-    ));
-    await pumpPage(tester, serverBookStore: books, advanced: false);
-
-    expectKey('settingsHistoryRow-192.168.1.20:7812');
-    await tapVisible(tester, 'settingsClearHistoryButton');
-
-    expect(books.book.servers, isEmpty, reason: '清空必须写回服务器簿，不是只改界面');
-    expectKey('settingsHistoryEmpty');
-  });
-
-  testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {
-    await pumpPage(tester, advanced: false);
-    await tapKey(tester, 'settingsDiagnosticsSwitch');
-    expect(settingsStore.savedSettings?.diagnosticsOverlay, isTrue);
+    expectNoKey('settingsServersGroup');
   });
 
   testWidgets('manifest 验签失败：显示原因，且不提供写入按钮', (WidgetTester tester) async {
@@ -295,7 +204,7 @@ void main() {
 
     await tester.enterText(
         find.byKey(const Key('settingsManifestPathField')), r'D:\nycdesk\bad.json');
-    await tapKey(tester, 'settingsImportManifestButton');
+    await tapVisible(tester, 'settingsImportManifestButton');
 
     final Finder result = find.byKey(const Key('settingsManifestResult'));
     expect(result, findsOneWidget);
@@ -311,7 +220,7 @@ void main() {
     await pumpPage(tester);
     await tester.enterText(
         find.byKey(const Key('settingsManifestPathField')), r'D:\nycdesk\x.json');
-    await tapKey(tester, 'settingsImportManifestButton');
+    await tapVisible(tester, 'settingsImportManifestButton');
     final Finder result = find.byKey(const Key('settingsManifestResult'));
     expect(result, findsOneWidget);
     expect(
@@ -387,6 +296,7 @@ void main() {
     // 主控页的操作行里没有它了（NYCD-189：演示不是连接，搬到设置 → 诊断）。
     expect(find.byKey(const Key('pairingPreviewButton')), findsNothing);
     final Finder preview = find.byKey(const Key('settingsPreviewButton'));
+    expect(preview, findsOneWidget);
     await tester.scrollUntilVisible(preview, 240, scrollable: find.byType(Scrollable).first);
     await tester.tap(preview);
     await tester.pumpAndSettle();

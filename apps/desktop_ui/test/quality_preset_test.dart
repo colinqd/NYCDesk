@@ -3,14 +3,21 @@
 // 用户实测「收到的图像太差」，查出来是设置里躺着 `--max-width 640 --bitrate 300`。
 // 那不是他决定的清晰度——是两个下拉框各被调了一半的结果。人对"清晰"只有一个概念，
 // 所以界面也只能给他一个旋钮。
+//
+// COL-249（2026-12-10）：这块界面从设置页搬到**被控端页**（它是被控端的采集参数），
+// 所以下面几条 widget 用例端的是 `pumpControlledPage`，键前缀 `controlledQuality*`。
 
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'support/controlled_fakes.dart';
+import 'support/controlled_page_harness.dart';
 import 'support/expect_keys.dart';
-import 'support/settings_page_harness.dart';
+import 'support/fake_settings_store.dart';
+import 'support/window.dart';
 
 void main() {
   group('三档映射', () {
@@ -177,48 +184,48 @@ void main() {
     });
   });
 
-  testWidgets('设置页：选均衡会把两个值一起写进去，并如实显示当前生效', (WidgetTester tester) async {
+  testWidgets('被控页：选均衡会把两个值一起写进去，并如实显示当前生效', (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
-    await pumpSettingsPage(
+    await _pumpControlledWithQuality(
       tester,
-      initial: const DesktopSettings(
-        controlled: ControlledSettings(maxWidth: 640, bitrateKbps: 800),
-      ),
+      const DesktopSettings(controlled: ControlledSettings(maxWidth: 640, bitrateKbps: 800)),
       onSettingsChanged: saved.add,
     );
 
     final ChoiceChip balanced = tester.widget<ChoiceChip>(
-      find.byKey(const Key('settingsQualityPreset_balanced')),
+      find.byKey(const Key('controlledQualityPreset_balanced')),
     );
     expect(balanced.selected, isFalse, reason: '640/800 不属于任何预设，应显示为自定义');
 
-    await tapVisible(tester, 'settingsQualityPreset_balanced');
+    await tapVisible(tester, 'controlledQualityPreset_balanced');
 
+    expect(saved.last.controlled.maxWidth, 1280);
+    expect(saved.last.controlled.bitrateKbps, 2000);
     expect(
-      tester.widget<Text>(find.byKey(const Key('settingsQualityEffective'))).data,
+      tester.widget<Text>(find.byKey(const Key('controlledQualityEffective'))).data,
       contains('≤ 1280 宽 · ≤ 2000 kbps'),
     );
     expect(
-      tester.widget<ChoiceChip>(find.byKey(const Key('settingsQualityPreset_balanced'))).selected,
+      tester.widget<ChoiceChip>(find.byKey(const Key('controlledQualityPreset_balanced'))).selected,
       isTrue,
     );
   });
 
-  testWidgets('设置页：迁移说明会显示出来，改档位后撤掉', (WidgetTester tester) async {
-    await pumpSettingsPage(
+  testWidgets('被控页：迁移说明会显示出来，改档位后撤掉', (WidgetTester tester) async {
+    await _pumpControlledWithQuality(
       tester,
-      initial: const DesktopSettings(
+      const DesktopSettings(
         controlled: ControlledSettings(maxWidth: 1280, bitrateKbps: 2000),
         qualityMigrationApplied: true,
         qualityMigrationNotice: '检测到旧的省流设置，已切到「均衡」',
       ),
     );
 
-    expectKey('settingsQualityMigrationNotice');
+    expectKey('controlledQualityMigrationNotice');
 
-    await tapVisible(tester, 'settingsQualityPreset_economy');
+    await tapVisible(tester, 'controlledQualityPreset_economy');
 
-    expectNoKey('settingsQualityMigrationNotice');
+    expectNoKey('controlledQualityMigrationNotice');
   });
 
   test('load() 会把迁移结果写回文件，第二次启动不再提示', () async {
@@ -254,52 +261,82 @@ void main() {
     expect(second.controlled.bitrateKbps, 2000);
   });
 
-  testWidgets('设置页：1080p 上选 300 kbps 会被当场纠正，保存写不进 300', (WidgetTester tester) async {
+  testWidgets('被控页：1080p 上选 300 kbps 会被当场纠正，写盘写不进 300',
+      (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
     // 单独调码率的下拉框收在「高级」里（首屏只给档位）：展开之后这一档在
     // 「不缩放（1080p）」上撑不住。
-    await pumpSettingsPage(
+    await _pumpControlledWithQuality(
       tester,
-      initial: const DesktopSettings(
+      const DesktopSettings(
         controlled: ControlledSettings(pairCode: '123456', maxWidth: 0, bitrateKbps: 2000),
       ),
       onSettingsChanged: saved.add,
-      advanced: true,
     );
-    await tapVisible(tester, 'settingsBitrateDropdown');
-    await tester.tap(find.text('300 kbps（这一档会糊）').last);
+    await expandQualityAdvanced(tester);
+
+    await tapVisible(tester, 'controlledBitrateDropdown');
+    await tester.tap(find.text('300 kbps').last);
     await tester.pumpAndSettle();
 
     expect(
-      tester.widget<Text>(find.byKey(const Key('settingsQualityEffective'))).data,
+      tester.widget<Text>(find.byKey(const Key('controlledQualityEffective'))).data,
       contains('1500 kbps'),
-      reason: '非法组合不许留在表单里',
+      reason: '非法组合不许留在盘上',
     );
     expect(find.textContaining('已改成 1500 kbps'), findsOneWidget,
         reason: '必须当面说清改成了什么');
-
-    await tapVisible(tester, 'settingsSaveControlledButton');
 
     expect(saved, isNotEmpty);
     expect(saved.last.controlled.bitrateKbps, 1500);
     expect(saved.last.encode(), contains('"bitrate_kbps": 1500'));
     expect(saved.last.encode(), isNot(contains('"bitrate_kbps": 300')));
+    expect(saved.last.controlled.pairCode, '123456',
+        reason: '改画质不许把被控端页写下的配对码冲掉');
   });
 
-  testWidgets('设置页：违规的 initialSettings 进页面就被纠正，下拉框不会挂', (WidgetTester tester) async {
-    await pumpSettingsPage(
+  testWidgets('被控页：违规的设置进页面也照原样显示，改一次就被纠正', (WidgetTester tester) async {
+    // 纠正只发生在 decode（`DesktopSettings.load`）与写盘（`_applyQuality`）两处；
+    // 页面本身不改别人的盘 —— 直接注入一份违规值，界面如实显示，用户一动就纠正。
+    await _pumpControlledWithQuality(
       tester,
-      initial: const DesktopSettings(
-        controlled: ControlledSettings(maxWidth: 0, bitrateKbps: 300),
-      ),
+      const DesktopSettings(controlled: ControlledSettings(maxWidth: 0, bitrateKbps: 300)),
     );
 
     expect(
-      tester.widget<Text>(find.byKey(const Key('settingsQualityEffective'))).data,
-      contains('1500 kbps'),
+      tester.widget<Text>(find.byKey(const Key('controlledQualityEffective'))).data,
+      contains('300 kbps'),
     );
+    await expandQualityAdvanced(tester);
+    await tester.tap(find.byKey(const Key('controlledFps-60')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('已改成 1500 kbps'), findsOneWidget);
   });
+}
+
+/// 端被控页并注入一份设置：画质卡只在有 store 时渲染（没有地方存就不给假控件）。
+Future<void> _pumpControlledWithQuality(
+  WidgetTester tester,
+  DesktopSettings initial, {
+  ValueChanged<DesktopSettings>? onSettingsChanged,
+}) async {
+  useFixedWindow(tester, const Size(1200, 2400));
+  final FakeLauncher launcher = FakeLauncher();
+  final ControlledSessionController controller = ControlledSessionController(
+    hostInstances: FakeHostInstanceService(),
+    launcher: launcher,
+    fixedPairCode: () => '246810',
+    // widget 测试里不排周期计时器：留着它只会在用例结束时变成"A Timer is still pending"。
+    adoptedProbeInterval: null,
+  );
+  addTearDown(controller.dispose);
+  await pumpControlledPage(
+    tester,
+    controller,
+    settingsStore: FakeSettingsStore(initial: initial),
+    onSettingsChanged: onSettingsChanged,
+  );
+  await tester.pump();
 }
 
 /// 临时设置文件：每个用例只差那份 JSON，目录与清理不该各抄一遍（dup 门禁盯着这里）。

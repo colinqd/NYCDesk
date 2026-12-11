@@ -92,6 +92,7 @@ host_state capture_level=x11_shm capture_degraded=0 encoder=openh264
   `--peer-tls-pin <这个值>` 才能建连 —— 会话通道没有"关掉校验"的开关。
 - `--allow-input` **默认关**，而且是**唯一**的注入开关：长驻不等于默认放权，没有这个开关时
   远程注入会被拒（日志 `input_authorization=denied reason=no-allow-input`，`input.stats rejected=` 递增）。
+  桌面壳（Windows/Linux 的 Flutter 壳）恒定传它；直接把宿主当 CLI 起时仍然要自己给。
   2026-12-01 之前还需要进程环境里的 `NYCDESK_ALLOW_INJECT=1`，那道闸门已从宿主路径删除——
   需要两个开关才能开的功能等于没开。
 - `--serve` 让一条会话结束后继续监听同一端口（`--listen` 必须是固定端口）。

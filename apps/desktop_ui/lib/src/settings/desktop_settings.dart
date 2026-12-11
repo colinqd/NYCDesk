@@ -203,9 +203,6 @@ class ControlledSettings {
     this.capture = CapturePreference.auto,
     this.fps = 30,
     this.listenPort = kListenPortDefault,
-    this.allowRemoteInput = true,
-    this.allowRemoteCamera = false,
-    this.allowRemoteAudio = false,
     this.tls = SessionTlsMode.tls,
     this.pairCode = '',
     this.maxWidth = 0,
@@ -241,22 +238,10 @@ class ControlledSettings {
   /// 端口在"允许被控"时才会被真正绑定：改了要重新允许一次，而不是期待正在跑的宿主搬家。
   final int listenPort;
 
-  /// 是否允许远端注入键鼠。false = 只传画面（看屏/演示场景）。
-  final bool allowRemoteInput;
-
-  /// 是否允许对端打开本机摄像头，映射到宿主的 `--allow-camera`。
-  ///
-  /// 默认**关**：长驻被控不等于默认把摄像头交给对方。宿主自己的默认也是拒绝
-  /// （收到 camera_start 回 denied），这里的开关只是把"用户显式同意"这件事搬到界面上，
-  /// 不是给它开一个新的默认值。
-  final bool allowRemoteCamera;
-
-  /// 是否允许对端打开本机麦克风，映射到宿主的 `--allow-audio`。
-  ///
-  /// 与 [allowRemoteCamera] **互不牵连**（宿主侧也是两个独立参数）：只开其中一个都是
-  /// 合法配置。默认关，理由与摄像头相同 —— 长驻被控不等于默认把隐私设备交出去；
-  /// 关闭时宿主连设备都不创建，请求得到的是 `audio_state(Denied)`。
-  final bool allowRemoteAudio;
+  // 摄像头 / 麦克风 / 键鼠注入**没有设置项**（用户 2026-12-10 定）：桌面壳启动宿主时一律带
+  // `--allow-camera --allow-audio --allow-input`，界面上没有关闭入口。它们不再是这份文件里的
+  // 字段 —— 留一个永远为真的布尔值，只会让下一个人以为"这里还能关"。
+  // 旧设置文件里的 `allow_remote_*` 键读的时候被忽略（未知键一律不读），下次保存自然消失。
 
   final SessionTlsMode tls;
 
@@ -269,9 +254,6 @@ class ControlledSettings {
     CapturePreference? capture,
     int? fps,
     int? listenPort,
-    bool? allowRemoteInput,
-    bool? allowRemoteCamera,
-    bool? allowRemoteAudio,
     SessionTlsMode? tls,
     String? pairCode,
     int? maxWidth,
@@ -281,9 +263,6 @@ class ControlledSettings {
         capture: capture ?? this.capture,
         fps: fps ?? this.fps,
         listenPort: listenPort ?? this.listenPort,
-        allowRemoteInput: allowRemoteInput ?? this.allowRemoteInput,
-        allowRemoteCamera: allowRemoteCamera ?? this.allowRemoteCamera,
-        allowRemoteAudio: allowRemoteAudio ?? this.allowRemoteAudio,
         tls: tls ?? this.tls,
         pairCode: pairCode ?? this.pairCode,
         maxWidth: maxWidth ?? this.maxWidth,
@@ -294,9 +273,6 @@ class ControlledSettings {
         'capture': capture.name,
         'fps': fps,
         'listen_port': listenPort,
-        'allow_remote_input': allowRemoteInput,
-        'allow_remote_camera': allowRemoteCamera,
-        'allow_remote_audio': allowRemoteAudio,
         'tls': tls.name,
         'pair_code': pairCode,
         'max_width': maxWidth,
@@ -308,9 +284,6 @@ class ControlledSettings {
     const ControlledSettings defaults = ControlledSettings();
     final Object? fps = raw['fps'];
     final Object? port = raw['listen_port'];
-    final Object? input = raw['allow_remote_input'];
-    final Object? cameraAllowed = raw['allow_remote_camera'];
-    final Object? audioAllowed = raw['allow_remote_audio'];
     final Object? pairCode = raw['pair_code'];
     final Object? maxWidth = raw['max_width'];
     final Object? bitrate = raw['bitrate_kbps'];
@@ -318,12 +291,6 @@ class ControlledSettings {
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
       listenPort: port is int && isValidListenPort(port) ? port : defaults.listenPort,
-      allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
-      allowRemoteCamera:
-          cameraAllowed is bool ? cameraAllowed : defaults.allowRemoteCamera,
-      // 旧设置文件没有这个键：读不出来时按 false（fail-closed），绝不把"读不懂"当成"同意"。
-      allowRemoteAudio:
-          audioAllowed is bool ? audioAllowed : defaults.allowRemoteAudio,
       tls: SessionTlsMode.parse(raw['tls']),
       // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
       // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
@@ -346,36 +313,12 @@ class ControlledSettings {
       other.capture == capture &&
       other.fps == fps &&
       other.listenPort == listenPort &&
-      other.allowRemoteInput == allowRemoteInput &&
-      other.allowRemoteCamera == allowRemoteCamera &&
-      other.allowRemoteAudio == allowRemoteAudio &&
       other.tls == tls;
 
   @override
   int get hashCode =>
-      Object.hash(capture, fps, listenPort, allowRemoteInput, allowRemoteCamera,
-          allowRemoteAudio, tls);
+      Object.hash(capture, fps, listenPort, tls);
 }
-
-/// 媒体授权那两行的标题与说明：被控页与设置页共用同一份。
-///
-/// 为什么必须是共享常量：两处各写一遍时，一处说「摄像头」另一处说「相机」、一处说清
-/// 后果另一处只说开关 —— 用户在两页看到两套规则，就不知道该信哪一套。
-///
-/// 为什么说明只剩一句：开关下面原本各压着 2–3 行长句，两行加起来把整张卡片撑成半屏。
-/// 现在**标题下面那行只说后果与默认值**（它决定用户拨不拨这个开关）；
-/// 「开启等于允许什么」「对方看到什么而不是一直转圈」「改完何时生效」进标题旁问号
-/// （[kAllowRemoteCameraHelp] / [kAllowRemoteAudioHelp]）。判据见 docs/ui-ia.md §8。
-const String kAllowRemoteCameraTitle = '允许主控端查看本机摄像头';
-const String kAllowRemoteCameraSubtitle = '默认关闭；关闭时对方的摄像头请求会被明确拒绝。';
-const String kAllowRemoteCameraHelp =
-    '开启等于允许对方打开并看你这台电脑的摄像头。关闭时对方看到「被控端尚未允许打开摄像头」'
-    '并被明确拒绝，而不是一直转圈（那会让他以为是网络问题）。改完要重启被控才生效。';
-const String kAllowRemoteAudioTitle = '允许主控端听本机麦克风';
-const String kAllowRemoteAudioSubtitle = '默认关闭；关闭时对方的麦克风请求会被明确拒绝。';
-const String kAllowRemoteAudioHelp =
-    '开启等于允许对方打开你这台电脑的麦克风并实时收听。关闭时对方看到「被控端尚未允许打开麦克风」'
-    '并被明确拒绝，而不是一直转圈（那会让他以为是网络问题）。改完要重启被控才生效。';
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
 String describeControlledQuality(ControlledSettings settings) {
@@ -425,7 +368,7 @@ class DesktopSettings {
 
   /// 上次停在哪一页（`ShellTab.name`，如 `controlled`）。null = 还没有记录。
   ///
-  /// 为什么写进这份文件：规格 §3 要求"首次启动落在角色选择页、之后记住上次的页"，
+  /// 为什么写进这份文件：规格 §3 要求"首次启动落在首页、之后记住上次的页"，
   /// 而"上次停在哪个页"与帧率/端口一样属于这台机器的使用习惯。另开一份文件会让
   /// 备份/迁移设置变成两件事，也让"设置文件坏了"的恢复路径多一种。
   final String? lastTab;
@@ -515,7 +458,7 @@ class DesktopSettings {
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
       qualityMigrationApplied: qualityMigrated,
       qualityMigrationNotice: qualityNotice,
-      // 认不出的页名按"没有记录"处理（回落角色选择页），不写一句警告：页名不是安全输入，
+      // 认不出的页名按"没有记录"处理（回落首页），不写一句警告：页名不是安全输入，
       // 旧版本删掉一个页签不该让用户看到一条错误。
       lastTab: lastTab is String ? lastTab : null,
     );

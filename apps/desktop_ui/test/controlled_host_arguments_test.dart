@@ -31,6 +31,13 @@ void main() {
     // 默认自动捕获：不传 --capture，交给宿主的平台档位表。
     expect(args, isNot(contains('--capture')));
     expect(args, isNot(contains('--no-input')));
+    // 摄像头 / 麦克风 / 键鼠注入：桌面壳**一律显式放行**（用户 2026-12-10 定：
+    // 界面上没有这三个开关，被控端默认授权）。参数缺一个，宿主就默认拒绝，症状是
+    // 「界面说已授权、对方点了没反应」。
+    expect(args, contains('--allow-camera'));
+    expect(args, contains('--allow-audio'));
+    expect(args, contains('--allow-input'));
+    expect(args, isNot(contains('--deny-media')));
   });
 
   test('捕获档位落到 --capture；auto 不传（宿主自己选档）', () {
@@ -54,18 +61,11 @@ void main() {
     expect(valueOf(argsFor(const ControlledSettings(listenPort: 47000)), '--listen'), '0.0.0.0:47000');
   });
 
-  test('关掉「允许远程输入」→ --no-input；开着不传', () {
-    expect(argsFor(const ControlledSettings(allowRemoteInput: false)), contains('--no-input'));
-    expect(argsFor(const ControlledSettings(allowRemoteInput: true)), isNot(contains('--no-input')));
-    // 2026-11-30 事故后：开着必须**显式** --allow-input（宿主两个平台都不再默认放权）。
-    expect(
-      argsFor(const ControlledSettings(allowRemoteInput: true)),
-      contains('--allow-input'),
-    );
-    expect(
-      argsFor(const ControlledSettings(allowRemoteInput: false)),
-      isNot(contains('--allow-input')),
-    );
+  test('远程输入没有任何设置项：--allow-input 恒在，--no-input 恒不在', () {
+    // 设置里已经没有"关掉远程输入"这一位（COL-249，用户 2026-12-10）。
+    // 反方向只有宿主的 CLI（--no-input），桌面壳永远不传。
+    expect(argsFor(const ControlledSettings()), contains('--allow-input'));
+    expect(argsFor(const ControlledSettings()), isNot(contains('--no-input')));
   });
 
   test('明文是显式开关：只有选了明文才传 --insecure-plaintext', () {
@@ -84,13 +84,14 @@ void main() {
       capture: CapturePreference.dxgi,
       fps: 15,
       listenPort: 40123,
-      allowRemoteInput: false,
       tls: SessionTlsMode.plaintext,
     ));
     expect(valueOf(args, '--capture'), 'dxgi');
     expect(valueOf(args, '--fps'), '15');
     expect(valueOf(args, '--listen'), '0.0.0.0:40123');
-    expect(args, contains('--no-input'));
+    expect(args, contains('--allow-camera'));
+    expect(args, contains('--allow-audio'));
+    expect(args, contains('--allow-input'));
     expect(args, contains('--insecure-plaintext'));
   });
   test('选中一台有 pin 的服务器：--via-signaling 带地址，--tls-pin 带 pin，码两处同值', () {
@@ -129,66 +130,32 @@ void main() {
     expect(args, isNot(contains('--tls-pin')));
   });
 
-  test('摄像头默认不给：不加 --allow-camera（长驻被控 ≠ 默认把摄像头交出去）', () {
-    expect(argsFor(const ControlledSettings()), isNot(contains('--allow-camera')));
+  test('媒体与注入恒放行：三个 --allow-* 一条不少，且不带任何反方向开关', () {
+    // 这一条是"界面没有开关"的直接对照：既然用户改不了，参数就必须是常量。
+    final List<String> args = argsFor(const ControlledSettings());
+    for (final String flag in <String>['--allow-camera', '--allow-audio', '--allow-input']) {
+      expect(args, contains(flag), reason: '$flag 必须在默认参数里');
+    }
+    for (final String flag in <String>['--no-input', '--deny-media', '--camera-synthetic',
+      '--audio-synthetic']) {
+      expect(args, isNot(contains(flag)), reason: '$flag 是测试/取证用的反方向开关');
+    }
   });
 
-  test('用户显式打开摄像头才传 --allow-camera', () {
-    expect(
-      argsFor(const ControlledSettings(allowRemoteCamera: true)),
-      contains('--allow-camera'),
-    );
-  });
-
-  test('麦克风默认不给：不加 --allow-audio（与摄像头互不牵连）', () {
-    expect(argsFor(const ControlledSettings()), isNot(contains('--allow-audio')));
-    expect(
-      argsFor(const ControlledSettings(allowRemoteAudio: true)),
-      contains('--allow-audio'),
-    );
-    // 两个开关各自独立：只开一个时另一个不许被顺手带上。
-    final List<String> cameraOnly = argsFor(const ControlledSettings(allowRemoteCamera: true));
-    expect(cameraOnly, contains('--allow-camera'));
-    expect(cameraOnly, isNot(contains('--allow-audio')));
-    final List<String> audioOnly = argsFor(const ControlledSettings(allowRemoteAudio: true));
-    expect(audioOnly, contains('--allow-audio'));
-    expect(audioOnly, isNot(contains('--allow-camera')));
-  });
-
-  test('麦克风开关随设置落盘并可读回；旧配置缺字段按 false（fail-closed）', () {
-    const ControlledSettings defaults = ControlledSettings();
-    expect(defaults.allowRemoteAudio, isFalse);
-    expect(ControlledSettings.fromJson(defaults.toJson()).allowRemoteAudio, isFalse);
-    final ControlledSettings on = defaults.copyWith(allowRemoteAudio: true);
-    expect(ControlledSettings.fromJson(on.toJson()).allowRemoteAudio, isTrue);
-    // 2026-12-07 之前的设置文件里没有这个键：读不出来时必须当"不同意"。
-    expect(ControlledSettings.fromJson(<String, Object?>{}).allowRemoteAudio, isFalse);
-    expect(
-      ControlledSettings.fromJson(<String, Object?>{'allow_remote_audio': 'yes'})
-          .allowRemoteAudio,
-      isFalse,
-    );
-    // copyWith 只改点名的那一位，另一位保持原值。
-    const ControlledSettings both = ControlledSettings(
-      allowRemoteCamera: true,
-      allowRemoteAudio: true,
-    );
-    expect(both.copyWith(allowRemoteAudio: false).allowRemoteCamera, isTrue);
-    expect(both.copyWith(allowRemoteCamera: false).allowRemoteAudio, isTrue);
-  });
-
-  test('摄像头开关随设置落盘并可读回（默认关闭）', () {
-    const ControlledSettings defaults = ControlledSettings();
-    expect(defaults.allowRemoteCamera, isFalse);
-    expect(ControlledSettings.fromJson(defaults.toJson()).allowRemoteCamera, isFalse);
-    final ControlledSettings on = defaults.copyWith(allowRemoteCamera: true);
-    expect(ControlledSettings.fromJson(on.toJson()).allowRemoteCamera, isTrue);
-    // 类型不对时回落默认（关），绝不把"读不懂"当成"同意"。
-    expect(
-      ControlledSettings.fromJson(<String, Object?>{'allow_remote_camera': 'yes'})
-          .allowRemoteCamera,
-      isFalse,
-    );
+  test('旧设置文件里的 allow_remote_* 键不再被读：不再影响参数，也不再写回', () {
+    // 只留互不牵连的旧值也要能读进来（未知键忽略），且写出去时它们已经消失。
+    final ControlledSettings decoded = ControlledSettings.fromJson(<String, Object?>{
+      'allow_remote_input': false,
+      'allow_remote_camera': 'yes',
+      'allow_remote_audio': false,
+    });
+    expect(decoded.toJson().keys, isNot(contains('allow_remote_input')));
+    expect(decoded.toJson().keys, isNot(contains('allow_remote_camera')));
+    expect(decoded.toJson().keys, isNot(contains('allow_remote_audio')));
+    final List<String> args = argsFor(decoded);
+    expect(args, contains('--allow-camera'));
+    expect(args, contains('--allow-audio'));
+    expect(args, contains('--allow-input'));
   });
 
   test('端口 0 在 --serve 下落到固定 7812（宿主拒绝端口 0）', () {

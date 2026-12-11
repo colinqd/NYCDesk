@@ -41,7 +41,7 @@ import 'role_page.dart';
 import 'status_bar.dart';
 
 /// 导航项。顺序 = 视觉顺序（Tab 顺序也照它走）：
-/// 角色选择 / 被控端 / 主控端，底部固定 设置 / 日志。
+/// 首页 / 被控端 / 主控端，底部固定 设置 / 日志。
 enum ShellTab { role, controlled, control, settings, logs }
 
 /// 能从设置文件里读回来的页（`last_tab`）。名字写进 JSON，所以不能随便改。
@@ -146,7 +146,7 @@ class AppShell extends StatefulWidget {
   /// 会话浮动面板的布局落盘（位置/收起）。
   final ControlPanelLayoutStore? panelLayoutStore;
 
-  /// 启动页。null = 跟着设置文件里的 `last_tab` 走；没有记录时落在角色选择页。
+  /// 启动页。null = 跟着设置文件里的 `last_tab` 走；没有记录时落在首页。
   final ShellTab? initialTab;
 
   @override
@@ -364,8 +364,8 @@ class _AppShellState extends State<AppShell> {
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
       logBuffer: widget.logBuffer,
-      // 主控端页不放"默认端口/历史连接"这类配置项：给一个去设置页的入口。
-      onOpenSettings: () => _setTab(ShellTab.settings),
+      // 历史连接与信令服务器列表都在这张页面上，设置页不再有同名的第二份
+      // （COL-249），所以这里也不再需要"去设置里改"的入口。
       onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget controlledPage = ControlledPage(
@@ -376,16 +376,11 @@ class _AppShellState extends State<AppShell> {
       onSettingsChanged: _onSettingsChanged,
       signalingServers: widget.signalingServers,
       onOpenLogs: () => _setTab(ShellTab.logs),
-      onOpenSettings: () => _setTab(ShellTab.settings),
     );
     final Widget settingsPage = SettingsPage(
       settingsStore: widget.settingsStore,
       trust: widget.trust,
       identityProbe: widget.identityProbe,
-      // 设置页的「主控端 → 历史连接」与「信令服务器」两张卡读的是主控页/被控页同一份数据。
-      serverBookStore: widget.serverBookStore,
-      signalingServers: widget.signalingServers,
-      controlled: widget.controlled,
       initialSettings: _settings,
       onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
@@ -460,7 +455,7 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-/// 深色侧栏：角色选择 / 被控端 / 主控端，底部固定 设置 / 日志。
+/// 深色侧栏：首页 / 被控端 / 主控端，底部固定 设置 / 日志。
 ///
 /// 每一项自己持有一个 [FocusNode] 并给 `debugLabel`：Tab 顺序 = 视觉顺序这条要求
 /// 需要一个能被断言的东西（`app_shell_test` 按标签记录 Tab 走过的顺序）。
@@ -507,7 +502,7 @@ class _SidebarState extends State<_Sidebar> {
                 children: <Widget>[
                   _NavItem(
                     tab: ShellTab.role,
-                    label: '角色选择',
+                    label: '首页',
                     icon: Icons.hub_outlined,
                     iconKey: const Key('navRoleIcon'),
                     selected: tab == ShellTab.role,

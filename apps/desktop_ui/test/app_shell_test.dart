@@ -2,7 +2,7 @@
 //
 // 这里钉住四件事，都是"用户每天要用、又最容易被重排改坏"的：
 //   * 侧栏五项的顺序 = 视觉顺序 = Tab 顺序，且选中项有主色底；
-//   * 第一屏是角色选择页，两张卡点下去真的切页；上次停在哪一页会写回设置；
+//   * 第一屏是首页，两张卡点下去真的切页；上次停在哪一页会写回设置；
 //   * 底部状态栏三段（连接 · 被控 · 版本）都在；
 //   * 状态条的数据源仍然只有那两个控制器（快照断言不变）。
 
@@ -75,7 +75,7 @@ void main() {
     return decoration is BoxDecoration ? decoration.color : null;
   }
 
-  testWidgets('侧栏五项：顺序 = 视觉顺序，默认停在角色选择页', (WidgetTester tester) async {
+  testWidgets('侧栏五项：顺序 = 视觉顺序，默认停在首页', (WidgetTester tester) async {
     await pumpShell(tester);
 
     expectKey('shellNavRail');
@@ -97,18 +97,20 @@ void main() {
       expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
     }
 
-    // 第一屏是角色选择页（不是连接表单）。
+    // 第一屏是首页（不是连接表单）。标题就叫「首页」（用户 2026-12-10，COL-249）。
     expect(visibleTabIndex(tester), ShellTab.role.index);
     expectKey('roleCardController');
     expectKey('roleCardControlled');
-    // 选中态：角色选择那一项是主色底。
+    expect(find.text('首页'), findsOneWidget);
+    expect(find.text('角色选择'), findsNothing, reason: '旧标签不许留在侧栏里');
+    // 选中态：首页那一项是主色底。
     expect(navItemColor(tester, 'role'), kSidebarActive);
     expect(navItemColor(tester, 'control'), isNot(kSidebarActive));
     // 嵌在壳里：不该再多出一条 AppBar 标题。
     expect(find.text('NYCDesk · 连接与配对'), findsNothing);
   });
 
-  testWidgets('角色选择：点「主控端」切到主控端，点「被控端」切到被控端', (WidgetTester tester) async {
+  testWidgets('首页：点「主控端」切到主控端，点「被控端」切到被控端', (WidgetTester tester) async {
     await pumpShell(tester);
 
     await tester.tap(find.byKey(const Key('roleCardController')));
@@ -133,7 +135,7 @@ void main() {
       settingsStore: store,
       initial: const DesktopSettings(lastTab: 'settings'),
     );
-    // 有记录就直接落在那一页（首次启动才落在角色选择页）。
+    // 有记录就直接落在那一页（首次启动才落在首页）。
     expect(visibleTabIndex(tester), ShellTab.settings.index);
 
     await tester.tap(find.byKey(const Key('navItem-logs')));
@@ -195,7 +197,8 @@ void main() {
     await tester.tap(find.byKey(const Key('navItem-settings')));
     await tester.pumpAndSettle();
     expectKey('settingsPage');
-    expectKey('settingsControlledGroup');
+    // COL-249：设置页只剩「通用」一张卡（四张角色卡已删）。
+    expectKey('settingsGeneralGroup');
 
     await tester.tap(find.byKey(const Key('navItem-logs')));
     await tester.pumpAndSettle();

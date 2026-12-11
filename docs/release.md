@@ -23,7 +23,7 @@
 
 ## 1. 版本号
 
-- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.5`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
+- 唯一版本事实源是仓库根 `VERSION`（当前 `0.5.9`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
 - 打包脚本另有 `-Version` 参数，`packaging/windows/build-portable.ps1` 的默认值仍是 `0.1.0-w5`（陈旧）。
   出包时**必须显式传** `-Version "$(cat VERSION)"`：不传的话，包内 `VERSION` 与 SBOM 的版本会和仓库不一致，
   包上写的版本与 CHANGELOG/tag 对不上，这一版就没有可信的「这版修了什么」。
@@ -101,7 +101,16 @@ bash tools/release/changelog.sh --check
 | `v0.5.2` | `d892bc72` merge: 版本 0.5.2 / 502 | 同上，0.5.2 |
 | `v0.5.3` | `68f2d468` chore(release): 版本 0.5.2 -> 0.5.3（versionCode 503） | 同上，0.5.3（历史 tag） |
 | `v0.5.4` | `9753e788` chore(release): 版本 0.5.3 -> 0.5.4（versionCode 504） | 同上，0.5.4（COL-230 批交付版本，历史 tag） |
-| `v0.5.5` | `a5daea2c` chore(release): 版本 0.5.4 -> 0.5.5（versionCode 505） | 同上，0.5.5 |
+| `v0.5.5` | `a5daea2c` chore(release): 版本 0.5.4 -> 0.5.5（versionCode 505） | 同上，0.5.5（历史 tag） |
+
+0.5.6 – 0.5.9 只做了 `chore(release)` 版本号递增，**没有打 tag**（用户 2026-11-26 起暂不同步 GitHub）：
+
+| 版本 | 落点（`chore(release)` 提交） | 说明 |
+|---|---|---|
+| 0.5.6 / 506 | `cebd1ecc` | 版本号递增 |
+| 0.5.7 / 507 | `fcc2ecf3` | 版本号递增 |
+| 0.5.8 / 508 | `e96e2afa` | 版本号递增 |
+| 0.5.9 / 509 | `d904879c` | 版本号递增（COL-244 之后的交付版本） |
 
 tag 打在 `chore(release)` 那个提交上，而不是打在写 CHANGELOG 的提交上：CHANGELOG 的提交是
 「描述这次交付」，不是「这次交付的代码」；它若进了区间，下次重生成时这一版条目里就会多出一条

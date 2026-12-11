@@ -70,7 +70,6 @@ class PairingPage extends StatefulWidget {
     this.fileTransfer,
     this.camera,
     this.logBuffer,
-    this.onOpenSettings,
     this.onOpenLogs,
   });
 
@@ -134,9 +133,6 @@ class PairingPage extends StatefulWidget {
 
   /// 进程级日志缓冲；null = 不显示「连接日志」（测试默认）。
   final LogBuffer? logBuffer;
-
-  /// 「在设置里改」：默认端口 / 历史连接这类配置项只在设置页，这里只给入口。
-  final VoidCallback? onOpenSettings;
 
   /// 「查看全部」：跳到整页日志。null = 没有整页日志（独立测试/嵌入模式）。
   final VoidCallback? onOpenLogs;
@@ -904,18 +900,6 @@ class _PairingPageState extends State<PairingPage> {
                 _controller.busy ? '正在经服务器查找被控端' : null,
               ),
               style: theme.textTheme.bodySmall,
-            ),
-          ],
-          if (widget.onOpenSettings != null) ...<Widget>[
-            const SizedBox(height: 4),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const Key('pairingOpenSettings'),
-                onPressed: widget.onOpenSettings,
-                icon: const Icon(Icons.settings_outlined, size: 16),
-                label: const Text('默认端口与历史连接在设置里改'),
-              ),
             ),
           ],
           if (plan.notice != null) ...<Widget>[

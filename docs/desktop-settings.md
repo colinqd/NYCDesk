@@ -21,8 +21,7 @@
   "controlled": {
     "capture": "auto",
     "fps": 30,
-    "listen_port": 0,
-    "allow_remote_input": true,
+    "listen_port": 7812,
     "tls": "tls"
   },
   "diagnostics_overlay": false
@@ -38,7 +37,8 @@
 | `controlled.pair_code` | 6 位数字（**必填**） | 空 | 唯一凭证：主控端靠它找到并接入这台被控端。空码时「允许被控」不可点（服务端也会用 `PAIR_CODE_REQUIRED` 拒掉不带码的注册）。改码后旧码立即失效 |
 | `controlled.max_width` | `0` / `1280` / `960` / `640` | `0` | 画面宽度上限，映射到 `--max-width`；`0` = 不缩放（不传参数） |
 | `controlled.bitrate_kbps` | `0` / `4000` / `3000` / `2000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000）。**不是每个值都能配每档宽度**，见 §2.1 |
-| `controlled.allow_remote_input` | bool | `true` | `false` 时给宿主传 `--no-input`：只传画面，不注入键鼠 |
+| ~~`controlled.allow_remote_input`~~ | — | — | **已删除**（COL-249，用户 2026-12-10）：桌面壳启动宿主时恒定带 `--allow-input`，界面上没有关闭入口。旧文件里这个键被忽略，保存一次后消失 |
+| ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
 | `controlled.tls` | `tls` \| `plaintext` | `tls` | `plaintext` 时给宿主传 `--insecure-plaintext`（**开发选项**，界面带红字警告） |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
 
@@ -59,9 +59,9 @@
 这个地板在**三个地方同时生效**，取的都是同一组数（`native/common/src/media/adaptive_rate.cpp` 的
 `ResolutionBitrateFloor` 与 `apps/desktop_ui/lib/src/settings/desktop_settings.dart` 的 `qualityFloorKbps`）：
 
-1. **设置页**：选了「不缩放 + 300 kbps」这种组合时，码率下拉框里那一项标着「这一档会糊」，
-   选中后当场被改成该档地板的最近一档（1080p → 1500 kbps），并把原因写在首屏的画质区；
-   「保存被控端参数」也再判一次——判不过就不写盘。
+1. **被控端页**（「画面质量」卡，COL-249 从设置页搬来）：选了「不缩放 + 300 kbps」这种组合时，
+   选中后当场被改成该档地板的最近一档（1080p → 1500 kbps），并把原因写在卡片里；写盘前再判一次——
+   判不过就不写盘。
 2. **读设置文件**：手改出来的违规组合（例如 `0 / 300`）在 `DesktopSettings.decode` 里被纠正，
    纠正后的值会写回文件，并给一条说明。这一条**不受 `quality_migration` 旗子保护**——它是硬约束。
 3. **宿主启动**：`nycdesk_host.exe --bitrate 300`（脚本、旧配置、命令行直接起）在参数解析后立刻抬到地板，
@@ -71,38 +71,53 @@
 真要省流量，正确表达是"低码率 + 低分辨率"这一**组合**，也就是「流畅 / 省流」预设（≤960 宽 · 800 kbps），
 而不是"低码率 + 全分辨率"。
 
+### 2.2 摄像头 / 麦克风 / 键鼠注入：默认授权，界面上没有开关（COL-249）
+
+用户 2026-12-10 定：被控端默认授权这三项，设置页与被控端页**不留任何**开关、徽标、状态行。
+读代码的人只需要看两个地方：
+
+- 桌面壳：`ControlledHostArguments` 恒定追加 `--allow-camera --allow-audio --allow-input`，并在子进程环境里
+  放 `NYCDESK_ALLOW_INJECT=1`（`apps/desktop_ui/lib/src/controlled/controlled_host.dart`）。
+- 宿主：这三个参数仍是**显式授权入口**，不给就拒绝（`native/host/main.cpp`）。反方向的开关只有两个，
+  **只给测试与取证用，产品路径永远不传**：`--no-input`（不注入键鼠）与 `--deny-media`（不给摄像头/麦克风，
+  日志 reason 写 `deny-media`，与"调用方没给授权"的 `no-allow-*` 分开）。
+
+**协议与日志仍然如实上报**：`input_authorization` / `camera_authorization` / `audio_authorization` 照旧
+打 `granted` 或 `denied reason=…`，主控端与排障脚本读的就是这几行——删掉的是设置项，不是观测。
+
+**风险（写清楚，不藏在代码里）**：默认开启意味着任何拿到配对码的人连上后即可看摄像头、听麦克风、
+操作这台电脑。配对码就是唯一门槛，所以它的长度与私密性是关键；在**公网**（非局域网）环境建议不要开被控。
+
 ## 3. 每个开关在哪生效
 
-界面分两层（`apps/desktop_ui/lib/src/settings/settings_page.dart`）：**首屏**只留日常要调的，
-其余全部折进一个「高级」区（默认收起，一次点击展开）。这条版面本身被测试钉住：
-`apps/desktop_ui/test/settings_layout_test.dart` 断言首屏设置项 ≤ 4、1200×800 窗口里不滚动就能看完，
-且首屏没有"声明之外"的控件（同一方法在改动前实测 16 项）。
+界面分四页（`apps/desktop_ui/lib/src/shell/app_shell.dart`）：**首页 / 被控端 / 主控端 / 设置**，底部另有日志页。
+判据只有一条（用户 2026-12-10，COL-249）：**一个设置只有一个可编辑的地方**，而且紧挨着它决定的那件事。
 
-| 界面项 | 位置 | 落到哪里 | 生效时机 |
+| 界面项 | 在哪一页 | 落到哪里 | 生效时机 |
 |---|---|---|---|
-| 画面质量（档位） | 首屏 | `controlledHostArguments()` → `--max-width` + `--bitrate` | 改完立即写盘；下一次点「允许被控」生效 |
-| 帧率 | 首屏 | 同上 → `--fps` | 同上 |
-| 配对码 | 首屏 | 同上 → `--require-code` / `--pair-code` | 填满 6 位立即写盘；下一次被控生效 |
-| 登录时自动启动 | 首屏（接 `autostart` 时） | HKCU `...\CurrentVersion\Run\NYCDesk` | 立即（下次登录生效） |
-| 接受远程解锁请求 | 首屏（接 `unlockService` 时） | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
-| 端点 host/port | 高级 | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
-| 捕获级别 | 高级 | `--capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
-| 单独调分辨率/码率 | 高级 | `--max-width` / `--bitrate` | 同上（这一组显式保存） |
-| 监听端口 | 被控页「直连」区块（设置页高级也保留同一字段） | `--listen 0.0.0.0:<port>`（留空 → 7812，见上表） | 下一次点「允许被控」；被控页给「立即重启被控」一步做完 |
-| 允许远程输入 | 高级 | `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
-| 会话通道 TLS | 高级 | 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
-| 信令地址/端口/pin | 高级 | `--via-signaling` + `--tls-pin`（三样齐备才挂） | 同上 |
-| 设备身份（短指纹 / 重新生成） | 高级 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
-| 信任清单（来源 / 导入 manifest） | 高级 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
-| 诊断叠加层 | 高级 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
+| 画面质量（档位 / 帧率 / 码率 / 宽度 / 捕获源） | 被控端 →「画面质量」（高级四项默认收起） | `controlledHostArguments()` → `--max-width` / `--bitrate` / `--fps` / `--capture` | 改完立即写盘；下一次点「允许被控」生效；正在跑时可点「立即重启被控」 |
+| 监听端口 | 被控端 →「直连设置」 | `--listen 0.0.0.0:<port>`（留空 → 7812） | 下一次「允许被控」；端口下方有「立即重启被控」 |
+| 配对码 | 被控端 → 直连卡与信令卡各一格（同一个值） | `--require-code` / `--pair-code` | 失焦即写盘；没在监听 → 下次生效；在监听且无会话 → 立刻重启；正在被控 → 只保存 |
+| 会话通道 TLS | 被控端 →「连接方式」卡底部（两种模式共用） | 不传（TLS，宿主默认）/ `--insecure-plaintext` | 下一次「允许被控」 |
+| 信令服务器列表 | 被控端「经服务器注册」卡 / 主控端连接卡 | `--via-signaling` + `--tls-pin`（三样齐备才挂） | 下一次「允许被控」 |
+| 历史连接（被控端地址） | 主控端 → 直连组 | 服务器簿 `servers.json` | 点一行即选中 |
+| 摄像头 / 麦克风 / 键鼠注入 | **没有界面项**（见 §2.2） | 恒定 `--allow-camera --allow-audio --allow-input` | 每一次「允许被控」 |
+| 设备身份（短指纹 / 重新生成） | 设置 → 通用 → 设备信息 / 安全与身份 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
+| 信任清单（来源 / 导入 manifest） | 设置 → 通用 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
+| 接受远程解锁请求 | 设置 → 通用 | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
+| 诊断叠加层 | 设置 → 通用 → 诊断 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
 
-**首屏那几项没有「保存」按钮**：画质、帧率、配对码的取值全部来自固定候选，不存在"改了一半"的中间态，
-一个按钮只能换来一个"忘了按"的坑。高级里的监听端口与信令仍然是显式保存——它们有跨字段校验
-（端口范围、pin 必须与地址端口三样齐备），半个配置写盘等于"以为注册了其实没有"。
+**设置页只剩全局项**：设备信息、身份与信任、manifest 导入、远程解锁服务、诊断、关于。
+角色相关的四组（被控端 / 主控端 / 信令服务器 / 媒体支持）在 2026-12-10 整段删除，
+删除依据与逐项落点见 `reports/COL-249.md`；`apps/desktop_ui/test/settings_layout_test.dart` 钉住
+"这四组连 key 都不许回来"。
 
-**没有"重启生效"的开关**：上表每一项都能指到读取它的代码。宿主进程的参数在每次 `allow()` 时重新读设置
+**没有「保存」按钮的地方**：画质与端口都改完立即写盘（取值来自固定候选，没有"改了一半"的中间态）。
+跨字段校验（分辨率 × 码率地板）在写盘前当场判、当场纠正。
+
+**没有"重启生效"的开关**：宿主进程的参数在每次 `allow()` 时重新读设置
 （`ProcessControlledHostLauncher` 持有 `ControlledSettings Function()`，而不是构造时快照），
-所以改完不需要重启 App。
+所以改完不需要重启 App；但**正在运行的那个宿主**仍按启动时的那组值工作，界面要如实说清。
 
 ### 3.1 为什么设置页没有 pin 输入框（2026-12-03 删除，NYCD-127）
 
@@ -118,8 +133,8 @@ pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖�
 校验**没有删**：`lib/src/endpoint/endpoint_config.dart` 的 `_normalisePins` / `validateEndpoint` 仍然逐条判
 64 位 hex、超过 `kMaxPins`（4）就拒；手改 `endpoint-user.json` 塞进来的非法 pin 照样报错。
 历史上写进过用户层的 pins 继续被 `resolve` 合并（再被 manifest 覆盖）；要清掉就删用户层——
-配对页「高级 → 恢复配置默认」（`endpointResetButton`），或者在设置页把地址填回配置层的值
-（保存时检测到与配置层相同就 `clearUser()`，这条仍在）。
+配对页「高级 → 恢复配置默认」（`endpointResetButton`）。设置页的地址编辑入口在 COL-249 之前
+就已经不在（信令服务器列表取代），所以"填回配置层的值"那条路也一起没了。
 
 ### 3.2 启动与远程服务（两个都**实查**，都不弹 UAC）
 
