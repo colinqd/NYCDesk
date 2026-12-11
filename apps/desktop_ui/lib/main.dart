@@ -28,6 +28,7 @@ import 'src/settings/signaling_file.dart';
 import 'src/settings/unlock_service_control.dart';
 import 'src/transfer/file_transfer.dart';
 import 'src/shell/app_shell.dart';
+import 'src/shell/restore_repaint.dart';
 import 'src/shell/confirm_dialog.dart';
 import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
@@ -196,6 +197,16 @@ Future<void> main() async {
     } catch (error) {
       debugPrint('设置窗口最小尺寸失败：$error');
     }
+  }
+
+  // Flutter Windows 引擎缺陷（COL-275，2026-12-11 现场）：窗口从最小化恢复后合成器
+  // 不重绘，整片留白——被控端采集并传给主控端的正是这块白色，用户看到的
+  // 「桌面图像空白」就是它。补偿只在「最小化→恢复/获得焦点」后做一次 1px 尺寸变化，
+  // 判据与动作见 restore_repaint.dart；普通获得焦点不补（不闪）。
+  if (Platform.isWindows) {
+    windowManager.addListener(
+      RestoreRepaintListener(gate: RestoreRepaintGate(), nudge: forceRepaintAfterRestore),
+    );
   }
 
   // 被控状态只活在这一次进程里：App 启动时一定是「未被控」，没有落盘、没有自动恢复。
