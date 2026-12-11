@@ -202,6 +202,17 @@ def save_entry(cache: Path, lane: str, entry: dict) -> None:
             time.sleep(0.01 * (attempt + 1))
 
 
+def _consumed_entries(spec: dict) -> list[tuple[str, bool]]:
+    """`consumes` 的规范化形式：[(相对路径, 是否必需)]。字符串条目视为可选。"""
+    entries: list[tuple[str, bool]] = []
+    for item in spec.get("consumes") or []:
+        if isinstance(item, str):
+            entries.append((item, False))
+        else:
+            entries.append((str(item["path"]), bool(item.get("required"))))
+    return entries
+
+
 def _consumed_digest(root: Path, spec: dict) -> str:
     """车道消费的**产物**（别的车道产出的文件）的 sha256。
 
@@ -211,9 +222,10 @@ def _consumed_digest(root: Path, spec: dict) -> str:
     产物缺失时记 `missing:`，与任何历史摘要都不相等（干净树首次跑之前不可能命中）。
     """
     parts: list[str] = []
-    for rel in spec.get("consumes") or []:
-        path = root / rel
-        parts.append(f"{rel}:{_sha256_file(path) if path.is_file() else 'missing'}")
+    for rel, _required in _consumed_entries(spec):
+        path = Path(root) / rel
+        # absent 也进摘要：可选产物「后来才编出来」与「一直都在」不是同一份输入。
+        parts.append(f"{rel}:{_sha256_file(path) if path.is_file() else 'absent'}")
     return "consumes[" + ",".join(parts) + "]"
 
 
@@ -227,8 +239,9 @@ def cache_allowed(spec: dict, root: Path | None = None) -> bool:
     if spec.get("uncacheable"):
         return False
     if root is not None and spec.get("consumes"):
-        # 产物不在就没有「它消费什么」可言：宁可这一轮不进缓存，也不给下一次留一条无法复核的 PASS。
-        return all((Path(root) / rel).is_file() for rel in spec["consumes"])
+        # 只有**必需**产物缺了才叫「无法复核」；可选产物（客户端 exe、FFI DLL）缺了 cmake 自己会跳过，
+        # 它的 absent 已进摘要，所以缓存仍然成立 —— 否则干净树永远不可复用。
+        return all((Path(root) / rel).is_file() for rel, required in _consumed_entries(spec) if required)
     return True
 
 
@@ -241,7 +254,9 @@ def _cache_off_reason(spec: dict, root: Path) -> str:
     reason = _uncacheable_reason(spec)
     if reason:
         return reason
-    missing = [rel for rel in spec.get("consumes") or [] if not (Path(root) / rel).is_file()]
+    missing = [
+        rel for rel, required in _consumed_entries(spec) if required and not (Path(root) / rel).is_file()
+    ]
     return f"消费的产物不在：{', '.join(missing)}" if missing else ""
 
 
