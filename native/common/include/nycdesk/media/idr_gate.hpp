@@ -38,6 +38,14 @@ struct IdrRequestInput {
   bool peer_feedback_seen{false};       // 对端发过 video_feedback（rev 18+ 才会说话）
   std::uint64_t peer_recv_frames{0};    // 对端累计收到的完整帧数（自报）
   std::uint64_t peer_recv_at_last_idr{0};  // 上一颗 IDR 那一刻的对端累计值
+  /**
+   * 对端自己说"我的解码器没有参考帧"（`KeyframeReason::Recovery`：新建/重置过的解码器）。
+   *
+   * 与 [peer_recv_frames] 的区别是**这句话在说哪一层**：帧计数只说"字节到了对端"，而
+   * `Recovery` 说的是"到了也解不出来 —— 我手上根本没有能当参考的那一帧"。后者只能靠一颗
+   * IDR 解决，任何按帧数算的退避在这里都是闩死（COL-264）。
+   */
+  bool peer_needs_reference{false};
 };
 
 enum class IdrVerdict {
@@ -75,6 +83,15 @@ inline IdrVerdict DecideIdrRequest(const IdrRequestInput& in) noexcept {
   // 改前的判据只看 `frames_since_idr < 30`：静止桌面上这个数永远是 1，于是"证据"恒成立、
   // 对端被永久压掉（NYCD-150 现场）。帧数少有两种完全相反的成因 —— 画面没变（发不出去是
   // 对的）与对端没收到（再发一颗正是它要的）。**不可观测的量不能当判据**，所以换成对端自报。
+  //
+  // 但对端自报的只是"收到了几帧"，不是"解开了几帧"：它换过解码器的那几秒里收到的帧，到了
+  // 也解不出来，而这些帧恰好满足"累计值涨了"（COL-264 现场：锁屏销毁 Surface → 新解码器 →
+  // 静止桌面上 `frames_since_idr` 永远到不了 30 → 之后每一次请求都被 Backoff，画面永久黑）。
+  // 同一个闩死的形状，第二次出现说明判据又建在一个不可观测的量上，所以这里补上对端能直接
+  // 告诉我们的那句话：`Recovery` = 它没有参考帧。这种情况下帧计数不再是证据。
+  if (in.peer_needs_reference) {
+    return IdrVerdict::Allow;
+  }
   if (in.frames_since_idr < kIdrBackoffFrames && have_last && in.tx_frames > 0) {
     const bool peer_progress_since_idr =
         in.peer_feedback_seen && in.peer_recv_frames > in.peer_recv_at_last_idr;

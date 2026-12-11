@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 229 | 38270 |
+| `native/common` | 229 | 38276 |
 | `apps/desktop_ui/lib` | 82 | 25555 |
 | `server/signaling/internal` | 103 | 21167 |
-| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 9 | 1352 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 77 | 9910 |
+| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 9 | 1353 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 77 | 9915 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**96493** 行。
+共享合计：**96505** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**37653** 行。
 
-**复用率 = 96493 / (96493 + 37653) = 71.9%** → PASS（阈值 ≥ 60%）
+**复用率 = 96505 / (96505 + 37653) = 71.9%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 37653，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：23304 / 1588225，重复率 **1.47%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23823 / 余量 519，input_digest `7f34321b64c8`。
+重复 token：23392 / 1590246，重复率 **1.47%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 23854 / 余量 462，input_digest `942754623a24`。
 
-诊断口径（额外纳入 Python 工具链）：29693 / 1716245 token，**1.73%**。
+诊断口径（额外纳入 Python 工具链）：29781 / 1718266 token，**1.73%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 229 | 38270 | 共享 |
+| `native/common` | 229 | 38276 | 共享 |
 | `apps/desktop_ui/lib` | 82 | 25555 | 共享 |
 | `server/signaling/internal` | 103 | 21167 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 9 | 1352 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 77 | 9910 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 9 | 1353 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 77 | 9915 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 66 | 15764 | 平台 |
 | `native/linux_media` | 51 | 7365 | 平台 |
 | `apps/android/app/src/main` | 87 | 14524 | 平台 |
 | `protocol` | 10 | 3280 | 工具/文档（不计入复用率） |
 | `tools` | 108 | 20600 | 工具/文档（不计入复用率） |
-| `tests` | 179 | 30983 | 工具/文档（不计入复用率） |
+| `tests` | 179 | 31153 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。

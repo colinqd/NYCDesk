@@ -58,9 +58,13 @@ object Msg {
     const val BUTTON_X2: String = "X2"
 
     // ---- KeyframeReason wire 值（[enums].KeyframeReason）----
-    // 另外三个取值 Start / Gap / Nack 是给组帧与丢包恢复用的；Android 主控端只在
-    // 「切后台回来、Surface 重建」这种主动重同步的场合请求，语义就是 Recovery。
+    // Android 主控端用其中两个，**宿主按它们决定要不要退避**（native 的 idr_gate.hpp）：
+    //   * Recovery —— 本端解码器没有参考帧（新建/重置过，或一个 IDR 都还没到）。只有 IDR 能救。
+    //   * Gap      —— 只丢了一帧、解码器还活着。这条该受雪崩退避约束。
+    // 把两者混用会让其中一个语义失效：全都发 Recovery = 宿主的退避再也不会生效；
+    // 全都发 Gap = 换过解码器之后等不到 IDR（COL-264 现场）。
     const val KEYFRAME_REASON_RECOVERY: String = "Recovery"
+    const val KEYFRAME_REASON_GAP: String = "Gap"
 
     /** 包一层 `{id, body}`，与 app.Envelope 一致（NDJSON 一行一条）。 */
     fun envelope(id: Int, body: Map<String, Any?>): String =

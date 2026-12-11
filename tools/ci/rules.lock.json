@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b8d87d95ee6188bc",
-          "value": 23773,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "58248b8a0c30541f",
+          "value": 23854,
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "abs_headroom": {
-          "digest": "25dac95b8f595046",
-          "value": 387,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "da4d43f295ce9263",
+          "value": 462,
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "d186bfc8b51a76da",
-          "value": 23386,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "af16b6f114ff8b64",
+          "value": 23392,
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "files": {
-          "digest": "63ecbfa3a1ad34a1",
-          "value": 1118,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "829f00a11ddfdebb",
+          "value": 1120,
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c9e9701f0c4530a4",
-          "value": "2f660c248171485ba382b764f6e42d0539b5abc04b3c7479ecf75e7acc2ac7ff",
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "2f1362b6bea9279c",
+          "value": "942754623a24884121537b5a2b4e88cef6d4c98d0bb5879182472f2091574099",
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a98813515a03eadc",
-          "value": 1584838,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "affd046c8ac37246",
+          "value": 1590246,
+          "why": "COL-264：合并 main（含 COL-255/COL-266）后重签 dup 基线与规则锁，阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -107,6 +107,49 @@ TEST(idr_gate_backs_off_when_idr_was_delivered_and_still_needed) {
   CHECK(DecideIdrRequest(in) == IdrVerdict::Backoff);
 }
 
+// 对端自己说"我的解码器没有参考帧"（Recovery，COL-264）：帧计数不再是证据。
+//
+// 现场（2026-12-11）：锁屏销毁 Surface → 新的解码器从零起解 → 它请求 IDR。而闸门拿"对端
+// 自报收到过帧"当"上一颗 IDR 生效"的证据，那几帧正是在**没有解码器**时收到的。静止桌面上
+// `frames_since_idr` 永远到不了 30，于是之后每一次请求都被 Backoff —— 与上一段同一个闩死
+// 形状，只是换了条假证据。这里的输入就是现场那一组数。
+TEST(idr_gate_peer_needs_reference_is_not_latched_by_frame_progress) {
+  std::uint32_t allowed = 0;
+  for (std::uint32_t index = 0; index < 6; ++index) {
+    IdrRequestInput in;
+    in.now_us = 2000000ull + static_cast<std::uint64_t>(index) * 1000000ull;  // 每秒一次
+    in.last_on_demand_us = 1500000ull;
+    in.frames_since_idr = 2;         // 静止桌面：这颗 IDR 之后只交出过 2 帧
+    in.tx_frames = 16;
+    in.peer_feedback_seen = true;
+    in.peer_recv_frames = 12;        // 对端收到了（但是它没有解码器，一帧也解不开）
+    in.peer_recv_at_last_idr = 0;
+    in.peer_needs_reference = true;  // 对端明说：我要的是参考帧
+    const IdrVerdict verdict = DecideIdrRequest(in);
+    std::printf("  tick=%u verdict=%s\n", index, VerdictName(verdict));
+    if (verdict == IdrVerdict::Allow) {
+      ++allowed;
+    }
+  }
+  // ★ 红点：只按 peer_recv_frames 判时，这 6 次全是 Backoff（对端永久黑屏）。
+  CHECK_EQ(allowed, static_cast<std::uint32_t>(6));
+}
+
+// 合并窗口仍然优先："对端要参考帧"不等于"可以风暴"。500ms 内的第二条请求照旧合并 ——
+// 这条防线在 COL-264 的修法里没被打开，也不许被打开。
+TEST(idr_gate_peer_needs_reference_still_merges_within_window) {
+  IdrRequestInput in;
+  in.now_us = 1200000;
+  in.last_on_demand_us = 1000000;  // 200ms 前刚答应过一颗
+  in.frames_since_idr = 2;
+  in.tx_frames = 16;
+  in.peer_feedback_seen = true;
+  in.peer_recv_frames = 12;
+  in.peer_recv_at_last_idr = 0;
+  in.peer_needs_reference = true;
+  CHECK(DecideIdrRequest(in) == IdrVerdict::Merge);
+}
+
 // 老客户端（rev 18 之前不发 feedback）：拿不到"这颗 IDR 到没到"的证据。**不退避**（它发来的
 // keyframe_request 是它自己说"我没有画面"的唯一出口），但节奏放到 1s —— 既保证它迟早恢复，
 // 又把最坏情况夹在每秒一颗 IDR 的量级。
