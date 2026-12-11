@@ -153,6 +153,43 @@ object ConnectProgress {
     }
 
     /**
+     * 连接失败那一句话的输入（COL-259）：Activity 只负责填这张表。
+     *
+     * 做成一个参数而不是六个：`MainActivity` 里那段 catch 已经挤了阶段、路径、文案三件事，
+     * 再摊开六个参数既过不了 lint 的阈值，也让「口径」散在调用点。
+     */
+    data class FailureContext(
+        val stage: ConnectStage,
+        val detail: String,
+        val target: String,
+        val direct: Boolean?,
+        val wasBackgrounded: Boolean,
+    )
+
+    /**
+     * 连接失败时用户看到的整句话。
+     *
+     * 三条口径，优先级从高到低：
+     *   1. 最终失败的 cause 链里就是本端预算到点 → [channelDeadlineHint]（超时口径）；
+     *   2. 否则走 [failureHint]（阶段化的网络诊断），认不出来才用兜底句；
+     *   3. 若这一腿之前有超时被记成**补充事实**（suppressed：比如打洞 8 秒用完、随后直连被拒），
+     *      就在主句后面补一行，**不抢主因、也不报那条腿的毫秒数**（PR #5 review）。
+     */
+    fun failureText(e: Throwable, ctx: FailureContext): String {
+        val primary = e.findCause<LegDeadline.Expired>()
+        if (primary != null) {
+            return channelDeadlineHint(primary, ctx.target, ctx.direct, ctx.wasBackgrounded)
+        }
+        val main = failureHint(ctx.stage, ctx.detail, ctx.target, ctx.direct) ?: "连接失败：${ctx.detail}"
+        val secondary = e.suppressed.filterIsInstance<LegDeadline.Expired>().firstOrNull() ?: return main
+        return "$main（补充：${legName(secondary.stage)}那条腿是超时没成的，不是这次失败的主因）"
+    }
+
+    /** 这一腿在界面里的叫法（与 [LegDeadline] 的 stage 常量一一对应）。 */
+    fun legName(stage: String): String =
+        if (stage == LegDeadline.STAGE_PUNCH_HANDOFF) "打洞交接" else "打洞"
+
+    /**
      * 会话通道的硬预算到点（COL-259）。
      *
      * 现场（0.5.11，局域网直连，连接过程中切到别的 App）报的是
@@ -178,11 +215,7 @@ object ConnectProgress {
         wasBackgrounded: Boolean,
     ): String {
         val where = target.trim().ifEmpty { "对端" }
-        val leg = when (stage) {
-            LegDeadline.STAGE_PUNCH -> "（打洞）"
-            LegDeadline.STAGE_PUNCH_HANDOFF -> "（打洞交接）"
-            else -> ""
-        }
+        val leg = stage?.let { "（${legName(it)}）" } ?: ""
         val waited = budgetMs?.let { "${it}ms 内 " } ?: "在预算内"
         val head = "建立会话通道超时$leg：${waited}$where 没有回应"
         return when {

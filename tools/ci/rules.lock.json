@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "564fd595cc8eb736",
-          "value": 23385,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "f583ab30c5a8069c",
+          "value": 23394,
+          "why": "COL-259 第四轮：跨链路竞速用例改用夹具延迟（ForwardingHost.acceptDelayMs），刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "768b84ef05f655d5",
-          "value": 265,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "718127812c05853f",
+          "value": 274,
+          "why": "COL-259 第四轮：跨链路竞速用例改用夹具延迟（ForwardingHost.acceptDelayMs），刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bf9e2c9aee90a53d",
-          "value": "85bb3c3b0173a88261ceb6e311e27de4eba30f514d728557a260e5de008833fd",
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "a30630e007ed6180",
+          "value": "e317aa837ec2c06ba7261b98fd64df176d279d0f69e7bacc885ccdca6b7a3892",
+          "why": "COL-259 第四轮：跨链路竞速用例改用夹具延迟（ForwardingHost.acceptDelayMs），刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "62653ba0028402e0",
-          "value": 1559001,
-          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
+          "digest": "28460c48dc254d82",
+          "value": 1559583,
+          "why": "COL-259 第四轮：跨链路竞速用例改用夹具延迟（ForwardingHost.acceptDelayMs），刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
