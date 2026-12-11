@@ -6,8 +6,14 @@
 #
 # 工具版本全部 pin：detekt / ktlint 在 tools/lint/run_kotlin_lint.sh 里（含 sha256），
 # ruff 在这里（0.17.6）。版本一变，lint 结果就变，所以不接受 latest。
+#
+# 为什么 push 到 main 也要跑（2026-12-11）：这里原先只有 pull_request。仓库此前一直直推 main，
+# 于是 detekt 存量静默漂了 3 条（基线 ID 随代码改动失效），直到第一个 PR（#1）跑 lint 才露头 ——
+# 「只在 PR 上跑」等于「直推路径上没有这道闸」。main 上的红必须在 main 上就看见。
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
