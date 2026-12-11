@@ -33,36 +33,42 @@ class PunchLoopTest {
     ) = PunchPeer(observed, local, supports, mapping)
 
     /**
-     * 扮演对端：收到 probe 后，从 [replyFrom] 的地址回一条自己的 probe（token 是它自己的轮次）
+     * 对端怎么回话。默认「从观测地址、每轮 probe + ack 都回、10 ms 后」——
+     * 反例用例只改其中一两个旋钮，所以它们捆在一起而不是拉一长串具名参数
+     * （detekt LongParameterList：超过 6 个参数就红，而这条夹具原来有 8 个）。
+     */
+    private data class Reply(
+        val delayMs: Long = 10,
+        val from: PunchAddress = PEER_OBSERVED,
+        /** ack 从哪个地址回。null = 与探测同源；不同源专门用来造"映射不一致"的反例。 */
+        val ackFrom: PunchAddress? = null,
+        val probe: Boolean = true,
+        val ack: Boolean = true,
+        /** 前几轮回 ack（默认全部）：1 = 只有一条 ack，用来造"孤包"的反例。 */
+        val ackRounds: Int = Int.MAX_VALUE,
+    )
+
+    /**
+     * 扮演对端：收到 probe 后，从 [Reply.from] 的地址回一条自己的 probe（token 是它自己的轮次）
      * 与一条 ack（原样回带收到的 token）。
      */
-    private fun peerAnswers(
-        io: ScriptedIo,
-        clock: FakeClock,
-        delayMs: Long = 10,
-        replyFrom: PunchAddress = PEER_OBSERVED,
-        /** ack 从哪个地址回。默认与探测同源；不同源专门用来造"映射不一致"的反例。 */
-        ackFrom: PunchAddress = replyFrom,
-        sendProbe: Boolean = true,
-        sendAck: Boolean = true,
-        /** 前几轮回 ack（默认全部）：1 = 只有一条 ack，用来造"孤包"的反例。 */
-        ackRounds: Int = Int.MAX_VALUE,
-    ) {
+    private fun peerAnswers(io: ScriptedIo, clock: FakeClock, reply: Reply = Reply()) {
+        val ackFrom = reply.ackFrom ?: reply.from
         var peerRound = 0
         io.onSend = { sent ->
             val punch = P2pWire.decodePunchDatagram(sent.bytes, expectedTicket = TICKET)
             if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
                 peerRound += 1
-                if (sendProbe) {
+                if (reply.probe) {
                     io.replyAfter(
-                        delayMs,
+                        reply.delayMs,
                         P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, peerRound and 0xFFFF, TICKET),
-                        replyFrom.host, replyFrom.port,
+                        reply.from.host, reply.from.port,
                     )
                 }
-                if (sendAck && peerRound <= ackRounds) {
+                if (reply.ack && peerRound <= reply.ackRounds) {
                     io.replyAfter(
-                        delayMs,
+                        reply.delayMs,
                         P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, TICKET),
                         ackFrom.host, ackFrom.port,
                     )
@@ -90,7 +96,7 @@ class PunchLoopTest {
     fun coneToConePunches() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 40)
+        peerAnswers(io, clock, Reply(delayMs = 40))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertEquals("203.0.113.77:51000", punch.reason.substringAfter("peer=").substringBefore(' '))
@@ -140,7 +146,7 @@ class PunchLoopTest {
     fun probeAndAckFromDifferentAddressesIsNotSuccess() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 10, replyFrom = PEER_LOCAL, ackFrom = PEER_OBSERVED)
+        peerAnswers(io, clock, Reply(from = PEER_LOCAL, ackFrom = PEER_OBSERVED))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(PunchFailure.Timeout, punch.currentFailure)
@@ -160,7 +166,7 @@ class PunchLoopTest {
     fun singleAckIsNotEnough() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 10, ackRounds = 1)
+        peerAnswers(io, clock, Reply(ackRounds = 1))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(1, punch.stats.acksReceived)
@@ -177,7 +183,7 @@ class PunchLoopTest {
     fun ackAloneIsNotEnough() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 10, sendProbe = false)
+        peerAnswers(io, clock, Reply(probe = false))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(PunchFailure.Timeout, punch.currentFailure)
@@ -247,7 +253,7 @@ class PunchLoopTest {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
         val symmetricPeer = PunchAddress("203.0.113.99", 60222)
-        peerAnswers(io, clock, delayMs = 20, replyFrom = symmetricPeer)
+        peerAnswers(io, clock, Reply(delayMs = 20, from = symmetricPeer))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertEquals(1, punch.stats.peerReflexiveTargets)
@@ -354,7 +360,7 @@ class PunchLoopTest {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
         // 只从"本机地址"那条路回包；observed 方向一个包都不回来（NAT 回环被丢）。
-        peerAnswers(io, clock, delayMs = 10, replyFrom = PEER_LOCAL)
+        peerAnswers(io, clock, Reply(from = PEER_LOCAL))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Punched, punch.run())
         assertTrue(punch.currentTargets.contains(PEER_LOCAL))
@@ -371,7 +377,7 @@ class PunchLoopTest {
     fun absentLocalAddressFallsBackToObservedOnly() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 10)
+        peerAnswers(io, clock)
         val punch = loop(io, clock, peer = peer(local = PunchAddress("", 0)))
         assertEquals(PunchState.Punched, punch.run())
         assertEquals(1, punch.currentTargets.size)
@@ -392,7 +398,7 @@ class PunchLoopTest {
 
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, delayMs = 100)
+        peerAnswers(io, clock, Reply(delayMs = 100))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertTrue("rtt 必须是量出来的：${punch.stats.rttMs}", punch.stats.rttMs in 90..110)

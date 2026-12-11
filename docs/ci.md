@@ -397,8 +397,12 @@ ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
 
 - `tools/ci/**`、`tools/test/**`、`tools/lint/**`、`ruff.toml` 变动 → `lint-python` 一定跑（0.1 秒）。
 - `apps/android/**`、`tools/lint/**`、`.editorconfig` 变动 → `lint-kotlin`。本机没有 detekt/ktlint jar
-  （脚本按 sha256 从 github 下载，本机实测 `curl: (23)` 写盘失败），于是**显式 SKIP** 并写明原因；
-  远端 `lint-kotlin` job 照跑。
+  （脚本按 sha256 从 maven 下载）时**显式 SKIP** 并写明原因；远端 `lint-kotlin` job 照跑。
+  下载报 `curl: (23)` 不是磁盘问题：本仓库的开发 shell 设了 `MSYS_NO_PATHCONV=1` 与
+  `MSYS2_ARG_CONV_EXCL=*`，脚本 `curl -o "$jar"` 拿到的是 `/c/Users/...`，原生 curl 会写到
+  `C:/c/Users/...` 而失败。用原生路径即可绕过（2026-12-11 实测）：
+  `NYCDESK_LINT_CACHE="C:/Users/<name>/.cache/nycdesk-lint" bash tools/lint/run_kotlin_lint.sh`。
+  根治是在脚本那行 `-o` 上加一层 `to_native_path`（脚本归 COL-237，本轮未改 pin）。
 - `verify.py --status` 末尾有一张 **CI-JOB 覆盖表**：每个远端 job 对应哪条本地车道，没有车道的会写
   「无本地车道 —— 这类红本地看不见」。当前 10/10（`ci.yml` 8 + `lint.yml` 2）。
 - `verify.py --plan` 只打印会跑哪些车道/步骤，不执行。
