@@ -90,18 +90,40 @@ func (r *registry) DetachPeer(ctx context.Context, peerID string) {
 	if peerID == "" {
 		return
 	}
-	var losses []peerLoss
 	r.mu.Lock()
 	delete(r.peers, peerID)
+	losses := r.dropPeerFromSessionsLocked(peerID)
+	for _, state := range r.devices {
+		if state.peerID == peerID {
+			state.peerID = ""
+		}
+	}
+	r.mu.Unlock()
+	r.deliverLosses(losses)
+}
+
+// dropPeerFromSessionsLocked 把一条**已经不在**的连接从所有会话里摘干净，交出
+// 「留下谁 + 哪条腿没了」。调用方必须持锁；投递由 deliverLosses 在解锁之后做。
+//
+// 为什么只留这一处：连接消失有两个入口 —— 客户端关了连接（DetachPeer）与心跳超时被
+// 清掉（sweepLocked）。两处各写一遍清理必然漂移，实测漏掉的就是 punch 条目：
+// 被清掉的连接上报过的 UDP 端点是**上一条连接的 NAT 映射**，留在会话里，下一个连接
+// offer 时服务器把它当"对端"回执出去（matched=true、endpoint 是旧映射、还会多发一条
+// peer_arrived）—— 正是本轮要消灭的状态串位，只是换了个入口（COL-248 review #1）。
+func (r *registry) dropPeerFromSessionsLocked(peerID string) []peerLoss {
+	var losses []peerLoss
 	for sid, session := range r.sessions {
 		if _, still := session.peers[peerID]; !still {
-			continue
+			// 打洞条目不能按 peers 判断：sweep 以前就是在这一步之前已经把 peers 删了。
+			if _, hadPunch := session.punch[peerID]; !hadPunch {
+				continue
+			}
 		}
 		_, hadPunch := session.punch[peerID]
 		hadGrant := session.grant.Token != ""
 		delete(session.peers, peerID)
 		// 打洞端点只在"这条连接"有效：连接没了，它记的 NAT 映射也随时可能被回收，
-		// 留着会让重连的那一端拿到一个必然打不通的旧端口（表现为 3 秒超时而不是新打洞）。
+		// 留着会让下一个连接拿到一个必然打不通的旧端口。
 		delete(session.punch, peerID)
 		// 能不能重打洞取决于"对端还在不在"，所以到达/拒绝两位跟着清零：
 		// 剩下的那一端重连之后照常会再收到一次 peer_arrived。
@@ -124,13 +146,11 @@ func (r *registry) DetachPeer(ctx context.Context, peerID string) {
 			losses = append(losses, loss)
 		}
 	}
-	for _, state := range r.devices {
-		if state.peerID == peerID {
-			state.peerID = ""
-		}
-	}
-	r.mu.Unlock()
+	return losses
+}
 
+// deliverLosses 在解锁之后发「某条腿没了」。锁内不做 IO（与 Deliver 的纪律同）。
+func (r *registry) deliverLosses(losses []peerLoss) {
 	for _, loss := range losses {
 		for _, pending := range loss.events {
 			deliverPeerState(loss.peers, r.peerStateEvent(loss.sid, pending.Leg, pending.State))

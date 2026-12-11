@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"testing"
+	"time"
 
 	"nycdesk/signaling/internal/protocol"
 )
@@ -179,4 +180,66 @@ func countState(sink *peerStateSink, leg protocol.PeerLeg, want protocol.PeerSta
 		}
 	}
 	return count
+}
+
+// 被 sweep 掉的连接不得把自己的打洞端点留在会话里（COL-248 review #1）。
+//
+// 现场形态：一端连接超时被 Sweep 清掉，会话还在（会话的宿主没问题），而它上报过的
+// punch 端点留在 session.punch 里。下一个连接来 offer 时，服务器会把**上一条连接**的端点
+// 当成"对端"回执出去：matched=true、endpoint 是旧 NAT 映射，还会给对面发一条 peer_arrived。
+// 这正是本轮要消灭的「状态串位」，只是换了个入口。
+//
+// 判据用"新连接该看到什么"来写，不写内部字段：新连接 offer 必须 matched=false，且对面
+// 不该收到第二条 peer_arrived（前一条在旧连接 offer 时已经发过）。
+func TestSweepDropsPunchEntriesOfSweptPeer(t *testing.T) {
+	ctx := context.Background()
+	reg, clock := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-host")
+	viewerDevice := registerDevice(t, reg, "dev-viewer")
+
+	hostSink, viewerSink := &peerStateSink{}, &peerStateSink{}
+	hostPeer := collectPeerWithStates("p-host", "dev-host", nil, &hostSink.events)
+	viewerPeer := collectPeerWithStates("p-view", "dev-viewer", nil, &viewerSink.events)
+	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
+		t.Fatalf("AttachPeer(host): %v", err)
+	}
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-sweep", Target: "dev-host", Requester: viewerPeer,
+	}); err != nil {
+		t.Fatalf("ConnectWithPeer: %v", err)
+	}
+	// 旧连接交过端点：此时会话里有 p-view 的端点，对面收到 offering。
+	if _, err := reg.SubmitPunch(ctx, "sess-sweep", viewerPeer.ID, punchViewer()); err != nil {
+		t.Fatalf("SubmitPunch(viewer): %v", err)
+	}
+	arrivedBefore := countState(hostSink, protocol.PeerLegPunch, protocol.PeerStatePeerArrived)
+
+	// 这段连接的心跳停了：Sweep 把设备与连接一起清掉，会话本身（宿主还在）保留。
+	// 宿主先补一次心跳：不然它也会被判超时，会话会被整条删掉，这条用例就测不到"残留"。
+	clock.Advance(heartbeatWindow(t, reg) + time.Second)
+	if err := reg.Heartbeat(ctx, "dev-host"); err != nil {
+		t.Fatalf("Heartbeat(host): %v", err)
+	}
+	if removed := reg.Sweep(ctx); removed == 0 {
+		t.Fatalf("超时的设备没有被清理（用例前提不成立）")
+	}
+	_ = viewerDevice
+
+	// 新连接（新 peer id）进同一个会话并 offer：它必须看到 matched=false。
+	fresh := collectPeerWithStates("p-view2", "", nil, &viewerSink.events)
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-sweep", Target: "dev-host", Requester: fresh,
+	}); err != nil {
+		t.Fatalf("ConnectWithPeer(fresh): %v", err)
+	}
+	result, err := reg.SubmitPunch(ctx, "sess-sweep", fresh.ID, punchViewer())
+	if err != nil {
+		t.Fatalf("SubmitPunch(fresh): %v", err)
+	}
+	if result.Matched {
+		t.Fatalf("新连接被匹配到**已被清理**的旧连接端点上（%+v）—— 旧 NAT 映射会串到新会话", result.Peer)
+	}
+	if got := countState(hostSink, protocol.PeerLegPunch, protocol.PeerStatePeerArrived); got != arrivedBefore {
+		t.Fatalf("清理之后又多发了 peer_arrived（前 %d 条、后 %d 条）：对面会以为新对端已经报过端点", arrivedBefore, got)
+	}
 }

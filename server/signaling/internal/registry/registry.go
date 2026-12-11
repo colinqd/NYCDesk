@@ -587,16 +587,19 @@ func (r *registry) Sweep(ctx context.Context) int {
 		return 0
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return 0
 	}
 	now := r.opts.Now()
-	removed := r.sweepLocked(now)
+	removed, losses := r.sweepLocked(now)
 	// 两张节流表同样要清理：不加这一步，随机码/换址洪泛（每个键一条记录）
 	// 会让节流表变成内存放大面——它恰恰是攻击者最容易触发的路径。
 	_ = r.codeGuard.sweep(now)
 	_ = r.limiter.sweep(now)
+	r.mu.Unlock()
+	// peer_lost 在解锁之后送（锁内不做 IO）；被清掉的设备的那条连接同样算"它走了"。
+	r.deliverLosses(losses)
 	return removed
 }
 

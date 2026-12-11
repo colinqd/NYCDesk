@@ -40,9 +40,11 @@ func (r *registry) touchLocked(id DeviceID, now time.Time) error {
 	return nil
 }
 
-// sweepLocked 清理超时设备（连同它的配对码），返回被清理的设备数。调用方必须持锁。
-func (r *registry) sweepLocked(now time.Time) int {
+// sweepLocked 清理超时设备（连同它的配对码），返回被清理的设备数与要发出去的 peer_lost。
+// 调用方必须持锁；事件由调用方在解锁之后投递。
+func (r *registry) sweepLocked(now time.Time) (int, []peerLoss) {
 	removed := 0
+	var losses []peerLoss
 	for id, state := range r.devices {
 		if now.Sub(state.device.LastSeen) > r.opts.HeartbeatTimeout {
 			delete(r.devices, id)
@@ -51,11 +53,33 @@ func (r *registry) sweepLocked(now time.Time) int {
 			}
 			// 连接级对端也要摘掉：设备被判离线后，往它的连接转推候选没有意义，
 			// 还会把一条已经失活的连接永久留在会话里。
+			//
+			// 摘的是**这条设备名下所有连接**，不只是 state.peerID：那个字段只记"最后一条
+			// 注册的"，而同一台设备可以既注册过、又作为对端挂在别人的会话里（主控端设备
+			// 也有身份）。判据是 Peer.Device，所以两张表都要看：连接表 r.peers 与会话表
+			// session.peers —— 旧实现只扫了前者、还只删 peers 不删 punch，于是被清掉的
+			// 连接把自己的 UDP 映射留在了会话里（COL-248 review #1）。
+			doomed := make(map[string]struct{})
 			if state.peerID != "" {
-				delete(r.peers, state.peerID)
-				for _, session := range r.sessions {
-					delete(session.peers, state.peerID)
+				doomed[state.peerID] = struct{}{}
+			}
+			for peerID, peer := range r.peers {
+				if peer.Device == id {
+					doomed[peerID] = struct{}{}
 				}
+			}
+			for _, session := range r.sessions {
+				for peerID, peer := range session.peers {
+					if peer.Device == id {
+						doomed[peerID] = struct{}{}
+					}
+				}
+			}
+			for peerID := range doomed {
+				delete(r.peers, peerID)
+				// 连接级清理走**同一个**函数（peers + punch 条目 + 两位状态），
+				// 不在这里再手写一遍。
+				losses = append(losses, r.dropPeerFromSessionsLocked(peerID)...)
 			}
 			for sid, session := range r.sessions {
 				if session.device == id {
@@ -68,5 +92,5 @@ func (r *registry) sweepLocked(now time.Time) int {
 
 	// 配对码不再过期（rev 19：码只由用户设、长期有效），所以这里只剩"设备没了就删码"。
 	// 悬空索引的清理放在 deviceForCodeLocked 里做，两处都写会变成两套判据。
-	return removed
+	return removed, losses
 }
