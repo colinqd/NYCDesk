@@ -587,6 +587,30 @@ def _step_exit_code(text: str) -> str:
 
 
 
+def _lasttest_sections(names: list[str]) -> dict[str, list[str]]:
+    """从 ctest 的 `Testing/Temporary/LastTest.log` 里取失败用例的段落。
+
+    为什么还要这一份：step 日志只留下 `--output-on-failure` / `-V` 打出来的东西，被截断或
+    被并发输出插花时就不完整；LastTest.log 是按用例分段落的原始记录，红在哪条、为什么，
+    这里能读全。找不到这份文件不算失败（某些步骤不是 ctest），静默跳过。
+    """
+    candidates = list(ROOT.glob("build/**/Testing/Temporary/LastTest.log"))
+    if not candidates:
+        return {}
+    newest = max(candidates, key=lambda path: path.stat().st_mtime)
+    blocks: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in newest.read_text(encoding="utf-8", errors="replace").splitlines():
+        header = re.match(r"^\s*\d+/\d+ Testing: (.+)$", line)
+        if header:
+            current = header.group(1).strip()
+            blocks.setdefault(current, [])
+            continue
+        if current and line.strip():
+            blocks[current].append(line.rstrip())
+    return {name: blocks.get(name, []) for name in names}
+
+
 def _print_probe_warnings(job_id: str, limit: int) -> int:
     """把 build/ci/logs/probe.*.log（job 里 shell 探针的产物）的关键行打成 warning。
 
@@ -663,8 +687,15 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
                     f"::error title={job_id}::{item['name']} 输出（共 {item['lines_total']} 行，取末尾 "
                     f"{len(item['lines'])} 行）"
                 )
-                for line in item["lines"][:5]:
+                for line in item["lines"][:4]:
                     print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")
+            # LastTest.log：同一个用例的分段落，补上 step 日志里可能被截断的部分。
+            lasttest = _lasttest_sections([item["name"] for item in ctest_failures])
+            for item in ordered[:2]:
+                block = lasttest.get(item["name"]) or []
+                reason = [line for line in block if _CTEST_REASON.search(line)]
+                for line in (reason or block)[-3:]:
+                    print(f"::error title={job_id}::LastTest.log[{item['name']}] {_escape_annotation(line)}")
         section = _annotation_section(text) if not ctest_failures else []
         for line in section[:6]:
             print(f"::error title={job_id}::{_escape_annotation('  ' + line)}")

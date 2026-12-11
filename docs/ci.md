@@ -72,8 +72,17 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 在两次运行之间从 24.04 跳到 26.04，`setup-python` 找不到 3.12.10，4 个 job 一起红（§4.3）。
 钉住的代价是镜像退役时要手动升一次（GitHub 会提前公告），换来的是「本机验证过的镜像 = CI 跑的镜像」。
 
-**不可 pin 的部分**：MSVC 与 Windows SDK 随镜像滚动，msys2 UCRT64 包随 pacman 滚动；它们每次运行都把实际版本
-打进日志（`build_win_media.sh` 打 MSVC/SDK 路径，`--check-versions gcc` 打 gcc 版本），升级镜像时按日志追溯。
+**不可 pin 的部分**：MSVC 与 Windows SDK 随镜像滚动；它们每次运行都把实际版本打进日志
+（`build_win_media.sh` 打 MSVC/SDK 路径），升级镜像时按日志追溯。
+
+**gcc 例外（COL-252，2026-12-11 已钉死）**：`native-mingw` 的 gcc 原来由 `msys2/setup-msys2` 从滚动仓库装，
+版本随 runner 变；同一天里三次「同一棵树换个 SHA 就红」，而本地同一版本跑 88/88 全绿 —— 差异只可能来自编译器。
+现在 `tools/ci/pin_mingw_gcc.sh` 按**版本号**取 `repo.msys2.org` 上的包（`mingw-w64-ucrt-x86_64-gcc-15.2.0-14` +
+同版本 `gcc-libs`），逐包校验 **sha256 与字节数**后 `pacman -U` 安装；随后
+`ci_step.py --check-versions python,mingw-gcc` 断言 `gcc --version` 必须是 **15.2.0**。
+版本一变就红在「工具链 pin」这一条，而不是红在某个随机用例上。升级流程写在脚本头部：
+改 `VERSION` 与两个 sha256、同步 `steps.json` 的 `toolchains.mingw-gcc.expect`、跑一遍 mingw 车道再提交。
+`toolchains.gcc`（无断言、只记录）留给 `linux-media` 那条路径继续打印版本。
 
 **runner 的 Visual Studio 大版本也是不受控输入**，与 Python 补丁号、ninja 版本串同一类：我们**依赖**的其实
 只有「主版本 = 17」这一条（`flutter_tools` 的 `visual_studio.dart` 把 17 映射成生成器
