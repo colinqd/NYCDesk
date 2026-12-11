@@ -35,7 +35,7 @@
 # session.start.cursor_baked 在协商期就说清楚（true = 回退到"指针烘进视频"，那是一条
 # 合法的老路径，不是错误）。给一条 CURSOR_UNSUPPORTED 只会让客户端多一个"要不要重试"的分叉，
 # 而正确的处置恒是"按 cursor_baked 决定画不画"。版本号仍然上移，三份事实源同 rev。
-schema_rev = "28"
+schema_rev = "29"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -258,20 +258,44 @@ doc = "新增：被控端未授权摄像头（--allow-camera）；不是链路�
 # 区分开」，它单独成条且 retryable=false —— 不加进白名单的任何重连循环都不会碰它。
 # AUDIO_BUSY 在独占模式（WASAPI 独占 / 会议软件占用）下才出现：共享模式默认不该撞它，
 # 真撞上了就是「关掉那个程序再试」，所以它是唯一 retryable=true 的一条。
+# schema_rev 29（COL-255）起这两条也覆盖**主控端播放设备的打开失败**：被控端的"没有可用
+# 麦克风 / 麦克风打不开"与主控端的"没有可用播放设备 / 播放设备打不开"对用户是同两件事，
+# 下一步动作也一样（插设备 / 关掉占用它的程序）。给播放单独编两条只会让界面文案与错误码
+# 各说一套，而用户看到的永远是"没有声音"这一句话。
 [error.AUDIO_NO_DEVICE]
 id = 32
 retryable = false
 added = true
-doc = "新增：本机没有可用麦克风（或指定的 audio_id 不存在 / 推流中设备被拔掉）"
+doc = "新增：本机没有可用音频设备（麦克风或播放端；或指定的 audio_id 不存在 / 推流中设备被拔掉）"
 
 [error.AUDIO_BUSY]
 id = 33
 retryable = true
 added = true
-doc = "新增：麦克风被独占占用（WASAPI 打不开设备；关掉占用它的进程后重试可能成功）"
+doc = "新增：音频设备被独占占用（WASAPI 打不开设备；关掉占用它的进程后重试可能成功）"
 
 [error.AUDIO_DENIED]
 id = 34
 retryable = false
 added = true
 doc = "新增：被控端未授权麦克风（--allow-audio）；不是链路故障，不许按可重试处理"
+
+# 被控端外放静音（schema_rev 29，COL-255）。两条，判据与摄像头/麦克风族同一条：
+# 下一步动作完全不同。
+#   UNSUPPORTED = 这台被控端**这一版**没有这条能力（本版 Linux 宿主）。用户该做的是在
+#     被控端机器上手动静音，或者换一台 Windows 被控端 —— 重试一万次也不会变，所以
+#     retryable=false，且不许落回"操作失败请重试"。
+#   FAILED      = 有实现但 Core Audio 这次没成功（默认输出设备被切走/被卸载）。处置是
+#     再点一次，所以 retryable=true —— 这与 UNSUPPORTED 必须分开，混用会让"不支持"的设备
+#     被重试逻辑一直撞。
+[error.HOST_AUDIO_UNSUPPORTED]
+id = 35
+retryable = false
+added = true
+doc = "新增：被控端本版没有外放静音实现（Linux 宿主；不是链路故障，重试无用）"
+
+[error.HOST_AUDIO_FAILED]
+id = 36
+retryable = true
+added = true
+doc = "新增：被控端 Core Audio 调用失败（默认输出设备被切换/卸载；可重试）"

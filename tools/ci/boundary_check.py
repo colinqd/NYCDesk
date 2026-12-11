@@ -230,18 +230,75 @@ def scan(root: Path, rules: dict, platform_dirs: list[str] | None = None) -> Bou
     return report
 
 
-def _loc_issues(report: BoundaryReport, rules: dict) -> list[Issue]:
-    limit = int(rules.get("boundary", {}).get("platform_max_loc", 15000))
+def platform_loc_budget(rules: dict, directory: str) -> tuple[int, str]:
+    """一个平台目录的 LOC 预算与它的来源（`目录登记` / `默认`）。
+
+    为什么按目录登记而不是一个全局数字：这个上限同时管着「Windows 平台胶水」和「整个
+    Android 应用」，两者的"该有多厚"本来就不一样；共享一个数字的结果是任何一个平台
+    加一层 OS 绑定就顶破另一层的余量。表里没登记的目录仍用 platform_max_loc —— 新增
+    平台目录不会因为忘了登记就变成无上限。
+    """
+    boundary = rules.get("boundary", {})
+    registered = boundary.get("platform_loc_budget") or {}
+    if directory in registered:
+        return int(registered[directory]), "目录登记"
+    return int(boundary.get("platform_max_loc", 15000)), "默认"
+
+
+def budget_issues(loc_by_dir: dict[str, int], rules: dict) -> list[Issue]:
     issues: list[Issue] = []
-    for directory, loc in sorted(report.platform_loc.items()):
+    for directory, loc in sorted(loc_by_dir.items()):
+        limit, source = platform_loc_budget(rules, directory)
         if loc > limit:
-            issues.append(Issue("rule4", directory, 0, f"平台目录 LOC {loc} 超过上限 {limit}"))
+            issues.append(Issue("rule4", directory, 0, f"平台目录 LOC {loc} 超过预算 {limit}（{source}）"))
     return issues
 
 
+def _loc_issues(report: BoundaryReport, rules: dict) -> list[Issue]:
+    return budget_issues(report.platform_loc, rules)
+
+
+# 预算表的三条反证（不是磁盘夹具：它们验的是"查表"这一步本身）。
+# 每条都必须能红：把 platform_loc_budget 的查表改坏（忽略登记值 / 未登记目录也按登记值判）
+# 时，这里会少一条 DETECTED，selftest 立刻 MISS。
+BUDGET_SELFTEST_NAMES = (
+    "platform_budget_registered_under_limit",
+    "platform_budget_registered_over_limit",
+    "platform_budget_unregistered_uses_default",
+)
+
+
 def expected_fixture_count(root: Path) -> int:
-    """boundary 夹具数量（runall.py 与 selftest 共用同一口径）。"""
-    return len(sorted((root / FIXTURE_DIR).glob("boundary_*.cpp")))
+    """boundary 夹具数量（runall.py 与 selftest 共用同一口径），含预算表的三条反证。"""
+    return len(sorted((root / FIXTURE_DIR).glob("boundary_*.cpp"))) + len(BUDGET_SELFTEST_NAMES)
+
+
+def _selftest_budget_checks() -> list[dict]:
+    """登记目录按登记值判、未登记目录按默认值判。"""
+    rules = {
+        "boundary": {
+            "platform_max_loc": 100,
+            "platform_loc_budget": {"native/win_media": 200},
+        }
+    }
+    detected: list[dict] = []
+    # ① 150 行超过默认 100，但登记值是 200 → 按登记值判为合规
+    if not budget_issues({"native/win_media": 150}, rules):
+        detected.append(
+            {
+                "fixture": BUDGET_SELFTEST_NAMES[0],
+                "detail": "登记 200 / 默认 100，150 行按登记值判 → 不判红",
+            }
+        )
+    # ② 250 行超过登记值 200 → 判红，且文案点名来源是「目录登记」
+    over = budget_issues({"native/win_media": 250}, rules)
+    if over and "目录登记" in over[0].detail:
+        detected.append({"fixture": BUDGET_SELFTEST_NAMES[1], "detail": over[0].detail})
+    # ③ 未登记的目录 150 行超过默认 100 → 判红，且文案点名来源是「默认」
+    default_over = budget_issues({"native/linux_media": 150}, rules)
+    if default_over and "默认" in default_over[0].detail:
+        detected.append({"fixture": BUDGET_SELFTEST_NAMES[2], "detail": default_over[0].detail})
+    return detected
 
 
 def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
@@ -256,7 +313,8 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
         first = hits[0]
         detail = f"{len(hits)} 处违规，首条 {first.rule}: 第 {first.line} 行 {first.detail}"
         detected.append({"fixture": fixture.name, "detail": detail})
-    return detected, len(detected) == len(fixtures) and bool(fixtures)
+    detected.extend(_selftest_budget_checks())
+    return detected, len(detected) >= expected_fixture_count(root) and bool(fixtures)
 
 
 def main(argv: list[str]) -> int:
@@ -280,6 +338,11 @@ def main(argv: list[str]) -> int:
         ],
         "platform_loc": report.platform_loc,
         "limit": int(rules.get("boundary", {}).get("platform_max_loc", 15000)),
+        "budgets": {
+            directory: {"limit": platform_loc_budget(rules, directory)[0],
+                        "source": platform_loc_budget(rules, directory)[1]}
+            for directory in sorted(report.platform_loc)
+        },
     }
     lines = [
         f"{'PASS' if passed else 'FAIL'} boundary files={report.files_scanned} "

@@ -1490,3 +1490,89 @@ TEST(peer_session_camera_denied_reaches_client) {
   CHECK(client_saw);
   CHECK_EQ(client_error, std::string("CAMERA_DENIED"));
 }
+
+// 被控端外放静音（schema_rev 29，COL-255）：一次完整的请求 → 回包走**真**编码/判别。
+// 主判据是回包里的 muted 与处理器回读的值一致、且**不等于**请求 —— 回显请求就是本功能
+// 最坏的错法（界面已静音、房间里还在响），而只有把两者刻意做成相反才抓得住它。
+TEST(peer_session_host_audio_round_trip_reports_host_truth) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetHostAudioHandler([&handled](const protocol::HostAudio& request,
+                                      protocol::HostAudioState* state) {
+    ++handled;
+    state->seq = request.seq;
+    state->ok = true;
+    state->muted = false;  // 回读：设备其实没静下来
+  });
+
+  bool got = false;
+  protocol::HostAudioState seen{};
+  client.SetHostAudioStateHandler([&got, &seen](const protocol::HostAudioState& state) {
+    got = true;
+    seen = state;
+  });
+
+  protocol::HostAudio request{};
+  request.action = protocol::HostAudioAction::Mute;
+  request.seq = 21;
+  CHECK_EQ(client.SendHostAudio(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(21));
+  CHECK(seen.ok);
+  CHECK(!seen.muted);
+}
+
+// 没有后端时必须**如实回不支持**：回 ok=true 会让主控端的按钮变灰，而房间里还在响。
+// 这条与上一条的差别只在错误码 —— 用户看到的是"被控端不支持"而不是"操作失败"。
+TEST(peer_session_host_audio_without_backend_replies_unsupported) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  bool got = false;
+  protocol::HostAudioState seen{};
+  client.SetHostAudioStateHandler([&got, &seen](const protocol::HostAudioState& state) {
+    got = true;
+    seen = state;
+  });
+
+  protocol::HostAudio request{};
+  request.action = protocol::HostAudioAction::Unmute;
+  request.seq = 22;
+  CHECK_EQ(client.SendHostAudio(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK(got);
+  CHECK(!seen.ok);
+  CHECK(!seen.muted);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(22));
+  CHECK_EQ(seen.error_code, std::string("HOST_AUDIO_UNSUPPORTED"));
+}

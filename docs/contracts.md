@@ -10,19 +10,19 @@ scope: 五份接口契约的索引与判定规则；schema 以 protocol/schema/*
 本文是**索引与判定规则**，不是 schema 的第二份拷贝。消息号、字段、错误码以
 `protocol/schema/protocol.toml`、`protocol/schema/errors.toml` 为唯一权威；
 生成物由 `python protocol/codegen/gen.py` 产出，改生成物即违约。
-当前版本以仓库根 `VERSION` 为准（当前版本：0.5.11）；协议 `schema_rev=28`、`protocol_version=2`。
+当前版本以仓库根 `VERSION` 为准（当前版本：0.5.11）；协议 `schema_rev=29`、`protocol_version=2`。
 
 ## 1. 契约总表
 
 | # | 契约 | 事实源（唯一权威） | 生成物 / 实现 | 消费方 | 版本口径 |
 |---|---|---|---|---|---|
-| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x00010015`（v1.21 信令导出）；`NYCDESK_FFI_VERSION_MINOR` 宏仍是 20，抬号时两处一起改 |
-| ② | **控制协议 v2**（会话消息） | `protocol/schema/protocol.toml` 的 `[session.*]` | `server/signaling/internal/protocol/messages_gen.go`、`native/common/include/nycdesk/protocol_gen.hpp`、`apps/desktop_ui/lib/protocol/gen/messages_gen.dart` | 三端客户端 + 契约测试 | `protocol_version=2`、`schema_rev=28`；会话消息 45 条（id 1–45） |
+| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x00010016`（v1.22 声音/静音导出，schema_rev 29）；`NYCDESK_FFI_VERSION_MINOR` 与 ABI 号一起抬（v1.22 = 22 / 0x00010016） |
+| ② | **控制协议 v2**（会话消息） | `protocol/schema/protocol.toml` 的 `[session.*]` | `server/signaling/internal/protocol/messages_gen.go`、`native/common/include/nycdesk/protocol_gen.hpp`、`apps/desktop_ui/lib/protocol/gen/messages_gen.dart` | 三端客户端 + 契约测试 | `protocol_version=2`、`schema_rev=29`；会话消息 47 条（id 1–47） |
 | ③ | **媒体包格式**（20 B 头 + 分片） | `protocol/schema/protocol.toml` 的 `[media.header]` + `[constants]` | 三语言生成结构体 + `Pack/UnpackMediaHeader` | Win/Linux/Android 媒体引擎 ↔ 传输层 | 头 20 B 小端；`max_fragment_payload=1200`；`MediaKind` 三值；流 0/1/3 |
 | ④ | **信令消息** | `protocol/schema/protocol.toml` 的 `[signaling.*]` | `server/signaling/internal/protocol/messages_gen.go`（`Signaling*` 前缀）+ C++/Dart 同名类型 | 信令服务器 ↔ 三端客户端 | 14 条（id 101–114）；与 ② 共用错误码 |
 | ⑤ | **服务 IPC / 远程解锁** | `native/unlock_service/README.md`（阶段 1 已实现） | `native/unlock_service` 的命名管道 + HMAC-SHA256 + 会话内助手 | 宿主 ↔ SYSTEM 助手服务 | 阶段 2 安全桌面 `DEFERRED`；v0 预研稿已归档到 `docs/archive/service-ipc-preprint-v0.md` |
 
-错误码只有一份：`protocol/schema/errors.toml`，当前 **34 条**（含 `AUTH_FAILED`、`BUSY`、
+错误码只有一份：`protocol/schema/errors.toml`，当前 **36 条**（含 `AUTH_FAILED`、`BUSY`、
 `VERSION_UNSUPPORTED`、`TLS_PIN_MISMATCH`、`IDENTITY_CHANGED` 等）。信令与控制消息共用
 同一套 `ErrorCode`，信令侧不得另定义。
 

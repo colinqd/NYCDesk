@@ -13,7 +13,13 @@ import '../trust/dev_trust.dart';
 /// 另开一个 `FfiDesktopNative` 就是第二个会话、第二个 `nycdesk_create`，
 /// 传的既不是这条会话也不是这条链路。
 class PlatformGateways {
-  const PlatformGateways({required this.pairing, this.fileTransfer, this.camera});
+  const PlatformGateways({
+    required this.pairing,
+    this.fileTransfer,
+    this.camera,
+    this.audioChannel,
+    this.hostAudioChannel,
+  });
 
   final PairingGateway pairing;
 
@@ -25,6 +31,13 @@ class PlatformGateways {
   /// 而不是给一个按下去必失败的按钮（NYCD-140 之前这里恒为 null，
   /// 于是「主控端有摄像头功能」只是文档里的话）。
   final CameraGateway? camera;
+
+  /// 声音通道（v1.22）：本机播放后端 + audio_* 导出都在时为非 null。
+  /// null = 本版本没有声音能力（Linux 桌面壳 / 老 DLL），界面不显示入口。
+  final AudioChannel? audioChannel;
+
+  /// 被控端外放静音通道（v1.22）。与声音通道**独立**：本端没有播放设备照样能请对端静音。
+  final HostAudioChannel? hostAudioChannel;
 }
 
 /// 生产入口：Windows/Linux 上尝试加载对应平台的原生库（`nycdesk_ffi.dll` /
@@ -54,5 +67,8 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
         native is TransferChannel ? FfiFileTransferGateway(native as TransferChannel) : null,
     // 摄像头与文件通道一样是**挂在会话线程上的另一条能力**：没有导出就没有入口。
     camera: native is CameraChannel ? FfiCameraGateway(channel: native as CameraChannel) : null,
+    // 声音与静音各是一条独立能力：没有导出（老 DLL）就没有入口。
+    audioChannel: native is AudioChannel ? native as AudioChannel : null,
+    hostAudioChannel: native is HostAudioChannel ? native as HostAudioChannel : null,
   );
 }

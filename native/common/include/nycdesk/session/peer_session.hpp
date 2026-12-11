@@ -212,6 +212,15 @@ class PeerSession {
   using AudioStopHandler =
       std::function<void(const protocol::AudioStop&, protocol::AudioState* response)>;
 
+  // 被控端外放静音（schema_rev 29，COL-255）。host_audio 是**有应答的请求**，与 lock_screen
+  // 同一条形态：处理器直接填好 state 再返回（成功 / 不支持 / 失败三种结论的字段集不同，
+  // 让会话层去翻译等于把平台语义搬回 common）。
+  // host_audio_state 在两个方向上都会被看到：被控端自己发的回包（宿主侧日志已在这里打）
+  // 与主控端收到的推送（UI 据此改按钮）。回调只交出去，不改任何字段。
+  using HostAudioHandler =
+      std::function<void(const protocol::HostAudio& request, protocol::HostAudioState* state)>;
+  using HostAudioStateHandler = std::function<void(const protocol::HostAudioState&)>;
+
   // 可视区（schema_rev 22）：主控端上报「在看哪一块」，被控端回报「实际裁了哪一块」。
   //
   // 为什么是两个独立回调而不是一个双向 handler：两条消息的消费者完全不同 —— 被控端拿
@@ -276,6 +285,9 @@ class PeerSession {
   Status SendAudioStart(const protocol::AudioStart& start);
   Status SendAudioStop(const protocol::AudioStop& stop);
   Status SendAudioState(const protocol::AudioState& state);
+  // 外放静音族（schema_rev 29）。
+  Status SendHostAudio(const protocol::HostAudio& request);
+  Status SendHostAudioState(const protocol::HostAudioState& state);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -432,6 +444,10 @@ class PeerSession {
     audio_start_handler_ = std::move(handler);
   }
   void SetAudioStopHandler(AudioStopHandler handler) { audio_stop_handler_ = std::move(handler); }
+  void SetHostAudioHandler(HostAudioHandler handler) { host_audio_handler_ = std::move(handler); }
+  void SetHostAudioStateHandler(HostAudioStateHandler handler) {
+    host_audio_state_handler_ = std::move(handler);
+  }
   void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
@@ -522,6 +538,9 @@ class PeerSession {
   AudioStartHandler audio_start_handler_;
   AudioStopHandler audio_stop_handler_;
   std::uint64_t audio_requests_handled_{0};
+  HostAudioHandler host_audio_handler_;
+  HostAudioStateHandler host_audio_state_handler_;
+  std::uint64_t host_audio_requests_handled_{0};
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;

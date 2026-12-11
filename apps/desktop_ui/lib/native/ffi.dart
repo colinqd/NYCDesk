@@ -21,7 +21,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010015;
+const int kNycdeskFfiAbi = 0x00010016;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -61,6 +61,28 @@ const int nycdeskEventFileResult = 10;
 // 与 FRAME_READY 分成两个 kind 而不是加一个 stream 字段：两路帧的消费者不同，
 // 共用一条事件会让 Dart 必须再查一次「这是哪一路」才能 markFrame。
 const int nycdeskEventCameraState = 11;
+// v1.22 声音与静音（schema_rev 29）：声音 = 被控端麦克风下行 → 本机播放；
+// 静音 = **被控端本机扬声器**的开关（远端静音，不是关掉本端播放）。
+// payload 一律只当"有变化"的信号用，真实值读快照（异步派发后指针已失效）。
+const int nycdeskEventAudioState = 13;
+const int nycdeskEventHostAudioState = 14;
+
+const int nycdeskAudioStateOff = 0;
+const int nycdeskAudioStateStarting = 1;
+const int nycdeskAudioStateStreaming = 2;
+const int nycdeskAudioStateDenied = 3;
+const int nycdeskAudioStateError = 4;
+
+const int nycdeskAudioErrNone = 0;
+const int nycdeskAudioErrNoDevice = 1;
+const int nycdeskAudioErrBusy = 2;
+const int nycdeskAudioErrDenied = 3;
+const int nycdeskAudioErrFailed = 4;
+const int nycdeskAudioErrUnsupported = 5;
+
+const int nycdeskHostAudioErrNone = 0;
+const int nycdeskHostAudioErrUnsupported = 1;
+const int nycdeskHostAudioErrFailed = 2;
 const int nycdeskEventCameraFrameReady = 12;
 
 // 摄像头状态（与 nycdesk_ffi.h 的 NYCDESK_CAMERA_STATE_* 同值）。
@@ -321,6 +343,37 @@ final class NycdeskCameraStatus extends Struct {
   external int fps;
 }
 
+/// v1.22 声音状态快照（`nycdesk_audio_status` 的 out 参数）。
+final class NycdeskAudioStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int state;
+
+  @Int32()
+  external int errorCode;
+}
+
+/// v1.22 被控端外放静音状态快照。haveState=0 表示**还没收到过**真实状态 ——
+/// 界面此时必须显示"未知"，而不是默认的"未静音"（后者是猜的）。
+final class NycdeskHostAudioStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int haveState;
+
+  @Int32()
+  external int ok;
+
+  @Int32()
+  external int muted;
+
+  @Int32()
+  external int errorCode;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -484,6 +537,18 @@ typedef _CameraStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, 
 typedef _CameraStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 typedef _CameraStatusDart = int Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 
+typedef _AudioStartNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32);
+typedef _AudioStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
+
+typedef _AudioStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
+typedef _AudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
+
+typedef _HostAudioSetMuteNative = Int32 Function(Pointer<Void>, Int32);
+typedef _HostAudioSetMuteDart = int Function(Pointer<Void>, int);
+
+typedef _HostAudioStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskHostAudioStatus>);
+typedef _HostAudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskHostAudioStatus>);
+
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
 
@@ -623,6 +688,35 @@ class CameraStatusSnapshot {
   final int fps;
 }
 
+/// v1.22 声音状态快照（纯值）。
+class AudioStatusSnapshot {
+  const AudioStatusSnapshot({
+    this.state = nycdeskAudioStateOff,
+    this.errorCode = nycdeskAudioErrNone,
+  });
+
+  final int state;
+
+  /// 见 nycdeskAudioErr*。NO_DEVICE 与 BUSY 的下一步动作不同（插设备 / 关占用者）。
+  final int errorCode;
+}
+
+/// v1.22 被控端外放静音状态快照（纯值）。
+class HostAudioStatusSnapshot {
+  const HostAudioStatusSnapshot({
+    this.haveState = false,
+    this.ok = false,
+    this.muted = false,
+    this.errorCode = nycdeskHostAudioErrNone,
+  });
+
+  /// false = 还没收到过被控端的真实状态。界面必须显示"未知"。
+  final bool haveState;
+  final bool ok;
+  final bool muted;
+  final int errorCode;
+}
+
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
 ///
 /// 为什么是快照而不是事件流：被控端本来就按 1s/20 条节流推送，状态条 1s 读一次足够；
@@ -758,6 +852,16 @@ class NycdeskFfi {
   _TextureCreateDart? _cameraTextureCreate;
   _Uint64InstanceDart? _cameraTextureSharedHandle;
   _VoidInstanceDart? _cameraTextureRelease;
+  // v1.22 声音与静音；老 DLL 没有这些导出 → null（界面不显示入口）。
+  _Int32InstanceDart? _audioAvailable;
+  _AudioStartDart? _audioStart;
+  _Int32InstanceDart? _audioStop;
+  _AudioStatusDart? _audioStatus;
+  _CharPtrInstanceDart? _audioMessage;
+  _Int32InstanceDart? _hostAudioAvailable;
+  _HostAudioSetMuteDart? _hostAudioSetMute;
+  _HostAudioStatusDart? _hostAudioStatus;
+  _CharPtrInstanceDart? _hostAudioMessage;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -991,6 +1095,55 @@ class NycdeskFfi {
       _cameraTextureCreate = null;
       _cameraTextureSharedHandle = null;
       _cameraTextureRelease = null;
+    }
+    // 声音与静音同样整组绑：只绑到一半时按「本版本没有这条通道」处理。
+    _audioAvailable = null;
+    _audioStart = null;
+    _audioStop = null;
+    _audioStatus = null;
+    _audioMessage = null;
+    _hostAudioAvailable = null;
+    _hostAudioSetMute = null;
+    _hostAudioStatus = null;
+    _hostAudioMessage = null;
+    try {
+      final _Int32InstanceDart audioAvailable = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>('nycdesk_audio_available');
+      final _AudioStartDart audioStart = _library
+          .lookupFunction<_AudioStartNative, _AudioStartDart>('nycdesk_audio_start');
+      final _Int32InstanceDart audioStop = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>('nycdesk_audio_stop');
+      final _AudioStatusDart audioStatus = _library
+          .lookupFunction<_AudioStatusNative, _AudioStatusDart>('nycdesk_audio_status');
+      final _CharPtrInstanceDart audioMessage = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_audio_message');
+      final _Int32InstanceDart hostAudioAvailable = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_host_audio_available');
+      final _HostAudioSetMuteDart hostAudioSetMute = _library.lookupFunction<
+          _HostAudioSetMuteNative, _HostAudioSetMuteDart>('nycdesk_host_audio_set_mute');
+      final _HostAudioStatusDart hostAudioStatus = _library.lookupFunction<
+          _HostAudioStatusNative, _HostAudioStatusDart>('nycdesk_host_audio_status');
+      final _CharPtrInstanceDart hostAudioMessage = _library.lookupFunction<
+          _CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_host_audio_message');
+      _audioAvailable = audioAvailable;
+      _audioStart = audioStart;
+      _audioStop = audioStop;
+      _audioStatus = audioStatus;
+      _audioMessage = audioMessage;
+      _hostAudioAvailable = hostAudioAvailable;
+      _hostAudioSetMute = hostAudioSetMute;
+      _hostAudioStatus = hostAudioStatus;
+      _hostAudioMessage = hostAudioMessage;
+    } on Object {
+      _audioAvailable = null;
+      _audioStart = null;
+      _audioStop = null;
+      _audioStatus = null;
+      _audioMessage = null;
+      _hostAudioAvailable = null;
+      _hostAudioSetMute = null;
+      _hostAudioStatus = null;
+      _hostAudioMessage = null;
     }
     try {
       _transferAvailable = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
@@ -1584,6 +1737,86 @@ class NycdeskFfi {
 
   /// 对端给的原因说明（denied 时写的是"start with --allow-camera"这类话）。
   String cameraMessage(Pointer<Void> instance) => _readString(_cameraMessage, instance);
+
+  // ---- v1.22 声音与静音 ----
+
+  /// 本 DLL 是否有声音这一组导出。
+  bool get supportsAudio => _audioStart != null && _audioStatus != null;
+
+  bool get supportsHostAudio => _hostAudioSetMute != null && _hostAudioStatus != null;
+
+  int audioAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _audioAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  int audioStart(Pointer<Void> instance, {required String audioId, required int kbps}) {
+    final _AudioStartDart? bind = _audioStart;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+      return bind(instance, id, kbps);
+    });
+  }
+
+  int audioStop(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _audioStop;
+    return bind == null ? nycdeskErrUnsupported : bind(instance);
+  }
+
+  AudioStatusSnapshot? audioStatus(Pointer<Void> instance) {
+    final _AudioStatusDart? bind = _audioStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskAudioStatus> out = arena<NycdeskAudioStatus>();
+      out.ref.structSize = sizeOf<NycdeskAudioStatus>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return AudioStatusSnapshot(state: out.ref.state, errorCode: out.ref.errorCode);
+    });
+  }
+
+  String audioMessage(Pointer<Void> instance) => _readString(_audioMessage, instance);
+
+  int hostAudioAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _hostAudioAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  int hostAudioSetMute(Pointer<Void> instance, {required bool muted}) {
+    final _HostAudioSetMuteDart? bind = _hostAudioSetMute;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, muted ? 1 : 0);
+  }
+
+  HostAudioStatusSnapshot? hostAudioStatus(Pointer<Void> instance) {
+    final _HostAudioStatusDart? bind = _hostAudioStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskHostAudioStatus> out = arena<NycdeskHostAudioStatus>();
+      out.ref.structSize = sizeOf<NycdeskHostAudioStatus>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return HostAudioStatusSnapshot(
+        haveState: out.ref.haveState != 0,
+        ok: out.ref.ok != 0,
+        muted: out.ref.muted != 0,
+        errorCode: out.ref.errorCode,
+      );
+    });
+  }
+
+  String hostAudioMessage(Pointer<Void> instance) => _readString(_hostAudioMessage, instance);
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {

@@ -1510,6 +1510,25 @@ int RunMain(int argc, char** argv) {
   config.audio_backend = audio_backend.get();
   config.audio_gain_db = audio_gain_db;
 
+  // 外放静音后端（schema_rev 29，COL-255）：**不**挂在 --allow-audio/--allow-camera 上。
+  // 那两个开关的语义是"允许远端听/看本机"，而这条是"允许远端让本机扬声器安静"——
+  // 它不泄露任何内容，也不改变隐私边界。不创建后端时（Linux 本版）会话层如实回
+  // HOST_AUDIO_UNSUPPORTED，主控端显示"被控端不支持"，按钮仍然可点。
+  std::unique_ptr<nycdesk::session::HostMuteBackend> host_mute_backend;
+  {
+    nycdesk::session::HostMuteBackend* raw_mute = nullptr;
+    const nycdesk::Status mute_created = nycdesk::session::CreateHostMuteBackend(&raw_mute);
+    if (!nycdesk::IsOk(mute_created) || raw_mute == nullptr) {
+      std::printf("host_mute_backend ok=0 reason=%s\n", nycdesk::StatusName(mute_created));
+      std::fflush(stdout);
+    } else {
+      host_mute_backend.reset(raw_mute);
+      std::printf("host_mute_backend ok=1\n");
+      std::fflush(stdout);
+    }
+  }
+  config.host_mute = host_mute_backend.get();
+
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;
     const nycdesk::Status created = nycdesk::media::CreateMediaEngine(&raw_engine);

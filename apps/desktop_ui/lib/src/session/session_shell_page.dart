@@ -16,6 +16,7 @@ import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../camera/camera_window.dart';
+import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/diagnostics_overlay.dart';
 import '../shell/info_tip.dart';
@@ -77,6 +78,8 @@ class SessionShellPage extends StatefulWidget {
     this.cameraGateway,
     this.media,
     this.cameraParams = const CameraStreamParams(),
+    this.audioChannel,
+    this.hostAudioChannel,
     this.qualityDiagnostics,
   });
 
@@ -92,6 +95,12 @@ class SessionShellPage extends StatefulWidget {
 
   /// 摄像头起流参数：由调用方从会话上下文给出（默认 640×480 / 15 fps）。
   final CameraStreamParams cameraParams;
+
+  /// 声音通道（v1.22）。null = 本版本没有播放能力（Linux 桌面壳 / 老 DLL）。
+  final AudioChannel? audioChannel;
+
+  /// 被控端外放静音通道（v1.22）。与声音**独立**：本端没有扬声器照样能请对端静音。
+  final HostAudioChannel? hostAudioChannel;
 
   /// 「设置 / 生效 / 编码器输出 / 实际发送」四联对比与自适应状态（由会话统计源给）。
   final QualityDiagnosticsData? qualityDiagnostics;
@@ -206,6 +215,14 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final CameraController _camera = CameraController(
     gateway: widget.cameraGateway ?? const UnavailableCameraGateway(),
   );
+
+  /// 声音与被控端外放静音：生命周期跟着会话页（断开即销毁）。
+  /// 通道为 null 时控制器不进界面 —— 不给没有实现的入口。
+  late final AudioController? _audio =
+      widget.audioChannel == null ? null : AudioController(channel: widget.audioChannel!);
+  late final HostAudioController? _hostAudio = widget.hostAudioChannel == null
+      ? null
+      : HostAudioController(channel: widget.hostAudioChannel!);
   StreamSubscription<IncomingFileRequest>? _incoming;
 
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
@@ -407,6 +424,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     _transfer.dispose();
     widget.media?.removeListener(_onLanesChanged);
     _camera.dispose();
+    _audio?.dispose();
+    _hostAudio?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
     if (_capturing) {
@@ -1048,6 +1067,8 @@ class _SessionShellPageState extends State<SessionShellPage>
                 setState(() => _diagnosticsVisible = value),
             onDisconnect: widget.onDisconnect,
             transfer: _transfer,
+            audio: _audio,
+            hostAudio: _hostAudio,
           ),
         ),
         CameraWindow(controller: _camera, onClose: _closeCameraWindow),

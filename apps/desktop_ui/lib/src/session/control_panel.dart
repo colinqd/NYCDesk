@@ -20,6 +20,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../native/ffi.dart';
+import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
@@ -184,6 +185,8 @@ class ControlPanel extends StatefulWidget {
     this.onLocalImeChanged,
     this.onDisconnect,
     this.transfer,
+    this.audio,
+    this.hostAudio,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -222,6 +225,12 @@ class ControlPanel extends StatefulWidget {
 
   // 摄像头开关不在这里：COL-254 起它和声音/远程桌面/静音一起放在画面右上角的
   // 会话工具栏里。同一件事（看对端摄像头）在界面上只能有一个入口。
+
+  /// 声音（听被控端麦克风）。null = 本版本没有播放能力。
+  final AudioController? audio;
+
+  /// 被控端外放静音（远端静音，不是关本端播放）。null = 本版本没有静音通道。
+  final HostAudioController? hostAudio;
 
   /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
   static const double width = 312;
@@ -320,9 +329,16 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildDetailsSection(theme),
                               const SizedBox(height: 10),
                               _buildTextSection(theme),
-                              if (widget.transfer != null) ...<Widget>[
+                              if (widget.transfer != null ||
+                                  widget.audio != null ||
+                                  widget.hostAudio != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                _buildTransfer(theme),
+                                if (widget.transfer != null) _buildTransfer(theme),
+                                if (widget.transfer != null &&
+                                    (widget.audio != null || widget.hostAudio != null))
+                                  const SizedBox(height: 10),
+                                if (widget.audio != null || widget.hostAudio != null)
+                                  _buildAudioAndMute(theme),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -552,6 +568,142 @@ class _ControlPanelState extends State<ControlPanel> {
             ),
           ],
         ),
+      ],
+    );
+  }
+
+  /// 声音与静音：两件**方向相反**的事，必须分两行写清。
+  ///
+  ///   * 声音 = 听被控端的麦克风（本端播放）；
+  ///   * 静音 = 让被控端**本机的扬声器**安静（远端静音）。
+  ///
+  /// 合在一行或用一个"音量"图标，用户会以为关掉声音就等于让对方安静下来 ——
+  /// 而对面房间里的人照样听得见。
+  Widget _buildAudioAndMute(ThemeData theme) {
+    final AudioController? audio = widget.audio;
+    final HostAudioController? hostAudio = widget.hostAudio;
+    if (audio == null && hostAudio == null) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (audio != null)
+          ListenableBuilder(
+            listenable: audio,
+            builder: (BuildContext context, Widget? _) {
+              final bool unavailable = !audio.available;
+              final bool busy = audio.state == AudioState.starting;
+              final bool on = audio.state == AudioState.on;
+              final String action = unavailable
+                  ? '不可用'
+                  : on
+                      ? '关闭声音'
+                      : busy
+                          ? '正在打开…'
+                          : (audio.state == AudioState.denied || audio.state == AudioState.failed)
+                              ? '重试打开声音'
+                              : '打开声音';
+              final String status = unavailable
+                  ? '本版本不支持在本机播放声音'
+                  : switch (audio.state) {
+                      AudioState.off => '听被控端的麦克风',
+                      AudioState.starting => '正在打开：等被控端回报音频状态…',
+                      AudioState.on => '正在听被控端麦克风（关闭即停止）',
+                      AudioState.denied => '被控端没有允许使用麦克风',
+                      AudioState.failed => '声音打不开，可以再试一次',
+                    };
+              final String? message = audio.message;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(Icons.volume_up,
+                          size: 16,
+                          color: unavailable
+                              ? theme.colorScheme.outline
+                              : theme.colorScheme.primary),
+                      const SizedBox(width: 6),
+                      const Text('声音'),
+                      const Spacer(),
+                      TextButton(
+                        key: const Key('controlPanelAudio'),
+                        onPressed: unavailable || busy ? null : () => audio.toggle(),
+                        child: Text(action),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    status,
+                    key: const Key('controlPanelAudioStatus'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: on ? theme.colorScheme.primary : theme.colorScheme.outline,
+                    ),
+                  ),
+                  if (message != null && message.isNotEmpty && audio.state != AudioState.off)
+                    Text(
+                      message,
+                      key: const Key('controlPanelAudioMessage'),
+                      style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+                    ),
+                ],
+              );
+            },
+          ),
+        if (audio != null && hostAudio != null) const SizedBox(height: 10),
+        if (hostAudio != null)
+          ListenableBuilder(
+            listenable: hostAudio,
+            builder: (BuildContext context, Widget? _) {
+              final bool unavailable = !hostAudio.available || hostAudio.pending;
+              final String? message = hostAudio.message;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        hostAudio.muted ? Icons.volume_off : Icons.volume_mute,
+                        size: 16,
+                        color: hostAudio.unsupported
+                            ? theme.colorScheme.outline
+                            : theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      const Text('对方外放'),
+                      const Spacer(),
+                      // ★ 被控端不支持时按钮**仍然可点**：用户可能换一台被控端，而灰掉的
+                      // 按钮说不清"为什么不能点"。文案写清"被控端不支持"。
+                      TextButton(
+                        key: const Key('controlPanelHostAudio'),
+                        onPressed: unavailable ? null : () => hostAudio.toggle(),
+                        child: Text(hostAudio.actionLabel),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    hostAudio.statusText,
+                    key: const Key('controlPanelHostAudioStatus'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: hostAudio.muted
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outline,
+                    ),
+                  ),
+                  if (message != null && message.isNotEmpty)
+                    Text(
+                      message,
+                      key: const Key('controlPanelHostAudioMessage'),
+                      style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+                    ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
