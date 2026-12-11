@@ -924,14 +924,14 @@ class _PairingPageState extends State<PairingPage> {
             children: <Widget>[
               FilledButton(
                 key: const Key('pairingSubmitButton'),
-                onPressed: (_controller.busy || !plan.primaryEnabled) ? null : _onSubmit,
+                onPressed: (_controller.attempting || !plan.primaryEnabled) ? null : _onSubmit,
                 child: Text(_controller.busy ? '连接中…' : plan.primaryLabel),
               ),
               if (plan.alt != null)
                 TextButton(
                   key: const Key('pairingAltMode'),
                   onPressed:
-                      _controller.busy ? null : () => _switchMode(plan.alt!.mode),
+                      _controller.attempting ? null : () => _switchMode(plan.alt!.mode),
                   child: Text(plan.alt!.label),
                 ),
               if (_controller.busy || _controller.retrying)
@@ -943,7 +943,7 @@ class _PairingPageState extends State<PairingPage> {
               if (_controller.failed)
                 TextButton(
                   key: const Key('pairingRetryButton'),
-                  onPressed: _controller.busy ? null : _controller.retry,
+                  onPressed: _controller.attempting ? null : _controller.retry,
                   child: const Text('重试'),
                 ),
             ],

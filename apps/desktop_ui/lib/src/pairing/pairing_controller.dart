@@ -170,6 +170,13 @@ class PairingController extends ChangeNotifier {
   /// 是否处于「失败后仍在后台重试」：界面据此显示「重试中（第 n 次）」而不是一条死路。
   bool get retrying => _phase == PairingPhase.failed && _retryAttempt > 0;
 
+  /// 是否有一个**连接意图**正在推进（正在拨号，或失败后还在后台重试）。
+  ///
+  /// 为什么不能只看 [busy]：重试期间 phase 是 failed（busy=false），按钮仍可点，而点下去
+  /// `_run` 会把阶段改成 connecting、新尝试又被「上一轮还在途」的守卫丢弃 —— 界面就永远
+  /// 停在「连接中」（PR #3 review #2）。所以「能不能再点」与「是不是新的一轮」都看这一位。
+  bool get attempting => busy || _retryAttempt > 0;
+
   /// 是否已经连上（终态）。晚到的腿事件必须按它幂等丢弃。
   bool get connected => _phase == PairingPhase.connected;
 
@@ -318,6 +325,10 @@ class PairingController extends ChangeNotifier {
     _failureKind = PairingFailureKind.none;
     _retryAttempt = 0;
     _failureReasons.clear();
+    // 手动重试是**用户显式重启**：先让后台那一轮作废（代数 +1），否则它会在下一次
+    // 检查点与新的一轮打架。后台自动重试不经过这里。
+    _generation++;
+    _wakeRetry();
     return _run(gateway, signaling: _lastSignaling);
   }
 
@@ -402,7 +413,9 @@ class PairingController extends ChangeNotifier {
   }
 
   Future<void> _run(PairingGateway selected, {SignalingPairingRequest? signaling}) async {
-    if (busy) {
+    // 同一个守卫覆盖两种情形：正在拨号，与「已经失败但还在后台重试」。后者若放进来，
+    // 阶段会被改成 connecting，而新尝试随即被在途守卫丢弃 —— 界面卡在「连接中」。
+    if (attempting) {
       return;
     }
     _errorWire = null;
