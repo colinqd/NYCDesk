@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c309a7d35f7a398a",
-          "value": 23338,
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "7358d72c865888e0",
+          "value": 23341,
+          "why": "COL-259 第三轮：SRP 不被超时掩盖 + CI 偶发用例改条件等待"
         },
         "abs_headroom": {
-          "digest": "5966abd0cbfc86f9",
-          "value": 218,
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "67e9c3acebb154a2",
+          "value": 221,
+          "why": "COL-259 第三轮：SRP 不被超时掩盖 + CI 偶发用例改条件等待"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "b1e2ffa3acd8ac9c",
-          "value": "4ef6aa2a8c9a24d704259ea037053afe7a11b73900f5ffb4fe89b146359b2b80",
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "c9f01fc2ca5b6149",
+          "value": "9d4c9ba0e78067aceb69976e66aff62146de07b19300cfae31a6b18208b70daf",
+          "why": "COL-259 第三轮：SRP 不被超时掩盖 + CI 偶发用例改条件等待"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c7c337280810ecac",
-          "value": 1555881,
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "4270d26587ffbc30",
+          "value": 1556072,
+          "why": "COL-259 第三轮：SRP 不被超时掩盖 + CI 偶发用例改条件等待"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

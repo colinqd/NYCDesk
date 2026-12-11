@@ -63,6 +63,28 @@ class ChannelDeadlineFailureTest {
         )
     }
 
+    /**
+     * PR #8 review：配对码被拒**不许**被之前的交接超时改写成「超时」。
+     *
+     * 现场链条：打洞交接用光预算 → 改拨直连 → TLS 成了、SRP 被拒（`IOException("SRP 握手失败：AUTH_FAILED…")`）。
+     * 这条 IOException 不在传输白名单里，如果包装条件写成「不是身份类就包」，它就会被盖成「超时」，
+     * 用户于是去前台重试，而他真正该改的是配对码（NYCD-34 的老病）。
+     */
+    @Test
+    fun `交接超时之后配对码被拒：仍然报配对失败，不改写成超时`() {
+        val srp = java.io.IOException("SRP 握手失败：AUTH_FAILED：配对码不匹配")
+
+        val thrown = SessionChannel.deadlineOrFinal(srp, expired)
+
+        assertSame("配对失败必须原样交给上层：${thrown.javaClass.simpleName}", srp, thrown)
+        assertNull(
+            "不许被说成本端超时",
+            ConnectProgress.channelDeadlineText(thrown, addr, direct = true, wasBackgrounded = true),
+        )
+        val line = ConnectProgress.failureHint(ConnectStage.CHANNEL, srp.message.orEmpty(), addr, direct = true)
+        assertNull("配对失败不进网络故障那一支", line)
+    }
+
     @Test
     fun `没有超时过就原样抛出，普通失败的口径不变`() {
         val refused = ConnectException("Connection refused")

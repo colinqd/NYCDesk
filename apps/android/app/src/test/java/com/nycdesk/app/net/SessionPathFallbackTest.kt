@@ -201,12 +201,15 @@ class SessionPathFallbackTest {
                     assertEquals(SessionRouteKind.RELAY, opened.route)
                     assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
                     assertEquals("中继必须被拨一次", 1, relay.accepted.get())
-                    // 打洞那条腿在竞速里跑，它的 STUN 会白等到自己的预算结束；给它 300ms
-                    // 把"确实提交了 punch_offer"这件事落到计数上（提交发生在 STUN 之前）。
-                    Thread.sleep(300)
+                    // 打洞那条腿在竞速里跑，它的 STUN 会白等到自己的预算结束。"确实提交了 punch_offer"
+                    // 这件事要等到打洞线程被调度上才看得见 —— 固定 sleep 300ms 在 CI 2 核机器上会红
+                    //（PR #8 run 48710295015：TLS 几十毫秒就接上了，但打洞线程 300ms 内没跑）。
+                    // 改成条件等待：意图不变（没提交就红），红的判据不再取决于机器有多慢。
+                    val submitWaitMs = awaitSubmitted(submitted)
                     assertTrue(
-                        "跨链路必须仍然提交 punch_offer：提交计数 ${submitted.get()} 说明打洞被关掉了",
-                        submitted.get() >= 1,
+                        "跨链路必须仍然提交 punch_offer：等了 ${submitWaitMs.first}ms 计数仍是 " +
+                            "${submitted.get()}，说明打洞被关掉了",
+                        submitWaitMs.second >= 1,
                     )
                     assertTrue(
                         "中继接上用了 ${elapsedMs}ms：超过 1500ms 说明还在为打洞/直连白等",
@@ -221,6 +224,13 @@ class SessionPathFallbackTest {
                 }
             }
         }
+    }
+
+    /** 等打洞那条腿真的提交过 punch_offer；返回 (实际等了多久, 计数)。 */
+    private fun awaitSubmitted(count: AtomicInteger, timeoutMs: Long = 5_000): Pair<Long, Int> {
+        val startAt = System.currentTimeMillis()
+        while (count.get() < 1 && System.currentTimeMillis() - startAt < timeoutMs) Thread.sleep(10)
+        return (System.currentTimeMillis() - startAt) to count.get()
     }
 
     @Test

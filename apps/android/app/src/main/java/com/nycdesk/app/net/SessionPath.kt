@@ -197,13 +197,7 @@ object SessionPath {
         "TLS_CERT_NOT_YET_VALID",
     )
 
-    /**
-     * 这次失败是不是身份/策略类（换条路还会一样失败）。
-     *
-     * 公开给 [SessionChannel.deadlineOrFinal]：交接超时之后改拨的那条腿若因身份失败，最终错误
-     * **不许**被改写成「超时」（NYCD-34 的老病：安全错误被重试/换路洗掉）。
-     */
-    fun isIdentityFailure(e: Throwable): Boolean = when (e) {
+    private fun isIdentityFailure(e: Throwable): Boolean = when (e) {
         is TlsIdentityChangedException, is TlsPinMismatchException, is RelayException -> true
         is SessionChannel.RefusedException -> true
         else -> SECURITY_MARKERS.any { marker -> e.message?.contains(marker) == true }

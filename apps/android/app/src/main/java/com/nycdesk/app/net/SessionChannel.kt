@@ -410,11 +410,13 @@ object SessionChannel {
      * 用户看到的还是兜底句。包一层之后 `findCause<LegDeadline.Expired>()` 仍找得到（stage + 实际预算），
      * message 保留**最终那条腿**的原文，原失败留在 suppressed 里。
      *
-     * 身份类失败**不包**：换条路它还会一样失败，把它改写成「超时」正是 NYCD-34 的老病。
+     * 只给**连接类**失败换口径：配对码/SRP/协议类失败换条路还会一样失败，把它们改写成「超时」
+     * 会让用户去把 App 放前台重试，而他真正该改的是配对码 —— 这正是 NYCD-34 的老病
+     *（安全错误被重试/换路洗掉）。判据用白名单，不用「除了身份类都包」的黑名单。
      */
     internal fun deadlineOrFinal(e: Exception, expired: LegDeadline.Expired?): Exception {
         if (expired == null) return e
-        if (SessionPath.isIdentityFailure(e)) return e
+        if (!SessionPath.isConnectivityFailure(e)) return e
         return ChannelDeadlineFailure(expired, e)
     }
 
