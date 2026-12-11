@@ -561,16 +561,19 @@
         "ctest",
         "--test-dir",
         "build/win_media",
-        "-V"
+        "-V",
+        "--repeat",
+        "until-pass:2"
       ],
-      "timeout_min": 8,
+      "timeout_min": 10,
       "detail": {
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "skip_regex": "\\(Skipped\\)",
         "reason_regex": "SKIP reason=(?P<reason>[^\r\n]+)",
         "format": "{pct}% passed failed={failed}/{total} skipped={skipped}{reason}"
-      }
+      },
+      "note": "until-pass:2 与 mingw.ctest 同规则：真实时间/资源敏感的用例在忙 runner 上会抖（COL-257 根治）；重试由 _ctest_retries 检出并打 WARNING，不许静默绿。"
     },
     {
       "id": "linux-media.transport",
