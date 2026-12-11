@@ -489,7 +489,7 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
 //
 // 怎么让它红过：把 host_runner.cpp 的中继那一段换回一次 DialRelay(...)（0.5.10 的写法），
 // 用例 6 的 session_link=direct 会晚 7 秒才出现（断言超时），用例 7 也一样。
-TEST(host_relay_pair_wait_keeps_accepting_direct) {
+TEST(host_punch_relay_race_direct_accepted_while_relay_pairs) {
   FakeRelay relay(/*pair=*/false);  // 只回 OK、永不 PAIRED：宿主停在"等配对"那一拍
   CHECK(relay.port() != 0);
   const std::uint16_t port = nycdesk::test::ReserveFreePort();
@@ -545,7 +545,7 @@ TEST(host_relay_pair_wait_keeps_accepting_direct) {
 }
 
 // 等配对超时仍然要留痕，之后直连照样能接（修的是"别挡着直连"，不是"砍掉中继这条腿"）。
-TEST(host_relay_pair_timeout_still_reported_then_direct_served) {
+TEST(host_punch_relay_race_pair_timeout_reported_then_direct_served) {
   FakeRelay relay(/*pair=*/false);
   CHECK(relay.port() != 0);
   const std::uint16_t port = nycdesk::test::ReserveFreePort();

@@ -10,7 +10,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,7 +22,8 @@ import org.junit.Test
  * 回退路径没有把中继前导写进直连 socket。
  *
  *   1. 中继腿让位（直连先成）时，直连 socket 上的第一段字节必须是 **TLS 握手记录**，绝不能是
- *      `NYCDESK-RELAY` 那一行明文；而且一次中继拨号都没发生（`relayTriedLine` 为空）。
+ *      `NYCDESK-RELAY` 那一行明文；而且中继那头**一次连接都没收到**（可达的计数对端做探针 —
+ *      不能用 `relayTriedLine`，那是赢家实例上的字段，直连赢时恒为空，断言永远绿）。
  *      同一条用例连做两次 —— 上一条会话刚结束就再连，就是"第二次连接"那种时序的最小复现。
  *   2. 对端 accept 之后一个字节都不回时，这次失败必须归成**连接类**（于是回落/重连逻辑会接手），
  *      而不是身份类（那会被当成"这台机器的身份变了"，NYCD-34 的老病）。顺带把本端真实的
@@ -33,9 +33,6 @@ class SessionRelayWaitTest {
 
     private fun candidate(port: Int) =
         Candidate(addr = "127.0.0.1", port = port, proto = "tcp", kind = "host", priority = 100)
-
-    private fun closedPort(): Int =
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
     private fun planFor(port: Int, relayPort: Int?) = SessionPath.plan(
         CandidateRouting.plan(listOf(candidate(port)), listOf(Local("127.0.0.1", 8))),
@@ -64,34 +61,40 @@ class SessionRelayWaitTest {
     fun `中继腿让位时直连只写 TLS 握手记录，立刻重连也一样`() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
             ForwardingHost(host.port).use { direct ->
-                val relayPort = closedPort()
-                // 两次连着建：第二次紧接着第一次的关闭，正是真机上"第二次连接"的时序。
-                repeat(2) { index ->
-                    val plan = planFor(direct.port, relayPort)
-                    assertTrue("这条必须判成「可直连、有中继后备」：$plan", plan is SessionPath.Plan.DirectFirst)
-                    val opened = openOn(plan)
-                    try {
-                        assertEquals("第 ${index + 1} 次没有走直连", SessionRouteKind.DIRECT, opened.route)
-                        assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
-                        // 中继没被拨过：拨过就会留下 tried 记录（或者直接成了中继会话）。
-                        assertNull("中继被拨过了：${opened.client.relayTriedLine}", opened.client.relayTriedLine)
-                    } finally {
-                        opened.client.close()
+                // 中继那头是一个**会计数**的可达对端：直连腿先成时它应该一次都没被拨过。
+                // 为什么不能用 `relayTriedLine` 判：`directFirst` 每条腿各用一个 SessionClient，
+                // 返回的只有赢家，直连那个实例的该字段恒为 null —— 那样断言永远绿（假通过）。
+                ForwardingHost(host.port, prelude = true).use { relay ->
+                    // 两次连着建：第二次紧接着第一次的关闭，正是真机上"第二次连接"的时序。
+                    repeat(2) { index ->
+                        val plan = planFor(direct.port, relay.port)
+                        assertTrue(
+                            "这条必须判成「可直连、有中继后备」：$plan",
+                            plan is SessionPath.Plan.DirectFirst,
+                        )
+                        val opened = openOn(plan)
+                        try {
+                            assertEquals("第 ${index + 1} 次没有走直连", SessionRouteKind.DIRECT, opened.route)
+                            assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
+                        } finally {
+                            opened.client.close()
+                        }
+                        val first = direct.firstChunks[index]
+                        // 0x16 = TLS handshake record；中继前导的第一个字节是 'N'(0x4E)。
+                        assertEquals(
+                            "第 ${index + 1} 次直连的首字节不是 TLS 握手记录（收到 0x%02X）"
+                                .format(first[0].toInt() and 0xff),
+                            0x16,
+                            first[0].toInt() and 0xff,
+                        )
+                        assertFalse(
+                            "中继前导被写进了直连 socket：${String(first, Charsets.US_ASCII)}",
+                            String(first, Charsets.US_ASCII).contains(RelayPrelude.MAGIC),
+                        )
                     }
-                    val first = direct.firstChunks[index]
-                    // 0x16 = TLS handshake record；中继前导的第一个字节是 'N'(0x4E)。
-                    assertEquals(
-                        "第 ${index + 1} 次直连的首字节不是 TLS 握手记录（收到 0x%02X）"
-                            .format(first[0].toInt() and 0xff),
-                        0x16,
-                        first[0].toInt() and 0xff,
-                    )
-                    assertFalse(
-                        "中继前导被写进了直连 socket：${String(first, Charsets.US_ASCII)}",
-                        String(first, Charsets.US_ASCII).contains(RelayPrelude.MAGIC),
-                    )
+                    assertEquals("两次会话两次拨号", 2, direct.accepted.get())
+                    assertEquals("中继一次都不该被拨（直连已经先成）", 0, relay.accepted.get())
                 }
-                assertEquals("两次会话两次拨号", 2, direct.accepted.get())
             }
         }
     }
