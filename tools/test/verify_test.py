@@ -145,6 +145,43 @@ def test_plan_matches_declared_lanes() -> None:
     check("lanes-are-resolvable", not dangling, f"dangling={dangling}")
 
 
+
+
+def test_fixture_change_invalidates_lane() -> None:
+    """夹具是三端共用向量：改了 `tests/fixtures/**`，读过它的车道必须换摘要（否则缓存替坏人背书）。"""
+    fixture = "tests/fixtures/paircode_vectors.json"
+    before = {"server/signaling/go.mod": "a" * 64, fixture: "1" * 64}
+    after = {"server/signaling/go.mod": "a" * 64, fixture: "2" * 64}
+    for lane in ("go", "flutter", "android", "native-mingw"):
+        spec = PLAN["lanes"][lane]
+        commands = V._lane_commands(lane, spec, STEPS, JOBS)
+        d0 = V.lane_digest(REPO_ROOT, lane, spec, commands, before)
+        d1 = V.lane_digest(REPO_ROOT, lane, spec, commands, after)
+        check(f"fixture-invalidates-{lane}", d0 != d1, f"{d0[:8]} -> {d1[:8]}")
+    # 反过来：只改 Go 源码，flutter 车道必须仍然 REUSED（否则去重白做）。
+    spec = PLAN["lanes"]["flutter"]
+    commands = V._lane_commands("flutter", spec, STEPS, JOBS)
+    base = {"apps/desktop_ui/lib/main.dart": "c" * 64}
+    go_changed = dict(base)
+    go_changed["server/signaling/main.go"] = "d" * 64
+    d0 = V.lane_digest(REPO_ROOT, "flutter", spec, commands, base)
+    d1 = V.lane_digest(REPO_ROOT, "flutter", spec, commands, go_changed)
+    check("unaffected-lane-still-reusable", d0 == d1, f"flutter {d0[:8]} == {d1[:8]}")
+
+
+def test_uncacheable_lanes_are_declared() -> None:
+    """输入声明不全的车道必须显式 uncacheable，并且 `--status` 能把它列出来。"""
+    msvc = PLAN["lanes"]["native-msvc"]
+    check("msvc-not-cached", not V.cache_allowed(msvc), f"reason={V._uncacheable_reason(msvc)[:40]}")
+    check("go-cached", V.cache_allowed(PLAN["lanes"]["go"]), "go cache=on")
+    undeclared = [
+        lane
+        for lane, spec in PLAN["lanes"].items()
+        if V.cache_allowed(spec) and not spec.get("inputs")
+    ]
+    check("cacheable-lanes-declare-inputs", not undeclared, f"undeclared={undeclared}")
+
+
 def main() -> int:
     for test in (
         test_only_runs_every_step,
@@ -153,6 +190,8 @@ def main() -> int:
         test_dependencies_are_materialized,
         test_executor_comes_from_requested_root,
         test_plan_matches_declared_lanes,
+        test_fixture_change_invalidates_lane,
+        test_uncacheable_lanes_are_declared,
     ):
         test()
     print(f"verify-selftest: {len(_FAILURES)} failure(s)")
