@@ -57,6 +57,20 @@ object DebugGestureProbe {
     var localTransformOff: Boolean = false
         private set
 
+    /**
+     * 「发送」探针动作要点的那个控件（COL-265：`type` 只改本地草稿，要再点一次发送）。
+     *
+     * 不进 [attach] 的参数表：那条签名已经 10 个参数、再添一个就触发 detekt 的
+     * LongParameterList，而这里只需要一个「用户点发送」的等价动作。
+     */
+    @Volatile
+    private var sendAction: (() -> Unit)? = null
+
+    /** 由会话页在装配面板时绑定（release 源集里没有这条路径）。 */
+    fun bindSend(action: () -> Unit) {
+        sendAction = action
+    }
+
     fun attach(
         activity: Activity,
         padProvider: () -> InputPadView?,
@@ -226,10 +240,10 @@ object DebugGestureProbe {
                     "clear" -> fieldProvider()?.let { field ->
                         activity.runOnUiThread { field.setText("") }
                     }
-                    // 只把**字符**塞进软键盘输入框：TextWatcher → SoftKeyboardBridge →
-                    // TextDiffPlanner → 网络，这一整条产品链路是真的。被替换的只有
-                    // 「用户的手指 / 系统输入法」这一段——MIUI + 搜狗把整串字母留在组合态，
-                    // `adb shell input text` 又在这个 ROM 上随机丢字符，用它们测等于在测输入法。
+                    // 只把**字符**塞进键盘面板的输入框：TextWatcher → 本地草稿，这一整条
+                    // 产品链路是真的（COL-265 起草稿不再自动发包，要再发一次 "send" 探针动作）。
+                    // 被替换的只有「用户的手指 / 系统输入法」这一段——MIUI + 搜狗把整串字母留在
+                    // 组合态，`adb shell input text` 又在这个 ROM 上随机丢字符，用它们测等于在测输入法。
                     "type" -> fieldProvider()?.let { field ->
                         val text = intent.getStringExtra("text") ?: return
                         activity.runOnUiThread {
@@ -237,6 +251,9 @@ object DebugGestureProbe {
                             field.append(text)
                         }
                     }
+                    // COL-265：`type` 只改本地草稿（键盘面板不再逐字符发送），要真的打到远端
+                    // 必须再点一次「发送」——这里点的是那颗按钮本身，走的还是产品路径。
+                    "send" -> activity.runOnUiThread { sendAction?.invoke() }
                 }
             }
         }

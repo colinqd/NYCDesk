@@ -7,13 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 软键盘输入的纯逻辑单测：扫描码反查 + 文本差异规划。
+ * 扫描码反查 + 文本差异规划的纯逻辑单测。
  *
- * 为什么测 TextDiffPlanner 而不是 SoftKeyboardBridge：后者的 TextWatcher 依赖
- * `Editable`，在 JVM 单测里是桩实现；把差异算法抽成纯函数后，最容易出错的
+ * 为什么只测这两个纯函数：它们原来是被 `SoftKeyboardBridge` 的 TextWatcher 驱动的，
+ * 而 `Editable` 在 JVM 单测里是桩实现；把差异算法与扫描码表抽成纯函数之后，最容易出错的
  * 部分（漏字、重发、顺序错乱、Shift 组合）可以完全离线钉死。
+ *
+ * COL-265 起 `SoftKeyboardBridge` 已删除（键盘面板改成「本地写完点发送」，不再有逐字符
+ * 发送的接线），但**这张表与这套差异语义仍然是发送端的契约**：`KeyboardComposer` 的
+ * 每一块动作都由 [TextDiffPlanner.emit] 算出来，所以本文件断言的东西一个字都没放松。
  */
-class SoftKeyboardBridgeTest {
+class TextDiffPlannerTest {
 
     private fun keys(actions: List<Action>): List<String> =
         actions.filterIsInstance<Action.Key>().map {

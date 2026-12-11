@@ -1,0 +1,584 @@
+package com.nycdesk.app.view
+
+import android.content.Context
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.graphics.Color
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.nycdesk.app.input.KeyboardComposer
+
+/** 一行输入框 + 发送键的产物。拆出来只是为了让面板类少一个「建控件」的函数。 */
+private class EntryRow(val row: LinearLayout, val field: EditText, val sendButton: TextView)
+
+/**
+ * 键盘输入面板：多行输入框 + [发送] + 特殊键（[KeyboardPadView]）+ 折叠的 F1–F12。
+ *
+ * 三处与改前不同：输入框多行（回车是换行，不再被 IME 当 action 吞掉）；键位密了（每行 8 格、
+ * 行高 [UiPalette.CONTROL_DP]）；面板能拖（越过触摸阈值接管，阈值以内还是点按键）。
+ *
+ * 草稿（[KeyboardComposer]）放在面板里是刻意的：「编辑期零发送 / 点发送才发 / 成功清空 /
+ * 失败保留」是一段时序，和按钮放在一起才可能用「点一下按钮」的测试钉死。宿主只提供两件
+ * 面板不该知道的事：怎么写进 socket（[Host.onDeliverChunk]）与跑在哪个线程（[runOnIo]/[runOnUi]）。
+ */
+class KeyboardPanelView(context: Context) : LinearLayout(context) {
+
+    /** 面板与 Activity 之间的接线：发包与落盘在宿主，草稿与发送结局在面板自己手里。 */
+    interface Host {
+        /** 把一块文本写进远端；抛异常 = 这一块没发出去（[KeyboardComposer] 据此保留剩余文字并提示）。 */
+        fun onDeliverChunk(chunk: KeyboardComposer.Chunk)
+
+        /** 用户按了一颗特殊键（单次击键）。 */
+        fun onActionKey(key: KeyboardPad.Key)
+
+        /** 用户按了粘滞修饰键（Ctrl/Alt/Shift）：锁存状态由宿主维护。 */
+        fun onToggleKey(key: KeyboardPad.Key)
+
+        fun onClose()
+
+        /** 复位到默认位置。 */
+        fun onResetPosition()
+
+        /** 拖动结束，报告面板左上角（宿主据此反解锚点并落盘）。 */
+        fun onDragged(left: Int, top: Int)
+    }
+
+    var host: Host? = null
+
+    /**
+     * 锁存中的修饰键（Ctrl/Alt/Shift）：每次发送取实时值。
+     *
+     * 做成回调而不是构造时快照：锁存随时会变，快照会让「点了 Ctrl 之后发的字」仍然不带 Ctrl。
+     */
+    var lockedModifiers: () -> Set<Int> = { emptySet() }
+
+    /** 投递线程与回 UI 的注入点：视图不认识 `Executor`/`Handler`，真机上由 Activity 注入。 */
+    var runOnIo: (block: () -> Unit) -> Unit = { it() }
+    var runOnUi: (block: () -> Unit) -> Unit = { it() }
+
+    lateinit var field: EditText
+        private set
+
+    lateinit var sendButton: TextView
+        private set
+
+    lateinit var notice: TextView
+        private set
+
+    /** 键位区（首页三行 + 折叠的 F1–F12）：键位表与渲染的对应关系全在它里面。 */
+    val pad: KeyboardPadView
+
+    /** 首页每颗键的按钮（id → 控件），单测与自动化按 id 定位，不靠位置猜。 */
+    val keyButtons: Map<String, TextView> get() = pad.keyButtons
+
+    /** 功能键的按钮。 */
+    val functionButtons: Map<String, TextView> get() = pad.functionButtons
+
+    /** 首页每一行的容器：渲染测试用它量「整行是否铺满键区」。 */
+    val keyRows: List<LinearLayout> get() = pad.keyRows
+
+    /** 本地草稿与发送结局（编辑期不发包，只有 [sendDraft] 走到 [Host.onDeliverChunk]）。 */
+    private val composer = KeyboardComposer()
+
+    /** 程序化改文本（发送成功清空、断开清空）时静音，避免又回灌一次草稿。 */
+    private var muted = false
+
+    private val drag = KeyboardDrag(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
+
+    init {
+        orientation = VERTICAL
+        background = panelSurface(context)
+        contentDescription = "键盘输入"
+        setPadding(0, 0, 0, dp(context, KeyboardPad.PAD_DP))
+        pad = KeyboardPadView(context).apply {
+            onKey = { key ->
+                val h = host
+                if (h != null) {
+                    if (key.toggle) h.onToggleKey(key) else h.onActionKey(key)
+                }
+            }
+        }
+        addView(handleStrip(context))
+        addView(
+            headerRow(
+                context,
+                onReset = { host?.onResetPosition() },
+                onClose = { host?.onClose() },
+            ),
+        )
+        addView(buildBody(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    // ---------- 结构 ----------
+
+    private fun buildBody(): View = ScrollView(context).apply {
+        isFillViewport = false
+        isVerticalScrollBarEnabled = false
+        addView(
+            LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(context, KeyboardPad.PAD_DP), 0, dp(context, KeyboardPad.PAD_DP), 0)
+                val entry = entryRow(
+                    context,
+                    isMuted = { muted },
+                    onDraft = { text: String -> composer.edit(text) },
+                    onSend = { sendDraft() },
+                )
+                field = entry.field
+                sendButton = entry.sendButton
+                addView(entry.row)
+                notice = noticeView(context)
+                addView(notice)
+                addView(pad)
+            },
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+    }
+
+    // ---------- 发送 ----------
+
+    /**
+     * 点「发送」的唯一落地点：在 IO 线程逐块投递，回到 UI 线程把结局画到面板上。
+     *
+     * 三个不变量都在这里：
+     *  * 编辑期一个字符都不发（本函数是唯一的投递入口）；
+     *  * 顺序 = 文本顺序（[KeyboardComposer.chunks] 按字符切）；
+     *  * **成功才清空**、失败只保留没发出去的那部分并给出可见提示。
+     */
+    private fun sendDraft() {
+        val locked = lockedModifiers()
+        val chars = composer.draft.length
+        runOnIo {
+            val result = composer.send(locked) { chunk -> host?.onDeliverChunk(chunk) }
+            runOnUi {
+                applyComposerState()
+                when (result) {
+                    is KeyboardComposer.Result.Sent ->
+                        Log.i("NYCDESK", "kb_send_result=sent chars=" + result.chars)
+                    is KeyboardComposer.Result.Failed ->
+                        Log.i(
+                            "NYCDESK",
+                            "kb_send_result=failed sent=" + result.sentChars + " remaining=" + result.remainingChars,
+                        )
+                    else -> Log.i("NYCDESK", "kb_send_result=empty draft_chars=" + chars)
+                }
+            }
+        }
+    }
+
+    /** 把草稿与结局画到面板上：写入输入框（静音）并显示状态行。 */
+    private fun applyComposerState() {
+        muted = true
+        try {
+            field.setText(composer.draft)
+            if (composer.draft.isNotEmpty()) field.setSelection(composer.draft.length)
+        } finally {
+            muted = false
+        }
+        notice.text = composer.notice
+        notice.setTextColor(
+            if (composer.failed) UiPalette.DANGER_INK_ARGB else UiPalette.INK_MUTED_ARGB,
+        )
+        notice.visibility = if (composer.notice.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** 清空本地草稿（断开 / 收起面板时）。草稿从来没到过远端，所以这里也不发包。 */
+    fun clearDraft() {
+        composer.clear()
+        applyComposerState()
+    }
+
+    // ---------- 对外接口（宿主调用） ----------
+
+    /** 拿焦点（弹输入法由宿主负责：它才知道窗口是不是已经可见）。 */
+    fun focusField() {
+        field.requestFocus()
+    }
+
+    fun draftText(): String = composer.draft
+
+    /** 按给定宽度量一次内容高度（宿主用它把面板高度夹进可视区），见文件末尾的扩展函数。 */
+    fun contentHeightFor(widthPx: Int, maxHeightPx: Int): Int = measurePanelContent(this, widthPx, maxHeightPx)
+
+    /** 拖动中的落点（按当前可视区夹取），见文件末尾的扩展函数。 */
+    fun movePanelTo(wantLeft: Int, wantTop: Int) = movePanelInParent(this, wantLeft, wantTop)
+
+    // ---------- 拖动 ----------
+
+    /** 越过触摸阈值才接管：阈值以内原样交给按键，越过之后整块面板跟手（见 [KeyboardDrag]）。 */
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val lp = layoutParams as? FrameLayout.LayoutParams
+                if (lp == null) drag.cancel() else drag.down(event.rawX, event.rawY, lp.leftMargin, lp.topMargin)
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> return drag.justExceeded(event.rawX, event.rawY)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                drag.cancel()
+                return false
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val (wantLeft, wantTop) = drag.position(event.rawX, event.rawY)
+                movePanelTo(wantLeft, wantTop)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val moved = drag.up()
+                if (moved) {
+                    val lp = layoutParams as? FrameLayout.LayoutParams
+                    host?.onDragged(lp?.leftMargin ?: 0, lp?.topMargin ?: 0)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                drag.cancel()
+                return true
+            }
+        }
+        return true
+    }
+}
+
+/**
+ * 键位区：首页三行 + 折叠的 F1–F12。
+ *
+ * 只遍历 [KeyboardPad.SPECIAL_ROWS] / [KeyboardPad.FUNCTION_ROWS]，不自己排一遍 —— 渲染测试
+ * 再数一遍屏上的按钮，两边对不上就红。
+ */
+class KeyboardPadView(context: Context) : LinearLayout(context) {
+
+    /** 用户按了一颗键（锁存键与普通键由面板分流）。 */
+    var onKey: ((KeyboardPad.Key) -> Unit)? = null
+
+    val keyButtons = LinkedHashMap<String, TextView>()
+    val functionButtons = LinkedHashMap<String, TextView>()
+    val keyRows = ArrayList<LinearLayout>()
+
+    private val functionBox: LinearLayout
+    private val functionToggle: TextView
+
+    init {
+        orientation = VERTICAL
+        contentDescription = "特殊键"
+        for (row in KeyboardPad.SPECIAL_ROWS) {
+            val rowView = buildRow(row, keyButtons)
+            keyRows.add(rowView)
+            addView(rowView)
+        }
+        functionToggle = buildFunctionToggle()
+        addView(functionToggle)
+        functionBox = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
+            for (row in KeyboardPad.FUNCTION_ROWS) addView(buildRow(row, functionButtons))
+        }
+        addView(functionBox)
+    }
+
+    /**
+     * 一行键：按列数均分，跨度 2 的键占两格（`weight` 就是 span）。
+     *
+     * 缝挂在每个视图尾部（空白格也挂）、行尾不挂，于是「缝数 = 视图数 − 1」，与
+     * [KeyboardPad.keyWidthDp] 逐像素一致。
+     */
+    private fun buildRow(keys: List<KeyboardPad.Key>, into: MutableMap<String, TextView>): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(context, KeyboardPad.GAP_DP), 0, 0)
+            for ((index, key) in keys.withIndex()) {
+                val gap = if (index == keys.lastIndex) 0 else dp(context, KeyboardPad.GAP_DP)
+                if (key.blank) {
+                    addView(
+                        View(context),
+                        LinearLayout.LayoutParams(0, dp(context, UiPalette.CONTROL_DP), key.span.toFloat())
+                            .apply { marginEnd = gap },
+                    )
+                    continue
+                }
+                val button = keyButton(key, gap)
+                into[key.id] = button
+                addView(button)
+            }
+        }
+
+    private fun keyButton(key: KeyboardPad.Key, gapPx: Int): TextView =
+        FittingLabel(context, key.label, dp(context, KeyboardPad.LABEL_PAD_DP)).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, KeyboardPad.LABEL_SP)
+            gravity = Gravity.CENTER
+            setTextColor(UiPalette.INK_ARGB)
+            background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
+            isClickable = true
+            isFocusable = true
+            contentDescription = key.description
+            tag = key.id
+            layoutParams = LinearLayout.LayoutParams(
+                0, dp(context, UiPalette.CONTROL_DP), key.span.toFloat(),
+            ).apply { marginEnd = gapPx }
+            setOnClickListener { onKey?.invoke(key) }
+        }
+
+    private fun buildFunctionToggle(): TextView = TextView(context).apply {
+        text = "功能键 F1–F12 ▾"
+        textSize = KeyboardPad.LABEL_SP
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        includeFontPadding = false
+        setTextColor(UiPalette.INK_MUTED_ARGB)
+        background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
+        isClickable = true
+        isFocusable = true
+        contentDescription = "展开功能键 F1–F12"
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
+        ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
+        setOnClickListener { toggleFunctionPage() }
+    }
+
+    /** 展开/收起 F1–F12（自动化与单测用它一次看到 12 个功能键）。 */
+    fun toggleFunctionPage() {
+        val show = functionBox.visibility != VISIBLE
+        functionBox.visibility = if (show) VISIBLE else GONE
+        functionToggle.text = if (show) "收起功能键 ▴" else "功能键 F1–F12 ▾"
+        functionToggle.contentDescription = if (show) "收起功能键" else "展开功能键 F1–F12"
+    }
+
+    fun functionPageShown(): Boolean = functionBox.visibility == VISIBLE
+
+    /** 锁存高亮：锁存的修饰键填充强调色，其余常态底（与改前 `refreshModifierButtons` 同外观）。 */
+    fun refreshLatches(locked: Set<Int>) {
+        for (key in KeyboardPad.SPECIAL_KEYS) {
+            if (!key.toggle) continue
+            val button = keyButtons[key.id] ?: continue
+            val latched = key.scanCode in locked
+            button.background = keyTile(latched, dp(context, UiPalette.RADIUS_TILE_DP))
+            button.setTextColor(if (latched) UiPalette.ON_ACCENT_INK_ARGB else UiPalette.INK_ARGB)
+        }
+    }
+
+    /**
+     * 某颗键当前生效的标签字号（sp）—— 渲染测试用它区分「本来就放得下」与「缩过了」。
+     *
+     * 除以 `scaledDensity` 而不是 density：后者会把「用户调大了字号」误读成「标签缩了」。
+     */
+    fun labelSp(id: String): Float {
+        val button = keyButtons[id] ?: functionButtons[id] ?: return 0f
+        return button.textSize / resources.displayMetrics.scaledDensity
+    }
+}
+
+/**
+ * 键位标签：放不下就按比例缩字号，绝不留省略号（「PgUp」变「Pg…」等于丢一半信息）。
+ *
+ * 定字号必须在**测量**里：布局阶段改字号会触发 `requestLayout` 重跑布局，而那次重跑会把后面
+ * 的兄弟视图留在「没布局」的状态（实测第二行起的键 `layout == null`）。
+ */
+private class FittingLabel(context: Context, label: CharSequence, padPx: Int) : TextView(context) {
+
+    init {
+        text = label
+        setPadding(padPx, 0, padPx, 0)
+        isSingleLine = true
+        includeFontPadding = false
+        maxLines = 1
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY && width > 0) {
+            val room = width - paddingLeft - paddingRight
+            val label = text.toString()
+            var size = KeyboardPad.LABEL_SP
+            while (size > KeyboardPad.MIN_LABEL_SP) {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+                if (paint.measureText(label) <= room) break
+                size -= 0.5f
+            }
+            if (size <= KeyboardPad.MIN_LABEL_SP) {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, KeyboardPad.MIN_LABEL_SP)
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+}
+
+// ---------- 文件级助手：面板与键位区共用的建控件/几何 ----------
+
+private fun dp(context: Context, value: Int): Int = UiPalette.px(value, context.resources.displayMetrics.density)
+
+/** 面板底：94% 深色 + 1dp 描边 + 12dp 圆角（与其它浮窗同一套 `UiPalette`）。 */
+private fun panelSurface(context: Context): Drawable = GradientDrawable().apply {
+    shape = GradientDrawable.RECTANGLE
+    setColor(UiPalette.SURFACE_ARGB)
+    setStroke(dp(context, UiPalette.STROKE_DP), UiPalette.STROKE_ARGB)
+    cornerRadius = dp(context, UiPalette.RADIUS_DP).toFloat()
+}
+
+/** 键位底的两态：按下亮一档；锁存时填充强调色。 */
+private fun keyTile(latched: Boolean, radiusPx: Int): Drawable = StateListDrawable().apply {
+    addState(intArrayOf(android.R.attr.state_pressed), rounded(UiPalette.TILE_PRESSED_ARGB, radiusPx))
+    addState(
+        intArrayOf(),
+        rounded(if (latched) UiPalette.ACCENT_ARGB else UiPalette.TILE_ARGB, radiusPx),
+    )
+}
+
+private fun rounded(color: Int, radiusPx: Int): Drawable = GradientDrawable().apply {
+    setColor(color)
+    cornerRadius = radiusPx.toFloat()
+}
+
+/** 顶部拖动条：一根 32×4dp 的横线，看得见「这里能拖」。 */
+private fun handleStrip(context: Context): View = FrameLayout(context).apply {
+    contentDescription = "拖动手柄：按住面板任意处可把键盘面板拖到屏幕上任意位置"
+    layoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(context, KeyboardPad.HANDLE_DP),
+    )
+    addView(
+        View(context).apply {
+            background = rounded(Color.parseColor("#4D8B949E"), dp(context, 2))
+            layoutParams = FrameLayout.LayoutParams(dp(context, 32), dp(context, 4), Gravity.CENTER)
+        },
+    )
+}
+
+private fun headerRow(context: Context, onReset: () -> Unit, onClose: () -> Unit): View =
+    LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(context, KeyboardPad.PAD_DP), 0, dp(context, KeyboardPad.GAP_DP), 0)
+        addView(
+            TextView(context).apply {
+                text = "键盘输入"
+                textSize = 13f
+                isSingleLine = true
+                includeFontPadding = false
+                setTextColor(UiPalette.INK_ARGB)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        addView(smallButton(context, "复位", "复位键盘面板位置：回到屏幕底部居中", onReset))
+        addView(smallButton(context, "✕", "收起键盘面板", onClose))
+    }
+
+private fun smallButton(context: Context, label: String, description: String, onClick: () -> Unit): TextView =
+    TextView(context).apply {
+        text = label
+        textSize = 12f
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        includeFontPadding = false
+        minWidth = dp(context, UiPalette.CONTROL_DP)
+        setTextColor(UiPalette.INK_ARGB)
+        setPadding(dp(context, 8), 0, dp(context, 8), 0)
+        background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
+        isClickable = true
+        isFocusable = true
+        contentDescription = description
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, UiPalette.CONTROL_DP),
+        )
+        setOnClickListener { onClick() }
+    }
+
+/** 发送键：面板上唯一的强调色控件（它也是唯一的主动作）。 */
+private fun accentButton(context: Context, label: String, description: String, onClick: () -> Unit): TextView =
+    TextView(context).apply {
+        text = label
+        textSize = 13f
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        includeFontPadding = false
+        setTextColor(UiPalette.ON_ACCENT_INK_ARGB)
+        setPadding(dp(context, 12), 0, dp(context, 12), 0)
+        background = rounded(UiPalette.ACCENT_ARGB, dp(context, UiPalette.RADIUS_TILE_DP))
+        isClickable = true
+        isFocusable = true
+        contentDescription = description
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, KeyboardPad.SEND_DP),
+        )
+        setOnClickListener { onClick() }
+    }
+
+private fun noticeView(context: Context): TextView = TextView(context).apply {
+    textSize = 11f
+    setTextColor(UiPalette.DANGER_INK_ARGB)
+    visibility = View.GONE
+    setPadding(0, dp(context, KeyboardPad.GAP_DP), 0, 0)
+    contentDescription = "发送状态"
+}
+
+/** 输入框 + 发送：同一行。输入框是多行的，回车只会换行。 */
+private fun entryRow(
+    context: Context,
+    isMuted: () -> Boolean,
+    onDraft: (String) -> Unit,
+    onSend: () -> Unit,
+): EntryRow {
+    val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.BOTTOM
+    }
+    val field = EditText(context).apply {
+        hint = "在这里写要输入到远端的文字，回车换行，写完点「发送」"
+        textSize = 14f
+        setTextColor(UiPalette.INK_ARGB)
+        setHintTextColor(UiPalette.INK_MUTED_ARGB)
+        setBackgroundColor(UiPalette.SINK_ARGB)
+        setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
+        // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        isSingleLine = false
+        minLines = KeyboardPad.FIELD_MIN_LINES
+        maxLines = KeyboardPad.FIELD_MAX_LINES
+        gravity = Gravity.TOP or Gravity.START
+        setHorizontallyScrolling(false)
+        contentDescription = "输入框（多行）：本地编辑，点「发送」才送到远端"
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(context, KeyboardPad.GAP_DP)
+        }
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                // 只把用户的字记进本地草稿。这里**没有**任何发包入口 ——
+                // 「本地缓冲期零发送」是结构上的事实，不是某个 if 分支。
+                if (isMuted()) return
+                onDraft(s?.toString() ?: "")
+            }
+        })
+    }
+    val send = accentButton(
+        context,
+        "发送",
+        "发送：把输入框里的整段文字按顺序输入到远端（成功后清空输入框）",
+        onSend,
+    )
+    row.addView(field)
+    row.addView(send)
+    return EntryRow(row, field, send)
+}

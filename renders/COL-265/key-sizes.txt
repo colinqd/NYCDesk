@@ -1,0 +1,22 @@
+density=2.0 px/dp
+default panel=688x506px (344.0x253.0dp) left=16 top=662
+key Ctrl: 76x64px = 38.0x32.0dp
+key Alt: 76x64px = 38.0x32.0dp
+key Esc: 76x64px = 38.0x32.0dp
+key Tab: 76x64px = 38.0x32.0dp
+key Win: 76x64px = 38.0x32.0dp
+key Del: 76x64px = 38.0x32.0dp
+key ⌫: 152x64px = 76.0x32.0dp
+key Home: 75x64px = 37.5x32.0dp
+key End: 75x64px = 37.5x32.0dp
+key PgUp: 75x64px = 37.5x32.0dp
+key PgDn: 75x64px = 37.5x32.0dp
+key Ins: 75x64px = 37.5x32.0dp
+key ↑: 75x64px = 37.5x32.0dp
+key ⏎: 77x64px = 38.5x32.0dp
+key ⇧: 77x64px = 38.5x32.0dp
+key Space: 231x64px = 115.5x32.0dp
+key ←: 77x64px = 38.5x32.0dp
+key ↓: 77x64px = 38.5x32.0dp
+key →: 77x64px = 38.5x32.0dp
+dragged panel left=16 top=230 height=325.0dp (功能键已展开)
