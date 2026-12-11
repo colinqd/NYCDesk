@@ -31,11 +31,14 @@ if [ "$tag_count" -lt 2 ]; then
   exit 0
 fi
 
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+# 原生程序（python / curl）不认 MSYS 的 /d/... 路径：不换的话 python 会去开
+# `C:\d\...` 然后 FileNotFoundError —— 这条门禁因此在 Windows 本地一直是 SKIP，
+# 看起来「跳过」其实「从没跑过」。与 §9.1 记的 curl -o 是同一个病。
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$1"
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    printf '%s' "$1"
   fi
 }
 
@@ -67,18 +70,10 @@ if [ -z "$cliff" ]; then
   esac
   url="https://github.com/orhun/git-cliff/releases/download/v$VERSION/$asset"
   archive="$TOOL_DIR/$asset"
-  if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$want" ]; then
-    rm -f "$archive"
-    if ! curl -fsSL --retry 3 --connect-timeout 20 -o "$archive" "$url"; then
-      echo "changelog: 下载失败 $url"
-      echo "CHANGELOG-SKIP reason=no-git-cliff"
-      exit 0
-    fi
-  fi
-  got="$(sha256_of "$archive")"
-  if [ "$got" != "$want" ]; then
-    echo "changelog: sha256 不符 asset=$asset want=$want got=$got" >&2
-    rm -f "$archive"
+  # 下载/缓存命中/退避/校验都在 fetch_pinned.sh。这里失败仍然是 SKIP 而不是红：
+  # 这条门禁守的是 CHANGELOG 内容，工具取不到时「跳过并写明原因」比「报一条与代码无关的红」诚实。
+  if ! bash "$ROOT/tools/ci/fetch_pinned.sh" --url "$url" --sha256 "$want" --out "$archive" --name "$asset"; then
+    echo "changelog: 下载失败 $url"
     echo "CHANGELOG-SKIP reason=no-git-cliff"
     exit 0
   fi
@@ -87,7 +82,7 @@ if [ -z "$cliff" ]; then
   case "$asset" in
     *.tar.gz) tar -xzf "$archive" -C "$TOOL_DIR/git-cliff-$VERSION" || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; } ;;
     *.zip)
-      python - "$archive" "$TOOL_DIR/git-cliff-$VERSION" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
+      python - "$(native_path "$archive")" "$(native_path "$TOOL_DIR/git-cliff-$VERSION")" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 PY

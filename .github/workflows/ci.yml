@@ -51,6 +51,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # git-cliff 从 GitHub releases 取（429/403 同样会撞），产物留在 build/ci/tools：
+      # 只缓存这一个目录，不缓存 build/ 其余部分（Ninja 的 mtime 与 ephemeral 符号链接有历史教训）。
+      - uses: actions/cache@v4
+        with:
+          path: build/ci/tools
+          key: ci-tools-git-cliff-2.14.2-${{ runner.os }}
       - name: 工具链 pin
         run: python tools/ci/ci_step.py --check-versions python
       - name: workflow 与 steps.json 一致
@@ -205,8 +211,13 @@ jobs:
           root="$PWD/build/ci/tools"
           if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
             mkdir -p "$root"
-            curl -fsSL --retry 3 -o "$root/flutter.zip" "$url"
-            echo "$sha  $root/flutter.zip" | sha256sum -c -
+            # 下载走统一入口：429/5xx 退避重试，取不到时按基础设施故障报（TOOLCHAIN-INFRA），
+            # 不让人去猜是不是 Flutter 代码红了。
+            if ! bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha"                 --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"; then
+              echo "::error::TOOLCHAIN-INFRA flutter 3.29.3 取不到或校验不过（$url）"
+              echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
+              exit 2
+            fi
             if [ -x /c/Windows/System32/tar.exe ]; then
               /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
             else
@@ -287,8 +298,13 @@ jobs:
           root="$PWD/build/ci/tools"
           if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
             mkdir -p "$root"
-            curl -fsSL --retry 3 -o "$root/flutter.zip" "$url"
-            echo "$sha  $root/flutter.zip" | sha256sum -c -
+            # 下载走统一入口：429/5xx 退避重试，取不到时按基础设施故障报（TOOLCHAIN-INFRA），
+            # 不让人去猜是不是 Flutter 代码红了。
+            if ! bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha"                 --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"; then
+              echo "::error::TOOLCHAIN-INFRA flutter 3.29.3 取不到或校验不过（$url）"
+              echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
+              exit 2
+            fi
             if [ -x /c/Windows/System32/tar.exe ]; then
               /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
             else
@@ -378,8 +394,19 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
       - name: 把 UCRT64 工具链放到 PATH 前面（后续步骤用 Git Bash，不用 msys2 shell）
         run: echo "$(cygpath -w "${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin")" >> "$GITHUB_PATH"
+      # 六个包合计约 55MB，每次都从 repo.msys2.org 取；缓存命中时只做 sha256 校验，不联网。
+      - name: mingw 工具链包缓存 key
+        shell: bash
+        id: mingw-cache
+        run: echo "key=$(bash tools/ci/pin_mingw_gcc.sh --print-cache-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: build/ci/mingw-cache
+          key: ${{ steps.mingw-cache.outputs.key }}-${{ runner.os }}
       - name: 钉死 GCC 家族（gcc/gcc-libs/libgcc/libstdc++/cc-libs/binutils 整族同版，sha256 校验，装完自检）
         shell: msys2 {0}
+        env:
+          NYCDESK_MINGW_CACHE: ${{ github.workspace }}/build/ci/mingw-cache
         run: bash tools/ci/pin_mingw_gcc.sh
       - name: 工具链 pin（mingw-gcc 与 libstdc++ 必须是钉住的那一版，不符就红在这一条）
         run: python tools/ci/ci_step.py --check-versions python,mingw-gcc,mingw-libstdcxx
@@ -413,6 +440,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/AppData/Local/pip/Cache
+          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
       - name: 固定 cmake / ninja（不依赖镜像自带的版本）
         run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
       - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
@@ -469,6 +502,12 @@ jobs:
           python-version: "3.12"
       - name: 构建工具
         run: sudo apt-get update && sudo apt-get install -y build-essential
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/AppData/Local/pip/Cache
+          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
       - name: 固定 cmake / ninja
         run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
       - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
