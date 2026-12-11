@@ -405,6 +405,12 @@ class MainActivity : Activity() {
     /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
     private val mediaSwitches = MediaSwitches()
 
+    // 被控端外放静音（schema_rev 29）：null = 还没收到过真实状态（界面必须显示"未知"）。
+    private var hostAudioMuted: Boolean? = null
+    private var hostAudioUnsupported: Boolean = false
+    private var hostAudioLastMessage: String = ""
+    private var hostAudioSeq: Long = 0L
+
     /**
      * 远端音频的播放器（schema_rev 24）：自己的线程、自己的抖动缓冲。
      *
@@ -3002,6 +3008,30 @@ class MainActivity : Activity() {
      *     不猜一份 —— 猜错只会让对端静默不出声，那是最难查的一种失败；
      *  3. 停止/被拒/出错一律停播：声音不许在状态已经变了之后还在响。
      */
+    /**
+     * 被控端外放的**真实**静音状态（schema_rev 29，COL-255）。
+     *
+     * 只记账，不做乐观置位：`muted == null` 表示还没收到过，界面必须显示"未知"；
+     * `unsupported` 表示被控端这一版没有实现（Linux 被控端），重试无用。
+     */
+    private fun onHostAudioState(state: RemoteControlInbound.HostAudioState) {
+        hostAudioMuted = state.muted
+        hostAudioUnsupported = state.unsupported
+        hostAudioLastMessage = state.message
+    }
+
+    /**
+     * 请求切换被控端外放静音（供界面按钮调用；本批未加底栏按钮，见 reports/COL-255.md）。
+     *
+     * 为什么序号在客户端自增：回包要能对上"这是我对第几次请求的答复"，否则两条并发请求的
+     * 回包顺序颠倒时，界面会把旧结论当成最新的。
+     */
+    private fun requestHostAudioMute(muted: Boolean) {
+        hostAudioSeq += 1
+        val reason = session?.setHostAudioMuted(muted, hostAudioSeq)
+        if (reason != null) showError(reason)
+    }
+
     private fun onAudioState(state: RemoteControlInbound.AudioState) {
         val changed = mediaSwitches.onState(
             MediaKind.AUDIO,
@@ -8992,6 +9022,12 @@ class MainActivity : Activity() {
             // 麦克风这一路的状态（schema_rev 24）：与摄像头同一条链，只在解码/播放这一侧多一步。
             is RemoteControlInbound.AudioState -> {
                 onAudioState(inbound)
+                return
+            }
+            // 被控端外放静音的真值（schema_rev 29，COL-255）。合成的状态类上界里必须有这一支：
+            // 漏掉它会让带 muted 的帧落进 `null ->`（"无关帧"），按钮就永远停在"未知"。
+            is RemoteControlInbound.HostAudioState -> {
+                onHostAudioState(inbound)
                 return
             }
             null -> Unit

@@ -183,6 +183,23 @@ sealed class RemoteControlInbound {
         val asc: ByteArray,
     ) : RemoteControlInbound()
 
+    /**
+     * `session.host_audio_state`（id=47，schema_rev 29）：被控端外放的**真实**静音状态。
+     *
+     * 判别键是 `muted`（required bool，恒写出，全协议里只有这条带它）。按钮只跟它走，
+     * 不做乐观置位 —— 否则一次失败之后按钮就跟对端长期相反，而用户只能靠听来发现。
+     */
+    data class HostAudioState(
+        val seq: Long,
+        val ok: Boolean,
+        val muted: Boolean,
+        val errorCode: String,
+        val message: String,
+    ) : RemoteControlInbound() {
+        /** 被控端**这一版**没有实现（Linux 被控端）：重试无用，界面保持可点但写明不支持。 */
+        val unsupported: Boolean get() = errorCode == HostAudioMsg.ERROR_UNSUPPORTED
+    }
+
     companion object {
         /**
          * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
@@ -192,13 +209,19 @@ sealed class RemoteControlInbound {
          */
         fun parse(text: String): RemoteControlInbound? {
             if (!text.startsWith("{")) return null
-            if (!text.contains("\"action\"") && !text.contains("\"code\"") && !text.contains("\"state\"")) {
+            if (!text.contains("\"action\"") && !text.contains("\"code\"") &&
+                !text.contains("\"state\"") && !text.contains("\"muted\"")
+            ) {
                 return null
             }
             val root = try {
                 Json.parse(text) as? Map<*, *> ?: return null
             } catch (_: Exception) {
                 return null
+            }
+            // muted 全协议唯一：先判它，任何带 muted 的帧都只可能是外放静音状态。
+            HostAudioMsg.parseState(root)?.let {
+                return HostAudioState(it.seq, it.ok, it.muted, it.errorCode, it.message)
             }
             parseLockState(root)?.let { return it }
             parseAudioState(root)?.let { return it }
