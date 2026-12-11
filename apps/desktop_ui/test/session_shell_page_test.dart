@@ -216,8 +216,10 @@ void main() {
     expect(find.byKey(const Key('sessionVideoSurface')), findsNothing,
         reason: '会话已结束，可交互的画面层不该存在（它的存在就意味着点击会被转发）');
     // 即便在画面位置按下，也不许有任何事件离开页面。
+    // COL-254：会话结束后「远程桌面」lane 不可能是开的，画面根本不挂载；
+    // 按在画面区（背板中心）同一个位置，验证的仍是「这一下不会变成事件发出去」。
     final TestGesture gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(const Key('sessionTexture'))),
+      tester.getCenter(find.byKey(const Key('sessionVideoBox'))),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();

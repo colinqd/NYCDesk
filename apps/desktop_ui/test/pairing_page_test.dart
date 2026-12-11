@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
@@ -25,6 +24,7 @@ const SessionSummary kSession = SessionSummary(
   deviceName: '测试设备',
   transport: SessionTransport.plaintext,
   plaintextReason: '测试占位（无真实连接）',
+  sessionRunning: true,
 );
 
 const SessionSummary kTexturedSession = SessionSummary(
@@ -36,6 +36,7 @@ const SessionSummary kTexturedSession = SessionSummary(
   nativeBacked: true,
   textureId: 42,
   textureSharedHandle: 0x1234,
+  sessionRunning: true,
 );
 
 const SessionSummary kRegisteredSession = SessionSummary(
@@ -48,6 +49,7 @@ const SessionSummary kRegisteredSession = SessionSummary(
   textureId: 99,
   textureSharedHandle: 0xBEEF,
   textureRegistered: true,
+  sessionRunning: true,
 );
 
 /// 首次连接里钩子交回的对端指纹（`nycdesk_peer_pin` 的观测值）。
@@ -75,6 +77,12 @@ Future<FakePairingGateway> pumpSignalingPage(WidgetTester tester) async {
 void expectTextureTip(WidgetTester tester, String sentence) {
   final InfoTip tip = tester.widget<InfoTip>(find.byKey(const Key('sessionTextureTip')));
   expect(tip.message, contains(sentence));
+}
+
+/// 连接本身不打开画面（COL-254）：要看纹理/占位的用例先走用户真实的一步。
+Future<void> openDesktop(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+  await tester.pumpAndSettle();
 }
 
 Future<void> fillValid(WidgetTester tester) async {
@@ -178,6 +186,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
 
     expectKey('sessionShellPage');
     expect(find.text('127.0.0.1:3389'), findsOneWidget);
@@ -194,6 +203,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
 
     expectKey('sessionShellPage');
     expectKey('sessionTexture');
@@ -211,6 +221,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
 
     expectKey('sessionShellPage');
     expectKey('sessionTexture');
@@ -232,6 +243,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
 
     for (final Size size in <Size>[const Size(1280, 800), const Size(600, 700), const Size(360, 640)]) {
       tester.view.physicalSize = size;
@@ -252,6 +264,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
     // 配对快照里没有远端分辨率 → 按 16:9 猜；纹理 id 是 99。
     expectTextureTip(tester, 'FFI 纹理 #99');
 
@@ -270,6 +283,7 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
+    await openDesktop(tester);
     expectNoKey('sessionFrameError');
 
     fake.live.value = const SessionLiveState(textureId: 99, frameError: '远端画面无法显示：显卡设备已丢失，请断开后重连');

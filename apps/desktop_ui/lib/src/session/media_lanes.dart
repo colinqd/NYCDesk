@@ -60,10 +60,24 @@ class MediaLaneStatus {
 /// 其它迁移一律被拒绝（返回 false 且状态不变）。**on 不能直接回 starting**：
 /// 那等于「边开着边重开」，摄像头会重复下发 camera_start；要重开就先 off。
 class MediaLanes {
-  MediaLanes({this.onChanged});
+  MediaLanes({void Function()? onChanged}) {
+    if (onChanged != null) {
+      _listeners.add(onChanged);
+    }
+  }
 
-  /// 任意一路真的变了才回调一次；控制器把它接到 notifyListeners 上。
-  final void Function()? onChanged;
+  final List<void Function()> _listeners = <void Function()>[];
+
+  /// 观察者（控制器接到 notifyListeners 上，会话页接到 setState 上）。
+  void addListener(void Function() listener) => _listeners.add(listener);
+
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  void _notify() {
+    for (final void Function() listener in List<void Function()>.of(_listeners)) {
+      listener();
+    }
+  }
 
   final Map<MediaLane, MediaLaneStatus> _lanes = <MediaLane, MediaLaneStatus>{
     for (final MediaLane lane in MediaLane.values) lane: MediaLaneStatus.off,
@@ -122,7 +136,7 @@ class MediaLanes {
       }
     }
     if (changed) {
-      onChanged?.call();
+      _notify();
     }
   }
 
@@ -134,9 +148,13 @@ class MediaLanes {
       return;
     }
     _lanes[lane] = status;
-    onChanged?.call();
+    _notify();
   }
 }
+
+/// 声音/静音这一批只接状态机：点击必须给出明确结局（失败 + 原因），
+/// 不许假装能用，也不许静默无反应。真正的实现见 COL-255。
+const String kMediaLanePendingReason = '本版暂未实现，见 COL-255';
 
 /// 摄像头起流参数。
 ///

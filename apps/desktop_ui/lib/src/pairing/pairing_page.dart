@@ -728,6 +728,7 @@ class _PairingPageState extends State<PairingPage> {
             session: session,
             transferGateway: widget.fileTransfer,
             cameraGateway: widget.camera,
+            media: _controller.media,
             live: _controller.live,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,

@@ -14,6 +14,7 @@ import '../../native/desktop_native.dart';
 import '../../native/local_ime.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
+import '../../protocol/gen/errors_gen.dart';
 import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/diagnostics_overlay.dart';
@@ -27,6 +28,7 @@ import 'ime_text_forwarder.dart';
 import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
 import 'letterbox_fit.dart';
+import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'scan_code_map.dart';
 
@@ -73,6 +75,8 @@ class SessionShellPage extends StatefulWidget {
     this.panelLayoutStore,
     this.transferGateway,
     this.cameraGateway,
+    this.media,
+    this.cameraParams = const CameraStreamParams(),
     this.qualityDiagnostics,
   });
 
@@ -81,6 +85,13 @@ class SessionShellPage extends StatefulWidget {
 
   /// 摄像头后端（NYCD-75 落地后接线）。null 同上。
   final CameraGateway? cameraGateway;
+
+  /// 四路媒体/功能开关（COL-254）。null = 没有 lane 的旧路径（预览/测试）：
+  /// 画面、输入与小窗按"都已打开"处理，行为与改前逐字节相同。
+  final MediaLanes? media;
+
+  /// 摄像头起流参数：由调用方从会话上下文给出（默认 640×480 / 15 fps）。
+  final CameraStreamParams cameraParams;
 
   /// 「设置 / 生效 / 编码器输出 / 实际发送」四联对比与自适应状态（由会话统计源给）。
   final QualityDiagnosticsData? qualityDiagnostics;
@@ -242,11 +253,20 @@ class _SessionShellPageState extends State<SessionShellPage>
   String? get _sessionError => live?.sessionError;
 
   /// 会话此刻能不能注入输入（模拟会话/未连上/没有通道时为 false，画面只读）。
+  ///
+  /// 还要求「远程桌面」lane 开着：COL-254 起键鼠/文本转发跟随这一路开关，
+  /// 关掉它就必须立刻停止转发——否则用户以为已经不看远端了，按键还在往对面走。
   bool get _inputReady =>
       !widget.session.simulated &&
       widget.session.nativeBacked &&
       _sessionRunning &&
+      _desktopOn &&
       widget.onInput != null;
+
+  MediaLanes? get _lanes => widget.media;
+
+  /// 「远程桌面」lane 是否开着。没有 lane（预览/测试）时按开着处理。
+  bool get _desktopOn => _lanes == null || _lanes!.statusOf(MediaLane.desktop).isOn;
 
   /// 对端屏表（来自被控端 START）。空 = 单屏/老被控端/还没收到 —— 界面不给入口。
   List<RemoteDisplay> get _displays => live?.displays ?? const <RemoteDisplay>[];
@@ -323,6 +343,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
     // 用户在同一屏上同时看到会话画面和它时只能猜。
     _camera.bindPeer(widget.session.deviceName);
+    widget.media?.addListener(_onLanesChanged);
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
@@ -346,6 +367,11 @@ class _SessionShellPageState extends State<SessionShellPage>
     // 这正是本修复的目的。
     if (widget.modifierState != null && widget.modifierState != _modifiers) {
       _modifiers = widget.modifierState!;
+    }
+    if (widget.media != oldWidget.media) {
+      oldWidget.media?.removeListener(_onLanesChanged);
+      widget.media?.addListener(_onLanesChanged);
+      _syncCameraWithLanes();
     }
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
     // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
@@ -379,6 +405,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     _imeComposing.dispose();
     unawaited(_incoming?.cancel());
     _transfer.dispose();
+    widget.media?.removeListener(_onLanesChanged);
     _camera.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
@@ -389,6 +416,102 @@ class _SessionShellPageState extends State<SessionShellPage>
     _mouseLock?.dispose();
     _mouseLock = null;
     super.dispose();
+  }
+
+  /// 四路开关变了：重建界面，并让摄像头窗口跟上 lane。
+  void _onLanesChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {});
+    _syncCameraWithLanes();
+  }
+
+  /// 摄像头小窗与 lane 只能有一处说了算：窗口关了 → lane 回 off；
+  /// lane 被（断线/用户关）强制回 off → 窗口必须关。两条都收敛到这里，
+  /// 避免出现「灯亮着但窗口没了」或反过来。
+  void _syncCameraWithLanes() {
+    final MediaLanes? lanes = _lanes;
+    if (lanes == null) {
+      return;
+    }
+    final MediaLaneStatus lane = lanes.statusOf(MediaLane.camera);
+    if (lane.isOff && _camera.state != CameraState.off) {
+      unawaited(_camera.stop());
+    } else if (lane.isOn && _camera.state == CameraState.off) {
+      lanes.turnOff(MediaLane.camera);
+    }
+  }
+
+  /// 工具栏四路开关的唯一入口。每一路只做一件事，失败一定有可见的结局。
+  Future<void> _toggleLane(MediaLane lane) async {
+    final MediaLanes? lanes = _lanes;
+    if (lanes == null || !_sessionRunning) {
+      return;
+    }
+    switch (lane) {
+      case MediaLane.desktop:
+        if (lanes.statusOf(lane).isOn) {
+          lanes.turnOff(lane);
+          // 画面与键鼠转发一起停：捕获态留着会让"Esc 退出"的提示挂在黑屏上。
+          _exitCapture(reason: 'desktop-off');
+          _unlockMouse();
+        } else if (lanes.begin(lane)) {
+          // 本批没有需要向对端请求的步骤：lane 开 = 画面挂载、输入层可用。
+          lanes.succeed(lane);
+        }
+      case MediaLane.camera:
+        await _toggleCameraLane(lanes);
+      case MediaLane.audio:
+      case MediaLane.mute:
+        if (lanes.statusOf(lane).isOn) {
+          lanes.turnOff(lane);
+          return;
+        }
+        if (lanes.begin(lane)) {
+          lanes.fail(lane, kMediaLanePendingReason);
+        }
+    }
+  }
+
+  Future<void> _toggleCameraLane(MediaLanes lanes) async {
+    if (lanes.statusOf(MediaLane.camera).isOn) {
+      // 先停流再关 lane：反过来的话 [_syncCameraWithLanes] 会看见"lane 关了但
+      // 摄像头还开着"，再补一次 stop —— camera_stop 发两遍。
+      await _camera.stop();
+      lanes.turnOff(MediaLane.camera);
+      return;
+    }
+    if (!lanes.begin(MediaLane.camera)) {
+      return;
+    }
+    if (!_camera.available) {
+      // 没有摄像头后端时给明确结局，而不是一个按下去什么都不发生的按钮。
+      lanes.fail(MediaLane.camera, '本版本未接入摄像头后端');
+      return;
+    }
+    await _camera.start(params: widget.cameraParams);
+    if (!mounted) {
+      lanes.turnOff(MediaLane.camera);
+      return;
+    }
+    switch (_camera.state) {
+      case CameraState.on:
+        lanes.succeed(MediaLane.camera);
+      case CameraState.denied:
+        lanes.fail(MediaLane.camera, mediaErrorText(ProtocolErrorCode.cameraDenied));
+      case CameraState.failed:
+        lanes.fail(MediaLane.camera, _camera.message ?? '摄像头打不开');
+      case CameraState.off:
+      case CameraState.starting:
+        lanes.fail(MediaLane.camera, _camera.message ?? '摄像头打不开');
+    }
+  }
+
+  /// 关窗 = 关 lane + 停流（否则工具栏还亮着，用户以为自己还在看对端）。
+  Future<void> _closeCameraWindow() async {
+    await _camera.stop();
+    _lanes?.turnOff(MediaLane.camera);
   }
 
   /// 面板布局变化：先更新界面，再落盘（写失败只影响"记不记得住"，见 store 实现）。
@@ -809,6 +932,9 @@ class _SessionShellPageState extends State<SessionShellPage>
                 ],
                 const SizedBox(height: 12),
                 SessionVideoDock(
+                  media: _lanes,
+                  sessionConnected: _sessionRunning,
+                  onLanePressed: (MediaLane lane) => unawaited(_toggleLane(lane)),
                   textureId: _textureId,
                   textureRegistered: _textureRegistered,
                   remoteWidth: _remoteWidth,
@@ -903,10 +1029,9 @@ class _SessionShellPageState extends State<SessionShellPage>
                 setState(() => _diagnosticsVisible = value),
             onDisconnect: widget.onDisconnect,
             transfer: _transfer,
-            camera: _camera,
           ),
         ),
-        CameraWindow(controller: _camera),
+        CameraWindow(controller: _camera, onClose: _closeCameraWindow),
         if (_textErrorCode != null)
           Positioned(
             left: 0,
@@ -1304,6 +1429,9 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
 class SessionVideoDock extends StatefulWidget {
   const SessionVideoDock({
     super.key,
+    this.media,
+    this.sessionConnected = false,
+    this.onLanePressed,
     required this.textureId,
     required this.textureRegistered,
     this.remoteWidth,
@@ -1320,6 +1448,16 @@ class SessionVideoDock extends StatefulWidget {
     this.cpuFrames,
     this.cursorSource,
   });
+
+  /// 四路开关的唯一状态源（COL-254）。null = 没有 lane（旧测试/预览）：
+  /// 不画那四个按钮，画面与输入按"已打开"处理。
+  final MediaLanes? media;
+
+  /// 会话连接是否仍在（按钮灰/亮只看它 + lane 状态，不看别的布尔）。
+  final bool sessionConnected;
+
+  /// 点四路开关之一；页面负责真正打开/关闭对应的东西。
+  final ValueChanged<MediaLane>? onLanePressed;
 
   final int? textureId;
   final bool textureRegistered;
@@ -1388,6 +1526,9 @@ class SessionVideoDock extends StatefulWidget {
 /// 为什么放 State 而不是参数：与修饰键状态同理（R-01）——任何一次重建
 /// （会话摘要刷新、父级 setState、窗口变化）都不能把用户刚调好的视角抹掉。
 class _SessionVideoDockState extends State<SessionVideoDock> {
+  /// 画面是否挂载：只看「远程桌面」lane。关掉时输入层、光标轮询、缩放控件一起停。
+  bool get _desktopOn => widget.media?.statusOf(MediaLane.desktop).isOn ?? true;
+
   SessionZoomMode _mode = SessionZoomMode.fit;
   double _zoom = kSessionZoomDefault;
   Offset _viewAnchor = kSessionDefaultViewAnchor;
@@ -1520,7 +1661,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   /// 一拍：读快照 → 形状变了就异步取位图 → 算落点 → 变了才重绘。
   void _pollCursor() {
     final CursorSource? source = widget.cursorSource;
-    if (source == null || !mounted) {
+    if (source == null || !mounted || !_desktopOn) {
       return;
     }
     final CursorSnapshot? snapshot = source.cursorSnapshot;
@@ -1621,7 +1762,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         );
         _lastGeometry = geometry;
         final int Function(DesktopInputEvent)? emit = widget.onInput;
-        if (widget.mouseLockEnabled) {
+        final bool desktopOn = _desktopOn;
+        if (widget.mouseLockEnabled && desktopOn) {
           _reportSurfaceRect(geometry);
         }
         return Center(
@@ -1642,53 +1784,59 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
-                    Positioned.fromRect(
-                      rect: geometry.contentRect,
-                      child: _buildVideo(theme),
-                    ),
-                    // 本地合成光标（schema_rev 26）：压在画面上、输入层之下，不吃触摸。
-                    // 落点用的是与点击同一套几何，所以指针不会偏。
-                    if (_cursorRect != null && _cursorSprite != null)
-                      Positioned.fill(
-                        child: RemoteCursorLayer(
-                          sprite: _cursorSprite,
-                          rect: _cursorRect!,
-                        ),
+                    // COL-254：画面只在「远程桌面」lane 开着时挂载。连接本身只建立
+                    // 会话，不碰任何一路媒体——用户点哪一路才开哪一路。
+                    if (!desktopOn)
+                      Positioned.fill(child: _buildDesktopOff(theme))
+                    else ...[
+                      // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
+                      Positioned.fromRect(
+                        rect: geometry.contentRect,
+                        child: _buildVideo(theme),
                       ),
-                    if (widget.textureId != null) _buildTextureBadge(),
-                    // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
-                    // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
-                    if (emit != null)
-                      Positioned.fill(
-                        child: _RemoteSurfaceInput(
-                          key: const Key('sessionVideoSurface'),
-                          onCaptureRequest: widget.onCaptureRequest,
-                          fit: geometry.fit,
-                          zoom: geometry.zoomFactor,
-                          canPan: geometry.overflows,
-                          locked: widget.mouseLocked,
-                          hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
-                          onInput: emit,
-                          onZoom: (Offset at, double nextZoom) =>
-                              _zoomAt(geometry, at, nextZoom),
-                          onPan: (Offset delta) => _panBy(geometry, delta),
-                        ),
-                      ),
-                    _buildToolbar(theme, geometry, available),
-                    if (widget.captureOverlay != null)
-                      Positioned(
-                        left: 8,
-                        right: 8,
-                        bottom: 8,
-                        child: IgnorePointer(
-                          child: Align(
-                            alignment: Alignment.bottomCenter,
-                            child: widget.captureOverlay,
+                      // 本地合成光标（schema_rev 26）：压在画面上、输入层之下，不吃触摸。
+                      // 落点用的是与点击同一套几何，所以指针不会偏。
+                      if (_cursorRect != null && _cursorSprite != null)
+                        Positioned.fill(
+                          child: RemoteCursorLayer(
+                            sprite: _cursorSprite,
+                            rect: _cursorRect!,
                           ),
                         ),
-                      ),
-                    if (widget.frameError != null) _buildFrameError(theme),
+                      if (widget.textureId != null) _buildTextureBadge(),
+                      // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
+                      // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
+                      if (emit != null)
+                        Positioned.fill(
+                          child: _RemoteSurfaceInput(
+                            key: const Key('sessionVideoSurface'),
+                            onCaptureRequest: widget.onCaptureRequest,
+                            fit: geometry.fit,
+                            zoom: geometry.zoomFactor,
+                            canPan: geometry.overflows,
+                            locked: widget.mouseLocked,
+                            hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
+                            onInput: emit,
+                            onZoom: (Offset at, double nextZoom) =>
+                                _zoomAt(geometry, at, nextZoom),
+                            onPan: (Offset delta) => _panBy(geometry, delta),
+                          ),
+                        ),
+                      if (widget.captureOverlay != null)
+                        Positioned(
+                          left: 8,
+                          right: 8,
+                          bottom: 8,
+                          child: IgnorePointer(
+                            child: Align(
+                              alignment: Alignment.bottomCenter,
+                              child: widget.captureOverlay,
+                            ),
+                          ),
+                        ),
+                      if (widget.frameError != null) _buildFrameError(theme),
+                    ],
+                    _buildToolbar(theme, geometry, available, showViewControls: desktopOn),
                   ],
                 ),
               ),
@@ -1699,15 +1847,18 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     );
   }
 
-  /// 工具条：三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
+  /// 工具条：四路开关 + 三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
   ///
   /// 外面套一个 opaque 的 GestureDetector：工具条是本地控件，落在它上面的按下
   /// 不能同时点到远端（否则点「1:1」会顺手在远端那个位置点一下）。
+  ///
+  /// [showViewControls] = 远程桌面 lane 开着：没有画面时缩放/平移/锁定都没意义。
   Widget _buildToolbar(
     ThemeData theme,
     SessionViewGeometry geometry,
-    double boxWidth,
-  ) {
+    double boxWidth, {
+    required bool showViewControls,
+  }) {
     return Positioned(
       top: 8,
       right: 8,
@@ -1729,61 +1880,181 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 spacing: 4,
                 runSpacing: 2,
                 children: <Widget>[
-                  // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
-                  // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
-                  for (final SessionZoomMode mode in SessionZoomMode.values)
-                    _buildModeButton(theme, mode),
-                  Text(
-                    '${(_zoom * 100).round()}%',
-                    key: const Key('sessionZoomPercent'),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                  if (geometry.overflows)
-                    const Text(
-                      '中键拖动平移',
-                      key: Key('sessionViewPanHint'),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                  // 四路开关按用户给的顺序排：摄像头 / 声音 / 远程桌面 / 静音。
+                  // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
+                  if (widget.media != null)
+                    for (final MediaLane lane in MediaLane.values) _buildLaneButton(theme, lane),
+                  if (showViewControls) ...<Widget>[
+                    // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
+                    // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
+                    for (final SessionZoomMode mode in SessionZoomMode.values)
+                      _buildModeButton(theme, mode),
+                    Text(
+                      '${(_zoom * 100).round()}%',
+                      key: const Key('sessionZoomPercent'),
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
                     ),
-                  if (widget.mouseLockEnabled && widget.mouseLocked && !widget.remoteCursorBaked)
-                    const Text(
-                      '被控端未把光标画入画面：本地光标保持可见',
-                      key: Key('sessionMouseLockNoCursor'),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  if (widget.mouseLockEnabled)
+                    if (geometry.overflows)
+                      const Text(
+                        '中键拖动平移',
+                        key: Key('sessionViewPanHint'),
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    if (widget.mouseLockEnabled && widget.mouseLocked && !widget.remoteCursorBaked)
+                      const Text(
+                        '被控端未把光标画入画面：本地光标保持可见',
+                        key: Key('sessionMouseLockNoCursor'),
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    if (widget.mouseLockEnabled)
+                      IconButton(
+                        key: const Key('sessionMouseLock'),
+                        onPressed: widget.onToggleMouseLock,
+                        tooltip: widget.mouseLocked
+                            ? '退出鼠标锁定（Esc）'
+                            : '锁定鼠标：光标夹在画面内，按 Esc 退出',
+                        iconSize: 16,
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: Icon(
+                          widget.mouseLocked ? Icons.lock : Icons.mouse,
+                          color: widget.mouseLocked ? Colors.white : Colors.white70,
+                        ),
+                      ),
                     IconButton(
-                      key: const Key('sessionMouseLock'),
-                      onPressed: widget.onToggleMouseLock,
-                      tooltip: widget.mouseLocked
-                          ? '退出鼠标锁定（Esc）'
-                          : '锁定鼠标：光标夹在画面内，按 Esc 退出',
+                      key: const Key('sessionZoomReset'),
+                      onPressed: _resetView,
+                      tooltip: '重置缩放与位置',
                       iconSize: 16,
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                      icon: Icon(
-                        widget.mouseLocked ? Icons.lock : Icons.mouse,
-                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                      icon: const Icon(
+                        Icons.filter_center_focus,
+                        color: Colors.white70,
                       ),
                     ),
-                  IconButton(
-                    key: const Key('sessionZoomReset'),
-                    onPressed: _resetView,
-                    tooltip: '重置缩放与位置',
-                    iconSize: 16,
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    icon: const Icon(
-                      Icons.filter_center_focus,
-                      color: Colors.white70,
-                    ),
-                  ),
+                  ],
                 ],
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  /// 四路开关之一。
+  ///
+  /// 为什么按钮只有"可点/不可点"两种来源：`onPressed == null` 当且仅当
+  /// 会话没连上或这一路正在启动。没有第二份布尔——那正是"按钮亮着但功能没开"
+  /// 这类问题的入口。失败时原因挂在按钮的气泡上（红点提示它现在不是普通状态）。
+  Widget _buildLaneButton(ThemeData theme, MediaLane lane) {
+    final MediaLanes lanes = widget.media!;
+    final MediaLaneStatus status = lanes.statusOf(lane);
+    final bool enabled = widget.sessionConnected && !status.isStarting;
+    final bool on = status.isOn;
+    final String tip = switch (lane) {
+      MediaLane.camera => on ? '关闭摄像头' : '打开摄像头（看对端）',
+      MediaLane.audio => '声音：听对端麦克风',
+      MediaLane.desktop => on ? '关闭远程桌面（停止画面与键鼠转发）' : '打开远程桌面（画面 + 键鼠转发）',
+      MediaLane.mute => '静音：关闭对端本机扬声器',
+    };
+    final IconData icon = switch (lane) {
+      MediaLane.camera => Icons.videocam,
+      MediaLane.audio => Icons.headphones,
+      MediaLane.desktop => Icons.desktop_windows,
+      MediaLane.mute => Icons.volume_off,
+    };
+    final String key = switch (lane) {
+      MediaLane.camera => 'sessionLaneCamera',
+      MediaLane.audio => 'sessionLaneAudio',
+      MediaLane.desktop => 'sessionLaneDesktop',
+      MediaLane.mute => 'sessionLaneMute',
+    };
+    final Color color = !enabled
+        ? Colors.white38
+        : status.isFailed
+            ? theme.colorScheme.error
+            : on
+                ? theme.colorScheme.primary
+                : Colors.white70;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        IconButton(
+          key: Key(key),
+          onPressed: enabled ? () => widget.onLanePressed?.call(lane) : null,
+          // 失败态的气泡就是原因：鼠标悬停能看到"为什么没开成"，不用去翻日志。
+          tooltip: status.isFailed ? status.reason : tip,
+          iconSize: 16,
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          icon: status.isStarting
+              ? const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70),
+                )
+              : Icon(icon, color: color),
+        ),
+        if (status.isFailed)
+          Positioned(
+            right: 2,
+            top: 2,
+            child: IgnorePointer(
+              child: Container(
+                key: const Key('sessionLaneErrorDot'),
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: theme.colorScheme.error, shape: BoxShape.circle),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 远程桌面关着时的空态卡：连接已经建立，但用户还没要看画面。
+  ///
+  /// 文案写"点远程桌面"而不是一句"未打开"：用户要的是下一步动作，不是一个状态词。
+  Widget _buildDesktopOff(ThemeData theme) {
+    final bool connected = widget.sessionConnected;
+    return Container(
+      key: const Key('sessionDesktopOff'),
+      color: Colors.black,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            connected ? Icons.desktop_windows : Icons.link_off,
+            size: 36,
+            color: Colors.white54,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (connected)
+                Container(
+                  key: const Key('sessionDesktopOffConnected'),
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(color: Color(0xFF4CAF50), shape: BoxShape.circle),
+                ),
+              if (connected) const SizedBox(width: 6),
+              Text(
+                connected ? '已连接 · 点远程桌面查看画面' : '未连接 · 连上之后才能看远程桌面',
+                key: const Key('sessionDesktopOffTitle'),
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

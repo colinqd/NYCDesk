@@ -149,10 +149,17 @@ class CameraWindow extends StatefulWidget {
     required this.controller,
     this.size = const Size(320, 200),
     this.initialOffset = const Offset(24, 120),
+    this.onClose,
   });
 
   final CameraController controller;
   final Size size;
+
+  /// 关窗动作。null = 直接停流（独立使用小窗时的默认）。
+  ///
+  /// 会话页传它，因为「关窗」不只停流：camera lane 必须一起回 off，
+  /// 否则工具栏上那盏灯还亮着，用户以为自己还在看对端。
+  final Future<void> Function()? onClose;
 
   /// 第一次出现的位置。默认让开会话页左上角的控制面板。
   final Offset initialOffset;
@@ -165,6 +172,11 @@ class _CameraWindowState extends State<CameraWindow> {
   late Offset _offset = widget.initialOffset;
 
   Future<void> _close() async {
+    final Future<void> Function()? onClose = widget.onClose;
+    if (onClose != null) {
+      await onClose();
+      return;
+    }
     await widget.controller.stop();
   }
 
