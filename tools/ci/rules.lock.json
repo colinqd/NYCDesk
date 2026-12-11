@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "94d9ed355b18f5e9",
-          "value": 23354,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "68048c4d83b80a97",
+          "value": 23708,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "abs_headroom": {
-          "digest": "114bd151f8fb0c58",
-          "value": 234,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "71a1c003a2b855d8",
+          "value": 281,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a987ca4743e828b1",
-          "value": 23120,
-          "why": "COL-261：lint 下载统一到 fetch_pinned.sh 后 token 从 23120 降到实测值，刷新 dup 棘轮基线（digest 随代码变）"
+          "digest": "478e09da5d498dd0",
+          "value": 23427,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "files": {
-          "digest": "36ab771eba23f49d",
-          "value": 1101,
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "e1d9ce80c3abd825",
+          "value": 1117,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8cf19bedff627af2",
-          "value": "39aae6d6cd3ced9edb366cac93c2b4cc6ea5607d1d0d57d24aefc6044b494cff",
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "fd3dfd1b8eec7cb1",
+          "value": "965669abeb0941392320c9f8718334bfddfacbc0ce763fa7de0d737c5cd34a3d",
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4a3bcf9e090ea14d",
-          "value": 1556901,
-          "why": "COL-259：再一次合并 next/0.5.12（COL-254）后刷新 dup 基线"
+          "digest": "9b15f26f7d201b03",
+          "value": 1580518,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -316,6 +316,11 @@
           ],
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
+        "boundary.platform_loc_budget.native/win_media": {
+          "digest": "2570901c76653e57",
+          "value": 16000,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
+        },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",
           "value": 15100,
@@ -389,9 +394,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "59e19706d51d39f6",
-          "value": 28,
-          "why": "COL-248：contract.schema_rev_max 27→28（随 schema 走，新增 signaling.peer_state 115）；dup/ratio/metrics 三个质量阈值一个未动"
+          "digest": "35135aaa6cc23891",
+          "value": 29,
+          "why": "COL-255 rebase 到 next/0.5.12 后重签：schema_rev_max 29（本批立项）+ 新增 [boundary].platform_loc_budget 表项 native/win_media=16000（Captain 2026-12-11 裁决）；dup 基线按 rebase 后实测刷新。其它阈值一个都没动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
