@@ -94,10 +94,18 @@
       ],
       "why_artifacts": "宿主 exe 由 native-msvc 提供（apps/desktop_ui/windows/copy_runtime_deps.cmake）",
       "consumes": [
-        "build/win_media/nycdesk_host.exe",
-        "build/win_media/nycdesk_ffi.dll"
+        {
+          "path": "build/win_media/nycdesk_host.exe",
+          "required": true
+        },
+        {
+          "path": "build/win_media/nycdesk_client.exe"
+        },
+        {
+          "path": "build/win_media/nycdesk_ffi.dll"
+        }
       ],
-      "note": "消费者：宿主 exe 与 FFI DLL 由 native-msvc 产出（copy_runtime_deps.cmake 拷进构建目录）。它们的 sha256 进摘要——MSVC/SDK 升级后 exe 变了却没有源码改动时，这里必须失效；产物不存在则本车道不进缓存（干净树首次跑之前不该有复用）。"
+      "note": "消费者：copy_runtime_deps.cmake 拷进构建目录的每一个二进制——宿主 exe（必需，缺了 cmake 直接 FATAL）、信令自检客户端 exe 与 FFI DLL（可选，缺了该条 copy 跳过）。它们的 sha256 进摘要：MSVC/SDK 升级导致 exe 字节变化时必须失效；可选产物缺失不算缓存障碍（required 才要求存在），但缺失也会记进摘要（absent），所以「后来才编出来」同样会失效。"
     },
     "native-mingw": {
       "inputs": [

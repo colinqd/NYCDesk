@@ -190,27 +190,59 @@ def test_uncacheable_lanes_are_declared() -> None:
 
 
 def test_consumed_artifact_change_invalidates_lane() -> None:
-    """`flutter-build` 消费 native-msvc 产出的宿主 exe：产物变了、源码没变，也必须失效。"""
+    """`flutter-build` 消费 native-msvc 产出的**每一个**二进制：任一变了、源码没变，都必须失效。"""
+    import re
+
     spec = PLAN["lanes"]["flutter-build"]
     commands = V._lane_commands("flutter-build", spec, STEPS, JOBS)
     hashes = {"apps/desktop_ui/lib/main.dart": "c" * 64}
+    entries = V._consumed_entries(spec)
+    check("consumes-declared", len(entries) >= 3, f"consumes={[rel for rel, _ in entries]}")
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        # 产物不存在：不许缓存（干净树首次跑之前没有可复核的 PASS）。
-        check("consumes-missing-not-cached", not V.cache_allowed(spec, root), "artifacts absent -> cache=off")
-        d_missing = V.lane_digest(root, "flutter-build", spec, commands, hashes)
-        artifact = root / spec["consumes"][0]
-        artifact.parent.mkdir(parents=True, exist_ok=True)
-        for rel in spec["consumes"]:
+        check("consumes-missing-not-cached", not V.cache_allowed(spec, root), "必需产物不在 -> cache=off")
+        for rel, _required in entries:
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"host-exe-A")
-        check("consumes-present-cached", V.cache_allowed(spec, root), "artifacts present -> cache=on")
-        d_a = V.lane_digest(root, "flutter-build", spec, commands, hashes)
-        artifact.write_bytes(b"host-exe-B")  # 只换编译器产出的字节，源码没动
-        d_b = V.lane_digest(root, "flutter-build", spec, commands, hashes)
-        check("artifact-change-invalidates", d_a != d_b, f"{d_a[:8]} -> {d_b[:8]}")
-        check("missing-artifact-never-matches", d_missing != d_a, f"{d_missing[:8]} != {d_a[:8]}")
+            path.write_bytes(b"A")
+        check("consumes-present-cached", V.cache_allowed(spec, root), "必需产物在 -> cache=on")
+        baseline = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+        # 逐个元素改字节：只查 consumes[0] 会让「列表漏项」永远通过。
+        for index, (rel, _required) in enumerate(entries):
+            path = root / rel
+            original = path.read_bytes()
+            path.write_bytes(original + b"-changed")
+            changed = V.lane_digest(root, "flutter-build", spec, commands, hashes)
+            check(
+                f"consumes[{index}]-change-invalidates",
+                changed != baseline,
+                f"{rel} {baseline[:8]} -> {changed[:8]}",
+            )
+            path.write_bytes(original)
+        # 可选产物缺失：仍然可缓存（absent 已进摘要），但摘要与「全在」不同。
+        optional = [rel for rel, required in entries if not required]
+        if optional:
+            (root / optional[0]).unlink()
+            check("optional-absent-still-cacheable", V.cache_allowed(spec, root), f"{optional[0]} absent")
+            check(
+                "optional-absent-changes-digest",
+                V.lane_digest(root, "flutter-build", spec, commands, hashes) != baseline,
+                f"{optional[0]} absent -> digest differs",
+            )
+
+    # 对照 cmake：consumes 与 copy_runtime_deps.cmake 的拷贝清单必须互相对得上（漏一个就红）。
+    raw = (REPO_ROOT / "apps/desktop_ui/windows/copy_runtime_deps.cmake").read_text(encoding="utf-8")
+    # 只看真正的拷贝语句与候选列表：注释里提到的 exe（被测应用自己的 nycdesk_desktop_ui.exe）不是拷贝对象。
+    cmake = " ".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+    referenced = set(re.findall(r"(nycdesk_[a-z_]+\.(?:exe|dll))", cmake))
+    declared = {Path(rel).name for rel, _required in entries}
+    check(
+        "consumes-covers-cmake-copies",
+        referenced <= declared,
+        f"cmake={sorted(referenced)} declared={sorted(declared)}",
+    )
+    check("consumes-has-no-phantom", declared <= referenced, f"phantom={sorted(declared - referenced)}")
 
 
 def main() -> int:
