@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ed17d7ce07fa9d12",
-          "value": 23362,
-          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
+          "digest": "f15a61d09e63f218",
+          "value": 23393,
+          "why": "COL-259 第四轮：合并 next/0.5.12（COL-256 回归用例）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "14063697603e22d6",
-          "value": 242,
-          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
+          "digest": "303c8bd55875dda2",
+          "value": 273,
+          "why": "COL-259 第四轮：合并 next/0.5.12（COL-256 回归用例）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "COL-261：四个下载点统一到 tools/ci/fetch_pinned.sh 后重签 dup 基线 —— 实测 dup_tokens 23120（比 COL-259 的 23058 高 62，新增的是 bash/Python 工具代码，不在 A5 的 dup 口径内；涨的是同一提交里的其他行）。旧理由写成「token 从 23120 降到实测值」，与这条记录自相矛盾，已按实际值改写文字，数字未动。"
         },
         "files": {
-          "digest": "36ab771eba23f49d",
-          "value": 1101,
-          "why": "COL-259 第二轮：合并 next/0.5.12（COL-261）后重签 dup 基线与规则锁"
+          "digest": "277375b99e186c72",
+          "value": 1102,
+          "why": "COL-256 rebase 到 next/0.5.12(cc02c799) 后重签（中继侧改可计数探针 + 原生用例改名）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d7d5ba4fa2161b68",
-          "value": "147729cd0b7b3f6ed034cf01f9dcd885f51f6374a81f483e8a0f8eea5fec7f30",
-          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
+          "digest": "fe8551af286b4727",
+          "value": "6e6e861096ac01e3d48d403dd1b7ab4bfc69355b14599bdf28eb988d4baaa9b0",
+          "why": "COL-259 第四轮：合并 next/0.5.12（COL-256 回归用例）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "80bd4c710968d79d",
-          "value": 1557437,
-          "why": "COL-259 第四轮：超时 vs 明确拒绝分口径（PR #5 review）后刷新 dup 基线"
+          "digest": "7520ddd3121c068d",
+          "value": 1559537,
+          "why": "COL-259 第四轮：合并 next/0.5.12（COL-256 回归用例）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
