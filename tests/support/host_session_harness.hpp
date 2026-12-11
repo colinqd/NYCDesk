@@ -88,6 +88,50 @@ inline std::string RunHostForMs(session::HostConfig config, const char* log_tag,
 }
 
 /**
+ * 起一个进程内宿主，等 [done] 说"这次要看的事实都出现了"（或 [budget_ms] 用完）再收工。
+ *
+ * 为什么按事实收工而不是按毫秒：宿主的轮询节拍由它自己的线程决定，2 核 runner 上 800ms
+ * 里可能只跑一拍 —— 于是"它确实轮询过 N 次"这条前提会以"机器慢"的方式假红（COL-257）。
+ * 判据本来就该是"它确实轮询过"，而不是"它在 800ms 内轮询过"。
+ * [budget_ms] 只是卡死护栏：宽到只有真挂住才会打满，[satisfied] 会把它和"看到了"分开。
+ *
+ * 与 [RunHostForMs] 的分工：那个还留在需要"一段固定时长的空转"的用法上；新用例一律
+ * 用这个 —— 按毫秒收工等于把用例的成败绑在机器速度上。
+ */
+struct HostRun {
+  std::string log;
+  std::uint64_t elapsed_ms{0};
+  bool satisfied{false};
+};
+
+template <typename Done>
+inline HostRun RunHostUntil(session::HostConfig config, const char* log_tag, Done done,
+                            std::uint32_t budget_ms, std::atomic<bool>* stop) {
+  StdoutCapture capture(TempLogPath(log_tag));
+  const auto began = std::chrono::steady_clock::now();
+  std::thread host([config]() { (void)session::RunHost(config); });
+  HostRun run;
+  while (std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - began)
+             .count() < static_cast<long long>(budget_ms)) {
+    if (done()) {
+      run.satisfied = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  if (stop != nullptr) {
+    stop->store(true);
+  }
+  host.join();
+  run.elapsed_ms = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
+          .count());
+  run.log = capture.Read();
+  return run;
+}
+
+/**
  * 按 config 跑一段真宿主会话（真 TCP、真 SRP、真会话循环），把 [out] 填好。
  *
  * [out] 是调用方的结构：用例常要多挂一两个自己的事实（例如后端的 acquires()），
