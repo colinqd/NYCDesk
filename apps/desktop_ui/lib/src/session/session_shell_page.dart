@@ -482,6 +482,10 @@ class _SessionShellPageState extends State<SessionShellPage>
       // 先停流再关 lane：反过来的话 [_syncCameraWithLanes] 会看见"lane 关了但
       // 摄像头还开着"，再补一次 stop —— camera_stop 发两遍。
       await _camera.stop();
+      if (!lanes.isCurrent(generation)) {
+        // 停流期间会话换了代：这条 off 是旧会话的，不能把新会话刚开的摄像头关掉。
+        return;
+      }
       lanes.turnOff(MediaLane.camera);
       return;
     }
@@ -516,9 +520,17 @@ class _SessionShellPageState extends State<SessionShellPage>
   }
 
   /// 关窗 = 关 lane + 停流（否则工具栏还亮着，用户以为自己还在看对端）。
+  ///
+  /// `camera_stop` 是异步的，期间用户可能断开又重连：代次在这一刻的取值是这条关窗
+  /// 动作用来证明「我还是同一个会话」的唯一凭据，不匹配就整条丢弃。
   Future<void> _closeCameraWindow() async {
+    final MediaLanes? lanes = _lanes;
+    final int generation = lanes?.generation ?? 0;
     await _camera.stop();
-    _lanes?.turnOff(MediaLane.camera);
+    if (lanes == null || !lanes.isCurrent(generation)) {
+      return;
+    }
+    lanes.turnOff(MediaLane.camera);
   }
 
   /// 面板布局变化：先更新界面，再落盘（写失败只影响"记不记得住"，见 store 实现）。
