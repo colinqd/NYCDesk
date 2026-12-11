@@ -31,6 +31,17 @@ import 'camera_window.dart';
 /// 12 秒既容得下慢机器，也不会让用户对着一个转圈的窗口等到怀疑程序卡死。
 const Duration kCameraStartTimeout = Duration(seconds: 12);
 
+/// 起流被 [FfiCameraGateway.stop] / [FfiCameraGateway.dispose] 取消。
+///
+/// 为什么要有这个类型：`stop()` 以前只把 `_pendingStart` 置 null，那个 Completer
+/// **永远不会完成**，调用方只能等 12 秒超时才能继续——而此时会话可能已经换了一条。
+class CameraStartCancelledException implements Exception {
+  const CameraStartCancelledException();
+
+  @override
+  String toString() => '摄像头启动已取消';
+}
+
 class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   FfiCameraGateway({
     required this.channel,
@@ -99,7 +110,9 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
 
   @override
   Future<void> stop() async {
-    _pendingStart = null;
+    // 先结算悬着的 start：不结算的话调用方要一直等到 12 秒超时，那时它属于哪条会话
+    // 已经说不清了（PR #5 review）。
+    _finish(const CameraStartCancelledException());
     try {
       channel.cameraStop();
     } finally {
@@ -218,6 +231,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
 
   void dispose() {
     _disposed = true;
+    _finish(const CameraStartCancelledException());
     _stateSubscription?.cancel();
     _frameSubscription?.cancel();
     _stateSubscription = null;

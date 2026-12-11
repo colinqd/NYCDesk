@@ -63,6 +63,23 @@ class CameraController extends ChangeNotifier {
   String? _message;
   String? _peerName;
 
+  /// 每一次 start/stop 的代次：晚到的起流结果只认自己那一代。
+  ///
+  /// 真实时序：网关的 start 可能悬 12 秒（FfiCameraGateway 的起流超时），期间用户可能
+  /// 关窗、断开、甚至换了会话。旧 start 的结论回来时，不能把已经关掉/已销毁的状态改回去。
+  int _epoch = 0;
+  bool _disposed = false;
+
+  bool _isCurrent(int epoch) => !_disposed && epoch == _epoch;
+
+  /// 已销毁就不再通知：调试态下 `notifyListeners` 会直接断言，而迟到的摄像头回调
+  /// 恰好会走到这里（PR #5 review 的现场）。
+  void _notify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   CameraState get state => _state;
   String? get message => _message;
   String? get peerName => _peerName;
@@ -77,7 +94,7 @@ class CameraController extends ChangeNotifier {
       : '$_peerName 的摄像头';
 
   Future<void> toggle() async {
-    if (!gateway.available) {
+    if (_disposed || !gateway.available) {
       return;
     }
     if (_state == CameraState.off || _state == CameraState.denied || _state == CameraState.failed) {
@@ -88,26 +105,38 @@ class CameraController extends ChangeNotifier {
   }
 
   Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
-    if (!gateway.available) {
+    if (_disposed || !gateway.available) {
       return;
     }
+    final int epoch = ++_epoch;
     _state = CameraState.starting;
     _message = null;
-    notifyListeners();
+    _notify();
     try {
       await gateway.start(params: params);
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.on;
     } on CameraDeniedException catch (error) {
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.denied;
       _message = error.message;
     } on Object catch (error) {
+      if (!_isCurrent(epoch)) {
+        return;
+      }
       _state = CameraState.failed;
       _message = '摄像头打不开：${error.toString()}';
     }
-    notifyListeners();
+    _notify();
   }
 
   Future<void> stop() async {
+    // 先换代：在途的 start 从此不是"当前"，它的结论回来时会被丢弃。
+    final int epoch = ++_epoch;
     if (_state == CameraState.off) {
       return;
     }
@@ -115,19 +144,32 @@ class CameraController extends ChangeNotifier {
       await gateway.stop();
     } on Object catch (error) {
       // 关不掉也要回到 off：界面停在"正在关"会让用户以为还在被看。
-      _message = '关闭摄像头时出错：${error.toString()}';
+      if (_isCurrent(epoch)) {
+        _message = '关闭摄像头时出错：${error.toString()}';
+      }
+    }
+    if (!_isCurrent(epoch)) {
+      return;
     }
     _state = CameraState.off;
-    notifyListeners();
+    _notify();
   }
 
   /// 会话建立时记下对端名字，小窗标题用它。
   void bindPeer(String? name) {
-    if (_peerName == name) {
+    if (_disposed || _peerName == name) {
       return;
     }
     _peerName = name;
-    notifyListeners();
+    _notify();
+  }
+
+  @override
+  void dispose() {
+    // 销毁即换代：任何还悬着的起流/停流结果都必须在 `_isCurrent` 上被挡掉。
+    _disposed = true;
+    _epoch++;
+    super.dispose();
   }
 }
 

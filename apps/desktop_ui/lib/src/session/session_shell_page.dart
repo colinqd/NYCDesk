@@ -475,6 +475,9 @@ class _SessionShellPageState extends State<SessionShellPage>
   }
 
   Future<void> _toggleCameraLane(MediaLanes lanes) async {
+    // 起流可能要等十几秒，期间会话可能已经断开又重连（旧页面 unmounted、lane 被
+    // resetAll 换了一代）。这个代次就是那一刻的凭据：旧代的结论只能丢弃。
+    final int generation = lanes.generation;
     if (lanes.statusOf(MediaLane.camera).isOn) {
       // 先停流再关 lane：反过来的话 [_syncCameraWithLanes] 会看见"lane 关了但
       // 摄像头还开着"，再补一次 stop —— camera_stop 发两遍。
@@ -491,6 +494,10 @@ class _SessionShellPageState extends State<SessionShellPage>
       return;
     }
     await _camera.start(params: widget.cameraParams);
+    if (!lanes.isCurrent(generation)) {
+      // 旧会话的迟到结论（超时/拒绝/成功）不归它管：新会话的 lane 与窗口保持原样。
+      return;
+    }
     if (!mounted) {
       lanes.turnOff(MediaLane.camera);
       return;

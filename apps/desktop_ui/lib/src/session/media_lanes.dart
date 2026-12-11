@@ -85,6 +85,18 @@ class MediaLanes {
 
   MediaLaneStatus statusOf(MediaLane lane) => _lanes[lane]!;
 
+  int _generation = 0;
+
+  /// 会话代次：每次 [resetAll]（断开/新会话/终态失败）加一。
+  ///
+  /// 为什么状态机需要代次：lane 归控制器所有、**跨会话复用**（PairingPage 一直用同一个
+  /// controller），而摄像头起流可能悬着 12 秒。旧会话的回调回来时，它手里那份 `MediaLanes`
+  /// 仍是同一对象，仅凭"当前状态"分不出自己属于哪一代——只有代次能。
+  int get generation => _generation;
+
+  /// [generation] 还是不是当前这一代（旧代的异步结果必须整个丢弃）。
+  bool isCurrent(int generation) => generation == _generation;
+
   /// off/failed → starting。正在启动或已经开着时返回 false（不允许的迁移）。
   bool begin(MediaLane lane) {
     final MediaLanePhase phase = statusOf(lane).phase;
@@ -128,6 +140,8 @@ class MediaLanes {
   /// 「合法的下一步」是对一条已经不存在的会话而言的。会话没了，任何 lane 都只能
   /// 是 off——留着 on 会让下一次会话一进来就"已经在看"。
   void resetAll() {
+    // 换代必须**先于**状态归零：即使四路本来都是 off，旧会话的悬置回调也已经被作废。
+    _generation++;
     bool changed = false;
     for (final MediaLane lane in MediaLane.values) {
       if (!_lanes[lane]!.isOff) {

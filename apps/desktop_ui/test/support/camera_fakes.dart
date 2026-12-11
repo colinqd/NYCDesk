@@ -160,6 +160,10 @@ class FakeCameraGateway implements CameraGateway, CameraTextureSource {
   /// 最近一次起流拿到的参数：断言"640×480/15fps 真的一路到了网关"。
   CameraStreamParams? lastParams;
 
+  /// 非 null 时 start 会一直等到它完成：模拟"请求已发出、对端还没回话"。
+  /// 会话换代/关窗的用例靠它把旧的起流结果压到**之后**再交付。
+  Completer<void>? gate;
+
   final ValueNotifier<int?> texture = ValueNotifier<int?>(null);
 
   @override
@@ -169,6 +173,10 @@ class FakeCameraGateway implements CameraGateway, CameraTextureSource {
   Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
     starts++;
     lastParams = params;
+    final Completer<void>? pending = gate;
+    if (pending != null) {
+      await pending.future;
+    }
     if (deny) {
       throw const CameraDeniedException();
     }
