@@ -1,4 +1,4 @@
-// 麦克风消息在人读侧的唯一格式（schema_rev 24）。
+// 音频族消息在人读侧的唯一格式（麦克风 schema_rev 24、外放静音 schema_rev 29）。
 //
 // 与 camera_wire.hpp 同一条理由：宿主与主控端各拼一份 "audio_state ..." 行，字段顺序/名字
 // 会在下一次加字段时漂移，而这两行正是排障时唯一能对齐的两端证据（「客户端看到 denied、
@@ -27,6 +27,20 @@ inline void PrintAudioStateLine(const protocol::AudioState& state) {
       state.error_code.c_str(), static_cast<unsigned>(state.sample_rate),
       static_cast<unsigned>(state.channels), static_cast<unsigned>(state.kbps),
       static_cast<unsigned>(state.frame_ms), static_cast<unsigned>(state.asc.size()));
+  std::fflush(stdout);
+}
+
+// 外放静音（schema_rev 29）：宿主侧每一次动作一行。格式刻意是
+// `host_audio mute=… reason=… seq=… err=…`：排查「点了没反应」时，mute 是想要/实际的状态，
+// reason 是结论（Ok / Unsupported / Failed），err 是平台原始码（HRESULT）——
+// 三者缺任一项都只能让人回代码里猜。
+inline void PrintHostMuteLine(const protocol::HostAudioState& state, std::uint32_t os_error) {
+  std::printf("host_audio mute=%d ok=%d reason=%s seq=%u err=%u error=%s\n",
+              state.muted ? 1 : 0, state.ok ? 1 : 0,
+              state.ok ? "ok" : (state.error_code == "HOST_AUDIO_UNSUPPORTED" ? "unsupported"
+                                                                             : "failed"),
+              static_cast<unsigned>(state.seq), static_cast<unsigned>(os_error),
+              state.error_code.c_str());
   std::fflush(stdout);
 }
 

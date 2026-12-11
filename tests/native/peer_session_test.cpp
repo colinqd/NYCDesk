@@ -20,6 +20,8 @@ using protocol::Hello;
 using protocol::Input;
 using protocol::MediaHeader;
 using session::kDirectionClientToHost;
+using session::kAudioStreamId;
+using session::kDirectionHostAudio;
 using session::kDirectionHostToClient;
 using session::PeerSession;
 using session::PeerSessionConfig;
@@ -710,6 +712,53 @@ TEST(peer_media_two_directions_interleaved) {
   CHECK(!client_2.empty() && client_2[0] == 0xB2);
   const auto client_3 = TakeBytes(session, kDirectionClientToHost, &header);
   CHECK(!client_3.empty() && client_3[0] == 0xB3);
+}
+
+// 一条音频包：kind=Audio、stream_id=3、带 duration_ms（抖动缓冲靠它算水位）。
+std::vector<std::uint8_t> MakeAudioFrame(std::uint32_t frame_id, std::uint8_t duration_ms) {
+  MediaHeader header;
+  header.version = protocol::kProtocolVersion;
+  header.kind = static_cast<std::uint8_t>(protocol::MediaKind::Audio);
+  header.flags =
+      static_cast<std::uint16_t>(1u << static_cast<unsigned>(protocol::MediaFlags::EndOfFrame));
+  header.frame_id = frame_id;
+  header.frag_index = 0;
+  header.frag_total = 1;
+  header.timestamp_ms = frame_id * 21u;
+  header.stream_id = kAudioStreamId;
+  header.duration_ms = duration_ms;
+  const auto packed = protocol::PackMediaHeader(header);
+  std::vector<std::uint8_t> packet(packed.begin(), packed.end());
+  for (int index = 0; index < 8; ++index) {
+    packet.push_back(0xC7);
+  }
+  return packet;
+}
+
+// 第三路流（被控端麦克风 → 主控端，stream_id=3）必须从**自己的方向**取得到。
+//
+// 这条守的是「界面说正在播放、一帧也没到」：帧被存进 kDirectionHostAudio，而收包方只排空
+// host_to_client —— 两边看起来都正常（状态机在跑、播放设备开着），只有声音没有。
+// 反向也要断言：视频方向**不许**混进音频帧（混进去会让"序号跳空=丢包"的判定对两路都失真）。
+TEST(peer_media_audio_stream_lands_in_its_own_direction) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  CHECK_EQ(pair.a->SendMessage(SpanOf(MakeAudioFrame(1, 21))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  MediaHeader header;
+  CHECK(TakeBytes(session, kDirectionHostToClient, &header).empty());
+  const auto bytes = TakeBytes(session, kDirectionHostAudio, &header);
+  CHECK(!bytes.empty());
+  CHECK(!bytes.empty() && bytes[0] == 0xC7);
+  CHECK_EQ(header.stream_id, static_cast<std::uint8_t>(kAudioStreamId));
+  CHECK_EQ(header.duration_ms, static_cast<std::uint8_t>(21));
 }
 
 TEST(peer_media_stream_demux_stats) {
@@ -1489,4 +1538,90 @@ TEST(peer_session_camera_denied_reaches_client) {
   }
   CHECK(client_saw);
   CHECK_EQ(client_error, std::string("CAMERA_DENIED"));
+}
+
+// 被控端外放静音（schema_rev 29，COL-255）：一次完整的请求 → 回包走**真**编码/判别。
+// 主判据是回包里的 muted 与处理器回读的值一致、且**不等于**请求 —— 回显请求就是本功能
+// 最坏的错法（界面已静音、房间里还在响），而只有把两者刻意做成相反才抓得住它。
+TEST(peer_session_host_audio_round_trip_reports_host_truth) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetHostAudioHandler([&handled](const protocol::HostAudio& request,
+                                      protocol::HostAudioState* state) {
+    ++handled;
+    state->seq = request.seq;
+    state->ok = true;
+    state->muted = false;  // 回读：设备其实没静下来
+  });
+
+  bool got = false;
+  protocol::HostAudioState seen{};
+  client.SetHostAudioStateHandler([&got, &seen](const protocol::HostAudioState& state) {
+    got = true;
+    seen = state;
+  });
+
+  protocol::HostAudio request{};
+  request.action = protocol::HostAudioAction::Mute;
+  request.seq = 21;
+  CHECK_EQ(client.SendHostAudio(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(21));
+  CHECK(seen.ok);
+  CHECK(!seen.muted);
+}
+
+// 没有后端时必须**如实回不支持**：回 ok=true 会让主控端的按钮变灰，而房间里还在响。
+// 这条与上一条的差别只在错误码 —— 用户看到的是"被控端不支持"而不是"操作失败"。
+TEST(peer_session_host_audio_without_backend_replies_unsupported) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  bool got = false;
+  protocol::HostAudioState seen{};
+  client.SetHostAudioStateHandler([&got, &seen](const protocol::HostAudioState& state) {
+    got = true;
+    seen = state;
+  });
+
+  protocol::HostAudio request{};
+  request.action = protocol::HostAudioAction::Unmute;
+  request.seq = 22;
+  CHECK_EQ(client.SendHostAudio(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK(got);
+  CHECK(!seen.ok);
+  CHECK(!seen.muted);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(22));
+  CHECK_EQ(seen.error_code, std::string("HOST_AUDIO_UNSUPPORTED"));
 }

@@ -248,7 +248,8 @@ The following tests FAILED:
   —— 「跳过了」和「因为这台机器没有 X 而跳过」在页面上不再长得一样。
 
 **适配器选择放在 `tests/support/d3d11_device.hpp`**，没有留在 `native/win_media/tests/`：win_media 是平台层
-（`rules.toml` 的 `platform_max_loc = 15100`，本就贴着上限），而这段是夹具不是产品逻辑，与同目录的
+（`rules.toml` 的 `[boundary].platform_loc_budget` 给 `native/win_media` 单独登记预算，未登记的目录仍用
+`platform_max_loc = 15100` —— 2026-12-11 之前它是全局一个数，当时 `win_media` 已贴着 15099/15100），而这段是夹具不是产品逻辑，与同目录的
 `check.hpp` 同一定位。挪完之后 `win_media` 是 **15099** 行，比改动前还少一行，**阈值与断言一条没动**。
 
 本机实测（有 NVIDIA 4050 + AMD 780M + WARP 三块「适配器」的机器）：

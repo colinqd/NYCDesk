@@ -10,6 +10,7 @@ import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.AudioMsg
+import com.nycdesk.app.protocol.HostAudioMsg
 import com.nycdesk.app.protocol.CursorMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileInbound
@@ -1841,6 +1842,15 @@ class SessionClient(
         trySendMedia("麦克风") {
             sendRaw(AudioMsg.stop(audioId.ifEmpty { PLACEHOLDER_AUDIO_ID }), "audio_stop")
         }
+
+    /**
+     * `session.host_audio`（schema_rev 29）：请求把被控端**本机扬声器**静音/取消静音。
+     *
+     * 与麦克风开关是两个方向：这条不改变"听不听"，只改"对面房间里听不听得见"。
+     * 返回 null = 已发出；否则是给用户看的原因（与 [trySendMedia] 同一条口径）。
+     */
+    fun setHostAudioMuted(muted: Boolean, seq: Long): String? =
+        trySendMedia("对方外放") { sendRaw(HostAudioMsg.request(muted, seq), "host_audio") }
 
     /** `audio_stop` 的占位 id：只在"还没收到 audio_state 就点关"时用（见 [stopAudio]）。 */
     private val PLACEHOLDER_AUDIO_ID = "default"

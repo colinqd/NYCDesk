@@ -19,16 +19,19 @@
 
 #include <windows.h>
 
+#include <audioclient.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfobjects.h>
 #include <mftransform.h>
+#include <mmdeviceapi.h>
 
 #include <wrl/client.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -307,6 +310,99 @@ inline Status MakeVideoType(const GUID& subtype, UINT32 width, UINT32 height, UI
 
 // ---------------------------------------------------------------------------
 // 样本构造
+// ---------------------------------------------------------------------------
+// Core Audio 的两件共用件（采集与播放各一份，逐字相同 → 只留一份）
+// ---------------------------------------------------------------------------
+// 为什么放这里而不是各自留一份：`CoCreateInstance(MMDeviceEnumerator)` 与
+// `WAVEFORMATEX` 的字段拼装都是"错了就 AUIDCLNT_E_UNSUPPORTED_FORMAT"的那类代码，
+// 两份副本里只要有一份把 nBlockAlign 写漏，症状是某台设备上采集能跑、播放初始化失败。
+inline Status CreateEndpointEnumerator(ComPtr<IMMDeviceEnumerator>* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  ComPtr<IMMDeviceEnumerator> enumerator;
+  const HRESULT hr =
+      ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                         __uuidof(IMMDeviceEnumerator),
+                         reinterpret_cast<void**>(enumerator.GetAddressOf()));
+  if (FAILED(hr) || enumerator == nullptr) {
+    return Status::Internal;
+  }
+  *out = enumerator;
+  return Status::Ok;
+}
+
+// 采集环与渲染环的等待骨架：收工句柄 / "引擎有数据"句柄 / 超时 / 等待本身出错。
+// 两份环里的处置必须一致 —— 采集把"等待出错"当设备没了（否则用户对着不出声的麦克风），
+// 播放把超时当"引擎还没给节拍"（不是设备消失）。这些判据只写一次。
+enum class WaitOutcome { Stop, Ready, Timeout, Error };
+
+inline WaitOutcome WaitForAudioWork(const HANDLE waits[2]) {
+  const DWORD waited = ::WaitForMultipleObjects(2, waits, FALSE, 100);
+  if (waited == WAIT_OBJECT_0) {
+    return WaitOutcome::Stop;
+  }
+  if (waited == WAIT_TIMEOUT) {
+    return WaitOutcome::Timeout;
+  }
+  if (waited == WAIT_OBJECT_0 + 1) {
+    return WaitOutcome::Ready;
+  }
+  return WaitOutcome::Error;
+}
+
+// 采集环与渲染环的整圈骨架：等一次 → 收工就停；超时继续等；等待出错按"设备没了"。
+// on_ready 返回 false = 这一处理完就该退出（设备消失 / 收工信号）。
+// 返回值与 out_device_lost 一起区分三种结局，调用方不必各写一遍判据。
+// on_timeout（可选）：等待超时那一拍的回调，返回 false = 设备没了、线程该退出。
+// 为什么需要它：共享模式下渲染事件停了**不会**进 on_ready —— 如果只在那里判设备，设备被
+// 失效之后线程会一直空转（每 100 ms 一次 WAIT_TIMEOUT），会话层永远等不到 DeviceLost。
+template <typename OnReady>
+inline bool RunAudioLoop(std::atomic<bool>* running, const HANDLE waits[2], bool* out_device_lost,
+                         OnReady on_ready,
+                         const std::function<bool()>& on_timeout = std::function<bool()>()) {
+  if (running == nullptr || waits == nullptr) {
+    return false;
+  }
+  for (;;) {
+    const WaitOutcome step = WaitForAudioWork(waits);
+    if (!running->load() || step == WaitOutcome::Stop) {
+      return false;
+    }
+    if (step == WaitOutcome::Timeout) {
+      if (on_timeout && !on_timeout()) {
+        if (out_device_lost != nullptr) {
+          *out_device_lost = true;
+        }
+        return false;
+      }
+      continue;
+    }
+    if (step != WaitOutcome::Ready) {
+      if (out_device_lost != nullptr) {
+        *out_device_lost = true;
+      }
+      return false;
+    }
+    if (!on_ready()) {
+      return false;
+    }
+  }
+}
+
+// 16 bit PCM 的 WAVEFORMATEX（采集与播放都请求"48 kHz / 16 bit / 单声道"这一份）。
+inline WAVEFORMATEX MakePcmWaveFormat(std::uint16_t channels, std::uint32_t sample_rate) {
+  WAVEFORMATEX format = {};
+  format.wFormatTag = WAVE_FORMAT_PCM;
+  format.nChannels = channels;
+  format.nSamplesPerSec = sample_rate;
+  format.wBitsPerSample = 16;
+  format.nBlockAlign = static_cast<WORD>(format.nChannels * format.wBitsPerSample / 8);
+  format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+  format.cbSize = 0;
+  return format;
+}
+
 // ---------------------------------------------------------------------------
 // 建 sample + 一块容量 capacity 的内存缓冲并绑定。buffer 可传 nullptr（调用方不复用）。
 inline Status CreateMemorySample(std::size_t capacity, ComPtr<IMFSample>* out_sample,

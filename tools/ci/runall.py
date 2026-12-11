@@ -89,6 +89,11 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("boundary", "boundary_cross.cpp"),
     ("boundary", "boundary_logic.cpp"),
     ("boundary", "boundary_profile_derived.cpp"),
+    # 2026-12-11（COL-255）：平台层 LOC 改成按目录预算表之后，查表这一步本身也要有反证 ——
+    # 登记目录按登记值判、超登记值判红、未登记目录按默认值判红。删掉查表就少三条。
+    ("boundary", "platform_budget_registered_under_limit"),
+    ("boundary", "platform_budget_registered_over_limit"),
+    ("boundary", "platform_budget_unregistered_uses_default"),
     ("contract", "contract_tampered.hpp"),
     ("contract", "contract_renamed_error"),
     ("contract", "required_missing.json"),

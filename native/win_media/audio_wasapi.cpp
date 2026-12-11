@@ -84,19 +84,6 @@ Status CollectEndpoints(IMMDeviceEnumerator* enumerator, EndpointList* out) {
   return Status::Ok;
 }
 
-Status MakeEnumerator(ComPtr<IMMDeviceEnumerator>* out) {
-  ComPtr<IMMDeviceEnumerator> enumerator;
-  const HRESULT hr =
-      ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                         __uuidof(IMMDeviceEnumerator),
-                         reinterpret_cast<void**>(enumerator.GetAddressOf()));
-  if (FAILED(hr) || enumerator == nullptr) {
-    return Status::Internal;
-  }
-  *out = enumerator;
-  return Status::Ok;
-}
-
 std::string FriendlyName(IMMDevice* device) {
   if (device == nullptr) {
     return std::string();
@@ -159,7 +146,7 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     }
     out->clear();
     ComPtr<IMMDeviceEnumerator> enumerator;
-    if (!IsOk(MakeEnumerator(&enumerator))) {
+    if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
       return Status::Internal;
     }
     ComPtr<IMMDevice> default_device;
@@ -189,7 +176,7 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     lost_.store(false);
 
     ComPtr<IMMDeviceEnumerator> enumerator;
-    if (!IsOk(MakeEnumerator(&enumerator))) {
+    if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
       return Status::Internal;
     }
     ComPtr<IMMDevice> device;
@@ -223,15 +210,7 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
       return Status::Internal;
     }
 
-    WAVEFORMATEX format = {};
-    format.wFormatTag = WAVE_FORMAT_PCM;
-    format.nChannels = kAudioChannels;
-    format.nSamplesPerSec = kAudioSampleRate;
-    format.wBitsPerSample = 16;
-    format.nBlockAlign = static_cast<WORD>(format.nChannels * format.wBitsPerSample / 8);
-    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-    format.cbSize = 0;
-
+    WAVEFORMATEX format = mf_detail::MakePcmWaveFormat(kAudioChannels, kAudioSampleRate);
     // AUTOCONVERTPCM：允许我们请求与设备混音格式不同的格式，由音频引擎转换。
     // 没有它，44.1k/立体声的设备会直接 Initialize 失败（AUDCLNT_E_UNSUPPORTED_FORMAT）。
     const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
@@ -341,26 +320,12 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     // RPC_E_WRONG_THREAD / CO_E_NOTINITIALIZED。
     const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const HANDLE waits[2] = {stop_event_, wake_event_};
-    while (running_.load()) {
-      const DWORD waited = ::WaitForMultipleObjects(2, waits, FALSE, 100);
-      if (!running_.load()) {
-        break;
-      }
-      if (waited == WAIT_OBJECT_0) {
-        break;  // 收工信号
-      }
-      if (waited == WAIT_TIMEOUT) {
-        continue;  // 引擎没给数据：继续等（不是设备消失）
-      }
-      if (waited != WAIT_OBJECT_0 + 1) {
-        // 等待本身出错（句柄失效等）：按"设备没了"处理 —— 静默继续等于让用户对着
-        // 一个永远不出声的麦克风。
-        lost_.store(true);
-        break;
-      }
-      if (!DrainPackets()) {
-        break;
-      }
+    // 等待本身出错（句柄失效等）也按"设备没了"处理 —— 静默继续等于让用户对着一个
+    // 永远不出声的麦克风，所以这里把设备丢失标记交给共用骨架。
+    bool wait_failed = false;
+    mf_detail::RunAudioLoop(&running_, waits, &wait_failed, [this]() { return DrainPackets(); });
+    if (wait_failed) {
+      lost_.store(true);
     }
     if (SUCCEEDED(co)) {
       ::CoUninitialize();
@@ -441,7 +406,7 @@ Status CreateAudioCaptureBackend(AudioCaptureBackend** out) {
     return Status::Internal;
   }
   ComPtr<IMMDeviceEnumerator> enumerator;
-  if (!IsOk(MakeEnumerator(&enumerator))) {
+  if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
     std::fprintf(stderr, "audio_backend platform=windows supported=0 reason=mmdevice_unavailable\n");
     return Status::NotSupported;
   }

@@ -68,9 +68,12 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * 光标通道（schema_rev 26，NYCD-201）：cursor(42) / cursor_shape(43) /
 #     cursor_shape_request(44)。
 #   * 光标运行期回退（schema_rev 27，COL-228）：cursor_fallback(45)。
+#   * 被控端外放静音（schema_rev 29，COL-255）：host_audio(46) / host_audio_state(47)。
+#     为什么是两条而不是一条 action=mute/unmute/state：本协议对「有应答的请求」一律要求
+#     自己的回包（QA F1），而 state 的判别键 muted 与请求的 action 在线上各自唯一。
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
-SESSION_COUNT = 45
+SESSION_COUNT = 47
 # 信令消息 id 101..114：8 条请求/推送（register/lookup/connect/candidate/relay/ping/error
 # + punch_offer）+ 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/
 # ping_reply）+ 1 条回执（punch_reply）。
@@ -88,7 +91,9 @@ MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # 客户端要报一个码就必须在这里登记，否则 App 只能自己编字符串。
 # schema_rev 17 起 27 条：PAIR_CODE_TAKEN（register 的拒绝原因，被控端据此换码而不是静默降级）。
 # schema_rev 18 起 28 条：PAIR_CODE_REQUIRED（服务端不再替被控端生成随机码时，无码注册的拒绝原因）。
-ERROR_COUNT = 34
+# schema_rev 29 起 36 条：HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED（被控端外放静音的
+# 两种失败；一个重试无用、一个可重试，混用会把"不支持"的设备拖进重试循环）。
+ERROR_COUNT = 36
 NEW_ERROR_NAMES = (
     "VERSION_UNSUPPORTED",
     "PAIR_CODE_INVALID",

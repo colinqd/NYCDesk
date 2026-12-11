@@ -443,6 +443,27 @@ Status PeerSession::SendAudioState(const protocol::AudioState& state) {
       "audio_state");
 }
 
+Status PeerSession::SendHostAudio(const protocol::HostAudio& request) {
+  // 与 audio_start 同一条前置：只有在会话真正 Active 之后才谈得上控制对端设备。
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeHostAudio(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "host_audio");
+}
+
+Status PeerSession::SendHostAudioState(const protocol::HostAudioState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeHostAudioState(state);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "host_audio_state");
+}
+
 void PeerSession::PumpReceiverKeyframeRequests() {
   for (auto& item : receivers_) {
     for (;;) {
@@ -1108,6 +1129,54 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     (void)SendAudioState(response);
     return;
   }
+  // 被控端外放静音（schema_rev 29，COL-255）。
+  //
+  // 顺序：state 先判、请求后判。两条判据不重叠（请求取 action∈HostAudioAction 且不含 muted，
+  // 回包取 muted），但先判回包让「收到自己发出的状态」这条路径不会被误读成请求。
+  // 没有处理器时**如实回不支持**：回 ok=true 会让主控端的静音按钮变灰，而房间里还在响 ——
+  // 这是本功能最坏的一种错法（用户以为自己已经让对方安静了）。
+  if (protocol::IsHostAudioStateJson(root)) {
+    protocol::HostAudioState state{};
+    if (!protocol::DecodeHostAudioState(body, &state)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (host_audio_state_handler_) {
+      try {
+        host_audio_state_handler_(state);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsHostAudioJson(root)) {
+    protocol::HostAudio request{};
+    if (!protocol::DecodeHostAudio(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++host_audio_requests_handled_;
+    protocol::HostAudioState state{};
+    state.seq = request.seq;
+    if (host_audio_handler_) {
+      try {
+        host_audio_handler_(request, &state);
+      } catch (...) {
+        state.ok = false;
+        state.muted = false;
+        state.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::HostAudioFailed));
+        state.message = "host mute handler threw";
+      }
+    } else {
+      state.ok = false;
+      state.muted = false;
+      state.error_code =
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::HostAudioUnsupported));
+      state.message = "this endpoint has no speaker-mute backend";
+    }
+    (void)SendHostAudioState(state);
+    return;
+  }
   // 会话控制族（schema_rev 12）：lock_screen / privacy_screen。
   //
   // 位置刻意放在 bye 之前：这一族的 ack 带 message 字段，而 bye 的判据是
@@ -1477,6 +1546,10 @@ void PeerSession::Touch(const std::string& direction, std::uint64_t now_ms) {
 std::string PeerSession::DirectionForStream(std::uint8_t stream_id) const {
   if (stream_id == 0 || stream_id == 1) {
     return kDirectionHostToClient;
+  }
+  if (stream_id == kAudioStreamId) {
+    // 第三路（麦克风）：单独一路，理由见 kDirectionHostAudio 的注释。
+    return kDirectionHostAudio;
   }
   if (stream_id == 2) {
     return kDirectionClientToHost;

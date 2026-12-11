@@ -28,8 +28,8 @@ using nycdesk::protocol::kMessageCount;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-static_assert(kMessageCount == 60,
-              "消息数应为 45 会话 + 15 信令 = 60（13 = input_stats，14 = input_ack，"
+static_assert(kMessageCount == 62,
+              "消息数应为 47 会话 + 15 信令 = 62（13 = input_stats，14 = input_ack，"
               "15..18 = lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，"
               "19 = lock_state，20/21 = unlock / unlock_ack，"
               "22..24 = unlock_service_get / unlock_service_set / unlock_service_state，"
@@ -40,6 +40,7 @@ static_assert(kMessageCount == 60,
               "38..41 = audio_list / audio_start / audio_stop / audio_state（schema_rev 24），"
               "45 = cursor_fallback（schema_rev 27，COL-228），"
               "42..44 = cursor / cursor_shape / cursor_shape_request（schema_rev 26），"
+              "46/47 = host_audio / host_audio_state（schema_rev 29），"
               "113/114 = punch_offer / punch_reply，115 = peer_state（schema_rev 28））");
 
 static_assert(nycdesk::protocol::kScancodeExtendedBit == 256, "E0 扩展位必须是 bit8");

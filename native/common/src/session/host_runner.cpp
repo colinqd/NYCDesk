@@ -48,6 +48,7 @@
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/cursor_channel.hpp"
+#include "nycdesk/session/host_mute.hpp"
 #include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
@@ -3751,6 +3752,28 @@ Status RunHost(const HostConfig& config) {
         report_audio_state(*response);
       });
 
+  // 被控端外放静音（schema_rev 29，COL-255）：协议 → 平台后端 → 回包 的翻译。
+  //
+  // 三条纪律：
+  //   1. 回包里的 muted 是**回读到的真实状态**（ApplyHostMute 负责回读），不是回显请求；
+  //      回显会让「界面上已静音、房间里还在响」永远绿。
+  //   2. 每个动作一行 host_audio 日志（含平台原始码）：用户说"点了没反应"时，日志必须能
+  //      直接回答是没收到、还是平台拒绝了。
+  //   3. 没有后端不是失败而是**不支持**：Linux 本版就是这条路径，主控端据此显示
+  //      「被控端不支持」而不是让用户一直点。
+  session.SetHostAudioHandler(
+      [&config](const protocol::HostAudio& request, protocol::HostAudioState* state) {
+        std::uint32_t os_error = 0;
+        *state = session::ApplyHostMute(config.host_mute, request, &os_error);
+        session::PrintHostMuteLine(*state, os_error);
+        if (!state->ok && state->error_code == protocol::ErrorCodeName(protocol::ErrorCode::HostAudioFailed)) {
+          // 额外一行 stderr：失败与"不支持"必须能从日志里分开，否则运维会把一次设备切换
+          // 当成"这台机器永远不支持静音"。
+          std::fprintf(stderr, "host_audio failed os_error=%u\n",
+                       static_cast<unsigned>(os_error));
+        }
+      });
+
   // 把 pipeline 统计推给主控端（Q1：注入失败可观测）。
   //
   // 为什么必须推而不是等主控端查：注入失败是**事件**不是状态。用户点了一下、系统
@@ -4618,6 +4641,15 @@ Status RunHost(const HostConfig& config) {
   announce_audio_list();
   if (config.allow_camera) {
     announce_camera_list();
+  }
+  // 外放静音的初值（schema_rev 29）：会话一建立就推一条真实状态，主控端的按钮从第一帧
+  // 起就是真的。不推的话按钮只能先画一个猜出来的"未静音"，而那个猜测与真实状态一致只是
+  // 巧合 —— 设备可能早就在系统里被静音了。
+  {
+    std::uint32_t os_error = 0;
+    const protocol::HostAudioState initial = session::QueryHostMute(config.host_mute, &os_error);
+    session::PrintHostMuteLine(initial, os_error);
+    (void)session.SendHostAudioState(initial);
   }
   // 单拍时长（NYCD-134）：量的是**一整轮会话循环** —— 读 socket、采集、编码、发送全都在一轮里。
   //

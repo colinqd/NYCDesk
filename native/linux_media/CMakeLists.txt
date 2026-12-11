@@ -251,6 +251,9 @@ if(NYCDESK_LINUX_CAPTURE)
     camera_backend_linux.cpp
     # schema_rev 24（NYCD-154）：麦克风。PulseAudio/PipeWire 未接 —— 如实 NotSupported。
     audio_backend_linux.cpp
+    # schema_rev 29（COL-255）：主控端播放 + 被控端外放静音。都未接 —— 如实 NotSupported；
+    # 两份实现合在一个文件里（同一份语义只能写一次）。
+    av_playback_stubs_linux.cpp
     # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份。
     # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
     tls_openssl.cpp

@@ -125,8 +125,16 @@ profile_qualifiers = [
 # 平台层出现这些"魔法值"= 把 profile 参数写死了，等价于代码分支；参数只能来自注入的 MediaConfig。
 profile_derived_literals = ["Yuv444", "Yuv420", "Relative", "1440", "12000"]
 source_suffixes = [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".kt", ".java", ".dart", ".go"]
-# 单个平台目录代码行上限（超出需架构评审）
+# 单个平台目录代码行上限（超出需架构评审）。**未在下面预算表登记的目录**用这个默认值。
 platform_max_loc = 15100
+
+# 单个平台目录的代码行预算。未列出的目录用 platform_max_loc。
+# 抬任何一条都要写理由 + 评审结论：预算衡量的是「这一层该有多厚」，不是「今天多少行」。
+[boundary.platform_loc_budget]
+# Windows 平台层（视频/摄像头/输入/TLS/socket/crypto/音频）。0.5.12 加 Windows AAC-LC 播放与
+# IAudioEndpointVolume 静音（协议 29），平台 API 胶水 +620 行不可下沉；逻辑（抖动缓冲、播放后端接口、
+# 请求状态机、静音控制器）已在 native/common。评审：Captain 2026-12-11，COL-255。
+"native/win_media" = 16000
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）
@@ -220,7 +228,14 @@ manifest = "protocol/gen/manifest.json"
 #   理由是「连不上」以前由各端各自计时猜（宿主 7 秒、主控端 8 秒），而「对端到了没有」
 #   是服务器本来就看得见的事实。纯新增消息，老客户端收到回 VERSION_UNSUPPORTED 且会话
 #   继续；上限**随 schema 走**，不是质量线：dup / ratio / metrics 本轮一个都没动。
-schema_rev_max = 28
+# 29（主控端播放与被控端外放静音，COL-255）：新增会话消息 host_audio(46) /
+#   host_audio_state(47) 与错误码 HOST_AUDIO_UNSUPPORTED(35) / HOST_AUDIO_FAILED(36)。
+#   理由是「被控端麦克风的声音」与「被控端外放要不要静音」是两件不同的事：前者走媒体流
+#   （AudioStreamState 已有），后者是对端**本机扬声器**的开关，rev 28 之前两端都没有这条
+#   请求/回包，界面只能猜。host_audio 是带 seq 的请求；host_audio_state 是它的回包
+#   （ok / muted / error_code），老对端收到回 VERSION_UNSUPPORTED，会话继续。
+#   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 29
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
