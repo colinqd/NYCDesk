@@ -79,6 +79,14 @@
       ],
       "regex": "git-cliff (\\S+)",
       "expect": "2.14.2"
+    },
+    "mingw-gcc": {
+      "argv": [
+        "gcc",
+        "--version"
+      ],
+      "regex": "(\\d+\\.\\d+\\.\\d+)",
+      "expect": "15.2.0"
     }
   },
   "jobs": [

@@ -365,6 +365,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # gcc **不**在这里装：滚动仓库只给最新版，装上去了下一轮 runner 就可能换一版编译器，
+      # 于是「同一棵树换个 SHA 就红」。钉死版本的安装与 sha256 校验在下一步（COL-252）。
       - uses: msys2/setup-msys2@v2
         id: msys2
         with:
@@ -372,13 +374,15 @@ jobs:
           update: false
           path-type: inherit
           install: >-
-            mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
       - name: 把 UCRT64 工具链放到 PATH 前面（后续步骤用 Git Bash，不用 msys2 shell）
         run: echo "$(cygpath -w "${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin")" >> "$GITHUB_PATH"
-      - name: 工具链 pin（gcc 版本只记录；UCRT64 包随镜像滚动）
-        run: python tools/ci/ci_step.py --check-versions gcc
+      - name: 钉死 gcc（按版本号取包 + sha256 校验；升级流程见脚本头部注释）
+        shell: msys2 {0}
+        run: bash tools/ci/pin_mingw_gcc.sh
+      - name: 工具链 pin（mingw-gcc 必须是 15.2.0，不符就红在这一条）
+        run: python tools/ci/ci_step.py --check-versions python,mingw-gcc
       - name: 配置
         run: python tools/ci/ci_step.py --step mingw.configure
       - name: 构建
