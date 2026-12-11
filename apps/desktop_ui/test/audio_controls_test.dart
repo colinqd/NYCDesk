@@ -48,6 +48,35 @@ Future<void> pumpPanel(
 }
 
 void main() {
+  test('静音控制器从留存快照起步：早到的那条 host_audio_state 不许丢', () async {
+    // 被控端在会话建立时就推一条 seq=0 的真实状态，它可能早于控制器创建（广播流不重放）。
+    // 丢掉它的后果很具体：界面显示"还没收到"，用户第一次点按钮发的是「静音」——
+    // 对一台本来就静音的被控端来说，那正是最坏的一次猜测。
+    final FakeHostAudioChannel channel = FakeHostAudioChannel(
+      retained: const HostAudioStatusSnapshot(haveState: true, ok: true, muted: true),
+    );
+    final HostAudioController controller = HostAudioController(channel: channel);
+    addTearDown(controller.dispose);
+
+    expect(controller.haveState, isTrue);
+    expect(controller.muted, isTrue);
+    expect(controller.actionLabel, '取消被控端静音');
+
+    // 留存快照是不支持时的形态：按钮保持可点、文案写清为什么现在点了没用。
+    final FakeHostAudioChannel unsupported = FakeHostAudioChannel(
+      retained: const HostAudioStatusSnapshot(
+        haveState: true,
+        ok: false,
+        muted: false,
+        errorCode: nycdeskHostAudioErrUnsupported,
+      ),
+    );
+    final HostAudioController blocked = HostAudioController(channel: unsupported);
+    addTearDown(blocked.dispose);
+    expect(blocked.unsupported, isTrue);
+    expect(blocked.actionLabel, '被控端不支持');
+  });
+
   test('host mute 不做乐观置位：点了之后状态不变，等回包', () async {
     final FakeHostAudioChannel channel = FakeHostAudioChannel();
     final HostAudioController controller = HostAudioController(channel: channel);

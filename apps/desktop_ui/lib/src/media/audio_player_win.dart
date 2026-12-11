@@ -23,6 +23,7 @@ import '../../native/desktop_native.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../../native/ffi.dart'
     show
+        HostAudioStatusSnapshot,
         nycdeskAudioErrBusy,
         nycdeskAudioErrDenied,
         nycdeskAudioErrFailed,
@@ -129,6 +130,15 @@ class AudioController extends ChangeNotifier {
 /// 被控端外放静音（远端静音）。**不是**关掉本端播放。
 class HostAudioController extends ChangeNotifier {
   HostAudioController({required this.channel}) {
+    // 先读**留存的快照**再订阅：被控端在会话建立时就推一条 seq=0 的真实状态，那一条很可能
+    // 早于本控制器创建（握手阶段 / 连接页还没建），广播流不会为迟到的订阅者重放。只订阅
+    // 的话，界面会一直显示「还没收到状态」，而用户第一次点按钮发的是"静音" —— 对一台
+    // 本来就静音的被控端来说，那正是**最坏的一次猜测**。
+    final HostAudioStatusSnapshot? retained = channel.hostAudioStatus;
+    if (retained != null && retained.haveState) {
+      _apply(retained.haveState, retained.ok, retained.muted, retained.errorCode,
+          channel.hostAudioMessage);
+    }
     _subscription = channel.hostAudioStateEvents.listen(_onEvent);
   }
 
@@ -203,11 +213,16 @@ class HostAudioController extends ChangeNotifier {
 
   void _onEvent(HostAudioStateEvent event) {
     _pending = false;
-    _haveState = event.haveState;
-    _muted = event.muted;
-    _errorCode = event.errorCode;
-    _message = event.ok ? null : hostAudioErrorText(event.errorCode, event.message);
+    _apply(event.haveState, event.ok, event.muted, event.errorCode, event.message);
     notifyListeners();
+  }
+
+  /// 回包与留存快照走同一个入口：两条路各写一份就会出现"订阅来的对、快照来的错"。
+  void _apply(bool haveState, bool ok, bool muted, int errorCode, String message) {
+    _haveState = haveState;
+    _muted = muted;
+    _errorCode = errorCode;
+    _message = ok ? null : hostAudioErrorText(errorCode, message);
   }
 
   @override

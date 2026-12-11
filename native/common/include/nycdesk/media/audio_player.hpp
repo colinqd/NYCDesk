@@ -91,6 +91,13 @@ class AudioPlaybackBackend {
   virtual void Stop() = 0;
 
   virtual AudioPlaybackStats Stats() const = 0;
+
+  // 播放设备在**播的过程中**没了（拔耳机、切走默认设备、独占被抢）？
+  //
+  // 为什么必须问、不能靠 Submit 的失败来发现：设备没了之后一帧数据都没有，Submit 根本
+  // 不会被调用 —— 只靠返回值的话，界面会一直显示"正在播放"，而且再点一次也起不来。
+  // 会话层每一拍问一次，拿到 true 就停后端并如实报 AUDIO_NO_DEVICE。
+  virtual bool DeviceLost() const = 0;
 };
 
 // 平台工厂（每个平台一份实现，链接期必须都有定义）。

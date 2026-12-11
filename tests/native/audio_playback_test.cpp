@@ -115,8 +115,12 @@ class FakePlayback final : public AudioPlaybackBackend {
     return stats;
   }
 
+  bool DeviceLost() const override { return device_lost; }
+
   AudioPlaybackOutcome outcome{AudioPlaybackOutcome::Started};
   std::string start_detail;
+  /** 模拟"播到一半设备被拔掉"：渲染线程只会停，会话层靠 Poll 才发现。 */
+  bool device_lost{false};
   AudioPlaybackConfig last_config;
   bool running{false};
   int start_calls{0};
@@ -305,6 +309,61 @@ TEST(audio_client_host_mute_is_not_optimistic) {
   CHECK(control.TakePending(&request));
   CHECK(request.action == nycdesk::protocol::HostAudioAction::Unmute);
   CHECK_EQ(request.seq, std::uint32_t{2});
+}
+
+// 播放中设备消失：AudioClient 必须**自己发现**并停后端、报 AUDIO_NO_DEVICE。
+//
+// 这是本功能最容易假绿的一条：设备没了之后一帧数据都没有，Submit 根本不会被调用，
+// 于是"只看 Submit 返回值"的实现会永远显示正在播放，而且再点一次也起不来（playing_ 没清）。
+// 造坏输入的方式：让假后端在 Start 之后把 device_lost 置 true，再问 Poll。
+TEST(audio_client_poll_reports_device_lost) {
+  FakePlayback backend;
+  AudioClient client(&backend);
+
+  AudioState state{};
+  state.audio_id = "mic-1";
+  state.state = AudioStreamState::Streaming;
+  state.sample_rate = 48000;
+  state.channels = 1;
+  state.asc = {0x11, 0x90};
+  client.OnState(state);
+  CHECK(client.playing());
+  CHECK_EQ(backend.start_calls, 1);
+
+  // 还没丢：Poll 不许无端报错（否则正常播放会被它掀掉）。
+  CHECK(!client.Poll());
+  CHECK(client.playing());
+  CHECK(client.last_error_code().empty());
+
+  backend.device_lost = true;
+  CHECK(client.Poll());
+  CHECK(!client.playing());
+  CHECK_EQ(client.last_error_code(), std::string("AUDIO_NO_DEVICE"));
+  // 后端必须被停（设备已经没了，占着不放会让下一次起播拿不到设备）。
+  CHECK_EQ(backend.stop_calls, 1);
+  // 之后不再重复上报：一条事实只报一次。
+  CHECK(!client.Poll());
+}
+
+// 老被控端（rev 28）不认识 host_audio：只有"确实有请求在等回包"时才算这条请求被拒。
+TEST(host_audio_awaiting_reply_clears_on_state) {
+  HostAudioControl control;
+  CHECK(!control.HasAwaitingReply());
+  control.RequestMute(true);
+  CHECK(!control.HasAwaitingReply());  // 只登记、还没发
+  nycdesk::protocol::HostAudio request{};
+  CHECK(control.TakePending(&request));
+  CHECK_EQ(request.action, nycdesk::protocol::HostAudioAction::Mute);
+  CHECK(control.HasAwaitingReply());  // 发出去了，等回包
+
+  nycdesk::protocol::HostAudioState state{};
+  state.ok = false;
+  state.muted = false;
+  state.error_code = "HOST_AUDIO_UNSUPPORTED";
+  control.OnState(state);
+  CHECK(!control.HasAwaitingReply());
+  CHECK(control.snapshot().have_state);
+  CHECK_EQ(control.snapshot().error_code, std::string("HOST_AUDIO_UNSUPPORTED"));
 }
 
 TEST(audio_client_host_mute_unsupported_keeps_button_usable) {

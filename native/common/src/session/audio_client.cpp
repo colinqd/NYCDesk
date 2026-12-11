@@ -73,6 +73,7 @@ bool HostAudioControl::TakePending(protocol::HostAudio* out) {
     return false;
   }
   pending_ = false;
+  awaiting_reply_ = true;
   if (out != nullptr) {
     out->action = pending_muted_ ? protocol::HostAudioAction::Mute
                                  : protocol::HostAudioAction::Unmute;
@@ -88,11 +89,18 @@ void HostAudioControl::MarkPending() {
 
 void HostAudioControl::OnState(const protocol::HostAudioState& state) {
   std::lock_guard<std::mutex> lock(mutex_);
+  // 回包到了（无论成功、不支持还是失败）：这一条请求不再"在等"。
+  awaiting_reply_ = false;
   state_.have_state = true;
   state_.ok = state.ok;
   state_.muted = state.muted;
   state_.error_code = state.error_code;
   state_.message = state.message;
+}
+
+bool HostAudioControl::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
 }
 
 HostAudioControl::Snapshot HostAudioControl::snapshot() const {
@@ -120,6 +128,17 @@ void AudioClient::OnState(const protocol::AudioState& state) {
     case protocol::AudioStreamState::Starting:
       return;  // 只是"请求已受理"，真正能播要等 Streaming 带回 ASC
   }
+}
+
+bool AudioClient::Poll() {
+  if (!playing_ || backend_ == nullptr || !backend_->DeviceLost()) {
+    return false;
+  }
+  // 设备没了：先把后端收干净（它自己可能已经停了渲染线程），再如实报 AUDIO_NO_DEVICE。
+  // 不清 playing_ 的话，下一次 Streaming 会被"已在播"挡住，用户只能重启会话。
+  backend_->Stop();
+  Fail(media::AudioPlaybackOutcome::NoDevice, "playback device was lost while streaming");
+  return true;
 }
 
 bool AudioClient::StartPlayback(const protocol::AudioState& state) {

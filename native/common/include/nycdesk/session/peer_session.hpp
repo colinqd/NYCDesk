@@ -40,6 +40,12 @@ namespace session {
 
 // 媒体流向（生产者 → 消费者）。stream_id 1/0/3 归 host_to_client，2 归 client_to_host。
 inline constexpr const char* kDirectionHostToClient = "host_to_client";
+// 媒体流 3（被控端麦克风 → 主控端）单列一个方向，**不并进 host_to_client**：
+// 那一路的帧号是 AAC 帧序（约 47/s），与视频的帧序毫无关系，混进同一个组帧器会让
+// 「序号跳空 = 丢包」的判定对两路都失真（视频会被算成丢了几十帧，音频自己被算成连续丢包）。
+// 代价是收包方必须显式排空这一路 —— 不排空的表现是「界面说正在播放，一帧也没到」，
+// 所以 client_runner 的每一拍都要先问这一路（tests/native/peer_session_test.cpp 钉住）。
+inline constexpr const char* kDirectionHostAudio = "stream_3";
 inline constexpr const char* kDirectionClientToHost = "client_to_host";
 
 // host→client 的媒体流号（schema_rev 24 起三路）：0 桌面、1 摄像头、3 麦克风。

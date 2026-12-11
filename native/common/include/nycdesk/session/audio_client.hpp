@@ -68,6 +68,9 @@ class HostAudioControl {
   void MarkPending();
   // 会话线程：收到 host_audio_state（对回包或初值都算）。
   void OnState(const protocol::HostAudioState& state);
+  // 有一条请求已经发出去、还在等回包。会话层据此把「老被控端回的 VERSION_UNSUPPORTED」
+  // 翻成本功能的结论（否则按钮永远停在"等待被控端…"）。
+  bool HasAwaitingReply() const;
 
   struct Snapshot {
     bool have_state{false};  // false = 还没收到过被控端的真实状态
@@ -81,6 +84,7 @@ class HostAudioControl {
  private:
   mutable std::mutex mutex_;
   bool pending_{false};
+  bool awaiting_reply_{false};
   bool pending_muted_{false};
   std::uint32_t next_seq_{1};
   Snapshot state_{};
@@ -99,6 +103,10 @@ class AudioClient {
                std::uint16_t duration_ms);
 
   void Shutdown();
+
+  // 会话线程每拍问一次：播放中设备被拔掉/切走时，渲染线程只会停，不会自己发消息。
+  // 返回 true = 这一拍刚刚发现设备没了（后端已停、playing_ 已清、错误码已置）。
+  bool Poll();
 
   bool playing() const { return playing_; }
   // 播放设备打不开时的错误码（AUDIO_NO_DEVICE / AUDIO_BUSY）与原因；空 = 没出错。

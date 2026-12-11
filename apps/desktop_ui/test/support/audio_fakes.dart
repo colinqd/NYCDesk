@@ -55,7 +55,15 @@ class FakeAudioChannel implements AudioChannel {
 }
 
 class FakeHostAudioChannel implements HostAudioChannel {
-  FakeHostAudioChannel({this.hostAudioSupported = true, this.hostAudioAvailable = true});
+  FakeHostAudioChannel({
+    this.hostAudioSupported = true,
+    this.hostAudioAvailable = true,
+    this.retained,
+  });
+
+  /// DLL 里留存的状态快照。被控端在会话建立时就推一条真实状态，而那一条可能早于控制器
+  /// 创建（广播流不重放），所以控制器必须能从这里读到它。
+  HostAudioStatusSnapshot? retained;
 
   @override
   bool hostAudioSupported;
@@ -93,7 +101,7 @@ class FakeHostAudioChannel implements HostAudioChannel {
   }
 
   @override
-  HostAudioStatusSnapshot? get hostAudioStatus => const HostAudioStatusSnapshot();
+  HostAudioStatusSnapshot? get hostAudioStatus => retained;
 
   @override
   String get hostAudioMessage => '';

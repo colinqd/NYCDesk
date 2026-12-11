@@ -307,8 +307,33 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
   // session.error（id=10）：可继续的错误只上报，不结束会话（NYCD-87）。致命错误由
   // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。
-  session.SetErrorHandler([&event_sink](const protocol::Error& error) {
+  session.SetErrorHandler([&event_sink, &config](const protocol::Error& error) {
     ReportPeerError(event_sink, "client", error);
+    // 老被控端（rev 28 及以前）不认识 host_audio，回的是 VERSION_UNSUPPORTED /
+    // CAPABILITY_UNSUPPORTED，而不是 host_audio_state。按钮只认 host_audio_state，
+    // 不回包就永远停在「等待被控端…」—— 所以这里把这条通用错误翻成本功能的结论：
+    // 被控端这一版没有静音，重试无用。只在"确实有一条请求在等回包"时翻，避免把别的
+    // 能力缺失记到静音头上。
+    if (config.host_audio_control == nullptr || !config.host_audio_control->HasAwaitingReply()) {
+      return;
+    }
+    if (error.code != std::string(protocol::ErrorCodeName(protocol::ErrorCode::VersionUnsupported)) &&
+        error.code != std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))) {
+      return;
+    }
+    protocol::HostAudioState rejected{};
+    rejected.ok = false;
+    rejected.muted = false;
+    rejected.error_code =
+        std::string(protocol::ErrorCodeName(protocol::ErrorCode::HostAudioUnsupported));
+    rejected.message = error.message.empty() ? "被控端这一版不支持外放静音" : error.message;
+    config.host_audio_control->OnState(rejected);
+    if (config.on_host_audio_state) {
+      try {
+        config.on_host_audio_state(rejected);
+      } catch (...) {
+      }
+    }
   });
 
   // ---- 可视区切换驱动（schema_rev 22 验收）----
@@ -1357,13 +1382,6 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                              1u << static_cast<unsigned>(protocol::MediaFlags::Keyframe))) != 0
               ? 1
               : 0;
-      if (header.stream_id == 3) {
-        // 第三路流（麦克风，schema_rev 24）：AAC-LC raw 帧 → 播放侧解码 + 抖动缓冲。
-        // duration_ms 是包头里的 u8（schema_rev 24 起），抖动缓冲靠它算水位。
-        audio_client.OnFrame(header.frame_id, assembled.data(), assembled.size(),
-                             header.duration_ms);
-        continue;
-      }
       if (header.stream_id == 1) {
         // 第二路流（摄像头）：独立解码器，独立计数。没有摄像头解码器（未请求）时直接丢，
         // 绝不能送进桌面解码器 —— 那会把桌面参考链打断，表现是「开了摄像头桌面就花屏」。
@@ -1422,6 +1440,20 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           quality_unsupported) {
         break;
       }
+    }
+    // 第三路流（麦克风，schema_rev 24 / 播放 schema_rev 29）：**单独一路**排空。
+    // 它的包头 stream_id 恒为 3（session.kAudioStreamId），所以只能从 kDirectionHostAudio
+    // 取 —— 从 host_to_client 取永远拿不到一帧，而症状恰恰是「界面说正在播放，什么也听不到」。
+    while (session.TakeFrame(kDirectionHostAudio, &assembled, &header)) {
+      audio_client.OnFrame(header.frame_id, assembled.data(), assembled.size(),
+                           header.duration_ms);
+    }
+    // 播放设备在播的中途被拔掉/切走：渲染线程已经停了，但会话层只有这一拍能知道。
+    // 不查这一步的表现是「界面一直显示正在播放」，而且再点一次也起不来（playing_ 还是 true）。
+    if (audio_client.Poll() && config.audio_control != nullptr) {
+      config.audio_control->SetStatus(protocol::AudioStreamState::Error,
+                                      audio_client.last_error_code(),
+                                      audio_client.last_error_message());
     }
     if (size_mismatch || quality_unsupported) {
       break;

@@ -1547,6 +1547,10 @@ std::string PeerSession::DirectionForStream(std::uint8_t stream_id) const {
   if (stream_id == 0 || stream_id == 1) {
     return kDirectionHostToClient;
   }
+  if (stream_id == kAudioStreamId) {
+    // 第三路（麦克风）：单独一路，理由见 kDirectionHostAudio 的注释。
+    return kDirectionHostAudio;
+  }
   if (stream_id == 2) {
     return kDirectionClientToHost;
   }

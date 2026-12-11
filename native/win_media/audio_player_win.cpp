@@ -143,6 +143,8 @@ class WasapiAacPlayer final : public AudioPlaybackBackend {
                                   std::string* detail);
   void RenderLoop();
   bool RenderOnce(std::uint32_t buffer_frames);
+  void ReleaseMfOnce();
+  bool DeviceLost() const override { return device_lost_.load(); }
   // 把解码器已经产出的 PCM 全部取走。返回值只表示"管线还活着"（false = 解码器坏了）。
   bool DrainOutput(std::uint64_t seq, std::uint16_t duration_ms);
   void CloseAll();
@@ -164,6 +166,13 @@ class WasapiAacPlayer final : public AudioPlaybackBackend {
   HANDLE stop_event_{nullptr};
   std::thread render_thread_;
   std::atomic<bool> running_{false};
+  // MFStartup 的引用计数与桌面/摄像头解码器**共用**（mf_detail 里那个进程级计数器）。
+  // 这个标志回答"我这一份拿到了吗"：Start 在 AcquireMf 之前会先 Stop（幂等），Stop 在
+  // 没拿到过的情况下也会被调（析构、AudioClient::Shutdown）—— 无条件 ReleaseMf 会吃掉
+  // 别人的引用，严重时在桌面解码器还活着时 MFShutdown。
+  bool mf_acquired_{false};
+  // 渲染线程发现设备没了就置位；会话层每拍问一次（DeviceLost）并据此停后端、报错误。
+  std::atomic<bool> device_lost_{false};
 
   // 抖动缓冲（解码线程 Push / 渲染线程 Pull，内部有锁）。
   AudioJitterBuffer jitter_;
@@ -194,15 +203,17 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
   if (!IsOk(mf)) {
     return fail(AudioPlaybackOutcome::Failed, "Media Foundation is unavailable");
   }
+  mf_acquired_ = true;
+  device_lost_.store(false);
   const AudioPlaybackOutcome decoder = OpenDecoder(config, detail);
   if (decoder != AudioPlaybackOutcome::Started) {
-    ReleaseMf();
+    ReleaseMfOnce();
     return decoder;
   }
   const AudioPlaybackOutcome render = OpenRender(out_rate_, out_channels_, detail);
   if (render != AudioPlaybackOutcome::Started) {
     CloseAll();
-    ReleaseMf();
+    ReleaseMfOnce();
     return render;
   }
   jitter_.Reset();
@@ -481,7 +492,17 @@ bool WasapiAacPlayer::RenderOnce(std::uint32_t buffer_frames) {
     return false;
   }
   UINT32 padding = 0;
-  if (FAILED(audio_client_->GetCurrentPadding(&padding)) || buffer_frames <= padding) {
+  const HRESULT padding_hr = audio_client_->GetCurrentPadding(&padding);
+  if (FAILED(padding_hr)) {
+    // 设备失效时 GetCurrentPadding 会**每一拍都失败**。把它当成"缓冲还满"就会永远返回
+    // true：渲染线程空转、会话层以为还在播，而用户什么都听不到（再点一次也起不来）。
+    std::printf("audio_playout device_lost while padding hr=0x%08lx\n",
+                static_cast<unsigned long>(padding_hr));
+    std::fflush(stdout);
+    device_lost_.store(true);
+    return false;
+  }
+  if (buffer_frames <= padding) {
     return true;  // 缓冲还满：这一拍没地方写，继续等
   }
   const UINT32 available = buffer_frames - padding;
@@ -491,6 +512,7 @@ bool WasapiAacPlayer::RenderOnce(std::uint32_t buffer_frames) {
     // 这里不假装继续写静音 —— 那会让用户以为对端在安静，实际上播放设备已经没了。
     std::printf("audio_playout device_lost while rendering\n");
     std::fflush(stdout);
+    device_lost_.store(true);
     return false;
   }
   const std::size_t want = static_cast<std::size_t>(available) * out_channels_;
@@ -542,6 +564,15 @@ void WasapiAacPlayer::Stop() {
   }
   CloseAll();
   jitter_.Reset();
+  ReleaseMfOnce();
+}
+
+// 只释放**自己拿到的那一份** MF 引用；没拿到过就是空操作（见 mf_acquired_ 的注释）。
+void WasapiAacPlayer::ReleaseMfOnce() {
+  if (!mf_acquired_) {
+    return;
+  }
+  mf_acquired_ = false;
   ReleaseMf();
 }
 
