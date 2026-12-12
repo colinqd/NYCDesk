@@ -588,7 +588,7 @@ add_test(NAME file_transfer_limited
 
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
-target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_TEST_DIR})
 target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_loopback COMMAND tls_loopback_test)
@@ -626,6 +626,16 @@ target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(session_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_tls COMMAND session_tls_test)
+
+# 打洞腿上的会话 TLS（COL-38/COL-40）：MinGW 侧没有 Schannel，只能在 MSVC 这里验。
+# p2p_tls 是 MSVC 专用（Schannel 真握手），但源码放在 tests/native：平台层 LOC
+# 预算不该被测试文件吃掉（boundary 的 platform_loc 只量产品平台目录）。
+add_executable(p2p_tls_test ${NYCDESK_TEST_DIR}/p2p_tls_test.cpp)
+target_include_directories(p2p_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_options(p2p_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(p2p_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME p2p_tls COMMAND p2p_tls_test)
 
 # 会话中途捕获/编码故障的恢复验收（假采集后端 + 真 Runner + 真 MF 编码器 + 真回环）。
 # 归在这里而不是 MinGW 侧：RunHost 要真的开监听、真的编码，两者都只在平台工程里存在。

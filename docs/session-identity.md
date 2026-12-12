@@ -70,9 +70,14 @@ TLS 1.3 + SPKI pin 校验；没有可信身份时的正确行为是**拒绝**，
 
 桌面主控端曾经是这张表里唯一的例外：`FfiPairingGateway` 在 `sessionPins` 为空时**静默降级为明文**
 （`ffi_pairing_gateway.dart`），对 TLS 宿主表现为 `SRP_TIMEOUT`、界面翻成「配对超时」。
-现在它和 Android 同口径：空 pin → `SESSION_PIN_MISSING`，老 DLL 没有 TLS 导出 → `SESSION_TLS_UNSUPPORTED`，
-两者都**不拨号**。明文只剩显式开发开关（`NYCDESK_ALLOW_PLAINTEXT=1`，release 构建恒为 false），
-打开时打一行刺眼告警。
+现在它和 Android 同口径：空 pin + 空码 → `SESSION_PIN_MISSING`，老 DLL 没有 TLS 导出 →
+`SESSION_TLS_UNSUPPORTED`，两者都**不拨号**；空 pin + 有码 → TLS + SRP（不是明文）。
+明文只剩显式开发开关（`NYCDESK_ALLOW_PLAINTEXT=1`，只给联调；不设置就拒绝），打开时打一行告警。
+
+2026-12-12（COL-38/COL-40）**删掉了桌面控制页的「会话通道使用 TLS」开关**：加密不是设置项，
+`controlled_host` 永远不传 `--insecure-plaintext`，旧设置里的 `"tls":"plaintext"` 读取时忽略。
+FFI 旧明文导出（`nycdesk_connect*`）也加了硬闸门：必须显式 `NYCDESK_ALLOW_PLAINTEXT=1`，
+否则返回 `NYCDESK_ERR_UNSUPPORTED`——以前只打一行 stderr 警告。
 
 ## 6. 已知缺口
 

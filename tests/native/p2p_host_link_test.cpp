@@ -31,6 +31,7 @@
 #include "host_log_line.hpp"
 #include "host_session_harness.hpp"
 #include "mini_test.hpp"
+#include "loopback_punch.hpp"
 #include "punch_rendezvous.hpp"
 #include "stdout_capture.hpp"
 
@@ -69,42 +70,6 @@ using nycdesk::transport::UdpSocket;
 // `p2p_path=udp_punched` → SRP 握上。下面这个数只在"真卡死"时才会打满，失败时把
 // 实测耗时与它一起打印出来。
 constexpr std::uint32_t kGuardMs = 20000;
-
-// 打洞配置：真回环 UDP socket + 共享的信令替身 + 共享的"可以开打了"栅栏。两端用同一份构造。
-PunchWiringConfig LoopbackPunch(const std::shared_ptr<nycdesk::test::PunchBarrier>& barrier) {
-  PunchWiringConfig punch;
-  punch.session_id = "sess-164";
-  punch.ticket = 0x164164164ULL;
-  // 现场缺陷的复现点：以前这里没有 self_local_host，RunPunchExchange 把本端报成
-  // 0.0.0.0 —— 对端拿到一个不可用的 local 候选。同网段本该走的那条路正是这条。
-  punch.self_local_host = "127.0.0.1";
-  punch.peer_wait_ms = kGuardMs;
-  punch.punch.timeout_ms = kGuardMs;
-  punch.stun_timeout_ms = 100;
-  punch.open_socket = [](std::uint16_t) -> std::unique_ptr<UdpSocket> {
-    UdpSocket* raw = nullptr;
-    if (!nycdesk::IsOk(nycdesk::transport::OpenUdpSocket("127.0.0.1", 0, &raw))) {
-      return nullptr;
-    }
-    return std::unique_ptr<UdpSocket>(raw);
-  };
-  // 两端都到齐才开打：把"同一个时间窗里两段都被调度上"换成"两端各自走到同一格"。
-  // 不这么做的话，慢机器上先到的一端会把预算烧在空等上（上面那两种红法）。
-  punch.run_punch = [barrier](nycdesk::session::UdpPathRequest request, nycdesk::Clock& clock,
-                              const std::function<void(std::string_view)>& log) {
-    if (!barrier->ArriveAndWait(kGuardMs)) {
-      nycdesk::session::UdpPathResult early;
-      early.punch_failure = nycdesk::transport::PunchFailure::kTimeout;
-      early.reason = std::string("两端没有同时到达打洞阶段（栅栏等满 ") +
-                     std::to_string(kGuardMs) + "ms）";
-      early.fallback_required = true;
-      nycdesk::session::EmitPathLog(log, "p2p_path=udp_failed stage=punch reason=" + early.reason);
-      return early;
-    }
-    return nycdesk::session::OpenUdpPath(std::move(request), clock, log);
-  };
-  return punch;
-}
 
 using nycdesk::test::WaitForLogLine;
 
@@ -202,7 +167,7 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   config.udp_punch = [&host_exchange, &clock, barrier](const std::atomic<bool>*,
                                                        std::unique_ptr<nycdesk::transport::Socket>* out,
                                                        std::string* reason, LinkFacts* facts) -> Status {
-    PunchWiringConfig punch = LoopbackPunch(barrier);
+    PunchWiringConfig punch = LoopbackPunch(barrier, kGuardMs);
     return nycdesk::session::RunPunchSource(PunchRole::kHost, host_exchange, punch, clock, out,
                                             reason, facts);
   };
@@ -221,7 +186,7 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   bool srp_ok = false;
   std::uint64_t srp_ms = 0;
   std::thread client([&]() {
-    PunchWiringConfig punch = LoopbackPunch(barrier);
+    PunchWiringConfig punch = LoopbackPunch(barrier, kGuardMs);
     client_attempt = RunPunchExchange(PunchRole::kClient, client_exchange, punch, clock, nullptr);
     if (client_attempt.outcome != PunchOutcome::kPunched || client_attempt.stream == nullptr) {
       return;

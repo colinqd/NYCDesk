@@ -269,6 +269,7 @@ def run_once(
     fps: int,
     timeout_s: int,
     use_stimulus: bool,
+    plaintext: bool,
     env: dict[str, str],
 ) -> RunResult:
     host_cmd = [
@@ -282,11 +283,18 @@ def run_once(
         # 单实例守卫（NYCD-79）按实例目录加锁：不给独立的目录时，同一台机器上跑第二
         # 个宿主会被前一个的残留记录拒掉，表现为「拿不到 port=」而不是「端口被占」。
         "--instance-dir", str(workdir / "instance"),
+        # 测试台档位：bench 不得与用户正在运行的生产宿主抢全局实例锁，也不得读写生产身份。
+        # 不给 --identity-dir 时 test 档位自己用测试身份目录；这里显式给一份，连"读"都不碰。
+        "--profile", "test",
+        "--identity-dir", str(workdir / "identity"),
         "--no-static-skip",
         "--allow-unauthenticated",
     ]
     if use_stimulus:
         host_cmd += ["--stimulus-bmp", str(workdir / "page.bmp")]
+    if plaintext:
+        # 只用于"TLS 的代价"对照：本机 bench、显式开发口径，不是产品模式。
+        host_cmd += ["--insecure-plaintext"]
     host = spawn(host_cmd, workdir, env)
 
     port_match = host.wait_for(re.compile(r"^port=(\d+)"), 15.0)
@@ -294,16 +302,22 @@ def run_once(
         host.proc.kill()  # type: ignore[union-attr]
         raise RuntimeError(f"host 没打印 port=（前 20 行：{host.text().splitlines()[:20]}）")
     port = port_match.group(1)
-    pin_match = host.wait_for(re.compile(r"spki_pin=([0-9a-f]{64})"), 15.0)
-    if pin_match is None:
-        host.proc.kill()  # type: ignore[union-attr]
-        raise RuntimeError("host 没打印会话 TLS pin")
+    pin: str | None = None
+    if plaintext:
+        if host.wait_for(re.compile(r"^session_tls=off"), 15.0) is None:
+            host.proc.kill()  # type: ignore[union-attr]
+            raise RuntimeError("host 没打印 session_tls=off（--insecure-plaintext 没生效）")
+    else:
+        pin_match = host.wait_for(re.compile(r"spki_pin=([0-9a-f]{64})"), 15.0)
+        if pin_match is None:
+            host.proc.kill()  # type: ignore[union-attr]
+            raise RuntimeError("host 没打印会话 TLS pin")
+        pin = pin_match.group(1)
 
     client_cmd = [
         str(client_exe),
         "--host", "127.0.0.1",
         "--port", port,
-        "--peer-tls-pin", pin_match.group(1),
         "--viewport-source", f"{source[0]}x{source[1]}",
         "--viewport-scale", f"{scenario.scale:.3f}",
         "--viewport-repeat", str(scenario.repeat),
@@ -313,6 +327,10 @@ def run_once(
         # 每窗一行 video_frame 太吵；viewport_switch 已经给出窗口内的帧数与关键帧数。
         "--stats-interval", "0",
     ]
+    if plaintext:
+        client_cmd += ["--insecure-plaintext"]
+    else:
+        client_cmd += ["--peer-tls-pin", pin or ""]
     for rect in scenario.rects:
         client_cmd += ["--viewport-rect", f"{rect[0]},{rect[1]},{rect[2]},{rect[3]}"]
     if scenario.device_px is not None:
@@ -361,6 +379,11 @@ def main() -> int:
         "--capture",
         action="store_true",
         help="让宿主真的用 X11 抓屏（Xvfb 上需先把激励图铺满根窗口）；默认用 --stimulus-bmp",
+    )
+    parser.add_argument(
+        "--plaintext",
+        action="store_true",
+        help="对照用：会话通道明文（仅本机 bench 的开发口径，不是产品模式）",
     )
     parser.add_argument("--json-out", default="", help="把结果写成 JSON（报告用）")
     parser.add_argument("--keep", action="store_true", help="保留每轮的 host/client 原始日志")
@@ -424,6 +447,7 @@ def main() -> int:
             args.fps,
             args.timeout_s,
             not args.capture,
+            args.plaintext,
             env,
         )
         results.append(result)

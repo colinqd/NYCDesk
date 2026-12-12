@@ -8,6 +8,7 @@
 //
 // 身份用例只碰临时目录（mkdtemp），不往用户 HOME 里写任何东西。
 
+#include "forwarding_socket.hpp"
 #include "mini_test.hpp"
 
 #include <arpa/inet.h>
@@ -513,10 +514,10 @@ TEST(tls_server_sends_no_post_handshake_session_ticket) {
 // 一条"每次只肯吃 4 KB"的连接：模拟内核发送缓冲快满时的真实链路。
 // 为什么包一层而不是调小 SO_SNDBUF：上限必须**确定**，否则用例会随内核自动调优漂移，
 // 变成"这台机器上过、另一台上飘"的假绿。
-class CappedSendSocket final : public nycdesk::transport::Socket {
+class CappedSendSocket final : public nycdesk::test::ForwardingSocket {
  public:
   CappedSendSocket(std::unique_ptr<nycdesk::transport::Socket> inner, std::size_t cap)
-      : inner_(std::move(inner)), cap_(cap == 0 ? 1 : cap) {}
+      : ForwardingSocket(std::move(inner)), cap_(cap == 0 ? 1 : cap) {}
 
   Status Send(ByteSpan data) override {
     std::size_t done = 0;
@@ -540,16 +541,8 @@ class CappedSendSocket final : public nycdesk::transport::Socket {
     const std::size_t allowed = data.size < cap_ ? data.size : cap_;
     return inner_->SendSome(MakeSpan(data.data, allowed), sent);
   }
-  Status Recv(void* out, std::size_t cap, std::size_t* got) override {
-    return inner_->Recv(out, cap, got);
-  }
-  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
-    return inner_->SetTimeout(recv_ms, send_ms);
-  }
-  void Close() override { inner_->Close(); }
 
  private:
-  std::unique_ptr<nycdesk::transport::Socket> inner_;
   std::size_t cap_;
 };
 

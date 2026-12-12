@@ -68,6 +68,10 @@ struct HostOptions {
   CaptureLevel preferred{CaptureLevel::GdiDesktop};
   std::vector<CaptureLevel> ladder;
   transport::TlsServerIdentity* tls_identity{nullptr};
+  std::uint32_t tls_handshake_timeout_ms{5000};
+  // 打洞回调原样交给 RunHost：需要真 UDP 的用例（p2p_tls）在这里注入，
+  // 其余用例留空就走默认的直连腿。
+  session::HostConfig::UdpPunchSource udp_punch;
   // 非空 = 强制 SRP-6a 配对（空 require_code 不再等于"跳过认证"，见 HostConfig 的注释）。
   // 会话 pin 可选之后，它就是"另一头"：没有它，空 pin 的会话就没有任何身份判据。
   std::string require_code;
@@ -89,6 +93,8 @@ inline std::unique_ptr<RunningHost> StartHost(const HostOptions& options, std::u
   config.capture_ladder = options.ladder;
   config.print_port = false;
   config.tls_identity = options.tls_identity;
+  config.tls_handshake_timeout_ms = options.tls_handshake_timeout_ms;
+  config.udp_punch = options.udp_punch;
   config.tls_info = &host->info;
   config.stop_requested = &host->stop;
   // 夹具**必须显式表态**认证方式（2026-12-01，NYCD-82）：空 require_code 不再自动等于
