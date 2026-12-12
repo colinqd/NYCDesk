@@ -76,8 +76,19 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0
     summary_lines: list[str] = []
+    # analyze 的 `output:` 落地的是**目录**（v4 实测：results-go.sarif/ 里面才是真 SARIF），
+    # 直接把路径当文件读会 [Errno 21]，所以两种形态都接受。
+    paths: list[Path] = []
     for arg in argv:
-        doc = load(Path(arg))
+        candidate = Path(arg)
+        if candidate.is_dir():
+            paths.extend(sorted(candidate.rglob("*.sarif")))
+        else:
+            paths.append(candidate)
+    if not paths:
+        print("::notice title=CodeQL::没有找到任何 *.sarif（analyze 没产出结果或被提前掐断）")
+    for path in paths:
+        doc = load(path)
         for run in doc.get("runs", []):
             driver = run.get("tool", {}).get("driver", {})
             rules = {rule.get("id", ""): rule for rule in driver.get("rules", [])}
@@ -92,7 +103,7 @@ def main(argv: list[str]) -> int:
             )
             if counts:
                 table = ", ".join(f"{rule}={n}" for rule, n in counts.most_common())
-                print(f"::notice title=CodeQL 规则分布（{Path(arg).stem}）::{_escape_data(table)}")
+                print(f"::notice title=CodeQL 规则分布（{path.stem}）::{_escape_data(table)}")
             # 抓取诊断：数据库可能不完整时，「0 告警」不能当结论。
             notes = []
             for invocation in run.get("invocations", []):
@@ -107,7 +118,7 @@ def main(argv: list[str]) -> int:
                     f"::warning title=CodeQL 抓取诊断 {len(notes)} 条::"
                     f"数据库可能不完整，此轮「0 告警」不作数。示例：{_escape_data(sample)}"
                 )
-            summary_lines.append(f"### `{Path(arg).name}` — {files} 文件 / {len(results)} 告警")
+            summary_lines.append(f"### `{path.name}` — {files} 文件 / {len(results)} 告警")
             if counts:
                 summary_lines.append("")
                 summary_lines.append("| 规则 | 条数 | security-severity | 首处 |")
