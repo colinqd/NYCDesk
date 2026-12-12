@@ -472,10 +472,11 @@ enum class PunchStep : std::uint8_t { kNothing, kStream, kLost };
 // 现场是 `p2p_path=udp_punched` 之后同一条通道上的会话 TLS 整整 10 秒收不到一条记录，
 // 而那 10 秒里等待线程一次都没有回去看中继票与直连 —— 两条路都死，界面还在转。
 // 3 秒与打洞预算同一个量级：真能用的路径，对端的第一片在一个 RTT 内就到了。
-constexpr std::uint32_t kPunchedFirstByteMs = 3000;
+// 窗口由打洞预算推出（HostConfig::punched_first_byte_ms）：这两个预算解耦过一次，
+// 代价是慢机器上必红 —— 那条判据本来就是「对端可能还在打洞」。
 
 // 打洞腿的结论 → 一条**还没握手**的原始流（kStream 时 *stream / *facts 已填）。
-// 会话 TLS 不在这里做：见 kPunchedFirstByteMs 的理由（握手是 10 秒级的阻塞动作，
+// 会话 TLS 不在这里做：见 punched_first_byte_ms 的理由（握手是 10 秒级的阻塞动作，
 // 而这条规则的原话是"凡是可能阻塞一个预算的取流动作都不许出现在等待线程上"）。
 PunchStep TakePunchLeg(PunchLeg& punch, std::unique_ptr<Socket>* stream, LinkFacts* facts) {
   std::unique_ptr<PunchLegResult> result = punch.Take();
@@ -578,7 +579,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (punched_candidate != nullptr && SinceMs(wait_began) >= punched_deadline_ms) {
       std::printf(
           "session_link=udp_skipped reason=打洞通道 %ums 内没有收到对端任何字节（探测通、流不通）\n",
-          kPunchedFirstByteMs);
+          config.punched_first_byte_ms);
       std::fflush(stdout);
       punched_candidate.reset();
       punch.Reject();
@@ -619,7 +620,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     // 已经交出一条流：对端要是已经开口就当场握（局域网里它就在同一个 RTT 内），
     // 否则留在这里等下一拍 —— 中继票与直连在等待期间照常轮询。
     if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
-      punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
+      punched_deadline_ms = SinceMs(wait_began) + config.punched_first_byte_ms;
       if (accept_punched()) {
         return Status::Ok;
       }
@@ -663,7 +664,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       // 先成的先用 —— 这一眼让"两条腿真的在并发"成为日志里可验证的事实
       // （`session_race winner=udp punch=ok relay=granted`），而不只是一句设计说明。
       if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
-        punched_deadline_ms = SinceMs(wait_began) + kPunchedFirstByteMs;
+        punched_deadline_ms = SinceMs(wait_began) + config.punched_first_byte_ms;
         if (accept_punched()) {
           return Status::Ok;
         }
