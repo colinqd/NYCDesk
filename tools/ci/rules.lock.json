@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3b8321fe7f0e6911",
-          "value": 24279,
-          "why": "COL-264 客户端补 CSD+IDR：dup 基线随代码变更重签（input_digest 8107b12ed85c，dup 23743 / cap 24279，公式与阈值未动）"
+          "digest": "fcf15d230a8eb674",
+          "value": 24281,
+          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
         },
         "abs_headroom": {
-          "digest": "d11501b090fb2749",
-          "value": 536,
-          "why": "COL-264 客户端补 CSD+IDR：dup 基线随代码变更重签（input_digest 8107b12ed85c，dup 23743 / cap 24279，公式与阈值未动）"
+          "digest": "8def3488486c17df",
+          "value": 538,
+          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "9bfe2f7a40b3f6c3",
-          "value": "8107b12ed85c0d91e0894ec121e1b3487f981e357e13226c2dcec1f89a2145f8",
-          "why": "COL-264 客户端补 CSD+IDR：dup 基线随代码变更重签（input_digest 8107b12ed85c，dup 23743 / cap 24279，公式与阈值未动）"
+          "digest": "91e5bd7297911cc0",
+          "value": "9e8c36dac80c7aacc1652e515003edf376dc30da05e3735450f9ecb449e64b12",
+          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b6c8f6becba335d2",
-          "value": 1618580,
-          "why": "COL-264 客户端补 CSD+IDR：dup 基线随代码变更重签（input_digest 8107b12ed85c，dup 23743 / cap 24279，公式与阈值未动）"
+          "digest": "779ef481f9f8389c",
+          "value": 1618709,
+          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
