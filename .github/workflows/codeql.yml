@@ -39,7 +39,7 @@ on:
       - "docs/**"
       - "DOC/**"
   push:
-    branches: [main]
+    branches: [main, ci/col-270-alert-probe]
   schedule:
     # 每周一 03:37 UTC（北京时间 11:37）。挑这个点是因为周中有人在线，红了当天就能处理；
     # 分针用 37 是避开整点那波全局排队。
