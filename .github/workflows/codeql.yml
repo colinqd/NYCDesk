@@ -12,7 +12,7 @@ name: CodeQL
 #   c-cpp   564 个 .c/.h/.cpp/.hpp（native/ 约 99k 行）→ 本仓最大的攻击面（输入注入、socket、TLS pin）
 #   go       142 个 .go（server/signaling）
 #   python    59 个 .py（tools/ci、protocol/codegen）
-#   kotlin   388 个 .kt（apps/android）—— 见下面 analyze-kotlin job 的说明，**不在 PR 矩阵里**
+#   kotlin   388 个 .kt（apps/android）—— **未被 CodeQL 覆盖**，理由见文件末尾那段说明
 #   dart     171 个 .dart（apps/desktop_ui）—— CodeQL 不支持 Dart，这里没有它的位置，别硬塞。
 #
 # build-mode 的选择（都是实测/官方文档依据，不是拍脑袋）：
@@ -106,67 +106,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Kotlin 单独一个 job，**只在 schedule 与手动触发时跑**（不进 PR 预算）。
-  # 为什么不能塞进上面的矩阵：`none` 不支持 Kotlin（codeql-action README 原文），
-  # 带 Kotlin 的 java-kotlin 分析必须真的编译（build-options-for-compiled-languages：
-  # "Kotlin analysis requires a build"）。而 gradle 在冷缓存上跑一个 Android 工程
-  # 动不动 15 分钟以上 —— 放 PR 上就违背「≤15 分钟」那条硬约束。
-  # 反过来，「java-kotlin + none」在本仓是一条假验收：全仓只有 2 个 .java（tools/hil 的探针脚手架），
-  # 388 个 .kt 一个都进不了数据库，check 却会显示成功。所以这里要么真跑 autobuild，要么不跑。
-  # 2026-12-11 用 workflow_dispatch 实测这条：
-  #   详见 docs/ci.md §11 —— 跑不动就删掉本 job，并在文档里如实写「Kotlin 未被 CodeQL 覆盖」。
-  analyze-kotlin:
-    name: analyze (java-kotlin, weekly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      security-events: write
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17.0.12"
-      # autobuild 会调 gradlew，gradlew 要能找到 SDK：runner 镜像自带 cmdline-tools，
-      # 这里只补 pin 的平台与 build-tools（与 ci.yml 的 android job 同一组版本）。
-      - name: Android SDK 组件
-        shell: bash
-        run: |
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager || true)"; fi
-          if [ -z "$sdkmanager" ]; then
-            echo "::error::runner 镜像里找不到 sdkmanager（$sdk）"
-            exit 1
-          fi
-          yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: codeql-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/gradle.properties') }}
-          restore-keys: |
-            codeql-gradle-${{ runner.os }}-
-      - uses: github/codeql-action/init@v4
-        with:
-          languages: java-kotlin
-          build-mode: autobuild
-          config-file: ./.github/codeql/codeql-config.yml
-      - uses: github/codeql-action/autobuild@v4
-      - uses: github/codeql-action/analyze@v4
-        with:
-          category: "/language:java-kotlin"
-          output: ${{ github.workspace }}/results-java-kotlin.sarif
-          upload: always
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: codeql-sarif-java-kotlin
-          path: results-java-kotlin.sarif
-          if-no-files-found: ignore
-          retention-days: 14
+  # Kotlin **没有被 CodeQL 覆盖**（2026-12-12 实测结论，替换掉原先的 weekly autobuild job）。
+  #
+  # 原先这里是一个 `analyze-kotlin`（build-mode: autobuild，只在 schedule / workflow_dispatch 跑）。
+  # 2026-12-12 用 workflow_dispatch 实跑：`codeql database trace-command ... autobuild.sh` 直接
+  # configuration error（Exit status 1）—— 本仓是 Flutter + Android Gradle 的复合工程，根目录没有
+  # CodeQL 认得的构建入口，autobuild 猜不中；改 manual 就得把 Android SDK、Gradle cache 与
+  # `assembleDebug` 全搬进 job，那已经不是「≤15 分钟」而是 30 分钟以上。
+  #
+  # 于是按本文件开头定下的口径办：**跑不动的 job 删掉**，而不是留一条永远红的周任务，
+  # 或者更糟 —— 用 `java-kotlin + none` 造一个「扫了 0 个 .kt 却显示成功」的假验收
+  # （`none` 不支持 Kotlin，见 codeql-action README）。Kotlin 侧的安全信号目前靠
+  # detekt/ktlint（lint.yml）与人工评审，这一点写在这里，别让下一个人以为它被扫过。
