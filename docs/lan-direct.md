@@ -148,7 +148,8 @@ auth mode=srp
 - 每条会话结束打 `serve_session_end index=… status=…`；日志里 `port=` 只应在启动时出现一次，
   会话之间再出现 `port=` 说明跑的是旧宿主。
 - 被控端没有配对码时，只有显式声明「本会话不认证」才允许启动；不允许静默明文。
-- **判活不在会话循环里**（COL-242）：`--peer-silent-ms`（默认 12000）内一个字节都没收到 →
+- **判活不在会话循环里**（COL-242）：`--peer-silent-ms`（默认由心跳窗口推出：
+  `heartbeat_ms × heartbeat_miss + heartbeat_ms` = 12000ms，改心跳常量时跟着变）内一个字节都没收到 →
   宿主自己收工，日志 `session.end reason=peer_silent`，随后照常 `session.done`（界面回「在线」）。
   `--host-stall-ms`（默认 45000）内循环一拍都没推进 → 判本进程卡死，打 `session.end reason=host_stalled`
   后以退出码 **70** 退出，由壳按「配对码不变」重启。为什么要有第二条：唯一的传输层判死
@@ -193,4 +194,4 @@ auth mode=srp
 | 直连时「身份变了」 | `DirectPin` 记录与启动横幅 `spki_pin` | 被控端换了证书；没有「继续」，需要用户确认或清记录 |
 | 断开后立刻重连失败 | `session.done` / `serve_session_end` 后是否又出现 `port=` | 有第二次 `port=` 说明跑的是旧宿主（NYCD-202 之前会关监听） |
 | 界面一直写「被控制中」、重连进不来 | `session.end reason=…`、`host_stall`、进程退出码 | `peer_silent` = 对端确实没了（宿主已收工）；`host_stalled`/退出码 70 = 会话循环卡死（采集/编码），壳会重启宿主 |
-| 重连被说成「配对码无效」 | 信令服务器的 `lookup` 行与 `RATE_LIMITED`（`该配对码尝试次数过多`） | 码没改过却报无效：多半是被控端在服务器上短暂缺失（掉线/重启）后主控端连续重试撞上限流；等十几秒再试，不用改码 |
+| 重连被说成「配对码无效」 | 信令服务器的 `lookup_failed code=…` 行（`PAIR_CODE_INVALID` / `RATE_LIMITED`，带 `code_sha8` 与 `retry_after_ms`） | 码没改过却报无效：多半是被控端在服务器上短暂缺失（掉线/重启）后主控端连续重试撞上限流；等十几秒再试，不用改码。服务端此前只打成功的 `lookup`，失败一行都没有（COL-242 第三轮补上） |

@@ -21,7 +21,9 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -473,6 +475,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				PairCode: registry.PairCode(message.PairCode),
 			})
 			if regErr != nil {
+				recordRegistryFailure(logger, "register", message.PairCode, regErr)
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
@@ -508,6 +511,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				RemoteAddr: remote,
 			})
 			if regErr != nil {
+				recordRegistryFailure(logger, "lookup", message.Code, regErr)
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
@@ -680,6 +684,38 @@ func validate(conn wire.Conn, message validator, logger Logger) bool {
 		return false
 	}
 	return true
+}
+
+// recordRegistryFailure 把注册/查询失败的原因写进服务端日志（COL-242）。
+//
+// 为什么非记不可：错误码以前只回给客户端，服务端一行都不打。于是「主控端说配对码无效」
+// 永远只有客户端那一半证据——分不清是码没对上、设备刚被 sweep 掉，还是单码被限流；
+// 2026-12-10 的现场就卡在这里（`journalctl` 里没有 PAIR_CODE_INVALID/RATE_LIMITED 行，
+// 因为这一行本来就不存在）。码是凭证，只打**规范化后的前 4 字节 SHA-256**，与宿主
+// `srp_require_code … sha8=` 同一口径，两端可以直接对照。
+func recordRegistryFailure(logger Logger, op, rawCode string, err error) {
+	var registryErr *registry.Error
+	if !errors.As(err, &registryErr) {
+		logger.Printf("%s_failed err=%v", op, err)
+		return
+	}
+	retryMs := uint32(0)
+	if registryErr.RetryAfter > 0 {
+		retryMs = uint32(registryErr.RetryAfter / time.Millisecond)
+	}
+	logger.Printf("%s_failed code=%s code_sha8=%s retry_after_ms=%d", op, string(registryErr.Code),
+		codeDigest8(rawCode), retryMs)
+}
+
+// codeDigest8 是跨端对照用的短指纹：规范化后的码做 SHA-256、取前 4 字节（8 hex），
+// 与宿主 `srp_require_code … sha8=` 同源。码本身仍不进日志。
+func codeDigest8(raw string) string {
+	canonical, ok := registry.NormalizePairCode(raw)
+	if !ok {
+		return "invalid"
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:4])
 }
 
 func replyRegistryError(conn wire.Conn, err error, logger Logger) {

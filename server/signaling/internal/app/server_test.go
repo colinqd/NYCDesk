@@ -4,12 +4,15 @@ package app_test
 // 而 harness 又反过来 import app —— 只有外部测试包才不会形成 import 环。
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -348,4 +351,77 @@ func TestLookupReplyWithoutSessionPinStaysEmpty(t *testing.T) {
 	if lookup.Device.SessionPin != "" {
 		t.Fatalf("宿主未上报时 session_pin 必须为空，实际 %q", lookup.Device.SessionPin)
 	}
+}
+
+// COL-242（第三轮）：注册/查询失败必须在服务端日志里留下**错误码**。
+//
+// 现场（2026-12-10）只有客户端那一半证据：用户看到「配对码无效」，而 `journalctl` 里
+// PAIR_CODE_INVALID / RATE_LIMITED 一行都没有——不是没发生，是服务端此前根本不打。
+// 少了这两行，「码没对上」「设备刚被 sweep」「单码被限流」三种原因永远分不开。
+func TestRegistryFailuresAreLoggedWithErrorCode(t *testing.T) {
+	var logs lockedLogBuffer
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Logger = log.New(&logs, "", 0)
+		cfg.Options.MaxAttemptsPerCode = 1
+		cfg.Options.CodeLock = 10 * time.Minute
+	})
+
+	// 1) 查询一个不存在的码：第一次 PAIR_CODE_INVALID，第二次同一张码进单码锁定。
+	client := harness.Dial(t, addr)
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "ZZZZZZ"})
+	if body := harness.Decode[protocol.SignalingError](t, client.Recv()); body.Code != string(protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("第一次应为 PAIR_CODE_INVALID，实际 %q", body.Code)
+	}
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "ZZZZZZ"})
+	limited := harness.Decode[protocol.SignalingError](t, client.Recv())
+	if limited.Code != string(protocol.ErrorRateLimited) || limited.RetryAfterMs == 0 {
+		t.Fatalf("第二次应为带 retry_after 的 RATE_LIMITED，实际 %q/%d", limited.Code, limited.RetryAfterMs)
+	}
+
+	// 2) 注册撞码：第二台在线设备用同一个码必须被拒，也要留一行。
+	first := harness.RegisterRequest("dev-log-a")
+	hostA := harness.Dial(t, addr)
+	hostA.Send(protocol.MsgSignalingRegister, first)
+	harness.Decode[protocol.SignalingRegisterReply](t, hostA.Recv())
+	second := harness.RegisterRequest("dev-log-b")
+	second.PairCode = first.PairCode
+	hostB := harness.Dial(t, addr)
+	hostB.Send(protocol.MsgSignalingRegister, second)
+	if body := harness.Decode[protocol.SignalingError](t, hostB.Recv()); body.Code != string(protocol.ErrorPairCodeTaken) {
+		t.Fatalf("撞码应为 PAIR_CODE_TAKEN，实际 %q", body.Code)
+	}
+
+	got := logs.String()
+	// code_sha8 是 "ZZZZZZ" 的 SHA-256 前 4 字节（与宿主 `srp_require_code … sha8=` 同一口径）。
+	for _, want := range []string{
+		"lookup_failed code=PAIR_CODE_INVALID code_sha8=0a482c58",
+		"lookup_failed code=RATE_LIMITED code_sha8=0a482c58 retry_after_ms=",
+		"register_failed code=PAIR_CODE_TAKEN code_sha8=",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("服务端日志缺少 %q；实际日志:\n%s", want, got)
+		}
+	}
+	// 码是凭证：日志里不许出现原文。
+	if strings.Contains(got, "ZZZZZZ") {
+		t.Fatalf("配对码原文不许进日志，实际日志:\n%s", got)
+	}
+}
+
+// lockedLogBuffer 是并发安全的日志缓冲：服务端在自己的 goroutine 里写，测试在 Recv 后读。
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

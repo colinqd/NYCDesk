@@ -61,6 +61,29 @@ Socket* DialOnce(const Endpoint& endpoint, std::uint32_t timeout_ms) {
 
 }  // namespace
 
+// COL-242（第三轮）：兜底窗口必须由心跳窗口推出，不是一个与心跳无关的魔法数。
+//
+// 判据：同一组心跳常量推导出的窗口必须跟着心跳走。下面第二、三条就是坏输入对照——
+// 把实现改回写死的 12000，它们会红。
+TEST(host_peer_silent_window_follows_heartbeat) {
+  using nycdesk::session::HostConfig;
+  using nycdesk::session::PeerSilentWindowMs;
+  // 协议默认 3000ms × 3 次 + 一个心跳周期 = 12000ms（现场切网后 12 秒收敛）。
+  CHECK_EQ(PeerSilentWindowMs(3000, 3), 12000u);
+  // 心跳窗口变了，兜底窗口必须跟着变。
+  CHECK_EQ(PeerSilentWindowMs(200, 3), 800u);
+  CHECK_EQ(PeerSilentWindowMs(500, 5), 3000u);
+  // 0 次容错与传输层同一口径：按 1 次算，不是"永不超时"。
+  CHECK_EQ(PeerSilentWindowMs(1000, 0), 2000u);
+  // 默认不再单独存一个数：没设置时由 channel 心跳推出，改心跳就改窗口。
+  HostConfig config;
+  CHECK(!config.peer_silent_ms.has_value());
+  CHECK_EQ(config.PeerSilentLimit(), 12000u);
+  config.channel.heartbeat_ms = 250;
+  config.channel.heartbeat_miss = 4;
+  CHECK_EQ(config.PeerSilentLimit(), 1250u);
+}
+
 TEST(host_serve_listener_survives_between_sessions) {
   const std::uint16_t port = ReserveFreePort();
   CHECK(port != 0);
@@ -143,7 +166,8 @@ TEST(host_serve_reclaims_session_when_peer_goes_silent) {
   config.allow_unauthenticated = true;
   config.channel.heartbeat_ms = 600000;  // 传输层判死挪开：见本用例开头的说明
   config.channel.heartbeat_miss = 3;
-  config.peer_silent_ms = 400;
+  // 兜底窗口取公式的输出，不另写一个数：N = 200×4+200 = 1000ms。
+  config.peer_silent_ms = nycdesk::session::PeerSilentWindowMs(200, 4);
   config.host_stall_exit_ms = 0;         // 卡死退出由壳负责，单测里关掉
   std::atomic<bool> stop{false};
   config.stop_requested = &stop;
@@ -170,9 +194,11 @@ TEST(host_serve_reclaims_session_when_peer_goes_silent) {
     return;
   }
   // 连上之后**不读不写、也不关**：这就是半开/对端已经消失的形状。
+  // 预算 = N + 余量（2 秒）。写完这条预算再改实现：写死 12000 的看门狗在这里会红。
+  const std::uint32_t budget_ms = *config.peer_silent_ms + 2000;
   const auto began = std::chrono::steady_clock::now();
   while (!finished.load() &&
-         std::chrono::steady_clock::now() - began < std::chrono::milliseconds(5000)) {
+         std::chrono::steady_clock::now() - began < std::chrono::milliseconds(budget_ms)) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -180,7 +206,7 @@ TEST(host_serve_reclaims_session_when_peer_goes_silent) {
                               .count();
   // 先红后绿：没有宿主侧判据时这条会是 false（传输层那一侧被挪开了）。
   CHECK(finished.load());
-  CHECK(elapsed_ms < 3000);
+  CHECK(elapsed_ms < static_cast<long long>(budget_ms));
   peer->Close();
   delete peer;
   stop.store(true);
