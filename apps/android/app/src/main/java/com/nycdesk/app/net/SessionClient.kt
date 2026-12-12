@@ -4,6 +4,7 @@ import com.nycdesk.app.input.InputCoalescer
 
 import com.nycdesk.app.session.MediaLink
 import com.nycdesk.app.session.MediaSwitches
+import com.nycdesk.app.session.SessionMediaSender
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
@@ -137,7 +138,7 @@ class SessionClient(
      * 的信令入口。空 = 只拨授权里的那个地址（旧的单目标行为）。
      */
     private val relayTargets: List<RelayTargets.Candidate> = emptyList(),
-) : Closeable, MediaLink {
+) : Closeable, MediaLink, SessionMediaSender {
     private var socket: Socket? = null
 
     /**
@@ -1889,7 +1890,7 @@ class SessionClient(
      * 与麦克风开关是两个方向：这条不改变"听不听"，只改"对面房间里听不听得见"。
      * 返回 null = 已发出；否则是给用户看的原因（与 [trySendMedia] 同一条口径）。
      */
-    fun setHostAudioMuted(muted: Boolean, seq: Long): String? =
+    override fun setHostAudioMuted(muted: Boolean, seq: Long): String? =
         trySendMedia("对方外放") { sendRaw(HostAudioMsg.request(muted, seq), "host_audio") }
 
     /** `audio_stop` 的占位 id：只在"还没收到 audio_state 就点关"时用（见 [stopAudio]）。 */

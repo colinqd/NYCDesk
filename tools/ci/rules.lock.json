@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fa5903a8d23be50e",
-          "value": 24617,
-          "why": "frame_id 续号修复后按本分支代码刷新 dup 基线（digest 7741725220d8，dup 24225 / cap 24617 / headroom 392），阈值未改"
+          "digest": "4e590ed7b63a5582",
+          "value": 24650,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "abs_headroom": {
-          "digest": "6ea2fdb3399f4d2e",
-          "value": 392,
-          "why": "frame_id 续号修复后按本分支代码刷新 dup 基线（digest 7741725220d8，dup 24225 / cap 24617 / headroom 392），阈值未改"
+          "digest": "7cb676d57114874e",
+          "value": 293,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "fc7039143b5d642f",
-          "value": 24225,
-          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
+          "digest": "bcf608b32adedd20",
+          "value": 24357,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "files": {
-          "digest": "76bf061a545d6183",
-          "value": 1157,
-          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
+          "digest": "118a91dd9d8f92a0",
+          "value": 1159,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "da1de61aa24e3e68",
-          "value": "7741725220d832763ebe72a5cc5e8d9cfc59cd048d2fab66a7d966e74309567c",
-          "why": "frame_id 续号修复后按本分支代码刷新 dup 基线（digest 7741725220d8，dup 24225 / cap 24617 / headroom 392），阈值未改"
+          "digest": "79001cd09295069f",
+          "value": "5e01ea31a9d86cf33b60bdbafeab9e1d7c7aae2e32e811b31f8ba18143c8e121",
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "7441dcd81347be2c",
-          "value": 1641118,
-          "why": "frame_id 续号修复后按本分支代码刷新 dup 基线（digest 7741725220d8，dup 24225 / cap 24617 / headroom 392），阈值未改"
+          "digest": "2aadd8e97816ee50",
+          "value": 1643334,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
