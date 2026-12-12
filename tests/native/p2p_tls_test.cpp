@@ -63,8 +63,10 @@ using nycdesk::ByteSpan;
 using nycdesk::Status;
 
 constexpr const char* kCode = "16416416";
-constexpr std::uint32_t kGuardMs = 6000;
-constexpr std::uint32_t kSessionTimeoutMs = 6000;
+// CI 的 2 核 runner 上，两端进入打洞栅栏可能差好几秒；guard 只作卡死护栏，
+// 不能当成功判据（p2p_host_link 的 20000ms 就是同一个理由）。
+constexpr std::uint32_t kGuardMs = 20000;
+constexpr std::uint32_t kSessionTimeoutMs = 15000;
 
 // 把一个已打通的流原样转发，但在"写出去的第 N 个字节之后"翻一位。
 //
@@ -308,8 +310,9 @@ int main(int argc, char** argv) {
     CHECK(result.client == Status::PinMismatch);
     CHECK(result.client != Status::Timeout);
     CHECK(result.log.find("session_tls=off") == std::string::npos);
-    // 安全错误不许被重试：8s 预算里一次握手失败就应当收尾。
-    CHECK(result.elapsed_ms < kSessionTimeoutMs);
+    // 安全错误不许被重试：错 pin 应在一次打洞尝试内收尾，不能被直连/中继再洗一遍。
+    CHECK(result.log.find("p2p_path=udp_failed") == std::string::npos);
+    CHECK(result.elapsed_ms < kGuardMs + kSessionTimeoutMs);
   }
 
   // 3) 篡改：翻掉握手后半段/第一条应用记录里的一个字节，会话必须失败。
