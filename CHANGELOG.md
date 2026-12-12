@@ -5,6 +5,24 @@
 
 每次交付必须同时满足三件：`VERSION`/`versionCode` 已升、本文件有该版本的实质条目、`v<版本>` 注解 tag 已打。
 
+## [0.6.1] — 2026-12-12
+
+### 修复
+- fix(release): pubspec 与 kAppVersion 跟上 0.6.0 (16a753f)
+- fix(ci): changelog 门禁按「本版 tag 是否在检出里」分模式，cliff 版本收到一处 (f0dc4b0)
+- fix(host): viewport 改尺寸时换新编码器并拒绝异步 MFT，转储移出崩溃进程 (b888a25)
+- fix(host): 编码器重建后线上 frame_id 继续数，不许回退 (2f18f70)
+
+### 文档
+- docs(release): 0.6.0 的 CHANGELOG 段与交付要点（git-cliff 2.14.2 生成） (b18e6e8)
+- docs: 四处「当前版本」跟着 VERSION 更新到 0.6.0（docs_drift 4 → 0） (db87003)
+
+### 合并批次
+- merge(fix/host-hang-viewport-reconfig): 宿主僵死根治入 0.6.1 (0df4f81)
+
+### 其他
+- Merge remote-tracking branch 'origin/main' into fix/host-hang-viewport-reconfig (d6bab00)
+
 ## [0.6.0] — 2026-12-12
 
 ### 交付要点
