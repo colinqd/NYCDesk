@@ -133,6 +133,7 @@ private class ReceiveState(private val transport: FileTransport) {
     private var name = ""
     private var total = 0L
     private var expectedSha = ByteArray(0)
+    private var expectedResume = 0L
     private var directory: File? = null
     private var part: RandomAccessFile? = null
     private var partFile: File? = null
@@ -151,6 +152,7 @@ private class ReceiveState(private val transport: FileTransport) {
         name = offer.name
         total = offer.size.coerceAtLeast(0L)
         expectedSha = offer.sha256
+        expectedResume = offer.resumeFrom.coerceAtLeast(0L)
         this.directory = directory
         part = null
         partFile = null
@@ -219,10 +221,14 @@ private class ReceiveState(private val transport: FileTransport) {
         val target = File(dir, "$name.part")
         return try {
             val handle = RandomAccessFile(target, "rw")
-            // 续传起点只有一个来源：打开后的实际长度（与 native 同一条）。比目标还大的残留
-            // 说明同一文件变小了，整份作废从头来。
+            // 续传起点必须与**对端实际会发的起点**一致，也就是 offer 里的 resume_from
+            // （它来自我们那条 file_get 的 offset）。不一致的两种情形都整份作废从头收：
+            //   * 残留比 offer 声明的起点长/短 —— 续上去会拼出坏文件；
+            //   * 残留比目标文件还大 —— 说明同一文件变小了。
+            // 从 0 重来时只需要这一条 accept：发送端要等信用才发第一块，所以它此刻还没发过
+            // 任何字节，收到 resume_from=0 不会去"倒带"。
             var resume = handle.length()
-            if (resume > total) {
+            if (resume != expectedResume || resume > total) {
                 handle.setLength(0)
                 resume = 0L
             }

@@ -4224,7 +4224,9 @@ class MainActivity : Activity() {
             Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!controller.requestDownload(path)) {
+        // 续传起点 = 本地 .part 的长度：断掉的那次留下多少，就从多少开始，而不是重头下。
+        val name = path.substringAfterLast('/')
+        if (!controller.requestDownload(path, controller.resumeOffsetFor(name))) {
             Toast.makeText(this, "还有一份文件在传，等它结束再下载", Toast.LENGTH_SHORT).show()
         }
     }

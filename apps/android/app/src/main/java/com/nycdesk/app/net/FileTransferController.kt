@@ -159,6 +159,19 @@ class FileTransferController(
      *
      * @return false = 已有一份在传，或写队列发不出去（调用方据此提示，不假装已开始）。
      */
+    /**
+     * 这个文件名已有多少字节可以续（没有就 0）。
+     *
+     * 为什么要经过控制器问：`.part` 落在哪个目录只有它知道（`downloads`），而界面拿到的
+     * 只是一个名字。file_get 的 offset 必须等于这个值 —— 对端按它发第一个块，我们按它
+     * 开文件，两边差一个字节就是"块偏移不连续"。
+     */
+    fun resumeOffsetFor(name: String): Long {
+        val dir = downloads ?: return 0L
+        val part = File(dir, "$name.part")
+        return if (part.isFile) part.length() else 0L
+    }
+
     fun requestDownload(path: String, offset: Long = 0L): Boolean {
         synchronized(lock) {
             if (receiver.active || sender.active) return false

@@ -36,14 +36,19 @@ class FileReceiverTest {
 
     private fun shaOf(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    private fun offer(name: String, bytes: ByteArray, id: String = "t-1"): FileInbound.Offer =
+    private fun offer(
+        name: String,
+        bytes: ByteArray,
+        id: String = "t-1",
+        resumeFrom: Long = 0,
+    ): FileInbound.Offer =
         FileInbound.Offer(
             transferId = id,
             direction = FileMsg.DIRECTION_HOST_TO_CLIENT,
             name = name,
             size = bytes.size.toLong(),
             sha256 = shaOf(bytes),
-            resumeFrom = 0,
+            resumeFrom = resumeFrom,
         )
 
     private fun chunk(bytes: ByteArray, offset: Int, length: Int = bytes.size - offset): FileInbound.Chunk {
@@ -119,13 +124,38 @@ class FileReceiverTest {
         val bytes = "0123456789".toByteArray()
         root.mkdirs()
         File(root, "resume.bin.part").writeBytes(bytes.copyOfRange(0, 4))
-        assertTrue(receiver.begin(offer("resume.bin", bytes), root))
+        // offer.resume_from = 4：这就是我们那条 file_get 的 offset，对端会从第 5 个字节开始发。
+        assertTrue(receiver.begin(offer("resume.bin", bytes, resumeFrom = 4), root))
         receiver.pump()
         val accept = acceptOf(transport.control.single())
         assertEquals(4L, accept.long("resume_from"))
         receiver.onChunk(chunk(bytes, 4))
         assertTrue(receiver.pump().progressed)
         receiver.onDone(done(bytes))
+        val result = receiver.pump().result
+        assertNotNull(result)
+        assertTrue(result!!.ok)
+        assertEquals("0123456789", File(result.path).readText())
+    }
+
+    @Test
+    fun `残留 part 与这次请求的起点不一致——整份作废从头收，不拼出坏文件`() {
+        // 真机上撞得到的场景：上次下载到 4 字节就断了，这次界面按"从头下"发 offset=0。
+        // 如果接收端仍按自己的 .part 长度续，对端从 0 发的第一块就对不上（"块偏移不连续"），
+        // 用户看到的是"下载失败"而没有一次成功的重试。
+        val transport = TestFileTransport()
+        val receiver = FileReceiver(transport)
+        val bytes = "0123456789".toByteArray()
+        root.mkdirs()
+        File(root, "stale.bin.part").writeBytes("XXXX".toByteArray())
+        assertTrue(receiver.begin(offer("stale.bin", bytes, id = "t-2", resumeFrom = 0), root))
+        assertTrue(receiver.pump().progressed)
+        assertEquals(0L, acceptOf(transport.control.single()).long("resume_from"))
+        receiver.onChunk(
+            FileInbound.Chunk("t-2", 0, bytes, Crc32c.of(bytes).toLong() and 0xFFFFFFFFL),
+        )
+        assertTrue(receiver.pump().progressed)
+        receiver.onDone(FileInbound.Done("t-2", bytes.size.toLong(), shaOf(bytes), true))
         val result = receiver.pump().result
         assertNotNull(result)
         assertTrue(result!!.ok)

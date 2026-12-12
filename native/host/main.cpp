@@ -1090,8 +1090,7 @@ int RunMain(int argc, char** argv) {
     config.file_browse_root = nycdesk::platform::DefaultHomeDirectory();
     if (config.file_browse_root.empty()) {
       std::fprintf(stderr,
-                   "host: 拿不到用户主目录，远端浏览将一律拒绝（用 --browse-root 指定）
-");
+                   "host: 拿不到用户主目录，远端浏览将一律拒绝（用 --browse-root 指定）\n");
     }
   }
   if (config.allow_file_transfer && config.file_recv_dir.empty()) {
