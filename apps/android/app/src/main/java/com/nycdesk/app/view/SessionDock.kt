@@ -48,6 +48,14 @@ object SessionDock {
      * 7 枚 × 48dp = 336dp，加两侧 8dp 边距正好 352dp ≤ 360dp；再往上加就必须先把
      * 每枚压到 48dp 以下（触摸下限），或者改成两行。
      */
+    /**
+     * 底栏槽位上限。
+     *
+     * 360dp 竖屏下每枚 ≥48dp，7 枚已经是能放下的极限。2026-12-12 起实际只放 4 枚
+     * （键盘 / 鼠标 / 解锁 / 更多）：摄像头、声音、文件三条通道搬到了会话控制页。
+     * 上限**不跟着降**——它是「放得下」的天花板，不是当前布局的快照；降成 4 就等于
+     * 以后想加第五枚时这条约束再也报不出来。
+     */
     const val SLOT_MAX = 7
 
     // ---------------- 分组名（抽屉里的分组标题，也是归类的口径） ----------------
@@ -130,22 +138,8 @@ object SessionDock {
             Icon.KEYBOARD, GROUP_INPUT,
         ),
         Slot(
-            FILE, "文件", "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）",
-            Icon.FILE, GROUP_TRANSFER,
-        ),
-        Slot(
             MOUSE, "鼠标", "鼠标面板：左 / 中 / 右键锁存与滚轮（按住左键才能拖窗口、拖选）",
             Icon.MOUSE, GROUP_INPUT,
-        ),
-        Slot(
-            AUDIO, audioLabel,
-            "声音开关：$audioLabel —— 把被控端的麦克风接到这台手机上（点一次开，再点一次关）",
-            Icon.AUDIO, GROUP_INPUT,
-        ),
-        Slot(
-            CAMERA, cameraLabel,
-            "摄像头开关：$cameraLabel —— 打开被控端的摄像头（点一次开，再点一次关）",
-            Icon.CAMERA, GROUP_VIEW,
         ),
         Slot(
             UNLOCK, unlockLabel,
@@ -201,7 +195,7 @@ object SessionDock {
     }
 
     /** 必须一级可见的入口：点一次就到位，任何一层抽屉里出现它们都算错。 */
-    val LEVEL_ONE: List<String> = listOf(KEYBOARD, FILE)
+    val LEVEL_ONE: List<String> = listOf(KEYBOARD)
 }
 
 /** 矩形（px，左上原点）。几何判据全用它算，不靠肉眼。 */

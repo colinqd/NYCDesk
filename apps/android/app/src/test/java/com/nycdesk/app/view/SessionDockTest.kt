@@ -18,6 +18,10 @@ import org.junit.Test
  *      「拖动不改归类」：槽位表与拖动状态无关；
  *   2. 「详情」不再占底栏，改成「远程解锁」占它那一格，「详情」进「更多」抽屉；
  *   3. 整体缩小一档之后塞进「声音」「摄像头」两枚开关，槽位仍然是 7 枚（360dp 下每枚 ≥48dp）。
+ *
+ * 2026-12-12（COL-279，用户原话「远控画面工具条中的摄像头、文件传输、声音按钮和功能可以清除」）：
+ * 这三条通道已经住在「会话控制页」（连上之后的落地页）上，画面层底栏再放一份就是两处入口、
+ * 两套状态。底栏因此回到 4 枚：键盘 / 鼠标 / 解锁 / 更多。
  */
 class SessionDockTest {
 
@@ -28,21 +32,18 @@ class SessionDockTest {
     ) = SessionDock.slots(unlock, camera, audio)
 
     @Test
-    fun `槽位不超过 7 个且顺序固定`() {
+    fun `槽位放得下且顺序固定`() {
         val list = slots()
-        assertEquals(
-            "槽位数变了就必须先问 360dp 竖屏放不放得下（每枚 48dp 是下限）",
-            SessionDock.SLOT_MAX,
-            list.size,
+        assertTrue(
+            "槽位数超过上限就放不下 360dp 竖屏（每枚 48dp 是下限）",
+            list.size <= SessionDock.SLOT_MAX,
         )
+        assertEquals("当前布局是 4 枚：键盘 / 鼠标 / 解锁 / 更多", 4, list.size)
         assertEquals(
             "槽位顺序就是用户的位置记忆，不许随状态跳：" + list.map { it.id },
             listOf(
                 SessionDock.KEYBOARD,
-                SessionDock.FILE,
                 SessionDock.MOUSE,
-                SessionDock.AUDIO,
-                SessionDock.CAMERA,
                 SessionDock.UNLOCK,
                 SessionDock.MORE,
             ),
@@ -69,13 +70,15 @@ class SessionDockTest {
     }
 
     @Test
-    fun `摄像头与声音都是一级开关，且不替换任何原有槽位`() {
+    fun `摄像头、声音、文件不再占底栏——它们在会话控制页上`() {
         val ids = slots().map { it.id }
-        assertTrue("摄像头开关必须在一级（底栏）上", ids.contains(SessionDock.CAMERA))
-        assertTrue("声音开关必须在一级（底栏）上", ids.contains(SessionDock.AUDIO))
-        // 键盘/文件/鼠标/更多一个都不许被新按钮挤掉：它们都是用户每天要点的东西。
-        for (id in listOf(SessionDock.KEYBOARD, SessionDock.FILE, SessionDock.MOUSE, SessionDock.MORE)) {
-            assertTrue("$id 被新按钮挤掉了", ids.contains(id))
+        // 用户 2026-12-12：这三条通道已经有专门的落地页，画面层再放一遍就是两处入口、两套状态。
+        for (id in listOf(SessionDock.CAMERA, SessionDock.AUDIO, SessionDock.FILE)) {
+            assertFalse("$id 不该再出现在画面层底栏（控制页已有同一通道）", ids.contains(id))
+        }
+        // 剩下四枚一个都不许再被动。
+        for (id in listOf(SessionDock.KEYBOARD, SessionDock.MOUSE, SessionDock.UNLOCK, SessionDock.MORE)) {
+            assertTrue("$id 被挤掉了", ids.contains(id))
         }
     }
 
@@ -86,7 +89,6 @@ class SessionDockTest {
             assertTrue("$id 必须在一级（底栏槽位）里", ids.contains(id))
         }
         assertTrue(SessionDock.LEVEL_ONE.contains(SessionDock.KEYBOARD))
-        assertTrue(SessionDock.LEVEL_ONE.contains(SessionDock.FILE))
         // 一级入口不许同时出现在抽屉里（否则「一级」这个说法就没有意义了）。
         val rows = SessionDock.rows().map { it.id }
         for (id in SessionDock.LEVEL_ONE) {
@@ -95,15 +97,10 @@ class SessionDockTest {
     }
 
     @Test
-    fun `三个开关的状态小字要跟着状态走，而且不互相冒充`() {
-        val on = slots(unlock = "解锁·停", camera = "相机 12/s", audio = "声音 已开")
+    fun `解锁的状态小字要跟着状态走，并同时进读屏描述`() {
+        val on = slots(unlock = "解锁·停")
         assertEquals("解锁·停", on.single { it.id == SessionDock.UNLOCK }.label)
-        assertEquals("相机 12/s", on.single { it.id == SessionDock.CAMERA }.label)
-        assertEquals("声音 已开", on.single { it.id == SessionDock.AUDIO }.label)
-        // 状态小字要同时进描述：读屏用户拿到的必须是同一句话。
         assertTrue(on.single { it.id == SessionDock.UNLOCK }.description.contains("解锁·停"))
-        assertTrue(on.single { it.id == SessionDock.CAMERA }.description.contains("相机 12/s"))
-        assertTrue(on.single { it.id == SessionDock.AUDIO }.description.contains("声音 已开"))
     }
 
     @Test
@@ -173,12 +170,11 @@ class SessionDockTest {
     }
 
     @Test
-    fun `装不下的时候判据会红——它不是永远为真`() {
-        // 反向证据：7 枚超过 6，所以「≤ 6」这条旧上限必须当场变红。
-        // 也就是说「≤ SLOT_MAX」不是在数一个常量，而是在数真的槽位表。
-        assertFalse(
-            "七个槽位确实超过 6：这证明比较的两边都是真实数据",
-            slots().size <= 6,
+    fun `上限不是当前布局的快照`() {
+        // 反向证据：上限必须比现在的布局**宽**，否则「放得下」这条判据以后再也不会红。
+        assertTrue(
+            "SLOT_MAX 必须给未来留位（当前 4 枚，上限 ${SessionDock.SLOT_MAX}）",
+            SessionDock.SLOT_MAX > slots().size,
         )
         assertTrue(slots().size > SessionDock.LEVEL_ONE.size)
     }

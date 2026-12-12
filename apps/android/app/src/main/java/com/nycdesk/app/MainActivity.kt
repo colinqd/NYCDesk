@@ -3047,8 +3047,6 @@ class MainActivity : Activity() {
      */
     private fun onDockSlotTapped(id: String) {
         when (id) {
-            SessionDock.AUDIO -> onAudioToggled()
-            SessionDock.CAMERA -> onCameraToggled()
             SessionDock.UNLOCK -> onUnlockSlotTapped()
             else -> applyOverlay(overlay.tap(id), "dock_" + id)
         }
@@ -3074,14 +3072,6 @@ class MainActivity : Activity() {
     private fun applyMediaUi() {
         val camera = mediaSwitches.camera
         val audio = mediaSwitches.audio
-        dockSlotLabels[SessionDock.CAMERA]?.text = camera.label()
-        dockSlots[SessionDock.CAMERA]?.contentDescription =
-            "摄像头开关：" + camera.label() + " —— " + camera.hint()
-        setSlotActive(SessionDock.CAMERA, camera.isOn)
-        dockSlotLabels[SessionDock.AUDIO]?.text = audio.label()
-        dockSlots[SessionDock.AUDIO]?.contentDescription =
-            "声音开关：" + audio.label() + " —— " + audio.hint()
-        setSlotActive(SessionDock.AUDIO, audio.isOn)
         applyCameraPanel()
         // 控制页的「声音 / 摄像头」与底栏是同一份状态（都读 [mediaSwitches]）：一处变，
         // 另一处必须在同一拍变，否则两个页面会各说各话。
