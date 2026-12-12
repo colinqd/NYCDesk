@@ -738,6 +738,9 @@ TEST(viewport_clear_budget_report_to_full_frame) {
 
 
 // ---------------------------------------------------------------------------
+// 存活上限（毫秒）：只用来抓"重建之后再也不出帧"，不是产品预算。
+constexpr std::uint64_t kRebuildLivenessMs = 1000;
+
 // 宿主僵死（2026-12-12）：改分辨率必须**新建**编码器，不许拿活动编码器 Configure
 // ---------------------------------------------------------------------------
 // 现场：viewport 1920x1080 → 1216x684 之后宿主不再推进，pid 10208 的崩溃处理器留下
@@ -746,9 +749,10 @@ TEST(viewport_clear_budget_report_to_full_frame) {
 // 已出过帧的编码器不换媒体类型。假编码器按这条契约在"活动实例被 Configure 改尺寸"时
 // 拒绝并自毁，于是修前的行为是**再也没有新几何帧**（下面第一条断言直接红）。
 //
-// 预算 1000ms：比 viewport_clear_budget 的 300ms 宽，因为这里要允许一次真正的编码器
-// 新建；它钉的是"会推进"，不是"重建有多快"。
-TEST(viewport_resize_rebuilds_encoder_within_budget) {
+// 判据是"会推进"，不是"重建有多快"：这里是**存活上限** kRebuildLivenessMs，不是产品
+// 的 300ms 首帧预算（那个由 tools/hil/viewport_switch_bench.py 的 LATENCY_BUDGET_MS 量）。
+// 用例名因此不承诺 "within_budget" —— 名字说预算、断言却宽 3 倍，会让人以为 300ms 有人守着。
+TEST(viewport_resize_rebuilds_encoder_and_frame_lands) {
   // 要验线上序号就必须真的出包：kNone 模式下 TakePacket 恒 NotFound，一条 keyframe_idr 都
   // 不会有，序号断言会被"什么都没发生"满足（本仓库记过这个反面教材）。
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
@@ -789,11 +793,11 @@ TEST(viewport_resize_rebuilds_encoder_within_budget) {
   // 红点：修前这里 landed_us 恒为 0（活动编码器被 Configure 拒绝后不再出帧）。
   CHECK(landed_us != 0);
   const std::uint64_t elapsed_ms = landed_us >= sent_us ? (landed_us - sent_us) / 1000ull : 0;
-  if (elapsed_ms > 1000ull) {
+  if (elapsed_ms > kRebuildLivenessMs) {
     std::fprintf(stderr, "resize 到新几何帧用了 %llu ms（预算 1000）\n",
                  static_cast<unsigned long long>(elapsed_ms));
   }
-  CHECK(elapsed_ms <= 1000ull);
+  CHECK(elapsed_ms <= kRebuildLivenessMs);
   const nycdesk::test::EncoderLifecycle life = nycdesk::test::ReadEncoderLifecycle();
   CHECK_EQ(static_cast<int>(life.live_reconfigures), 0);  // 没人拿活动编码器改媒体类型
   CHECK(life.creates >= 1);                               // 确实新建了一颗（修前是 0）

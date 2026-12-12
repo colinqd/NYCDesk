@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4e590ed7b63a5582",
-          "value": 24650,
-          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
+          "digest": "3692c5ea250e6b0e",
+          "value": 24658,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "abs_headroom": {
-          "digest": "7cb676d57114874e",
-          "value": 293,
-          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
+          "digest": "c3ea99f86b2f8a74",
+          "value": 301,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "files": {
-          "digest": "118a91dd9d8f92a0",
-          "value": 1159,
-          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
+          "digest": "77523aa0395b6ee0",
+          "value": 1160,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "79001cd09295069f",
-          "value": "5e01ea31a9d86cf33b60bdbafeab9e1d7c7aae2e32e811b31f8ba18143c8e121",
-          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
+          "digest": "e599ddf56f20fc6b",
+          "value": "214c78d3f743ccedfab9d7b4979c9f74fbd10ede1fcf814f918c15b56bfda967",
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2aadd8e97816ee50",
-          "value": 1643334,
-          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
+          "digest": "b9f361b406f9b06b",
+          "value": 1643866,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
