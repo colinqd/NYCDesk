@@ -63,7 +63,7 @@
     <ID>EmptyFunctionBlock:MainActivity.kt$MainActivity.&lt;no name provided&gt;${}</ID>
     <ID>ImplicitDefaultLocale:MainActivity.kt$MainActivity$String.format("%.1f", stats.peakDbfs)</ID>
     <ID>LargeClass:MainActivity.kt$MainActivity : Activity</ID>
-    <ID>LargeClass:SessionClient.kt$SessionClient : CloseableMediaLink</ID>
+    <ID>LargeClass:SessionClient.kt$SessionClient : CloseableMediaLinkSessionMediaSender</ID>
     <ID>LargeClass:TouchGestureTrackerTest.kt$TouchGestureTrackerTest</ID>
     <ID>LongMethod:AudioPlayer.kt$AudioPlayer$private fun runLoop(asc: ByteArray, sampleRate: Int, channels: Int)</ID>
     <ID>LongMethod:DebugGestureProbe.kt$DebugGestureProbe.&lt;no name provided&gt;$override fun onReceive(context: Context, intent: Intent)</ID>
@@ -240,7 +240,7 @@
     <ID>TooManyFunctions:ServerRuntime.kt$ServerRuntime</ID>
     <ID>TooManyFunctions:ServerService.kt$ServerService : Service</ID>
     <ID>TooManyFunctions:SessionChannel.kt$SessionChannel</ID>
-    <ID>TooManyFunctions:SessionClient.kt$SessionClient : CloseableMediaLink</ID>
+    <ID>TooManyFunctions:SessionClient.kt$SessionClient : CloseableMediaLinkSessionMediaSender</ID>
     <ID>TooManyFunctions:SignalingClient.kt$SignalingClient : Closeable</ID>
     <ID>TooManyFunctions:Srp6a.kt$Srp6a</ID>
     <ID>TooManyFunctions:TlsPin.kt$TlsPin</ID>
