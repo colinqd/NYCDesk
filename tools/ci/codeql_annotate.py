@@ -18,8 +18,12 @@ Actions: Read + Checks: Read；job 日志要 admin。**但 check-run 注解在�
   ③ `抓取诊断`：抓取阶段有 error/warning 时说明数据库可能不完整，此时「0 告警」不作数。
   ④ 明细：`file:line` 注解；全量进 job summary（注解有 10 条/step 的上限）。
 
-`analyze` 的 `output:` 落地的是**目录**（`results-go.sarif/` 里面才是真 SARIF），按文件读会
-`[Errno 21] Is a directory` —— 这里两种形态都接受，下一个人不必再踩。
+两个实测形态（都在这份脚本里被照顾到，别再各踩一遍）：
+  * `analyze` 的 `output:` 落地的是**目录**（`results-go.sarif/` 里面才是真 SARIF），按文件读会
+    `[Errno 21] Is a directory` —— 这里两种形态都接受。
+  * 本仓的 SARIF 把规则放在 `tool.extensions[].rules`（按查询包分组），`tool.driver.rules` 是空的；
+    只读 driver 会丢掉全部 severity 元数据。分诊因此三级回退：
+    `security-severity` → `problem.severity` → 结果自带的 `level`。
 
 用法：
     python tools/ci/codeql_annotate.py results-go.sarif
@@ -35,6 +39,9 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+
+LF = chr(10)
+CR = chr(13)
 
 # GitHub 每个 step 的注解上限是 10 条，留足余量给扫描面/规则分布/抓取诊断三类。
 MAX_DETAIL = 6
@@ -53,7 +60,7 @@ def _configure_utf8() -> None:
 
 def _escape_data(text: str) -> str:
     """注解正文的转义：% 与换行会把工作流命令解析搞坏。"""
-    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace("%", "%25").replace(CR, "%0D").replace(LF, "%0A")
 
 
 def _escape_prop(text: str) -> str:
@@ -66,8 +73,8 @@ def _rule_severity(rule: dict | None, result_level: str = "") -> tuple[float, st
 
     三级回退，顺序不能反：规则的 `security-severity` → 规则的 `problem.severity`
     → **结果自带的 `level`**。最后一级不是装饰：2026-12-12 实测本仓的 CodeQL SARIF 里
-    `tool.driver.rules` 是**空的**，只有 `results[].level` 有值 —— 不看它就等于把每一条都
-    分进「低」，注解会整齐地骗人（`go/zipslip` 也会显示成低）。
+    `tool.driver.rules` 是空的，severity 只在 extensions 或 results 里 —— 少一级就会把每一条都
+    分进「低」，注解整齐地骗人（`go/zipslip` 也会显示成低）。
     """
     props = (rule or {}).get("properties") or {}
     try:
@@ -110,6 +117,16 @@ def _load(path: Path) -> dict:
         return {"__broken__": f"{path.name}: {exc}"}
 
 
+def _first_location(results: list[dict], rule_id: str) -> tuple[str, int]:
+    for res in results:
+        if res.get("ruleId") != rule_id:
+            continue
+        phys = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
+        uri = (phys.get("artifactLocation") or {}).get("uri", "")
+        return uri, int(phys.get("region", {}).get("startLine") or 0)
+    return "", 0
+
+
 def render(args: list[str]) -> tuple[list[str], list[str]]:
     """返回 (workflow 命令行, job summary 行)。纯函数，--selftest 直接断言它。"""
     lines: list[str] = []
@@ -126,14 +143,19 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             lines.append(f"::warning title=CodeQL::SARIF 读不了：{_escape_data(doc['__broken__'])}")
             continue
         for run in doc.get("runs", []):
-            driver = run.get("tool", {}).get("driver", {})
+            tool = run.get("tool", {})
+            driver = tool.get("driver", {})
+            # 规则可能在 driver 里，也可能按查询包分组在 extensions 里 —— 两处都要收。
             rules = {rule.get("id", ""): rule for rule in driver.get("rules", [])}
+            for extension in tool.get("extensions", []):
+                for rule in extension.get("rules", []):
+                    rules.setdefault(rule.get("id", ""), rule)
             results = run.get("results", [])
             counts = Counter(res.get("ruleId", "?") for res in results)
             levels = {res.get("ruleId", "?"): res.get("level", "") for res in reversed(results)}
             files = len(run.get("artifacts", []))
             buckets = Counter(_rule_severity(rules.get(rid), levels.get(rid, ""))[1] for rid in counts)
-            # ① 扫描面：0 告警必须和「0 代码被扫」区分开，否则就是一句不可核的绿。
+            # ① 扫描面：0 告警必须能和「0 代码被扫」区分开，否则就是一句不可核的绿。
             lines.append(
                 f"::notice title=CodeQL 扫描面（{_escape_prop(driver.get('name') or 'CodeQL')}）::"
                 f"分析了 {files} 个文件，{len(results)} 条告警，命中 {len(counts)} 条规则"
@@ -166,24 +188,15 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             if counts:
                 summary += ["", "| 规则 | 条数 | 分诊 | 首处 |", "|---|---|---|---|"]
                 for rid, n in counts.most_common():
-                    first = ""
-                    for res in results:
-                        if res.get("ruleId") != rid:
-                            continue
-                        phys = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
-                        uri = (phys.get("artifactLocation") or {}).get("uri", "")
-                        first = f"{uri}:{phys.get('region', {}).get('startLine', '')}"
-                        break
+                    uri, line = _first_location(results, rid)
                     bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))[1]
-                    summary.append(f"| `{rid}` | {n} | {bucket} | `{first}` |")
+                    summary.append(f"| `{rid}` | {n} | {bucket} | `{uri}:{line}` |")
                 summary.append("")
             for res in results[:MAX_DETAIL]:
                 rid = res.get("ruleId", "?")
                 score, bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))
                 level = "error" if bucket == "高" else "warning"
-                phys = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
-                uri = (phys.get("artifactLocation") or {}).get("uri", "")
-                line = phys.get("region", {}).get("startLine", 1)
+                uri, line = _first_location([res], rid)
                 message = (res.get("message") or {}).get("text", "")
                 title = f"{rid} [{bucket}]" + (f" sev={score:g}" if score else "")
                 lines.append(
@@ -200,75 +213,39 @@ def main(argv: list[str]) -> int:
     if argv[0] == "--selftest":
         return _selftest()
     lines, summary = render(argv)
-    print("\n".join(lines))
+    print(LF.join(lines))
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary and summary:
         with Path(step_summary).open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(summary) + "\n")
+            handle.write(LF.join(summary) + LF)
     return 0
 
 
 def _selftest() -> int:
-    """坏输入必须能变红：每条断言都对应一个会让它失败的输入。"""
+    """坏输入必须能变红：每条断言都对应一个会让它失败的输入。
+
+    负对照跑过：把 `_rule_severity` 的 level 回退或 extensions 读取拆掉，对应断言立刻 FAIL。
+    """
     cases: list[tuple[str, bool, str]] = []
 
     def check(name: str, ok: bool, detail: str) -> None:
         cases.append((name, ok, detail))
 
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        sarif = {
+    def result(rule_id: str, level: str, uri: str, line: int, text: str) -> dict:
+        return {
+            "ruleId": rule_id,
+            "level": level,
+            "message": {"text": text},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}}],
+        }
+
+    def sarif(rules: list[dict], extensions: list[dict], results: list[dict], files: int) -> dict:
+        return {
             "runs": [
                 {
-                    "tool": {
-                        "driver": {
-                            "name": "CodeQL",
-                            "rules": [
-                                {"id": "cpp/command-line-injection", "properties": {"security-severity": "9.8"}},
-                                {"id": "go/allocation-size-overflow", "properties": {"security-severity": "5.0"}},
-                                {"id": "py/insecure-temporary-file", "properties": {"problem.severity": "warning"}},
-                            ],
-                        }
-                    },
-                    "artifacts": [{"location": {"uri": "native/a.cpp"}}, {"location": {"uri": "b.go"}}],
-                    "results": [
-                        {
-                            "ruleId": "cpp/command-line-injection",
-                            "level": "error",
-                            "message": {"text": "100%\nuser data"},
-                            "locations": [
-                                {"physicalLocation": {"artifactLocation": {"uri": "native/a.cpp"},
-                                                       "region": {"startLine": 7}}}
-                            ],
-                        },
-                        {
-                            "ruleId": "go/allocation-size-overflow",
-                            "level": "warning",
-                            "message": {"text": "可能溢出"},
-                            "locations": [
-                                {"physicalLocation": {"artifactLocation": {"uri": "b.go"},
-                                                       "region": {"startLine": 9}}}
-                            ],
-                        },
-                        {
-                            "ruleId": "cpp/no-metadata-error",
-                            "level": "error",
-                            "message": {"text": "规则表里没有它，只有 level"},
-                            "locations": [
-                                {"physicalLocation": {"artifactLocation": {"uri": "c.cc"},
-                                                       "region": {"startLine": 5}}}
-                            ],
-                        },
-                        {
-                            "ruleId": "py/insecure-temporary-file",
-                            "level": "warning",
-                            "message": {"text": "临时文件"},
-                            "locations": [
-                                {"physicalLocation": {"artifactLocation": {"uri": "t.py"},
-                                                       "region": {"startLine": 3}}}
-                            ],
-                        },
-                    ],
+                    "tool": {"driver": {"name": "CodeQL", "rules": rules}, "extensions": extensions},
+                    "artifacts": [{"location": {"uri": f"f{i}.cpp"}} for i in range(files)],
+                    "results": results,
                     "invocations": [
                         {"toolExecutionNotifications": [
                             {"level": "error", "message": {"text": "Extraction failed with error package net"}},
@@ -278,37 +255,56 @@ def _selftest() -> int:
                 }
             ]
         }
-        (root / "one.sarif").write_text(json.dumps(sarif, ensure_ascii=False), encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        extension_rules = [
+            {"id": "cpp/command-line-injection", "properties": {"security-severity": "9.8"}},
+            {"id": "go/allocation-size-overflow", "properties": {"security-severity": "5.0"}},
+            {"id": "py/insecure-temporary-file", "properties": {"problem.severity": "warning"}},
+        ]
+        results = [
+            result("cpp/command-line-injection", "error", "native/a.cpp", 7, "100%" + LF + "user data"),
+            result("go/allocation-size-overflow", "warning", "b.go", 9, "可能溢出"),
+            result("py/insecure-temporary-file", "warning", "t.py", 3, "临时文件"),
+            result("cpp/no-metadata-error", "error", "c.cc", 5, "规则表里没有它，只有 level"),
+        ]
+        # 规则全在 extensions 里（本仓实测就是这个形态：driver.rules 为空）。
+        (root / "one.sarif").write_text(
+            json.dumps(sarif([], [{"name": "codeql/security-extended", "rules": extension_rules}], results, 2)),
+            encoding="utf-8",
+        )
         (root / "dir").mkdir()
-        (root / "dir" / "two.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+        (root / "dir" / "two.sarif").write_text(json.dumps(sarif(extension_rules, [], results, 2)), encoding="utf-8")
         (root / "broken.sarif").write_text("{ not json", encoding="utf-8")
-        text = "\n".join(render([str(root / "one.sarif")])[0])
+        (root / "empty.sarif").write_text(json.dumps(sarif([], [], [], 0)), encoding="utf-8")
+
+        text = LF.join(render([str(root / "one.sarif")])[0])
         check("转义 %", "%25" in text, "百分号必须转义，否则工作流命令被截断")
-        newline = chr(10)
-        check("转义换行", "100%25%0Auser data" in text and ("100%" + newline + "user data") not in text,
+        check("转义换行", "100%25%0Auser data" in text and ("100%" + LF + "user data") not in text,
               "多行正文必须压成一行，否则一条注解会被截成多条命令")
         check("档位 高", "[高] sev=9.8" in text, "9.8 必须落在高")
         check("档位 中", "[中] sev=5" in text, "5.0 必须落在中")
-        check("档位 fallback", "[中]" in text and "py/insecure-temporary-file" in text,
+        check("extensions 里的规则", "cpp/command-line-injection [高]" in text,
+              "规则放在 tool.extensions 时也必须读得到（本仓 SARIF 就是这个形态）")
+        check("档位 fallback", "py/insecure-temporary-file [中]" in text,
               "无 security-severity 时必须退到 problem.severity")
-        # 2026-12-12 实测：本仓的 SARIF 里 tool.driver.rules 是空的，只有 results[].level 有值。
-        # 不测这条回退，注解就会整齐地把每条都分进「低」——整齐的假话比没有注解更糟。
         check("level 回退 高", "cpp/no-metadata-error [高]" in text,
-              "规则没有 metadata 时必须退到 result.level=error")
-        check("扫描面", "分析了 2 个文件" in text, "扫描面必须报文件数，否则 0 告警不可核")
-        check("抓取诊断", "抓取诊断 1 条" in text, "error 级诊断必须报；note 级不该计数")
+              "规则完全没有 metadata 时必须退到 result.level=error")
+        check("扫描面", "分析了 2 个文件，4 条告警" in text, "扫描面必须报文件数，否则 0 告警不可核")
+        check("抓取诊断", "抓取诊断 1 条" in text, "error 级诊断必须报")
         check("note 不计", "噪声" not in text, "note 级诊断不应出现在注解里")
-        dir_text = "\n".join(render([str(root / "dir")])[0])
+        dir_text = LF.join(render([str(root / "dir")])[0])
         check("目录形态", "分析了 2 个文件" in dir_text, "analyze 的 output 是目录，必须能展开")
-        broken = render([str(root / "broken.sarif")])
-        check("坏 SARIF 不崩", any("SARIF 读不了" in item for item in broken[0]), "坏 JSON 只报警不抛")
-        missing = render([str(root / "nope.sarif")])[0]
-        check("缺文件不崩", any("没有 SARIF" in item for item in missing), "缺文件只报 notice")
-        empty_doc = {"runs": [{"tool": {"driver": {"rules": []}}, "artifacts": [], "results": []}]}
-        (root / "empty.sarif").write_text(json.dumps(empty_doc), encoding="utf-8")
-        empty_text = "\n".join(render([str(root / "empty.sarif")])[0])
-        check("0 告警与 0 扫描可区分", "分析了 0 个文件，0 条告警" in empty_text,
-              "空库必须同时报出文件数为 0")
+        check("坏 SARIF 不崩", any("SARIF 读不了" in item for item in render([str(root / "broken.sarif")])[0]),
+              "坏 JSON 只报警不抛")
+        check("缺文件不崩", any("没有 SARIF" in item for item in render([str(root / "nope.sarif")])[0]),
+              "缺文件只报 notice")
+        empty_text = LF.join(render([str(root / "empty.sarif")])[0])
+        check("0 告警与 0 扫描可区分", "分析了 0 个文件，0 条告警" in empty_text, "空库必须同时报出文件数为 0")
+        summary_text = LF.join(render([str(root / "one.sarif")])[1])
+        check("summary 有表", "| 规则 | 条数 | 分诊 | 首处 |" in summary_text, "无权限的人也要能看到全量表")
+
     failed = [name for name, ok, _detail in cases if not ok]
     for name, ok, detail in cases:
         print(f"SELFTEST {name} {'OK' if ok else 'FAIL'} ({detail})")
