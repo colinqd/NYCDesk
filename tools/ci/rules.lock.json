@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "04390d5328d80aba",
-          "value": 24690,
-          "why": "0.6.1 整合树（f0dc4b0a + 宿主僵死根治 + 版本提升）重锚 dup 基线并重签门禁锁，公式/阈值未动"
+          "digest": "c06c6ede679b7f2b",
+          "value": 24684,
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "abs_headroom": {
-          "digest": "396f804443825586",
-          "value": 247,
-          "why": "0.6.1 整合树（f0dc4b0a + 宿主僵死根治 + 版本提升）重锚 dup 基线并重签门禁锁，公式/阈值未动"
+          "digest": "68e1e435db6ab43f",
+          "value": 942,
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "9a4586b037864af7",
-          "value": 24443,
-          "why": "0.6.1 整合树（f0dc4b0a + 宿主僵死根治 + 版本提升）重锚 dup 基线并重签门禁锁，公式/阈值未动"
+          "digest": "8d731cdbe3e98453",
+          "value": 23742,
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "files": {
-          "digest": "77523aa0395b6ee0",
-          "value": 1160,
-          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
+          "digest": "7ec62885a6b7777a",
+          "value": 1162,
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "11404a006f3aaf46",
-          "value": "7b99bbefb6b6e309071b990ac07e838062b97d93abaa18f878fab3815ef68908",
-          "why": "0.6.1 整合树（f0dc4b0a + 宿主僵死根治 + 版本提升）重锚 dup 基线并重签门禁锁，公式/阈值未动"
+          "digest": "8c02a2a6fd5f0a25",
+          "value": "92853d8bc43d93c8cf8fa06843960ea2e8dca4a5aa76510899c3388a059ef1f4",
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cff5183548cbe9c4",
-          "value": 1645994,
-          "why": "0.6.1 整合树（f0dc4b0a + 宿主僵死根治 + 版本提升）重锚 dup 基线并重签门禁锁，公式/阈值未动"
+          "digest": "350fd6303166bcac",
+          "value": 1645567,
+          "why": "COL-176：合并 0.6.1 后重锚 dup 基线（抽公共段后的实测值），公式/阈值/窗口未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
