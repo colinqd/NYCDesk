@@ -1,0 +1,518 @@
+// 会话内锁屏助手：唯一能看见并操作 Winlogon 安全桌面的进程。
+//
+// 它由 SYSTEM 服务用 CreateProcessAsUser 投放进交互会话，落地在 winsta0\default，
+// 然后自己 OpenInputDesktop 跟到当前可见的桌面（锁屏时是 Winlogon）。采集走 GDI
+// BitBlt（DXGI 的复制会话绑定在创建时的桌面上，切不到安全桌面），输入走 SendInput
+// （SendInput 作用在**调用线程**的桌面上，所以采集与注入必须同一条线程）。
+//
+// 三条不许越过的线：
+//   1. **只有锁屏时才注入**：每一批输入之前都复核 WTS 锁状态 + 活动桌面名。UAC 安全桌面
+//      也叫 Winlogon，但它出现时会话不是锁定态，这一条把它挡在外面。
+//   2. **宿主消失就退出**：共享段里有宿主心跳；超过 5s 没更新就收工，绝不留一个在锁屏
+//      桌面上持续 BitBlt 的 SYSTEM 进程。
+//   3. **不打印任何输入内容**：日志只有桌面名、尺寸、错误码与计数。
+
+#include "win_detail.hpp"
+
+#include "nycdesk/unlock/lock_share.hpp"
+#include "nycdesk/unlock/platform.hpp"
+
+#include <windows.h>
+#include <wtsapi32.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace nycdesk {
+namespace unlock {
+namespace {
+
+constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
+constexpr DWORD kDesktopCheckEvery = 8;
+constexpr DWORD kLockCheckEvery = 16;
+
+struct Share {
+  HANDLE mapping{nullptr};
+  LockShareHeader* header{nullptr};
+  std::uint8_t* base{nullptr};
+  HANDLE frame_event{nullptr};
+  HANDLE input_event{nullptr};
+  HANDLE stop_event{nullptr};
+  HANDLE ready_event{nullptr};
+  LockShareLayout layout{};
+  LockInputRecord* ring{nullptr};
+  std::uint8_t* frames{nullptr};
+  std::uint32_t max_width{0};
+  std::uint32_t max_height{0};
+};
+
+void LogHelper(const std::string& text) {
+  const std::string line = "NYCDeskInput-lockscreen: " + text + "\n";
+  ::OutputDebugStringA(line.c_str());
+}
+
+void CloseShare(Share* share) {
+  if (share == nullptr) {
+    return;
+  }
+  if (share->ready_event != nullptr) ::CloseHandle(share->ready_event);
+  if (share->stop_event != nullptr) ::CloseHandle(share->stop_event);
+  if (share->input_event != nullptr) ::CloseHandle(share->input_event);
+  if (share->frame_event != nullptr) ::CloseHandle(share->frame_event);
+  if (share->base != nullptr) ::UnmapViewOfFile(share->base);
+  if (share->mapping != nullptr) ::CloseHandle(share->mapping);
+  *share = Share{};
+}
+
+bool OpenNamed(const std::string& token, const char* suffix, HANDLE* out, std::string* detail) {
+  const std::string name = LockShareObjectName(token, suffix);
+  const std::wstring wide = Widen(name);
+  *out = ::OpenEventW(EVENT_ALL_ACCESS, FALSE, wide.c_str());
+  if (*out == nullptr) {
+    if (detail != nullptr) {
+      *detail = std::string("打开事件 ") + suffix + " 失败（" +
+                std::to_string(static_cast<unsigned>(::GetLastError())) + "）";
+    }
+    return false;
+  }
+  return true;
+}
+
+bool OpenShare(const LockScreenHelperOptions& options, Share* share, std::string* detail) {
+  if (share == nullptr || !IsValidLockShareToken(options.token)) {
+    if (detail != nullptr) *detail = "共享令牌非法";
+    return false;
+  }
+  if (options.target.width == 0 || options.target.height == 0) {
+    if (detail != nullptr) *detail = "源矩形宽高不能为 0（由宿主显式给出）";
+    return false;
+  }
+  share->max_width = std::min<std::uint32_t>(options.target.width, kLockCaptureMaxWidth);
+  share->max_height = std::min<std::uint32_t>(options.target.height, kLockCaptureMaxHeight);
+  if (!IsOk(ComputeLockShareLayout(share->max_width, share->max_height, &share->layout))) {
+    if (detail != nullptr) *detail = "共享段尺寸非法";
+    return false;
+  }
+  if (!OpenNamed(options.token, "frame", &share->frame_event, detail)) {
+    return false;
+  }
+  if (!OpenNamed(options.token, "input", &share->input_event, detail)) {
+    return false;
+  }
+  if (!OpenNamed(options.token, "stop", &share->stop_event, detail)) {
+    return false;
+  }
+  if (!OpenNamed(options.token, "ready", &share->ready_event, detail)) {
+    return false;
+  }
+  const std::string mapping_name = LockShareObjectName(options.token, "mem");
+  const std::wstring wide = Widen(mapping_name);
+  share->mapping = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, wide.c_str());
+  if (share->mapping == nullptr) {
+    if (detail != nullptr) {
+      *detail = "打开共享段失败（" +
+                std::to_string(static_cast<unsigned>(::GetLastError())) + "）";
+    }
+    return false;
+  }
+  share->base = static_cast<std::uint8_t*>(
+      ::MapViewOfFile(share->mapping, FILE_MAP_ALL_ACCESS, 0, 0, share->layout.total_bytes));
+  if (share->base == nullptr) {
+    if (detail != nullptr) *detail = "映射共享段失败";
+    return false;
+  }
+  share->header = reinterpret_cast<LockShareHeader*>(share->base + share->layout.header_offset);
+  if (share->header->magic != kLockShareMagic || share->header->version != kLockShareVersion ||
+      share->header->header_bytes != sizeof(LockShareHeader) ||
+      share->header->buffer_count != kLockFrameBuffers ||
+      share->header->input_capacity != kLockInputCapacity) {
+    if (detail != nullptr) *detail = "共享段头与实际布局不一致";
+    return false;
+  }
+  share->ring = reinterpret_cast<LockInputRecord*>(share->base + share->layout.ring_offset);
+  share->frames = share->base + share->layout.frames_offset;
+  return true;
+}
+
+// 活动桌面名：只有它是 "Winlogon" 时才是登录/锁屏界面。
+std::string InputDesktopName(HDESK* out_desktop) {
+  const HDESK desktop = ::OpenInputDesktop(0, FALSE, 0x000F01FFu);
+  if (desktop == nullptr) {
+    return std::string();
+  }
+  wchar_t buffer[128] = {};
+  DWORD needed = 0;
+  std::string name;
+  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed)) {
+    name = Narrow(std::wstring(buffer));
+  }
+  if (out_desktop != nullptr) {
+    *out_desktop = desktop;
+  } else {
+    ::CloseDesktop(desktop);
+  }
+  return name;
+}
+
+void FillHeader(Share* share, const LockScreenStart& target, std::uint32_t width,
+                std::uint32_t height) {
+  LockShareHeader* header = share->header;
+  header->magic = kLockShareMagic;
+  header->version = kLockShareVersion;
+  header->header_bytes = sizeof(LockShareHeader);
+  header->width = width;
+  header->height = height;
+  header->stride = width * 4u;
+  header->buffer_count = kLockFrameBuffers;
+  header->latest_index = 0;
+  header->capture_alive = 1;
+  header->host_alive = 1;
+  header->input_head = 0;
+  header->input_tail = 0;
+  header->input_capacity = kLockInputCapacity;
+  header->src_x = target.x;
+  header->src_y = target.y;
+  header->src_w = target.width;
+  header->src_h = target.height;
+  header->frame_seq = 0;
+  header->heartbeat_ms = ::GetTickCount64();
+}
+
+bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::uint32_t height) {
+  LockShareLayout layout{};
+  if (!IsOk(ComputeLockShareLayout(share->max_width, share->max_height, &layout))) {
+    return false;
+  }
+  const std::size_t bytes = static_cast<std::size_t>(width) * height * 4u;
+  if (bytes == 0 || bytes > layout.frame_bytes) {
+    return false;
+  }
+  const std::uint32_t latest = share->header->latest_index;
+  const std::uint64_t seq = share->header->frame_seq;
+  if (seq != 0 && latest < kLockFrameBuffers &&
+      std::memcmp(pixels, share->frames + layout.frame_bytes * latest, bytes) == 0) {
+    return false;  // 画面没变：不产生新帧，宿主那边按「静止」处理
+  }
+  const std::uint32_t index = static_cast<std::uint32_t>(seq % kLockFrameBuffers);
+  std::memcpy(share->frames + layout.frame_bytes * index, pixels, bytes);
+  ::MemoryBarrier();
+  share->header->latest_index = index;
+  share->header->frame_seq = seq + 1;
+  ::SetEvent(share->frame_event);
+  return true;
+}
+
+void SendKey(std::uint16_t scan_code, bool down, bool extended) {
+  INPUT input{};
+  input.type = INPUT_KEYBOARD;
+  input.ki.wVk = 0;
+  input.ki.wScan = scan_code;
+  input.ki.dwFlags = KEYEVENTF_SCANCODE;
+  if (extended) {
+    input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  }
+  if (!down) {
+    input.ki.dwFlags |= KEYEVENTF_KEYUP;
+  }
+  (void)::SendInput(1, &input, sizeof(INPUT));
+}
+
+void SendText(const std::uint16_t* text, std::size_t units) {
+  INPUT batch[32]{};
+  UINT count = 0;
+  for (std::size_t index = 0; index < units; ++index) {
+    batch[count].type = INPUT_KEYBOARD;
+    batch[count].ki.wScan = text[index];
+    batch[count].ki.dwFlags = KEYEVENTF_UNICODE;
+    ++count;
+    batch[count] = batch[count - 1];
+    batch[count].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    ++count;
+    if (count + 2 > 32) {
+      (void)::SendInput(count, batch, sizeof(INPUT));
+      count = 0;
+    }
+  }
+  if (count > 0) {
+    (void)::SendInput(count, batch, sizeof(INPUT));
+  }
+}
+
+void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm) {
+  std::int32_t source_x = 0;
+  std::int32_t source_y = 0;
+  if (!IsOk(MapLockScreenPoint(x_norm, y_norm, share->header->width, share->header->height,
+                               share->header->src_x, share->header->src_y,
+                               share->header->src_w, share->header->src_h, &source_x,
+                               &source_y))) {
+    return;
+  }
+  const std::int32_t virtual_x = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const std::int32_t virtual_y = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const std::uint32_t virtual_w = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXVIRTUALSCREEN));
+  const std::uint32_t virtual_h = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYVIRTUALSCREEN));
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dx = ToSendInputAbsolute(source_x, virtual_x, virtual_w);
+  input.mi.dy = ToSendInputAbsolute(source_y, virtual_y, virtual_h);
+  input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+  (void)::SendInput(1, &input, sizeof(INPUT));
+}
+
+void SendMouseButton(std::uint8_t button, bool down) {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  switch (button) {
+    case 0:
+      input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+      break;
+    case 1:
+      input.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+      break;
+    case 2:
+      input.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+      break;
+    case 3:
+      input.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      input.mi.mouseData = XBUTTON1;
+      break;
+    case 4:
+      input.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      input.mi.mouseData = XBUTTON2;
+      break;
+    default:
+      return;
+  }
+  (void)::SendInput(1, &input, sizeof(INPUT));
+}
+
+void DrainInput(Share* share) {
+  const std::uint32_t head = share->header->input_head;
+  std::uint32_t tail = share->header->input_tail;
+  while (tail != head) {
+    const LockInputRecord& record = share->ring[tail % share->header->input_capacity];
+    switch (static_cast<LockInputKind>(record.kind)) {
+      case LockInputKind::Key:
+        SendKey(record.scan_code, (record.flags & kLockInputDown) != 0,
+                (record.flags & kLockInputExtended) != 0);
+        break;
+      case LockInputKind::MouseAbsolute:
+        SendMouseAbsolute(share, record.x_norm, record.y_norm);
+        break;
+      case LockInputKind::MouseRelative: {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dx = record.dx;
+        input.mi.dy = record.dy;
+        input.mi.dwFlags = MOUSEEVENTF_MOVE;
+        (void)::SendInput(1, &input, sizeof(INPUT));
+        break;
+      }
+      case LockInputKind::MouseButton:
+        SendMouseButton(record.button, (record.flags & kLockInputDown) != 0);
+        break;
+      case LockInputKind::MouseWheel: {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.mouseData = static_cast<DWORD>(record.wheel);
+        input.mi.dwFlags =
+            (record.flags & kLockInputHorizontal) != 0 ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+        (void)::SendInput(1, &input, sizeof(INPUT));
+        break;
+      }
+      case LockInputKind::Text: {
+        const std::size_t units =
+            std::min<std::size_t>(record.text_len, kLockTextUnits);
+        SendText(record.text, units);
+        break;
+      }
+      default:
+        break;
+    }
+    ++tail;
+    share->header->input_tail = tail;
+  }
+}
+
+}  // namespace
+
+int RunLockScreenHelper(const LockScreenHelperOptions& options) {
+  if (options.session_id < 0) {
+    LogHelper("缺少 --session");
+    return 4;
+  }
+  Share share;
+  std::string detail;
+  if (!OpenShare(options, &share, &detail)) {
+    LogHelper(detail);
+    CloseShare(&share);
+    return 4;
+  }
+  // 尺寸先定下来：服务建段时按 max(width,1080p) 预留，实际采集按源矩形等比缩。
+  std::uint32_t capture_w = 0;
+  std::uint32_t capture_h = 0;
+  if (!IsOk(ComputeLockScreenCaptureSize(options.target.width, options.target.height,
+                                         share.max_width, share.max_height, &capture_w,
+                                         &capture_h))) {
+    LogHelper("采集尺寸计算失败");
+    CloseShare(&share);
+    return 4;
+  }
+  FillHeader(&share, options.target, capture_w, capture_h);
+  ::SetEvent(share.ready_event);
+
+  // 线程级 DPI：不设的话，150% 缩放下 GetDC(NULL) 给的是逻辑桌面，BitBlt 只取左上角一块。
+  (void)::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+  BITMAPINFO bitmap{};
+  bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bitmap.bmiHeader.biWidth = static_cast<LONG>(capture_w);
+  bitmap.bmiHeader.biHeight = -static_cast<LONG>(capture_h);  // top-down：与共享段行序一致
+  bitmap.bmiHeader.biPlanes = 1;
+  bitmap.bmiHeader.biBitCount = 32;
+  bitmap.bmiHeader.biCompression = BI_RGB;
+  void* dib_pixels = nullptr;
+  HDC memory_dc = ::CreateCompatibleDC(nullptr);
+  HBITMAP dib = ::CreateDIBSection(memory_dc, &bitmap, DIB_RGB_COLORS, &dib_pixels, nullptr, 0);
+  if (memory_dc == nullptr || dib == nullptr || dib_pixels == nullptr) {
+    LogHelper("CreateDIBSection 失败");
+    if (dib != nullptr) ::DeleteObject(dib);
+    if (memory_dc != nullptr) ::DeleteDC(memory_dc);
+    CloseShare(&share);
+    return 4;
+  }
+  HGDIOBJ previous = ::SelectObject(memory_dc, dib);
+  ::SetStretchBltMode(memory_dc, HALFTONE);
+  ::SetBrushOrgEx(memory_dc, 0, 0, nullptr);
+
+  HDESK desktop = nullptr;
+  HDC screen_dc = nullptr;
+  bool desktop_bound = false;
+
+  ULONGLONG last_lock_check = 0;
+  bool locked = false;
+  bool lock_known = false;
+  while (true) {
+    const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
+    const DWORD waited = ::WaitForMultipleObjects(2, wait_handles, FALSE, kFrameIntervalMs);
+    if (waited == WAIT_OBJECT_0) {
+      break;  // 宿主明确要求停止
+    }
+    if (waited == WAIT_FAILED) {
+      LogHelper("等待事件失败");
+      break;
+    }
+    const ULONGLONG now = ::GetTickCount64();
+    if (share.header->host_alive == 0 ||
+        now - share.header->heartbeat_ms > kLockHeartbeatTimeoutMs) {
+      LogHelper("宿主心跳消失，退出");
+      break;
+    }
+
+    // 桌面跟随：锁屏界面在 Winlogon 上；解锁后活动桌面变回 Default，本进程没有存在的意义。
+    HDESK candidate = nullptr;
+    const std::string desktop_name = InputDesktopName(&candidate);
+    if (desktop_name != "Winlogon") {
+      if (candidate != nullptr) ::CloseDesktop(candidate);
+      if (desktop_bound) {
+        LogHelper("活动桌面已不是 Winlogon，退出");
+        break;
+      }
+      continue;  // 还没锁屏：等
+    }
+    if (!desktop_bound) {
+      // SetThreadDesktop 在拥有窗口/钩子的线程上会失败；本线程从创建到现在没有任何窗口。
+      // 只绑一次：锁屏期间活动桌面始终是 Winlogon；解锁时上面那句 name != Winlogon 会退出。
+      if (::SetThreadDesktop(candidate)) {
+        desktop = candidate;
+        desktop_bound = true;
+        if (screen_dc != nullptr) {
+          ::ReleaseDC(nullptr, screen_dc);
+        }
+        screen_dc = ::GetDC(nullptr);
+        LogHelper(std::string("已切到 Winlogon 桌面 ") + std::to_string(capture_w) + "x" +
+                  std::to_string(capture_h));
+      } else {
+        ::CloseDesktop(candidate);
+        continue;
+      }
+    } else {
+      ::CloseDesktop(candidate);
+    }
+
+    // 锁状态每 500ms 复核一次：UAC 的安全桌面也叫 Winlogon，但那时会话不是锁定态。
+    if (now - last_lock_check >= 500) {
+      last_lock_check = now;
+      lock_known = IsSessionLocked(options.session_id, &locked, nullptr);
+      if (lock_known && !locked) {
+        LogHelper("会话已解锁，退出");
+        break;
+      }
+    }
+    if (!lock_known || !locked) {
+      continue;
+    }
+    if (screen_dc == nullptr) {
+      continue;
+    }
+    // 先注入再采集：输入事件把等待提前唤醒，这一拍先让按键落到登录框，再花时间 BitBlt。
+    DrainInput(&share);
+
+    // 采集：源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
+    const BOOL copied =
+        (capture_w == options.target.width && capture_h == options.target.height)
+            ? ::BitBlt(memory_dc, 0, 0, static_cast<int>(capture_w), static_cast<int>(capture_h),
+                       screen_dc, options.target.x, options.target.y, SRCCOPY)
+            : ::StretchBlt(memory_dc, 0, 0, static_cast<int>(capture_w),
+                           static_cast<int>(capture_h), screen_dc, options.target.x,
+                           options.target.y, static_cast<int>(options.target.width),
+                           static_cast<int>(options.target.height), SRCCOPY);
+    if (!copied) {
+      continue;
+    }
+    // 光标不在屏幕 DC 里（它由驱动/组合器叠加），需要自己画。位置换算与输入同一套。
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    if (::GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) != 0 &&
+        cursor.hCursor != nullptr) {
+      std::int32_t frame_x = 0;
+      std::int32_t frame_y = 0;
+      const std::int32_t rel_x = cursor.ptScreenPos.x - options.target.x;
+      const std::int32_t rel_y = cursor.ptScreenPos.y - options.target.y;
+      frame_x = rel_x * static_cast<std::int32_t>(capture_w) /
+                static_cast<std::int32_t>(options.target.width);
+      frame_y = rel_y * static_cast<std::int32_t>(capture_h) /
+                static_cast<std::int32_t>(options.target.height);
+      ::DrawIconEx(memory_dc, frame_x, frame_y, cursor.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+    }
+    (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
+  }
+
+  if (share.header != nullptr) {
+    share.header->capture_alive = 0;
+    ::SetEvent(share.frame_event);
+  }
+  if (screen_dc != nullptr) {
+    ::ReleaseDC(nullptr, screen_dc);
+  }
+  if (desktop != nullptr) {
+    ::CloseDesktop(desktop);
+  }
+  if (previous != nullptr) {
+    ::SelectObject(memory_dc, previous);
+  }
+  if (dib != nullptr) {
+    ::DeleteObject(dib);
+  }
+  if (memory_dc != nullptr) {
+    ::DeleteDC(memory_dc);
+  }
+  CloseShare(&share);
+  return 0;
+}
+
+}  // namespace unlock
+}  // namespace nycdesk

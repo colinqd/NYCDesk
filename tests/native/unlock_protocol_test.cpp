@@ -272,6 +272,63 @@ TEST(unlock_protocol_roundtrip_password) {
   CHECK(decoded.password.empty());
 }
 
+TEST(unlock_protocol_roundtrip_lock_screen_start) {
+  const HmacKey key = KeyWithSeed(0xB0);
+  Request request;
+  request.kind = Kind::StartLockScreen;
+  request.seq = 21;
+  request.lock_screen.x = -1920;
+  request.lock_screen.y = 0;
+  request.lock_screen.width = 1920;
+  request.lock_screen.height = 1080;
+  request.lock_screen.max_fps = 15;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+  CHECK_EQ(frame.size(), kHeaderBytes + 20 + kMacBytes);
+  Request decoded;
+  CHECK(DecodeRequest(key, MakeSpan(frame.data(), frame.size()), &decoded).ok());
+  CHECK_EQ(static_cast<int>(decoded.kind), static_cast<int>(Kind::StartLockScreen));
+  CHECK_EQ(decoded.lock_screen.x, static_cast<std::int32_t>(-1920));
+  CHECK_EQ(decoded.lock_screen.width, static_cast<std::uint32_t>(1920));
+  CHECK_EQ(decoded.lock_screen.height, static_cast<std::uint32_t>(1080));
+  CHECK_EQ(decoded.lock_screen.max_fps, static_cast<std::uint16_t>(15));
+}
+
+TEST(unlock_protocol_rejects_bad_lock_screen_bodies) {
+  const HmacKey key = KeyWithSeed(0xB1);
+  Request request;
+  request.kind = Kind::StartLockScreen;
+  request.seq = 22;
+  request.lock_screen.width = 1920;
+  request.lock_screen.height = 0;  // 宽高必须同时为 0 或同时非 0
+  request.lock_screen.max_fps = 15;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::InvalidArgument);
+
+  request.lock_screen.height = 1080;
+  request.lock_screen.max_fps = 0;
+  CHECK(EncodeRequest(key, request, &frame) == Status::InvalidArgument);
+
+  request.lock_screen.max_fps = 15;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+  // 保留字节非 0：解码层必须拒绝。
+  std::vector<std::uint8_t> bad = frame;
+  bad[kHeaderBytes + 18] = 1;
+  // 改载荷会让 MAC 失效，这是预期结果（BadMac）；要验证的是「不改 MAC 也进不去」。
+  Request decoded;
+  CHECK_EQ(static_cast<int>(DecodeRequest(key, MakeSpan(bad.data(), bad.size()), &decoded).reject),
+           static_cast<int>(Reject::BadMac));
+
+  // Stop 的载荷必须为空。
+  Request stop;
+  stop.kind = Kind::StopLockScreen;
+  stop.seq = 23;
+  std::vector<std::uint8_t> stop_frame;
+  CHECK(EncodeRequest(key, stop, &stop_frame) == Status::Ok);
+  CHECK(DecodeRequest(key, MakeSpan(stop_frame.data(), stop_frame.size()), &decoded).ok());
+  CHECK_EQ(static_cast<int>(decoded.kind), static_cast<int>(Kind::StopLockScreen));
+}
+
 TEST(unlock_protocol_rejects_bad_password_bodies) {
   const HmacKey key = KeyWithSeed(0xA1);
   Request request;

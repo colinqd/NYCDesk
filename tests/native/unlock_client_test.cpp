@@ -52,8 +52,29 @@ class FakeSink : public RequestHandler::Sink {
     }
     return unlock_outcome;
   }
+  Status StartLockScreen(const LockScreenStart& target, std::string* token,
+                         std::string* detail) override {
+    ++lock_start_calls;
+    last_target = target;
+    if (lock_start_status != Status::Ok) {
+      if (detail != nullptr) *detail = "锁屏共享起不来";
+      return lock_start_status;
+    }
+    if (token != nullptr) *token = lock_token;
+    return Status::Ok;
+  }
+  Status StopLockScreen(std::string* /*detail*/) override {
+    ++lock_stop_calls;
+    return lock_stop_status;
+  }
 
   Status desktop_status{Status::Ok};
+  Status lock_start_status{Status::Ok};
+  Status lock_stop_status{Status::Ok};
+  std::string lock_token{"0123456789abcdef"};
+  LockScreenStart last_target;
+  int lock_start_calls{0};
+  int lock_stop_calls{0};
   Status key_status{Status::Ok};
   Status mouse_status{Status::Ok};
   UnlockOutcome unlock_outcome{UnlockOutcome::Ok};
@@ -154,6 +175,51 @@ KeyEvent Down(std::uint16_t scan, std::uint16_t mods) {
   event.mods = mods;
   event.down = true;
   return event;
+}
+
+TEST(unlock_client_start_lock_screen_returns_token) {
+  const HmacKey key = KeyWithSeed(0x60);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  LockScreenStart target;
+  target.x = -100;
+  target.y = 0;
+  target.width = 1920;
+  target.height = 1080;
+  target.max_fps = 15;
+  const ClientResult result = client.StartLockScreen(target);
+  CHECK(result.outcome == ClientOutcome::Ok);
+  CHECK(result.detail == "0123456789abcdef");
+  CHECK_EQ(sink.lock_start_calls, 1);
+  CHECK_EQ(sink.last_target.x, static_cast<std::int32_t>(-100));
+  CHECK_EQ(sink.last_target.width, static_cast<std::uint32_t>(1920));
+}
+
+TEST(unlock_client_start_lock_screen_unavailable_is_not_retried) {
+  const HmacKey key = KeyWithSeed(0x61);
+  FakeSink sink;
+  sink.lock_start_status = Status::NotSupported;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+  const ClientResult result = client.StartLockScreen(LockScreenStart{});
+  CHECK(result.outcome == ClientOutcome::Rejected);
+  CHECK(result.retryable() == false);
+  CHECK_EQ(sink.lock_start_calls, 1);
+}
+
+TEST(unlock_client_stop_lock_screen_is_idempotent_at_sink) {
+  const HmacKey key = KeyWithSeed(0x62);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+  CHECK(client.StopLockScreen().outcome == ClientOutcome::Ok);
+  CHECK(client.StopLockScreen().outcome == ClientOutcome::Ok);
+  CHECK_EQ(sink.lock_stop_calls, 2);
 }
 
 }  // namespace

@@ -106,7 +106,8 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         if (ok) {
             lockRequested = true
             showBanner(
-                "已请求远端锁屏；需在本机解锁后恢复控制（远端画面会变黑、输入无效，这不是断线）",
+                "已请求远端锁屏；画面会切到 Windows 锁屏桌面，可直接在画面里输入密码" +
+                    "（或点「远程解锁」自动解锁），这不是断线",
                 BannerKind.Warning,
             )
         } else {
@@ -168,7 +169,11 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         if (locked) {
             // 本机键盘按 Win+L 也会走到这里：远端确实锁着，按钮就该显示「已锁屏」。
             lockRequested = true
-            showBanner("远端已锁屏（可能是本机键盘锁的）：需在本机解锁后恢复控制", BannerKind.Warning)
+            showBanner(
+                "远端已锁屏（可能是本机键盘锁的）：可直接在画面里输入密码解锁，" +
+                    "或点「远程解锁」由本机代输",
+                BannerKind.Warning,
+            )
         } else {
             lockRequested = false
             showBanner("远端已在本机解锁，控制已恢复", BannerKind.Info)

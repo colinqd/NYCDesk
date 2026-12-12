@@ -22,6 +22,7 @@
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/input/locked_input_router.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
@@ -947,7 +948,10 @@ Status RunHost(const HostConfig& config) {
   NullInputBackend null_backend;
   media::InputBackend* const input_backend =
       (config.echo_only || config.input == nullptr) ? &null_backend : config.input;
-  input::InputPipeline pipeline(*input_backend, clock);
+  // 锁屏期间输入的去向由路由层决定：锁定后只走 SYSTEM 助手的锁屏通道，锁定且没有通道时
+  // **拒绝**（绝不回落到本机 SendInput——那会把口令字符打进用户解锁后恢复的窗口）。
+  input::LockedInputRouter input_router(*input_backend);
+  input::InputPipeline pipeline(input_router, clock);
   // 结构化日志：JSON 是机器接口，摘要行供人读；两者都不含配对码/密钥原文。
   log::EventSink event_sink(std::cout);
 
@@ -999,6 +1003,12 @@ Status RunHost(const HostConfig& config) {
   VideoEncoderOwner video_encoder;
   media::EncoderConfig encoder_config;
   media::CaptureBackend* capture = nullptr;
+  // 锁屏画面共享（本批）：锁定时 capture 临时指向共享段读取器，解锁后换回 base_capture。
+  // 这个状态必须与 input_router.locked() 同步——只换一半会让用户看着登录框打不进字。
+  bool lock_capture_active = false;
+  media::CaptureBackend* base_capture = nullptr;
+  bool base_geometry_supported = true;
+  session::LockScreenChannel* active_lock_channel = nullptr;
   // 当前采集目标屏（0 = 主屏）。主控端可以在会话中改它（见下面的 START 处理器）：
   // 帧头里的 display_id 必须跟着变成**实际采集的那块屏**，否则主控端会把一整块屏的
   // 画面当成另一块屏来解释（坐标全错，且错得看不出来）。
@@ -2010,6 +2020,11 @@ Status RunHost(const HostConfig& config) {
     if (capture == nullptr) {
       return false;
     }
+    // 锁屏共享期间没有「下一档」：WGC/DXGI/GDI 在安全桌面上全都不成立，
+    // 唯一正确的源是共享段。阶梯在这里必须停手，否则会把画面切到一条必然黑屏的后端。
+    if (lock_capture_active) {
+      return false;
+    }
     const CaptureLevel from_level = capture->level();
     const char* from = CaptureLevelLabel(from_level);
     if (config.capture_forced || config.capture_ladder.empty()) {
@@ -2393,6 +2408,137 @@ Status RunHost(const HostConfig& config) {
     return Status::Ok;
   };
 
+  // ---- 锁屏画面共享（功能 2）----
+  //
+  // 锁定后：视频源换成 SYSTEM 助手从 Winlogon 安全桌面采来的共享段，输入路由到同一条
+  // 共享段的输入环。解锁后换回原来的采集后端。两个指针必须一起切：只切视频 = 看得见
+  // 登录框却打不进字；只切输入 = 黑屏盲打。
+  const auto stop_lock_screen_share = [&](const char* why, bool unlocked) {
+    if (!lock_capture_active) {
+      // 共享没起来也要把路由解除/钉住：锁定态下起共享失败时，路由停在
+      // (locked, nullptr)；解锁时必须清掉，否则解锁后仍然一个键都进不去。
+      input_router.SetLocked(!unlocked, nullptr);
+      return;
+    }
+    (void)pipeline.ReleaseAll(input::ReleaseReason::UserRequest);
+    input_router.SetLocked(!unlocked, nullptr);
+    if (active_lock_channel != nullptr) {
+      active_lock_channel->Stop();
+      active_lock_channel = nullptr;
+    }
+    capture = base_capture;
+    lock_capture_active = false;
+    geometry_supported = base_geometry_supported;
+    capture_geometry_applied = media::FrameGeometry{};
+    capture_source_width = 0;
+    capture_source_height = 0;
+    capture_black_streak = 0;
+    capture_black_active = false;
+    capture_idle = false;
+    capture_failing = false;
+    Status reinit = Status::Ok;
+    if (capture != nullptr) {
+      media::CaptureRequest request;
+      request.display_id = capture_display_id;
+      request.max_fps = config.video_fps;
+      request.allow_cursor = !cursor_channel_active;
+      request.preferred = capture->level();
+      reinit = capture->Init(request);
+      if (IsOk(reinit) && video_encoder.encoder != nullptr &&
+          IsOk(video_encoder.encoder->RequestKeyframe())) {
+        forced_keyframe_pending = true;
+      }
+    }
+    std::printf("lock_screen share=off why=%s capture_reinit=%s\n", why, StatusName(reinit));
+    std::fflush(stdout);
+  };
+
+  const auto start_lock_screen_share = [&]() {
+    if (lock_capture_active || !config.video || capture == nullptr) {
+      return;
+    }
+    session::LockScreenChannel* channel =
+        config.session_control != nullptr ? config.session_control->lock_screen() : nullptr;
+    if (channel == nullptr) {
+      std::printf("lock_screen share=unavailable reason=no_channel\n");
+      std::fflush(stdout);
+      return;
+    }
+    const std::vector<DisplayInfo> displays = capture->EnumerateDisplays();
+    const DisplayInfo* chosen = nullptr;
+    for (const DisplayInfo& display : displays) {
+      if (capture_display_id == 0 ? display.primary : display.id == capture_display_id) {
+        chosen = &display;
+        break;
+      }
+    }
+    if (chosen == nullptr && !displays.empty()) {
+      chosen = &displays.front();
+    }
+    if (chosen == nullptr || chosen->width == 0 || chosen->height == 0) {
+      std::printf("lock_screen share=unavailable reason=no_display\n");
+      std::fflush(stdout);
+      return;
+    }
+    session::LockScreenTarget target;
+    target.x = chosen->x;
+    target.y = chosen->y;
+    target.width = chosen->width;
+    target.height = chosen->height;
+    const Status started = channel->Start(target);
+    if (!IsOk(started)) {
+      std::printf("lock_screen share=unavailable status=%s\n", StatusName(started));
+      std::fflush(stdout);
+      return;
+    }
+    media::CaptureRequest request;
+    request.preferred = CaptureLevel::LockScreen;
+    request.display_id = capture_display_id;
+    request.max_fps = config.video_fps;
+    request.allow_cursor = false;
+    const Status inited = channel->capture() != nullptr ? channel->capture()->Init(request)
+                                                        : Status::NotSupported;
+    if (!IsOk(inited)) {
+      channel->Stop();
+      std::printf("lock_screen share=unavailable reason=capture_init status=%s\n",
+                  StatusName(inited));
+      std::fflush(stdout);
+      return;
+    }
+    (void)pipeline.ReleaseAll(input::ReleaseReason::UserRequest);
+    base_capture = capture;
+    base_geometry_supported = geometry_supported;
+    active_lock_channel = channel;
+    capture = channel->capture();
+    lock_capture_active = true;
+    input_router.SetLocked(true, channel->input());
+    geometry_supported = false;
+    capture_geometry_applied = media::FrameGeometry{};
+    capture_source_width = 0;
+    capture_source_height = 0;
+    capture_black_streak = 0;
+    capture_black_active = false;
+    capture_idle = false;
+    capture_failing = false;
+    if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
+    std::printf("lock_screen share=on source=%ux%u at %d,%d display=%u\n",
+                static_cast<unsigned>(target.width), static_cast<unsigned>(target.height),
+                target.x, target.y, static_cast<unsigned>(capture_display_id));
+    std::fflush(stdout);
+  };
+
+  struct LockScreenStopGuard {
+    session::LockScreenChannel*& channel;
+    ~LockScreenStopGuard() {
+      if (channel != nullptr) {
+        channel->Stop();
+        channel = nullptr;
+      }
+    }
+  } lock_screen_stop_guard{active_lock_channel};
+
   const auto pump_video = [&]() {
     ++pump_video_calls;
     if (video_done) {
@@ -2566,6 +2712,14 @@ Status RunHost(const HostConfig& config) {
         // 桌面静止：这一拍没有新帧，不是故障（DXGI/WGC 的 NoFrame 语义），也不算 stall。
         capture_idle = true;
       } else {
+        if (lock_capture_active) {
+          // 助手退出/共享段失效：这条源没有「重连同一条」的语义（它绑着一次 SYSTEM 投放），
+          // 收掉共享、换回普通采集。锁屏仍在时普通采集是黑的，但下一个锁状态拍会重新起。
+          std::printf("lock_screen share=lost reason=%s\n", StatusName(acquired));
+          std::fflush(stdout);
+          stop_lock_screen_share("capture_fault", false);
+          return;
+        }
         // 硬错误（IoError/Internal/NotFound）：后端的接口契约是「必须重新 Init」。
         // 只在进入故障时打一行：锁屏/UAC 安全桌面会让 GDI 连续失败几十次，
         // 逐帧打印会灌满 30min 长稳的 stderr，也会掩盖真正的首因。
@@ -4363,6 +4517,12 @@ Status RunHost(const HostConfig& config) {
     // 被控端上显示「控制可用」，而那正是这条消息要消灭的那种谎。
     push_lock_state(lock_monitor.locked());
     pending_lock_state.store(-1);  // 初值已经发过，别在下一拍重复
+    if (lock_monitor.locked()) {
+      // 连上时被控端已经锁着：先把输入钉死在「拒绝本地」这一态，再尝试起共享。
+      // 顺序不能反——起共享失败（服务没装/没有会话）时若没先锁上，口令会落到本机后端。
+      input_router.SetLocked(true, nullptr);
+      start_lock_screen_share();
+    }
   }
 
   // CONFIG（id=5）能力判定（F31 的消费侧，也是 CAPABILITY_UNSUPPORTED 的生产产出点）：
@@ -5334,6 +5494,12 @@ Status RunHost(const HostConfig& config) {
     const int lock_state_change = pending_lock_state.exchange(-1);
     if (lock_state_change >= 0) {
       push_lock_state(lock_state_change == 1);
+      if (lock_state_change == 1) {
+        input_router.SetLocked(true, nullptr);
+        start_lock_screen_share();
+      } else {
+        stop_lock_screen_share("unlocked", true);
+      }
     }
 
     // 单拍分布（60 秒窗口）：判据 p99 ≤ 100 ms、max ≤ 250 ms（TickSpanBudget）。

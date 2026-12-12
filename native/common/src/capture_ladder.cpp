@@ -27,6 +27,8 @@ const char* CaptureLevelName(CaptureLevel level) noexcept {
       return "gdi_desktop";
     case CaptureLevel::X11Shm:
       return "x11_shm";
+    case CaptureLevel::LockScreen:
+      return "lock_screen";
   }
   return "unknown";
 }

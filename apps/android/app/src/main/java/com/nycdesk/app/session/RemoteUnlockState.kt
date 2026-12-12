@@ -116,7 +116,7 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
     fun blockedReason(): String? {
         if (peerLocked == null) return "还没收到被控端的锁屏状态，稍等一秒"
         if (peerLocked == false) return "被控端当前未锁屏，不需要解锁"
-        if (attemptsLeft <= 0) return "已用完全部 $MAX_ATTEMPTS 次尝试。请在被控端本机键盘上解锁 —— 再试只会触发账户锁定"
+        if (attemptsLeft <= 0) return "已用完全部 $MAX_ATTEMPTS 次尝试。请直接在远程的锁屏画面里输入，或在被控端本机键盘上解锁 —— 再试只会触发账户锁定"
         if (pendingSeq != null) return "正在等待被控端回应"
         return null
     }
@@ -149,7 +149,7 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
     fun messageFor(errorCode: String, message: String): String = when (errorCode) {
         ERROR_WRONG_PASSWORD ->
             "口令被拒（剩余 ${attemptsLeft} 次）。若确认密码正确，说明输入没有到达登录框：" +
-                "请在被控端本机键盘上解锁"
+                "请直接在远程的锁屏画面里输入，或在被控端本机键盘上解锁"
         ERROR_NOT_LOCKED -> "被控端此刻不是锁屏状态，已拒绝注入"
         ERROR_UNAVAILABLE -> "被控端的远程解锁服务不可用：未安装、未运行或没有交互会话"
         ERROR_DISABLED -> "被控端已在设置里停止远程解锁服务"
@@ -267,7 +267,7 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
         UnlockGate.NO_INTERACTIVE_SESSION ->
             "解锁服务在运行，但被控端此刻没有可登录的会话：需要有人在被控端登录一次"
         UnlockGate.EXHAUSTED ->
-            "已用完全部 $MAX_ATTEMPTS 次尝试。请在被控端本机键盘上解锁 —— 再试只会触发账户锁定"
+            "已用完全部 $MAX_ATTEMPTS 次尝试。请直接在远程的锁屏画面里输入，或在被控端本机键盘上解锁 —— 再试只会触发账户锁定"
         UnlockGate.PENDING -> "正在等待被控端回应"
         UnlockGate.SERVICE_UNKNOWN -> "正在向被控端查询解锁服务状态…"
     }

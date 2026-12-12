@@ -78,6 +78,8 @@ add_library(nycdesk_common STATIC
   # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
   # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
   ${NYCDESK_COMMON_DIR}/src/clock.cpp
+  # 显式清零：peer_session 处理 unlock 口令后要抹掉 wire 缓冲里的明文。
+  ${NYCDESK_COMMON_DIR}/src/zeroize.cpp
   # 多屏：坐标映射与屏表拼装都是纯逻辑，但注入后端（input_win.cpp）要用它们，
   # 所以 MSVC 这份清单也必须编进来 —— 之前漏编 display_map.cpp，映射在发布构建里根本不存在。
   ${NYCDESK_COMMON_DIR}/src/display_map.cpp
@@ -177,6 +179,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/text_mask.cpp
   ${NYCDESK_COMMON_DIR}/src/media/region_filter.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
+  ${NYCDESK_COMMON_DIR}/src/input/locked_input_router.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp

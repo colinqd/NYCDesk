@@ -119,6 +119,13 @@ class SessionGuardSink : public RequestHandler::Sink {
   UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
     return inner_->Unlock(password, detail);
   }
+  // 锁屏共享同 unlock：执行者是被投放进目标会话的 SYSTEM 助手，服务只负责建对象与放行。
+  Status StartLockScreen(const LockScreenStart& target, std::string* token,
+                         std::string* detail) override {
+    return inner_->StartLockScreen(target, token, detail);
+  }
+  Status StopLockScreen(std::string* detail) override { return inner_->StopLockScreen(detail); }
+  void Shutdown() override { inner_->Shutdown(); }
 
  private:
   Status CrossSession(std::string* detail) {
@@ -155,6 +162,16 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
   std::unique_ptr<RequestHandler::Sink> inner = CreateSystemInputSink(session_id);
   SessionGuardSink sink(inner.get(), CurrentProcessSession() == session_id,
                         CurrentProcessSession(), session_id);
+  // 连接断开（宿主崩溃/解锁/退出）时必须收掉这条连接起的共享段与 SYSTEM 助手：
+  // 一个没人读的锁屏采集进程会一直 BitBlt 到会话解锁，属于「取证工具活过取证动作」那类事故。
+  struct SinkShutdown {
+    RequestHandler::Sink* sink;
+    ~SinkShutdown() {
+      if (sink != nullptr) {
+        sink->Shutdown();
+      }
+    }
+  } sink_shutdown{&sink};
   RequestHandler handler(&sink, key);
   while (!StopRequested()) {
     std::vector<std::uint8_t> frame;

@@ -283,6 +283,17 @@ class SystemInputSink : public RequestHandler::Sink {
     }
   }
 
+  // 锁屏画面共享：服务的角色只是建对象 + 投放 SYSTEM 助手；画面/输入都不经过服务进程。
+  Status StartLockScreen(const LockScreenStart& target, std::string* token,
+                         std::string* detail) override {
+    return lock_screen_.Start(target_session_, target, token, detail);
+  }
+  Status StopLockScreen(std::string* detail) override { return lock_screen_.Stop(detail); }
+  void Shutdown() override {
+    std::string ignored;
+    lock_screen_.Stop(&ignored);
+  }
+
  private:
   void RefuseBusy(std::string* detail) {
     std::fprintf(stderr, "inject_refused reason=%s target_session=%d\n", InjectRefusalReason(InjectRefusal::InjectorBusy),
@@ -293,6 +304,7 @@ class SystemInputSink : public RequestHandler::Sink {
 
   int target_session_{-1};
   InjectorSlot slot_;
+  SystemLockScreenHost lock_screen_;
 
   // 失败后丢掉桌面缓存：下一次请求重新 OpenInputDesktop，能跟上「桌面刚切走/切回」。
   void ResetDesktop() {

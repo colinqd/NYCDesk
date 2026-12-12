@@ -2,6 +2,8 @@
 
 #include "nycdesk/json/json.hpp"
 
+#include "nycdesk/common/zeroize.hpp"
+
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -999,6 +1001,15 @@ bool IsValidUtf8(std::string_view text) noexcept {
     index += extra + 1;
   }
   return true;
+}
+
+void Value::WipeString() noexcept {
+  if (type_ != Type::String || text_.empty()) {
+    return;
+  }
+  nycdesk::SecureZero(text_.data(), text_.size());
+  text_.clear();
+  text_.shrink_to_fit();
 }
 
 }  // namespace nycdesk::json

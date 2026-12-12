@@ -261,6 +261,69 @@ int RunUnlockHelper(int session_id) {
   return kExitRejected;
 }
 
+// Launch a helper process into the target session (CreateProcessAsUser + TokenSessionId
+// + explicit desktop). The command line never carries a password.
+bool LaunchHelperProcess(int session_id, const HelperLaunch& plan, HANDLE std_in,
+                         PROCESS_INFORMATION* process, std::string* detail) {
+  if (process == nullptr || session_id < 0) {
+    return false;
+  }
+  *process = PROCESS_INFORMATION{};
+  SECURITY_ATTRIBUTES attributes{};
+  attributes.nLength = sizeof(attributes);
+  attributes.bInheritHandle = TRUE;
+  HANDLE service_token = nullptr;
+  HANDLE session_token = nullptr;
+  bool launched = false;
+  wchar_t detail_text[160] = L"";
+  if (!::OpenProcessToken(::GetCurrentProcess(),
+                          TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY |
+                              TOKEN_ADJUST_SESSIONID,
+                          &service_token)) {
+    std::swprintf(detail_text, 160, L"OpenProcessToken err=%lu", ::GetLastError());
+  } else if (!::DuplicateTokenEx(service_token, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
+                                 TokenPrimary, &session_token)) {
+    std::swprintf(detail_text, 160, L"DuplicateTokenEx err=%lu", ::GetLastError());
+  } else {
+    DWORD target = static_cast<DWORD>(session_id);
+    if (!::SetTokenInformation(session_token, TokenSessionId, &target, sizeof(target))) {
+      std::swprintf(detail_text, 160, L"SetTokenInformation err=%lu", ::GetLastError());
+    } else {
+      const std::wstring command = Widen(plan.command_line);
+      std::wstring desktop = Widen(plan.desktop);
+      STARTUPINFOW startup{};
+      startup.cb = sizeof(startup);
+      startup.dwFlags = STARTF_USESTDHANDLES;
+      startup.lpDesktop = desktop.empty() ? nullptr : desktop.data();
+      HANDLE nul = ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING, 0,
+                                 nullptr);
+      startup.hStdInput = std_in != nullptr ? std_in : nul;
+      startup.hStdOutput = nul;
+      startup.hStdError = nul;
+      std::vector<wchar_t> mutable_command(command.begin(), command.end());
+      mutable_command.push_back(L'\0');
+      const BOOL created = ::CreateProcessAsUserW(
+          session_token, nullptr, mutable_command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+          nullptr, nullptr, &startup, process);
+      if (!created) {
+        std::swprintf(detail_text, 160, L"CreateProcessAsUser err=%lu", ::GetLastError());
+      } else {
+        launched = true;
+      }
+      if (nul != INVALID_HANDLE_VALUE && nul != nullptr) {
+        ::CloseHandle(nul);
+      }
+    }
+  }
+  if (session_token != nullptr) ::CloseHandle(session_token);
+  if (service_token != nullptr) ::CloseHandle(service_token);
+  if (!launched && detail != nullptr) {
+    *detail = Narrow(std::wstring(detail_text));
+  }
+  return launched;
+}
+
 // 服务侧：把助手投放到目标会话。口令经匿名管道传递，写完立刻清零并关闭写端。
 int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::string& password,
                        std::uint32_t timeout_ms) {
@@ -282,82 +345,43 @@ int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::s
     return -1;
   }
 
-  HANDLE service_token = nullptr;
-  HANDLE session_token = nullptr;
-  int result = -1;
-  if (!::OpenProcessToken(::GetCurrentProcess(),
-                          TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_SESSIONID,
-                          &service_token)) {
+  const HelperLaunch plan = BuildHelperLaunch(exe_path, session_id);
+  PROCESS_INFORMATION process{};
+  std::string launch_detail;
+  if (!LaunchHelperProcess(session_id, plan, read_end, &process, &launch_detail)) {
     ::CloseHandle(read_end);
     ::CloseHandle(write_end);
     return -1;
   }
-  if (::DuplicateTokenEx(service_token, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation,
-                         TokenPrimary, &session_token)) {
-    DWORD target = static_cast<DWORD>(session_id);
-    if (::SetTokenInformation(session_token, TokenSessionId, &target, sizeof(target))) {
-      // 命令行与桌面名都来自纯逻辑的 BuildHelperLaunch（单测钉住：会话号进命令行、
-      // 口令不进、桌面必须是交互窗口站的 winsta0\default）。
-      const HelperLaunch plan = BuildHelperLaunch(exe_path, session_id);
-      std::wstring command = Widen(plan.command_line);
-      // lpDesktop 必须显式给：留空时子进程继承服务的 Service-0x0-3e7$，那个窗口站在
-      // 目标会话里不存在，OpenInputDesktop 永远拿不到锁屏的 winlogon 桌面。
-      std::wstring desktop = Widen(plan.desktop);
-      STARTUPINFOW startup{};
-      startup.cb = sizeof(startup);
-      startup.dwFlags = STARTF_USESTDHANDLES;
-      startup.lpDesktop = desktop.empty() ? nullptr : desktop.data();
-      startup.hStdInput = read_end;
-      // 子进程的任何输出都不该回到服务的控制台/管道（服务没有控制台，这里给 NUL）。
-      HANDLE nul = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
-                                 0, nullptr);
-      startup.hStdOutput = nul;
-      startup.hStdError = nul;
-      PROCESS_INFORMATION process{};
-      std::vector<wchar_t> mutable_command(command.begin(), command.end());
-      mutable_command.push_back(L'\0');
-      // CREATE_NO_WINDOW：助手没有界面，任何窗口都属于目标和桌面的意外。
-      if (::CreateProcessAsUserW(session_token, nullptr, mutable_command.data(), nullptr, nullptr,
-                                 TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
-        ::CloseHandle(read_end);  // 读端交给子进程后本端必须关掉，否则 EOF 永远不会到。
-        read_end = nullptr;
-        DWORD written = 0;
-        std::vector<std::uint8_t> payload(4 + password.size());
-        payload[0] = static_cast<std::uint8_t>(password.size() & 0xFF);
-        payload[1] = static_cast<std::uint8_t>((password.size() >> 8) & 0xFF);
-        payload[2] = 0;
-        payload[3] = 0;
-        for (std::size_t index = 0; index < password.size(); ++index) {
-          payload[4 + index] = static_cast<std::uint8_t>(password[index]);
-        }
-        const bool wrote = ::WriteFile(write_end, payload.data(),
-                                       static_cast<DWORD>(payload.size()), &written, nullptr) != FALSE &&
-                           written == payload.size();
-        Zeroize(payload.data(), payload.size());
-        ::CloseHandle(write_end);
-        write_end = nullptr;
-        if (wrote) {
-          if (::WaitForSingleObject(process.hProcess, timeout_ms) == WAIT_OBJECT_0) {
-            DWORD exit_code = 0;
-            ::GetExitCodeProcess(process.hProcess, &exit_code);
-            result = static_cast<int>(exit_code);
-          } else {
-            ::TerminateProcess(process.hProcess, 1);
-            result = -2;  // 超时：助手卡住，按不可用上报
-          }
-        }
-        ::CloseHandle(process.hThread);
-        ::CloseHandle(process.hProcess);
-      }
-      if (nul != INVALID_HANDLE_VALUE && nul != nullptr) {
-        ::CloseHandle(nul);
-      }
+  ::CloseHandle(read_end);
+  read_end = nullptr;
+  DWORD written = 0;
+  std::vector<std::uint8_t> payload(4 + password.size());
+  payload[0] = static_cast<std::uint8_t>(password.size() & 0xFF);
+  payload[1] = static_cast<std::uint8_t>((password.size() >> 8) & 0xFF);
+  payload[2] = 0;
+  payload[3] = 0;
+  for (std::size_t index = 0; index < password.size(); ++index) {
+    payload[4 + index] = static_cast<std::uint8_t>(password[index]);
+  }
+  const bool wrote = ::WriteFile(write_end, payload.data(),
+                                 static_cast<DWORD>(payload.size()), &written, nullptr) != FALSE &&
+                     written == payload.size();
+  Zeroize(payload.data(), payload.size());
+  ::CloseHandle(write_end);
+  int result = -1;
+  if (wrote) {
+    if (::WaitForSingleObject(process.hProcess, timeout_ms) == WAIT_OBJECT_0) {
+      DWORD exit_code = 0;
+      ::GetExitCodeProcess(process.hProcess, &exit_code);
+      result = static_cast<int>(exit_code);
+    } else {
+      ::TerminateProcess(process.hProcess, 1);
+      result = -2;
     }
   }
-  if (read_end != nullptr) ::CloseHandle(read_end);
-  if (write_end != nullptr) ::CloseHandle(write_end);
-  if (session_token != nullptr) ::CloseHandle(session_token);
-  if (service_token != nullptr) ::CloseHandle(service_token);
+  ::CloseHandle(process.hThread);
+  ::CloseHandle(process.hProcess);
   return result;
 }
 

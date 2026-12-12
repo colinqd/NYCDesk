@@ -57,6 +57,7 @@ object SettingsCatalog {
     const val GENERAL_MEDIA_CAMERA = "general_media_camera"
     const val GENERAL_MEDIA_MICROPHONE = "general_media_microphone"
     const val GENERAL_UNLOCK = "general_unlock_service"
+    const val GENERAL_UNLOCK_REMEMBER = "general_unlock_remember_password"
     const val GENERAL_ORIENTATION = "general_orientation"
     const val GENERAL_WHEEL = "general_wheel_sensitivity"
     const val GENERAL_DIAG = "general_diag_readout"
@@ -104,6 +105,12 @@ object SettingsCatalog {
         Item(
             GENERAL_UNLOCK, "远程解锁",
             "由被控端提供服务：本端只发送解锁请求，不安装服务",
+            Group.GENERAL, UNLOCK,
+        ),
+        Item(
+            GENERAL_UNLOCK_REMEMBER,
+            com.nycdesk.app.session.UnlockSecretSettings.TITLE,
+            com.nycdesk.app.session.UnlockSecretSettings.NOTE,
             Group.GENERAL, UNLOCK,
         ),
         Item(

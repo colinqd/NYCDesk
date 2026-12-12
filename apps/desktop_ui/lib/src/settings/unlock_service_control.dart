@@ -17,10 +17,28 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-
 import '../platform/command_runner.dart';
 import '../platform/executable_paths.dart';
+
+/// 安装（提权）的结论。**「被用户取消」必须与「安装失败」分开**：前者要重试入口，
+/// 后者要给得出失败原因；合成一句「安装失败」会让用户不知道是自己点了「否」。
+enum UnlockInstallOutcome { installed, cancelled, failed, scriptMissing }
+
+class UnlockInstallResult {
+  const UnlockInstallResult({required this.outcome, this.status, this.message});
+
+  final UnlockInstallOutcome outcome;
+
+  /// 安装成功之后实查到的服务状态（失败时为 null）。
+  final UnlockServiceStatus? status;
+
+  final String? message;
+
+  bool get ok => outcome == UnlockInstallOutcome.installed;
+
+  /// 失败/取消都要给重试入口；「已经装好」不需要。
+  bool get retryable => !ok;
+}
 
 /// ctl 的退出码（NYCD-61 定稿）。
 const int kUnlockExitOk = 0;
@@ -59,14 +77,19 @@ class UnlockServiceStatus {
   bool get running => state == UnlockServiceState.running;
 
   bool get manageable =>
-      state == UnlockServiceState.running || state == UnlockServiceState.stopped;
+      state == UnlockServiceState.running ||
+      state == UnlockServiceState.stopped;
 
   /// 设置页那行文字。**不可用必须说明是哪一种**：未安装与没权限是两件事。
   String get label => manageable ? state.label : '不可用（${state.label}）';
 }
 
 class UnlockServiceResult {
-  const UnlockServiceResult({required this.status, this.needsAdmin = false, this.message});
+  const UnlockServiceResult({
+    required this.status,
+    this.needsAdmin = false,
+    this.message,
+  });
 
   final UnlockServiceStatus status;
 
@@ -90,7 +113,10 @@ List<String> unlockCtlCandidates({
   bool? isWindows,
 }) {
   final bool windows = isWindows ?? Platform.isWindows;
-  final String executable = executableNameFor('nycdesk_unlock_ctl', isWindows: windows);
+  final String executable = executableNameFor(
+    'nycdesk_unlock_ctl',
+    isWindows: windows,
+  );
   final List<String> candidates = executableCandidates(
     appDirectory: appDirectory,
     environment: environment,
@@ -104,10 +130,17 @@ List<String> unlockCtlCandidates({
     return candidates;
   }
   final String separator = pathSeparatorFor(windows);
-  final String? programFiles = (environment ?? Platform.environment)['ProgramFiles'];
+  final String? programFiles =
+      (environment ?? Platform.environment)['ProgramFiles'];
   if (programFiles != null && programFiles.trim().isNotEmpty) {
     candidates.add(
-        <String>[programFiles.trim(), 'NYCDesk', 'unlock', executable].join(separator));
+      <String>[
+        programFiles.trim(),
+        'NYCDesk',
+        'unlock',
+        executable,
+      ].join(separator),
+    );
   }
   return candidates;
 }
@@ -118,17 +151,16 @@ String? resolveUnlockCtl({
   bool? isWindows,
   bool Function(String path)? exists,
   bool Function(String path)? isExecutable,
-}) =>
-    resolveFirstExisting(
-      unlockCtlCandidates(
-        appDirectory: appDirectory,
-        environment: environment,
-        isWindows: isWindows,
-      ),
-      isWindows: isWindows,
-      exists: exists,
-      isExecutable: isExecutable,
-    );
+}) => resolveFirstExisting(
+  unlockCtlCandidates(
+    appDirectory: appDirectory,
+    environment: environment,
+    isWindows: isWindows,
+  ),
+  isWindows: isWindows,
+  exists: exists,
+  isExecutable: isExecutable,
+);
 
 /// 解析 ctl 的单行 JSON。坏 JSON / 缺 `running` 一律 null —— 不猜状态。
 Map<String, Object?>? parseUnlockJson(String output) {
@@ -156,10 +188,10 @@ class UnlockServiceControl {
     String? ctlPath,
     Map<String, String>? environment,
     bool? isWindows,
-  })  : _commands = commands,
-        _ctlPath = ctlPath,
-        _environment = environment ?? Platform.environment,
-        _isWindows = isWindows ?? Platform.isWindows;
+  }) : _commands = commands,
+       _ctlPath = ctlPath,
+       _environment = environment ?? Platform.environment,
+       _isWindows = isWindows ?? Platform.isWindows;
 
   final CommandRunner _commands;
   final String? _ctlPath;
@@ -187,7 +219,8 @@ class UnlockServiceControl {
     if (ctl == null) {
       return null;
     }
-    final String script = '${File(ctl).parent.path}${Platform.pathSeparator}install-service.cmd';
+    final String script =
+        '${File(ctl).parent.path}${Platform.pathSeparator}install-service.cmd';
     return File(script).existsSync() ? script : null;
   }
 
@@ -204,7 +237,8 @@ class UnlockServiceControl {
   UnlockServiceStatus _statusFrom(int code, Map<String, Object?>? json) {
     final bool running = json?['running'] == true;
     final bool available = json?['available'] == true;
-    final String? reason = json?['reason'] is String ? json!['reason'] as String : null;
+    final String? reason =
+        json?['reason'] is String ? json!['reason'] as String : null;
     if (code == kUnlockExitNeedsAdmin && (json == null || !running)) {
       // 没权限**且**服务没在跑：如实说「需要管理员」。如果服务其实在跑（只是停不掉），
       // 下面按运行中报——界面上把在跑的服务显示成"不可用"比没权限更误导。
@@ -245,7 +279,9 @@ class UnlockServiceControl {
   Future<UnlockServiceStatus> query() async {
     if (!_isWindows) {
       return const UnlockServiceStatus(
-          state: UnlockServiceState.notInstalled, reason: '仅 Windows 提供远程解锁服务');
+        state: UnlockServiceState.notInstalled,
+        reason: '仅 Windows 提供远程解锁服务',
+      );
     }
     final CommandResult result = await _run(<String>['status', '--json']);
     return _statusFrom(result.code, parseUnlockJson(result.output));
@@ -256,7 +292,11 @@ class UnlockServiceControl {
   Future<UnlockServiceResult> stop() => _apply('off');
 
   Future<UnlockServiceResult> _apply(String verb) async {
-    final CommandResult result = await _run(<String>['service', verb, '--json']);
+    final CommandResult result = await _run(<String>[
+      'service',
+      verb,
+      '--json',
+    ]);
     final Map<String, Object?>? json = parseUnlockJson(result.output);
     final UnlockServiceStatus status = _statusFrom(result.code, json);
     if (result.code == kUnlockExitOk) {
@@ -271,26 +311,110 @@ class UnlockServiceControl {
     );
   }
 
-  /// 一次性重新授权：以管理员运行安装脚本（它会补上服务控制权限）。
+  /// 安装/重新授权：弹一次 UAC 运行安装脚本，并把「用户点了否」与真正的失败分开。
   ///
   /// 为什么不是"以管理员 sc start"：权限不是 sc 能自己给的，安装脚本里那一步
   /// `sc sdset` 才是。把它包装成一次 UAC，是这条链上唯一有效的补救动作。
-  Future<String?> elevateAndGrant() async {
+  ///
+  /// UAC 被拒时 Windows 的错误码是 1223（ERROR_CANCELLED），PowerShell 的
+  /// `Start-Process` 会抛 Win32Exception；脚本把它连同异常消息一起打到 stderr，
+  /// 这里只认这个码，不把任意失败都猜成「用户取消」。
+  Future<UnlockInstallResult> install() async {
+    if (!_isWindows) {
+      return const UnlockInstallResult(
+        outcome: UnlockInstallOutcome.failed,
+        message: '仅 Windows 提供远程解锁服务',
+      );
+    }
     final String? script = installScriptPath;
     if (script == null) {
-      return '找不到 install-service.cmd：请以管理员身份重新运行安装包里的安装脚本';
+      return const UnlockInstallResult(
+        outcome: UnlockInstallOutcome.scriptMissing,
+        message: '找不到 install-service.cmd：请以管理员身份重新运行安装包里的安装脚本',
+      );
     }
-    try {
-      final ProcessResult result = await Process.run('powershell', <String>[
-        '-NoProfile',
-        '-Command',
-        'Start-Process -Verb RunAs -FilePath cmd.exe -ArgumentList '
-            "'/c \"\"$script\"\"' -Wait -WindowStyle Hidden",
-      ]);
-      return result.exitCode == 0 ? null : '提权失败（退出码 ${result.exitCode}）';
-    } on ProcessException catch (error) {
-      debugPrint('[nycdesk] 提权失败：${error.message}');
-      return '提权失败：${error.message}';
+    final CommandResult result = await _commands.run('powershell', <String>[
+      '-NoProfile',
+      '-Command',
+      _elevationScript(script),
+    ]);
+    if (result.code == -1) {
+      return UnlockInstallResult(
+        outcome: UnlockInstallOutcome.failed,
+        message: '无法启动提权进程：${_tail(result.output)}',
+      );
     }
+    if (_uacCancelled(result.code, result.output)) {
+      return const UnlockInstallResult(
+        outcome: UnlockInstallOutcome.cancelled,
+        message: '你在 UAC 对话框里点了「否」，服务没有安装；点下面的「重新安装」会再弹一次 UAC',
+      );
+    }
+    if (result.code != 0) {
+      return UnlockInstallResult(
+        outcome: UnlockInstallOutcome.failed,
+        message: '安装脚本失败（退出码 ${result.code}）：${_tail(result.output)}',
+      );
+    }
+    final UnlockServiceStatus status = await query();
+    if (!status.manageable) {
+      return UnlockInstallResult(
+        outcome: UnlockInstallOutcome.failed,
+        status: status,
+        message:
+            '安装脚本已结束，但服务仍不可用：${status.label}'
+            '${status.reason == null ? '' : '（${status.reason}）'}',
+      );
+    }
+    return UnlockInstallResult(
+      outcome: UnlockInstallOutcome.installed,
+      status: status,
+    );
+  }
+
+  /// 兼容入口：只需要一行错误文案的调用方（设置页已改用 [install] 的确定状态）。
+  Future<String?> elevateAndGrant() async {
+    final UnlockInstallResult result = await install();
+    return result.ok ? null : (result.message ?? '安装失败');
+  }
+
+  /// 用一次 UAC 运行安装脚本；失败时把 Win32 错误码写进 stderr，供上层区分 1223。
+  static String _elevationScript(String script) {
+    final String quoted = script.replaceAll("'", "''");
+    return "\$ErrorActionPreference='Stop'; "
+        'try { '
+        "\$p = Start-Process -Verb RunAs -FilePath cmd.exe -ArgumentList '/c \"\"$quoted\"\"' "
+        '-Wait -PassThru -WindowStyle Hidden; exit \$p.ExitCode '
+        '} catch { '
+        '\$e = \$_.Exception; '
+        '\$code = 0; '
+        'if (\$e -is [System.ComponentModel.Win32Exception]) { \$code = \$e.NativeErrorCode } '
+        'elseif (\$e.InnerException -is [System.ComponentModel.Win32Exception]) '
+        '{ \$code = \$e.InnerException.NativeErrorCode }; '
+        '[Console]::Error.WriteLine("NYCDESK_UAC_CODE=\$code"); '
+        '[Console]::Error.WriteLine(\$e.Message); '
+        'exit \$(if (\$code -ne 0) { \$code } else { 1 }) '
+        '}';
+  }
+
+  static bool _uacCancelled(int code, String output) =>
+      code == 1223 ||
+      output.contains('NYCDESK_UAC_CODE=1223') ||
+      output.contains('0x800704C7') ||
+      output.toLowerCase().contains('operation was canceled by the user') ||
+      output.contains('操作已被用户取消') ||
+      output.contains('操作被用户取消');
+
+  static String _tail(String output) {
+    final List<String> lines =
+        output
+            .split('\n')
+            .map((String line) => line.trim())
+            .where(
+              (String line) =>
+                  line.isNotEmpty && !line.startsWith('NYCDESK_UAC_CODE='),
+            )
+            .toList();
+    return lines.isEmpty ? '无输出' : lines.last;
   }
 }

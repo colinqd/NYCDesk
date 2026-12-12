@@ -41,6 +41,11 @@ Status StoreSessionKey(const std::string& path, const HmacKey& key);
 // 生成新密钥并落盘。随机源是 crypto::RandomBytes（D-018），失败即失败，不回退。
 Status CreateSessionKey(const std::string& path, HmacKey* out);
 
+// 宿主侧一步到位：读会话密钥，缺失时补建（DACL 由 StoreSessionKey 收窄）。
+// 为什么放在这里而不是各平台壳各写一遍：宿主与锁屏共享通道都走同一条路径，
+// 两份实现迟早分叉成「解锁能连、锁屏共享连不上」这种只在真机出现的故障。
+Status LoadOrCreateSessionKey(int session_id, HmacKey* out, std::string* detail);
+
 // hex 化（日志里只允许出现它的摘要；本函数给测试与联调脚本用）。
 std::string KeyToHex(const HmacKey& key);
 

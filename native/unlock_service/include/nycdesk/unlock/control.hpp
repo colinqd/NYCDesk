@@ -35,6 +35,8 @@ enum class ControlCommand {
   Serve,
   // 助手进程入口（由服务在目标会话里拉起，参数只有会话号；口令走 stdin 管道）。
   Helper,
+  // 锁屏画面助手入口（由服务在目标会话里拉起；token/矩形/帧率在命令行，口令不经过它）。
+  LockScreenHelper,
   // 宿主侧客户端（ctl）
   Ping,
   Key,
@@ -66,6 +68,9 @@ struct ControlRequest {
   bool service_enabled{false};
   KeyEvent key;
   MouseEvent mouse;
+  // 仅 LockScreenHelper：服务生成的 16 位令牌与要共享的源矩形。
+  std::string lock_token;
+  LockScreenStart lock_target;
   // command == Invalid 时的可读原因（直接给用户看，不复述用法全文）。
   std::string error;
 };
@@ -148,6 +153,10 @@ struct HelperLaunch {
 // `sc.exe` 的参数计划（不含 "sc" 本身，逐条按顺序执行）。
 // 用 `<vector<string>>` 而不是拼一整条命令行：路径里有空格时，拼串是最常见的安装失败原因。
 HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id);
+// 锁屏画面助手的投放参数：会话号 + 令牌 + 源矩形 + 帧率。桌面同样是 winsta0\default
+// （助手先落在交互窗口站，再自己 OpenInputDesktop 切到 Winlogon）。
+HelperLaunch BuildLockScreenHelperLaunch(const std::string& exe_path, int session_id,
+                                         const std::string& token, const LockScreenStart& target);
 std::vector<std::vector<std::string>> BuildInstallPlan(const std::string& exe_path);
 // 服务已存在时的「改成现在该有的样子」：改 binPath + 确保自启（不重建、不删配置）。
 std::vector<std::vector<std::string>> BuildUpgradePlan(const std::string& exe_path);

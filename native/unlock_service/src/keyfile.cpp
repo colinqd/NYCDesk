@@ -125,6 +125,21 @@ Status CreateSessionKey(const std::string& path, HmacKey* out) {
   return Status::Ok;
 }
 
+Status LoadOrCreateSessionKey(int session_id, HmacKey* out, std::string* detail) {
+  if (out == nullptr || session_id < 0) {
+    return Status::InvalidArgument;
+  }
+  const std::string path = KeyPathForSession(session_id);
+  Status loaded = LoadSessionKey(path, out);
+  if (loaded == Status::NotFound) {
+    loaded = CreateSessionKey(path, out);
+  }
+  if (loaded != Status::Ok && detail != nullptr) {
+    *detail = std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + path;
+  }
+  return loaded;
+}
+
 std::string KeyToHex(const HmacKey& key) {
   static const char kDigits[] = "0123456789abcdef";
   std::string hex;

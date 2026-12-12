@@ -61,6 +61,8 @@ import com.nycdesk.app.R
 import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
+import com.nycdesk.app.crypto.KeystoreUnlockCodec
+import com.nycdesk.app.crypto.SharedPrefsSecretSink
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.AccessibilityInputSink
 import com.nycdesk.app.input.ButtonLatch
@@ -165,6 +167,8 @@ import com.nycdesk.app.session.LanePhase
 import com.nycdesk.app.session.SessionControl
 import com.nycdesk.app.session.SessionMediaLink
 import com.nycdesk.app.session.UnlockGate
+import com.nycdesk.app.session.UnlockSecretSettings
+import com.nycdesk.app.session.UnlockSecretStore
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
@@ -596,6 +600,25 @@ class MainActivity : Activity() {
      */
     private val remoteUnlock = RemoteUnlockState()
     private var remoteNotice: TextView? = null
+
+    /**
+     * 记住的锁屏密码（功能 1）：密文在 SharedPreferences，密钥在 AndroidKeyStore。
+     *
+     * 只在「点解锁发出去」到「收到 ack」之间持有这一次的明文（[pendingUnlockPassword]），
+     * 收到结论立刻置 null；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
+     */
+    private val unlockSecrets: UnlockSecretStore by lazy {
+        UnlockSecretStore(
+            KeystoreUnlockCodec(),
+            SharedPrefsSecretSink(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)),
+        ) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(UnlockSecretSettings.KEY, UnlockSecretSettings.default())
+        }
+    }
+
+    /** 本次在途解锁的明文，仅用于成功之后写回 Keystore；收到 ack 即清空引用。 */
+    private var pendingUnlockPassword: String? = null
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     private var edgePanPush = EdgeAutoPan.Push()
@@ -2400,6 +2423,8 @@ class MainActivity : Activity() {
 
         section(general, SettingsCatalog.UNLOCK)
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_UNLOCK, "由被控端提供"))
+        val (rememberRow, _) = unlockRememberRow()
+        general.body.addView(rememberRow)
 
         section(general, SettingsCatalog.LOOK)
         val orientationRow = settingsRow(SettingsCatalog.GENERAL_ORIENTATION, "—")
@@ -4654,9 +4679,9 @@ class MainActivity : Activity() {
 
         // 远端控制状态条（锁屏 / 隐私屏，schema_rev 12）：贴在顶部状态条**下面**一行。
         //
-        // 为什么必须有这一条：锁屏之后被控端画面会变黑、输入也会失效，而这**不是断线**。
-        // 没有这句话，用户会把「远端黑了」判成连接坏了，去重连、再锁一次，反复折腾——
-        // 而重连之后远端仍然是锁的（锁屏是 Winlogon 桌面的事实，不是本连接的）。
+        // 为什么必须有这一条：锁屏之后画面会切到 Windows 安全桌面（登录界面），用户容易
+        // 把它当成「画面坏了/断线了」。功能 2 之后这张画面**可看也可输入**：可以直接在画面里
+        // 输密码，也可以点「远程解锁」让被控端代输。重连不会绕过锁屏（它是 Winlogon 的事实）。
         // 点一下收起：提示条长期压在画面上会挡内容，但它会在下一次状态变化时回来。
         remoteNotice = TextView(this).apply {
             textSize = 11f
@@ -6798,6 +6823,37 @@ class MainActivity : Activity() {
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(key, checked).apply()
                 note((if (checked) "已允许" else "已拒绝") + "：" + item.title)
                 renderMediaConsent()
+            }
+        }
+        row.row.addView(toggle)
+        return row.row to toggle
+    }
+
+    /**
+     * 设置 → 通用 → 远程解锁服务的一行：「记住锁屏密码（加密）」开关。
+     *
+     * 默认开启（用户 2026-12-12 的口径：输入一次，以后点解锁就直接解锁）。关掉时
+     * **立刻**清掉已记住的密文与 Keystore 密钥；只是把开关置灰不算关闭。
+     */
+    private fun unlockRememberRow(): Pair<View, Switch> {
+        val item = requireNotNull(SettingsCatalog.item(SettingsCatalog.GENERAL_UNLOCK_REMEMBER)) {
+            "设置项未登记：${SettingsCatalog.GENERAL_UNLOCK_REMEMBER}"
+        }
+        val row = ui.row(item.title, item.note)
+        val toggle = Switch(this).apply {
+            isChecked = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(UnlockSecretSettings.KEY, UnlockSecretSettings.default())
+            contentDescription = item.title
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putBoolean(UnlockSecretSettings.KEY, checked).apply()
+                if (!checked) {
+                    unlockSecrets.clear()
+                    note("已关闭记住密码并清除已保存的密文")
+                } else {
+                    note("已开启记住密码：下次解锁成功后保存")
+                }
+                row.subtitle.text = UnlockSecretSettings.stateText(checked)
             }
         }
         row.row.addView(toggle)
@@ -9006,6 +9062,14 @@ class MainActivity : Activity() {
             showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
             return
         }
+        // 功能 1：记住过密码就直接发送，不再弹输入框（用户点名的「点解锁即自动解锁」）。
+        // 记忆不可用（从未保存/密钥失效/开关关着）才走一次性输入。
+        val remembered = unlockSecrets.recall()
+        if (remembered != null) {
+            note("解锁：使用记住的密码")
+            sendUnlockAttempt(remembered)
+            return
+        }
         val input = EditText(this).apply {
             inputType = 0x00000081 // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
@@ -9046,6 +9110,7 @@ class MainActivity : Activity() {
             return
         }
         remoteUnlock.noteAttemptSent(seq)
+        pendingUnlockPassword = password
         applyUnlockUi()
         scheduleUnlockTimeout(seq)
         inputExecutor.execute {
@@ -9055,6 +9120,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     // 异常消息里可能带请求内容：只取类型名，不回显 message。
                     if (remoteUnlock.onSendFailed(seq, e.javaClass.simpleName)) {
+                        pendingUnlockPassword = null
                         showError(remoteUnlock.lastMessage ?: "发送失败")
                         applyUnlockUi()
                     }
@@ -9067,6 +9133,7 @@ class MainActivity : Activity() {
         // 比被控端自己的预算宽：宿主给助手 30s（含输入与 WTS 判定），这里再留 5s 余量。
         stage.postDelayed({
             if (remoteUnlock.onTimeout(seq)) {
+                pendingUnlockPassword = null
                 showError(remoteUnlock.lastMessage ?: "解锁超时")
                 applyUnlockUi()
             }
@@ -9245,21 +9312,41 @@ class MainActivity : Activity() {
                 errorCode = ack.errorCode,
                 message = ack.message,
             )
-            is SessionControlAck.Unlock -> {
-                if (remoteUnlock.onAck(ack.seq, ack.ok, ack.errorCode, ack.message)) {
-                    // 口令的结论只在这里显示一次；**不重开对话框**，用户要再试必须自己再点
-                    // 一次入口（避免手滑连点把三次机会用完）。
-                    showError(remoteUnlock.lastMessage ?: "解锁失败")
-                    if (ack.ok) {
-                        // 解锁成功之后立刻向服务问一次真值：会话已解锁，开关的 available
-                        // 会从「无交互会话」翻成可用，界面不该等到下一次会话才更新。
-                        requestUnlockServiceState()
-                    }
-                }
-                applyUnlockUi()
-            }
+            is SessionControlAck.Unlock -> onUnlockAck(ack)
         }
         applyRemoteControlUi()
+    }
+
+    /**
+     * 解锁结论：成功才写回 Keystore，口令被拒就清掉记忆。
+     *
+     * 单独一层是为了让 [handleControlAck] 保持「一条 ack 一个分支」的浅结构；
+     * 这里的每条规则（不重开对话框、失败清记忆）都只在这一处生效。
+     */
+    private fun onUnlockAck(ack: SessionControlAck.Unlock) {
+        val attemptedPassword = pendingUnlockPassword
+        if (remoteUnlock.onAck(ack.seq, ack.ok, ack.errorCode, ack.message)) {
+            pendingUnlockPassword = null
+            // 口令的结论只在这里显示一次；**不重开对话框**，用户要再试必须自己再点
+            // 一次入口（避免手滑连点把三次机会用完）。
+            if (ack.ok) {
+                val remembered = attemptedPassword != null && unlockSecrets.remember(attemptedPassword)
+                val message = remoteUnlock.lastMessage ?: "已在被控端完成解锁"
+                showError(
+                    if (remembered) message
+                    else message + "（密码未记住：设备加密不可用或开关已关闭）",
+                )
+                // 解锁成功之后立刻向服务问一次真值：会话已解锁，开关的 available
+                // 会从「无交互会话」翻成可用，界面不该等到下一次会话才更新。
+                requestUnlockServiceState()
+            } else {
+                // 口令被拒 = 这段记忆大概率已经过期（用户改过 Windows 密码）。
+                // 继续拿它自动重试只会消耗账户锁定机会，所以立刻清掉。
+                if (ack.errorCode == RemoteUnlockState.ERROR_WRONG_PASSWORD) unlockSecrets.clear()
+                showError(remoteUnlock.lastMessage ?: "解锁失败")
+            }
+        }
+        applyUnlockUi()
     }
 
     /**
