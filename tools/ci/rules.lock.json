@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "29245a03b7e87b02",
-          "value": 24553,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "4aed72c6cf357607",
+          "value": 24571,
+          "why": "COL-98：上传落点回到 target_dir + 建目录失败保留成因；新增 3 条用例，dup digest 变化后重锚基线（dup=24141 cap=24571 headroom=430）"
         },
         "abs_headroom": {
-          "digest": "fabf5b7fedb3e62a",
-          "value": 412,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "fed88b40aba63cac",
+          "value": 430,
+          "why": "COL-98：上传落点回到 target_dir + 建目录失败保留成因；新增 3 条用例，dup digest 变化后重锚基线（dup=24141 cap=24571 headroom=430）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7a9b775036b53680",
-          "value": "51f210cb778f71bd6b6d8ef44b13afbbddf736d138214250094b2214a25c1bf0",
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "27c0ef2780fe40f9",
+          "value": "bf99034f858ed880436fb46d666e54693771e50f9152623732e3a2c2448b82a0",
+          "why": "COL-98：上传落点回到 target_dir + 建目录失败保留成因；新增 3 条用例，dup digest 变化后重锚基线（dup=24141 cap=24571 headroom=430）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0677f3c72272d4c2",
-          "value": 1636894,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "a321343e51926b45",
+          "value": 1638073,
+          "why": "COL-98：上传落点回到 target_dir + 建目录失败保留成因；新增 3 条用例，dup digest 变化后重锚基线（dup=24141 cap=24571 headroom=430）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

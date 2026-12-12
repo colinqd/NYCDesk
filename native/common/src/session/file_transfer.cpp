@@ -751,10 +751,18 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
   const fs::path directory = PathFromUtf8(target_directory);
   std::error_code error;
   // 显式 target_dir 已经由解析器证明存在；默认目录可能还没建（首次接收），建一次无害。
+  // 建不出来必须说清「哪个目录、因为什么」：权限 / 空间 / 路径不可分档时，用户会去换目录
+  // 而不是去开权限（与 .part 的 AccessDenied 不许报成 NoSpace 是同一条纪律）。
   fs::create_directories(directory, error);
   if (error) {
-    Reject(offer, protocol::FileRejectReason::Unsupported,
-           "cannot create the target directory");
+    const protocol::FileRejectReason reason = error == std::errc::permission_denied
+                                                  ? protocol::FileRejectReason::Denied
+                                              : error == std::errc::no_space_on_device
+                                                  ? protocol::FileRejectReason::NoSpace
+                                                  : protocol::FileRejectReason::Unsupported;
+    Reject(offer, reason,
+           std::string("cannot create the directory ") + target_directory + ": " +
+               error.message());
     return;
   }
 
@@ -793,6 +801,7 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
 
   transfer_id_ = offer.transfer_id;
   name_ = offer.name;
+  directory_ = target_directory;
   part_path_ = part_path;
   size_ = offer.size;
   expected_ = part_size;
@@ -990,7 +999,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
 
   std::string final_path;
   const Status placed =
-      PlacePartFile(policy_.directory, name_, transfer_id_, part_path_, &final_path);
+      PlacePartFile(directory_, name_, transfer_id_, part_path_, &final_path);
   if (!IsOk(placed)) {
     part_sink_->Remove(part_path_);
     state_ = State::Idle;
@@ -1026,6 +1035,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
 
 void FileTransferReceiver::Deliver(FileReceiveResult result) {
   transfer_id_.clear();
+  directory_.clear();
   part_path_.clear();
   name_.clear();
   size_ = 0;
