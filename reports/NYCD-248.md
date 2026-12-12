@@ -1,5 +1,8 @@
 # NYCD-248（COL-73/85）远程解锁：锁屏画面 + 画面内输入 + Android 记住密码
 
+- PR：https://github.com/colinqd/NYCDesk/pull/33（base `main`）
+- head：`9f70841aa`（2026-12-12 提交 `feat(unlock): 锁屏安全桌面画面/输入通道 + Android Keystore 记住密码（COL-73/85）`）
+
 ## 1. 结论
 
 功能 2（优先）与功能 1 的代码已落地并通过本地可自动化的验证：
