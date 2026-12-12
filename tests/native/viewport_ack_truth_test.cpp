@@ -749,6 +749,13 @@ TEST(viewport_clear_budget_report_to_full_frame) {
 // 预算 1000ms：比 viewport_clear_budget 的 300ms 宽，因为这里要允许一次真正的编码器
 // 新建；它钉的是"会推进"，不是"重建有多快"。
 TEST(viewport_resize_rebuilds_encoder_within_budget) {
+  // 要验线上序号就必须真的出包：kNone 模式下 TakePacket 恒 NotFound，一条 keyframe_idr 都
+  // 不会有，序号断言会被"什么都没发生"满足（本仓库记过这个反面教材）。
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
+  // 从启动前就开始抓：会话开头那颗 IDR 也要算进序号序列，否则"只看到一颗"会让下面
+  // 的单调性断言被"什么都没发生"满足。
+  const std::string log_path = nycdesk::test::TempLogPath("resize_wire_id");
+  nycdesk::test::StdoutCapture capture(log_path);
   nycdesk::session::HostConfig config = MakeConfig(/*with_scaler=*/true);
   nycdesk::test::InProcessHost host;
   CHECK(host.Start(config));
@@ -763,6 +770,8 @@ TEST(viewport_resize_rebuilds_encoder_within_budget) {
                                  []() { return nycdesk::test::ReadEncodedInput().encodes > 0; }));
   // 基线清零：下面数的"新建了几颗"只属于这次 resize。
   nycdesk::test::ResetEncodedInput();
+  // 线上序号也一起验（见用例开头）：编码器重建会从 0 重新数，对端组帧器把序号回退当成
+  // "过期帧"丢，2026-12-12 CI 的 session_recovery 就是这么红的（last=1280x720）。
   const std::uint64_t sent_us = host.clock().NowUs();
   const std::string body = EncodeCenterViewportBody();
   CHECK(IsOk(channel->SendMessage(nycdesk::MakeSpan(
@@ -789,6 +798,25 @@ TEST(viewport_resize_rebuilds_encoder_within_budget) {
   CHECK_EQ(static_cast<int>(life.live_reconfigures), 0);  // 没人拿活动编码器改媒体类型
   CHECK(life.creates >= 1);                               // 确实新建了一颗（修前是 0）
   host.Stop();
+
+  // 看宿主真的发出去的 IDR 序号：重建之后那颗必须比之前的更大。
+  const std::string log = capture.Read();
+  std::vector<std::uint32_t> idr_ids;
+  const std::string marker = "video_keyframe frame_id=";
+  for (std::size_t at = log.find(marker); at != std::string::npos; at = log.find(marker, at + 1)) {
+    idr_ids.push_back(static_cast<std::uint32_t>(std::strtoul(log.c_str() + at + marker.size(), nullptr, 10)));
+  }
+  CHECK(idr_ids.size() >= 2);  // 会话开头一颗 + 改尺寸后那颗
+  bool increasing = idr_ids.size() >= 2;
+  for (std::size_t i = 1; i < idr_ids.size(); ++i) {
+    if (idr_ids[i] <= idr_ids[i - 1]) {
+      increasing = false;
+    }
+  }
+  CHECK(increasing);  // 序号回退 = 对端把新几何的帧全当 TooOld 丢掉
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
 }
 
 // ---------------------------------------------------------------------------

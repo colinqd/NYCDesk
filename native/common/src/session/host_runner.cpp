@@ -1038,6 +1038,12 @@ Status RunHost(const HostConfig& config) {
   // 这颗编码器有没有真的交出过一帧。没有的时候改媒体类型是安全的初始化（首帧几何），
   // 有过之后就只能换新对象 —— 活动 MFT 上的 Configure 会和它自己的工作线程抢状态。
   bool encoder_streamed = false;
+  // 线上 frame_id 的基数（2026-12-12 CI）：编码器重建会把它自己的序号从 0 数起，而
+  // 对端组帧器用「已交付的最大 frame_id」判 TooOld —— 序号一回退，新几何的每一帧都被当成
+  // 过期丢掉（session_recovery 就是 last=1280x720、181 帧只解出 118）。所以发出去的号由
+  // 会话层续：wire = frame_id_base + 编码器内部号。
+  std::uint32_t frame_id_base = 0;
+  std::uint32_t frame_id_high_water = 0;
   std::uint64_t video_frame_index = 0;
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
@@ -1922,6 +1928,9 @@ Status RunHost(const HostConfig& config) {
 
   const auto rebuild_encoder = [&](std::uint32_t width, std::uint32_t height, const char* why,
                                    bool planned = false) {
+    // 新编码器从 0 开始数：接着会话已经发出去的号往后排，别让对端把新流当成过期帧。
+    frame_id_base = frame_id_high_water + 1;
+    have_last_keyframe_id = false;  // 序号空间换了，GOP 间距不能拿旧值减
     release_encoder();
     media::EncoderConfig adjusted = encoder_config;
     adjusted.width = static_cast<std::uint16_t>(width);
@@ -2124,6 +2133,10 @@ Status RunHost(const HostConfig& config) {
       ++video_packets_out;
       if (video_done) {
         continue;
+      }
+      packet.frame_id = frame_id_base + packet.frame_id;
+      if (packet.frame_id > frame_id_high_water) {
+        frame_id_high_water = packet.frame_id;
       }
       // 故障注入：模拟链路整帧丢失（诊断/自测专用，默认关闭）。
       // 为什么在上层丢而不是在 SendEncodedFrame 里丢：分片是线上事实，丢帧是会话策略，
