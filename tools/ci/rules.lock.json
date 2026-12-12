@@ -5,12 +5,12 @@
         "abs_cap": {
           "digest": "fcf15d230a8eb674",
           "value": 24281,
-          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
+          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
         },
         "abs_headroom": {
           "digest": "8def3488486c17df",
           "value": 538,
-          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
+          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -25,7 +25,7 @@
         "files": {
           "digest": "a183251a8414fd81",
           "value": 1143,
-          "why": "COL-264 客户端补 CSD+IDR：dup 基线随代码变更重签（input_digest 8107b12ed85c，dup 23743 / cap 24279，公式与阈值未动）"
+          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -35,7 +35,7 @@
         "input_digest": {
           "digest": "91e5bd7297911cc0",
           "value": "9e8c36dac80c7aacc1652e515003edf376dc30da05e3735450f9ecb449e64b12",
-          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
+          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -45,7 +45,7 @@
         "total_tokens": {
           "digest": "779ef481f9f8389c",
           "value": 1618709,
-          "why": "COL-264 自审补同步与换会话清空后，dup 基线随代码变更重签（input_digest 9e8c36dac80c，dup 23743 / cap 24281，公式与阈值未动）"
+          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
