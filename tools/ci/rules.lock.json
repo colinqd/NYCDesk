@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "af859672a5edad4a",
-          "value": 24224,
-          "why": "COL-278 键盘字母页 + ABI v1.23"
+          "digest": "6362dabc64170d6a",
+          "value": 24254,
+          "why": "COL-262：按实测重新签 dup 基线（23743 tokens / ratio 1.47%，cap 与公式未改），让 ratchet 重新生效"
         },
         "abs_headroom": {
-          "digest": "51d089cdaf0c968c",
-          "value": 481,
-          "why": "COL-278 键盘字母页 + ABI v1.23"
+          "digest": "2c69bc9b34fb0800",
+          "value": 511,
+          "why": "COL-262：按实测重新签 dup 基线（23743 tokens / ratio 1.47%，cap 与公式未改），让 ratchet 重新生效"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "files": {
-          "digest": "d7008e68b135c3c7",
-          "value": 1135,
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "bc10b57514d76124",
+          "value": 1140,
+          "why": "COL-262：按实测重新签 dup 基线（23743 tokens / ratio 1.47%，cap 与公式未改），让 ratchet 重新生效"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "194c4ae92c399eed",
-          "value": "8c28001070d0e483f6ae924caf8f2e3bfd3664fbf60047119749fb790f73236b",
-          "why": "COL-278 键盘字母页 + ABI v1.23"
+          "digest": "6cd663442440e334",
+          "value": "4c5edc534f8501b18da82651a90b8c7b2ce2cc372c0e09aee81a7618db30b191",
+          "why": "COL-262：按实测重新签 dup 基线（23743 tokens / ratio 1.47%，cap 与公式未改），让 ratchet 重新生效"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fd0af8c01be89f4b",
-          "value": 1614965,
-          "why": "COL-278 键盘字母页 + ABI v1.23"
+          "digest": "047f6f15ba06189a",
+          "value": 1616956,
+          "why": "COL-262：按实测重新签 dup 基线（23743 tokens / ratio 1.47%，cap 与公式未改），让 ratchet 重新生效"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
