@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e002efda4d67c1da",
-          "value": 24570,
-          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
+          "digest": "2faa7f84a571a829",
+          "value": 24587,
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "abs_headroom": {
-          "digest": "2d1007980f492153",
-          "value": 429,
-          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
+          "digest": "748064be03a08df8",
+          "value": 314,
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "aea5da8285afb775",
-          "value": 24141,
-          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "b5c98d9d480bc133",
+          "value": 24273,
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "files": {
-          "digest": "3aa82834b765ea04",
-          "value": 1156,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "589302a339e50595",
+          "value": 1158,
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "42a45310ddc6f629",
-          "value": "e98ff00742144f2cd06d3d0d23311b69d00d14ea18cd42fa9ba649687874b30b",
-          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
+          "digest": "1c8511b57c9c16bb",
+          "value": "f054b7de58a2970b4935c9efc11dc37931df8a29d789222d26ee41d9b7d316bf",
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "884696116d0068c7",
-          "value": 1638029,
-          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
+          "digest": "fbfb8938db6848be",
+          "value": 1639110,
+          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
