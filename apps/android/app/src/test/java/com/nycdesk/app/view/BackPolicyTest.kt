@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * 返回手势的两级判定（NYCD-186，用户 2026-12-08）。
@@ -20,14 +19,6 @@ class BackPolicyTest {
     private val mainActivity: String by lazy { read("src/main/java/com/nycdesk/app/MainActivity.kt") }
 
     private val appShell: String by lazy { read("src/main/java/com/nycdesk/app/view/AppShell.kt") }
-
-    private fun read(relative: String): String {
-        val file = File(relative)
-        assertTrue("找不到源文件：${file.absolutePath}", file.isFile)
-        return file.readText()
-    }
-
-    private fun occurrences(text: String, needle: String): Int = text.split(needle).size - 1
 
     @Test
     fun oneBackOutsideHomeGoesBackToHome() {

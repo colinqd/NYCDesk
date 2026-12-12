@@ -1,8 +1,5 @@
 package com.nycdesk.app.net.host
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -10,7 +7,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import com.nycdesk.app.R
+import com.nycdesk.app.system.ForegroundNotice
 
 /**
  * 被控中的前台服务：`mediaProjection` + `dataSync` 两种类型。
@@ -60,32 +57,20 @@ class HostService : Service() {
     }
 
     private fun startForegroundCompat(projectionGranted: Boolean, port: Int) {
-        val notification = buildNotification(port)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                (if (projectionGranted) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
-            startForeground(NOTIFICATION_ID, notification, type)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun buildNotification(port: Int): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
-            .setSmallIcon(R.drawable.ic_session)
-            .setContentTitle(HostTexts.NOTIFICATION_TITLE)
-            .setContentText(HostTexts.notificationText(port))
-            .setOngoing(true)
-            .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setContentIntent(disconnectIntent())
-            .build()
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+            (if (projectionGranted) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+        ForegroundNotice.start(
+            this,
+            NOTIFICATION_ID,
+            ForegroundNotice.build(
+                this,
+                CHANNEL_ID,
+                HostTexts.NOTIFICATION_TITLE,
+                HostTexts.notificationText(port),
+                disconnectIntent(),
+            ),
+            type,
+        )
     }
 
     /** 点通知 = 断开。用 getService 而不是 getActivity：不需要把用户带回任何界面。 */
@@ -105,20 +90,12 @@ class HostService : Service() {
      * 被控端自己的通知渠道（与主控端"会话保活"分渠道：两条通知的语义相反，
      * 用户关掉一条不该连带关掉另一条）。LOW：状态显示，不响铃、不弹窗。
      */
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            HostTexts.NOTIFICATION_CHANNEL_ID,
-            HostTexts.NOTIFICATION_CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_LOW,
-        )
-        channel.description = "手机作为被控端时显示；点按通知即可断开"
-        channel.setShowBadge(false)
-        channel.enableVibration(false)
-        channel.setSound(null, null)
-        manager.createNotificationChannel(channel)
-    }
+    private fun createChannel() = ForegroundNotice.ensureChannel(
+        this,
+        HostTexts.NOTIFICATION_CHANNEL_ID,
+        HostTexts.NOTIFICATION_CHANNEL_NAME,
+        "手机作为被控端时显示；点按通知即可断开",
+    )
 
     companion object {
         private const val CHANNEL_ID = HostTexts.NOTIFICATION_CHANNEL_ID
