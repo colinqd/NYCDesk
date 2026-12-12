@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9e16e77da19fe837",
-          "value": 24718,
-          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
+          "digest": "c1dcc3d77d606a3e",
+          "value": 25068,
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "abs_headroom": {
-          "digest": "10716564f7bea470",
-          "value": 830,
-          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
+          "digest": "25fc0e7096fc6537",
+          "value": 46,
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "9a0f3b60274a8040",
-          "value": 23888,
-          "why": "COL-38/40 合并 main 0.6.1 后重锚 dup 基线；阈值未动"
+          "digest": "4ddfcc0adb20028e",
+          "value": 25022,
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "files": {
-          "digest": "28dbec0e0501d3cc",
-          "value": 1165,
-          "why": "COL-38/40 合并 main 0.6.1 后重锚 dup 基线；阈值未动"
+          "digest": "ed07bf12b8fe0932",
+          "value": 1179,
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "56749114f7c361b5",
-          "value": "e5dca2f2f5ee3f5ad2a609af90459b0c650e400140cb8a4bae01fba7e06afdf8",
-          "why": "session_test_harness 移出平台目录；p2p 首字节窗口对齐 20s；阈值未动"
+          "digest": "b3b1e39a46c7d907",
+          "value": "e2133d8ae7f6ab77dc953115fb047b3b8d1ac98fb2f0880b3afdc60ad10feddb",
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a475fd0adb764272",
-          "value": 1647843,
-          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
+          "digest": "002fe630e7b14fde",
+          "value": 1671174,
+          "why": "COL-73/85 合入 main 后代码总量变化，dup 基线按公式重算（阈值/公式/窗口未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

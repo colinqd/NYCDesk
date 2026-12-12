@@ -237,15 +237,24 @@ class LockScreenInput final : public media::InputBackend {
     std::vector<wchar_t> wide(static_cast<std::size_t>(units), L'\0');
     ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
                           wide.data(), units);
-    LockInputRecord record;
-    record.kind = static_cast<std::uint8_t>(LockInputKind::Text);
-    const std::size_t copied = std::min<std::size_t>(wide.size(), kLockTextUnits);
-    record.text_len = static_cast<std::uint16_t>(copied);
-    for (std::size_t index = 0; index < copied; ++index) {
-      record.text[index] = static_cast<std::uint16_t>(wide[index]);
+    // 一条输入记录的 text 只有 kLockTextUnits 个 UTF-16 码元；更长的文本必须拆成多条，
+    // 截断会让用户少打几个字符（锁屏口令里少一个字符就是一次失败尝试）。
+    Status status = Status::Ok;
+    for (std::size_t offset = 0; offset < wide.size(); offset += kLockTextUnits) {
+      const std::size_t copied = std::min<std::size_t>(kLockTextUnits, wide.size() - offset);
+      LockInputRecord record;
+      record.kind = static_cast<std::uint8_t>(LockInputKind::Text);
+      record.text_len = static_cast<std::uint16_t>(copied);
+      for (std::size_t index = 0; index < copied; ++index) {
+        record.text[index] = static_cast<std::uint16_t>(wide[offset + index]);
+      }
+      status = Append(record);
+      if (!IsOk(status)) {
+        break;
+      }
     }
     SecureZero(wide.data(), wide.size() * sizeof(wchar_t));
-    return Append(record);
+    return status;
   }
 
  private:

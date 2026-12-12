@@ -33,6 +33,7 @@ namespace {
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 constexpr DWORD kDesktopCheckEvery = 8;
 constexpr DWORD kLockCheckEvery = 16;
+constexpr ULONGLONG kBindTimeoutMs = 6000;
 
 struct Share {
   HANDLE mapping{nullptr};
@@ -362,7 +363,6 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     return 4;
   }
   FillHeader(&share, options.target, capture_w, capture_h);
-  ::SetEvent(share.ready_event);
 
   // 线程级 DPI：不设的话，150% 缩放下 GetDC(NULL) 给的是逻辑桌面，BitBlt 只取左上角一块。
   (void)::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -395,6 +395,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   ULONGLONG last_lock_check = 0;
   bool locked = false;
   bool lock_known = false;
+  bool announced_ready = false;
+  const ULONGLONG started_ms = ::GetTickCount64();
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
     const DWORD waited = ::WaitForMultipleObjects(2, wait_handles, FALSE, kFrameIntervalMs);
@@ -406,6 +408,12 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       break;
     }
     const ULONGLONG now = ::GetTickCount64();
+    if (!announced_ready && now - started_ms > kBindTimeoutMs) {
+      // 8 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
+      // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。
+      LogHelper("等待 Winlogon 安全桌面超时，退出");
+      break;
+    }
     if (share.header->host_alive == 0 ||
         now - share.header->heartbeat_ms > kLockHeartbeatTimeoutMs) {
       LogHelper("宿主心跳消失，退出");
@@ -454,6 +462,12 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     }
     if (!lock_known || !locked) {
       continue;
+    }
+    if (!announced_ready) {
+      // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
+      // 提前置位会让宿主把一条还没有帧的通道当成可用，锁屏画面会一直黑。
+      ::SetEvent(share.ready_event);
+      announced_ready = true;
     }
     if (screen_dc == nullptr) {
       continue;

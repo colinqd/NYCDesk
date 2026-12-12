@@ -1,9 +1,7 @@
 package com.nycdesk.app.session
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,7 +47,7 @@ class UnlockSecretStoreTest {
         assertTrue(store.remember("hunter2!"))
 
         val stored = sink.blob
-        assertNotNull(stored)
+        assertTrue("remember 之后必须有密文", stored != null)
         assertFalse(
             "落盘字节里不能出现口令明文",
             String(stored!!, Charsets.UTF_8).contains("hunter2!"),
@@ -63,7 +61,7 @@ class UnlockSecretStoreTest {
         var enabled = true
         val store = UnlockSecretStore(FakeCodec(), sink) { enabled }
         assertTrue(store.remember("old-secret"))
-        assertNotNull(sink.blob)
+        assertTrue(sink.blob != null)
 
         enabled = false
         assertNull("开关关着时不许把旧密文再交给调用方", store.recall())
@@ -113,7 +111,7 @@ class UnlockSecretStoreTest {
 
         val unavailable = UnlockSecretStore(FakeCodec(available = false), sink) { true }
         assertFalse(unavailable.remember("cannot-encrypt"))
-        assertArrayEquals(previous, sink.blob)
+        assertTrue(previous != null && previous.contentEquals(sink.blob))
         assertNull(unavailable.recall())
     }
 

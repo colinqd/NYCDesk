@@ -1,7 +1,7 @@
 # NYCD-248（COL-73/85）远程解锁：锁屏画面 + 画面内输入 + Android 记住密码
 
 - PR：https://github.com/colinqd/NYCDesk/pull/33（base `main`）
-- head：`9f70841aa`（2026-12-12 提交 `feat(unlock): 锁屏安全桌面画面/输入通道 + Android Keystore 记住密码（COL-73/85）`）
+- 功能提交：`9f70841aa`（2026-12-12 `feat(unlock): 锁屏安全桌面画面/输入通道 + Android Keystore 记住密码（COL-73/85）`）；之后合入最新 `main` 并按人审修了两处，最终 head 见 PR 页面
 
 ## 1. 结论
 
@@ -19,7 +19,7 @@
   按钮原地变成「重新安装」，就是重试入口。
 
 **真实锁屏/安全桌面的端到端验收仍是 `DEFERRED`**：按 CREW 铁律，自动化测试不得向真实
-安全桌面注入输入。DEFERRED 清单见 §6。
+安全桌面注入输入。DEFERRED 清单见 §7。
 
 ## 2. 根因（为什么以前做不到）
 
@@ -93,7 +93,7 @@
 | MinGW 全量构建 | 通过 |
 | MinGW ctest | **98/98 通过**（含 `locked_input_router` 4 条、`peer_session_unlock_wipes_password_from_wire_bytes`、`unlock_*` 7 套、`unlock_lock_share`） |
 | MSVC `/W4 /WX` | 零告警（`tools/build/build_win_media.sh` PASS） |
-| MSVC ctest | **34/34 通过**（`local_input` 按设计 skip） |
+| MSVC ctest | **35/35 通过**（`local_input` 按设计 skip） |
 | 新用例点名 | `locked_input_router_*` 4 条、`peer_session_unlock_wipes_password_from_wire_bytes` 1 条均 `[ OK ]` |
 
 ### 4.2 Android / Flutter
@@ -110,17 +110,30 @@
 | 项 | 结果 |
 |---|---|
 | `python tools/ci/runall.py` | **11/11 PASS** |
-| dup | ratio 0.01494 / threshold 0.03，tokens 24931 / 1668793 / cap 25032，**headroom 101（黄）**；`input_digest=897d5877fb98`；`ratchet[stale]`：与基线 digest 不同，本轮不报警，合并前由合并者刷新基线 |
-| boundary | `native/win_media` **15975 / 16000**（余 25 行）、`native/linux_media` 7407、Android main 16387，违规 0 |
+| dup | ratio 0.014973 / threshold 0.03，tokens 25022 / 1671174 / cap 25068，**headroom 46（黄）**；`input_digest=e2133d8ae7f6`；已按 gate 要求 `--update-baseline` 并重签 `rules.lock.json`（阈值/公式/窗口未动） |
+| boundary | `native/win_media` **15880 / 16000**（余 120 行）、`native/linux_media` 7400、Android main 16387，违规 0 |
 | common_sync | 90 common / 91 win / 4 excluded，missing 0，stale 0 |
 | contract | 30 项 / 11 文件 / schema_rev 30 |
-| metrics | reuse 0.7149（min 0.6）、dup 0.01494、platform_loc 39769 |
+| metrics | reuse 0.7153（min 0.6）、dup 0.014973、platform_loc 39667 |
 | `runall.py --selftest` | **57/57** |
 | `protocol/codegen/gen.py --check` | 12 files up to date（schema_rev 30，未改 schema） |
 | `docs_drift.py` | 0 drift / 36 files |
 | `ruff check tools/ci` | All checks passed |
 
-## 5. 设计取舍与未验证
+## 5. 人审（Capy 自动评审额度用尽时的替代）
+
+按 `review-pr` 技能对本 PR 做了一轮结构化人审，发现并修掉两个真问题：
+
+1. **锁屏助手过早置 ready**：原实现映射完共享段就 `SetEvent(ready)`，宿主会把一条还没绑定
+   `Winlogon`、还没确认锁定的通道当成可用；如果桌面切换失败，画面会一直黑而宿主不知道。
+   现在 ready 只在「已 `SetThreadDesktop(Winlogon)` 且 WTS 确认锁定」之后置位，助手 6s 内
+   没做到就退出，服务如实报「助手没有就绪」，宿主保持「锁定 + 拒绝输入」。
+2. **Unicode 文本记录静默截断**：单条输入记录只有 128 个 UTF-16 码元，原实现 `min()` 截断，
+   超过 128 的长文本会少字。现在按 128 拆成多条记录，任一条失败就返回错误。
+
+未覆盖：真实 Keystore、真实 UAC、真实安全桌面，三者都只在 DEFERRED 清单里，没有用假测试冒充。
+
+## 6. 设计取舍与未验证
 
 1. **不改 wire schema**：锁屏画面通道是本机 IPC 与宿主内部能力，客户端可用性继续用现有
    `unlock_service_state.available` + `lock_state` 判定，避免 schema_rev 30→31 与规则锁重签。
@@ -132,7 +145,7 @@
    Keystore 的密钥生成/失效路径需要装机后验。
 5. **UAC 安装只用假 PowerShell 验过**：真实 UAC 弹窗与取消路径需要人点一次。
 
-## 6. DEFERRED（需要真人/真机）
+## 7. DEFERRED（需要真人/真机）
 
 1. **安装**：桌面端设置页点「安装远程解锁服务」→ UAC 点「是」→ 状态变为运行中；
    再点一次卸载/重装不残留。反向：UAC 点「否」必须显示「你在 UAC 对话框里点了否」，
@@ -148,7 +161,7 @@
    `unlock_password_ciphertext` 必须消失。
 6. **多屏**：锁屏画面在双屏下采集主屏，坐标映射与单屏一致（本轮只做了单屏逻辑与单测）。
 
-## 7. 三问
+## 8. 三问
 
 - **必须=？** 必须有一条从 SYSTEM 安全桌面到用户会话画面的采集通道，以及一条反向输入通道；
   Android 必须把口令以 Keystore 密文记住；设置开关默认开启且可关闭即清除；UAC 被拒必须是
