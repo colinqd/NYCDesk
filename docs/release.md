@@ -78,6 +78,17 @@ bash tools/release/changelog.sh --check-suffix
 写进日志。本条是 2026-12-12 `integ/20261212-b` 的实测——CI 上 `changelog` check 判红的真正原因
 不是工具版本，而是 `v0.6.0` 的 tag 只在开发者本机。
 
+**只有 HEAD 可达的 tag 参与分段。** 生成脚本原本用 `git tag -l` 枚举**所有** tag，于是
+「先打在别的分支/整合线上、还没进本分支」的版本也会被切成一段，`--check` 要求本分支的
+`CHANGELOG.md` 收录那段——一份完全正确的文件被判红（2026-12-12 实测：`v0.6.1` 的 tag 先推到
+origin，main 上每个 PR 的 `checks` 都红在这条）。所以：
+
+- `tools/release/changelog.sh` 用 `git tag --merged HEAD -l` 枚举，不可达的 tag 不参与分段；
+- `tools/ci/changelog_gate.sh` 判「本版 tag 在不在检出里」时用 `git merge-base --is-ancestor`，
+  不是「origin 上有没有这个 ref」；
+- 这两条各有一条回归用例（`tools/test/changelog_gate_test.py`）：不可达 tag **不许**造成红，
+  手改历史段**必须**仍然红。门禁每次运行都会真实执行它们。
+
 ### 2.3 分组与隐藏
 
 分组、隐藏规则都在 `cliff.toml` 的 `commit_parsers` 里，改完重生成，不要在生成物上手改。
