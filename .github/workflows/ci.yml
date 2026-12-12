@@ -45,7 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # changelog 门禁要按 tag 切段，浅克隆拿不到 tag；tag 没推到 origin 时该步骤会显式 SKIP。
+          # changelog 门禁要按 tag 切段，浅克隆拿不到 tag；本版 tag 没推到 origin 时该步骤
+          # 只比对已打 tag 的历史段（`changelog.sh --check-suffix`），最新一段不比对。
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-python@v5

@@ -9,20 +9,34 @@
 # 用法：
 #   bash tools/release/changelog.sh             # 按已有 tag 全量重生成（发布后自检）
 #   bash tools/release/changelog.sh 0.5.4       # 出一版还没打 tag 的（下界=最新 tag，上界=HEAD）
-#   bash tools/release/changelog.sh --check     # 重生成到临时文件，与入库的 CHANGELOG.md 比对
+#   bash tools/release/changelog.sh --check     # 重生成到临时文件，与入库的 CHANGELOG.md 全文件比对
+#   bash tools/release/changelog.sh --check-suffix
+#                                 # 干净检出里没有「本版 tag」时用：只比对已打 tag 的历史段
+#                                 # （它是 CHANGELOG.md 的后缀；比对不到历史段说明手改过或忘了重生成）
 #
 # git-cliff 的安装见 docs/release.md §2；也可用 GIT_CLIFF=<可执行文件路径> 指定。
 set -euo pipefail
+
+# git-cliff 的版本本身就是判据：同一棵树用别的版本生成出来的段落布局/空行不同，`--check`
+# 会把它报成「CHANGELOG 被手改过」（2026-12-12 实测）。版本钉在这里一处，
+# `tools/ci/changelog_gate.sh` 从这里读，不许各写一份。
+CLIFF_PIN=2.14.2
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 cliff=${GIT_CLIFF:-git-cliff}
 command -v "$cliff" >/dev/null 2>&1 || { echo "找不到 git-cliff（见 docs/release.md §2）" >&2; exit 2; }
+got=$("$cliff" --version 2>/dev/null | head -n 1 | awk '{print $2}')
+if [ "$got" != "$CLIFF_PIN" ]; then
+  echo "git-cliff 版本不符：需要 $CLIFF_PIN，实际 ${got:-未知}（$cliff）" >&2
+  exit 2
+fi
 
 mode=write
 new=
 case "${1:-}" in
   --check) mode=check ;;
+  --check-suffix) mode=check_suffix ;;
   '') ;;
   -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
   *) new=${1#v} ;;
@@ -50,7 +64,8 @@ fi
 
 tmp=$(mktemp)
 sec=$(mktemp)
-trap 'rm -f "$tmp" "$sec" "$sec.merged"' EXIT
+suffix=$(mktemp)
+trap 'rm -f "$tmp" "$sec" "$sec.merged" "$suffix"' EXIT
 
 newest=$(( ${#tags[@]} - 1 ))
 for ((i = newest; i >= 1; i--)); do
@@ -60,7 +75,7 @@ for ((i = newest; i >= 1; i--)); do
   if [ -n "$new" ] && [ "$i" -eq "$newest" ]; then
     end=HEAD
   fi
-  if [ "$i" -eq "$newest" ]; then
+  if [ "$i" -eq "$newest" ] && [ "$mode" != check_suffix ]; then
     "$cliff" --config cliff.toml --tag "$cur" "$prev..$end" >"$sec"
   else
     "$cliff" --config cliff.toml --tag "$cur" --strip header "$prev..$end" >"$sec"
@@ -96,6 +111,17 @@ if [ "$mode" = check ]; then
     exit 1
   fi
   echo "CHANGELOG.md 与 cliff.toml + 提交历史一致"
+elif [ "$mode" = check_suffix ]; then
+  # 干净检出里没有本版 tag（发布前 tag 只在本机/CI 按 origin 的 ref 算），这一版的段落
+  # 按 `上一个 tag..HEAD` 生成才对，和本地按 `上一个 tag..本 tag` 生成的不是同一个边界。
+  # 所以只把「已打 tag 的历史段」当作 CHANGELOG.md 的后缀逐字节比对：历史段被手改、
+  # 或被旧版本工具重生成过，照样红。
+  size=$(wc -c <"$tmp")
+  if [ "$size" -gt "$(wc -c <CHANGELOG.md)" ] || ! tail -c "$size" CHANGELOG.md >"$suffix" || ! cmp -s "$suffix" "$tmp"; then
+    echo "CHANGELOG.md 的历史段与生成结果不一致：要么被手改过，要么忘了重生成（bash tools/release/changelog.sh）" >&2
+    exit 1
+  fi
+  echo "CHANGELOG.md 的历史段与 cliff.toml + 提交历史一致（v$(tr -d '\r\n' <VERSION) 在检出里没有 tag，本版段不比对）"
 else
   cp "$tmp" CHANGELOG.md
   echo "已生成 CHANGELOG.md（$(( ${#tags[@]} - 1 )) 个版本段）"

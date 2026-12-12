@@ -46,6 +46,10 @@
   上面的 zip 下载不了。要出 CHANGELOG 只能用已有的可执行文件显式指定：
   `GIT_CLIFF=/path/to/git-cliff.exe bash tools/release/changelog.sh <版本>`。
   没有可执行文件时脚本会以退出码 2 报「找不到 git-cliff」，不会静默生成空 CHANGELOG。
+- **版本只钉一处**：`tools/release/changelog.sh` 顶部的 `CLIFF_PIN`（`2.14.2`），
+  `tools/ci/changelog_gate.sh` 从这里读同一个数。版本不符时脚本**以退出码 2 报
+  「git-cliff 版本不符：需要 2.14.2，实际 X」**，不会继续拿别的版本生成再去比——
+  同一条命令换个版本，段落布局与空行就不同，`--check` 会把它误报成「CHANGELOG 被手改」。
 
 ### 2.2 生成与校验
 
@@ -58,11 +62,21 @@ bash tools/release/changelog.sh
 
 # 只校验：重生成到临时文件，与入库的 CHANGELOG.md 逐字节比对，不一致退出 1
 bash tools/release/changelog.sh --check
+
+# 干净检出里没有「本版 tag」时的校验（CI 的分支构建就是这种状态）
+# 只把已打 tag 的历史段当后缀与 CHANGELOG.md 逐字节比对，最新一段（还没 tag 的）不比对
+bash tools/release/changelog.sh --check-suffix
 ```
 
 为什么不直接 `git-cliff -o CHANGELOG.md`：git-cliff 按 tag 切版本，而本仓库从 0.5.x 才开始打版本 tag。
 只要最老的 tag 是 `v0.4.1` 这种锚点，一条命令就会把它之前的全部历史算进 0.5.0 那一段。
 所以生成脚本按 `上一个 tag..本 tag` 逐段生成再拼起来。
+
+「本版 tag」是边界的一部分：CHANGELOG.md 的最新一段按它切，tag 只在本地、没推到 origin 时，
+干净检出（CI）里根本复现不出这一段。所以门禁在这种情况下**不退化成整道跳过**，而是
+`--check-suffix`：历史段照字节比对（手改、旧工具重生成都会红），并明确把「本版段不比对」
+写进日志。本条是 2026-12-12 `integ/20261212-b` 的实测——CI 上 `changelog` check 判红的真正原因
+不是工具版本，而是 `v0.6.0` 的 tag 只在开发者本机。
 
 ### 2.3 分组与隐藏
 

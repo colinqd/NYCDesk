@@ -2,8 +2,14 @@
 # CI 门禁：CHANGELOG.md 与提交历史一致（tools/release/changelog.sh --check）。
 #
 # 为什么单独一层：git-cliff 是外部二进制，装不上时**必须显式跳过**（GATE changelog=SKIP），
-# 不能静默通过，也不能让一个网络抖动把整条 CI 判红。判据是版本号：只有 2.14.2 的产物才算数，
-# 版本不对（或根本没装）就走 SKIP，并把原因打给日志。
+# 不能静默通过，也不能让一个网络抖动把整条 CI 判红。判据是 `tools/release/changelog.sh`
+# 里的 `CLIFF_PIN`（本仓库 2.14.2）——版本只钉那一处，这里读，不另写一份；版本不对
+# （或根本没装）就走 SKIP，并把原因打给日志。
+#
+# 另一半判据是 tag：CHANGELOG.md 的最新一段是按「本版 tag」切出来的，干净检出里
+# 没有这个 tag（发布前的 tag 只在本机，CI 的 ref 来自 origin）就无法复现那一段的边界。
+# 这时**不退化成跳过整道门禁**，而是只比对已打 tag 的历史段（`changelog.sh --check-suffix`，
+# 历史段被手改/被旧版本工具重生成照样红），并把「本版段不比对」打给日志。
 #
 # 安装源与 tools/release/changelog.sh 的文档一致（docs/release.md §2.1），sha256 来自
 # GitHub 发布页的 digest；下载到 build/ci/tools/（构建产物目录，不入库）。
@@ -17,7 +23,12 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 
-VERSION=2.14.2
+PIN=$(sed -n 's/^CLIFF_PIN=\([0-9.]*\)$/\1/p' "$ROOT/tools/release/changelog.sh" | head -n 1)
+if [ -z "$PIN" ]; then
+  echo "changelog: 在 tools/release/changelog.sh 里找不到 CLIFF_PIN" >&2
+  echo "CHANGELOG-SKIP reason=no-cliff-pin"
+  exit 0
+fi
 TOOL_DIR="$ROOT/build/ci/tools"
 mkdir -p "$TOOL_DIR"
 
@@ -29,6 +40,17 @@ if [ "$tag_count" -lt 2 ]; then
   echo "changelog: 版本 tag 只有 $tag_count 个（需要 ≥2；CI 检出里 tag 来自 origin）"
   echo "CHANGELOG-SKIP reason=no-version-tags"
   exit 0
+fi
+
+# 本版 tag 在检出里有没有，决定能不能复现 CHANGELOG.md 的最新一段：
+#   有  → 全文件比对（发布后自检就是这一支）
+#   没有 → 只比历史段（后缀），本版段不打 tag 之前谁也算不出来
+product=$(tr -d '\r\n' < VERSION)
+if git rev-parse -q --verify "refs/tags/v$product" >/dev/null; then
+  check_mode=--check
+else
+  echo "changelog: 检出里没有 v$product 的 tag（干净检出按 origin 的 ref 算），只比对已打 tag 的历史段"
+  check_mode=--check-suffix
 fi
 
 # 原生程序（python / curl）不认 MSYS 的 /d/... 路径：不换的话 python 会去开
@@ -47,20 +69,20 @@ version_of() {
 }
 
 cliff=""
-if [ -n "${GIT_CLIFF:-}" ] && [ -x "${GIT_CLIFF}" ] && [ "$(version_of "$GIT_CLIFF")" = "$VERSION" ]; then
+if [ -n "${GIT_CLIFF:-}" ] && [ -x "${GIT_CLIFF}" ] && [ "$(version_of "$GIT_CLIFF")" = "$PIN" ]; then
   cliff="$GIT_CLIFF"
-elif command -v git-cliff >/dev/null 2>&1 && [ "$(version_of "$(command -v git-cliff)")" = "$VERSION" ]; then
+elif command -v git-cliff >/dev/null 2>&1 && [ "$(version_of "$(command -v git-cliff)")" = "$PIN" ]; then
   cliff="$(command -v git-cliff)"
 fi
 
 if [ -z "$cliff" ]; then
   case "$(uname -s)" in
     Linux)
-      asset="git-cliff-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+      asset="git-cliff-$PIN-x86_64-unknown-linux-gnu.tar.gz"
       want="24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4"
       ;;
     MINGW*|MSYS*|CYGWIN*)
-      asset="git-cliff-$VERSION-x86_64-pc-windows-msvc.zip"
+      asset="git-cliff-$PIN-x86_64-pc-windows-msvc.zip"
       want="6ece2112b3f4af462190ecbea4aeb1315fff6af415629b597f84319073c31131"
       ;;
     *)
@@ -68,7 +90,7 @@ if [ -z "$cliff" ]; then
       exit 0
       ;;
   esac
-  url="https://github.com/orhun/git-cliff/releases/download/v$VERSION/$asset"
+  url="https://github.com/orhun/git-cliff/releases/download/v$PIN/$asset"
   archive="$TOOL_DIR/$asset"
   # 下载/缓存命中/退避/校验都在 fetch_pinned.sh。这里失败仍然是 SKIP 而不是红：
   # 这条门禁守的是 CHANGELOG 内容，工具取不到时「跳过并写明原因」比「报一条与代码无关的红」诚实。
@@ -77,20 +99,20 @@ if [ -z "$cliff" ]; then
     echo "CHANGELOG-SKIP reason=no-git-cliff"
     exit 0
   fi
-  rm -rf "$TOOL_DIR/git-cliff-$VERSION"
-  mkdir -p "$TOOL_DIR/git-cliff-$VERSION"
+  rm -rf "$TOOL_DIR/git-cliff-$PIN"
+  mkdir -p "$TOOL_DIR/git-cliff-$PIN"
   case "$asset" in
-    *.tar.gz) tar -xzf "$archive" -C "$TOOL_DIR/git-cliff-$VERSION" || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; } ;;
+    *.tar.gz) tar -xzf "$archive" -C "$TOOL_DIR/git-cliff-$PIN" || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; } ;;
     *.zip)
-      python - "$(native_path "$archive")" "$(native_path "$TOOL_DIR/git-cliff-$VERSION")" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
+      python - "$(native_path "$archive")" "$(native_path "$TOOL_DIR/git-cliff-$PIN")" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 PY
       ;;
   esac
-  candidate="$(find "$TOOL_DIR/git-cliff-$VERSION" -type f \( -name 'git-cliff' -o -name 'git-cliff.exe' \) | head -n 1)"
-  if [ -z "$candidate" ] || [ "$(version_of "$candidate")" != "$VERSION" ]; then
-    echo "changelog: 解包后找不到 $VERSION 的 git-cliff"
+  candidate="$(find "$TOOL_DIR/git-cliff-$PIN" -type f \( -name 'git-cliff' -o -name 'git-cliff.exe' \) | head -n 1)"
+  if [ -z "$candidate" ] || [ "$(version_of "$candidate")" != "$PIN" ]; then
+    echo "changelog: 解包后找不到 $PIN 的 git-cliff"
     echo "CHANGELOG-SKIP reason=no-git-cliff"
     exit 0
   fi
@@ -99,7 +121,7 @@ PY
 fi
 
 echo "changelog: git-cliff=$("$cliff" --version 2>/dev/null | head -n 1)"
-GIT_CLIFF="$cliff" bash tools/release/changelog.sh --check
+GIT_CLIFF="$cliff" bash tools/release/changelog.sh "$check_mode"
 rc=$?
-echo "changelog: changelog.sh --check exit=$rc"
+echo "changelog: changelog.sh $check_mode exit=$rc"
 exit "$rc"
