@@ -580,9 +580,15 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 | `CodeQL 抓取诊断 N 条` | 有它说明数据库可能不完整，**这一轮的「0 告警」不作数**，先修抓取再看结论 |
 | `file:line` 明细 | 最高优先的几条具体位置；全量在 job summary 的表里 |
 
-补这一步时踩到的坑（写在这里免得下一个人再踩）：`analyze` 的 `output:` 落地的是**目录**
-（`results-go.sarif/` 里面才是真 SARIF），按文件读会 `[Errno 21] Is a directory`；
-脚本两种形态都接受。
+补这一步时踩到的两个坑（写在这里免得下一个人再踩）：
+
+1. `analyze` 的 `output:` 落地的是**目录**（`results-go.sarif/` 里面才是真 SARIF），按文件读会
+   `[Errno 21] Is a directory`；脚本两种形态都接受。
+2. 本仓的 SARIF 里 `tool.driver.rules` 是**空的**：规则按查询包分组放在 `tool.extensions[].rules`。
+   只读 driver 会丢掉全部 severity 元数据，注解就会把每一条都标成「低」（`go/zipslip` 也一样），
+   整齐地骗人。所以分诊要三级回退：`security-severity` → `problem.severity` → **结果 level**。
+   自测里 `extensions 里的规则` 与 `level 回退 高` 两条就是盯它的 —— 拆掉任一读取，`--selftest`
+   立刻从 15/15 掉到 11/15（负对照跑过）。
 
 **首个样本（2026-12-12，run `48936135626`，即本机制上线前用同一脚本手跑的那一轮）：**
 `c-cpp` 1164 文件 / **0 条**，`go` 1175 文件 / **6 条**，`python` 1168 文件 / **1 条** ——
