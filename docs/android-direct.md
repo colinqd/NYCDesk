@@ -26,7 +26,7 @@
 
 | 步 | 做什么 | 为什么必须在这一步 |
 |---|---|---|
-| 1 | `DirectAddress.combine/parse` 校验地址与端口 | 一次探测要等 2 秒；地址写错在拨号前就能判出来 |
+| 1 | `DirectAddress.combine/parse` 校验地址与端口 | 一次探测要等 2 秒（拨号）+ 6 秒（等 TLS）；地址写错在拨号前就能判出来 |
 | 2 | `DirectProbe.identity`：TLS 握手，取**叶子证书** SPKI | 指纹只能在握手里看到；**不能用真会话去取** —— 那时配对码已经给对方了 |
 | 3 | `DirectPin.decide`：无记录 → 首次确认；一致 → 连；变了 → **拒绝** | 见 §3 |
 | 4 | `SessionChannel.open(typedPin=指纹, pairingCode=码)` | 复用既有 TLS + SRP（没有第二套实现），并**再钉一次**指纹 |

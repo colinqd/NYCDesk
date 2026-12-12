@@ -28,6 +28,52 @@ object DirectLink {
         SESSION("建立会话通道"),
     }
 
+    /** 每个阶段的自动重试次数上限（只对 [retriable] 认可的那几类失败生效）。 */
+    private const val MAX_RETRIES = 1
+
+    /** 一次尝试的结局：要么有值，要么带着异常 —— 两者不会同时有、也不会同时无。 */
+    private class Attempt<T>(val value: T?, val error: Throwable?)
+
+    private inline fun <T> once(block: () -> T): Attempt<T> =
+        try {
+            Attempt(block(), null)
+        } catch (e: Exception) {
+            Attempt(null, e)
+        }
+
+    /**
+     * 能不能自动重试一次 —— **白名单**，只放「超时」与「连不上/不可达」两类。
+     *
+     * 为什么白名单而不是黑名单：黑名单会让以后新加的错误码自动变成"可重试"，而身份类错误
+     * 一旦进了重试就会被洗成「连接超时」（NYCD-34 的现场：错 pin 的表现是 SRP_TIMEOUT）。
+     * 所以身份/认证类的**否定**写在最前，之后只放行明确可重试的几个类型。
+     *
+     * 为什么允许重试：现场是「宿主刚重启，7812 已在 listen 但 accept 循环还没回来」——
+     * 第一次连接撞在启动空白里，第二次连的时候那件事已经过去了（COL-264 追查，宿主自报
+     * 首次等待 20.3 s、第二次每步 0.1~0.5 s）。重试的是"这次没轮到"，不是"身份有问题"。
+     */
+    internal fun Throwable.retriable(): Boolean {
+        if (this.identityFailure()) return false
+        return findCause<java.net.SocketTimeoutException>() != null ||
+            findCause<java.net.ConnectException>() != null ||
+            findCause<java.net.NoRouteToHostException>() != null
+    }
+
+    private fun Throwable.identityFailure(): Boolean {
+        if (findCause<TlsIdentityChangedException>() != null) return true
+        if (findCause<TlsPinMismatchException>() != null) return true
+        val text = describe(this).lowercase()
+        return text.contains("srp") || text.contains("auth_failed") || text.contains("pair_code")
+    }
+
+    /** 重试要留一行：哪一步、第几次、为什么。否则现场只剩「第一次就失败」，看不出重试发生过。 */
+    private fun logRetry(stage: Stage, attempt: Int, e: Throwable, target: DirectAddress.Target) {
+        android.util.Log.w(
+            "nycdesk",
+            "direct_retry addr=${target.addr} stage=${stage.name} attempt=$attempt reason=${describe(e)}",
+        )
+    }
+
     /**
      * 直连这条路上会碰到的三种"外面的东西"。生产实现见 `MainActivity.connectFactory`。
      *
@@ -63,6 +109,9 @@ object DirectLink {
     /**
      * 走完直连连。
      *
+     * 每一步失败后**最多再试一次**，而且只有 [retriable] 认可的超时/不可达才重试：
+     * 身份变了、pin 不匹配、配对码错这些是确定的事实，重试只会把它们洗成「连接超时」。
+     *
      * @param onStage 每换一步就叫一次：界面那行「正在…」据此推进（核实身份 → 建立会话通道）。
      *   不传的话界面只能停在第一步，直到失败才更新 —— 用户会以为它卡在核实身份。
      * @param confirm 首次连接的确认：返回 false = 用户拒绝（或界面已经不在）。
@@ -77,11 +126,14 @@ object DirectLink {
         confirm: (DirectPin.Verdict.FirstUse, DirectAddress.Target) -> Boolean,
     ): Outcome {
         onStage(Stage.IDENTITY)
-        val presented = try {
-            factory.presentedPin(target)
-        } catch (e: Exception) {
-            return refuse(Stage.IDENTITY, e, target)
+        var probe = once { factory.presentedPin(target) }
+        var probeAttempt = 1
+        while (probe.value == null && probeAttempt <= MAX_RETRIES && probe.error!!.retriable()) {
+            logRetry(Stage.IDENTITY, probeAttempt, probe.error!!, target)
+            probeAttempt++
+            probe = once { factory.presentedPin(target) }
         }
+        val presented = probe.value ?: return refuse(Stage.IDENTITY, probe.error!!, target)
         val firstUse: Boolean
         when (val verdict = DirectPin.decide(pins.pinFor(target.key), presented)) {
             is DirectPin.Verdict.Changed ->
@@ -100,11 +152,14 @@ object DirectLink {
             }
         }
         onStage(Stage.SESSION)
-        val opened = try {
-            factory.session(target, presented, code)
-        } catch (e: Exception) {
-            return refuse(Stage.SESSION, e, target)
+        var session = once { factory.session(target, presented, code) }
+        var sessionAttempt = 1
+        while (session.value == null && sessionAttempt <= MAX_RETRIES && session.error!!.retriable()) {
+            logRetry(Stage.SESSION, sessionAttempt, session.error!!, target)
+            sessionAttempt++
+            session = once { factory.session(target, presented, code) }
         }
+        val opened = session.value ?: return refuse(Stage.SESSION, session.error!!, target)
         // 日志只说"这次用了哪条身份来源"，不写指纹（`secret` 门禁对 pin 进日志零容忍）。
         android.util.Log.i(
             "nycdesk",
