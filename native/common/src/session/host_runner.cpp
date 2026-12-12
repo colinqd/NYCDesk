@@ -4769,7 +4769,7 @@ Status RunHost(const HostConfig& config) {
   std::atomic<bool> watch_stop{false};
   std::atomic<bool> watch_peer_ended{false};
   std::thread watchdog([&]() {
-    const std::uint32_t silent_limit = config.peer_silent_ms;
+    const std::uint32_t silent_limit = config.PeerSilentLimit();
     const std::uint32_t stall_limit = config.host_stall_exit_ms;
     if (silent_limit == 0 && stall_limit == 0) {
       return;

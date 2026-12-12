@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,21 @@ inline constexpr std::uint32_t PunchedFirstByteWindowMs(std::uint32_t punch_budg
   return punch_budget_ms + 1000;
 }
 
+// 会话里「对端一个字节都不来」的兜底窗口：**由心跳窗口推出**，不另立常量。
+//
+// 传输层（`channel.cpp`）的判死是 `heartbeat_ms × heartbeat_miss`，但它只会在会话循环里的
+// `Pump()` 被调用时推进。宿主看门狗是「循环卡死、传输层不再被判」时的兜底，所以它必须比
+// 传输层晚开火；晚一个心跳周期是最小的裕量（默认 3000×3+3000 = 12000ms，与现场观察到的
+// 收敛时间一致）。写死 12000 的话，改心跳常量时这条不会跟着变 —— COL-257 那类结构缺陷。
+inline constexpr std::uint32_t PeerSilentWindowMs(std::uint32_t heartbeat_ms,
+                                                  std::uint32_t heartbeat_miss) {
+  // 与 Channel::Tick 同一口径：0 次容错按 1 次算，不是"永不超时"。
+  const std::uint32_t miss = heartbeat_miss == 0 ? 1u : heartbeat_miss;
+  const std::uint64_t window = static_cast<std::uint64_t>(heartbeat_ms) * miss +
+                               static_cast<std::uint64_t>(heartbeat_ms);
+  return window > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(window);
+}
+
 struct HostConfig {
   char bind_addr[64]{"127.0.0.1"};
   std::uint16_t port{0};  // 0 = 由内核分配，启动时打印真实端口
@@ -74,13 +90,22 @@ struct HostConfig {
   // 所以这里有两道判据，都由**会话循环之外的线程**执行：
   //   * peer_silent_ms —— 一个字节都收不到持续这么久：宿主主动收工（`session.end
   //     reason=peer_silent` + 关通道），循环下一拍走既有出口（放键、统计、回等会话）。
-  //     它比传输层的 9 秒窗口长，是**兜底**：传输层自己判死时它一次都不会开火。
+  //     **未设置 = 由 channel 心跳窗口推出**（见 [PeerSilentWindowMs]，默认 12000ms），
+  //     所以它不是第二个与心跳无关的事实源。它比传输层提前判死的那条长一个心跳周期，
+  //     是**兜底**：正常路径上传输层先判死，它一次都不会开火。
+  //     显式设置则覆盖（单测/诊断用）；设 0 = 关。
   //   * host_stall_exit_ms —— 循环整整这么久没有推进过一拍：本进程已经失去收工的能力
   //     （采集/编码/写其中的某一跳卡死），只能让壳重启它。配对码不变（见
   //     ControlledRestartPolicy），重启后界面自然回到「在线」。
-  // 两者都 0 = 关（单测/诊断用；产品路径不要两个都关）。
-  std::uint32_t peer_silent_ms{12000};
+  // 两者都关掉（0 / 未设置且心跳窗口为 0）只许出现在单测/诊断里。
+  std::optional<std::uint32_t> peer_silent_ms{};
   std::uint32_t host_stall_exit_ms{45000};
+
+  // 实际生效的兜底窗口：唯一推导点。看门狗与用例都读这一处，免得两边各写一遍公式。
+  std::uint32_t PeerSilentLimit() const {
+    return peer_silent_ms.value_or(PeerSilentWindowMs(channel.heartbeat_ms,
+                                                      channel.heartbeat_miss));
+  }
   // 可选出参：建链后填入协商版本与对端 pin（宿主据此写 session.tls 日志，测试据此断言版本）。
   transport::SessionTlsInfo* tls_info{nullptr};
   // 外部停止信号（可空）：置位后 accept 循环退出并返回 Ok。FFI 的 disconnect 与自动化用它；
