@@ -63,7 +63,7 @@ python tools/ci/docs_drift.py --selftest # 5 条“必红输入”+ 2 条反向�
 | [cert-rotation.md](cert-rotation.md) | 生产证书轮换与应急 runbook | server | `tools/pki/`、`tools/deploy/` |
 | [signaling-upgrade.md](signaling-upgrade.md) | 远程升级清单契约、两侧拒绝原因码与部署 | server | `server/signaling/internal/{upgrademanifest,upgradeapply}/`、`apps/android_server/.../core/UpdateManifest.kt` |
 | [release.md](release.md) | 版本、CHANGELOG、tag、出包与 SBOM 流程 | project-maintainer | `VERSION`、`cliff.toml`、`tools/release/`、`packaging/` |
-| [ci.md](ci.md) | 远端 CI 的 job/check 名、步骤清单、版本 pin 与本地镜像入口 | project-maintainer | `.github/workflows/ci.yml`、`tools/ci/steps.json` |
+| [ci.md](ci.md) | 远端 CI 的 job/check 名、步骤清单、版本 pin、本地镜像入口与 CodeQL 安全扫描 | project-maintainer | `.github/workflows/ci.yml`、`.github/workflows/codeql.yml`、`tools/ci/steps.json` |
 | [release-notes/0.5.4.md](release-notes/0.5.4.md) | 0.5.4 交付要点（用户视角） | project-maintainer | 该版本 tag 的树与 `CHANGELOG.md` |
 | [release-notes/0.5.5.md](release-notes/0.5.5.md) | 0.5.5 交付要点（用户视角） | project-maintainer | 该版本 tag 的树与 `CHANGELOG.md` |
 | [test-injection-gate.md](test-injection-gate.md) | 为什么测试/工具不许向用户桌面注入输入，以及删掉了哪些入口 | project-maintainer | `native/client/main.cpp`、`tools/test/`、`tests/support/recording_input_backend.hpp` |

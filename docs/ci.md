@@ -493,3 +493,130 @@ ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
 
 排查入口：任何 `*-INFRA` 注解 → 重跑 job（不是改代码）；连续 INFRA → 看这一节对应的那一行，
 把那一步的日志整段贴出来，再决定是换镜像地址还是改 pin。
+
+## 11. CodeQL 安全扫描（COL-270，2026-12-12）
+
+### 11.1 为什么加，以及它不参与合并判据
+
+Capy 自动评审因组织额度不可用之后，安全类缺陷没有别的自动信号；仓库是 public，
+**CodeQL / Code scanning 对公共仓库免费**，于是补一类扫描。
+
+**它不参与合并判据。** 合并仍只认 `ci.yml` 的 8 个 required check（§2 的表，branch protection 里那份清单不变）。
+CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，**绿了也不等于安全** ——
+它只覆盖三种语言（下面那张表），而且 build-mode 决定了它的视野有缺口。
+把它当「待办清单」读，不要当「合格证」读。
+
+它单开一个 workflow 而不是塞进 `ci.yml`，有两个具体原因：
+① 合并判据不动；② 它需要 `security-events: write`，而 `ci.yml` 只需要 `contents: read` ——
+权限按 job 给，不把写安全事件的权限带进编译/测试那些 job。
+
+### 11.2 语言、build-mode 与覆盖缺口
+
+| 语言 | 覆盖范围（文件数是 2026-12-12 `git ls-files` 的数） | build-mode | 为什么是这个 mode |
+|---|---|---|---|
+| `c-cpp` | `native/`，564 个 `.c/.h/.cpp/.hpp`（约 99k 行） | `none` | C/C++ 的 `none` 是 public preview，靠源文件后缀推断编译单元。本仓有 `native/CMakePresets.json` 与 Windows/Linux 两套后端，autobuild 在根目录找不到它认得的构建入口；manual 则要把 win_media 的 MSVC 工具链搬进 job，15 分钟装不下 |
+| `go` | `server/signaling`，142 个 `.go` | `autobuild` | `none` **不支持 Go**（codeql-action README：`none` is not yet supported by Swift, Go, or Kotlin）。Go 的 autobuild 就是 `go build ./...`，先 `actions/setup-go@v5` 钉成与 `ci.yml` 同一个 1.26.3 |
+| `python` | `tools/ci`、`protocol/codegen`，59 个 `.py` | `none` | 解释型语言只支持 `none` |
+| `java-kotlin` | **未覆盖**（388 个 `.kt`） | — | 见下 |
+| `dart` | **未覆盖**（171 个 `.dart`） | — | CodeQL 不支持 Dart，没有「build-mode 选对就能扫」这回事 |
+
+**Kotlin 没有被 CodeQL 覆盖**（这是如实口径，不是待办清单里漏掉的一行）。两条路都试过：
+
+- `java-kotlin` + `build-mode: none`：`none` 对 Kotlin **不做分析**
+  （`none` is not yet supported by Swift, Go, or Kotlin；build-options 文档：`Kotlin analysis requires a build`）。
+  全仓 `.java` 只有 2 个（`tools/hil/android_probe` 的探针脚手架），所以这条路只会产出一个
+  「扫了 0 个 `.kt` 却显示成功」的 check —— **假验收比没有验收更糟**，不做。
+- `java-kotlin` + `autobuild`：2026-12-12 用 `workflow_dispatch` 实跑，
+  `codeql database trace-command … autobuild.sh` 直接 configuration error（Exit status 1）：
+  本仓是 Flutter + Android Gradle 复合工程，根目录没有 CodeQL 认得的构建入口。
+  改 manual 要把 Android SDK、Gradle cache 与 `assembleDebug` 全搬进 job，那不是「≤15 分钟」而是 30 分钟以上。
+
+所以 Android 侧的安全信号目前只有 `lint.yml` 的 detekt/ktlint 与人工评审。
+**谁要补 Kotlin，先解决「15 分钟以内真的编译一次 Android 工程」，别用 `none` 凑一条绿。**
+
+### 11.3 时长预算：PR 上 ≤15 分钟
+
+`analyze` job 的 `timeout-minutes: 15` **就是**预算上限：宁可被掐断成「超预算」这种明确信号，
+也不许它悄悄跑到 GitHub 的 6 小时默认值。超了砍语言（先 `python`、再 `c-cpp` 收窄路径），**不降频率** ——
+安全信号的价值在「每次 PR 都看」，不在「偶尔看一次」。
+
+实测（2026-12-11 PR #21，run 48742718139，首次运行，含工具链冷启动）：
+
+| job | 墙钟 |
+|---|---|
+| `analyze (python)` | 48 s |
+| `analyze (go)` | 79 s |
+| `analyze (c-cpp)` | 334 s |
+| **整条 workflow** | **6 分 35 秒**（08:12:07 → 08:18:42 UTC） |
+
+第二次起更快（2026-12-12 run 48936135626：python 45 s、go 69 s、c-cpp 70 s），
+所以余量在 8 分钟以上。**改语言集或加查询集之后要重新测**，别拿这张表当永久结论。
+
+`pull_request` 只对 `main`，`paths-ignore` 掉 `**/*.md`、`docs/**`、`DOC/**`：
+纯文档改动跑一遍是白烧 runner 分钟，CodeQL 也扫不出 markdown 里的问题。
+
+### 11.4 告警怎么读（以及为什么这件事本身是个缺口）
+
+正常读法：仓库 Security → Code scanning alerts。**但那个页面要 `security-events: read` 权限**，
+而本项目实际可用的凭据只有 Actions: Read + Checks: Read。2026-12-12 实测，下列三条路全部堵死：
+
+| 通路 | 结果 |
+|---|---|
+| `api.github.com/repos/colinqd/NYCDesk/code-scanning/alerts` | **401** |
+| `…/code-scanning/analyses` | **401** |
+| artifact 下载（SARIF 在 `codeql-sarif-<lang>` 里，保留 14 天） | **401**（下载要 Actions 读凭据） |
+| job 日志 | 要 admin |
+
+于是首次告警分类只能走一条临时通路：`analyze` 之后把 SARIF 转成 **check-run 注解**
+（公共仓库匿名可读，与 `ci_step.py --annotate` 是同一条思路）。该步骤与
+`tools/ci/codeql_annotate.py` 目前只在探测分支上验证过、**没有并进 main**；
+`docs` 这一节把结论留在这里，是为了让下一个人知道「去哪看、以及现在为什么看不见」。
+
+补这一步的注意点（实测踩到的）：`analyze` 的 `output:` 落地的是**目录**
+（`results-go.sarif/` 里面才是真 SARIF），按文件读会 `[Errno 21] Is a directory`。
+
+### 11.5 首跑告警分类（2026-12-12，run 48936135626）
+
+扫描面：`c-cpp` 1164 个文件 / **0 条**；`go` 1175 个文件 / **6 条**；`python` 1168 个文件 / **1 条**。
+**真漏洞 0 条，误报 7 条，历史存量 0 条。**
+
+| 位置 | 规则 | 判定 | 依据 |
+|---|---|---|---|
+| `server/signaling/internal/upgradeapply/apply.go:543` | `go/zipslip` | 误报 | 归档字节在上游已被签名清单锁定（`server/signaling/internal/upgradeapply/apply.go:225` 先比 size 再比 sha256），解包内 `server/signaling/internal/upgradeapply/apply.go:550` 已 `path.Clean` 并拒绝 `..`/绝对路径，落盘用的是 `clean` 而不是 `header.Name` |
+| `server/signaling/internal/upgrademanifest/manifest.go:473` | `go/allocation-size-overflow` | 误报 | 容量是两个 `len()` 之和，与输入同阶，64 位下没有溢出路径；没有攻击者可控的乘数 |
+| `server/signaling/internal/pinmanifest/manifest.go:89` | 同上 | 误报 | 同一条模式：签名范围的 canonical JSON 长度 |
+| `server/signaling/internal/secure/devcert/devcert.go:93`（×2） | 同上 | 误报 | 两个 PEM 是本进程刚生成的（`newLeaf` / `encodeECKey`），长度不受对端控制 |
+| `server/signaling/cmd/protocol-interop/main.go:168` | 同上 | 误报 | 互操作 CLI 工具，body 来自本仓 fixture，不属交付路径 |
+| `tools/ci/runall.py:375` | `py/clear-text-logging-sensitive-data` | 误报 | `secret_payload` 只含 `files` / `leaks` 计数（见 `tools/ci/secret_leak_check.py:371`），不含任何密钥内容 |
+
+**为什么没写 `query-filter`**：这 7 条都只在 `warning` 级，且逐条理由已经落在上表。
+按规则整条过滤（例如把 `go/allocation-size-overflow` 一律关掉）会把**将来同规则的真问题一起吞掉** ——
+那正是 `docs/known-flakes.md` 反对的「用豁免换安静」。如果某条规则开始满地漂，处置顺序是：
+① 先看是不是新代码引入的；② 确实是存量噪声再写 `query-filter`，并在
+`.github/codeql/codeql-config.yml` 里写清「哪条规则、为什么、什么日期、谁判的」：
+
+```yaml
+query-filters:
+  - exclude:
+      id: go/allocation-size-overflow
+      # 2026-12-12：7 条全是本地/已认证长度，attach 理由见 docs/ci.md §11.5。写这一条的前提是
+      # 这条规则在**新代码**上不再命中；否则就是在给未来的真问题开后门。
+```
+
+**抓取诊断要一起看**（这是「0 告警」能不能当结论的前提）：
+
+- `go`：7 条 extraction 错误全在 `tests/fixtures/violations/`（故意写坏的夹具，包名不一致）。
+  `.github/codeql/codeql-config.yml` 的 `paths-ignore` 已把这些文件从**结果**里排掉，
+  但抓取阶段仍会 trace 它们，所以诊断会一直响 —— 别把它当成产品代码的缺陷。
+- `c-cpp`：`native/win_media/encoder_mf.cpp` 的提取被中止（Linux runner 上没有 Media Foundation 头）。
+  564 个文件里 1 个受影响，Windows 侧的这部分视野是缺的；要补只能上 `windows-2022` 的第二个 job，
+  那会把 PR 墙钟推到 15 分钟边上，暂不做。
+
+### 11.6 改它之前先看这几条
+
+- **不要**把它加进 branch protection 的 required check；也**不要**在 PR 描述里把「CodeQL 红」写成「CI 红」。
+- **不要**加 `java-kotlin` + `build-mode: none`（§11.2：扫 0 个 `.kt` 却显示成功）。
+- `python tools/ci/ci_step.py --verify-workflow` **只管 `ci.yml`**，改 `codeql.yml` 不会触发任何本地一致性检查 ——
+  改完自己跑一遍 `workflow_dispatch`（或推一个探测分支）看真实结果，别靠读 YAML。
+- SARIF 同时作为 artifact 保留 14 天：`codeql-sarif-<language>`。这是给「有 Actions 读权限但没有
+  security-events 读权限」的人留的取证入口，不是给合并判据用的。
