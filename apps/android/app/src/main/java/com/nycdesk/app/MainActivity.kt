@@ -79,9 +79,10 @@ import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
+import com.nycdesk.app.media.ParameterSetCache
 import com.nycdesk.app.media.VideoDecoder
-import com.nycdesk.app.media.FirstFrameWatchdog
 import com.nycdesk.app.media.ScreenCaptureConsent
+import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
@@ -919,11 +920,29 @@ class MainActivity : Activity() {
      */
     private var cursorTransformVersion: Long = 0L
     private var echoThread: Thread? = null
-    // 解码器与 Surface 的绑定交给 DecoderSlot（见 media/DecoderSlot.kt）。
-    // 为什么不让 Activity 自己攥着 videoDecoder：SurfaceView 的 surface 会被系统销毁重建
-    // （切后台、旋转、分屏），而 MediaCodec 把 surface 记在 configure 那一刻——surface 失效
-    // 之后它不报错，只把帧渲染到没人显示的地方，用户看到的是**永久黑屏**。
-    private val decoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
+    /**
+     * 画面接收路径：Surface → 解码器 → 帧 → 首帧（见 [VideoReceivePath]）。
+     *
+     * 为什么不让 Activity 自己攥着解码器：SurfaceView 的 surface 会被系统销毁重建
+     * （锁屏、切后台、旋转、分屏），而 MediaCodec 把 surface 记在 configure 那一刻 ——
+     * surface 失效它不报错，只把帧渲染到没人显示的地方。谁该建、谁该拆、拆完谁负责让
+     * 新解码器自己出画面，都在 [VideoReceivePath] 里（那里有 JVM 用例逐毫秒驱动）。
+     */
+    private val videoPath = VideoReceivePath<VideoDecoder>(
+        open = { surface, sets -> newVideoDecoder(surface as android.view.Surface, sets) },
+        close = { decoder -> decoder.close() },
+        requestIdr = { reason ->
+            Log.i(TAG, "idr_request reason=$reason")
+            // 新解码器起解前没有任何参考帧，这一条走会话层限频（[KeyframeResync]）：
+            // 一连串 surface 重建不许把上行灌满。首帧兜底的节拍由 [FirstFrameWatchdog]
+            // 自己管（1s→2s→4s→8s→10s），不再叠一层，所以那一条直接发。
+            if (reason == VideoReceivePath.REASON_FIRST_FRAME_TIMEOUT) {
+                requestKeyframe()
+            } else {
+                session?.onDecoderWaitingForIdr()
+            }
+        },
+    )
     private var firstFrameRendered = false
 
     /// 解码器最近一次 `onError` 的原文；null = 没报过错。
@@ -936,9 +955,6 @@ class MainActivity : Activity() {
     /// 不按帧刷的理由：帧率未知（远端可能 5fps 也可能 60fps），按帧刷会把 UI 线程拖进
     /// 无谓的布局；更要紧的是帧**不来**时按帧刷就永远不更新，而那正是最需要读数的时候。
     private val videoDiagHandler = Handler(Looper.getMainLooper())
-
-    /// 首帧兜底：解码器起来 1 秒还没有输出帧就主动要一颗 IDR（见 [FirstFrameWatchdog]）。
-    private val firstFrameWatchdog = FirstFrameWatchdog()
 
     private val videoDiagTick = object : Runnable {
         override fun run() {
@@ -4423,7 +4439,7 @@ class MainActivity : Activity() {
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 // 按 surface 身份拆，不按「当前解码器」拆：换 surface 时新的 created 可能
                 // 先于旧的 destroyed 投递，无条件关闭会把刚建好的解码器一起拆掉。
-                decoderSlot.releaseIf(holder.surface)
+                videoPath.onSurfaceGone(holder.surface)
             }
         })
         stage.addView(videoSurface)
@@ -5876,7 +5892,7 @@ class MainActivity : Activity() {
 
     /** 直连失败：主界面只放一句人话，技术细节进连接日志（用户手上没有 logcat）。 */
     private fun failDirectConnect(message: String, detail: String) {
-        decoderSlot.release()
+        videoPath.release()
         busy = false
         // 失败也记一条：用户回来找「上次连的是谁、为什么没成」时，只有成功记录是不够的。
         if (sessionEndpoint.isNotBlank()) {
@@ -7152,7 +7168,7 @@ class MainActivity : Activity() {
                 try { sess?.close() } catch (_: Exception) { }
                 try { sig?.close() } catch (_: Exception) { }
                 runOnUiThread {
-                    decoderSlot.release()
+                    videoPath.release()
                     busy = false
                     rememberConnection(
                         "$host:$port",
@@ -7609,21 +7625,28 @@ class MainActivity : Activity() {
      * 那不是"每秒都在要"，2026-12-05 现场那 59 次重问已经不再可能。
      */
     private fun watchFirstFrame() {
-        if (!connected || firstFrameRendered) return
-        if (!firstFrameWatchdog.isArmed) return
+        if (!connected) return
         val now = SystemClock.elapsedRealtime()
-        if (!firstFrameWatchdog.poll(now)) return
-        val waited = now - firstFrameWatchdog.waitingSinceMs
+        // 谁在等首帧由 [VideoReceivePath] 判：**每一块新解码器**都有自己的等待，
+        // 不能拿「这场会话上过屏没有」当判据 —— 那样锁屏解锁之后（会话早就上过屏）
+        // 这条兜底永远不会跑，现场就是 `first_frame=none` 打完第一次之后再也不出声。
+        if (!videoPath.poll(now)) return
+        val waited = now - videoPath.waitingSinceMs()
         val sess = session
+        val path = videoPath.stats()
         Log.w(
             TAG,
             "first_frame=none reason=no_output waited_ms=$waited" +
                 " frames=${sess?.frameCount ?: 0} drop_timeout=${sess?.droppedTimeout ?: 0}" +
                 " drops_keyframe=${sess?.droppedKeyframes ?: 0}" +
-                " decoder=${decoderSlot.current() != null} size=${remoteVideoSize ?: "unreported"}" +
+                " decoder=${videoPath.decoder() != null} rebinds=${path.rebinds}" +
+                " fed=${path.fed} csd=${if (path.decoderHasCsd) 1 else 0}" +
+                // 参数集在不在手上 = 新解码器能不能自己初始化。`absent` 时换 Surface 必然黑屏，
+                // 而这一格以前在日志里没有，2026-12-11 的现场只能靠推理分开"没输入"和"输入缺参数集"。
+                " params=${if (path.hasParameterSets) "cached" else "absent"}" +
+                " size=${remoteVideoSize ?: "unreported"}" +
                 " request=keyframe_request",
         )
-        sess?.requestKeyframe()
     }
 
     /**
@@ -7677,7 +7700,7 @@ class MainActivity : Activity() {
                 droppedMismatch = sess.droppedMismatch,
                 droppedStream = sess.droppedStream,
                 droppedOverflow = sess.droppedOverflow,
-                decoderStarted = decoderSlot.current() != null,
+                decoderStarted = videoPath.decoder() != null,
                 size = remoteVideoSize,
                 error = decoderErrorText,
             )
@@ -7752,7 +7775,7 @@ class MainActivity : Activity() {
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
-            decoderSlot.current()?.submit(frame)
+            videoPath.onFrame(frame)
             // 帧率与码率都从这一条事件流算（同一个时钟）：两条时钟混用会让读数在
             // 转屏/回后台之后跳一段。窗口 1 秒，用户看的是「现在流畅吗」。
             infoRate.sample(SystemClock.elapsedRealtime(), frame.annexB.size)
@@ -7777,9 +7800,10 @@ class MainActivity : Activity() {
     private fun startVideoDecoder() {
         val sess = session ?: return
         firstFrameRendered = false
-        // 每段会话都重新武装首帧兜底：第二次连接的解码器是干净的，等不到 IDR 就是黑屏
-        // （2026-12-05 第三次现场），而这条等待只能按时间判（见 [FirstFrameWatchdog]）。
-        firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
+        // 新会话 = 新解码器 + 新的首帧等待：上一场留下的那个绑在上一块 Surface 上，
+        // 留着它只会让「有没有解码器」这一格骗人。首帧兜底由 [VideoReceivePath] 按
+        // **每一个解码器**重新武装（第二次连接等不到 IDR 就是黑屏，2026-12-05 第三次现场）。
+        videoPath.release()
         // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
         // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
         sess.requestCursorChannel()
@@ -7813,67 +7837,72 @@ class MainActivity : Activity() {
         runOnUiThread {
             if (!connected) return@runOnUiThread
             // key 直接用 surface 对象本身：同一块 surface 稳定，系统重建后一定不同，
-            // 且没有哈希碰撞风险。acquire 只在「没有解码器」或「换了 surface」时真正创建。
-            if (decoderSlot.acquire(surface) {
-                // 新解码器 = 上一次的错误不再代表当前状态，先清掉再显示「已启动」。
-                decoderErrorText = null
-                VideoDecoder(
-                    surface = surface,
-                    onFirstFrame = {
-                        runOnUiThread {
-                            firstFrameRendered = true
-                            val waited = firstFrameWatchdog.waitingSinceMs
-                            firstFrameWatchdog.onFirstFrame()
-                            Log.i(
-                                TAG,
-                                "first_frame=ok waited_ms=" +
-                                    if (waited < 0) "-" else (SystemClock.elapsedRealtime() - waited).toString(),
-                            )
-                            videoPlaceholder.visibility = View.GONE
-                            // 首帧上屏只说明**桌面画面**起来了。这一拍（videoDiagTick）还负责
-                            // 摄像头/声音两路的实测帧率与「开着却没有数据」的兜底 —— 2026-12-09
-                            // 之前这里把它一起 remove 了，于是每一场会话在首帧之后就不再有任何
-                            // 媒体读数：声音永远是 0/s、摄像头永远不报「没有画面」，解码器失败
-                            // 也没有人显示。症状就是用户报的「点了没声音、没画面，也没有任何提示」。
-                            sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
-                        }
-                    },
-                    onError = { msg ->
-                        runOnUiThread {
-                            // 原文写进占位：用户念一句就能说清解码器为什么没起来，
-                            // 比让他翻 logcat 快一个数量级。
-                            decoderErrorText = msg
-                            updateVideoPlaceholder()
-                            showError("画面解码失败：$msg")
-                        }
-                    },
-                    // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
-                    onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
-                    // 闸门等 IDR 时主动向被控端要一个（限频在 SessionClient 的 KeyframeResync 里）：
-                    // 干等下一个 GOP 是 3 秒白卡，要一个通常几百毫秒就回来。
-                    onWaitingForIdr = { session?.onDecoderWaitingForIdr() },
-                    // 几何与帧同拍落地：解码线程在上屏前同步等主线程（见 onFrameAboutToPresent）。
-                    onBeforePresent = { onFrameAboutToPresent() },
-                    // 光标的时间对齐（schema_rev 26，§3.5）：这一帧上屏之后才轮到 pts <= 它的光标。
-                    onPresented = { ptsUs ->
-                        lastPresentedPtsUs = ptsUs
-                        if (cursorChannel.onFramePresented(ptsUs)) {
-                            runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
-                        }
-                    },
-                ).also { it.start() }
-            }) {
+            // 且没有哈希碰撞风险。[VideoReceivePath] 只在「没有解码器」或「换了 surface」时
+            // 真的造一个，并且负责让新解码器自己把画面顶起来。
+            if (videoPath.onSurfaceReady(surface, SystemClock.elapsedRealtime())) {
                 Log.i(TAG, "video decoder created for new surface")
-                // 新解码器 = 一条新的首帧等待：换 Surface（切后台回来/转屏）与第二次连接都走这里。
-                firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
-                // 会话中途换 Surface（切后台回来、转屏）时，新解码器必须先吃到一个 IDR 才出画面，
-                // 而宿主下一个 GOP 最长 2s。第一帧已经上过屏说明这不是首次建链，主动要一帧，
-                // 比让用户对着黑屏等下一个 GOP 更合理。
-                // 首帧还没上屏时同样要一颗，但走**限频**那条：解码器刚起来、参考帧是空的，
-                // 此刻等 GOP 又是一整个 GOP 的白等（NYCD-157：那颗关键帧晚 1.1 秒才发出）。
-                if (firstFrameRendered) requestKeyframe() else session?.onDecoderWaitingForIdr()
             }
         }
+    }
+
+    /**
+     * 造一个接到 [surface] 上的解码器（只在 [VideoReceivePath] 需要时被调）。
+     *
+     * 首帧回调只做两件事：让接收路径知道「这块解码器出过画面了」（首帧兜底随之停），
+     * 再把 UI 上的 PARTIAL 撤掉。解码器自己的错误/尺寸/几何回调照旧。
+     */
+    private fun newVideoDecoder(
+        surface: android.view.Surface,
+        sets: ParameterSetCache.Sets?,
+    ): VideoDecoder {
+        // 新解码器 = 上一次的错误不再代表当前状态，先清掉再显示「已启动」。
+        decoderErrorText = null
+        return VideoDecoder(
+            surface = surface,
+            onFirstFrame = {
+                runOnUiThread {
+                    firstFrameRendered = true
+                    val waited = videoPath.waitingSinceMs()
+                    videoPath.onFirstFrame()
+                    Log.i(
+                        TAG,
+                        "first_frame=ok waited_ms=" +
+                            if (waited < 0) "-" else (SystemClock.elapsedRealtime() - waited).toString(),
+                    )
+                    videoPlaceholder.visibility = View.GONE
+                    // 首帧上屏只说明**桌面画面**起来了。这一拍（videoDiagTick）还负责
+                    // 摄像头/声音两路的实测帧率与「开着却没有数据」的兜底 —— 2026-12-09
+                    // 之前这里把它一起 remove 了，于是每一场会话在首帧之后就不再有任何
+                    // 媒体读数：声音永远是 0/s、摄像头永远不报「没有画面」，解码器失败
+                    // 也没有人显示。症状就是用户报的「点了没声音、没画面，也没有任何提示」。
+                    sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
+                }
+            },
+            onError = { msg ->
+                runOnUiThread {
+                    // 原文写进占位：用户念一句就能说清解码器为什么没起来，
+                    // 比让他翻 logcat 快一个数量级。
+                    decoderErrorText = msg
+                    updateVideoPlaceholder()
+                    showError("画面解码失败：$msg")
+                }
+            },
+            // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
+            onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
+            // 闸门等 IDR 时主动向被控端要一个（限频在 SessionClient 的 KeyframeResync 里）：
+            // 干等下一个 GOP 是 3 秒白卡，要一个通常几百毫秒就回来。
+            onWaitingForIdr = { session?.onDecoderWaitingForIdr() },
+            // 几何与帧同拍落地：解码线程在上屏前同步等主线程（见 onFrameAboutToPresent）。
+            onBeforePresent = { onFrameAboutToPresent() },
+            // 光标的时间对齐（schema_rev 26，§3.5）：这一帧上屏之后才轮到 pts <= 它的光标。
+            onPresented = { ptsUs ->
+                lastPresentedPtsUs = ptsUs
+                if (cursorChannel.onFramePresented(ptsUs)) {
+                    runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
+                }
+            },
+            // 参数集在 configure 前交给解码器：新解码器不许依赖对端重发 CSD（COL-264）。
+        ).withParameterSets(sets).also { it.start() }
     }
 
     /**
@@ -9232,7 +9261,7 @@ class MainActivity : Activity() {
         // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。
         releaseMouseButtons("disconnect")
         resetModifierLatch()
-        decoderSlot.release()
+        videoPath.release()
         firstFrameRendered = false
         droppedOverlay.visibility = View.GONE
         // 信息面板随会话一起收：里面全是这条会话的读数，留着就是过期的真话。
@@ -9307,7 +9336,7 @@ class MainActivity : Activity() {
         closeSessionResources()
         // 断线：远端可能还按着我们锁住的键，本地状态必须回到「什么都没按」。
         releaseMouseButtons("dropped")
-        decoderSlot.release()
+        videoPath.release()
         firstFrameRendered = false
         val notice = SessionDropNotice.forSessionDrop(reason)
         droppedTitle.text = notice.title
@@ -10017,7 +10046,7 @@ class MainActivity : Activity() {
         hostRegistrationKey = null
         // 引擎是进程级的；Activity 销毁时必须摘掉回调，否则它握着已经销毁的 View。
         if (::hostEngine.isInitialized) hostEngine.onChanged = null
-        decoderSlot.release()
+        videoPath.release()
         videoDiagHandler.removeCallbacks(videoDiagTick)
         inputExecutor.shutdownNow()
         super.onDestroy()

@@ -158,6 +158,9 @@ object AnnexB {
  * 那比不带更糟（解码器按错参数集初始化，画面尺寸与切分全错）。
  */
 class ParameterSetCache {
+    /** 一套参数集的**本体**（裸 NAL，不带起始码）—— 即 MediaCodec 的 `csd-0`/`csd-1`。 */
+    data class Sets(val sps: ByteArray, val pps: ByteArray)
+
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
 
@@ -169,6 +172,19 @@ class ParameterSetCache {
      */
     fun prefix(): ByteArray =
         if (!hasParameterSets) ByteArray(0) else AnnexB.prefixFromCsd(sps, pps)
+
+    /**
+     * 当前这一套参数集本体；缺一半时为 null。
+     *
+     * 为什么单独要一份「不带起始码」的：`csd-0`/`csd-1` 要的是裸 NAL，而 [prefix] 是给
+     * Annex-B 码流用的（每个 NAL 自带起始码）。两种形态混用，要么解码器拒收，要么
+     * 拼出「两个起始码夹一个空 NAL」的畸形前缀（见 `AnnexBTest` 里那条用例）。
+     */
+    fun snapshot(): Sets? {
+        val spsBody = sps ?: return null
+        val ppsBody = pps ?: return null
+        return Sets(AnnexB.nalBody(spsBody), AnnexB.nalBody(ppsBody))
+    }
 
     /** 记录 MediaCodec 的 csd（裸 NAL）。返回是否真的变了。 */
     fun observeCsd(csd0: ByteArray?, csd1: ByteArray?): Boolean {

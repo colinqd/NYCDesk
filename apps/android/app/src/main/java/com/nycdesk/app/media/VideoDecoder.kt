@@ -62,7 +62,34 @@ class VideoDecoder(
      */
     private val hintWidth: Int = CONFIG_HINT_WIDTH,
     private val hintHeight: Int = CONFIG_HINT_HEIGHT,
-) : AutoCloseable {
+) : AutoCloseable, FrameSink {
+
+    /**
+     * configure 时交给解码器的参数集本体（裸 NAL，`csd-0`/`csd-1`）；见 [withParameterSets]。
+     *
+     * 存在成可变字段而不是构造参数：本类的构造参数已经有 9 个，再加两个会让
+     * `LongParameterList` 破门禁，而那条规则的门槛是这个仓库刻意收着的
+     * （`apps/android/detekt.yml` 写明不许往 baseline 加新条目）。这两个值只在
+     * [start] 之前落定一次，之后不变。
+     */
+    private var csdSps: ByteArray? = null
+    private var csdPps: ByteArray? = null
+
+    /**
+     * 把参数集交给这块解码器 —— **必须在 [start] 之前调用**（configure 在解码线程里做，
+     * 调晚了这一帧就已经按「没有 CSD」配置过了）。
+     *
+     * 为什么必须能传：这块解码器可能是**会话中途**换 Surface 之后新建的（锁屏解锁、转屏），
+     * 本端手里没有参考帧，而对端不保证在下一颗 IDR 里重发 SPS/PPS ——
+     * 被控端的 MF 编码器只有在拿得到 `MF_MT_MPEG_SEQUENCE_HEADER` 缓存时才补前置
+     * （`native/win_media/encoder_mf.cpp:787-794`）。参数集由本端缓存直接喂进来，
+     * 新解码器就与「对端会不会重发 CSD」无关了（COL-264）。
+     */
+    fun withParameterSets(sets: ParameterSetCache.Sets?): VideoDecoder {
+        csdSps = sets?.sps
+        csdPps = sets?.pps
+        return this
+    }
     private val queue = LinkedBlockingQueue<VideoFrameAssembler.CompleteFrame>()
     private var codec: MediaCodec? = null
     private var firstFrameDone = false
@@ -87,7 +114,7 @@ class VideoDecoder(
     }
 
     /** 提交一帧完整 Annex-B（由读取线程调用，非阻塞入队）。 */
-    fun submit(frame: VideoFrameAssembler.CompleteFrame) {
+    override fun submit(frame: VideoFrameAssembler.CompleteFrame) {
         if (running) queue.offer(frame)
     }
 
@@ -97,11 +124,18 @@ class VideoDecoder(
             val format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC, hintWidth, hintHeight
             )
+            // csd-0/csd-1 是解码器初始化的唯一硬前提（AVC 的真实尺寸也写在 SPS 里）。
+            // 有缓存就交出去；没有就照旧靠码流带内（对端每颗 IDR 都带的话也没问题）。
+            csdSps?.let { format.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(it)) }
+            csdPps?.let { format.setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(it)) }
             c.configure(format, surface, null, 0)
             c.start()
             codec = c
 
-            Log.i(TAG, "codec started (surface=$surface)")
+            Log.i(
+                TAG,
+                "codec started (surface=$surface csd=${if (csdSps != null && csdPps != null) 1 else 0})",
+            )
             // 新解码器只能从 IDR 起解（没有参考帧，delta 帧解出来是空的）。surface 重建之后
             // 队列里排着的下一帧大概率是 delta，见 KeyframeGate 的说明。
             val keyframeGate = KeyframeGate()
