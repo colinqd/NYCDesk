@@ -38,6 +38,14 @@
 namespace nycdesk {
 namespace session {
 
+// 打洞成功之后「等对端首个字节」的窗口：**由打洞预算推出**，不另立一个常量。
+//
+// +1000 是握手与一次 RTT 的余量：真正的上限是「对端把它的打洞预算跑完」那一刻，本端在那之后
+// 再等一秒还没见到一个字节，才是真的流不通（COL-243 要挡的是这种情况）。
+inline constexpr std::uint32_t PunchedFirstByteWindowMs(std::uint32_t punch_budget_ms) {
+  return punch_budget_ms + 1000;
+}
+
 struct HostConfig {
   char bind_addr[64]{"127.0.0.1"};
   std::uint16_t port{0};  // 0 = 由内核分配，启动时打印真实端口
@@ -48,6 +56,14 @@ struct HostConfig {
   transport::TlsServerIdentity* tls_identity{nullptr};
   // 服务端握手预算（accept 之后、Channel 之前）。与 connect_timeout_ms 无关。
   std::uint32_t tls_handshake_timeout_ms{5000};
+
+  // 打洞宣布成功之后，等对端**第一个字节**的上限（COL-243 的「探测通 ≠ 流不通」判据）。
+  //
+  // 它必须由打洞预算推出来，不能另写一个数：对端的打洞循环可以跑满它自己的预算，本端却在
+  // 3 秒就判定这条流是死的 —— 两个预算一旦解耦，慢机器上必然出现「本端已成功、对端还在打」，
+  // 于是本端打出 udp_skipped、对端随后握手失败（COL-257 现场：客户端打洞用了 9.2 秒）。
+  // 默认值仍取 3000+1000，见 [PunchedFirstByteWindowMs]。
+  std::uint32_t punched_first_byte_ms{PunchedFirstByteWindowMs(3000)};
   // ---- 对端静默与自家卡死（2026-12-10，COL-242）----
   //
   // 判活**不能只活在会话循环里**。现场（pid=14956）的循环卡在 GDI 回退后的重配里 16 分钟，
