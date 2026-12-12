@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2faa7f84a571a829",
-          "value": 24587,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "158eb8a378076f8d",
+          "value": 24604,
+          "why": "COL-98 merge main 后整合树上重锚 dup 基线（代码量增加，公式重算 cap，阈值未动）"
         },
         "abs_headroom": {
-          "digest": "748064be03a08df8",
-          "value": 314,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "0bba869d7f392cbc",
+          "value": 331,
+          "why": "COL-98 merge main 后整合树上重锚 dup 基线（代码量增加，公式重算 cap，阈值未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1c8511b57c9c16bb",
-          "value": "f054b7de58a2970b4935c9efc11dc37931df8a29d789222d26ee41d9b7d316bf",
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "65844bbfb2dc3ea2",
+          "value": "0fefe15e18e7e3b03b5c7ea436f99afe6b3f4aa4ba0a4fa0adb3fd2403834f53",
+          "why": "COL-98 merge main 后整合树上重锚 dup 基线（代码量增加，公式重算 cap，阈值未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fbfb8938db6848be",
-          "value": 1639110,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "c42bc28ae3462bba",
+          "value": 1640289,
+          "why": "COL-98 merge main 后整合树上重锚 dup 基线（代码量增加，公式重算 cap，阈值未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
