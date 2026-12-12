@@ -31,6 +31,7 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.ViewGroup
@@ -160,8 +161,9 @@ import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
+import com.nycdesk.app.view.CameraDock
+import com.nycdesk.app.view.CameraDockOffset
 import com.nycdesk.app.view.CameraPreviewLayout
-import com.nycdesk.app.view.CameraPreviewRect
 import com.nycdesk.app.view.CameraProblemText
 import com.nycdesk.app.view.CameraSurfaceGate
 import com.nycdesk.app.view.CameraSurfaceTarget
@@ -466,6 +468,14 @@ class MainActivity : Activity() {
     // 摄像头是**第二路视频流**（stream_id=1），与桌面共用一条通道但各自组帧。它的解码器与
     // Surface 都独立于桌面那一块：换桌面分辨率/重建桌面解码器不许影响它，反之亦然。
     private lateinit var cameraPanel: FrameLayout
+
+    /**
+     * 摄像头小窗被拖到哪儿了（相对默认位置的像素位移，见 [CameraDock]）。
+     *
+     * 存「偏移」而不是「绝对坐标」：默认位置每次布局都按 stage 重算，转屏后用户的
+     * 「往左挪了一点」这个意愿仍然成立，存绝对坐标则会把它解释成一个新位置。
+     */
+    private var cameraDock = CameraDockOffset(0, 0)
     private lateinit var cameraSurface: SurfaceView
 
     /**
@@ -4611,6 +4621,7 @@ class MainActivity : Activity() {
             isFocusable = false
         }
         cameraPanel = panel
+        attachCameraDrag(panel)
         cameraSurface = SurfaceView(this).apply {
             // 下边距 = 控件条的高度：画面区恰好是「面板 − 控件条」，× 与 label 落在条上而不是画面上
             // （用 padding 不行 —— FrameLayout 的 BOTTOM 重力也按 padding 算，两者会重新叠在一起）。
@@ -4698,6 +4709,50 @@ class MainActivity : Activity() {
         placeCameraPanel()
     }
 
+    /**
+     * 让小窗能被拖动（用户 2026-12-12：「画面需要浮动，避免误触直接退出」）。
+     *
+     * 为什么「误触退出」和小窗不动有关：小窗必须吃掉落在它身上的点击（否则每一次点它
+     * 都会漏成远端桌面的一次真实点击），所以它压住哪块桌面，「点那儿没反应」就发生在哪块。
+     * 用户能把它挪开，冲突就由用户自己解掉，而不是去猜一个「不会挡事」的固定位置。
+     *
+     * 阈值用系统触摸斜距：小于它的位移是按下时的抖动，仍按点击处理（被小窗吃掉），
+     * 否则「轻点一下」会变成「把画面挪歪 3px」，点了等于没点。
+     */
+    private fun attachCameraDrag(panel: View) {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        var downRawX = 0f
+        var downRawY = 0f
+        var startDock = CameraDockOffset(0, 0)
+        var dragging = false
+        panel.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startDock = cameraDock
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - downRawX).toInt()
+                    val dy = (ev.rawY - downRawY).toInt()
+                    if (dragging || CameraDock.isDrag(dx, dy, slop)) {
+                        dragging = true
+                        cameraDock = CameraDockOffset(startDock.dx + dx, startDock.dy + dy)
+                        placeCameraPanel()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // 收尾时再摆一次：拖动途中 stage 可能刚好被重新测量，最后落点以这一刻为准。
+                    if (dragging) placeCameraPanel()
+                    dragging = false
+                }
+            }
+            // 恒返回 true：小窗的职责就是吃掉落在它身上的所有触摸（见方法注释）。
+            true
+        }
+    }
+
     /** 按 stage 尺寸与真实宽高比摆小窗；尺寸没变就不动（每秒一次的节拍不该引起重排）。 */
     private fun placeCameraPanel() {
         if (!::cameraPanel.isInitialized || !::stage.isInitialized) return
@@ -4707,10 +4762,19 @@ class MainActivity : Activity() {
         )
         if (rect.isEmpty) return
         val height = CameraPreviewLayout.panelHeight(rect, resources.displayMetrics.density)
-        val top = rect.top + safeTopPx()
-        if (samePanelLayout(cameraPanel.layoutParams, rect, height, top)) return
+        val baseTop = rect.top + safeTopPx()
+        // 用户的拖动只提供「意愿」，落点永远由 CameraDock 夹进 stage：转屏/分屏把 stage
+        // 压小之后，上一轮拖到底部的偏移必须被拉回来，而不是把面板留在屏幕外（那就再也摸不到它）。
+        cameraDock = CameraDock.clamp(
+            cameraDock, baseLeft = rect.left, baseTop = baseTop,
+            panelWidth = rect.width, panelHeight = height,
+            stageWidth = stage.width, stageHeight = stage.height,
+        )
+        val left = rect.left + cameraDock.dx
+        val top = baseTop + cameraDock.dy
+        if (samePanelLayout(cameraPanel.layoutParams, rect.width, height, left, top)) return
         cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, height).apply {
-            leftMargin = rect.left
+            leftMargin = left
             topMargin = top
         }
     }
@@ -4723,13 +4787,14 @@ class MainActivity : Activity() {
      */
     private fun samePanelLayout(
         params: ViewGroup.LayoutParams?,
-        rect: CameraPreviewRect,
+        width: Int,
         height: Int,
+        left: Int,
         top: Int,
     ): Boolean = params is FrameLayout.LayoutParams &&
-        params.width == rect.width &&
+        params.width == width &&
         params.height == height &&
-        params.leftMargin == rect.left &&
+        params.leftMargin == left &&
         params.topMargin == top
 
     /**
