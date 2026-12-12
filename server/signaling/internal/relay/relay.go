@@ -169,6 +169,17 @@ type slot struct {
 }
 
 // Server 中继实例。Close 之后不再接受新连接，已在跑的会话被断开。
+// liveConn 是 live 表里的一格：连接 + 一个「泵已收尾」的标记。
+//
+// 为什么需要那个标记：一条连接 EOF 之后到 releaseLive 把它从表里摘掉之间有一个窗口，
+// 此刻新一代票正好进来，把这条**已经死掉**的连接替换掉时，旧代码照样 superseded++ ——
+// superseded 是要上报给运维的观测量（谁把谁顶掉了），多记一次就是「统计数字对不上」。
+// 真正的 supersede 是「还有人在用，被新票强行顶掉」。
+type liveConn struct {
+	conn   net.Conn
+	closed atomic.Bool
+}
+
 type Server struct {
 	cfg      Config
 	verifier *relaytoken.Verifier
@@ -184,7 +195,7 @@ type Server struct {
 	// 那一代授权生效。中继没有回连信令的通道，所以只能守住单调性 —— 代数由签发方给。
 	gens map[string]map[relaytoken.Role]genRecord
 	// live 是当前占着某个 (sid, role) 位的连接：新一代票到来时要把它踢掉。
-	live   map[string]net.Conn
+	live   map[string]*liveConn
 	closed bool
 
 	accepted      atomic.Uint64
@@ -211,7 +222,7 @@ func New(cfg Config) (*Server, error) {
 		pending:  make(map[string]map[relaytoken.Role]*slot),
 		conns:    make(map[net.Conn]struct{}),
 		gens:     make(map[string]map[relaytoken.Role]genRecord),
-		live:     make(map[string]net.Conn),
+		live:     make(map[string]*liveConn),
 	}, nil
 }
 
@@ -526,26 +537,37 @@ func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relayt
 	}
 	previous := s.live[key]
 	roles[role] = genRecord{gen: claims.Generation, expMs: claims.ExpiresAtMs}
-	s.live[key] = conn
+	current := &liveConn{conn: conn}
+	s.live[key] = current
 	s.mu.Unlock()
 
-	if previous != nil && previous != conn {
+	// 只顶掉**还活着**的旧连接才算一次 supersede：泵已经收尾（EOF 之后、releaseLive 之前）
+	// 的那条再被替换掉，是一个已经死掉的东西被覆盖，不是「有人被顶掉」 —— 记进去会让上报的
+	// superseded 数字虚高（COL-263 现场：relay_test 在同一台机器上 20/20 绿、CI 上偶发 2）。
+	if previous != nil && previous != current && !previous.closed.Load() {
 		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
 		s.superseded.Add(1)
 		s.cfg.Logger.Printf("event=relay_superseded session=%s role=%s gen=%d", sid, role, claims.Generation)
-		_ = previous.Close()
+	}
+	if previous != nil && previous != current {
+		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
+		_ = previous.conn.Close()
 	}
 	return true
 }
 
-// releaseLive 在连接收尾时把位子腾出来（只清自己占的那一格）。
+// releaseLive 在连接收尾时把位子腾出来（只清自己占的那一格），并**先**把它标成已收尾。
+//
+// 标记必须在这里、在删除之前落下：从这条连接 EOF 到本函数拿到锁之间，新一代票可能正好进来
+// 替换它。没有标记的话，那次替换会被算成一次 supersede（COL-263）。
 func (s *Server) releaseLive(sid string, role relaytoken.Role, conn net.Conn) {
 	if sid == "" || conn == nil {
 		return
 	}
 	key := liveKey(sid, role)
 	s.mu.Lock()
-	if current, ok := s.live[key]; ok && current == conn {
+	if current, ok := s.live[key]; ok && current.conn == conn {
+		current.closed.Store(true)
 		delete(s.live, key)
 	}
 	s.mu.Unlock()
