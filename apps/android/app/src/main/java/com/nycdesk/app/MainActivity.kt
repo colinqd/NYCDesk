@@ -163,6 +163,7 @@ import com.nycdesk.app.session.ControlLane
 import com.nycdesk.app.session.ControlLink
 import com.nycdesk.app.session.LanePhase
 import com.nycdesk.app.session.SessionControl
+import com.nycdesk.app.session.SessionMediaLink
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
@@ -429,6 +430,13 @@ class MainActivity : Activity() {
      * 没有对应的协议消息，由 [controlLink] 落成界面动作。
      */
     private val sessionControl = SessionControl(mediaSwitches)
+
+    /**
+     * 摄像头 / 麦克风 / 对方外放的发送端：判据是**会话引用本身**，不是另存的一份「已连接」。
+     *
+     * 与 [mediaSwitches] 一样由控制页与底栏共用，所以同一个会话在哪个页面点都是同一条结论。
+     */
+    private val mediaLink = SessionMediaLink { session }
     private lateinit var controlPane: View
     private lateinit var controlMetaText: TextView
     private lateinit var controlNotice: TextView
@@ -9901,6 +9909,10 @@ class MainActivity : Activity() {
     /**
      * 五条通道的发送端：媒体两路直接交给会话（与底栏同一个发送实现），
      * 画面与文件是本地界面动作（没有对应的协议消息，见报告里的协议缺口）。
+     *
+     * 媒体那五条**不在这里判「有没有会话」**：交给 [mediaLink]，由会话引用一处回答。
+     * 曾经写成 `session?.startCamera() ?: NOT_CONNECTED`，而发送成功返回的也是 `null`，
+     * 于是每一次成功的摄像头请求都被报成「尚未连接」（宿主那边同时收到了 `camera_request`）。
      */
     private val controlLink = object : ControlLink {
         // 画面与文件是本地界面动作，除了「还没连上」之外没有别的失败形态：不包 try/catch，
@@ -9915,18 +9927,16 @@ class MainActivity : Activity() {
             return null
         }
 
-        override fun startAudio(): String? = session?.startAudio() ?: SessionControl.NOT_CONNECTED
+        override fun startAudio(): String? = mediaLink.startAudio()
 
-        override fun stopAudio(audioId: String): String? =
-            session?.stopAudio(audioId) ?: SessionControl.NOT_CONNECTED
+        override fun stopAudio(audioId: String): String? = mediaLink.stopAudio(audioId)
 
-        override fun startCamera(): String? = session?.startCamera() ?: SessionControl.NOT_CONNECTED
+        override fun startCamera(): String? = mediaLink.startCamera()
 
-        override fun stopCamera(cameraId: String): String? =
-            session?.stopCamera(cameraId) ?: SessionControl.NOT_CONNECTED
+        override fun stopCamera(cameraId: String): String? = mediaLink.stopCamera(cameraId)
 
         override fun setHostMute(muted: Boolean): String? =
-            session?.setHostAudioMuted(muted, ++hostAudioSeq) ?: SessionControl.NOT_CONNECTED
+            mediaLink.setHostMute(muted, ++hostAudioSeq)
 
         override fun openFiles(): String? {
             openControlFilePanel()
