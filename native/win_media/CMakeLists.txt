@@ -72,6 +72,8 @@ set(NYCDESK_MSVC_FLAGS /W4 /WX /permissive- /utf-8 /EHsc)
 add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
   ${NYCDESK_COMMON_DIR}/src/json/json.cpp
+  # 崩溃取证的命令行传参（UTF-16 ↔ 十六进制）：同一份实现要进发布构建，理由见头文件。
+  ${NYCDESK_COMMON_DIR}/src/platform/utf16_hex.cpp
   ${NYCDESK_COMMON_DIR}/src/log/event.cpp
   # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
   # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
@@ -684,6 +686,29 @@ target_include_directories(nycdesk_host_gone_child_msvc PRIVATE ${NYCDESK_COMMON
 target_compile_options(nycdesk_host_gone_child_msvc PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(nycdesk_host_gone_child_msvc PRIVATE
   nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+
+# ---------------------------------------------------------------------------
+# 改分辨率必须新建编码器（2026-12-12，宿主僵死/崩溃）
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 侧也注册着（native/CMakeLists.txt）。这里**不链** nycdesk_win_media：
+# 编码器/TLS 出口换成本文件里的记录型替身，才能断言"新建了几颗、有没有人改活动编码器"。
+# 被测的是会话层纪律，发布构建（MSVC）必须用同一套 /W4 /WX 再跑一遍。
+add_executable(viewport_rebuild_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/viewport_ack_truth_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support/tls_stub.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/src/transport/relay.cpp
+  socket_win.cpp
+  file_canonical_win.cpp)
+target_include_directories(viewport_rebuild_tests PRIVATE ${NYCDESK_COMMON_INCLUDE}
+  ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
+target_compile_options(viewport_rebuild_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+# tests/support/stdout_capture.hpp 用 _open/_dup2 转发 stdout；MinGW 侧没有 _sopen_s，
+# 这个 MSVC-only 目标只需关掉对应那条弃用告警，别为一处夹具改公共头。
+target_compile_definitions(viewport_rebuild_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(viewport_rebuild_tests PRIVATE nycdesk_common ws2_32 bcrypt)
+add_test(NAME viewport_resize_rebuild
+  COMMAND viewport_rebuild_tests --filter=viewport_resize_rebuild)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）

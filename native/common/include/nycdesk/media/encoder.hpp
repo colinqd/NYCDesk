@@ -155,7 +155,11 @@ struct EncodedPacket {
   std::size_t size{0};
   bool keyframe{false};         // 含 IDR（NAL type 5）或 MFT 标记 CleanPoint
   std::uint64_t pts_us{0};      // 与送入 Encode 的时间戳一致
-  std::uint32_t frame_id{0};    // 自增序号（0 起），用于对账「喂进去的帧都出来了」
+  // 自增序号（0 起），用于对账「喂进去的帧都出来了」。
+  // 契约：**同一实例内单调递增，跨实例允许从 0 重来** —— 改分辨率/故障恢复会新建实例，
+  // 新实例的号回到 0；会话层会用 frame_id_base 把它映射成线上续号（见 host_runner.cpp），
+  // 任何"按序号判过期"的消费者都只能看线上号。
+  std::uint32_t frame_id{0};
   std::uint8_t nals{0};         // 本包内 Annex-B 起始码个数
   bool has_sps_pps{false};      // 关键帧必须 true
 };
