@@ -61,11 +61,13 @@ def _escape_prop(text: str) -> str:
     return _escape_data(text).replace(":", "%3A").replace(",", "%2C")
 
 
-def _rule_severity(rule: dict | None) -> tuple[float, str]:
-    """返回 (security-severity, 档位)。没有分数时退到规则的 problem.severity，再没有就是「低」。
+def _rule_severity(rule: dict | None, result_level: str = "") -> tuple[float, str]:
+    """返回 (security-severity, 档位)。
 
-    档位是**分诊提示**而不是判定：CodeQL 的分数反映「这类缺陷通常多严重」，不反映
-    「这一处是不是真漏洞」。把两者混为一谈，就会把误报当漏洞去修，或者把真问题当噪声放过。
+    三级回退，顺序不能反：规则的 `security-severity` → 规则的 `problem.severity`
+    → **结果自带的 `level`**。最后一级不是装饰：2026-12-12 实测本仓的 CodeQL SARIF 里
+    `tool.driver.rules` 是**空的**，只有 `results[].level` 有值 —— 不看它就等于把每一条都
+    分进「低」，注解会整齐地骗人（`go/zipslip` 也会显示成低）。
     """
     props = (rule or {}).get("properties") or {}
     try:
@@ -79,9 +81,10 @@ def _rule_severity(rule: dict | None) -> tuple[float, str]:
     if score:
         return score, "低"
     problem = str(props.get("problem.severity") or "").lower()
-    if problem == "error":
+    level = (result_level or "").lower()
+    if problem == "error" or level == "error":
         return 0.0, "高"
-    if problem == "warning":
+    if problem == "warning" or level == "warning":
         return 0.0, "中"
     return 0.0, "低"
 
@@ -127,8 +130,9 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             rules = {rule.get("id", ""): rule for rule in driver.get("rules", [])}
             results = run.get("results", [])
             counts = Counter(res.get("ruleId", "?") for res in results)
+            levels = {res.get("ruleId", "?"): res.get("level", "") for res in reversed(results)}
             files = len(run.get("artifacts", []))
-            buckets = Counter(_rule_severity(rules.get(rid))[1] for rid in counts)
+            buckets = Counter(_rule_severity(rules.get(rid), levels.get(rid, ""))[1] for rid in counts)
             # ① 扫描面：0 告警必须和「0 代码被扫」区分开，否则就是一句不可核的绿。
             lines.append(
                 f"::notice title=CodeQL 扫描面（{_escape_prop(driver.get('name') or 'CodeQL')}）::"
@@ -137,7 +141,8 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             # ② 规则分布 + 分诊档位。
             if counts:
                 table = ", ".join(
-                    f"{rid}({_rule_severity(rules.get(rid))[1]})={n}" for rid, n in counts.most_common()
+                    f"{rid}({_rule_severity(rules.get(rid), levels.get(rid, ''))[1]})={n}"
+                    for rid, n in counts.most_common()
                 )
                 lines.append(
                     f"::notice title=CodeQL 规则分布（{_escape_prop(path.stem)}）::"
@@ -169,11 +174,12 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
                         uri = (phys.get("artifactLocation") or {}).get("uri", "")
                         first = f"{uri}:{phys.get('region', {}).get('startLine', '')}"
                         break
-                    summary.append(f"| `{rid}` | {n} | {_rule_severity(rules.get(rid))[1]} | `{first}` |")
+                    bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))[1]
+                    summary.append(f"| `{rid}` | {n} | {bucket} | `{first}` |")
                 summary.append("")
             for res in results[:MAX_DETAIL]:
                 rid = res.get("ruleId", "?")
-                score, bucket = _rule_severity(rules.get(rid))
+                score, bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))
                 level = "error" if bucket == "高" else "warning"
                 phys = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
                 uri = (phys.get("artifactLocation") or {}).get("uri", "")
@@ -245,6 +251,15 @@ def _selftest() -> int:
                             ],
                         },
                         {
+                            "ruleId": "cpp/no-metadata-error",
+                            "level": "error",
+                            "message": {"text": "规则表里没有它，只有 level"},
+                            "locations": [
+                                {"physicalLocation": {"artifactLocation": {"uri": "c.cc"},
+                                                       "region": {"startLine": 5}}}
+                            ],
+                        },
+                        {
                             "ruleId": "py/insecure-temporary-file",
                             "level": "warning",
                             "message": {"text": "临时文件"},
@@ -276,6 +291,10 @@ def _selftest() -> int:
         check("档位 中", "[中] sev=5" in text, "5.0 必须落在中")
         check("档位 fallback", "[中]" in text and "py/insecure-temporary-file" in text,
               "无 security-severity 时必须退到 problem.severity")
+        # 2026-12-12 实测：本仓的 SARIF 里 tool.driver.rules 是空的，只有 results[].level 有值。
+        # 不测这条回退，注解就会整齐地把每条都分进「低」——整齐的假话比没有注解更糟。
+        check("level 回退 高", "cpp/no-metadata-error [高]" in text,
+              "规则没有 metadata 时必须退到 result.level=error")
         check("扫描面", "分析了 2 个文件" in text, "扫描面必须报文件数，否则 0 告警不可核")
         check("抓取诊断", "抓取诊断 1 条" in text, "error 级诊断必须报；note 级不该计数")
         check("note 不计", "噪声" not in text, "note 级诊断不应出现在注解里")
