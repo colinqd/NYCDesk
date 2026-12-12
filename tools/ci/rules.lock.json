@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "1907e0ee827cb48c",
-          "value": 24527,
-          "why": "NYCD-234 自审修复（下载续传起点对齐 offer.resume_from + 界面按 .part 长度发 offset）后再量一次 dup：tokens 1634820->1635141、dup_tokens 24141（不变）、headroom 381->386、digest 8743c3f3abe2->37d804b8a2a4，棘轮重锚；ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "29245a03b7e87b02",
+          "value": 24553,
+          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
         },
         "abs_headroom": {
-          "digest": "15a26c6fa5151c71",
-          "value": 386,
-          "why": "NYCD-234 自审修复（下载续传起点对齐 offer.resume_from + 界面按 .part 长度发 offset）后再量一次 dup：tokens 1634820->1635141、dup_tokens 24141（不变）、headroom 381->386、digest 8743c3f3abe2->37d804b8a2a4，棘轮重锚；ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "fabf5b7fedb3e62a",
+          "value": 412,
+          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "files": {
-          "digest": "c28474616c0273f2",
-          "value": 1153,
-          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "3aa82834b765ea04",
+          "value": 1156,
+          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "29719820f6b677ec",
-          "value": "37d804b8a2a4cb7065d60f7653d18ba13521f43f87a17a4043d6c89180507999",
-          "why": "NYCD-234 自审修复（下载续传起点对齐 offer.resume_from + 界面按 .part 长度发 offset）后再量一次 dup：tokens 1634820->1635141、dup_tokens 24141（不变）、headroom 381->386、digest 8743c3f3abe2->37d804b8a2a4，棘轮重锚；ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "7a9b775036b53680",
+          "value": "51f210cb778f71bd6b6d8ef44b13afbbddf736d138214250094b2214a25c1bf0",
+          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9a9fb84a5486c1ac",
-          "value": 1635141,
-          "why": "NYCD-234 自审修复（下载续传起点对齐 offer.resume_from + 界面按 .part 长度发 offset）后再量一次 dup：tokens 1634820->1635141、dup_tokens 24141（不变）、headroom 381->386、digest 8743c3f3abe2->37d804b8a2a4，棘轮重锚；ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "0677f3c72272d4c2",
+          "value": 1636894,
+          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
