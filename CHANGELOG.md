@@ -20,6 +20,9 @@
 ### 合并批次
 - merge(fix/host-hang-viewport-reconfig): 宿主僵死根治入 0.6.1 (0df4f81)
 
+### 发布
+- chore(release): 0.6.1 版本四处 + CHANGELOG（git-cliff 2.14.2 生成） (eb1d5d0)
+
 ### 其他
 - Merge remote-tracking branch 'origin/main' into fix/host-hang-viewport-reconfig (d6bab00)
 
