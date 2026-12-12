@@ -555,10 +555,10 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 `pull_request` 只对 `main`，`paths-ignore` 掉 `**/*.md`、`docs/**`、`DOC/**`：
 纯文档改动跑一遍是白烧 runner 分钟，CodeQL 也扫不出 markdown 里的问题。
 
-### 11.4 告警怎么读（以及为什么这件事本身是个缺口）
+### 11.4 告警怎么读（没有 `security-events` 读权限也能读）
 
-正常读法：仓库 Security → Code scanning alerts。**但那个页面要 `security-events: read` 权限**，
-而本项目实际可用的凭据只有 Actions: Read + Checks: Read。2026-12-12 实测，下列三条路全部堵死：
+正常读法是仓库 Security → Code scanning alerts。**但那个页面要 `security-events: read` 权限**，
+而本项目实际可用的凭据只有 Actions: Read + Checks: Read。2026-12-12 实测，四条路全部堵死：
 
 | 通路 | 结果 |
 |---|---|
@@ -567,13 +567,36 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 | artifact 下载（SARIF 在 `codeql-sarif-<lang>` 里，保留 14 天） | **401**（下载要 Actions 读凭据） |
 | job 日志 | 要 admin |
 
-于是首次告警分类只能走一条临时通路：`analyze` 之后把 SARIF 转成 **check-run 注解**
-（公共仓库匿名可读，与 `ci_step.py --annotate` 是同一条思路）。该步骤与
-`tools/ci/codeql_annotate.py` 目前只在探测分支上验证过、**没有并进 main**；
-`docs` 这一节把结论留在这里，是为了让下一个人知道「去哪看、以及现在为什么看不见」。
+所以在 `analyze` 之后接了一步 **`tools/ci/codeql_annotate.py`**：把 SARIF 转成 **check-run 注解**
+（公共仓库匿名可读，与 `ci_step.py --annotate` 是同一条思路）。它**不是门禁**，永远 exit 0，
+不改任何 CI 结论 —— 它的存在只是为了「让没有权限的人也能看见发现了什么」。
 
-补这一步的注意点（实测踩到的）：`analyze` 的 `output:` 落地的是**目录**
-（`results-go.sarif/` 里面才是真 SARIF），按文件读会 `[Errno 21] Is a directory`。
+注解按读法分四类，打开 job 的 Annotations 就是：
+
+| 注解 | 回答什么 |
+|---|---|
+| `CodeQL 扫描面（…）` | **分析了几个文件、几条告警、命中几条规则**。这是「0 告警」能不能当结论的前提 |
+| `CodeQL 规则分布（…）` | 每条规则几条 + 分诊档位 `高=n 中=n 低=n`。**档位是分诊提示，不是判定**（高 = `security-severity ≥ 7.0` 或规则标 `error`） |
+| `CodeQL 抓取诊断 N 条` | 有它说明数据库可能不完整，**这一轮的「0 告警」不作数**，先修抓取再看结论 |
+| `file:line` 明细 | 最高优先的几条具体位置；全量在 job summary 的表里 |
+
+补这一步时踩到的坑（写在这里免得下一个人再踩）：`analyze` 的 `output:` 落地的是**目录**
+（`results-go.sarif/` 里面才是真 SARIF），按文件读会 `[Errno 21] Is a directory`；
+脚本两种形态都接受。
+
+**首个样本（2026-12-12，run `48936135626`，即本机制上线前用同一脚本手跑的那一轮）：**
+`c-cpp` 1164 文件 / **0 条**，`go` 1175 文件 / **6 条**，`python` 1168 文件 / **1 条** ——
+**7 条全是误报，真漏洞 0、历史存量 0**：
+
+- `go/allocation-size-overflow` ×5：`server/signaling/internal/upgrademanifest/manifest.go:473`、
+  `server/signaling/internal/pinmanifest/manifest.go:89`、
+  `server/signaling/internal/secure/devcert/devcert.go:93`（×2）、
+  `server/signaling/cmd/protocol-interop/main.go:168`
+- `go/zipslip` ×1：`server/signaling/internal/upgradeapply/apply.go:543`
+- `py/clear-text-logging-sensitive-data` ×1：`tools/ci/runall.py:375`
+
+逐条依据在 §11.5。这 7 条同时是「注解长什么样、拿到之后怎么判」的第一个例子：
+**先看扫描面（有没有真的扫到），再看抓取诊断（数据库全不全），最后才看规则条目。**
 
 ### 11.5 首跑告警分类（2026-12-12，run 48936135626）
 
@@ -620,3 +643,7 @@ query-filters:
   改完自己跑一遍 `workflow_dispatch`（或推一个探测分支）看真实结果，别靠读 YAML。
 - SARIF 同时作为 artifact 保留 14 天：`codeql-sarif-<language>`。这是给「有 Actions 读权限但没有
   security-events 读权限」的人留的取证入口，不是给合并判据用的。
+- **本地能验的两条**：`python tools/ci/codeql_annotate.py --selftest`（12/12，坏输入对照：转义、
+  档位回退、目录形态、坏 JSON、缺文件、「0 告警」与「0 文件被扫」可区分）与
+  `python tools/ci/codeql_annotate.py results-go.sarif`（手上有 SARIF 时直接看注解长什么样）。
+  改这个脚本先跑前一条；**注解格式是给人读的契约**，改坏了没人会发现，因为它是 exit 0 的。

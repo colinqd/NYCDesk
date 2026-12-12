@@ -98,6 +98,14 @@ jobs:
           output: ${{ github.workspace }}/results-${{ matrix.language }}.sarif
           # 部分查询失败也把已有结果传上去：全有或全无会让一次查询崩溃把整轮结果吞掉。
           upload: always
+      # 告警必须能被**没有 security-events 读权限**的人看见：Code scanning 的告警列表要那个权限，
+      # job 日志要 admin，而 check-run 注解在公共仓库匿名可读（与 ci.yml 的 `--annotate` 同一条思路）。
+      # 它只报告、不判定（永远 exit 0），放在 upload 之前不影响任何结论。
+      # `analyze` 的 `output:` 落地是**目录**（`results-go.sarif/` 里才是真 SARIF），
+      # 按文件读会 `[Errno 21] Is a directory` —— 脚本两种形态都接受，别改成按文件读。
+      - name: 告警进注解（匿名可读）+ job summary
+        if: always()
+        run: python tools/ci/codeql_annotate.py results-${{ matrix.language }}.sarif
       - uses: actions/upload-artifact@v4
         if: always()
         with:
