@@ -237,9 +237,21 @@ inline Status ActivateSyncTransform(REFGUID category, const GUID& input_subtype,
   return out->Get() != nullptr ? Status::Ok : Status::NotSupported;
 }
 
-// 异步 MFT 转同步：写 MF_TRANSFORM_ASYNC_UNLOCK=FALSE，并打开 MF_LOW_LATENCY（必须在
-// SetOutputType 之前设，MFT 协商输出类型时读取）。解锁失败就不能当同步用，直接判不可用。
-inline Status ConfigureSyncTransform(IMFTransform* transform) {
+// 同步用法开关。`reject_async=true` 时**不接受异步 MFT**（编码器走这一条）；默认 false
+// 保留旧的"解锁异步 MFT 当同步用"，解码/播放/能力探测仍然需要它。
+//
+// 为什么编码器必须拒绝（2026-12-12，三次现场 + 本机复现）：NVIDIA 的 H.264 编码 MFT
+// 是异步的（`encoder_mf transform_async=1`）。`MF_TRANSFORM_ASYNC_UNLOCK` 不是给生产
+// 用法准备的逃生门：解锁之后我们仍然用同步 API（ProcessInput/ProcessOutput/FLUSH/
+// SetOutputType/释放），而它内部的 RTWorkQ 工作线程还活着 —— 崩溃栈是
+// `RTWorkQ!… → nvEncMFTH264x.dll!…`，崩溃点分别是 read 0xffffffffffffffff、write 0x24，
+// 时间点正好在 viewport 改分辨率（Configure/释放）之后 0～数毫秒。软件 MFT
+// (`transform_async=0`) 走同一条路径从未复现，所以这不是"锁偶发"，是"异步 MFT 被当作
+// 同步用"这一件事本身不成立。真正的异步支持要做事件循环（METransformNeedInput /
+// HaveOutput + Drain 收尾），在那之前唯一诚实的做法是：**不要用它**，让上层回退到软编。
+//
+// MF_LOW_LATENCY 仍然在这里设（必须在 SetOutputType 之前，MFT 协商输出类型时读取）。
+inline Status ConfigureSyncTransform(IMFTransform* transform, bool reject_async = false) {
   if (transform == nullptr) {
     return Status::InvalidArgument;
   }
@@ -248,6 +260,9 @@ inline Status ConfigureSyncTransform(IMFTransform* transform) {
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
     UINT32 is_async = 0;
     if (SUCCEEDED(attributes->GetUINT32(MF_TRANSFORM_ASYNC, &is_async)) && is_async != 0) {
+      if (reject_async) {
+        return Status::NotSupported;
+      }
       // 必须是 TRUE：MF_TRANSFORM_ASYNC_UNLOCK = TRUE 才是"解锁这个异步 MFT，允许同步用法"。
       // 写 FALSE 等于什么都没做，锁定状态下 SetOutputType/SetInputType 会回
       // MF_E_TRANSFORM_ASYNC_LOCKED（0xC00D6D77）—— 而软件 MFT 不是异步的，所以这个错

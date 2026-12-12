@@ -250,6 +250,10 @@ struct LegFacts {
   std::uint64_t grant_ms{0};  // 从开始等会话到票到手
   std::uint64_t dial_ms{0};   // 从票到手到会话 TLS 完成
   std::uint64_t elapsed_ms{0};
+  // 2026-12-12：把 20 秒的空白拆到具体调用上。现场 pid 32004 的第一次等待自报
+  // elapsed_ms=20347，而直接 accept / 中继取票 / 拨号 / TLS 各自花了多少一行都没有。
+  std::uint64_t direct_ms{0};  // listener.Accept 累计（正常情况下每拍 200ms 空轮询）
+  std::uint64_t tls_ms{0};     // 会话 TLS 握手累计（直连/中继/打洞三条腿）
 };
 
 // 一次打洞尝试的结论。Timeout/NotFound/Busy 不进这里 —— 那些是空轮询，不是结论。
@@ -534,6 +538,26 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     legs->relay = config.relay_grant ? "none" : "off";
   }
   const auto wait_began = std::chrono::steady_clock::now();
+  std::uint64_t direct_wait_ms = 0;
+  std::uint64_t tls_wait_ms = 0;
+  const auto slow_phase = [](const char* phase, std::uint64_t ms) {
+    if (ms >= 500) {
+      std::printf("session_wait phase=%s ms=%llu\n", phase,
+                  static_cast<unsigned long long>(ms));
+      std::fflush(stdout);
+    }
+  };
+  struct LegTimingReport {
+    LegFacts* legs;
+    const std::uint64_t* direct;
+    const std::uint64_t* tls;
+    ~LegTimingReport() {
+      if (legs != nullptr) {
+        legs->direct_ms = *direct;
+        legs->tls_ms = *tls;
+      }
+    }
+  } leg_timing{legs, &direct_wait_ms, &tls_wait_ms};
   PunchLeg punch(config.udp_punch);
   PunchLegReporter punch_reporter{&punch, legs};
   punch.Start();
@@ -586,13 +610,25 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       punch.Reject();
     }
     Socket* raw_socket = nullptr;
+    const auto accept_began = std::chrono::steady_clock::now();
     const Status accepted = listener.Accept(&raw_socket, kDirectPollMs);
+    {
+      const std::uint64_t accept_ms = SinceMs(accept_began);
+      direct_wait_ms += accept_ms;
+      slow_phase("direct_accept", accept_ms);
+    }
     if (IsOk(accepted) && raw_socket != nullptr) {
       std::unique_ptr<Socket> accepted_owner(raw_socket);
       std::unique_ptr<Socket> session_socket;
+      const auto tls_began = std::chrono::steady_clock::now();
       const Status tls_status =
           transport::AcceptSession(std::move(accepted_owner), config.tls_identity,
                                    config.tls_handshake_timeout_ms, &session_socket, config.tls_info);
+      {
+        const std::uint64_t tls_ms = SinceMs(tls_began);
+        tls_wait_ms += tls_ms;
+        slow_phase("direct_tls", tls_ms);
+      }
       if (!IsOk(tls_status) || session_socket == nullptr) {
         // 留一行机器可读的失败记录：复核时要能区分"没人连"与"连上了但身份不对"。
         std::fprintf(stderr, "host: 会话 TLS 握手失败（%s），继续监听下一条连接\n", StatusName(tls_status));
@@ -638,7 +674,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     }
     if (relay_stream == nullptr) {
       transport::RelayEndpoint grant;
+      const auto grant_began = std::chrono::steady_clock::now();
       const Status polled = config.relay_grant(&grant);
+      slow_phase("relay_grant", SinceMs(grant_began));
       if (polled == Status::Timeout || polled == Status::Busy) {
         if (legs != nullptr) {
           legs->relay = "none";
@@ -672,7 +710,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       }
       Socket* authed_raw = nullptr;
       std::string auth_reason;
+      const auto auth_began = std::chrono::steady_clock::now();
       const Status authed = transport::DialRelayAuth(grant, &authed_raw, &relay_pending, &auth_reason);
+      slow_phase("relay_auth", SinceMs(auth_began));
       if (!IsOk(authed) || authed_raw == nullptr) {
         std::fprintf(stderr, "host: 中继接入失败（%s reason=%s），继续等直连会话\n", StatusName(authed),
                      auth_reason.c_str());
@@ -689,8 +729,10 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     }
 
     std::string wait_reason;
+    const auto pair_began = std::chrono::steady_clock::now();
     const transport::RelayPairPoll paired =
         transport::PollRelayPaired(*relay_stream, &relay_pending, &wait_reason);
+    slow_phase("relay_pair", SinceMs(pair_began));
     if (paired == transport::RelayPairPoll::Waiting) {
       if (SinceMs(wait_began) < relay_pair_deadline_ms) {
         continue;  // 对端还没来：这一拍结束，下一拍照常看直连与打洞
@@ -719,9 +761,15 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     std::fflush(stdout);
     std::unique_ptr<Socket> joined(std::move(relay_stream));
     std::unique_ptr<Socket> session_socket;
+    const auto relay_tls_began = std::chrono::steady_clock::now();
     const Status relay_tls =
         transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
                                  &session_socket, config.tls_info);
+    {
+      const std::uint64_t tls_ms = SinceMs(relay_tls_began);
+      tls_wait_ms += tls_ms;
+      slow_phase("relay_tls", tls_ms);
+    }
     if (!IsOk(relay_tls) || session_socket == nullptr) {
       std::fprintf(stderr, "host: 中继会话 TLS 握手失败（%s），继续等直连会话\n", StatusName(relay_tls));
       if (legs != nullptr) {
@@ -805,7 +853,34 @@ void PrintListenBanner(const HostConfig& config, const transport::Listener& list
   }
 }
 
+media::EncoderConfig MakeHostEncoderConfig(const HostConfig& config, int width, int height) {
+  media::EncoderConfig encoder_config;
+  encoder_config.width = static_cast<std::uint16_t>(width);
+  encoder_config.height = static_cast<std::uint16_t>(height);
+  encoder_config.fps = config.video_fps;
+  encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
+  encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
+  encoder_config.keyframe_interval =
+      static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(config.video_bitrate_kbps));
+  switch (config.encoder_choice) {
+    case HostConfig::EncoderChoice::MfHardware:
+      encoder_config.prefer_hardware = true;
+      encoder_config.require_hardware = true;
+      break;
+    case HostConfig::EncoderChoice::Auto:
+      encoder_config.prefer_hardware = true;
+      encoder_config.require_hardware = false;
+      break;
+    case HostConfig::EncoderChoice::MfSoftware:
+      encoder_config.prefer_hardware = false;
+      encoder_config.require_hardware = false;
+      break;
+  }
+  return encoder_config;
+}
+
 }  // namespace
+
 
 Status RunHost(const HostConfig& config) {
   const Status start = ValidateHostStart(config);
@@ -960,6 +1035,15 @@ Status RunHost(const HostConfig& config) {
   bool gop_api_judged = false;
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
+  // 这颗编码器有没有真的交出过一帧。没有的时候改媒体类型是安全的初始化（首帧几何），
+  // 有过之后就只能换新对象 —— 活动 MFT 上的 Configure 会和它自己的工作线程抢状态。
+  bool encoder_streamed = false;
+  // 线上 frame_id 的基数（2026-12-12 CI）：编码器重建会把它自己的序号从 0 数起，而
+  // 对端组帧器用「已交付的最大 frame_id」判 TooOld —— 序号一回退，新几何的每一帧都被当成
+  // 过期丢掉（session_recovery 就是 last=1280x720、181 帧只解出 118）。所以发出去的号由
+  // 会话层续：wire = frame_id_base + 编码器内部号。
+  std::uint32_t frame_id_base = 0;
+  std::uint32_t frame_id_high_water = 0;
   std::uint64_t video_frame_index = 0;
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
@@ -1121,31 +1205,18 @@ Status RunHost(const HostConfig& config) {
                               : 33333ull;
     }
     if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
-      const auto configure_at = [&](std::uint32_t kbps) {
-        encoder_config.target_bitrate_kbps = kbps;
-        encoder_config.max_bitrate_kbps = kbps * 3u / 2u;
-        bitrate_budget.SetTargetKbps(kbps);
-        // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
-        encoder_config.keyframe_interval =
-            static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(kbps));
-        const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
-        if (!IsOk(reconfigured)) {
-          std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
-        }
-      };
-      // 一次升档可能把目标抬 2–4 倍（NYCD-132：有余量就成倍往上跳）。**目标**可以一步到位，
-      // 编码器的均值不行：实测同一台 NVENC、同一份画面，
-      //   * 1700 → 6400 一次 Configure：稳态实发 **3.4 Mbps**（目标的 53%），100 秒后仍在 3.4；
-      //   * 把这次重配摊到 8 秒里（仍是 2 次 Configure）：3.4 Mbps，没有改善；
-      //   * 按 ≤+25% 逐档重新 Configure（同一拍里走完，与旧阶梯是同一组值）：**5.2 Mbps**（82%）。
-      // 也就是说驱动吃的是"每一档都真的配一次"，不是"隔多久配"。旧阶梯的 39 秒慢，慢在
-      // 控制器每 3 秒才肯动一档；这里只把那组台阶挪到同一拍里，不加任何等待。
-      std::uint32_t step_kbps = encoder_config.target_bitrate_kbps;
-      while (step_kbps > 0 && step_kbps + step_kbps / 4u < target.kbps) {
-        step_kbps += step_kbps / 4u;
-        configure_at(step_kbps);
+      encoder_config.target_bitrate_kbps = target.kbps;
+      encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
+      bitrate_budget.SetTargetKbps(target.kbps);
+      // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
+      encoder_config.keyframe_interval =
+          static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(target.kbps));
+      // 码率只改输出类型上的均值属性：对同步 MFT（软编）这是既有路径，实测稳定。
+      // 尺寸变化不走这里 —— 那条路径要新建编码器（见 pump_video 里的 rebuild_encoder）。
+      const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
+      if (!IsOk(reconfigured)) {
+        std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
       }
-      configure_at(target.kbps);
     }
     // 降档之后立刻要一个 IDR：不请求的话，新目标要等下一个 GOP（最长 2 秒）才见效，
     // 而这两秒正是用户看着花屏的那两秒。
@@ -1365,30 +1436,7 @@ Status RunHost(const HostConfig& config) {
     // 首帧到达后按实际宽高重配（Configure 是幂等的）。
     const int initial_width = source_width > 0 ? source_width : 1920;
     const int initial_height = source_height > 0 ? source_height : 1080;
-    encoder_config.width = static_cast<std::uint16_t>(initial_width);
-    encoder_config.height = static_cast<std::uint16_t>(initial_height);
-    encoder_config.fps = config.video_fps;
-    encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
-    encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
-    encoder_config.keyframe_interval = static_cast<std::uint8_t>(
-        media::KeyframeIntervalForKbps(config.video_bitrate_kbps));
-    // 编码器选择：--encoder 的三个值落到两条布尔上（prefer 与 require 的差别见 EncoderConfig）。
-    // 为什么不让平台层自己读命令行：平台层不认识"用户选了什么"，它只该回答"这条路能不能走通"；
-    // 选择留在会话层，回退日志也就只有一处来源。
-    switch (config.encoder_choice) {
-      case HostConfig::EncoderChoice::MfHardware:
-        encoder_config.prefer_hardware = true;
-        encoder_config.require_hardware = true;
-        break;
-      case HostConfig::EncoderChoice::Auto:
-        encoder_config.prefer_hardware = true;
-        encoder_config.require_hardware = false;
-        break;
-      case HostConfig::EncoderChoice::MfSoftware:
-        encoder_config.prefer_hardware = false;
-        encoder_config.require_hardware = false;
-        break;
-    }
+    encoder_config = MakeHostEncoderConfig(config, initial_width, initial_height);
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
@@ -1653,11 +1701,13 @@ Status RunHost(const HostConfig& config) {
   //     = 打洞先把预算跑完，中继才拿到票 —— 这是 NYCD-170 之前的形态，必须能一眼分开。
   std::printf(
       "session_race winner=%s punch=%s punch_ms=%llu relay=%s grant_ms=%llu dial_ms=%llu "
-      "elapsed_ms=%llu\n",
+      "elapsed_ms=%llu direct_ms=%llu tls_ms=%llu\n",
       LinkKindName(link), legs.punch.c_str(), static_cast<unsigned long long>(legs.punch_ms),
       legs.relay.c_str(), static_cast<unsigned long long>(legs.grant_ms),
       static_cast<unsigned long long>(legs.dial_ms),
-      static_cast<unsigned long long>(legs.elapsed_ms));
+      static_cast<unsigned long long>(legs.elapsed_ms),
+      static_cast<unsigned long long>(legs.direct_ms),
+      static_cast<unsigned long long>(legs.tls_ms));
   std::fflush(stdout);
   // 这一行是"这一版真的有两条路"的逐会话证据：报告、脚本与现场排障都按它读。
   std::printf("%s\n", FormatSessionLink(link, link_facts).c_str());
@@ -1876,17 +1926,22 @@ Status RunHost(const HostConfig& config) {
     }
   };
 
-  const auto rebuild_encoder = [&](std::uint32_t width, std::uint32_t height, const char* why) {
+  const auto rebuild_encoder = [&](std::uint32_t width, std::uint32_t height, const char* why,
+                                   bool planned = false) {
+    // 新编码器从 0 开始数：接着会话已经发出去的号往后排，别让对端把新流当成过期帧。
+    frame_id_base = frame_id_high_water + 1;
+    have_last_keyframe_id = false;  // 序号空间换了，GOP 间距不能拿旧值减
     release_encoder();
     media::EncoderConfig adjusted = encoder_config;
     adjusted.width = static_cast<std::uint16_t>(width);
     adjusted.height = static_cast<std::uint16_t>(height);
     media::VideoEncoder* raw = nullptr;
     const Status created = media::CreateVideoEncoder(adjusted, &raw);
+    const char* line = planned ? "encoder_rebuild" : "encoder_recover";
     if (!IsOk(created) || raw == nullptr) {
       ++encoder_rebuild_failures;
       // retry_ms 是下一次尝试的等待窗口：没有它，运维看到的是一串「正在重建」而没有节拍。
-      std::printf("encoder_recover why=%s size=%ux%u ok=0 reason=%s retry_ms=%u\n", why,
+      std::printf("%s why=%s size=%ux%u ok=0 reason=%s retry_ms=%u\n", line, why,
                   static_cast<unsigned>(width), static_cast<unsigned>(height),
                   StatusName(created), static_cast<unsigned>(encoder_backoff.retry_delay_ms()));
       std::fflush(stdout);
@@ -1896,8 +1951,11 @@ Status RunHost(const HostConfig& config) {
     encoder_config = adjusted;
     encoder_width = width;
     encoder_height = height;
-    ++encoder_recoveries;
-    std::printf("encoder_recover why=%s size=%ux%u ok=1 attempt=%u\n", why,
+    encoder_streamed = false;
+    if (!planned) {
+      ++encoder_recoveries;
+    }
+    std::printf("%s why=%s size=%ux%u ok=1 attempt=%u\n", line, why,
                 static_cast<unsigned>(width), static_cast<unsigned>(height),
                 static_cast<unsigned>(encoder_backoff.attempts()));
     std::fflush(stdout);
@@ -2075,6 +2133,10 @@ Status RunHost(const HostConfig& config) {
       ++video_packets_out;
       if (video_done) {
         continue;
+      }
+      packet.frame_id = frame_id_base + packet.frame_id;
+      if (packet.frame_id > frame_id_high_water) {
+        frame_id_high_water = packet.frame_id;
       }
       // 故障注入：模拟链路整帧丢失（诊断/自测专用，默认关闭）。
       // 为什么在上层丢而不是在 SendEncodedFrame 里丢：分片是线上事实，丢帧是会话策略，
@@ -3245,28 +3307,42 @@ Status RunHost(const HostConfig& config) {
     }
 
     if (width != encoder_width || height != encoder_height) {
-      media::EncoderConfig adjusted = encoder_config;
-      adjusted.width = static_cast<std::uint16_t>(width);
-      adjusted.height = static_cast<std::uint16_t>(height);
-      const Status configured = video_encoder.encoder->Configure(adjusted);
-      if (!IsOk(configured)) {
-        std::fprintf(stderr, "host: 编码器重配 %ux%u 失败（%s）\n", static_cast<unsigned>(width),
-                     static_cast<unsigned>(height), StatusName(configured));
+      // 首帧几何：编码器是按估计尺寸建的（见上面的 initial_width），还没出过任何一帧，
+      // 此时 Configure 是初始化而不是「改一个活动对象」，不需要换新也不需要重新要 IDR。
+      if (!encoder_streamed) {
+        media::EncoderConfig adjusted = encoder_config;
+        adjusted.width = static_cast<std::uint16_t>(width);
+        adjusted.height = static_cast<std::uint16_t>(height);
+        const Status configured = video_encoder.encoder->Configure(adjusted);
+        if (!IsOk(configured)) {
+          std::fprintf(stderr, "host: 编码器初始化几何 %ux%u 失败（%s）\n",
+                       static_cast<unsigned>(width), static_cast<unsigned>(height),
+                       StatusName(configured));
+          if (from_capture) {
+            (void)capture->Release(&frame);
+          }
+          note_stall(clock.NowUs());
+          return;
+        }
+        encoder_config = adjusted;
+        encoder_width = width;
+        encoder_height = height;
+      } else if (!rebuild_encoder(width, height, "resize", /*planned=*/true)) {
+        // 尺寸变了：**新建**一个编码器，不在活动对象上 Configure。
+        //
+        // 为什么（2026-12-12 三次现场 + 本机复现）：MF 的硬件 MFT 是异步的，我们曾用
+        // `MF_TRANSFORM_ASYNC_UNLOCK` 把它当同步用。`Configure` 的 FLUSH → SetOutputType
+        // → START，以及 `Shutdown` 后的释放，都会和它自己的 RTWorkQ 工作线程撞上 ——
+        // nvEncMFTH264x.dll 里 read/write 0xffffffffffffffff / 0x24，崩溃线程是 RTWorkQ。
+        // 平台层现在直接拒绝异步 MFT（见 mf_common.hpp 的 ConfigureSyncTransform），但尺寸
+        // 变化仍然只走"新建对象"这一条：不在一个已经出过帧的编码器上改媒体类型。
         if (from_capture) {
           (void)capture->Release(&frame);
-        }
-        // 一帧坏几何不该让整条会话的画面永久停掉：连续坏才重建编码器，单帧直接跳过。
-        if (encoder_backoff.NoteFault()) {
-          rebuild_encoder(width, height, "configure");
         }
         note_stall(clock.NowUs());
         return;
       }
-      encoder_config = adjusted;
-      encoder_width = width;
-      encoder_height = height;
     }
-
     // 先 drain 再看积压。
     drain_encoded();
     // 最新帧优先：在途的视频已经排了超过「链路 250ms 的量」时，这一帧**直接丢**。
@@ -3349,6 +3425,7 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     encoder_backoff.NoteHealthy();
+    encoder_streamed = true;
     // 这一帧真的编码了（并且马上要发出去）：把它的亮度格记为基线。
     // 注意顺序 —— 必须在 Encode 成功之后，否则「编码失败被跳过」的那些帧会污染基线，
     // 下次明明该发的变化会被判成没变。
@@ -4768,12 +4845,23 @@ Status RunHost(const HostConfig& config) {
   std::atomic<std::uint64_t> watch_received{0};
   std::atomic<bool> watch_stop{false};
   std::atomic<bool> watch_peer_ended{false};
+  // 心跳要读的几格（2026-12-12）：只放原子量，看门狗绝不碰会话线程的容器/指针。
+  // capture 用 +1 编码：0 = 没有后端，n = CaptureLevel(n-1)。
+  std::atomic<std::uint64_t> watch_frame_id{0};
+  std::atomic<std::uint64_t> watch_video_q{0};
+  std::atomic<std::uint64_t> watch_tx_q{0};
+  std::atomic<int> watch_capture{0};
+  std::atomic<int> watch_encoder{0};
   std::thread watchdog([&]() {
     const std::uint32_t silent_limit = config.peer_silent_ms;
     const std::uint32_t stall_limit = config.host_stall_exit_ms;
     if (silent_limit == 0 && stall_limit == 0) {
       return;
     }
+    // 每 5 秒一行心跳：**这条线程不参与会话循环**，所以循环卡死时它还在打 —— 这正是
+    // 15:00 那次现场缺的东西（进程冻结 4 分钟，外面只看得到"端口还在 listen"）。
+    // 心跳不读会话线程的容器/指针，只读上面那几格原子量；读到的 frame_id 最多比现实晚一拍。
+    std::uint64_t next_heartbeat_ms = 0;
     while (!watch_stop.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
       if (watch_stop.load()) {
@@ -4784,6 +4872,22 @@ Status RunHost(const HostConfig& config) {
       const std::uint64_t peer_ms = watch_peer_ms.load();
       const std::uint64_t loop_idle = now >= loop_ms ? now - loop_ms : 0;
       const std::uint64_t peer_idle = now >= peer_ms ? now - peer_ms : 0;
+      if (now >= next_heartbeat_ms) {
+        next_heartbeat_ms = now + 5000ull;
+        const int capture_code = watch_capture.load();
+        const int encoder_code = watch_encoder.load();
+        std::printf(
+            "host_heartbeat state=session loop_idle_ms=%llu peer_idle_ms=%llu frame_id=%llu "
+            "video_q=%llu tx_q=%llu capture=%s encoder=%s\n",
+            static_cast<unsigned long long>(loop_idle),
+            static_cast<unsigned long long>(peer_idle),
+            static_cast<unsigned long long>(watch_frame_id.load()),
+            static_cast<unsigned long long>(watch_video_q.load()),
+            static_cast<unsigned long long>(watch_tx_q.load()),
+            capture_code > 0 ? CaptureLevelLabel(static_cast<CaptureLevel>(capture_code - 1)) : "none",
+            media::EncoderKindName(static_cast<media::EncoderKind>(encoder_code)));
+        std::fflush(stdout);
+      }
       if (stall_limit != 0 && loop_idle >= stall_limit) {
         // 不打 EventSink：那是有锁的两个 ostream 写入，而卡死的循环随时可能回来插一脚。
         std::printf("session.end reason=host_stalled loop_idle_ms=%llu peer_idle_ms=%llu\n",
@@ -4836,6 +4940,13 @@ Status RunHost(const HostConfig& config) {
     // 用 bytes_received 而不是"有没有消息"：心跳帧也算活着，这正是心跳要证明的事。
     const std::uint64_t loop_now_ms = NowMs(clock);
     watch_loop_ms.store(loop_now_ms);
+    watch_frame_id.store(static_cast<std::uint64_t>(video_frame_index));
+    watch_video_q.store(static_cast<std::uint64_t>(send_queue.stats().video.queued_bytes));
+    watch_tx_q.store(static_cast<std::uint64_t>(channel->stats().send_queue_bytes));
+    watch_capture.store(capture != nullptr ? static_cast<int>(capture->level()) + 1 : 0);
+    watch_encoder.store(video_encoder.encoder != nullptr
+                            ? static_cast<int>(video_encoder.encoder->kind())
+                            : static_cast<int>(media::EncoderKind::None));
     const std::uint64_t received_now = channel->stats().bytes_received;
     if (received_now != watch_received.load()) {
       watch_received.store(received_now);
@@ -5336,6 +5447,30 @@ Status RunHostServe(const HostConfig& config, bool serve, std::uint32_t backoff_
   if (!IsOk(start)) {
     return start;
   }
+  // ---- 冷启动预热：**在监听之前**把第一次 MFT 激活的驱动成本走掉 ----
+  //
+  // 现场（pid 10208）：14:59:58.05 打印 `port=7812`，14:59:59.58 capture ready，之后
+  // 6.05 秒空白，直到 15:00:05.62 才 `encoder_pick`。这段时间端口已经在内核 backlog 里
+  // 接受 TCP，但没有线程做 TLS 握手 —— 客户端 2 秒就报 "Read timed out"，
+  // 那条连接直到 15:00:05.729 才被 accept，然后 `tls: 服务端握手读记录失败`。
+  // 第一次 Open 的成本（DLL 加载、MFT 枚举、软件编码器初始化；异步 MFT 被拒之前还有
+  // 6 秒级的 NVIDIA ActivateObject）挪到 listen 之前，端口对外可用时宿主已经能接会话了。
+  // 发生在"启动完成前"的失败连接比"看起来在监听却不说话"便宜得多（前者客户端立刻知道
+  // 重试，后者是 2 秒超时）。
+  if (config.video) {
+    media::EncoderConfig warm = MakeHostEncoderConfig(config, 1920, 1080);
+    media::VideoEncoder* warm_encoder = nullptr;
+    const Status warm_status = media::CreateVideoEncoder(warm, &warm_encoder);
+    const bool warm_ok = warm_encoder != nullptr;
+    if (warm_encoder != nullptr) {
+      warm_encoder->Shutdown();
+      delete warm_encoder;
+    }
+    std::printf("host_warmup video=1 encoder=%s status=%s\n", warm_ok ? "ok" : "none",
+                StatusName(warm_status));
+    std::fflush(stdout);
+  }
+
   Listener* listener = nullptr;
   Status status = transport::OpenListener(config.bind_addr, config.port, &listener);
   if (!IsOk(status) || listener == nullptr) {
