@@ -5,11 +5,13 @@
 //   ③ 三条来源都没有 → 允许保存，但这一台在列表里「未确认身份，不能使用」、选不中；
 //   ④ 编辑时地址没变 → 沿用旧 pin；地址改了 → 旧身份不跟过去。
 //
-// ② 「连上去取指纹再弹确认」（TOFU）这条**没有实现**：桌面端没有"不带 pin 也能拨通并
-// 报出对端 SPKI"的原生能力（见报告），本文件不假装测过它。
+// ② 「连上去取指纹」（TOFU，COL-277）：没有 pin 时保存会先握手一次，把服务器出示的
+// 指纹随条目落盘；探测失败不拦保存，条目照旧是「未确认身份」。探测由 SignalingPinProbe
+// 注入，这里不碰 DLL 与网络。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_pin_probe.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_ui.dart';
@@ -24,9 +26,28 @@ final String kBundledPin = hexPin('cd');
 SignalingSuggestion bundledConfig() =>
     SignalingSuggestion(addr: kBundledAddr, pin: kBundledPin);
 
+/// 假探针：记录被问过哪些地址，按预设结论回答。
+///
+/// 为什么必须注入：真实实现会加载 nycdesk_ffi.dll 并做一次 TLS 握手 —— widget 测试里
+/// 那等于引入一个真实网络依赖，CI 上必然随机红。
+class FakePinProbe implements SignalingPinProbe {
+  FakePinProbe(this.result);
+
+  PinProbeResult result;
+  final List<String> asked = <String>[];
+
+  @override
+  Future<PinProbeResult> probe(String host, int port,
+      {Duration timeout = const Duration(seconds: 6)}) async {
+    asked.add('$host:$port');
+    return result;
+  }
+}
+
 Future<SignalingServersController> _pumpCard(
   WidgetTester tester, {
   SignalingSuggestion? bundled,
+  SignalingPinProbe? pinProbe,
 }) async {
   useFixedWindow(tester, const Size(1000, 900));
   // 内置配置走控制器（与产品同一条路：main() 把 signaling.json 读成 suggestion），
@@ -40,6 +61,7 @@ Future<SignalingServersController> _pumpCard(
         child: SignalingServerListCard(
           controller: servers,
           keyPrefix: 'test',
+          pinProbe: pinProbe ?? FakePinProbe(const PinProbeUnreachable('测试不联网')),
         ),
       ),
     ),
@@ -94,6 +116,50 @@ void main() {
         reason: '没有确认过身份的一台不许被选中——绝不静默信任');
     // 行内也写着同一个结论（不是只有一个灰按钮）。
     expect(find.textContaining('未确认身份，不能使用'), findsWidgets);
+  });
+
+  testWidgets('② 没有 pin 时自动读出服务器身份并落盘（TOFU）', (WidgetTester tester) async {
+    final FakePinProbe probe = FakePinProbe(PinProbeFound(hexPin('ab')));
+    final SignalingServersController servers =
+        await _pumpCard(tester, pinProbe: probe);
+
+    await tester.tap(find.byKey(const Key('testSignalingServerAdd')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('signalingServerAddrField')), '10.0.0.9:8443');
+    await tester.tap(find.byKey(const Key('signalingServerSave')));
+    await tester.pumpAndSettle();
+
+    final SignalingServerEntry entry = servers.list.servers.firstWhere(
+      (SignalingServerEntry item) => item.addr == '10.0.0.9:8443',
+    );
+    expect(probe.asked, <String>['10.0.0.9:8443'],
+        reason: '没 pin 时必须真去问一次这台服务器，而不是留空让用户手抄');
+    expect(entry.pin, hexPin('ab'));
+    expect(entry.pinStatus, '已固定服务端身份');
+    expect(servers.list.canSelect(entry.addr), isTrue);
+  });
+
+  testWidgets('② 探测连不上：保存不被拦，条目仍是「未确认身份」', (WidgetTester tester) async {
+    final FakePinProbe probe =
+        FakePinProbe(const PinProbeUnreachable('超时'));
+    final SignalingServersController servers =
+        await _pumpCard(tester, pinProbe: probe);
+
+    await tester.tap(find.byKey(const Key('testSignalingServerAdd')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('signalingServerAddrField')), '10.0.0.10:8443');
+    await tester.tap(find.byKey(const Key('signalingServerSave')));
+    await tester.pumpAndSettle();
+
+    final SignalingServerEntry entry = servers.list.servers.firstWhere(
+      (SignalingServerEntry item) => item.addr == '10.0.0.10:8443',
+    );
+    expect(probe.asked, isNotEmpty);
+    expect(entry.pin, isEmpty,
+        reason: '探测失败不许伪造一个身份——留空就是「未确认」，此时不可选用');
+    expect(servers.list.canSelect(entry.addr), isFalse);
   });
 
   testWidgets('④ 编辑时地址没变 → 沿用旧 pin；改了地址 → 旧身份不跟过去',

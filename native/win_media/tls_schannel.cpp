@@ -498,6 +498,11 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   if (negotiated_version != nullptr) {
     *negotiated_version = std::string(tls->negotiated_version());
   }
+  // 成功路径也要交出「对端是谁」：tls.hpp 的契约写的是「成功与失败都写」，而改前只在
+  // 失败时写。没有它，TOFU（首次连接记住服务器身份）就只能靠用户手抄指纹。
+  if (observed_peer_pin != nullptr) {
+    observed_peer_pin->assign(tls->peer_pin());
+  }
   *out = tls.release();
   return Status::Ok;
 }

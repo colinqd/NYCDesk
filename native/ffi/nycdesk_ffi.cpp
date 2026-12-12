@@ -46,6 +46,7 @@
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/session/receive_budget.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/transport/tls.hpp"
 #include "nycdesk/signaling/punch_source.hpp"
 #include "nycdesk/signaling/session_bootstrap.hpp"
 #include "nycdesk/transport/net_local.hpp"
@@ -1898,6 +1899,45 @@ int32_t nycdesk_session_established(NycdeskInstance* instance) {
     return 0;
   }
   return instance->state->session_established.load() ? 1 : 0;
+}
+
+// TOFU 的取证动作：只问「这台服务器出示的是谁」。
+//
+// 与真实连接的区别（刻意如此）：不注册、不 lookup、不建会话，握完手立刻断开。
+// 用 kNone 是因为这正是「还没有 pin」的那一刻；信任判断留给界面与用户，
+// 这里绝不把「拿到了指纹」当成「已经信任」。
+int32_t nycdesk_probe_signaling_pin(const char* server_host, uint16_t server_port,
+                                    uint32_t timeout_ms, char* out_pin, uint32_t out_capacity) {
+  if (server_host == nullptr || out_pin == nullptr || out_capacity < 65u) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (server_port == 0) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  out_pin[0] = '\0';
+
+  nycdesk::transport::Endpoint endpoint{};
+  const std::size_t host_len = std::strlen(server_host);
+  if (host_len == 0 || host_len >= sizeof(endpoint.host)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::memcpy(endpoint.host, server_host, host_len + 1u);
+  endpoint.port = server_port;
+
+  nycdesk::transport::Socket* socket = nullptr;
+  std::string observed;
+  const nycdesk::Status status =
+      nycdesk::transport::DialTls(endpoint, std::string_view{}, timeout_ms == 0 ? 5000u : timeout_ms,
+                                  &socket, nullptr, nycdesk::transport::PeerPinSubject::kNone,
+                                  &observed);
+  if (socket != nullptr) {
+    delete socket;
+  }
+  if (!nycdesk::IsOk(status) || observed.size() != 64u) {
+    return NYCDESK_ERR_IO;
+  }
+  std::memcpy(out_pin, observed.c_str(), observed.size() + 1u);
+  return NYCDESK_OK;
 }
 
 int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pin, uint32_t out_capacity) {

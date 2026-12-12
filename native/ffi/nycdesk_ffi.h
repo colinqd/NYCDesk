@@ -52,7 +52,7 @@ extern "C" {
    静音 = **被控端本机扬声器**的开关（远端静音，不是关掉本端播放）。新增 §3.x 的
    nycdesk_audio_* / nycdesk_host_audio_* 一组导出、两个事件（AUDIO_STATE /
    HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010016
+#define NYCDESK_FFI_ABI 0x00010017
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -436,6 +436,23 @@ NYCDESK_FFI_API int32_t nycdesk_listen_tls_auth(
    只读：不改会话状态，可在任意线程调用。 */
 NYCDESK_FFI_API int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pin,
                                         uint32_t out_capacity);
+
+/* v1.23 TOFU：读一台信令服务器**实际出示**的身份指纹（CA 的 SPKI SHA-256，64 位小写 hex）。
+ *
+ * 为什么要它：信令通道是按 pin 校验服务端身份的，而 pin 只能从服务器界面手抄。
+ * 用户 2026-12-11 用自己的安卓信令服务器时卡在「这台信令服务器还没有确认身份（缺 pin）」——
+ * 地址填对了也没用，他得先去手机上把那 64 位十六进制抄到电脑上。
+ *
+ * 语义与边界：
+ *   * 只用来看「对面是谁」：本调用**不建立会话**，连接随即关闭，不注册、不监听；
+ *   * 不做信任判断：拿到值之后由界面显示、用户确认，再由调用方写进服务器条目；
+ *   * 空 pin 走的是 `PeerPinSubject::kNone`（不校验），所以这个导出**不得**被当成连接路径
+ *     复用——它存在的唯一理由就是让用户不必手抄；
+ *   * 拿不到（超时/不是 TLS/没给证书）返回负错误码，out_pin 保持空串。
+ */
+NYCDESK_FFI_API int32_t nycdesk_probe_signaling_pin(const char* server_host, uint16_t server_port,
+                                                    uint32_t timeout_ms, char* out_pin,
+                                                    uint32_t out_capacity);
 
 /* 置取消标志并异步 join；不保证立即中断阻塞中的 dial。 */
 NYCDESK_FFI_API void nycdesk_disconnect(NycdeskInstance* instance);

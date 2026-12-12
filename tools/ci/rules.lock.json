@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d5b8952d85394afa",
-          "value": 24189,
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "d6ce9d21d399347a",
+          "value": 24210,
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "abs_headroom": {
-          "digest": "b2cc86ae48fd3b87",
-          "value": 578,
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "e078af3026edb42c",
+          "value": 467,
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3f1c49a0e9c21b50",
-          "value": 23611,
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "548f4d7ef0410b9f",
+          "value": 23743,
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "files": {
-          "digest": "6cc6eefb674286f7",
-          "value": 1134,
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "d7008e68b135c3c7",
+          "value": 1135,
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3ddea6ccb245de9f",
-          "value": "553b8764ffa5a00efdb6ecdfd123deb78d02254b5c2dd13ac3001c4e1e1453f4",
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "7257a06ae7b32952",
+          "value": "c0cd2e4d6f9975e937e2ee9372790e688669011bef386e2d66795c15a5604a4e",
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "093a2f7134262268",
-          "value": 1612582,
-          "why": "COL-272/273/275 落地：基线随合并 head 刷新"
+          "digest": "925e4afa96552253",
+          "value": 1614002,
+          "why": "COL-277 TOFU：新增 FFI 导出与探针"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

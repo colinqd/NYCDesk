@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../shell/confirm_dialog.dart';
 import 'connect_string.dart' show ConnectInputError, parseServerAddress;
+import 'signaling_pin_probe.dart';
 import 'signaling_servers.dart';
 import 'signaling_servers_controller.dart';
 
@@ -19,9 +20,13 @@ class SignalingServerListCard extends StatelessWidget {
     super.key,
     required this.controller,
     required this.keyPrefix,
+    this.pinProbe,
   });
 
   final SignalingServersController controller;
+
+  /// 身份探测（TOFU）。null = 用真实实现；widget 测试注入假实现，不碰 DLL 与网络。
+  final SignalingPinProbe? pinProbe;
 
   /// 两页的 Key 前缀（`controlled` / `pairing`）：同一个组件出现在两个页面上，
   /// 断言要能指着其中一页说话。
@@ -179,6 +184,7 @@ class SignalingServerListCard extends StatelessWidget {
 
   Future<void> _add(BuildContext context) async {
     final SignalingServerEntry? created = await showSignalingServerDialog(
+      pinProbe: pinProbe,
       context,
       bundled: controller.suggestion,
     );
@@ -189,6 +195,7 @@ class SignalingServerListCard extends StatelessWidget {
 
   Future<void> _edit(BuildContext context, SignalingServerEntry existing) async {
     final SignalingServerEntry? edited = await showSignalingServerDialog(
+      pinProbe: pinProbe,
       context,
       existing: existing,
       bundled: controller.suggestion,
@@ -243,6 +250,9 @@ void _refuse(BuildContext context, String reason) {
 Future<SignalingServerEntry?> showSignalingServerDialog(
   BuildContext context, {
   SignalingServerEntry? existing,
+  // 探测信令服务器身份（TOFU）。注入是为了让 widget 测试不碰 DLL 与网络；
+  // 不注入时用真实实现（独立 isolate 里做一次 TLS 握手）。
+  SignalingPinProbe? pinProbe,
   // 发布包 `signaling.json` 的建议值：地址一致就自动带上服务端身份。唯一来源是控制器的
   // suggestion —— 不在这里再读一次盘（同一份配置读两次会得到两个真相）。
   SignalingSuggestion? bundled,
@@ -252,14 +262,16 @@ Future<SignalingServerEntry?> showSignalingServerDialog(
       builder: (BuildContext dialogContext) => _SignalingServerDialog(
         existing: existing,
         bundled: bundled,
+        pinProbe: pinProbe,
       ),
     );
 
 class _SignalingServerDialog extends StatefulWidget {
-  const _SignalingServerDialog({this.existing, this.bundled});
+  const _SignalingServerDialog({this.existing, this.bundled, this.pinProbe});
 
   final SignalingServerEntry? existing;
   final SignalingSuggestion? bundled;
+  final SignalingPinProbe? pinProbe;
 
   @override
   State<_SignalingServerDialog> createState() => _SignalingServerDialogState();
@@ -284,7 +296,14 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
     super.dispose();
   }
 
-  void _save() {
+  /// 正在向服务器要身份（TOFU）。探测最长 6 秒，这期间按钮要能看出在忙，
+  /// 否则用户会以为点了没反应而连点 —— 连点就是连着开两次握手。
+  bool _probing = false;
+
+  Future<void> _save() async {
+    if (_probing) {
+      return;
+    }
     final String addrText = _addr.text.trim();
     final String pinText = _pin.text.trim();
     String? addrError;
@@ -319,10 +338,45 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
           : null,
       manualPin: pinText,
     );
+    // TOFU（COL-277）：没有 pin 的条目以前只能让用户去服务器界面手抄 64 位十六进制。
+    // 这里改成「当面问一次」：握手一次、把服务器出示的指纹摆出来、用户点一次确认就记住。
+    //
+    // 三条纪律：
+    //   * 拿到指纹 ≠ 已信任：这条路径只有用户点了保存才落盘，取消就照旧是「未确认身份」；
+    //   * 探测失败不拦保存：服务器可能还没起来，保存条目本身没有副作用；
+    //   * 确认后的 pin 随条目落盘，下一次不再问。
+    String pin = resolvedPin;
+    if (pin.isEmpty) {
+      final (String host, int port) = parseServerAddress(addrText);
+      final SignalingPinProbe probe = widget.pinProbe ?? const NativeSignalingPinProbe();
+      setState(() {
+        _probing = true;
+      });
+      final PinProbeResult result = await probe.probe(host, port);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _probing = false;
+      });
+      switch (result) {
+        case PinProbeFound(pin: final String found):
+          pin = found;
+        case PinProbeNoIdentity(reason: final String reason):
+          // 服务器在，但没给出可用的身份：照旧保存成未确认，理由进日志（界面那行会说
+          // 「未确认身份，不能使用」—— 那是用户真正需要的那句话）。
+          debugPrint('[nycdesk] 信令身份探测：$addrText 无可用的证书身份（$reason）');
+        case PinProbeUnreachable(reason: final String reason):
+          debugPrint('[nycdesk] 信令身份探测：连不上 $addrText（$reason）');
+      }
+    }
+    if (!mounted) {
+      return;
+    }
     Navigator.of(context).pop(SignalingServerEntry(
       name: _name.text.trim(),
       addr: addrText,
-      pin: resolvedPin,
+      pin: pin,
       lastUsed: widget.existing?.lastUsed,
     ));
   }
