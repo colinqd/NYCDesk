@@ -239,6 +239,28 @@ Status PeerSession::SendFileCancel(const protocol::FileCancel& cancel) {
   return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
+Status PeerSession::SendFileList(const protocol::FileList& list) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileList(list);
+  // Reliable 类而不是 File 类：一条目录应答被晚到几十毫秒只是界面慢一拍，而丢了它就是
+  // "点了没反应"（文件块可以重排、目录请求不能靠对端重发来救）。
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_list");
+}
+
+Status PeerSession::SendFileGet(const protocol::FileGet& reply) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileGet(reply);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_get");
+}
+
 Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -876,6 +898,114 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       }
       case protocol::FileMessageKind::None:
         break;
+    }
+  }
+
+  // 文件管理器（schema_rev 30，NYCD-234）：file_list（请求/应答共用）与 file_get。
+  //
+  // 必须排在文件族**之后**：file_get 请求带 offset，而 file_chunk 也带它 —— 先按
+  // transfer_id 分流的文件族把 chunk 挡掉，这四类帧才判得干净（见
+  // protocol_dispatch.hpp:ClassifyFileBrowseMessage 的顺序说明）。
+  //
+  // 应答与失败回包在本类里只做"不落到 pending"：宿主从不主动发这两条请求，收到就说明是
+  // 对端在回我们的问（老实现根本没有这条路径），丢掉即可。请求则必须回一条应答 ——
+  // 请求方在等它，静默丢弃在界面上就是"点了没反应"。
+  {
+    const protocol::FileBrowseKind browse_kind = protocol::ClassifyFileBrowseMessage(root);
+    if (browse_kind == protocol::FileBrowseKind::ListRequest) {
+      protocol::FileList request{};
+      if (!protocol::DecodeFileList(body, &request)) {
+        ++dropped_messages_;
+        return;
+      }
+      ++file_list_requests_handled_;
+      protocol::FileList response{};
+      response.path = request.path;
+      // 应答标志必须由**会话层**置位：处理器只填内容，忘了置 reply 的应答会被对端读成
+      // "又来了一次请求"（空目录那种应答尤其难看出来）。
+      response.reply = true;
+      if (file_list_handler_) {
+        try {
+          file_list_handler_(request, &response);
+        } catch (...) {
+          response.entries.clear();
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileAccessDenied));
+          response.message = "file list handler threw";
+        }
+      } else {
+        response.error_code =
+            std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+        response.message = "this endpoint does not serve the remote file browser";
+      }
+      // 处理器可能没填 path（错误路径）：应答必须带回 canonical path，否则客户端不知道
+      // 这份错误属于哪个目录。用请求里的 path 兜底而不是空串（required 字段不许空）。
+      if (response.path.empty()) {
+        response.path = request.path;
+      }
+      (void)SendFileList(response);
+      return;
+    }
+    if (browse_kind == protocol::FileBrowseKind::GetRequest) {
+      protocol::FileGet request{};
+      if (!protocol::DecodeFileGet(body, &request)) {
+        ++dropped_messages_;
+        return;
+      }
+      ++file_get_requests_handled_;
+      protocol::FileGet response{};
+      response.path = request.path;
+      response.reply = true;
+      if (file_get_handler_) {
+        try {
+          file_get_handler_(request, &response);
+        } catch (...) {
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileAccessDenied));
+          response.message = "file get handler threw";
+        }
+      } else {
+        response.error_code =
+            std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+        response.message = "this endpoint does not serve remote downloads";
+      }
+      // 只在失败时回一条：成功时服务端已经开始推 file_offer，那条就是应答。多回一条空包
+      // 会让客户端收到"既没有错误、也没有传输"的第三种状态，而它没有可做的事。
+      if (!response.error_code.empty()) {
+        if (response.path.empty()) {
+          response.path = request.path;
+        }
+        (void)SendFileGet(response);
+      }
+      return;
+    }
+    if (browse_kind == protocol::FileBrowseKind::ListResponse) {
+      protocol::FileList response{};
+      if (!protocol::DecodeFileList(body, &response)) {
+        ++dropped_messages_;
+        return;
+      }
+      if (file_list_response_handler_) {
+        try {
+          file_list_response_handler_(response);
+        } catch (...) {
+        }
+      }
+      return;
+    }
+    if (browse_kind == protocol::FileBrowseKind::GetFailure) {
+      protocol::FileGet failure{};
+      if (!protocol::DecodeFileGet(body, &failure)) {
+        ++dropped_messages_;
+        return;
+      }
+      if (file_get_response_handler_) {
+        try {
+          file_get_response_handler_(failure);
+        } catch (...) {
+        }
+      }
+      return;
     }
   }
 

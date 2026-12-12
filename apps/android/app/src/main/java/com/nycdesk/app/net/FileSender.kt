@@ -137,7 +137,7 @@ class FileSender(
      * [sha256] 由调用方算（读整份文件是 I/O，不该在状态机里同步做，更不能在主线程）；
      * 这里只负责把它原样放进 offer，并在 [pump] 的 file_done 里再给一次。
      */
-    fun offer(source: FileSource, sha256: ByteArray, direction: String = FileMsg.DIRECTION_CLIENT_TO_HOST): Boolean {
+    fun offer(source: FileSource, sha256: ByteArray, targetDir: String = ""): Boolean {
         if (state != State.Idle) return false
         this.source = source
         this.sha256 = sha256
@@ -152,11 +152,10 @@ class FileSender(
         transferId = newTransferId()
         val body = FileMsg.offer(
             transferId = transferId,
-            direction = direction,
             name = name,
             size = totalBytes,
             sha256 = sha256,
-            resumeFrom = 0,
+            targetDir = targetDir,
         )
         if (!transport.sendControl(body)) {
             fail(FileSendFailure.ChannelClosed)

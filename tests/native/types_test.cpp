@@ -154,11 +154,15 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // schema_rev 28（COL-248）起 60 = 45 会话 + 15 信令：115 = peer_state（对端状态事件）。
   // schema_rev 29（COL-255）起 62 = 47 会话 + 15 信令：46/47 = host_audio / host_audio_state
   // （被控端外放静音）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 62);
+  // schema_rev 30（NYCD-234）起 64 = 49 会话 + 15 信令：48/49 = file_list / file_get
+  // （文件管理器：浏览远端目录 / 下载到手机）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 64);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。
   // schema_rev 24 起 34 条：+ AUDIO_NO_DEVICE / AUDIO_BUSY / AUDIO_DENIED（32..34）。
   // schema_rev 29 起 36 条：+ HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED（35/36）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 36);
+  // schema_rev 30 起 42 条：+ FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED /
+  // FILE_IS_DIRECTORY / FILE_BUSY / FILE_NOT_DIRECTORY（37..42，文件管理器）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 42);
 }

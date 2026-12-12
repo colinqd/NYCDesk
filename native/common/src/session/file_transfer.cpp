@@ -385,7 +385,8 @@ FileTransferSender::~FileTransferSender() {
   }
 }
 
-Status FileTransferSender::Offer(const std::string& path, FileDirection direction) {
+Status FileTransferSender::Offer(const std::string& path, FileDirection direction,
+                                 std::uint64_t resume_from) {
   if (state_ != State::Idle) {
     return Status::InvalidArgument;
   }
@@ -428,7 +429,8 @@ Status FileTransferSender::Offer(const std::string& path, FileDirection directio
   offer.name = name_;
   offer.size = size_;
   offer.sha256 = sha256_bytes_;
-  offer.resume_from = 0;
+  // 只作提示：接不认可由接收端在 file_accept 里说（它才知道自己的 .part 有多长）。
+  offer.resume_from = resume_from <= size_ ? resume_from : 0;
 
   const std::string body = protocol::EncodeFileOffer(offer);
   // offer 走 Reliable：它必须排在本次传输的块之前，而 File 类在队列里排在 Reliable 之后。
@@ -720,17 +722,39 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
     Reject(offer, protocol::FileRejectReason::TooLarge, "file exceeds the receive limit");
     return;
   }
-  if (policy_.directory.empty()) {
+  // 上传落点（schema_rev 30，NYCD-234）：target_dir 非空时落到用户在这个目录列表里选中的
+  // 那个远端目录。判定走与 file_list 完全相同的根校验（越界/符号链接跳出在这里同样被拒）。
+  // 为什么不默许空 target_dir 落进默认目录：那会让"上传到 A"的文件出现在 B —— 目标目录
+  // 是用户在界面上看到并选择的，落错地方比失败更贵。
+  std::string target_directory;
+  if (!offer.target_dir.empty()) {
+    if (!target_resolver_) {
+      Reject(offer, protocol::FileRejectReason::Unsupported,
+             "this host does not accept target_dir");
+      return;
+    }
+    protocol::FileRejectReason reason = protocol::FileRejectReason::Denied;
+    std::string detail;
+    if (!target_resolver_(offer.target_dir, &target_directory, &reason, &detail)) {
+      Reject(offer, reason, detail.empty() ? "target_dir rejected" : detail);
+      return;
+    }
+  }
+  if (target_directory.empty()) {
+    target_directory = policy_.directory;
+  }
+  if (target_directory.empty()) {
     Reject(offer, protocol::FileRejectReason::Unsupported,
            "this host has no download directory");
     return;
   }
-  const fs::path directory = PathFromUtf8(policy_.directory);
+  const fs::path directory = PathFromUtf8(target_directory);
   std::error_code error;
+  // 显式 target_dir 已经由解析器证明存在；默认目录可能还没建（首次接收），建一次无害。
   fs::create_directories(directory, error);
   if (error) {
     Reject(offer, protocol::FileRejectReason::Unsupported,
-           "cannot create the download directory");
+           "cannot create the target directory");
     return;
   }
 

@@ -221,6 +221,53 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
   return FileMessageKind::None;
 }
 
+// 文件管理器（schema_rev 30，NYCD-234）：file_list 的请求与应答共用一条消息，file_get 的
+// 失败回包也复用请求那一条 —— 四类帧必须能被结构判据分开，否则客户端会把"我要列目录"
+// 读成"这是列目录的结果"（空表）或把错误读成成功。
+//
+// 判据（按判定顺序，每一步都是"这个键只可能属于这一类"）：
+//   1. 带 transfer_id → 不是本族（那是 rev 21 的六条；file_chunk 也带 offset，靠这一条先挡掉）；
+//   2. reply=true     → 应答：再按 entries / offset 分成"目录应答"与"下载失败回包"；
+//   3. offset         → file_get 请求（必填 u64，0 也会写出）；
+//   4. 只剩 path       → file_list 请求（第一页；续页额外带 page_token）。
+//
+// 为什么判别必须靠 reply 而不是"有没有 entries"：生成器对**所有**列表恒写出（空目录也写
+// []，见 model.omits_when_empty），于是 file_list 的请求编码出来同样带 "entries":[] ——
+// 两类帧逐字节相同。第一版正是这么写的，peer_session 的单测当场抓到"处理器一次都没被调用"。
+// reply 是 required bool：恒写出、取值唯一，请求与应答不可能再撞。
+enum class FileBrowseKind : std::uint8_t {
+  None = 0,
+  ListRequest,
+  ListResponse,
+  GetRequest,
+  GetFailure,
+};
+
+inline FileBrowseKind ClassifyFileBrowseMessage(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("transfer_id") != nullptr) {
+    return FileBrowseKind::None;
+  }
+  const json::Value* reply = root.Find("reply");
+  if (reply != nullptr) {
+    bool is_reply = false;
+    if (reply->AsBool(&is_reply) && is_reply) {
+      // 两类应答：file_list 带 entries（恒写出），file_get 的失败回包带 offset。
+      if (root.Find("entries") != nullptr) {
+        return FileBrowseKind::ListResponse;
+      }
+      return root.Find("offset") != nullptr ? FileBrowseKind::GetFailure
+                                            : FileBrowseKind::None;
+    }
+  }
+  if (root.Find("offset") != nullptr) {
+    return root.Find("path") != nullptr ? FileBrowseKind::GetRequest : FileBrowseKind::None;
+  }
+  if (root.Find("path") != nullptr) {
+    return FileBrowseKind::ListRequest;
+  }
+  return FileBrowseKind::None;
+}
+
 // 摄像头族（schema_rev 21）。四条消息的判别键刻意不重叠，而且都**不依赖可选键存在**：
 //   * camera_list  —— `cameras`（本协议里唯一的摄像头表键）；
 //   * camera_state —— `state` 的**取值**能按 CameraStreamState 解析。session.lock_state 也带

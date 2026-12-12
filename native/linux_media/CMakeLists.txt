@@ -218,6 +218,8 @@ if(NYCDESK_LINUX_CAPTURE)
     ${NYCDESK_COMMON_DIR}/src/transport/stored_identity_file.cpp
     ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
     ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
+    # 文件管理器（schema_rev 30）：远端浏览的路径边界与分页（与 Windows 同一份实现）。
+    ${NYCDESK_COMMON_DIR}/src/session/file_browse.cpp
   )
   if(NYCDESK_LINUX_COMMON_LIB)
     set(NYCDESK_LINUX_CAPTURE_COMMON "")
@@ -262,8 +264,10 @@ if(NYCDESK_LINUX_CAPTURE)
     host_instance_linux.cpp
     # 生命周期归属（父进程消失 → 宿主收工）：Windows 是等句柄，这里是轮询 /proc 的创建时刻。
     parent_watch_linux.cpp
-    # 本用户标准目录（下载目录）：文件互传的默认落盘位置。
+    # 本用户标准目录（下载目录/主目录）：文件互传的默认落盘位置与远端浏览的默认根。
     user_dirs_linux.cpp
+    # 规范路径（realpath）：与 Windows 版同一份契约，越界判定必须问 OS。
+    file_canonical_linux.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}

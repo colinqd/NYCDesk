@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fcf15d230a8eb674",
-          "value": 24281,
-          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
+          "digest": "8bd5442cef6cc0dd",
+          "value": 24522,
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "abs_headroom": {
-          "digest": "8def3488486c17df",
-          "value": 538,
-          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
+          "digest": "392a52e4f77c40bf",
+          "value": 381,
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "548f4d7ef0410b9f",
-          "value": 23743,
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "aea5da8285afb775",
+          "value": 24141,
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "files": {
-          "digest": "a183251a8414fd81",
-          "value": 1143,
-          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
+          "digest": "c28474616c0273f2",
+          "value": 1153,
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "91e5bd7297911cc0",
-          "value": "9e8c36dac80c7aacc1652e515003edf376dc30da05e3735450f9ecb449e64b12",
-          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
+          "digest": "296d43178ed651d3",
+          "value": "8743c3f3abe2bea75fcbc2de0d73c7eff39ee052c6bc5ee51e734b6f4e09d4cc",
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "779ef481f9f8389c",
-          "value": 1618709,
-          "why": "COL-264 rebase 到 main 642e83d1 后，按合并树重签（dup 23743 / cap 24281 / digest 9e8c36dac80c，公式与阈值未动；以 main 侧 CodeQL 那批的基线为起点）"
+          "digest": "e4512dd375aaa122",
+          "value": 1634820,
+          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -399,9 +399,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "35135aaa6cc23891",
-          "value": 29,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "624b60c58c9d8bfb",
+          "value": 30,
+          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

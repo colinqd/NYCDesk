@@ -1625,3 +1625,153 @@ TEST(peer_session_host_audio_without_backend_replies_unsupported) {
   CHECK_EQ(seen.seq, static_cast<std::uint32_t>(22));
   CHECK_EQ(seen.error_code, std::string("HOST_AUDIO_UNSUPPORTED"));
 }
+
+// 文件管理器（schema_rev 30，NYCD-234）：file_list 的请求/应答走**真**编码 + 结构判别。
+// 判据用应答里的 path/root/entries 三个字段：它们分别证明"列的是哪个目录""根在哪"
+// "内容回来了"，只看"收到了什么"会让一条空应答也算通过。
+TEST(peer_session_file_list_round_trip_returns_entries) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetFileListHandler(
+      [&handled](const protocol::FileList& request, protocol::FileList* response) {
+        ++handled;
+        response->path = request.path;
+        response->root = "C:/Users/tester";
+        protocol::FileEntry dir{};
+        dir.name = "docs";
+        dir.is_dir = true;
+        protocol::FileEntry file{};
+        file.name = "notes.txt";
+        file.size = 42;
+        response->entries = {dir, file};
+      });
+
+  bool got = false;
+  protocol::FileList seen{};
+  client.SetFileListResponseHandler([&got, &seen](const protocol::FileList& response) {
+    got = true;
+    seen = response;
+  });
+
+  protocol::FileList request{};
+  request.path = "sub";
+  CHECK_EQ(client.SendFileList(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.path, std::string("sub"));
+  CHECK_EQ(seen.root, std::string("C:/Users/tester"));
+  CHECK_EQ(seen.entries.size(), static_cast<std::size_t>(2));
+  if (seen.entries.size() == 2) {
+    CHECK(seen.entries[0].is_dir);
+    CHECK_EQ(seen.entries[1].name, std::string("notes.txt"));
+    CHECK_EQ(seen.entries[1].size, static_cast<std::uint64_t>(42));
+  }
+  // 应答不是请求：同一台主机收到自己的应答时不能再当成一次新请求（处理器计数必须还是 1）。
+  CHECK_EQ(host.file_list_requests_handled(), static_cast<std::uint64_t>(1));
+}
+
+// 没有处理器（宿主没接浏览功能）时**如实回 FILE_DENIED**：静默丢弃会让界面一直转圈，
+// 而 Ok 会让客户端以为"这个目录是空的"。
+TEST(peer_session_file_list_without_handler_reports_denied) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  bool got = false;
+  protocol::FileList seen{};
+  client.SetFileListResponseHandler([&got, &seen](const protocol::FileList& response) {
+    got = true;
+    seen = response;
+  });
+
+  protocol::FileList request{};
+  request.path = ".";
+  CHECK_EQ(client.SendFileList(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK(got);
+  CHECK(seen.entries.empty());
+  CHECK_EQ(seen.path, std::string("."));
+  CHECK_EQ(seen.error_code, std::string("FILE_DENIED"));
+}
+
+// file_get：失败时回一条带 error_code 的应答；**成功时不回** —— 那条 file_offer 才是应答。
+// 这条差异必须在线上验：多回一条空包会让客户端收到第三种状态（无错误、无传输）。
+TEST(peer_session_file_get_replies_only_on_failure) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  host.SetFileGetHandler([](const protocol::FileGet& request, protocol::FileGet* response) {
+    if (request.path == "docs") {
+      response->error_code = "FILE_IS_DIRECTORY";
+      response->message = "is a directory";
+    }
+    // 其他路径：不填错误 = 成功（真实实现这里已经起了 file_offer）。
+  });
+
+  int failures = 0;
+  protocol::FileGet failure{};
+  client.SetFileGetResponseHandler([&failures, &failure](const protocol::FileGet& reply) {
+    ++failures;
+    failure = reply;
+  });
+
+  protocol::FileGet dir_request{};
+  dir_request.path = "docs";
+  CHECK_EQ(client.SendFileGet(dir_request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+  CHECK_EQ(failures, 1);
+  CHECK_EQ(failure.error_code, std::string("FILE_IS_DIRECTORY"));
+  CHECK_EQ(failure.path, std::string("docs"));
+
+  // 成功路径：请求到达了处理器（计数 +1），但线上不应出现第二条应答。
+  protocol::FileGet ok_request{};
+  ok_request.path = "notes.txt";
+  ok_request.offset = 1024;
+  CHECK_EQ(client.SendFileGet(ok_request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+  CHECK_EQ(host.file_get_requests_handled(), static_cast<std::uint64_t>(2));
+  CHECK_EQ(failures, 1);
+}

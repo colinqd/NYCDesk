@@ -41,23 +41,32 @@ object FileMsg {
      */
     const val CHUNK_BYTES: Int = 64 * 1024
 
+    /**
+     * 一次上传的 offer。方向恒为 `client_to_host`（本端是主控端），所以不再作为参数 ——
+     * 多一个参数就多一种把 direction 传错、让对端按"主机在给我发文件"处理的可能。
+     */
     fun offer(
         transferId: String,
-        direction: String,
         name: String,
         size: Long,
         sha256: ByteArray,
-        resumeFrom: Long = 0,
-    ): String = Json.stringify(
-        Json.obj(
+        targetDir: String = "",
+    ): String {
+        val body = linkedMapOf<String, Any?>(
             "transfer_id" to transferId,
-            "direction" to direction,
+            "direction" to DIRECTION_CLIENT_TO_HOST,
             "name" to name,
             "size" to size.coerceAtLeast(0L),
             "sha256" to Base64.encode(sha256),
-            "resume_from" to resumeFrom.coerceAtLeast(0L),
-        ),
-    )
+            "resume_from" to 0L,
+        )
+        // schema_rev 30：上传要落到**用户在远端列表里选中的那个目录**。空 = 不带键 = 老行为
+        // （落进被控端的接收目录），与生成物"可选空字符串整键省略"同一口径。
+        if (targetDir.isNotEmpty()) {
+            body["target_dir"] = targetDir
+        }
+        return Json.stringify(body)
+    }
 
     /** 接收端同意接传 / 更新信用：`resume_from` 是**它认可的**起点，`window_bytes` 是还能再收多少。 */
     fun accept(transferId: String, resumeFrom: Long, windowBytes: Long): String =

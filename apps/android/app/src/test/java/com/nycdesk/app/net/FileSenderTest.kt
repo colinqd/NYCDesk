@@ -11,7 +11,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Collections
 
 /**
  * 文件发送端的状态机（NYCD-141）。
@@ -24,49 +23,12 @@ import java.util.Collections
  */
 class FileSenderTest {
 
-    /**
-     * 假出站口：按类别记录出站消息，并暴露「队列满 / 有输入 / 链路速率」三个可控量。
-     *
-     * 为什么不用真 SessionClient：这里要钉的是**发送端自己的节拍**（每拍发多少、什么时候让路），
-     * 而真会话的队列容量与写线程会让"这一拍到底发了多少"变成一个不可控的观测量。
-     */
-    private class FakeTransport : FileTransport {
-        val control: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val bulk: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        var refuseBulk = false
-        var inputQueued = false
-        var linkRate = 0L
-        var closed = false
-
-        override fun sendControl(json: String): Boolean {
-            if (closed) return false
-            control += json
-            return true
-        }
-
-        override fun sendBulk(json: String): Boolean {
-            if (closed || refuseBulk) return false
-            bulk += json
-            return true
-        }
-
-        override fun inputPending(): Boolean = inputQueued
-
-        override fun linkBytesPerSecond(): Long = linkRate
-
-        fun chunks(): List<Map<*, *>> = bulk.map { Json.parse(it) as Map<*, *> }
-            .filter { it.containsKey("crc32c") }
-
-        fun doneMessages(): List<Map<*, *>> = bulk.map { Json.parse(it) as Map<*, *> }
-            .filter { it.containsKey("ok") }
-    }
-
     private val sha = ByteArray(32) { (it * 3).toByte() }
 
-    private fun sender(transport: FakeTransport, clock: () -> Long = { 0L }) =
+    private fun sender(transport: TestFileTransport, clock: () -> Long = { 0L }) =
         FileSender(transport, clock, newTransferId = { "t-1" })
 
-    private fun accepting(sender: FileSender, transport: FakeTransport, source: FileSource) {
+    private fun accepting(sender: FileSender, transport: TestFileTransport, source: FileSource) {
         assertTrue(sender.offer(source, sha))
         assertEquals(FileSender.State.Offering, sender.state)
         sender.onAccept(FileInbound.Accept("t-1", 0, FileMsg.CHUNK_BYTES.toLong()))
@@ -76,7 +38,7 @@ class FileSenderTest {
 
     @Test
     fun `完整时序 offer_accept_按窗口发块_done_对端确认后才算成功`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         // 速率给足：块大小按链路速率折成 50ms 的量，速率未知时块是 1 KB，
         // 那时"三块"的说法就不成立了（窗口会被 64 个 1 KB 的小块填满）。
         transport.linkRate = 64L * 1024L * 1024L
@@ -121,7 +83,7 @@ class FileSenderTest {
 
     @Test
     fun `超窗必须被自己拒绝——窗口小于一次想发的量时只发窗口那么多`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         transport.linkRate = 10L * 1024L * 1024L // 速率足够大：块大小否则会盖过窗口
         val sender = sender(transport)
         val source = MemorySource(size = 1024L * 1024L)
@@ -164,7 +126,7 @@ class FileSenderTest {
 
     @Test
     fun `对端拒绝后状态是 Failed 且原因落在 failure 上`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 10_000))
         sender.onReject(FileInbound.Reject("t-1", FileRejectReason.NoSpace))
@@ -175,7 +137,7 @@ class FileSenderTest {
 
     @Test
     fun `取消中途发送会发出 file_cancel 并落到 Cancelled`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 4L * FileMsg.CHUNK_BYTES))
         repeat(2) { sender.pump() }
@@ -191,7 +153,7 @@ class FileSenderTest {
 
     @Test
     fun `对端中止传输显示成中断而不是被拒`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 4096))
         sender.onCancel(FileInbound.Cancel("t-1", "host shutdown"))
@@ -208,7 +170,7 @@ class FileSenderTest {
     @Test
     fun `等不到对端校验确认就是失败，而不是成功`() {
         var now = 0L
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = FileSender(transport, { now }, newTransferId = { "t-1" })
         accepting(sender, transport, MemorySource(size = 1024))
         var guard = 0
@@ -228,7 +190,7 @@ class FileSenderTest {
 
     @Test
     fun `对端要求的续传起点超过已发字节时立刻停下并告诉对端`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 8L * FileMsg.CHUNK_BYTES))
         repeat(2) { sender.pump() }
@@ -242,7 +204,7 @@ class FileSenderTest {
 
     @Test
     fun `单次 pump 有时间片上界——一轮发不完一份文件`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         transport.linkRate = 0L // 速率未知时从最小块（1 KB）起步
         val sender = sender(transport)
         val source = MemorySource(size = 8L * 1024 * 1024)
@@ -264,7 +226,7 @@ class FileSenderTest {
 
     @Test
     fun `有输入排队时文件块立刻让路`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 10L * FileMsg.CHUNK_BYTES))
         sender.onAccept(FileInbound.Accept("t-1", 0, 10L * FileMsg.CHUNK_BYTES))
@@ -337,7 +299,7 @@ class FileSenderTest {
 
     @Test
     fun `队列满时文件块重试同一块，不推进偏移也不丢数据`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 3L * FileMsg.CHUNK_BYTES))
         sender.onAccept(FileInbound.Accept("t-1", 0, 3L * FileMsg.CHUNK_BYTES))
@@ -351,7 +313,7 @@ class FileSenderTest {
 
     @Test
     fun `零字节文件也能走完整条路径`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         accepting(sender, transport, MemorySource(size = 0))
         sender.pump()
@@ -364,7 +326,7 @@ class FileSenderTest {
 
     @Test
     fun `对端给出的起点会被当作读文件的位置（断点续传）`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         transport.linkRate = 64L * 1024L * 1024L
         val sender = sender(transport)
         val source = MemorySource(size = 4L * FileMsg.CHUNK_BYTES)
@@ -381,7 +343,7 @@ class FileSenderTest {
 
     @Test
     fun `源文件读不出来时如实失败，不补零`() {
-        val transport = FakeTransport()
+        val transport = TestFileTransport()
         val sender = sender(transport)
         val broken = object : FileSource {
             override val name = "gone.bin"

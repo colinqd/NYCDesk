@@ -241,7 +241,12 @@ manifest = "protocol/gen/manifest.json"
 #   请求/回包，界面只能猜。host_audio 是带 seq 的请求；host_audio_state 是它的回包
 #   （ok / muted / error_code），老对端收到回 VERSION_UNSUPPORTED，会话继续。
 #   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 29
+# 30（文件管理器，NYCD-234）：新增会话消息 file_list(48) / file_get(49)、file_offer 的可选
+#   target_dir 与 6 条错误码 FILE_DENIED..FILE_NOT_DIRECTORY(37..42)。理由见 protocol.toml 的
+#   rev 30 段（目录内容是被控端的事实，主控端猜不出来；字节仍走 rev 21 的窗口实现）。
+#   纯新增 + 一个可选字段，老对端收到回 VERSION_UNSUPPORTED 且会话继续。
+#   上限**随 schema 走**，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
+schema_rev_max = 30
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

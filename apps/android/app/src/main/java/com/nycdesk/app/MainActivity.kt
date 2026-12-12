@@ -16,6 +16,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.PorterDuff
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
+import android.os.Environment
 import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
@@ -86,9 +87,13 @@ import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
+import com.nycdesk.app.net.FileBrowseText
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
+import com.nycdesk.app.net.RemoteDirSnapshot
+import com.nycdesk.app.net.RemoteEntry
+import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
 import com.nycdesk.app.net.TransferRow
 import com.nycdesk.app.net.TransferStage
@@ -438,6 +443,16 @@ class MainActivity : Activity() {
     private lateinit var controlFileEmpty: TextView
     private lateinit var controlFileOffers: LinearLayout
     private lateinit var controlFileRows: LinearLayout
+    // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
+    private lateinit var controlFilePath: TextView
+    private lateinit var controlFileError: TextView
+    private lateinit var controlFileList: LinearLayout
+    // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
+    private lateinit var controlFileUp: TextView
+    private var remoteBrowser: RemoteFileBrowser? = null
+    private var remoteDir = RemoteDirSnapshot()
+    /// 这一次 SAF 选文件要落到哪个远端目录（"" = 被控端的默认接收目录）。
+    private var pendingUploadTarget: String = ""
 
     /** 视频解码器是否已经为本次会话起过：进画面只在第一次起，退出画面不重建。 */
     private var pictureDecoderStarted = false
@@ -4033,7 +4048,8 @@ class MainActivity : Activity() {
      * 大小，而这份文件可能要读好几分钟；`GET_CONTENT` 的实现方可能给一个一次性临时副本，
      * 传一半就没了。类型用通配（任意文件）：传文件就是"任意文件"，不该只让用户挑图片。
      */
-    private fun pickFileForSend() {
+    private fun pickFileForSend(targetDir: String = "") {
+        pendingUploadTarget = targetDir
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -4097,7 +4113,7 @@ class MainActivity : Activity() {
                 }
                 return@execute
             }
-            if (!controller.send(source)) {
+            if (!controller.send(source, targetDir = pendingUploadTarget)) {
                 runOnUiThread {
                     Toast.makeText(this, "还有一份文件在传，等它结束再发下一份", Toast.LENGTH_SHORT).show()
                 }
@@ -4105,7 +4121,115 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 把控制器的最新快照画成面板内容；入口按钮上的字也在这里跟着状态走。 */
+    /**
+     * 把远端目录画进控制页的「文件」卡（schema_rev 30，NYCD-234）。
+     *
+     * 只在出错时显示说明文字（用户明确要求过）：正常状态只有"路径 + 项 + 传输行"三样。
+     * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
+     */
+    private fun renderRemoteDir(snapshot: RemoteDirSnapshot) {
+        remoteDir = snapshot
+        if (!::controlFileList.isInitialized) return
+        controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
+        controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
+        controlFileError.visibility = if (snapshot.errorText.isEmpty()) View.GONE else View.VISIBLE
+        controlFileError.text = snapshot.errorText
+        controlFileList.removeAllViews()
+        if (snapshot.loading && snapshot.entries.isEmpty()) {
+            controlFileList.addView(browseHint("正在读取远端目录…"))
+            return
+        }
+        if (snapshot.entries.isEmpty() && snapshot.errorCode.isEmpty()) {
+            // 空目录是状态，不是错误：一行灰字说明，不占整块面板。
+            controlFileList.addView(browseHint("这个目录是空的"))
+            return
+        }
+        for (entry in snapshot.entries) {
+            controlFileList.addView(remoteEntryRow(entry))
+        }
+        if (snapshot.hasMore) {
+            controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() }.apply {
+                contentDescription = "加载下一页目录项"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            })
+        }
+    }
+
+    private fun browseHint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTextColor(ui.color(R.color.nyc_text_muted))
+        setPadding(0, dp(6), 0, dp(6))
+    }
+
+    /**
+     * 目录里的一行：名字 + 大小/类型；目录整行可点（进入），文件右侧「下载」。
+     *
+     * 为什么目录不用按钮：目录的唯一动作就是"进去"，而一整行都是可点面比一个小箭头好点得多
+     * （与通道行同一条理由）。文件必须有一个显式按钮：点一下就从对面拉几百 MB，不该由
+     * "不小心碰到某一行"触发。
+     */
+    private fun remoteEntryRow(entry: RemoteEntry): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(LANE_ROW_DP)
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = entry.name
+            textSize = 14f
+            setTextColor(ui.color(R.color.nyc_text))
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }, ui.matchWrap())
+        texts.addView(TextView(this).apply {
+            text = FileBrowseText.entrySubtitle(entry)
+            textSize = 11f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+        }, ui.matchWrap())
+        row.addView(texts)
+        if (entry.isDir) {
+            row.isClickable = true
+            row.isFocusable = true
+            row.contentDescription = "进入目录 " + entry.name
+            row.setOnClickListener { remoteBrowser?.enter(entry.name) }
+            row.addView(TextView(this).apply {
+                text = "›"
+                textSize = 18f
+                setTextColor(ui.color(R.color.nyc_text_muted))
+                setPadding(dp(8), 0, dp(4), 0)
+            })
+        } else {
+            row.addView(barButton("下载") { downloadRemoteFile(entry.name) }.apply {
+                contentDescription = "下载 " + entry.name + " 到手机"
+            })
+        }
+        return row
+    }
+
+    /**
+     * 从远端列表里点一份文件：发 file_get，字节由对端的 file_offer 起头（同一个窗口信用实现）。
+     * 同一时刻只允许一份传输在跑 —— 拒绝时如实提示，不排队（排队只会让用户以为没点到）。
+     */
+    private fun downloadRemoteFile(name: String) {
+        val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(remoteDir.path, name)
+        val controller = fileTransfer
+        if (controller == null) {
+            Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!controller.requestDownload(path)) {
+            Toast.makeText(this, "还有一份文件在传，等它结束再下载", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+
     private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
         fileSnapshot = snapshot
         updateDockStates()
@@ -7498,14 +7622,37 @@ class MainActivity : Activity() {
      */
     private fun attachFileTransfer(client: SessionClient) {
         fileTransfer?.stop()
+        remoteBrowser = null
         val controller = FileTransferController(
             transport = SessionFileTransport(client),
             onChanged = { snapshot -> runOnUiThread { renderFileSnapshot(snapshot) } },
+            // 下载落盘在**应用专属**目录：不需要任何存储权限，卸载 App 一并清掉，
+            // 而且路径用户能在文件管理器里找到（界面上会把它原样显示出来）。
+            downloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         )
+        val browser = RemoteFileBrowser(
+            transport = SessionFileTransport(client),
+            onChanged = { snapshot -> runOnUiThread { renderRemoteDir(snapshot) } },
+        )
+        remoteBrowser = browser
         client.onFileMessage = { message -> controller.onFileInbound(message) }
+        // 浏览应答与"取哪个文件"的失败回包：前者进浏览器，后者落成传输面板里的一行
+        // （用户点的是列表里的「下载」，失败就该在列表附近说清楚，而不是静默）。
+        client.onFileBrowse = { message ->
+            when (message) {
+                is com.nycdesk.app.protocol.FileBrowseMsg.Inbound.List -> browser.onMessage(message)
+                is com.nycdesk.app.protocol.FileBrowseMsg.Inbound.GetFailed -> {
+                    val failure = message.failure
+                    runOnUiThread {
+                        controller.onDownloadFailure(failure.path, failure.errorCode, failure.message)
+                    }
+                }
+            }
+        }
         controller.start()
         fileTransfer = controller
         renderFileSnapshot(FileTransferSnapshot())
+        renderRemoteDir(RemoteDirSnapshot())
     }
 
     /**
@@ -9488,6 +9635,78 @@ class MainActivity : Activity() {
         return statusCard.root
     }
 
+    /**
+     * 「文件」卡：远端目录（路径 / 上一级 / 列表 / 出错说明）+ 上传按钮 + 两个方向的传输行。
+     *
+     * 为什么单独一个函数：buildControlPage 已经接近 detekt 的行数阈值，而这一块自己的语义
+     * 完整（它在回答"对面有什么、我要哪一个"）。拆开之后两处各改各的，不会互相踩行数。
+     */
+    private fun buildControlFileCard(): View {
+        // 文件互传 + 远端目录（NYCD-141 / NYCD-234）：面板就在控制页里，不需要先进画面。
+        val fileCard = ui.card("文件", null)
+        controlFileBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        // 当前远端目录：一行路径（右边「上一级」）。路径是**服务端给的规范化路径**，
+        // 客户端只负责显示，不自己拼盘符或分隔符。
+        val pathRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(LANE_ROW_DP)
+        }
+        controlFilePath = TextView(this).apply {
+            text = "远端目录"
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.START
+        }
+        pathRow.addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        controlFileUp = barButton("上一级") { remoteBrowser?.up() }.apply {
+            contentDescription = "返回远端目录的上一级"
+            isEnabled = false
+        }
+        pathRow.addView(controlFileUp)
+        controlFileBody.addView(pathRow, ui.matchWrap())
+
+        // 「上传到此处…」：落点是**上面那一行显示的目录**（target_dir），不是被控端的默认目录。
+        controlFileBody.addView(
+            barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
+                contentDescription = "把手机上的文件上传到当前远端目录"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
+
+        controlFileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileList, ui.matchWrap())
+
+        // 出错说明：用户明确要求过「说明文字只在出错时出现」，所以默认 GONE。
+        controlFileError = TextView(this).apply {
+            textSize = 11f
+            setTextColor(ui.color(R.color.nyc_danger))
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        controlFileBody.addView(controlFileError, ui.matchWrap())
+
+        controlFileEmpty = TextView(this).apply {
+            text = "还没有传输"
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, dp(8), 0, 0)
+        }
+        controlFileBody.addView(controlFileEmpty, ui.matchWrap())
+        controlFileOffers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileOffers, ui.matchWrap())
+        controlFileRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileRows, ui.matchWrap())
+        fileCard.body.addView(controlFileBody, ui.matchWrap())
+        return fileCard.root
+    }
+
     private fun buildControlPage(): View {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ui.color(R.color.nyc_bg))
@@ -9526,33 +9745,7 @@ class MainActivity : Activity() {
         lanesCard.body.addView(buildControlCameraPreview())
         col.addView(lanesCard.root, ui.cardParams())
 
-        // 文件互传：面板就在控制页里，不需要先进画面（先有画面再传文件正是上一版的形状）。
-        val fileCard = ui.card("文件", null)
-        controlFileBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        controlFileBody.addView(
-            barButton("发送文件…") { pickFileForSend() }.apply {
-                contentDescription = "发送文件：打开系统文件选择器"
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-                )
-            },
-        )
-        controlFileEmpty = TextView(this).apply {
-            text = "还没有传输"
-            textSize = 11f
-            setTextColor(UiPalette.INK_MUTED_ARGB)
-            setPadding(0, dp(8), 0, 0)
-        }
-        controlFileBody.addView(controlFileEmpty, ui.matchWrap())
-        controlFileOffers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        controlFileBody.addView(controlFileOffers, ui.matchWrap())
-        controlFileRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        controlFileBody.addView(controlFileRows, ui.matchWrap())
-        fileCard.body.addView(controlFileBody, ui.matchWrap())
-        col.addView(fileCard.root, ui.cardParams())
+        col.addView(buildControlFileCard(), ui.cardParams())
 
         val disconnect = barButton("断开") { confirmDisconnect() }.apply {
             contentDescription = "断开当前会话"
@@ -9745,6 +9938,8 @@ class MainActivity : Activity() {
     private fun openControlFilePanel() {
         if (!::controlPane.isInitialized) return
         controlFileBody.visibility = View.VISIBLE
+        // 展开时列一次远端目录：面板打开就必须有东西，等用户先点"刷新"是上一版的形状。
+        remoteBrowser?.start()
         // 面板在页面最下面：展开之后滚到底部，否则用户点完看不到任何变化（以为没生效）。
         (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
     }

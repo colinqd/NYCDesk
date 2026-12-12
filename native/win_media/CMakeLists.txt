@@ -125,6 +125,9 @@ add_library(nycdesk_common STATIC
   # 双向文件互传（schema_rev 21）：两个薄壳的 --send-file/--recv-dir 直接链它。
   ${NYCDESK_COMMON_DIR}/src/session/file_transfer.cpp
   ${NYCDESK_COMMON_DIR}/src/session/file_transfer_client.cpp
+  # 文件管理器（schema_rev 30）：远端浏览的路径边界与分页。host 壳的 file_list/file_get
+  # 直接链它，少这行就是 MSVC 上的 LNK2019（MinGW 那套编的是 nycdesk_common，发现不了）。
+  ${NYCDESK_COMMON_DIR}/src/session/file_browse.cpp
   ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
   # schema_rev 21：摄像头会话状态机 + 合成后端。host 壳直接调它们，少一行就是 LNK2019
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
@@ -291,8 +294,10 @@ add_library(nycdesk_win_media STATIC
   # 放平台层是因为它全是 OS API（CNG/DPAPI/文件 ACL），common 的第一条纪律是零平台头；
   # 这里只交出公钥 SPKI 与指纹，身份策略（回退/device_id 拼装）留在两个薄壳里。
   device_identity.cpp
-  # 本用户标准目录（下载目录）：文件互传的默认落盘位置。读环境变量属于平台层。
+  # 本用户标准目录（下载目录/主目录）：文件互传的默认落盘位置与远端浏览的默认根。
   user_dirs.cpp
+  # 规范路径（符号链接解析）：MinGW 的 libstdc++ 只做词法归一，越界判定必须问 OS。
+  file_canonical_win.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}

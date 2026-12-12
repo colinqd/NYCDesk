@@ -255,7 +255,44 @@ protocol_version = 2
 # 为什么不是破坏性变更：老主控端收到 45 走"未知消息 → VERSION_UNSUPPORTED"但会话继续
 #   （bye 才是正面判据），行为与 rev 26 一致（断流就是没有指针）；老被控端不发这条，
 #   主控端也不会因为收不到而改变任何行为（它只在收到时收起本地光标）。
-schema_rev = "29"
+# schema_rev 30（NYCD-234，文件管理器：浏览远端目录 / 下载到手机 / 上传到指定远端目录）：
+# 新增会话消息 file_list(48)（请求/应答共用，按 path + page_token 分页）与 file_get(49)
+# （请求把远端一个文件推给主控端），给 file_offer 增加**可选** target_dir，并新增五条错误码
+# FILE_DENIED(37) / FILE_NOT_FOUND(38) / FILE_ACCESS_DENIED(39) / FILE_IS_DIRECTORY(40) /
+# FILE_BUSY(41)。
+#
+# 为什么「看目录」必须进协议：rev 21 的文件族只能推**一个已经知道名字的文件** —— 主控端
+#   不知道远端有什么，用户只能盲打文件名。目录内容是被控端的事实（也在被控端的安全边界内），
+#   主控端猜不出来，也不该由主控端自己拼路径去试。
+# 为什么 file_list 的请求与应答是**同一条消息**：两者的 path 是同一个语义（要看的目录 /
+#   实际列出的目录），而应答必须能把 canonical path 回给请求方（"a/../b" 归一成 "b"、
+#   "." 表示根）—— 分成两条消息就要维护两份 path 语义。判别靠 entries（应答恒写出，
+#   空目录也是 []，见 model.omits_when_empty：list 永不省略）。
+# 为什么带一个必填的 reply 标志：本协议里请求与应答**共用一条消息**，而线上没有 id/信封，
+#   判别只能靠键。`entries` 曾经看起来够用（应答恒写出甚至空表也写 []），但生成器对**所有**
+#   列表都恒写出（model.omits_when_empty：list 永不省略）—— 于是请求编码出来同样带
+#   "entries":[]，两类帧逐字节相同。实测就是这条把宿主侧的请求读成了应答（处理器一次也没被
+#   调用，客户端一直等）。reply 是 required bool，恒写出且取值唯一：true = 应答、false = 请求。
+# 为什么分页而不是一次列完：一个目录可能有几万个文件，一次塞进一条消息会撞
+#   max_message_bytes(1 MiB) 并被对端当成"长度字段被污染"直接拒收；单页 ≤200 项是给
+#   UI 一屏的量，翻页由 page_token 续（token 是服务端给的不透明串，客户端不许解析）。
+# 为什么 file_get 不自己回一条"下载结果"消息：字节走既有 file_offer/chunk/done —— 窗口信用、
+#   断点续传、整文件 sha256 校验只有一份实现（file_transfer.cpp）。再写一条下载专用消息
+#   就是第二套窗口，而两套窗口在同一台机器上抢同一条链路时，谁的背压生效说不清。
+#   失败才回一条 file_get（error_code），成功时 file_offer 本身就是应答。
+# 为什么 file_get 带 offset：下载的断点续传起点只能由**接收端**（手机）说 —— 它才知道自己
+#   的 .part 有多少字节。0 = 从头。
+# 为什么 file_offer 要加 target_dir：rev 21 明文「name 只允许基名，接收端自己丢掉目录成分」，
+#   那条规则防的是"对端想写哪就写哪"。上传到**用户自己选的远端目录**是另一个需求，所以路径
+#   由一个**显式字段**携带，并走与 file_list 完全相同的根校验（同一个 ResolveBrowsePath）；
+#   name 仍然只允许基名。target_dir 缺省 = 老行为（落到被控端的接收目录）。
+# 为什么错误码要新增五条而不是全用 FILE_DENIED：下一步动作不同 —— NOT_FOUND 换路径、
+#   ACCESS_DENIED（越界/无权限）不要再试、IS_DIRECTORY 点进去、BUSY 等一会儿、DENIED 去
+#   被控端开 --allow-file-transfer。压成一条就让界面只能说"失败"。
+# 为什么不是破坏性变更：两条新消息 + 五个新错误码 + 一个可选字段；既有消息的 wire 字段
+#   一个没动。老主控端不发 48/49；老被控端收到它们走"未知消息"分支（VERSION_UNSUPPORTED），
+#   会话继续；老主控端不发 target_dir 时被控端仍按 rev 21 的落盘目录处理。
+schema_rev = "30"
 generator_version = "1"
 
 [constants]
@@ -473,6 +510,22 @@ name = { type = "string", doc = "人类可读设备名（缺失时主控端显�
 # 默认设备单独一位而不是「排在第一个」：WASAPI 的默认设备会随用户插拔耳机而变，
 # 「第一台」只是枚举顺序，两者不是一回事；主控端不指定设备时应跟随系统默认。
 is_default = { type = "bool", doc = "是否为系统默认采集设备（缺省 false）" }
+
+[struct.FileEntry]
+doc = "远端目录里的一条（schema_rev 30，NYCD-234）：名字 + 大小 + 是不是目录"
+
+[struct.FileEntry.fields]
+# 只有基名，没有路径：路径由 file_list.path 表达（父目录），每一项再带一段路径就等于
+# 一条消息里塞了 N 份父目录，而 N 份里只要有一份与 path 不一致，客户端就不知道信哪份。
+# "." 与 ".." 永不出现：它们不是目录项，是导航动作（上移由客户端对 path 处理）。
+name = { type = "string", required = true, doc = "基名（不含路径分隔符；单点与双点这两个导航项永不出现）" }
+# 目录不带大小：Windows 上目录的大小是"目录项占用"，Linux 上是 4096，跨平台没有可比语义，
+# 报出来只会让用户以为那个目录真有那么大。
+size = { type = "u64", required = true, doc = "字节数；目录恒为 0（目录大小没有跨平台语义，不猜）" }
+# 符号链接按**目标**的真实类型报（指向目录的链接就是目录）。跳不跳得出允许的根由服务端
+# 在**进入**时判（file_list 一条），不在这里预判 —— 列表里显示"这是个目录"与"我能不能进"
+# 是两件事，混起来会让"对方机器上有个快捷方式"看起来像"这里被禁止访问"。
+is_dir = { type = "bool", required = true, doc = "是否目录（符号链接按目标类型报；越界在进入时报 FILE_ACCESS_DENIED）" }
 
 [struct.DeviceInfo]
 doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
@@ -1029,6 +1082,12 @@ sha256 = { type = "bytes", required = true, doc = "整文件 SHA-256（32B）；
 # resume_from 是**发送端请求**的起点（0 = 从头）；接收端在 file_accept 里给出它认可的起点。
 # 两者分开是因为只有接收端知道 .part 文件已经有多少字节。
 resume_from = { type = "u64", doc = "发送端请求的起始偏移（0 = 从头；缺省 0）" }
+# 落到**哪个远端目录**（schema_rev 30）。缺省 = 被控端的接收目录（rev 21 的行为）。
+# 为什么是一个显式字段而不是允许把路径塞进 name：name 只准基名的规则防的是"对端想写哪就
+# 写哪"，而"上传到用户自己刚在那个目录列表里选中的目录"是**用户可见的选择**，两者不能混。
+# 被控端对 target_dir 走与 file_list 完全相同的根校验（拒 .. 逃逸与符号链接跳出），
+# 拒绝时回 file_reject(reason=Denied)；name 仍然是纯基名，含路径成分即拒。
+target_dir = { type = "string", doc = "上传要落到的远端目录（相对被控端允许的根；'/' 分隔；缺省 = 接收目录）" }
 
 [session.file_accept]
 id = 27
@@ -1761,6 +1820,66 @@ ok = { type = "bool", required = true, doc = "true = 这次请求已执行（mut
 muted = { type = "bool", required = true, doc = "被控端默认输出设备此刻是否静音（真实值，不是回显请求）" }
 error_code = { type = "string", doc = "失败错误码（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明（失败原因；不含本机路径之外的信息）" }
+
+# ---------------------------------------------------------------------------
+# 文件管理器（schema_rev 30，NYCD-234）：id 48..49。
+#
+# 与 rev 21 的文件族的关系：字节仍然只走 file_offer/chunk/done（一份窗口信用实现），这两条
+# 只负责"看有什么"与"我要哪一个"。所以它们没有 transfer_id，判别也不进 ClassifyFileMessage
+# —— 文件族的判据是 transfer_id，这两条从头到尾不带它。
+# ---------------------------------------------------------------------------
+
+[session.file_list]
+id = 48
+direction = "both"
+encoding = "json"
+doc = "FILE_LIST：列远端一个目录（请求与应答共用一条；应答带 entries，按 page_token 续页）"
+
+[session.file_list.fields]
+# 路径一律**相对于被控端允许的根**（默认用户主目录），分隔符固定为 '/'；"." = 根本身。
+# 为什么不是绝对路径：主控端要显示"我在哪"就得拿到被控端的盘符/家目录，而路径拼接
+#   （上移一级、进入某个名字）在 Windows 反斜杠/盘符/UNC 三种形态下各有各的坑；相对路径
+#   让客户端只做字符串切分，服务端是唯一把相对路径变成绝对路径的地方 —— 也是唯一做
+#   越界判定的地方（ResolveBrowsePath）。
+# 为什么必填而不是"空 = 根"：required string 在 C++ 解码器里要求非空（model.required_fields），
+#   空串会被判成缺字段；"." 是同一个意思且能通过校验。
+path = { type = "string", required = true, doc = "相对根的目录路径（'/' 分隔；单点表示根）" }
+# 判别键：请求 false / 应答 true。为什么需要它见上方 rev 30 段的说明 —— entries 对请求与
+# 应答**都会**被生成器写出（空列表不省略），所以它不是判别键。
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+# token 是服务端给的不透明续页标记（当前实现是下一页的项下标）。客户端只做"有就带回去、
+# 没有就是最后一页"，不解析 —— 解析它等于把服务端的分页策略写死在客户端。
+page_token = { type = "string", doc = "续页标记；请求里 = 上一页应答给的 token，应答里 = 下一页 token（缺省 = 没有下一页）" }
+# entries 是应答的判别键：生成器对 list 永不省略（空目录也会写出 []），所以"有 entries"
+# 就等于"这是应答"。请求里出现它会被服务端忽略（它只读 path/page_token）。
+entries = { type = "list<FileEntry>", doc = "本页目录项（应答恒写出，空目录为 []）" }
+# root 让界面能显示"这些是对方哪台机器上的哪个目录"。它只在应答里出现（请求不带），
+# 而且是绝对路径 —— 那是被控端自己的路径，主控端是**允许看到它**的一方（用户自己的机器）。
+root = { type = "string", doc = "应答里 = 允许的根的绝对路径（仅用于显示；请求方不得回填）" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_BUSY）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明（失败原因；不含根之外的路径）" }
+
+[session.file_get]
+id = 49
+direction = "both"
+encoding = "json"
+doc = "FILE_GET：请求把远端一个文件推给主控端（成功时服务端发 file_offer 走既有窗口；失败回本消息带 error_code）"
+
+[session.file_get.fields]
+# 与 file_list.path 同一套路径口径（相对根、'/' 分隔、"." = 根）。指向目录时服务端回
+# FILE_IS_DIRECTORY，而不是"悄悄换成一个压缩包"：那会改变用户以为自己在做的事。
+path = { type = "string", required = true, doc = "相对根的文件路径（'/' 分隔）" }
+# offset 的判别作用与语义作用是同一条：它是本消息在文件族之外的唯一键（file_chunk 也带
+# offset，但那一条必带 transfer_id，先按 transfer_id 分流）。语义 = 接收端已有的 .part
+# 字节数（断点续传起点），0 = 从头。
+# 为什么必填：文件族的 offer.resume_from 只是"发送端请求"，只有接收端知道半截文件多长；
+# 这条由接收端（手机）主动要，所以它必须**说出**自己的起点，而不是让服务端猜 0。
+offset = { type = "u64", required = true, doc = "接收端已有的字节数（0 = 从头）；成功时服务端把它作为 file_offer.resume_from" }
+# 与 file_list 同一条判别键：请求 false / 失败回包 true。成功时**没有**回包（file_offer
+# 就是应答），所以这条消息在线上出现的每一种形态都带着明确的 reply。
+reply = { type = "bool", required = true, doc = "true = 本帧是失败回包；false = 请求" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_IS_DIRECTORY / FILE_BUSY）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

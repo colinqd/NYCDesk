@@ -31,15 +31,18 @@ class FileMsgTest {
     fun `file_offer 的键集合与 schema 逐字一致`() {
         val json = FileMsg.offer(
             transferId = "t-1",
-            direction = FileMsg.DIRECTION_CLIENT_TO_HOST,
             name = "报告.pdf",
             size = 1234,
             sha256 = sha,
-            resumeFrom = 0,
         )
         assertEquals(
             setOf("transfer_id", "direction", "name", "size", "sha256", "resume_from"),
             keys(json),
+        )
+        // 上传到指定远端目录：target_dir 只在有值时才出现（老宿主不认这个键也不会被空串干扰）。
+        assertEquals(
+            setOf("transfer_id", "direction", "name", "size", "sha256", "resume_from", "target_dir"),
+            keys(FileMsg.offer("t-2", "a.bin", 5, sha, targetDir = "Docs")),
         )
         val body = Json.parse(json) as Map<*, *>
         assertEquals("t-1", body.str("transfer_id"))
@@ -107,9 +110,10 @@ class FileMsgTest {
         assertEquals(false, done.ok)
         assertArrayEquals(sha, done.sha256)
 
-        val offer = FileMsg.parse(
-            FileMsg.offer("t", FileMsg.DIRECTION_HOST_TO_CLIENT, "a.bin", 5, sha),
-        )
+        // 本端只会发出 client_to_host 的 offer，所以收到的 host_to_client 只能从线上原文验：
+        // 解析必须两个方向都认（宿主发的下载 offer 走同一条消息）。
+        val remoteOffer = """{"transfer_id":"t","direction":"host_to_client","name":"a.bin","size":5,"sha256":"${Base64.encode(sha)}","resume_from":0}"""
+        val offer = FileMsg.parse(remoteOffer)
         assertTrue(offer is FileInbound.Offer)
         offer as FileInbound.Offer
         assertEquals("a.bin", offer.name)

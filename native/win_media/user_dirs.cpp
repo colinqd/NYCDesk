@@ -18,15 +18,24 @@ namespace nycdesk {
 namespace platform {
 
 std::string DefaultDownloadsDirectory() {
+  const std::string home = DefaultHomeDirectory();
+  if (home.empty()) {
+    return std::string();
+  }
+  std::filesystem::path path = std::filesystem::u8path(home);
+  path /= L"Downloads";
+  // u8string() 走 UTF-8，与仓库里其它路径字符串同一口径（窄字符 ANSI 会把中文用户名弄坏）。
+  return path.u8string();
+}
+
+std::string DefaultHomeDirectory() {
   wchar_t buffer[MAX_PATH] = {};
   const DWORD length = ::GetEnvironmentVariableW(L"USERPROFILE", buffer, MAX_PATH);
   if (length == 0 || length >= MAX_PATH) {
     return std::string();
   }
-  std::filesystem::path path(buffer);
-  path /= L"Downloads";
-  // u8string() 走 UTF-8，与仓库里其它路径字符串同一口径（窄字符 ANSI 会把中文用户名弄坏）。
-  return path.u8string();
+  // u8string() 走 UTF-8：中文用户名在 ANSI 代码页下会被读成带 '?' 的串（同一条 NYCD-86 教训）。
+  return std::filesystem::path(buffer).u8string();
 }
 
 }  // namespace platform

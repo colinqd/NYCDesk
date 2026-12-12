@@ -211,6 +211,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
   # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
   ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
+  # schema_rev 30（NYCD-234）：文件管理器的路径边界（.. 逃逸 / 符号链接跳出）+ 分页 + 错误码。
+  ${NYCDESK_TEST_DIR}/file_browse_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
   # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。
@@ -255,8 +257,12 @@ find_package(Threads REQUIRED)
 # 因为 winsock2.h 编不过（2026-12-05 修）。
 if(WIN32)
   target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
+  # 文件管理器（schema_rev 30）的规范路径：测试二进制不链 win_media 库，但越界判据要用
+  # 真实实现（GetFinalPathNameByHandleW）。与产品同一份源码，不另写假实现。
+  target_sources(nycdesk_tests PRIVATE win_media/file_canonical_win.cpp)
 else()
   target_sources(nycdesk_tests PRIVATE linux_media/socket_linux.cpp)
+  target_sources(nycdesk_tests PRIVATE linux_media/file_canonical_linux.cpp)
 endif()
 if(WIN32)
   target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
@@ -385,6 +391,8 @@ set(NYCDESK_TEST_SUITES
     region_filter
     session_control
     file_transfer
+    # 文件管理器（schema_rev 30）：用例名前缀即过滤词，拼错 = 一条都没跑。
+    file_browse
     send_queue
     media_bmp
     file_ops
@@ -446,6 +454,9 @@ add_executable(nycdesk_host_gone_child
   win_media/socket_win.cpp
   win_media/host_instance_win.cpp
   win_media/parent_watch_win.cpp
+  # 文件管理器（schema_rev 30）：nycdesk_common 里的 file_browse.cpp 引用它（符号链接解析），
+  # 每个链 nycdesk_common 的可执行文件都必须带上这一份 —— 与 socket_win.cpp 同一条先例。
+  win_media/file_canonical_win.cpp
 )
 target_include_directories(nycdesk_host_gone_child PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
@@ -484,6 +495,8 @@ add_executable(viewport_ack_truth_tests
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
   ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
   win_media/socket_win.cpp
+  # 与 host_parent_gone_child 同一条理由：common 的 file_browse.cpp 引用规范路径实现。
+  win_media/file_canonical_win.cpp
 )
 target_include_directories(viewport_ack_truth_tests PRIVATE ${NYCDESK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)

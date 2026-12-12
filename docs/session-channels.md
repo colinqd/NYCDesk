@@ -10,7 +10,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 本文按 **2026-12-10 的代码**重写，只写能在代码里核对的东西。协议字段与消息号以
 `protocol/schema/protocol.toml` 为唯一事实源，生成物由 `python protocol/codegen/gen.py` 产出；
 本文不复制 schema 的完整字段表（那份表由 `protocol/gen/manifest.json` 与三语言生成物共同校验）。
-当前 `schema_rev=29`、`protocol_version=2`，会话消息 47 条（id 1–47）、信令消息 15 条（101–115）。
+当前 `schema_rev=30`、`protocol_version=2`，会话消息 49 条（id 1–49）、信令消息 15 条（101–115）。
 
 ## 1. 为什么需要「档位」而不是多条 TCP 连接
 

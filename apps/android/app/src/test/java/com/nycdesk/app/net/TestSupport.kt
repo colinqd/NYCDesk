@@ -1,5 +1,6 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.protocol.Json
 import org.junit.Assert.fail
 import java.io.OutputStream
 import java.math.BigInteger
@@ -44,6 +45,50 @@ internal class RecordingOutput(private val blockFirstWrite: Boolean = false) : O
             releaseFirstWrite.await(5, TimeUnit.SECONDS)
         }
     }
+}
+
+/**
+ * 文件相关的假出站口（FileSenderTest / FileTransferControllerTest / FileReceiverTest 共用）。
+ *
+ * 为什么抽到这里（CREW 2026-12-01 的 dup 纪律）：发送端与控制器两份用例原来各有一个几乎
+ * 逐字相同的 `FileTransport` 实现，加上接收端就是第三份 —— 而"队列满 / 有输入排队 / 链路
+ * 速率"这三个可控量必须处处同义，否则一条用例证的是 A 的节拍、另一条证的是 B 的节拍。
+ *
+ * `refuseBulk` / `refuseControl` 各自独立：真会话里 CONTROL 与 BULK 是两个队列，
+ * 混成一个就分不出"写队列死了"与"只是大宗通道满了"。
+ */
+internal class TestFileTransport : FileTransport {
+    val control: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val bulk: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    var refuseControl = false
+    var refuseBulk = false
+    var inputQueued = false
+    var linkRate = 0L
+    var closed = false
+
+    override fun sendControl(json: String): Boolean {
+        if (closed || refuseControl) return false
+        control += json
+        return true
+    }
+
+    override fun sendBulk(json: String): Boolean {
+        if (closed || refuseBulk) return false
+        bulk += json
+        return true
+    }
+
+    override fun inputPending(): Boolean = inputQueued
+
+    override fun linkBytesPerSecond(): Long = linkRate
+
+    fun controlJson(index: Int = 0): Map<*, *> = Json.parse(control[index]) as Map<*, *>
+
+    fun chunks(): List<Map<*, *>> =
+        bulk.map { Json.parse(it) as Map<*, *> }.filter { it.containsKey("crc32c") }
+
+    fun doneMessages(): List<Map<*, *>> =
+        bulk.map { Json.parse(it) as Map<*, *> }.filter { it.containsKey("ok") }
 }
 
 /** 轮询等待；超时直接判失败并说清在等什么（不抛自己造的超时异常，免得被当成"被测对象超时"）。 */

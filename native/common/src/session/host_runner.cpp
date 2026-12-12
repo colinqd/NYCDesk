@@ -48,6 +48,7 @@
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/cursor_channel.hpp"
+#include "nycdesk/session/file_browse.hpp"
 #include "nycdesk/session/host_mute.hpp"
 #include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -3466,6 +3467,65 @@ Status RunHost(const HostConfig& config) {
 
   FileTransferSender file_sender(send_queue, clock);
   const bool file_send_requested = !config.send_file.empty();
+
+  // 文件管理器（schema_rev 30，NYCD-234）：浏览/下载/上传落点的根。
+  // enabled 与文件通道是**同一个开关**：能看见文件名不比"能收文件"更轻，一条通道不该
+  // 出现"能传不能看"的半开状态（与 rev 21 的"能发不能收"同一条纪律）。
+  FileBrowser file_browser(config.file_browse_root, config.allow_file_transfer);
+  file_receiver.set_target_resolver(
+      [&file_browser](const std::string& target_dir, std::string* absolute,
+                      protocol::FileRejectReason* reason, std::string* detail) {
+        return file_browser.ResolveUploadTarget(target_dir, absolute, reason, detail);
+      });
+  // 每次浏览请求一行：界面上的"列不出来 / 点下载没反应"必须能在宿主日志里对上原因
+  // （越界、不存在、没开通道、窗口被占）。成功时的列目录不打 —— 翻页会把它刷成噪声，
+  // 而成功的证据在客户端的列表里。
+  const auto log_browse = [](const char* kind, const std::string& path,
+                             const std::string& result, const std::string& detail) {
+    std::printf("file_browse kind=%s path=%s result=%s detail=%s\n", kind, path.c_str(),
+                result.c_str(), detail.c_str());
+    std::fflush(stdout);
+  };
+  session.SetFileListHandler(
+      [&file_browser, &log_browse](const protocol::FileList& request,
+                                   protocol::FileList* response) {
+        file_browser.OnList(request, response);
+        if (!response->error_code.empty()) {
+          log_browse("list", request.path, response->error_code, response->message);
+        }
+      });
+  session.SetFileGetHandler(
+      [&file_browser, &file_sender, &log_browse](const protocol::FileGet& request,
+                                                 protocol::FileGet* response) {
+        std::string absolute;
+        if (!file_browser.OnGet(request, response, &absolute)) {
+          log_browse("get", request.path, response->error_code, response->message);
+          return;
+        }
+        if (file_sender.active()) {
+          // 窗口信用是整条通道的：同一时刻只能有一份在传（排队反而更慢，界面也只有一行进度）。
+          response->error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileBusy));
+          response->message = "another transfer is already active";
+          log_browse("get", request.path, response->error_code, response->message);
+          return;
+        }
+        const Status offered =
+            file_sender.Offer(absolute, FileDirection::HostToClient, request.offset);
+        if (!IsOk(offered)) {
+          response->error_code = std::string(
+              protocol::ErrorCodeName(offered == Status::NotFound
+                                          ? protocol::ErrorCode::FileNotFound
+                                      : offered == Status::AccessDenied
+                                          ? protocol::ErrorCode::FileAccessDenied
+                                      : offered == Status::Busy ? protocol::ErrorCode::FileBusy
+                                                                : protocol::ErrorCode::Internal));
+          response->message = std::string("cannot read this file: ") + StatusName(offered);
+          log_browse("get", request.path, response->error_code, response->message);
+          return;
+        }
+        log_browse("get", request.path, "ok", "");
+      });
   bool file_offer_sent = false;
   bool file_send_finished = false;
   bool file_send_ok = false;
@@ -3482,9 +3542,11 @@ Status RunHost(const HostConfig& config) {
   WireFileTransferHandlers(session, file_sender, file_receiver);
 
   // 证据行：宿主对文件通道的态度必须是可查的，而不是"看代码才知道默认拒绝"。
-  std::printf("file_transfer=%s recv_dir=%s send_file=%s\n",
+  // browse_root 一并打出来：越界被拒时，第一个要回答的问题就是"根到底在哪"。
+  std::printf("file_transfer=%s recv_dir=%s send_file=%s browse_root=%s\n",
               config.allow_file_transfer ? "enabled" : "disabled",
-              config.file_recv_dir.c_str(), config.send_file.c_str());
+              config.file_recv_dir.c_str(), config.send_file.c_str(),
+              config.file_browse_root.c_str());
   std::fflush(stdout);
   // 一条 camera_state 的**唯一**出口：协议回报、日志行、可见指示三件事必须同时发生，
   // 分开写就会出现「客户端收到 denied、宿主日志里没有」这种事后无法取证的状态。

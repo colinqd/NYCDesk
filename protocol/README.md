@@ -37,6 +37,7 @@ protocol/
 | 远程解锁 | 20–24 | `unlock` / `unlock_ack` / `unlock_service_get` / `unlock_service_set` / `unlock_service_state` |
 | 拥塞自适应 | 25 | `video_feedback`（主控端测到的收帧情况；与 `stats` 的方向和语义都不同） |
 | 文件互传 | 26–31 | `file_offer` / `file_accept` / `file_reject` / `file_chunk` / `file_done` / `file_cancel` |
+| 文件管理器 | 48–49 | `file_list`（列远端目录，请求/应答共用，`reply` 判别）/ `file_get`（请求下载一份；字节仍走 26–31） |
 | 摄像头 | 32–35 | `camera_list` / `camera_start` / `camera_stop` / `camera_state`（第二路流走 `stream_id=1`） |
 | 麦克风 | 38–41 | `audio_list` / `audio_start` / `audio_stop` / `audio_state`（第三路流走 `stream_id=3`、`kind=1`，schema_rev 24） |
 | 可视区 | 36–37 | `viewport` / `viewport_ack`（主控端报可视区，被控端回**实际采用的**矩形） |
@@ -160,6 +161,27 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 **安全边界**：`name` 只允许基名（路径成分、控制字符、Windows 设备名一律拒绝）；落盘目录
 由接收端决定，默认 `<用户下载目录>/NYCDesk`；重名走 ` (1)`/` (2)` 后缀，绝不覆盖；收到
 的文件**只落盘**，不执行、不打开。宿主默认拒绝接收，必须 `--allow-file-transfer`。
+
+## 5.2 文件管理器（schema_rev 30，id 48–49）
+
+`file_list` 列远端目录（请求/应答**共用一条**消息，`reply` 是判别键），`file_get` 请求把远端
+一份文件推给主控端。字节仍然只走 26–31：48/49 只回答「有什么」与「我要哪一个」，窗口信用、
+CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份实现。
+
+**为什么判别键是 `reply` 而不是 `entries`**：生成器对**所有**列表恒写出（空目录也写 `[]`），
+所以请求编码出来同样带 `entries`，两类帧逐字节相同。第一版因此把宿主侧的请求读成了应答
+（处理器一次没被调用），被 `tests/native/peer_session_test.cpp` 当场顶红。
+
+**路径口径（三处字段共用）**：相对被控端允许的根（默认用户主目录），`/` 分隔，`.` = 根；
+反斜杠/冒号/控制字符一律拒；归一化后 `..` 越出根即拒；符号链接跳出由
+`platform::FinalPathOfExisting`（Windows 句柄级、Linux `realpath`）解析后按路径分量判定。
+
+**错误码**（errors.toml 37–42）：`FILE_DENIED`（没开通道）/ `FILE_NOT_FOUND` /
+`FILE_ACCESS_DENIED`（越界或无权限）/ `FILE_IS_DIRECTORY` / `FILE_BUSY`（可重试）/
+`FILE_NOT_DIRECTORY`。每一档对应不同的用户动作，不许折叠成一句「失败」。
+
+**上传落点**：`file_offer.target_dir`（可选，schema_rev 30 新增）指出落进哪个远端目录，
+判定走与 `file_list` **同一条**根校验；缺省 = 老行为（接收端自己的目录）。
 
 ## 6. 改协议的流程（唯一合法路径）
 

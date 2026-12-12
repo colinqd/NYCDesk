@@ -1,8 +1,10 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.FileRejectReason
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -23,6 +25,8 @@ data class TransferRow(
     val detail: String = "",
     val rateBytesPerSecond: Long = 0,
     val etaMs: Long = 0,
+    /** true = 下载（电脑 → 手机），false = 上传。[stage] 的语义两边相同。 */
+    val inbound: Boolean = false,
 ) {
     val active: Boolean
         get() = stage == TransferStage.HASHING || stage == TransferStage.OFFERING ||
@@ -57,13 +61,18 @@ class FileTransferController(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
     private val onChanged: (FileTransferSnapshot) -> Unit = {},
     private val maxHistory: Int = 6,
+    /** 下载落盘目录（应用的专属外部目录）。null = 这台设备拿不到，下载会如实失败。 */
+    private val downloads: File? = null,
 ) {
     private val lock = Any()
     private val sender = FileSender(transport, clock)
+    private val receiver = FileReceiver(transport)
     private val history = ArrayDeque<TransferRow>()
 
     private var pendingSource: FileSource? = null
     private var pendingName: String = ""
+    /** 上传落点（schema_rev 30 的 target_dir）：空 = 被控端的接收目录。 */
+    private var pendingTargetDir: String = ""
     private var hashing = false
     private var currentName = ""
     private var currentTotal = 0L
@@ -79,6 +88,9 @@ class FileTransferController(
     private var worker: Thread? = null
 
     private val offers = mutableListOf<IncomingOffer>()
+
+    /** 已发出 file_get、还没等到那条 file_offer 的下载目标（把 offer 认领成"我点的那份"）。 */
+    private var pendingDownload: String? = null
 
     /** 启动推进线程（一次一个连接一个控制器，与 SessionClient 同寿）。 */
     fun start() {
@@ -97,6 +109,8 @@ class FileTransferController(
         worker = null
         synchronized(lock) {
             if (sender.active) sender.cancel("client closed")
+            receiver.cancel("client closed")
+            pendingDownload = null
             pendingSource?.closeQuietly()
             pendingSource = null
         }
@@ -110,7 +124,7 @@ class FileTransferController(
      * 进度条只会让人分不清哪个在动。第二份请求会如实排在当前传输之后吗？——不，会被拒绝并
      * 提示"先等当前这一份发完"，因为窗口信用是整条通道的，排队反而更慢。
      */
-    fun send(source: FileSource): Boolean {
+    fun send(source: FileSource, targetDir: String = ""): Boolean {
         synchronized(lock) {
             if (sender.active || pendingSource != null) {
                 source.closeQuietly()
@@ -118,6 +132,7 @@ class FileTransferController(
             }
             pendingSource = source
             pendingName = source.name
+            pendingTargetDir = targetDir
             lastSampleMs = clock()
             lastSampleBytes = 0L
         }
@@ -135,11 +150,43 @@ class FileTransferController(
         wake()
     }
 
+    /**
+     * 请求下载远端一份文件（schema_rev 30 的 file_get）。
+     *
+     * 为什么不在这里直接收字节：file_get 只是"我要那一个"，字节由对端的 file_offer 起头
+     * —— 窗口信用、块 CRC、整文件校验全部走 rev 21 那一条路（[FileReceiver]）。分成两步
+     * 是因为对端可能拒绝（不存在 / 是目录 / 正在传别的），那时一个字节都不该发。
+     *
+     * @return false = 已有一份在传，或写队列发不出去（调用方据此提示，不假装已开始）。
+     */
+    fun requestDownload(path: String, offset: Long = 0L): Boolean {
+        synchronized(lock) {
+            if (receiver.active || sender.active) return false
+            pendingDownload = path
+            if (!transport.sendControl(FileBrowseMsg.getRequest(path, offset))) {
+                pendingDownload = null
+                return false
+            }
+            return true
+        }
+    }
+
     /** 会话读线程转来的文件族消息。 */
     fun onFileInbound(message: FileInbound) {
         if (message is FileInbound.Offer) {
             if (message.direction != FileMsg.DIRECTION_HOST_TO_CLIENT) return
             synchronized(lock) {
+                // 我点的那份（file_get 的回音）直接进接收端：用户已经在列表里选中了它，
+                // 再让他点一次「接收」是多余的一步。
+                val dir = downloads
+                if (pendingDownload != null && dir != null && !receiver.active) {
+                    pendingDownload = null
+                    if (receiver.begin(message, dir)) {
+                        publish()
+                        wake()
+                        return
+                    }
+                }
                 offers.removeAll { it.id == message.transferId }
                 offers += IncomingOffer(message.transferId, message.name, message.size)
             }
@@ -147,9 +194,35 @@ class FileTransferController(
             wake()
             return
         }
-        synchronized(lock) { sender.onInbound(message) }
+        synchronized(lock) {
+            sender.onInbound(message)
+            when (message) {
+                is FileInbound.Chunk -> receiver.onChunk(message)
+                is FileInbound.Done -> receiver.onDone(message)
+                is FileInbound.Cancel -> receiver.onCancel(message)
+                else -> Unit
+            }
+        }
         publish()
         wake()
+    }
+
+    /** 对端的 file_get 失败回包：落成一行，而不是让列表里"点了没反应"。 */
+    fun onDownloadFailure(path: String, errorCode: String, message: String) {
+        synchronized(lock) { pendingDownload = null }
+        val slash = path.lastIndexOf('/')
+        addHistory(
+            TransferRow(
+                id = "",
+                name = if (slash >= 0) path.substring(slash + 1) else path,
+                totalBytes = 0,
+                sentBytes = 0,
+                stage = TransferStage.FAILED,
+                detail = FileBrowseText.problem(errorCode, message),
+                inbound = true,
+            ),
+        )
+        publish()
     }
 
     /**
@@ -165,13 +238,40 @@ class FileTransferController(
                 if (found != null) offers.removeAll { it.id == id }
             }
         } ?: return
-        val reason = if (accept) FileRejectReason.Unsupported else FileRejectReason.Denied
-        transport.sendControl(FileMsg.reject(offer.id, reason))
-        val detail = if (accept) {
-            "本版还没有接收功能，已如实告诉对方「不支持接收」（原因 Unsupported）；下一版接入"
-        } else {
-            "已拒绝接收（原因 Denied）"
+        if (accept) {
+            // 接收这一版有实现了（下载走的就是它）：落盘在应用专属目录，校验通过才算成功。
+            val dir = downloads
+            if (dir != null && receiver.begin(
+                    FileInbound.Offer(
+                        transferId = offer.id,
+                        direction = FileMsg.DIRECTION_HOST_TO_CLIENT,
+                        name = offer.name,
+                        size = offer.size,
+                        sha256 = ByteArray(32),
+                        resumeFrom = 0,
+                    ),
+                    dir,
+                )
+            ) {
+                wake()
+                return
+            }
+            transport.sendControl(FileMsg.reject(offer.id, FileRejectReason.Unsupported))
+            addHistory(
+                TransferRow(
+                    id = offer.id,
+                    name = offer.name,
+                    totalBytes = offer.size,
+                    sentBytes = 0,
+                    stage = TransferStage.CANCELLED,
+                    detail = "接不下来：这台设备没有可写的应用目录（或已有一份在收）",
+                    inbound = true,
+                ),
+            )
+            publish()
+            return
         }
+        transport.sendControl(FileMsg.reject(offer.id, FileRejectReason.Denied))
         addHistory(
             TransferRow(
                 id = offer.id,
@@ -179,7 +279,8 @@ class FileTransferController(
                 totalBytes = offer.size,
                 sentBytes = 0,
                 stage = TransferStage.CANCELLED,
-                detail = detail,
+                detail = "已拒绝接收（原因 Denied）",
+                inbound = true,
             ),
         )
         publish()
@@ -188,13 +289,30 @@ class FileTransferController(
     fun snapshot(): FileTransferSnapshot = synchronized(lock) {
         val rows = ArrayList<TransferRow>(history.size + 1)
         currentRowLocked()?.let { rows += it }
+        receiveRowLocked()?.let { rows += it }
         rows += history
         FileTransferSnapshot(rows.take(maxHistory + 1), offers.toList())
+    }
+
+    /** 下载进行中的那一行。VERIFYING 只在"字节收齐、正在校验"时出现 —— 与上传同一套阶段。 */
+    private fun receiveRowLocked(): TransferRow? {
+        val state = receiver.snapshot ?: return null
+        if (!state.active) return null
+        val verifying = state.total > 0 && state.received >= state.total
+        return TransferRow(
+            id = state.id,
+            name = state.name,
+            totalBytes = state.total,
+            sentBytes = state.received,
+            stage = if (verifying) TransferStage.VERIFYING else TransferStage.SENDING,
+            inbound = true,
+        )
     }
 
     private fun pumpLoop() {
         while (!stopped) {
             var progressed = false
+            var received: ReceivedFile? = null
             synchronized(lock) {
                 val pending = pendingSource
                 if (pending != null) {
@@ -202,14 +320,26 @@ class FileTransferController(
                     progressed = beginLocked(pending)
                 } else if (sender.active) {
                     progressed = sender.pump()
+                } else if (receiver.active) {
+                    // 接收端与发送端共用这条推进线程：两边都在写盘/读盘，串行反而更可预测，
+                    // 而且窗口信用决定它们不会同时是大忙人。
+                    val outcome = receiver.pump()
+                    progressed = outcome.progressed
+                    received = outcome.result
                 } else {
                     sampleRateLocked()
                 }
             }
+            val done = received
+            if (done != null) addHistory(receivedRow(done))
             publish()
             if (retireIfFinished()) publish()
             if (progressed) continue
-            val busy = synchronized(lock) { sender.active || pendingSource != null || hashing }
+            // 接收端也要算进"忙"：它每半个窗口才发一条 accept，空转间隔取 100ms 会让
+            // 下载速度被节拍卡住（4 MiB 窗口 / 0.1s = 40 MB/s 的上限，不是链路的上限）。
+            val busy = synchronized(lock) {
+                sender.active || pendingSource != null || hashing || receiver.active
+            }
             try {
                 Thread.sleep(if (busy) IDLE_SLEEP_MS else DEEP_IDLE_MS)
             } catch (_: InterruptedException) {
@@ -246,7 +376,7 @@ class FileTransferController(
             return true
         }
         hashing = false
-        val ok = sender.offer(source, sha)
+        val ok = sender.offer(source, sha, targetDir = pendingTargetDir)
         if (!ok) {
             source.closeQuietly()
             val failure = sender.failure
@@ -297,6 +427,32 @@ class FileTransferController(
 
     private fun retire(row: TransferRow) {
         addHistory(row)
+    }
+
+    /**
+     * 一次下载的结局行。成功时 detail 是**用户能看到的落盘路径**（应用专属目录）——
+     * "下载成功"而不说存在哪，用户下一步只能去翻文件管理器。
+     */
+    private fun receivedRow(result: ReceivedFile): TransferRow = if (result.ok) {
+        TransferRow(
+            id = result.id,
+            name = result.name,
+            totalBytes = result.size,
+            sentBytes = result.size,
+            stage = TransferStage.DONE,
+            detail = "已保存到 " + result.path,
+            inbound = true,
+        )
+    } else {
+        TransferRow(
+            id = result.id,
+            name = result.name,
+            totalBytes = result.size,
+            sentBytes = result.size,
+            stage = TransferStage.FAILED,
+            detail = result.detail.ifBlank { "接收失败" },
+            inbound = true,
+        )
     }
 
     private fun addHistory(row: TransferRow) {

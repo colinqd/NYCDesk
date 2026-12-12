@@ -12,7 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Assert.fail
-import java.util.Collections
+import java.io.File
 
 /**
  * 控制器：把状态机挂到自己的线程上，并把结果推成界面行。
@@ -22,28 +22,9 @@ import java.util.Collections
  */
 class FileTransferControllerTest {
 
-    private class RecordingTransport : FileTransport {
-        val control: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val bulk: MutableList<String> = Collections.synchronizedList(mutableListOf())
-
-        override fun sendControl(json: String): Boolean {
-            control += json
-            return true
-        }
-
-        override fun sendBulk(json: String): Boolean {
-            bulk += json
-            return true
-        }
-
-        override fun inputPending(): Boolean = false
-
-        override fun linkBytesPerSecond(): Long = 4L * 1024 * 1024
-    }
-
     @Test
     fun `完整链路——send 之后自动算 sha 发 offer，对端确认后行落到 DONE`() {
-        val transport = RecordingTransport()
+        val transport = TestFileTransport()
         val controller = FileTransferController(transport)
         controller.start()
         try {
@@ -79,7 +60,7 @@ class FileTransferControllerTest {
 
     @Test
     fun `被拒时面板上留下那一行和具体原因`() {
-        val transport = RecordingTransport()
+        val transport = TestFileTransport()
         val controller = FileTransferController(transport)
         controller.start()
         try {
@@ -98,9 +79,13 @@ class FileTransferControllerTest {
     }
 
     @Test
-    fun `对端的接收要约出现在面板上，接收在本版如实回 Unsupported`() {
-        val transport = RecordingTransport()
-        val controller = FileTransferController(transport)
+    fun `对端的接收要约出现在面板上，接收后真的开始收并回 accept`() {
+        // NYCD-234：接收端有实现了（下载就是它），所以「接收」不再是回 Unsupported，
+        // 而是回一条带信用窗口的 accept，并在面板上出现一行"下载中"。
+        val downloads = File(System.getProperty("java.io.tmpdir"), "nycd-ctrl-" + System.nanoTime())
+        downloads.mkdirs()
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport, downloads = downloads)
         controller.start()
         try {
             controller.onFileInbound(
@@ -117,16 +102,41 @@ class FileTransferControllerTest {
             assertEquals("报告.pdf", offer.name)
 
             controller.decideOffer("peer-1", accept = true)
-            val reject = Json.parse(transport.control.single()) as Map<*, *>
-            assertEquals("peer-1", reject.str("transfer_id"))
+            waitUntil("接收端回 accept") { transport.control.any { it.contains("\"window_bytes\"") } }
+            val accept = Json.parse(transport.control.first { it.contains("\"window_bytes\"") }) as Map<*, *>
+            assertEquals("peer-1", accept.str("transfer_id"))
+            assertEquals(0L, accept.long("resume_from"))
             assertEquals(
-                "本版没有接收实现：必须如实回 Unsupported，而不是假装接受",
-                FileRejectReason.Unsupported.wire,
-                reject.str("reason"),
+                "没有窗口=对端一块都不会发",
+                FileReceiver.WINDOW_BYTES,
+                accept.long("window_bytes"),
             )
+            waitUntil("面板上出现下载那一行") {
+                controller.snapshot().rows.any { it.inbound && it.stage == TransferStage.SENDING }
+            }
+        } finally {
+            controller.stop()
+            downloads.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `没有可写目录时接收要约如实回 Unsupported`() {
+        // 拿不到应用目录（downloads = null）时**不许假装接受**：对端会一直等 chunk 的信用，
+        // 而用户手里会有一个看起来"已接收"的记录。
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport)
+        controller.start()
+        try {
+            controller.onFileInbound(
+                FileInbound.Offer("peer-3", FileMsg.DIRECTION_HOST_TO_CLIENT, "x.bin", 10, ByteArray(32), 0),
+            )
+            controller.decideOffer("peer-3", accept = true)
+            val reject = Json.parse(transport.control.single()) as Map<*, *>
+            assertEquals(FileRejectReason.Unsupported.wire, reject.str("reason"))
             val row = controller.snapshot().rows.single()
             assertEquals(TransferStage.CANCELLED, row.stage)
-            assertTrue(row.detail.contains("Unsupported"))
+            assertTrue(row.detail.contains("没有可写的应用目录"))
         } finally {
             controller.stop()
         }
@@ -134,7 +144,7 @@ class FileTransferControllerTest {
 
     @Test
     fun `拒绝要约回 Denied，与本机没有接收能力区分开`() {
-        val transport = RecordingTransport()
+        val transport = TestFileTransport()
         val controller = FileTransferController(transport)
         controller.start()
         try {

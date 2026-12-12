@@ -13,6 +13,7 @@ import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.HostAudioMsg
 import com.nycdesk.app.protocol.CursorMsg
 import com.nycdesk.app.protocol.Base64
+import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
@@ -443,6 +444,16 @@ class SessionClient(
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
     /**
+     * 文件管理器（schema_rev 30，NYCD-234）的应答：file_list 的目录页、file_get 的失败回包。
+     * 同样在**读线程**上回调，只更新状态、别碰 UI。
+     *
+     * 为什么与 [onFileMessage] 分开：那六条是"一次传输的一部分"，这两条是"远端有什么"。
+     * 合成一个会让目录刷新与传输进度共用一条通道，而它们的节流节奏完全不同。
+     */
+    @Volatile
+    var onFileBrowse: ((FileBrowseMsg.Inbound) -> Unit)? = null
+
+    /**
      * 光标通道（schema_rev 26，NYCD-201）：高频位置。在**读线程**上回调，只更新状态，别碰 UI。
      *
      * 与 stats/viewport_ack 同一条纪律：这是**推送**，不是谁在等它。塞进 [pending] 会让它一直涨 ——
@@ -543,6 +554,16 @@ class SessionClient(
             // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
             // 一直涨到下一场比赛没人来取。
             if (consumeViewportAckIfAny(text)) return
+            // 文件管理器（schema_rev 30）：判别键是 reply（请求与应答共用一条消息）。
+            // 必须排在文件族之前还是之后都行（两者键不相交），但必须排在 pending 之前 ——
+            // 浏览应答是"谁在等它"的回包，进了 pending 就没人取。
+            if (text.contains("\"reply\"")) {
+                val browse = FileBrowseMsg.parse(text)
+                if (browse != null) {
+                    onFileBrowse?.invoke(browse)
+                    return
+                }
+            }
             // 文件族同理，但更不能进 pending：一次 100 MB 的传输是几千条消息，
             // 而文件会话里没有人调 readEcho —— 那个队列会一路涨到会话结束。
             if (text.contains("\"transfer_id\"")) {

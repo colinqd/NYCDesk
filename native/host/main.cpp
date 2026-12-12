@@ -427,6 +427,7 @@ int RunMain(int argc, char** argv) {
   // "文件通道"是一条通道，不该出现"能发不能收"的半开状态。
   bool allow_file_transfer = false;
   std::string file_recv_dir_flag;
+  std::string file_browse_root_flag;
   std::string send_file_flag;
   // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
   [[maybe_unused]] bool allow_input_explicit = false;
@@ -844,6 +845,10 @@ int RunMain(int argc, char** argv) {
       file_recv_dir_flag = argv[++index];
       continue;
     }
+    if (is("--browse-root") && has_value) {
+      file_browse_root_flag = argv[++index];
+      continue;
+    }
     if (is("--send-file") && has_value) {
       send_file_flag = argv[++index];
       continue;
@@ -1078,6 +1083,17 @@ int RunMain(int argc, char** argv) {
   config.allow_file_transfer = allow_file_transfer;
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
+  // 浏览根（schema_rev 30）：缺省 = 用户主目录。空串（拿不到主目录）如实禁用浏览，
+  // 不退回任何"看起来能用"的目录。
+  config.file_browse_root = file_browse_root_flag;
+  if (config.allow_file_transfer && config.file_browse_root.empty()) {
+    config.file_browse_root = nycdesk::platform::DefaultHomeDirectory();
+    if (config.file_browse_root.empty()) {
+      std::fprintf(stderr,
+                   "host: 拿不到用户主目录，远端浏览将一律拒绝（用 --browse-root 指定）
+");
+    }
+  }
   if (config.allow_file_transfer && config.file_recv_dir.empty()) {
     const std::string downloads = nycdesk::platform::DefaultDownloadsDirectory();
     if (!downloads.empty()) {

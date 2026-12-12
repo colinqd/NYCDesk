@@ -193,7 +193,11 @@ class FileTransferSender {
   FileTransferSender& operator=(const FileTransferSender&) = delete;
 
   // 打开文件、算整文件 SHA-256、发 file_offer。此时还不知道接收端认不认，状态是 Offering。
-  Status Offer(const std::string& path, FileDirection direction);
+  //
+  // resume_from 是**发送端请求**的起点（schema_rev 30 起 file_get 会把它带进来：接收端
+  // 已经有的 .part 字节数）。真正的起点仍由接收端的 file_accept 决定 —— 这里只是把它
+  // 说出来，免得对端要猜我们打算从哪开始。
+  Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0);
 
   // 对端消息入口（由 PeerSession 回调转发；transfer_id 不符的消息一律忽略）。
   void OnAccept(const protocol::FileAccept& accept);
@@ -272,6 +276,16 @@ class FileTransferReceiver {
   void OnDone(const protocol::FileDone& done);
   void OnCancel(const protocol::FileCancel& cancel);
 
+  // 上传落点解析（schema_rev 30）：target_dir 非空时由宿主把它翻译成绝对路径并证明在
+  // 允许的根内（file_browse.cpp 的 ResolveUploadTarget）。返回 false 时 *reason 是要回的
+  // file_reject 原因，*detail 给日志。为空 = 本端不接受 target_dir（回 Unsupported，
+  // 不静默落到默认目录 —— 那会让"上传到 A 目录"的文件出现在 B）。
+  using TargetResolver = std::function<bool(const std::string& target_dir, std::string* absolute,
+                                            protocol::FileRejectReason* reason,
+                                            std::string* detail)>;
+
+  void set_target_resolver(TargetResolver resolver) { target_resolver_ = std::move(resolver); }
+
   bool active() const noexcept { return state_ == State::Receiving; }
   const std::string& transfer_id() const noexcept { return transfer_id_; }
   const FileRecvStats& stats() const noexcept { return stats_; }
@@ -294,6 +308,7 @@ class FileTransferReceiver {
   Clock& clock_;
   FileReceivePolicy policy_;
   std::unique_ptr<PartFileSink> part_sink_;
+  TargetResolver target_resolver_;
   State state_{State::Idle};
   std::string transfer_id_;
   std::string name_;

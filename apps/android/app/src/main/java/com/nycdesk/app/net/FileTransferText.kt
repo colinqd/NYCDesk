@@ -55,10 +55,17 @@ object FileTransferText {
      */
     fun status(row: TransferRow): String = when (row.stage) {
         TransferStage.HASHING -> "正在计算文件校验值…"
-        TransferStage.OFFERING -> "等待对方接受…"
-        TransferStage.SENDING -> "传输中"
-        TransferStage.VERIFYING -> "已发完，等待对方校验…"
-        TransferStage.DONE -> "已完成（对方校验通过）"
+        TransferStage.OFFERING -> if (row.inbound) "等待对方开始发送…" else "等待对方接受…"
+        TransferStage.SENDING -> if (row.inbound) "下载中" else "上传中"
+        TransferStage.VERIFYING ->
+            if (row.inbound) "已收完，正在校验并落盘…" else "已发完，等待对方校验…"
+        // 下载的结局句里带**落盘路径**（那一行 detail 就是它）：只说"已完成"，用户下一步
+        // 只能去翻文件管理器。
+        TransferStage.DONE -> if (row.inbound) {
+            row.detail.ifBlank { "已下载" }
+        } else {
+            "已完成（对方校验通过）"
+        }
         TransferStage.FAILED -> "失败：" + row.detail.ifBlank { "未知原因" }
         TransferStage.CANCELLED -> row.detail.ifBlank { "已取消" }
     }

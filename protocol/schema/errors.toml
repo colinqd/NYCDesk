@@ -35,7 +35,12 @@
 # session.start.cursor_baked 在协商期就说清楚（true = 回退到"指针烘进视频"，那是一条
 # 合法的老路径，不是错误）。给一条 CURSOR_UNSUPPORTED 只会让客户端多一个"要不要重试"的分叉，
 # 而正确的处置恒是"按 cursor_baked 决定画不画"。版本号仍然上移，三份事实源同 rev。
-schema_rev = "29"
+# rev 30（文件管理器，NYCD-234）：新增 FILE_DENIED(37) / FILE_NOT_FOUND(38) /
+# FILE_ACCESS_DENIED(39) / FILE_IS_DIRECTORY(40) / FILE_BUSY(41)。这五条描述的是
+# "传输还没成形"（列目录、要文件、上到哪个目录），与 rev 21 的 FileRejectReason
+# （一次已成形的传输被拒）分属两个阶段，不能混用：FileRejectReason 里没有"不存在/是目录"，
+# 而 file_list 根本没有 transfer_id 可以回一条 file_reject。
+schema_rev = "30"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -299,3 +304,50 @@ id = 36
 retryable = true
 added = true
 doc = "新增：被控端 Core Audio 调用失败（默认输出设备被切换/卸载；可重试）"
+
+# 文件管理器（schema_rev 30，NYCD-234）。五条，判据同摄像头/外放那两族：**下一步动作不同**。
+# rev 21 明确"文件通道的失败原因走 file_reject 的枚举"，那是**一次已成形的传输**被拒；
+# 这五条描述的是"连传输都还没开始"（列目录、要文件、上到哪个目录）。两者不能混用：
+# FileRejectReason 里没有"不存在/是目录"，而 file_list 根本没有 transfer_id 可以回 reject。
+#   FILE_DENIED        = 被控端没开文件通道（--allow-file-transfer）。用户该去被控端开开关，
+#                        重试一万次也不会变，所以 retryable=false。
+#   FILE_NOT_FOUND     = 名字不在。换路径，重试无用。
+#   FILE_ACCESS_DENIED = 越出允许的根（含符号链接跳出）或当前用户无权限。这是安全边界，
+#                        重试无用；**不许**折叠成 NOT_FOUND —— 那会把一次越界尝试说成"文件没了"。
+#   FILE_IS_DIRECTORY  = file_get 指向目录。用户该点进去，不是重试。
+#   FILE_BUSY          = 已有一次传输占着发送端窗口。等它结束再点，所以是可重试的那一条。
+[error.FILE_DENIED]
+id = 37
+retryable = false
+added = true
+doc = "新增：被控端未开启文件通道（--allow-file-transfer）；去被控端开开关，重试无用"
+
+[error.FILE_NOT_FOUND]
+id = 38
+retryable = false
+added = true
+doc = "新增：远端文件或目录不存在（换一个路径；不是链路故障，重试无用）"
+
+[error.FILE_ACCESS_DENIED]
+id = 39
+retryable = false
+added = true
+doc = "新增：目标越出被控端允许的根（含符号链接跳出）或当前用户无权限；安全边界，重试无用"
+
+[error.FILE_IS_DIRECTORY]
+id = 40
+retryable = false
+added = true
+doc = "新增：该名字是目录，不能当文件取（用户该点进去；不是链路故障）"
+
+[error.FILE_BUSY]
+id = 41
+retryable = true
+added = true
+doc = "新增：已有一份文件在传，发送窗口被占（等它结束再点；可重试）"
+
+[error.FILE_NOT_DIRECTORY]
+id = 42
+retryable = false
+added = true
+doc = "新增：要列的目标不是目录（客户端导航与远端真实状态不一致；刷新列表，不是链路故障）"

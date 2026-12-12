@@ -153,6 +153,22 @@ class PeerSession {
   using FileDoneHandler = std::function<void(const protocol::FileDone&)>;
   using FileCancelHandler = std::function<void(const protocol::FileCancel&)>;
 
+  // 文件管理器（schema_rev 30，NYCD-234）：file_list / file_get。
+  //
+  // 为什么处理器**直接填好应答**而不是返回 Status：这两条消息的失败原因就是用户的下一步
+  // 动作（NOT_FOUND 换路径 / ACCESS_DENIED 别再试 / IS_DIRECTORY 点进去 / BUSY 等一会），
+  // 让会话层从 Status 反推等于把业务语义复制一份 —— 与 lock_screen / camera_start 同一条
+  // 纪律。file_list 的应答恒发（请求方在等它）；file_get 只在 error_code 非空时才发
+  // （成功时那条 file_offer 就是应答，多回一条空包只是噪声）。
+  using FileListHandler =
+      std::function<void(const protocol::FileList& request, protocol::FileList* response)>;
+  using FileGetHandler =
+      std::function<void(const protocol::FileGet& request, protocol::FileGet* response)>;
+  // 应答侧的只读回调：主控端靠它拿到目录内容与失败原因。分两个而不是复用上面的 handler ——
+  // 请求处理器要**填**应答（它有副作用），应答处理器只消费（它没有）。
+  using FileListResponseHandler = std::function<void(const protocol::FileList&)>;
+  using FileGetResponseHandler = std::function<void(const protocol::FileGet&)>;
+
   // keyframe_request（session.keyframe_request，id=7）。
   //
   // 这条消息有两个方向，各自有独立的处理器，因为它们是两件不同的事：
@@ -313,6 +329,10 @@ class PeerSession {
   Status SendFileChunk(const protocol::FileChunk& chunk);
   Status SendFileDone(const protocol::FileDone& done);
   Status SendFileCancel(const protocol::FileCancel& cancel);
+  // 文件管理器（schema_rev 30）的两个发送入口。与文件块分开：这两条是**控制**消息，
+  // 走 Reliable 类（丢一条的结果是界面一直转圈），而 chunk/done 走 File 类（可让路）。
+  Status SendFileList(const protocol::FileList& list);
+  Status SendFileGet(const protocol::FileGet& reply);
 
   // 光标通道（schema_rev 26）：三条消息各一个发送入口。与 input 同一条 Reliable 道 ——
   // 它们都是"晚 100 ms 用户就看得出"的消息，而单槽只保留最新的语义在发送侧
@@ -356,6 +376,12 @@ class PeerSession {
   std::uint64_t input_applied() const noexcept { return input_applied_; }
   std::uint64_t input_denied() const noexcept { return input_denied_; }
   std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
+  // 文件管理器（schema_rev 30）收到的请求条数：宿主侧日志据此证明"手机确实问过"，
+  // 而不是看界面猜。
+  std::uint64_t file_list_requests_handled() const noexcept {
+    return file_list_requests_handled_;
+  }
+  std::uint64_t file_get_requests_handled() const noexcept { return file_get_requests_handled_; }
   std::uint64_t keyframe_requests_sent() const noexcept { return keyframe_requests_sent_; }
   std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
   std::uint64_t video_feedback_sent() const noexcept { return video_feedback_sent_; }
@@ -411,6 +437,14 @@ class PeerSession {
   void SetFileChunkHandler(FileChunkHandler handler) { file_chunk_handler_ = std::move(handler); }
   void SetFileDoneHandler(FileDoneHandler handler) { file_done_handler_ = std::move(handler); }
   void SetFileCancelHandler(FileCancelHandler handler) { file_cancel_handler_ = std::move(handler); }
+  void SetFileListHandler(FileListHandler handler) { file_list_handler_ = std::move(handler); }
+  void SetFileGetHandler(FileGetHandler handler) { file_get_handler_ = std::move(handler); }
+  void SetFileListResponseHandler(FileListResponseHandler handler) {
+    file_list_response_handler_ = std::move(handler);
+  }
+  void SetFileGetResponseHandler(FileGetResponseHandler handler) {
+    file_get_response_handler_ = std::move(handler);
+  }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
   void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
   void SetKeyframeRequestHandler(KeyframeRequestHandler handler) {
@@ -533,6 +567,12 @@ class PeerSession {
   FileChunkHandler file_chunk_handler_;
   FileDoneHandler file_done_handler_;
   FileCancelHandler file_cancel_handler_;
+  FileListHandler file_list_handler_;
+  FileGetHandler file_get_handler_;
+  FileListResponseHandler file_list_response_handler_;
+  FileGetResponseHandler file_get_response_handler_;
+  std::uint64_t file_list_requests_handled_{0};
+  std::uint64_t file_get_requests_handled_{0};
   transport::SendQueue* send_queue_{nullptr};
   CameraListHandler camera_list_handler_;
   CameraStateHandler camera_state_handler_;
