@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4c9dd47036659e7d",
-          "value": 24619,
-          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
+          "digest": "3692c5ea250e6b0e",
+          "value": 24658,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "abs_headroom": {
-          "digest": "39bb88f40d3aa2b2",
-          "value": 260,
-          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
+          "digest": "c3ea99f86b2f8a74",
+          "value": 301,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "de310617917c56f9",
-          "value": 24359,
-          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
+          "digest": "bcf608b32adedd20",
+          "value": 24357,
+          "why": "合入 main d010a7ab（android 直连重试）后按合并树重锚 dup 基线与门禁锁，公式/阈值未动"
         },
         "files": {
-          "digest": "589302a339e50595",
-          "value": 1158,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "77523aa0395b6ee0",
+          "value": 1160,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a084d2a36c31ea8f",
-          "value": "4b839bbfa05b5857e0c6456780526060dc5472d854f46a3e9718313170b3ef39",
-          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
+          "digest": "e599ddf56f20fc6b",
+          "value": "214c78d3f743ccedfab9d7b4979c9f74fbd10ede1fcf814f918c15b56bfda967",
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3fff1d0e3e16f26b",
-          "value": 1641238,
-          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
+          "digest": "b9f361b406f9b06b",
+          "value": 1643866,
+          "why": "三条 low 人审修复（用例改名+具名存活上限、预热成功分支、frame_id 契约注释）后按本分支代码刷新 dup 基线，阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

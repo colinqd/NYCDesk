@@ -1,4 +1,5 @@
 #include "crash_handler.hpp"
+#include "nycdesk/platform/utf16_hex.hpp"
 
 #include <windows.h>
 #include <dbghelp.h>
@@ -6,7 +7,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cwchar>
 
 namespace nycdesk {
 namespace platform {
@@ -150,44 +153,170 @@ unsigned long long CallSite(const CONTEXT& context) noexcept {
   return value;
 }
 
-void WriteDump(PEXCEPTION_POINTERS pointers, char* path_out, std::size_t path_out_bytes) noexcept {
-  path_out[0] = '\0';
-  if (g_dump_dir[0] == '\0') {
-    return;
-  }
-  wchar_t dir[MAX_PATH] = {0};
-  if (::MultiByteToWideChar(CP_UTF8, 0, g_dump_dir, -1, dir,
-                            static_cast<int>(sizeof(dir) / sizeof(dir[0]))) <= 0) {
-    return;
-  }
-  ::CreateDirectoryW(dir, nullptr);  // 已存在时返回 0 + ERROR_ALREADY_EXISTS，不是错误
+// ---- 转储助手（2026-12-12）----
+//
+// 现场：pid 10208 在 viewport 改分辨率后停住，crashes\ 下是一份 **0 字节** 的 dump，端口
+// 还在 listen。CreateFileW 建了文件，是 MiniDumpWriteDump 在进程内再也不返回（要挂起其它
+// 线程、读模块/堆信息，卡死的线程握着它需要的东西时 dbghelp 没有超时）。
+//
+// 所以转储移到另一个进程：崩溃线程只打印、flush、拉起 --crash-dump-helper 并等它；助手
+// 自带 30 秒看门狗，超时就 TerminateProcess 目标进程，绝不留下「挂着 + 0 字节文件」。
+constexpr DWORD kDumpHelperTimeoutMs = 30000;
 
+std::atomic<HANDLE> g_helper_target{nullptr};
+std::atomic<bool> g_helper_done{false};
+wchar_t g_helper_dump_path[MAX_PATH]{};
+
+bool DumpFileHasBytes(const wchar_t* path) noexcept {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  return ::GetFileAttributesExW(path, GetFileExInfoStandard, &data) != FALSE &&
+         (data.nFileSizeHigh != 0 || data.nFileSizeLow != 0);
+}
+
+DWORD WINAPI DumpHelperWatchdog(LPVOID) noexcept {
+  for (int slice = 0; slice < 150; ++slice) {  // 150 × 200ms = 30 s
+    ::Sleep(200);
+    if (g_helper_done.load()) {
+      return 0;
+    }
+  }
+  std::printf("%s_crash_dump path=none reason=dump_timeout_ms=%lu\n", g_program,
+              static_cast<unsigned long>(kDumpHelperTimeoutMs));
+  std::fflush(stdout);
+  const HANDLE target = g_helper_target.load();
+  if (target != nullptr) {
+    ::TerminateProcess(target, 1);
+  }
+  ::Sleep(500);
+  ::TerminateProcess(::GetCurrentProcess(), 9);
+  return 0;
+}
+
+void WriteDump(PEXCEPTION_POINTERS pointers) noexcept {
+  if (g_dump_dir[0] == '\0') {
+    std::printf("%s_crash_dump path=none reason=no_directory\n", g_program);
+    return;
+  }
   char narrow[MAX_PATH] = {0};
   std::snprintf(narrow, sizeof(narrow), "%s\\%s.%lu.dmp", g_dump_dir, g_program,
                 static_cast<unsigned long>(::GetCurrentProcessId()));
   wchar_t file[MAX_PATH] = {0};
   if (::MultiByteToWideChar(CP_UTF8, 0, narrow, -1, file,
                             static_cast<int>(sizeof(file) / sizeof(file[0]))) <= 0) {
+    std::printf("%s_crash_dump path=none reason=path_not_utf8\n", g_program);
     return;
   }
-  const HANDLE handle = ::CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (handle == INVALID_HANDLE_VALUE) {
+  wchar_t directory[MAX_PATH] = {0};
+  if (::MultiByteToWideChar(CP_UTF8, 0, g_dump_dir, -1, directory,
+                            static_cast<int>(sizeof(directory) / sizeof(directory[0]))) > 0) {
+    ::CreateDirectoryW(directory, nullptr);  // 已存在时返回 0 + ERROR_ALREADY_EXISTS，不是错误
+  }
+
+  wchar_t exe[MAX_PATH] = {0};
+  if (::GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(sizeof(exe) / sizeof(exe[0]))) == 0) {
+    std::printf("%s_crash_dump path=none reason=module_path_failed\n", g_program);
     return;
+  }
+  char hex_path[4 * MAX_PATH + 8] = {0};
+  nycdesk::platform::EncodeUtf16AsHex(reinterpret_cast<const char16_t*>(file), MAX_PATH,
+                                      hex_path, sizeof(hex_path));
+  wchar_t command[4096] = {0};
+  std::swprintf(command, sizeof(command) / sizeof(command[0]),
+                L"\"%ls\" --crash-dump-helper %lu %llx %hs %hs", exe,
+                static_cast<unsigned long>(::GetCurrentProcessId()),
+                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pointers)),
+                hex_path, g_program);
+
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
+  startup.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+  startup.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION process{};
+  if (::CreateProcessW(nullptr, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
+                       &process) == FALSE) {
+    std::printf("%s_crash_dump path=none reason=helper_spawn_failed code=%lu\n", g_program,
+                static_cast<unsigned long>(::GetLastError()));
+    return;
+  }
+  const DWORD waited = ::WaitForSingleObject(process.hProcess, kDumpHelperTimeoutMs + 5000);
+  DWORD exit_code = 1;
+  ::GetExitCodeProcess(process.hProcess, &exit_code);
+  ::CloseHandle(process.hThread);
+  ::CloseHandle(process.hProcess);
+
+  if (DumpFileHasBytes(file)) {
+    // 有人（助手）真的写出了东西才报 path=；0 字节文件一律删掉，绝不留下来假装是 dump。
+    std::printf("%s_crash_dump path=%s%s\n", g_program, narrow,
+                exit_code == 0 ? "" : " reason=helper_exit_nonzero");
+  } else {
+    ::DeleteFileW(file);
+    std::printf("%s_crash_dump path=none reason=helper_failed wait=%lu exit=%lu\n", g_program,
+                static_cast<unsigned long>(waited), static_cast<unsigned long>(exit_code));
+  }
+}
+
+int RunCrashDumpHelperImpl(int argc, char** argv) noexcept {
+  if (argc < 6 || std::strcmp(argv[1], "--crash-dump-helper") != 0) {
+    return -1;
+  }
+  std::snprintf(g_program, sizeof(g_program), "%s", argv[5]);
+  const unsigned long pid = std::strtoul(argv[2], nullptr, 10);
+  const unsigned long long exception_address = std::strtoull(argv[3], nullptr, 16);
+  if (pid == 0 ||
+      !nycdesk::platform::DecodeUtf16FromHex(
+          argv[4], reinterpret_cast<char16_t*>(g_helper_dump_path),
+          sizeof(g_helper_dump_path) / sizeof(g_helper_dump_path[0]))) {
+    std::printf("%s_crash_dump path=none reason=helper_arguments_invalid\n", g_program);
+    std::fflush(stdout);
+    return 2;
+  }
+  const HANDLE target =
+      ::OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(pid));
+  if (target == nullptr) {
+    std::printf("%s_crash_dump path=none reason=open_process_failed code=%lu\n", g_program,
+                static_cast<unsigned long>(::GetLastError()));
+    std::fflush(stdout);
+    return 3;
+  }
+  g_helper_target.store(target);
+  g_helper_done.store(false);
+  const HANDLE watchdog = ::CreateThread(nullptr, 0, &DumpHelperWatchdog, nullptr, 0, nullptr);
+  if (watchdog != nullptr) {
+    ::CloseHandle(watchdog);
+  }
+  const HANDLE file = ::CreateFileW(g_helper_dump_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    g_helper_done.store(true);
+    std::printf("%s_crash_dump path=none reason=create_failed code=%lu\n", g_program,
+                static_cast<unsigned long>(::GetLastError()));
+    std::fflush(stdout);
+    ::CloseHandle(target);
+    return 4;
   }
   MINIDUMP_EXCEPTION_INFORMATION info{};
-  info.ThreadId = ::GetCurrentThreadId();
-  info.ExceptionPointers = pointers;
-  info.ClientPointers = FALSE;
-  // MiniDumpNormal 就够回答「落在哪个模块 + 偏移」与「调用链」：它带所有线程栈与模块表。
-  // 不带 FullMemory —— 真机 C: 盘只剩几十 GB，一次事故写几百 MB 反而会掩盖别的问题。
+  info.ThreadId = 0;
+  info.ExceptionPointers =
+      reinterpret_cast<PEXCEPTION_POINTERS>(static_cast<std::uintptr_t>(exception_address));
+  info.ClientPointers = TRUE;
   const MINIDUMP_TYPE type = static_cast<MINIDUMP_TYPE>(
       MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules);
-  if (::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), handle, type, &info,
-                          nullptr, nullptr)) {
-    Narrow(file, path_out, path_out_bytes);
+  const BOOL ok = ::MiniDumpWriteDump(target, static_cast<DWORD>(pid), file, type, &info, nullptr,
+                                      nullptr);
+  const DWORD error = ok ? 0 : ::GetLastError();
+  g_helper_done.store(true);
+  ::CloseHandle(file);
+  ::CloseHandle(target);
+  if (!ok) {
+    ::DeleteFileW(g_helper_dump_path);
+    std::printf("%s_crash_dump path=none reason=minidump_failed code=%lu\n", g_program,
+                static_cast<unsigned long>(error));
+    std::fflush(stdout);
+    return 5;
   }
-  ::CloseHandle(handle);
+  return 0;
 }
 
 void Report(PEXCEPTION_POINTERS pointers) noexcept {
@@ -235,13 +364,10 @@ void Report(PEXCEPTION_POINTERS pointers) noexcept {
     std::printf("%s_crash_frames_origin=second_chance_handler\n", g_program);
   }
 
-  char dump_path[MAX_PATH] = {0};
-  WriteDump(pointers, dump_path, sizeof(dump_path));
-  if (dump_path[0] != '\0') {
-    std::printf("%s_crash_dump path=%s\n", g_program, dump_path);
-  } else {
-    std::printf("%s_crash_dump path=none reason=create_failed_or_no_directory\n", g_program);
-  }
+  // 先 flush 再写转储：转储可能失败/超时，但「崩在哪里」这几行必须已经离开本进程的
+  // stdio 缓冲 —— 15:00 现场那几行就是留在这个缓冲区里、随进程一起被 TerminateProcess 带走的。
+  std::fflush(stdout);
+  WriteDump(pointers);
   std::fflush(stdout);
 }
 
@@ -297,6 +423,10 @@ LONG WINAPI UnhandledFilter(PEXCEPTION_POINTERS pointers) noexcept {
 }
 
 }  // namespace
+
+int RunCrashDumpHelperIfRequested(int argc, char** argv) noexcept {
+  return RunCrashDumpHelperImpl(argc, argv);
+}
 
 void InstallCrashHandler(const char* program_name, const char* dump_directory) noexcept {
   if (g_installed.exchange(true)) {

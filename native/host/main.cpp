@@ -2122,6 +2122,12 @@ int RunMain(int argc, char** argv) {
 // 那种情况下任何进程内代码都没有机会执行，所以"壳为什么杀它"必须由壳自己记
 // （见 controlled_host.dart 的 `shell kill requested` 行）。
 int main(int argc, char** argv) {
+  // 崩溃转储助手模式（2026-12-12）：必须在装崩溃处理器与任何初始化之前认出来。
+  // 它由崩溃线程以 `--crash-dump-helper` 拉起，只做"把目标进程的 minidump 写出来"。
+  const int helper = nycdesk::platform::RunCrashDumpHelperIfRequested(argc, argv);
+  if (helper >= 0) {
+    return helper;
+  }
   const int code = RunMain(argc, argv);
   std::printf("host_exit code=%d reason=%s\n", code, code == 0 ? "ok" : "abnormal");
   std::fflush(stdout);

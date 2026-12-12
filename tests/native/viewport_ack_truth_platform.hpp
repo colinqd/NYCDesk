@@ -26,10 +26,20 @@ struct EncodedInput {
   std::uint64_t configures{0};
 };
 
+/** 编码器的生命周期账（2026-12-12）：新建了几颗、有没有人拿活动编码器去改媒体类型。 */
+struct EncoderLifecycle {
+  std::uint64_t creates{0};           // CreateVideoEncoder 成功交付的颗数
+  std::uint64_t live_reconfigures{0}; // 已经出过帧的实例又被 Configure 改尺寸的次数
+};
+
 /** 清空记录（每个场景开始前调一次：两个场景在同一个进程里先后跑）。 */
 void ResetEncodedInput();
 /** 读当前记录。encodes == 0 表示"什么都没送进去"，那不是通过，是夹具坏了。 */
 EncodedInput ReadEncodedInput();
+
+EncoderLifecycle ReadEncoderLifecycle();
+void RecordEncoderCreated();
+void RecordLiveReconfigure();
 
 /** 最近一次缩放请求：裁了源帧的哪一块、输出多大。 */
 struct ScaledRegion {

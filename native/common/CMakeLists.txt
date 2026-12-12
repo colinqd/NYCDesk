@@ -19,6 +19,9 @@ add_library(nycdesk_common STATIC
   src/frame_assembler.cpp
   src/session_state.cpp
   src/profile_config.cpp
+  # 崩溃取证命令行里的 UTF-16 路径编解码：纯位运算，无 OS 调用；崩溃线程不许分配，
+  # 所以它只写调用方给的缓冲区（native/win_media/crash_handler_win.cpp 的用法）。
+  src/platform/utf16_hex.cpp
   # 被控端本地设置（自设配对码）：与身份同目录的私有文件，写入走 secure_file 的 ACL/原子替换。
   src/host_settings.cpp
   src/json/json.cpp
