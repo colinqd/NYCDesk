@@ -49,21 +49,40 @@ class ModifierState {
         locked.clear()
     }
 
+    /**
+     * 一次击键之后把锁存**自动松开**（用户 2026-12-12：「键盘输入还是没有办法输出组合键」）。
+     *
+     * 改前是「点了 Ctrl 就一直按着」：敲完 Ctrl+C 之后 Ctrl 仍然锁存，接着打的每个字都成了
+     * 快捷键（Ctrl+E 打开搜索、Ctrl+A 全选），用户看到的是「组合键发不出来、键盘乱跳」。
+     * ToDesk / AnyDesk 这类工具的做法是**一次性修饰**：点一下 Ctrl，下一次击键带上它，然后
+     * 自己松开 —— 想连按就再点一次，比「点了没反应、忘了松」少一个坑。
+     */
+    fun releaseAfterStroke() = locked.clear()
+
     companion object {
         const val MOD_CTRL: Int = 0x0001
         const val MOD_ALT: Int = 0x0002
         const val MOD_SHIFT: Int = 0x0004
 
+        /** Win（Super）：协议 `kInputModifierMeta`。缺这一位时 Win+R / Win+E 这类组合永远发不出去。 */
+        const val MOD_META: Int = 0x0008
+
         /**
          * 固定发送顺序。先 Ctrl 后 Alt 再 Shift 是 Windows 上的习惯顺序，也是桌面端
          * `input_pad_state.dart` 的展开顺序；两端顺序不一致会让同一组组合键在两端行为不同。
          */
-        val MODIFIER_ORDER: List<Int> = listOf(ScanCodes.LEFT_CTRL, ScanCodes.LEFT_ALT, ScanCodes.LEFT_SHIFT)
+        val MODIFIER_ORDER: List<Int> = listOf(
+            ScanCodes.LEFT_CTRL,
+            ScanCodes.LEFT_ALT,
+            ScanCodes.LEFT_SHIFT,
+            ScanCodes.LEFT_WIN,
+        )
 
         fun bitFor(scanCode: Int): Int = when (scanCode) {
             ScanCodes.LEFT_CTRL -> MOD_CTRL
             ScanCodes.LEFT_ALT -> MOD_ALT
             ScanCodes.LEFT_SHIFT -> MOD_SHIFT
+            ScanCodes.LEFT_WIN -> MOD_META
             else -> 0
         }
 

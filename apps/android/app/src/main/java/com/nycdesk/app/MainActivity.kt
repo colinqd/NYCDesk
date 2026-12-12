@@ -430,8 +430,9 @@ class MainActivity : Activity() {
     private val controlTileLabels = mutableMapOf<ControlLane, TextView>()
     private val controlTileHints = mutableMapOf<ControlLane, TextView>()
 
-    /** 状态小字（开 / 关 / 不可用）。与名字分成两个 TextView：网格里两列要对齐，拼成一行就对不齐。 */
-    private val controlTileCaptions = mutableMapOf<ControlLane, TextView>()
+    /** 每一行右侧的系统开关（通道状态只认回执，这里只反映状态）。 */
+    private val controlSwitches = mutableMapOf<ControlLane, android.widget.Switch>()
+
     private lateinit var controlFileBody: LinearLayout
     private lateinit var controlFileEmpty: TextView
     private lateinit var controlFileOffers: LinearLayout
@@ -5495,15 +5496,9 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        /// 控制页通道按钮：每行几枚、彼此多宽的缝。两列在 360dp 竖屏下每枚约 160dp 宽，
-        /// 够放「远程桌面」四个字。
-        const val COLUMNS_PER_ROW = 2
-
-        /// 控制页通道按钮之间的缝（dp）。
-        const val TILE_GAP_DP = 8
-
-        /// 通道按钮最小高度：状态小字 20sp + 名字 + 内边距，矮了会挤成一团。
-        const val TILE_MIN_HEIGHT_DP = 76
+        /// 控制页通道行的高度：与系统设置里的开关行同高（Material 开关行 48dp + 一点留白），
+        /// 手指点得准，五行也放得下。
+        const val LANE_ROW_DP = 56
 
         /// 远程解锁等待上限：被控端给助手进程 30s（输入 + 等 WTS 判定），这里留 5s 余量。
         /// 比远端预算短会把「其实解锁成功了」报成超时，而超时的处置里包含「已用掉一次机会」。
@@ -5659,6 +5654,10 @@ class MainActivity : Activity() {
             modifierState.lockedScanCodes,
             needsShift = key.needsShift,
         )
+        // 这一击已经把锁存的修饰键展开成 down→键→up 了一整组，锁存随之作废（见
+        // ModifierState.releaseAfterStroke）：留着的话，接下来每个字都会带上 Ctrl。
+        modifierState.releaseAfterStroke()
+        refreshLatchedKeys()
         inputExecutor.execute {
             try {
                 for (action in keys) {
@@ -9430,6 +9429,36 @@ class MainActivity : Activity() {
      * 同一张皮的另一个页面才不突兀；而画面是全屏沉浸式的另一层（[enterSessionUi]），两者
      * 互相切换，不叠在一起。
      */
+    /**
+     * 「会话」卡：对端、链路、RTT 三行以内，加一行（只在出错时出现的）提示。
+     *
+     * 拆出来不是为了让 buildControlPage 过 detekt 的行数阈值，而是这一块自己有完整的语义：
+     * 它画的是「我连到哪了」，与下面那张「五条通道各自开关」的通道卡没有关系。
+     */
+    private fun buildControlStatusCard(): View {
+        val statusCard = ui.card("会话", null)
+        controlMetaText = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            // 这串是把十几项链路读数用「 · 」连起来的诊断条（对端 / 信令 / pin / 打洞 / RTT /
+            // STUN / SRP / 身份…），原样铺开在控制页上就是一小段乱码墙。这里只留三行：
+            // 「连到哪、走的哪条路、快不快」。完整读数在信息面板（更多 → 详情）里一字不少。
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        statusCard.body.addView(controlMetaText, ui.matchWrap())
+        controlNotice = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_danger))
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        statusCard.body.addView(controlNotice, ui.matchWrap())
+        return statusCard.root
+    }
+
     private fun buildControlPage(): View {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ui.color(R.color.nyc_bg))
@@ -9456,23 +9485,7 @@ class MainActivity : Activity() {
         }
         col.addView(head)
 
-        // 会话状态（对端 / 链路 / RTT）：用户的第一个问题永远是「我连到哪了」。
-        val statusCard = ui.card("会话", null)
-        controlMetaText = TextView(this).apply {
-            text = ""
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_text_muted))
-        }
-        statusCard.body.addView(controlMetaText, ui.matchWrap())
-        controlNotice = TextView(this).apply {
-            text = ""
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_danger))
-            visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
-        }
-        statusCard.body.addView(controlNotice, ui.matchWrap())
-        col.addView(statusCard.root, ui.cardParams())
+        col.addView(buildControlStatusCard(), ui.cardParams())
 
         // 五条通道：两列网格，顺序固定（远程桌面 / 声音 / 摄像头 / 静音 / 文件）。
         //
@@ -9480,7 +9493,7 @@ class MainActivity : Activity() {
         // 一整行时，每条都要塞名字 + 状态 + 一行说明，屏上绝大多数像素落在「说明」上；
         // 换成两列方块之后，一眼扫的是「哪几块亮着」，同一屏还能看见摄像头预览。
         val lanesCard = ui.card("通道", null)
-        lanesCard.body.addView(buildControlGrid())
+        lanesCard.body.addView(buildControlLanes())
         lanesCard.body.addView(buildControlCameraPreview())
         col.addView(lanesCard.root, ui.cardParams())
 
@@ -9524,107 +9537,74 @@ class MainActivity : Activity() {
 
     /** 一枚通道按钮：标题行（名字 + 状态词）+ 副标题（灰态的原因 / 开关的说明）。 */
     /**
-     * 五枚通道按钮排成两列网格。
+     * 五条通道排成五行**系统开关**（用户 2026-12-12：通道按钮还是太丑、太大，「用正常的工具栏开关就可以」）。
      *
-     * 为什么手写行列而不上 RecyclerView：这是五枚固定按钮，没有滚动、没有复用、没有数据源；
-     * 引一个适配器只会多一层「为什么第 3 枚拿错了数据」的可能性。
+     * 为什么放弃自绘的大方块：那套形状最初是为了「连上之后不进画面也能开关」，于是每条通道都被
+     * 画成一枚能点的卡片 —— 五枚叠起来占掉大半屏，而它们表达的信息只有「开 / 关」两个字。系统开关
+     * 本身就把这两件事做对了：状态一眼可辨，点击热区、读屏与放大镜都是平台给的。
      */
-    private fun buildControlGrid(): View {
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        var row: LinearLayout? = null
+    private fun buildControlLanes(): View {
+        val lanes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ControlLane.values().forEachIndexed { index, lane ->
-            if (index % COLUMNS_PER_ROW == 0) {
-                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                grid.addView(row, ui.matchWrap())
+            if (index > 0) {
+                // 分割线只画在行之间，不画在最后一行下面：卡片自带内边距，多一条线是多余的。
+                lanes.addView(
+                    View(this).apply { setBackgroundColor(ui.color(R.color.nyc_border)) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)),
+                )
             }
-            // 两列之间的缝用一半八字距，最后一列不留尾缝（否则整行会左偏）。
-            val first = index % COLUMNS_PER_ROW == 0
-            val cell = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            cell.marginStart = dp(if (first) 0 else TILE_GAP_DP / 2)
-            cell.marginEnd = dp(if (first) TILE_GAP_DP / 2 else 0)
-            row?.addView(buildControlTile(lane), cell)
+            lanes.addView(buildControlLaneRow(lane), ui.matchWrap())
         }
-        // 最后一行只有一枚时补一个空位：那枚按钮才不会横向拉成两倍宽（宽度不齐看着像画错）。
-        val missing = ControlLane.values().size % COLUMNS_PER_ROW
-        if (missing != 0) {
-            repeat(COLUMNS_PER_ROW - missing) {
-                row?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            }
-        }
-        return grid
+        return lanes
     }
 
     /**
-     * 一枚通道按钮：状态小字 + 名字 + （只在不可用时出现的）原因。
+     * 一条通道 = 一行：名字（+ 只在不可用时出现的原因）+ 右侧开关。
      *
-     * 状态单独一行、字号比名字大，是刻意的：用户扫这一页要的是「哪几条开着」，不是读名字。
-     * 改前写成「摄像头 · 关」一行，长名字与短名字的行首各走各的，五枚叠起来就是不齐。
+     * 整行可点，不只是开关：开关的可点面只有 36dp 宽，而用户的手指落在这一行任何地方都该算
+     * 「我要开关这条」。开关自身设成 `isClickable=false`，让点击一路冒泡到整行 —— 若两处各接
+     * 一个监听，一次点击会被处理两遍（开→关→开），在弱网下就是「点了没反应」。
      */
-    private fun buildControlTile(lane: ControlLane): View {
-        val tile = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = controlTileBackground(LanePhase.OFF)
-            minimumHeight = dp(TILE_MIN_HEIGHT_DP)
+    private fun buildControlLaneRow(lane: ControlLane): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(LANE_ROW_DP)
             isClickable = true
             isFocusable = true
+            setPadding(0, dp(4), 0, dp(4))
         }
-        val caption = TextView(this).apply {
-            text = ControlPageText.caption(LanePhase.OFF)
-            textSize = 20f
-            setTextColor(UiPalette.INK_MUTED_ARGB)
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val label = TextView(this).apply {
             text = ControlPageText.shortLabel(lane)
-            textSize = 13f
+            textSize = 15f
             setTextColor(ui.color(R.color.nyc_text))
-            setPadding(0, dp(2), 0, 0)
         }
         val hint = TextView(this).apply {
             textSize = 11f
             setTextColor(ui.color(R.color.nyc_text_muted))
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(2), 0, 0)
             visibility = View.GONE
         }
-        tile.addView(caption, ui.matchWrap())
-        tile.addView(label, ui.matchWrap())
-        tile.addView(hint, ui.matchWrap())
-        tile.setOnClickListener { onControlLaneTapped(lane) }
-        controlTiles[lane] = tile
+        texts.addView(label, ui.matchWrap())
+        texts.addView(hint, ui.matchWrap())
+        row.addView(texts)
+        val toggle = android.widget.Switch(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        row.addView(toggle)
+        row.setOnClickListener { onControlLaneTapped(lane) }
+        controlTiles[lane] = row
         controlTileLabels[lane] = label
         controlTileHints[lane] = hint
-        controlTileCaptions[lane] = caption
-        return tile
+        controlSwitches[lane] = toggle
+        return row
     }
 
-
-    /** 三态底色：开 = 强调色描边，关 = 常态，不可用 = 半透明（原因写在副标题里，不靠颜色暗示）。 */
-    private fun controlTileBackground(phase: LanePhase): Drawable {
-        val bg = GradientDrawable().apply {
-            cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
-            setColor(
-                when (phase) {
-                    LanePhase.ON -> UiPalette.TILE_PRESSED_ARGB
-                    LanePhase.OFF -> UiPalette.SURFACE_ARGB
-                    LanePhase.UNAVAILABLE -> UiPalette.TILE_PRESSED_ARGB
-                },
-            )
-            setStroke(
-                dp(UiPalette.STROKE_DP),
-                if (phase == LanePhase.ON) UiPalette.ACCENT_ARGB else UiPalette.STROKE_ARGB,
-            )
-        }
-        val list = StateListDrawable()
-        list.addState(
-            intArrayOf(android.R.attr.state_pressed),
-            GradientDrawable().apply {
-                cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
-                setColor(UiPalette.TILE_PRESSED_ARGB)
-            },
-        )
-        list.addState(intArrayOf(), bg)
-        return list
-    }
 
     /**
      * 点一条通道：转发给 [sessionControl]，界面只负责刷新。
@@ -9667,10 +9647,9 @@ class MainActivity : Activity() {
                 LanePhase.UNAVAILABLE -> "不可用"
             }
             controlTileLabels[lane]?.text = ControlPageText.shortLabel(lane)
-            controlTileCaptions[lane]?.text = word
-            controlTileCaptions[lane]?.setTextColor(
-                if (view.phase == LanePhase.ON) UiPalette.ACCENT_ARGB else UiPalette.INK_MUTED_ARGB,
-            )
+            // 开关只反映状态：点它不会直接发消息（点击由整行处理），所以它不会与回执打架。
+            controlSwitches[lane]?.isChecked = view.phase == LanePhase.ON
+            controlSwitches[lane]?.isEnabled = view.phase != LanePhase.UNAVAILABLE
             // 原因只在「不可用」时出现：开关两态的说明是常识别，常显只会把网格撑成说明书。
             controlTileHints[lane]?.apply {
                 text = view.hint
@@ -9678,7 +9657,6 @@ class MainActivity : Activity() {
                     if (ControlPageText.hintVisible(view.phase)) View.VISIBLE else View.GONE
             }
             controlTiles[lane]?.apply {
-                background = controlTileBackground(view.phase)
                 alpha = if (view.phase == LanePhase.UNAVAILABLE) 0.6f else 1f
                 contentDescription = lane.label + "：" + word + " —— " + view.hint
             }

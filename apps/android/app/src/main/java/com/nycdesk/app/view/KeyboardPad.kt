@@ -100,7 +100,8 @@ object KeyboardPad {
         Key("alt", "Alt", "Alt 粘滞锁存（按一下按住，再按一下松开）", ScanCodes.LEFT_ALT, toggle = true),
         Key("esc", "Esc", "Esc 键", ScanCodes.ESCAPE),
         Key("tab", "Tab", "Tab 键", ScanCodes.TAB),
-        Key("win", "Win", "Windows 键（Super）", ScanCodes.LEFT_WIN),
+        // Win 也必须能锁存：Win+R / Win+E / Win+D 是组合键，单点一下 Win 只会弹出开始菜单。
+        Key("win", "Win", "Win 粘滞锁存（按一下按住，再按一下松开）", ScanCodes.LEFT_WIN, toggle = true),
         Key("del", "Del", "Delete 键：删掉光标后的字符", ScanCodes.DELETE),
         Key("backspace", "⌫", "Backspace 退格键", ScanCodes.BACKSPACE, span = 2),
         Key("home", "Home", "Home 键：行首／文档开头", ScanCodes.HOME),
