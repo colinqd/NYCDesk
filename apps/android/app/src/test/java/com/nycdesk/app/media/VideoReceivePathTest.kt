@@ -103,6 +103,29 @@ class VideoReceivePathTest {
     }
 
     /**
+     * 守卫：新会话不许沿用上一场的参数集。
+     *
+     * 换一台被控端（或同一台换分辨率）之后，上一场那套 SPS 与新码流对不上；拿它 configure
+     * 出来的解码器会按错的尺寸/切分解 —— 比「没有参数集」更糟，因为它看起来「成功」了。
+     */
+    @Test
+    fun `new_session_does_not_reuse_previous_parameter_sets`() {
+        val lab = RebindLab()
+        lab.startSession()
+        assertTrue("前置：这一场必须真的学到了参数集", lab.path.stats().hasParameterSets)
+
+        lab.path.release()
+        assertTrue("换会话必须把手里的参数集清掉", lab.path.stats().hasParameterSets.not())
+
+        lab.startSession()
+        assertTrue(
+            "新会话的解码器不许带着上一场的参数集",
+            lab.path.stats().decoderHasCsd.not(),
+        )
+        assertTrue("新会话靠自己的第一颗 IDR 自带参数集出画面", lab.decoder?.rendered == true)
+    }
+
+    /**
      * 守卫：先建新 Surface、后拆旧 Surface（真机上这个顺序颠倒过）—— 不许误拆新解码器。
      */
     @Test

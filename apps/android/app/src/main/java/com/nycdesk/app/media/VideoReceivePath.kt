@@ -60,6 +60,9 @@ class VideoReceivePath<D : FrameSink>(
     private var decoderHasCsd = false
 
     private var rebinds = 0
+
+    /** 当前解码器吃了几帧。收帧在读线程、读数在 UI 线程，所以按 volatile 走。 */
+    @Volatile
     private var fedToCurrent = 0
 
     /** 当前解码器（没有则 null）。 */
@@ -134,6 +137,10 @@ class VideoReceivePath<D : FrameSink>(
     /** 断开连接 / Activity 销毁：无条件拆掉解码器，并让下一场会话重新从零等首帧。 */
     fun release() {
         slot.release()
+        // 参数集跟着会话走：换成另一台被控端（或它换了分辨率）之后，上一场那套 SPS 与新码流
+        // 对不上，拿它 configure 会按错的尺寸解 —— 比「没有参数集」更糟。新会话从自己的
+        // 第一颗 IDR 重新学。
+        parameterSets.reset()
         awaiting = false
         decoderHasCsd = false
         fedToCurrent = 0

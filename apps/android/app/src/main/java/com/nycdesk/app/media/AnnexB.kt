@@ -164,12 +164,14 @@ class ParameterSetCache {
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
 
-    val hasParameterSets: Boolean get() = sps != null && pps != null
+    /** 两半都在才算有：只有 SPS 的前缀解不出画面（见 [prefix]）。 */
+    val hasParameterSets: Boolean get() = synchronized(this) { sps != null && pps != null }
 
     /**
      * 可直接前置到关键帧前的字节；**缺一半时返回空**。
      * 只带 SPS 的前缀解不出任何画面，发出去只是每帧多几十字节。
      */
+    @Synchronized
     fun prefix(): ByteArray =
         if (!hasParameterSets) ByteArray(0) else AnnexB.prefixFromCsd(sps, pps)
 
@@ -180,13 +182,29 @@ class ParameterSetCache {
      * Annex-B 码流用的（每个 NAL 自带起始码）。两种形态混用，要么解码器拒收，要么
      * 拼出「两个起始码夹一个空 NAL」的畸形前缀（见 `AnnexBTest` 里那条用例）。
      */
+    @Synchronized
     fun snapshot(): Sets? {
         val spsBody = sps ?: return null
         val ppsBody = pps ?: return null
         return Sets(AnnexB.nalBody(spsBody), AnnexB.nalBody(ppsBody))
     }
 
+    /**
+     * 忘掉手里的参数集（换会话时用）。
+     *
+     * 为什么必须能清：被控端换了（或同一台换分辨率），上一场那套 SPS 与新码流对不上。
+     * 拿旧参数集 configure 出来的解码器会按错的尺寸/切分解，比「没有参数集」更糟 ——
+     * 后者至少还能靠码流带内重发恢复。会话边界（[com.nycdesk.app.media.VideoReceivePath.release]）
+     * 一律清掉，新会话从自己的第一颗 IDR 重新学。
+     */
+    @Synchronized
+    fun reset() {
+        sps = null
+        pps = null
+    }
+
     /** 记录 MediaCodec 的 csd（裸 NAL）。返回是否真的变了。 */
+    @Synchronized
     fun observeCsd(csd0: ByteArray?, csd1: ByteArray?): Boolean {
         var changed = false
         if (csd0 != null && csd0.isNotEmpty() && !normalize(csd0).contentEquals(sps)) {
@@ -201,6 +219,7 @@ class ParameterSetCache {
     }
 
     /** 从一段码流里抄参数集。返回是否真的变了。 */
+    @Synchronized
     fun observeAnnexB(frame: ByteArray): Boolean {
         var changed = false
         AnnexB.forEachNal(frame) { type, start, end ->
