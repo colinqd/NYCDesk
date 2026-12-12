@@ -580,6 +580,10 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 | `CodeQL 抓取诊断 N 条` | 有它说明数据库可能不完整，**这一轮的「0 告警」不作数**，先修抓取再看结论 |
 | `file:line` 明细 | 最高优先的几条具体位置；全量在 job summary 的表里 |
 
+明细注解的级别只在 `security-severity ≥ 9.0` 时发 `error`，7~9 发 `warning`：本仓首跑 7 条**全是误报**，
+若按「高」就发 error，PR 上会挂一片红注解，反而训练人「注解都是假的」。这条 workflow 不进合并判据，
+红注解只该用来把人拉到真正的一条两上。
+
 补这一步时踩到的两个坑（写在这里免得下一个人再踩）：
 
 1. `analyze` 的 `output:` 落地的是**目录**（`results-go.sarif/` 里面才是真 SARIF），按文件读会
@@ -594,12 +598,12 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 `c-cpp` 1164 文件 / **0 条**，`go` 1175 文件 / **6 条**，`python` 1168 文件 / **1 条** ——
 **7 条全是误报，真漏洞 0、历史存量 0**：
 
-- `go/allocation-size-overflow` ×5：`server/signaling/internal/upgrademanifest/manifest.go:473`、
+- `go/allocation-size-overflow`（sev 8.1）×5：`server/signaling/internal/upgrademanifest/manifest.go:473`、
   `server/signaling/internal/pinmanifest/manifest.go:89`、
   `server/signaling/internal/secure/devcert/devcert.go:93`（×2）、
   `server/signaling/cmd/protocol-interop/main.go:168`
-- `go/zipslip` ×1：`server/signaling/internal/upgradeapply/apply.go:543`
-- `py/clear-text-logging-sensitive-data` ×1：`tools/ci/runall.py:375`
+- `go/zipslip`（sev 7.5）×1：`server/signaling/internal/upgradeapply/apply.go:543`
+- `py/clear-text-logging-sensitive-data`（sev 7.5）×1：`tools/ci/runall.py:375`
 
 逐条依据在 §11.5。这 7 条同时是「注解长什么样、拿到之后怎么判」的第一个例子：
 **先看扫描面（有没有真的扫到），再看抓取诊断（数据库全不全），最后才看规则条目。**

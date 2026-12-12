@@ -48,6 +48,10 @@ MAX_DETAIL = 6
 # SARIF security-severity 的分档：>=7 按「高」走，>=4 按「中」，其余按「低」。
 HIGH_SEVERITY = 7.0
 MID_SEVERITY = 4.0
+# 只有 >=9 的明细才发 `::error`；7~9 发 warning。理由：本仓首跑 7 条告警全是误报，
+# 若按「高」就发 error，PR 上会挂一片红注解 —— 那会训练人「注解都是假的」，比没有注解更糟。
+# 这条 workflow 反正不进合并判据，红注解只用来把人拉到真漏洞那一两条上。
+CRITICAL_SEVERITY = 9.0
 
 
 def _configure_utf8() -> None:
@@ -195,7 +199,7 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             for res in results[:MAX_DETAIL]:
                 rid = res.get("ruleId", "?")
                 score, bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))
-                level = "error" if bucket == "高" else "warning"
+                level = "error" if score >= CRITICAL_SEVERITY else "warning"
                 uri, line = _first_location([res], rid)
                 message = (res.get("message") or {}).get("text", "")
                 title = f"{rid} [{bucket}]" + (f" sev={score:g}" if score else "")
@@ -284,6 +288,8 @@ def _selftest() -> int:
         check("转义换行", "100%25%0Auser data" in text and ("100%" + LF + "user data") not in text,
               "多行正文必须压成一行，否则一条注解会被截成多条命令")
         check("档位 高", "[高] sev=9.8" in text, "9.8 必须落在高")
+        check("critical 才发 error", "::error file=native/a.cpp" in text, "9.8 的明细要发 error 才醒目")
+        check("高危但非 critical 发 warning", "::warning file=b.go" in text, "5.0 的明细不该发 error")
         check("档位 中", "[中] sev=5" in text, "5.0 必须落在中")
         check("extensions 里的规则", "cpp/command-line-injection [高]" in text,
               "规则放在 tool.extensions 时也必须读得到（本仓 SARIF 就是这个形态）")
