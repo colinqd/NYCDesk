@@ -391,6 +391,10 @@ int main(int argc, char** argv) {
           "\"mean\":%.2f,\"std\":%.2f,\"non_black\":%.4f,\"verdict\":\"%s\"}\n",
           leg.name, frames, frame_width, frame_height, stats.ok ? "true" : "false", stats.mean,
           stats.stddev, stats.non_black, stats.verdict);
+      // 静态窗口 WGC 只交一帧，后面全是超时；再等只是把 3 秒预算跑满。
+      if (window_leg && stats.ok) {
+        break;
+      }
     }
     if (best.ok) {
       ++measured_legs;
