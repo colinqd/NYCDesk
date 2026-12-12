@@ -33,7 +33,7 @@ class DirectLinkRealTlsTest {
         }
 
         override fun presentedPin(target: DirectAddress.Target): String =
-            DirectProbe.identity(target.host, target.port, timeoutMs = 2_000)
+            DirectProbe.identity(target.host, target.port, connectTimeoutMs = 2_000)
 
         override fun session(
             target: DirectAddress.Target,
@@ -69,7 +69,25 @@ class DirectLinkRealTlsTest {
     @Test
     fun `探测拿到的是叶子 SPKI，与 openssl 独立算出的一致`() {
         withServer { target ->
-            assertEquals(expectedPin, DirectProbe.identity(target.host, target.port, timeoutMs = 2_000))
+            assertEquals(expectedPin, DirectProbe.identity(target.host, target.port, connectTimeoutMs = 2_000))
+        }
+    }
+
+    /**
+     * 现场：宿主刚重启，`port=7812` 已经在 listen，但 accept 循环要 3 s 后才回来（COL-264 追查里
+     * 实测宿主启动期这段空白是 6.05 s）。TCP 进内核 backlog、TLS 无人应答。
+     *
+     * 这条断言的是「拨号预算 2 s、等 TLS 读预算 ≥ 3 s」，不是某个具体常量：
+     * 拿生产接线（拨号 2 s）来量，时钟要真的走过 2.5 s 以上才算等到晚到的 accept。
+     */
+    @Test
+    fun `宿主 3 秒后才 accept，探针不许判成超时`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key", acceptDelayMs = 3_000).use { server ->
+            val began = System.currentTimeMillis()
+            val pin = DirectProbe.identity("127.0.0.1", server.port, connectTimeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS)
+            val took = System.currentTimeMillis() - began
+            assertEquals(expectedPin, pin)
+            assertTrue("必须真的等到了晚到的 accept：${took}ms", took >= 2_500)
         }
     }
 

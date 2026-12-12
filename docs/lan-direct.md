@@ -27,12 +27,21 @@ Android 的直连入口是 `MainActivity.connectDirect()`，它只调用 `Direct
 
 1. **探测身份**（`DirectProbe`）：只做一次 TLS 握手，取对端**叶子证书的 SPKI**（64 位 hex），
    校验有效期；这一跳不发送配对码、不发送任何会话帧、不做 SRP。
+   **两个预算是分开的**：拨号（TCP connect）2 秒（`DirectProbe.DIAL_TIMEOUT_MS`，局域网一个 RTT），
+   连上之后等 TLS 6 秒（`DirectProbe.HANDSHAKE_TIMEOUT_MS`，与 `SessionClient` 的握手读同一个量级）。
+   合成一个数就会在「宿主刚重启、7812 已在 listen 但 accept 循环还没回来」时必然误判成没回应 ——
+   宿主启动空白实测 6.05 秒（COL-264 追查）。
 2. **确认身份**（`DirectPin`）：
    - 记录一致 → 直接建会话；
    - 第一次见 → 必须用户确认（TOFU）；
    - 记录变了 → **拒绝**，没有「继续」按钮。身份变了还继续，等于把中间人当成新设备。
 3. **建会话**（`SessionChannel.open`）：仍用第 1 步的 pin 钉住这次 TLS 会话，再走 SRP/配对码。
    探测与会话是两条 TCP；中间被换证书时第二段以 `TLS_PIN_MISMATCH` 失败，不会换一张证书继续聊。
+
+每一步失败后**最多再试一次**，且只对**超时与不可达**（`SocketTimeoutException` /
+`ConnectException` / `NoRouteToHostException`）重试。身份类失败一次都不重试 ——
+证书变了、pin 不匹配、配对码错都是确定的事实，重试只会把它们洗成「连接超时」
+（NYCD-34 的老病）。白名单在 `DirectLink.retriable()`，重试会打一行 `direct_retry …`。
 
 直连地址的格式由 `DirectAddress.parse` 校验：`主机:端口`，IPv6 必须写 `[fe80::1]:7812`；
 空串、缺端口、端口越界、多个冒号都在连接之前报错，不把底层 `UnknownHostException` 直接丢给用户。

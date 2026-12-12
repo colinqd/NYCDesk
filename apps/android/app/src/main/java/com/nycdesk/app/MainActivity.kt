@@ -364,7 +364,9 @@ class MainActivity : Activity() {
             DirectProbe.identity(
                 target.host,
                 target.port,
-                timeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
+                // 只传拨号预算：等 TLS 那一跳另有预算（DirectProbe.HANDSHAKE_TIMEOUT_MS），
+                // 以前这里把 2 s 的拨号预算当成了握手读预算，宿主刚重启时首次连接必被误判超时。
+                connectTimeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
             )
 
         override fun session(
@@ -5911,8 +5913,10 @@ class MainActivity : Activity() {
     /**
      * 直连的握手线程：核实身份 → （首次）用户确认 → 建会话。
      *
-     * 失败**不进任何重试**：直连上每一次失败都是确定的事实（地址、端口、证书、码），
-     * 重试只会把「证书变了」洗成「超时」（NYCD-34 的老病）。
+     * 重试只走白名单（见 [DirectLink.retriable]）：只有超时与不可达会再试一次 —— 现场是宿主
+     * 刚重启、监听已经在 listen 但 accept 循环还没回来，第一次连接撞在启动空白里。身份类的
+     * 失败（证书变了、pin 不匹配、配对码错）一次都不重试，否则会把它们洗成「连接超时」
+     * （NYCD-34 的老病）。
      */
     private fun startDirectConnect(target: DirectAddress.Target, code: String) {
         busy = true

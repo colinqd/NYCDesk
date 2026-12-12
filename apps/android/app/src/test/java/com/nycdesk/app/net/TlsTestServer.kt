@@ -32,6 +32,11 @@ internal class TlsTestServer(
     chainResources: List<String> = emptyList(),
     /** 握手完成后在同一条流上做什么（null = 什么都不做，只等客户端关连接）。 */
     private val afterHandshake: ((SSLSocket) -> Unit)? = null,
+    /**
+     * 第一次 accept 之前先睡多久。现场形状是「7812 已经 listen、宿主还没回到 accept 循环」：
+     * 这时客户端的 TCP 是通的（进内核 backlog），TLS 却要等到 accept 才有人应答。
+     */
+    private val acceptDelayMs: Long = 0,
 ) : Closeable {
 
     private val server: SSLServerSocket
@@ -61,6 +66,9 @@ internal class TlsTestServer(
     val port: Int get() = server.localPort
 
     private fun acceptLoop() {
+        if (acceptDelayMs > 0) {
+            runCatching { Thread.sleep(acceptDelayMs) }
+        }
         while (true) {
             val socket = try {
                 server.accept() as SSLSocket

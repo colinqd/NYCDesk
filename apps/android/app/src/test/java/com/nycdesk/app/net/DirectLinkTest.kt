@@ -22,8 +22,13 @@ class DirectLinkTest {
         private val pin: String,
         private val probeError: Exception? = null,
         private val sessionError: Exception? = null,
+        /** 前 N 次探测抛 [probeError]（没给就用读超时），之后正常返回 pin。 */
+        private val probeFailures: Int = 0,
+        /** 前 N 次建会话抛 [sessionError]（没给就用读超时），之后正常建起来。 */
+        private val sessionFailures: Int = 0,
     ) : DirectLink.ConnectionFactory {
         var signalingCalls = 0
+        var probeCalls = 0
         var sessionCalls = 0
         var lastPinned: String? = null
 
@@ -33,6 +38,10 @@ class DirectLinkTest {
         }
 
         override fun presentedPin(target: DirectAddress.Target): String {
+            probeCalls++
+            if (probeCalls <= probeFailures) {
+                throw probeError ?: java.net.SocketTimeoutException("Read timed out")
+            }
             probeError?.let { throw it }
             return pin
         }
@@ -44,6 +53,9 @@ class DirectLinkTest {
         ): SessionChannel.Opened {
             sessionCalls++
             lastPinned = pinHex
+            if (sessionCalls <= sessionFailures) {
+                throw sessionError ?: java.net.SocketTimeoutException("Read timed out")
+            }
             sessionError?.let { throw it }
             return SessionChannel.Opened(
                 client = SessionClient("127.0.0.1", 1),
@@ -112,6 +124,7 @@ class DirectLinkTest {
             throw AssertionError("pin 变化不许走确认流程")
         }
         assertPinChangeRefused(outcome, store, target, pinA, factory.sessionCalls, factory.signalingCalls)
+        assertEquals("身份变了是事实，不许重试", 1, factory.probeCalls)
     }
 
     @Test
@@ -120,6 +133,63 @@ class DirectLinkTest {
         val store = storeWith(target.key to pinA)
         DirectLink.open(target, "ABCD-2345", store, FakeFactory(pinA), onStage = { stages += it }) { _, _ -> true }
         assertEquals(listOf(DirectLink.Stage.IDENTITY, DirectLink.Stage.SESSION), stages)
+    }
+
+    /**
+     * 现场形状：宿主刚重启，7812 已经在 listen 但还没回到 accept 循环 —— 客户端的 TCP 连得上，
+     * 等 TLS 的那一跳要几秒。以前探针的读预算和拨号预算共用 2 s，于是这种情况一律判成失败，
+     * 用户看到的就是「每次第一次都连不上，第二次才好」。
+     */
+    @Test
+    fun `探针读超时重试一次，第二次就成`() {
+        val store = storeWith(target.key to pinA)
+        val factory = FakeFactory(pinA, probeFailures = 1)
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { _, _ -> true }
+        assertTrue("$outcome", outcome is DirectLink.Outcome.Connected)
+        assertEquals("超时重试一次：两次探测", 2, factory.probeCalls)
+        assertEquals("重试不许把身份错误洗成成功", 0, factory.signalingCalls)
+    }
+
+    @Test
+    fun `会话通道读超时重试一次，第二次就成`() {
+        val store = storeWith(target.key to pinA)
+        val factory = FakeFactory(pinA, sessionFailures = 1)
+        val outcome = DirectLink.open(target, "ABCD-2345", store, factory) { _, _ -> true }
+        assertTrue("$outcome", outcome is DirectLink.Outcome.Connected)
+        assertEquals("超时重试一次：两次建会话", 2, factory.sessionCalls)
+    }
+
+    /** 白名单的另一半：重试次数有上限，第三次失败必须原样报出去，不能无限转。 */
+    @Test
+    fun `超时也只重试一次，第二次还超时就把失败原样报出去`() {
+        val factory = FakeFactory(pinA, probeFailures = 9)
+        val outcome = DirectLink.open(target, "ABCD-2345", storeWith(target.key to pinA), factory) { _, _ -> true }
+        val refused = outcome as DirectLink.Outcome.Refused
+        assertTrue(refused.message, refused.message.contains(target.addr))
+        assertEquals("总共两次尝试，不许更多", 2, factory.probeCalls)
+    }
+
+    /** 身份类的失败一次都不许重试：重试会把「证书被换了」洗成「超时」。 */
+    @Test
+    fun `证书不匹配与配对码错绝不重试`() {
+        val pinned = storeWith(target.key to pinA)
+        val mismatchFactory = FakeFactory(
+            pinA,
+            sessionError = TlsPinMismatchException(listOf(pinA), pinB),
+            sessionFailures = 9,
+        )
+        val mismatch = DirectLink.open(target, "ABCD-2345", pinned, mismatchFactory) { _, _ -> true }
+        assertTrue("$mismatch", mismatch is DirectLink.Outcome.Refused)
+        assertEquals("证书不匹配只试一次", 1, mismatchFactory.sessionCalls)
+
+        val authFactory = FakeFactory(
+            pinA,
+            sessionError = java.io.IOException("SRP 握手失败：AUTH_FAILED"),
+            sessionFailures = 9,
+        )
+        val auth = DirectLink.open(target, "ABCD-2345", pinned, authFactory) { _, _ -> true }
+        assertTrue("$auth", auth is DirectLink.Outcome.Refused)
+        assertEquals("配对码错只试一次", 1, authFactory.sessionCalls)
     }
 
     @Test
