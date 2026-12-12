@@ -467,7 +467,10 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
 
   // 前提：那条"打洞成功"的流真的交出去过（否则"退回中继"会被"根本没打洞"满足）。
   CHECK(served->load());
-  CHECK(Mentions(log, "session_link=udp_skipped reason=打洞通道 3000ms 内没有收到对端任何字节"));
+  // 窗口的数值不写死：它由打洞预算推出（COL-257，PunchedFirstByteWindowMs），写死一个数
+  // 就等于把两个预算又焊回两处。这里只认「因为对端一个字都没来而退掉」这条判词。
+  CHECK(Mentions(log, "session_link=udp_skipped reason=打洞通道 "));
+  CHECK(Mentions(log, "内没有收到对端任何字节"));
   CHECK(Mentions(race, "winner=relay"));
   // 判据：打洞那条腿被退掉，不是 ok；而且整段没花满一次握手预算。
   CHECK(Mentions(race, "punch=rejected"));
