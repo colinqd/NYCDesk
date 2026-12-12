@@ -375,6 +375,13 @@ target_include_directories(win_capture_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_compile_options(win_capture_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(win_capture_probe PRIVATE nycdesk_win_media)
 
+# 同一块屏幕矩形在 WGC / GDI / DXGI 三路下的像素统计（COL-275 取证）。
+# 只统计调用方给的那块矩形，不落图；与 win_capture_probe 共用媒体层。
+add_executable(window_region_compare ${NYCDESK_PROBE_DIR}/window_region_compare.cpp)
+target_include_directories(window_region_compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(window_region_compare PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(window_region_compare PRIVATE nycdesk_win_media)
+
 # P1-5 离线编码验收探针：BMP 图案 → 60 帧 → Annex-B 落盘 + JSON 统计。
 # 与 win_capture_probe 同一目录、同一 /W4 /WX 口径；不复用捕获探针的 main。
 add_executable(mf_encode_probe ${NYCDESK_PROBE_DIR}/mf_encode_probe.cpp)

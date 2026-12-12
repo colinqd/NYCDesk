@@ -82,6 +82,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/run_tests.cpp
   ${NYCDESK_TEST_DIR}/types_test.cpp
   ${NYCDESK_TEST_DIR}/black_frame_test.cpp
+  ${NYCDESK_TEST_DIR}/window_region_verdict_test.cpp
   ${NYCDESK_TEST_DIR}/capture_ladder_test.cpp
   ${NYCDESK_TEST_DIR}/fault_backoff_test.cpp
   ${NYCDESK_TEST_DIR}/display_map_test.cpp
