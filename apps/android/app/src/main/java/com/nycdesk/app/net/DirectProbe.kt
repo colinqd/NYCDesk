@@ -23,7 +23,28 @@ import javax.net.ssl.SSLSocket
  */
 object DirectProbe {
 
-    fun identity(host: String, port: Int, timeoutMs: Int = 6_000): String {
+    /**
+     * 拨号预算（TCP connect）：局域网里一个 RTT 的量级，超了就说明对端根本没在监听。
+     * 与「连上之后等 TLS」是两个概念 —— 后者等的是对端**回到 accept 循环**，那是几秒的事
+     * （宿主重启时实测 6.05 s 的启动空白），拿 2 s 去量它必然误判成"没回应"。
+     */
+    const val DIAL_TIMEOUT_MS: Int = 2_000
+
+    /**
+     * 握手读预算：TCP 通了之后等对端把 TLS 记录读完/写完的时间。
+     *
+     * 推导：**必须 ≥ 会话语义里同一跳的预算** —— [SessionClient] 的握手读默认也是 6 s，
+     * 而这两步等的是同一件事（宿主从"刚起来/刚收尾"回到等待状态）。取同一个数量级，
+     * 免得同一个现场在「核实身份」超时 2 s、到「建立会话通道」又超时 6 s，把一次失败变两次。
+     */
+    const val HANDSHAKE_TIMEOUT_MS: Int = 6_000
+
+    fun identity(
+        host: String,
+        port: Int,
+        connectTimeoutMs: Int = DIAL_TIMEOUT_MS,
+        handshakeTimeoutMs: Int = HANDSHAKE_TIMEOUT_MS,
+    ): String {
         val pin = arrayOfNulls<String>(1)
         // 放行握手、记下叶子 pin、校验有效期：三件事都在 TlsPin 里（与 pin/tofu 两个 Manager 同一份）。
         val context = SSLContext.getInstance("TLS").apply {
@@ -31,8 +52,8 @@ object DirectProbe {
         }
         val raw = Socket()
         try {
-            raw.connect(InetSocketAddress(host, port), timeoutMs)
-            raw.soTimeout = timeoutMs
+            raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            raw.soTimeout = handshakeTimeoutMs
             val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
             try {
                 // 与被控端同一口径：只谈 TLS 1.3。开 1.2 只会让"降级成功"变成一个没人处理的状态。

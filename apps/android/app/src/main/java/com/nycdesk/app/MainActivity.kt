@@ -163,6 +163,7 @@ import com.nycdesk.app.session.ControlLane
 import com.nycdesk.app.session.ControlLink
 import com.nycdesk.app.session.LanePhase
 import com.nycdesk.app.session.SessionControl
+import com.nycdesk.app.session.SessionMediaLink
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
@@ -363,7 +364,9 @@ class MainActivity : Activity() {
             DirectProbe.identity(
                 target.host,
                 target.port,
-                timeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
+                // 只传拨号预算：等 TLS 那一跳另有预算（DirectProbe.HANDSHAKE_TIMEOUT_MS），
+                // 以前这里把 2 s 的拨号预算当成了握手读预算，宿主刚重启时首次连接必被误判超时。
+                connectTimeoutMs = CandidateRouting.LAN_DIAL_TIMEOUT_MS,
             )
 
         override fun session(
@@ -429,6 +432,13 @@ class MainActivity : Activity() {
      * 没有对应的协议消息，由 [controlLink] 落成界面动作。
      */
     private val sessionControl = SessionControl(mediaSwitches)
+
+    /**
+     * 摄像头 / 麦克风 / 对方外放的发送端：判据是**会话引用本身**，不是另存的一份「已连接」。
+     *
+     * 与 [mediaSwitches] 一样由控制页与底栏共用，所以同一个会话在哪个页面点都是同一条结论。
+     */
+    private val mediaLink = SessionMediaLink { session }
     private lateinit var controlPane: View
     private lateinit var controlMetaText: TextView
     private lateinit var controlNotice: TextView
@@ -5903,8 +5913,10 @@ class MainActivity : Activity() {
     /**
      * 直连的握手线程：核实身份 → （首次）用户确认 → 建会话。
      *
-     * 失败**不进任何重试**：直连上每一次失败都是确定的事实（地址、端口、证书、码），
-     * 重试只会把「证书变了」洗成「超时」（NYCD-34 的老病）。
+     * 重试只走白名单（见 [DirectLink.retriable]）：只有超时与不可达会再试一次 —— 现场是宿主
+     * 刚重启、监听已经在 listen 但 accept 循环还没回来，第一次连接撞在启动空白里。身份类的
+     * 失败（证书变了、pin 不匹配、配对码错）一次都不重试，否则会把它们洗成「连接超时」
+     * （NYCD-34 的老病）。
      */
     private fun startDirectConnect(target: DirectAddress.Target, code: String) {
         busy = true
@@ -9901,6 +9913,10 @@ class MainActivity : Activity() {
     /**
      * 五条通道的发送端：媒体两路直接交给会话（与底栏同一个发送实现），
      * 画面与文件是本地界面动作（没有对应的协议消息，见报告里的协议缺口）。
+     *
+     * 媒体那五条**不在这里判「有没有会话」**：交给 [mediaLink]，由会话引用一处回答。
+     * 曾经写成 `session?.startCamera() ?: NOT_CONNECTED`，而发送成功返回的也是 `null`，
+     * 于是每一次成功的摄像头请求都被报成「尚未连接」（宿主那边同时收到了 `camera_request`）。
      */
     private val controlLink = object : ControlLink {
         // 画面与文件是本地界面动作，除了「还没连上」之外没有别的失败形态：不包 try/catch，
@@ -9915,18 +9931,16 @@ class MainActivity : Activity() {
             return null
         }
 
-        override fun startAudio(): String? = session?.startAudio() ?: SessionControl.NOT_CONNECTED
+        override fun startAudio(): String? = mediaLink.startAudio()
 
-        override fun stopAudio(audioId: String): String? =
-            session?.stopAudio(audioId) ?: SessionControl.NOT_CONNECTED
+        override fun stopAudio(audioId: String): String? = mediaLink.stopAudio(audioId)
 
-        override fun startCamera(): String? = session?.startCamera() ?: SessionControl.NOT_CONNECTED
+        override fun startCamera(): String? = mediaLink.startCamera()
 
-        override fun stopCamera(cameraId: String): String? =
-            session?.stopCamera(cameraId) ?: SessionControl.NOT_CONNECTED
+        override fun stopCamera(cameraId: String): String? = mediaLink.stopCamera(cameraId)
 
         override fun setHostMute(muted: Boolean): String? =
-            session?.setHostAudioMuted(muted, ++hostAudioSeq) ?: SessionControl.NOT_CONNECTED
+            mediaLink.setHostMute(muted, ++hostAudioSeq)
 
         override fun openFiles(): String? {
             openControlFilePanel()
