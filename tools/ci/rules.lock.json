@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bf0379f989313ca6",
-          "value": 24717,
-          "why": "COL-38/40 合并 main 0.6.1 后重锚 dup 基线；阈值未动"
+          "digest": "9e16e77da19fe837",
+          "value": 24718,
+          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
         },
         "abs_headroom": {
-          "digest": "a807c0dc0a5b5ea4",
-          "value": 829,
-          "why": "COL-38/40 合并 main 0.6.1 后重锚 dup 基线；阈值未动"
+          "digest": "10716564f7bea470",
+          "value": 830,
+          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5cd5d94b9c466d76",
-          "value": "68c347d568eb3eff67d25d883dd829642cf742c70c1c03f38084a57265dd6185",
-          "why": "p2p_tls 在 CI 2 核 runner 上把打洞 guard 提到 20s；阈值未动"
+          "digest": "56749114f7c361b5",
+          "value": "e5dca2f2f5ee3f5ad2a609af90459b0c650e400140cb8a4bae01fba7e06afdf8",
+          "why": "session_test_harness 移出平台目录；p2p 首字节窗口对齐 20s；阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "10d0824b0a233023",
-          "value": 1647808,
-          "why": "p2p_tls 在 CI 2 核 runner 上把打洞 guard 提到 20s；阈值未动"
+          "digest": "a475fd0adb764272",
+          "value": 1647843,
+          "why": "p2p_host_link/p2p_tls 的宿主首字节窗口与 20s 打洞预算对齐；阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -57,7 +57,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "0303d657b37660a2",
+          "digest": "7e23c93177a036a8",
           "value": [
             {
               "count": 3,
@@ -106,7 +106,7 @@
             },
             {
               "count": 1,
-              "path": "native/win_media/tests/session_test_harness.hpp",
+              "path": "tests/native/session_test_harness.hpp",
               "why": "原生会话夹具默认不认证，需要验 SRP 的单条用例再自行覆盖"
             },
             {
@@ -200,7 +200,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "COL-242 host-exit merge 重签"
+          "why": "session_test_harness 移到 tests/native，authgate 白名单路径同步"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",

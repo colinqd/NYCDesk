@@ -69,6 +69,7 @@ struct HostOptions {
   std::vector<CaptureLevel> ladder;
   transport::TlsServerIdentity* tls_identity{nullptr};
   std::uint32_t tls_handshake_timeout_ms{5000};
+  std::uint32_t punched_first_byte_ms{session::PunchedFirstByteWindowMs(3000)};
   // 打洞回调原样交给 RunHost：需要真 UDP 的用例（p2p_tls）在这里注入，
   // 其余用例留空就走默认的直连腿。
   session::HostConfig::UdpPunchSource udp_punch;
@@ -94,6 +95,7 @@ inline std::unique_ptr<RunningHost> StartHost(const HostOptions& options, std::u
   config.print_port = false;
   config.tls_identity = options.tls_identity;
   config.tls_handshake_timeout_ms = options.tls_handshake_timeout_ms;
+  config.punched_first_byte_ms = options.punched_first_byte_ms;
   config.udp_punch = options.udp_punch;
   config.tls_info = &host->info;
   config.stop_requested = &host->stop;

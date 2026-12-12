@@ -198,6 +198,8 @@ CaseResult RunCase(const char* tag, bool wrong_pin, std::int64_t tamper_after, i
   host_options.echo = true;
   host_options.tls_identity = identity.get();
   host_options.tls_handshake_timeout_ms = kSessionTimeoutMs;
+  // 与打洞预算同口径：CI 上客户端可能跑满 20s，宿主不能 4s 就判这条流死了。
+  host_options.punched_first_byte_ms = kGuardMs;
   host_options.require_code = kCode;
   host_options.udp_punch = [&](const std::atomic<bool>* /*cancel*/,
                                std::unique_ptr<transport::Socket>* out, std::string* reason,

@@ -624,7 +624,8 @@ add_test(NAME stored_identity COMMAND stored_identity_test)
 # （错 pin 拒绝、握手失败后宿主继续服务、两格兼容矩阵、协商版本）。两者都必须真实现，
 # 因为要证的正是"pin 校验在握手内部"这类只存在于真握手里的性质。
 add_executable(session_tls_test tests/session_tls_test.cpp)
-target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_tls COMMAND session_tls_test)
@@ -633,8 +634,7 @@ add_test(NAME session_tls COMMAND session_tls_test)
 # p2p_tls 是 MSVC 专用（Schannel 真握手），但源码放在 tests/native：平台层 LOC
 # 预算不该被测试文件吃掉（boundary 的 platform_loc 只量产品平台目录）。
 add_executable(p2p_tls_test ${NYCDESK_TEST_DIR}/p2p_tls_test.cpp)
-target_include_directories(p2p_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_include_directories(p2p_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
 target_compile_options(p2p_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(p2p_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME p2p_tls COMMAND p2p_tls_test)
@@ -644,7 +644,8 @@ add_test(NAME p2p_tls COMMAND p2p_tls_test)
 # 为什么必须进 ctest：「捕获掉了之后会话会不会自愈」是用户报的「画面丢失」的判据本身，
 # 只写在文档里就再没人验它。
 add_executable(session_recovery_test tests/session_recovery_test.cpp)
-target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_recovery_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_recovery_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_recovery COMMAND session_recovery_test)

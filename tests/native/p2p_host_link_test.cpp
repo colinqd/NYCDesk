@@ -162,6 +162,9 @@ TEST(p2p_host_link_udp_session_end_to_end) {
 
   nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig("16416416", stop.get());
   config.print_port = false;
+  // 宿主默认只等 4s 首字节；CI 2 核 runner 上客户端打洞可能跑满 20s，
+  // 两个预算解耦就会「本端已成功、对端还在打」——见 HostConfig::punched_first_byte_ms。
+  config.punched_first_byte_ms = kGuardMs;
   // 走的是**生产壳同一个入口**（RunPunchSource）：这一条用例要钉的正是"壳把打洞结果
   // 怎么交给会话"，不是另写一份等价的交接代码。
   config.udp_punch = [&host_exchange, &clock, barrier](const std::atomic<bool>*,
