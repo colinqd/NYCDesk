@@ -1,8 +1,5 @@
 package com.nycdesk.app.session
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -11,7 +8,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.nycdesk.app.MainActivity
-import com.nycdesk.app.R
+import com.nycdesk.app.system.ForegroundNotice
 
 /**
  * 会话保活前台服务。
@@ -57,12 +54,18 @@ class SessionForegroundService : Service() {
 
     /** @return false = 这一次没有真的升成前台服务（原因已进日志），调用方按降级处理。 */
     private fun startForegroundCompat(text: String): Boolean = try {
-        val notification = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, FOREGROUND_TYPE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        ForegroundNotice.start(
+            this,
+            NOTIFICATION_ID,
+            ForegroundNotice.build(
+                this,
+                CHANNEL_ID,
+                "NYCDesk 会话进行中",
+                text,
+                openAppIntent(),
+            ),
+            FOREGROUND_TYPE,
+        )
         true
     } catch (e: SecurityException) {
         // 类型权限被收回 / 声明缺失（Android 14+ 每种类型都要有同名权限）。
@@ -73,24 +76,6 @@ class SessionForegroundService : Service() {
         // MissingForegroundServiceTypeException 都是 IllegalStateException 的子类。
         Log.w(TAG, "fgs.foreground_refused cause=${e.javaClass.simpleName}: ${e.message}")
         false
-    }
-
-    private fun buildNotification(text: String): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
-            .setSmallIcon(R.drawable.ic_session)
-            .setContentTitle("NYCDesk 会话进行中")
-            .setContentText(text)
-            .setOngoing(true)
-            .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setContentIntent(openAppIntent())
-            .build()
     }
 
     /** 点通知回到会话：会话正在跑的时候，用户想要的下一步就是看画面。 */
@@ -106,23 +91,13 @@ class SessionForegroundService : Service() {
         )
     }
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "会话保活",
-            // LOW：保活通知不该响铃、不该弹窗，它只是「会话还在跑」的状态显示。
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "远程桌面会话进行中时显示，断开后自动消失"
-            setShowBadge(false)
-            enableVibration(false)
-            setSound(null, null)
-        }
-        manager.createNotificationChannel(channel)
-    }
+    /** 保活通知自己的渠道；LOW：它只是「会话还在跑」的状态显示，不该响铃、不该弹窗。 */
+    private fun createChannel() = ForegroundNotice.ensureChannel(
+        this,
+        CHANNEL_ID,
+        "会话保活",
+        "远程桌面会话进行中时显示，断开后自动消失",
+    )
 
     companion object {
         private const val TAG = "NycDeskFgs"

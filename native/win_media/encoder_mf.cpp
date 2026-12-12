@@ -25,6 +25,7 @@
 #include <codecapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -40,7 +41,14 @@ namespace nycdesk {
 namespace media {
 namespace {
 
+std::atomic<bool> g_hardware_mft_rejected{false};
+
 using Microsoft::WRL::ComPtr;
+
+// 进程级一次判定：这台机器上的硬件编码 MFT 是异步的，而本层不实现异步事件模型
+// （见 mf_common.hpp 的 ConfigureSyncTransform）。为什么要缓存：NVIDIA MFT 的
+// ActivateObject 本身是**6 秒级**（现场 14:59:59.58→15:00:05.62），每场会话都先试一次
+// 硬件再回退，等于每次重连都白卡 6 秒。判定是机器级的，不是会话级的。
 
 // ---------------------------------------------------------------------------
 // 编码输入落盘（诊断开关，默认关闭）
@@ -284,9 +292,33 @@ Status MfH264Encoder::OpenTransform(bool hardware) {
   if (!IsOk(status)) {
     return status;
   }
-  status = mf_detail::ConfigureSyncTransform(transform_.Get());
+  // 现场判据（2026-12-12）：MF 的硬件编码 MFT 是不是异步的、有没有被解锁。
+  // NVIDIA 的 MFT 在 RTWorkQ 工作线程里崩过两次（nvEncMFTH264x.dll），而"解锁异步 MFT
+  // 当同步用"从来就不是受支持的用法 —— 这一行让下一次现场能直接分开"异步没被拦住"与
+  // "同步路径自己坏"。
+  {
+    ComPtr<IMFAttributes> attributes;
+    if (SUCCEEDED(transform_->GetAttributes(attributes.GetAddressOf())) && attributes) {
+      UINT32 is_async = 0;
+      UINT32 unlocked = 0;
+      attributes->GetUINT32(MF_TRANSFORM_ASYNC, &is_async);
+      attributes->GetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, &unlocked);
+      std::printf("encoder_mf transform_async=%u unlock=%u hardware=%d\n",
+                  static_cast<unsigned>(is_async), static_cast<unsigned>(unlocked),
+                  hardware ? 1 : 0);
+      std::fflush(stdout);
+    }
+  }
+  status = mf_detail::ConfigureSyncTransform(transform_.Get(), /*reject_async=*/true);
   if (!IsOk(status)) {
-    // 解锁失败就不能当同步用，直接判不可用，避免后续 ProcessOutput 永久 NEED_MORE_INPUT。
+    // 异步 MFT（NVIDIA H.264 编码器）被拒绝：把它当同步用会在 RTWorkQ 工作线程里崩，
+    // 见 mf_common.hpp 的 ConfigureSyncTransform 注释。这里如实退回软编，不偷偷解锁。
+    std::printf("encoder_mf async_mft rejected=1 hardware=%d status=%s\n", hardware ? 1 : 0,
+                StatusName(status));
+    std::fflush(stdout);
+    if (hardware && status == Status::NotSupported) {
+      g_hardware_mft_rejected.store(true);
+    }
     transform_.Reset();
     return status;
   }
@@ -297,7 +329,12 @@ Status MfH264Encoder::OpenTransform(bool hardware) {
 Status MfH264Encoder::Open() {
   const bool want_hardware = config_.prefer_hardware || config_.require_hardware;
   Status status = Status::NotSupported;
-  if (want_hardware) {
+  if (want_hardware && g_hardware_mft_rejected.load()) {
+    // 已经证明这台机器的硬件 MFT 是异步的：不再花 6 秒去 Activate 一次再拒绝。
+    std::printf("encoder_fallback reason=hardware_async_unsupported cached=1\n");
+    std::fflush(stdout);
+    status = Status::NotSupported;
+  } else if (want_hardware) {
     status = OpenTransform(true);
     if (!IsOk(status) && config_.require_hardware) {
       // 用户点名要硬编：不许悄悄换软编，否则"我选了硬件"和"我看的是硬件"之间出现缺口。
@@ -1002,7 +1039,7 @@ bool SizeConfigures(const GUID& output_subtype, std::uint32_t width, std::uint32
                                             output_subtype, &transform))) {
     return false;
   }
-  if (!IsOk(mf_detail::ConfigureSyncTransform(transform.Get()))) {
+  if (!IsOk(mf_detail::ConfigureSyncTransform(transform.Get(), /*reject_async=*/true))) {
     return false;
   }
   ComPtr<IMFMediaType> output_type;

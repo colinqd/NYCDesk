@@ -21,41 +21,6 @@ import org.junit.Test
  */
 class SessionMediaLinkTest {
 
-    /** 记录发了什么；每条默认 `null` = 已发出（与 `SessionClient` 同一条口径）。 */
-    private class FakeSender : SessionMediaSender {
-        val sent = mutableListOf<String>()
-        var cameraStartResult: String? = null
-        var cameraStopResult: String? = null
-        var audioStartResult: String? = null
-        var audioStopResult: String? = null
-        var muteResult: String? = null
-
-        override fun startCamera(): String? {
-            sent += "camera_start"
-            return cameraStartResult
-        }
-
-        override fun stopCamera(cameraId: String): String? {
-            sent += "camera_stop:$cameraId"
-            return cameraStopResult
-        }
-
-        override fun startAudio(): String? {
-            sent += "audio_start"
-            return audioStartResult
-        }
-
-        override fun stopAudio(audioId: String): String? {
-            sent += "audio_stop:$audioId"
-            return audioStopResult
-        }
-
-        override fun setHostAudioMuted(muted: Boolean, seq: Long): String? {
-            sent += "host_audio:" + if (muted) "mute" else "unmute"
-            return muteResult
-        }
-    }
-
     /** 控制页的发送端：媒体五条走 [SessionMediaLink]，画面与文件是本地动作（不参与这些断言）。 */
     private class MediaOnlyControlLink(private val media: SessionMediaLink) : ControlLink {
         override fun startDesktop(): String? = null
@@ -78,8 +43,8 @@ class SessionMediaLinkTest {
     }
 
     /** 会话已连上、画面已出的那一刻：控制页落地，五条通道由用户逐条打开。 */
-    private fun ready(): Triple<SessionControl, MediaOnlyControlLink, FakeSender> {
-        val sender = FakeSender()
+    private fun ready(): Triple<SessionControl, MediaOnlyControlLink, RecordingMediaLink> {
+        val sender = RecordingMediaLink()
         val link = MediaOnlyControlLink(SessionMediaLink { sender })
         val control = SessionControl()
         control.onSessionReady(link)
@@ -153,7 +118,7 @@ class SessionMediaLinkTest {
 
     @Test
     fun `发不出去的原因原样交给界面，不被替换成尚未连接`() {
-        val sender = FakeSender()
+        val sender = RecordingMediaLink()
         sender.cameraStartResult = "摄像头开关发送失败：写通道已断"
         val media = SessionMediaLink { sender }
 

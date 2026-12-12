@@ -27,6 +27,16 @@ namespace platform {
 // 重复调用无副作用（只装一次）。
 void InstallCrashHandler(const char* program_name, const char* dump_directory) noexcept;
 
+// 崩溃转储由**另一个进程**写（2026-12-12）：本进程在异常里调 MiniDumpWriteDump 时，
+// 如果阻塞中的线程正握着 dbghelp 需要的锁（现场是 0 字节 dump + 进程永不退出），
+// 崩溃取证就把整台宿主变成了僵尸。转储助手是同一个 exe 的 `--crash-dump-helper` 模式，
+// 由崩溃线程拉起后等待；助手自己有 30 秒看门狗，超时就终止目标进程 ——
+// 取证可以失败，但**不许**让进程无限期挂着。
+//
+// 用法：main 的**第一行**调用；返回 >=0 表示本次进程就是助手，main 直接返回这个退出码。
+// 返回 -1 = 不是助手模式，继续正常启动。
+int RunCrashDumpHelperIfRequested(int argc, char** argv) noexcept;
+
 }  // namespace platform
 }  // namespace nycdesk
 

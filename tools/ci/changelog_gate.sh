@@ -20,10 +20,33 @@
 
 set -uo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$SELF_DIR/../.." && pwd)
+# --root 是测试专用入口（tools/test/changelog_gate_test.py）：切到给定仓库，并且不再递归
+# 跑自测。正常调用只跑自测 + 本仓库的校验。
+SELFTEST=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT=$(cd "$2" && pwd); SELFTEST=0; shift 2 ;;
+    --selftest) SELFTEST=1; shift ;;
+    *) echo "changelog: 未知参数 $1" >&2; exit 2 ;;
+  esac
+done
 cd "$ROOT"
 
-PIN=$(sed -n 's/^CLIFF_PIN=\([0-9.]*\)$/\1/p' "$ROOT/tools/release/changelog.sh" | head -n 1)
+# 两条回归必须在每次门禁里真实跑：tag 可达性（不是 HEAD 祖先的 tag 不参与分段）与
+# 「手改历史段仍然红」。修复前前者会把任何从 main 切出的 PR 判红（2026-12-12 实测）。
+if [ "$SELFTEST" -eq 1 ]; then
+  python_bin=$(command -v python || command -v python3 || true)
+  if [ -z "$python_bin" ]; then
+    echo "CHANGELOG-SELFTEST SKIP reason=no-python"
+  elif ! "$python_bin" "$SELF_DIR/../test/changelog_gate_test.py"; then
+    echo "CHANGELOG-SELFTEST result=FAIL（tag 可达性 / 手改历史段 两条回归）" >&2
+    exit 1
+  fi
+fi
+
+PIN=$(sed -n 's/^CLIFF_PIN=\([0-9.]*\)$/\1/p' "$SELF_DIR/../release/changelog.sh" | head -n 1)
 if [ -z "$PIN" ]; then
   echo "changelog: 在 tools/release/changelog.sh 里找不到 CLIFF_PIN" >&2
   echo "CHANGELOG-SKIP reason=no-cliff-pin"
@@ -35,7 +58,7 @@ mkdir -p "$TOOL_DIR"
 # changelog.sh 按 `上一个 tag..本 tag` 切段，至少要两个版本 tag 才谈得上「与历史一致」。
 # tag 没推到 origin（CI 是干净检出）时显式 SKIP，并让原因出现在 GATE 行里，而不是报一句
 # 与代码无关的红。
-tag_count=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | wc -l)
+tag_count=$(git tag --merged HEAD -l 'v[0-9]*.[0-9]*.[0-9]*' | wc -l)
 if [ "$tag_count" -lt 2 ]; then
   echo "changelog: 版本 tag 只有 $tag_count 个（需要 ≥2；CI 检出里 tag 来自 origin）"
   echo "CHANGELOG-SKIP reason=no-version-tags"
@@ -45,8 +68,11 @@ fi
 # 本版 tag 在检出里有没有，决定能不能复现 CHANGELOG.md 的最新一段：
 #   有  → 全文件比对（发布后自检就是这一支）
 #   没有 → 只比历史段（后缀），本版段不打 tag 之前谁也算不出来
+# 判据是「它是不是 HEAD 的祖先」，不是「origin 上有没有这个 ref」：一个先打在别的分支上的
+# 同名 tag 不构成这段历史的边界，拿它切段会要求本分支收录那段 CHANGELOG（2026-12-12 实测）。
 product=$(tr -d '\r\n' < VERSION)
-if git rev-parse -q --verify "refs/tags/v$product" >/dev/null; then
+if git rev-parse -q --verify "refs/tags/v$product" >/dev/null \
+  && git merge-base --is-ancestor "refs/tags/v$product" HEAD 2>/dev/null; then
   check_mode=--check
 else
   echo "changelog: 检出里没有 v$product 的 tag（干净检出按 origin 的 ref 算），只比对已打 tag 的历史段"
@@ -94,7 +120,7 @@ if [ -z "$cliff" ]; then
   archive="$TOOL_DIR/$asset"
   # 下载/缓存命中/退避/校验都在 fetch_pinned.sh。这里失败仍然是 SKIP 而不是红：
   # 这条门禁守的是 CHANGELOG 内容，工具取不到时「跳过并写明原因」比「报一条与代码无关的红」诚实。
-  if ! bash "$ROOT/tools/ci/fetch_pinned.sh" --url "$url" --sha256 "$want" --out "$archive" --name "$asset"; then
+  if ! bash "$SELF_DIR/fetch_pinned.sh" --url "$url" --sha256 "$want" --out "$archive" --name "$asset"; then
     echo "changelog: 下载失败 $url"
     echo "CHANGELOG-SKIP reason=no-git-cliff"
     exit 0
@@ -121,7 +147,7 @@ PY
 fi
 
 echo "changelog: git-cliff=$("$cliff" --version 2>/dev/null | head -n 1)"
-GIT_CLIFF="$cliff" bash tools/release/changelog.sh "$check_mode"
+GIT_CLIFF="$cliff" bash "$SELF_DIR/../release/changelog.sh" "$check_mode"
 rc=$?
 echo "changelog: changelog.sh $check_mode exit=$rc"
 exit "$rc"

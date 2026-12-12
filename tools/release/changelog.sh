@@ -53,7 +53,10 @@ if [ -n "$new" ]; then
   fi
 fi
 
-mapfile -t tags < <(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
+# 只枚举 HEAD 可达的 tag：不可达的 tag（别的分支/整合线上先打的版本）不属于这段历史，
+# 把它算进来会生成本分支根本没有的版本段，`--check` 就会把一份正确的 CHANGELOG 判红
+# （2026-12-12 实测：v0.6.1 的 tag 先推到 origin，main 上每个 PR 的 checks 都红）。
+mapfile -t tags < <(git tag --merged HEAD -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
 if [ "${#tags[@]}" -lt 2 ]; then
   echo "版本 tag 少于两个：至少要有一个区间锚点（v0.4.1）和一个已交付版本" >&2
   exit 2

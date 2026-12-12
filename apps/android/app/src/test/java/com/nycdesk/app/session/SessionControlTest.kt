@@ -24,14 +24,10 @@ import org.junit.Test
  */
 class SessionControlTest {
 
-    /** 记录五条通道各发了什么；每条发送的结果交给用例控制（null = 发出去了）。 */
-    private class RecordingLink : ControlLink {
-        val sent = mutableListOf<String>()
+    /** 五条通道各发了什么；媒体四条与静音沿用共享夹具，画面与文件是本用例独有的两条。 */
+    private class RecordingLink : RecordingMediaLink(), ControlLink {
         var desktopStartResult: String? = null
         var desktopStopResult: String? = null
-        var audioStartResult: String? = null
-        var cameraStartResult: String? = null
-        var muteResult: String? = null
         var filesOpenResult: String? = null
 
         override fun startDesktop(): String? {
@@ -42,26 +38,6 @@ class SessionControlTest {
         override fun stopDesktop(): String? {
             sent += "desktop_stop"
             return desktopStopResult
-        }
-
-        override fun startAudio(): String? {
-            sent += "audio_start"
-            return audioStartResult
-        }
-
-        override fun stopAudio(audioId: String): String? {
-            sent += "audio_stop:$audioId"
-            return null
-        }
-
-        override fun startCamera(): String? {
-            sent += "camera_start"
-            return cameraStartResult
-        }
-
-        override fun stopCamera(cameraId: String): String? {
-            sent += "camera_stop:$cameraId"
-            return null
         }
 
         override fun setHostMute(muted: Boolean): String? {

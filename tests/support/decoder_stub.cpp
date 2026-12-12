@@ -11,7 +11,10 @@
 
 #include "nycdesk/media/audio_encoder.hpp"
 #include "nycdesk/media/decoder.hpp"
+#include <atomic>
+
 #include "nycdesk/media/encoder.hpp"
+#include "encoder_stub.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -23,11 +26,60 @@ Status CreateVideoDecoder(const DecoderConfig& /*config*/, VideoDecoder** out) {
   return Status::NotSupported;
 }
 
-Status CreateVideoEncoder(const EncoderConfig& /*config*/, VideoEncoder** out) {
-  if (out != nullptr) {
-    *out = nullptr;
+namespace {
+
+std::atomic<bool> g_stub_encoder_available{false};
+
+// 只记账、不出包：Encode 恒 Ok，TakePacket 恒 NotFound。这样"预热/会话能建起编码器"
+// 这一半可以被断言，同时不会凭空造出码流去干扰别的用例。
+class StubEncoder final : public VideoEncoder {
+ public:
+  Status Configure(const EncoderConfig& config) override {
+    const Status valid = ValidateEncoderConfig(config);
+    if (!IsOk(valid)) {
+      return valid;
+    }
+    config_ = config;
+    return Status::Ok;
   }
-  return Status::NotSupported;
+  Status Encode(ByteSpan /*bgra*/, std::uint32_t /*stride*/, std::uint64_t /*pts_us*/) override {
+    return Status::Ok;
+  }
+  Status TakePacket(EncodedPacket* out) override {
+    if (out == nullptr) {
+      return Status::InvalidArgument;
+    }
+    return Status::NotFound;
+  }
+  Status SetTargetBitrate(std::uint32_t /*kbps*/) override { return Status::Ok; }
+  Status RequestKeyframe() override { return Status::Ok; }
+  EncoderKind kind() const override { return EncoderKind::MfSoftware; }
+  EncoderCaps caps() const override {
+    EncoderCaps caps{};
+    caps.h264 = true;
+    caps.hardware = false;
+    caps.max_width = config_.width;
+    caps.max_height = config_.height;
+    return caps;
+  }
+  void Shutdown() override {}
+
+ private:
+  EncoderConfig config_{};
+};
+
+}  // namespace
+
+Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  if (!g_stub_encoder_available.load()) {
+    return Status::NotSupported;
+  }
+  *out = new StubEncoder();
+  return IsOk((*out)->Configure(config)) ? Status::Ok : Status::Internal;
 }
 
 Status CreateAudioEncoder(const AudioEncoderConfig& /*config*/, AudioEncoder** out) {
@@ -38,4 +90,12 @@ Status CreateAudioEncoder(const AudioEncoderConfig& /*config*/, AudioEncoder** o
 }
 
 }  // namespace media
+
+namespace test {
+
+void SetStubEncoderAvailable(bool available) { media::g_stub_encoder_available.store(available); }
+
+bool StubEncoderAvailable() { return media::g_stub_encoder_available.load(); }
+
+}  // namespace test
 }  // namespace nycdesk

@@ -92,8 +92,10 @@ Probe ProbeActivate(IMFActivate* activate, bool hardware) {
     return probe;
   }
   transform.Attach(raw);
-  if (!IsOk(mf_detail::ConfigureSyncTransform(transform.Get()))) {
-    probe.reason = "async_unlock_failed";
+  // 与产品编码器同一条政策：异步 MFT 不可用（我们不实现异步事件模型）。
+  // 这里必须一起改 —— 否则能力探测报 usable=1、产品路径却立刻回退，日志会自相矛盾。
+  if (!IsOk(mf_detail::ConfigureSyncTransform(transform.Get(), /*reject_async=*/true))) {
+    probe.reason = "async_mft_unsupported";
     return probe;
   }
 

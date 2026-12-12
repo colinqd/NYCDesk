@@ -6,7 +6,6 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * 日志入口、出口与清除（NYCD-186 / NYCD-196）。
@@ -28,15 +27,6 @@ class LogBoxActionsTest {
     private val widgetsSource: String by lazy { read("src/main/java/com/nycdesk/app/view/UiWidgets.kt") }
 
     private val logBoxActionsSource: String by lazy { read("src/main/java/com/nycdesk/app/view/LogBoxActions.kt") }
-
-    private fun read(relative: String): String {
-        val file = File(relative)
-        assertTrue("找不到源文件：${file.absolutePath}", file.isFile)
-        return file.readText()
-    }
-
-    private fun occurrences(text: String, needle: String): Int =
-        text.split(needle).size - 1
 
     /** 源码里 [from] 与 [to] 之间的那一段（用来把断言钉在某个函数/类里）。 */
     private fun between(text: String, from: String, to: String): String {

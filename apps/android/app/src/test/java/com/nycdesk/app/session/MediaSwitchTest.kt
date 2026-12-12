@@ -20,41 +20,12 @@ import org.junit.Test
  */
 class MediaSwitchTest {
 
-    /** 记录「发了什么」，并把每次发送的结果交给用例控制（null = 发出去了）。 */
-    private class RecordingLink(
-        var cameraStartResult: String? = null,
-        var cameraStopResult: String? = null,
-        var audioStartResult: String? = null,
-        var audioStopResult: String? = null,
-    ) : MediaLink {
-        val sent = mutableListOf<String>()
-        override fun startCamera(): String? {
-            sent += "camera_start"
-            return cameraStartResult
-        }
-
-        override fun stopCamera(cameraId: String): String? {
-            sent += "camera_stop:$cameraId"
-            return cameraStopResult
-        }
-
-        override fun startAudio(): String? {
-            sent += "audio_start"
-            return audioStartResult
-        }
-
-        override fun stopAudio(audioId: String): String? {
-            sent += "audio_stop:$audioId"
-            return audioStopResult
-        }
-    }
-
     private fun switches() = MediaSwitches()
 
     @Test
     fun `点一次开摄像头——发 camera_start 并进入等待，回执 Streaming 才算是开着`() {
         val s = switches()
-        val link = RecordingLink()
+        val link = RecordingMediaLink()
         assertNull("正常发送不该有提示语", s.toggleCamera(link))
         assertEquals(listOf("camera_start"), link.sent)
         assertEquals("发出后只能算「正在开」：没收到回执就说开着是猜", MediaPhase.STARTING, s.camera.phase)
@@ -69,7 +40,7 @@ class MediaSwitchTest {
     @Test
     fun `开着再点一次发的是 camera_stop，而且带的是回执里那台设备`() {
         val s = switches()
-        val link = RecordingLink()
+        val link = RecordingMediaLink()
         s.toggleCamera(link)
         s.onState(MediaKind.CAMERA, "cam-9", "Streaming", "", "")
         assertNull(s.toggleCamera(link))
@@ -82,7 +53,7 @@ class MediaSwitchTest {
     @Test
     fun `被控端拒绝时说明去哪开开关，而不是只说失败`() {
         val s = switches()
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         assertEquals(MediaPhase.DENIED, s.camera.phase)
         val hint = s.camera.hint()
@@ -100,7 +71,7 @@ class MediaSwitchTest {
         // 开关实际在「设置 → 通用 → 媒体支持」。照着旧文案找的用户永远找不到开关，
         // 于是「摄像头/声音测不通」被记成了功能坏了。这两条断言钉住真实路径与「要重启被控端」。
         val camera = switches()
-        camera.toggleCamera(RecordingLink())
+        camera.toggleCamera(RecordingMediaLink())
         camera.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         val cameraHint = camera.camera.hint()
         assertTrue(cameraHint, cameraHint.contains("设置 → 通用 → 媒体支持"))
@@ -108,7 +79,7 @@ class MediaSwitchTest {
         assertFalse("旧文案指向一个不存在的开关位置", cameraHint.contains("被控端 → 直连"))
 
         val audio = switches()
-        audio.toggleAudio(RecordingLink())
+        audio.toggleAudio(RecordingMediaLink())
         audio.onState(MediaKind.AUDIO, "", "Denied", "AUDIO_DENIED", "")
         val audioHint = audio.audio.hint()
         assertTrue(audioHint, audioHint.contains("设置 → 通用 → 媒体支持"))
@@ -121,7 +92,7 @@ class MediaSwitchTest {
         // 2026-12-09 用户现场：点了摄像头/声音，状态是开着，屏幕上什么都没有。
         // 「已开」在这种情况下就是骗人 —— 必须让那一路能挂一句真实原因。
         val s = switches()
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "cam-1", "Streaming", "", "")
         assertEquals(MediaPhase.ON, s.camera.phase)
         assertFalse("没挂问题时仍是「正在推送」", s.camera.hint().contains("没有画面"))
@@ -138,13 +109,13 @@ class MediaSwitchTest {
     @Test
     fun `没有设备与被占用是两条不同的出路`() {
         val noDevice = switches()
-        noDevice.toggleCamera(RecordingLink())
+        noDevice.toggleCamera(RecordingMediaLink())
         noDevice.onState(MediaKind.CAMERA, "", "Error", "CAMERA_NO_DEVICE", "")
         assertEquals(MediaPhase.ERROR, noDevice.camera.phase)
         assertTrue("没有设备要明说「换设备」：${noDevice.camera.hint()}", noDevice.camera.hint().contains("没有可用摄像头"))
 
         val busy = switches()
-        busy.toggleCamera(RecordingLink())
+        busy.toggleCamera(RecordingMediaLink())
         busy.onState(MediaKind.CAMERA, "", "Error", "CAMERA_BUSY", "")
         assertTrue("被占用要明说「关掉占用它的程序」：${busy.camera.hint()}", busy.camera.hint().contains("占用"))
         assertTrue(
@@ -156,7 +127,7 @@ class MediaSwitchTest {
     @Test
     fun `发送本身失败时不假装在开——状态回到可再试的失败态并给出原因`() {
         val s = switches()
-        val link = RecordingLink(cameraStartResult = "尚未连接")
+        val link = RecordingMediaLink(cameraStartResult = "尚未连接")
         assertEquals("尚未连接", s.toggleCamera(link))
         assertFalse("发都没发出去，不许显示「正在开」", s.camera.phase == MediaPhase.STARTING)
         assertTrue("失败原因要能被用户看到：${s.camera.hint()}", s.camera.hint().contains("尚未连接"))
@@ -165,7 +136,7 @@ class MediaSwitchTest {
     @Test
     fun `声音开关这一版没有协议消息时，必须说清楚而不是静默`() {
         val s = switches()
-        val link = RecordingLink(audioStartResult = MediaSwitches.AUDIO_UNSUPPORTED)
+        val link = RecordingMediaLink(audioStartResult = MediaSwitches.AUDIO_UNSUPPORTED)
         assertEquals(MediaSwitches.AUDIO_UNSUPPORTED, s.toggleAudio(link))
         assertEquals(listOf("audio_start"), link.sent)
         assertEquals(MediaPhase.UNSUPPORTED, s.audio.phase)
@@ -176,7 +147,7 @@ class MediaSwitchTest {
     @Test
     fun `声音打开之后同样只认回执`() {
         val s = switches()
-        assertNull(s.toggleAudio(RecordingLink()))
+        assertNull(s.toggleAudio(RecordingMediaLink()))
         assertEquals(MediaPhase.STARTING, s.audio.phase)
         assertTrue(s.onState(MediaKind.AUDIO, "mic-1", "Streaming", "", ""))
         assertEquals(MediaPhase.ON, s.audio.phase)
@@ -188,9 +159,9 @@ class MediaSwitchTest {
     @Test
     fun `迟到的旧回执不许把已经停掉的那一路改回「开着」`() {
         val s = switches()
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "cam-1", "Streaming", "", "")
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         assertEquals(MediaPhase.OFF, s.camera.phase)
         // 停流之后来的那条 Streaming 是上一个回合的残影（通道乱序/重复），不许复活它。
         assertFalse("已停的流收到迟到 Streaming 必须被忽略", s.onState(MediaKind.CAMERA, "cam-1", "Streaming", "", ""))
@@ -200,11 +171,11 @@ class MediaSwitchTest {
     @Test
     fun `会话结束时两条都在发 stop（不许把远端设备留在别人机器上）`() {
         val s = switches()
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "cam-2", "Streaming", "", "")
-        s.toggleAudio(RecordingLink())
+        s.toggleAudio(RecordingMediaLink())
         s.onState(MediaKind.AUDIO, "mic-2", "Streaming", "", "")
-        val link = RecordingLink()
+        val link = RecordingMediaLink()
         s.stopAll(link)
         assertEquals("摄像头与麦克风都要停，且用回执里的设备 id", listOf("camera_stop:cam-2", "audio_stop:mic-2"), link.sent)
         assertEquals(MediaPhase.OFF, s.camera.phase)
@@ -215,7 +186,7 @@ class MediaSwitchTest {
     fun `小字随状态变化，且三种状态不互相冒充`() {
         val s = switches()
         assertEquals("相机", s.camera.label())
-        s.toggleCamera(RecordingLink())
+        s.toggleCamera(RecordingMediaLink())
         assertEquals("相机…", s.camera.label())
         s.onState(MediaKind.CAMERA, "c", "Streaming", "", "")
         s.camera.setRate(12)

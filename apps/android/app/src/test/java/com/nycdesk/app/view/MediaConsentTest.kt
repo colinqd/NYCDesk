@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * 媒体支持的两个开关（NYCD-186）：设置 → 通用里可切换并持久化，被控端页只读、没有第二个开关。
@@ -13,13 +12,7 @@ import java.io.File
  */
 class MediaConsentTest {
 
-    private val activitySource: String by lazy {
-        val file = File("src/main/java/com/nycdesk/app/MainActivity.kt")
-        assertTrue("找不到源文件：${file.absolutePath}", file.isFile)
-        file.readText()
-    }
-
-    private fun occurrences(text: String, needle: String): Int = text.split(needle).size - 1
+    private val activitySource: String by lazy { read("src/main/java/com/nycdesk/app/MainActivity.kt") }
 
     @Test
     fun defaultsAreDenied() {
