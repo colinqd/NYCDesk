@@ -25,11 +25,7 @@ import org.junit.Test
  */
 class SessionDockTest {
 
-    private fun slots(
-        unlock: String = "解锁",
-        camera: String = "相机",
-        audio: String = "声音",
-    ) = SessionDock.slots(unlock, camera, audio)
+    private fun slots(unlock: String = "解锁") = SessionDock.slots(unlock)
 
     @Test
     fun `槽位放得下且顺序固定`() {

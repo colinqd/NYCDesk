@@ -162,6 +162,7 @@ import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
 import com.nycdesk.app.view.CameraDock
+import com.nycdesk.app.view.CameraDockFrame
 import com.nycdesk.app.view.CameraDockOffset
 import com.nycdesk.app.view.CameraPreviewLayout
 import com.nycdesk.app.view.CameraProblemText
@@ -2979,11 +2980,7 @@ class MainActivity : Activity() {
         dockSlots.clear()
         dockSlotLabels.clear()
         dockSlotIcons.clear()
-        for (slot in SessionDock.slots(
-            unlockLabel = remoteUnlock.gateLabel(),
-            cameraLabel = mediaSwitches.camera.label(),
-            audioLabel = mediaSwitches.audio.label(),
-        )) {
+        for (slot in SessionDock.slots(unlockLabel = remoteUnlock.gateLabel())) {
             val tile = buildDockSlot(slot)
             val lp = if (portrait) {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -3066,14 +3063,6 @@ class MainActivity : Activity() {
     private fun onCameraToggled() {
         val reason = mediaSwitches.toggleCamera(session)
         Log.i("NYCDESK", "dock_tap=camera phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
-        if (reason != null) showError(reason) else clearErrorIfMedia()
-        applyMediaUi()
-    }
-
-    /** 声音开关：本基线没有 audio_* 消息时，这里显示的是「等 NYCD-154」而不是静默。 */
-    private fun onAudioToggled() {
-        val reason = mediaSwitches.toggleAudio(session)
-        Log.i("NYCDESK", "dock_tap=audio phase=" + mediaSwitches.audio.phase + " reason=" + (reason ?: "-"))
         if (reason != null) showError(reason) else clearErrorIfMedia()
         applyMediaUi()
     }
@@ -4765,11 +4754,12 @@ class MainActivity : Activity() {
         val baseTop = rect.top + safeTopPx()
         // 用户的拖动只提供「意愿」，落点永远由 CameraDock 夹进 stage：转屏/分屏把 stage
         // 压小之后，上一轮拖到底部的偏移必须被拉回来，而不是把面板留在屏幕外（那就再也摸不到它）。
-        cameraDock = CameraDock.clamp(
-            cameraDock, baseLeft = rect.left, baseTop = baseTop,
+        val frame = CameraDockFrame(
+            baseLeft = rect.left, baseTop = baseTop,
             panelWidth = rect.width, panelHeight = height,
             stageWidth = stage.width, stageHeight = stage.height,
         )
+        cameraDock = CameraDock.clamp(cameraDock, frame)
         val left = rect.left + cameraDock.dx
         val top = baseTop + cameraDock.dy
         if (samePanelLayout(cameraPanel.layoutParams, rect.width, height, left, top)) return

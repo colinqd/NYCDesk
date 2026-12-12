@@ -17,40 +17,44 @@ data class CameraDockOffset(val dx: Int, val dy: Int) {
     val isZero: Boolean get() = dx == 0 && dy == 0
 }
 
+/**
+ * 一次布局里的固定量：[baseLeft] / [baseTop] 是默认位置（[CameraPreviewLayout] 给的），
+ * 其余是小窗与可用区域的尺寸。打包成一个对象是为了让 [CameraDock.clamp] 只收两个参数 ——
+ * 六个裸 Int 摆在一起时，把 panelWidth 与 stageWidth 写反了编译器不会吭声。
+ */
+data class CameraDockFrame(
+    val baseLeft: Int,
+    val baseTop: Int,
+    val panelWidth: Int,
+    val panelHeight: Int,
+    val stageWidth: Int,
+    val stageHeight: Int,
+) {
+    /** 小窗与 stage 都量出来了，并且小窗**严格**小于 stage —— 只有这样才有可拖的余地。 */
+    val draggable: Boolean
+        get() {
+            if (panelWidth <= 0 || panelHeight <= 0) return false
+            if (stageWidth <= 0 || stageHeight <= 0) return false
+            return panelWidth < stageWidth && panelHeight < stageHeight
+        }
+}
+
 object CameraDock {
 
     /**
      * 从手指位移算出小窗的新偏移，使最终矩形不越界。
      *
-     * [baseLeft] / [baseTop] 是 [CameraPreviewLayout] 给出的默认位置；[panelWidth] /
-     * [panelHeight] 是小窗尺寸；[stageWidth] / [stageHeight] 是可用区域。
-     *
      * 返回值是「相对默认位置的偏移」，不是绝对坐标：默认位置会随转屏/改尺寸重算，而用户的
      * 拖动意愿（往左挪了一点）在转屏之后仍然成立。
+     *
+     * 不可拖的情况（stage 还没测量、或小窗比 stage 还大）返回零位移：此时硬做夹取，`maxLeft`
+     * 会是负数，面板反而被推到屏幕外。
      */
-    fun clamp(
-        offset: CameraDockOffset,
-        baseLeft: Int,
-        baseTop: Int,
-        panelWidth: Int,
-        panelHeight: Int,
-        stageWidth: Int,
-        stageHeight: Int,
-    ): CameraDockOffset {
-        if (panelWidth <= 0 || panelHeight <= 0 || stageWidth <= 0 || stageHeight <= 0) {
-            return CameraDockOffset(0, 0)
-        }
-        // 小窗比可用区域还大：没有可拖的余地，回到默认位置（而不是让它一半在屏幕外）。
-        if (panelWidth >= stageWidth || panelHeight >= stageHeight) {
-            return CameraDockOffset(0, 0)
-        }
-        val rawLeft = baseLeft + offset.dx
-        val rawTop = baseTop + offset.dy
-        val maxLeft = stageWidth - panelWidth
-        val maxTop = stageHeight - panelHeight
-        val left = rawLeft.coerceIn(0, maxLeft)
-        val top = rawTop.coerceIn(0, maxTop)
-        return CameraDockOffset(left - baseLeft, top - baseTop)
+    fun clamp(offset: CameraDockOffset, frame: CameraDockFrame): CameraDockOffset {
+        if (!frame.draggable) return CameraDockOffset(0, 0)
+        val left = (frame.baseLeft + offset.dx).coerceIn(0, frame.stageWidth - frame.panelWidth)
+        val top = (frame.baseTop + offset.dy).coerceIn(0, frame.stageHeight - frame.panelHeight)
+        return CameraDockOffset(left - frame.baseLeft, top - frame.baseTop)
     }
 
     /**
