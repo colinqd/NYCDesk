@@ -405,10 +405,8 @@ List<String> controlledHostArguments({
   // 宿主侧三个参数仍是显式授权入口（不给就拒绝），CLI 的 `--no-input` / `--deny-media`
   // 是测试与取证用的反方向开关，桌面壳永远不传它们。
   arguments.addAll(<String>['--allow-camera', '--allow-audio', '--allow-input']);
-  if (settings.tls == SessionTlsMode.plaintext) {
-    // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
-    arguments.add('--insecure-plaintext');
-  }
+  // 不传 = TLS（宿主默认）。桌面壳不提供关闭入口：加密不是可选项，明文只剩宿主的
+  // CLI 开发开关（测试/bench 显式传），生产路径上不存在第二条入口。
   // 列表里选中一台 = 注册到它（没有"是否挂信令"的开关）。
   //
   // pin 与地址必须一起给：只给地址就是"连一台我不校验身份的服务器"，而规格 §4 明确

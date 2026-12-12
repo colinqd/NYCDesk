@@ -364,7 +364,7 @@ count = 1
 why = "恢复类用例不验身份，显式不认证以免每条用例都得造一套 SRP 夹具"
 
 [[authgate.allow]]
-path = "native/win_media/tests/session_test_harness.hpp"
+path = "tests/native/session_test_harness.hpp"
 count = 1
 why = "原生会话夹具默认不认证，需要验 SRP 的单条用例再自行覆盖"
 

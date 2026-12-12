@@ -68,15 +68,15 @@ void main() {
     expect(argsFor(const ControlledSettings()), isNot(contains('--no-input')));
   });
 
-  test('明文是显式开关：只有选了明文才传 --insecure-plaintext', () {
-    expect(
-      argsFor(const ControlledSettings(tls: SessionTlsMode.plaintext)),
-      contains('--insecure-plaintext'),
-    );
-    expect(
-      argsFor(const ControlledSettings(tls: SessionTlsMode.tls)),
-      isNot(contains('--insecure-plaintext')),
-    );
+  test('明文不是设置项：任何设置都不许传 --insecure-plaintext', () {
+    // 2026-12-12（COL-38/COL-40）：加密不可关。桌面壳不提供开关，参数里也不许出现
+    // 明文入口——这条用例是防止它被"顺手加回来"的闸门。
+    for (final ControlledSettings settings in <ControlledSettings>[
+      const ControlledSettings(),
+      const ControlledSettings(capture: CapturePreference.dxgi, fps: 60, listenPort: 47000),
+    ]) {
+      expect(argsFor(settings), isNot(contains('--insecure-plaintext')));
+    }
   });
 
   test('每一项设置都能在参数里找到落点（防"改了但没作用"的假开关）', () {
@@ -84,7 +84,6 @@ void main() {
       capture: CapturePreference.dxgi,
       fps: 15,
       listenPort: 40123,
-      tls: SessionTlsMode.plaintext,
     ));
     expect(valueOf(args, '--capture'), 'dxgi');
     expect(valueOf(args, '--fps'), '15');
@@ -92,7 +91,6 @@ void main() {
     expect(args, contains('--allow-camera'));
     expect(args, contains('--allow-audio'));
     expect(args, contains('--allow-input'));
-    expect(args, contains('--insecure-plaintext'));
   });
   test('选中一台有 pin 的服务器：--via-signaling 带地址，--tls-pin 带 pin，码两处同值', () {
     const SignalingServerEntry server = SignalingServerEntry(

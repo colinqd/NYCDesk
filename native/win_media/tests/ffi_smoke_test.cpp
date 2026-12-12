@@ -623,7 +623,9 @@ int main() {
     CHECK(nycdesk_set_event_callback(churn, OnEvent, &churn_recorder) == NYCDESK_OK);
     CHECK(nycdesk_texture_create(churn, 640, 480) > 0);
     // 回环无监听者的端口：连接很快失败并结束会话。
-    (void)nycdesk_connect_ex(churn, "127.0.0.1", 1, nullptr, 1, 100);
+    // 走 TLS 导出而不是旧的明文导出：明文导出自 COL-38/COL-40 起默认拒绝，
+    // 这里要的是「会话线程在拨号/失败路径上」，与加密与否无关。
+    (void)nycdesk_connect_tls(churn, "127.0.0.1", 1, nullptr, kWrongPin, 1, 100);
     nycdesk_disconnect(churn);
     nycdesk_destroy(churn);
   }
@@ -939,10 +941,10 @@ int main() {
     if (dup != nullptr) {
       // 不带配对码：这样"等对端应答"受 timeout_ms（1.5s）管，而不是 SRP 自己的 10s；
       // 会话线程会在 1.5s 内自己收敛，收尾不必等 destroy 的 16s 超时。
-      const int32_t dup_first = nycdesk_connect_ex(dup, "127.0.0.1", port, "", 1, 1500);
+      const int32_t dup_first = nycdesk_connect_tls(dup, "127.0.0.1", port, "", kWrongPin, 1, 1500);
       CHECK(dup_first == NYCDESK_OK);
       const ULONGLONG started = ::GetTickCount64();
-      const int32_t dup_second = nycdesk_connect_ex(dup, "127.0.0.1", port, "", 1, 1500);
+      const int32_t dup_second = nycdesk_connect_tls(dup, "127.0.0.1", port, "", kWrongPin, 1, 1500);
       const ULONGLONG elapsed_ms = ::GetTickCount64() - started;
       std::printf("dup_connect first=%d second=%d elapsed_ms=%llu last_error_code=%d\n", dup_first,
                   dup_second, static_cast<unsigned long long>(elapsed_ms),

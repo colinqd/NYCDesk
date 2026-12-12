@@ -39,7 +39,7 @@
 | `controlled.bitrate_kbps` | `0` / `4000` / `3000` / `2000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000）。**不是每个值都能配每档宽度**，见 §2.1 |
 | ~~`controlled.allow_remote_input`~~ | — | — | **已删除**（COL-249，用户 2026-12-10）：桌面壳启动宿主时恒定带 `--allow-input`，界面上没有关闭入口。旧文件里这个键被忽略，保存一次后消失 |
 | ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
-| `controlled.tls` | `tls` \| `plaintext` | `tls` | `plaintext` 时给宿主传 `--insecure-plaintext`（**开发选项**，界面带红字警告） |
+| ~~`controlled.tls`~~ | — | — | **已删除**（COL-38/COL-40，2026-12-12）：会话通道加密不是设置项。宿主默认 TLS，桌面壳不提供关闭入口；旧文件里的 `plaintext` 被忽略，保存一次后消失 |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
 
 **向后兼容**：缺字段回落该项默认值，未知字段忽略，非法单值（`fps: 47`、`listen_port: 70000`、未知枚举）各自回落默认值；
@@ -98,10 +98,10 @@
 | 画面质量（档位 / 帧率 / 码率 / 宽度 / 捕获源） | 被控端 →「画面质量」（高级四项默认收起） | `controlledHostArguments()` → `--max-width` / `--bitrate` / `--fps` / `--capture` | 改完立即写盘；下一次点「允许被控」生效；正在跑时可点「立即重启被控」 |
 | 监听端口 | 被控端 →「直连设置」 | `--listen 0.0.0.0:<port>`（留空 → 7812） | 下一次「允许被控」；端口下方有「立即重启被控」 |
 | 配对码 | 被控端 → 直连卡与信令卡各一格（同一个值） | `--require-code` / `--pair-code` | 失焦即写盘；没在监听 → 下次生效；在监听且无会话 → 立刻重启；正在被控 → 只保存 |
-| 会话通道 TLS | 被控端 →「连接方式」卡底部（两种模式共用） | 不传（TLS，宿主默认）/ `--insecure-plaintext` | 下一次「允许被控」 |
 | 信令服务器列表 | 被控端「经服务器注册」卡 / 主控端连接卡 | `--via-signaling` + `--tls-pin`（三样齐备才挂） | 下一次「允许被控」 |
 | 历史连接（被控端地址） | 主控端 → 直连组 | 服务器簿 `servers.json` | 点一行即选中 |
 | 摄像头 / 麦克风 / 键鼠注入 | **没有界面项**（见 §2.2） | 恒定 `--allow-camera --allow-audio --allow-input` | 每一次「允许被控」 |
+| 会话通道加密 | **没有界面项**（COL-38/COL-40） | 恒定不传 `--insecure-plaintext`（宿主默认 TLS） | 每一次「允许被控」 |
 | 设备身份（短指纹 / 重新生成） | 设置 → 通用 → 设备信息 / 安全与身份 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
 | 信任清单（来源 / 导入 manifest） | 设置 → 通用 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
 | 接受远程解锁请求 | 设置 → 通用 | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
