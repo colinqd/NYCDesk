@@ -32,7 +32,7 @@ name: CodeQL
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, ci/col-270-alert-probe]
     # 纯文档改动不跑：CodeQL 扫的是代码，扫不出 markdown 里的问题，跑一次只烧 runner 分钟。
     paths-ignore:
       - "**/*.md"
