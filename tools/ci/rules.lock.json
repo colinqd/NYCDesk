@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2faa7f84a571a829",
-          "value": 24587,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "4c9dd47036659e7d",
+          "value": 24619,
+          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
         },
         "abs_headroom": {
-          "digest": "748064be03a08df8",
-          "value": 314,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "39bb88f40d3aa2b2",
+          "value": 260,
+          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "b5c98d9d480bc133",
-          "value": 24273,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "de310617917c56f9",
+          "value": 24359,
+          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
         },
         "files": {
           "digest": "589302a339e50595",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1c8511b57c9c16bb",
-          "value": "f054b7de58a2970b4935c9efc11dc37931df8a29d789222d26ee41d9b7d316bf",
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "a084d2a36c31ea8f",
+          "value": "4b839bbfa05b5857e0c6456780526060dc5472d854f46a3e9718313170b3ef39",
+          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fbfb8938db6848be",
-          "value": 1639110,
-          "why": "整合 integ/20261212-a：cherry-pick COL-237（媒体发送端）+ NYCD-235（直连重试/证书类不重试）；公式/阈值/window 一字未动"
+          "digest": "3fff1d0e3e16f26b",
+          "value": 1641238,
+          "why": "整合 integ/20261212-b：main(d010a7ab) + COL-98 上传落点 + COL-242 静默回收 + 0.6.0 版本与 CHANGELOG；公式/阈值/window 一字未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
