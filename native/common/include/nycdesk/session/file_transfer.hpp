@@ -312,6 +312,10 @@ class FileTransferReceiver {
   State state_{State::Idle};
   std::string transfer_id_;
   std::string name_;
+  // 这次传输的落点（`target_dir` 解析后的绝对路径，或 policy_.directory）。
+  // 必须与 part_path_ 同一个目录：落盘是「把 .part 改名到同一目录里的最终名」，
+  // 两处各取一次来源就会把"上传到 A"的文件搬进 B（schema_rev 30 的默认下载目录）。
+  std::string directory_;
   std::string part_path_;
   std::uint64_t size_{0};
   std::uint64_t expected_{0};

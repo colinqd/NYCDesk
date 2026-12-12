@@ -662,3 +662,155 @@ TEST(file_transfer_part_open_busy_reports_retryable) {
   CHECK_EQ(ReadFile(part_path).size(), static_cast<std::size_t>(10));
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// 落点与「不覆盖」：上传必须落在用户选的那个远端目录（schema_rev 30，NYCD-234）
+// ---------------------------------------------------------------------------
+//
+// 这两条用例的由来：`file_browse_test` 只验了 `ResolveUploadTarget` 的**路径校验**，
+// 没有一条用例把 `target_dir` 走完 `Complete()`，于是「校验通过」被当成了「落点正确」。
+// 实测（改前）：`Complete()` 把 `.part` 改名到 `policy_.directory`（默认下载目录），
+// 用户选了 A 目录，文件出现在 B —— 比失败更贵，因为界面上写着 A。
+
+namespace {
+
+std::vector<std::uint8_t> TextBytes(const std::string& text) {
+  return std::vector<std::uint8_t>(text.begin(), text.end());
+}
+
+// 把一份内存内容按线上顺序（offer → chunk → done）直接喂给接收端。
+// 单块即可：落点用例判的是"最终文件在哪"，分块由其它用例覆盖。
+FileReceiveResult UploadTo(FileTransferReceiver& receiver, const std::string& name,
+                           const std::vector<std::uint8_t>& bytes,
+                           const std::string& target_dir) {
+  nycdesk::crypto::Sha256Hasher hasher;
+  hasher.Update(MakeSpan(bytes.data(), bytes.size()));
+  const auto digest = hasher.Finish();
+  FileReceiveResult result;
+  receiver.set_result_handler([&result](const FileReceiveResult& value) { result = value; });
+  nycdesk::protocol::FileOffer offer{};
+  offer.transfer_id = "upload-" + name;
+  offer.direction = "client_to_host";
+  offer.name = name;
+  offer.size = bytes.size();
+  offer.sha256.assign(digest.begin(), digest.end());
+  offer.target_dir = target_dir;
+  receiver.OnOffer(offer);
+  if (!receiver.active()) {
+    return result;  // 被拒：result 由 Reject 填好
+  }
+  nycdesk::protocol::FileChunk chunk{};
+  chunk.transfer_id = offer.transfer_id;
+  chunk.offset = 0;
+  chunk.data = bytes;
+  chunk.crc32c = nycdesk::Crc32c(MakeSpan(bytes.data(), bytes.size()));
+  receiver.OnChunk(chunk);
+  nycdesk::protocol::FileDone finish{};
+  finish.transfer_id = offer.transfer_id;
+  finish.size = bytes.size();
+  finish.sha256.assign(digest.begin(), digest.end());
+  finish.ok = true;
+  receiver.OnDone(finish);
+  return result;
+}
+
+}  // namespace
+
+TEST(file_transfer_upload_lands_in_target_dir) {
+  TempDirectory temp("upload-target");
+  const std::string default_dir = temp.string() + "/recv";
+  const std::string target_dir = temp.string() + "/project/sub";
+  std::error_code error;
+  fs::create_directories(fs::u8path(default_dir), error);
+  CHECK(!error);
+  fs::create_directories(fs::u8path(target_dir), error);
+  CHECK(!error);
+
+  FakeClock clock;
+  CollectSink to_sender;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = default_dir;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  // 与宿主同形：target_dir 是"相对浏览根的名字"，由解析器翻成绝对路径。
+  receiver.set_target_resolver([&target_dir](const std::string& request, std::string* absolute,
+                                             nycdesk::protocol::FileRejectReason*,
+                                             std::string*) {
+    if (request != "project/sub") {
+      return false;
+    }
+    *absolute = target_dir;
+    return true;
+  });
+
+  const std::vector<std::uint8_t> bytes = Pattern(1000, 0x6B);
+  const FileReceiveResult result = UploadTo(receiver, "notes.txt", bytes, "project/sub");
+  CHECK(result.ok);
+  // 落点必须是用户选的那个目录。默认下载目录一个字节也不该出现 —— 包括 .part。
+  // 用 equivalent 而不是逐字符比对：两个平台拼出的分隔符不同，判据是"同一个文件"。
+  std::error_code same_error;
+  CHECK(fs::equivalent(fs::u8path(result.path), fs::u8path(target_dir) / "notes.txt",
+                       same_error));
+  CHECK(!same_error);
+  CHECK_EQ(ReadFile(result.path), bytes);
+  CHECK(!fs::exists(fs::u8path(default_dir + "/notes.txt")));
+  CHECK(!fs::exists(fs::u8path(default_dir + "/notes.txt.part")));
+}
+
+// 「远端同名文件在名字未知时不得被覆盖」的接收端判据。
+//
+// 旧实现（NYCD-86 之前）用 `ResolveUniquePath` 问"这个名字空着吗"、再用 `fs::rename`
+// 落盘；而 `fs::exists` 在两条 STL 上对任何失败都不报错、改名又是**静默替换**，于是
+// "查不出来"被当成"名字空着"，用户自己的同名文件被收到的字节换掉。这条用例钉住的是
+// 那个不变式：**受端自己的文件在整条接收路径上只读**。
+TEST(file_transfer_received_file_never_overwrites_existing) {
+  TempDirectory temp("no-overwrite");
+  const std::string directory = temp.string() + "/recv";
+  std::error_code error;
+  fs::create_directories(fs::u8path(directory), error);
+  CHECK(!error);
+  const std::string user_path = directory + "/report.txt";
+  CHECK(nycdesk::test::WriteRawFile(fs::u8path(user_path), "user's own file"));
+
+  FakeClock clock;
+  CollectSink to_sender;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+
+  const std::vector<std::uint8_t> bytes = Pattern(4096, 0x7C);
+  const FileReceiveResult result = UploadTo(receiver, "report.txt", bytes, "");
+  CHECK(result.ok);
+  CHECK_EQ(ReadFile(user_path), TextBytes("user's own file"));
+  // 「同一个文件」用 equivalent 判，不逐字符比：两个平台拼出的分隔符不同，
+  // 而这条断言要拦的是"收到的字节占了这个名字"，不是字符串相等。
+  std::error_code same_error;
+  CHECK(!fs::equivalent(fs::u8path(result.path), fs::u8path(user_path), same_error));
+  CHECK(!same_error);
+  CHECK(result.path.find("report (1).txt") != std::string::npos);
+  CHECK_EQ(ReadFile(result.path), bytes);
+}
+
+// 建目录失败必须带上"是哪个目录、因为什么"：权限 / 空间 / 路径不可用对应的用户动作
+// 完全不同，一句"不支持"会让用户去换目录而不是去开权限（与 .part 的 NoSpace 是同一条纪律）。
+TEST(file_transfer_unwritable_receive_dir_reports_the_cause) {
+  TempDirectory temp("mkdir-fail");
+  // 目录位置上放一个普通文件：建目录必然失败，且原因必须指到那个路径。
+  const std::string blocker = temp.string() + "/blocked";
+  CHECK(nycdesk::test::WriteRawFile(fs::u8path(blocker), "not a directory"));
+  const std::string directory = blocker + "/recv";
+
+  FakeClock clock;
+  CollectSink to_sender;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+
+  const FileReceiveResult result = UploadTo(receiver, "x.bin", Pattern(64, 0x11), "");
+  CHECK(!result.ok);
+  CHECK(result.error.find("cannot create") != std::string::npos);
+  CHECK(result.error.find(directory) != std::string::npos);
+  CHECK(result.error.find("NoSpace") == std::string::npos);
+}
