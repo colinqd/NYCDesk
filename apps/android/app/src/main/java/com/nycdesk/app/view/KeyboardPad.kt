@@ -69,6 +69,14 @@ object KeyboardPad {
         val scanCode: Int = 0,
         val toggle: Boolean = false,
         val span: Int = 1,
+        /**
+         * 这一键要按 Shift 才产出标签上的字符（`!` `(` `{` 这类）。
+         *
+         * 为什么由键自己带着而不是当场查表：同一颗扫描码在不同布局上是两个字符（`1` 与 `!`），
+         * 面板画的是什么就必须发什么 —— 两处各查一次必然走样，而走样表现为「按 ! 出来 1」，
+         * 那种错肉眼很难发现。
+         */
+        val needsShift: Boolean = false,
     ) {
         val blank: Boolean get() = id == ID_BLANK
     }
@@ -111,6 +119,65 @@ object KeyboardPad {
         Key("down", "↓", "方向下", ScanCodes.ARROW_DOWN),
         Key("right", "→", "方向右", ScanCodes.ARROW_RIGHT),
     )
+
+    /**
+     * 字母数字页的列数：10。
+     *
+     * 与首页的 8 列**不同**是刻意的：首页放的是 Ctrl / Home / PgUp 这类宽标签，8 列才塞得下；
+     * 字母页全是单字符，10 列才是 QWERTY 的常规手感，也正好放下 0-9 与 q-p。
+     */
+    const val TEXT_COLUMNS = 10
+
+    /**
+     * 字母数字页（COL-278）。
+     *
+     * 用户 2026-12-11 原话：「远控画面中键盘输入的按键数量不够，我没法发送组合键，给我更好的
+     * 优化方案或者全键盘」。改前面板只有修饰键与导航键，**一个字母都没有** —— 所以 Ctrl+C
+     * 这类组合根本发不出来。那不是键少，是缺一整块字母数字区。
+     *
+     * 排布（10 列 × 5 行，与真键盘同序）：
+     * ```
+     * 1 2 3 4 5 6 7 8 9 0
+     * q w e r t y u i o p
+     * a s d f g h j k l ;
+     * ⇧ z x c v b n m , .
+     * - = [ ] / ' \ ⌫ ⏎ Space
+     * ```
+     * ⇧ 在第四行首（与真键盘同位置），粘滞锁存与首页那颗**是同一个键**（同 id、同扫描码），
+     * 所以从哪一页锁存都一样。
+     */
+    val TEXT_KEYS: List<Key> = buildList {
+        for (ch in "1234567890") add(charKey(ch))
+        for (ch in "qwertyuiop") add(charKey(ch))
+        for (ch in "asdfghjkl;") add(charKey(ch))
+        add(Key("shift", "⇧", "Shift 粘滞锁存（按一下按住，再按一下松开）", ScanCodes.LEFT_SHIFT, toggle = true))
+        for (ch in "zxcvbnm") add(charKey(ch))
+        add(charKey(','))
+        add(charKey('.'))
+        for (ch in "-=[]/'") add(charKey(ch))
+        add(charKey('\\'))
+        add(Key("backspace", "⌫", "Backspace 退格键", ScanCodes.BACKSPACE))
+        add(Key("enter", "⏎", "回车键 Enter", ScanCodes.ENTER))
+        add(Key("space", "Space", "空格键", ScanCodes.SPACE))
+    }
+
+    /** 字母数字页的行（[TEXT_COLUMNS] 列）。渲染只许遍历它。 */
+    val TEXT_ROWS: List<List<Key>> = rows(TEXT_KEYS, TEXT_COLUMNS)
+
+    /**
+     * 一个字符键：扫描码与「要不要 Shift」都取自 [ScanCodes] 那张**唯一**的表。
+     * 这里不另写一份映射 —— 两份映射漂移的表现是「按 ! 出来 1」，肉眼很难发现。
+     */
+    private fun charKey(ch: Char): Key {
+        val entry = requireNotNull(ScanCodes.forChar(ch)) { "字符 $ch 没有扫描码，不该放进按键页" }
+        return Key(
+            id = "ch_$ch",
+            label = ch.toString(),
+            description = "字符 $ch",
+            scanCode = entry.first,
+            needsShift = entry.second,
+        )
+    }
 
     /** 功能键 F1–F12：收在折叠区（12 个键会长出两整行，频次却远低于方向键与退格）。 */
     val FUNCTION_KEYS: List<Key> = (1..12).map { number ->

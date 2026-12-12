@@ -428,12 +428,14 @@ int main() {
   //                          在 Linux 构建上撞红后补齐；「升 ABI 必须来改这一处」的空档
   //                          与 2026-11-29 那次同形：MSVC 与 Linux 两套构建都不在门禁里。
   // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
+  //   v1.23 / 无协议变更   ：nycdesk_probe_signaling_pin（信令服务器身份探测，COL-277）
+  //                          ——TOFU 用；不建会话、不注册，拿到指纹不等于已信任
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010016);
+  CHECK(NYCDESK_FFI_ABI == 0x00010017);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.22.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.23.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：

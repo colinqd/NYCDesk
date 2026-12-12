@@ -5593,7 +5593,13 @@ class MainActivity : Activity() {
             coordReadout.text = "键盘：${key.label}（未连接，未发包）"
             return
         }
-        val keys = TextDiffPlanner.strokeActions(key.scanCode, modifierState.lockedScanCodes)
+        // needsShift：字符键自己带着「要不要 Shift」（`!` 这类），由 strokeActions 在这一次
+        // 击键里临时按下/抬起 Shift —— 与粘滞锁存互不干扰（锁存的修饰键照旧生效）。
+        val keys = TextDiffPlanner.strokeActions(
+            key.scanCode,
+            modifierState.lockedScanCodes,
+            needsShift = key.needsShift,
+        )
         inputExecutor.execute {
             try {
                 for (action in keys) {

@@ -280,6 +280,13 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
     private val functionBox: LinearLayout
     private val functionToggle: TextView
 
+    /** 字母数字页（COL-278）。与功能键区互斥展开：两页同时摊开会把画面顶没。 */
+    private val textBox: LinearLayout
+    private val textToggle: TextView
+
+    /** 字母页的按钮（与首页 [keyButtons] 分开：`shift` 两页同名，共用一张表会互相覆盖）。 */
+    val textButtons = LinkedHashMap<String, TextView>()
+
     init {
         orientation = VERTICAL
         contentDescription = "特殊键"
@@ -288,6 +295,14 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             keyRows.add(rowView)
             addView(rowView)
         }
+        textToggle = buildToggle("字母键盘 ⌨ ▾", "展开字母键盘") { toggleTextPage() }
+        addView(textToggle)
+        textBox = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
+            for (row in KeyboardPad.TEXT_ROWS) addView(buildRow(row, textButtons))
+        }
+        addView(textBox)
         functionToggle = buildFunctionToggle()
         addView(functionToggle)
         functionBox = LinearLayout(context).apply {
@@ -340,6 +355,30 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             setOnClickListener { onKey?.invoke(key) }
         }
 
+    /**
+     * 一个分页开关（字母页与功能键区共用同一套外观）。
+     *
+     * 抽出来是因为两枚开关除了文案之外**逐字相同**：各写一份的话，改动只会落在其中一份上，
+     * 用户看到的是「两个按钮长得不一样」。
+     */
+    private fun buildToggle(text: String, description: String, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            this.text = text
+            textSize = KeyboardPad.LABEL_SP
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            includeFontPadding = false
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
+            isClickable = true
+            isFocusable = true
+            contentDescription = description
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
+            ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
+            setOnClickListener { onClick() }
+        }
+
     private fun buildFunctionToggle(): TextView = TextView(context).apply {
         text = "功能键 F1–F12 ▾"
         textSize = KeyboardPad.LABEL_SP
@@ -357,10 +396,35 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         setOnClickListener { toggleFunctionPage() }
     }
 
+    /**
+     * 展开/收起字母数字页。
+     *
+     * 与功能键区**互斥**：两页同时展开会把面板撑到盖住画面（用户在远控时最不想要的就是
+     * 「点了键盘，画面没了」）。展开这一页时把那一页收起来。
+     */
+    fun toggleTextPage() {
+        val show = textBox.visibility != VISIBLE
+        textBox.visibility = if (show) VISIBLE else GONE
+        textToggle.text = if (show) "收起字母键盘 ▴" else "字母键盘 ⌨ ▾"
+        textToggle.contentDescription = if (show) "收起字母键盘" else "展开字母键盘"
+        if (show && functionBox.visibility == VISIBLE) {
+            functionBox.visibility = GONE
+            functionToggle.text = "功能键 F1–F12 ▾"
+            functionToggle.contentDescription = "展开功能键 F1–F12"
+        }
+    }
+
+    fun textPageShown(): Boolean = textBox.visibility == VISIBLE
+
     /** 展开/收起 F1–F12（自动化与单测用它一次看到 12 个功能键）。 */
     fun toggleFunctionPage() {
         val show = functionBox.visibility != VISIBLE
         functionBox.visibility = if (show) VISIBLE else GONE
+        if (show && textBox.visibility == VISIBLE) {
+            textBox.visibility = GONE
+            textToggle.text = "字母键盘 ⌨ ▾"
+            textToggle.contentDescription = "展开字母键盘"
+        }
         functionToggle.text = if (show) "收起功能键 ▴" else "功能键 F1–F12 ▾"
         functionToggle.contentDescription = if (show) "收起功能键" else "展开功能键 F1–F12"
     }

@@ -16,7 +16,7 @@ scope: 五份接口契约的索引与判定规则；schema 以 protocol/schema/*
 
 | # | 契约 | 事实源（唯一权威） | 生成物 / 实现 | 消费方 | 版本口径 |
 |---|---|---|---|---|---|
-| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x00010016`（v1.22 声音/静音导出，schema_rev 29）；`NYCDESK_FFI_VERSION_MINOR` 与 ABI 号一起抬（v1.22 = 22 / 0x00010016） |
+| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x00010017`（v1.23 信令身份探测导出，COL-277）；`NYCDESK_FFI_VERSION_MINOR` 与 ABI 号一起抬（v1.23 = 23 / 0x00010017） |
 | ② | **控制协议 v2**（会话消息） | `protocol/schema/protocol.toml` 的 `[session.*]` | `server/signaling/internal/protocol/messages_gen.go`、`native/common/include/nycdesk/protocol_gen.hpp`、`apps/desktop_ui/lib/protocol/gen/messages_gen.dart` | 三端客户端 + 契约测试 | `protocol_version=2`、`schema_rev=29`；会话消息 47 条（id 1–47） |
 | ③ | **媒体包格式**（20 B 头 + 分片） | `protocol/schema/protocol.toml` 的 `[media.header]` + `[constants]` | 三语言生成结构体 + `Pack/UnpackMediaHeader` | Win/Linux/Android 媒体引擎 ↔ 传输层 | 头 20 B 小端；`max_fragment_payload=1200`；`MediaKind` 三值；流 0/1/3 |
 | ④ | **信令消息** | `protocol/schema/protocol.toml` 的 `[signaling.*]` | `server/signaling/internal/protocol/messages_gen.go`（`Signaling*` 前缀）+ C++/Dart 同名类型 | 信令服务器 ↔ 三端客户端 | 14 条（id 101–114）；与 ② 共用错误码 |

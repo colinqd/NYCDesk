@@ -156,4 +156,55 @@ class KeyboardPadTest {
         assertEquals(0x58, ScanCodes.function(12))
         assertTrue("Win 键必须带 E0 前缀", ScanCodes.LEFT_WIN and ScanCodes.EXTENDED != 0)
     }
+    // ---------------- 字母数字页（COL-278） ----------------
+
+    @Test
+    fun `字母页每行十格且与表同源`() {
+        assertEquals(KeyboardPad.TEXT_KEYS, KeyboardPad.TEXT_ROWS.flatten())
+        for (row in KeyboardPad.TEXT_ROWS) {
+            assertEquals(KeyboardPad.TEXT_COLUMNS, row.sumOf { it.span })
+        }
+    }
+
+    @Test
+    fun `字母页包含全部小写字母与数字`() {
+        val ids = KeyboardPad.TEXT_KEYS.map { it.id }.toSet()
+        for (ch in "abcdefghijklmnopqrstuvwxyz") {
+            assertTrue("字母页缺 $ch —— 缺一个字母就等于组合键发不出来", "ch_$ch" in ids)
+        }
+        for (ch in "0123456789") {
+            assertTrue("字母页缺数字 $ch", "ch_$ch" in ids)
+        }
+    }
+
+    @Test
+    fun `字母页的字符键扫描码与 Shift 判定与 ScanCodes 一致`() {
+        for (key in KeyboardPad.TEXT_KEYS) {
+            if (!key.id.startsWith("ch_")) continue
+            val ch = key.id.removePrefix("ch_")
+            val expected = requireNotNull(ScanCodes.forChar(ch[0])) { "缺少 $ch" }
+            assertEquals("$ch 的扫描码必须与 ScanCodes 一致", expected.first, key.scanCode)
+            assertEquals("$ch 的 Shift 判定必须与 ScanCodes 一致", expected.second, key.needsShift)
+            assertEquals("$ch 的标签就是字符本身", ch, key.label)
+        }
+    }
+
+    @Test
+    fun `Shift 与首页那颗是同一个键（锁存在哪一页都一样）`() {
+        val special = KeyboardPad.SPECIAL_KEYS.first { it.id == "shift" }
+        val text = KeyboardPad.TEXT_KEYS.first { it.id == "shift" }
+        assertEquals(special.scanCode, text.scanCode)
+        assertTrue(special.toggle && text.toggle)
+    }
+
+    @Test
+    fun `字母页与首页共用同一个退格与回车`() {
+        val specialBack = KeyboardPad.SPECIAL_KEYS.first { it.id == "backspace" }
+        val textBack = KeyboardPad.TEXT_KEYS.first { it.id == "backspace" }
+        assertEquals(specialBack.scanCode, textBack.scanCode)
+        val specialEnter = KeyboardPad.SPECIAL_KEYS.first { it.id == "enter" }
+        val textEnter = KeyboardPad.TEXT_KEYS.first { it.id == "enter" }
+        assertEquals(specialEnter.scanCode, textEnter.scanCode)
+    }
+
 }

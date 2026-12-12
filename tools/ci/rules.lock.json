@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d6ce9d21d399347a",
-          "value": 24210,
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "af859672a5edad4a",
+          "value": 24224,
+          "why": "COL-278 键盘字母页 + ABI v1.23"
         },
         "abs_headroom": {
-          "digest": "e078af3026edb42c",
-          "value": 467,
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "51d089cdaf0c968c",
+          "value": 481,
+          "why": "COL-278 键盘字母页 + ABI v1.23"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7257a06ae7b32952",
-          "value": "c0cd2e4d6f9975e937e2ee9372790e688669011bef386e2d66795c15a5604a4e",
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "194c4ae92c399eed",
+          "value": "8c28001070d0e483f6ae924caf8f2e3bfd3664fbf60047119749fb790f73236b",
+          "why": "COL-278 键盘字母页 + ABI v1.23"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "925e4afa96552253",
-          "value": 1614002,
-          "why": "COL-277 TOFU：新增 FFI 导出与探针"
+          "digest": "fd0af8c01be89f4b",
+          "value": 1614965,
+          "why": "COL-278 键盘字母页 + ABI v1.23"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

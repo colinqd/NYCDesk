@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 22
+#define NYCDESK_FFI_VERSION_MINOR 23
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -51,7 +51,10 @@ extern "C" {
    v1.22：声音与静音（schema_rev 29，COL-255）。声音 = 被控端麦克风下行 → 本机播放；
    静音 = **被控端本机扬声器**的开关（远端静音，不是关掉本端播放）。新增 §3.x 的
    nycdesk_audio_* / nycdesk_host_audio_* 一组导出、两个事件（AUDIO_STATE /
-   HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。 */
+   HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。
+   v1.23：信令服务器身份探测（COL-277）。新增只读导出 nycdesk_probe_signaling_pin ——
+   握手一次报出服务器出示的 SPKI 指纹，用于「首次连接自动记住身份」（TOFU），
+   免去让用户从服务器界面手抄 64 位十六进制。它不建会话、不注册，拿到指纹也不等于已信任。 */
 #define NYCDESK_FFI_ABI 0x00010017
 
 /* ------------------------------------------------------------------------- */
