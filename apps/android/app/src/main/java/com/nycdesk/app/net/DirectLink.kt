@@ -62,6 +62,9 @@ object DirectLink {
     private fun Throwable.identityFailure(): Boolean {
         if (findCause<TlsIdentityChangedException>() != null) return true
         if (findCause<TlsPinMismatchException>() != null) return true
+        // 任何证书类失败都不重试：未知的证书错误码（过期、链不完整、未来新加的）也必须走同一条否定，
+        // 否则凭字符串认不出来就会被重试一次，再被后来那次超时洗成「连接超时」。
+        if (findCause<java.security.cert.CertificateException>() != null) return true
         val text = describe(this).lowercase()
         return text.contains("srp") || text.contains("auth_failed") || text.contains("pair_code")
     }

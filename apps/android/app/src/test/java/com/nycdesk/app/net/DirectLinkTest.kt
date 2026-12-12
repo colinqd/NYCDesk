@@ -190,6 +190,16 @@ class DirectLinkTest {
         val auth = DirectLink.open(target, "ABCD-2345", pinned, authFactory) { _, _ -> true }
         assertTrue("$auth", auth is DirectLink.Outcome.Refused)
         assertEquals("配对码错只试一次", 1, authFactory.sessionCalls)
+
+        // 认不出来的证书类错误也必须走同一条否定：不许因为消息里没有关键字就被重试一次。
+        val certFactory = FakeFactory(
+            pinA,
+            sessionError = java.security.cert.CertificateException("TLS_CERT_EXPIRED"),
+            sessionFailures = 9,
+        )
+        val cert = DirectLink.open(target, "ABCD-2345", pinned, certFactory) { _, _ -> true }
+        assertTrue("$cert", cert is DirectLink.Outcome.Refused)
+        assertEquals("未知证书错误只试一次", 1, certFactory.sessionCalls)
     }
 
     @Test

@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f9b612674f3f0acf",
-          "value": 24569,
-          "why": "COL-264 直连重试：代码净增使 dup tokens 增加，cap 按 1.5% 公式联动（公式/阈值未动）"
+          "digest": "e002efda4d67c1da",
+          "value": 24570,
+          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
         },
         "abs_headroom": {
-          "digest": "cbf2f7864f1c9883",
-          "value": 428,
-          "why": "COL-264 直连重试：代码净增使 dup tokens 增加，cap 按 1.5% 公式联动（公式/阈值未动）"
+          "digest": "2d1007980f492153",
+          "value": 429,
+          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ead74cbfa12ec943",
-          "value": "b8cba9d7023ec7edfef398f80e2667e8519e1adac62543984a6bfd09413d8944",
-          "why": "COL-264 直连重试：代码净增使 dup tokens 增加，cap 按 1.5% 公式联动（公式/阈值未动）"
+          "digest": "42a45310ddc6f629",
+          "value": "e98ff00742144f2cd06d3d0d23311b69d00d14ea18cd42fa9ba649687874b30b",
+          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fdcec0b137ed04e1",
-          "value": 1637943,
-          "why": "COL-264 直连重试：代码净增使 dup tokens 增加，cap 按 1.5% 公式联动（公式/阈值未动）"
+          "digest": "884696116d0068c7",
+          "value": 1638029,
+          "why": "COL-264 直连重试：人审后补的证书类否定（+3 行 +1 用例），dup tokens/cap 按公式联动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
