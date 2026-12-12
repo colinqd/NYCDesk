@@ -12,9 +12,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <thread>
 
 #include "mini_test.hpp"
+#include "stdout_capture.hpp"
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -262,4 +264,56 @@ TEST(host_serve_reclaims_silent_peer_without_exiting) {
   stop.store(true);
   host.join();
   CHECK_EQ(result.load(), Status::Ok);
+}
+
+// 启动顺序（2026-12-12 现场 pid 10208）：`port=7812` 先于第一次编码器激活 4 秒打印，
+// 端口已经在内核 backlog 里接受 TCP 却没有线程做握手，客户端只能撞 2 秒读超时。
+// 这条用例钉的是**结构事实**：预热的结论行必须先于监听横幅出现 —— 端口对外可用时，
+// 那条最贵的初始化（DLL 加载 / MFT 枚举 / 软件编码器初始化）已经付完了。
+TEST(host_serve_warmup_completes_before_listener_arms) {
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+  if (port == 0) {
+    return;
+  }
+  HostConfig config;
+  std::strncpy(config.bind_addr, "127.0.0.1", sizeof(config.bind_addr) - 1);
+  config.port = port;
+  config.print_port = true;
+  config.echo_only = true;
+  config.require_code = "310002";
+  // 没有捕获后端：预热走"编码器建不起来"那条最坏路径，一样必须在 listen 之前收口。
+  config.video = true;
+  std::atomic<bool> stop{false};
+  config.stop_requested = &stop;
+  std::atomic<Status> result{Status::Internal};
+  const std::string log_path = nycdesk::test::TempLogPath("serve_warmup");
+  nycdesk::test::StdoutCapture capture(log_path);
+  std::thread host([&config, &result]() { result.store(RunHostServe(config, true, 2000)); });
+
+  // 不靠 sleep 猜时序：轮询宿主自己的输出。看到 `port=` 就说明预热那段已经跑完。
+  for (int attempt = 0; attempt < 300; ++attempt) {
+    std::ifstream peek(log_path, std::ios::binary);
+    const std::string sofar((std::istreambuf_iterator<char>(peek)),
+                            std::istreambuf_iterator<char>());
+    if (sofar.find("port=") != std::string::npos) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  // 监听已 arm：拨一次让 Accept 返回，否则停不下来。
+  Socket* probe = DialOnce(Loopback(port), 500);
+  if (probe != nullptr) {
+    probe->Close();
+    delete probe;
+  }
+  stop.store(true);
+  host.join();
+
+  const std::string full = capture.Read();
+  const std::size_t warm = full.find("host_warmup ");
+  const std::size_t banner = full.find("port=");
+  CHECK(warm != std::string::npos);
+  CHECK(banner != std::string::npos);
+  CHECK(warm < banner);
 }

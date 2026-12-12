@@ -167,7 +167,21 @@ int RunParent(const std::string& dump_dir, const std::string& out_path) {
     if (path.rfind("none", 0) != 0) {
       const DWORD dump_attributes = ::GetFileAttributesA(path.c_str());
       Check(dump_attributes != INVALID_FILE_ATTRIBUTES, "转储文件必须存在");
+      // 非零字节（2026-12-12）：现场留过两份 0 字节 dump —— 那等于没有取证。
+      HANDLE dump_file = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      LARGE_INTEGER size{};
+      const bool sized = dump_file != INVALID_HANDLE_VALUE &&
+                         ::GetFileSizeEx(dump_file, &size) != FALSE && size.QuadPart > 0;
+      if (dump_file != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(dump_file);
+      }
+      Check(sized, "转储必须非 0 字节");
     }
+    // 崩溃行必须先于 dump 行出现在捕获输出里：不可用的转储也不能把「崩在哪里」带走。
+    const std::size_t crash_line = captured.find("crash_probe_crash fault=");
+    Check(crash_line != std::string::npos && crash_line < dump_line,
+          "崩溃行必须先 flush 再写转储（现场 15:00 的那几行就是这样丢的）");
   }
   return 0;
 }
@@ -175,6 +189,12 @@ int RunParent(const std::string& dump_dir, const std::string& out_path) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 转储助手模式：崩溃线程会把**本 exe** 以 --crash-dump-helper 拉起。它必须在
+  // 任何测试逻辑之前被认出来，否则助手会跑一遍完整用例（并再次崩溃）。
+  const int helper = nycdesk::platform::RunCrashDumpHelperIfRequested(argc, argv);
+  if (helper >= 0) {
+    return helper;
+  }
   // 失败路径也必须是可复现的：把子进程的 stdout 打出来，红的时候能直接看到差在哪。
   std::string dump_dir;
   if (argc > 1 && std::strcmp(argv[1], "--crash-child") == 0) {

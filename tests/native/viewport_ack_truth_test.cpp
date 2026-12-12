@@ -73,6 +73,8 @@ std::atomic<std::uint32_t> g_height{0};
 std::atomic<std::uint32_t> g_stride{0};
 std::atomic<std::uint64_t> g_encodes{0};
 std::atomic<std::uint64_t> g_configures{0};
+std::atomic<std::uint64_t> g_creates{0};
+std::atomic<std::uint64_t> g_live_reconfigures{0};
 
 std::atomic<std::uint32_t> g_packet_mode{0};
 std::atomic<std::uint64_t> g_ignore_requests{0};
@@ -97,7 +99,19 @@ void ResetEncodedInput() {
   g_stride.store(0);
   g_encodes.store(0);
   g_configures.store(0);
+  g_creates.store(0);
+  g_live_reconfigures.store(0);
 }
+
+EncoderLifecycle ReadEncoderLifecycle() {
+  EncoderLifecycle out;
+  out.creates = g_creates.load();
+  out.live_reconfigures = g_live_reconfigures.load();
+  return out;
+}
+
+void RecordEncoderCreated() { g_creates.fetch_add(1); }
+void RecordLiveReconfigure() { g_live_reconfigures.fetch_add(1); }
 
 EncodedInput ReadEncodedInput() {
   EncodedInput out;
@@ -190,13 +204,26 @@ class RecordingEncoder final : public VideoEncoder {
     }
     // 契约：奇数边长向下取偶（与 color_convert 同规则）—— 记录的是"实现真的会收到多大"，
     // 不是"调用方想给多大"。记录必须走同一条规则，否则断言在奇数尺寸上会假绿。
-    width_ = static_cast<std::uint16_t>(config.width & ~1u);
-    height_ = static_cast<std::uint16_t>(config.height & ~1u);
+    const std::uint16_t new_width = static_cast<std::uint16_t>(config.width & ~1u);
+    const std::uint16_t new_height = static_cast<std::uint16_t>(config.height & ~1u);
+    if (streamed_ && (new_width != width_ || new_height != height_)) {
+      // 产品契约（2026-12-12）：活动编码器**不允许**改媒体类型。真实硬件 MFT 在这条路上
+      // 会在自己的 RTWorkQ 线程里崩（nvEncMFTH264x.dll），所以这里如实拒绝并把自己标记成
+      // 不可用 —— 让"会话仍然拿活动编码器去 Configure"这条回归立刻在用例里红。
+      nycdesk::test::RecordLiveReconfigure();
+      poisoned_ = true;
+      return Status::Internal;
+    }
+    width_ = new_width;
+    height_ = new_height;
     nycdesk::test::RecordEncoderConfigured();
     return Status::Ok;
   }
 
   Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) override {
+    if (poisoned_) {
+      return Status::Internal;
+    }
     if (width_ == 0 || height_ == 0 || stride < static_cast<std::uint32_t>(width_) * 4u) {
       return Status::InvalidArgument;
     }
@@ -204,6 +231,7 @@ class RecordingEncoder final : public VideoEncoder {
       return Status::InvalidArgument;
     }
     nycdesk::test::RecordEncodedInput(width_, height_, stride);
+    streamed_ = true;
     const auto mode =
         static_cast<nycdesk::test::EncoderPacketMode>(nycdesk::test::g_packet_mode.load());
     if (mode == nycdesk::test::EncoderPacketMode::kNone) {
@@ -288,6 +316,8 @@ class RecordingEncoder final : public VideoEncoder {
   std::uint64_t packet_pts_us_{0};
   bool pending_request_{false};
   bool emitted_{false};
+  bool streamed_{false};
+  bool poisoned_{false};
   std::uint32_t next_frame_id_{0};
 };
 
@@ -364,6 +394,7 @@ Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
     return configured;
   }
   *out = encoder;
+  nycdesk::test::RecordEncoderCreated();
   return Status::Ok;
 }
 
@@ -705,6 +736,60 @@ TEST(viewport_clear_budget_report_to_full_frame) {
   host.Stop();
 }
 
+
+// ---------------------------------------------------------------------------
+// 宿主僵死（2026-12-12）：改分辨率必须**新建**编码器，不许拿活动编码器 Configure
+// ---------------------------------------------------------------------------
+// 现场：viewport 1920x1080 → 1216x684 之后宿主不再推进，pid 10208 的崩溃处理器留下
+// 0 字节 dump；pid 32004 的同类崩溃打在 nvEncMFTH264x.dll（RTWorkQ 工作线程）里。
+// 平台层的根因是"异步 MFT 被当同步用"（见 mf_common.hpp），会话层的纪律是第二条：
+// 已出过帧的编码器不换媒体类型。假编码器按这条契约在"活动实例被 Configure 改尺寸"时
+// 拒绝并自毁，于是修前的行为是**再也没有新几何帧**（下面第一条断言直接红）。
+//
+// 预算 1000ms：比 viewport_clear_budget 的 300ms 宽，因为这里要允许一次真正的编码器
+// 新建；它钉的是"会推进"，不是"重建有多快"。
+TEST(viewport_resize_rebuilds_encoder_within_budget) {
+  nycdesk::session::HostConfig config = MakeConfig(/*with_scaler=*/true);
+  nycdesk::test::InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    host.Stop();
+    return;
+  }
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000,
+                                 []() { return nycdesk::test::ReadEncodedInput().encodes > 0; }));
+  // 基线清零：下面数的"新建了几颗"只属于这次 resize。
+  nycdesk::test::ResetEncodedInput();
+  const std::uint64_t sent_us = host.clock().NowUs();
+  const std::string body = EncodeCenterViewportBody();
+  CHECK(IsOk(channel->SendMessage(nycdesk::MakeSpan(
+      reinterpret_cast<const std::uint8_t*>(body.data()), body.size()))));
+  std::uint64_t landed_us = 0;
+  (void)nycdesk::test::PumpUntil(*channel, host.clock(), 2000, [&landed_us, &host]() {
+    const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+    if (encoded.encodes > 0 && encoded.width == kDevicePxWidth &&
+        encoded.height == kDevicePxHeight) {
+      landed_us = host.clock().NowUs();
+      return true;
+    }
+    return false;
+  });
+  // 红点：修前这里 landed_us 恒为 0（活动编码器被 Configure 拒绝后不再出帧）。
+  CHECK(landed_us != 0);
+  const std::uint64_t elapsed_ms = landed_us >= sent_us ? (landed_us - sent_us) / 1000ull : 0;
+  if (elapsed_ms > 1000ull) {
+    std::fprintf(stderr, "resize 到新几何帧用了 %llu ms（预算 1000）\n",
+                 static_cast<unsigned long long>(elapsed_ms));
+  }
+  CHECK(elapsed_ms <= 1000ull);
+  const nycdesk::test::EncoderLifecycle life = nycdesk::test::ReadEncoderLifecycle();
+  CHECK_EQ(static_cast<int>(life.live_reconfigures), 0);  // 没人拿活动编码器改媒体类型
+  CHECK(life.creates >= 1);                               // 确实新建了一颗（修前是 0）
+  host.Stop();
+}
 
 // ---------------------------------------------------------------------------
 // 释放判据：静默 3 秒**不**放键，对端收工才放（2026-12-03，审查 1.1）

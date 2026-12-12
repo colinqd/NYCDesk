@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "29245a03b7e87b02",
-          "value": 24553,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "e1c39e5094cf008f",
+          "value": 24612,
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "abs_headroom": {
-          "digest": "fabf5b7fedb3e62a",
-          "value": 412,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "25dac95b8f595046",
+          "value": 387,
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "aea5da8285afb775",
-          "value": 24141,
-          "why": "NYCD-234 文件管理器（schema_rev 30、新协议族 + Kotlin/C++ 实现）落地后 dup 实测值变化：tokens 1614965->1634820、dup_tokens 23743->24141、headroom 481->381，是按 --update-baseline 重锚棘轮基线，ratio_max/abs_cap 公式与阈值一字未动"
+          "digest": "fc7039143b5d642f",
+          "value": 24225,
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "files": {
-          "digest": "3aa82834b765ea04",
-          "value": 1156,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "76bf061a545d6183",
+          "value": 1157,
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7a9b775036b53680",
-          "value": "51f210cb778f71bd6b6d8ef44b13afbbddf736d138214250094b2214a25c1bf0",
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "a4fc277d14109de4",
+          "value": "1d9835e5835ff6fe2eadfc339e174464d0a16497fe20f4d5e13ad1fdda02c685",
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0677f3c72272d4c2",
-          "value": 1636894,
-          "why": "NYCD-234 rebase 到 cfc2bf26（含 COL-264 锁屏黑屏修复）后重锚 dup 基线：合并树里 tokens/dup_tokens/digest 都变了，cap 公式与 ratio 阈值一字未动"
+          "digest": "d3ff4070ae2698f2",
+          "value": 1640783,
+          "why": "dup 基线随本分支代码变更刷新（input_digest 1d9835e5835f，dup 24225 / cap 24612 / headroom 387），rules 阈值未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

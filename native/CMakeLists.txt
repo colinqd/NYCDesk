@@ -515,6 +515,9 @@ add_test(NAME session_release COMMAND viewport_ack_truth_tests --filter=session_
 # 单独注册一条 ctest：用例名不含 viewport_ack_truth，挂在原来那两条下面会变成
 # "注册了但一条都没跑"（CREW：`-R` 拼不中就打印 [no tests to run] 并照常退 0）。
 add_test(NAME viewport_clear_budget COMMAND viewport_ack_truth_tests --filter=viewport_clear_budget)
+# 改分辨率必须新建编码器（2026-12-12）：修前活动编码器被 Configure 拒绝后不再出帧。
+add_test(NAME viewport_resize_rebuild
+  COMMAND viewport_ack_truth_tests --filter=viewport_resize_rebuild)
 # 同一条「宿主侧真话」的第三、四条产品判据：IDR 的账（请求 vs 兑现）与视频发送失败计数。
 add_test(NAME session_video COMMAND viewport_ack_truth_tests --filter=session_video)
 # 全黑帧的账（NYCD-133）：捕获交出合法但全空的帧时，宿主必须降级、且不许把它当"静止"。
