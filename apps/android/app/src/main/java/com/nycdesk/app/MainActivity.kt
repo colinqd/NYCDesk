@@ -171,6 +171,7 @@ import com.nycdesk.app.view.CameraSurfaceTarget
 import com.nycdesk.app.view.chooseCameraSurfaceTarget
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
+import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FormDefaults
@@ -428,6 +429,9 @@ class MainActivity : Activity() {
     private val controlTiles = mutableMapOf<ControlLane, LinearLayout>()
     private val controlTileLabels = mutableMapOf<ControlLane, TextView>()
     private val controlTileHints = mutableMapOf<ControlLane, TextView>()
+
+    /** 状态小字（开 / 关 / 不可用）。与名字分成两个 TextView：网格里两列要对齐，拼成一行就对不齐。 */
+    private val controlTileCaptions = mutableMapOf<ControlLane, TextView>()
     private lateinit var controlFileBody: LinearLayout
     private lateinit var controlFileEmpty: TextView
     private lateinit var controlFileOffers: LinearLayout
@@ -5491,6 +5495,16 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        /// 控制页通道按钮：每行几枚、彼此多宽的缝。两列在 360dp 竖屏下每枚约 160dp 宽，
+        /// 够放「远程桌面」四个字。
+        const val COLUMNS_PER_ROW = 2
+
+        /// 控制页通道按钮之间的缝（dp）。
+        const val TILE_GAP_DP = 8
+
+        /// 通道按钮最小高度：状态小字 20sp + 名字 + 内边距，矮了会挤成一团。
+        const val TILE_MIN_HEIGHT_DP = 76
+
         /// 远程解锁等待上限：被控端给助手进程 30s（输入 + 等 WTS 判定），这里留 5s 余量。
         /// 比远端预算短会把「其实解锁成功了」报成超时，而超时的处置里包含「已用掉一次机会」。
         const val UNLOCK_TIMEOUT_MS = 35_000L
@@ -9437,12 +9451,13 @@ class MainActivity : Activity() {
             text = "会话控制"
             textSize = 20f
             setTextColor(ui.color(R.color.nyc_text))
+            setPadding(0, 0, 0, dp(10))
             contentDescription = "会话控制页：五条通道各自开关，点远程桌面才进入画面"
         }
         col.addView(head)
 
         // 会话状态（对端 / 链路 / RTT）：用户的第一个问题永远是「我连到哪了」。
-        val statusCard = ui.card("会话状态", null)
+        val statusCard = ui.card("会话", null)
         controlMetaText = TextView(this).apply {
             text = ""
             textSize = 12f
@@ -9459,15 +9474,18 @@ class MainActivity : Activity() {
         statusCard.body.addView(controlNotice, ui.matchWrap())
         col.addView(statusCard.root, ui.cardParams())
 
-        // 五条通道：一张卡里五行，顺序固定（远程桌面 / 声音 / 摄像头 / 静音 / 文件互传）。
-        val lanesCard = ui.card("通道（每条各自开关，互不牵连）", null)
-        for (lane in ControlLane.values()) {
-            lanesCard.body.addView(buildControlTile(lane))
-        }
+        // 五条通道：两列网格，顺序固定（远程桌面 / 声音 / 摄像头 / 静音 / 文件）。
+        //
+        // 为什么从「五行整行」改成网格（用户 2026-12-12：按钮和布局太难看）：五条通道各占
+        // 一整行时，每条都要塞名字 + 状态 + 一行说明，屏上绝大多数像素落在「说明」上；
+        // 换成两列方块之后，一眼扫的是「哪几块亮着」，同一屏还能看见摄像头预览。
+        val lanesCard = ui.card("通道", null)
+        lanesCard.body.addView(buildControlGrid())
+        lanesCard.body.addView(buildControlCameraPreview())
         col.addView(lanesCard.root, ui.cardParams())
 
         // 文件互传：面板就在控制页里，不需要先进画面（先有画面再传文件正是上一版的形状）。
-        val fileCard = ui.card("文件互传", null)
+        val fileCard = ui.card("文件", null)
         controlFileBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -9481,7 +9499,7 @@ class MainActivity : Activity() {
             },
         )
         controlFileEmpty = TextView(this).apply {
-            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            text = "还没有传输"
             textSize = 11f
             setTextColor(UiPalette.INK_MUTED_ARGB)
             setPadding(0, dp(8), 0, 0)
@@ -9505,39 +9523,80 @@ class MainActivity : Activity() {
     }
 
     /** 一枚通道按钮：标题行（名字 + 状态词）+ 副标题（灰态的原因 / 开关的说明）。 */
+    /**
+     * 五枚通道按钮排成两列网格。
+     *
+     * 为什么手写行列而不上 RecyclerView：这是五枚固定按钮，没有滚动、没有复用、没有数据源；
+     * 引一个适配器只会多一层「为什么第 3 枚拿错了数据」的可能性。
+     */
+    private fun buildControlGrid(): View {
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var row: LinearLayout? = null
+        ControlLane.values().forEachIndexed { index, lane ->
+            if (index % COLUMNS_PER_ROW == 0) {
+                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                grid.addView(row, ui.matchWrap())
+            }
+            // 两列之间的缝用一半八字距，最后一列不留尾缝（否则整行会左偏）。
+            val first = index % COLUMNS_PER_ROW == 0
+            val cell = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            cell.marginStart = dp(if (first) 0 else TILE_GAP_DP / 2)
+            cell.marginEnd = dp(if (first) TILE_GAP_DP / 2 else 0)
+            row?.addView(buildControlTile(lane), cell)
+        }
+        // 最后一行只有一枚时补一个空位：那枚按钮才不会横向拉成两倍宽（宽度不齐看着像画错）。
+        val missing = ControlLane.values().size % COLUMNS_PER_ROW
+        if (missing != 0) {
+            repeat(COLUMNS_PER_ROW - missing) {
+                row?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            }
+        }
+        return grid
+    }
+
+    /**
+     * 一枚通道按钮：状态小字 + 名字 + （只在不可用时出现的）原因。
+     *
+     * 状态单独一行、字号比名字大，是刻意的：用户扫这一页要的是「哪几条开着」，不是读名字。
+     * 改前写成「摄像头 · 关」一行，长名字与短名字的行首各走各的，五枚叠起来就是不齐。
+     */
     private fun buildControlTile(lane: ControlLane): View {
         val tile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = controlTileBackground(LanePhase.OFF)
-            minimumHeight = dp(UiPalette.TOUCH_DP)
+            minimumHeight = dp(TILE_MIN_HEIGHT_DP)
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(6) }
+        }
+        val caption = TextView(this).apply {
+            text = ControlPageText.caption(LanePhase.OFF)
+            textSize = 20f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
         }
         val label = TextView(this).apply {
-            text = lane.label
-            textSize = 15f
+            text = ControlPageText.shortLabel(lane)
+            textSize = 13f
             setTextColor(ui.color(R.color.nyc_text))
+            setPadding(0, dp(2), 0, 0)
         }
         val hint = TextView(this).apply {
             textSize = 11f
             setTextColor(ui.color(R.color.nyc_text_muted))
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(4), 0, 0)
+            visibility = View.GONE
         }
+        tile.addView(caption, ui.matchWrap())
         tile.addView(label, ui.matchWrap())
         tile.addView(hint, ui.matchWrap())
-        if (lane == ControlLane.CAMERA) {
-            tile.addView(buildControlCameraPreview())
-        }
         tile.setOnClickListener { onControlLaneTapped(lane) }
         controlTiles[lane] = tile
         controlTileLabels[lane] = label
         controlTileHints[lane] = hint
+        controlTileCaptions[lane] = caption
         return tile
     }
+
 
     /** 三态底色：开 = 强调色描边，关 = 常态，不可用 = 半透明（原因写在副标题里，不靠颜色暗示）。 */
     private fun controlTileBackground(phase: LanePhase): Drawable {
@@ -9607,8 +9666,17 @@ class MainActivity : Activity() {
                 LanePhase.OFF -> "关"
                 LanePhase.UNAVAILABLE -> "不可用"
             }
-            controlTileLabels[lane]?.text = lane.label + " · " + word
-            controlTileHints[lane]?.text = view.hint
+            controlTileLabels[lane]?.text = ControlPageText.shortLabel(lane)
+            controlTileCaptions[lane]?.text = word
+            controlTileCaptions[lane]?.setTextColor(
+                if (view.phase == LanePhase.ON) UiPalette.ACCENT_ARGB else UiPalette.INK_MUTED_ARGB,
+            )
+            // 原因只在「不可用」时出现：开关两态的说明是常识别，常显只会把网格撑成说明书。
+            controlTileHints[lane]?.apply {
+                text = view.hint
+                visibility =
+                    if (ControlPageText.hintVisible(view.phase)) View.VISIBLE else View.GONE
+            }
             controlTiles[lane]?.apply {
                 background = controlTileBackground(view.phase)
                 alpha = if (view.phase == LanePhase.UNAVAILABLE) 0.6f else 1f
