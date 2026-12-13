@@ -62,6 +62,14 @@ inline DisplayTopologyProbe ProbeDisplayTopology() {
   if (::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
     return probe;
   }
+  if (path_count == 0) {
+    // 无头机 / 驱动没起来：没有任何活动输出。这不是「没测出来」，也不能再往下调
+    // QueryDisplayConfig —— 实测传 0 条路径它返回 87（ERROR_INVALID_PARAMETER），
+    // 会被误读成「枚举坏了」。结论是 active=0、indirect_only=false。
+    probe.measured = true;
+    probe.outputs = "none";
+    return probe;
+  }
   std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
   std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
   if (::QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(),
