@@ -417,8 +417,11 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
   auto served = std::make_shared<std::atomic<bool>>(false);
   nycdesk::SteadyClock stream_clock;
 
-  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
   config.print_port = false;
+  // 一条用例声明一个预算（9s → 打洞 3s / 握手 3s / 首字节 6s）：本用例要证的是"静默的打洞流
+  // 在首字节窗口到期后退掉并回到取票"，窗口必须比"真实的打洞"短，所以不用产品默认值。
+  config.budget = nycdesk::session::SessionBudget::FromMs(9000);
   // "打洞成功"交出一条真可靠流，对端是一个不会回任何包的端口：探测那一步已经过去了，
   // 这条流上一个字节都不会有 —— 这正是现场那一跳。
   config.udp_punch = [&stream_clock, served](const std::atomic<bool>*, std::unique_ptr<Socket>* out,
@@ -452,8 +455,10 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
 
   const std::string log = nycdesk::test::RunHostWhile(
       config, "col243-silent-punch", [&](const std::string& path) {
-        const std::string saw_skip =
-            nycdesk::test::WaitForLogLine(path, "session_link=udp_skipped reason=打洞通道", 8000);
+        // 等一条**事件**，时限取"整份会话预算"：它必须比首字节窗口宽，否则等的是"退得够快"
+        // 而不是"退没退"（用写死的 8000 会随预算变化时变成第二种）。
+        const std::string saw_skip = nycdesk::test::WaitForLogLine(
+            path, "session_link=udp_skipped reason=打洞通道", config.budget.total_ms);
         CHECK(!saw_skip.empty());
         relay = std::make_unique<FakeRelay>();
         CHECK(relay->port() != 0);
@@ -467,14 +472,16 @@ TEST(host_punch_relay_race_silent_punch_falls_back_to_relay) {
 
   // 前提：那条"打洞成功"的流真的交出去过（否则"退回中继"会被"根本没打洞"满足）。
   CHECK(served->load());
-  // 窗口的数值不写死：它由打洞预算推出（COL-257，PunchedFirstByteWindowMs），写死一个数
-  // 就等于把两个预算又焊回两处。这里只认「因为对端一个字都没来而退掉」这条判词。
+  // 窗口的数值不写死：它是 SessionBudget::first_byte_ms（= 打洞 + 握手），写死一个数
+  // 就等于把两个预算又焊回两处（COL-257 → NYCD-250）。这里只认「因为对端一个字都没来
+  // 而退掉」这条判词。
   CHECK(Mentions(log, "session_link=udp_skipped reason=打洞通道 "));
   CHECK(Mentions(log, "内没有收到对端任何字节"));
   CHECK(Mentions(race, "winner=relay"));
   // 判据：打洞那条腿被退掉，不是 ok；而且整段没花满一次握手预算。
   CHECK(Mentions(race, "punch=rejected"));
-  CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < 6000);
+  // 判据不是"多少毫秒"，而是"没花满一次会话预算就回到取票这条路上"。
+  CHECK(nycdesk::test::Field(race, "elapsed_ms", 99999) < config.budget.total_ms);
   // 反向断言：静默的打洞流**没有**被当成一次会话。
   CHECK(!Mentions(log, "session_link=udp "));
 }

@@ -63,7 +63,8 @@ Status DialSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,
   }
   // 走的仍是 session_tls 那一份：pin 校验、版本协商、失败路径的 observed pin 全都不变。
   // SNI 传空：会话通道的宿主身份是自签证书，判据永远是 pin（见 session_tls.hpp）。
-  return transport::DialSessionOver(std::move(stream), tls, "", handshake_timeout_ms, out, info);
+  return transport::DialSessionOver(std::move(stream), tls, "", "udp", handshake_timeout_ms, out,
+                                    info);
 }
 
 Status AcceptSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,

@@ -38,8 +38,9 @@ inline constexpr const char* kSrpGroup = "rfc5054-2048";
 // （NormalizePairCode：去空格/连字符、转大写；见 nycdesk/common/pair_code.hpp）。
 // SRP 运算本身与码长无关（口令是任意长字符串），所以 6 位旧码与 8 位新码走的是同一条路径。
 inline constexpr const char* kSrpUsername = "nycdesk";
-// 单次握手的总预算。正常本地/局域网往返在毫秒级，10s 只用来兜住死链。
-inline constexpr std::uint32_t kSrpTimeoutMs = 10000;
+// 单次握手的总预算**不在这里**：它是会话建立预算的三分之一（SessionBudget::auth_ms，
+// 见 session_budget.hpp）。曾经这里有个写死的 10000，于是慢机器上打洞多吃两秒之后，
+// 配对必然报 SRP_TIMEOUT（NYCD-250）。
 
 enum class SrpOutcome : std::uint8_t {
   Ok = 0,

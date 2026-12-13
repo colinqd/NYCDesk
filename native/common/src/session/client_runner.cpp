@@ -1707,8 +1707,11 @@ Status RunClient(const ClientConfig& config) {
     if (IsOk(punch_status) && punched_stream != nullptr) {
       transport::Socket* raw = nullptr;
       transport::SessionTlsInfo punched_info;
+      // 窗口是 first_byte_ms 而不是 handshake_ms：本端打通的那一刻，对端可能还在它自己的
+      // 打洞预算里（CI 实测差 9 秒）。用一次"自工作量"的握手窗口去等一个还在打洞的对端，
+      // 结果必然是超时 —— 错 pin 就是这样被洗成 Timeout 的（NYCD-250）。
       const Status punched_tls = DialSessionOverPunchedUdp(
-          std::move(punched_stream), tls, connect_timeout_ms, &raw, &punched_info);
+          std::move(punched_stream), tls, config.budget.first_byte_ms, &raw, &punched_info);
       if (on_peer_pin && !punched_info.peer_pin.empty()) {
         on_peer_pin(punched_info.peer_pin);
       }
@@ -1822,7 +1825,7 @@ Status RunClient(const ClientConfig& config) {
       std::fprintf(stderr, "client: --code 不是合法的配对码（8 位字母数字，或 6 位数字）\n");
       return Status::InvalidArgument;
     }
-    const SrpOutcome outcome = RunClientHandshake(*channel, clock, code, kSrpTimeoutMs);
+    const SrpOutcome outcome = RunClientHandshake(*channel, clock, code, config.budget.auth_ms);
     if (outcome == SrpOutcome::PinMismatch) {
       // 先于 srp_failed 返回：语义是"身份不对"，不是"配对超时/配对码错"。
       return Status::PinMismatch;

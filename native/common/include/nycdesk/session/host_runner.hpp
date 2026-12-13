@@ -30,6 +30,7 @@
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/host_mute.hpp"
+#include "nycdesk/session/session_budget.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -38,14 +39,6 @@
 
 namespace nycdesk {
 namespace session {
-
-// 打洞成功之后「等对端首个字节」的窗口：**由打洞预算推出**，不另立一个常量。
-//
-// +1000 是握手与一次 RTT 的余量：真正的上限是「对端把它的打洞预算跑完」那一刻，本端在那之后
-// 再等一秒还没见到一个字节，才是真的流不通（COL-243 要挡的是这种情况）。
-inline constexpr std::uint32_t PunchedFirstByteWindowMs(std::uint32_t punch_budget_ms) {
-  return punch_budget_ms + 1000;
-}
 
 // 会话里「对端一个字节都不来」的兜底窗口：**由心跳窗口推出**，不另立常量。
 //
@@ -70,16 +63,12 @@ struct HostConfig {
   // 空 = 明文。由宿主壳注入（与 input/capture 同一模式）：common 不认识 Schannel，
   // 也不该猜证书从哪来。壳必须先在启动时打印 session_tls=on spki_pin=<hex> 或明文的告警。
   transport::TlsServerIdentity* tls_identity{nullptr};
-  // 服务端握手预算（accept 之后、Channel 之前）。与 connect_timeout_ms 无关。
-  std::uint32_t tls_handshake_timeout_ms{5000};
-
-  // 打洞宣布成功之后，等对端**第一个字节**的上限（COL-243 的「探测通 ≠ 流不通」判据）。
+  // 建立阶段的几个窗口全部从这一处取（派生关系见 session_budget.hpp）。原来是三个
+  // ��不相干的写死常数，慢机器上依次到期。
   //
-  // 它必须由打洞预算推出来，不能另写一个数：对端的打洞循环可以跑满它自己的预算，本端却在
-  // 3 秒就判定这条流是死的 —— 两个预算一旦解耦，慢机器上必然出现「本端已成功、对端还在打」，
-  // 于是本端打出 udp_skipped、对端随后握手失败（COL-257 现场：客户端打洞用了 9.2 秒）。
-  // 默认值仍取 3000+1000，见 [PunchedFirstByteWindowMs]。
-  std::uint32_t punched_first_byte_ms{PunchedFirstByteWindowMs(3000)};
+  // 打洞那一份在壳注入的 `udp_punch` 回调里（PunchConfig::timeout_ms）：壳必须用同一个
+  // `budget.punch_ms` 去构造，否则又变回两个来源。
+  SessionBudget budget{SessionBudget::Default()};
   // ---- 对端静默与自家卡死（2026-12-10，COL-242）----
   //
   // 判活**不能只活在会话循环里**。现场（pid=14956）的循环卡在 GDI 回退后的重配里 16 分钟，

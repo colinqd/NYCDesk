@@ -550,7 +550,7 @@ Status ConnectAndPair(const nycdesk::session::ClientConfig& config, Channel& cha
     return Status::Ok;
   }
   const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
-      channel, clock, config.srp_code, nycdesk::session::kSrpTimeoutMs);
+      channel, clock, config.srp_code, config.budget.auth_ms);
   if (outcome == nycdesk::session::SrpOutcome::NotRequired) {
     // 对端没要求配对：必须在 stdout 留一行。静默继续会让"这次会话没做认证"变得看不出来。
     std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
@@ -1343,6 +1343,8 @@ int main(int argc, char** argv) {
                            1ull;
     punch_options.stun_candidates = stun_candidates;
     punch_options.self_local_host = self_local_host;
+    // 打洞窗口与会话里另外三个窗口同源（SessionBudget）：改总预算时四个一起变。
+    punch_options.punch_timeout_ms = config.budget.punch_ms;
     config.udp_punch = nycdesk::signaling::MakeClientPunchSource(
         session_signaling.get(), punch_options, punch_clock);
   };

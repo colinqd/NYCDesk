@@ -584,7 +584,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->peer_pin.clear();  // 新一轮会话：上一次的对端指纹不许留在快照里
   }
   config.count = (messages == 0) ? 1u : messages;
-  config.timeout_ms = (timeout_ms == 0) ? 15000u : timeout_ms;
+  // 0 = 与建立预算同一个数：会话既然有这么长去建立，就给它这么长去跑完这一轮（NYCD-250）。
+  config.timeout_ms = (timeout_ms == 0) ? config.budget.total_ms : timeout_ms;
   // 桌面常驻会话必须进入 RunClient 的视频接收分支（client_runner.cpp:565：
   // frames>0 或 receive_sec>0 才调 RunVideoClient）。否则会退回 Input 回声
   // 模式，把 host 发来的视频帧当成 Input 回声消息解码，得到"回声无法解码"
@@ -1674,6 +1675,8 @@ int32_t nycdesk_connect_via_signaling(NycdeskInstance* instance, const char* ser
         auto clock = std::make_shared<nycdesk::SteadyClock>();
         nycdesk::signaling::ClientPunchOptions punch_options{};
         punch_options.session_id = config->session_id;
+        // 打洞窗口与会话里另外三个窗口同源（SessionBudget，NYCD-250）。
+        punch_options.punch_timeout_ms = config->budget.punch_ms;
         // 每轮一条新票：服务端对重复提交是覆盖语义，换票才能把"这一轮"与上一轮分开。
         punch_options.ticket = static_cast<std::uint64_t>(
                                    std::chrono::steady_clock::now().time_since_epoch().count()) |

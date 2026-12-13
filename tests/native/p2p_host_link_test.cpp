@@ -60,16 +60,19 @@ using nycdesk::session::RunPunchExchange;
 using nycdesk::transport::UdpAddress;
 using nycdesk::transport::UdpSocket;
 
-// 打洞预算 / 等待上限**只作卡死护栏**，不作成功判据（COL-257）。
+// 会话建立的四个窗口（打洞 / SRP / 会话 TLS / 对端首字节）**只由这一个预算派生**
+// （session_budget.hpp）。本文件里不再出现任何一个窗口的毫秒数（NYCD-250）。
 //
-// 为什么旧用例会红：两端的探测循环各带 2.5s 预算，而成功要求两端在同一个窗口里都被调度上。
-// 2 核 runner 上实测过两种红法（reports/COL-257.md 有原文）：
+// 为什么旧用例会红：窗口各自写死，而成功要求两端在同一个窗口里都被调度上。2 核 runner 上
+// 实测过两种红法（reports/COL-257.md 有原文）：
 //   * 客户端跑满 16 轮、收到 2 个探测 / 1 个 ack —— 探测本身没到齐，判成超时；
 //   * 客户端打通了，宿主那 2.5s 里收到 **0** 个探测 —— 宿主的打洞线程整窗没被调度上。
 // 现在成功判据是事件：两端**都到了**打洞阶段（栅栏）→ 交换到探测包 → 打出
-// `p2p_path=udp_punched` → SRP 握上。下面这个数只在"真卡死"时才会打满，失败时把
-// 实测耗时与它一起打印出来。
-constexpr std::uint32_t kGuardMs = 20000;
+// `p2p_path=udp_punched` → SRP 握上。预算给到 30s 的理由：CI 上打洞实测吃满过 9.2s，
+// 窗口必须容纳这个量级；它只在"真卡死"时才会打满，失败时把实测耗时与它一起打印出来。
+constexpr std::uint32_t kSessionBudgetMs = 30000;
+const nycdesk::session::SessionBudget kBudget =
+    nycdesk::session::SessionBudget::FromMs(kSessionBudgetMs);
 
 using nycdesk::test::WaitForLogLine;
 
@@ -122,17 +125,17 @@ TEST(p2p_host_link_offline_poll_is_silent) {
   };
 
   // 前提落成事件：两个回调都真的被轮询到 3 次以上才收工（旧口径是"800ms 内轮询 3 次"，
-  // 那在 2 核 runner 上量的是机器有多慢 —— 见文件头 kGuardMs 的注释）。
+  // 那在 2 核 runner 上量的是机器有多慢 —— 见文件头 kSessionBudgetMs 的注释）。
   const auto polls_done = [&] { return punch_polls->load() >= 3 && relay_polls->load() >= 3; };
   const nycdesk::test::HostRun run =
-      nycdesk::test::RunHostUntil(config, "p2p-offline", polls_done, kGuardMs, stop.get());
+      nycdesk::test::RunHostUntil(config, "p2p-offline", polls_done, kBudget.total_ms, stop.get());
   const std::string& log = run.log;
 
   const bool ran = nycdesk::test::HasLine(log, "link_armed direct=1");
   std::printf(
-      "    offline_poll ran=%d punch_polls=%d relay_polls=%d len=%zu elapsed_ms=%llu guard_ms=%u\n",
+      "    offline_poll ran=%d punch_polls=%d relay_polls=%d len=%zu elapsed_ms=%llu budget_ms=%u\n",
       ran ? 1 : 0, punch_polls->load(), relay_polls->load(), log.size(),
-      static_cast<unsigned long long>(run.elapsed_ms), kGuardMs);
+      static_cast<unsigned long long>(run.elapsed_ms), kBudget.total_ms);
   CHECK(ran);
   // 前提：两个回调都被真的轮询过。否则下面三条会被"没进循环"满足。
   // satisfied=false 时把实测耗时与上限一起打出来：红的是"没轮询到"，不是"跑得慢"。
@@ -162,15 +165,15 @@ TEST(p2p_host_link_udp_session_end_to_end) {
 
   nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig("16416416", stop.get());
   config.print_port = false;
-  // 宿主默认只等 4s 首字节；CI 2 核 runner 上客户端打洞可能跑满 20s，
-  // 两个预算解耦就会「本端已成功、对端还在打」——见 HostConfig::punched_first_byte_ms。
-  config.punched_first_byte_ms = kGuardMs;
+  // 宿主等对端首字节的窗口由**同一个**预算派生（= 打洞 + 握手）：CI 2 核 runner 上客户端
+  // 打洞可能跑满 9 秒，两个预算一旦解耦就会「本端已成功、对端还在打」（NYCD-250）。
+  config.budget = kBudget;
   // 走的是**生产壳同一个入口**（RunPunchSource）：这一条用例要钉的正是"壳把打洞结果
   // 怎么交给会话"，不是另写一份等价的交接代码。
   config.udp_punch = [&host_exchange, &clock, barrier](const std::atomic<bool>*,
                                                        std::unique_ptr<nycdesk::transport::Socket>* out,
                                                        std::string* reason, LinkFacts* facts) -> Status {
-    PunchWiringConfig punch = LoopbackPunch(barrier, kGuardMs);
+    PunchWiringConfig punch = LoopbackPunch(barrier, kBudget.punch_ms);
     return nycdesk::session::RunPunchSource(PunchRole::kHost, host_exchange, punch, clock, out,
                                             reason, facts);
   };
@@ -182,14 +185,14 @@ TEST(p2p_host_link_udp_session_end_to_end) {
   const auto punch_began = std::chrono::steady_clock::now();
   // 打洞与握手都在**客户端这条线程**上完成，中间不回到测试线程。
   //
-  // 为什么：宿主拿到打洞流之后只等对端**3 秒内**的第一次开口（COL-243 的"探测通 ≠ 流通"）；
+  // 为什么：宿主拿到打洞流之后只等对端**首字节窗口内**的第一次开口（COL-243 的"探测通 ≠ 流通"）；
   // 以前这里 client.join() 之后由测试线程再建通道、再握手 —— 被调度器按住的恰恰是那个线程时，
   // 3 秒窗口在它恢复之前就过了，宿主打出 udp_skipped，用例看起来像"打洞失败"（COL-257 现场）。
   // 让同一个线程紧接着握手，第一次开口与打洞成功之间只剩一次函数调用。
   bool srp_ok = false;
   std::uint64_t srp_ms = 0;
   std::thread client([&]() {
-    PunchWiringConfig punch = LoopbackPunch(barrier, kGuardMs);
+    PunchWiringConfig punch = LoopbackPunch(barrier, kBudget.punch_ms);
     client_attempt = RunPunchExchange(PunchRole::kClient, client_exchange, punch, clock, nullptr);
     if (client_attempt.outcome != PunchOutcome::kPunched || client_attempt.stream == nullptr) {
       return;
@@ -200,7 +203,8 @@ TEST(p2p_host_link_udp_session_end_to_end) {
       return;
     }
     const auto srp_began = std::chrono::steady_clock::now();
-    srp_ok = nycdesk::session::RunClientHandshake(*channel, clock, config.require_code, kGuardMs) ==
+    srp_ok = nycdesk::session::RunClientHandshake(*channel, clock, config.require_code,
+                                                 kBudget.auth_ms) ==
              nycdesk::session::SrpOutcome::Ok;
     srp_ms = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
@@ -215,7 +219,8 @@ TEST(p2p_host_link_udp_session_end_to_end) {
           .count());
   CHECK(client_attempt.outcome == PunchOutcome::kPunched);
   // 宿主宣布打通是一个**事件**：握手成功之后它一定已经在日志里（失败时这条也能帮上归因）。
-  const bool host_punched = !WaitForLogLine(path, "p2p_path=udp_punched", kGuardMs).empty();
+  const bool host_punched =
+      !WaitForLogLine(path, "p2p_path=udp_punched", kBudget.total_ms).empty();
   CHECK(host_punched);
   stop->store(true);
   host.join();
@@ -223,10 +228,10 @@ TEST(p2p_host_link_udp_session_end_to_end) {
 
   // 打印放在 capture.Read() 之后：宿主那一段 stdout 被接走了，期间的 printf 会进日志文件。
   std::printf(
-      "    udp_client outcome=%d reason=%s elapsed_ms=%llu srp_ok=%d srp_ms=%llu guard_ms=%u\n",
+      "    udp_client outcome=%d reason=%s elapsed_ms=%llu srp_ok=%d srp_ms=%llu budget_ms=%u\n",
               static_cast<int>(client_attempt.outcome), client_attempt.reason.c_str(),
               static_cast<unsigned long long>(client_ms), srp_ok ? 1 : 0,
-              static_cast<unsigned long long>(srp_ms), kGuardMs);
+              static_cast<unsigned long long>(srp_ms), kBudget.total_ms);
   CHECK(srp_ok);
   CHECK(nycdesk::test::HasLine(log, "srp_ok method=srp6a"));
   CHECK(!nycdesk::test::HasLine(log, "InvalidArgument"));

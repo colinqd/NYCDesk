@@ -61,8 +61,12 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
 // 为什么单独一个入口而不是给 DialSession 加个"别拨号"开关：中继路径下 endpoint 根本没有
 // 意义（连的是中继，验的是宿主的证书），把两者塞进一个函数会让"到底连了谁"变成隐式知识。
 // target_name 只用于 SNI；身份判据始终是 pin（配了的话）。
+// transport 只进日志（`session_tls=… role=client transport=udp|relay`）。它是入参而不是由本层
+// 猜的原因：同一个入口服务直连/中继/打洞三条腿，写死一个值会让打洞腿的失败日志说"relay"
+// ——NYCD-250 的 CI 日志就是这样把"打洞腿握手超时"读成"中继腿"的。
 Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
-                       std::uint32_t handshake_timeout_ms, Socket** out, SessionTlsInfo* info = nullptr);
+                       const char* transport, std::uint32_t handshake_timeout_ms, Socket** out,
+                       SessionTlsInfo* info = nullptr);
 
 // 服务端接受一条已 Accept 的 TCP。identity 为空 = 明文通道（调用方显式决定，会告警）。
 // 握手失败时 *out 保持 nullptr、tcp 被关闭：调用方应当**继续 accept**（老客户端或

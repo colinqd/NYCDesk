@@ -108,7 +108,8 @@ Future<void> main() async {
   //
   // 原实现省略时填占位值 '000000'，而 client_runner.cpp:601 判的是
   // `!config.srp_code.empty()`：只要非空就发起 SRP，host 没开 --require-code 时
-  // 不应答，客户端干等 kSrpTimeoutMs=10s 后报 SRP_TIMEOUT。实测：不带 code 必超时、
+  // 不应答，客户端干等整个 SRP 窗口（当年写死 10s，现在是 SessionBudget::auth_ms）
+  // 后报 SRP_TIMEOUT。实测：不带 code 必超时、
   // 带 :310002 且 host 同码时通过。空串在下游已是「未启用 SRP」语义
   // （ffi_pairing_gateway.dart:182 `code.isEmpty ? '未启用'`），故 null → '' 正确。
   final String? auto = Platform.environment['NYCDESK_AUTOCONNECT'];

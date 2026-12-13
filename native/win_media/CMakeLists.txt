@@ -587,6 +587,20 @@ target_compile_options(signaling_link_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(signaling_link_tests PRIVATE nycdesk_common)
 add_test(NAME signaling_link COMMAND signaling_link_tests --filter=signaling_link)
 
+# ---------------------------------------------------------------------------
+# 会话建立的单一预算（NYCD-250）
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 侧也跑（native/CMakeLists.txt）。这里的理由多一条：四个窗口里有两个
+# 直接喂给 Schannel（宿主 accept 的握手预算、打洞腿的握手预算），而发布构建走 MSVC——
+# 派生公式与"零窗口=永不超时"这条判据必须在 /W4 /WX 的产物上也成立。
+add_executable(session_budget_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/session_budget_test.cpp)
+target_include_directories(session_budget_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(session_budget_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(session_budget_tests PRIVATE nycdesk_common)
+add_test(NAME session_budget COMMAND session_budget_tests --filter=session_budget)
+
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——
 # 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。

@@ -187,6 +187,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/viewer_contract_test.cpp
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
+  # 会话建立的**单一预算**（NYCD-250）：打洞/SRP/会话 TLS/对端首字节四个窗口由一个数派生。
+  # 这些人快机器上看不出毛病的关系，只有在这里被钉住才不会被改回"各自一个常数"。
+  ${NYCDESK_TEST_DIR}/session_budget_test.cpp
   ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
   # schema_rev 28（COL-248）：中继等配对的预算由票据寿命决定，不是拍脑袋的 7 秒。
   # 同一个 8 秒到达的对端：旧口径必红、新口径必绿（真回环 socket + 假中继）。
@@ -385,6 +388,8 @@ set(NYCDESK_TEST_SUITES
     viewer_contract
     log_event
     receive_sec
+    # 会话建立的单一预算（NYCD-250）：用例名前缀即过滤词，拼错 = 一条都没跑。
+    session_budget
     relay_prelude
     candidate_reach
     # 长驻宿主：会话之间的监听存活（NYCD-202）；前缀即过滤词，拼错 = 一条都没跑。

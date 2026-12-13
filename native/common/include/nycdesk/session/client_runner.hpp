@@ -25,6 +25,7 @@
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
+#include "nycdesk/session/session_budget.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -367,7 +368,12 @@ struct ClientConfig {
   // 这条通道承载屏幕内容与键鼠，明文只有显式 --insecure-plaintext 才允许。
   transport::SessionTlsConfig tls;
   std::uint32_t count{1};        // 发多少条并等回声
-  std::uint32_t timeout_ms{15000};  // 整轮超时（不是单条）
+  // 建立阶段的几个窗口全部从这一处取（派生关系见 session_budget.hpp）。打洞那一份由壳
+  // 用它构造打洞回调的 PunchConfig，其余三个在 RunClient 里取。
+  SessionBudget budget{SessionBudget::Default()};
+  // 整轮（会话内）超时，不是建立阶段的窗口。默认跟总预算同量级：一条会话既然能在
+  // budget.total_ms 内建立起来，给它同样的时间跑完这一轮是唯一不互相打架的口径。
+  std::uint32_t timeout_ms{SessionBudget::Default().total_ms};
   bool print_state{false};
   // 反证模式：发一条 **max_message_bytes + 1** 的消息，断言被本地拒收（InvalidArgument）。
   // 用来证明"上限真的生效"，而不是"上限写在头文件里没人用"。

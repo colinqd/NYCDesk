@@ -2056,8 +2056,8 @@ int RunMain(int argc, char** argv) {
     // 第三路：UDP 打洞（NYCD-158）。被控端只在对端发起 punch_offer(113) 时才动 ——
     // 没人想打洞就一个 socket 都不开（理由见 p2p_wiring.hpp 的 PunchRole）。
     //
-    // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
-    // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打。
+    // 这里会阻塞最多 HostConfig::budget.punch_ms（默认 5s）把打洞跑完：这是**故意的**。
+    // 打洞必须两端的探测在同一时间窗里互相穿过，中途放弃等于白打。
     //
     // 但它**不再占住等待线程**（2026-12-07，NYCD-170）：RunHost 把这条回调放在自己的
     // 线程上跑，等待线程同时继续取中继票 —— 先成的先用。`cancel` 是那一边赢下之后
@@ -2079,6 +2079,10 @@ int RunMain(int argc, char** argv) {
       exchange.SeedOffer(offer);
       nycdesk::session::PunchWiringConfig punch;
       punch.session_id = offer.session_id;
+      // 打洞窗口与会话里另外三个窗口同源（SessionBudget）：总预算改一处，四个一起变。
+      // 以前这里各自是 PunchConfig 的默认 3000，于是慢机器上「本端打通、对端还在打」（NYCD-250）。
+      punch.punch.timeout_ms = config.budget.punch_ms;
+      punch.peer_wait_ms = config.budget.punch_ms;
       if (!stun_candidates.empty()) {
         punch.stun_server = stun_candidates.front();
       }

@@ -117,7 +117,8 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
 }
 
 Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
-                       std::uint32_t handshake_timeout_ms, Socket** out, SessionTlsInfo* info) {
+                       const char* transport, std::uint32_t handshake_timeout_ms, Socket** out,
+                       SessionTlsInfo* info) {
   if (tcp == nullptr || out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -151,14 +152,14 @@ Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls,
                                               PinSubjectFor(tls));
   if (!IsOk(handshaken)) {
     RecordObserved(std::string(socket->peer_pin()), info);
-    std::printf("session_tls=failed role=client transport=relay\n");
+    std::printf("session_tls=failed role=client transport=%s\n", transport);
     std::fflush(stdout);
     socket->Close();
     return handshaken;
   }
   (void)socket->SetTimeout(5000, 30000);
-  std::printf("session_tls=%s role=client transport=relay peer_pin=%.*s\n",
-              std::string(socket->negotiated_version()).c_str(),
+  std::printf("session_tls=%s role=client transport=%s peer_pin=%.*s\n",
+              std::string(socket->negotiated_version()).c_str(), transport,
               static_cast<int>(socket->peer_pin().size()), socket->peer_pin().data());
   std::fflush(stdout);
   if (info != nullptr) {

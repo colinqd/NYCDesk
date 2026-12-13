@@ -477,12 +477,11 @@ enum class PunchStep : std::uint8_t { kNothing, kStream, kLost };
 // 打洞宣布成功之后，这条流必须先用**对端的一个字节**证明它能用（COL-243）：
 // 现场是 `p2p_path=udp_punched` 之后同一条通道上的会话 TLS 整整 10 秒收不到一条记录，
 // 而那 10 秒里等待线程一次都没有回去看中继票与直连 —— 两条路都死，界面还在转。
-// 3 秒与打洞预算同一个量级：真能用的路径，对端的第一片在一个 RTT 内就到了。
-// 窗口由打洞预算推出（HostConfig::punched_first_byte_ms）：这两个预算解耦过一次，
-// 代价是慢机器上必红 —— 那条判据本来就是「对端可能还在打洞」。
+// 窗口是 SessionBudget::first_byte_ms（= punch + handshake）：这条判据的前提就是
+// 「对端可能还在打洞」，所以它必须能覆盖对端整份打洞预算再外加一次握手（NYCD-250）。
 
 // 打洞腿的结论 → 一条**还没握手**的原始流（kStream 时 *stream / *facts 已填）。
-// 会话 TLS 不在这里做：见 punched_first_byte_ms 的理由（握手是 10 秒级的阻塞动作，
+// 会话 TLS 不在这里做：见 first_byte_ms 的理由（握手是整个 handshake_ms 量级的阻塞动作，
 // 而这条规则的原话是"凡是可能阻塞一个预算的取流动作都不许出现在等待线程上"）。
 PunchStep TakePunchLeg(PunchLeg& punch, std::unique_ptr<Socket>* stream, LinkFacts* facts) {
   std::unique_ptr<PunchLegResult> result = punch.Take();
@@ -521,7 +520,7 @@ bool AcceptOnPunchedStream(const HostConfig& config, std::unique_ptr<Socket> str
   std::unique_ptr<Socket> session_socket;
   const Status udp_tls =
       AcceptSessionOverPunchedUdp(std::move(stream), config.tls_identity,
-                                  config.tls_handshake_timeout_ms, &session_socket, config.tls_info);
+                                  config.budget.handshake_ms, &session_socket, config.tls_info);
   if (!IsOk(udp_tls) || session_socket == nullptr) {
     std::fprintf(stderr, "host: 打洞通道上的会话 TLS 握手失败（%s），继续等直连/中继\n",
                  StatusName(udp_tls));
@@ -605,7 +604,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (punched_candidate != nullptr && SinceMs(wait_began) >= punched_deadline_ms) {
       std::printf(
           "session_link=udp_skipped reason=打洞通道 %ums 内没有收到对端任何字节（探测通、流不通）\n",
-          config.punched_first_byte_ms);
+          config.budget.first_byte_ms);
       std::fflush(stdout);
       punched_candidate.reset();
       punch.Reject();
@@ -624,7 +623,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       const auto tls_began = std::chrono::steady_clock::now();
       const Status tls_status =
           transport::AcceptSession(std::move(accepted_owner), config.tls_identity,
-                                   config.tls_handshake_timeout_ms, &session_socket, config.tls_info);
+                                   config.budget.handshake_ms, &session_socket, config.tls_info);
       {
         const std::uint64_t tls_ms = SinceMs(tls_began);
         tls_wait_ms += tls_ms;
@@ -658,7 +657,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     // 已经交出一条流：对端要是已经开口就当场握（局域网里它就在同一个 RTT 内），
     // 否则留在这里等下一拍 —— 中继票与直连在等待期间照常轮询。
     if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
-      punched_deadline_ms = SinceMs(wait_began) + config.punched_first_byte_ms;
+      punched_deadline_ms = SinceMs(wait_began) + config.budget.first_byte_ms;
       if (accept_punched()) {
         return Status::Ok;
       }
@@ -704,7 +703,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       // 先成的先用 —— 这一眼让"两条腿真的在并发"成为日志里可验证的事实
       // （`session_race winner=udp punch=ok relay=granted`），而不只是一句设计说明。
       if (TakePunchLeg(punch, &punched_candidate, &punched_facts) == PunchStep::kStream) {
-        punched_deadline_ms = SinceMs(wait_began) + config.punched_first_byte_ms;
+        punched_deadline_ms = SinceMs(wait_began) + config.budget.first_byte_ms;
         if (accept_punched()) {
           return Status::Ok;
         }
@@ -763,9 +762,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     std::unique_ptr<Socket> joined(std::move(relay_stream));
     std::unique_ptr<Socket> session_socket;
     const auto relay_tls_began = std::chrono::steady_clock::now();
-    const Status relay_tls =
-        transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
-                                 &session_socket, config.tls_info);
+    const Status relay_tls = transport::AcceptSession(std::move(joined), config.tls_identity,
+                                                      config.budget.handshake_ms, &session_socket,
+                                                      config.tls_info);
     {
       const std::uint64_t tls_ms = SinceMs(relay_tls_began);
       tls_wait_ms += tls_ms;
@@ -1757,10 +1756,10 @@ Status RunHost(const HostConfig& config) {
     bool client_spoke = false;
     // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
     // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
-    const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
-                                                &peer_device,
-                                                capture != nullptr && capture->cursor_baked(),
-                                                host_displays, &client_spoke);
+    const SrpOutcome outcome =
+        RunHostHandshake(*channel, clock, config.require_code, config.budget.auth_ms, &peer_device,
+                         capture != nullptr && capture->cursor_baked(), host_displays,
+                         &client_spoke);
     if (outcome != SrpOutcome::Ok) {
       // 直连的探测（App 只看一次证书就关）会走到这里：TLS 握手成功、一条 SRP 消息都没来。
       // 这不是认证失败，也不能当会话失败进退避 —— 若当成失败，探测本身就抬高管主的退避，

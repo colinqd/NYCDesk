@@ -60,9 +60,13 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
 
   /// 握手判定的总时限（v1.13）：等"真的连上"或"真的失败"，两者都不来就判超时。
   ///
-  /// 12s = SRP 超时（10s，srp_handshake.hpp 的 kSrpTimeoutMs）+ TLS 握手（5s）的
-  /// 量级之上留一点余量。**不能更短**：短于 SRP 超时就会把"配对失败"错判成"超时"，
+  /// 12s 是**界面等待**的上限，不是会话建立的预算：那四个窗口（打洞 / SRP / 会话 TLS /
+  /// 对端首字节）由原生层从**一个**总预算派生（nycdesk/session/session_budget.hpp，
+  /// 默认 15s → 打洞 5s / SRP 5s / 握手 5s / 等对端 10s）。
+  /// **不能短于"一次 SRP + 一次握手"**（默认 10s）：短了就会把"配对失败"错判成"超时"，
   /// 那正是 COL-77 之前的形态（固定 400ms 宽限期，SRP 还没出结果就宣布成功）。
+  /// 注意它没有和原生预算自动同步：调大 SessionBudget 时这里要跟着看（FFI 还没有导出
+  /// 预算值，NYCD-250 报告里记为待办）。
   final Duration handshakeTimeout;
 
   /// 注入统计轮询间隔（Q1）。被控端本身按 1s/20 条节流推送，产品用 1s 足够；
