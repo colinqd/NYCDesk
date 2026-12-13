@@ -698,9 +698,15 @@ bool BuildSelfSignedIdentity(const char* subject_cn, long validity_days, EVP_PKE
   return true;
 }
 
-// PFX（PKCS#12）→ 证书 + 私钥。部署身份的路径：私钥来自运维签发的文件，不由本进程生成。
+// PFX（PKCS#12）→ 证书 + 私钥 + **随链的额外证书**。部署身份的路径：私钥来自运维签发的文件，
+// 不由本进程生成。
+//
+// 为什么要把 extra 交出去（D-053）：钉中间 CA 的主控端要求服务端**把签发叶子的 CA 随叶子
+// 一起发出来**，发不出来就是 TLS_CHAIN_INCOMPLETE。改前这里把 `PKCS12_parse` 的 extra 直接
+// 释放，于是 Linux 宿主永远只发叶子 —— 一个 pin 中间 CA 的主控端连它必然失败，而 Windows 侧
+// （Schannel 把 PFX 里的链一起带上）没有这个问题。
 bool LoadPfxIdentity(const std::string& path, const std::string& password, EVP_PKEY** out_key,
-                     X509** out_cert) {
+                     X509** out_cert, std::vector<X509*>* out_extra) {
   FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
     std::fprintf(stderr, "tls: 打不开 PKCS#12 %s\n", path.c_str());
@@ -717,11 +723,11 @@ bool LoadPfxIdentity(const std::string& path, const std::string& password, EVP_P
   STACK_OF(X509)* extra = nullptr;
   const int ok = PKCS12_parse(p12, password.c_str(), &key, &cert, &extra);
   PKCS12_free(p12);
-  if (extra != nullptr) {
-    sk_X509_pop_free(extra, X509_free);
-  }
   if (ok != 1 || key == nullptr || cert == nullptr) {
     std::fprintf(stderr, "tls: PKCS#12 里没有可用的证书+私钥（密码错？）\n");
+    if (extra != nullptr) {
+      sk_X509_pop_free(extra, X509_free);
+    }
     if (key != nullptr) {
       EVP_PKEY_free(key);
     }
@@ -729,6 +735,24 @@ bool LoadPfxIdentity(const std::string& path, const std::string& password, EVP_P
       X509_free(cert);
     }
     return false;
+  }
+  if (extra != nullptr) {
+    // 栈里的证书所有权本来归本函数。要链的调用方把它们接走（自己释放），
+    // 不要链的（持久身份自签，没有链）就地释放 —— 只释放栈容器，不删证书本体。
+    for (int index = 0; index < sk_X509_num(extra); ++index) {
+      X509* item = sk_X509_value(extra, index);
+      if (item == nullptr) {
+        continue;
+      }
+      // 有的 PKCS#12 会把叶子也塞进 extra：再带一遍没有意义，且 "叶子签发自己" 会让
+      // 客户端的签发校验多出一条假候选。同一张证书按 DER 比（X509_cmp）而不是比指针。
+      if (out_extra != nullptr && X509_cmp(item, cert) != 0) {
+        out_extra->push_back(item);
+      } else {
+        X509_free(item);
+      }
+    }
+    sk_X509_free(extra);
   }
   *out_key = key;
   *out_cert = cert;
@@ -866,7 +890,7 @@ bool LoadStoredIdentity(const std::string& base_path, EVP_PKEY** out_key, X509**
     }
     // 写完再读回来：落盘的文件本身必须能被同一套加载路径读出来，否则"写成功、下次起不来"
     // 会在下一次启动才暴露。
-    if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert)) {
+    if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert, nullptr)) {
       if (error != nullptr) {
         *error = "身份文件写完后读回失败（" + pfx_path + "）；备份后删掉它重启会重新生成";
       }
@@ -875,7 +899,7 @@ bool LoadStoredIdentity(const std::string& base_path, EVP_PKEY** out_key, X509**
     if (created != nullptr) {
       *created = true;
     }
-  } else if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert)) {
+  } else if (!LoadPfxIdentity(pfx_path, std::string(), out_key, out_cert, nullptr)) {
     if (error != nullptr) {
       *error = "会话身份文件不可用（" + pfx_path +
                "）：文件损坏或不是 PKCS#12；备份后删掉它重启才会生成新身份（主控端需重新确认指纹）";
@@ -925,12 +949,16 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
       X509_free(cert_);
       cert_ = nullptr;
     }
+    for (X509* item : extra_certs_) {
+      X509_free(item);
+    }
+    extra_certs_.clear();
   }
 
   Status Load(const TlsServerIdentityOptions& options, TlsServerIdentityInfo* info) {
     bool loaded = false;
     if (!options.pfx_path.empty()) {
-      loaded = LoadPfxIdentity(options.pfx_path, options.pfx_password, &key_, &cert_);
+      loaded = LoadPfxIdentity(options.pfx_path, options.pfx_password, &key_, &cert_, &extra_certs_);
       if (!loaded) {
         if (info != nullptr) {
           info->error = "读取 PKCS#12 失败（密码错或文件不是 PKCS#12）：" + options.pfx_path;
@@ -984,6 +1012,17 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
     if (SSL_CTX_use_certificate(ctx_, cert_) != 1 || SSL_CTX_use_PrivateKey(ctx_, key_) != 1) {
       return Status::Internal;
     }
+    // 把 PFX 里的签发 CA 随叶子一起发出去（D-053）：钉中间 CA 的主控端**必须**收到它，
+    // 否则它在自己那一侧会算不出签发者，报 TLS_CHAIN_INCOMPLETE —— 而这个失败发生在客户端，
+    // 服务端日志里只看到「握手完成」，是最难查的一类。
+    // add1 增加引用计数：证书所有权仍在本对象（析构里统一释放），ctx 只借。
+    // 用 add1_chain_cert 而不是 add_extra_chain_cert：前者是 1.1.0 起的显式"引用计数 +1"
+    // 口径，后者在 3.0 里没有 add1 变体，所有权语义要靠文档推断 —— 这条路径不值得赌。
+    for (X509* item : extra_certs_) {
+      if (SSL_CTX_add1_chain_cert(ctx_, item) != 1) {
+        return Status::Internal;
+      }
+    }
     // 双向认证：要求客户端出示证书。这里**不**做链校验、也不做签发校验，理由与客户端路径
     // 的区别必须写清：会话通道的身份是进程内一次性**自签叶子**（没有 CA、没有链），被 pin
     // 的对象就是这张叶子本身 —— 比对它的 SPKI 等于比对它唯一的公钥，不存在"谁签发了它"
@@ -1013,6 +1052,8 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
   X509* cert_{nullptr};
   std::string pin_;
   std::string required_client_pin_;
+  // PFX 里除叶子之外的证书（运维签发的中间 CA）。挂在 ctx 上随链发出，析构时释放。
+  std::vector<X509*> extra_certs_;
 };
 
 }  // namespace
