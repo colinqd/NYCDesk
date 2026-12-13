@@ -40,6 +40,12 @@ abs_cap_ratio = 0.015
 
 # 滑动窗口 token 数（N=40：约 8~12 行 C++，足以避开「同类语句自然相似」的误报）
 window_tokens = 40
+# 余量低于该值判「黄」：不是失败，但必须显眼（下一批先抽公共段再写新测试）。
+# 2026-12-13 B4 从 dupcheck.py 的 Python 常量搬到这里：写在 Python 里的判据对 rules_guard
+# 不可见，改一个字符没有任何东西会响 —— 而「黄色线」直接决定下一批要不要先还债。
+yellow_headroom = 200
+# 棘轮：同一份 input_digest 下 dup 较基线下降超过该比例要人工确认（工具/口径被动的信号）。
+baseline_drop_max = 0.20
 # 小于该 token 数的文件不参与检测（避免 trivial 文件拉高比例）
 min_tokens_per_file = 120
 # 报告前 N 个重复块

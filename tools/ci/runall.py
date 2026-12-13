@@ -94,6 +94,11 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("boundary", "platform_budget_registered_under_limit"),
     ("boundary", "platform_budget_registered_over_limit"),
     ("boundary", "platform_budget_unregistered_uses_default"),
+    # 去注释器认字符串（2026-12-13 B4）：字符串里的注释符不许吞掉后面的代码、真注释仍忽略、
+    # raw 串与 ${...} 模板之后代码仍可见。少一条就说明「什么算注释」又退回旧实现。
+    ("boundary", "boundary_strip_string_hides_nothing"),
+    ("boundary", "boundary_strip_real_comments_ignored"),
+    ("boundary", "boundary_strip_raw_and_template"),
     ("contract", "contract_tampered.hpp"),
     ("contract", "contract_renamed_error"),
     ("contract", "required_missing.json"),
@@ -109,8 +114,11 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("semantic", "semantic_clean_pass"),
     ("semantic", "semantic_value_drift"),
     ("semantic", "semantic_symbol_renamed"),
-    # 配对表本身被删到 <8 组（含写成空表）必须红：否则「删配对」就是关门禁。
-    ("semantic", "semantic_pair_table_too_small"),
+    # 配对表的下限（2026-12-13 B4）：删掉一组必须红、新类别没登记下限必须红、
+    # 整张 [floors] 被删也必须红。三条合起来才挡得住「44 组删到 8 组还全绿」。
+    ("semantic", "semantic_pair_deleted"),
+    ("semantic", "semantic_category_without_floor"),
+    ("semantic", "semantic_floors_missing"),
     ("semantic", "semantic_restored_green"),
     # 扫描码表三端一致（P2-K5，独立门禁）：三个场景（NumLock 漂移 / Dart 丢 E0 位 / 手写扩展位常量）
     ("scancode", "scancode_numlock_plain"),
@@ -139,6 +147,12 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     # 2026-12-03 第 10 道门禁的两条自检：改一个字符必须被抓到；删掉锁文件本身也必须红。
     ("rules_guard", "rules_guard_threshold_one_char"),
     ("rules_guard", "rules_guard_lock_deleted"),
+    # 判据的输入不止 rules.toml（2026-12-13 B4）：配对表按组锁定、CLIFF_PIN 与 common_sync
+    # 排除名单各一条文本型判据、余量黄线从 Python 搬进 [dup]。四条都必须能红。
+    ("rules_guard", "rules_guard_semantic_pair_deleted"),
+    ("rules_guard", "rules_guard_cliff_pin_changed"),
+    ("rules_guard", "rules_guard_exclusion_list_changed"),
+    ("rules_guard", "rules_guard_dup_yellow_changed"),
     # 2026-12-03：--only 的局部结果不许冒充全绿——首行必须 PARTIAL:（编排层自检）。
     ("runall", "partial_banner"),
     # COL-261 的下载器（tools/ci/fetch_pinned.sh）不是门禁，但它守的是**所有下载**这条公共路径：

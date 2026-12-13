@@ -48,11 +48,22 @@ DEFAULT_ABS_FLOOR_TOKENS = 5700
 DEFAULT_ABS_CAP_RATIO = 0.015
 # dup 棘轮基线（tools/ci/dup_baseline.json，由 --update-baseline 写成、被本脚本校验）。
 BASELINE_REL = Path("tools/ci/dup_baseline.json")
-# 余量低于这个数打 YELLOW：仍算通过，但下一批要先抽公共段再写新测试（不许抬 cap）。
-# 为什么是 200：约等于一份 40 行测试夹具的 token 量——到这一步说明再来一份就撞墙。
-YELLOW_HEADROOM = 200
-# 重复量较基线下降超过这个比例判红：见 ratchet() 的说明。
-BASELINE_DROP_MAX = 0.20
+# 余量与棘轮下降这两条判据的**取值在 rules.toml [dup]**（`yellow_headroom` /
+# `baseline_drop_max`），由 rules_guard 锁着。2026-12-13 之前它们是这里的 Python 常量：
+# 改一个字符没有任何东西会响，而 yellow 线直接决定「下一批要不要先还债」。
+# 缺 key 直接报错而不是回落到默认值 —— 回落等于给「删掉这行」留了一条静默放宽的路。
+DUP_JUDGEMENT_KEYS = ("yellow_headroom", "baseline_drop_max")
+
+
+def judgement(config: dict) -> tuple[int, float]:
+    """从 [dup] 取 (yellow_headroom, baseline_drop_max)；缺任何一条都是硬错误。"""
+    missing = [key for key in DUP_JUDGEMENT_KEYS if key not in config]
+    if missing:
+        raise SystemExit(
+            f"rules.toml [dup] 缺少判据 {', '.join(missing)}："
+            "这两条不许有 Python 默认值（回落就是静默放宽），请写进 rules.toml 并重签 rules.lock.json"
+        )
+    return int(config["yellow_headroom"]), float(config["baseline_drop_max"])
 
 
 @dataclass(frozen=True)
@@ -367,7 +378,8 @@ def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
       * digest 不同 = 代码变了 → 与基线不可比，本轮不报警，只提示用 --update-baseline
         把本次实测值写成新记录（基线文件由提交者显式刷新，门禁自己不写）；
       * digest 相同而 dup_tokens 变了 = 工具或口径变了（results 不该变）→ FAIL 人工确认；
-        其中下降 > BASELINE_DROP_MAX 的按「基线 X → 现在 Y」点名。
+        其中下降 > baseline_drop_max（rules.toml [dup]，被 rules_guard 锁着）的按
+        「基线 X → 现在 Y」点名。
     """
     if baseline is None:
         return {
@@ -397,10 +409,11 @@ def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
             "baseline_dup_tokens": base,
         }
     if report.dup_tokens != base:
+        drop_max = judgement(config)[1]
         drop = 1.0 - (report.dup_tokens / float(base))
         where = (
-            f"基线 {base} → 现在 {report.dup_tokens}，掉了 {drop:.0%}（> {BASELINE_DROP_MAX:.0%}）"
-            if drop > BASELINE_DROP_MAX
+            f"基线 {base} → 现在 {report.dup_tokens}，掉了 {drop:.0%}（> {drop_max:.0%}）"
+            if drop > drop_max
             else f"基线 {base} → 现在 {report.dup_tokens}"
         )
         detail = (
@@ -411,11 +424,15 @@ def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
     return {"status": "ok", "detail": f"与基线一致（{base}）且 input_digest 相同", "baseline_dup_tokens": base}
 
 
-def dup_status(headroom: int, passed: bool) -> str:
-    """三态：fail / yellow（余量 < YELLOW_HEADROOM，仍通过但显眼）/ pass。"""
+def dup_status(headroom: int, passed: bool, yellow_headroom: int) -> str:
+    """三态：fail / yellow（余量 < yellow_headroom，仍通过但显眼）/ pass。
+
+    `yellow_headroom` 由调用方从 [dup] 传进来（被 rules_guard 锁着），不在这里给默认值：
+    默认值就是「改不动的那一份判据」，正是这道门要防的东西。
+    """
     if not passed:
         return "fail"
-    return "yellow" if headroom < YELLOW_HEADROOM else "pass"
+    return "yellow" if headroom < yellow_headroom else "pass"
 
 
 @dataclass(frozen=True)
@@ -506,7 +523,7 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], int, bool]:
     detected.extend(_selftest_proportional_cap(root))
     detected.extend(_selftest_cap_resolution())
     detected.extend(_selftest_ratchet(root))
-    detected.extend(_selftest_dup_status())
+    detected.extend(_selftest_dup_status(rules))
     expected = len(fixtures) + _FIXED_SELFTEST_CASES
     return detected, expected, len(detected) >= expected
 
@@ -550,6 +567,10 @@ _SCALED_SELFTEST_RULES = {
     "window_tokens": 40,
     "min_tokens_per_file": 120,
     "max_blocks": 10,
+    # 自测树用的是**缩小后的阈值**（好让几十行的临时树也能触发），但两条判据（yellow 线、
+    # 棘轮下降线）必须显式给：judgement() 没有默认值，缺了就报错。
+    "yellow_headroom": 200,
+    "baseline_drop_max": 0.20,
 }
 
 
@@ -686,19 +707,27 @@ def _selftest_ratchet(root: Path) -> list[dict]:
     return detected
 
 
-def _selftest_dup_status() -> list[dict]:
-    """余量三态边界一次验三条：199 → yellow、200 → pass、-1 → fail。
+def _selftest_dup_status(rules: dict) -> list[dict]:
+    """余量三态边界一次验三条：yellow-1 → yellow、yellow → pass、-1 → fail。
 
-    钉住的是「快撞墙要提前喊」这条判据本身：把 YELLOW_HEADROOM 改小，199/200 这条
+    钉住的是「快撞墙要提前喊」这条判据本身：把 [dup].yellow_headroom 改小，边界这条
     立刻变 pass，自测就缺一条。三条都断在同一个 fixture 里，只占自测清单一行。
+
+    边界值**从配置读**而不是写死 200：判据的取值只有一处（rules.toml，被 rules_guard
+    锁着），自测验的是「边界语义」而不是「那个数字」。改配置要重签锁文件并写理由，
+    改完之后这条自测仍然验同一个语义。
     """
-    cases = [(199, True, "yellow"), (200, True, "pass"), (-1, False, "fail")]
-    actual = [(headroom, passed, dup_status(headroom, passed)) for headroom, passed, _ in cases]
+    yellow = judgement(rules.get("dup", {}))[0]
+    cases = [(yellow - 1, True, "yellow"), (yellow, True, "pass"), (-1, False, "fail")]
+    actual = [(headroom, passed, dup_status(headroom, passed, yellow)) for headroom, passed, _ in cases]
     if actual == cases:
         return [
             {
                 "fixture": "dup_status_boundary_199_200_neg1",
-                "detail": "headroom 199 → yellow、200 → pass、-1 → fail（YELLOW_HEADROOM=200 的边界）",
+                "detail": (
+                    f"headroom {yellow - 1} → yellow、{yellow} → pass、-1 → fail"
+                    f"（[dup].yellow_headroom={yellow} 的边界）"
+                ),
             }
         ]
     return []
@@ -748,8 +777,8 @@ def main(argv: list[str]) -> int:
             "total_tokens": report.total_tokens,
             "abs_cap": int(evaluate(report, config).cap),
             "abs_headroom": int(evaluate(report, config).headroom),
-            "yellow_headroom": YELLOW_HEADROOM,
-            "drop_max": BASELINE_DROP_MAX,
+            "yellow_headroom": judgement(config)[0],
+            "drop_max": judgement(config)[1],
             "files": report.files,
             "input_digest": report.input_digest,
         }
@@ -768,7 +797,7 @@ def main(argv: list[str]) -> int:
     abs_cap, abs_mode = verdict.cap, verdict.mode
     # 棘轮「基线缺失 / digest 相同而数值漂移」判红；digest 不同（代码变了）不报警，只提示刷新。
     passed = verdict.passed and ratchet_state["status"] in ("ok", "stale")
-    status = dup_status(verdict.headroom, passed)
+    status = dup_status(verdict.headroom, passed, judgement(config)[0])
     payload = {
         "gate": "dup",
         "status": "pass" if passed else "fail",
@@ -788,7 +817,7 @@ def main(argv: list[str]) -> int:
         # 棘轮结果与三态：yellow 不是失败，但必须显眼（下一批先抽公共段）。
         "ratchet": ratchet_state,
         "dup_status": status,
-        "yellow_headroom": YELLOW_HEADROOM,
+        "yellow_headroom": judgement(config)[0],
         "tooling": bool(args.include_tooling),
         # 口径参数一并落进载荷：两份报告数字不同时，先看 window/min 是不是同一套。
         "window_tokens": int(config.get("window_tokens", 40)),
@@ -813,7 +842,7 @@ def main(argv: list[str]) -> int:
     ]
     if status == "yellow":
         lines.append(
-            f"  YELLOW 余量 {verdict.headroom} < {YELLOW_HEADROOM}：下一批先抽公共段再写新测试（不许抬 cap）"
+            f"  YELLOW 余量 {verdict.headroom} < {judgement(config)[0]}：下一批先抽公共段再写新测试（不许抬 cap）"
         )
     lines.append(f"  ratchet={ratchet_state['status']} {ratchet_state['detail']}")
     lines += [f"  {m.file_a}:{m.line_a} <-> {m.file_b}:{m.line_b} ({m.tokens} tokens)" for m in report.matches]

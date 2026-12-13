@@ -62,26 +62,164 @@ class BoundaryReport:
     platform_loc: dict[str, int] = field(default_factory=dict)
 
 
+def _is_word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _cpp_raw_terminator(text: str, index: int) -> tuple[int, str] | None:
+    """`R"delim( ... )delim"` 的起始位置 → (正文起点, 终止串)。
+
+    C++ 原始字符串里 `//` 与 `/*` 都是字面内容；不认它就会把整段代码吞进注释。
+    前缀要求 `R` 前面不是标识符字符（避免命中 `XR"` 这类标识符后缀）。
+    """
+    if index > 0 and _is_word_char(text[index - 1]):
+        return None
+    if not text.startswith('R"', index):
+        return None
+    cursor = index + 2
+    limit = min(len(text), index + 18)
+    while cursor < limit and text[cursor] != "(":
+        if text[cursor] in ' \\\\)"\n':
+            return None
+        cursor += 1
+    if cursor >= limit or text[cursor] != "(":
+        return None
+    delimiter = text[index + 2 : cursor]
+    return cursor + 1, ")" + delimiter + '"'
+
+
 def strip_comments(text: str) -> list[str]:
-    """去掉 // 与 /* */ 注释（保留行结构），返回逐行文本。"""
+    """去掉 // 与 /* */ 注释（保留行结构），返回逐行文本。
+
+    **字符串与字符字面量里的注释符不算注释**（2026-12-13 B4）。旧实现只认 `//` 与
+    `/*`，于是 `MainActivity.kt` 里一行 `type = "*/*"` 就开了一个块注释，把它后面直到
+    下一个 `*/` 的真实代码全变成空格 —— 那些行对规则 ③/⑤ 完全不可见，而门禁照常 PASS。
+    认字符串之后，「不可见」只可能来自真注释。
+
+    认的形态：`"..."`（含转义）、三个双引号包裹的 raw 串（Kotlin/Dart）、`'...'`（字符与单引号串）、
+    `R"(...)"`（C++ raw）、`r"..."` / `r'...'`（Dart raw）、Kotlin/Dart 的 `${...}` 模板
+    （模板里回到代码态，允许嵌套字符串与嵌套模板）。
+    """
     out: list[str] = []
+    # 栈里每层是 [模式, 额外状态]；`code` 是根。
+    stack: list[list] = [["code", 0]]
     index = 0
     size = len(text)
+
+    def emit(chunk: str) -> None:
+        out.append(chunk)
+
+    def emit_blank(count: int) -> None:
+        out.append(" " * count)
+
     while index < size:
+        mode = stack[-1][0]
         char = text[index]
         nxt = text[index + 1] if index + 1 < size else ""
-        if char == "/" and nxt == "/":
-            while index < size and text[index] != "\n":
+
+        if mode in ("code", "template"):
+            if char == "/" and nxt == "/":
+                stack.append(["line", 0])
+                emit_blank(2)
+                index += 2
+                continue
+            if char == "/" and nxt == "*":
+                stack.append(["block", 0])
+                emit_blank(2)
+                index += 2
+                continue
+            if mode == "template":
+                if char == "{":
+                    stack[-1][1] += 1
+                elif char == "}":
+                    if stack[-1][1] == 0:
+                        stack.pop()
+                        emit(char)
+                        index += 1
+                        continue
+                    stack[-1][1] -= 1
+            if char == '"':
+                if text.startswith('"""', index):
+                    stack.append(["raw", 3])
+                    emit('"""')
+                    index += 3
+                    continue
+                stack.append(["string", '"'])
+                emit(char)
                 index += 1
-            continue
-        if char == "/" and nxt == "*":
-            index += 2
-            while index < size and not (text[index] == "*" and index + 1 < size and text[index + 1] == "/"):
-                out.append("\n" if text[index] == "\n" else " ")
+                continue
+            if char == "'":
+                stack.append(["string", "'"])
+                emit(char)
                 index += 1
+                continue
+            raw = _cpp_raw_terminator(text, index)
+            if raw is not None:
+                body_start, terminator = raw
+                end = text.find(terminator, body_start)
+                end = size if end < 0 else end + len(terminator)
+                emit(text[index:end])
+                index = end
+                continue
+            if char == "r" and nxt in ('"', "'") and (index == 0 or not _is_word_char(text[index - 1])):
+                stack.append(["raw_string", nxt])
+                emit(text[index : index + 2])
+                index += 2
+                continue
+            emit(char)
+            index += 1
+            continue
+
+        if mode == "line":
+            if char == "\n":
+                stack.pop()
+                emit("\n")
+                index += 1
+                continue
+            emit_blank(1)
+            index += 1
+            continue
+
+        if mode == "block":
+            if char == "*" and nxt == "/":
+                stack.pop()
+                emit_blank(2)
+                index += 2
+                continue
+            emit("\n" if char == "\n" else " ")
+            index += 1
+            continue
+
+        # 字符串类：内容原样保留（规则要看得见字符串里的字面量），只处理结束与模板。
+        delimiter = stack[-1][1]
+        if char == "\\" and mode == "string":
+            emit(char)
+            if index + 1 < size:
+                emit(text[index + 1])
             index += 2
             continue
-        out.append(char)
+        if char == "$" and nxt == "{":
+            stack.append(["template", 0])
+            emit("${")
+            index += 2
+            continue
+        if mode == "raw":
+            if text.startswith('"""', index):
+                stack.pop()
+                emit('"""')
+                index += 3
+                continue
+        elif char == delimiter:
+            stack.pop()
+            emit(char)
+            index += 1
+            continue
+        elif mode == "string" and char == "\n":  # 未闭合的字符串：不许把后面整段代码都当成字符串
+            stack.pop()
+            emit("\n")
+            index += 1
+            continue
+        emit(char)
         index += 1
     return "".join(out).splitlines()
 
@@ -267,10 +405,26 @@ BUDGET_SELFTEST_NAMES = (
     "platform_budget_unregistered_uses_default",
 )
 
+# 去注释器的三条反证（同样不是磁盘夹具：它们验的是「什么算注释」这一步本身）。
+# 为什么必须有：`MainActivity.kt` 里一行 `type = "*/*"` 曾开了一个块注释，把它后面 34 行
+# 真实代码变成空格 —— 规则 ③/⑤ 对那 34 行完全失效，而门禁照常 PASS。三条各验一个方向：
+#   ① 字符串里的注释符不许吞掉后面的代码（旧实现必红）；
+#   ② 真注释必须仍然被忽略（别为了修 ① 把注释也当成代码）；
+#   ③ raw 串与 `${...}` 模板（含嵌套）之后代码仍可见。
+STRIP_SELFTEST_NAMES = (
+    "boundary_strip_string_hides_nothing",
+    "boundary_strip_real_comments_ignored",
+    "boundary_strip_raw_and_template",
+)
+
 
 def expected_fixture_count(root: Path) -> int:
-    """boundary 夹具数量（runall.py 与 selftest 共用同一口径），含预算表的三条反证。"""
-    return len(sorted((root / FIXTURE_DIR).glob("boundary_*.cpp"))) + len(BUDGET_SELFTEST_NAMES)
+    """boundary 夹具数量（runall.py 与 selftest 共用同一口径），含预算表与去注释器的反证。"""
+    return (
+        len(sorted((root / FIXTURE_DIR).glob("boundary_*.cpp")))
+        + len(BUDGET_SELFTEST_NAMES)
+        + len(STRIP_SELFTEST_NAMES)
+    )
 
 
 def _selftest_budget_checks() -> list[dict]:
@@ -301,6 +455,44 @@ def _selftest_budget_checks() -> list[dict]:
     return detected
 
 
+def _selftest_strip_checks(config: dict) -> list[dict]:
+    """字符串 / 注释 / raw / 模板各验一次「规则到底看得见什么」。
+
+    判据用的是 `check_source` 本身（不是 `strip_comments` 的返回值），所以它验的是
+    「门禁的判断」而不是「某个函数的输出格式」。
+    """
+    detected: list[dict] = []
+    # ① 字符串里的注释符不许吞掉后面的代码：`"*/*"` 之后那行的 JSON 字样必须仍被抓到。
+    source = 'val type = "*/*"\nval json_payload = 1\n'
+    if any(issue.rule == "rule3" and issue.line == 2 for issue in check_source("probe.kt", "main", source, config)):
+        detected.append(
+            {
+                "fixture": STRIP_SELFTEST_NAMES[0],
+                "detail": '字符串 "*/*" 之后第 2 行的 json 字样仍被规则 ③ 抓到（旧去注释器会让它消失）',
+            }
+        )
+    # ② 真注释必须仍然被忽略 —— 包括注释里出现引号（不许把后面的代码拖进"字符串"）。
+    commented = '// val json_hidden = 1\n/* val json_hidden2 = "x\n*/\nval ok = 2\n'
+    if not check_source("probe.kt", "main", commented, config):
+        detected.append(
+            {
+                "fixture": STRIP_SELFTEST_NAMES[1],
+                "detail": "两行注释（含注释里的引号）里的 json 字样都没被当成代码",
+            }
+        )
+    # ③ raw 串与 `${...}` 模板（含嵌套）之后，代码仍然可见。
+    # raw 串占两行（`"""` 可以跨行），所以 json_after 落在第 4 行。
+    templated = 'val a = """x /* y\nz"""\nval b = "p${ "q${ "r//s" }t" }u"\nval json_after = 3\n'
+    if any(issue.rule == "rule3" and issue.line == 4 for issue in check_source("probe.kt", "main", templated, config)):
+        detected.append(
+            {
+                "fixture": STRIP_SELFTEST_NAMES[2],
+                "detail": 'raw 串 + 嵌套 ${...} 模板之后第 4 行的 json 字样仍被抓到',
+            }
+        )
+    return detected
+
+
 def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
     """把违规夹具目录当成"平台目录"扫描，断言每个夹具都被命中。"""
     fixtures = sorted((root / FIXTURE_DIR).glob("boundary_*.cpp"))
@@ -314,6 +506,7 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
         detail = f"{len(hits)} 处违规，首条 {first.rule}: 第 {first.line} 行 {first.detail}"
         detected.append({"fixture": fixture.name, "detail": detail})
     detected.extend(_selftest_budget_checks())
+    detected.extend(_selftest_strip_checks(rules.get("boundary", {})))
     return detected, len(detected) >= expected_fixture_count(root) and bool(fixtures)
 
 
