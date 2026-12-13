@@ -96,9 +96,10 @@ NYCD-243 的现场曾是 `indirect_only`（唯一活动输出是 ToDesk 虚拟�
 
 ## 怎么办
 
-1. `no_outputs`：先确认是不是合盖/拔线。这台机器上有一条现成可信的路——已经 attestation
-   签名过的间接显示驱动（见 `plans/virtual-display.md`），装上并让设备节点起来，输出就回来了。
-   注意：装驱动需要管理员，远程会话里做这一步前必须先确认还有一条不依赖显示的通道（SSH）。
+1. `no_outputs`：先确认是不是合盖/拔线。这台机器上能立刻恢复画面的两条路都在
+   `plans/virtual-display.md`：§7 的「阶段 0」（让 driver store 里那套已 attestation 签名的 IDD
+   的设备节点回来）与 §8 的阶段 C（装上我们自己的虚拟显示器）。两条都要管理员，
+   做之前必须先确认还有一条**不依赖显示**的通道（SSH），否则装完没起来就彻底失联。
 2. `indirect_only`：接入物理显示器（Win+P → 扩展 / 仅电脑屏幕），或停用虚拟显示器，然后重启 App。
 3. 如果状态是 `ok` 却仍然空白，那就不是这条判据。用
    `tests/hil/gcad0/probe/window_region_compare.cpp` 的 `region_compare` 结论继续分层：
