@@ -60,7 +60,7 @@ bool FlutterWindow::OnCreate() {
   // 启动时问一次系统，把「环境」与「我们的 bug」分开；提示条必须在这里画（见头文件）。
   const nycdesk::platform::DisplayTopologyProbe topology = ProbeDisplayTopology();
   if (!hidden_) {
-    display_topology_banner_.MaybeShow(GetHandle(), topology.topology, topology.outputs);
+    display_topology_banner_.MaybeShow(GetHandle(), topology.topology);
   }
 
   flutter_controller_->engine()->SetNextFrameCallback([this]() {

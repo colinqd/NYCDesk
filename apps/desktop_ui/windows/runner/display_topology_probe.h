@@ -29,7 +29,7 @@ class DisplayTopologyBanner {
   DisplayTopologyBanner& operator=(const DisplayTopologyBanner&) = delete;
 
   // 只在 topology.indirect_only 时创建；其余情况什么都不做（handle() 保持空）。
-  void MaybeShow(HWND parent, const nycdesk::DisplayTopology& topology, const std::string& outputs);
+  void MaybeShow(HWND parent, const nycdesk::DisplayTopology& topology);
   // 父窗口尺寸/DPI 变化后重新贴顶：条子的高度按当前 DPI 算，宽度跟客户区走。
   void Reposition();
   HWND handle() const { return banner_; }
