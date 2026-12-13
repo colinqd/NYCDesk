@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8bdbef89e06ecb59",
-          "value": 25166,
-          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
+          "digest": "f2109a770372beec",
+          "value": 25167,
+          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
         },
         "abs_headroom": {
-          "digest": "87e29676d583c04a",
-          "value": 530,
-          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
+          "digest": "891d46993a36d783",
+          "value": 531,
+          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "e3311143f760e732",
-          "value": "a11e40ec17cd83bc8c21259a3b0b015e8dbc0dc748ecd5efa68d580f94748c51",
-          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
+          "digest": "58f204f4f28e0e24",
+          "value": "b70be7f7148e766faf9b6309f283500f638a32ca0b11ee5ff52a735693a9c236",
+          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cd7fef49cefcd948",
-          "value": 1677755,
-          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
+          "digest": "e0e069351b971521",
+          "value": 1677774,
+          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

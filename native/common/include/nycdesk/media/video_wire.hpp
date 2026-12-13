@@ -130,9 +130,14 @@ class VideoReceiver {
   // 组帧器判成未知流丢弃，它的账只属于未归属那一格，不属于任何一路。
   const VideoRecvStats& stream_stats(std::uint8_t /*stream_id*/) const noexcept;
 
- private:
+  /**
+   * 已知流槽位数（协议定义 0..3）。**必须等于 `AssemblerConfig::max_known_stream_id + 1`**：
+   * 组帧器对越界的流号返回「总量」，两边不一致时「总量 − 各路之和」就会算错（无符号下溢，
+   * 表现是天文数字而不是崩溃）。video_wire.cpp 里有 static_assert 把这条钉在编译期。
+   */
   static constexpr std::size_t kStreamSlots = 4;
 
+ private:
   VideoRecvStats& StreamSlots(std::uint8_t /*stream_id*/) noexcept;
 
   SteadyClock clock_;

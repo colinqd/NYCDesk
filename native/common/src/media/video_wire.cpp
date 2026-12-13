@@ -27,6 +27,11 @@ constexpr std::chrono::milliseconds kBusyBackoff{1};
 // 这里曾经写死 max_fragments = 2048 来救 1080p 首个 IDR，而默认值仍是 64 ——
 // 同一个事实两处口径，谁改谁不知道，正是「默认值对真实路径不成立」的典型。
 
+// 两处常量必须一致（见 video_wire.hpp 的 kStreamSlots 注释）：不一致时组帧器会对越界的
+// 那几路返回总量，未归属那一格的「总量 − 各路之和」就会下溢成天文数字。
+static_assert(AssemblerConfig{}.max_known_stream_id + 1u == VideoReceiver::kStreamSlots,
+              "VideoReceiver::kStreamSlots 必须等于组帧器已知流的数量");
+
 }  // namespace
 
 bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
