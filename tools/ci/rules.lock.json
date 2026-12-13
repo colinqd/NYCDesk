@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "b2c58dc1d8042a32",
-          "value": "47aba1db2264939ff97992e9db8e7ca9979b06cfae827fc46df355dd8853bc15",
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "9f96b56e20cfef76",
+          "value": "bef93fc1ba3633316e8dd3dc69e25b364507bf4075f42f333224bb7d9e14953d",
+          "why": "NYCD-250 第二笔：慢对端用例的 session_link 打印把 client 端的 local/remote 写反，修掉后重签；dup 与阈值口径不变（ratio 1.5%、abs_cap_ratio 0.015 一个字没动）。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "57573a396afa06b8",
-          "value": 1677120,
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "3e1f550fa1e9c434",
+          "value": 1677135,
+          "why": "NYCD-250 第二笔：慢对端用例的 session_link 打印把 client 端的 local/remote 写反，修掉后重签；dup 与阈值口径不变（ratio 1.5%、abs_cap_ratio 0.015 一个字没动）。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

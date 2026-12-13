@@ -267,12 +267,14 @@ CaseResult RunCase(const CaseOptions& options) {
     slow_host_addr = pair.host_addr;
     slow_client_addr = pair.client_addr;
   }
-  const auto link_facts = [&](session::LinkFacts* facts) {
+  // 两端的 local/remote 是**反的**：这一行进的是会话级 `session_link=` 日志，写反了
+  // 会让人以为"打洞打通的是反方向那条路"（NYCD-166 起这条日志就是复核的唯一依据）。
+  const auto link_facts = [&](bool host_side, session::LinkFacts* facts) {
     if (facts == nullptr) {
       return;
     }
-    facts->local = transport::UdpAddressText(slow_host_addr);
-    facts->remote = transport::UdpAddressText(slow_client_addr);
+    facts->local = transport::UdpAddressText(host_side ? slow_host_addr : slow_client_addr);
+    facts->remote = transport::UdpAddressText(host_side ? slow_client_addr : slow_host_addr);
     facts->rtt_ms = 1;
   };
 
@@ -291,7 +293,7 @@ CaseResult RunCase(const CaseOptions& options) {
         return Status::NotFound;  // 之后没有对端再提交 punch_offer（正常的空轮询）
       }
       *out = std::move(*slow_host_side);
-      link_facts(facts);
+      link_facts(true, facts);
       return Status::Ok;
     }
     session::PunchWiringConfig punch =
@@ -327,7 +329,7 @@ CaseResult RunCase(const CaseOptions& options) {
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(peer_delay_ms));
       *out = std::move(*slow_client_side);
-      link_facts(facts);
+      link_facts(false, facts);
       return Status::Ok;
     }
     session::PunchWiringConfig punch =
