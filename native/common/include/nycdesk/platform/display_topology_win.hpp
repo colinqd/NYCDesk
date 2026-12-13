@@ -65,7 +65,7 @@ inline DisplayTopologyProbe ProbeDisplayTopology() {
   if (path_count == 0) {
     // 无头机 / 驱动没起来：没有任何活动输出。这不是「没测出来」，也不能再往下调
     // QueryDisplayConfig —— 实测传 0 条路径它返回 87（ERROR_INVALID_PARAMETER），
-    // 会被误读成「枚举坏了」。结论是 active=0、indirect_only=false。
+    // 会被误读成「枚举坏了」。结论是 state=no_outputs、active=0。
     probe.measured = true;
     probe.outputs = "none";
     return probe;

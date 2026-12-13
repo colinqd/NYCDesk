@@ -55,12 +55,13 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  // NYCD-243：唯一活动输出是间接/虚拟显示器（ToDesk、云桌面）时，Flutter 的 EGL 窗口表面
-  // 经 DWM 不呈现，窗口整块空白，而同机 Chrome/记事本正常 —— 看起来像我们的 bug。
-  // 启动时问一次系统，把「环境」与「我们的 bug」分开；提示条必须在这里画（见头文件）。
+  // NYCD-243 / NYCD-255：没有直连输出（间接-only）或一条活动输出都没有时，Flutter 的 EGL
+  // 窗口表面经 DWM 不呈现 / 根本没有输出可抓 —— 窗口整块空白或远端整块黑，而同机
+  // Chrome/记事本看起来正常，像我们的 bug。启动时问一次系统，把「环境」与「我们的 bug」分开；
+  // 提示条必须在这里画（见头文件）。两种拓扑的文案不同，由 common 里那张表决定。
   const nycdesk::platform::DisplayTopologyProbe topology = ProbeDisplayTopology();
   if (!hidden_) {
-    display_topology_banner_.MaybeShow(GetHandle(), topology.topology);
+    display_topology_banner_.MaybeShow(GetHandle(), topology);
   }
 
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
