@@ -49,6 +49,22 @@ cmake -S "$src/native/linux_media" -B "$build" "${generator[@]+"${generator[@]}"
 echo "== build =="
 cmake --build "$build"
 
+echo "== 证明 tls_openssl.cpp 真的被编译了（NYCD-254 的教训：这个文件曾经不在任何车道里被编译）=="
+# 有人把它从 CMake 目标里摘掉时，configure/build 照样成功、ctest 照样「全绿」（只是少了一组），
+# 所以这里直接问构建目录：编出来的对象在不在、绝对路径是什么、里面有没有 TLS 符号。
+tls_object="$(find "$build" -name 'tls_openssl.cpp.o' -print -quit 2>/dev/null)"
+if [ -z "$tls_object" ]; then
+  echo "FATAL: 构建目录 $build 里没有 tls_openssl.cpp.o —— 这一级没有把 TLS 代码编进来" >&2
+  exit 3
+fi
+echo "TLS-OBJECT $(cd "$(dirname "$tls_object")" && pwd)/$(basename "$tls_object")"
+tls_symbols="$(nm -C "$tls_object" 2>/dev/null | grep -c 'nycdesk::transport::CreateTlsProvider' || true)"
+echo "TLS-SYMBOL create_tls_provider=$tls_symbols"
+if [ "${tls_symbols:-0}" -lt 1 ]; then
+  echo "FATAL: tls_openssl.cpp.o 里找不到 CreateTlsProvider —— 编进来的可能是个空壳" >&2
+  exit 3
+fi
+
 echo "== ctest -V（用例名必须出现在输出里）=="
 ctest --test-dir "$build" --output-on-failure -V -R 'tls'
 

@@ -68,13 +68,18 @@ NYCD-254 的 P0 就是它的极端形态（整个文件不在任何车道里被�
 跑一遍二进制并逐个确认名字以 `[       OK ] <name>` 出现。它自己先用 `--selftest` 证明会红
 （缺一条 / 一条失败 / 退出码非 0 三种合成输入），再核对真的二进制。
 
-反向护栏 2026-12-13 实测（两次变异，都是「摘掉」）：
+反向护栏 2026-12-13 实测（三次变异，都是「摘掉」）：
 
 | 变异 | 现象 | 车道 |
 |---|---|---|
 | 改掉一条必需用例的名字（= 从源码里摘掉它） | `缺少必需用例：tls_openssl_pinned_ca_rejects_self_signed_leaf`，`TLS-CASES 5/6 required cases present -> FAIL`，而 ctest 自身仍是 4/4 通过 | **红（exit 1）** |
 | 把 TLS 级整个从 CMake 里摘掉 | `No tests were found!!!` + `TLS-CASES 0/6 … -> FAIL` | **红（exit 1）** |
-| 还原后重跑 | `TLS-CASES 6/6 … -> PASS` | 绿（exit 0） |
+| 只把 `tls_openssl.cpp` 从 `nycdesk_linux_tls` 的源列表里摘掉（其余不动） | 链接期 `undefined reference to nycdesk::transport::CreateTlsProvider` 等 | **红（exit 1）** |
+| 还原后重跑 | `TLS-OBJECT <abs>/CMakeFiles/nycdesk_linux_tls.dir/tls_openssl.cpp.o`、`TLS-CASES 6/6 … -> PASS` | 绿（exit 0） |
+
+成功路径的日志还必须**打印这个 TU 的绝对路径**（`TLS-OBJECT …/tls_openssl.cpp.o`）并用 `nm` 确认
+对象里有 `CreateTlsProvider`（`TLS-SYMBOL create_tls_provider=1`）：文件被从目标里摘掉时构建/ctest
+可能只是「少了一组」而仍然绿，路径与符号是这一级真的编了 TLS 代码的直接证据。
 
 ## 3. 本地镜像
 
