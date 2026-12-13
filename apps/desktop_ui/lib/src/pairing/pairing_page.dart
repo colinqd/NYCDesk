@@ -897,20 +897,16 @@ class _PairingPageState extends State<PairingPage> {
                 }
               },
             ),
-            const SizedBox(height: 8),
-            Text(
-              key: const Key('pairingSignalingStatus'),
-              statusLine(
-                switch (_controller.phase) {
-                  PairingPhase.idle => LinkPhase.idle,
-                  PairingPhase.connecting => LinkPhase.connecting,
-                  PairingPhase.connected => LinkPhase.connected,
-                  PairingPhase.failed => LinkPhase.failed,
-                },
-                _controller.busy ? '正在经服务器查找被控端' : null,
+            // 这里**不写状态词**：未连接 / 连接中 / 已连接 / 失败 归壳的底部状态栏
+            // （全五屏唯一一条）。这一行只在真正有动作时说明「正在做什么」。
+            if (_controller.busy) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '正在经服务器查找被控端',
+                key: const Key('pairingSignalingStatus'),
+                style: theme.textTheme.bodySmall,
               ),
-              style: theme.textTheme.bodySmall,
-            ),
+            ],
           ],
           if (plan.notice != null) ...<Widget>[
             const SizedBox(height: 12),

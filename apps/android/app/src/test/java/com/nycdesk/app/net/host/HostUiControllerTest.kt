@@ -71,11 +71,9 @@ class HostUiControllerTest {
         assertEquals(HostUiController.State.IDLE, controller.state)
         assertNull("端口必须回到未知：它已经关了", controller.snapshot().listeningPort)
         assertNull("旧配对码必须作废", controller.snapshot().activePairCode)
+        // IDLE 也要能读到会话结束原因，不能只剩一句「未开启」：
+        // 界面那一行（被控页按钮下方）读的就是这个字段。
         assertEquals(ended, controller.snapshot().detail)
-        assertTrue(
-            "IDLE 也要能读到会话结束原因，不能只剩一句未开启",
-            HostTexts.status(controller.snapshot()).contains("重新点「允许被控」"),
-        )
 
         assertTrue("再次允许必须重新走系统授权", controller.beginConsent())
         assertEquals(HostUiController.State.CONSENT, controller.state)
@@ -129,22 +127,25 @@ class HostUiControllerTest {
         controller.fail("端口 7812 已被占用")
         assertEquals(HostUiController.State.IDLE, controller.state)
         assertEquals("端口 7812 已被占用", controller.snapshot().failure)
-        assertTrue(HostTexts.status(controller.snapshot()).contains("端口 7812 已被占用"))
     }
 
     @Test
-    fun `界面文案随状态给出端口、被控对象与按钮`() {
+    fun `状态机给出端口、被控对象与按钮`() {
+        // 那句「一句话状态」已删（2026-12-13）：被控页不再印状态词（归底部状态条），
+        // 页面只读这里的事实字段（端口 / 被控对象 / 失败原因）。断言因此改成钉字段本身。
         val controller = HostUiController()
         controller.beginStart("ABCD2345")
-        assertTrue(HostTexts.status(controller.snapshot()).contains("正在启动"))
+        assertEquals(HostUiController.State.WAITING, controller.state)
+        assertNull("还没监听起来：端口未知，界面不许编一个", controller.snapshot().listeningPort)
         controller.listening(7812)
-        assertTrue(HostTexts.status(controller.snapshot()).contains("端口 7812"))
+        assertEquals(7812, controller.snapshot().listeningPort)
         assertEquals(HostTexts.BUTTON_STOP, HostTexts.buttonLabel(controller.snapshot()))
         assertFalse(HostTexts.canStart(controller.snapshot()))
         assertTrue(HostTexts.canStop(controller.snapshot()))
 
         controller.clientConnected("Pixel")
-        assertTrue(HostTexts.status(controller.snapshot()).contains("被控中"))
+        assertEquals("Pixel", controller.snapshot().clientLabel)
+        assertEquals(HostUiController.State.CONTROLLING, controller.state)
 
         controller.stopRequested()
         assertEquals(HostTexts.BUTTON_STOPPING, HostTexts.buttonLabel(controller.snapshot()))

@@ -159,6 +159,4 @@ object ConnectScreen {
     }
 
     /** 状态区一行字：四个状态词 + 可选的细节（「连接中：正在核实配对码」）。 */
-    fun statusLine(phase: Phase, detail: String? = null): String =
-        if (detail.isNullOrBlank()) phase.label else "${phase.label}：$detail"
 }

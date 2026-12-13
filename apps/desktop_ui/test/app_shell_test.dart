@@ -4,7 +4,8 @@
 //   * 侧栏五项的顺序 = 视觉顺序 = Tab 顺序，且选中项有主色底；
 //   * 第一屏是首页，两张卡点下去真的切页；上次停在哪一页会写回设置；
 //   * 底部状态栏三段（连接 · 被控 · 版本）都在；
-//   * 状态条的数据源仍然只有那两个控制器（快照断言不变）。
+//   * 状态条的数据源仍然只有那两个控制器（快照断言不变）；
+//   * **状态词只在这里**：被控页页头不再挂徽标（2026-12-13 去重）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -125,7 +126,11 @@ void main() {
     await tester.tap(find.byKey(const Key('roleCardControlled')));
     await tester.pumpAndSettle();
     expect(visibleTabIndex(tester), ShellTab.controlled.index);
-    expectKey('controlledPhaseLabel');
+    expectKey('controlledStatusCard');
+    // 状态词在被控页上只出现一次，且那一次是底部状态栏的（不是页头徽标）。
+    expectNoKey('controlledPhaseBadge');
+    expect(find.text('未启动'), findsOneWidget,
+        reason: '同一屏两个「未启动」正是用户报的重复');
   });
 
   testWidgets('上次停在哪一页会被记住：读设置 + 切页后写回设置', (WidgetTester tester) async {
@@ -207,7 +212,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('navItem-controlled')));
     await tester.pumpAndSettle();
-    expectKey('controlledPhaseLabel');
+    expectKey('controlledStatusCard');
+    expectNoKey('controlledPhaseBadge');
   });
 
   testWidgets('侧栏每一项都能用键盘到达并激活（Tab 顺序 = 视觉顺序）', (WidgetTester tester) async {

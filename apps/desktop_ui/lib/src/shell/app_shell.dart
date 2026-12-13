@@ -293,6 +293,7 @@ class _AppShellState extends State<AppShell> {
       pairCode: widget.controlled.pairCode,
       controlledPort: widget.controlled.port,
       controlledFailure: widget.controlled.failureMessage,
+      controlledPortFailure: widget.controlled.listenPortFailure,
       endedNote: _endedNote,
       retryAttempt: _pairing.retryAttempt,
       now: DateTime.now(),

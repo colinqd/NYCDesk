@@ -47,8 +47,15 @@ enum ControlledPhase {
   failed,
 }
 
-/// 被控阶段的中文文案。托盘菜单与诊断叠加层共用一份：两处各写一套，
-/// 迟早出现「托盘说正在被控、叠加层说等待配对」这种自相矛盾的界面。
+/// 被控阶段的中文文案。**全应用唯一一张表**：底部状态栏、托盘菜单、诊断叠加层、
+/// 被控页都从这里取词。
+///
+/// 三处各写一套的代价已经付过一次：状态栏说「等待配对」、托盘说「在线」、页头徽标说
+/// 「在线」而卡片里又写「已授权」——同一时刻同一个阶段有四个说法，用户没法判断界面
+/// 说的是不是同一件事（2026-12-13 用户报的「同一个状态标识在三处重复」）。
+///
+/// 词取**用户读得懂的那一个**：`等待配对` 比 `在线` 多说一层「对面还没来」，
+/// `正在被控` 比 `有会话` 多说一层「有人正在操作你」。
 ///
 /// [serving] 只有在"本机有另一个宿主在服务、而本 App 没被授权"时改变结果：
 /// 那时阶段是 idle，但界面说「未启动」就是在说假话（2026-12-11 现场）。
@@ -61,11 +68,11 @@ String controlledPhaseLabel(ControlledPhase phase, {HostServingStatus? serving})
     case ControlledPhase.idle:
       return '未启动';
     case ControlledPhase.starting:
-      return '注册中';
+      return '启动中';
     case ControlledPhase.waiting:
-      return '在线';
+      return '等待配对';
     case ControlledPhase.controlling:
-      return '有会话';
+      return '正在被控';
     case ControlledPhase.stopping:
       return '正在断开';
     case ControlledPhase.conflict:
@@ -75,8 +82,7 @@ String controlledPhaseLabel(ControlledPhase phase, {HostServingStatus? serving})
   }
 }
 
-/// 「当前状态：…」这一行。托盘菜单的状态项与被控页的说明格共用一份：
-/// 同一时刻两处给出不同的阶段名，用户就没法判断界面说的是不是同一件事。
+/// 「当前状态：…」这一行。托盘菜单的状态项用它：菜单项需要一个完整的句子。
 String controlledStateLine(ControlledPhase phase, {HostServingStatus? serving}) {
   final HostServingStatus current = serving ?? HostServingStatus.none;
   return '当前状态：${controlledPhaseLabel(phase, serving: current)}';

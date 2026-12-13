@@ -43,7 +43,9 @@ void main() {
       expect(item(items, 'allow').disabled, isTrue);
       expect(item(items, 'deny').disabled, isFalse);
     }
-    expect(item(menuFor(ControlledPhase.controlling), 'state').label, '当前状态：有会话');
+    // 词表全应用一张（`controlledPhaseLabel`）：托盘、状态栏、诊断叠加层说同一句。
+    expect(item(menuFor(ControlledPhase.controlling), 'state').label, '当前状态：正在被控');
+    expect(item(menuFor(ControlledPhase.waiting), 'state').label, '当前状态：等待配对');
   });
 
   test('菜单回调接到对应动作上', () {

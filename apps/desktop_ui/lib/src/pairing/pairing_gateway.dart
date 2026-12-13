@@ -128,6 +128,9 @@ class SessionSummary {
   final String? peerPin;
 
   /// 界面一行状态：说清“加密没有、身份校验过没有”。
+  ///
+  /// **不带明文原因**：那条原因由会话页的「会话通道为明文」警告卡持有（那里是错误态，
+  /// 有图标、有后果、有原因），拼进这一行会让同一屏出现两遍同一句话。
   String get transportLabel {
     if (transport == SessionTransport.tlsUnpinned) {
       return 'TLS 1.3 · 身份由配对码认证${peerPin == null ? '' : ' · 对端 ${peerPin!.substring(0, 8)}…'}';
@@ -136,7 +139,7 @@ class SessionSummary {
       final String source = pinSourceLabel == null ? '' : '（来源：$pinSourceLabel）';
       return 'TLS 1.3 · 服务端 pin 已校验$source';
     }
-    return '明文（未加密）· pin 未校验${plaintextReason == null ? '' : ' — $plaintextReason'}';
+    return '明文（未加密）· pin 未校验';
   }
 
   /// true 表示界面预览数据，未建立真实连接。

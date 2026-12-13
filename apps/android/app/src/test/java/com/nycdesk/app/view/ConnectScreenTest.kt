@@ -195,14 +195,20 @@ class ConnectScreenTest {
         }
     }
 
-    /** 状态词是三端共用的一套：不许各端自己换说法。 */
+    /**
+     * 状态词是三端共用的一套：不许各端自己换说法。
+     *
+     * 词表现在只有两处：这个 [Phase]（状态机）与状态条那一段的拼法（[AppShell.connectLabel]）。
+     * 页面自己再印一遍的那行已删（2026-12-13）——同一屏顶部徽标、页内状态行、底部状态条
+     * 各写一次「已连接」，用户没法判断哪个是准的。
+     */
     @Test
     fun statusWords_areTheSharedSet() {
-        assertEquals("未连接", ConnectScreen.statusLine(Phase.IDLE))
-        assertEquals("连接中", ConnectScreen.statusLine(Phase.CONNECTING))
-        assertEquals("已连接", ConnectScreen.statusLine(Phase.CONNECTED))
-        assertEquals("失败", ConnectScreen.statusLine(Phase.FAILED))
-        assertEquals("连接中：正在核实配对码", ConnectScreen.statusLine(Phase.CONNECTING, "正在核实配对码"))
-        assertEquals("失败：配对码不对", ConnectScreen.statusLine(Phase.FAILED, "配对码不对"))
+        assertEquals(
+            listOf("未连接", "连接中", "已连接", "失败"),
+            Phase.entries.map { it.label },
+        )
+        assertEquals("连接 已连接", AppShell.connectLabel(Phase.CONNECTED))
+        assertEquals("连接 失败", AppShell.connectLabel(Phase.FAILED))
     }
 }

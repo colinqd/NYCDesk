@@ -45,18 +45,6 @@ enum LinkField {
   final String hint;
 }
 
-/// 状态区只有这四个词（三端共用），细节跟在冒号后面。
-enum LinkPhase {
-  idle('未连接'),
-  connecting('连接中'),
-  connected('已连接'),
-  failed('失败');
-
-  const LinkPhase(this.label);
-
-  final String label;
-}
-
 /// 一个平台今天的能力表 —— 记录**已实现并验证过**的路径，不是路线图。
 class LinkCapability {
   const LinkCapability({
@@ -203,7 +191,3 @@ String primaryLabelFor(LinkRole role) {
       return '开始允许被控';
   }
 }
-
-/// 状态区一行字：四个状态词 + 可选的细节（「连接中：正在核实配对码」）。
-String statusLine(LinkPhase phase, [String? detail]) =>
-    (detail == null || detail.isEmpty) ? phase.label : '${phase.label}：$detail';

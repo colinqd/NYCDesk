@@ -25,10 +25,13 @@ enum class CaptureScope(val label: String) {
 
     companion object {
         /**
-         * 状态行文案。没有授权（[scope] 为 null：还没弹过对话框，或已回到未开启）时原样返回，
+         * 这一行的文案。没有授权（[scope] 为 null：还没弹过对话框，或已回到未开启）时返回 null，
          * 不在没有会话的时候留一句会过期的范围。
+         *
+         * 只说范围、不带状态词：状态词由底部状态条唯一持有（2026-12-13 去重），
+         * 这里多拼一句「状态：被控中」就是同一屏第二个「被控中」。
          */
-        fun statusText(base: String, scope: CaptureScope?): String =
-            if (scope == null) base else "$base · 捕获范围：${scope.label}"
+        fun scopeLine(scope: CaptureScope?): String? =
+            scope?.let { "捕获范围：${it.label}" }
     }
 }

@@ -245,24 +245,6 @@ object HostTexts {
 
     fun notificationText(port: Int): String = "端口 $port · 点按断开"
 
-    fun status(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE ->
-            // detail 是「上一场会话为什么结束」：回 IDLE 之后仍要能读到，否则用户只看到
-            // 「未开启」而不知道刚才发生了什么、下一步该点哪里。
-            snapshot.failure ?: snapshot.detail ?: "未开启被控"
-        HostUiController.State.CONSENT -> "等待系统授权（屏幕录制）…"
-        HostUiController.State.WAITING ->
-            if (snapshot.listeningPort == null) {
-                "正在启动被控…"
-            } else {
-                "等待连接 · 端口 ${snapshot.listeningPort}" +
-                    (snapshot.detail?.let { " · $it" } ?: "")
-            }
-        HostUiController.State.CONTROLLING ->
-            "被控中 · ${snapshot.clientLabel ?: "一台设备"}"
-        HostUiController.State.STOPPING -> BUTTON_STOPPING
-    }
-
     fun buttonLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
         HostUiController.State.IDLE -> BUTTON_ALLOW
         HostUiController.State.CONSENT -> BUTTON_CONSENT

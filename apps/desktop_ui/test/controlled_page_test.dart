@@ -76,9 +76,10 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('默认页面显示未被控，并且只有「允许被控」一个入口', (WidgetTester tester) async {
+  testWidgets('默认页面只有「允许被控」一个入口，状态词归壳的状态栏', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    expect(find.text('未启动'), findsOneWidget);
+    // 页面上不印状态词：它由壳的底部状态栏唯一持有（本次去重）。
+    expect(find.text('未启动'), findsNothing);
     expectKey('controlledAllowButton');
     expectNoKey('controlledStopButton');
     // 默认态不该出现任何「怎么连进来」的信息。
@@ -116,7 +117,8 @@ void main() {
     await process.emit('session_tls=on spki_pin=${'ef' * 32}');
     await tester.pump();
 
-    expect(find.text('在线'), findsOneWidget);
+    // 状态词（等待配对/正在被控）归壳的底部状态栏：这一页自己不再印（本次去重）。
+    expect(find.text('等待配对'), findsNothing);
     expect(find.text('246810'), findsOneWidget);
     expect(find.text('52001'), findsOneWidget);
     expect(find.text('ef' * 32), findsOneWidget);
@@ -153,7 +155,8 @@ void main() {
     await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
     await tester.pump();
 
-    expect(find.text('有会话'), findsOneWidget);
+    expect(find.text('正在被控'), findsNothing,
+        reason: '状态词只在壳的底部状态栏出现一次');
     expect(
       find.descendant(
         of: find.byKey(const Key('controlledStopButton')),
@@ -178,7 +181,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(process.killed, isTrue);
-    expect(find.text('未启动'), findsOneWidget);
+    // 页面上没有状态词（归状态栏），但状态卡换回了「允许被控」那一步。
+    expect(find.text('未启动'), findsNothing);
+    expectKey('controlledAllowButton');
     expectNoKey('controlledConnectionCard');
   });
 
@@ -213,13 +218,8 @@ void main() {
         findsOneWidget,
         reason: '关窗只是收起窗口，等待中的端口仍然开着',
       );
-      expect(
-        tester
-            .widget<Text>(find.byKey(const Key('controlledStillControlledState')))
-            .data,
-        controlledStateLine(ControlledPhase.waiting),
-        reason: '当前状态与托盘状态项取自同一份文案',
-      );
+      // 这一格不写状态词（原来这里抄了托盘那一句，同一屏就有三个「等待配对」）。
+      expectNoKey('controlledStillControlledState');
       final String notice =
           tester
               .widget<Text>(
@@ -232,15 +232,14 @@ void main() {
       expect(notice, contains(kControlledQuitLabel));
     });
 
-    testWidgets('有会话时状态随之变化，且这一格里的动作是真断开', (WidgetTester tester) async {
+    testWidgets('有会话时这一格仍在，且它的动作是真断开', (WidgetTester tester) async {
       final FakeHostProcess process = await startSession(tester, connected: true);
       expect(
-        tester
-            .widget<Text>(find.byKey(const Key('controlledStillControlledState')))
-            .data,
-        controlledStateLine(ControlledPhase.controlling),
+        find.byKey(const Key('controlledStillControlledCard')),
+        findsOneWidget,
+        reason: '被控进行中必须一直能读到「关窗 ≠ 停止」',
       );
-      expect(find.text(controlledStateLine(ControlledPhase.controlling)), findsOneWidget);
+      expectNoKey('controlledStillControlledState');
 
       await tester.tap(find.byKey(const Key('controlledStillControlledStop')));
       await tester.pumpAndSettle();
@@ -262,55 +261,42 @@ void main() {
     await tester.tap(find.byKey(const Key('controlledAllowButton')));
     await tester.pumpAndSettle();
 
-    expect(find.text('被控未启动'), findsOneWidget);
+    expect(find.text('被控未启动'), findsNothing, reason: '状态词归状态栏');
     expectKey('controlledFailure');
   });
 
-  group('常驻指示条', () {
-    Future<void> pumpIndicator(WidgetTester tester) async {
-      await tester.pumpWidget(MaterialApp(
-        builder: (BuildContext context, Widget? child) =>
-            ControlledIndicator(controller: controller, child: child ?? const SizedBox()),
-        home: const Scaffold(body: Text('主页面')),
-      ));
-    }
-
-    testWidgets('未被控时没有指示条', (WidgetTester tester) async {
-      await pumpIndicator(tester);
-      expectNoKey('controlledIndicatorWaiting');
-      expectNoKey('controlledIndicatorControlling');
-    });
-
-    testWidgets('等待与被控期间指示条常驻，断开后消失', (WidgetTester tester) async {
-      await pumpIndicator(tester);
-      await controller.allow();
+  group('顶部常驻指示条已删（2026-12-13 去重）', () {
+    // 原来 `ControlledIndicator` 挂在 `MaterialApp.builder` 上，于是**每一屏**顶部都有一条
+    // 「本机已允许被控 / 本机正在被远程控制 · 已注入 N 条」，与底部状态栏说的是同一件事。
+    // 现在：状态词与语气归状态栏，注入条数与时长归被控页「本次会话」那一格，断开动作归
+    // 被控页的按钮与托盘菜单 —— 三条各有唯一出处。
+    testWidgets('「正在被控」在页面上只出现一次，且不在顶部', (WidgetTester tester) async {
+      await _pumpPage(tester, controller);
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
-      await tester.pump();
-      expectKey('controlledIndicatorWaiting');
-
       await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
       await tester.pump();
-      expectKey('controlledIndicatorControlling');
-      expect(find.textContaining('本机正在被远程控制'), findsOneWidget);
 
-      await controller.deny();
-      await tester.pump();
+      // 指示条那一句与它的三个键都不在了（反方向：页面本身仍然说明了同一批事实）。
+      expect(find.textContaining('本机正在被远程控制'), findsNothing);
       expectNoKey('controlledIndicatorControlling');
       expectNoKey('controlledIndicatorWaiting');
+      expectNoKey('controlledIndicatorStop');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledApplied'))).data,
+        contains('已注入'),
+        reason: '注入条数没有丢：它搬到了「本次会话」那一格',
+      );
+      expectKey('controlledElapsed');
+      expectKey('controlledStopButton');
     });
 
-    testWidgets('指示条上的「断开」直接调用状态机', (WidgetTester tester) async {
-      await pumpIndicator(tester);
-      await controller.allow();
-      final FakeHostProcess process = launcher.started.single;
-      await process.emit('port=52001');
-      await tester.pump();
-
-      await tester.tap(find.byKey(const Key('controlledIndicatorStop')));
-      await tester.pumpAndSettle();
-      expect(process.killed, isTrue);
-      expect(controller.phase, ControlledPhase.idle);
+    testWidgets('未被控时也没有任何顶部条', (WidgetTester tester) async {
+      await _pumpPage(tester, controller);
+      expect(find.textContaining('本机已允许被控'), findsNothing);
+      expectNoKey('controlledIndicatorWaiting');
     });
   });
   testWidgets('信令那一行说清楚「已注册 / 正在注册 / 未启用」', (WidgetTester tester) async {
@@ -961,11 +947,10 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('controlledPortFailure'))).data!;
       expect(failure, contains('端口 7812 已被占用'));
       expect(failure, contains('IoError'));
-      expect(
-        tester.widget<Text>(find.byKey(const Key('controlledPhaseLabel'))).data,
-        '被控端口被占用',
-        reason: '这一格原来写「注册中」，正是用户抱怨的"停在那儿"',
-      );
+      // 页头徽标已删：这句「为什么停在那儿」现在只在这张卡里说一次，
+      // 而状态栏那边由 `controlledPortFailure` 给出同一句原因（见 status_bar_test）。
+      expectNoKey('controlledPhaseLabel');
+      expectNoKey('controlledPhaseBadge');
       // 宿主还活着、只是绑不上：用户下一步是"换个端口并让宿主重试"，
       // 所以这里必须给一键重启，不能只留一句"宿主会自动重试"。
       expectKey('controlledRestartHostButton');

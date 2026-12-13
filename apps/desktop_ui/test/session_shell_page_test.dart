@@ -208,9 +208,11 @@ void main() {
     );
     events.clear();
 
+    // 「会话进行中 / 已结束」那个 chip 已删（连接状态词归壳的底部状态栏）：
+    // 这一条改成验「页面不再自称进行中」，以及真正的结构事实——输入层不挂载。
     expect(find.text('会话进行中'), findsNothing,
-        reason: '远端已经断开，状态条不许再写「会话进行中」（快照是配对那一刻的）');
-    expect(find.text('会话已结束（一轮握手）'), findsOneWidget);
+        reason: '远端已经断开，页面不许再写「会话进行中」（快照是配对那一刻的）');
+    expectNoKey('sessionStatusChip');
 
     // 输入禁用时连可交互的画面层都不挂载：这是「不再放行」在结构上的样子。
     expect(find.byKey(const Key('sessionVideoSurface')), findsNothing,

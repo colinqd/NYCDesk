@@ -253,11 +253,9 @@ class _ControlledPageState extends State<ControlledPage> {
         final ControlledPhase phase = controller.phase;
         return AppPageBody(
           children: <Widget>[
-            // 页头只说"现在是什么"，动作与原因在下面那张卡里（规格 §4.2 page-top）。
-            PageHeader(
-              title: '被控端',
-              badges: <Widget>[_phaseBadge(context)],
-            ),
+            // 页头只说这是哪一页：**状态词在壳的底部状态栏**（全五屏可见的那一条）。
+            // 页头再挂一个徽标，用户就得在两处读同一个词，还可能在某一处读到旧值。
+            const PageHeader(title: '被控端'),
             _StatusCard(controller: controller),
             if (phase == ControlledPhase.waiting ||
                 phase == ControlledPhase.controlling)
@@ -282,39 +280,6 @@ class _ControlledPageState extends State<ControlledPage> {
       appBar: AppBar(title: const Text('NYCDesk · 被控端')),
       body: body,
     );
-  }
-
-  /// 页头的状态徽标：状态词放在这里，卡片里只留"为什么 + 下一步"。
-  ///
-  /// 两处都写状态词会让读屏与断言都拿到两个"未启动"；分工之后
-  /// `controlledPhaseLabel` 这个键仍然指着用户读到的那一个词。
-  Widget _phaseBadge(BuildContext context) {
-    final _StatusStyle style = _styleFor(Theme.of(context), controller);
-    return StatusBadge(
-      key: const Key('controlledPhaseBadge'),
-      labelKey: const Key('controlledPhaseLabel'),
-      label: style.title,
-      tone: _phaseTone(controller),
-    );
-  }
-
-  StatusTone _phaseTone(ControlledSessionController controller) {
-    switch (controller.phase) {
-      case ControlledPhase.idle:
-        return StatusTone.neutral;
-      case ControlledPhase.starting:
-        return controller.listenPortFailure == null ? StatusTone.progress : StatusTone.error;
-      case ControlledPhase.waiting:
-        return StatusTone.ok;
-      case ControlledPhase.controlling:
-        return StatusTone.error;
-      case ControlledPhase.stopping:
-        return StatusTone.progress;
-      case ControlledPhase.conflict:
-        return StatusTone.warning;
-      case ControlledPhase.failed:
-        return StatusTone.error;
-    }
   }
 
   /// 本机角色与两条连接方式（docs/ui-ia.md §2/§4）。
@@ -1771,11 +1736,14 @@ class _TakeoverDialogState extends State<_TakeoverDialog> {
   }
 }
 
-/// 被控进行中（在线 / 有会话）时那一格：说清"窗口关掉之后会怎样"，并给一个能当场停掉的动作。
+/// 被控进行中时那一格：说清"窗口关掉之后会怎样"，并给一个能当场停掉的动作。
 ///
 /// 为什么单独一格而不是并进状态卡：用户点右上角 × 时，窗口消失得比任何说明都快，
 /// 事后翻托盘菜单才发现自己还在被控。这一格和状态卡挨着出现、用托盘菜单同一套字，
 /// 目的是让"关窗 ≠ 停止"在他按下 × 之前就已经读到过。
+///
+/// 这一格**不写状态词**：此刻处于哪个阶段由底部状态栏与被控页的状态卡各自负责，
+/// 再抄一遍只会让同一屏出现两三个「正在被控」。
 class _StillControlledNotice extends StatelessWidget {
   const _StillControlledNotice({required this.controller});
 
@@ -1791,34 +1759,27 @@ class _StillControlledNotice extends StatelessWidget {
       color: theme.colorScheme.surfaceContainerHighest,
       borderColor: Colors.transparent,
       child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(Icons.info_outline, size: 20, color: foreground),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    controlledStateLine(controller.phase),
-                    key: const Key('controlledStillControlledState'),
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: foreground,
-                    ),
-                  ),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(Icons.info_outline, size: 20, color: foreground),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  kControlledCloseKeepsRunningNotice,
+                  key: const Key('controlledStillControlledNotice'),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              kControlledCloseKeepsRunningNotice,
-              key: const Key('controlledStillControlledNotice'),
-              style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const Key('controlledStillControlledStop'),
-              icon: const Icon(Icons.stop_circle_outlined),
-              label: const Text(kControlledStopLabel),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('controlledStillControlledStop'),
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text(kControlledStopLabel),
             onPressed: () => unawaited(controller.deny()),
           ),
         ],
@@ -1827,7 +1788,8 @@ class _StillControlledNotice extends StatelessWidget {
   }
 }
 
-/// 状态卡：只回答"为什么 + 下一步"。状态词在页头徽标上（`controlledPhaseLabel`）。
+/// 状态卡：只回答"为什么 + 下一步"。状态词在壳的底部状态栏上（`controlledPhaseLabel`），
+/// 这里不再抄一遍——同一屏两三个「正在被控」会让用户分不清哪个才是准的。
 class _StatusCard extends StatelessWidget {
   const _StatusCard({required this.controller});
 
@@ -1989,14 +1951,12 @@ class _StatusCard extends StatelessWidget {
 
 class _StatusStyle {
   const _StatusStyle({
-    required this.title,
     required this.detail,
     required this.icon,
     required this.background,
     required this.foreground,
   });
 
-  final String title;
   final String detail;
   final IconData icon;
   final Color background;
@@ -2012,7 +1972,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       final HostServingStatus serving = controller.serving;
       if (serving.source == HostServingSource.external) {
         return _StatusStyle(
-          title: '在服务（外部）',
           detail: '本机有另一个宿主在服务（${serving.factsLine()}）。'
               '它不是本 App 起的，App 也没有授权被控；点下面的「允许被控」由你决定要不要接管它。',
           icon: Icons.dns,
@@ -2021,7 +1980,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
         );
       }
       return _StatusStyle(
-        title: '未启动',
         detail: '本机不监听任何端口，也不接受远程控制。',
         icon: Icons.shield_outlined,
         background: theme.cardColor,
@@ -2033,7 +1991,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       final ListenPortFailure? failure = controller.listenPortFailure;
       if (failure != null) {
         return _StatusStyle(
-          title: '被控端口被占用',
           detail: '${listenPortFailureText(failure.port, failure.reason)}。$kListenPortFailureHint',
           icon: Icons.error_outline,
           background: theme.colorScheme.errorContainer,
@@ -2041,7 +1998,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
         );
       }
       return _StatusStyle(
-        title: '注册中',
         detail: '宿主进程正在启动；在这一步之前没有任何端口被打开。',
         icon: Icons.hourglass_top,
         background: theme.cardColor,
@@ -2050,7 +2006,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
     case ControlledPhase.waiting:
       // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
       return _StatusStyle(
-        title: '在线',
         // 端口 / 配对码 / 来源 / 启动时间放在同一行：对面要的三样东西与"这是谁的宿主"
         // 是同一个问题的两面（本 App 起的，还是接管来的）。
         detail: controller.serving.isServing
@@ -2065,7 +2020,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       );
     case ControlledPhase.controlling:
       return _StatusStyle(
-        title: '有会话',
         detail: '主控端已经接入并可以操作本机的鼠标与键盘。',
         icon: Icons.warning_amber_rounded,
         background: theme.colorScheme.errorContainer,
@@ -2073,7 +2027,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       );
     case ControlledPhase.stopping:
       return _StatusStyle(
-        title: '正在断开',
         detail: '宿主进程正在退出；退出完成才算回到未被控。',
         icon: Icons.stop_circle_outlined,
         background: theme.cardColor,
@@ -2082,7 +2035,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
     case ControlledPhase.conflict:
       // 不是红字：这是一件**有出路**的事。红字留给"自动处理也失败了"。
       return _StatusStyle(
-        title: '被控端被占用',
         detail: '本机已有一个被控端在运行，且不能直接接管。'
             '点下面的按钮停掉它并重新启动——不需要打开任务管理器。',
         icon: Icons.sync_problem,
@@ -2091,7 +2043,6 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
       );
     case ControlledPhase.failed:
       return _StatusStyle(
-        title: '被控未启动',
         detail: '本机仍不接受远程控制。',
         icon: Icons.error_outline,
         background: theme.cardColor,
@@ -2100,92 +2051,7 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
   }
 }
 
-/// 会话中随时可见的被控指示条：在任何页面顶部常驻，断开即消失。
-///
-/// 为什么放在 `MaterialApp.builder` 里而不是某个页面：被控与页面路由无关，
-/// 「看不见自己正在被操作」是最危险的状态，不能因为用户在别的页面就消失。
-class ControlledIndicator extends StatelessWidget {
-  const ControlledIndicator({
-    super.key,
-    required this.controller,
-    required this.child,
-  });
-
-  final ControlledSessionController controller;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (BuildContext context, Widget? _) {
-        final ControlledPhase phase = controller.phase;
-        final bool waiting = phase == ControlledPhase.waiting;
-        final bool controlling = phase == ControlledPhase.controlling;
-        return Column(
-          children: <Widget>[
-            if (waiting || controlling)
-              Material(
-                // 两条常驻条用主题里的**文字级**危险/警告色：白字要过 AA，
-                // 而 ycdesk 的 #E17055/#FDCB6E 上白字只有 3 左右（见 desktop_theme.dart）。
-                color: controlling ? kDangerText : kWarningText,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          controlling
-                              ? Icons.warning_amber_rounded
-                              : Icons.wifi_tethering,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            controlling
-                                ? '本机正在被远程控制 · 已注入 ${controller.appliedInputs} 条输入 · '
-                                    '${_elapsedText(controller)}'
-                                : '本机已允许被控，等待控制端接入',
-                            key:
-                                controller.isBeingControlled
-                                    ? const Key(
-                                      'controlledIndicatorControlling',
-                                    )
-                                    : const Key('controlledIndicatorWaiting'),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        TextButton(
-                          key: const Key('controlledIndicatorStop'),
-                          onPressed: () => unawaited(controller.deny()),
-                          child: const Text(
-                            kControlledStopLabel,
-                            style: TextStyle(color: Colors.white),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            Expanded(child: child),
-          ],
-        );
-      },
-    );
-  }
-}
-
+/// 「本次会话」那一格里的 `已持续 mm:ss`（页面自己算，不另存一份状态）。
 String _elapsedText(ControlledSessionController controller) {
   final DateTime? since = controller.controllingSince;
   if (since == null) {
@@ -2194,5 +2060,5 @@ String _elapsedText(ControlledSessionController controller) {
   final Duration elapsed = DateTime.now().difference(since);
   final String minutes = elapsed.inMinutes.toString().padLeft(2, '0');
   final String seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
-  return '已持续 $minutes:$seconds';
+  return '$minutes:$seconds';
 }

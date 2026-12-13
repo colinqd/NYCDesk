@@ -49,13 +49,15 @@ void main() {
   }
 
   group('连接状态机', () {
-    test('未连接：说明这条链路是直连（不经信令），不显示对端', () {
+    test('未连接：只有状态词，没有 detail 与时长', () {
+      // 「这条链路是直连、不经信令服务器」由主控页的方式分段与副标题说
+      // （`LinkMode.direct.tagline`）——状态栏只说现在是什么，不再抄第二遍。
       final StatusBarSnapshot snapshot = build();
       expect(snapshot.linkPhase, LinkPhase.idle);
       expect(snapshot.linkValue, '未连接');
       expect(snapshot.linkTone, StatusTone.neutral);
-      expect(snapshot.linkDetail, contains('不经信令服务器'));
-      expect(snapshot.sessionPeer, isNull);
+      expect(snapshot.linkDetail, isNull);
+      expect(snapshot.sessionElapsed, isNull);
     });
 
     test('连接中：progress 语气，没有对端与时长', () {
@@ -66,7 +68,9 @@ void main() {
       expect(snapshot.linkTone, StatusTone.progress);
     });
 
-    test('已连接：显示对端与已持续时长', () {
+    test('已连接：显示已持续时长，对端身份不在这里', () {
+      // 对端 host:port 由会话区域（会话卡）持有：同一屏两处写同一个地址是重复，
+      // 而状态栏在任何页面都在，会话卡只在用户操作的那一屏。
       final StatusBarSnapshot snapshot = build(
         phase: PairingPhase.connected,
         session: _session(),
@@ -75,9 +79,9 @@ void main() {
       expect(snapshot.linkPhase, LinkPhase.connected);
       expect(snapshot.linkValue, '已连接');
       expect(snapshot.linkTone, StatusTone.ok);
-      expect(snapshot.sessionPeer, '192.168.1.20:47000');
       expect(snapshot.sessionElapsed, '03:07');
-      expect(snapshot.linkDetail, contains('TLS 1.3'));
+      expect(snapshot.linkDetail, isNull,
+          reason: '传输口径在控制面板「连接详情」；连接正常时 detail 行本来就不显示');
     });
 
     test('已连接超过一小时：时长带小时位', () {
@@ -130,14 +134,32 @@ void main() {
   });
 
   group('被控端状态', () {
-    test('未被控：明说本机不监听任何端口', () {
+    test('未被控：只有词，detail 留给「坏了」的两个阶段', () {
+      // 常态（未启动 / 等待配对 / 正在被控）的「为什么 + 下一步」在被控页的状态卡里，
+      // 那里有按钮；detail 行只在冲突/失败时出现，否则每一屏底部都挂着一句话。
       final StatusBarSnapshot snapshot = build();
       expect(snapshot.controlledValue, '未启动');
-      expect(snapshot.controlledDetail, contains('不监听任何端口'));
+      expect(snapshot.controlledDetail, isNull);
       expect(snapshot.pairCode, isNull);
     });
 
-    test('等待配对：显示配对码与端口（配对码是要念给对方的那一项）', () {
+    test('外部实例在服务：词与 detail 都要说清「不是本 App 起的」', () {
+      final StatusBarSnapshot snapshot = buildStatusBarSnapshot(
+        phase: PairingPhase.idle,
+        failureKind: PairingFailureKind.none,
+        controlledPhase: ControlledPhase.idle,
+        controlledServing: HostServingSource.external,
+        controlledPort: 47000,
+        now: now,
+      );
+      expect(snapshot.controlledValue, '在服务（外部）');
+      expect(snapshot.controlledTone, StatusTone.warning);
+      expect(snapshot.controlledDetail, contains('不是本 App 起的'));
+    });
+
+    test('等待配对：显示配对码（要念给对方的那一项），不重复端口', () {
+      // 端口在「被控页 → 直连设置 → 实际生效端口」与「本机网络地址」两处都写全了；
+      // 状态栏再写一遍只会让人怀疑哪个才是真的。
       final StatusBarSnapshot snapshot = build(
         controlled: ControlledPhase.waiting,
         pairCode: '310002',
@@ -146,7 +168,7 @@ void main() {
       expect(snapshot.controlledValue, '等待配对');
       expect(snapshot.controlledTone, StatusTone.warning);
       expect(snapshot.pairCode, '310002');
-      expect(snapshot.controlledDetail, contains('47000'));
+      expect(snapshot.controlledDetail, isNull);
     });
 
     test('正在被控：error 语气，配对码仍然可见（对方可能刚接入）', () {
@@ -162,7 +184,9 @@ void main() {
 
     test('启动/断开中：progress，不显示上一次的配对码', () {
       expect(build(controlled: ControlledPhase.starting).controlledTone, StatusTone.progress);
-      expect(build(controlled: ControlledPhase.stopping).controlledValue, '正在断开…');
+      expect(build(controlled: ControlledPhase.starting).controlledValue, '启动中');
+      expect(build(controlled: ControlledPhase.stopping).controlledValue, '正在断开');
+      expect(build(controlled: ControlledPhase.stopping).pairCode, isNull);
     });
 
     test('被控启动失败：原因来自宿主，不是"失败"', () {
@@ -186,7 +210,8 @@ void main() {
     );
     expect(snapshot.linkPhase, LinkPhase.connected);
     expect(snapshot.controlledValue, '正在被控');
+    // 两条各有自己的词与码，谁也不覆盖谁；连接那一段不写传输口径（在控制面板里）。
+    expect(snapshot.linkDetail, isNull);
     expect(snapshot.pairCode, '123456');
-    expect(snapshot.linkDetail, contains('明文'));
   });
 }

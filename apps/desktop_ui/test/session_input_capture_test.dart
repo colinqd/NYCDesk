@@ -52,7 +52,9 @@ void main() {
 
     // 反方向：画面与状态条还在（否则上面三条可以被「页面什么都没渲染」满足）。
     expectKey('sessionVideoSurface');
-    expectKey('sessionStatusChip');
+    expectKey('sessionDisconnectButton');
+    // 「会话进行中」那个 chip 已删：它是连接状态词，归壳的底部状态栏。
+    expectNoKey('sessionStatusChip');
   });
 
   testWidgets('没捕获时键盘一个键都不外发，点画面之后才开始外发', (WidgetTester tester) async {

@@ -639,8 +639,10 @@ void main() {
       // 能力缺口不该再出现在桌面端主控的信令上。
       expectNoKey('pairingModeNotice');
       expect(find.textContaining('本端暂不支持'), findsNothing);
-      expectKey('pairingSignalingStatus');
-      expect(find.text('未连接'), findsOneWidget);
+      // 状态词归壳的底部状态栏（全五屏唯一一条）：这一页不再自己印「未连接」。
+      expect(find.text('未连接'), findsNothing,
+          reason: '主控页与状态栏各印一遍「未连接」正是这次要删的重复');
+      expectNoKey('pairingSignalingStatus');
 
       final FilledButton submit =
           tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));

@@ -98,27 +98,6 @@ class Ui(private val ctx: Context) {
         ViewGroup.LayoutParams.WRAP_CONTENT,
     )
 
-    /** page-top：页标题 + 右侧状态徽标（规格 §2）。 */
-    fun pageTop(parent: LinearLayout, title: String): StatusBadge {
-        val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, px(R.dimen.nyc_space_card))
-        }
-        row.addView(
-            text(title, R.dimen.nyc_text_page, R.color.nyc_text).apply {
-                setTypeface(Typeface.DEFAULT_BOLD)
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        val badge = StatusBadge(ctx)
-        row.addView(badge, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        parent.addView(row, matchWrap())
-        return badge
-    }
-
     // ---------------- 文本 ----------------
 
     fun text(
@@ -195,8 +174,6 @@ class Ui(private val ctx: Context) {
     /** 分段控件（规格 §3 `segmented-control`）：胶囊容器 + 等宽两段，选中段主色白字。 */
     fun segmented(labels: List<String>, onPick: (Int) -> Unit): Segmented =
         Segmented(ctx, labels, onPick)
-
-    fun badge(): StatusBadge = StatusBadge(ctx)
 
     /** 可折叠区块（规格 §3 `collapsible-section`）。 */
     fun collapsible(title: String, open: Boolean = false): Collapsible =
@@ -563,59 +540,6 @@ class Ui(private val ctx: Context) {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ))
             return action
-        }
-    }
-
-    /**
-     * 状态徽标：圆点 + 12sp 文字，胶囊描边（规格 §3 `status-badge`）。
-     *
-     * 圆点与文字同一语气：连接中/已连接/失败/未连接各一色。语气由 [AppShell.toneFor] 给，
-     * 界面不自己判状态 —— 否则顶部徽标与底部状态条迟早会各说一套。
-     */
-    class StatusBadge internal constructor(context: Context) : LinearLayout(context) {
-
-        private val ctx: Context = context
-        private val dot = View(context)
-        private val label = TextView(context)
-
-        init {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = ctx.getDrawable(R.drawable.bg_badge)
-            setPadding(
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap) / 2,
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap) / 2,
-            )
-            minimumHeight = ctx.resources.getDimensionPixelSize(R.dimen.nyc_touch) - 16
-            addView(dot, LayoutParams(
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-                ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap),
-            ).apply { rightMargin = ctx.resources.getDimensionPixelSize(R.dimen.nyc_space_gap) / 2 })
-            label.setTextSize(
-                TypedValue.COMPLEX_UNIT_PX,
-                ctx.resources.getDimension(R.dimen.nyc_text_small),
-            )
-            addView(label)
-            show(AppShell.badgeLabel(ConnectScreen.Phase.IDLE), AppShell.Tone.NEUTRAL)
-        }
-
-        fun show(text: String, tone: AppShell.Tone) {
-            val toneColor = when (tone) {
-                AppShell.Tone.NEUTRAL -> ctx.getColor(R.color.nyc_text_muted)
-                AppShell.Tone.PRIMARY -> ctx.getColor(R.color.nyc_primary)
-                AppShell.Tone.SUCCESS -> ctx.getColor(R.color.nyc_success)
-                AppShell.Tone.DANGER -> ctx.getColor(R.color.nyc_danger)
-            }
-            label.text = text
-            label.setTextColor(
-                if (tone == AppShell.Tone.NEUTRAL) ctx.getColor(R.color.nyc_text_muted) else toneColor,
-            )
-            dot.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(toneColor)
-            }
         }
     }
 }

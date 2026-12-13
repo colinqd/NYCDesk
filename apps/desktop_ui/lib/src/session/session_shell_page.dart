@@ -908,7 +908,9 @@ class _SessionShellPageState extends State<SessionShellPage>
                   child: ListTile(
                     leading: const Icon(Icons.computer),
                     title: Text('${session.host}:${session.port}'),
-                    subtitle: Text('${session.deviceName} · ${session.transportLabel}'),
+                    // 传输/身份口径只写在「连接详情」（会话控制面板，docs/ui-ia.md §3.4）：
+                    // 面板与这张卡在同一屏，两处各写一遍就有两个"TLS 1.3 · pin 已校验"。
+                    subtitle: Text(session.deviceName),
                     // 纹理编号是排障读数的细节，不占正文（NYCD-176）。
                     trailing: _textureTip() == null
                         ? null
@@ -935,23 +937,19 @@ class _SessionShellPageState extends State<SessionShellPage>
                     ),
                   ),
                 const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: <Widget>[
-                    Chip(
-                      key: const Key('sessionStatusChip'),
-                      label: Text(
-                        _sessionRunning ? '会话进行中' : '会话已结束（一轮握手）',
-                      ),
-                    ),
-                    if (session.persistent)
+                // 「会话进行中 / 已结束」不再做成 chip：那是连接状态词，归壳的底部状态栏
+                // （已连接 + 时长 / 未连接 + 一句怎么结束的）。这里只留 chip 独有的那条事实。
+                if (session.persistent)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
                       const Chip(
                         key: Key('sessionPersistentChip'),
                         label: Text('常驻会话 · 可取消'),
                       ),
-                  ],
-                ),
+                    ],
+                  ),
                 if (_sessionError != null) ...[
                   const SizedBox(height: 12),
                   // 失败原因必须落到界面上：会话线程报的 FAILED 文案以前只进了日志，
@@ -2059,7 +2057,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
 
   /// 远程桌面关着时的空态卡：连接已经建立，但用户还没要看画面。
   ///
-  /// 文案写"点远程桌面"而不是一句"未打开"：用户要的是下一步动作，不是一个状态词。
+  /// 只写下一步动作，不写「已连接 / 未连接」也不画绿点：状态词与语气归壳的底部状态栏，
+  /// 这一块再画一次，同一屏就有两个「已连接」。
   Widget _buildDesktopOff(ThemeData theme) {
     final bool connected = widget.sessionConnected;
     return Container(
@@ -2076,23 +2075,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
             color: Colors.white54,
           ),
           const SizedBox(height: 12),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (connected)
-                Container(
-                  key: const Key('sessionDesktopOffConnected'),
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(color: Color(0xFF4CAF50), shape: BoxShape.circle),
-                ),
-              if (connected) const SizedBox(width: 6),
-              Text(
-                connected ? '已连接 · 点远程桌面查看画面' : '未连接 · 连上之后才能看远程桌面',
-                key: const Key('sessionDesktopOffTitle'),
-                style: const TextStyle(color: Colors.white, fontSize: 14),
-              ),
-            ],
+          Text(
+            connected ? '点远程桌面查看画面' : '连上之后才能看远程桌面',
+            key: const Key('sessionDesktopOffTitle'),
+            style: const TextStyle(color: Colors.white, fontSize: 14),
           ),
         ],
       ),

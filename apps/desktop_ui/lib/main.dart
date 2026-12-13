@@ -8,7 +8,6 @@ import 'native/desktop_native.dart';
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
 import 'src/controlled/controlled_host.dart';
-import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
 import 'src/connect/server_book.dart';
@@ -316,13 +315,9 @@ Future<void> main() async {
         }
       },
       openSettingsPage: () => tabRequest.request(ShellTab.settings),
-      openControlledPage: () {
-        navigatorKey.currentState?.push(
-          MaterialPageRoute<void>(
-            builder: (_) => ControlledPage(controller: controlled, settingsStore: settingsStore),
-          ),
-        );
-      },
+      // 被控页只有**壳内**这一种渲染：托盘把窗口叫回来之后切页签，而不是 push 一个
+      // 没有状态栏的第二份被控页。两套渲染意味着两处状态词，那正是这次要删的东西。
+      openControlledPage: () => tabRequest.request(ShellTab.controlled),
     );
     try {
       await tray.init();
@@ -513,13 +508,8 @@ class NycDeskApp extends StatelessWidget {
       darkTheme: nycDeskDarkTheme,
       // 跟随系统：桌面 App 与系统设置并排看，不跟随会显得"这软件坏了"。
       themeMode: ThemeMode.system,
-      // 被控指示必须跨页面常驻：用户在会话页里也看得到「本机正在被控制」。
-      builder: session == null
-          ? null
-          : (BuildContext context, Widget? child) => ControlledIndicator(
-                controller: session,
-                child: child ?? const SizedBox.shrink(),
-              ),
+      // 被控状态不再画在顶部常驻条上：状态词由壳的底部状态栏唯一持有（全五屏可见），
+      // 断开按钮在被控页与托盘菜单各有一个 —— 顶部那条与它们说的是同一件事。
       home: session == null
           ? PairingPage(
               gateway: gateway,

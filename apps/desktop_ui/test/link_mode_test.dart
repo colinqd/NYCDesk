@@ -127,12 +127,8 @@ void main() {
     }
   });
 
-  test('状态词是三端共用的一套', () {
-    expect(statusLine(LinkPhase.idle), '未连接');
-    expect(statusLine(LinkPhase.connecting), '连接中');
-    expect(statusLine(LinkPhase.connected), '已连接');
-    expect(statusLine(LinkPhase.failed), '失败');
-    expect(statusLine(LinkPhase.connecting, '正在核实配对码'), '连接中：正在核实配对码');
-    expect(statusLine(LinkPhase.failed, '配对码不对'), '失败：配对码不对');
-  });
+  // 状态词（未连接 / 连接中 / 已连接 / 失败）只有一处：`shell/status_bar.dart` 的
+  // `LinkPhase`。这张表原来在 `link_mode.dart` 里另存一份 `LinkPhase` + `statusLine`，
+  // 于是主控页那一行与底部状态栏各说一遍（2026-12-13 去重）。断言随之搬到
+  // `status_bar_test.dart`，这里只留「角色 × 方式 → 字段/主操作」这张表。
 }

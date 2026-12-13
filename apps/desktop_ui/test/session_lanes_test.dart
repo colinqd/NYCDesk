@@ -38,8 +38,10 @@ void main() {
     expectNoKey('sessionVideoSurface');
     expectNoKey('sessionCpuFrame');
     expectKey('sessionDesktopOff');
-    expect(find.text('已连接 · 点远程桌面查看画面'), findsOneWidget);
-    expectKey('sessionDesktopOffConnected');
+    // 空态只说下一步动作：状态词与绿点归壳的底部状态栏（本次去重删掉的那两处）。
+    expect(find.text('点远程桌面查看画面'), findsOneWidget);
+    expect(find.text('已连接 · 点远程桌面查看画面'), findsNothing);
+    expectNoKey('sessionDesktopOffConnected');
     for (final String key in kLaneKeys) {
       expect(_enabled(tester, key), isTrue, reason: '$key 在连上之后必须可点');
     }
@@ -56,7 +58,8 @@ void main() {
     for (final String key in kLaneKeys) {
       expect(_enabled(tester, key), isFalse, reason: '会话没连上时 $key 不许可点');
     }
-    expect(find.text('未连接 · 连上之后才能看远程桌面'), findsOneWidget);
+    expect(find.text('连上之后才能看远程桌面'), findsOneWidget);
+    expect(find.text('未连接 · 连上之后才能看远程桌面'), findsNothing);
     expectNoKey('sessionDesktopOffConnected');
   });
 

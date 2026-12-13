@@ -148,7 +148,9 @@ void main() {
       (WidgetTester tester) async {
     await pumpPage(tester);
 
-    expect(find.text('在服务（外部）'), findsWidgets, reason: '徽标与状态卡都要说这一句');
+    // 状态词归壳的底部状态栏（本次去重：页头徽标已删）。这一页负责解释「谁在服务」。
+    expect(find.text('在服务（外部）'), findsNothing);
+    expect(find.textContaining('本机有另一个宿主在服务'), findsOneWidget);
     expect(find.textContaining('端口 7812'), findsWidgets);
     expect(find.textContaining('来源：外部实例'), findsOneWidget);
     expect(find.textContaining('PID 7856'), findsWidgets);
@@ -190,13 +192,14 @@ void main() {
     expectNoKey('controlledTakeoverDialog');
     expect(launcher.started, isEmpty);
     expect(controller.phase, ControlledPhase.idle);
-    expect(find.text('在服务（外部）'), findsWidgets, reason: '取消之后界面的说法不许变');
+    expect(find.textContaining('本机有另一个宿主在服务'), findsOneWidget,
+        reason: '取消之后界面的说法不许变');
   });
 
   testWidgets('④ 外部实例被杀：3 秒内从「在服务」变回「未开启」', (WidgetTester tester) async {
     // 探活 2 秒一次：外部宿主没有交给我们的退出事件，唯一的信号是它的 PID 没了。
     await pumpPage(tester, watch: const Duration(seconds: 2));
-    expect(find.text('在服务（外部）'), findsWidgets);
+    expect(find.textContaining('本机有另一个宿主在服务'), findsOneWidget);
 
     // 被 kill：端口不再应答，进程清单里也没有它了（真实现里这是同一个事实的两面）。
     box.alive = false;
@@ -211,7 +214,8 @@ void main() {
     await tester.pump();
 
     expect(box.processQueries, greaterThan(queries), reason: '界面收回去之后还要重盘一次，确认真的没人在服务');
-    expect(find.text('未启动'), findsOneWidget);
+    // 卡片换回「本机不监听任何端口」；状态词（未启动）在壳的状态栏，这一页不印。
+    expect(find.textContaining('本机不监听任何端口'), findsOneWidget);
     expect(find.textContaining('在服务'), findsNothing);
     expect(controller.serving.isServing, isFalse);
   });
@@ -230,7 +234,7 @@ void main() {
     await tester.pump();
 
     expect(controller.serving.source, HostServingSource.selfApp);
-    expect(find.text('在线'), findsOneWidget);
+    expect(find.text('在线'), findsNothing, reason: '状态词归状态栏');
     expect(find.textContaining('来源：本 App 启动'), findsOneWidget);
     expect(find.textContaining('端口 7812'), findsWidgets);
     expect(find.textContaining('配对码 246810'), findsWidgets);

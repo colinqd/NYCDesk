@@ -37,16 +37,18 @@ class AppShellTest {
         }
     }
 
+    /**
+     * 状态条三段：`连接 <词> · 被控 <词> · 版本`。
+     *
+     * 两段都带前缀是刻意的：光看「已连接」分不清说的是主控这条会话还是本机被控那件事。
+     * 三个词各自只有一个来源（[Phase] 与被控状态机），页面不再自己印。
+     */
     @Test
-    fun statusLineIsThreePartsInOrder() {
-        assertEquals(
-            "已连接 · 被控端未实现 · 0.4.0",
-            AppShell.statusLine(Phase.CONNECTED, "被控端未实现", "0.4.0"),
-        )
-        assertEquals(
-            "未连接 · 被控端未实现 · 0.4.0",
-            AppShell.statusLine(Phase.IDLE, "被控端未实现", "0.4.0"),
-        )
+    fun statusBarNamesBothFactsInOrder() {
+        assertEquals("连接 已连接", AppShell.connectLabel(Phase.CONNECTED))
+        assertEquals("连接 未连接", AppShell.connectLabel(Phase.IDLE))
+        assertEquals("被控 等待连接", AppShell.controlledLabel("等待连接"))
+        assertEquals("被控 未开启", AppShell.controlledLabel("未开启"))
     }
 
     @Test
@@ -56,7 +58,7 @@ class AppShellTest {
         assertEquals(AppShell.Tone.SUCCESS, AppShell.toneFor(Phase.CONNECTED))
         assertEquals(AppShell.Tone.DANGER, AppShell.toneFor(Phase.FAILED))
         for (phase in Phase.entries) {
-            assertEquals(phase.label, AppShell.badgeLabel(phase))
+            assertTrue(phase.label.isNotBlank())
         }
     }
 

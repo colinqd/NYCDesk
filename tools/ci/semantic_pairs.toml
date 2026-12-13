@@ -190,7 +190,7 @@ category = "connection_state"
 semantics = "连接状态机的「未连接」取值文案（三端共用四个词）"
 truth = "kotlin"
 why = "docs/ui-ia.md §3.4 固定四词；以出货的 Android 实现为镜像基准"
-dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "idle", index = 0 }
+dart = { file = "apps/desktop_ui/lib/src/shell/status_bar.dart", kind = "enum_arg", enum = "LinkPhase", member = "idle", index = 0 }
 kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "IDLE", index = 0 }
 
 [[pair]]
@@ -199,7 +199,7 @@ category = "connection_state"
 semantics = "连接状态机的「连接中」取值文案"
 truth = "kotlin"
 why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
-dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "connecting", index = 0 }
+dart = { file = "apps/desktop_ui/lib/src/shell/status_bar.dart", kind = "enum_arg", enum = "LinkPhase", member = "connecting", index = 0 }
 kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "CONNECTING", index = 0 }
 
 [[pair]]
@@ -208,7 +208,7 @@ category = "connection_state"
 semantics = "连接状态机的「已连接」取值文案"
 truth = "kotlin"
 why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
-dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "connected", index = 0 }
+dart = { file = "apps/desktop_ui/lib/src/shell/status_bar.dart", kind = "enum_arg", enum = "LinkPhase", member = "connected", index = 0 }
 kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "CONNECTED", index = 0 }
 
 [[pair]]
@@ -217,7 +217,7 @@ category = "connection_state"
 semantics = "连接状态机的「失败」取值文案"
 truth = "kotlin"
 why = "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
-dart = { file = "apps/desktop_ui/lib/src/connect/link_mode.dart", kind = "enum_arg", enum = "LinkPhase", member = "failed", index = 0 }
+dart = { file = "apps/desktop_ui/lib/src/shell/status_bar.dart", kind = "enum_arg", enum = "LinkPhase", member = "failed", index = 0 }
 kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt", kind = "enum_arg", enum = "Phase", member = "FAILED", index = 0 }
 
 [[pair]]

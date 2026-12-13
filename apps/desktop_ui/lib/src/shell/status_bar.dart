@@ -1,4 +1,12 @@
-// 底部状态栏（规格 §2）：一眼回答「现在连上了没有、谁在等我、配对码是多少、对面是谁」。
+// 底部状态栏（规格 §2）：**全应用唯一的"现在是什么"**——连接状态词、被控状态词、
+// 配对码、版本。五个页面上都只有这一条说状态词（2026-12-13 用户：
+// 「主页面顶部有一个连接状态标识，被控和主控端页面也有同样标识，重复」）。
+//
+// 分工（这条分界是本次去重的判据）：
+//   * 状态栏 = 现在是什么（词 + 码 + 版本），**不写原因、不写下一步**；
+//   * 壳的 detail 行 = 为什么坏了 / 这次会话是怎么结束的（只在失败/结束时出现）；
+//   * 页面 = 为什么 + 下一步 + 动作（被控页的状态卡、会话页的空态）。
+// 三处各答一个问题，所以同一句话不会再出现两遍。
 //
 // 状态机做成纯函数（[buildStatusBarSnapshot]）而不是散在 widget 的 if 里：
 // 这些组合（连接中 + 正在被控 + 有配对码 + 失败原因）是排障时最常被问到的，
@@ -10,6 +18,7 @@
 import 'package:flutter/material.dart';
 
 import '../controlled/controlled_session_controller.dart';
+import '../controlled/listen_port.dart';
 import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_error_text.dart';
 import '../pairing/pairing_gateway.dart';
@@ -21,11 +30,27 @@ import 'app_info.dart';
 // 让 `import 'status_bar.dart'` 的老调用点与测试照常拿到它。
 export '../theme/components.dart' show StatusTone;
 
-/// 连接（会话通道）的五个状态。
+/// 连接（会话通道）的五个状态，**四个词也住在这里**。
 ///
 /// `ended` 与 `idle` 分开：两者都没有活动会话，但 `ended` 是"刚才有过、现在没了"，
 /// 用户需要知道**为什么没了**（本端断开 / 对端结束），而 `idle` 只是还没开始。
-enum LinkPhase { idle, connecting, connected, failed, ended }
+///
+/// 词写进枚举而不是散在 `switch` 里的字符串：三端共用这四个词（`docs/ui-ia.md` §3.3），
+/// 而 `tools/ci/semantic_pairs.toml` 按「枚举第 N 个参数」对齐 Dart 与 Kotlin 两张表 ——
+/// 词放在 `_link()` 的字面量里，那条跨端一致性检查就再也看不见它了。
+enum LinkPhase {
+  idle('未连接'),
+  connecting('连接中'),
+  connected('已连接'),
+  failed('失败'),
+
+  /// 结束不是第五种词：它与 `idle` 同一个词，只靠 [StatusBarSnapshot.linkDetail] 多一句原因。
+  ended('未连接');
+
+  const LinkPhase(this.label);
+
+  final String label;
+}
 
 class StatusBarSnapshot {
   const StatusBarSnapshot({
@@ -37,7 +62,6 @@ class StatusBarSnapshot {
     this.linkDetail,
     this.controlledDetail,
     this.pairCode,
-    this.sessionPeer,
     this.sessionElapsed,
   });
 
@@ -55,7 +79,6 @@ class StatusBarSnapshot {
   /// 仅在等待配对/被控中时非空——这时它是要念给对方的那个数。
   final String? pairCode;
 
-  final String? sessionPeer;
   final String? sessionElapsed;
 }
 
@@ -79,6 +102,9 @@ StatusBarSnapshot buildStatusBarSnapshot({
   String? pairCode,
   int? controlledPort,
   String? controlledFailure,
+  /// 端口绑不上（宿主还活着、只在退避重试）。它把「启动中」变成一个能解释的状态：
+  /// 没有它，用户在任何一屏看到的都只是一直转的「启动中」。
+  ListenPortFailure? controlledPortFailure,
   String? endedNote,
   DateTime? now,
 }) {
@@ -98,6 +124,7 @@ StatusBarSnapshot buildStatusBarSnapshot({
     pairCode: pairCode,
     port: controlledPort,
     failure: controlledFailure,
+    portFailure: controlledPortFailure,
   );
   return StatusBarSnapshot(
     linkPhase: link.phase,
@@ -108,19 +135,17 @@ StatusBarSnapshot buildStatusBarSnapshot({
     controlledTone: controlled.tone,
     controlledDetail: controlled.detail,
     pairCode: controlled.pairCode,
-    sessionPeer: link.peer,
     sessionElapsed: link.elapsed,
   );
 }
 
 class _Link {
-  const _Link(this.phase, this.value, this.tone, {this.detail, this.peer, this.elapsed});
+  const _Link(this.phase, this.value, this.tone, {this.detail, this.elapsed});
 
   final LinkPhase phase;
   final String value;
   final StatusTone tone;
   final String? detail;
-  final String? peer;
   final String? elapsed;
 }
 
@@ -141,34 +166,30 @@ _Link _link({
         // 状态词只留四个（未连接 / 连接中 / 已连接 / 失败）：结束也显示「未连接」。
         // 内部仍用 [LinkPhase.ended] 区分「有过会话、现在结束了」，壳据此把 detail 那行
         // （怎么结束的）显示出来 —— 文字口径统一，不丢信息。
-        return _Link(LinkPhase.ended, '未连接', StatusTone.neutral, detail: note);
+        return _Link(LinkPhase.ended, LinkPhase.ended.label, StatusTone.neutral, detail: note);
       }
-      return const _Link(
-        LinkPhase.idle,
-        '未连接',
-        StatusTone.neutral,
-        // 说清"这条链路是什么"：主控端这一版只有直连，不经过信令服务器。
-        detail: '直连（不经信令服务器）：填被控端地址与配对码后连接',
-      );
+      // 常态不写 detail：「这条链路是直连、不经信令服务器」由主控页的方式分段与
+      // 副标题说（`LinkMode.direct.tagline`），详情行只在失败/结束时出现。
+      return _Link(LinkPhase.idle, LinkPhase.idle.label, StatusTone.neutral);
     case PairingPhase.connecting:
-      return const _Link(LinkPhase.connecting, '连接中', StatusTone.progress);
+      return _Link(LinkPhase.connecting, LinkPhase.connecting.label, StatusTone.progress);
     case PairingPhase.connected:
-      final String peer = session == null ? '未知对端' : '${session.host}:${session.port}';
-      final String? transport = session?.transportLabel;
+      // 对端与传输口径**都不在这一条里**：会话区域持有对端身份（会话卡标题）与
+      // 传输/身份校验口径（控制面板「连接详情」，docs/ui-ia.md §3.4）。
+      // 状态栏只答「现在是什么 + 多久了」；它的 detail 行只在失败/结束时出现，
+      // 连接正常时写了也永远读不到——那正是最容易被误当成"两处都在说"的那种重复。
       final String? elapsed = _elapsed(connectedAt, now);
       return _Link(
         LinkPhase.connected,
-        '已连接',
+        LinkPhase.connected.label,
         StatusTone.ok,
-        peer: peer,
         elapsed: elapsed,
-        detail: transport,
       );
     case PairingPhase.failed:
       final String reason = failureKind == PairingFailureKind.timeout
           ? kPairingTimeoutMessage
           : pairingErrorMessage(errorWire ?? '');
-      return _Link(LinkPhase.failed, '失败', StatusTone.error,
+      return _Link(LinkPhase.failed, LinkPhase.failed.label, StatusTone.error,
           detail: retryAttempt > 0 ? '重试中（第 $retryAttempt 次）· $reason' : reason);
   }
 }
@@ -182,42 +203,58 @@ class _Controlled {
   final String? pairCode;
 }
 
+/// 被控那一段：词来自 [controlledPhaseLabel]（全应用唯一一张表），这里只补语气、
+/// 配对码与「为什么坏了」。
+///
+/// detail 只给**坏了**的两个阶段（冲突 / 未启动）：那时词本身不说明任何事，用户需要
+/// 一句原因。正常阶段（未启动 / 等待配对 / 正在被控）的「为什么 + 下一步」在被控页的
+/// 状态卡里，而那里有按钮 —— 同一句话不在两处说第二遍。
 _Controlled _controlled({
   required ControlledPhase phase,
   HostServingSource serving = HostServingSource.none,
   String? pairCode,
   int? port,
   String? failure,
+  ListenPortFailure? portFailure,
 }) {
-  final String portText = port == null ? '端口待分配' : '端口 $port';
+  final HostServingStatus current = HostServingStatus(
+    source: serving,
+    port: port,
+  );
+  final String label = controlledPhaseLabel(phase, serving: current);
   switch (phase) {
     case ControlledPhase.idle:
-      // 外部宿主在服务时不能写「未启动」：底部状态栏是用户最先看到的那一行，
-      // 而手机此刻可能正连着（2026-12-11 现场）。
+      // 外部宿主在服务时词已经是「在服务（外部）」：那一句必须解释清楚是谁在服务，
+      // 否则用户会以为是本 App 起的（2026-12-11 现场）。
       if (serving == HostServingSource.external) {
         return _Controlled(
-          '在服务（外部）',
+          label,
           StatusTone.warning,
           detail: '${port == null ? '外部实例在监听' : '端口 $port · 外部实例在监听'} · 不是本 App 起的',
         );
       }
-      return const _Controlled('未启动', StatusTone.neutral, detail: '本机不监听任何端口');
+      return _Controlled(label, StatusTone.neutral);
     case ControlledPhase.starting:
-      return const _Controlled('启动被控中…', StatusTone.progress);
+      // 「启动中」本身没错（宿主确实还在退避重试），但停在这一格不解释就等于
+      // 用户抱怨过的"点了允许被控一直转圈"。
+      return _Controlled(
+        label,
+        portFailure == null ? StatusTone.progress : StatusTone.error,
+        detail: portFailure == null
+            ? null
+            : listenPortFailureText(portFailure.port, portFailure.reason),
+      );
     case ControlledPhase.waiting:
-      return _Controlled('等待配对', StatusTone.warning,
-          detail: '$portText · 把配对码念给控制端', pairCode: pairCode);
+      return _Controlled(label, StatusTone.warning, pairCode: pairCode);
     case ControlledPhase.controlling:
-      return _Controlled('正在被控', StatusTone.error,
-          detail: '$portText · 远端正在操作本机键鼠', pairCode: pairCode);
+      return _Controlled(label, StatusTone.error, pairCode: pairCode);
     case ControlledPhase.stopping:
-      return const _Controlled('正在断开…', StatusTone.progress);
+      return _Controlled(label, StatusTone.progress);
     case ControlledPhase.conflict:
-      return _Controlled('被控端被占用', StatusTone.warning,
+      return _Controlled(label, StatusTone.warning,
           detail: failure ?? '本机已有被控端在运行，可在被控页一键重启');
     case ControlledPhase.failed:
-      return _Controlled('被控未启动', StatusTone.error,
-          detail: failure ?? '原因未上报（详见日志）');
+      return _Controlled(label, StatusTone.error, detail: failure ?? '原因未上报（详见日志）');
   }
 }
 
@@ -270,17 +307,6 @@ class StatusBar extends StatelessWidget {
               tone: snapshot.linkTone,
             ),
           ),
-          if (snapshot.sessionPeer != null) ...<Widget>[
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                '对端 ${snapshot.sessionPeer}',
-                key: const Key('statusSessionPeer'),
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-          ],
           const SizedBox(width: 16),
           Flexible(
             child: _Segment(

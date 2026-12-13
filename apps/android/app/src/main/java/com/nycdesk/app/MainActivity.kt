@@ -306,7 +306,6 @@ class MainActivity : Activity() {
     private lateinit var directGroup: LinearLayout
     private lateinit var signalingGroup: LinearLayout
     private lateinit var capabilityNotice: TextView
-    private lateinit var statusText: TextView
     private lateinit var altButton: TextView
     // 直连（无信令）：已保存目标的**下拉** + 配对码。连接目标只来自下拉（NYCD-186 简化：
     // 地址/端口两个输入框与下拉描述的是同一件事，留着就必然对不上）。
@@ -648,7 +647,6 @@ class MainActivity : Activity() {
     private lateinit var bottomNav: View
     private lateinit var statusBar: View
     private lateinit var topBarTitle: TextView
-    private lateinit var topBadge: Ui.StatusBadge
     private lateinit var navItems: LinkedHashMap<AppShell.Page, LinearLayout>
     private lateinit var navIcons: LinkedHashMap<AppShell.Page, ImageView>
     private lateinit var statusLeft: TextView
@@ -1141,9 +1139,9 @@ class MainActivity : Activity() {
             }
         }
         hostEngine.onChanged = {
-            // 被控状态不只写正文：顶栏徽标、被控页标题徽标、底部状态栏都从 renderStatus 来。
-            // 只刷 renderControlled 会让「等待连接」时这三处仍停在「未开启」。
-            if (::controlledStatusLine.isInitialized) {
+            // 被控状态有两处要刷：被控页正文（按钮/原因/捕获范围）与底部状态条的「被控」段。
+            // 只刷前者会让状态条停在「未开启」，只刷后者会让页面按钮还是「允许被控」。
+            if (::controlledStartButton.isInitialized) {
                 renderControlled()
                 renderStatus()
             }
@@ -1581,13 +1579,9 @@ class MainActivity : Activity() {
         )
         // 顶栏不再有日志按钮（NYCD-186）：它与两页底部的日志盒重复，整条删掉。
         // 整页日志的入口在两个日志盒的标题行（「查看全部」），见 LogBoxActions。
-        topBadge = ui.badge()
-        bar.addView(
-            topBadge,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(8) },
-        )
+        //
+        // 顶栏也不再挂状态徽标（2026-12-13）：它与底部状态条说的是同一件事，
+        // 于是同一屏顶部一个「已连接」、底部一个「已连接」。状态词只有状态条那一处。
         return bar
     }
 
@@ -1764,7 +1758,7 @@ class MainActivity : Activity() {
         val host = FrameLayout(this)
         val scroll = ui.page()
         val col = ui.column(scroll)
-        controllerBadge = ui.pageTop(col, AppShell.Page.CONTROLLER.title)
+        // 页名只在顶栏（`topBarTitle`）说一次：页内再排一个大标题等于同一屏写两遍。
 
         // ① 连接方式：分段 + 只摆当前方式需要的字段 + 每屏唯一的主动作（ConnectScreen.plan 给结论）。
         val modeCard = ui.card("连接方式")
@@ -1835,11 +1829,9 @@ class MainActivity : Activity() {
         capabilityNotice = ui.notice("").apply { visibility = View.GONE }
         modeCard.body.addView(capabilityNotice, ui.matchWrap().apply { topMargin = dp(8) })
 
-        // ⑤ 状态区：四个状态词一套口径（未连接 / 连接中 / 已连接 / 失败）。
-        statusText = ui.text("", R.dimen.nyc_text_body, R.color.nyc_text_muted).apply {
-            setPadding(0, dp(8), 0, 0)
-        }
-        modeCard.body.addView(statusText)
+        // ⑤ 状态区：这里**不写状态词**（未连接 / 连接中 / 已连接 / 失败 归底部状态条，
+        // 2026-12-13 去重）。连接过程中的「现在在做什么」由下面那行进度说明负责，
+        // 失败原因由错误行负责 —— 各自答一个问题，不互相重复。
         errorText = ui.text("", R.dimen.nyc_text_body, R.color.nyc_danger).apply {
             visibility = View.GONE
             setPadding(0, dp(4), 0, 0)
@@ -1947,11 +1939,13 @@ class MainActivity : Activity() {
     private fun buildControlledPage(): View {
         val scroll = ui.page()
         val col = ui.column(scroll)
-        controlledBadge = ui.pageTop(col, AppShell.Page.CONTROLLED.title)
+        // 页名只在顶栏说一次（同主控页）。
 
         // 设备信息卡去掉了（NYCD-186）：与主控页那张一字不差，现在只在设置页出现一次。
-        controlledStatusLine = ui.hint("状态：未开启被控")
-        col.addView(controlledStatusLine, ui.matchWrap().apply { bottomMargin = dp(8) })
+        //
+        // 这一行原来是「状态：等待连接 · 捕获范围：…」：状态词与底部状态条重复（2026-12-13），
+        // 删掉之后只剩**捕获范围**——那是 NYCD-197 的真事实（Android 14 的系统对话框可能只
+        // 录一个 App），而且没有别处能读到它。它跟着「允许被控」那颗按钮走，见 renderControlled。
 
         val modeCard = ui.card("连接方式")
         controlledSegmented = ui.segmented(
@@ -2166,28 +2160,14 @@ class MainActivity : Activity() {
         HostUiController.State.IDLE -> "未开启" to AppShell.Tone.NEUTRAL
     }
 
-    private fun hostStatusShort(): String {
-        if (!::hostEngine.isInitialized) return "被控：未开启"
-        return when (hostEngine.snapshot().state) {
-            HostUiController.State.WAITING -> "被控：等待连接"
-            HostUiController.State.CONTROLLING -> "被控中"
-            HostUiController.State.CONSENT -> "被控：等授权"
-            HostUiController.State.STOPPING -> "被控：正在断开"
-            HostUiController.State.IDLE -> "被控：未开启"
-        }
-    }
-
     private fun renderControlled() {
-        if (!::controlledStatusLine.isInitialized ||
-            !::controlledStartButton.isInitialized ||
+        if (!::controlledStartButton.isInitialized ||
             !::controlledSessionHint.isInitialized ||
             !::controlledNotificationAction.isInitialized
         ) {
             return
         }
         val snapshot = hostEngine.snapshot()
-        controlledStatusLine.text =
-            CaptureScope.statusText("状态：" + HostTexts.status(snapshot), captureScope)
 
         // 断开即失效：下一次「允许被控」必须是**新**配对码，否则旧码在用户以为已断开之后
         // 仍然能开门（这是"授权只在本机、本进程生命周期内有效"的执行点）。
@@ -2244,6 +2224,10 @@ class MainActivity : Activity() {
         }
 
         controlledSessionHint.text = buildString {
+            // 捕获范围跟着「允许被控」那颗按钮走（NYCD-197）：Android 14 的系统对话框默认
+            // 只录一个 App，主控端看到的是「连上了但画面不动」。它原来在被控页顶部那行
+            // 「状态：…」里；那行的状态词已删（归底部状态条），范围这一条留在这里。
+            CaptureScope.scopeLine(captureScope)?.let { append(it).append('\n') }
             hostEngine.inputUnavailableReason()?.let { append("输入：").append(it).append("\n") }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
@@ -2368,7 +2352,7 @@ class MainActivity : Activity() {
     private fun buildSettingsPage(): View {
         val scroll = ui.page()
         val col = ui.column(scroll)
-        ui.pageTop(col, AppShell.Page.SETTINGS.title)
+        // 页名只在顶栏说一次（同主控页）。
         settingsValues = mutableMapOf()
 
         fun section(card: Ui.Card, title: String) {
@@ -2540,7 +2524,8 @@ class MainActivity : Activity() {
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        head.addView(ui.badge())
+        // 这里原来挂了一个状态徽标：它没有任何一处更新它，于是永远写着初值「未连接」——
+        // 一个**过期**的状态标识比没有更糟（2026-12-13 随徽标一起去掉）。
         col.addView(head, ui.matchWrap())
         val card = ui.card("连接日志", "只在本机内存里")
         val box = ScrollView(this).apply {
@@ -2624,9 +2609,6 @@ class MainActivity : Activity() {
     private lateinit var controlledServerLine: TextView
 
     // ---- ycdesk 页面（规格 §4）用到的控件与状态 ----
-    private lateinit var controllerBadge: Ui.StatusBadge
-    private lateinit var controlledBadge: Ui.StatusBadge
-    private lateinit var controlledStatusLine: TextView
     private lateinit var localNetworkText: TextView
     private lateinit var controlledSegmented: Ui.Segmented
     private lateinit var controlledNotice: TextView
@@ -10429,26 +10411,15 @@ class MainActivity : Activity() {
         renderStatus()
     }
 
-    /** 状态区只认四个词（与三端共用的一份文案一致），颜色区分「在路上 / 好了 / 坏了」。 */
+    /**
+     * 底部状态条：**连接 <词> · 被控 <词> · 版本**（与桌面端同口径）。
+     *
+     * 三段都是全局事实，所以任何页面都同时显示两件事：主控这条会话连没连上、本机有没有
+     * 在被人控。改前这里是「按页面切换语义」——被控页把左段换成被控词、中段再写一遍
+     * 同一句话（`hostStatusShort()`），于是一行里出现两个「等待连接」，而顶栏徽标与页内
+     * 徽标又是第三、第四个（2026-12-13 用户：「同一个连接状态标识在三处重复」）。
+     */
     private fun renderStatus() {
-        // 被控页只看被控状态：主控会话即使活着，这一页也不该显示「已连接」。
-        if (currentPage == AppShell.Page.CONTROLLED && ::hostEngine.isInitialized) {
-            val (label, hostTone) = hostBadgeState()
-            if (::statusText.isInitialized) {
-                statusText.text = hostStatusShort()
-                statusText.setTextColor(toneColor(hostTone))
-            }
-            if (::statusLeft.isInitialized) {
-                statusLeft.text = label
-                statusLeft.setTextColor(toneColor(hostTone))
-            }
-            if (::statusMiddle.isInitialized) statusMiddle.text = hostStatusShort()
-            if (::statusRight.isInitialized) statusRight.text = appVersion
-            if (::topBadge.isInitialized) topBadge.show(label, hostTone)
-            if (::controllerBadge.isInitialized) controllerBadge.show(label, hostTone)
-            if (::controlledBadge.isInitialized) controlledBadge.show(label, hostTone)
-            return
-        }
         val phase = when (lifecycle.phase) {
             SessionLifecycle.Phase.CONNECTING -> ConnectScreen.Phase.CONNECTING
             SessionLifecycle.Phase.LIVE -> ConnectScreen.Phase.CONNECTED
@@ -10461,28 +10432,16 @@ class MainActivity : Activity() {
                 }
         }
         val tone = AppShell.toneFor(phase)
-        if (::statusText.isInitialized) {
-            statusText.text = ConnectScreen.statusLine(phase)
-            statusText.setTextColor(toneColor(tone))
-        }
         if (::statusLeft.isInitialized) {
-            statusLeft.text = phase.label
+            statusLeft.text = AppShell.connectLabel(phase)
             statusLeft.setTextColor(toneColor(tone))
         }
-        if (::statusMiddle.isInitialized) statusMiddle.text = hostStatusShort()
-        if (::statusRight.isInitialized) statusRight.text = appVersion
-        if (::topBadge.isInitialized) topBadge.show(AppShell.badgeLabel(phase), tone)
-        if (::controllerBadge.isInitialized) controllerBadge.show(AppShell.badgeLabel(phase), tone)
-        if (::controlledBadge.isInitialized) {
-            val snapshot = if (::hostEngine.isInitialized) hostEngine.snapshot() else null
-            val (label, badgeTone) = when (snapshot?.state) {
-                HostUiController.State.WAITING -> "等待连接" to AppShell.Tone.PRIMARY
-                HostUiController.State.CONTROLLING -> "被控中" to AppShell.Tone.SUCCESS
-                HostUiController.State.STOPPING -> "正在断开" to AppShell.Tone.PRIMARY
-                else -> "未开启" to AppShell.Tone.NEUTRAL
-            }
-            controlledBadge.show(label, badgeTone)
+        if (::statusMiddle.isInitialized) {
+            val (word, hostTone) = hostBadgeState()
+            statusMiddle.text = AppShell.controlledLabel(word)
+            statusMiddle.setTextColor(toneColor(hostTone))
         }
+        if (::statusRight.isInitialized) statusRight.text = appVersion
     }
 
     /** 语气 → 颜色令牌。徽标、状态条、卡片状态行共用这一处映射。 */

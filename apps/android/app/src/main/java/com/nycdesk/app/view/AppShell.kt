@@ -54,16 +54,15 @@ object AppShell {
     }
 
     /**
-     * 底部状态条那一行：连接状态 · 被控状态 · 版本。
+     * 状态条第一段的词：`连接 <词>`。第二段是 `被控 <词>`（由被控状态机给）。
      *
-     * [controlled] 传的是一句完整的话（例如「被控端未实现」），不是四个状态词：
-     * 被控端在本端**整端没有实现**，说成「未连接」会让人以为连一下就能好。
+     * 为什么带「连接 / 被控」这两个前缀：两段都说四个状态词里的一种，光看「已连接」
+     * 分不清说的是主控这条会话还是本机被控那件事（桌面端的状态条就是这么写的）。
      */
-    fun statusLine(connect: ConnectScreen.Phase, controlled: String, version: String): String =
-        connect.label + " · " + controlled + " · " + version
+    fun connectLabel(phase: ConnectScreen.Phase): String = "连接 " + phase.label
 
-    /** 顶栏徽标上的字：与状态条同一份口径，不另写一套。 */
-    fun badgeLabel(phase: ConnectScreen.Phase): String = phase.label
+    /** 状态条第二段的词：`被控 <词>`。词本身由被控状态机给（唯一一张表）。 */
+    fun controlledLabel(word: String): String = "被控 " + word
 
     /** 导航项的 contentDescription：底部只有一两个词，读屏要读出完整的一句。 */
     fun navDescription(page: Page): String = when (page) {
