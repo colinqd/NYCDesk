@@ -99,6 +99,7 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("boundary", "boundary_strip_string_hides_nothing"),
     ("boundary", "boundary_strip_real_comments_ignored"),
     ("boundary", "boundary_strip_raw_and_template"),
+    ("boundary", "boundary_strip_go_raw_string"),
     ("contract", "contract_tampered.hpp"),
     ("contract", "contract_renamed_error"),
     ("contract", "required_missing.json"),

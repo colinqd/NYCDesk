@@ -166,6 +166,13 @@ def strip_comments(text: str) -> list[str]:
                 emit(text[index : index + 2])
                 index += 2
                 continue
+            if char == "`":
+                # Go 的 raw 串（source_suffixes 里声明了 .go）：反引号里 `/*` 与 `//` 都是字面内容。
+                # 当前平台目录里没有 .go 文件，但扫描范围写着它，就不能留一个「将来会静默吞代码」的口子。
+                stack.append(["raw_string", "`"])
+                emit(char)
+                index += 1
+                continue
             emit(char)
             index += 1
             continue
@@ -415,6 +422,7 @@ STRIP_SELFTEST_NAMES = (
     "boundary_strip_string_hides_nothing",
     "boundary_strip_real_comments_ignored",
     "boundary_strip_raw_and_template",
+    "boundary_strip_go_raw_string",
 )
 
 
@@ -488,6 +496,15 @@ def _selftest_strip_checks(config: dict) -> list[dict]:
             {
                 "fixture": STRIP_SELFTEST_NAMES[2],
                 "detail": 'raw 串 + 嵌套 ${...} 模板之后第 4 行的 json 字样仍被抓到',
+            }
+        )
+    # ④ Go 反引号 raw 串（`.go` 在 source_suffixes 里，平台目录暂时没有这类文件）。
+    go_source = "var s = `a /* b // c`" + chr(10) + "var json_go = 4" + chr(10)
+    if any(issue.rule == "rule3" and issue.line == 2 for issue in check_source("probe.go", "main", go_source, config)):
+        detected.append(
+            {
+                "fixture": STRIP_SELFTEST_NAMES[3],
+                "detail": "Go 反引号 raw 串里的 /* 与 // 没被当注释，第 2 行的 json 字样仍被抓到",
             }
         )
     return detected
