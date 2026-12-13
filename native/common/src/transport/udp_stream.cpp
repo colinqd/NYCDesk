@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "be_wire.hpp"
+#include "nycdesk/transport/udp_punch_wire.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -190,6 +191,22 @@ class UdpStreamImpl final : public UdpStreamSocket {
 
   void HandleDatagram(std::uint32_t now_ms, std::size_t size, const UdpAddress& from) {
     ++stats_.segments_received;
+    // 打洞探测包：**本端已经宣布打通、但被调度得更晚的那一端还在凑它那 2 条 ack**。
+    // 那之后它发出的探测只会落到这条流上——流若当外来包丢掉，它永远凑不满，
+    // 表现是「本端已打通、对端打洞超时」（CI 原文：收到 2 个探测 / 1 个 ack，NYCD-250）。
+    // 回一条 ack（16 字节，原样带回 token）既让对端拿得到第二条证据，也让 NAT 映射保持热。
+    // 只有同一张票据的探测才回：票不对的一律仍按外来包丢弃。
+    PunchDatagram probe;
+    if (DecodePunchDatagram(rx_.data(), size, &probe) && probe.ticket == ticket_) {
+      if (probe.kind == kPunchKindProbe) {
+        std::uint8_t ack[kPunchDatagramBytes] = {0};
+        EncodePunchDatagram(kPunchKindAck, probe.token, ticket_, ack);
+        socket_->SendTo(from, MakeSpan(ack, sizeof(ack)));
+        ++stats_.punch_probes_answered;
+      }
+      // ack 也吞掉：它不是字节流的一部分，交给上层只会变成一条永远解不开的"业务消息"。
+      return;
+    }
     if (size < kUdpStreamHeaderBytes) {
       ++stats_.foreign_datagrams;
       return;

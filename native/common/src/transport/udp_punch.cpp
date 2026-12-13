@@ -23,11 +23,8 @@ namespace {
 // 初始 RTO 必须由它推（见 DeriveInitialRtoMs：定值 200ms 在 300ms 单向的链路上会让每一片
 // 都被当成丢包）。on-wire 兼容性：老实现对这两个字节是"读到不看"，新实现发出去的非 0 值
 // 对老实现无影响；只有两端都是新实现时才产生 RTT 样本。
+// 格式本身（长度/版本/kind/编解码）在 udp_punch_wire.hpp：可靠流也要认这几个字节。
 constexpr std::uint8_t kPunchMagic[4] = {'N', 'Y', 'C', 'P'};
-constexpr std::uint8_t kPunchVersion = 1;
-constexpr std::uint8_t kKindProbe = 1;
-constexpr std::uint8_t kKindAck = 2;
-constexpr std::size_t kPunchHeaderBytes = 16;
 // 记住最近多少轮的 token → 发送时刻（RTT 样本用）。64 轮 × 150ms ≈ 9.6s，够覆盖 3 秒预算。
 constexpr std::size_t kTokenHistory = 64;
 constexpr std::uint32_t kMaxDatagramsPerStep = 32;
@@ -166,14 +163,14 @@ class PuncherImpl final : public UdpPuncher {
     token_sent_ms_[slot] = last_probe_ms_;
     token_valid_[slot] = true;
     for (const Hop& hop : hops_) {
-      SendPunchDatagram(hop.addr, kKindProbe, token_);
+      SendPunchDatagram(hop.addr, kPunchKindProbe, token_);
       ++stats_.probes_sent;
     }
     ++rounds_;
   }
 
   void SendPunchDatagram(const UdpAddress& to, std::uint8_t kind, std::uint16_t token) {
-    std::uint8_t datagram[kPunchHeaderBytes] = {0};
+    std::uint8_t datagram[kPunchDatagramBytes] = {0};
     EncodePunchDatagram(kind, token, ticket_, datagram);
     socket_->SendTo(to, MakeSpan(datagram, sizeof(datagram)));
   }
@@ -191,14 +188,13 @@ class PuncherImpl final : public UdpPuncher {
   }
 
   void HandleDatagram(std::size_t size, const UdpAddress& from, std::uint32_t now) {
-    if (size < kPunchHeaderBytes || std::memcmp(buffer_.data(), kPunchMagic, sizeof(kPunchMagic)) != 0 ||
-        buffer_[4] != kPunchVersion || wire::ReadU64(buffer_.data() + 8) != ticket_) {
+    PunchDatagram datagram;
+    if (!DecodePunchDatagram(buffer_.data(), size, &datagram) || datagram.ticket != ticket_) {
       // 别的会话的探测、扫描器、上一次打洞的残留：票不对就一律丢弃。
       ++stats_.datagrams_dropped;
       return;
     }
-    const std::uint8_t kind = buffer_[5];
-    if (kind == kKindProbe) {
+    if (datagram.kind == kPunchKindProbe) {
       ++stats_.probes_received;
       // 来自意料之外的地址（对端是对称型 NAT）：把它加进目标 —— 这条路径已经由对端
       // 主动建立，是唯一能回得去的路。不加的后果是"我们收到了探测却永远回不去"。
@@ -210,13 +206,13 @@ class PuncherImpl final : public UdpPuncher {
         ++hop->probes_received;
       }
       // ack 回带 probe 的 token：对端据此得到一条真实 RTT 样本（见 NoteRttSample）。
-      SendPunchDatagram(from, kKindAck, wire::ReadU16(buffer_.data() + 6));
+      SendPunchDatagram(from, kPunchKindAck, datagram.token);
       ++stats_.acks_sent;
       return;
     }
-    if (kind == kKindAck) {
+    if (datagram.kind == kPunchKindAck) {
       ++stats_.acks_received;
-      NoteRttSample(wire::ReadU16(buffer_.data() + 6), now);
+      NoteRttSample(datagram.token, now);
       // ack 也必须来自我们对得上的地址，否则"打向某个空闲端口得到 ICMP/杂包"会被当成成功。
       if (Hop* hop = FindHop(from)) {
         ++hop->acks_received;
@@ -355,6 +351,19 @@ void EncodePunchDatagram(std::uint8_t kind, std::uint16_t token, std::uint64_t t
   out[5] = kind;
   wire::WriteU16(out + 6, token);
   wire::WriteU64(out + 8, ticket);
+}
+
+bool DecodePunchDatagram(const std::uint8_t* data, std::size_t size, PunchDatagram* out) {
+  if (data == nullptr || out == nullptr || size != kPunchDatagramBytes) {
+    return false;
+  }
+  if (std::memcmp(data, kPunchMagic, sizeof(kPunchMagic)) != 0 || data[4] != kPunchVersion) {
+    return false;
+  }
+  out->kind = data[5];
+  out->token = wire::ReadU16(data + 6);
+  out->ticket = wire::ReadU64(data + 8);
+  return true;
 }
 
 std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, PunchPeer peer,

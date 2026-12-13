@@ -31,23 +31,21 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/stun.hpp"
+#include "nycdesk/transport/udp_punch_wire.hpp"
 #include "nycdesk/transport/udp_socket.hpp"
 #include "nycdesk/transport/udp_stream.hpp"
 
 namespace nycdesk {
 namespace transport {
 
-// 16 字节探测头的**唯一编码器**（Kotlin 侧要逐字节一致，见 udp_stream 同名函数的注释）。
-//   'N''Y''C''P' | version(1) | kind(1) | token(2) | ticket(8)，小端序；kind：1=probe，2=ack。
-inline constexpr std::size_t kPunchDatagramBytes = 16;
-inline constexpr std::uint8_t kPunchKindProbe = 1;
-inline constexpr std::uint8_t kPunchKindAck = 2;
 // 判定"打得通"需要的 ack 条数（同一个地址）。1 条只证明**一个数据报**过了 NAT：
 // 对端换映射之后残留的旧 ack、或一个正在消失的映射，都能给出唯一那一条。2 条意味着
 // 至少两轮（路程 150ms）双向都成立。代价上限是一轮探测间隔（150ms），远小于预算。
+//
+// 别只当成"多等一轮"：先成的一端把 socket 交给可靠流之后就不再由打洞层应答，
+// 所以这条判据能在慢机器上凑不满 —— 破局点是可靠流也要回答探测包，
+// 见 udp_punch_wire.hpp 的文件头（NYCD-250）。
 inline constexpr std::uint32_t kAcksForPunched = 2;
-void EncodePunchDatagram(std::uint8_t kind, std::uint16_t token, std::uint64_t ticket,
-                         std::uint8_t out[kPunchDatagramBytes]);
 
 // 对端参与打洞的全部事实（来自 signaling.punch_offer(113) 的 PunchEndpoint）。
 //

@@ -230,3 +230,72 @@ TEST(udp_stream_ack_before_first_data_keeps_sequence) {
   CHECK(one_way(*duo.a, *duo.b, 1, "a->b"));
   CHECK(one_way(*duo.b, *duo.a, 2, "b->a"));
 }
+
+// 打洞探测包落到**可靠流**上时必须被应答（NYCD-250）。
+//
+// 为什么这一条是根因判据：先判出"打通"的那一端立刻把 socket 交给这条流，而另一端还差
+// 一条 ack 才能宣布成功（kAcksForPunched=2）。它此后发出的探测只会落到这条流上；流若把
+// 它当外来包丢掉，对端就永远凑不满 —— CI 原文就是「本端 p2p_path=udp_punched，对端
+// 收到 2 个探测 / 1 个 ack → 打洞超时」。窗口开多大都治不了，只有流肯回 ack 才能破局。
+//
+// 两条反证同样是判据：换票据的探测不回（否则任何扫描器都能让我们替它保持 NAT 打开）；
+// 同票据的 ack 只吞不回（否则两端会互相回 ack，打成一圈）。
+TEST(udp_stream_answers_punch_probe_with_our_ticket) {
+  using nycdesk::transport::DecodePunchDatagram;
+  using nycdesk::transport::EncodePunchDatagram;
+  using nycdesk::transport::kPunchDatagramBytes;
+  using nycdesk::transport::kPunchKindAck;
+  using nycdesk::transport::kPunchKindProbe;
+  using nycdesk::transport::PunchDatagram;
+
+  FakeClock clock;
+  VirtualNet net(clock);
+  constexpr std::uint64_t kTicket = 0x250250ULL;
+  const UdpStreamConfig config;
+
+  UdpHost stream_host = MakeUdpHost(net, nullptr, "stream");
+  UdpHost prober = MakeUdpHost(net, nullptr, "prober");
+  std::unique_ptr<UdpStreamSocket> stream =
+      MakeUdpStreamSocket(std::move(stream_host.socket), prober.inner, kTicket, config, net.clock());
+  stream->SetTimeout(5, 5);
+
+  std::uint8_t packet[kPunchDatagramBytes] = {0};
+  EncodePunchDatagram(kPunchKindProbe, 7, kTicket, packet);
+  CHECK(nycdesk::IsOk(prober.socket->SendTo(stream_host.inner, MakeSpan(packet, sizeof(packet)))));
+  stream->PumpFirstBytes(0);
+
+  std::uint8_t reply[64] = {0};
+  std::size_t got = 0;
+  UdpAddress from{};
+  CHECK(nycdesk::IsOk(prober.socket->RecvFrom(reply, sizeof(reply), &got, &from, 0)));
+  PunchDatagram decoded{};
+  CHECK(DecodePunchDatagram(reply, got, &decoded));
+  CHECK_EQ(decoded.kind, kPunchKindAck);
+  CHECK_EQ(decoded.token, 7);  // token 原样回带：对端靠它算 RTT
+  CHECK(decoded.ticket == kTicket);
+  CHECK_EQ(stream->stats().punch_probes_answered, 1u);
+  // 它不是业务字节：交付路径一次都不该把它交出去。
+  std::vector<std::uint8_t> buffer(32);
+  std::size_t delivered = 1;
+  stream->Recv(buffer.data(), buffer.size(), &delivered);
+  CHECK_EQ(delivered, 0u);
+
+  // 反证 1：换票据的探测不回 ack，且仍记为外来包。
+  const std::uint64_t foreign_before = stream->stats().foreign_datagrams;
+  EncodePunchDatagram(kPunchKindProbe, 9, 0xBADULL, packet);
+  CHECK(nycdesk::IsOk(prober.socket->SendTo(stream_host.inner, MakeSpan(packet, sizeof(packet)))));
+  stream->PumpFirstBytes(0);
+  got = 0;
+  (void)prober.socket->RecvFrom(reply, sizeof(reply), &got, &from, 0);
+  CHECK_EQ(got, 0u);
+  CHECK(stream->stats().foreign_datagrams > foreign_before);
+
+  // 反证 2：同票据的 ack 吞掉但不回。
+  EncodePunchDatagram(kPunchKindAck, 11, kTicket, packet);
+  CHECK(nycdesk::IsOk(prober.socket->SendTo(stream_host.inner, MakeSpan(packet, sizeof(packet)))));
+  stream->PumpFirstBytes(0);
+  got = 0;
+  (void)prober.socket->RecvFrom(reply, sizeof(reply), &got, &from, 0);
+  CHECK_EQ(got, 0u);
+  CHECK_EQ(stream->stats().punch_probes_answered, 1u);
+}

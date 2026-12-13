@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9fa42ac82bc3583d",
-          "value": 25157,
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "4c5d4a20908a9514",
+          "value": 25170,
+          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
         },
         "abs_headroom": {
-          "digest": "2858dcd1057d3eae",
-          "value": 53,
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "3ada92f28b4ceda3",
+          "value": 66,
+          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
         },
         "files": {
-          "digest": "b62764dc19af7e6a",
-          "value": 1188,
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "e9ef91d2836a3d6a",
+          "value": 1189,
+          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "9f96b56e20cfef76",
-          "value": "bef93fc1ba3633316e8dd3dc69e25b364507bf4075f42f333224bb7d9e14953d",
-          "why": "NYCD-250 第二笔：慢对端用例的 session_link 打印把 client 端的 local/remote 写反，修掉后重签；dup 与阈值口径不变（ratio 1.5%、abs_cap_ratio 0.015 一个字没动）。"
+          "digest": "4c032e378e939c39",
+          "value": "e4198d73099c0e231766bcd084d95124ccf9b7dc574eb8d132982e261e3237e1",
+          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3e1f550fa1e9c434",
-          "value": 1677135,
-          "why": "NYCD-250 第二笔：慢对端用例的 session_link 打印把 client 端的 local/remote 写反，修掉后重签；dup 与阈值口径不变（ratio 1.5%、abs_cap_ratio 0.015 一个字没动）。"
+          "digest": "223c495431be0276",
+          "value": 1677969,
+          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

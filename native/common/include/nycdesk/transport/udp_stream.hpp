@@ -95,6 +95,9 @@ struct UdpStreamStats {
   std::uint64_t duplicates_dropped{0};
   std::uint64_t out_of_order_buffered{0};
   std::uint64_t foreign_datagrams{0};
+  // 本流替打洞层回掉的探测包条数（见 udp_punch_wire.hpp 的文件头）：先成的一端靠它
+  // 继续帮对端凑满 ack。非 0 说明"对端还在打洞时我们已经在这条流上了"这件事真的发生了。
+  std::uint64_t punch_probes_answered{0};
   std::uint64_t bytes_sent{0};
   std::uint64_t bytes_received{0};
   std::uint64_t rto_fires{0};
