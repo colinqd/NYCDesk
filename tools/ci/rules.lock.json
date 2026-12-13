@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f2109a770372beec",
-          "value": 25167,
-          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
+          "digest": "51aa09b60ce6877d",
+          "value": 25216,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "abs_headroom": {
-          "digest": "891d46993a36d783",
-          "value": 531,
-          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
+          "digest": "23e8b0175874e1bb",
+          "value": 492,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "c668da6a000650c9",
-          "value": 24636,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "26887fa96e4cf2c6",
+          "value": 24724,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "files": {
           "digest": "941b74661161da4a",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "58f204f4f28e0e24",
-          "value": "b70be7f7148e766faf9b6309f283500f638a32ca0b11ee5ff52a735693a9c236",
-          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
+          "digest": "ef8ca64440db3042",
+          "value": "3113b888bbf24e2bda550477a6a371c839a2aad6a5e1fb6e45ded2ef9227ce40",
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e0e069351b971521",
-          "value": 1677774,
-          "why": "B2 lost 台账：单一账本 + 全量求和视图 + kStreamSlots 与组帧器流数 static_assert；dup 基线随代码变更重签"
+          "digest": "cfb54f1f3b6080ff",
+          "value": 1681070,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
