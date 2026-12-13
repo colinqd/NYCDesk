@@ -5,6 +5,38 @@
 
 每次交付必须同时满足三件：`VERSION`/`versionCode` 已升、本文件有该版本的实质条目、`v<版本>` 注解 tag 已打。
 
+## [0.6.2] — 2026-12-13
+
+### 新功能
+- feat(desktop): 启动自证「只有虚拟显示器」并给出可操作提示（NYCD-243） (984cee2)
+- feat(unlock): 锁屏安全桌面画面/输入通道 + Android Keystore 记住密码（COL-73/85） (9f70841)
+
+### 修复
+- fix(ci): changelog 分段只算 HEAD 可达的 tag，补两条回归用例 (da608df)
+- fix(native): 会话通道 TLS 收口（COL-38/COL-40） (4efd063)
+- fix(unlock): 人审修复助手 ready 时机与长文本截断；重锚 dup 基线 (a077e1d)
+- fix(desktop): 提示条不带 UTF-8→UTF-16 转换，dup 余量归零（NYCD-243） (77ca204)
+- fix(display): 0 条活动输出时不再请求 QueryDisplayConfig（NYCD-243） (0debfe4)
+- fix(session): 四个会话建立窗口统一由单一预算派生（NYCD-250） (35e04d5)
+- fix(transport): 可靠流回答本会话的打洞探测包（NYCD-250 的 CI 真根因） (912b012)
+
+### 文档
+- docs(changelog): 0.6.1 段补上发布提交本身 (f36d864)
+- docs(unlock): NYCD-248 报告补 PR 与 head (37a2c1b)
+- docs(display): 「间接显示拓扑 → Flutter 不出画」写进 docs（NYCD-243） (aceac8a)
+
+### 合并批次
+- merge: origin/main（0.6.1）into feat/col38-40-p2p-tls-hardening (0c0eb06)
+
+### 发布
+- chore(release): 版本 0.6.1 -> 0.6.2（versionCode 602） (6a05424)
+
+### 其他
+- Merge remote-tracking branch 'origin/main' into capy/dup-260-954cap (1923d32)
+- ci: 重跑（native-mingw 的 candidate_race 计时 flake，本地同样出现过一次） (d4a4d97)
+- Merge remote-tracking branch 'origin/main' into feat/col-73-85-remote-unlock (7102fa5)
+- Merge remote-tracking branch 'origin/main' into fix/nycd-243-blank-first-frame (e539740)
+
 ## [0.6.1] — 2026-12-12
 
 ### 修复
