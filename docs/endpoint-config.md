@@ -43,17 +43,25 @@ TLS 身份校验是「证书公钥」级：pin 是服务端**中间 CA** 的 SPK
 所有客户端冒充服务端——他的证书链首正是你钉的那张。钉中间 CA 时，他没有中间 CA 私钥，
 签不出任何能过校验的叶子，唯一正确动作是运维换私钥重签（客户端仍然零动作）。
 
+**pin 匹配本身不是身份证据，签发校验才是。** 中间 CA 的证书是**公开**的（谁都能下载到），
+所以"SPKI 与 pin 相符"这件事攻击者同样能满足：他把真 CA 证书放进链里、再用一张**自签叶子**
+握手，只比 SPKI 的实现会把这次连接判成"pin 匹配"——日志漂亮、连接建立，而信令与会话身份
+已经落到攻击者手里（NYCD-254，Linux 侧曾如此）。判据必须是「**对端出示的证书里，真正签发了
+叶子的那张，它的 SPKI 等于 pin**」：签名不可伪造，而链序与 issuer/subject 名字都可以随便填。
+各端的实现与失败码见 §1.2。
+
 代价是：**服务端必须发链**。少配一行中间证书不是"降级为旧口径"，而是明确失败
 （`TLS_CHAIN_INCOMPLETE`）——静默退回校验叶子会让"一半客户端钉叶子、一半钉中间 CA"
 的混用状态活下来，而两边日志都写"pin 通过"。
 
-### 1.2 三端钉的对象与失败码
+### 1.2 各端钉的对象与失败码
 
 | 端 | 实现 | 钉的对象 | 链不足时 |
 |---|---|---|---|
 | Go（`signtool` / 服务端工具） | `secure.IssuingCA` + `PinSet.Verify` | 对端**出示**的链里签发叶子的那张 CA | `ErrChainIncomplete` → `TLS_CHAIN_INCOMPLETE` |
 | Android（信令） | `TlsPin.issuerOf` + `ChainAndPinTrustManager` | 同上（链上第 2..n 张里能验出叶子签名者） | `CertificateException`，消息前缀 `TLS_CHAIN_INCOMPLETE` |
 | Windows native（信令） | `tls_schannel.cpp` 的 `PeerPinSubject::kIssuerCA` | 同上（Schannel 对端证书：优先 `SECPKG_ATTR_REMOTE_CERTIFICATES` 0x5F，实测不可用时退回 `SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT` 0x75） | `Status::ChainIncomplete` + stderr `TLS_CHAIN_INCOMPLETE` |
+| Linux native（`nycdesk_host` 的信令客户端） | `tls_openssl.cpp` 的 `PeerPinSubject::kIssuerCA` | 同上（OpenSSL `SSL_get_peer_cert_chain` 逐张 `X509_verify` 叶子签名；`chain[0]` 是叶子本身，自签叶子不算自己的签发者） | `Status::ChainIncomplete` + stderr `TLS_CHAIN_INCOMPLETE` |
 
 **会话通道（P2P 媒体/键鼠）不在此表内**：被控端的身份是进程内一次性自签证书或运维部署的
 PFX，没有中间 CA 可钉，那里仍然钉叶子（`session_pins`）。两条链路的 pin 对象不同，

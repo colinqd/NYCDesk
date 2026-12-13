@@ -140,10 +140,18 @@ E0 是 PS/2 流里的前缀字节，本约定把它折叠成 bit 8，所以左�
 
 - `contract_check.py`：`gen.py --check` 零漂移 + `manifest.json` 哈希 + 生成物符号数。
 - `semantic_sync.py`：`tools/ci/semantic_pairs.toml` 里 44 组跨端同语义配对（Dart ↔ Kotlin）。
+  该文件同时带 `[floors]`：**按类别**的下限，删掉任何一组都会让它那一类低于下限并点名类别；
+  没登记过下限的新类别同样判红（2026-12-13 之前只有一个总数下限 8，44 组能删到 8 组不报错）。
 - `check_scancodes.py`：三端扫描码表与 `tests/fixtures/keymap/scancode_contract.json` 双向核对。
 - `dupcheck.py` / `boundary_check.py` / `common_sync.py` / `metrics.py`：重复、层次、平台清单与复用率。
+  `boundary_check.py` 的去注释器认字符串/字符字面量/raw 串/`${...}` 模板：**字符串里的 `//` 与 `/*`
+  不是注释**（2026-12-13 之前 `MainActivity.kt` 的一行 `type = "*/*"` 让它后面 34 行真实代码对规则不可见）。
 
 阈值在 `tools/ci/rules.toml`，锁在 `tools/ci/rules.lock.json`；改阈值必须同时更新锁并写明理由。
+锁覆盖的是**判据的输入**，不只是 `rules.toml`：`dup_baseline.json`（棘轮基线）、
+`semantic_pairs.toml`（按 `pair.<name>` 与 `floors.<类别>` 逐条）、`tools/release/changelog.sh` 的
+`CLIFF_PIN`、`native/win_media/common_sources_excluded.txt`（`common_sync` 的排除名单）。
+`dup` 的余量黄线（`yellow_headroom`）与棘轮下降线（`baseline_drop_max`）也在 `[dup]` 里，脚本不设默认值。
 本机跑全量：`python tools/ci/runall.py`；只跑一部分首行会打 `PARTIAL:`，不要冒充全绿。
 
 ## 7. 变更流程

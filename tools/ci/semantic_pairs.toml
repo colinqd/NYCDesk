@@ -452,3 +452,25 @@ truth = "dart"
 why = "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
 dart = { file = "apps/desktop_ui/lib/protocol/gen/messages_gen.dart", kind = "const", symbol = "heartbeatMs" }
 kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/net/HostRegistration.kt", kind = "param", symbol = "heartbeatMs" }
+
+# ---------------------------------------------------------------------------
+# 按类别的下限（删除守卫，2026-12-13 B4）
+# ---------------------------------------------------------------------------
+# 判据：每一类的组数必须 ≥ 这里写的数；表里出现没登记过的类别也判红（新类别必须自己声明下限）。
+#
+# 为什么是「按类别」而不是一个总数常量：总数常量挡不住「同一类里删掉三组、另一类加三组」，
+# 也说不清删掉的是哪个事实。按类别记，删任何一组都会点名到它那一类。
+#
+# 为什么这些数字是下限而不是当前快照：每类里的每一组钉的是**不同的事实**（不同符号、
+# 不同单位、不同错误码、不同真值来源），不是同一事实的重复写法；所以删掉一组 = 少钉一个
+# 事实，必须有人解释；新增一组是正常工作，不需要动这里。数字取 2026-12-13 各类的实际组数，
+# 因此任何一次删除都会立刻红。
+[floors]
+pairing_code = 3        # 最小/最大长度 + 规范化后的码点口径（向量文件是真值）
+connect_ui = 15         # 连接页的能力位/默认端口/重试节奏等 UI 与协议之间的镜像
+connection_state = 10   # 会话状态机与两端状态字符串的映射
+endpoint_config = 7     # 直连/中继端点配置字段
+profile_params = 3      # 画质档位参数
+protocol_constant = 3   # 协议常量（心跳、版本等）
+network_default = 2     # 网络层默认值（超时/端口）
+timeout = 1             # 超时口径

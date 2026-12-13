@@ -13,6 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Assert.fail
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 控制器：把状态机挂到自己的线程上，并把结果推成界面行。
@@ -157,5 +159,66 @@ class FileTransferControllerTest {
         } finally {
             controller.stop()
         }
+    }
+
+    /**
+     * 并发遍历发送记录：**测试线程在遍历、worker 线程在追加**，不许抛
+     * `ConcurrentModificationException`（2026-12-13 B5，#42 的 CI 就是死在这一条上）。
+     *
+     * 为什么这不是"测试噪声"：`Collections.synchronizedList` 只同步单个操作，遍历是
+     * 「取迭代器 + 逐个 next()」两步，不在同步范围内。夹具把这样一个可变集合直接交给读者，
+     * 就有了两个所有者（worker 写、用例读）。修法是让所有权唯一：写者持有 backing list，
+     * 读者只能拿到副本（[TestFileTransport.control] / [TestFileTransport.bulk] 现在是快照）。
+     *
+     * 这条用例必须真的在并发下遍历**完整集合**（`count {}` / `map {}` 而不是单点取值），
+     * 并且要求 worker 确实在追加（等到足够多大宗帧），否则它是空跑。
+     */
+    @Test
+    fun `并发遍历发送记录不抛 ConcurrentModificationException`() {
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport)
+        controller.start()
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        val stop = AtomicBoolean(false)
+        val readers = (1..2).map { index ->
+            Thread({
+                try {
+                    while (!stop.get()) {
+                        transport.control.count { it.contains("\"type\"") }
+                        transport.bulk.map { it.length }
+                        controller.snapshot().rows.count { it.stage == TransferStage.SENDING }
+                    }
+                } catch (error: Throwable) {
+                    failures += error
+                }
+            }, "file-reader-$index").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        var appended = 0
+        try {
+            assertTrue(controller.send(MemorySource(size = 8L * 1024 * 1024, name = "big.bin")))
+            waitUntil("offer 发出去") { transport.control.isNotEmpty() }
+            val id = (Json.parse(transport.control.first()) as Map<*, *>).str("transfer_id")!!
+            controller.onFileInbound(FileInbound.Accept(id, 0, 256 * 1024))
+            // 让 worker 真的在追加：等大宗帧到量，读者线程在整个过程中都在完整遍历。
+            val deadline = System.currentTimeMillis() + 10_000
+            while (System.currentTimeMillis() < deadline && transport.bulk.size < 200) {
+                if (failures.isNotEmpty()) break
+                Thread.sleep(5)
+            }
+            appended = transport.bulk.size
+        } finally {
+            stop.set(true)
+            readers.forEach { it.join(2_000) }
+            controller.stop()
+        }
+        // 先报读者线程的异常：它才是这条用例要抓的东西（并发遍历抛 CME）。
+        assertTrue(
+            "读者线程在遍历时抛了异常：${failures.firstOrNull()}",
+            failures.isEmpty(),
+        )
+        assertTrue("worker 没真的在追加（只看到 $appended 帧），这条用例就白跑了", appended >= 200)
     }
 }

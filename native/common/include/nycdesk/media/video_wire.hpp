@@ -116,24 +116,42 @@ class VideoReceiver {
   // 组帧器不认识协议消息 —— 它只说「要重同步」，说什么话由会话层决定。
   std::optional<KeyframeRequest> PollKeyframeRequest();
 
-  const VideoRecvStats& stats() const noexcept { return stats_; }
+  /**
+   * 全量统计 = 各路槽位之和 + 未归属槽位，**每次读时现算的视图**，不是第二个账本。
+   *
+   * 为什么不是存着的：2026-12-13 之前这里有一份 `stats_`，`lost` 只写进那一份，而生产
+   * （码率反馈、`video_rx lost=`）读的是 `stream_stats(0)` —— 丢帧恒 0，自适应的 loss
+   * 证据永远长不出来，测试也因为读同一份全量而全绿。改成求和视图后，「漏搬一处」这件事
+   * 没有地方可漏：写路径只有槽位。
+   */
+  VideoRecvStats stats() const noexcept;
 
-  // 单路流的统计。流号超出槽位（协议定义 0/1/2/3）时退回全量：那种流号本来就会被
-  // 组帧器判成未知流丢弃，不该让调用方拿到一份"看起来正常"的空账本。
+  // 单路流的统计。流号超出槽位（协议定义 0..3）时返回**未归属槽位**：那种流号本来就会被
+  // 组帧器判成未知流丢弃，它的账只属于未归属那一格，不属于任何一路。
   const VideoRecvStats& stream_stats(std::uint8_t /*stream_id*/) const noexcept;
 
- private:
+  /**
+   * 已知流槽位数（协议定义 0..3）。**必须等于 `AssemblerConfig::max_known_stream_id + 1`**：
+   * 组帧器对越界的流号返回「总量」，两边不一致时「总量 − 各路之和」就会算错（无符号下溢，
+   * 表现是天文数字而不是崩溃）。video_wire.cpp 里有 static_assert 把这条钉在编译期。
+   */
   static constexpr std::size_t kStreamSlots = 4;
 
+ private:
   VideoRecvStats& StreamSlots(std::uint8_t /*stream_id*/) noexcept;
 
   SteadyClock clock_;
   FrameAssembler assembler_;
-  VideoRecvStats stats_;
   protocol::MediaHeader completed_header_{};
-  /** 上一个**拼成功**的帧序号，以及"是否已经有过一帧"（跳空判定的基线）。 */
-  std::uint32_t last_frame_id_{0};
-  bool have_last_frame_id_{false};
+  /**
+   * 每路**各自**的上一帧序号与基线（跳空判定的基线）。
+   *
+   * 为什么必须按流：帧号是每个编码器实例自己的单调序号（桌面与摄像头各一个，都从 0 起）。
+   * 共用一份基线时，两路交错会让「摄像头 5 号之后收到桌面 200 号」看起来像跳空 194 ——
+   * 那是把两路无关的计数当成一条序列，凭空造出丢包。
+   */
+  std::array<std::uint32_t, kStreamSlots> last_frame_id_{};
+  std::array<bool, kStreamSlots> have_last_frame_id_{};
   /**
    * 序号跳空超过这个数就当"不连续"而不是"丢包"。
    *
@@ -141,7 +159,17 @@ class VideoReceiver {
    * "序号重新计数"造成的天文数字误差。1 秒的跳空（30）远在阈值内，真丢包照常被记。
    */
   static constexpr std::uint32_t kMaxPlausibleGap = 300;
+  /**
+   * **唯一的账本**：按 stream_id 分槽（0..3）。
+   *
+   * 写路径只碰这里（和下面的未归属槽位）；全量由 stats() 求和得出。
+   */
   std::array<VideoRecvStats, kStreamSlots> stream_stats_{};
+  /**
+   * 无法归属到某一路的流量：未知流号（组帧器直接拒收）、包头解析失败的包。
+   * 它同样是一格账本，只是没有 stream_id —— 全量把它算进去，单路查询拿不到它。
+   */
+  VideoRecvStats unattributed_{};
 };
 
 }  // namespace media

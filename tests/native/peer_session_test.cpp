@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,8 @@ using namespace nycdesk;
 using protocol::Hello;
 using protocol::Input;
 using protocol::MediaHeader;
+using session::kCameraStreamId;
+using session::kDesktopStreamId;
 using session::kDirectionClientToHost;
 using session::kAudioStreamId;
 using session::kDirectionHostAudio;
@@ -815,14 +818,51 @@ TEST(peer_media_stream_demux_stats) {
     CHECK(!TakeBytes(session, kDirectionClientToHost, &header).empty());
   }
 
-  const media::VideoRecvStats* host_stats = session.MediaStats(kDirectionHostToClient);
-  const media::VideoRecvStats* client_stats = session.MediaStats(kDirectionClientToHost);
-  CHECK(host_stats != nullptr);
-  CHECK(client_stats != nullptr);
+  const std::optional<media::VideoRecvStats> host_stats = session.MediaStats(kDirectionHostToClient);
+  const std::optional<media::VideoRecvStats> client_stats =
+      session.MediaStats(kDirectionClientToHost);
+  CHECK(host_stats.has_value());
+  CHECK(client_stats.has_value());
   CHECK_EQ(host_stats->frames, static_cast<std::uint64_t>(3));
   CHECK_EQ(client_stats->frames, static_cast<std::uint64_t>(3));
   CHECK_EQ(host_stats->dropped, static_cast<std::uint64_t>(0));
   CHECK_EQ(client_stats->dropped, static_cast<std::uint64_t>(0));
+}
+
+// 生产读哪本账，这里就断言哪本账（2026-12-13 B2 / NYCD-252 F01）。
+//
+// `video_rx lost=` 与码率反馈里的 lost_frames 读的都是 MediaStats(dir, kDesktopStreamId)，
+// 不是全量。旧实现里 lost 只写进全量、生产读单路 → 丢帧恒 0，而单元测试读的也是全量，
+// 于是测试自己把 bug 盖住了。这条用例走的是**生产的取数口**：桌面流跳号必须能被读到。
+TEST(peer_media_lost_lands_in_desktop_stream_ledger) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  // 桌面流：1 号之后直接 3 号 —— 2 号没到，丢 1 帧。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(MakeFrame(1, kDesktopStreamId, 0x11))), Status::Ok);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(MakeFrame(3, kDesktopStreamId, 0x33))), Status::Ok);
+  // 摄像头流同时有连续帧：两路各自的序号，不共用基线。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(MakeFrame(1, kCameraStreamId, 0x21))), Status::Ok);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(MakeFrame(2, kCameraStreamId, 0x22))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  const std::optional<media::VideoRecvStats> desktop =
+      session.MediaStats(kDirectionHostToClient, kDesktopStreamId);
+  CHECK(desktop.has_value());
+  CHECK_EQ(desktop->lost, static_cast<std::uint64_t>(1));
+  // 全量是各路之和：同一件事在两处读到的必须相等，否则就是又长了第二本账。
+  const std::optional<media::VideoRecvStats> total = session.MediaStats(kDirectionHostToClient);
+  CHECK(total.has_value());
+  CHECK_EQ(total->lost, static_cast<std::uint64_t>(1));
+  const std::optional<media::VideoRecvStats> camera =
+      session.MediaStats(kDirectionHostToClient, kCameraStreamId);
+  CHECK(camera.has_value());
+  CHECK_EQ(camera->lost, static_cast<std::uint64_t>(0));
 }
 
 TEST(peer_media_silent_direction_releases_after_activity) {

@@ -13,7 +13,10 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <sys/socket.h>
 
 #include <sys/stat.h>
@@ -31,9 +34,11 @@
 #include <unistd.h>
 #include <vector>
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/platform/device_identity.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace {
@@ -50,6 +55,7 @@ using nycdesk::platform::LoadHandshakeIdentity;
 using nycdesk::transport::CreateTlsProvider;
 using nycdesk::transport::CreateTlsServerIdentity;
 using nycdesk::transport::Dial;
+using nycdesk::transport::DialTls;
 using nycdesk::transport::Endpoint;
 using nycdesk::transport::OpenListener;
 using nycdesk::transport::PeerPinSubject;
@@ -695,6 +701,415 @@ TEST(tls_openssl_write_some_through_a_slow_peer) {
                static_cast<int>(server_drain));
   CHECK_EQ(server_drain, Status::Ok);
   CHECK_EQ(server_bytes, kTotal);
+}
+
+// ---------------------------------------------------------------------------
+// 钉中间 CA 的身份判据（NYCD-254）：pin 匹配**不足以**证明对面是谁，还必须验证
+// 叶子确实由被 pin 的那张 CA 签发。
+//
+// 为什么这组用例要自己造服务端：产品服务端身份只从 PKCS#12 里取一份叶子
+// （LoadPfxIdentity 丢弃 PKCS12_parse 返回的 extra），产生不出「真 CA 在链上、
+// 叶子却不是它签的」这种形态 —— 而它恰恰是 P0 本身。下面的夹具只做一件事：
+// 把给定的证书序列原样出示给客户端（顺序即给定顺序，2026-12-13 实测 OpenSSL 3.0.2
+// 的 TLS 1.3 服务端确实原样发送 add1_chain_cert 进来的证书）。
+// ---------------------------------------------------------------------------
+
+struct CertPair {
+  EVP_PKEY* key{nullptr};
+  X509* cert{nullptr};
+  CertPair() = default;
+  CertPair(const CertPair&) = delete;
+  CertPair& operator=(const CertPair&) = delete;
+  ~CertPair() {
+    if (cert != nullptr) {
+      X509_free(cert);
+    }
+    if (key != nullptr) {
+      EVP_PKEY_free(key);
+    }
+  }
+  explicit operator bool() const { return key != nullptr && cert != nullptr; }
+};
+
+// 建一张证书：issuer 为空 = 自签 CA，否则由 issuer 签的叶子。
+//
+// 夹具自己也得是**合法的 PKI 形态**（CA 带 basicConstraints/keyCertSign），而不是
+// "能签就算 CA"：Windows 侧只校验签名，Go 侧的 IssuingCA 还要求 IsCA+keyCertSign，
+// 同一批证书在两端都得是同一件事。
+bool MakeCert(const char* cn, const CertPair* issuer, bool is_ca, CertPair* out) {
+  static long serial = 0;
+  EVP_PKEY* key = EVP_EC_gen("P-256");
+  X509* cert = key == nullptr ? nullptr : X509_new();
+  if (cert == nullptr) {
+    EVP_PKEY_free(key);
+    return false;
+  }
+  X509* issuer_cert = issuer == nullptr ? nullptr : issuer->cert;
+  bool ok = ASN1_INTEGER_set(X509_get_serialNumber(cert), ++serial) == 1 &&
+            X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr &&
+            X509_gmtime_adj(X509_getm_notAfter(cert), 24L * 3600L) != nullptr &&
+            X509_set_pubkey(cert, key) == 1;
+  X509_NAME* subject = X509_get_subject_name(cert);
+  ok = ok &&
+       X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
+                                  reinterpret_cast<const unsigned char*>(cn), -1, -1, 0) == 1 &&
+       X509_set_issuer_name(cert, issuer_cert != nullptr ? X509_get_subject_name(issuer_cert) : subject) == 1;
+  if (ok) {
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, issuer_cert, cert, nullptr, nullptr, 0);
+    X509_EXTENSION* basic = X509V3_EXT_conf_nid(nullptr, &ctx, NID_basic_constraints,
+                                                is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
+    X509_EXTENSION* usage = X509V3_EXT_conf_nid(nullptr, &ctx, NID_key_usage,
+                                                is_ca ? "critical,keyCertSign,cRLSign" : "critical,digitalSignature");
+    ok = basic != nullptr && usage != nullptr && X509_add_ext(cert, basic, -1) == 1 &&
+         X509_add_ext(cert, usage, -1) == 1;
+    X509_EXTENSION_free(basic);
+    X509_EXTENSION_free(usage);
+  }
+  ok = ok && X509_sign(cert, issuer != nullptr ? issuer->key : key, EVP_sha256()) > 0;
+  if (!ok) {
+    EVP_PKEY_free(key);
+    X509_free(cert);
+    return false;
+  }
+  out->key = key;
+  out->cert = cert;
+  return true;
+}
+
+// 与产品同一口径的 pin：DER 编码的 SubjectPublicKeyInfo 的 SHA-256（小写 hex）。
+// 这里独立算一遍而不是调产品代码 —— 夹具若从被测实现取"期望值"，比的就是它自己。
+std::string SpkiPinOf(X509* cert) {
+  unsigned char* der = nullptr;
+  const int length = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(cert), &der);
+  if (length <= 0 || der == nullptr) {
+    return std::string();
+  }
+  unsigned char digest[SHA256_DIGEST_LENGTH] = {0};
+  unsigned int digest_length = 0;
+  const bool hashed =
+      EVP_Digest(der, static_cast<std::size_t>(length), digest, &digest_length, EVP_sha256(), nullptr) == 1;
+  OPENSSL_free(der);
+  return hashed ? nycdesk::HexLower(MakeSpan(digest, digest_length)) : std::string();
+}
+
+// 只做一件事的服务端：接一条连接，把给定证书序列发出去，然后把客户端发来的一小段
+// 原样回一类字节。没有身份判据 —— 身份判据正是被测对象。
+class ChainServer {
+ public:
+  ChainServer() = default;
+  ChainServer(const ChainServer&) = delete;
+  ChainServer& operator=(const ChainServer&) = delete;
+  ~ChainServer() {
+    Join();
+    if (ctx_ != nullptr) {
+      SSL_CTX_free(ctx_);
+    }
+    if (fd_ >= 0) {
+      ::close(fd_);
+    }
+  }
+
+  bool Start(X509* leaf, EVP_PKEY* leaf_key, const std::vector<X509*>& extra_chain) {
+    ctx_ = SSL_CTX_new(TLS_server_method());
+    if (ctx_ == nullptr) {
+      return false;
+    }
+    SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION);
+    SSL_CTX_set_max_proto_version(ctx_, TLS1_3_VERSION);
+    // 与产品服务端同一条跨平台要求（见 tls_server_sends_no_post_handshake_session_ticket）：
+    // 握后不发 NewSessionTicket，否则 Schannel 侧会把连接判成非法消息。
+    SSL_CTX_set_num_tickets(ctx_, 0);
+    if (SSL_CTX_use_certificate(ctx_, leaf) != 1 || SSL_CTX_use_PrivateKey(ctx_, leaf_key) != 1) {
+      return false;
+    }
+    for (X509* item : extra_chain) {
+      if (SSL_CTX_add1_chain_cert(ctx_, item) != 1) {
+        return false;
+      }
+    }
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd_ < 0) {
+      return false;
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;  // 内核分配端口：不与其他验证抢固定端口
+    socklen_t length = sizeof(address);
+    if (::bind(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &length) != 0 ||
+        ::listen(fd_, 1) != 0) {
+      return false;
+    }
+    port_ = ntohs(address.sin_port);
+    // accept 也要有上限：客户端连不上（Dial 失败）时，没有这条超时 `Join()` 会永久挂住，
+    // 于是一次普通的连接失败会表现成"整轮测试卡死"，而不是一条有原因的红。
+    timeval accept_timeout{5, 0};
+    (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &accept_timeout, sizeof(accept_timeout));
+    thread_ = std::thread([this]() { Accept(); });
+    return true;
+  }
+
+  std::uint16_t port() const { return port_; }
+
+  void Join() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  // 服务端侧握手是否成功。客户端拒绝 pin 之前握手早已完成，所以它恒为 1 —— 这里是
+  // 「真的握手了」的证据，防止用例因为服务端自己失败而"看起来拒绝了攻击"。
+  int handshaked() const { return handshaked_.load(); }
+
+ private:
+  void Accept() {
+    const int client = ::accept(fd_, nullptr, nullptr);
+    if (client < 0) {
+      return;
+    }
+    // 两个方向都设超时：任何一条用例都不许把整轮测试挂在一次阻塞读上。
+    timeval timeout{5, 0};
+    (void)::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    (void)::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    SSL* ssl = SSL_new(ctx_);
+    if (ssl != nullptr) {
+      SSL_set_fd(ssl, client);
+      handshaked_.store(SSL_accept(ssl) == 1 ? 1 : 0);
+      if (handshaked_.load() == 1) {
+        char buffer[16] = {0};
+        const int got = SSL_read(ssl, buffer, sizeof(buffer));
+        if (got == 4 && std::memcmp(buffer, "ping", 4) == 0) {
+          (void)SSL_write(ssl, "pong", 4);
+        }
+      }
+      SSL_free(ssl);
+    }
+    ::close(client);
+  }
+
+  SSL_CTX* ctx_{nullptr};
+  int fd_{-1};
+  std::uint16_t port_{0};
+  std::thread thread_;
+  std::atomic<int> handshaked_{0};
+};
+
+bool IsTlsIdentityFailure(Status status) {
+  return status == Status::PinMismatch || status == Status::ChainIncomplete;
+}
+
+struct PinRunOutcome {
+  Status status{Status::IoError};
+  std::string peer_pin;
+  std::string exchanged;
+  int server_handshaked{0};
+};
+
+// 产品客户端连上「只出示这些证书」的服务端，钉中间 CA。
+// 成功时要求 ping/pong 真的走通：「身份通过」与「这条流可用」是两件事，只看
+// Status::Ok 会把"通过了但不可用"记成绿。
+PinRunOutcome RunPinnedClientAgainst(X509* leaf, EVP_PKEY* leaf_key, const std::vector<X509*>& extra_chain,
+                                    const std::string& pin) {
+  PinRunOutcome outcome;
+  ChainServer server;
+  if (!server.Start(leaf, leaf_key, extra_chain)) {
+    outcome.status = Status::Internal;
+    return outcome;
+  }
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  const Status dialed = Dial(MakeEndpoint(server.port()), 5000, &raw_socket);
+  if (!nycdesk::IsOk(dialed) || raw_socket == nullptr) {
+    server.Join();
+    outcome.status = nycdesk::IsOk(dialed) ? Status::IoError : dialed;
+    return outcome;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> socket(raw_socket);
+  TlsProvider* raw_provider = nullptr;
+  if (!nycdesk::IsOk(CreateTlsProvider(&raw_provider)) || raw_provider == nullptr) {
+    server.Join();
+    outcome.status = Status::Internal;
+    return outcome;
+  }
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  outcome.status = provider->Handshake(socket.get(), "127.0.0.1", pin, PeerPinSubject::kIssuerCA, 5000);
+  outcome.peer_pin.assign(provider->PeerPin());
+  if (nycdesk::IsOk(outcome.status)) {
+    const std::string ping = "ping";
+    const Status written =
+        provider->Write(MakeSpan(reinterpret_cast<const std::uint8_t*>(ping.data()), ping.size()));
+    char buffer[16] = {0};
+    std::size_t got = 0;
+    (void)provider->SetTimeout(2000, 2000);
+    Status read_status = Status::Timeout;
+    for (int attempt = 0; nycdesk::IsOk(written) && attempt < 20 && got == 0; ++attempt) {
+      read_status = provider->Read(buffer, sizeof(buffer), &got);
+      if (!nycdesk::IsOk(read_status)) {
+        break;
+      }
+    }
+    outcome.exchanged.assign(buffer, got);
+  }
+  provider->Close();
+  socket->Close();
+  server.Join();
+  outcome.server_handshaked = server.handshaked();
+  return outcome;
+}
+
+// 夹具自检：同一组证书，换**裸 OpenSSL 客户端**看链里真实有几张、第一张是不是叶子。
+// 这条存在的理由是本仓库记录过的假绿模式：期望 ChainIncomplete 的用例，在"CA 压根没发"
+// 的坏输入上也会绿 —— 那时它证明的其实是别的东西。
+int PresentedChainSize(X509* leaf, EVP_PKEY* leaf_key, const std::vector<X509*>& extra_chain,
+                       std::uint16_t* port_out) {
+  ChainServer server;
+  if (!server.Start(leaf, leaf_key, extra_chain)) {
+    return -1;
+  }
+  if (port_out != nullptr) {
+    *port_out = server.port();
+  }
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  int count = -1;
+  if (fd >= 0) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(server.port());
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+      SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+      SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+      SSL* ssl = SSL_new(ctx);
+      SSL_set_fd(ssl, fd);
+      if (SSL_connect(ssl) == 1) {
+        STACK_OF(X509)* chain = SSL_get_peer_cert_chain(ssl);
+        count = chain == nullptr ? 0 : sk_X509_num(chain);
+      }
+      SSL_free(ssl);
+      SSL_CTX_free(ctx);
+    }
+    ::close(fd);
+  }
+  server.Join();
+  return count;
+}
+
+// 真 CA 自签、被 pin，叶子由它签发 → 必须成功，而且 pin 认的必须是**那张 CA**。
+// 链序刻意把一张无关的 CA 放在真正的签发者前面：判据只能是签名，不许是 chain[1]。
+TEST(tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca) {
+  CertPair ca;
+  CertPair unrelated;
+  CertPair leaf;
+  CHECK(MakeCert("nycd254-ca", nullptr, true, &ca));
+  CHECK(MakeCert("nycd254-unrelated-ca", nullptr, true, &unrelated));
+  CHECK(MakeCert("nycd254-leaf", &ca, false, &leaf));
+  if (!ca || !unrelated || !leaf) {
+    return;
+  }
+  const std::string ca_pin = SpkiPinOf(ca.cert);
+  CHECK_EQ(ca_pin.size(), static_cast<std::size_t>(64));
+  CHECK(SpkiPinOf(leaf.cert) != ca_pin);
+  const PinRunOutcome outcome =
+      RunPinnedClientAgainst(leaf.cert, leaf.key, {unrelated.cert, ca.cert}, ca_pin);
+  std::fprintf(stdout, "  status=%s peer_pin=%.16s... exchanged=\"%s\"\n",
+               nycdesk::StatusName(outcome.status), outcome.peer_pin.c_str(), outcome.exchanged.c_str());
+  CHECK_EQ(outcome.status, Status::Ok);
+  // 被认下来的是签发者（CA），不是叶子：否则"钉中间 CA"与"钉叶子"就分不出来了。
+  CHECK(outcome.peer_pin == ca_pin);
+  CHECK(outcome.exchanged == "pong");
+  CHECK_EQ(outcome.server_handshaked, 1);
+
+  // 成功路径的 observed_peer_pin 也必须有值（tls.hpp 的契约是「成功与失败都写」，
+  // Windows 侧早就是这样）：没有它，TOFU 只能靠用户手抄指纹。走 DialTls 真实入口验一次。
+  ChainServer second;
+  CHECK(second.Start(leaf.cert, leaf.key, {unrelated.cert, ca.cert}));
+  std::string observed;
+  std::string version;
+  nycdesk::transport::Socket* tls_socket = nullptr;
+  const Status dialed =
+      DialTls(MakeEndpoint(second.port()), ca_pin, 5000, &tls_socket, &version, PeerPinSubject::kIssuerCA, &observed);
+  std::fprintf(stdout, "  dial_tls status=%s version=%s observed=%.16s...\n", nycdesk::StatusName(dialed),
+               version.c_str(), observed.c_str());
+  CHECK_EQ(dialed, Status::Ok);
+  CHECK(observed == ca_pin);
+  CHECK(version == "1.3");
+  if (tls_socket != nullptr) {
+    tls_socket->Close();
+    delete tls_socket;
+  }
+  second.Join();
+}
+
+// P0 本体：真 CA 的证书（公开字节，SPKI 与 pin 相符）+ 一张**自签叶子**。
+// 旧实现只比 SPKI，于是在 chain[1] 找到真 CA 就放行 —— 这条用例在旧实现上必须是
+// Ok（红），修完必须是 ChainIncomplete（身份类，与 Windows 侧的 ChainIncomplete 同口径）。
+TEST(tls_openssl_pinned_ca_rejects_self_signed_leaf) {
+  CertPair ca;
+  CertPair rogue_leaf;  // 自签：自己签发自己
+  CHECK(MakeCert("nycd254-real-ca", nullptr, true, &ca));
+  CHECK(MakeCert("nycd254-rogue-leaf", nullptr, false, &rogue_leaf));
+  if (!ca || !rogue_leaf) {
+    return;
+  }
+  // 夹具自检：这条用例的期望值 ChainIncomplete 与「CA 压根没发」共用同一个状态，
+  // 所以必须先证明链里真的有两张证书，否则低下的红色证明不了任何事。
+  int presented = 0;
+  const int chain_size = PresentedChainSize(rogue_leaf.cert, rogue_leaf.key, {ca.cert}, nullptr);
+  presented = chain_size;
+  std::fprintf(stdout, "  fixture chain size=%d\n", presented);
+  CHECK_EQ(presented, 2);
+
+  const std::string ca_pin = SpkiPinOf(ca.cert);
+  const PinRunOutcome outcome = RunPinnedClientAgainst(rogue_leaf.cert, rogue_leaf.key, {ca.cert}, ca_pin);
+  std::fprintf(stdout, "  spoof accepted? status=%s (pin 本身是匹配的：%.16s...)\n",
+               nycdesk::StatusName(outcome.status), ca_pin.c_str());
+  CHECK_EQ(outcome.server_handshaked, 1);  // 握手真的成功了：拒绝发生在身份校验那一层
+  CHECK_EQ(outcome.status, Status::ChainIncomplete);
+  CHECK(IsTlsIdentityFailure(outcome.status));
+  // 没有"被校验的身份"就没有指纹：编一个（例如那张 CA）会让"对方是谁"变成假话。
+  CHECK(outcome.peer_pin.empty());
+  CHECK(outcome.exchanged.empty());  // 校验失败后不许留下可读写的流
+}
+
+// 外来叶子：pin 的 CA 与叶子的签发者不是同一张。
+// 两种出示方式都必须失败、都归身份类，且两支的结论分别对应两种处置：
+//   * 只带被 pin 的 CA（攻击者的最好一手：pin 匹配、链长也够）→ 找不到签发者，ChainIncomplete；
+//   * 连自己的 CA 一起带 → 签发者找到了、pin 不符，PinMismatch（「对面是 X，你配的是 Y」）。
+TEST(tls_openssl_pinned_ca_rejects_foreign_leaf) {
+  CertPair ca;
+  CertPair foreign_ca;
+  CertPair foreign_leaf;
+  CHECK(MakeCert("nycd254-ca", nullptr, true, &ca));
+  CHECK(MakeCert("nycd254-foreign-ca", nullptr, true, &foreign_ca));
+  CHECK(MakeCert("nycd254-foreign-leaf", &foreign_ca, false, &foreign_leaf));
+  if (!ca || !foreign_ca || !foreign_leaf) {
+    return;
+  }
+  const std::string ca_pin = SpkiPinOf(ca.cert);
+  const std::string foreign_pin = SpkiPinOf(foreign_ca.cert);
+  CHECK(foreign_pin != ca_pin);
+
+  const PinRunOutcome spoofed =
+      RunPinnedClientAgainst(foreign_leaf.cert, foreign_leaf.key, {ca.cert}, ca_pin);
+  std::fprintf(stdout, "  no-own-ca: status=%s\n", nycdesk::StatusName(spoofed.status));
+  CHECK_EQ(spoofed.server_handshaked, 1);
+  CHECK(IsTlsIdentityFailure(spoofed.status));
+  CHECK_EQ(spoofed.status, Status::ChainIncomplete);
+  CHECK(spoofed.exchanged.empty());
+
+  const PinRunOutcome own_ca =
+      RunPinnedClientAgainst(foreign_leaf.cert, foreign_leaf.key, {foreign_ca.cert, ca.cert}, ca_pin);
+  std::fprintf(stdout, "  own-ca: status=%s peer_pin=%.16s...\n", nycdesk::StatusName(own_ca.status),
+               own_ca.peer_pin.c_str());
+  CHECK_EQ(own_ca.server_handshaked, 1);
+  CHECK(IsTlsIdentityFailure(own_ca.status));
+  // 签发者找得到、pin 不符 → 必须是 PinMismatch，并且报出"对面到底是谁"（外来 CA）。
+  CHECK_EQ(own_ca.status, Status::PinMismatch);
+  CHECK(own_ca.peer_pin == foreign_pin);
+  CHECK(own_ca.exchanged.empty());
 }
 
 }  // namespace

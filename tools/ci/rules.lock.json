@@ -1,16 +1,30 @@
 {
   "files": {
+    "native/win_media/common_sources_excluded.txt": {
+      "keys": {
+        "excluded_sources": {
+          "digest": "937af8bccf66cf4f",
+          "value": [
+            "capture_ladder.cpp",
+            "media/nv12_to_rgba.cpp",
+            "profile_config.cpp",
+            "session_state.cpp"
+          ],
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        }
+      }
+    },
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a62136c5d05ee191",
-          "value": 25150,
-          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
+          "digest": "51aa09b60ce6877d",
+          "value": 25216,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "abs_headroom": {
-          "digest": "b027feeb60b70f0d",
-          "value": 514,
-          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
+          "digest": "23e8b0175874e1bb",
+          "value": 492,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "c668da6a000650c9",
-          "value": 24636,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "26887fa96e4cf2c6",
+          "value": 24724,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "files": {
-          "digest": "26c151f9669f97e9",
-          "value": 1192,
-          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
+          "digest": "941b74661161da4a",
+          "value": 1191,
+          "why": "B1 dup 止血：抽公共段（Go registry 会话构造 / Kotlin 两簿 decodeRows / unlock UTF-8 转换 / 8 邻域展开）后，棘轮基线按当轮实测重签；cap 公式、ratio 阈值与窗口一个字符未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "718128cee1f31a1d",
-          "value": "742e150ca319ca5d5a8b9353158ed70111b4315837defcc56cfc2f0d06e9366d",
-          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
+          "digest": "ef8ca64440db3042",
+          "value": "3113b888bbf24e2bda550477a6a371c839a2aad6a5e1fb6e45ded2ef9227ce40",
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "22a2187f9a8b1ae0",
-          "value": 1676636,
-          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
+          "digest": "cfb54f1f3b6080ff",
+          "value": 1681070,
+          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -413,6 +427,11 @@
           "value": 5700,
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
+        "dup.baseline_drop_max": {
+          "digest": "44896b09365746b5",
+          "value": 0.2,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
         "dup.exclude_globs": {
           "digest": "7abb5ac8aa1b8d50",
           "value": [
@@ -492,6 +511,11 @@
           "digest": "d59eced1ded07f84",
           "value": 40,
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.yellow_headroom": {
+          "digest": "27badc983df1780b",
+          "value": 200,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
         },
         "metrics.platform_dirs": {
           "digest": "759c0cdafcfff3c2",
@@ -628,6 +652,1086 @@
             ".cc"
           ],
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        }
+      }
+    },
+    "tools/ci/semantic_pairs.toml": {
+      "keys": {
+        "floors.connect_ui": {
+          "digest": "e629fa6598d73276",
+          "value": 15,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.connection_state": {
+          "digest": "4a44dc15364204a8",
+          "value": 10,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.endpoint_config": {
+          "digest": "7902699be42c8a8e",
+          "value": 7,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.network_default": {
+          "digest": "d4735e3a265e16ee",
+          "value": 2,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.pairing_code": {
+          "digest": "4e07408562bedb8b",
+          "value": 3,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.profile_params": {
+          "digest": "4e07408562bedb8b",
+          "value": 3,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.protocol_constant": {
+          "digest": "4e07408562bedb8b",
+          "value": 3,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "floors.timeout": {
+          "digest": "6b86b273ff34fce1",
+          "value": 1,
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.controlled_direct": {
+          "digest": "61477357f8617331",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "controlledDirect",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "controlledDirect",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.controlled_direct",
+            "semantics": "Android 端能否作为被控端直连（监听端口 + 配对码）",
+            "truth": "kotlin",
+            "why": "NYCD-191 已交付被控端直连，Kotlin 出货常量是 true；Dart 的 false 是旧值"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.controlled_signaling": {
+          "digest": "e725c534e4e37b9f",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "controlledSignaling",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "controlledSignaling",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.controlled_signaling",
+            "semantics": "Android 端能否作为被控端经信令注册",
+            "truth": "kotlin",
+            "why": "NYCD-193 已交付信令被控，Kotlin 出货常量是 true；Dart 的 false 是旧值"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.controller_direct": {
+          "digest": "3b0ab259cdfa1fca",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "controllerDirect",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "controllerDirect",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.controller_direct",
+            "semantics": "Android 端能否作为主控端直连（不经信令）",
+            "truth": "kotlin",
+            "why": "NYCD-163 已交付直连，Kotlin 有 ConnectScreenTest 钉住出货常量；Dart 的 false 是旧值"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.controller_signaling": {
+          "digest": "14d73a0084bae5a4",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "controllerSignaling",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "controllerSignaling",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.controller_signaling",
+            "semantics": "Android 端能否作为主控端经信令服务器连接",
+            "truth": "kotlin",
+            "why": "Kotlin 是出货实现；Dart 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.name": {
+          "digest": "afd53a0cccecd345",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "name",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "name",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.name",
+            "semantics": "Android 端在跨端能力表里的端名",
+            "truth": "kotlin",
+            "why": "Dart 文件注释自己写着「与 ConnectScreen.Capability.ANDROID 同一份」；Kotlin 是出货实现"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.capability.android.summary": {
+          "digest": "403c4cc714c7367c",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "field": "summary",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "object_field",
+              "symbol": "kAndroidCapability"
+            },
+            "kotlin": {
+              "field": "summary",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "object_field",
+              "symbol": "ANDROID"
+            },
+            "name": "capability.android.summary",
+            "semantics": "Android 能力缺口的一句人话解释（不可用时的 notice 文案）",
+            "truth": "kotlin",
+            "why": "能力位改了两端却没同步解释文案，用户会看到「四条路都可用」配一句「直连与被控端还未实现」；Kotlin 是出货文案"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.bundled.host": {
+          "digest": "7ad43b843bbe14b1",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "field": "endpoints.0.host",
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "json_field",
+              "symbol": "kBundledEndpointJson"
+            },
+            "kotlin": {
+              "field": "endpoints.0.host",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "json_field",
+              "symbol": "BUNDLED_JSON"
+            },
+            "name": "endpoint.bundled.host",
+            "semantics": "随包内置的生产信令主机",
+            "truth": "kotlin",
+            "why": "生产地址 100.27.204.28:8443（NYCD-62 部署）；两端必须指向同一台，否则「内置默认」在桌面上是另一套"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.bundled.port": {
+          "digest": "0fdd101e24ae6ea9",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "field": "endpoints.0.port",
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "json_field",
+              "symbol": "kBundledEndpointJson"
+            },
+            "kotlin": {
+              "field": "endpoints.0.port",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "json_field",
+              "symbol": "BUNDLED_JSON"
+            },
+            "name": "endpoint.bundled.port",
+            "semantics": "随包内置的生产信令端口",
+            "truth": "kotlin",
+            "why": "同一台生产端点必须是同一个端口；Dart 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.bundled.valid_from": {
+          "digest": "817c58b65eea5ef6",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "field": "valid_from",
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "json_field",
+              "symbol": "kBundledEndpointJson"
+            },
+            "kotlin": {
+              "field": "valid_from",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "json_field",
+              "symbol": "BUNDLED_JSON"
+            },
+            "name": "endpoint.bundled.valid_from",
+            "semantics": "随包内置端点文档的生效起点",
+            "truth": "kotlin",
+            "why": "与 pki/manifest.json（2026-11-28 签发）同批；Dart 的 2026-11-26 是上一版证书窗口"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.bundled.valid_until": {
+          "digest": "0339deb12e6fc77f",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "field": "valid_until",
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "json_field",
+              "symbol": "kBundledEndpointJson"
+            },
+            "kotlin": {
+              "field": "valid_until",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "json_field",
+              "symbol": "BUNDLED_JSON"
+            },
+            "name": "endpoint.bundled.valid_until",
+            "semantics": "随包内置端点文档的失效时间（必须覆盖当前生产证书有效期）",
+            "truth": "kotlin",
+            "why": "生产证书到 2029-03-02（pki/manifest.json 与 Android 内置 doc 一致）；Dart 的 2027-02-26 会提前把内置默认判过期"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.bundled.version": {
+          "digest": "0359534d695e1513",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "field": "version",
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "json_field",
+              "symbol": "kBundledEndpointJson"
+            },
+            "kotlin": {
+              "field": "version",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "json_field",
+              "symbol": "BUNDLED_JSON"
+            },
+            "name": "endpoint.bundled.version",
+            "semantics": "随包内置端点文档的版本号（回滚防护的单调值）",
+            "truth": "kotlin",
+            "why": "唯一真值是 pki/manifest.json（version=20261128，BundledManifestTest 钉住 asset 逐字节相同）；Android BUNDLED_JSON 与它同步，Dart 还停在 20261126"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.max_pins": {
+          "digest": "7a534fecfcc94cc6",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "const",
+              "symbol": "kMaxPins"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "const",
+              "symbol": "MAX_PINS"
+            },
+            "name": "endpoint.max_pins",
+            "semantics": "单个端点最多保存几条 SPKI pin（与 Go secure.MaxPins 一致）",
+            "truth": "kotlin",
+            "why": "上限同时受 Go MaxPins 约束；Kotlin 注释指明「不许另造数字」，Dart 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.endpoint.schema": {
+          "digest": "3834448704dcc4fc",
+          "value": {
+            "category": "endpoint_config",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/endpoint/endpoint_config.dart",
+              "kind": "const",
+              "symbol": "kEndpointSchema"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt",
+              "kind": "const",
+              "symbol": "SCHEMA"
+            },
+            "name": "endpoint.schema",
+            "semantics": "endpoint 配置文档的 schema 版本（不认识的版本一律拒绝）",
+            "truth": "kotlin",
+            "why": "docs/endpoint-config.md §2；Kotlin 侧最近一次跟进（含 stun 与会话 pin），Dart 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.local_port_hint": {
+          "digest": "b8203b43f780baa2",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "localPort"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "LOCAL_PORT"
+            },
+            "name": "link.field.local_port_hint",
+            "semantics": "字段「本机端口」的示例文案（默认端口 7812）",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.local_port_label": {
+          "digest": "857091675c04f0c8",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "localPort"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "LOCAL_PORT"
+            },
+            "name": "link.field.local_port_label",
+            "semantics": "字段「本机端口」的标签",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.pairing_code_hint": {
+          "digest": "6ddbd40d08ca2427",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "pairingCode"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "PAIRING_CODE"
+            },
+            "name": "link.field.pairing_code_hint",
+            "semantics": "字段「配对码」的示例文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2 的示例是 ABCD-1234；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.pairing_code_label": {
+          "digest": "ccbf031164871e37",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "pairingCode"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "PAIRING_CODE"
+            },
+            "name": "link.field.pairing_code_label",
+            "semantics": "字段「配对码」的标签",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.peer_address_hint": {
+          "digest": "eeb7999fb1e0bb1c",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "peerAddress"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "PEER_ADDRESS"
+            },
+            "name": "link.field.peer_address_hint",
+            "semantics": "字段「被控端地址」的示例文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2 的示例是 192.168.1.10；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.peer_address_label": {
+          "digest": "2b2f1b908c622318",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "peerAddress"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "PEER_ADDRESS"
+            },
+            "name": "link.field.peer_address_label",
+            "semantics": "字段「被控端地址」的标签",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2（角色×方式字段表）；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.peer_port_hint": {
+          "digest": "7271fa16e2df8283",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "peerPort"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "PEER_PORT"
+            },
+            "name": "link.field.peer_port_hint",
+            "semantics": "字段「端口」的示例文案（默认端口 7812）",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.peer_port_label": {
+          "digest": "4aef04e15cefbc26",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "peerPort"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "PEER_PORT"
+            },
+            "name": "link.field.peer_port_label",
+            "semantics": "字段「端口」的标签",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.server_hint": {
+          "digest": "bb7a2b1121f4b919",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "server"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 1,
+              "kind": "enum_arg",
+              "member": "SERVER"
+            },
+            "name": "link.field.server_hint",
+            "semantics": "字段「服务器」的提示文案（服务器是选择/添加出来的，不是填一个示例域名）",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2 写的是「服务器（选择/添加）」；Kotlin 与文档一致，Dart 还停在旧的示例域名"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.field.server_label": {
+          "digest": "dac4f3893434b134",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkField",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "server"
+            },
+            "kotlin": {
+              "enum": "Field",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "SERVER"
+            },
+            "name": "link.field.server_label",
+            "semantics": "字段「服务器」的标签",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.mode.direct_label": {
+          "digest": "1b13e8b449896d2d",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkMode",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "direct"
+            },
+            "kotlin": {
+              "enum": "Mode",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "DIRECT"
+            },
+            "name": "link.mode.direct_label",
+            "semantics": "连接方式「直连」的界面文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.mode.signaling_label": {
+          "digest": "b0fef9795d1ee41b",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkMode",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "signaling"
+            },
+            "kotlin": {
+              "enum": "Mode",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "SIGNALING"
+            },
+            "name": "link.mode.signaling_label",
+            "semantics": "连接方式「信令服务器」的界面文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.phase.connected_label": {
+          "digest": "55c641f3c0159630",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "enum": "LinkPhase",
+              "file": "apps/desktop_ui/lib/src/shell/status_bar.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "connected"
+            },
+            "kotlin": {
+              "enum": "Phase",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "CONNECTED"
+            },
+            "name": "link.phase.connected_label",
+            "semantics": "连接状态机的「已连接」取值文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.phase.connecting_label": {
+          "digest": "6c181a1a0cc6820a",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "enum": "LinkPhase",
+              "file": "apps/desktop_ui/lib/src/shell/status_bar.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "connecting"
+            },
+            "kotlin": {
+              "enum": "Phase",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "CONNECTING"
+            },
+            "name": "link.phase.connecting_label",
+            "semantics": "连接状态机的「连接中」取值文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.phase.failed_label": {
+          "digest": "6bc4d4e3eba27274",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "enum": "LinkPhase",
+              "file": "apps/desktop_ui/lib/src/shell/status_bar.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "failed"
+            },
+            "kotlin": {
+              "enum": "Phase",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "FAILED"
+            },
+            "name": "link.phase.failed_label",
+            "semantics": "连接状态机的「失败」取值文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.phase.idle_label": {
+          "digest": "16fff82feffd7122",
+          "value": {
+            "category": "connection_state",
+            "dart": {
+              "enum": "LinkPhase",
+              "file": "apps/desktop_ui/lib/src/shell/status_bar.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "idle"
+            },
+            "kotlin": {
+              "enum": "Phase",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "IDLE"
+            },
+            "name": "link.phase.idle_label",
+            "semantics": "连接状态机的「未连接」取值文案（三端共用四个词）",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.4 固定四词；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.role.controlled_label": {
+          "digest": "653e2fc791459355",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkRole",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "controlled"
+            },
+            "kotlin": {
+              "enum": "Role",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "CONTROLLED"
+            },
+            "name": "link.role.controlled_label",
+            "semantics": "角色「被控端」的界面文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.role.controller_label": {
+          "digest": "23007cd404509cfb",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "enum": "LinkRole",
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "controller"
+            },
+            "kotlin": {
+              "enum": "Role",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "index": 0,
+              "kind": "enum_arg",
+              "member": "CONTROLLER"
+            },
+            "name": "link.role.controller_label",
+            "semantics": "角色「主控端」的界面文案",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §3.1 是最终依据；当前两侧逐字相同，以出货的 Android 实现为镜像基准，Dart 跟随"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.link.unsupported_label": {
+          "digest": "0c6f71b4041be89d",
+          "value": {
+            "category": "connect_ui",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/connect/link_mode.dart",
+              "kind": "const",
+              "symbol": "kUnsupportedLabel"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/view/ConnectScreen.kt",
+              "kind": "const",
+              "symbol": "UNSUPPORTED"
+            },
+            "name": "link.unsupported_label",
+            "semantics": "某角色/方式不可用时主操作的固定词「本端暂不支持」",
+            "truth": "kotlin",
+            "why": "docs/ui-ia.md §4 要求不可用必须有一句原因，且主操作不显示「连接」；两侧共用同一个固定词"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.network.default_direct_port": {
+          "digest": "619fcc2d68562bad",
+          "value": {
+            "category": "network_default",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/controlled/listen_port.dart",
+              "kind": "const",
+              "symbol": "kListenPortDefault"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt",
+              "kind": "const",
+              "symbol": "DEFAULT_DIRECT_PORT"
+            },
+            "name": "network.default_direct_port",
+            "semantics": "主控端直连被控端的默认端口",
+            "truth": "dart",
+            "why": "同上：7812 是产品默认值，Android 主控端缺省是镜像（Kotlin 内部两处也必须同值）"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.network.default_listen_port": {
+          "digest": "617cb3c7807f0b92",
+          "value": {
+            "category": "network_default",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/controlled/listen_port.dart",
+              "kind": "const",
+              "symbol": "kListenPortDefault"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostSession.kt",
+              "kind": "const",
+              "symbol": "DEFAULT_PORT"
+            },
+            "name": "network.default_listen_port",
+            "semantics": "被控端监听会话端口的默认值",
+            "truth": "dart",
+            "why": "桌面 listen_port.dart 是唯一手写默认值（宿主同一默认）；Android HostSession 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.paircode.generated_length": {
+          "digest": "49ba0d1487997f32",
+          "value": {
+            "category": "pairing_code",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/connect/connect_string.dart",
+              "kind": "const",
+              "symbol": "kPairCodeLength"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt",
+              "kind": "const",
+              "symbol": "CODE_LENGTH"
+            },
+            "name": "paircode.generated_length",
+            "semantics": "本端生成/展示的配对码长度（8 位，展示按 4 分组）",
+            "truth": "fixture",
+            "truth_file": "tests/fixtures/paircode_vectors.json",
+            "truth_key": "new_length",
+            "why": "生成长度与字符集在 fixture 的 generation_alphabet/new_length；改生成规则必须四端同改"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.paircode.max_length": {
+          "digest": "dfacf0b07ac67274",
+          "value": {
+            "category": "pairing_code",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/connect/connect_string.dart",
+              "kind": "const",
+              "symbol": "kPairCodeMaxLength"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt",
+              "kind": "const",
+              "symbol": "MAX_LENGTH"
+            },
+            "name": "paircode.max_length",
+            "semantics": "规范化后配对码的最大长度（Unicode 码点）",
+            "truth": "fixture",
+            "truth_file": "tests/fixtures/paircode_vectors.json",
+            "truth_key": "max_length",
+            "why": "同上：长度区间是四端共读的 fixture 值，不是某一端自己的实现细节"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.paircode.min_length": {
+          "digest": "c71d7b819db642fc",
+          "value": {
+            "category": "pairing_code",
+            "dart": {
+              "file": "apps/desktop_ui/lib/src/connect/connect_string.dart",
+              "kind": "const",
+              "symbol": "kPairCodeMinLength"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/ConnectCode.kt",
+              "kind": "const",
+              "symbol": "MIN_LENGTH"
+            },
+            "name": "paircode.min_length",
+            "semantics": "规范化后配对码的最小长度（Unicode 码点，不是字节/UTF-16 单元）",
+            "truth": "fixture",
+            "truth_file": "tests/fixtures/paircode_vectors.json",
+            "truth_key": "min_length",
+            "why": "四端唯一的受理规则在向量文件里；Dart/Kotlin 的常量只是镜像，任何一侧漂移都必须回到 fixture 值"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.profile.office.bitrate_kbps": {
+          "digest": "e7bf267b72142c2f",
+          "value": {
+            "category": "profile_params",
+            "dart": {
+              "field": "bitrateKbps",
+              "file": "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart",
+              "kind": "object_field",
+              "symbol": "office"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt",
+              "kind": "const",
+              "symbol": "DEFAULT_BITRATE_KBPS"
+            },
+            "name": "profile.office.bitrate_kbps",
+            "semantics": "office profile 的目标码率（kbps）",
+            "truth": "dart",
+            "why": "profiles.toml 生成物是唯一来源；Kotlin 的 8000 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.profile.office.fps": {
+          "digest": "2098b09b371f421a",
+          "value": {
+            "category": "profile_params",
+            "dart": {
+              "field": "fps",
+              "file": "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart",
+              "kind": "object_field",
+              "symbol": "office"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt",
+              "kind": "const",
+              "symbol": "DEFAULT_FPS"
+            },
+            "name": "profile.office.fps",
+            "semantics": "office profile 的目标帧率",
+            "truth": "dart",
+            "why": "profiles.toml 生成物是唯一来源；Kotlin VideoQuality 的缺省值必须跟随"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.profile.office.max_width": {
+          "digest": "ae1ca073d7705cba",
+          "value": {
+            "category": "profile_params",
+            "dart": {
+              "field": "maxWidth",
+              "file": "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart",
+              "kind": "object_field",
+              "symbol": "office"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/media/ScreenGeometry.kt",
+              "kind": "const",
+              "symbol": "DEFAULT_MAX_WIDTH"
+            },
+            "name": "profile.office.max_width",
+            "semantics": "office profile 的编码宽度上限",
+            "truth": "dart",
+            "why": "protocol/profiles.toml [profile.office] max_width 由 gen.py 生成到 profiles_gen.dart；Kotlin 是手写镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.protocol.max_fragment_payload": {
+          "digest": "0c29918c27cc4888",
+          "value": {
+            "category": "protocol_constant",
+            "dart": {
+              "file": "apps/desktop_ui/lib/protocol/gen/messages_gen.dart",
+              "kind": "const",
+              "symbol": "maxFragmentPayload"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostMedia.kt",
+              "kind": "const",
+              "symbol": "MAX_FRAGMENT_PAYLOAD"
+            },
+            "name": "protocol.max_fragment_payload",
+            "semantics": "媒体分片最大负载字节数（20 字节头之外的部分）",
+            "truth": "dart",
+            "why": "protocol.toml [constants] max_fragment_payload；Kotlin HostMedia 注释也指向它"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.protocol.scancode_extended_bit": {
+          "digest": "d59b1bc8821211ad",
+          "value": {
+            "category": "protocol_constant",
+            "dart": {
+              "file": "apps/desktop_ui/lib/protocol/gen/messages_gen.dart",
+              "kind": "const",
+              "symbol": "scancodeExtendedBit"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt",
+              "kind": "const",
+              "symbol": "EXTENDED"
+            },
+            "name": "protocol.scancode_extended_bit",
+            "semantics": "PC 扫描码的 E0 前缀位（协议约定 bit8，不是 0xE0 高字节）",
+            "truth": "dart",
+            "why": "protocol.toml [constants] scancode_extended_bit → Dart 生成物；Kotlin ScanCodes 是镜像"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.protocol.version": {
+          "digest": "299b13dd979b083b",
+          "value": {
+            "category": "protocol_constant",
+            "dart": {
+              "file": "apps/desktop_ui/lib/protocol/gen/messages_gen.dart",
+              "kind": "const",
+              "symbol": "protocolVersion"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/host/HostSession.kt",
+              "kind": "const",
+              "symbol": "PROTOCOL_VERSION"
+            },
+            "name": "protocol.version",
+            "semantics": "会话协议版本号（HELLO 协商，超出范围回 VERSION_UNSUPPORTED）",
+            "truth": "dart",
+            "why": "protocol/schema/protocol.toml [constants] protocol_version → Dart 生成物；Android 手写常量必须跟随（Kotlin 暂无生成物）"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        },
+        "pair.timeout.heartbeat_ms": {
+          "digest": "53b473f8105dd521",
+          "value": {
+            "category": "timeout",
+            "dart": {
+              "file": "apps/desktop_ui/lib/protocol/gen/messages_gen.dart",
+              "kind": "const",
+              "symbol": "heartbeatMs"
+            },
+            "kotlin": {
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/net/HostRegistration.kt",
+              "kind": "param",
+              "symbol": "heartbeatMs"
+            },
+            "name": "timeout.heartbeat_ms",
+            "semantics": "信令连接的心跳间隔（毫秒）；服务端按 30s 窗口判超时",
+            "truth": "dart",
+            "why": "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
+          },
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        }
+      }
+    },
+    "tools/release/changelog.sh": {
+      "keys": {
+        "CLIFF_PIN": {
+          "digest": "9bd513f37cad6062",
+          "value": "2.14.2",
+          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
         }
       }
     }

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -39,9 +40,31 @@ import gatelib
 TOML_REL = Path("tools/ci/rules.toml")
 LOCK_REL = Path("tools/ci/rules.lock.json")
 BASELINE_REL = Path("tools/ci/dup_baseline.json")
-# dup 棘轮基线（dup_baseline.json）也在锁内：它是棘轮判据的输入，删/改它等于动判据，与 rules.toml 同责。
-LOCKED_FILES = (TOML_REL, BASELINE_REL)
+PAIRS_REL = Path("tools/ci/semantic_pairs.toml")
+# 锁定的结构化文件：
+#   * rules.toml —— 各道门禁的阈值与排除名单；
+#   * dup_baseline.json —— 棘轮判据的输入，删/改它等于动判据；
+#   * semantic_pairs.toml —— 跨端配对表本身：删掉一组配对 = 少钉一个事实（2026-12-13 之前
+#     它不在锁内，44 组删到 8 组也没人拦，因为 MIN_PAIRS 只挡到 8）。
+LOCKED_FILES = (TOML_REL, BASELINE_REL, PAIRS_REL)
 LOCK_VERSION = 1
+
+# 文本型判据：整份文件不适合逐 key 拍指纹（脚本、清单），但里面有一两个值**就是**判据。
+# (相对路径, 键名, 抓取正则, 说明)；正则为 None 表示「按行取，去掉 # 注释与空行，整体作为一个值」。
+TEXT_PINS: tuple[tuple[str, str, str | None, str], ...] = (
+    (
+        "tools/release/changelog.sh",
+        "CLIFF_PIN",
+        r"^CLIFF_PIN=(\S+)$",
+        "git-cliff 的版本（changelog 门禁按它判版本是否匹配；改它等于换判据的输入）",
+    ),
+    (
+        "native/win_media/common_sources_excluded.txt",
+        "excluded_sources",
+        None,
+        "common_sync 的排除名单：加一行就能让一个漏编的源文件「合法」，与抬阈值同性质",
+    ),
+)
 
 
 def _canonical(value: object) -> str:
@@ -76,6 +99,46 @@ def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _flatten_pairs(document: dict) -> dict[str, object]:
+    """配对表按**每一组**拍指纹：`pair.<name>` 一条、`floors.<category>` 一条。
+
+    为什么不能整张表当一个值：那样「删掉一组」与「改一个符号」在锁里长得一样，
+    报错只能说「这个文件变了」。按组拍指纹之后，删组在锁里是 `removed pair.<name>`，
+    改定位符是 `changed pair.<name>`，一眼能看出动的是哪一条事实。
+    """
+    out: dict[str, object] = {}
+    for entry in document.get("pair", []):
+        out[f"pair.{entry.get('name')}"] = dict(entry)
+    for category, floor in (document.get("floors") or {}).items():
+        out[f"floors.{category}"] = floor
+    return out
+
+
+def _flatten_locked(relative: Path, document: dict) -> dict[str, object]:
+    return _flatten_pairs(document) if relative == PAIRS_REL else flatten(document)
+
+
+def text_pin_values(root: Path) -> dict[str, dict[str, object]]:
+    """文本型判据的当前取值（见 TEXT_PINS）。文件不存在时跳过，由 compare 判 absent。"""
+    result: dict[str, dict[str, object]] = {}
+    for relative, key, pattern, _why in TEXT_PINS:
+        path = root / relative
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if pattern is None:
+            value: object = [
+                line.split("#", 1)[0].strip()
+                for line in text.splitlines()
+                if line.split("#", 1)[0].strip()
+            ]
+        else:
+            match = re.search(pattern, text, re.MULTILINE)
+            value = match.group(1) if match else None
+        result.setdefault(relative, {})[key] = value
+    return result
+
+
 def fingerprints(root: Path) -> dict[str, dict[str, dict]]:
     """{相对路径: {key: {"value": 原值, "digest": 指纹}}}。"""
     result: dict[str, dict[str, dict]] = {}
@@ -85,7 +148,11 @@ def fingerprints(root: Path) -> dict[str, dict[str, dict]]:
             continue
         result[relative.as_posix()] = {
             key: {"value": value, "digest": value_digest(value)}
-            for key, value in flatten(_load(path)).items()
+            for key, value in _flatten_locked(relative, _load(path)).items()
+        }
+    for relative, keys in text_pin_values(root).items():
+        result[relative] = {
+            key: {"value": value, "digest": value_digest(value)} for key, value in keys.items()
         }
     return result
 
@@ -186,21 +253,38 @@ def write_lock(root: Path, why: str) -> dict:
 
 
 def _selftest(root: Path) -> tuple[list[dict], int]:
-    """两条反证：改一个字符必须红；删掉锁文件也必须红（否则删 lock 就能关掉这道门）。"""
+    """六条反证，每一条对应一类「判据的输入」：
+
+      1. rules.toml 里改一个字符（阈值）；
+      2. 删掉锁文件本身（删锁 = 关门禁）；
+      3. 配对表删掉一组（2026-12-13 之前这一步没有东西在守）；
+      4. CLIFF_PIN 换版本（changelog 门禁的判据输入）；
+      5. common_sync 的排除名单加一行（加一行就能让漏编的源文件「合法」）；
+      6. 余量黄线改一个数字（它决定下一批要不要先还债）。
+    """
     detected: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="nycdesk-rules-guard-") as tmp:
         copy = Path(tmp)
-        for relative in (*LOCKED_FILES, LOCK_REL):
+        sources = [*LOCKED_FILES, LOCK_REL, *(Path(relative) for relative, *_ in TEXT_PINS)]
+        for relative in sources:
             source = root / relative
             if source.is_file():
                 (copy / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, copy / relative)
+
+        def changed_keys() -> list[dict]:
+            comparison = compare(fingerprints(copy), load_lock(copy))
+            return [item for report in comparison["files"].values() for item in report["changed"]]
+
+        def removed_keys() -> list[str]:
+            comparison = compare(fingerprints(copy), load_lock(copy))
+            return [key for report in comparison["files"].values() for key in report["removed"]]
+
         text = (copy / TOML_REL).read_text(encoding="utf-8")
         tampered = text.replace("abs_cap_ratio = 0.015", "abs_cap_ratio = 0.02", 1)
         if tampered != text:
             (copy / TOML_REL).write_text(tampered, encoding="utf-8")
-            comparison = compare(fingerprints(copy), load_lock(copy))
-            hits = [item for report in comparison["files"].values() for item in report["changed"]]
+            hits = changed_keys()
             if any(item["key"] == "dup.abs_cap_ratio" for item in hits):
                 hit = next(item for item in hits if item["key"] == "dup.abs_cap_ratio")
                 detected.append(
@@ -209,6 +293,73 @@ def _selftest(root: Path) -> tuple[list[dict], int]:
                         "detail": f"abs_cap_ratio {hit['was']} → {hit['now']}（一个字符）被抓到",
                     }
                 )
+            (copy / TOML_REL).write_text(text, encoding="utf-8")
+
+        # ③ 配对表删一组：锁里应当出现 removed pair.<name>。
+        pairs_text = (copy / PAIRS_REL).read_text(encoding="utf-8")
+        last = pairs_text.rindex("[[pair]]")
+        floors_at = pairs_text.index("[floors]")
+        deleted = pairs_text[:last] + pairs_text[floors_at:]
+        (copy / PAIRS_REL).write_text(deleted, encoding="utf-8")
+        gone = removed_keys()
+        if any(key.startswith("pair.") for key in gone):
+            detected.append(
+                {
+                    "fixture": "rules_guard_semantic_pair_deleted",
+                    "detail": f"配对表删掉一组 → 锁里报 removed {next(key for key in gone if key.startswith('pair.'))}",
+                }
+            )
+        (copy / PAIRS_REL).write_text(pairs_text, encoding="utf-8")
+
+        # ④ CLIFF_PIN 换版本。
+        cliff_rel = Path(TEXT_PINS[0][0])
+        cliff_text = (copy / cliff_rel).read_text(encoding="utf-8")
+        bumped = cliff_text.replace("CLIFF_PIN=2.14.2", "CLIFF_PIN=2.15.0", 1)
+        if bumped != cliff_text:
+            (copy / cliff_rel).write_text(bumped, encoding="utf-8")
+            hits = changed_keys()
+            if any(item["key"] == "CLIFF_PIN" for item in hits):
+                hit = next(item for item in hits if item["key"] == "CLIFF_PIN")
+                detected.append(
+                    {
+                        "fixture": "rules_guard_cliff_pin_changed",
+                        "detail": f"CLIFF_PIN {hit['was']} → {hit['now']} 被抓到（版本就是 changelog 门禁的判据）",
+                    }
+                )
+            (copy / cliff_rel).write_text(cliff_text, encoding="utf-8")
+
+        # ⑤ common_sync 排除名单加一行。
+        excluded_rel = Path(TEXT_PINS[1][0])
+        excluded_text = (copy / excluded_rel).read_text(encoding="utf-8")
+        (copy / excluded_rel).write_text(
+            excluded_text + "totally_new_exclusion.cpp  # 自测加的一行" + chr(10), encoding="utf-8"
+        )
+        hits = changed_keys()
+        if any(item["key"] == "excluded_sources" for item in hits):
+            detected.append(
+                {
+                    "fixture": "rules_guard_exclusion_list_changed",
+                    "detail": "common_sync 排除名单加一行 → 抓到了（加一行就能让漏编的源文件合法）",
+                }
+            )
+        (copy / excluded_rel).write_text(excluded_text, encoding="utf-8")
+
+        # ⑥ 余量黄线改一个数字。
+        yellow_text = (copy / TOML_REL).read_text(encoding="utf-8")
+        yellow_bumped = yellow_text.replace("yellow_headroom = 200", "yellow_headroom = 250", 1)
+        if yellow_bumped != yellow_text:
+            (copy / TOML_REL).write_text(yellow_bumped, encoding="utf-8")
+            hits = changed_keys()
+            if any(item["key"] == "dup.yellow_headroom" for item in hits):
+                hit = next(item for item in hits if item["key"] == "dup.yellow_headroom")
+                detected.append(
+                    {
+                        "fixture": "rules_guard_dup_yellow_changed",
+                        "detail": f"dup.yellow_headroom {hit['was']} → {hit['now']} 被抓到",
+                    }
+                )
+            (copy / TOML_REL).write_text(yellow_text, encoding="utf-8")
+
         (copy / LOCK_REL).unlink()
         comparison = compare(fingerprints(copy), load_lock(copy))
         if comparison["missing_lock"]:
@@ -218,7 +369,7 @@ def _selftest(root: Path) -> tuple[list[dict], int]:
                     "detail": "删掉 rules.lock.json 后判红（否则删锁文件就等于关掉这道门）",
                 }
             )
-    return detected, 2
+    return detected, 6
 
 
 def main(argv: list[str]) -> int:

@@ -43,8 +43,17 @@ from pathlib import Path
 import gatelib
 
 PAIRS_REL = Path("tools/ci/semantic_pairs.toml")
-# 配对表本身也要有下限：写成 `[]` 或删到只剩几组，等于把门禁关掉。
-MIN_PAIRS = 8
+# 配对表的下限**按类别**记在配对表自己的 `[floors]` 里，不在这里写一个总数常量。
+#
+# 为什么不是「总数 ≥ 44」：那种写法一次读懂就再没人看，而且挡不住「同一类别里复制粘贴凑数」。
+# 为什么不是「总数 ≥ 8」（2026-12-13 之前的 MIN_PAIRS）：44 组能删到 8 组还不红 —— 删掉的
+# 36 个事实没有东西在守。现在的判据是「每一类都不少于它自己的下限」，删掉任何一组都会让它
+# 那一类低于下限，报错还点名是哪一类。
+#
+# 这些数字为什么是下限而不是快照：每类里的每一组钉的是**不同的事实**（不同符号、不同单位、
+# 不同错误码、不同真值来源），不是同一事实的重复写法；所以「删掉一组」= 少钉一个事实，必须
+# 有人解释；而「新增一组」是正常工作，不需要动下限。
+FLOORS_KEY = "floors"
 
 
 @dataclass(frozen=True)
@@ -495,10 +504,14 @@ def _locate(root: Path, spec: dict, language: str) -> Hit | None:
     return None
 
 
+def load_document(root: Path) -> dict:
+    """配对表的原始 TOML（`pair` 数组 + `[floors]` 下限表，同一个文件）。"""
+    with (root / PAIRS_REL).open("rb") as handle:
+        return tomllib.load(handle)
+
+
 def load_pairs(root: Path) -> list[Pair]:
-    path = root / PAIRS_REL
-    with path.open("rb") as handle:
-        document = tomllib.load(handle)
+    document = load_document(root)
     pairs: list[Pair] = []
     for entry in document.get("pair", []):
         pairs.append(
@@ -515,6 +528,12 @@ def load_pairs(root: Path) -> list[Pair]:
             )
         )
     return pairs
+
+
+def load_floors(root: Path) -> dict[str, int]:
+    """按类别的下限表。缺表返回空 dict —— `check` 把空表判红（没有下限就等于关门禁）。"""
+    raw = load_document(root).get(FLOORS_KEY) or {}
+    return {str(name): int(value) for name, value in raw.items()}
 
 
 def _truth_value(root: Path, pair: Pair) -> tuple[object | None, str]:
@@ -541,16 +560,46 @@ def _truth_value(root: Path, pair: Pair) -> tuple[object | None, str]:
     return None, ""
 
 
-def check(root: Path, min_pairs: int = MIN_PAIRS) -> dict:
+def check(root: Path, floors: dict[str, int] | None = None) -> dict:
     pairs = load_pairs(root)
+    declared = load_floors(root) if floors is None else dict(floors)
     drifts: list[dict] = []
-    if len(pairs) < min_pairs:
+    counts: dict[str, int] = {}
+    for pair in pairs:
+        counts[pair.category] = counts.get(pair.category, 0) + 1
+    if not declared:
         drifts.append(
             {
                 "pair": "pair_table",
                 "kind": "config",
                 "side": "table",
-                "detail": f"配对表只有 {len(pairs)} 组，少于下限 {min_pairs}（写成空表/删组等于关门禁）",
+                "detail": (
+                    "配对表没有 [floors] 下限表：没有下限时删组不会被发现"
+                    "（44 组删到 8 组也全绿是 2026-12-13 之前的真实缺陷）"
+                ),
+            }
+        )
+    for category, floor in sorted(declared.items()):
+        actual = counts.get(category, 0)
+        if actual < floor:
+            drifts.append(
+                {
+                    "pair": f"category:{category}",
+                    "kind": "config",
+                    "side": "table",
+                    "detail": (
+                        f"类别 {category} 只剩 {actual} 组，少于下限 {floor}："
+                        "每一组钉的是不同的事实，删组等于少钉一个（要删就同时改 [floors] 并写理由）"
+                    ),
+                }
+            )
+    for category in sorted(set(counts) - set(declared)):
+        drifts.append(
+            {
+                "pair": f"category:{category}",
+                "kind": "config",
+                "side": "table",
+                "detail": f"类别 {category} 没有下限：新类别必须在 [floors] 里写明它至少要有几组",
             }
         )
     for pair in pairs:
@@ -616,6 +665,8 @@ def check(root: Path, min_pairs: int = MIN_PAIRS) -> dict:
         "pairs": len(pairs),
         "drifts": drifts,
         "categories": sorted({pair.category for pair in pairs}),
+        "floors": dict(sorted(declared.items())),
+        "floor_total": sum(declared.values()),
     }
 
 
@@ -623,7 +674,7 @@ def check(root: Path, min_pairs: int = MIN_PAIRS) -> dict:
 # 自测：故意改一侧一个值，必须红并点名两侧 file:line；改回必须绿
 # ---------------------------------------------------------------------------
 
-_SELFTEST_TOML = """[[pair]]
+_SELFTEST_PAIR = """[[pair]]
 name = "selftest.value"
 category = "selftest"
 semantics = "自测用的同语义常量"
@@ -631,6 +682,13 @@ truth = "dart"
 why = "自测脚手架"
 dart = { file = "apps/desktop_ui/lib/selftest_value.dart", kind = "const", symbol = "kSelftestValue" }
 kotlin = { file = "apps/android/app/src/main/SelftestValue.kt", kind = "const", symbol = "SELFTEST_VALUE" }
+"""
+
+_SELFTEST_PAIR_OTHER_CATEGORY = _SELFTEST_PAIR.replace('category = "selftest"', 'category = "unlisted"')
+
+_SELFTEST_FLOORS = """
+[floors]
+selftest = 1
 """
 
 _SELFTEST_DART = "const int kSelftestValue = 7;\n"
@@ -644,18 +702,18 @@ def selftest() -> list[dict]:
         (root / "tools/ci").mkdir(parents=True)
         (root / "apps/desktop_ui/lib").mkdir(parents=True)
         (root / "apps/android/app/src/main").mkdir(parents=True)
-        (root / PAIRS_REL).write_text(_SELFTEST_TOML, encoding="utf-8")
+        (root / PAIRS_REL).write_text(_SELFTEST_PAIR + _SELFTEST_FLOORS, encoding="utf-8")
         dart = root / "apps/desktop_ui/lib/selftest_value.dart"
         kotlin = root / "apps/android/app/src/main/SelftestValue.kt"
         dart.write_text(_SELFTEST_DART, encoding="utf-8")
         kotlin.write_text(_SELFTEST_KOTLIN, encoding="utf-8")
 
-        clean = check(root, min_pairs=1)
+        clean = check(root)
         if clean["status"] == "pass" and clean["pairs"] == 1:
             detected.append({"fixture": "semantic_clean_pass", "detail": "未改动的一侧取值相同 → 绿"})
 
         kotlin.write_text(_SELFTEST_KOTLIN.replace("= 7", "= 8"), encoding="utf-8")
-        drifted = check(root, min_pairs=1)
+        drifted = check(root)
         drift = drifted["drifts"][0]["detail"] if drifted["drifts"] else ""
         if (
             drifted["status"] == "fail"
@@ -667,18 +725,36 @@ def selftest() -> list[dict]:
             detected.append({"fixture": "semantic_value_drift", "detail": f"改一侧 7→8 被抓到：{drift}"})
 
         kotlin.write_text(_SELFTEST_KOTLIN.replace("SELFTEST_VALUE", "RENAMED_VALUE"), encoding="utf-8")
-        missing = check(root, min_pairs=1)
+        missing = check(root)
         detail = missing["drifts"][0]["detail"] if missing["drifts"] else ""
         if missing["status"] == "fail" and missing["drifts"][0]["kind"] == "missing" and "SELFTEST_VALUE" in detail:
             detected.append({"fixture": "semantic_symbol_renamed", "detail": detail})
 
-        too_small = check(root, min_pairs=8)
-        small_detail = too_small["drifts"][0]["detail"] if too_small["drifts"] else ""
-        if too_small["status"] == "fail" and "少于下限 8" in small_detail:
-            detected.append({"fixture": "semantic_pair_table_too_small", "detail": small_detail})
-
         kotlin.write_text(_SELFTEST_KOTLIN, encoding="utf-8")
-        restored = check(root, min_pairs=1)
+
+        # 删组（44 → 43 的最小复现）：下限还在，表里少了一组 → 必须点名类别判红。
+        (root / PAIRS_REL).write_text(_SELFTEST_FLOORS, encoding="utf-8")
+        deleted = check(root)
+        deleted_detail = deleted["drifts"][0]["detail"] if deleted["drifts"] else ""
+        if deleted["status"] == "fail" and "只剩 0 组，少于下限 1" in deleted_detail:
+            detected.append({"fixture": "semantic_pair_deleted", "detail": deleted_detail})
+
+        # 没登记下限的类别：新类别不许「自带下限缺失」地混进来。
+        (root / PAIRS_REL).write_text(_SELFTEST_PAIR_OTHER_CATEGORY + _SELFTEST_FLOORS, encoding="utf-8")
+        undeclared = check(root)
+        undeclared_hits = [item["detail"] for item in undeclared["drifts"] if "没有下限" in item["detail"]]
+        if undeclared["status"] == "fail" and undeclared_hits:
+            detected.append({"fixture": "semantic_category_without_floor", "detail": undeclared_hits[0]})
+
+        # 整张下限表被删：没有下限就等于关门禁。
+        (root / PAIRS_REL).write_text(_SELFTEST_PAIR, encoding="utf-8")
+        no_floors = check(root)
+        no_floors_detail = no_floors["drifts"][0]["detail"] if no_floors["drifts"] else ""
+        if no_floors["status"] == "fail" and "没有 [floors] 下限表" in no_floors_detail:
+            detected.append({"fixture": "semantic_floors_missing", "detail": no_floors_detail})
+
+        (root / PAIRS_REL).write_text(_SELFTEST_PAIR + _SELFTEST_FLOORS, encoding="utf-8")
+        restored = check(root)
         if restored["status"] == "pass":
             detected.append({"fixture": "semantic_restored_green", "detail": "改回原值 → 绿"})
     return detected
@@ -694,7 +770,8 @@ def main(argv: list[str]) -> int:
 
     if args.selftest:
         detected = selftest()
-        expected = 5
+        # 七条：清绿 / 值漂移 / 符号改名 / 删组 / 类别没下限 / 整张下限表被删 / 改回变绿。
+        expected = 7
         if args.json:
             print(json.dumps({"gate": "semantic", "detected": detected, "expected": expected}, ensure_ascii=False))
         else:

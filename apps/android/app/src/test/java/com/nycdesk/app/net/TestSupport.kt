@@ -58,8 +58,24 @@ internal class RecordingOutput(private val blockFirstWrite: Boolean = false) : O
  * 混成一个就分不出"写队列死了"与"只是大宗通道满了"。
  */
 internal class TestFileTransport : FileTransport {
-    val control: MutableList<String> = Collections.synchronizedList(mutableListOf())
-    val bulk: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    // 归属：**只有被测对象（控制器 worker / 发送端）往这两个列表里追加**；用例侧只读。
+    //
+    // 为什么对外只给快照（2026-12-13 B5）：`Collections.synchronizedList` 只同步单个操作，
+    // **遍历不在同步范围内** —— `control.any { ... }` / `first { ... }` 这类调用是「先拿迭代器、
+    // 再逐个取」两步，worker 线程在中间追加就会抛 `ConcurrentModificationException`。
+    // 这不是被测对象的缺陷，是夹具把「一个可变的跨线程集合」直接交给了读者：两个所有者。
+    // 现在所有者唯一（写者持有 backing list，读者拿到的是不可变副本），用例里的写法一行都不用改。
+    private val controlStore: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val bulkStore: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    /** 已发出的控制帧快照（副本，遍历安全）。 */
+    val control: List<String>
+        get() = synchronized(controlStore) { controlStore.toList() }
+
+    /** 已发出的大宗帧快照（副本，遍历安全）。 */
+    val bulk: List<String>
+        get() = synchronized(bulkStore) { bulkStore.toList() }
+
     var refuseControl = false
     var refuseBulk = false
     var inputQueued = false
@@ -68,13 +84,13 @@ internal class TestFileTransport : FileTransport {
 
     override fun sendControl(json: String): Boolean {
         if (closed || refuseControl) return false
-        control += json
+        controlStore += json
         return true
     }
 
     override fun sendBulk(json: String): Boolean {
         if (closed || refuseBulk) return false
-        bulk += json
+        bulkStore += json
         return true
     }
 

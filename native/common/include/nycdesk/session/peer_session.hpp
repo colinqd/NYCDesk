@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -365,9 +366,13 @@ class PeerSession {
                  protocol::MediaHeader* header);
   // 全量（两路流之和）与单路（0 桌面 / 1 摄像头）各一个入口：码率反馈与诊断行要用
   // 单路口径，否则摄像头流量会被当成桌面的实收带宽。
-  const media::VideoRecvStats* MediaStats(const std::string& direction) const;
-  const media::VideoRecvStats* MediaStats(const std::string& direction,
-                                          std::uint8_t stream_id) const;
+  //
+  // 返回值是**副本**（optional）：全量现在是 VideoReceiver 求和出来的视图，没有可以指过去
+  // 的存储；而把引用指进 receiver 再让它继续收包，本来就是把「读的那一刻」和「读到的数」
+  // 拆成两件事。方向不存在时返回 nullopt。
+  std::optional<media::VideoRecvStats> MediaStats(const std::string& direction) const;
+  std::optional<media::VideoRecvStats> MediaStats(const std::string& direction,
+                                                  std::uint8_t stream_id) const;
 
   InputGrant& grant() noexcept { return grant_; }
   const InputGrant& grant() const noexcept { return grant_; }

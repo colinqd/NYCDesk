@@ -7,11 +7,13 @@
 // 三条与 Windows 侧**必须逐条对齐**的纪律：
 //   1. **pin 校验在握手内部**：客户端在 SSL_connect 成功之后、把流交给调用方之前比对
 //      SPKI SHA-256；不符返回 PinMismatch，流一律不外泄。服务端在 SSL_accept 之后、
-//      交出流之前做同一件事（双向认证时）。
+//      交出流之前做同一件事（双向认证时）。pin 匹配只是**必要条件**：钉中间 CA 时
+//      还必须验证叶子确实由被 pin 的那张 CA 签发（见 VerifyPeerPin 与 NYCD-254）。
 //   2. **只许 TLS 1.3**：min/max proto 都钉在 TLS1_3_VERSION。1.2-legacy 的降级只在
 //      Schannel 没有 1.3 的机器上存在，OpenSSL 3.x 没有这个借口。
-//   3. **钉的对象有两种口径**（D-053）：信令钉签发 CA（链里除叶子之外的任意一张），
-//      会话钉叶子。链里只有叶子却要求钉 CA → ChainIncomplete，**绝不**退化成钉叶子。
+//   3. **钉的对象有两种口径**（D-053）：信令钉**签发叶子的那张 CA**（对端必须把它随链
+//      一起发出来，且它必须真的能验过叶子的签名），会话钉叶子。链里只有叶子却要求钉 CA
+//      → ChainIncomplete，**绝不**退化成钉叶子。
 //
 // 记录层为什么走内存 BIO：本仓库的 Socket 抽象只给 Send/Recv/SetTimeout，没有 fd，
 // 所以不能 select()。SSL 挂一对内存 BIO，握手/读写时把 wbio 里的字节 Send 出去、
@@ -67,6 +69,38 @@ bool SpkiPinOfCert(X509* cert, std::string* out) {
       openssl_detail::Sha256HexOfDer(MakeSpan(der, static_cast<std::size_t>(length)), out);
   OPENSSL_free(der);
   return hashed;
+}
+
+// 对端出示的链里，**真正签发 leaf** 的那张证书（`SSL_get_peer_cert_chain` 的元素）。
+//
+// 判据只能是签名：链的顺序由对端起，issuer/subject 名字也是对端自己填的，只有"谁能签出
+// 这段签名"不可伪造。只比 SPKI 不比签发是 P0（NYCD-254）：攻击者拿**真 CA 证书**（公开
+// 字节，SPKI 与 pin 相符）+ 一张**自签叶子**就能过 pin，日志还会写"pin 匹配"，而信令/
+// 会话身份已经落到攻击者手里。
+//
+// Windows 侧同一判据是 CryptVerifyCertificateSignatureEx（tls_schannel.cpp 的
+// FindPresentedIssuer），Go 侧是 x509.CheckSignatureFrom（secure.IssuingCA）。
+X509* FindPresentedIssuer(X509* leaf, STACK_OF(X509)* chain) {
+  if (leaf == nullptr || chain == nullptr) {
+    return nullptr;
+  }
+  for (int index = 0; index < sk_X509_num(chain); ++index) {
+    X509* candidate = sk_X509_value(chain, index);
+    // 自签叶子"签发"的是它自己：把它算成签发者，钉中间 CA 就静默退化成了钉叶子。
+    if (candidate == nullptr || X509_cmp(candidate, leaf) == 0) {
+      continue;
+    }
+    EVP_PKEY* key = X509_get_pubkey(candidate);
+    if (key == nullptr) {
+      continue;
+    }
+    const int signed_by_this = X509_verify(leaf, key);
+    EVP_PKEY_free(key);
+    if (signed_by_this == 1) {
+      return candidate;
+    }
+  }
+  return nullptr;
 }
 
 std::string LastOpenSslError() {
@@ -279,7 +313,7 @@ class OpenSslStream : public TlsStream {
   }
 
   // 握手后的身份校验。返回的 Status 必须是「用户看到什么」的那一层：
-  // pin 不符 → PinMismatch（不是 IoError），链里没有 CA → ChainIncomplete。
+  // pin 不符 → PinMismatch（不是 IoError），链里没有签发者 → ChainIncomplete。
   Status VerifyPeerPin(std::string_view expected_hex, PeerPinSubject subject) {
     if (ssl_ == nullptr) {
       return Status::Internal;
@@ -288,14 +322,14 @@ class OpenSslStream : public TlsStream {
     if (subject != PeerPinSubject::kNone && expected.size() != 64) {
       return Status::InvalidArgument;
     }
-    X509* leaf = SSL_get1_peer_certificate(ssl_);
+    X509* const leaf = SSL_get1_peer_certificate(ssl_);
     if (leaf == nullptr) {
       return Status::IoError;
     }
+    // 钉中间 CA 时"谁签发了叶子"要用到叶子，所以整条判据走完才放。
+    std::unique_ptr<X509, decltype(&X509_free)> leaf_guard(leaf, &X509_free);
     std::string leaf_pin;
-    const bool leaf_ok = SpkiPinOfCert(leaf, &leaf_pin);
-    X509_free(leaf);
-    if (!leaf_ok) {
+    if (!SpkiPinOfCert(leaf, &leaf_pin)) {
       return Status::IoError;
     }
     if (subject == PeerPinSubject::kNone) {
@@ -309,25 +343,38 @@ class OpenSslStream : public TlsStream {
       return leaf_pin == expected ? Status::Ok : Status::PinMismatch;
     }
 
-    // 钉签发 CA：链里除叶子之外的任意一张都算（中间 CA 可能不止一层）。
+    // 钉签发 CA：先从对端**实际出示**的证书里找出真正签发叶子的那张，再比它的 SPKI。
+    // 这个顺序不能反过来（先按 pin 找证书、再假定它是签发者）：那正是 NYCD-254 的漏洞。
     STACK_OF(X509)* chain = SSL_get_peer_cert_chain(ssl_);
     if (chain == nullptr || sk_X509_num(chain) < 2) {
       // 只有叶子 → 链不完整。**不**退化成钉叶子（那样一半客户端钉叶子、一半钉 CA，
       // 两边日志都写 pin 通过，是最难查的假绿）。
+      std::fprintf(stderr, "tls: 对端只发了叶子证书，没有随链发中间 CA（TLS_CHAIN_INCOMPLETE）\n");
       return Status::ChainIncomplete;
     }
-    for (int index = 1; index < sk_X509_num(chain); ++index) {
-      std::string pin;
-      if (SpkiPinOfCert(sk_X509_value(chain, index), &pin) && pin == expected) {
-        peer_pin_ = pin;
-        return Status::Ok;
-      }
+    X509* issuer = FindPresentedIssuer(leaf, chain);
+    if (issuer == nullptr) {
+      // 链上有别的证书，但没有一张签发了这张叶子。两种来源、同一个结论：
+      //   * 服务端把签发 CA 漏掉了（原来的 ChainIncomplete）；
+      //   * 「真 CA + 自签/外来叶子」的冒充形态（NYCD-254）。
+      // 与 Windows 侧（FindPresentedIssuer 返回 ChainIncomplete）同口径：身份类失败，
+      // 既不许过，也不许退化成比叶子。
+      std::fprintf(stderr, "tls: 对端出示的 %d 张证书没有一张签发了叶子（TLS_CHAIN_INCOMPLETE）\n",
+                   sk_X509_num(chain));
+      return Status::ChainIncomplete;
     }
-    // 没对上：报第一个非叶子证书的 pin 便于日志比对（与 Windows 侧同口径）。
-    std::string first_ca_pin;
-    if (SpkiPinOfCert(sk_X509_value(chain, 1), &first_ca_pin)) {
-      peer_pin_ = first_ca_pin;
+    std::string issuer_pin;
+    if (!SpkiPinOfCert(issuer, &issuer_pin)) {
+      return Status::IoError;
     }
+    // 「对方是 X，你配置的是 Y」必须同时出现：错 pin 的用户唯一能做的就是把配置改成 X
+    // （与 Windows 侧 tls_schannel.cpp 的 TLS_PIN_MISMATCH 日志同一口径）。
+    peer_pin_ = issuer_pin;
+    if (issuer_pin == expected) {
+      return Status::Ok;
+    }
+    std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH，对象=中间CA）：对面是 %s，你配置的是 %s\n",
+                 issuer_pin.c_str(), expected.c_str());
     return Status::PinMismatch;
   }
 
@@ -467,8 +514,11 @@ SSL_CTX* NewClientContext() {
   }
   SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
   SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
-  // 信任锚是 pin 而不是 CA 链：自签证书没有可信 CA，开启链校验只会让「pin 对但链不可信」
-  // 变成失败。真正的身份判据在 VerifyPeerPin 里，且失败一定发生在交出流之前。
+  // 这里**只**跳过两件事：OpenSSL 内置的证书路径校验（信任锚是 pin，没有 CA 库可依）与
+  // 主机名校验（连的是 IP，身份由 pin 承担）。它**不**跳过签发校验：钉中间 CA 时
+  // VerifyPeerPin 用 X509_verify 逐张检查对端出示的证书，确认叶子确实由被 pin 的那张 CA
+  // 签发，不过就返回身份类错误（NYCD-254）。失败仍然发生在交出流之前，调用方没有
+  // "忘了校验"的机会。
   SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
   SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE);
   return ctx;
@@ -513,6 +563,11 @@ class OpenSslClient final : public TlsProvider {
     }
     const Status verified = stream_->VerifyPeerPin(expected_spki_pin_sha256_hex, pin_subject);
     if (!IsOk(verified)) {
+      // 失败路径也要留下「对面是谁」（tls_provider.hpp 的 PeerPin 契约、DialTls 的
+      // observed_peer_pin 出参）：错 pin 的用户唯一的出路是把配置改成实际指纹。
+      // 析构流之后那个指纹就没了，所以销毁之前先抄出来 —— Windows 侧是同一个语义
+      // （它清理安全上下文时 peer_pin_ 仍然留着）。
+      observed_pin_.assign(stream_->PeerPin());
       stream_->Close();
       stream_.reset();
       return verified;
@@ -542,7 +597,8 @@ class OpenSslClient final : public TlsProvider {
     return stream_ == nullptr ? std::string_view() : stream_->NegotiatedVersion();
   }
   std::string_view PeerPin() const override {
-    return stream_ == nullptr ? std::string_view() : stream_->PeerPin();
+    // 握手失败后流已经销毁：指纹从 observed_pin_ 里读（见 Handshake 的失败路径）。
+    return stream_ == nullptr ? std::string_view(observed_pin_) : stream_->PeerPin();
   }
   void Close() override {
     if (stream_ != nullptr) {
@@ -550,6 +606,7 @@ class OpenSslClient final : public TlsProvider {
       stream_.reset();
     }
     ctx_.reset();
+    observed_pin_.clear();
   }
 
  private:
@@ -562,6 +619,7 @@ class OpenSslClient final : public TlsProvider {
   };
   std::unique_ptr<SSL_CTX, CtxDeleter> ctx_;
   std::unique_ptr<OpenSslStream> stream_;
+  std::string observed_pin_;
 };
 
 class OpenSslServerProvider final : public TlsServerProvider {
@@ -926,8 +984,10 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
     if (SSL_CTX_use_certificate(ctx_, cert_) != 1 || SSL_CTX_use_PrivateKey(ctx_, key_) != 1) {
       return Status::Internal;
     }
-    // 双向认证：要求客户端出示证书。**不用** OpenSSL 的链校验做判据（自签没有链），
-    // 真正的判据是握手后的 SPKI pin 比对（见 OpenSslServerProvider）。
+    // 双向认证：要求客户端出示证书。这里**不**做链校验、也不做签发校验，理由与客户端路径
+    // 的区别必须写清：会话通道的身份是进程内一次性**自签叶子**（没有 CA、没有链），被 pin
+    // 的对象就是这张叶子本身 —— 比对它的 SPKI 等于比对它唯一的公钥，不存在"谁签发了它"
+    // 这一层。客户端钉中间 CA 时相反：pin 指向的是签发者，必须验签发（VerifyPeerPin）。
     SSL_CTX_set_verify(ctx_, required_client_pin_.empty() ? SSL_VERIFY_NONE : SSL_VERIFY_PEER,
                        [](int, X509_STORE_CTX*) { return 1; });
     return Status::Ok;
@@ -1033,6 +1093,12 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   }
   if (negotiated_version != nullptr) {
     *negotiated_version = std::string(provider->NegotiatedVersion());
+  }
+  // 成功路径同样要交出「对端是谁」：tls.hpp 的契约是「成功与失败都写」，而 Windows 侧
+  // 早就这么做了（tls_schannel.cpp 的 DialTls）。少了它，TOFU（首次连接记住服务器身份）
+  // 只能靠用户手抄指纹。必须在把 provider 交给 TlsSocket 之前读。
+  if (observed_peer_pin != nullptr) {
+    observed_peer_pin->assign(provider->PeerPin());
   }
   *out = new TlsSocket(std::move(guard), std::move(provider));
   return Status::Ok;
