@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4c5d4a20908a9514",
-          "value": 25170,
-          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
+          "digest": "7231f482d9ca0e97",
+          "value": 25138,
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "abs_headroom": {
-          "digest": "3ada92f28b4ceda3",
-          "value": 66,
-          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
+          "digest": "c6f3ac57944a5314",
+          "value": 33,
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0d4f8c132a83dff4",
-          "value": 25104,
-          "why": "NYCD-250 刷新 dup 棘轮基线：会话建立预算重构让代码量变了（dup 25022→25104，cap 25157，headroom 53，digest 变了所以旧基线不可比）。ratio_max / abs_cap_ratio 一个字符都没改；新增的 session_budget.hpp 与 session_budget_test.cpp 实测不贡献重复 token（逐个移走复测过）。"
+          "digest": "0b88462788ee9e89",
+          "value": 25105,
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "files": {
-          "digest": "e9ef91d2836a3d6a",
-          "value": 1189,
-          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
+          "digest": "58eb0dd988df36c5",
+          "value": 1190,
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "4c032e378e939c39",
-          "value": "e4198d73099c0e231766bcd084d95124ccf9b7dc574eb8d132982e261e3237e1",
-          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
+          "digest": "20b215451940bbce",
+          "value": "aa44e5704134d87cde393cdc3e7058f271d975913c191e9e72a5926d11f7d1ab",
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "223c495431be0276",
-          "value": 1677969,
-          "why": "NYCD-250 第三笔：可靠流回答打洞探测包（CI 真根因），代码量变了所以重签；dup 阈值/ratio 一个字没动。"
+          "digest": "e3935ae27a577d78",
+          "value": 1675872,
+          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
