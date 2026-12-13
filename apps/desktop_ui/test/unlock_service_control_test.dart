@@ -28,8 +28,9 @@ String stoppedJson({bool available = true}) =>
 void main() {
   group('解析 ctl 的 JSON', () {
     test('取第一行 JSON（前后有别的行也不影响）', () {
-      final Map<String, Object?>? parsed =
-          parseUnlockJson('log line\n${runningJson()}\ntrailing');
+      final Map<String, Object?>? parsed = parseUnlockJson(
+        'log line\n${runningJson()}\ntrailing',
+      );
       expect(parsed?['running'], isTrue);
       expect(parsed?['available'], isTrue);
     });
@@ -74,7 +75,11 @@ void main() {
         ctlPath: kCtl,
         isWindows: true,
         commands: queuedRunner(<CtlResponse>[
-          (args: <String>['status', '--json'], code: 3, output: stoppedJson(available: false)),
+          (
+            args: <String>['status', '--json'],
+            code: 3,
+            output: stoppedJson(available: false),
+          ),
         ]),
       );
       final UnlockServiceStatus status = await control.query();
@@ -91,8 +96,9 @@ void main() {
           (
             args: <String>['status', '--json'],
             code: 4,
-            output: '{"service":"unreachable","running":false,"available":true,'
-                '"reason":"无查询权限：安装时未授予该账户权限"}'
+            output:
+                '{"service":"unreachable","running":false,"available":true,'
+                '"reason":"无查询权限：安装时未授予该账户权限"}',
           ),
         ]),
       );
@@ -116,31 +122,44 @@ void main() {
 
   group('启停', () {
     test('service on：成功时再报动作之后的实查值', () async {
-      final FakeCommandRunner commands =
-          queuedRunner(<CtlResponse>[
-        (args: <String>['service', 'on', '--json'], code: 0, output: runningJson()),
+      final FakeCommandRunner commands = queuedRunner(<CtlResponse>[
+        (
+          args: <String>['service', 'on', '--json'],
+          code: 0,
+          output: runningJson(),
+        ),
       ]);
-      final UnlockServiceControl control =
-          UnlockServiceControl(ctlPath: kCtl, isWindows: true, commands: commands);
+      final UnlockServiceControl control = UnlockServiceControl(
+        ctlPath: kCtl,
+        isWindows: true,
+        commands: commands,
+      );
 
       final UnlockServiceResult result = await control.start();
       expect(result.ok, isTrue);
       expect(result.status.state, UnlockServiceState.running);
-      expect(commands.calls.single.arguments, <String>['service', 'on', '--json']);
+      expect(commands.calls.single.arguments, <String>[
+        'service',
+        'on',
+        '--json',
+      ]);
     });
 
     test('service off 回 4：不假装成功，给出「需要管理员」与一次性授权入口', () async {
-      final FakeCommandRunner commands =
-          queuedRunner(<CtlResponse>[
+      final FakeCommandRunner commands = queuedRunner(<CtlResponse>[
         (
           args: <String>['service', 'off', '--json'],
           code: 4,
-          output: '{"service":"running","running":true,"available":true,'
-              '"reason":"安装时未授予该账户权限：以管理员重新运行一次 install-service.cmd 即可补上"}'
+          output:
+              '{"service":"running","running":true,"available":true,'
+              '"reason":"安装时未授予该账户权限：以管理员重新运行一次 install-service.cmd 即可补上"}',
         ),
       ]);
-      final UnlockServiceControl control =
-          UnlockServiceControl(ctlPath: kCtl, isWindows: true, commands: commands);
+      final UnlockServiceControl control = UnlockServiceControl(
+        ctlPath: kCtl,
+        isWindows: true,
+        commands: commands,
+      );
 
       final UnlockServiceResult result = await control.stop();
       expect(result.ok, isFalse);
@@ -152,7 +171,8 @@ void main() {
 
     test('没有安装脚本时，提权入口如实说"找不到脚本"而不是静默失败', () async {
       final Directory dir = tempDirForTest('nycd-unlock-');
-      final String ctl = '${dir.path}${Platform.pathSeparator}nycdesk_unlock_ctl.exe';
+      final String ctl =
+          '${dir.path}${Platform.pathSeparator}nycdesk_unlock_ctl.exe';
       File(ctl).writeAsStringSync('');
 
       final UnlockServiceControl control = UnlockServiceControl(
@@ -170,7 +190,9 @@ void main() {
     test('Windows：环境变量优先，其次同目录，再是 unlock_service 子目录与上一级', () {
       final List<String> candidates = unlockCtlCandidates(
         appDirectory: r'C:\pkg\desktop',
-        environment: <String, String>{'NYCDESK_UNLOCK_CTL_EXE': r'D:\dev\ctl.exe'},
+        environment: <String, String>{
+          'NYCDESK_UNLOCK_CTL_EXE': r'D:\dev\ctl.exe',
+        },
         isWindows: true,
       );
       expect(candidates, <String>[
@@ -202,7 +224,9 @@ void main() {
       // 少了这条候选，装好服务之后设置页照样报「找不到 ctl」。
       final List<String> windows = unlockCtlCandidates(
         appDirectory: r'C:\pkg\desktop',
-        environment: const <String, String>{'ProgramFiles': r'C:\Program Files'},
+        environment: const <String, String>{
+          'ProgramFiles': r'C:\Program Files',
+        },
         isWindows: true,
       );
       expect(
@@ -211,7 +235,9 @@ void main() {
       );
       final List<String> linux = unlockCtlCandidates(
         appDirectory: '/opt/nycdesk/app',
-        environment: const <String, String>{'ProgramFiles': r'C:\Program Files'},
+        environment: const <String, String>{
+          'ProgramFiles': r'C:\Program Files',
+        },
         isWindows: false,
       );
       expect(linux.where((String path) => path.contains(r'\')), isEmpty);
@@ -224,7 +250,9 @@ void main() {
           appDirectory: r'C:\pkg\desktop',
           environment: const <String, String>{},
           isWindows: true,
-          exists: (String path) => path.endsWith(r'unlock_service\nycdesk_unlock_ctl.exe'),
+          exists:
+              (String path) =>
+                  path.endsWith(r'unlock_service\nycdesk_unlock_ctl.exe'),
         ),
         r'C:\pkg\desktop\unlock_service\nycdesk_unlock_ctl.exe',
       );
@@ -269,6 +297,100 @@ void main() {
         ),
         isNull,
       );
+    });
+  });
+
+  group('安装（UAC）的确定状态', () {
+    ({UnlockServiceControl control, FakeCommandRunner commands}) withScript(
+      List<CtlResponse> responses,
+    ) {
+      final Directory dir = tempDirForTest('nycd-unlock-install-');
+      final String ctl =
+          '${dir.path}${Platform.pathSeparator}nycdesk_unlock_ctl.exe';
+      File(ctl).writeAsStringSync('');
+      File(
+        '${dir.path}${Platform.pathSeparator}install-service.cmd',
+      ).writeAsStringSync('@echo off\r\n');
+      final FakeCommandRunner commands = queuedRunner(responses);
+      return (
+        control: UnlockServiceControl(
+          ctlPath: ctl,
+          isWindows: true,
+          commands: commands,
+        ),
+        commands: commands,
+      );
+    }
+
+    test('UAC 被拒（1223）：给确定状态与重试入口，不伪装成"安装失败"', () async {
+      final (:control, :commands) = withScript(<CtlResponse>[
+        (
+          args: <String>[],
+          code: 1223,
+          output:
+              'NYCDESK_UAC_CODE=1223\r\nThe operation was canceled by the user.\r\n',
+        ),
+      ]);
+
+      final UnlockInstallResult result = await control.install();
+
+      expect(result.outcome, UnlockInstallOutcome.cancelled);
+      expect(result.ok, isFalse);
+      expect(result.retryable, isTrue);
+      expect(result.message, contains('UAC'));
+      expect(result.message, contains('重新安装'));
+      expect(commands.calls.single.executable, 'powershell');
+      // 取消之后不能去查状态：服务还是没装，查了也只是多一条噪音。
+      expect(commands.calls.length, 1);
+    });
+
+    test('安装成功：提权脚本退出 0 之后再实查 SCM，状态是 running', () async {
+      final (:control, :commands) = withScript(<CtlResponse>[
+        (args: <String>[], code: 0, output: ''),
+        (args: <String>['status', '--json'], code: 0, output: runningJson()),
+      ]);
+
+      final UnlockInstallResult result = await control.install();
+
+      expect(result.outcome, UnlockInstallOutcome.installed);
+      expect(result.ok, isTrue);
+      expect(result.status?.state, UnlockServiceState.running);
+      expect(commands.calls.length, 2);
+      expect(commands.calls.first.arguments, contains('-Command'));
+    });
+
+    test('安装脚本失败：保留退出码与最后一行输出', () async {
+      final (:control, :commands) = withScript(<CtlResponse>[
+        (
+          args: <String>[],
+          code: 5,
+          output: 'sc sdset failed: access denied\r\n',
+        ),
+      ]);
+
+      final UnlockInstallResult result = await control.install();
+
+      expect(result.outcome, UnlockInstallOutcome.failed);
+      expect(result.message, contains('退出码 5'));
+      expect(result.message, contains('access denied'));
+    });
+
+    test('脚本退出 0 但服务仍不可用：不报「已安装」', () async {
+      final (:control, :commands) = withScript(<CtlResponse>[
+        (args: <String>[], code: 0, output: ''),
+        (
+          args: <String>['status', '--json'],
+          code: 3,
+          output:
+              '{"service":"absent","running":false,"available":false,"reason":"服务不存在"}',
+        ),
+      ]);
+
+      final UnlockInstallResult result = await control.install();
+
+      expect(result.outcome, UnlockInstallOutcome.failed);
+      expect(result.status?.state, UnlockServiceState.notInstalled);
+      expect(result.message, contains('仍不可用'));
     });
   });
 }

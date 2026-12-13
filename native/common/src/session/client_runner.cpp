@@ -1724,6 +1724,12 @@ Status RunClient(const ClientConfig& config) {
         link = LinkKind::kUdp;
         linked = std::move(punch_facts);
       } else {
+        // 身份类失败不许换下一级（COL-38/COL-40，NYCD-34 的老病）。直连/中继会用同一份
+        // pin 配置再失败一次，用户最终看到的是超时——安全错误被重试洗掉了。
+        if (punched_tls == Status::PinMismatch || punched_tls == Status::ChainIncomplete ||
+            punched_tls == Status::NotSupported || punched_tls == Status::InvalidArgument) {
+          return punched_tls;
+        }
         std::fprintf(stderr, "client: 打洞通道上的会话 TLS 握手失败（%s），改走下一级\n",
                      StatusName(punched_tls));
       }

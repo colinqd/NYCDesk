@@ -55,6 +55,8 @@
 #include <thread>
 #include <vector>
 
+#include "forwarding_socket.hpp"
+
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -338,16 +340,12 @@ class LoopbackServer {
 
 // 每次 Recv 最多向底层要 N 字节。chunk=1 就是"逐字节到达"，
 // 用来确定性复现记录头/记录体跨 TCP 段的情况（真实网络里这是常态）。
-class FragmentingSocket final : public Socket {
+class FragmentingSocket final : public nycdesk::test::ForwardingSocket {
  public:
-  FragmentingSocket(Socket* inner, std::size_t chunk) : inner_(inner), chunk_(chunk) {}
+  FragmentingSocket(Socket* inner, std::size_t chunk)
+      : ForwardingSocket(inner), chunk_(chunk) {}
 
-  Status Send(nycdesk::ByteSpan data) override { return inner_->Send(data); }
-  // 外层（TlsSocket）在热循环里走 SendSome；测试替身原样转交，写语义不变。
-  Status SendSome(nycdesk::ByteSpan data, std::size_t* sent) override {
-    return inner_->SendSome(data, sent);
-  }
-
+  // 只限制 Recv 的 cap；Send/SendSome 由基类原样转交，写语义不变。
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
     if (chunk_ != 0 && cap > chunk_) {
       cap = chunk_;
@@ -355,16 +353,7 @@ class FragmentingSocket final : public Socket {
     return inner_->Recv(out, cap, got);
   }
 
-  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
-    return inner_->SetTimeout(recv_ms, send_ms);
-  }
-
-  Status SetNoDelay(bool enabled) override { return inner_->SetNoDelay(enabled); }
-  Status SetKeepAlive(bool enabled) override { return inner_->SetKeepAlive(enabled); }
-  void Close() override { inner_->Close(); }
-
  private:
-  Socket* inner_;
   std::size_t chunk_;
 };
 

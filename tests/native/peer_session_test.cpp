@@ -1,4 +1,5 @@
 // PeerSession 反证优先单测：版本拒绝 / 租约门控 / BYE 与断链释放 / 双方向媒体分流。
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -128,6 +129,38 @@ std::vector<std::uint8_t> TakeBytes(PeerSession& session, const std::string& dir
 }
 
 }  // namespace
+
+// 远程解锁的口令在**三份内存**里都必须被抹掉：request.password、json 解析树、wire 缓冲。
+// wire 缓冲是这里能直接观察的一份：报文处理完之后，原来那段字节里不该再出现口令。
+TEST(peer_session_unlock_wipes_password_from_wire_bytes) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int seen = 0;
+  session.SetUnlockHandler([&seen](const protocol::Unlock& request, protocol::UnlockAck* ack) {
+    ++seen;
+    CHECK(request.password == "hunter2-NYCD248");
+    ack->ok = false;
+    ack->error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::UnlockWrongPassword));
+  });
+
+  protocol::Unlock unlock;
+  unlock.action = protocol::ControlAction::Unlock;
+  unlock.seq = 1;
+  const std::string password = "hunter2-NYCD248";
+  unlock.password = password;
+  const std::string body = protocol::EncodeUnlock(unlock);
+  std::vector<std::uint8_t> packet(body.begin(), body.end());
+  session.HandlePacket(packet, 0);
+  CHECK_EQ(seen, 1);
+
+  const auto found = std::search(packet.begin(), packet.end(), password.begin(), password.end());
+  CHECK(found == packet.end());
+}
 
 TEST(peer_session_rejects_old_version) {
   FakeClock clock;

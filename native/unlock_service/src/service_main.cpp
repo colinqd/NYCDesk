@@ -142,6 +142,13 @@ int main(int argc, char** argv) {
       // 一个出现在命令行里的口令等于公开。
       return RunUnlockHelper(request.session_id);
     }
+    case ControlCommand::LockScreenHelper: {
+      LockScreenHelperOptions options;
+      options.session_id = request.session_id;
+      options.token = request.lock_token;
+      options.target = request.lock_target;
+      return RunLockScreenHelper(options);
+    }
     case ControlCommand::Serve: {
       ServiceOptions options;
       options.session_id = request.session_id;

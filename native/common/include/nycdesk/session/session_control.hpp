@@ -20,6 +20,7 @@
 #include <string>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/interfaces.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -80,6 +81,40 @@ struct UnlockServiceState {
   std::string reason;
 };
 
+// 锁屏画面共享的目标：主控端此刻在看的哪一块屏（虚拟桌面坐标，可为负）。
+//
+// 为什么要把这块矩形交给平台层，而不是让平台自己再查一次：视频的归一坐标是相对
+// **这一块屏**的。共享链路若自己按主屏解释，用户选第二块屏时点击会整体偏移一个屏宽，
+// 而画面看起来完全正常——这正是多屏输入错位最典型的形态。
+struct LockScreenTarget {
+  std::int32_t x{0};
+  std::int32_t y{0};
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+};
+
+// 锁屏画面通道（schema_rev 14 的远程解锁 + 本批的「在远程画面里直接输入」）。
+//
+// 为什么是一个单独的通道对象而不是往 SessionControlBackend 上加几个零散方法：
+// 视频与输入必须成对起停——只起视频、不起输入，用户会看到登录框却打不进字；只起输入、
+// 不起视频，用户面对黑屏在盲打。把两件事绑在同一个 Start/Stop 上，会话层就没有第三种
+// 「半开」状态可表达。
+//
+// 生命周期：Start 成功后 capture()/input() 才有效；Stop 之后指针不得再用。
+// 实现可以是进程级单例（Windows 的锁屏共享一次只允许一条），但调用方必须按对象使用。
+class LockScreenChannel {
+ public:
+  virtual ~LockScreenChannel() = default;
+  // 起共享：把 SYSTEM 助手投放进目标会话、建好共享内存与输入环。
+  // 失败时如实返回原因（调用方据此打降级日志），不得假装成功。
+  virtual Status Start(const LockScreenTarget& target) = 0;
+  virtual void Stop() = 0;
+  virtual bool active() const = 0;
+  // Start 成功期间有效；返回 nullptr = 本平台没有这条通道。
+  virtual media::CaptureBackend* capture() = 0;
+  virtual media::InputBackend* input() = 0;
+};
+
 // 平台钩子。实现只在平台层；common 只认这个接口（与 InputBackend / CaptureBackend 同一模式）。
 class SessionControlBackend {
  public:
@@ -124,6 +159,9 @@ class SessionControlBackend {
   virtual Status SetUnlockServiceEnabled(bool /*enabled*/, UnlockServiceState* /*state*/) {
     return Status::NotSupported;
   }
+  // 锁屏画面通道。返回 nullptr = 本平台没有这条能力（非 Windows / 本构建没编进去）。
+  // 返回的对象由平台层持有，调用方只借指针；Start/Stop 由会话层按锁状态调用。
+  virtual LockScreenChannel* lock_screen() { return nullptr; }
 };
 
 // 隐私遮罩的会话级状态机。语义只有三条：

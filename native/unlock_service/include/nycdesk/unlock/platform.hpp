@@ -15,6 +15,7 @@
 
 #include "nycdesk/unlock/client.hpp"
 #include "nycdesk/unlock/control.hpp"
+#include "nycdesk/unlock/lock_share.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -26,6 +27,14 @@ std::wstring Widen(const std::string& utf8);
 int CurrentProcessSession();
 // 当前控制台会话（服务用它决定给哪个会话建管道）；没有交互登录时返回 -1。
 int ActiveConsoleSession();
+
+// 远程解锁/锁屏共享落到哪个会话：优先活动控制台会话，没有则退回本进程所在会话。
+// 两端必须用**同一个**判据，否则症状是「服务在跑但永远连不上」。
+int UnlockTargetSession();
+
+// 目标会话用户的 SID（字符串形式）。建共享段/事件的 ACL 要用它：SYSTEM 与这个用户
+// 才能打开，同机其它用户不能。
+bool SessionUserSidString(int session_id, std::wstring* sid_out);
 
 // 管道的 UTF-8 形态，只用于日志/诊断（真正的名字是宽字符版本，见 pipe_win.cpp）。
 std::string PipeNameUtf8(int session_id);
@@ -53,6 +62,45 @@ int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::s
 // 助手进程入口（同一个 exe 的 `helper --session N`）：从 stdin 读口令，在锁屏安全桌面上输入，
 // 轮询到解锁或超时。**任何情况下都不打印口令**。
 int RunUnlockHelper(int session_id);
+
+// 把助手进程投放进目标会话（CreateProcessAsUser + TokenSessionId + 显式桌面）。
+// 成功时 *process 已填好，调用方负责 WaitForSingleObject/CloseHandle；stdin 可为 nullptr
+// （接 NUL）。口令/共享令牌都不得出现在命令行里。
+bool LaunchHelperProcess(int session_id, const HelperLaunch& plan, HANDLE std_in,
+                         PROCESS_INFORMATION* process, std::string* detail);
+
+// 锁屏画面助手的启动参数（token 由服务生成，助手与服务/宿主共用同一组对象名）。
+struct LockScreenHelperOptions {
+  int session_id{-1};
+  std::string token;
+  LockScreenStart target;
+};
+
+// 助手进程入口（同一个 exe 的 `--lock-screen-helper --session N --token T ...`）：
+// 打开共享段 → 等锁屏 → 在 Winlogon 桌面上 BitBlt 采集 + 把输入环里的按键/鼠标注入回去。
+// 宿主心跳消失、会话解锁、活动桌面不再是 Winlogon 时自行退出（不留孤儿 SYSTEM 进程）。
+int RunLockScreenHelper(const LockScreenHelperOptions& options);
+
+// 服务端：一条连接持有的锁屏共享（共享段 + 事件 + 助手进程）。
+// 为什么做成对象而不是散在 Sink 里：Shutdown 必须在连接断开的**所有**出口执行一次，
+// 对象析构是最不容易漏的那种写法。
+class SystemLockScreenHost {
+ public:
+  struct Impl;
+
+  SystemLockScreenHost();
+  ~SystemLockScreenHost();
+  SystemLockScreenHost(const SystemLockScreenHost&) = delete;
+  SystemLockScreenHost& operator=(const SystemLockScreenHost&) = delete;
+
+  Status Start(int session_id, const LockScreenStart& target, std::string* token,
+               std::string* detail);
+  Status Stop(std::string* detail);
+  bool active() const noexcept;
+
+ private:
+  std::unique_ptr<Impl> impl_;
+};
 
 // 服务主循环 / 前台模式下跑同一套循环。
 struct ServiceOptions {

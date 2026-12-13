@@ -25,6 +25,8 @@ add_library(nycdesk_unlock_core STATIC
   # 所以四条拒绝路径能在 MinGW 单测里跑，不需要在用户桌面上做真注入去"验证"闸门。
   src/inject_guard.cpp
   src/service_json.cpp
+  # 锁屏画面共享的布局/尺寸/坐标映射：纯逻辑，助手与宿主同一份，MinGW 单测直接钉住。
+  src/lock_share.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -55,11 +57,16 @@ if(WIN32)
   src/install_win.cpp
     # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
     src/helper_win.cpp
+    # 锁屏画面共享：服务端建共享段/事件并投放助手；助手在 Winlogon 桌面上采集与注入。
+    src/lock_share_win.cpp
+    src/lock_helper_win.cpp
+    # 宿主侧通道：把共享段包成 CaptureBackend + InputBackend（SessionControlBackend 直接返回它）。
+    src/lock_screen_host_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
     # bcrypt：crypto/random 的 BCryptGenRandom（win_media 那份 nycdesk_common 不公开它）。
-    advapi32 user32 wtsapi32 bcrypt
+    advapi32 user32 wtsapi32 bcrypt gdi32
   )
   target_compile_definitions(nycdesk_unlock_platform PRIVATE
     # PIPE_REJECT_REMOTE_CLIENTS / GetNamedPipeClientSessionId 都是 Vista+ 的接口，
@@ -93,6 +100,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_keyfile_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_service_json_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_inject_guard_test.cpp
+  # 锁屏共享布局/几何/令牌：跨进程结构体尺寸与输入映射的纯逻辑判据。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_lock_share_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)

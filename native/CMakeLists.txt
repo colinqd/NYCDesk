@@ -161,6 +161,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
+  # 锁屏输入路由：锁定后只走安全桌面通道，锁定且无通道时拒绝而不是回落。
+  ${NYCDESK_TEST_DIR}/locked_input_router_test.cpp
   ${NYCDESK_TEST_DIR}/input_injector_test.cpp
   ${NYCDESK_TEST_DIR}/keymap_test.cpp
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
@@ -371,6 +373,8 @@ set(NYCDESK_TEST_SUITES
     verifier_store
     input_pipeline
     input_injector
+    # 锁屏输入路由：锁定后只走锁屏通道，无通道必须拒绝（前缀即过滤词，拼错=一条都没跑）。
+    locked_input_router
     keymap
     video_wire
     quality
@@ -559,7 +563,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 
 # 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
-foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard)
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard unlock_lock_share)
   add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
 endforeach()
 

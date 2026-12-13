@@ -1,7 +1,7 @@
 # native/unlock_service —— SYSTEM 助手服务（远程解锁）
 
 一个 Windows 服务（`NYCDeskInput`，`SERVICE_WIN32_OWN_PROCESS`）+ 一条本机命名管道 +
-四个请求（`ping` / `inject_key` / `inject_mouse` / `unlock`）。它是「远端在锁屏/登录界面上
+六个请求（`ping` / `inject_key` / `inject_mouse` / `unlock` / `start_lock_screen` / `stop_lock_screen`）。它是「远端在锁屏/登录界面上
 输入口令」这条能力的执行端：登录界面在 Winlogon 安全桌面上，只有 SYSTEM 权限、且位于
 **目标用户会话**的进程才能 `OpenInputDesktop` + `SetThreadDesktop` 之后把输入送上去。
 
@@ -19,6 +19,9 @@
 | `src/pipe_win.cpp` | 命名管道实例（ACL）+ 客户端令牌校验 + 带截止时间的读写 |
 | `src/inject_win.cpp` | 同会话的 `OpenInputDesktop` + `SetThreadDesktop` + `SendInput`；把 `unlock` 交给助手 |
 | `src/helper_win.cpp` | **会话内助手**：`CreateProcessAsUser` 投放进目标会话，锁屏校验后逐字符输入口令 |
+| `src/lock_share.cpp` / `src/lock_share_win.cpp` | 锁屏共享段布局（128B 头 + 4 帧 + 输入环）与 SYSTEM 侧对象创建、令牌、ACL |
+| `src/lock_helper_win.cpp` | **锁屏画面助手**：切到 Winlogon、15fps 采集安全桌面、消费输入环并 `SendInput`；锁态/桌面名双闸门 |
+| `src/lock_screen_host_win.cpp` | 宿主侧 `LockScreenChannel`：起共享、打开共享段，包装成 `CaptureBackend` / `InputBackend` |
 | `src/install_win.cpp` | 安装落地：复制进 `%ProgramFiles%\NYCDesk\unlock` + 收窄目录 DACL；卸载时删除 |
 | `src/service_win.cpp` | SCM 状态机、管道循环、每条连接的身份校验与请求分发 |
 | `src/service_main.cpp` / `src/ctl_main.cpp` | 两个 exe 的入口（服务/安装 与 宿主侧客户端/诊断） |
@@ -65,7 +68,8 @@ nycdesk_unlock_service.exe install
 | `Hello`(5) | 客户端 | 32 字节 nonce |
 | `HelloAck`(0x85) | 服务端 | 32 字节 nonce + 32 字节证明 `HMAC(key, "NYCDesk-unlock-hello-v2"‖c‖s)` |
 | `Ping`/`InjectKey`/`InjectMouse`/`Unlock` | 客户端 | 见 `protocol.hpp` |
-| `Pong`/`KeyAck`/`MouseAck`/`UnlockAck` | 服务端 | 状态 + ≤96 字节诊断 |
+| `StartLockScreen`/`StopLockScreen` | 客户端 | 目标矩形/屏标识；Start 回 32 字节令牌 |
+| `Pong`/`KeyAck`/`MouseAck`/`UnlockAck`/`LockScreenAck` | 服务端 | 状态 + ≤96 字节诊断（Start 的令牌在 ack 之后单独给出） |
 
 握手之后所有帧用派生密钥 `HMAC(key, "NYCDesk-unlock-session-v2"‖c‖s)` 封 MAC。
 v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道名对同机任何进程都不是秘密，
@@ -92,16 +96,39 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 失败一律**不重试**：`WrongPassword`（口令被拒或输入没到口令框——安全桌面上这两者无法区分）、
 `NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足）。
 
+## 锁屏画面共享（功能 2，COL-73/85）
+
+锁屏之后宿主不再从普通桌面采集：`session::LockScreenChannel` 向服务请求一次 `StartLockScreen`，
+服务生成随机令牌、按「SYSTEM + 目标会话用户 SID」建共享段与事件，并投放 `lock-screen-helper`；
+助手 `OpenInputDesktop` + `SetThreadDesktop(Winlogon)`，用 GDI `BitBlt` 采安全桌面（含光标）
+写入四缓冲帧槽，同时从输入环取键鼠/滚轮/Unicode 事件在原线程 `SendInput`。
+宿主把这套共享段包装成 `CaptureBackend`（`CaptureLevel::LockScreen`）与 `InputBackend`，
+锁状态变化时与 `LockedInputRouter` 一起切换；解锁时停共享、换回原采集后端。
+
+三道闸门保证只动真正的锁屏：
+
+1. 宿主只在 WTS 报告会话锁定时起共享；`LockedInputRouter` 在锁定且无通道时**拒绝**输入；
+2. 助手每帧都校验「会话仍锁定」且「当前输入桌面名是 `Winlogon`」，任一不成立就退出；
+3. 服务只接受目标会话用户（或管理员）发起的 Start，共享对象名带随机令牌，令牌只经认证管道下发。
+
+UAC 的安全桌面同样是 `Winlogon`，但那时会话**没有锁定**，所以第 1、2 条会把它挡在门外。
+
 ## 已知边界
 
 - **多屏坐标**：`inject_mouse` 按整块虚拟桌面归一（单屏正确）；多屏要接 `DisplayMap` 的两步换算。
 - **文本注入**：只有 `inject_key`/`inject_mouse`，没有通用 `inject_text`。
 - **跨会话的键鼠**：`inject_key`/`inject_mouse` 仍只服务同会话连接，跨会话回 `UnsupportedDesktop`
   ——解锁本身不需要它们（解锁由助手在安全桌面上完成），解锁之后的正常控制走会话内的宿主直连路径。
+- **锁屏画面的真实链路**：共享段 + 安全桌面采集/注入的端到端验收需要真人锁屏（见下节 DEFERRED），
+  自动化测试只覆盖共享段布局、坐标映射、路由与协议编解码，不向真实安全桌面注入输入。
+- **共享段同步**：跨进程用普通字段 + `MemoryBarrier` 的 seqlock（四缓冲），没有用 `std::atomic`；
+  MinGW 自测通过，MSVC `/W4 /WX` 编译通过，但真实锁屏下的长时间稳定性仍是 DEFERRED。
 - **前置设计文档冲突**：`docs/service-ipc-preprint.md`（E9 预研稿，未冻结）写的是「服务不代为注入」，
   与本交付不一致，需要随评审更新。
 
 ## 验收（需要人做的那一步）
 
 自动化测试**不得**向用户真实桌面/安全桌面注入输入（CREW 铁律）。所以「锁屏后用手机解锁」
-这条只能由用户手动验收，步骤见交付报告 `reports/NYCD-153.md` 的 DEFERRED 一节。
+这条只能由用户手动验收，步骤见交付报告 `reports/NYCD-153.md` 的 DEFERRED 一节。功能 2 的
+验收多两步：锁屏后远程画面应显示 Windows 登录界面（不是黑屏），且在该画面里用手机/桌面端
+点击输入框位置能输入字符、能按回车。

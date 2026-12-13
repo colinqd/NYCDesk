@@ -10,13 +10,12 @@ import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 void main() {
   group('默认值与 JSON 往返', () {
-    test('默认：自动捕获 / 30fps / 默认端口 7812 / TLS', () {
+    test('默认：自动捕获 / 30fps / 默认端口 7812', () {
       const DesktopSettings settings = DesktopSettings();
       expect(settings.controlled.capture, CapturePreference.auto);
       expect(settings.controlled.fps, 30);
       // 首次安装就该是 7812：输入框里显示的就是这个数，"留空"只作为等价的写法保留。
       expect(settings.controlled.listenPort, kListenPortDefault);
-      expect(settings.controlled.tls, SessionTlsMode.tls);
       expect(settings.diagnosticsOverlay, isFalse);
       expect(settings.loadWarning, isNull);
     });
@@ -27,7 +26,6 @@ void main() {
           capture: CapturePreference.dxgi,
           fps: 60,
           listenPort: 47000,
-          tls: SessionTlsMode.plaintext,
         ),
         diagnosticsOverlay: true,
       );
@@ -50,6 +48,15 @@ void main() {
       expect(decoded.encode(), isNot(contains('allow_remote_audio')));
     });
 
+    test('旧文件里的 tls:plaintext 被忽略：加密不是设置项（COL-38/COL-40）', () {
+      // 2026-12-12：桌面壳删掉了「会话通道使用 TLS」开关。旧文件里残留的
+      // plaintext 不许再把宿主拉回明文；保存一次之后这个键也应当消失。
+      final DesktopSettings decoded =
+          DesktopSettings.decode('{"schema":1,"controlled":{"tls":"plaintext"}}');
+      expect(decoded.loadWarning, isNull);
+      expect(decoded.encode(), isNot(contains('"tls"')));
+    });
+
     test('默认设置写出去就不带 allow_remote_*：授权没有"字段"了', () {
       const DesktopSettings defaults = DesktopSettings();
       final String json = defaults.encode();
@@ -64,7 +71,6 @@ void main() {
       expect(decoded.loadWarning, isNull);
       expect(decoded.controlled.fps, 15);
       expect(decoded.controlled.capture, CapturePreference.auto);
-      expect(decoded.controlled.tls, SessionTlsMode.tls);
       expect(decoded.diagnosticsOverlay, isFalse);
     });
 
@@ -94,7 +100,6 @@ void main() {
           '"diagnostics_overlay":"yes"}');
       expect(decoded.controlled.fps, 30);
       expect(decoded.controlled.listenPort, kListenPortDefault);
-      expect(decoded.controlled.tls, SessionTlsMode.tls);
       expect(decoded.diagnosticsOverlay, isFalse);
     });
 

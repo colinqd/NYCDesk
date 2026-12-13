@@ -78,6 +78,8 @@ add_library(nycdesk_common STATIC
   # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
   # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
   ${NYCDESK_COMMON_DIR}/src/clock.cpp
+  # 显式清零：peer_session 处理 unlock 口令后要抹掉 wire 缓冲里的明文。
+  ${NYCDESK_COMMON_DIR}/src/zeroize.cpp
   # 多屏：坐标映射与屏表拼装都是纯逻辑，但注入后端（input_win.cpp）要用它们，
   # 所以 MSVC 这份清单也必须编进来 —— 之前漏编 display_map.cpp，映射在发布构建里根本不存在。
   ${NYCDESK_COMMON_DIR}/src/display_map.cpp
@@ -177,6 +179,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/text_mask.cpp
   ${NYCDESK_COMMON_DIR}/src/media/region_filter.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
+  ${NYCDESK_COMMON_DIR}/src/input/locked_input_router.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
@@ -597,7 +600,7 @@ add_test(NAME file_transfer_limited
 
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
-target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_TEST_DIR})
 target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_loopback COMMAND tls_loopback_test)
@@ -631,17 +634,28 @@ add_test(NAME stored_identity COMMAND stored_identity_test)
 # （错 pin 拒绝、握手失败后宿主继续服务、两格兼容矩阵、协商版本）。两者都必须真实现，
 # 因为要证的正是"pin 校验在握手内部"这类只存在于真握手里的性质。
 add_executable(session_tls_test tests/session_tls_test.cpp)
-target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_tls COMMAND session_tls_test)
+
+# 打洞腿上的会话 TLS（COL-38/COL-40）：MinGW 侧没有 Schannel，只能在 MSVC 这里验。
+# p2p_tls 是 MSVC 专用（Schannel 真握手），但源码放在 tests/native：平台层 LOC
+# 预算不该被测试文件吃掉（boundary 的 platform_loc 只量产品平台目录）。
+add_executable(p2p_tls_test ${NYCDESK_TEST_DIR}/p2p_tls_test.cpp)
+target_include_directories(p2p_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(p2p_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(p2p_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME p2p_tls COMMAND p2p_tls_test)
 
 # 会话中途捕获/编码故障的恢复验收（假采集后端 + 真 Runner + 真 MF 编码器 + 真回环）。
 # 归在这里而不是 MinGW 侧：RunHost 要真的开监听、真的编码，两者都只在平台工程里存在。
 # 为什么必须进 ctest：「捕获掉了之后会话会不会自愈」是用户报的「画面丢失」的判据本身，
 # 只写在文档里就再没人验它。
 add_executable(session_recovery_test tests/session_recovery_test.cpp)
-target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_recovery_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_recovery_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_recovery COMMAND session_recovery_test)

@@ -43,6 +43,10 @@ enum class CaptureLevel : std::uint8_t {
   // `static_cast<int>(level) + 1` 表示「下一级」，把 X11Shm 插进序列会让 Windows 的
   // 回退链凭空多出一级（它的 kLastLevel 仍是 GdiDesktop，语义一字未改）。
   X11Shm = 4,
+  // 锁屏画面（SYSTEM 助手从 Winlogon 安全桌面采集、经共享段交给宿主）。
+  // 与 X11Shm 一样**不在** Windows 的回退链里：它不是「WGC 失败后的下一档」，
+  // 而是「会话锁定期间唯一正确的源」。会话层按锁状态显式切换，阶梯不负责它。
+  LockScreen = 5,
 };
 
 const char* CaptureLevelName(CaptureLevel level) noexcept;

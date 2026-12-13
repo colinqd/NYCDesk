@@ -61,6 +61,7 @@ class RemoteUnlockStateTest {
         assertNull(state.beginAttempt("pw4"))
         // 用尽之后必须明确告诉用户「去本机解锁」，而不是留一个看起来还能点的入口。
         assertTrue(state.blockedReason()!!.contains("本机键盘"))
+        assertTrue("功能 2 之后还能在锁屏画面里输入", state.blockedReason()!!.contains("锁屏画面"))
     }
 
     @Test
@@ -116,6 +117,7 @@ class RemoteUnlockStateTest {
         // 四条文案必须互不相同：合成一句就是在教用户去重试一个永远不会成功的口令。
         assertEquals(5, setOf(wrong, notLocked, unavailable, disabled, unsupported).size)
         assertTrue(wrong.contains("本机键盘"))
+        assertTrue(wrong.contains("锁屏画面"))
         assertTrue(disabled.contains("停止"))
         assertTrue(unavailable.contains("不可用"))
     }
@@ -212,6 +214,7 @@ class RemoteUnlockStateTest {
         }
         assertEquals(UnlockGate.EXHAUSTED, exhausted.gate())
         assertTrue(exhausted.gateReason().contains("本机键盘"))
+        assertTrue(exhausted.gateReason().contains("锁屏画面"))
     }
 
     @Test

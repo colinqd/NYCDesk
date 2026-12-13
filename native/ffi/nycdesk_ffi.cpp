@@ -18,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -510,7 +511,15 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
 // 失败时由 prepare 自己写 last_error 与 FAILED 事件（它知道卡在哪一跳），worker 直接收尾。
 using SessionPrepare = std::function<Status(nycdesk::session::ClientConfig*)>;
 
-// peer_pin 为空 = 明文会话（老签名 nycdesk_connect* 的兼容路径，会打印 session_tls=off）；
+// 老签名 nycdesk_connect* 的明文路径：默认拒绝，只有显式开发请求才放行。
+//
+// 为什么连"警告"都不够：这些导出是公开 ABI，第三方嵌入者调一次就得到明文媒体与键鼠；
+// 此前只有一行 stderr，调用方/用户都看不见。加密不是可选项，明文必须是一次显式请求。
+bool PlaintextExportsAllowed() {
+  return ReadEnvString("NYCDESK_ALLOW_PLAINTEXT") == "1";
+}
+
+// peer_pin 为空 = 明文会话（老签名 nycdesk_connect* 的兼容路径；现在还要过上面的闸门）；
 // 非空 = 会话通道 TLS，pin 必须与宿主启动时打印的 spki_pin 一致。
 int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
                            const char* code, uint32_t messages, uint32_t timeout_ms, bool persistent,
@@ -518,6 +527,15 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
                            SessionPrepare prepare = nullptr) {
   if (!ValidHost(host) || port == 0) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
+  }
+  // 明文闸门放在改动 running 状态之前：被拒的调用不该留下一个"会话在跑"的假象。
+  const bool plaintext_requested =
+      !tls_requested && (peer_pin == nullptr || peer_pin[0] == '\0');
+  if (plaintext_requested && !PlaintextExportsAllowed()) {
+    return Fail(state, NYCDESK_ERR_UNSUPPORTED,
+                "会话通道明文导出已停用：请改用 nycdesk_connect_tls / "
+                "nycdesk_connect_persistent_tls；仅开发/联调可显式设 "
+                "NYCDESK_ALLOW_PLAINTEXT=1");
   }
   {
     std::lock_guard<std::mutex> lock(state->mutex);

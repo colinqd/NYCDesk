@@ -129,6 +129,15 @@ int ActiveConsoleSession() {
   return static_cast<int>(session);
 }
 
+int UnlockTargetSession() {
+  const int console_session = ActiveConsoleSession();
+  return console_session >= 0 ? console_session : CurrentProcessSession();
+}
+
+bool SessionUserSidString(int session_id, std::wstring* sid_out) {
+  return QuerySessionUserSid(session_id, sid_out);
+}
+
 std::string PipeNameUtf8(int session_id) {
   return "\\\\.\\pipe\\nycdesk-input-" + std::to_string(session_id);
 }

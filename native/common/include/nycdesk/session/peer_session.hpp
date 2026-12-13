@@ -279,6 +279,8 @@ class PeerSession {
 
   // 推进通道并分派所有待收消息（媒体 + JSON）。拒绝注入不算 fatal，返回 Ok。
   Status Pump();
+  // 处理一条非媒体入站报文（公开给单测：可以直接喂一条 unlock 并检查 wire 缓冲被清零）。
+  void HandlePacket(std::vector<std::uint8_t>& packet, std::uint64_t now_ms);
 
   Status SendInput(const protocol::Input& input);
   Status SendBye(const protocol::Bye& bye);
@@ -502,7 +504,6 @@ class PeerSession {
 
  private:
   bool IsMedia(std::size_t size) const;
-  void HandlePacket(const std::vector<std::uint8_t>& packet, std::uint64_t now_ms);
   void HandleJson(std::string_view body, std::uint64_t now_ms);
   void HandleInput(const protocol::Input& input, std::uint64_t now_ms);
   // session.text 的接收处理。与 HandleInput 共用同一套方向/租约判定：

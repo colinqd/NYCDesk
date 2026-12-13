@@ -5,6 +5,7 @@
 #include <string>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
@@ -669,7 +670,7 @@ bool PeerSession::IsMedia(std::size_t size) const {
   return media::LooksLikeMediaPacket(MakeSpan(incoming_.data(), size));
 }
 
-void PeerSession::HandlePacket(const std::vector<std::uint8_t>& packet, std::uint64_t now_ms) {
+void PeerSession::HandlePacket(std::vector<std::uint8_t>& packet, std::uint64_t now_ms) {
   if (IsMedia(packet.size())) {
     protocol::MediaHeader header;
     if (!protocol::UnpackMediaHeader(packet.data(), packet.size(), &header)) {
@@ -1396,10 +1397,14 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
       ack.message = "this host has no remote-unlock backend";
     }
-    // 口令用过就抹掉：请求结构的生命周期到这里为止。
-    if (!request.password.empty()) {
-      std::fill(request.password.begin(), request.password.end(), '\0');
+    // 口令用过就抹掉：请求结构、解析树里的字符串、wire 缓冲三份都必须显式清零。
+    // 只清 request.password 不够——json::Value 与离线的报文字节里各还有一份明文，
+    // 而析构只是把内存还给分配器，内容仍可被下一次分配读到。
+    SecureZeroString(&request.password);
+    if (json::Value* secret = const_cast<json::Value*>(root.Find("password")); secret != nullptr) {
+      secret->WipeString();
     }
+    SecureZero(const_cast<char*>(body.data()), body.size());
     (void)SendUnlockAck(ack);
     return;
   }

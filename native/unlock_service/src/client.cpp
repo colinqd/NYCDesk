@@ -19,6 +19,9 @@ Kind ResponseKindFor(Kind kind) {
       return Kind::MouseAck;
     case Kind::Unlock:
       return Kind::UnlockAck;
+    case Kind::StartLockScreen:
+    case Kind::StopLockScreen:
+      return Kind::LockScreenAck;
     default:
       return Kind::Pong;
   }
@@ -271,6 +274,20 @@ ClientResult UnlockClient::Unlock(const std::string& password, std::uint32_t tim
   return result;
 }
 
+ClientResult UnlockClient::StartLockScreen(const LockScreenStart& target,
+                                           std::uint32_t timeout_ms) {
+  Request request;
+  request.kind = Kind::StartLockScreen;
+  request.lock_screen = target;
+  return Send(&request, Kind::LockScreenAck, timeout_ms);
+}
+
+ClientResult UnlockClient::StopLockScreen(std::uint32_t timeout_ms) {
+  Request request;
+  request.kind = Kind::StopLockScreen;
+  return Send(&request, Kind::LockScreenAck, timeout_ms);
+}
+
 RequestHandler::RequestHandler(Sink* sink, const HmacKey& key)
     : sink_(sink), key_(key), session_key_(key) {}
 
@@ -359,6 +376,23 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
       }
       if (!WriteResponse(response, session_key_, Kind::UnlockAck, request.seq, AckFor(unlock),
                          unlock == UnlockOutcome::Ok ? std::string() : detail)) {
+        return Status::Internal;
+      }
+      return Status::Ok;
+    }
+    case Kind::StartLockScreen: {
+      std::string token;
+      const Status started = sink_->StartLockScreen(request.lock_screen, &token, &detail);
+      if (!WriteResponse(response, session_key_, Kind::LockScreenAck, request.seq,
+                         AckFor(started), started == Status::Ok ? token : detail)) {
+        return Status::Internal;
+      }
+      return Status::Ok;
+    }
+    case Kind::StopLockScreen: {
+      const Status stopped = sink_->StopLockScreen(&detail);
+      if (!WriteResponse(response, session_key_, Kind::LockScreenAck, request.seq,
+                         AckFor(stopped), stopped == Status::Ok ? std::string() : detail)) {
         return Status::Internal;
       }
       return Status::Ok;

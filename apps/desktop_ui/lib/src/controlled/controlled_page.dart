@@ -357,72 +357,9 @@ class _ControlledPageState extends State<ControlledPage> {
             _buildDirectCard(context)
           else
             _buildSignalingCard(context),
-          ..._buildTlsBlock(),
         ],
       ),
     );
-  }
-
-  /// 会话通道是否加密：两种连接方式共用一行（2026-12-10 从设置页搬来）。
-  ///
-  /// 为什么放在「连接方式」卡里、并且在分段之外：TLS 与走直连还是走信令无关，
-  /// 它决定的是**这条路本来就加密不加密**。放到某一段里会让另一段看起来没有这回事。
-  ///
-  /// 明文是显式的开发选项，不是"兼容模式"：默认 TLS，选明文必须点一次并看着红字。
-  List<Widget> _buildTlsBlock() {
-    final SettingsStore? store = widget.settingsStore;
-    if (store == null) {
-      return const <Widget>[];
-    }
-    final DesktopSettings settings = store.current ?? const DesktopSettings();
-    final bool plaintext = settings.controlled.tls == SessionTlsMode.plaintext;
-    return <Widget>[
-      const Divider(height: 28),
-      SwitchListTile(
-        key: const Key('controlledTlsSwitch'),
-        contentPadding: EdgeInsets.zero,
-        title: const Text('会话通道使用 TLS'),
-        subtitle: const Text('默认开启。关闭意味着媒体与键鼠在网络上明文传输'),
-        value: !plaintext,
-        onChanged: (bool value) => unawaited(_applyTls(value)),
-      ),
-      if (plaintext)
-        AppNotice(
-          key: const Key('controlledPlaintextWarning'),
-          tone: StatusTone.error,
-          text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
-              '仅限开发/联调，用完请改回 TLS。',
-        ),
-    ];
-  }
-
-  /// TLS 开关写盘：与画质同一个口子，改完在下次「允许被控」时交给宿主。
-  Future<void> _applyTls(bool enabled) async {
-    final SettingsStore? store = widget.settingsStore;
-    if (store == null) {
-      return;
-    }
-    final DesktopSettings base = store.current ?? const DesktopSettings();
-    final DesktopSettings updated = base.copyWith(
-      controlled: base.controlled.copyWith(
-        tls: enabled ? SessionTlsMode.tls : SessionTlsMode.plaintext,
-      ),
-    );
-    try {
-      await store.save(updated);
-    } on Object catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('会话加密设置没能保存：$error')),
-      );
-      return;
-    }
-    widget.onSettingsChanged?.call(updated);
-    if (mounted) {
-      setState(() {});
-    }
   }
 
   /// 两条路的事实摘要（键 `controlledRoleCard`）：与分段分工不同，它回答"现在哪条路在跑"。

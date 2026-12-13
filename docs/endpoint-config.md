@@ -275,11 +275,13 @@ resolveConfigLayer(now):
 
 **两个 pin 字段，互不回退。** `pins` 是信令服务器的证书，`session_pins` 是被控端会话证书；
 生产里这是两张证书。任何一方缺省都不拿另一方顶替——拿信令的 pin 去比会话证书，得到的是
-「校验过了」的假象，那比明文更糟。`session_pins` 缺省时的正确表现是：
+「校验过了」的假象，那比明文更糟。`session_pins` 缺省时的正确表现（2026-12-12 对齐代码）：
 
-- 桌面：日志 `[nycdesk] 会话通道降级为明文：会话身份未配置（endpoint 的 session_pins 为空）`，
-  会话页红底提示条 + 配对页信息卡「会话身份未配置（缺 session_pins）」；
-- Android：`Log.w` 同名原因，会话信息行写「明文（会话身份未配置）」。
+- **pin 空、配对码在**：TLS 1.3，身份由 SRP-6a 承担（`session_tls.hpp:27-40`），不是明文；
+  界面写「TLS · 身份待配对码下发」/「TLS · 未钉身份」。
+- **pin 与码都空**：拒绝拨号（`SESSION_PIN_MISSING`），绝不退回明文。
+- 明文只剩宿主 CLI 的 `--insecure-plaintext`（开发/回环）与 FFI 旧导出显式设
+  `NYCDESK_ALLOW_PLAINTEXT=1` 的闸门；桌面 UI 没有开关（COL-38/COL-40 已删）。
 
 三端解析器都校验这个字段（Go 只解析与校验，它的工具链不开会话通道）。
 
@@ -304,9 +306,9 @@ resolveConfigLayer(now):
 - **pin 不符**在手握内部失败，错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH (-11)`，界面文案是
   「服务器证书不匹配」而不是「连接失败」；Android 侧是 `CertificateException` 消息里的
   `TLS_PIN_MISMATCH`。
-- **降级只能显式**：DLL 早于 v1.9（缺 TLS 导出）或配置里没有 pin 时，桌面端走明文，但必须
-  在日志（`[nycdesk] 会话通道降级为明文：<原因>`）和会话页的红底提示条上写明原因；
-  会话摘要里的 `transport` 字段由拨号层写入，界面不再有任何"写死的已协商"。
+- **不存在静默降级**：DLL 早于 v1.9（缺 TLS 导出）→ `SESSION_TLS_UNSUPPORTED`，不拨号；
+  pin 与码都空 → `SESSION_PIN_MISSING`，不拨号。会话摘要里的 `transport` 字段由拨号层写入，
+  界面没有任何"写死的已协商"。
 
 留白（仍是独立工作项）：桌面端 FFI 不经过信令，所以桌面端配置里的 host/port 指向的是
 **被控端的 P2P 端口**，不是信令服务器；等 FFI 支持走信令时再统一这两层语义。

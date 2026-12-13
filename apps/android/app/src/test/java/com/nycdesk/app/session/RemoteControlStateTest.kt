@@ -50,7 +50,9 @@ class RemoteControlStateTest {
         // 只说「已锁屏」会让用户以为可以在 App 里解锁。
         val banner = snapshot.banner ?: error("锁屏成功后必须有提示条")
         assertTrue(banner.contains("已请求远端锁屏"))
-        assertTrue(banner.contains("本机解锁"))
+        // 功能 2 之后不再是「画面变黑、只能去本机解锁」：锁屏画面可看可输入。
+        assertTrue(banner.contains("锁屏桌面"))
+        assertTrue(banner.contains("直接"))
         assertEquals(RemoteControlState.BannerKind.Warning, snapshot.bannerKind)
         // 已经锁了：按钮再点也不该再弹确认、再发请求。
         assertEquals(RemoteControlState.LockTap.Ignored, state.lockTap())

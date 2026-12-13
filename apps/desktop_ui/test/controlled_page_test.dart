@@ -1104,29 +1104,15 @@ void main() {
       expect(pushed.last.controlled.pairCode, store.current!.controlled.pairCode);
     });
 
-    testWidgets('TLS 开关：两种模式下都在；关掉立刻写盘并带红字警告',
-        (WidgetTester tester) async {
+    testWidgets('会话通道加密没有开关：两种模式下都不出现', (WidgetTester tester) async {
+      // 2026-12-12（COL-38/COL-40）：加密不可关。UI 上不留开关与文案，
+      // 设置文件里的旧 plaintext 也由模型层忽略。
       await pumpWithSettings(tester);
-      expectKey('controlledTlsSwitch');
-      expect(
-        tester.widget<SwitchListTile>(find.byKey(const Key('controlledTlsSwitch'))).value,
-        isTrue,
-        reason: '默认 TLS',
-      );
+      expectNoKey('controlledTlsSwitch');
+      expectNoKey('controlledPlaintextWarning');
       await _showSignaling(tester);
-      expectKey('controlledTlsSwitch');
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('controlledDirectCard')),
-          matching: find.byKey(const Key('controlledTlsSwitch')),
-        ),
-        findsNothing,
-        reason: 'TLS 与走哪条路无关，不许塞进直连那一组',
-      );
-
-      await tapVisible(tester, 'controlledTlsSwitch');
-      expect(store.savedSettings?.controlled.tls, SessionTlsMode.plaintext);
-      expectKey('controlledPlaintextWarning');
+      expectNoKey('controlledTlsSwitch');
+      expectNoKey('controlledPlaintextWarning');
     });
 
     testWidgets('没有设置存储时不画这两块：给一个改不动的控件更糟', (WidgetTester tester) async {

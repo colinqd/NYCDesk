@@ -12,6 +12,8 @@
 add_library(nycdesk_common STATIC
   src/clock.cpp
   src/black_frame.cpp
+  # 显式清零（口令/密钥用完即抹）：不能交给 std::fill/memset 的「写后没人读」优化。
+  src/zeroize.cpp
   src/capture_ladder.cpp
   src/fault_backoff.cpp
   src/display_map.cpp
@@ -155,6 +157,8 @@ add_library(nycdesk_common STATIC
   src/media/text_mask.cpp
   src/media/region_filter.cpp
   src/input/input_pipeline.cpp
+  # 锁屏输入路由：锁定后走 SYSTEM 助手的锁屏通道，锁定且无通道时拒绝而不是回落。
+  src/input/locked_input_router.cpp
   src/input/keymap.cpp
   src/crypto/bignum_vendor.cpp
   src/crypto/random.cpp

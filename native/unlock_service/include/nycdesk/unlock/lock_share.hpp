@@ -1,0 +1,165 @@
+// 锁屏画面共享的跨进程布局与纯计算（Windows 助手 ⇄ 宿主共用）。
+//
+// 为什么这份布局在 unlock 库里而不是 win_media：这块内存的**生产者**是会话内的 SYSTEM
+// 助手（锁屏安全桌面只有它能读），消费者是宿主（普通用户进程）。它既不是平台媒体后端
+// 的私有结构，也不是三端协议的一部分——它是本机 IPC 的载荷，和第 4 条请求（unlock）
+// 属于同一类东西，只是走共享内存而不是命名管道。
+//
+// 本文件只有 POD 与纯函数：MinGW 单测能直接钉住「尺寸/坐标/令牌」这些一旦算错就表现为
+// 「画面有、点击偏」的判据。
+
+#ifndef NYCDESK_UNLOCK_LOCK_SHARE_HPP_
+#define NYCDESK_UNLOCK_LOCK_SHARE_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#include "nycdesk/common/status.hpp"
+
+namespace nycdesk {
+namespace unlock {
+
+// 共享段的魔数 'N''Y''L''S'（小端写出的字节序即这四个字母）。
+inline constexpr std::uint32_t kLockShareMagic = 0x534C594E;
+inline constexpr std::uint32_t kLockShareVersion = 1;
+// 锁屏画面最多按 1080p 采集：登录界面是大字号 UI，再高的分辨率只会把共享段、编码与
+// 上行带宽一起放大；而 4K 桌面按 1080p 预览仍然能看清密码框与用户头像。
+inline constexpr std::uint32_t kLockCaptureMaxWidth = 1920;
+inline constexpr std::uint32_t kLockCaptureMaxHeight = 1080;
+// 双缓冲 + 两份冗余：宿主每帧拷贝一次，助手最多写到「宿主正在读的那份之外」的两份。
+// 1080p 下总量约 33 MB，换来的是「宿主偶发慢一拍不会读到写了一半的帧」。
+inline constexpr std::uint32_t kLockFrameBuffers = 4;
+inline constexpr std::uint32_t kLockInputCapacity = 256;
+inline constexpr std::size_t kLockTextUnits = 128;
+inline constexpr std::size_t kLockTokenChars = 16;
+
+// 令牌：服务端生成的 8 字节随机数的十六进制。名字对同机进程不是秘密（ACL 才是边界），
+// 但它必须不可猜——猜中就能抢在宿主之前打开共享段。
+inline constexpr std::size_t kLockTokenBytes = kLockTokenChars / 2;
+
+// 输入记录的类型。与 session.input 的语义一一对应；只在本机共享段里出现。
+enum class LockInputKind : std::uint8_t {
+  Key = 1,
+  MouseAbsolute = 2,
+  MouseRelative = 3,
+  MouseButton = 4,
+  MouseWheel = 5,
+  Text = 6,
+};
+
+inline constexpr std::uint8_t kLockInputDown = 0x01;
+inline constexpr std::uint8_t kLockInputExtended = 0x02;
+inline constexpr std::uint8_t kLockInputHorizontal = 0x04;
+
+// 一次输入事件。固定布局、显式字段：两端是不同编译单元（甚至不同编译器），
+// 结构体对齐不能当协议。
+struct LockInputRecord {
+  std::uint8_t kind{0};
+  std::uint8_t flags{0};
+  std::uint16_t scan_code{0};
+  std::uint16_t mods{0};
+  std::uint16_t text_len{0};
+  std::int16_t dx{0};
+  std::int16_t dy{0};
+  std::int32_t x_norm{0};
+  std::int32_t y_norm{0};
+  std::int32_t wheel{0};
+  std::uint8_t button{0};
+  std::uint8_t reserved[3]{};
+  // UTF-16 码元（Windows 侧 wchar_t 就是 2 字节；这里用 uint16 让 MinGW 单测也能检查）。
+  std::uint16_t text[kLockTextUnits]{};
+};
+
+// 共享段头。所有跨进程读写都只碰这些字段；帧数据在 frames_offset 之后按
+// buffer_index * frame_bytes 取。
+struct LockShareHeader {
+  std::uint32_t magic{0};
+  std::uint32_t version{0};
+  std::uint32_t header_bytes{0};
+  // 实际采集尺寸（助手可能把源矩形等比缩到 ≤ 请求上限）。
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  std::uint32_t stride{0};
+  std::uint32_t buffer_count{0};
+  std::uint32_t latest_index{0};
+  // 助手还活着 / 宿主还活着。任一方退出都靠它让对方在有限时间内收手。
+  std::uint32_t capture_alive{0};
+  std::uint32_t host_alive{0};
+  std::uint32_t flags{0};
+  // 源矩形（虚拟桌面坐标，可为负）与实际帧尺寸的对应关系：输入坐标要按它反算。
+  std::int32_t src_x{0};
+  std::int32_t src_y{0};
+  std::uint32_t src_w{0};
+  std::uint32_t src_h{0};
+  std::uint32_t input_head{0};
+  std::uint32_t input_tail{0};
+  std::uint32_t input_capacity{0};
+  std::uint32_t reserved0{0};
+  // 最新完整帧的序号（助手写完一帧后递增；宿主据此丢弃撕裂帧）。
+  std::uint64_t frame_seq{0};
+  // 宿主心跳（GetTickCount64 毫秒）。助手超过窗口没看到更新就退出，避免孤儿 SYSTEM 进程。
+  std::uint64_t heartbeat_ms{0};
+  std::uint64_t reserved1[4]{};
+};
+
+static_assert(sizeof(LockInputRecord) == 284, "LockInputRecord 的跨进程布局变了：两端必须同时改");
+static_assert(sizeof(LockShareHeader) == 128, "LockShareHeader 的跨进程布局变了：两端必须同时改");
+
+inline constexpr std::uint64_t kLockHeartbeatTimeoutMs = 5000;
+
+// 一次共享请求的几何参数（宿主 → 服务 → 助手）。宽高为 0 = 由助手取主屏。
+struct LockScreenStart {
+  std::int32_t x{0};
+  std::int32_t y{0};
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  std::uint16_t max_fps{30};
+};
+
+struct LockShareLayout {
+  std::size_t header_offset{0};
+  std::size_t ring_offset{0};
+  std::size_t frames_offset{0};
+  std::size_t frame_bytes{0};
+  std::size_t total_bytes{0};
+};
+
+// 布局校验：所有偏移向上对齐到 64，帧区足够放下 buffer_count 帧。
+// 任何一项为 0 / 超出上限 → 返回 InvalidArgument 且不留半成品。
+Status ComputeLockShareLayout(std::uint32_t max_width, std::uint32_t max_height,
+                              LockShareLayout* out);
+
+// 源矩形 → 实际采集尺寸：等比缩到上限以内，偶数对齐（H.264 的常见约束）。
+// src 为 0 或上限为 0 → InvalidArgument。
+Status ComputeLockScreenCaptureSize(std::uint32_t src_w, std::uint32_t src_h,
+                                    std::uint32_t max_w, std::uint32_t max_h,
+                                    std::uint32_t* out_w, std::uint32_t* out_h);
+
+// 归一坐标（0..10000）→ 共享帧内像素 → 虚拟桌面源像素。
+// 两步都必须做：先按帧尺寸取像素，再按「帧/源」比例反算回源矩形。
+Status MapLockScreenPoint(std::int32_t x_norm, std::int32_t y_norm, std::uint32_t frame_w,
+                          std::uint32_t frame_h, std::int32_t src_x, std::int32_t src_y,
+                          std::uint32_t src_w, std::uint32_t src_h, std::int32_t* out_x,
+                          std::int32_t* out_y);
+
+// 虚拟桌面像素 → SendInput 的 0..65535（MOUSEEVENTF_VIRTUALDESK 口径）。
+// 虚拟桌面宽高 ≤ 1 时返回 0：没有可映射的区域，宁可落到原点也不编一个比例。
+std::int32_t ToSendInputAbsolute(std::int32_t point, std::int32_t origin, std::uint32_t extent);
+
+// 令牌与对象名。token 必须是 16 个小写十六进制字符；suffix ∈ {mem,frame,input,stop,ready}。
+bool IsValidLockShareToken(std::string_view token);
+std::string LockShareObjectName(std::string_view token, std::string_view suffix);
+
+// 服务端把 8 字节随机数转成令牌（小写 hex）。失败（长度不对）返回空串。
+std::string LockShareTokenFromBytes(const std::uint8_t* bytes, std::size_t size);
+
+// 请求校验（服务端在创建任何对象之前调用）：宽高要么都为 0（助手取主屏），要么
+// 都在 [1, 16384]；fps 在 [1, 60]；矩形允许负坐标（副屏在原点左/上方）。
+Status ValidateLockScreenStart(const LockScreenStart& request, std::string* why);
+
+}  // namespace unlock
+}  // namespace nycdesk
+
+#endif  // NYCDESK_UNLOCK_LOCK_SHARE_HPP_

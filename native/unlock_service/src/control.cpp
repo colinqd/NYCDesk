@@ -248,6 +248,8 @@ ControlRequest ParseServiceArgs(const std::vector<std::string>& args) {
     request.command = ControlCommand::Serve;
   } else if (command == "helper") {
     request.command = ControlCommand::Helper;
+  } else if (command == "lock-screen-helper") {
+    request.command = ControlCommand::LockScreenHelper;
   } else {
     return Invalid("未知命令：" + command);
   }
@@ -264,6 +266,40 @@ ControlRequest ParseServiceArgs(const std::vector<std::string>& args) {
       ++index;
     } else if (item == "--key" && index + 1 < args.size()) {
       request.key_path = args[++index];
+    } else if (item == "--token" && request.command == ControlCommand::LockScreenHelper &&
+               index + 1 < args.size()) {
+      request.lock_token = args[++index];
+      if (!IsValidLockShareToken(request.lock_token)) {
+        return Invalid("--token 必须是 16 个小写十六进制字符");
+      }
+    } else if (item == "--rect" && request.command == ControlCommand::LockScreenHelper &&
+               index + 1 < args.size()) {
+      const std::string spec = args[++index];
+      long x = 0;
+      long y = 0;
+      long w = 0;
+      long h = 0;
+      const std::size_t c1 = spec.find(',');
+      const std::size_t c2 = c1 == std::string::npos ? std::string::npos : spec.find(',', c1 + 1);
+      const std::size_t c3 = c2 == std::string::npos ? std::string::npos : spec.find(',', c2 + 1);
+      if (c3 == std::string::npos ||
+          !ParseInt(spec.substr(0, c1), &x) ||
+          !ParseInt(spec.substr(c1 + 1, c2 - c1 - 1), &y) ||
+          !ParseInt(spec.substr(c2 + 1, c3 - c2 - 1), &w) ||
+          !ParseInt(spec.substr(c3 + 1), &h) || w < 0 || h < 0 || w > 16384 || h > 16384) {
+        return Invalid("--rect 必须是 x,y,w,h（宽高 0..16384）");
+      }
+      request.lock_target.x = static_cast<std::int32_t>(x);
+      request.lock_target.y = static_cast<std::int32_t>(y);
+      request.lock_target.width = static_cast<std::uint32_t>(w);
+      request.lock_target.height = static_cast<std::uint32_t>(h);
+    } else if (item == "--fps" && request.command == ControlCommand::LockScreenHelper &&
+               index + 1 < args.size()) {
+      long fps = 0;
+      if (!ParseInt(args[++index], &fps) || fps < 1 || fps > 60) {
+        return Invalid("--fps 必须是 1..60");
+      }
+      request.lock_target.max_fps = static_cast<std::uint16_t>(fps);
     } else {
       return Invalid("未知参数：" + item);
     }
@@ -461,6 +497,19 @@ HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id) {
   // 的窗口站/桌面，而服务的父窗口站是会话 0 的 Service-0x0-3e7$ —— 那个窗口站在目标会话
   // 里根本不存在。于是子进程的 OpenInputDesktop 拿不到 winsta0，锁屏的 winlogon 桌面
   // 也就永远打不开（表现是「助手进程不可用」，而代码看起来一切正常）。
+  launch.desktop = R"(winsta0\default)";
+  return launch;
+}
+
+HelperLaunch BuildLockScreenHelperLaunch(const std::string& exe_path, int session_id,
+                                         const std::string& token, const LockScreenStart& target) {
+  HelperLaunch launch;
+  launch.session_id = session_id;
+  launch.command_line = "\"" + exe_path + "\" lock-screen-helper --session " +
+                        std::to_string(session_id) + " --token " + token + " --rect " +
+                        std::to_string(target.x) + "," + std::to_string(target.y) + "," +
+                        std::to_string(target.width) + "," + std::to_string(target.height) +
+                        " --fps " + std::to_string(target.max_fps);
   launch.desktop = R"(winsta0\default)";
   return launch;
 }

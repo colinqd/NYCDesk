@@ -13,6 +13,7 @@
 #include "session_control_win.hpp"
 
 #include "nycdesk/unlock/keyfile.hpp"
+#include "nycdesk/unlock/lock_screen.hpp"
 #include "nycdesk/unlock/platform.hpp"
 #include "nycdesk/unlock/service_state.hpp"
 
@@ -484,12 +485,12 @@ class WinSessionControl final : public session::SessionControlBackend {
       return UnlockResult::Disabled;
     }
     unlock::HmacKey key;
-    const int target = UnlockTargetSession();
+    const int target = unlock::UnlockTargetSession();
     if (target < 0) {
       SetDetail(detail, "当前没有交互会话，远程解锁无处落地");
       return UnlockResult::Unavailable;
     }
-    if (!EnsureUnlockKey(target, &key, detail)) {
+    if (!nycdesk::IsOk(unlock::LoadOrCreateSessionKey(target, &key, detail))) {
       return UnlockResult::Unavailable;
     }
     std::unique_ptr<unlock::PipeTransport> transport = unlock::CreateNamedPipeTransport(target);
@@ -506,7 +507,7 @@ class WinSessionControl final : public session::SessionControlBackend {
     state.installed = info.state != unlock::ServiceState::NotInstalled;
     state.running = info.state == unlock::ServiceState::Running;
     // 可用 = 在跑 + 有交互会话。服务在跑但没人登录时，解锁无处落地，如实说。
-    state.available = state.running && UnlockTargetSession() >= 0;
+    state.available = state.running && unlock::UnlockTargetSession() >= 0;
     state.reason = info.reason;
     if (state.running && !state.available) {
       state.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
@@ -523,37 +524,14 @@ class WinSessionControl final : public session::SessionControlBackend {
                                   : unlock::StopService(unlock::kServiceName, &info);
     out->installed = info.state != unlock::ServiceState::NotInstalled;
     out->running = info.state == unlock::ServiceState::Running;
-    out->available = out->running && UnlockTargetSession() >= 0;
+    out->available = out->running && unlock::UnlockTargetSession() >= 0;
     out->reason = info.reason;
     return status;
   }
 
+
+  session::LockScreenChannel* lock_screen() override { return unlock::LockScreenChannelInstance(); }
  private:
-  // 解锁落到哪个会话：服务端按「当前活动控制台会话」建管道，宿主也必须用同一个号，
-  // 否则两边各自算出一个会话号，症状是「服务在跑但永远连不上」。
-  static int UnlockTargetSession() {
-    const int console_session = unlock::ActiveConsoleSession();
-    if (console_session >= 0) {
-      return console_session;
-    }
-    return unlock::CurrentProcessSession();
-  }
-
-  // 会话密钥由**宿主**生成、服务读取（服务以 SYSTEM 读得到，同机其它普通用户读不到）。
-  // 宿主这一侧缺文件时补建：不补，用户会在「服务装好了」的情况下一直看到「不可用」。
-  static bool EnsureUnlockKey(int target, unlock::HmacKey* key, std::string* detail) {
-    const std::string path = unlock::KeyPathForSession(target);
-    Status loaded = unlock::LoadSessionKey(path, key);
-    if (loaded == Status::NotFound) {
-      loaded = unlock::CreateSessionKey(path, key);
-    }
-    if (loaded != Status::Ok) {
-      SetDetail(detail, std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + path);
-      return false;
-    }
-    return true;
-  }
-
   // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
   // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
   static session::UnlockResult TranslateUnlockResult(const unlock::ClientResult& result,

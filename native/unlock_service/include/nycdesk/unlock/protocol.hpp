@@ -24,6 +24,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/unlock/lock_share.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -68,11 +69,16 @@ enum class Kind : std::uint8_t {
   // 握手：客户端发 32 字节 nonce，服务端回「服务端 nonce + 会话密钥证明」。
   // 它是**唯一**在拿到会话密钥之前被接受的请求，也是口令不落到冒充者手里的全部依据。
   Hello = 5,
+  // 锁屏画面共享（功能 2）：服务端建共享段并把 SYSTEM 助手投放进目标会话；
+  // 助手在安全桌面上采集/注入，宿主直接读写共享段。token 在 ack.detail 里返回。
+  StartLockScreen = 6,
+  StopLockScreen = 7,
   Pong = 0x81,
   KeyAck = 0x82,
   MouseAck = 0x83,
   UnlockAck = 0x84,
   HelloAck = 0x85,
+  LockScreenAck = 0x86,
 };
 
 // 响应状态。**认证/重放失败必须与「暂时不可用」分开**：前者重试一万次也不会变对，
@@ -171,6 +177,8 @@ struct Request {
   // 仅 Kind::Hello：客户端 nonce。它本身不是秘密（会随帧发出去），作用是与服务端 nonce
   // 一起把这一次连接绑成一把独一无二的会话密钥，让上一会话的帧在下一会话里验不过。
   std::array<std::uint8_t, kNonceBytes> client_nonce{};
+  // 仅 Kind::StartLockScreen：要共享的源矩形与帧率上限。宽高都为 0 = 助手取主屏。
+  LockScreenStart lock_screen;
 };
 
 struct Response {

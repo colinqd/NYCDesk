@@ -57,12 +57,13 @@ std::uint64_t ReadU64(const std::uint8_t* p) {
 
 bool IsRequestKind(Kind kind) {
   return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse ||
-         kind == Kind::Unlock || kind == Kind::Hello;
+         kind == Kind::Unlock || kind == Kind::Hello || kind == Kind::StartLockScreen ||
+         kind == Kind::StopLockScreen;
 }
 
 bool IsResponseKind(Kind kind) {
   return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck ||
-         kind == Kind::UnlockAck || kind == Kind::HelloAck;
+         kind == Kind::UnlockAck || kind == Kind::HelloAck || kind == Kind::LockScreenAck;
 }
 
 // 把「头 + 载荷 + MAC」拼成一帧。载荷内容由调用方先写进 scratch。
@@ -206,6 +207,35 @@ bool DecodeMouseBody(ByteSpan body, MouseEvent* mouse) {
   return true;
 }
 
+bool EncodeLockScreenStartBody(const LockScreenStart& start, std::vector<std::uint8_t>* body) {
+  if (start.max_fps == 0 || start.max_fps > 60 || start.width > 16384 || start.height > 16384) {
+    return false;
+  }
+  if ((start.width == 0) != (start.height == 0)) {
+    return false;
+  }
+  PushU32(body, static_cast<std::uint32_t>(start.x));
+  PushU32(body, static_cast<std::uint32_t>(start.y));
+  PushU32(body, start.width);
+  PushU32(body, start.height);
+  PushU16(body, start.max_fps);
+  PushU16(body, 0);
+  return true;
+}
+
+bool DecodeLockScreenStartBody(ByteSpan body, LockScreenStart* start) {
+  if (body.size != 20 || body.data[18] != 0 || body.data[19] != 0) {
+    return false;
+  }
+  start->x = static_cast<std::int32_t>(ReadU32(body.data));
+  start->y = static_cast<std::int32_t>(ReadU32(body.data + 4));
+  start->width = ReadU32(body.data + 8);
+  start->height = ReadU32(body.data + 12);
+  start->max_fps = ReadU16(body.data + 16);
+  return start->max_fps >= 1 && start->max_fps <= 60 && start->width <= 16384 &&
+         start->height <= 16384 && ((start->width == 0) == (start->height == 0));
+}
+
 // 口令体：u16 长度 + UTF-8 字节。长度是显式的而不是靠「剩下的都是口令」：
 // 解码层要能在不猜的前提下判断「这条帧里到底有没有多余字节」。
 bool EncodePasswordBody(const std::string& password, std::vector<std::uint8_t>* body) {
@@ -292,6 +322,8 @@ Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std
     if (!EncodePasswordBody(request.password, &body)) return Status::InvalidArgument;
   } else if (request.kind == Kind::Hello) {
     body.assign(request.client_nonce.begin(), request.client_nonce.end());
+  } else if (request.kind == Kind::StartLockScreen) {
+    if (!EncodeLockScreenStartBody(request.lock_screen, &body)) return Status::InvalidArgument;
   }
   return Seal(key, request.kind, request.seq, MakeSpan(body.data(), body.size()), out);
 }
@@ -347,6 +379,14 @@ Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out) {
     case Kind::Hello:
       if (parsed.body.size != kNonceBytes) return Decoded{Reject::Malformed};
       std::copy(parsed.body.data, parsed.body.data + kNonceBytes, request.client_nonce.begin());
+      break;
+    case Kind::StartLockScreen:
+      if (!DecodeLockScreenStartBody(parsed.body, &request.lock_screen)) {
+        return Decoded{Reject::Malformed};
+      }
+      break;
+    case Kind::StopLockScreen:
+      if (!IsEmpty(parsed.body)) return Decoded{Reject::Malformed};
       break;
     default:
       return Decoded{Reject::BadKind};

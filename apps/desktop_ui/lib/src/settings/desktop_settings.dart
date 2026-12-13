@@ -175,27 +175,10 @@ enum CapturePreference {
   }
 }
 
-/// 会话通道是否加密。
-///
-/// 默认 [tls]；[plaintext] 是**显式的开发选项**，不是"兼容模式"——它让媒体与键鼠
-/// 在局域网上裸奔，所以界面上必须带红字警告，而且它只在本次授权里生效、不会被静默选中。
-enum SessionTlsMode {
-  tls('TLS 1.3（默认）'),
-  plaintext('明文（仅开发/联调）');
-
-  const SessionTlsMode(this.label);
-
-  final String label;
-
-  static SessionTlsMode parse(Object? raw) {
-    for (final SessionTlsMode value in SessionTlsMode.values) {
-      if (value.name == raw) {
-        return value;
-      }
-    }
-    return SessionTlsMode.tls;
-  }
-}
+// 会话通道加密不是设置项（2026-12-12，COL-38/COL-40）。
+//
+// 宿主默认 TLS，桌面壳不提供关闭入口 —— 加密不是"兼容模式"。留一个可关的开关，
+// 等于给媒体与键鼠留一条一键裸奔的路径；旧设置文件里的 `"tls":"plaintext"` 读取时被忽略。
 
 /// 被控端参数：全部映射到 `nycdesk_host.exe` 的启动参数，下次「允许被控」时生效。
 class ControlledSettings {
@@ -203,7 +186,6 @@ class ControlledSettings {
     this.capture = CapturePreference.auto,
     this.fps = 30,
     this.listenPort = kListenPortDefault,
-    this.tls = SessionTlsMode.tls,
     this.pairCode = '',
     this.maxWidth = 0,
     this.bitrateKbps = 0,
@@ -243,8 +225,6 @@ class ControlledSettings {
   // 字段 —— 留一个永远为真的布尔值，只会让下一个人以为"这里还能关"。
   // 旧设置文件里的 `allow_remote_*` 键读的时候被忽略（未知键一律不读），下次保存自然消失。
 
-  final SessionTlsMode tls;
-
   /// 配对码：空 = 每次启动由本机生成（默认）；非空 = 用这一个，方便"固定码"场景。
   ///
   /// 码不是秘密，但它是**进门凭证**：所以只存在本机设置里，不写日志、不进报告。
@@ -254,7 +234,6 @@ class ControlledSettings {
     CapturePreference? capture,
     int? fps,
     int? listenPort,
-    SessionTlsMode? tls,
     String? pairCode,
     int? maxWidth,
     int? bitrateKbps,
@@ -263,7 +242,6 @@ class ControlledSettings {
         capture: capture ?? this.capture,
         fps: fps ?? this.fps,
         listenPort: listenPort ?? this.listenPort,
-        tls: tls ?? this.tls,
         pairCode: pairCode ?? this.pairCode,
         maxWidth: maxWidth ?? this.maxWidth,
         bitrateKbps: bitrateKbps ?? this.bitrateKbps,
@@ -273,7 +251,6 @@ class ControlledSettings {
         'capture': capture.name,
         'fps': fps,
         'listen_port': listenPort,
-        'tls': tls.name,
         'pair_code': pairCode,
         'max_width': maxWidth,
         'bitrate_kbps': bitrateKbps,
@@ -291,7 +268,6 @@ class ControlledSettings {
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
       listenPort: port is int && isValidListenPort(port) ? port : defaults.listenPort,
-      tls: SessionTlsMode.parse(raw['tls']),
       // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
       // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
       pairCode: pairCode is String && RegExp(r'^[0-9]{6}$').hasMatch(pairCode)
@@ -312,12 +288,11 @@ class ControlledSettings {
       other is ControlledSettings &&
       other.capture == capture &&
       other.fps == fps &&
-      other.listenPort == listenPort &&
-      other.tls == tls;
+      other.listenPort == listenPort;
 
   @override
   int get hashCode =>
-      Object.hash(capture, fps, listenPort, tls);
+      Object.hash(capture, fps, listenPort);
 }
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。

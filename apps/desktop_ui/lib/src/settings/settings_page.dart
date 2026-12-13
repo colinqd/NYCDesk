@@ -97,6 +97,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   UnlockServiceStatus? _unlockStatus;
   String? _unlockMessage;
+  UnlockInstallResult? _unlockInstallResult;
   bool _serviceBusy = false;
 
   @override
@@ -120,7 +121,8 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 是托盘那边写的、`last_tab` 是壳写的、`controlled` 是被控端页写的）。整份重建会把它们
   /// 静默冲回默认值。
   DesktopSettings get _snapshot {
-    final DesktopSettings base = widget.settingsStore?.current ?? widget.initialSettings;
+    final DesktopSettings base =
+        widget.settingsStore?.current ?? widget.initialSettings;
     return base.copyWith(diagnosticsOverlay: _diagnosticsOverlay);
   }
 
@@ -134,8 +136,11 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     } on FileSystemException catch (error) {
       if (mounted) {
-        setState(() => _settingsWarning =
-            '设置未能保存：${error.osError?.message ?? error.message}');
+        setState(
+          () =>
+              _settingsWarning =
+                  '设置未能保存：${error.osError?.message ?? error.message}',
+        );
       }
     }
     widget.onSettingsChanged?.call(updated);
@@ -175,47 +180,51 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _resetIdentity() async {
     final bool? understood = await showDialog<bool>(
       context: context,
-      builder: (BuildContext context) => AlertDialog(
-        key: const Key('settingsIdentityResetDialog1'),
-        title: const Text('重新生成设备身份？'),
-        content: const Text('身份是这台机器的密钥对。重新生成后：\n\n'
-            '· 本机在服务端眼里是一台**新设备**；\n'
-            '· 之前配对的设备会因身份变化被拒绝，需要重新配对；\n'
-            '· 旧身份对应的密钥容器会被删除，无法恢复。'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
+      builder:
+          (BuildContext context) => AlertDialog(
+            key: const Key('settingsIdentityResetDialog1'),
+            title: const Text('重新生成设备身份？'),
+            content: const Text(
+              '身份是这台机器的密钥对。重新生成后：\n\n'
+              '· 本机在服务端眼里是一台**新设备**；\n'
+              '· 之前配对的设备会因身份变化被拒绝，需要重新配对；\n'
+              '· 旧身份对应的密钥容器会被删除，无法恢复。',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                key: const Key('settingsIdentityResetContinue'),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('我已了解，继续'),
+              ),
+            ],
           ),
-          TextButton(
-            key: const Key('settingsIdentityResetContinue'),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('我已了解，继续'),
-          ),
-        ],
-      ),
     );
     if (understood != true || !mounted) {
       return;
     }
     final bool? confirmed = await showDialog<bool>(
       context: context,
-      builder: (BuildContext context) => AlertDialog(
-        key: const Key('settingsIdentityResetDialog2'),
-        title: const Text('最后确认'),
-        content: const Text('现在删除当前身份并立即生成新的一对？'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
+      builder:
+          (BuildContext context) => AlertDialog(
+            key: const Key('settingsIdentityResetDialog2'),
+            title: const Text('最后确认'),
+            content: const Text('现在删除当前身份并立即生成新的一对？'),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const Key('settingsIdentityResetConfirm'),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('重新生成身份'),
+              ),
+            ],
           ),
-          FilledButton(
-            key: const Key('settingsIdentityResetConfirm'),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('重新生成身份'),
-          ),
-        ],
-      ),
     );
     if (confirmed != true || !mounted) {
       return;
@@ -276,10 +285,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _inspectManifest() async {
     final DesktopTrust? trust = widget.trust;
     if (trust == null) {
-      setState(() => _inspection = const ManifestInspection(
-            failure: ManifestFailure.malformed,
-            detail: '当前入口没有验签能力（缺少 native DLL 或未注入信任来源）',
-          ));
+      setState(
+        () =>
+            _inspection = const ManifestInspection(
+              failure: ManifestFailure.malformed,
+              detail: '当前入口没有验签能力（缺少 native DLL 或未注入信任来源）',
+            ),
+      );
       return;
     }
     setState(() {
@@ -288,12 +300,12 @@ class _SettingsPageState extends State<SettingsPage> {
     });
     final Future<ManifestInspection> Function(String) inspect =
         widget.inspectManifest ??
-            (String path) => inspectManifestFile(
-                  path: path,
-                  keys: builtinKeySet(),
-                  verifier: trust.verifier,
-                  now: DateTime.now(),
-                );
+        (String path) => inspectManifestFile(
+          path: path,
+          keys: builtinKeySet(),
+          verifier: trust.verifier,
+          now: DateTime.now(),
+        );
     try {
       final ManifestInspection inspection = await inspect(_manifestPath.text);
       if (mounted) {
@@ -352,7 +364,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _serviceBusy = true;
       _unlockMessage = null;
     });
-    final UnlockServiceResult result = enable ? await controller.start() : await controller.stop();
+    final UnlockServiceResult result =
+        enable ? await controller.start() : await controller.stop();
     if (!mounted) {
       return;
     }
@@ -362,7 +375,8 @@ class _SettingsPageState extends State<SettingsPage> {
       if (result.ok) {
         _unlockMessage = null;
       } else if (result.needsAdmin) {
-        _unlockMessage = '${result.message}；点下面的「以管理员重新授权」，'
+        _unlockMessage =
+            '${result.message}；点下面的「以管理员重新授权」，'
             '或用安装脚本的 sc sdset 授权。';
       } else {
         _unlockMessage = result.message;
@@ -370,26 +384,34 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  /// 一次性提权：以管理员运行安装脚本补上服务控制权限（会弹一次 UAC）。
+  /// 安装/重新授权：弹一次 UAC，把「用户点了否」与真正的失败分别显示。
   ///
   /// 为什么不直接提权跑 `sc start`：权限不是 sc 能自己给的，安装脚本里那一步才是；
   /// 提权跑一个注定没权限的命令只会让用户白弹一次 UAC。
-  Future<void> _elevateUnlockService() async {
+  Future<void> _installUnlockService() async {
     setState(() {
       _serviceBusy = true;
       _unlockMessage = null;
+      _unlockInstallResult = null;
     });
-    final String? error = await widget.unlockService?.elevateAndGrant();
+    final UnlockInstallResult? result = await widget.unlockService?.install();
     if (!mounted) {
       return;
     }
     setState(() {
       _serviceBusy = false;
-      if (error != null) {
-        _unlockMessage = error;
+      _unlockInstallResult = result;
+      if (result == null) {
+        return;
       }
+      if (result.status != null) {
+        _unlockStatus = result.status;
+      }
+      _unlockMessage = result.ok ? null : result.message;
     });
-    await _loadUnlockService();
+    if (result != null && result.ok) {
+      await _loadUnlockService();
+    }
   }
 
   @override
@@ -467,10 +489,11 @@ class _SettingsPageState extends State<SettingsPage> {
             _Banner(
               key: const Key('settingsManifestResult'),
               tone: _inspection!.ok ? _BannerTone.ok : _BannerTone.error,
-              text: _inspection!.ok
-                  ? _inspection!.summary
-                  : '验签失败 · ${_inspection!.summary}'
-                      '${_inspection!.hint == null ? '' : '\n${_inspection!.hint}'}',
+              text:
+                  _inspection!.ok
+                      ? _inspection!.summary
+                      : '验签失败 · ${_inspection!.summary}'
+                          '${_inspection!.hint == null ? '' : '\n${_inspection!.hint}'}',
             ),
           ],
           if (_inspection != null && _inspection!.ok)
@@ -488,7 +511,10 @@ class _SettingsPageState extends State<SettingsPage> {
           if (_importMessage != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(_importMessage!, key: const Key('settingsImportMessage')),
+              child: Text(
+                _importMessage!,
+                key: const Key('settingsImportMessage'),
+              ),
             ),
           const SizedBox(height: 8),
           _buildTrustSection(theme),
@@ -504,10 +530,7 @@ class _SettingsPageState extends State<SettingsPage> {
             value: _diagnosticsOverlay,
             onChanged: _setDiagnosticsOverlay,
           ),
-          Text(
-            '日志与导出在左侧「日志」页（可打开日志目录）。',
-            style: theme.textTheme.bodySmall,
-          ),
+          Text('日志与导出在左侧「日志」页（可打开日志目录）。', style: theme.textTheme.bodySmall),
           if (widget.onStartPreview != null) ...<Widget>[
             const SizedBox(height: 8),
             Align(
@@ -528,7 +551,12 @@ class _SettingsPageState extends State<SettingsPage> {
           const SectionTitle(text: '关于'),
           const SizedBox(height: 6),
           ValueRow(label: '产品', value: kAppName, mono: false, copyable: false),
-          ValueRow(label: '版本', value: 'v$kAppVersion', mono: false, copyable: false),
+          ValueRow(
+            label: '版本',
+            value: 'v$kAppVersion',
+            mono: false,
+            copyable: false,
+          ),
           const ValueRow(
             label: '平台',
             value: 'Windows / Linux 桌面端（Flutter）',
@@ -568,9 +596,10 @@ class _SettingsPageState extends State<SettingsPage> {
               key: const Key('settingsUnlockServiceStatus'),
             ),
             value: unlock?.running ?? false,
-            onChanged: unlock == null || !unlock.manageable || _serviceBusy
-                ? null
-                : (bool value) => _setUnlockService(value),
+            onChanged:
+                unlock == null || !unlock.manageable || _serviceBusy
+                    ? null
+                    : (bool value) => _setUnlockService(value),
           ),
           if (unlock != null && !unlock.manageable)
             Padding(
@@ -598,14 +627,32 @@ class _SettingsPageState extends State<SettingsPage> {
                 if (!unlock.manageable)
                   TextButton.icon(
                     key: const Key('settingsUnlockServiceElevate'),
-                    onPressed: _serviceBusy ? null : () => unawaited(_elevateUnlockService()),
-                    icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
-                    label: const Text('以管理员重新授权'),
+                    onPressed:
+                        _serviceBusy
+                            ? null
+                            : () => unawaited(_installUnlockService()),
+                    icon: const Icon(
+                      Icons.admin_panel_settings_outlined,
+                      size: 18,
+                    ),
+                    // 「未安装」与「装了但没权限」是两件事：按钮必须说清现在要做哪一件。
+                    // UAC 被拒之后这个按钮原地留着，就是重试入口（文案变成「重新安装」）。
+                    label: Text(
+                      unlock.state == UnlockServiceState.notInstalled
+                          ? (_unlockInstallResult?.outcome ==
+                                  UnlockInstallOutcome.cancelled
+                              ? '重新安装'
+                              : '安装远程解锁服务')
+                          : '以管理员重新授权',
+                    ),
                   ),
                 IconButton(
                   key: const Key('settingsUnlockServiceRefresh'),
                   tooltip: '重新查询服务状态',
-                  onPressed: _serviceBusy ? null : () => unawaited(_loadUnlockService()),
+                  onPressed:
+                      _serviceBusy
+                          ? null
+                          : () => unawaited(_loadUnlockService()),
                   icon: const Icon(Icons.refresh, size: 18),
                 ),
               ],
@@ -642,7 +689,8 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设备信息',
       titleTip: const InfoTip(
         key: Key('settingsDeviceInfoTip'),
-        message: '对方核对"是不是这台机器"时念的就是这两串：设备 ID 与指纹。'
+        message:
+            '对方核对"是不是这台机器"时念的就是这两串：设备 ID 与指纹。'
             '换机器或重新生成身份后它们会变。',
       ),
       child: Column(
@@ -652,7 +700,9 @@ class _SettingsPageState extends State<SettingsPage> {
             Text(
               _identityError!,
               key: const Key('settingsIdentityError'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
             )
           else if (identity == null)
             Text(
@@ -666,7 +716,9 @@ class _SettingsPageState extends State<SettingsPage> {
             Text(
               '身份不可用：${identity.error ?? '未知原因'}',
               key: const Key('settingsDeviceIdentityUnavailable'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
             )
           else ...<Widget>[
             ValueRow(
@@ -730,13 +782,12 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          SizedBox(width: 112, child: Text(label, style: theme.textTheme.bodyMedium)),
+          SizedBox(
+            width: 112,
+            child: Text(label, style: theme.textTheme.bodyMedium),
+          ),
           Expanded(
-            child: SelectableText(
-              value,
-              key: key,
-              style: uiMono(size: 13),
-            ),
+            child: SelectableText(value, key: key, style: uiMono(size: 13)),
           ),
         ],
       ),
@@ -759,12 +810,17 @@ class _SettingsPageState extends State<SettingsPage> {
         else if (trust == null)
           Text('读取中…', style: theme.textTheme.bodySmall)
         else ...<Widget>[
-          _factRow(theme, '身份来源', trust.source.label,
-              key: const Key('settingsTrustSource')),
+          _factRow(
+            theme,
+            '身份来源',
+            trust.source.label,
+            key: const Key('settingsTrustSource'),
+          ),
           if (trust.rejected != null)
             _Banner(
               tone: _BannerTone.warning,
-              text: '候选 manifest 被拒，当前用的是${trust.source.label}：'
+              text:
+                  '候选 manifest 被拒，当前用的是${trust.source.label}：'
                   '${trust.rejected!.failure.label}（${trust.rejected!.detail}）',
             ),
         ],
@@ -787,14 +843,23 @@ class _Banner extends StatelessWidget {
     final ColorScheme scheme = theme.colorScheme;
     final (Color background, Color foreground) = switch (tone) {
       _BannerTone.ok => (scheme.primaryContainer, scheme.onPrimaryContainer),
-      _BannerTone.warning => (scheme.tertiaryContainer, scheme.onTertiaryContainer),
+      _BannerTone.warning => (
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+      ),
       _BannerTone.error => (scheme.errorContainer, scheme.onErrorContainer),
     };
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(kRadiusSm)),
-      child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: foreground)),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(kRadiusSm),
+      ),
+      child: Text(
+        text,
+        style: theme.textTheme.bodySmall?.copyWith(color: foreground),
+      ),
     );
   }
 }

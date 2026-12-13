@@ -70,6 +70,11 @@ class UnlockClient {
   // password 由本函数自己清零其内部拷贝；调用方的字符串由调用方负责清零。
   ClientResult Unlock(const std::string& password, std::uint32_t timeout_ms = 15000);
 
+  // 锁屏画面共享：服务端建共享段/事件并投放助手。成功时 result.detail 是 16 位令牌，
+  // 宿主据此打开 Global\NYCDeskLock-<token>-* 对象。Stop 是幂等收尾，失败不重试。
+  ClientResult StartLockScreen(const LockScreenStart& target, std::uint32_t timeout_ms = 8000);
+  ClientResult StopLockScreen(std::uint32_t timeout_ms = 2000);
+
   std::uint64_t next_seq() const noexcept { return seq_ + 1; }
 
  private:
@@ -101,6 +106,15 @@ class RequestHandler {
     // 解锁：把口令交给**目标会话**里的助手进程并等它的结论。
     // 约定：实现**不得**保留口令副本，返回前自己处理掉（服务层已保证传进来的是唯一副本）。
     virtual UnlockOutcome Unlock(const std::string& password, std::string* detail) = 0;
+    // 锁屏画面共享（功能 2）。默认 NotSupported：非 Windows / 未编入这条能力时如实回错，
+    // 调用方据此把画面降级为「不可共享」，而不是假装起了一条永远没有帧的通道。
+    virtual Status StartLockScreen(const LockScreenStart& /*target*/, std::string* /*token*/,
+                                   std::string* /*detail*/) {
+      return Status::NotSupported;
+    }
+    virtual Status StopLockScreen(std::string* /*detail*/) { return Status::NotSupported; }
+    // 连接结束（宿主断开/服务停止）时清掉这条连接持有的共享对象与助手进程。
+    virtual void Shutdown() {}
   };
 
   RequestHandler(Sink* sink, const HmacKey& key);

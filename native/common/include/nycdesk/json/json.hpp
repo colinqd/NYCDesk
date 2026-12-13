@@ -127,6 +127,12 @@ class Value {
     return type_ == Type::Number ? std::string_view(text_) : std::string_view();
   }
 
+  // 覆盖并清空字符串内容（只对 String 生效；其它类型无操作）。
+  //
+  // 只为「用完即抹」的字段存在：口令是 std::string，析构只会把缓冲还给分配器，
+  // 内容还留在那块内存里。调用方在报文走完之后显式抹掉它，不能指望析构。
+  void WipeString() noexcept;
+
   // ---- 容器访问 ----
   std::size_t size() const noexcept;
   // 对象取键；非 object 或键不存在 → nullptr。
