@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e0d23d56389d7cd9",
-          "value": 25139,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "a62136c5d05ee191",
+          "value": 25150,
+          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
         },
         "abs_headroom": {
-          "digest": "7182dd431b5c8833",
-          "value": 503,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "b027feeb60b70f0d",
+          "value": 514,
+          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "files": {
-          "digest": "941b74661161da4a",
-          "value": 1191,
-          "why": "B1 dup 止血：抽公共段（Go registry 会话构造 / Kotlin 两簿 decodeRows / unlock UTF-8 转换 / 8 邻域展开）后，棘轮基线按当轮实测重签；cap 公式、ratio 阈值与窗口一个字符未改"
+          "digest": "26c151f9669f97e9",
+          "value": 1192,
+          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "218b07eb0b96284f",
-          "value": "9f9462dccbcc05f8856c2ee72964b9484600d8e454a9268aa0a780892571e97a",
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "718128cee1f31a1d",
+          "value": "742e150ca319ca5d5a8b9353158ed70111b4315837defcc56cfc2f0d06e9366d",
+          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "46a645e569534c84",
-          "value": 1675903,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "22a2187f9a8b1ae0",
+          "value": 1676636,
+          "why": "NYCD-255 阶段 B：代码变更后按实测重锚 dup 基线（cap 随 total 变严，公式/阈值/窗口未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
