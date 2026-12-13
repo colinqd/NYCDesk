@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "luma.hpp"
+#include "nycdesk/media/grid_walk.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -204,25 +205,15 @@ void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t hei
         if (py > max_y) {
           max_y = py;
         }
-        for (int dy = -1; dy <= 1; ++dy) {
-          for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dy == 0) {
-              continue;
-            }
-            const int nx = static_cast<int>(px) + dx;
-            const int ny = static_cast<int>(py) + dy;
-            if (nx < 0 || ny < 0 || nx >= static_cast<int>(cols) || ny >= static_cast<int>(rows)) {
-              continue;
-            }
-            const std::size_t neighbour =
-                static_cast<std::size_t>(ny) * cols + static_cast<std::uint32_t>(nx);
-            if (text[neighbour] == 0 || visited[neighbour] != 0) {
-              continue;
-            }
-            visited[neighbour] = 1;
-            stack.push_back(static_cast<std::uint32_t>(neighbour));
-          }
-        }
+        detail::ForEachNeighbour8(
+            cols, rows, px, py,
+            [&text, &visited](std::uint32_t neighbour) {
+              return text[neighbour] != 0 && visited[neighbour] == 0;
+            },
+            [&visited, &stack](std::uint32_t neighbour) {
+              visited[neighbour] = 1;
+              stack.push_back(neighbour);
+            });
       }
       if (component.size() < min_cells) {
         continue;

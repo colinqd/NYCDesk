@@ -229,14 +229,10 @@ class LockScreenInput final : public media::InputBackend {
     if (utf8.empty()) {
       return Status::Ok;
     }
-    const int units = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                            static_cast<int>(utf8.size()), nullptr, 0);
-    if (units <= 0) {
+    std::vector<wchar_t> wide;
+    if (!detail::Utf8ToWide(utf8, &wide)) {
       return Status::InvalidArgument;
     }
-    std::vector<wchar_t> wide(static_cast<std::size_t>(units), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
-                          wide.data(), units);
     // 一条输入记录的 text 只有 kLockTextUnits 个 UTF-16 码元；更长的文本必须拆成多条，
     // 截断会让用户少打几个字符（锁屏口令里少一个字符就是一次失败尝试）。
     Status status = Status::Ok;

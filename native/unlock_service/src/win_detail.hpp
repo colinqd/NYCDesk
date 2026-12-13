@@ -18,12 +18,37 @@
 
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "nycdesk/unlock/platform.hpp"
 
 namespace nycdesk {
 namespace unlock {
 namespace detail {
+
+// 严格 UTF-8 → UTF-16：非法字节返回 false，**不猜、不截断**。
+//
+// helper_win 的口令注入与 lock_screen_host 的文本注入各写过一遍同一段「两次
+// MultiByteToWideChar」；两处的失败后果不同（拒绝注入 / 拒绝这条输入），但转换本身只有一份。
+inline bool Utf8ToWide(std::string_view utf8, std::vector<wchar_t>* out) {
+  if (out == nullptr) {
+    return false;
+  }
+  out->clear();
+  if (utf8.empty()) {
+    return true;
+  }
+  const int units = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                          static_cast<int>(utf8.size()), nullptr, 0);
+  if (units <= 0) {
+    return false;
+  }
+  out->assign(static_cast<std::size_t>(units), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
+                        out->data(), units);
+  return true;
+}
 
 // 「<做什么>（win32=<码>）<系统消息>」。系统消息由 FormatMessage 给，末尾的换行与空格去掉。
 inline std::string Win32Text(const char* what, DWORD code) {

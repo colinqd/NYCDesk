@@ -10,6 +10,7 @@
 #include <cstdlib>
 
 #include "luma.hpp"
+#include "nycdesk/media/grid_walk.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -160,25 +161,12 @@ void FrameChangeDetector::ComputeGeometry(std::uint32_t width, std::uint32_t hei
         flood_stack_.pop_back();
         const std::uint32_t x = index % gw;
         const std::uint32_t y = index / gw;
-        for (int dy = -1; dy <= 1; ++dy) {
-          for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dy == 0) {
-              continue;
-            }
-            const int nx = static_cast<int>(x) + dx;
-            const int ny = static_cast<int>(y) + dy;
-            if (nx < 0 || ny < 0 || nx >= static_cast<int>(gw) || ny >= static_cast<int>(gh)) {
-              continue;
-            }
-            const std::size_t neighbour =
-                static_cast<std::size_t>(ny) * gw + static_cast<std::uint32_t>(nx);
-            if (dirty_mask_[neighbour] != 1) {
-              continue;
-            }
-            dirty_mask_[neighbour] = 2;
-            flood_stack_.push_back(static_cast<std::uint32_t>(neighbour));
-          }
-        }
+        detail::ForEachNeighbour8(
+            gw, gh, x, y, [this](std::uint32_t neighbour) { return dirty_mask_[neighbour] == 1; },
+            [this](std::uint32_t neighbour) {
+              dirty_mask_[neighbour] = 2;
+              flood_stack_.push_back(neighbour);
+            });
       }
     }
   }

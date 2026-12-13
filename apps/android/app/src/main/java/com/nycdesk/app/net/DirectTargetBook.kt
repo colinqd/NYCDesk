@@ -73,20 +73,15 @@ object DirectTargetBook {
      */
     fun decode(text: String?, migratedAt: Long = 0L): Book {
         val opened = StoredBookCodec.open(text, "targets") ?: return Book(emptyList(), null)
-        val entries = ArrayList<Entry>(opened.rows.size)
-        for (item in opened.rows) {
-            val entry = entryOf(item) ?: continue
-            val withTime = entry.copy(
+        val ordered = opened.decodeRows(MAX_TARGETS) { item ->
+            val entry = entryOf(item) ?: return@decodeRows null
+            entry.copy(
                 lastUsed = StoredTime.read((item as? Map<*, *>)?.get("last_used"))
                     ?: opened.legacyTimes[entry.key]
                     ?: opened.legacyTimes[entry.addr]
                     ?: migratedAt,
             )
-            if (entries.none { it.key == withTime.key } && entries.size < MAX_TARGETS) entries.add(withTime)
         }
-        // 顺序按最近使用：外部写下的文件（手改过、别的端）不必信它的行序。
-        // sortedByDescending 是稳定排序，所以「同一时间」的旧数据保持原顺序。
-        val ordered = entries.sortedByDescending { it.lastUsed }
         val selected = StoredBookCodec.selectedOf(
             opened.root,
             ordered.flatMap { listOf(it.addr to it.addr, it.key to it.addr) }.toMap(),

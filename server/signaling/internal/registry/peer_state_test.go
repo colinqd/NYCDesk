@@ -27,19 +27,11 @@ type peerStateSink struct {
 func newPeerStateSession(t *testing.T, sessionID SessionID) (Registry, Peer, Peer, *peerStateSink, *peerStateSink) {
 	t.Helper()
 	reg, _ := newTestRegistry(t, nil)
-	ctx := context.Background()
 	registerDevice(t, reg, "dev-host")
 	hostSink, viewerSink := &peerStateSink{}, &peerStateSink{}
 	hostPeer := collectPeerWithStates("p-host", "dev-host", nil, &hostSink.events)
 	viewerPeer := collectPeerWithStates("p-view", "", nil, &viewerSink.events)
-	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
-		t.Fatalf("AttachPeer(host): %v", err)
-	}
-	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
-		SessionID: sessionID, Target: "dev-host", Requester: viewerPeer,
-	}); err != nil {
-		t.Fatalf("ConnectWithPeer: %v", err)
-	}
+	newViewerSessionPeers(t, reg, sessionID, hostPeer, viewerPeer)
 	return reg, hostPeer, viewerPeer, hostSink, viewerSink
 }
 

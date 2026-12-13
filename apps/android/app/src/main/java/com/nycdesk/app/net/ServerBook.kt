@@ -79,23 +79,18 @@ object ServerBook {
      */
     fun decode(text: String?, migratedAt: Long = 0L): Book {
         val opened = StoredBookCodec.open(text, "servers") ?: return Book(emptyList(), null)
-        val entries = ArrayList<Entry>(opened.rows.size)
-        for (item in opened.rows) {
-            val map = item as? Map<*, *> ?: continue
-            val server = serverOf(map) ?: continue
+        val ordered = opened.decodeRows(MAX_SERVERS) { item ->
+            val map = item as? Map<*, *> ?: return@decodeRows null
+            val server = serverOf(map) ?: return@decodeRows null
             val addr = server.addr
-            val entry = Entry(
+            Entry(
                 host = server.host,
                 port = server.port,
                 name = (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 pin = readPin(map["pin"]),
                 lastUsed = StoredTime.read(map["last_used"]) ?: opened.legacyTimes[addr] ?: migratedAt,
             )
-            if (entries.none { it.addr == addr } && entries.size < MAX_SERVERS) entries.add(entry)
         }
-        // 顺序按最近使用：外部写下的文件（别的端、手改过）不必信它的行序。
-        // sortedBy 是稳定排序，所以「同一时间」的旧数据保持原顺序。
-        val ordered = entries.sortedByDescending { it.lastUsed }
         val selected = StoredBookCodec.selectedOf(opened.root, ordered.associate { it.addr to it.addr })
         return Book(ordered, selected)
     }

@@ -106,15 +106,12 @@ bool TapEnter(std::string* detail) {
 //   扫描码注入产生的是 VK_PACKET，对话框里的编辑框拿不到 WM_CHAR，密码框根本不会出现字符；
 //   只有 UNICODE 注入能让登录界面把口令收进编辑框。
 bool TypePassword(const std::string& utf8, std::string* detail) {
-  const int units = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                          static_cast<int>(utf8.size()), nullptr, 0);
-  if (units <= 0) {
+  std::vector<wchar_t> wide;
+  if (!detail::Utf8ToWide(utf8, &wide)) {
     *detail = "口令不是合法 UTF-8";
     return false;
   }
-  std::vector<wchar_t> wide(static_cast<std::size_t>(units), L'\0');
-  ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()),
-                        wide.data(), units);
+  const auto units = static_cast<int>(wide.size());
   INPUT batch[kInputBatch]{};
   UINT count = 0;
   for (int index = 0; index < units; ++index) {

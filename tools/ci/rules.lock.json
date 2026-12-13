@@ -5,12 +5,12 @@
         "abs_cap": {
           "digest": "7231f482d9ca0e97",
           "value": 25138,
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "abs_headroom": {
-          "digest": "c6f3ac57944a5314",
-          "value": 33,
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "digest": "5344c4110f483793",
+          "value": 502,
+          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0b88462788ee9e89",
-          "value": 25105,
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "digest": "c668da6a000650c9",
+          "value": 24636,
+          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "files": {
-          "digest": "58eb0dd988df36c5",
-          "value": 1190,
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "digest": "941b74661161da4a",
+          "value": 1191,
+          "why": "B1 dup 止血：抽公共段（Go registry 会话构造 / Kotlin 两簿 decodeRows / unlock UTF-8 转换 / 8 邻域展开）后，棘轮基线按当轮实测重签；cap 公式、ratio 阈值与窗口一个字符未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "20b215451940bbce",
-          "value": "aa44e5704134d87cde393cdc3e7058f271d975913c191e9e72a5926d11f7d1ab",
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "digest": "a5ba1a24cb589c15",
+          "value": "75099f8bd1323b29193f087f5fb19466b0fbc640dd68faf48326014e5a74a96a",
+          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e3935ae27a577d78",
-          "value": 1675872,
-          "why": "NYCD-251 删掉重复的连接/被控状态标识（-650 行）后 total_tokens 变小，dup 的 cap 是比例制（1.5% × total），cap 与 headroom 随之变严：25170/66 -> 25138/33。不是放宽阈值，是记录本次实测。"
+          "digest": "65cc1832e30fabb2",
+          "value": 1675898,
+          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

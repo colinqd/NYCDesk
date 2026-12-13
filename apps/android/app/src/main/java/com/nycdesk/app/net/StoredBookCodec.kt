@@ -125,3 +125,21 @@ internal object StoredBookCodec {
         return kept to nextSelected
     }
 }
+
+/**
+ * 解析 + 逐条跳过坏记录 + 按 key 去重 + 截到上限 + 按最近使用排序。
+ *
+ * 两条簿的这段循环逐行相同，只有 `parse` 与上限不同；各写一遍就是「改一处漏一处」
+ * （含排序：`sortedByDescending` 是稳定排序，同一时间的旧数据保持原序，这条约定也只留一处）。
+ */
+internal fun <T : StoredBookCodec.Row> StoredBookCodec.Opened.decodeRows(
+    max: Int,
+    parse: (Any?) -> T?,
+): List<T> {
+    val entries = ArrayList<T>(rows.size)
+    for (item in rows) {
+        val entry = parse(item) ?: continue
+        if (entries.none { it.key == entry.key } && entries.size < max) entries.add(entry)
+    }
+    return entries.sortedByDescending { it.lastUsed }
+}

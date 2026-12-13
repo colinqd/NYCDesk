@@ -618,7 +618,6 @@ func newViewerSessionWith(t *testing.T, mutate func(*Options), sessionID Session
 	viewerSink *[]any) (Registry, Peer, Peer, *fakeClock) {
 	t.Helper()
 	reg, clock := newTestRegistry(t, mutate)
-	ctx := context.Background()
 	registerDevice(t, reg, "dev-host")
 	if hostSink == nil {
 		hostSink = new([]any)
@@ -628,6 +627,18 @@ func newViewerSessionWith(t *testing.T, mutate func(*Options), sessionID Session
 	}
 	hostPeer := collectPeer("p-host", "dev-host", hostSink)
 	viewerPeer := collectPeer("p-view", "", viewerSink)
+	newViewerSessionPeers(t, reg, sessionID, hostPeer, viewerPeer)
+	return reg, hostPeer, viewerPeer, clock
+}
+
+// newViewerSessionPeers 只做「host 连接挂上 + viewer 发起 connect」这两步。
+//
+// 为什么单独抽出来：newViewerSessionWith 与 peer_state 的用例各自造自己的 Peer（一个只收
+// 内容流、一个连 peer_state 一起收），但这两步必须只有一份实现 —— 各抄一遍正是 dup 门禁
+// 要抓的那类重复（比例制，多写一份不会变安全）。attach/connect 的失败措辞也只有一处维护。
+func newViewerSessionPeers(t *testing.T, reg Registry, sessionID SessionID, hostPeer, viewerPeer Peer) {
+	t.Helper()
+	ctx := context.Background()
 	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
 		t.Fatalf("AttachPeer(host): %v", err)
 	}
@@ -636,5 +647,4 @@ func newViewerSessionWith(t *testing.T, mutate func(*Options), sessionID Session
 	}); err != nil {
 		t.Fatalf("ConnectWithPeer: %v", err)
 	}
-	return reg, hostPeer, viewerPeer, clock
 }
