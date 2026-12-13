@@ -844,6 +844,10 @@ class ChainServer {
       return false;
     }
     port_ = ntohs(address.sin_port);
+    // accept 也要有上限：客户端连不上（Dial 失败）时，没有这条超时 `Join()` 会永久挂住，
+    // 于是一次普通的连接失败会表现成"整轮测试卡死"，而不是一条有原因的红。
+    timeval accept_timeout{5, 0};
+    (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &accept_timeout, sizeof(accept_timeout));
     thread_ = std::thread([this]() { Accept(); });
     return true;
   }
