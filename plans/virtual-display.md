@@ -210,7 +210,8 @@ pnputil /add-driver "%~dp0..\display\NYCDeskVDisplay.inf" /install
 
 ```bat
 rem uninstall-display.cmd（随安装器落盘，且被写进设置页的错误提示里）
-"%EXE%" 停止宿主不在这里做（见 §5）
+rem 宿主要先停：驱动删掉之后它就抓不到画面了（见 §5 风险 #2）
+"%EXE%" 没有停宿主的动词，这一步由安装器自己 Stop-Process（按 §5 的顺序）
 pnputil /delete-driver NYCDeskVDisplay.inf /uninstall /force
 sc stop NYCDeskVDisplayService & sc delete NYCDeskVDisplayService
 ```

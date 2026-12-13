@@ -47,7 +47,10 @@ Windows 枚举在 `native/common/include/nycdesk/platform/display_topology_win.h
 `SetDisplayConfig` 全返回 87；会话挂在 `WinDisc 1920×1080`（无显示器时的空头），
 整屏采样 `avg_luma=0`；物理内屏 `IVO0621` 在 PnP 是 `Unknown`，`WmiMonitorID` 枚举不到已连显示器。
 NYCD-243 的现场曾是 `indirect_only`（唯一活动输出是 ToDesk 虚拟显示器 `VDisplay00`），
-两个现场相隔几周，说明同一台机器会在这两态之间来回跳。
+两个现场相隔几周，说明同一台机器会在这两态之间来回跳；2026-12-14 该机内屏恢复
+（`Integrated Monitor` 状态 OK、1920×1080 为主屏），同一份宿主二进制立刻改报
+`host_display state=ok active=1 indirect=0 direct=1`——**三态是环境事实，会随合盖/接屏来回变**，
+所以它每次启动都要重测，不能缓存。
 
 ## 装上间接显示驱动之后，拓扑会是 `indirect_only` —— 那正是我们要的状态
 
@@ -60,7 +63,7 @@ NYCD-243 的现场曾是 `indirect_only`（唯一活动输出是 ToDesk 虚拟�
   所以提示条那句话仍然如实，只是它现在说的是「本程序的面板看不见」，而不是「这台机器坏了」。
 
 宿主侧因此用另一个键区分这两件事：`virtual=1` 表示活动输出里有 NYCDesk 自己的虚拟显示器
-（判据见 `plans/virtual-display.md` §6）。`state=indirect_only virtual=1` 是**成功**形态；
+（判据见 `plans/virtual-display.md` §4）。`state=indirect_only virtual=1` 是**成功**形态；
 `state=indirect_only virtual=0` 才是「别人的虚拟显示器、我们插不上手」。
 
 ## 启动自证
