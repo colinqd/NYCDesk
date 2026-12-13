@@ -25,6 +25,13 @@
 | `native-mingw` | windows-2025 | mingw.configure / build / ctest | 27 min |
 | `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 27 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
+| `linux-media-tls` | ubuntu-24.04 | linux-media.tls（`native/linux_media/container/run-tls-ci.sh`，只依赖 libssl-dev） | 15 min |
+
+**`linux-media-tls` 为什么单独一条**：`tls_openssl.cpp` 原来只挂在 capture 级（要 X11/libva/openh264），
+而 capture 级不在任何车道里 —— 于是这个文件一行都没被 CI 编译过，NYCD-254 的「钉中间 CA 只比 SPKI
+不验签发」因此活了很久。这条车道只装 `libssl-dev`，把 TLS 级真的编进来、真的跑用例，并用
+`tools/ci/tls_cases.py` **逐条核对必需用例名**（含「自签叶子」「外来叶子」两条坏输入）：用例被摘掉
+时 ctest 仍是 100% 通过、但核对器会红（反向护栏见 §2.2）。
 
 job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本机实测 `flutter-desktop` 约 10–12 分钟、
 `android-unit` 约 4 分钟；拆出 `flutter-build` 是为了不让构建把测试 job 推过 25 分钟）。
@@ -49,6 +56,25 @@ msvc.build 12 + msvc.ctest 10，就是这么一种「看着有余量、其实零
 **加步骤或抬步骤上限时**：先改 `steps.json` 的 `timeout_min`，再按算式抬 job 预算，两处一起改，
 否则 `--verify-workflow` 报 `timeout_min=… 不够` 或 `两处不一致`。ctest 步骤还有一条更硬的约束：
 上限必须容得下 `--repeat until-pass:N` 的最坏情况——`套件时长 + 最慢用例 ×(N−1) + 60 s`。
+
+### 2.2 用例名逐条核对（`linux-media-tls` 的反向护栏，NYCD-254）
+
+ctest 的 `100% tests passed` 只说明「跑了的那几条都过了」，它**不知道**应该跑几条。
+用例被从源代码或 CMake 目标里摘掉时，数字变小、结论仍是全绿 —— 本仓库把这种状态叫「绿但没跑」，
+NYCD-254 的 P0 就是它的极端形态（整个文件不在任何车道里被编译）。
+
+所以 `linux-media-tls` 的最后一步是 `tools/ci/tls_cases.py`：它把「必须有」的用例名写成常量
+（三条钉中间 CA 的身份判据，含「自签叶子」「外来叶子」两条坏输入；外加错 pin、缺链、握后票据三条），
+跑一遍二进制并逐个确认名字以 `[       OK ] <name>` 出现。它自己先用 `--selftest` 证明会红
+（缺一条 / 一条失败 / 退出码非 0 三种合成输入），再核对真的二进制。
+
+反向护栏 2026-12-13 实测（两次变异，都是「摘掉」）：
+
+| 变异 | 现象 | 车道 |
+|---|---|---|
+| 改掉一条必需用例的名字（= 从源码里摘掉它） | `缺少必需用例：tls_openssl_pinned_ca_rejects_self_signed_leaf`，`TLS-CASES 5/6 required cases present -> FAIL`，而 ctest 自身仍是 4/4 通过 | **红（exit 1）** |
+| 把 TLS 级整个从 CMake 里摘掉 | `No tests were found!!!` + `TLS-CASES 0/6 … -> FAIL` | **红（exit 1）** |
+| 还原后重跑 | `TLS-CASES 6/6 … -> PASS` | 绿（exit 0） |
 
 ## 3. 本地镜像
 

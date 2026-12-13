@@ -1,14 +1,17 @@
-# native/linux_media —— Linux 平台媒体层，按**外部依赖**分两级构建（W3.1）
+# native/linux_media —— Linux 平台媒体层，按**外部依赖**分三级构建（W3.1）
 #
 #   第 1 级 transport：POSIX socket 填表（socket_linux.cpp + common 的 net_socket.cpp）
 #                      + evdev 键映射（keymap_evdev.cpp + common 的 keymap.cpp）。
 #                      只要 libc/pthread，任何 Linux 容器（含没装 X11 头的最小镜像）都能编能测。
+#   第 1.5 级 tls    ：OpenSSL 3.x 的客户端/服务端 provider 与服务端身份（tls_openssl.cpp）
+#                      + 设备身份。只依赖 libssl-dev —— 单独一级是为了让它有一条**不拖
+#                      X11/libva** 的车道（NYCD-254：它藏在 capture 里时没被任何车道编译过）。
 #   第 2 级 capture  ：X11 / VA-API / XTest 那一侧的入口 —— platform_caps 能力探测
 #                      + 工具链闸门（证明 libX11/libXext/libXtst/libva 的头部与库真的可用）。
 #
 # 为什么必须分级：此前 README 用一句 BLOCKED 盖住了整个目录，于是一个**已经能跑通**的
-# socket 套件也被挡在 CI 门外，Linux 传输层只能靠人临时开 WSL 验一次。两级的差别只有
-# 外部依赖，所以开关也按依赖切：缺 X11 头的机器照样该守住 transport 级。
+# socket 套件也被挡在 CI 门外，Linux 传输层只能靠人临时开 WSL 验一次。几级的差别只有
+# 外部依赖，所以开关也按依赖切：缺 X11 头的机器照样该守住 transport 与 tls 级。
 #
 # 为什么是独立工程（与 native/win_media 同理）：
 #   native/ 顶层工程是「平台无关 + MinGW 单测」口径；这里必须是 Linux 上的 GCC/Clang，
@@ -17,16 +20,19 @@
 # 开关默认值的取舍：
 #   * NYCDESK_LINUX_MEDIA 默认 OFF —— 顶层 native/ 构建是 MinGW 口径，平台层从不进那条
 #     构建；在 Windows 机上打开只会 FATAL。要保持「一条命令建 common」的现状，默认必须 OFF。
+#     MEDIA=ON 时第 1.5 级（tls）自动包含：capture 级要用它。
+#   * NYCDESK_LINUX_TLS 默认 OFF —— 只想验 TLS 时单独打开（不建 capture，也就不需要 X11）。
 #   * NYCDESK_LINUX_CAPTURE 默认 OFF —— capture 级在真实实现落地（W3.8）前只有探测骨架，
 #     而它要求 libva-dev 等开发包；默认关掉，`LIBVA 缺失` 就不会打断只想验 transport 的机器。
 #     CI 用容器显式打开（依赖由镜像保证），核心 Linux 桌面开发机也同样显式打开。
 #
 # 用法（Linux，或 WSL2/Docker）：
 #   cmake -S native/linux_media -B build/linux_media -G Ninja \
-#         -DNYCDESK_LINUX_MEDIA=ON [-DNYCDESK_LINUX_CAPTURE=ON]
+#         -DNYCDESK_LINUX_MEDIA=ON [-DNYCDESK_LINUX_CAPTURE=ON] [DNYCDESK_LINUX_TLS 自动 ON]
 #   cmake --build build/linux_media
 #   ctest --test-dir build/linux_media --output-on-failure
-# 容器内一条命令见 README「容器」一节（container/run-ci.sh）。
+#   只验 TLS：-DNYCDESK_LINUX_TLS=ON（MEDIA/CAPTURE 都 OFF，只需要 libssl-dev）
+# 容器内一条命令见 README「容器」一节（container/run-ci.sh 与 container/run-tls-ci.sh）。
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -37,10 +43,21 @@ endif()
 
 option(NYCDESK_LINUX_MEDIA "构建 Linux 平台媒体层（仅 Linux + GCC/Clang）" OFF)
 option(NYCDESK_LINUX_CAPTURE "额外构建 X11/VA-API/XTest 级（需要 X11 与 libva 开发包）" OFF)
+# 第 1.5 级：TLS（OpenSSL）与设备身份。拆出来的理由只有一个 —— **它必须有自己的车道**：
+# 这一级只依赖 libssl-dev，而 capture 级还拖 X11/libva/openh264。放在 capture 里时
+# `tls_openssl.cpp` 不在任何车道被编译，NYCD-254 那个「只比 SPKI 不验签发」的 P0 因此活了很久。
+# MEDIA=ON 时自动带上本机（capture 需要它），也可以只用 -DNYCDESK_LINUX_TLS=ON 单独建。
+option(NYCDESK_LINUX_TLS "构建 OpenSSL TLS 级（只需 libssl-dev，供 tls 车道使用）" OFF)
 
-if(NOT NYCDESK_LINUX_MEDIA)
-  message(STATUS "NYCDESK_LINUX_MEDIA=OFF → 跳过 native/linux_media（默认不构建）")
+if(NOT NYCDESK_LINUX_MEDIA AND NOT NYCDESK_LINUX_TLS)
+  message(STATUS "NYCDESK_LINUX_MEDIA=OFF 且 NYCDESK_LINUX_TLS=OFF → 跳过 native/linux_media（默认不构建）")
   return()
+endif()
+
+if(NYCDESK_LINUX_CAPTURE AND NOT NYCDESK_LINUX_MEDIA)
+  message(FATAL_ERROR
+    "NYCDESK_LINUX_CAPTURE=ON 需要 NYCDESK_LINUX_MEDIA=ON：capture 级用的是 transport 级的 socket 实现。"
+    "只想验 TLS 请用 -DNYCDESK_LINUX_TLS=ON（capture 保持 OFF）。")
 endif()
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -134,6 +151,64 @@ add_test(NAME socket_linux COMMAND linux_media_tests --filter=socket_linux)
 add_test(NAME linux_media_transport_all_suites COMMAND linux_media_tests)
 
 # ---------------------------------------------------------------------------
+# 第 1.5 级：tls（OpenSSL；MEDIA=ON 时也自动包含，capture 级要用它）
+# ---------------------------------------------------------------------------
+# 为什么单独一级而不是塞进 capture：TLS 代码只依赖 libssl-dev，capture 还要 X11/libva/openh264。
+# 两级混在一起时「缺 X11 头」会连带让 TLS 一行都编不到 —— 2026-12 之前就是这样，
+# `tls_openssl.cpp` 不在任何 CI 车道里被编译，NYCD-254 的 P0 因此没人看见（见车道 linux-media-tls）。
+if(NYCDESK_LINUX_TLS OR NYCDESK_LINUX_MEDIA)
+  find_package(OpenSSL REQUIRED)
+
+  # 独立构建时把需要的 common 源文件编进本库（与 transport/capture 同一条规则，理由见上）。
+  set(NYCDESK_LINUX_TLS_COMMON
+    # 持久身份文件（NYCD-171）：路径/原子写/删除 + 它依赖的原子写与系统 CSPRNG。
+    ${NYCDESK_COMMON_DIR}/src/transport/stored_identity_file.cpp
+    ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
+    ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
+  )
+  if(NYCDESK_LINUX_COMMON_LIB)
+    set(NYCDESK_LINUX_TLS_COMMON "")
+  endif()
+
+  add_library(nycdesk_linux_tls STATIC
+    tls_openssl.cpp
+    device_identity_linux.cpp
+    ${NYCDESK_LINUX_TLS_COMMON}
+  )
+  target_include_directories(nycdesk_linux_tls
+    PUBLIC ${NYCDESK_COMMON_INCLUDE}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_compile_options(nycdesk_linux_tls PRIVATE ${NYCDESK_LINUX_FLAGS})
+  # transport 是 PUBLIC：TLS 的 Socket 抽象就是它填的表。
+  target_link_libraries(nycdesk_linux_tls PUBLIC nycdesk_linux_transport OpenSSL::SSL OpenSSL::Crypto)
+  if(NYCDESK_LINUX_COMMON_LIB)
+    target_link_libraries(nycdesk_linux_tls PUBLIC ${NYCDESK_LINUX_COMMON_LIB})
+  endif()
+
+  add_executable(linux_media_tls_tests
+    ${NYCDESK_TEST_DIR}/run_tests.cpp
+    tests/tls_openssl_test.cpp
+  )
+  target_include_directories(linux_media_tls_tests
+    PRIVATE
+      ${NYCDESK_TEST_DIR}
+      ${NYCDESK_COMMON_INCLUDE}
+      ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_compile_options(linux_media_tls_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
+  target_link_libraries(linux_media_tls_tests PRIVATE nycdesk_linux_tls)
+
+  # 三个粒度：按套件名过滤（便于抓单条红）、整条 TLS 过滤（tls_ 前缀，含票据用例）、全跑。
+  # 用例名逐条核对由 `python tools/ci/tls_cases.py` 做 —— 只报 ctest 的 "N passed" 不够：
+  # 用例被摘掉时数字会变小但仍然"全绿"（「绿但没跑」，见 CREW）。
+  add_test(NAME tls_openssl COMMAND linux_media_tls_tests --filter=tls_openssl)
+  add_test(NAME tls_server COMMAND linux_media_tls_tests --filter=tls_server)
+  add_test(NAME tls_all COMMAND linux_media_tls_tests --filter=tls_)
+  add_test(NAME linux_media_tls_all_suites COMMAND linux_media_tls_tests)
+endif()
+
+# ---------------------------------------------------------------------------
 # 第 2 级：capture（X11 + libva，仅 NYCDESK_LINUX_CAPTURE=ON）
 # ---------------------------------------------------------------------------
 # 关掉这一级时 transport 级仍完整可编可测 —— 这正是「拆开 BLOCKED」要的效果：
@@ -164,10 +239,9 @@ if(NYCDESK_LINUX_CAPTURE)
   # 编码能力探测必须走渲染节点：它不该依赖「有没有 DISPLAY」，容器里的 CI 没有 X 也要能判。
   pkg_check_modules(NYCDESK_LIBVA_DRM REQUIRED IMPORTED_TARGET libva-drm>=1.0)
 
-  # TLS：Windows 用 Schannel（SSPI），Linux 用 OpenSSL 3.x。宿主的会话通道与信令客户端
-  # 都走 transport::CreateTlsProvider / CreateTlsServerIdentity，所以这一层缺了
-  # 「Linux 能当被控端跑起来」就不成立（见 native/linux_media/README.md 的阻塞项）。
-  find_package(OpenSSL REQUIRED)
+  # TLS（宿主的会话通道与信令客户端都走 transport::CreateTlsProvider /
+  # CreateTlsServerIdentity）由第 1.5 级提供：`OpenSSL::*` 在那里 find_package，
+  # 这里只链接 `nycdesk_linux_tls`（见下面 target_link_libraries）。
 
   # 软件 H.264：OpenH264（BSD）。为什么不是 x264（GPL）见 encoder_openh264.hpp。
   #
@@ -256,10 +330,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # schema_rev 29（COL-255）：主控端播放 + 被控端外放静音。都未接 —— 如实 NotSupported；
     # 两份实现合在一个文件里（同一份语义只能写一次）。
     av_playback_stubs_linux.cpp
-    # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份。
-    # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
-    tls_openssl.cpp
-    device_identity_linux.cpp
+    # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份不在本目标里：
+    # 它们是第 1.5 级的 `nycdesk_linux_tls`，宿主链接它（见下面的 target_link_libraries）。
     # 宿主单实例（flock + 记录 + 进程核对）：与 Windows 版同一套语义。
     host_instance_linux.cpp
     # 生命周期归属（父进程消失 → 宿主收工）：Windows 是等句柄，这里是轮询 /proc 的创建时刻。
@@ -278,7 +350,7 @@ if(NYCDESK_LINUX_CAPTURE)
   target_link_libraries(nycdesk_linux_capture
     PRIVATE X11::X11 X11::Xext X11::Xtst X11::Xrandr PkgConfig::NYCDESK_LIBVA
             PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264 nycdesk_linux_transport
-            OpenSSL::SSL OpenSSL::Crypto
+            nycdesk_linux_tls
   )
   if(NYCDESK_LINUX_COMMON_LIB)
     target_link_libraries(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_COMMON_LIB})
@@ -298,7 +370,6 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/x11_display_test.cpp
     tests/x11_capture_test.cpp
     tests/xtest_backend_test.cpp
-    tests/tls_openssl_test.cpp
     tests/viewer_cpu_test.cpp
     tests/h264_encoder_test.cpp
     tests/media_engine_test.cpp
@@ -326,8 +397,8 @@ if(NYCDESK_LINUX_CAPTURE)
   add_test(NAME x11_capture COMMAND linux_media_capture_tests --filter=x11_capture)
   # 注入同样需要活的 X server（XTest 是 X 扩展），跳过口径与 x11_capture 一致。
   add_test(NAME xtest COMMAND linux_media_capture_tests --filter=xtest)
-  # TLS 用例只要 127.0.0.1，不需要 X：容器里也能跑。
-  add_test(NAME tls_openssl COMMAND linux_media_capture_tests --filter=tls_openssl)
+  # TLS 用例在第 1.5 级（`linux_media_tls_tests`）：它不需要 X server，也就不该挂在
+  # 「要 Xvfb 才有意义」的车道里（挂在这里时，缺 X11 头的机器连编都编不到）。
   # 解码 + CPU 渲染：不需要 X server，合成输入。
   add_test(NAME viewer_cpu COMMAND linux_media_capture_tests --filter=viewer_cpu)
   # W3.4：h264_encoder 不需要 X（合成输入），media_engine 需要活的 X server。

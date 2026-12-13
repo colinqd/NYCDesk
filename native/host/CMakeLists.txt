@@ -76,6 +76,9 @@ set(NYCDESK_LINUX_FLAGS -Wall -Wextra -Wpedantic -Werror)
 # （CMake 的 $<LINK_GROUP:RESCAN> 需要 3.24，Ubuntu 22.04 的 3.22 没有。）
 add_library(nycdesk_linux_runtime INTERFACE)
 target_link_libraries(nycdesk_linux_runtime INTERFACE
+  # TLS 级单独成库（NYCD-254 的后续）：它要在只有 libssl-dev 的车道上就能编，所以不能
+  # 再藏在 capture 里。链接顺序放在 capture 之前：capture 依赖它，不是反过来。
+  nycdesk_linux_tls
   nycdesk_linux_capture nycdesk_linux_transport nycdesk_common
 )
 
