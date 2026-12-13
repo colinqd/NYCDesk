@@ -2149,15 +2149,22 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getBoolean(MediaConsent.KEY_MICROPHONE, MediaConsent.default())
 
-    /** 按状态机重画被控页：状态行、端口/配对码、指纹、按钮、缺权限/缺能力的说明。 */
-    /** 底部状态条里的被控一句话（短，不挤掉版本号）。 */
-    /** 被控三态的唯一文案与颜色（顶栏/标题徽标/底部状态栏共用，避免三处各写一套）。 */
-    private fun hostBadgeState(): Pair<String, AppShell.Tone> = when (hostEngine.snapshot().state) {
-        HostUiController.State.WAITING -> "等待连接" to AppShell.Tone.PRIMARY
-        HostUiController.State.CONTROLLING -> "被控中" to AppShell.Tone.SUCCESS
-        HostUiController.State.STOPPING -> "正在断开" to AppShell.Tone.PRIMARY
-        HostUiController.State.CONSENT -> "等授权" to AppShell.Tone.PRIMARY
-        HostUiController.State.IDLE -> "未开启" to AppShell.Tone.NEUTRAL
+    /**
+     * 被控三态的唯一文案与颜色：底部状态条「被控」段、被控页按钮与说明都从这里取。
+     *
+     * `::hostEngine.isInitialized` 这道闸是必须的：`renderStatus()` 在页面建好之后就会跑，
+     * 而引擎在 `onCreate` 里才赋值 —— 少这一道，任何更早的一次刷新就是
+     * `UninitializedPropertyAccessException`（原来的 `hostStatusShort()` 里就有这道闸）。
+     */
+    private fun hostBadgeState(): Pair<String, AppShell.Tone> {
+        if (!::hostEngine.isInitialized) return "未开启" to AppShell.Tone.NEUTRAL
+        return when (hostEngine.snapshot().state) {
+            HostUiController.State.WAITING -> "等待连接" to AppShell.Tone.PRIMARY
+            HostUiController.State.CONTROLLING -> "被控中" to AppShell.Tone.SUCCESS
+            HostUiController.State.STOPPING -> "正在断开" to AppShell.Tone.PRIMARY
+            HostUiController.State.CONSENT -> "等授权" to AppShell.Tone.PRIMARY
+            HostUiController.State.IDLE -> "未开启" to AppShell.Tone.NEUTRAL
+        }
     }
 
     private fun renderControlled() {

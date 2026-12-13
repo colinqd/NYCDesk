@@ -339,25 +339,26 @@ class AppTrayController with TrayListener, WindowListener {
   /// 让他先「显示主窗口」再看一眼，等于把一步操作变成三步。
   String _toolTip() {
     final StringBuffer buffer = StringBuffer();
+    // 词只从 `controlledPhaseLabel()` 取：这里原来另有一套（「在线（等待连接）」/「正在被控制」），
+    // 于是同一时刻托盘 tooltip、托盘菜单项、状态栏三处说三个词（2026-12-13 合并）。
+    buffer.write('NYCDesk · ${controlledPhaseLabel(session.phase, serving: session.serving)}');
     switch (session.phase) {
       case ControlledPhase.idle:
-        // 外部宿主在服务时这里不能写「未启动」：用户悬停托盘看到的第一个词就是它，
-        // 而手机此刻可能正连着（2026-12-11 现场）。
-        buffer.write(session.serving.source == HostServingSource.external
-            ? 'NYCDesk · 外部实例在服务（端口 ${session.serving.port ?? '未知'}）'
-            : 'NYCDesk · 未启动（本机不监听端口）');
-      case ControlledPhase.starting:
-        buffer.write('NYCDesk · 注册中…');
-      case ControlledPhase.waiting:
-        buffer.write('NYCDesk · 在线（等待连接）');
-      case ControlledPhase.controlling:
-        buffer.write('NYCDesk · 正在被控制');
-      case ControlledPhase.stopping:
-        buffer.write('NYCDesk · 正在断开…');
+        if (session.serving.source == HostServingSource.external) {
+          // 外部宿主在服务时必须点名端口：用户悬停看到的第一个词就是这个，而手机此刻
+          // 可能正连着（2026-12-11 现场）。
+          buffer.write('（端口 ${session.serving.port ?? '未知'}）');
+        } else {
+          buffer.write('（本机不监听端口）');
+        }
       case ControlledPhase.conflict:
-        buffer.write('NYCDesk · 被控端被占用（可一键重启）');
+        buffer.write('（可一键重启）');
+      case ControlledPhase.starting:
+      case ControlledPhase.waiting:
+      case ControlledPhase.controlling:
+      case ControlledPhase.stopping:
       case ControlledPhase.failed:
-        buffer.write('NYCDesk · 被控未启动');
+        break;
     }
     final String? code = session.pairCode;
     if (code != null) {
