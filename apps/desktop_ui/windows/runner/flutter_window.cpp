@@ -55,6 +55,14 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // NYCD-243：唯一活动输出是间接/虚拟显示器（ToDesk、云桌面）时，Flutter 的 EGL 窗口表面
+  // 经 DWM 不呈现，窗口整块空白，而同机 Chrome/记事本正常 —— 看起来像我们的 bug。
+  // 启动时问一次系统，把「环境」与「我们的 bug」分开；提示条必须在这里画（见头文件）。
+  const nycdesk::platform::DisplayTopologyProbe topology = ProbeDisplayTopology();
+  if (!hidden_) {
+    display_topology_banner_.MaybeShow(GetHandle(), topology.topology, topology.outputs);
+  }
+
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
     // Hidden mode must stay invisible; Show() is also guarded in Win32Window.
     if (!hidden_) {
@@ -97,6 +105,15 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 顶部提示条是父窗口的子窗口、不是 Flutter 的：它的 WM_CTLCOLORSTATIC 必须在这里回，
+  // 交给引擎只会落空（引擎只认识 FlutterView 那个 HWND 的子树）。
+  if (message == WM_CTLCOLORSTATIC) {
+    if (HBRUSH brush = display_topology_banner_.OnCtlColor(
+            reinterpret_cast<HDC>(wparam), reinterpret_cast<HWND>(lparam))) {
+      return reinterpret_cast<LRESULT>(brush);
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -119,6 +136,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (cursor_clip_bridge_) {
         cursor_clip_bridge_->Reapply();
       }
+      // 提示条始终贴顶、占满客户区宽度；DPI 变了高度也要跟着变。
+      display_topology_banner_.Reposition();
       break;
     // Release immediately on focus loss: Win32 does not clear ClipCursor when
     // another window takes the foreground.

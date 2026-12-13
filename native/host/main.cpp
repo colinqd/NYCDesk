@@ -72,6 +72,9 @@
 // 顶层异常取证（NYCD-136）：真机上崩一次只留下事件日志的一行「模块 unknown / 偏移 0x2」，
 // 没有调用方、没有符号，归因无从上手。Windows 侧在进程内把「死在哪」写下来。
 #include "crash_handler.hpp"
+// 显示拓扑自证（NYCD-243）：Flutter 窗口在「只有间接/虚拟显示器」的机器上整块空白，
+// 而同机 Chrome/记事本正常 —— 用户看到的是「你们的 App 坏了」。枚举在这里、判定在 common。
+#include "nycdesk/platform/display_topology_win.hpp"
 #endif
 
 namespace {
@@ -397,6 +400,20 @@ int RunMain(int argc, char** argv) {
     const std::string app_data = nycdesk::platform::DefaultAppDataDirectory();
     const std::string crash_dir = app_data.empty() ? std::string() : app_data + "/crashes";
     nycdesk::platform::InstallCrashHandler("nycdesk_host", crash_dir.c_str());
+  }
+  // 显示拓扑自证（NYCD-243）：只有间接/虚拟显示器（ToDesk、云桌面）的机器上，Flutter 的
+  // 窗口表面经 DWM 不呈现，桌面壳整块空白，而同机其它程序正常 —— 看起来就是我们 App 的 bug。
+  // 启动时就写进宿主日志：排障不必再问用户「你是不是在用远程桌面」。
+  // 每次启动都打（含 --print-identity 这类诊断）：结论是环境事实，不是错误。
+  {
+    const nycdesk::platform::DisplayTopologyProbe display = nycdesk::platform::ProbeDisplayTopology();
+    if (display.measured) {
+      std::fprintf(stderr, "host_display %s\n",
+                   nycdesk::FormatDisplayTopologySummary(display.topology, display.outputs).c_str());
+    } else {
+      // 没测出来就说没测出来：打 indirect_only=0 会被读成「有直连输出」，把排障带偏。
+      std::fprintf(stderr, "host_display unavailable\n");
+    }
   }
 #endif
   nycdesk::session::HostConfig config;

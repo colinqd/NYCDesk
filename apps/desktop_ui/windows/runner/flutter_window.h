@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "display_topology_probe.h"
 #include "win32_window.h"
 
 class CursorClipBridge;
@@ -47,6 +48,10 @@ class FlutterWindow : public Win32Window {
 
   // Session page IME switch (nycdesk/ime). Default off: physical keys go raw.
   std::unique_ptr<ImeBridge> ime_bridge_;
+
+  // NYCD-243 自证：唯一活动输出是间接/虚拟显示器时，用 GDI 在窗口顶部盖一条警告。
+  // 不走 Dart —— 那种机器上 Flutter 表面压根不呈现，Dart 写的字用户看不到。
+  DisplayTopologyBanner display_topology_banner_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "cursor_clip_bridge.cpp"
+  "display_topology_probe.cpp"
   "ime_bridge.cpp"
   "flutter_window.cpp"
   "native_texture_bridge.cpp"
@@ -41,6 +42,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # 共享纹理桥：D3D11CreateDevice / OpenSharedResource1 / DXGI 共享句柄。
 target_link_libraries(${BINARY_NAME} PRIVATE "d3d11.lib" "dxgi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+# 显示拓扑判据在 native/common（纯逻辑、有单测）：runner 只负责 QueryDisplayConfig 枚举与提示条。
+target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/../../../native/common/include")
 
 # 被控宿主 / FFI DLL / signaling.json 铺到 exe 同目录（Debug 与 Release 都走这一份）。
 # 必须在 target 所在的目录里声明 POST_BUILD；放在上层会报

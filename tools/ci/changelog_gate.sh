@@ -40,9 +40,27 @@ if [ "$SELFTEST" -eq 1 ]; then
   python_bin=$(command -v python || command -v python3 || true)
   if [ -z "$python_bin" ]; then
     echo "CHANGELOG-SELFTEST SKIP reason=no-python"
-  elif ! "$python_bin" "$SELF_DIR/../test/changelog_gate_test.py"; then
-    echo "CHANGELOG-SELFTEST result=FAIL（tag 可达性 / 手改历史段 两条回归）" >&2
-    exit 1
+  else
+    # 断言：交给 python 的路径不许被解析成 `C:\c\Users\...`。
+    # 2026-12-13 实测：本机 python 是**原生 Windows 构建**，直接传 MSYS 形态的
+    # `/c/Users/.../changelog_gate_test.py` 时它按「当前盘符 + \c\Users」解析，于是自测
+    # 每次都报「can't open file 'C:\c\Users\...'」，而门禁本身是好的 —— 一个只在 Windows
+    # 出现的假红。判据两条：①由本脚本把解析结果打出来，出现 `X:\c\…` 就地判红；
+    # ②调用形式固定为「cd 到目录 + 只传文件名」，这在 MSYS 与原生两种解释下都唯一。
+    selftest_dir="$SELF_DIR/../test"
+    selftest_script="changelog_gate_test.py"
+    resolved_selftest=$(cd "$selftest_dir" && "$python_bin" -c \
+      'import os, sys; print(os.path.abspath(sys.argv[1]))' "$selftest_script" 2>&1)
+    case "$resolved_selftest" in
+      ?:[\\/]c[\\/]*)
+        echo "CHANGELOG-SELFTEST result=FAIL reason=doubled-drive path=$resolved_selftest" >&2
+        exit 1
+        ;;
+    esac
+    if ! ( cd "$selftest_dir" && "$python_bin" "$selftest_script" ); then
+      echo "CHANGELOG-SELFTEST result=FAIL（tag 可达性 / 手改历史段 两条回归）" >&2
+      exit 1
+    fi
   fi
 fi
 
