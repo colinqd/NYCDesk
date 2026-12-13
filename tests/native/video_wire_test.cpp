@@ -314,5 +314,126 @@ TEST(video_wire_receiver_stats_are_per_stream) {
   CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
   CHECK_EQ(receiver.stream_stats(0).dropped_stream, static_cast<std::uint64_t>(0));
   CHECK_EQ(receiver.stream_stats(1).dropped_stream, static_cast<std::uint64_t>(0));
-  CHECK_EQ(&receiver.stream_stats(9), &receiver.stats());
+  // 未知流的账进「未归属」那一格：查它的单路账拿到的就是这一格，全量把它算进去。
+  // （这里曾经断言 `&stream_stats(9) == &stats()` —— 那条断言把「全量是一份存储」
+  // 写成了契约，正是 lost 能只写全量、生产读单路却没人发现的原因。）
+  CHECK_EQ(receiver.stream_stats(9).dropped_stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
+}
+
+namespace {
+
+// 造一条「整帧到达」的媒体包（单分片、可选关键帧）。
+std::vector<std::uint8_t> CompleteFrame(std::uint8_t stream_id, std::uint32_t frame_id,
+                                        std::size_t bytes, bool keyframe = false) {
+  MediaHeader header{};
+  header.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+  header.kind = static_cast<std::uint8_t>(MediaKind::Video);
+  header.flags = keyframe ? FlagBit(MediaFlags::Keyframe) : 0;
+  header.frag_total = 1;
+  header.frame_id = frame_id;
+  header.stream_id = stream_id;
+  std::vector<std::uint8_t> message(kMediaHeaderSize + bytes, 0x22);
+  const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(header);
+  std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+  return message;
+}
+
+void Drain(VideoReceiver* receiver) {
+  std::vector<std::uint8_t> assembled;
+  MediaHeader header{};
+  while (receiver->TakeFrame(&assembled, &header)) {
+  }
+}
+
+}  // namespace
+
+// 丢帧（序号跳空）必须记在**该流的槽位**里 —— 生产（码率反馈、`video_rx lost=`）读的是
+// stream_stats(kDesktopStreamId)，不是全量。旧实现只写全量，这条用例读单路会读到 0。
+TEST(video_wire_lost_lands_in_stream_slot) {
+  VideoReceiver receiver;
+  for (std::uint32_t frame_id : {1u, 3u}) {  // 2 号没到
+    const std::vector<std::uint8_t> message = CompleteFrame(0, frame_id, 32);
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+    Drain(&receiver);
+  }
+  CHECK_EQ(receiver.stream_stats(0).lost, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(1).lost, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().lost, static_cast<std::uint64_t>(1));
+}
+
+// 两路交错不许造出假丢包：帧号是每个编码器实例自己的序号（都从 0 起），共用一份基线会把
+// 「摄像头 3 号之后收到桌面 50 号」读成跳空 46 —— 那是把两条无关的序列当成一条。
+TEST(video_wire_interleaved_streams_do_not_fake_loss) {
+  VideoReceiver receiver;
+  for (std::uint32_t frame_id : {1u, 2u, 3u}) {
+    const std::vector<std::uint8_t> camera = CompleteFrame(1, frame_id, 16);
+    CHECK_EQ(receiver.Push(MakeSpan(camera.data(), camera.size())), Status::Ok);
+    Drain(&receiver);
+  }
+  for (std::uint32_t frame_id : {50u, 51u}) {
+    const std::vector<std::uint8_t> desktop = CompleteFrame(0, frame_id, 32);
+    CHECK_EQ(receiver.Push(MakeSpan(desktop.data(), desktop.size())), Status::Ok);
+    Drain(&receiver);
+  }
+  CHECK_EQ(receiver.stats().lost, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stream_stats(0).lost, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stream_stats(1).lost, static_cast<std::uint64_t>(0));
+}
+
+// 「同一事实只有一个来源」的反向输入：全量必须**恒等于**各路槽位之和（含未归属那一格）。
+// 任何一格计数只写全量、或只写单路，这里立刻不等 —— 这正是 lost 当年能漏掉的原因。
+TEST(video_wire_aggregate_equals_sum_of_slots) {
+  VideoReceiver receiver;
+  // 桌面流：1 号、3 号（丢 1）、4 号；摄像头流：1 号、2 号；未知流：丢弃 1 条。
+  for (std::uint32_t frame_id : {1u, 3u, 4u}) {
+    const std::vector<std::uint8_t> desktop = CompleteFrame(0, frame_id, 40, true);
+    CHECK_EQ(receiver.Push(MakeSpan(desktop.data(), desktop.size())), Status::Ok);
+    Drain(&receiver);
+  }
+  for (std::uint32_t frame_id : {1u, 2u}) {
+    const std::vector<std::uint8_t> camera = CompleteFrame(1, frame_id, 24);
+    CHECK_EQ(receiver.Push(MakeSpan(camera.data(), camera.size())), Status::Ok);
+    Drain(&receiver);
+  }
+  const std::vector<std::uint8_t> unknown = CompleteFrame(9, 1, 8);
+  CHECK_EQ(receiver.Push(MakeSpan(unknown.data(), unknown.size())), Status::Ok);
+
+  nycdesk::media::VideoRecvStats sum{};
+  const auto add = [](nycdesk::media::VideoRecvStats* into,
+                      const nycdesk::media::VideoRecvStats& one) {
+    into->frames += one.frames;
+    into->bytes += one.bytes;
+    into->dropped += one.dropped;
+    into->keyframes += one.keyframes;
+    into->assemble_errors += one.assemble_errors;
+    into->dropped_overflow += one.dropped_overflow;
+    into->dropped_timeout += one.dropped_timeout;
+    into->dropped_mismatch += one.dropped_mismatch;
+    into->dropped_stream += one.dropped_stream;
+    into->lost += one.lost;
+    into->late_dropped += one.late_dropped;
+    into->superseded += one.superseded;
+  };
+  for (std::uint8_t stream_id = 0; stream_id < 4; ++stream_id) {
+    add(&sum, receiver.stream_stats(stream_id));
+  }
+  add(&sum, receiver.stream_stats(9));  // 未归属那一格
+  const nycdesk::media::VideoRecvStats total = receiver.stats();
+  CHECK_EQ(sum.frames, total.frames);
+  CHECK_EQ(sum.bytes, total.bytes);
+  CHECK_EQ(sum.dropped, total.dropped);
+  CHECK_EQ(sum.keyframes, total.keyframes);
+  CHECK_EQ(sum.assemble_errors, total.assemble_errors);
+  CHECK_EQ(sum.dropped_overflow, total.dropped_overflow);
+  CHECK_EQ(sum.dropped_timeout, total.dropped_timeout);
+  CHECK_EQ(sum.dropped_mismatch, total.dropped_mismatch);
+  CHECK_EQ(sum.dropped_stream, total.dropped_stream);
+  CHECK_EQ(sum.lost, total.lost);
+  CHECK_EQ(sum.late_dropped, total.late_dropped);
+  CHECK_EQ(sum.superseded, total.superseded);
+  // 「没有坏东西」必须配「好东西确实存在」：这条用例不是靠全 0 通过的。
+  CHECK_EQ(total.frames, static_cast<std::uint64_t>(5));
+  CHECK_EQ(total.lost, static_cast<std::uint64_t>(1));
+  CHECK_EQ(total.dropped_stream, static_cast<std::uint64_t>(1));
 }

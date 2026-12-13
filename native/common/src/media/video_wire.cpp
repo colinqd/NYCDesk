@@ -106,16 +106,35 @@ VideoReceiver::VideoReceiver() : assembler_(AssemblerConfig{}, clock_) {}
 
 VideoRecvStats& VideoReceiver::StreamSlots(std::uint8_t stream_id) noexcept {
   if (stream_id >= kStreamSlots) {
-    return stats_;  // 未知流号：组帧器会拒收，这里也不给它造账本
+    return unattributed_;  // 未知流号：组帧器会拒收，它的账只记在「未归属」
   }
   return stream_stats_[stream_id];
 }
 
 const VideoRecvStats& VideoReceiver::stream_stats(std::uint8_t stream_id) const noexcept {
   if (stream_id >= kStreamSlots) {
-    return stats_;
+    return unattributed_;
   }
   return stream_stats_[stream_id];
+}
+
+VideoRecvStats VideoReceiver::stats() const noexcept {
+  VideoRecvStats total = unattributed_;
+  for (const VideoRecvStats& one : stream_stats_) {
+    total.frames += one.frames;
+    total.bytes += one.bytes;
+    total.dropped += one.dropped;
+    total.keyframes += one.keyframes;
+    total.assemble_errors += one.assemble_errors;
+    total.dropped_overflow += one.dropped_overflow;
+    total.dropped_timeout += one.dropped_timeout;
+    total.dropped_mismatch += one.dropped_mismatch;
+    total.dropped_stream += one.dropped_stream;
+    total.lost += one.lost;
+    total.late_dropped += one.late_dropped;
+    total.superseded += one.superseded;
+  }
+  return total;
 }
 
 Status VideoReceiver::Push(ByteSpan packet) {
@@ -124,7 +143,7 @@ Status VideoReceiver::Push(ByteSpan packet) {
   }
   protocol::MediaHeader header{};
   if (!protocol::UnpackMediaHeader(packet.data, packet.size, &header)) {
-    ++stats_.assemble_errors;
+    ++unattributed_.assemble_errors;  // 头都读不出来：连流号都没有，谈不上归属
     return Status::InvalidArgument;
   }
   const ByteSpan payload =
@@ -135,41 +154,38 @@ Status VideoReceiver::Push(ByteSpan packet) {
     // 真丢只由**序号跳空**判定（2026-12-01 P0）：收到 12 号而上一帧是 9 号，中间两个
     // 才叫丢。空闲时没有后继帧，序号不跳 —— 于是静止桌面不产生任何 loss 事件，
     // 这正是"期望值从哪来"那个错误的根：期望值不能由本端时钟推，只有发送端的序号算数。
-    if (have_last_frame_id_ && header.frame_id > last_frame_id_ + 1) {
-      const std::uint32_t gap = header.frame_id - last_frame_id_ - 1;
-      // 跳得离谱（重连后序号重新开始、或对端换了源）就当成不连续，不当成丢包：
-      // 把 40000 记成"丢了 4 万帧"会让自适应把码率按到地板，而它其实只是重新计数。
-      if (gap <= kMaxPlausibleGap) {
-        stats_.lost += gap;
-      }
-    }
-    last_frame_id_ = header.frame_id;
-    have_last_frame_id_ = true;
-  } else if (result.status == AssemblyStatus::Dropped) {
-    ++stats_.dropped;
+    //
+    // 基线**按流**：帧号是每个编码器实例自己的序号（桌面/摄像头都从 0 起），共用一份
+    // 基线会把两路交错读成跳空。跳空记进该流的槽位 —— 生产读的就是这个槽位。
     if (header.stream_id < kStreamSlots) {
-      ++stream_stats_[header.stream_id].dropped;  // 未知流没有归属，只记全量
+      const std::size_t slot = header.stream_id;
+      if (have_last_frame_id_[slot] && header.frame_id > last_frame_id_[slot] + 1) {
+        const std::uint32_t gap = header.frame_id - last_frame_id_[slot] - 1;
+        // 跳得离谱（重连后序号重新开始、或对端换了源）就当成不连续，不当成丢包：
+        // 把 40000 记成"丢了 4 万帧"会让自适应把码率按到地板，而它其实只是重新计数。
+        if (gap <= kMaxPlausibleGap) {
+          stream_stats_[slot].lost += gap;
+        }
+      }
+      last_frame_id_[slot] = header.frame_id;
+      have_last_frame_id_[slot] = true;
     }
+  } else if (result.status == AssemblyStatus::Dropped) {
+    VideoRecvStats& slot = StreamSlots(header.stream_id);
+    ++slot.dropped;
     if (result.reason == DropReason::NoData || result.reason == DropReason::Overflow ||
         result.reason == DropReason::TotalMismatch) {
-      ++stats_.assemble_errors;
+      ++slot.assemble_errors;
     }
   }
   // 四类丢弃计数直接搬组帧器那一份：组帧器是唯一真相，这里不另攒一份。
   // 上层要能一眼分清「链路把片丢了」还是「我们拒收了」，两者的处置方向完全不同。
-  // 四类丢弃照搬组帧器那一份：组帧器是唯一真相，这里不另攒一份。全量与单路都搬，
-  // 因为组帧器按流分了账（摄像头的一次超时不该显示成桌面丢帧）。
-  const AssemblyDropCounters& drops = assembler_.drop_counters();
-  stats_.dropped_overflow = drops.overflow;
-  stats_.dropped_timeout = drops.timeout;
-  stats_.dropped_mismatch = drops.mismatch;
-  stats_.dropped_stream = drops.stream;
-  // 五类口径（同一份组帧器计数，换了归口）：
-  //   late_dropped —— 开始收了但没收完（静默超时 / 分片错配）：慢，不是丢；
-  //   superseded   —— 在飞预算溢出：被更新的帧取代，本端主动丢的；
-  //   dropped_stream 不进任何一类：那是别的流的数据，本来就不该收。
-  stats_.late_dropped = drops.timeout + drops.mismatch;
-  stats_.superseded = drops.overflow;
+  // 单路照搬各路的账（摄像头的一次超时不该显示成桌面丢帧）；未归属那一格是
+  // 「总量 − 各路之和」—— 未知流的丢弃只进总量，不属任何一路。
+  std::uint64_t attributed_overflow = 0;
+  std::uint64_t attributed_timeout = 0;
+  std::uint64_t attributed_mismatch = 0;
+  std::uint64_t attributed_stream = 0;
   for (std::size_t i = 0; i < kStreamSlots; ++i) {
     const AssemblyDropCounters& one = assembler_.drop_counters(static_cast<std::uint8_t>(i));
     stream_stats_[i].dropped_overflow = one.overflow;
@@ -177,9 +193,24 @@ Status VideoReceiver::Push(ByteSpan packet) {
     stream_stats_[i].dropped_mismatch = one.mismatch;
     stream_stats_[i].dropped_stream = one.stream;
     // 单路口径也要有同样的五类归口，否则「开摄像头后桌面 late_dropped 变了」无从判断。
+    //   late_dropped —— 开始收了但没收完（静默超时 / 分片错配）：慢，不是丢；
+    //   superseded   —— 在飞预算溢出：被更新的帧取代，本端主动丢的；
+    //   dropped_stream 不进任何一类：那是别的流的数据，本来就不该收。
     stream_stats_[i].late_dropped = one.timeout + one.mismatch;
     stream_stats_[i].superseded = one.overflow;
+    attributed_overflow += one.overflow;
+    attributed_timeout += one.timeout;
+    attributed_mismatch += one.mismatch;
+    attributed_stream += one.stream;
   }
+  const AssemblyDropCounters& drops = assembler_.drop_counters();
+  unattributed_.dropped_overflow = drops.overflow - attributed_overflow;
+  unattributed_.dropped_timeout = drops.timeout - attributed_timeout;
+  unattributed_.dropped_mismatch = drops.mismatch - attributed_mismatch;
+  unattributed_.dropped_stream = drops.stream - attributed_stream;
+  unattributed_.late_dropped =
+      unattributed_.dropped_timeout + unattributed_.dropped_mismatch;
+  unattributed_.superseded = unattributed_.dropped_overflow;
   return Status::Ok;
 }
 
@@ -198,12 +229,9 @@ bool VideoReceiver::TakeFrame(std::vector<std::uint8_t>* assembled, protocol::Me
   *assembled = std::move(frame->payload);
   *header = frame->header;
   VideoRecvStats& stream = StreamSlots(header->stream_id);
-  ++stats_.frames;
-  stats_.bytes += assembled->size();
   ++stream.frames;
   stream.bytes += assembled->size();
   if (frame->keyframe) {
-    ++stats_.keyframes;
     ++stream.keyframes;
   }
   return true;

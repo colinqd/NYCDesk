@@ -143,7 +143,10 @@ class PeerSession {
 
   bool TakeFrame(const std::string& direction, std::vector<std::uint8_t>* assembled,
                  protocol::MediaHeader* header);
-  const media::VideoRecvStats* MediaStats(const std::string& direction) const;
+  // 返回值是副本（optional）：全量现在是按流求和出来的视图，没有可指的存储。
+  std::optional<media::VideoRecvStats> MediaStats(const std::string& direction) const;
+  std::optional<media::VideoRecvStats> MediaStats(const std::string& direction,
+                                                  std::uint8_t stream_id) const;
 
   InputGrant& grant();
   SessionPhase phase() const;

@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e0d23d56389d7cd9",
-          "value": 25139,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "8bdbef89e06ecb59",
+          "value": 25166,
+          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
         },
         "abs_headroom": {
-          "digest": "7182dd431b5c8833",
-          "value": 503,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "87e29676d583c04a",
+          "value": 530,
+          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "218b07eb0b96284f",
-          "value": "9f9462dccbcc05f8856c2ee72964b9484600d8e454a9268aa0a780892571e97a",
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "e3311143f760e732",
+          "value": "a11e40ec17cd83bc8c21259a3b0b015e8dbc0dc748ecd5efa68d580f94748c51",
+          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "46a645e569534c84",
-          "value": 1675903,
-          "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
+          "digest": "cd7fef49cefcd948",
+          "value": 1677755,
+          "why": "B2 lost 台账：VideoReceiver 改为单一账本（按流分槽 + 未归属），全量改求和视图；dup 基线随本次代码变更重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

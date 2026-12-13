@@ -68,6 +68,9 @@ TEST(loss_injection_two_percent_lost_is_gap_only) {
   CHECK_EQ(dropped, 1u);
   // 序号跳空判据：只丢了 50 号，51 号到达时看到跳空 → lost = 1。
   CHECK_EQ(stats.lost, 1u);
+  // 生产读的是桌面单路（`video_rx lost=` 与码率反馈），所以同一件事必须从那一格也读得到。
+  // 只断言全量曾经让「lost 只写全量、生产读单路」这个 bug 全绿通过（2026-12-13 B2）。
+  CHECK_EQ(receiver.stream_stats(0).lost, 1u);
   // 组帧器没有"开始收但没收完"的帧：丢包是整帧没到，不是残帧。
   CHECK_EQ(stats.late_dropped, 0u);
 }

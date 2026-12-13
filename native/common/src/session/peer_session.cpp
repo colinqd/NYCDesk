@@ -642,15 +642,22 @@ bool PeerSession::TakeFrame(const std::string& direction, std::vector<std::uint8
   return item->second->TakeFrame(assembled, header);
 }
 
-const media::VideoRecvStats* PeerSession::MediaStats(const std::string& direction) const {
+std::optional<media::VideoRecvStats> PeerSession::MediaStats(
+    const std::string& direction) const {
   const auto item = receivers_.find(direction);
-  return item == receivers_.end() ? nullptr : &item->second->stats();
+  if (item == receivers_.end()) {
+    return std::nullopt;
+  }
+  return item->second->stats();
 }
 
-const media::VideoRecvStats* PeerSession::MediaStats(const std::string& direction,
-                                                     std::uint8_t stream_id) const {
+std::optional<media::VideoRecvStats> PeerSession::MediaStats(const std::string& direction,
+                                                             std::uint8_t stream_id) const {
   const auto item = receivers_.find(direction);
-  return item == receivers_.end() ? nullptr : &item->second->stream_stats(stream_id);
+  if (item == receivers_.end()) {
+    return std::nullopt;
+  }
+  return item->second->stream_stats(stream_id);
 }
 
 void PeerSession::Close() {
