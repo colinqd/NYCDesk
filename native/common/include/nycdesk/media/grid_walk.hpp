@@ -11,6 +11,7 @@
 #ifndef NYCDESK_MEDIA_GRID_WALK_HPP_
 #define NYCDESK_MEDIA_GRID_WALK_HPP_
 
+#include <cstddef>
 #include <cstdint>
 
 namespace nycdesk {

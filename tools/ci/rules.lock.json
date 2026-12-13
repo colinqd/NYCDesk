@@ -3,13 +3,13 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7231f482d9ca0e97",
-          "value": 25138,
+          "digest": "e0d23d56389d7cd9",
+          "value": 25139,
           "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "abs_headroom": {
-          "digest": "5344c4110f483793",
-          "value": 502,
+          "digest": "7182dd431b5c8833",
+          "value": 503,
           "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "drop_max": {
@@ -33,8 +33,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a5ba1a24cb589c15",
-          "value": "75099f8bd1323b29193f087f5fb19466b0fbc640dd68faf48326014e5a74a96a",
+          "digest": "218b07eb0b96284f",
+          "value": "9f9462dccbcc05f8856c2ee72964b9484600d8e454a9268aa0a780892571e97a",
           "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "note": {
@@ -43,8 +43,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "65cc1832e30fabb2",
-          "value": 1675898,
+          "digest": "46a645e569534c84",
+          "value": 1675903,
           "why": "B1 dup 止血：抽公共段（Go registry 夹具、Kotlin StoredBookCodec、native win_detail Utf8ToWide、native/common grid_walk），不改 cap 与阈值"
         },
         "yellow_headroom": {
