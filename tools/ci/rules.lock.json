@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b097f5eff0c027c9",
-          "value": 25354,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "886f1ac2f5ef0479",
+          "value": 25364,
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "abs_headroom": {
-          "digest": "303c8bd55875dda2",
-          "value": 273,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "de74413100cf58e0",
+          "value": 2335,
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0d835ef99b2f4719",
-          "value": 25081,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "d1b825cbd7e12557",
+          "value": 23029,
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "files": {
-          "digest": "f343a80aafa11416",
-          "value": 1197,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "15197cf7214b58e6",
+          "value": 1200,
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "dcd9c8397d122480",
-          "value": "d8465fb0a6a460ed9621ccdb4632ee8f1be90f4d5b4e157141488c321fa2be76",
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "48f6a99bc1ed8bca",
+          "value": "6443d6181fa1d4dd3cce047fc525616e6671f16b95e34f66e5000a21b4ba5fe9",
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "7e1f9aa168b6d262",
-          "value": 1690272,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "6855a6cc85631018",
+          "value": 1690938,
+          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
