@@ -11,7 +11,7 @@
     "server/signaling/internal/protocol/consts_gen.go": "5b787fb63db01a30dd1b3faab4870eaf84304b6aaf9e60bfabb0f364f3a4a8e3",
     "server/signaling/internal/protocol/enums_gen.go": "1288139607acbb4ac757acb4c0fefbdbe1300044ca41d362b4123631cc11fd4e",
     "server/signaling/internal/protocol/errors_gen.go": "c2c56d4c9b2b3583ace8e2014b26522f89705112ecfaae2620ab410aa30d697b",
-    "server/signaling/internal/protocol/messages_gen.go": "f25a66e9d31ae36b8d732bce863c383132d0b55b7547a7c4ed962a3b83b1248e"
+    "server/signaling/internal/protocol/messages_gen.go": "290b293b78a3c1303af71300f580a165bf25577fb65c9aa441aef891ee1a7f28"
   },
   "generator_version": "1",
   "media_header_size": 20,

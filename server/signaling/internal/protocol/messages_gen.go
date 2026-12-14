@@ -1820,7 +1820,7 @@ func (m *FileCopyStart) Validate() error {
 	if m.CopyID == "" {
 		return errors.New("file_copy_start: field copy_id is required")
 	}
-	if m.Sources == "" {
+	if len(m.Sources) == 0 {
 		return errors.New("file_copy_start: field sources is required")
 	}
 	if m.DestDir == "" {
