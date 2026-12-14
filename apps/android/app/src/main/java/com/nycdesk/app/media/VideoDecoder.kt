@@ -106,6 +106,12 @@ class VideoDecoder(
     /** 「进队列 → 上屏」的客户端一段延迟（NYCD-263：用户说有点卡，先量再改）。 */
     private val latency = LatencyMeter()
 
+    /** 此刻还排在解码线程前面的帧数（界面的 1 Hz 读数用；判据见 reports/NYCD-263.md）。 */
+    val queuedFrames: Int get() = queue.size
+
+    /** `p50=..ms p95=..ms n=..`；样本不足时 null（不编数）。 */
+    val latencySummary: String? get() = latency.summary()
+
     /**
      * 读数里用来区分哪一路（桌面 / 摄像头）：两条流各有自己的解码器与延迟。
      *

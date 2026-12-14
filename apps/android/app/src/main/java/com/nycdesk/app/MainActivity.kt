@@ -5001,6 +5001,19 @@ class MainActivity : Activity() {
                 val sizeText = if (size != null) " " + size.width + "×" + size.height else ""
                 cameraTitle.text = "摄像头" + sizeText + " · " + mediaSwitches.camera.rate + " 帧/秒"
             }
+            // 1 Hz 诊断行：把「帧在不在到、解没解、排了多长、上屏慢不慢」压成一行。
+            // 判据见 reports/NYCD-263.md「延迟读数怎么读」：queued 涨 = 解码/上屏跟不上，
+            // queued 低而 fps 低 = 编码/网络（宿主那一侧）。
+            val decoder = cameraDecoderSlot.current()
+            Log.i(
+                TAG,
+                "camera_stat fps=" + mediaSwitches.camera.rate +
+                    " frames=" + frames +
+                    " in=" + cameraPlayback.framesIn +
+                    " delivered=" + cameraPlayback.framesDelivered +
+                    " queued=" + (decoder?.queuedFrames ?: -1) +
+                    " latency=" + (decoder?.latencySummary ?: "n/a"),
+            )
             watchCameraFirstFrame()
             applyMediaUi()
             cameraWatchHandler.postDelayed(this, CAMERA_WATCH_TICK_MS)

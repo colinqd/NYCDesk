@@ -111,5 +111,10 @@ class CameraCanvasWiringTest {
             "「等不到首帧」那行必须带上真正交给解码器的帧数",
             mainActivity.contains("delivered="),
         )
+        // 1 Hz 诊断行是延迟判据的可执行入口（reports/NYCD-263.md「延迟读数怎么读」）：
+        // 四个字段少一个，判据就无法从日志上落地。
+        for (field in listOf("camera_stat fps=", " in=", " delivered=", " queued=", " latency=")) {
+            assertTrue("诊断行必须带字段：$field", mainActivity.contains(field))
+        }
     }
 }

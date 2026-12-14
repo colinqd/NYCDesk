@@ -253,6 +253,83 @@ Capy 自动评审在本仓回返 `out of credits`，所以按 `review-pr` 技能
    ```
    恢复后 6/6 绿。另外 `CameraPlayback.framesIn/framesDelivered` 跳线程读写，加 `@Volatile`（仅诊断用）。
 
+## 全量单测与两个环境问题（基于这个才能说「没有回归」）
+
+在最终树上跑 `./gradlew :app:testDebugUnitTest --rerun-tasks`（全量）175 个测试类）。
+
+- **最终结果：1544 用例、0 失败、3 skip**（数字取自 `build/test-results/testDebugUnitTest/*.xml` 的
+  `tests=`/`failures=`/`skipped=` 汇总），运行 2m37s。
+- 中间有一次全量跑出 **14 失败**（全部在 `KeyboardPanelRenderTest`），那是磁盘满造成的环境失败，
+  定因经过与复现见下面一段—— 不是回归，也不是本 PR 改的那些文件。
+
+14 条全部在 `view/KeyboardPanelRenderTest`（COL-265 的键盘面板渲染用例），形状是：
+```
+java.lang.AssertionError: Unable to load Robolectric native runtime library
+java.lang.UnsatisfiedLinkError: 'long org.robolectric.nativeruntime.RenderNodeNatives.nCreate(java.lang.String)'
+```
+定因过程：
+
+1. `nativeruntime-dist-compat-1.0.12.jar` 里 **有** Windows 产物
+   （`native/windows/x86_64/robolectric-nativeruntime.dll`），所以不是「该版本不支持 Windows」。
+2. 同一棵树、同一个类单独重跑：**14/14 绿**（`BUILD SUCCESSFUL in 2m 33s`）。
+3. 差别在磁盘：全量那次跑的时候 C: 只剩 **0–3.9 GB / 301 GB（99–100%）**，D: 3.6 GB（98%）；
+   Robolectric 要把 15 MB 的 DLL 解出到临时目录，解不出来就报这句。清出空间后同一类全绿。
+
+→ 结论：14 条失败是**磁盘满**引起的环境失败，与本 PR 无关（该类未被本 PR 改动，且 CI 在 ubuntu 上绿）。
+
+### 一个 P1 级的测试卫生问题（已修，本 PR 内）
+
+`net/HostRegistrationTest` 每个用例都新建 `HostRegistration`，但**从不停掉**（只有一条用例调了 `stop()`）。
+而测试里注入的 sleeper 是「推虚拟时钟」：
+
+```kotlin
+sleeper = { ms -> clock.advance(ms) },   // 零成本，不真睡
+```
+
+于是一个停在 `Online` 的引擎让 `drive()` 变成**满 CPU 的紧循环**：每一轮 `step()` 都「心跳已到点」→重连→发心跳→又到点，
+而这些线程是 `isDaemon = true`，测试类跑完也不会停。实测现场：全量单测卡在 `HostRegistrationTest`，
+jstack 里 4 个 `nycdesk-host-registration` 线程 busy-spin，`elapsed=426s`、CPU 250s+，后续用例全被拖慢。
+
+修法（`apps/android/app/src/test/java/com/nycdesk/app/net/HostRegistrationTest.kt`）：每个用例自己收工 ——
+
+```kotlin
+private val harnesses = mutableListOf<Harness>()
+@After fun stopRegistrations() {
+    harnesses.forEach { runCatching { it.registration.stop() } }
+    harnesses.clear()
+}
+```
+
+（`Harness` 改成 `inner class`，构造时登记到 `harnesses`；断言一条没动。）修完之后全量一次跑完没再卡。
+
+## 延迟读数怎么读（可执行判据）
+
+两行日志，都是 1 Hz，同一时间窗里对着看：
+
+| 侧 | 日志行 | 字段 |
+|---|---|---|
+| 手机 | `camera_stat fps=<f> frames=<n> in=<n> delivered=<n> queued=<q> latency=p50=..ms p95=..ms n=..` | `fps` 会话层每秒交出的帧数；`in` 交给解码器的帧数；`delivered` 真正交给当前解码器的帧数（`-1` = 没有解码器）；`queued` 解码队列深度；`latency` 是「进队 → 上屏」的分位数（样本 < 5 打 `n/a`） |
+| 宿主 | `camera_live fps=<hf> kbps=.. target_fps=<t> target_kbps=.. queued_bytes=<qb> dropped_stale=<ds> send_failures=<sf> state=<st>` | 已存在（`native/common/src/session/host_runner.cpp:5425`），本轮未改 |
+
+宿主还要补一段（采集 → 发出），建议同一行里加两个字段，不开新行：
+`camera_live ... capture_p50=<ms> capture_p95=<ms> capture_n=<k>`，取样位置是「采集回调拿到帧」到
+「`send()` 成功返回」（不是入队），样本不足 5 个打 `n/a` —— 与手机侧同一枪口。
+
+**阈值以及它们怎么来的**（目标 15 fps → 帧间隔 66.7 ms）：
+
+| 判据 | 阈值 | 依据 |
+|---|---|---|
+| 实时性健康 | `p50 ≤ 60ms` 且 `p95 ≤ 150ms` | p50 小于一个帧间隔；p95 约两个帧间隔（卡顿是长尾，只看平均会被抹平） |
+| 客户端跟不上 | `queued ≥ 8` 连续 ≥ 3 行，或 `p95 > 150ms`（且 `n ≥ 5`） | 8 帧 ≈ 530 ms 积压，已超过宿主 400 ms 的积压预算（`kCameraBacklogBudgetMs`） |
+| 丢帧归因 | `queued` 长期 ≥ 8 且 `delivered` 增速低于 `in` 增速 | 帧到了但解码消化不掉；对照 `camera_live dropped_stale` 与 `c2.mtk.avc.decoder discardFps` |
+| 上游不足 | `fps ≤ 8`（目标一半） **且** `queued ≤ 2` **且** 宿主 `camera_live fps ≤ 8` | 客户端没积压，帧本来就没来—— 瓶颈在采集/编码/网络 |
+| 发送道积压 | 宿主 `queued_bytes` 持续 ≥ `CameraBacklogLimit`，或 `dropped_stale` / `send_failures` 逐秒增长 | 网络回压；宿主会主动丢帧 |
+| 采集/编码慢 | 宿主 `fps` 低、`queued_bytes` 低、`dropped_stale` 不涨，且 `capture_p95 > 100ms` | 帧没进发送道，时间花在采集/编码（同时看 `camera_encoder` 行：`encoder=mf_software` 软编） |
+| 首帧都不出 | `camera_stat fps=0` 且 `delivered` 不增，宿主 `state=Streaming` | 帧没过来（网络/丢包）；`state` 不是 `Streaming` 则是上游没开流 |
+
+**定论规则**：10 秒窗口（= 10 行）里，很少有嵌套。以上任一条成立就能把瓶颈定在一侧；两侧都不成立而用户说卡，
+则阈值本身需要重新标定（那是新证据），**不先改参数**。
+
 ## 三问一行
 
 - **必须吗**：必须。两块画布同时能接流，帧落到哪一块取决于页面可见性；而留下的那块即使拿到了帧也显示不出来（SurfaceView 图层）。
