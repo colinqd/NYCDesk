@@ -50,6 +50,7 @@
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/cursor_channel.hpp"
 #include "nycdesk/session/file_browse.hpp"
+#include "nycdesk/session/file_manager.hpp"
 #include "nycdesk/session/host_mute.hpp"
 #include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -3756,6 +3757,54 @@ Status RunHost(const HostConfig& config) {
         }
         log_browse("get", request.path, "ok", "");
       });
+  // 文件管理器的写操作（schema_rev 31，NYCD-264）：与 file_browser 同一个根、同一个开关。
+  // 能看见目录却删不掉，或能删却不用同一个边界，都是把"管理"拆成两套权限事实。
+  FileManager file_manager(config.file_browse_root, config.allow_file_transfer);
+  session.SetFileMkdirHandler(
+      [&file_manager, &log_browse](const protocol::FileMkdir& request,
+                                   protocol::FileMkdir* response) {
+        file_manager.OnMkdir(request, response);
+        if (!response->ok) {
+          log_browse("mkdir", request.path, response->error_code, response->message);
+        }
+      });
+  session.SetFileDeleteHandler(
+      [&file_manager, &log_browse](const protocol::FileDelete& request,
+                                   protocol::FileDelete* response) {
+        file_manager.OnDelete(request, response);
+        if (!response->ok) {
+          log_browse("delete", request.path, response->error_code, response->message);
+        }
+      });
+  session.SetFileMoveHandler(
+      [&file_manager, &log_browse](const protocol::FileMove& request,
+                                   protocol::FileMove* response) {
+        file_manager.OnMove(request, response);
+        if (!response->ok) {
+          log_browse("move", request.from + " -> " + request.to, response->error_code,
+                     response->message);
+        }
+      });
+  session.SetFileRenameHandler(
+      [&file_manager, &log_browse](const protocol::FileRename& request,
+                                   protocol::FileRename* response) {
+        file_manager.OnRename(request, response);
+        if (!response->ok) {
+          log_browse("rename", request.path, response->error_code, response->message);
+        }
+      });
+  session.SetFileStatHandler(
+      [&file_manager](const protocol::FileStat& request, protocol::FileStat* response) {
+        file_manager.OnStat(request, response);
+      });
+  session.SetFileCopyStartHandler(
+      [&file_manager, &log_browse](const protocol::FileCopyStart& request,
+                                   protocol::FileCopyStart* response) {
+        file_manager.OnCopyStart(request, response);
+        if (!response->ok) {
+          log_browse("copy", request.dest_dir, response->error_code, response->message);
+        }
+      });
   bool file_offer_sent = false;
   bool file_send_finished = false;
   bool file_send_ok = false;
@@ -5252,6 +5301,16 @@ Status RunHost(const HostConfig& config) {
       }
     }
     (void)file_sender.Pump();
+    // 复制按拍推进：每拍最多 2ms / 4MB（见 FileManager::PumpCopy 的两个上限）。
+    // 事件只入发送队列，真正写 socket 由下面的 send_queue.Pump 统一做。
+    file_manager.PumpCopy(
+        NowMs(clock), 2000,
+        [&session](const protocol::FileCopyProgress& progress) {
+          (void)session.SendFileCopyProgress(progress);
+        },
+        [&session](const protocol::FileCopyDone& done) {
+          (void)session.SendFileCopyDone(done);
+        });
     (void)send_queue.Pump();
     if (file_send_requested && file_send_finished) {
       // --send-file 的 CLI 口径：这一份文件传完（成功或失败）就收工。常驻宿主不会走这里。
@@ -5553,6 +5612,16 @@ Status RunHost(const HostConfig& config) {
     }
   }
 
+  // 会话要结束了：在途复制不能留着文件句柄与半截目标文件。已完成条目保留，收尾那条
+  // done 如实带 partial；对端断开时它可能已经收不到，所以这一步只是资源与磁盘的清理。
+  file_manager.CancelCopy(
+      [&session](const protocol::FileCopyProgress& progress) {
+        (void)session.SendFileCopyProgress(progress);
+      },
+      [&session](const protocol::FileCopyDone& done) {
+        (void)session.SendFileCopyDone(done);
+      },
+      NowMs(clock));
   // 达到 max_messages 主动结束也算会话结束：先把键放掉再关通道。
   release_all("会话结束", input::ReleaseReason::SessionClosed);
   finish_input_stats();

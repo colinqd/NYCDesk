@@ -39,6 +39,12 @@ enum class Status : std::uint8_t {
   // 目标名字已经被占用。只在「不能覆盖」的语义里出现（落盘改名、建独占文件）：
   // 调用方应当换下一个候选名，或如实告诉用户重名——**绝不能**退回覆盖。
   AlreadyExists = 11,
+  // 同一份数据换一个卷（跨盘/跨设备）。只有 rename 会产生它，而调用方对它的正确反应是
+  // 「复制后删源」，不是「重试」或「报一个泛化的 I/O 错」。schema_rev 31 的 file_move
+  // 靠这一档决定 mode=CopyDelete；与 IoError 混在一起就只能猜。
+  CrossDevice = 12,
+  // 磁盘空间不足。与 IoError 分开：用户能做的只有清理空间，重试无用。
+  DiskFull = 13,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -68,6 +74,10 @@ inline const char* StatusName(Status status) noexcept {
       return "AccessDenied";
     case Status::AlreadyExists:
       return "AlreadyExists";
+    case Status::CrossDevice:
+      return "CrossDevice";
+    case Status::DiskFull:
+      return "DiskFull";
   }
   return "Unknown";
 }

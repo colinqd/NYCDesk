@@ -220,6 +220,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
   # schema_rev 30（NYCD-234）：文件管理器的路径边界（.. 逃逸 / 符号链接跳出）+ 分页 + 错误码。
   ${NYCDESK_TEST_DIR}/file_browse_test.cpp
+  # schema_rev 31（NYCD-264）：写操作（建目录/删除/移动/改名/stat/复制）的正例与越权反例，
+  # 含 1000 文件 × 50 轮的复制压测。夹具与实现共用同一条根内解析。
+  ${NYCDESK_TEST_DIR}/file_manager_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
   # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。
@@ -406,6 +409,8 @@ set(NYCDESK_TEST_SUITES
     file_transfer
     # 文件管理器（schema_rev 30）：用例名前缀即过滤词，拼错 = 一条都没跑。
     file_browse
+    # schema_rev 31：写操作的用例前缀（建目录/删除/移动/改名/stat/复制）。
+    file_manager
     send_queue
     media_bmp
     file_ops

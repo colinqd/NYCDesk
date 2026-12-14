@@ -247,6 +247,15 @@ inline FileBrowseKind ClassifyFileBrowseMessage(const json::Value& root) noexcep
   if (!root.IsObject() || root.Find("transfer_id") != nullptr) {
     return FileBrowseKind::None;
   }
+  // schema_rev 31 的写操作也带 path/reply，先按它们**独有**的判别键排除，否则 file_rename
+  // （path+name）会被读成一次列目录请求。判别键表见 ClassifyFileOpMessage。
+  if (root.Find("parents") != nullptr || root.Find("recursive") != nullptr ||
+      root.Find("from") != nullptr || root.Find("name") != nullptr ||
+      root.Find("paths") != nullptr || root.Find("stats") != nullptr ||
+      root.Find("sources") != nullptr || root.Find("copy_id") != nullptr ||
+      root.Find("failures") != nullptr || root.Find("current") != nullptr) {
+    return FileBrowseKind::None;
+  }
   const json::Value* reply = root.Find("reply");
   if (reply != nullptr) {
     bool is_reply = false;
@@ -266,6 +275,59 @@ inline FileBrowseKind ClassifyFileBrowseMessage(const json::Value& root) noexcep
     return FileBrowseKind::ListRequest;
   }
   return FileBrowseKind::None;
+}
+
+// 文件管理器的写操作（schema_rev 31，NYCD-264）：八条消息靠**各自独有的 required 键**判别。
+// 与浏览族一样，先排除 rev 21 的文件族（带 transfer_id），因为 file_offer 也带 name。
+//   parents                 -> file_mkdir（请求与应答同键）
+//   recursive + permanent   -> file_delete（两个都是 required bool，应答原样回显）
+//   from + to               -> file_move
+//   name + path（无 transfer_id）-> file_rename
+//   paths / stats           -> file_stat（请求 paths、应答 stats；list 恒写出，空表也会出现）
+//   sources                 -> file_copy_start（请求与受理应答同键）
+//   copy_id + current       -> file_copy_progress
+//   copy_id + failures      -> file_copy_done（failures 恒写出；先判它，避免与进度互相吃掉）
+enum class FileOpKind : std::uint8_t {
+  None = 0,
+  Mkdir,
+  Delete,
+  Move,
+  Rename,
+  Stat,
+  CopyStart,
+  CopyProgress,
+  CopyDone,
+};
+
+inline FileOpKind ClassifyFileOpMessage(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("transfer_id") != nullptr) {
+    return FileOpKind::None;
+  }
+  if (root.Find("parents") != nullptr) {
+    return FileOpKind::Mkdir;
+  }
+  if (root.Find("recursive") != nullptr && root.Find("permanent") != nullptr) {
+    return FileOpKind::Delete;
+  }
+  if (root.Find("from") != nullptr && root.Find("to") != nullptr) {
+    return FileOpKind::Move;
+  }
+  if (root.Find("name") != nullptr && root.Find("path") != nullptr) {
+    return FileOpKind::Rename;
+  }
+  if (root.Find("paths") != nullptr || root.Find("stats") != nullptr) {
+    return FileOpKind::Stat;
+  }
+  if (root.Find("sources") != nullptr) {
+    return FileOpKind::CopyStart;
+  }
+  if (root.Find("copy_id") != nullptr) {
+    if (root.Find("failures") != nullptr) {
+      return FileOpKind::CopyDone;
+    }
+    return root.Find("current") != nullptr ? FileOpKind::CopyProgress : FileOpKind::None;
+  }
+  return FileOpKind::None;
 }
 
 // 摄像头族（schema_rev 21）。四条消息的判别键刻意不重叠，而且都**不依赖可选键存在**：

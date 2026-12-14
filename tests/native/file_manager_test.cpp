@@ -1,0 +1,545 @@
+// 文件管理器的写操作（schema_rev 31，NYCD-264）：建目录 / 删除 / 移动 / 改名 / 批量 stat /
+// 目录复制（进度、逐条失败、冲突策略）与越权反例。
+//
+// 判据的选择：
+//   * 每条操作都有**正例**与**反例**。只有反例的实现（"什么都不做也全部拒绝"）会让越权
+//     用例全绿，所以"好路径必须真的生效"与"坏路径必须真的被拒"成对出现。
+//   * 越权用例断言的是**效果**（根外没有新东西、目标文件内容没变），不是错误码文案。
+//   * 复制的 partial 用"符号链接指向目录"制造：它是真实可复现的逐条失败，不是 mock。
+
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "fs_test_support.hpp"
+#include "mini_test.hpp"
+#include "nycdesk/errors_gen.hpp"
+#include "nycdesk/session/file_browse.hpp"
+#include "nycdesk/session/file_manager.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+using nycdesk::protocol::FileConflictPolicy;
+using nycdesk::protocol::FileCopyDone;
+using nycdesk::protocol::FileCopyProgress;
+using nycdesk::protocol::FileCopyStart;
+using nycdesk::protocol::FileDelete;
+using nycdesk::protocol::FileMkdir;
+using nycdesk::protocol::FileMove;
+using nycdesk::protocol::FileMoveMode;
+using nycdesk::protocol::FileRename;
+using nycdesk::protocol::FileStat;
+using nycdesk::session::FileManager;
+using nycdesk::test::MakeScratchDirectory;
+using nycdesk::test::RemoveScratchDirectory;
+using nycdesk::test::WriteRawFile;
+
+struct Fixture {
+  fs::path root;
+  bool ok{false};
+
+  explicit Fixture(const std::string& tag) {
+    root = MakeScratchDirectory(tag);
+    ok = !root.empty() && WriteRawFile(root / "a.txt", "12345") &&
+         WriteRawFile(root / "b.txt", "abc");
+    std::error_code ignored;
+    fs::create_directories(root / "sub", ignored);
+    fs::create_directories(root / "empty", ignored);
+    ok = ok && WriteRawFile(root / "sub" / "c.txt", "xyz");
+  }
+  ~Fixture() { RemoveScratchDirectory(root); }
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
+
+  std::string utf8() const { return root.u8string(); }
+};
+
+bool Exists(const fs::path& path) {
+  std::error_code error;
+  return fs::exists(path, error) && !error;
+}
+
+std::string Read(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+FileMkdir MakeMkdir(const std::string& path, bool parents) {
+  FileMkdir request{};
+  request.path = path;
+  request.parents = parents;
+  request.reply = false;
+  return request;
+}
+
+FileDelete MakeDelete(const std::string& path, bool recursive) {
+  FileDelete request{};
+  request.path = path;
+  request.recursive = recursive;
+  request.permanent = true;
+  request.reply = false;
+  return request;
+}
+
+FileMove MakeMove(const std::string& from, const std::string& to) {
+  FileMove request{};
+  request.from = from;
+  request.to = to;
+  request.reply = false;
+  return request;
+}
+
+FileRename MakeRename(const std::string& path, const std::string& name) {
+  FileRename request{};
+  request.path = path;
+  request.name = name;
+  request.reply = false;
+  return request;
+}
+
+FileCopyStart MakeCopy(const std::string& id, std::vector<std::string> sources,
+                       const std::string& dest, bool recursive,
+                       FileConflictPolicy conflict) {
+  FileCopyStart request{};
+  request.copy_id = id;
+  request.sources = std::move(sources);
+  request.dest_dir = dest;
+  request.recursive = recursive;
+  request.conflict = conflict;
+  request.reply = false;
+  return request;
+}
+
+struct CopyRun {
+  std::vector<FileCopyProgress> progress;
+  FileCopyDone done{};
+  bool finished{false};
+};
+
+CopyRun RunCopy(FileManager& manager, std::uint64_t* now_ms) {
+  CopyRun run;
+  for (int round = 0; round < 200000 && manager.copy_active(); ++round) {
+    *now_ms += 10;
+    manager.PumpCopy(
+        *now_ms, 4000,
+        [&run](const FileCopyProgress& progress) { run.progress.push_back(progress); },
+        [&run](const FileCopyDone& done) {
+          run.done = done;
+          run.finished = true;
+        });
+  }
+  return run;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// 建目录
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_mkdir_creates_and_is_idempotent) {
+  Fixture fixture("file-manager-mkdir");
+  CHECK(fixture.ok);
+  FileManager manager(fixture.utf8(), true);
+
+  FileMkdir request = MakeMkdir("a/b", true);
+  FileMkdir response{};
+  manager.OnMkdir(request, &response);
+  CHECK(response.ok);
+  CHECK(response.reply);
+  CHECK(response.error_code.empty());
+  CHECK(Exists(fixture.root / "a" / "b"));
+
+  // mkdir -p 的幂等：已存在且是目录 -> 成功（客户端重试安全）。
+  FileMkdir again{};
+  manager.OnMkdir(request, &again);
+  CHECK(again.ok);
+
+  // parents=false 且目标已存在 -> FILE_EXISTS，不是"成功"。
+  FileMkdir existing{};
+  manager.OnMkdir(MakeMkdir("a/b", false), &existing);
+  CHECK(!existing.ok);
+  CHECK_EQ(existing.error_code, std::string("FILE_EXISTS"));
+
+  // 父目录不存在 -> FILE_NOT_FOUND（不隐式建父目录）。
+  FileMkdir no_parent{};
+  manager.OnMkdir(MakeMkdir("x/y", false), &no_parent);
+  CHECK(!no_parent.ok);
+  CHECK_EQ(no_parent.error_code, std::string("FILE_NOT_FOUND"));
+}
+
+TEST(file_manager_mkdir_rejects_escape_and_root) {
+  Fixture fixture("file-manager-mkdir-deny");
+  CHECK(fixture.ok);
+  FileManager manager(fixture.utf8(), true);
+
+  const fs::path outside = fixture.root.parent_path() / "file-manager-escape-should-not-exist";
+  std::error_code ignored;
+  fs::remove_all(outside, ignored);
+
+  FileMkdir response{};
+  manager.OnMkdir(MakeMkdir("../file-manager-escape-should-not-exist", true), &response);
+  CHECK(!response.ok);
+  CHECK_EQ(response.error_code, std::string("FILE_ACCESS_DENIED"));
+  CHECK(!Exists(outside));  // 判效果，不判文案
+
+  FileMkdir root_response{};
+  manager.OnMkdir(MakeMkdir(".", true), &root_response);
+  CHECK(!root_response.ok);
+  CHECK_EQ(root_response.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  // 通道关闭时连根目录都不许写。
+  FileManager disabled(fixture.utf8(), false);
+  FileMkdir closed{};
+  disabled.OnMkdir(MakeMkdir("should-not-exist", true), &closed);
+  CHECK(!closed.ok);
+  CHECK_EQ(closed.error_code, std::string("FILE_DENIED"));
+  CHECK(!Exists(fixture.root / "should-not-exist"));
+}
+
+// ---------------------------------------------------------------------------
+// 删除
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_delete_requires_recursive_and_reports_counts) {
+  Fixture fixture("file-manager-delete");
+  CHECK(fixture.ok);
+  FileManager manager(fixture.utf8(), true);
+
+  // 目录没给 recursive：必须拒绝，且**目录还在**（不是"先删了再说"）。
+  FileDelete response{};
+  manager.OnDelete(MakeDelete("sub", false), &response);
+  CHECK(!response.ok);
+  CHECK_EQ(response.error_code, std::string("FILE_RECURSIVE_REQUIRED"));
+  CHECK(response.permanent);  // 应答必须如实说明"直接删"
+  CHECK(Exists(fixture.root / "sub" / "c.txt"));
+
+  // 目录 recursive=true：条目数含目录自身（sub + c.txt = 2），字节数 = 3。
+  FileDelete dir_response{};
+  manager.OnDelete(MakeDelete("sub", true), &dir_response);
+  CHECK(dir_response.ok);
+  CHECK_EQ(dir_response.entries_removed, static_cast<std::uint32_t>(2));
+  CHECK_EQ(dir_response.bytes_freed, static_cast<std::uint64_t>(3));
+  CHECK(!Exists(fixture.root / "sub"));
+
+  // 单文件：条目 1，字节 = 内容长度。
+  FileDelete file_response{};
+  manager.OnDelete(MakeDelete("b.txt", false), &file_response);
+  CHECK(file_response.ok);
+  CHECK_EQ(file_response.entries_removed, static_cast<std::uint32_t>(1));
+  CHECK_EQ(file_response.bytes_freed, static_cast<std::uint64_t>(3));
+  CHECK(!Exists(fixture.root / "b.txt"));
+
+  // 删不存在的：FILE_NOT_FOUND，不是"成功"。
+  FileDelete missing{};
+  manager.OnDelete(MakeDelete("b.txt", false), &missing);
+  CHECK(!missing.ok);
+  CHECK_EQ(missing.error_code, std::string("FILE_NOT_FOUND"));
+
+  // 根本身不可删。
+  FileDelete root_delete{};
+  manager.OnDelete(MakeDelete(".", true), &root_delete);
+  CHECK(!root_delete.ok);
+  CHECK_EQ(root_delete.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  // 越界：根外那个名字必须还在。
+  const fs::path outside = fixture.root.parent_path() / "file-manager-delete-outside";
+  WriteRawFile(outside, "keep me");
+  FileDelete escape{};
+  manager.OnDelete(MakeDelete("../file-manager-delete-outside", false), &escape);
+  CHECK(!escape.ok);
+  CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
+  CHECK(Exists(outside));
+  RemoveScratchDirectory(outside);
+}
+
+// ---------------------------------------------------------------------------
+// 移动 / 改名
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_move_renames_and_refuses_conflicts) {
+  Fixture fixture("file-manager-move");
+  CHECK(fixture.ok);
+  FileManager manager(fixture.utf8(), true);
+
+  FileMove response{};
+  manager.OnMove(MakeMove("a.txt", "sub/a.txt"), &response);
+  CHECK(response.ok);
+  CHECK_EQ(response.mode, FileMoveMode::Rename);
+  CHECK(!Exists(fixture.root / "a.txt"));
+  CHECK_EQ(Read(fixture.root / "sub" / "a.txt"), std::string("12345"));
+
+  // 目标已存在：拒绝，**源原地不动**。
+  FileMove conflict{};
+  manager.OnMove(MakeMove("sub/a.txt", "sub/c.txt"), &conflict);
+  CHECK(!conflict.ok);
+  CHECK_EQ(conflict.error_code, std::string("FILE_EXISTS"));
+  CHECK(Exists(fixture.root / "sub" / "a.txt"));
+  CHECK_EQ(Read(fixture.root / "sub" / "c.txt"), std::string("xyz"));
+
+  // 源不存在。
+  FileMove missing{};
+  manager.OnMove(MakeMove("nope.txt", "x.txt"), &missing);
+  CHECK(!missing.ok);
+  CHECK_EQ(missing.error_code, std::string("FILE_NOT_FOUND"));
+
+  // 移动目录进自己：必须拒（否则会把树搬丢）。
+  FileMove into_self{};
+  manager.OnMove(MakeMove("sub", "sub/inside"), &into_self);
+  CHECK(!into_self.ok);
+  CHECK_EQ(into_self.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  // 越界目标。
+  FileMove escape{};
+  manager.OnMove(MakeMove("sub/a.txt", "../moved-outside.txt"), &escape);
+  CHECK(!escape.ok);
+  CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
+  CHECK(!Exists(fixture.root.parent_path() / "moved-outside.txt"));
+
+  // 改名：同目录新基名。
+  FileRename renamed{};
+  manager.OnRename(MakeRename("sub/a.txt", "d.txt"), &renamed);
+  CHECK(renamed.ok);
+  CHECK_EQ(renamed.new_path, std::string("sub/d.txt"));
+  CHECK_EQ(Read(fixture.root / "sub" / "d.txt"), std::string("12345"));
+
+  FileRename bad_name{};
+  manager.OnRename(MakeRename("sub/d.txt", "../evil"), &bad_name);
+  CHECK(!bad_name.ok);
+  CHECK_EQ(bad_name.error_code, std::string("FILE_ACCESS_DENIED"));
+}
+
+// ---------------------------------------------------------------------------
+// 批量 stat
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_stat_batch_keeps_order_and_reports_missing) {
+  Fixture fixture("file-manager-stat");
+  CHECK(fixture.ok);
+  FileManager manager(fixture.utf8(), true);
+
+  FileStat request{};
+  request.paths = {"a.txt", "missing.txt", "sub", "../outside"};
+  request.reply = false;
+  FileStat response{};
+  manager.OnStat(request, &response);
+
+  CHECK(response.ok);  // 单条失败不改整体 ok
+  CHECK_EQ(response.stats.size(), static_cast<std::size_t>(4));
+  if (response.stats.size() == 4) {
+    CHECK_EQ(response.stats[0].path, std::string("a.txt"));
+    CHECK(response.stats[0].exists);
+    CHECK(!response.stats[0].is_dir);
+    CHECK_EQ(response.stats[0].size, static_cast<std::uint64_t>(5));
+    CHECK(response.stats[0].mtime_ms > 0);
+
+    CHECK_EQ(response.stats[1].path, std::string("missing.txt"));
+    CHECK(!response.stats[1].exists);
+    CHECK_EQ(response.stats[1].error_code, std::string("FILE_NOT_FOUND"));
+
+    CHECK(response.stats[2].exists);
+    CHECK(response.stats[2].is_dir);
+    CHECK_EQ(response.stats[2].size, static_cast<std::uint64_t>(0));
+
+    CHECK(!response.stats[3].exists);
+    CHECK_EQ(response.stats[3].error_code, std::string("FILE_ACCESS_DENIED"));
+  }
+
+  FileStat too_many{};
+  too_many.paths.resize(nycdesk::session::kStatBatchMax + 1, "a.txt");
+  FileStat too_many_response{};
+  manager.OnStat(too_many, &too_many_response);
+  CHECK(!too_many_response.ok);
+  CHECK_EQ(too_many_response.error_code, std::string("FILE_IO_ERROR"));
+}
+
+// ---------------------------------------------------------------------------
+// 复制
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_copy_files_reports_progress_and_done) {
+  Fixture fixture("file-manager-copy");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  FileManager manager(fixture.utf8(), true);
+
+  FileCopyStart request =
+      MakeCopy("copy-1", {"a.txt", "b.txt"}, "dest", false, FileConflictPolicy::Fail);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(request, &accepted));
+  CHECK(accepted.ok);
+  CHECK(accepted.reply);
+
+  std::uint64_t now = 1000;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK(!run.done.partial);
+  CHECK_EQ(run.done.entries_total, static_cast<std::uint32_t>(2));
+  CHECK_EQ(run.done.entries_done, static_cast<std::uint32_t>(2));
+  CHECK_EQ(run.done.bytes_total, static_cast<std::uint64_t>(8));
+  CHECK_EQ(run.done.bytes_done, static_cast<std::uint64_t>(8));
+  CHECK(run.done.failures.empty());
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK_EQ(Read(fixture.root / "dest" / "b.txt"), std::string("abc"));
+
+  CHECK(!run.progress.empty());
+  std::uint32_t last_entries = 0;
+  std::uint64_t last_bytes = 0;
+  for (const FileCopyProgress& progress : run.progress) {
+    CHECK_EQ(progress.copy_id, std::string("copy-1"));
+    CHECK(progress.entries_done >= last_entries);
+    CHECK(progress.bytes_done >= last_bytes);
+    last_entries = progress.entries_done;
+    last_bytes = progress.bytes_done;
+  }
+  CHECK_EQ(run.progress.back().entries_done, static_cast<std::uint32_t>(2));
+}
+
+TEST(file_manager_copy_directory_keeps_completed_entries_and_reports_partial) {
+  Fixture fixture("file-manager-copy-tree");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "tree" / "nested", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "one.txt", "111"));
+  CHECK(WriteRawFile(fixture.root / "tree" / "nested" / "two.txt", "2222"));
+  // 让一个条目在目标侧已经存在：Fail 策略下它必须逐条失败，而其余条目照常完成。
+  // 这比符号链接更接近真实场景（部分文件已拷过、部分没有），也不依赖建链接的权限。
+  fs::create_directories(fixture.root / "dest" / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "dest" / "tree" / "one.txt", "OLD"));
+  FileManager manager(fixture.utf8(), true);
+
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-tree", {"tree"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+
+  std::uint64_t now = 1000;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(!run.done.ok);
+  CHECK(run.done.partial);
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(1));
+  if (!run.done.failures.empty()) {
+    CHECK_EQ(run.done.failures[0].path, std::string("tree/one.txt"));
+    CHECK_EQ(run.done.failures[0].error_code, std::string("FILE_EXISTS"));
+  }
+  // 失败条目不动、已完成条目保留：one.txt 还是旧内容，nested/two.txt 已经到位。
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "one.txt"), std::string("OLD"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "nested" / "two.txt"), std::string("2222"));
+}
+
+TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
+  Fixture fixture("file-manager-copy-conflict");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  CHECK(WriteRawFile(fixture.root / "dest" / "a.txt", "OLD"));
+  FileManager manager(fixture.utf8(), true);
+
+  // 目录源没给 recursive：整条请求拒绝，不是"复制了里面几个文件"。
+  FileCopyStart rejected{};
+  CHECK(!manager.OnCopyStart(
+      MakeCopy("copy-deny", {"sub"}, "dest", false, FileConflictPolicy::Fail), &rejected));
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.error_code, std::string("FILE_RECURSIVE_REQUIRED"));
+  CHECK(!Exists(fixture.root / "dest" / "sub"));
+
+  // Fail：目标已存在的文件逐条失败，done 不是 ok。
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-fail", {"a.txt"}, "dest", false, FileConflictPolicy::Fail), &accepted));
+  std::uint64_t now = 0;
+  CopyRun fail_run = RunCopy(manager, &now);
+  CHECK(!fail_run.done.ok);
+  CHECK_EQ(fail_run.done.failures.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("OLD"));
+
+  // Overwrite：内容真的被替换。
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-over", {"a.txt"}, "dest", false, FileConflictPolicy::Overwrite),
+      &accepted));
+  CopyRun over_run = RunCopy(manager, &now);
+  CHECK(over_run.done.ok);
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+
+  // Skip：目标内容不变，done 仍然 ok（用户选择了跳过）。
+  CHECK(WriteRawFile(fixture.root / "a.txt", "NEW"));
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-skip", {"a.txt"}, "dest", false, FileConflictPolicy::Skip), &accepted));
+  CopyRun skip_run = RunCopy(manager, &now);
+  CHECK(skip_run.done.ok);
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+
+  // Rename：自动后缀，目标不被覆盖。
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-rename", {"a.txt"}, "dest", false, FileConflictPolicy::Rename),
+      &accepted));
+  CopyRun rename_run = RunCopy(manager, &now);
+  CHECK(rename_run.done.ok);
+  CHECK(Exists(fixture.root / "dest" / "a (1).txt"));
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+
+  // 复制进自己的子树：拒绝（否则枚举与写入会互相看见）。
+  FileCopyStart into_self{};
+  CHECK(!manager.OnCopyStart(
+      MakeCopy("copy-self", {"sub"}, "sub", true, FileConflictPolicy::Fail), &into_self));
+  CHECK(!into_self.ok);
+  CHECK_EQ(into_self.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  // 越界源：拒绝，且不会在根外留下任何东西。
+  FileCopyStart escape{};
+  CHECK(!manager.OnCopyStart(
+      MakeCopy("copy-escape", {"../outside.txt"}, "dest", false, FileConflictPolicy::Fail),
+      &escape));
+  CHECK(!escape.ok);
+  CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
+}
+
+// ---------------------------------------------------------------------------
+// 1000 个文件的复制（慢用例；报告写轮次）
+// ---------------------------------------------------------------------------
+
+TEST(file_manager_copy_1000_files_50_rounds) {
+  Fixture fixture("file-manager-copy-1000");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "bulk", ignored);
+  for (int index = 0; index < 1000; ++index) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "f%04d.txt", index);
+    CHECK(WriteRawFile(fixture.root / "bulk" / name, std::to_string(index)));
+  }
+  FileManager manager(fixture.utf8(), true);
+  std::uint64_t now = 0;
+  constexpr int kRounds = 50;
+  int completed = 0;
+  for (int round = 0; round < kRounds; ++round) {
+    char dest[32];
+    std::snprintf(dest, sizeof(dest), "out%02d", round);
+    fs::create_directories(fixture.root / dest, ignored);
+    FileCopyStart accepted{};
+    CHECK(manager.OnCopyStart(
+        MakeCopy("bulk-" + std::to_string(round), {"bulk"}, dest, true,
+                 FileConflictPolicy::Fail),
+        &accepted));
+    CHECK(accepted.ok);
+    CopyRun run = RunCopy(manager, &now);
+    CHECK(run.finished);
+    CHECK(run.done.ok);
+    CHECK_EQ(run.done.entries_total, static_cast<std::uint32_t>(1001));  // 目录 + 1000 文件
+    if (run.done.ok && run.done.entries_total == 1001) {
+      ++completed;
+    }
+  }
+  std::printf("  copy_1000 rounds=%d completed=%d\n", kRounds, completed);
+  CHECK_EQ(completed, kRounds);
+}

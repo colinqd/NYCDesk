@@ -40,7 +40,7 @@
 # "传输还没成形"（列目录、要文件、上到哪个目录），与 rev 21 的 FileRejectReason
 # （一次已成形的传输被拒）分属两个阶段，不能混用：FileRejectReason 里没有"不存在/是目录"，
 # 而 file_list 根本没有 transfer_id 可以回一条 file_reject。
-schema_rev = "30"
+schema_rev = "31"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -351,3 +351,34 @@ id = 42
 retryable = false
 added = true
 doc = "新增：要列的目标不是目录（客户端导航与远端真实状态不一致；刷新列表，不是链路故障）"
+
+# 文件管理器的写操作（schema_rev 31，NYCD-264）。四条，判据同样是"用户的下一步动作不同"：
+#   FILE_EXISTS           = 目标已存在且策略是 Fail。用户该选覆盖 / 改名 / 先删。
+#   FILE_RECURSIVE_REQUIRED = 删/复制目录却没给 recursive。UI 该弹"含子项"确认框，
+#                           而不是自动替用户递归（那正是不可逆操作最危险的一种默认值）。
+#   FILE_DISK_FULL        = 远端磁盘满。清理空间后重试，不是链路故障。
+#   FILE_IO_ERROR         = 其余 OS 失败（介质错误、跨卷删源失败、认不出的错误码）。
+#                           message 里必须带 OS 原因；不许折叠成 NOT_FOUND。
+[error.FILE_EXISTS]
+id = 43
+retryable = false
+added = true
+doc = "新增：目标已存在且冲突策略为 Fail（选覆盖 / 改名 / 先删目标；不是链路故障）"
+
+[error.FILE_RECURSIVE_REQUIRED]
+id = 44
+retryable = false
+added = true
+doc = "新增：目录操作没有显式 recursive（UI 弹含子项确认框；自动递归是危险的默认值）"
+
+[error.FILE_DISK_FULL]
+id = 45
+retryable = false
+added = true
+doc = "新增：被控端磁盘空间不足（清理远端空间后重试；不是链路故障）"
+
+[error.FILE_IO_ERROR]
+id = 46
+retryable = false
+added = true
+doc = "新增：其余文件系统错误（介质/跨卷删源失败等；具体原因见 message）"

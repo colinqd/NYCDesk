@@ -52,6 +52,11 @@ Status ClassifyWin32(DWORD error) {
     case ERROR_ALREADY_EXISTS:
     case ERROR_FILE_EXISTS:
       return Status::AlreadyExists;
+    case ERROR_NOT_SAME_DEVICE:
+      return Status::CrossDevice;
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+      return Status::DiskFull;
     default:
       return Status::IoError;
   }
@@ -81,6 +86,10 @@ Status ClassifyErrno(int error) {
       return Status::Busy;
     case EEXIST:
       return Status::AlreadyExists;
+    case EXDEV:
+      return Status::CrossDevice;
+    case ENOSPC:
+      return Status::DiskFull;
     default:
       return Status::IoError;
   }
@@ -89,6 +98,88 @@ Status ClassifyErrno(int error) {
 #endif
 
 }  // namespace
+
+Status StatusFromErrorCode(const std::error_code& error) {
+  if (!error) {
+    return Status::Ok;
+  }
+#if defined(_WIN32)
+  if (error.category() == std::system_category()) {
+    return ClassifyWin32(static_cast<DWORD>(error.value()));
+  }
+#endif
+  if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+    return Status::NotFound;
+  }
+  if (error == std::errc::permission_denied || error == std::errc::operation_not_permitted ||
+      error == std::errc::read_only_file_system) {
+    return Status::AccessDenied;
+  }
+  if (error == std::errc::device_or_resource_busy || error == std::errc::resource_unavailable_try_again) {
+    return Status::Busy;
+  }
+  if (error == std::errc::file_exists) {
+    return Status::AlreadyExists;
+  }
+  if (error == std::errc::cross_device_link) {
+    return Status::CrossDevice;
+  }
+  if (error == std::errc::no_space_on_device) {
+    return Status::DiskFull;
+  }
+  return Status::IoError;
+}
+
+Status QueryPathInfo(const std::string& path, PathInfo* info) {
+  if (info == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *info = PathInfo{};
+#if defined(_WIN32)
+  // GetFileAttributesExW 对符号链接报的是**链接本身**；为了与 file_list 的"按目标类型报"
+  // 一致，先打开目标句柄。这里用 std::filesystem 的 status() 跟随链接，再由同一个
+  // std::error_code 分类器报失败 —— 它不用于「判断存在」（那是 file_ops 存在的理由），
+  // 只用于「已经确定要查的这条路」，失败会如实带原因。
+  std::error_code error;
+  const std::filesystem::file_status status = std::filesystem::status(ToWide(path), error);
+  if (error) {
+    return StatusFromErrorCode(error);
+  }
+  info->is_dir = std::filesystem::is_directory(status);
+  info->is_regular = std::filesystem::is_regular_file(status);
+  if (!info->is_dir) {
+    const std::uintmax_t size = std::filesystem::file_size(ToWide(path), error);
+    if (!error) {
+      info->size = static_cast<std::uint64_t>(size);
+    } else {
+      return StatusFromErrorCode(error);
+    }
+  }
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (::GetFileAttributesExW(ToWide(path).c_str(), GetFileExInfoStandard, &data) != FALSE) {
+    ULARGE_INTEGER stamp{};
+    stamp.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    stamp.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    // FILETIME 是 1601 起的 100ns；Unix 纪元差 116444736000000000 个 100ns。
+    constexpr std::uint64_t kUnixEpoch100ns = 116444736000000000ull;
+    if (stamp.QuadPart > kUnixEpoch100ns) {
+      info->mtime_ms = (stamp.QuadPart - kUnixEpoch100ns) / 10000ull;
+    }
+  }
+  return Status::Ok;
+#else
+  struct ::stat status {};
+  if (::stat(path.c_str(), &status) != 0) {
+    return ClassifyErrno(errno);
+  }
+  info->is_dir = S_ISDIR(status.st_mode);
+  info->is_regular = S_ISREG(status.st_mode);
+  info->size = info->is_dir ? 0 : static_cast<std::uint64_t>(status.st_size);
+  info->mtime_ms = static_cast<std::uint64_t>(status.st_mtime) * 1000ull +
+                   static_cast<std::uint64_t>(status.st_mtim.tv_nsec) / 1000000ull;
+  return Status::Ok;
+#endif
+}
 
 Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
                 std::uint64_t* size) {

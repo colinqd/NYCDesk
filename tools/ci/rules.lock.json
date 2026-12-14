@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "02e4300784902963",
-          "value": 25269,
-          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
+          "digest": "417f2b8f9ab4ac59",
+          "value": 25709,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "abs_headroom": {
-          "digest": "9b15fed64ef16980",
-          "value": 371,
-          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
+          "digest": "7104741a92e73eb6",
+          "value": 332,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "f8ce0c2a9011e308",
-          "value": 24898,
-          "why": "整合批 #42+#43+#44+#45：合并后 dup 实测 24898/1684369（digest decf06019ec5）重锚基线，锁覆盖 dup_baseline.json 故一并重签"
+          "digest": "e14731b9c70c7267",
+          "value": 25377,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "files": {
-          "digest": "26c151f9669f97e9",
-          "value": 1192,
-          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
+          "digest": "da26b77becf8bcc1",
+          "value": 1202,
+          "why": "NYCD-264：dup 基线按本批实测重锚（25387/25706，headroom 319，digest 505cf0fd2de5）；阈值与公式未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a25916326f40270f",
-          "value": "4f1bf0ba4e9bd50ee7c1e6f8b3ab2660c79181ea37822449eaa1c99be993b88e",
-          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
+          "digest": "5a76dd29de7a8322",
+          "value": "fef3ff7476bc677986bf637a49ea6e5d108eef765d89f090b62b68203f68f077",
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "26fe6d749ec5fd11",
-          "value": 1684577,
-          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
+          "digest": "64dc794f093daea0",
+          "value": 1713943,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -418,9 +418,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "624b60c58c9d8bfb",
-          "value": 30,
-          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
+          "digest": "eb1e33e8a81b697b",
+          "value": 31,
+          "why": "NYCD-264：schema_rev 31（file_mkdir/delete/move/rename/stat/copy_* + 错误码 43..46）按惯例把 schema_rev_max 30→31；其它阈值与基线未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
