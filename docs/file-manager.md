@@ -4,8 +4,8 @@
 > 文件操作，包括单个、批量文件、目录复制、删除、移动功能。能够区分目录和文件，能够按要求排序。」
 
 本文只讲**界面口径**。消息、字段、错误码与语义的唯一说明是能力层契约
-`handoffs/file-manager-contract.md`（NYCD-264 标的是 rev 31；能力层尚未合入本分支，
-当前主干仍是 schema_rev=30）。界面依赖那份契约，但不复制它。
+`handoffs/file-manager-contract.md`（rev 31）。能力层已在主干（schema_rev=31，
+FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，但不复制它。
 
 ## 1. 入口与承载
 
@@ -82,16 +82,38 @@
 本机侧的失败同理：Windows 错误码 5 / 32 / 112 / 206 分别给「没有权限 / 正被使用 / 磁盘空间不足 /
 路径太长」，其余保留原文 + 系统错误号。
 
-## 9. 能力层依赖与「未接入」时的表现
+## 9. 能力层依赖、接线与「哪一半还没通路」
 
 界面只依赖两个接口（`RemoteFilesBinding`：`FileSource` + `FileSideOps`），不直接见协议。
-能力层落地时实现这两个接口并在会话页注入；**界面一行都不用改**。
 
-没有注入时（本版本桌面壳的默认状态）：「被控端」一栏显示原因（不是转圈的空列表），
-跨机复制/移动按钮变灰。本机侧的动作（删除、新建文件夹、重命名、刷新、排序、多选）照常可用。
+### 9.1 桌面：已接上能力层
 
-Android 侧相同：`RemoteFileBrowser` 已能列远端目录（`file_list`），远端写操作等 `FileOpsMsg.kt`
-落地后再接；没接入时「移动到对侧 / 删除远端 / 跨机复制」显示原因，不给一个按下去必然失败的按钮。
+`PairingPage` 从网关取 `fileManagerChannel`（DLL 里有 `nycdesk_file_*` 才有），构造
+`FfiRemoteFiles` 并作为 `remoteFiles` 传给 `SessionShellPage`。
+`lib/src/file_manager/remote_files_ffi.dart` 负责三件界面不该操心的事：请求/应答关联
+（先登记匹配器再入队，避免应答比登记快时丢事件）、分级超时（列表 5s、动作 30s）、
+协议码翻成下一步动作。
+
+**实测（真宿主 + 真 DLL + 真磁盘）**：列目录、新建文件夹、重命名、`file_stat` 判存在、删除
+五件事都在被控端那台机器的文件系统上真的发生了。
+
+### 9.2 还缺的一半：跨机复制/移动
+
+`FileSideOps` 因此把两件事分开：`available`（这一侧能不能做远端命名空间操作）与
+`transferAvailable`（**跨机收发**通不通）。能力层这一版的 `file_copy_start` 源与目标都是
+被控端自己的路径，FFI 里没有 `file_get`、也没有「把本机文件推到被控端某个目录」的导出 ——
+所以「复制到对侧 / 移动到对侧」在两端都保持灰，并给出「还缺哪一段」的原因，
+而不是点下去卡到超时。
+
+同一版里被控端内部的 `file_copy_start` 也有缺：宿主把文件复制出来了，但主控端收不到
+`file_copy_done`（`PeerSession` 的 CopyDone 分支没把结束事件交上来）。所以适配层**不提供**
+远端内复制，界面也不接它；等能力层修好再加，免得用户点了等 30 分钟超时。
+
+### 9.3 Android
+
+`RemoteFileBrowser` 能列远端目录（`file_list`）。远端写操作的 UI 接线（`FileOpsMsg` 请求构造 →
+应答回填）还没做：没有会话/未接线时「移动到对侧 / 删除远端 / 跨机复制」显示原因，
+不给一个按下去必然失败的按钮。
 
 ## 10. 状态在哪里
 
@@ -108,6 +130,8 @@ Android 侧相同：`RemoteFileBrowser` 已能列远端目录（`file_list`）�
 * `file_manager_controller_test.dart`：120 项进度文案、取消、冲突四态与「全部应用」、失败汇总、
   移动先复制后删源、删除汇总、未接入时的文案；
 * `file_manager_local_ops_test.dart`：真实临时目录上的建/改名/删/存在性；
+* `file_manager_remote_ffi_test.dart`：假通道上的请求/应答关联、超时、协议错误文案、`file_stat` 判存在、
+  「跨机复制明确不可用」；
 * `file_manager_window_test.dart`：目录优先与 `—`、表头排序、多选计数、冲突对话框三选一、
   进度与取消、未接入时按钮灰、双击进目录，以及会话工具栏「文件」打开独立窗口 / 关窗回会话页 /
   未连接时按钮灰（入口用例与窗口用例同一个 harness，合在一份文件里跑）。

@@ -30,7 +30,6 @@ class FfiRemoteFiles implements RemoteFilesBinding {
     this.displayNameValue = '被控端',
     this.listTimeout = const Duration(seconds: 5),
     this.actionTimeout = const Duration(seconds: 30),
-    this.copyTimeout = const Duration(minutes: 30),
   }) {
     _source = FfiRemoteFileSource(this);
     _ops = FfiRemoteFileOps(this);
@@ -44,9 +43,6 @@ class FfiRemoteFiles implements RemoteFilesBinding {
 
   /// 一次动作（建目录/删除/改名/移动）最多等多久。
   final Duration actionTimeout;
-
-  /// 一次复制最多等多久（进度事件不算「有回应」的话，大文件会被误判成断线）。
-  final Duration copyTimeout;
 
   late final FfiRemoteFileSource _source;
   late final FfiRemoteFileOps _ops;
@@ -153,153 +149,76 @@ class FfiRemoteFiles implements RemoteFilesBinding {
 
   /// 被控端上的一个动作（请求 + 一条应答）。
   Future<void> _action({
-    required String Function(FfiFileOpEvent) errorOf,
+    required String what,
     required int Function() send,
-    required Duration timeout,
   }) async {
     final _Pending pending = _expect(
-      (FfiFileOpEvent event) => event.kind != ffi.FileOpKind.copyProgress && _isReply(event),
-      timeout,
+      (FfiFileOpEvent event) => _replyOf(event) != null,
+      actionTimeout,
     );
     final int code = send();
     if (code != 0) {
       _pending.remove(pending);
+      pending.timer?.cancel();
       throw FileOpError(_ffiErrorText(code));
     }
-    final FfiFileOpEvent reply = await pending.completer.future;
-    final String error = errorOf(reply);
-    if (error.isNotEmpty) {
-      throw FileOpError(error, code: error);
+    final _Reply reply = _replyOf(await pending.completer.future)!;
+    if (!reply.ok) {
+      throw FileOpError(
+        reply.code.isEmpty
+            ? '被控端拒绝了这次$what'
+            : describeRemoteFileError(reply.code, reply.detail),
+        code: reply.code.isEmpty ? null : reply.code,
+      );
     }
   }
 
-  static bool _isReply(FfiFileOpEvent event) {
+  /// 四条动作应答（mkdir/delete/move/rename）形状相同：ok + error_code + message。
+  /// 判别键是 `reply == true`（请求为 false），response 类型决定走哪一支。
+  static _Reply? _replyOf(FfiFileOpEvent event) {
     final Object message = event.message;
+    bool? reply;
+    String code = '';
+    String detail = '';
+    bool ok = false;
     if (message is FileMkdir) {
-      return message.reply;
+      reply = message.reply;
+      ok = message.ok;
+      code = message.errorCode;
+      detail = message.message;
+    } else if (message is FileDelete) {
+      reply = message.reply;
+      ok = message.ok;
+      code = message.errorCode;
+      detail = message.message;
+    } else if (message is FileMove) {
+      reply = message.reply;
+      ok = message.ok;
+      code = message.errorCode;
+      detail = message.message;
+    } else if (message is FileRename) {
+      reply = message.reply;
+      ok = message.ok;
+      code = message.errorCode;
+      detail = message.message;
     }
-    if (message is FileDelete) {
-      return message.reply;
+    if (reply != true) {
+      return null;
     }
-    if (message is FileMove) {
-      return message.reply;
-    }
-    if (message is FileRename) {
-      return message.reply;
-    }
-    return false;
+    return _Reply(ok: ok, code: code, detail: detail);
   }
 
-  static String Function(FfiFileOpEvent) _errorOfAction(String message) =>
-      (FfiFileOpEvent event) {
-        final Object reply = event.message;
-        String code = '';
-        String detail = '';
-        bool ok = false;
-        if (reply is FileMkdir) {
-          ok = reply.ok;
-          code = reply.errorCode;
-          detail = reply.message;
-        } else if (reply is FileDelete) {
-          ok = reply.ok;
-          code = reply.errorCode;
-          detail = reply.message;
-        } else if (reply is FileMove) {
-          ok = reply.ok;
-          code = reply.errorCode;
-          detail = reply.message;
-        } else if (reply is FileRename) {
-          ok = reply.ok;
-          code = reply.errorCode;
-          detail = reply.message;
-        }
-        if (ok) {
-          return '';
-        }
-        return code.isEmpty ? message : describeRemoteFileError(code, detail);
-      };
+  Future<void> makeDirectory(String path) =>
+      _action(what: '新建', send: () => channel.mkdir(path));
 
-  Future<void> makeDirectory(String path) => _action(
-        errorOf: _errorOfAction('被控端拒绝了这次新建'),
-        send: () => channel.mkdir(path),
-        timeout: actionTimeout,
-      );
+  Future<void> remove(String path, {required bool recursive}) =>
+      _action(what: '删除', send: () => channel.delete(path, recursive: recursive));
 
-  Future<void> remove(String path, {required bool recursive}) => _action(
-        errorOf: _errorOfAction('被控端拒绝了这次删除'),
-        send: () => channel.delete(path, recursive: recursive),
-        timeout: actionTimeout,
-      );
+  Future<void> rename(String path, String name) =>
+      _action(what: '改名', send: () => channel.rename(path, name));
 
-  Future<void> rename(String path, String name) => _action(
-        errorOf: _errorOfAction('被控端拒绝了这次改名'),
-        send: () => channel.rename(path, name),
-        timeout: actionTimeout,
-      );
-
-  Future<void> move(String from, String to) => _action(
-        errorOf: _errorOfAction('被控端拒绝了这次移动'),
-        send: () => channel.move(from, to),
-        timeout: actionTimeout,
-      );
-
-  /// 被控端内部的复制：源与目标都在被控端上（能力层的 `file_copy_start` 就是这个语义）。
-  ///
-  /// 进度来自 `file_copy_progress`（按 copy_id 认领），结束来自 `file_copy_done`。
-  Future<void> copyWithin(
-    List<String> sources,
-    String destDir, {
-    required bool recursive,
-    ConflictPolicy policy = ConflictPolicy.ask,
-    ByteProgress? onBytes,
-  }) async {
-    final String copyId =
-        'fm-${DateTime.now().microsecondsSinceEpoch}-${sources.length}';
-    final Completer<FileCopyDone> done = Completer<FileCopyDone>();
-    void Function(FfiFileOpEvent)? listener;
-
-    void onEvent(FfiFileOpEvent event) {
-      final Object message = event.message;
-      if (message is FileCopyProgress && message.copyId == copyId) {
-        onBytes?.call(message.bytesDone, message.bytesTotal);
-        return;
-      }
-      if (message is FileCopyDone && message.copyId == copyId) {
-        if (!done.isCompleted) {
-          done.complete(message);
-        }
-      }
-    }
-
-    listener = onEvent;
-    final StreamSubscription<FfiFileOpEvent> subscription =
-        channel.events.listen((FfiFileOpEvent event) => listener?.call(event));
-    try {
-      final int code = channel.copy(
-        copyId,
-        sources,
-        destDir,
-        recursive: recursive,
-        conflict: ffi.FileConflictPolicy.values[_ffiConflict(policy)],
-      );
-      if (code != 0) {
-        throw FileOpError(_ffiErrorText(code));
-      }
-      final FileCopyDone reply = await done.future.timeout(
-        copyTimeout,
-        onTimeout: () => throw const FileOpError('复制没有结束（被控端可能已断线）'),
-      );
-      final first = reply.failures.isEmpty ? null : reply.failures.first;
-      if (!reply.ok && first != null) {
-        throw FileOpError(
-          describeRemoteFileError(first.errorCode, first.message),
-          code: first.errorCode,
-        );
-      }
-    } finally {
-      await subscription.cancel();
-    }
-  }
+  Future<void> move(String from, String to) =>
+      _action(what: '移动', send: () => channel.move(from, to));
 
   void dispose() {
     _subscription?.cancel();
@@ -307,11 +226,6 @@ class FfiRemoteFiles implements RemoteFilesBinding {
   }
 }
 
-int _ffiConflict(ConflictPolicy policy) => switch (policy) {
-      ConflictPolicy.overwrite => ffi.FileConflictPolicy.overwrite.index,
-      ConflictPolicy.rename => ffi.FileConflictPolicy.rename.index,
-      _ => ffi.FileConflictPolicy.fail.index,
-    };
 
 /// FFI 入队失败的统一文案：这些码在 `nycdeskErr*` 里有定义，与「被控端拒绝」不同 ——
 /// 前者是「这句话没能发出去」，后者是「对面拒绝了」。
@@ -326,13 +240,10 @@ String _ffiErrorText(int code) {
 }
 
 /// 被控端的读面：路径口径是「相对被控端允许的根」，`.` = 根，`/` 分隔。
-class FfiRemoteFileSource implements FileSource {
+class FfiRemoteFileSource extends RelativeRemoteSource {
   FfiRemoteFileSource(this.files);
 
   final FfiRemoteFiles files;
-
-  @override
-  FileSide get side => FileSide.remote;
 
   @override
   String get displayName => files.displayNameValue;
@@ -344,31 +255,6 @@ class FfiRemoteFileSource implements FileSource {
   String? get unavailableReason => available
       ? null
       : '被控端文件通道还没有挂上：连上会话之后再来（会话断了也会回到这里）';
-
-  @override
-  String get defaultPath => '.';
-
-  @override
-  String get rootPath => '.';
-
-  @override
-  String childPath(String directory, String name) =>
-      directory == '.' || directory.isEmpty ? name : '$directory/$name';
-
-  @override
-  String parentPath(String path) {
-    if (path.isEmpty || path == '.') {
-      return '.';
-    }
-    final int slash = path.lastIndexOf('/');
-    if (slash <= 0) {
-      return '.';
-    }
-    return path.substring(0, slash);
-  }
-
-  @override
-  bool atRoot(String path) => path.isEmpty || path == '.';
 
   @override
   Future<FileListing> list(String path) => files.list(path);
@@ -467,6 +353,15 @@ class FfiRemoteFileOps implements FileSideOps {
     required CancelCheck cancelled,
   }) async =>
       throw FileOpError(transferUnavailableReason!);
+}
+
+/// 四条动作应答的共同形状。
+class _Reply {
+  const _Reply({required this.ok, required this.code, required this.detail});
+
+  final bool ok;
+  final String code;
+  final String detail;
 }
 
 /// 一条待匹配的事件。

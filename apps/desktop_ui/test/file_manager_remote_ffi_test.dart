@@ -126,7 +126,6 @@ void main() {
       channel,
       listTimeout: const Duration(milliseconds: 50),
       actionTimeout: const Duration(milliseconds: 50),
-      copyTimeout: const Duration(seconds: 2),
     );
   });
 
@@ -253,40 +252,4 @@ void main() {
     expect(files.ops.available, isFalse);
   });
 
-  test('被控端内部复制：进度按 copy_id 认领，失败条目翻成人话', () async {
-    const String copyId = 'x';
-    final Future<void> pending = files.copyWithin(
-      <String>['docs'],
-      'backup',
-      recursive: true,
-      onBytes: (int done, int total) {},
-    );
-    // copyWithin 自己生成 copy_id，所以这里从调用记录里把它读出来。
-    await Future<void>.delayed(Duration.zero);
-    final String call = channel.calls.single;
-    final String id = call.split(':')[1];
-    channel.emit(ffi.FfiFileOpEvent(
-      ffi.FileOpKind.copyProgress,
-      const gen.FileCopyProgress(copyId: copyId, bytesDone: 5, bytesTotal: 10),
-    ));
-    channel.emit(ffi.FfiFileOpEvent(
-      ffi.FileOpKind.copyDone,
-      gen.FileCopyDone(
-        copyId: id,
-        ok: false,
-        partial: true,
-        failures: const <gen.FileOpFailure>[
-          gen.FileOpFailure(path: 'docs/x', errorCode: 'FILE_DISK_FULL'),
-        ],
-      ),
-    ));
-    await expectLater(
-      pending,
-      throwsA(isA<FileOpError>().having(
-        (FileOpError error) => error.message,
-        'message',
-        contains('磁盘空间不足'),
-      )),
-    );
-  });
 }

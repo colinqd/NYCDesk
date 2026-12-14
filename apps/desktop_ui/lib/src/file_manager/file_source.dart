@@ -71,30 +71,15 @@ abstract class FileSource {
   Future<FileListing> listMore(String path, String pageToken);
 }
 
-/// 没有接入时的被控端读面：一条都列不出来，但原因说得清。
+/// 被控端路径口径的唯一实现：相对被控端允许的根，`.` = 根，`/` 分隔。
 ///
-/// 界面上它是「本版本还没有接入被控端文件浏览」那一块，而不是一个转圈的空列表 ——
-/// 两者在用户眼里差别很大：后者看起来像网络卡了，前者说明白要等版本。
-class UnavailableRemoteFileSource implements FileSource {
-  const UnavailableRemoteFileSource({
-    required this.reason,
-    this.displayNameValue = '被控端',
-  });
-
-  final String reason;
-  final String displayNameValue;
+/// 界面绝不自己拼绝对路径（越界判定在宿主那边做，客户端拼出来的一定是错的），
+/// 所以「进一级 / 上一级 / 是不是根」只有这一份实现，接上与没接上都用它。
+abstract class RelativeRemoteSource implements FileSource {
+  const RelativeRemoteSource();
 
   @override
   FileSide get side => FileSide.remote;
-
-  @override
-  String get displayName => displayNameValue;
-
-  @override
-  bool get available => false;
-
-  @override
-  String? get unavailableReason => reason;
 
   @override
   String get defaultPath => '.';
@@ -112,14 +97,34 @@ class UnavailableRemoteFileSource implements FileSource {
       return '.';
     }
     final int slash = path.lastIndexOf('/');
-    if (slash <= 0) {
-      return '.';
-    }
-    return path.substring(0, slash);
+    return slash <= 0 ? '.' : path.substring(0, slash);
   }
 
   @override
   bool atRoot(String path) => path.isEmpty || path == '.';
+}
+
+/// 没有接入时的被控端读面：一条都列不出来，但原因说得清。
+///
+/// 界面上它是「本版本还没有接入被控端文件浏览」那一块，而不是一个转圈的空列表 ——
+/// 两者在用户眼里差别很大：后者看起来像网络卡了，前者说明白要等版本。
+class UnavailableRemoteFileSource extends RelativeRemoteSource {
+  const UnavailableRemoteFileSource({
+    required this.reason,
+    this.displayNameValue = '被控端',
+  });
+
+  final String reason;
+  final String displayNameValue;
+
+  @override
+  String get displayName => displayNameValue;
+
+  @override
+  bool get available => false;
+
+  @override
+  String? get unavailableReason => reason;
 
   @override
   Future<FileListing> list(String path) async => const FileListing(path: '.');

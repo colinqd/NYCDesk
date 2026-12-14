@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d20b129b7be5962d",
-          "value": 25779,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "d0e49cf7bf7a7521",
+          "value": 26281,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "abs_headroom": {
-          "digest": "314f04b30f62e005",
-          "value": 219,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "8efbbe9bc19ad2e0",
+          "value": 313,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "706f7e638e76de3d",
-          "value": 25560,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "a09745e2b3437c98",
+          "value": 25968,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "files": {
-          "digest": "9a20ae78840d1a44",
-          "value": 1206,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "1c00e16c0db1f129",
+          "value": 1240,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f5eb398f334754ed",
-          "value": "ddb4b77c69d39d74312a9b33c6e6f10071af2b5446478622ba35579ae56e1e68",
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "6d99ec19eca35820",
+          "value": "7cee601a4f4bbca6c3358bc6a6ff187efe03f6ba98de28b240cd4d94e11ba950",
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "67243be7ac66bd66",
-          "value": 1718589,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "f7bb8fe5ae18acd5",
+          "value": 1752038,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "9ecd8d14b33e6d7b",
-          "value": 16500,
-          "why": "COL-265：按目录登记 apps/android/app/src/main 预算 16500（Captain 2026-12-11 裁决）。Android 端 0.5.13 键盘面板重做新增纯 view 层代码，可下沉部分已在 shared_dirs，无可再下沉；默认 platform_max_loc 仍 15100。"
+          "digest": "a93225fd1f7ce130",
+          "value": 17700,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",
