@@ -39,6 +39,7 @@
 | `controlled.bitrate_kbps` | `0` / `4000` / `3000` / `2000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000）。**不是每个值都能配每档宽度**，见 §2.1 |
 | ~~`controlled.allow_remote_input`~~ | — | — | **已删除**（COL-249，用户 2026-12-10）：桌面壳启动宿主时恒定带 `--allow-input`，界面上没有关闭入口。旧文件里这个键被忽略，保存一次后消失 |
 | ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
+| ~~`controlled.allow_file_transfer`~~ | — | — | **不存在这个设置项**（用户 2026-12-14 定）：桌面壳启动宿主时恒定带 `--allow-file-transfer`，并写死 `--browse-root`（用户主目录）与 `--file-recv-dir`（`Downloads\NYCDesk-recv`）；界面上没有开关。口径与风险见 `docs/controlled-mode.md` §9 |
 | ~~`controlled.tls`~~ | — | — | **已删除**（COL-38/COL-40，2026-12-12）：会话通道加密不是设置项。宿主默认 TLS，桌面壳不提供关闭入口；旧文件里的 `plaintext` 被忽略，保存一次后消失 |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
 
@@ -227,10 +228,22 @@ pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖�
 
 ## 5. 日志
 
-- 采集点：`debugPrint`（`installLogCapture()` 在 `main()` 里装），保留最近 500 行，逐行落盘到
-  `%LOCALAPPDATA%\NYCDesk\logs\desktop-ui.log`（超过 4 MB 启动时轮换成 `.1`）。
-- 面板只读，提供「复制」与「打开日志目录」。落盘与内存是同一批行，不会出现"面板有、文件没有"。
-- 落盘失败不会拖垮 App：面板仍然可用，标题行会写明"写入日志文件失败，仅内存可见"。
+- 日志只有**一处呈现面**：左侧「日志」页。主控端 / 被控端页面不再有日志卡片（2026-12-14 用户明令）：
+  两页产生的行都进同一个进程级缓冲，宿主输出由控制器 tee 进来（NYCD-258），排障只看这一页。
+- 两个来源写进同一份缓冲：
+  - 本进程的 Dart 输出，采集点是 `debugPrint`（`installLogCapture()` 在 `main()` 里装）。
+    这些调用点**不带 `kDebugMode` 闸门**：release 里也要留下启动、配对、连接与错误这几类行。
+  - **宿主进程**（`nycdesk_host.exe`）的 stdout/stderr。宿主是独立进程，它自己把输出写进
+    `%LOCALAPPDATA%\NYCDesk\host-<时间戳>.log`；控制器把它的每一行 tee 进面板缓冲（前缀 `[host] `），
+    接管来的宿主按 PID 追读同一份文件之后走的也是这条 tee。宿主重启换新进程时面板自动跟到新进程。
+    没有这条时日志页在 release 里几乎是空的（2026-12-14 现场：「日志页面实际没有作用，也没有日志」）。
+- 缓冲保留最近 500 行，逐行落盘到 `%LOCALAPPDATA%\NYCDesk\logs\desktop-ui.log`
+  （超过 4 MB 启动时轮换成 `.1`）。面板、导出与文件是同一批行，不会出现"面板有、文件没有"。
+- 打开日志页时**补读历史**：先按行对齐把 `desktop-ui.log`（以及 `.1`）的尾部接回缓冲顶部；
+  面板里还没有宿主行时，再从 `host-*.log` 最新一份的尾部补读一块，标题写明取自哪一份文件。
+  补读的宿主行照常写进 `desktop-ui.log`，所以导出的文件与面板仍然同源。
+- 面板提供「复制」「导出」「打开日志目录」。落盘失败不会拖垮 App：面板仍然可用，
+  标题行会写明"写入日志文件失败，仅内存可见"。
 
 ## 6. 已知边界（不做假验收）
 

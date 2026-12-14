@@ -62,6 +62,70 @@ class SessionKeyframeReasonTest {
         }
     }
 
+    /**
+     * 摄像头那一路（`stream_id=1`）的关键帧被丢：必须为**这一路**要一颗 IDR（NYCD-256）。
+     *
+     * 改前这一步被刻意压着不发（宿主的 `keyframe_request` 不分派 `stream_id`，为摄像头要来的
+     * 是桌面那颗 1080p IDR，摄像头照旧冻着）。宿主按流分派之后，压着不发就只剩一个结果：
+     * 摄像头断链之后永久等下一个 GOP —— 而现场正是「宿主 fps=15、主控端小窗一片黑」。
+     */
+    @Test
+    fun `摄像头流丢了关键帧时必须为这一路要 IDR（stream_id=1）`() {
+        val out = RecordingOutput()
+        val client = SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null)
+        try {
+            // 与桌面那条用例同一个形状，只把流号换成 1：45 号帧先完整到达（水位线 = 45），
+            // 44 号关键帧只到首片，46 号到达触发 prune → 44 号被判「被对端越过」。
+            val complete = mediaPacket(
+                45, 0, 1, byteArrayOf(9), flags = MediaHeader.FLAG_ENDOFFRAME, streamId = 1,
+            )
+            val stale = mediaPacket(
+                44, 0, 2, byteArrayOf(1, 2), flags = MediaHeader.FLAG_KEYFRAME, streamId = 1,
+            )
+            val trigger = mediaPacket(
+                46, 0, 1, byteArrayOf(7), flags = MediaHeader.FLAG_ENDOFFRAME, streamId = 1,
+            )
+            val inbound = Framing.appendFrame(complete) + Framing.appendFrame(stale) +
+                Framing.appendFrame(trigger)
+            client.attachStreamsForTest(out, ByteArrayInputStream(inbound))
+            client.onCameraFrame = { }
+            client.readEcho()
+            assertTrue("夹具没造出摄像头那一路的帧，下面的断言会变成假绿", client.cameraFrames >= 1)
+            waitUntil("摄像头那一路的 keyframe_request 落到写线程上") { out.payloads.isNotEmpty() }
+            assertEquals("摄像头丢关键帧只能报 Gap", listOf("Gap"), Reasons.of(out))
+            assertEquals("这颗 IDR 必须指向摄像头那一路", listOf(1), StreamIds.of(out))
+        } finally {
+            client.close()
+        }
+    }
+
+    /** 摄像头解码器在等 IDR：请求要带 `stream_id=1`，reason 只能是 Recovery（NYCD-256）。 */
+    @Test
+    fun `摄像头解码器等 IDR 时请求要指向 stream_id=1`() {
+        val out = RecordingOutput()
+        val client = SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null)
+        try {
+            client.attachStreamsForTest(out, ByteArrayInputStream(ByteArray(0)))
+            client.onCameraWaitingForIdr()
+            waitUntil("摄像头那一路的 keyframe_request 落到写线程上") { out.payloads.isNotEmpty() }
+            assertEquals("摄像头解码器没有参考帧，只能报 Recovery", listOf("Recovery"), Reasons.of(out))
+            assertEquals("这颗 IDR 必须指向摄像头那一路", listOf(1), StreamIds.of(out))
+        } finally {
+            client.close()
+        }
+    }
+
+    /** 从写出去的帧里取 `stream_id`（夹具只发这一族消息，所以逐条取即可）。 */
+    private object StreamIds {
+        private val STREAM = Regex("\"stream_id\"\\s*:\\s*(\\d+)")
+
+        fun of(out: RecordingOutput): List<Int> =
+            out.payloads.map { payload ->
+                STREAM.find(payload)?.groupValues?.get(1)?.toInt()
+                    ?: throw AssertionError("这不是一条 keyframe_request：$payload")
+            }
+    }
+
     /** 从写出去的帧里取 `reason`（夹具只发这一族消息，所以逐条取即可）。 */
     private object Reasons {
         private val REASON = Regex("\"reason\"\\s*:\\s*\"([A-Za-z]+)\"")

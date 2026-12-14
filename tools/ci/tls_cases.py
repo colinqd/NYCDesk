@@ -38,6 +38,9 @@ REQUIRED_CASES = (
     "tls_openssl_ca_pin_without_chain_is_chain_incomplete",
     # 跨平台要求：服务端不许发握后 NewSessionTicket（否则 Windows 主控连不上）
     "tls_server_sends_no_post_handshake_session_ticket",
+    # 宿主**发链**（NYCD-254 第二半）：PFX 带中间 CA 时，钉中间 CA 的客户端必须能连上。
+    # 少了这一条，`LoadPfxIdentity` 丢掉 extra 证书的回归会一路绿到产品里（改前就是这样）。
+    "tls_openssl_pinned_ca_accepts_pfx_identity_with_chain",
 )
 
 OK_LINE = re.compile(r"^\[\s+OK\s+\]\s+(?P<name>\S+)\s*$")

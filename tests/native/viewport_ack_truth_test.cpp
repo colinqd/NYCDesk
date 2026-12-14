@@ -8,6 +8,7 @@
 #include <iterator>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -19,6 +20,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_scaler.hpp"
 
@@ -82,6 +84,31 @@ std::atomic<std::uint64_t> g_packets{0};
 std::atomic<std::uint64_t> g_keyframes{0};
 std::atomic<std::uint64_t> g_request_calls{0};
 std::atomic<std::uint64_t> g_ignored_requests{0};
+
+// 按输入几何分开的 RequestKeyframe 账（NYCD-256）：槽位是"这一场里出现过几颗编码器"，
+// 不预设数量上限之外的语义；满了就只记总数（判据会因此变红，而不是静默变成"没有请求"）。
+struct RequestTally {
+  std::uint16_t width{0};
+  std::uint16_t height{0};
+  std::uint64_t calls{0};
+};
+constexpr std::size_t kRequestTallySlots = 6;
+RequestTally g_request_tallies[kRequestTallySlots]{};
+std::size_t g_request_tally_count{0};
+std::mutex g_request_tally_mutex;
+
+void RecordKeyframeRequested(std::uint16_t width, std::uint16_t height) {
+  std::lock_guard<std::mutex> lock(g_request_tally_mutex);
+  for (std::size_t index = 0; index < g_request_tally_count; ++index) {
+    if (g_request_tallies[index].width == width && g_request_tallies[index].height == height) {
+      ++g_request_tallies[index].calls;
+      return;
+    }
+  }
+  if (g_request_tally_count < kRequestTallySlots) {
+    g_request_tallies[g_request_tally_count++] = RequestTally{width, height, 1};
+  }
+}
 
 std::atomic<std::uint32_t> g_crop_x{0};
 std::atomic<std::uint32_t> g_crop_y{0};
@@ -156,6 +183,33 @@ void ResetEncoderPacketRecord() {
   g_keyframes.store(0);
   g_request_calls.store(0);
   g_ignored_requests.store(0);
+}
+
+std::uint64_t RequestKeyframeCallsFor(std::uint16_t width, std::uint16_t height) {
+  std::lock_guard<std::mutex> lock(g_request_tally_mutex);
+  for (std::size_t index = 0; index < g_request_tally_count; ++index) {
+    if (g_request_tallies[index].width == width && g_request_tallies[index].height == height) {
+      return g_request_tallies[index].calls;
+    }
+  }
+  return 0;
+}
+
+std::uint64_t RequestKeyframeCallsTotal() {
+  std::lock_guard<std::mutex> lock(g_request_tally_mutex);
+  std::uint64_t total = 0;
+  for (std::size_t index = 0; index < g_request_tally_count; ++index) {
+    total += g_request_tallies[index].calls;
+  }
+  return total;
+}
+
+void ResetRequestKeyframeTallies() {
+  std::lock_guard<std::mutex> lock(g_request_tally_mutex);
+  g_request_tally_count = 0;
+  for (RequestTally& tally : g_request_tallies) {
+    tally = RequestTally{};
+  }
 }
 
 EncoderPacketRecord ReadEncoderPacketRecord() {
@@ -286,6 +340,8 @@ class RecordingEncoder final : public VideoEncoder {
 
   Status RequestKeyframe() override {
     nycdesk::test::g_request_calls.fetch_add(1);
+    // 按几何分开记一格：判据「这一颗 IDR 该发给哪一路」只能靠它分辨（NYCD-256）。
+    nycdesk::test::RecordKeyframeRequested(width_, height_);
     std::uint64_t ignore = nycdesk::test::g_ignore_requests.load();
     while (ignore > 0) {
       if (nycdesk::test::g_ignore_requests.compare_exchange_weak(ignore, ignore - 1)) {
@@ -1398,4 +1454,176 @@ TEST(host_idr_gap_request_still_backs_off) {
   CHECK_EQ(static_cast<int>(result.wire_keyframes), 1);
   CHECK_EQ(static_cast<int>(result.idr_requests), 1);
   CHECK(result.gate_suppressed >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// 每一路视频流各自的 IDR（NYCD-256）
+//
+// 现场：被控端摄像头灯亮、`camera_live fps=15 kbps≈800 send_failures=0`，主控端小窗一片黑。
+// 桌面那一路正常 —— 说明码流在路上，断的是「摄像头这一路的请求能不能落到**摄像头编码器**」。
+// 改前宿主的 `keyframe_request` 处理器不读 `stream_id`，一律落到桌面编码器：主控端为摄像头
+// 要一颗 IDR，换回来的是一颗 1080p 桌面 IDR，桌面白吃一颗大包，摄像头照旧冻着。
+//
+// 两条用例各钉一跳：
+//   1. 摄像头编码器**被建起来的那一刻**就要一颗 IDR（新编码器的第一包必须是 IDR，
+//      否则对端那套干净的解码器只能等下一个 GOP）；
+//   2. 主控端带 `stream_id=1` 的请求必须落到摄像头编码器上，而桌面那一颗**一个都不许动**。
+// 两条都按编码器的输入几何分开记账（RequestKeyframeCallsFor），所以"桌面吃了这颗 IDR"
+// 与"摄像头吃了"不再是同一个数。
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** 摄像头那一路的宿主配置：桌面流照旧走 stimulus 帧，摄像头换成合成设备（产品路径）。 */
+struct CameraHarness {
+  std::unique_ptr<nycdesk::media::CameraBackend> backend;
+  nycdesk::session::HostConfig config;
+  bool backend_ok{false};
+};
+
+CameraHarness MakeCameraHarness() {
+  CameraHarness harness;
+  nycdesk::media::CameraBackend* raw = nullptr;
+  harness.backend_ok =
+      nycdesk::IsOk(nycdesk::media::CreateSyntheticCameraBackend(&raw)) && raw != nullptr;
+  harness.backend.reset(raw);
+  harness.config = MakePacketConfig();
+  harness.config.allow_camera = harness.backend_ok;
+  harness.config.camera_backend = harness.backend.get();
+  return harness;
+}
+
+bool SendCameraStart(nycdesk::transport::Channel* channel) {
+  nycdesk::protocol::CameraStart start{};
+  start.width = 640;
+  start.height = 480;
+  start.fps = 15;
+  start.kbps = 800;
+  const std::string body = nycdesk::protocol::EncodeCameraStart(start);
+  const nycdesk::ByteSpan span =
+      nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+  return nycdesk::IsOk(channel->SendMessage(span));
+}
+
+bool SendCameraIdrRequest(nycdesk::transport::Channel* channel) {
+  nycdesk::protocol::KeyframeRequest request{};
+  request.reason = nycdesk::protocol::KeyframeReason::Recovery;
+  request.frame_id = 0;
+  request.stream_id = 1;
+  const std::string body = nycdesk::protocol::EncodeKeyframeRequest(request);
+  const nycdesk::ByteSpan span =
+      nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+  return nycdesk::IsOk(channel->SendMessage(span));
+}
+
+/** 「摄像头这一路真的在编码」的唯一进程内事实：最近一次 Encode 的输入就是 640x480。 */
+bool CameraFramesEncoded() {
+  const nycdesk::test::EncodedInput input = nycdesk::test::ReadEncodedInput();
+  return input.width == 640 && input.height == 480 && input.encodes >= 1;
+}
+
+}  // namespace
+
+TEST(camera_encoder_is_asked_for_its_own_idr) {
+  namespace test = nycdesk::test;
+  test::ResetEncoderPacketRecord();
+  test::ResetRequestKeyframeTallies();
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kEmitPackets);
+
+  CameraHarness harness = MakeCameraHarness();
+  CHECK(harness.backend_ok);
+
+  const std::string log_path = test::TempLogPath("camera_start_idr");
+  StdoutCapture capture(log_path);
+  test::InProcessHost host;
+  const bool started = host.Start(harness.config);
+  bool handshaken = false;
+  if (started) {
+    handshaken = host.Handshake(kPairCode);
+  }
+  bool start_sent = false;
+  bool camera_encoded = false;
+  if (handshaken) {
+    start_sent = SendCameraStart(host.channel());
+    camera_encoded = test::PumpUntil(*host.channel(), host.clock(), 6000, CameraFramesEncoded);
+  }
+  // 建编码器那一拍就要过 IDR（不是"等帧来了再说"），所以等到帧之后再读账。
+  const std::uint64_t camera_requests = test::RequestKeyframeCallsFor(640, 480);
+  host.Stop();
+  const std::string log = capture.Read();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kNone);
+
+  CHECK(started);
+  CHECK(handshaken);
+  CHECK(start_sent);
+  // 好东西存在：摄像头这一路真的走到了编码器（否则下面那条"没请求过"会被"什么都没跑"满足）。
+  CHECK(camera_encoded);
+  CHECK(log.find("camera_state state=Streaming") != std::string::npos);
+  // ★ 红点：建起摄像头编码器之后没有这一跳时，这里恒是 0。
+  CHECK(camera_requests >= 1);
+}
+
+TEST(keyframe_request_stream1_reaches_camera_encoder) {
+  namespace test = nycdesk::test;
+  test::ResetEncoderPacketRecord();
+  test::ResetRequestKeyframeTallies();
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kEmitPackets);
+
+  CameraHarness harness = MakeCameraHarness();
+  CHECK(harness.backend_ok);
+
+  const std::string log_path = test::TempLogPath("camera_stream_idr");
+  StdoutCapture capture(log_path);
+  test::InProcessHost host;
+  const bool started = host.Start(harness.config);
+  bool handshaken = false;
+  bool camera_encoded = false;
+  bool request_sent = false;
+  bool camera_requested = false;
+  std::uint64_t desktop_before = 0;
+  std::uint64_t desktop_after = 0;
+  if (started) {
+    handshaken = host.Handshake(kPairCode);
+  }
+  if (handshaken) {
+    (void)SendCameraStart(host.channel());
+    camera_encoded = test::PumpUntil(*host.channel(), host.clock(), 6000, CameraFramesEncoded);
+    // 建编码器那一拍已经要过一颗 IDR：闸门的 500ms 合并窗口内再要一颗会被正确地合并掉
+    // （那一颗正在路上，就是这块解码器要的）。所以先让过窗口，再说"这一路自己也要得来"。
+    const std::uint64_t past_merge_us = host.clock().NowUs() + 700ull * 1000ull;
+    (void)test::PumpUntil(*host.channel(), host.clock(), 3000,
+                          [&host, past_merge_us]() { return host.clock().NowUs() >= past_merge_us; });
+    // 基准取**全部编码器**的合计：桌面那颗的几何随夹具（激励图/捕获后端）而变，钉死一个
+    // 尺寸会让"桌面没被碰"这条断言变成"桌面上根本没有编码器"的假绿。
+    const std::uint64_t total_before = test::RequestKeyframeCallsTotal();
+    const std::uint64_t camera_before = test::RequestKeyframeCallsFor(640, 480);
+    desktop_before = total_before - camera_before;
+    if (camera_encoded) {
+      request_sent = SendCameraIdrRequest(host.channel());
+    }
+    if (request_sent) {
+      camera_requested = test::PumpUntil(*host.channel(), host.clock(), 3000, [camera_before]() {
+        return test::RequestKeyframeCallsFor(640, 480) > camera_before;
+      });
+    }
+    desktop_after = test::RequestKeyframeCallsTotal() - test::RequestKeyframeCallsFor(640, 480);
+  }
+  host.Stop();
+  capture.Read();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kNone);
+
+  CHECK(started);
+  CHECK(handshaken);
+  CHECK(camera_encoded);
+  CHECK(request_sent);
+  // ★ 红点：宿主不读 stream_id 时，这颗请求落到桌面编码器上 —— 这一条红，
+  //   而下面"桌面没被碰"那条同时也红（它被碰了）。两条读的是同一个事实的两侧。
+  CHECK(camera_requested);
+  // 好东西存在：桌面那颗编码器在会话开头就被要过 IDR（否则下面那条"没被碰"是空断言）。
+  CHECK(desktop_before >= 1);
+  CHECK_EQ(static_cast<int>(desktop_after), static_cast<int>(desktop_before));
 }

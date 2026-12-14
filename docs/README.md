@@ -47,7 +47,8 @@ python tools/ci/docs_drift.py --selftest # 5 条“必红输入”+ 2 条反向�
 | [controlled-mode.md](controlled-mode.md) | 桌面被控端的 GUI 入口、显式授权与单会话 | windows | `apps/desktop_ui/lib/src/controlled/`、`native/common/src/session/host_runner.cpp` |
 | [desktop-settings.md](desktop-settings.md) | 桌面设置文件与界面开关逐项生效位置 | windows | `apps/desktop_ui/lib/src/settings/desktop_settings.dart`、`apps/desktop_ui/lib/src/pairing/pairing_page.dart` |
 | [desktop-ffi-v1.md](desktop-ffi-v1.md) | 桌面 FFI v1 的导出、事件、错误码与 ABI 版本 | windows | `native/ffi/nycdesk_ffi.h` |
-| [display-topology.md](display-topology.md) | 间接显示（虚拟显示器）拓扑下 Flutter 窗口不呈现：判据、启动自证与排障分层 | windows | `native/common/include/nycdesk/common/display_topology.hpp`、`native/host/main.cpp`、`apps/desktop_ui/windows/runner/display_topology_probe.cpp` |
+| [display-topology.md](display-topology.md) | 无输出 / 只有间接输出 / 正常三态：现象、启动自证、提示文案与排障分层 | windows | `native/common/include/nycdesk/common/display_topology.hpp`、`native/common/include/nycdesk/common/display_topology_banner.hpp`、`native/host/main.cpp`、`apps/desktop_ui/windows/runner/display_topology_probe.cpp` |
+| [../plans/virtual-display.md](../plans/virtual-display.md) | NYCDesk 虚拟显示器（IddCx 间接显示驱动）的选型、签名/安装/回退与验收判据 | windows | `native/common/include/nycdesk/platform/display_topology_win.hpp`、`native/unlock_service/src/install_win.cpp` |
 | [host-instance.md](host-instance.md) | 被控端单实例、接管判定与测试档位隔离 | windows | `native/host/main.cpp`、`native/common/src/session/host_runner.cpp` |
 | [pin-manifest.md](pin-manifest.md) | pin manifest 的签名、验签、内置多公钥与作废列表 | security | `server/signaling/internal/pinmanifest/`、`pki/manifest.json` |
 | [session-identity.md](session-identity.md) | 会话通道 pin 的来源与优先级（schema_rev 15） | security | `protocol/schema/protocol.toml` 的 `signaling.lookup_reply.session_pin`、`native/common/src/session/` |
