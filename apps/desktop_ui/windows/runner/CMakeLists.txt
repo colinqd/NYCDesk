@@ -12,6 +12,8 @@ add_executable(${BINARY_NAME} WIN32
   "ime_bridge.cpp"
   "flutter_window.cpp"
   "native_texture_bridge.cpp"
+  "render_fallback_panel.cpp"
+  "render_health_probe.cpp"
   "main.cpp"
   "method_channel_binding.cpp"
   "utils.cpp"

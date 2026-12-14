@@ -1,8 +1,7 @@
 #include "display_topology_probe.h"
 
-#include <cstdio>
-
 #include "nycdesk/platform/display_topology_win.hpp"
+#include "runner_log.h"
 
 namespace {
 
@@ -11,12 +10,6 @@ namespace {
 constexpr COLORREF kBannerBackground = RGB(153, 27, 27);
 constexpr COLORREF kBannerText = RGB(255, 255, 255);
 
-// 日志行刻意全 ASCII：stderr 在中文控制台上按 CP936 解码，UTF-8 写进去就是乱码，
-// 而这条日志的价值就在「原样贴给别人看」。面向用户的中文在提示条里（宽字符）。
-void LogLine(const std::string& line) {
-  std::fprintf(stderr, "%s\n", line.c_str());
-  ::OutputDebugStringA((line + "\n").c_str());
-}
 
 // 文案是「如实 + 可操作」：说清是什么、为什么、怎么恢复。含糊的「环境问题」等于没说。
 // 设备名与技术值不进这条：它们是窄字符日志里的内容，为了塞进 GUI 再做一次 UTF-8→UTF-16
@@ -35,10 +28,10 @@ nycdesk::platform::DisplayTopologyProbe ProbeDisplayTopology() {
   if (!probe.measured) {
     // 没测出来就说没测出来：既不打 indirect_only=0（那是「有直连输出」的意思，会误导），
     // 也不弹提示条。枚举失败本身在字段里查（无桌面会话、驱动未就绪）。
-    LogLine("[display_topology] unavailable");
+    LogRunnerLine("[display_topology] unavailable");
     return probe;
   }
-  LogLine("[display_topology] " +
+  LogRunnerLine("[display_topology] " +
           nycdesk::FormatDisplayTopologySummary(probe.topology, probe.outputs));
   return probe;
 }
@@ -83,7 +76,7 @@ void DisplayTopologyBanner::MaybeShow(HWND parent, const nycdesk::DisplayTopolog
   banner_ = ::CreateWindowExW(0, L"STATIC", text.c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER, 0, 0, client.right,
                               height_, parent, nullptr, ::GetModuleHandleW(nullptr), nullptr);
   if (banner_ == nullptr) {
-    LogLine("[display_topology] banner unavailable CreateWindowExW failed");
+    LogRunnerLine("[display_topology] banner unavailable CreateWindowExW failed");
     return;
   }
   parent_ = parent;
