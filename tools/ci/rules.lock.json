@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "549e6c7feed31173",
-          "value": 25777,
-          "why": "NYCD-265：Android 平台 LOC 预算 16500→17700（文件管理全屏页 1060 行 View/IO 胶水，Captain 2026-12-14 签字）；dup 基线随本次新增代码重锚（公式/比例未动）"
+          "digest": "c5683607590e4929",
+          "value": 25780,
+          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
         },
         "abs_headroom": {
-          "digest": "549a2fac47d713cc",
-          "value": 452,
-          "why": "NYCD-265：Android 平台 LOC 预算 16500→17700（文件管理全屏页 1060 行 View/IO 胶水，Captain 2026-12-14 签字）；dup 基线随本次新增代码重锚（公式/比例未动）"
+          "digest": "f626051bc94422f2",
+          "value": 455,
+          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "285c933f5ebfa3dd",
-          "value": "d07b3ed90f6ad259b16c63390f8e478e2e03cf6c74d5537044ce4db31359cebe",
-          "why": "NYCD-265：dup 基线随本轮实测刷新（25325/25777/headroom 452，input_digest 因 docs/file-manager.md 与去重后的实现变化），不是放宽阈值"
+          "digest": "e98309775876b052",
+          "value": "d569bdfeadb7ca3f883fa7d03762e35fbfca61612ac016d0413324c7da12869a",
+          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f2fefefc3c472108",
-          "value": 1718443,
-          "why": "NYCD-265：dup 基线随本轮实测刷新（25325/25777/headroom 452，input_digest 因 docs/file-manager.md 与去重后的实现变化），不是放宽阈值"
+          "digest": "fea47a218e2d025a",
+          "value": 1718695,
+          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
