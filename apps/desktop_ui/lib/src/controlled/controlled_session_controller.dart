@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 
 import '../connect/connect_string.dart';
 import '../connect/signaling_servers.dart';
+import '../settings/log_buffer.dart';
 import '../settings/signaling_file.dart';
 import 'adopted_host_log.dart';
 import 'controlled_host.dart';
@@ -264,7 +265,9 @@ class ControlledSessionController extends ChangeNotifier {
     Duration? signalingTickerInterval = const Duration(seconds: 1),
     String Function()? qualitySummary,
     int Function()? configuredListenPort,
+    LogBuffer? uiLog,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
+        _uiLog = uiLog,
         _signalingTickerInterval = signalingTickerInterval,
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
@@ -447,6 +450,17 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 保留的宿主日志行数：够看清一次启动 + 一次失败，又不至于把内存当日志盘用。
   static const int kHostLogLines = 200;
+
+  /// 日志页那块缓冲（`main()` 里装好的那个）；null = 只留在被控页的 [_hostLog] 里。
+  ///
+  /// 宿主是**独立进程**：它的 stdout/stderr 只落 `host-<时间戳>.log`，而日志页读的是本进程
+  /// 的 [LogBuffer]——两者之间原先没有任何连线，于是日志页上只剩 Dart 那几条，宿主说的
+  /// 整段话一个字都没有（2026-12-14 现场：「日志页面实际没有作用，也没有日志」）。
+  ///
+  /// 为什么 tee 在这里而不是宿主进程那一层：自启（有 stdout）与接管（按 PID 追读文件）
+  /// 两条路径最后都汇到 [_appendLog]，一处接线两条路径同时生效；而且宿主重启、换日志
+  /// 文件时 tee 天然跟着新进程走，不会钉在第一个文件上。
+  final LogBuffer? _uiLog;
 
   ControlledHostProcess? _process;
   StreamSubscription<String>? _stdout;
@@ -1370,7 +1384,7 @@ class ControlledSessionController extends ChangeNotifier {
     }
   }
 
-  /// 追加一行宿主日志（保留尾部 [kHostLogLines] 行）。
+  /// 追加一行宿主日志：被控页的尾部缓冲（[kHostLogLines] 行）+ 日志页的缓冲。
   void _appendLog(String line) {
     final String text = line.trimRight();
     if (text.isEmpty) {
@@ -1380,6 +1394,7 @@ class ControlledSessionController extends ChangeNotifier {
     if (_hostLog.length > kHostLogLines) {
       _hostLog.removeRange(0, _hostLog.length - kHostLogLines);
     }
+    _uiLog?.add('$kHostLogPrefix$text');
   }
 
   void _onExit(int generation, ControlledHostProcess process, int code) {

@@ -39,12 +39,18 @@ enum class Status : std::uint8_t {
   // 目标名字已经被占用。只在「不能覆盖」的语义里出现（落盘改名、建独占文件）：
   // 调用方应当换下一个候选名，或如实告诉用户重名——**绝不能**退回覆盖。
   AlreadyExists = 11,
+  // 中继拒绝了这张票据（replay / superseded / expired）。
+  // 必须与 IoError 分开：IoError 是链路抖动，换张票再连可能成功；票据被拒说明凭据这一侧
+  // 出了问题，同一张票重试必然是 replay，而「换票重试」会把「凭据被拒」洗成「连接超时」
+  // ——用户看到的就成了「请重试」（NYCD-34 的同一种病，只是换了个入口）。
+  RelayTicketRejected = 12,
   // 同一份数据换一个卷（跨盘/跨设备）。只有 rename 会产生它，而调用方对它的正确反应是
   // 「复制后删源」，不是「重试」或「报一个泛化的 I/O 错」。schema_rev 31 的 file_move
   // 靠这一档决定 mode=CopyDelete；与 IoError 混在一起就只能猜。
-  CrossDevice = 12,
+  // 排在中继后（13）而不是 12：中继那一值已随 main 发布，枚举只追加不重排。
+  CrossDevice = 13,
   // 磁盘空间不足。与 IoError 分开：用户能做的只有清理空间，重试无用。
-  DiskFull = 13,
+  DiskFull = 14,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -74,6 +80,8 @@ inline const char* StatusName(Status status) noexcept {
       return "AccessDenied";
     case Status::AlreadyExists:
       return "AlreadyExists";
+    case Status::RelayTicketRejected:
+      return "RelayTicketRejected";
     case Status::CrossDevice:
       return "CrossDevice";
     case Status::DiskFull:

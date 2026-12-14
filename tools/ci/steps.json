@@ -130,6 +130,7 @@
       "runner": "ubuntu",
       "timeout_min": 25,
       "steps": [
+        "android.prewarm",
         "android.unit"
       ]
     },
@@ -380,6 +381,26 @@
       }
     },
     {
+      "id": "android.prewarm",
+      "gate": "android-prewarm",
+      "job": "android",
+      "platforms": [
+        "linux",
+        "windows"
+      ],
+      "cwd": "apps/android",
+      "argv": [
+        "./gradlew",
+        ":app:prewarmRobolectricDeps",
+        "--no-daemon"
+      ],
+      "timeout_min": 2,
+      "detail": {
+        "kind": "exit"
+      },
+      "note": "Robolectric 的 android-all 产物在**运行期**才由它自己的 MavenArtifactFetcher 下载（不在 Gradle 依赖图里），而 CI 只缓存 ~/.gradle：于是每次运行重下 150MB，打嗝的表现不是「下载失败」而是十几条用例报 IOException/FileNotFoundException（像代码回归，只能靠重跑）。这一步在构建期把它解析下来（走 ~/.gradle 缓存，CI 里本来就有），并拷成 Robolectric 的离线目录布局；解析失败就在这一步红，日志里有 artifact 坐标，不会伪装成用例红。"
+    },
+    {
       "id": "android.unit",
       "gate": "android-unit",
       "job": "android",
@@ -392,14 +413,16 @@
         "./gradlew",
         ":app:testDebugUnitTest",
         "--rerun-tasks",
-        "--no-daemon"
+        "--no-daemon",
+        "--offline"
       ],
-      "timeout_min": 23,
+      "timeout_min": 18,
       "detail": {
         "kind": "junit",
         "glob": "apps/android/app/build/test-results/testDebugUnitTest/*.xml",
         "format": "tests={tests} failed={failed} skipped={skipped}"
-      }
+      },
+      "note": "`--offline` 是硬约束：Gradle 侧不许再解析任何东西（依赖全部来自 ~/.gradle 缓存），Robolectric 侧只读 android.prewarm 备好的离线目录（见 app/build.gradle.kts 的 robolectric.offline）。两层合起来的意思是「测试期不可能偷偷联网」，联网需求会在 prewarm 那一步暴露而不是在这里间歇红。"
     },
     {
       "id": "flutter.pub",

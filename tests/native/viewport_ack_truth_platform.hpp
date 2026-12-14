@@ -85,6 +85,18 @@ void SetEncoderIgnoredRequests(std::uint64_t count);
 void ResetEncoderPacketRecord();
 EncoderPacketRecord ReadEncoderPacketRecord();
 
+/**
+ * 按编码器**已配置的输入几何**分开记的 RequestKeyframe 次数（NYCD-256）。
+ *
+ * 为什么 `request_calls` 不够：桌面与摄像头（stream_id=0 / 1）是两个独立编码器实例，
+ * 而那个计数只回答"一共问了几次"。判据「摄像头那一路的请求落到了**摄像头编码器**上、
+ * 而不是桌面那颗」—— 漏掉分派时两种情形在总数上长得一模一样，唯一的区别是桌面白吃一颗
+ * 1080p 的 IDR 而摄像头照旧冻着。几何就是这两个实例在账上唯一可分的那一格。
+ */
+std::uint64_t RequestKeyframeCallsFor(std::uint16_t width, std::uint16_t height);
+std::uint64_t RequestKeyframeCallsTotal();
+void ResetRequestKeyframeTallies();
+
 /** 记录型缩放后端（进程内一份）。没有它的时候宿主拿到的就是 nullptr。 */
 media::FrameScaler* RecordingFrameScaler();
 

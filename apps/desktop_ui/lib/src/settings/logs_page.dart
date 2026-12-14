@@ -8,6 +8,7 @@
 // 为什么只按级别过滤、不做搜索：搜索要处理"匹配高亮/上一个下一个/大小写"，那是一个输入框
 // 配三个按钮的活；而级别是日志本来就有的维度，按它筛不需要用户学任何新东西。
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -18,13 +19,19 @@ import '../theme/desktop_theme.dart';
 import 'log_buffer.dart';
 
 class LogsPage extends StatefulWidget {
-  const LogsPage({super.key, this.buffer, this.directory});
+  const LogsPage({super.key, this.buffer, this.directory, this.hostLogDirectory});
 
   /// null = 用进程级缓冲（`main()` 装好的那个）。
   final LogBuffer? buffer;
 
   /// 打开/导出日志用的目录；null = 从缓冲推导。
   final String? directory;
+
+  /// 宿主日志目录（`%LOCALAPPDATA%\NYCDesk`）：打开页面时从这里补读宿主的历史。
+  ///
+  /// null = 不补读（widget 测试的默认值）。刻意不在这里读 `Platform.environment`：
+  /// 页面拿的是 `main()` 算好的路径，测试也能注入临时目录，不会翻到开发机真实的日志。
+  final String? hostLogDirectory;
 
   @override
   State<LogsPage> createState() => _LogsPageState();
@@ -55,7 +62,18 @@ class _LogsPageState extends State<LogsPage> {
   void initState() {
     super.initState();
     _buffer.addListener(_onChanged);
+    // 打开就有历史：缓冲只收本进程启动之后的行，不补读的话用户看到的是
+    // 「我什么都没做，日志是空的」——而这正是他打开这一页时唯一的疑问。
+    unawaited(_loadHistory());
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      await _buffer.preloadHistory(hostLogDirectory: widget.hostLogDirectory);
+    } on Object {
+      // 读不到历史不该让页面报错：本次运行的行照旧在，面板不退化成一片错误文案。
+    }
   }
 
   @override

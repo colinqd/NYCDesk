@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 import 'native/desktop_native.dart';
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
+import 'src/controlled/adopted_host_log.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
@@ -233,6 +234,9 @@ Future<void> main() async {
     //
     // **它不等于授权**：重启沿用用户点过的那一次授权，永远不会自己发起授权。
     restart: const ControlledRestartPolicy(),
+    // 宿主是独立进程，它的 stdout/stderr 只落在 host-*.log；日志页读的是那一份
+    // LogBuffer。把宿主每一行 tee 进去，日志页才有内容（2026-12-14 现场）。
+    uiLog: log,
   );
   // App 一启动就盘一次"本机有没有别的宿主在服务"：命令行手工起的那个会让手机直接连上，
   // 而用户眼里界面还停在首页——不盘的话，第一句问话就是「我没开被控，它怎么连上的？」
@@ -373,6 +377,9 @@ Future<void> main() async {
     panelLayoutStore: FileControlPanelLayoutStore(settings: SettingsPaths.forCurrentPlatform()),
     logBuffer: log,
     logDirectory: logDirectory,
+    // 宿主日志目录与桌面 UI 的日志目录是**两处**（前者是 `%LOCALAPPDATA%\NYCDesk`）：
+    // 日志页打开时要从前者补读宿主的历史，所以两个路径都显式给进去。
+    hostLogDirectory: hostLogDirectory().path,
     autoHost: autoHost,
     autoPort: autoPort,
     autoCode: autoCode,
@@ -423,6 +430,7 @@ class NycDeskApp extends StatelessWidget {
     this.identityProbe,
     this.logBuffer,
     this.logDirectory,
+    this.hostLogDirectory,
     this.trust,
     this.controlled,
     this.initialTab,
@@ -480,6 +488,9 @@ class NycDeskApp extends StatelessWidget {
   final LogBuffer? logBuffer;
   final String? logDirectory;
 
+  /// 宿主日志目录（`%LOCALAPPDATA%\NYCDesk`）；null = 日志页不补读宿主历史（测试默认）。
+  final String? hostLogDirectory;
+
   /// 身份（pin）来源；null = 该入口不做信任取值（widget 测试默认）。
   final DesktopTrust? trust;
 
@@ -517,7 +528,6 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               audioChannel: audioChannel,
               hostAudioChannel: hostAudioChannel,
-              logBuffer: logBuffer,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
               signalingServers: signalingServers,
@@ -550,6 +560,7 @@ class NycDeskApp extends StatelessWidget {
               signalingServers: signalingServers,
               logBuffer: logBuffer,
               logDirectory: logDirectory,
+              hostLogDirectory: hostLogDirectory,
               unlockService: unlockService,
               panelLayoutStore: panelLayoutStore,
             ),

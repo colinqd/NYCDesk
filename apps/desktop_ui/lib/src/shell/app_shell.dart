@@ -94,6 +94,7 @@ class AppShell extends StatefulWidget {
     this.signalingServers,
     this.logBuffer,
     this.logDirectory,
+    this.hostLogDirectory,
     this.unlockService,
     this.panelLayoutStore,
     this.initialTab,
@@ -146,6 +147,10 @@ class AppShell extends StatefulWidget {
 
   final LogBuffer? logBuffer;
   final String? logDirectory;
+
+  /// 宿主日志目录（`%LOCALAPPDATA%\NYCDesk`）：日志页打开时从这里补读宿主的历史。
+  /// null = 不补读（测试默认）。
+  final String? hostLogDirectory;
 
   /// 远程解锁服务的查询/开关（设置页「远程解锁服务」）。
   final UnlockServiceControl? unlockService;
@@ -375,10 +380,6 @@ class _AppShellState extends State<AppShell> {
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
-      logBuffer: widget.logBuffer,
-      // 历史连接与信令服务器列表都在这张页面上，设置页不再有同名的第二份
-      // （COL-249），所以这里也不再需要"去设置里改"的入口。
-      onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget controlledPage = ControlledPage(
       controller: widget.controlled,
@@ -387,7 +388,6 @@ class _AppShellState extends State<AppShell> {
       settingsStore: widget.settingsStore,
       onSettingsChanged: _onSettingsChanged,
       signalingServers: widget.signalingServers,
-      onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget settingsPage = SettingsPage(
       settingsStore: widget.settingsStore,
@@ -402,7 +402,11 @@ class _AppShellState extends State<AppShell> {
         unawaited(_pairing.preview());
       },
     );
-    final Widget logsPage = LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory);
+    final Widget logsPage = LogsPage(
+      buffer: widget.logBuffer,
+      directory: widget.logDirectory,
+      hostLogDirectory: widget.hostLogDirectory,
+    );
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
     //
     // 但 IndexedStack 会把**所有**页面都排好版：不包一层 ExcludeFocus，Tab 会先走进

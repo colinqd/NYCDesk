@@ -9,6 +9,7 @@ import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
+import com.nycdesk.app.media.ParameterSetCache
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.HostAudioMsg
@@ -233,20 +234,43 @@ class SessionClient(
     private val cameraAssembler = VideoFrameAssembler(acceptedStreams = setOf(STREAM_CAMERA))
 
     /**
-     * 「要不要向对端要一个 IDR」的判定与限频。
+     * 「要不要向对端要一个 IDR」的判定与限频 —— **每一路一份**（NYCD-256）。
      *
-     * 组帧器判出关键帧超时（丢了整帧，只能等下一个 GOP）与解码闸门在等 IDR（新解码器/
-     * 换 Surface）都从这里过一遍：两条路径共用同一个 1s 窗口，弱网时不会把上行打满。
+     * 为什么不是一个窗口管两路：桌面与摄像头是两个编码器、两条独立参考链。共用一份时，
+     * 一颗给桌面要的 IDR 会把摄像头那一次请求压掉（反之亦然），而这两颗谁也替不了谁 ——
+     * 表现就是"摄像头开着、主控端为它要 IDR、请求被另一路的窗口吃掉、小窗永久黑"。
+     * 每路各自 1s 的限频仍然成立：上行风暴的防线在**每一条流**上，不在两条流之间。
      */
     private val keyframeResync = KeyframeResync()
+    private val cameraKeyframeResync = KeyframeResync()
+
+    /**
+     * 摄像头那一路的参数集缓存（**独立一份**，COL-264 家族的每流独立 CSD）。
+     *
+     * 为什么不能借桌面那份：两者的 SPS/PPS 完全不同（640x480 vs 桌面分辨率）。会话中途新
+     * 建的摄像头解码器（换 Surface / 从控制页切到画面层）手上没有参考帧，给它一份桌面的
+     * 参数集比不给更糟 —— 解码器会按错的尺寸/切分初始化。
+     */
+    private val cameraParameterSets = ParameterSetCache()
 
     init {
         assembler.onKeyframeDropped = { info -> onKeyframeDropped(info, STREAM_DESKTOP) }
         cameraAssembler.onKeyframeDropped = { info -> onKeyframeDropped(info, STREAM_CAMERA) }
     }
 
-    /** 摄像头那一路被判越过的关键帧数（这一路目前只会记账，见 [onKeyframeDropped]）。 */
-    private var cameraKeyframeDrops = 0
+    /** 摄像头那一路缓存的参数集（裸 NAL）；还没有收到过就是 null。 */
+    val cameraSets: ParameterSetCache.Sets? get() = cameraParameterSets.snapshot()
+
+    /**
+     * 摄像头这一路停下来了：把缓存的参数集清掉。
+     *
+     * 为什么停在流边界清：被控端下一次可能换分辨率/换设备，上一场那套 SPS 与新码流对不上，
+     * 按它 configure 出来的解码器尺寸与切分都是错的 —— 与 `VideoReceivePath.release` 对桌面
+     * 那一路同一条纪律（COL-264）。
+     */
+    fun resetCameraSets() {
+        cameraParameterSets.reset()
+    }
 
     /**
      * 两路关键帧被判越过时的统一处置：一行取证 + 限频要 IDR。
@@ -254,11 +278,10 @@ class SessionClient(
      * 取证那行是给现场用的（"为什么丢"要靠这几个数分辨：换编码器 / 尾巴被吃 / 中间丢片）：
      * `keyframe_superseded stream=0 frame_id=182 by=190 missing=2/84 from=82 tail=true …`。
      *
-     * 为什么摄像头那一路**不要** IDR：宿主的 `keyframe_request` 处理器不看 `stream_id`
-     * （`native/common/src/session/host_runner.cpp:3121` 一律落到桌面编码器），所以为摄像头
-     * 发一条请求换回来的是一颗**桌面** IDR —— 摄像头照旧冻着，桌面白吃一颗大包，
-     * 正是这一批在修的放大环。这一路先如实记账，等宿主按 `stream_id` 分派之后再打开
-     * （那时只需去掉这里的提前返回）。
+     * 摄像头那一路也照样要 IDR（NYCD-256）：宿主自这一批起按 `stream_id` 分派请求
+     * （`host_runner.cpp` 的 `SetKeyframeRequestHandler`），所以这一条换回来的就是**摄像头**
+     * 编码器交出的那颗。改前宿主不分派，这里只能压着不发 —— 压着的结果是摄像头断链之后
+     * 永久冻着等下一个 GOP。
      */
     private fun onKeyframeDropped(info: VideoFrameAssembler.Superseded, streamId: Int) {
         val relaunched = if (streamId == STREAM_CAMERA) {
@@ -274,13 +297,10 @@ class SessionClient(
                 " age_ms=${info.ageMs} inflight=${info.inFlightFrames}" +
                 " relaunched=$relaunched",
         )
-        if (streamId != STREAM_DESKTOP) {
-            cameraKeyframeDrops++
-            return
-        }
-        if (keyframeResync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
+        val resync = if (streamId == STREAM_CAMERA) cameraKeyframeResync else keyframeResync
+        if (resync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
             // 只丢了一帧、解码器还活着 → Gap：这条请求该受宿主的雪崩退避约束。
-            sendKeyframeRequest("dropped", Msg.KEYFRAME_REASON_GAP)
+            sendKeyframeRequest("dropped", Msg.KEYFRAME_REASON_GAP, streamId)
         }
     }
 
@@ -531,6 +551,9 @@ class SessionClient(
                 STREAM_CAMERA -> {
                     val complete = cameraAssembler.onPacket(frame, now) ?: return
                     cameraFrames++
+                    // 参数集跟**这一路**走：中途新建的摄像头解码器要能自己 configure 出画面，
+                    // 不许依赖对端在下一颗 IDR 里重发 SPS/PPS（COL-264 那套，NYCD-256）。
+                    cameraParameterSets.observeAnnexB(complete.annexB)
                     onCameraFrame?.invoke(complete)
                 }
                 // 桌面流与「不认识的流号」都走桌面这一路：后者会被组装器按 droppedStream 计数，
@@ -1537,8 +1560,10 @@ class SessionClient(
      * 这条消息**不进 seq 序列**：它不是输入事件，宿主按顶层字段判别（`reason`），
      * 混进 input 的 seq 窗口只会让宿主的 stale 判定算错。
      */
-    fun requestKeyframe(reason: String = Msg.KEYFRAME_REASON_RECOVERY) =
-        sendRaw(Msg.keyframeRequest(reason), label = "keyframe_request")
+    fun requestKeyframe(
+        reason: String = Msg.KEYFRAME_REASON_RECOVERY,
+        streamId: Int = STREAM_DESKTOP,
+    ) = sendRaw(Msg.keyframeRequest(reason, streamId = streamId), label = "keyframe_request")
 
     /**
      * 解码闸门在等 IDR（每丢一个 delta 调一次）：第一次立刻要，之后每满一秒再要。
@@ -1549,7 +1574,20 @@ class SessionClient(
     fun onDecoderWaitingForIdr() {
         if (keyframeResync.whileWaitingForIdr(SystemClock.elapsedRealtime())) {
             // 闸门在等 IDR = 手上没有能当参考的那一帧 → Recovery（见 [requestKeyframe]）。
-            sendKeyframeRequest("waiting-idr", Msg.KEYFRAME_REASON_RECOVERY)
+            sendKeyframeRequest("waiting-idr", Msg.KEYFRAME_REASON_RECOVERY, STREAM_DESKTOP)
+        }
+    }
+
+    /**
+     * 摄像头那一块解码器在等 IDR：与桌面同一条判据、**各自一份**限频。
+     *
+     * 为什么它必须自己来问：摄像头解码器是主控端新建的（打开开关、换 Surface、从控制页
+     * 切到画面层都会），手上没有参考帧；而宿主那一侧只有收到这条请求才会立刻把摄像头
+     * 编码器的一颗 IDR 交出去 —— 不问就只能等下一个 GOP（2 秒；现场是等不到）。
+     */
+    fun onCameraWaitingForIdr() {
+        if (cameraKeyframeResync.whileWaitingForIdr(SystemClock.elapsedRealtime())) {
+            sendKeyframeRequest("camera-waiting-idr", Msg.KEYFRAME_REASON_RECOVERY, STREAM_CAMERA)
         }
     }
 
@@ -1559,13 +1597,13 @@ class SessionClient(
      * [logReason] 与 [wireReason] 分开：前者是"哪条触发路径"（现场读数要分辨），后者进协议，
      * 宿主按它决定退避。两个混成一个，日志里就再也分不出是哪条路在要 IDR 了。
      */
-    private fun sendKeyframeRequest(logReason: String, wireReason: String) {
+    private fun sendKeyframeRequest(logReason: String, wireReason: String, streamId: Int) {
         Log.i(
             TAG,
-            "keyframe_request sent reason=$logReason wire=$wireReason" +
-                " count=${keyframeResync.requestCount}",
+            "keyframe_request sent reason=$logReason wire=$wireReason stream=$streamId" +
+                " count=${keyframeResync.requestCount + cameraKeyframeResync.requestCount}",
         )
-        requestKeyframe(wireReason)
+        requestKeyframe(wireReason, streamId)
     }
 
     /** 关键帧被丢的次数（含未触发请求的），供诊断读数。 */

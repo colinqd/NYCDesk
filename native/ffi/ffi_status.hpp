@@ -62,6 +62,22 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
       // 只在「不能覆盖」的语义里出现。调用方要换下一个候选名或如实报重名，
       // 绝不能退回覆盖 —— 所以它必须是独立码，不能并进 IO/Internal。
       return NYCDESK_ERR_ALREADY_EXISTS;
+    case Status::RelayTicketRejected:
+      // ABI 上没有「中继拒票」这个码（加码要动 ABI 次版本与 Dart 绑定，是公开接口变更），
+      // 所以按 IO 上报：Dart 侧 nycdeskErrIo → networkUnreachable，用户看到的是「连不上、
+      // 请重试」——对"换一张票再连"这条真实出路是对的。**不能落到 ACCESS_DENIED**：Dart 的
+      // ffi_error_map 只把 -12 当落盘路径的错误，默认分支会把它说成「内部错误」。
+      // 与 IoError 分开的意义在本端：重试循环据此立刻停手（见 relay.cpp 里 IsRelayRetryable
+      // 那一处），而不是把「凭据被拒」洗成「连接超时」。
+      return NYCDESK_ERR_IO;
+    case Status::CrossDevice:
+      // 只出现在 file_move 的 rename 路径上，由 file_manager 现场消化成「复制后删源」，
+      // 走不到 FFI。真漏到这里也只能按 IO 报，不能伪造成功。
+      return NYCDESK_ERR_IO;
+    case Status::DiskFull:
+      // ABI 上没有「磁盘满」这个码（加码要动 ABI 次版本与 Dart 绑定）。文件写操作的磁盘满
+      // 由协议错误码 FILE_DISK_FULL 上报；这里只是兜底，按 IO 报，绝不退化成成功。
+      return NYCDESK_ERR_IO;
   }
   return kUnmappedStatus;
 }
@@ -69,8 +85,8 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
 // Status 只追加、不重排（见 status.hpp 的注释）：这个数是「最后一个枚举值 + 1」。
 // 新增枚举值时本行先红，提醒同时补 StatusToFfi 的 case 并把这里 +1；
 // 只改这个数、不补 case，下面的 AllStatusesMapped 立刻红。
-inline constexpr int kStatusValueCount = 12;
-static_assert(static_cast<int>(Status::AlreadyExists) + 1 == kStatusValueCount,
+inline constexpr int kStatusValueCount = 15;
+static_assert(static_cast<int>(Status::DiskFull) + 1 == kStatusValueCount,
               "Status 新增了枚举值：请补 StatusToFfi 的 case 并把 kStatusValueCount 加一");
 
 constexpr bool AllStatusesMapped() noexcept {
