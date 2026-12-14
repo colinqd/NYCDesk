@@ -7,8 +7,10 @@
 import 'dart:async';
 
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 
 /// 假的宿主进程：测试自己往里灌宿主会打的那些行，不需要真的起进程。
 class FakeHostProcess implements ControlledHostProcess {
@@ -88,6 +90,21 @@ class FakeLauncher implements ControlledHostLauncher {
   }
 }
 
+
+/// 一台"起假宿主、并把宿主输出 tee 进 [panel]"的控制器。
+///
+/// 日志相关的两组用例（宿主输出有没有进来 / 配对码有没有被遮）都从这一份构造开始：
+/// 参数一模一样，抄两遍就会在 dup 门禁里长出一个块（实测 83 token）。
+ControlledSessionController controllerWithUiLog(FakeLauncher launcher, LogBuffer panel) =>
+    ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      adoptedProbeInterval: null,
+      externalWatchInterval: null,
+      signalingTickerInterval: null,
+      uiLog: panel,
+    );
 
 /// 假盘点：默认"本机什么都没有"，需要冲突的用例自己塞 [surveyResult]。
 ///

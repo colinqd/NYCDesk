@@ -14,6 +14,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
+import '../settings/log_buffer.dart' show redactLogSecrets;
 import 'listen_port.dart' show effectiveListenPort;
 
 /// 宿主报上来的信令链路状态（`signaling_state state=...`）。
@@ -630,6 +631,15 @@ File _newLogFile() {
   return File('${target.path}${Platform.pathSeparator}host-$stamp.log');
 }
 
+/// 宿主日志文件（`host-*.log`）里的一行：`<ISO 时间> out|err|meta <正文>`。
+///
+/// 抽成函数只为一件事：配对码必须**在写盘之前**遮掉。这份文件是用户报问题时最常发出来的
+/// 那一个，明文码留在里面等于把本次授权贴给所有看过日志的人；遮罩按键名锚定，端口、帧号
+/// 这类数字不受影响（见 [redactLogSecrets]）。`_DartHostProcess` 要真实进程才造得出来，
+/// 这个函数是遮罩可以被断言的那一层。
+String hostLogFileLine(String stamp, String channel, String line) =>
+    '$stamp $channel ${redactLogSecrets(line)}';
+
 class _DartHostProcess implements ControlledHostProcess {
   _DartHostProcess(this._process, {File? logFile})
       : logPath = logFile?.path,
@@ -674,7 +684,7 @@ class _DartHostProcess implements ControlledHostProcess {
       return;
     }
     try {
-      sink.writeln('${DateTime.now().toIso8601String()} $channel $line');
+      sink.writeln(hostLogFileLine(DateTime.now().toIso8601String(), channel, line));
     } on Object {
       // 磁盘满/句柄失效：日志旁路断了，被控继续跑。
     }

@@ -8,12 +8,14 @@
 //  * 宿主进程 stdout/stderr 的每一行 → 面板缓冲；
 //  * 宿主重启换成新进程 → 面板跟着新进程走；
 //  * 打开页面 → 从既有文件的尾部补回历史（含启动轮换出来的 `.1`）；
-//  * 补读的行同样落进缓冲自己的文件（面板、导出、文件同源）。
+//  * 补读的行同样落进缓冲自己的文件（面板、导出、文件同源）；
+//  * 配对码在**写入处**就遮成 ******（缓冲、文件、导出、host-*.log 同一个口径）。
 
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 import 'package:nycdesk_desktop_ui/src/settings/logs_page.dart';
@@ -22,36 +24,15 @@ import 'support/controlled_fakes.dart';
 import 'support/log_buffer_fixture.dart';
 
 void main() {
-  late Directory sandbox;
-
-  setUp(() {
-    sandbox = Directory.systemTemp.createTempSync('nycdesk-logs-wiring-');
-  });
-
-  tearDown(() {
-    if (sandbox.existsSync()) {
-      sandbox.deleteSync(recursive: true);
-    }
-  });
-
-  String inSandbox(String name) => '${sandbox.path}${Platform.pathSeparator}$name';
+  final LogSandbox Function() sandbox = useLogSandbox();
+  String inSandbox(String name) => sandbox().path(name);
 
   group('宿主输出进面板（tee）', () {
-    ControlledSessionController controllerWith(LogBuffer panel, FakeLauncher launcher) =>
-        ControlledSessionController(
-          hostInstances: FakeHostInstanceService(),
-          launcher: launcher,
-          fixedPairCode: () => '246810',
-          adoptedProbeInterval: null,
-          externalWatchInterval: null,
-          signalingTickerInterval: null,
-          uiLog: panel,
-        );
 
     test('宿主往 stdout 打一行，面板缓冲里就有这一行', () async {
       final FakeLauncher launcher = FakeLauncher();
       final LogBuffer panel = memoryLogBuffer();
-      final ControlledSessionController controller = controllerWith(panel, launcher);
+      final ControlledSessionController controller = controllerWithUiLog(launcher, panel);
       addTearDown(controller.dispose);
 
       await controller.allow();
@@ -68,7 +49,7 @@ void main() {
     test('宿主的 stderr 也进来，并标出是报错的那一半', () async {
       final FakeLauncher launcher = FakeLauncher();
       final LogBuffer panel = memoryLogBuffer();
-      final ControlledSessionController controller = controllerWith(panel, launcher);
+      final ControlledSessionController controller = controllerWithUiLog(launcher, panel);
       addTearDown(controller.dispose);
 
       await controller.allow();
@@ -80,7 +61,7 @@ void main() {
     test('宿主重启换了新进程，面板跟着新进程走（不钉在第一个进程上）', () async {
       final FakeLauncher launcher = FakeLauncher();
       final LogBuffer panel = memoryLogBuffer();
-      final ControlledSessionController controller = controllerWith(panel, launcher);
+      final ControlledSessionController controller = controllerWithUiLog(launcher, panel);
       addTearDown(controller.dispose);
 
       await controller.allow();
@@ -154,7 +135,7 @@ void main() {
       // 与真实进程一致：目录由 main() 的 rotateIfNeeded() 先建好。
       Directory(File(path).parent.path).createSync(recursive: true);
       final LogBuffer panel = LogBuffer(capacity: 50, filePath: path);
-      await panel.preloadHistory(hostLogDirectory: sandbox.path);
+      await panel.preloadHistory(hostLogDirectory: sandbox().dir.path);
 
       expect(panel.lines.first, '── 补读宿主日志 host-20261213-221500.log（最后 4 行）──');
       expect(panel.lines, contains('[host] host_display id=0 adapter=NVIDIA'));
@@ -163,7 +144,7 @@ void main() {
       // 不是宿主的形态（旧版本/手工拼的行）也不许丢，带前缀原样进页面。
       expect(panel.lines, contains('[host] [启动] nycdesk_host 2026-12-13T22:15:00.000000 out host_instance pid=4242 lock=abc'));
 
-      final String written = await readUntil(path, (String text) => text.contains('[host] host exited code=3'));
+      final String written = await readLogFileUntil(path, (String text) => text.contains('[host] host exited code=3'));
       expect(written, contains('[host] host_display id=0 adapter=NVIDIA'),
           reason: '补读的行必须也进缓冲自己的文件：面板、导出、文件三处同源');
     });
@@ -174,13 +155,13 @@ void main() {
       final LogBuffer panel = memoryLogBuffer();
       panel.add('[host] port=52001');
 
-      expect(await panel.preloadHistory(hostLogDirectory: sandbox.path), 0);
+      expect(await panel.preloadHistory(hostLogDirectory: sandbox().dir.path), 0);
       expect(panel.lines, <String>['[host] port=52001']);
     });
 
     test('没有宿主日志、也没有自己的文件时，补读什么都不做（不抛）', () async {
       final LogBuffer panel = memoryLogBuffer();
-      expect(await panel.preloadHistory(hostLogDirectory: sandbox.path), 0);
+      expect(await panel.preloadHistory(hostLogDirectory: sandbox().dir.path), 0);
       expect(await panel.preloadHistory(hostLogDirectory: inSandbox('nope')), 0);
       expect(panel.lines, isEmpty);
     });
@@ -209,18 +190,64 @@ void main() {
       expect(copy.onPressed, isNotNull, reason: '有行就必须能复制/导出');
     });
   });
-}
 
-/// 等文件出现预期内容：落盘是串行的异步写，测试里不能假设它已经完成。
-Future<String> readUntil(String path, bool Function(String text) done) async {
-  for (int i = 0; i < 200; ++i) {
-    if (File(path).existsSync()) {
-      final String text = File(path).readAsStringSync();
-      if (done(text)) {
-        return text;
-      }
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-  }
-  fail('日志文件没有写出预期内容：$path');
+  group('写入处遮罩（缓冲 / 文件 / 导出同一批行）', () {
+    test('宿主自报的 pair_code 进缓冲时已是 ******，文件与导出都不含明文', () async {
+      final String path = inSandbox('desktop-ui.log');
+      final LogBuffer panel = LogBuffer(capacity: 50, filePath: path);
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = controllerWithUiLog(launcher, panel);
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      // 宿主注册成功之后真的会打这一行（见 controlled_host.dart 的 `pair_code=` 解析）。
+      await launcher.started.single
+          .emit('pair_code=246810 device_id=nycdesk-host-1 signaling=10.0.0.2:8443');
+
+      expect(panel.lines,
+          contains('[host] pair_code=****** device_id=nycdesk-host-1 signaling=10.0.0.2:8443'));
+      expect(panel.text, isNot(contains('246810')), reason: '导出写的就是 panel.text');
+      final String written =
+          await readLogFileUntil(path, (String text) => text.contains('device_id=nycdesk-host-1'));
+      expect(written, isNot(contains('246810')), reason: '文件里也不许留明文');
+      expect(written, contains('pair_code=******'), reason: '键名留着：排障时要看得出这里原本是码');
+    });
+
+    test('命令行那几种变体也遮（--require-code / --pair-code / pairing_code，含带连字符的码）', () {
+      expect(redactLogSecrets('nycdesk_host.exe --serve --require-code 246810'),
+          'nycdesk_host.exe --serve --require-code ******');
+      expect(redactLogSecrets('--pair-code 246810 --listen 0.0.0.0:7812'),
+          '--pair-code ****** --listen 0.0.0.0:7812');
+      expect(redactLogSecrets('pairing_code=ABCD-2345 ok'), 'pairing_code=****** ok');
+      expect(redactLogSecrets('require_code=654321'), 'require_code=******');
+    });
+
+    test('反向护栏：端口、帧号、毫秒数、pair_code_ignored 都不许被误遮', () {
+      const String line =
+          'port=7812 frame_id=123456 elapsed_ms=246810 pair_code_ignored mode=direct applied=6';
+      expect(redactLogSecrets(line), line);
+      // 不是赋值的形态（键名后面没有分隔符）不能当成码来遮。
+      expect(redactLogSecrets('pair_code_ignored mode=direct'), 'pair_code_ignored mode=direct');
+      // 短于 6 位的不是合法码：不猜着遮（猜了会让"这行到底改没改"变得不可读）。
+      expect(redactLogSecrets('pair_code=123'), 'pair_code=123');
+    });
+
+    test('补读回来的宿主历史同样被遮（历史行与实时行一个口径）', () async {
+      File(inSandbox('host-20261214-080000.log')).writeAsStringSync(
+          '2026-12-14T08:00:00.000000 out pair_code=246810 device_id=dev\n');
+      final LogBuffer panel = memoryLogBuffer();
+
+      await panel.preloadHistory(hostLogDirectory: sandbox().dir.path);
+
+      expect(panel.lines, contains('[host] pair_code=****** device_id=dev'));
+      expect(panel.text, isNot(contains('246810')));
+    });
+
+    test('宿主日志文件那一行也遮（host-*.log 是用户最常发出来的那份文件）', () {
+      final String line = hostLogFileLine(
+          '2026-12-14T08:00:00.000000', 'out', 'pair_code=246810 device_id=dev');
+      expect(line, '2026-12-14T08:00:00.000000 out pair_code=****** device_id=dev');
+      expect(line, isNot(contains('246810')));
+    });
+  });
 }
