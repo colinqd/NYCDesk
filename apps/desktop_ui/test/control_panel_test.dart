@@ -4,7 +4,6 @@
 //   1. 目标屏与 dock 时代同一套判据（单屏不出入口、主屏下发 0、副屏下发真实 id）；
 //   2. 面板可拖、可收，位置以**归一化**坐标交回给页面（页面负责落盘）；
 //   3. 键盘输入走 `session.text`（Unicode），不是扫描码；
-//   4. 诊断叠加层的开关是会话级的独立开关，初值来自设置页但不与之联动。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,8 +45,6 @@ Future<void> pumpPanel(
   ValueChanged<ControlPanelLayout>? onLayoutChanged,
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
-  bool diagnosticsVisible = false,
-  ValueChanged<bool>? onDiagnosticsChanged,
   VoidCallback? onDisconnect,
   SessionSummary session = kSession,
   Size size = const Size(1000, 700),
@@ -70,8 +67,6 @@ Future<void> pumpPanel(
                 onSelectDisplay: onSelectDisplay,
                 onText: onText,
                 textEnabled: textEnabled,
-                diagnosticsVisible: diagnosticsVisible,
-                onDiagnosticsChanged: onDiagnosticsChanged ?? (bool _) {},
                 onDisconnect: onDisconnect,
               ),
             ],
@@ -228,14 +223,11 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
-  // 诊断开关与断开
+  // 断开
   // -------------------------------------------------------------------------
-  testWidgets('诊断叠加层开关是面板自己的独立开关', (WidgetTester tester) async {
-    final List<bool> changes = <bool>[];
-    await pumpPanel(tester, onDiagnosticsChanged: changes.add);
-    await tester.tap(find.byKey(const Key('controlPanelDiagnostics')));
-    await tester.pump();
-    expect(changes, <bool>[true]);
+  testWidgets('控制面板不再有诊断叠层开关（用户 2026-12-14 明令删除）', (WidgetTester tester) async {
+    await pumpPanel(tester);
+    expect(find.byKey(const Key('controlPanelDiagnostics')), findsNothing);
   });
 
   testWidgets('断开按钮走会话回调', (WidgetTester tester) async {

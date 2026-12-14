@@ -1,7 +1,7 @@
 // 设置页：只放**全局项**（与某个角色无关、也不在那两页上重复出现的东西）。
 //
 // 结构（用户 2026-12-10 定，COL-249）：设置页只剩一张「通用」卡：
-//   设备信息 · 安全与身份（身份 / manifest / 信任来源） · 远程解锁服务 · 诊断 · 关于
+//   设备信息 · 安全与身份（身份 / manifest / 信任来源） · 远程解锁服务 · 界面预览 · 关于
 //
 // 为什么把其余四组整段删掉：它们全都在别的页面有一份**可编辑**的同名入口，
 // 两个入口只会让用户看到两个不同的值，然后以为"改了没生效"。
@@ -11,10 +11,10 @@
 //   * 端点地址手填 → 早已被信令服务器列表取代。
 // 删除依据与逐项落点见 `reports/COL-249.md`。
 //
-// 写入策略不变：诊断叠加层是本端界面开关，改完立刻写盘。
+// 2026-12-14（用户明令）：诊断叠加层整段删除（设置项、会话内开关、两处叠加层）。
+// 这一页因此不再写任何设置文件——它只读初始设置（loadWarning）并做身份/信任/解锁查询。
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -35,25 +35,19 @@ import 'unlock_service_control.dart';
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
-    this.settingsStore,
     this.trust,
     this.identityProbe,
     this.initialSettings = const DesktopSettings(),
-    this.onSettingsChanged,
     this.onEndpointChanged,
     this.inspectManifest,
     this.unlockService,
     this.onStartPreview,
   });
 
-  final SettingsStore? settingsStore;
   final DesktopTrust? trust;
   final IdentityProbe? identityProbe;
 
   final DesktopSettings initialSettings;
-
-  /// 设置保存后通知壳（壳把它交给被控宿主启动器）。
-  final ValueChanged<DesktopSettings>? onSettingsChanged;
 
   /// 端点保存后通知壳（配对页要重新读一次，否则表单还停在上一个地址）。
   final VoidCallback? onEndpointChanged;
@@ -68,7 +62,7 @@ class SettingsPage extends StatefulWidget {
   /// 它管的是**系统服务**，与任何一种角色都无关，所以留在全局项里。
   final UnlockServiceControl? unlockService;
 
-  /// 「界面预览（模拟）」：原来在主控页的操作行里，2026-12-08 移到诊断（它是演示，不是连接）。
+  /// 「界面预览（模拟）」：原来在主控页的操作行里，2026-12-08 移到设置页（它是演示，不是连接）。
   /// null = 没有壳可以切页（测试/嵌入模式）。
   final VoidCallback? onStartPreview;
 
@@ -91,8 +85,6 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _inspectionBusy = false;
   String? _importMessage;
 
-  // ---- 诊断 ----
-  late bool _diagnosticsOverlay = widget.initialSettings.diagnosticsOverlay;
   String? _settingsWarning;
 
   UnlockServiceStatus? _unlockStatus;
@@ -113,43 +105,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _manifestPath.dispose();
     super.dispose();
-  }
-
-  /// 本机偏好的当前快照：以盘上那份为底，只覆盖这一页管的字段。
-  ///
-  /// 为什么不是 new 一份：`DesktopSettings` 还有页面不显示的字段（`close_to_tray_notice_disabled`
-  /// 是托盘那边写的、`last_tab` 是壳写的、`controlled` 是被控端页写的）。整份重建会把它们
-  /// 静默冲回默认值。
-  DesktopSettings get _snapshot {
-    final DesktopSettings base =
-        widget.settingsStore?.current ?? widget.initialSettings;
-    return base.copyWith(diagnosticsOverlay: _diagnosticsOverlay);
-  }
-
-  /// 写一份本机偏好；失败只留一条可见警告（这是体验偏好，不该把用户挡在外面）。
-  Future<void> _persist() async {
-    final DesktopSettings updated = _snapshot;
-    try {
-      await widget.settingsStore?.save(updated);
-      if (mounted) {
-        setState(() => _settingsWarning = null);
-      }
-    } on FileSystemException catch (error) {
-      if (mounted) {
-        setState(
-          () =>
-              _settingsWarning =
-                  '设置未能保存：${error.osError?.message ?? error.message}',
-        );
-      }
-    }
-    widget.onSettingsChanged?.call(updated);
-  }
-
-  /// 诊断叠加层是**本端界面**开关，立即生效（不经过宿主进程），所以立即写盘。
-  Future<void> _setDiagnosticsOverlay(bool value) async {
-    setState(() => _diagnosticsOverlay = value);
-    await _persist();
   }
 
   Future<void> _loadIdentity() async {
@@ -438,7 +393,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // -------------------------------------------------------------------------
-  // 通用（设备信息 / 安全与身份 / 远程解锁 / 诊断 / 关于）——全局项
+  // 通用（设备信息 / 安全与身份 / 远程解锁 / 界面预览 / 关于）——全局项
   // -------------------------------------------------------------------------
 
   Widget _generalGroup(ThemeData theme) {
@@ -521,17 +476,10 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(height: 28),
           _buildUnlockSection(theme),
           const Divider(height: 28),
-          const SectionTitle(text: '诊断'),
-          SwitchListTile(
-            key: const Key('settingsDiagnosticsSwitch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('显示诊断叠加层'),
-            subtitle: const Text('会话画面上叠一层实时指标（本端显示，立即生效）'),
-            value: _diagnosticsOverlay,
-            onChanged: _setDiagnosticsOverlay,
-          ),
           Text('日志与导出在左侧「日志」页（可打开日志目录）。', style: theme.textTheme.bodySmall),
           if (widget.onStartPreview != null) ...<Widget>[
+            const SizedBox(height: 16),
+            const SectionTitle(text: '界面预览'),
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,

@@ -1,14 +1,12 @@
-// 文件互传 / 摄像头 / 诊断四联对比的界面契约（事件驱动版）。
+// 文件互传 / 摄像头的界面契约（事件驱动版）。
 //
 // 每条都在守一个"用户会因此做错决定"的点：假进度、糊弄的失败原因、不问就收文件、
-// 吞掉"对方拒绝"、以及诊断里把设置值当成实际生效值。
+// 吞掉"对方拒绝"。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
-import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
-import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
@@ -264,63 +262,4 @@ void main() {
     });
   });
 
-  group('诊断：四联对比与自适应', () {
-    testWidgets('设置与生效不一致时标黄，并写明来源', (WidgetTester tester) async {
-      final QualityDiagnosticsData data = buildQualityDiagnostics(
-        report: const EffectiveQualityReport(
-          configuredWidth: 1280,
-          configuredKbps: 2000,
-          appliedWidth: 640,
-          appliedKbps: 300,
-          appliedSource: '宿主命令行',
-          encoderWidth: 640,
-          encoderHeight: 360,
-          actualKbps: 280,
-        ),
-      );
-      expect(data.warns, contains('实际生效'));
-
-      await _pump(tester, DiagnosticsPanel(rows: data.rows, warns: data.warns));
-      expectKey('diagnosticsWarn_实际生效');
-      expect(find.textContaining('来源：宿主命令行'), findsOneWidget);
-    });
-
-    testWidgets('自适应目标与最近降档原因要显眼（用户靠它发现被降到 200 kbps）', (WidgetTester tester) async {
-      final QualityDiagnosticsData data = buildQualityDiagnostics(
-        report: const EffectiveQualityReport(
-          configuredWidth: 1280,
-          configuredKbps: 2000,
-          appliedWidth: 1280,
-          appliedKbps: 2000,
-          encoderWidth: 1280,
-          encoderHeight: 720,
-          actualKbps: 1900,
-        ),
-        adaptive: const SenderAdaptiveState(
-          targetKbps: 200,
-          targetFps: 30,
-          targetWidth: 640,
-          lastDowngradeReason: 'loss>5%',
-        ),
-      );
-      expect(data.warns, isEmpty, reason: '设置与生效一致时不该标黄，否则黄标会变噪音');
-
-      await _pump(tester, DiagnosticsPanel(rows: data.rows, warns: data.warns));
-      expect(find.textContaining('200 kbps · 30 fps · 宽 640'), findsOneWidget);
-      expect(find.text('loss>5%'), findsOneWidget);
-    });
-
-    test('从宿主命令行读生效值', () {
-      final ({int? width, int? kbps})? applied = parseAppliedQuality(<String>[
-        '--serve',
-        '--max-width',
-        '640',
-        '--bitrate',
-        '300',
-      ]);
-      expect(applied?.width, 640);
-      expect(applied?.kbps, 300);
-      expect(parseAppliedQuality(<String>['--serve']), isNull);
-    });
-  });
 }

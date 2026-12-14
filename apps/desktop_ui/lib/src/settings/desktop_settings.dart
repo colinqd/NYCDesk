@@ -310,7 +310,6 @@ class DesktopSettings {
   const DesktopSettings({
     this.schema = kDesktopSettingsSchema,
     this.controlled = const ControlledSettings(),
-    this.diagnosticsOverlay = false,
     this.closeToTrayNoticeDisabled = false,
     this.loadWarning,
     this.qualityMigrationNotice,
@@ -320,9 +319,6 @@ class DesktopSettings {
 
   final int schema;
   final ControlledSettings controlled;
-
-  /// 会话中的诊断叠加层（本端显示远端分辨率 / 传输 / 注入统计）。
-  final bool diagnosticsOverlay;
 
   /// 用户勾过"关闭＝最小化到托盘，不再提示"。
   ///
@@ -356,7 +352,6 @@ class DesktopSettings {
 
   DesktopSettings copyWith({
     ControlledSettings? controlled,
-    bool? diagnosticsOverlay,
     bool? closeToTrayNoticeDisabled,
     bool? qualityMigrationApplied,
     String? lastTab,
@@ -364,7 +359,6 @@ class DesktopSettings {
       DesktopSettings(
         schema: schema,
         controlled: controlled ?? this.controlled,
-        diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
         closeToTrayNoticeDisabled: closeToTrayNoticeDisabled ?? this.closeToTrayNoticeDisabled,
         qualityMigrationApplied: qualityMigrationApplied ?? this.qualityMigrationApplied,
         lastTab: lastTab ?? this.lastTab,
@@ -373,7 +367,6 @@ class DesktopSettings {
   Map<String, Object?> toJson() => <String, Object?>{
         'schema': kDesktopSettingsSchema,
         'controlled': controlled.toJson(),
-        'diagnostics_overlay': diagnosticsOverlay,
         'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
         'quality_migration': qualityMigrationApplied,
         if (lastTab != null) 'last_tab': lastTab,
@@ -399,7 +392,6 @@ class DesktopSettings {
       );
     }
     final Object? controlled = raw['controlled'];
-    final Object? overlay = raw['diagnostics_overlay'];
     final Object? notice = raw['close_to_tray_notice_disabled'];
     final Object? migrated = raw['quality_migration'];
     final Object? lastTab = raw['last_tab'];
@@ -429,7 +421,6 @@ class DesktopSettings {
     }
     return DesktopSettings(
       controlled: settings,
-      diagnosticsOverlay: overlay is bool ? overlay : false,
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
       qualityMigrationApplied: qualityMigrated,
       qualityMigrationNotice: qualityNotice,
