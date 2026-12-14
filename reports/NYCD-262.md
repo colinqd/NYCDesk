@@ -207,23 +207,90 @@ render_health_leg leg=printwindow stage=default verdict=Content measured=1 mean=
 
 ## 7. 门禁与验证（数字，都在本 worktree 实测）
 
+下表是**合并 main（`545158bae`）之后**的最终一轮；合并前的那一轮见 §7.2。
+
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
-| MinGW 全量构建 | `cmake --build --preset common-mingw-debug` | 0 告警（`-Werror` 下通过，269+62 个目标） |
-| MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug` | **101/101 passed**（175s） |
+| MinGW 全量构建 | `cmake --build --preset common-mingw-debug` | 0 告警（`-Werror` 下通过） |
+| MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug --repeat until-pass:2` | **101/101 passed**（CI 同策略；抖动见 §7.4） |
 | `render_fallback` 套件 | `ctest -R render_fallback` | 1/1 Passed；`nycdesk_tests --filter=render_fallback` **20/20** |
-| MSVC 宿主/平台库 | `bash tools/build/build_win_media.sh` | PASS，零告警（`/W4 /WX`） |
-| MSVC runner | `flutter build windows --release` | 成功（runner 用 `/W4 /WX` 编，含本轮新增的 5 个源文件） |
+| MSVC 宿主/平台库 | `bash tools/build/build_win_media.sh` | PASS，零告警（`/W4 /WX`）；ctest **36/36** |
+| MSVC runner | `flutter build windows --release` | 成功（runner 用 `/W4 /WX` 编；本轮合并解冲突后**先编译过一次、报到 C2664 并修掉**，见 §7.1） |
 | 门禁 | `python tools/ci/runall.py` | **11 道全 PASS**（`dup` 见下） |
-| `dup` 明细 | — | `tokens=24900/1688294`、`cap=25324`、`headroom=**+424**`、`blocks=10`、`ratio=0.014749`；`ratchet[stale]`（`input_digest` 3113b888bbf2 → 7ad94db5f2a4，代码变了，本轮不报警） |
+| `dup` 明细 | — | `tokens=25307/1695150`、`cap=25427`、`headroom=**+120（黄色）**、`blocks=10`、`ratio=0.014929`；基线已按流程重锚（`input_digest` `001831912149`），`ratchet` 不再 stale |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **67/67 DETECTED -> OK** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | 12 文件最新（schema_rev=30, messages=64, errors=42） |
 | Python 工具 lint | `python -m ruff check tools/ci` | All checks passed |
-| Flutter | `flutter analyze` / `flutter test -j 1` | 见 PR 的 CI（本机只跑了 analyze；Dart 侧本轮未改动） |
+| Flutter | `flutter analyze` / `flutter test -j 1` | `No issues found!`；**899 通过 / 2 跳过**（-j 1，11 分 34 秒；合并带进 main 的 Dart 改动后重跑） |
+| Linux TLS 车道 | WSL Ubuntu 22.04（gcc 11.4）`native/linux_media/container/run-tls-ci.sh` | ctest **4/4**、必需用例 **6/6**、核对器自检 4/4、`TLS-LANE-OK` |
+
+### 7.1 合并 main 之后
+
+main 在 PR 打开后推进到 `545158bae`（批次2 整合 + 重锚 dup 基线），合并时**三处冲突**，逐一：
+
+1. `apps/desktop_ui/windows/runner/flutter_window.cpp`：main 在 `SetChildContent` 之后也加了一次
+   拓扑探针，与本分支启动时那一次重复。**只留一次**（本分支那次，它在 GDI 直取之前，且把结果存进
+   成员给后续自证日志用），注释补上 main 的 NYCD-255 口径。
+2. `display_topology_probe.cpp`：main 把提示条文案移进 `nycdesk/common`（NYCD-243/255），本分支把
+   日志收给 `runner_log.h`。两边语义都留：取 main 的实现，日志走 `LogRunnerLine`。
+3. `reports/stage-b-metrics.md`：生成的快照，先取 main 版，合并后重跑 `metrics.py` 再提交。
+
+**这里的教训是「解完冲突必须跑编译器」这条规程又救了一次**：`flutter build windows --release` 报到
+`flutter_window.cpp(72,30): error C2664`——main 把 `MaybeShow` 的第二个参数从 `DisplayTopology`
+改成了 `DisplayTopologyProbe&`，我保留的那次调用还按旧签名传 `display_topology_.topology`。
+`flutter analyze`、11 道门禁、MinGW/MSVC 宿主构建**全都不会碰到这行**（它是 Windows runner 的 C++），
+只有 runner 构建会。修完后重建通过。
+
+`dup` 余量从合并前的 +424 掉到 **+120（黄色，阈值 200）**：合并前 main 自己的余量就已经只有 189
+（批次2 把余量吃掉了），本分支新增的代码只再吃掉约 69 token。`--json` 的 10 个重复块里没有一块来自
+本分支（最重的是 android 的 `DebugGestureProbe.kt` 两份 123 token、`socket_linux/socket_win` 84+81、
+`tls_openssl/tls_schannel` 69）。所以黄色如实记下，下一批开工前要先抽公共段再往上加——本轮没有
+在本分支内能做掉的重复。
+
+Flutter 测试数从 886 涨到 899 是因为合并带进了 main 的 Dart 用例（本分支未改 Dart，见 §5）。
+
+### 7.2 合并前那一轮（留给复现）
+
+- MinGW ctest **101/101 passed**（175s）；MSVC ctest **36/36**；`render_fallback` 20/20；
+- 门禁 11 道全 PASS，`dup` `tokens=24900/1688294`、`cap=25324`、`headroom=+424`、`ratio=0.014749`
+  （`input_digest` 7ad94db5f2a4；那个 head 的 `ratchet[stale]` 当时不报警）；
+- 真进程端到端：产品 `data/` 换成首帧纯白包 → 日志依次
+  `stage=default verdict=Blank` → `to=reinit_surface` → `surface_recreated` → `to=software`
+  → `backend_switch=software_rendering env_applied=1` → `to=gdi` → `panel=gdi visible=1`；
+  反向（真实 UI）只打 `stage=default verdict=Content`，无降级。
+- 单测先红后绿：RED-A（`NextRendererStage` 恒返回当前值）3 用例/6 断言红、RED-B（旧的 250 亮度门槛）
+  2 用例/3 断言红、GREEN 20/20。
+
+### 7.4 MinGW 全量 ctest 的抖动（不是我引入的）
+
+合并后连跑四轮全量 ctest（同一棵树、串行、无别的验证在跑），红过的用例三只、每一只单跑都过：
+
+| 轮次 | 首跑结果 | 单跑复验 |
+| --- | --- | --- |
+| 第 1 轮 | 100/101，`session_release` 红 | 1/1 通过（4.08s） |
+| 第 2 轮 | 99/101，`all_suites` + `host_audio` 红 | 各自 1/1 通过（82.09s、14.56s） |
+| 第 3 轮 | 100/101，`host_audio` 红 | `host_audio` 三次单跑：过、红、过 |
+| 第 4 轮（`--repeat until-pass:2`） | **101/101** | — |
+
+`host_audio` 的红是 `tests/native/host_audio_test.cpp:426 CHECK 失败: audio_after <= 1`（实测 2 包），
+`reports/COL-252-ctest-retry.md` 与 `reports/COL-267.md` 已把它登记为「真实时间/节奏断言」的抖动，
+根治是 COL-257（改成可控时钟或容差带），CI 侧用重试止血。本分支不碰音频链路，与它无关；
+这里把四轮数字都写出来，是因为只报最后一轮的 101/101 就等于把抖动藏起来。
+
+### 7.3 关于 CI 的 `linux-media-tls` 一红一绿
+
+这个 head（`c0f9e5186`）上 `linux-media-tls` 先红、重跑后绿，最终 9/9 全绿。判定**与本改动无关**，证据三条：
+
+1. 那条车道的入口是 `native/linux_media/container/run-tls-ci.sh`，它 `cmake -S native/linux_media`
+   ——**独立工程**，既不读本分支改的 `native/CMakeLists.txt`，也不编译 `render_fallback.hpp` 或新单测；
+2. 同一个 head 在本机 WSL 跑同一条车道：`TLS-LANE-OK`（4/4 + 6/6 + 自检 4/4）；
+3. 同一个 head 上 `linux-media-transport`（另一条 Linux 车道，编的 common 文件更多）一直 success。
+
+结论：apt/pip 那一层的抖动。**没有**用 `continue-on-error` 或跳过换绿——重跑是 GitHub 重跑整个 job。
 
 ## Outcome
 
-- 判据与阶梯：`native/common/include/nycdesk/common/render_fallback.hpp`（18 条单测）。
+- 判据与阶梯：`native/common/include/nycdesk/common/render_fallback.hpp`（`tests/native/render_fallback_test.cpp` **20 条单测**，套件名 `render_fallback`）。
 - runner：`render_health_probe.{h,cpp}`（屏幕腿 + PrintWindow 腿取样）、
   `render_fallback_panel.{h,cpp}`（GDI 兜底面板 + 重试）、`runner_log.h`（唯一日志出口，
   顺手把 `display_topology_probe.cpp` 里那份重复的 LogLine 收进来）、
@@ -235,7 +302,7 @@ render_health_leg leg=printwindow stage=default verdict=Content measured=1 mean=
 
 ## PR
 
-`colinqd/NYCDesk#<号>`（base `main`，head `fix/flutter-blank-window`，head sha 见 PR）。
+`colinqd/NYCDesk#50`（base `main`，head `fix/flutter-blank-window`）。head sha 见 PR；合并 main 之后的最终 head 在 PR 上，CI 结果也以那里为准。
 
 ## Needs
 
