@@ -1,5 +1,7 @@
 # NYCD-256 摄像头在推流但主控端无图像（每流独立的 CSD + IDR）
 
+PR：[colinqd/nycdesk#47](https://github.com/colinqd/NYCDesk/pull/47)，base `main`（`8845f492e`），head `a99a129fe818990932b65f47a3b1372cfc25f14f`，分支 `capy/csdidr-nycd-256`。
+
 ## 1. 现场与证据（谁断的）
 
 用户 2026-12-14：被控端摄像头灯亮；宿主日志
