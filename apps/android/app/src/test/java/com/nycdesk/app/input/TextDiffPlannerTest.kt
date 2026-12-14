@@ -1,9 +1,7 @@
 package com.nycdesk.app.input
 
 import com.nycdesk.app.input.TextDiffPlanner.Action
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

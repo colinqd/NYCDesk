@@ -6,10 +6,7 @@ import com.nycdesk.app.protocol.FileRejectReason
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

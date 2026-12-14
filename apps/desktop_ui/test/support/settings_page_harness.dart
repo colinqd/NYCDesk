@@ -52,14 +52,6 @@ Future<void> pumpSettingsPage(
   await tester.pumpAndSettle();
 }
 
-Future<void> tapKey(WidgetTester tester, String key) async {
-  final Finder finder = find.byKey(Key(key));
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-  await tester.tap(finder);
-  await tester.pumpAndSettle();
-}
-
 /// 假身份探针：本机没有宿主也能把「设备信息」卡渲染成"读到了"的样子。
 ///
 /// 只在测试里用：真探针会起 `nycdesk_host.exe --print-identity`，widget 测试不能依赖本机安装。

@@ -6,11 +6,7 @@ import com.nycdesk.app.view.ConnectScreen.Field
 import com.nycdesk.app.view.ConnectScreen.Mode
 import com.nycdesk.app.view.ConnectScreen.Phase
 import com.nycdesk.app.view.ConnectScreen.Role
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

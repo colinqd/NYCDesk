@@ -2,10 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.net.CandidateRouting.Local
 import com.nycdesk.app.protocol.Candidate
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.io.Closeable
 import java.io.InputStream

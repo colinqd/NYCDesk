@@ -3,9 +3,7 @@ package com.nycdesk.app.view
 import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.TouchGestureTracker
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.PI
 

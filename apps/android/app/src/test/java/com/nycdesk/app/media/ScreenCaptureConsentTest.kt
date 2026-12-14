@@ -1,7 +1,6 @@
 package com.nycdesk.app.media
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

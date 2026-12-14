@@ -22,3 +22,17 @@ Future<void> tapVisible(WidgetTester tester, String key) async {
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
+
+/// 视觉顺序：给定 Key 的中心 y 严格递增（上 → 下）。
+///
+/// 布局断言里「这几块从上到下按这个次序排」出现了好几处，各写一遍 `list.map(...).dy`
+/// 再加同一个 for 循环，判据就被抄成了两份（dup 门禁会算成复制）。这里只钉住**次序**，
+/// 具体是第几像素由布局测试自己决定。
+void expectVerticalOrder(WidgetTester tester, List<String> keys) {
+  final List<double> ys = keys
+      .map((String key) => tester.getCenter(find.byKey(Key(key))).dy)
+      .toList();
+  for (int i = 1; i < ys.length; ++i) {
+    expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
+  }
+}

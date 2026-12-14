@@ -1,11 +1,7 @@
 package com.nycdesk.app.session
 
 import com.nycdesk.app.view.SessionDock
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**
