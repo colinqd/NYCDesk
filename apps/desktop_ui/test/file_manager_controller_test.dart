@@ -10,62 +10,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_job.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_controller.dart';
-import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
 
 import 'support/file_manager_fakes.dart';
-
-class Harness {
-  Harness({int localItems = 0, List<FileItem>? localTree, List<FileItem>? remoteTree}) {
-    local = FakeFileSource(
-      side: FileSide.local,
-      displayName: '本机',
-      defaultPathValue: r'C:\home',
-      rootPathValue: r'C:\home',
-      tree: <String, List<FileItem>>{
-        r'C:\home': localTree ??
-            List<FileItem>.generate(
-              localItems,
-              (int index) => fileItem(
-                'file_${index.toString().padLeft(3, '0')}.txt',
-                size: index + 1,
-              ),
-            ),
-      },
-    );
-    remote = FakeFileSource(
-      side: FileSide.remote,
-      displayName: '被控端',
-      tree: <String, List<FileItem>>{
-        '.': remoteTree ?? <FileItem>[],
-        'inbox': <FileItem>[],
-      },
-    );
-    localOps = FakeSideOps(side: FileSide.local);
-    remoteOps = FakeSideOps(side: FileSide.remote);
-    controller = FileManagerController(
-      localSource: local,
-      localOps: localOps,
-      remoteSource: remote,
-      remoteOps: remoteOps,
-    );
-  }
-
-  late final FakeFileSource local;
-  late final FakeFileSource remote;
-  late final FakeSideOps localOps;
-  late final FakeSideOps remoteOps;
-  late final FileManagerController controller;
-
-  Future<void> start() async {
-    await controller.init();
-    controller.selectAll(FileSide.local);
-  }
-}
+import 'support/file_manager_harness.dart';
 
 void main() {
   test('120 项批量复制：进度逐项推进，文案带「N/120 完成 + 当前文件名」', () async {
-    final Harness harness = Harness(localItems: 120);
+    final FileManagerHarness harness = FileManagerHarness(localItems: 120);
     await harness.start();
 
     final List<String> runningLabels = <String>[];
@@ -92,7 +45,7 @@ void main() {
   });
 
   test('批量中点取消：执行侧收到取消信号，汇总说清停在哪', () async {
-    final Harness harness = Harness(localItems: 5);
+    final FileManagerHarness harness = FileManagerHarness(localItems: 5);
     await harness.start();
     final Completer<void> hold = Completer<void>();
     harness.remoteOps
@@ -116,10 +69,7 @@ void main() {
   });
 
   test('同名冲突：跳过不覆盖，重命名加序号，覆盖才真的覆盖', () async {
-    final Harness harness = Harness(
-      localTree: <FileItem>[fileItem('a.txt', size: 3)],
-      remoteTree: <FileItem>[fileItem('a.txt', size: 9)],
-    );
+    final FileManagerHarness harness = conflictHarness();
     await harness.start();
     harness.remoteOps.existing.add('a.txt');
 
@@ -150,7 +100,7 @@ void main() {
   });
 
   test('勾了「对本次全部应用」：120 项里只问一次', () async {
-    final Harness harness = Harness(
+    final FileManagerHarness harness = FileManagerHarness(
       localTree: <FileItem>[fileItem('x.txt'), fileItem('y.txt'), fileItem('z.txt')],
       remoteTree: <FileItem>[fileItem('x.txt'), fileItem('y.txt'), fileItem('z.txt')],
     );
@@ -173,7 +123,7 @@ void main() {
   });
 
   test('一项失败不拖垮整批：成功数与失败原因同时可得', () async {
-    final Harness harness = Harness(
+    final FileManagerHarness harness = FileManagerHarness(
       localTree: <FileItem>[fileItem('ok.txt'), fileItem('bad.txt')],
     );
     await harness.start();
@@ -188,7 +138,7 @@ void main() {
   });
 
   test('移动 = 复制成功后删源；复制失败时源必须留着', () async {
-    final Harness harness = Harness(
+    final FileManagerHarness harness = FileManagerHarness(
       localTree: <FileItem>[fileItem('keep.txt'), fileItem('gone.txt')],
     );
     await harness.start();
@@ -202,7 +152,7 @@ void main() {
   });
 
   test('删除：逐项删，目录整棵删，结局汇总成条数', () async {
-    final Harness harness = Harness(
+    final FileManagerHarness harness = FileManagerHarness(
       localTree: <FileItem>[dirItem('folder'), fileItem('a.txt')],
     );
     await harness.start();

@@ -17,6 +17,7 @@ Future<bool> showConfirmDialog(
   Key? dialogKey,
   Key? cancelKey,
   Key? confirmKey,
+  bool destructive = false,
 }) async {
   final bool? answer = await showDialog<bool>(
     context: context,
@@ -32,6 +33,12 @@ Future<bool> showConfirmDialog(
         ),
         FilledButton(
           key: confirmKey,
+          // 不可逆的动作（永久删除）用错误色：与「普通确认」一眼分得开。
+          style: destructive
+              ? FilledButton.styleFrom(
+                  backgroundColor: Theme.of(dialogContext).colorScheme.error,
+                )
+              : null,
           onPressed: () => Navigator.of(dialogContext).pop(true),
           child: Text(confirmLabel),
         ),

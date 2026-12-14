@@ -1948,21 +1948,15 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 children: <Widget>[
                   // 文件管理在四路开关之前：它是「搬文件」这一个独立动作，
                   // 不属于画面 lane，也不该因为某一路没开就藏起来。
-                  IconButton(
+                  _toolbarIcon(
                     key: const Key('sessionFileManager'),
+                    tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
+                    icon: Icons.folder_open,
+                    color: widget.sessionConnected
+                        ? theme.colorScheme.primary
+                        : Colors.white38,
                     onPressed:
                         widget.sessionConnected ? widget.onOpenFileManager : null,
-                    tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
-                    iconSize: 16,
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    icon: Icon(
-                      Icons.folder_open,
-                      color: widget.sessionConnected
-                          ? theme.colorScheme.primary
-                          : Colors.white38,
-                    ),
                   ),
                   // 四路开关按用户给的顺序排：摄像头 / 声音 / 远程桌面 / 静音。
                   // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
@@ -1991,33 +1985,21 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         style: TextStyle(color: Colors.white70, fontSize: 12),
                       ),
                     if (widget.mouseLockEnabled)
-                      IconButton(
+                      _toolbarIcon(
                         key: const Key('sessionMouseLock'),
-                        onPressed: widget.onToggleMouseLock,
                         tooltip: widget.mouseLocked
                             ? '退出鼠标锁定（Esc）'
                             : '锁定鼠标：光标夹在画面内，按 Esc 退出',
-                        iconSize: 16,
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: Icon(
-                          widget.mouseLocked ? Icons.lock : Icons.mouse,
-                          color: widget.mouseLocked ? Colors.white : Colors.white70,
-                        ),
+                        icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
+                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                        onPressed: widget.onToggleMouseLock,
                       ),
-                    IconButton(
+                    _toolbarIcon(
                       key: const Key('sessionZoomReset'),
-                      onPressed: _resetView,
                       tooltip: '重置缩放与位置',
-                      iconSize: 16,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                      icon: const Icon(
-                        Icons.filter_center_focus,
-                        color: Colors.white70,
-                      ),
+                      icon: Icons.filter_center_focus,
+                      color: Colors.white70,
+                      onPressed: _resetView,
                     ),
                   ],
                 ],
@@ -2026,6 +2008,26 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
           ),
         ),
       ),
+    );
+  }
+
+  /// 工具条上的一个图标按钮：图标尺寸、密度、最小点击区三个工具条按钮共用一份。
+  Widget _toolbarIcon({
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      key: key,
+      onPressed: onPressed,
+      tooltip: tooltip,
+      iconSize: 16,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      icon: Icon(icon, color: color),
     );
   }
 

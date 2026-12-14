@@ -120,18 +120,11 @@ class FmListRenderer(private val context: android.content.Context, private val u
         return row
     }
 
-    private fun cell(text: String, weight: Float): TextView = TextView(context).apply {
-        this.text = text
-        textSize = 11f
-        gravity = Gravity.CENTER_VERTICAL
-        setTextColor(ui.color(R.color.nyc_text_muted))
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
-    }
+    private fun cell(text: String, weight: Float): TextView =
+        fmText(context, ui, text, 11f, R.color.nyc_text_muted).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
+        }
 
-    private fun hint(text: String): TextView = TextView(context).apply {
-        this.text = text
-        textSize = 11f
-        setTextColor(ui.color(R.color.nyc_text_weak))
-        setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
-    }
+    private fun hint(text: String): TextView = fmHint(context, ui, text)
 }

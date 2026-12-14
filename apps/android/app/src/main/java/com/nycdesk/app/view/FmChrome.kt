@@ -24,15 +24,10 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
 
     private val localTab = tab("本机")
     private val remoteTab = tab("被控端")
-    private val pathText = TextView(context).apply {
-        textSize = 11f
-        setTextColor(ui.color(R.color.nyc_text_muted))
+    private val pathText = fmText(context, ui, "", 11f, R.color.nyc_text_muted).apply {
         maxLines = 1
     }
-    private val jobText = TextView(context).apply {
-        textSize = 11f
-        setTextColor(ui.color(R.color.nyc_text))
-    }
+    private val jobText = fmText(context, ui, "", 11f, R.color.nyc_text)
     private val jobBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
         max = 100
     }
@@ -115,21 +110,14 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         cancelButton.visibility = if (job.running) View.VISIBLE else View.GONE
     }
 
-    private fun tab(label: String): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        textSize = 13f
-        setTypeface(typeface, android.graphics.Typeface.BOLD)
-    }
+    private fun tab(label: String): TextView =
+        fmText(context, ui, label, 13f, R.color.nyc_text).apply {
+            gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
 
-    private fun textButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        textSize = 12f
-        setTextColor(ui.color(R.color.nyc_primary))
-        setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(10))
-        setOnClickListener { onClick() }
-    }
+    private fun textButton(label: String, onClick: () -> Unit): TextView =
+        fmActionButton(context, ui, label, enabled = true, onClick = onClick)
 
     private fun buildJobRow(): LinearLayout {
         val box = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }

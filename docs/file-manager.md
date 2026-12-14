@@ -109,8 +109,8 @@ Android 侧相同：`RemoteFileBrowser` 已能列远端目录（`file_list`）�
   移动先复制后删源、删除汇总、未接入时的文案；
 * `file_manager_local_ops_test.dart`：真实临时目录上的建/改名/删/存在性；
 * `file_manager_window_test.dart`：目录优先与 `—`、表头排序、多选计数、冲突对话框三选一、
-  进度与取消、未接入时按钮灰、双击进目录；
-* `file_manager_entry_test.dart`：会话工具栏「文件」打开独立窗口、关窗回会话页、未连接时按钮灰。
+  进度与取消、未接入时按钮灰、双击进目录，以及会话工具栏「文件」打开独立窗口 / 关窗回会话页 /
+  未连接时按钮灰（入口用例与窗口用例同一个 harness，合在一份文件里跑）。
 
 Android（`:app:testDebugUnitTest`）：`FileManagerModelTest`（排序/多选/冲突/进度/路径/错误文案）、
 `LocalFileStoreTest`（真实临时目录：建/删/改名、复制进度单调、取消不留半截、目录整棵复制）。

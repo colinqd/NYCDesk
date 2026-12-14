@@ -27,6 +27,7 @@ import '../trust/peer_identity.dart';
 import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
 import '../shell/confirm_dialog.dart';
+import '../shell/text_prompt_dialog.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
@@ -637,36 +638,17 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _selectServer(String address) => _rememberBook(_book.select(address));
 
   Future<void> _addServer() async {
-    String text = '';
-    final String? typed = await showDialog<String>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        key: const Key('pairingAddServerDialog'),
-        title: const Text('添加服务器'),
-        content: TextField(
-          key: const Key('pairingAddServerField'),
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '主机:端口',
-            hintText: 'example.com:9443',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (String value) => text = value,
-          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
-        ),
-        actions: <Widget>[
-          TextButton(
-            key: const Key('pairingAddServerCancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('pairingAddServerConfirm'),
-            onPressed: () => Navigator.of(dialogContext).pop(text),
-            child: const Text('添加'),
-          ),
-        ],
-      ),
+    final String? typed = await showTextPromptDialog(
+      context,
+      dialogKey: const Key('pairingAddServerDialog'),
+      title: '添加服务器',
+      label: '主机:端口',
+      hint: 'example.com:9443',
+      cancelLabel: '取消',
+      confirmLabel: '添加',
+      fieldKey: const Key('pairingAddServerField'),
+      cancelKey: const Key('pairingAddServerCancel'),
+      confirmKey: const Key('pairingAddServerConfirm'),
     );
     if (typed == null || !mounted) {
       return;

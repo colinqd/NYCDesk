@@ -8,6 +8,7 @@
 
 import 'dart:io';
 
+import '../platform/user_directories.dart';
 import 'file_entry.dart';
 import 'file_source.dart';
 import 'local_paths.dart';
@@ -85,11 +86,5 @@ class LocalFileSource implements FileSource {
 }
 
 /// 用户主目录。拿不到时退到当前目录 —— 不编一个 `C:\Users\unknown` 出来。
-String homeDirectory([Map<String, String>? environment]) {
-  final Map<String, String> env = environment ?? Platform.environment;
-  final String home = env['USERPROFILE'] ?? env['HOME'] ?? '';
-  if (home.isNotEmpty) {
-    return home;
-  }
-  return Directory.current.path;
-}
+String homeDirectory([Map<String, String>? environment]) =>
+    userHomeDirectory(environment) ?? Directory.current.path;
