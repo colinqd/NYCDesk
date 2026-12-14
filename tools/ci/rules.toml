@@ -146,7 +146,14 @@ platform_max_loc = 15100
 # 已全部在 shared_dirs 里，键盘的键位表/几何/发送时序也只能在这一层（它们是 View 的邻居，没有第二个消费者）。
 # 逻辑上「整个 App」不该用一条平台胶水的上限去卡 —— 卡得住的时候，结果只能是拆目录或删功能。
 # 评审：Captain 2026-12-11，COL-265。
-"apps/android/app/src/main" = 16500
+#
+# 2026-12-14 抬到 17700：文件管理全屏页（NYCD-265）新增 1060 代码行（View/对话框/本机文件 IO 胶水），
+# 改前该目录已到 ~16300（余量 ~200），16500 装不下。这些行同样是「View 的邻居」：
+# 本机文件读写走 java.io、列表/对话框只有这一处消费者，没有可下沉的共享层（protocol/net/crypto 已在
+# shared_dirs 里）。评审：Captain 2026-12-14，NYCD-265 任务书 + 本人签字。
+# **已知约束（留给后人）**：抬到 17700 后余量只有 ~300；下一条 Android 功能**必须先重构再写**
+# （先把重复的 View/对话框骨架收口，或把新逻辑放进已登记的 shared 子目录），不要再靠抬这一条预算开路。
+"apps/android/app/src/main" = 17700
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）
@@ -252,7 +259,7 @@ manifest = "protocol/gen/manifest.json"
 #   rev 30 段（目录内容是被控端的事实，主控端猜不出来；字节仍走 rev 21 的窗口实现）。
 #   纯新增 + 一个可选字段，老对端收到回 VERSION_UNSUPPORTED 且会话继续。
 #   上限**随 schema 走**，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 30
+schema_rev_max = 31
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

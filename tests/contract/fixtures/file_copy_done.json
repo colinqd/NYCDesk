@@ -1,0 +1,1 @@
+{"copy_id":"copy-1","ok":false,"partial":true,"entries_done":2,"entries_total":3,"bytes_done":5,"bytes_total":9,"failures":[{"path":"a/b.txt","error_code":"FILE_ACCESS_DENIED","message":"denied"}]}

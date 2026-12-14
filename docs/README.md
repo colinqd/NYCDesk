@@ -13,8 +13,8 @@ scope: docs/ 的文档索引、真值映射与写作约定；机器检查入口�
 ## 0. 写作约定（`docs_drift.py` 按这些约定核对）
 
 - **协议/消息号/字段**：只指向 `protocol/schema/protocol.toml`、`protocol/schema/errors.toml`
-  或 `protocol/gen/manifest.json`，不复制完整 schema 表。当前 `schema_rev=30`、`protocol_version=2`。
-  历史沿革写成 `schema_rev 6（历史）`（空格，不带等号），当前值才写 `schema_rev=30`。
+  或 `protocol/gen/manifest.json`，不复制完整 schema 表。当前 `schema_rev=31`、`protocol_version=2`。
+  历史沿革写成 `schema_rev 6（历史）`（空格，不带等号），当前值才写 `schema_rev=31`。
 - **版本/构建号**：只指向仓库根 `VERSION`（当前版本：0.6.2）。文档写当前版本时用
   `当前版本：0.6.0` / `versionName 0.6.0` / `versionCode 600`；发布说明里的历史版本要带「历史」字样。
 - **相对路径**：跨仓库引用从顶层目录写起（`apps/`、`native/`、`server/`、`tools/`、`docs/`，

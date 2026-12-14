@@ -132,6 +132,8 @@ add_library(nycdesk_common STATIC
   # 文件管理器（schema_rev 30）：远端浏览的路径边界与分页。host 壳的 file_list/file_get
   # 直接链它，少这行就是 MSVC 上的 LNK2019（MinGW 那套编的是 nycdesk_common，发现不了）。
   ${NYCDESK_COMMON_DIR}/src/session/file_browse.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/file_manager.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/file_manager_bridge.cpp
   ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
   # schema_rev 21：摄像头会话状态机 + 合成后端。host 壳直接调它们，少一行就是 LNK2019
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。

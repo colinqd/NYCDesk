@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
+import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import '../../native/ffi.dart';
 import '../../native/relative_pointer.dart';
 import '../session/remote_cursor.dart';
@@ -415,6 +416,10 @@ abstract class PairingGateway {
 
   /// 本网关能不能经信令服务器连接。false = 界面必须说"本端连不了"，不画假入口。
   bool get signalingCapable => false;
+
+  /// 文件管理通道（schema_rev 31，NYCD-264）。默认 null：预览/测试网关没有原生文件通道，
+  /// 界面据此把被控端一栏显示成「等待能力层」而不是一块空白。
+  FileManagerChannel? get fileManagerChannel => null;
 
   /// 释放原生会话资源（断开、释放纹理、抬起按键）。默认无操作。
   Future<void> disconnect() async {}

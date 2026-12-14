@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import '../platform/user_directories.dart';
 import '../shell/info_tip.dart';
 import 'file_transfer.dart';
 
@@ -132,9 +133,8 @@ Future<String?> pickDirectoryWithSystemDialog() => getDirectoryPath();
 
 /// 默认落盘目录：`%USERPROFILE%\Downloads`，不存在就退到用户主目录。
 String defaultDownloadDirectory([Map<String, String>? environment]) {
-  final Map<String, String> env = environment ?? Platform.environment;
-  final String home = env['USERPROFILE'] ?? env['HOME'] ?? '';
-  if (home.isEmpty) {
+  final String? home = userHomeDirectory(environment);
+  if (home == null) {
     return '.';
   }
   final Directory downloads = Directory('$home\\Downloads');

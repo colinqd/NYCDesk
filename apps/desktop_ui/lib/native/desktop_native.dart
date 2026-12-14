@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import '../src/session/remote_cursor.dart';
 import '../src/transfer/file_transfer_ffi.dart';
+import '../src/transfer/file_manager_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
 
@@ -227,6 +228,14 @@ abstract class DesktopNative {
   /// 默认 false：假后端（预览/测试）没有原生实例，也就不该画一个按下去只会失败的
   /// 信令按钮。界面据此说"本机库太老"，而不是把失败留给用户去猜。
   bool get supportsSignalingConnect => false;
+
+  /// 文件管理事件（schema_rev 31，NYCD-264）。假后端与老 DLL 上永远是空流。
+  Stream<FfiFileOpEvent> get fileOpEvents => const Stream<FfiFileOpEvent>.empty();
+
+  /// 文件管理通道：null = 这个后端没有文件管理能力（假后端、老 DLL、没有会话句柄）。
+  ///
+  /// 会话页据此决定被控端一栏是「可浏览」还是「等待能力层」——不能等用户点了才发现。
+  FileManagerChannel? get fileManagerChannel => null;
 
   /// 经信令服务器连接（v1.21）：先 lookup 配对码拿到被控端地址（或中继票），再建会话。
   ///
@@ -642,6 +651,12 @@ class FfiDesktopNative
         path: _ffi.transferPath(_instance),
         detail: _ffi.transferDetail(_instance),
       ));
+    } else if (kind == nycdeskEventFileOp) {
+      // 文件管理事件：消息原文在原生侧的线程私有副本里，必须**在这个回调线程上**取走。
+      final FfiFileOpEvent? event = fileOps.pollEvent(_instance);
+      if (event != null) {
+        _fileOpEvents.add(event);
+      }
     } else if (kind == nycdeskEventAudioState) {
       // 真实值一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
       final AudioStatusSnapshot? status = _ffi.audioStatus(_instance);
@@ -763,6 +778,28 @@ class FfiDesktopNative
   }
 
   final NycdeskFfi _ffi;
+
+  /// 文件管理写操作（schema_rev 31）。老 DLL 缺符号时 [FfiFileManager.supported] 为 false。
+  late final FfiFileManager fileOps = FfiFileManager(_ffi.library);
+
+  final StreamController<FfiFileOpEvent> _fileOpEvents =
+      StreamController<FfiFileOpEvent>.broadcast();
+
+  @override
+  Stream<FfiFileOpEvent> get fileOpEvents => _fileOpEvents.stream;
+
+  /// 通道只在 DLL 认这套导出时才给：旧库里这些符号不存在，`supported` 为 false。
+  ///
+  /// 是否「这一刻能发」由 [FileManagerChannel.available] 现问（会话没挂上时是 false），
+  /// 所以这里不缓存会话状态。
+  @override
+  late final FileManagerChannel? fileManagerChannel = fileOps.supported
+      ? FileManagerChannel(
+          manager: fileOps,
+          instance: _instance,
+          events: fileOpEvents,
+        )
+      : null;
   late final Pointer<Void> _instance;
   late final NativeCallable<EventCallbackNative> _eventCallable;
   final StreamController<DesktopFrame> _frameReady =

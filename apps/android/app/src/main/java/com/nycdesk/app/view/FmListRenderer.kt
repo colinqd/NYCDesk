@@ -1,0 +1,130 @@
+package com.nycdesk.app.view
+
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.nycdesk.app.R
+
+/**
+ * 文件列表的两块：可排序的表头 + 每一行。
+ *
+ * 单独成类是为了让「怎么画一行」与「页面怎么导航/怎么跑动作」互不纠缠；
+ * 状态全部从 [FmPageState] 读，点击回调用参数传入。
+ */
+class FmListRenderer(private val context: android.content.Context, private val ui: Ui) {
+
+    fun renderHeader(
+        box: LinearLayout,
+        state: FmPageState,
+        onSort: (FmSortKey) -> Unit,
+        onToggleAll: () -> Unit,
+    ) {
+        box.removeAllViews()
+        val all = state.visibleEntries
+        val allSelected = all.isNotEmpty() && state.selection.count >= all.size
+        box.addView(CheckBox(context).apply {
+            isChecked = allSelected
+            contentDescription = "全选当前列表"
+            setOnClickListener { onToggleAll() }
+        }, LinearLayout.LayoutParams(ui.dp(44), ViewGroup.LayoutParams.MATCH_PARENT))
+        box.addView(sortCell("名称", FmSortKey.NAME, state.sort, onSort, 1.4f))
+        box.addView(sortCell("大小", FmSortKey.SIZE, state.sort, onSort, 0.7f))
+        box.addView(sortCell("类型", FmSortKey.TYPE, state.sort, onSort, 0.9f))
+    }
+
+    fun renderList(
+        box: LinearLayout,
+        state: FmPageState,
+        onRowTap: (FsEntry) -> Unit,
+        onToggle: (FsEntry) -> Unit,
+    ) {
+        box.removeAllViews()
+        if (state.side == FmSide.REMOTE) {
+            val snapshot = state.remote
+            if (!snapshot.available) {
+                box.addView(hint(snapshot.reason.ifEmpty { "被控端还不可用" }))
+                return
+            }
+            if (snapshot.errorText.isNotEmpty()) {
+                box.addView(hint(snapshot.errorText))
+                return
+            }
+            if (snapshot.loading && snapshot.entries.isEmpty()) {
+                box.addView(hint("正在读取远端目录…"))
+                return
+            }
+        }
+        val all = state.visibleEntries
+        if (all.isEmpty()) {
+            box.addView(hint("这个目录是空的"))
+            return
+        }
+        for (entry in all) {
+            box.addView(row(entry, state.selection, onRowTap, onToggle))
+        }
+    }
+
+    private fun sortCell(
+        label: String,
+        key: FmSortKey,
+        sort: FmSort,
+        onSort: (FmSortKey) -> Unit,
+        weight: Float,
+    ): TextView = TextView(context).apply {
+        val active = sort.key == key
+        val arrow = if (!active) "" else if (sort.ascending) " ▲" else " ▼"
+        text = label + arrow
+        textSize = 11f
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(ui.dp(2), 0, 0, 0)
+        setTextColor(if (active) ui.color(R.color.nyc_primary) else ui.color(R.color.nyc_text_muted))
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight)
+        setOnClickListener { onSort(key) }
+    }
+
+    private fun row(
+        entry: FsEntry,
+        selection: FmSelection,
+        onRowTap: (FsEntry) -> Unit,
+        onToggle: (FsEntry) -> Unit,
+    ): View {
+        val selected = selection.contains(entry.name)
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(4), 0, ui.dp(8), 0)
+            setBackgroundColor(
+                if (selected) ui.color(R.color.nyc_primary_soft) else ui.color(R.color.nyc_surface),
+            )
+            minimumHeight = ui.px(R.dimen.nyc_touch)
+            setOnClickListener { onRowTap(entry) }
+        }
+        row.addView(CheckBox(context).apply {
+            isChecked = selected
+            contentDescription = "选择 ${entry.name}"
+            setOnClickListener { onToggle(entry) }
+        }, LinearLayout.LayoutParams(ui.dp(44), ViewGroup.LayoutParams.MATCH_PARENT))
+        row.addView(TextView(context).apply {
+            text = (if (entry.isDir) "📁 " else "📄 ") + entry.name
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(ui.color(R.color.nyc_text))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+        row.addView(cell(fmSizeLabel(entry), 0.7f))
+        row.addView(cell(fmTypeLabel(entry), 0.9f))
+        return row
+    }
+
+    private fun cell(text: String, weight: Float): TextView =
+        fmText(context, ui, text, 11f, R.color.nyc_text_muted).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
+        }
+
+    private fun hint(text: String): TextView = fmHint(context, ui, text)
+}

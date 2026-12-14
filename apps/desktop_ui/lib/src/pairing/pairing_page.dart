@@ -26,7 +26,10 @@ import '../trust/manifest_trust.dart';
 import '../trust/peer_identity.dart';
 import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
+import '../file_manager/remote_files_ffi.dart';
+import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import '../shell/confirm_dialog.dart';
+import '../shell/text_prompt_dialog.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
@@ -637,36 +640,17 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _selectServer(String address) => _rememberBook(_book.select(address));
 
   Future<void> _addServer() async {
-    String text = '';
-    final String? typed = await showDialog<String>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        key: const Key('pairingAddServerDialog'),
-        title: const Text('添加服务器'),
-        content: TextField(
-          key: const Key('pairingAddServerField'),
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '主机:端口',
-            hintText: 'example.com:9443',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (String value) => text = value,
-          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
-        ),
-        actions: <Widget>[
-          TextButton(
-            key: const Key('pairingAddServerCancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('pairingAddServerConfirm'),
-            onPressed: () => Navigator.of(dialogContext).pop(text),
-            child: const Text('添加'),
-          ),
-        ],
-      ),
+    final String? typed = await showTextPromptDialog(
+      context,
+      dialogKey: const Key('pairingAddServerDialog'),
+      title: '添加服务器',
+      label: '主机:端口',
+      hint: 'example.com:9443',
+      cancelLabel: '取消',
+      confirmLabel: '添加',
+      fieldKey: const Key('pairingAddServerField'),
+      cancelKey: const Key('pairingAddServerCancel'),
+      confirmKey: const Key('pairingAddServerConfirm'),
     );
     if (typed == null || !mounted) {
       return;
@@ -692,6 +676,18 @@ class _PairingPageState extends State<PairingPage> {
     await _rememberBook(_book.remove(selected.address));
   }
 
+  /// 取一根文件管理通道；这一版的 DLL 没有那些导出时返回 null（= 界面显示「等待能力层」）。
+  ///
+  /// 为什么在这里取而不是在 session_shell_page 里：网关（DLL 句柄 + 会话实例）只有本页拿着，
+  /// 页面层只该认识 `RemoteFilesBinding` 这个接口。
+  FfiRemoteFiles? _openRemoteFiles() {
+    final FileManagerChannel? channel = widget.gateway.fileManagerChannel;
+    if (channel == null) {
+      return null;
+    }
+    return FfiRemoteFiles(channel);
+  }
+
   /// 配置层的地址是否还等于"当前选中的服务器"：不等就是用户自己在簿里换过。
   EndpointSource _currentSource(ResolvedEndpoint resolved) =>
       _book.selected?.address == resolved.spec.addr ? resolved.source : EndpointSource.user;
@@ -706,8 +702,13 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
+  /// 被控端文件面（能力层 NYCD-264 挂上来之后才有）。构造一次、整页复用：
+  /// 每次开窗口新建一份会让「上一次还列着的目录」与这一份的根标签对不上。
+  FfiRemoteFiles? _remoteFiles;
+
   @override
   void dispose() {
+    _remoteFiles?.dispose();
     _signalingCodeController.dispose();
     _connectController.dispose();
     if (_ownsController) {
@@ -723,8 +724,10 @@ class _PairingPageState extends State<PairingPage> {
       builder: (BuildContext context, Widget? child) {
         final SessionSummary? session = _controller.session;
         if (_controller.phase == PairingPhase.connected && session != null) {
+          _remoteFiles ??= _openRemoteFiles();
           return SessionShellPage(
             session: session,
+            remoteFiles: _remoteFiles,
             transferGateway: widget.fileTransfer,
             cameraGateway: widget.camera,
             media: _controller.media,

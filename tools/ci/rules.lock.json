@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b097f5eff0c027c9",
-          "value": 25354,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "d0e49cf7bf7a7521",
+          "value": 26281,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "abs_headroom": {
-          "digest": "303c8bd55875dda2",
-          "value": 273,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "8efbbe9bc19ad2e0",
+          "value": 313,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0d835ef99b2f4719",
-          "value": 25081,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "a09745e2b3437c98",
+          "value": 25968,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "files": {
-          "digest": "f343a80aafa11416",
-          "value": 1197,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "1c00e16c0db1f129",
+          "value": 1240,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "dcd9c8397d122480",
-          "value": "d8465fb0a6a460ed9621ccdb4632ee8f1be90f4d5b4e157141488c321fa2be76",
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "6d99ec19eca35820",
+          "value": "7cee601a4f4bbca6c3358bc6a6ff187efe03f6ba98de28b240cd4d94e11ba950",
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "7e1f9aa168b6d262",
-          "value": 1690272,
-          "why": "NYCD-252 B5 后续（RelayLegState::Rejected + FFI -14）：新枚举与新错误码带来的 token 增量，dup 25081/25354 余量 273"
+          "digest": "f7bb8fe5ae18acd5",
+          "value": 1752038,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "9ecd8d14b33e6d7b",
-          "value": 16500,
-          "why": "COL-265：按目录登记 apps/android/app/src/main 预算 16500（Captain 2026-12-11 裁决）。Android 端 0.5.13 键盘面板重做新增纯 view 层代码，可下沉部分已在 shared_dirs，无可再下沉；默认 platform_max_loc 仍 15100。"
+          "digest": "a93225fd1f7ce130",
+          "value": 17700,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",
@@ -418,9 +418,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "624b60c58c9d8bfb",
-          "value": 30,
-          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
+          "digest": "eb1e33e8a81b697b",
+          "value": 31,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

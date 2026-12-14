@@ -299,6 +299,95 @@ BrowseTarget ResolveBrowseDirectory(const std::string& root, const std::string& 
   return ResolveBrowseTarget(root, path, /*want_dir=*/true);
 }
 
+bool BrowsePathWithin(const std::string& parent, const std::string& target) {
+  return PathWithin(fs::u8path(parent), fs::u8path(target));
+}
+
+BrowseEntryTarget ResolveBrowseEntry(const std::string& root, const std::string& path) {
+  BrowseEntryTarget out;
+  const Resolved resolved = ResolveInsideRoot(root, path);
+  out.relative = resolved.relative;
+  out.detail = resolved.detail;
+  if (resolved.failure != BrowseFailure::None) {
+    out.failure = resolved.failure;
+    return out;
+  }
+  // 词法路径（root + relative）：删除/改名/移动必须作用在**目录项**上。如果这里用
+  // resolved.absolute，删一个指向目录的链接就会把那个目录删掉。
+  fs::path lexical = fs::u8path(root);
+  if (resolved.relative != ".") {
+    lexical /= fs::u8path(resolved.relative);
+  }
+  out.absolute = lexical.u8string();
+  out.resolved = resolved.absolute;
+  out.is_dir = resolved.is_dir;
+  out.is_regular = resolved.is_regular;
+  if (!resolved.is_dir && !resolved.is_regular) {
+    out.failure = BrowseFailure::AccessDenied;
+    out.detail = "not a regular file or directory";
+  }
+  return out;
+}
+
+BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::string& path,
+                                        bool allow_missing_parents) {
+  BrowseNewTarget out;
+  if (root.empty()) {
+    out.failure = BrowseFailure::NotFound;
+    out.detail = "browse root unavailable on this machine";
+    return out;
+  }
+  const BrowsePathStatus normalized = NormalizeBrowsePath(path, &out.relative);
+  if (normalized != BrowsePathStatus::Ok) {
+    out.failure = BrowseFailure::AccessDenied;
+    out.detail = std::string("rejected path: ") + BrowsePathStatusName(normalized);
+    return out;
+  }
+  // "a/.." 归一成 "."：那是根本身，不是"在根里建一个叫 … 的东西"。
+  if (out.relative == ".") {
+    out.failure = BrowseFailure::AccessDenied;
+    out.detail = "refusing to operate on the browse root itself";
+    return out;
+  }
+  const std::size_t slash = out.relative.rfind('/');
+  out.parent_relative = slash == std::string::npos ? "." : out.relative.substr(0, slash);
+  out.base = slash == std::string::npos ? out.relative : out.relative.substr(slash + 1);
+  if (out.base.empty() || out.base == "." || out.base == "..") {
+    out.failure = BrowseFailure::AccessDenied;
+    out.detail = "invalid destination name";
+    return out;
+  }
+  BrowseTarget parent = ResolveBrowseDirectory(root, out.parent_relative);
+  if (parent.failure != BrowseFailure::None) {
+    // mkdir -p 是唯一允许父目录不存在的入口。此时沿路径向上找**最近的已存在祖先**，
+    // 对它做同一条根内解析：中间那些还不存在的分量不可能含符号链接，所以这是完整的
+    // 越界判定；而一旦某个已存在的祖先是指向根外的链接，这里仍然会拒。
+    if (!allow_missing_parents || parent.failure != BrowseFailure::NotFound) {
+      out.failure = parent.failure;
+      out.detail = parent.detail;
+      return out;
+    }
+    std::string probe = out.parent_relative;
+    BrowseTarget ancestor = parent;
+    while (ancestor.failure == BrowseFailure::NotFound && probe != ".") {
+      const std::size_t cut = probe.rfind('/');
+      probe = cut == std::string::npos ? "." : probe.substr(0, cut);
+      ancestor = ResolveBrowseDirectory(root, probe);
+    }
+    if (ancestor.failure != BrowseFailure::None) {
+      out.failure = ancestor.failure;
+      out.detail = ancestor.detail;
+      return out;
+    }
+    parent = ancestor;
+  }
+  out.parent_absolute = parent.absolute;
+  fs::path lexical = fs::u8path(root);
+  lexical /= fs::u8path(out.relative);
+  out.absolute = lexical.u8string();
+  return out;
+}
+
 BrowseListing ListBrowseDirectory(const std::string& root, const std::string& path,
                                   const std::string& page_token, std::size_t page_items) {
   BrowseListing out;
@@ -394,9 +483,7 @@ BrowseListing ListBrowseDirectory(const std::string& root, const std::string& pa
   return out;
 }
 
-namespace {
-
-protocol::ErrorCode FailureCode(BrowseFailure failure) {
+protocol::ErrorCode BrowseFailureCode(BrowseFailure failure) noexcept {
   switch (failure) {
     case BrowseFailure::Disabled:
       return protocol::ErrorCode::FileDenied;
@@ -413,6 +500,10 @@ protocol::ErrorCode FailureCode(BrowseFailure failure) {
   }
   return protocol::ErrorCode::Internal;
 }
+
+namespace {
+
+protocol::ErrorCode FailureCode(BrowseFailure failure) { return BrowseFailureCode(failure); }
 
 void SetFailure(protocol::FileList* response, BrowseFailure failure, const std::string& detail) {
   response->error_code = std::string(protocol::ErrorCodeName(FailureCode(failure)));

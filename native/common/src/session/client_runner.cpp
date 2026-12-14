@@ -6,6 +6,8 @@
 //   顺带把 TCP 流量控制真正跑起来。
 
 #include "nycdesk/session/client_runner.hpp"
+
+#include "nycdesk/session/file_manager_bridge.hpp"
 #include "nycdesk/session/audio_client.hpp"
 #include "nycdesk/session/audio_wire.hpp"
 #include "nycdesk/session/camera_wire.hpp"
@@ -427,6 +429,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
   } file_bridge_guard{config.file_transfer != nullptr ? config.file_transfer : cli_bridge};
   const std::shared_ptr<FileTransferBridge> bridge = file_bridge_guard.bridge;
+  if (config.file_manager != nullptr) {
+    config.file_manager->Attach(session);
+  }
   if (bridge != nullptr) {
     bridge->Attach(session, channel, clock);
     if (!config.send_file.empty()) {
@@ -1182,6 +1187,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     //      这样文件块只会推迟视频一拍，而不会与解码抢同一拍的时间。
     if (bridge != nullptr) {
       bridge->Pump(FileTransferBridge::kPumpBudgetUs);
+      if (config.file_manager != nullptr) {
+        config.file_manager->Pump();
+      }
     }
 
     // 2) 弱网复现（--max-recv-kbps）：按欠账睡眠，把**平均**接收速率压到预算附近。
