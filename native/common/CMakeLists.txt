@@ -82,6 +82,8 @@ add_library(nycdesk_common STATIC
   # 文件管理器（schema_rev 30，NYCD-234）：协议路径 → 根内绝对路径的纯函数 + 目录分页。
   # 越界/符号链接跳出的判定必须只有一份（file_list / file_get / 上传落点三处共用）。
   src/session/file_browse.cpp
+  src/session/file_manager.cpp
+  src/session/file_manager_bridge.cpp
   # CRC32C（文件块早失败）：纯查表实现，无平台依赖。
   src/crc32c.cpp
   # 摄像头会话状态机（schema_rev 21）：同意判定 + 起停 + 带宽从属策略。纯逻辑，

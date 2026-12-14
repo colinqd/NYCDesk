@@ -1848,3 +1848,199 @@ TEST(peer_session_file_get_replies_only_on_failure) {
   CHECK_EQ(host.file_get_requests_handled(), static_cast<std::uint64_t>(2));
   CHECK_EQ(failures, 1);
 }
+
+
+// 文件管理器的写操作（schema_rev 31，NYCD-264）：请求/应答走真编码 + 结构判别。
+//
+// 这条用例盯三件事，任一件坏了都会在线上表现为"点了没反应"或"执行了两次"：
+//   1. 每条写请求都到达宿主处理器，且应答回到客户端；
+//   2. 宿主收到自己的应答时**不再执行一次**（reply=true 必须被消费掉）；
+//   3. file_rename（path+name）不被浏览族的判据读成一次列目录请求。
+TEST(peer_session_file_ops_round_trip) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int mkdir_handled = 0;
+  int delete_handled = 0;
+  int move_handled = 0;
+  int rename_handled = 0;
+  int stat_handled = 0;
+  int copy_handled = 0;
+  int list_handled = 0;
+
+  host.SetFileMkdirHandler([&mkdir_handled](const protocol::FileMkdir& request,
+                                            protocol::FileMkdir* response) {
+    ++mkdir_handled;
+    response->ok = true;
+    response->path = request.path;
+  });
+  host.SetFileDeleteHandler([&delete_handled](const protocol::FileDelete& request,
+                                              protocol::FileDelete* response) {
+    ++delete_handled;
+    response->ok = true;
+    response->path = request.path;
+    response->permanent = true;
+  });
+  host.SetFileMoveHandler([&move_handled](const protocol::FileMove& request,
+                                          protocol::FileMove* response) {
+    ++move_handled;
+    response->ok = true;
+    response->from = request.from;
+    response->to = request.to;
+    response->mode = protocol::FileMoveMode::CopyDelete;
+  });
+  host.SetFileRenameHandler([&rename_handled](const protocol::FileRename& request,
+                                              protocol::FileRename* response) {
+    ++rename_handled;
+    response->ok = true;
+    response->path = request.path;
+    response->new_path = "renamed.txt";
+  });
+  host.SetFileStatHandler([&stat_handled](const protocol::FileStat& request,
+                                          protocol::FileStat* response) {
+    ++stat_handled;
+    response->ok = true;
+    protocol::FileStatEntry entry{};
+    entry.path = request.paths.empty() ? std::string() : request.paths[0];
+    entry.exists = true;
+    response->stats = {entry};
+  });
+  host.SetFileCopyStartHandler([&copy_handled](const protocol::FileCopyStart& request,
+                                               protocol::FileCopyStart* response) {
+    ++copy_handled;
+    response->ok = true;
+    response->copy_id = request.copy_id;
+    response->sources = request.sources;
+    response->dest_dir = request.dest_dir;
+  });
+  host.SetFileListHandler([&list_handled](const protocol::FileList&,
+                                          protocol::FileList*) { ++list_handled; });
+
+  auto tick = [&pair, &host, &client]() {
+    pair.a->Tick(0);
+    CHECK_EQ(host.Pump(), Status::Ok);
+    pair.b->Tick(0);
+    CHECK_EQ(client.Pump(), Status::Ok);
+  };
+
+  bool mkdir_ok = false;
+  client.SetFileMkdirResponseHandler([&mkdir_ok](const protocol::FileMkdir& response) {
+    mkdir_ok = response.ok && response.reply && response.path == "newdir";
+  });
+  protocol::FileMkdir mkdir{};
+  mkdir.path = "newdir";
+  mkdir.parents = true;
+  CHECK_EQ(client.SendFileMkdir(mkdir), Status::Ok);
+  tick();
+  CHECK_EQ(mkdir_handled, 1);  // 应答没有被当成第二次请求
+  CHECK(mkdir_ok);
+
+  bool delete_ok = false;
+  client.SetFileDeleteResponseHandler([&delete_ok](const protocol::FileDelete& response) {
+    delete_ok = response.ok && response.reply && response.permanent;
+  });
+  protocol::FileDelete remove{};
+  remove.path = "gone.txt";
+  remove.recursive = false;
+  remove.permanent = true;
+  CHECK_EQ(client.SendFileDelete(remove), Status::Ok);
+  tick();
+  CHECK_EQ(delete_handled, 1);
+  CHECK(delete_ok);
+
+  bool move_ok = false;
+  client.SetFileMoveResponseHandler([&move_ok](const protocol::FileMove& response) {
+    move_ok = response.ok && response.mode == protocol::FileMoveMode::CopyDelete;
+  });
+  protocol::FileMove move{};
+  move.from = "a.txt";
+  move.to = "sub/a.txt";
+  CHECK_EQ(client.SendFileMove(move), Status::Ok);
+  tick();
+  CHECK_EQ(move_handled, 1);
+  CHECK(move_ok);
+
+  bool rename_ok = false;
+  client.SetFileRenameResponseHandler([&rename_ok](const protocol::FileRename& response) {
+    rename_ok = response.ok && response.new_path == "renamed.txt";
+  });
+  protocol::FileRename rename{};
+  rename.path = "old.txt";
+  rename.name = "renamed.txt";
+  CHECK_EQ(client.SendFileRename(rename), Status::Ok);
+  tick();
+  CHECK_EQ(rename_handled, 1);
+  CHECK_EQ(list_handled, 0);  // path+name 是改名，不是列目录
+  CHECK(rename_ok);
+
+  bool stat_ok = false;
+  client.SetFileStatResponseHandler([&stat_ok](const protocol::FileStat& response) {
+    stat_ok = response.ok && response.stats.size() == 1 &&
+              response.stats[0].path == "a.txt" && response.stats[0].exists;
+  });
+  protocol::FileStat stat{};
+  stat.paths = {"a.txt"};
+  CHECK_EQ(client.SendFileStat(stat), Status::Ok);
+  tick();
+  CHECK_EQ(stat_handled, 1);
+  CHECK(stat_ok);
+
+  bool copy_ok = false;
+  client.SetFileCopyStartResponseHandler(
+      [&copy_ok](const protocol::FileCopyStart& response) {
+        copy_ok = response.ok && response.copy_id == "copy-42";
+      });
+  protocol::FileCopyStart copy{};
+  copy.copy_id = "copy-42";
+  copy.sources = {"docs"};
+  copy.dest_dir = "backup";
+  copy.recursive = true;
+  CHECK_EQ(client.SendFileCopyStart(copy), Status::Ok);
+  tick();
+  CHECK_EQ(copy_handled, 1);
+  CHECK(copy_ok);
+
+  // 进度与结束是 server_to_client：宿主的发送入口与客户端的只读回调必须对上。
+  bool progress_ok = false;
+  bool done_ok = false;
+  client.SetFileCopyProgressHandler([&progress_ok](const protocol::FileCopyProgress& progress) {
+    progress_ok = progress.copy_id == "copy-42" && progress.entries_done == 3 &&
+                  progress.entries_total == 10 && progress.current == "docs/a.txt";
+  });
+  client.SetFileCopyDoneHandler([&done_ok](const protocol::FileCopyDone& done) {
+    done_ok = done.copy_id == "copy-42" && done.partial && !done.ok &&
+              done.failures.size() == 1 &&
+              done.failures[0].error_code == "FILE_ACCESS_DENIED";
+  });
+  protocol::FileCopyProgress progress{};
+  progress.copy_id = "copy-42";
+  progress.entries_done = 3;
+  progress.entries_total = 10;
+  progress.bytes_done = 4096;
+  progress.bytes_total = 8192;
+  progress.current = "docs/a.txt";
+  progress.failed = 1;
+  CHECK_EQ(host.SendFileCopyProgress(progress), Status::Ok);
+  tick();
+  CHECK(progress_ok);
+
+  protocol::FileCopyDone done{};
+  done.copy_id = "copy-42";
+  done.ok = false;
+  done.partial = true;
+  done.entries_done = 10;
+  done.entries_total = 10;
+  done.failures = {protocol::FileOpFailure{"docs/b.txt", "FILE_ACCESS_DENIED", "denied"}};
+  CHECK_EQ(host.SendFileCopyDone(done), Status::Ok);
+  tick();
+  CHECK(done_ok);
+}

@@ -70,6 +70,15 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
       // 与 IoError 分开的意义在本端：重试循环据此立刻停手（见 relay.cpp 里 IsRelayRetryable
       // 那一处），而不是把「凭据被拒」洗成「连接超时」。
       return NYCDESK_ERR_IO;
+    case Status::CrossDevice:
+      // 跨卷移动的内部结论：file_move 自己退化成「复制后删源」并回 mode=CopyDelete，
+      // 不该走到调用方。真漏到这里就按 IO 上报 —— 用户那一侧能做的只有重试或换目标盘。
+      return NYCDESK_ERR_IO;
+    case Status::DiskFull:
+      // 与 IO 分开的收益在本端：复制循环据此立刻停手，不再把剩下的条目一条条撞同一个墙。
+      // ABI 上没有独立的「磁盘满」码（加码要动 ABI 次版本），所以按 IO 交出；
+      // 用户看到的具体文案由协议错误码 FILE_DISK_FULL 承担（schema_rev 31）。
+      return NYCDESK_ERR_IO;
   }
   return kUnmappedStatus;
 }
@@ -77,8 +86,8 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
 // Status 只追加、不重排（见 status.hpp 的注释）：这个数是「最后一个枚举值 + 1」。
 // 新增枚举值时本行先红，提醒同时补 StatusToFfi 的 case 并把这里 +1；
 // 只改这个数、不补 case，下面的 AllStatusesMapped 立刻红。
-inline constexpr int kStatusValueCount = 13;
-static_assert(static_cast<int>(Status::RelayTicketRejected) + 1 == kStatusValueCount,
+inline constexpr int kStatusValueCount = 15;
+static_assert(static_cast<int>(Status::DiskFull) + 1 == kStatusValueCount,
               "Status 新增了枚举值：请补 StatusToFfi 的 case 并把 kStatusValueCount 加一");
 
 constexpr bool AllStatusesMapped() noexcept {

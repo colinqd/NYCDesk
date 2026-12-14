@@ -460,6 +460,11 @@ def _validate_body(message: model.Message) -> list[str]:
         if kind == "enum":
             condition = f"!{accessor}.Valid()"
             detail = f"must be a valid {arg}"
+        elif kind == "list" or arg == "bytes":
+            # list<string> 的 arg 也是 "string"，只按 arg 判会生成 `m.Sources == ""`
+            # （[]string 与 string 比较，直接编译失败）。先按 kind 判列表，再判字符串。
+            condition = f"len({accessor}) == 0"
+            detail = "is required"
         else:
             condition = f'{accessor} == ""' if arg == "string" else f"len({accessor}) == 0"
             detail = "is required"

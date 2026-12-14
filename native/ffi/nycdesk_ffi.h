@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 23
+#define NYCDESK_FFI_VERSION_MINOR 24
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -54,8 +54,11 @@ extern "C" {
    HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。
    v1.23：信令服务器身份探测（COL-277）。新增只读导出 nycdesk_probe_signaling_pin ——
    握手一次报出服务器出示的 SPKI 指纹，用于「首次连接自动记住身份」（TOFU），
-   免去让用户从服务器界面手抄 64 位十六进制。它不建会话、不注册，拿到指纹也不等于已信任。 */
-#define NYCDESK_FFI_ABI 0x00010017
+   免去让用户从服务器界面手抄 64 位十六进制。它不建会话、不注册，拿到指纹也不等于已信任。
+   v1.24：文件管理写操作（schema_rev 31，NYCD-264）。新增 nycdesk_file_* 一组导出与
+   NYCDESK_EVENT_FILE_OP；消息正文以生成 codec 的 JSON 交出，Dart 侧解同一份消息。
+   老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010018
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -709,6 +712,57 @@ NYCDESK_FFI_API const char* nycdesk_transfer_name(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_peer(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_path(NycdeskInstance* instance);
 NYCDESK_FFI_API const char* nycdesk_transfer_detail(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 文件管理写操作（v1.23，schema_rev 31 / NYCD-264）                      */
+/* ------------------------------------------------------------------------- */
+/* 每次应答/进度/结束发一条 NYCDESK_EVENT_FILE_OP，payload = 4 字节小端事件类型
+   （NYCDESK_FILE_OP_*）。消息原文从 nycdesk_file_op_json 取，Dart 用生成 codec 解码
+   —— 原生不在这里再抄一份字段表。事件顺序与线上一致；复制的三类事件用 copy_id 认领。 */
+#define NYCDESK_EVENT_FILE_OP 15
+
+#define NYCDESK_FILE_OP_LIST 0
+#define NYCDESK_FILE_OP_MKDIR 1
+#define NYCDESK_FILE_OP_DELETE 2
+#define NYCDESK_FILE_OP_MOVE 3
+#define NYCDESK_FILE_OP_RENAME 4
+#define NYCDESK_FILE_OP_STAT 5
+#define NYCDESK_FILE_OP_COPY_START 6
+#define NYCDESK_FILE_OP_COPY_PROGRESS 7
+#define NYCDESK_FILE_OP_COPY_DONE 8
+
+/* 复制冲突策略（与 protocol FileConflictPolicy 同值）。零值 Fail = 绝不覆盖。 */
+#define NYCDESK_FILE_CONFLICT_FAIL 0
+#define NYCDESK_FILE_CONFLICT_OVERWRITE 1
+#define NYCDESK_FILE_CONFLICT_SKIP 2
+#define NYCDESK_FILE_CONFLICT_RENAME 3
+
+/* 是否已挂载文件管理通道（常驻会话 + 会话线程在跑）。0 = 现在发不了。 */
+NYCDESK_FFI_API int32_t nycdesk_file_available(NycdeskInstance* instance);
+/* 以下全部只入队，真正的网络动作在会话线程；返回 NYCDESK_OK 表示已排队。 */
+NYCDESK_FFI_API int32_t nycdesk_file_list(NycdeskInstance* instance, const char* path,
+                                          const char* page_token);
+NYCDESK_FFI_API int32_t nycdesk_file_mkdir(NycdeskInstance* instance, const char* path,
+                                           int32_t parents);
+#define NYCDESK_FILE_DELETE_RECURSIVE 1
+NYCDESK_FFI_API int32_t nycdesk_file_delete(NycdeskInstance* instance, const char* path,
+                                            int32_t flags);
+NYCDESK_FFI_API int32_t nycdesk_file_move(NycdeskInstance* instance, const char* from,
+                                          const char* to);
+NYCDESK_FFI_API int32_t nycdesk_file_rename(NycdeskInstance* instance, const char* path,
+                                            const char* name);
+/* 批量 stat：paths 是 count 个 UTF-8 字符串（最多 4096 条）。 */
+NYCDESK_FFI_API int32_t nycdesk_file_stat(NycdeskInstance* instance,
+                                          const char* const* paths, uint32_t count);
+/* 发起复制。copy_id 由调用方生成（UUID），进度/结束事件回显它。 */
+NYCDESK_FFI_API int32_t nycdesk_file_copy(NycdeskInstance* instance, const char* copy_id,
+                                          const char* const* sources, uint32_t count,
+                                          const char* dest_dir, int32_t recursive,
+                                          int32_t conflict);
+/* 最近一条文件管理事件的类型（NYCDESK_FILE_OP_*）；没有事件时为 -1。 */
+NYCDESK_FFI_API int32_t nycdesk_file_op_kind(NycdeskInstance* instance);
+/* 最近一条文件管理消息的 JSON（UTF-8）。线程私有副本，下一次同线程调用后失效。 */
+NYCDESK_FFI_API const char* nycdesk_file_op_json(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 声音与静音（v1.22，schema_rev 29 / COL-255）                          */

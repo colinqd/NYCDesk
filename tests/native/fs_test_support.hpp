@@ -61,6 +61,23 @@ inline bool WriteRawFile(const std::filesystem::path& path, const std::string& c
   return static_cast<bool>(output);
 }
 
+// 建一个指向目录的符号链接。
+//
+// 为什么不直接用 fs::create_directory_symlink：MinGW 的 libstdc++（16 这一代）里它一律返回
+// ENOSYS，而 Windows 自己完全支持。夹具走 CreateSymbolicLinkW；被测代码读的仍是
+// std::filesystem 的解析路径 —— 验的是**边界**，不是链接怎么建的。
+inline bool CreateDirectoryLink(const std::filesystem::path& link,
+                                const std::filesystem::path& target) {
+#if defined(_WIN32)
+  const DWORD flags = SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2 /*ALLOW_UNPRIVILEGED_CREATE*/;
+  return ::CreateSymbolicLinkW(link.c_str(), target.c_str(), flags) != 0;
+#else
+  std::error_code error;
+  std::filesystem::create_directory_symlink(target, link, error);
+  return !error;
+#endif
+}
+
 // 目录下的直接子项数量（断言「没有 .tmp/.lock 残留」）。
 inline std::size_t CountEntries(const std::filesystem::path& directory) {
   std::error_code error;

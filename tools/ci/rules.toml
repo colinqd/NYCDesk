@@ -259,7 +259,7 @@ manifest = "protocol/gen/manifest.json"
 #   rev 30 段（目录内容是被控端的事实，主控端猜不出来；字节仍走 rev 21 的窗口实现）。
 #   纯新增 + 一个可选字段，老对端收到回 VERSION_UNSUPPORTED 且会话继续。
 #   上限**随 schema 走**，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 30
+schema_rev_max = 31
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

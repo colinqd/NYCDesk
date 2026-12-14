@@ -31,25 +31,9 @@ using nycdesk::session::ListBrowseDirectory;
 using nycdesk::session::NormalizeBrowsePath;
 using nycdesk::session::ResolveBrowseDirectory;
 using nycdesk::session::ResolveBrowseFile;
+using nycdesk::test::CreateDirectoryLink;
 using nycdesk::test::RemoveScratchDirectory;
 using nycdesk::test::WriteRawFile;
-
-// 建一个指向目录的符号链接。
-//
-// 为什么不直接用 fs::create_directory_symlink：MinGW 的 libstdc++（16 这一代）里它一律返回
-// ENOSYS("Function not implemented")，而 Windows 自己完全支持（同一台机器上 Python 建得出来）。
-// 夹具走 CreateSymbolicLinkW，被测代码读的仍是 std::filesystem 的解析路径 —— 验的是**边界**，
-// 不是链接怎么建的。
-bool CreateDirectoryLink(const fs::path& link, const fs::path& target) {
-#if defined(_WIN32)
-  const DWORD flags = SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2 /*ALLOW_UNPRIVILEGED_CREATE*/;
-  return ::CreateSymbolicLinkW(link.c_str(), target.c_str(), flags) != 0;
-#else
-  std::error_code error;
-  fs::create_directory_symlink(target, link, error);
-  return !error;
-#endif
-}
 
 std::string Normalized(const std::string& input) {
   std::string out;

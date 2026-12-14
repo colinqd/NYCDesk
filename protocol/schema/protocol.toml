@@ -292,7 +292,40 @@ protocol_version = 2
 # 为什么不是破坏性变更：两条新消息 + 五个新错误码 + 一个可选字段；既有消息的 wire 字段
 #   一个没动。老主控端不发 48/49；老被控端收到它们走"未知消息"分支（VERSION_UNSUPPORTED），
 #   会话继续；老主控端不发 target_dir 时被控端仍按 rev 21 的落盘目录处理。
-schema_rev = "30"
+# schema_rev 31（NYCD-264，文件管理器的写操作）：
+# 新增会话消息 file_mkdir(50) / file_delete(51) / file_move(52) / file_rename(53) /
+# file_stat(54) / file_copy_start(55) / file_copy_progress(56) / file_copy_done(57)，
+# 新增枚举 FileConflictPolicy / FileMoveMode、结构体 FileStat / FileOpFailure，
+# 并新增四条错误码 FILE_EXISTS(43) / FILE_RECURSIVE_REQUIRED(44) / FILE_DISK_FULL(45) /
+# FILE_IO_ERROR(46)。rev 30 的字段一个未改。
+#
+# 为什么这些操作必须由被控端执行（而不是客户端下载再上传）：
+#   移动/改名/删除是**对远端命名空间的操作**，客户端手里没有那台机器的目录项。下载再上传
+#   会把"改个名字"变成"传输整个文件"：慢、占一条本来就为视频让路的通道、中断后留下两份
+#   半成品，而且"移动"的原子性（同一卷 rename）根本无法复现。所以指令下线，执行在宿主。
+# 为什么请求/应答共用一条消息：与 rev 30 的 file_list 同一个理由 —— 两者说的是同一个对象，
+#   分两条就要维护两份字段语义；判别靠 reply（required bool、恒写出、取值唯一）。每条操作
+#   另有自己的 required 判别键（parents / recursive+permanent / from+to / name /
+#   paths|stats / sources），保证线上裸 JSON 能唯一解释。
+# 为什么 file_delete 必须显式 recursive：目录删除是不可逆的批量操作，默认值选"不删"这一侧。
+#   一个漏了标志的客户端只会得到 FILE_RECURSIVE_REQUIRED（UI 据此弹"含子项"确认框），
+#   而不是在用户只想删一个空目录时把整棵子树删掉。
+# 为什么 file_delete 的应答带 permanent：这一版**直接删，不进回收站**（回收站需要平台侧
+#   额外依赖，而"删了能不能还原"在远端机器上无法验证）。这是用户可见的事实，必须如实说，
+#   不许界面自行写成"移到回收站"。
+# 为什么 file_move 要回报 mode：同一卷 rename 是原子的，跨卷只能复制后删源。两者对用户的
+#   承诺不同（后者中断会留下目标侧的一份副本），把两者都说成"移动成功"是一种假验收。
+# 为什么复制要有独立的进度/结束消息而不是复用 file_done：file_done 属于一次**单文件字节流**
+#   的窗口信用，它带 transfer_id/sha256；目录复制是**多条目**的命名空间操作，单位是条目而
+#   不是字节窗口。复用会让 file_done 的校验语义（整文件 sha256）变成一句空话。
+# 为什么 file_copy_done 带 failures 列表与 partial：复制 1000 个文件时第 700 个可能无权限、
+#   第 900 个可能撞磁盘满。只回一个整体 error 会让用户不知道哪 699 个成了、哪些没成，也无法
+#   重试失败的那几条。逐条原因是这个功能的验收面，不是调试信息。
+# 为什么 file_stat 是批量的：排序（名称/大小/时间/类型）与"目标已存在"的冲突判断都要在
+#   一屏里取几十条的事实。逐条往返会让一次排序变成几十次 RTT。单条不存在不算整体失败。
+# 为什么不是破坏性变更：纯新增消息/枚举/结构体/错误码；老主控端不发 50–57，老被控端收到
+#   它们走"未知消息"分支并回 VERSION_UNSUPPORTED，会话继续。
+schema_rev = "31"
 generator_version = "1"
 
 [constants]
@@ -419,6 +452,14 @@ AudioStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
 # 不叫 …Mute 而是动作名，是因为它同时是 host_audio 的判别键的值（线上无 id，只能按键识别）。
 HostAudioAction = ["Mute", "Unmute"]
 
+# schema_rev 31（NYCD-264，文件管理器的复制冲突策略）。零值 Fail 是**安全的一侧**：
+# 没有明确说覆盖时绝不覆盖。三个附加取值各自对应一种用户选择（覆盖 / 跳过 / 自动改名），
+# 界面只把这四个值翻译成按钮文字，不自己发明第五种策略。
+FileConflictPolicy = ["Fail", "Overwrite", "Skip", "Rename"]
+# schema_rev 31：一次移动实际走的路径。零值 Rename 是理想路径（同一卷原子改名）；
+# CopyDelete 只在跨卷时出现，必须如实展示 —— 后者中断会在目标侧留下已复制的副本。
+FileMoveMode = ["Rename", "CopyDelete"]
+
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
 # ---------------------------------------------------------------------------
@@ -526,6 +567,33 @@ size = { type = "u64", required = true, doc = "字节数；目录恒为 0（目�
 # 在**进入**时判（file_list 一条），不在这里预判 —— 列表里显示"这是个目录"与"我能不能进"
 # 是两件事，混起来会让"对方机器上有个快捷方式"看起来像"这里被禁止访问"。
 is_dir = { type = "bool", required = true, doc = "是否目录（符号链接按目标类型报；越界在进入时报 FILE_ACCESS_DENIED）" }
+
+[struct.FileStatEntry]
+# 为什么结构体叫 FileStatEntry 而消息叫 file_stat：同名 struct 与 message 在 C++ 生成物里
+# 直接冲突（FileEntry/FileList 那一族刻意不同名），而消息名是契约的一部分。
+doc = "批量 stat 的一条（schema_rev 31，NYCD-264）：存在性/类型/大小/修改时间"
+
+[struct.FileStatEntry.fields]
+# 原样回显请求 paths 里的那一项：客户端按**顺序**配对，不按名字重排 —— 同一个名字在
+# 两个不同目录里可以同时存在，而请求就是那两个不同的相对路径。
+path = { type = "string", required = true, doc = "请求里的相对路径（原样回显，顺序与 paths 一致）" }
+exists = { type = "bool", required = true, doc = "该路径是否存在（不存在时下面三项无意义）" }
+is_dir = { type = "bool", required = true, doc = "是否目录（目录的 size 恒为 0，理由同 FileEntry）" }
+size = { type = "u64", required = true, doc = "字节数；目录或不存在时为 0" }
+# 排序要的是「最近修改时间」（用户按时间排序通常想看最新的在前），Unix 毫秒是跨平台
+# 唯一没有歧义的口径；取不到（权限/文件系统不支持）写 0 = 未知，不猜当前时间。
+mtime_ms = { type = "u64", required = true, doc = "最后修改时间（Unix 毫秒；0 = 未知）" }
+error_code = { type = "string", doc = "该条失败码（FILE_NOT_FOUND / FILE_ACCESS_DENIED）；成功时缺省" }
+
+[struct.FileOpFailure]
+doc = "复制/移动这类多条目操作里，一条失败的原因（schema_rev 31）"
+
+[struct.FileOpFailure.fields]
+# 为什么逐条而不是整体一个 error：用户要能对失败的几条点重试，也要能从成功的那 699 条
+# 判断"这一批到底成没成"。只给一句"复制失败"等于把事实丢在宿主日志里。
+path = { type = "string", required = true, doc = "失败条目的相对路径" }
+error_code = { type = "string", required = true, doc = "失败错误码（见 errors.toml 的 FILE_*）" }
+message = { type = "string", doc = "人类可读补充（OS 原因；不含根之外的路径）" }
 
 [struct.DeviceInfo]
 doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
@@ -1880,6 +1948,157 @@ offset = { type = "u64", required = true, doc = "接收端已有的字节数（0
 reply = { type = "bool", required = true, doc = "true = 本帧是失败回包；false = 请求" }
 error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_IS_DIRECTORY / FILE_BUSY）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+
+# ---------------------------------------------------------------------------
+# 文件管理器的写操作（schema_rev 31，NYCD-264）：id 50..57。
+#
+# 与 rev 30 的 file_list/file_get 是同一个功能的下一半：那两条回答"有什么/我要哪一个"，
+# 这一族回答"改它"。全部由被控端宿主执行；主控端不拼绝对路径、不下载再上传。
+# 判别键与 field 语义见 protocol_dispatch.hpp:FileOpKind 与 handoffs/file-manager-contract.md。
+# ---------------------------------------------------------------------------
+
+[session.file_mkdir]
+id = 50
+direction = "both"
+encoding = "json"
+doc = "FILE_MKDIR：在远端建目录（请求/应答共用；应答 ok/error_code）"
+
+[session.file_mkdir.fields]
+path = { type = "string", required = true, doc = "要建的目录（相对根；'/' 分隔）" }
+# required bool 同时是判别键：parents=false 时父目录必须已存在（不隐式 mkdir -p）。
+parents = { type = "bool", required = true, doc = "true = 递归建父目录（已存在则该目录成功）；false = 父目录必须已存在" }
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "应答：是否成功" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_EXISTS / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_IO_ERROR）" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_delete]
+id = 51
+direction = "both"
+encoding = "json"
+doc = "FILE_DELETE：删除远端文件或目录（目录必须显式 recursive；直接删，不进回收站）"
+
+[session.file_delete.fields]
+path = { type = "string", required = true, doc = "要删的文件或目录（相对根；根本身不可删）" }
+# 两个 required bool 是判别键，也各自是一次不可逆选择的凭据：
+#   recursive —— 删目录必须显式 true，否则 FILE_RECURSIVE_REQUIRED（UI 据此弹确认框）；
+#   permanent —— 本实现恒为 true：直接删、不进回收站。应答如实回显，界面不许改写成"移到回收站"。
+recursive = { type = "bool", required = true, doc = "true = 允许删非空目录；false 且目标是目录 -> FILE_RECURSIVE_REQUIRED" }
+permanent = { type = "bool", required = true, doc = "本实现恒为 true：直接删除、不进回收站（用户可见事实）" }
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "应答：是否成功" }
+entries_removed = { type = "u32", doc = "应答：实际删除的条目数（含目录自身；单文件 = 1）" }
+bytes_freed = { type = "u64", doc = "应答：实际释放的文件字节数（目录自身不计）" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_RECURSIVE_REQUIRED / FILE_BUSY / FILE_IO_ERROR）" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_move]
+id = 52
+direction = "both"
+encoding = "json"
+doc = "FILE_MOVE：移动远端文件或目录（同卷 rename 优先；跨卷复制+删除并回报 mode）"
+
+[session.file_move.fields]
+from = { type = "string", required = true, doc = "源（相对根；必须存在）" }
+to = { type = "string", required = true, doc = "目标（相对根；父目录必须已存在）" }
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "应答：是否成功" }
+# required enum 同时是判别键的一部分；mode 在请求里没有意义（写 Rename），应答里必须如实写实际路径。
+mode = { type = "enum:FileMoveMode", required = true, doc = "应答：Rename = 原子改名；CopyDelete = 跨卷复制后删源" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_EXISTS / FILE_ACCESS_DENIED / FILE_BUSY / FILE_DISK_FULL / FILE_IO_ERROR）" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_rename]
+id = 53
+direction = "both"
+encoding = "json"
+doc = "FILE_RENAME：在同一目录内改名（新名字必须是基名）"
+
+[session.file_rename.fields]
+path = { type = "string", required = true, doc = "源（相对根；必须存在）" }
+name = { type = "string", required = true, doc = "新基名（不含 '/'；空串/'.'/'..'/控制字符拒）" }
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "应答：是否成功" }
+new_path = { type = "string", doc = "应答：改名后的相对路径（成功时）" }
+error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_EXISTS / FILE_ACCESS_DENIED / FILE_BUSY / FILE_IO_ERROR）" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_stat]
+id = 54
+direction = "both"
+encoding = "json"
+doc = "FILE_STAT：批量查询远端路径的事实（排序 / 冲突判断；单条不存在不是整体失败）"
+
+[session.file_stat.fields]
+# 请求侧：最多 4096 条（一条约 100 B，远低于 max_message_bytes）。超过上限整条拒绝，
+# 不截断 —— 截断会让客户端以为"后面那些我查过了"，而排序会因此静默错。
+paths = { type = "list<string>", doc = "请求：要查的相对根路径（最多 4096 条）" }
+# 应答侧：与 paths 同序、同长度。不存在的那一条 exists=false + error_code=FILE_NOT_FOUND。
+stats = { type = "list<FileStatEntry>", doc = "应答：逐条结果（与 paths 同序同长度）" }
+reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "整条请求是否受理（单条不存在不改变它）" }
+error_code = { type = "string", doc = "整条失败的错误码（FILE_DENIED / FILE_ACCESS_DENIED / FILE_IO_ERROR）" }
+message = { type = "string", doc = "人类可读补充说明" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_copy_start]
+id = 55
+direction = "both"
+encoding = "json"
+doc = "FILE_COPY_START：发起一次远端复制（多源；进度走 file_copy_progress，结束走 file_copy_done）"
+
+[session.file_copy_start.fields]
+# copy_id 由客户端生成：同一时刻可以有多条复制在跑，进度与结束都靠它认领。
+copy_id = { type = "string", required = true, doc = "客户端生成的复制任务标识（UUID；进度/结束原样回显）" }
+# 源清单由客户端给出（用户选中的那几个），条目树由宿主枚举 —— 不上线：一个目录可能有
+# 几万项，塞进消息会撞 max_message_bytes，而 enumerate 本来就是宿主执行的一部分。
+sources = { type = "list<string>", required = true, doc = "源路径（相对根；文件或目录；至少 1 条）" }
+dest_dir = { type = "string", required = true, doc = "目标目录（相对根；必须存在且是目录）" }
+recursive = { type = "bool", required = true, doc = "源里有目录时必须 true，否则 FILE_RECURSIVE_REQUIRED" }
+conflict = { type = "enum:FileConflictPolicy", required = true, doc = "目标已存在时：Fail / Overwrite / Skip / Rename" }
+reply = { type = "bool", required = true, doc = "true = 受理应答；false = 请求" }
+ok = { type = "bool", required = true, doc = "应答：是否受理（任一源校验失败 -> 全部不受理）" }
+error_code = { type = "string", doc = "受理失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED / FILE_RECURSIVE_REQUIRED / FILE_BUSY）" }
+message = { type = "string", doc = "受理失败的说明；成功时缺省" }
+root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
+
+[session.file_copy_progress]
+id = 56
+direction = "server_to_client"
+encoding = "json"
+doc = "FILE_COPY_PROGRESS：复制进度（条目/字节/当前名字；单调不减，200ms 节流）"
+
+[session.file_copy_progress.fields]
+copy_id = { type = "string", required = true, doc = "回显 file_copy_start.copy_id" }
+entries_done = { type = "u32", required = true, doc = "已处理条目数（含建目录/跳过）" }
+entries_total = { type = "u32", required = true, doc = "枚举出的总条目数（枚举完成后才有进度）" }
+bytes_done = { type = "u64", required = true, doc = "已复制字节数（单调不减）" }
+bytes_total = { type = "u64", required = true, doc = "待复制总字节数（目录项不计）" }
+# current 是判别键：只有进度消息带它。它是相对根的路径（不是基名），客户端拿去显示"正在复制谁"。
+current = { type = "string", required = true, doc = "当前条目（相对根路径）" }
+failed = { type = "u32", required = true, doc = "目前累计的失败条目数" }
+
+[session.file_copy_done]
+id = 57
+direction = "server_to_client"
+encoding = "json"
+doc = "FILE_COPY_DONE：复制结束（逐条失败原因 + partial；已完成条目保留）"
+
+[session.file_copy_done.fields]
+copy_id = { type = "string", required = true, doc = "回显 file_copy_start.copy_id" }
+ok = { type = "bool", required = true, doc = "所有条目成功（failures 为空）" }
+partial = { type = "bool", required = true, doc = "有失败也有成功；失败条目已保留，已完成条目不回滚" }
+entries_done = { type = "u32", required = true, doc = "最终处理条目数（成功 + 失败 + 跳过）" }
+entries_total = { type = "u32", required = true, doc = "枚举出的总条目数" }
+bytes_done = { type = "u64", required = true, doc = "最终复制字节数" }
+bytes_total = { type = "u64", required = true, doc = "待复制总字节数" }
+# failures 是判别键（list 恒写出；空表 = 全成功）。逐条原因是本功能的验收面：
+# 只回一个整体 error 会让用户不知道哪几条成了、哪几条该重试。
+failures = { type = "list<FileOpFailure>", required = true, doc = "每个失败条目一条（path / error_code / message）；空表 = 全成功" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

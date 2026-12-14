@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c5683607590e4929",
-          "value": 25780,
-          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
+          "digest": "417f2b8f9ab4ac59",
+          "value": 25709,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "abs_headroom": {
-          "digest": "f626051bc94422f2",
-          "value": 455,
-          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
+          "digest": "7104741a92e73eb6",
+          "value": 332,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "e9c413989f8a5fb2",
-          "value": 25325,
-          "why": "NYCD-265：Android 平台 LOC 预算 16500→17700（文件管理全屏页 1060 行 View/IO 胶水，Captain 2026-12-14 签字）；dup 基线随本次新增代码重锚（公式/比例未动）"
+          "digest": "e14731b9c70c7267",
+          "value": 25377,
+          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
         },
         "files": {
-          "digest": "6dfb97632210ac38",
-          "value": 1228,
-          "why": "NYCD-265：Android 平台 LOC 预算 16500→17700（文件管理全屏页 1060 行 View/IO 胶水，Captain 2026-12-14 签字）；dup 基线随本次新增代码重锚（公式/比例未动）"
+          "digest": "da26b77becf8bcc1",
+          "value": 1202,
+          "why": "NYCD-264：dup 基线按本批实测重锚（25387/25706，headroom 319，digest 505cf0fd2de5）；阈值与公式未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "e98309775876b052",
-          "value": "d569bdfeadb7ca3f883fa7d03762e35fbfca61612ac016d0413324c7da12869a",
-          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
+          "digest": "b1e3481db252ac17",
+          "value": "3baaa71b09d4ee645d0b212539c64cf09481b497ac6f2563530ac2e627ba9e63",
+          "why": "NYCD-264：Dart FFI 接线后 dup 基线最终重锚（25377/25709，headroom 332，digest 505cf0fd2de5 的同口径新记录）；阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fea47a218e2d025a",
-          "value": 1718695,
-          "why": "NYCD-265：自审修复（复制到自己/自己子目录）后 dup 基线随实测刷新，非放宽阈值"
+          "digest": "642d6b2bd9f9ca3c",
+          "value": 1713957,
+          "why": "NYCD-264：Dart FFI 接线后 dup 基线最终重锚（25377/25709，headroom 332，digest 505cf0fd2de5 的同口径新记录）；阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "a93225fd1f7ce130",
-          "value": 17700,
-          "why": "NYCD-265：Android 平台 LOC 预算 16500→17700（文件管理全屏页 1060 行 View/IO 胶水，Captain 2026-12-14 签字）；dup 基线随本次新增代码重锚（公式/比例未动）"
+          "digest": "9ecd8d14b33e6d7b",
+          "value": 16500,
+          "why": "COL-265：按目录登记 apps/android/app/src/main 预算 16500（Captain 2026-12-11 裁决）。Android 端 0.5.13 键盘面板重做新增纯 view 层代码，可下沉部分已在 shared_dirs，无可再下沉；默认 platform_max_loc 仍 15100。"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",
@@ -418,9 +418,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "624b60c58c9d8bfb",
-          "value": 30,
-          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
+          "digest": "eb1e33e8a81b697b",
+          "value": 31,
+          "why": "NYCD-264：schema_rev 31（file_mkdir/delete/move/rename/stat/copy_* + 错误码 43..46）按惯例把 schema_rev_max 30→31；其它阈值与基线未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
@@ -1728,45 +1728,6 @@
             "why": "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
           },
           "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
-        }
-      }
-    },
-    "tools/ci/tls_cases.py": {
-      "keys": {
-        "case.tls_openssl_ca_pin_without_chain_is_chain_incomplete": {
-          "digest": "f2d6c0ce4fb003bd",
-          "value": "tls_openssl_ca_pin_without_chain_is_chain_incomplete",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_openssl_pin_mismatch_is_reported_as_pin_mismatch": {
-          "digest": "bb650d198a5f7c17",
-          "value": "tls_openssl_pin_mismatch_is_reported_as_pin_mismatch",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca": {
-          "digest": "36918b602a94af59",
-          "value": "tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_openssl_pinned_ca_accepts_pfx_identity_with_chain": {
-          "digest": "1b669d6c319d577a",
-          "value": "tls_openssl_pinned_ca_accepts_pfx_identity_with_chain",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_openssl_pinned_ca_rejects_foreign_leaf": {
-          "digest": "d8c4d90ba7875ed1",
-          "value": "tls_openssl_pinned_ca_rejects_foreign_leaf",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_openssl_pinned_ca_rejects_self_signed_leaf": {
-          "digest": "6ef587c1a4e00075",
-          "value": "tls_openssl_pinned_ca_rejects_self_signed_leaf",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
-        "case.tls_server_sends_no_post_handshake_session_ticket": {
-          "digest": "0b26390213188f9e",
-          "value": "tls_server_sends_no_post_handshake_session_ticket",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
         }
       }
     },
