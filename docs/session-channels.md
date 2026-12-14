@@ -129,6 +129,10 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 `Pump`，`send_pumps` 是调用总次数，两者相减才是空转。读这三个数与 `credit_rounds` 能分开
 「发送端慢」「通道慢」「接收端落盘慢」，不要只看总时长。
 
+桌面被控端（GUI「允许被控」）默认开启文件通道：`controlledHostArguments()` 恒定带
+`--allow-file-transfer`，浏览根是用户主目录、接收目录是 `Downloads\NYCDesk-recv`。
+口径、实现与风险声明见 `docs/controlled-mode.md` §9。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

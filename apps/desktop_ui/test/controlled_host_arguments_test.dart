@@ -140,6 +140,66 @@ void main() {
     }
   });
 
+  group('文件通道：用户 2026-12-14 定，默认开启且没有界面开关', () {
+    // 宿主侧 --allow-file-transfer 是**默认拒绝**的唯一入口（native/host/main.cpp）。
+    // 桌面壳漏传它的症状不是"少一个功能"，而是主控端每次浏览/传输都拿到 FILE_DENIED。
+    const Map<String, String> environment = <String, String>{
+      'USERPROFILE': r'C:\Users\probe',
+      'HOME': '/home/probe',
+    };
+
+    test('三条参数一条不少，两个目录按 Windows 口径拼', () {
+      final List<String> args = controlledHostArguments(
+        pairCode: '310002',
+        settings: const ControlledSettings(),
+        environment: environment,
+        isWindows: true,
+      );
+      expect(args, contains('--allow-file-transfer'));
+      expect(valueOf(args, '--browse-root'), r'C:\Users\probe');
+      expect(valueOf(args, '--file-recv-dir'), r'C:\Users\probe\Downloads\NYCDesk-recv');
+      // 发文件是主控端的动作：宿主这里没有要主动发的东西。
+      expect(args, isNot(contains('--send-file')));
+    });
+
+    test('Linux 用 HOME 拼，不许出现反斜杠', () {
+      final List<String> args = controlledHostArguments(
+        pairCode: '310002',
+        settings: const ControlledSettings(),
+        environment: environment,
+        isWindows: false,
+      );
+      expect(valueOf(args, '--browse-root'), '/home/probe');
+      expect(valueOf(args, '--file-recv-dir'), '/home/probe/Downloads/NYCDesk-recv');
+    });
+
+    test('拿不到主目录时不编路径：只留 --allow-file-transfer，由宿主如实拒绝或用自己的缺省', () {
+      final List<String> args = controlledHostArguments(
+        pairCode: '310002',
+        settings: const ControlledSettings(),
+        environment: const <String, String>{},
+        isWindows: true,
+      );
+      expect(args, contains('--allow-file-transfer'));
+      expect(args, isNot(contains('--browse-root')));
+      expect(args, isNot(contains('--file-recv-dir')));
+    });
+
+    test('接收目录不存在时提前创建（用户要能看见文件落在哪）', () {
+      final Directory root = Directory.systemTemp.createTempSync('nycdesk-recv-');
+      try {
+        final String? created = ensureControlledFileReceiveDirectory(
+          environment: <String, String>{'HOME': root.path},
+          isWindows: false,
+        );
+        expect(created, '${root.path}/Downloads/NYCDesk-recv');
+        expect(Directory(created!).existsSync(), isTrue);
+      } finally {
+        root.deleteSync(recursive: true);
+      }
+    });
+  });
+
   test('旧设置文件里的 allow_remote_* 键不再被读：不再影响参数，也不再写回', () {
     // 只留互不牵连的旧值也要能读进来（未知键忽略），且写出去时它们已经消失。
     final ControlledSettings decoded = ControlledSettings.fromJson(<String, Object?>{
@@ -191,6 +251,22 @@ void main() {
       expect(plan, isNotNull);
       expect(valueOf(plan!.arguments, kHostParentPidFlag), '4242');
       expect(plan.arguments.first, '--serve');
+    });
+
+    test('文件通道走 describe 的同一条路：接管判定看到的就是会启动的那串', () {
+      final String hostExe = Platform.resolvedExecutable;
+      final ProcessControlledHostLauncher launcher = ProcessControlledHostLauncher(
+        appDirectory: File(hostExe).parent.path,
+        environment: <String, String>{'NYCDESK_HOST_EXE': hostExe},
+        settings: () => const ControlledSettings(),
+        currentPid: () => 4242,
+      );
+      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002');
+      expect(plan, isNotNull);
+      final ControlledFileDirectories expected = controlledFileDirectories();
+      expect(valueOf(plan!.arguments, '--browse-root'), expected.browseRoot);
+      expect(valueOf(plan.arguments, '--file-recv-dir'), expected.receiveDirectory);
+      expect(plan.arguments, contains('--allow-file-transfer'));
     });
 
     test('摘要只覆盖配置参数：换一个父 PID 不能改变摘要（否则永远无法接管）', () {

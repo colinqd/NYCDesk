@@ -143,3 +143,28 @@
 - 计划任务的**注册/查询/删除**在本机真跑（见 `NYCD-66`（Captain drive 里的报告））。
 - **登录触发**与**崩溃后自动拉回**需要注销/等待下一个计划任务周期，构建机上标 DEFERRED，
   用户侧验证步骤写在 `README-autostart.md` 末尾。
+
+## 9. 文件通道：桌面壳的固定目录口径（2026-12-14）
+
+宿主侧文件通道**默认拒绝**，`--allow-file-transfer` 是唯一放行入口；桌面壳从
+`controlledHostArguments()` 恒定传它。与摄像头/麦克风/输入同一哲学：界面上没有开关，
+拿到配对码的人本来就能看屏幕、能操作桌面，文件读写不是更大的权限。
+
+| 参数 | 值 | 为什么 |
+|---|---|---|
+| `--allow-file-transfer` | 恒传 | 不传时主控端的目录浏览与双向传输一律 `FILE_DENIED`，而界面只会显示"被控端没有开启文件通道" |
+| `--browse-root` | `%USERPROFILE%`（Linux `$HOME`） | 浏览根是「对方能看的地方」，口径固定在用户主目录，不跟随宿主 CLI 的隐式缺省 |
+| `--file-recv-dir` | `%USERPROFILE%\Downloads\NYCDesk-recv`（Linux `$HOME/Downloads/NYCDesk-recv`） | 接收目录是「对方能写的地方」，与用户自己的下载分开；壳在启动宿主前创建，宿主首次接收时也会创建 |
+
+实现：`apps/desktop_ui/lib/src/controlled/controlled_host.dart` 的
+`controlledFileDirectories()` 与 `controlledHostArguments()`；单测
+`apps/desktop_ui/test/controlled_host_arguments_test.dart` 断言三条参数与两个目录值，
+把任一条从参数表里删掉，测试必须变红。
+
+路径由 `Platform.environment` 的 `USERPROFILE` / `HOME` 拼出，不硬编码用户名；拿不到
+主目录时只传 `--allow-file-transfer`，由宿主按它自己的能力决定（拿不到就如实拒绝，
+不编一个"看起来能用"的路径）。
+
+**风险声明**：文件通道开启后，持有配对码并完成会话的主控端可以浏览该用户的整个主目录、
+把文件写进 `Downloads\NYCDesk-recv`，并读取用户从远端选中的文件。这与「能看屏幕、
+能注入键鼠」是同一条信任边界，不是新增的第二条；不接受这一点只能靠不把配对码给出去。
