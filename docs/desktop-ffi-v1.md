@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 20`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010014` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 24`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010018`（v1.24） |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -528,6 +528,7 @@ wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端�
 | `NYCDESK_ERR_TLS_PIN_MISMATCH` | -11 | `PinMismatch` | `TLS_PIN_MISMATCH`（本端常量，不在生成物里） |
 | `NYCDESK_ERR_ACCESS_DENIED` | -12 | `AccessDenied` | —（本端常量 `nycdeskErrAccessDenied`，不在生成物里） |
 | `NYCDESK_ERR_ALREADY_EXISTS` | -13 | `AlreadyExists` | —（本端常量 `nycdeskErrAlreadyExists`，不在生成物里） |
+| `NYCDESK_ERR_RELAY_REJECTED` | -14 | `RelayTicketRejected` | `RELAY_REJECTED`（生成物里本来就有，wire 26） |
 
 - `nycdesk_connect_ex` 在 `RunClient` 返回 `Status::Internal` 且配对未通过时返回
   `NYCDESK_ERR_AUTH`；其余原样映射。

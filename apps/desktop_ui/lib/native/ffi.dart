@@ -21,7 +21,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010017;
+const int kNycdeskFfiAbi = 0x00010018;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -44,6 +44,10 @@ const int nycdeskErrTlsPinMismatch = -11;
 const int nycdeskErrAccessDenied = -12;
 // 目标名字已被占用（只在「不能覆盖」的语义里出现）。处置是换下一个候选名或如实报重名。
 const int nycdeskErrAlreadyExists = -13;
+// v1.24：中继明确拒了本次票据（replay / superseded / expired / bad_token / role_taken）。
+// 与 nycdeskErrIo 分开是用户可见的：IO 说「网络不好、可以再试」，这条要说「这张票不行」；
+// 同一张票重试必然再被拒一次，处置是换票重连（协议侧对应 RELAY_REJECTED / wire 26）。
+const int nycdeskErrRelayRejected = -14;
 
 // 事件 kind（与 nycdesk_ffi.h §2.1 一致）。
 const int nycdeskEventNone = 0;

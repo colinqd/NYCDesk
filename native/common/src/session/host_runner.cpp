@@ -248,10 +248,48 @@ std::uint64_t SinceMs(std::chrono::steady_clock::time_point began) {
 // 为什么值得单独一行：`session_link=relay` 只说明"这次走的是中继"，它分不开两件完全不同
 // 的事 ——「中继 200 ms 就接上了，打洞那条腿同时还在跑、被干净收掉」与「中继等了 3 秒才
 // 接上，因为打洞挡在前面」。并发到底有没有发生，只能靠两条腿各自的结局与耗时去判。
+// 中继那条腿这一步走到哪了。**枚举而不是裸字符串**：这七种结局会原样进 `session_race`
+// 日志、进现场排障脚本、也进报告里「两条腿真的并发了吗」的判据 —— 少一个值、或者拼错
+// 一个值，都只会在别人 grep 日志的时候才被发现。
+//
+// 为什么 `rejected` 必须与 `pair_timeout` 分开（NYCD-252 B5 的后续）：中继明确回
+// `ERR replay/superseded/expired` 说明**这张票死了**，换票才有救；`pair_timeout` 是
+// 「票是好的，对端没来」。两者在界面上该给不同的建议，日志里也必须能一眼分开
+// —— 旧实现把它们都写成 pair_timeout，用户与管理员因此都会走错下一步。
+enum class RelayLegState : std::uint8_t {
+  Off = 0,          // 本次会话没配中继（config.relay_grant 为空）
+  None = 1,         // 配了中继，但这一拍还取不到票（或信令在重连）：正常空轮询
+  Granted = 2,      // 票到手了（还没拨，或正在拨）
+  Failed = 3,       // 取票失败 / 拨号失败 / 前导失败（TLS 那一跳另算）：可重试的链路问题
+  PairTimeout = 4,  // 票是好的，对端没在中继上出现
+  Rejected = 5,     // 中继明确拒了这张票（replay / superseded / expired / bad_token …）
+  Ok = 6,           // 配上对了，这条腿赢了
+};
+
+const char* RelayLegName(RelayLegState state) {
+  switch (state) {
+    case RelayLegState::Off:
+      return "off";
+    case RelayLegState::None:
+      return "none";
+    case RelayLegState::Granted:
+      return "granted";
+    case RelayLegState::Failed:
+      return "failed";
+    case RelayLegState::PairTimeout:
+      return "pair_timeout";
+    case RelayLegState::Rejected:
+      return "rejected";
+    case RelayLegState::Ok:
+      return "ok";
+  }
+  return "unknown";
+};
+
 struct LegFacts {
   std::string punch{"off"};  // off | ok | failed | idle | abandoned
   std::uint64_t punch_ms{0};
-  std::string relay{"off"};  // off | none | granted | failed | ok
+  RelayLegState relay{RelayLegState::Off};
   std::uint64_t grant_ms{0};  // 从开始等会话到票到手
   std::uint64_t dial_ms{0};   // 从票到手到会话 TLS 完成
   std::uint64_t elapsed_ms{0};
@@ -539,7 +577,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
                             log::EventSink& event_sink, std::unique_ptr<Socket>* out, LinkKind* kind,
                             LinkFacts* facts, LegFacts* legs) {
   if (legs != nullptr) {
-    legs->relay = config.relay_grant ? "none" : "off";
+    legs->relay = config.relay_grant ? RelayLegState::None : RelayLegState::Off;
   }
   const auto wait_began = std::chrono::steady_clock::now();
   std::uint64_t direct_wait_ms = 0;
@@ -573,6 +611,10 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
   // 中继腿的状态（schema_rev 28）：已鉴权但还没配对的那条流，以及「等到什么时候」。
   // 它们跨拍持有，所以等到对端这件事不再由一次阻塞调用占着等待线程。
   std::unique_ptr<Socket> relay_stream;
+  // 这张票被中继明确拒过（replay / superseded / expired）：本次会话不再拨它。
+  // 同一张票再拨一次必然还是 replay —— 重试凭据被拒是 NYCD-34 与 B5 都记过的病，
+  // 只是这次发生在"等会话"的循环里。直连与打洞两条腿不受影响。
+  bool relay_ticket_dead = false;
   std::string relay_pending;
   transport::RelayEndpoint relay_endpoint;
   std::chrono::steady_clock::time_point relay_dial_began{};
@@ -676,6 +718,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (!config.relay_grant && relay_stream == nullptr) {
       continue;  // 只听直连：没有第二路可等
     }
+    if (relay_ticket_dead) {
+      continue;  // 票已废：不再拨中继（同一张票再拨必然还是 replay），直连与打洞照常
+    }
     if (relay_stream == nullptr) {
       transport::RelayEndpoint grant;
       const auto grant_began = std::chrono::steady_clock::now();
@@ -683,7 +728,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       slow_phase("relay_grant", SinceMs(grant_began));
       if (polled == Status::Timeout || polled == Status::Busy) {
         if (legs != nullptr) {
-          legs->relay = "none";
+          legs->relay = RelayLegState::None;
         }
         continue;  // 这一刻没有票（或信令在重连）：正常空轮询，不是错误
       }
@@ -692,7 +737,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
         std::printf("relay_grant_skipped reason=%s\n", StatusName(polled));
         std::fflush(stdout);
         if (legs != nullptr) {
-          legs->relay = "failed";
+          legs->relay = RelayLegState::Failed;
         }
         continue;
       }
@@ -700,7 +745,7 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
         continue;
       }
       if (legs != nullptr) {
-        legs->relay = "granted";
+        legs->relay = RelayLegState::Granted;
         legs->grant_ms = SinceMs(wait_began);
       }
       // 拨中继之前**最后**看一眼打洞腿：票已经到手，但一条已经打通的 UDP 流比中继少一跳。
@@ -721,7 +766,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
         std::fprintf(stderr, "host: 中继接入失败（%s reason=%s），继续等直连会话\n", StatusName(authed),
                      auth_reason.c_str());
         if (legs != nullptr) {
-          legs->relay = "failed";
+          legs->relay = authed == Status::RelayTicketRejected ? RelayLegState::Rejected
+                                                              : RelayLegState::Failed;
+          relay_ticket_dead = authed == Status::RelayTicketRejected;
         }
         continue;
       }
@@ -754,7 +801,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       relay_stream.reset();
       relay_pending.clear();
       if (legs != nullptr) {
-        legs->relay = "pair_timeout";
+        legs->relay = paired == transport::RelayPairPoll::Rejected ? RelayLegState::Rejected
+                                                                  : RelayLegState::PairTimeout;
+        relay_ticket_dead = paired == transport::RelayPairPoll::Rejected;
       }
       continue;
     }
@@ -777,12 +826,12 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (!IsOk(relay_tls) || session_socket == nullptr) {
       std::fprintf(stderr, "host: 中继会话 TLS 握手失败（%s），继续等直连会话\n", StatusName(relay_tls));
       if (legs != nullptr) {
-        legs->relay = "failed";
+        legs->relay = RelayLegState::Failed;
       }
       continue;
     }
     if (legs != nullptr) {
-      legs->relay = "ok";
+      legs->relay = RelayLegState::Ok;
       legs->dial_ms = SinceMs(relay_dial_began);
     }
     *kind = LinkKind::kRelay;
@@ -1788,7 +1837,7 @@ Status RunHost(const HostConfig& config) {
       "session_race winner=%s punch=%s punch_ms=%llu relay=%s grant_ms=%llu dial_ms=%llu "
       "elapsed_ms=%llu direct_ms=%llu tls_ms=%llu\n",
       LinkKindName(link), legs.punch.c_str(), static_cast<unsigned long long>(legs.punch_ms),
-      legs.relay.c_str(), static_cast<unsigned long long>(legs.grant_ms),
+      RelayLegName(legs.relay), static_cast<unsigned long long>(legs.grant_ms),
       static_cast<unsigned long long>(legs.dial_ms),
       static_cast<unsigned long long>(legs.elapsed_ms),
       static_cast<unsigned long long>(legs.direct_ms),

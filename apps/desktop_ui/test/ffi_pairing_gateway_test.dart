@@ -463,6 +463,11 @@ void main() {
     // v1.10：证书身份失败必须映射成可区分的 wire 值，而不是落到 INTERNAL/NETWORK。
     expect(wireForFfiError(nycdeskErrTlsPinMismatch), kTlsPinMismatchWire);
     expect(kTlsPinMismatchWire, 'TLS_PIN_MISMATCH');
+    // v1.24：中继拒票自成一码，且**不能**并进「网络不好」—— 用户的下一步不同
+    // （换票/重连一次拿新票，而"检查网络"对死票毫无用处）。
+    expect(wireForFfiError(nycdeskErrRelayRejected), ProtocolErrorCode.relayRejected.wire);
+    expect(wireForFfiError(nycdeskErrRelayRejected), isNot(ProtocolErrorCode.networkUnreachable.wire));
+    expect(wireForFfiError(nycdeskErrRelayRejected), isNot(ProtocolErrorCode.internal.wire));
   });
 
   test('证书不匹配的用户文案先给结论「服务器身份变了」，再点名证书与下一步', () {

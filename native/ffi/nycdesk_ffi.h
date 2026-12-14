@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 23
+#define NYCDESK_FFI_VERSION_MINOR 24
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -54,8 +54,10 @@ extern "C" {
    HOST_AUDIO_STATE）与两个状态快照；老导出与老事件一个都没动。
    v1.23：信令服务器身份探测（COL-277）。新增只读导出 nycdesk_probe_signaling_pin ——
    握手一次报出服务器出示的 SPKI 指纹，用于「首次连接自动记住身份」（TOFU），
-   免去让用户从服务器界面手抄 64 位十六进制。它不建会话、不注册，拿到指纹也不等于已信任。 */
-#define NYCDESK_FFI_ABI 0x00010017
+   免去让用户从服务器界面手抄 64 位十六进制。它不建会话、不注册，拿到指纹也不等于已信任。
+   v1.24：新增错误码 NYCDESK_ERR_RELAY_REJECTED（Status::RelayTicketRejected 的原样映射，
+   对应协议里的 RELAY_REJECTED / wire 26）。没有新增导出，老 DLL 按次版本能力探测即可。 */
+#define NYCDESK_FFI_ABI 0x00010018
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -82,6 +84,11 @@ extern "C" {
 /* 目标名字已被占用（只在「不能覆盖」的语义里出现：落盘改名、建独占文件）。
    调用方应换下一个候选名或如实告诉用户重名，**绝不能**退回覆盖。 */
 #define NYCDESK_ERR_ALREADY_EXISTS (-13)
+/* v1.24：中继明确拒了本次票据（replay / superseded / expired / bad_token / role_taken）。
+   与 NYCDESK_ERR_IO 分开是刻意的：IO 该重连，票据被拒**换票才有救**、同一张票重试必然
+   再被拒一次；与 -12（落盘路径的「不能这么用」）也分开，因为那条在 Dart 的映射表里
+   没有对应项、落进默认分支会被说成「内部错误」。 */
+#define NYCDESK_ERR_RELAY_REJECTED (-14)
 
 /* 事件 kind（docs §2.1）。 */
 #define NYCDESK_EVENT_NONE 0

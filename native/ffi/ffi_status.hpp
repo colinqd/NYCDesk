@@ -63,13 +63,12 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
       // 绝不能退回覆盖 —— 所以它必须是独立码，不能并进 IO/Internal。
       return NYCDESK_ERR_ALREADY_EXISTS;
     case Status::RelayTicketRejected:
-      // ABI 上没有「中继拒票」这个码（加码要动 ABI 次版本与 Dart 绑定，是公开接口变更），
-      // 所以按 IO 上报：Dart 侧 nycdeskErrIo → networkUnreachable，用户看到的是「连不上、
-      // 请重试」——对"换一张票再连"这条真实出路是对的。**不能落到 ACCESS_DENIED**：Dart 的
-      // ffi_error_map 只把 -12 当落盘路径的错误，默认分支会把它说成「内部错误」。
-      // 与 IoError 分开的意义在本端：重试循环据此立刻停手（见 relay.cpp 里 IsRelayRetryable
-      // 那一处），而不是把「凭据被拒」洗成「连接超时」。
-      return NYCDESK_ERR_IO;
+      // v1.24 起有独立的码：票据被中继拒（replay / superseded / expired / bad_token）。
+      // 与 IO 分开是用户可见的：IO 说「网络不好、可以再试」，这条要说「这张票不行，换票」。
+      // 与 -12 也分开 —— Dart 的映射表只把 -12 当落盘路径的错误，落进默认分支会被说成
+      // 「内部错误」。本端的重试循环另有一层判据（relay.cpp 的 IsRelayRetryable），
+      // 两边合起来才是「既不重试死票、也不把原因说错」。
+      return NYCDESK_ERR_RELAY_REJECTED;
   }
   return kUnmappedStatus;
 }
