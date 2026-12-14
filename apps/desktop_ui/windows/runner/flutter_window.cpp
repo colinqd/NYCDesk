@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <string>
 
 #include <flutter_plugin_registrar.h>
 
@@ -8,6 +9,24 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "ime_bridge.h"
 #include "native_texture_bridge.h"
+#include "nycdesk/platform/display_topology_win.hpp"
+#include "render_health_probe.h"
+#include "runner_log.h"
+
+namespace {
+
+// 首帧自证的时间点。引擎的「首帧回调」只说明栅格化完成，DWM 真正把内容合成上屏还要一点
+// 时间；1.5 秒是本机实测的余量（回调后立刻截图仍可能读到白屏，会把正常机器误判成空白）。
+constexpr UINT_PTR kRenderHealthTimerId = 0x4E43;
+constexpr UINT kFirstFrameSettleMs = 1500;
+constexpr UINT kReinitSettleMs = 1200;
+constexpr UINT kSoftwareSettleMs = 2500;
+// 被别的窗口盖住时重试的间隔：置顶一般几百毫秒就够，太短会在同一帧上反复空转。
+constexpr UINT kOccludedRetryMs = 800;
+// 阶梯只有四步；这一层额外防止「判据来回抖动」导致的无尽重试。
+constexpr int kMaxHealthAttempts = 4;
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool hidden)
     : project_(project), hidden_(hidden) {}
@@ -19,6 +38,54 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  // 排障用：NYCDESK_RENDERER=default|reinit_surface|software|gdi 直接从某一级起步。
+  // 认不出来的值退回 default（拼错不该让程序起不来）。
+  wchar_t renderer_value[32] = {};
+  const DWORD renderer_len =
+      ::GetEnvironmentVariableW(L"NYCDESK_RENDERER", renderer_value, ARRAYSIZE(renderer_value));
+  if (renderer_len > 0 && renderer_len < ARRAYSIZE(renderer_value)) {
+    std::string narrow;
+    narrow.reserve(renderer_len);
+    for (DWORD i = 0; i < renderer_len; ++i) {
+      narrow.push_back(static_cast<char>(renderer_value[i] & 0x7f));
+    }
+    renderer_stage_ = nycdesk::RendererStageFromValue(narrow);
+    LogRunnerLine("render_stage_override requested=" + narrow +
+                  " stage=" + nycdesk::RendererStageName(renderer_stage_));
+  }
+  if (renderer_stage_ == nycdesk::RendererStage::kSoftwareRenderer) {
+    ApplySoftwareRendererSwitches();
+  }
+
+  if (!CreateController()) {
+    return false;
+  }
+
+  // NYCD-243 / NYCD-255：没有直连输出（间接-only）或一条活动输出都没有时，Flutter 的 EGL
+  // 窗口表面经 DWM 不呈现 / 根本没有输出可抓 —— 窗口整块空白，而同机 Chrome/记事本正常，
+  // 看起来像我们的 bug。启动时问一次系统，把「环境」与「我们的 bug」分开；提示条必须在这里画
+  // （见头文件）。两种拓扑的文案不同，由 common 里那张表决定。
+  //
+  // 探针放在 GDI 直取那一步**之前**：那条路同样会画窗口，也需要提示条（NYCD-262）。
+  display_topology_ = ProbeDisplayTopology();
+  if (!hidden_) {
+    display_topology_banner_.MaybeShow(GetHandle(), display_topology_);
+  }
+
+  if (renderer_stage_ == nycdesk::RendererStage::kGdiFallback) {
+    // 用户显式要求 GDI：不赌首帧，直接给能看见的界面。
+    ShowGdiFallback(nycdesk::RegionContent::NoData, nycdesk::RegionSample());
+    health_check_done_ = true;
+    return true;
+  }
+
+  // 定时器从这里起，而不是只挂在首帧回调上：**首帧回调不来**本身就是要处理的现场
+  // （引擎起不来、呈现路径卡住）。只靠回调的话，那种机器上永远不会自证。
+  ScheduleHealthCheck(kFirstFrameSettleMs);
+  return true;
+}
+
+bool FlutterWindow::CreateController() {
   RECT frame = GetClientArea();
 
   // The size here must match the window dimensions to avoid unnecessary surface
@@ -55,15 +122,6 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  // NYCD-243 / NYCD-255：没有直连输出（间接-only）或一条活动输出都没有时，Flutter 的 EGL
-  // 窗口表面经 DWM 不呈现 / 根本没有输出可抓 —— 窗口整块空白或远端整块黑，而同机
-  // Chrome/记事本看起来正常，像我们的 bug。启动时问一次系统，把「环境」与「我们的 bug」分开；
-  // 提示条必须在这里画（见头文件）。两种拓扑的文案不同，由 common 里那张表决定。
-  const nycdesk::platform::DisplayTopologyProbe topology = ProbeDisplayTopology();
-  if (!hidden_) {
-    display_topology_banner_.MaybeShow(GetHandle(), topology);
-  }
-
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
     // Hidden mode must stay invisible; Show() is also guarded in Win32Window.
     if (!hidden_) {
@@ -75,11 +133,10 @@ bool FlutterWindow::OnCreate() {
   // registered. The following call ensures a frame is pending to ensure the
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
-
   return true;
 }
 
-void FlutterWindow::OnDestroy() {
+void FlutterWindow::TeardownController() {
   // Restore the user's input method before the engine goes away: leaving TSF
   // deactivated affects the whole desktop, not just this app.
   if (ime_bridge_) {
@@ -98,19 +155,186 @@ void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
+}
 
+void FlutterWindow::OnDestroy() {
+  TeardownController();
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::ScheduleHealthCheck(UINT delay_ms) {
+  if (health_check_done_ || hidden_) {
+    return;
+  }
+  ::SetTimer(GetHandle(), kRenderHealthTimerId, delay_ms, nullptr);
+}
+
+void FlutterWindow::OnHealthTimer() {
+  ::KillTimer(GetHandle(), kRenderHealthTimerId);
+  if (health_check_done_ || flutter_controller_ == nullptr) {
+    return;
+  }
+  ++health_attempts_;
+
+  // 屏幕腿必须先真的看到这块窗口：被别的窗口挡住时读到的是别人的像素（实测踩过）。
+  nycdesk::platform::WindowRaiseGuard raise(GetHandle());
+  const nycdesk::platform::WindowHealthSample screen =
+      nycdesk::platform::SampleWindowHealth(GetHandle(), nycdesk::platform::HealthCaptureLeg::kScreen);
+  const nycdesk::platform::WindowHealthSample printwindow =
+      nycdesk::platform::SampleWindowHealth(GetHandle(), nycdesk::platform::HealthCaptureLeg::kPrintWindow);
+
+  if (!screen.exposed) {
+    // 这一轮不算证据：抓到的是压在我们上面的那个窗口的像素。
+    if (nycdesk::ShouldSkipHealthRound(screen.exposed, occlusion_skips_)) {
+      ++occlusion_skips_;
+      LogRunnerLine("render_health skipped reason=window_not_exposed skips=" + std::to_string(occlusion_skips_));
+      ScheduleHealthCheck(kOccludedRetryMs);
+      return;
+    }
+    LogRunnerLine("render_health leg=screen not_exposed give_up=1 skips=" + std::to_string(occlusion_skips_));
+  }
+
+  const nycdesk::RegionContent screen_verdict = nycdesk::JudgeWindowFrame(screen.sample);
+  const nycdesk::RegionContent printwindow_verdict = nycdesk::JudgeWindowFrame(printwindow.sample);
+  LogRunnerLine(nycdesk::FormatRenderHealthLog(renderer_stage_, screen_verdict, screen.sample));
+  LogRunnerLine(
+      nycdesk::FormatRenderHealthLegLog("printwindow", renderer_stage_, printwindow_verdict, printwindow.sample));
+  if (!screen.captured) {
+    LogRunnerLine("render_health_leg leg=screen capture_failed error=" + std::to_string(screen.error));
+  }
+
+  last_sample_ = screen.sample;
+  last_verdict_ = screen_verdict;
+
+  if (screen_verdict == nycdesk::RegionContent::Content || health_attempts_ > kMaxHealthAttempts) {
+    if (renderer_stage_ != nycdesk::RendererStage::kDefault) {
+      LogRunnerLine("render_health recovered stage=" + std::string(nycdesk::RendererStageName(renderer_stage_)));
+    }
+    health_check_done_ = true;
+    if (render_fallback_panel_.visible()) {
+      render_fallback_panel_.Hide();
+    }
+    return;
+  }
+
+  const nycdesk::RendererStage next = nycdesk::NextRendererStage(renderer_stage_, screen_verdict);
+  if (next == renderer_stage_) {
+    // 已经在最后一级：用户看得到 GDI 界面，自证到此为止。
+    health_check_done_ = true;
+    return;
+  }
+
+  LogRunnerLine(nycdesk::FormatRendererFallbackLog(renderer_stage_, next, screen_verdict, screen.sample));
+  renderer_stage_ = next;
+  switch (next) {
+    case nycdesk::RendererStage::kReinitSurface:
+      // 只重建表面、不改引擎设置：代价最小，先试它。
+      RecreateRenderSurface();
+      ScheduleHealthCheck(kReinitSettleMs);
+      break;
+    case nycdesk::RendererStage::kSoftwareRenderer:
+      ApplySoftwareRendererSwitches();
+      TeardownController();
+      if (!CreateController()) {
+        LogRunnerLine("renderer_fallback engine_restart_failed stage=software");
+        ShowGdiFallback(screen_verdict, screen.sample);
+        health_check_done_ = true;
+        break;
+      }
+      ScheduleHealthCheck(kSoftwareSettleMs);
+      break;
+    case nycdesk::RendererStage::kGdiFallback:
+      ShowGdiFallback(screen_verdict, screen.sample);
+      health_check_done_ = true;
+      break;
+    case nycdesk::RendererStage::kDefault:
+      health_check_done_ = true;
+      break;
+  }
+}
+
+void FlutterWindow::RecreateRenderSurface() {
+  if (GetHandle() == nullptr) {
+    return;
+  }
+  RECT client = GetClientArea();
+  const int width = client.right - client.left;
+  const int height = client.bottom - client.top;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  // FlutterWindowsView 只在尺寸**变了**的时候销毁并重建 EGL 表面/交换链
+  // （ResizeRenderSurface 的第一句就是「尺寸相同直接返回」）。所以这里必须先改一个像素
+  // 再改回来：一次改回不去的 1px 会把后面所有截图都算偏一列。
+  ::SetWindowPos(GetHandle(), nullptr, 0, 0, width + 1, height + 1,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  ::Sleep(150);
+  ::SetWindowPos(GetHandle(), nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  LogRunnerLine("render_health surface_recreated size=" + std::to_string(width) + "x" + std::to_string(height));
+}
+
+void FlutterWindow::ApplySoftwareRendererSwitches() {
+  // Windows 嵌入层选合成器**不看开关**：egl::Manager::Create() 成功就用 OpenGL 合成器
+  // （flutter_windows_engine.cc 的 `egl_manager_ ? CompositorOpenGL : CompositorSoftware`）。
+  // 所以这里做的两件事是分开的：
+  //   1) 重开一个引擎（新的 EGL display/device/context + 新的视图窗口），把「设备/表面建在
+  //      错的时刻」这一类故障清掉 —— 这一半在任何构建里都有效；
+  //   2) 带上 enable-software-rendering（只有非 release 构建读 FLUTTER_ENGINE_SWITCHES，
+  //      engine_switches.cc 里是 #ifndef FLUTTER_RELEASE）—— 这一半在正式包里是 no-op。
+  // 两件事都做完仍然以像素复验为准，所以「开关没生效」不会变成假绿。
+  ::SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCHES", L"1");
+  ::SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCH_1", L"enable-software-rendering");
+  LogRunnerLine("renderer_fallback backend_switch=software_rendering env_applied=1");
+}
+
+std::wstring FlutterWindow::FallbackPanelText(nycdesk::RegionContent verdict,
+                                              const nycdesk::RegionSample& sample) const {
+  const nycdesk::platform::DisplayTopologyProbe& topology = display_topology_;
+  std::wstring text =
+      L"本程序的界面渲染内容未能呈现\r\n\r\n"
+      L"已自动尝试：重建渲染表面 → 重启引擎（软件渲染）→ GDI 兜底，仍未读到任何像素内容。\r\n"
+      L"别的窗口（浏览器、记事本）正常时也会出现这种情况，所以这不是「程序没启动」。\r\n\r\n";
+  text += L"判定：窗口像素 ";
+  text += verdict == nycdesk::RegionContent::Content ? L"Content" : L"Blank";
+  if (sample.measured) {
+    text += L"（平均亮度 " + std::to_wstring(static_cast<int>(sample.mean + 0.5)) + L"，标准差 " +
+            std::to_wstring(static_cast<int>(sample.stddev + 0.5)) + L"）";
+  }
+  text += L"\r\n";
+  if (topology.measured) {
+    text += L"显示拓扑：活动输出 " + std::to_wstring(topology.topology.active) + L" 路，其中间接 " +
+            std::to_wstring(topology.topology.indirect) + L" 路、直连 " +
+            std::to_wstring(topology.topology.direct) + L" 路\r\n";
+  } else {
+    text += L"显示拓扑：枚举失败（无桌面会话或驱动未就绪）\r\n";
+  }
+  text += L"渲染阶段：default → reinit_surface → software → gdi\r\n\r\n"
+          L"这块界面由 GDI 绘制，不经过 Flutter/ANGLE，所以在任何显示拓扑下都能显示。\r\n"
+          L"请把上面几行发给技术支持；环境恢复（例如接入物理显示器或重新连接远程桌面）后，\r\n"
+          L"点下面的「重新检测渲染」会让程序重新走一遍自证，能出画就自动收回这块面板。";
+  return text;
+}
+
+void FlutterWindow::ShowGdiFallback(nycdesk::RegionContent verdict, const nycdesk::RegionSample& sample) {
+  HWND content = flutter_controller_ && flutter_controller_->view() ? flutter_controller_->view()->GetNativeWindow()
+                                                                   : nullptr;
+  render_fallback_panel_.Show(GetHandle(), content, FallbackPanelText(verdict, sample));
+  LogRunnerLine("renderer_fallback panel=gdi visible=" + std::string(render_fallback_panel_.visible() ? "1" : "0"));
 }
 
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // 顶部提示条是父窗口的子窗口、不是 Flutter 的：它的 WM_CTLCOLORSTATIC 必须在这里回，
-  // 交给引擎只会落空（引擎只认识 FlutterView 那个 HWND 的子树）。
+  // 顶部提示条与 GDI 兜底面板都是父窗口的子窗口、不是 Flutter 的：它们的
+  // WM_CTLCOLORSTATIC 必须在这里回，交给引擎只会落空（引擎只认识 FlutterView 那个 HWND 的子树）。
   if (message == WM_CTLCOLORSTATIC) {
-    if (HBRUSH brush = display_topology_banner_.OnCtlColor(
-            reinterpret_cast<HDC>(wparam), reinterpret_cast<HWND>(lparam))) {
+    HDC dc = reinterpret_cast<HDC>(wparam);
+    HWND control = reinterpret_cast<HWND>(lparam);
+    if (HBRUSH brush = render_fallback_panel_.OnCtlColor(dc, control)) {
+      return reinterpret_cast<LRESULT>(brush);
+    }
+    if (HBRUSH brush = display_topology_banner_.OnCtlColor(dc, control)) {
       return reinterpret_cast<LRESULT>(brush);
     }
   }
@@ -127,7 +351,28 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      // 换渲染后端时引擎可能正在被拆掉：这里必须能空过。
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
+      break;
+    case WM_TIMER:
+      if (wparam == kRenderHealthTimerId) {
+        OnHealthTimer();
+        return 0;
+      }
+      break;
+    case WM_COMMAND:
+      if (render_fallback_panel_.OnCommand(wparam) == RenderFallbackPanel::Command::kRetry) {
+        // 用户重试：从默认一级重新走自证（阶梯的状态归零，避免「降过一次就永远降着」）。
+        LogRunnerLine("render_health retry_requested");
+        render_fallback_panel_.Hide();
+        renderer_stage_ = nycdesk::RendererStage::kDefault;
+        health_attempts_ = 0;
+        health_check_done_ = false;
+        ScheduleHealthCheck(kFirstFrameSettleMs);
+        return 0;
+      }
       break;
     // Window moved/resized/DPI changed: the screen rect moved with it. Without a
     // re-clip the cursor stays pinned to the previous rectangle.
@@ -139,6 +384,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       // 提示条始终贴顶、占满客户区宽度；DPI 变了高度也要跟着变。
       display_topology_banner_.Reposition();
+      render_fallback_panel_.Reposition();
       break;
     // Release immediately on focus loss: Win32 does not clear ClipCursor when
     // another window takes the foreground.
