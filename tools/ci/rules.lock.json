@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d698d33f233896a4",
-          "value": "4dae0739fadd6a50535cf01f09dc14244309a2526bc148eae61e7f639c7e3ae0",
-          "why": "NYCD-252 B5：dup 实测 24948 / cap 25239 / headroom 291（digest 4dae0739fadd；含抽夹具后的最终代码）"
+          "digest": "46bfad1833b6d52a",
+          "value": "00117b412ed139d32b31abbfcb60e5b69e116f859a49fe1e193ee71ebcbe310c",
+          "why": "NYCD-252 B5 最终树：evidence_kind 短路修正后重跑 dup（24948 / cap 25239 / 余量 291，digest 00117b412ed1）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9c20d24b503d4bef",
-          "value": 1682575,
-          "why": "NYCD-252 B5：dup 实测 24948 / cap 25239 / headroom 291（digest 4dae0739fadd；含抽夹具后的最终代码）"
+          "digest": "ed1d8e8a3e81ab0b",
+          "value": 1682591,
+          "why": "NYCD-252 B5 最终树：evidence_kind 短路修正后重跑 dup（24948 / cap 25239 / 余量 291，digest 00117b412ed1）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
