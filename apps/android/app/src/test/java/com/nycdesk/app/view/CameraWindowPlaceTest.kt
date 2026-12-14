@@ -17,29 +17,30 @@ class CameraWindowPlaceTest {
     private val boundsH = 2000
     private val barPx = 80
     private val aspect = 4f / 3f
+    private val viewport = CameraViewport(boundsW, boundsH, aspect, barPx)
 
     private fun rect(place: CameraWindowPlace) =
-        CameraWindowLayout.rect(place, boundsW, boundsH, aspect, barPx)
+        CameraWindowLayout.rect(place, viewport)
 
     @Test
     fun `拖动改变位置且永远留在可视区内`() {
         val start = CameraWindowLayout.defaultPlace()
         val before = rect(start)
 
-        val moved = CameraWindowLayout.drag(start, 60, -40, boundsW, boundsH, aspect, barPx)
+        val moved = CameraWindowLayout.drag(start, 60, -40, viewport)
         val after = rect(moved)
         assertEquals("横向拖动要真的移动 60px", before.left + 60, after.left)
         assertEquals("纵向拖动要真的移动 -40px", before.top - 40, after.top)
 
         // 往右下拖到天边：右/下边缘必须正好贴住可视区，不许出去。
-        val pushed = CameraWindowLayout.drag(start, 99_999, 99_999, boundsW, boundsH, aspect, barPx)
+        val pushed = CameraWindowLayout.drag(start, 99_999, 99_999, viewport)
         val edge = rect(pushed)
         assertEquals("右边缘贴住可视区", boundsW, edge.left + edge.width)
         assertEquals("下边缘贴住可视区", boundsH, edge.top + edge.height)
         assertTrue("位置必须是非负的", edge.left >= 0 && edge.top >= 0)
 
         // 往左上拖到天边：左/上边缘贴 0。
-        val back = CameraWindowLayout.drag(CameraWindowLayout.defaultPlace(), -99_999, -99_999, boundsW, boundsH, aspect, barPx)
+        val back = CameraWindowLayout.drag(CameraWindowLayout.defaultPlace(), -99_999, -99_999, viewport)
         val corner = rect(back)
         assertEquals(0, corner.left)
         assertEquals(0, corner.top)
@@ -50,7 +51,7 @@ class CameraWindowPlaceTest {
         val start = CameraWindowLayout.defaultPlace()
         val before = rect(start)
 
-        val bigger = CameraWindowLayout.scale(start, 1.6f, boundsW, boundsH, aspect, barPx)
+        val bigger = CameraWindowLayout.scale(start, 1.6f, viewport)
         val after = rect(bigger)
         assertTrue("放大后必须更大", after.width > before.width)
         // 画面部分的高宽比必须仍是 4:3（标题条单独加在下面）。
@@ -58,7 +59,7 @@ class CameraWindowPlaceTest {
         assertEquals(aspect, after.width.toFloat() / pictureHeight, 0.02f)
 
         // 缩到极小：落在最小宽度上，不会被压成一条线。
-        val tiny = CameraWindowLayout.scale(start, 0.01f, boundsW, boundsH, aspect, barPx)
+        val tiny = CameraWindowLayout.scale(start, 0.01f, viewport)
         val small = rect(tiny)
         assertEquals(
             (CameraWindowLayout.MIN_WIDTH_FRACTION * boundsW).toInt(),
@@ -66,7 +67,7 @@ class CameraWindowPlaceTest {
         )
 
         // 放到极大：封顶，且仍在可视区内。
-        val huge = CameraWindowLayout.scale(start, 99f, boundsW, boundsH, aspect, barPx)
+        val huge = CameraWindowLayout.scale(start, 99f, viewport)
         val large = rect(huge)
         assertTrue("宽度不得超过上限", large.width <= (CameraWindowLayout.MAX_WIDTH_FRACTION * boundsW).toInt() + 1)
         assertTrue("放大后右边缘不许出界", large.left + large.width <= boundsW)

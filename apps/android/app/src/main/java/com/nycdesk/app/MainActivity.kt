@@ -179,6 +179,7 @@ import com.nycdesk.app.view.CameraWindowLayout
 import com.nycdesk.app.view.CameraWindowPlace
 import com.nycdesk.app.view.CameraProblemText
 import com.nycdesk.app.view.CameraSurfaceGate
+import com.nycdesk.app.view.CameraViewport
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
@@ -4817,6 +4818,10 @@ class MainActivity : Activity() {
     /** 标题条高度：够放下「复位」与 × 的点击热区，又不白占画面。 */
     private fun cameraTitleBarPx(): Int = dp(32)
 
+    /** 当下可视区（宿主容器的尺寸 + 画面比例 + 标题条）：拖动与缩放都按同一份几何算。 */
+    private fun cameraViewport(): CameraViewport =
+        CameraViewport(sessionHost.width, sessionHost.height, cameraAspect, cameraTitleBarPx())
+
     /**
      * 拖动 + pinch：位移换算成交给 [CameraWindowLayout] 的像素，几何与夹取都在那里。
      *
@@ -4833,10 +4838,7 @@ class MainActivity : Activity() {
                     cameraWindowPlace = CameraWindowLayout.scale(
                         cameraWindowPlace,
                         factor,
-                        sessionHost.width,
-                        sessionHost.height,
-                        cameraAspect,
-                        cameraTitleBarPx(),
+                        cameraViewport(),
                     )
                     placeCameraWindow()
                     return true
@@ -4869,10 +4871,7 @@ class MainActivity : Activity() {
                             cameraWindowPlace,
                             dx,
                             dy,
-                            sessionHost.width,
-                            sessionHost.height,
-                            cameraAspect,
-                            cameraTitleBarPx(),
+                            cameraViewport(),
                         )
                         placeCameraWindow()
                     }
@@ -4894,7 +4893,7 @@ class MainActivity : Activity() {
     private fun onCameraWindowClose() {
         val reason = mediaSwitches.toggleCamera(session)
         Log.i(TAG, "camera_window_close phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
-        if (reason != null) showError(reason)
+        if (reason != null) showError(reason) else clearErrorIfMedia()
         applyMediaUi()
     }
 
@@ -4921,13 +4920,7 @@ class MainActivity : Activity() {
         if (!::cameraWindow.isInitialized || !::sessionHost.isInitialized) return
         if (cameraWindow.visibility != View.VISIBLE) return
         if (sessionHost.width <= 0 || sessionHost.height <= 0) return
-        val rect = CameraWindowLayout.rect(
-            cameraWindowPlace,
-            sessionHost.width,
-            sessionHost.height,
-            cameraAspect,
-            cameraTitleBarPx(),
-        )
+        val rect = CameraWindowLayout.rect(cameraWindowPlace, cameraViewport())
         if (rect.isEmpty) return
         cameraWindow.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height).apply {
             leftMargin = rect.left
@@ -5069,8 +5062,7 @@ class MainActivity : Activity() {
                     hintHeight = 480,
                     // 摄像头这一路**自己**的参数集（不是桌面那份）：中途新建的解码器要能
                     // 在 configure 时就拿到 SPS/PPS，不靠对端下一颗 IDR 重发（COL-264/NYCD-256）。
-                    label = "camera",
-                ).withParameterSets(session?.cameraSets).also { it.start() }
+                ).apply { diagLabel = "camera" }.withParameterSets(session?.cameraSets).also { it.start() }
             }
             if (created) {
                 // 「有没有画面」要能从日志分辨：绑的是哪一块 Surface、之前已经交付了几帧。

@@ -52,8 +52,6 @@ class VideoDecoder(
      * releaseOutputBuffer **之前**，此刻屏幕上的还是上一帧。
      */
     private val onPresented: (Long) -> Unit = {},
-    /** 读数里用来区分哪一路（桌面 / 摄像头）：两条流各有自己的解码器与延迟。 */
-    private val label: String = "video",
     /**
      * configure 时给的**提示**尺寸（不是真实尺寸）。
      *
@@ -107,6 +105,14 @@ class VideoDecoder(
 
     /** 「进队列 → 上屏」的客户端一段延迟（NYCD-263：用户说有点卡，先量再改）。 */
     private val latency = LatencyMeter()
+
+    /**
+     * 读数里用来区分哪一路（桌面 / 摄像头）：两条流各有自己的解码器与延迟。
+     *
+     * 不放进构造参数：构造器已经在 detekt 基线里登记了「参数过多」（基线只许删不许加），
+     * 而名字只在构造后立即定一次，用链式名字更合适。
+     */
+    var diagLabel: String = "video"
     private var thread: Thread? = null
 
     fun start() {
@@ -223,7 +229,7 @@ class VideoDecoder(
                             TAG,
                             "render diag rendered=" + renderedTotal + " queued=" + queue.size +
                                 " inputs=" + queuedInputs +
-                                " " + label + "_latency " + (latency.summary() ?: "n/a"),
+                                " " + diagLabel + "_latency " + (latency.summary() ?: "n/a"),
                         )
                     }
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return

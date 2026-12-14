@@ -19,6 +19,20 @@ data class CameraWindowPlace(
     val widthFraction: Float,
 )
 
+/**
+ * 浮窗所处的可视区：宽高、画面比例、标题条高度四个值永远一起用（拖动、缩放、摆放都需要全部），
+ * 所以打成一个值对象而不是四个平铺参数。
+ */
+data class CameraViewport(
+    val width: Int,
+    val height: Int,
+    val aspect: Float,
+    val barPx: Int,
+) {
+    /** 尺寸还没落定（首帧前 / 分屏中）时不能算几何。 */
+    val isUsable: Boolean get() = width > 0 && height > 0
+}
+
 /** 浮窗在可视区里的像素矩形（含标题条）。 */
 data class CameraWindowRect(val left: Int, val top: Int, val width: Int, val height: Int) {
     val isEmpty: Boolean get() = width <= 0 || height <= 0
@@ -64,16 +78,12 @@ object CameraWindowLayout {
     fun safeAspect(aspect: Float): Float =
         if (aspect.isFinite() && aspect > 0.2f && aspect < 5f) aspect else DEFAULT_ASPECT
 
-    fun rect(
-        place: CameraWindowPlace,
-        boundsWidth: Int,
-        boundsHeight: Int,
-        aspect: Float,
-        barPx: Int,
-    ): CameraWindowRect {
-        if (boundsWidth <= 0 || boundsHeight <= 0) return CameraWindowRect(0, 0, 0, 0)
+    fun rect(place: CameraWindowPlace, viewport: CameraViewport): CameraWindowRect {
+        if (!viewport.isUsable) return CameraWindowRect(0, 0, 0, 0)
+        val boundsWidth = viewport.width
+        val boundsHeight = viewport.height
         val width = (place.widthFraction * boundsWidth).toInt().coerceAtLeast(1)
-        val height = (width / safeAspect(aspect)).toInt() + barPx.coerceAtLeast(0)
+        val height = (width / safeAspect(viewport.aspect)).toInt() + viewport.barPx.coerceAtLeast(0)
         val left = (place.leftFraction * boundsWidth).toInt()
             .coerceIn(0, (boundsWidth - width).coerceAtLeast(0))
         val top = (place.topFraction * boundsHeight).toInt()
@@ -85,18 +95,15 @@ object CameraWindowLayout {
         place: CameraWindowPlace,
         dxPx: Int,
         dyPx: Int,
-        boundsWidth: Int,
-        boundsHeight: Int,
-        aspect: Float,
-        barPx: Int,
+        viewport: CameraViewport,
     ): CameraWindowPlace {
-        val current = rect(place, boundsWidth, boundsHeight, aspect, barPx)
+        val current = rect(place, viewport)
         if (current.isEmpty) return place
-        val left = (current.left + dxPx).coerceIn(0, (boundsWidth - current.width).coerceAtLeast(0))
-        val top = (current.top + dyPx).coerceIn(0, (boundsHeight - current.height).coerceAtLeast(0))
+        val left = (current.left + dxPx).coerceIn(0, (viewport.width - current.width).coerceAtLeast(0))
+        val top = (current.top + dyPx).coerceIn(0, (viewport.height - current.height).coerceAtLeast(0))
         return CameraWindowPlace(
-            leftFraction = left.toFloat() / boundsWidth,
-            topFraction = top.toFloat() / boundsHeight,
+            leftFraction = left.toFloat() / viewport.width,
+            topFraction = top.toFloat() / viewport.height,
             widthFraction = place.widthFraction,
         )
     }
@@ -104,27 +111,26 @@ object CameraWindowLayout {
     fun scale(
         place: CameraWindowPlace,
         factor: Float,
-        boundsWidth: Int,
-        boundsHeight: Int,
-        aspect: Float,
-        barPx: Int,
+        viewport: CameraViewport,
     ): CameraWindowPlace {
-        if (boundsWidth <= 0 || boundsHeight <= 0 || !factor.isFinite() || factor <= 0f) return place
-        val safe = safeAspect(aspect)
-        val current = rect(place, boundsWidth, boundsHeight, safe, barPx)
-        val minWidth = (MIN_WIDTH_FRACTION * boundsWidth).toInt().coerceAtLeast(1)
-        val maxWidth = (MAX_WIDTH_FRACTION * boundsWidth).toInt().coerceAtLeast(minWidth)
+        if (!viewport.isUsable || !isUsableFactor(factor)) return place
+        val safe = safeAspect(viewport.aspect)
+        val current = rect(place, viewport)
+        val minWidth = (MIN_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(1)
+        val maxWidth = (MAX_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(minWidth)
         val target = (current.width * factor).toInt().coerceIn(minWidth, maxWidth)
-        val height = (target / safe).toInt() + barPx.coerceAtLeast(0)
+        val height = (target / safe).toInt() + viewport.barPx.coerceAtLeast(0)
         // 以窗口中心为锚：pinch 时用户盯着的就是画面中心，锚点跑到角上会让画面"游走"。
         val centerX = current.left + current.width / 2
         val centerY = current.top + current.height / 2
-        val left = (centerX - target / 2).coerceIn(0, (boundsWidth - target).coerceAtLeast(0))
-        val top = (centerY - height / 2).coerceIn(0, (boundsHeight - height).coerceAtLeast(0))
+        val left = (centerX - target / 2).coerceIn(0, (viewport.width - target).coerceAtLeast(0))
+        val top = (centerY - height / 2).coerceIn(0, (viewport.height - height).coerceAtLeast(0))
         return CameraWindowPlace(
-            leftFraction = left.toFloat() / boundsWidth,
-            topFraction = top.toFloat() / boundsHeight,
-            widthFraction = target.toFloat() / boundsWidth,
+            leftFraction = left.toFloat() / viewport.width,
+            topFraction = top.toFloat() / viewport.height,
+            widthFraction = target.toFloat() / viewport.width,
         )
     }
+
+    private fun isUsableFactor(factor: Float): Boolean = factor.isFinite() && factor > 0f
 }
