@@ -1,46 +1,55 @@
-# NYCD-263 摄像头播放画布：留「文件」下面那块，删掉浮动小窗，修好「渲染了但看不见」
+# NYCD-263 摄像头画布：留一块浮窗、删掉第二块、修好「渲染了但看不见」、补延迟读数
 
-线程：NYCD-263（jam_01M9S126D7CDWT4P8MRD9SEAEP）· 分支 `fix/camera-view-wiring` · base `main 5a301fcf0`
+线程：NYCD-263（jam_01M9S126D7CDWT4P8MRD9SEAEP）· 分支 `fix/camera-view-wiring` · base `main b68374632`（rebase 后）
 
 ## Outcome
 
-用户 2026-12-14 口径（Captain 01:26 更正）：**要用的播放画布是控制页「文件互传」那一行下面那块**；
-查清「是否在别的地方也在播放」，把错的删掉、帧接回留下的那块。
+用户 2026-12-14 的口径分两批：
+
+1. **（01:26 Captain 更正）** 要用的播放画布是控制页「文件互传」那一行下面那块；查清「是否在别的地方也在播放」，
+   把错的删掉、帧接回留下的那块。
+2. **（02:44 Captain 转述，出图成功后追加）** ①「显示画布不是浮动的可移动，也不能进行缩放，所以显示不全」——
+   要能拖、能双指缩放、有上下限与复位、位置尺寸关掉重开还在；②「有点卡」——先量再改。
+
+本轮结果：
 
 - 摄像头播放面全仓只有三处（表见下）：Android 控制页画布（**留下，且成为唯一一块**）、
   Android 画面页浮动小窗（**整段删除**）、桌面 `CameraWindow`（桌面唯一一块，保留）。
+- 留下的那块从「通道卡里一条 200dp 的固定矩形」改成**一整块浮窗**：可拖、可双指缩放、位置尺寸持久化、
+  越界夹回、「复位」与 ×（关摄像头）。
 - 帧分发原本判「浮动小窗是否可见」（`cameraPanel.visibility`）—— 用另一个页面上的 View 决定
   这块画布有没有画面。改成只认「当前绑着解码器」，并抽成可 JVM 驱动的 `CameraPlayback`。
 - **真机定案的呈现断点**：改前那块画布是 `SurfaceView`，住在控制页的 `ScrollView`/卡片里。
   `.217` 实测解码器已 `inputFps=11 outputFps=11 renderFps=11`（帧解出来也渲染了），屏幕上仍是纯黑 ——
-  画面进了 SurfaceView 自己的窗口图层，没参与 view 树的合成。改成 `TextureView`（画面在 view 树里，
-  跟着滚动/裁剪/圆角走）+ 按真实宽高比做 letterbox 变换。
+  画面进了 SurfaceView 自己的窗口图层，没参与 view 树裁剪/合成。改成 `TextureView`（画面在 view 树里）
+  + 按真实宽高比做 letterbox 变换；用户 10:41 那一版确认「已经有图像了」。
 - 首帧兜底从画面页节拍搬进画布自己的节拍：改前停在控制页时**一行日志都没有**。新增
   `camera_decoder_bind surface=<id> canvas=<id> delivered=<n> in=<n>`、`camera_no_frame … delivered=<n>`。
+- 延迟：解码器里加 `LatencyMeter`，每 60 帧一行 `camera_latency p50/p95 n=`（样本 < 5 不出数）；
+  宿主侧不动、没有证据之前不改任何编码参数。
 
 ## 残留表：谁在渲染摄像头帧
 
 | 实现 | 容器 / 挂载点 | 创建者 | 是否绑解码器 | 处置 |
 |---|---|---|---|---|
-| `MainActivity.buildControlCameraPreview` → `controlCameraSurface`（`MainActivity.kt:10046-10081` @5a301fcf0） | 控制页 `lanesCard`（通道卡，最后一行「文件互传」下面），`MATCH_PARENT × 200dp` | `buildControlPage`（`:9835`） | 是：`launchCameraDecoder`，与浮动小窗共用 `cameraDecoderSlot` | **保留**并成为唯一一块（改名 `buildCameraCanvas`，`SurfaceView` → `TextureView`） |
+| `MainActivity.buildControlCameraPreview` → `controlCameraSurface`（`MainActivity.kt:10046-10081` @5a301fcf0） | 控制页 `lanesCard`（通道卡，最后一行「文件互传」下面），`MATCH_PARENT × 200dp` | `buildControlPage`（`:9835`） | 是：`launchCameraDecoder`，与浮动小窗共用 `cameraDecoderSlot` | **保留**并成为唯一一块 → `buildCameraWindow`（`SurfaceView` → `TextureView`），再从卡片里搬成浮窗 |
 | `MainActivity.buildCameraPanel` → `cameraPanel` / `cameraSurface`（`:4774-4845`） | 画面页 `stage`（`:4629`），浮动 PiP，可拖动（`CameraDock`） | `buildSessionPane` | 是：`applyCameraPanel` → `launchCameraDecoder`，同一个 `cameraDecoderSlot` | **整段删除** |
 | 桌面 `CameraWindow`（`apps/desktop_ui/lib/src/camera/camera_window.dart:188`） | 会话页 `Stack`（`session_shell_page.dart:1072`） | `SessionShellPage` | 是：共享纹理 `Texture(textureId:)`（`camera_window.dart:320`），由 `FfiCameraGateway` 建纹理 | 保留（桌面**唯一**一块，见文末「桌面为什么没这个问题」） |
 
 ## 第二条：浮窗（可拖动 / 可缩放 / 位置持久化）
 
-用户 2026-12-14 随后追加：「显示画布不是浮动的可移动，也不能进行缩放，所以显示不全。」
-
-- 入口仍在控制页通道卡的「摄像头」一行；画面改成**浮窗**，挂在 `sessionHost`（画面页与控制页的
-  共同父容器）上，两页都能浮在上面。
+- 入口：底栏 / 控制页的「摄像头」开关（`mediaSwitches.toggleCamera`，状态只认 `camera_state` 回执）。
+  画面是一块浮窗，挂在 `sessionHost`（画面页与控制页的共同父容器）上，两页都能浮在上面，与页面滚动解耦。
 - 拖动：画面或标题条上单指拖动（× 与「复位」是子 View，会先吃掉事件，不会被误拖）。
 - 缩放：`ScaleGestureDetector` 双指 pinch，**只改宽度**，高度由画面比例推出 —— 所以缩放不改宽高比，
   画面永远是 letterbox（`CameraCanvasView.applyTransform`）。
-- 上下限与夹取：`CameraWindowLayout`（纯几何，零 `android.*`）—— 最小 28% / 最大 92% 可视区宽度，
-  拖动/缩放后一律夹回可视区。
-- 持久化：位置与宽度按**可视区比例**存 `SharedPreferences`（`camera_window_x/y/w`），
-  转屏/换分辨率仍成立；坏值（NaN/负/超界）由 `decode()` 兜回合法值。
-- 「复位」按钮回到默认位置与大小；「×」= 关掉被控端摄像头（不是"收起窗口"：画面没了但摄像头
-  还亮着是最坏的状态），关掉后 `applyCameraWindow` 走 `cameraPlayback.release()`，SurfaceTexture
+- 上下限与夹取：`CameraWindowLayout`（`view/CameraWindowPlace.kt`，纯几何、零 `android.*`）——
+  最小 28% / 最大 92% 可视区宽度，拖动/缩放后一律夹回可视区；几何输入是 `CameraViewport`（宽高 + 画面比例
+  + 标题条高度，四个值永远一起用）。
+- 持久化：位置与宽度按**可视区比例**存 `SharedPreferences`（`camera_window_x/y/w`），转屏/换分辨率仍成立；
+  坏值（NaN/负/超界）由 `decode()` 兜回合法值。
+- 「复位」回到默认位置与大小；「×」= 关掉被控端摄像头（不是"收起窗口"：画面没了但摄像头还亮着是最坏的状态），
+  关掉后 `applyCameraWindow(false)` 走 `cameraPlayback.release()` + `session.resetCameraSets()`，SurfaceTexture
   销毁时再按身份拆一次 —— 不残留绑定。
 - 红→绿（`CameraWindowPlaceTest`，实现前把模型落成「固定卡片」语义：拖不动、缩放无效、不持久化）：
   ```
@@ -50,22 +59,22 @@
       java.lang.AssertionError at CameraWindowPlaceTest.kt:31
   4 tests completed, 4 failed
   ```
-  实现后 4/4 绿（拖动真的动了、pinch 后画面仍是 4:3、越界被拉回、坏值兜住）。
+  实现后 4/4 绿（拖动真的动了、pinch 后画面仍是 4:3、越界被拉回、坏值兜住），refactor 成 `CameraViewport`
+  之后同一组用例仍绿。
 
 ## 第三条：延迟（先量再改）
 
 - 客户端补 `LatencyMeter`（`media/LatencyMeter.kt`）：每一帧「进解码队列 → 上屏」的耗时，
-  每 60 帧打一行 `camera_latency p50=…ms p95=…ms n=…`（`VideoDecoder` 的 `render diag` 行里，
-  摄像头解码器带 `label=camera`，桌面流带 `video`）。样本 < 5 不给分位数；没有配对提交时间的
-  输出不编数。
-- 已有读数保留：`render diag rendered=/queued=/inputs=`（正文里就是队列深度），
+  每 60 帧打一行 `render diag … camera_latency p50=…ms p95=…ms n=…`（`VideoDecoder.diagLabel`，
+  摄像头解码器设 `camera`，桌面流默认 `video`）。样本 < 5 不给分位数；没有配对提交时间的输出不编数。
+- 已有读数保留：`render diag rendered=/queued=/inputs=`（`queued` 就是队列深度），
   以及系统侧 `c2.mtk.avc.decoder [640*480] inputFps / outputFps / renderFps / discardFps`。
-- **改动前数字**：真机日志里只有系统读数（`inputFps=1…12`、`renderFps` 同步），没有客户端分位数 ——
-  这正是这轮补它的理由。改动后数字要等新包在 `.217` 上跑一次，报告里如实补上。
+- **改动前数字**：真机日志里只有系统读数（`inputFps=11~12`、`renderFps` 同步），没有客户端分位数 ——
+  这正是这轮补它的理由。**改动后数字未取到**：新包出好了但设备在装包前掉线（见「没做到 / 未验证」）。
 - 宿主侧「采集 → 发送」这一段没有改（`native/win_media` 不在本线程文件集，且需要重编 + 重启宿主，
-  宿主是 Captain 的地盘）；已把「先量后调」的判据写清：客户端 `queued` 深度涨 = 解码/上屏跟不上，
-  `queued` 低而 `inputFps` 低 = 编码/网络瓶颈（宿主侧）。**没有证据之前不改任何参数**
-  （640×480/15fps/800kbps、`mf_software` 全部保持原样）。
+  宿主是 Captain 的地盘）。判据已写清：客户端 `queued` 深度涨 = 解码/上屏跟不上；`queued` 低而
+  `inputFps` 低 = 编码/网络瓶颈（宿主侧）。**没有证据之前不改任何参数**（640×480/15fps/800kbps、
+  `mf_software` 全部保持原样）。
 
 ## 三问（Captain 01:53 收窄后的 a/b/c）
 
@@ -79,8 +88,9 @@
 
 **b. 摄像头解码器谁创建、在哪个生命周期 attach/detach？`720*1280` 那个是不是桌面流？**
 `MainActivity.launchCameraDecoder(surface)`（`:4969` @5a301fcf0）创建 `VideoDecoder` 并绑进
-`cameraDecoderSlot`；入口是画布的 `SurfaceHolder.Callback` 与 `applyControlCameraPreview`/`applyCameraPanel`；
-拆解在 `surfaceDestroyed → releaseIf`、摄像头关 → `release()`、`onDestroy`。
+`cameraDecoderSlot`；入口是画布的 `SurfaceTextureListener`（改前是 `SurfaceHolder.Callback`）与
+`applyCameraWindow`；拆解在 `onSurfaceTextureDestroyed → releaseIf`、摄像头关 → `cameraPlayback.release()`、
+`onDestroy`。
 **`c2.mtk.hevc.decoder [720*1280]` 不是摄像头**：桌面流走 `startVideoDecoder()` → `launchDecoder()` →
 `videoPath`（`VideoReceivePath`）这一套，720×1280 正是手机上报的竖屏可视区；摄像头是 H.264 640×480
 （宿主 `camera_encoder ok=1 size=640x480`），真机对应的是 `c2.mtk.avc.decoder [640*480]`。
@@ -93,25 +103,21 @@ Captain 抓到的那条 `inputFps=0` 是**桌面流解码器**的读数（或摄
 
 ## 为什么那块画布没有画面（按证据）
 
-1. **宿主侧正常**（Captain 提供，`host-20261214-092930.log`）：
-   `camera_request … 640x480 fps=15`、`camera_encoder ok=1 size=640x480 encoder=mf_software`、
-   `camera_keyframe_force stream=1 reason=encoder_created`、`camera_keyframe_idr stream=1 forced=1`、
-   `camera_tx frames=122 bytes=744392 keyframes=5 dropped_stale=0 send_failures=0 state=Streaming forced_idr=1 gate_suppressed=0`。
+1. **宿主在发**：`camera_tx frames=122 bytes=744392 keyframes=5 dropped_stale=0 send_failures=0
+   state=Streaming forced_idr=1 gate_suppressed=0`、`camera_encoder ok=1 size=640x480 encoder=mf_software`。
 2. **手机侧帧到了、解了、也渲染了**（`.217`，只读 logcat，前台是 `com.nycdesk.app`）：
    ```
    12-14 09:52:18.770 9285 9285 I NycDeskMain: control_tap=camera phase=OFF desktop=false reason=-
    12-14 09:52:20.227 9285 2478 I NycDeskMain: camera_first_frame frames=2 size=640x480
    12-14 09:52:30.202 9285 9285 W OplusMediaMonitor: [0x…] c2.mtk.avc.decoder [640*480] inputFps=11, outputFps=11 renderFps=11, discardFps=0
-   12-14 09:52:31.202 9285 9285 W OplusMediaMonitor: [0x…] c2.mtk.avc.decoder [640*480] inputFps=12, outputFps=12 renderFps=12, discardFps=0
    ```
    第二次复现（09:53:48 点、09:53:53 `camera_first_frame frames=1 size=640x480`）同样如此。
 3. **断点在「渲染到 Surface」之后的那一跳**：帧进了 `cameraDecoderSlot` 绑的那块 Surface，而改前那块是
    `SurfaceView`（自己的窗口图层，不参与 view 树的裁剪/合成）。`renderFps=11` 而屏幕全黑，就是这个形状。
    附带证据：`camera_no_frame`/`camera_first_frame` 只在画面页的每秒节拍里跑，停在控制页时「没画面」
    连一行日志都没有 —— 这正是本轮把兜底搬进画布节拍、并加 `camera_decoder_bind` 的原因。
-4. **修法**：画布改 `TextureView` + 真实宽高比 letterbox（`MainActivity.kt:4748` `buildCameraCanvas`、
-   `:4795` `applyCameraTransform`）；解码器绑 `cameraCanvasSurface`（`:510`），
-   `onCameraTextureDestroyed` 里按身份拆（`:4775`）；`camera_decoder_bind` 同时打 `surface` 与 `canvas`，
+4. **修法**：画布改 `TextureView` + 真实宽高比 letterbox（`view/CameraCanvasView.kt`）；
+   解码器绑 `cameraCanvas.surface`；`camera_decoder_bind` 同时打 `surface` 与 `canvas`，
    下一次现场可以直接证明「绑的是画布那一块」。
 
 ## 交付过程中的一次自伤（必须写进报告）
@@ -144,21 +150,32 @@ Captain 抓到的那条 `inputFps=0` 是**桌面流解码器**的读数（或摄
 
 ## 改了什么
 
-- `apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt`
-  - 画布仍在通道卡里（`lanesCard.body.addView(buildCameraCanvas())`），但改成 `TextureView`；
-    `applyCameraCanvas()` 是显隐与接流的唯一入口；`cameraWatchTick`（1s）负责首帧兜底与实测帧率。
+- `MainActivity.kt`
+  - 唯一摄像头画布 = 浮窗：`sessionHost.addView(buildCameraWindow())`（`buildControllerPage` 里 controlPane 之后
+    挂载），里面是 `CameraCanvasView`；`applyCameraWindow(on)` 是显隐与接流的唯一入口，
+    `cameraWatchTick`（1s）负责首帧兜底、帧率与标题读数。
   - `sess.onCameraFrame` → `cameraPlayback.submit(frame)`（不再看任何 `visibility`）。
+  - 浮窗几何：`attachCameraWindowGestures`（拖动 + `ScaleGestureDetector`）+ `cameraViewport()` +
+    `placeCameraWindow()` / `resetCameraWindow()` / `persistCameraWindowPlace()` / `loadCameraWindowPlace()`；
+    × → `onCameraWindowClose()`（`camera_stop`，成功时清掉旧错误文本）。
   - 删除 `buildCameraPanel` / `applyCameraPanel` / `attachCameraDrag` / `placeCameraPanel` /
     `samePanelLayout` / `safeTopPx` / `cameraLabelText` / `onCameraToggled` / `applyControlCameraPreview`，
-    以及 `cameraPanel`、`cameraSurface`、`cameraLabel`、`cameraAspect`、`cameraDock`、`controlCameraSurface` 六个字段。
-- `apps/android/app/src/main/java/com/nycdesk/app/media/CameraPlayback.kt`（新）：帧只交给当前解码器 +
-  `framesIn`/`framesDelivered` 计数（JVM 可驱动）。
-- `apps/android/app/src/main/java/com/nycdesk/app/session/MediaSwitch.kt`：摄像头开关的副标题从
-  「画面在右上角的小窗里，点小窗的 × 关闭」改成「画面在控制页「通道」卡下面 · N 帧/秒」。
-- `apps/android/app/src/main/java/com/nycdesk/app/view/CameraProblemText.kt`：`NO_SURFACE_REASON` 的
-  「小窗的 Surface」→「画布的 Surface」。
+    以及 `cameraPanel`、`cameraSurface`、`cameraLabel`、`cameraDock`、`controlCameraSurface` 等字段。
+- `view/CameraCanvasView.kt`（新）：`FrameLayout` 底色 `#010409` + 不设背景的 `TextureView` + `applyTransform`
+  的 letterbox。
+- `view/CameraWindowPlace.kt`（新）：`CameraWindowPlace` / `CameraViewport` / `CameraWindowRect` 与
+  `CameraWindowLayout`（拖动、缩放、夹取、持久化编解码），纯几何。
+- `media/CameraPlayback.kt`（新）：帧只交给当前解码器 + `framesIn`/`framesDelivered` 计数（JVM 可驱动）。
+- `media/LatencyMeter.kt`（新）：进队 → 上屏的耗时分布（p50/p95，样本 < 5 不出数）。
+- `media/VideoDecoder.kt`：`diagLabel`（读数区分摄像头/桌面）+ 每 60 帧一行 `render diag … _latency`。
+- `session/MediaSwitch.kt`：摄像头开关副标题改成「画面在浮窗里 · N 帧/秒，点 × 关闭」。
+- `view/CameraProblemText.kt`：`NO_SURFACE_REASON` 的「小窗的 Surface」→「画布的 Surface」。
 - 删除：`view/CameraDock.kt`、`view/CameraPreviewLayout.kt`、`view/CameraSurfaceChoice.kt` 与对应三个单测。
-- 新增测试：`test/CameraCanvasWiringTest.kt`（4 条源码级断言）、`test/media/CameraPlaybackTest.kt`（4 条行为断言）。
+- 新增测试：`test/CameraCanvasWiringTest.kt`（4 条源码级断言）、`test/media/CameraPlaybackTest.kt`（4 条）、
+  `test/view/CameraWindowPlaceTest.kt`（4 条）、`test/view/CameraCanvasViewTest.kt`（1 条 Robolectric）、
+  `test/media/LatencyMeterTest.kt`（4 条）。
+- 保留 #47（NYCD-256）的每流 CSD/IDR：`launchCameraDecoder` 仍 `.withParameterSets(session?.cameraSets)`，
+  停流仍 `session?.resetCameraSets()`，`onWaitingForIdr` 仍走 `session?.onCameraWaitingForIdr()`。
 
 ## 红 → 绿
 
@@ -177,29 +194,70 @@ CameraCanvasWiringTest > decoderBindAndFrameDeliveryAreObservableInLogs FAILED
 BUILD FAILED in 3m 43s
 ```
 
-绿：
-- `CameraCanvasWiringTest` 4/4、`CameraPlaybackTest` 4/4（`--rerun-tasks`，BUILD SUCCESSFUL）。
-- Android 全量单测：1550 用例、3 skip、0 失败（`--rerun-tasks`，6m 56s；同一棵树早前一轮出现过
-  `PathRaceTest > 两条腿都不通时每条原因都在` 的时序假红，重跑即绿，与本次改动无关）。
-- 门禁：见下。
+绿（rebase 到 `main b68374632` 之后的最终树，`--rerun-tasks`，按用例名跑，逐类确认真的跑了）：
 
-## 门禁数字
+| 测试类 | 用例数 | 结果 |
+|---|---|---|
+| `CameraCanvasWiringTest` | 4 | 0 失败 |
+| `CameraPlaybackTest` | 4 | 0 失败 |
+| `CameraWindowPlaceTest` | 4 | 0 失败 |
+| `CameraCanvasViewTest` | 1 | 0 失败 |
+| `LatencyMeterTest` | 4 | 0 失败 |
+| `CameraProblemTextTest` | 4 | 0 失败 |
+| `MediaSwitchTest` | 12 | 0 失败 |
+| 合计 | 33 | 0 失败、0 skip |
 
-（待补：全量门禁在最终树上重跑）
+（数字来源：`apps/android/app/build/test-results/testDebugUnitTest/*.xml` 的 `tests=`/`failures=` 汇总，
+不是只读 BUILD SUCCESSFUL。）
+
+## 门禁数字（最终树 `189fe3d72`）
+
+- `python tools/ci/runall.py` → **11/11 PASS**：
+  - `dup [yellow] ratio=0.014943 threshold=0.03 cap=25355 headroom=96 blocks=10`（ratchet[stale]：input_digest
+    `e119958383bb` 与基线不可比，本轮不报警；**headroom 96 = 黄色，见下「下一步」**）
+  - `boundary files=218 violations=0 platform_loc={'native/win_media': 15880, 'native/linux_media': 7917, 'apps/android/app/src/main': 16413}`
+  - `common_sync common=90 win=91 excluded=4 missing=0 stale=0`
+  - `contract checks=30 files=11 schema_rev=30`
+  - `semantic pairs=44 drifts=0`
+  - `scancode 102 条共用期望 × dart 101 / vk 90 / evdev 91 / kotlin 21 常量 + 97 字符`
+  - `secret files=1305 leaks=0`、`trustpin files=713 violations=0`
+  - `authgate files=1442 declarations=44 allowlisted=44 unlisted=0 stale=0 evidence=16/16`
+  - `metrics reuse=0.7132 (min 0.6) dup=0.014943 platform_loc=40210`
+  - `rules_guard files=6 keys=115 changed=0 added=0 removed=0`
+- `python tools/ci/runall.py --selftest` → **67/67 OK**。
+- `python protocol/codegen/gen.py --check` → `12 file(s) up to date (schema_rev=30, messages=64, errors=42)`。
+- `python -m ruff check tools/ci` → `All checks passed!`。
+- `bash tools/lint/run_kotlin_lint.sh` → `detekt 1.23.8 … 0 新告警` + `ktlint 1.4.1 … 0 违规`，exit 0。
+  第一遍在最终树上点出 5 条新 detekt 告警，全部**改代码**消除（不动基线，基线只许删不许加）：
+  `CameraWindowLayout.drag/scale` 参数过多与条件过复杂 → 收成 `CameraViewport` 值对象；
+  `VideoDecoder` 构造函数参数过多（该签名已在基线登记，改签名等于新增告警）→ 读数名改成构造后即设的
+  `diagLabel` 属性；`clearErrorIfMedia` 变成未使用 → 浮窗 × 的收尾与改前的 `onCameraToggled` 对齐。
+- Flutter（桌面未改，仍按必跑项跑）：`flutter analyze` → `No issues found!`；
+  `flutter test -j 1` → **899 通过 / 2 跳过**（`All tests passed!`）。
 
 ## 三问一行
 
 - **必须吗**：必须。两块画布同时能接流，帧落到哪一块取决于页面可见性；而留下的那块即使拿到了帧也显示不出来（SurfaceView 图层）。
-- **客户需要吗**：需要。用户点名「文件按钮下面那块是要用的」，并且要看见画面。
-- **缺了达不到要求吗**：达不到。只删一块不换呈现方式，等于把一块永久黑框留给用户。
+- **客户需要吗**：需要。用户点名「文件按钮下面那块是要用的」，并且要看见画面、要能拖能缩、要知道卡在哪一段。
+- **缺了达不到要求吗**：达不到。只删一块不换呈现方式，等于把一块永久黑框留给用户；不量延迟就改参数只能靠猜。
 
 ## 没做到 / 未验证
 
-- **真机目视复验待做**：新 APK（release 签名，`dc88cafd60aecfbc…`，head `5a301fcf0` + 工作区改动）已
-  装到 `.217`（10:14:49），需要用户连一次并点控制页「摄像头」，我这边读 logcat（`camera_decoder_bind` 的
-  `canvas=` 与 `surface=` 相同、`inputFps>0`）并截一张（前台是我们的 App）作为证据。
-- 桌面端未改动（只有一块画布），`flutter analyze` / `flutter test` 数字见门禁段。
-- 每流 CSD/IDR 属 #47（NYCD-256），本轮未动。
+- **浮窗的真机手感与持久化未验证**：新包（release 签名 `CN=NYCDesk`，sha256
+  `609743fc3888ef99544dc39c0af9f7d0420380989a20b08de7fb602f425c9660`，构建自 rebase 前的树）出好之后
+  `adb install` 报 `no devices/emulators found`，设备 `.217` 掉线（`adb connect
+  adb-VSXGGARSRC6DJNJR-E6eLwS._adb-tls-connect._tcp` → `cannot resolve host`）。因此**拖动、双指缩放、
+  关掉重开位置保持、越界拉回、`camera_latency p50/p95` 有数**这几条都还是 `DEFERRED`，需要设备回来重装本分支
+  的包再读一次 logcat（`camera_decoder_bind` 里 `canvas=` 与 `surface=` 同值、`c2.mtk.avc.decoder [640*480]`
+  `inputFps>0`、`render diag … camera_latency p50/p95 n=`）。
+- 上面那个 APK 是 rebase **前**的树；本分支最终树（`189fe3d72`）的包需在设备可用时重新 `assembleRelease`。
+- **延迟改动后的数字没有**：无设备就读不到 `camera_latency`，报告不编数。
+- **宿主侧「采集 → 发送」未加读数**：`native/win_media` 不在本线程文件集，且要重编 + 重启宿主（宿主归 Captain），
+  本轮只给了判据与阈值方向。
+- **Android 全量单测**未在最终树上重跑：本轮只在最终树上跑了上表 7 个类（33 用例）。早前同一棵（rebase 前）树跑过
+  全量 1550 用例 3 skip 0 失败；另一次全量卡在 `HostRegistrationTest`（4 个 `nycdesk-host-registration` 线程
+  busy-spin，`elapsed=426s`）被取消 —— 该现象与摄像头无关，重跑要等机器空闲。
+- 桌面端未改动（只有一块画布，见下）。
 
 ## 桌面为什么没这个问题
 
