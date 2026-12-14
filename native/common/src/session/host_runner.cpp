@@ -26,6 +26,7 @@
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
+#include "nycdesk/media/backlog_budget.hpp"
 #include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/bitrate_budget.hpp"
 #include "nycdesk/media/audio.hpp"
@@ -85,7 +86,10 @@ constexpr int kHostStalledExitCode = 70;
 // 变得稀疏，估计迟迟不收敛 —— 实测同一套参数下"收敛了"就降一次档、"没收敛"就一次都没有
 // （NYCD-129 §3）。实收速率是主控端当场数出来的字节数，与我们的发送节奏无关，而且它正是
 // 控制器"降多少"用的同一个数，两处口径因此天然一致。
-constexpr std::uint32_t kVideoBacklogBudgetMs = 250;
+//
+// 窗口本身**不在这里定义**：它与主控端「算不算拥塞证据」的那条判据是同一个数，只在
+// media/backlog_budget.hpp 里写一次（两处各写一份 250 时，改一侧两侧单测都还是绿的）。
+// 这里不再另起一个同名常量：同一个数两个名字，读代码的人还得回去确认它们相等。
 // 还没收到过反馈（会话刚开始）时的宽松定值：那时按 250 ms 折算会得到 0 字节、第一帧就被丢，
 // "还不知道带宽就把画面丢光"比多压一点严重得多。
 constexpr std::size_t kVideoBacklogUnknownRateBytes = 512u * 1024u;
@@ -95,7 +99,7 @@ std::size_t VideoBacklogLimit(std::uint32_t link_kbps) noexcept {
   if (link_kbps == 0) {
     return kVideoBacklogUnknownRateBytes;
   }
-  return static_cast<std::size_t>(link_kbps) * 1000u / 8u * kVideoBacklogBudgetMs / 1000u;
+  return static_cast<std::size_t>(link_kbps) * 1000u / 8u * media::kVideoBacklogBudgetMs / 1000u;
 }
 
 /**

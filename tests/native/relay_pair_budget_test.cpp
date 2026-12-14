@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 
+#include "loopback_relay.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -29,8 +30,9 @@
 namespace {
 
 using nycdesk::Status;
+using nycdesk::test::FakeRelayPlan;
+using nycdesk::test::ServeFakeRelay;
 using nycdesk::transport::Endpoint;
-using nycdesk::transport::Listener;
 using nycdesk::transport::RelayEndpoint;
 using nycdesk::transport::Socket;
 
@@ -43,54 +45,13 @@ std::uint64_t NowUnixMs() {
           .count());
 }
 
-// 假中继：读到前导行 → 立刻 `OK`，等 delay_ms → `PAIRED`，然后保持连接。
-//
-// 保持连接很重要：旧口径失败时必须是被**预算**判死的（返回 Timeout），
-// 而不是因为对面把连接关了（那会证明不了"预算在判定"）。
-std::thread ServeFakeRelay(Listener* listener, std::uint32_t delay_ms) {
-  return std::thread([listener, delay_ms] {
-    Socket* raw = nullptr;
-    const Status accepted = listener->Accept(&raw, kPeerArrivalMs + 3000);
-    if (!nycdesk::IsOk(accepted) || raw == nullptr) {
-      return;
-    }
-    std::unique_ptr<Socket> conn(raw);
-    (void)conn->SetTimeout(250, 5000);
-    std::uint8_t buffer[512] = {0};
-    std::size_t got = 0;
-    // 前导行可能分片：读到换行为止。
-    std::string line;
-    for (int polls = 0; polls < 40; ++polls) {
-      const Status read = conn->Recv(buffer, sizeof(buffer), &got);
-      if (!nycdesk::IsOk(read)) {
-        continue;
-      }
-      line.append(reinterpret_cast<const char*>(buffer), got);
-      if (line.find('\n') != std::string::npos) {
-        break;
-      }
-    }
-    const std::string ok = "OK sess-col248\n";
-    (void)conn->Send(nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(ok.data()), ok.size()));
-    std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-    const std::string paired = "PAIRED\n";
-    (void)conn->Send(
-        nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(paired.data()), paired.size()));
-    // 配对之后这条流就是纯字节：这里什么都不做，让客户端自己决定什么时候关。
-    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
-    conn->Close();
-  });
-}
-
-RelayEndpoint MakeEndpoint(std::uint16_t port) {
-  RelayEndpoint endpoint{};
-  std::strncpy(endpoint.host, "127.0.0.1", sizeof(endpoint.host) - 1);
-  endpoint.port = port;
-  endpoint.token = "nrt1.col248.sig";
-  endpoint.session_id = "sess-col248";
-  endpoint.role = "host";
-  endpoint.timeout_ms = 3000;
-  return endpoint;
+// 假中继的应答形状（实现见 tests/support/loopback_relay.hpp，与重试分类那批共用一个：
+// 两份脚手架曾经各写一遍，dup 门禁记的就是那一笔）。
+FakeRelayPlan PairingPlan(std::uint32_t delay_ms) {
+  FakeRelayPlan plan;
+  plan.steps = {{"OK sess-col248\n", delay_ms}, {"PAIRED\n", 3000}};
+  plan.accept_timeout_ms = kPeerArrivalMs + 3000;
+  return plan;
 }
 
 // 预算公式的三条判据（纯函数，不碰网络）。
@@ -116,18 +77,16 @@ void TestBudgetFormula() {
 
 // 同一张票、同一个 8 秒到达的对端：旧口径红、新口径绿。
 void TestOldVersusNewBudget() {
-  Listener* listener = nullptr;
-  CHECK_EQ(nycdesk::transport::OpenListener("127.0.0.1", 0, &listener), Status::Ok);
-  CHECK(listener != nullptr);
-  if (listener == nullptr) {
+  nycdesk::test::LoopbackListener listener;
+  CHECK(listener.Open());
+  if (listener.get() == nullptr) {
     return;
   }
-  const std::uint16_t port = listener->bound_port();
   const std::uint64_t expires = NowUnixMs() + 60000;
 
-  RelayEndpoint legacy = MakeEndpoint(port);
+  RelayEndpoint legacy = nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.col248.sig", "sess-col248");
   legacy.pair_budget_ms = 7000;  // 换事件驱动之前的实际行为
-  RelayEndpoint evented = MakeEndpoint(port);
+  RelayEndpoint evented = nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.col248.sig", "sess-col248");
   evented.expires_at_ms = expires;  // 预算 = 票据剩余 − 5 秒
 
   Status legacy_status = Status::Ok;
@@ -137,7 +96,7 @@ void TestOldVersusNewBudget() {
   std::string evented_reason;
 
   // 两条连接并发等同一个"8 秒后到达"的对端：假中继按连接各自延迟，两条互不影响。
-  std::thread first = ServeFakeRelay(listener, kPeerArrivalMs);
+  std::thread first = ServeFakeRelay(listener.get(), PairingPlan(kPeerArrivalMs));
   std::thread legacy_thread([&] {
     Socket* out = nullptr;
     legacy_status = nycdesk::transport::DialRelay(legacy, &out, &legacy_reason);
@@ -146,7 +105,7 @@ void TestOldVersusNewBudget() {
       delete out;
     }
   });
-  std::thread second = ServeFakeRelay(listener, kPeerArrivalMs);
+  std::thread second = ServeFakeRelay(listener.get(), PairingPlan(kPeerArrivalMs));
   std::thread evented_thread([&] {
     evented_status = nycdesk::transport::DialRelay(evented, &evented_stream, &evented_reason);
   });
@@ -154,8 +113,6 @@ void TestOldVersusNewBudget() {
   evented_thread.join();
   first.join();
   second.join();
-  listener->Close();
-  delete listener;
 
   // 旧口径：7 秒就放弃 —— 对端 8 秒才到，必须判死。
   CHECK(!nycdesk::IsOk(legacy_status));

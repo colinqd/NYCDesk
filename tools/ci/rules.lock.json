@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e1165820b68f17ca",
-          "value": 25427,
-          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
+          "digest": "269462f2f184287b",
+          "value": 25445,
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "abs_headroom": {
-          "digest": "2abaca4911e68fa9",
-          "value": 120,
-          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
+          "digest": "d6061bbee6cf13bd",
+          "value": 188,
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "ca34a6b83d07aae5",
-          "value": 25307,
-          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
+          "digest": "ddf32518cb160353",
+          "value": 25257,
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "files": {
-          "digest": "15197cf7214b58e6",
-          "value": 1200,
-          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
+          "digest": "da26b77becf8bcc1",
+          "value": 1202,
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "37aaa77bca58b6d9",
-          "value": "0018319121491b5f0c6400b5b8d1c7b9691ba54e4b6560aaaee223656efb89bf",
-          "why": "NYCD-262 合并 main 后重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest 001831912149）；公式/阈值未动"
+          "digest": "2ab8a0d644dfaf03",
+          "value": "28ba104e6012b0a798ae552b339544e1758d8551ec386841fd5169ff71ac6654",
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0e9657406d4d696b",
-          "value": 1695150,
-          "why": "NYCD-262 合并 main 后重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest 001831912149）；公式/阈值未动"
+          "digest": "d13153e50707f358",
+          "value": 1696322,
+          "why": "NYCD-262 第二次合并 main（b68374632，NYCD-252 B5 树）后重锚 dup 基线并重签；公式与阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -1728,6 +1728,45 @@
             "why": "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
           },
           "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        }
+      }
+    },
+    "tools/ci/tls_cases.py": {
+      "keys": {
+        "case.tls_openssl_ca_pin_without_chain_is_chain_incomplete": {
+          "digest": "f2d6c0ce4fb003bd",
+          "value": "tls_openssl_ca_pin_without_chain_is_chain_incomplete",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_pin_mismatch_is_reported_as_pin_mismatch": {
+          "digest": "bb650d198a5f7c17",
+          "value": "tls_openssl_pin_mismatch_is_reported_as_pin_mismatch",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca": {
+          "digest": "36918b602a94af59",
+          "value": "tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_pinned_ca_accepts_pfx_identity_with_chain": {
+          "digest": "1b669d6c319d577a",
+          "value": "tls_openssl_pinned_ca_accepts_pfx_identity_with_chain",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_pinned_ca_rejects_foreign_leaf": {
+          "digest": "d8c4d90ba7875ed1",
+          "value": "tls_openssl_pinned_ca_rejects_foreign_leaf",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_pinned_ca_rejects_self_signed_leaf": {
+          "digest": "6ef587c1a4e00075",
+          "value": "tls_openssl_pinned_ca_rejects_self_signed_leaf",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_server_sends_no_post_handshake_session_ticket": {
+          "digest": "0b26390213188f9e",
+          "value": "tls_server_sends_no_post_handshake_session_ticket",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
         }
       }
     },
