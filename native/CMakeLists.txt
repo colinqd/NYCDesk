@@ -194,6 +194,9 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 28（COL-248）：中继等配对的预算由票据寿命决定，不是拍脑袋的 7 秒。
   # 同一个 8 秒到达的对端：旧口径必红、新口径必绿（真回环 socket + 假中继）。
   ${NYCDESK_TEST_DIR}/relay_pair_budget_test.cpp
+  # 中继重试的**分类**（F06 / NYCD-252 B5）：票被拒一次都不重试、链路抖动才换票重试。
+  # 假中继用回环监听，把「中继回什么」变成测试数据。
+  ${NYCDESK_TEST_DIR}/relay_retry_test.cpp
   # 候选可达性（NYCD-145）：蜂窝网络下拿到被控端的私网候选时不该死等 6 秒。
   # 判据必须是纯函数才测得了——真实现场的输入（本机 10.69.x / 候选 192.168.110.x）
   # 在这里就是几行数据。
@@ -435,6 +438,8 @@ set(NYCDESK_TEST_SUITES
     port_map
     # 中继等配对的预算（schema_rev 28 / COL-248）：用例名前缀即过滤词。
     relay_pair_budget
+    # 中继重试分类（NYCD-252 B5）：用例名前缀即过滤词。
+    relay_retry
   )
 if(WIN32)
   list(APPEND NYCDESK_TEST_SUITES host_parent_gone)

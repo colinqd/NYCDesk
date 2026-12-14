@@ -185,7 +185,9 @@ Status DialRelayAuth(const RelayEndpoint& endpoint, Socket** out, std::string* p
         }
         std::printf("relay_prelude=failed reason=%s role=%s\n", reply.detail.c_str(), endpoint.role.c_str());
         std::fflush(stdout);
-        return Status::IoError;
+        // 中继明确说「这张票不行」（replay / superseded / expired）。这不是链路抖动：
+        // 报成 IoError 会让重试循环换张票再试，把「凭据被拒」洗成「连接超时」。
+        return Status::RelayTicketRejected;
       case RelayReplyKind::Unknown:
         // 不认识的行直接丢弃并继续读：中继可能在某次升级里多发一行说明，
         // 但"看不懂就失败"会让小幅演进变成硬中断。
@@ -238,7 +240,8 @@ RelayPairPoll PollRelayPaired(Socket& socket, std::string* pending, std::string*
       }
       std::printf("relay_prelude=failed reason=%s\n", reply.detail.c_str());
       std::fflush(stdout);
-      return RelayPairPoll::Failed;
+      // 与「预算耗尽」分开：那是等不到对端（可重试），这是凭据被拒（重试必然 replay）。
+      return RelayPairPoll::Rejected;
     }
     // Ok（重复的鉴权行）与 Unknown（中继多发的一行说明）都不改变判定，继续读。
   }
@@ -292,7 +295,8 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
     if (error_reason != nullptr) {
       *error_reason = reason.empty() ? "pair_timeout" : reason;
     }
-    return Status::Timeout;
+    // 中继回 ERROR（票被拒）与「等不到对端」是两件事：前者重试必然 replay，后者可以再等。
+    return poll == RelayPairPoll::Rejected ? Status::RelayTicketRejected : Status::Timeout;
   }
 
   (void)socket->SetTimeout(5000, 30000);
@@ -331,6 +335,20 @@ Status DialRelayWithRefresh(RelayEndpoint* relay, const RelayRefreshFn& refresh,
                              std::chrono::steady_clock::now() - started)
                              .count();
     const bool budget_left = static_cast<std::uint64_t>(elapsed) < policy.total_budget_ms;
+    // 白名单：只有链路抖动（IoError / Timeout）值得换票重试。票据被拒、pin 不匹配、证书链
+    // 不完整都在白名单之外 —— 重试一万次也不会变对，而重试会把「凭据/身份被拒」洗成
+    // 「连接超时」（NYCD-34 的教训，这里只是换了个入口）。
+    if (!IsRelayRetryable(status)) {
+      if (error_reason != nullptr) {
+        *error_reason = reason;
+      }
+      std::printf("relay_reauth=failed attempts=%u elapsed_ms=%lld budget_ms=%llu reason=%s status=%s\n",
+                  attempts, static_cast<long long>(elapsed),
+                  static_cast<unsigned long long>(policy.total_budget_ms),
+                  reason.empty() ? "dial_failed" : reason.c_str(), StatusName(status));
+      std::fflush(stdout);
+      return status;
+    }
     // refresh 为空 = 没有可换的票（首次建链）。这时重试同一张票没有意义：
     // 中继对一次性票据的第二次使用一定是 replay，重试只会把原因搅浑。
     if (refresh == nullptr || attempts >= policy.max_attempts || !budget_left) {

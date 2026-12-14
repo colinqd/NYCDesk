@@ -39,6 +39,11 @@ enum class Status : std::uint8_t {
   // 目标名字已经被占用。只在「不能覆盖」的语义里出现（落盘改名、建独占文件）：
   // 调用方应当换下一个候选名，或如实告诉用户重名——**绝不能**退回覆盖。
   AlreadyExists = 11,
+  // 中继拒绝了这张票据（replay / superseded / expired）。
+  // 必须与 IoError 分开：IoError 是链路抖动，换张票再连可能成功；票据被拒说明凭据这一侧
+  // 出了问题，同一张票重试必然是 replay，而「换票重试」会把「凭据被拒」洗成「连接超时」
+  // ——用户看到的就成了「请重试」（NYCD-34 的同一种病，只是换了个入口）。
+  RelayTicketRejected = 12,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -68,6 +73,8 @@ inline const char* StatusName(Status status) noexcept {
       return "AccessDenied";
     case Status::AlreadyExists:
       return "AlreadyExists";
+    case Status::RelayTicketRejected:
+      return "RelayTicketRejected";
   }
   return "Unknown";
 }

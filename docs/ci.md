@@ -19,7 +19,7 @@
 |---|---|---|---|
 | `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
 | `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
-| `android-unit` | ubuntu-24.04 | android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon`） | 25 min |
+| `android-unit` | ubuntu-24.04 | android.prewarm（`prewarmRobolectricDeps`）、android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon --offline`） | 25 min |
 | `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
 | `flutter-build` | windows-2022 | 下载 artifact `win_media-msvc`（`needs: native-msvc`）、flutter.pub、build windows --debug | 20 min |
 | `native-mingw` | windows-2025 | mingw.configure / build / ctest | 27 min |
@@ -39,12 +39,34 @@ job 之间并行，所以整条 workflow 的墙钟约等于最慢的 job（本�
 |---|---|---|---|---|
 | `native-msvc` | msvc.build 12 + msvc.ctest 10 | 22 | 27 | **27** |
 | `native-mingw` | mingw.configure 4 + mingw.build 10 + mingw.ctest 8 | 22 | 27 | **27** |
+| `android-unit` | android.prewarm 2 + android.unit 18 | 20 | 25 | **25** |
 
 为什么按步骤上限而不是按实测墙钟（本机 mingw 合计 228 s、msvc 239 s）：**上限才是某一步可能真的跑到的地方。**
 步骤跑到自己的上限时，job 若先被 GitHub 掐掉，`GATE` 行、重试 `WARNING`、`SUMMARY` 一个都写不出来，
 失败就退化成一个没有原因的「job timed out」——2026-12-11 之前 `native-msvc` 的 22 分钟**正好等于**
 msvc.build 12 + msvc.ctest 10，就是这么一种「看着有余量、其实零余量」的状态。实测数字只用来判断
 「离上限还有多远」，写在 `steps.json` 的 `measured` 里并注明出处。
+
+### 2.2 `android-unit` 为什么先跑一步 `android.prewarm`（NYCD-252 B5，2026-12-13）
+
+`android-unit` 曾在同一天里红绿红三次，每次的失败面都是十几条用例同时报
+`IOException` / `FileNotFoundException`，位置在 Robolectric 的 `MavenArtifactFetcher`，
+重跑就好——**那不是代码，也不是测试**：Robolectric 的 `android-all-instrumented`
+产物**不在 Gradle 依赖图里**，它在测试运行期由自己的 fetcher 现下（150 MB，落到 `~/.m2`），
+而 CI 的 `actions/cache` 只缓存 `~/.gradle`。于是每次运行都要重下一次：下载打嗝 = 一批用例假红。
+
+现在的形状分三层，缺一层就会退回原样：
+
+1. `apps/android/app/build.gradle.kts` 把这个 artifact 声明成一条**构建期**配置
+   （`robolectricRuntimeDeps`，版本与 `@Config(sdk = [34])` 对应），由 `prewarmRobolectricDeps`
+   拷成 Robolectric 的离线目录布局（`<artifactId>-<version>.jar`）——它因此进了 `~/.gradle` 缓存。
+2. `android.prewarm` 步骤先跑那条拷任务：解析失败**在这一步红**，日志里有 artifact 坐标；
+   反向护栏是改错那个版本号：`> Task :app:prewarmRobolectricDeps FAILED` +
+   `> Could not find org.robolectric:android-all-instrumented:14-robolectric-99999999-i9.`（实测）。
+3. 测试 JVM 只读那个离线目录（`robolectric.offline=true` + `robolectric.dependency.dir`），
+   Gradle 侧再加 `--offline`：测试期联网因此不可能发生。护栏是把 `dependency.dir` 指向空目录——
+   用例当场红在 `LocalDependencyResolver`（实测），不会再悄悄去下载。
+
 
 **加步骤或抬步骤上限时**：先改 `steps.json` 的 `timeout_min`，再按算式抬 job 预算，两处一起改，
 否则 `--verify-workflow` 报 `timeout_min=… 不够` 或 `两处不一致`。ctest 步骤还有一条更硬的约束：

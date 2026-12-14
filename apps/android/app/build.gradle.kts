@@ -133,6 +133,32 @@ android {
     }
 }
 
+// Robolectric 的 android-all 产物**不在 Gradle 依赖图里**：测试运行期由它自己的
+// MavenArtifactFetcher 现下（落到 ~/.m2），而 CI 的 actions/cache 只缓存 ~/.gradle。
+// 于是每次运行都要重下 150MB，打嗝时的表现不是「下载失败」，而是十几条用例报
+// IOException/FileNotFoundException —— 看起来像代码回归，只能靠重跑（NYCD-252 B5 附项）。
+//
+// 修法：把运行期下载变成**构建期解析**（走 ~/.gradle 缓存，CI 里已经缓存好），再拷成
+// Robolectric 的离线目录布局（<artifactId>-<version>.jar）；测试 JVM 只读这个目录，
+// 运行期联网因此不可能发生（缺产物就红在这一步，而不是红在用例里）。
+//
+// 版本号来自 Robolectric 4.13 对 `@Config(sdk = [34])` 的选择：升 Robolectric 或改那个
+// sdk 时要跟着改；改错了在 prewarm 的解析阶段就会报出坐标，不会伪装成用例失败。
+val robolectricRuntimeDeps: Configuration = configurations.create("robolectricRuntimeDeps") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    robolectricRuntimeDeps("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("ci/robolectric-deps")
+val prewarmRobolectricDeps = tasks.register<Copy>("prewarmRobolectricDeps") {
+    description = "把 Robolectric 的运行期 android-all 产物解析进离线目录（CI 的预热步骤）"
+    from(robolectricRuntimeDeps)
+    into(robolectricDepsDir)
+}
+
 // 单测 worker JVM 的启动参数。注意 worker JVM 由「新 fork 的 Gradle 守护进程」拉起，
 // gradle.properties 里的 jvmargs 管不到它，它自己带一套默认参数。本开发机提交上限只剩
 // 1GB 出头（见 gradle.properties 头注释），默认参数里 G1 一个 region 一次就要 467MB，
@@ -146,6 +172,11 @@ tasks.withType<Test>().configureEach {
         "-XX:MaxMetaspaceSize=256m",
         "-XX:ReservedCodeCacheSize=64m",
     )
+    // 测试期不许联网：Robolectric 只从离线目录取产物。依赖 prewarm 是为了让
+    // `./gradlew :app:testDebugUnitTest` 在干净树上也能一条命令跑通（开发机不必记得先预热）。
+    dependsOn(prewarmRobolectricDeps)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricDepsDir.get().asFile.absolutePath)
 }
 
 dependencies {

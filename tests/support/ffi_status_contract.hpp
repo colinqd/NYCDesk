@@ -42,6 +42,10 @@ inline void CheckFfiStatusContract() {
   CHECK(StatusToFfi(Status::NotFound) == NYCDESK_ERR_NOT_FOUND);
   CHECK(StatusToFfi(Status::IoError) == NYCDESK_ERR_IO);
   CHECK(StatusToFfi(Status::PinMismatch) == NYCDESK_ERR_TLS_PIN_MISMATCH);
+  // 中继拒票没有独立的 ABI 码（加码是公开接口变更），按 IO 上报，理由见 ffi_status.hpp。
+  // 钉住它挡的是「顺手改成 INTERNAL 或 -12」：Dart 的 ffi_error_map 只把 -12 当落盘路径的
+  // 错误，默认分支会把它说成「内部错误」，而这条错误其实有真实出路（换票重连）。
+  CHECK(StatusToFfi(Status::RelayTicketRejected) == NYCDESK_ERR_IO);
 }
 
 }  // namespace test_support
