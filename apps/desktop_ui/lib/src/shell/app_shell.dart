@@ -406,6 +406,7 @@ class _AppShellState extends State<AppShell> {
       buffer: widget.logBuffer,
       directory: widget.logDirectory,
       hostLogDirectory: widget.hostLogDirectory,
+      settingsStore: widget.settingsStore,
     );
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
     //

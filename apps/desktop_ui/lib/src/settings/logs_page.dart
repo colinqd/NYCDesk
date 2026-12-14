@@ -7,6 +7,12 @@
 //
 // 为什么只按级别过滤、不做搜索：搜索要处理"匹配高亮/上一个下一个/大小写"，那是一个输入框
 // 配三个按钮的活；而级别是日志本来就有的维度，按它筛不需要用户学任何新东西。
+//
+// 过滤**只影响显示与导出**：`LogBuffer` 无论选哪一档都收全部行、落全部盘。这条不能反：
+// 把过滤做进采集层，症状是"用户复现完才切到错误，前面那几条已经没了"——他为了找回
+// 证据只能再复现一次，而那一次未必复现得出来。页面上的小字与 `docs/desktop-settings.md`
+// §5 都把这条写成用户能读到的话。
+// 上次选的档位落进桌面设置（`logs_filter`）：重启后接着看，不用每次重新点。
 
 import 'dart:async';
 import 'dart:io';
@@ -16,10 +22,17 @@ import 'package:flutter/services.dart';
 
 import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
+import 'desktop_settings.dart';
 import 'log_buffer.dart';
 
 class LogsPage extends StatefulWidget {
-  const LogsPage({super.key, this.buffer, this.directory, this.hostLogDirectory});
+  const LogsPage({
+    super.key,
+    this.buffer,
+    this.directory,
+    this.hostLogDirectory,
+    this.settingsStore,
+  });
 
   /// null = 用进程级缓冲（`main()` 装好的那个）。
   final LogBuffer? buffer;
@@ -32,6 +45,9 @@ class LogsPage extends StatefulWidget {
   /// null = 不补读（widget 测试的默认值）。刻意不在这里读 `Platform.environment`：
   /// 页面拿的是 `main()` 算好的路径，测试也能注入临时目录，不会翻到开发机真实的日志。
   final String? hostLogDirectory;
+
+  /// 桌面设置：记住上次选的级别过滤（`logs_filter`）。null = 不读也不写（测试默认）。
+  final SettingsStore? settingsStore;
 
   @override
   State<LogsPage> createState() => _LogsPageState();
@@ -61,6 +77,9 @@ class _LogsPageState extends State<LogsPage> {
   @override
   void initState() {
     super.initState();
+    // 上次选的是「错误」，这次打开就还是「错误」：用户重开程序是为了接着查，
+    // 不是为了重新点一遍分段控件。
+    _filter = widget.settingsStore?.current?.logsFilter;
     _buffer.addListener(_onChanged);
     // 打开就有历史：缓冲只收本进程启动之后的行，不补读的话用户看到的是
     // 「我什么都没做，日志是空的」——而这正是他打开这一页时唯一的疑问。
@@ -73,6 +92,23 @@ class _LogsPageState extends State<LogsPage> {
       await _buffer.preloadHistory(hostLogDirectory: widget.hostLogDirectory);
     } on Object {
       // 读不到历史不该让页面报错：本次运行的行照旧在，面板不退化成一片错误文案。
+    }
+  }
+
+  /// 把这一档写进桌面设置；写不进去只影响"下次还记得"，不把页面变成错误页。
+  ///
+  /// 读一次 `current` 再改一个字段（而不是另存一份整设置）：这份文件同时装着画质、
+  /// 端口与上次停留的页，拿默认值整份覆盖会把用户别的设置一起冲掉。
+  Future<void> _rememberFilter(LogLevel? level) async {
+    final SettingsStore? store = widget.settingsStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      final DesktopSettings current = store.current ?? await store.load();
+      await store.save(current.withLogsFilter(level));
+    } on Object {
+      // 设置目录只读、磁盘满……都在这里：过滤在本次运行里照常生效。
     }
   }
 
@@ -214,6 +250,7 @@ class _LogsPageState extends State<LogsPage> {
                   ],
                   onChanged: (LogLevel? level) {
                     setState(() => _filter = level);
+                    unawaited(_rememberFilter(level));
                     _lastCount = -1;
                     _scrollToEnd();
                   },
@@ -241,6 +278,18 @@ class _LogsPageState extends State<LogsPage> {
                 label: const Text('打开日志目录'),
               ),
             ],
+          ),
+          // 语义写在页面上而不是只写在文档里：用户看到「只剩 1 行」时，必须能当场确认
+          // 采集没有被他这一步关掉——否则他会以为证据丢了，转头去重跑一次的代价更高。
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              '过滤只影响这一页显示的行与「复制 / 导出」的内容；日志缓冲与 desktop-ui.log 始终记录全部行。',
+              key: const Key('logsFilterNote'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
           if (_openError != null)
             Padding(

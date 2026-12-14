@@ -7,6 +7,7 @@ import 'support/fixtures.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart' show LogLevel;
 
 void main() {
   group('默认值与 JSON 往返', () {
@@ -34,6 +35,36 @@ void main() {
       expect(decoded.controlled, settings.controlled);
       expect(decoded.diagnosticsOverlay, isTrue);
       expect(decoded.schema, kDesktopSettingsSchema);
+    });
+
+    test('日志过滤档位往返：「全部」不写键，认不出的值回落全部', () {
+      // 2026-12-14：日志页的分段控件要记住上次选的档位（重启后接着看错误），
+      // 而「全部」= 没有键——文件里留一个空值会让"没有设置"和"设置成全部"变成两种状态。
+      const DesktopSettings error = DesktopSettings(logsFilter: LogLevel.error);
+      expect(DesktopSettings.decode(error.encode()).logsFilter, LogLevel.error);
+
+      final DesktopSettings cleared = error.withLogsFilter(null);
+      expect(cleared.logsFilter, isNull);
+      expect(cleared.encode(), isNot(contains('logs_filter')));
+
+      // 改一个字段不许顺手把别的设置冲掉（这份文件还装着画质与端口）。
+      const DesktopSettings base = DesktopSettings(
+        controlled: ControlledSettings(fps: 15),
+        diagnosticsOverlay: true,
+      );
+      final DesktopSettings switched = base.withLogsFilter(LogLevel.warning);
+      expect(switched.controlled.fps, 15);
+      expect(switched.diagnosticsOverlay, isTrue);
+      expect(switched.logsFilter, LogLevel.warning);
+
+      // 别的设置保存时（画质、端口、上次停留的页）不许把这个值顺手冲掉：
+      // 用户改一次帧率就丢掉过滤档位，比"根本没记住"更难解释。
+      expect(error.copyWith(diagnosticsOverlay: true).logsFilter, LogLevel.error);
+      expect(error.copyWith(lastTab: 'logs').logsFilter, LogLevel.error);
+
+      // 手改文件写错一个词：最坏结果是多点一次过滤，不报错、不挡进设置页。
+      expect(DesktopSettings.decode('{"schema":1,"logs_filter":"verbose"}').logsFilter, isNull);
+      expect(DesktopSettings.decode('{"schema":1,"logs_filter":3}').logsFilter, isNull);
     });
 
     test('旧文件里的 allow_remote_* 被忽略：授权已不是设置项（COL-249）', () {
