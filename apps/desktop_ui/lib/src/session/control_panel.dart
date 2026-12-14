@@ -179,8 +179,6 @@ class ControlPanel extends StatefulWidget {
     this.onSelectDisplay,
     this.onText,
     this.textEnabled = false,
-    required this.diagnosticsVisible,
-    required this.onDiagnosticsChanged,
     this.localImeEnabled = false,
     this.onLocalImeChanged,
     this.onDisconnect,
@@ -209,9 +207,6 @@ class ControlPanel extends StatefulWidget {
 
   /// 文本通道此刻是否可用（会话在跑、不是模拟会话）。
   final bool textEnabled;
-
-  final bool diagnosticsVisible;
-  final ValueChanged<bool> onDiagnosticsChanged;
 
   /// 主控端是否启用**本机**输入法。默认 false：物理按键原样下发，远端用自己的输入法。
   /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
@@ -721,14 +716,6 @@ class _ControlPanelState extends State<ControlPanel> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        SwitchListTile(
-          key: const Key('controlPanelDiagnostics'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          value: widget.diagnosticsVisible,
-          onChanged: widget.onDiagnosticsChanged,
-          title: const Text('诊断叠加层'),
-        ),
         if (widget.onLocalImeChanged != null)
           SwitchListTile(
             key: const Key('controlPanelLocalIme'),

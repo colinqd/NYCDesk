@@ -478,7 +478,7 @@ class NycDeskApp extends StatelessWidget {
   /// 信令服务器列表；null = 不显示相关入口（测试默认）。
   final SignalingServersController? signalingServers;
 
-  /// 本机设置（被控参数 / 诊断开关）的读写与缓存。
+  /// 本机设置（被控参数）的读写与缓存。
   final SettingsStore? settingsStore;
   final DesktopSettings initialSettings;
 

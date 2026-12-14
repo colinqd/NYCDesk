@@ -18,13 +18,11 @@ import '../../protocol/gen/errors_gen.dart';
 import '../camera/camera_window.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
-import '../shell/diagnostics_overlay.dart';
 import '../shell/info_tip.dart';
 import '../transfer/file_picker.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
 import 'control_panel.dart';
-import 'effective_settings.dart';
 import 'ime_text_forwarder.dart';
 import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
@@ -71,7 +69,6 @@ class SessionShellPage extends StatefulWidget {
     this.relativePointer,
     this.onSelectDisplay,
     this.embedded = false,
-    this.showDiagnostics = false,
     this.cpuFrames,
     this.panelLayoutStore,
     this.transferGateway,
@@ -80,7 +77,6 @@ class SessionShellPage extends StatefulWidget {
     this.cameraParams = const CameraStreamParams(),
     this.audioChannel,
     this.hostAudioChannel,
-    this.qualityDiagnostics,
   });
 
   /// 文件互传后端（NYCD-74 落地后接线）。null = 本版本未接入，面板如实说明而不是给一个必失败的按钮。
@@ -102,17 +98,8 @@ class SessionShellPage extends StatefulWidget {
   /// 被控端外放静音通道（v1.22）。与声音**独立**：本端没有扬声器照样能请对端静音。
   final HostAudioChannel? hostAudioChannel;
 
-  /// 「设置 / 生效 / 编码器输出 / 实际发送」四联对比与自适应状态（由会话统计源给）。
-  final QualityDiagnosticsData? qualityDiagnostics;
-
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
-
-  /// 画面上的诊断叠加层**初值**（设置页的「显示诊断叠加层」）。
-  ///
-  /// 会话页自己还有一个开关（浮动面板里），它是本次会话的独立开关：改了设置页的默认值
-  /// 不会在会话中途把用户刚关掉的叠加层又打开。
-  final bool showDiagnostics;
 
   /// 浮动控制面板的布局（位置/收起）落盘；null = 只活在这一次页面里（测试默认）。
   final ControlPanelLayoutStore? panelLayoutStore;
@@ -348,9 +335,6 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 浮动控制面板：位置/收起（归一化，落盘见 [ControlPanelLayoutStore]）。
   ControlPanelLayout _panelLayout = const ControlPanelLayout();
-
-  /// 诊断叠加层在**本次会话**里的开关；初值来自设置页。
-  late bool _diagnosticsVisible = widget.showDiagnostics;
 
   @override
   void initState() {
@@ -1040,8 +1024,7 @@ class _SessionShellPageState extends State<SessionShellPage>
       // （由页面排程、可随时取消），标记则只活到下一帧边界。
       WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
     }
-    // 叠层顺序：画面与输入在最下，诊断条其次，控制面板最上（它要能一直被点到）。
-    // 诊断条挪到左上：右上角归面板，两者叠在一起会互相挡。
+    // 叠层顺序：画面与输入在最下，控制面板与摄像头小窗在上（面板要能一直被点到）。
     final Widget stacked = Stack(
       children: <Widget>[
         Positioned.fill(child: body),
@@ -1060,9 +1043,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             onLocalImeChanged: _localImeAvailable
                 ? (bool value) => unawaited(_applyLocalIme(value))
                 : null,
-            diagnosticsVisible: _diagnosticsVisible,
-            onDiagnosticsChanged: (bool value) =>
-                setState(() => _diagnosticsVisible = value),
             onDisconnect: widget.onDisconnect,
             transfer: _transfer,
             audio: _audio,
@@ -1098,16 +1078,6 @@ class _SessionShellPageState extends State<SessionShellPage>
                   ],
                 ),
               ),
-            ),
-          ),
-        if (_diagnosticsVisible)
-          Positioned(
-            left: 8,
-            bottom: 8,
-            child: SessionDiagnosticsOverlay(
-              session: session,
-              live: widget.live,
-              quality: widget.qualityDiagnostics,
             ),
           ),
       ],

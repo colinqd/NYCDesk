@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `endpoint.json` | `%PROGRAMDATA%\nycdesk\endpoint.json` | 运维下发（签名 manifest） | **拒绝连接并报错**：它是安全输入，静默回退等于"连到旧服务器却以为切换完成" |
 | `endpoint-user.json` | `%APPDATA%\nycdesk\endpoint-user.json` | 设置页「保存端点」（只写 host/port） | 同上报错（层名会出现在文案里） |
-| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 设置页首屏的画质/帧率/配对码（改完即写）、高级里的「保存被控端参数」与诊断开关 | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
+| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 被控端页（画质/端口/配对码，改完即写）、壳（`last_tab`）、托盘（关窗提示） | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
 
 前两者的格式与校验见 `docs/endpoint-config.md`（唯一权威）。本文件只讲第三个，以及界面上每个开关的去向。
 
@@ -23,8 +23,7 @@
     "fps": 30,
     "listen_port": 7812,
     "tls": "tls"
-  },
-  "diagnostics_overlay": false
+  }
 }
 ```
 
@@ -41,7 +40,6 @@
 | ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
 | ~~`controlled.allow_file_transfer`~~ | — | — | **不存在这个设置项**（用户 2026-12-14 定）：桌面壳启动宿主时恒定带 `--allow-file-transfer`，并写死 `--browse-root`（用户主目录）与 `--file-recv-dir`（`Downloads\NYCDesk-recv`）；界面上没有开关。口径与风险见 `docs/controlled-mode.md` §9 |
 | ~~`controlled.tls`~~ | — | — | **已删除**（COL-38/COL-40，2026-12-12）：会话通道加密不是设置项。宿主默认 TLS，桌面壳不提供关闭入口；旧文件里的 `plaintext` 被忽略，保存一次后消失 |
-| `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
 
 **向后兼容**：缺字段回落该项默认值，未知字段忽略，非法单值（`fps: 47`、`listen_port: 70000`、未知枚举）各自回落默认值；
 `schema` 不是 `1` 或 JSON 坏了则整份回落默认值并在设置页顶部显示警告。理由是这份文件只影响体验，而 endpoint 配置影响安全——两者不能共用一套"坏了就拒绝"的策略。
@@ -106,9 +104,8 @@
 | 设备身份（短指纹 / 重新生成） | 设置 → 通用 → 设备信息 / 安全与身份 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
 | 信任清单（来源 / 导入 manifest） | 设置 → 通用 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
 | 接受远程解锁请求 | 设置 → 通用 | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
-| 诊断叠加层 | 设置 → 通用 → 诊断 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
 
-**设置页只剩全局项**：设备信息、身份与信任、manifest 导入、远程解锁服务、诊断、关于。
+**设置页只剩全局项**：设备信息、身份与信任、manifest 导入、远程解锁服务、界面预览、关于。
 角色相关的四组（被控端 / 主控端 / 信令服务器 / 媒体支持）在 2026-12-10 整段删除，
 删除依据与逐项落点见 `reports/COL-249.md`；`apps/desktop_ui/test/settings_layout_test.dart` 钉住
 "这四组连 key 都不许回来"。
@@ -251,6 +248,4 @@ pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖�
   文案明确写「桌面端直连被控端（不经信令服务器）」。设置页的端点 host/port 因此同时是"配对页预填值"；
   桌面端设置页不再写 `pins`（见 §3.1），用户层的 pin 字段仍归 Android/工具链使用
   （`docs/endpoint-config.md` §4.5 的留白仍在）。
-- **诊断叠加层是本端显示**，不需要宿主参数：它读的是会话实时状态（分辨率/传输/输入 RTT/拒收条数）与被控宿主的
-  stdout 统计（`input_stats`），宿主没有"叠加层"这种东西。
 - **被控授权不落盘**：设置页保存的是参数，不是"允许被控"这个状态。重启 App 仍然回到未被控。

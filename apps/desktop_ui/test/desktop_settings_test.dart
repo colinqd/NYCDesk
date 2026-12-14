@@ -16,7 +16,6 @@ void main() {
       expect(settings.controlled.fps, 30);
       // 首次安装就该是 7812：输入框里显示的就是这个数，"留空"只作为等价的写法保留。
       expect(settings.controlled.listenPort, kListenPortDefault);
-      expect(settings.diagnosticsOverlay, isFalse);
       expect(settings.loadWarning, isNull);
     });
 
@@ -27,12 +26,10 @@ void main() {
           fps: 60,
           listenPort: 47000,
         ),
-        diagnosticsOverlay: true,
       );
       final DesktopSettings decoded = DesktopSettings.decode(settings.encode());
       expect(decoded.loadWarning, isNull);
       expect(decoded.controlled, settings.controlled);
-      expect(decoded.diagnosticsOverlay, isTrue);
       expect(decoded.schema, kDesktopSettingsSchema);
     });
 
@@ -71,7 +68,6 @@ void main() {
       expect(decoded.loadWarning, isNull);
       expect(decoded.controlled.fps, 15);
       expect(decoded.controlled.capture, CapturePreference.auto);
-      expect(decoded.diagnosticsOverlay, isFalse);
     });
 
     test('未知字段被忽略（向前兼容：新版本写的文件不该让旧版本炸）', () {
@@ -96,11 +92,9 @@ void main() {
 
     test('越界/非法的单字段回落默认值（不让手滑编辑挡住设置页）', () {
       final DesktopSettings decoded = DesktopSettings.decode(
-          '{"schema":1,"controlled":{"fps":47,"listen_port":70000,"tls":"rot13"},'
-          '"diagnostics_overlay":"yes"}');
+          '{"schema":1,"controlled":{"fps":47,"listen_port":70000,"tls":"rot13"}}');
       expect(decoded.controlled.fps, 30);
       expect(decoded.controlled.listenPort, kListenPortDefault);
-      expect(decoded.diagnosticsOverlay, isFalse);
     });
 
     test('旧设置文件里的 listen_port:0 读出来是 7812（旧语义迁到默认端口）', () {
@@ -117,14 +111,12 @@ void main() {
       final SettingsStore writer = SettingsStore(paths: SettingsPaths(path: '${dir.path}/s.json'));
       const DesktopSettings settings = DesktopSettings(
         controlled: ControlledSettings(capture: CapturePreference.gdi, fps: 15, listenPort: 40123),
-        diagnosticsOverlay: true,
       );
       await writer.save(settings);
 
       final SettingsStore reader = SettingsStore(paths: SettingsPaths(path: '${dir.path}/s.json'));
       final DesktopSettings loaded = await reader.load();
       expect(loaded.controlled, settings.controlled);
-      expect(loaded.diagnosticsOverlay, isTrue);
       // 缓存也要跟着更新：宿主启动器读的是 current，而不是再读一次盘。
       expect(reader.current?.controlled.listenPort, 40123);
     });
@@ -137,7 +129,7 @@ void main() {
       // 这三个键必须被当成未知键忽略：不崩、也不许把它们之外的东西清掉。
       file.writeAsStringSync('{"schema":1,"controlled":{"fps":15,"listen_port":40123,'
           '"pair_code":"310002","signaling_host":"10.0.0.5","signaling_port":9443,'
-          '"signaling_pin":"abcd"},"diagnostics_overlay":true}');
+          '"signaling_pin":"abcd"}}');
 
       final SettingsStore store = SettingsStore(paths: SettingsPaths(path: file.path));
       final DesktopSettings loaded = await store.load();
@@ -145,7 +137,6 @@ void main() {
       expect(loaded.controlled.fps, 15);
       expect(loaded.controlled.listenPort, 40123);
       expect(loaded.controlled.pairCode, '310002');
-      expect(loaded.diagnosticsOverlay, isTrue);
 
       // 保存一次之后旧键自然消失（新版本不再写它们），其它值原样保留。
       await store.save(loaded);

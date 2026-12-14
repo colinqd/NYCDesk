@@ -7,8 +7,8 @@
 //   * 历史连接 / 信令服务器列表 → `pairing_page_test`；
 //   * 媒体与注入授权 → 设置项本身已删除，由 `controlled_host_arguments_test` 钉住
 //     "宿主参数恒放行"。
-// 这里保留的是**设置页自己**的行为：诊断开关写盘、不冲掉别处写的字段、身份 / 信任 /
-// manifest 的读数与失败态。
+// 这里保留的是**设置页自己**的行为：身份 / 信任 / manifest 的读数与失败态。
+// 2026-12-14：诊断开关与写盘路径整段删除，这一页只读不写。
 
 import 'dart:typed_data';
 
@@ -22,7 +22,6 @@ import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 
 import 'support/expect_keys.dart';
-import 'support/fake_settings_store.dart';
 import 'support/settings_page_harness.dart';
 
 class FakeTrust extends DesktopTrust {
@@ -56,65 +55,28 @@ class _RejectingVerifier implements EcdsaVerifier {
 }
 
 void main() {
-  late FakeSettingsStore settingsStore;
-
-  setUp(() {
-    settingsStore = FakeSettingsStore();
-  });
-
   Future<void> pumpPage(
     WidgetTester tester, {
     FakeTrust? trust,
     DesktopSettings initial = const DesktopSettings(),
-    ValueChanged<DesktopSettings>? onSettingsChanged,
     VoidCallback? onEndpointChanged,
     Future<ManifestInspection> Function(String path)? inspectManifest,
     IdentityProbe? identityProbe,
   }) {
     return pumpSettingsPage(
       tester,
-      settingsStore: settingsStore,
       trust: trust,
       identityProbe: identityProbe,
       initial: initial,
-      onSettingsChanged: onSettingsChanged,
       onEndpointChanged: onEndpointChanged,
       inspectManifest: inspectManifest,
     );
   }
 
-  testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {
+  testWidgets('设置页不再有「诊断」卡片（用户 2026-12-14 明令删除）', (WidgetTester tester) async {
     await pumpPage(tester);
-    await tapVisible(tester, 'settingsDiagnosticsSwitch');
-    expect(settingsStore.savedSettings?.diagnosticsOverlay, isTrue);
-  });
-
-  testWidgets('写盘不会把被控端页写的字段冲回默认（页面不显示的字段要原样带回去）',
-      (WidgetTester tester) async {
-    // 被控端页写下的端口 / 帧率 / 配对码、托盘写下的关窗提示、壳写下的 last_tab：
-    // 设置页只改诊断开关，其余一个都不许动。
-    const DesktopSettings initial = DesktopSettings(
-      controlled: ControlledSettings(
-        listenPort: 47000,
-        fps: 15,
-        pairCode: '123456',
-        maxWidth: 1280,
-        bitrateKbps: 2000,
-      ),
-      closeToTrayNoticeDisabled: true,
-      lastTab: 'controlled',
-    );
-    settingsStore.savedSettings = initial;
-    await pumpPage(tester, initial: initial);
-
-    await tapVisible(tester, 'settingsDiagnosticsSwitch');
-
-    final DesktopSettings? saved = settingsStore.savedSettings;
-    expect(saved?.diagnosticsOverlay, isTrue);
-    expect(saved?.controlled, initial.controlled,
-        reason: '整份重建把别的页面写的值冲掉，是这一页最容易犯的错');
-    expect(saved?.closeToTrayNoticeDisabled, isTrue);
-    expect(saved?.lastTab, 'controlled');
+    expect(find.byKey(const Key('settingsDiagnosticsSwitch')), findsNothing);
+    expect(find.text('诊断'), findsNothing);
   });
 
   testWidgets('配对码不在设置页里改：这一页没有那一格（改到被控端页两张卡片下）',
@@ -163,10 +125,7 @@ void main() {
     ]) {
       expectNoKey(key);
     }
-    // 改一次诊断开关：写出去的那份设置里画质字段必须原样（这一页根本没碰它们）。
-    await tapVisible(tester, 'settingsDiagnosticsSwitch');
-    expect(settingsStore.savedSettings?.controlled.maxWidth, 0);
-    expect(settingsStore.savedSettings?.controlled.bitrateKbps, 0);
+    // 这一页不再写盘：诊断开关删除后没有任何 save 路径（上面已断言没有开关）。
   });
 
   testWidgets('端点配置整段删除（信令服务器列表取代）；设置页也没有那张管理面板',
@@ -289,11 +248,11 @@ void main() {
     expect(find.byKey(const Key('settingsDeviceId')), findsNothing);
   });
 
-  testWidgets('「界面预览（模拟）」在诊断里：点了交给壳，不在主控页的操作行', (WidgetTester tester) async {
+  testWidgets('「界面预览（模拟）」留在设置页：点了交给壳，不在主控页的操作行', (WidgetTester tester) async {
     bool started = false;
     await pumpSettingsPage(tester, onStartPreview: () => started = true);
 
-    // 主控页的操作行里没有它了（NYCD-189：演示不是连接，搬到设置 → 诊断）。
+    // 主控页的操作行里没有它了（NYCD-189：演示不是连接，搬到设置页）。
     expect(find.byKey(const Key('pairingPreviewButton')), findsNothing);
     final Finder preview = find.byKey(const Key('settingsPreviewButton'));
     expect(preview, findsOneWidget);
