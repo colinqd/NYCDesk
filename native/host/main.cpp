@@ -411,7 +411,7 @@ int RunMain(int argc, char** argv) {
       std::fprintf(stderr, "host_display %s\n",
                    nycdesk::FormatDisplayTopologySummary(display.topology, display.outputs).c_str());
     } else {
-      // 没测出来就说没测出来：打 indirect_only=0 会被读成「有直连输出」，把排障带偏。
+      // 没测出来就说没测出来：打 state=ok 会被读成「有直连输出」，把排障带偏。
       std::fprintf(stderr, "host_display unavailable\n");
     }
   }

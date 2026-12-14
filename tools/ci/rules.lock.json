@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "51aa09b60ce6877d",
-          "value": 25216,
-          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
+          "digest": "42de4bad7de9517b",
+          "value": 25233,
+          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
         },
         "abs_headroom": {
-          "digest": "23e8b0175874e1bb",
-          "value": 492,
-          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
+          "digest": "a05198938c6ca8cd",
+          "value": 509,
+          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
         },
         "files": {
-          "digest": "941b74661161da4a",
-          "value": 1191,
-          "why": "B1 dup 止血：抽公共段（Go registry 会话构造 / Kotlin 两簿 decodeRows / unlock UTF-8 转换 / 8 邻域展开）后，棘轮基线按当轮实测重签；cap 公式、ratio 阈值与窗口一个字符未改"
+          "digest": "26c151f9669f97e9",
+          "value": 1192,
+          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ef8ca64440db3042",
-          "value": "3113b888bbf24e2bda550477a6a371c839a2aad6a5e1fb6e45ded2ef9227ce40",
-          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
+          "digest": "0cbd0a08c35a1ffa",
+          "value": "1d615586a1ec7f3b2146f5540791397e16800fb8402c57601bc6cc948b884f31",
+          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cfb54f1f3b6080ff",
-          "value": 1681070,
-          "why": "B4 rebase 到 5df8d73e 后重签：dup 基线随 main 的 B3 代码变化重签（24636→24724，cap 25216，余量 492）"
+          "digest": "0f4d2c4dbd19553c",
+          "value": 1682209,
+          "why": "合并 main 后按实测重锚 dup 基线（NYCD-255；公式/阈值/窗口未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
