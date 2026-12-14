@@ -79,6 +79,22 @@ WindowHealthSample SampleWindowHealth(HWND window, HealthCaptureLeg leg) {
     }
   }
 
+  // 先确认客户区中心就是我们自己的窗口：被别的置顶/前台窗口压住时，屏幕腿抓到的是别人的
+  // 像素，判成 Blank 会把好界面换成 GDI 面板（实测踩过：抓回来的是用户正在用的 IDE）。
+  POINT center = {client_origin.x + client_width / 2, client_origin.y + client_height / 2};
+  if (leg == HealthCaptureLeg::kScreen) {
+    const HWND at_center = ::WindowFromPoint(center);
+    const HWND our_root = ::GetAncestor(window, GA_ROOT);
+    const bool ours = at_center != nullptr &&
+                      (at_center == window || ::IsChild(window, at_center) ||
+                       ::GetAncestor(at_center, GA_ROOT) == our_root);
+    if (!ours) {
+      result.exposed = false;
+      result.error = ERROR_RETRY;
+      return result;
+    }
+  }
+
   HDC screen = ::GetDC(nullptr);
   if (screen == nullptr) {
     result.error = ::GetLastError();

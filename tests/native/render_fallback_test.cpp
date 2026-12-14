@@ -162,6 +162,19 @@ TEST(render_fallback_window_frame_unmeasured_is_nodata) {
   CHECK(nycdesk::JudgeWindowFrame(nycdesk::RegionSample()) == nycdesk::RegionContent::NoData);
 }
 
+TEST(render_fallback_exposed_round_is_never_skipped) {
+  for (int skips = 0; skips < 5; ++skips) {
+    CHECK(!nycdesk::ShouldSkipHealthRound(true, skips));
+  }
+}
+
+TEST(render_fallback_occluded_round_is_skipped_up_to_the_cap) {
+  // 被遮挡时抓到的是别人的像素：前 3 次跳过重试，第 4 次才认账（不许永久卡住自证）。
+  CHECK(nycdesk::ShouldSkipHealthRound(false, 0));
+  CHECK(nycdesk::ShouldSkipHealthRound(false, nycdesk::kMaxOcclusionSkips - 1));
+  CHECK(!nycdesk::ShouldSkipHealthRound(false, nycdesk::kMaxOcclusionSkips));
+}
+
 // ---- 阶梯 ----
 
 TEST(render_fallback_content_first_frame_does_not_fall_back) {

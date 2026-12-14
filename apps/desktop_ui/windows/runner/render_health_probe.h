@@ -29,6 +29,9 @@ struct WindowHealthSample {
   int width = 0;   ///< 采样区域的像素尺寸（客户区，不是窗口外框）
   int height = 0;
   RegionSample sample;
+  /// 客户区中心是不是我们自己的窗口（或其子窗口）。false = 被别的窗口盖住，
+  /// 这一轮抓到的像素不是我们的，不能当证据（见 ShouldSkipHealthRound）。
+  bool exposed = true;
   // 采集本身失败的 Win32 错误码（0 = 没失败）。诊断时先看这个，再看 verdict。
   DWORD error = 0;
 };

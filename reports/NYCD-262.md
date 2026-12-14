@@ -103,7 +103,7 @@ after restore: indirect_only=False active=2 techs=internal+hdmi
 
 ## 4. 修法：四级阶梯 + 每次都用像素复验
 
-`native/common/include/nycdesk/common/render_fallback.hpp`（纯逻辑，18 条单测）：
+`native/common/include/nycdesk/common/render_fallback.hpp`（纯逻辑，20 条单测）：
 
 ```text
 kDefault ──blank/nodata──▶ kReinitSurface ──▶ kSoftwareRenderer ──▶ kGdiFallback
@@ -120,6 +120,11 @@ kDefault ──blank/nodata──▶ kReinitSurface ──▶ kSoftwareRenderer 
 - **kGdiFallback**：`render_fallback_panel.cpp` 用 GDI 画一块盖住客户区的面板：判定、拓扑、
   阶梯、怎么反馈，外加「重新检测渲染」按钮（`WM_COMMAND` → 从 default 重走自证，
   能出画就自动收回面板）。
+
+自审又补了一条：**被别的窗口盖住的那一轮不是证据**。屏幕腿先做中心点归属检查
+（`WindowFromPoint` / `IsChild` / `GA_ROOT`），没暴露就 `captured=false, error=ERROR_RETRY`，
+runner 用 `ShouldSkipHealthRound` 跳过重试（最多 3 次）—— 否则一块置顶的白页浏览器会把我们
+正常的界面判成空白，然后被 GDI 面板盖住（实验台第一版正好抓到用户的 IDE 窗口）。
 
 runner 侧（`flutter_window.cpp`）：首帧自证由**定时器**起（不是只挂在首帧回调上 ——
 首帧回调不来本身就是要处理的现场），1.5s 后抓两条腿像素，判据 `JudgeWindowFrame`，
@@ -140,7 +145,7 @@ renderer_fallback panel=gdi visible=1
 
 ## 5. 先红后绿（原文）
 
-单测：`tests/native/render_fallback_test.cpp`，18 条，ctest 套件 `render_fallback`。
+单测：`tests/native/render_fallback_test.cpp`，20 条，ctest 套件 `render_fallback`。
 
 **RED-A（旧实现 = 没有首帧自证、没有任何降级）**：把 `NextRendererStage` 改成
 `return current`（即今天发布版的行为），重编后：
@@ -168,7 +173,7 @@ renderer_fallback panel=gdi visible=1
 **GREEN（改回本轮实现）**：
 
 ```
-用例 18 个，失败 0 个，断言失败 0 处
+用例 20 个，失败 0 个，断言失败 0 处
 ctest -R render_fallback → 1/1 Passed
 ```
 
@@ -206,7 +211,7 @@ render_health_leg leg=printwindow stage=default verdict=Content measured=1 mean=
 | --- | --- | --- |
 | MinGW 全量构建 | `cmake --build --preset common-mingw-debug` | 0 告警（`-Werror` 下通过，269+62 个目标） |
 | MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug` | **101/101 passed**（175s） |
-| `render_fallback` 套件 | `ctest -R render_fallback` | 1/1 Passed；`nycdesk_tests --filter=render_fallback` **18/18** |
+| `render_fallback` 套件 | `ctest -R render_fallback` | 1/1 Passed；`nycdesk_tests --filter=render_fallback` **20/20** |
 | MSVC 宿主/平台库 | `bash tools/build/build_win_media.sh` | PASS，零告警（`/W4 /WX`） |
 | MSVC runner | `flutter build windows --release` | 成功（runner 用 `/W4 /WX` 编，含本轮新增的 5 个源文件） |
 | 门禁 | `python tools/ci/runall.py` | **11 道全 PASS**（`dup` 见下） |

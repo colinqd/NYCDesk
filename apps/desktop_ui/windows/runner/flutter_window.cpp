@@ -21,6 +21,8 @@ constexpr UINT_PTR kRenderHealthTimerId = 0x4E43;
 constexpr UINT kFirstFrameSettleMs = 1500;
 constexpr UINT kReinitSettleMs = 1200;
 constexpr UINT kSoftwareSettleMs = 2500;
+// 被别的窗口盖住时重试的间隔：置顶一般几百毫秒就够，太短会在同一帧上反复空转。
+constexpr UINT kOccludedRetryMs = 800;
 // 阶梯只有四步；这一层额外防止「判据来回抖动」导致的无尽重试。
 constexpr int kMaxHealthAttempts = 4;
 
@@ -177,6 +179,17 @@ void FlutterWindow::OnHealthTimer() {
       nycdesk::platform::SampleWindowHealth(GetHandle(), nycdesk::platform::HealthCaptureLeg::kScreen);
   const nycdesk::platform::WindowHealthSample printwindow =
       nycdesk::platform::SampleWindowHealth(GetHandle(), nycdesk::platform::HealthCaptureLeg::kPrintWindow);
+
+  if (!screen.exposed) {
+    // 这一轮不算证据：抓到的是压在我们上面的那个窗口的像素。
+    if (nycdesk::ShouldSkipHealthRound(screen.exposed, occlusion_skips_)) {
+      ++occlusion_skips_;
+      LogRunnerLine("render_health skipped reason=window_not_exposed skips=" + std::to_string(occlusion_skips_));
+      ScheduleHealthCheck(kOccludedRetryMs);
+      return;
+    }
+    LogRunnerLine("render_health leg=screen not_exposed give_up=1 skips=" + std::to_string(occlusion_skips_));
+  }
 
   const nycdesk::RegionContent screen_verdict = nycdesk::JudgeWindowFrame(screen.sample);
   const nycdesk::RegionContent printwindow_verdict = nycdesk::JudgeWindowFrame(printwindow.sample);

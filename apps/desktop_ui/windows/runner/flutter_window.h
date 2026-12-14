@@ -78,6 +78,8 @@ class FlutterWindow : public Win32Window {
   nycdesk::RendererStage renderer_stage_ = nycdesk::RendererStage::kDefault;
   bool health_check_done_ = false;
   int health_attempts_ = 0;
+  // 屏幕腿被遮挡的跳过次数（见 ShouldSkipHealthRound）：遮挡不是证据，但也不能永久卡住自证。
+  int occlusion_skips_ = 0;
   RenderFallbackPanel render_fallback_panel_;
   nycdesk::RegionSample last_sample_;
   nycdesk::RegionContent last_verdict_ = nycdesk::RegionContent::NoData;

@@ -112,6 +112,17 @@ inline RegionContent JudgeWindowFrame(const RegionSample& sample) {
   return RegionContent::Content;
 }
 
+/// 屏幕腿被别的窗口盖住时（另一块置顶/前台窗口压在我们客户区上），抓到的是**别人的像素**，
+/// 那一轮不算证据：既不能判 Blank（会把好界面换成 GDI 面板），也不能判 Content。
+/// 实测过一次：`SetForegroundWindow` 在后台进程里安静地失败，抓回来的是用户正在用的 IDE。
+/// 所以「没暴露」时先跳过重试，跳过 kMaxOcclusionSkips 次仍没暴露才按 NoData 走（让阶梯继续，
+/// 不能让一次遮挡把自证永久卡住）。
+constexpr int kMaxOcclusionSkips = 3;
+
+inline bool ShouldSkipHealthRound(bool exposed, int skips_so_far) {
+  return !exposed && skips_so_far < kMaxOcclusionSkips;
+}
+
 /// 渲染后端阶梯。顺序即「代价从低到高、对用户的侵入从小到大」：
 ///   默认 GL/ANGLE → 重建表面 → 软件渲染 → GDI 兜底。
 enum class RendererStage : std::uint8_t {
