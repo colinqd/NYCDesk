@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d0e49cf7bf7a7521",
-          "value": 26281,
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "64f6358e0c832cd8",
+          "value": 26297,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "abs_headroom": {
-          "digest": "8efbbe9bc19ad2e0",
-          "value": 313,
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "0791963ca2667a23",
+          "value": 329,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "files": {
-          "digest": "1c00e16c0db1f129",
-          "value": 1240,
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "1a08785d4897bde6",
+          "value": 1241,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "6d99ec19eca35820",
-          "value": "7cee601a4f4bbca6c3358bc6a6ff187efe03f6ba98de28b240cd4d94e11ba950",
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "40db7e101aed557a",
+          "value": "28ae55d9287675df3a1d11a3870583089f1ef8f586b0cb7e7319babde0fc4f44",
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f7bb8fe5ae18acd5",
-          "value": 1752038,
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "963837a4fa507796",
+          "value": 1753119,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
