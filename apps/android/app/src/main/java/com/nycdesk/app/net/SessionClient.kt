@@ -262,6 +262,17 @@ class SessionClient(
     val cameraSets: ParameterSetCache.Sets? get() = cameraParameterSets.snapshot()
 
     /**
+     * 摄像头这一路停下来了：把缓存的参数集清掉。
+     *
+     * 为什么停在流边界清：被控端下一次可能换分辨率/换设备，上一场那套 SPS 与新码流对不上，
+     * 按它 configure 出来的解码器尺寸与切分都是错的 —— 与 `VideoReceivePath.release` 对桌面
+     * 那一路同一条纪律（COL-264）。
+     */
+    fun resetCameraSets() {
+        cameraParameterSets.reset()
+    }
+
+    /**
      * 两路关键帧被判越过时的统一处置：一行取证 + 限频要 IDR。
      *
      * 取证那行是给现场用的（"为什么丢"要靠这几个数分辨：换编码器 / 尾巴被吃 / 中间丢片）：
