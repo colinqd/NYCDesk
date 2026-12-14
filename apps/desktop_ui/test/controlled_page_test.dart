@@ -1298,32 +1298,4 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('底部日志：一键清除只清界面缓冲，「查看全部」交给壳跳整页日志',
-      (WidgetTester tester) async {
-    final FakeLauncher launcher = FakeLauncher();
-    final ControlledSessionController controller = ControlledSessionController(
-      hostInstances: FakeHostInstanceService(),
-      launcher: launcher,
-      fixedPairCode: () => '246810',
-    );
-    await controller.allow();
-    final FakeHostProcess process = launcher.started.single;
-    await process.emit('port=52001');
-    await process.emit('session_tls=tls');
-    bool openedAll = false;
-    await pumpControlledPage(tester, controller, onOpenLogs: () => openedAll = true);
-    await tester.pumpAndSettle();
-    expect(controller.hostLog, isNotEmpty);
-
-    expect(find.byKey(const Key('controlledLogClear')), findsOneWidget);
-    await tapVisible(tester, 'controlledLogClear');
-    expect(controller.hostLog, isEmpty);
-    expect(find.textContaining('还没有宿主日志'), findsOneWidget,
-        reason: '清完必须当场回到空态，而不是留一屏旧行');
-
-    await tester.tap(find.byKey(const Key('controlledLogOpenAll')));
-    await tester.pumpAndSettle();
-    expect(openedAll, isTrue);
-    controller.dispose();
-  });
 }

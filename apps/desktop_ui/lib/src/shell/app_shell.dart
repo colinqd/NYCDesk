@@ -380,10 +380,6 @@ class _AppShellState extends State<AppShell> {
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
-      logBuffer: widget.logBuffer,
-      // 历史连接与信令服务器列表都在这张页面上，设置页不再有同名的第二份
-      // （COL-249），所以这里也不再需要"去设置里改"的入口。
-      onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget controlledPage = ControlledPage(
       controller: widget.controlled,
@@ -392,7 +388,6 @@ class _AppShellState extends State<AppShell> {
       settingsStore: widget.settingsStore,
       onSettingsChanged: _onSettingsChanged,
       signalingServers: widget.signalingServers,
-      onOpenLogs: () => _setTab(ShellTab.logs),
     );
     final Widget settingsPage = SettingsPage(
       settingsStore: widget.settingsStore,

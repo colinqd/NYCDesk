@@ -261,13 +261,13 @@ void main() {
     expectKey('pairingConnectField');
   });
 
-  testWidgets('顶栏不放日志入口；被控端底部日志的「查看全部」跳整页日志',
-      (WidgetTester tester) async {
+  testWidgets('日志只呈现在「日志」页：被控端/主控端都没有日志卡片', (WidgetTester tester) async {
     final LogBuffer buffer = memoryLogBuffer();
     addTearDown(buffer.dispose);
+
     await pumpShell(tester, initialTab: ShellTab.controlled, logBuffer: buffer);
 
-    // 顶栏只剩品牌：日志入口只有"页底 + 侧栏"两处，顶栏不许再出现任何按钮。
+    // 顶栏只剩品牌：日志入口不许从任何一侧页面上长回来。
     expect(
       find.descendant(of: find.byKey(const Key('appTopBar')), matching: find.byType(IconButton)),
       findsNothing,
@@ -276,28 +276,22 @@ void main() {
       find.descendant(of: find.byKey(const Key('appTopBar')), matching: find.byType(TextButton)),
       findsNothing,
     );
+    expect(find.byKey(const Key('controlledLogCard')), findsNothing);
+    expect(find.text('宿主日志'), findsNothing);
 
-    final Finder openAll = find.byKey(const Key('controlledLogOpenAll'));
-    expect(openAll, findsOneWidget);
-    await tester.ensureVisible(openAll);
+    await tester.tap(find.byKey(const Key('navItem-control')));
     await tester.pumpAndSettle();
-    await tester.tap(openAll);
+    expect(find.byKey(const Key('pairingLogCard')), findsNothing);
+    expect(find.text('连接日志'), findsNothing);
+
+    // 两页产生的行进的是同一个进程级缓冲；「日志」页是唯一读它的界面。
+    buffer.add('[nycdesk] 配对开始');
+    buffer.add('[host] port=52001');
+    await tester.tap(find.byKey(const Key('navItem-logs')));
     await tester.pumpAndSettle();
     expect(visibleTabIndex(tester), ShellTab.logs.index);
-    expect(find.byKey(const Key('logsPage')), findsOneWidget);
-  });
-
-  testWidgets('主控端底部日志的「查看全部」走同一个跳转', (WidgetTester tester) async {
-    final LogBuffer buffer = memoryLogBuffer();
-    addTearDown(buffer.dispose);
-    await pumpShell(tester, initialTab: ShellTab.control, logBuffer: buffer);
-
-    final Finder openAll = find.byKey(const Key('pairingLogOpenAll'));
-    expect(openAll, findsOneWidget);
-    await tester.ensureVisible(openAll);
-    await tester.pumpAndSettle();
-    await tester.tap(openAll);
-    await tester.pumpAndSettle();
-    expect(visibleTabIndex(tester), ShellTab.logs.index);
+    expectKey('logsPage');
+    expect(find.text('[nycdesk] 配对开始'), findsOneWidget);
+    expect(find.text('[host] port=52001'), findsOneWidget);
   });
 }

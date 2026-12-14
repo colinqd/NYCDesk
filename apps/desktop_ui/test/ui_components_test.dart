@@ -114,44 +114,6 @@ void main() {
     expect(find.text('BODY'), findsNothing);
   });
 
-  testWidgets('日志框默认收起，展开后显示等宽正文', (WidgetTester tester) async {
-    await _pump(
-      tester,
-      LogBox(
-        key: const Key('log'),
-        keyPrefix: 't',
-        title: '宿主日志',
-        lines: <String>['[nycdesk] 第一行', '[nycdesk] 第二行'],
-        emptyText: '空',
-      ),
-    );
-
-    expect(find.byKey(const Key('tText')), findsNothing);
-    expect(find.text('展开'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('tToggle')));
-    await tester.pump();
-    expect(find.byKey(const Key('tText')), findsOneWidget);
-    expect(find.textContaining('第二行'), findsOneWidget);
-    expect(find.text('收起'), findsOneWidget);
-  });
-
-  testWidgets('空日志框展开后说明为什么是空的', (WidgetTester tester) async {
-    await _pump(
-      tester,
-      LogBox(
-        key: const Key('log'),
-        keyPrefix: 't',
-        title: '宿主日志',
-        lines: const <String>[],
-        emptyText: '还没有宿主日志',
-      ),
-    );
-    await tester.tap(find.byKey(const Key('tToggle')));
-    await tester.pump();
-    expect(find.byKey(const Key('tEmpty')), findsOneWidget);
-    expect(find.byKey(const Key('tText')), findsNothing);
-  });
-
   testWidgets('状态徽标：文字与语气色，键落在文字上', (WidgetTester tester) async {
     await _pump(
       tester,

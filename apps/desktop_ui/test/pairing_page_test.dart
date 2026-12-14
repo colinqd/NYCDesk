@@ -9,12 +9,10 @@ import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
-import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_signaling_servers.dart';
 import 'support/fixtures.dart';
-import 'support/log_buffer_fixture.dart';
 import 'support/pairing_fakes.dart';
 import 'support/window.dart';
 
@@ -509,8 +507,6 @@ void main() {
           ]),
           endpointStore: FakeEndpointStore(loadError: '端点配置 x：配置里没有任何端点'),
           serverBookStore: books,
-          // 端点来源那一行现在并进「连接日志」这一张卡（NYCD-189），所以这里要给日志缓冲。
-          logBuffer: memoryLogBuffer(),
         ),
       ));
       await tester.pumpAndSettle();
@@ -893,31 +889,4 @@ void main() {
     expect(find.text('本机设备'), findsNothing);
   });
 
-  testWidgets('底部连接日志：清除与「查看全部」都在这一行的标题栏上', (WidgetTester tester) async {
-    final LogBuffer buffer = memoryLogBuffer();
-    bool openedAll = false;
-    addTearDown(buffer.dispose);
-    await tester.pumpWidget(MaterialApp(
-      home: PairingPage(
-        gateway: FakePairingGateway(<Future<PairingResult> Function()>[
-          () async => const PairingTimeout(),
-        ]),
-        logBuffer: buffer,
-        onOpenLogs: () => openedAll = true,
-      ),
-    ));
-    await tester.pumpAndSettle();
-    buffer.add('[nycdesk] 连接开始');
-    buffer.add('[nycdesk] 连接失败：timeout');
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('pairingLogClear')), findsOneWidget);
-
-    await tapVisible(tester, 'pairingLogClear');
-    expect(buffer.lines, isEmpty);
-    expect(find.text('本次运行还没有日志'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('pairingLogOpenAll')));
-    await tester.pumpAndSettle();
-    expect(openedAll, isTrue);
-  });
 }

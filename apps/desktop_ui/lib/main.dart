@@ -528,7 +528,6 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               audioChannel: audioChannel,
               hostAudioChannel: hostAudioChannel,
-              logBuffer: logBuffer,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
               signalingServers: signalingServers,
