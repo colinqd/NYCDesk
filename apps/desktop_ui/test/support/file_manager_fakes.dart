@@ -101,6 +101,14 @@ class FakeSideOps implements FileSideOps {
 
   final String? unavailableReasonValue;
 
+  /// 这一侧执不执行跨机复制的收发。默认 true（测试里两侧都当能力齐全），
+  /// 要验「被控端还没有通路」时置 false 并给一句原因。
+  @override
+  bool transferAvailable = true;
+
+  @override
+  String? transferUnavailableReason = '跨机复制还没有通路';
+
   /// 目标目录里已经存在的名字（冲突判定读它）。
   final Set<String> existing = <String>{};
 

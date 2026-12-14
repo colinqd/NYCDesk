@@ -392,8 +392,13 @@ class FileManagerController extends ChangeNotifier {
       return '${target.source.displayName}这一侧还不可用：'
           '${target.source.unavailableReason ?? '没有接入'}';
     }
-    if (!remoteOps.available) {
-      return remoteOps.unavailableReason ?? '被控端文件通道未接入';
+    if (!remoteOps.transferAvailable) {
+      // 跨机复制的字节由**被控端那一侧**执行（本机侧只提供源/落点），所以判据在 remoteOps：
+      // 能力层这一版只有被控端内部的操作，这里说的是「还缺哪一段」，而不是「被控端未接入」
+      // ——那两句会让用户去查错地方。
+      return remoteOps.transferUnavailableReason ??
+          remoteOps.unavailableReason ??
+          '跨机复制还没有通路';
     }
     return null;
   }

@@ -81,6 +81,13 @@ abstract class FileSideOps {
   /// 目标目录里是否已经有这个名字。冲突处置要**在动手之前**问，不能等覆盖完再问。
   Future<bool> exists(String directory, String name);
 
+  /// 跨机复制（本机 ↔ 这一侧）通不通。与 [available] 分开：
+  /// 被控端可以在「远端内部能删能改名」的同时**没有**「把本机文件推进来」的通路，
+  /// 两件事混成一个开关会让界面要么全部点亮、要么全部变灰。
+  bool get transferAvailable => available;
+
+  String? get transferUnavailableReason => unavailableReason;
+
   Future<void> remove({required String path, required bool isDirectory});
 
   Future<void> makeDirectory({required String directory, required String name});
@@ -128,6 +135,12 @@ class UnavailableFileSideOps implements FileSideOps {
   String? get unavailableReason => reason;
 
   Never _deny() => throw FileOpError(reason);
+
+  @override
+  bool get transferAvailable => false;
+
+  @override
+  String? get transferUnavailableReason => reason;
 
   @override
   Future<bool> exists(String directory, String name) async => false;

@@ -47,6 +47,7 @@ enum class Status : std::uint8_t {
   // 同一份数据换一个卷（跨盘/跨设备）。只有 rename 会产生它，而调用方对它的正确反应是
   // 「复制后删源」，不是「重试」或「报一个泛化的 I/O 错」。schema_rev 31 的 file_move
   // 靠这一档决定 mode=CopyDelete；与 IoError 混在一起就只能猜。
+  // 排在中继后（13）而不是 12：中继那一值已随 main 发布，枚举只追加不重排。
   CrossDevice = 13,
   // 磁盘空间不足。与 IoError 分开：用户能做的只有清理空间，重试无用。
   DiskFull = 14,

@@ -22,6 +22,15 @@ class LocalFileSideOps implements FileSideOps {
   @override
   String? get unavailableReason => null;
 
+  /// 跨机复制的字节由被控端那一侧执行，本机侧只提供源与落点 —— 所以这一侧永远是 false，
+  /// 判据落在 remoteOps（见 file_manager_controller 的 _transferBlockedReason）。
+  @override
+  bool get transferAvailable => false;
+
+  @override
+  String? get transferUnavailableReason =>
+      '本机侧不承担跨机复制的收发：那一半由被控端/能力层提供';
+
   @override
   Future<bool> exists(String directory, String name) async {
     final String path = localJoin(directory, name);

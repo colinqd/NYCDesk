@@ -10,6 +10,7 @@ import '../../native/frame_pull.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
 import '../session/remote_cursor.dart';
+import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import 'pairing_gateway.dart';
 
 /// 生产网关：把配对请求交给 `nycdesk_ffi.dll`，轮询既有会话线程的结束状态。
@@ -34,6 +35,10 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
   });
 
   final DesktopNative native;
+
+  /// 文件管理通道：老 DLL 没有那套导出时是 null（`FfiFileManager.supported` 为 false）。
+  @override
+  FileManagerChannel? get fileManagerChannel => native.fileManagerChannel;
   final NativeTextureRegistrar textureRegistrar;
   final int textureWidth;
   final int textureHeight;

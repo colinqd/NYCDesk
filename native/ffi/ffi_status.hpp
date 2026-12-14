@@ -71,13 +71,12 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
       // 那一处），而不是把「凭据被拒」洗成「连接超时」。
       return NYCDESK_ERR_IO;
     case Status::CrossDevice:
-      // 跨卷移动的内部结论：file_move 自己退化成「复制后删源」并回 mode=CopyDelete，
-      // 不该走到调用方。真漏到这里就按 IO 上报 —— 用户那一侧能做的只有重试或换目标盘。
+      // 只出现在 file_move 的 rename 路径上，由 file_manager 现场消化成「复制后删源」，
+      // 走不到 FFI。真漏到这里也只能按 IO 报，不能伪造成功。
       return NYCDESK_ERR_IO;
     case Status::DiskFull:
-      // 与 IO 分开的收益在本端：复制循环据此立刻停手，不再把剩下的条目一条条撞同一个墙。
-      // ABI 上没有独立的「磁盘满」码（加码要动 ABI 次版本），所以按 IO 交出；
-      // 用户看到的具体文案由协议错误码 FILE_DISK_FULL 承担（schema_rev 31）。
+      // ABI 上没有「磁盘满」这个码（加码要动 ABI 次版本与 Dart 绑定）。文件写操作的磁盘满
+      // 由协议错误码 FILE_DISK_FULL 上报；这里只是兜底，按 IO 报，绝不退化成成功。
       return NYCDESK_ERR_IO;
   }
   return kUnmappedStatus;
