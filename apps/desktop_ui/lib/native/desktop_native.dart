@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import '../src/session/remote_cursor.dart';
 import '../src/transfer/file_transfer_ffi.dart';
+import '../src/transfer/file_manager_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
 
@@ -763,6 +764,9 @@ class FfiDesktopNative
   }
 
   final NycdeskFfi _ffi;
+
+  /// 文件管理写操作（schema_rev 31）。老 DLL 缺符号时 [FfiFileManager.supported] 为 false。
+  late final FfiFileManager fileOps = FfiFileManager(_ffi.library);
   late final Pointer<Void> _instance;
   late final NativeCallable<EventCallbackNative> _eventCallable;
   final StreamController<DesktopFrame> _frameReady =

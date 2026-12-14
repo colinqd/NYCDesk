@@ -40,6 +40,7 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/file_manager_bridge.hpp"
 #include "nycdesk/media/audio_player.hpp"
 #include "nycdesk/session/audio_client.hpp"
 #include "nycdesk/session/cursor_client.hpp"
@@ -261,6 +262,12 @@ struct State {
   std::string transfer_peer;
   std::string transfer_path;
   std::string transfer_detail;
+
+  // v1.24 文件管理写操作（schema_rev 31）。请求只入队；应答/进度/结束以生成 codec 的
+  // JSON 交出，Dart 侧解同一份消息 —— 这一层不复制字段表。
+  std::shared_ptr<nycdesk::session::FileManagerBridge> file_manager{nullptr};
+  std::string file_op_json;
+  int32_t file_op_kind{-1};
 };
 
 std::atomic<std::int64_t> g_next_texture_token{1};
@@ -960,6 +967,34 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::lock_guard<std::mutex> lock(state->mutex);
     state->file_transfer = bridge;
     state->transfer_snapshot = NycdeskTransferInfo{};
+  }
+
+  // 文件管理的写操作挂在同一个常驻会话上（与浏览/传输共用通道）。一次性会话不挂：
+  // 那时没有 UI 在等应答，而排队会一直堆到进程退出。
+  if (persistent) {
+    auto manager = std::make_shared<nycdesk::session::FileManagerBridge>(
+        std::string(host) + ":" + std::to_string(static_cast<unsigned>(port)));
+    manager->set_event_sink([weak_state](const nycdesk::session::FileManagerBridge::Event& event) {
+      const std::shared_ptr<State> owner = weak_state.lock();
+      if (!owner) {
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        owner->file_op_json = event.json;
+        owner->file_op_kind = static_cast<int32_t>(event.kind);
+      }
+      const int32_t kind = static_cast<int32_t>(event.kind);
+      const std::uint8_t payload[4] = {static_cast<std::uint8_t>(kind & 0xFF),
+                                       static_cast<std::uint8_t>((kind >> 8) & 0xFF),
+                                       static_cast<std::uint8_t>((kind >> 16) & 0xFF),
+                                       static_cast<std::uint8_t>((kind >> 24) & 0xFF)};
+      EmitEvent(owner, NYCDESK_EVENT_FILE_OP, payload, sizeof(payload));
+    });
+    config.file_manager = manager;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->file_manager = manager;
+    state->file_op_kind = -1;
   }
 
   const std::shared_ptr<State> shared = state;
@@ -2520,6 +2555,12 @@ int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8, uint32_t 
 namespace {
 
 // 拿桥：调用方随后只调它的线程安全 Request*（内部互斥），不碰会话线程状态。
+std::shared_ptr<nycdesk::session::FileManagerBridge> FileManagerBridgeOf(
+    const std::shared_ptr<State>& state) {
+  std::lock_guard<std::mutex> lock(state->mutex);
+  return state->file_manager;
+}
+
 std::shared_ptr<nycdesk::session::FileTransferBridge> FileTransfer(const std::shared_ptr<State>& state) {
   std::lock_guard<std::mutex> lock(state->mutex);
   return state->file_transfer;
@@ -3071,6 +3112,150 @@ const char* nycdesk_transfer_detail(NycdeskInstance* instance) {
     return "";
   }
   return TransferString(instance->state, instance->state->transfer_detail);
+}
+
+// ---------------------------------------------------------------------------
+// v1.24 文件管理写操作（schema_rev 31，NYCD-264）
+// ---------------------------------------------------------------------------
+
+int32_t nycdesk_file_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  return FileManagerBridgeOf(instance->state) != nullptr ? 1 : 0;
+}
+
+int32_t nycdesk_file_list(NycdeskInstance* instance, const char* path,
+                          const char* page_token) {
+  if (instance == nullptr || path == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  return manager->RequestList(path, page_token == nullptr ? "" : page_token)
+             ? NYCDESK_OK
+             : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_mkdir(NycdeskInstance* instance, const char* path, int32_t parents) {
+  if (instance == nullptr || path == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  return manager->RequestMkdir(path, parents != 0) ? NYCDESK_OK : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_delete(NycdeskInstance* instance, const char* path, int32_t flags) {
+  if (instance == nullptr || path == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  const bool recursive = (flags & NYCDESK_FILE_DELETE_RECURSIVE) != 0;
+  return manager->RequestDelete(path, recursive) ? NYCDESK_OK : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_move(NycdeskInstance* instance, const char* from, const char* to) {
+  if (instance == nullptr || from == nullptr || to == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  return manager->RequestMove(from, to) ? NYCDESK_OK : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_rename(NycdeskInstance* instance, const char* path, const char* name) {
+  if (instance == nullptr || path == nullptr || name == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  return manager->RequestRename(path, name) ? NYCDESK_OK : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_stat(NycdeskInstance* instance, const char* const* paths,
+                          uint32_t count) {
+  if (instance == nullptr || (paths == nullptr && count != 0)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  std::vector<std::string> list;
+  list.reserve(count);
+  for (uint32_t index = 0; index < count; ++index) {
+    if (paths[index] == nullptr) {
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    }
+    list.emplace_back(paths[index]);
+  }
+  return manager->RequestStat(std::move(list)) ? NYCDESK_OK : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_copy(NycdeskInstance* instance, const char* copy_id,
+                          const char* const* sources, uint32_t count, const char* dest_dir,
+                          int32_t recursive, int32_t conflict) {
+  if (instance == nullptr || copy_id == nullptr || dest_dir == nullptr ||
+      (sources == nullptr && count != 0)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const auto manager = FileManagerBridgeOf(instance->state);
+  if (!manager) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  nycdesk::protocol::FileConflictPolicy policy = nycdesk::protocol::FileConflictPolicy::Fail;
+  switch (conflict) {
+    case NYCDESK_FILE_CONFLICT_OVERWRITE:
+      policy = nycdesk::protocol::FileConflictPolicy::Overwrite;
+      break;
+    case NYCDESK_FILE_CONFLICT_SKIP:
+      policy = nycdesk::protocol::FileConflictPolicy::Skip;
+      break;
+    case NYCDESK_FILE_CONFLICT_RENAME:
+      policy = nycdesk::protocol::FileConflictPolicy::Rename;
+      break;
+    default:
+      policy = nycdesk::protocol::FileConflictPolicy::Fail;
+      break;
+  }
+  std::vector<std::string> list;
+  list.reserve(count);
+  for (uint32_t index = 0; index < count; ++index) {
+    if (sources[index] == nullptr) {
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    }
+    list.emplace_back(sources[index]);
+  }
+  return manager->RequestCopy(copy_id, std::move(list), dest_dir, recursive != 0, policy)
+             ? NYCDESK_OK
+             : NYCDESK_ERR_NOT_FOUND;
+}
+
+int32_t nycdesk_file_op_kind(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return -1;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  return instance->state->file_op_kind;
+}
+
+const char* nycdesk_file_op_json(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->file_op_json);
 }
 
 

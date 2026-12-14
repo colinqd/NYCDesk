@@ -26,6 +26,7 @@
 #include <string_view>
 #include <vector>
 
+#include "nycdesk/errors_gen.hpp"
 #include "nycdesk/protocol_gen.hpp"
 
 namespace nycdesk {
@@ -66,6 +67,11 @@ enum class BrowseFailure : std::uint8_t {
 
 const char* BrowseFailureName(BrowseFailure failure) noexcept;
 
+// 失败 → wire 错误码。公开的理由：schema_rev 31 的写操作与浏览走**同一套**边界判定，
+// 两份映射表一定会在某一个分支上漂（一处把越界说成无权限，另一处说成不存在），
+// 而用户看到的动作提示会因此相反。
+protocol::ErrorCode BrowseFailureCode(BrowseFailure failure) noexcept;
+
 struct BrowseListing {
   BrowseFailure failure{BrowseFailure::None};
   std::string path{"."};  // 归一后的相对路径；请求方据此确认"列的是哪"
@@ -79,6 +85,35 @@ struct BrowseTarget {
   BrowseFailure failure{BrowseFailure::None};
   std::string relative;
   std::string absolute;
+  std::string detail;
+};
+
+// 一个**已存在**条目的两套路径（schema_rev 31 的写操作用）。
+//
+// 为什么必须同时给词法路径与解析后路径：删除/改名/移动作用的是**目录项本身**，
+// 不是链接目标。只用解析后路径会让「删一个指向目录的快捷方式」变成「删掉那个目录」——
+// 这是本功能最贵的一种错法。解析后路径只用来做**根内判定**（跳根一律拒）。
+struct BrowseEntryTarget {
+  BrowseFailure failure{BrowseFailure::None};
+  std::string relative;   // 归一后的相对路径
+  std::string absolute;   // 词法绝对路径（root + relative；不解析最后一段的链接）
+  std::string resolved;   // 解析后的绝对路径（用于根内判定与类型）
+  bool is_dir{false};
+  bool is_regular{false};
+  std::string detail;
+};
+
+// 一个**尚不存在**的目标（mkdir / 复制落点 / 移动目标）。
+//
+// 只允许最后一段是新的：父目录必须已存在、是目录、且在根内。不做隐式 mkdir -p——
+// file_mkdir 是唯一建目录的入口，而「复制时悄悄帮用户建了三层目录」无法回滚。
+struct BrowseNewTarget {
+  BrowseFailure failure{BrowseFailure::None};
+  std::string relative;   // 归一后的完整目标路径
+  std::string absolute;   // 词法绝对路径
+  std::string parent_relative;  // 父目录（归一后；根 = "."）
+  std::string parent_absolute;  // 父目录的解析后绝对路径
+  std::string base;             // 最后一段（已通过非法字符检查）
   std::string detail;
 };
 
@@ -96,6 +131,17 @@ BrowseTarget ResolveBrowseFile(const std::string& root, const std::string& path)
 
 // 求一个**目录**的绝对路径（上传落点用）：必须存在、是目录、且归一后在根内。
 BrowseTarget ResolveBrowseDirectory(const std::string& root, const std::string& path);
+
+// target 是否等于 parent 或在其下（逐分量比较，Windows 大小写不敏感）。
+// "移动 a 到 a/b" 这类会把自己搬进自己的操作必须靠它拦住。
+bool BrowsePathWithin(const std::string& parent, const std::string& target);
+
+// 一个已存在条目的词法路径 + 解析后路径（file_delete / file_move / file_rename 用）。
+BrowseEntryTarget ResolveBrowseEntry(const std::string& root, const std::string& path);
+
+// 一个尚不存在的目标（file_mkdir / 复制落点 / 移动目标用）。父目录必须已存在且在根内。
+BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::string& path,
+                                        bool allow_missing_parents = false);
 
 // 把浏览器接进会话：填协议应答（含错误码翻译）。宿主与单测共用这一份 ——
 // 单测若自己再写一遍"失败 → 错误码"的映射，映射改了一处就不会红。

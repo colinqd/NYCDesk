@@ -432,6 +432,7 @@ int main() {
   //                          ——TOFU 用；不建会话、不注册，拿到指纹不等于已信任
   //   v1.24 / 无协议变更   ：NYCDESK_ERR_RELAY_REJECTED（中继拒票自成一码；协议里的
   //                          RELAY_REJECTED / wire 26 早就有，缺的是 native 会话路径的映射）
+  //   v1.24 / schema_rev 31：nycdesk_file_* 一组导出 + NYCDESK_EVENT_FILE_OP（文件管理写操作）
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
   CHECK(NYCDESK_FFI_ABI == 0x00010018);
   const char* version = nycdesk_version();

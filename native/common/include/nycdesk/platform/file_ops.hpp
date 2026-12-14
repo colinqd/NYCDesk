@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <system_error>
 
 #include "nycdesk/common/status.hpp"
 
@@ -52,6 +53,21 @@ Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
 // 实测就是这么丢的（见 NYCD-86 报告）。落盘必须用「目标存在即失败」的原语，
 // 由调用方换下一个候选名，于是名字的占用与否由**改名本身**回答，不再有窗口。
 Status MoveFileNoReplace(const std::string& from, const std::string& to);
+
+// 一个路径的**目标**属性（跟随符号链接，与 file_list 的口径一致）。exists=false 只对应
+// NotFound；其余失败照样分档（权限/被占用/I/O），不折叠。
+struct PathInfo {
+  bool is_dir{false};
+  bool is_regular{false};
+  std::uint64_t size{0};
+  std::uint64_t mtime_ms{0};  // Unix 毫秒；0 = 未知
+};
+
+Status QueryPathInfo(const std::string& path, PathInfo* info);
+
+// std::error_code → Status。供只拿到 error_code 的调用方（std::filesystem）使用；分类口径
+// 必须与上面几个 OS 级函数一致，否则同一件事在两条路径上会得到不同的用户提示。
+Status StatusFromErrorCode(const std::error_code& error);
 
 }  // namespace platform
 }  // namespace nycdesk

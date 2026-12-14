@@ -39,6 +39,7 @@ namespace session {
 
 class PeerSession;      // 文件互传桥只在这个 TU 里碰它，头文件不必引入实现头。
 class FileTransferBridge;
+class FileManagerBridge;
 
 // 运行时输入注入队列（会话存活期间由 UI 线程写入、会话线程泵出）。
 //
@@ -568,6 +569,10 @@ struct ClientConfig {
   // 非空：RunVideoClient 每拍泵一次它（发起/推进/取消/接收）。空 = 整条分支空跑，
   // CLI 与一次性会话的行为逐字节不变 —— 这是本轮最要紧的一条等价性。
   std::shared_ptr<FileTransferBridge> file_transfer;
+
+  // 文件管理的请求桥（schema_rev 31）。非空：Attach 后每拍把 UI 排队的请求发出去。
+  // 空 = 整条分支空跑，老客户端与 CLI 的行为逐字节不变。
+  std::shared_ptr<FileManagerBridge> file_manager;
 };
 
 // ---------------------------------------------------------------------------

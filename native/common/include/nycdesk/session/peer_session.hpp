@@ -170,6 +170,33 @@ class PeerSession {
   using FileListResponseHandler = std::function<void(const protocol::FileList&)>;
   using FileGetResponseHandler = std::function<void(const protocol::FileGet&)>;
 
+  // 文件管理器的写操作（schema_rev 31，NYCD-264）。与浏览族同一条纪律：处理器**填好
+  // 应答**再返回，错误码由业务层给（会话层不认识 OS）。file_copy_start 的受理应答同样
+  // 由处理器填；受理后进度/结束两事件由宿主自己的循环推。
+  using FileMkdirHandler =
+      std::function<void(const protocol::FileMkdir& request, protocol::FileMkdir* response)>;
+  using FileDeleteHandler =
+      std::function<void(const protocol::FileDelete& request, protocol::FileDelete* response)>;
+  using FileMoveHandler =
+      std::function<void(const protocol::FileMove& request, protocol::FileMove* response)>;
+  using FileRenameHandler =
+      std::function<void(const protocol::FileRename& request, protocol::FileRename* response)>;
+  using FileStatHandler =
+      std::function<void(const protocol::FileStat& request, protocol::FileStat* response)>;
+  using FileCopyStartHandler = std::function<void(const protocol::FileCopyStart& request,
+                                                  protocol::FileCopyStart* response)>;
+  // 主控端的应答回调（请求 → 应答两个方向必须分开：宿主若把应答也交给请求处理器，
+  // 一次「建目录的结果」会被当成第二次建目录去执行）。
+  using FileMkdirResponseHandler = std::function<void(const protocol::FileMkdir&)>;
+  using FileDeleteResponseHandler = std::function<void(const protocol::FileDelete&)>;
+  using FileMoveResponseHandler = std::function<void(const protocol::FileMove&)>;
+  using FileRenameResponseHandler = std::function<void(const protocol::FileRename&)>;
+  using FileStatResponseHandler = std::function<void(const protocol::FileStat&)>;
+  using FileCopyStartResponseHandler = std::function<void(const protocol::FileCopyStart&)>;
+  // 主控端的只读回调：复制进度与结束（被控端不发这两条，收到说明方向不对）。
+  using FileCopyProgressHandler = std::function<void(const protocol::FileCopyProgress&)>;
+  using FileCopyDoneHandler = std::function<void(const protocol::FileCopyDone&)>;
+
   // keyframe_request（session.keyframe_request，id=7）。
   //
   // 这条消息有两个方向，各自有独立的处理器，因为它们是两件不同的事：
@@ -336,6 +363,16 @@ class PeerSession {
   // 走 Reliable 类（丢一条的结果是界面一直转圈），而 chunk/done 走 File 类（可让路）。
   Status SendFileList(const protocol::FileList& list);
   Status SendFileGet(const protocol::FileGet& reply);
+  // 写操作（schema_rev 31）的发送入口。请求与应答共用同一条消息，走 Reliable 类。
+  Status SendFileMkdir(const protocol::FileMkdir& message);
+  Status SendFileDelete(const protocol::FileDelete& message);
+  Status SendFileMove(const protocol::FileMove& message);
+  Status SendFileRename(const protocol::FileRename& message);
+  Status SendFileStat(const protocol::FileStat& message);
+  Status SendFileCopyStart(const protocol::FileCopyStart& message);
+  // 进度/结束只由被控端发；节流与顺序由 file_manager 保证，本层只编码入队。
+  Status SendFileCopyProgress(const protocol::FileCopyProgress& progress);
+  Status SendFileCopyDone(const protocol::FileCopyDone& done);
 
   // 光标通道（schema_rev 26）：三条消息各一个发送入口。与 input 同一条 Reliable 道 ——
   // 它们都是"晚 100 ms 用户就看得出"的消息，而单槽只保留最新的语义在发送侧
@@ -451,6 +488,42 @@ class PeerSession {
   }
   void SetFileGetResponseHandler(FileGetResponseHandler handler) {
     file_get_response_handler_ = std::move(handler);
+  }
+  void SetFileMkdirHandler(FileMkdirHandler handler) { file_mkdir_handler_ = std::move(handler); }
+  void SetFileDeleteHandler(FileDeleteHandler handler) {
+    file_delete_handler_ = std::move(handler);
+  }
+  void SetFileMoveHandler(FileMoveHandler handler) { file_move_handler_ = std::move(handler); }
+  void SetFileRenameHandler(FileRenameHandler handler) {
+    file_rename_handler_ = std::move(handler);
+  }
+  void SetFileStatHandler(FileStatHandler handler) { file_stat_handler_ = std::move(handler); }
+  void SetFileCopyStartHandler(FileCopyStartHandler handler) {
+    file_copy_start_handler_ = std::move(handler);
+  }
+  void SetFileCopyProgressHandler(FileCopyProgressHandler handler) {
+    file_copy_progress_handler_ = std::move(handler);
+  }
+  void SetFileCopyDoneHandler(FileCopyDoneHandler handler) {
+    file_copy_done_handler_ = std::move(handler);
+  }
+  void SetFileMkdirResponseHandler(FileMkdirResponseHandler handler) {
+    file_mkdir_response_handler_ = std::move(handler);
+  }
+  void SetFileDeleteResponseHandler(FileDeleteResponseHandler handler) {
+    file_delete_response_handler_ = std::move(handler);
+  }
+  void SetFileMoveResponseHandler(FileMoveResponseHandler handler) {
+    file_move_response_handler_ = std::move(handler);
+  }
+  void SetFileRenameResponseHandler(FileRenameResponseHandler handler) {
+    file_rename_response_handler_ = std::move(handler);
+  }
+  void SetFileStatResponseHandler(FileStatResponseHandler handler) {
+    file_stat_response_handler_ = std::move(handler);
+  }
+  void SetFileCopyStartResponseHandler(FileCopyStartResponseHandler handler) {
+    file_copy_start_response_handler_ = std::move(handler);
   }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
   void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
@@ -574,6 +647,20 @@ class PeerSession {
   FileDoneHandler file_done_handler_;
   FileCancelHandler file_cancel_handler_;
   FileListHandler file_list_handler_;
+  FileMkdirHandler file_mkdir_handler_;
+  FileDeleteHandler file_delete_handler_;
+  FileMoveHandler file_move_handler_;
+  FileRenameHandler file_rename_handler_;
+  FileStatHandler file_stat_handler_;
+  FileCopyStartHandler file_copy_start_handler_;
+  FileCopyProgressHandler file_copy_progress_handler_;
+  FileCopyDoneHandler file_copy_done_handler_;
+  FileMkdirResponseHandler file_mkdir_response_handler_;
+  FileDeleteResponseHandler file_delete_response_handler_;
+  FileMoveResponseHandler file_move_response_handler_;
+  FileRenameResponseHandler file_rename_response_handler_;
+  FileStatResponseHandler file_stat_response_handler_;
+  FileCopyStartResponseHandler file_copy_start_response_handler_;
   FileGetHandler file_get_handler_;
   FileListResponseHandler file_list_response_handler_;
   FileGetResponseHandler file_get_response_handler_;

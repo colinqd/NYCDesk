@@ -262,6 +262,88 @@ Status PeerSession::SendFileGet(const protocol::FileGet& reply) {
                         "file_get");
 }
 
+Status PeerSession::SendFileMkdir(const protocol::FileMkdir& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileMkdir(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_mkdir");
+}
+
+Status PeerSession::SendFileDelete(const protocol::FileDelete& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileDelete(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_delete");
+}
+
+Status PeerSession::SendFileMove(const protocol::FileMove& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileMove(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_move");
+}
+
+Status PeerSession::SendFileRename(const protocol::FileRename& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileRename(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_rename");
+}
+
+Status PeerSession::SendFileStat(const protocol::FileStat& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileStat(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_stat");
+}
+
+Status PeerSession::SendFileCopyStart(const protocol::FileCopyStart& message) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileCopyStart(message);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_copy_start");
+}
+
+Status PeerSession::SendFileCopyProgress(const protocol::FileCopyProgress& progress) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileCopyProgress(progress);
+  // 进度可以晚到，但不能丢，否则界面会在最后一秒前一直显示 0%。Reliable 类与目录应答
+  // 同一条理由：它比文件块轻得多，让路给输入之后再发不迟。
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_copy_progress");
+}
+
+Status PeerSession::SendFileCopyDone(const protocol::FileCopyDone& done) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileCopyDone(done);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_copy_done");
+}
+
 Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -1014,6 +1096,262 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
         }
       }
       return;
+    }
+  }
+
+  // 文件管理器的写操作（schema_rev 31，NYCD-264）。必须排在浏览族**之后**：file_rename
+  // 也带 path，而浏览族已经先按自己的判别键把写操作排除掉了（见 protocol_dispatch.hpp）。
+  // 请求 → 处理器填应答 → 发回；应答 → 只读回调。宿主从不发请求，客户端从不处理请求，
+  // 但两条分支都写在会话层，这样 FFI 侧不需要再判一次方向。
+  {
+    const protocol::FileOpKind op = protocol::ClassifyFileOpMessage(root);
+    switch (op) {
+      case protocol::FileOpKind::Mkdir: {
+        protocol::FileMkdir message{};
+        if (!protocol::DecodeFileMkdir(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_mkdir_response_handler_) {
+            try {
+              file_mkdir_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileMkdir response{};
+        response.path = message.path;
+        response.parents = message.parents;
+        response.reply = true;
+        if (file_mkdir_handler_) {
+          try {
+            file_mkdir_handler_(message, &response);
+          } catch (...) {
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file mkdir handler threw";
+          }
+        } else {
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileMkdir(response);
+        return;
+      }
+      case protocol::FileOpKind::Delete: {
+        protocol::FileDelete message{};
+        if (!protocol::DecodeFileDelete(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_delete_response_handler_) {
+            try {
+              file_delete_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileDelete response{};
+        response.path = message.path;
+        response.recursive = message.recursive;
+        response.permanent = true;
+        response.reply = true;
+        if (file_delete_handler_) {
+          try {
+            file_delete_handler_(message, &response);
+          } catch (...) {
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file delete handler threw";
+          }
+        } else {
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileDelete(response);
+        return;
+      }
+      case protocol::FileOpKind::Move: {
+        protocol::FileMove message{};
+        if (!protocol::DecodeFileMove(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_move_response_handler_) {
+            try {
+              file_move_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileMove response{};
+        response.from = message.from;
+        response.to = message.to;
+        response.reply = true;
+        if (file_move_handler_) {
+          try {
+            file_move_handler_(message, &response);
+          } catch (...) {
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file move handler threw";
+          }
+        } else {
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileMove(response);
+        return;
+      }
+      case protocol::FileOpKind::Rename: {
+        protocol::FileRename message{};
+        if (!protocol::DecodeFileRename(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_rename_response_handler_) {
+            try {
+              file_rename_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileRename response{};
+        response.path = message.path;
+        response.name = message.name;
+        response.reply = true;
+        if (file_rename_handler_) {
+          try {
+            file_rename_handler_(message, &response);
+          } catch (...) {
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file rename handler threw";
+          }
+        } else {
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileRename(response);
+        return;
+      }
+      case protocol::FileOpKind::Stat: {
+        protocol::FileStat message{};
+        if (!protocol::DecodeFileStat(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_stat_response_handler_) {
+            try {
+              file_stat_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileStat response{};
+        response.reply = true;
+        if (file_stat_handler_) {
+          try {
+            file_stat_handler_(message, &response);
+          } catch (...) {
+            response.ok = false;
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file stat handler threw";
+          }
+        } else {
+          response.ok = false;
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileStat(response);
+        return;
+      }
+      case protocol::FileOpKind::CopyStart: {
+        protocol::FileCopyStart message{};
+        if (!protocol::DecodeFileCopyStart(body, &message)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (message.reply) {
+          if (file_copy_start_response_handler_) {
+            try {
+              file_copy_start_response_handler_(message);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        protocol::FileCopyStart response{};
+        response.copy_id = message.copy_id;
+        response.sources = message.sources;
+        response.dest_dir = message.dest_dir;
+        response.recursive = message.recursive;
+        response.conflict = message.conflict;
+        response.reply = true;
+        if (file_copy_start_handler_) {
+          try {
+            file_copy_start_handler_(message, &response);
+          } catch (...) {
+            response.ok = false;
+            response.error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileIoError));
+            response.message = "file copy handler threw";
+          }
+        } else {
+          response.ok = false;
+          response.error_code =
+              std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileDenied));
+          response.message = "this endpoint does not serve remote file operations";
+        }
+        (void)SendFileCopyStart(response);
+        return;
+      }
+      case protocol::FileOpKind::CopyProgress: {
+        protocol::FileCopyProgress progress{};
+        if (!protocol::DecodeFileCopyProgress(body, &progress)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_copy_progress_handler_) {
+          try {
+            file_copy_progress_handler_(progress);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileOpKind::CopyDone: {
+        protocol::FileCopyDone done{};
+        if (!protocol::DecodeFileCopyDone(body, &done)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_copy_done_handler_) {
+          try {
+            file_copy_done_handler_(done);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileOpKind::None:
+        break;
     }
   }
 

@@ -156,7 +156,9 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // （被控端外放静音）。
   // schema_rev 30（NYCD-234）起 64 = 49 会话 + 15 信令：48/49 = file_list / file_get
   // （文件管理器：浏览远端目录 / 下载到手机）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 64);
+  // schema_rev 31（NYCD-264）起 72 = 57 会话 + 15 信令：50..57 = 建目录 / 删除 / 移动 /
+  // 改名 / 批量 stat / 复制 start / progress / done。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 72);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。
@@ -164,5 +166,7 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // schema_rev 29 起 36 条：+ HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED（35/36）。
   // schema_rev 30 起 42 条：+ FILE_DENIED / FILE_NOT_FOUND / FILE_ACCESS_DENIED /
   // FILE_IS_DIRECTORY / FILE_BUSY / FILE_NOT_DIRECTORY（37..42，文件管理器）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 42);
+  // schema_rev 31 起 46 条：+ FILE_EXISTS / FILE_RECURSIVE_REQUIRED / FILE_DISK_FULL /
+  // FILE_IO_ERROR（43..46，写操作）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 46);
 }

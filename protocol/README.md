@@ -183,6 +183,44 @@ CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份
 **上传落点**：`file_offer.target_dir`（可选，schema_rev 30 新增）指出落进哪个远端目录，
 判定走与 `file_list` **同一条**根校验；缺省 = 老行为（接收端自己的目录）。
 
+## 5.3 文件管理器的写操作（schema_rev 31，id 50–57）
+
+| id | 消息 | 方向 | 用途 |
+|---|---|---|---|
+| 50 | `file_mkdir` | both（请求/应答共用） | 建目录（可 `parents`） |
+| 51 | `file_delete` | both | 删除文件/目录（目录必须显式 `recursive`；直接删，不进回收站） |
+| 52 | `file_move` | both | 移动（同卷 rename 优先；跨卷复制+删除并回报 `mode`） |
+| 53 | `file_rename` | both | 同目录改名（基名） |
+| 54 | `file_stat` | both | 批量存在性/类型/大小/修改时间（排序与冲突判断） |
+| 55 | `file_copy_start` | both | 发起复制（源清单、目标目录、递归、冲突策略） |
+| 56 | `file_copy_progress` | server_to_client | 流式进度（条目/字节/当前名字） |
+| 57 | `file_copy_done` | server_to_client | 结束：逐条失败原因 + `partial` |
+
+**执行位置**：全部由被控端宿主执行。移动绝不实现成"下载再上传"——那会把改名字变成传整份
+文件，也做不出同一卷 rename 的原子性。
+
+**判别键**（线上无 id）：`reply` 区分请求/应答；每个操作另有 required 键：`parents`（mkdir）、
+`recursive`+`permanent`（delete）、`from`+`to`（move）、`name`（rename）、`paths`/`stats`（stat）、
+`sources`（copy_start）、`current`（progress）、`failures`（done）。`file_rename` 带 `path`，
+浏览族的判据必须先按这些键把它排除（`protocol_dispatch.hpp:ClassifyFileBrowseMessage`）。
+
+**语义**：
+* 移动 = 先 `MoveFileNoReplace`（不覆盖、原子）；`CrossDevice` 才退化为复制+删源，并在应答
+  `mode` 里如实写 `CopyDelete`。目标已存在 → `FILE_EXISTS`，两端都不动。
+* 删除 = **直接删**，应答 `permanent=true`；目录没给 `recursive` → `FILE_RECURSIVE_REQUIRED`，
+  用户确认后才递归。根本身不可删/改名/移动。
+* 复制按条目落盘：任一条失败（无权限/被占用/磁盘满/冲突）不中止整批；`done.partial=true` +
+  `failures[]` 逐条原因。`Fail`/`Overwrite`/`Skip`/`Rename` 四种冲突策略；目录合并，
+  文件按策略处理。
+* 路径口径与 rev 30 完全相同（相对根、`/` 分隔、`..`/符号链接跳出拒）。新建目标的父目录
+  必须已存在（`file_mkdir` 是唯一允许父链不存在的入口，`parents=true`）。
+* 大目录列表仍按 200 项/页 + `page_token`；复制的条目树由宿主枚举，不上线（避免撞
+  `max_message_bytes`）。
+
+**新错误码**（errors.toml 43–46）：`FILE_EXISTS` / `FILE_RECURSIVE_REQUIRED` /
+`FILE_DISK_FULL` / `FILE_IO_ERROR`。前三条对应"换名字/确认递归/清空间"三种不同动作，
+不许折叠成一句失败。
+
 ## 6. 改协议的流程（唯一合法路径）
 
 ```bash
