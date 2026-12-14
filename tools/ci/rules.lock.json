@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8a220a37c5478345",
-          "value": 25239,
-          "why": "NYCD-252 B5：dup 实测 24948 / cap 25239 / headroom 291（digest 4dae0739fadd；含抽夹具后的最终代码）"
+          "digest": "b7f9434f2fc97875",
+          "value": 25285,
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "abs_headroom": {
-          "digest": "33512007840ced1b",
-          "value": 291,
-          "why": "NYCD-252 B5：dup 实测 24948 / cap 25239 / headroom 291（digest 4dae0739fadd；含抽夹具后的最终代码）"
+          "digest": "3d3286f7cd19074f",
+          "value": 163,
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3c91607aeb1ba3cf",
-          "value": 24948,
-          "why": "NYCD-252 B5：250 ms 单源（新增 media/backlog_budget.hpp）+ 中继重试白名单 + 新测试套件，dup 实测 24948 / cap 25238 / headroom 290（把两份假中继脚手架抽进 tests/support/loopback_relay.hpp 之后的数）"
+          "digest": "4a83a5c26f2f8f44",
+          "value": 25122,
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "files": {
-          "digest": "6bd44ccbcb332868",
-          "value": 1193,
-          "why": "NYCD-252 B5：250 ms 单源（新增 media/backlog_budget.hpp）+ 中继重试白名单 + 新测试套件，dup 实测 24948 / cap 25238 / headroom 290（把两份假中继脚手架抽进 tests/support/loopback_relay.hpp 之后的数）"
+          "digest": "6d6e1059500ddb11",
+          "value": 1194,
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "46bfad1833b6d52a",
-          "value": "00117b412ed139d32b31abbfcb60e5b69e116f859a49fe1e193ee71ebcbe310c",
-          "why": "NYCD-252 B5 最终树：evidence_kind 短路修正后重跑 dup（24948 / cap 25239 / 余量 291，digest 00117b412ed1）"
+          "digest": "82464ceb9e7565db",
+          "value": "e7c80f5f8eef9539e81159a6cef3d95dfdbc51e0e9d8f1b11e96635dccf5bd9d",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "ed1d8e8a3e81ab0b",
-          "value": 1682591,
-          "why": "NYCD-252 B5 最终树：evidence_kind 短路修正后重跑 dup（24948 / cap 25239 / 余量 291，digest 00117b412ed1）"
+          "digest": "5701aa790b517586",
+          "value": 1685692,
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -71,7 +71,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "7e23c93177a036a8",
+          "digest": "a93e6a5cafaca8d7",
           "value": [
             {
               "count": 3,
@@ -99,9 +99,9 @@
               "why": "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
             },
             {
-              "count": 2,
+              "count": 3,
               "path": "docs/controlled-mode.md",
-              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪"
+              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪；§9.1 的对照表还要写清产品路径为什么刻意不传它"
             },
             {
               "count": 2,
@@ -127,6 +127,11 @@
               "count": 1,
               "path": "apps/desktop_ui/test/ffi_pairing_gateway_test.dart",
               "why": "「默认拒绝」与「显式降级」两条分支都要能走到，降级分支只能由测试开启"
+            },
+            {
+              "count": 1,
+              "path": "apps/desktop_ui/test/controlled_host_arguments_test.dart",
+              "why": "结构护栏必须列出宿主支持、但产品路径刻意不传的旗标；这里只断言它不在启动参数里，不是一条可用的不认证入口"
             },
             {
               "count": 1,
@@ -214,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "session_test_harness 移到 tests/native，authgate 白名单路径同步"
+          "why": "NYCD-257：authgate 白名单登记两处『刻意不传 --allow-unauthenticated』的文档与结构护栏声明点；docs/controlled-mode.md count 2→3。仅补理由，不放宽任何门禁阈值"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",
@@ -1723,6 +1728,45 @@
             "why": "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
           },
           "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+        }
+      }
+    },
+    "tools/ci/tls_cases.py": {
+      "keys": {
+        "case.tls_openssl_ca_pin_without_chain_is_chain_incomplete": {
+          "digest": "f2d6c0ce4fb003bd",
+          "value": "tls_openssl_ca_pin_without_chain_is_chain_incomplete",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_openssl_pin_mismatch_is_reported_as_pin_mismatch": {
+          "digest": "bb650d198a5f7c17",
+          "value": "tls_openssl_pin_mismatch_is_reported_as_pin_mismatch",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca": {
+          "digest": "36918b602a94af59",
+          "value": "tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_openssl_pinned_ca_accepts_pfx_identity_with_chain": {
+          "digest": "1b669d6c319d577a",
+          "value": "tls_openssl_pinned_ca_accepts_pfx_identity_with_chain",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_openssl_pinned_ca_rejects_foreign_leaf": {
+          "digest": "d8c4d90ba7875ed1",
+          "value": "tls_openssl_pinned_ca_rejects_foreign_leaf",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_openssl_pinned_ca_rejects_self_signed_leaf": {
+          "digest": "6ef587c1a4e00075",
+          "value": "tls_openssl_pinned_ca_rejects_self_signed_leaf",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
+        },
+        "case.tls_server_sends_no_post_handshake_session_ticket": {
+          "digest": "0b26390213188f9e",
+          "value": "tls_server_sends_no_post_handshake_session_ticket",
+          "why": "合并 origin/main（5a301fcf0，含 NYCD-254 的 tls_cases.py）后重锚：B5 引入 case.<名字> 逐条锁 + dup 24948→25122 的整合批增量（B5 自己没新增重复块；余量 163 属整合批，下一批先抽公共段）"
         }
       }
     },

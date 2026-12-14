@@ -184,6 +184,15 @@
       "steps": [
         "linux-media.transport"
       ]
+    },
+    {
+      "id": "linux-media-tls",
+      "title": "linux-media-tls",
+      "runner": "ubuntu",
+      "timeout_min": 15,
+      "steps": [
+        "linux-media.tls"
+      ]
     }
   ],
   "steps": [
@@ -644,6 +653,29 @@
         "kind": "regex",
         "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
         "format": "{pct}% passed failed={failed}/{total}"
+      }
+    },
+    {
+      "id": "linux-media.tls",
+      "gate": "linux-media-tls",
+      "job": "linux-media-tls",
+      "platforms": [
+        "linux"
+      ],
+      "cwd": ".",
+      "env": {
+        "NYCDESK_SRC": ".",
+        "NYCDESK_BUILD_DIR": "/tmp/nycdesk-linux-media-tls"
+      },
+      "argv": [
+        "bash",
+        "native/linux_media/container/run-tls-ci.sh"
+      ],
+      "timeout_min": 12,
+      "detail": {
+        "kind": "regex",
+        "regex": "TLS-CASES (?P<found>\\d+)/(?P<required>\\d+) required cases present -> (?P<verdict>PASS|FAIL)",
+        "format": "{found}/{required} required cases {verdict}"
       }
     }
   ]

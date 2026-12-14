@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include "nycdesk/common/display_topology_banner.hpp"
 #include "nycdesk/platform/display_topology_win.hpp"
 
 namespace {
@@ -13,19 +14,10 @@ constexpr COLORREF kBannerText = RGB(255, 255, 255);
 
 // 日志行刻意全 ASCII：stderr 在中文控制台上按 CP936 解码，UTF-8 写进去就是乱码，
 // 而这条日志的价值就在「原样贴给别人看」。面向用户的中文在提示条里（宽字符）。
+// 文案本身在 nycdesk/common/display_topology_banner.hpp —— 那是唯一能被单测钉住的位置。
 void LogLine(const std::string& line) {
   std::fprintf(stderr, "%s\n", line.c_str());
   ::OutputDebugStringA((line + "\n").c_str());
-}
-
-// 文案是「如实 + 可操作」：说清是什么、为什么、怎么恢复。含糊的「环境问题」等于没说。
-// 设备名与技术值不进这条：它们是窄字符日志里的内容，为了塞进 GUI 再做一次 UTF-8→UTF-16
-// 转换，就等于把 unlock_service 里那份转换再抄一份（dup 门禁实测会红）。
-std::wstring BannerText(const nycdesk::DisplayTopology& topology) {
-  return L"检测到本机只有虚拟/间接显示器（如 ToDesk 虚拟显示器），Flutter 窗口（含本程序）会显示为空白；"
-         L"启用物理显示器或改为直连输出后重启即可。  判定依据：活动输出 " +
-         std::to_wstring(topology.active) + L" 路，其中间接 " + std::to_wstring(topology.indirect) +
-         L" 路、直连 " + std::to_wstring(topology.direct) + L" 路";
 }
 
 }  // namespace
@@ -33,7 +25,7 @@ std::wstring BannerText(const nycdesk::DisplayTopology& topology) {
 nycdesk::platform::DisplayTopologyProbe ProbeDisplayTopology() {
   nycdesk::platform::DisplayTopologyProbe probe = nycdesk::platform::ProbeDisplayTopology();
   if (!probe.measured) {
-    // 没测出来就说没测出来：既不打 indirect_only=0（那是「有直连输出」的意思，会误导），
+    // 没测出来就说没测出来：既不打 state=ok（那是「有直连输出」的意思，会误导），
     // 也不弹提示条。枚举失败本身在字段里查（无桌面会话、驱动未就绪）。
     LogLine("[display_topology] unavailable");
     return probe;
@@ -55,8 +47,14 @@ DisplayTopologyBanner::~DisplayTopologyBanner() {
   }
 }
 
-void DisplayTopologyBanner::MaybeShow(HWND parent, const nycdesk::DisplayTopology& topology) {
-  if (parent == nullptr || banner_ != nullptr || !topology.indirect_only) {
+void DisplayTopologyBanner::MaybeShow(HWND parent, const nycdesk::platform::DisplayTopologyProbe& probe) {
+  // 没测出来就不弹：枚举失败时的默认拓扑是 no_outputs，照着弹会凭空告诉用户「没有任何显示输出」。
+  // 这个判断放在这里而不是调用点，是因为调用点只有一个却容易再长出一个。
+  if (parent == nullptr || banner_ != nullptr || !probe.measured) {
+    return;
+  }
+  const std::wstring text = nycdesk::DisplayTopologyBannerText(probe.topology);
+  if (text.empty()) {
     return;
   }
 
@@ -79,7 +77,6 @@ void DisplayTopologyBanner::MaybeShow(HWND parent, const nycdesk::DisplayTopolog
   font_ = ::CreateFontW(-::MulDiv(14, scale, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                         L"Microsoft YaHei UI");
-  const std::wstring text = BannerText(topology);
   banner_ = ::CreateWindowExW(0, L"STATIC", text.c_str(), WS_CHILD | WS_VISIBLE | SS_CENTER, 0, 0, client.right,
                               height_, parent, nullptr, ::GetModuleHandleW(nullptr), nullptr);
   if (banner_ == nullptr) {

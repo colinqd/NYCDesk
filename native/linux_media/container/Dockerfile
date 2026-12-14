@@ -14,6 +14,7 @@
 #
 # 镜像里装了什么、对应哪个开关：
 #   build-essential cmake ninja-build pkg-config  -> transport 级 + capture 级的构建工具
+#   libssl-dev                                    -> tls 级（OpenSSL；capture 级链接它）
 #   libx11-dev libxext-dev libxtst-dev            -> capture 级（Xlib / XShm / XTest）
 #   libxrandr-dev                                 -> capture 级（RandR 屏表：display_enum.cpp）
 #   libva-dev                                     -> capture 级（VA-API 能力探测，含 libva-drm）
@@ -21,7 +22,8 @@
 #                                                    注意：BSD 许可；不用 x264（GPL），理由见
 #                                                    native/linux_media/encoder_openh264.hpp
 #   xvfb x11-utils                                -> x11_display / x11_capture 套件的虚拟屏 + xdpyinfo
-# 只建 transport 级时这些包一个都不需要，见 .github/workflows/ci.yml 的 transport job。
+# 只建 transport 级时这些包一个都不需要；只建 tls 级时只需要 libssl-dev 与构建工具，
+# 见 .github/workflows/ci.yml 的 transport / tls 两条 job。
 
 FROM ubuntu:22.04
 
@@ -34,6 +36,7 @@ RUN apt-get update \
       cmake \
       ninja-build \
       pkg-config \
+      libssl-dev \
       libx11-dev \
       libxext-dev \
       libxrandr-dev \

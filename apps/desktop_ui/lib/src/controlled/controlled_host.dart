@@ -352,6 +352,68 @@ String? resolveControlledHostExecutable({
       isExecutable: isExecutable,
     );
 
+/// 文件通道的两个目录：浏览根（对方能看的地方）与接收目录（对方能写的地方）。
+///
+/// 为什么由桌面壳写死、而不是留给宿主 CLI 的缺省值：宿主收到 `--allow-file-transfer`
+/// 后，缺省浏览整个用户主目录、接收目录落在 `Downloads\NYCDesk`。产品里这两个值必须
+/// 与文档、测试说的是同一份；写在一处，改口径只改这里。
+class ControlledFileDirectories {
+  const ControlledFileDirectories({
+    required this.browseRoot,
+    required this.receiveDirectory,
+  });
+
+  /// null = 这台机器上拿不到主目录。此时不编一个路径，交给宿主按它自己的能力决定
+  /// （拿不到就如实拒绝），与 `native/host/main.cpp` 的缺省路径同一口径。
+  final String? browseRoot;
+  final String? receiveDirectory;
+}
+
+/// 解析文件通道目录。平台由参数决定，测试才能在任一平台上断言两个平台的拼法。
+ControlledFileDirectories controlledFileDirectories({
+  Map<String, String>? environment,
+  bool? isWindows,
+}) {
+  final Map<String, String> env = environment ?? Platform.environment;
+  final bool windows = isWindows ?? Platform.isWindows;
+  final String home = (windows ? env['USERPROFILE'] : env['HOME'])?.trim() ?? '';
+  if (home.isEmpty) {
+    return const ControlledFileDirectories(browseRoot: null, receiveDirectory: null);
+  }
+  final String separator = pathSeparatorFor(windows);
+  final String root = home.length > 1 && home.endsWith(separator)
+      ? home.substring(0, home.length - 1)
+      : home;
+  return ControlledFileDirectories(
+    browseRoot: root,
+    receiveDirectory: '$root${separator}Downloads${separator}NYCDesk-recv',
+  );
+}
+
+/// 提前建出接收目录，返回它的路径（null = 拿不到主目录）。
+///
+/// 宿主第一次接收文件时自己也会建；这里提前建是为了让用户能在资源管理器里看到
+/// 文件会落在哪。建不出来不阻断启动——宿主落盘失败时会如实回 `file_reject`，
+/// 而壳不该因为一个目录把「允许被控」整体挡掉。
+String? ensureControlledFileReceiveDirectory({
+  Map<String, String>? environment,
+  bool? isWindows,
+}) {
+  final String? path = controlledFileDirectories(
+    environment: environment,
+    isWindows: isWindows,
+  ).receiveDirectory;
+  if (path == null) {
+    return null;
+  }
+  try {
+    Directory(path).createSync(recursive: true);
+  } on Object {
+    // 见上：目录建不出来是宿主落盘那一步的事，不是启动这一句的事。
+  }
+  return path;
+}
+
 /// 被控宿主的启动参数。
 ///
 /// 单独抽成纯函数：这些参数是设置页与被控能力之间**唯一的**接线，
@@ -364,6 +426,8 @@ List<String> controlledHostArguments({
   required String pairCode,
   required ControlledSettings settings,
   SignalingServerEntry? signalingServer,
+  Map<String, String>? environment,
+  bool? isWindows,
 }) {
   // 0 是旧设置文件里的遗留值（一次性会话时代"随便给个端口"），--serve 下没有这个自由度。
   final int listenPort = effectiveListenPort(settings.listenPort);
@@ -405,6 +469,26 @@ List<String> controlledHostArguments({
   // 宿主侧三个参数仍是显式授权入口（不给就拒绝），CLI 的 `--no-input` / `--deny-media`
   // 是测试与取证用的反方向开关，桌面壳永远不传它们。
   arguments.addAll(<String>['--allow-camera', '--allow-audio', '--allow-input']);
+  // 文件通道：与上面三个 --allow-* 同一哲学（用户 2026-12-14 定）。宿主侧
+  // `--allow-file-transfer` 是默认拒绝的唯一入口；漏传它，主控端的目录浏览与双向传输
+  // 都会拿到 FILE_DENIED，而界面看不出是"壳没接这一位"。
+  //
+  // 两个目录写死而不是跟随宿主 CLI 的缺省值：浏览根 = 用户主目录，接收目录 =
+  // `Downloads\NYCDesk-recv`（与用户自己的下载分开）。宿主首次接收时会建接收目录，
+  // 壳在启动前也提前建一次（见 ensureControlledFileReceiveDirectory）。
+  final ControlledFileDirectories fileDirectories = controlledFileDirectories(
+    environment: environment,
+    isWindows: isWindows,
+  );
+  arguments.add('--allow-file-transfer');
+  final String? browseRoot = fileDirectories.browseRoot;
+  if (browseRoot != null) {
+    arguments.addAll(<String>['--browse-root', browseRoot]);
+  }
+  final String? receiveDirectory = fileDirectories.receiveDirectory;
+  if (receiveDirectory != null) {
+    arguments.addAll(<String>['--file-recv-dir', receiveDirectory]);
+  }
   // 不传 = TLS（宿主默认）。桌面壳不提供关闭入口：加密不是可选项，明文只剩宿主的
   // CLI 开发开关（测试/bench 显式传），生产路径上不存在第二条入口。
   // 列表里选中一台 = 注册到它（没有"是否挂信令"的开关）。
@@ -460,6 +544,10 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
           pairCode: pairCode,
           settings: settings,
           signalingServer: _signalingServer?.call(),
+          // 目录口径按**完整**环境算：构造函数的 environment 是覆盖项（测试常用它指
+          // NYCDESK_HOST_EXE），只拿它拼路径会在覆盖表不含 USERPROFILE/HOME 时把
+          // 文件通道的目录悄悄丢掉。父进程环境 + 覆盖，两边都与 Process.start 一致。
+          environment: <String, String>{...Platform.environment, ...environment},
         ),
         // 壳退出（含崩溃、被强杀）后宿主靠这一位自己收工。少这一位留下的就是一个
         // 没有界面的孤儿：进程在、界面没了、锁被占，用户无路可走。
@@ -499,6 +587,11 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     }
     final File logFile = _newLogFile();
     final ControlledSettings current = _settings();
+    // 接收目录在宿主启动前建好：让用户能在资源管理器里看到文件会落在哪。建不出来
+    // 不阻断——宿主第一次接收时会再试，失败会如实回 file_reject。
+    ensureControlledFileReceiveDirectory(
+      environment: <String, String>{...Platform.environment, ...environment},
+    );
     // NYCDESK_ALLOW_INJECT：Windows 平台层那条注入闸门（见 main.cpp 的
     // PlatformInjectGateOpen）。与 --allow-input 一样**一律给**——两段闸门同时打开才注入，
     // 少一段的症状是「日志说 granted、目标窗口一动不动」。

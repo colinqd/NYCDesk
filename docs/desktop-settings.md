@@ -39,6 +39,7 @@
 | `controlled.bitrate_kbps` | `0` / `4000` / `3000` / `2000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000）。**不是每个值都能配每档宽度**，见 §2.1 |
 | ~~`controlled.allow_remote_input`~~ | — | — | **已删除**（COL-249，用户 2026-12-10）：桌面壳启动宿主时恒定带 `--allow-input`，界面上没有关闭入口。旧文件里这个键被忽略，保存一次后消失 |
 | ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
+| ~~`controlled.allow_file_transfer`~~ | — | — | **不存在这个设置项**（用户 2026-12-14 定）：桌面壳启动宿主时恒定带 `--allow-file-transfer`，并写死 `--browse-root`（用户主目录）与 `--file-recv-dir`（`Downloads\NYCDesk-recv`）；界面上没有开关。口径与风险见 `docs/controlled-mode.md` §9 |
 | ~~`controlled.tls`~~ | — | — | **已删除**（COL-38/COL-40，2026-12-12）：会话通道加密不是设置项。宿主默认 TLS，桌面壳不提供关闭入口；旧文件里的 `plaintext` 被忽略，保存一次后消失 |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
 

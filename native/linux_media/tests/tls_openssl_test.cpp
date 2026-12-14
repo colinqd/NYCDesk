@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <openssl/evp.h>
+#include <openssl/pkcs12.h>
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -1110,6 +1111,142 @@ TEST(tls_openssl_pinned_ca_rejects_foreign_leaf) {
   CHECK_EQ(own_ca.status, Status::PinMismatch);
   CHECK(own_ca.peer_pin == foreign_pin);
   CHECK(own_ca.exchanged.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Linux 宿主**发链**（NYCD-254 的第二半）：运维签发的 PKCS#12 里带着中间 CA 时，
+// 宿主必须把它随叶子一起发出去，否则钉中间 CA 的主控端会稳定拿到 ChainIncomplete
+// （客户端侧算不出签发者）。改前 `LoadPfxIdentity` 把 `PKCS12_parse` 返回的 extra 直接
+// 释放，Linux 宿主永远只发叶子 —— Windows 侧（Schannel 带 PFX 的链）没有这个问题。
+// ---------------------------------------------------------------------------
+
+// 把「叶子 + 私钥 + 随链 CA」写成一个 PKCS#12，即运维签发身份的形态。
+bool WritePfxWithChain(const std::string& path, const CertPair& leaf, const CertPair& ca) {
+  STACK_OF(X509)* chain = sk_X509_new_null();
+  if (chain == nullptr) {
+    return false;
+  }
+  X509_up_ref(ca.cert);  // PKCS12_create 不增引用计数，栈自己持有一份
+  if (sk_X509_push(chain, ca.cert) == 0) {
+    sk_X509_pop_free(chain, X509_free);
+    return false;
+  }
+  PKCS12* pfx = PKCS12_create(nullptr, "nycdesk-host", leaf.key, leaf.cert, chain, 0, 0, 0, 0, 0);
+  sk_X509_pop_free(chain, X509_free);
+  if (pfx == nullptr) {
+    return false;
+  }
+  unsigned char* der = nullptr;
+  const int length = i2d_PKCS12(pfx, &der);
+  PKCS12_free(pfx);
+  if (length <= 0 || der == nullptr) {
+    return false;
+  }
+  FILE* file = std::fopen(path.c_str(), "wb");
+  const bool written =
+      file != nullptr && std::fwrite(der, 1, static_cast<std::size_t>(length), file) == static_cast<std::size_t>(length);
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+  OPENSSL_free(der);
+  return written;
+}
+
+// 产品服务端身份（这里是从 PFX 读出来的那份）+ 钉中间 CA 的产品客户端。
+PinRunOutcome RunPinnedClientAgainstIdentity(TlsServerIdentity* identity, const std::string& pin) {
+  PinRunOutcome outcome;
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  if (listener == nullptr) {
+    outcome.status = Status::Internal;
+    return outcome;
+  }
+  std::shared_ptr<ServerOutcome> server;
+  std::thread thread([&]() { server = RunServerOnce(listener, identity, "pong"); });
+
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  const Status dialed = Dial(MakeEndpoint(port), 5000, &raw_socket);
+  if (!nycdesk::IsOk(dialed) || raw_socket == nullptr) {
+    thread.join();
+    outcome.status = nycdesk::IsOk(dialed) ? Status::IoError : dialed;
+    return outcome;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> socket(raw_socket);
+  TlsProvider* raw_provider = nullptr;
+  if (!nycdesk::IsOk(CreateTlsProvider(&raw_provider)) || raw_provider == nullptr) {
+    thread.join();
+    outcome.status = Status::Internal;
+    return outcome;
+  }
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  outcome.status = provider->Handshake(socket.get(), "127.0.0.1", pin, PeerPinSubject::kIssuerCA, 5000);
+  outcome.peer_pin.assign(provider->PeerPin());
+  if (nycdesk::IsOk(outcome.status)) {
+    const std::string ping = "ping";
+    (void)provider->Write(MakeSpan(reinterpret_cast<const std::uint8_t*>(ping.data()), ping.size()));
+    char buffer[16] = {0};
+    std::size_t got = 0;
+    (void)provider->SetTimeout(2000, 2000);
+    for (int attempt = 0; attempt < 20 && got == 0; ++attempt) {
+      if (!nycdesk::IsOk(provider->Read(buffer, sizeof(buffer), &got))) {
+        break;
+      }
+    }
+    outcome.exchanged.assign(buffer, got);
+  }
+  provider->Close();
+  socket->Close();
+  thread.join();
+  outcome.server_handshaked = server != nullptr && nycdesk::IsOk(server->handshaked) ? 1 : 0;
+  return outcome;
+}
+
+// PKCS#12 里带中间 CA 的宿主身份 → 钉中间 CA 的主控端必须能连上（`Ok`），而且认下的
+// 身份就是那张 CA。改前这条的连接结果是 ChainIncomplete：宿主只发了叶子。
+TEST(tls_openssl_pinned_ca_accepts_pfx_identity_with_chain) {
+  CertPair ca;
+  CertPair leaf;
+  CHECK(MakeCert("nycd254-host-ca", nullptr, true, &ca));
+  CHECK(MakeCert("nycd254-host-leaf", &ca, false, &leaf));
+  if (!ca || !leaf) {
+    return;
+  }
+  char pattern[] = "/tmp/nycdesk-pfx-chain-XXXXXX";
+  const char* created_dir = ::mkdtemp(pattern);
+  CHECK(created_dir != nullptr);
+  if (created_dir == nullptr) {
+    return;
+  }
+  const std::string directory(created_dir);
+  const std::string pfx_path = directory + "/host.pfx";
+  CHECK(WritePfxWithChain(pfx_path, leaf, ca));
+
+  TlsServerIdentityOptions options;
+  options.pfx_path = pfx_path;
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityInfo info;
+  const Status created = CreateTlsServerIdentity(options, &raw_identity, &info);
+  std::fprintf(stdout, "  identity status=%s error=\"%s\"\n", nycdesk::StatusName(created), info.error.c_str());
+  CHECK_EQ(created, Status::Ok);
+  if (raw_identity != nullptr) {
+    std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+    // 身份对象自己报的 pin 是**叶子**的（客户端要钉叶子时用它）；这里要钉的是 CA，
+    // 所以期望值从夹具里的 CA 算，不从被测身份对象取。
+    const std::string ca_pin = SpkiPinOf(ca.cert);
+    CHECK(SpkiPinOf(leaf.cert) != ca_pin);
+    const PinRunOutcome outcome = RunPinnedClientAgainstIdentity(identity.get(), ca_pin);
+    std::fprintf(stdout, "  pinned-ca client: status=%s peer_pin=%.16s... exchanged=\"%s\" host_leak=%s\n",
+                 nycdesk::StatusName(outcome.status), outcome.peer_pin.c_str(), outcome.exchanged.c_str(),
+                 std::string(identity->SpkiPin()).c_str());
+    CHECK_EQ(outcome.server_handshaked, 1);
+    CHECK_EQ(outcome.status, Status::Ok);
+    CHECK(outcome.peer_pin == ca_pin);
+    CHECK(outcome.exchanged == "pong");
+  }
+
+  // 收尾：删掉自己建的临时文件与目录（失败路径也要走到）。
+  (void)::unlink(pfx_path.c_str());
+  (void)::rmdir(directory.c_str());
 }
 
 }  // namespace

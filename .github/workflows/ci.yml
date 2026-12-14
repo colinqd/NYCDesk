@@ -542,3 +542,50 @@ jobs:
           name: logs-linux-media
           path: build/ci/logs/**
           if-no-files-found: ignore
+
+  # TLS 级单独一条车道（NYCD-254 的后续）：`tls_openssl.cpp` 原来只在 capture 级编译，
+  # 而 capture 级要 X11/libva/openh264 —— 它在任何车道里都没被编过，于是「钉中间 CA 只比
+  # SPKI 不验签发」这个 P0 活了很久。本车道只装 libssl-dev，把那个文件真的编进来、真的跑用例。
+  linux-media-tls:
+    name: linux-media-tls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # libssl-dev 是这条车道唯一的外部依赖：缺了就在 configure 期 FATAL（find_package REQUIRED），
+      # 不许用 continue-on-error / 跳过换绿 —— 那等于把「没编」说成「编过了」。
+      - name: 构建工具 + OpenSSL 开发包
+        run: sudo apt-get update && sudo apt-get install -y build-essential libssl-dev pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/AppData/Local/pip/Cache
+          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
+      - name: 固定 cmake / ninja
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
+        shell: bash
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "pip-scripts=$scripts"
+          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
+          echo "$scripts" >> "$GITHUB_PATH"
+      - name: 工具链 pin（gcc 版本只记录）
+        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
+      - name: TLS 级构建 + 用例（逐条核对必需用例名，含两条坏输入）
+        run: python tools/ci/ci_step.py --step linux-media.tls
+      - name: annotations（失败原因写进 annotation）
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python tools/ci/ci_step.py --annotate linux-media-tls
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-linux-media-tls
+          path: build/ci/logs/**
+          if-no-files-found: ignore

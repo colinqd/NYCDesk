@@ -143,3 +143,47 @@
 - 计划任务的**注册/查询/删除**在本机真跑（见 `NYCD-66`（Captain drive 里的报告））。
 - **登录触发**与**崩溃后自动拉回**需要注销/等待下一个计划任务周期，构建机上标 DEFERRED，
   用户侧验证步骤写在 `README-autostart.md` 末尾。
+
+## 9. 文件通道：桌面壳的固定目录口径（2026-12-14）
+
+宿主侧文件通道**默认拒绝**，`--allow-file-transfer` 是唯一放行入口；桌面壳从
+`controlledHostArguments()` 恒定传它。与摄像头/麦克风/输入同一哲学：界面上没有开关，
+拿到配对码的人本来就能看屏幕、能操作桌面，文件读写不是更大的权限。
+
+| 参数 | 值 | 为什么 |
+|---|---|---|
+| `--allow-file-transfer` | 恒传 | 不传时主控端的目录浏览与双向传输一律 `FILE_DENIED`，而界面只会显示"被控端没有开启文件通道" |
+| `--browse-root` | `%USERPROFILE%`（Linux `$HOME`） | 浏览根是「对方能看的地方」，口径固定在用户主目录，不跟随宿主 CLI 的隐式缺省 |
+| `--file-recv-dir` | `%USERPROFILE%\Downloads\NYCDesk-recv`（Linux `$HOME/Downloads/NYCDesk-recv`） | 接收目录是「对方能写的地方」，与用户自己的下载分开；壳在启动宿主前创建，宿主首次接收时也会创建 |
+
+实现：`apps/desktop_ui/lib/src/controlled/controlled_host.dart` 的
+`controlledFileDirectories()` 与 `controlledHostArguments()`；单测
+`apps/desktop_ui/test/controlled_host_arguments_test.dart` 断言三条参数与两个目录值，
+把任一条从参数表里删掉，测试必须变红。另有一条**结构护栏**：测试直接读
+`native/host/main.cpp` 里 `is("--allow-*")` 的解析分支，与壳输出的 `--allow-*` 集合
+做双向比对——宿主新增/删除一个授权位、或壳漏传/多传一个，都会红。
+
+### 9.1 宿主授权参数对照（接了什么、刻意不接什么）
+
+| 宿主参数 | 桌面壳 | 原因 |
+|---|---|---|
+| `--allow-input` / `--allow-camera` / `--allow-audio` | 传 | 产品默认开（用户 2026-12-10 定），界面无开关 |
+| `--allow-file-transfer` | 传 | 本文件通道的唯一放行入口；不传则浏览/传输一律 `FILE_DENIED` |
+| `--browse-root` / `--file-recv-dir` | 传 | 产品口径固定为用户主目录与 `Downloads\NYCDesk-recv` |
+| `--send-file` | 不传 | 这是"宿主主动发一份文件"的 CLI 用法；产品里发送由主控端在会话中发起，壳不该每启一个宿主就推一个文件 |
+| `--allow-unauthenticated` | 不传 | 显式声明"不认证"的回环/协议测试开关；传它等于关掉配对码/SRP 闸门 |
+| `--no-input` / `--deny-media` | 不传 | 反方向调试开关，桌面壳永远不传 |
+| `--camera-synthetic` / `--audio-synthetic` / `--cursor-synthetic` | 不传 | CI/取证用的合成设备与指针，产品路径不传 |
+
+已知文档缺口（未在本单修改）：宿主 `--help` 文本没有列 `--allow-file-transfer` /
+`--browse-root` / `--file-recv-dir`，命令行用户无法从帮助发现文件通道。补它要改原生
+`main.cpp` 并重跑原生构建，留给下一单。
+
+路径由 `Platform.environment` 的 `USERPROFILE` / `HOME` 拼出，不硬编码用户名；拿不到
+主目录时只传 `--allow-file-transfer`，由宿主按它自己的能力决定（拿不到就如实拒绝，
+不编一个"看起来能用"的路径）。
+
+**风险声明（可直接转给用户）**：拿到配对码的人连上即可浏览该用户主目录、往 `Downloads\NYCDesk-recv` 写文件。
+文件通道开启后，持有配对码并完成会话的主控端还可以读取用户从远端选中的文件。这与
+「能看屏幕、能注入键鼠」是同一条信任边界，不是新增的第二条；不接受这一点只能靠不把
+配对码给出去。
