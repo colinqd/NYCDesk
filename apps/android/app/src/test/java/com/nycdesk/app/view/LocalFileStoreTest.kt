@@ -1,0 +1,104 @@
+package com.nycdesk.app.view
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+
+/**
+ * 本机侧动作落在真实临时目录上：要验证的正是「真的建出来了 / 真的删掉了 / 取消不留半截」，
+ * 用假文件系统测不到这几条。临时目录带唯一前缀，tearDown 无条件删除（失败路径也要删）。
+ */
+class LocalFileStoreTest {
+
+    private lateinit var root: File
+    private val store = LocalFileStore()
+
+    @Before
+    fun setUp() {
+        root = File(System.getProperty("java.io.tmpdir"), "nycdesk-fm-" + System.nanoTime())
+        require(root.mkdirs()) { "无法创建临时目录" }
+    }
+
+    @After
+    fun tearDown() {
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun `建目录、重命名、删除都真的落在磁盘上`() {
+        val created = store.makeDirectory(root, "docs")
+        assertTrue(created.isDirectory)
+
+        runCatching { store.makeDirectory(root, "docs") }
+            .onSuccess { throw AssertionError("同名目录必须被拒绝") }
+
+        val file = File(root, "a.txt").apply { writeText("x") }
+        val renamed = store.rename(file, "b.txt")
+        assertFalse(file.exists())
+        assertTrue(renamed.exists())
+
+        val tree = File(created, "inner").apply { mkdirs() }
+        File(tree, "deep.txt").writeText("deep")
+        store.delete(created)
+        assertFalse(created.exists())
+    }
+
+    @Test
+    fun `复制文件：进度回调单调递增到最后一块`() {
+        val source = File(root, "big.bin").apply { writeBytes(ByteArray(200 * 1024) { 1 }) }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        var lastDone = 0L
+        var lastTotal = 0L
+        val copied = store.copy(source, targetDir, "big.bin", onBytes = { done, total ->
+            assertTrue("进度不许回退", done >= lastDone)
+            lastDone = done
+            lastTotal = total
+        })
+        assertEquals(200L * 1024, copied.length())
+        assertEquals(200L * 1024, lastDone)
+        assertEquals(200L * 1024, lastTotal)
+    }
+
+    @Test
+    fun `中途取消：不留下半截文件`() {
+        val source = File(root, "huge.bin").apply { writeBytes(ByteArray(256 * 1024) { 2 }) }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        var chunks = 0
+        val failure = runCatching {
+            store.copy(source, targetDir, "huge.bin", onBytes = { _, _ -> chunks++ }, cancelled = {
+                chunks >= 1
+            })
+        }.exceptionOrNull()
+        assertTrue(failure is FmCancelled)
+        assertFalse(File(targetDir, "huge.bin").exists())
+    }
+
+    @Test
+    fun `复制目录：整棵复制过来，文件名与层级不变`() {
+        val source = File(root, "tree").apply { mkdirs() }
+        File(source, "inner").mkdirs()
+        File(source, "inner/deep.txt").writeText("deep")
+        File(source, "top.txt").writeText("top")
+        val targetDir = File(root, "out").apply { mkdirs() }
+
+        store.copy(source, targetDir, "tree")
+        assertTrue(File(targetDir, "tree/top.txt").exists())
+        assertTrue(File(targetDir, "tree/inner/deep.txt").exists())
+    }
+
+    @Test
+    fun `列目录：目录大小记 0，文件记真实字节`() {
+        File(root, "a.txt").writeText("hello")
+        File(root, "sub").mkdirs()
+        val listed = store.list(root)
+        assertEquals(2, listed.size)
+        val file = listed.single { it.name == "a.txt" }
+        assertEquals(5L, file.size)
+        assertFalse(file.isDir)
+        assertTrue(listed.single { it.name == "sub" }.isDir)
+    }
+}
