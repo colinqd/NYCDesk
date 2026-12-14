@@ -1519,6 +1519,17 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t camera_dropped_stale = 0;
   std::uint64_t camera_send_failures = 0;
   bool camera_congested = false;
+  // 摄像头那一路**自己**的按需 IDR 账（NYCD-256）。
+  //
+  // 为什么必须各自一份：桌面与摄像头是两个编码器、两条独立的参考链、两块独立的解码器。
+  // 共用一份账时，一颗给桌面要的 IDR 就把摄像头那 500ms 的合并窗口吃掉（反之亦然），
+  // 而这两颗 IDR 谁也替不了谁 —— 现场表现是"主控端要摄像头 IDR、桌面白吃一颗、摄像头照旧黑"。
+  std::uint64_t camera_last_on_demand_us = 0;
+  // 上一颗**真的交出去**的摄像头 IDR 那一刻的 camera_tx_frames（闸门的帧数判据用它）。
+  std::uint64_t camera_idr_tx_frame = 0;
+  std::uint64_t camera_keyframe_forces = 0;
+  std::uint64_t camera_keyframe_suppressed = 0;
+  bool camera_forced_keyframe_pending = false;
   // 每秒一行的 camera_live（判据要能回答"这一秒是 0 帧"）。
   //
   // 为什么不在发帧成功时打：老写法只有发出帧才有日志，而这次要查的正是"一帧都没发出去"，
@@ -1637,6 +1648,8 @@ Status RunHost(const HostConfig& config) {
     }
     camera_encoder_width = 0;
     camera_encoder_height = 0;
+    // 请求挂在那个实例上：实例没了，"这一颗 IDR 已上路"的欠账也一并作废。
+    camera_forced_keyframe_pending = false;
   };
 
   // 摄像头编码器是**独立实例**：它与桌面编码器不共享码率/自适应状态。
@@ -1675,7 +1688,66 @@ Status RunHost(const HostConfig& config) {
                 static_cast<unsigned>(camera.effective_kbps()),
                 media::EncoderKindName(camera_encoder.encoder->kind()));
     std::fflush(stdout);
+    // 新编码器的第一包必须是 IDR（与桌面那条「会话开头主动要一颗」同一条理由，NYCD-152）：
+    // 摄像头解码器是主控端**新建**的，手上没有参考帧，而"等下一个 GOP"最多要 2 秒 ——
+    // 那 2 秒正是用户眼里的「摄像头开着、画面没有」。编码器重建（拥塞降分辨率）也走这里。
+    if (IsOk(camera_encoder.encoder->RequestKeyframe())) {
+      ++camera_keyframe_forces;
+      camera_last_on_demand_us = clock.NowUs();
+      camera_forced_keyframe_pending = true;
+      std::printf("camera_keyframe_force stream=%u reason=encoder_created frame_id=0 encoder=ok\n",
+                  static_cast<unsigned>(kCameraStreamId));
+      std::fflush(stdout);
+    }
     return true;
+  };
+
+  // 摄像头那一路的按需 IDR：判据复用桌面那份纯函数（idr_gate.hpp），**状态与目标编码器
+  // 各自一份**。主控端说"我的摄像头解码器没有参考帧"（Recovery）时，能救它的只有摄像头
+  // 编码器交出的那一颗：桌面那颗到不了这块解码器手里。
+  const auto request_camera_idr_gated = [&](const std::string& reason, std::uint32_t frame_id,
+                                            bool peer_needs_reference) -> Status {
+    if (camera_encoder.encoder == nullptr) {
+      std::printf("camera_keyframe_force stream=%u reason=%s frame_id=%u encoder=none\n",
+                  static_cast<unsigned>(kCameraStreamId), reason.c_str(), frame_id);
+      std::fflush(stdout);
+      return Status::NotSupported;
+    }
+    media::IdrRequestInput idr_in;
+    idr_in.bypass_gate = false;
+    idr_in.now_us = clock.NowUs();
+    idr_in.last_on_demand_us = camera_last_on_demand_us;
+    idr_in.frames_since_idr =
+        camera_tx_frames >= camera_idr_tx_frame ? camera_tx_frames - camera_idr_tx_frame : 0;
+    idr_in.tx_frames = camera_tx_frames;
+    // video_feedback 目前只报桌面那一路，摄像头这一路**没有**"对端收到几帧"的证据，
+    // 判据因此落在"没有证据"那一侧（1 秒一次、不按帧数退避），理由见 idr_gate.hpp 头注释。
+    idr_in.peer_feedback_seen = false;
+    idr_in.peer_recv_frames = 0;
+    idr_in.peer_recv_at_last_idr = 0;
+    idr_in.peer_needs_reference = peer_needs_reference;
+    const media::IdrVerdict verdict = media::DecideIdrRequest(idr_in);
+    if (verdict != media::IdrVerdict::Allow) {
+      ++camera_keyframe_suppressed;
+      std::printf("camera_keyframe_suppressed stream=%u reason=%s total=%llu\n",
+                  static_cast<unsigned>(kCameraStreamId),
+                  verdict == media::IdrVerdict::Merge ? "rate" : "backoff",
+                  static_cast<unsigned long long>(camera_keyframe_suppressed));
+      std::fflush(stdout);
+      return Status::Busy;
+    }
+    camera_last_on_demand_us = idr_in.now_us;
+    const Status forced = camera_encoder.encoder->RequestKeyframe();
+    std::printf("camera_keyframe_force stream=%u reason=%s frame_id=%u encoder=%s\n",
+                static_cast<unsigned>(kCameraStreamId), reason.c_str(), frame_id,
+                IsOk(forced) ? "ok" : StatusName(forced));
+    std::fflush(stdout);
+    if (!IsOk(forced)) {
+      return forced;
+    }
+    ++camera_keyframe_forces;
+    camera_forced_keyframe_pending = true;
+    return Status::Ok;
   };
 
   // 等一条会话连接：直连与中继两条路**同时**武装，先到先得。
@@ -1812,14 +1884,16 @@ Status RunHost(const HostConfig& config) {
     if (config.allow_camera) {
       std::printf(
           "camera_tx frames=%llu bytes=%llu keyframes=%llu dropped_stale=%llu send_failures=%llu "
-          "state=%.*s\n",
+          "state=%.*s forced_idr=%llu gate_suppressed=%llu\n",
           static_cast<unsigned long long>(camera_tx_frames),
           static_cast<unsigned long long>(camera_tx_bytes),
           static_cast<unsigned long long>(camera_tx_keyframes),
           static_cast<unsigned long long>(camera_dropped_stale),
           static_cast<unsigned long long>(camera_send_failures),
           static_cast<int>(protocol::CameraStreamStateName(camera.state()).size()),
-          protocol::CameraStreamStateName(camera.state()).data());
+          protocol::CameraStreamStateName(camera.state()).data(),
+          static_cast<unsigned long long>(camera_keyframe_forces),
+          static_cast<unsigned long long>(camera_keyframe_suppressed));
       std::fflush(stdout);
     }
     // 麦克风这一路同样单独一行：它的帧率是**产品承诺**（约 48 帧/秒 = 21ms 一帧），
@@ -4150,8 +4224,19 @@ Status RunHost(const HostConfig& config) {
 
   // keyframe_request（id=7）落到编码器：这是「组帧器判定要重同步」与「MFT 真的出 IDR」
   // 之间唯一的一跳。没有这一跳，线上消息收得再对，画面也不会恢复。
+  //
+  // `stream_id` 必须原样分派（NYCD-256）：桌面与摄像头是两个编码器、两条独立的参考链，
+  // 给桌面流要的那颗 IDR **到不了**摄像头那块解码器。改前这条请求一概落到桌面编码器，
+  // 于是「主控端为摄像头要 IDR」的结果是桌面白吃一颗大包、摄像头照旧冻着 —— 而这条请求
+  // 正是主控端手上唯一那个能恢复的出口。
   session.SetKeyframeRequestHandler([&](const protocol::KeyframeRequest& request) {
     const std::string reason(protocol::KeyframeReasonName(request.reason));
+    // Recovery = 对端明确说"我没有参考帧"（新建/重置过的解码器）：这种情况下按帧数退避
+    // 只会闩死（COL-264，锁屏销毁 Surface 之后新解码器永远等不到 IDR）。这条判据两路同源。
+    const bool needs_reference = request.reason == protocol::KeyframeReason::Recovery;
+    if (request.stream_id == kCameraStreamId) {
+      return request_camera_idr_gated(reason, request.frame_id, needs_reference);
+    }
     if (video_encoder.encoder == nullptr) {
       // 没有编码器 = 本端不产生视频，请求无处落地。如实说 NotSupported，不假装 Ok。
       std::printf("keyframe_force reason=%s frame_id=%u encoder=none\n", reason.c_str(),
@@ -4160,9 +4245,6 @@ Status RunHost(const HostConfig& config) {
       return Status::NotSupported;
     }
     // 闸门的判据与日志都在 request_idr_gated 里（pump_video 之前），这里只负责取名。
-    // Recovery = 对端明确说"我没有参考帧"（新建/重置过的解码器）：这种情况下按帧数退避
-    // 只会闩死（COL-264，锁屏销毁 Surface 之后新解码器永远等不到 IDR）。
-    const bool needs_reference = request.reason == protocol::KeyframeReason::Recovery;
     return request_idr_gated(reason, request.frame_id, /*bypass_gate=*/false, needs_reference);
   });
 
@@ -4729,6 +4811,14 @@ Status RunHost(const HostConfig& config) {
       camera_tx_bytes += packet.size;
       if (packet.keyframe) {
         ++camera_tx_keyframes;
+        // 与桌面那条同一口径：账记在**真的交出去**的那一帧上（请求只是意图）。
+        camera_idr_tx_frame = camera_tx_frames;
+        if (camera_forced_keyframe_pending) {
+          camera_forced_keyframe_pending = false;
+          std::printf("camera_keyframe_idr stream=%u frame_id=%u forced=1\n",
+                      static_cast<unsigned>(kCameraStreamId), packet.frame_id);
+          std::fflush(stdout);
+        }
       }
     }
   };
