@@ -77,6 +77,18 @@ class LocalFileStore {
         cancelled: () -> Boolean = { false },
     ): File {
         val target = File(targetDir, name)
+        // 「复制到…」的目标是用户手打的路径，默认值就是**当前目录** —— 撞上同名时再选「覆盖」，
+        // 就成了「同一个文件以写方式打开自己」：FileOutputStream 先截断，随后读到 EOF，
+        // 用户的文件变 0 字节。目标落在源目录里面则会在遍历途中不断长出新内容。
+        // 这两种都必须在这里拒绝，不能靠界面的默认值挡。
+        val sourcePath = canonicalOrAbsolute(source)
+        val targetPath = canonicalOrAbsolute(target)
+        if (targetPath == sourcePath) {
+            throw IllegalArgumentException("目标和源是同一个位置：换一个目录，或在冲突里选「重命名」")
+        }
+        if (source.isDirectory && targetPath.startsWith(sourcePath + File.separator)) {
+            throw IllegalArgumentException("不能把目录复制到它自己的子目录里：换一个目录")
+        }
         if (source.isDirectory) {
             val total = source.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             copyDirectory(source, target, CopyRun(total, onBytes, cancelled))
@@ -85,6 +97,9 @@ class LocalFileStore {
         }
         return target
     }
+
+    private fun canonicalOrAbsolute(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
     private fun copyDirectory(source: File, target: File, run: CopyRun) {
         if (run.cancelled()) throw FmCancelled()

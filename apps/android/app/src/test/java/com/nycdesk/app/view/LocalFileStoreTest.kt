@@ -91,6 +91,24 @@ class LocalFileStoreTest {
     }
 
     @Test
+    fun `复制到自己被拒绝：源文件一个字节都不许变`() {
+        val source = File(root, "keep.txt").apply { writeText("原始内容") }
+        val failure = runCatching { store.copy(source, root, "keep.txt") }.exceptionOrNull()
+        assertTrue("必须拒绝同位置的复制：$failure", failure is IllegalArgumentException)
+        assertEquals("原始内容", source.readText())
+    }
+
+    @Test
+    fun `复制目录到自己的子目录被拒绝`() {
+        val source = File(root, "tree").apply { mkdirs() }
+        File(source, "sub").mkdirs()
+        File(source, "top.txt").writeText("top")
+        val failure = runCatching { store.copy(source, File(source, "sub"), "tree") }.exceptionOrNull()
+        assertTrue("必须拒绝往自己的子目录里复制：$failure", failure is IllegalArgumentException)
+        assertFalse(File(source, "sub/tree").exists())
+    }
+
+    @Test
     fun `列目录：目录大小记 0，文件记真实字节`() {
         File(root, "a.txt").writeText("hello")
         File(root, "sub").mkdirs()
