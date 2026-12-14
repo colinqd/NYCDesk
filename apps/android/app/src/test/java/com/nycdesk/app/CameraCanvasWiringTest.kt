@@ -1,0 +1,115 @@
+package com.nycdesk.app
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 摄像头帧只有**一块**画布在接（NYCD-263）。
+ *
+ * 用户 2026-12-14：「现在的播放画面位于控制页面的文件按钮下面…需要查清楚是否在别的地方进行了
+ * 播放。如果是需要切换回来，并删除掉错误的画布。」—— 控制页流程里那块（通道卡最后一行
+ * 「文件互传」下面）是**要用的**；画面页里那块浮动小窗是后来被骂的「以前的摄像头播放页面」，
+ * 必须整段删掉。改前两处都能当播放面，帧交给哪一块取决于页面可见性。
+ *
+ * # 为什么断言源码而不是视图树
+ *
+ * 这两块画布都在 `MainActivity` 的 View 构造里（`buildControlPage` / `buildSessionPane`），
+ * 而 JVM 单测建不出 Activity（`onCreate` 会起 socket、前台服务与权限）。仓库里已有同一条先例
+ * （`ControllerPageTest`：「删掉的东西必须真的不在了」用读源码断言）。两条纪律照旧：
+ *  1. 路径找不到**直接失败**，不 skip —— 一条永远绿的断言等于没有断言；
+ *  2. 只断言「坏东西不在」不够，同一用例里必须断言「替代物在」，否则把整页删空也能绿。
+ */
+class CameraCanvasWiringTest {
+
+    private val mainActivity: String by lazy {
+        val candidates = listOf(
+            File("src/main/java/com/nycdesk/app/MainActivity.kt"),
+            File("app/src/main/java/com/nycdesk/app/MainActivity.kt"),
+        )
+        (candidates.firstOrNull { it.isFile }
+            ?: error(
+                "找不到 MainActivity.kt（工作目录 ${File(".").absolutePath}）：" +
+                    "这条断言不能静默跳过",
+            )).readText()
+    }
+
+    @Test
+    fun floatingCameraWindowIsGoneWithItsGeometry() {
+        // 画面页那块浮动小窗：构造它的方法、保存它的字段、拖动与几何判据一起删。
+        assertFalse(
+            "画面页的浮动摄像头小窗必须整段删掉（buildCameraPanel）",
+            mainActivity.contains("buildCameraPanel"),
+        )
+        assertFalse("浮动小窗的字段不许留（cameraPanel）", mainActivity.contains("cameraPanel"))
+        assertFalse("浮动小窗的 × 开关只属于它自己，一起删（onCameraToggled）", mainActivity.contains("onCameraToggled"))
+        assertFalse("浮动小窗的几何判据不许留（CameraPreviewLayout）", mainActivity.contains("CameraPreviewLayout"))
+        assertFalse("浮动小窗的可拖动位移判据不许留（CameraDock）", mainActivity.contains("CameraDock"))
+        assertFalse(
+            "浮动小窗的无障碍标识（摄像头画面）必须消失，否则读屏还在念一块不存在的面",
+            mainActivity.contains("摄像头画面"),
+        )
+        // 只为它存在的两个纯几何文件也必须删掉：留着就是「默认关闭的坏路径」。
+        for (relative in listOf("view/CameraDock.kt", "view/CameraPreviewLayout.kt", "view/CameraSurfaceChoice.kt")) {
+            assertFalse("这个文件只为浮动小窗/两块画布挑选而存在，必须删除：$relative", sourceFileOrNull(relative) != null)
+        }
+    }
+
+    private fun sourceFileOrNull(relative: String): File? =
+        listOf(File("src/main/java/com/nycdesk/app/$relative"), File("app/src/main/java/com/nycdesk/app/$relative"))
+            .firstOrNull { it.isFile }
+
+    @Test
+    fun controlPageCanvasIsTheOnlyCameraSurface() {
+        // 好东西在：摄像头画面还在，但它是**浮窗**，挂在整块会话层上（两个页面共用）。
+        assertTrue(
+            "摄像头浮窗必须还在（buildCameraWindow）",
+            mainActivity.contains("buildCameraWindow"),
+        )
+        assertTrue(
+            "浮窗必须挂在两个页面的共同父容器上（sessionHost）",
+            mainActivity.contains("host.addView(buildCameraWindow())"),
+        )
+        assertTrue(
+            "浮窗必须能拖动/缩放并把位置持久化（attachCameraWindowGestures / persistCameraWindowPlace）",
+            mainActivity.contains("attachCameraWindowGestures") &&
+                mainActivity.contains("persistCameraWindowPlace"),
+        )
+        assertFalse(
+            "画布不许再固定嵌回通道卡里（那样就又不能拖/不能缩放）",
+            mainActivity.contains("lanesCard.body.addView(buildCameraCanvas())"),
+        )
+        // 摄像头画布是一块自绘容器（[CameraCanvasView]，内部 TextureView），远端桌面仍是 SurfaceView。
+        // 两块各自只有一块：多出来任何一块都说明又有人建了第二个播放面。
+        val canvases = Regex("CameraCanvasView\\(").findAll(mainActivity).count()
+        assertEquals("摄像头画布必须只有一块（CameraCanvasView），实际 $canvases 块", 1, canvases)
+        val surfaces = Regex("SurfaceView\\(this\\)").findAll(mainActivity).count()
+        assertEquals("SurfaceView 只该剩远端桌面那一块，实际 $surfaces 块", 1, surfaces)
+    }
+
+    @Test
+    fun frameDispatchDoesNotConsultAnyPageVisibility() {
+        // 2026-12-14 的机制：帧分发按「画面页浮动小窗是否可见」来判，控制页那块画布永远
+        // 拿不到帧。判据只剩「有没有绑着解码器」。
+        val dispatch = mainActivity
+            .substringAfter("sess.onCameraFrame = {", missingDelimiterValue = "")
+            .substringBefore("sess.onFrame = {", missingDelimiterValue = "")
+        assertTrue("没找到 sess.onCameraFrame 分发块：断言落在空串上会永远绿", dispatch.isNotEmpty())
+        assertFalse("摄像头帧的分发不许再看窗口可见性", dispatch.contains("visibility"))
+        assertTrue("分发块必须把帧交给唯一画布", dispatch.contains("cameraPlayback.submit(frame)"))
+    }
+
+    @Test
+    fun decoderBindAndFrameDeliveryAreObservableInLogs() {
+        assertTrue(
+            "解码器就绪时必须留一行可分辨的日志（surface 身份 + 已交付帧数）",
+            mainActivity.contains("camera_decoder_bind"),
+        )
+        assertTrue(
+            "「等不到首帧」那行必须带上真正交给解码器的帧数",
+            mainActivity.contains("delivered="),
+        )
+    }
+}

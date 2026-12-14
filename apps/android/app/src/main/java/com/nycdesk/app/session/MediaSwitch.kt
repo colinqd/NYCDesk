@@ -169,7 +169,10 @@ class MediaSwitch(val kind: MediaKind) {
     private fun onHint(): String {
         val noun = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
         return if (kind == MediaKind.CAMERA) {
-            "被控端" + noun + "正在推送（画面在右上角的小窗里，点小窗的 × 关闭）"
+            // 读数位跟着画布走：摄像头画面在**控制页**「通道」卡的最后一行下面（NYCD-263），
+            // 这里再说「右上角的小窗」就是指着已经删掉的那块面。
+            val rate = if (rate > 0) " · " + rate + " 帧/秒" else ""
+            "被控端" + noun + "正在推送（画面在控制页「通道」卡下面" + rate + "）"
         } else {
             "被控端" + noun + "正在播放"
         }

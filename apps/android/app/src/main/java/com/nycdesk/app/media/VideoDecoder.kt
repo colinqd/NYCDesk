@@ -52,6 +52,8 @@ class VideoDecoder(
      * releaseOutputBuffer **之前**，此刻屏幕上的还是上一帧。
      */
     private val onPresented: (Long) -> Unit = {},
+    /** 读数里用来区分哪一路（桌面 / 摄像头）：两条流各有自己的解码器与延迟。 */
+    private val label: String = "video",
     /**
      * configure 时给的**提示**尺寸（不是真实尺寸）。
      *
@@ -102,6 +104,9 @@ class VideoDecoder(
     private var running = false
     private var queuedInputs = 0
     private var renderedTotal = 0
+
+    /** 「进队列 → 上屏」的客户端一段延迟（NYCD-263：用户说有点卡，先量再改）。 */
+    private val latency = LatencyMeter()
     private var thread: Thread? = null
 
     fun start() {
@@ -115,7 +120,10 @@ class VideoDecoder(
 
     /** 提交一帧完整 Annex-B（由读取线程调用，非阻塞入队）。 */
     override fun submit(frame: VideoFrameAssembler.CompleteFrame) {
-        if (running) queue.offer(frame)
+        if (running) {
+            latency.onSubmitted(android.os.SystemClock.elapsedRealtime())
+            queue.offer(frame)
+        }
     }
 
     private fun decodeLoop() {
@@ -198,6 +206,7 @@ class VideoDecoder(
                     // 先落地与这一帧配对的几何，再上屏（见 onBeforePresent 的说明）。
                     onBeforePresent()
                     c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
+                    latency.onRendered(android.os.SystemClock.elapsedRealtime())
                     // 光标对齐（§3.5）：这一帧的时间戳就是"屏上现在是哪一帧"的唯一事实。
                     onPresented(bufferInfo.presentationTimeUs)
                     if (!firstFrameDone) {
@@ -213,7 +222,8 @@ class VideoDecoder(
                         Log.i(
                             TAG,
                             "render diag rendered=" + renderedTotal + " queued=" + queue.size +
-                                " inputs=" + queuedInputs,
+                                " inputs=" + queuedInputs +
+                                " " + label + "_latency " + (latency.summary() ?: "n/a"),
                         )
                     }
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
