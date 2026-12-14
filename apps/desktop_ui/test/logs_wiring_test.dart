@@ -121,6 +121,13 @@ void main() {
           reason: '补读只动内存：每打开一次页面就往文件里再抄一遍，文件会全是重复');
     });
 
+    test('结尾写了一半的行不进面板（宁缺半句，不要半句）', () async {
+      final String path = inSandbox('desktop-ui.log');
+      File(path).writeAsStringSync('完整的一行\n另一行\n写到一半的行');
+
+      expect(await readLogTail(path), <String>['完整的一行', '另一行']);
+    });
+
     test('启动轮换出来的 .1 也补回来：上一次运行的最后几行不能丢', () async {
       final String path = inSandbox('desktop-ui.log');
       File('$path.1').writeAsStringSync('上一轮 A\n上一轮 B\n');

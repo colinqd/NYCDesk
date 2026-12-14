@@ -74,6 +74,11 @@ Future<List<String>> readLogTail(
         .toList();
     if (lines.isNotEmpty && lines.last.isEmpty) {
       lines.removeLast();
+    } else if (lines.isNotEmpty && !text.endsWith('\n')) {
+      // 结尾没有换行 = 读到的是别人写了一半的最后一行：丢掉它。两份日志的写入方
+      // （`LogBuffer._append` 与宿主那一侧的 `writeln`）都保证行以换行结束，
+      // 所以"没换行的尾巴"一定不是完整的一行。
+      lines.removeLast();
     }
     if (lines.length > maxLines) {
       return lines.sublist(lines.length - maxLines);
