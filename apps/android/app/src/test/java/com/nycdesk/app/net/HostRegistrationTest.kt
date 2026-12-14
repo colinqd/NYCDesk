@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import java.io.IOException
 
@@ -16,7 +17,23 @@ import java.io.IOException
  */
 class HostRegistrationTest {
 
-    private class Harness(
+    /**
+     * 每个用例结束前必须把它建的注册器停掉。
+     *
+     * 为什么：测试里的 sleeper 是「推虚拟时钟」（零成本），于是一个停在 Online 的引擎会把
+     * `drive()` 循环跑成满 CPU 的紧循环（每一轮都「心跳已到点」）；而它是 daemon 线程，测试类跑完
+     * 也不会停。实测：全量单测在 `HostRegistrationTest` 卡住，四个 `nycdesk-host-registration`
+     * 线程 busy-spin 到 `elapsed=426s`、CPU 250s+。每条用例自己收工，这个泄漏就不存在。
+     */
+    private val harnesses = mutableListOf<Harness>()
+
+    @After
+    fun stopRegistrations() {
+        harnesses.forEach { runCatching { it.registration.stop() } }
+        harnesses.clear()
+    }
+
+    private inner class Harness(
         val link: FakeLink = FakeLink(),
         val clock: RegistrationClock = RegistrationClock(),
         addresses: LocalAddresses = FixedAddresses.lan("192.168.1.5"),
@@ -41,6 +58,7 @@ class HostRegistrationTest {
 
         init {
             registration.attach { state -> states.record(state) }
+            harnesses += this
         }
 
         fun start(request: HostRegistration.Request = hostRequest()) {

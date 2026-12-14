@@ -20,7 +20,7 @@ object CameraProblemText {
 
     const val PREFIX = "摄像头画面解码没能启动："
 
-    const val NO_SURFACE_REASON = "画面输出还没就绪（小窗的 Surface 或解码器没建起来）"
+    const val NO_SURFACE_REASON = "画面输出还没就绪（画布的 Surface 或解码器没建起来）"
     const val NO_FRAMES_REASON = "被控端一帧都没发过来（对端没采到，或画面通道被挤掉）"
     const val NOT_DECODABLE_REASON =
         "已经收到 %d 帧，但一帧都没解出来（码流里没有可解码的关键帧，或解码器与它不匹配）"
