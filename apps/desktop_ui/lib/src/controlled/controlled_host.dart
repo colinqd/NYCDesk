@@ -588,18 +588,25 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
         environment: environment,
       ));
     }
+    // 目录口径按**完整**环境算，与 `_launchArguments` 里的文件通道同一规则：构造函数的
+    // environment 是覆盖项（测试用它指 NYCDESK_HOST_EXE），只拿它拼路径会在覆盖表不含
+    // LOCALAPPDATA 时把日志写到临时目录、而清理去翻另一个目录。
+    final Map<String, String> logEnvironment = <String, String>{
+      ...Platform.environment,
+      ...environment,
+    };
     // 起宿主之前先收一遍旧日志：每起一次就新建一份，从没人删过（2026-12-14 现场：
     // 109 份 / 17 MB）。清理自己永不抛异常；这里再包一层是因为"日志清不掉"绝不能
     // 变成"允许被控点不动"。
     try {
       await pruneHostLogs(
-        directory: hostLogDirectory(environment: environment),
+        directory: hostLogDirectory(environment: logEnvironment),
         onLog: debugPrint,
       );
     } on Object {
       debugPrint('[nycdesk] host.logs cleanup skipped');
     }
-    final File logFile = _newLogFile(environment);
+    final File logFile = _newLogFile(logEnvironment);
     final ControlledSettings current = _settings();
     // 接收目录在宿主启动前建好：让用户能在资源管理器里看到文件会落在哪。建不出来
     // 不阻断——宿主第一次接收时会再试，失败会如实回 file_reject。

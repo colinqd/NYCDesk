@@ -95,21 +95,29 @@ class _LogsPageState extends State<LogsPage> {
     }
   }
 
+  /// 上一次写盘，串行化用（见 [_rememberFilter]）。
+  Future<void> _saveChain = Future<void>.value();
+
   /// 把这一档写进桌面设置；写不进去只影响"下次还记得"，不把页面变成错误页。
   ///
   /// 读一次 `current` 再改一个字段（而不是另存一份整设置）：这份文件同时装着画质、
   /// 端口与上次停留的页，拿默认值整份覆盖会把用户别的设置一起冲掉。
-  Future<void> _rememberFilter(LogLevel? level) async {
+  ///
+  /// 串行化是必须的：两次快速切换各自 read-modify-write，若落盘顺序反过来，文件里留下的
+  /// 会是先点的那一档，而界面显示的是后点的那一档——重启后"明明刚才选的不是这个"。
+  void _rememberFilter(LogLevel? level) {
     final SettingsStore? store = widget.settingsStore;
     if (store == null) {
       return;
     }
-    try {
-      final DesktopSettings current = store.current ?? await store.load();
-      await store.save(current.withLogsFilter(level));
-    } on Object {
-      // 设置目录只读、磁盘满……都在这里：过滤在本次运行里照常生效。
-    }
+    _saveChain = _saveChain.then((_) async {
+      try {
+        final DesktopSettings current = store.current ?? await store.load();
+        await store.save(current.withLogsFilter(level));
+      } on Object {
+        // 设置目录只读、磁盘满……都在这里：过滤在本次运行里照常生效。
+      }
+    });
   }
 
   @override
@@ -250,7 +258,7 @@ class _LogsPageState extends State<LogsPage> {
                   ],
                   onChanged: (LogLevel? level) {
                     setState(() => _filter = level);
-                    unawaited(_rememberFilter(level));
+                    _rememberFilter(level);
                     _lastCount = -1;
                     _scrollToEnd();
                   },

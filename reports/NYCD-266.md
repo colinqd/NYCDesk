@@ -36,6 +36,15 @@
 | `docs/desktop-settings.md` | §2 字段表加 `logs_filter`；§3 开关表加一行；新增 §5.1（过滤语义）与 §5.2（宿主日志保留策略） |
 | `docs/controlled-mode.md` | 新增 §10：保留策略 + 过滤语义（交叉引用 desktop-settings §5.1） |
 
+### 自审补的两处（Capy 评审因组织额度不可用，按 `review-pr` 技能自审）
+
+1. `LogsPage._rememberFilter` 原来是 `unawaited(async ...)`：两次快速切换各走一遍
+   read-modify-write，落盘顺序若反过来，文件里留下先点的档位、界面显示后点的档位，
+   重启后"明明刚才选的不是这个"。改成 `_saveChain` 串行化。
+2. 宿主日志目录原来只用 launcher 的 `environment` 覆盖表解析：覆盖表不含 `LOCALAPPDATA`
+   时会写到临时目录，而清理去翻另一个目录。改成与 `_launchArguments` 同一条规则
+   （`{...Platform.environment, ...environment}`）。
+
 ## 红绿原文
 
 ### 旧实现下必须红
