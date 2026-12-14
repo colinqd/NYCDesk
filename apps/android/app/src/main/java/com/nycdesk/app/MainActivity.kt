@@ -4913,6 +4913,10 @@ class MainActivity : Activity() {
         if (!on) {
             cameraStartedAtMs = 0
             cameraDecoderSlot.release()
+            // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
+            // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
+            // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
+            session?.resetCameraSets()
         }
         // 关掉再打开时 Surface **没有**销毁（面板只是 GONE），`surfaceCreated` 不会再回调一次 —
         // 只认那一个入口的话，第二轮永远建不出解码器（实测 `camera_no_frame … decoder=false`）。
@@ -5079,11 +5083,16 @@ class MainActivity : Activity() {
                             }
                         }
                     },
+                    // 闸门在等 IDR 时向对端要**摄像头那一路**的一颗（NYCD-256）：不问的话
+                    // 只能等下一个 GOP（2 秒），而现场是那块解码器一个 IDR 都没等到。
+                    onWaitingForIdr = { session?.onCameraWaitingForIdr() },
                     // 提示值取被控端摄像头的默认格式：模拟机的软解会把提示值当真实尺寸报一次，
                     // 用 1920x1080 提示会让 4:3 的画面按 16:9 摆（脸被拉宽）。
                     hintWidth = 640,
                     hintHeight = 480,
-                ).also { it.start() }
+                    // 摄像头这一路**自己**的参数集（不是桌面那份）：中途新建的解码器要能
+                    // 在 configure 时就拿到 SPS/PPS，不靠对端下一颗 IDR 重发（COL-264/NYCD-256）。
+                ).withParameterSets(session?.cameraSets).also { it.start() }
             }
         }
     }
@@ -8048,9 +8057,12 @@ class MainActivity : Activity() {
         // 白耗 CPU 与内存；重新打开时靠下一个 GOP（2 秒）接上，比留一个空转的解码器便宜。
         sess.onCameraFrame = { frame ->
             cameraShownFrames = sess.cameraFrames
-            if (::cameraPanel.isInitialized && cameraPanel.visibility == View.VISIBLE) {
-                cameraDecoderSlot.current()?.submit(frame)
-            }
+            // 交给**当前绑定的那一块**解码器，不再问"画面层小窗可不可见"：接流面有两块
+            // （画面层小窗与控制页预览，判据见 CameraSurfaceChoice），而槽里那个解码器永远
+            // 绑在用户正在看的那一块上。按面板可见性分发，会在另一块正在显示时把帧全丢掉 ——
+            // 宿主 `camera_live fps=15`、这边"又开着又没画面"，日志里一行错误都没有（NYCD-256）。
+            // 没有解码器时 current() 为 null，帧丢得干净；新解码器起来后自己会请求 IDR。
+            cameraDecoderSlot.current()?.submit(frame)
         }
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个

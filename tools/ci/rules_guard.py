@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -47,6 +48,13 @@ PAIRS_REL = Path("tools/ci/semantic_pairs.toml")
 #   * semantic_pairs.toml —— 跨端配对表本身：删掉一组配对 = 少钉一个事实（2026-12-13 之前
 #     它不在锁内，44 组删到 8 组也没人拦，因为 MIN_PAIRS 只挡到 8）。
 LOCKED_FILES = (TOML_REL, BASELINE_REL, PAIRS_REL)
+# 「必须有」的用例清单（NYCD-254 的 Linux TLS 车道）：它不是阈值，但**是判据的输入** ——
+# 摘掉一条用例名之后 ctest 仍然 100% 通过（它不知道应该跑几条），只有这张表知道。删一条
+# 与抬阈值同性质，所以按 case.<名字> 逐条拍指纹：删掉的那条在锁里是 `removed case.<名字>`，
+# 报错直接点名，而不是「这个文件变了」。文件不存在时（NYCD-254 尚未合并的分支）整段跳过，
+# 与 TEXT_PINS 的 absent 规则一致。
+TLS_CASES_REL = Path("tools/ci/tls_cases.py")
+TLS_CASES_CONST = "REQUIRED_CASES"
 LOCK_VERSION = 1
 
 # 文本型判据：整份文件不适合逐 key 拍指纹（脚本、清单），但里面有一两个值**就是**判据。
@@ -139,6 +147,43 @@ def text_pin_values(root: Path) -> dict[str, dict[str, object]]:
     return result
 
 
+def tls_case_names(root: Path) -> list[str]:
+    """从 `tools/ci/tls_cases.py` 里读出必需用例名（用 ast，不猜格式）。
+
+    为什么不用正则：那张表的排版会变（换行、注释、尾逗号），而**排版不是判据**；
+    正则会把一次纯格式整理判成「清单被改」。ast 只认字符串常量本身。
+    """
+    path = root / TLS_CASES_REL
+    if not path.is_file():
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return []
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if not any(isinstance(target, ast.Name) and target.id == TLS_CASES_CONST for target in targets):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except ValueError:
+            return []
+        if isinstance(value, (tuple, list)):
+            return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def tls_case_fingerprints(root: Path) -> dict[str, dict[str, dict]]:
+    names = tls_case_names(root)
+    if not names:
+        return {}
+    return {
+        TLS_CASES_REL.as_posix(): {
+            f"case.{name}": {"value": name, "digest": value_digest(name)} for name in names
+        }
+    }
+
+
 def fingerprints(root: Path) -> dict[str, dict[str, dict]]:
     """{相对路径: {key: {"value": 原值, "digest": 指纹}}}。"""
     result: dict[str, dict[str, dict]] = {}
@@ -154,6 +199,7 @@ def fingerprints(root: Path) -> dict[str, dict[str, dict]]:
         result[relative] = {
             key: {"value": value, "digest": value_digest(value)} for key, value in keys.items()
         }
+    result.update(tls_case_fingerprints(root))
     return result
 
 
@@ -253,19 +299,26 @@ def write_lock(root: Path, why: str) -> dict:
 
 
 def _selftest(root: Path) -> tuple[list[dict], int]:
-    """六条反证，每一条对应一类「判据的输入」：
+    """六条反证（TLS 用例清单在树上时是七条），每一条对应一类「判据的输入」：
 
       1. rules.toml 里改一个字符（阈值）；
       2. 删掉锁文件本身（删锁 = 关门禁）；
       3. 配对表删掉一组（2026-12-13 之前这一步没有东西在守）；
       4. CLIFF_PIN 换版本（changelog 门禁的判据输入）；
       5. common_sync 的排除名单加一行（加一行就能让漏编的源文件「合法」）；
-      6. 余量黄线改一个数字（它决定下一批要不要先还债）。
+      6. 余量黄线改一个数字（它决定下一批要不要先还债）；
+      7. TLS 必需用例清单删掉一条（`tools/ci/tls_cases.py` 在树上时；NYCD-254 合并之后
+         常驻，在那之前这条反证没有对象 —— 期望条数跟着减一，不假装测过）。
     """
     detected: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="nycdesk-rules-guard-") as tmp:
         copy = Path(tmp)
-        sources = [*LOCKED_FILES, LOCK_REL, *(Path(relative) for relative, *_ in TEXT_PINS)]
+        sources = [
+            *LOCKED_FILES,
+            LOCK_REL,
+            *(Path(relative) for relative, *_ in TEXT_PINS),
+            TLS_CASES_REL,
+        ]
         for relative in sources:
             source = root / relative
             if source.is_file():
@@ -360,6 +413,27 @@ def _selftest(root: Path) -> tuple[list[dict], int]:
                 )
             (copy / TOML_REL).write_text(yellow_text, encoding="utf-8")
 
+        # ⑦ TLS 必需用例清单删一条：锁里应当出现 removed case.<名字>。
+        cases_source = copy / TLS_CASES_REL
+        victim = next(iter(tls_case_names(copy)), "")
+        if cases_source.is_file() and victim:
+            cases_text = cases_source.read_text(encoding="utf-8")
+            kept = [
+                line
+                for line in cases_text.splitlines(keepends=True)
+                if f'"{victim}"' not in line
+            ]
+            cases_source.write_text("".join(kept), encoding="utf-8")
+            gone = removed_keys()
+            if f"case.{victim}" in gone:
+                detected.append(
+                    {
+                        "fixture": "rules_guard_tls_case_deleted",
+                        "detail": f"TLS 必需用例清单删掉一条 → 锁里报 removed case.{victim}",
+                    }
+                )
+            cases_source.write_text(cases_text, encoding="utf-8")
+
         (copy / LOCK_REL).unlink()
         comparison = compare(fingerprints(copy), load_lock(copy))
         if comparison["missing_lock"]:
@@ -369,7 +443,7 @@ def _selftest(root: Path) -> tuple[list[dict], int]:
                     "detail": "删掉 rules.lock.json 后判红（否则删锁文件就等于关掉这道门）",
                 }
             )
-    return detected, 6
+    return detected, 7 if tls_case_names(root) else 6
 
 
 def main(argv: list[str]) -> int:

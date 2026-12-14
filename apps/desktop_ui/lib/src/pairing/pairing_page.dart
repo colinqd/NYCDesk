@@ -18,7 +18,6 @@ import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
-import '../settings/log_buffer.dart';
 import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
 import '../settings/desktop_settings.dart';
@@ -72,8 +71,6 @@ class PairingPage extends StatefulWidget {
     this.camera,
     this.audioChannel,
     this.hostAudioChannel,
-    this.logBuffer,
-    this.onOpenLogs,
   });
 
   final PairingGateway gateway;
@@ -138,11 +135,6 @@ class PairingPage extends StatefulWidget {
   /// 有它的时候**身份只从它来**：端点配置层不再自带 pin，也没有编译进来的兜底值。
   final DesktopTrust? trust;
 
-  /// 进程级日志缓冲；null = 不显示「连接日志」（测试默认）。
-  final LogBuffer? logBuffer;
-
-  /// 「查看全部」：跳到整页日志。null = 没有整页日志（独立测试/嵌入模式）。
-  final VoidCallback? onOpenLogs;
   /// 被控状态机；null = 本页不显示被控入口（widget 测试与旧调用点的默认行为）。
   final ControlledSessionController? controlled;
 
@@ -772,7 +764,6 @@ class _PairingPageState extends State<PairingPage> {
         // 设备信息（ID / 指纹 / 密钥容器）只在设置页「通用 → 设备信息」那张卡里显示：
         // 同一份身份在两页各写一遍，用户无从判断哪一份权威（2026-12-08 定）。
         _buildConnectionCard(theme, plan),
-        if (widget.logBuffer != null) _buildLogBox(),
       ],
     );
     if (widget.embedded) {
@@ -817,6 +808,7 @@ class _PairingPageState extends State<PairingPage> {
   /// 「连接方式」卡：分段 + 直连（历史连接 + 配对码）/ 信令（服务器列表 + 两个字段）（规格 §4.3）。
   Widget _buildConnectionCard(ThemeData theme, LinkPlan plan) {
     final ServerEntry? selected = _book.selected;
+    final String? endpointNote = _endpointNote();
     return AppCard(
       key: const Key('pairingConnectionCard'),
       title: '连接方式',
@@ -962,6 +954,19 @@ class _PairingPageState extends State<PairingPage> {
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
             ),
           ],
+          // 端点来源（配置层/身份层）没有别处可读（docs/ui-ia.md §3.4）。它以前挂在
+          // 「连接日志」卡上方；日志统一到「日志」页之后，这一行回到它描述的这张卡上——
+          // 说的是"这次连接用的是哪一层配置"，不是一条日志。
+          if (endpointNote != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              endpointNote,
+              key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: _endpointError == null ? null : theme.colorScheme.error,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1073,56 +1078,6 @@ class _PairingPageState extends State<PairingPage> {
           ),
         ),
       ),
-    );
-  }
-
-  /// 连接日志（log-box，默认收起）：进程级日志里最近的那些行。
-  ///
-  /// 「详情」卡里唯一别处没有的诊断是**端点来源**（配置下发的地址/身份来自哪一层）。
-  /// 卡删掉之后它并到这里：写在日志行上方的同一张卡里，不单独开卡（2026-12-08）。
-  Widget _buildLogBox() {
-    final LogBuffer buffer = widget.logBuffer!;
-    final String? note = _endpointNote();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (note != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              note,
-              key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: _endpointError == null ? null : Theme.of(context).colorScheme.error,
-                  ),
-            ),
-          ),
-        ListenableBuilder(
-          listenable: buffer,
-          builder: (BuildContext context, Widget? _) {
-            return LogBox(
-              key: const Key('pairingLogCard'),
-              keyPrefix: 'pairingLog',
-              title: '连接日志',
-              lines: buffer.lines,
-              emptyText: '本次运行还没有日志',
-              onClear: buffer.clear,
-              onOpenAll: widget.onOpenLogs,
-              trailing: <Widget>[
-                IconButton(
-                  key: const Key('pairingLogCopy'),
-                  tooltip: '复制日志',
-                  style: IconButton.styleFrom(foregroundColor: kLogMuted),
-                  onPressed: buffer.lines.isEmpty
-                      ? null
-                      : () => Clipboard.setData(ClipboardData(text: buffer.text)),
-                  icon: const Icon(Icons.copy, size: 16),
-                ),
-              ],
-            );
-          },
-        ),
-      ],
     );
   }
 

@@ -32,6 +32,45 @@ Directory hostLogDirectory({Map<String, String>? environment}) {
   return dir;
 }
 
+/// 日志目录里的 `host-*.log`，**新的在前**（同一 PID 那个不一定有，所以按修改时间排）。
+List<File> hostLogFiles(Directory directory) {
+  if (!directory.existsSync()) {
+    return const <File>[];
+  }
+  final List<File> files = <File>[];
+  try {
+    for (final FileSystemEntity entity in directory.listSync(followLinks: false)) {
+      if (entity is! File) {
+        continue;
+      }
+      final String name = entity.uri.pathSegments.last;
+      if (!name.startsWith('host-') || !name.endsWith('.log')) {
+        continue;
+      }
+      files.add(entity);
+    }
+  } on Object {
+    return const <File>[];
+  }
+  files.sort((File a, File b) {
+    try {
+      return b.statSync().modified.compareTo(a.statSync().modified);
+    } on Object {
+      return 0;
+    }
+  });
+  return files;
+}
+
+/// 目录里**最新**的一份宿主日志；null = 一份都没有。
+///
+/// 日志页补读用它：把"上一轮宿主说的话"接回面板，用户不用先去点「允许被控」才能看到
+/// 上一次为什么失败。按修改时间取最新一份，不按 PID——页面这边没有进程可对。
+Future<String?> newestHostLogPath({Directory? directory}) async {
+  final List<File> files = hostLogFiles(directory ?? hostLogDirectory());
+  return files.isEmpty ? null : files.first.path;
+}
+
 /// 在日志目录里找出 `pid` 那一台宿主的日志文件；找不到返回 null。
 ///
 /// 判定只看文件**开头**：宿主第一行是 `host_instance pid=... lock=...`，之后才是其它内容。
@@ -46,32 +85,8 @@ Future<String?> findAdoptedHostLogPath(
     return null;
   }
   final Directory dir = directory ?? hostLogDirectory();
-  if (!dir.existsSync()) {
-    return null;
-  }
-  final List<File> candidates = <File>[];
-  try {
-    for (final FileSystemEntity entity in dir.listSync(followLinks: false)) {
-      if (entity is! File) {
-        continue;
-      }
-      final String name = entity.uri.pathSegments.last;
-      if (!name.startsWith('host-') || !name.endsWith('.log')) {
-        continue;
-      }
-      candidates.add(entity);
-    }
-  } on Object {
-    return null;
-  }
   // 新的先看：同一 PID 理论上只会有一份，但复用了 PID 的旧文件可能还躺着。
-  candidates.sort((File a, File b) {
-    try {
-      return b.statSync().modified.compareTo(a.statSync().modified);
-    } on Object {
-      return 0;
-    }
-  });
+  final List<File> candidates = hostLogFiles(dir);
   final Future<String> Function(String, int) head = readHead ?? _defaultReadHead;
   for (final File file in candidates) {
     String text;

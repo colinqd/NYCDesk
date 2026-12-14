@@ -1,5 +1,7 @@
 #include "nycdesk/media/feedback_gate.hpp"
 
+#include "nycdesk/media/backlog_budget.hpp"
+
 namespace nycdesk {
 namespace media {
 namespace {
@@ -9,12 +11,11 @@ constexpr std::uint32_t kIdleEvidenceMs = 500;
 /**
  * 在途视频折成链路时间到多少毫秒才算拥塞证据。
  *
- * 与 host_runner 的 kVideoBacklogBudgetMs 是**同一个数**：那边用它决定"还收不收新帧"，
- * 这边用它决定"这个样本算不算拥塞"。两个数必须相等 —— 否则会出现"我们在丢帧，而判定
- * 说不算拥塞"这种自相矛盾的现场，查起来只能靠猜。为什么不做成参数：它是一条产品判据
- * （250 ms 就是用户还能接受的最大画面延迟），不是一个可调旋钮。
+ * 与 host_runner 的积压预算是**同一个数**，定义在 media/backlog_budget.hpp：那边用它决定
+ * "还收不收新帧"，这边用它决定"这个样本算不算拥塞"。两个数不相等时的现场是"我们在丢帧，
+ * 而判定说不算拥塞" —— 两边各自的日志都正常，只有把两个数放在一起才看得出来。
  */
-constexpr std::uint32_t kBacklogEvidenceMs = 250;
+constexpr std::uint32_t kBacklogEvidenceMs = kVideoBacklogBudgetMs;
 }  // namespace
 
 FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {

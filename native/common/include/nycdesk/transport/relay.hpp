@@ -99,9 +99,10 @@ Status DialRelayAuth(const RelayEndpoint& endpoint, Socket** out, std::string* p
                      std::string* error_reason = nullptr);
 
 enum class RelayPairPoll : std::uint8_t {
-  Paired = 0,   // 收到 PAIRED：这条流从此是纯字节
-  Waiting = 1,  // 这一刻还没来（不是错误）
-  Failed = 2,   // 中继拒绝 / 流断了（error_reason 给原因）
+  Paired = 0,    // 收到 PAIRED：这条流从此是纯字节
+  Waiting = 1,   // 这一刻还没来（不是错误）
+  Failed = 2,    // 流断了 / 预算耗尽（error_reason 给原因）
+  Rejected = 3,  // 中继明确回了 ERROR（票被拒：replay / superseded / expired）
 };
 
 // 第二步：问一次「配上了没有」。每次只阻塞一个 250ms 的读超时，所以调用方可以在

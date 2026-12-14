@@ -17,6 +17,7 @@
 
 #include "mini_test.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
+#include "nycdesk/media/backlog_budget.hpp"
 
 namespace {
 
@@ -81,16 +82,20 @@ TEST(feedback_gate_active_stream_without_loss_reports_zero) {
 }
 
 TEST(feedback_gate_backlog_below_budget_is_not_evidence) {
-  // 发送侧证据是"在途视频折成链路时间"的毫秒数，阈值 250ms（与 host_runner 的
-  // kVideoBacklogBudgetMs 同一个数）。低于预算说明队列里压的东西还不到用户能感知的量。
+  // 发送侧证据是"在途视频折成链路时间"的毫秒数，阈值来自 media/backlog_budget.hpp。
+  // **不写字面量 250**：那个数与被控端「还收不收新帧」的预算共用一个符号，两边一起动；
+  // 写死 250 的旧版本测的只是"自己那一份"——把共享常量改成 300 之后两边行为都变了，它照样绿。
+  constexpr std::uint32_t budget = nycdesk::media::kVideoBacklogBudgetMs;
   FeedbackGateInput input = Streaming();
-  input.video_backlog_ms = 249;
+  input.video_backlog_ms = budget - 1;
   CHECK_EQ(GateFeedback(input).evidence, 0u);
-  input.video_backlog_ms = 250;
+  input.video_backlog_ms = budget;
   const FeedbackGateResult backed = GateFeedback(input);
   CHECK(!backed.ignore);
-  CHECK_EQ(backed.evidence, 250u);
-  CHECK(std::string(backed.evidence_kind) == "backlog");
+  CHECK_EQ(backed.evidence, budget);
+  // evidence_kind 是 const char*，没证据时是 nullptr；CHECK 不中断用例，所以必须先短路再构造
+  // —— 否则「判据没给出证据」会崩在 std::string(nullptr) 上，红的样子变成 terminate。
+  CHECK(backed.evidence_kind != nullptr && std::string(backed.evidence_kind) == "backlog");
 }
 
 TEST(feedback_gate_static_state_hides_backlog) {
@@ -111,7 +116,7 @@ TEST(feedback_gate_reported_loss_outweighs_backlog_in_kind) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
   CHECK_EQ(gate.evidence, 1u);
-  CHECK(std::string(gate.evidence_kind) == "loss");
+  CHECK(gate.evidence_kind != nullptr && std::string(gate.evidence_kind) == "loss");
 }
 
 TEST(feedback_gate_idle_below_threshold_does_not_hide_real_loss) {
