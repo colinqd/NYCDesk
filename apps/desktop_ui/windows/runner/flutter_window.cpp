@@ -69,7 +69,7 @@ bool FlutterWindow::OnCreate() {
   // 探针放在 GDI 直取那一步**之前**：那条路同样会画窗口，也需要提示条（NYCD-262）。
   display_topology_ = ProbeDisplayTopology();
   if (!hidden_) {
-    display_topology_banner_.MaybeShow(GetHandle(), display_topology_.topology);
+    display_topology_banner_.MaybeShow(GetHandle(), display_topology_);
   }
 
   if (renderer_stage_ == nycdesk::RendererStage::kGdiFallback) {
