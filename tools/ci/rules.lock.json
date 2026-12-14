@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5a76dd29de7a8322",
-          "value": "fef3ff7476bc677986bf637a49ea6e5d108eef765d89f090b62b68203f68f077",
-          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
+          "digest": "b1e3481db252ac17",
+          "value": "3baaa71b09d4ee645d0b212539c64cf09481b497ac6f2563530ac2e627ba9e63",
+          "why": "NYCD-264：Dart FFI 接线后 dup 基线最终重锚（25377/25709，headroom 332，digest 505cf0fd2de5 的同口径新记录）；阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "64dc794f093daea0",
-          "value": 1713943,
-          "why": "NYCD-264：Kotlin 解析器拆分后 dup 基线重锚（25377/25709，headroom 332，digest fef3ff7476bc）；阈值与公式未动"
+          "digest": "642d6b2bd9f9ca3c",
+          "value": 1713957,
+          "why": "NYCD-264：Dart FFI 接线后 dup 基线最终重锚（25377/25709，headroom 332，digest 505cf0fd2de5 的同口径新记录）；阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
