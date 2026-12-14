@@ -185,7 +185,12 @@ import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
+import com.nycdesk.app.view.FileManagerView
+import com.nycdesk.app.view.FmRemoteSnapshot
+import com.nycdesk.app.view.FmRemoteSource
+import com.nycdesk.app.view.FsEntry
 import com.nycdesk.app.view.FormDefaults
+import com.nycdesk.app.view.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
@@ -653,6 +658,9 @@ class MainActivity : Activity() {
     private lateinit var statusMiddle: TextView
     private lateinit var statusRight: TextView
     private lateinit var pageHost: FrameLayout
+
+    /// 文件管理全屏页（手机没有独立窗口）：null = 没打开。
+    private var fileManagerView: FileManagerView? = null
     private lateinit var pageRole: View
     private lateinit var pageController: View
     private lateinit var pageControlled: View
@@ -4151,8 +4159,59 @@ class MainActivity : Activity() {
      * 只在出错时显示说明文字（用户明确要求过）：正常状态只有"路径 + 项 + 传输行"三样。
      * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
      */
+    /** 文件管理页里「被控端」那一侧的数据源（浏览已接入；写操作等能力层）。 */
+    private fun fileManagerRemoteSource(): FmRemoteSource = object : FmRemoteSource {
+        override fun snapshot(): FmRemoteSnapshot = fileManagerRemoteSnapshot()
+        override fun start() { remoteBrowser?.start() }
+        override fun enter(name: String) { remoteBrowser?.enter(name) }
+        override fun up() { remoteBrowser?.up() }
+        override fun refresh() { remoteBrowser?.refresh() }
+    }
+
+    private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
+        val browser = remoteBrowser
+            ?: return FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
+        val current = browser.current
+        return FmRemoteSnapshot(
+            path = current.path,
+            root = current.root,
+            entries = current.entries.map { FsEntry(it.name, it.size, it.isDir) },
+            loading = current.loading,
+            errorText = current.errorText,
+            available = true,
+        )
+    }
+
+    /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。 */
+    private fun openFileManager() {
+        if (fileManagerView != null) return
+        val root = getExternalFilesDir(null) ?: filesDir
+        val view = FileManagerView(
+            context = this,
+            ui = ui,
+            store = LocalFileStore(),
+            localRoot = root,
+            remote = fileManagerRemoteSource(),
+            onClose = { closeFileManager() },
+        )
+        pageHost.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        fileManagerView = view
+    }
+
+    private fun closeFileManager() {
+        val view = fileManagerView ?: return
+        pageHost.removeView(view)
+        fileManagerView = null
+    }
+
     private fun renderRemoteDir(snapshot: RemoteDirSnapshot) {
         remoteDir = snapshot
+        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSnapshot())
         if (!::controlFileList.isInitialized) return
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
@@ -4405,6 +4464,12 @@ class MainActivity : Activity() {
             )
         }
         body.addView(pick)
+        body.addView(barButton("文件管理…") { openFileManager() }.apply {
+            contentDescription = "打开文件管理：本机与被控端"
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
+        })
         fileEmptyHint = TextView(this).apply {
             text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
             textSize = 11f
@@ -6457,6 +6522,12 @@ class MainActivity : Activity() {
     }
 
     private fun handleBack() {
+        // 文件管理页开着：一次返回只关它，会话与页面都不动。
+        if (fileManagerView != null) {
+            lastHomeBackAt = null
+            closeFileManager()
+            return
+        }
         // 整页日志开着：一次返回只关这一层（回打开它的那一页），不许落到两级退出的判据上。
         // 判据在 [LogBoxActions.backClosesLogPage] —— 页面开着时它恒为 true，单测钉住这条顺序。
         if (LogBoxActions.backClosesLogPage(isLogPageOpen())) {
@@ -7691,6 +7762,9 @@ class MainActivity : Activity() {
     private fun attachFileTransfer(client: SessionClient) {
         fileTransfer?.stop()
         remoteBrowser = null
+        fileManagerView?.onRemoteSnapshot(
+            FmRemoteSnapshot(available = false, reason = "会话已结束：重新连上被控端再浏览对方文件"),
+        )
         val controller = FileTransferController(
             transport = SessionFileTransport(client),
             onChanged = { snapshot -> runOnUiThread { renderFileSnapshot(snapshot) } },

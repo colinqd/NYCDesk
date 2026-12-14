@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/src/transfer/file_manager_ffi.dart';
 import 'package:nycdesk_desktop_ui/src/session/remote_cursor.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/native/ffi_error_map.dart';
@@ -30,6 +31,14 @@ class FakeDesktopNative implements DesktopNative {
 
   /// 光标通道（schema_rev 26）：这个替身没有原生会话，快照恒为 null
   /// —— 会话页于是整段不画本地光标，与本批改前一致。
+  /// 文件管理通道（schema_rev 31）：这个替身没有原生实例，所以恒为 null ——
+  /// 界面此时把被控端一栏显示成「等待能力层」，而不是一块空白。
+  @override
+  Stream<FfiFileOpEvent> get fileOpEvents => const Stream<FfiFileOpEvent>.empty();
+
+  @override
+  FileManagerChannel? get fileManagerChannel => null;
+
   @override
   CursorSnapshot? get cursorSnapshot => null;
 

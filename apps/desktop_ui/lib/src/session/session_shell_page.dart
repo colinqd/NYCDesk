@@ -16,6 +16,9 @@ import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../camera/camera_window.dart';
+import '../file_manager/file_manager_binding.dart';
+import '../file_manager/file_manager_controller.dart';
+import '../file_manager/file_manager_window.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
@@ -72,6 +75,8 @@ class SessionShellPage extends StatefulWidget {
     this.cpuFrames,
     this.panelLayoutStore,
     this.transferGateway,
+    this.remoteFiles,
+    this.fileManagerFactory,
     this.cameraGateway,
     this.media,
     this.cameraParams = const CameraStreamParams(),
@@ -81,6 +86,14 @@ class SessionShellPage extends StatefulWidget {
 
   /// 文件互传后端（NYCD-74 落地后接线）。null = 本版本未接入，面板如实说明而不是给一个必失败的按钮。
   final FileTransferGateway? transferGateway;
+
+  /// 文件管理窗口里「被控端」那一栏的注入点（能力层 NYCD-264）。null = 本版本未接入：
+  /// 「文件」窗口照常打开，本机栏可用，被控端栏写明原因、跨机按钮变灰。
+  final RemoteFilesBinding? remoteFiles;
+
+  /// 打开文件窗口时用的 controller 工厂。null = 生产路径（本机磁盘 + [remoteFiles]）。
+  /// widget 测试用它注入两侧都是内存夹具的 controller，避免在测试里读真实磁盘。
+  final FileManagerController Function()? fileManagerFactory;
 
   /// 摄像头后端（NYCD-75 落地后接线）。null 同上。
   final CameraGateway? cameraGateway;
@@ -252,6 +265,16 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 摘要里的 [SessionSummary.sessionRunning] 是**配对那一刻**拍的：远端断开以后它仍然
   /// 是 true，于是状态条一直写着「会话进行中」，输入也继续往一个死通道里发。
   bool get _sessionRunning => live?.sessionRunning ?? widget.session.sessionRunning;
+
+  /// 打开文件管理窗口。
+  ///
+  /// 每次打开都是新的一份 controller（关窗即销毁）：两栏的路径、选区、排序
+  /// 都属于「这一次搬文件」，跨会话留着只会让下一次打开落在上一次的老目录里。
+  Future<void> _openFileManager() async {
+    final FileManagerController controller = widget.fileManagerFactory?.call() ??
+        FileManagerController.forDesktop(remote: widget.remoteFiles);
+    await showFileManagerWindow(context, controller);
+  }
 
   /// 会话级失败文案（握手失败/远端断开的原因）；null = 这一轮没有失败。
   String? get _sessionError => live?.sessionError;
@@ -963,6 +986,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   onInput: inputEnabled ? onInput : null,
                   onCaptureRequest: inputEnabled ? _enterCapture : null,
                   captureOverlay: inputEnabled ? _buildCaptureBadge(theme, capturing) : null,
+                  onOpenFileManager: _openFileManager,
                   mouseLockEnabled: inputEnabled && _mouseLock != null,
                   mouseLocked: _mouseLocked,
                   remoteCursorBaked: live?.remoteCursorBaked ?? false,
@@ -1455,6 +1479,7 @@ class SessionVideoDock extends StatefulWidget {
     this.onSurfaceRect,
     this.cpuFrames,
     this.cursorSource,
+    this.onOpenFileManager,
   });
 
   /// 四路开关的唯一状态源（COL-254）。null = 没有 lane（旧测试/预览）：
@@ -1500,6 +1525,9 @@ class SessionVideoDock extends StatefulWidget {
   final bool remoteCursorBaked;
 
   final VoidCallback? onToggleMouseLock;
+
+  /// 打开文件管理窗口（页面提供；null = 测试里没接线，按钮不可点）。
+  final VoidCallback? onOpenFileManager;
 
   /// 画面内容矩形的**客户端物理像素**矩形（原点 = 窗口内容区左上角）。
   ///
@@ -1888,6 +1916,18 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 spacing: 4,
                 runSpacing: 2,
                 children: <Widget>[
+                  // 文件管理在四路开关之前：它是「搬文件」这一个独立动作，
+                  // 不属于画面 lane，也不该因为某一路没开就藏起来。
+                  _toolbarIcon(
+                    key: const Key('sessionFileManager'),
+                    tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
+                    icon: Icons.folder_open,
+                    color: widget.sessionConnected
+                        ? theme.colorScheme.primary
+                        : Colors.white38,
+                    onPressed:
+                        widget.sessionConnected ? widget.onOpenFileManager : null,
+                  ),
                   // 四路开关按用户给的顺序排：摄像头 / 声音 / 远程桌面 / 静音。
                   // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
                   if (widget.media != null)
@@ -1915,33 +1955,21 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         style: TextStyle(color: Colors.white70, fontSize: 12),
                       ),
                     if (widget.mouseLockEnabled)
-                      IconButton(
+                      _toolbarIcon(
                         key: const Key('sessionMouseLock'),
-                        onPressed: widget.onToggleMouseLock,
                         tooltip: widget.mouseLocked
                             ? '退出鼠标锁定（Esc）'
                             : '锁定鼠标：光标夹在画面内，按 Esc 退出',
-                        iconSize: 16,
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: Icon(
-                          widget.mouseLocked ? Icons.lock : Icons.mouse,
-                          color: widget.mouseLocked ? Colors.white : Colors.white70,
-                        ),
+                        icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
+                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                        onPressed: widget.onToggleMouseLock,
                       ),
-                    IconButton(
+                    _toolbarIcon(
                       key: const Key('sessionZoomReset'),
-                      onPressed: _resetView,
                       tooltip: '重置缩放与位置',
-                      iconSize: 16,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                      icon: const Icon(
-                        Icons.filter_center_focus,
-                        color: Colors.white70,
-                      ),
+                      icon: Icons.filter_center_focus,
+                      color: Colors.white70,
+                      onPressed: _resetView,
                     ),
                   ],
                 ],
@@ -1950,6 +1978,26 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
           ),
         ),
       ),
+    );
+  }
+
+  /// 工具条上的一个图标按钮：图标尺寸、密度、最小点击区三个工具条按钮共用一份。
+  Widget _toolbarIcon({
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      key: key,
+      onPressed: onPressed,
+      tooltip: tooltip,
+      iconSize: 16,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      icon: Icon(icon, color: color),
     );
   }
 

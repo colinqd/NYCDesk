@@ -42,7 +42,7 @@ inline void CheckFfiStatusContract() {
   CHECK(StatusToFfi(Status::NotFound) == NYCDESK_ERR_NOT_FOUND);
   CHECK(StatusToFfi(Status::IoError) == NYCDESK_ERR_IO);
   CHECK(StatusToFfi(Status::PinMismatch) == NYCDESK_ERR_TLS_PIN_MISMATCH);
-  // 中继拒票自成一码（v1.24）。三条断言合起来说明它「独立」而不是「换个名字的 IO」：
+  // 中继拒票自成一码（v1.25）。三条断言合起来说明它「独立」而不是「换个名字的 IO」：
   // 与 IO 不同（IO 该重连，死票重连无用）、与 INTERNAL 不同（不是未知失败）、
   // 与 -12 不同（-12 在 Dart 侧会被默认分支说成「内部错误」）。
   CHECK(StatusToFfi(Status::RelayTicketRejected) == NYCDESK_ERR_RELAY_REJECTED);

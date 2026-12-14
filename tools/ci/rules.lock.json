@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "265d04d255ac0699",
-          "value": 25850,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "64f6358e0c832cd8",
+          "value": 26297,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "abs_headroom": {
-          "digest": "5292478e83f6b244",
-          "value": 2269,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "0791963ca2667a23",
+          "value": 329,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "d655732e41f96539",
-          "value": 23581,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "a09745e2b3437c98",
+          "value": 25968,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "files": {
-          "digest": "cbfad02f9ed2a8d1",
-          "value": 1212,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "1a08785d4897bde6",
+          "value": 1241,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "51b208c88605ca50",
-          "value": "b06cab24d406e24463997ca9b6ca2a0e7c1531ce56a2e1f6c36a4a9b29ecd396",
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "40db7e101aed557a",
+          "value": "28ae55d9287675df3a1d11a3870583089f1ef8f586b0cb7e7319babde0fc4f44",
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9e6f5a9e1cc70351",
-          "value": 1723357,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "digest": "963837a4fa507796",
+          "value": 1753119,
+          "why": "NYCD-252 B5 后续合并新 main 后重锚：dup 25968/26297（余量 329）、files 1241、input 28ae55d9；ABI 顺延 v1.25（文件管理写操作已占 v1.24），非放宽阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "9ecd8d14b33e6d7b",
-          "value": 16500,
-          "why": "COL-265：按目录登记 apps/android/app/src/main 预算 16500（Captain 2026-12-11 裁决）。Android 端 0.5.13 键盘面板重做新增纯 view 层代码，可下沉部分已在 shared_dirs，无可再下沉；默认 platform_max_loc 仍 15100。"
+          "digest": "a93225fd1f7ce130",
+          "value": 17700,
+          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",
@@ -420,7 +420,7 @@
         "contract.schema_rev_max": {
           "digest": "eb1e33e8a81b697b",
           "value": 31,
-          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

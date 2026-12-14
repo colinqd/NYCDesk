@@ -293,3 +293,91 @@ Object decodeFileOpMessage(FileOpKind kind, Map<String, dynamic> json) {
       return FileCopyDone.fromJson(json);
   }
 }
+
+/// 原生事件 kind：文件管理（`nycdesk_ffi.h` 的 `NYCDESK_EVENT_FILE_OP`）。
+const int nycdeskEventFileOp = 15;
+
+/// 一个已挂上会话实例的文件管理通道：把 [FfiFileManager] 的「传 instance」抹平成方法调用，
+/// 并把事件流一并交给调用方。
+///
+/// 为什么要这一层：会话页只认识「通道」这件事，不该知道 DLL 指针怎么来的；
+/// 测试里换成假通道，`FfiRemoteFiles` 的行为（请求/应答关联、超时、copy_id 认领）
+/// 就能在 JVM/Dart 侧测完，不需要真 DLL。
+/// 文件管理通道的接口。生产实现是 [FileManagerChannel]（真 DLL），测试用假通道
+/// —— `FfiRemoteFiles` 的请求/应答关联、超时、copy_id 认领都是纯逻辑，不该靠真库才测得到。
+abstract class FileOpsChannel {
+  bool get available;
+
+  Stream<FfiFileOpEvent> get events;
+
+  int list(String path, {String pageToken = ''});
+
+  int mkdir(String path, {bool parents = false});
+
+  int delete(String path, {bool recursive = false});
+
+  int move(String from, String to);
+
+  int rename(String path, String name);
+
+  int stat(List<String> paths);
+
+  int copy(
+    String copyId,
+    List<String> sources,
+    String destDir, {
+    bool recursive = false,
+    FileConflictPolicy conflict = FileConflictPolicy.fail,
+  });
+}
+
+class FileManagerChannel implements FileOpsChannel {
+  const FileManagerChannel({
+    required this.manager,
+    required this.instance,
+    required this.events,
+  });
+
+  final FfiFileManager manager;
+  final Pointer<Void> instance;
+  @override
+  final Stream<FfiFileOpEvent> events;
+
+  bool get supported => manager.supported;
+
+  /// 会话这一刻能不能发文件管理请求（没有常驻会话 = false）。
+  @override
+  bool get available => manager.available(instance);
+
+  @override
+  int list(String path, {String pageToken = ''}) =>
+      manager.list(instance, path, pageToken: pageToken);
+
+  @override
+  int mkdir(String path, {bool parents = false}) =>
+      manager.mkdir(instance, path, parents: parents);
+
+  @override
+  int delete(String path, {bool recursive = false}) =>
+      manager.delete(instance, path, recursive: recursive);
+
+  @override
+  int move(String from, String to) => manager.move(instance, from, to);
+
+  @override
+  int rename(String path, String name) => manager.rename(instance, path, name);
+
+  @override
+  int stat(List<String> paths) => manager.stat(instance, paths);
+
+  @override
+  int copy(
+    String copyId,
+    List<String> sources,
+    String destDir, {
+    bool recursive = false,
+    FileConflictPolicy conflict = FileConflictPolicy.fail,
+  }) =>
+      manager.copy(instance, copyId, sources, destDir,
+          recursive: recursive, conflict: conflict);
+}

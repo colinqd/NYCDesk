@@ -63,14 +63,11 @@ inline constexpr std::int32_t StatusToFfi(Status status) noexcept {
       // 绝不能退回覆盖 —— 所以它必须是独立码，不能并进 IO/Internal。
       return NYCDESK_ERR_ALREADY_EXISTS;
     case Status::RelayTicketRejected:
-      // v1.24 起有独立的码：票据被中继拒（replay / superseded / expired / bad_token）。
+      // v1.25 起有独立的码：票据被中继拒（replay / superseded / expired / bad_token）。
       // 与 IO 分开是用户可见的：IO 说「网络不好、可以再试」，这条要说「这张票不行，换票」。
       // 与 -12 也分开 —— Dart 的映射表只把 -12 当落盘路径的错误，落进默认分支会被说成
       // 「内部错误」。本端的重试循环另有一层判据（relay.cpp 的 IsRelayRetryable），
       // 两边合起来才是「既不重试死票、也不把原因说错」。
-      //
-      // v1.24 之前按 IO 上报的说法（main 侧原文）作废：那一版是因为 ABI 上还没有这个码，
-      // 而 #52 已经把它加上（次版本仍是 24，两个特性同一次抬号）。
       return NYCDESK_ERR_RELAY_REJECTED;
     case Status::CrossDevice:
       // 只出现在 file_move 的 rename 路径上，由 file_manager 现场消化成「复制后删源」，
