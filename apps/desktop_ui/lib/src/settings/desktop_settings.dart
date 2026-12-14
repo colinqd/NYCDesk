@@ -16,6 +16,7 @@ import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefau
 import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../endpoint/endpoint_config.dart';
+import 'log_buffer.dart' show LogLevel;
 
 /// 本文件认识的 schema。不认识的版本整体回落到默认值（见 [DesktopSettings.decode]）。
 const int kDesktopSettingsSchema = 1;
@@ -310,19 +311,16 @@ class DesktopSettings {
   const DesktopSettings({
     this.schema = kDesktopSettingsSchema,
     this.controlled = const ControlledSettings(),
-    this.diagnosticsOverlay = false,
     this.closeToTrayNoticeDisabled = false,
     this.loadWarning,
     this.qualityMigrationNotice,
     this.qualityMigrationApplied = false,
     this.lastTab,
+    this.logsFilter,
   });
 
   final int schema;
   final ControlledSettings controlled;
-
-  /// 会话中的诊断叠加层（本端显示远端分辨率 / 传输 / 注入统计）。
-  final bool diagnosticsOverlay;
 
   /// 用户勾过"关闭＝最小化到托盘，不再提示"。
   ///
@@ -348,6 +346,14 @@ class DesktopSettings {
   /// 备份/迁移设置变成两件事，也让"设置文件坏了"的恢复路径多一种。
   final String? lastTab;
 
+  /// 日志页上次选的级别过滤；null = 全部。
+  ///
+  /// 为什么值得落盘：排障的人会一直停在「错误」上，重启后若被重置回「全部」，
+  /// 他得每开一次页面再点一次；而"刚才明明只看错误"正是他重开程序继续查的动机。
+  /// 它只影响**显示与导出**，不影响采集——`LogBuffer` 无论选哪一档都收全部行
+  /// （见 `logs_page.dart` 里那行小字）。
+  final LogLevel? logsFilter;
+
   /// 旧值迁移是否已经做过。**迁移只做一次**：用户后来自己把宽度调回 640（高级区允许，
   /// 只要码率撑得起这一档），不该每次启动都被改回去。
   ///
@@ -356,27 +362,45 @@ class DesktopSettings {
 
   DesktopSettings copyWith({
     ControlledSettings? controlled,
-    bool? diagnosticsOverlay,
     bool? closeToTrayNoticeDisabled,
     bool? qualityMigrationApplied,
     String? lastTab,
+    // 「全部」= null，而 copyWith 的 T? 形参表达不了"改成 null"：清空这一档只能走
+    // [withLogsFilter]。这里带上它是为了别的设置保存时不把这个值悄悄冲掉。
+    LogLevel? logsFilter,
   }) =>
       DesktopSettings(
         schema: schema,
         controlled: controlled ?? this.controlled,
-        diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
         closeToTrayNoticeDisabled: closeToTrayNoticeDisabled ?? this.closeToTrayNoticeDisabled,
         qualityMigrationApplied: qualityMigrationApplied ?? this.qualityMigrationApplied,
         lastTab: lastTab ?? this.lastTab,
+        logsFilter: logsFilter ?? this.logsFilter,
+      );
+
+  /// 换一档日志过滤；null = 全部。
+  ///
+  /// 单独一个方法而不是 `copyWith(logsFilter:)`：`copyWith` 的 `T?` 形参没法表达
+  /// "改成 null"（null 永远被读成"这个参数没给"），而「全部」正是这里要写回的值。
+  DesktopSettings withLogsFilter(LogLevel? filter) => DesktopSettings(
+        schema: schema,
+        controlled: controlled,
+        closeToTrayNoticeDisabled: closeToTrayNoticeDisabled,
+        loadWarning: loadWarning,
+        qualityMigrationNotice: qualityMigrationNotice,
+        qualityMigrationApplied: qualityMigrationApplied,
+        lastTab: lastTab,
+        logsFilter: filter,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
         'schema': kDesktopSettingsSchema,
         'controlled': controlled.toJson(),
-        'diagnostics_overlay': diagnosticsOverlay,
         'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
         'quality_migration': qualityMigrationApplied,
         if (lastTab != null) 'last_tab': lastTab,
+        // 「全部」不写键：下次读回 null 就是同一个意思，文件里也不会留下一个空值。
+        if (logsFilter != null) 'logs_filter': logsFilter!.name,
       };
 
   String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -399,10 +423,10 @@ class DesktopSettings {
       );
     }
     final Object? controlled = raw['controlled'];
-    final Object? overlay = raw['diagnostics_overlay'];
     final Object? notice = raw['close_to_tray_notice_disabled'];
     final Object? migrated = raw['quality_migration'];
     final Object? lastTab = raw['last_tab'];
+    final Object? filter = raw['logs_filter'];
     ControlledSettings settings = controlled is Map<String, Object?>
         ? ControlledSettings.fromJson(controlled)
         : const ControlledSettings();
@@ -429,15 +453,29 @@ class DesktopSettings {
     }
     return DesktopSettings(
       controlled: settings,
-      diagnosticsOverlay: overlay is bool ? overlay : false,
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
       qualityMigrationApplied: qualityMigrated,
       qualityMigrationNotice: qualityNotice,
       // 认不出的页名按"没有记录"处理（回落首页），不写一句警告：页名不是安全输入，
       // 旧版本删掉一个页签不该让用户看到一条错误。
       lastTab: lastTab is String ? lastTab : null,
+      // 认不出的级别同理回落到「全部」：手改文件写错一个词，最坏结果是多点一次过滤。
+      logsFilter: _logLevelNamed(filter),
     );
   }
+}
+
+/// 设置文件里的 `logs_filter` 字符串 → [LogLevel]；认不出（含缺省）→ null = 全部。
+LogLevel? _logLevelNamed(Object? raw) {
+  if (raw is! String) {
+    return null;
+  }
+  for (final LogLevel level in LogLevel.values) {
+    if (level.name == raw) {
+      return level;
+    }
+  }
+  return null;
 }
 
 /// 设置文件位置：`%APPDATA%\nycdesk\desktop-settings.json`（每个用户一份）。

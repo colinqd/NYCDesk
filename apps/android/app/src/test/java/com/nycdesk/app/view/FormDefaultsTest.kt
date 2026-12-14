@@ -2,8 +2,7 @@ package com.nycdesk.app.view
 
 import com.nycdesk.app.net.DirectTargetBook
 import com.nycdesk.app.net.ServerBook
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

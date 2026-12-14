@@ -27,13 +27,11 @@ const Size kTallSettingsWindow = Size(1200, 2400);
 Future<void> pumpSettingsPage(
   WidgetTester tester, {
   Size size = kTallSettingsWindow,
-  SettingsStore? settingsStore,
   DesktopTrust? trust,
   IdentityProbe? identityProbe,
   UnlockServiceControl? unlockService,
   VoidCallback? onStartPreview,
   DesktopSettings initial = const DesktopSettings(),
-  ValueChanged<DesktopSettings>? onSettingsChanged,
   VoidCallback? onEndpointChanged,
   Future<ManifestInspection> Function(String path)? inspectManifest,
 }) async {
@@ -41,11 +39,9 @@ Future<void> pumpSettingsPage(
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: SettingsPage(
-        settingsStore: settingsStore,
         trust: trust,
         identityProbe: identityProbe,
         initialSettings: initial,
-        onSettingsChanged: onSettingsChanged,
         onEndpointChanged: onEndpointChanged,
         inspectManifest: inspectManifest,
         unlockService: unlockService,
@@ -53,14 +49,6 @@ Future<void> pumpSettingsPage(
       ),
     ),
   ));
-  await tester.pumpAndSettle();
-}
-
-Future<void> tapKey(WidgetTester tester, String key) async {
-  final Finder finder = find.byKey(Key(key));
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-  await tester.tap(finder);
   await tester.pumpAndSettle();
 }
 

@@ -1,11 +1,9 @@
 package com.nycdesk.app.net
 
-import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.After
 import org.junit.Test
 import java.io.IOException
 

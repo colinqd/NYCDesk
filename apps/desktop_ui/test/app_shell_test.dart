@@ -87,16 +87,13 @@ void main() {
     expectKey('navLogsIcon');
 
     // 视觉顺序：五项的中心 y 递增（设置/日志被底部区隔开，但仍在它们下面）。
-    final List<double> ys = <String>[
+    expectVerticalOrder(tester, <String>[
       'navRoleIcon',
       'navControlledIcon',
       'navControlIcon',
       'navSettingsIcon',
       'navLogsIcon',
-    ].map((String key) => tester.getCenter(find.byKey(Key(key))).dy).toList();
-    for (int i = 1; i < ys.length; ++i) {
-      expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
-    }
+    ]);
 
     // 第一屏是首页（不是连接表单）。标题就叫「首页」（用户 2026-12-10，COL-249）。
     expect(visibleTabIndex(tester), ShellTab.role.index);

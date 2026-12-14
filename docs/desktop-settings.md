@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `endpoint.json` | `%PROGRAMDATA%\nycdesk\endpoint.json` | 运维下发（签名 manifest） | **拒绝连接并报错**：它是安全输入，静默回退等于"连到旧服务器却以为切换完成" |
 | `endpoint-user.json` | `%APPDATA%\nycdesk\endpoint-user.json` | 设置页「保存端点」（只写 host/port） | 同上报错（层名会出现在文案里） |
-| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 设置页首屏的画质/帧率/配对码（改完即写）、高级里的「保存被控端参数」与诊断开关 | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
+| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 被控端页（画质/端口/配对码，改完即写）、壳（`last_tab`）、托盘（关窗提示） | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
 
 前两者的格式与校验见 `docs/endpoint-config.md`（唯一权威）。本文件只讲第三个，以及界面上每个开关的去向。
 
@@ -24,7 +24,7 @@
     "listen_port": 7812,
     "tls": "tls"
   },
-  "diagnostics_overlay": false
+  "logs_filter": "error"
 }
 ```
 
@@ -41,7 +41,7 @@
 | ~~`controlled.allow_remote_camera`~~ / ~~`controlled.allow_remote_audio`~~ | — | — | **已删除**（同上）：恒定带 `--allow-camera` / `--allow-audio`。风险与门槛见 §2.2 |
 | ~~`controlled.allow_file_transfer`~~ | — | — | **不存在这个设置项**（用户 2026-12-14 定）：桌面壳启动宿主时恒定带 `--allow-file-transfer`，并写死 `--browse-root`（用户主目录）与 `--file-recv-dir`（`Downloads\NYCDesk-recv`）；界面上没有开关。口径与风险见 `docs/controlled-mode.md` §9 |
 | ~~`controlled.tls`~~ | — | — | **已删除**（COL-38/COL-40，2026-12-12）：会话通道加密不是设置项。宿主默认 TLS，桌面壳不提供关闭入口；旧文件里的 `plaintext` 被忽略，保存一次后消失 |
-| `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
+| `logs_filter` | `info` \| `warning` \| `error`，缺省 = 全部 | 无键 = 全部 | 日志页上次选的级别过滤。**只影响面板显示与导出内容**，`LogBuffer` 与 `desktop-ui.log` 仍收全部行（见 §5）。选「全部」时这个键被删掉；认不出的值回落「全部」，不留警告 |
 
 **向后兼容**：缺字段回落该项默认值，未知字段忽略，非法单值（`fps: 47`、`listen_port: 70000`、未知枚举）各自回落默认值；
 `schema` 不是 `1` 或 JSON 坏了则整份回落默认值并在设置页顶部显示警告。理由是这份文件只影响体验，而 endpoint 配置影响安全——两者不能共用一套"坏了就拒绝"的策略。
@@ -106,9 +106,9 @@
 | 设备身份（短指纹 / 重新生成） | 设置 → 通用 → 设备信息 / 安全与身份 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
 | 信任清单（来源 / 导入 manifest） | 设置 → 通用 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
 | 接受远程解锁请求 | 设置 → 通用 | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
-| 诊断叠加层 | 设置 → 通用 → 诊断 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
+| 日志级别过滤 | 日志页顶部（全部 / 信息 / 警告 / 错误） | `logs_filter`（本文件） | 选中即写盘；下一次打开日志页按它显示。只改视图，不改采集 |
 
-**设置页只剩全局项**：设备信息、身份与信任、manifest 导入、远程解锁服务、诊断、关于。
+**设置页只剩全局项**：设备信息、身份与信任、manifest 导入、远程解锁服务、界面预览、关于。
 角色相关的四组（被控端 / 主控端 / 信令服务器 / 媒体支持）在 2026-12-10 整段删除，
 删除依据与逐项落点见 `reports/COL-249.md`；`apps/desktop_ui/test/settings_layout_test.dart` 钉住
 "这四组连 key 都不许回来"。
@@ -249,12 +249,42 @@ pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖�
 - 面板提供「复制」「导出」「打开日志目录」。落盘失败不会拖垮 App：面板仍然可用，
   标题行会写明"写入日志文件失败，仅内存可见"。
 
+### 5.1 级别过滤：只改视图，不改采集（2026-12-14，NYCD-266）
+
+日志页顶部的「全部 / 信息 / 警告 / 错误」是**视图过滤器**，判据是 `logLevelOf()` 按行内容判出的
+`LogLevel`（与行着色同一个函数，不另起一套）。语义只有两条：
+
+- **影响**：面板里显示哪些行；「复制」与「导出」拿到的就是当前可见的那些行（排障时贴给别人的
+  往往正是"那几条错误"）。档位落进 `desktop-settings.json` 的 `logs_filter`，重启后保持。
+- **不影响**：采集与落盘。`LogBuffer` 无论选哪一档都收全部行，`desktop-ui.log` 也照常写全部行。
+  这条是刻意的：把过滤做进采集层，症状是"用户复现完才切到错误，前面那几条已经没了"，
+  而让他再复现一次未必复现得出来。页面上那行小字写的就是这句，用户不用读文档也能确认证据没丢。
+
+页面行数徽标同时写「最近 N 行 · 显示 M 行」：过滤是视图不是裁剪，总数与显示数必须同时可读。
+
+### 5.2 宿主日志只留最近 10 份（2026-12-14，NYCD-266）
+
+每起一次宿主就新建一份 `host-<时间戳>.log`，而以前**从没人删**：2026-12-14 现场
+`%LOCALAPPDATA%\NYCDesk` 下 109 份、共 17 MB，每重启一次再多一份（宿主异常退出还会自动重启，
+最多 3 次）。现在每次起宿主**之前**清理一次，只留最近 10 份（`kHostLogFilesKept`，唯一常量来源）：
+
+- 按**修改时间**排，不按文件名里的时间戳排——目录里还有 `host-150.log` 这类手工命名。
+- 一份 = 同一时间戳下的全部文件：`.log` 与同名 `.err.log`（脚本归档）以及 `.log.err`（e2e 脚本
+  直接重定向）成组处理。主文件先删；它删不掉（正在被宿主写）就整组不动，下一轮再试，
+  绝不留下半对。
+- 清理失败（被占用 / 没权限 / 目录读不了）**不阻断宿主启动**：写一行
+  `[nycdesk] host.logs keep=10 ... failed=…` 就继续。少删几份只是多占几 MB，
+  而起不来宿主是用户点了「允许被控」什么都不发生。
+- 实现：`apps/desktop_ui/lib/src/controlled/host_log_retention.dart`；接入点在
+  `ProcessControlledHostLauncher.start()`，与 `_newLogFile()` 共用 `hostLogDirectory()`
+  一个目录来源（写与清必须是同一个目录，否则会安静地清一个空目录）。
+- 测试：`apps/desktop_ui/test/host_log_retention_test.dart` 用 15 份假日志断言删到 10 份、
+  成对不剩半对；用共享冲突锁住的文件断言"不在删除列表里且不抛"。
+
 ## 6. 已知边界（不做假验收）
 
 - **桌面端不走信令**：FFI 直接拨被控端的会话端口，所以状态条里的"连接"指的是这条 P2P 会话通道，
   文案明确写「桌面端直连被控端（不经信令服务器）」。设置页的端点 host/port 因此同时是"配对页预填值"；
   桌面端设置页不再写 `pins`（见 §3.1），用户层的 pin 字段仍归 Android/工具链使用
   （`docs/endpoint-config.md` §4.5 的留白仍在）。
-- **诊断叠加层是本端显示**，不需要宿主参数：它读的是会话实时状态（分辨率/传输/输入 RTT/拒收条数）与被控宿主的
-  stdout 统计（`input_stats`），宿主没有"叠加层"这种东西。
 - **被控授权不落盘**：设置页保存的是参数，不是"允许被控"这个状态。重启 App 仍然回到未被控。

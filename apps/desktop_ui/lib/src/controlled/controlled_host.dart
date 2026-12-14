@@ -10,11 +10,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/log_buffer.dart' show redactLogSecrets;
+import 'adopted_host_log.dart' show hostLogDirectory;
+import 'host_log_retention.dart' show pruneHostLogs;
 import 'listen_port.dart' show effectiveListenPort;
 
 /// 宿主报上来的信令链路状态（`signaling_state state=...`）。
@@ -586,7 +589,25 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
         environment: environment,
       ));
     }
-    final File logFile = _newLogFile();
+    // 目录口径按**完整**环境算，与 `_launchArguments` 里的文件通道同一规则：构造函数的
+    // environment 是覆盖项（测试用它指 NYCDESK_HOST_EXE），只拿它拼路径会在覆盖表不含
+    // LOCALAPPDATA 时把日志写到临时目录、而清理去翻另一个目录。
+    final Map<String, String> logEnvironment = <String, String>{
+      ...Platform.environment,
+      ...environment,
+    };
+    // 起宿主之前先收一遍旧日志：每起一次就新建一份，从没人删过（2026-12-14 现场：
+    // 109 份 / 17 MB）。清理自己永不抛异常；这里再包一层是因为"日志清不掉"绝不能
+    // 变成"允许被控点不动"。
+    try {
+      await pruneHostLogs(
+        directory: hostLogDirectory(environment: logEnvironment),
+        onLog: debugPrint,
+      );
+    } on Object {
+      debugPrint('[nycdesk] host.logs cleanup skipped');
+    }
+    final File logFile = _newLogFile(logEnvironment);
     final ControlledSettings current = _settings();
     // 接收目录在宿主启动前建好：让用户能在资源管理器里看到文件会落在哪。建不出来
     // 不阻断——宿主第一次接收时会再试，失败会如实回 file_reject。
@@ -613,11 +634,10 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
 ///
 /// 每次启动一个新文件而不是续写同一个：被控端"上一次为什么挂"与"这一次"是两件事，
 /// 续写会把两次的 stderr 糊在一起，用户贴过来的最后几行常常已经不是这次的。
-File _newLogFile() {
-  final String base = Platform.environment['LOCALAPPDATA'] ??
-      Platform.environment['XDG_STATE_HOME'] ??
-      Directory.systemTemp.path;
-  final Directory dir = Directory('$base${Platform.pathSeparator}NYCDesk');
+File _newLogFile([Map<String, String>? environment]) {
+  // 目录解析复用 [hostLogDirectory]：写在这里、清理在那里必须是同一个目录，否则
+  // 保留策略会安静地清一个空目录，而真正的日志一份都不会少。
+  final Directory dir = hostLogDirectory(environment: environment);
   try {
     dir.createSync(recursive: true);
   } on Object {

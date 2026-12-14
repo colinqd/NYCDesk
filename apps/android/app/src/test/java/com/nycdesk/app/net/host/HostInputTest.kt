@@ -1,9 +1,6 @@
 package com.nycdesk.app.net.host
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /** 协议输入帧 → 注入端调用：单位、按钮编号、位置记忆与 seq 去重。 */

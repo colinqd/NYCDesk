@@ -18,6 +18,7 @@ Future<void> _pumpFull(WidgetTester tester, {Size size = kTallSettingsWindow}) a
   await pumpSettingsPage(
     tester,
     size: size,
+    onStartPreview: () {},
     unlockService: unlockControlWith(<CtlResponse>[
       (
         args: <String>['status', '--json'],
@@ -50,19 +51,16 @@ void main() {
     }
   });
 
-  testWidgets('通用组的内容与顺序：设备信息 → 安全与身份 → 远程解锁 → 诊断 → 关于',
+  testWidgets('通用组的内容与顺序：设备信息 → 安全与身份 → 远程解锁 → 界面预览 → 关于',
       (WidgetTester tester) async {
     await _pumpFull(tester);
-    final List<double> ys = <String>[
+    expectVerticalOrder(tester, <String>[
       'settingsDeviceInfoCard',
       'settingsIdentitySection',
       'settingsManifestPathField',
       'settingsUnlockServiceSwitch',
-      'settingsDiagnosticsSwitch',
-    ].map((String key) => tester.getTopLeft(find.byKey(Key(key))).dy).toList();
-    for (int i = 1; i < ys.length; ++i) {
-      expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
-    }
+      'settingsPreviewButton',
+    ]);
     expect(find.text('关于'), findsOneWidget);
     expect(find.textContaining('Windows / Linux 桌面端'), findsOneWidget);
   });

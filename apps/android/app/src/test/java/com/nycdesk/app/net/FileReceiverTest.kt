@@ -5,11 +5,7 @@ import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.security.MessageDigest

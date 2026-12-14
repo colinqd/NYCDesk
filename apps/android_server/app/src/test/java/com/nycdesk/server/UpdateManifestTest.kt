@@ -5,8 +5,7 @@ import com.nycdesk.server.core.UpdateCheck
 import com.nycdesk.server.core.UpdateManifests
 import com.nycdesk.server.core.UpdateReasons
 import com.nycdesk.server.support.manifestJson
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class UpdateManifestTest {

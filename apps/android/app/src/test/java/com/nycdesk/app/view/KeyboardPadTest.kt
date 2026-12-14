@@ -1,9 +1,7 @@
 package com.nycdesk.app.view
 
 import com.nycdesk.app.input.ScanCodes
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

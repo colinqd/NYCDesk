@@ -2,9 +2,7 @@ package com.nycdesk.server
 
 import com.nycdesk.server.core.ServerLock
 import com.nycdesk.server.core.ServerLocks
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /**

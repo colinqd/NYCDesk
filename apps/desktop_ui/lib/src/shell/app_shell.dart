@@ -37,7 +37,6 @@ import '../theme/desktop_theme.dart';
 import '../transfer/file_transfer.dart';
 import '../trust/desktop_trust.dart';
 import 'app_info.dart';
-import 'diagnostics_overlay.dart';
 import 'role_page.dart';
 import 'status_bar.dart';
 
@@ -323,16 +322,6 @@ class _AppShellState extends State<AppShell> {
                       child: Stack(
                         children: <Widget>[
                           Positioned.fill(child: _buildContent()),
-                          if (_settings.diagnosticsOverlay &&
-                              widget.controlled.phase != ControlledPhase.idle)
-                            Positioned(
-                              bottom: 12,
-                              right: 12,
-                              child: AppDiagnosticsOverlay(
-                                controlled: widget.controlled,
-                                session: _pairing.session,
-                              ),
-                            ),
                         ],
                       ),
                     ),
@@ -377,7 +366,6 @@ class _AppShellState extends State<AppShell> {
       autoCode: widget.autoCode,
       autoSignaling: widget.autoSignaling,
       signalingServers: widget.signalingServers,
-      showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
     );
@@ -390,11 +378,9 @@ class _AppShellState extends State<AppShell> {
       signalingServers: widget.signalingServers,
     );
     final Widget settingsPage = SettingsPage(
-      settingsStore: widget.settingsStore,
       trust: widget.trust,
       identityProbe: widget.identityProbe,
       initialSettings: _settings,
-      onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
       unlockService: widget.unlockService,
       onStartPreview: () {
@@ -406,6 +392,7 @@ class _AppShellState extends State<AppShell> {
       buffer: widget.logBuffer,
       directory: widget.logDirectory,
       hostLogDirectory: widget.hostLogDirectory,
+      settingsStore: widget.settingsStore,
     );
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
     //

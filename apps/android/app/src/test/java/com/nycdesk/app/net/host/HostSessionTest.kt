@@ -6,11 +6,7 @@ import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
