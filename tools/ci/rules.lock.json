@@ -71,7 +71,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "7e23c93177a036a8",
+          "digest": "a93e6a5cafaca8d7",
           "value": [
             {
               "count": 3,
@@ -99,9 +99,9 @@
               "why": "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
             },
             {
-              "count": 2,
+              "count": 3,
               "path": "docs/controlled-mode.md",
-              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪"
+              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪；§9.1 的对照表还要写清产品路径为什么刻意不传它"
             },
             {
               "count": 2,
@@ -127,6 +127,11 @@
               "count": 1,
               "path": "apps/desktop_ui/test/ffi_pairing_gateway_test.dart",
               "why": "「默认拒绝」与「显式降级」两条分支都要能走到，降级分支只能由测试开启"
+            },
+            {
+              "count": 1,
+              "path": "apps/desktop_ui/test/controlled_host_arguments_test.dart",
+              "why": "结构护栏必须列出宿主支持、但产品路径刻意不传的旗标；这里只断言它不在启动参数里，不是一条可用的不认证入口"
             },
             {
               "count": 1,
@@ -214,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "session_test_harness 移到 tests/native，authgate 白名单路径同步"
+          "why": "NYCD-257：authgate 白名单登记两处『刻意不传 --allow-unauthenticated』的文档与结构护栏声明点；docs/controlled-mode.md count 2→3。仅补理由，不放宽任何门禁阈值"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",

@@ -159,12 +159,31 @@
 实现：`apps/desktop_ui/lib/src/controlled/controlled_host.dart` 的
 `controlledFileDirectories()` 与 `controlledHostArguments()`；单测
 `apps/desktop_ui/test/controlled_host_arguments_test.dart` 断言三条参数与两个目录值，
-把任一条从参数表里删掉，测试必须变红。
+把任一条从参数表里删掉，测试必须变红。另有一条**结构护栏**：测试直接读
+`native/host/main.cpp` 里 `is("--allow-*")` 的解析分支，与壳输出的 `--allow-*` 集合
+做双向比对——宿主新增/删除一个授权位、或壳漏传/多传一个，都会红。
+
+### 9.1 宿主授权参数对照（接了什么、刻意不接什么）
+
+| 宿主参数 | 桌面壳 | 原因 |
+|---|---|---|
+| `--allow-input` / `--allow-camera` / `--allow-audio` | 传 | 产品默认开（用户 2026-12-10 定），界面无开关 |
+| `--allow-file-transfer` | 传 | 本文件通道的唯一放行入口；不传则浏览/传输一律 `FILE_DENIED` |
+| `--browse-root` / `--file-recv-dir` | 传 | 产品口径固定为用户主目录与 `Downloads\NYCDesk-recv` |
+| `--send-file` | 不传 | 这是"宿主主动发一份文件"的 CLI 用法；产品里发送由主控端在会话中发起，壳不该每启一个宿主就推一个文件 |
+| `--allow-unauthenticated` | 不传 | 显式声明"不认证"的回环/协议测试开关；传它等于关掉配对码/SRP 闸门 |
+| `--no-input` / `--deny-media` | 不传 | 反方向调试开关，桌面壳永远不传 |
+| `--camera-synthetic` / `--audio-synthetic` / `--cursor-synthetic` | 不传 | CI/取证用的合成设备与指针，产品路径不传 |
+
+已知文档缺口（未在本单修改）：宿主 `--help` 文本没有列 `--allow-file-transfer` /
+`--browse-root` / `--file-recv-dir`，命令行用户无法从帮助发现文件通道。补它要改原生
+`main.cpp` 并重跑原生构建，留给下一单。
 
 路径由 `Platform.environment` 的 `USERPROFILE` / `HOME` 拼出，不硬编码用户名；拿不到
 主目录时只传 `--allow-file-transfer`，由宿主按它自己的能力决定（拿不到就如实拒绝，
 不编一个"看起来能用"的路径）。
 
-**风险声明**：文件通道开启后，持有配对码并完成会话的主控端可以浏览该用户的整个主目录、
-把文件写进 `Downloads\NYCDesk-recv`，并读取用户从远端选中的文件。这与「能看屏幕、
-能注入键鼠」是同一条信任边界，不是新增的第二条；不接受这一点只能靠不把配对码给出去。
+**风险声明（可直接转给用户）**：拿到配对码的人连上即可浏览该用户主目录、往 `Downloads\NYCDesk-recv` 写文件。
+文件通道开启后，持有配对码并完成会话的主控端还可以读取用户从远端选中的文件。这与
+「能看屏幕、能注入键鼠」是同一条信任边界，不是新增的第二条；不接受这一点只能靠不把
+配对码给出去。

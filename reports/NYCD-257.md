@@ -58,7 +58,10 @@
 - `apps/desktop_ui/test/controlled_host_arguments_test.dart`
   - 新增 5 条用例：Windows 路径、Linux 路径、拿不到主目录时不编路径、接收目录创建、
     `describe()` 与实际启动参数同源。
-- `docs/controlled-mode.md` 新增 §9（口径 + 风险声明）；
+  - 新增 1 条**结构护栏**：直接读 `native/host/main.cpp` 的 `is("--allow-*")` 解析分支，
+    与 `controlledHostArguments()` 输出的 `--allow-*` 集合双向比对；宿主新增/删除授权位
+    或壳漏传/多传都会红（不只是文件通道那一条）。
+- `docs/controlled-mode.md` 新增 §9（口径 + 风险声明）与 §9.1（宿主授权参数对照表）；
   `docs/desktop-settings.md` 增加"不存在这个设置项"一行；
   `docs/session-channels.md` §5 指向同一口径。
 
@@ -104,12 +107,33 @@ Expected: contains '--allow-file-transfer'
 
 结果：`18 过 / 3 红`，红的正是三条文件通道断言。
 
+### 4.3 结构护栏的反向验证（红）
+
+再把 **`--allow-input`**（一个与本单无关的旧授权位）从参数表里删掉，跑同一文件：
+
+```
+00:00 +11 -5: 宿主参数反查：任何一侧新增/删除 --allow-* 都必须红 宿主 --allow-* 集合与桌面壳的处置一一对应 [E]
+  Expected: Set:[
+              '--allow-input',
+              '--allow-camera',
+              '--allow-audio',
+              '--allow-file-transfer'
+            ]
+    Actual: Set:['--allow-camera', '--allow-audio', '--allow-file-transfer']
+     Which: does not contain '--allow-input'
+```
+
+这条红与文件通道无关，证明护栏检查的是"整张宿主授权表与壳的处置表一一对应"，
+不是把文件通道单点断言抄一遍。恢复后 23/23 全绿。
+
 ### 4.2 接线后（绿）
 
 ```
 00:00 +21: 生命周期参数：宿主跟着桌面端死 摘要只覆盖配置参数：换一个父 PID 不能改变摘要（否则永远无法接管）
 00:00 +22: All tests passed!
 ```
+
+（上面这轮是文件通道 5 条用例接入后的 22/22；随后又加了 4.3 的结构护栏，最终该文件 23/23。）
 
 ## 5. 宿主能力参数对照表
 
@@ -131,6 +155,9 @@ Expected: contains '--allow-file-transfer'
 另发现（未在本单修改）：宿主 `--help` 文本没有列 `--allow-file-transfer` /
 `--browse-root` / `--file-recv-dir`，命令行用户无法从帮助发现文件通道。改它要碰原生
 `main.cpp` 并重跑原生构建，超出本单"Dart 接线"范围，已记在这里给下一单。
+
+这张表同时落到了 `docs/controlled-mode.md` §9.1，下一个改这块的人先看到的是文档，
+而不是这份报告。
 
 ## 6. Android：有没有读"能力位"？
 
@@ -156,13 +183,14 @@ Expected: contains '--allow-file-transfer'
 | 项 | 命令 | 结果 |
 |---|---|---|
 | 静态分析 | `cd apps/desktop_ui && flutter analyze` | `No issues found!`（31.5s） |
-| 单测（本文件） | `flutter test -j 1 test/controlled_host_arguments_test.dart` | 22 通过（接线前 18 过 / 3 红） |
-| 全量单测 | `flutter test -j 1` | **891 通过 / 2 跳过**，`All tests passed!`（172.8s，`-j 1`） |
+| 单测（本文件） | `flutter test -j 1 test/controlled_host_arguments_test.dart` | 23 通过（接线前 18 过 / 3 红；结构护栏反向验证另见 §4.3） |
+| 全量单测 | `flutter test -j 1` | **892 通过 / 2 跳过**，`All tests passed!`（197.9s，`-j 1`） |
 | 构建 | `flutter build windows --debug` | `√ Built ...nycdesk_desktop_ui.exe`（用另一 worktree 的 `nycdesk_host.exe` 作为 `NYCDESK_HOST_EXE` 仅补 `POST_BUILD` 拷贝依赖；本 worktree 无 `build/win_media`） |
 | 门禁 | `python tools/ci/runall.py --gate-lines` | **GATES 11/11 PASS** |
-| dup | 同上 | ratio=0.01475 / threshold=0.03 / headroom=**421** / input_digest=f1d28420af56 |
+| dup | 同上 | ratio=0.014748 / threshold=0.03 / headroom=**424** / input_digest=4ab9409dd6a9 |
 | 文档漂移 | `python tools/ci/docs_drift.py` | `0 drift(s) in 0 file(s), 37 file(s) checked` |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=30, messages=64, errors=42)` |
+| Android 单测（调查 CI 红时跑） | `cd apps/android && ./gradlew :app:testDebugUnitTest --rerun-tasks` | BUILD SUCCESSFUL；**1548 测试 / 0 失败 / 3 跳过** |
 
 门禁明细：boundary `files=217 violations=0`，platform_loc 15880 / 7776 / 16295；
 common_sync `missing=0 stale=0`；contract `checks=30 files=11 schema_rev=30`；
@@ -170,6 +198,8 @@ semantic `pairs=44 drifts=0`；secret `leaks=0`；trustpin `violations=0`；
 authgate `unlisted=0 evidence=16/16`；metrics `reuse=0.7143`；rules_guard `changed=0`。
 
 ## 8. 开启文件通道后的风险声明
+
+**可直接转给用户的原话**：拿到配对码的人连上即可浏览该用户主目录、往 `Downloads\NYCDesk-recv` 写文件。
 
 文件通道开启后，持有配对码并完成会话的主控端可以：
 
@@ -185,11 +215,19 @@ authgate `unlisted=0 evidence=16/16`；metrics `reuse=0.7143`；rules_guard `cha
 
 ## 9. 未验证 / 边界
 
+- **首轮 CI 的 `android-unit` 红不是代码问题**：失败 job 的 annotations 为
+  `1548 tests completed, 14 failed, 3 skipped`，异常链是
+  `java.io.IOException at HttpURLConnection` → `MavenArtifactFetcher.java:129`，
+  即 CI 拉取 Robolectric/Maven 依赖失败；本机同一条
+  `:app:testDebugUnitTest --rerun-tasks` 为 1548 / 0 失败 / 3 跳过。复跑以 CI 结果为准。
+- 为把「刻意不传 `--allow-unauthenticated`」的对照写进文档与结构护栏，按 `authgate`
+  要求登记了两处白名单理由并重签 `rules.lock.json`；没有改任何门禁阈值（`rules_guard`
+  的 108 个 key 仍全部一致）。
 - **真机端到端**（手机 ↔ 桌面实际传一个文件）未在本机重跑；本次证据到参数接线、
   单测、全量 Flutter 测试与门禁。需要真机验收的部分见 PR 说明。
 - `flutter build windows` 的宿主产物来自另一个 worktree（本 worktree 未构建
   `native/win_media`）；本改动不碰原生代码，PR CI 的 `native-msvc` + `flutter-build`
   会从本分支重新构建。
-- Android 未改代码，未跑 `:app:testDebugUnitTest`；第 6 节的结论来自源码阅读与既有
-  错误码映射，不是真机日志。
+- Android 未改代码，未在本单的正常验证链里跑；第 6 节结论来自源码阅读与既有错误码
+  映射，不是真机日志。上面的 Android 单测是调查 CI 红时补跑的。
 - 没有停 `nycdesk_unlock_service`，没有杀当前正在跑的宿主，没有向真实桌面注入输入。

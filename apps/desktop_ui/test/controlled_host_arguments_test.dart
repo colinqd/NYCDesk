@@ -200,6 +200,47 @@ void main() {
     });
   });
 
+  group('宿主参数反查：任何一侧新增/删除 --allow-* 都必须红', () {
+    // 宿主真正接受的 --allow-* 以 `is("...")` 的解析分支为准（帮助文本不算），
+    // 这样"宿主加了新授权位、桌面壳没接"和"壳传了宿主不认识的位"都会被抓到。
+    final Set<String> hostAllowFlags = RegExp(r'is\("(--allow-[a-z0-9-]+)"\)')
+        .allMatches(File('../../native/host/main.cpp').readAsStringSync())
+        .map((Match match) => match.group(1)!)
+        .toSet();
+
+    // 桌面壳**必须**传的授权位：产品默认开、界面上没有开关。
+    const Set<String> mustPass = <String>{
+      '--allow-input',
+      '--allow-camera',
+      '--allow-audio',
+      '--allow-file-transfer',
+    };
+
+    // 宿主支持但产品路径**刻意不传**的位；每一条都要能说出为什么。
+    const Set<String> mustNotPass = <String>{
+      // 会关掉 SRP/配对码闸门，只给回环自测与协议测试。
+      '--allow-unauthenticated',
+    };
+
+    test('宿主 --allow-* 集合与桌面壳的处置一一对应', () {
+      expect(hostAllowFlags, containsAll(mustPass));
+      expect(hostAllowFlags, containsAll(mustNotPass));
+      expect(hostAllowFlags.length, mustPass.length + mustNotPass.length,
+          reason: '宿主新增/删除 --allow-* 时，这里必须同步更新处置表');
+
+      final Set<String> passed = controlledHostArguments(
+        pairCode: '310002',
+        settings: const ControlledSettings(),
+        environment: const <String, String>{
+          'USERPROFILE': r'C:\Users\probe',
+        },
+        isWindows: true,
+      ).where((String argument) => argument.startsWith('--allow-')).toSet();
+      expect(passed, mustPass);
+      expect(passed.intersection(mustNotPass), isEmpty);
+    });
+  });
+
   test('旧设置文件里的 allow_remote_* 键不再被读：不再影响参数，也不再写回', () {
     // 只留互不牵连的旧值也要能读进来（未知键忽略），且写出去时它们已经消失。
     final ControlledSettings decoded = ControlledSettings.fromJson(<String, Object?>{
