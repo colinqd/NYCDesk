@@ -4848,6 +4848,10 @@ class MainActivity : Activity() {
         if (!on) {
             cameraStartedAtMs = 0
             cameraDecoderSlot.release()
+            // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
+            // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
+            // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
+            session?.resetCameraSets()
         }
         // 关掉再打开时 Surface **没有**销毁（面板只是 GONE），`surfaceCreated` 不会再回调一次 —
         // 只认那一个入口的话，第二轮永远建不出解码器（实测 `camera_no_frame … decoder=false`）。
