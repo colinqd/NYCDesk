@@ -207,17 +207,17 @@ render_health_leg leg=printwindow stage=default verdict=Content measured=1 mean=
 
 ## 7. 门禁与验证（数字，都在本 worktree 实测）
 
-下表是**合并 main（`545158bae`）之后**的最终一轮；合并前的那一轮见 §7.2。
+下表是**第二次合并 main（`b68374632`，NYCD-252 B5 树）之后**的最终一轮；两次合并与合并前的轮次见 §7.1 / §7.2。
 
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
 | MinGW 全量构建 | `cmake --build --preset common-mingw-debug` | 0 告警（`-Werror` 下通过） |
-| MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug --repeat until-pass:2` | **101/101 passed**（CI 同策略；抖动见 §7.4） |
+| MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug --repeat until-pass:2` | **102/102 passed**（第二次合并后的收尾轮首跑全过；抖动逐轮留痕见 §7.4） |
 | `render_fallback` 套件 | `ctest -R render_fallback` | 1/1 Passed；`nycdesk_tests --filter=render_fallback` **20/20** |
 | MSVC 宿主/平台库 | `bash tools/build/build_win_media.sh` | PASS，零告警（`/W4 /WX`）；ctest **36/36** |
 | MSVC runner | `flutter build windows --release` | 成功（runner 用 `/W4 /WX` 编；本轮合并解冲突后**先编译过一次、报到 C2664 并修掉**，见 §7.1） |
 | 门禁 | `python tools/ci/runall.py` | **11 道全 PASS**（`dup` 见下） |
-| `dup` 明细 | — | `tokens=25307/1695150`、`cap=25427`、`headroom=**+120（黄色）**、`blocks=10`、`ratio=0.014929`；基线已按流程重锚（`input_digest` `001831912149`），`ratchet` 不再 stale |
+| `dup` 明细 | — | `tokens=25257/1696322`、`cap=25445`、`headroom=**+188（黄色，阈值 200）**、`blocks=10`、`ratio=0.014889`；基线已按流程重锚（`input_digest` `28ba104e6012`），`ratchet` 不再 stale |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **67/67 DETECTED -> OK** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | 12 文件最新（schema_rev=30, messages=64, errors=42） |
 | Python 工具 lint | `python -m ruff check tools/ci` | All checks passed |
@@ -249,6 +249,19 @@ main 在 PR 打开后推进到 `545158bae`（批次2 整合 + 重锚 dup 基线�
 
 Flutter 测试数从 886 涨到 899 是因为合并带进了 main 的 Dart 用例（本分支未改 Dart，见 §5）。
 
+### 7.1b 第二次合并 main（`b68374632`）
+
+PR 绿了之后 main 又推进了一次（NYCD-252 B5），PR 变回 `dirty`，于是再合一次。**这次三处冲突全在
+生成物/门禁快照上，代码侧零冲突**（`native/CMakeLists.txt` 自动合并）：
+
+- `reports/stage-b-metrics.md` → 取 main 版后重跑 `metrics.py`；
+- `tools/ci/dup_baseline.json` → 重跑 `dupcheck.py --update-baseline`（`dup=25257 cap=25445 headroom=188`）；
+- `tools/ci/rules.lock.json` → 重签（`rules_guard --update-lock --why ...`，公式与阈值未动）。
+
+合并后重跑：门禁 **11 道全 PASS**（`dup` 余量回到 **+188**，仍黄色）、MinGW 全量构建 0 告警、
+MinGW ctest 见 §7.4、MSVC `build_win_media.sh` PASS 零告警 + ctest **36/36**。第二次合并没有
+runner 改动，`flutter build` 与 Flutter 测试沿用第一次合并后的那轮。
+
 ### 7.2 合并前那一轮（留给复现）
 
 - MinGW ctest **101/101 passed**（175s）；MSVC ctest **36/36**；`render_fallback` 20/20；
@@ -263,7 +276,7 @@ Flutter 测试数从 886 涨到 899 是因为合并带进了 main 的 Dart 用�
 
 ### 7.4 MinGW 全量 ctest 的抖动（不是我引入的）
 
-合并后连跑四轮全量 ctest（同一棵树、串行、无别的验证在跑），红过的用例三只、每一只单跑都过：
+合并后连跑五轮全量 ctest（同一棵树、串行、无别的验证在跑），红过的用例四只、每一只单跑都过：
 
 | 轮次 | 首跑结果 | 单跑复验 |
 | --- | --- | --- |
@@ -271,6 +284,8 @@ Flutter 测试数从 886 涨到 899 是因为合并带进了 main 的 Dart 用�
 | 第 2 轮 | 99/101，`all_suites` + `host_audio` 红 | 各自 1/1 通过（82.09s、14.56s） |
 | 第 3 轮 | 100/101，`host_audio` 红 | `host_audio` 三次单跑：过、红、过 |
 | 第 4 轮（`--repeat until-pass:2`） | **101/101** | — |
+| 第 5 轮（第二次合并后） | 101/102，`candidate_race` 红 | 1/1 通过（3.86s） |
+| 第 6 轮（收尾） | **102/102** | — |
 
 `host_audio` 的红是 `tests/native/host_audio_test.cpp:426 CHECK 失败: audio_after <= 1`（实测 2 包），
 `reports/COL-252-ctest-retry.md` 与 `reports/COL-267.md` 已把它登记为「真实时间/节奏断言」的抖动，
