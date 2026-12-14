@@ -52,15 +52,6 @@ const Color kTextMuted = Color(0xFFA0AEC0);
 const Color kBorder = Color(0xFFE2E8F0);
 const Color kInputBg = Color(0xFFF7F8FA);
 
-/// 日志框的深色底（ycdesk `.log-box` 与侧栏同色）、标题灰、正文绿。
-const Color kLogBg = Color(0xFF1E2746);
-const Color kLogMuted = Color(0xFF7B8AB8);
-
-/// 清除按钮的说明：日志文件在磁盘上（有轮换），清界面缓冲不等于删文件。
-const String kLogClearHint = '只清界面上的这份缓冲，不删磁盘上的日志文件';
-const Color kLogText = Color(0xFF22C55E);
-const Color kLogBorder = Color(0xFF3A4568);
-
 /// 状态徽标（`status-badge`）的底色与文字：绿色/黄色/红色都只做圆点与浅底，
 /// 文字用同色系的深色版本，保证 12px 文字也过 AA。
 const Color kOkSoft = Color(0xFFE6F4EA);

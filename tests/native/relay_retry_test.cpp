@@ -27,25 +27,11 @@
 
 namespace {
 
-using nycdesk::MakeSpan;
 using nycdesk::Status;
-using nycdesk::transport::Listener;
-using nycdesk::transport::OpenListener;
 using nycdesk::transport::RelayEndpoint;
 using nycdesk::transport::RelayRefreshFn;
 using nycdesk::transport::RelayRetryPolicy;
 using nycdesk::transport::Socket;
-
-RelayEndpoint MakeEndpoint(std::uint16_t port) {
-  RelayEndpoint endpoint{};
-  std::strncpy(endpoint.host, "127.0.0.1", sizeof(endpoint.host) - 1);
-  endpoint.port = port;
-  endpoint.token = "nrt1.b5.sig";
-  endpoint.session_id = "sess-b5";
-  endpoint.role = "host";
-  endpoint.timeout_ms = 3000;
-  return endpoint;
-}
 
 RelayRetryPolicy FastPolicy() {
   RelayRetryPolicy policy;
@@ -74,16 +60,14 @@ nycdesk::test::FakeRelayPlan DropPlan() {
 
 // 票被中继拒绝：一次都不重试。旧实现里这条会跑满 max_attempts 并返回 Timeout。
 TEST(relay_retry_rejected_ticket_is_not_retried) {
-  Listener* listener = nullptr;
-  CHECK_EQ(OpenListener("127.0.0.1", 0, &listener), Status::Ok);
-  CHECK(listener != nullptr);
-  if (listener == nullptr) {
+  nycdesk::test::LoopbackListener listener;
+  CHECK(listener.Open());
+  if (listener.get() == nullptr) {
     return;
   }
-  const std::uint16_t port = listener->bound_port();
-  std::thread server = nycdesk::test::ServeFakeRelay(listener, RejectionPlan("replay"));
+  std::thread server = nycdesk::test::ServeFakeRelay(listener.get(), RejectionPlan("replay"));
 
-  RelayEndpoint endpoint = MakeEndpoint(port);
+  RelayEndpoint endpoint = nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.b5.sig", "sess-b5");
   int refresh_calls = 0;
   const RelayRefreshFn refresh = [&refresh_calls](RelayEndpoint*) {
     ++refresh_calls;
@@ -93,8 +77,6 @@ TEST(relay_retry_rejected_ticket_is_not_retried) {
   std::string reason;
   const Status status = nycdesk::transport::DialRelayWithRefresh(&endpoint, refresh, FastPolicy(), &out, &reason);
   server.join();
-  listener->Close();
-  delete listener;
   if (out != nullptr) {
     out->Close();
     delete out;
@@ -110,16 +92,14 @@ TEST(relay_retry_rejected_ticket_is_not_retried) {
 // 链路抖动（连上就断）：该重试就重试 —— 这条是「白名单不是黑名单」的反向证据，
 // 否则把 IsRelayRetryable 改成恒 false 也能让上一条变绿。
 TEST(relay_retry_link_jitter_is_retried) {
-  Listener* listener = nullptr;
-  CHECK_EQ(OpenListener("127.0.0.1", 0, &listener), Status::Ok);
-  CHECK(listener != nullptr);
-  if (listener == nullptr) {
+  nycdesk::test::LoopbackListener listener;
+  CHECK(listener.Open());
+  if (listener.get() == nullptr) {
     return;
   }
-  const std::uint16_t port = listener->bound_port();
-  std::thread server = nycdesk::test::ServeFakeRelay(listener, DropPlan());
+  std::thread server = nycdesk::test::ServeFakeRelay(listener.get(), DropPlan());
 
-  RelayEndpoint endpoint = MakeEndpoint(port);
+  RelayEndpoint endpoint = nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.b5.sig", "sess-b5");
   std::atomic<int> refresh_calls{0};
   const RelayRefreshFn refresh = [&refresh_calls](RelayEndpoint*) {
     refresh_calls.fetch_add(1);
@@ -129,7 +109,6 @@ TEST(relay_retry_link_jitter_is_retried) {
   std::string reason;
   const Status status = nycdesk::transport::DialRelayWithRefresh(&endpoint, refresh, FastPolicy(), &out, &reason);
   server.join();
-  delete listener;
   if (out != nullptr) {
     out->Close();
     delete out;

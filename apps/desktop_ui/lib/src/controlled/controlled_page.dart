@@ -37,7 +37,6 @@ class ControlledPage extends StatefulWidget {
     this.settingsStore,
     this.onSettingsChanged,
     this.signalingServers,
-    this.onOpenLogs,
   });
 
   final ControlledSessionController controller;
@@ -61,44 +60,12 @@ class ControlledPage extends StatefulWidget {
   /// 信令服务器列表（与配对页、宿主启动参数共用同一份）。null = 不显示这一格（测试）。
   final SignalingServersController? signalingServers;
 
-  /// 「查看全部」：跳到整页日志（以前顶栏那个入口的职责，2026-12-08 挪到这里）。
-  final VoidCallback? onOpenLogs;
-
   @override
   State<ControlledPage> createState() => _ControlledPageState();
 }
 
 class _ControlledPageState extends State<ControlledPage> {
   ControlledSessionController get controller => widget.controller;
-
-  /// 打开宿主日志文件（Windows 上是资源管理器选中该文件；其它平台打开所在目录）。
-  Future<void> _openHostLog() async {
-    final String? path = controller.hostLogPath;
-    if (path == null) {
-      return;
-    }
-    try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', <String>[
-          '/select,',
-          path,
-        ], mode: ProcessStartMode.detached);
-        return;
-      }
-      final String? opened = await openLogDirectory(File(path).parent.path);
-      if (opened != null && mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(opened)));
-      }
-    } on Object catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('打开日志失败：$error')));
-      }
-    }
-  }
 
   bool _probeBusy = false;
   SignalingProbeResult? _probeResult;
@@ -267,7 +234,6 @@ class _ControlledPageState extends State<ControlledPage> {
             _buildQualityCard(context),
             _buildLanCard(context),
             _buildSessionCard(context),
-            _buildLogCard(context),
             _buildSemantics(context),
           ],
         );
@@ -1426,44 +1392,6 @@ class _ControlledPageState extends State<ControlledPage> {
       _qualityError = null;
       _qualityNotice = fix?.message;
     });
-  }
-
-  /// 宿主日志区：这一台宿主进程说的话。
-  ///
-  /// 为什么按行原样显示而不是"整理成错误列表"：被控失败的原因几乎总是宿主的某一行
-  /// （证书/端口/捕获档位），整理过程只会把关键行丢掉；用户把这段贴给运维时也要原文。
-  Widget _buildLogCard(BuildContext context) {
-    final List<String> lines = controller.hostLog;
-    return LogBox(
-      key: const Key('controlledLogCard'),
-      keyPrefix: 'controlledLog',
-      title: '宿主日志',
-      lines: lines,
-      emptyText: '还没有宿主日志（未被控时宿主进程不存在）',
-      onClear: controller.clearHostLog,
-      onOpenAll: widget.onOpenLogs,
-      trailing: <Widget>[
-        IconButton(
-          key: const Key('controlledLogOpen'),
-          tooltip: controller.hostLogPath == null
-              ? '还没有日志文件（先点「允许被控」起一次宿主）'
-              : '打开日志文件',
-          style: IconButton.styleFrom(foregroundColor: kLogMuted),
-          onPressed:
-              controller.hostLogPath == null ? null : () => unawaited(_openHostLog()),
-          icon: const Icon(Icons.folder_open, size: 16),
-        ),
-        IconButton(
-          key: const Key('controlledLogCopy'),
-          tooltip: '复制日志',
-          style: IconButton.styleFrom(foregroundColor: kLogMuted),
-          onPressed: lines.isEmpty
-              ? null
-              : () => Clipboard.setData(ClipboardData(text: lines.join('\n'))),
-          icon: const Icon(Icons.copy, size: 16),
-        ),
-      ],
-    );
   }
 
   /// 关闭 / 最小化 / 退出的语义，写在页面上而不是只写在文档里。

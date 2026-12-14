@@ -12,17 +12,60 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/relay.hpp"
 
 namespace nycdesk {
 namespace test {
+
+/**
+ * 回环监听：开一个临时端口，析构时关闭。用例不再手写「Open + 判空 + Close + delete」那四行
+ * —— 那四行在两个用例集里一字不差地出现过，而少写一句 Release 的代价是端口泄漏到别的用例。
+ */
+class LoopbackListener {
+ public:
+  LoopbackListener() = default;
+  LoopbackListener(const LoopbackListener&) = delete;
+  LoopbackListener& operator=(const LoopbackListener&) = delete;
+  ~LoopbackListener() {
+    if (listener_ != nullptr) {
+      listener_->Close();
+      delete listener_;
+    }
+  }
+
+  bool Open() {
+    return IsOk(transport::OpenListener("127.0.0.1", 0, &listener_)) && listener_ != nullptr;
+  }
+  transport::Listener* get() const { return listener_; }
+  std::uint16_t port() const { return listener_ == nullptr ? 0 : listener_->bound_port(); }
+
+ private:
+  transport::Listener* listener_ = nullptr;
+};
+
+/** 打到那条回环监听上的中继端点（票据/会话 id 由用例给，它们决定假中继的回复内容）。 */
+inline transport::RelayEndpoint MakeLoopbackEndpoint(std::uint16_t port, std::string_view token,
+                                                     std::string_view session_id,
+                                                     std::uint32_t timeout_ms = 3000) {
+  transport::RelayEndpoint endpoint{};
+  std::strncpy(endpoint.host, "127.0.0.1", sizeof(endpoint.host) - 1);
+  endpoint.port = port;
+  endpoint.token = std::string(token);
+  endpoint.session_id = std::string(session_id);
+  endpoint.role = "host";
+  endpoint.timeout_ms = timeout_ms;
+  return endpoint;
+}
 
 /** 一条应答：把 `line` 发出去，然后保持 `hold_ms` 再走下一步。 */
 struct FakeRelayStep {

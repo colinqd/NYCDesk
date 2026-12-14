@@ -162,6 +162,29 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
   用它算丢包率会让开摄像头这件事本身看起来像链路变差。写断言时取哪一本账，要跟生产读的那一本一致
   （2026-12-13 之前这里写反过：`lost` 只写全量、生产读单路，于是丢帧恒 0 而单测读全量全绿）。
 
+### 6.2 每一路视频流各自的 CSD 与 IDR（2026-12-14，NYCD-256）
+
+「一条流能解出画面」= 解码器手上有参数集（CSD）+ 一颗 IDR。桌面与摄像头是**两个编码器、两条
+参考链、两块解码器**，所以这条等式必须**每一路各成立一次**，任何一处共用都只对其中一路有效：
+
+| 环节 | 桌面 | 摄像头 | 共用的后果 |
+|---|---|---|---|
+| 编码器 | `video_encoder` | `camera_encoder`（独立实例） | 码率/自适应互相拖累 |
+| 按需 IDR 的账 | `request_idr_gated` 的状态 | `request_camera_idr_gated` 的状态 | 一颗给 A 要的 IDR 吃掉 B 的合并窗口 |
+| IDR 请求的落点 | `stream_id=0` → 桌面编码器 | `stream_id=1` → 摄像头编码器 | 为摄像头要来的是一颗 1080p 桌面 IDR，摄像头照旧黑 |
+| 参数集缓存 | 桌面解码器一份 | Android `SessionClient.cameraParameterSets` 一份 | 中途新建的解码器拿到对不上的 SPS/PPS |
+| 限频窗口 | `keyframeResync` | Android `cameraKeyframeResync` | 两路请求互相压掉 |
+
+宿主侧的分派点在 `SetKeyframeRequestHandler`：它按 `keyframe_request.stream_id` 选编码器，
+`camera_keyframe_force` / `camera_keyframe_idr` 两行日志带 `stream=1`，与桌面的
+`keyframe_force` / `keyframe_idr` 分开（`camera_tx` 行末尾的 `forced_idr=` / `gate_suppressed=`
+是这一路的账）。新编码器建起来的那一拍**无条件**要一颗 IDR：主控端的解码器是新建的，
+等下一个 GOP（摄像头 2 秒）期间屏幕上什么都没有。
+
+判据见 `tests/native/viewport_ack_truth_test.cpp` 的 `camera_encoder_is_asked_for_its_own_idr`
+与 `keyframe_request_stream1_reaches_camera_encoder`（按编码器输入几何分账，所以「桌面吃了这颗
+IDR」不再是看不见的假绿），以及 Android 的 `SessionKeyframeReasonTest`。
+
 ## 7. 验收与当前证据
 
 只看能在代码或报告里点到的结论；真机项按 `AGENTS.md` 由用户自己点。
