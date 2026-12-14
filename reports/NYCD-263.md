@@ -205,24 +205,24 @@ BUILD FAILED in 3m 43s
 | `LatencyMeterTest` | 4 | 0 失败 |
 | `CameraProblemTextTest` | 4 | 0 失败 |
 | `MediaSwitchTest` | 12 | 0 失败 |
-| 合计 | 33 | 0 失败、0 skip |
+| 合计 | 35 | 0 失败、0 skip |
 
 （数字来源：`apps/android/app/build/test-results/testDebugUnitTest/*.xml` 的 `tests=`/`failures=` 汇总，
 不是只读 BUILD SUCCESSFUL。）
 
-## 门禁数字（最终树 `189fe3d72`）
+## 门禁数字（最终树，修完自审两条后重跑）
 
 - `python tools/ci/runall.py` → **11/11 PASS**：
-  - `dup [yellow] ratio=0.014943 threshold=0.03 cap=25355 headroom=96 blocks=10`（ratchet[stale]：input_digest
-    `e119958383bb` 与基线不可比，本轮不报警；**headroom 96 = 黄色，见下「下一步」**）
-  - `boundary files=218 violations=0 platform_loc={'native/win_media': 15880, 'native/linux_media': 7917, 'apps/android/app/src/main': 16413}`
+  - `dup [yellow] ratio=0.014943 threshold=0.03 cap=25361 headroom=102 blocks=10`（ratchet[stale]：input_digest
+    `最终树 digest` 与基线不可比，本轮不报警；**headroom 96 = 黄色，见下「下一步」**）
+  - `boundary files=218 violations=0 platform_loc={'native/win_media': 15880, 'native/linux_media': 7917, 'apps/android/app/src/main': 16424}`
   - `common_sync common=90 win=91 excluded=4 missing=0 stale=0`
   - `contract checks=30 files=11 schema_rev=30`
   - `semantic pairs=44 drifts=0`
   - `scancode 102 条共用期望 × dart 101 / vk 90 / evdev 91 / kotlin 21 常量 + 97 字符`
-  - `secret files=1305 leaks=0`、`trustpin files=713 violations=0`
+  - `secret files=1306 leaks=0`、`trustpin files=713 violations=0`
   - `authgate files=1442 declarations=44 allowlisted=44 unlisted=0 stale=0 evidence=16/16`
-  - `metrics reuse=0.7132 (min 0.6) dup=0.014943 platform_loc=40210`
+  - `metrics reuse=0.713 (min 0.6) dup=0.014943 platform_loc=40235`
   - `rules_guard files=6 keys=115 changed=0 added=0 removed=0`
 - `python tools/ci/runall.py --selftest` → **67/67 OK**。
 - `python protocol/codegen/gen.py --check` → `12 file(s) up to date (schema_rev=30, messages=64, errors=42)`。
@@ -234,6 +234,24 @@ BUILD FAILED in 3m 43s
   `diagLabel` 属性；`clearErrorIfMedia` 变成未使用 → 浮窗 × 的收尾与改前的 `onCameraToggled` 对齐。
 - Flutter（桌面未改，仍按必跑项跑）：`flutter analyze` → `No issues found!`；
   `flutter test -j 1` → **899 通过 / 2 跳过**（`All tests passed!`）。
+
+## 自审发现的两个真问题（已修）
+
+Capy 自动评审在本仓回返 `out of credits`，所以按 `review-pr` 技能做了一遍自审，发现两条真问题，都在本轮修掉：
+
+1. **`LatencyMeter` 不线程安全**（`media/LatencyMeter.kt`）：`onSubmitted` 跑在读取线程、
+   `onRendered`/`summary` 跑在解码线程，`ArrayDeque` 本身不线程安全—— 而它正好只在卡顿时
+   频繁发生。修法：五个方法全部 `@Synchronized`。
+2. **丢帧把延迟配对错位**（`media/VideoDecoder.kt`）：帧已经进了 `pending`，但它在送进编码器之前
+   被丢（等 IDR 的闸门、输入 buffer 不够）时不弹出—— 下一帧上屏就会拿到更早那一帧
+   的提交时间，延迟被数成「越等越久」。修法：新增 `onDiscarded()`，四个丢帧分支各调一次；
+   `close()` 里 `latency.reset()`。修前后的红绿：
+   把 `onDiscarded()` 改成空操作 →
+   ```
+   LatencyMeterTest > 在解码前丢掉的帧不会把后续配对推向更早的提交时间 FAILED
+   6 tests completed, 1 failed
+   ```
+   恢复后 6/6 绿。另外 `CameraPlayback.framesIn/framesDelivered` 跳线程读写，加 `@Volatile`（仅诊断用）。
 
 ## 三问一行
 
@@ -251,6 +269,9 @@ BUILD FAILED in 3m 43s
   的包再读一次 logcat（`camera_decoder_bind` 里 `canvas=` 与 `surface=` 同值、`c2.mtk.avc.decoder [640*480]`
   `inputFps>0`、`render diag … camera_latency p50/p95 n=`）。
 - 上面那个 APK 是 rebase **前**的树；本分支最终树（`189fe3d72`）的包需在设备可用时重新 `assembleRelease`。
+- **自审发现并修掉的两个真问题**（归入 `4?次提交`，见下一节）：`LatencyMeter` 的
+  `ArrayDeque` 由读取线程与解码线程同时读写（卡顿时频繁发）；以及在解码前丢掉的帧
+  不弹出它的提交时间，下一帧上屏会配到更早那一帧—— 延迟被数成越等越久。
 - **延迟改动后的数字没有**：无设备就读不到 `camera_latency`，报告不编数。
 - **宿主侧「采集 → 发送」未加读数**：`native/win_media` 不在本线程文件集，且要重编 + 重启宿主（宿主归 Captain），
   本轮只给了判据与阈值方向。

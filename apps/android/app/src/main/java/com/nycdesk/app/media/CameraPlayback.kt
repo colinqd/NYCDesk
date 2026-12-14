@@ -15,10 +15,12 @@ package com.nycdesk.app.media
 class CameraPlayback<T : FrameSink>(private val slot: DecoderSlot<T>) {
 
     /** 会话层交出来的整帧数（= 装配器收齐的帧，不代表解出来过）。 */
+    @Volatile
     var framesIn: Long = 0L
         private set
 
     /** 真的交给解码器的帧数（0 = 没有解码器，或解码器没绑上）。 */
+    @Volatile
     var framesDelivered: Long = 0L
         private set
 

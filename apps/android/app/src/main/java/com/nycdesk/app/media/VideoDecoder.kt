@@ -158,6 +158,7 @@ class VideoDecoder(
                 if (!keyframeGate.allows(frame.keyframe)) {
                     // 丢 delta 等 IDR：顺手向对端要一个，别让用户干等下一个 GOP。
                     onWaitingForIdr()
+                    latency.onDiscarded()
                     continue
                 }
                 if (queuedInputs == 0 && keyframeGate.dropped() > 0) {
@@ -171,11 +172,19 @@ class VideoDecoder(
                 while (idx < 0 && running) {
                     idx = c.dequeueInputBuffer(INPUT_TIMEOUT_US)
                 }
-                if (idx < 0) continue
-                val buf = c.getInputBuffer(idx) ?: continue
+                if (idx < 0) {
+                    latency.onDiscarded()
+                    continue
+                }
+                val buf = c.getInputBuffer(idx)
+                if (buf == null) {
+                    latency.onDiscarded()
+                    continue
+                }
                 buf.clear()
                 if (frame.annexB.size > buf.capacity()) {
                     // 整帧超过输入 buffer：丢弃并计数（MediaCodec 默认 buffer 通常足够一帧）
+                    latency.onDiscarded()
                     continue
                 }
                 buf.put(frame.annexB)
@@ -289,6 +298,7 @@ class VideoDecoder(
     override fun close() {
         running = false
         queue.clear()
+        latency.reset()
         thread?.interrupt()
         try { thread?.join(500) } catch (_: InterruptedException) { }
         releaseCodec()

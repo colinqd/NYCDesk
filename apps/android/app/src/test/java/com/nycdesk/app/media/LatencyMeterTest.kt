@@ -51,4 +51,45 @@ class LatencyMeterTest {
         meter.onRendered(1_000L)
         assertEquals(1, meter.samplesCount())
     }
+
+    @Test
+    fun `在解码前丢掉的帧不会把后续配对推向更早的提交时间`() {
+        val meter = LatencyMeter()
+        // 先来五帧只提交、然后在解码前全被丢（等 IDR / buffer 不够）。
+        repeat(5) {
+            meter.onSubmitted(0L)
+            meter.onDiscarded()
+        }
+        // 再来五帧正常配对：提交 10ms 后上屏。
+        for (i in 1..5) {
+            meter.onSubmitted(10L * i)
+            meter.onRendered(10L * i + 5L)
+        }
+        val summary = meter.summary() ?: error("五个样本必须给分位数")
+        // 若丢帧不弹出提交时间，这五次会配到那些 0L，得到 15/25/…ms。
+        assertTrue("p50 必须是 5ms（配对不错位）：$summary", summary.contains("p50=5ms"))
+    }
+
+    @Test
+    fun `读取线程与解码线程同时读写不崩`() {
+        val meter = LatencyMeter()
+        val failures = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val submitter = Thread {
+            try {
+                repeat(2_000) { i -> meter.onSubmitted(i.toLong()) }
+            } catch (e: Throwable) {
+                failures.compareAndSet(null, e)
+            }
+        }
+        val renderer = Thread {
+            try {
+                repeat(2_000) { i -> meter.onRendered(i.toLong()); meter.summary() }
+            } catch (e: Throwable) {
+                failures.compareAndSet(null, e)
+            }
+        }
+        submitter.start(); renderer.start()
+        submitter.join(10_000); renderer.join(10_000)
+        assertNull("两条线程同时读写不许抛异常：${failures.get()}", failures.get())
+    }
 }
