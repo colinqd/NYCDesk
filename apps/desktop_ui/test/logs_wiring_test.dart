@@ -28,9 +28,20 @@ void main() {
     sandbox = Directory.systemTemp.createTempSync('nycdesk-logs-wiring-');
   });
 
-  tearDown(() {
-    if (sandbox.existsSync()) {
-      sandbox.deleteSync(recursive: true);
+  // 清理要重试：LogBuffer 的落盘是异步串行的（`_append` 链），全量跑时 teardown
+  // 可能比最后一条写先到，`deleteSync` 就会拿到 errno=32（共享冲突）。这不是断言，
+  // 加重试不掩盖任何失败；不重试则会偶发地把一条通过的用例报成红。
+  tearDown(() async {
+    for (int i = 0; i < 20; ++i) {
+      if (!sandbox.existsSync()) {
+        return;
+      }
+      try {
+        sandbox.deleteSync(recursive: true);
+        return;
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
     }
   });
 
