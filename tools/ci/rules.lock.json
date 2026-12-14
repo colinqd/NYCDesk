@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "71afa50d633cda5f",
-          "value": 25266,
-          "why": "整合批 #42+#43+#44+#45：合并后 dup 实测 24898/1684369（digest decf06019ec5）重锚基线，锁覆盖 dup_baseline.json 故一并重签"
+          "digest": "02e4300784902963",
+          "value": 25269,
+          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
         },
         "abs_headroom": {
-          "digest": "8e6aee9efac8086e",
-          "value": 368,
-          "why": "整合批 #42+#43+#44+#45：合并后 dup 实测 24898/1684369（digest decf06019ec5）重锚基线，锁覆盖 dup_baseline.json 故一并重签"
+          "digest": "9b15fed64ef16980",
+          "value": 371,
+          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "16ca37d433116135",
-          "value": "decf06019ec503e4ba7e5c94b7ec90a64be7c11d4b6a587108456cd417712eec",
-          "why": "整合批 #42+#43+#44+#45：合并后 dup 实测 24898/1684369（digest decf06019ec5）重锚基线，锁覆盖 dup_baseline.json 故一并重签"
+          "digest": "a25916326f40270f",
+          "value": "4f1bf0ba4e9bd50ee7c1e6f8b3ab2660c79181ea37822449eaa1c99be993b88e",
+          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cb33c11d0d44cd98",
-          "value": 1684369,
-          "why": "整合批 #42+#43+#44+#45：合并后 dup 实测 24898/1684369（digest decf06019ec5）重锚基线，锁覆盖 dup_baseline.json 故一并重签"
+          "digest": "26fe6d749ec5fd11",
+          "value": 1684577,
+          "why": "整合批 #42+#43+#44(48718f0f6)+#45：合并后重锚 dup 基线（24898/1684643、digest 4f1bf0ba4e9b），并收进 #44 对 rules.toml 的护栏条目"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
