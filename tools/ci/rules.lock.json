@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ee3986906dfbfea3",
-          "value": 25338,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "d20b129b7be5962d",
+          "value": 25779,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "abs_headroom": {
-          "digest": "4c970004b0678d43",
-          "value": 257,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "314f04b30f62e005",
+          "value": 219,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0d835ef99b2f4719",
-          "value": 25081,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "706f7e638e76de3d",
+          "value": 25560,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "files": {
-          "digest": "369b906a75d37219",
-          "value": 1196,
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "digest": "9a20ae78840d1a44",
+          "value": 1206,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2abd17b4be47c9fd",
-          "value": "654756017523ddafa2a70e341bdf1f003ea58852b87c9a165ca82b01429c0396",
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "f5eb398f334754ed",
+          "value": "ddb4b77c69d39d74312a9b33c6e6f10071af2b5446478622ba35579ae56e1e68",
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "758a9c2fd5ebf025",
-          "value": 1689191,
-          "why": "合并 origin/main（545158bae）后重锚 + 把回环监听/端点构造也抽进 loopback_relay.hpp：合并后余量一度 -18（红线），抽完 25081/25338 余量 257；cap 公式与阈值未动"
+          "digest": "67243be7ac66bd66",
+          "value": 1718589,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -418,9 +418,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "624b60c58c9d8bfb",
-          "value": 30,
-          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
+          "digest": "eb1e33e8a81b697b",
+          "value": 31,
+          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
