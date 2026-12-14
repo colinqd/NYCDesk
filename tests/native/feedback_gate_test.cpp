@@ -93,7 +93,9 @@ TEST(feedback_gate_backlog_below_budget_is_not_evidence) {
   const FeedbackGateResult backed = GateFeedback(input);
   CHECK(!backed.ignore);
   CHECK_EQ(backed.evidence, budget);
-  CHECK(std::string(backed.evidence_kind) == "backlog");
+  // evidence_kind 是 const char*，没证据时是 nullptr；CHECK 不中断用例，所以必须先短路再构造
+  // —— 否则「判据没给出证据」会崩在 std::string(nullptr) 上，红的样子变成 terminate。
+  CHECK(backed.evidence_kind != nullptr && std::string(backed.evidence_kind) == "backlog");
 }
 
 TEST(feedback_gate_static_state_hides_backlog) {
@@ -114,7 +116,7 @@ TEST(feedback_gate_reported_loss_outweighs_backlog_in_kind) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
   CHECK_EQ(gate.evidence, 1u);
-  CHECK(std::string(gate.evidence_kind) == "loss");
+  CHECK(gate.evidence_kind != nullptr && std::string(gate.evidence_kind) == "loss");
 }
 
 TEST(feedback_gate_idle_below_threshold_does_not_hide_real_loss) {
