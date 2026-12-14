@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "886f1ac2f5ef0479",
-          "value": 25364,
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "265d04d255ac0699",
+          "value": 25850,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "abs_headroom": {
-          "digest": "de74413100cf58e0",
-          "value": 2335,
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "5292478e83f6b244",
+          "value": 2269,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "d1b825cbd7e12557",
-          "value": 23029,
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "d655732e41f96539",
+          "value": 23581,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "files": {
-          "digest": "15197cf7214b58e6",
-          "value": 1200,
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "cbfad02f9ed2a8d1",
+          "value": 1212,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "48f6a99bc1ed8bca",
-          "value": "6443d6181fa1d4dd3cce047fc525616e6671f16b95e34f66e5000a21b4ba5fe9",
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "51b208c88605ca50",
+          "value": "b06cab24d406e24463997ca9b6ca2a0e7c1531ce56a2e1f6c36a4a9b29ecd396",
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6855a6cc85631018",
-          "value": 1690938,
-          "why": "批次4 整合（#50/#51/#52）合并后重锚：三支各自重锚过的基线在合并树上不可比（digest 变），且合并后 dup 只剩 84 余量，按 CREW 抽公共段（Kotlin 测试 import 前导收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys）后实测 dup=23029/total=1690938。公式、比例、地板、yellow 门线全部未动，只有 dup_baseline.json 的实测值随代码变更更新。"
+          "digest": "9e6f5a9e1cc70351",
+          "value": 1723357,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -418,9 +418,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "624b60c58c9d8bfb",
-          "value": 30,
-          "why": "schema_rev 30（NYCD-234 文件管理器）：schema_rev_max 29->30 随 schema 单调推进，其它阈值与基线未动"
+          "digest": "eb1e33e8a81b697b",
+          "value": 31,
+          "why": "批次4 整合（#50/#51/#52/#53）合入最新 main fc2af451（含 #55 文件管理能力层）后重锚：三支各自重锚过的 dup 基线在合并树上不可比（digest 变），实测 dup=23581/total=1723357（1.37%，headroom 2269）；此前在合并树上按 CREW 抽过公共段（Kotlin 测试 import 前导 158 文件收成一处 + 删零调用的 tapKey 复制 + 竖直次序断言收进 expect_keys），把 headroom 从 84 拉回。比例 1.5%/地板 5700/yellow 200 全部未动，rules.toml 逐字节未改。"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
