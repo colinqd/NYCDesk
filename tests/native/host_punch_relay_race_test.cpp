@@ -64,8 +64,15 @@ std::uint64_t ClockMs(nycdesk::SteadyClock& clock) { return clock.NowUs() / 1000
 // 握手那一拍就会读到断链并结束这次会话 —— 用例因此不必等满 SRP 的 10 秒预算。
 class FakeRelay {
  public:
+  // 三种应答形状：配上对（OK+PAIRED）、只回 OK（COL-256 要的"宿主正在等配对"那一拍）、
+  // 明确拒票（`ERR <reason>`，NYCD-252 B5 要看宿主怎么记这一腿）。
+  enum class Mode { OkPair, OkOnly, Reject };
+
   // pair=false 时只回 `OK`、永远不发 `PAIRED`：COL-256 要的是"宿主正在等配对"这一拍。
-  explicit FakeRelay(bool pair = true) : pair_(pair) {
+  explicit FakeRelay(bool pair = true) : FakeRelay(pair ? Mode::OkPair : Mode::OkOnly, "") {}
+
+  FakeRelay(Mode mode, std::string reject_reason = "")
+      : mode_(mode), reject_reason_(std::move(reject_reason)) {
     Listener* listener = nullptr;
     if (nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &listener))) {
       listener_ = listener;
@@ -90,6 +97,8 @@ class FakeRelay {
 
   std::uint16_t port() const { return listener_ != nullptr ? listener_->bound_port() : 0; }
   int accepted() const { return accepted_.load(); }
+  // 中继真正回过 `ERR <reason>` 的次数：用例据此判断"票被拒"这件事发生过。
+  int rejected() const { return rejected_.load(); }
   // 配好对之后由用例放手：宿主在 SRP 里读到断链才会立刻收工（不必等满 10 s 握手预算）。
   void Release() { release_.store(true); }
 
@@ -136,9 +145,18 @@ class FakeRelay {
       }
       prelude.append(chunk, got);
     }
-    const std::string reply = pair_ ? "OK sess-170\nPAIRED\n" : "OK sess-170\n";
+    std::string reply = "OK sess-170\n";
+    if (mode_ == Mode::OkPair) {
+      reply += "PAIRED\n";
+    } else if (mode_ == Mode::Reject) {
+      // 中继的拒绝令牌是 `ERR`（见 server/signaling/internal/relay/relay.go 的 preludeError）。
+      reply = "ERR " + reject_reason_ + "\n";
+    }
     (void)socket->Send(
         nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(reply.data()), reply.size()));
+    if (mode_ == Mode::Reject) {
+      rejected_.store(rejected_.load() + 1);
+    }
     // 断开由**用例**决定（[Release]），不靠睡够时间：DialRelay 读这两行是 250 ms 一拍的
     // 轮询，定时断开就跟它赛跑，输掉的那次会让 DialRelay 看到 `phase=read status=IoError`
     // —— 那看起来像"中继挂了"，其实是用例自己把线拔了（这条用例因此假红过两次）。
@@ -152,7 +170,9 @@ class FakeRelay {
   std::thread thread_;
   std::atomic<int> accepted_{0};
   std::atomic<bool> release_{false};
-  bool pair_{true};
+  Mode mode_{Mode::OkPair};
+  std::string reject_reason_;
+  std::atomic<int> rejected_{0};
 };
 
 // 一条"空转"的假打洞腿：第一拍说没有对端想打洞，之后就阻塞到被叫停为止。
@@ -597,4 +617,61 @@ TEST(host_punch_relay_race_pair_timeout_reported_then_direct_served) {
   CHECK(Mentions(log, "relay_wait role=host"));
   CHECK(Mentions(log, "outcome=pair_timeout"));
   CHECK(Mentions(log, "session_link=direct "));
+}
+
+// 6) 中继**明确拒票**：宿主必须记 `relay=rejected`，不许与「票是好的、对端没来」混成
+//    `pair_timeout`，也不许拿同一张死票一拍一拍地再拨（NYCD-252 B5 的后续）。
+//
+// 判据三条，缺一条这条用例就只是"看起来绿"：
+//   1. `session_race` 里是 `relay=rejected`（旧实现写的是 pair_timeout）；
+//   2. 同一条行里**没有** `relay=pair_timeout` —— 两个结局必须能一眼分开；
+//   3. 假中继只被拨了**一次**：票废了就停手，而不是每拍重拨（旧实现会一路拨到会话结束）。
+TEST(host_punch_relay_race_rejected_ticket_is_not_pair_timeout) {
+  FakeRelay relay(FakeRelay::Mode::Reject, "replay");
+  CHECK(relay.port() != 0);
+  const std::uint16_t port = nycdesk::test::ReserveFreePort();
+  CHECK(port != 0);
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+
+  HostConfig config = nycdesk::test::WaitingHostConfig(kCode, stop.get());
+  config.port = port;
+  config.print_port = false;
+  config.relay_grant = [&relay](RelayEndpoint* out) -> Status {
+    *out = relay.Grant();
+    return Status::Ok;
+  };
+
+  nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath("nycd252-relay-rejected"));
+  std::thread host([config]() { (void)nycdesk::session::RunHost(config); });
+  // 先等"中继已经回过 ERR"这件事真的发生，再让直连那条腿赢 —— 否则 session_race 记下的
+  // 可能是"还没轮到中继"的那一拍，断言就成了空跑。
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+  while (relay.rejected() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(relay.rejected() >= 1);
+  // 让出几拍：如果宿主还在拿同一张死票重拨，accepted 会继续涨。
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  const int accepted_after_reject = relay.accepted();
+  nycdesk::transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = port;
+  Socket* dialed = nullptr;
+  if (nycdesk::IsOk(nycdesk::test::DialWithRetry(endpoint, 1000, &dialed)) && dialed != nullptr) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    dialed->Close();
+    delete dialed;
+  }
+  stop->store(true);
+  host.join();
+  const std::string log = capture.Read();
+  const std::string race = RaceLine(log);
+  std::printf("    rejected=%d accepted_after_reject=%d race=[%s]\n", relay.rejected(),
+              accepted_after_reject, race.c_str());
+
+  CHECK(!race.empty());
+  CHECK(Mentions(race, "relay=rejected"));
+  CHECK(!Mentions(race, "relay=pair_timeout"));
+  // 死票只拨一次：这一条是"停手"的证据，旧实现（每拍重拨）在这条上必然红。
+  CHECK_EQ(accepted_after_reject, 1);
 }

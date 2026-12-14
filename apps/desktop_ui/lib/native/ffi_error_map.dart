@@ -21,6 +21,10 @@ String wireForFfiError(int code) {
       return ProtocolErrorCode.pairCodeInvalid.wire;
     case nycdeskErrIo:
       return ProtocolErrorCode.networkUnreachable.wire;
+    case nycdeskErrRelayRejected:
+      // v1.24：中继拒票。不能并进 networkUnreachable —— 用户的下一步不同（换票/重连一次
+      // 拿到新票，而不是"检查网络"），文案也不同（见生成物里 RELAY_REJECTED 的说明）。
+      return ProtocolErrorCode.relayRejected.wire;
     case nycdeskErrBusy:
     case nycdeskErrAlreadyRunning:
       return ProtocolErrorCode.busy.wire;
