@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "015be657a8c60c74",
-          "value": 25320,
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "e1165820b68f17ca",
+          "value": 25427,
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "abs_headroom": {
-          "digest": "7045d16ae7f043ec",
-          "value": 189,
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "2abaca4911e68fa9",
+          "value": 120,
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "fc877edcd63ac95e",
-          "value": 25131,
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "ca34a6b83d07aae5",
+          "value": 25307,
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "files": {
-          "digest": "6d6e1059500ddb11",
-          "value": 1194,
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "15197cf7214b58e6",
+          "value": 1200,
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ed9450330ca4cdcb",
-          "value": "0195d6a1bf5eb3d14b8d1eab01ffb3be9debc7436cc3063f2c2fe7b77b09f68d",
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "852405df09e7875f",
+          "value": "f4a91ffb584df7b1192963d5c683dbfbaab8719ed6f2feaa29a898aa647b3a23",
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "5ba67f4147854500",
-          "value": 1688019,
-          "why": "批次2 整合（#46/#48/#47）后 dup 实测重锚，公式与阈值未动"
+          "digest": "8becb5a7296ecc00",
+          "value": 1695152,
+          "why": "NYCD-262 合并 main 后按流程重锚 dup 基线（dup=25307 cap=25427 headroom=120，input_digest f4a91ffb584d）；公式与阈值未动，只刷新这次实测值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
