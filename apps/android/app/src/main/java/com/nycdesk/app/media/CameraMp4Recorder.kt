@@ -42,7 +42,6 @@ class CameraMp4Recorder(
     private var sawKeyframe = false
     private val worker: Thread
 
-    @Suppress("TooGenericExceptionCaught") // 构造失败时需统一关闭 FD、删除 MediaStore pending 项。
     init {
         require(width > 0 && height > 0) { "摄像头画面尺寸无效" }
         val displayName = "NYCDesk-camera-${System.currentTimeMillis()}.mp4"
