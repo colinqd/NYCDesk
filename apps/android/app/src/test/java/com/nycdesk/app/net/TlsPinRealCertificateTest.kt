@@ -53,6 +53,19 @@ class TlsPinRealCertificateTest {
     )
 
     @Test
+    fun pinOnlyTrustManagerRejectsExpiredCertificateEvenWhenPinMatches() {
+        val certificate = load(realCertificates[0].resource)
+        val manager = TlsPin.pinOnlyTrustManagers(realCertificates[0].expectedPin)
+            .filterIsInstance<javax.net.ssl.X509TrustManager>().single()
+        try {
+            manager.checkServerTrusted(arrayOf(certificate), "EC")
+            fail("正确 pin 不能绕过证书有效期")
+        } catch (e: CertificateException) {
+            assertTrue("应明确报过期证书，实际：${e.message}", e.message?.startsWith("TLS_CERT_EXPIRED") == true)
+        }
+    }
+
+    @Test
     fun realHostCertificate_processOne_isItsOwnIssuerAndPinIsSha256OfSpki() {
         val fixture = realCertificates[0]
         val certificate = load(fixture.resource)
