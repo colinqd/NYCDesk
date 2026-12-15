@@ -17,6 +17,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
     exit 2
 }
 if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $repoRoot 'packaging\dist' }
+$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $binDir = Join-Path $repoRoot 'build\win_media'
@@ -97,9 +98,14 @@ $manifest.Add('version=' + $Version)
 $manifest.Add('commit=' + $env:GITHUB_SHA)
 $manifest.Add('built_at=' + (Get-Date).ToString('o'))
 $manifest.Add('')
+$stageRoot = (Get-Item -LiteralPath $stage).FullName.TrimEnd('\') + '\'
 foreach ($file in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
-    $relative = $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
-    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $filePath = (Get-Item -LiteralPath $file.FullName).FullName
+    if (-not $filePath.StartsWith($stageRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "manifest file is outside package root: $filePath"
+    }
+    $relative = $filePath.Substring($stageRoot.Length).Replace('\', '/')
+    $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifest.Add(('{0}  {1}' -f $hash, $relative))
 }
 Set-Content -LiteralPath (Join-Path $stage 'MANIFEST.txt') -Value ($manifest -join "`n") -Encoding UTF8

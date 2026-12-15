@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $repoRoot 'packaging\dist' }
+$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $evidenceDir = Join-Path $repoRoot 'packaging\evidence\portable-lifecycle'
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
 $builder = Join-Path $repoRoot 'packaging\windows\build-portable.ps1'
