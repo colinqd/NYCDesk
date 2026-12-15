@@ -21,13 +21,21 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $binDir = Join-Path $repoRoot 'build\win_media'
 # 当前 native 构建真实产物：不再依赖历史上已不存在的 nycdesk_peer.exe。
-$required = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll', 'signaling-windows.exe', 'nycdesk-devcert.exe')
-foreach ($name in $required) {
+$nativeRequired = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')
+$toolRequired = @('signaling-windows.exe', 'nycdesk-devcert.exe')
+foreach ($name in $nativeRequired) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $name))) {
-        Write-Host ("FAIL: 缺少 {0}（先运行 tools/build/build_win_media.sh）" -f $name)
+        Write-Host ("FAIL: 缺少 native 文件 {0}（先运行 tools/build/build_win_media.sh）" -f $name)
         exit 2
     }
 }
+foreach ($name in $toolRequired) {
+    if (-not (Test-Path -LiteralPath (Join-Path $binDir $name))) {
+        Write-Host ("FAIL: 缺少 Go 工具 {0}（需要构建 cmd/signaling-windows 与 cmd/devcert）" -f $name)
+        exit 2
+    }
+}
+$required = $nativeRequired + $toolRequired
 
 $packageName = 'nycdesk-' + $Version + '-win-x64-portable'
 $stage = Join-Path $OutDir $packageName
