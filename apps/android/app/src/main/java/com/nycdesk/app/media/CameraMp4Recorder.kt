@@ -41,6 +41,7 @@ class CameraMp4Recorder(
     private var sawKeyframe = false
     private val worker: Thread
 
+    @Suppress("TooGenericExceptionCaught") // 构造失败时需统一关闭 FD、删除 MediaStore pending 项。
     init {
         require(width > 0 && height > 0) { "摄像头画面尺寸无效" }
         val displayName = "NYCDesk-camera-${System.currentTimeMillis()}.mp4"
@@ -105,6 +106,7 @@ class CameraMp4Recorder(
         accepting = false
     }
 
+    @Suppress("TooGenericExceptionCaught", "NestedBlockDepth") // 媒体写线程必须兜底清理 muxer/FD，并完整回收失败文件。
     private fun writeLoop() {
         var error = failure
         try {
