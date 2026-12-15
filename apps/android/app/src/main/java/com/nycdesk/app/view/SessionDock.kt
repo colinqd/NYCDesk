@@ -42,6 +42,12 @@ object SessionDock {
     /** 详情抽屉的 id：**不再是槽位**，入口在「更多」抽屉里（[ROW_DETAIL]）。 */
     const val DETAIL = "detail"
     const val MORE = "more"
+    /** 截图（远端桌面）：直接截一张，不进任何面板。 */
+    const val SCREENSHOT = "screenshot"
+    /** 录屏（远端桌面）：开始/停止，按钮文字随状态变。 */
+    const val RECORD = "record"
+    /** 锁屏远端：与「更多」里的那一行同一个动作，但放到一级（用户 2026-12-15）。 */
+    const val LOCK_SCREEN = "lock_screen"
 
     /**
      * 槽位上限。改大之前先问：360dp 宽的竖屏放得下几个槽？
@@ -150,6 +156,18 @@ object SessionDock {
             "远程解锁：$unlockLabel —— 向被控端输入 Windows 口令（只在其锁屏时可用；" +
                 "不可用时会说明原因）",
             Icon.UNLOCK, GROUP_INFO,
+        ),
+        Slot(
+            SCREENSHOT, "截图", "截图：把远端桌面当前这一帧存成 PNG（相册 Pictures/NYCDesk）",
+            Icon.CAMERA, GROUP_VIEW,
+        ),
+        Slot(
+            RECORD, "录像", "录像：开始/停止录制远端桌面（视频存 Movies/NYCDesk）",
+            Icon.POWER, GROUP_VIEW,
+        ),
+        Slot(
+            LOCK_SCREEN, "锁屏", "锁屏远端：二次确认后锁定被控端桌面",
+            Icon.UNLOCK, GROUP_VIEW,
         ),
         Slot(
             MORE, "更多",

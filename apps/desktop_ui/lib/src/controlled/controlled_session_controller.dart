@@ -924,6 +924,15 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     if (survey.blocking.isNotEmpty) {
+      // 用户 2026-12-15：「经常出现已有被控端在运行…必须从根上解决，只需要一个」。
+      // 桌面端是宿主生命周期的**唯一所有者**：发现非本次拉起的实例，直接停掉它再起自己那份，
+      // 不再让用户在「停止并重新启动 / 取消」之间做选择（那条提示还会因为缓存了已退出进程
+      // 而长期挂在那里——现场看到的就是这种僵尸状态）。
+      if (await _replaceBlocking(survey.blocking)) {
+        if (generation != _generation) return;
+        await _startAuthorized(code);
+        return;
+      }
       _setConflicts(survey.blocking);
       return;
     }
@@ -1032,6 +1041,41 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     _fail('本机已有另一个被控端在运行，但没能接管它（记录缺失或进程已退出）。请稍后重试。');
+  }
+
+  /// 停掉挡路的那些实例（PID + 创建时间双重核对），成功返回 true。
+  ///
+  /// 为什么不是"停一个再问一次"：现场最容易出现的是「一个真在跑的旧宿主 + 一堆已退出的记录」，
+  /// 逐个交互会让用户点很多次。这里只对**确实还在**的进程动手，已经退出的直接算通过。
+  Future<bool> _replaceBlocking(List<HostInstanceConflict> blocking) async {
+    bool ok = true;
+    for (final HostInstanceConflict c in blocking) {
+      final bool stopped = await _hostInstances.stop(c.pid, c.record?.startFileTime);
+      _appendLog('controlled replace_blocking pid=${c.pid} ok=$stopped');
+      // 进程本来就已经退出（stop 返回 false 且 PID 已不在）也算通过：它不占端口。
+      if (!stopped && !await _pidGone(c.pid)) {
+        ok = false;
+      }
+    }
+    if (ok) {
+      _conflicts = const <HostInstanceConflict>[];
+      _notices = const <HostInstanceConflict>[];
+    }
+    return ok;
+  }
+
+  /// PID 是否已经不存在（用于区分「停不掉」与「本来就没有」）。
+  /// PID 是否已经不存在：用同一套盘点问一次，而不是新增一个「查进程」接口。
+  Future<bool> _pidGone(int pid) async {
+    try {
+      final HostInstanceSurvey survey = await _hostInstances.survey();
+      final bool listed = survey.blocking.any((HostInstanceConflict c) => c.pid == pid) ||
+          survey.notices.any((HostInstanceConflict c) => c.pid == pid) ||
+          (survey.adoptable?.pid == pid);
+      return !listed;
+    } catch (_) {
+      return false;
+    }
   }
 
   void _setConflicts(List<HostInstanceConflict> conflicts) {

@@ -529,8 +529,6 @@ class MainActivity : Activity() {
     private var desktopRecorder: com.nycdesk.app.media.CameraMp4Recorder? = null
     /** 桌面录屏的开始时刻（用来给状态行报时长）。 */
     private var desktopRecordStartedAt = 0L
-    /** 远程画面常驻快捷工具条（截图 / 录像 / 锁屏）。 */
-    private lateinit var quickActions: LinearLayout
 
     /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
     private lateinit var sessionHost: FrameLayout
@@ -3140,6 +3138,10 @@ class MainActivity : Activity() {
      */
     private fun onDockSlotTapped(id: String) {
         when (id) {
+            // 用户 2026-12-15：这三枚要放进浮动工具条里，且点了必须有实际动作。
+            SessionDock.SCREENSHOT -> captureDesktopScreenshot()
+            SessionDock.RECORD -> toggleDesktopRecording()
+            SessionDock.LOCK_SCREEN -> onLockScreenTapped()
             SessionDock.UNLOCK -> onUnlockSlotTapped()
             else -> applyOverlay(overlay.tap(id), "dock_" + id)
         }
@@ -4646,34 +4648,6 @@ class MainActivity : Activity() {
             requestViewportReport()
         }
 
-        // 用户 2026-12-15：「把远程画面的截图、录像、锁屏按钮放到工具条上，方便使用」。
-        // 这三枚原来埋在「更多」抽屉里，要两次点击才到位；这里做成远程画面常驻的一行快捷工具条，
-        // 与底栏同一套点击语义（一次点击直达），但**不占底栏槽位**（底栏上限 6 槽是硬约束）。
-        quickActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#CC0B1220"))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(UiPalette.TOUCH_DP),
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                topMargin = dp(6)
-                rightMargin = dp(6)
-            }
-            addView(barButton("截图") { captureDesktopScreenshot() }.apply {
-                contentDescription = "截取远端桌面并保存 PNG"
-                textSize = 11f
-            })
-            addView(barButton("录像") { toggleDesktopRecording() }.apply {
-                contentDescription = "开始或停止录制远端桌面"
-                textSize = 11f
-            })
-            addView(barButton("锁屏") { onLockScreenTapped() }.apply {
-                contentDescription = "锁定远端桌面"
-                textSize = 11f
-            })
-        }
-
         videoSurface = SurfaceView(this).apply {
             // 主桌面视频保持在媒体 Surface 层；摄像头 TextureView/控制浮窗属于应用窗口层，
             // 必须能覆盖它。仅调 View.bringToFront() 无法改变 SurfaceView 的独立合成层级。
@@ -4696,7 +4670,6 @@ class MainActivity : Activity() {
                 videoPath.onSurfaceGone(holder.surface)
             }
         })
-        stage.addView(quickActions)
         stage.addView(videoSurface)
 
         // 光标层：压在视频面上、输入面之下。它不吃触摸（输入面在上面），
