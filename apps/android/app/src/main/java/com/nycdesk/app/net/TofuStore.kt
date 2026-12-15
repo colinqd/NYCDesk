@@ -71,7 +71,8 @@ object TofuStore {
      * [Verdict.FIRST_USE]。只有 null/空白（首次安装）或明确的空 records 数组才代表没有记录。
      */
     fun decode(text: String?): Map<String, Record> {
-        if (text.isNullOrBlank()) return emptyMap()
+        if (text == null) return emptyMap()
+        if (text.isBlank()) throw IllegalArgumentException("TOFU 记录内容为空")
         val root = Json.parse(text) as? Map<*, *>
             ?: throw IllegalArgumentException("TOFU 记录根节点必须是 JSON 对象")
         val raw = root["records"] as? List<*>
@@ -87,8 +88,14 @@ object TofuStore {
                 ?: throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录缺少地址")
             val pin = map["pin"] as? String
                 ?: throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录缺少指纹")
-            val firstSeen = (map["first_seen"] as? Number)?.toLong() ?: 0L
+            val rawFirstSeen = map["first_seen"]
+            if (rawFirstSeen != null && rawFirstSeen !is Number) {
+                throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录时间戳类型无效")
+            }
+            val firstSeen = (rawFirstSeen as? Number)?.toLong() ?: 0L
             require(addr.isNotBlank()) { "TOFU 第 ${index + 1} 条记录地址为空" }
+            require(firstSeen >= 0L) { "TOFU 第 ${index + 1} 条记录时间戳无效" }
+            require(!out.containsKey(addr)) { "TOFU 存在重复地址：$addr" }
             val normalized = try {
                 TlsPin.normalizePin(pin)
             } catch (e: IllegalArgumentException) {
