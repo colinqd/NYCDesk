@@ -1116,6 +1116,9 @@ class MainActivity : Activity() {
     /// 的提示，并会在握手验过之后写回列表那一条（见 [recordTofu]）。
     private var tofu: Map<String, TofuStore.Record> = emptyMap()
 
+    /** 信任库损坏时 fail closed；只有用户明确清除并重置后才能重新建立 TOFU。 */
+    private var tofuStoreCorrupted: Boolean = false
+
     /// 最近一次连接的身份判定与它的地址：失败文案要说清「这次用的是什么身份」，而不只是「pin 不匹配」。
     private var lastIdentity: ServerIdentity.Decision? = null
     private var lastIdentityAddr: String? = null
@@ -5865,6 +5868,7 @@ class MainActivity : Activity() {
 
         /// 服务器身份（TOFU）记录（JSON；[TofuStore] 是格式的唯一权威）。
         const val KEY_TOFU = "tofu_identities"
+        const val KEY_TOFU_CORRUPT_BACKUP = "tofu_identities_corrupt_backup"
 
         /// 连接页「详情」是否展开（默认收起：pin / 端点 / 诊断不占主界面）。
 
@@ -7159,10 +7163,18 @@ class MainActivity : Activity() {
     /** TOFU 记录读盘。读不出来时**必须留痕**：记录没了等于下次连接重新首次信任。 */
     private fun loadTofu() {
         val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOFU, null)
+        tofuStoreCorrupted = false
         tofu = try {
             TofuStore.decode(raw)
         } catch (e: Exception) {
-            Log.w(TAG, "tofu unreadable: ${e.message}")
+            // 原始内容先备份，绝不把损坏的既有信任库降级成 FIRST_USE。
+            tofuStoreCorrupted = true
+            if (!raw.isNullOrBlank()) {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_TOFU_CORRUPT_BACKUP, raw)
+                    .apply()
+            }
+            Log.e(TAG, "tofu unreadable; trust disabled until explicit reset: ${e.message}")
             emptyMap()
         }
     }
@@ -7207,6 +7219,9 @@ class MainActivity : Activity() {
      * 日志每次连接都打：事后排查「这次凭什么信了这台」时，只有这一行能回答当时走的是哪条分支。
      */
     private fun buildTrust(server: ConnectCode.Server): SignalingTrust {
+        if (tofuStoreCorrupted) {
+            throw IllegalStateException("TOFU_STORE_CORRUPTED: 信任记录已损坏。为避免静默重新信任，请先在设置中明确清除并重置服务器身份记录。")
+        }
         val addr = server.addr
         // 只把**列表里那一条**的 pin 传进去：manifest 的来源标签由 ServerIdentity 自己按地址挑，
         // 两者的区别要留在日志里（「这条是谁给的」是出事时唯一能查的东西）。
@@ -10678,6 +10693,10 @@ class MainActivity : Activity() {
     private fun clearTofu() {
         val count = tofu.size
         tofu = emptyMap()
+        tofuStoreCorrupted = false
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .remove(KEY_TOFU_CORRUPT_BACKUP)
+            .apply()
         persistTofu()
         Toast.makeText(
             this,
