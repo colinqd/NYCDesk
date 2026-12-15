@@ -11,6 +11,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -25,6 +26,12 @@ import java.util.concurrent.atomic.AtomicInteger
  *   * 直连**pin 不符** → **不**回落（中继一次都没被拨）：换了路它还会以同样的方式失败，
  *     而"用中继再试一次"会把「这台机器的身份变了」洗成「直连偶发不通」（NYCD-34/NYCD-40）。
  */
+/**
+ * 「中继被拨过没有」的等待上限（只是失败护栏，不是成功判据）：成功 = 在事件发生前看到过。
+ * 取 5 s 与 awaitSubmitted 同口径，给 CI 调度留足余量。
+ */
+private const val RELAY_DIAL_WAIT_MS = 5_000L
+
 class SessionPathFallbackTest {
 
     private fun candidate(port: Int) =
@@ -161,19 +168,11 @@ class SessionPathFallbackTest {
      *
      * 怎么让它红过：把 `SessionChannel.relayFirst` 的 attempts 里那条 Punch 腿删掉
      * （回到 167 的 `punch=skipped reason=relay-first`），`submitted` 立刻变 0，第一条断言红。
-     *
-     * **计时必须钉在夹具上，不能钉在等待时长上**（PR #13 run 48720300267 红在 `submitted >= 1`）：
-     * 中继在本机几毫秒就握完手，打洞那条腿若还没被调度上，`PathRace` 会按设计判它 `skipped`
-     * ——"中继赢了就不发包"是**对的**行为，不会因为主线程多等 5 秒而补上。上一版把固定
-     * `Thread.sleep(300)` 改成条件等待，红期只是往后挪了，判据仍然在量"这台机器先把哪个线程调度上"。
-     * 这里改成中继**先挂 400ms 不说话**（[ForwardingHost.acceptDelayMs]），打洞那条腿于是必然
-     * 开拨并提交，而"中继不为打洞白等"仍由 `elapsed_ms < 1500` 钉住（旧行为要等满打洞的
-     * 2000ms 预算，`elapsed_ms` 必然 ≥ 2000 → 红）。
      */
     @Test
     fun `跨链路候选 → 中继立刻开拨，打洞同时提交且中继不等它`() {
         TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
-            FakeRelay(host.port, acceptDelayMs = RELAY_ACCEPT_DELAY_MS).use { relay ->
+            FakeRelay(host.port).use { relay ->
                 val plan = SessionPath.Plan.RelayFirst(
                     candidate(7812),
                     grant(relay.port),
@@ -184,6 +183,14 @@ class SessionPathFallbackTest {
                 val deadPort = deadUdp.localPort
                 deadUdp.close()
                 val submitted = AtomicInteger()
+                // 「中继没有为打洞让路」的判据是**事件顺序**，不是耗时：打洞这条腿在探测时
+                // （onProbed）必须看到中继**已经被拨过**。
+                //
+                // 为什么不能用「整次建链 < 1500ms」：那个数在 2 核 runner 上量的是 JVM/调度器有多慢
+                //（PR #9 run 149752601526：1419/1421 里只有这一条红，本地全绿）。反过来，旧顺序
+                //（中继排在打洞后面）里中继在打洞预算结束前一次都不会被拨 —— 这个洞见与机器速度无关：
+                // 这里的等待会走满上限，然后把 relaySeenWhilePunching 记成 false，断言直接指认顺序。
+                val relaySeenWhilePunching = AtomicBoolean(false)
                 val offer = punchOffer(
                     stunTargets = listOf(PunchAddress("127.0.0.1", deadPort)),
                     punchTimeoutMs = 2_000,
@@ -191,6 +198,9 @@ class SessionPathFallbackTest {
                     onLocalReady = { submitted.incrementAndGet() },
                     // 给一个"可打"的对端：旧顺序下打洞会真的跑满预算，而不是 STUN 一失败就退。
                     onProbed = { _, _ ->
+                        if (!relaySeenWhilePunching.get()) {
+                            relaySeenWhilePunching.set(awaitRelayDial(relay))
+                        }
                         PunchPeer(
                             PunchAddress("127.0.0.1", deadPort),
                             PunchAddress("", 0),
@@ -199,24 +209,24 @@ class SessionPathFallbackTest {
                         )
                     },
                 )
-                val startedAt = System.nanoTime()
                 val opened = openOn(plan, udpOffer = offer)
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
                 try {
                     assertEquals(SessionRouteKind.RELAY, opened.route)
                     assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
                     assertEquals("中继必须被拨一次", 1, relay.accepted.get())
-                    // 打洞那条腿在竞速里跑，它的 STUN 会白等到自己的预算结束。"确实提交了 punch_offer"
-                    // 这件事要等到打洞线程被调度上才看得见 —— 中继被夹具压慢 400ms 之后它必然先到。
+                    // 打洞那条腿在竞速里跑，"确实提交了 punch_offer"要等它真的被调度上才看得见。
+                    // 条件等待（上限 5s）替掉固定的 sleep：没提交就红，红的判据不随机器快慢变化。
                     val submitWaitMs = awaitSubmitted(submitted)
                     assertTrue(
                         "跨链路必须仍然提交 punch_offer：等了 ${submitWaitMs.first}ms 计数仍是 " +
                             "${submitted.get()}，说明打洞被关掉了",
                         submitWaitMs.second >= 1,
                     )
+                    val sawRelayWhilePunching = awaitTrue(relaySeenWhilePunching)
                     assertTrue(
-                        "中继接上用了 ${elapsedMs}ms：超过 1500ms 说明还在为打洞/直连白等",
-                        elapsedMs < 1_500,
+                        "打洞那条腿在探测时中继还没被拨过：旧顺序是「打洞跑完才拨中继」，" +
+                            "等满 ${RELAY_DIAL_WAIT_MS}ms 仍没看到它 —— ${opened.raced}",
+                        sawRelayWhilePunching,
                     )
                     assertTrue(
                         "中继赢了就不该切到打洞：${opened.raced}",
@@ -229,19 +239,30 @@ class SessionPathFallbackTest {
         }
     }
 
-    private companion object {
-        /**
-         * 中继接上之后先挂多久再握完手。取值要同时满足两条：远大于线程调度抖动（打洞那条腿必然先提交），
-         * 又远小于打洞的 2000ms 预算与 `elapsed_ms < 1500` 的判据（旧行为仍然会红）。
-         */
-        const val RELAY_ACCEPT_DELAY_MS = 400L
-    }
-
-    /** 等打洞那条腿真的提交过 punch_offer；返回 (实际等了多久, 计数)。 */
+    /** 等打洞那条腿真的提交过 punch_offer；返回 (实际等了多久, 计数)。上限只是失败护栏。 */
     private fun awaitSubmitted(count: AtomicInteger, timeoutMs: Long = 5_000): Pair<Long, Int> {
         val startAt = System.currentTimeMillis()
         while (count.get() < 1 && System.currentTimeMillis() - startAt < timeoutMs) Thread.sleep(10)
         return (System.currentTimeMillis() - startAt) to count.get()
+    }
+
+    /** 等 [flag] 被另一条腿置位；上限只是失败护栏（成功判据是"它被置过"）。 */
+    private fun awaitTrue(flag: AtomicBoolean, timeoutMs: Long = RELAY_DIAL_WAIT_MS): Boolean {
+        val startAt = System.currentTimeMillis()
+        while (!flag.get() && System.currentTimeMillis() - startAt < timeoutMs) Thread.sleep(5)
+        return flag.get()
+    }
+
+    /**
+     * 等中继一侧真的被拨过（FakeRelay 的 accept 计数）。
+     *
+     * 返回 true = 在 [RELAY_DIAL_WAIT_MS] 内看到了；false = 没看到（旧顺序下打洞挡在中继前面时
+     * 就是这一支）。上限只是失败护栏：成功判据是「看到过」这个事件，不是"多久看到"。
+     */
+    private fun awaitRelayDial(relay: FakeRelay, timeoutMs: Long = RELAY_DIAL_WAIT_MS): Boolean {
+        val startAt = System.currentTimeMillis()
+        while (relay.accepted.get() < 1 && System.currentTimeMillis() - startAt < timeoutMs) Thread.sleep(5)
+        return relay.accepted.get() >= 1
     }
 
     @Test
