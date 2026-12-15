@@ -132,6 +132,8 @@ jobs:
           $packageDir = "packaging/dist/nycdesk-$version-win-x64-portable"
           python packaging/sbom/gen_cyclonedx.py --version $version --package-dir $packageDir
           if ($LASTEXITCODE -ne 0) { throw "SBOM generation failed: $LASTEXITCODE" }
+          ./packaging/windows/verify-portable-lifecycle.ps1 -OutDir packaging/dist/lifecycle
+          if ($LASTEXITCODE -ne 0) { throw "portable lifecycle verification failed: $LASTEXITCODE" }
       - name: MSIX（可选；无 SDK 时如实跳过）
         shell: pwsh
         continue-on-error: true
@@ -146,6 +148,7 @@ jobs:
             packaging/dist/*.msix
             packaging/dist/SHA256SUMS.txt
             packaging/dist/sbom/*.json
+            packaging/evidence/portable-lifecycle/*.json
           if-no-files-found: error
           retention-days: 30
 
