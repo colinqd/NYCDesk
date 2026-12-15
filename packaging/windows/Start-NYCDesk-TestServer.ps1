@@ -23,7 +23,7 @@ if ([string]::IsNullOrWhiteSpace($LanAddress)) {
     if ($null -eq $candidate) { throw '默认网络接口没有可用的局域网 IPv4；请用 -LanAddress 指定。' }
     $LanAddress = $candidate.IPAddress
 }
-$parsed = $null
+[System.Net.IPAddress]$parsed = $null
 if (-not [System.Net.IPAddress]::TryParse($LanAddress, [ref]$parsed) -or $parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
     throw "LanAddress 必须是 IPv4 地址：$LanAddress"
 }
