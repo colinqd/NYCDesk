@@ -119,6 +119,7 @@ class CameraMp4Recorder(
             }
             error = failure
         } catch (t: Throwable) {
+            accepting = false
             error = "录像失败：${t.message ?: t.javaClass.simpleName}"
         } finally {
             runCatching { muxer.stop() }.onFailure { if (error == null) error = "录像文件封装失败：${it.message}" }
