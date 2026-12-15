@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 
 /** Saves a bitmap snapshot into Pictures/NYCDesk without requesting broad storage access. */
 object CameraScreenshotStore {
+    @Suppress("TooGenericExceptionCaught") // 写入失败时必须删除尚未发布的 MediaStore 项。
     fun save(context: Context, bitmap: Bitmap): Uri {
         val app = context.applicationContext
         val name = "NYCDesk-camera-${System.currentTimeMillis()}.png"
