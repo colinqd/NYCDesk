@@ -7169,7 +7169,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             // 原始内容先备份，绝不把损坏的既有信任库降级成 FIRST_USE。
             tofuStoreCorrupted = true
-            if (!raw.isNullOrBlank()) {
+            if (raw != null) {
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putString(KEY_TOFU_CORRUPT_BACKUP, raw)
                     .apply()
