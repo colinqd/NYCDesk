@@ -1,4 +1,4 @@
-name: Release
+name: Device Acceptance Build
 
 # main push / 手动运行：只生成可下载的验收构建 artifacts；不创建公开 Release。
 on:
