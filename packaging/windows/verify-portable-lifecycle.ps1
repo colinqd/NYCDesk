@@ -40,7 +40,10 @@ function Test-PortableBundle([string]$Dir) {
         'nycdesk_host.exe',
         'nycdesk_client.exe',
         'nycdesk_ffi.dll',
-        'docs/DEVICE-ACCEPTANCE.md'
+        'docs/DEVICE-ACCEPTANCE.md',
+        'Start-NYCDesk-TestServer.ps1',
+        'tools/signaling-windows.exe',
+        'tools/nycdesk-devcert.exe'
     )
     foreach ($relative in $required) {
         $path = Join-Path $Dir ($relative -replace '/', '\')
@@ -62,8 +65,8 @@ function Test-PortableBundle([string]$Dir) {
             $checked++
         }
     }
-    if ($checked -lt 6) { return @{ ok = $false; detail = "manifest_entries=$checked" } }
-    return @{ ok = $true; detail = "required_files=7 manifest_hashes=$checked" }
+    if ($checked -lt 9) { return @{ ok = $false; detail = "manifest_entries=$checked" } }
+    return @{ ok = $true; detail = "required_files=10 manifest_hashes=$checked" }
 }
 function Expand-Package([string]$Zip, [string]$Dir, [bool]$Fresh) {
     if ($Fresh -and (Test-Path -LiteralPath $Dir)) { Remove-Item -LiteralPath $Dir -Recurse -Force }
