@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 foreach ($name in @('signaling-windows.exe', 'nycdesk-devcert.exe')) {
     Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $toolsDir $name)
 }
-Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\\windows\\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\windows\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stage 'README.md')
 $docsDir = Join-Path $stage 'docs'
 New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
