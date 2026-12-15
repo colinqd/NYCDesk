@@ -81,8 +81,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: PowerShell 打包脚本语法检查
-        shell: pwsh
+      - name: Windows PowerShell 5.1 打包脚本语法检查
+        shell: powershell
         run: |
           $files = @(
             'packaging/windows/build-portable.ps1',
