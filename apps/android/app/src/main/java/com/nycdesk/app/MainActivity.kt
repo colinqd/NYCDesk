@@ -18,7 +18,6 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Environment
 import android.media.AudioManager
-import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.provider.Settings
@@ -4979,6 +4978,7 @@ class MainActivity : Activity() {
     }
 
     /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
+    @Suppress("TooGenericExceptionCaught") // 媒体存储边界：统一把平台 I/O 与权限异常反馈给用户。
     private fun captureCameraScreenshot() {
         if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
             showError("摄像头当前没有画面，无法截图")
@@ -5003,6 +5003,7 @@ class MainActivity : Activity() {
         }, "nycdesk-camera-screenshot").start()
     }
 
+    @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleCameraRecording() {
         val current = cameraRecorder
         if (current != null) {
