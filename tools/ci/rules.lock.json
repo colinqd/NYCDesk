@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3d7fd94d72170cec",
-          "value": 26386,
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "3c1c4312c8978996",
+          "value": 26378,
+          "why": "音频立体声与 UI 清理后重签"
         },
         "abs_headroom": {
-          "digest": "52018340d5255b7d",
-          "value": 2219,
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "ac1964eb089654e0",
+          "value": 2211,
+          "why": "音频立体声与 UI 清理后重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bd8dec5689f4236e",
-          "value": "c938dc0998e4371c1f23a87d61ad7171924ac639b235b052c7e90d5d4a92d87e",
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "1def9d27fb5b2063",
+          "value": "e0b67ea55a224ed3492c60bca2eafb7e421bc939c87f6e62b72337ee5b45eca9",
+          "why": "音频立体声与 UI 清理后重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2cd8ae78973abd0a",
-          "value": 1759047,
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "66457a93d1502a52",
+          "value": 1758508,
+          "why": "音频立体声与 UI 清理后重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
