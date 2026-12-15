@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
-import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_controller.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window_host.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
@@ -57,7 +57,7 @@ Future<void> pumpSessionShellPage(
   bool initialLocalImeEnabled = false,
   CameraGateway? cameraGateway,
   MediaLanes? media,
-  FileManagerController Function()? fileManagerFactory,
+  FileManagerWindowLauncher? fileManagerLauncher,
   int pumps = 1,
   bool openDesktop = true,
   bool enterCapture = true,
@@ -75,7 +75,7 @@ Future<void> pumpSessionShellPage(
       onText: onText,
       live: live,
       cameraGateway: cameraGateway,
-      fileManagerFactory: fileManagerFactory,
+      fileManagerLauncher: fileManagerLauncher,
       media: media ?? MediaLanes(),
     ),
   ));

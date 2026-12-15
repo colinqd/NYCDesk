@@ -17,8 +17,7 @@ import '../../native/ffi.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../camera/camera_window.dart';
 import '../file_manager/file_manager_binding.dart';
-import '../file_manager/file_manager_controller.dart';
-import '../file_manager/file_manager_window.dart';
+import '../file_manager/file_manager_window_host.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
@@ -76,7 +75,7 @@ class SessionShellPage extends StatefulWidget {
     this.panelLayoutStore,
     this.transferGateway,
     this.remoteFiles,
-    this.fileManagerFactory,
+    this.fileManagerLauncher,
     this.cameraGateway,
     this.media,
     this.cameraParams = const CameraStreamParams(),
@@ -91,9 +90,13 @@ class SessionShellPage extends StatefulWidget {
   /// 「文件」窗口照常打开，本机栏可用，被控端栏写明原因、跨机按钮变灰。
   final RemoteFilesBinding? remoteFiles;
 
-  /// 打开文件窗口时用的 controller 工厂。null = 生产路径（本机磁盘 + [remoteFiles]）。
-  /// widget 测试用它注入两侧都是内存夹具的 controller，避免在测试里读真实磁盘。
-  final FileManagerController Function()? fileManagerFactory;
+  /// 打开文件窗口的那一步。null = 生产路径（`OsFileManagerWindowLauncher`，
+  /// 由 main() 装配好挂在 [OsFileManagerWindowLauncher.instance] 上）。
+  ///
+  /// 为什么要在这一层注入：真窗口是**第二个 Flutter 引擎 + 一扇原生 Win32 窗口**，
+  /// 靠插件才能开出来。widget 测试里没有插件，注入一个假的就能断言「点文件走的是
+  /// 窗口通道、而不是往本页面 push 一层面板」—— 那条断言正是用户抱怨的那件事。
+  final FileManagerWindowLauncher? fileManagerLauncher;
 
   /// 摄像头后端（NYCD-75 落地后接线）。null 同上。
   final CameraGateway? cameraGateway;
@@ -268,12 +271,21 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 打开文件管理窗口。
   ///
-  /// 每次打开都是新的一份 controller（关窗即销毁）：两栏的路径、选区、排序
-  /// 都属于「这一次搬文件」，跨会话留着只会让下一次打开落在上一次的老目录里。
+  /// 开的是**一扇真的 OS 顶层窗口**（第二个 Flutter 引擎），不是往本页面 push 一层面板：
+  /// 用户要的是「一边等传输、一边还能看远端画面」，而 push 出来的面板在任务栏里没有
+  /// 自己的一格、拖不到另一块屏、也不能被单独切到 —— 那不是窗口，只是画得像。
+  ///
+  /// controller 由子窗口自己建（它那边是代理过的被控端通道）：每次打开都是新的一份状态，
+  /// 两栏的路径/选区/排序都属于「这一次搬文件」，跨会话留着只会让下一次落回老目录。
   Future<void> _openFileManager() async {
-    final FileManagerController controller = widget.fileManagerFactory?.call() ??
-        FileManagerController.forDesktop(remote: widget.remoteFiles);
-    await showFileManagerWindow(context, controller);
+    final FileManagerWindowLauncher? launcher =
+        widget.fileManagerLauncher ?? OsFileManagerWindowLauncher.instance;
+    if (launcher == null) {
+      // 生产路径由 main() 装配；走到这里说明有人只手搓了会话页（测试忘了注入）。
+      assert(false, '没有装配文件管理窗口 launcher');
+      return;
+    }
+    await launcher.open(widget.remoteFiles);
   }
 
   /// 会话级失败文案（握手失败/远端断开的原因）；null = 这一轮没有失败。

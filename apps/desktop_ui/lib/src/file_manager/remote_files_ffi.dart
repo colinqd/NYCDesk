@@ -288,8 +288,7 @@ class FfiRemoteFileOps implements FileSideOps {
   bool get transferAvailable => false;
 
   @override
-  String? get transferUnavailableReason =>
-      '跨机复制还没有通路：能力层这一版只有被控端内部的操作（本机 ↔ 被控端指定目录要等 file_get/file_put 的 FFI 导出）';
+  String? get transferUnavailableReason => kRemoteTransferUnavailableReason;
 
   @override
   Future<bool> exists(String directory, String name) async {

@@ -7,6 +7,8 @@
 import 'dart:async';
 
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_binding.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window_host.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 
@@ -198,4 +200,24 @@ class FakeSideOps implements FileSideOps {
         onBytes: onBytes,
         cancelled: cancelled,
       );
+}
+/// 「打开文件管理窗口」那一步的假实现：只记账，不起第二个引擎。
+///
+/// widget 测试里没有插件（真窗口要 desktop_multi_window 的原生半边），而这件事恰恰
+/// 是要断言的：点「文件」应当走窗口通道，而不是往会话页 push 一层面板。
+class FakeFileManagerLauncher implements FileManagerWindowLauncher {
+  /// 每次 open 收到的被控端通道（null = 这一侧本来就没有接上）。
+  final List<RemoteFilesBinding?> opened = <RemoteFilesBinding?>[];
+
+  int closeAllCalls = 0;
+
+  @override
+  Future<void> open(RemoteFilesBinding? remote) async {
+    opened.add(remote);
+  }
+
+  @override
+  Future<void> closeAll() async {
+    closeAllCalls++;
+  }
 }

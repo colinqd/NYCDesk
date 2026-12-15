@@ -25,3 +25,11 @@ const String kRemoteFilesUnavailableReason = '本版本还没有接入被控端�
 
 const String kRemoteFilesUnavailableActionReason =
     '本版本还没有接入被控端文件操作（等待能力层 NYCD-264）';
+
+/// 跨机复制（本机 ⇄ 被控端指定目录）没有通路时给用户看的那一句。
+///
+/// 与上面两条分开：被控端**能在自己命名空间里删/改名/建目录**，同时**没有**
+/// 「把本机文件推进来」的通路。两件事共用一个开关会让界面要么全部点亮、要么全部变灰，
+/// 而用户看到的区别正是「这条按钮为什么是灰的」。
+const String kRemoteTransferUnavailableReason =
+    '跨机复制还没有通路：能力层这一版只有被控端内部的操作（本机 ↔ 被控端指定目录要等 file_get/file_put 的 FFI 导出）';

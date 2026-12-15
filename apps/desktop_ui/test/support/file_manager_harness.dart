@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_controller.dart';
-import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_binding.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 
@@ -116,12 +115,6 @@ Future<void> tapRow(
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   }
 }
-
-/// 「被控端未接入」的完整 controller（会话工具栏入口用）。
-FileManagerController unavailableFileManagerController() => FileManagerHarness(
-      localTree: <FileItem>[fileItem('report.txt')],
-      remoteUnavailable: kRemoteFilesUnavailableReason,
-    ).controller;
 
 /// 点一个带 Key 的控件并等一轮 settle（两行样板在十几个用例里重复，收成一个词）。
 Future<void> tapKey(WidgetTester tester, String key) async {

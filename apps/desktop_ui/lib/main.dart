@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'file_manager_main.dart';
 import 'native/desktop_native.dart';
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
@@ -15,6 +16,7 @@ import 'src/connect/server_book.dart';
 import 'src/connect/signaling_servers.dart';
 import 'src/connect/signaling_servers_controller.dart';
 import 'src/endpoint/endpoint_config.dart';
+import 'src/file_manager/file_manager_window_host.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
@@ -46,6 +48,15 @@ const Size kMinimumWindowSize = Size(900, 640);
 ///
 /// 返回 null = 没有指定，跟着设置文件里的 `last_tab` 走（首次启动落在首页）。
 const String kInitialTabDefine = String.fromEnvironment('NYCDESK_INITIAL_TAB');
+
+/// 启动即打开文件管理窗口，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_OPEN_FILE_MANAGER=1`）。
+///
+/// 为什么需要它：验收要在真机上证明「点「文件」开出来的是一扇独立的 OS 顶层窗口」，
+/// 而在真实桌面上点按钮/拖窗口等于往用户桌面投递输入 —— 2026-11-30 事故之后一律禁止。
+/// 编译期常量在发布包里没有值，行为与没有这段代码时完全一致，也改不了已发布二进制
+/// （与 [kInitialTabDefine] 同一个约定）。
+const String kOpenFileManagerDefine = String.fromEnvironment('NYCDESK_OPEN_FILE_MANAGER');
 
 ShellTab? initialTabFromDefine(String value) {
   for (final ShellTab tab in ShellTab.values) {
@@ -96,8 +107,19 @@ class _SingleInstance {
   final bool alreadyRunning;
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 文件管理窗口是**另一个 Flutter 引擎**（desktop_multi_window 的子窗口）：它跑的是
+  // 同一个 main()，靠入口参数分派（见 file_manager_main.dart 的第一段注释）。
+  //
+  // 必须在单实例锁、设置文件、DLL 之前分出去：
+  //   * 子引擎去抢那把锁会把自己判成「已有实例」，然后一扇空窗；
+  //   * 加载 DLL 会让一个窗口多持一份会话（两份事件流、两套超时）；
+  //   * 读设置会让子窗口去过一遍画质迁移。
+  if (isFileManagerWindowEntry(args)) {
+    await runFileManagerWindow(args);
+    return;
+  }
   // 只有真实进程入口尝试加载 DLL；widget 测试构造 NycDeskApp 时不触发。
   // NYCDESK_AUTOCONNECT=host:port 时启动即自动连接（交互式桌面画面目测用；
   // 不影响默认交互路径，环境变量缺省时行为完全不变）。
@@ -162,6 +184,9 @@ Future<void> main() async {
   // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次允许被控即生效）。
   final SettingsStore settingsStore = SettingsStore(paths: SettingsPaths.forCurrentPlatform());
   final DesktopSettings settings = await settingsStore.load();
+  // 文件管理窗口的几何与技术偏好同住这一份设置文件；写盘的是**主窗口**，
+  // 子窗口只把矩形报回来（它不去读设置，理由见 file_manager_main.dart 开头）。
+  OsFileManagerWindowLauncher.instance = OsFileManagerWindowLauncher(settings: settingsStore);
   if (settings.loadWarning != null) {
     debugPrint('[nycdesk] 设置：${settings.loadWarning}');
   }
@@ -270,6 +295,9 @@ Future<void> main() async {
             await settingsStore.save(current.copyWith(closeToTrayNoticeDisabled: true));
           }
         }
+        // 主窗口收起来，漂在外面的文件管理窗口也要收：否则「关掉程序」之后
+        // 桌面上还留着一扇翻不了目录的窗（它拿不到会话，只会报连接断了）。
+        await OsFileManagerWindowLauncher.instance?.closeAll();
         await windowManager.hide();
       },
       onTrayUnavailable: () async {
@@ -388,6 +416,10 @@ Future<void> main() async {
     initialTab: initialTabFromDefine(kInitialTabDefine),
     navigatorKey: navigatorKey,
   ));
+
+  if (kOpenFileManagerDefine == '1') {
+    unawaited(OsFileManagerWindowLauncher.instance!.open(null));
+  }
 }
 
 /// 取 native DLL 的验签原语。
