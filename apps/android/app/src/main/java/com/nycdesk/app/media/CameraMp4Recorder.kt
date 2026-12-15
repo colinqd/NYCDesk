@@ -59,7 +59,7 @@ class H264Mp4Recorder(
         val pps = H264Mp4Sample.codecSpecificData(sets.pps)
         require(AnnexB.scan(sps).sps && AnnexB.scan(pps).pps) { "H.264 SPS/PPS 参数集无效" }
 
-        val displayName = "NYCDesk-\${kind.fileTag}-\${System.currentTimeMillis()}.mp4"
+        val displayName = "NYCDesk-${kind.fileTag}-${System.currentTimeMillis()}.mp4"
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
@@ -108,9 +108,9 @@ class H264Mp4Recorder(
             runCatching { muxer.release() }
             runCatching { descriptor?.close() }
             if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null) else file?.delete()
-            throw IllegalStateException("无法初始化 MP4 录像：\${error.message}", error)
+            throw IllegalStateException("无法初始化 MP4 录像：${error.message}", error)
         }
-        worker = Thread(::writeLoop, "nycdesk-\${kind.fileTag}-mp4").apply {
+        worker = Thread(::writeLoop, "nycdesk-${kind.fileTag}-mp4").apply {
             isDaemon = true
             start()
         }
@@ -129,7 +129,7 @@ class H264Mp4Recorder(
 
         val pts = frame.timestampMs.coerceAtLeast(0L) * 1_000L
         if (!queue.offer(Sample(converted.bytes, pts, isSyncSample))) {
-            failure = "\${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
+            failure = "${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
             accepting = false
         }
     }
@@ -137,7 +137,7 @@ class H264Mp4Recorder(
     /** Stop accepting frames; the worker drains the bounded queue and finalizes the MP4. */
     fun stop() {
         if (!sawKeyframe && failure == null) {
-            failure = "\${kind.label}未收到有效 IDR 关键帧，未生成有效 MP4"
+            failure = "${kind.label}未收到有效 IDR 关键帧，未生成有效 MP4"
         }
         accepting = false
     }
@@ -158,10 +158,10 @@ class H264Mp4Recorder(
             error = failure
         } catch (t: Throwable) {
             accepting = false
-            error = "\${kind.label}失败：\${t.message ?: t.javaClass.simpleName}"
+            error = "${kind.label}失败：${t.message ?: t.javaClass.simpleName}"
         } finally {
             runCatching { muxer.stop() }.onFailure {
-                if (error == null) error = "\${kind.label} MP4 封装失败：\${it.message}"
+                if (error == null) error = "${kind.label} MP4 封装失败：${it.message}"
             }
             runCatching { muxer.release() }
             runCatching { descriptor?.close() }
@@ -171,7 +171,7 @@ class H264Mp4Recorder(
                         resolver.update(uri, ContentValues().apply {
                             put(MediaStore.Video.Media.IS_PENDING, 0)
                         }, null, null)
-                    }.onFailure { error = "\${kind.label}保存失败：\${it.message}" }
+                    }.onFailure { error = "${kind.label}保存失败：${it.message}" }
                 } else {
                     file?.let {
                         android.media.MediaScannerConnection.scanFile(

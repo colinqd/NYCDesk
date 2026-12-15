@@ -5103,7 +5103,7 @@ class MainActivity : Activity() {
                                 }
                             } catch (error: Throwable) {
                                 runOnUiThread {
-                                    showError("远程桌面截图保存失败：\${error.message ?: error.javaClass.simpleName}")
+                                    showError("远程桌面截图保存失败：${error.message ?: error.javaClass.simpleName}")
                                 }
                             } finally {
                                 bitmap.recycle()
@@ -5111,13 +5111,13 @@ class MainActivity : Activity() {
                         }
                     } catch (error: Throwable) {
                         bitmap.recycle()
-                        showError("无法保存远程桌面截图：\${error.message ?: error.javaClass.simpleName}")
+                        showError("无法保存远程桌面截图：${error.message ?: error.javaClass.simpleName}")
                     }
                 }
             }, Handler(Looper.getMainLooper()))
         } catch (error: Throwable) {
             bitmap.recycle()
-            showError("无法截取远程桌面：\${error.message ?: error.javaClass.simpleName}")
+            showError("无法截取远程桌面：${error.message ?: error.javaClass.simpleName}")
         }
     }
 
@@ -5166,7 +5166,7 @@ class MainActivity : Activity() {
             screenRecorder = null
             screenRecordingToken = null
             updateScreenRecordButton()
-            showError("无法开始远程桌面录屏：\${error.message ?: error.javaClass.simpleName}")
+            showError("无法开始远程桌面录屏：${error.message ?: error.javaClass.simpleName}")
         }
     }
 
