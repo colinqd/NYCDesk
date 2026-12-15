@@ -20,7 +20,7 @@ import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show Offset, Rect, Size;
+import 'package:flutter/painting.dart' show Offset, Rect;
 import 'package:flutter/services.dart' show MethodCall;
 import 'package:screen_retriever/screen_retriever.dart';
 
