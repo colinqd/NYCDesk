@@ -251,7 +251,7 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 - `windows-native`：在 `windows-2025` 构建 MSVC native runtime，并构建 `signaling-windows.exe` / `nycdesk-devcert.exe`。
 - `windows-portable`：在 `windows-2022` 下载 native 产物，使用固定 Flutter 3.29.3 构建完整 Windows GUI；`-RequireDesktop` 强制 GUI 存在，再打 portable ZIP 与 CycloneDX SBOM。
 - `android-package`：固定 JDK 17 / Android SDK 34 构建 debug APK 并生成 SHA-256。
-- `linux-package`：当前 Linux peer 尚未落地，按 DEFERRED 记录，不作为 Windows/Android 验收放行条件。
+- Linux 不属于本轮 Windows + Android 真机验收范围，暂不运行 Linux 打包车道。
 - **公开 Release 暂停**：本轮 Windows 为未签名 portable、Android 为 debug 签名 APK；不得作为正式发布附件。取得生产签名配置并完成发布验收前，不启用自动 GitHub Release。
 
 Windows ZIP 内的 `Start-NYCDesk-TestServer.ps1` 会在用户本机生成开发 CA 与 TLS 1.3 信令服务，供 Android 与 Windows 在同一可信 LAN 完成配对和连接。详细步骤见 `DOC/plan/NYCDesk-实机验收清单-2026-12-15.md`。
