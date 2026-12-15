@@ -539,6 +539,7 @@ class MainActivity : Activity() {
     private lateinit var cameraTitle: TextView
     private lateinit var cameraRecordButton: TextView
     @Volatile private var cameraRecorder: CameraMp4Recorder? = null
+    @Volatile private var cameraRecordingToken: Any? = null
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -5009,6 +5010,7 @@ class MainActivity : Activity() {
         if (current != null) {
             current.stop()
             cameraRecorder = null
+            cameraRecordingToken = null
             updateCameraRecordButton()
             Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
             return
@@ -5020,8 +5022,16 @@ class MainActivity : Activity() {
             return
         }
         try {
+            val token = Any()
+            cameraRecordingToken = token
             cameraRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
                 runOnUiThread {
+                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
+                    if (cameraRecordingToken === token) {
+                        cameraRecordingToken = null
+                        cameraRecorder = null
+                        updateCameraRecordButton()
+                    }
                     if (error != null) showError(error)
                     else Toast.makeText(this, "摄像头录像已保存：$uri", Toast.LENGTH_LONG).show()
                 }
@@ -5030,6 +5040,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "开始录制摄像头视频（不含桌面画面和声音）", Toast.LENGTH_SHORT).show()
         } catch (error: Throwable) {
             cameraRecorder = null
+            cameraRecordingToken = null
             updateCameraRecordButton()
             showError("无法开始录像：${error.message ?: error.javaClass.simpleName}")
         }
@@ -5119,6 +5130,7 @@ class MainActivity : Activity() {
             cameraStartedAtMs = 0
             cameraRecorder?.stop()
             cameraRecorder = null
+            cameraRecordingToken = null
             updateCameraRecordButton()
             // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
             // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
@@ -5227,6 +5239,7 @@ class MainActivity : Activity() {
                             if (previousSize != null && previousSize != size && cameraRecorder != null) {
                                 cameraRecorder?.stop()
                                 cameraRecorder = null
+                                cameraRecordingToken = null
                                 runOnUiThread {
                                     updateCameraRecordButton()
                                     Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
@@ -10523,6 +10536,7 @@ class MainActivity : Activity() {
         // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
         cameraRecorder?.stop()
         cameraRecorder = null
+        cameraRecordingToken = null
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
