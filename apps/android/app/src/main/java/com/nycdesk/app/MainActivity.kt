@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -43,6 +44,7 @@ import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
@@ -519,6 +521,16 @@ class MainActivity : Activity() {
 
     /** 画面真实宽高比：窗口高度由它推出，所以缩放不会把画面拉变形。 */
     private var cameraAspect = CameraWindowLayout.DEFAULT_ASPECT
+
+    // ---- 远端桌面（不是摄像头）的截图/录屏：用户 2026-12-15 明确要求的语义 ----
+    /** 桌面流的 SPS/PPS：录像的 avcC 要靠它，缺了就是「放不出来」的 MP4。 */
+    private val desktopSets = com.nycdesk.app.media.ParameterSetCache()
+    /** 桌面录屏器（null = 没在录）。 */
+    private var desktopRecorder: com.nycdesk.app.media.CameraMp4Recorder? = null
+    /** 桌面录屏的开始时刻（用来给状态行报时长）。 */
+    private var desktopRecordStartedAt = 0L
+    /** 远程画面常驻快捷工具条（截图 / 录像 / 锁屏）。 */
+    private lateinit var quickActions: LinearLayout
 
     /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
     private lateinit var sessionHost: FrameLayout
@@ -4634,6 +4646,34 @@ class MainActivity : Activity() {
             requestViewportReport()
         }
 
+        // 用户 2026-12-15：「把远程画面的截图、录像、锁屏按钮放到工具条上，方便使用」。
+        // 这三枚原来埋在「更多」抽屉里，要两次点击才到位；这里做成远程画面常驻的一行快捷工具条，
+        // 与底栏同一套点击语义（一次点击直达），但**不占底栏槽位**（底栏上限 6 槽是硬约束）。
+        quickActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#CC0B1220"))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(UiPalette.TOUCH_DP),
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(6)
+                rightMargin = dp(6)
+            }
+            addView(barButton("截图") { captureDesktopScreenshot() }.apply {
+                contentDescription = "截取远端桌面并保存 PNG"
+                textSize = 11f
+            })
+            addView(barButton("录像") { toggleDesktopRecording() }.apply {
+                contentDescription = "开始或停止录制远端桌面"
+                textSize = 11f
+            })
+            addView(barButton("锁屏") { onLockScreenTapped() }.apply {
+                contentDescription = "锁定远端桌面"
+                textSize = 11f
+            })
+        }
+
         videoSurface = SurfaceView(this).apply {
             // 主桌面视频保持在媒体 Surface 层；摄像头 TextureView/控制浮窗属于应用窗口层，
             // 必须能覆盖它。仅调 View.bringToFront() 无法改变 SurfaceView 的独立合成层级。
@@ -4656,6 +4696,7 @@ class MainActivity : Activity() {
                 videoPath.onSurfaceGone(holder.surface)
             }
         })
+        stage.addView(quickActions)
         stage.addView(videoSurface)
 
         // 光标层：压在视频面上、输入面之下。它不吃触摸（输入面在上面），
@@ -4980,6 +5021,81 @@ class MainActivity : Activity() {
 
     /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
     @Suppress("TooGenericExceptionCaught") // 媒体存储边界：统一把平台 I/O 与权限异常反馈给用户。
+
+    // ================= 远端桌面截图 / 录屏（用户 2026-12-15 明确语义） =================
+    //
+    // 与摄像头那两枚按钮**不是同一件事**：用户原话「远程画面里面的截图/录像按钮必须是对远程
+    // 桌面的录像和截图」。所以这里做的是：
+    //   * 截图：从视频 SurfaceView 用 PixelCopy 拷一帧 → PNG（相册 Pictures/NYCDesk）；
+    //   * 录屏：把**桌面流**的 H.264 帧直接封装成 MP4（不重编码），重建时先要一颗 IDR，
+    //     并把桌面流自己的 SPS/PPS 写进 avcC —— 这正是摄像头录像「放不出来」的 P1 修法。
+
+    /** 桌面截图：PixelCopy 拿 SurfaceView 当前这一帧。 */
+    private fun captureDesktopScreenshot() {
+        if (!::videoSurface.isInitialized || videoSurface.width <= 0 || videoSurface.height <= 0) {
+            showError("桌面画面尚未就绪，无法截图")
+            return
+        }
+        val bitmap = Bitmap.createBitmap(videoSurface.width, videoSurface.height, Bitmap.Config.ARGB_8888)
+        val handler = Handler(Looper.getMainLooper())
+        PixelCopy.request(
+            videoSurface,
+            bitmap,
+            { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    showError("桌面截图失败（PixelCopy=$result）")
+                    return@request
+                }
+                Thread({
+                    try {
+                        val uri = CameraScreenshotStore.save(this, bitmap)
+                        runOnUiThread {
+                            Toast.makeText(this, "桌面截图已保存：$uri", Toast.LENGTH_LONG).show()
+                        }
+                    } catch (error: Throwable) {
+                        runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }, "nycdesk-desktop-screenshot").start()
+            },
+            handler,
+        )
+    }
+
+    /** 桌面录屏：开始 / 停止。 */
+    @Suppress("TooGenericExceptionCaught")
+    private fun toggleDesktopRecording() {
+        val current = desktopRecorder
+        if (current != null) {
+            current.stop()
+            desktopRecorder = null
+            Toast.makeText(this, "正在完成 MP4 封装…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val size = remoteVideoSize
+        val sets = desktopSets.snapshot()
+        if (size == null || sets == null) {
+            showError("桌面画面或 H.264 参数集尚未就绪，请等画面稳定后再录屏")
+            return
+        }
+        try {
+            desktopRecordStartedAt = SystemClock.elapsedRealtime()
+            desktopRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
+                runOnUiThread {
+                    desktopRecorder = null
+                    if (error != null) showError(error)
+                    else Toast.makeText(this, "桌面录屏已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            }
+            Toast.makeText(this, "开始录制远端桌面", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            desktopRecorder = null
+            showError("无法开始录屏：${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
     private fun captureCameraScreenshot() {
         if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
             showError("摄像头当前没有画面，无法截图")
@@ -8259,6 +8375,9 @@ class MainActivity : Activity() {
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
+            // 桌面流自己的参数集与录像（用户 2026-12-15：「远程画面里面的截图/录像必须是对远程桌面」）。
+            desktopSets.observeAnnexB(frame.annexB)
+            desktopRecorder?.offer(frame)
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
             videoPath.onFrame(frame)
@@ -10014,9 +10133,12 @@ class MainActivity : Activity() {
     private fun buildControlFileCard(): View {
         // 文件互传 + 远端目录（NYCD-141 / NYCD-234）：面板就在控制页里，不需要先进画面。
         val fileCard = ui.card("文件", null)
+        // 2026-12-15 用户：「上传下载按钮不在控制页面，丢失」——根因是这块 body 初始 GONE
+        // 且**全仓没有任何地方把它设回 VISIBLE**，于是路径行/上传/文件列表从来没显示过。
+        // 它只挂在控制页（会话已在才看得到这一页），所以默认可见才是对的。
         controlFileBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = View.VISIBLE
         }
         // 当前远端目录：一行路径（右边「上一级」）。路径是**服务端给的规范化路径**，
         // 客户端只负责显示，不自己拼盘符或分隔符。
@@ -10213,7 +10335,24 @@ class MainActivity : Activity() {
             ControlLane.AUDIO -> sessionControl.toggleAudio(controlLink)
             ControlLane.CAMERA -> sessionControl.toggleCamera(controlLink)
             ControlLane.MUTE -> sessionControl.toggleMute(controlLink)
-            ControlLane.FILE -> sessionControl.toggleFiles(controlLink)
+            // 用户 2026-12-15：「控制界面的文件开关改为按钮，点击按钮打开文件管理页面」。
+            // 文件不是「开/关一条通道」，而是一个要去操作的地方：点它直接进文件管理页，
+            // 通道开关由页面自己按需打开（页面里两侧面板即本地/被控端）。
+            ControlLane.FILE -> run {
+                if (session == null) {
+                    showError("还没有连接，无法打开文件管理")
+                    null
+                } else {
+                    // 文件通道本身是「默认拒绝」的服务端能力：进页面前先把它打开，
+                    // 失败也只提示、不挡住页面（本地侧照样能浏览）。
+                    val filesReason = sessionControl.toggleFiles(controlLink)
+                    if (filesReason != null) {
+                        Toast.makeText(this, filesReason, Toast.LENGTH_LONG).show()
+                    }
+                    openFileManager()
+                    null
+                }
+            }
         }
         Log.i(
             TAG,

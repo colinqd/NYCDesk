@@ -102,6 +102,10 @@ object SessionDock {
     // 抽屉行的 id
     const val ROW_DISCONNECT = "disconnect"
     const val ROW_DIAG = "diag"
+    /** 摄像头截图（用户 2026-12-15：远程画面里也要有截图入口）。 */
+    const val ROW_SCREENSHOT = "screenshot"
+    /** 摄像头录像（同上）。 */
+    const val ROW_RECORD = "record"
     const val ROW_FIT = "fit"
     const val ROW_ACTUAL = "actual"
     const val ROW_ZOOM_IN = "zoom_in"
