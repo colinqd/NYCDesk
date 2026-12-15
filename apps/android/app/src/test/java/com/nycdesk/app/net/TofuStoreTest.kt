@@ -106,9 +106,9 @@ class TofuStoreTest {
     }
 
     @Test
-    fun emptyAndNullDecodeToNoRecords() {
+    fun nullAndExplicitEmptyRecordsDecodeToNoRecords() {
+        // null 表示从未写入（首次安装）；空白字符串是已写入但损坏的状态，必须 fail closed。
         assertEquals(0, TofuStore.decode(null).size)
-        assertEquals(0, TofuStore.decode("").size)
         assertEquals(0, TofuStore.decode("{\"records\":[]}").size)
     }
 
