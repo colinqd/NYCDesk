@@ -67,6 +67,23 @@ class TofuStoreTest {
     }
 
     @Test
+    fun decodeRejectsBlankStoredValueAndDuplicateAddresses() {
+        try {
+            TofuStore.decode("   ")
+            throw AssertionError("已存储的空白字符串不能当成首次安装")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("为空"))
+        }
+        val duplicate = """{"records":[{"addr":"a.example:1","pin":"$pinA"},{"addr":"a.example:1","pin":"$pinB"}]}"""
+        try {
+            TofuStore.decode(duplicate)
+            throw AssertionError("重复地址不能静默覆盖旧身份")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("重复地址"))
+        }
+    }
+
+    @Test
     fun decodeRejectsMissingOrWrongRecordsField() {
         for (invalid in listOf("{}", "{\"records\":null}", "{\"records\":{}}")) {
             try {
