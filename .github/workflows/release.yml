@@ -198,6 +198,8 @@ jobs:
   linux-package:
     name: Linux package (best effort / deferred if peer target absent)
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: 依赖
