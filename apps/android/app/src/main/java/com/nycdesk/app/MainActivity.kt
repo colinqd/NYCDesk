@@ -18,6 +18,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Environment
 import android.media.AudioManager
+import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.provider.Settings
@@ -82,6 +83,8 @@ import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CameraPlayback
+import com.nycdesk.app.media.CameraMp4Recorder
+import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.ParameterSetCache
@@ -535,6 +538,8 @@ class MainActivity : Activity() {
     private var cameraProblem = ""
     private var cameraLastSize: VideoSize? = null
     private lateinit var cameraTitle: TextView
+    private lateinit var cameraRecordButton: TextView
+    @Volatile private var cameraRecorder: CameraMp4Recorder? = null
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -4630,6 +4635,10 @@ class MainActivity : Activity() {
         }
 
         videoSurface = SurfaceView(this).apply {
+            // 主桌面视频保持在媒体 Surface 层；摄像头 TextureView/控制浮窗属于应用窗口层，
+            // 必须能覆盖它。仅调 View.bringToFront() 无法改变 SurfaceView 的独立合成层级。
+            setZOrderOnTop(false)
+            setZOrderMediaOverlay(true)
             layoutParams = FrameLayout.LayoutParams(matched, matched)
         }
         // Surface 可能被系统重建（转屏、切后台回来）。回调里换掉解码器，
@@ -4834,6 +4843,8 @@ class MainActivity : Activity() {
             isClickable = true
         }
         cameraWindow = window
+        window.elevation = dp(24).toFloat()
+        window.translationZ = dp(24).toFloat()
         val canvas = CameraCanvasView(
             this,
             onSurfaceAvailable = { surface ->
@@ -4853,13 +4864,30 @@ class MainActivity : Activity() {
             text = "摄像头"
             textSize = 12f
             setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(8), 0, 0, 0)
+            setPadding(dp(8), 0, dp(150), 0)
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, bar,
             )
         }
         window.addView(cameraTitle)
+        window.addView(barButton("截图") { captureCameraScreenshot() }.apply {
+            contentDescription = "保存摄像头截图"
+            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
+                gravity = Gravity.TOP or Gravity.END
+                rightMargin = dp(128)
+            }
+            textSize = 10f
+        })
+        cameraRecordButton = barButton("录像") { toggleCameraRecording() }.apply {
+            contentDescription = "开始或停止摄像头录像"
+            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
+                gravity = Gravity.TOP or Gravity.END
+                rightMargin = dp(84)
+            }
+            textSize = 10f
+        }
+        window.addView(cameraRecordButton)
         window.addView(barButton("复位") { resetCameraWindow() }.apply {
             contentDescription = "摄像头浮窗复位：回到默认位置与大小"
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bar).apply {
@@ -4951,6 +4979,68 @@ class MainActivity : Activity() {
     }
 
     /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
+    private fun captureCameraScreenshot() {
+        if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
+            showError("摄像头当前没有画面，无法截图")
+            return
+        }
+        val bitmap = cameraCanvas.textureView.getBitmap()
+        if (bitmap == null) {
+            showError("摄像头画面尚未就绪，无法截图")
+            return
+        }
+        Thread({
+            try {
+                val uri = CameraScreenshotStore.save(this, bitmap)
+                runOnUiThread {
+                    Toast.makeText(this, "截图已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Throwable) {
+                runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
+            } finally {
+                bitmap.recycle()
+            }
+        }, "nycdesk-camera-screenshot").start()
+    }
+
+    private fun toggleCameraRecording() {
+        val current = cameraRecorder
+        if (current != null) {
+            current.stop()
+            cameraRecorder = null
+            updateCameraRecordButton()
+            Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val size = cameraLastSize
+        val sets = session?.cameraSets?.snapshot()
+        if (!mediaSwitches.camera.isOn || size == null || sets == null) {
+            showError("摄像头画面或 H.264 参数集尚未就绪，请等待画面稳定后再录像")
+            return
+        }
+        try {
+            cameraRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
+                runOnUiThread {
+                    if (error != null) showError(error)
+                    else Toast.makeText(this, "摄像头录像已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            }
+            updateCameraRecordButton()
+            Toast.makeText(this, "开始录制摄像头视频（不含桌面画面和声音）", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            cameraRecorder = null
+            updateCameraRecordButton()
+            showError("无法开始录像：${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    private fun updateCameraRecordButton() {
+        if (::cameraRecordButton.isInitialized) {
+            cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
+            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
+        }
+    }
+
     private fun resetCameraWindow() {
         cameraWindowPlace = CameraWindowLayout.defaultPlace()
         placeCameraWindow()
@@ -5026,6 +5116,9 @@ class MainActivity : Activity() {
         cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
             cameraStartedAtMs = 0
+            cameraRecorder?.stop()
+            cameraRecorder = null
+            updateCameraRecordButton()
             // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
             // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
             // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
@@ -5035,6 +5128,8 @@ class MainActivity : Activity() {
             return
         }
         placeCameraWindow()
+        // 摄像头窗口在桌面视频和控制页之上；SurfaceView 的媒体层级由 buildStage 明确设定。
+        cameraWindow.bringToFront()
         // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
         // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
         val surface = cameraCanvas.surface
@@ -8130,6 +8225,7 @@ class MainActivity : Activity() {
         // View 决定「帧到不到控制页的画布上」。
         sess.onCameraFrame = { frame ->
             cameraShownFrames = sess.cameraFrames
+            cameraRecorder?.offer(frame)
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
