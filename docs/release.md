@@ -209,7 +209,7 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 | 卸载 | 删除安装目录 → 目录不存在 |
 
 四项由 `packaging/windows/verify-portable-lifecycle.ps1` 串行执行并写
-`packaging/evidence/20261125/portable-lifecycle.json`。
+`packaging/evidence/portable-lifecycle/portable-lifecycle.json`。
 
 ### MSIX
 
