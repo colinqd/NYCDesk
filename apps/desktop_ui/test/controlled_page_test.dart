@@ -232,8 +232,8 @@ void main() {
       expect(notice, contains(kControlledQuitLabel));
     });
 
-    testWidgets('有会话时这一格仍在，且它的动作是真断开', (WidgetTester tester) async {
-      final FakeHostProcess process = await startSession(tester, connected: true);
+    testWidgets('有会话时这一格仍在，但**不再放第二个断开按钮**（动作只在状态卡里）', (WidgetTester tester) async {
+      await startSession(tester, connected: true);
       expect(
         find.byKey(const Key('controlledStillControlledCard')),
         findsOneWidget,
@@ -241,12 +241,9 @@ void main() {
       );
       expectNoKey('controlledStillControlledState');
 
-      await tester.tap(find.byKey(const Key('controlledStillControlledStop')));
-      await tester.pumpAndSettle();
-
-      expect(process.killed, isTrue, reason: '这一格给的是动作，不是又一句提示');
-      expect(controller.phase, ControlledPhase.idle);
-      expectNoKey('controlledStillControlledCard');
+      // 用户 2026-12-15：一屏两个「断开被控」是重复，状态由状态卡那一颗按钮的颜色与文字表达。
+      expectNoKey('controlledStillControlledStop');
+      expect(find.byKey(const Key('controlledStopButton')), findsOneWidget);
     });
   });
 

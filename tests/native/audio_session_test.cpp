@@ -96,7 +96,7 @@ class FakeAudioBackend final : public AudioCaptureBackend {
   int acquire_calls{0};
   bool device_lost{false};
   std::uint16_t width_rate{48000};
-  std::uint8_t channels{1};
+  std::uint8_t channels{nycdesk::media::kAudioChannels};
   bool running_{false};
   std::vector<std::int16_t> buffer = std::vector<std::int16_t>(480, 100);
 };
@@ -201,9 +201,9 @@ TEST(audio_session_start_reports_actual_params_and_stop_releases) {
   // 空 id = 系统默认设备（不是"枚举顺序第一台"）：mic-b 排在前面，但 mic-a 才是默认。
   CHECK_EQ(session->active_audio_id(), std::string("mic-a"));
   CHECK_EQ(static_cast<unsigned>(state.sample_rate), 48000u);
-  CHECK_EQ(static_cast<unsigned>(state.channels), 1u);
-  // 码率夹到上限 160（2026-12-15 由 128 上调）：请求 200 不许原样回报（客户端按回报值显示）。
-  CHECK_EQ(static_cast<unsigned>(state.kbps), 160u);
+  CHECK_EQ(static_cast<unsigned>(state.channels), 2u);
+  // 码率夹到上限 192（2026-12-15 立体声 128 默认、上限 192）：请求 200 不许原样回报。
+  CHECK_EQ(static_cast<unsigned>(state.kbps), 192u);
   CHECK_EQ(static_cast<unsigned>(state.frame_ms), 21u);
   // 失败态才带错误码：成功状态带一条 INTERNAL 会让客户端显示成失败。
   CHECK(state.error_code.empty());

@@ -32,10 +32,11 @@ namespace media {
 
 // 采集口径：三项都是**产品约定**，不是设备能力（设备不支持时由平台层的格式转换兜住）。
 inline constexpr std::uint16_t kAudioSampleRate = 48000;
-// 单声道：Android 播放侧（`AudioSpec.kt`/`AudioJitterBuffer`）按「单声道 int16」建缓冲，
-// 改成 2 声道要同时改 Android 的 PCM 口径与抖动缓冲，属于跨端契约变更——本批先只提码率，
-// 声道数保持 1（2026-12-15 实测「听不清」的首因是 64 kbps 对立体声混音下混后的质量不够）。
-inline constexpr std::uint8_t kAudioChannels = 1;
+// 立体声（2026-12-15 第二次调整）：用户实测 96 kbps 单声道「明显清晰很多，但男声低音稍差」。
+// 单声道是把 L/R 直接相加下混，左右反相的贝斯/低音会互相抵消——这正好解释「低音变薄」。
+// 改为 2 声道后由 WASAPI 的 AUTOCONVERTPCM 上混（设备是单声道时它照样兜住），
+// 播放侧（Android `AudioPlayer`、桌面 client）本来就按解码出的 `channels` 选 MONO/STEREO。
+inline constexpr std::uint8_t kAudioChannels = 2;
 // 10 ms 一块：宿主每拍（约 5–10 ms）取一次，一块正好是「一拍到两拍」的量。再大意味着
 // 端到端延迟的下限跟着变大，再小则系统调用占比变高、抖动被放大。
 inline constexpr std::uint16_t kAudioBlockMs = 10;
@@ -47,9 +48,11 @@ inline constexpr std::uint32_t kAudioBlockFrames =
 // 96 是产品默认（立体声 48 kHz 下，64 kbps 对音乐类内容明显发闷）；下限 48，
 // 上限 160（再高对 AAC-LC 立体声的语音/音乐混合内容感知收益很小，却会和视频抢通道）。
 // 夹取规则只此一份：三端必须给出同一个答案。
-inline constexpr std::uint32_t kAudioDefaultKbps = 96;
-inline constexpr std::uint32_t kAudioMinKbps = 48;
-inline constexpr std::uint32_t kAudioMaxKbps = 160;
+// 下限 96：Windows 的 AAC MFT 在立体声下拒绝低于 96 kbps 的输出类型
+// （实测 `SetOutputType hr=0xC00D36B4`，整条音频随之报「no AAC encoder」）。
+inline constexpr std::uint32_t kAudioDefaultKbps = 128;
+inline constexpr std::uint32_t kAudioMinKbps = 96;
+inline constexpr std::uint32_t kAudioMaxKbps = 192;
 
 inline std::uint32_t ClampAudioKbps(std::uint32_t kbps) {
   if (kbps == 0) {

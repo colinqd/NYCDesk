@@ -1703,13 +1703,8 @@ class _StillControlledNotice extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            key: const Key('controlledStillControlledStop'),
-            icon: const Icon(Icons.stop_circle_outlined),
-            label: const Text(kControlledStopLabel),
-            onPressed: () => unawaited(controller.deny()),
-          ),
+          // 这一格**不再放按钮**（2026-12-15 用户：一屏两个「断开被控」是重复）。
+          // 唯一动作留在状态卡里，由那一颗按钮的颜色与文字表达当前阶段。
         ],
       ),
     );

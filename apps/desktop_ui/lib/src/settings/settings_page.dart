@@ -472,9 +472,6 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(height: 28),
           _buildUnlockSection(theme),
           const Divider(height: 28),
-          Text('日志与导出在左侧「日志」页（可打开日志目录）。', style: theme.textTheme.bodySmall),
-
-          const Divider(height: 28),
           const SectionTitle(text: '关于'),
           const SizedBox(height: 6),
           ValueRow(label: '产品', value: kAppName, mono: false, copyable: false),

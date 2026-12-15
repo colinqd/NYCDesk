@@ -19,15 +19,15 @@ object AudioSpec {
 
     const val STREAM_ID = MediaStreams.AUDIO
 
-    const val DEFAULT_KBPS = 96
-    const val MIN_KBPS = 48
-    const val MAX_KBPS = 160
+    const val DEFAULT_KBPS = 128
+    const val MIN_KBPS = 96
+    const val MAX_KBPS = 192
 
     /**
      * 码率夹取。规则只此一份，三端必须给出同一个答案（原生 `ClampAudioKbps`）：
-     * `0` 表示「没指定」→ 默认 96（2026-12-15 用户实测「听不清」后从 64 上调：单声道
-     * AAC-LC 在 64 kbps 对音乐类混音明显发闷）；低于 48 语音开始糊；高于 160 感知收益
-     * 很小，却会和视频抢同一条通道。
+     * `0` 表示「没指定」→ 默认 128（2026-12-15 第二次调整：立体声 48 kHz 下 128 kbps
+     * 才保得住低频；单声道下混会把反相低音抵消，用户实测「男声低音稍差」）；低于 64
+     * 语音开始糊；高于 192 感知收益很小，却会和视频抢同一条通道。
      */
     fun clampKbps(kbps: Int): Int = when {
         kbps <= 0 -> DEFAULT_KBPS
