@@ -81,6 +81,21 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: PowerShell 打包脚本语法检查
+        shell: pwsh
+        run: |
+          $files = @(
+            'packaging/windows/build-portable.ps1',
+            'packaging/windows/build-msix.ps1',
+            'packaging/windows/verify-portable-lifecycle.ps1',
+            'packaging/windows/Start-NYCDesk-TestServer.ps1'
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) { throw ("PowerShell parse failed: " + $file + "`n" + ($parseErrors | Out-String)) }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
