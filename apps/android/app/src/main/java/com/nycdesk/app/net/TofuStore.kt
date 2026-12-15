@@ -68,7 +68,7 @@ object TofuStore {
      * 解析磁盘形态：`{"records":[{"addr":"h:p","pin":"…","first_seen":123}]}`。
      *
      * 任何结构或条目损坏都抛异常：部分恢复同样危险，因为被跳过的地址会被误判为
-     * [Verdict.FIRST_USE]。只有 null/空白（首次安装）或明确的空 records 数组才代表没有记录。
+     * [Verdict.FIRST_USE]。只有 null（从未写入）或明确的空 records 数组才代表没有记录；空白字符串属于损坏。
      */
     fun decode(text: String?): Map<String, Record> {
         if (text == null) return emptyMap()
