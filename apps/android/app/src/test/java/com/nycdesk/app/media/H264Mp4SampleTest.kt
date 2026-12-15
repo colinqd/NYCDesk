@@ -41,6 +41,6 @@ class H264Mp4SampleTest {
         val bareSps = byteArrayOf(0x67, 1, 2)
         val prefixedPps = nal(8, byteArrayOf(3, 4))
         assertArrayEquals(AnnexB.START_CODE + bareSps, H264Mp4Sample.codecSpecificData(bareSps))
-        assertArrayEquals(AnnexB.START_CODE + byteArrayOf(0x68, 3, 4), H264Mp4Sample.codecSpecificData(prefixedPps))
+        assertArrayEquals(AnnexB.START_CODE + byteArrayOf(8, 3, 4), H264Mp4Sample.codecSpecificData(prefixedPps))
     }
 }

@@ -64,7 +64,10 @@ class ControllerPageTest {
         val controlCard = section("private fun buildControlFileCard()", "private fun buildControlPage()")
         assertTrue(controlCard.contains("barButton(\"上传到此处…\")"))
         assertTrue(controlCard.contains("barButton(\"文件管理…\")"))
-        assertTrue(controlCard.contains("remoteEntryRow(entry)"))
+        assertTrue(controlCard.contains("controlFileList"))
+        val remoteRow = section("private fun remoteEntryRow(entry: RemoteEntry)", "private fun downloadRemoteFile")
+        assertTrue(remoteRow.contains("barButton(\"下载\")"))
+        assertTrue(remoteRow.contains("downloadRemoteFile(entry.name)"))
 
         val remoteSheet = section("private fun buildFileSheet()", "private fun refreshInfoPanel()")
         assertFalse(remoteSheet.contains("发送文件…"))
