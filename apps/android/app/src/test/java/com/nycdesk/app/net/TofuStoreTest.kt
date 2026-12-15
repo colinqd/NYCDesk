@@ -49,7 +49,7 @@ class TofuStoreTest {
     }
 
     @Test
-    fun decodeSkipsBadEntriesButKeepsGoodOnes() {
+    fun decodeRejectsPartialCorruptionInsteadOfSilentlyDroppingTrustRecords() {
         val text = """
             {"records":[
               {"addr":"a.example:1","pin":"$pinA","first_seen":1700000000000},
@@ -58,11 +58,24 @@ class TofuStoreTest {
               {"nope":true}
             ]}
         """.trimIndent()
-        val records = TofuStore.decode(text)
-        assertEquals("坏条目要逐条跳过，不许让好记录一起消失", 2, records.size)
-        assertEquals(1700000000000L, records["a.example:1"]!!.firstSeenMs)
-        assertEquals("缺时间戳按 0 存，而不是丢掉整条记录", 0L, records["c.example:3"]!!.firstSeenMs)
-        assertNull(records["b.example:2"])
+        try {
+            TofuStore.decode(text)
+            throw AssertionError("部分损坏不能被当成完整的信任库")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("第 2 条记录"))
+        }
+    }
+
+    @Test
+    fun decodeRejectsMissingOrWrongRecordsField() {
+        for (invalid in listOf("{}", "{\"records\":null}", "{\"records\":{}}")) {
+            try {
+                TofuStore.decode(invalid)
+                throw AssertionError("必须拒绝缺失或类型错误的 records: $invalid")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("records"))
+            }
+        }
     }
 
     @Test
