@@ -32,6 +32,9 @@ namespace media {
 
 // 采集口径：三项都是**产品约定**，不是设备能力（设备不支持时由平台层的格式转换兜住）。
 inline constexpr std::uint16_t kAudioSampleRate = 48000;
+// 单声道：Android 播放侧（`AudioSpec.kt`/`AudioJitterBuffer`）按「单声道 int16」建缓冲，
+// 改成 2 声道要同时改 Android 的 PCM 口径与抖动缓冲，属于跨端契约变更——本批先只提码率，
+// 声道数保持 1（2026-12-15 实测「听不清」的首因是 64 kbps 对立体声混音下混后的质量不够）。
 inline constexpr std::uint8_t kAudioChannels = 1;
 // 10 ms 一块：宿主每拍（约 5–10 ms）取一次，一块正好是「一拍到两拍」的量。再大意味着
 // 端到端延迟的下限跟着变大，再小则系统调用占比变高、抖动被放大。
@@ -41,11 +44,12 @@ inline constexpr std::uint32_t kAudioBlockFrames =
 
 // 码率口径（kbps）。放在这一层而不是编码器头里：会话层要在**建编码器之前**就把请求夹到
 // 区间内并回报 audio_state，而它只依赖本头（不依赖任何编码器实现）。
-// 64 是产品默认；下限 32（再低语音开始糊），上限 128（单声道再高没有感知收益，却会和
-// 桌面视频抢同一条通道）。夹取规则只此一份：三端必须给出同一个答案。
-inline constexpr std::uint32_t kAudioDefaultKbps = 64;
-inline constexpr std::uint32_t kAudioMinKbps = 32;
-inline constexpr std::uint32_t kAudioMaxKbps = 128;
+// 96 是产品默认（立体声 48 kHz 下，64 kbps 对音乐类内容明显发闷）；下限 48，
+// 上限 160（再高对 AAC-LC 立体声的语音/音乐混合内容感知收益很小，却会和视频抢通道）。
+// 夹取规则只此一份：三端必须给出同一个答案。
+inline constexpr std::uint32_t kAudioDefaultKbps = 96;
+inline constexpr std::uint32_t kAudioMinKbps = 48;
+inline constexpr std::uint32_t kAudioMaxKbps = 160;
 
 inline std::uint32_t ClampAudioKbps(std::uint32_t kbps) {
   if (kbps == 0) {

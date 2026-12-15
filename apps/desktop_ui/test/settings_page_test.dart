@@ -289,17 +289,12 @@ void main() {
     expect(find.byKey(const Key('settingsDeviceId')), findsNothing);
   });
 
-  testWidgets('「界面预览（模拟）」在诊断里：点了交给壳，不在主控页的操作行', (WidgetTester tester) async {
-    bool started = false;
-    await pumpSettingsPage(tester, onStartPreview: () => started = true);
+  testWidgets('设置页不再有「界面预览（模拟）」入口：演示不是连接，整块已删除', (WidgetTester tester) async {
+    await pumpSettingsPage(tester);
 
-    // 主控页的操作行里没有它了（NYCD-189：演示不是连接，搬到设置 → 诊断）。
-    expect(find.byKey(const Key('pairingPreviewButton')), findsNothing);
-    final Finder preview = find.byKey(const Key('settingsPreviewButton'));
-    expect(preview, findsOneWidget);
-    await tester.scrollUntilVisible(preview, 240, scrollable: find.byType(Scrollable).first);
-    await tester.tap(preview);
-    await tester.pumpAndSettle();
-    expect(started, isTrue, reason: '按钮必须真的交给壳去起预览，而不是只画一个按钮');
+    // 用户 2026-12-15：「设置页面的此卡片没有用处，进行清除。」
+    // 判据不是"隐藏"：widget 树上不许再有这个按钮，也不许再有那段说明文字。
+    expect(find.byKey(const Key('settingsPreviewButton')), findsNothing);
+    expect(find.textContaining('界面预览'), findsNothing);
   });
 }

@@ -202,8 +202,8 @@ TEST(audio_session_start_reports_actual_params_and_stop_releases) {
   CHECK_EQ(session->active_audio_id(), std::string("mic-a"));
   CHECK_EQ(static_cast<unsigned>(state.sample_rate), 48000u);
   CHECK_EQ(static_cast<unsigned>(state.channels), 1u);
-  // 码率夹到 128：请求 200 不许原样回报（客户端按回报值显示）。
-  CHECK_EQ(static_cast<unsigned>(state.kbps), 128u);
+  // 码率夹到上限 160（2026-12-15 由 128 上调）：请求 200 不许原样回报（客户端按回报值显示）。
+  CHECK_EQ(static_cast<unsigned>(state.kbps), 160u);
   CHECK_EQ(static_cast<unsigned>(state.frame_ms), 21u);
   // 失败态才带错误码：成功状态带一条 INTERNAL 会让客户端显示成失败。
   CHECK(state.error_code.empty());

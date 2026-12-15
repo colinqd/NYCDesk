@@ -397,10 +397,6 @@ class _AppShellState extends State<AppShell> {
       onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
       unlockService: widget.unlockService,
-      onStartPreview: () {
-        _setTab(ShellTab.control);
-        unawaited(_pairing.preview());
-      },
     );
     final Widget logsPage = LogsPage(
       buffer: widget.logBuffer,

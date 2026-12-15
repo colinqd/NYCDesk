@@ -25,14 +25,15 @@ class AudioSpecTest {
 
     @Test
     fun bitrateClampMatchesNativeRule() {
-        // 0 = 没指定 → 64；<32 语音糊；>128 单声道没有收益还会跟视频抢通道。
-        assertEquals(64, AudioSpec.clampKbps(0))
-        assertEquals(64, AudioSpec.clampKbps(-1))
-        assertEquals(32, AudioSpec.clampKbps(20))
-        assertEquals(32, AudioSpec.clampKbps(32))
+        // 0 = 没指定 → 96；<48 语音糊；>160 感知收益很小还会跟视频抢通道。
+        assertEquals(96, AudioSpec.clampKbps(0))
+        assertEquals(96, AudioSpec.clampKbps(-1))
+        assertEquals(48, AudioSpec.clampKbps(20))
+        assertEquals(48, AudioSpec.clampKbps(48))
         assertEquals(64, AudioSpec.clampKbps(64))
-        assertEquals(128, AudioSpec.clampKbps(128))
-        assertEquals(128, AudioSpec.clampKbps(500))
+        assertEquals(96, AudioSpec.clampKbps(96))
+        assertEquals(160, AudioSpec.clampKbps(160))
+        assertEquals(160, AudioSpec.clampKbps(500))
     }
 
     @Test
