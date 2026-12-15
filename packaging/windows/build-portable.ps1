@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $binDir = Join-Path $repoRoot 'build\win_media'
 # 当前 native 构建真实产物：不再依赖历史上已不存在的 nycdesk_peer.exe。
-$required = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')
+$required = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll', 'signaling-windows.exe', 'nycdesk-devcert.exe')
 foreach ($name in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $name))) {
         Write-Host ("FAIL: 缺少 {0}（先运行 tools/build/build_win_media.sh）" -f $name)
@@ -34,8 +34,15 @@ $stage = Join-Path $OutDir $packageName
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 foreach ($name in $required) {
+    if ($name -in @('signaling-windows.exe', 'nycdesk-devcert.exe')) { continue }
     Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $stage $name)
 }
+$toolsDir = Join-Path $stage 'tools'
+New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+foreach ($name in @('signaling-windows.exe', 'nycdesk-devcert.exe')) {
+    Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $toolsDir $name)
+}
+Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\\windows\\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stage 'README.md')
 $docsDir = Join-Path $stage 'docs'
 New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
