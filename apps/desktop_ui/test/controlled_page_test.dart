@@ -211,37 +211,20 @@ void main() {
       expectNoKey('controlledStillControlledCard');
     });
 
-    testWidgets('等待接入时就说清：关上窗口仍在被控，退出才停', (WidgetTester tester) async {
+    testWidgets('这一格说明已删除：状态只在状态卡与底部状态栏上出现（用户 2026-12-15）',
+        (WidgetTester tester) async {
       await startSession(tester, connected: false);
-      expect(
-        find.byKey(const Key('controlledStillControlledCard')),
-        findsOneWidget,
-        reason: '关窗只是收起窗口，等待中的端口仍然开着',
-      );
-      // 这一格不写状态词（原来这里抄了托盘那一句，同一屏就有三个「等待配对」）。
-      expectNoKey('controlledStillControlledState');
-      final String notice =
-          tester
-              .widget<Text>(
-                find.byKey(const Key('controlledStillControlledNotice')),
-              )
-              .data!;
-      expect(notice, kControlledCloseKeepsRunningNotice);
-      // 两个动作必须点名，且名字就是托盘菜单上的那两个字面 —— 说法不许分叉。
-      expect(notice, contains(kControlledStopLabel));
-      expect(notice, contains(kControlledQuitLabel));
+      // 用户：「此卡片重复，没有实际作用」——删除的是整张卡，不是隐藏。
+      expectNoKey('controlledStillControlledCard');
+      expectNoKey('controlledStillControlledNotice');
+      // 动作只剩状态卡那一颗，且它按阶段给颜色与文字。
+      expect(find.byKey(const Key('controlledStopButton')), findsOneWidget);
     });
 
-    testWidgets('有会话时这一格仍在，但**不再放第二个断开按钮**（动作只在状态卡里）', (WidgetTester tester) async {
+    testWidgets('有会话时也只有状态卡那一颗按钮（不再有第二个「断开被控」）',
+        (WidgetTester tester) async {
       await startSession(tester, connected: true);
-      expect(
-        find.byKey(const Key('controlledStillControlledCard')),
-        findsOneWidget,
-        reason: '被控进行中必须一直能读到「关窗 ≠ 停止」',
-      );
-      expectNoKey('controlledStillControlledState');
-
-      // 用户 2026-12-15：一屏两个「断开被控」是重复，状态由状态卡那一颗按钮的颜色与文字表达。
+      expectNoKey('controlledStillControlledCard');
       expectNoKey('controlledStillControlledStop');
       expect(find.byKey(const Key('controlledStopButton')), findsOneWidget);
     });

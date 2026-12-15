@@ -217,16 +217,12 @@ class _ControlledPageState extends State<ControlledPage> {
     final Widget body = ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
-        final ControlledPhase phase = controller.phase;
         return AppPageBody(
           children: <Widget>[
             // 页头只说这是哪一页：**状态词在壳的底部状态栏**（全五屏可见的那一条）。
             // 页头再挂一个徽标，用户就得在两处读同一个词，还可能在某一处读到旧值。
             const PageHeader(title: '被控端'),
             _StatusCard(controller: controller),
-            if (phase == ControlledPhase.waiting ||
-                phase == ControlledPhase.controlling)
-              _StillControlledNotice(controller: controller),
             _RunningHostCard(controller: controller),
             // 设备信息（ID / 指纹 / 密钥容器）**只有设置页通用组那一张卡**（2026-12-08 定）：
             // 两页各显示一份，用户没法判断哪一份是权威。
@@ -1664,52 +1660,6 @@ class _TakeoverDialogState extends State<_TakeoverDialog> {
   }
 }
 
-/// 被控进行中时那一格：说清"窗口关掉之后会怎样"，并给一个能当场停掉的动作。
-///
-/// 为什么单独一格而不是并进状态卡：用户点右上角 × 时，窗口消失得比任何说明都快，
-/// 事后翻托盘菜单才发现自己还在被控。这一格和状态卡挨着出现、用托盘菜单同一套字，
-/// 目的是让"关窗 ≠ 停止"在他按下 × 之前就已经读到过。
-///
-/// 这一格**不写状态词**：此刻处于哪个阶段由底部状态栏与被控页的状态卡各自负责，
-/// 再抄一遍只会让同一屏出现两三个「正在被控」。
-class _StillControlledNotice extends StatelessWidget {
-  const _StillControlledNotice({required this.controller});
-
-  final ControlledSessionController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final Color foreground = theme.colorScheme.onSurface;
-    return AppCard(
-      key: const Key('controlledStillControlledCard'),
-      // 中性容器而不是红/黄：这不是故障，是一句必须被读到的说明；警示留给状态卡。
-      color: theme.colorScheme.surfaceContainerHighest,
-      borderColor: Colors.transparent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(Icons.info_outline, size: 20, color: foreground),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  kControlledCloseKeepsRunningNotice,
-                  key: const Key('controlledStillControlledNotice'),
-                  style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
-                ),
-              ),
-            ],
-          ),
-          // 这一格**不再放按钮**（2026-12-15 用户：一屏两个「断开被控」是重复）。
-          // 唯一动作留在状态卡里，由那一颗按钮的颜色与文字表达当前阶段。
-        ],
-      ),
-    );
-  }
-}
 
 /// 状态卡：只回答"为什么 + 下一步"。状态词在壳的底部状态栏上（`controlledPhaseLabel`），
 /// 这里不再抄一遍——同一屏两三个「正在被控」会让用户分不清哪个才是准的。

@@ -69,6 +69,10 @@ class CameraCanvasView(
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
         }
         addView(textureView)
+        // 窗口被拖动/缩放（pinch）后 TextureView 的尺寸会变，而 SurfaceTexture 的
+        // onSurfaceTextureSizeChanged 只在 buffer 尺寸变时来 —— 光靠它会让 matrix 停在上一个
+        // 尺寸上：画面按旧尺寸 fit 之后再被裁掉一块（用户 2026-12-15：放大后显示不全）。
+        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
     }
 
     /** 解码器报出真实画面尺寸：记下来并按它做 letterbox。 */
