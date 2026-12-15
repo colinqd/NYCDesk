@@ -84,6 +84,16 @@ class TofuStoreTest {
     }
 
     @Test
+    fun decodeRejectsBlankStoredContent() {
+        try {
+            TofuStore.decode("   ")
+            throw AssertionError("已写入的空白内容必须视为损坏")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("内容为空"))
+        }
+    }
+
+    @Test
     fun decodeRejectsMissingOrWrongRecordsField() {
         for (invalid in listOf("{}", "{\"records\":null}", "{\"records\":{}}")) {
             try {
