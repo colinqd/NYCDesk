@@ -155,7 +155,6 @@ class OsFileManagerWindowLauncher implements FileManagerWindowLauncher {
   }
 
   Future<WindowFrame> _restoreFrame() async {
-    final Rect area = await _workArea();
     final WindowFrame? saved =
         decodeWindowFrame((settings.current ?? const DesktopSettings()).fileManagerWindowFrame);
     final Rect area = await _workArea(saved);
