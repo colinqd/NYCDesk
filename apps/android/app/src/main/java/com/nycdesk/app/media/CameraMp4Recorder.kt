@@ -55,8 +55,12 @@ class CameraMp4Recorder(
             uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("无法创建录像文件")
             file = null
-            descriptor = resolver.openFileDescriptor(uri, "w")
-                ?: throw IllegalStateException("无法打开录像文件")
+            val opened = resolver.openFileDescriptor(uri, "w")
+            if (opened == null) {
+                resolver.delete(uri, null, null)
+                throw IllegalStateException("无法打开录像文件")
+            }
+            descriptor = opened
             muxer = try {
                 MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             } catch (error: Throwable) {
