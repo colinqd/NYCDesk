@@ -7,7 +7,7 @@
 // 坐标系与 `window_manager` / Win32 一致：**逻辑像素**的屏幕坐标，左上角是主屏的 (0,0)，
 // 副屏在主屏左边时可以是负数。所以「负数 = 非法」是错的，越界判定只能对着工作区做。
 
-import 'dart:ui' show Rect, Size;
+import 'dart:ui' show Offset, Rect, Size;
 
 /// 窗口能缩到多小：再小两栏表格就开始互相挤压（与主窗口同一个理由）。
 const Size kFileManagerMinWindowSize = Size(720, 460);
@@ -122,4 +122,16 @@ WindowFrame? decodeWindowFrame(Object? raw) {
     width: values[2],
     height: values[3],
   );
+}
+
+
+/// 优先把已保存窗口放回其中心点所在的显示器；原显示器已拔除时回退主屏。
+/// 传入的区域是各显示器可见工作区（已排除任务栏）。
+Rect workAreaForSavedFrame(WindowFrame? saved, List<Rect> displayAreas, Rect primaryArea) {
+  if (saved == null) return primaryArea;
+  final Offset center = Offset(saved.left + saved.width / 2, saved.top + saved.height / 2);
+  for (final Rect area in displayAreas) {
+    if (area.contains(center)) return area;
+  }
+  return primaryArea;
 }
