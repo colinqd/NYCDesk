@@ -4864,7 +4864,7 @@ class MainActivity : Activity() {
             text = "摄像头"
             textSize = 12f
             setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(8), 0, dp(150), 0)
+            setPadding(dp(8), 0, dp(180), 0)
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, bar,
@@ -5221,7 +5221,16 @@ class MainActivity : Activity() {
                     },
                     onVideoSizeChanged = { size ->
                         if (size.width > 0 && size.height > 0) {
+                            val previousSize = cameraLastSize
                             cameraLastSize = size
+                            if (previousSize != null && previousSize != size && cameraRecorder != null) {
+                                cameraRecorder?.stop()
+                                cameraRecorder = null
+                                runOnUiThread {
+                                    updateCameraRecordButton()
+                                    Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
+                                }
+                            }
                             runOnUiThread {
                                 cameraAspect = size.width.toFloat() / size.height.toFloat()
                                 cameraCanvas.applyVideoSize(size.width, size.height)
@@ -10510,6 +10519,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
+        cameraRecorder?.stop()
+        cameraRecorder = null
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
