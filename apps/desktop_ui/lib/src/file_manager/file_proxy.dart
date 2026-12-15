@@ -73,7 +73,10 @@ class FileProxyHost {
         return _ok(remote?.source.available ?? false);
       }
       if (remote == null) {
-        throw const FileOpError('没有可用的被控端会话：先连上会话再打开文件管理');
+        throw const FileOpError('没有可用的被控端会话：先连上会话再打开文件管理', code: 'SESSION_UNAVAILABLE');
+      }
+      if (!remote.source.available) {
+        throw FileOpError(remote.source.unavailableReason ?? '被控端文件通道不可用', code: 'FILE_CHANNEL_UNAVAILABLE');
       }
       final Map<String, Object?> args = _argsOf(call.arguments);
       switch (call.method) {
@@ -192,6 +195,7 @@ class ProxiedRemoteFiles implements RemoteFilesBinding {
       throw FileOpError('文件管理窗口与主窗口的连接断了（$error）：关掉重开一次');
     }
     if (raw is! Map) {
+      available = false;
       if (optional) {
         return null;
       }
@@ -200,13 +204,21 @@ class ProxiedRemoteFiles implements RemoteFilesBinding {
     if (raw['ok'] == true) {
       return raw['value'];
     }
-    available = false;
+    final Object? rawCode = raw['code'];
+    final String? code = rawCode is String && rawCode.isNotEmpty ? rawCode : null;
+    // 普通业务拒绝（权限、重名、不存在、磁盘满）不代表 IPC 或会话断开。
+    // 只有明确的会话/文件通道不可用状态才翻转 available。
+    if (code == 'SESSION_UNAVAILABLE' ||
+        code == 'FILE_CHANNEL_UNAVAILABLE' ||
+        code == 'FILE_DENIED' ||
+        code == 'IPC_UNAUTHORIZED') {
+      available = false;
+    }
     final String message = _string(raw['message'], '主窗口没有说明原因');
     if (optional) {
       return null;
     }
-    final Object? code = raw['code'];
-    throw FileOpError(message, code: code is String && code.isNotEmpty ? code : null);
+    throw FileOpError(message, code: code);
   }
 
   Future<FileListing> list(String path, {String pageToken = ''}) async {
