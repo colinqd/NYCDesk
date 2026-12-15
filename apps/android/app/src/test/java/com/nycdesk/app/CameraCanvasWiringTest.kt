@@ -102,6 +102,18 @@ class CameraCanvasWiringTest {
     }
 
     @Test
+    fun cameraOverlayHasCaptureControlsAndSitsAboveDesktopVideo() {
+        assertTrue("远端桌面 SurfaceView 必须留在窗口内容层下方", mainActivity.contains("setZOrderOnTop(false)"))
+        assertTrue("桌面 SurfaceView 的媒体层级必须显式声明", mainActivity.contains("setZOrderMediaOverlay(true)"))
+        assertTrue("摄像头浮窗必须提升到桌面视频之上", mainActivity.contains("cameraWindow.bringToFront()"))
+        assertTrue("摄像头浮窗必须提供截图按钮", mainActivity.contains("barButton(\"截图\")"))
+        assertTrue("摄像头浮窗必须提供录像/停止按钮", mainActivity.contains("barButton(\"录像\")"))
+        assertTrue("截图必须保存摄像头 TextureView 内容", mainActivity.contains("CameraScreenshotStore.save(this, bitmap)"))
+        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", mainActivity.contains("CameraMp4Recorder(this"))
+        assertTrue("录像帧必须来自摄像头第二路流", mainActivity.contains("cameraRecorder?.offer(frame)"))
+    }
+
+    @Test
     fun decoderBindAndFrameDeliveryAreObservableInLogs() {
         assertTrue(
             "解码器就绪时必须留一行可分辨的日志（surface 身份 + 已交付帧数）",
