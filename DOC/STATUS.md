@@ -2,7 +2,7 @@
 status: current
 as_of: 2026-12-15
 owner: project-maintainer
-head_commit: 1e595958
+head_commit: 50015951
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
@@ -10,6 +10,16 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 > 规则：**当前状态只写在这里**。`coord/status.md` 只追加批次历史，不得自称最新基线；README / 各平台 README / 计划文档只写稳定事实，并链接回本表，不复制状态。
 > 每行必须给出可点击的证据路径；没有证据的项一律 `BLOCKED-EXTERNAL` / `DEFERRED`，不写通过。
+
+## 当前阶段：Windows + Android 实机验收（2026-12-15）
+
+- 当前基线：`main @ 50015951f11e46e4113c73addf4dcbdf3db5cc30`；PR #58–#61 已合并。
+- 自动化门禁：该 HEAD 的 CI、Lint、CodeQL 均成功；证据链接见 §1「CI / CMake Presets」。
+- 本阶段范围：只做 Windows 主机 + Android 主控的真实设备验收，不新增产品功能；重点覆盖连接/认证与 TOFU、远程桌面和输入、摄像头浮窗层级与缩放、PNG 截图、MP4 录像、独立文件窗口/文件操作、多显示器、断线重连及稳定性。
+- 不能用 CI 绿替代设备结论；每项须有 PASS/FAIL/DEFERRED 与截图、日志或实际文件证据。
+- 交付包状态：当前 GitHub Releases 没有已发布版本；最新 CI run 的 artifacts 是测试日志与构建辅助文件，不包含可直接安装的完整 Windows + Android 验收包。不得将源码压缩包或测试日志称为安装包。
+- 旧的「下一批」功能规划已被本阶段决策取代；Android 被控端、桌面 TOFU 等新增功能不属于本阶段范围。
+
 
 ## 1. 子系统状态
 
@@ -19,7 +29,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 代码生成（C++/Go/Dart） | ✅ 可用 | [codegen/gen.py](../protocol/codegen/gen.py)、[manifest.json](../protocol/gen/manifest.json)、[contract_check.py](../tools/ci/contract_check.py) | 2026-12-11 | `python protocol/codegen/gen.py --check` → **12 个生成文件 up to date（schema_rev=31、messages=64、errors=42）**；contract 门禁 30 项 / 11 个生成文件一致（2026-12-11 `gen.py --check` 实测）。三语言 JSON 编解码都由生成物提供，手写即违规 |
 | 门禁（dup/boundary/common_sync/contract/semantic/scancode/secret/trustpin/authgate/metrics/rules_guard） | ✅ **11 道全 PASS** | [tools/ci/runall.py](../tools/ci/runall.py)、[semantic_pairs.toml](../tools/ci/semantic_pairs.toml)、[COL-236 报告（含本批原文输出）](../reports/COL-236.md)、[metrics 报告（重跑自动更新）](../reports/stage-b-metrics.md) | 2026-12-10（`col236` 实测） | dup **tokens=22448/1530117 ratio=0.014671（1.47%）cap=22952(ratio) headroom=504**、boundary files=202 violations=0（win_media 15100/15100、linux 7341、android 15096/15100）、common_sync common=83 win=84 excluded=4 missing=0 stale=0、contract checks=30 files=11 schema_rev 29（2026-12-10 那次快照的历史值）、**semantic pairs=44 drifts=0**、scancode 102 条共用期望、secret files=1185 leaks=0、trustpin files=651 violations=0、authgate files=1308 declarations=40 allowlisted=40 unlisted=0 stale=0 evidence=16/16、metrics reuse=0.7111 / platform_loc=37537、`--selftest` **49/49**。dup input_digest `52ed5cfe7258`（与 `tools/ci/dup_baseline.json` 当前值一致，已按 --update-baseline 重签；ratio 阈值与 cap 公式未改）。**余量 504 不是 YELLOW**（门槛 200），下一批动代码前仍按「先抽公共段」办，**不抬阈值**。第 10 道 `rules_guard` 锁着**判据的输入**：`rules.toml`、`dup_baseline.json`、`semantic_pairs.toml`（按 `pair.<name>` 与 `floors.<类别>` 逐条）、`CLIFF_PIN`（`tools/release/changelog.sh`）、`common_sync` 排除名单 —— 2026-12-13 B4 起是 **5 文件 / 108 key**（此前 2 文件 / 50 key）；改判据必须 `--update-lock --why "…"` 重签 |
 | 门禁自测 `--selftest` | ✅ **49/49 DETECTED** | [COL-236 报告（含本批原文输出）](../reports/COL-236.md) | 2026-12-10（`col236` 实测） | 每个违规夹具都被检出；新增 semantic 5 条（未改动取值相同 → 绿 / 改一侧 7→8 必红并点名两侧 `file:line` / 符号改名判缺失 / 配对表 <8 组判红 / 改回原值复绿）；另有 rules_guard 2、dup 棘轮 3、runall 编排 1 等既有条目。每条的「怎么让它红过」见提交信息与本批报告。**2026-12-13 起是 66/66**（B4 加 boundary 去注释器 3 条、semantic 下限 3 条、rules_guard 覆盖 4 条，替换掉旧的「配对表 <8 组」1 条）；本行其余数字是 2026-12-10 快照，全面刷新属 B8 |
-| CI / CMake Presets | ⏳ `main` @ `1e595958` 的 post-merge CI / Lint / CodeQL 正在运行；前一基线 `1099717c` 三项全部 PASS | [ci.yml](../.github/workflows/ci.yml)、[PR #58 merged](https://github.com/colinqd/NYCDesk/pull/58)、[PR #59 merged](https://github.com/colinqd/NYCDesk/pull/59)、[main CI](https://github.com/colinqd/NYCDesk/actions/runs/49446973687)、[Lint](https://github.com/colinqd/NYCDesk/actions/runs/49446973842)、[CodeQL](https://github.com/colinqd/NYCDesk/actions/runs/49446973783) | 2026-12-15 | PR #58 与 PR #59 均已 squash 合入；当前 main head 为 `1e595958fe82ec9570f588603b1a4d3f6cfa64b0`。前一 main `1099717c` 的 CI、Lint、CodeQL 均成功；当前合入后 Actions 已启动但尚未完成。 |
+| CI / CMake Presets | ✅ `main` @ `50015951` 的 post-merge CI / Lint / CodeQL 全部 PASS | [ci.yml](../.github/workflows/ci.yml)、[PR #58](https://github.com/colinqd/NYCDesk/pull/58)、[PR #59](https://github.com/colinqd/NYCDesk/pull/59)、[PR #60](https://github.com/colinqd/NYCDesk/pull/60)、[PR #61](https://github.com/colinqd/NYCDesk/pull/61)、[CI](https://github.com/colinqd/NYCDesk/actions/runs/49450619085)、[Lint](https://github.com/colinqd/NYCDesk/actions/runs/49450619074)、[CodeQL](https://github.com/colinqd/NYCDesk/actions/runs/49450619111) | 2026-12-15 | 当前 main head 为 `50015951f11e46e4113c73addf4dcbdf3db5cc30`；PR #58–#61 均已合并；对应 CI、Lint、CodeQL 均已完成且成功。此状态仅代表自动化检查通过，不代表 Windows/Android 实机验收通过。 |
 | Windows 原生 `native/common` + `win_media` | ✅ 可用 | [win_media/tests/](../native/win_media/tests/)、[NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md)、[desktop-ffi-v1.md](../docs/desktop-ffi-v1.md)、[NYCD-188](../reports/NYCD-188.md) | 2026-12-08 | MSVC `/W4 /WX` 全量构建 **0 告警** + `ctest` **25/25**（win_media 套件，2026-12-02 口径、本批未复跑）；MinGW `Debug -DNYCDESK_WERROR=ON` `ctest` **87/87**（NYCD-188 在 `7486d3ef` 上跑，rebase 到本批 head 后未变，**本批未复跑**）。FFI **v1.21**（`NYCDESK_FFI_ABI=0x00010015`）、**67 个导出**；NYCD-178 新增 `nycdesk_connect_via_signaling` / `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`；此前 `NYCDESK_ERR_ACCESS_DENIED=-12` / `NYCDESK_ERR_ALREADY_EXISTS=-13`、`nycdesk_listen_auth` / `nycdesk_listen_tls_auth` 带 `require_code` + `allow_unauthenticated`，老导出保留符号恒返回 `NYCDESK_ERR_UNSUPPORTED`。`pin_store` 并发首连竞争已根修（`FILE_SHARE_DELETE` + `FileRenameInfoEx` + 有界重试，NYCD-85） |
 | TLS 总 deadline 与诊断 | ✅ 已落 | [p2-tls-fragmentation](../reports/evidence/p2-tls-fragmentation/20261124-112000/)、[W1.6b](../reports/evidence/w1-6b/20261124/README.md) | 2026-11-24（2026-12-02 未复跑） | Timeout/Eof/IoError 可区分；多 record / extra 明文 / 逐字节头由 W1.6b `tls_loopback`（11/11，真实 Schannel 记录层）覆盖，1.2-legacy 在 1809 实机 `.91` 通过。**这行的数字是 11-24 的**，没有今天的新证据 |
 | 信令服务器 `server/signaling` | ✅ 可用（单实例） | [server/signaling/](../server/signaling/)、[W1.6 证据](../reports/evidence/w1-6/20261124/README.md)、[protocol.toml:40](../protocol/schema/protocol.toml) | 2026-12-02（Go 复跑） | 今天 `go vet ./...` + `go test ./... -race -count=1` **全 ok**（go1.26.3 windows/amd64：14 个包有测试全过、10 个包无测试文件）。W1.6 遗留的 `pub_key` TOFU 与 `relay` 方向**已随 schema_rev 8 进 schema**（`protocol.toml:40-45`、`:1182`、`:1198`），不再是 `BLOCKED-SCHEMA`。单实例模型未变；中继票据见 [docs/relay.md](../docs/relay.md)。2026-12-02 根修「**心跳一次失败就永久停心跳**」（旧行为：宿主停 ping → 服务器 9 s 后 `sweep removed=1` → 手机拿到 `PAIR_CODE_INVALID`「配对码无效」）：新增 `common/signaling/link_supervisor`，失败即退避 1/2/4…30 s 重连 + **同 device_id 同配对码重注册**，界面显示 `online | reconnecting attempt=N`；阈值不动 `heartbeat_ms/heartbeat_miss`，新增 `signaling_heartbeat_timeout_ms=30000` 只给注册表用。**服务端这一侧尚未部署**：必须等新宿主装到桌面之后再重启服务，否则旧宿主被踢下线且不会自愈 |
@@ -92,7 +102,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | NYCD-188 dup 止血 | `7486d3ef` | `peer_session` 的 14 处发送失败日志收成一份、Android 两个簿共用 `StoredBookCodec`、测试 `tapVisible` 夹具；dup 21843（余量 −317）→ 20503（余量 1068）。见 [NYCD-188](../reports/NYCD-188.md) |
 | NYCD-189 桌面删重复输入框与详情卡 | `361a766d` | 删信令手填框与整张详情卡、清设置「启动」段、「界面预览」移到设置 → 诊断；每条删除都配 `findsNothing` 断言。见 [NYCD-189](../reports/NYCD-189.md) |
 
-**下一批（按依赖）**：
+**历史规划（已被 2026-12-15 实机验收阶段取代，不作为当前派工）**：
 
 1. **Android 被控端**（用户已明确要开新线程做，并要求「开新线程前先推送代码并更新进度」）：整端未实现，被控页目前只有只读状态 + 「在设置里改」，媒体支持两个开关还没有消费者。
 2. **桌面 TOFU 首次连接确认**（单独立项，需要动 `native/`）：`--via-signaling` 在 `native/client/main.cpp:1119` 强制要求 `--tls-pin`，本批禁改 `native/`；现在的行为是「没有 pin 来源 = 可保存但不可选，标『未确认身份，不能使用』」。Android 侧已有首次确认（`ServerPinPolicy.firstUse`），桌面还差这一层。
