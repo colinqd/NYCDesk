@@ -5016,7 +5016,7 @@ class MainActivity : Activity() {
             return
         }
         val size = cameraLastSize
-        val sets = session?.cameraSets?.snapshot()
+        val sets = session?.cameraSets
         if (!mediaSwitches.camera.isOn || size == null || sets == null) {
             showError("摄像头画面或 H.264 参数集尚未就绪，请等待画面稳定后再录像")
             return
