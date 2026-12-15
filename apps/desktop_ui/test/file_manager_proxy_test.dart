@@ -146,12 +146,14 @@ void main() {
       FakeFileSource(side: FileSide.remote, displayName: '被控端'),
       _DeniedRenameOps(),
     ));
+    await pair.client.refresh();
     await expectLater(
       pair.client.ops.rename(path: 'x.txt', newName: 'y.txt'),
       throwsA(isA<FileOpError>()
           .having((FileOpError error) => error.code, 'code', 'FILE_ACCESS_DENIED')
           .having((FileOpError error) => error.message, 'message', contains('回到根目录'))),
     );
+    expect(pair.client.available, isTrue, reason: '普通权限拒绝不代表窗口 IPC 或会话断开');
   });
 
   test('列目录失败：原因原样过桥，不许变成「意外的应答」', () async {
