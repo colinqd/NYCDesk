@@ -216,6 +216,8 @@ object TlsPin {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val leaf = chain?.firstOrNull() ?: throw CertificateException("服务端未提供证书链")
+                // pin 正确只证明公钥身份；它不能让尚未生效或已经过期的证书重新有效。
+                checkValidity(leaf, leaf)
                 val actual = spkiPin(leaf.publicKey.encoded)
                 if (!constantTimeEquals(actual, expected)) {
                     throw CertificateException("TLS_PIN_MISMATCH: 期望 $expected，实际 $actual")
