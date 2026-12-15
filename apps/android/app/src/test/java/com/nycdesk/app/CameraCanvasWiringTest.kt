@@ -48,8 +48,8 @@ class CameraCanvasWiringTest {
         assertFalse("浮动小窗的几何判据不许留（CameraPreviewLayout）", mainActivity.contains("CameraPreviewLayout"))
         assertFalse("浮动小窗的可拖动位移判据不许留（CameraDock）", mainActivity.contains("CameraDock"))
         assertFalse(
-            "浮动小窗的无障碍标识（摄像头画面）必须消失，否则读屏还在念一块不存在的面",
-            mainActivity.contains("摄像头画面"),
+            "旧浮窗的无障碍标识必须消失；新截图/录像错误文案允许包含「摄像头画面」",
+            mainActivity.contains("contentDescription = \"摄像头画面\""),
         )
         // 只为它存在的两个纯几何文件也必须删掉：留着就是「默认关闭的坏路径」。
         for (relative in listOf("view/CameraDock.kt", "view/CameraPreviewLayout.kt", "view/CameraSurfaceChoice.kt")) {
