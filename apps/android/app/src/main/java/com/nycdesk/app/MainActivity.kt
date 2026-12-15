@@ -7280,17 +7280,23 @@ class MainActivity : Activity() {
 
     /** TOFU 记录读盘。读不出来时**必须留痕**：记录没了等于下次连接重新首次信任。 */
     private fun loadTofu() {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOFU, null)
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val storedValue = prefs.all[KEY_TOFU]
         tofuStoreCorrupted = false
         tofu = try {
-            TofuStore.decode(raw)
+            // getString 本身也可能因 SharedPreferences 类型不符而抛 ClassCastException，
+            // 因此必须放在 try 内，不能只保护 JSON decode。
+            TofuStore.decode(prefs.getString(KEY_TOFU, null))
         } catch (e: Exception) {
             // 原始内容先备份，绝不把损坏的既有信任库降级成 FIRST_USE。
             tofuStoreCorrupted = true
-            if (raw != null) {
-                val saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_TOFU_CORRUPT_BACKUP, raw)
-                    .commit()
+            val backup = when (storedValue) {
+                null -> null
+                is String -> storedValue
+                else -> "type=${storedValue.javaClass.name}; value=$storedValue"
+            }
+            if (backup != null) {
+                val saved = prefs.edit().putString(KEY_TOFU_CORRUPT_BACKUP, backup).commit()
                 if (!saved) Log.e(TAG, "tofu corruption backup could not be persisted")
             }
             Log.e(TAG, "tofu unreadable; trust disabled until explicit reset: ${e.message}")
