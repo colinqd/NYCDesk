@@ -88,7 +88,7 @@ import com.nycdesk.app.media.H264Mp4Recorder
 import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
-import com.nycdesk.app.media.ParameterSetCache
+import com.nycdesk.app.protocol.ParameterSetCache
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath

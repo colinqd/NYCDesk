@@ -1,5 +1,7 @@
 package com.nycdesk.app.media
 
+import com.nycdesk.app.protocol.ParameterSetCache
+
 /**
  * 能接收一条完整帧的东西。真机上是 [VideoDecoder]（MediaCodec），单测里是假解码器。
  *
