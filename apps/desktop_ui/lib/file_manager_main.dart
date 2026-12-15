@@ -63,6 +63,9 @@ Future<void> runFileManagerWindow(List<String> args) async {
   // 主窗口发来的两条命令。窗口方法通道按引擎注册：主窗口注册的是「收文件请求」，
   // 这里注册的是「收抬起/关闭」，两边各收各的，不会互相顶掉。
   DesktopMultiWindow.setMethodHandler((MethodCall call, int fromWindowId) async {
+    if (fromWindowId != kMainWindowId) {
+      return null;
+    }
     switch (call.method) {
       case kFileProxyFocus:
         // 重复点「文件」：把这扇已经存在的窗口抬上来。
