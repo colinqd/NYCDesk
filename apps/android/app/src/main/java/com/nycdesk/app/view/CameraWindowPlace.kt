@@ -44,10 +44,11 @@ object CameraWindowLayout {
     const val MIN_WIDTH_FRACTION = 0.28f
 
     /**
-     * 最大宽度：再大就把被控桌面/控制页盖住了（用户 2026-12-15：「窗口挡住视频内容」）。
-     * 55% 是「能看清人脸」与「还看得见后面的内容」之间的分界。
+     * 最大宽度：允许放大到 92%（用户 2026-12-15：「尺寸定死了，没有更大的放大」——上限不能卡
+     * 到看不清）。「挡住视频内容」那个问题不靠限宽解决：根因是窗口缩放后没重算 letterbox，
+     * 画面被裁掉一块（见 `CameraCanvasView` 的 layout 监听），已经修在那一层。
      */
-    const val MAX_WIDTH_FRACTION = 0.55f
+    const val MAX_WIDTH_FRACTION = 0.92f
 
     const val DEFAULT_WIDTH_FRACTION = 0.34f
 
