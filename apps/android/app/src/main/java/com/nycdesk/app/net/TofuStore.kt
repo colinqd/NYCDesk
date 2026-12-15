@@ -67,28 +67,33 @@ object TofuStore {
     /**
      * 解析磁盘形态：`{"records":[{"addr":"h:p","pin":"…","first_seen":123}]}`。
      *
-     * 坏条目逐条跳过（理由同 [ServerBook.decode]），但**整份 JSON 坏掉时抛异常**：
-     * 读不出来与「一条记录都没有」是两件事，后者会被当成[Verdict.FIRST_USE]静默重新信任，
-     * 调用方需要知道这次是「记录没了」，并且这本身要进日志。
+     * 任何结构或条目损坏都抛异常：部分恢复同样危险，因为被跳过的地址会被误判为
+     * [Verdict.FIRST_USE]。只有 null/空白（首次安装）或明确的空 records 数组才代表没有记录。
      */
     fun decode(text: String?): Map<String, Record> {
         if (text.isNullOrBlank()) return emptyMap()
         val root = Json.parse(text) as? Map<*, *>
             ?: throw IllegalArgumentException("TOFU 记录根节点必须是 JSON 对象")
-        val raw = root["records"] as? List<*> ?: return emptyMap()
+        val raw = root["records"] as? List<*>
+            ?: throw IllegalArgumentException("TOFU 记录缺少 records 数组")
+        if (raw.size > MAX_RECORDS) {
+            throw IllegalArgumentException("TOFU 记录数量超过上限")
+        }
         val out = LinkedHashMap<String, Record>()
-        for (item in raw) {
-            if (out.size >= MAX_RECORDS) break
-            val map = item as? Map<*, *> ?: continue
-            val addr = map["addr"] as? String ?: continue
-            val pin = map["pin"] as? String ?: continue
+        for ((index, item) in raw.withIndex()) {
+            val map = item as? Map<*, *>
+                ?: throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录不是对象")
+            val addr = map["addr"] as? String
+                ?: throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录缺少地址")
+            val pin = map["pin"] as? String
+                ?: throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录缺少指纹")
             val firstSeen = (map["first_seen"] as? Number)?.toLong() ?: 0L
+            require(addr.isNotBlank()) { "TOFU 第 ${index + 1} 条记录地址为空" }
             val normalized = try {
                 TlsPin.normalizePin(pin)
-            } catch (_: IllegalArgumentException) {
-                continue
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("TOFU 第 ${index + 1} 条记录指纹无效", e)
             }
-            if (addr.isBlank()) continue
             out[addr] = Record(normalized, firstSeen)
         }
         return out
