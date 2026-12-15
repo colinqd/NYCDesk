@@ -1,45 +1,143 @@
 name: Release
 
-# W5.3：三平台打包与发布链路。
-#   触发：推送 v* 标签，或手动 workflow_dispatch。
-#   产物：Windows portable zip（+ 尽力 MSIX）、Linux tarball/AppImage、Android APK、CycloneDX SBOM。
-#   说明：Linux/Android 若缺可执行产物或签名配置，对应步骤以 DEFERRED 记录（不把没构建写成通过）。
-
+# main push / 手动运行：生成可下载的验收构建 artifacts，不创建公开 Release。
+# 推送 v* tag：在同一构建链通过后，才创建 GitHub Release。
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: nycdesk-release-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
 
 jobs:
-  windows-portable:
-    name: Windows portable + MSIX
-    runs-on: windows-latest
+  windows-native:
+    name: Windows native runtime + local signaling
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 构建 win_media
-        shell: bash
-        run: bash tools/build/build_win_media.sh 2>&1 | tee build.log
-      - name: portable 包
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.3"
+          cache: true
+          cache-dependency-path: server/signaling/go.sum
+      - name: 固定 CMake / Ninja
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 固定工具链路径并断言版本
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "$scripts" >> "$GITHUB_PATH"
+          python tools/ci/ci_step.py --check-versions python,cmake,ninja,go
+      - name: 构建 Windows native runtime
+        run: bash tools/build/build_win_media.sh
+      - name: 构建 Windows TLS signaling server
+        working-directory: server/signaling
+        run: go build -trimpath -ldflags="-s -w" -o ../../build/win_media/signaling-windows.exe ./cmd/signaling-windows
+      - name: 构建开发证书工具（仅用于局域网验收）
+        working-directory: server/signaling
+        run: go build -trimpath -ldflags="-s -w" -o ../../build/win_media/nycdesk-devcert.exe ./cmd/devcert
+      - name: 检查交付所需 native 文件
         shell: pwsh
-        run: ./packaging/windows/build-portable.ps1 -Version "${{ github.ref_name }}"
-      - name: MSIX（无 SDK 时 DEFERRED）
+        run: |
+          $required = @('nycdesk_host.exe','nycdesk_client.exe','nycdesk_ffi.dll','signaling-windows.exe','nycdesk-devcert.exe')
+          foreach ($name in $required) {
+            $path = Join-Path 'build/win_media' $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "缺少交付文件：$path" }
+            Get-FileHash -Algorithm SHA256 -LiteralPath $path | Format-Table -AutoSize
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win_media-msvc
+          path: |
+            build/win_media/nycdesk_host.exe
+            build/win_media/nycdesk_client.exe
+            build/win_media/nycdesk_ffi.dll
+            build/win_media/signaling-windows.exe
+            build/win_media/nycdesk-devcert.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-portable:
+    name: Windows GUI portable package
+    needs: windows-native
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 断言 Visual Studio 大版本为 17（Flutter 3.29.3 要求）
+        run: |
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          version="$("$vswhere" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>/dev/null | head -1)"
+          major="${version%%.*}"
+          echo "Visual Studio=$version"
+          if [ "$major" != "17" ]; then
+            echo "::error::Flutter 3.29.3 Windows build requires Visual Studio 17; found $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: win_media-msvc
+          path: build/win_media
+      - uses: actions/cache@v4
+        with:
+          path: build/ci/tools/flutter
+          key: flutter-3.29.3-${{ runner.os }}
+      - name: 安装固定版本 Flutter 3.29.3
+        shell: bash
+        run: |
+          url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
+          sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
+          root="$PWD/build/ci/tools"
+          if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
+            mkdir -p "$root"
+            bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha" --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"
+            /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
+            rm -f "$root/flutter.zip"
+          fi
+          echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
+      - name: Flutter pub get
+        working-directory: apps/desktop_ui
+        run: flutter pub get
+      - name: 构建 Windows GUI（Debug 验收构建）
+        working-directory: apps/desktop_ui
+        run: flutter build windows --debug
+      - name: 生成严格要求 GUI 的 portable ZIP 与 SBOM
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          ./packaging/windows/build-portable.ps1 -Version $version -RequireDesktop
+          if ($LASTEXITCODE -ne 0) { throw "portable packaging failed: $LASTEXITCODE" }
+          $packageDir = "packaging/dist/nycdesk-$version-win-x64-portable"
+          python packaging/sbom/gen_cyclonedx.py --version $version --package-dir $packageDir
+          if ($LASTEXITCODE -ne 0) { throw "SBOM generation failed: $LASTEXITCODE" }
+      - name: MSIX（可选；无 SDK 时如实跳过）
         shell: pwsh
         continue-on-error: true
-        run: ./packaging/windows/build-msix.ps1 -Version "${{ github.ref_name }}"
-      - name: SBOM
-        shell: pwsh
-        run: python packaging/sbom/gen_cyclonedx.py --version "${{ github.ref_name }}"
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          ./packaging/windows/build-msix.ps1 -Version $version
       - uses: actions/upload-artifact@v4
         with:
           name: windows-artifacts
@@ -48,11 +146,58 @@ jobs:
             packaging/dist/*.msix
             packaging/dist/SHA256SUMS.txt
             packaging/dist/sbom/*.json
-            build.log
+          if-no-files-found: error
+          retention-days: 30
+
+  android-package:
+    name: Android debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17.0.12"
+      - name: 安装固定 Android SDK 组件
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager || true)"; fi
+          if [ -z "$sdkmanager" ]; then echo "::error::sdkmanager not found"; exit 1; fi
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle*', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: 构建 Android debug APK（仅测试签名）
+        working-directory: apps/android
+        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: APK SHA-256
+        shell: bash
+        run: |
+          apk="apps/android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          cat "$apk.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: |
+            apps/android/app/build/outputs/apk/debug/app-debug.apk
+            apps/android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
 
   linux-package:
-    name: Linux tarball / AppImage
-    runs-on: ubuntu-latest
+    name: Linux package (best effort / deferred if peer target absent)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: 依赖
@@ -62,10 +207,10 @@ jobs:
         run: |
           cmake -S . -B build/linux-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/linux-ci 2>&1 | tee linux-build.log
-      - name: 打包（缺 Linux peer 产物时 DEFERRED）
+      - name: Linux 包（当前缺 peer 时记录 DEFERRED，不阻塞 Windows/Android 验收）
         shell: bash
         continue-on-error: true
-        run: VERSION="${{ github.ref_name }}" bash packaging/linux/build-linux.sh --appimage
+        run: VERSION="$(cat VERSION)" bash packaging/linux/build-linux.sh --appimage
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -74,31 +219,11 @@ jobs:
             packaging/dist/*.tar.gz*
             packaging/dist/*.AppImage*
             linux-build.log
-
-  android-package:
-    name: Android APK
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/android
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: assembleDebug
-        run: ./gradlew :app:assembleDebug --no-daemon 2>&1 | tee android-build.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-artifacts
-          path: |
-            apps/android/app/build/outputs/apk/**/*.apk
-            apps/android/android-build.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   release:
-    name: 发布
+    name: 发布 GitHub Release（仅 v* tag）
     needs: [windows-portable, linux-package, android-package]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
@@ -113,5 +238,5 @@ jobs:
           files: |
             artifacts/windows-artifacts/*
             artifacts/linux-artifacts/*
-            artifacts/android-artifacts/**/*.apk
+            artifacts/android-debug-apk/**/*.apk
           fail_on_unmatched_files: false
