@@ -2,7 +2,7 @@
 status: current
 as_of: 2026-12-15
 owner: project-maintainer
-head_commit: 50015951
+head_commit: 13fbbe89
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
@@ -13,11 +13,11 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 ## 当前阶段：Windows + Android 实机验收（2026-12-15）
 
-- 当前基线：`main @ 50015951f11e46e4113c73addf4dcbdf3db5cc30`；PR #58–#61 已合并。
-- 自动化门禁：该 HEAD 的 CI、Lint、CodeQL 均成功；证据链接见 §1「CI / CMake Presets」。
+- 当前基线：`main @ 13fbbe8942ea16b623c0e416f8251007aa231506`；PR #58–#62 已合并。
+- 自动化门禁：该 HEAD 的 CI、Lint、CodeQL 均成功；Device Acceptance Build 也成功（Android debug APK、Windows native runtime、Windows GUI portable package）；证据链接见 §1「CI / CMake Presets」及 [Device Acceptance Build](https://github.com/colinqd/NYCDesk/actions/runs/49472326312)。
 - 本阶段范围：只做 Windows 主机 + Android 主控的真实设备验收，不新增产品功能；重点覆盖连接/认证与 TOFU、远程桌面和输入、摄像头浮窗层级与缩放、PNG 截图、MP4 录像、独立文件窗口/文件操作、多显示器、断线重连及稳定性。
 - 不能用 CI 绿替代设备结论；每项须有 PASS/FAIL/DEFERRED 与截图、日志或实际文件证据。
-- 交付包状态：当前 GitHub Releases 没有已发布版本；最新 CI run 的 artifacts 是测试日志与构建辅助文件，不包含可直接安装的完整 Windows + Android 验收包。不得将源码压缩包或测试日志称为安装包。
+- 交付包状态：Device Acceptance Build（run `49472326312`，HEAD `13fbbe8942ea16b623c0e416f8251007aa231506`）已成功生成 Windows portable ZIP、Windows MSIX（未签名）和 Android debug APK（测试签名），均作为 GitHub Actions artifacts 保存；portable ZIP + debug APK 可用于本轮受控实机验收。MSIX 未包含 `AppxSignature.p7x`，不得作为正式可安装发布包；Android APK 不是 release 签名版本。GitHub Releases 仍无正式发布版本。
 - 旧的「下一批」功能规划已被本阶段决策取代；Android 被控端、桌面 TOFU 等新增功能不属于本阶段范围。
 
 
