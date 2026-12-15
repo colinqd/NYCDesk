@@ -1,4 +1,4 @@
-# 启动本机局域网验收用的 TLS 信令服务。
+﻿# 启动本机局域网验收用的 TLS 信令服务。
 # 仅供受控 LAN 测试；生成的 CA/私钥保存在 %LOCALAPPDATA% 下，不进安装包、不进仓库。
 [CmdletBinding()]
 param(

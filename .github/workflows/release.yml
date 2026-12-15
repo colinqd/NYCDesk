@@ -81,8 +81,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: PowerShell 打包脚本语法检查
-        shell: pwsh
+      - name: Windows PowerShell 5.1 打包脚本语法检查
+        shell: powershell
         run: |
           $files = @(
             'packaging/windows/build-portable.ps1',
@@ -194,7 +194,7 @@ jobs:
             gradle-${{ runner.os }}-
       - name: 构建 Android debug APK（仅测试签名）
         working-directory: apps/android
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: bash ./gradlew :app:assembleDebug --no-daemon
       - name: APK SHA-256
         shell: bash
         run: |
@@ -210,33 +210,4 @@ jobs:
             apps/android/app/build/outputs/apk/debug/app-debug.apk.sha256
           if-no-files-found: error
           retention-days: 30
-
-  linux-package:
-    name: Linux package (best effort / deferred if peer target absent)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: 依赖
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
-      - name: 构建
-        shell: bash
-        run: |
-          cmake -S . -B build/linux-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/linux-ci 2>&1 | tee linux-build.log
-      - name: Linux 包（当前缺 peer 时记录 DEFERRED，不阻塞 Windows/Android 验收）
-        shell: bash
-        continue-on-error: true
-        run: VERSION="$(cat VERSION)" bash packaging/linux/build-linux.sh --appimage
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: linux-artifacts
-          path: |
-            packaging/dist/*.tar.gz*
-            packaging/dist/*.AppImage*
-            linux-build.log
-          if-no-files-found: ignore
-          retention-days: 14
 

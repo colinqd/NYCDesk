@@ -1,4 +1,4 @@
-# NYCDesk Windows portable 包（完整桌面 GUI + native runtime）。
+﻿# NYCDesk Windows portable 包（完整桌面 GUI + native runtime）。
 # 仅负责收集已构建产物；不在此脚本中编译。验收构建必须传 -RequireDesktop。
 [CmdletBinding()]
 param(

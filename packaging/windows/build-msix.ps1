@@ -1,4 +1,4 @@
-# NYCDesk Windows MSIX 包（未签名构建）。
+﻿# NYCDesk Windows MSIX 包（未签名构建）。
 # 安装仍需要受信任代码签名证书与 sideloading 策略；未签名 MSIX 不作为本轮真机验收交付物。
 [CmdletBinding()]
 param(

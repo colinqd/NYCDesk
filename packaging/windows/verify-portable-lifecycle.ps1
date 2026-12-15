@@ -1,4 +1,4 @@
-# Windows portable 安装 / 升级 / 回滚 / 卸载证据。
+﻿# Windows portable 安装 / 升级 / 回滚 / 卸载证据。
 # 此验证针对当前真实交付结构（Flutter GUI + host/client/FFI），不再调用已不存在的 nycdesk_peer.exe。
 [CmdletBinding()]
 param(
