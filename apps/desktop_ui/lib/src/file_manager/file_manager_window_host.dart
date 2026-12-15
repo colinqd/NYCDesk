@@ -124,6 +124,14 @@ class OsFileManagerWindowLauncher implements FileManagerWindowLauncher {
 
   /// 子窗口发来的三件事：几何、已关闭、以及全部文件请求（转给代理）。
   Future<Object?> _handleWindowCall(MethodCall call, int fromWindowId) async {
+    final int? expectedWindowId = _window?.windowId;
+    if (expectedWindowId == null || fromWindowId != expectedWindowId) {
+      return <String, Object?>{
+        'ok': false,
+        'code': 'IPC_UNAUTHORIZED',
+        'message': '未授权的文件管理窗口调用',
+      };
+    }
     switch (call.method) {
       case kFileProxyGeometry:
         await _persistFrame(call.arguments);
@@ -150,21 +158,27 @@ class OsFileManagerWindowLauncher implements FileManagerWindowLauncher {
     final Rect area = await _workArea();
     final WindowFrame? saved =
         decodeWindowFrame((settings.current ?? const DesktopSettings()).fileManagerWindowFrame);
+    final Rect area = await _workArea(saved);
     // 存下来的矩形可能是「副屏已拔掉」的位置：夹一次再交出去，否则用户点「文件」
     // 之后桌面上什么都不出现（窗口在屏幕外，任务栏那一格也点不到）。
     return saved == null ? defaultWindowFrame(area) : clampWindowFrame(saved, workArea: area);
   }
 
-  Future<Rect> _workArea() async {
+  Future<Rect> _workArea(WindowFrame? saved) async {
     final Future<Rect> Function()? provider = workAreaProvider;
     if (provider != null) {
       return provider();
     }
     try {
-      final Display display = await screenRetriever.getPrimaryDisplay();
-      final Offset origin = display.visiblePosition ?? Offset.zero;
-      final Size size = display.visibleSize ?? display.size;
-      return origin & size;
+      final List<Display> displays = await screenRetriever.getAllDisplays();
+      final List<Rect> areas = displays.map((Display display) {
+        final Offset origin = display.visiblePosition ?? Offset.zero;
+        return origin & (display.visibleSize ?? display.size);
+      }).toList(growable: false);
+      final Display primary = await screenRetriever.getPrimaryDisplay();
+      final Offset origin = primary.visiblePosition ?? Offset.zero;
+      final Rect primaryArea = origin & (primary.visibleSize ?? primary.size);
+      return workAreaForSavedFrame(saved, areas, primaryArea);
     } on Object catch (error) {
       // 问不到屏幕就按「1280×800 可用」摆：把窗口开到左上角，总比抛异常开不出来强。
       debugPrint('[nycdesk] screen work area unavailable: $error');
