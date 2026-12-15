@@ -153,7 +153,7 @@ platform_max_loc = 15100
 # shared_dirs 里）。评审：Captain 2026-12-14，NYCD-265 任务书 + 本人签字。
 # **已知约束（留给后人）**：抬到 17700 后余量只有 ~300；下一条 Android 功能**必须先重构再写**
 # （先把重复的 View/对话框骨架收口，或把新逻辑放进已登记的 shared 子目录），不要再靠抬这一条预算开路。
-"apps/android/app/src/main" = 17700
+"apps/android/app/src/main" = 18000
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）

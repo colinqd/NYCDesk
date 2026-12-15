@@ -82,6 +82,8 @@ import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CameraPlayback
+import com.nycdesk.app.media.CameraMp4Recorder
+import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.ParameterSetCache
@@ -535,6 +537,9 @@ class MainActivity : Activity() {
     private var cameraProblem = ""
     private var cameraLastSize: VideoSize? = null
     private lateinit var cameraTitle: TextView
+    private lateinit var cameraRecordButton: TextView
+    @Volatile private var cameraRecorder: CameraMp4Recorder? = null
+    @Volatile private var cameraRecordingToken: Any? = null
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -1115,6 +1120,9 @@ class MainActivity : Activity() {
     /// 前者由用户/运维给出（选中一台没有它的服务器会被拒绝），后者只用于「这台是不是换了身份」
     /// 的提示，并会在握手验过之后写回列表那一条（见 [recordTofu]）。
     private var tofu: Map<String, TofuStore.Record> = emptyMap()
+
+    /** 信任库损坏时 fail closed；只有用户明确清除并重置后才能重新建立 TOFU。 */
+    private var tofuStoreCorrupted: Boolean = false
 
     /// 最近一次连接的身份判定与它的地址：失败文案要说清「这次用的是什么身份」，而不只是「pin 不匹配」。
     private var lastIdentity: ServerIdentity.Decision? = null
@@ -4627,6 +4635,10 @@ class MainActivity : Activity() {
         }
 
         videoSurface = SurfaceView(this).apply {
+            // 主桌面视频保持在媒体 Surface 层；摄像头 TextureView/控制浮窗属于应用窗口层，
+            // 必须能覆盖它。仅调 View.bringToFront() 无法改变 SurfaceView 的独立合成层级。
+            setZOrderOnTop(false)
+            setZOrderMediaOverlay(true)
             layoutParams = FrameLayout.LayoutParams(matched, matched)
         }
         // Surface 可能被系统重建（转屏、切后台回来）。回调里换掉解码器，
@@ -4831,6 +4843,8 @@ class MainActivity : Activity() {
             isClickable = true
         }
         cameraWindow = window
+        window.elevation = dp(24).toFloat()
+        window.translationZ = dp(24).toFloat()
         val canvas = CameraCanvasView(
             this,
             onSurfaceAvailable = { surface ->
@@ -4850,13 +4864,30 @@ class MainActivity : Activity() {
             text = "摄像头"
             textSize = 12f
             setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(8), 0, 0, 0)
+            setPadding(dp(8), 0, dp(180), 0)
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, bar,
             )
         }
         window.addView(cameraTitle)
+        window.addView(barButton("截图") { captureCameraScreenshot() }.apply {
+            contentDescription = "保存摄像头截图"
+            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
+                gravity = Gravity.TOP or Gravity.END
+                rightMargin = dp(128)
+            }
+            textSize = 10f
+        })
+        cameraRecordButton = barButton("录像") { toggleCameraRecording() }.apply {
+            contentDescription = "开始或停止摄像头录像"
+            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
+                gravity = Gravity.TOP or Gravity.END
+                rightMargin = dp(84)
+            }
+            textSize = 10f
+        }
+        window.addView(cameraRecordButton)
         window.addView(barButton("复位") { resetCameraWindow() }.apply {
             contentDescription = "摄像头浮窗复位：回到默认位置与大小"
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bar).apply {
@@ -4948,6 +4979,80 @@ class MainActivity : Activity() {
     }
 
     /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
+    @Suppress("TooGenericExceptionCaught") // 媒体存储边界：统一把平台 I/O 与权限异常反馈给用户。
+    private fun captureCameraScreenshot() {
+        if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
+            showError("摄像头当前没有画面，无法截图")
+            return
+        }
+        val bitmap = cameraCanvas.textureView.getBitmap()
+        if (bitmap == null) {
+            showError("摄像头画面尚未就绪，无法截图")
+            return
+        }
+        Thread({
+            try {
+                val uri = CameraScreenshotStore.save(this, bitmap)
+                runOnUiThread {
+                    Toast.makeText(this, "截图已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Throwable) {
+                runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
+            } finally {
+                bitmap.recycle()
+            }
+        }, "nycdesk-camera-screenshot").start()
+    }
+
+    @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
+    private fun toggleCameraRecording() {
+        val current = cameraRecorder
+        if (current != null) {
+            current.stop()
+            cameraRecorder = null
+            cameraRecordingToken = null
+            updateCameraRecordButton()
+            Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val size = cameraLastSize
+        val sets = session?.cameraSets
+        if (!mediaSwitches.camera.isOn || size == null || sets == null) {
+            showError("摄像头画面或 H.264 参数集尚未就绪，请等待画面稳定后再录像")
+            return
+        }
+        try {
+            val token = Any()
+            cameraRecordingToken = token
+            cameraRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
+                runOnUiThread {
+                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
+                    if (cameraRecordingToken === token) {
+                        cameraRecordingToken = null
+                        cameraRecorder = null
+                        updateCameraRecordButton()
+                    }
+                    if (error != null) showError(error)
+                    else Toast.makeText(this, "摄像头录像已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            }
+            updateCameraRecordButton()
+            Toast.makeText(this, "开始录制摄像头视频（不含桌面画面和声音）", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            cameraRecorder = null
+            cameraRecordingToken = null
+            updateCameraRecordButton()
+            showError("无法开始录像：${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    private fun updateCameraRecordButton() {
+        if (::cameraRecordButton.isInitialized) {
+            cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
+            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
+        }
+    }
+
     private fun resetCameraWindow() {
         cameraWindowPlace = CameraWindowLayout.defaultPlace()
         placeCameraWindow()
@@ -5023,6 +5128,10 @@ class MainActivity : Activity() {
         cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
             cameraStartedAtMs = 0
+            cameraRecorder?.stop()
+            cameraRecorder = null
+            cameraRecordingToken = null
+            updateCameraRecordButton()
             // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
             // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
             // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
@@ -5032,6 +5141,8 @@ class MainActivity : Activity() {
             return
         }
         placeCameraWindow()
+        // 摄像头窗口在桌面视频和控制页之上；SurfaceView 的媒体层级由 buildStage 明确设定。
+        cameraWindow.bringToFront()
         // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
         // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
         val surface = cameraCanvas.surface
@@ -5123,7 +5234,17 @@ class MainActivity : Activity() {
                     },
                     onVideoSizeChanged = { size ->
                         if (size.width > 0 && size.height > 0) {
+                            val previousSize = cameraLastSize
                             cameraLastSize = size
+                            if (previousSize != null && previousSize != size && cameraRecorder != null) {
+                                cameraRecorder?.stop()
+                                cameraRecorder = null
+                                cameraRecordingToken = null
+                                runOnUiThread {
+                                    updateCameraRecordButton()
+                                    Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
+                                }
+                            }
                             runOnUiThread {
                                 cameraAspect = size.width.toFloat() / size.height.toFloat()
                                 cameraCanvas.applyVideoSize(size.width, size.height)
@@ -5865,6 +5986,7 @@ class MainActivity : Activity() {
 
         /// 服务器身份（TOFU）记录（JSON；[TofuStore] 是格式的唯一权威）。
         const val KEY_TOFU = "tofu_identities"
+        const val KEY_TOFU_CORRUPT_BACKUP = "tofu_identities_corrupt_backup"
 
         /// 连接页「详情」是否展开（默认收起：pin / 端点 / 诊断不占主界面）。
 
@@ -7158,11 +7280,26 @@ class MainActivity : Activity() {
 
     /** TOFU 记录读盘。读不出来时**必须留痕**：记录没了等于下次连接重新首次信任。 */
     private fun loadTofu() {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOFU, null)
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val storedValue = prefs.all[KEY_TOFU]
+        tofuStoreCorrupted = false
         tofu = try {
-            TofuStore.decode(raw)
+            // getString 本身也可能因 SharedPreferences 类型不符而抛 ClassCastException，
+            // 因此必须放在 try 内，不能只保护 JSON decode。
+            TofuStore.decode(prefs.getString(KEY_TOFU, null))
         } catch (e: Exception) {
-            Log.w(TAG, "tofu unreadable: ${e.message}")
+            // 原始内容先备份，绝不把损坏的既有信任库降级成 FIRST_USE。
+            tofuStoreCorrupted = true
+            val backup = when (storedValue) {
+                null -> null
+                is String -> storedValue
+                else -> "type=${storedValue.javaClass.name}; value=$storedValue"
+            }
+            if (backup != null) {
+                val saved = prefs.edit().putString(KEY_TOFU_CORRUPT_BACKUP, backup).commit()
+                if (!saved) Log.e(TAG, "tofu corruption backup could not be persisted")
+            }
+            Log.e(TAG, "tofu unreadable; trust disabled until explicit reset: ${e.message}")
             emptyMap()
         }
     }
@@ -7207,6 +7344,9 @@ class MainActivity : Activity() {
      * 日志每次连接都打：事后排查「这次凭什么信了这台」时，只有这一行能回答当时走的是哪条分支。
      */
     private fun buildTrust(server: ConnectCode.Server): SignalingTrust {
+        if (tofuStoreCorrupted) {
+            throw IllegalStateException("TOFU_STORE_CORRUPTED: 信任记录已损坏。为避免静默重新信任，请先在设置中明确清除并重置服务器身份记录。")
+        }
         val addr = server.addr
         // 只把**列表里那一条**的 pin 传进去：manifest 的来源标签由 ServerIdentity 自己按地址挑，
         // 两者的区别要留在日志里（「这条是谁给的」是出事时唯一能查的东西）。
@@ -8115,6 +8255,7 @@ class MainActivity : Activity() {
         // View 决定「帧到不到控制页的画布上」。
         sess.onCameraFrame = { frame ->
             cameraShownFrames = sess.cameraFrames
+            cameraRecorder?.offer(frame)
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
@@ -10399,6 +10540,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
+        cameraRecorder?.stop()
+        cameraRecorder = null
+        cameraRecordingToken = null
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
@@ -10677,8 +10822,16 @@ class MainActivity : Activity() {
     /** 清除信令服务器的身份记录：下一次连接重新走首次信任（与直连身份分开）。 */
     private fun clearTofu() {
         val count = tofu.size
+        val cleared = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .remove(KEY_TOFU_CORRUPT_BACKUP)
+            .putString(KEY_TOFU, TofuStore.encode(emptyMap()))
+            .commit()
+        if (!cleared) {
+            showError("无法持久清除服务器身份记录；为避免重新信任，连接仍保持锁定。")
+            return
+        }
         tofu = emptyMap()
-        persistTofu()
+        tofuStoreCorrupted = false
         Toast.makeText(
             this,
             if (count == 0) "本来就没有记住任何服务器身份" else "已清除 " + count + " 台服务器的身份记录",

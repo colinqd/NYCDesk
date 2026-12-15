@@ -86,8 +86,14 @@ object CameraWindowLayout {
         if (!viewport.isUsable) return CameraWindowRect(0, 0, 0, 0)
         val boundsWidth = viewport.width
         val boundsHeight = viewport.height
-        val width = (place.widthFraction * boundsWidth).toInt().coerceAtLeast(1)
-        val height = (width / safeAspect(viewport.aspect)).toInt() + viewport.barPx.coerceAtLeast(0)
+        val aspect = safeAspect(viewport.aspect)
+        val bar = viewport.barPx.coerceAtLeast(0)
+        // 宽度上限必须同时受横向和纵向约束。只按屏幕宽度放大时，横屏里 4:3 摄像头
+        // 会出现「窗口高度大于可视区」：top 被夹到 0，但底部仍越界，标题栏/按钮被挤出屏幕。
+        val heightLimitedWidth = ((boundsHeight - bar).coerceAtLeast(1) * aspect).toInt()
+        val maxWidth = minOf(boundsWidth, heightLimitedWidth).coerceAtLeast(1)
+        val width = (place.widthFraction * boundsWidth).toInt().coerceIn(1, maxWidth)
+        val height = (width / aspect).toInt() + bar
         val left = (place.leftFraction * boundsWidth).toInt()
             .coerceIn(0, (boundsWidth - width).coerceAtLeast(0))
         val top = (place.topFraction * boundsHeight).toInt()
@@ -120,8 +126,13 @@ object CameraWindowLayout {
         if (!viewport.isUsable || !isUsableFactor(factor)) return place
         val safe = safeAspect(viewport.aspect)
         val current = rect(place, viewport)
-        val minWidth = (MIN_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(1)
-        val maxWidth = (MAX_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(minWidth)
+        val heightLimitedWidth = ((viewport.height - viewport.barPx).coerceAtLeast(1) * safe).toInt()
+        val maxWidth = minOf(
+            (MAX_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(1),
+            heightLimitedWidth,
+            viewport.width,
+        ).coerceAtLeast(1)
+        val minWidth = minOf((MIN_WIDTH_FRACTION * viewport.width).toInt().coerceAtLeast(1), maxWidth)
         val target = (current.width * factor).toInt().coerceIn(minWidth, maxWidth)
         val height = (target / safe).toInt() + viewport.barPx.coerceAtLeast(0)
         // 以窗口中心为锚：pinch 时用户盯着的就是画面中心，锚点跑到角上会让画面"游走"。

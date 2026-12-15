@@ -49,7 +49,7 @@ class TofuStoreTest {
     }
 
     @Test
-    fun decodeSkipsBadEntriesButKeepsGoodOnes() {
+    fun decodeRejectsPartialCorruptionInsteadOfSilentlyDroppingTrustRecords() {
         val text = """
             {"records":[
               {"addr":"a.example:1","pin":"$pinA","first_seen":1700000000000},
@@ -58,11 +58,51 @@ class TofuStoreTest {
               {"nope":true}
             ]}
         """.trimIndent()
-        val records = TofuStore.decode(text)
-        assertEquals("坏条目要逐条跳过，不许让好记录一起消失", 2, records.size)
-        assertEquals(1700000000000L, records["a.example:1"]!!.firstSeenMs)
-        assertEquals("缺时间戳按 0 存，而不是丢掉整条记录", 0L, records["c.example:3"]!!.firstSeenMs)
-        assertNull(records["b.example:2"])
+        try {
+            TofuStore.decode(text)
+            throw AssertionError("部分损坏不能被当成完整的信任库")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("第 2 条记录"))
+        }
+    }
+
+    @Test
+    fun decodeRejectsBlankStoredValueAndDuplicateAddresses() {
+        try {
+            TofuStore.decode("   ")
+            throw AssertionError("已存储的空白字符串不能当成首次安装")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("为空"))
+        }
+        val duplicate = """{"records":[{"addr":"a.example:1","pin":"$pinA"},{"addr":"a.example:1","pin":"$pinB"}]}"""
+        try {
+            TofuStore.decode(duplicate)
+            throw AssertionError("重复地址不能静默覆盖旧身份")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("重复地址"))
+        }
+    }
+
+    @Test
+    fun decodeRejectsBlankStoredContent() {
+        try {
+            TofuStore.decode("   ")
+            throw AssertionError("已写入的空白内容必须视为损坏")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("内容为空"))
+        }
+    }
+
+    @Test
+    fun decodeRejectsMissingOrWrongRecordsField() {
+        for (invalid in listOf("{}", "{\"records\":null}", "{\"records\":{}}")) {
+            try {
+                TofuStore.decode(invalid)
+                throw AssertionError("必须拒绝缺失或类型错误的 records: $invalid")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("records"))
+            }
+        }
     }
 
     @Test
@@ -76,9 +116,9 @@ class TofuStoreTest {
     }
 
     @Test
-    fun emptyAndNullDecodeToNoRecords() {
+    fun nullAndExplicitEmptyRecordsDecodeToNoRecords() {
+        // null 表示从未写入（首次安装）；空白字符串是已写入但损坏的状态，必须 fail closed。
         assertEquals(0, TofuStore.decode(null).size)
-        assertEquals(0, TofuStore.decode("").size)
         assertEquals(0, TofuStore.decode("{\"records\":[]}").size)
     }
 

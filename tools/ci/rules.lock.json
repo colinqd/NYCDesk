@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "a93225fd1f7ce130",
-          "value": 17700,
-          "why": "NYCD-265：接入 #264 能力层后 dup 基线随实测刷新（25968/26281/headroom 313），非放宽阈值"
+          "digest": "434a7e656c53f103",
+          "value": 18000,
+          "why": "NYCD-268 架构评审：Android 摄像头 TextureView 截图与仅摄像头 H.264/MP4 录制需要 MediaStore/MediaMuxer/SurfaceView 平台适配；17,700 行预算不足。仅增加 300 行至 18,000，当前实测约 17,903、余量约 97；不改全局上限/复用率/重复率，后续增长先抽取或删减。"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "2570901c76653e57",

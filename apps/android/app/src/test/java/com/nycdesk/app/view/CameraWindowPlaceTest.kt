@@ -101,4 +101,31 @@ class CameraWindowPlaceTest {
         assertTrue(r.left >= 0 && r.top >= 0)
         assertTrue("默认位置不许出界", r.left + r.width <= boundsW && r.top + r.height <= boundsH)
     }
+    @Test
+    fun `横屏放大时同时受高度约束不遮出可视区`() {
+        val landscape = CameraViewport(width = 1920, height = 900, aspect = 4f / 3f, barPx = 80)
+        val enlarged = CameraWindowLayout.scale(CameraWindowLayout.defaultPlace(), 99f, landscape)
+        val rect = CameraWindowLayout.rect(enlarged, landscape)
+
+        assertTrue("放大后的宽度不能超过横向边界", rect.left + rect.width <= landscape.width)
+        assertTrue("放大后的高度不能超过纵向边界", rect.top + rect.height <= landscape.height)
+        assertTrue("标题栏必须完整留在可视区", rect.height <= landscape.height)
+        assertEquals(
+            "高度约束下的最大宽度由可用高度和 4:3 比例决定",
+            ((landscape.height - landscape.barPx) * landscape.aspect).toInt(),
+            rect.width,
+        )
+    }
+
+    @Test
+    fun `超矮可视区仍不会产生越界窗口`() {
+        val short = CameraViewport(width = 1200, height = 260, aspect = 4f / 3f, barPx = 80)
+        val enlarged = CameraWindowLayout.scale(CameraWindowLayout.defaultPlace(), 99f, short)
+        val rect = CameraWindowLayout.rect(enlarged, short)
+
+        assertTrue(rect.left >= 0 && rect.top >= 0)
+        assertTrue(rect.left + rect.width <= short.width)
+        assertTrue(rect.top + rect.height <= short.height)
+    }
+
 }

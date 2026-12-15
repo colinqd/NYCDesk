@@ -48,8 +48,8 @@ class CameraCanvasWiringTest {
         assertFalse("浮动小窗的几何判据不许留（CameraPreviewLayout）", mainActivity.contains("CameraPreviewLayout"))
         assertFalse("浮动小窗的可拖动位移判据不许留（CameraDock）", mainActivity.contains("CameraDock"))
         assertFalse(
-            "浮动小窗的无障碍标识（摄像头画面）必须消失，否则读屏还在念一块不存在的面",
-            mainActivity.contains("摄像头画面"),
+            "旧浮窗的无障碍标识必须消失；新截图/录像错误文案允许包含「摄像头画面」",
+            mainActivity.contains("contentDescription = \"摄像头画面\""),
         )
         // 只为它存在的两个纯几何文件也必须删掉：留着就是「默认关闭的坏路径」。
         for (relative in listOf("view/CameraDock.kt", "view/CameraPreviewLayout.kt", "view/CameraSurfaceChoice.kt")) {
@@ -99,6 +99,18 @@ class CameraCanvasWiringTest {
         assertTrue("没找到 sess.onCameraFrame 分发块：断言落在空串上会永远绿", dispatch.isNotEmpty())
         assertFalse("摄像头帧的分发不许再看窗口可见性", dispatch.contains("visibility"))
         assertTrue("分发块必须把帧交给唯一画布", dispatch.contains("cameraPlayback.submit(frame)"))
+    }
+
+    @Test
+    fun cameraOverlayHasCaptureControlsAndSitsAboveDesktopVideo() {
+        assertTrue("远端桌面 SurfaceView 必须留在窗口内容层下方", mainActivity.contains("setZOrderOnTop(false)"))
+        assertTrue("桌面 SurfaceView 的媒体层级必须显式声明", mainActivity.contains("setZOrderMediaOverlay(true)"))
+        assertTrue("摄像头浮窗必须提升到桌面视频之上", mainActivity.contains("cameraWindow.bringToFront()"))
+        assertTrue("摄像头浮窗必须提供截图按钮", mainActivity.contains("barButton(\"截图\")"))
+        assertTrue("摄像头浮窗必须提供录像/停止按钮", mainActivity.contains("barButton(\"录像\")"))
+        assertTrue("截图必须保存摄像头 TextureView 内容", mainActivity.contains("CameraScreenshotStore.save(this, bitmap)"))
+        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", mainActivity.contains("CameraMp4Recorder(this"))
+        assertTrue("录像帧必须来自摄像头第二路流", mainActivity.contains("cameraRecorder?.offer(frame)"))
     }
 
     @Test
