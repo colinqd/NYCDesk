@@ -6,7 +6,9 @@
 #include <flutter_plugin_registrar.h>
 
 #include "cursor_clip_bridge.h"
+#include "desktop_multi_window/desktop_multi_window_plugin.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "window_manager/window_manager_plugin.h"
 #include "ime_bridge.h"
 #include "native_texture_bridge.h"
 #include "nycdesk/platform/display_topology_win.hpp"
@@ -97,6 +99,29 @@ bool FlutterWindow::CreateController() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  // 文件管理窗口是 desktop_multi_window 起的第二个引擎：它跑的是同一个 main()，
+  // 但**方法通道不跨引擎共享**，子窗口里要用的插件得在这里逐个注册。
+  //
+  // 这里**只注册 window_manager**，不调 RegisterPlugins（整份生成清单）：
+  // 生成清单第一项就是 DesktopMultiWindowPluginRegisterWithRegistrar，而它在子引擎里
+  // 会再造一个 flutter_multi_window_channel 并用 AttachFlutterMainWindow 去抢 id 0 ——
+  // 主窗口已经占了 0，函数直接 return，那个多余的 channel 随之析构，析构里
+  // SetMethodCallHandler(nullptr) 把**子引擎自己那条**同名通道的处理器清掉。
+  // 结果：子窗口点什么都不通，DesktopMultiWindow.invokeMethod 报
+  // MissingPluginException（2026-12-15 本机实测，探针原文见报告）。
+  //
+  // 子窗口只需要 window_manager（几何/标题/关窗/焦点）；被控端的读写走 Dart 侧的
+  // 方法通道，由插件在 OnCreate 里自己建好的那条通道负责，不需要再注册一次。
+  DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {
+    auto *flutter_view_controller =
+        reinterpret_cast<flutter::FlutterViewController *>(controller);
+    if (flutter_view_controller == nullptr) {
+      return;
+    }
+    WindowManagerPluginRegisterWithRegistrar(
+        flutter_view_controller->engine()->GetRegistrarForPlugin("WindowManagerPlugin"));
+  });
 
   // FFI texture bridge: obtain the engine's texture registrar so Dart can
   // register shared handles as external textures. The registrar is owned by

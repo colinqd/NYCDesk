@@ -4,12 +4,17 @@
 // 想在**不离开画面**的前提下翻目录、挑文件、跨机搬东西；把两栏塞进控制面板
 // 会把视频区挤掉一块，而且翻着目录就看不到远端画面了。
 //
-// 承载方式：window_manager 0.5.2 只管当前那一扇 OS 窗口，不提供多窗口；
-// 另开一个 Flutter 引擎（desktop_multi_window 那类方案）会把 FFI 会话与事件流
-// 拆到两个引擎里，跨机复制必须再搭一层窗口间 IPC —— 在本版本（能力层还没接）
-// 这笔复杂度买不到任何能力。所以这里用「独立路由 + 可拖动/可缩放、带标题栏的窗口」
-// 承载，[FileManagerController] 与两栏 widget 都不用改，真要换成 OS 级窗口时
-// 只换 showFileManagerWindow 这一层。
+// 承载方式（2026-12-15 改）：这扇界面住在**一个真的 OS 顶层窗口**里 —— 第二个
+// Flutter 引擎 + 原生 Win32 窗口（`desktop_multi_window`）。会话、DLL、事件流留在
+// 主引擎，两个引擎之间只有一条方法通道（`file_proxy.dart`）。承载、几何与生命周期
+// 在 `file_manager_window_host.dart`（主窗口侧）与 `file_manager_main.dart`（子窗口侧）。
+//
+// 上一版用「独立路由 + 遮罩 + 自绘标题栏」冒充窗口，用户 2026-12-15 的原话是
+// 「点文件不是独立窗口」：那样的面板在任务栏里没有自己的一格、拖不到另一块屏、
+// 也不能被 Alt+Tab 单独切到 —— 而「一边等传输、一边看远端画面」正是要独立窗口的理由。
+//
+// 界面本身不认识承载方式：`framed: true` 自己画窗口（widget 测试与没有第二引擎的
+// 场合仍走这一支），`framed: false` 只画内容（系统提供标题栏与缩放）。
 
 import 'dart:math' as math;
 
@@ -26,46 +31,26 @@ import 'file_source.dart';
 import 'file_manager_controller.dart';
 import 'file_manager_dialogs.dart';
 
-/// 打开文件管理窗口。关窗时销毁 controller（下一次打开是全新的一份状态）。
-Future<void> showFileManagerWindow(
-  BuildContext context,
-  FileManagerController controller,
-) async {
-  await controller.init();
-  if (!context.mounted) {
-    return;
-  }
-  await Navigator.of(context, rootNavigator: true).push<void>(
-    PageRouteBuilder<void>(
-      opaque: false,
-      barrierColor: Colors.black54,
-      barrierDismissible: false,
-      transitionDuration: const Duration(milliseconds: 120),
-      pageBuilder: (
-        BuildContext context,
-        Animation<double> animation,
-        Animation<double> secondaryAnimation,
-      ) =>
-          FileManagerWindow(controller: controller),
-      transitionsBuilder: (
-        BuildContext context,
-        Animation<double> animation,
-        Animation<double> secondaryAnimation,
-        Widget child,
-      ) =>
-          FadeTransition(opacity: animation, child: child),
-    ),
-  );
-  controller.dispose();
-}
-
 class FileManagerWindow extends StatefulWidget {
-  const FileManagerWindow({super.key, required this.controller, this.onClose});
+  const FileManagerWindow({
+    super.key,
+    required this.controller,
+    this.onClose,
+    this.framed = true,
+  });
 
   final FileManagerController controller;
 
   /// 关窗动作。null = 直接出栈。
   final VoidCallback? onClose;
+
+  /// true = 自己画窗口（标题栏、缩放手柄、遮罩）；false = 已经住在一扇真的
+  /// OS 顶层窗口里，标题栏与缩放由系统提供（见 `file_manager_main.dart`）。
+  ///
+  /// 为什么保留 true 这一支：会话页在没有第二引擎的平台上（widget 测试、Linux
+  /// 无插件时）仍然要能用；但**生产路径**走 false —— 真窗口里再画一条自绘标题栏
+  /// 就是窗口套窗口，而且那条标题栏拖动的是面板而不是窗口，用户会以为窗口卡住了。
+  final bool framed;
 
   @override
   State<FileManagerWindow> createState() => _FileManagerWindowState();
@@ -171,6 +156,24 @@ class _FileManagerWindowState extends State<FileManagerWindow> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    if (!widget.framed) {
+      return Material(
+        key: const Key('fileManagerWindow'),
+        color: theme.colorScheme.surface,
+        child: Column(
+          children: <Widget>[
+            _titleBar(theme, draggable: false),
+            const Divider(height: 1),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: widget.controller,
+                builder: (BuildContext context, Widget? _) => _body(theme),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Material(
       type: MaterialType.transparency,
       child: LayoutBuilder(
@@ -253,7 +256,38 @@ class _FileManagerWindowState extends State<FileManagerWindow> {
     return Offset(wanted.dx.clamp(0, maxLeft), wanted.dy.clamp(0, maxTop));
   }
 
-  Widget _titleBar(ThemeData theme) {
+  Widget _titleBar(ThemeData theme, {bool draggable = true}) {
+    final Widget bar = Container(
+      height: 40,
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      color: theme.colorScheme.surfaceContainerHigh,
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.folder_copy_outlined, size: 18, color: theme.colorScheme.primary),
+          const SizedBox(width: 8),
+          Text('文件管理', style: theme.textTheme.titleSmall),
+          const SizedBox(width: 10),
+          Text(
+            '本机 ⇄ 被控端',
+            key: const Key('fileManagerWindowSubtitle'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            key: const Key('fileManagerClose'),
+            tooltip: '关闭文件管理窗口',
+            iconSize: 18,
+            onPressed: _close,
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+    );
+    if (!draggable) {
+      return bar;
+    }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanUpdate: (DragUpdateDetails details) {
@@ -261,34 +295,7 @@ class _FileManagerWindowState extends State<FileManagerWindow> {
         final Size size = _boundedSize(available);
         setState(() => _origin = _boundedOrigin(available, size) + details.delta);
       },
-      child: Container(
-        height: 40,
-        padding: const EdgeInsets.only(left: 12, right: 4),
-        color: theme.colorScheme.surfaceContainerHigh,
-        child: Row(
-          children: <Widget>[
-            Icon(Icons.folder_copy_outlined, size: 18, color: theme.colorScheme.primary),
-            const SizedBox(width: 8),
-            Text('文件管理', style: theme.textTheme.titleSmall),
-            const SizedBox(width: 10),
-            Text(
-              '本机 ⇄ 被控端',
-              key: const Key('fileManagerWindowSubtitle'),
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const Spacer(),
-            IconButton(
-              key: const Key('fileManagerClose'),
-              tooltip: '关闭文件管理窗口',
-              iconSize: 18,
-              onPressed: _close,
-              icon: const Icon(Icons.close),
-            ),
-          ],
-        ),
-      ),
+      child: bar,
     );
   }
 

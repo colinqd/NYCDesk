@@ -317,6 +317,7 @@ class DesktopSettings {
     this.qualityMigrationApplied = false,
     this.lastTab,
     this.logsFilter,
+    this.fileManagerWindowFrame,
   });
 
   final int schema;
@@ -354,6 +355,13 @@ class DesktopSettings {
   /// （见 `logs_page.dart` 里那行小字）。
   final LogLevel? logsFilter;
 
+  /// 文件管理窗口上次的位置与大小：`[left, top, width, height]`（逻辑像素）。
+  ///
+  /// 为什么与技术偏好同住一份文件：窗口几何也是「这台机器的使用习惯」，另开一份
+  /// 文件会让备份/迁移变成两件事，也让「设置文件坏了」多一种恢复路径。格式与夹取
+  /// 规则在 `file_manager/window_geometry.dart`（那里能把算术测起来，这里只管存）。
+  final List<double>? fileManagerWindowFrame;
+
   /// 旧值迁移是否已经做过。**迁移只做一次**：用户后来自己把宽度调回 640（高级区允许，
   /// 只要码率撑得起这一档），不该每次启动都被改回去。
   ///
@@ -365,6 +373,7 @@ class DesktopSettings {
     bool? closeToTrayNoticeDisabled,
     bool? qualityMigrationApplied,
     String? lastTab,
+    List<double>? fileManagerWindowFrame,
     // 「全部」= null，而 copyWith 的 T? 形参表达不了"改成 null"：清空这一档只能走
     // [withLogsFilter]。这里带上它是为了别的设置保存时不把这个值悄悄冲掉。
     LogLevel? logsFilter,
@@ -376,6 +385,7 @@ class DesktopSettings {
         qualityMigrationApplied: qualityMigrationApplied ?? this.qualityMigrationApplied,
         lastTab: lastTab ?? this.lastTab,
         logsFilter: logsFilter ?? this.logsFilter,
+        fileManagerWindowFrame: fileManagerWindowFrame ?? this.fileManagerWindowFrame,
       );
 
   /// 换一档日志过滤；null = 全部。
@@ -391,6 +401,7 @@ class DesktopSettings {
         qualityMigrationApplied: qualityMigrationApplied,
         lastTab: lastTab,
         logsFilter: filter,
+        fileManagerWindowFrame: fileManagerWindowFrame,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -399,6 +410,7 @@ class DesktopSettings {
         'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
         'quality_migration': qualityMigrationApplied,
         if (lastTab != null) 'last_tab': lastTab,
+        if (fileManagerWindowFrame != null) 'file_manager_window': fileManagerWindowFrame,
         // 「全部」不写键：下次读回 null 就是同一个意思，文件里也不会留下一个空值。
         if (logsFilter != null) 'logs_filter': logsFilter!.name,
       };
@@ -427,6 +439,7 @@ class DesktopSettings {
     final Object? migrated = raw['quality_migration'];
     final Object? lastTab = raw['last_tab'];
     final Object? filter = raw['logs_filter'];
+    final Object? windowFrame = raw['file_manager_window'];
     ControlledSettings settings = controlled is Map<String, Object?>
         ? ControlledSettings.fromJson(controlled)
         : const ControlledSettings();
@@ -461,6 +474,13 @@ class DesktopSettings {
       lastTab: lastTab is String ? lastTab : null,
       // 认不出的级别同理回落到「全部」：手改文件写错一个词，最坏结果是多点一次过滤。
       logsFilter: _logLevelNamed(filter),
+      // 几何的合法性（四个数、正尺寸）由 window_geometry 判定；这里只认「是不是一串数字」，
+      // 坏数据当没有记录 —— 窗口会落在默认位置，不会因为手改设置文件而开不出来。
+      fileManagerWindowFrame: windowFrame is List &&
+              windowFrame.length == 4 &&
+              windowFrame.every((Object? value) => value is num)
+          ? <double>[for (final Object? value in windowFrame) (value as num).toDouble()]
+          : null,
     );
   }
 }

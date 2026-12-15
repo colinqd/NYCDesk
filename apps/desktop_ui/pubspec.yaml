@@ -43,6 +43,20 @@ dependencies:
   # 更新的版本要求 Flutter 3.47+，本机 SDK 用不了，所以钉在 0.5.x。
   tray_manager: 0.5.3
   window_manager: 0.5.2
+  # 文件管理要的是**真·OS 顶层窗口**（用户 2026-12-15 反馈：别用 push 路由冒充）。
+  # window_manager 只管当前那一扇窗，不提供多窗口；这个包在 Windows 上起第二个
+  # Flutter 引擎 + 原生顶层窗口，并自带主窗口↔子窗口的方法通道。
+  #
+  # 钉在 0.2.0（2024-12-30）而不是最新的 0.3.1：0.3.x 的 windows/flutter_window.cc
+  # 用了 `flutter::DartProject::set_ui_thread_policy` / `UIThreadPolicy`，那是 Flutter
+  # 3.32 之后才有的嵌入层 API —— 本仓库 SDK 钉在 3.29.3（Dart 3.7.2），实编直接
+  # C2039/C2065（2026-12-15 实测）。0.2.0 用的是同一套公开回调
+  # `DesktopMultiWindowSetWindowCreatedCallback`，能力够用。
+  # 不写 ^：上游改这层 ABI 时不许构建期悄悄换掉。
+  desktop_multi_window: 0.2.0
+  # 文件管理窗口的落位要问「工作区」（不含任务栏的那块）。window_manager 靠它转手，
+  # 但直接用它就得显式声明依赖（否则 depend_on_referenced_packages 报红）。
+  screen_retriever: 0.2.2
   file_selector: ^1.0.4
 
 dev_dependencies:

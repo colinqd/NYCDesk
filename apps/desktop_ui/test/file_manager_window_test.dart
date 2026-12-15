@@ -204,26 +204,31 @@ void main() {
     expect(find.byKey(const Key('fmUp-local')), findsOneWidget);
   });
 
-  testWidgets('会话工具栏的「文件」打开独立窗口，关窗回到会话页', (WidgetTester tester) async {
+  testWidgets('会话工具栏的「文件」开的是真窗口：走窗口通道，不往本页面 push 面板',
+      (WidgetTester tester) async {
+    // 用户 2026-12-15 的原话是「点文件不是独立窗口」。上一版把两栏塞进一层 push
+    // 出来的面板（自绘标题栏 + 遮罩）——在画面里像窗口，但任务栏没有它的一格、
+    // 拖不到另一块屏、也不能被 Alt+Tab 单独切到。这条用例盯的就是那个区别：
+    // 点「文件」必须把「开一扇窗口」这件事交给窗口层，并且**不许**在会话页里出现面板。
+    final FakeFileManagerLauncher launcher = FakeFileManagerLauncher();
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(),
       enterCapture: false,
-      fileManagerFactory: unavailableFileManagerController,
+      fileManagerLauncher: launcher,
     );
 
     expect(find.byKey(const Key('sessionFileManager')), findsOneWidget);
     await tapKey(tester, 'sessionFileManager');
 
-    expect(find.byKey(const Key('fileManagerWindow')), findsOneWidget);
-    expect(find.text('文件管理'), findsOneWidget);
-    expect(find.text('report.txt'), findsOneWidget, reason: '本机栏一打开就有内容');
-    expect(find.byKey(const Key('fmPaneUnavailable-remote')), findsOneWidget,
-        reason: '被控端没接入时，那一栏说明原因而不是空转');
-
-    await tapKey(tester, 'fileManagerClose');
-    expect(find.byKey(const Key('fileManagerWindow')), findsNothing);
-    expect(find.byKey(const Key('sessionFileManager')), findsOneWidget);
+    expect(launcher.opened, hasLength(1), reason: '点一次「文件」开一扇窗口');
+    expect(
+      find.byKey(const Key('fileManagerWindow')),
+      findsNothing,
+      reason: '面板不许塞进会话页（那就是上一版被用户退回来的样子）',
+    );
+    expect(find.byKey(const Key('sessionFileManager')), findsOneWidget,
+        reason: '会话页原地不动：用户一边搬文件一边还要看远端画面');
   });
 
   testWidgets('会话没连上时「文件」是灰的：没有远端可搬文件', (WidgetTester tester) async {
@@ -231,7 +236,6 @@ void main() {
       tester,
       session: sessionSummaryForTests(running: false),
       enterCapture: false,
-      fileManagerFactory: unavailableFileManagerController,
     );
 
     expect(
