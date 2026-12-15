@@ -24,9 +24,7 @@
 ## 1. 版本号
 
 - 唯一版本事实源是仓库根 `VERSION`（当前 `0.6.2`）：Android 的 `versionName` 直接读它，`versionCode` 由它推导。
-- 打包脚本另有 `-Version` 参数，`packaging/windows/build-portable.ps1` 的默认值仍是 `0.1.0-w5`（陈旧）。
-  出包时**必须显式传** `-Version "$(cat VERSION)"`：不传的话，包内 `VERSION` 与 SBOM 的版本会和仓库不一致，
-  包上写的版本与 CHANGELOG/tag 对不上，这一版就没有可信的「这版修了什么」。
+- Windows portable 脚本的 `-Version` 默认直接读取根目录 `VERSION`，避免第二份版本事实源；CI 仍显式读取该文件并传参。验收构建必须带 `-RequireDesktop`，桌面 GUI 缺失时直接失败，不允许退化为 CLI-only。
 - MSIX 的 `Identity/@Version` 由脚本归一成四段数字（`0.5.3` → `0.5.3.0`，见 `packaging/windows/build-msix.ps1`）。
 - 不引入第二份版本事实源：协议版本仍在 `protocol/schema/protocol.toml`，SBOM 读取它并单独记一条组件。
 
@@ -177,20 +175,20 @@ bash tools/release/notes.sh 0.5.3      # 输出该版本的 markdown 段，末�
 | Android | APK | `packaging/android/build-apk.ps1` | `packaging/dist/android/app-debug.apk` 或已签名 release APK |
 | 全平台 | SBOM | `packaging/sbom/gen_cyclonedx.py` | `packaging/dist/sbom/nycdesk-<ver>.cdx.json`（CycloneDX 1.5） |
 
-前置：Windows 需先 `bash tools/build/build_win_media.sh` 产出 `build/win_media/*.exe`。
+前置：Windows 需构建 `nycdesk_host.exe`、`nycdesk_client.exe`、`nycdesk_ffi.dll`，并构建 Go `signaling-windows.exe` 与 `nycdesk-devcert.exe`；随后用 Flutter 3.29.3 构建 `nycdesk_desktop_ui.exe`。验收 portable ZIP 必须包含桌面 GUI、native runtime、局域网 TLS 信令工具和验收清单。
 
 ## 4. 构建命令
 
 ```powershell
 # Windows portable + 生命周期证据
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-portable.ps1 -Version 0.1.0-w5
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-portable.ps1 -Version 0.6.2 -RequireDesktop
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/verify-portable-lifecycle.ps1
 
 # Windows MSIX（无 makeappx 时以 DEFERRED 退出）
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-msix.ps1 -Version 0.1.0-w5
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-msix.ps1 -Version 0.6.2
 
 # SBOM
-python packaging/sbom/gen_cyclonedx.py --version 0.1.0-w5
+python packaging/sbom/gen_cyclonedx.py --version 0.6.2
 
 # Linux / Android（在对应平台上）
 bash packaging/linux/build-linux.sh --appimage
@@ -205,13 +203,13 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 | 项 | 判定 |
 |---|---|
-| 安装 | 解压 zip → 包内 `VERSION` 与版本一致 → `nycdesk_peer.exe --help` 退出码 0 |
-| 升级 | 用新版本 zip 覆盖安装目录 → `VERSION` 变成新版本 → 仍可运行 |
-| 回滚 | 用旧版本 zip 覆盖回去 → `VERSION` 回到旧版本 → 仍可运行 |
+| 安装 | 解压 zip → 包内 `VERSION` 与版本一致 → GUI、host/client/FFI、信令服务、开发证书工具全部存在，逐文件 SHA-256 与 `MANIFEST.txt` 一致 |
+| 升级 | 用新版本 zip 覆盖安装目录 → `VERSION` 变成新版本 → 关键文件齐全且 SHA-256 一致 |
+| 回滚 | 用旧版本 zip 覆盖回去 → `VERSION` 回到旧版本 → 关键文件齐全且 SHA-256 一致 |
 | 卸载 | 删除安装目录 → 目录不存在 |
 
 四项由 `packaging/windows/verify-portable-lifecycle.ps1` 串行执行并写
-`packaging/evidence/20261125/portable-lifecycle.json`。
+`packaging/evidence/portable-lifecycle/portable-lifecycle.json`。
 
 ### MSIX
 
@@ -249,14 +247,16 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 `.github/workflows/release.yml`：
 
-- 触发：推送 `v*` 标签或手动 `workflow_dispatch`。
-- `windows-portable`：MSVC 构建 → portable zip →（尽力）MSIX → 上传。
-- `linux-package`：CMake 构建 common/linux_media → `packaging/linux/build-linux.sh`（缺产物时按 DEFERRED 记录，不红）。
-- `android-package`：`assembleDebug` → 上传 APK。
-- `sbom`：下载 portable 包 → 生成 SBOM 并上传。
-- `release`：汇总产物创建 GitHub Release。
+- 触发：推送 `main` 或手动 `workflow_dispatch`；只生成短期 Actions 验收 artifacts，不创建公开 GitHub Release。
+- `windows-native`：在 `windows-2025` 构建 MSVC native runtime，并构建 `signaling-windows.exe` / `nycdesk-devcert.exe`。
+- `windows-portable`：在 `windows-2022` 下载 native 产物，使用固定 Flutter 3.29.3 构建完整 Windows GUI；`-RequireDesktop` 强制 GUI 存在，再打 portable ZIP 与 CycloneDX SBOM。
+- `android-package`：固定 JDK 17 / Android SDK 34 构建 debug APK 并生成 SHA-256。
+- `linux-package`：当前 Linux peer 尚未落地，按 DEFERRED 记录，不作为 Windows/Android 验收放行条件。
+- **公开 Release 暂停**：本轮 Windows 为未签名 portable、Android 为 debug 签名 APK；不得作为正式发布附件。取得生产签名配置并完成发布验收前，不启用自动 GitHub Release。
 
-> 该 workflow 尚未在远端运行过；首次推送标签后需补运行链接，未跑不算通过。
+Windows ZIP 内的 `Start-NYCDesk-TestServer.ps1` 会在用户本机生成开发 CA 与 TLS 1.3 信令服务，供 Android 与 Windows 在同一可信 LAN 完成配对和连接。详细步骤见 `DOC/plan/NYCDesk-实机验收清单-2026-12-15.md`。
+
+> 本 workflow 尚待本次 PR 合并后首次远端实跑；Actions artifacts 未实际生成前，不宣布安装包交付完成。
 
 ## 8. 发布检查单
 
