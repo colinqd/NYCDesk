@@ -6,8 +6,7 @@ import com.nycdesk.server.core.ApkUpdateVerifier
 import com.nycdesk.server.core.ApkVerification
 import com.nycdesk.server.core.UpdateArtifact
 import com.nycdesk.server.core.UpdateReasons
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class ApkUpdateVerifierTest {

@@ -114,6 +114,34 @@ String? hostLogLineForPanel(String raw) {
   return '$kHostLogPrefix$body';
 }
 
+/// 遮罩后保留的占位：形状与键名都留着，排障时一眼看得出"这里原本有个配对码"。
+const String kLogRedacted = '******';
+
+/// 就地遮掉一行日志里的**配对码值**（键名锚定，不做泛化过滤）。
+///
+/// 为什么在**写入**的地方做、而不是导出/显示时做：遮在导出层的话文件里仍是明文，
+/// 「面板里看到的就是文件里的那些行」这条承诺当场自相矛盾，而且谁都能直接去文件里读明文。
+///
+/// 为什么用键名锚定而不是"看到 6 位数字就遮"：端口（`port=7812`）、帧号、毫秒数都是数字，
+/// 泛化过滤会把排障需要的那半行一起毁掉。宿主真实会打的两种形态都在这张表里：
+/// `pair_code=246810 device_id=…`（`--serve` 注册成功后自报）与命令行里的
+/// `--require-code 246810` / `--pair-code 246810`（`ABCD-2345` 这种带连字符的码也在内）。
+/// 注意 `pair_code_ignored mode=direct` 这类**不是**赋值，不能误遮（正则要求键名后面跟分隔符）。
+String redactLogSecrets(String line) => line.replaceAllMapped(
+      _logSecretValue,
+      (Match match) => '${match[1]}$kLogRedacted',
+    );
+
+final RegExp _logSecretValue = RegExp(
+  r'(?<![A-Za-z0-9_-])'
+  r'((?:--require-code|--pair-code|--pairing-code|pair_code|pairing_code|require_code)'
+  r'\s*[=: ]\s*)'
+  // 合法配对码 6–64 位（数字/字母，允许连字符，见 `--require-code` 的解析）；
+  // 短于 6 位的不是码，不猜着遮。
+  r'([A-Za-z0-9][A-Za-z0-9-]{5,63})',
+  caseSensitive: false,
+);
+
 /// 日志行的级别。只按**行内容**判，不引入结构化日志：现有所有调用点都是
 /// `debugPrint('...')`，改成带级别的 API 要动几十处，而这些行本来就是给人看的。
 enum LogLevel { info, warning, error }
@@ -183,8 +211,12 @@ class LogBuffer extends ChangeNotifier {
   }
 
   /// 一批行一起进缓冲：只通知一次、只落一次盘（补读历史时一批可能是几百行）。
+  ///
+  /// 这里是**唯一的写入点**（面板、落盘、导出都从这批行来），所以配对码的遮罩放在这里：
+  /// 一处遮住，三处同时干净。
   void _addLines(List<String> parts, {bool notify = true}) {
-    for (final String part in parts) {
+    final List<String> lines = parts.map(redactLogSecrets).toList();
+    for (final String part in lines) {
       _lines.addLast(part);
       while (_lines.length > capacity) {
         _lines.removeFirst();
@@ -193,7 +225,7 @@ class LogBuffer extends ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
-    _pending = _pending.then((_) => _append(parts.join('\n')));
+    _pending = _pending.then((_) => _append(lines.join('\n')));
   }
 
   bool _ownHistoryLoaded = false;

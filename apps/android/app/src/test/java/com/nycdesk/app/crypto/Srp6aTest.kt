@@ -6,9 +6,7 @@ import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigInteger
 import java.security.MessageDigest

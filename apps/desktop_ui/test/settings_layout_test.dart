@@ -50,19 +50,17 @@ void main() {
     }
   });
 
-  testWidgets('通用组的内容与顺序：设备信息 → 安全与身份 → 远程解锁 → 诊断 → 关于',
+  testWidgets('通用组的内容与顺序：设备信息 → 安全与身份 → 远程解锁 → 关于（界面预览已删）',
       (WidgetTester tester) async {
     await _pumpFull(tester);
-    final List<double> ys = <String>[
+    expectVerticalOrder(tester, <String>[
       'settingsDeviceInfoCard',
       'settingsIdentitySection',
       'settingsManifestPathField',
       'settingsUnlockServiceSwitch',
-      'settingsDiagnosticsSwitch',
-    ].map((String key) => tester.getTopLeft(find.byKey(Key(key))).dy).toList();
-    for (int i = 1; i < ys.length; ++i) {
-      expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
-    }
+    ]);
+    // 2026-12-15 用户：设置页「界面预览（模拟）」卡片无用，整块删除。
+    expect(find.byKey(const Key('settingsPreviewButton')), findsNothing);
     expect(find.text('关于'), findsOneWidget);
     expect(find.textContaining('Windows / Linux 桌面端'), findsOneWidget);
   });

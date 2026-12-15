@@ -3,11 +3,7 @@ package com.nycdesk.app.view
 import com.nycdesk.app.net.CursorChannel
 
 import com.nycdesk.app.protocol.CursorMsg
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.abs
 

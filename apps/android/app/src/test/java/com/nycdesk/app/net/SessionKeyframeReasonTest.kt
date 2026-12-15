@@ -2,8 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.mediaPacket
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 

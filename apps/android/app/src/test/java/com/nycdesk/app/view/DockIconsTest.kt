@@ -1,8 +1,6 @@
 package com.nycdesk.app.view
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 

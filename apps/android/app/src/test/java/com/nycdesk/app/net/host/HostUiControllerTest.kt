@@ -1,9 +1,6 @@
 package com.nycdesk.app.net.host
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 /** 状态机与启动闸门：每条"不该发生的转移"都必须被忽略且状态不变。 */

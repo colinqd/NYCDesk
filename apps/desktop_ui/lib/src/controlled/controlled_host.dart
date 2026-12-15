@@ -10,10 +10,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
+import '../settings/log_buffer.dart' show redactLogSecrets;
+import 'adopted_host_log.dart' show hostLogDirectory;
+import 'host_log_retention.dart' show pruneHostLogs;
 import 'listen_port.dart' show effectiveListenPort;
 
 /// 宿主报上来的信令链路状态（`signaling_state state=...`）。
@@ -585,7 +589,25 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
         environment: environment,
       ));
     }
-    final File logFile = _newLogFile();
+    // 目录口径按**完整**环境算，与 `_launchArguments` 里的文件通道同一规则：构造函数的
+    // environment 是覆盖项（测试用它指 NYCDESK_HOST_EXE），只拿它拼路径会在覆盖表不含
+    // LOCALAPPDATA 时把日志写到临时目录、而清理去翻另一个目录。
+    final Map<String, String> logEnvironment = <String, String>{
+      ...Platform.environment,
+      ...environment,
+    };
+    // 起宿主之前先收一遍旧日志：每起一次就新建一份，从没人删过（2026-12-14 现场：
+    // 109 份 / 17 MB）。清理自己永不抛异常；这里再包一层是因为"日志清不掉"绝不能
+    // 变成"允许被控点不动"。
+    try {
+      await pruneHostLogs(
+        directory: hostLogDirectory(environment: logEnvironment),
+        onLog: debugPrint,
+      );
+    } on Object {
+      debugPrint('[nycdesk] host.logs cleanup skipped');
+    }
+    final File logFile = _newLogFile(logEnvironment);
     final ControlledSettings current = _settings();
     // 接收目录在宿主启动前建好：让用户能在资源管理器里看到文件会落在哪。建不出来
     // 不阻断——宿主第一次接收时会再试，失败会如实回 file_reject。
@@ -612,11 +634,10 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
 ///
 /// 每次启动一个新文件而不是续写同一个：被控端"上一次为什么挂"与"这一次"是两件事，
 /// 续写会把两次的 stderr 糊在一起，用户贴过来的最后几行常常已经不是这次的。
-File _newLogFile() {
-  final String base = Platform.environment['LOCALAPPDATA'] ??
-      Platform.environment['XDG_STATE_HOME'] ??
-      Directory.systemTemp.path;
-  final Directory dir = Directory('$base${Platform.pathSeparator}NYCDesk');
+File _newLogFile([Map<String, String>? environment]) {
+  // 目录解析复用 [hostLogDirectory]：写在这里、清理在那里必须是同一个目录，否则
+  // 保留策略会安静地清一个空目录，而真正的日志一份都不会少。
+  final Directory dir = hostLogDirectory(environment: environment);
   try {
     dir.createSync(recursive: true);
   } on Object {
@@ -629,6 +650,15 @@ File _newLogFile() {
   final Directory target = dir.existsSync() ? dir : Directory.systemTemp;
   return File('${target.path}${Platform.pathSeparator}host-$stamp.log');
 }
+
+/// 宿主日志文件（`host-*.log`）里的一行：`<ISO 时间> out|err|meta <正文>`。
+///
+/// 抽成函数只为一件事：配对码必须**在写盘之前**遮掉。这份文件是用户报问题时最常发出来的
+/// 那一个，明文码留在里面等于把本次授权贴给所有看过日志的人；遮罩按键名锚定，端口、帧号
+/// 这类数字不受影响（见 [redactLogSecrets]）。`_DartHostProcess` 要真实进程才造得出来，
+/// 这个函数是遮罩可以被断言的那一层。
+String hostLogFileLine(String stamp, String channel, String line) =>
+    '$stamp $channel ${redactLogSecrets(line)}';
 
 class _DartHostProcess implements ControlledHostProcess {
   _DartHostProcess(this._process, {File? logFile})
@@ -674,7 +704,7 @@ class _DartHostProcess implements ControlledHostProcess {
       return;
     }
     try {
-      sink.writeln('${DateTime.now().toIso8601String()} $channel $line');
+      sink.writeln(hostLogFileLine(DateTime.now().toIso8601String(), channel, line));
     } on Object {
       // 磁盘满/句柄失效：日志旁路断了，被控继续跑。
     }

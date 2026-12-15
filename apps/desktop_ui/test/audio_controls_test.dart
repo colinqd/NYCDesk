@@ -33,8 +33,6 @@ Future<void> pumpPanel(
                 layout: const ControlPanelLayout(),
                 onLayoutChanged: (_) {},
                 session: kSession,
-                diagnosticsVisible: false,
-                onDiagnosticsChanged: (_) {},
                 audio: audio,
                 hostAudio: hostAudio,
               ),

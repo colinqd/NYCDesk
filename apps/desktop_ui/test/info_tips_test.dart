@@ -147,8 +147,6 @@ void main() {
           layout: const ControlPanelLayout(),
           onLayoutChanged: (ControlPanelLayout _) {},
           session: sessionSummaryForTests(textureId: 42),
-          diagnosticsVisible: false,
-          onDiagnosticsChanged: (bool _) {},
           localImeEnabled: false,
           onLocalImeChanged: (bool _) {},
         ),

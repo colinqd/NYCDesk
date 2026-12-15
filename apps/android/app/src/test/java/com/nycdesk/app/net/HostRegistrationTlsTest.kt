@@ -1,9 +1,7 @@
 package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.Json
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import java.io.BufferedReader
 import java.io.BufferedWriter

@@ -1,5 +1,5 @@
 // 会话页的两块新外设（互传 / 摄像头）确实出现在控制面板里，
-// 并把「控制面板 + 摄像头小窗 + 诊断」渲染成一张图，给评审看布局。
+// 并把「控制面板 + 摄像头小窗」渲染成一张图，给评审看布局。
 //
 // 这张图是 **widget 渲染**（真实字体从 %WINDIR%\Fonts 载入），不是真机截图：
 // 真机截图需要连上一台被控端，而在这台机器上驱动窗口会碰到用户正在用的桌面。
@@ -10,8 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
-import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
-import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart' show CameraStreamParams;
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
@@ -61,8 +59,6 @@ void main() {
             layout: const ControlPanelLayout(),
             onLayoutChanged: (ControlPanelLayout _) {},
             session: kSession,
-            diagnosticsVisible: false,
-            onDiagnosticsChanged: (bool _) {},
             transfer: transfer,
           ),
         ]),
@@ -74,7 +70,7 @@ void main() {
     expectNoKey('controlPanelCamera');
   });
 
-  testWidgets('把三块界面渲染成一张图（评审用，不是真机截图）',
+  testWidgets('把两块界面渲染成一张图（评审用，不是真机截图）',
       timeout: const Timeout(Duration(minutes: 2)), (WidgetTester tester) async {
     if (!await loadSimHeiFont()) {
       return; // 没有中文字体就不出图：出一张全是方框的图比不出更误导。
@@ -124,24 +120,6 @@ void main() {
     final CameraController camera = CameraController(gateway: _Camera())..bindPeer('DESKTOP-ABC');
     await camera.toggle();
 
-    final QualityDiagnosticsData diagnostics = buildQualityDiagnostics(
-      report: const EffectiveQualityReport(
-        configuredWidth: 1280,
-        configuredKbps: 2000,
-        appliedWidth: 1280,
-        appliedKbps: 2000,
-        encoderWidth: 1280,
-        encoderHeight: 720,
-        actualKbps: 1850,
-      ),
-      adaptive: const SenderAdaptiveState(
-        targetKbps: 200,
-        targetFps: 30,
-        targetWidth: 640,
-        lastDowngradeReason: 'loss>5%',
-      ),
-    );
-
     final GlobalKey boundaryKey = GlobalKey();
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData(fontFamily: 'SimHei', useMaterial3: true),
@@ -154,15 +132,8 @@ void main() {
               layout: const ControlPanelLayout(x: 0.02, y: 0.04),
               onLayoutChanged: (ControlPanelLayout _) {},
               session: kSession,
-              diagnosticsVisible: true,
-              onDiagnosticsChanged: (bool _) {},
               transfer: transfer,
               onDisconnect: () {},
-            ),
-            Positioned(
-              left: 360,
-              top: 24,
-              child: DiagnosticsPanel(rows: diagnostics.rows, warns: diagnostics.warns),
             ),
             CameraWindow(controller: camera, initialOffset: const Offset(380, 430)),
           ]),
@@ -171,13 +142,10 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // 布局自检：三块面板不许互相压住（评审图上一压就等于白画）。
+    // 布局自检：两块面板不许互相压住（评审图上一压就等于白画）。
     final Rect panelRect = tester.getRect(find.byKey(const Key('controlPanel')));
-    final Rect diagnosticsRect = tester.getRect(find.byKey(const Key('diagnosticsOverlay')));
     final Rect cameraRect = tester.getRect(find.byKey(const Key('cameraWindow')));
-    expect(panelRect.overlaps(diagnosticsRect), isFalse);
     expect(panelRect.overlaps(cameraRect), isFalse);
-    expect(diagnosticsRect.overlaps(cameraRect), isFalse);
 
     final int written = await capturePng(
       tester,

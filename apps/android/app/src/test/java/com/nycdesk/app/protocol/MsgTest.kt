@@ -1,9 +1,7 @@
 package com.nycdesk.app.protocol
 
 import com.nycdesk.app.input.NormalizedPoint
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class MsgTest {

@@ -6,12 +6,8 @@ import com.nycdesk.app.protocol.FileRejectReason
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
-import org.junit.Assert.fail
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean

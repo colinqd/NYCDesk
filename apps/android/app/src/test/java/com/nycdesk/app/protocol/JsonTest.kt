@@ -1,7 +1,6 @@
 package com.nycdesk.app.protocol
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.*
 import org.junit.Test
 
 class JsonTest {

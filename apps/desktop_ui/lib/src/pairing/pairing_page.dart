@@ -67,7 +67,6 @@ class PairingPage extends StatefulWidget {
     this.controlled,
     this.controller,
     this.embedded = false,
-    this.showDiagnostics = false,
     this.panelLayoutStore,
     this.endpointRevision = 0,
     this.fileTransfer,
@@ -95,9 +94,6 @@ class PairingPage extends StatefulWidget {
 
   /// 嵌在应用壳的导航布局里：不画自己的 Scaffold/AppBar（壳已经有导航与状态条）。
   final bool embedded;
-
-  /// 会话里是否叠加诊断层（来自设置页的开关）。
-  final bool showDiagnostics;
 
   /// 会话浮动面板的布局落盘；null = 只活在这一次页面里（测试默认）。
   final ControlPanelLayoutStore? panelLayoutStore;
@@ -749,7 +745,6 @@ class _PairingPageState extends State<PairingPage> {
             cursorSource: widget.gateway is CursorSource ? widget.gateway as CursorSource : null,
             relativePointer: widget.gateway.relativePointer,
             embedded: widget.embedded,
-            showDiagnostics: widget.showDiagnostics,
             panelLayoutStore: widget.panelLayoutStore,
           );
         }

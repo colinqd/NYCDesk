@@ -33,6 +33,7 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.ViewGroup
@@ -80,6 +81,7 @@ import com.nycdesk.app.media.AndroidFrameSource
 import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
+import com.nycdesk.app.media.CameraPlayback
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.ParameterSetCache
@@ -172,14 +174,12 @@ import com.nycdesk.app.session.UnlockSecretStore
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.AppShell
 import com.nycdesk.app.view.BackPolicy
-import com.nycdesk.app.view.CameraDock
-import com.nycdesk.app.view.CameraDockFrame
-import com.nycdesk.app.view.CameraDockOffset
-import com.nycdesk.app.view.CameraPreviewLayout
+import com.nycdesk.app.view.CameraCanvasView
+import com.nycdesk.app.view.CameraWindowLayout
+import com.nycdesk.app.view.CameraWindowPlace
 import com.nycdesk.app.view.CameraProblemText
 import com.nycdesk.app.view.CameraSurfaceGate
-import com.nycdesk.app.view.CameraSurfaceTarget
-import com.nycdesk.app.view.chooseCameraSurfaceTarget
+import com.nycdesk.app.view.CameraViewport
 import com.nycdesk.app.view.ConnectLog
 import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
@@ -503,37 +503,38 @@ class MainActivity : Activity() {
     /// 音频诊断行的节拍计数（每 5 拍打一行，避免每秒刷屏）。
     private var audioDiagTicks = 0
 
-    // ---- 摄像头画中画（2026-12-09：用户报「点了摄像头没有画面」）----
+    // ---- 摄像头浮窗（2026-12-14：整个会话唯一一块画布，可拖动/可缩放/位置持久化）----
     //
     // 摄像头是**第二路视频流**（stream_id=1），与桌面共用一条通道但各自组帧。它的解码器与
     // Surface 都独立于桌面那一块：换桌面分辨率/重建桌面解码器不许影响它，反之亦然。
-    private lateinit var cameraPanel: FrameLayout
+    private lateinit var cameraCanvas: CameraCanvasView
 
-    /**
-     * 摄像头小窗被拖到哪儿了（相对默认位置的像素位移，见 [CameraDock]）。
-     *
-     * 存「偏移」而不是「绝对坐标」：默认位置每次布局都按 stage 重算，转屏后用户的
-     * 「往左挪了一点」这个意愿仍然成立，存绝对坐标则会把它解释成一个新位置。
-     */
-    private var cameraDock = CameraDockOffset(0, 0)
-    private lateinit var cameraSurface: SurfaceView
+    /** 浮窗外层：标题条 + × / 复位 + 画面。拖动与 pinch 都落在它身上。 */
+    private lateinit var cameraWindow: FrameLayout
 
-    /**
-     * 控制页上的摄像头预览。
-     *
-     * 用户 2026-12-11 报「摄像头按钮不好用，没有打开小窗口，也没有图像」：采集没问题
-     * （宿主日志 `camera_tx frames=272`），问题是小窗只建在画面层，控制页上没有落点。
-     * 这块 Surface 与画面层小窗共用 [cameraDecoderSlot]（按 surface 身份拆装）。
-     */
-    private var controlCameraSurface: SurfaceView? = null
-    private lateinit var cameraLabel: TextView
+    /** 浮窗当前位置与宽度（按可视区比例存，见 [CameraWindowLayout]）。 */
+    private var cameraWindowPlace = CameraWindowPlace(0f, 0f, 0f)
+
+    /** 画面真实宽高比：窗口高度由它推出，所以缩放不会把画面拉变形。 */
+    private var cameraAspect = CameraWindowLayout.DEFAULT_ASPECT
+
+    /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
+    private lateinit var sessionHost: FrameLayout
     private val cameraDecoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
+
+    /**
+     * 画布的帧分发口：只交给当前绑着的解码器，不看任何页面/窗口的可见性（NYCD-263）。
+     *
+     * 改前这里判的是「画面页那块浮动小窗是否可见」，于是「帧到不到画布上」取决于**另一个
+     * 页面**上的一个 View；它在控制页上的取值只是一个巧合的布尔值，没有任何东西保证。
+     */
+    private val cameraPlayback = CameraPlayback(cameraDecoderSlot)
     private var cameraFirstFrame = false
     private var cameraShownFrames = 0L
     private var cameraStartedAtMs = 0L
-    private var cameraAspect = CameraPreviewLayout.DEFAULT_ASPECT
     private var cameraProblem = ""
     private var cameraLastSize: VideoSize? = null
+    private lateinit var cameraTitle: TextView
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -1015,22 +1016,14 @@ class MainActivity : Activity() {
             updateVideoPlaceholder()
             refreshAudioRate()
             watchFirstFrame()
-            watchCameraFirstFrame()
-            // 摄像头这一路的实测帧率：小字上写着「相机 12/s」时，那是**真的在来帧**的证据，
-            // 而不是「按钮亮着」。画面在小窗里，这行字是同一件事的读数。
-            val frames = session?.cameraFrames ?: lastCameraFrames
-            mediaSwitches.camera.setRate((frames - lastCameraFrames).toInt().coerceAtLeast(0))
-            lastCameraFrames = frames
-            if (cameraFirstFrame && ::cameraLabel.isInitialized) {
-                val shown = cameraLabelText()
-                if (cameraLabel.text != shown) cameraLabel.text = shown
-            }
+            // 摄像头那一路的节拍不在这里：画布在控制页，而这一拍只在画面页跑
+            // （所以 2026-12-14 停在控制页时，「没有画面」一行日志都没有）。见 [cameraWatchTick]。
             applyMediaUi()
             if (connected) videoDiagHandler.postDelayed(this, VIDEO_DIAG_TICK_MS)
         }
     }
 
-    /// 上一次 1 秒节拍看到的摄像头完整帧数（差值 = 帧率）。
+    /// 上一次 1 秒节拍看到的摄像头完整帧数（差值 = 帧率，只在 [cameraWatchTick] 里读写）。
     private var lastCameraFrames: Long = 0
 
     /**
@@ -1930,6 +1923,11 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        // 摄像头浮窗挂在**两个页面的共同父容器**上：控制页与画面页看的是同一块画布，
+        // 且它在两页之上浮动（挂进 stage 就只有画面页看得见，2026-12-11 的坑）。
+        sessionHost = host
+        host.addView(buildCameraWindow())
+        host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeCameraWindow() }
         renderServerRow()
         renderDirectTargetRow()
         renderConnectionHistory()
@@ -3127,19 +3125,9 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 摄像头开关：发 camera_start / camera_stop，结果以 camera_state 为准。 */
-    private fun onCameraToggled() {
-        val reason = mediaSwitches.toggleCamera(session)
-        Log.i("NYCDESK", "dock_tap=camera phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
-        if (reason != null) showError(reason) else clearErrorIfMedia()
-        applyMediaUi()
-    }
-
     /** 两个开关的界面投影：小字、强调色、读屏文案三者一起刷。 */
     private fun applyMediaUi() {
-        val camera = mediaSwitches.camera
-        val audio = mediaSwitches.audio
-        applyCameraPanel()
+        applyCameraWindow()
         // 控制页的「声音 / 摄像头」与底栏是同一份状态（都读 [mediaSwitches]）：一处变，
         // 另一处必须在同一拍变，否则两个页面会各说各话。
         applyControlUi()
@@ -4631,7 +4619,6 @@ class MainActivity : Activity() {
         stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyVideoGeometry()
             placeSheet()
-            placeCameraPanel()
             // 鼠标面板仍是归一化锚点：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
             // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
@@ -4689,9 +4676,8 @@ class MainActivity : Activity() {
         }
         stage.addView(pad)
         inputPad = pad
-
-        // 摄像头画中画：压在输入面之上（它自己要能收点击，见 × 按钮），在面板与底栏之下。
-        stage.addView(buildCameraPanel())
+        // 摄像头画布不在这里：它是控制页通道卡的一块（见 buildCameraCanvas）。
+        // 2026-12-14 之前这里还挂着第二块浮动小窗，两处都能接流，已整段删除。
         // 判定器只认这两个字段：放大到有得挪了吗（双指平移 vs 滚远端页面），
         // 以及位移换算成几格。
         pad.panMode = viewport.isPannable
@@ -4825,223 +4811,288 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 摄像头画中画（第二路视频流，stream_id=1）。
+     * 摄像头浮窗（第二路视频流 stream_id=1）—— **整个会话唯一的一块画布**。
      *
-     * 为什么是「小窗」而不是「切整屏」：桌面画面是主控端真正在操作的东西，摄像头是旁证
-     * （看对方的脸/环境）。切走整屏会让正在做的手势丢掉参照物，而用户没有第二个「回桌面」
-     * 的按钮。位置与尺寸由 [CameraPreviewLayout] 算（纯几何、JVM 单测钉死）。
+     * 用户 2026-12-14 两句话定形：先是「需要使用的播放画布是在文件按钮下面」，随后是
+     * 「显示画布不是浮动的可移动，也不能进行缩放，所以显示不全」。所以入口留在控制页的通道卡
+     * （「文件互传」那一行就是入口），画面本身做成**浮窗**：可拖、可 pinch 缩放、位置与尺寸
+     * 持久化、越界自动拉回（几何判据全在 [CameraWindowLayout]，纯 JVM 单测）。
      *
-     * 为什么它必须可点击：输入面铺满整个 stage，一块不可点击的小窗会把点击漏给桌面 ——
-     * 用户在摄像头画面上点一下，远端的桌面就挨了一下。× 与底栏那一枚是**同一件事**
-     * （关掉被控端摄像头）：拆成「收起小窗」与「关摄像头」两个状态，用户就分不清
-     * 「画面没了但摄像头还亮着」和「已经关了」，而前者意味着别人的摄像头还开着。
+     * 呈现细节（TextureView、底色在父容器、letterbox）都在 [CameraCanvasView] 里 —— 那里有
+     * 自己的用例，因为 2026-12-14 一次 `TextureView.setBackgroundColor` 把整个 App 崩在
+     * `onCreate` 上，而这条路径原先没有任何测试碰过。
      */
-    private fun buildCameraPanel(): View {
-        val bar = CameraPreviewLayout.barPx(resources.displayMetrics.density)
-        val panel = FrameLayout(this).apply {
+    private fun buildCameraWindow(): View {
+        val bar = cameraTitleBarPx()
+        val window = FrameLayout(this).apply {
             background = roundedBox(Color.parseColor("#E60D1117"))
             visibility = View.GONE
-            contentDescription = "摄像头画面"
+            contentDescription = "摄像头浮窗"
             isClickable = true
-            isFocusable = false
         }
-        cameraPanel = panel
-        attachCameraDrag(panel)
-        cameraSurface = SurfaceView(this).apply {
-            // 下边距 = 控件条的高度：画面区恰好是「面板 − 控件条」，× 与 label 落在条上而不是画面上
-            // （用 padding 不行 —— FrameLayout 的 BOTTOM 重力也按 padding 算，两者会重新叠在一起）。
+        cameraWindow = window
+        val canvas = CameraCanvasView(
+            this,
+            onSurfaceAvailable = { surface ->
+                // 画布只有一块：SurfaceTexture 可用了、摄像头开着，就该接流 —— 没有第二块面要挑。
+                if (mediaSwitches.camera.isOn) launchCameraDecoder(surface)
+            },
+            onSurfaceGone = { surface -> cameraPlayback.onSurfaceGone(surface) },
+        ).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
             ).apply { bottomMargin = bar }
         }
-        // 与桌面那块同一个教训：Surface 会被系统重建，解码器必须按 surface 身份拆装，
-        // 否则新 Surface 上的解码器绑的是一块已经销毁的旧 Surface（画面永久黑、日志无错）。
-        cameraSurface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) = launchCameraDecoder(holder.surface)
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                cameraDecoderSlot.releaseIf(holder.surface)
-            }
-        })
-        panel.addView(cameraSurface)
-        cameraLabel = TextView(this).apply {
-            text = "摄像头：等待画面…"
-            textSize = 11f
+        cameraCanvas = canvas
+        window.addView(canvas)
+
+        cameraTitle = TextView(this).apply {
+            text = "摄像头"
+            textSize = 12f
             setTextColor(Color.parseColor("#C9D1D9"))
-            setBackgroundColor(Color.parseColor("#B3010409"))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bar).apply {
-                gravity = Gravity.BOTTOM
+            setPadding(dp(8), 0, 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, bar,
+            )
+        }
+        window.addView(cameraTitle)
+        window.addView(barButton("复位") { resetCameraWindow() }.apply {
+            contentDescription = "摄像头浮窗复位：回到默认位置与大小"
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bar).apply {
+                gravity = Gravity.TOP or Gravity.END
                 rightMargin = bar
             }
-        }
-        panel.addView(cameraLabel)
-        panel.addView(TextView(this).apply {
+            textSize = 11f
+        })
+        window.addView(TextView(this).apply {
             text = "×"
             textSize = 16f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#F0F6FC"))
-            setBackgroundColor(Color.parseColor("#B3010409"))
-            contentDescription = "关闭摄像头画面（同时关闭被控端摄像头）"
+            contentDescription = "关闭摄像头（同时关闭被控端摄像头）"
             layoutParams = FrameLayout.LayoutParams(bar, bar).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
+                gravity = Gravity.TOP or Gravity.END
             }
-            setOnClickListener { onCameraToggled() }
+            setOnClickListener { onCameraWindowClose() }
         })
-        return panel
+        attachCameraWindowGestures(window)
+        return window
+    }
+
+    /** 标题条高度：够放下「复位」与 × 的点击热区，又不白占画面。 */
+    private fun cameraTitleBarPx(): Int = dp(32)
+
+    /** 当下可视区（宿主容器的尺寸 + 画面比例 + 标题条）：拖动与缩放都按同一份几何算。 */
+    private fun cameraViewport(): CameraViewport =
+        CameraViewport(sessionHost.width, sessionHost.height, cameraAspect, cameraTitleBarPx())
+
+    /**
+     * 拖动 + pinch：位移换算成交给 [CameraWindowLayout] 的像素，几何与夹取都在那里。
+     *
+     * × 与「复位」是子 View，会先把事件吃掉，所以拖动/缩放只落在画面与标题条上（正是用户
+     * 说的「拖动标题栏/画面」）。
+     */
+    private fun attachCameraWindowGestures(window: View) {
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val factor = detector.scaleFactor
+                    if (!factor.isFinite() || factor <= 0f) return false
+                    cameraWindowPlace = CameraWindowLayout.scale(
+                        cameraWindowPlace,
+                        factor,
+                        cameraViewport(),
+                    )
+                    placeCameraWindow()
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) = persistCameraWindowPlace()
+            },
+        )
+        var lastX = 0f
+        var lastY = 0f
+        window.setOnTouchListener { _, ev ->
+            scaleDetector.onTouchEvent(ev)
+            if (scaleDetector.isInProgress) {
+                lastX = ev.rawX
+                lastY = ev.rawY
+                return@setOnTouchListener true
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = ev.rawX
+                    lastY = ev.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - lastX).toInt()
+                    val dy = (ev.rawY - lastY).toInt()
+                    lastX = ev.rawX
+                    lastY = ev.rawY
+                    if (dx != 0 || dy != 0) {
+                        cameraWindowPlace = CameraWindowLayout.drag(
+                            cameraWindowPlace,
+                            dx,
+                            dy,
+                            cameraViewport(),
+                        )
+                        placeCameraWindow()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> persistCameraWindowPlace()
+            }
+            true
+        }
+    }
+
+    /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
+    private fun resetCameraWindow() {
+        cameraWindowPlace = CameraWindowLayout.defaultPlace()
+        placeCameraWindow()
+        persistCameraWindowPlace()
+    }
+
+    /** 浮窗的 ×：关掉被控端摄像头（不是"收起窗口"——画面没了但摄像头还亮着是最坏的状态）。 */
+    private fun onCameraWindowClose() {
+        val reason = mediaSwitches.toggleCamera(session)
+        Log.i(TAG, "camera_window_close phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
+        if (reason != null) showError(reason) else clearErrorIfMedia()
+        applyMediaUi()
+    }
+
+    private fun loadCameraWindowPlace(): CameraWindowPlace {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        return CameraWindowLayout.decode(
+            prefs.getFloat(KEY_CAMERA_WINDOW_X, -1f),
+            prefs.getFloat(KEY_CAMERA_WINDOW_Y, -1f),
+            prefs.getFloat(KEY_CAMERA_WINDOW_W, -1f),
+        )
+    }
+
+    private fun persistCameraWindowPlace() {
+        if (cameraWindowPlace.widthFraction <= 0f) return
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putFloat(KEY_CAMERA_WINDOW_X, cameraWindowPlace.leftFraction)
+            .putFloat(KEY_CAMERA_WINDOW_Y, cameraWindowPlace.topFraction)
+            .putFloat(KEY_CAMERA_WINDOW_W, cameraWindowPlace.widthFraction)
+            .apply()
+    }
+
+    /** 按当前摆放（比例）与会话层尺寸摆浮窗；夹过之后把比例写回，下一次排版从合法值开始。 */
+    private fun placeCameraWindow() {
+        if (!::cameraWindow.isInitialized || !::sessionHost.isInitialized) return
+        if (cameraWindow.visibility != View.VISIBLE) return
+        if (sessionHost.width <= 0 || sessionHost.height <= 0) return
+        val rect = CameraWindowLayout.rect(cameraWindowPlace, cameraViewport())
+        if (rect.isEmpty) return
+        cameraWindow.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height).apply {
+            leftMargin = rect.left
+            topMargin = rect.top
+        }
+        cameraWindowPlace = CameraWindowPlace(
+            leftFraction = rect.left.toFloat() / sessionHost.width,
+            topFraction = rect.top.toFloat() / sessionHost.height,
+            widthFraction = rect.width.toFloat() / sessionHost.width,
+        )
     }
 
     /**
-     * 小窗的显隐与几何：**唯一**入口，状态从 [MediaSwitches.camera] 推（界面不自己攒一份）。
+     * 浮窗的显隐与接流：**唯一**入口，状态从 [MediaSwitches.camera] 推（界面不自己攒一份）。
      *
      * 每次进入「开着」都要把计时与读数归零：上一轮的首帧兜底/问题文案属于上一轮，
-     * 留着会让第二轮一开就显示「4 秒没有画面」。
+     * 留着会让第二轮一开就说「4 秒没有画面」。位置与尺寸从持久化读回，所以「下次打开还是
+     * 上次摆的样子」。
      */
-    private fun applyCameraPanel() {
-        if (!::cameraPanel.isInitialized) return
+    private fun applyCameraWindow() {
+        if (!::cameraWindow.isInitialized) return
         val on = mediaSwitches.camera.isOn
-        val wasVisible = cameraPanel.visibility == View.VISIBLE
+        val wasVisible = cameraWindow.visibility == View.VISIBLE
         if (on && !wasVisible) {
             cameraStartedAtMs = SystemClock.elapsedRealtime()
             cameraFirstFrame = false
             cameraShownFrames = 0
             cameraLastSize = null
             cameraProblem = ""
-            cameraLabel.text = "摄像头：等待画面…"
+            lastCameraFrames = session?.cameraFrames ?: 0L
+            cameraWindowPlace = loadCameraWindowPlace()
+            cameraWatchHandler.removeCallbacks(cameraWatchTick)
+            cameraWatchHandler.postDelayed(cameraWatchTick, CAMERA_WATCH_TICK_MS)
         }
-        cameraPanel.visibility = if (on) View.VISIBLE else View.GONE
+        cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
             cameraStartedAtMs = 0
-            cameraDecoderSlot.release()
             // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
             // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
             // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
+            cameraPlayback.release()
             session?.resetCameraSets()
+            cameraWatchHandler.removeCallbacks(cameraWatchTick)
+            return
         }
-        // 关掉再打开时 Surface **没有**销毁（面板只是 GONE），`surfaceCreated` 不会再回调一次 —
-        // 只认那一个入口的话，第二轮永远建不出解码器（实测 `camera_no_frame … decoder=false`）。
-        // 所以这里补一条：Surface 已经有效就直接建。已有解码器时不重建（判据在 CameraSurfaceGate）。
-        // 控制页在前台时接流的是控制页那一块（见 [chooseCameraSurfaceTarget]）：这里让路，
-        // 否则每次刷新都会把解码器抢回看不见的小窗，用户那头就是「有按钮没图像」。
-        val controlShowing = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE
-        if (!controlShowing && ::cameraSurface.isInitialized) {
-            val surface = cameraSurface.holder.surface
-            if (CameraSurfaceGate.shouldLaunch(
-                    panelVisible = on,
-                    surfaceValid = surface != null && surface.isValid,
-                    hasDecoder = cameraDecoderSlot.current() != null,
-                )
-            ) {
-                launchCameraDecoder(surface)
+        placeCameraWindow()
+        // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
+        // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
+        val surface = cameraCanvas.surface
+        if (surface != null &&
+            CameraSurfaceGate.shouldLaunch(
+                panelVisible = on,
+                surfaceValid = surface.isValid,
+                hasDecoder = cameraPlayback.hasDecoder(),
+            )
+        ) {
+            launchCameraDecoder(surface)
+        }
+    }
+
+    private val cameraWatchHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 画布自己的 1 秒节拍：首帧兜底 + 实测帧率。
+     *
+     * 为什么必须挂在画布这一侧：改前首帧兜底只跑在画面页的每秒节拍里，于是用户停在控制页、
+     * 画布黑着的时候，日志里**一行都没有**（2026-12-14 现场：两次 `control_tap=camera`，
+     * 没有 `camera_first_frame`，也没有 `camera_no_frame`）。
+     */
+    private val cameraWatchTick = object : Runnable {
+        override fun run() {
+            if (!connected || !mediaSwitches.camera.isOn || cameraFirstFrame) return
+            val frames = session?.cameraFrames ?: lastCameraFrames
+            mediaSwitches.camera.setRate((frames - lastCameraFrames).toInt().coerceAtLeast(0))
+            lastCameraFrames = frames
+            if (::cameraTitle.isInitialized) {
+                val size = cameraLastSize
+                val sizeText = if (size != null) " " + size.width + "×" + size.height else ""
+                cameraTitle.text = "摄像头" + sizeText + " · " + mediaSwitches.camera.rate + " 帧/秒"
             }
-        }
-        placeCameraPanel()
-    }
-
-    /**
-     * 让小窗能被拖动（用户 2026-12-12：「画面需要浮动，避免误触直接退出」）。
-     *
-     * 为什么「误触退出」和小窗不动有关：小窗必须吃掉落在它身上的点击（否则每一次点它
-     * 都会漏成远端桌面的一次真实点击），所以它压住哪块桌面，「点那儿没反应」就发生在哪块。
-     * 用户能把它挪开，冲突就由用户自己解掉，而不是去猜一个「不会挡事」的固定位置。
-     *
-     * 阈值用系统触摸斜距：小于它的位移是按下时的抖动，仍按点击处理（被小窗吃掉），
-     * 否则「轻点一下」会变成「把画面挪歪 3px」，点了等于没点。
-     */
-    private fun attachCameraDrag(panel: View) {
-        val slop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
-        var downRawX = 0f
-        var downRawY = 0f
-        var startDock = CameraDockOffset(0, 0)
-        var dragging = false
-        panel.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawX = ev.rawX
-                    downRawY = ev.rawY
-                    startDock = cameraDock
-                    dragging = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (ev.rawX - downRawX).toInt()
-                    val dy = (ev.rawY - downRawY).toInt()
-                    if (dragging || CameraDock.isDrag(dx, dy, slop)) {
-                        dragging = true
-                        cameraDock = CameraDockOffset(startDock.dx + dx, startDock.dy + dy)
-                        placeCameraPanel()
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    // 收尾时再摆一次：拖动途中 stage 可能刚好被重新测量，最后落点以这一刻为准。
-                    if (dragging) placeCameraPanel()
-                    dragging = false
-                }
-            }
-            // 恒返回 true：小窗的职责就是吃掉落在它身上的所有触摸（见方法注释）。
-            true
+            // 1 Hz 诊断行：把「帧在不在到、解没解、排了多长、上屏慢不慢」压成一行。
+            // 判据见 reports/NYCD-263.md「延迟读数怎么读」：queued 涨 = 解码/上屏跟不上，
+            // queued 低而 fps 低 = 编码/网络（宿主那一侧）。
+            val decoder = cameraDecoderSlot.current()
+            Log.i(
+                TAG,
+                "camera_stat fps=" + mediaSwitches.camera.rate +
+                    " frames=" + frames +
+                    " in=" + cameraPlayback.framesIn +
+                    " delivered=" + cameraPlayback.framesDelivered +
+                    " queued=" + (decoder?.queuedFrames ?: -1) +
+                    " latency=" + (decoder?.latencySummary ?: "n/a"),
+            )
+            watchCameraFirstFrame()
+            applyMediaUi()
+            cameraWatchHandler.postDelayed(this, CAMERA_WATCH_TICK_MS)
         }
     }
 
-    /** 按 stage 尺寸与真实宽高比摆小窗；尺寸没变就不动（每秒一次的节拍不该引起重排）。 */
-    private fun placeCameraPanel() {
-        if (!::cameraPanel.isInitialized || !::stage.isInitialized) return
-        if (cameraPanel.visibility != View.VISIBLE) return
-        val rect = CameraPreviewLayout.rect(
-            stage.width, stage.height, cameraAspect, resources.displayMetrics.density,
-        )
-        if (rect.isEmpty) return
-        val height = CameraPreviewLayout.panelHeight(rect, resources.displayMetrics.density)
-        val baseTop = rect.top + safeTopPx()
-        // 用户的拖动只提供「意愿」，落点永远由 CameraDock 夹进 stage：转屏/分屏把 stage
-        // 压小之后，上一轮拖到底部的偏移必须被拉回来，而不是把面板留在屏幕外（那就再也摸不到它）。
-        val frame = CameraDockFrame(
-            baseLeft = rect.left, baseTop = baseTop,
-            panelWidth = rect.width, panelHeight = height,
-            stageWidth = stage.width, stageHeight = stage.height,
-        )
-        cameraDock = CameraDock.clamp(cameraDock, frame)
-        val left = rect.left + cameraDock.dx
-        val top = baseTop + cameraDock.dy
-        if (samePanelLayout(cameraPanel.layoutParams, rect.width, height, left, top)) return
-        cameraPanel.layoutParams = FrameLayout.LayoutParams(rect.width, height).apply {
-            leftMargin = left
-            topMargin = top
-        }
-    }
+    private val CAMERA_WATCH_TICK_MS = 1_000L
 
-    /**
-     * 相机小窗的布局参数是否已经等于目标尺寸与位置（相等就别重设，见 [placeCameraPanel]）。
-     *
-     * 为什么拆成函数：五个条件写在 `if` 里会撞 detekt 的 ComplexCondition（阈值 4），
-     * 而这些条件本来就是一个「同一个布局」的判据，给个名字比拆成两层 if 更说得清。
-     */
-    private fun samePanelLayout(
-        params: ViewGroup.LayoutParams?,
-        width: Int,
-        height: Int,
-        left: Int,
-        top: Int,
-    ): Boolean = params is FrameLayout.LayoutParams &&
-        params.width == width &&
-        params.height == height &&
-        params.leftMargin == left &&
-        params.topMargin == top
-
-    /**
-     * 屏幕顶部不可被遮挡的高度（刘海/挖孔）。沉浸式全屏下系统栏不占位，但**挖孔区**仍然会
-     * 把压在里面的那一截画成黑色 —— 小窗贴 12dp 摆正是挖孔那一带，用户会看到「画面少了一条」。
-     */
-    private fun safeTopPx(): Int =
-        if (Build.VERSION.SDK_INT < 28) 0 else cameraPanel.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0
-
-    /** 给摄像头小窗接一个解码器（与桌面那一块同一个 [VideoDecoder]，只是 Surface 不同）。 */
+    /** 给摄像头画布接一个解码器（与桌面那一块同一个 [VideoDecoder]，只是 Surface 不同）。 */
     private fun launchCameraDecoder(surface: android.view.Surface) {
         runOnUiThread {
-            if (!connected || !::cameraPanel.isInitialized) return@runOnUiThread
-            // 接流的可能是控制页上的预览那一块：这里只认「摄像头开着」，不再认
-            // 「画面层小窗可见」—— 后者会把控制页上的预览永远挡在门外。
+            if (!connected || !::cameraCanvas.isInitialized) return@runOnUiThread
             if (!mediaSwitches.camera.isOn) return@runOnUiThread
-            cameraDecoderSlot.acquire(surface) {
+            val created = cameraPlayback.onSurfaceReady(surface) {
                 VideoDecoder(
                     surface = surface,
                     onFirstFrame = {
@@ -5051,13 +5102,11 @@ class MainActivity : Activity() {
                         Log.i(
                             TAG,
                             "camera_first_frame frames=" + cameraShownFrames +
+                                " delivered=" + cameraPlayback.framesDelivered +
                                 " size=" + (cameraLastSize?.let { it.width.toString() + "x" + it.height }
                                     ?: "unknown"),
                         )
-                        runOnUiThread {
-                            cameraLabel.text = cameraLabelText()
-                            applyMediaUi()
-                        }
+                        runOnUiThread { applyMediaUi() }
                     },
                     onError = { message ->
                         cameraProblem = CameraProblemText.reason(
@@ -5067,7 +5116,6 @@ class MainActivity : Activity() {
                         )
                         Log.w(TAG, "camera_decoder_failed reason=$message")
                         runOnUiThread {
-                            cameraLabel.text = cameraLabelText()
                             mediaSwitches.camera.noteProblem(cameraProblem)
                             showError(cameraProblem)
                             applyMediaUi()
@@ -5076,10 +5124,10 @@ class MainActivity : Activity() {
                     onVideoSizeChanged = { size ->
                         if (size.width > 0 && size.height > 0) {
                             cameraLastSize = size
-                            cameraAspect = size.width.toFloat() / size.height.toFloat()
                             runOnUiThread {
-                                cameraLabel.text = cameraLabelText()
-                                placeCameraPanel()
+                                cameraAspect = size.width.toFloat() / size.height.toFloat()
+                                cameraCanvas.applyVideoSize(size.width, size.height)
+                                placeCameraWindow()
                             }
                         }
                     },
@@ -5092,28 +5140,31 @@ class MainActivity : Activity() {
                     hintHeight = 480,
                     // 摄像头这一路**自己**的参数集（不是桌面那份）：中途新建的解码器要能
                     // 在 configure 时就拿到 SPS/PPS，不靠对端下一颗 IDR 重发（COL-264/NYCD-256）。
-                ).withParameterSets(session?.cameraSets).also { it.start() }
+                ).apply { diagLabel = "camera" }.withParameterSets(session?.cameraSets).also { it.start() }
             }
-        }
-    }
-
-    /** 小窗底部那行字：有画面就报真实尺寸，没有就说没有（绝不写「已开」冒充有画面）。 */
-    private fun cameraLabelText(): String {
-        if (cameraProblem.isNotEmpty()) return cameraProblem
-        val size = cameraLastSize
-        return if (cameraFirstFrame && size != null) {
-            "摄像头 " + size.width + "×" + size.height + " · " + cameraShownFrames + " 帧"
-        } else {
-            "摄像头：等待画面…"
+            if (created) {
+                // 「有没有画面」要能从日志分辨：绑的是哪一块 Surface、之前已经交付了几帧。
+                // 2026-12-14 的现场里这两样都读不出来，只能靠猜。
+                Log.i(
+                    TAG,
+                    "camera_decoder_bind surface=" + System.identityHashCode(surface) +
+                        " canvas=" + (cameraCanvas.surface?.let { System.identityHashCode(it) } ?: 0) +
+                        " delivered=" + cameraPlayback.framesDelivered +
+                        " in=" + cameraPlayback.framesIn,
+                )
+            }
         }
     }
 
     /**
      * 首帧兜底：被控端答应了 `Streaming` 不等于帧到了主控端。
      *
-     * 用户 2026-12-09 报的正是「点了没画面」—— 那一刻界面上的小窗是空的、没有任何解释。
+     * 用户 2026-12-09 报的正是「点了没画面」—— 那一刻界面上的画布是空的、没有任何解释。
      * 这里按时间判（与桌面的 [FirstFrameWatchdog] 同一条纪律）：等不到就说等不到，
-     * 并把原因挂到开关的 hint 上，用户点一下底栏就能读到。
+     * 并把原因挂到控制页「摄像头」那一行的副标题上（画布自己没有文字位）。
+     *
+     * 节拍由 [cameraWatchTick] 驱动：它跟着画布而不是跟着画面页 —— 2026-12-14 的现场
+     * 正是「停在控制页、画布黑着」，而这一支从来没跑过。
      */
     private fun watchCameraFirstFrame() {
         if (cameraStartedAtMs <= 0L || cameraFirstFrame) return
@@ -5121,20 +5172,22 @@ class MainActivity : Activity() {
         if (waited < CAMERA_FIRST_FRAME_MS) return
         // 四种「没有画面」的成因各说各的（见 CameraProblemText）：这句话要能指向唯一下一跳。
         val problem = CameraProblemText.reason(
-            hasDecoder = cameraDecoderSlot.current() != null,
+            hasDecoder = cameraPlayback.hasDecoder(),
             framesSeen = session?.cameraFrames ?: 0L,
         )
         if (cameraProblem == problem) return
         cameraProblem = problem
-        cameraLabel.text = problem
+        // 画布没有文字位了：这句话落在控制页「摄像头」那一行的副标题上（唯一的读数位）。
         mediaSwitches.camera.noteProblem(problem)
-        // 装配器收到的**整帧数**要一起打：0 = 包没到（传输/流号），>0 = 解码器或小窗没接上。
-        // 这两个结果指向完全不同的下一步，少了这个数只能靠猜。
+        // 装配器收到的**整帧数**与**真交给解码器的帧数**要一起打：assembled>0 而 delivered=0
+        // 说明帧在半路被丢掉（没有解码器 / 分发判据）；两者都 >0 才是码流或解码器的问题。
+        // 2026-12-14 的现场只有前者，于是谁也说不清那块黑画布里缺了哪一跳。
         Log.w(
             TAG,
             "camera_no_frame waited_ms=" + waited +
                 " assembled_frames=" + (session?.cameraFrames ?: 0L) +
-                " decoder=" + (cameraDecoderSlot.current() != null) +
+                " delivered=" + cameraPlayback.framesDelivered +
+                " decoder=" + cameraPlayback.hasDecoder() +
                 " reason=" + problem,
         )
         applyMediaUi()
@@ -5775,6 +5828,9 @@ class MainActivity : Activity() {
 
         /** 诊断读数（顶上调试条 + 详情里的连接详情块）的开关，跨会话记住。 */
         const val KEY_DIAG_READOUT = "diag_readout"
+        const val KEY_CAMERA_WINDOW_X = "camera_window_x"
+        const val KEY_CAMERA_WINDOW_Y = "camera_window_y"
+        const val KEY_CAMERA_WINDOW_W = "camera_window_w"
 
         /**
          * 四块面板想要的**内容高度**（dp）。真实高度还要被 `SessionDockLayout.sheet` 夹一次：
@@ -8051,18 +8107,15 @@ class MainActivity : Activity() {
         sess.onAudioPacket = { packet ->
             audioPlayer.push(AudioPlayer.Packet(packet.seq, packet.aac, packet.durationMs))
         }
-        // 摄像头那一路（stream_id=1）：第二块 Surface、第二个解码器。
+        // 摄像头那一路（stream_id=1）：一块画布、一个解码器、一个分发口。
         //
-        // 为什么帧在小窗不可见时直接丢：没有 Surface 的解码器解出来的东西没人看，
-        // 白耗 CPU 与内存；重新打开时靠下一个 GOP（2 秒）接上，比留一个空转的解码器便宜。
+        // 判据只有「有没有绑着解码器」（NYCD-263）：画布只有一个，它的显隐由
+        // [applyCameraCanvas] 跟着开关状态推，所以这里不需要（也不许）再看任何可见性。
+        // 2026-12-14 之前这一条判的是画面页那块浮动小窗是否可见 —— 用另一个页面上的一个
+        // View 决定「帧到不到控制页的画布上」。
         sess.onCameraFrame = { frame ->
             cameraShownFrames = sess.cameraFrames
-            // 交给**当前绑定的那一块**解码器，不再问"画面层小窗可不可见"：接流面有两块
-            // （画面层小窗与控制页预览，判据见 CameraSurfaceChoice），而槽里那个解码器永远
-            // 绑在用户正在看的那一块上。按面板可见性分发，会在另一块正在显示时把帧全丢掉 ——
-            // 宿主 `camera_live fps=15`、这边"又开着又没画面"，日志里一行错误都没有（NYCD-256）。
-            // 没有解码器时 current() 为 null，帧丢得干净；新解码器起来后自己会请求 IDR。
-            cameraDecoderSlot.current()?.submit(frame)
+            cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
@@ -9915,10 +9968,13 @@ class MainActivity : Activity() {
         //
         // 为什么从「五行整行」改成网格（用户 2026-12-12：按钮和布局太难看）：五条通道各占
         // 一整行时，每条都要塞名字 + 状态 + 一行说明，屏上绝大多数像素落在「说明」上；
-        // 换成两列方块之后，一眼扫的是「哪几块亮着」，同一屏还能看见摄像头预览。
+        // 换成两列方块之后，一眼扫的是「哪几块亮着」。
+        //
+        // 摄像头：入口是这张卡里的「摄像头」一行，画面是浮窗（可拖/可缩放，见
+        // [buildCameraWindow]）—— 2026-12-14 用户先要「文件按钮下面那块」，随后要它浮起来可动，
+        // 固定嵌在卡里显示不全（原话：「不是浮动的可移动，也不能进行缩放，所以显示不全」）。
         val lanesCard = ui.card("通道", null)
         lanesCard.body.addView(buildControlLanes())
-        lanesCard.body.addView(buildControlCameraPreview())
         col.addView(lanesCard.root, ui.cardParams())
 
         col.addView(buildControlFileCard(), ui.cardParams())
@@ -10069,7 +10125,7 @@ class MainActivity : Activity() {
         if (::controlFileBody.isInitialized) {
             controlFileBody.visibility = if (sessionControl.filesOpen) View.VISIBLE else View.GONE
         }
-        applyControlCameraPreview()
+        applyCameraWindow()
     }
 
     /**
@@ -10122,69 +10178,6 @@ class MainActivity : Activity() {
         (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /**
-     * 控制页上的摄像头预览：一块 Surface，摄像头开着且控制页在前台时接流。
-     *
-     * 为什么必须在控制页有一块：用户的原话是「不进入远程桌面也能单独开摄像头」。
-     * 小窗原先只建在画面层，所以点了按钮确实把被控端摄像头打开了（宿主日志 `camera_tx`
-     * 一直在涨），但主控端屏幕上什么都不出现 —— 用户看到的只有「按钮没反应」。
-     */
-    private fun buildControlCameraPreview(): View {
-        val preview = SurfaceView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(200),
-            ).apply { topMargin = dp(8) }
-            visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#010409"))
-            contentDescription = "摄像头预览"
-        }
-        preview.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                val target = chooseCameraSurfaceTarget(
-                    cameraOn = mediaSwitches.camera.isOn,
-                    controlPageVisible = ::controlPane.isInitialized &&
-                        controlPane.visibility == View.VISIBLE,
-                    picturePageVisible = false,
-                )
-                if (target == CameraSurfaceTarget.CONTROL_PREVIEW) {
-                    launchCameraDecoder(holder.surface)
-                }
-            }
-
-            override fun surfaceChanged(
-                holder: SurfaceHolder,
-                format: Int,
-                width: Int,
-                height: Int,
-            ) = Unit
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                cameraDecoderSlot.releaseIf(holder.surface)
-            }
-        })
-        controlCameraSurface = preview
-        return preview
-    }
-
-    /** 控制页预览的显隐与接流：与画面层小窗共用同一条判据 [chooseCameraSurfaceTarget]。 */
-    private fun applyControlCameraPreview() {
-        val preview = controlCameraSurface ?: return
-        val target = chooseCameraSurfaceTarget(
-            cameraOn = mediaSwitches.camera.isOn,
-            controlPageVisible = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE,
-            picturePageVisible = ::sessionPane.isInitialized && sessionPane.visibility == View.VISIBLE,
-        )
-        val show = target == CameraSurfaceTarget.CONTROL_PREVIEW
-        preview.visibility = if (show) View.VISIBLE else View.GONE
-        val surface = preview.holder.surface
-        if (!show) {
-            cameraDecoderSlot.releaseIf(surface)
-            return
-        }
-        if (connected && surface != null && surface.isValid) {
-            launchCameraDecoder(surface)
-        }
-    }
 
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
@@ -10211,8 +10204,8 @@ class MainActivity : Activity() {
         if (!::controlPane.isInitialized) return
         controlPane.visibility = View.GONE
         enterSessionUi()
-        // 控制页的预览这一拍起不在屏幕上了：把接流目标交还给画面层小窗。
-        applyCameraPanel()
+        // 画布随控制页一起离开屏幕（Surface 销毁 → 解码器按身份拆掉，见 buildCameraCanvas）。
+        // 不再有「把接流目标交给另一块面」这件事：只有一块画布。
         if (!pictureDecoderStarted) {
             pictureDecoderStarted = true
             startVideoDecoder()
@@ -10420,7 +10413,9 @@ class MainActivity : Activity() {
         // 引擎是进程级的；Activity 销毁时必须摘掉回调，否则它握着已经销毁的 View。
         if (::hostEngine.isInitialized) hostEngine.onChanged = null
         videoPath.release()
+        cameraPlayback.release()
         videoDiagHandler.removeCallbacks(videoDiagTick)
+        cameraWatchHandler.removeCallbacks(cameraWatchTick)
         inputExecutor.shutdownNow()
         super.onDestroy()
     }
