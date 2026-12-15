@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
 $builder = Join-Path $repoRoot 'packaging\windows\build-portable.ps1'
 
 function Invoke-Builder([string]$Version) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $builder -Version $Version -RequireDesktop
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $builder -Version $Version -OutDir $OutDir -RequireDesktop
     if ($LASTEXITCODE -ne 0) { throw "portable build failed for $Version (exit $LASTEXITCODE)" }
 }
 foreach ($version in @($VersionA, $VersionB)) { Invoke-Builder $version }
