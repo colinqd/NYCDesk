@@ -7288,9 +7288,10 @@ class MainActivity : Activity() {
             // 原始内容先备份，绝不把损坏的既有信任库降级成 FIRST_USE。
             tofuStoreCorrupted = true
             if (raw != null) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                val saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putString(KEY_TOFU_CORRUPT_BACKUP, raw)
-                    .apply()
+                    .commit()
+                if (!saved) Log.e(TAG, "tofu corruption backup could not be persisted")
             }
             Log.e(TAG, "tofu unreadable; trust disabled until explicit reset: ${e.message}")
             emptyMap()
@@ -10815,12 +10816,16 @@ class MainActivity : Activity() {
     /** 清除信令服务器的身份记录：下一次连接重新走首次信任（与直连身份分开）。 */
     private fun clearTofu() {
         val count = tofu.size
+        val cleared = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .remove(KEY_TOFU_CORRUPT_BACKUP)
+            .putString(KEY_TOFU, TofuStore.encode(emptyMap()))
+            .commit()
+        if (!cleared) {
+            showError("无法持久清除服务器身份记录；为避免重新信任，连接仍保持锁定。")
+            return
+        }
         tofu = emptyMap()
         tofuStoreCorrupted = false
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .remove(KEY_TOFU_CORRUPT_BACKUP)
-            .apply()
-        persistTofu()
         Toast.makeText(
             this,
             if (count == 0) "本来就没有记住任何服务器身份" else "已清除 " + count + " 台服务器的身份记录",
