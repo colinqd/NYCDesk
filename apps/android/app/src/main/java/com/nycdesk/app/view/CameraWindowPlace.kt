@@ -43,10 +43,13 @@ object CameraWindowLayout {
     /** 最小窗口宽度：再小就看不清人脸了（约占可视区宽度 28%）。 */
     const val MIN_WIDTH_FRACTION = 0.28f
 
-    /** 最大宽度：再大就等于把被控桌面盖住了（92%）。 */
-    const val MAX_WIDTH_FRACTION = 0.92f
+    /**
+     * 最大宽度：再大就把被控桌面/控制页盖住了（用户 2026-12-15：「窗口挡住视频内容」）。
+     * 55% 是「能看清人脸」与「还看得见后面的内容」之间的分界。
+     */
+    const val MAX_WIDTH_FRACTION = 0.55f
 
-    const val DEFAULT_WIDTH_FRACTION = 0.46f
+    const val DEFAULT_WIDTH_FRACTION = 0.34f
 
     /** 画面比例未知时的默认值（摄像头最常见的 640x480）。 */
     const val DEFAULT_ASPECT = 4f / 3f
