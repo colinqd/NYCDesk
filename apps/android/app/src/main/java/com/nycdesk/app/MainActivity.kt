@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -33,6 +34,7 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.ScaleGestureDetector
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
@@ -82,7 +84,7 @@ import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CameraPlayback
-import com.nycdesk.app.media.CameraMp4Recorder
+import com.nycdesk.app.media.H264Mp4Recorder
 import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
@@ -538,8 +540,13 @@ class MainActivity : Activity() {
     private var cameraLastSize: VideoSize? = null
     private lateinit var cameraTitle: TextView
     private lateinit var cameraRecordButton: TextView
-    @Volatile private var cameraRecorder: CameraMp4Recorder? = null
+    @Volatile private var cameraRecorder: H264Mp4Recorder? = null
     @Volatile private var cameraRecordingToken: Any? = null
+    /** 远程桌面录屏与摄像头录像各自持有录制器、状态和文件，不共享录制源。 */
+    private lateinit var screenRecordButton: TextView
+    @Volatile private var screenRecorder: H264Mp4Recorder? = null
+    @Volatile private var screenRecordingToken: Any? = null
+    private var cameraWasOn = false
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -685,6 +692,8 @@ class MainActivity : Activity() {
 
     /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
     private var remoteVideoSize: VideoSize? = null
+    /** 桌面 H.264 参数集独立缓存：供远程桌面 MP4 录屏使用，不借用摄像头流参数。 */
+    private val desktopParameterSets = ParameterSetCache()
     // ---- 可视区上报（schema_rev 22）----
     // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
     /**
@@ -4063,13 +4072,6 @@ class MainActivity : Activity() {
     // ---------- 文件传输面板（NYCD-141）：入口 / 选文件 / 进度 / 结局 ----------
 
     /**
-     * 「发送文件」这一条路要把面板打开：SAF 回来时用户最迟一次点击内就该看到东西。
-     */
-    private fun openFileSheet() {
-        applyOverlay(SessionOverlay(file = true), "file")
-    }
-
-    /**
      * 让系统文件选择器出马（SAF `ACTION_OPEN_DOCUMENT`）。
      *
      * 为什么不用 `GET_CONTENT`：`OPEN_DOCUMENT` 给的是**长期可读的 content URI** 与真实
@@ -4127,7 +4129,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
             return
         }
-        openFileSheet()
+        // 选文件入口来自控制页；上传进度直接回显在控制页文件卡，不跳到远程画面抽屉。
         fileIo.execute {
             val source = try {
                 ContentFileSource.open(contentResolver, uri)
@@ -4448,29 +4450,16 @@ class MainActivity : Activity() {
      * 是两次不同时期贴上去的。
      */
     private fun buildFileSheet(): LinearLayout {
-        val sheet = sheetContainer("文件", "关闭文件面板")
+        val sheet = sheetContainer("文件传输状态", "关闭文件传输状态")
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(12))
         }
-        val pick = barButton("发送文件…") { pickFileForSend() }.apply {
-            contentDescription = "发送文件：打开系统文件选择器"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-            )
-        }
-        body.addView(pick)
-        body.addView(barButton("文件管理…") { openFileManager() }.apply {
-            contentDescription = "打开文件管理：本机与被控端"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-            )
-        })
         fileEmptyHint = TextView(this).apply {
-            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            text = "文件上传、下载与文件管理统一在控制页的「文件」卡中操作。此处仅显示当前传输状态。"
             textSize = 11f
             setTextColor(UiPalette.INK_MUTED_ARGB)
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(8), 0, dp(8))
         }
         body.addView(fileEmptyHint)
         fileOffersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -4785,6 +4774,36 @@ class MainActivity : Activity() {
         }
         stage.addView(unencryptedBadge)
 
+        // 远程桌面专属操作：截图取远端 Surface，录屏取 stream_id=0 的 H.264 帧。
+        // 摄像头的截图/录像按钮仍留在控制页摄像头浮窗，不与桌面录屏混用。
+        val screenActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = roundedBox(Color.parseColor("#CC0D1117"))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            elevation = dp(28).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(40)
+                rightMargin = dp(8)
+            }
+        }
+        screenActions.addView(barButton("截图") { captureRemoteScreenshot() }.apply {
+            contentDescription = "保存 Windows 远程桌面截图"
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(36))
+        })
+        screenRecordButton = barButton("录屏") { toggleScreenRecording() }.apply {
+            contentDescription = "开始 Windows 远程桌面录屏"
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(dp(54), dp(36))
+        }
+        screenActions.addView(screenRecordButton)
+        stage.addView(screenActions)
+
         // ---- 面板与底栏（NYCD-142）----
         //
         // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
@@ -5024,7 +5043,9 @@ class MainActivity : Activity() {
         try {
             val token = Any()
             cameraRecordingToken = token
-            cameraRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
+            cameraRecorder = H264Mp4Recorder(
+                this, size.width, size.height, sets, H264Mp4Recorder.Kind.CAMERA,
+            ) { uri, error ->
                 runOnUiThread {
                     // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
                     if (cameraRecordingToken === token) {
@@ -5051,6 +5072,109 @@ class MainActivity : Activity() {
             cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
             cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // PixelCopy 与媒体存储异常统一反馈，不让截图按钮导致闪退。
+    private fun captureRemoteScreenshot() {
+        if (!connected || sessionPane.visibility != View.VISIBLE || !::videoSurface.isInitialized) {
+            showError("当前不在远程桌面画面中，无法截图")
+            return
+        }
+        val surface = videoSurface.holder.surface
+        val width = videoSurface.width
+        val height = videoSurface.height
+        if (!surface.isValid || width <= 0 || height <= 0) {
+            showError("远程桌面画面尚未就绪，无法截图")
+            return
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(videoSurface, bitmap, { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    showError("远程桌面截图失败（PixelCopy=$result）")
+                } else {
+                    try {
+                        fileIo.execute {
+                            try {
+                                val uri = CameraScreenshotStore.save(this, bitmap, "screen")
+                                runOnUiThread {
+                                    Toast.makeText(this, "远程桌面截图已保存：$uri", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (error: Throwable) {
+                                runOnUiThread {
+                                    showError("远程桌面截图保存失败：\${error.message ?: error.javaClass.simpleName}")
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        bitmap.recycle()
+                        showError("无法保存远程桌面截图：\${error.message ?: error.javaClass.simpleName}")
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (error: Throwable) {
+            bitmap.recycle()
+            showError("无法截取远程桌面：\${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
+    private fun toggleScreenRecording() {
+        val current = screenRecorder
+        if (current != null) {
+            current.stop()
+            screenRecorder = null
+            screenRecordingToken = null
+            updateScreenRecordButton()
+            Toast.makeText(this, "正在完成远程桌面 MP4 封装…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!connected || sessionPane.visibility != View.VISIBLE) {
+            showError("请先进入远程桌面画面，再开始录屏")
+            return
+        }
+        val size = remoteVideoSize
+        val sets = desktopParameterSets.snapshot()
+        if (size == null || sets == null) {
+            requestKeyframe()
+            showError("远程桌面视频参数尚未就绪，已请求关键帧；画面更新后请再试")
+            return
+        }
+        try {
+            val token = Any()
+            screenRecordingToken = token
+            screenRecorder = H264Mp4Recorder(
+                this, size.width, size.height, sets, H264Mp4Recorder.Kind.SCREEN,
+            ) { uri, error ->
+                runOnUiThread {
+                    if (screenRecordingToken === token) {
+                        screenRecordingToken = null
+                        screenRecorder = null
+                        updateScreenRecordButton()
+                    }
+                    if (error != null) showError(error)
+                    else Toast.makeText(this, "远程桌面录屏已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            }
+            updateScreenRecordButton()
+            requestKeyframe()
+            Toast.makeText(this, "开始录制 Windows 远程桌面（不含手机界面和摄像头画面）", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            screenRecorder = null
+            screenRecordingToken = null
+            updateScreenRecordButton()
+            showError("无法开始远程桌面录屏：\${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    private fun updateScreenRecordButton() {
+        if (!::screenRecordButton.isInitialized) return
+        screenRecordButton.text = if (screenRecorder == null) "录屏" else "停止"
+        screenRecordButton.contentDescription =
+            if (screenRecorder == null) "开始 Windows 远程桌面录屏" else "停止 Windows 远程桌面录屏"
     }
 
     private fun resetCameraWindow() {
@@ -5113,8 +5237,9 @@ class MainActivity : Activity() {
     private fun applyCameraWindow() {
         if (!::cameraWindow.isInitialized) return
         val on = mediaSwitches.camera.isOn
-        val wasVisible = cameraWindow.visibility == View.VISIBLE
-        if (on && !wasVisible) {
+        val controlPageVisible = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE
+        val shouldShow = on && controlPageVisible
+        if (on && !cameraWasOn) {
             cameraStartedAtMs = SystemClock.elapsedRealtime()
             cameraFirstFrame = false
             cameraShownFrames = 0
@@ -5124,31 +5249,29 @@ class MainActivity : Activity() {
             cameraWindowPlace = loadCameraWindowPlace()
             cameraWatchHandler.removeCallbacks(cameraWatchTick)
             cameraWatchHandler.postDelayed(cameraWatchTick, CAMERA_WATCH_TICK_MS)
+            cameraWasOn = true
         }
-        cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
+        cameraWindow.visibility = if (shouldShow) View.VISIBLE else View.GONE
         if (!on) {
+            cameraWasOn = false
             cameraStartedAtMs = 0
             cameraRecorder?.stop()
             cameraRecorder = null
             cameraRecordingToken = null
             updateCameraRecordButton()
-            // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
-            // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
-            // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
             cameraPlayback.release()
             session?.resetCameraSets()
             cameraWatchHandler.removeCallbacks(cameraWatchTick)
             return
         }
+        // 进入远程画面时只隐藏摄像头浮窗，不停止摄像头流或已经开始的摄像头录像。
+        if (!shouldShow) return
         placeCameraWindow()
-        // 摄像头窗口在桌面视频和控制页之上；SurfaceView 的媒体层级由 buildStage 明确设定。
         cameraWindow.bringToFront()
-        // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
-        // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
         val surface = cameraCanvas.surface
         if (surface != null &&
             CameraSurfaceGate.shouldLaunch(
-                panelVisible = on,
+                panelVisible = shouldShow,
                 surfaceValid = surface.isValid,
                 hasDecoder = cameraPlayback.hasDecoder(),
             )
@@ -8020,6 +8143,7 @@ class MainActivity : Activity() {
         // 落地在**控制页**而不是画面（COL-267，用户原话「连接后不直接进入远程桌面」）：
         // 视频解码、摄像头、麦克风都由用户在控制页逐条打开，连上这一刻一条都不发。
         enterControlUi()
+        desktopParameterSets.reset()
         // 会话的媒体回调在这里挂上：声音/摄像头/文件都可能在**没进画面**时被打开，
         // 回调晚挂一拍，用户在控制页点开声音就听不见（包到了没人接）。
         attachSessionStreams()
@@ -8259,6 +8383,9 @@ class MainActivity : Activity() {
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
+            // 桌面流参数集与摄像头流分开缓存；桌面录屏只消费 stream_id=0。
+            desktopParameterSets.observeAnnexB(frame.annexB)
+            screenRecorder?.offer(frame)
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
             videoPath.onFrame(frame)
@@ -9828,6 +9955,17 @@ class MainActivity : Activity() {
             applyRemoteControlUi()
         }
         connected = false
+        // 会话结束时分别收尾桌面录屏与摄像头录像，避免后台媒体线程继续占用文件/FD。
+        screenRecorder?.stop()
+        screenRecorder = null
+        screenRecordingToken = null
+        updateScreenRecordButton()
+        cameraRecorder?.stop()
+        cameraRecorder = null
+        cameraRecordingToken = null
+        updateCameraRecordButton()
+        cameraWasOn = false
+        desktopParameterSets.reset()
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
@@ -10044,6 +10182,14 @@ class MainActivity : Activity() {
         controlFileBody.addView(
             barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
                 contentDescription = "把手机上的文件上传到当前远端目录"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
+        controlFileBody.addView(
+            barButton("文件管理…") { openFileManager() }.apply {
+                contentDescription = "在控制页打开本机与被控端文件管理"
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
                 )
@@ -10345,6 +10491,8 @@ class MainActivity : Activity() {
         if (!::controlPane.isInitialized) return
         controlPane.visibility = View.GONE
         enterSessionUi()
+        // 摄像头预览与摄像头录像控制只属于控制页；进入远程桌面后隐藏摄像头浮窗。
+        applyCameraWindow()
         // 画布随控制页一起离开屏幕（Surface 销毁 → 解码器按身份拆掉，见 buildCameraCanvas）。
         // 不再有「把接流目标交给另一块面」这件事：只有一块画布。
         if (!pictureDecoderStarted) {
