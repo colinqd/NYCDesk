@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
  * Records only the remote camera H.264 lane (no desktop pixels, controls or microphone).
  * MediaMuxer I/O is isolated from the session reader by a bounded queue.
  */
+@Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 失败时必须统一回收 FD、muxer 与 pending 文件。
 class CameraMp4Recorder(
     context: Context,
     width: Int,
