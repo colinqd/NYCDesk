@@ -5076,7 +5076,6 @@ class MainActivity : Activity() {
                 cameraRecorder != null -> "停止"
                 else -> "录像"
             }
-            cameraRecordButton.contentDescription = cameraRecordButton.text
             cameraRecordButton.isEnabled = cameraRecorder?.isFinalizing != true
         }
     }
@@ -5187,7 +5186,6 @@ class MainActivity : Activity() {
             screenRecorder != null -> "停止"
             else -> "录屏"
         }
-        screenRecordButton.contentDescription = screenRecordButton.text
         screenRecordButton.isEnabled = screenRecorder?.isFinalizing != true
     }
 
