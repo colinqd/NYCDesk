@@ -16,7 +16,7 @@ import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSort
 import com.nycdesk.app.files.FmSortKey
-import com.nycdesk.app.files.FmSortCellSpec
+import com.nycdesk.app.files.FmFmSortCellSpec
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.fmModifiedLabel
 import com.nycdesk.app.files.fmSizeLabel
@@ -42,13 +42,13 @@ class FmListRenderer(private val context: android.content.Context, private val u
             buttonTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
             setOnClickListener { onToggleAll() }
         }, LinearLayout.LayoutParams(ui.dp(40), ViewGroup.LayoutParams.MATCH_PARENT))
-        box.addView(sortCell(FmSortCellSpec("名称", FmSortKey.NAME, 1f), state.sort, onSort))
-        box.addView(sortCell(SortCellSpec("大小", FmSortKey.SIZE, 0f, ui.dp(62)), state.sort, onSort))
+        box.addView(sortCell(FmFmSortCellSpec("名称", FmSortKey.NAME, 1f), state.sort, onSort))
+        box.addView(sortCell(FmSortCellSpec("大小", FmSortKey.SIZE, 0f, ui.dp(62)), state.sort, onSort))
         if (state.side == FmSide.LOCAL) {
-            box.addView(sortCell(SortCellSpec("修改时间", FmSortKey.MODIFIED, 0f, ui.dp(82)), state.sort, onSort))
+            box.addView(sortCell(FmSortCellSpec("修改时间", FmSortKey.MODIFIED, 0f, ui.dp(82)), state.sort, onSort))
         }
         box.addView(sortCell(
-            SortCellSpec("类型", FmSortKey.TYPE, 0f, if (state.side == FmSide.LOCAL) ui.dp(60) else ui.dp(78)),
+            FmSortCellSpec("类型", FmSortKey.TYPE, 0f, if (state.side == FmSide.LOCAL) ui.dp(60) else ui.dp(78)),
             state.sort,
             onSort,
         ))
@@ -141,7 +141,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
         })
     }
 
-    private fun sortCell(spec: FmSortCellSpec, sort: FmSort, onSort: (FmSortKey) -> Unit): TextView =
+    private fun sortCell(spec: FmFmSortCellSpec, sort: FmSort, onSort: (FmSortKey) -> Unit): TextView =
         TextView(context).apply {
             val active = sort.key == spec.key
             val arrow = if (!active) "" else if (sort.ascending) " ↑" else " ↓"
