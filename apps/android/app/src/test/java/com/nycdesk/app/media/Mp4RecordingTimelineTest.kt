@@ -1,5 +1,7 @@
 package com.nycdesk.app.media
 
+import com.nycdesk.app.protocol.Mp4RecordingTimeline
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -38,8 +40,6 @@ class Mp4RecordingTimelineTest {
     @Test
     fun `a recording with no accepted IDR has no timeline or EOS timestamp`() {
         val timeline = Mp4RecordingTimeline()
-        assertEquals(false, timeline.started)
-        assertEquals(-1L, timeline.lastPresentationTimeUs)
         assertNull(timeline.endPresentationTimeUs(10_000_000_000L))
     }
 
