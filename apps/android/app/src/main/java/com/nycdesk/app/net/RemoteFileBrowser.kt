@@ -76,14 +76,25 @@ class RemoteFileBrowser(
     private fun requestLocked(path: String, token: String) {
         inFlightPath = path
         inFlightToken = token
+        val changedDirectory = snapshot.path != path
         snapshot = snapshot.copy(
             path = path,
+            entries = if (changedDirectory || token.isEmpty()) emptyList() else snapshot.entries,
             loading = true,
             errorCode = "",
             errorText = "",
+            hasMore = if (changedDirectory || token.isEmpty()) false else snapshot.hasMore,
         )
         if (token.isEmpty()) nextToken = ""
-        transport.sendControl(FileBrowseMsg.listRequest(path, token))
+        if (!transport.sendControl(FileBrowseMsg.listRequest(path, token))) {
+            snapshot = snapshot.copy(
+                loading = false,
+                errorCode = "FILE_BUSY",
+                errorText = "当前会话写通道不可用，暂时无法读取目录",
+            )
+            inFlightPath = ""
+            inFlightToken = ""
+        }
     }
 
     private fun applyList(reply: FileBrowseMsg.ListReply) {
