@@ -3,6 +3,8 @@
 
     <!-- 主控端到被控端要跑一条长连接，而「切出去看一眼消息」是常态。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 会话期需要部分唤醒锁：屏幕熄灭后 CPU 一睡，会话心跳就停，对端 9s 判死。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 会话进行中保活：前台服务 + 通知（Android 13 起通知要单独授权）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

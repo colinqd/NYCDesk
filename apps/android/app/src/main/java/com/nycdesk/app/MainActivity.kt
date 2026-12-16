@@ -531,6 +531,8 @@ class MainActivity : Activity() {
     private var desktopRecorder: com.nycdesk.app.media.CameraMp4Recorder? = null
     /** 桌面录屏的开始时刻（用来给状态行报时长）。 */
     private var desktopRecordStartedAt = 0L
+    /** 会话期的部分唤醒锁：屏幕熄灭后 CPU 不许睡，否则心跳线程停摆、对端 9s 判死。 */
+    private var sessionWakeLock: android.os.PowerManager.WakeLock? = null
 
     /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
     private lateinit var sessionHost: FrameLayout
@@ -9935,7 +9937,29 @@ class MainActivity : Activity() {
      * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
      * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
      */
+    private fun acquireSessionWakeLock() {
+        if (sessionWakeLock != null) return
+        val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager ?: return
+        sessionWakeLock = pm.newWakeLock(
+            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+            "NYCDesk:session",
+        ).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        android.util.Log.i("NYCDESK", "session_wakelock held=1")
+    }
+
+    private fun releaseSessionWakeLock() {
+        sessionWakeLock?.let { lock ->
+            runCatching { if (lock.isHeld) lock.release() }
+            android.util.Log.i("NYCDESK", "session_wakelock held=0")
+        }
+        sessionWakeLock = null
+    }
+
     private fun closeSessionResources() {
+        releaseSessionWakeLock()
         // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
         // 继续显示「隐私屏·开」就是在描述一个不存在的状态，而下一个被控端也不该继承它。
         // 放在这里而不是 leaveSession：断线（sessionDropped）与主动断开都必须走这一条。
@@ -10240,7 +10264,7 @@ class MainActivity : Activity() {
         lanesCard.body.addView(buildControlLanes())
         col.addView(lanesCard.root, ui.cardParams())
 
-        col.addView(buildControlFileCard(), ui.cardParams())
+        // 用户 2026-12-16：控制页这张「文件」卡整张删掉（「正在读取远端目录」「还没有传输」都是无用内容）。
 
         val disconnect = barButton("断开") { confirmDisconnect() }.apply {
             contentDescription = "断开当前会话"
@@ -10450,17 +10474,18 @@ class MainActivity : Activity() {
 
     /** 在控制页里展开文件面板（滚动到能看到发送按钮的位置）。 */
     private fun openControlFilePanel() {
-        if (!::controlPane.isInitialized) return
-        controlFileBody.visibility = View.VISIBLE
-        // 展开时列一次远端目录：面板打开就必须有东西，等用户先点"刷新"是上一版的形状。
+        // 用户 2026-12-16：控制页那张文件卡已删除（改为按钮 + 独立文件管理页）。
+        // 这里只负责把通道能力打开并进入文件管理页，不再展开任何页内面板
+        // —— 旧实现直接碰 `controlFileBody`，卡片删掉之后就成了真崩溃
+        // （真机 crash：lateinit property controlFileBody has not been initialized）。
         remoteBrowser?.start()
-        // 面板在页面最下面：展开之后滚到底部，否则用户点完看不到任何变化（以为没生效）。
-        (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+        openFileManager()
     }
 
 
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
+        acquireSessionWakeLock()
         sessionControl.onSessionReady(controlLink)
         topBar.visibility = View.GONE
         bottomNav.visibility = View.GONE
@@ -10683,6 +10708,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        releaseSessionWakeLock()
         // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
         cameraRecorder?.stop()
         cameraRecorder = null
