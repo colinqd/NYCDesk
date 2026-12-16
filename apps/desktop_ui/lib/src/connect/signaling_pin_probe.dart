@@ -3,6 +3,8 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
+import '../../native/ffi.dart' show nycdeskErrUnsupported;
+
 /// 一台信令服务器「我是谁」的探测结果。
 ///
 /// 只有三种结论，且必须能分开：拿到了指纹 / 服务器在但没给能用的身份 / 连不上。
