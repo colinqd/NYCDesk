@@ -190,12 +190,13 @@ import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
-import com.nycdesk.app.view.FmRemoteSnapshot
 import com.nycdesk.app.view.FmRemoteSource
-import com.nycdesk.app.view.FmRemoteOperations
-import com.nycdesk.app.view.FsEntry
 import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.view.LocalFileStore
+import com.nycdesk.app.files.FmRemoteMutation
+import com.nycdesk.app.files.FmRemoteSnapshot
+import com.nycdesk.app.files.FsEntry
+import com.nycdesk.app.files.LocalFileStore
+import com.nycdesk.app.net.FmRemoteOperations
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
@@ -4170,21 +4171,18 @@ class MainActivity : Activity() {
         override val opsAvailable: Boolean get() = remoteFileOperations != null
         override val opsReason: String
             get() = if (opsAvailable) "" else "当前没有可用会话，请先连接被控端"
-        override fun makeDirectory(path: String, callback: (String?) -> Unit) {
+        override fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) {
             val operations = remoteFileOperations
-            if (operations == null) callback(opsReason) else operations.makeDirectory(path, callback)
-        }
-        override fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) {
-            val operations = remoteFileOperations
-            if (operations == null) callback(opsReason) else operations.delete(path, recursive, callback)
-        }
-        override fun rename(path: String, name: String, callback: (String?) -> Unit) {
-            val operations = remoteFileOperations
-            if (operations == null) callback(opsReason) else operations.rename(path, name, callback)
-        }
-        override fun move(from: String, to: String, callback: (String?) -> Unit) {
-            val operations = remoteFileOperations
-            if (operations == null) callback(opsReason) else operations.move(from, to, callback)
+            if (operations == null) {
+                callback(opsReason)
+                return
+            }
+            when (mutation) {
+                is FmRemoteMutation.MakeDirectory -> operations.makeDirectory(mutation.path, callback)
+                is FmRemoteMutation.Delete -> operations.delete(mutation.path, mutation.recursive, callback)
+                is FmRemoteMutation.Rename -> operations.rename(mutation.path, mutation.name, callback)
+                is FmRemoteMutation.Move -> operations.move(mutation.from, mutation.to, callback)
+            }
         }
         override fun download(path: String): Boolean {
             val controller = fileTransfer ?: return false
