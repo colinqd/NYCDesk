@@ -69,6 +69,7 @@ class FileManagerView(
     private val dialogs = FmDialogs(context, ui)
     private val main = Handler(Looper.getMainLooper())
     private var latestTransferSnapshot = FileTransferSnapshot()
+    private var remoteGeneration = 0L
 
     private val searchInput = EditText(context).apply {
         hint = "搜索当前文件夹"
@@ -160,6 +161,7 @@ class FileManagerView(
 
     /** 会话断开时清理远端执行态；本机目录、搜索与选择仍保留。 */
     fun onSessionEnded() {
+        remoteGeneration++
         state.cancelled = true
         state.remoteBusy = false
         state.remoteStarted = false
@@ -493,6 +495,7 @@ class FileManagerView(
             operation: (FsEntry, String, (String?) -> Unit) -> Unit,
         ) {
             if (items.isEmpty() || state.remoteBusy) return
+            val generation = remoteGeneration
             state.cancelled = false
             state.remoteBusy = true
             state.notice = ""
@@ -527,6 +530,7 @@ class FileManagerView(
                         com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name),
                     ) { error ->
                         main.post {
+                            if (generation != remoteGeneration) return@post
                             if (error == null) {
                                 succeeded++
                             } else {
