@@ -467,9 +467,6 @@ class MainActivity : Activity() {
     private lateinit var controlFileError: TextView
     private lateinit var controlFileList: LinearLayout
     private var remoteDir = RemoteDirSnapshot()
-    private lateinit var controlFileEmpty: TextView
-    private lateinit var controlFileOffers: LinearLayout
-    private lateinit var controlFileRows: LinearLayout
     // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
     // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
     private var remoteBrowser: RemoteFileBrowser? = null
@@ -4278,9 +4275,6 @@ class MainActivity : Activity() {
         fileSnapshot = snapshot
         updateDockStates()
         // 控制页里那份面板（COL-267）：同一份快照画两处，面板在哪一页打开都看得见同一条进度。
-        if (::controlFileRows.isInitialized) {
-            fillTransferLists(controlFileRows, controlFileOffers, controlFileEmpty, snapshot)
-        }
         fileManagerView?.onTransferSnapshot(snapshot)
         noteFileRejection(snapshot)
         applyControlUi()
