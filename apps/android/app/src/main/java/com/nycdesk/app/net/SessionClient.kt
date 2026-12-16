@@ -590,7 +590,7 @@ class SessionClient(
 
     /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
     private fun dispatchFileManagerMessage(text: String): Boolean {
-        if (text.contains("\\"reply\\"")) {
+        if (text.contains("reply")) {
             val browse = FileBrowseMsg.parse(text)
             if (browse != null) {
                 onFileBrowse?.invoke(browse)
@@ -602,14 +602,14 @@ class SessionClient(
                 return true
             }
         }
-        if (text.contains("\\"copy_id\\"")) {
+        if (text.contains("copy_id")) {
             val operation = FileOpsMsg.parse(text)
             if (operation != null) {
                 onFileOps?.invoke(operation)
                 return true
             }
         }
-        if (text.contains("\\"transfer_id\\"")) {
+        if (text.contains("transfer_id")) {
             val file = FileMsg.parse(text)
             if (file != null) {
                 onFileMessage?.invoke(file)
