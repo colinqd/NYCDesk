@@ -75,7 +75,7 @@ class FileManagerView(
 
     private val searchInput = EditText(context).apply {
         hint = "搜索当前文件夹"
-        singleLine = true
+        isSingleLine = true
         textSize = 13f
         setTextColor(ui.color(R.color.nyc_text))
         setHintTextColor(ui.color(R.color.nyc_text_weak))
@@ -326,10 +326,10 @@ class FileManagerView(
     private fun renderLocalActions(selected: List<FsEntry>, idle: Boolean) {
         val rowOne = actionRow()
         rowOne.addView(action("复制到…", idle && selected.isNotEmpty()) {
-            dialogs.pickDirectory(state.localDir, store) { actions.copySelection(it) }
+            dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.copySelection(it) }
         }, weighted())
         rowOne.addView(action("移动到…", idle && selected.isNotEmpty()) {
-            dialogs.pickDirectory(state.localDir, store) { actions.moveSelection(it) }
+            dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.moveSelection(it) }
         }, weighted())
         rowOne.addView(action("删除", idle && selected.isNotEmpty(), FmButtonTone.DANGER) {
             dialogs.confirmDelete(selected.size, selected.count { it.isDir }) { actions.deleteSelection() }
