@@ -58,8 +58,7 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
                 .getOrElse { emptyList() }
             val names = folders.map { it.name }.toTypedArray()
             val parent = directory.parentFile?.takeIf {
-                it != directory && (runCatching { it.canonicalPath }.getOrElse { it.absolutePath } == rootPath ||
-                    runCatching { it.canonicalPath }.getOrElse { it.absolutePath }.startsWith(rootPath + File.separator))
+                it != directory && (canonicalPath(it) == rootPath || canonicalPath(it).startsWith(rootPath + File.separator))
             }
             AlertDialog.Builder(context)
                 .setTitle("选择目标文件夹")
@@ -77,7 +76,10 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
         show(start)
     }
 
-    private fun canonicalPath(file: File): String =\n        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }\n\n    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
+    private fun canonicalPath(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
         val input = EditText(context).apply {
             setText(initial)
             hint = "被控端相对路径，例如 Documents/Backup"
