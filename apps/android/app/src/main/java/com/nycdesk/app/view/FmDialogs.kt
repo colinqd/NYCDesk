@@ -106,7 +106,7 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val raw = input.text.toString().trim().trim('/')
                 val segments = raw.split('/')
-                val invalid = raw.isNotEmpty() && (
+                val invalid = raw.isNotEmpty() && raw != "." && (
                     raw.contains(92.toChar()) ||
                         segments.any { segment ->
                             segment.isEmpty() || segment == "." || segment == ".." ||
