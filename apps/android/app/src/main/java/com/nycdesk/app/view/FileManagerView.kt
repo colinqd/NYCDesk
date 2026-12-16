@@ -200,6 +200,10 @@ class FileManagerView(
 
     private fun switchSide(next: FmSide) {
         if (state.side == next) return
+        if (state.busy) {
+            Toast.makeText(context, "文件操作正在进行，完成或取消后再切换", Toast.LENGTH_SHORT).show()
+            return
+        }
         state.side = next
         state.notice = ""
         searchInput.setText(state.query)
@@ -231,6 +235,10 @@ class FileManagerView(
     }
 
     private fun navigate(refresh: Boolean) {
+        if (state.busy) {
+            Toast.makeText(context, "文件操作正在进行，完成或取消后再导航", Toast.LENGTH_SHORT).show()
+            return
+        }
         state.notice = ""
         if (state.side == FmSide.REMOTE) {
             if (refresh) remote?.refresh() else remote?.up()
@@ -257,12 +265,12 @@ class FileManagerView(
     }
 
     private fun renderChrome() {
-        val canUp = if (state.side == FmSide.LOCAL) {
+        val canUp = !state.busy && if (state.side == FmSide.LOCAL) {
             fmCanonicalPath(state.localDir) != fmCanonicalPath(state.localRoot) && state.localDir.parentFile != null
         } else {
             state.remote.available && state.remote.path != "."
         }
-        val canRefresh = state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading)
+        val canRefresh = !state.busy && (state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading))
         chrome.setPath(
             when {
                 state.side == FmSide.LOCAL -> state.currentPath
@@ -543,6 +551,7 @@ class FileManagerView(
                     render()
                 },
                 onToggleAll = {
+                    if (state.busy) return@renderHeader
                     val visible = state.visibleNames
                     val next = state.selection.names.toMutableSet()
                     val allSelected = visible.isNotEmpty() && visible.all { it in next }
@@ -566,7 +575,7 @@ class FileManagerView(
                 state,
                 onRowTap = ::onRowTap,
                 onToggle = ::onToggle,
-                onLoadMore = { remote?.loadMore() },
+                onLoadMore = { if (!state.busy) remote?.loadMore() },
             )
             val total = state.allEntries.size
             val visible = state.visibleEntries.size
@@ -578,6 +587,7 @@ class FileManagerView(
         }
 
         private fun onRowTap(entry: FsEntry) {
+            if (state.busy) return
             if (entry.isDir) {
                 if (state.side == FmSide.LOCAL) {
                     openLocal(File(state.localDir, entry.name))
@@ -590,6 +600,7 @@ class FileManagerView(
         }
 
         private fun onToggle(entry: FsEntry) {
+            if (state.busy) return
             state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
             render()
             actionPanel.render()
