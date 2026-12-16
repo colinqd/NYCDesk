@@ -90,6 +90,9 @@ class LocalFileStore {
         if (!source.exists()) throw FileNotFoundException(source.path)
         require(targetDir.isDirectory) { "目标文件夹不可用" }
         val target = File(targetDir, validateFmBaseName(name))
+        if (target.exists() && target.isDirectory != source.isDirectory) {
+            throw IllegalArgumentException("同名目标与源文件类型不同，不能直接覆盖；请改名或先移除目标")
+        }
         val sourcePath = canonicalOrAbsolute(source)
         val targetPath = canonicalOrAbsolute(target)
         require(targetPath != sourcePath) {
