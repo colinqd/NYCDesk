@@ -218,8 +218,9 @@ class FileManagerView(
         state.localDir = directory
         val result = runCatching { store.list(directory) }
         state.localEntries = result.getOrElse { emptyList() }
+        state.localErrorText = result.exceptionOrNull()?.let(::fmDescribeError).orEmpty()
         state.localSelection = state.localSelection.retained(state.localEntries.map { it.name })
-        if (result.isFailure) state.notice = fmDescribeError(result.exceptionOrNull()!!)
+        if (state.localErrorText.isNotEmpty()) state.notice = ""
         renderAll()
     }
 
@@ -308,15 +309,16 @@ class FileManagerView(
         }
 
         private fun renderLocalActions(selected: List<FsEntry>, idle: Boolean) {
+            val canOperate = idle && state.localErrorText.isEmpty()
             val first = fmActionRow(context, ui)
-            first.addView(fmAction(context, ui, FmActionSpec("复制到…", idle && selected.isNotEmpty())) {
+            first.addView(fmAction(context, ui, FmActionSpec("复制到…", canOperate && selected.isNotEmpty())) {
                 dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.copySelection(it) }
             })
-            first.addView(fmAction(context, ui, FmActionSpec("移动到…", idle && selected.isNotEmpty())) {
+            first.addView(fmAction(context, ui, FmActionSpec("移动到…", canOperate && selected.isNotEmpty())) {
                 dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.moveSelection(it) }
             })
             first.addView(
-                fmAction(context, ui, FmActionSpec("删除", idle && selected.isNotEmpty(), FmButtonTone.DANGER)) {
+                fmAction(context, ui, FmActionSpec("删除", canOperate && selected.isNotEmpty(), FmButtonTone.DANGER)) {
                     dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
                         actions.deleteSelection()
                     }
@@ -324,7 +326,7 @@ class FileManagerView(
             )
 
             val second = fmActionRow(context, ui)
-            second.addView(fmAction(context, ui, FmActionSpec("新建文件夹", idle)) {
+            second.addView(fmAction(context, ui, FmActionSpec("新建文件夹", canOperate)) {
                 dialogs.promptNewFolder { name ->
                     val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
                     if (error == null) {
@@ -335,7 +337,7 @@ class FileManagerView(
                     }
                 }
             })
-            second.addView(fmAction(context, ui, FmActionSpec("重命名", idle && selected.size == 1)) {
+            second.addView(fmAction(context, ui, FmActionSpec("重命名", canOperate && selected.size == 1)) {
                 val item = selected.single()
                 dialogs.promptRename(item.name) { name ->
                     val error = runCatching {
