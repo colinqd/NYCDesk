@@ -165,161 +165,206 @@ class H264Mp4Recorder(
         accepting = false
     }
 
-    @Suppress("TooGenericExceptionCaught", "NestedBlockDepth") // 媒体写线程必须兜底清理 muxer/FD，并完整回收失败文件。
     private fun writeLoop() {
         var error = failure
         try {
-            while (accepting || queue.isNotEmpty()) {
-                val sample = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                val pts = sample.ptsUs.coerceAtLeast(lastPtsUs + 1L)
-                val info = MediaCodec.BufferInfo().apply {
-                    set(0, sample.bytes.size, pts, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                }
-                muxer.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)
-                if (firstWrittenPtsUs < 0L) firstWrittenPtsUs = pts
-                lastPtsUs = pts
-                writtenSamples++
-            }
+            drainQueuedSamples()
             error = failure
-            if (error == null && writtenSamples > 0L) {
-                // Android MediaMuxer otherwise reuses the previous sample's duration for the last
-                // frame. Emit an explicit empty EOS sample so a static final frame remains visible
-                // until the actual Stop tap, not merely until the last changed source frame.
-                val stopAt = stopRequestedAtNs.takeIf { it > 0L } ?: SystemClock.elapsedRealtimeNanos()
-                val eosPtsUs = timeline.endPresentationTimeUs(stopAt)
-                    ?: throw IllegalStateException("录像时间轴未初始化")
-                val endPts = maxOf(eosPtsUs, lastPtsUs + 1L)
-                val eos = MediaCodec.BufferInfo().apply {
-                    set(0, 0, endPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                }
-                muxer.writeSampleData(track, ByteBuffer.allocate(0), eos)
-                finalTrackDurationUs = endPts - firstWrittenPtsUs
-                android.util.Log.i(
-                    "NYCDeskRecorder",
-                    "finalized kind=${kind.fileTag} samples=$writtenSamples " +
-                        "first_pts_us=$firstWrittenPtsUs last_pts_us=$lastPtsUs " +
-                        "eos_pts_us=$endPts duration_us=$finalTrackDurationUs",
-                )
-            }
+            if (error == null) appendEndOfStreamSample()
         } catch (t: Throwable) {
             accepting = false
-            error = "${kind.label}写入/封装失败：${t.message ?: t.javaClass.simpleName}" +
-                "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
-        } finally {
-            runCatching { muxer.stop() }.onFailure {
-                if (error == null) {
-                    error = "${kind.label} MP4 封装失败：${it.message}" +
-                        "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
-                }
-            }
-            runCatching { muxer.release() }
-            runCatching { descriptor?.close() }
-            if (error == null) {
-                error = validateOutput(finalTrackDurationUs)
-            }
-            if (error == null) {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    runCatching {
-                        val updated = resolver.update(uri, ContentValues().apply {
-                            put(MediaStore.Video.Media.IS_PENDING, 0)
-                        }, null, null)
-                        check(updated == 1) { "MediaStore 未能发布录像文件（更新记录数=$updated）" }
-                    }.onFailure { error = "${kind.label}保存失败：${it.message}" }
-                } else {
-                    file?.let {
-                        android.media.MediaScannerConnection.scanFile(
-                            app, arrayOf(it.absolutePath), arrayOf("video/mp4"), null,
-                        )
-                    }
-                }
-            }
-            if (error != null) {
-                if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null) else file?.delete()
-                onFinished(null, error)
-            } else {
-                onFinished(uri, null)
-            }
+            error = writeFailureText(t)
+        }
+
+        error = closeAndValidate(error)
+        if (error == null) error = publishOutput()
+        if (error != null) discardOutput()
+        onFinished(if (error == null) uri else null, error)
+    }
+
+    private fun drainQueuedSamples() {
+        while (accepting || queue.isNotEmpty()) {
+            val sample = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            writeVideoSample(sample)
         }
     }
 
-    /**
-     * Do not publish an MP4 merely because MediaMuxer.stop() returned: verify that the finalized
-     * container can be reopened and contains an AVC video track with at least one sample.
-     */
+    private fun writeVideoSample(sample: Sample) {
+        val pts = sample.ptsUs.coerceAtLeast(lastPtsUs + 1L)
+        val info = MediaCodec.BufferInfo().apply {
+            set(0, sample.bytes.size, pts, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+        }
+        muxer.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)
+        if (firstWrittenPtsUs < 0L) firstWrittenPtsUs = pts
+        lastPtsUs = pts
+        writtenSamples++
+    }
+
+    /** Complete the final video sample at the actual Stop time, including static-frame intervals. */
+    private fun appendEndOfStreamSample() {
+        if (writtenSamples == 0L) return
+        val stopAt = stopRequestedAtNs.takeIf { it > 0L } ?: SystemClock.elapsedRealtimeNanos()
+        val eosPtsUs = timeline.endPresentationTimeUs(stopAt)
+            ?: throw IllegalStateException("录像时间轴未初始化")
+        val endPts = maxOf(eosPtsUs, lastPtsUs + 1L)
+        val eos = MediaCodec.BufferInfo().apply {
+            set(0, 0, endPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        }
+        muxer.writeSampleData(track, ByteBuffer.allocate(0), eos)
+        finalTrackDurationUs = endPts - firstWrittenPtsUs
+        android.util.Log.i(
+            "NYCDeskRecorder",
+            "finalized kind=${kind.fileTag} samples=$writtenSamples " +
+                "first_pts_us=$firstWrittenPtsUs last_pts_us=$lastPtsUs " +
+                "eos_pts_us=$endPts duration_us=$finalTrackDurationUs",
+        )
+    }
+
+    private fun writeFailureText(error: Throwable): String =
+        "${kind.label}写入/封装失败：${error.message ?: error.javaClass.simpleName}" +
+            "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
+
+    private fun closeAndValidate(initialError: String?): String? {
+        var error = initialError
+        runCatching { muxer.stop() }.onFailure {
+            if (error == null) {
+                error = "${kind.label} MP4 封装失败：${it.message}" +
+                    "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
+            }
+        }
+        runCatching { muxer.release() }
+        runCatching { descriptor?.close() }
+        if (error == null) error = validateOutput(finalTrackDurationUs)
+        return error
+    }
+
+    private fun publishOutput(): String? {
+        if (Build.VERSION.SDK_INT < 29) {
+            file?.let {
+                android.media.MediaScannerConnection.scanFile(
+                    app, arrayOf(it.absolutePath), arrayOf("video/mp4"), null,
+                )
+            }
+            return null
+        }
+        return runCatching {
+            val updated = resolver.update(uri, ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }, null, null)
+            check(updated == 1) { "MediaStore 未能发布录像文件（更新记录数=$updated）" }
+        }.exceptionOrNull()?.let { "${kind.label}保存失败：${it.message}" }
+    }
+
+    private fun discardOutput() {
+        if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null) else file?.delete()
+    }
+
+    private data class SampleScan(
+        val count: Long,
+        val lastTimeUs: Long,
+        val firstIsSync: Boolean,
+        val error: String? = null,
+    )
+
     private fun validateOutput(expectedDurationUs: Long): String? {
         val extractor = MediaExtractor()
         return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                extractor.setDataSource(app, uri, null)
+            setExtractorSource(extractor)
+            val trackIndex = findVideoTrack(extractor)
+            if (trackIndex < 0) {
+                "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
             } else {
-                extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+                val format = extractor.getTrackFormat(trackIndex)
+                extractor.selectTrack(trackIndex)
+                val scan = scanVideoSamples(extractor, format)
+                val durationUs = trackDurationUs(format)
+                validateSampleScan(scan, durationUs, expectedDurationUs)
             }
-            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
-            } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
-            val trackFormat = extractor.getTrackFormat(videoTrack)
-            extractor.selectTrack(videoTrack)
-            // MediaExtractor 的读取契约是先 readSampleData() 再读取 sampleTime/flags。
-            val sampleCapacity = if (trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
-            } else {
-                8L * 1024L * 1024L
-            }
-            if (sampleCapacity <= 0L) {
-                "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
-            } else if (sampleCapacity > 64L * 1024L * 1024L) {
-                "${kind.label}文件校验失败：视频样本容量异常（${sampleCapacity} bytes）"
-            } else {
-                val buffer = ByteBuffer.allocateDirect(sampleCapacity.toInt())
-                var sampleCount = 0L
-                var lastSampleTimeUs = -1L
-                var firstSampleIsSync = false
-                var sampleError: String? = null
-                do {
-                    buffer.clear()
-                    val sampleBytes = extractor.readSampleData(buffer, 0)
-                    if (sampleBytes <= 0) break
-                    val sampleTimeUs = extractor.sampleTime
-                    if (sampleTimeUs < 0L) {
-                        sampleError = "视频样本缺少有效时间戳"
-                        break
-                    }
-                    if (sampleCount == 0L) {
-                        firstSampleIsSync =
-                            extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                    } else if (sampleTimeUs <= lastSampleTimeUs) {
-                        sampleError = "视频样本时间戳没有严格递增"
-                        break
-                    }
-                    lastSampleTimeUs = sampleTimeUs
-                    sampleCount++
-                } while (extractor.advance())
-
-                val durationUs = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) {
-                    trackFormat.getLong(MediaFormat.KEY_DURATION)
-                } else {
-                    -1L
-                }
-                when {
-                    sampleError != null -> "${kind.label}文件校验失败：$sampleError"
-                    sampleCount == 0L -> "${kind.label}文件校验失败：无法读取视频样本"
-                    sampleCount != writtenSamples ->
-                        "${kind.label}文件校验失败：MP4 样本数量不匹配（写入=$writtenSamples 读回=$sampleCount）"
-                    !firstSampleIsSync -> "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
-                    durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
-                    durationUs <= lastSampleTimeUs ->
-                        "${kind.label}文件校验失败：容器时长未覆盖最后一个视频样本（duration=$durationUs last=$lastSampleTimeUs us）"
-                    expectedDurationUs > 0L && durationUs + 1_000_000L < expectedDurationUs ->
-                        "${kind.label}文件校验失败：容器时长短于实际录制区间（container=$durationUs expected=$expectedDurationUs us）"
-                    else -> null
-                }
-            }
-        } catch (t: Throwable) {
-            "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
+        } catch (error: Throwable) {
+            "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
         } finally {
             runCatching { extractor.release() }
         }
     }
+
+    private fun setExtractorSource(extractor: MediaExtractor) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            extractor.setDataSource(app, uri, null)
+        } else {
+            extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+        }
+    }
+
+    private fun findVideoTrack(extractor: MediaExtractor): Int =
+        (0 until extractor.trackCount).firstOrNull { index ->
+            extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+        } ?: -1
+
+    private fun scanVideoSamples(extractor: MediaExtractor, format: MediaFormat): SampleScan {
+        val capacity = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+        } else {
+            DEFAULT_SAMPLE_CAPACITY
+        }
+        if (capacity <= 0L) return SampleScan(0L, -1L, false, "视频轨道样本容量无效")
+        if (capacity > MAX_SAMPLE_CAPACITY) {
+            return SampleScan(0L, -1L, false, "视频样本容量异常（$capacity bytes）")
+        }
+
+        val buffer = ByteBuffer.allocateDirect(capacity.toInt())
+        var count = 0L
+        var lastTimeUs = -1L
+        var firstIsSync = false
+        var error: String? = null
+        while (error == null) {
+            buffer.clear()
+            val sampleBytes = extractor.readSampleData(buffer, 0)
+            if (sampleBytes <= 0) break
+            val sampleTimeUs = extractor.sampleTime
+            if (sampleTimeUs < 0L) {
+                error = "视频样本缺少有效时间戳"
+                break
+            }
+            if (count == 0L) {
+                firstIsSync = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+            } else if (sampleTimeUs <= lastTimeUs) {
+                error = "视频样本时间戳没有严格递增"
+                break
+            }
+            lastTimeUs = sampleTimeUs
+            count++
+            if (!extractor.advance()) break
+        }
+        return SampleScan(count, lastTimeUs, firstIsSync, error)
+    }
+
+    private fun trackDurationUs(format: MediaFormat): Long =
+        if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+
+    private fun validateSampleScan(
+        scan: SampleScan,
+        durationUs: Long,
+        expectedDurationUs: Long,
+    ): String? = when {
+        scan.error != null -> "${kind.label}文件校验失败：${scan.error}"
+        scan.count == 0L -> "${kind.label}文件校验失败：无法读取视频样本"
+        scan.count != writtenSamples ->
+            "${kind.label}文件校验失败：MP4 样本数量不匹配（写入=$writtenSamples 读回=${scan.count}）"
+        !scan.firstIsSync -> "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+        durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
+        durationUs <= scan.lastTimeUs ->
+            "${kind.label}文件校验失败：容器时长未覆盖最后一个视频样本（duration=$durationUs last=${scan.lastTimeUs} us）"
+        expectedDurationUs > 0L && durationUs + DURATION_TOLERANCE_US < expectedDurationUs ->
+            "${kind.label}文件校验失败：容器时长短于实际录制区间（container=$durationUs expected=$expectedDurationUs us）"
+        else -> null
+    }
+
+    private companion object {
+        const val DEFAULT_SAMPLE_CAPACITY = 8L * 1024L * 1024L
+        const val MAX_SAMPLE_CAPACITY = 64L * 1024L * 1024L
+        const val DURATION_TOLERANCE_US = 1_000_000L
+    }
+
 }
 
 /** Source-compatible name for older camera-only call sites. */
