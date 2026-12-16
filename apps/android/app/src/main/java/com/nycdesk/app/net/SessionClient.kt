@@ -9,7 +9,7 @@ import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
-import com.nycdesk.app.media.ParameterSetCache
+import com.nycdesk.app.protocol.ParameterSetCache
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.HostAudioMsg

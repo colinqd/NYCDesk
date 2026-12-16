@@ -109,8 +109,29 @@ class CameraCanvasWiringTest {
         assertTrue("摄像头浮窗必须提供截图按钮", mainActivity.contains("barButton(\"截图\")"))
         assertTrue("摄像头浮窗必须提供录像/停止按钮", mainActivity.contains("barButton(\"录像\")"))
         assertTrue("截图必须保存摄像头 TextureView 内容", mainActivity.contains("CameraScreenshotStore.save(this, bitmap)"))
-        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", mainActivity.contains("CameraMp4Recorder(this"))
+        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", mainActivity.contains("H264Mp4Recorder(") &&
+                mainActivity.contains("H264Mp4Recorder.Kind.CAMERA"))
         assertTrue("录像帧必须来自摄像头第二路流", mainActivity.contains("cameraRecorder?.offer(frame)"))
+    }
+
+    @Test
+    fun cameraAndDesktopRecordersConsumeOnlyTheirOwnVideoStreams() {
+        val camera = mainActivity.substringAfter("sess.onCameraFrame = {")
+            .substringBefore("sess.onFrame = {")
+        val desktop = mainActivity.substringAfter("sess.onFrame = {")
+            .substringBefore("videoPath.onFrame(frame)")
+        assertTrue("摄像头录像必须消费摄像头流", camera.contains("cameraRecorder?.offer(frame)"))
+        assertFalse("摄像头录像不得消费桌面流", desktop.contains("cameraRecorder?.offer(frame)"))
+        assertTrue("远程桌面录屏必须消费桌面流", desktop.contains("screenRecorder?.offer(frame)"))
+        assertFalse("远程桌面录屏不得消费摄像头流", camera.contains("screenRecorder?.offer(frame)"))
+    }
+
+    @Test
+    fun activityDestroyFinalizesBothIndependentRecorders() {
+        val destroy = mainActivity.substringAfter("override fun onDestroy()")
+            .substringBefore("super.onDestroy()")
+        assertTrue("Activity 销毁时必须停止桌面录屏", destroy.contains("screenRecorder?.stop()"))
+        assertTrue("Activity 销毁时必须停止摄像头录像", destroy.contains("cameraRecorder?.stop()"))
     }
 
     @Test

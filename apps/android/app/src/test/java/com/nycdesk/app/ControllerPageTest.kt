@@ -51,6 +51,45 @@ class ControllerPageTest {
         )
     }
 
+    private fun section(start: String, end: String): String {
+        val from = mainActivity.indexOf(start)
+        check(from >= 0) { "找不到源码段起点：$start" }
+        val to = mainActivity.indexOf(end, from + start.length)
+        check(to > from) { "找不到源码段终点：$end" }
+        return mainActivity.substring(from, to)
+    }
+
+    @Test
+    fun fileUploadDownloadAndFileManagerActionsBelongToControlPage() {
+        val controlCard = section("private fun buildControlFileCard()", "private fun buildControlPage()")
+        assertTrue(controlCard.contains("barButton(\"上传到此处…\")"))
+        assertTrue(controlCard.contains("barButton(\"文件管理…\")"))
+        assertTrue(controlCard.contains("controlFileList"))
+        val remoteRow = section("private fun remoteEntryRow(entry: RemoteEntry)", "private fun downloadRemoteFile")
+        assertTrue(remoteRow.contains("barButton(\"下载\")"))
+        assertTrue(remoteRow.contains("downloadRemoteFile(entry.name)"))
+
+        val remoteSheet = section("private fun buildFileSheet()", "private fun refreshInfoPanel()")
+        assertFalse(remoteSheet.contains("发送文件…"))
+        assertFalse(remoteSheet.contains("文件管理…"))
+        assertFalse(remoteSheet.contains("pickFileForSend"))
+        val send = section("private fun startFileSend", "private fun fileManagerRemoteSource")
+        assertFalse(send.contains("openFileSheet()"))
+    }
+
+    @Test
+    fun cameraRecordingIsControlOnlyAndRemoteDesktopHasIndependentCaptureActions() {
+        val cameraWindow = section("private fun buildCameraWindow()", "private fun cameraTitleBarPx()")
+        assertTrue(cameraWindow.contains("toggleCameraRecording()"))
+        val cameraVisibility = section("private fun applyCameraWindow()", "private val cameraWatchHandler")
+        assertTrue(cameraVisibility.contains("controlPane.visibility == View.VISIBLE"))
+
+        val remotePane = section("private fun buildSessionPane()", "private fun buildCameraWindow()")
+        assertTrue(remotePane.contains("captureRemoteScreenshot()"))
+        assertTrue(remotePane.contains("toggleScreenRecording()"))
+        assertTrue(remotePane.contains("screenRecordButton"))
+    }
+
     @Test
     fun theDetailCardIsGoneAndItsDiagnosticsMovedIntoTheConnectLog() {
         // 「详情（pin、端点与诊断）」整张卡删了：pin 状态在下拉行、会话 pin 在设置页、

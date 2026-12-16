@@ -1,8 +1,13 @@
 package com.nycdesk.app.media
 
+import com.nycdesk.app.protocol.AnnexB
+import com.nycdesk.app.protocol.H264Mp4Sample
+import com.nycdesk.app.protocol.ParameterSetCache
+
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -16,18 +21,28 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * Records only the remote camera H.264 lane (no desktop pixels, controls or microphone).
- * MediaMuxer I/O is isolated from the session reader by a bounded queue.
+ * Bounded-queue H.264 recorder shared by the independent camera and desktop streams.
+ *
+ * The caller owns stream selection: camera frames and desktop frames must never be mixed.
+ * The first muxed sample is accepted only when both the wire keyframe flag and an actual IDR
+ * NAL agree. Codec-specific data is written in Annex-B form so MediaMuxer can build avcC.
  */
 @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 失败时必须统一回收 FD、muxer 与 pending 文件。
-class CameraMp4Recorder(
+class H264Mp4Recorder(
     context: Context,
     width: Int,
     height: Int,
     sets: ParameterSetCache.Sets,
+    private val kind: Kind = Kind.CAMERA,
     private val onFinished: (Uri?, String?) -> Unit,
 ) {
+    enum class Kind(val fileTag: String, val label: String) {
+        CAMERA("camera", "摄像头录像"),
+        SCREEN("screen", "远程桌面录屏"),
+    }
+
     private data class Sample(val bytes: ByteArray, val ptsUs: Long, val keyframe: Boolean)
+
     private val app = context.applicationContext
     private val resolver = app.contentResolver
     private val queue = ArrayBlockingQueue<Sample>(90)
@@ -36,15 +51,20 @@ class CameraMp4Recorder(
     private val descriptor: ParcelFileDescriptor?
     private val muxer: MediaMuxer
     private val track: Int
+
     @Volatile private var accepting = true
     @Volatile private var failure: String? = null
+    @Volatile private var sawKeyframe = false
     private var lastPtsUs = -1L
-    private var sawKeyframe = false
     private val worker: Thread
 
     init {
-        require(width > 0 && height > 0) { "摄像头画面尺寸无效" }
-        val displayName = "NYCDesk-camera-${System.currentTimeMillis()}.mp4"
+        require(width > 0 && height > 0) { "视频画面尺寸无效" }
+        val sps = H264Mp4Sample.codecSpecificData(sets.sps)
+        val pps = H264Mp4Sample.codecSpecificData(sets.pps)
+        require(AnnexB.scan(sps).sps && AnnexB.scan(pps).pps) { "H.264 SPS/PPS 参数集无效" }
+
+        val displayName = "NYCDesk-${kind.fileTag}-${System.currentTimeMillis()}.mp4"
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
@@ -55,7 +75,12 @@ class CameraMp4Recorder(
             uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("无法创建录像文件")
             file = null
-            val opened = resolver.openFileDescriptor(uri, "w")
+            val opened = try {
+                resolver.openFileDescriptor(uri, "w")
+            } catch (error: Throwable) {
+                resolver.delete(uri, null, null)
+                throw error
+            }
             if (opened == null) {
                 resolver.delete(uri, null, null)
                 throw IllegalStateException("无法打开录像文件")
@@ -76,9 +101,11 @@ class CameraMp4Recorder(
             descriptor = null
             muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         }
+
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setByteBuffer("csd-0", ByteBuffer.wrap(sets.sps))
-            setByteBuffer("csd-1", ByteBuffer.wrap(sets.pps))
+            // AVC codec-specific data must be supplied; bare NALs caused avcC to be omitted on tested devices.
+            setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+            setByteBuffer("csd-1", ByteBuffer.wrap(pps))
         }
         track = try {
             muxer.addTrack(format).also { muxer.start() }
@@ -88,25 +115,40 @@ class CameraMp4Recorder(
             if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null) else file?.delete()
             throw IllegalStateException("无法初始化 MP4 录像：${error.message}", error)
         }
-        worker = Thread(::writeLoop, "nycdesk-camera-mp4").apply { isDaemon = true; start() }
+        worker = Thread(::writeLoop, "nycdesk-${kind.fileTag}-mp4").apply {
+            isDaemon = true
+            start()
+        }
     }
 
-    /** Called from the camera stream reader; never performs disk I/O here. */
+    /** Called from the selected stream reader; never performs disk I/O here. */
     fun offer(frame: VideoFrameAssembler.CompleteFrame) {
         if (!accepting) return
         val converted = H264Mp4Sample.fromAnnexB(frame.annexB)
         if (!converted.hasVideo || converted.bytes.isEmpty()) return
-        if (!sawKeyframe && !frame.keyframe) return
-        if (frame.keyframe) sawKeyframe = true
+
         val pts = frame.timestampMs.coerceAtLeast(0L) * 1_000L
-        if (!queue.offer(Sample(converted.bytes, pts, frame.keyframe))) {
-            failure = "录像写入速度跟不上摄像头帧率，已停止以避免生成不完整文件"
-            accepting = false
+        synchronized(this) {
+            // stop() 与最后一次 offer() 串行化：不会在写线程已经观察到空队列并退出后，
+            // 又有一个正在转换的帧被塞进队列，造成尾帧丢失或未封装文件。
+            if (!accepting) return
+            // The first sample must be a real IDR, not merely a wire flag. This guarantees stss[0] = 1.
+            val isSyncSample = frame.keyframe && converted.hasIdr
+            if (!sawKeyframe && !isSyncSample) return
+            if (isSyncSample) sawKeyframe = true
+            if (!queue.offer(Sample(converted.bytes, pts, isSyncSample))) {
+                failure = "${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
+                accepting = false
+            }
         }
     }
 
     /** Stop accepting frames; the worker drains the bounded queue and finalizes the MP4. */
+    @Synchronized
     fun stop() {
+        if (!sawKeyframe && failure == null) {
+            failure = "${kind.label}未收到有效 IDR 关键帧，未生成有效 MP4"
+        }
         accepting = false
     }
 
@@ -126,20 +168,30 @@ class CameraMp4Recorder(
             error = failure
         } catch (t: Throwable) {
             accepting = false
-            error = "录像失败：${t.message ?: t.javaClass.simpleName}"
+            error = "${kind.label}失败：${t.message ?: t.javaClass.simpleName}"
         } finally {
-            runCatching { muxer.stop() }.onFailure { if (error == null) error = "录像文件封装失败：${it.message}" }
+            runCatching { muxer.stop() }.onFailure {
+                if (error == null) error = "${kind.label} MP4 封装失败：${it.message}"
+            }
             runCatching { muxer.release() }
             runCatching { descriptor?.close() }
             if (error == null) {
+                error = validateOutput()
+            }
+            if (error == null) {
                 if (Build.VERSION.SDK_INT >= 29) {
                     runCatching {
-                        resolver.update(uri, ContentValues().apply {
+                        val updated = resolver.update(uri, ContentValues().apply {
                             put(MediaStore.Video.Media.IS_PENDING, 0)
                         }, null, null)
-                    }.onFailure { error = "录像保存失败：${it.message}" }
+                        check(updated == 1) { "MediaStore 未能发布录像文件（更新记录数=$updated）" }
+                    }.onFailure { error = "${kind.label}保存失败：${it.message}" }
                 } else {
-                    file?.let { android.media.MediaScannerConnection.scanFile(app, arrayOf(it.absolutePath), arrayOf("video/mp4"), null) }
+                    file?.let {
+                        android.media.MediaScannerConnection.scanFile(
+                            app, arrayOf(it.absolutePath), arrayOf("video/mp4"), null,
+                        )
+                    }
                 }
             }
             if (error != null) {
@@ -150,4 +202,55 @@ class CameraMp4Recorder(
             }
         }
     }
+
+    /**
+     * Do not publish an MP4 merely because MediaMuxer.stop() returned: verify that the finalized
+     * container can be reopened and contains an AVC video track with at least one sample.
+     */
+    private fun validateOutput(): String? {
+        val extractor = MediaExtractor()
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                extractor.setDataSource(app, uri, null)
+            } else {
+                extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+            }
+            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+            } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
+            val trackFormat = extractor.getTrackFormat(videoTrack)
+            extractor.selectTrack(videoTrack)
+            // MediaExtractor 的读取契约是先 readSampleData() 读取当前样本，再读取其时间戳/
+            // flags；advance() 会前进到下一样本，不能在这里先调用，否则可能跳过首个 IDR。
+            val sampleCapacity = if (trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+            } else {
+                8L * 1024L * 1024L
+            }
+            if (sampleCapacity <= 0L) {
+                "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
+            } else if (sampleCapacity > 64L * 1024L * 1024L) {
+                "${kind.label}文件校验失败：首个视频样本异常过大（${sampleCapacity} bytes）"
+            } else {
+                val sampleBytes = extractor.readSampleData(
+                    ByteBuffer.allocateDirect(sampleCapacity.toInt()),
+                    0,
+                )
+                when {
+                    sampleBytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
+                    extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
+                    (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0 ->
+                        "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+                    else -> null
+                }
+            }
+        } catch (t: Throwable) {
+            "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
 }
+
+/** Source-compatible name for older camera-only call sites. */
+typealias CameraMp4Recorder = H264Mp4Recorder

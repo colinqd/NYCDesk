@@ -1,4 +1,4 @@
-package com.nycdesk.app.media
+package com.nycdesk.app.protocol
 
 /**
  * Annex-B 码流小工具（纯 Kotlin，可 JVM 单测）。
