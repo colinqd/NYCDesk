@@ -313,8 +313,11 @@ class FileManagerView(
             11f, R.color.nyc_text_muted,
         ).apply { setPadding(ui.dp(2), 0, 0, ui.dp(6)) }
         actionsBox.addView(selectedLabel)
-        if (state.side == FmSide.LOCAL) renderLocalActions(selected, idle)
-        else renderRemoteActions(selected, idle)
+        if (state.side == FmSide.LOCAL) {
+            renderLocalActions(selected, idle)
+        } else {
+            renderRemoteActions(selected, idle)
+        }
         if (state.notice.isNotEmpty()) {
             actionsBox.addView(fmHint(context, ui, state.notice).apply {
                 setTextColor(ui.color(R.color.nyc_primary))
@@ -342,7 +345,9 @@ class FileManagerView(
                 if (error == null) {
                     state.notice = "文件夹已创建"
                     openLocal(state.localDir)
-                } else toast(fmDescribeError(error))
+                } else {
+                    toast(fmDescribeError(error))
+                }
             }
         }, weighted())
         rowTwo.addView(action("重命名", idle && selected.size == 1) {
@@ -354,7 +359,9 @@ class FileManagerView(
                 if (error == null) {
                     state.notice = "已重命名为 $name"
                     openLocal(state.localDir)
-                } else toast(fmDescribeError(error))
+                } else {
+                    toast(fmDescribeError(error))
+                }
             }
         }, weighted())
         actionsBox.addView(rowOne)
@@ -384,7 +391,11 @@ class FileManagerView(
                 val path = remoteChildPath(state.remote.path, name.trim())
                 remote?.makeDirectory(path) { error ->
                     state.notice = error ?: "远端文件夹已创建"
-                    if (error != null) toast(error) else remote?.refresh()
+                    if (error != null) {
+                        toast(error)
+                    } else {
+                        remote?.refresh()
+                    }
                     renderAll()
                 }
             }
