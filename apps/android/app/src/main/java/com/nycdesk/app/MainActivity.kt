@@ -89,6 +89,7 @@ import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.protocol.ParameterSetCache
+import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath
@@ -192,6 +193,7 @@ import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
 import com.nycdesk.app.view.FmRemoteSnapshot
 import com.nycdesk.app.view.FmRemoteSource
+import com.nycdesk.app.view.FmRemoteOperations
 import com.nycdesk.app.view.FsEntry
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.view.LocalFileStore
@@ -472,6 +474,7 @@ class MainActivity : Activity() {
     // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
     private lateinit var controlFileUp: TextView
     private var remoteBrowser: RemoteFileBrowser? = null
+    private var remoteFileOperations: FmRemoteOperations? = null
     private var remoteDir = RemoteDirSnapshot()
     /// 这一次 SAF 选文件要落到哪个远端目录（"" = 被控端的默认接收目录）。
     private var pendingUploadTarget: String = ""
@@ -4157,13 +4160,39 @@ class MainActivity : Activity() {
      * 只在出错时显示说明文字（用户明确要求过）：正常状态只有"路径 + 项 + 传输行"三样。
      * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
      */
-    /** 文件管理页里「被控端」那一侧的数据源（浏览已接入；写操作等能力层）。 */
+    /** 被控端文件源：浏览、元数据写操作与单文件收发分别走对应的会话能力。 */
     private fun fileManagerRemoteSource(): FmRemoteSource = object : FmRemoteSource {
         override fun snapshot(): FmRemoteSnapshot = fileManagerRemoteSnapshot()
         override fun start() { remoteBrowser?.start() }
         override fun enter(name: String) { remoteBrowser?.enter(name) }
         override fun up() { remoteBrowser?.up() }
         override fun refresh() { remoteBrowser?.refresh() }
+        override fun loadMore() { remoteBrowser?.loadMore() }
+        override val opsAvailable: Boolean get() = remoteFileOperations != null
+        override val opsReason: String
+            get() = if (opsAvailable) "" else "当前没有可用会话，请先连接被控端"
+        override fun makeDirectory(path: String, callback: (String?) -> Unit) {
+            val operations = remoteFileOperations
+            if (operations == null) callback(opsReason) else operations.makeDirectory(path, callback)
+        }
+        override fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) {
+            val operations = remoteFileOperations
+            if (operations == null) callback(opsReason) else operations.delete(path, recursive, callback)
+        }
+        override fun rename(path: String, name: String, callback: (String?) -> Unit) {
+            val operations = remoteFileOperations
+            if (operations == null) callback(opsReason) else operations.rename(path, name, callback)
+        }
+        override fun move(from: String, to: String, callback: (String?) -> Unit) {
+            val operations = remoteFileOperations
+            if (operations == null) callback(opsReason) else operations.move(from, to, callback)
+        }
+        override fun download(path: String): Boolean {
+            val controller = fileTransfer ?: return false
+            val name = path.substringAfterLast('/')
+            return controller.requestDownload(path, controller.resumeOffsetFor(name))
+        }
+        override fun pickUpload(targetDir: String) { pickFileForSend(targetDir) }
     }
 
     private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
@@ -4177,6 +4206,7 @@ class MainActivity : Activity() {
             loading = current.loading,
             errorText = current.errorText,
             available = true,
+            hasMore = current.hasMore,
         )
     }
 
@@ -4321,6 +4351,7 @@ class MainActivity : Activity() {
         if (::controlFileRows.isInitialized) {
             fillTransferLists(controlFileRows, controlFileOffers, controlFileEmpty, snapshot)
         }
+        fileManagerView?.onTransferSnapshot(snapshot)
         noteFileRejection(snapshot)
         applyControlUi()
     }
@@ -8093,12 +8124,16 @@ class MainActivity : Activity() {
             // 而且路径用户能在文件管理器里找到（界面上会把它原样显示出来）。
             downloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         )
+        val transport = SessionFileTransport(client)
         val browser = RemoteFileBrowser(
-            transport = SessionFileTransport(client),
+            transport = transport,
             onChanged = { snapshot -> runOnUiThread { renderRemoteDir(snapshot) } },
         )
+        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         remoteBrowser = browser
+        remoteFileOperations = operations
         client.onFileMessage = { message -> controller.onFileInbound(message) }
+        client.onFileOps = { message -> operations.onMessage(message) }
         // 浏览应答与"取哪个文件"的失败回包：前者进浏览器，后者落成传输面板里的一行
         // （用户点的是列表里的「下载」，失败就该在列表附近说清楚，而不是静默）。
         client.onFileBrowse = { message ->
@@ -9971,7 +10006,10 @@ class MainActivity : Activity() {
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
-        // 文件传输与会话同寿：断开时取消进行中的那份（对端据此删掉 .part），再停推进线程。
+        // 文件传输与远端文件操作都与本次会话同寿；结束时取消等待中的应答。
+        remoteFileOperations?.cancel("会话已结束")
+        remoteFileOperations = null
+        remoteBrowser = null
         fileTransfer?.stop()
         fileTransfer = null
         echoThread?.interrupt()
