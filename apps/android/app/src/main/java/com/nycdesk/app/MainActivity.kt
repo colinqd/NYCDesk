@@ -567,9 +567,6 @@ class MainActivity : Activity() {
     // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     private var filePanel: LinearLayout? = null
-    private var fileRowsContainer: LinearLayout? = null
-    private var fileOffersContainer: LinearLayout? = null
-    private var fileEmptyHint: TextView? = null
     private var fileTransfer: FileTransferController? = null
     private var fileSnapshot = FileTransferSnapshot()
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
@@ -4189,7 +4186,6 @@ class MainActivity : Activity() {
     private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
         fileSnapshot = snapshot
         updateDockStates()
-        fillTransferLists(fileRowsContainer, fileOffersContainer, fileEmptyHint, snapshot)
         // 控制页里那份面板（COL-267）：同一份快照画两处，面板在哪一页打开都看得见同一条进度。
         if (::controlFileRows.isInitialized) {
             fillTransferLists(controlFileRows, controlFileOffers, controlFileEmpty, snapshot)
@@ -4197,22 +4193,6 @@ class MainActivity : Activity() {
         fileManagerView?.onTransferSnapshot(snapshot)
         noteFileRejection(snapshot)
         applyControlUi()
-    }
-
-    /** 把一份快照画进一组（行 / 要约 / 空提示）控件。两处面板共用，避免第二份渲染逻辑漂移。 */
-    private fun fillTransferLists(
-        rows: LinearLayout?,
-        offers: LinearLayout?,
-        empty: TextView?,
-        snapshot: FileTransferSnapshot,
-    ) {
-        if (rows == null || offers == null) return
-        rows.removeAllViews()
-        for (row in snapshot.rows) rows.addView(fileRowView(row))
-        offers.removeAllViews()
-        for (offer in snapshot.offers) offers.addView(fileOfferView(offer))
-        empty?.visibility =
-            if (snapshot.rows.isEmpty() && snapshot.offers.isEmpty()) View.VISIBLE else View.GONE
     }
 
     /**
@@ -4232,85 +4212,6 @@ class MainActivity : Activity() {
         sessionControl.onFileRejected(hit.detail)
     }
 
-    /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
-    private fun fileRowView(row: TransferRow): View {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        column.addView(TextView(this).apply {
-            text = row.name
-            textSize = 13f
-            setTextColor(Color.parseColor("#E6EDF3"))
-            isSingleLine = true
-        })
-        column.addView(TextView(this).apply {
-            text = FileTransferText.progress(
-                row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
-            )
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-        })
-        column.addView(TextView(this).apply {
-            text = FileTransferText.status(row)
-            textSize = 11f
-            // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在面板上一眼分得开。
-            setTextColor(
-                Color.parseColor(
-                    when (row.stage) {
-                        TransferStage.FAILED -> "#F85149"
-                        TransferStage.CANCELLED -> "#D29922"
-                        TransferStage.DONE -> "#3FB950"
-                        else -> "#58A6FF"
-                    },
-                ),
-            )
-        })
-        if (row.active && row.stage != TransferStage.HASHING) {
-            column.addView(barButton("取消发送") { fileTransfer?.cancel(row.id) }.apply {
-                contentDescription = "取消发送 " + row.name
-            })
-        }
-        return column
-    }
-
-    /**
-     * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
-     *
-     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
-     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型，而
-     * "按下去会怎样"必须写在按钮旁边。
-     */
-    private fun fileOfferView(offer: com.nycdesk.app.net.IncomingOffer): View {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        column.addView(TextView(this).apply {
-            text = FileTransferText.offer(offer.name, offer.size)
-            textSize = 12f
-            setTextColor(Color.parseColor("#E6EDF3"))
-        })
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, 0)
-        }
-        row.addView(barButton("接收") { fileTransfer?.decideOffer(offer.id, accept = true) }.apply {
-            contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
-        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
-        row.addView(barButton("拒绝") { fileTransfer?.decideOffer(offer.id, accept = false) }.apply {
-            contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
-        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
-        column.addView(row)
-        column.addView(TextView(this).apply {
-            text = "接收需要下一版（本版只有发送）；点「接收」会如实告诉对方本机暂不支持"
-            textSize = 10f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(2), 0, 0)
-        })
-        return column
-    }
-
     /**
      * 建文件面板：标题栏（抓手 / 标题 / 关闭）+ 发送按钮 + 接收要约区 + 传输列表。
      *
@@ -4324,26 +4225,13 @@ class MainActivity : Activity() {
      * 是两次不同时期贴上去的。
      */
     private fun buildFileSheet(): LinearLayout {
-        val sheet = sheetContainer("文件传输状态", "关闭文件传输状态")
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
-        }
-        fileEmptyHint = TextView(this).apply {
-            text = "文件上传、下载与文件管理统一在控制页的「文件」卡中操作。此处仅显示当前传输状态。"
-            textSize = 11f
-            setTextColor(UiPalette.INK_MUTED_ARGB)
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        body.addView(fileEmptyHint)
-        fileOffersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(fileOffersContainer)
-        fileRowsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(fileRowsContainer)
-        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
-        ))
-        filePanel = sheet
+        val sheet = sheetContainer("文件管理入口", "关闭文件管理入口")
+        sheet.addView(TextView(this).apply {
+            text = "文件上传、下载和目录管理已移至会话控制页的「文件」卡片。"
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        })
         return sheet
     }
 
