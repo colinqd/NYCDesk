@@ -222,11 +222,10 @@ class H264Mp4Recorder(
             extractor.selectTrack(videoTrack)
             // MediaExtractor 的读取契约是先 readSampleData() 读取当前样本，再读取其时间戳/
             // flags；advance() 会前进到下一样本，不能在这里先调用，否则可能跳过首个 IDR。
-            val sampleCapacity = when {
-                Build.VERSION.SDK_INT >= 28 -> extractor.sampleSize
-                trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) ->
-                    trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
-                else -> 8L * 1024L * 1024L
+            val sampleCapacity = if (trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+            } else {
+                8L * 1024L * 1024L
             }
             if (sampleCapacity <= 0L) {
                 "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
