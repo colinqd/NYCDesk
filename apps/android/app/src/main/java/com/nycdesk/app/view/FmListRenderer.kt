@@ -58,9 +58,15 @@ class FmListRenderer(private val context: android.content.Context, private val u
                     topMargin = ui.dp(12)
                     bottomMargin = ui.dp(8)
                 })
-                if (snapshot.entries.isEmpty()) box.addView(hint("正在读取远端目录…"))
+                if (snapshot.entries.isEmpty()) {
+                    box.addView(hint("正在读取远端目录…"))
+                    return
+                }
             }
-            if (snapshot.errorText.isNotEmpty()) box.addView(hint(snapshot.errorText))
+            if (snapshot.errorText.isNotEmpty()) {
+                box.addView(hint(snapshot.errorText))
+                if (snapshot.entries.isEmpty()) return
+            }
         }
 
         val all = state.visibleEntries
