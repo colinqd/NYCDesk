@@ -8109,6 +8109,8 @@ class MainActivity : Activity() {
      * 复用一个控制器会让上一场的进度条接着下一场跑。
      */
     private fun attachFileTransfer(client: SessionClient) {
+        remoteFileOperations?.cancel("会话已切换")
+        remoteFileOperations = null
         fileTransfer?.stop()
         remoteBrowser = null
         fileManagerView?.onRemoteSnapshot(
