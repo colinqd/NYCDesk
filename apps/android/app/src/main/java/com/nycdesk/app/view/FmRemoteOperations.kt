@@ -18,6 +18,7 @@ class FmRemoteOperations(
     private data class Pending(
         val kind: Kind,
         val label: String,
+        val expectedPaths: Set<String>,
         val callback: (String?) -> Unit,
         val timeout: Runnable,
     )
@@ -26,16 +27,16 @@ class FmRemoteOperations(
     private var pending: Pending? = null
 
     fun makeDirectory(path: String, callback: (String?) -> Unit) =
-        request(Kind.MKDIR, "新建文件夹", FileOpsMsg.mkdirRequest(path, parents = false), callback)
+        request(Kind.MKDIR, "新建文件夹", setOf(path), FileOpsMsg.mkdirRequest(path, parents = false), callback)
 
     fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) =
-        request(Kind.DELETE, "删除", FileOpsMsg.deleteRequest(path, recursive), callback)
+        request(Kind.DELETE, "删除", setOf(path), FileOpsMsg.deleteRequest(path, recursive), callback)
 
     fun move(from: String, to: String, callback: (String?) -> Unit) =
-        request(Kind.MOVE, "移动", FileOpsMsg.moveRequest(from, to), callback)
+        request(Kind.MOVE, "移动", setOf(from, to), FileOpsMsg.moveRequest(from, to), callback)
 
     fun rename(path: String, name: String, callback: (String?) -> Unit) =
-        request(Kind.RENAME, "重命名", FileOpsMsg.renameRequest(path, name), callback)
+        request(Kind.RENAME, "重命名", setOf(path), FileOpsMsg.renameRequest(path, name), callback)
 
     fun onMessage(message: FileOpsMsg.Inbound) {
         val pair = when (message) {
@@ -49,6 +50,7 @@ class FmRemoteOperations(
         val finished = synchronized(lock) {
             val current = pending ?: return
             if (current.kind != pair.first) return
+            if (pair.second.path.isNotEmpty() && pair.second.path !in current.expectedPaths) return
             pending = null
             main.removeCallbacks(current.timeout)
             current
@@ -64,9 +66,15 @@ class FmRemoteOperations(
         main.post { current.callback(reason) }
     }
 
-    private fun request(kind: Kind, label: String, json: String, callback: (String?) -> Unit) {
+    private fun request(
+        kind: Kind,
+        label: String,
+        expectedPaths: Set<String>,
+        json: String,
+        callback: (String?) -> Unit,
+    ) {
         val timeout = Runnable { failIfPending(kind, "被控端${label}超时：没有收到应答，请刷新后确认结果") }
-        val created = Pending(kind, label, callback, timeout)
+        val created = Pending(kind, label, expectedPaths, callback, timeout)
         val accepted = synchronized(lock) {
             if (pending != null) false else {
                 pending = created
