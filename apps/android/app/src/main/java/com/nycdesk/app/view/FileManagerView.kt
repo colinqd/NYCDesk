@@ -19,6 +19,7 @@ data class FmRemoteSnapshot(
     val errorText: String = "",
     val available: Boolean = true,
     val reason: String = "",
+    val hasMore: Boolean = false,
 )
 
 /**
@@ -33,11 +34,19 @@ interface FmRemoteSource {
     fun enter(name: String)
     fun up()
     fun refresh()
+    fun loadMore() {}
 
     val opsAvailable: Boolean
         get() = false
     val opsReason: String
-        get() = "被控端的删除/移动/跨机复制还没有接入（等待能力层 NYCD-264）"
+        get() = "当前没有可用的远端文件操作通道"
+
+    fun makeDirectory(path: String, callback: (String?) -> Unit) = callback(opsReason)
+    fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) = callback(opsReason)
+    fun rename(path: String, name: String, callback: (String?) -> Unit) = callback(opsReason)
+    fun move(from: String, to: String, callback: (String?) -> Unit) = callback(opsReason)
+    fun download(path: String): Boolean = false
+    fun pickUpload(targetDir: String) {}
 }
 
 /**
