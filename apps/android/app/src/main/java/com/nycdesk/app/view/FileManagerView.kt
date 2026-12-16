@@ -95,6 +95,7 @@ class FileManagerView(
     private val actionPanel = ActionPanel()
     private val remoteBatchRunner = FmRemoteBatchRunner(
         state = state,
+        childPath = com.nycdesk.app.protocol.FileBrowseMsg::childPath,
         mainExecutor = Executor { command -> main.post(command) },
         generation = { controller.remoteGeneration },
         onStateChanged = { renderChrome(); actionPanel.render() },
