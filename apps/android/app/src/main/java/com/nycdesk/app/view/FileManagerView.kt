@@ -540,7 +540,9 @@ class FileManagerView(
                     } else {
                         next.addAll(visible)
                     }
-                    val anchor = if (next.isEmpty()) null else {
+                    val anchor = if (next.isEmpty()) {
+                        null
+                    } else {
                         state.selection.anchor?.takeIf { it in next } ?: next.first()
                     }
                     state.selection = FmSelection(next, anchor)
