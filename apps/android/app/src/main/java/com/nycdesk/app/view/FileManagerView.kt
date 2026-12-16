@@ -14,6 +14,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.R
+import com.nycdesk.app.files.FmActionButtonSpec
 import com.nycdesk.app.files.FmActions
 import com.nycdesk.app.files.FmKind
 import com.nycdesk.app.files.FmPageState
@@ -262,14 +263,14 @@ class FileManagerView(
         private fun renderLocalActions(selected: List<FsEntry>, idle: Boolean) {
             val canOperate = idle && state.localErrorText.isEmpty()
             val first = fmActionRow(context, ui)
-            first.addView(fmAction(context, ui, FmActionSpec("复制到…", canOperate && selected.isNotEmpty())) {
+            first.addView(fmAction(context, ui, FmActionButtonSpec("复制到…", canOperate && selected.isNotEmpty())) {
                 dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.copySelection(it) }
             })
-            first.addView(fmAction(context, ui, FmActionSpec("移动到…", canOperate && selected.isNotEmpty())) {
+            first.addView(fmAction(context, ui, FmActionButtonSpec("移动到…", canOperate && selected.isNotEmpty())) {
                 dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.moveSelection(it) }
             })
             first.addView(
-                fmAction(context, ui, FmActionSpec("删除", canOperate && selected.isNotEmpty(), FmButtonTone.DANGER)) {
+                fmAction(context, ui, FmActionButtonSpec("删除", canOperate && selected.isNotEmpty(), FmButtonTone.DANGER)) {
                     dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
                         actions.deleteSelection()
                     }
@@ -277,7 +278,7 @@ class FileManagerView(
             )
 
             val second = fmActionRow(context, ui)
-            second.addView(fmAction(context, ui, FmActionSpec("新建文件夹", canOperate)) {
+            second.addView(fmAction(context, ui, FmActionButtonSpec("新建文件夹", canOperate)) {
                 dialogs.promptNewFolder { name ->
                     val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
                     if (error == null) {
@@ -288,7 +289,7 @@ class FileManagerView(
                     }
                 }
             })
-            second.addView(fmAction(context, ui, FmActionSpec("重命名", canOperate && selected.size == 1)) {
+            second.addView(fmAction(context, ui, FmActionButtonSpec("重命名", canOperate && selected.size == 1)) {
                 val item = selected.single()
                 dialogs.promptRename(item.name) { name ->
                     val error = runCatching {
@@ -334,7 +335,7 @@ class FileManagerView(
             canTransfer: Boolean,
         ): LinearLayout {
             val row = fmActionRow(context, ui)
-            row.addView(fmAction(context, ui, FmActionSpec("上传到此处", canTransfer, FmButtonTone.PRIMARY)) {
+            row.addView(fmAction(context, ui, FmActionButtonSpec("上传到此处", canTransfer, FmButtonTone.PRIMARY)) {
                 remote?.pickUpload(state.remote.path)
             })
             val singleFile = selected.singleOrNull()?.takeIf { !it.isDir }
@@ -342,7 +343,7 @@ class FileManagerView(
                 fmAction(
                     context,
                     ui,
-                    FmActionSpec("下载到手机", canTransfer && singleFile != null, FmButtonTone.PRIMARY),
+                    FmActionButtonSpec("下载到手机", canTransfer && singleFile != null, FmButtonTone.PRIMARY),
                 ) {
                     val item = singleFile ?: return@fmAction
                     val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name)
@@ -359,7 +360,7 @@ class FileManagerView(
 
         private fun renderRemoteMutations(selected: List<FsEntry>, canWrite: Boolean): LinearLayout {
             val row = fmActionRow(context, ui)
-            row.addView(fmAction(context, ui, FmActionSpec("新建文件夹", canWrite)) {
+            row.addView(fmAction(context, ui, FmActionButtonSpec("新建文件夹", canWrite)) {
                 dialogs.promptNewFolder { name ->
                     val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, name.trim())
                     remote?.mutate(FmRemoteMutation.MakeDirectory(path)) { error ->
@@ -374,7 +375,7 @@ class FileManagerView(
                 }
             })
             row.addView(
-                fmAction(context, ui, FmActionSpec("移动到…", canWrite && selected.isNotEmpty())) {
+                fmAction(context, ui, FmActionButtonSpec("移动到…", canWrite && selected.isNotEmpty())) {
                     dialogs.promptRemoteTarget(state.remote.path) { target ->
                         runRemoteBatch(FmKind.MOVE, selected) { entry, path, callback ->
                             val destination = com.nycdesk.app.protocol.FileBrowseMsg.childPath(target, entry.name)
@@ -385,7 +386,7 @@ class FileManagerView(
                 },
             )
             row.addView(
-                fmAction(context, ui, FmActionSpec("重命名", canWrite && selected.size == 1)) {
+                fmAction(context, ui, FmActionButtonSpec("重命名", canWrite && selected.size == 1)) {
                     val item = selected.single()
                     dialogs.promptRename(item.name) { name ->
                         val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name)
@@ -410,7 +411,7 @@ class FileManagerView(
                 fmAction(
                     context,
                     ui,
-                    FmActionSpec("永久删除", canWrite && selected.isNotEmpty(), FmButtonTone.DANGER),
+                    FmActionButtonSpec("永久删除", canWrite && selected.isNotEmpty(), FmButtonTone.DANGER),
                 ) {
                     dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
                         runRemoteBatch(FmKind.DELETE, selected) { entry, path, callback ->
