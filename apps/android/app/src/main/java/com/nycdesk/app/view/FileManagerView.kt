@@ -145,6 +145,7 @@ class FileManagerView(
 
     /** 会话侧推送远端目录快照；包括分页和迟到应答处理后的完整列表。 */
     fun onRemoteSnapshot(snapshot: FmRemoteSnapshot) {
+        if (state.remote.path != snapshot.path) state.remoteSelection = FmSelection()
         state.remote = snapshot
         state.remoteSelection = state.remoteSelection.retained(snapshot.entries.map { it.name })
         if (!snapshot.available) {
@@ -215,6 +216,7 @@ class FileManagerView(
             renderAll()
             return
         }
+        if (fmCanonicalPath(state.localDir) != targetPath) state.localSelection = FmSelection()
         state.localDir = directory
         val result = runCatching { store.list(directory) }
         state.localEntries = result.getOrElse { emptyList() }
