@@ -1,9 +1,8 @@
 package com.nycdesk.app.net
 
 import android.os.Handler
-import com.nycdesk.app.net.FileTransport
-import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.files.fmDescribeRemoteError
+import com.nycdesk.app.protocol.FileOpsMsg
 
 /**
  * Android 控制端的远端文件操作桥。一个会话同时只允许一个元数据操作等待应答，
