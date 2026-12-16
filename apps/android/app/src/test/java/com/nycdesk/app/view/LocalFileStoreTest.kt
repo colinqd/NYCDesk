@@ -31,6 +31,27 @@ class LocalFileStoreTest {
     }
 
     @Test
+    fun `不可读或不存在的目录不能伪装成空目录`() {
+        val missing = File(root, "missing")
+        val missingError = runCatching { store.list(missing) }.exceptionOrNull()
+        assertTrue(missingError is java.io.FileNotFoundException)
+
+        val regularFile = File(root, "not-a-directory").apply { writeText("x") }
+        val notDirectoryError = runCatching { store.list(regularFile) }.exceptionOrNull()
+        assertTrue(notDirectoryError is java.io.IOException)
+    }
+
+    @Test
+    fun `创建与复制目标拒绝路径穿越名称`() {
+        val source = File(root, "safe.txt").apply { writeText("safe") }
+        val target = File(root, "out").apply { mkdirs() }
+
+        val copyError = runCatching { store.copy(source, target, "../escape.txt") }.exceptionOrNull()
+        assertTrue(copyError is IllegalArgumentException)
+        assertFalse(File(root.parentFile, "escape.txt").exists())
+    }
+
+    @Test
     fun `建目录、重命名、删除都真的落在磁盘上`() {
         val created = store.makeDirectory(root, "docs")
         assertTrue(created.isDirectory)
