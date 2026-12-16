@@ -1,7 +1,5 @@
 package com.nycdesk.app.view
 
-import com.nycdesk.app.files.*
-
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -12,6 +10,7 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.R
+import com.nycdesk.app.files.*
 
 /** 文件列表：目录优先、名称/大小/时间/类型、明确选中态与触控反馈。 */
 class FmListRenderer(private val context: android.content.Context, private val ui: Ui) {
@@ -77,21 +76,27 @@ class FmListRenderer(private val context: android.content.Context, private val u
             }
         }
 
-        selectionSideIsLocal = state.side == FmSide.LOCAL
         val all = state.visibleEntries
         if (all.isEmpty()) {
             val message = if (state.query.isNotBlank()) "没有找到匹配的文件" else "这个文件夹是空的"
             box.addView(emptyState(message, if (state.query.isNotBlank()) "换一个关键词试试" else "可以新建文件夹，或从手机选择文件上传"))
         } else {
             for (entry in all) {
-                box.addView(row(entry, state.selection, onRowTap, onToggle))
+                box.addView(row(entry, state.selection, state.side, onRowTap, onToggle))
                 box.addView(View(context).apply {
                     setBackgroundColor(ui.color(R.color.nyc_border))
                 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)))
             }
         }
         if (state.side == FmSide.REMOTE && state.remote.hasMore) {
-            box.addView(fmActionButton(context, ui, if (state.remote.loading) "正在加载…" else "加载更多文件", !state.remote.loading) {
+            box.addView(fmActionButton(
+                context,
+                ui,
+                FmActionButtonSpec(
+                    if (state.remote.loading) "正在加载…" else "加载更多文件",
+                    enabled = !state.remote.loading,
+                ),
+            ) {
                 onLoadMore()
             }.apply {
                 setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
@@ -132,11 +137,10 @@ class FmListRenderer(private val context: android.content.Context, private val u
             setOnClickListener { onSort(spec.key) }
         }
 
-    private var selectionSideIsLocal: Boolean = true
-
     private fun row(
         entry: FsEntry,
         selection: FmSelection,
+        side: FmSide,
         onRowTap: (FsEntry) -> Unit,
         onToggle: (FsEntry) -> Unit,
     ): View {
@@ -188,7 +192,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         row.addView(cell(fmSizeLabel(entry), 9f, ui.dp(62)))
-        if (selectionSideIsLocal) {
+        if (side == FmSide.LOCAL) {
             row.addView(cell(fmModifiedLabel(entry.modifiedMs), 8f, ui.dp(82)))
         }
         row.addView(cell(fmTypeLabel(entry), 9f, ui.dp(if (selectionSideIsLocal) 60 else 78)))
