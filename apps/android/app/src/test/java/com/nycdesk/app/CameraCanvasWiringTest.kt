@@ -115,6 +115,14 @@ class CameraCanvasWiringTest {
     }
 
     @Test
+    fun activityDestroyFinalizesBothIndependentRecorders() {
+        val destroy = mainActivity.substringAfter("override fun onDestroy()")
+            .substringBefore("super.onDestroy()")
+        assertTrue("Activity 销毁时必须停止桌面录屏", destroy.contains("screenRecorder?.stop()"))
+        assertTrue("Activity 销毁时必须停止摄像头录像", destroy.contains("cameraRecorder?.stop()"))
+    }
+
+    @Test
     fun decoderBindAndFrameDeliveryAreObservableInLogs() {
         assertTrue(
             "解码器就绪时必须留一行可分辨的日志（surface 身份 + 已交付帧数）",
