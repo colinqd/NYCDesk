@@ -10005,6 +10005,8 @@ class MainActivity : Activity() {
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
+        // 文件管理器先切到明确的离线状态，再取消在途远端操作，避免断线后仍显示旧目录。
+        fileManagerView?.onSessionEnded()
         // 文件传输与远端文件操作都与本次会话同寿；结束时取消等待中的应答。
         remoteFileOperations?.cancel("会话已结束")
         remoteFileOperations = null
