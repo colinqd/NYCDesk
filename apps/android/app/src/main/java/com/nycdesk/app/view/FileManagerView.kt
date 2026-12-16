@@ -1,7 +1,5 @@
 package com.nycdesk.app.view
 
-import com.nycdesk.app.files.*
-
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +14,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.R
+import com.nycdesk.app.R
+import com.nycdesk.app.files.*
 import com.nycdesk.app.net.FileTransferSnapshot
 import java.io.File
 import java.util.concurrent.Executor
@@ -224,7 +224,7 @@ class FileManagerView(
             val rootPath = fmCanonicalPath(state.localRoot)
             if (fmCanonicalPath(state.localDir) == rootPath) return
             val parent = state.localDir.parentFile ?: return
-            val parentPath = canonical(parent)
+            val parentPath = fmCanonicalPath(parent)
             if (parentPath == rootPath || parentPath.startsWith(rootPath + File.separator)) openLocal(parent)
         }
     }
@@ -240,7 +240,7 @@ class FileManagerView(
 
     private fun renderChrome() {
         val canUp = if (state.side == FmSide.LOCAL) {
-            canonical(state.localDir) != canonical(state.localRoot) && state.localDir.parentFile != null
+            fmCanonicalPath(state.localDir) != fmCanonicalPath(state.localRoot) && state.localDir.parentFile != null
         } else {
             state.remote.available && state.remote.path != "."
         }
