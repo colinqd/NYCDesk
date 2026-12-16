@@ -4195,16 +4195,17 @@ class MainActivity : Activity() {
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
         controlFileList.removeAllViews()
-        if (snapshot.errorText.isNotEmpty()) controlFileList.addView(fmHint(this, ui, snapshot.errorText))
-        if (snapshot.loading && snapshot.entries.isEmpty()) {
-            controlFileList.addView(fmHint(this, ui, "正在读取远端目录…"))
-            return
+        snapshot.errorText.takeIf { it.isNotEmpty() }?.let {
+            controlFileList.addView(fmHint(this, ui, it))
         }
         if (snapshot.entries.isEmpty()) {
-            val emptyText = if (snapshot.errorCode.isEmpty()) "这个目录是空的" else "无法读取远端目录"
-            if (snapshot.errorText.isEmpty() || snapshot.errorCode.isEmpty()) {
-                controlFileList.addView(fmHint(this, ui, emptyText))
+            val message = when {
+                snapshot.loading -> "正在读取远端目录…"
+                snapshot.errorCode.isEmpty() -> "这个目录是空的"
+                snapshot.errorText.isEmpty() -> "无法读取远端目录"
+                else -> ""
             }
+            if (message.isNotEmpty()) controlFileList.addView(fmHint(this, ui, message))
             return
         }
         snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
@@ -4240,10 +4241,9 @@ class MainActivity : Activity() {
     }
 
     private fun downloadRemoteFile(name: String) {
-        val controller = fileTransfer ?: return Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
         val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(remoteDir.path, name)
-        val target = path.substringAfterLast('/')
-        if (!controller.requestDownload(path, controller.resumeOffsetFor(target))) {
+        val controller = fileTransfer ?: return Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
+        if (!controller.requestDownload(path, controller.resumeOffsetFor(path.substringAfterLast('/')))) {
             Toast.makeText(this, "还有一份文件在传，等它结束再下载", Toast.LENGTH_SHORT).show()
         }
     }
