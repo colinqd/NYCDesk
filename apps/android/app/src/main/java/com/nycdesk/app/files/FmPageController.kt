@@ -122,13 +122,14 @@ class FmPageController(
     fun canRefresh(): Boolean = !state.busy &&
         (state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading))
 
-    fun displayPath(): String = when {
-        state.side == FmSide.LOCAL -> state.currentPath
-        !state.remote.available -> state.remote.reason
-        state.remote.root.isEmpty() -> state.remote.path
-        state.remote.path == "." -> state.remote.root
-        else -> state.remote.root.trimEnd('/', '\\') + "/" + state.remote.path
-    }
+}
+
+fun FmPageState.displayPath(): String = when {
+    side == FmSide.LOCAL -> currentPath
+    !remote.available -> remote.reason
+    remote.root.isEmpty() -> remote.path
+    remote.path == "." -> remote.root
+    else -> remote.root.trimEnd('/', '\\') + "/" + remote.path
 }
 
 sealed class FmLocalOpenResult {
