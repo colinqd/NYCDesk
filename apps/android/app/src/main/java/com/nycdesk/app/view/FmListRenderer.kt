@@ -16,7 +16,7 @@ import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSort
 import com.nycdesk.app.files.FmSortKey
-import com.nycdesk.app.files.FmFmSortCellSpec
+import com.nycdesk.app.files.FmSortCellSpec
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.fmModifiedLabel
 import com.nycdesk.app.files.fmSizeLabel
