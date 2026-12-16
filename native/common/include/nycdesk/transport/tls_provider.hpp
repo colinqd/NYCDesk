@@ -16,9 +16,10 @@
 //     对端**必须**把中间 CA 随叶子发出来，否则返回 ChainIncomplete（不退化成钉叶子）。
 //   * `kLeaf`：会话通道。被控端的身份是进程内一次性自签证书，没有链可钉。
 //   * `kNone`：会话通道、且用户没填会话 pin（方案 §P1：pin 降为可选）。身份改由会话层
-//     SRP-6a + 配对码承担；这一层照样取对端证书的 SPKI（审计与"对方是谁"要用），只是不比对。
-//     **必须**配空 pin：既给 kNone 又给 pin 是自相矛盾的配置，按 InvalidArgument 处理，
-//     而不是悄悄忽略其中一半。
+//     SRP-6a + 配对码承担；这一层照样取叶子 SPKI（审计与「对方是谁」要用），只是不比对。
+//   * `kIssuerCAObserved`：只用于信令服务器首次 TOFU 探测。验证叶子确由随链发送的中间 CA
+//     签发，然后返回该中间 CA 的 SPKI；不比较预期 pin，由 UI 展示给用户确认后保存。
+//     正式连接仍必须用 `kIssuerCA` 对同一份 SPKI 严格比较。两种观察模式都必须配空 pin。
 //
 // 版本纪律（D-026/D-027）：TLS 1.3 优先；仅当本机 Schannel 无 1.3 时回退
 // 1.2-legacy；禁止明文。`NegotiatedVersion()` 返回 "1.3" / "1.2-legacy" 供日志留证。
@@ -73,12 +74,23 @@ class TlsStream {
   virtual void Close() = 0;
 };
 
-// 钉哪张证书：信令钉中间 CA，会话钉叶子，会话不填 pin 时钉"不钉"。见文件头的"三种口径"。
+// 身份口径：正式信任叶子/中间 CA，或显式只观察身份（SRP / 首次信令 TOFU）。
 enum class PeerPinSubject {
   kLeaf,
   kIssuerCA,
   kNone,
+  kIssuerCAObserved,
 };
+
+// 哪些模式要求调用方提供预期 pin。观察模式必须传空 pin。
+constexpr bool PeerPinRequiresExpectedValue(PeerPinSubject subject) noexcept {
+  return subject == PeerPinSubject::kLeaf || subject == PeerPinSubject::kIssuerCA;
+}
+
+// 哪些模式要从证书链找出真正签发叶子的中间 CA。
+constexpr bool PeerPinUsesIssuerCA(PeerPinSubject subject) noexcept {
+  return subject == PeerPinSubject::kIssuerCA || subject == PeerPinSubject::kIssuerCAObserved;
+}
 
 class TlsProvider : public TlsStream {
  public:
