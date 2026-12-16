@@ -182,7 +182,7 @@ void main() {
   });
 
   testWidgets('编辑已保存服务器时手填的新 pin 覆盖旧 pin', (WidgetTester tester) async {
-    const String replacement = 'ab' * 32;
+    final String replacement = hexPin('ab');
     final FakePinProbe probe = FakePinProbe(PinProbeFound(hexPin('ef')));
     final SignalingServersController servers = await _pumpCard(tester, pinProbe: probe);
     await servers.upsert(kPinnedServer);
