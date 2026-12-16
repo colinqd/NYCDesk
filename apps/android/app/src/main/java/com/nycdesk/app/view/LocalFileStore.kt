@@ -40,8 +40,7 @@ class LocalFileStore {
     fun exists(dir: File, name: String): Boolean = File(dir, name).exists()
 
     fun makeDirectory(dir: File, name: String): File {
-        val name0 = name.trim()
-        if (name0.isEmpty()) throw IllegalArgumentException("名字不能为空")
+        val name0 = validateBaseName(name)
         val target = File(dir, name0)
         if (target.exists()) throw IllegalStateException("这个名字已经存在")
         if (!target.mkdirs()) throw IllegalStateException("系统拒绝创建这个目录")
@@ -49,13 +48,20 @@ class LocalFileStore {
     }
 
     fun rename(file: File, newName: String): File {
-        val name0 = newName.trim()
-        if (name0.isEmpty()) throw IllegalArgumentException("名字不能为空")
-        if (name0.contains('/')) throw IllegalArgumentException("名字里不能带路径分隔符")
+        val name0 = validateBaseName(newName)
         val target = File(file.parentFile, name0)
         if (target.exists()) throw IllegalStateException("这个名字已经存在")
         if (!file.renameTo(target)) throw IllegalStateException("系统拒绝改名")
         return target
+    }
+
+    private fun validateBaseName(raw: String): String {
+        val name = raw.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("名字不能为空")
+        if (name == "." || name == "..") throw IllegalArgumentException("不能使用 . 或 .. 作为名称")
+        if (name.contains('/') || name.contains('\\')) throw IllegalArgumentException("名字里不能带路径分隔符")
+        if (name.any { it.isISOControl() }) throw IllegalArgumentException("名字里不能包含控制字符")
+        return name
     }
 
     /** 目录整棵删除。界面已经在确认框里说清「里面的内容一并删掉」。 */
