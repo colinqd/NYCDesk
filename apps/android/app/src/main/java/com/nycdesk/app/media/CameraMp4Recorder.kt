@@ -192,7 +192,7 @@ class H264Mp4Recorder(
                 val eos = MediaCodec.BufferInfo().apply {
                     set(0, 0, endPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 }
-                muxer.writeSampleData(track, ByteBuffer.allocate(1), eos)
+                muxer.writeSampleData(track, ByteBuffer.allocate(0), eos)
                 finalTrackDurationUs = endPts - firstWrittenPtsUs
                 android.util.Log.i(
                     "NYCDeskRecorder",
@@ -276,6 +276,7 @@ class H264Mp4Recorder(
                 var firstSampleIsSync = false
                 var sampleError: String? = null
                 do {
+                    buffer.clear()
                     val sampleBytes = extractor.readSampleData(buffer, 0)
                     if (sampleBytes <= 0) break
                     val sampleTimeUs = extractor.sampleTime
