@@ -3,37 +3,55 @@ package com.nycdesk.app.view
 import java.io.File
 
 /**
- * 文件管理页的共享状态（一个可变对象，页面/列表/动作三处都读它）。
- *
- * 抽出来不是为了「架构好看」：手机上这一页的 UI 是三块（外壳条、列表、动作条），
- * 三块都读同一份「当前在哪一侧 / 选了谁 / 正在跑什么」。把状态挂在这个对象上，
- * 三块各自都能独立成类，detekt 的「一个类里的函数数」上限也就不会因为挤在一起而爆。
+ * 文件管理页共享状态。两侧各自保留目录排序与选择；切换本机/被控端不会丢掉用户正在处理的选区。
  */
 class FmPageState(val localRoot: File) {
     var side: FmSide = FmSide.LOCAL
     var localDir: File = localRoot
     var localEntries: List<FsEntry> = emptyList()
     var remote: FmRemoteSnapshot = FmRemoteSnapshot()
-    var sort: FmSort = FmSort()
-    var selection: FmSelection = FmSelection()
+    var localSort: FmSort = FmSort()
+    var remoteSort: FmSort = FmSort()
+    var localSelection: FmSelection = FmSelection()
+    var remoteSelection: FmSelection = FmSelection()
+    var query: String = ""
     var job: FmJob? = null
-    var cancelled: Boolean = false
+    @Volatile var cancelled: Boolean = false
     var applyAll: FmConflict? = null
     var remoteStarted: Boolean = false
+    var remoteBusy: Boolean = false
+    var notice: String = ""
 
-    /** 当前一侧排序后的可见条目（列表与批量动作都读它，顺序一致）。 */
+    var sort: FmSort
+        get() = if (side == FmSide.LOCAL) localSort else remoteSort
+        set(value) {
+            if (side == FmSide.LOCAL) localSort = value else remoteSort = value
+        }
+
+    var selection: FmSelection
+        get() = if (side == FmSide.LOCAL) localSelection else remoteSelection
+        set(value) {
+            if (side == FmSide.LOCAL) localSelection = value else remoteSelection = value
+        }
+
+    val allEntries: List<FsEntry>
+        get() = if (side == FmSide.LOCAL) localEntries else remote.entries
+
+    /** 过滤只影响当前列表；用户切换搜索词时，已选项不会意外丢失。 */
     val visibleEntries: List<FsEntry>
-        get() = fmSort(if (side == FmSide.LOCAL) localEntries else remote.entries, sort)
+        get() = fmSort(allEntries, sort).filter {
+            query.isBlank() || it.name.contains(query.trim(), ignoreCase = true)
+        }
 
     val currentPath: String
         get() = if (side == FmSide.LOCAL) localDir.path else remote.path
 
     val selectedEntries: List<FsEntry>
-        get() = visibleEntries.filter { selection.contains(it.name) }
+        get() = fmSort(allEntries, sort).filter { selection.contains(it.name) }
 
     val visibleNames: List<String>
         get() = visibleEntries.map { it.name }
 
     val busy: Boolean
-        get() = job?.running ?: false
+        get() = remoteBusy || (job?.running ?: false)
 }
