@@ -60,64 +60,82 @@ class FmListRenderer(private val context: android.content.Context, private val u
     ) {
         box.removeAllViews()
         box.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(8))
+        if (renderUnavailableState(box, state)) return
+        renderEntries(box, state, onRowTap, onToggle)
+        renderLoadMore(box, state, onLoadMore)
+    }
+
+    /** 远端/本机目录的加载状态优先于空列表，避免把暂不可用显示成空目录。 */
+    private fun renderUnavailableState(box: LinearLayout, state: FmPageState): Boolean {
         if (state.side == FmSide.LOCAL && state.localErrorText.isNotEmpty()) {
             box.addView(emptyState("无法读取此文件夹", state.localErrorText))
+            return true
+        }
+        if (state.side != FmSide.REMOTE) return false
+
+        val snapshot = state.remote
+        if (!snapshot.available) {
+            box.addView(emptyState("电脑文件暂不可用", snapshot.reason.ifEmpty { "请先连接被控端" }))
+            return true
+        }
+        if (snapshot.loading) {
+            val progress = android.widget.ProgressBar(context).apply { isIndeterminate = true }
+            box.addView(progress, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = ui.dp(12)
+                bottomMargin = ui.dp(8)
+            })
+            if (snapshot.entries.isEmpty()) {
+                box.addView(hint("正在读取远端目录…"))
+                return true
+            }
+        }
+        if (snapshot.errorText.isNotEmpty()) {
+            box.addView(hint(snapshot.errorText))
+            if (snapshot.entries.isEmpty()) return true
+        }
+        return false
+    }
+
+    private fun renderEntries(
+        box: LinearLayout,
+        state: FmPageState,
+        onRowTap: (FsEntry) -> Unit,
+        onToggle: (FsEntry) -> Unit,
+    ) {
+        val entries = state.visibleEntries
+        if (entries.isEmpty()) {
+            val message = if (state.query.isNotBlank()) "没有找到匹配的文件" else "这个文件夹是空的"
+            val subtitle = if (state.query.isNotBlank()) "换一个关键词试试" else "可以新建文件夹，或从手机选择文件上传"
+            box.addView(emptyState(message, subtitle))
             return
         }
-        if (state.side == FmSide.REMOTE) {
-            val snapshot = state.remote
-            if (!snapshot.available) {
-                box.addView(emptyState("电脑文件暂不可用", snapshot.reason.ifEmpty { "请先连接被控端" }))
-                return
-            }
-            if (snapshot.loading) {
-                val progress = android.widget.ProgressBar(context).apply { isIndeterminate = true }
-                box.addView(progress, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = ui.dp(12)
-                    bottomMargin = ui.dp(8)
-                })
-                if (snapshot.entries.isEmpty()) {
-                    box.addView(hint("正在读取远端目录…"))
-                    return
-                }
-            }
-            if (snapshot.errorText.isNotEmpty()) {
-                box.addView(hint(snapshot.errorText))
-                if (snapshot.entries.isEmpty()) return
-            }
+        entries.forEach { entry ->
+            box.addView(row(entry, state.selection, state.side, onRowTap, onToggle))
+            box.addView(View(context).apply {
+                setBackgroundColor(ui.color(R.color.nyc_border))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)))
         }
+    }
 
-        val all = state.visibleEntries
-        if (all.isEmpty()) {
-            val message = if (state.query.isNotBlank()) "没有找到匹配的文件" else "这个文件夹是空的"
-            box.addView(emptyState(message, if (state.query.isNotBlank()) "换一个关键词试试" else "可以新建文件夹，或从手机选择文件上传"))
-        } else {
-            for (entry in all) {
-                box.addView(row(entry, state.selection, state.side, onRowTap, onToggle))
-                box.addView(View(context).apply {
-                    setBackgroundColor(ui.color(R.color.nyc_border))
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)))
+    private fun renderLoadMore(box: LinearLayout, state: FmPageState, onLoadMore: () -> Unit) {
+        if (state.side != FmSide.REMOTE || !state.remote.hasMore) return
+        box.addView(fmActionButton(
+            context,
+            ui,
+            FmActionButtonSpec(
+                if (state.remote.loading) "正在加载…" else "加载更多文件",
+                enabled = !state.remote.loading,
+            ),
+        ) {
+            onLoadMore()
+        }.apply {
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
+                topMargin = ui.dp(8)
             }
-        }
-        if (state.side == FmSide.REMOTE && state.remote.hasMore) {
-            box.addView(fmActionButton(
-                context,
-                ui,
-                FmActionButtonSpec(
-                    if (state.remote.loading) "正在加载…" else "加载更多文件",
-                    enabled = !state.remote.loading,
-                ),
-            ) {
-                onLoadMore()
-            }.apply {
-                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
-                    topMargin = ui.dp(8)
-                }
-                background = rounded(R.color.nyc_primary_soft, R.color.nyc_primary_soft, 10)
-            })
-        }
+            background = rounded(R.color.nyc_primary_soft, R.color.nyc_primary_soft, 10)
+        })
     }
 
     private data class SortCellSpec(
