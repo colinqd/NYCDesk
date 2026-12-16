@@ -174,7 +174,7 @@ class FileManagerView(
 
     private fun switchSide(next: FmSide) {
         if (state.side == next) return
-        if (state.busy) {
+        if (controller.isSwitchBlocked(next)) {
             Toast.makeText(context, "文件操作正在进行，完成或取消后再切换", Toast.LENGTH_SHORT).show()
             return
         }
@@ -225,13 +225,7 @@ class FileManagerView(
     }
 
     private fun cancelCurrentJob() {
-        if (state.remoteBusy) {
-            state.cancelled = true
-            state.notice = "当前远端操作完成后，将停止后续项目"
-            actionPanel.render()
-            return
-        }
-        actions.cancel()
+        if (controller.cancelCurrentJob()) actionPanel.render() else actions.cancel()
     }
 
     private inner class ActionPanel {
