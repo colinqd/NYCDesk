@@ -542,10 +542,12 @@ class MainActivity : Activity() {
     private lateinit var cameraRecordButton: TextView
     @Volatile private var cameraRecorder: H264Mp4Recorder? = null
     @Volatile private var cameraRecordingToken: Any? = null
+    @Volatile private var cameraRecordingFinalizing = false
     /** 远程桌面录屏与摄像头录像各自持有录制器、状态和文件，不共享录制源。 */
     private lateinit var screenRecordButton: TextView
     @Volatile private var screenRecorder: H264Mp4Recorder? = null
     @Volatile private var screenRecordingToken: Any? = null
+    @Volatile private var screenRecordingFinalizing = false
     private var cameraWasOn = false
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
@@ -5025,11 +5027,14 @@ class MainActivity : Activity() {
 
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleCameraRecording() {
+        if (cameraRecordingFinalizing) {
+            Toast.makeText(this, "上一段摄像头录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         val current = cameraRecorder
         if (current != null) {
+            cameraRecordingFinalizing = true
             current.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
             updateCameraRecordButton()
             Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
             return
@@ -5048,10 +5053,10 @@ class MainActivity : Activity() {
             ) { uri, error ->
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
                     if (cameraRecordingToken === token) {
                         cameraRecordingToken = null
                         cameraRecorder = null
+                        cameraRecordingFinalizing = false
                         updateCameraRecordButton()
                     }
                     if (error != null) showError(error)
@@ -5063,6 +5068,7 @@ class MainActivity : Activity() {
         } catch (error: Throwable) {
             cameraRecorder = null
             cameraRecordingToken = null
+            cameraRecordingFinalizing = false
             updateCameraRecordButton()
             showError("无法开始录像：${error.message ?: error.javaClass.simpleName}")
         }
@@ -5070,8 +5076,17 @@ class MainActivity : Activity() {
 
     private fun updateCameraRecordButton() {
         if (::cameraRecordButton.isInitialized) {
-            cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
-            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
+            cameraRecordButton.text = when {
+                cameraRecordingFinalizing -> "封装中…"
+                cameraRecorder == null -> "录像"
+                else -> "停止"
+            }
+            cameraRecordButton.contentDescription = when {
+                cameraRecordingFinalizing -> "摄像头录像正在封装，请稍候"
+                cameraRecorder == null -> "开始摄像头录像"
+                else -> "停止摄像头录像"
+            }
+            cameraRecordButton.isEnabled = !cameraRecordingFinalizing
         }
     }
 
@@ -5124,11 +5139,14 @@ class MainActivity : Activity() {
 
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleScreenRecording() {
+        if (screenRecordingFinalizing) {
+            Toast.makeText(this, "上一段远程桌面录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         val current = screenRecorder
         if (current != null) {
+            screenRecordingFinalizing = true
             current.stop()
-            screenRecorder = null
-            screenRecordingToken = null
             updateScreenRecordButton()
             Toast.makeText(this, "正在完成远程桌面 MP4 封装…", Toast.LENGTH_SHORT).show()
             return
@@ -5155,6 +5173,7 @@ class MainActivity : Activity() {
                     if (screenRecordingToken === token) {
                         screenRecordingToken = null
                         screenRecorder = null
+                        screenRecordingFinalizing = false
                         updateScreenRecordButton()
                     }
                     if (error != null) showError(error)
@@ -5167,6 +5186,7 @@ class MainActivity : Activity() {
         } catch (error: Throwable) {
             screenRecorder = null
             screenRecordingToken = null
+            screenRecordingFinalizing = false
             updateScreenRecordButton()
             showError("无法开始远程桌面录屏：${error.message ?: error.javaClass.simpleName}")
         }
@@ -5174,9 +5194,17 @@ class MainActivity : Activity() {
 
     private fun updateScreenRecordButton() {
         if (!::screenRecordButton.isInitialized) return
-        screenRecordButton.text = if (screenRecorder == null) "录屏" else "停止"
-        screenRecordButton.contentDescription =
-            if (screenRecorder == null) "开始 Windows 远程桌面录屏" else "停止 Windows 远程桌面录屏"
+        screenRecordButton.text = when {
+            screenRecordingFinalizing -> "封装中…"
+            screenRecorder == null -> "录屏"
+            else -> "停止"
+        }
+        screenRecordButton.contentDescription = when {
+            screenRecordingFinalizing -> "远程桌面录像正在封装，请稍候"
+            screenRecorder == null -> "开始 Windows 远程桌面录屏"
+            else -> "停止 Windows 远程桌面录屏"
+        }
+        screenRecordButton.isEnabled = !screenRecordingFinalizing
     }
 
     private fun resetCameraWindow() {
