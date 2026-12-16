@@ -10688,7 +10688,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
+        // Activity 销毁是录制会话的终止边界：两路录制器都必须停止接收帧并完成 MP4 封装。
+        // 仅停止摄像头录像会让远程桌面录屏线程继续持有 FD，最终留下未封装文件。
+        screenRecorder?.stop()
+        screenRecorder = null
+        screenRecordingToken = null
         cameraRecorder?.stop()
         cameraRecorder = null
         cameraRecordingToken = null
