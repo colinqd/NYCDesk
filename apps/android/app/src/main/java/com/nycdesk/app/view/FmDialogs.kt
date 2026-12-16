@@ -9,11 +9,12 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
+import com.nycdesk.app.files.FmConflict
+import com.nycdesk.app.files.FmConflictAnswer
+import com.nycdesk.app.files.LocalFileStore
+import com.nycdesk.app.files.fmConflictLabel
 import java.io.File
 import java.util.concurrent.CountDownLatch
-
-/** 用户在冲突对话框里的选择（[applyToAll] = 本批剩下的同名冲突不再问）。 */
-data class FmConflictAnswer(val policy: FmConflict, val applyToAll: Boolean)
 
 /**
  * 文件管理页的四个对话框：新建/改名/复制目标/删除确认，以及同名冲突。
