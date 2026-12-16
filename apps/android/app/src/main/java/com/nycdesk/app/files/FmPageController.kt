@@ -20,6 +20,16 @@ class FmPageController(
         return true
     }
 
+    fun isSwitchBlocked(next: FmSide): Boolean = state.side != next && state.busy
+
+    /** 取消远端批次时只停止后续项目，不中断当前在途请求。 */
+    fun cancelCurrentJob(): Boolean {
+        if (!state.remoteBusy) return false
+        state.cancelled = true
+        state.notice = "当前远端操作完成后，将停止后续项目"
+        return true
+    }
+
     /** 应用远端快照；返回 true 表示应启动首次远端目录读取。 */
     fun onRemoteSnapshot(snapshot: FmRemoteSnapshot): Boolean {
         if (state.remote.path != snapshot.path) state.remoteSelection = FmSelection()
