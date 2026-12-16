@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.nycdesk.app.R
+import com.nycdesk.app.files.FmJob
+import com.nycdesk.app.files.FmSide
 
 /** 文件管理器顶部导航、路径栏和批量任务反馈。 */
 class FmChrome(private val context: android.content.Context, private val ui: Ui) {
@@ -30,13 +32,13 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         max = 100
         progressTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
     }
-    private val upButton = actionButton("上一级") { onUp() }.apply {
+    private val upButton = fmChromeActionButton(context, ui, "上一级") { onUp() }.apply {
         contentDescription = "进入上一级文件夹"
     }
-    private val refreshButton = actionButton("刷新") { onRefresh() }.apply {
+    private val refreshButton = fmChromeActionButton(context, ui, "刷新") { onRefresh() }.apply {
         contentDescription = "刷新当前文件夹"
     }
-    private val cancelButton = actionButton("取消") { onCancelJob() }
+    private val cancelButton = fmChromeActionButton(context, ui, "取消") { onCancelJob() }
     val jobRow: LinearLayout = buildJobRow()
 
     init {
@@ -60,7 +62,7 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         })
         heading.addView(fmText(context, ui, "管理本机可访问目录与远端电脑文件", 10f, R.color.nyc_text_muted))
         row.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(actionButton("完成") { onClose() }.apply {
+        row.addView(fmChromeActionButton(context, ui, "完成") { onClose() }.apply {
             contentDescription = "关闭文件管理并返回控制页"
             background = rounded(R.color.nyc_primary_soft, R.color.nyc_primary_soft)
             setTextColor(ui.color(R.color.nyc_primary))
@@ -153,18 +155,6 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         tab.isSelected = selected
         tab.contentDescription = tab.text.toString() + if (selected) "，当前选中" else "，切换到此位置"
     }
-
-    private fun actionButton(label: String, onClick: () -> Unit): TextView =
-        fmActionButton(context, ui, label, enabled = true, onClick = onClick).apply {
-            minHeight = ui.dp(40)
-            minWidth = ui.dp(48)
-            setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(7))
-            background = rounded(R.color.nyc_surface, R.color.nyc_border)
-            setTextColor(ui.color(R.color.nyc_text_muted))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = ui.dp(5) }
-        }
 
     private fun buildJobRow(): LinearLayout {
         val box = LinearLayout(context).apply {
