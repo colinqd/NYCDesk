@@ -111,15 +111,6 @@ class FmPageController(
         state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
     }
 
-    fun canNavigateUp(): Boolean = !state.busy && if (state.side == FmSide.LOCAL) {
-        fmCanonicalPath(state.localDir) != fmCanonicalPath(state.localRoot) && state.localDir.parentFile != null
-    } else {
-        state.remote.available && state.remote.path != "."
-    }
-
-    fun canRefresh(): Boolean = !state.busy &&
-        (state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading))
-
 }
 
 fun FmPageState.displayPath(): String = when {
@@ -136,3 +127,12 @@ sealed class FmLocalOpenResult {
 }
 
 fun FmPageController.isSwitchBlocked(next: FmSide): Boolean = state.side != next && state.busy
+
+fun FmPageState.canNavigateUp(): Boolean = !busy && if (side == FmSide.LOCAL) {
+    fmCanonicalPath(localDir) != fmCanonicalPath(localRoot) && localDir.parentFile != null
+} else {
+    remote.available && remote.path != "."
+}
+
+fun FmPageState.canRefresh(): Boolean = !busy &&
+    (side == FmSide.LOCAL || (remote.available && !remote.loading))
