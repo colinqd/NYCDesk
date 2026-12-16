@@ -218,17 +218,32 @@ class H264Mp4Recorder(
             val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
                 extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
             } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
+            val trackFormat = extractor.getTrackFormat(videoTrack)
             extractor.selectTrack(videoTrack)
-            // MediaExtractor.sampleTrackIndex is -1 immediately after selectTrack(); it becomes
-            // valid only after advance() positions the extractor on the first sample.
-            if (!extractor.advance()) {
+            // MediaExtractor 的读取契约是先 readSampleData() 读取当前样本，再读取其时间戳/
+            // flags；advance() 会前进到下一样本，不能在这里先调用，否则可能跳过首个 IDR。
+            val sampleCapacity = when {
+                Build.VERSION.SDK_INT >= 28 -> extractor.sampleSize
+                trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) ->
+                    trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+                else -> 8L * 1024L * 1024L
+            }
+            if (sampleCapacity <= 0L) {
                 "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
-            } else if (extractor.sampleTime < 0L) {
-                "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
-            } else if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0) {
-                "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+            } else if (sampleCapacity > 64L * 1024L * 1024L) {
+                "${kind.label}文件校验失败：首个视频样本异常过大（${sampleCapacity} bytes）"
             } else {
-                null
+                val sampleBytes = extractor.readSampleData(
+                    ByteBuffer.allocateDirect(sampleCapacity.toInt()),
+                    0,
+                )
+                when {
+                    sampleBytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
+                    extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
+                    (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0 ->
+                        "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+                    else -> null
+                }
             }
         } catch (t: Throwable) {
             "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
