@@ -1047,6 +1047,70 @@ TEST(tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca) {
 // P0 本体：真 CA 的证书（公开字节，SPKI 与 pin 相符）+ 一张**自签叶子**。
 // 旧实现只比 SPKI，于是在 chain[1] 找到真 CA 就放行 —— 这条用例在旧实现上必须是
 // Ok（红），修完必须是 ChainIncomplete（身份类，与 Windows 侧的 ChainIncomplete 同口径）。
+// 首次信任探测必须观察与正式 DialSignaling 相同的身份对象：中间 CA，而不是叶子。
+TEST(tls_openssl_tofu_probe_observes_the_presented_issuer_ca) {
+  CertPair ca;
+  CertPair unrelated;
+  CertPair leaf;
+  CHECK(MakeCert("nycd-tofu-ca", nullptr, true, &ca));
+  CHECK(MakeCert("nycd-tofu-unrelated-ca", nullptr, true, &unrelated));
+  CHECK(MakeCert("nycd-tofu-leaf", &ca, false, &leaf));
+  if (!ca || !unrelated || !leaf) {
+    return;
+  }
+  const std::string ca_pin = SpkiPinOf(ca.cert);
+  CHECK_EQ(ca_pin.size(), static_cast<std::size_t>(64));
+  CHECK(SpkiPinOf(leaf.cert) != ca_pin);
+
+  ChainServer server;
+  CHECK(server.Start(leaf.cert, leaf.key, {unrelated.cert, ca.cert}));
+  std::string observed;
+  std::string version;
+  nycdesk::transport::Socket* raw = nullptr;
+  const Status status = DialTls(MakeEndpoint(server.port()), {}, 5000, &raw, &version,
+                                PeerPinSubject::kIssuerCAObserved, &observed);
+  CHECK_EQ(status, Status::Ok);
+  CHECK(raw != nullptr);
+  CHECK(observed == ca_pin);
+  CHECK(version == "1.3");
+  if (raw != nullptr) {
+    std::unique_ptr<nycdesk::transport::Socket> socket(raw);
+    const std::string ping = "ping";
+    CHECK_EQ(socket->Send(MakeSpan(reinterpret_cast<const std::uint8_t*>(ping.data()), ping.size())), Status::Ok);
+    char reply[8] = {0};
+    std::size_t got = 0;
+    CHECK_EQ(socket->Recv(reply, sizeof(reply), &got), Status::Ok);
+    CHECK(std::string(reply, got) == "pong");
+    socket->Close();
+  }
+  server.Join();
+  CHECK_EQ(server.handshaked(), 1);
+}
+
+// 只有叶子、没有中间 CA 时，TOFU 探测也必须拒绝：不能把叶子误保存成正式 CA pin。
+TEST(tls_openssl_tofu_probe_rejects_missing_issuer_chain) {
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  CHECK_EQ(CreateTlsServerIdentity(options, &raw_identity), Status::Ok);
+  if (raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  std::shared_ptr<ServerOutcome> outcome;
+  std::thread server([&]() { outcome = RunServerOnce(listener, identity.get(), "pong"); });
+  std::string observed;
+  nycdesk::transport::Socket* raw = nullptr;
+  const Status status = DialTls(MakeEndpoint(port), {}, 5000, &raw, nullptr,
+                                PeerPinSubject::kIssuerCAObserved, &observed);
+  CHECK_EQ(status, Status::ChainIncomplete);
+  CHECK(raw == nullptr);
+  CHECK(observed.empty());
+  server.join();
+}
+
 TEST(tls_openssl_pinned_ca_rejects_self_signed_leaf) {
   CertPair ca;
   CertPair rogue_leaf;  // 自签：自己签发自己
