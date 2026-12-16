@@ -219,8 +219,14 @@ class H264Mp4Recorder(
                 extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
             } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
             extractor.selectTrack(videoTrack)
-            if (extractor.sampleTrackIndex < 0) {
+            // MediaExtractor.sampleTrackIndex is -1 immediately after selectTrack(); it becomes
+            // valid only after advance() positions the extractor on the first sample.
+            if (!extractor.advance()) {
                 "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
+            } else if (extractor.sampleTime < 0L) {
+                "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
+            } else if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0) {
+                "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
             } else {
                 null
             }
