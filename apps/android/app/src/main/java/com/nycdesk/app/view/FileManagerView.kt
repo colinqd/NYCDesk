@@ -19,14 +19,13 @@ import com.nycdesk.app.files.FmFailure
 import com.nycdesk.app.files.FmJob
 import com.nycdesk.app.files.FmKind
 import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.FmPageController
 import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmSide
-import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FmSummary
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.LocalFileStore
-import com.nycdesk.app.files.fmCanonicalPath
 import com.nycdesk.app.files.fmDescribeError
 import com.nycdesk.app.net.FileTransferSnapshot
 import java.io.File
@@ -65,12 +64,12 @@ class FileManagerView(
 ) : LinearLayout(context) {
 
     private val state = FmPageState(localRoot)
+    private val controller = FmPageController(state, store)
     private val chrome = FmChrome(context, ui)
     private val rows = FmListRenderer(context, ui)
     private val dialogs = FmDialogs(context, ui)
     private val main = Handler(Looper.getMainLooper())
     private var latestTransferSnapshot = FileTransferSnapshot()
-    private var remoteGeneration = 0L
 
     private val searchInput = EditText(context).apply {
         hint = "搜索当前文件夹"
@@ -147,39 +146,13 @@ class FileManagerView(
 
     /** 会话侧推送远端目录快照；包括分页和迟到应答处理后的完整列表。 */
     fun onRemoteSnapshot(snapshot: FmRemoteSnapshot) {
-        if (state.remote.path != snapshot.path) state.remoteSelection = FmSelection()
-        state.remote = snapshot
-        state.remoteSelection = state.remoteSelection.retained(snapshot.entries.map { it.name })
-        if (!snapshot.available) {
-            remoteGeneration++
-            state.remoteStarted = false
-            if (state.remoteBusy) {
-                state.cancelled = true
-                state.remoteBusy = false
-                state.job = null
-            }
-            state.remoteSelection = FmSelection()
-        } else if (state.side == FmSide.REMOTE && !state.remoteStarted) {
-            state.remoteStarted = true
-            remote?.start()
-        }
+        if (controller.onRemoteSnapshot(snapshot)) remote?.start()
         if (state.side == FmSide.REMOTE) renderAll()
     }
 
     /** 会话断开时清理远端执行态；本机目录、搜索与选择仍保留。 */
     fun onSessionEnded() {
-        remoteGeneration++
-        if (state.remoteBusy) {
-            state.cancelled = true
-            state.remoteBusy = false
-            state.job = null
-        }
-        state.remoteStarted = false
-        state.remote = FmRemoteSnapshot(
-            available = false,
-            reason = "会话已结束：重新连接电脑后可继续管理远端文件",
-        )
-        state.remoteSelection = FmSelection()
+        controller.onSessionEnded()
         if (state.side == FmSide.REMOTE) renderAll()
     }
 
@@ -215,11 +188,9 @@ class FileManagerView(
             Toast.makeText(context, "文件操作正在进行，完成或取消后再切换", Toast.LENGTH_SHORT).show()
             return
         }
-        state.side = next
-        state.notice = ""
+        val shouldStartRemote = controller.switchSide(next)
         searchInput.setText(state.query)
-        if (next == FmSide.REMOTE && !state.remoteStarted) {
-            state.remoteStarted = true
+        if (shouldStartRemote) {
             remote?.start()
             state.remote = remote?.snapshot()
                 ?: FmRemoteSnapshot(available = false, reason = "当前没有会话：先连接被控端")
@@ -228,20 +199,7 @@ class FileManagerView(
     }
 
     private fun openLocal(directory: File) {
-        val targetPath = fmCanonicalPath(directory)
-        val rootPath = fmCanonicalPath(state.localRoot)
-        if (targetPath != rootPath && !targetPath.startsWith(rootPath + File.separator)) {
-            state.notice = "出于安全限制，不能离开 NYCDesk 可访问的本机目录"
-            renderAll()
-            return
-        }
-        if (fmCanonicalPath(state.localDir) != targetPath) state.localSelection = FmSelection()
-        state.localDir = directory
-        val result = runCatching { store.list(directory) }
-        state.localEntries = result.getOrElse { emptyList() }
-        state.localErrorText = result.exceptionOrNull()?.let(::fmDescribeError).orEmpty()
-        state.localSelection = state.localSelection.retained(state.localEntries.map { it.name })
-        if (state.localErrorText.isNotEmpty()) state.notice = ""
+        controller.openLocal(directory)
         renderAll()
     }
 
@@ -250,20 +208,12 @@ class FileManagerView(
             Toast.makeText(context, "文件操作正在进行，完成或取消后再导航", Toast.LENGTH_SHORT).show()
             return
         }
-        state.notice = ""
         if (state.side == FmSide.REMOTE) {
+            state.notice = ""
             if (refresh) remote?.refresh() else remote?.up()
             return
         }
-        if (refresh) {
-            openLocal(state.localDir)
-        } else {
-            val rootPath = fmCanonicalPath(state.localRoot)
-            if (fmCanonicalPath(state.localDir) == rootPath) return
-            val parent = state.localDir.parentFile ?: return
-            val parentPath = fmCanonicalPath(parent)
-            if (parentPath == rootPath || parentPath.startsWith(rootPath + File.separator)) openLocal(parent)
-        }
+        controller.localNavigationTarget(refresh)?.let(::openLocal)
     }
 
     private fun renderAll() {
@@ -276,22 +226,10 @@ class FileManagerView(
     }
 
     private fun renderChrome() {
-        val canUp = !state.busy && if (state.side == FmSide.LOCAL) {
-            fmCanonicalPath(state.localDir) != fmCanonicalPath(state.localRoot) && state.localDir.parentFile != null
-        } else {
-            state.remote.available && state.remote.path != "."
-        }
-        val canRefresh = !state.busy && (state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading))
         chrome.setPath(
-            when {
-                state.side == FmSide.LOCAL -> state.currentPath
-                !state.remote.available -> state.remote.reason
-                state.remote.root.isEmpty() -> state.remote.path
-                state.remote.path == "." -> state.remote.root
-                else -> state.remote.root.trimEnd('/', '\\') + "/" + state.remote.path
-            },
-            canUp = canUp,
-            canRefresh = canRefresh,
+            controller.displayPath(),
+            canUp = controller.canNavigateUp(),
+            canRefresh = controller.canRefresh(),
         )
         chrome.setJob(state.job)
     }
@@ -563,21 +501,7 @@ class FileManagerView(
                     render()
                 },
                 onToggleAll = {
-                    if (state.busy) return@renderHeader
-                    val visible = state.visibleNames
-                    val next = state.selection.names.toMutableSet()
-                    val allSelected = visible.isNotEmpty() && visible.all { it in next }
-                    if (allSelected) {
-                        next.removeAll(visible.toSet())
-                    } else {
-                        next.addAll(visible)
-                    }
-                    val anchor = if (next.isEmpty()) {
-                        null
-                    } else {
-                        state.selection.anchor?.takeIf { it in next } ?: next.first()
-                    }
-                    state.selection = FmSelection(next, anchor)
+                    controller.toggleAllVisible()
                     render()
                     actionPanel.render()
                 },
@@ -612,8 +536,7 @@ class FileManagerView(
         }
 
         private fun onToggle(entry: FsEntry) {
-            if (state.busy) return
-            state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
+            controller.toggle(entry)
             render()
             actionPanel.render()
         }
