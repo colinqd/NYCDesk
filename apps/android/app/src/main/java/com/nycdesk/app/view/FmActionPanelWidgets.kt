@@ -5,7 +5,6 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.files.FmActionButtonSpec
-import com.nycdesk.app.files.FmButtonTone
 
 internal fun fmAction(context: Context, ui: Ui, spec: FmActionButtonSpec, onClick: () -> Unit): TextView =
     fmActionButton(
