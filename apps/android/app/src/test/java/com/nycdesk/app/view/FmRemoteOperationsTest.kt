@@ -3,6 +3,7 @@ package com.nycdesk.app.view
 import android.os.Handler
 import android.os.Looper
 import com.nycdesk.app.net.FileTransport
+import com.nycdesk.app.net.FmRemoteOperations
 import com.nycdesk.app.protocol.FileOpsMsg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
