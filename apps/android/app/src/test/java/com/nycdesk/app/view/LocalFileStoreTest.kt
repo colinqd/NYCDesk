@@ -42,6 +42,29 @@ class LocalFileStoreTest {
     }
 
     @Test
+    fun `覆盖不会用文件替换目录或用目录替换文件`() {
+        val sourceFile = File(root, "report.txt").apply { writeText("new") }
+        val targetDir = File(root, "target").apply { mkdirs() }
+        val directoryTarget = File(targetDir, "report.txt").apply { mkdirs() }
+        File(directoryTarget, "keep.txt").writeText("keep")
+
+        val fileOverDirectory = runCatching {
+            store.copy(sourceFile, targetDir, "report.txt")
+        }.exceptionOrNull()
+        assertTrue(fileOverDirectory is IllegalArgumentException)
+        assertEquals("keep", File(directoryTarget, "keep.txt").readText())
+
+        val sourceDirectory = File(root, "folder").apply { mkdirs() }
+        File(sourceDirectory, "inside.txt").writeText("inside")
+        val fileTarget = File(targetDir, "folder").apply { writeText("keep file") }
+        val directoryOverFile = runCatching {
+            store.copy(sourceDirectory, targetDir, "folder")
+        }.exceptionOrNull()
+        assertTrue(directoryOverFile is IllegalArgumentException)
+        assertEquals("keep file", fileTarget.readText())
+    }
+
+    @Test
     fun `创建与复制目标拒绝路径穿越名称`() {
         val source = File(root, "safe.txt").apply { writeText("safe") }
         val target = File(root, "out").apply { mkdirs() }
