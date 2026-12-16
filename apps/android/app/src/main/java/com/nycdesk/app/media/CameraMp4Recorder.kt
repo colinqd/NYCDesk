@@ -2,6 +2,7 @@ package com.nycdesk.app.media
 
 import com.nycdesk.app.protocol.AnnexB
 import com.nycdesk.app.protocol.H264Mp4Sample
+import com.nycdesk.app.protocol.Mp4RecordingTimeline
 import com.nycdesk.app.protocol.ParameterSetCache
 
 import android.content.ContentValues
@@ -13,6 +14,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.os.ParcelFileDescriptor
 import java.io.File
@@ -55,8 +57,15 @@ class H264Mp4Recorder(
     @Volatile private var accepting = true
     @Volatile private var failure: String? = null
     @Volatile private var sawKeyframe = false
+    private val timeline = Mp4RecordingTimeline()
+    @Volatile private var stopRequestedAtNs = 0L
     private var lastPtsUs = -1L
+    private var firstWrittenPtsUs = -1L
+    private var writtenSamples = 0L
+    private var expectedTrackDurationUs = 0L
     private val worker: Thread
+
+    val isFinalizing: Boolean get() = !accepting
 
     init {
         require(width > 0 && height > 0) { "视频画面尺寸无效" }
@@ -127,7 +136,6 @@ class H264Mp4Recorder(
         val converted = H264Mp4Sample.fromAnnexB(frame.annexB)
         if (!converted.hasVideo || converted.bytes.isEmpty()) return
 
-        val pts = frame.timestampMs.coerceAtLeast(0L) * 1_000L
         synchronized(this) {
             // stop() 与最后一次 offer() 串行化：不会在写线程已经观察到空队列并退出后，
             // 又有一个正在转换的帧被塞进队列，造成尾帧丢失或未封装文件。
@@ -136,8 +144,10 @@ class H264Mp4Recorder(
             val isSyncSample = frame.keyframe && converted.hasIdr
             if (!sawKeyframe && !isSyncSample) return
             if (isSyncSample) sawKeyframe = true
+            val pts = timeline.nextPresentationTimeUs(SystemClock.elapsedRealtimeNanos())
             if (!queue.offer(Sample(converted.bytes, pts, isSyncSample))) {
                 failure = "${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
+                stopRequestedAtNs = SystemClock.elapsedRealtimeNanos()
                 accepting = false
             }
         }
@@ -146,9 +156,11 @@ class H264Mp4Recorder(
     /** Stop accepting frames; the worker drains the bounded queue and finalizes the MP4. */
     @Synchronized
     fun stop() {
+        if (!accepting) return
         if (!sawKeyframe && failure == null) {
             failure = "${kind.label}未收到有效 IDR 关键帧，未生成有效 MP4"
         }
+        stopRequestedAtNs = SystemClock.elapsedRealtimeNanos()
         accepting = false
     }
 
@@ -163,12 +175,15 @@ class H264Mp4Recorder(
                     set(0, sample.bytes.size, pts, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 }
                 muxer.writeSampleData(track, ByteBuffer.wrap(sample.bytes), info)
+                if (firstWrittenPtsUs < 0L) firstWrittenPtsUs = pts
                 lastPtsUs = pts
+                writtenSamples++
             }
             error = failure
+            if (error == null) appendEndOfStreamSample()
         } catch (t: Throwable) {
             accepting = false
-            error = "${kind.label}失败：${t.message ?: t.javaClass.simpleName}"
+            error = "${kind.label}失败：${t.message ?: t.javaClass.simpleName}（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
         } finally {
             runCatching { muxer.stop() }.onFailure {
                 if (error == null) error = "${kind.label} MP4 封装失败：${it.message}"
@@ -176,7 +191,7 @@ class H264Mp4Recorder(
             runCatching { muxer.release() }
             runCatching { descriptor?.close() }
             if (error == null) {
-                error = validateOutput()
+                error = validateOutput(expectedTrackDurationUs)
             }
             if (error == null) {
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -203,46 +218,45 @@ class H264Mp4Recorder(
         }
     }
 
+    /** Add an EOS sample so MediaMuxer writes the real duration of the final video sample. */
+    private fun appendEndOfStreamSample() {
+        if (writtenSamples == 0L) return
+        val endPts = maxOf(timeline.endPresentationTimeUs(stopRequestedAtNs) ?: return, lastPtsUs + 1L)
+        muxer.writeSampleData(track, ByteBuffer.allocate(0), MediaCodec.BufferInfo().apply {
+            set(0, 0, endPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        })
+        expectedTrackDurationUs = endPts - firstWrittenPtsUs
+    }
+
     /**
-     * Do not publish an MP4 merely because MediaMuxer.stop() returned: verify that the finalized
-     * container can be reopened and contains an AVC video track with at least one sample.
+     * Verify the finalized AVC track has a readable sync sample and a non-zero duration covering
+     * the local monotonic recording interval.
      */
-    private fun validateOutput(): String? {
+    private fun validateOutput(expectedDurationUs: Long): String? {
         val extractor = MediaExtractor()
         return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                extractor.setDataSource(app, uri, null)
-            } else {
-                extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
-            }
-            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+            if (Build.VERSION.SDK_INT >= 29) extractor.setDataSource(app, uri, null)
+            else extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
             } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
-            val trackFormat = extractor.getTrackFormat(videoTrack)
-            extractor.selectTrack(videoTrack)
-            // MediaExtractor 的读取契约是先 readSampleData() 读取当前样本，再读取其时间戳/
-            // flags；advance() 会前进到下一样本，不能在这里先调用，否则可能跳过首个 IDR。
-            val sampleCapacity = if (trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
-            } else {
-                8L * 1024L * 1024L
-            }
-            if (sampleCapacity <= 0L) {
-                "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
-            } else if (sampleCapacity > 64L * 1024L * 1024L) {
-                "${kind.label}文件校验失败：首个视频样本异常过大（${sampleCapacity} bytes）"
-            } else {
-                val sampleBytes = extractor.readSampleData(
-                    ByteBuffer.allocateDirect(sampleCapacity.toInt()),
-                    0,
-                )
-                when {
-                    sampleBytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
-                    extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
-                    (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0 ->
-                        "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
-                    else -> null
-                }
+            val format = extractor.getTrackFormat(track)
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+            extractor.selectTrack(track)
+            val capacity = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE))
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+            else 8L * 1024L * 1024L
+            require(capacity in 1L..64L * 1024L * 1024L) { "视频样本容量异常" }
+            val bytes = extractor.readSampleData(ByteBuffer.allocateDirect(capacity.toInt()), 0)
+            when {
+                bytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
+                extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
+                extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0 ->
+                    "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+                durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
+                expectedDurationUs > 0L && durationUs + 1_000_000L < expectedDurationUs ->
+                    "${kind.label}文件校验失败：容器时长短于录制区间"
+                else -> null
             }
         } catch (t: Throwable) {
             "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
@@ -251,6 +265,3 @@ class H264Mp4Recorder(
         }
     }
 }
-
-/** Source-compatible name for older camera-only call sites. */
-typealias CameraMp4Recorder = H264Mp4Recorder

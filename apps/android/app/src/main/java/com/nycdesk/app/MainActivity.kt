@@ -5026,10 +5026,12 @@ class MainActivity : Activity() {
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleCameraRecording() {
         val current = cameraRecorder
+        if (current?.isFinalizing == true) {
+            Toast.makeText(this, "上一段摄像头录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (current != null) {
             current.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
             updateCameraRecordButton()
             Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
             return
@@ -5048,7 +5050,6 @@ class MainActivity : Activity() {
             ) { uri, error ->
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
                     if (cameraRecordingToken === token) {
                         cameraRecordingToken = null
                         cameraRecorder = null
@@ -5070,8 +5071,12 @@ class MainActivity : Activity() {
 
     private fun updateCameraRecordButton() {
         if (::cameraRecordButton.isInitialized) {
-            cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
-            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
+            cameraRecordButton.text = when {
+                cameraRecorder?.isFinalizing == true -> "封装中…"
+                cameraRecorder != null -> "停止"
+                else -> "录像"
+            }
+            cameraRecordButton.isEnabled = cameraRecorder?.isFinalizing != true
         }
     }
 
@@ -5125,10 +5130,12 @@ class MainActivity : Activity() {
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleScreenRecording() {
         val current = screenRecorder
+        if (current?.isFinalizing == true) {
+            Toast.makeText(this, "上一段远程桌面录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (current != null) {
             current.stop()
-            screenRecorder = null
-            screenRecordingToken = null
             updateScreenRecordButton()
             Toast.makeText(this, "正在完成远程桌面 MP4 封装…", Toast.LENGTH_SHORT).show()
             return
@@ -5174,9 +5181,12 @@ class MainActivity : Activity() {
 
     private fun updateScreenRecordButton() {
         if (!::screenRecordButton.isInitialized) return
-        screenRecordButton.text = if (screenRecorder == null) "录屏" else "停止"
-        screenRecordButton.contentDescription =
-            if (screenRecorder == null) "开始 Windows 远程桌面录屏" else "停止 Windows 远程桌面录屏"
+        screenRecordButton.text = when {
+            screenRecorder?.isFinalizing == true -> "封装中…"
+            screenRecorder != null -> "停止"
+            else -> "录屏"
+        }
+        screenRecordButton.isEnabled = screenRecorder?.isFinalizing != true
     }
 
     private fun resetCameraWindow() {
@@ -5258,8 +5268,6 @@ class MainActivity : Activity() {
             cameraWasOn = false
             cameraStartedAtMs = 0
             cameraRecorder?.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
             updateCameraRecordButton()
             cameraPlayback.release()
             session?.resetCameraSets()
@@ -5363,8 +5371,6 @@ class MainActivity : Activity() {
                             cameraLastSize = size
                             if (previousSize != null && previousSize != size && cameraRecorder != null) {
                                 cameraRecorder?.stop()
-                                cameraRecorder = null
-                                cameraRecordingToken = null
                                 runOnUiThread {
                                     updateCameraRecordButton()
                                     Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
@@ -9959,12 +9965,8 @@ class MainActivity : Activity() {
         connected = false
         // 会话结束时分别收尾桌面录屏与摄像头录像，避免后台媒体线程继续占用文件/FD。
         screenRecorder?.stop()
-        screenRecorder = null
-        screenRecordingToken = null
         updateScreenRecordButton()
         cameraRecorder?.stop()
-        cameraRecorder = null
-        cameraRecordingToken = null
         updateCameraRecordButton()
         cameraWasOn = false
         desktopParameterSets.reset()
@@ -10693,11 +10695,7 @@ class MainActivity : Activity() {
         // Activity 销毁是录制会话的终止边界：两路录制器都必须停止接收帧并完成 MP4 封装。
         // 仅停止摄像头录像会让远程桌面录屏线程继续持有 FD，最终留下未封装文件。
         screenRecorder?.stop()
-        screenRecorder = null
-        screenRecordingToken = null
         cameraRecorder?.stop()
-        cameraRecorder = null
-        cameraRecordingToken = null
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
