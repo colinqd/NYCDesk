@@ -10,6 +10,7 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.R
+import com.nycdesk.app.files.FmActionButtonSpec
 import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FmSide
