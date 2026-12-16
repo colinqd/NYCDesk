@@ -4195,14 +4195,19 @@ class MainActivity : Activity() {
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
         controlFileList.removeAllViews()
-        val status = when {
-            snapshot.errorText.isNotEmpty() -> snapshot.errorText
-            snapshot.loading && snapshot.entries.isEmpty() -> "正在读取远端目录…"
-            snapshot.entries.isEmpty() && snapshot.errorCode.isEmpty() -> "这个目录是空的"
-            else -> ""
+        if (snapshot.errorText.isNotEmpty()) controlFileList.addView(fmHint(this, ui, snapshot.errorText))
+        if (snapshot.loading && snapshot.entries.isEmpty()) {
+            controlFileList.addView(fmHint(this, ui, "正在读取远端目录…"))
+            return
         }
-        if (status.isNotEmpty()) controlFileList.addView(fmHint(this, ui, status))
-        else snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
+        if (snapshot.entries.isEmpty()) {
+            val emptyText = if (snapshot.errorCode.isEmpty()) "这个目录是空的" else "无法读取远端目录"
+            if (snapshot.errorText.isEmpty() || snapshot.errorCode.isEmpty()) {
+                controlFileList.addView(fmHint(this, ui, emptyText))
+            }
+            return
+        }
+        snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
         if (snapshot.hasMore) controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() })
     }
 
@@ -10001,8 +10006,14 @@ class MainActivity : Activity() {
             addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(controlFileUp)
         }, ui.matchWrap())
-        controlFileBody.addView(barButton("上传到此处…") { pickFileForSend(remoteDir.path) })
-        controlFileBody.addView(barButton("文件管理…") { openFileManager() })
+        controlFileBody.addView(barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
+            contentDescription = "把手机文件上传到当前远端目录"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
+        })
+        controlFileBody.addView(barButton("文件管理…") { openFileManager() }.apply {
+            contentDescription = "管理本机与被控端文件"
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
+        })
         controlFileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controlFileBody.addView(controlFileList, ui.matchWrap())
         fileCard.body.addView(controlFileBody, ui.matchWrap())
