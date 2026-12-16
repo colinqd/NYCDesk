@@ -101,7 +101,6 @@ import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.FmSessionBridge
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
-import com.nycdesk.app.net.TransferRow
 import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
@@ -4232,6 +4231,7 @@ class MainActivity : Activity() {
             setTextColor(ui.color(R.color.nyc_text_muted))
             setPadding(dp(12), dp(10), dp(12), dp(10))
         })
+        filePanel = sheet
         return sheet
     }
 
