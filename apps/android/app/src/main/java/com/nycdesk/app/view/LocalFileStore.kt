@@ -3,6 +3,7 @@ package com.nycdesk.app.view
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.UUID
 
 class FmCancelled : Exception("已取消")
 
@@ -77,10 +78,8 @@ class LocalFileStore {
         cancelled: () -> Boolean = { false },
     ): File {
         val target = File(targetDir, name)
-        // 「复制到…」的目标是用户手打的路径，默认值就是**当前目录** —— 撞上同名时再选「覆盖」，
-        // 就成了「同一个文件以写方式打开自己」：FileOutputStream 先截断，随后读到 EOF，
-        // 用户的文件变 0 字节。目标落在源目录里面则会在遍历途中不断长出新内容。
-        // 这两种都必须在这里拒绝，不能靠界面的默认值挡。
+        // 「复制到…」的目标可能由用户选择：同一个文件不能以写方式打开自己，
+        // 目录也不能复制进自身子目录；两种情况都必须在执行层拒绝。
         val sourcePath = canonicalOrAbsolute(source)
         val targetPath = canonicalOrAbsolute(target)
         if (targetPath == sourcePath) {
@@ -89,13 +88,44 @@ class LocalFileStore {
         if (source.isDirectory && targetPath.startsWith(sourcePath + File.separator)) {
             throw IllegalArgumentException("不能把目录复制到它自己的子目录里：换一个目录")
         }
-        if (source.isDirectory) {
-            val total = source.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            copyDirectory(source, target, CopyRun(total, onBytes, cancelled))
-        } else {
-            copyFile(source, target, onBytes, cancelled)
+        if (!targetDir.isDirectory) throw IllegalArgumentException("目标文件夹不可用")
+
+        // 先写同卷临时副本，完成后再替换目标。这样取消/磁盘满/读写异常都不会截断原目标。
+        val staging = File(targetDir, ".nycdesk-copy-${UUID.randomUUID()}")
+        try {
+            if (source.isDirectory) {
+                val total = source.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                copyDirectory(source, staging, CopyRun(total, onBytes, cancelled))
+            } else {
+                copyFile(source, staging, onBytes, cancelled)
+            }
+            replaceWithStaged(staging, target)
+        } catch (error: Throwable) {
+            staging.deleteRecursively()
+            throw error
         }
         return target
+    }
+
+    /** 已完整写入的 staging 原子替换目标；替换失败时尽力还原旧目标。 */
+    private fun replaceWithStaged(staging: File, target: File) {
+        val backup = if (target.exists()) {
+            File(target.parentFile, ".nycdesk-backup-${UUID.randomUUID()}").also {
+                if (!target.renameTo(it)) throw IllegalStateException("无法暂存目标中的旧文件，未覆盖原内容")
+            }
+        } else {
+            null
+        }
+        if (!staging.renameTo(target)) {
+            val restored = backup?.renameTo(target) ?: (backup == null)
+            if (!restored) {
+                throw IllegalStateException("新文件写入完成，但替换失败；原文件备份保留在 ${backup?.name}")
+            }
+            throw IllegalStateException("复制已完成，但系统拒绝替换目标文件")
+        }
+        if (backup != null && !backup.deleteRecursively()) {
+            throw IllegalStateException("新文件已替换，但旧副本未能清理：${backup.name}")
+        }
     }
 
     private fun canonicalOrAbsolute(file: File): String =
