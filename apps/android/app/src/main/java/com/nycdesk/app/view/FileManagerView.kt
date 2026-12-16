@@ -174,8 +174,12 @@ class FileManagerView(
 
     /** 上传/下载控制器的进度状态。 */
     fun onTransferSnapshot(snapshot: FileTransferSnapshot) {
+        val wasBusy = latestTransferSnapshot.activeCount > 0
         latestTransferSnapshot = snapshot
         transferPanel.render(transferBox, snapshot)
+        if (wasBusy != (snapshot.activeCount > 0) && state.side == FmSide.REMOTE) {
+            actionPanel.render()
+        }
     }
 
     private fun buildSearchBar(): View = LinearLayout(context).apply {
@@ -360,13 +364,16 @@ class FileManagerView(
         private fun renderRemoteActions(selected: List<FsEntry>, idle: Boolean) {
             val available = state.remote.available && remote != null
             val canWrite = available && remote?.opsAvailable == true && idle
-            actionsBox.addView(renderRemoteTransfers(selected, idle, available))
+            val canTransfer = available && idle && latestTransferSnapshot.activeCount == 0
+            actionsBox.addView(renderRemoteTransfers(selected, canTransfer, available))
             actionsBox.addView(renderRemoteMutations(selected, canWrite))
             actionsBox.addView(renderRemoteDelete(selected, canWrite))
             if (!available) {
                 actionsBox.addView(
                     fmHint(context, ui, state.remote.reason.ifEmpty { "先连接被控端，再浏览电脑文件" }),
                 )
+            } else if (latestTransferSnapshot.activeCount > 0) {
+                actionsBox.addView(fmHint(context, ui, "已有文件传输正在进行，完成后再启动下一项传输。"))
             } else if (!canWrite) {
                 actionsBox.addView(
                     fmHint(context, ui, remote?.opsReason ?: "当前远端操作暂不可用"),
@@ -379,11 +386,11 @@ class FileManagerView(
 
         private fun renderRemoteTransfers(
             selected: List<FsEntry>,
-            idle: Boolean,
+            canTransfer: Boolean,
             available: Boolean,
         ): LinearLayout {
             val row = fmActionRow(context, ui)
-            row.addView(fmAction(context, ui, FmActionSpec("上传到此处", available && idle, FmButtonTone.PRIMARY)) {
+            row.addView(fmAction(context, ui, FmActionSpec("上传到此处", canTransfer, FmButtonTone.PRIMARY)) {
                 remote?.pickUpload(state.remote.path)
             })
             val singleFile = selected.singleOrNull()?.takeIf { !it.isDir }
@@ -391,7 +398,7 @@ class FileManagerView(
                 fmAction(
                     context,
                     ui,
-                    FmActionSpec("下载到手机", available && idle && singleFile != null, FmButtonTone.PRIMARY),
+                    FmActionSpec("下载到手机", canTransfer && singleFile != null, FmButtonTone.PRIMARY),
                 ) {
                     val item = singleFile ?: return@fmAction
                     val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name)
