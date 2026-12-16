@@ -39,13 +39,13 @@ class FmActions(
         if (items.isEmpty() || state.busy) return
         if (!targetDir.isDirectory) {
             state.notice = "目标文件夹不可用，请重新选择"
-            mainExecutor.execute(onStateChanged)
+            mainExecutor.execute { onStateChanged() }
             return
         }
         val sourceDir = state.localDir
         if (move && fmCanonicalPath(sourceDir) == fmCanonicalPath(targetDir)) {
             state.notice = "目标与当前位置相同，移动没有意义；如需复制，请使用「复制到…」"
-            mainExecutor.execute(onStateChanged)
+            mainExecutor.execute { onStateChanged() }
             return
         }
 
@@ -54,7 +54,7 @@ class FmActions(
         val kind = if (move) FmKind.MOVE else FmKind.COPY
         state.job = FmJob(kind, items.size)
         state.notice = ""
-        mainExecutor.execute(onStateChanged)
+        mainExecutor.execute { onStateChanged() }
         worker.execute { runTransfer(items, sourceDir, targetDir, move, kind) }
     }
 
@@ -136,7 +136,7 @@ class FmActions(
         state.cancelled = false
         state.job = FmJob(FmKind.DELETE, items.size)
         state.notice = ""
-        mainExecutor.execute(onStateChanged)
+        mainExecutor.execute { onStateChanged() }
         val directory = state.localDir
         worker.execute {
             var succeeded = 0
@@ -159,7 +159,7 @@ class FmActions(
     fun cancel() {
         if (!state.busy) return
         state.cancelled = true
-        mainExecutor.execute(onStateChanged)
+        mainExecutor.execute { onStateChanged() }
     }
 
     private fun finish(summary: FmSummary) {
