@@ -5285,9 +5285,12 @@ class MainActivity : Activity() {
         if (!on) {
             cameraWasOn = false
             cameraStartedAtMs = 0
-            cameraRecorder?.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
+            cameraRecorder?.let { recorder ->
+                if (!cameraRecordingFinalizing) {
+                    cameraRecordingFinalizing = true
+                    recorder.stop()
+                }
+            }
             updateCameraRecordButton()
             cameraPlayback.release()
             session?.resetCameraSets()
@@ -5390,9 +5393,12 @@ class MainActivity : Activity() {
                             val previousSize = cameraLastSize
                             cameraLastSize = size
                             if (previousSize != null && previousSize != size && cameraRecorder != null) {
-                                cameraRecorder?.stop()
-                                cameraRecorder = null
-                                cameraRecordingToken = null
+                                cameraRecorder?.let { recorder ->
+                                    if (!cameraRecordingFinalizing) {
+                                        cameraRecordingFinalizing = true
+                                        recorder.stop()
+                                    }
+                                }
                                 runOnUiThread {
                                     updateCameraRecordButton()
                                     Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
@@ -9986,13 +9992,19 @@ class MainActivity : Activity() {
         }
         connected = false
         // 会话结束时分别收尾桌面录屏与摄像头录像，避免后台媒体线程继续占用文件/FD。
-        screenRecorder?.stop()
-        screenRecorder = null
-        screenRecordingToken = null
+        screenRecorder?.let { recorder ->
+            if (!screenRecordingFinalizing) {
+                screenRecordingFinalizing = true
+                recorder.stop()
+            }
+        }
         updateScreenRecordButton()
-        cameraRecorder?.stop()
-        cameraRecorder = null
-        cameraRecordingToken = null
+        cameraRecorder?.let { recorder ->
+            if (!cameraRecordingFinalizing) {
+                cameraRecordingFinalizing = true
+                recorder.stop()
+            }
+        }
         updateCameraRecordButton()
         cameraWasOn = false
         desktopParameterSets.reset()
@@ -10720,12 +10732,18 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         // Activity 销毁是录制会话的终止边界：两路录制器都必须停止接收帧并完成 MP4 封装。
         // 仅停止摄像头录像会让远程桌面录屏线程继续持有 FD，最终留下未封装文件。
-        screenRecorder?.stop()
-        screenRecorder = null
-        screenRecordingToken = null
-        cameraRecorder?.stop()
-        cameraRecorder = null
-        cameraRecordingToken = null
+        screenRecorder?.let { recorder ->
+            if (!screenRecordingFinalizing) {
+                screenRecordingFinalizing = true
+                recorder.stop()
+            }
+        }
+        cameraRecorder?.let { recorder ->
+            if (!cameraRecordingFinalizing) {
+                cameraRecordingFinalizing = true
+                recorder.stop()
+            }
+        }
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
