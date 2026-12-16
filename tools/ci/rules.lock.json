@@ -1767,6 +1767,16 @@
           "digest": "0b26390213188f9e",
           "value": "tls_server_sends_no_post_handshake_session_ticket",
           "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+        },
+        "case.tls_openssl_tofu_probe_observes_the_presented_issuer_ca": {
+          "digest": "b6cbf2484ab1010e",
+          "value": "tls_openssl_tofu_probe_observes_the_presented_issuer_ca",
+          "why": "新增信令服务器 TOFU 中间 CA 指纹探测的正向与缺链负向回归用例；它们验证首次探测和正式 DialSignaling 使用同一身份对象，不改变任何门禁阈值。"
+        },
+        "case.tls_openssl_tofu_probe_rejects_missing_issuer_chain": {
+          "digest": "93f34ac30a4a8612",
+          "value": "tls_openssl_tofu_probe_rejects_missing_issuer_chain",
+          "why": "新增信令服务器 TOFU 中间 CA 指纹探测的正向与缺链负向回归用例；它们验证首次探测和正式 DialSignaling 使用同一身份对象，不改变任何门禁阈值。"
         }
       }
     },
