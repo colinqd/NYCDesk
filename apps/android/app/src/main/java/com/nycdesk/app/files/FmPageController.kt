@@ -117,7 +117,7 @@ class FmPageController(
         !state.remote.available -> state.remote.reason
         state.remote.root.isEmpty() -> state.remote.path
         state.remote.path == "." -> state.remote.root
-        else -> state.remote.root.trimEnd('/', '\\\\') + "/" + state.remote.path
+        else -> state.remote.root.trimEnd('/', '\\') + "/" + state.remote.path
     }
 }
 
