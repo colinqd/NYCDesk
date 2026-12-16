@@ -10,7 +10,15 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.R
-import com.nycdesk.app.files.*
+import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.FmSelection
+import com.nycdesk.app.files.FmSide
+import com.nycdesk.app.files.FmSort
+import com.nycdesk.app.files.FmSortKey
+import com.nycdesk.app.files.FsEntry
+import com.nycdesk.app.files.fmModifiedLabel
+import com.nycdesk.app.files.fmSizeLabel
+import com.nycdesk.app.files.fmTypeLabel
 
 /** 文件列表：目录优先、名称/大小/时间/类型、明确选中态与触控反馈。 */
 class FmListRenderer(private val context: android.content.Context, private val ui: Ui) {
