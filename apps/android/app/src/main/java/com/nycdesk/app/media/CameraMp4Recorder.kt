@@ -265,6 +265,3 @@ class H264Mp4Recorder(
         }
     }
 }
-
-/** Source-compatible name for older camera-only call sites. */
-typealias CameraMp4Recorder = H264Mp4Recorder
