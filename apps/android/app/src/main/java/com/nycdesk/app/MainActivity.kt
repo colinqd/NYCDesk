@@ -190,6 +190,8 @@ import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
+import com.nycdesk.app.view.fmHint
+import com.nycdesk.app.view.fmText
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.FmRemoteSnapshot
@@ -464,7 +466,6 @@ class MainActivity : Activity() {
     private lateinit var controlFileBody: LinearLayout
     private lateinit var controlFilePath: TextView
     private lateinit var controlFileUp: TextView
-    private lateinit var controlFileError: TextView
     private lateinit var controlFileList: LinearLayout
     private var remoteDir = RemoteDirSnapshot()
     // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
@@ -4193,28 +4194,16 @@ class MainActivity : Activity() {
         if (!::controlFileList.isInitialized) return
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
-        controlFileError.visibility = if (snapshot.errorText.isEmpty()) View.GONE else View.VISIBLE
-        controlFileError.text = snapshot.errorText
         controlFileList.removeAllViews()
-        if (snapshot.loading && snapshot.entries.isEmpty()) {
-            controlFileList.addView(browseHint("正在读取远端目录…"))
-            return
+        val status = when {
+            snapshot.errorText.isNotEmpty() -> snapshot.errorText
+            snapshot.loading && snapshot.entries.isEmpty() -> "正在读取远端目录…"
+            snapshot.entries.isEmpty() && snapshot.errorCode.isEmpty() -> "这个目录是空的"
+            else -> ""
         }
-        if (snapshot.entries.isEmpty() && snapshot.errorCode.isEmpty()) {
-            controlFileList.addView(browseHint("这个目录是空的"))
-            return
-        }
-        snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
-        if (snapshot.hasMore) {
-            controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() })
-        }
-    }
-
-    private fun browseHint(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 11f
-        setTextColor(ui.color(R.color.nyc_text_muted))
-        setPadding(0, dp(6), 0, dp(6))
+        if (status.isNotEmpty()) controlFileList.addView(fmHint(this, ui, status))
+        else snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
+        if (snapshot.hasMore) controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() })
     }
 
     private fun remoteEntryRow(entry: RemoteEntry): View {
@@ -4223,50 +4212,31 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(LANE_ROW_DP)
         }
-        val texts = LinearLayout(this).apply {
+        val labels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(fmText(this@MainActivity, ui, entry.name, 14f, R.color.nyc_text).apply {
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }, ui.matchWrap())
+            addView(fmText(this@MainActivity, ui, FileBrowseText.entrySubtitle(entry), 11f, R.color.nyc_text_muted))
         }
-        texts.addView(TextView(this).apply {
-            text = entry.name
-            textSize = 14f
-            setTextColor(ui.color(R.color.nyc_text))
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-        }, ui.matchWrap())
-        texts.addView(TextView(this).apply {
-            text = FileBrowseText.entrySubtitle(entry)
-            textSize = 11f
-            setTextColor(ui.color(R.color.nyc_text_muted))
-        }, ui.matchWrap())
-        row.addView(texts)
+        row.addView(labels)
         if (entry.isDir) {
             row.isClickable = true
             row.isFocusable = true
             row.contentDescription = "进入目录 " + entry.name
             row.setOnClickListener { remoteBrowser?.enter(entry.name) }
-            row.addView(TextView(this).apply {
-                text = "›"
-                textSize = 18f
-                setTextColor(ui.color(R.color.nyc_text_muted))
-                setPadding(dp(8), 0, dp(4), 0)
-            })
-        } else {
-            row.addView(barButton("下载") { downloadRemoteFile(entry.name) }.apply {
-                contentDescription = "下载 " + entry.name + " 到手机"
-            })
-        }
+            row.addView(fmText(this, ui, "›", 18f, R.color.nyc_text_muted))
+        } else row.addView(barButton("下载") { downloadRemoteFile(entry.name) })
         return row
     }
 
     private fun downloadRemoteFile(name: String) {
+        val controller = fileTransfer ?: return Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
         val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(remoteDir.path, name)
-        val controller = fileTransfer ?: run {
-            Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val targetName = path.substringAfterLast('/')
-        if (!controller.requestDownload(path, controller.resumeOffsetFor(targetName))) {
+        val target = path.substringAfterLast('/')
+        if (!controller.requestDownload(path, controller.resumeOffsetFor(target))) {
             Toast.makeText(this, "还有一份文件在传，等它结束再下载", Toast.LENGTH_SHORT).show()
         }
     }
@@ -10016,42 +9986,23 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        val pathRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(LANE_ROW_DP)
-        }
-        controlFilePath = TextView(this).apply {
-            text = "远端目录"
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_text_muted))
+        controlFilePath = fmText(this, ui, "远端目录", 12f, R.color.nyc_text_muted).apply {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.START
         }
-        pathRow.addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         controlFileUp = barButton("上一级") { remoteBrowser?.up() }.apply {
             contentDescription = "返回远端目录的上一级"
             isEnabled = false
         }
-        pathRow.addView(controlFileUp)
-        controlFileBody.addView(pathRow, ui.matchWrap())
-        controlFileBody.addView(barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
-            contentDescription = "把手机上的文件上传到当前远端目录"
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
-        })
-        controlFileBody.addView(barButton("文件管理…") { openFileManager() }.apply {
-            contentDescription = "在控制页打开本机与被控端文件管理"
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
-        })
+        controlFileBody.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(controlFileUp)
+        }, ui.matchWrap())
+        controlFileBody.addView(barButton("上传到此处…") { pickFileForSend(remoteDir.path) })
+        controlFileBody.addView(barButton("文件管理…") { openFileManager() })
         controlFileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controlFileBody.addView(controlFileList, ui.matchWrap())
-        controlFileError = TextView(this).apply {
-            textSize = 11f
-            setTextColor(ui.color(R.color.nyc_danger))
-            visibility = View.GONE
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        controlFileBody.addView(controlFileError, ui.matchWrap())
         fileCard.body.addView(controlFileBody, ui.matchWrap())
         return fileCard.root
     }
