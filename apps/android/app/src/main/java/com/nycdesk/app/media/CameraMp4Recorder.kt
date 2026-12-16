@@ -7,7 +7,6 @@ import com.nycdesk.app.protocol.ParameterSetCache
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
-import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -176,10 +175,16 @@ class H264Mp4Recorder(
             error = writeFailureText(t)
         }
 
-        error = closeAndValidate(error)
-        if (error == null) error = publishOutput()
-        if (error != null) discardOutput()
-        onFinished(if (error == null) uri else null, error)
+        val finalError = Mp4OutputFinalizer(app, uri, file, descriptor, kind).finish(
+            muxer = muxer,
+            track = track,
+            writtenSamples = writtenSamples,
+            firstPtsUs = firstWrittenPtsUs,
+            lastPtsUs = lastPtsUs,
+            expectedDurationUs = finalTrackDurationUs,
+            initialError = error,
+        )
+        onFinished(if (finalError == null) uri else null, finalError)
     }
 
     private fun drainQueuedSamples() {
@@ -224,17 +229,47 @@ class H264Mp4Recorder(
         "${kind.label}写入/封装失败：${error.message ?: error.javaClass.simpleName}" +
             "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
 
-    private fun closeAndValidate(initialError: String?): String? {
+
+}
+
+/** Final MP4 container validation and MediaStore publication, kept outside the recorder state machine. */
+private class Mp4OutputFinalizer(
+    private val app: Context,
+    private val uri: Uri,
+    private val file: File?,
+    private val descriptor: ParcelFileDescriptor?,
+    private val kind: H264Mp4Recorder.Kind,
+) {
+    private val resolver = app.contentResolver
+
+    private data class SampleScan(
+        val count: Long,
+        val lastTimeUs: Long,
+        val firstIsSync: Boolean,
+        val error: String? = null,
+    )
+
+    fun finish(
+        muxer: MediaMuxer,
+        track: Int,
+        writtenSamples: Long,
+        firstPtsUs: Long,
+        lastPtsUs: Long,
+        expectedDurationUs: Long,
+        initialError: String?,
+    ): String? {
         var error = initialError
         runCatching { muxer.stop() }.onFailure {
             if (error == null) {
                 error = "${kind.label} MP4 封装失败：${it.message}" +
-                    "（samples=$writtenSamples，pts=$firstWrittenPtsUs..$lastPtsUs us）"
+                    "（samples=$writtenSamples，pts=$firstPtsUs..$lastPtsUs us）"
             }
         }
         runCatching { muxer.release() }
         runCatching { descriptor?.close() }
-        if (error == null) error = validateOutput(finalTrackDurationUs)
+        if (error == null) error = validateOutput(writtenSamples, expectedDurationUs)
+        if (error == null) error = publishOutput()
+        if (error != null) discardOutput()
         return error
     }
 
@@ -259,14 +294,7 @@ class H264Mp4Recorder(
         if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null) else file?.delete()
     }
 
-    private data class SampleScan(
-        val count: Long,
-        val lastTimeUs: Long,
-        val firstIsSync: Boolean,
-        val error: String? = null,
-    )
-
-    private fun validateOutput(expectedDurationUs: Long): String? {
+    private fun validateOutput(writtenSamples: Long, expectedDurationUs: Long): String? {
         val extractor = MediaExtractor()
         return try {
             setExtractorSource(extractor)
@@ -278,7 +306,7 @@ class H264Mp4Recorder(
                 extractor.selectTrack(trackIndex)
                 val scan = scanVideoSamples(extractor, format)
                 val durationUs = trackDurationUs(format)
-                validateSampleScan(scan, durationUs, expectedDurationUs)
+                validateSampleScan(scan, writtenSamples, durationUs, expectedDurationUs)
             }
         } catch (error: Throwable) {
             "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
@@ -343,6 +371,7 @@ class H264Mp4Recorder(
 
     private fun validateSampleScan(
         scan: SampleScan,
+        writtenSamples: Long,
         durationUs: Long,
         expectedDurationUs: Long,
     ): String? = when {
@@ -364,7 +393,6 @@ class H264Mp4Recorder(
         const val MAX_SAMPLE_CAPACITY = 64L * 1024L * 1024L
         const val DURATION_TOLERANCE_US = 1_000_000L
     }
-
 }
 
 /** Source-compatible name for older camera-only call sites. */
