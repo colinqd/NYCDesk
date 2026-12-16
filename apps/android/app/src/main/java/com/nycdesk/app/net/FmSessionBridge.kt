@@ -4,7 +4,6 @@ import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.files.FsEntry
-import com.nycdesk.app.protocol.FileBrowseMsg
 
 /** 将目录浏览、元数据操作与单文件传输组合成文件管理器所需的会话能力。 */
 class FmSessionBridge(
