@@ -25,7 +25,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
         box.background = rounded(R.color.nyc_surface, R.color.nyc_border, 10)
         val all = state.visibleEntries
         box.addView(CheckBox(context).apply {
-            isChecked = all.isNotEmpty() && state.selection.count >= all.size
+            isChecked = all.isNotEmpty() && all.all { state.selection.contains(it.name) }
             contentDescription = "全选当前列表"
             buttonTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
             setOnClickListener { onToggleAll() }
