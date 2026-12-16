@@ -56,7 +56,9 @@ class FmRemoteOperations(
             current
         }
         val reply = pair.second
-        val error = if (reply.ok) null else if (reply.errorCode.isEmpty()) {
+        val error = if (reply.ok) {
+            null
+        } else if (reply.errorCode.isEmpty()) {
             reply.message.ifEmpty { "被控端操作失败，但没有返回错误原因" }
         } else {
             fmDescribeRemoteError(reply.errorCode, reply.message)
@@ -80,7 +82,9 @@ class FmRemoteOperations(
         val timeout = Runnable { failIfPending(kind, "被控端${label}超时：没有收到应答，请刷新后确认结果") }
         val created = Pending(kind, label, expectedPaths, callback, timeout)
         val accepted = synchronized(lock) {
-            if (pending != null) false else {
+            if (pending != null) {
+                false
+            } else {
                 pending = created
                 true
             }
