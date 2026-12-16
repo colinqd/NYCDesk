@@ -61,6 +61,7 @@
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "nycdesk/transport/tls.hpp"
 #include "tls_schannel_server_core.hpp"
 
 #include "win_test_support.hpp"
@@ -448,6 +449,27 @@ int main() {
     std::fprintf(stderr, "tls_loopback: pin 计算失败\n");
     ::WSACleanup();
     return 3;
+  }
+
+  // TOFU 的无 pin 模式必须仍要求中间 CA 链：自签叶子只能得到 ChainIncomplete，
+  // 不能被当成可保存的信令服务器 CA 指纹。Linux/OpenSSL 的配套用例另覆盖完整 CA 链成功路径。
+  {
+    ServerScript script;
+    script.payloads = {"tofu-probe"};
+    LoopbackServer server(cert, script);
+    CHECK(server.Start());
+    Endpoint endpoint{};
+    std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+    endpoint.port = server.port();
+    Socket* raw_socket = nullptr;
+    std::string observed;
+    const Status status = nycdesk::transport::DialTls(
+        endpoint, {}, 5000, &raw_socket, nullptr, nycdesk::transport::PeerPinSubject::kIssuerCAObserved,
+        &observed);
+    CHECK(status == Status::ChainIncomplete);
+    CHECK(raw_socket == nullptr);
+    CHECK(observed.empty());
+    server.Join();
   }
 
   // 1) 逐字节读记录头
