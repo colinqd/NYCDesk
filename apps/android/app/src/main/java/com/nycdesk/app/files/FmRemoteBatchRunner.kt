@@ -5,6 +5,7 @@ import java.util.concurrent.Executor
 /** 远端批量操作的串行调度器；协议发送由调用方注入，不依赖 Android UI。 */
 class FmRemoteBatchRunner(
     private val state: FmPageState,
+    private val childPath: (String, String) -> String,
     private val mainExecutor: Executor,
     private val generation: () -> Long,
     private val onStateChanged: () -> Unit,
@@ -47,7 +48,7 @@ class FmRemoteBatchRunner(
                 state.job = FmJob(kind, items.size, index, item.name)
                 onStateChanged()
                 index++
-                operation(item, FmPath.child(state.remote.path, item.name)) { error ->
+                operation(item, childPath(state.remote.path, item.name)) { error ->
                     mainExecutor.execute {
                         if (startedAt != generation()) return@execute
                         if (error == null) succeeded++ else failures.add(FmFailure(item.name, error))
