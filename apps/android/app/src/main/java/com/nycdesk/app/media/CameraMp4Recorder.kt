@@ -177,7 +177,6 @@ class H264Mp4Recorder(
 
         val finalError = Mp4OutputFinalizer(app, uri, file, descriptor, kind).finish(
             muxer = muxer,
-            track = track,
             writtenSamples = writtenSamples,
             firstPtsUs = firstWrittenPtsUs,
             lastPtsUs = lastPtsUs,
@@ -251,7 +250,6 @@ private class Mp4OutputFinalizer(
 
     fun finish(
         muxer: MediaMuxer,
-        track: Int,
         writtenSamples: Long,
         firstPtsUs: Long,
         lastPtsUs: Long,
