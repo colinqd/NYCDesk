@@ -16,6 +16,7 @@ import com.nycdesk.app.protocol.HostAudioMsg
 import com.nycdesk.app.protocol.CursorMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileBrowseMsg
+import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
@@ -474,6 +475,10 @@ class SessionClient(
     @Volatile
     var onFileBrowse: ((FileBrowseMsg.Inbound) -> Unit)? = null
 
+    /** 文件管理写操作（schema_rev 31）：mkdir/delete/move/rename 的远端应答与复制事件。 */
+    @Volatile
+    var onFileOps: ((FileOpsMsg.Inbound) -> Unit)? = null
+
     /**
      * 光标通道（schema_rev 26，NYCD-201）：高频位置。在**读线程**上回调，只更新状态，别碰 UI。
      *
@@ -585,6 +590,15 @@ class SessionClient(
                 val browse = FileBrowseMsg.parse(text)
                 if (browse != null) {
                     onFileBrowse?.invoke(browse)
+                    return
+                }
+            }
+            // 文件管理写操作（schema_rev 31）也必须在 pending 之前分流；不然应答会堆进
+            // readEcho 队列，而没有任何消费者会取走它，界面最终只能等超时。
+            if (text.contains("\"reply\"") || text.contains("\"copy_id\"")) {
+                val operation = FileOpsMsg.parse(text)
+                if (operation != null) {
+                    onFileOps?.invoke(operation)
                     return
                 }
             }
