@@ -234,3 +234,11 @@ sealed class FmRemoteMutation {
     data class Rename(val path: String, val name: String) : FmRemoteMutation()
     data class Move(val from: String, val to: String) : FmRemoteMutation()
 }
+
+/** 列表表头单元格的纯布局参数；宽度为 0 时使用权重布局。 */
+data class FmSortCellSpec(
+    val label: String,
+    val key: FmSortKey,
+    val weight: Float,
+    val width: Int = 0,
+)
