@@ -43,16 +43,44 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
             .show()
     }
 
-    fun promptCopyTarget(initial: String, onTarget: (File) -> Unit) {
+    /** 目录选择器：直接浏览可用文件夹，不再要求用户手输绝对路径。 */
+    fun pickDirectory(start: File, store: LocalFileStore, onTarget: (File) -> Unit) {
+        fun show(directory: File) {
+            val folders = runCatching { store.list(directory).filter { it.isDir } }
+                .getOrElse { emptyList() }
+            val names = folders.map { it.name }.toTypedArray()
+            val parent = directory.parentFile?.takeIf { it != directory }
+            AlertDialog.Builder(context)
+                .setTitle("选择目标文件夹")
+                .setMessage(directory.absolutePath)
+                .setItems(names) { _, which ->
+                    if (which in folders.indices) show(File(directory, folders[which].name))
+                }
+                .setNeutralButton(if (parent == null) "已到顶层" else "上一级") { _, _ ->
+                    if (parent != null) show(parent)
+                }
+                .setNegativeButton("取消", null)
+                .setPositiveButton("选择此处") { _, _ -> onTarget(directory) }
+                .show()
+        }
+        show(start)
+    }
+
+    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
         val input = EditText(context).apply {
             setText(initial)
-            hint = "目标目录（绝对路径）"
+            hint = "被控端相对路径，例如 Documents/Backup"
+            isSingleLine = true
         }
         AlertDialog.Builder(context)
-            .setTitle("复制到…")
+            .setTitle("移动到被控端目录")
+            .setMessage("请输入被控端允许访问根目录下的相对路径。")
             .setView(input)
             .setNegativeButton("取消", null)
-            .setPositiveButton("复制") { _, _ -> onTarget(File(input.text.toString().trim())) }
+            .setPositiveButton("移动") { _, _ ->
+                val target = input.text.toString().trim().trim('/')
+                if (target.isNotEmpty()) onTarget(target)
+            }
             .show()
     }
 
