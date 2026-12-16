@@ -246,13 +246,14 @@ class FileManagerView(
                 renderList()
             },
             onToggleAll = {
-                state.selection = if (
-                    state.selection.count >= state.visibleEntries.size && state.visibleNames.isNotEmpty()
-                ) {
-                    state.selection.cleared()
-                } else {
-                    state.selection.all(state.visibleNames)
+                val visible = state.visibleNames
+                val next = state.selection.names.toMutableSet()
+                val allVisibleSelected = visible.isNotEmpty() && visible.all { it in next }
+                if (allVisibleSelected) next.removeAll(visible.toSet()) else next.addAll(visible)
+                val anchor = if (next.isEmpty()) null else {
+                    state.selection.anchor?.takeIf { it in next } ?: next.first()
                 }
+                state.selection = FmSelection(next, anchor)
                 renderList()
                 renderActions()
             },
