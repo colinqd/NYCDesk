@@ -313,7 +313,11 @@ private class Mp4OutputFinalizer(
             }
         } catch (error: IOException) {
             "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
-        } catch (error: RuntimeException) {
+        } catch (error: IllegalArgumentException) {
+            "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
+        } catch (error: IllegalStateException) {
+            "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
+        } catch (error: SecurityException) {
             "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
         } finally {
             runCatching { extractor.release() }
