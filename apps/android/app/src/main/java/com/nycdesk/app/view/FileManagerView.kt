@@ -152,9 +152,11 @@ class FileManagerView(
         if (!snapshot.available) {
             remoteGeneration++
             state.remoteStarted = false
-            state.cancelled = true
-            state.remoteBusy = false
-            state.job = null
+            if (state.remoteBusy) {
+                state.cancelled = true
+                state.remoteBusy = false
+                state.job = null
+            }
             state.remoteSelection = FmSelection()
         } else if (state.side == FmSide.REMOTE && !state.remoteStarted) {
             state.remoteStarted = true
@@ -166,10 +168,12 @@ class FileManagerView(
     /** 会话断开时清理远端执行态；本机目录、搜索与选择仍保留。 */
     fun onSessionEnded() {
         remoteGeneration++
-        state.cancelled = true
-        state.remoteBusy = false
+        if (state.remoteBusy) {
+            state.cancelled = true
+            state.remoteBusy = false
+            state.job = null
+        }
         state.remoteStarted = false
-        state.job = null
         state.remote = FmRemoteSnapshot(
             available = false,
             reason = "会话已结束：重新连接电脑后可继续管理远端文件",
