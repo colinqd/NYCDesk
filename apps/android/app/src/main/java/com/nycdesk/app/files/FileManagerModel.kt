@@ -212,7 +212,7 @@ fun fmBreadcrumb(path: String): List<Pair<String, String>> {
 }
 
 
-/** 远端文件列表的 UI 无关快照。 */ 
+/** 远端文件列表的 UI 无关快照。 */
 data class FmRemoteSnapshot(
     val path: String = ".",
     val root: String = "",
