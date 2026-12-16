@@ -118,4 +118,34 @@ class FileManagerModelTest {
         assertTrue(fmDescribeError(SecurityException("denied")).contains("没有权限"))
         assertTrue(fmDescribeError(java.io.IOException("ENOSPC: no space")).contains("磁盘空间不足"))
     }
+    @Test
+    fun `本机与被控端分别保留搜索排序与选择`() {
+        val state = FmPageState(java.io.File("/tmp/nycdesk-fm"))
+        state.localEntries = listOf(file("local-a.txt"), file("local-b.txt"))
+        state.localQuery = "local"
+        state.localSort = FmSort(FmSortKey.SIZE, ascending = false)
+        state.localSelection = FmSelection(setOf("local-a.txt"), "local-a.txt")
+
+        state.side = FmSide.REMOTE
+        state.remote = FmRemoteSnapshot(
+            path = ".",
+            available = true,
+            entries = listOf(file("remote-a.txt"), file("remote-b.txt")),
+        )
+        state.remoteQuery = "remote-b"
+        state.remoteSort = FmSort(FmSortKey.TYPE)
+        state.remoteSelection = FmSelection(setOf("remote-b.txt"), "remote-b.txt")
+
+        assertEquals("remote-b", state.query)
+        assertEquals(listOf("remote-b.txt"), state.visibleNames)
+        assertEquals(FmSortKey.TYPE, state.sort.key)
+        assertEquals(setOf("remote-b.txt"), state.selection.names)
+
+        state.side = FmSide.LOCAL
+        assertEquals("local", state.query)
+        assertEquals(listOf("local-a.txt", "local-b.txt"), state.visibleNames)
+        assertEquals(FmSortKey.SIZE, state.sort.key)
+        assertEquals(setOf("local-a.txt"), state.selection.names)
+    }
+
 }
