@@ -5453,10 +5453,22 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(12))
         }
         panel.addView(droppedGuidance)
+        // 用户 2026-12-16：「退回到主控端页面后会自动重连成功」——说明重连本身可用，
+        // 只是这张弹窗之前只给「返回连接页」。这里把主按钮换成**立即重连**（原地重拨，
+        // 不回到连接页、不重新做信令确认），「返回连接页」降为次要按钮。
+        panel.addView(Button(this).apply {
+            text = "立即重连"
+            isAllCaps = false
+            textSize = 14f
+            setOnClickListener {
+                droppedOverlay.visibility = View.GONE
+                attemptConnect(simulated = false)
+            }
+        })
         panel.addView(Button(this).apply {
             text = "返回连接页"
             isAllCaps = false
-            textSize = 14f
+            textSize = 13f
             setOnClickListener { leaveSession() }
         })
         return FrameLayout(this).apply {
