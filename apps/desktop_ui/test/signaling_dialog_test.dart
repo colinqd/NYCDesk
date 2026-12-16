@@ -162,6 +162,44 @@ void main() {
     expect(servers.list.canSelect(entry.addr), isFalse);
   });
 
+  testWidgets('编辑已保存服务器时清空旧 pin 会重新探测并替换', (WidgetTester tester) async {
+    final FakePinProbe probe = FakePinProbe(PinProbeFound(hexPin('ef')));
+    final SignalingServersController servers = await _pumpCard(tester, pinProbe: probe);
+    await servers.upsert(kPinnedServer);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(Key('testSignalingServerEdit-${kPinnedServer.addr}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('signalingServerAdvancedPin')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('signalingServerPinField')), '');
+    await tester.tap(find.byKey(const Key('signalingServerSave')));
+    await tester.pumpAndSettle();
+
+    expect(probe.asked, <String>[kPinnedServer.addr]);
+    expect(servers.list.entryFor(kPinnedServer.addr)?.pin, hexPin('ef'),
+        reason: '清空旧 pin 是明确的重新确认动作，应保存新探测到的中间 CA 指纹');
+  });
+
+  testWidgets('编辑已保存服务器时手填的新 pin 覆盖旧 pin', (WidgetTester tester) async {
+    const String replacement = 'ab' * 32;
+    final FakePinProbe probe = FakePinProbe(PinProbeFound(hexPin('ef')));
+    final SignalingServersController servers = await _pumpCard(tester, pinProbe: probe);
+    await servers.upsert(kPinnedServer);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(Key('testSignalingServerEdit-${kPinnedServer.addr}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('signalingServerAdvancedPin')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('signalingServerPinField')), replacement);
+    await tester.tap(find.byKey(const Key('signalingServerSave')));
+    await tester.pumpAndSettle();
+
+    expect(probe.asked, isEmpty, reason: '显式手填 pin 不应被旧值覆盖，也不需要 TOFU 探测');
+    expect(servers.list.entryFor(kPinnedServer.addr)?.pin, replacement);
+  });
+
   testWidgets('④ 编辑时地址没变 → 沿用旧 pin；改了地址 → 旧身份不跟过去',
       (WidgetTester tester) async {
     final SignalingServersController servers = await _pumpCard(tester);
