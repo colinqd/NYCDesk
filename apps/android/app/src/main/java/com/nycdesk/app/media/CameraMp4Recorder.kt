@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.os.ParcelFileDescriptor
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -178,11 +179,13 @@ class H264Mp4Recorder(
 
         val finalError = Mp4OutputFinalizer(app, uri, file, descriptor, kind).finish(
             muxer = muxer,
-            writtenSamples = writtenSamples,
-            firstPtsUs = firstWrittenPtsUs,
-            lastPtsUs = lastPtsUs,
-            expectedDurationUs = finalTrackDurationUs,
-            initialError = error,
+            result = Mp4RecordingSummary(
+                writtenSamples = writtenSamples,
+                firstPtsUs = firstWrittenPtsUs,
+                lastPtsUs = lastPtsUs,
+                expectedDurationUs = finalTrackDurationUs,
+                initialError = error,
+            ),
         )
         onFinished(if (finalError == null) uri else null, finalError)
     }
@@ -232,6 +235,14 @@ class H264Mp4Recorder(
 
 }
 
+private data class Mp4RecordingSummary(
+    val writtenSamples: Long,
+    val firstPtsUs: Long,
+    val lastPtsUs: Long,
+    val expectedDurationUs: Long,
+    val initialError: String?,
+)
+
 /** Final MP4 container validation and MediaStore publication, kept outside the recorder state machine. */
 private class Mp4OutputFinalizer(
     private val app: Context,
@@ -249,24 +260,17 @@ private class Mp4OutputFinalizer(
         val error: String? = null,
     )
 
-    fun finish(
-        muxer: MediaMuxer,
-        writtenSamples: Long,
-        firstPtsUs: Long,
-        lastPtsUs: Long,
-        expectedDurationUs: Long,
-        initialError: String?,
-    ): String? {
-        var error = initialError
+    fun finish(muxer: MediaMuxer, result: Mp4RecordingSummary): String? {
+        var error = result.initialError
         runCatching { muxer.stop() }.onFailure {
             if (error == null) {
                 error = "${kind.label} MP4 封装失败：${it.message}" +
-                    "（samples=$writtenSamples，pts=$firstPtsUs..$lastPtsUs us）"
+                    "（samples=${result.writtenSamples}，pts=${result.firstPtsUs}..${result.lastPtsUs} us）"
             }
         }
         runCatching { muxer.release() }
         runCatching { descriptor?.close() }
-        if (error == null) error = validateOutput(writtenSamples, expectedDurationUs)
+        if (error == null) error = validateOutput(result.writtenSamples, result.expectedDurationUs)
         if (error == null) error = publishOutput()
         if (error != null) discardOutput()
         return error
@@ -307,7 +311,9 @@ private class Mp4OutputFinalizer(
                 val durationUs = trackDurationUs(format)
                 validateSampleScan(scan, writtenSamples, durationUs, expectedDurationUs)
             }
-        } catch (error: Throwable) {
+        } catch (error: IOException) {
+            "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
+        } catch (error: RuntimeException) {
             "${kind.label}文件校验失败：${error.message ?: error.javaClass.simpleName}"
         } finally {
             runCatching { extractor.release() }
