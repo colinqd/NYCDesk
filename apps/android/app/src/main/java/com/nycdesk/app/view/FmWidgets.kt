@@ -7,14 +7,8 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.R
-
-enum class FmButtonTone { PRIMARY, SECONDARY, DANGER }
-
-data class FmActionButtonSpec(
-    val label: String,
-    val enabled: Boolean,
-    val tone: FmButtonTone = FmButtonTone.SECONDARY,
-)
+import com.nycdesk.app.files.FmActionButtonSpec
+import com.nycdesk.app.files.FmButtonTone
 
 /** 文件管理页的小型视觉基础组件：统一文字、按钮状态与圆角背景。 */
 fun fmText(context: Context, ui: Ui, text: String, sizeSp: Float, colorRes: Int): TextView =
