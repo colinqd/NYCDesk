@@ -14,7 +14,13 @@ class FmPageState(val localRoot: File) {
     var remoteSort: FmSort = FmSort()
     var localSelection: FmSelection = FmSelection()
     var remoteSelection: FmSelection = FmSelection()
-    var query: String = ""
+    var localQuery: String = ""
+    var remoteQuery: String = ""
+    var query: String
+        get() = if (side == FmSide.LOCAL) localQuery else remoteQuery
+        set(value) {
+            if (side == FmSide.LOCAL) localQuery = value else remoteQuery = value
+        }
     var job: FmJob? = null
     @Volatile var cancelled: Boolean = false
     var applyAll: FmConflict? = null
