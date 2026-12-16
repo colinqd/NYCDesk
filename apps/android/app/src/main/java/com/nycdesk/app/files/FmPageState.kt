@@ -9,6 +9,7 @@ class FmPageState(val localRoot: File) {
     var side: FmSide = FmSide.LOCAL
     var localDir: File = localRoot
     var localEntries: List<FsEntry> = emptyList()
+    var localErrorText: String = ""
     var remote: FmRemoteSnapshot = FmRemoteSnapshot()
     var localSort: FmSort = FmSort()
     var remoteSort: FmSort = FmSort()
