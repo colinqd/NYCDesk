@@ -5047,6 +5047,7 @@ class MainActivity : Activity() {
                 this, size.width, size.height, sets, H264Mp4Recorder.Kind.CAMERA,
             ) { uri, error ->
                 runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
                     // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
                     if (cameraRecordingToken === token) {
                         cameraRecordingToken = null
@@ -5150,6 +5151,7 @@ class MainActivity : Activity() {
                 this, size.width, size.height, sets, H264Mp4Recorder.Kind.SCREEN,
             ) { uri, error ->
                 runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
                     if (screenRecordingToken === token) {
                         screenRecordingToken = null
                         screenRecorder = null
