@@ -4228,7 +4228,9 @@ class MainActivity : Activity() {
             row.contentDescription = "进入目录 " + entry.name
             row.setOnClickListener { remoteBrowser?.enter(entry.name) }
             row.addView(fmText(this, ui, "›", 18f, R.color.nyc_text_muted))
-        } else row.addView(barButton("下载") { downloadRemoteFile(entry.name) })
+        } else {
+            row.addView(barButton("下载") { downloadRemoteFile(entry.name) })
+        }
         return row
     }
 
