@@ -42,7 +42,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
             buttonTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
             setOnClickListener { onToggleAll() }
         }, LinearLayout.LayoutParams(ui.dp(40), ViewGroup.LayoutParams.MATCH_PARENT))
-        box.addView(sortCell(FmFmSortCellSpec("名称", FmSortKey.NAME, 1f), state.sort, onSort))
+        box.addView(sortCell(FmSortCellSpec("名称", FmSortKey.NAME, 1f), state.sort, onSort))
         box.addView(sortCell(FmSortCellSpec("大小", FmSortKey.SIZE, 0f, ui.dp(62)), state.sort, onSort))
         if (state.side == FmSide.LOCAL) {
             box.addView(sortCell(FmSortCellSpec("修改时间", FmSortKey.MODIFIED, 0f, ui.dp(82)), state.sort, onSort))
@@ -141,7 +141,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
         })
     }
 
-    private fun sortCell(spec: FmFmSortCellSpec, sort: FmSort, onSort: (FmSortKey) -> Unit): TextView =
+    private fun sortCell(spec: FmSortCellSpec, sort: FmSort, onSort: (FmSortKey) -> Unit): TextView =
         TextView(context).apply {
             val active = sort.key == spec.key
             val arrow = if (!active) "" else if (sort.ascending) " ↑" else " ↓"
