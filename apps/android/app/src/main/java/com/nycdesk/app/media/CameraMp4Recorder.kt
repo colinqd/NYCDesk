@@ -243,9 +243,9 @@ class H264Mp4Recorder(
             val format = extractor.getTrackFormat(track)
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
             extractor.selectTrack(track)
-            val capacity = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            val capacity = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE))
                 format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
-            } else 8L * 1024L * 1024L
+            else 8L * 1024L * 1024L
             require(capacity in 1L..64L * 1024L * 1024L) { "视频样本容量异常" }
             val bytes = extractor.readSampleData(ByteBuffer.allocateDirect(capacity.toInt()), 0)
             when {
