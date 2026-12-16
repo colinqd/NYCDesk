@@ -583,36 +583,40 @@ class SessionClient(
             // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
             // 一直涨到下一场比赛没人来取。
             if (consumeViewportAckIfAny(text)) return
-            // 文件管理器（schema_rev 30）：判别键是 reply（请求与应答共用一条消息）。
-            // 必须排在文件族之前还是之后都行（两者键不相交），但必须排在 pending 之前 ——
-            // 浏览应答是"谁在等它"的回包，进了 pending 就没人取。
-            if (text.contains("\"reply\"")) {
-                val browse = FileBrowseMsg.parse(text)
-                if (browse != null) {
-                    onFileBrowse?.invoke(browse)
-                    return
-                }
-            }
-            // 文件管理写操作（schema_rev 31）也必须在 pending 之前分流；不然应答会堆进
-            // readEcho 队列，而没有任何消费者会取走它，界面最终只能等超时。
-            if (text.contains("\"reply\"") || text.contains("\"copy_id\"")) {
-                val operation = FileOpsMsg.parse(text)
-                if (operation != null) {
-                    onFileOps?.invoke(operation)
-                    return
-                }
-            }
-            // 文件族同理，但更不能进 pending：一次 100 MB 的传输是几千条消息，
-            // 而文件会话里没有人调 readEcho —— 那个队列会一路涨到会话结束。
-            if (text.contains("\"transfer_id\"")) {
-                val file = FileMsg.parse(text)
-                if (file != null) {
-                    onFileMessage?.invoke(file)
-                    return
-                }
-            }
+            if (dispatchFileManagerMessage(text)) return
             pending.add(text)
         }
+    }
+
+    /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
+    private fun dispatchFileManagerMessage(text: String): Boolean {
+        if (text.contains("\\"reply\\"")) {
+            val browse = FileBrowseMsg.parse(text)
+            if (browse != null) {
+                onFileBrowse?.invoke(browse)
+                return true
+            }
+            val operation = FileOpsMsg.parse(text)
+            if (operation != null) {
+                onFileOps?.invoke(operation)
+                return true
+            }
+        }
+        if (text.contains("\\"copy_id\\"")) {
+            val operation = FileOpsMsg.parse(text)
+            if (operation != null) {
+                onFileOps?.invoke(operation)
+                return true
+            }
+        }
+        if (text.contains("\\"transfer_id\\"")) {
+            val file = FileMsg.parse(text)
+            if (file != null) {
+                onFileMessage?.invoke(file)
+                return true
+            }
+        }
+        return false
     }
 
     /**
