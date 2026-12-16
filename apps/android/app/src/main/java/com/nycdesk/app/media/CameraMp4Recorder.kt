@@ -225,7 +225,7 @@ class H264Mp4Recorder(
                 "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
             } else if (extractor.sampleTime < 0L) {
                 "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
-            } else if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0) {
+            } else if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0) {
                 "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
             } else {
                 null
