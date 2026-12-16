@@ -28,6 +28,7 @@ class FmActions(
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "nycdesk-fm").apply { isDaemon = true }
     }
+    private val progress = FmProgressReporter(mainExecutor, state, onStateChanged)
 
     fun copySelection(targetDir: File) = transferSelection(targetDir, move = false)
 
@@ -89,14 +90,14 @@ class FmActions(
     ): FmItemResult {
         val targetName = resolveTargetName(entry.name, targetDir) ?: return FmItemResult(skipped = true)
         val source = File(sourceDir, entry.name)
-        postFmJob(mainExecutor, state, onStateChanged, index, targetName, 0L, entry.size)
+        progress.update(index, targetName, 0L, entry.size)
         val error = runCatching {
             store.copy(
                 source = source,
                 targetDir = targetDir,
                 name = targetName,
                 onBytes = { done, total ->
-                    postFmJob(mainExecutor, state, onStateChanged, index, targetName, done, total)
+                    progress.update(index, targetName, done, total)
                 },
                 cancelled = { state.cancelled },
             )
@@ -147,7 +148,7 @@ class FmActions(
                     wasCancelled = true
                     break
                 }
-                postFmJob(mainExecutor, state, onStateChanged, index, entry.name, 0L, 0L)
+                progress.update(index, entry.name, 0L, 0L)
                 val error = runCatching { store.delete(File(directory, entry.name)) }.exceptionOrNull()
                 if (error == null) succeeded++ else failures.add(FmFailure(entry.name, fmDescribeError(error)))
             }
@@ -172,18 +173,17 @@ class FmActions(
     }
 }
 
-private fun postFmJob(
-    mainExecutor: Executor,
-    state: FmPageState,
-    onStateChanged: () -> Unit,
-    index: Int,
-    name: String,
-    done: Long,
-    total: Long,
+ 
+private class FmProgressReporter(
+    private val mainExecutor: Executor,
+    private val state: FmPageState,
+    private val onStateChanged: () -> Unit,
 ) {
-    mainExecutor.execute {
-        val current = state.job ?: return@execute
-        state.job = current.copy(done = index, currentName = name, currentDone = done, currentTotal = total)
-        onStateChanged()
+    fun update(index: Int, name: String, done: Long, total: Long) {
+        mainExecutor.execute {
+            val current = state.job ?: return@execute
+            state.job = current.copy(done = index, currentName = name, currentDone = done, currentTotal = total)
+            onStateChanged()
+        }
     }
 }
