@@ -119,4 +119,34 @@ class LocalFileStoreTest {
         assertFalse(file.isDir)
         assertTrue(listed.single { it.name == "sub" }.isDir)
     }
+    @Test
+    fun `覆盖过程中取消不会破坏目标原文件`() {
+        val source = File(root, "source.bin").apply { writeBytes(ByteArray(256 * 1024) { 7 }) }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        val target = File(targetDir, "source.bin").apply { writeText("原目标内容") }
+        var chunks = 0
+        val failure = runCatching {
+            store.copy(source, targetDir, "source.bin", onBytes = { _, _ -> chunks++ }, cancelled = {
+                chunks >= 1
+            })
+        }.exceptionOrNull()
+
+        assertTrue(failure is FmCancelled)
+        assertEquals("原目标内容", target.readText())
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-copy-") })
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-backup-") })
+    }
+
+    @Test
+    fun `完整覆盖成功后才替换旧目标`() {
+        val source = File(root, "source.txt").apply { writeText("新内容") }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        val target = File(targetDir, "source.txt").apply { writeText("旧内容") }
+
+        store.copy(source, targetDir, "source.txt")
+
+        assertEquals("新内容", target.readText())
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-") })
+    }
+
 }
