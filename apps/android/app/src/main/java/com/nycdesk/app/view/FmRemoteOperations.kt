@@ -56,7 +56,11 @@ class FmRemoteOperations(
             current
         }
         val reply = pair.second
-        val error = if (reply.ok) null else fmDescribeRemoteError(reply.errorCode, reply.message)
+        val error = if (reply.ok) null else if (reply.errorCode.isEmpty()) {
+            reply.message.ifEmpty { "被控端操作失败，但没有返回错误原因" }
+        } else {
+            fmDescribeRemoteError(reply.errorCode, reply.message)
+        }
         main.post { finished.callback(error) }
     }
 
