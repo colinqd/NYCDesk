@@ -19,7 +19,7 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
     var onRefresh: () -> Unit = {}
     var onCancelJob: () -> Unit = {}
 
-    private val localTab = tab("手机文件")
+    private val localTab = tab("本机目录")
     private val remoteTab = tab("远端电脑")
     private val pathText = fmText(context, ui, "", 11f, R.color.nyc_text).apply {
         maxLines = 1
@@ -29,6 +29,12 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
     private val jobBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
         max = 100
         progressTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
+    }
+    private val upButton = actionButton("上一级") { onUp() }.apply {
+        contentDescription = "进入上一级文件夹"
+    }
+    private val refreshButton = actionButton("刷新") { onRefresh() }.apply {
+        contentDescription = "刷新当前文件夹"
     }
     private val cancelButton = actionButton("取消") { onCancelJob() }
     val jobRow: LinearLayout = buildJobRow()
@@ -52,7 +58,7 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(ui.color(R.color.nyc_text))
         })
-        heading.addView(fmText(context, ui, "浏览、整理与传输文件", 10f, R.color.nyc_text_muted))
+        heading.addView(fmText(context, ui, "管理本机可访问目录与远端电脑文件", 10f, R.color.nyc_text_muted))
         row.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(actionButton("完成") { onClose() }.apply {
             contentDescription = "关闭文件管理并返回控制页"
@@ -93,13 +99,8 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         })
         pathBox.addView(pathText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(pathBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(actionButton("上一级") { onUp() }.apply {
-            contentDescription = "进入上一级文件夹"
-            isEnabled = true
-        })
-        row.addView(actionButton("刷新") { onRefresh() }.apply {
-            contentDescription = "刷新当前文件夹"
-        })
+        row.addView(upButton)
+        row.addView(refreshButton)
         return row
     }
 
@@ -108,8 +109,12 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         styleTab(remoteTab, side == FmSide.REMOTE)
     }
 
-    fun setPath(text: String) {
+    fun setPath(text: String, canUp: Boolean, canRefresh: Boolean = true) {
         pathText.text = text
+        upButton.isEnabled = canUp
+        upButton.alpha = if (canUp) 1f else 0.38f
+        refreshButton.isEnabled = canRefresh
+        refreshButton.alpha = if (canRefresh) 1f else 0.38f
     }
 
     fun setJob(job: FmJob?) {
