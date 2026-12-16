@@ -149,4 +149,20 @@ class LocalFileStoreTest {
         assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-") })
     }
 
+    @Test
+    fun `创建与重命名拒绝路径穿越和非法基名`() {
+        val outside = File(root.parentFile, "nycdesk-outside-${System.nanoTime()}")
+        val mkdirFailure = runCatching { store.makeDirectory(root, "../${outside.name}") }.exceptionOrNull()
+        assertTrue(mkdirFailure is IllegalArgumentException)
+        assertFalse(outside.exists())
+
+        val source = File(root, "safe.txt").apply { writeText("safe") }
+        val renameFailure = runCatching { store.rename(source, "../outside.txt") }.exceptionOrNull()
+        assertTrue(renameFailure is IllegalArgumentException)
+        assertTrue(source.exists())
+
+        val dotFailure = runCatching { store.makeDirectory(root, "..") }.exceptionOrNull()
+        assertTrue(dotFailure is IllegalArgumentException)
+    }
+
 }
