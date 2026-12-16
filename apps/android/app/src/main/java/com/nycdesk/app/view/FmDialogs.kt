@@ -13,6 +13,7 @@ import com.nycdesk.app.files.FmConflict
 import com.nycdesk.app.files.FmConflictAnswer
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.fmConflictLabel
+import com.nycdesk.app.files.fmDescribeError
 import java.io.File
 import java.util.concurrent.CountDownLatch
 
@@ -55,8 +56,16 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
         fun show(directory: File) {
             val directoryPath = canonicalPath(directory)
             if (directoryPath != rootPath && !directoryPath.startsWith(rootPath + File.separator)) return
-            val folders = runCatching { store.list(directory).filter { it.isDir } }
-                .getOrElse { emptyList() }
+            val listing = runCatching { store.list(directory).filter { it.isDir } }
+            if (listing.isFailure) {
+                AlertDialog.Builder(context)
+                    .setTitle("无法读取目标目录")
+                    .setMessage(fmDescribeError(listing.exceptionOrNull()!!))
+                    .setPositiveButton("返回", null)
+                    .show()
+                return
+            }
+            val folders = listing.getOrThrow()
             val names = folders.map { it.name }.toTypedArray()
             val parent = directory.parentFile?.takeIf {
                 it != directory && (canonicalPath(it) == rootPath || canonicalPath(it).startsWith(rootPath + File.separator))
