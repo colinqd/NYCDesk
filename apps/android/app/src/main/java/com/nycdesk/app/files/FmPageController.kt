@@ -20,8 +20,6 @@ class FmPageController(
         return true
     }
 
-    fun isSwitchBlocked(next: FmSide): Boolean = state.side != next && state.busy
-
     /** 取消远端批次时只停止后续项目，不中断当前在途请求。 */
     fun cancelCurrentJob(): Boolean {
         if (!state.remoteBusy) return false
@@ -136,3 +134,5 @@ sealed class FmLocalOpenResult {
     data object Opened : FmLocalOpenResult()
     data object Blocked : FmLocalOpenResult()
 }
+
+fun FmPageController.isSwitchBlocked(next: FmSide): Boolean = state.side != next && state.busy
