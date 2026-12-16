@@ -150,8 +150,12 @@ class FileManagerView(
         state.remote = snapshot
         state.remoteSelection = state.remoteSelection.retained(snapshot.entries.map { it.name })
         if (!snapshot.available) {
+            remoteGeneration++
             state.remoteStarted = false
             state.cancelled = true
+            state.remoteBusy = false
+            state.job = null
+            state.remoteSelection = FmSelection()
         } else if (state.side == FmSide.REMOTE && !state.remoteStarted) {
             state.remoteStarted = true
             remote?.start()
