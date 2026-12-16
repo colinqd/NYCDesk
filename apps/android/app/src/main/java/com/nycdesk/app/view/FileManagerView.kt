@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.*
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -15,21 +17,8 @@ import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.R
 import com.nycdesk.app.net.FileTransferSnapshot
-import com.nycdesk.app.net.TransferRow
-import com.nycdesk.app.net.TransferStage
 import java.io.File
-
-/** 被控端目录快照。 */
-data class FmRemoteSnapshot(
-    val path: String = ".",
-    val root: String = "",
-    val entries: List<FsEntry> = emptyList(),
-    val loading: Boolean = false,
-    val errorText: String = "",
-    val available: Boolean = true,
-    val reason: String = "",
-    val hasMore: Boolean = false,
-)
+import java.util.concurrent.Executor
 
 /** Android 文件管理页与远端会话之间的窄接口；界面不直接依赖消息协议。 */
 interface FmRemoteSource {
@@ -43,10 +32,7 @@ interface FmRemoteSource {
     val opsAvailable: Boolean get() = false
     val opsReason: String get() = "当前没有可用的远端文件操作通道"
 
-    fun makeDirectory(path: String, callback: (String?) -> Unit) = callback(opsReason)
-    fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) = callback(opsReason)
-    fun rename(path: String, name: String, callback: (String?) -> Unit) = callback(opsReason)
-    fun move(from: String, to: String, callback: (String?) -> Unit) = callback(opsReason)
+    fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) = callback(opsReason)
     fun download(path: String): Boolean = false
     fun pickUpload(targetDir: String) {}
 }
@@ -71,7 +57,7 @@ class FileManagerView(
     private val rows = FmListRenderer(context, ui)
     private val dialogs = FmDialogs(context, ui)
     private val main = Handler(Looper.getMainLooper())
-    private var transferSnapshot = FileTransferSnapshot()
+    private var latestTransferSnapshot = FileTransferSnapshot()
 
     private val searchInput = EditText(context).apply {
         hint = "搜索当前文件夹"
@@ -100,11 +86,14 @@ class FileManagerView(
     private val actions = FmActions(
         state = state,
         store = store,
-        dialogs = dialogs,
-        main = main,
-        onStateChanged = { renderChrome(); renderActions() },
+        mainExecutor = Executor { command -> main.post(command) },
+        chooseConflict = { name -> dialogs.chooseConflict(name, main) },
+        onStateChanged = { renderChrome(); actionPanel.render() },
         onLocalReload = { openLocal(state.localDir) },
     )
+    private val actionPanel = ActionPanel()
+    private val listPanel = ListPanel()
+    private val transferPanel = FmTransferPanel(context, ui)
 
     init {
         orientation = VERTICAL
@@ -136,7 +125,7 @@ class FileManagerView(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 state.query = s?.toString().orEmpty()
-                renderList()
+                listPanel.render()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -173,8 +162,8 @@ class FileManagerView(
 
     /** 上传/下载控制器的进度状态。 */
     fun onTransferSnapshot(snapshot: FileTransferSnapshot) {
-        transferSnapshot = snapshot
-        renderTransfers()
+        latestTransferSnapshot = snapshot
+        transferPanel.render(transferBox, snapshot)
     }
 
     private fun buildSearchBar(): View = LinearLayout(context).apply {
@@ -208,8 +197,8 @@ class FileManagerView(
     }
 
     private fun openLocal(directory: File) {
-        val targetPath = canonical(directory)
-        val rootPath = canonical(state.localRoot)
+        val targetPath = fmCanonicalPath(directory)
+        val rootPath = fmCanonicalPath(state.localRoot)
         if (targetPath != rootPath && !targetPath.startsWith(rootPath + File.separator)) {
             state.notice = "出于安全限制，不能离开 NYCDesk 可访问的本机目录"
             renderAll()
@@ -232,8 +221,8 @@ class FileManagerView(
         if (refresh) {
             openLocal(state.localDir)
         } else {
-            val rootPath = canonical(state.localRoot)
-            if (canonical(state.localDir) == rootPath) return
+            val rootPath = fmCanonicalPath(state.localRoot)
+            if (fmCanonicalPath(state.localDir) == rootPath) return
             val parent = state.localDir.parentFile ?: return
             val parentPath = canonical(parent)
             if (parentPath == rootPath || parentPath.startsWith(rootPath + File.separator)) openLocal(parent)
@@ -243,43 +232,10 @@ class FileManagerView(
     private fun renderAll() {
         chrome.setSide(state.side)
         if (searchInput.text.toString() != state.query) searchInput.setText(state.query)
-        renderList()
+        listPanel.render()
         renderChrome()
-        renderActions()
-        renderTransfers()
-    }
-
-    private fun renderList() {
-        rows.renderHeader(
-            headerBox,
-            state,
-            onSort = { key ->
-                state.sort = state.sort.toggled(key)
-                renderList()
-            },
-            onToggleAll = {
-                val visible = state.visibleNames
-                val next = state.selection.names.toMutableSet()
-                val allVisibleSelected = visible.isNotEmpty() && visible.all { it in next }
-                if (allVisibleSelected) next.removeAll(visible.toSet()) else next.addAll(visible)
-                val anchor = if (next.isEmpty()) null else {
-                    state.selection.anchor?.takeIf { it in next } ?: next.first()
-                }
-                state.selection = FmSelection(next, anchor)
-                renderList()
-                renderActions()
-            },
-        )
-        rows.renderList(
-            listBox,
-            state,
-            onRowTap = { onRowTap(it) },
-            onToggle = { onToggle(it) },
-            onLoadMore = { remote?.loadMore() },
-        )
-        val total = state.allEntries.size
-        val visible = state.visibleEntries.size
-        searchCount.text = if (state.query.isBlank()) "${state.selection.count} 项已选" else "$visible/$total 项"
+        actionPanel.render()
+        transferPanel.render(transferBox, latestTransferSnapshot)
     }
 
     private fun renderChrome() {
@@ -303,285 +259,317 @@ class FileManagerView(
         chrome.setJob(state.job)
     }
 
-    private fun renderActions() {
-        actionsBox.removeAllViews()
-        val selected = state.selectedEntries
-        val idle = !state.busy
-        val selectedLabel = fmText(
-            context, ui,
-            if (selected.isEmpty()) "选择文件或文件夹后进行操作" else "已选择 ${selected.size} 项",
-            11f, R.color.nyc_text_muted,
-        ).apply { setPadding(ui.dp(2), 0, 0, ui.dp(6)) }
-        actionsBox.addView(selectedLabel)
-        if (state.side == FmSide.LOCAL) {
-            renderLocalActions(selected, idle)
-        } else {
-            renderRemoteActions(selected, idle)
-        }
-        if (state.notice.isNotEmpty()) {
-            actionsBox.addView(fmHint(context, ui, state.notice).apply {
-                setTextColor(ui.color(R.color.nyc_primary))
-                setPadding(ui.dp(2), ui.dp(5), ui.dp(2), 0)
-            })
-        }
-    }
-
-    private fun renderLocalActions(selected: List<FsEntry>, idle: Boolean) {
-        val rowOne = actionRow()
-        rowOne.addView(action("复制到…", idle && selected.isNotEmpty()) {
-            dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.copySelection(it) }
-        }, weighted())
-        rowOne.addView(action("移动到…", idle && selected.isNotEmpty()) {
-            dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.moveSelection(it) }
-        }, weighted())
-        rowOne.addView(action("删除", idle && selected.isNotEmpty(), FmButtonTone.DANGER) {
-            dialogs.confirmDelete(selected.size, selected.count { it.isDir }) { actions.deleteSelection() }
-        }, weighted())
-
-        val rowTwo = actionRow()
-        rowTwo.addView(action("新建文件夹", idle) {
-            dialogs.promptNewFolder { name ->
-                val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
-                if (error == null) {
-                    state.notice = "文件夹已创建"
-                    openLocal(state.localDir)
-                } else {
-                    toast(fmDescribeError(error))
-                }
-            }
-        }, weighted())
-        rowTwo.addView(action("重命名", idle && selected.size == 1) {
-            val item = selected.single()
-            dialogs.promptRename(item.name) { name ->
-                val error = runCatching {
-                    store.rename(File(state.localDir, item.name), name)
-                }.exceptionOrNull()
-                if (error == null) {
-                    state.notice = "已重命名为 $name"
-                    openLocal(state.localDir)
-                } else {
-                    toast(fmDescribeError(error))
-                }
-            }
-        }, weighted())
-        actionsBox.addView(rowOne)
-        actionsBox.addView(rowTwo)
-    }
-
-    private fun renderRemoteActions(selected: List<FsEntry>, idle: Boolean) {
-        val available = state.remote.available && remote != null
-        val canWrite = available && remote?.opsAvailable == true && idle
-        val rowOne = actionRow()
-        rowOne.addView(action("上传到此处", available && idle, FmButtonTone.PRIMARY) {
-            remote?.pickUpload(state.remote.path)
-        }, weighted())
-        val singleFile = selected.singleOrNull()?.takeIf { !it.isDir }
-        rowOne.addView(action("下载到手机", available && idle && singleFile != null, FmButtonTone.PRIMARY) {
-            val item = singleFile ?: return@action
-            val path = remoteChildPath(state.remote.path, item.name)
-            if (remote?.download(path) != true) toast("已有文件传输正在进行，或下载请求未发送")
-            else {
-                state.notice = "已请求下载：${item.name}"
-                renderActions()
-            }
-        }, weighted())
-        val rowTwo = actionRow()
-        rowTwo.addView(action("新建文件夹", canWrite) {
-            dialogs.promptNewFolder { name ->
-                val path = remoteChildPath(state.remote.path, name.trim())
-                remote?.makeDirectory(path) { error ->
-                    state.notice = error ?: "远端文件夹已创建"
-                    if (error != null) {
-                        toast(error)
-                    } else {
-                        remote?.refresh()
-                    }
-                    renderAll()
-                }
-            }
-        }, weighted())
-        rowTwo.addView(action("移动到…", canWrite && selected.isNotEmpty()) {
-            dialogs.promptRemoteTarget(state.remote.path) { target ->
-                runRemoteBatch(FmKind.MOVE, selected) { entry, path, callback ->
-                    remote?.move(path, remoteChildPath(target, entry.name), callback)
-                        ?: callback("远端操作通道不可用")
-                }
-            }
-        }, weighted())
-        rowTwo.addView(action("重命名", canWrite && selected.size == 1) {
-            val item = selected.single()
-            dialogs.promptRename(item.name) { name ->
-                remote?.rename(remoteChildPath(state.remote.path, item.name), name.trim()) { error ->
-                    state.notice = error ?: "已重命名为 $name"
-                    if (error != null) toast(error) else remote?.refresh()
-                    renderAll()
-                }
-            }
-        }, weighted())
-        val rowThree = actionRow()
-        rowThree.addView(action("永久删除", canWrite && selected.isNotEmpty(), FmButtonTone.DANGER) {
-            dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
-                runRemoteBatch(FmKind.DELETE, selected) { entry, path, callback ->
-                    remote?.delete(path, recursive = entry.isDir, callback = callback)
-                        ?: callback("远端操作通道不可用")
-                }
-            }
-        }, LayoutParams(0, ui.dp(42), 1f))
-        actionsBox.addView(rowOne)
-        actionsBox.addView(rowTwo)
-        actionsBox.addView(rowThree)
-        if (!available) {
-            actionsBox.addView(fmHint(context, ui, state.remote.reason.ifEmpty { "先连接被控端，再浏览电脑文件" }))
-        } else if (!canWrite) {
-            actionsBox.addView(fmHint(context, ui, remote?.opsReason ?: "当前远端操作暂不可用"))
-        }
-        actionsBox.addView(fmHint(
-            context,
-            ui,
-            "提示：电脑端内部复制与跨设备批量复制暂未开放；上传/下载目前按单个文件传输。",
-        ))
-    }
-
-    private fun runRemoteBatch(
-        kind: FmKind,
-        items: List<FsEntry>,
-        operation: (FsEntry, String, (String?) -> Unit) -> Unit,
-    ) {
-        if (items.isEmpty() || state.remoteBusy) return
-        state.cancelled = false
-        state.remoteBusy = true
-        state.notice = ""
-        state.job = FmJob(kind, items.size)
-        renderAll()
-        val failures = mutableListOf<FmFailure>()
-        var succeeded = 0
-        var index = 0
-        lateinit var next: () -> Unit
-        next = {
-            if (state.cancelled || index >= items.size) {
-                state.remoteBusy = false
-                val summary = FmSummary(kind, items.size, succeeded, failures = failures, cancelled = state.cancelled)
-                state.job = FmJob(kind, items.size, succeeded, summary = summary)
-                state.notice = summary.label()
-                if (succeeded > 0) state.remoteSelection = state.remoteSelection.cleared()
-                remote?.refresh()
-                renderAll()
-            } else {
-                val item = items[index]
-                state.job = FmJob(kind, items.size, index, item.name)
-                renderChrome()
-                val current = index++
-                operation(item, remoteChildPath(state.remote.path, item.name)) { error ->
-                    main.post {
-                        if (error == null) succeeded++ else failures.add(FmFailure(item.name, error))
-                        if (!state.cancelled && current + 1 < items.size) {
-                            next()
-                        } else {
-                            next()
-                        }
-                    }
-                }
-            }
-        }
-        next()
-    }
-
-    private fun renderTransfers() {
-        transferBox.removeAllViews()
-        val rows = transferSnapshot.rows
-        val visible = rows.filter { it.active }.take(2) + rows.filterNot { it.active }.take(1)
-        if (visible.isEmpty()) return
-        transferBox.addView(fmText(context, ui, "文件传输", 11f, R.color.nyc_text_muted).apply {
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setPadding(0, ui.dp(4), 0, ui.dp(4))
-        })
-        visible.forEach { row -> transferBox.addView(transferRow(row)) }
-    }
-
-    private fun transferRow(row: TransferRow): View {
-        val label = when (row.stage) {
-            TransferStage.HASHING -> "正在校验文件"
-            TransferStage.OFFERING -> "正在建立传输"
-            TransferStage.SENDING -> if (row.inbound) "正在下载" else "正在上传"
-            TransferStage.VERIFYING -> "正在校验完整性"
-            TransferStage.DONE -> "传输完成"
-            TransferStage.FAILED -> "传输失败"
-            TransferStage.CANCELLED -> "已取消"
-        }
-        val box = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5))
-            background = context.getDrawable(R.drawable.bg_card)
-        }
-        val top = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(fmText(context, ui, row.name, 11f, R.color.nyc_text), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(fmText(context, ui, label, 10f, if (row.stage == TransferStage.FAILED) R.color.nyc_danger else R.color.nyc_text_muted))
-        box.addView(top)
-        if (row.totalBytes > 0L) {
-            val percent = (row.sentBytes * 100 / row.totalBytes).coerceIn(0L, 100L)
-            box.addView(fmHint(context, ui, "${fmFormatSize(row.sentBytes)} / ${fmFormatSize(row.totalBytes)} · $percent%"))
-        }
-        if (row.detail.isNotEmpty() && row.stage != TransferStage.SENDING) {
-            box.addView(fmHint(context, ui, row.detail))
-        }
-        return box
-    }
-
-    private fun onRowTap(entry: FsEntry) {
-        if (entry.isDir) {
-            if (state.side == FmSide.LOCAL) openLocal(File(state.localDir, entry.name))
-            else remote?.enter(entry.name)
-            return
-        }
-        onToggle(entry)
-    }
-
-    private fun onToggle(entry: FsEntry) {
-        state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
-        renderList()
-        renderActions()
-    }
-
     private fun cancelCurrentJob() {
         if (state.remoteBusy) {
             state.cancelled = true
             state.notice = "当前远端操作完成后，将停止后续项目"
-            renderActions()
+            actionPanel.render()
             return
         }
         actions.cancel()
     }
 
-    private fun action(
-        label: String,
-        enabled: Boolean,
-        tone: FmButtonTone = FmButtonTone.SECONDARY,
-        onClick: () -> Unit,
-    ): TextView = fmActionButton(context, ui, label, enabled, tone, onClick).apply {
-        layoutParams = LayoutParams(0, ui.dp(42), 1f).apply {
-            marginStart = ui.dp(3)
-            marginEnd = ui.dp(3)
+    private inner class ActionPanel {
+        fun render() {
+            actionsBox.removeAllViews()
+            val selected = state.selectedEntries
+            val idle = !state.busy
+            actionsBox.addView(
+                fmText(
+                    context,
+                    ui,
+                    if (selected.isEmpty()) "选择文件或文件夹后进行操作" else "已选择 ${selected.size} 项",
+                    11f,
+                    R.color.nyc_text_muted,
+                ).apply { setPadding(ui.dp(2), 0, 0, ui.dp(6)) },
+            )
+            if (state.side == FmSide.LOCAL) {
+                renderLocalActions(selected, idle)
+            } else {
+                renderRemoteActions(selected, idle)
+            }
+            if (state.notice.isNotEmpty()) {
+                actionsBox.addView(fmHint(context, ui, state.notice).apply {
+                    setTextColor(ui.color(R.color.nyc_primary))
+                    setPadding(ui.dp(2), ui.dp(5), ui.dp(2), 0)
+                })
+            }
+        }
+
+        private fun renderLocalActions(selected: List<FsEntry>, idle: Boolean) {
+            val first = fmActionRow(context, ui)
+            first.addView(fmAction(context, ui, FmActionSpec("复制到…", idle && selected.isNotEmpty())) {
+                dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.copySelection(it) }
+            })
+            first.addView(fmAction(context, ui, FmActionSpec("移动到…", idle && selected.isNotEmpty())) {
+                dialogs.pickDirectory(state.localDir, store, state.localRoot) { actions.moveSelection(it) }
+            })
+            first.addView(
+                fmAction(context, ui, FmActionSpec("删除", idle && selected.isNotEmpty(), FmButtonTone.DANGER)) {
+                    dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
+                        actions.deleteSelection()
+                    }
+                },
+            )
+
+            val second = fmActionRow(context, ui)
+            second.addView(fmAction(context, ui, FmActionSpec("新建文件夹", idle)) {
+                dialogs.promptNewFolder { name ->
+                    val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
+                    if (error == null) {
+                        state.notice = "文件夹已创建"
+                        openLocal(state.localDir)
+                    } else {
+                        Toast.makeText(context, fmDescribeError(error), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            })
+            second.addView(fmAction(context, ui, FmActionSpec("重命名", idle && selected.size == 1)) {
+                val item = selected.single()
+                dialogs.promptRename(item.name) { name ->
+                    val error = runCatching {
+                        store.rename(File(state.localDir, item.name), name)
+                    }.exceptionOrNull()
+                    if (error == null) {
+                        state.notice = "已重命名为 $name"
+                        openLocal(state.localDir)
+                    } else {
+                        Toast.makeText(context, fmDescribeError(error), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            })
+            actionsBox.addView(first)
+            actionsBox.addView(second)
+        }
+
+        private fun renderRemoteActions(selected: List<FsEntry>, idle: Boolean) {
+            val available = state.remote.available && remote != null
+            val canWrite = available && remote?.opsAvailable == true && idle
+            actionsBox.addView(renderRemoteTransfers(selected, idle, available))
+            actionsBox.addView(renderRemoteMutations(selected, canWrite))
+            actionsBox.addView(renderRemoteDelete(selected, canWrite))
+            if (!available) {
+                actionsBox.addView(
+                    fmHint(context, ui, state.remote.reason.ifEmpty { "先连接被控端，再浏览电脑文件" }),
+                )
+            } else if (!canWrite) {
+                actionsBox.addView(
+                    fmHint(context, ui, remote?.opsReason ?: "当前远端操作暂不可用"),
+                )
+            }
+            actionsBox.addView(
+                fmHint(context, ui, "提示：电脑端内部复制与跨设备批量复制暂未开放；上传/下载目前按单个文件传输。"),
+            )
+        }
+
+        private fun renderRemoteTransfers(
+            selected: List<FsEntry>,
+            idle: Boolean,
+            available: Boolean,
+        ): LinearLayout {
+            val row = fmActionRow(context, ui)
+            row.addView(fmAction(context, ui, FmActionSpec("上传到此处", available && idle, FmButtonTone.PRIMARY)) {
+                remote?.pickUpload(state.remote.path)
+            })
+            val singleFile = selected.singleOrNull()?.takeIf { !it.isDir }
+            row.addView(
+                fmAction(
+                    context,
+                    ui,
+                    FmActionSpec("下载到手机", available && idle && singleFile != null, FmButtonTone.PRIMARY),
+                ) {
+                    val item = singleFile ?: return@fmAction
+                    val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name)
+                    if (remote?.download(path) != true) {
+                        Toast.makeText(context, "已有文件传输正在进行，或下载请求未发送", Toast.LENGTH_SHORT).show()
+                    } else {
+                        state.notice = "已请求下载：${item.name}"
+                        render()
+                    }
+                },
+            )
+            return row
+        }
+
+        private fun renderRemoteMutations(selected: List<FsEntry>, canWrite: Boolean): LinearLayout {
+            val row = fmActionRow(context, ui)
+            row.addView(fmAction(context, ui, FmActionSpec("新建文件夹", canWrite)) {
+                dialogs.promptNewFolder { name ->
+                    val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, name.trim())
+                    remote?.mutate(FmRemoteMutation.MakeDirectory(path)) { error ->
+                        state.notice = error ?: "远端文件夹已创建"
+                        if (error != null) {
+                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                        } else {
+                            remote?.refresh()
+                        }
+                        renderAll()
+                    }
+                }
+            })
+            row.addView(
+                fmAction(context, ui, FmActionSpec("移动到…", canWrite && selected.isNotEmpty())) {
+                    dialogs.promptRemoteTarget(state.remote.path) { target ->
+                        runRemoteBatch(FmKind.MOVE, selected) { entry, path, callback ->
+                            val destination = com.nycdesk.app.protocol.FileBrowseMsg.childPath(target, entry.name)
+                            remote?.mutate(FmRemoteMutation.Move(path, destination), callback)
+                                ?: callback("远端操作通道不可用")
+                        }
+                    }
+                },
+            )
+            row.addView(
+                fmAction(context, ui, FmActionSpec("重命名", canWrite && selected.size == 1)) {
+                    val item = selected.single()
+                    dialogs.promptRename(item.name) { name ->
+                        val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name)
+                        remote?.mutate(FmRemoteMutation.Rename(path, name.trim())) { error ->
+                            state.notice = error ?: "已重命名为 $name"
+                            if (error != null) {
+                                Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                            } else {
+                                remote?.refresh()
+                            }
+                            renderAll()
+                        }
+                    }
+                },
+            )
+            return row
+        }
+
+        private fun renderRemoteDelete(selected: List<FsEntry>, canWrite: Boolean): LinearLayout {
+            val row = fmActionRow(context, ui)
+            row.addView(
+                fmAction(
+                    context,
+                    ui,
+                    FmActionSpec("永久删除", canWrite && selected.isNotEmpty(), FmButtonTone.DANGER),
+                ) {
+                    dialogs.confirmDelete(selected.size, selected.count { it.isDir }) {
+                        runRemoteBatch(FmKind.DELETE, selected) { entry, path, callback ->
+                            remote?.mutate(FmRemoteMutation.Delete(path, entry.isDir), callback)
+                                ?: callback("远端操作通道不可用")
+                        }
+                    }
+                },
+            )
+            return row
+        }
+
+        private fun runRemoteBatch(
+            kind: FmKind,
+            items: List<FsEntry>,
+            operation: (FsEntry, String, (String?) -> Unit) -> Unit,
+        ) {
+            if (items.isEmpty() || state.remoteBusy) return
+            state.cancelled = false
+            state.remoteBusy = true
+            state.notice = ""
+            state.job = FmJob(kind, items.size)
+            renderAll()
+            val failures = mutableListOf<FmFailure>()
+            var succeeded = 0
+            var index = 0
+            lateinit var next: () -> Unit
+            next = {
+                if (state.cancelled || index >= items.size) {
+                    state.remoteBusy = false
+                    val summary = FmSummary(
+                        kind,
+                        items.size,
+                        succeeded,
+                        failures = failures,
+                        cancelled = state.cancelled,
+                    )
+                    state.job = FmJob(kind, items.size, succeeded, summary = summary)
+                    state.notice = summary.label()
+                    if (succeeded > 0) state.remoteSelection = state.remoteSelection.cleared()
+                    remote?.refresh()
+                    renderAll()
+                } else {
+                    val item = items[index]
+                    state.job = FmJob(kind, items.size, index, item.name)
+                    renderChrome()
+                    index++
+                    operation(
+                        item,
+                        com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name),
+                    ) { error ->
+                        main.post {
+                            if (error == null) {
+                                succeeded++
+                            } else {
+                                failures.add(FmFailure(item.name, error))
+                            }
+                            next()
+                        }
+                    }
+                }
+            }
+            next()
         }
     }
 
-    private fun actionRow(): LinearLayout = LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, ui.dp(2), 0, ui.dp(2))
+    private inner class ListPanel {
+        fun render() {
+            rows.renderHeader(
+                headerBox,
+                state,
+                onSort = { key ->
+                    state.sort = state.sort.toggled(key)
+                    render()
+                },
+                onToggleAll = {
+                    val visible = state.visibleNames
+                    val next = state.selection.names.toMutableSet()
+                    val allSelected = visible.isNotEmpty() && visible.all { it in next }
+                    if (allSelected) {
+                        next.removeAll(visible.toSet())
+                    } else {
+                        next.addAll(visible)
+                    }
+                    val anchor = if (next.isEmpty()) null else {
+                        state.selection.anchor?.takeIf { it in next } ?: next.first()
+                    }
+                    state.selection = FmSelection(next, anchor)
+                    render()
+                    actionPanel.render()
+                },
+            )
+            rows.renderList(
+                listBox,
+                state,
+                onRowTap = ::onRowTap,
+                onToggle = ::onToggle,
+                onLoadMore = { remote?.loadMore() },
+            )
+            val total = state.allEntries.size
+            val visible = state.visibleEntries.size
+            searchCount.text = if (state.query.isBlank()) {
+                "${state.selection.count} 项已选"
+            } else {
+                "$visible/$total 项"
+            }
+        }
+
+        private fun onRowTap(entry: FsEntry) {
+            if (entry.isDir) {
+                if (state.side == FmSide.LOCAL) {
+                    openLocal(File(state.localDir, entry.name))
+                } else {
+                    remote?.enter(entry.name)
+                }
+            } else {
+                onToggle(entry)
+            }
+        }
+
+        private fun onToggle(entry: FsEntry) {
+            state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
+            render()
+            actionPanel.render()
+        }
     }
 
-    private fun weighted(): LayoutParams = LayoutParams(0, ui.dp(42), 1f).apply {
-        marginStart = ui.dp(3)
-        marginEnd = ui.dp(3)
-    }
-
-    private fun remoteChildPath(parent: String, name: String): String =
-        com.nycdesk.app.protocol.FileBrowseMsg.childPath(parent, name)
-
-    private fun canonical(file: File): String =
-        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-
-    private fun toast(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
 }
