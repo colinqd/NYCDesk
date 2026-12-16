@@ -4,18 +4,14 @@ import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.nycdesk.app.files.FmActionButtonSpec
+import com.nycdesk.app.files.FmButtonTone
 
-internal data class FmActionSpec(
-    val label: String,
-    val enabled: Boolean,
-    val tone: FmButtonTone = FmButtonTone.SECONDARY,
-)
-
-internal fun fmAction(context: Context, ui: Ui, spec: FmActionSpec, onClick: () -> Unit): TextView =
+internal fun fmAction(context: Context, ui: Ui, spec: FmActionButtonSpec, onClick: () -> Unit): TextView =
     fmActionButton(
         context,
         ui,
-        FmActionButtonSpec(spec.label, spec.enabled, spec.tone),
+        spec,
         onClick,
     ).apply {
         layoutParams = LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply {
