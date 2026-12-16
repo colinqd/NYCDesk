@@ -297,6 +297,8 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
+private const val AUTO_RECONNECT_MAX = 3
+
 class MainActivity : Activity() {
     // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
     // 角色现在由当前页决定（主控端 / 被控端两页各一份），不再是同一屏上的两张卡片。
@@ -1066,6 +1068,13 @@ class MainActivity : Activity() {
      * 完全相反（等在前台重试 vs 去查被控端）。只在这一刻成立，所以每次连接开始时清零。
      */
     private var connectWentBackground = false
+    /** 这次运行里是否真的连上过（决定回前台要不要自动重连）。 */
+    private var hadSession = false
+    /** 用户主动断开（点「断开」/通知栏断开）：置位后不再自动重连。 */
+    private var userClosedSession = false
+    /** 回前台自动重连的尝试次数（连上就清零）。 */
+    private var autoReconnectAttempt = 0
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
     private lateinit var droppedOverlay: View
@@ -6425,6 +6434,22 @@ class MainActivity : Activity() {
      *   2) 服务器从哪来只剩两处：串里，或**列表里选中的那一台**——没有第三个输入框能改它；
      *   3) 缺服务器/缺码/缺 pin 时给一句能照着做的提示，而不是让人去猜该填哪个框。
      */
+    /** 回前台自动重连：连着过、且不是用户主动断开的，就按上次的参数重试。 */
+    private fun maybeAutoReconnectOnForeground() {
+        if (!hadSession) return
+        if (userClosedSession) return
+        if (connected || busy) return
+        if (autoReconnectAttempt >= AUTO_RECONNECT_MAX) return
+        autoReconnectAttempt += 1
+        val delayMs = 1000L shl (autoReconnectAttempt - 1) // 1s → 2s → 4s
+        note("回前台：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
+        main.postDelayed({
+            if (!connected && !busy && hadSession && !userClosedSession) {
+                attemptConnect(simulated = false)
+            }
+        }, delayMs)
+    }
+
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
         // 端点来源与本次身份先落进日志：原来在「详情」卡里，卡删了但它回答的问题是真实存在的
@@ -8356,6 +8381,8 @@ class MainActivity : Activity() {
             videoPath.onFrame(frame)
             // 帧率与码率都从这一条事件流算（同一个时钟）：两条时钟混用会让读数在
             // 转屏/回后台之后跳一段。窗口 1 秒，用户看的是「现在流畅吗」。
+            hadSession = true
+            autoReconnectAttempt = 0
             infoRate.sample(SystemClock.elapsedRealtime(), frame.annexB.size)
             val n = sess.frameCount
             if (n == 1 || n % 10 == 0) {
@@ -10631,6 +10658,10 @@ class MainActivity : Activity() {
         // 回到前台：会话还活着就重绘（Surface 可能已被系统回收），已经死了就补报断线原因 ——
         // 断线发生在后台时界面没人看，那条通知只能在这里补上。
         applyEffects(lifecycle.appForegrounded())
+        // 用户 2026-12-16：「切换再返回会直接断联，需要重新连接」。
+        // 根因：切后台期间 socket 被系统掐断，回前台只重画界面、不重建会话。
+        // 这里补一条**回前台探活 + 自动重连**：只在「上次是连着、且不是用户主动断开」时才做。
+        maybeAutoReconnectOnForeground()
         // 被控端可能是在后台被通知栏「点按断开」停掉的：回到前台必须重画一次被控页，
         // 否则用户看到的还是「被控中」而端口早已关闭。
         if (::hostEngine.isInitialized) renderControlled()
