@@ -74,6 +74,8 @@ class RemoteFileBrowser(
     }
 
     private fun requestLocked(path: String, token: String) {
+        // 同一目录/同一页已经在请求时忽略重复刷新，避免无 request id 的协议出现应答串线。
+        if (snapshot.loading && snapshot.path == path && inFlightToken == token) return
         inFlightPath = path
         inFlightToken = token
         val changedDirectory = snapshot.path != path
@@ -99,7 +101,7 @@ class RemoteFileBrowser(
 
     private fun applyList(reply: FileBrowseMsg.ListReply) {
         synchronized(lock) {
-            if (inFlightPath.isNotEmpty() && reply.path != inFlightPath) return
+            if (inFlightPath.isEmpty() || reply.path != inFlightPath) return
             if (!reply.ok) {
                 snapshot = snapshot.copy(
                     loading = false,
