@@ -44,12 +44,23 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
     }
 
     /** 目录选择器：直接浏览可用文件夹，不再要求用户手输绝对路径。 */
-    fun pickDirectory(start: File, store: LocalFileStore, onTarget: (File) -> Unit) {
+    fun pickDirectory(
+        start: File,
+        store: LocalFileStore,
+        allowedRoot: File,
+        onTarget: (File) -> Unit,
+    ) {
+        val rootPath = runCatching { allowedRoot.canonicalPath }.getOrElse { allowedRoot.absolutePath }
         fun show(directory: File) {
+            val directoryPath = runCatching { directory.canonicalPath }.getOrElse { directory.absolutePath }
+            if (directoryPath != rootPath && !directoryPath.startsWith(rootPath + File.separator)) return
             val folders = runCatching { store.list(directory).filter { it.isDir } }
                 .getOrElse { emptyList() }
             val names = folders.map { it.name }.toTypedArray()
-            val parent = directory.parentFile?.takeIf { it != directory }
+            val parent = directory.parentFile?.takeIf {
+                it != directory && (runCatching { it.canonicalPath }.getOrElse { it.absolutePath } == rootPath ||
+                    runCatching { it.canonicalPath }.getOrElse { it.absolutePath }.startsWith(rootPath + File.separator))
+            }
             AlertDialog.Builder(context)
                 .setTitle("选择目标文件夹")
                 .setMessage(directory.absolutePath)
