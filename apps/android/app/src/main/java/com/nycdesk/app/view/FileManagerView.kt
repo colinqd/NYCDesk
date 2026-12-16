@@ -208,6 +208,13 @@ class FileManagerView(
     }
 
     private fun openLocal(directory: File) {
+        val targetPath = canonical(directory)
+        val rootPath = canonical(state.localRoot)
+        if (targetPath != rootPath && !targetPath.startsWith(rootPath + File.separator)) {
+            state.notice = "出于安全限制，不能离开 NYCDesk 可访问的本机目录"
+            renderAll()
+            return
+        }
         state.localDir = directory
         val result = runCatching { store.list(directory) }
         state.localEntries = result.getOrElse { emptyList() }
@@ -222,9 +229,14 @@ class FileManagerView(
             if (refresh) remote?.refresh() else remote?.up()
             return
         }
-        if (refresh) openLocal(state.localDir) else {
+        if (refresh) {
+            openLocal(state.localDir)
+        } else {
+            val rootPath = canonical(state.localRoot)
+            if (canonical(state.localDir) == rootPath) return
             val parent = state.localDir.parentFile ?: return
-            if (parent != state.localDir) openLocal(parent)
+            val parentPath = canonical(parent)
+            if (parentPath == rootPath || parentPath.startsWith(rootPath + File.separator)) openLocal(parent)
         }
     }
 
@@ -271,6 +283,12 @@ class FileManagerView(
     }
 
     private fun renderChrome() {
+        val canUp = if (state.side == FmSide.LOCAL) {
+            canonical(state.localDir) != canonical(state.localRoot) && state.localDir.parentFile != null
+        } else {
+            state.remote.available && state.remote.path != "."
+        }
+        val canRefresh = state.side == FmSide.LOCAL || (state.remote.available && !state.remote.loading)
         chrome.setPath(
             when {
                 state.side == FmSide.LOCAL -> state.currentPath
@@ -279,6 +297,8 @@ class FileManagerView(
                 state.remote.path == "." -> state.remote.root
                 else -> state.remote.root.trimEnd('/', '\\') + "/" + state.remote.path
             },
+            canUp = canUp,
+            canRefresh = canRefresh,
         )
         chrome.setJob(state.job)
     }
@@ -546,6 +566,9 @@ class FileManagerView(
 
     private fun remoteChildPath(parent: String, name: String): String =
         com.nycdesk.app.protocol.FileBrowseMsg.childPath(parent, name)
+
+    private fun canonical(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
     private fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
