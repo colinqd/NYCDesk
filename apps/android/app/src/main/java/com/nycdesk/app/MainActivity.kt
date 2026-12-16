@@ -95,12 +95,9 @@ import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
-import com.nycdesk.app.net.FileBrowseText
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
-import com.nycdesk.app.net.RemoteDirSnapshot
-import com.nycdesk.app.net.RemoteEntry
 import com.nycdesk.app.net.FmSessionBridge
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
