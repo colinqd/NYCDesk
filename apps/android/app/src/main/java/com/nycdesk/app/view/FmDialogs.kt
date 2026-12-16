@@ -50,9 +50,9 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
         allowedRoot: File,
         onTarget: (File) -> Unit,
     ) {
-        val rootPath = runCatching { allowedRoot.canonicalPath }.getOrElse { allowedRoot.absolutePath }
+        val rootPath = canonicalPath(allowedRoot)
         fun show(directory: File) {
-            val directoryPath = runCatching { directory.canonicalPath }.getOrElse { directory.absolutePath }
+            val directoryPath = canonicalPath(directory)
             if (directoryPath != rootPath && !directoryPath.startsWith(rootPath + File.separator)) return
             val folders = runCatching { store.list(directory).filter { it.isDir } }
                 .getOrElse { emptyList() }
@@ -77,7 +77,7 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
         show(start)
     }
 
-    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
+    private fun canonicalPath(file: File): String =\n        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }\n\n    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
         val input = EditText(context).apply {
             setText(initial)
             hint = "被控端相对路径，例如 Documents/Backup"
