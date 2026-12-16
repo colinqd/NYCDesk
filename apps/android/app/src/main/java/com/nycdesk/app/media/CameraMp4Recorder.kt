@@ -221,12 +221,10 @@ class H264Mp4Recorder(
     /** Add an EOS sample so MediaMuxer writes the real duration of the final video sample. */
     private fun appendEndOfStreamSample() {
         if (writtenSamples == 0L) return
-        val stopNs = stopRequestedAtNs.takeIf { it > 0L } ?: SystemClock.elapsedRealtimeNanos()
-        val endPts = maxOf(timeline.endPresentationTimeUs(stopNs) ?: return, lastPtsUs + 1L)
-        val eos = MediaCodec.BufferInfo().apply {
+        val endPts = maxOf(timeline.endPresentationTimeUs(stopRequestedAtNs) ?: return, lastPtsUs + 1L)
+        muxer.writeSampleData(track, ByteBuffer.allocate(0), MediaCodec.BufferInfo().apply {
             set(0, 0, endPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        }
-        muxer.writeSampleData(track, ByteBuffer.allocate(0), eos)
+        })
         expectedTrackDurationUs = endPts - firstWrittenPtsUs
     }
 
@@ -237,48 +235,33 @@ class H264Mp4Recorder(
     private fun validateOutput(expectedDurationUs: Long): String? {
         val extractor = MediaExtractor()
         return try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                extractor.setDataSource(app, uri, null)
-            } else {
-                extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
-            }
-            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+            if (Build.VERSION.SDK_INT >= 29) extractor.setDataSource(app, uri, null)
+            else extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
             } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
-            val trackFormat = extractor.getTrackFormat(videoTrack)
-            val trackDurationUs = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) {
-                trackFormat.getLong(MediaFormat.KEY_DURATION)
+            val format = extractor.getTrackFormat(track)
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
             } else {
                 -1L
             }
-            extractor.selectTrack(videoTrack)
-            // MediaExtractor 的读取契约是先 readSampleData() 读取当前样本，再读取其时间戳/
-            // flags；advance() 会前进到下一样本，不能在这里先调用，否则可能跳过首个 IDR。
-            val sampleCapacity = if (trackFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                trackFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+            extractor.selectTrack(track)
+            val capacity = (if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
             } else {
                 8L * 1024L * 1024L
-            }
-            if (sampleCapacity <= 0L) {
-                "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
-            } else if (sampleCapacity > 64L * 1024L * 1024L) {
-                "${kind.label}文件校验失败：首个视频样本异常过大（${sampleCapacity} bytes）"
-            } else {
-                val sampleBytes = extractor.readSampleData(
-                    ByteBuffer.allocateDirect(sampleCapacity.toInt()),
-                    0,
-                )
-                when {
-                    sampleBytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
-                    extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
-                    (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0 ->
-                        "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
-                    trackDurationUs <= 0L ->
-                        "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
-                    expectedDurationUs > 0L && trackDurationUs + 1_000_000L < expectedDurationUs ->
-                        "${kind.label}文件校验失败：容器时长短于录制区间（container=$trackDurationUs expected=$expectedDurationUs us）"
-                    else -> null
-                }
+            }).also { require(it in 1L..64L * 1024L * 1024L) { "视频样本容量异常" } }
+            val bytes = extractor.readSampleData(ByteBuffer.allocateDirect(capacity.toInt()), 0)
+            when {
+                bytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
+                extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
+                extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0 ->
+                    "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
+                durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
+                expectedDurationUs > 0L && durationUs + 1_000_000L < expectedDurationUs ->
+                    "${kind.label}文件校验失败：容器时长短于录制区间"
+                else -> null
             }
         } catch (t: Throwable) {
             "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"

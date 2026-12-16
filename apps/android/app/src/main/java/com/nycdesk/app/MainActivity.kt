@@ -5026,11 +5026,11 @@ class MainActivity : Activity() {
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleCameraRecording() {
         val current = cameraRecorder
+        if (current?.isFinalizing == true) {
+            Toast.makeText(this, "上一段摄像头录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (current != null) {
-            if (current.isFinalizing) {
-                Toast.makeText(this, "上一段摄像头录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
-                return
-            }
             current.stop()
             updateCameraRecordButton()
             Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
@@ -5072,15 +5072,11 @@ class MainActivity : Activity() {
     private fun updateCameraRecordButton() {
         if (::cameraRecordButton.isInitialized) {
             cameraRecordButton.text = when {
-                cameraRecorder == null -> "录像"
                 cameraRecorder?.isFinalizing == true -> "封装中…"
-                else -> "停止"
+                cameraRecorder != null -> "停止"
+                else -> "录像"
             }
-            cameraRecordButton.contentDescription = when {
-                cameraRecorder == null -> "开始摄像头录像"
-                cameraRecorder?.isFinalizing == true -> "摄像头录像正在封装，请稍候"
-                else -> "停止摄像头录像"
-            }
+            cameraRecordButton.contentDescription = cameraRecordButton.text
             cameraRecordButton.isEnabled = cameraRecorder?.isFinalizing != true
         }
     }
@@ -5135,11 +5131,11 @@ class MainActivity : Activity() {
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleScreenRecording() {
         val current = screenRecorder
+        if (current?.isFinalizing == true) {
+            Toast.makeText(this, "上一段远程桌面录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (current != null) {
-            if (current.isFinalizing) {
-                Toast.makeText(this, "上一段远程桌面录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
-                return
-            }
             current.stop()
             updateScreenRecordButton()
             Toast.makeText(this, "正在完成远程桌面 MP4 封装…", Toast.LENGTH_SHORT).show()
@@ -5187,15 +5183,11 @@ class MainActivity : Activity() {
     private fun updateScreenRecordButton() {
         if (!::screenRecordButton.isInitialized) return
         screenRecordButton.text = when {
-            screenRecorder == null -> "录屏"
             screenRecorder?.isFinalizing == true -> "封装中…"
-            else -> "停止"
+            screenRecorder != null -> "停止"
+            else -> "录屏"
         }
-        screenRecordButton.contentDescription = when {
-            screenRecorder == null -> "开始 Windows 远程桌面录屏"
-            screenRecorder?.isFinalizing == true -> "远程桌面录像正在封装，请稍候"
-            else -> "停止 Windows 远程桌面录屏"
-        }
+        screenRecordButton.contentDescription = screenRecordButton.text
         screenRecordButton.isEnabled = screenRecorder?.isFinalizing != true
     }
 
