@@ -21,6 +21,7 @@ import com.nycdesk.app.files.fmSizeLabel
 import com.nycdesk.app.files.fmTypeLabel
 
 /** 文件列表：目录优先、名称/大小/时间/类型、明确选中态与触控反馈。 */
+@Suppress("TooManyFunctions") // Header, list state, row cells and empty/error states form one cohesive renderer.
 class FmListRenderer(private val context: android.content.Context, private val ui: Ui) {
 
     fun renderHeader(
