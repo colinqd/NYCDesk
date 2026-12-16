@@ -453,7 +453,7 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
     return Status::InvalidArgument;
   }
   // 先在本地校验 pin 格式：格式错是调用方 bug，不该先建 TCP 再报错。
-  // kNone（会话 pin 留空、身份交给 SRP）是**唯一**允许空 pin 的口径，且必须真的是空的。
+  // kNone（会话 SRP）与 kIssuerCAObserved（信令 TOFU）允许空 pin；正式钉身份的口径必须提供 pin。
   std::vector<std::uint8_t> expected_pin;
   const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
   if (pin_required != !spki_pin_sha256_hex.empty()) {
