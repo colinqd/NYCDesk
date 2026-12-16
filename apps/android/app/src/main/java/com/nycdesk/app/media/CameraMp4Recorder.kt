@@ -272,7 +272,6 @@ class H264Mp4Recorder(
             } else {
                 val buffer = ByteBuffer.allocateDirect(sampleCapacity.toInt())
                 var sampleCount = 0L
-                var firstSampleTimeUs = -1L
                 var lastSampleTimeUs = -1L
                 var firstSampleIsSync = false
                 var sampleError: String? = null
@@ -285,7 +284,6 @@ class H264Mp4Recorder(
                         break
                     }
                     if (sampleCount == 0L) {
-                        firstSampleTimeUs = sampleTimeUs
                         firstSampleIsSync =
                             extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                     } else if (sampleTimeUs <= lastSampleTimeUs) {
@@ -304,6 +302,8 @@ class H264Mp4Recorder(
                 when {
                     sampleError != null -> "${kind.label}文件校验失败：$sampleError"
                     sampleCount == 0L -> "${kind.label}文件校验失败：无法读取视频样本"
+                    sampleCount != writtenSamples ->
+                        "${kind.label}文件校验失败：MP4 样本数量不匹配（写入=$writtenSamples 读回=$sampleCount）"
                     !firstSampleIsSync -> "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
                     durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
                     durationUs <= lastSampleTimeUs ->
