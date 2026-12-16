@@ -194,7 +194,6 @@ import com.nycdesk.app.view.FileManagerView
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.FmRemoteSnapshot
-import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.net.FmRemoteOperations
 import com.nycdesk.app.view.LogBoxActions
@@ -4197,7 +4196,7 @@ class MainActivity : Activity() {
 
     private fun renderRemoteDir(snapshot: RemoteDirSnapshot) {
         remoteDir = snapshot
-        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSnapshot())
+        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSource().snapshot())
         if (!::controlFileList.isInitialized) return
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
