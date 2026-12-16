@@ -6,10 +6,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.nycdesk.app.R
+import com.nycdesk.app.files.fmFormatSize
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.TransferRow
 import com.nycdesk.app.net.TransferStage
-import com.nycdesk.app.files.fmFormatSize
 
 /** 上传/下载进度展示独立成组件，避免页面外壳承担传输行细节。 */
 internal class FmTransferPanel(private val context: Context, private val ui: Ui) {
