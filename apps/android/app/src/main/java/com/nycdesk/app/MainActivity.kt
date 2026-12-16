@@ -101,6 +101,7 @@ import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.RemoteDirSnapshot
 import com.nycdesk.app.net.RemoteEntry
+import com.nycdesk.app.net.FmSessionBridge
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
 import com.nycdesk.app.net.TransferRow
@@ -192,7 +193,6 @@ import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.LocalFileStore
@@ -4161,51 +4161,12 @@ class MainActivity : Activity() {
      * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
      */
     /** 被控端文件源：浏览、元数据写操作与单文件收发分别走对应的会话能力。 */
-    private fun fileManagerRemoteSource(): FmRemoteSource = object : FmRemoteSource {
-        override fun snapshot(): FmRemoteSnapshot = fileManagerRemoteSnapshot()
-        override fun start() { remoteBrowser?.start() }
-        override fun enter(name: String) { remoteBrowser?.enter(name) }
-        override fun up() { remoteBrowser?.up() }
-        override fun refresh() { remoteBrowser?.refresh() }
-        override fun loadMore() { remoteBrowser?.loadMore() }
-        override val opsAvailable: Boolean get() = remoteFileOperations != null
-        override val opsReason: String
-            get() = if (opsAvailable) "" else "当前没有可用会话，请先连接被控端"
-        override fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) {
-            val operations = remoteFileOperations
-            if (operations == null) {
-                callback(opsReason)
-                return
-            }
-            when (mutation) {
-                is FmRemoteMutation.MakeDirectory -> operations.makeDirectory(mutation.path, callback)
-                is FmRemoteMutation.Delete -> operations.delete(mutation.path, mutation.recursive, callback)
-                is FmRemoteMutation.Rename -> operations.rename(mutation.path, mutation.name, callback)
-                is FmRemoteMutation.Move -> operations.move(mutation.from, mutation.to, callback)
-            }
-        }
-        override fun download(path: String): Boolean {
-            val controller = fileTransfer ?: return false
-            val name = path.substringAfterLast('/')
-            return controller.requestDownload(path, controller.resumeOffsetFor(name))
-        }
-        override fun pickUpload(targetDir: String) { pickFileForSend(targetDir) }
-    }
-
-    private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
-        val browser = remoteBrowser
-            ?: return FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
-        val current = browser.current
-        return FmRemoteSnapshot(
-            path = current.path,
-            root = current.root,
-            entries = current.entries.map { FsEntry(it.name, it.size, it.isDir) },
-            loading = current.loading,
-            errorText = current.errorText,
-            available = true,
-            hasMore = current.hasMore,
-        )
-    }
+    private fun fileManagerRemoteSource(): FmRemoteSource = FmSessionBridge(
+        browser = remoteBrowser,
+        operations = remoteFileOperations,
+        transfers = fileTransfer,
+        onPickUpload = ::pickFileForSend,
+    )
 
     /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。 */
     private fun openFileManager() {
