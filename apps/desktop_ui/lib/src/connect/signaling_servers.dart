@@ -67,7 +67,7 @@ class SignalingServerEntry {
   /// `host:port`。
   final String addr;
 
-  /// 服务端证书 SPKI SHA-256（64 位小写 hex）；空 = 没固定身份，**不可选**。
+  /// 信令服务器中间 CA 的 SPKI SHA-256（64 位小写 hex）；空 = 没固定身份，**不可选**。
   final String pin;
 
   /// 最近一次使用（RFC3339 UTC）；null = 从没被用过。
