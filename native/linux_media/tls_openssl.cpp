@@ -1111,7 +1111,7 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   // 没有 pin 的 TLS 等于「信任任何能出示自签证书的对端」，对信令链路不可接受。
   // 会话 SRP 的 kNone 与信令首次 TOFU 的 kIssuerCAObserved 都要求空 pin；后者仍验证实际 CA 链；
   // 钉身份却给空 pin 与不钉却给 pin 一样，都是自相矛盾的配置。
-  const bool pin_required = pin_subject != PeerPinSubject::kNone;
+  const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
   if (pin_required != !spki_pin_sha256_hex.empty()) {
     return Status::InvalidArgument;
   }
