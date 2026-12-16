@@ -37,7 +37,10 @@ class RemoteFileBrowser(
     fun start() = request(FileBrowseMsg.ROOT_PATH, "")
 
     fun refresh() {
-        val path = synchronized(lock) { snapshot.path }
+        val path = synchronized(lock) {
+            if (snapshot.loading) return
+            snapshot.path
+        }
         request(path, "")
     }
 
