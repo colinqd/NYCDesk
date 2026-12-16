@@ -7,6 +7,7 @@ import com.nycdesk.app.protocol.ParameterSetCache
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -175,6 +176,9 @@ class H264Mp4Recorder(
             runCatching { muxer.release() }
             runCatching { descriptor?.close() }
             if (error == null) {
+                error = validateOutput()
+            }
+            if (error == null) {
                 if (Build.VERSION.SDK_INT >= 29) {
                     runCatching {
                         val updated = resolver.update(uri, ContentValues().apply {
@@ -196,6 +200,34 @@ class H264Mp4Recorder(
             } else {
                 onFinished(uri, null)
             }
+        }
+    }
+
+    /**
+     * Do not publish an MP4 merely because MediaMuxer.stop() returned: verify that the finalized
+     * container can be reopened and contains an AVC video track with at least one sample.
+     */
+    private fun validateOutput(): String? {
+        val extractor = MediaExtractor()
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                extractor.setDataSource(app, uri, null)
+            } else {
+                extractor.setDataSource(file?.absolutePath ?: error("录像文件路径不存在"))
+            }
+            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+            } ?: return "${kind.label}文件校验失败：MP4 中没有 H.264 视频轨道"
+            extractor.selectTrack(videoTrack)
+            if (extractor.sampleTrackIndex < 0) {
+                "${kind.label}文件校验失败：MP4 视频轨道没有任何样本"
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 }
