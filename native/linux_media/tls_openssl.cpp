@@ -319,7 +319,8 @@ class OpenSslStream : public TlsStream {
       return Status::Internal;
     }
     const std::string expected = LowercaseAscii(expected_hex);
-    if (subject != PeerPinSubject::kNone && expected.size() != 64) {
+    const bool pin_required = PeerPinRequiresExpectedValue(subject);
+    if (pin_required != (expected.size() == 64)) {
       return Status::InvalidArgument;
     }
     X509* const leaf = SSL_get1_peer_certificate(ssl_);
@@ -343,8 +344,9 @@ class OpenSslStream : public TlsStream {
       return leaf_pin == expected ? Status::Ok : Status::PinMismatch;
     }
 
-    // 钉签发 CA：先从对端**实际出示**的证书里找出真正签发叶子的那张，再比它的 SPKI。
-    // 这个顺序不能反过来（先按 pin 找证书、再假定它是签发者）：那正是 NYCD-254 的漏洞。
+    // 正式信令 pin 与 TOFU 探测都先从对端**实际出示**的证书里找出真正签发叶子的 CA。
+    // 观察模式只返回该 CA 的 SPKI；正式模式再比较 pin。不能先按 pin 找证书、再假定它是签发者：
+    // 那正是 NYCD-254 的漏洞。
     STACK_OF(X509)* chain = SSL_get_peer_cert_chain(ssl_);
     if (chain == nullptr || sk_X509_num(chain) < 2) {
       // 只有叶子 → 链不完整。**不**退化成钉叶子（那样一半客户端钉叶子、一半钉 CA，
@@ -370,6 +372,10 @@ class OpenSslStream : public TlsStream {
     // 「对方是 X，你配置的是 Y」必须同时出现：错 pin 的用户唯一能做的就是把配置改成 X
     // （与 Windows 侧 tls_schannel.cpp 的 TLS_PIN_MISMATCH 日志同一口径）。
     peer_pin_ = issuer_pin;
+    if (!pin_required) {
+      // kIssuerCAObserved：验证真实签发关系后，只返回中间 CA SPKI 供 TOFU 展示与确认。
+      return Status::Ok;
+    }
     if (issuer_pin == expected) {
       return Status::Ok;
     }
@@ -532,7 +538,7 @@ class OpenSslClient final : public TlsProvider {
   Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
                    PeerPinSubject pin_subject, std::uint32_t timeout_ms) override {
     // 钉身份必须有 pin，不钉（kNone）必须没有 pin：自相矛盾的配置直接拒绝，不猜调用方想哪个。
-    const bool pin_required = pin_subject != PeerPinSubject::kNone;
+    const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
     if (tcp == nullptr || pin_required != !expected_spki_pin_sha256_hex.empty()) {
       return Status::InvalidArgument;
     }
