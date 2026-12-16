@@ -36,9 +36,10 @@ namespace transport {
 //
 // spki_pin_sha256_hex：被固定身份的 **SubjectPublicKeyInfo DER** 的 SHA-256，
 //   64 位十六进制（大小写不敏感）。钉身份时必须非空；pin_subject = kNone 时必须为空。
-// pin_subject：钉哪张证书——信令服务器钉中间 CA（kIssuerCA），会话通道钉叶子（kLeaf）或
-//   不钉（kNone，身份交给会话层 SRP）。默认 kLeaf 只是为了让既有的会话调用点保持原样；
-//   信令客户端必须显式给 kIssuerCA。
+// pin_subject：身份来源——信令正式连接钉中间 CA（kIssuerCA），会话通道钉叶子（kLeaf）；
+//   会话 SRP 路径用 kNone；信令首次 TOFU 探测用 kIssuerCAObserved（验证实际中间 CA
+//   确实签发叶子并返回其中间 CA SPKI，但不比较预期 pin）。默认 kLeaf 只是为了让既有
+//   会话调用点保持原样；信令客户端必须显式使用 kIssuerCA。
 // timeout_ms：TCP 建连 + TLS 握手的**总计**超时。
 // negotiated_version：非空时写入实际协商结果（"1.3" / "1.2-legacy"），供日志留证。
 // observed_peer_pin：非空时写入**对端实际出示**的身份 SPKI（64 位 hex），**成功与失败都写**。
