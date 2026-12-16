@@ -4,7 +4,6 @@ import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.nycdesk.app.R
 
 internal data class FmActionSpec(
     val label: String,
