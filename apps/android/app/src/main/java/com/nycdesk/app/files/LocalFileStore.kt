@@ -5,6 +5,8 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 
 class FmCancelled : Exception("已取消")
@@ -160,6 +162,8 @@ class LocalFileStore {
         }
     }
 
+    private data class CopyResult(val bytesCopied: Long, val cancelled: Boolean)
+
     private fun copyFile(
         source: File,
         target: File,
@@ -167,31 +171,38 @@ class LocalFileStore {
         cancelled: () -> Boolean,
     ): Long {
         val total = source.length()
-        var done = 0L
-        var wasCancelled = false
-        FileInputStream(source).use { input ->
+        val result = FileInputStream(source).use { input ->
             FileOutputStream(target).use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    if (cancelled()) {
-                        wasCancelled = true
-                        break
-                    }
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    output.write(buffer, 0, read)
-                    done += read
-                    onBytes(done, total)
-                }
-                output.flush()
+                copyStream(input, output, total, onBytes, cancelled)
             }
         }
-        if (wasCancelled) {
+        if (result.cancelled) {
             // 两个流关闭后再删除临时文件，避免文件句柄仍开着时删除失败。
             target.delete()
             throw FmCancelled()
         }
-        return done
+        return result.bytesCopied
+    }
+
+    private fun copyStream(
+        input: InputStream,
+        output: OutputStream,
+        total: Long,
+        onBytes: (Long, Long) -> Unit,
+        cancelled: () -> Boolean,
+    ): CopyResult {
+        val buffer = ByteArray(64 * 1024)
+        var done = 0L
+        while (true) {
+            if (cancelled()) return CopyResult(done, cancelled = true)
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            output.write(buffer, 0, read)
+            done += read
+            onBytes(done, total)
+        }
+        output.flush()
+        return CopyResult(done, cancelled = false)
     }
 }
