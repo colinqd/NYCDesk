@@ -382,13 +382,14 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.shared_dirs": {
-          "digest": "26e1a180b69005ab",
+          "digest": "3f221f3dd88994f1",
           "value": [
             "apps/android/app/src/main/java/com/nycdesk/app/protocol",
             "apps/android/app/src/main/java/com/nycdesk/app/net",
-            "apps/android/app/src/main/java/com/nycdesk/app/crypto"
+            "apps/android/app/src/main/java/com/nycdesk/app/crypto",
+            "apps/android/app/src/main/java/com/nycdesk/app/files"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-265 文件管理重构：纯 Kotlin 文件模型、路径/文案、页面状态、本机文件 IO 和批量任务调度抽到 files 共享层；该层不依赖 Android API，可由 JVM 单测独立验证。网络操作桥归入 net。没有修改任何平台 LOC、复用率或重复率阈值。"
         },
         "boundary.source_suffixes": {
           "digest": "1a11886e7351362e",
