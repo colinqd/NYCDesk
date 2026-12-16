@@ -190,7 +190,7 @@ import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
-import com.nycdesk.app.view.FmRemoteSource
+import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
