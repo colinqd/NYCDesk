@@ -1957,11 +1957,12 @@ int32_t nycdesk_session_established(NycdeskInstance* instance) {
   return instance->state->session_established.load() ? 1 : 0;
 }
 
-// TOFU 的取证动作：只问「这台服务器出示的是谁」。
+// TOFU 的取证动作：只问「这台信令服务器由哪张中间 CA 签发」。
 //
 // 与真实连接的区别（刻意如此）：不注册、不 lookup、不建会话，握完手立刻断开。
-// 用 kNone 是因为这正是「还没有 pin」的那一刻；信任判断留给界面与用户，
-// 这里绝不把「拿到了指纹」当成「已经信任」。
+// 必须用 kIssuerCAObserved，而不是会话 SRP 专用的 kNone：正式 DialSignaling 校验中间 CA SPKI；
+// 探测也必须返回同一对象，否则保存叶子 pin 后，主控与被控都会在正式信令握手时被拒绝。
+// 此处只验证叶子确由所出示的中间 CA 签发，信任仍由 UI 展示给用户确认。
 int32_t nycdesk_probe_signaling_pin(const char* server_host, uint16_t server_port,
                                     uint32_t timeout_ms, char* out_pin, uint32_t out_capacity) {
   if (server_host == nullptr || out_pin == nullptr || out_capacity < 65u) {
@@ -1984,12 +1985,19 @@ int32_t nycdesk_probe_signaling_pin(const char* server_host, uint16_t server_por
   std::string observed;
   const nycdesk::Status status =
       nycdesk::transport::DialTls(endpoint, std::string_view{}, timeout_ms == 0 ? 5000u : timeout_ms,
-                                  &socket, nullptr, nycdesk::transport::PeerPinSubject::kNone,
+                                  &socket, nullptr, nycdesk::transport::PeerPinSubject::kIssuerCAObserved,
                                   &observed);
   if (socket != nullptr) {
     delete socket;
   }
-  if (!nycdesk::IsOk(status) || observed.size() != 64u) {
+  if (status == nycdesk::Status::ChainIncomplete) {
+    // 服务器没有随叶子发送真实签发 CA：不是网络不可达，也不能退化成叶子 pin。
+    return NYCDESK_ERR_UNSUPPORTED;
+  }
+  if (!nycdesk::IsOk(status)) {
+    return ToFfi(status);
+  }
+  if (observed.size() != 64u) {
     return NYCDESK_ERR_IO;
   }
   std::memcpy(out_pin, observed.c_str(), observed.size() + 1u);

@@ -3,6 +3,8 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
+import '../../native/ffi.dart' show nycdeskErrUnsupported;
+
 /// 一台信令服务器「我是谁」的探测结果。
 ///
 /// 只有三种结论，且必须能分开：拿到了指纹 / 服务器在但没给能用的身份 / 连不上。
@@ -74,8 +76,13 @@ PinProbeResult _probeSync(String libraryName, String host, int port, Duration ti
   final Pointer<Utf8> outPtr = calloc<Uint8>(kCapacity).cast<Utf8>();
   try {
     final int rc = native(hostPtr, port, timeout.inMilliseconds, outPtr, kCapacity);
+    if (rc == nycdeskErrUnsupported) {
+      // 原生探测器用这个码明确表示：服务器没有发送可验证的中间 CA 链。
+      // 这不是地址不可达，也绝不能退回把叶子证书当信令 CA。
+      return const PinProbeNoIdentity('服务器没有随叶子证书发送可验证的中间 CA，无法确认信令身份');
+    }
     if (rc != 0) {
-      // 0 才是成功。负数分两类：参数/形状问题由调用方保证不会发生，这里把剩下的当「连不上」。
+      // 0 才是成功。参数/形状问题由调用方保证不会发生，其余状态属于连接或 TLS 探测失败。
       return PinProbeUnreachable('探测失败（错误码 $rc）');
     }
     final String pin = outPtr.toDartString().trim().toLowerCase();

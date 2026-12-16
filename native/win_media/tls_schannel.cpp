@@ -294,10 +294,10 @@ class SchannelTlsProvider final : public TlsProvider {
     if (stream_->handshaken_) {
       return Status::InvalidArgument;  // 只允许握手一次，避免复用安全上下文
     }
-    // 钉身份（kLeaf/kIssuerCA）必须有 pin；kNone 必须没有 pin。两种说法同时给是自相矛盾的
-    // 配置：悄悄忽略其中一半，等于让「我明明钉了」变成一句空话（或让「我不钉」悄悄不生效）。
+    // 正式钉身份的模式必须有 pin；SRP / TOFU 观察模式必须为空 pin。
+    // kIssuerCAObserved 仍会验证证书链中的签发关系，只是不比较预期指纹。
     std::vector<std::uint8_t> expected_pin;
-    const bool pin_required = pin_subject != PeerPinSubject::kNone;
+    const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
     if (pin_required != !expected_spki_pin_sha256_hex.empty()) {
       std::fprintf(stderr, "tls: pin 口径与 pin 本身矛盾（钉身份时必须有 64 位 hex，不钉时必须为空）\n");
       return Status::InvalidArgument;
@@ -370,7 +370,7 @@ class SchannelTlsProvider final : public TlsProvider {
     // 钉中间 CA 时先找签发者。找不到就是 ChainIncomplete，**不退回**校验叶子：
     // 退回会让"服务端 cert.pem 少一行链"变成看起来一切正常，而 pin 的意义已经在那一刻消失。
     PCCERT_CONTEXT issuer = nullptr;
-    if (pin_subject == PeerPinSubject::kIssuerCA) {
+    if (PeerPinUsesIssuerCA(pin_subject)) {
       const Status chain = FindPresentedIssuer(&stream_->ctx_, peer, &issuer);
       if (!IsOk(chain)) {
         (void)::CertFreeCertificateContext(peer);
@@ -392,9 +392,9 @@ class SchannelTlsProvider final : public TlsProvider {
       stream_->CleanupLocked();
       return Status::IoError;
     }
-    if (pin_subject == PeerPinSubject::kNone) {
-      // 不钉身份（会话 pin 留空，方案 §P1）：身份由会话层 SRP 承担。指纹仍然记下来——
-      // 它既是审计字段，也是「对方是谁」这句话唯一的来源。
+    if (!pin_required) {
+      // kNone 交给会话 SRP；kIssuerCAObserved 交给 TOFU 用户确认。两者都保留实际 SPKI，
+      // 只有正式钉身份的模式才在这里做常量时间比较。
       return stream_->FinishHandshakeLocked(mode, actual_pin);
     }
     if (!crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
@@ -453,9 +453,9 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
     return Status::InvalidArgument;
   }
   // 先在本地校验 pin 格式：格式错是调用方 bug，不该先建 TCP 再报错。
-  // kNone（会话 pin 留空、身份交给 SRP）是**唯一**允许空 pin 的口径，且必须真的是空的。
+  // kNone（会话 SRP）与 kIssuerCAObserved（信令 TOFU）允许空 pin；正式钉身份的口径必须提供 pin。
   std::vector<std::uint8_t> expected_pin;
-  const bool pin_required = pin_subject != PeerPinSubject::kNone;
+  const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
   if (pin_required != !spki_pin_sha256_hex.empty()) {
     std::fprintf(stderr, "tls: pin 口径与 pin 本身矛盾（钉身份时必须有 64 位 hex，不钉时必须为空）\n");
     return Status::InvalidArgument;

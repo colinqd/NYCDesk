@@ -29,7 +29,7 @@ const String kSignalingMissingPinReason = '这台服务器还没确认身份，�
 
 final RegExp _kPinShape = RegExp(r'^[0-9a-fA-F]{64}$');
 
-/// pin 形状：服务端证书 SPKI SHA-256 的十六进制。
+/// pin 形状：信令服务器随证书链发送、且实际签发叶子证书的中间 CA SPKI SHA-256。
 bool isValidSignalingPin(String pin) => _kPinShape.hasMatch(pin.trim());
 
 /// `host:port` 形状是否合法（端口 1–65535）。
@@ -67,7 +67,7 @@ class SignalingServerEntry {
   /// `host:port`。
   final String addr;
 
-  /// 服务端证书 SPKI SHA-256（64 位小写 hex）；空 = 没固定身份，**不可选**。
+  /// 信令服务器中间 CA 的 SPKI SHA-256（64 位小写 hex）；空 = 没固定身份，**不可选**。
   final String pin;
 
   /// 最近一次使用（RFC3339 UTC）；null = 从没被用过。

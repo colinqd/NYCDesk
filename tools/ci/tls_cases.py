@@ -31,6 +31,8 @@ import sys
 REQUIRED_CASES = (
     # 钉中间 CA：合法链必须过（且不能只看 chain[1]）、自签叶子/外来叶子必须被身份类拒掉
     "tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca",
+    "tls_openssl_tofu_probe_observes_the_presented_issuer_ca",
+    "tls_openssl_tofu_probe_rejects_missing_issuer_chain",
     "tls_openssl_pinned_ca_rejects_self_signed_leaf",
     "tls_openssl_pinned_ca_rejects_foreign_leaf",
     # pin 口径的两条既有断言：错 pin 是 PinMismatch、只发叶子是 ChainIncomplete

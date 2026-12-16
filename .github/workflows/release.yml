@@ -1,9 +1,20 @@
 name: Device Acceptance Build
 
-# main push / 手动运行：只生成可下载的验收构建 artifacts；不创建公开 Release。
+# main push / 涉及产品代码的 PR / 手动运行：只生成可下载的验收构建 artifacts；不创建公开 Release。
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "native/**"
+      - "apps/desktop_ui/**"
+      - "apps/android/**"
+      - "server/signaling/**"
+      - "protocol/**"
+      - "packaging/**"
+      - "tools/build/**"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:

@@ -318,7 +318,7 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
     }
     String? pinError;
     if (pinText.isNotEmpty && !isValidSignalingPin(pinText)) {
-      pinError = 'pin 必须是 64 位十六进制（服务端证书 SPKI 的 SHA-256）；留空 = 不固定身份';
+      pinError = 'pin 必须是 64 位十六进制（签发叶子证书的中间 CA SPKI SHA-256）；留空 = 重新探测并确认身份';
     }
     if (addrError != null || pinError != null) {
       setState(() {
@@ -333,7 +333,11 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       bundledAddr: widget.bundled?.addr,
       bundledPin: widget.bundled?.pin,
       // 地址没变才继承旧 pin：换地址 = 换了一台机器，旧身份不能跟过去。
-      savedPin: widget.existing != null && widget.existing!.addr == addrText
+      // 只有字段仍保留原值时才继承已保存 pin。用户清空字段是在明确请求重新 TOFU；
+      // 手填新值也必须能覆盖旧 pin，而不能被 savedPin 的优先级吞掉。
+      savedPin: widget.existing != null &&
+              widget.existing!.addr == addrText &&
+              pinText == widget.existing!.pin
           ? widget.existing!.pin
           : null,
       manualPin: pinText,
@@ -388,7 +392,9 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       addr: addrText,
       bundledAddr: widget.bundled?.addr,
       bundledPin: widget.bundled?.pin,
-      savedPin: widget.existing != null && widget.existing!.addr == addrText
+      savedPin: widget.existing != null &&
+              widget.existing!.addr == addrText &&
+              _pin.text.trim() == widget.existing!.pin
           ? widget.existing!.pin
           : null,
       manualPin: _pin.text,
@@ -472,7 +478,7 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
                   controller: _pin,
                   decoration: InputDecoration(
                     labelText: '服务端指纹（64 位十六进制）',
-                    helperText: '留空 = 由程序按内置配置或已保存的指纹填写；填了就以这里为准',
+                    helperText: '信令服务器的中间 CA SPKI SHA-256；留空会重新探测，填了就以这里为准',
                     errorText: _pinError,
                     border: const OutlineInputBorder(),
                   ),
