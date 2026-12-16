@@ -20,6 +20,7 @@ import com.nycdesk.app.files.FmJob
 import com.nycdesk.app.files.FmKind
 import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.FmPageController
+import com.nycdesk.app.files.FmRemoteBatchRunner
 import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmSide
@@ -104,6 +105,13 @@ class FileManagerView(
         onLocalReload = { openLocal(state.localDir) },
     )
     private val actionPanel = ActionPanel()
+    private val remoteBatchRunner = FmRemoteBatchRunner(
+        state = state,
+        mainExecutor = Executor { command -> main.post(command) },
+        generation = { controller.remoteGeneration },
+        onStateChanged = { renderChrome(); actionPanel.render() },
+        refreshRemote = { remote?.refresh() },
+    )
     private val listPanel = ListPanel()
     private val transferPanel = FmTransferPanel(context, ui)
 
@@ -440,54 +448,7 @@ class FileManagerView(
             items: List<FsEntry>,
             operation: (FsEntry, String, (String?) -> Unit) -> Unit,
         ) {
-            if (items.isEmpty() || state.remoteBusy) return
-            val generation = remoteGeneration
-            state.cancelled = false
-            state.remoteBusy = true
-            state.notice = ""
-            state.job = FmJob(kind, items.size)
-            renderAll()
-            val failures = mutableListOf<FmFailure>()
-            var succeeded = 0
-            var index = 0
-            lateinit var next: () -> Unit
-            next = {
-                if (state.cancelled || index >= items.size) {
-                    state.remoteBusy = false
-                    val summary = FmSummary(
-                        kind,
-                        items.size,
-                        succeeded,
-                        failures = failures,
-                        cancelled = state.cancelled,
-                    )
-                    state.job = FmJob(kind, items.size, succeeded, summary = summary)
-                    state.notice = summary.label()
-                    if (succeeded > 0) state.remoteSelection = state.remoteSelection.cleared()
-                    remote?.refresh()
-                    renderAll()
-                } else {
-                    val item = items[index]
-                    state.job = FmJob(kind, items.size, index, item.name)
-                    renderChrome()
-                    index++
-                    operation(
-                        item,
-                        com.nycdesk.app.protocol.FileBrowseMsg.childPath(state.remote.path, item.name),
-                    ) { error ->
-                        main.post {
-                            if (generation != remoteGeneration) return@post
-                            if (error == null) {
-                                succeeded++
-                            } else {
-                                failures.add(FmFailure(item.name, error))
-                            }
-                            next()
-                        }
-                    }
-                }
-            }
-            next()
+            remoteBatchRunner.run(kind, items, operation)
         }
     }
 
