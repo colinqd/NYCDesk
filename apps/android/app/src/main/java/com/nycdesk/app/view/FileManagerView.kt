@@ -22,6 +22,7 @@ import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmSide
+import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FmSummary
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.LocalFileStore
@@ -383,7 +384,7 @@ class FileManagerView(
             val available = state.remote.available && remote != null
             val canWrite = available && remote?.opsAvailable == true && idle
             val canTransfer = available && idle && latestTransferSnapshot.activeCount == 0
-            actionsBox.addView(renderRemoteTransfers(selected, canTransfer, available))
+            actionsBox.addView(renderRemoteTransfers(selected, canTransfer))
             actionsBox.addView(renderRemoteMutations(selected, canWrite))
             actionsBox.addView(renderRemoteDelete(selected, canWrite))
             if (!available) {
@@ -405,7 +406,6 @@ class FileManagerView(
         private fun renderRemoteTransfers(
             selected: List<FsEntry>,
             canTransfer: Boolean,
-            available: Boolean,
         ): LinearLayout {
             val row = fmActionRow(context, ui)
             row.addView(fmAction(context, ui, FmActionSpec("上传到此处", canTransfer, FmButtonTone.PRIMARY)) {
