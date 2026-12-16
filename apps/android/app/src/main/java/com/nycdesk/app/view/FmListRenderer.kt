@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.*
+
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -30,10 +32,16 @@ class FmListRenderer(private val context: android.content.Context, private val u
             buttonTintList = android.content.res.ColorStateList.valueOf(ui.color(R.color.nyc_primary))
             setOnClickListener { onToggleAll() }
         }, LinearLayout.LayoutParams(ui.dp(40), ViewGroup.LayoutParams.MATCH_PARENT))
-        box.addView(sortCell("名称", FmSortKey.NAME, state.sort, onSort, 1f))
-        box.addView(sortCell("大小", FmSortKey.SIZE, state.sort, onSort, 0f, ui.dp(62)))
-        box.addView(sortCell("修改时间", FmSortKey.MODIFIED, state.sort, onSort, 0f, ui.dp(82)))
-        box.addView(sortCell("类型", FmSortKey.TYPE, state.sort, onSort, 0f, ui.dp(44)))
+        box.addView(sortCell(SortCellSpec("名称", FmSortKey.NAME, 1f), state.sort, onSort))
+        box.addView(sortCell(SortCellSpec("大小", FmSortKey.SIZE, 0f, ui.dp(62)), state.sort, onSort))
+        if (state.side == FmSide.LOCAL) {
+            box.addView(sortCell(SortCellSpec("修改时间", FmSortKey.MODIFIED, 0f, ui.dp(82)), state.sort, onSort))
+        }
+        box.addView(sortCell(
+            SortCellSpec("类型", FmSortKey.TYPE, 0f, if (state.side == FmSide.LOCAL) ui.dp(60) else ui.dp(78)),
+            state.sort,
+            onSort,
+        ))
     }
 
     fun renderList(
@@ -69,6 +77,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
             }
         }
 
+        selectionSideIsLocal = state.side == FmSide.LOCAL
         val all = state.visibleEntries
         if (all.isEmpty()) {
             val message = if (state.query.isNotBlank()) "没有找到匹配的文件" else "这个文件夹是空的"
@@ -94,33 +103,36 @@ class FmListRenderer(private val context: android.content.Context, private val u
         }
     }
 
-    private fun sortCell(
-        label: String,
-        key: FmSortKey,
-        sort: FmSort,
-        onSort: (FmSortKey) -> Unit,
-        weight: Float,
-        width: Int = 0,
-    ): TextView = TextView(context).apply {
-        val active = sort.key == key
-        val arrow = if (!active) "" else if (sort.ascending) " ↑" else " ↓"
-        text = label + arrow
-        textSize = if (key == FmSortKey.MODIFIED) 9f else 10f
-        typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        gravity = Gravity.CENTER_VERTICAL
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        setPadding(ui.dp(2), 0, ui.dp(2), 0)
-        setTextColor(if (active) ui.color(R.color.nyc_primary) else ui.color(R.color.nyc_text_muted))
-        layoutParams = if (width > 0) {
-            LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.MATCH_PARENT)
-        } else {
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight)
+    private data class SortCellSpec(
+        val label: String,
+        val key: FmSortKey,
+        val weight: Float,
+        val width: Int = 0,
+    )
+
+    private fun sortCell(spec: SortCellSpec, sort: FmSort, onSort: (FmSortKey) -> Unit): TextView =
+        TextView(context).apply {
+            val active = sort.key == spec.key
+            val arrow = if (!active) "" else if (sort.ascending) " ↑" else " ↓"
+            text = spec.label + arrow
+            textSize = if (spec.key == FmSortKey.MODIFIED) 9f else 10f
+            typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(ui.dp(2), 0, ui.dp(2), 0)
+            setTextColor(if (active) ui.color(R.color.nyc_primary) else ui.color(R.color.nyc_text_muted))
+            layoutParams = if (spec.width > 0) {
+                LinearLayout.LayoutParams(spec.width, ViewGroup.LayoutParams.MATCH_PARENT)
+            } else {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, spec.weight)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onSort(spec.key) }
         }
-        isClickable = true
-        isFocusable = true
-        setOnClickListener { onSort(key) }
-    }
+
+    private var selectionSideIsLocal: Boolean = true
 
     private fun row(
         entry: FsEntry,
@@ -176,8 +188,10 @@ class FmListRenderer(private val context: android.content.Context, private val u
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         row.addView(cell(fmSizeLabel(entry), 9f, ui.dp(62)))
-        row.addView(cell(fmModifiedLabel(entry.modifiedMs), 8f, ui.dp(82)))
-        row.addView(cell(if (entry.isDir) "文件夹" else "文件", 9f, ui.dp(44)))
+        if (selectionSideIsLocal) {
+            row.addView(cell(fmModifiedLabel(entry.modifiedMs), 8f, ui.dp(82)))
+        }
+        row.addView(cell(fmTypeLabel(entry), 9f, ui.dp(if (selectionSideIsLocal) 60 else 78)))
         return row
     }
 
