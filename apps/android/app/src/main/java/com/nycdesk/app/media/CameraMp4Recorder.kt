@@ -126,19 +126,24 @@ class H264Mp4Recorder(
         val converted = H264Mp4Sample.fromAnnexB(frame.annexB)
         if (!converted.hasVideo || converted.bytes.isEmpty()) return
 
-        // The first sample must be a real IDR, not merely a wire flag. This guarantees stss[0] = 1.
-        val isSyncSample = frame.keyframe && converted.hasIdr
-        if (!sawKeyframe && !isSyncSample) return
-        if (isSyncSample) sawKeyframe = true
-
         val pts = frame.timestampMs.coerceAtLeast(0L) * 1_000L
-        if (!queue.offer(Sample(converted.bytes, pts, isSyncSample))) {
-            failure = "${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
-            accepting = false
+        synchronized(this) {
+            // stop() 与最后一次 offer() 串行化：不会在写线程已经观察到空队列并退出后，
+            // 又有一个正在转换的帧被塞进队列，造成尾帧丢失或未封装文件。
+            if (!accepting) return
+            // The first sample must be a real IDR, not merely a wire flag. This guarantees stss[0] = 1.
+            val isSyncSample = frame.keyframe && converted.hasIdr
+            if (!sawKeyframe && !isSyncSample) return
+            if (isSyncSample) sawKeyframe = true
+            if (!queue.offer(Sample(converted.bytes, pts, isSyncSample))) {
+                failure = "${kind.label}写入速度跟不上帧率，已停止以避免生成不完整文件"
+                accepting = false
+            }
         }
     }
 
     /** Stop accepting frames; the worker drains the bounded queue and finalizes the MP4. */
+    @Synchronized
     fun stop() {
         if (!sawKeyframe && failure == null) {
             failure = "${kind.label}未收到有效 IDR 关键帧，未生成有效 MP4"
@@ -172,9 +177,10 @@ class H264Mp4Recorder(
             if (error == null) {
                 if (Build.VERSION.SDK_INT >= 29) {
                     runCatching {
-                        resolver.update(uri, ContentValues().apply {
+                        val updated = resolver.update(uri, ContentValues().apply {
                             put(MediaStore.Video.Media.IS_PENDING, 0)
                         }, null, null)
+                        check(updated == 1) { "MediaStore 未能发布录像文件（更新记录数=$updated）" }
                     }.onFailure { error = "${kind.label}保存失败：${it.message}" }
                 } else {
                     file?.let {
