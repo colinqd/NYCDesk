@@ -9949,6 +9949,18 @@ class MainActivity : Activity() {
      * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
      * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
      */
+    /** 重连成功后把现有 Surface 交回新会话解码器，并立刻要一颗桌面关键帧（否则画面全黑）。 */
+    private fun rebindVideoAfterReconnect() {
+        if (!::videoSurface.isInitialized) return
+        val surface = videoSurface.holder.surface
+        if (surface == null || !surface.isValid) return
+        if (session == null) return
+        videoPath.release()
+        videoPath.onSurfaceReady(surface, android.os.SystemClock.elapsedRealtime())
+        runCatching { session?.requestKeyframe() }
+        android.util.Log.i("NYCDESK", "video_rebind after_reconnect ok=1")
+    }
+
     private fun acquireSessionWakeLock() {
         if (sessionWakeLock != null) return
         val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager ?: return
@@ -10498,6 +10510,7 @@ class MainActivity : Activity() {
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
         acquireSessionWakeLock()
+        rebindVideoAfterReconnect()
         sessionControl.onSessionReady(controlLink)
         topBar.visibility = View.GONE
         bottomNav.visibility = View.GONE
