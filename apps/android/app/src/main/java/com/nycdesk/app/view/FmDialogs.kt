@@ -86,16 +86,33 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
             hint = "被控端相对路径，例如 Documents/Backup"
             isSingleLine = true
         }
-        AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(context)
             .setTitle("移动到被控端目录")
-            .setMessage("请输入被控端允许访问根目录下的相对路径。")
+            .setMessage("请输入被控端允许访问根目录下的相对路径。输入 . 表示根目录。")
             .setView(input)
             .setNegativeButton("取消", null)
-            .setPositiveButton("移动") { _, _ ->
-                val target = input.text.toString().trim().trim('/')
-                if (target.isNotEmpty()) onTarget(target)
+            .setPositiveButton("移动", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val raw = input.text.toString().trim().trim('/')
+                val segments = raw.split('/')
+                val invalid = raw.isNotEmpty() && (
+                    raw.contains('\\\\') ||
+                        segments.any { segment ->
+                            segment.isEmpty() || segment == "." || segment == ".." ||
+                                segment.any { it.isISOControl() }
+                        }
+                    )
+                if (invalid) {
+                    input.error = "路径必须是安全的相对目录，不能包含 .、..、反斜杠或空路径段"
+                } else {
+                    onTarget(raw.ifEmpty { "." })
+                    dialog.dismiss()
+                }
             }
-            .show()
+        }
+        dialog.show()
     }
 
     fun confirmDelete(count: Int, directoryCount: Int, onConfirm: () -> Unit) {
