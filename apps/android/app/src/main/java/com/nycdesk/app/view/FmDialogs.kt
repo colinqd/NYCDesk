@@ -98,7 +98,7 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
                 val raw = input.text.toString().trim().trim('/')
                 val segments = raw.split('/')
                 val invalid = raw.isNotEmpty() && (
-                    raw.contains('\\\\') ||
+                    raw.contains(92.toChar()) ||
                         segments.any { segment ->
                             segment.isEmpty() || segment == "." || segment == ".." ||
                                 segment.any { it.isISOControl() }
