@@ -537,7 +537,7 @@ class OpenSslClient final : public TlsProvider {
 
   Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
                    PeerPinSubject pin_subject, std::uint32_t timeout_ms) override {
-    // 钉身份必须有 pin，不钉（kNone）必须没有 pin：自相矛盾的配置直接拒绝，不猜调用方想哪个。
+    // 正式钉身份必须有 pin；kNone（SRP）与 kIssuerCAObserved（TOFU）必须为空 pin。
     const bool pin_required = PeerPinRequiresExpectedValue(pin_subject);
     if (tcp == nullptr || pin_required != !expected_spki_pin_sha256_hex.empty()) {
       return Status::InvalidArgument;
@@ -1109,7 +1109,7 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   }
   *out = nullptr;
   // 没有 pin 的 TLS 等于「信任任何能出示自签证书的对端」，对信令链路不可接受。
-  // 会话通道唯一的例外是 kNone（会话 pin 留空，身份交给 SRP），且它必须真的是空 pin；
+  // 会话 SRP 的 kNone 与信令首次 TOFU 的 kIssuerCAObserved 都要求空 pin；后者仍验证实际 CA 链；
   // 钉身份却给空 pin 与不钉却给 pin 一样，都是自相矛盾的配置。
   const bool pin_required = pin_subject != PeerPinSubject::kNone;
   if (pin_required != !spki_pin_sha256_hex.empty()) {
