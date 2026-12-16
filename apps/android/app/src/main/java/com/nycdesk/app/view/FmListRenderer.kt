@@ -60,6 +60,10 @@ class FmListRenderer(private val context: android.content.Context, private val u
     ) {
         box.removeAllViews()
         box.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(8))
+        if (state.side == FmSide.LOCAL && state.localErrorText.isNotEmpty()) {
+            box.addView(emptyState("无法读取此文件夹", state.localErrorText))
+            return
+        }
         if (state.side == FmSide.REMOTE) {
             val snapshot = state.remote
             if (!snapshot.available) {
