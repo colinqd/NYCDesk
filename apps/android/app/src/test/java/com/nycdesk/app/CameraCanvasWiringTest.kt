@@ -119,7 +119,7 @@ class CameraCanvasWiringTest {
         val camera = mainActivity.substringAfter("sess.onCameraFrame = {")
             .substringBefore("sess.onFrame = {")
         val desktop = mainActivity.substringAfter("sess.onFrame = {")
-            .substringBefore("sess.onAudioFrame = {")
+            .substringBefore("videoPath.onFrame(frame)")
         assertTrue("摄像头录像必须消费摄像头流", camera.contains("cameraRecorder?.offer(frame)"))
         assertFalse("摄像头录像不得消费桌面流", desktop.contains("cameraRecorder?.offer(frame)"))
         assertTrue("远程桌面录屏必须消费桌面流", desktop.contains("screenRecorder?.offer(frame)"))
