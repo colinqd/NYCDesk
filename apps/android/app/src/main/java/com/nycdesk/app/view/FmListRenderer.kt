@@ -195,7 +195,7 @@ class FmListRenderer(private val context: android.content.Context, private val u
         if (side == FmSide.LOCAL) {
             row.addView(cell(fmModifiedLabel(entry.modifiedMs), 8f, ui.dp(82)))
         }
-        row.addView(cell(fmTypeLabel(entry), 9f, ui.dp(if (selectionSideIsLocal) 60 else 78)))
+        row.addView(cell(fmTypeLabel(entry), 9f, ui.dp(if (side == FmSide.LOCAL) 60 else 78)))
         return row
     }
 
