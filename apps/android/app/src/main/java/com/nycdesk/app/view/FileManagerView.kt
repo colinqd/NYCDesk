@@ -22,6 +22,7 @@ import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.FmPageController
 import com.nycdesk.app.files.FmRemoteBatchRunner
 import com.nycdesk.app.files.FmRemoteMutation
+import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSummary
@@ -32,22 +33,6 @@ import com.nycdesk.app.net.FileTransferSnapshot
 import java.io.File
 import java.util.concurrent.Executor
 
-/** Android 文件管理页与远端会话之间的窄接口；界面不直接依赖消息协议。 */
-interface FmRemoteSource {
-    fun snapshot(): FmRemoteSnapshot
-    fun start()
-    fun enter(name: String)
-    fun up()
-    fun refresh()
-    fun loadMore() {}
-
-    val opsAvailable: Boolean get() = false
-    val opsReason: String get() = "当前没有可用的远端文件操作通道"
-
-    fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) = callback(opsReason)
-    fun download(path: String): Boolean = false
-    fun pickUpload(targetDir: String) {}
-}
 
 /**
  * Android 全屏文件管理器。
