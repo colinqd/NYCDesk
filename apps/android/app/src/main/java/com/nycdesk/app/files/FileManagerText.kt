@@ -1,5 +1,6 @@
-package com.nycdesk.app.view
+package com.nycdesk.app.files
 
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,3 +70,8 @@ fun fmDescribeRemoteError(code: String, detail: String = ""): String = when (cod
     "FILE_IO_ERROR" -> "被控端磁盘写失败了（多为介质问题或跨卷删源失败），看下面的原文"
     else -> if (detail.isNotEmpty()) "$detail（$code）" else "被控端拒绝了这次操作（$code）"
 }
+
+
+/** 规范路径比较，避免符号链接和相对路径造成目录边界判断绕过。 */
+fun fmCanonicalPath(file: File): String =
+    runCatching { file.canonicalPath }.getOrElse { file.absolutePath }

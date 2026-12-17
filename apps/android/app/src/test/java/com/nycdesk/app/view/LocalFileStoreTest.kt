@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FmCancelled
+import com.nycdesk.app.files.LocalFileStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +28,50 @@ class LocalFileStoreTest {
     @After
     fun tearDown() {
         root.deleteRecursively()
+    }
+
+    @Test
+    fun `不可读或不存在的目录不能伪装成空目录`() {
+        val missing = File(root, "missing")
+        val missingError = runCatching { store.list(missing) }.exceptionOrNull()
+        assertTrue(missingError is java.io.FileNotFoundException)
+
+        val regularFile = File(root, "not-a-directory").apply { writeText("x") }
+        val notDirectoryError = runCatching { store.list(regularFile) }.exceptionOrNull()
+        assertTrue(notDirectoryError is java.io.IOException)
+    }
+
+    @Test
+    fun `覆盖不会用文件替换目录或用目录替换文件`() {
+        val sourceFile = File(root, "report.txt").apply { writeText("new") }
+        val targetDir = File(root, "target").apply { mkdirs() }
+        val directoryTarget = File(targetDir, "report.txt").apply { mkdirs() }
+        File(directoryTarget, "keep.txt").writeText("keep")
+
+        val fileOverDirectory = runCatching {
+            store.copy(sourceFile, targetDir, "report.txt")
+        }.exceptionOrNull()
+        assertTrue(fileOverDirectory is IllegalArgumentException)
+        assertEquals("keep", File(directoryTarget, "keep.txt").readText())
+
+        val sourceDirectory = File(root, "folder").apply { mkdirs() }
+        File(sourceDirectory, "inside.txt").writeText("inside")
+        val fileTarget = File(targetDir, "folder").apply { writeText("keep file") }
+        val directoryOverFile = runCatching {
+            store.copy(sourceDirectory, targetDir, "folder")
+        }.exceptionOrNull()
+        assertTrue(directoryOverFile is IllegalArgumentException)
+        assertEquals("keep file", fileTarget.readText())
+    }
+
+    @Test
+    fun `创建与复制目标拒绝路径穿越名称`() {
+        val source = File(root, "safe.txt").apply { writeText("safe") }
+        val target = File(root, "out").apply { mkdirs() }
+
+        val copyError = runCatching { store.copy(source, target, "../escape.txt") }.exceptionOrNull()
+        assertTrue(copyError is IllegalArgumentException)
+        assertFalse(File(root.parentFile, "escape.txt").exists())
     }
 
     @Test
@@ -119,4 +165,50 @@ class LocalFileStoreTest {
         assertFalse(file.isDir)
         assertTrue(listed.single { it.name == "sub" }.isDir)
     }
+    @Test
+    fun `覆盖过程中取消不会破坏目标原文件`() {
+        val source = File(root, "source.bin").apply { writeBytes(ByteArray(256 * 1024) { 7 }) }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        val target = File(targetDir, "source.bin").apply { writeText("原目标内容") }
+        var chunks = 0
+        val failure = runCatching {
+            store.copy(source, targetDir, "source.bin", onBytes = { _, _ -> chunks++ }, cancelled = {
+                chunks >= 1
+            })
+        }.exceptionOrNull()
+
+        assertTrue(failure is FmCancelled)
+        assertEquals("原目标内容", target.readText())
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-copy-") })
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-backup-") })
+    }
+
+    @Test
+    fun `完整覆盖成功后才替换旧目标`() {
+        val source = File(root, "source.txt").apply { writeText("新内容") }
+        val targetDir = File(root, "out").apply { mkdirs() }
+        val target = File(targetDir, "source.txt").apply { writeText("旧内容") }
+
+        store.copy(source, targetDir, "source.txt")
+
+        assertEquals("新内容", target.readText())
+        assertTrue(targetDir.listFiles().orEmpty().none { it.name.startsWith(".nycdesk-") })
+    }
+
+    @Test
+    fun `创建与重命名拒绝路径穿越和非法基名`() {
+        val outside = File(root.parentFile, "nycdesk-outside-${System.nanoTime()}")
+        val mkdirFailure = runCatching { store.makeDirectory(root, "../${outside.name}") }.exceptionOrNull()
+        assertTrue(mkdirFailure is IllegalArgumentException)
+        assertFalse(outside.exists())
+
+        val source = File(root, "safe.txt").apply { writeText("safe") }
+        val renameFailure = runCatching { store.rename(source, "../outside.txt") }.exceptionOrNull()
+        assertTrue(renameFailure is IllegalArgumentException)
+        assertTrue(source.exists())
+
+        val dotFailure = runCatching { store.makeDirectory(root, "..") }.exceptionOrNull()
+        assertTrue(dotFailure is IllegalArgumentException)
+    }
+
 }

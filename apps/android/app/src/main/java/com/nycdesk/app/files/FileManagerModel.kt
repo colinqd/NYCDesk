@@ -1,4 +1,4 @@
-package com.nycdesk.app.view
+package com.nycdesk.app.files
 
 /**
  * 文件管理页的纯逻辑：目录项、排序、多选、冲突、批量进度、路径与面包屑。
@@ -210,3 +210,35 @@ fun fmBreadcrumb(path: String): List<Pair<String, String>> {
     }
     return segments
 }
+
+
+/** 远端文件列表的 UI 无关快照。 */
+data class FmRemoteSnapshot(
+    val path: String = ".",
+    val root: String = "",
+    val entries: List<FsEntry> = emptyList(),
+    val loading: Boolean = false,
+    val errorText: String = "",
+    val available: Boolean = true,
+    val reason: String = "",
+    val hasMore: Boolean = false,
+)
+
+/** 用户在同名冲突对话框里的处置；放在共享层，批量执行逻辑不依赖 Android UI。 */
+data class FmConflictAnswer(val policy: FmConflict, val applyToAll: Boolean)
+
+/** 远端元数据操作命令；UI 只提交意图，网络层再把它映射成协议消息。 */
+sealed class FmRemoteMutation {
+    data class MakeDirectory(val path: String) : FmRemoteMutation()
+    data class Delete(val path: String, val recursive: Boolean) : FmRemoteMutation()
+    data class Rename(val path: String, val name: String) : FmRemoteMutation()
+    data class Move(val from: String, val to: String) : FmRemoteMutation()
+}
+
+/** 列表表头单元格的纯布局参数；宽度为 0 时使用权重布局。 */
+data class FmSortCellSpec(
+    val label: String,
+    val key: FmSortKey,
+    val weight: Float,
+    val width: Int = 0,
+)

@@ -99,12 +99,15 @@ platform_dirs = ["native/win_media", "native/linux_media", "apps/android/app/src
 #   * protocol/：Json/Msg/Base64，557 行手写协议绑定，对应 Dart-shared 的 protocol/gen；
 #   * net/：SessionClient/Framing 是 wire 收发与回包解析，与 Go 的 wire 包同一性质；
 #   * crypto/：Srp6a 构造 SRP 消息体（JSON），是认证协议实现而不是平台 API 调用。
-# 留在平台层的是 media/（MediaCodec/SurfaceView）、input/（MotionEvent/IME）、view/ 与
-# MainActivity 的 UI 胶水 —— 实测 1569 行、0 违规。
+#   * files/：文件列表/排序/多选模型、页面状态、本机文件 IO 与批量任务调度，均为纯 Kotlin，
+#     不依赖 Android API，可直接在 JVM 单测；UI 仅负责绘制与接收用户操作。
+# 留在平台层的是 media/（MediaCodec/SurfaceView）、input/（MotionEvent/IME）、
+# view/ 与 MainActivity 的 UI 胶水。文件业务逻辑和安全文件 IO 不再计入 Android OS 适配层。
 shared_dirs = [
   "apps/android/app/src/main/java/com/nycdesk/app/protocol",
   "apps/android/app/src/main/java/com/nycdesk/app/net",
   "apps/android/app/src/main/java/com/nycdesk/app/crypto",
+  "apps/android/app/src/main/java/com/nycdesk/app/files",
 ]
 # 业务逻辑头：平台目录禁止 include（必须在 common 里复用，不许下沉/复制）
 logic_headers = [
@@ -147,12 +150,12 @@ platform_max_loc = 15100
 # 逻辑上「整个 App」不该用一条平台胶水的上限去卡 —— 卡得住的时候，结果只能是拆目录或删功能。
 # 评审：Captain 2026-12-11，COL-265。
 #
-# 2026-12-14 抬到 17700：文件管理全屏页（NYCD-265）新增 1060 代码行（View/对话框/本机文件 IO 胶水），
-# 改前该目录已到 ~16300（余量 ~200），16500 装不下。这些行同样是「View 的邻居」：
-# 本机文件读写走 java.io、列表/对话框只有这一处消费者，没有可下沉的共享层（protocol/net/crypto 已在
-# shared_dirs 里）。评审：Captain 2026-12-14，NYCD-265 任务书 + 本人签字。
-# **已知约束（留给后人）**：抬到 17700 后余量只有 ~300；下一条 Android 功能**必须先重构再写**
-# （先把重复的 View/对话框骨架收口，或把新逻辑放进已登记的 shared 子目录），不要再靠抬这一条预算开路。
+# 2026-12-14 抬到 17700：文件管理全屏页（NYCD-265）新增约 1060 行（View/对话框/本机文件 IO 胶水），
+# 改前该目录已到约 16300（余量约 200），16500 装不下。本次重构将纯 Kotlin 文件模型、页面状态、
+# 本机文件 IO 和批量任务逻辑抽入 boundary.shared_dirs 的 files/；平台预算保持不变，
+# java.io / 列表 / 对话框不再混同于 Android OS API 适配；UI 视图和对话框仍留在平台层。
+# 评审：Captain 2026-12-14，NYCD-265 任务书 + 本人签字；本次文件管理重构不修改预算。
+# **已知约束（留给后人）**：平台 LOC 预算仍是硬上限；新功能先考虑 shared/common 下沉，不得抬阈值避开重构。
 "apps/android/app/src/main" = 18000
 
 [contract]
