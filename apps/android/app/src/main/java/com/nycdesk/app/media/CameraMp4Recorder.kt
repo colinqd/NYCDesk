@@ -3,6 +3,7 @@ package com.nycdesk.app.media
 import com.nycdesk.app.protocol.AnnexB
 import com.nycdesk.app.protocol.H264Mp4Sample
 import com.nycdesk.app.protocol.Mp4RecordingTimeline
+import com.nycdesk.app.files.Mp4TrackSampleValidator
 import com.nycdesk.app.protocol.ParameterSetCache
 
 import android.content.ContentValues
@@ -247,17 +248,20 @@ class H264Mp4Recorder(
                 format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
             else 8L * 1024L * 1024L
             require(capacity in 1L..64L * 1024L * 1024L) { "视频样本容量异常" }
-            val bytes = extractor.readSampleData(ByteBuffer.allocateDirect(capacity.toInt()), 0)
-            when {
-                bytes <= 0 -> "${kind.label}文件校验失败：无法读取首个视频样本"
-                extractor.sampleTime < 0L -> "${kind.label}文件校验失败：首个视频样本缺少有效时间戳"
-                extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0 ->
-                    "${kind.label}文件校验失败：首个视频样本不是同步关键帧"
-                durationUs <= 0L -> "${kind.label}文件校验失败：MP4 视频轨道时长为 0"
-                expectedDurationUs > 0L && durationUs + 1_000_000L < expectedDurationUs ->
-                    "${kind.label}文件校验失败：容器时长短于录制区间"
-                else -> null
+            val validator = Mp4TrackSampleValidator(writtenSamples, expectedDurationUs)
+            val sampleBuffer = ByteBuffer.allocateDirect(capacity.toInt())
+            while (true) {
+                val sampleSize = extractor.readSampleData(sampleBuffer.apply { clear() }, 0)
+                if (sampleSize < 0) break
+                val issue = validator.accept(
+                    sampleSize = sampleSize,
+                    presentationTimeUs = extractor.sampleTime,
+                    isSyncSample = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0,
+                )
+                if (issue != null) return "${kind.label}文件校验失败：$issue"
+                if (!extractor.advance()) break
             }
+            validator.finish(durationUs)?.let { "${kind.label}文件校验失败：$it" }
         } catch (t: Throwable) {
             "${kind.label}文件校验失败：${t.message ?: t.javaClass.simpleName}"
         } finally {
