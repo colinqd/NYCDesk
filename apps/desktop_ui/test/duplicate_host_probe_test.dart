@@ -399,7 +399,7 @@ void main() {
       expect(controller.phase, ControlledPhase.starting);
     });
 
-    test('有同身份宿主但不能接管：进入 conflict，给出一键重启，而不是红字死路', () async {
+    test('有挡路宿主：自动停掉并起自己那份（用户 2026-12-15：只需要一个，不再问）', () async {
       final FakeLauncher launcher = FakeLauncher();
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
         surveyResult: const HostInstanceSurvey(
@@ -417,13 +417,16 @@ void main() {
 
       await controller.allow();
 
-      expect(controller.phase, ControlledPhase.conflict);
-      expect(controller.conflicts.single.pid, 4242);
+      // 用户 2026-12-15 明令「只需要一个」：发现非本次拉起的实例直接停掉再起自己那份，
+      // 不再让用户在「停止并重新启动 / 取消」之间做选择（conflict 相位只留给停不掉的死路）。
+      expect(hostInstances.stopped.single.$1, 4242);
+      expect(controller.conflicts, isEmpty, reason: '能自动处理的不该留在冲突列表里');
       expect(controller.failureMessage, isNull, reason: '可处理的事不该显示成失败');
-      expect(launcher.started, isEmpty);
+      expect(launcher.codes.single, '246810');
+      expect(controller.phase, ControlledPhase.starting);
     });
 
-    test('一键重启：停掉冲突进程后起自己的宿主', () async {
+    test('无主宿主同样自动替换：停掉后起自己那份', () async {
       final FakeLauncher launcher = FakeLauncher();
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
         surveyResult: const HostInstanceSurvey(
@@ -440,13 +443,12 @@ void main() {
       addTearDown(controller.dispose);
 
       await controller.allow();
-      expect(controller.phase, ControlledPhase.conflict);
-
-      await controller.resolveConflict();
-
       expect(hostInstances.stopped.single.$1, 4242);
       expect(launcher.codes.single, '246810');
       expect(controller.phase, ControlledPhase.starting);
+
+      // resolveConflict 保留给「停不掉」的路径（见下一条），自动替换成功后不该再需要它。
+      expect(controller.conflicts, isEmpty);
     });
 
     test('停不掉旧的：如实报失败（这一条才是红字该出现的地方）', () async {
