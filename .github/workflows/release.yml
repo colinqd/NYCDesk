@@ -15,6 +15,7 @@ on:
       - "packaging/**"
       - "tools/build/**"
       - "tools/test/**"
+      - "DOC/plan/NYCDesk-实机验收清单-2026-12-15.md"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
