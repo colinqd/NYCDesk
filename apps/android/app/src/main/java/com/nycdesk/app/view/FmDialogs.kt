@@ -9,13 +9,11 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
-import com.nycdesk.app.files.FmConflict
-import com.nycdesk.app.files.FmConflictAnswer
-import com.nycdesk.app.files.LocalFileStore
-import com.nycdesk.app.files.fmConflictLabel
-import com.nycdesk.app.files.fmDescribeError
 import java.io.File
 import java.util.concurrent.CountDownLatch
+
+/** 用户在冲突对话框里的选择（[applyToAll] = 本批剩下的同名冲突不再问）。 */
+data class FmConflictAnswer(val policy: FmConflict, val applyToAll: Boolean)
 
 /**
  * 文件管理页的四个对话框：新建/改名/复制目标/删除确认，以及同名冲突。
@@ -45,84 +43,17 @@ class FmDialogs(private val context: Context, private val ui: Ui) {
             .show()
     }
 
-    /** 目录选择器：直接浏览可用文件夹，不再要求用户手输绝对路径。 */
-    fun pickDirectory(
-        start: File,
-        store: LocalFileStore,
-        allowedRoot: File,
-        onTarget: (File) -> Unit,
-    ) {
-        val rootPath = canonicalPath(allowedRoot)
-        fun show(directory: File) {
-            val directoryPath = canonicalPath(directory)
-            if (directoryPath != rootPath && !directoryPath.startsWith(rootPath + File.separator)) return
-            val listing = runCatching { store.list(directory).filter { it.isDir } }
-            if (listing.isFailure) {
-                AlertDialog.Builder(context)
-                    .setTitle("无法读取目标目录")
-                    .setMessage(fmDescribeError(listing.exceptionOrNull()!!))
-                    .setPositiveButton("返回", null)
-                    .show()
-                return
-            }
-            val folders = listing.getOrThrow()
-            val names = folders.map { it.name }.toTypedArray()
-            val parent = directory.parentFile?.takeIf {
-                it != directory && (canonicalPath(it) == rootPath || canonicalPath(it).startsWith(rootPath + File.separator))
-            }
-            AlertDialog.Builder(context)
-                .setTitle("选择目标文件夹")
-                .setMessage(directory.absolutePath)
-                .setItems(names) { _, which ->
-                    if (which in folders.indices) show(File(directory, folders[which].name))
-                }
-                .setNeutralButton(if (parent == null) "已到顶层" else "上一级") { _, _ ->
-                    if (parent != null) show(parent)
-                }
-                .setNegativeButton("取消", null)
-                .setPositiveButton("选择此处") { _, _ -> onTarget(directory) }
-                .show()
-        }
-        show(start)
-    }
-
-    private fun canonicalPath(file: File): String =
-        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-
-    fun promptRemoteTarget(initial: String, onTarget: (String) -> Unit) {
+    fun promptCopyTarget(initial: String, onTarget: (File) -> Unit) {
         val input = EditText(context).apply {
             setText(initial)
-            hint = "被控端相对路径，例如 Documents/Backup"
-            isSingleLine = true
+            hint = "目标目录（绝对路径）"
         }
-        val dialog = AlertDialog.Builder(context)
-            .setTitle("移动到被控端目录")
-            .setMessage("请输入被控端允许访问根目录下的相对路径。输入 . 表示根目录。")
+        AlertDialog.Builder(context)
+            .setTitle("复制到…")
             .setView(input)
             .setNegativeButton("取消", null)
-            .setPositiveButton("移动", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val raw = input.text.toString().trim().trim('/')
-                val segments = raw.split('/')
-                val invalid = raw.isNotEmpty() && raw != "." && (
-                    raw.contains(92.toChar()) ||
-                        segments.any { segment ->
-                            segment.isEmpty() || segment == "." || segment == ".." ||
-                                segment.contains(':') || segment.endsWith(' ') || segment.endsWith('.') ||
-                                segment.any { it.isISOControl() }
-                        }
-                    )
-                if (invalid) {
-                    input.error = "路径必须是安全的相对目录，不能包含 .、..、反斜杠或空路径段"
-                } else {
-                    onTarget(raw.ifEmpty { "." })
-                    dialog.dismiss()
-                }
-            }
-        }
-        dialog.show()
+            .setPositiveButton("复制") { _, _ -> onTarget(File(input.text.toString().trim())) }
+            .show()
     }
 
     fun confirmDelete(count: Int, directoryCount: Int, onConfirm: () -> Unit) {

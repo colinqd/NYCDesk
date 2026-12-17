@@ -1,16 +1,18 @@
 package com.nycdesk.app.view
 
 import android.content.Context
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.LinearLayout
 import android.widget.TextView
 import com.nycdesk.app.R
-import com.nycdesk.app.files.FmActionButtonSpec
-import com.nycdesk.app.files.FmButtonTone
 
-/** 文件管理页的小型视觉基础组件：统一文字、按钮状态与圆角背景。 */
+/**
+ * 文件管理页的两枚小控件（动作按钮与灰色说明）。
+ *
+ * 顶层函数而不是某个类的方法：这张页面的三块（外壳、列表、动作条）都要用它们，
+ * 挂到任何一块上都会让那一块的函数数顶到 detekt 的上限。
+ */
+
+/** 文件管理页里所有小字都是这一个形状：字号 + 调色板颜色；padding/gravity 由调用处补。 */
 fun fmText(context: Context, ui: Ui, text: String, sizeSp: Float, colorRes: Int): TextView =
     TextView(context).apply {
         this.text = text
@@ -21,72 +23,19 @@ fun fmText(context: Context, ui: Ui, text: String, sizeSp: Float, colorRes: Int)
 fun fmActionButton(
     context: Context,
     ui: Ui,
-    spec: FmActionButtonSpec,
-    onClick: () -> Unit,
-): TextView = fmText(
-    context,
-    ui,
-    spec.label,
-    12f,
-    when (spec.tone) {
-        FmButtonTone.PRIMARY -> R.color.nyc_primary
-        FmButtonTone.SECONDARY -> R.color.nyc_text
-        FmButtonTone.DANGER -> R.color.nyc_danger
-    },
-).apply {
-    gravity = Gravity.CENTER
-    minHeight = ui.dp(42)
-    setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
-    isEnabled = spec.enabled
-    alpha = if (spec.enabled) 1f else 0.42f
-    background = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = ui.dp(9).toFloat()
-        val fill = when (spec.tone) {
-            FmButtonTone.PRIMARY -> ui.color(R.color.nyc_primary_soft)
-            FmButtonTone.SECONDARY -> ui.color(R.color.nyc_surface)
-            FmButtonTone.DANGER -> ui.color(R.color.nyc_danger)
-        }
-        setColor(if (spec.enabled) fill else ui.color(R.color.nyc_bg))
-        setStroke(ui.dp(1), when (spec.tone) {
-            FmButtonTone.PRIMARY -> ui.color(R.color.nyc_primary_soft)
-            FmButtonTone.SECONDARY -> ui.color(R.color.nyc_border)
-            FmButtonTone.DANGER -> ui.color(R.color.nyc_danger)
-        })
-    }
-    setOnClickListener { if (spec.enabled) onClick() }
-}
-
-/** 路径栏/标题栏使用的紧凑按钮，与底部操作区保持同一色彩和触控规范。 */
-fun fmChromeActionButton(
-    context: Context,
-    ui: Ui,
     label: String,
+    enabled: Boolean,
     onClick: () -> Unit,
-): TextView = fmActionButton(
-    context,
-    ui,
-    FmActionButtonSpec(label, enabled = true),
-    onClick,
-).apply {
-    minHeight = ui.dp(40)
-    minWidth = ui.dp(48)
-    setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(7))
-    background = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = ui.dp(10).toFloat()
-        setColor(ui.color(R.color.nyc_surface))
-        setStroke(ui.dp(1), ui.color(R.color.nyc_border))
-    }
-    setTextColor(ui.color(R.color.nyc_text_muted))
-    layoutParams = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-    ).apply { marginStart = ui.dp(5) }
+): TextView = fmText(context, ui, label, 12f, R.color.nyc_primary).apply {
+    gravity = Gravity.CENTER
+    setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(10))
+    isEnabled = enabled
+    alpha = if (enabled) 1f else 0.45f
+    setOnClickListener { if (enabled) onClick() }
 }
 
 fun fmHint(context: Context, ui: Ui, text: String): TextView =
-    fmText(context, ui, text, 11f, R.color.nyc_text_muted).apply {
-        setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+    fmText(context, ui, text, 11f, R.color.nyc_text_weak).apply {
+        setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
         gravity = Gravity.START
     }

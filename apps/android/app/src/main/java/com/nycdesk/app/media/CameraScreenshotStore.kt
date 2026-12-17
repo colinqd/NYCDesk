@@ -13,14 +13,9 @@ import java.io.FileOutputStream
 /** Saves a bitmap snapshot into Pictures/NYCDesk without requesting broad storage access. */
 object CameraScreenshotStore {
     @Suppress("TooGenericExceptionCaught") // 写入失败时必须删除尚未发布的 MediaStore 项。
-    fun save(context: Context, bitmap: Bitmap, source: String = "camera"): Uri {
+    fun save(context: Context, bitmap: Bitmap): Uri {
         val app = context.applicationContext
-        val sourceTag = when (source) {
-            "camera" -> "camera"
-            "screen" -> "screen"
-            else -> throw IllegalArgumentException("不支持的截图来源")
-        }
-        val name = "NYCDesk-$sourceTag-${System.currentTimeMillis()}.png"
+        val name = "NYCDesk-camera-${System.currentTimeMillis()}.png"
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)

@@ -10,7 +10,8 @@ internal fun fmAction(context: Context, ui: Ui, spec: FmActionButtonSpec, onClic
     fmActionButton(
         context,
         ui,
-        spec,
+        spec.label,
+        spec.enabled,
         onClick,
     ).apply {
         layoutParams = LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply {
