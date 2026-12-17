@@ -3,17 +3,12 @@
 namespace nycdesk {
 namespace session {
 
-std::uint32_t ResolveReceiveSec(int configured_sec, std::uint32_t timeout_ms) {
-  if (configured_sec > 0) {
-    return static_cast<std::uint32_t>(configured_sec);
-  }
-  const std::uint32_t whole_seconds = timeout_ms / 1000u;
-  return whole_seconds == 0u ? 1u : whole_seconds;
+std::uint32_t ResolveReceiveSec(int configured_sec) {
+  return configured_sec > 0 ? static_cast<std::uint32_t>(configured_sec) : kUnlimitedReceiveSec;
 }
 
 int ParseReceiveSecSetting(const std::string& text) {
-  // 只认十进制正整数：外部配置写错时宁可退回默认 15 秒，也不要造出一个
-  // 「以为配上了、其实收到 0 秒就退」的会话。
+  // 只认十进制正整数：外部配置写错时回到常驻会话的不限时默认，避免把连接预算误当寿命。
   const std::size_t first = text.find_first_not_of(" \t");
   const std::size_t last = text.find_last_not_of(" \t");
   if (first == std::string::npos) {

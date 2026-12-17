@@ -40,6 +40,7 @@
 #include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/peer_session.hpp"
+#include "nycdesk/session/receive_budget.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 
@@ -814,8 +815,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   };
 
   const std::uint64_t run_budget_ms =
-      config.receive_sec > 0 ? static_cast<std::uint64_t>(config.receive_sec) * 1000ull
-                             : static_cast<std::uint64_t>(config.timeout_ms);
+      config.receive_sec == kUnlimitedReceiveSec
+          ? 0ull
+          : (config.receive_sec > 0 ? static_cast<std::uint64_t>(config.receive_sec) * 1000ull
+                                    : static_cast<std::uint64_t>(config.timeout_ms));
   const std::uint64_t interval_ms =
       config.stats_interval_sec > 0 ? static_cast<std::uint64_t>(config.stats_interval_sec) * 1000ull : 0ull;
   std::uint64_t last_report_ms = 0;
@@ -983,7 +986,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         last_complete_frame_us = loop_us;
       }
     }
-    if (now_ms - start_ms > run_budget_ms) {
+    if (run_budget_ms != 0ull && now_ms - start_ms > run_budget_ms) {
       std::fprintf(stderr, "client: 到达接收时长上限（已收 %llu 帧）\n",
                    static_cast<unsigned long long>(frames_done));
       break;
