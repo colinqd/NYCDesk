@@ -251,8 +251,7 @@ class H264Mp4Recorder(
             val validator = Mp4TrackSampleValidator(writtenSamples, expectedDurationUs)
             val sampleBuffer = ByteBuffer.allocateDirect(capacity.toInt())
             while (true) {
-                sampleBuffer.clear()
-                val sampleSize = extractor.readSampleData(sampleBuffer, 0)
+                val sampleSize = extractor.readSampleData(sampleBuffer.apply { clear() }, 0)
                 if (sampleSize < 0) break
                 val issue = validator.accept(
                     sampleSize = sampleSize,
