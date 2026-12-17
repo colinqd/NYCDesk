@@ -17,10 +17,13 @@ namespace session {
 // 显式配置的上限（24 小时）。见 ParseReceiveSecSetting 的理由。
 constexpr int kMaxReceiveSec = 24 * 60 * 60;
 
-// 常驻会话的接收时长预算（秒）：显式配置（>0）优先，否则沿用整轮超时折算的整秒，
-// 下限 1 秒。抽成纯函数是为了让「默认不变、配置生效」这条契约能被单测钉住——
-// 它原本只能靠起一次桌面壳、盯 15 秒看会话会不会自己断才能验证。
-std::uint32_t ResolveReceiveSec(int configured_sec, std::uint32_t timeout_ms);
+// 没有显式设置接收时长时，常驻会话持续运行，直到用户断开或链路失败。
+// UINT32_MAX 是内部「不限时」哨兵；运行器将它转换为 0ms 期限（不启用运行时长截止）。
+constexpr std::uint32_t kUnlimitedReceiveSec = 0xFFFFFFFFu;
+
+// 显式配置（>0）时按秒限时；未配置或配置无效时不限时。
+// 连接/握手超时由 ClientConfig::timeout_ms 单独负责，不能再复用为会话寿命。
+std::uint32_t ResolveReceiveSec(int configured_sec);
 
 // 解析外部配置里的秒数（NYCDESK_RECEIVE_SEC）：只接受十进制正整数，
 // 空串 / 非数字 / <=0 / 超过一天 一律返回 0（= 未配置，走默认）。

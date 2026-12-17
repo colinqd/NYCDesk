@@ -593,20 +593,14 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   config.count = (messages == 0) ? 1u : messages;
   // 0 = 与建立预算同一个数：会话既然有这么长去建立，就给它这么长去跑完这一轮（NYCD-250）。
   config.timeout_ms = (timeout_ms == 0) ? config.budget.total_ms : timeout_ms;
-  // 桌面常驻会话必须进入 RunClient 的视频接收分支（client_runner.cpp:565：
-  // frames>0 或 receive_sec>0 才调 RunVideoClient）。否则会退回 Input 回声
-  // 模式，把 host 发来的视频帧当成 Input 回声消息解码，得到"回声无法解码"
-  // 并结束会话，纹理永远收不到帧。设一个按时长收的预算（与 timeout 同量级，
-  // 保证 disconnect 至多等一轮即可收敛），让桌面壳持续收帧并 Present 到纹理。
-  // connect/connect_ex（非 persistent，messages 语义）保持原回声行为不变。
-  //
-  // 预算的来源只有两个：显式配置 NYCDESK_RECEIVE_SEC（正整数秒，上限一天），
-  // 否则沿用 timeout（默认 15 秒）。默认路径一个字节都没变——视觉验收
-  // V-D-06 那种「一个会话内连拍四张」的用法才需要显式延长。
+  // 桌面常驻会话必须进入 RunClient 的视频接收分支（frames>0 或 receive_sec>0）。
+  // persistent 表示会话一直运行到用户断开/链路失败；timeout_ms 只负责连接与握手预算，
+  // 不能同时充当会话寿命。只有显式设置 NYCDESK_RECEIVE_SEC（1 秒至 24 小时）才限时。
+  // 未设置或设置无效时使用 kUnlimitedReceiveSec，不限时；一次性 connect/connect_ex
+  // 仍保留原有 count/messages 语义。
   if (persistent) {
     config.receive_sec = nycdesk::session::ResolveReceiveSec(
-        nycdesk::session::ParseReceiveSecSetting(ReadEnvString("NYCDESK_RECEIVE_SEC")),
-        config.timeout_ms);
+        nycdesk::session::ParseReceiveSecSetting(ReadEnvString("NYCDESK_RECEIVE_SEC")));
     // 常驻会话挂输入注入队列：UI 线程 nd_send_input → 队列 → 会话线程泵出发送。
     auto injector = std::make_shared<nycdesk::session::InputInjector>();
     config.injector = injector;

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import os
 import sys
 import time
 from ctypes import POINTER, Structure, c_char_p, c_int32, c_uint16, c_uint32, c_void_p
@@ -67,6 +68,8 @@ def main() -> int:
     parser.add_argument("--code", required=True)
     parser.add_argument("--server-pin", required=True, help="信令服务器中间 CA 的 SPKI（64 hex）")
     parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--hold-after-frame", type=float, default=0.0,
+                        help="首帧后继续维持会话指定秒数；用于捕获固定 15 秒自动断流回归")
     parser.add_argument("--no-texture", action="store_true",
                         help="不建纹理（默认建，与桌面壳一致：帧只有落到纹理才会报尺寸）")
     args = parser.parse_args()
@@ -76,7 +79,10 @@ def main() -> int:
         print("--server 要写成 host:port", file=sys.stderr)
         return 2
 
-    lib = ctypes.WinDLL(args.dll)
+    # Windows Python 3.8+ does not implicitly search the target DLL directory for
+    # dependent native libraries. Load the main module while that directory is active.
+    with os.add_dll_directory(os.path.dirname(os.path.abspath(args.dll))):
+        lib = ctypes.WinDLL(os.path.abspath(args.dll))
     lib.nycdesk_create.restype = c_void_p
     lib.nycdesk_destroy.argtypes = [c_void_p]
     lib.nycdesk_set_event_callback.argtypes = [c_void_p, EVENT_T, c_void_p]
@@ -131,6 +137,10 @@ def main() -> int:
     if not args.no_texture:
         token = lib.nycdesk_texture_create(instance, 1280, 720)
         print(f"texture token={token}")
+        if token <= 0:
+            print("无法创建桌面共享纹理", file=sys.stderr)
+            lib.nycdesk_destroy(instance)
+            return 1
 
     started = time.monotonic()
     rc = lib.nycdesk_connect_via_signaling(
@@ -193,11 +203,47 @@ def main() -> int:
         lib.nycdesk_destroy(instance)
         return 1
 
+    # 首帧不是验收终点：persistent 会话必须在首帧后继续存活。
+    # 固定 15 秒回归曾把建连 timeout 错当成接收寿命；此处默认不额外等待，
+    # CI 会显式给 18 秒，跨过旧截止点并持续检查线程/会话状态。
+    hold_deadline = time.monotonic() + max(0.0, args.hold_after_frame)
+    while time.monotonic() < hold_deadline:
+        code = lib.nycdesk_last_error_code(instance)
+        if code != 0:
+            print(f"首帧后会话失败 code={code} message={lib.nycdesk_last_error(instance)!r}",
+                  file=sys.stderr)
+            lib.nycdesk_disconnect(instance)
+            lib.nycdesk_destroy(instance)
+            return 1
+        if not lib.nycdesk_session_running(instance):
+            print("首帧后会话线程提前退出", file=sys.stderr)
+            lib.nycdesk_disconnect(instance)
+            lib.nycdesk_destroy(instance)
+            return 1
+        if not lib.nycdesk_session_established(instance):
+            print("首帧后 established 状态丢失", file=sys.stderr)
+            lib.nycdesk_disconnect(instance)
+            lib.nycdesk_destroy(instance)
+            return 1
+        time.sleep(0.05)
+
     status = FrameStatus()
     status.struct_size = ctypes.sizeof(FrameStatus)
     lib.nycdesk_frame_status(instance, ctypes.byref(status))
+    if info_rc != NYCDESK_OK or info.used != 1 or info.server_pin_verified != 1:
+        print("信令 TLS pin 验证状态不正确", file=sys.stderr)
+        lib.nycdesk_disconnect(instance)
+        lib.nycdesk_destroy(instance)
+        return 1
+    if info.session_pin_from_lookup != 1:
+        print("会话证书 pin 未从信令 lookup 取得", file=sys.stderr)
+        lib.nycdesk_disconnect(instance)
+        lib.nycdesk_destroy(instance)
+        return 1
     print(f"first_frame_ms={first_frame_ms:.0f} frame={status.frame_width}x{status.frame_height}")
-    print("PASS：桌面主控经信令连上被控端并收到首帧")
+    print(f"post_frame_hold_ms={args.hold_after_frame * 1000:.0f} running="
+          f"{lib.nycdesk_session_running(instance)} established={lib.nycdesk_session_established(instance)}")
+    print("PASS：桌面主控经信令连上被控端、验证信令与会话证书 pin，且会话持续存活")
     lib.nycdesk_disconnect(instance)
     lib.nycdesk_destroy(instance)
     return 0

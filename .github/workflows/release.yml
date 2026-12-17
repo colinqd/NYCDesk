@@ -14,6 +14,7 @@ on:
       - "protocol/**"
       - "packaging/**"
       - "tools/build/**"
+      - "tools/test/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
@@ -61,6 +62,23 @@ jobs:
       - name: 构建开发证书工具（仅用于局域网验收）
         working-directory: server/signaling
         run: go build -trimpath -ldflags="-s -w" -o ../../build/win_media/nycdesk-devcert.exe ./cmd/devcert
+      - name: Windows host + client 经本机 TLS 信令实测（保持超过 15 秒）
+        shell: pwsh
+        run: |
+          python tools/test/windows_local_signaling_e2e.py `
+            --bin-dir build/win_media `
+            --work-dir "$env:RUNNER_TEMP\NYCDesk-signaling-e2e" `
+            --hold-after-frame 18
+      - name: 上传 Windows 信令端到端证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signaling-e2e-logs
+          path: |
+            ${{ runner.temp }}/NYCDesk-signaling-e2e/signaling-server.log
+            ${{ runner.temp }}/NYCDesk-signaling-e2e/controlled-host.log
+          if-no-files-found: ignore
+          retention-days: 30
       - name: 检查交付所需 native 文件
         shell: pwsh
         run: |
