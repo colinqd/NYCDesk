@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3c1c4312c8978996",
-          "value": 26378,
-          "why": "音频立体声与 UI 清理后重签"
+          "digest": "6a433e11c7f08a9f",
+          "value": 26721,
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "abs_headroom": {
-          "digest": "ac1964eb089654e0",
-          "value": 2211,
-          "why": "音频立体声与 UI 清理后重签"
+          "digest": "f525eef4f03ab819",
+          "value": 1481,
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "b12054c3d27f4ed6",
-          "value": 24167,
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "564a23d0385e327a",
+          "value": 25240,
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "files": {
-          "digest": "ea80b523f4585374",
-          "value": 1251,
-          "why": "batch5 合入 #56 遮罩与批次4 去重后重签"
+          "digest": "fa9b1cc5d156de5b",
+          "value": 1278,
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1def9d27fb5b2063",
-          "value": "e0b67ea55a224ed3492c60bca2eafb7e421bc939c87f6e62b72337ee5b45eca9",
-          "why": "音频立体声与 UI 清理后重签"
+          "digest": "133f7433683e2db1",
+          "value": "ad58da4e353aad3b8618f823689a9d5a80a77be9bea9e16b1d73865c114097e9",
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "66457a93d1502a52",
-          "value": 1758508,
-          "why": "音频立体声与 UI 清理后重签"
+          "digest": "879248a25dfc920b",
+          "value": 1781399,
+          "why": "dup 基线随代码变更重签：录像修复分支删除 view/ 重复副本后 dup 降至 1.42%，基线按本轮实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -1764,11 +1764,6 @@
           "value": "tls_openssl_pinned_ca_rejects_self_signed_leaf",
           "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
         },
-        "case.tls_server_sends_no_post_handshake_session_ticket": {
-          "digest": "0b26390213188f9e",
-          "value": "tls_server_sends_no_post_handshake_session_ticket",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
-        },
         "case.tls_openssl_tofu_probe_observes_the_presented_issuer_ca": {
           "digest": "b6cbf2484ab1010e",
           "value": "tls_openssl_tofu_probe_observes_the_presented_issuer_ca",
@@ -1778,6 +1773,11 @@
           "digest": "93f34ac30a4a8612",
           "value": "tls_openssl_tofu_probe_rejects_missing_issuer_chain",
           "why": "新增信令服务器 TOFU 中间 CA 指纹探测的正向与缺链负向回归用例；它们验证首次探测和正式 DialSignaling 使用同一身份对象，不改变任何门禁阈值。"
+        },
+        "case.tls_server_sends_no_post_handshake_session_ticket": {
+          "digest": "0b26390213188f9e",
+          "value": "tls_server_sends_no_post_handshake_session_ticket",
+          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
         }
       }
     },

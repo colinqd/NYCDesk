@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Bounded-queue H.264 recorder shared by the independent camera and desktop streams.
+ * 参数集与两路流（宽/高/SPS/PPS）都是逐项传的现场事实，收拢成对象只会多个壳。
  *
  * The caller owns stream selection: camera frames and desktop frames must never be mixed.
  * The first muxed sample is accepted only when both the wire keyframe flag and an actual IDR
@@ -34,7 +35,7 @@ import java.util.concurrent.TimeUnit
  * 另外：从 GOP 中间开始录、且一个样本都没写就 stop() 时，这台设备的 MediaMuxer 不报错、
  * 写出一个 stbl 为空的退化 moov——所以 stop() 时没收到 IDR 就按失败处理，宁可不出文件。
  */
-@Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 失败时必须统一回收 FD、muxer 与 pending 文件。
+@Suppress("TooGenericExceptionCaught", "LongParameterList") // MediaMuxer/MediaStore 失败必须统一回收；八个参数是现场事实（上下文/尺寸/两路参数集/流种类/回调），收拢成壳不减信息。
 class H264Mp4Recorder(
     context: Context,
     width: Int,

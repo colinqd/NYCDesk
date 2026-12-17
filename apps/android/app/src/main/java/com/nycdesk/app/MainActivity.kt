@@ -95,12 +95,10 @@ import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
-import com.nycdesk.app.net.FileBrowseText
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.RemoteDirSnapshot
-import com.nycdesk.app.net.RemoteEntry
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
 import com.nycdesk.app.net.TransferRow
@@ -194,7 +192,7 @@ import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.view.LocalFileStore
+import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
@@ -4888,9 +4886,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
-    @Suppress("TooGenericExceptionCaught") // 媒体存储边界：统一把平台 I/O 与权限异常反馈给用户。
-
     // ================= 远端桌面截图 / 录屏（用户 2026-12-15 明确语义） =================
     //
     // 与摄像头那两枚按钮**不是同一件事**：用户原话「远程画面里面的截图/录像按钮必须是对远程
@@ -4900,6 +4895,7 @@ class MainActivity : Activity() {
     //     并把桌面流自己的 SPS/PPS 写进 avcC —— 这正是摄像头录像「放不出来」的 P1 修法。
 
     /** 桌面截图：PixelCopy 拿 SurfaceView 当前这一帧。 */
+    @Suppress("TooGenericExceptionCaught") // MediaStore/IO 的平台异常统一转成可见错误；这里只做保存与提示。
     private fun captureRemoteScreenshot() {
         if (!::videoSurface.isInitialized || videoSurface.width <= 0 || videoSurface.height <= 0) {
             showError("桌面画面尚未就绪，无法截图")
@@ -4974,6 +4970,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("TooGenericExceptionCaught") // MediaStore/IO 的平台异常统一转成可见错误；这里只做保存与提示。
     private fun captureCameraScreenshot() {
         if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
             showError("摄像头当前没有画面，无法截图")
@@ -6359,6 +6356,8 @@ class MainActivity : Activity() {
         val delayMs = 1000L shl (autoReconnectAttempt - 1) // 1s → 2s → 4s
         note("回前台：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
         main.postDelayed({
+            // 四个条件缺一不可（连接态/忙/有过会话/非用户主动关），拆开反而各成一坨布尔。
+            @Suppress("ComplexCondition")
             if (!connected && !busy && hadSession && !userClosedSession) {
                 attemptConnect(simulated = false)
             }
@@ -10210,6 +10209,7 @@ class MainActivity : Activity() {
      * 不在这里写任何「点声音顺手也进画面」之类的组合动作 —— 五条通道互相独立正是这一批的
      * 唯一产品事实（见 `SessionControlTest`）；组合逻辑一旦进了点击回调，就再也测不红了。
      */
+    @Suppress("NestedBlockDepth") // when(5 通道) × 回调嵌套是产品结构本身，不是可再抽的层级。
     private fun onControlLaneTapped(lane: ControlLane) {
         val reason = when (lane) {
             ControlLane.DESKTOP -> sessionControl.toggleDesktop(controlLink)

@@ -5,7 +5,9 @@ import com.nycdesk.app.files.FmKind
 import com.nycdesk.app.files.FmSummary
 import com.nycdesk.app.files.fmUniqueName
 
+import com.nycdesk.app.files.FmCancelled
 import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmJob
 import com.nycdesk.app.files.FmConflict
 import com.nycdesk.app.files.fmDescribeError

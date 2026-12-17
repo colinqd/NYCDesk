@@ -10,6 +10,7 @@ import android.widget.Toast
 import com.nycdesk.app.R
 import java.io.File
 import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.files.FmSide
