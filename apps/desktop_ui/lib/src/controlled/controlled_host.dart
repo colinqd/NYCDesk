@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show debugPrint;
 
+import '../connect/connect_string.dart' show ConnectInputError, normalizePairCode;
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
@@ -73,8 +74,8 @@ class ControlledHostSignal {
   final String? peerName;
 
   /// `pair_code=<码> ... signaling=<addr>:<port>`：走信令注册成功后宿主报回的码。
-  /// 走信令时码由服务端发（或本机预设后由服务端确认），界面必须显示**这一个**，
-  /// 而不是界面上自己生成的随机码——两者不一致时用户拿着界面的码永远连不上。
+  /// 配对码由被控端本机设置并经服务器确认；界面必须显示**这一个**，
+  /// 而不是界面上临时生成的值——两者不一致时主控端永远查不到被控端。
   final String? pairCode;
 
   /// 这一行是信令注册成功后的回报：只有它为真才算「在线」（能被远端通过信令找到）。
@@ -125,8 +126,11 @@ ControlledHostSignal? parseControlledHostLine(String line) {
   }
   if (text.startsWith('pair_code=')) {
     final String? code = hostLineValue(text, 'pair_code');
-    // 只认 6 位数字：服务端的随机码与预设码都是这个形态，其它一律当成"没报"。
-    if (code == null || !RegExp(r'^[0-9]{6}$').hasMatch(code)) {
+    // 宿主输出的是规范化后的码：用连接页同一规则验证 6–64 位，不假定只能是数字。
+    if (code == null) return null;
+    try {
+      if (normalizePairCode(code) != code) return null;
+    } on ConnectInputError {
       return null;
     }
     return ControlledHostSignal(pairCode: code, signalingRegistered: text.contains('signaling='));
@@ -226,7 +230,7 @@ abstract class ControlledHostProcess {
 }
 
 abstract class ControlledHostLauncher {
-  /// 启动一个**只在本次授权内有效**的宿主；pairCode 是本地用户看到、口头转给主控端的 6 位码。
+  /// 启动一个**只在本次授权内有效**的宿主；pairCode 是本地用户看到、口头转给主控端的 6–64 位码。
   Future<ControlledHostProcess> start({required String pairCode});
 
   /// 这次授权**会**用哪份二进制、哪串参数。null = 说不上来（测试替身），此时一律不接管：

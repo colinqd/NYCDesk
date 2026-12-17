@@ -21,7 +21,8 @@ param(
     [string]$WorkDir = "",
     [int]$Frames = 30,
     [int]$TimeoutMs = 20000,
-    [string]$BinDir = ""
+    [string]$BinDir = "",
+    [string]$PairCode = "SIG12345"
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +77,8 @@ if (-not (Test-Path $HostExe)) { Write-Error "缺少 $HostExe（先构建 win_me
 if (-not (Test-Path $ClientExe)) { Write-Error "缺少 $ClientExe（先构建 win_media）"; exit 2 }
 if ($PinHex -notmatch '^[0-9a-fA-F]{64}$') { Write-Error "-PinHex 必须是 64 位 hex（信令证书 SPKI SHA-256）"; exit 2 }
 $PinHex = $PinHex.ToLowerInvariant()
+if ($PairCode -notmatch '^[A-Za-z0-9]{6,64}$') { Write-Error "-PairCode 必须是 6–64 位字母或数字"; exit 2 }
+$PairCode = $PairCode.ToUpperInvariant()
 
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $hostLog = Join-Path $WorkDir "cross-host.log"
@@ -102,21 +105,23 @@ try {
         "--listen", "0.0.0.0:47777",
         "--via-signaling", "127.0.0.1:$SignalPort",
         "--tls-pin", $PinHex,
+        "--require-code", $PairCode,
+        "--pair-code", $PairCode,
         "--insecure-plaintext",
         "--capture", "gdi", "--video", "--fps", "10", "--frames", "0",
         "--echo-input", "--print-port"
     )
 
-    $pairCode = $null
+    $pairCode = $PairCode
     for ($i = 0; $i -lt 150; $i++) {
         Start-Sleep -Milliseconds 100
         if ($hostProc.HasExited) { break }
         if (Test-Path $hostLog) {
-            $m = Select-String -Path $hostLog -Pattern "pair_code=(\d{6})" | Select-Object -First 1
-            if ($m) { $pairCode = $m.Matches[0].Groups[1].Value; break }
+            $m = Select-String -Path $hostLog -Pattern "pair_code=$([regex]::Escape($pairCode))\s+device_id=" | Select-Object -First 1
+            if ($m) { break }
         }
     }
-    if ($null -eq $pairCode) {
+    if (-not $m) {
         $tail = if (Test-Path "${hostLog}.err") { (Get-Content "${hostLog}.err" -Tail 5 -Encoding UTF8) -join " / " } else { "" }
         Add-Check "host 在 WSL 信令上完成 register 并拿到配对码" $false $tail
         throw "host 未注册成功"
