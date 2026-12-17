@@ -1,5 +1,15 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FmFailure
+import com.nycdesk.app.files.FmKind
+import com.nycdesk.app.files.FmSummary
+import com.nycdesk.app.files.fmUniqueName
+
+import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.FmJob
+import com.nycdesk.app.files.FmConflict
+import com.nycdesk.app.files.fmDescribeError
+
 import android.os.Handler
 import java.io.File
 import java.util.concurrent.ExecutorService

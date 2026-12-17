@@ -60,21 +60,18 @@ class ControllerPageTest {
     }
 
     @Test
-    fun fileUploadDownloadAndFileManagerActionsBelongToControlPage() {
-        val controlCard = section("private fun buildControlFileCard()", "private fun buildControlPage()")
-        assertTrue(controlCard.contains("barButton(\"上传到此处…\")"))
-        assertTrue(controlCard.contains("barButton(\"文件管理…\")"))
-        assertTrue(controlCard.contains("controlFileList"))
-        val remoteRow = section("private fun remoteEntryRow(entry: RemoteEntry)", "private fun downloadRemoteFile")
-        assertTrue(remoteRow.contains("barButton(\"下载\")"))
-        assertTrue(remoteRow.contains("downloadRemoteFile(entry.name)"))
+    fun fileEntryLivesInFileSheetAndControlCardStaysDeleted() {
+        // 用户 2026-12-16 明令：控制页那张「文件」卡整张删掉（不是隐藏——死代码必须清除），
+        // 文件入口只剩「文件」面板（发送文件 / 文件管理）与独立文件管理页。
+        assertFalse("控制页不许再构建文件卡", mainActivity.contains("buildControlFileCard()"))
+        assertFalse("死代码簇必须清干净", mainActivity.contains("remoteEntryRow"))
+        assertFalse("死代码簇必须清干净", mainActivity.contains("downloadRemoteFile"))
+        assertFalse("死代码簇必须清干净", mainActivity.contains("browseHint"))
 
         val remoteSheet = section("private fun buildFileSheet()", "private fun refreshInfoPanel()")
-        assertFalse(remoteSheet.contains("发送文件…"))
-        assertFalse(remoteSheet.contains("文件管理…"))
-        assertFalse(remoteSheet.contains("pickFileForSend"))
-        val send = section("private fun startFileSend", "private fun fileManagerRemoteSource")
-        assertFalse(send.contains("openFileSheet()"))
+        assertTrue("发送文件入口在文件面板", remoteSheet.contains("barButton(\"发送文件…\")"))
+        assertTrue("文件管理入口在文件面板", remoteSheet.contains("barButton(\"文件管理…\")"))
+        // 选完文件回到文件面板看进度：openFileSheet 就是文件面板本身，这条路径是合法的。
     }
 
     @Test
@@ -82,12 +79,11 @@ class ControllerPageTest {
         val cameraWindow = section("private fun buildCameraWindow()", "private fun cameraTitleBarPx()")
         assertTrue(cameraWindow.contains("toggleCameraRecording()"))
         val cameraVisibility = section("private fun applyCameraWindow()", "private val cameraWatchHandler")
-        assertTrue(cameraVisibility.contains("controlPane.visibility == View.VISIBLE"))
+        assertTrue("摄像头浮窗显隐必须由开关状态驱动", cameraVisibility.contains("cameraWindow.visibility = if (on) View.VISIBLE else View.GONE"))
 
-        val remotePane = section("private fun buildSessionPane()", "private fun buildCameraWindow()")
-        assertTrue(remotePane.contains("captureRemoteScreenshot()"))
-        assertTrue(remotePane.contains("toggleScreenRecording()"))
-        assertTrue(remotePane.contains("screenRecordButton"))
+        // 80a0 起：桌面截图 / 录屏挂在 7 槽底栏上（截图 / 录像两枚），不再是有名字的独立按钮。
+        assertTrue("录屏动作必须挂在底栏录像槽", mainActivity.contains("SessionDock.RECORD -> toggleScreenRecording()"))
+        assertTrue("截图动作必须挂在底栏截图槽", mainActivity.contains("SessionDock.SCREENSHOT -> captureRemoteScreenshot()"))
     }
 
     @Test

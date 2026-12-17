@@ -1,5 +1,8 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FmJob
+import com.nycdesk.app.files.FmSide
+
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup

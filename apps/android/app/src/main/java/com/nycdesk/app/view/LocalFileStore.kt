@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FsEntry
+
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream

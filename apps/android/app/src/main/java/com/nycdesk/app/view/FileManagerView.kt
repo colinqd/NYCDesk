@@ -9,36 +9,17 @@ import android.widget.ScrollView
 import android.widget.Toast
 import com.nycdesk.app.R
 import java.io.File
+import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.FmRemoteSnapshot
+import com.nycdesk.app.files.FmRemoteSource
+import com.nycdesk.app.files.FmSide
+import com.nycdesk.app.files.FmSelection
+import com.nycdesk.app.files.FsEntry
+import com.nycdesk.app.files.fmDescribeError
 
-/** 被控端目录的只读快照（由会话侧的 RemoteFileBrowser 推上来）。 */
-data class FmRemoteSnapshot(
-    val path: String = ".",
-    val root: String = "",
-    val entries: List<FsEntry> = emptyList(),
-    val loading: Boolean = false,
-    val errorText: String = "",
-    val available: Boolean = true,
-    val reason: String = "",
-)
+// FmRemoteSnapshot/FmRemoteSource 统一用 files/ 的版本（合并去重，本包不留复制）。
 
-/**
- * 被控端那一侧：浏览（`file_list` 已接入）+ 写操作（跨机复制/删除等，等待能力层 NYCD-264）。
- *
- * 拆成接口的理由与桌面端相同：页面只认「现在能不能列出 / 能不能写」这两个事实，
- * 不直接见协议；能力层落地时换一个实现，页面不用改。
- */
-interface FmRemoteSource {
-    fun snapshot(): FmRemoteSnapshot
-    fun start()
-    fun enter(name: String)
-    fun up()
-    fun refresh()
 
-    val opsAvailable: Boolean
-        get() = false
-    val opsReason: String
-        get() = "被控端的删除/移动/跨机复制还没有接入（等待能力层 NYCD-264）"
-}
 
 /**
  * 文件管理全屏页（手机没有「独立窗口」这个概念，所以是盖住控制页的一整页）。

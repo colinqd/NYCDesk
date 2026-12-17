@@ -31,13 +31,17 @@ class SessionDockTest {
             "槽位数超过上限就放不下 360dp 竖屏（每枚 48dp 是下限）",
             list.size <= SessionDock.SLOT_MAX,
         )
-        assertEquals("当前布局是 4 枚：键盘 / 鼠标 / 解锁 / 更多", 4, list.size)
+        // 2026-12-16 用户定的 7 槽工具条：键盘 / 鼠标 / 解锁 / 截图 / 录像 / 锁屏 / 更多。
+        assertEquals("当前布局是 7 枚：键盘 / 鼠标 / 解锁 / 截图 / 录像 / 锁屏 / 更多", 7, list.size)
         assertEquals(
             "槽位顺序就是用户的位置记忆，不许随状态跳：" + list.map { it.id },
             listOf(
                 SessionDock.KEYBOARD,
                 SessionDock.MOUSE,
                 SessionDock.UNLOCK,
+                SessionDock.SCREENSHOT,
+                SessionDock.RECORD,
+                SessionDock.LOCK_SCREEN,
                 SessionDock.MORE,
             ),
             list.map { it.id },
@@ -49,11 +53,12 @@ class SessionDockTest {
         val ids = slots().map { it.id }
         assertFalse("「详情」必须离开底栏（用户要求：详情放到更多菜单里）", ids.contains(SessionDock.DETAIL))
         assertTrue("「远程解锁」必须是一级入口（用户要求：详情按钮改为远程解锁按钮）", ids.contains(SessionDock.UNLOCK))
-        // 「改为」= 占它原来的位置：底栏尾部的顺序是 …解锁、更多，详情原本就在更多前面一格。
+        // 「更多」永远是最后一枚：尾部动作（断开/详情入口）位置记忆不动；7 槽之后
+        // 解锁与更多之间隔了截图/录像/锁屏，不再紧挨。
         assertEquals(
-            "解锁必须紧挨在「更多」前面那一格 —— 那正是「详情」原来待的地方",
+            "「更多」必须是最后一枚 —— 断开入口的位置记忆不许漂移",
             SessionDock.MORE,
-            ids[ids.indexOf(SessionDock.UNLOCK) + 1],
+            ids.last(),
         )
         // 详情抽屉本身还在（只是入口换了地方），所以它的槽位 id 还必须是「更多」抽屉里的一行。
         assertTrue(
@@ -165,10 +170,14 @@ class SessionDockTest {
     @Test
     fun `上限不是当前布局的快照`() {
         // 反向证据：上限必须比现在的布局**宽**，否则「放得下」这条判据以后再也不会红。
-        assertTrue(
-            "SLOT_MAX 必须给未来留位（当前 4 枚，上限 ${SessionDock.SLOT_MAX}）",
-            SessionDock.SLOT_MAX > slots().size,
+        // 360dp 竖屏 / 48dp 每枚 = 物理上限 7 枚；当前 7 槽布局恰好占满。上限是
+        // 物理天花板而不是布局快照：想加第 8 枚，先证明 360dp 放得下，再改这里。
+        assertEquals(
+            "SLOT_MAX 是 360dp 竖屏的物理上限（48dp × 7）",
+            7,
+            SessionDock.SLOT_MAX,
         )
+        assertTrue(slots().size <= SessionDock.SLOT_MAX)
         assertTrue(slots().size > SessionDock.LEVEL_ONE.size)
     }
 

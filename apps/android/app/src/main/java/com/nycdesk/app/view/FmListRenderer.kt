@@ -1,5 +1,12 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FmPageState
+import com.nycdesk.app.files.FmSide
+import com.nycdesk.app.files.FmSort
+import com.nycdesk.app.files.FmSortKey
+import com.nycdesk.app.files.FmSelection
+import com.nycdesk.app.files.FsEntry
+
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View

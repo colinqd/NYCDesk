@@ -1,5 +1,7 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.files.FsEntry
+
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

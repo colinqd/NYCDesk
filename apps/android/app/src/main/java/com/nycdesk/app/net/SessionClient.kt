@@ -9,13 +9,14 @@ import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
-import com.nycdesk.app.media.ParameterSetCache
+import com.nycdesk.app.protocol.ParameterSetCache
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.HostAudioMsg
 import com.nycdesk.app.protocol.CursorMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileBrowseMsg
+import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
@@ -474,6 +475,10 @@ class SessionClient(
     @Volatile
     var onFileBrowse: ((FileBrowseMsg.Inbound) -> Unit)? = null
 
+    /** 文件管理写操作（schema_rev 31）：mkdir/delete/move/rename 的远端应答与复制事件。 */
+    @Volatile
+    var onFileOps: ((FileOpsMsg.Inbound) -> Unit)? = null
+
     /**
      * 光标通道（schema_rev 26，NYCD-201）：高频位置。在**读线程**上回调，只更新状态，别碰 UI。
      *
@@ -578,27 +583,40 @@ class SessionClient(
             // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
             // 一直涨到下一场比赛没人来取。
             if (consumeViewportAckIfAny(text)) return
-            // 文件管理器（schema_rev 30）：判别键是 reply（请求与应答共用一条消息）。
-            // 必须排在文件族之前还是之后都行（两者键不相交），但必须排在 pending 之前 ——
-            // 浏览应答是"谁在等它"的回包，进了 pending 就没人取。
-            if (text.contains("\"reply\"")) {
-                val browse = FileBrowseMsg.parse(text)
-                if (browse != null) {
-                    onFileBrowse?.invoke(browse)
-                    return
-                }
-            }
-            // 文件族同理，但更不能进 pending：一次 100 MB 的传输是几千条消息，
-            // 而文件会话里没有人调 readEcho —— 那个队列会一路涨到会话结束。
-            if (text.contains("\"transfer_id\"")) {
-                val file = FileMsg.parse(text)
-                if (file != null) {
-                    onFileMessage?.invoke(file)
-                    return
-                }
-            }
+            if (dispatchFileManagerMessage(text)) return
             pending.add(text)
         }
+    }
+
+    /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
+    private fun dispatchFileManagerMessage(text: String): Boolean {
+        if (text.contains("reply")) {
+            val browse = FileBrowseMsg.parse(text)
+            if (browse != null) {
+                onFileBrowse?.invoke(browse)
+                return true
+            }
+            val operation = FileOpsMsg.parse(text)
+            if (operation != null) {
+                onFileOps?.invoke(operation)
+                return true
+            }
+        }
+        if (text.contains("copy_id")) {
+            val operation = FileOpsMsg.parse(text)
+            if (operation != null) {
+                onFileOps?.invoke(operation)
+                return true
+            }
+        }
+        if (text.contains("transfer_id")) {
+            val file = FileMsg.parse(text)
+            if (file != null) {
+                onFileMessage?.invoke(file)
+                return true
+            }
+        }
+        return false
     }
 
     /**
