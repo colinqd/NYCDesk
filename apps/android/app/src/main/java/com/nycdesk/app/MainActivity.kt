@@ -34,7 +34,6 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.ScaleGestureDetector
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
@@ -45,6 +44,7 @@ import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
@@ -84,26 +84,26 @@ import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CameraPlayback
-import com.nycdesk.app.media.H264Mp4Recorder
+import com.nycdesk.app.media.CameraMp4Recorder
 import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
-import com.nycdesk.app.protocol.ParameterSetCache
+import com.nycdesk.app.media.ParameterSetCache
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
+import com.nycdesk.app.net.FileBrowseText
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
-import com.nycdesk.app.net.RemoteEntry
 import com.nycdesk.app.net.RemoteDirSnapshot
-import com.nycdesk.app.net.FileBrowseText
-import com.nycdesk.app.net.FmSessionBridge
+import com.nycdesk.app.net.RemoteEntry
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
+import com.nycdesk.app.net.TransferRow
 import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
@@ -190,13 +190,11 @@ import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
-import com.nycdesk.app.view.fmHint
-import com.nycdesk.app.view.fmText
-import com.nycdesk.app.files.FmRemoteSource
+import com.nycdesk.app.view.FmRemoteSnapshot
+import com.nycdesk.app.view.FmRemoteSource
+import com.nycdesk.app.view.FsEntry
 import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.files.FmRemoteSnapshot
-import com.nycdesk.app.files.LocalFileStore
-import com.nycdesk.app.net.FmRemoteOperations
+import com.nycdesk.app.view.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
@@ -299,6 +297,8 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
+private const val AUTO_RECONNECT_MAX = 3
+
 class MainActivity : Activity() {
     // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
     // 角色现在由当前页决定（主控端 / 被控端两页各一份），不再是同一屏上的两张卡片。
@@ -464,14 +464,17 @@ class MainActivity : Activity() {
     private val controlSwitches = mutableMapOf<ControlLane, android.widget.Switch>()
 
     private lateinit var controlFileBody: LinearLayout
-    private lateinit var controlFilePath: TextView
-    private lateinit var controlFileUp: TextView
-    private lateinit var controlFileList: LinearLayout
-    private var remoteDir = RemoteDirSnapshot()
+    private lateinit var controlFileEmpty: TextView
+    private lateinit var controlFileOffers: LinearLayout
+    private lateinit var controlFileRows: LinearLayout
     // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
+    private lateinit var controlFilePath: TextView
+    private lateinit var controlFileError: TextView
+    private lateinit var controlFileList: LinearLayout
     // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
+    private lateinit var controlFileUp: TextView
     private var remoteBrowser: RemoteFileBrowser? = null
-    private var remoteFileOperations: FmRemoteOperations? = null
+    private var remoteDir = RemoteDirSnapshot()
     /// 这一次 SAF 选文件要落到哪个远端目录（"" = 被控端的默认接收目录）。
     private var pendingUploadTarget: String = ""
 
@@ -521,6 +524,16 @@ class MainActivity : Activity() {
     /** 画面真实宽高比：窗口高度由它推出，所以缩放不会把画面拉变形。 */
     private var cameraAspect = CameraWindowLayout.DEFAULT_ASPECT
 
+    // ---- 远端桌面（不是摄像头）的截图/录屏：用户 2026-12-15 明确要求的语义 ----
+    /** 桌面流的 SPS/PPS：录像的 avcC 要靠它，缺了就是「放不出来」的 MP4。 */
+    private val desktopSets = com.nycdesk.app.media.ParameterSetCache()
+    /** 桌面录屏器（null = 没在录）。 */
+    private var desktopRecorder: com.nycdesk.app.media.CameraMp4Recorder? = null
+    /** 桌面录屏的开始时刻（用来给状态行报时长）。 */
+    private var desktopRecordStartedAt = 0L
+    /** 会话期的部分唤醒锁：屏幕熄灭后 CPU 不许睡，否则心跳线程停摆、对端 9s 判死。 */
+    private var sessionWakeLock: android.os.PowerManager.WakeLock? = null
+
     /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
     private lateinit var sessionHost: FrameLayout
     private val cameraDecoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
@@ -539,13 +552,8 @@ class MainActivity : Activity() {
     private var cameraLastSize: VideoSize? = null
     private lateinit var cameraTitle: TextView
     private lateinit var cameraRecordButton: TextView
-    @Volatile private var cameraRecorder: H264Mp4Recorder? = null
+    @Volatile private var cameraRecorder: CameraMp4Recorder? = null
     @Volatile private var cameraRecordingToken: Any? = null
-    /** 远程桌面录屏与摄像头录像各自持有录制器、状态和文件，不共享录制源。 */
-    private lateinit var screenRecordButton: TextView
-    @Volatile private var screenRecorder: H264Mp4Recorder? = null
-    @Volatile private var screenRecordingToken: Any? = null
-    private var cameraWasOn = false
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -572,6 +580,9 @@ class MainActivity : Activity() {
     // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     private var filePanel: LinearLayout? = null
+    private var fileRowsContainer: LinearLayout? = null
+    private var fileOffersContainer: LinearLayout? = null
+    private var fileEmptyHint: TextView? = null
     private var fileTransfer: FileTransferController? = null
     private var fileSnapshot = FileTransferSnapshot()
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
@@ -688,8 +699,6 @@ class MainActivity : Activity() {
 
     /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
     private var remoteVideoSize: VideoSize? = null
-    /** 桌面 H.264 参数集独立缓存：供远程桌面 MP4 录屏使用，不借用摄像头流参数。 */
-    private val desktopParameterSets = ParameterSetCache()
     // ---- 可视区上报（schema_rev 22）----
     // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
     /**
@@ -1061,6 +1070,13 @@ class MainActivity : Activity() {
      * 完全相反（等在前台重试 vs 去查被控端）。只在这一刻成立，所以每次连接开始时清零。
      */
     private var connectWentBackground = false
+    /** 这次运行里是否真的连上过（决定回前台要不要自动重连）。 */
+    private var hadSession = false
+    /** 用户主动断开（点「断开」/通知栏断开）：置位后不再自动重连。 */
+    private var userClosedSession = false
+    /** 回前台自动重连的尝试次数（连上就清零）。 */
+    private var autoReconnectAttempt = 0
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
     private lateinit var droppedOverlay: View
@@ -3133,6 +3149,10 @@ class MainActivity : Activity() {
      */
     private fun onDockSlotTapped(id: String) {
         when (id) {
+            // 用户 2026-12-15：这三枚要放进浮动工具条里，且点了必须有实际动作。
+            SessionDock.SCREENSHOT -> captureDesktopScreenshot()
+            SessionDock.RECORD -> toggleDesktopRecording()
+            SessionDock.LOCK_SCREEN -> onLockScreenTapped()
             SessionDock.UNLOCK -> onUnlockSlotTapped()
             else -> applyOverlay(overlay.tap(id), "dock_" + id)
         }
@@ -4068,6 +4088,13 @@ class MainActivity : Activity() {
     // ---------- 文件传输面板（NYCD-141）：入口 / 选文件 / 进度 / 结局 ----------
 
     /**
+     * 「发送文件」这一条路要把面板打开：SAF 回来时用户最迟一次点击内就该看到东西。
+     */
+    private fun openFileSheet() {
+        applyOverlay(SessionOverlay(file = true), "file")
+    }
+
+    /**
      * 让系统文件选择器出马（SAF `ACTION_OPEN_DOCUMENT`）。
      *
      * 为什么不用 `GET_CONTENT`：`OPEN_DOCUMENT` 给的是**长期可读的 content URI** 与真实
@@ -4125,7 +4152,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
             return
         }
-        // 选文件入口来自控制页；上传进度直接回显在控制页文件卡，不跳到远程画面抽屉。
+        openFileSheet()
         fileIo.execute {
             val source = try {
                 ContentFileSource.open(contentResolver, uri)
@@ -4153,13 +4180,28 @@ class MainActivity : Activity() {
      * 只在出错时显示说明文字（用户明确要求过）：正常状态只有"路径 + 项 + 传输行"三样。
      * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
      */
-    /** 被控端文件源：浏览、元数据写操作与单文件收发分别走对应的会话能力。 */
-    private fun fileManagerRemoteSource(): FmRemoteSource = FmSessionBridge(
-        browser = remoteBrowser,
-        operations = remoteFileOperations,
-        transfers = fileTransfer,
-        onPickUpload = ::pickFileForSend,
-    )
+    /** 文件管理页里「被控端」那一侧的数据源（浏览已接入；写操作等能力层）。 */
+    private fun fileManagerRemoteSource(): FmRemoteSource = object : FmRemoteSource {
+        override fun snapshot(): FmRemoteSnapshot = fileManagerRemoteSnapshot()
+        override fun start() { remoteBrowser?.start() }
+        override fun enter(name: String) { remoteBrowser?.enter(name) }
+        override fun up() { remoteBrowser?.up() }
+        override fun refresh() { remoteBrowser?.refresh() }
+    }
+
+    private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
+        val browser = remoteBrowser
+            ?: return FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
+        val current = browser.current
+        return FmRemoteSnapshot(
+            path = current.path,
+            root = current.root,
+            entries = current.entries.map { FsEntry(it.name, it.size, it.isDir) },
+            loading = current.loading,
+            errorText = current.errorText,
+            available = true,
+        )
+    }
 
     /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。 */
     private fun openFileManager() {
@@ -4190,71 +4232,136 @@ class MainActivity : Activity() {
 
     private fun renderRemoteDir(snapshot: RemoteDirSnapshot) {
         remoteDir = snapshot
-        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSource().snapshot())
+        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSnapshot())
         if (!::controlFileList.isInitialized) return
         controlFilePath.text = FileBrowseText.location(snapshot.root, snapshot.path)
         controlFileUp.isEnabled = !snapshot.atRoot && !snapshot.loading
+        controlFileError.visibility = if (snapshot.errorText.isEmpty()) View.GONE else View.VISIBLE
+        controlFileError.text = snapshot.errorText
         controlFileList.removeAllViews()
-        snapshot.errorText.takeIf { it.isNotEmpty() }?.let {
-            controlFileList.addView(fmHint(this, ui, it))
-        }
-        if (snapshot.entries.isEmpty()) {
-            val message = when {
-                snapshot.loading -> "正在读取远端目录…"
-                snapshot.errorCode.isEmpty() -> "这个目录是空的"
-                snapshot.errorText.isEmpty() -> "无法读取远端目录"
-                else -> ""
-            }
-            if (message.isNotEmpty()) controlFileList.addView(fmHint(this, ui, message))
+        if (snapshot.loading && snapshot.entries.isEmpty()) {
+            controlFileList.addView(browseHint("正在读取远端目录…"))
             return
         }
-        snapshot.entries.forEach { controlFileList.addView(remoteEntryRow(it)) }
-        if (snapshot.hasMore) controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() })
+        if (snapshot.entries.isEmpty() && snapshot.errorCode.isEmpty()) {
+            // 空目录是状态，不是错误：一行灰字说明，不占整块面板。
+            controlFileList.addView(browseHint("这个目录是空的"))
+            return
+        }
+        for (entry in snapshot.entries) {
+            controlFileList.addView(remoteEntryRow(entry))
+        }
+        if (snapshot.hasMore) {
+            controlFileList.addView(barButton("加载更多…") { remoteBrowser?.loadMore() }.apply {
+                contentDescription = "加载下一页目录项"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            })
+        }
     }
 
+    private fun browseHint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTextColor(ui.color(R.color.nyc_text_muted))
+        setPadding(0, dp(6), 0, dp(6))
+    }
+
+    /**
+     * 目录里的一行：名字 + 大小/类型；目录整行可点（进入），文件右侧「下载」。
+     *
+     * 为什么目录不用按钮：目录的唯一动作就是"进去"，而一整行都是可点面比一个小箭头好点得多
+     * （与通道行同一条理由）。文件必须有一个显式按钮：点一下就从对面拉几百 MB，不该由
+     * "不小心碰到某一行"触发。
+     */
     private fun remoteEntryRow(entry: RemoteEntry): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(LANE_ROW_DP)
         }
-        val labels = LinearLayout(this).apply {
+        val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addView(fmText(this@MainActivity, ui, entry.name, 14f, R.color.nyc_text).apply {
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-            }, ui.matchWrap())
-            addView(fmText(this@MainActivity, ui, FileBrowseText.entrySubtitle(entry), 11f, R.color.nyc_text_muted))
         }
-        row.addView(labels)
+        texts.addView(TextView(this).apply {
+            text = entry.name
+            textSize = 14f
+            setTextColor(ui.color(R.color.nyc_text))
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }, ui.matchWrap())
+        texts.addView(TextView(this).apply {
+            text = FileBrowseText.entrySubtitle(entry)
+            textSize = 11f
+            setTextColor(ui.color(R.color.nyc_text_muted))
+        }, ui.matchWrap())
+        row.addView(texts)
         if (entry.isDir) {
             row.isClickable = true
             row.isFocusable = true
             row.contentDescription = "进入目录 " + entry.name
             row.setOnClickListener { remoteBrowser?.enter(entry.name) }
-            row.addView(fmText(this, ui, "›", 18f, R.color.nyc_text_muted))
+            row.addView(TextView(this).apply {
+                text = "›"
+                textSize = 18f
+                setTextColor(ui.color(R.color.nyc_text_muted))
+                setPadding(dp(8), 0, dp(4), 0)
+            })
         } else {
-            row.addView(barButton("下载") { downloadRemoteFile(entry.name) })
+            row.addView(barButton("下载") { downloadRemoteFile(entry.name) }.apply {
+                contentDescription = "下载 " + entry.name + " 到手机"
+            })
         }
         return row
     }
 
+    /**
+     * 从远端列表里点一份文件：发 file_get，字节由对端的 file_offer 起头（同一个窗口信用实现）。
+     * 同一时刻只允许一份传输在跑 —— 拒绝时如实提示，不排队（排队只会让用户以为没点到）。
+     */
     private fun downloadRemoteFile(name: String) {
         val path = com.nycdesk.app.protocol.FileBrowseMsg.childPath(remoteDir.path, name)
-        val controller = fileTransfer ?: return Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
-        if (!controller.requestDownload(path, controller.resumeOffsetFor(path.substringAfterLast('/')))) {
+        val controller = fileTransfer
+        if (controller == null) {
+            Toast.makeText(this, "当前没有会话，无法下载", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 续传起点 = 本地 .part 的长度：断掉的那次留下多少，就从多少开始，而不是重头下。
+        val name = path.substringAfterLast('/')
+        if (!controller.requestDownload(path, controller.resumeOffsetFor(name))) {
             Toast.makeText(this, "还有一份文件在传，等它结束再下载", Toast.LENGTH_SHORT).show()
         }
     }
 
+
     private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
         fileSnapshot = snapshot
         updateDockStates()
+        fillTransferLists(fileRowsContainer, fileOffersContainer, fileEmptyHint, snapshot)
         // 控制页里那份面板（COL-267）：同一份快照画两处，面板在哪一页打开都看得见同一条进度。
-        fileManagerView?.onTransferSnapshot(snapshot)
+        if (::controlFileRows.isInitialized) {
+            fillTransferLists(controlFileRows, controlFileOffers, controlFileEmpty, snapshot)
+        }
         noteFileRejection(snapshot)
         applyControlUi()
+    }
+
+    /** 把一份快照画进一组（行 / 要约 / 空提示）控件。两处面板共用，避免第二份渲染逻辑漂移。 */
+    private fun fillTransferLists(
+        rows: LinearLayout?,
+        offers: LinearLayout?,
+        empty: TextView?,
+        snapshot: FileTransferSnapshot,
+    ) {
+        if (rows == null || offers == null) return
+        rows.removeAllViews()
+        for (row in snapshot.rows) rows.addView(fileRowView(row))
+        offers.removeAllViews()
+        for (offer in snapshot.offers) offers.addView(fileOfferView(offer))
+        empty?.visibility =
+            if (snapshot.rows.isEmpty() && snapshot.offers.isEmpty()) View.VISIBLE else View.GONE
     }
 
     /**
@@ -4274,6 +4381,85 @@ class MainActivity : Activity() {
         sessionControl.onFileRejected(hit.detail)
     }
 
+    /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
+    private fun fileRowView(row: TransferRow): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        column.addView(TextView(this).apply {
+            text = row.name
+            textSize = 13f
+            setTextColor(Color.parseColor("#E6EDF3"))
+            isSingleLine = true
+        })
+        column.addView(TextView(this).apply {
+            text = FileTransferText.progress(
+                row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
+            )
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        column.addView(TextView(this).apply {
+            text = FileTransferText.status(row)
+            textSize = 11f
+            // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在面板上一眼分得开。
+            setTextColor(
+                Color.parseColor(
+                    when (row.stage) {
+                        TransferStage.FAILED -> "#F85149"
+                        TransferStage.CANCELLED -> "#D29922"
+                        TransferStage.DONE -> "#3FB950"
+                        else -> "#58A6FF"
+                    },
+                ),
+            )
+        })
+        if (row.active && row.stage != TransferStage.HASHING) {
+            column.addView(barButton("取消发送") { fileTransfer?.cancel(row.id) }.apply {
+                contentDescription = "取消发送 " + row.name
+            })
+        }
+        return column
+    }
+
+    /**
+     * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
+     *
+     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
+     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型，而
+     * "按下去会怎样"必须写在按钮旁边。
+     */
+    private fun fileOfferView(offer: com.nycdesk.app.net.IncomingOffer): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        column.addView(TextView(this).apply {
+            text = FileTransferText.offer(offer.name, offer.size)
+            textSize = 12f
+            setTextColor(Color.parseColor("#E6EDF3"))
+        })
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        row.addView(barButton("接收") { fileTransfer?.decideOffer(offer.id, accept = true) }.apply {
+            contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
+        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
+        row.addView(barButton("拒绝") { fileTransfer?.decideOffer(offer.id, accept = false) }.apply {
+            contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
+        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
+        column.addView(row)
+        column.addView(TextView(this).apply {
+            text = "接收需要下一版（本版只有发送）；点「接收」会如实告诉对方本机暂不支持"
+            textSize = 10f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(2), 0, 0)
+        })
+        return column
+    }
+
     /**
      * 建文件面板：标题栏（抓手 / 标题 / 关闭）+ 发送按钮 + 接收要约区 + 传输列表。
      *
@@ -4287,13 +4473,38 @@ class MainActivity : Activity() {
      * 是两次不同时期贴上去的。
      */
     private fun buildFileSheet(): LinearLayout {
-        val sheet = sheetContainer("文件管理入口", "关闭文件管理入口")
-        sheet.addView(TextView(this).apply {
-            text = "文件上传、下载和目录管理已移至会话控制页的「文件」卡片。"
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_text_muted))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        val sheet = sheetContainer("文件", "关闭文件面板")
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        val pick = barButton("发送文件…") { pickFileForSend() }.apply {
+            contentDescription = "发送文件：打开系统文件选择器"
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
+        }
+        body.addView(pick)
+        body.addView(barButton("文件管理…") { openFileManager() }.apply {
+            contentDescription = "打开文件管理：本机与被控端"
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
         })
+        fileEmptyHint = TextView(this).apply {
+            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, dp(8), 0, 0)
+        }
+        body.addView(fileEmptyHint)
+        fileOffersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(fileOffersContainer)
+        fileRowsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(fileRowsContainer)
+        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
         filePanel = sheet
         return sheet
     }
@@ -4599,36 +4810,6 @@ class MainActivity : Activity() {
         }
         stage.addView(unencryptedBadge)
 
-        // 远程桌面专属操作：截图取远端 Surface，录屏取 stream_id=0 的 H.264 帧。
-        // 摄像头的截图/录像按钮仍留在控制页摄像头浮窗，不与桌面录屏混用。
-        val screenActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = roundedBox(Color.parseColor("#CC0D1117"))
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            elevation = dp(28).toFloat()
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                topMargin = dp(40)
-                rightMargin = dp(8)
-            }
-        }
-        screenActions.addView(barButton("截图") { captureRemoteScreenshot() }.apply {
-            contentDescription = "保存 Windows 远程桌面截图"
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(dp(54), dp(36))
-        })
-        screenRecordButton = barButton("录屏") { toggleScreenRecording() }.apply {
-            contentDescription = "开始 Windows 远程桌面录屏"
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(dp(54), dp(36))
-        }
-        screenActions.addView(screenRecordButton)
-        stage.addView(screenActions)
-
         // ---- 面板与底栏（NYCD-142）----
         //
         // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
@@ -4824,6 +5005,81 @@ class MainActivity : Activity() {
 
     /** 复位：回到默认位置与大小（用户把窗口拖丢了、缩到看不清时的兜底）。 */
     @Suppress("TooGenericExceptionCaught") // 媒体存储边界：统一把平台 I/O 与权限异常反馈给用户。
+
+    // ================= 远端桌面截图 / 录屏（用户 2026-12-15 明确语义） =================
+    //
+    // 与摄像头那两枚按钮**不是同一件事**：用户原话「远程画面里面的截图/录像按钮必须是对远程
+    // 桌面的录像和截图」。所以这里做的是：
+    //   * 截图：从视频 SurfaceView 用 PixelCopy 拷一帧 → PNG（相册 Pictures/NYCDesk）；
+    //   * 录屏：把**桌面流**的 H.264 帧直接封装成 MP4（不重编码），重建时先要一颗 IDR，
+    //     并把桌面流自己的 SPS/PPS 写进 avcC —— 这正是摄像头录像「放不出来」的 P1 修法。
+
+    /** 桌面截图：PixelCopy 拿 SurfaceView 当前这一帧。 */
+    private fun captureDesktopScreenshot() {
+        if (!::videoSurface.isInitialized || videoSurface.width <= 0 || videoSurface.height <= 0) {
+            showError("桌面画面尚未就绪，无法截图")
+            return
+        }
+        val bitmap = Bitmap.createBitmap(videoSurface.width, videoSurface.height, Bitmap.Config.ARGB_8888)
+        val handler = Handler(Looper.getMainLooper())
+        PixelCopy.request(
+            videoSurface,
+            bitmap,
+            { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    showError("桌面截图失败（PixelCopy=$result）")
+                    return@request
+                }
+                Thread({
+                    try {
+                        val uri = CameraScreenshotStore.save(this, bitmap)
+                        runOnUiThread {
+                            Toast.makeText(this, "桌面截图已保存：$uri", Toast.LENGTH_LONG).show()
+                        }
+                    } catch (error: Throwable) {
+                        runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }, "nycdesk-desktop-screenshot").start()
+            },
+            handler,
+        )
+    }
+
+    /** 桌面录屏：开始 / 停止。 */
+    @Suppress("TooGenericExceptionCaught")
+    private fun toggleDesktopRecording() {
+        val current = desktopRecorder
+        if (current != null) {
+            current.stop()
+            desktopRecorder = null
+            Toast.makeText(this, "正在完成 MP4 封装…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val size = remoteVideoSize
+        val sets = desktopSets.snapshot()
+        if (size == null || sets == null) {
+            showError("桌面画面或 H.264 参数集尚未就绪，请等画面稳定后再录屏")
+            return
+        }
+        try {
+            desktopRecordStartedAt = SystemClock.elapsedRealtime()
+            desktopRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
+                runOnUiThread {
+                    desktopRecorder = null
+                    if (error != null) showError(error)
+                    else Toast.makeText(this, "桌面录屏已保存：$uri", Toast.LENGTH_LONG).show()
+                }
+            }
+            Toast.makeText(this, "开始录制远端桌面", Toast.LENGTH_SHORT).show()
+        } catch (error: Throwable) {
+            desktopRecorder = null
+            showError("无法开始录屏：${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
     private fun captureCameraScreenshot() {
         if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
             showError("摄像头当前没有画面，无法截图")
@@ -4851,12 +5107,10 @@ class MainActivity : Activity() {
     @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
     private fun toggleCameraRecording() {
         val current = cameraRecorder
-        if (current?.isFinalizing == true) {
-            Toast.makeText(this, "上一段摄像头录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
-            return
-        }
         if (current != null) {
             current.stop()
+            cameraRecorder = null
+            cameraRecordingToken = null
             updateCameraRecordButton()
             Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
             return
@@ -4870,11 +5124,9 @@ class MainActivity : Activity() {
         try {
             val token = Any()
             cameraRecordingToken = token
-            cameraRecorder = H264Mp4Recorder(
-                this, size.width, size.height, sets, H264Mp4Recorder.Kind.CAMERA,
-            ) { uri, error ->
+            cameraRecorder = CameraMp4Recorder(this, size.width, size.height, sets) { uri, error ->
                 runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
+                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
                     if (cameraRecordingToken === token) {
                         cameraRecordingToken = null
                         cameraRecorder = null
@@ -4896,122 +5148,9 @@ class MainActivity : Activity() {
 
     private fun updateCameraRecordButton() {
         if (::cameraRecordButton.isInitialized) {
-            cameraRecordButton.text = when {
-                cameraRecorder?.isFinalizing == true -> "封装中…"
-                cameraRecorder != null -> "停止"
-                else -> "录像"
-            }
-            cameraRecordButton.isEnabled = cameraRecorder?.isFinalizing != true
+            cameraRecordButton.text = if (cameraRecorder == null) "录像" else "停止"
+            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
         }
-    }
-
-    @Suppress("TooGenericExceptionCaught") // PixelCopy 与媒体存储异常统一反馈，不让截图按钮导致闪退。
-    private fun captureRemoteScreenshot() {
-        if (!connected || sessionPane.visibility != View.VISIBLE || !::videoSurface.isInitialized) {
-            showError("当前不在远程桌面画面中，无法截图")
-            return
-        }
-        val surface = videoSurface.holder.surface
-        val width = videoSurface.width
-        val height = videoSurface.height
-        if (!surface.isValid || width <= 0 || height <= 0) {
-            showError("远程桌面画面尚未就绪，无法截图")
-            return
-        }
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            PixelCopy.request(videoSurface, bitmap, { result ->
-                if (result != PixelCopy.SUCCESS) {
-                    bitmap.recycle()
-                    showError("远程桌面截图失败（PixelCopy=$result）")
-                } else {
-                    try {
-                        fileIo.execute {
-                            try {
-                                val uri = CameraScreenshotStore.save(this, bitmap, "screen")
-                                runOnUiThread {
-                                    Toast.makeText(this, "远程桌面截图已保存：$uri", Toast.LENGTH_LONG).show()
-                                }
-                            } catch (error: Throwable) {
-                                runOnUiThread {
-                                    showError("远程桌面截图保存失败：${error.message ?: error.javaClass.simpleName}")
-                                }
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
-                    } catch (error: Throwable) {
-                        bitmap.recycle()
-                        showError("无法保存远程桌面截图：${error.message ?: error.javaClass.simpleName}")
-                    }
-                }
-            }, Handler(Looper.getMainLooper()))
-        } catch (error: Throwable) {
-            bitmap.recycle()
-            showError("无法截取远程桌面：${error.message ?: error.javaClass.simpleName}")
-        }
-    }
-
-    @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
-    private fun toggleScreenRecording() {
-        val current = screenRecorder
-        if (current?.isFinalizing == true) {
-            Toast.makeText(this, "上一段远程桌面录像仍在封装，请稍候", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (current != null) {
-            current.stop()
-            updateScreenRecordButton()
-            Toast.makeText(this, "正在完成远程桌面 MP4 封装…", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!connected || sessionPane.visibility != View.VISIBLE) {
-            showError("请先进入远程桌面画面，再开始录屏")
-            return
-        }
-        val size = remoteVideoSize
-        val sets = desktopParameterSets.snapshot()
-        if (size == null || sets == null) {
-            requestKeyframe()
-            showError("远程桌面视频参数尚未就绪，已请求关键帧；画面更新后请再试")
-            return
-        }
-        try {
-            val token = Any()
-            screenRecordingToken = token
-            screenRecorder = H264Mp4Recorder(
-                this, size.width, size.height, sets, H264Mp4Recorder.Kind.SCREEN,
-            ) { uri, error ->
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    if (screenRecordingToken === token) {
-                        screenRecordingToken = null
-                        screenRecorder = null
-                        updateScreenRecordButton()
-                    }
-                    if (error != null) showError(error)
-                    else Toast.makeText(this, "远程桌面录屏已保存：$uri", Toast.LENGTH_LONG).show()
-                }
-            }
-            updateScreenRecordButton()
-            requestKeyframe()
-            Toast.makeText(this, "开始录制 Windows 远程桌面（不含手机界面和摄像头画面）", Toast.LENGTH_SHORT).show()
-        } catch (error: Throwable) {
-            screenRecorder = null
-            screenRecordingToken = null
-            updateScreenRecordButton()
-            showError("无法开始远程桌面录屏：${error.message ?: error.javaClass.simpleName}")
-        }
-    }
-
-    private fun updateScreenRecordButton() {
-        if (!::screenRecordButton.isInitialized) return
-        screenRecordButton.text = when {
-            screenRecorder?.isFinalizing == true -> "封装中…"
-            screenRecorder != null -> "停止"
-            else -> "录屏"
-        }
-        screenRecordButton.isEnabled = screenRecorder?.isFinalizing != true
     }
 
     private fun resetCameraWindow() {
@@ -5074,9 +5213,8 @@ class MainActivity : Activity() {
     private fun applyCameraWindow() {
         if (!::cameraWindow.isInitialized) return
         val on = mediaSwitches.camera.isOn
-        val controlPageVisible = ::controlPane.isInitialized && controlPane.visibility == View.VISIBLE
-        val shouldShow = on && controlPageVisible
-        if (on && !cameraWasOn) {
+        val wasVisible = cameraWindow.visibility == View.VISIBLE
+        if (on && !wasVisible) {
             cameraStartedAtMs = SystemClock.elapsedRealtime()
             cameraFirstFrame = false
             cameraShownFrames = 0
@@ -5086,27 +5224,31 @@ class MainActivity : Activity() {
             cameraWindowPlace = loadCameraWindowPlace()
             cameraWatchHandler.removeCallbacks(cameraWatchTick)
             cameraWatchHandler.postDelayed(cameraWatchTick, CAMERA_WATCH_TICK_MS)
-            cameraWasOn = true
         }
-        cameraWindow.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
-            cameraWasOn = false
             cameraStartedAtMs = 0
             cameraRecorder?.stop()
+            cameraRecorder = null
+            cameraRecordingToken = null
             updateCameraRecordButton()
+            // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
+            // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
+            // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
             cameraPlayback.release()
             session?.resetCameraSets()
             cameraWatchHandler.removeCallbacks(cameraWatchTick)
             return
         }
-        // 进入远程画面时只隐藏摄像头浮窗，不停止摄像头流或已经开始的摄像头录像。
-        if (!shouldShow) return
         placeCameraWindow()
+        // 摄像头窗口在桌面视频和控制页之上；SurfaceView 的媒体层级由 buildStage 明确设定。
         cameraWindow.bringToFront()
+        // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
+        // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
         val surface = cameraCanvas.surface
         if (surface != null &&
             CameraSurfaceGate.shouldLaunch(
-                panelVisible = shouldShow,
+                panelVisible = on,
                 surfaceValid = surface.isValid,
                 hasDecoder = cameraPlayback.hasDecoder(),
             )
@@ -5196,6 +5338,8 @@ class MainActivity : Activity() {
                             cameraLastSize = size
                             if (previousSize != null && previousSize != size && cameraRecorder != null) {
                                 cameraRecorder?.stop()
+                                cameraRecorder = null
+                                cameraRecordingToken = null
                                 runOnUiThread {
                                     updateCameraRecordButton()
                                     Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
@@ -5309,10 +5453,22 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(12))
         }
         panel.addView(droppedGuidance)
+        // 用户 2026-12-16：「退回到主控端页面后会自动重连成功」——说明重连本身可用，
+        // 只是这张弹窗之前只给「返回连接页」。这里把主按钮换成**立即重连**（原地重拨，
+        // 不回到连接页、不重新做信令确认），「返回连接页」降为次要按钮。
+        panel.addView(Button(this).apply {
+            text = "立即重连"
+            isAllCaps = false
+            textSize = 14f
+            setOnClickListener {
+                droppedOverlay.visibility = View.GONE
+                attemptConnect(simulated = false)
+            }
+        })
         panel.addView(Button(this).apply {
             text = "返回连接页"
             isAllCaps = false
-            textSize = 14f
+            textSize = 13f
             setOnClickListener { leaveSession() }
         })
         return FrameLayout(this).apply {
@@ -6292,6 +6448,22 @@ class MainActivity : Activity() {
      *   2) 服务器从哪来只剩两处：串里，或**列表里选中的那一台**——没有第三个输入框能改它；
      *   3) 缺服务器/缺码/缺 pin 时给一句能照着做的提示，而不是让人去猜该填哪个框。
      */
+    /** 回前台自动重连：连着过、且不是用户主动断开的，就按上次的参数重试。 */
+    private fun maybeAutoReconnectOnForeground() {
+        if (!hadSession) return
+        if (userClosedSession) return
+        if (connected || busy) return
+        if (autoReconnectAttempt >= AUTO_RECONNECT_MAX) return
+        autoReconnectAttempt += 1
+        val delayMs = 1000L shl (autoReconnectAttempt - 1) // 1s → 2s → 4s
+        note("回前台：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
+        main.postDelayed({
+            if (!connected && !busy && hadSession && !userClosedSession) {
+                attemptConnect(simulated = false)
+            }
+        }, delayMs)
+    }
+
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
         // 端点来源与本次身份先落进日志：原来在「详情」卡里，卡删了但它回答的问题是真实存在的
@@ -7912,8 +8084,6 @@ class MainActivity : Activity() {
      * 复用一个控制器会让上一场的进度条接着下一场跑。
      */
     private fun attachFileTransfer(client: SessionClient) {
-        remoteFileOperations?.cancel("会话已切换")
-        remoteFileOperations = null
         fileTransfer?.stop()
         remoteBrowser = null
         fileManagerView?.onRemoteSnapshot(
@@ -7926,16 +8096,12 @@ class MainActivity : Activity() {
             // 而且路径用户能在文件管理器里找到（界面上会把它原样显示出来）。
             downloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         )
-        val transport = SessionFileTransport(client)
         val browser = RemoteFileBrowser(
-            transport = transport,
+            transport = SessionFileTransport(client),
             onChanged = { snapshot -> runOnUiThread { renderRemoteDir(snapshot) } },
         )
-        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         remoteBrowser = browser
-        remoteFileOperations = operations
         client.onFileMessage = { message -> controller.onFileInbound(message) }
-        client.onFileOps = { message -> operations.onMessage(message) }
         // 浏览应答与"取哪个文件"的失败回包：前者进浏览器，后者落成传输面板里的一行
         // （用户点的是列表里的「下载」，失败就该在列表附近说清楚，而不是静默）。
         client.onFileBrowse = { message ->
@@ -7952,7 +8118,7 @@ class MainActivity : Activity() {
         controller.start()
         fileTransfer = controller
         renderFileSnapshot(FileTransferSnapshot())
-        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSource().snapshot())
+        renderRemoteDir(RemoteDirSnapshot())
     }
 
     /**
@@ -7982,7 +8148,6 @@ class MainActivity : Activity() {
         // 落地在**控制页**而不是画面（COL-267，用户原话「连接后不直接进入远程桌面」）：
         // 视频解码、摄像头、麦克风都由用户在控制页逐条打开，连上这一刻一条都不发。
         enterControlUi()
-        desktopParameterSets.reset()
         // 会话的媒体回调在这里挂上：声音/摄像头/文件都可能在**没进画面**时被打开，
         // 回调晚挂一拍，用户在控制页点开声音就听不见（包到了没人接）。
         attachSessionStreams()
@@ -8222,14 +8387,16 @@ class MainActivity : Activity() {
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
-            // 桌面流参数集与摄像头流分开缓存；桌面录屏只消费 stream_id=0。
-            desktopParameterSets.observeAnnexB(frame.annexB)
-            screenRecorder?.offer(frame)
+            // 桌面流自己的参数集与录像（用户 2026-12-15：「远程画面里面的截图/录像必须是对远程桌面」）。
+            desktopSets.observeAnnexB(frame.annexB)
+            desktopRecorder?.offer(frame)
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
             videoPath.onFrame(frame)
             // 帧率与码率都从这一条事件流算（同一个时钟）：两条时钟混用会让读数在
             // 转屏/回后台之后跳一段。窗口 1 秒，用户看的是「现在流畅吗」。
+            hadSession = true
+            autoReconnectAttempt = 0
             infoRate.sample(SystemClock.elapsedRealtime(), frame.annexB.size)
             val n = sess.frameCount
             if (n == 1 || n % 10 == 0) {
@@ -9782,7 +9949,41 @@ class MainActivity : Activity() {
      * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
      * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
      */
+    /** 重连成功后把现有 Surface 交回新会话解码器，并立刻要一颗桌面关键帧（否则画面全黑）。 */
+    private fun rebindVideoAfterReconnect() {
+        if (!::videoSurface.isInitialized) return
+        val surface = videoSurface.holder.surface
+        if (surface == null || !surface.isValid) return
+        if (session == null) return
+        videoPath.release()
+        videoPath.onSurfaceReady(surface, android.os.SystemClock.elapsedRealtime())
+        runCatching { session?.requestKeyframe() }
+        android.util.Log.i("NYCDESK", "video_rebind after_reconnect ok=1")
+    }
+
+    private fun acquireSessionWakeLock() {
+        if (sessionWakeLock != null) return
+        val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager ?: return
+        sessionWakeLock = pm.newWakeLock(
+            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+            "NYCDesk:session",
+        ).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        android.util.Log.i("NYCDESK", "session_wakelock held=1")
+    }
+
+    private fun releaseSessionWakeLock() {
+        sessionWakeLock?.let { lock ->
+            runCatching { if (lock.isHeld) lock.release() }
+            android.util.Log.i("NYCDESK", "session_wakelock held=0")
+        }
+        sessionWakeLock = null
+    }
+
     private fun closeSessionResources() {
+        releaseSessionWakeLock()
         // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
         // 继续显示「隐私屏·开」就是在描述一个不存在的状态，而下一个被控端也不该继承它。
         // 放在这里而不是 leaveSession：断线（sessionDropped）与主动断开都必须走这一条。
@@ -9794,22 +9995,10 @@ class MainActivity : Activity() {
             applyRemoteControlUi()
         }
         connected = false
-        // 会话结束时分别收尾桌面录屏与摄像头录像，避免后台媒体线程继续占用文件/FD。
-        screenRecorder?.stop()
-        updateScreenRecordButton()
-        cameraRecorder?.stop()
-        updateCameraRecordButton()
-        cameraWasOn = false
-        desktopParameterSets.reset()
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
-        // 文件管理器先切到明确的离线状态，再取消在途远端操作，避免断线后仍显示旧目录。
-        fileManagerView?.onSessionEnded()
-        // 文件传输与远端文件操作都与本次会话同寿；结束时取消等待中的应答。
-        remoteFileOperations?.cancel("会话已结束")
-        remoteFileOperations = null
-        remoteBrowser = null
+        // 文件传输与会话同寿：断开时取消进行中的那份（对端据此删掉 .part），再停推进线程。
         fileTransfer?.stop()
         fileTransfer = null
         echoThread?.interrupt()
@@ -9990,34 +10179,70 @@ class MainActivity : Activity() {
      * 完整（它在回答"对面有什么、我要哪一个"）。拆开之后两处各改各的，不会互相踩行数。
      */
     private fun buildControlFileCard(): View {
+        // 文件互传 + 远端目录（NYCD-141 / NYCD-234）：面板就在控制页里，不需要先进画面。
         val fileCard = ui.card("文件", null)
+        // 2026-12-15 用户：「上传下载按钮不在控制页面，丢失」——根因是这块 body 初始 GONE
+        // 且**全仓没有任何地方把它设回 VISIBLE**，于是路径行/上传/文件列表从来没显示过。
+        // 它只挂在控制页（会话已在才看得到这一页），所以默认可见才是对的。
         controlFileBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = View.VISIBLE
         }
-        controlFilePath = fmText(this, ui, "远端目录", 12f, R.color.nyc_text_muted).apply {
+        // 当前远端目录：一行路径（右边「上一级」）。路径是**服务端给的规范化路径**，
+        // 客户端只负责显示，不自己拼盘符或分隔符。
+        val pathRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(LANE_ROW_DP)
+        }
+        controlFilePath = TextView(this).apply {
+            text = "远端目录"
+            textSize = 12f
+            setTextColor(ui.color(R.color.nyc_text_muted))
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.START
         }
+        pathRow.addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         controlFileUp = barButton("上一级") { remoteBrowser?.up() }.apply {
             contentDescription = "返回远端目录的上一级"
             isEnabled = false
         }
-        controlFileBody.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(controlFilePath, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(controlFileUp)
-        }, ui.matchWrap())
-        controlFileBody.addView(barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
-            contentDescription = "把手机文件上传到当前远端目录"
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
-        })
-        controlFileBody.addView(barButton("文件管理…") { openFileManager() }.apply {
-            contentDescription = "管理本机与被控端文件"
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP))
-        })
+        pathRow.addView(controlFileUp)
+        controlFileBody.addView(pathRow, ui.matchWrap())
+
+        // 「上传到此处…」：落点是**上面那一行显示的目录**（target_dir），不是被控端的默认目录。
+        controlFileBody.addView(
+            barButton("上传到此处…") { pickFileForSend(remoteDir.path) }.apply {
+                contentDescription = "把手机上的文件上传到当前远端目录"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
+
         controlFileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         controlFileBody.addView(controlFileList, ui.matchWrap())
+
+        // 出错说明：用户明确要求过「说明文字只在出错时出现」，所以默认 GONE。
+        controlFileError = TextView(this).apply {
+            textSize = 11f
+            setTextColor(ui.color(R.color.nyc_danger))
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        controlFileBody.addView(controlFileError, ui.matchWrap())
+
+        controlFileEmpty = TextView(this).apply {
+            text = "还没有传输"
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, dp(8), 0, 0)
+        }
+        controlFileBody.addView(controlFileEmpty, ui.matchWrap())
+        controlFileOffers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileOffers, ui.matchWrap())
+        controlFileRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controlFileBody.addView(controlFileRows, ui.matchWrap())
         fileCard.body.addView(controlFileBody, ui.matchWrap())
         return fileCard.root
     }
@@ -10063,7 +10288,7 @@ class MainActivity : Activity() {
         lanesCard.body.addView(buildControlLanes())
         col.addView(lanesCard.root, ui.cardParams())
 
-        col.addView(buildControlFileCard(), ui.cardParams())
+        // 用户 2026-12-16：控制页这张「文件」卡整张删掉（「正在读取远端目录」「还没有传输」都是无用内容）。
 
         val disconnect = barButton("断开") { confirmDisconnect() }.apply {
             contentDescription = "断开当前会话"
@@ -10158,7 +10383,24 @@ class MainActivity : Activity() {
             ControlLane.AUDIO -> sessionControl.toggleAudio(controlLink)
             ControlLane.CAMERA -> sessionControl.toggleCamera(controlLink)
             ControlLane.MUTE -> sessionControl.toggleMute(controlLink)
-            ControlLane.FILE -> sessionControl.toggleFiles(controlLink)
+            // 用户 2026-12-15：「控制界面的文件开关改为按钮，点击按钮打开文件管理页面」。
+            // 文件不是「开/关一条通道」，而是一个要去操作的地方：点它直接进文件管理页，
+            // 通道开关由页面自己按需打开（页面里两侧面板即本地/被控端）。
+            ControlLane.FILE -> run {
+                if (session == null) {
+                    showError("还没有连接，无法打开文件管理")
+                    null
+                } else {
+                    // 文件通道本身是「默认拒绝」的服务端能力：进页面前先把它打开，
+                    // 失败也只提示、不挡住页面（本地侧照样能浏览）。
+                    val filesReason = sessionControl.toggleFiles(controlLink)
+                    if (filesReason != null) {
+                        Toast.makeText(this, filesReason, Toast.LENGTH_LONG).show()
+                    }
+                    openFileManager()
+                    null
+                }
+            }
         }
         Log.i(
             TAG,
@@ -10256,17 +10498,19 @@ class MainActivity : Activity() {
 
     /** 在控制页里展开文件面板（滚动到能看到发送按钮的位置）。 */
     private fun openControlFilePanel() {
-        if (!::controlPane.isInitialized) return
-        controlFileBody.visibility = View.VISIBLE
-        // 展开时列一次远端目录：面板打开就必须有东西，等用户先点"刷新"是上一版的形状。
+        // 用户 2026-12-16：控制页那张文件卡已删除（改为按钮 + 独立文件管理页）。
+        // 这里只负责把通道能力打开并进入文件管理页，不再展开任何页内面板
+        // —— 旧实现直接碰 `controlFileBody`，卡片删掉之后就成了真崩溃
+        // （真机 crash：lateinit property controlFileBody has not been initialized）。
         remoteBrowser?.start()
-        // 面板在页面最下面：展开之后滚到底部，否则用户点完看不到任何变化（以为没生效）。
-        (controlPane as? ScrollView)?.post { (controlPane as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+        openFileManager()
     }
 
 
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
+        acquireSessionWakeLock()
+        rebindVideoAfterReconnect()
         sessionControl.onSessionReady(controlLink)
         topBar.visibility = View.GONE
         bottomNav.visibility = View.GONE
@@ -10290,8 +10534,6 @@ class MainActivity : Activity() {
         if (!::controlPane.isInitialized) return
         controlPane.visibility = View.GONE
         enterSessionUi()
-        // 摄像头预览与摄像头录像控制只属于控制页；进入远程桌面后隐藏摄像头浮窗。
-        applyCameraWindow()
         // 画布随控制页一起离开屏幕（Surface 销毁 → 解码器按身份拆掉，见 buildCameraCanvas）。
         // 不再有「把接流目标交给另一块面」这件事：只有一块画布。
         if (!pictureDecoderStarted) {
@@ -10466,6 +10708,10 @@ class MainActivity : Activity() {
         // 回到前台：会话还活着就重绘（Surface 可能已被系统回收），已经死了就补报断线原因 ——
         // 断线发生在后台时界面没人看，那条通知只能在这里补上。
         applyEffects(lifecycle.appForegrounded())
+        // 用户 2026-12-16：「切换再返回会直接断联，需要重新连接」。
+        // 根因：切后台期间 socket 被系统掐断，回前台只重画界面、不重建会话。
+        // 这里补一条**回前台探活 + 自动重连**：只在「上次是连着、且不是用户主动断开」时才做。
+        maybeAutoReconnectOnForeground()
         // 被控端可能是在后台被通知栏「点按断开」停掉的：回到前台必须重画一次被控页，
         // 否则用户看到的还是「被控中」而端口早已关闭。
         if (::hostEngine.isInitialized) renderControlled()
@@ -10487,10 +10733,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        // Activity 销毁是录制会话的终止边界：两路录制器都必须停止接收帧并完成 MP4 封装。
-        // 仅停止摄像头录像会让远程桌面录屏线程继续持有 FD，最终留下未封装文件。
-        screenRecorder?.stop()
+        releaseSessionWakeLock()
+        // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
         cameraRecorder?.stop()
+        cameraRecorder = null
+        cameraRecordingToken = null
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
