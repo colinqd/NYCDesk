@@ -2044,3 +2044,44 @@ TEST(peer_session_file_ops_round_trip) {
   tick();
   CHECK(done_ok);
 }
+
+// R-06：文件族解码失败必须留下**可检索**的一行，而不只是 `dropped_messages_` 加一。
+//
+// 为什么要这条：#79（FileOpsMsg 漏 `ok`）现场两端日志都干净，能拿到的只有"客户端超时"，
+// 排障只能靠读代码猜。这里喂的就是那条畸形消息——缺 `ok` 的 mkdir。
+//
+// 断言分两半（缺一不可）：
+//   * 进程内：`dropped_messages()` 加一（计数器仍然诚实地记着"丢了一条"）；
+//   * 进程外：stdout 里真的出现 `file_op_dropped kind=mkdir … keys=path,parents,reply`。
+//     后半只能用 stdout 抓（日志就是 printf），见报告里的复跑命令：
+//     `nycdesk_tests.exe --filter=peer_session_file_op_drop_logged > drop.log`
+TEST(peer_session_file_op_drop_logged) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  // 故意缺 ok，且 path 里放一个"看起来像秘密"的值：日志只许出现键名，不许出现它。
+  // 这段 JSON 必须**真的能解析**（夹具自己先断言），否则测到的只是"语法错也被丢了"——
+  // 那与"缺必填键"是两条不同的分支（后者才该打 file_op_dropped）。
+  const std::string bad_mkdir =
+      R"({"path":"/srv/secret/private-notes.txt","parents":false,"reply":false})";
+  json::Value parsed;
+  CHECK(IsOk(json::Parse(bad_mkdir, &parsed)));
+  CHECK_EQ(protocol::ClassifyFileOpMessage(parsed), protocol::FileOpKind::Mkdir);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(bad_mkdir)), Status::Ok);
+  pair.a->Tick(clock.NowUs() / 1000u);
+  host.Pump();
+
+  CHECK_EQ(host.dropped_messages(), 1u);
+  // 坏消息被丢之后会话必须还活着：这条判据防的是"把 drop 写成 close"。
+  CHECK_EQ(host.phase(), SessionPhase::Active);
+
+  // 同一窗口内再丢一条：计数器继续加（限速只压日志，不许压计数）。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(bad_mkdir)), Status::Ok);
+  pair.a->Tick(clock.NowUs() / 1000u);
+  host.Pump();
+  CHECK_EQ(host.dropped_messages(), 2u);
+}

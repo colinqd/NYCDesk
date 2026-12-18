@@ -37,6 +37,11 @@
 #include "nycdesk/transport/send_queue.hpp"
 
 namespace nycdesk {
+
+namespace json {
+class Value;
+}  // namespace json
+
 namespace session {
 
 // 媒体流向（生产者 → 消费者）。stream_id 1/0/3 归 host_to_client，2 归 client_to_host。
@@ -55,6 +60,15 @@ inline constexpr const char* kDirectionClientToHost = "client_to_host";
 inline constexpr std::uint8_t kDesktopStreamId = 0;
 inline constexpr std::uint8_t kCameraStreamId = 1;
 inline constexpr std::uint8_t kAudioStreamId = 3;
+
+// 解码失败日志的限速窗口（R-06）。
+//
+// 为什么必须限速：坏版本的对端会按帧率重推**同一条**坏消息（正是 #79 的形态），
+// 不限速时每秒几十行 printf 会把「留一条证据」变成第二个故障（管道/磁盘 IO 堵住会话循环）。
+// 窗口内被压掉的条数单独累计，并在下一个窗口打一行 `session.drop_suppressed`：
+// 只打 5 条而不说压了多少，在日志里与"只坏了 5 条"长得一模一样。
+inline constexpr std::uint64_t kDecodeDropLogWindowMs = 1000;
+inline constexpr std::uint64_t kDecodeDropLogBurst = 5;
 
 enum class SessionPhase : std::uint8_t {
   Idle = 0,
@@ -583,6 +597,11 @@ class PeerSession {
  private:
   bool IsMedia(std::size_t size) const;
   void HandleJson(std::string_view body, std::uint64_t now_ms);
+  // 文件族/写操作族解码失败的那一行（R-06）。#79（FileOpsMsg 漏 `ok`）里两端日志都干净，
+  // 现场能拿到的只有「客户端超时」——因为 `dropped_messages_` 加了 57 次却没人读。
+  // 只打**键名**不打值：文件族的每条消息都带路径/文件名/内容，日志会被拷走。
+  // 限速在实现里（坏版本对端会按帧率重推同一条消息，不限速时"记下来"本身会拖死会话）。
+  void LogDecodeDropped(const char* kind, const json::Value& root);
   void HandleInput(const protocol::Input& input, std::uint64_t now_ms);
   // session.text 的接收处理。与 HandleInput 共用同一套方向/租约判定：
   // 文本注入和鼠标键盘属于同一类「输入动作」，不能出现「按键要租约、文本不要租约」
@@ -697,6 +716,10 @@ class PeerSession {
   std::uint64_t input_applied_{0};
   std::uint64_t input_denied_{0};
   std::uint64_t dropped_messages_{0};
+  // 解码失败日志的限速状态（R-06）：窗口起点、窗口内剩余配额、本窗口被压掉的条数。
+  std::uint64_t decode_drop_log_window_ms_{0};
+  std::uint64_t decode_drop_log_budget_{kDecodeDropLogBurst};
+  std::uint64_t decode_drop_log_suppressed_{0};
   std::uint64_t keyframe_requests_sent_{0};
   std::uint64_t control_requests_handled_{0};
   std::uint64_t control_acks_received_{0};

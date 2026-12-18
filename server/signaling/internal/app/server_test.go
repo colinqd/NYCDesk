@@ -364,6 +364,8 @@ func TestRegistryFailuresAreLoggedWithErrorCode(t *testing.T) {
 		cfg.Logger = log.New(&logs, "", 0)
 		cfg.Options.MaxAttemptsPerCode = 1
 		cfg.Options.CodeLock = 10 * time.Minute
+		// 指纹默认关（R-13）：这条用例要验的是"排障开关打开后"的形态。
+		cfg.LogCodeDigest = true
 	})
 
 	// 1) 查询一个不存在的码：第一次 PAIR_CODE_INVALID，第二次同一张码进单码锁定。

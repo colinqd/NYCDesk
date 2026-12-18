@@ -943,18 +943,11 @@ Status RunHost(const HostConfig& config) {
   }
   const bool auth_srp = !config.require_code.empty();
 
-  // 规范化后口令的短指纹：只有它能跨端对照（主控端打同一口径的
-  // `srp_code canonical_len=… sha8=…`），又不把口令本身写进日志。
-  // 出现 AUTH_FAILED 时第一件事就是对这两个 sha8：不相等 = 规范化没统一，
-  // 相等 = 对端真给了别的码（2026-12-09 NYCD-201 的模拟机取证就是靠这一行定性的）。
+  // 规范化后口令的**长度**：跨端对照的第一件事（大小写/连字符不同 → 长度就可能不同）。
+  // 指纹（sha8）不在这里打，见下面认证失败的分支（R-13）。
   if (auth_srp) {
     const std::string canonical = NormalizePairCode(config.require_code);
-    const crypto::Sha256Digest digest =
-        crypto::Sha256(MakeSpan(reinterpret_cast<const std::uint8_t*>(canonical.data()),
-                                canonical.size()));
-    std::printf("srp_require_code canonical_len=%zu sha8=%02x%02x%02x%02x\n",
-                canonical.size(),
-                digest[0], digest[1], digest[2], digest[3]);
+    std::printf("srp_require_code canonical_len=%zu\n", canonical.size());
     std::fflush(stdout);
   }
   Listener* listener = config.listener;
@@ -1900,6 +1893,20 @@ Status RunHost(const HostConfig& config) {
         event_sink.Write(cancelled);
         channel->Close();
         return Status::Ok;
+      }
+      // 指纹只在**失败之后**、且显式开了 --log-code-digest 时才打（R-13）：6 位配对码只有
+      // 10^6 种，sha8 可离线穷举还原成码本身，而宿主日志几乎总会被拷进报告/工单。
+      // 认证失败时要比对的是「两端口令规范化后到底一不一样」，只有这一刻才需要指纹。
+      // 三端同一口径：Android 的 `srp_code_failed`、信令的 `*_failed … code_sha8=`。
+      if (config.log_code_digest) {
+        const std::string canonical = NormalizePairCode(config.require_code);
+        const crypto::Sha256Digest digest =
+            crypto::Sha256(MakeSpan(reinterpret_cast<const std::uint8_t*>(canonical.data()),
+                                    canonical.size()));
+        std::printf("srp_require_code_failed canonical_len=%zu sha8=%02x%02x%02x%02x outcome=%s\n",
+                    canonical.size(), digest[0], digest[1], digest[2], digest[3],
+                    SrpOutcomeName(outcome));
+        std::fflush(stdout);
       }
       return FailHandshake(*channel, outcome, "host", session_tls ? "tls" : "tcp", event_sink);
     }
@@ -5642,7 +5649,7 @@ Status RunHost(const HostConfig& config) {
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
             "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu rate=%llu "
             "limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u tick_max_us=%u stall_ms=%llu"
-            " txerr=%llu wall_us=%llu\n",
+            " txerr=%llu dropped=%llu wall_us=%llu\n",
             static_cast<unsigned long long>(loop_iters - tick_loop_iters),
             static_cast<unsigned long long>(tick_channel.tx_blocked_us - tick_flush_mark_us),
             static_cast<unsigned long long>(tick_channel.rx_queue_messages),
@@ -5662,6 +5669,10 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned>(tick_max_us),
             static_cast<unsigned long long>(tick_channel.tx_stall_ms),
             static_cast<unsigned long long>(tick_channel.tx_write_errors),
+            // 累计「没处理掉的会话消息」条数（R-06）。放在这一行而不是单独一条：
+            // 现场排障时「客户端超时」与「宿主丢消息」必须落在同一条时间线上。
+            // 具体是哪一类、缺了哪些键，看与此同时出现的 file_op_dropped（限速）。
+            static_cast<unsigned long long>(session.dropped_messages()),
             static_cast<unsigned long long>(WallUs()));
         std::fflush(stdout);
         tick_us_window.clear();

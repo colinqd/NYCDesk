@@ -89,6 +89,21 @@ type Config struct {
 	// 完整值——运维要把它写进客户端下发的 endpoint.json —— 由安装脚本显式打开。
 	// 这不是"把 pin 打进日志"那类泄漏：pin 是对端证书公钥的摘要，本来就要交给客户端。
 	LogPin bool
+	// MaxConns 是**在飞连接**上限（含 TLS 握手中的连接）。
+	//
+	// 为什么必须有上限：connSet 以前只登记不限额，公开部署可被撑到进程 FD 上限，
+	// 之后连 accept 都拿不到新 fd —— 对运维表现为"服务端挂了"，对用户表现为所有人一起掉线。
+	// 超限时连接**直接关掉**（不回任何业务帧）并留一行限速日志，不排队、不阻塞 accept。
+	//
+	// 0 = DefaultMaxConns。健康检查（HookAddr）走独立监听，不受这个上限影响。
+	MaxConns int
+	// LogCodeDigest 让注册/查询失败的那一行带上配对码的 sha8 指纹（默认关，R-13）。
+	//
+	// 为什么默认关：6 位码只有 10^6 种，sha8 可离线穷举还原成码本身；而失败日志里
+	// 最常见的两种（PAIR_CODE_TAKEN / RATE_LIMITED）恰好打的是**正确码**的指纹。
+	// 默认只打规范化后的长度；需要跨端对照时显式 --log-code-digest。
+	// 三端同一口径：宿主 --log-code-digest、Android `srp_code_failed`。
+	LogCodeDigest bool
 	Ready  func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
 	// HookReady 在 hook 监听成功后回调（测试用；生产靠启动日志）。
 	HookReady func(net.Addr)
@@ -107,6 +122,14 @@ type Config struct {
 }
 
 const defaultSweepInterval = 200 * time.Millisecond
+
+// DefaultMaxConns 是在飞连接的默认上限。
+//
+// 挑 512 的依据是部署机的软限制：`ulimit -n` 默认 1024，进程里除了会话连接还有
+// 监听（信令 + hook + STUN）、identity store 文件、日志、relay 票据等若干 fd。
+// 512 留出一半余量，超限时**先关新连接**而不是让进程撞上 EMFILE 把已有会话一起带走。
+// 需要更多并发就显式 --max-conns（同时记得抬 ulimit）。
+const DefaultMaxConns = 512
 
 // ErrRequireTLSWithoutCert 配置矛盾：--require-tls 但没有证书。
 //
@@ -271,12 +294,24 @@ func Run(ctx context.Context, cfg Config) error {
 	// 在飞连接一律登记：ctx 取消或监听失败时先关连接（让 ReadMessage 立刻返回），
 	// 再等所有 per-connection goroutine 退出。Run 返回 == 没有残留连接 goroutine。
 	var connWG sync.WaitGroup
-	active := newConnSet()
+	maxConns := cfg.MaxConns
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConns
+	}
+	active := newConnSet(maxConns)
+	logger.Printf("conn_limit max_conns=%d", maxConns)
 	go func() {
 		<-ctx.Done()
 		_ = listener.Close()
 		active.closeAll()
 	}()
+
+	// 超限拒绝的计数与限速日志（R-26）。accept 循环是单 goroutine，这几个变量不需要锁。
+	// 时间戳留零值：**第一条拒绝必须立刻打出来**。若以"循环开始时刻"为窗口起点，
+	// 启动后一秒内的拒绝会被静默吞掉，而"服务刚起来就连不上"正是最要命的那一段。
+	var rejectedConnTotal uint64
+	var rejectedConnWindow uint64
+	var lastRejectLogAt time.Time
 
 	for {
 		conn, acceptErr := listener.Accept()
@@ -288,7 +323,22 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 			return acceptErr
 		}
-		active.add(conn)
+		if !active.add(conn) {
+			// 超限：立刻关，不读不写。放在 accept 循环里做（而不是登记后再判）是为了
+			// 让"拒绝"这条路既不占 goroutine 也不占握手超时窗口。
+			_ = conn.Close()
+			rejectedConnTotal++
+			rejectedConnWindow++
+			// 限速：被撑爆时每秒可能有几百条拒绝，逐条打日志会把"服务过载"变成"日志过载"。
+			// 压下去的条数在下一条日志里补出来，否则"拒绝了 3 条"与"拒绝了 3 万条"看起来一样。
+			if now := time.Now(); lastRejectLogAt.IsZero() || now.Sub(lastRejectLogAt) >= time.Second {
+				warnf(logger, "conn_rejected reason=max_conns limit=%d rejected=%d total=%d",
+					maxConns, rejectedConnWindow, rejectedConnTotal)
+				rejectedConnWindow = 0
+				lastRejectLogAt = now
+			}
+			continue
+		}
 		connWG.Add(1)
 		go func(c net.Conn) {
 			defer connWG.Done()
@@ -324,7 +374,7 @@ func Run(ctx context.Context, cfg Config) error {
 			if wrapErr != nil {
 				return
 			}
-			Serve(ctx, wrapped, reg, logger)
+			Serve(ctx, wrapped, reg, logger, cfg.LogCodeDigest)
 		}(conn)
 	}
 }
@@ -333,16 +383,27 @@ func Run(ctx context.Context, cfg Config) error {
 type connSet struct {
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
+	// limit <= 0 表示不限。上限放在这里而不是 accept 循环里的一个计数器：
+	// 登记与淘汰是同一次加锁里的同一件事，拆成两处迟早会漂移（计数对不上连接数）。
+	limit int
 }
 
-func newConnSet() *connSet {
-	return &connSet{conns: make(map[net.Conn]struct{})}
+func newConnSet(limit int) *connSet {
+	if limit < 0 {
+		limit = 0
+	}
+	return &connSet{conns: make(map[net.Conn]struct{}), limit: limit}
 }
 
-func (s *connSet) add(c net.Conn) {
+// add 登记一条连接；超过上限时**不登记**并返回 false（调用方负责关闭它）。
+func (s *connSet) add(c net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.limit > 0 && len(s.conns) >= s.limit {
+		return false
+	}
 	s.conns[c] = struct{}{}
+	return true
 }
 
 func (s *connSet) remove(c net.Conn) {
@@ -419,7 +480,9 @@ func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duratio
 var peerSeq atomic.Uint64
 
 // Serve 处理一条连接的完整生命周期（导出是为了单测能直接喂一个内存 Conn）。
-func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger) {
+// logCodeDigest 决定失败日志要不要带码的 sha8 指纹（见 Config.LogCodeDigest）：
+// 这条连接的每条失败都在同一口径下打，不由调用方各自决定。
+func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger, logCodeDigest bool) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
@@ -475,7 +538,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				PairCode: registry.PairCode(message.PairCode),
 			})
 			if regErr != nil {
-				recordRegistryFailure(logger, "register", message.PairCode, regErr)
+				recordRegistryFailure(logger, "register", message.PairCode, regErr, logCodeDigest)
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
@@ -511,7 +574,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				RemoteAddr: remote,
 			})
 			if regErr != nil {
-				recordRegistryFailure(logger, "lookup", message.Code, regErr)
+				recordRegistryFailure(logger, "lookup", message.Code, regErr, logCodeDigest)
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
@@ -691,9 +754,13 @@ func validate(conn wire.Conn, message validator, logger Logger) bool {
 // 为什么非记不可：错误码以前只回给客户端，服务端一行都不打。于是「主控端说配对码无效」
 // 永远只有客户端那一半证据——分不清是码没对上、设备刚被 sweep 掉，还是单码被限流；
 // 2026-12-10 的现场就卡在这里（`journalctl` 里没有 PAIR_CODE_INVALID/RATE_LIMITED 行，
-// 因为这一行本来就不存在）。码是凭证，只打**规范化后的前 4 字节 SHA-256**，与宿主
-// `srp_require_code … sha8=` 同一口径，两端可以直接对照。
-func recordRegistryFailure(logger Logger, op, rawCode string, err error) {
+// 因为这一行本来就不存在）。
+//
+// 指纹（code_sha8）默认**不打**（R-13）：它只有 4 字节，而 6 位码只有 10^6 种，
+// 拿到日志的人可以离线穷举还原出码本身；更要紧的是 PAIR_CODE_TAKEN / RATE_LIMITED 这两类
+// 失败打的是**正确码**的指纹。默认只打规范化后的长度（判定"两端规范化一不一样"的第一刀），
+// 需要跨端对照指纹时由 --log-code-digest 显式打开。
+func recordRegistryFailure(logger Logger, op, rawCode string, err error, logDigest bool) {
 	var registryErr *registry.Error
 	if !errors.As(err, &registryErr) {
 		logger.Printf("%s_failed err=%v", op, err)
@@ -703,19 +770,25 @@ func recordRegistryFailure(logger Logger, op, rawCode string, err error) {
 	if registryErr.RetryAfter > 0 {
 		retryMs = uint32(registryErr.RetryAfter / time.Millisecond)
 	}
-	logger.Printf("%s_failed code=%s code_sha8=%s retry_after_ms=%d", op, string(registryErr.Code),
-		codeDigest8(rawCode), retryMs)
+	codeLen, digest := codeFingerprint(rawCode)
+	if logDigest {
+		logger.Printf("%s_failed code=%s code_sha8=%s retry_after_ms=%d code_len=%d", op,
+			string(registryErr.Code), digest, retryMs, codeLen)
+		return
+	}
+	logger.Printf("%s_failed code=%s retry_after_ms=%d code_len=%d", op,
+		string(registryErr.Code), retryMs, codeLen)
 }
 
-// codeDigest8 是跨端对照用的短指纹：规范化后的码做 SHA-256、取前 4 字节（8 hex），
-// 与宿主 `srp_require_code … sha8=` 同源。码本身仍不进日志。
-func codeDigest8(raw string) string {
+// codeFingerprint 返回规范化后的码长度与跨端对照用的短指纹（SHA-256 前 4 字节 = 8 hex），
+// 与宿主 `srp_require_code_failed … sha8=` 同源。码本身仍不进日志。
+func codeFingerprint(raw string) (length int, digest string) {
 	canonical, ok := registry.NormalizePairCode(raw)
 	if !ok {
-		return "invalid"
+		return 0, "invalid"
 	}
 	sum := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(sum[:4])
+	return len(canonical), hex.EncodeToString(sum[:4])
 }
 
 func replyRegistryError(conn wire.Conn, err error, logger Logger) {

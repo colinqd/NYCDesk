@@ -126,6 +126,10 @@ func Main(program string, argv []string) int {
 	requireTLS := flags.Bool("require-tls", false, "强制要求 TLS：未提供证书时启动失败（生产应打开）")
 	logPin := flags.Bool("log-pin", false,
 		"启动日志打印本端叶子证书的完整 SPKI pin（生产部署核对用；默认只打前 8 位）")
+	logCodeDigest := flags.Bool("log-code-digest", false,
+		"注册/查询失败时额外打印配对码的 sha8 指纹（默认关：sha8 可被 10^6 穷举还原成码）")
+	maxConns := flags.Int("max-conns", 0,
+		"在飞连接上限（0 = 默认 512；超限直接关新连接并留一行限速日志；健康检查不受限）")
 	insecurePlaintext := flags.Bool("insecure-plaintext", false,
 		"允许在非 loopback 地址上以明文监听（仅限受控内网调试，会打印 WARN）")
 	tlsHandshakeTimeout := flags.Duration("tls-handshake-timeout", wire.DefaultHandshakeTimeout,
@@ -166,6 +170,10 @@ func Main(program string, argv []string) int {
 	minVersion, err := parseTLSMinVersion(*tlsMin)
 	if err != nil {
 		log.Printf("%s 参数错误：%v", program, err)
+		return 2
+	}
+	if *maxConns < 0 {
+		log.Printf("%s 参数错误：--max-conns 不能为负（0 = 默认 %d）", program, DefaultMaxConns)
 		return 2
 	}
 	if *lookupFailLimit < -1 {
@@ -247,6 +255,8 @@ func Main(program string, argv []string) int {
 		SweepInterval: *sweep,
 		RequireTLS:    *requireTLS,
 		LogPin:        *logPin,
+		LogCodeDigest: *logCodeDigest,
+		MaxConns:      *maxConns,
 		StunUDPAddr:   *stunAddr,
 		Options: registry.Options{
 			HeartbeatTimeout:   *heartbeat,

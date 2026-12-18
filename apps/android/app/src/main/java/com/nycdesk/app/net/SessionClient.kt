@@ -1041,6 +1041,11 @@ class SessionClient(
     }
 
     companion object {
+        /**
+         * 配对码日志的出口（R-13）。单测把它换成捕获器，用来断言「成功路径不打指纹」——
+         * 而指纹的判定必须走真实握手，否则测的只是拼接字符串。
+         */
+        internal var srpCodeLogSink: (String) -> Unit = { line -> Log.i(TAG, line) }
         /** 流号（schema_rev 21 的 media header）：0 = 桌面，1 = 摄像头。两路各自独立组帧。 */
         const val STREAM_DESKTOP = 0
         const val STREAM_CAMERA = 1
@@ -1780,9 +1785,27 @@ class SessionClient(
         // native SrpClientHandshake 的构造函数同一条纪律：规范化的地方只有一处实现
         // （ConnectCode.normalize），这里再调一次是幂等的，也是最靠近报文的那一层。
         val canonical = ConnectCode.normalize(code)
-        // 只打长度与 8 位指纹：这是排查「两端规范化后到底一不一样」的唯一手段，
-        // 而口令本身一个字符都不进日志（secret 门禁也盯着这一条）。
-        Log.i(TAG, "srp_code canonical_len=${canonical.length} sha8=${sha8(canonical)}")
+        val result = srpHandshakeWith(canonical, timeoutMs)
+        // 指纹（sha8）只在**失败之后**打（R-13）：6 位配对码只有 10^6 种，sha8 可离线穷举
+        // 还原成码本身，而一份开发/CI 日志通常会被拷来拷去。成功路径只留长度——
+        // 「两端规范化后一不一样」由失败时那行对照判定。
+        // 三端同一口径：宿主 / 信令服务也是只在失败路径打指纹。
+        logSrpCode(
+            if (result is SrpResult.Failed) {
+                "srp_code_failed canonical_len=${canonical.length} sha8=${sha8(canonical)} result=${result.reason}"
+            } else {
+                "srp_code canonical_len=${canonical.length}"
+            },
+        )
+        return result
+    }
+
+    /** 配对码日志的唯一出口：生产 = Log.i；单测替换它来断言「成功路径不打指纹」。 */
+    internal fun logSrpCode(line: String) {
+        srpCodeLogSink(line)
+    }
+
+    private fun srpHandshakeWith(canonical: String, timeoutMs: Int): SrpResult {
         val srp = Srp6a()
         val a = java.security.SecureRandom().let { rnd ->
             val raw = ByteArray(32)

@@ -145,6 +145,23 @@ host: 本次启动已终止，没有注册，也不会改成随机码。
 - 服务端日志只打来源：`register device=… code_source=preset`。**码值不进日志**
   （secret 门禁也拦这种写法）。
 
+### 7.1 指纹（sha8）的日志口径（2026-12-18，R-13）
+
+6 位码只有 10^6 种，而「规范化后 SHA-256 的前 4 字节」= 32 位摘要，**可以离线穷举还原成码**。
+所以三端同一个口径：
+
+| 端 | 成功路径 | 失败路径 | 打开指纹的开关 |
+|---|---|---|---|
+| 宿主 | `srp_require_code canonical_len=N` | `srp_require_code_failed canonical_len=N sha8=…`（仅开关打开时） | `--log-code-digest`（默认关） |
+| 信令 | 不打 | `*_failed code=… retry_after_ms=… code_len=N`；开关打开时多一列 `code_sha8=` | `--log-code-digest`（默认关） |
+| Android | `srp_code canonical_len=N` | `srp_code_failed canonical_len=N sha8=…` | 无（不可配） |
+
+- 失败路径也要**默认关**的原因：失败日志里最常见的 `PAIR_CODE_TAKEN` / `RATE_LIMITED`
+  打的恰好是**正确码**的指纹，等于把码泄进了日志。
+- 需要跨端对照时（`AUTH_FAILED` 到底是不是"规范化没统一"），临时开开关重启再复现：
+  两端 sha8 不相等 = 规范化不一致；相等 = 对端真给了别的码。
+- 长度（`canonical_len`）不是秘密，任何路径都可以打；它已经能区分大部分规范化差异。
+
 ## 8. 验证
 
 ```bash

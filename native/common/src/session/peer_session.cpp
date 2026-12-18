@@ -905,7 +905,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Offer: {
         protocol::FileOffer offer{};
         if (!protocol::DecodeFileOffer(body, &offer)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_offer", root);
           return;
         }
         if (file_offer_handler_) {
@@ -919,7 +919,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Accept: {
         protocol::FileAccept accept{};
         if (!protocol::DecodeFileAccept(body, &accept)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_accept", root);
           return;
         }
         if (file_accept_handler_) {
@@ -933,7 +933,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Reject: {
         protocol::FileReject reject{};
         if (!protocol::DecodeFileReject(body, &reject)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_reject", root);
           return;
         }
         if (file_reject_handler_) {
@@ -947,7 +947,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Chunk: {
         protocol::FileChunk chunk{};
         if (!protocol::DecodeFileChunk(body, &chunk)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_chunk", root);
           return;
         }
         if (file_chunk_handler_) {
@@ -961,7 +961,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Done: {
         protocol::FileDone done{};
         if (!protocol::DecodeFileDone(body, &done)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_done", root);
           return;
         }
         if (file_done_handler_) {
@@ -975,7 +975,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileMessageKind::Cancel: {
         protocol::FileCancel cancel{};
         if (!protocol::DecodeFileCancel(body, &cancel)) {
-          ++dropped_messages_;
+          LogDecodeDropped("file_cancel", root);
           return;
         }
         if (file_cancel_handler_) {
@@ -1005,7 +1005,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (browse_kind == protocol::FileBrowseKind::ListRequest) {
       protocol::FileList request{};
       if (!protocol::DecodeFileList(body, &request)) {
-        ++dropped_messages_;
+        LogDecodeDropped("file_list", root);
         return;
       }
       ++file_list_requests_handled_;
@@ -1039,7 +1039,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (browse_kind == protocol::FileBrowseKind::GetRequest) {
       protocol::FileGet request{};
       if (!protocol::DecodeFileGet(body, &request)) {
-        ++dropped_messages_;
+        LogDecodeDropped("file_get", root);
         return;
       }
       ++file_get_requests_handled_;
@@ -1072,7 +1072,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (browse_kind == protocol::FileBrowseKind::ListResponse) {
       protocol::FileList response{};
       if (!protocol::DecodeFileList(body, &response)) {
-        ++dropped_messages_;
+        LogDecodeDropped("file_list_reply", root);
         return;
       }
       if (file_list_response_handler_) {
@@ -1086,7 +1086,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (browse_kind == protocol::FileBrowseKind::GetFailure) {
       protocol::FileGet failure{};
       if (!protocol::DecodeFileGet(body, &failure)) {
-        ++dropped_messages_;
+        LogDecodeDropped("file_get_failure", root);
         return;
       }
       if (file_get_response_handler_) {
@@ -1109,7 +1109,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::Mkdir: {
         protocol::FileMkdir message{};
         if (!protocol::DecodeFileMkdir(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("mkdir", root);
           return;
         }
         if (message.reply) {
@@ -1144,7 +1144,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::Delete: {
         protocol::FileDelete message{};
         if (!protocol::DecodeFileDelete(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("delete", root);
           return;
         }
         if (message.reply) {
@@ -1180,7 +1180,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::Move: {
         protocol::FileMove message{};
         if (!protocol::DecodeFileMove(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("move", root);
           return;
         }
         if (message.reply) {
@@ -1215,7 +1215,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::Rename: {
         protocol::FileRename message{};
         if (!protocol::DecodeFileRename(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("rename", root);
           return;
         }
         if (message.reply) {
@@ -1250,7 +1250,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::Stat: {
         protocol::FileStat message{};
         if (!protocol::DecodeFileStat(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("stat", root);
           return;
         }
         if (message.reply) {
@@ -1285,7 +1285,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::CopyStart: {
         protocol::FileCopyStart message{};
         if (!protocol::DecodeFileCopyStart(body, &message)) {
-          ++dropped_messages_;
+          LogDecodeDropped("copy_start", root);
           return;
         }
         if (message.reply) {
@@ -1325,7 +1325,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::CopyProgress: {
         protocol::FileCopyProgress progress{};
         if (!protocol::DecodeFileCopyProgress(body, &progress)) {
-          ++dropped_messages_;
+          LogDecodeDropped("copy_progress", root);
           return;
         }
         if (file_copy_progress_handler_) {
@@ -1339,7 +1339,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       case protocol::FileOpKind::CopyDone: {
         protocol::FileCopyDone done{};
         if (!protocol::DecodeFileCopyDone(body, &done)) {
-          ++dropped_messages_;
+          LogDecodeDropped("copy_done", root);
           return;
         }
         if (file_copy_done_handler_) {
@@ -1935,6 +1935,50 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   last_unsupported_reply_ms_ = now_ms;
   (void)SendError(protocol::ErrorCode::VersionUnsupported,
                   "unsupported session message (peer may be newer than this host)", false);
+}
+
+void PeerSession::LogDecodeDropped(const char* kind, const json::Value& root) {
+  // 计数在这里加，不在调用点：57 处 `++dropped_messages_` 各自加一次、漏掉一处，
+  // 「日志里有一条、计数器里没有」就会悄悄出现，而两者本来是要互相校验的。
+  ++dropped_messages_;
+  const std::uint64_t now_ms = NowMs(clock_);
+  if (now_ms >= decode_drop_log_window_ms_ &&
+      now_ms - decode_drop_log_window_ms_ >= kDecodeDropLogWindowMs) {
+    decode_drop_log_window_ms_ = now_ms;
+    decode_drop_log_budget_ = kDecodeDropLogBurst;
+    if (decode_drop_log_suppressed_ > 0) {
+      std::printf("session.drop_suppressed suppressed=%llu window_ms=%llu\n",
+                  static_cast<unsigned long long>(decode_drop_log_suppressed_),
+                  static_cast<unsigned long long>(kDecodeDropLogWindowMs));
+      std::fflush(stdout);
+      decode_drop_log_suppressed_ = 0;
+    }
+  }
+  if (decode_drop_log_budget_ == 0) {
+    ++decode_drop_log_suppressed_;
+    return;
+  }
+  --decode_drop_log_budget_;
+
+  // 键名按报文里的顺序原样列出（生成器的编码顺序固定，所以同一类坏消息总是同一行）。
+  // 只列名字：值与文件名会泄漏用户目录结构，而「缺了哪几个键」才是要判定的东西。
+  std::string keys;
+  const std::size_t count = root.size();
+  for (std::size_t index = 0; index < count && index < 16; ++index) {
+    std::string_view key;
+    const json::Value* value = nullptr;
+    if (!root.TryEntry(index, &key, &value)) {
+      break;
+    }
+    if (!keys.empty()) {
+      keys.push_back(',');
+    }
+    keys.append(key);
+  }
+  // status 是固定值：生成器的 Decode* 一律返回 bool，失败即「必填键缺失/类型不符」，
+  // 也就是 Status::InvalidArgument —— 写成变量反而会让人以为这里能报出别的状态。
+  std::printf("file_op_dropped kind=%s status=InvalidArgument keys=%s\n", kind, keys.c_str());
+  std::fflush(stdout);
 }
 
 void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms) {
