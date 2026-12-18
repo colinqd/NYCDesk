@@ -100,8 +100,10 @@ object FileOpsMsg {
         data class CopyFinished(val done: CopyDone) : Inbound()
     }
 
+    // `ok` 在 native codec（protocol_codec_gen.hpp）里是六条写操作消息的必填 bool——
+    // 请求也得带上（宿主 DecodeFile*Ex 对缺键直接 InvalidArgument 静默丢弃，手机只会看到超时）。
     fun mkdirRequest(path: String, parents: Boolean): String = Json.stringify(
-        Json.obj("path" to path, "parents" to parents, "reply" to false),
+        Json.obj("path" to path, "parents" to parents, "reply" to false, "ok" to false),
     )
 
     fun deleteRequest(path: String, recursive: Boolean): String = Json.stringify(
@@ -111,19 +113,20 @@ object FileOpsMsg {
             // 这一版宿主直接删、不进回收站；请求里也如实写，避免 UI 以为可以还原。
             "permanent" to true,
             "reply" to false,
+            "ok" to false,
         ),
     )
 
     fun moveRequest(from: String, to: String): String = Json.stringify(
-        Json.obj("from" to from, "to" to to, "mode" to "Rename", "reply" to false),
+        Json.obj("from" to from, "to" to to, "mode" to "Rename", "reply" to false, "ok" to false),
     )
 
     fun renameRequest(path: String, name: String): String = Json.stringify(
-        Json.obj("path" to path, "name" to name, "reply" to false),
+        Json.obj("path" to path, "name" to name, "reply" to false, "ok" to false),
     )
 
     fun statRequest(paths: List<String>): String = Json.stringify(
-        Json.obj("paths" to paths, "reply" to false),
+        Json.obj("paths" to paths, "reply" to false, "ok" to false),
     )
 
     fun copyRequest(
@@ -140,6 +143,7 @@ object FileOpsMsg {
             "recursive" to recursive,
             "conflict" to conflict.wire,
             "reply" to false,
+            "ok" to false,
         ),
     )
 

@@ -8,6 +8,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.nycdesk.app.R
 import java.io.File
+import java.util.concurrent.Executor
 import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmRemoteSnapshot
@@ -21,6 +22,9 @@ import com.nycdesk.app.files.fmRealPath
 import com.nycdesk.app.files.fmUpWithin
 import com.nycdesk.app.files.startRootList
 import com.nycdesk.app.files.fmDescribeError
+import com.nycdesk.app.files.FmRemoteMutation
+import com.nycdesk.app.files.FmRemoteBatchRunner
+import com.nycdesk.app.files.FmKind
 
 // FmRemoteSnapshot/FmRemoteSource 统一用 files/ 的版本（合并去重，本包不留复制）。
 
@@ -65,6 +69,18 @@ class FileManagerView(
         main = main,
         onStateChanged = { renderChrome() },
         onLocalReload = { openLocal(state.localDir) },
+    )
+
+    /** 远端批量的代数：新一批开始时递增，旧批的迟到回调用它识别自己已过期。 */
+    private var remoteBatchSeq = 0L
+
+    private val remoteBatch = FmRemoteBatchRunner(
+        state = state,
+        childPath = { dir, name -> remote?.pathFor(dir, name) ?: name },
+        mainExecutor = Executor { runnable -> main.post(runnable) },
+        generation = { remoteBatchSeq },
+        onStateChanged = { renderChrome() },
+        refreshRemote = { remote?.refresh() },
     )
     private val headerBox = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -193,7 +209,15 @@ class FileManagerView(
         if (state.side == FmSide.LOCAL && state.atRootList) {
             rows.renderRoots(listBox, state.roots, onPick = { enterRoot(it) })
         } else {
-            rows.renderList(listBox, state, onRowTap = { onRowTap(it) }, onToggle = { onToggle(it) })
+            rows.renderList(
+                listBox,
+                state,
+                onRowTap = { onRowTap(it) },
+                onToggle = { entry ->
+                    state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
+                    renderAll()
+                },
+            )
         }
         renderChrome()
         renderActions()
@@ -254,9 +278,48 @@ class FileManagerView(
         )
         actionsBox.addView(row1)
         actionsBox.addView(row2)
-        if (state.side == FmSide.REMOTE) {
-            actionsBox.addView(fmHint(context, ui, "移动到对侧 / 删除远端 / 跨机复制：${remote?.opsReason ?: "被控端写操作还没有接入"}"))
-        }
+        if (state.side == FmSide.REMOTE) renderRemoteActions(selected, row1, row2)
+    }
+
+    /** 被控端那一侧的动作条：能力层接上了就是真按钮，没接上给一句能照着做的原因。 */
+    private fun renderRemoteActions(selected: List<FsEntry>, row1: LinearLayout, row2: LinearLayout) {
+        val opsReady = remote?.opsAvailable == true && !state.busy
+        row1.addView(
+            fmActionButton(context, ui, "删除远端", opsReady && selected.isNotEmpty()) {
+                dialogs.confirmDelete(
+                    selected.size,
+                    selected.count { it.isDir },
+                ) {
+                    remoteBatchSeq += 1
+                    remoteBatch.run(FmKind.DELETE, selected) { entry, path, cb ->
+                        remote?.mutate(FmRemoteMutation.Delete(path, entry.isDir), cb)
+                    }
+                }
+            },
+            LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        row2.addView(
+            fmActionButton(context, ui, "新建文件夹", opsReady) {
+                dialogs.promptNewFolder { name ->
+                    remote?.mutate(FmRemoteMutation.MakeDirectory(remote.pathFor(state.remote.path, name))) { error ->
+                        if (error == null) remote?.refresh() else fmToast(context, error)
+                    }
+                }
+            },
+            LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        row2.addView(
+            fmActionButton(context, ui, "重命名", opsReady && selected.size == 1) {
+                val item = selected.single()
+                dialogs.promptRename(item.name) { name ->
+                    remote?.mutate(FmRemoteMutation.Rename(remote.pathFor(state.remote.path, item.name), name)) { error ->
+                        if (error == null) remote?.refresh() else fmToast(context, error)
+                    }
+                }
+            },
+            LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        actionsBox.addView(fmHint(context, ui, "移动到对侧 / 跨机复制要走传输通道：${remote?.opsReason ?: "被控端写操作还没有接入"}"))
     }
 
     private fun onRowTap(entry: FsEntry) {
@@ -264,10 +327,6 @@ class FileManagerView(
             if (state.side == FmSide.LOCAL) openLocal(File(state.localDir, entry.name)) else remote?.enter(entry.name)
             return
         }
-        onToggle(entry)
-    }
-
-    private fun onToggle(entry: FsEntry) {
         state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
         renderAll()
     }

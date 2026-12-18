@@ -104,6 +104,7 @@ import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
+import com.nycdesk.app.net.FmRemoteOperations
 import com.nycdesk.app.net.RemoteDirSnapshot
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
@@ -196,9 +197,11 @@ import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
+import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FsEntry
 import com.nycdesk.app.files.fmUsableRoots
+import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
@@ -475,6 +478,9 @@ class MainActivity : Activity() {
     // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
     // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
     private var remoteBrowser: RemoteFileBrowser? = null
+
+    /** 远端写操作能力层（会话建立时挂上；断开即失效）。 */
+    private var fileOps: FmRemoteOperations? = null
     private var remoteDir = RemoteDirSnapshot()
     /// 这一次 SAF 选文件要落到哪个远端目录（"" = 被控端的默认接收目录）。
     private var pendingUploadTarget: String = ""
@@ -4198,6 +4204,27 @@ class MainActivity : Activity() {
         override fun enter(name: String) { remoteBrowser?.enter(name) }
         override fun up() { remoteBrowser?.up() }
         override fun refresh() { remoteBrowser?.refresh() }
+        override val opsAvailable: Boolean
+            get() = fileOps != null && remoteBrowser != null
+        override val opsReason: String
+            get() = when {
+                remoteBrowser == null -> "当前没有会话：先连上被控端再浏览对方文件"
+                else -> "跨机复制 / 移动到对侧要走传输通道，这一版先接被控端本机四项：新建 / 删除 / 改名 / 移动"
+            }
+        override fun pathFor(dir: String, name: String): String = FileBrowseMsg.childPath(dir, name)
+        override fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) {
+            val ops = fileOps
+            if (ops == null) {
+                callback(opsReason)
+                return
+            }
+            when (mutation) {
+                is FmRemoteMutation.MakeDirectory -> ops.makeDirectory(mutation.path, callback)
+                is FmRemoteMutation.Delete -> ops.delete(mutation.path, mutation.recursive, callback)
+                is FmRemoteMutation.Rename -> ops.rename(mutation.path, mutation.name, callback)
+                is FmRemoteMutation.Move -> ops.move(mutation.from, mutation.to, callback)
+            }
+        }
     }
 
     private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
@@ -8143,6 +8170,10 @@ class MainActivity : Activity() {
             transport = SessionFileTransport(client),
             onChanged = { snapshot -> runOnUiThread { renderRemoteDir(snapshot) } },
         )
+        // 远端写操作（建/删/改名/移动）：同一会话、同一传输通道。应答从 onFileOps 进来，
+        // 能力层按「一次只等一条」配对（契约 §4：应答回显 path，按请求顺序返回）。
+        fileOps = FmRemoteOperations(SessionFileTransport(client), main)
+        client.onFileOps = { message -> fileOps?.onMessage(message) }
         remoteBrowser = browser
         client.onFileMessage = { message -> controller.onFileInbound(message) }
         // 浏览应答与"取哪个文件"的失败回包：前者进浏览器，后者落成传输面板里的一行
