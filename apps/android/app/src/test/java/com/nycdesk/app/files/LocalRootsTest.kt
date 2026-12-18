@@ -46,6 +46,23 @@ class LocalRootsTest {
         assertEquals("另一个", deduped[1].label)
     }
 
+    /** 不存在的目录不入表（它不是被锁，是从来没有过）：挂着「要授权」的说明是误导。 */
+    @Test
+    fun usableRootsDropMissingDirectories() {
+        val existing = tmp.newFolder("documents-exists")
+        val missing = File(existing.parent, "Documents-没有这个目录")
+        val roots = fmUsableRoots(
+            listOf(
+                FmRoot("存在", existing, readable = false), // 可读性由成型时的现场探测重算
+                FmRoot("文档", missing),
+                FmRoot("下载", tmp.newFolder("download")),
+            ),
+        )
+        assertEquals(2, roots.size)
+        assertEquals(listOf("存在", "下载"), roots.map { it.label })
+        assertTrue("留下的都是真实存在的目录", roots.all { it.dir.exists() })
+    }
+
     @Test
     fun upWithinNeverLeavesTheRoot() {
         val root = tmp.newFolder("root")

@@ -26,6 +26,18 @@ fun fmDedupeRoots(roots: List<FmRoot>): List<FmRoot> {
     return roots.filter { seen.add(fmRealPath(it.dir)) }
 }
 
+/**
+ * 位置表的成型：现场探测可读性，并丢掉**不存在**的目录 —— 给一个不存在的文件夹挂
+ * 「要授权」的说明是误导（2026-12-18 真机：这台机器没有 Documents，它不是被锁，是从来没有过）。
+ * 存在但读不了的保留：那才是授权能解决的。
+ */
+fun fmUsableRoots(candidates: List<FmRoot>): List<FmRoot> =
+    fmDedupeRoots(
+        candidates
+            .map { it.copy(readable = fmCanList(it.dir)) }
+            .filter { it.readable || it.dir.exists() },
+    )
+
 fun fmRealPath(dir: File): String = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
 
 /**

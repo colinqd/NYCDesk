@@ -198,8 +198,7 @@ import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
 import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FsEntry
-import com.nycdesk.app.files.fmCanList
-import com.nycdesk.app.files.fmDedupeRoots
+import com.nycdesk.app.files.fmUsableRoots
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
@@ -4258,9 +4257,7 @@ class MainActivity : Activity() {
             FmRoot("电影", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)),
         )
         (getExternalFilesDir(null) ?: filesDir).let { candidates.add(FmRoot("本应用目录（无需授权）", it)) }
-        return fmDedupeRoots(
-            candidates.map { root -> root.copy(readable = fmCanList(root.dir)) },
-        )
+        return fmUsableRoots(candidates)
     }
 
     /** 送用户去「所有文件访问」那一页；授权回来 [onResume] 会重新探测位置表。 */
