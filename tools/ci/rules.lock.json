@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fdd394dedd7cfc4c",
-          "value": 26802,
-          "why": "R-06 文件族解码失败日志 + R-13 配对码指纹口径 + R-26 信令连接上限（批次 2 快赢）"
+          "digest": "ffcabb26e1b128a5",
+          "value": 26801,
+          "why": "R-13 low③：Android 删除口令指纹日志路径后重锚 dup 基线"
         },
         "abs_headroom": {
-          "digest": "f7d7736a8f77a494",
-          "value": 1266,
-          "why": "R-06 文件族解码失败日志 + R-13 配对码指纹口径 + R-26 信令连接上限（批次 2 快赢）"
+          "digest": "23b0cc711cca6462",
+          "value": 1265,
+          "why": "R-13 low③：Android 删除口令指纹日志路径后重锚 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8105cbda5b815f4c",
-          "value": "ee0e5102ece4c37a1dc2b83e2a9616e91de768343774caedd7d2e766d4b3c7fe",
-          "why": "R-06 文件族解码失败日志 + R-13 配对码指纹口径 + R-26 信令连接上限（批次 2 快赢）"
+          "digest": "588cc5bc6bc98b64",
+          "value": "0bd3469b58cc659cb748a5d58228331716e91bcf888f6a5a9b1fb3a12388a9f6",
+          "why": "R-13 low③：Android 删除口令指纹日志路径后重锚 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d467bee16e086c9c",
-          "value": 1786788,
-          "why": "R-06 文件族解码失败日志 + R-13 配对码指纹口径 + R-26 信令连接上限（批次 2 快赢）"
+          "digest": "8404306bf7574600",
+          "value": 1786710,
+          "why": "R-13 low③：Android 删除口令指纹日志路径后重锚 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
