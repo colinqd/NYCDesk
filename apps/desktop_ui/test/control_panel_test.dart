@@ -46,6 +46,7 @@ Future<void> pumpPanel(
   ValueChanged<ControlPanelLayout>? onLayoutChanged,
   MediaLanes? media,
   Future<void> Function(MediaLane lane)? onToggleLane,
+  bool mediaEnabled = false,
   VoidCallback? onOpenFileManager,
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
@@ -74,6 +75,7 @@ Future<void> pumpPanel(
                 onDisconnect: onDisconnect,
                 media: media,
                 onToggleLane: onToggleLane,
+                mediaEnabled: mediaEnabled,
                 onOpenFileManager: onOpenFileManager,
               ),
             ],
@@ -330,7 +332,7 @@ void main() {
   // 「通道」卡（用户 2026-12-18：桌面主控页以 Android 会话控制页为基准）
   // -------------------------------------------------------------------------
   group('通道卡', () {
-    testWidgets('五条通道按 Android 的顺序摆，文件是按钮不是开关', (WidgetTester tester) async {
+    testWidgets('只画桌面上真通的两路，文件是按钮', (WidgetTester tester) async {
       final MediaLanes lanes = MediaLanes();
       final List<MediaLane> toggled = <MediaLane>[];
       int opened = 0;
@@ -338,34 +340,30 @@ void main() {
         tester,
         media: lanes,
         onToggleLane: (MediaLane lane) async => toggled.add(lane),
+        mediaEnabled: true,
         onOpenFileManager: () => opened++,
       );
 
       expectKey('controlPanelChannels');
-      // 四条通道是**系统开关**，顺序照 Android：远程桌面 → 声音 → 摄像头 → 静音。
-      const List<MediaLane> order = <MediaLane>[
-        MediaLane.desktop,
-        MediaLane.audio,
-        MediaLane.camera,
-        MediaLane.mute,
-      ];
+      // 远程桌面 → 摄像头：桌面上真有实现的两路，顺序与 Android 那张表一致。
       double? previousTop;
-      for (final MediaLane lane in order) {
+      for (final MediaLane lane in <MediaLane>[MediaLane.desktop, MediaLane.camera]) {
         final Finder tile = find.byKey(Key('controlChannel_${lane.name}'));
         expect(tile, findsOneWidget);
-        final SwitchListTile row = tester.widget<SwitchListTile>(tile);
-        expect(row.value, lanes.statusOf(lane).isOn,
-            reason: '开关状态必须读真实 lane 状态，不能自己另存一份');
+        expect(tester.widget<SwitchListTile>(tile).value, lanes.statusOf(lane).isOn,
+            reason: '开关状态读真实 lane 状态，不自己另存一份');
         expect(find.descendant(of: tile, matching: find.byType(Switch)), findsOneWidget,
             reason: '通道行是开关，不是按钮');
         final double top = tester.getTopLeft(tile).dy;
         expect(previousTop == null || top > previousTop, isTrue,
-            reason: '${lane.name} 必须排在上一行下面，顺序不许乱');
+            reason: '${lane.name} 必须排在上一行下面');
         previousTop = top;
       }
+      // 声音/静音在桌面上没有 lane 实现（点了必然失败），卡里那两个真按钮才是入口：
+      // 同一个能力只允许一个入口，所以这里不许再出一条开关。
+      expectNoKey('controlChannel_audio');
+      expectNoKey('controlChannel_mute');
 
-      // 文件是**按钮**：与 Android「打开」同一个语义（进文件管理页），不是一条开关。
-      expectKey('controlPanelFileManager');
       expect(
         find.ancestor(
           of: find.text('打开文件管理'),
@@ -378,10 +376,88 @@ void main() {
       await tester.pump();
       expect(opened, 1, reason: '文件入口必须真的打开文件管理，不是只改个状态');
 
-      await tester.tap(find.byKey(const Key('controlChannel_mute')));
+      await tester.tap(find.byKey(const Key('controlChannel_camera')));
       await tester.pump();
-      expect(toggled, <MediaLane>[MediaLane.mute],
+      expect(toggled, <MediaLane>[MediaLane.camera],
           reason: '通道卡与工具栏走同一个 _toggleLane：两处入口一条实现');
+    });
+
+    testWidgets('会话没连上时通道开关置灰但仍看得见', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      await pumpPanel(
+        tester,
+        media: lanes,
+        onToggleLane: (MediaLane lane) async {},
+        mediaEnabled: false,
+        onOpenFileManager: () {},
+      );
+      final SwitchListTile row =
+          tester.widget<SwitchListTile>(find.byKey(const Key('controlChannel_camera')));
+      expect(row.onChanged, isNull,
+          reason: '没连上就点不动的开关必须置灰，不能点了静默无反应');
+    });
+
+    testWidgets('starting 写成「正在打开…」并置灰，不冒充不可用', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      lanes.begin(MediaLane.camera);
+      await pumpPanel(
+        tester,
+        media: lanes,
+        onToggleLane: (MediaLane lane) async {},
+        mediaEnabled: true,
+        onOpenFileManager: () {},
+      );
+      expect(find.text('正在打开…'), findsOneWidget);
+      expect(find.text('不可用'), findsNothing,
+          reason: '进行中不是不可用：媒体状态里 reason 只对 failed 有意义');
+      final SwitchListTile row =
+          tester.widget<SwitchListTile>(find.byKey(const Key('controlChannel_camera')));
+      expect(row.value, isFalse);
+      expect(row.onChanged, isNull, reason: '正在启动时再点一次只会打架');
+    });
+
+    testWidgets('failed 显示真实原因，并且可以再点一次', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      final List<MediaLane> toggled = <MediaLane>[];
+      lanes.begin(MediaLane.camera);
+      lanes.fail(MediaLane.camera, '被控端没有摄像头');
+      await pumpPanel(
+        tester,
+        media: lanes,
+        onToggleLane: (MediaLane lane) async => toggled.add(lane),
+        mediaEnabled: true,
+        onOpenFileManager: () {},
+      );
+      expect(find.text('被控端没有摄像头'), findsOneWidget);
+      final SwitchListTile row =
+          tester.widget<SwitchListTile>(find.byKey(const Key('controlChannel_camera')));
+      expect(row.value, isFalse);
+      expect(row.onChanged, isNotNull, reason: '失败之后必须能再试一次');
+      await tester.tap(find.byKey(const Key('controlChannel_camera')));
+      await tester.pump();
+      expect(toggled, <MediaLane>[MediaLane.camera]);
+    });
+
+    testWidgets('只有文件入口时只有标题和按钮，不画空开关行', (WidgetTester tester) async {
+      await pumpPanel(tester, onOpenFileManager: () {});
+      expectKey('controlPanelChannels');
+      expectKey('controlPanelFileManager');
+      expectNoKey('controlChannel_desktop');
+    });
+
+    testWidgets('视口比面板矮时面板不越出下缘（否则底部按钮点不到）', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      await pumpPanel(
+        tester,
+        size: const Size(1200, 300),
+        media: lanes,
+        onToggleLane: (MediaLane lane) async {},
+        mediaEnabled: true,
+        onOpenFileManager: () {},
+      );
+      final Rect panel = tester.getRect(find.byKey(const Key('controlPanel')));
+      expect(panel.bottom, lessThanOrEqualTo(300.0),
+          reason: '面板必须留在视口里：内容超了要靠面板内部滚动，不能把底部按钮挤出屏幕');
     });
 
     testWidgets('没有媒体通道也没有文件入口时整段不出现（不留空标题）', (WidgetTester tester) async {

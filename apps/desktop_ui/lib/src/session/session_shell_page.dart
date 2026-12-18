@@ -1087,6 +1087,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
             media: _lanes,
             onToggleLane: _toggleLane,
+            mediaEnabled: _sessionRunning,
             onOpenFileManager: _openFileManager,
           ),
         ),

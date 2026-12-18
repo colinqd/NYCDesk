@@ -189,6 +189,7 @@ class ControlPanel extends StatefulWidget {
     this.hostAudio,
     this.media,
     this.onToggleLane,
+    this.mediaEnabled = false,
     this.onOpenFileManager,
   });
 
@@ -235,6 +236,9 @@ class ControlPanel extends StatefulWidget {
   /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
   /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
   final MediaLanes? media;
+  /// 通道行此刻能不能点：会话没连上、或这一路正在启动时一律置灰。
+  /// 判据与画面工具栏同一条（`sessionConnected && !isStarting`），不另立一份。
+  final bool mediaEnabled;
 
   /// 切一条通道（与工具栏那几个图标走同一个方法）：点击与回执只有一条路。
   final Future<void> Function(MediaLane lane)? onToggleLane;
@@ -316,8 +320,14 @@ class _ControlPanelState extends State<ControlPanel> {
               left: left,
               top: top,
               width: ControlPanel.width.clamp(200.0, viewport.width),
-              child: Material(
-                key: const Key('controlPanel'),
+              // 内容比视口还高的窗口（缩小过的会话窗、小屏）里必须有上界：无界高度下
+              // Flexible 取内容高度、ScrollView 等于没开，底部按钮会掉出视口点不到。
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: (viewport.height - top).clamp(0.0, double.infinity),
+                ),
+                child: Material(
+                  key: const Key('controlPanel'),
                 elevation: 8,
                 borderRadius: BorderRadius.circular(10),
                 color: theme.colorScheme.surface,
@@ -353,6 +363,7 @@ class _ControlPanelState extends State<ControlPanel> {
                       ),
                     ],
                   ],
+                ),
                 ),
               ),
             ),
@@ -577,13 +588,6 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 声音与静音：两件**方向相反**的事，必须分两行写清。
-  ///
-  ///   * 声音 = 听被控端的麦克风（本端播放）；
-  ///   * 静音 = 让被控端**本机的扬声器**安静（远端静音）。
-  ///
-  /// 合在一行或用一个"音量"图标，用户会以为关掉声音就等于让对方安静下来 ——
-  /// 而对面房间里的人照样听得见。
   /// 「通道」卡：与 Android 会话控制页同一张表、同一个顺序
   /// （远程桌面 / 声音 / 摄像头 / 静音 / 文件）。
   ///
@@ -595,52 +599,86 @@ class _ControlPanelState extends State<ControlPanel> {
     final MediaLanes? lanes = widget.media;
     final Future<void> Function(MediaLane lane)? toggle = widget.onToggleLane;
     final Widget audio = _buildAudioAndMute(theme);
+    final bool hasRows = lanes != null && toggle != null;
+    final bool hasFileEntry = widget.onOpenFileManager != null;
     final bool hasAudio = widget.audio != null || widget.hostAudio != null;
-    if (lanes == null && toggle == null && !hasAudio && widget.onOpenFileManager == null) {
+    if (!hasRows && !hasFileEntry && !hasAudio) {
       return const SizedBox.shrink();
     }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          '通道',
-          key: const Key('controlPanelChannels'),
-          style: theme.textTheme.labelLarge,
-        ),
-        const SizedBox(height: 4),
-        if (lanes != null && toggle != null)
+        // 只剩音频块时不给它扣「通道」这顶帽子：标题下面必须真的有通道行或文件入口，
+        // 否则就是一个空标题（用户 2026-12-18：删完不许留空洞布局）。
+        if (hasRows || hasFileEntry) ...<Widget>[
+          Text(
+            '通道',
+            key: const Key('controlPanelChannels'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: 4),
+        ],
+        if (hasRows)
+          // 只画桌面上真有实现的两路。声音/静音走 MediaLanes 时是空实现（begin 之后
+          // 立刻 fail），而卡里 `_buildAudioAndMute` 那两个按钮才是真功能：同一个能力
+          // 只允许一个入口、一套真相，所以这里不给它们再来一条开关。
           for (final (MediaLane lane, String label) in <(MediaLane, String)>[
             (MediaLane.desktop, '远程桌面'),
-            (MediaLane.audio, '声音（听被控端麦克风）'),
             (MediaLane.camera, '摄像头'),
-            (MediaLane.mute, '被控端外放静音'),
           ])
-            SwitchListTile(
-              key: Key('controlChannel_${lane.name}'),
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              value: lanes.statusOf(lane).isOn,
-              onChanged: (bool _) => unawaited(toggle(lane)),
-              title: Text(label),
-              subtitle: lanes.statusOf(lane).isOn || lanes.statusOf(lane).phase.name == 'off'
-                  ? null
-                  : Text(lanes.statusOf(lane).reason ?? '不可用'),
+            _buildChannelRow(lanes, lane, label, toggle),
+        if (hasFileEntry)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('controlPanelFileManager'),
+              onPressed: widget.onOpenFileManager,
+              icon: const Icon(Icons.folder_open, size: 16),
+              label: const Text('打开文件管理'),
             ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const Key('controlPanelFileManager'),
-            onPressed: widget.onOpenFileManager,
-            icon: const Icon(Icons.folder_open, size: 16),
-            label: const Text('打开文件管理'),
           ),
-        ),
-        if (hasAudio) ...<Widget>[const SizedBox(height: 8), audio],
+        if (hasAudio) ...<Widget>[
+          if (hasRows || hasFileEntry) const SizedBox(height: 8),
+          audio,
+        ],
       ],
     );
   }
 
+  Widget _buildChannelRow(
+    MediaLanes lanes,
+    MediaLane lane,
+    String label,
+    Future<void> Function(MediaLane lane) toggle,
+  ) {
+    final MediaLaneStatus status = lanes.statusOf(lane);
+    // 判据与画面工具栏同一条：没连上、或这一路正在启动时一律不可点。
+    final bool enabled = widget.mediaEnabled && !status.isStarting;
+    return SwitchListTile(
+      key: Key('controlChannel_${lane.name}'),
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      value: status.isOn,
+      onChanged: enabled ? (bool _) => unawaited(toggle(lane)) : null,
+      title: Text(label),
+      // starting 是「正在打开」，不是「不可用」：把进行中写成不可用会让用户以为这一路
+      // 坏了（另外 reason 只对 failed 有意义，其余状态拿不到理由）。
+      subtitle: switch (status.phase) {
+        MediaLanePhase.off || MediaLanePhase.on => null,
+        MediaLanePhase.starting => const Text('正在打开…'),
+        MediaLanePhase.failed => Text(status.reason ?? '失败，可以再点一次'),
+      },
+    );
+  }
+
+  /// 声音与静音：两件**方向相反**的事，必须分两行写清。
+  ///
+  ///   * 声音 = 听被控端的麦克风（本端播放）；
+  ///   * 静音 = 让被控端**本机的扬声器**安静（远端静音）。
+  ///
+  /// 合在一行或用一个"音量"图标，用户会以为关掉声音就等于让对方安静下来 ——
+  /// 而对面房间里的人照样听得见。
   Widget _buildAudioAndMute(ThemeData theme) {
     final AudioController? audio = widget.audio;
     final HostAudioController? hostAudio = widget.hostAudio;

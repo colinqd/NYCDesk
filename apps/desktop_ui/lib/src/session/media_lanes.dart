@@ -168,7 +168,7 @@ class MediaLanes {
 
 /// 声音/静音这一批只接状态机：点击必须给出明确结局（失败 + 原因），
 /// 不许假装能用，也不许静默无反应。真正的实现见 COL-255。
-const String kMediaLanePendingReason = '本版暂未实现，见 COL-255';
+const String kMediaLanePendingReason = '本版暂未实现';
 
 /// 摄像头起流参数。
 ///
