@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/fixtures.dart';
 
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
@@ -62,6 +63,29 @@ void main() {
       // 手改文件写错一个词：最坏结果是多点一次过滤，不报错、不挡进设置页。
       expect(DesktopSettings.decode('{"schema":1,"logs_filter":"verbose"}').logsFilter, isNull);
       expect(DesktopSettings.decode('{"schema":1,"logs_filter":3}').logsFilter, isNull);
+    });
+
+    test('启动项往返：监听自启默认关、方式默认信令；认不出的值回落', () {
+      // 用户 2026-12-18：设置页要有「监听自启」，默认方式 = 信令服务器。
+      const DesktopSettings defaults = DesktopSettings();
+      expect(defaults.autoListen, isFalse);
+      expect(defaults.autoListenMode, LinkMode.signaling);
+
+      const DesktopSettings custom = DesktopSettings(autoListen: true, autoListenMode: LinkMode.direct);
+      final DesktopSettings decoded = DesktopSettings.decode(custom.encode());
+      expect(decoded.autoListen, isTrue);
+      expect(decoded.autoListenMode, LinkMode.direct);
+      // 改别的字段不许把这两项顺手冲掉。
+      expect(custom.copyWith(lastTab: 'logs').autoListen, isTrue);
+      expect(custom.copyWith(lastTab: 'logs').autoListenMode, LinkMode.direct);
+
+      // 手改文件：开关写错类型按「关」（不许凭读不懂的值替用户打开监听），方式写错按信令。
+      expect(DesktopSettings.decode('{"schema":1,"auto_listen":"yes"}').autoListen, isFalse);
+      expect(
+        DesktopSettings.decode('{"schema":1,"auto_listen_mode":"carrier-pigeon"}').autoListenMode,
+        LinkMode.signaling,
+      );
+      expect(DesktopSettings.decode('{"schema":1,"auto_listen":true}').autoListen, isTrue);
     });
 
     test('旧文件里的 allow_remote_* 被忽略：授权已不是设置项（COL-249）', () {

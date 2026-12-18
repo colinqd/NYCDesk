@@ -4,11 +4,13 @@
 // 改一处就得改四处，而 dup 门禁盯的正是这种复制（CREW.md 的"新测试先找 support/ 里的夹具"）。
 //
 // COL-249（2026-12-10）之后设置页只剩**一张「通用」卡**：角色相关的四组（被控端 /
-// 主控端 / 信令服务器 / 媒体支持）已删，画质与高级折叠跟着搬到被控端页
-// （夹具在 `controlled_page_harness.dart`，键前缀 `controlledQuality*`）。
+// 主控端 / 信令服务器 / 媒体支持）已删。2026-12-18 起「画面质量」搬回这张卡里
+// （设备信息下方），键前缀仍是 `controlledQuality*`：它描述的始终是被控端的采集参数。
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
@@ -33,6 +35,10 @@ Future<void> pumpSettingsPage(
   DesktopSettings initial = const DesktopSettings(),
   VoidCallback? onEndpointChanged,
   Future<ManifestInspection> Function(String path)? inspectManifest,
+  SettingsStore? settingsStore,
+  ValueChanged<DesktopSettings>? onSettingsChanged,
+  ControlledSessionController? controlled,
+  AutostartController? autostart,
 }) async {
   useFixedWindow(tester, size);
   await tester.pumpWidget(MaterialApp(
@@ -44,6 +50,10 @@ Future<void> pumpSettingsPage(
         onEndpointChanged: onEndpointChanged,
         inspectManifest: inspectManifest,
         unlockService: unlockService,
+        settingsStore: settingsStore,
+        onSettingsChanged: onSettingsChanged,
+        controlled: controlled,
+        autostart: autostart,
       ),
     ),
   ));

@@ -1,39 +1,143 @@
-// 设置页「远程解锁服务」：值实查、开关落到实处、无权限要说清。
+// 设置页「启动」卡（用户 2026-12-18）：开机自启 + 监听自启。
 //
-// 这些用例用假命令行（真的 ctl 会改这台机器的服务状态），
-// 但断言的文案与判据必须和真机一致：用户看到的就是这些字。
+// 这一节在 NYCD-189 曾被整段删除（当时判定"自启归安装脚本管"），2026-12-18 用户要求加回来，
+// 并追加一条：**不生效要能看得出来**。所以这里的断言都盯着"开关位置由查询结果决定"，
+// 而不是"点完就地乐观翻个身"。
 //
-// 「启动」小节（开机自启 + 启动后最小化）在 NYCD-189 整段删除：自启由安装脚本注册的
-// 计划任务 / Run 键负责，界面不再提供开关（`AutostartController` 仍由托盘那一侧引用）。
+// 下面其余用例是「远程解锁服务」那一节：值实查、开关落到实处、无权限要说清。
 
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/unlock_service_control.dart';
 
 import 'support/expect_keys.dart';
 import 'support/fake_commands.dart';
+import 'support/fake_settings_store.dart';
 import 'support/fixtures.dart';
 import 'support/settings_page_harness.dart';
+
+/// 自启命令行里那个"可执行文件"：测试给固定值，别读本机真实路径（换机器就变）。
+const String testExe = r'C:\app\NYCDesk\nycdesk_desktop_ui.exe';
+
+AutostartController autostartWith(FakeCommandRunner commands) =>
+    AutostartController(commands: commands, executablePath: testExe, isWindows: true);
 
 Future<void> pumpSettings(
   WidgetTester tester, {
   UnlockServiceControl? unlockService,
-}) => pumpSettingsPage(tester, unlockService: unlockService);
+  AutostartController? autostart,
+  SettingsStore? settingsStore,
+  ValueChanged<DesktopSettings>? onSettingsChanged,
+}) => pumpSettingsPage(
+  tester,
+  unlockService: unlockService,
+  autostart: autostart,
+  settingsStore: settingsStore,
+  onSettingsChanged: onSettingsChanged,
+);
 
 void main() {
-  testWidgets('「启动」小节已删：旧 key 全部 findsNothing，同组其余仍在', (
-    WidgetTester tester,
-  ) async {
-    await pumpSettings(tester);
-    expectNoKey('settingsStartupSection');
-    expectNoKey('settingsStartupUnavailable');
+  testWidgets('开机自启：开关位置来自注册表查询，开/关都真的落到 Run 键', (WidgetTester tester) async {
+    final FakeCommandRunner commands = autostartRunner();
+    final FakeSettingsStore store = FakeSettingsStore();
+    await pumpSettings(tester, autostart: autostartWith(commands), settingsStore: store);
+
+    expectKey('settingsStartupCard');
+    expectKey('settingsAutostartSwitch');
+    // 查询结果先到：未写入时开关必须是关的，副标题写清"未开启"。
+    expect(find.text('未开启：登录后不会自动运行本程序'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutostartSwitch'))).value, isFalse);
+
+    await tapVisible(tester, 'settingsAutostartSwitch');
+    // 真写注册表：命令行带 --autostart（与安装脚本注册的那一条同一个口径）。
+    expect(commands.flat, contains(autostartCommandLine(testExe)));
+    expect(commands.flat, contains(kAutostartRunValueName));
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutostartSwitch'))).value,
+      isTrue,
+      reason: '开关位置只能是查询结果：查回 Run 键在，才允许显示"开"',
+    );
+    expect(find.textContaining('用户级登录自启'), findsWidgets);
+    expectKey('settingsAutostartDetail');
+
+    await tapVisible(tester, 'settingsAutostartSwitch');
+    expect(commands.flat, contains('delete'));
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutostartSwitch'))).value,
+      isFalse,
+    );
+  });
+
+  testWidgets('计划任务在管：开关禁用，并说明要求管理员而不是假装能关', (WidgetTester tester) async {
+    await pumpSettings(
+      tester,
+      autostart: autostartWith(autostartRunner(taskExists: true)),
+      settingsStore: FakeSettingsStore(),
+    );
+
+    final SwitchListTile tile = tester.widget<SwitchListTile>(
+      find.byKey(const Key('settingsAutostartSwitch')),
+    );
+    expect(tile.value, isTrue);
+    expect(tile.onChanged, isNull, reason: '计划任务是最权威的那份，这里不给开关');
+    expectKey('settingsAutostartManagedByTask');
+    expect(find.textContaining('需要管理员权限'), findsOneWidget);
+  });
+
+  testWidgets('写不进去（注册表被拒）→ 明说没生效，开关留在未开启', (WidgetTester tester) async {
+    // add 永远失败、query 永远查不到值：这正是"点了没落地"的样子。
+    final FakeCommandRunner commands = FakeCommandRunner((String executable, List<String> arguments) =>
+        (code: 1, output: 'ERROR: 拒绝访问。'));
+    await pumpSettings(tester, autostart: autostartWith(commands), settingsStore: FakeSettingsStore());
+
+    await tapVisible(tester, 'settingsAutostartSwitch');
+    expectKey('settingsAutostartNotice');
+    expect(find.textContaining('没能写入自启项'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutostartSwitch'))).value,
+      isFalse,
+    );
+  });
+
+  testWidgets('监听自启：默认关；打开写盘，方式默认信令，切直连也落盘', (WidgetTester tester) async {
+    final FakeSettingsStore store = FakeSettingsStore();
+    await pumpSettings(tester, settingsStore: store);
+
+    expectKey('settingsAutoListenSwitch');
+    expect(
+      tester.widget<SwitchListTile>(find.byKey(const Key('settingsAutoListenSwitch'))).value,
+      isFalse,
+      reason: '默认关：启动就监听是个安全决定，不能由默认值替用户做',
+    );
+    // 关着的时候不显示方式选择器：一个看不到效果的选择器只会让人以为已经开了。
+    expectNoKey('settingsAutoListenMode');
+
+    await tapVisible(tester, 'settingsAutoListenSwitch');
+    expect(store.savedSettings?.autoListen, isTrue);
+    expect(
+      store.savedSettings?.autoListenMode.name,
+      'signaling',
+      reason: '用户 2026-12-18：默认自启信令服务器模式',
+    );
+    expectKey('settingsAutoListenMode');
+    expectKey('settingsAutoListenMode_signaling');
+
+    await tapVisible(tester, 'settingsAutoListenMode_direct');
+    expect(store.savedSettings?.autoListenMode.name, 'direct');
+    expect(store.savedSettings?.autoListen, isTrue, reason: '改方式不许把开关关掉');
+  });
+
+  testWidgets('没有自启能力（非 Windows）：如实说明，不留一个假开关', (WidgetTester tester) async {
+    await pumpSettings(tester, settingsStore: FakeSettingsStore());
+
     expectNoKey('settingsAutostartSwitch');
-    expect(find.text('登录时自动启动'), findsNothing);
-    // 删的是这一小节，不是整张通用卡：安全与身份、远程解锁都还在。
-    expectKey('settingsManifestPathField');
-    expectKey('settingsUnlockUnavailable');
+    expectKey('settingsStartupUnavailable');
+    // 「监听自启」与平台无关，仍然在。
+    expectKey('settingsAutoListenSwitch');
   });
 
   testWidgets('服务未安装 → 显示「不可用（未安装）」且开关禁用', (WidgetTester tester) async {

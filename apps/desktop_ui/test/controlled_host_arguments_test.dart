@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
@@ -288,7 +289,7 @@ void main() {
         settings: () => const ControlledSettings(),
         currentPid: () => 4242,
       );
-      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002');
+      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002', mode: LinkMode.signaling);
       expect(plan, isNotNull);
       expect(valueOf(plan!.arguments, kHostParentPidFlag), '4242');
       expect(plan.arguments.first, '--serve');
@@ -302,7 +303,7 @@ void main() {
         settings: () => const ControlledSettings(),
         currentPid: () => 4242,
       );
-      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002');
+      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002', mode: LinkMode.signaling);
       expect(plan, isNotNull);
       final ControlledFileDirectories expected = controlledFileDirectories();
       expect(valueOf(plan!.arguments, '--browse-root'), expected.browseRoot);

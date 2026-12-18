@@ -214,11 +214,23 @@ class HostUiController {
  */
 object HostTexts {
 
-    const val BUTTON_ALLOW = "允许被控（开始等待连接）"
+    /** 三态主按钮（用户 2026-12-18）：未监听=开启监听（蓝）/ 等待中（红）/ 已连接（绿）。 */
+    const val BUTTON_START = "开启监听"
+    const val BUTTON_WAITING = "等待连接"
+    const val BUTTON_CONNECTED = "连接中"
+
+    /** 停止动作的名字：「断开被控」仍然用在通知、服务与托盘口径上（那三处说的就是断开）。 */
     const val BUTTON_STOP = "断开被控"
-    const val BUTTON_STARTING = "正在启动被控…"
-    const val BUTTON_STOPPING = "正在断开…"
+    const val BUTTON_STARTING = "正在启动监听…"
+    const val BUTTON_STOPPING = "正在停止…"
     const val BUTTON_CONSENT = "等待系统授权…"
+
+    const val LAMP_IDLE = "未监听"
+    const val LAMP_WAITING = "等待连接"
+    const val LAMP_CONNECTED = "已连接"
+    const val LAMP_STOPPING = "正在停止"
+    const val LAMP_CONSENT = "等待系统授权"
+    const val LAMP_FAILED = "连接失败"
 
     const val PAIR_CODE_LABEL = "配对码"
     const val PAIR_CODE_HINT = "8 位字母数字；主控端要用它认证"
@@ -245,11 +257,54 @@ object HostTexts {
 
     fun notificationText(port: Int): String = "端口 $port · 点按断开"
 
+    /**
+     * 三态按钮上的字。**只说宿主真实状态**（[HostUiController.State] 由端口绑定与
+     * SRP 握手事件驱动），不按点击次数画；再点一次＝停止监听（[HostUiController.stopRequested]）。
+     */
     fun buttonLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE -> BUTTON_ALLOW
+        HostUiController.State.IDLE -> BUTTON_START
         HostUiController.State.CONSENT -> BUTTON_CONSENT
-        HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> BUTTON_STOP
+        HostUiController.State.WAITING -> BUTTON_WAITING
+        HostUiController.State.CONTROLLING -> BUTTON_CONNECTED
         HostUiController.State.STOPPING -> BUTTON_STOPPING
+    }
+
+    /**
+     * 连接红绿灯上的词（用户 2026-12-18）：与 [buttonLabel] 读**同一个** state，只换一种说法。
+     *
+     * 为什么单独一组词而不是复用按钮文字：按钮说的是"按下去会发生什么"（再点一下就是停止），
+     * 灯说的是"现在这台手机处于什么相位"。两者必须同源，但不该同字——否则按钮那一格
+     * 既要当前状态又要下一步动作，一条文字承担两件事，用户两边都读不准。
+     */
+    fun lampLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE -> LAMP_IDLE
+        HostUiController.State.CONSENT -> LAMP_CONSENT
+        HostUiController.State.WAITING -> LAMP_WAITING
+        HostUiController.State.CONTROLLING -> LAMP_CONNECTED
+        HostUiController.State.STOPPING -> LAMP_STOPPING
+    }
+
+    /**
+     * 三态按钮下面那句话：说清"现在在等什么 / 再点一次会发生什么"。
+     *
+     * 人审 finding 4（NYCD-285）：三态按钮只换颜色与字，按下即断开却没有任何说明；
+     * 与桌面被控页的 listenHint 是同一件事（两边都这么写，用户不会以为按错了）。
+     */
+    fun listenHint(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE -> "按当前连接方式开始监听；主控端用上面的配对码接入。"
+        HostUiController.State.CONSENT -> "正在等系统的「屏幕录制」授权：允许之后才会开始监听。"
+        HostUiController.State.WAITING -> "正在等主控端接入。再点一次按钮 = 停止监听，宿主进程会结束。"
+        HostUiController.State.CONTROLLING -> "主控端正在操作这台手机。再点一次按钮 = 结束这次被控。"
+        HostUiController.State.STOPPING -> "正在停止监听…"
+    }
+
+    /** 按钮的读屏描述：名字 + 这次按下去会发生什么（颜色对读屏用户不存在）。 */
+    fun buttonDescription(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE -> "开启监听：开始监听本机端口，主控端用配对码接入"
+        HostUiController.State.CONSENT -> "等待系统授权：屏幕录制允许后开始监听"
+        HostUiController.State.WAITING -> "等待连接：再点一次停止监听"
+        HostUiController.State.CONTROLLING -> "连接中：再点一次结束这次被控"
+        HostUiController.State.STOPPING -> "正在停止：请稍候"
     }
 
     fun canStart(snapshot: HostUiController.Snapshot): Boolean = snapshot.state == HostUiController.State.IDLE

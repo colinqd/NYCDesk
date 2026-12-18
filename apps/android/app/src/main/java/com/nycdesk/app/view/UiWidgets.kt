@@ -148,7 +148,7 @@ class Ui(private val ctx: Context) {
         }
     }
 
-    /** 按钮：高 40（触摸下限 44 由 minHeight 兜住）、圆角 6。primary / secondary / danger 三种。 */
+    /** 按钮：高 40（触摸下限 44 由 minHeight 兜住）、圆角 6。四种色调见 [Kind]。 */
     fun button(
         label: String,
         kind: Kind = Kind.PRIMARY,
@@ -169,7 +169,17 @@ class Ui(private val ctx: Context) {
         if (onClick != null) setOnClickListener { if (isEnabled) onClick() }
     }
 
-    enum class Kind { PRIMARY, SECONDARY, DANGER }
+    enum class Kind { PRIMARY, SECONDARY, DANGER, SUCCESS }
+
+    /**
+     * 把一颗**已经建好**的按钮换成别的色调（三态监听按钮：蓝「开启监听」→ 红「等待连接」
+     * → 绿「连接中」）。同一个控件换色换字，而不是在三个位置上各建一颗——
+     * 三颗按钮意味着三处可见性判断，任何一处漏改都会同时出现两个主操作。
+     */
+    fun restyleButton(view: TextView, kind: Kind) {
+        view.background = buttonBackground(kind)
+        view.setTextColor(if (kind == Kind.SECONDARY) color(R.color.nyc_primary) else color(R.color.nyc_surface))
+    }
 
     /** 分段控件（规格 §3 `segmented-control`）：胶囊容器 + 等宽两段，选中段主色白字。 */
     fun segmented(labels: List<String>, onPick: (Int) -> Unit): Segmented =
@@ -236,6 +246,7 @@ class Ui(private val ctx: Context) {
         val fill = when (kind) {
             Kind.PRIMARY -> color(R.color.nyc_primary)
             Kind.DANGER -> color(R.color.nyc_danger)
+            Kind.SUCCESS -> color(R.color.nyc_success)
             Kind.SECONDARY -> color(R.color.nyc_surface)
         }
         val stroke = if (kind == Kind.SECONDARY) color(R.color.nyc_stroke) else fill

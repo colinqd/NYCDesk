@@ -10,8 +10,8 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
-/// 把被控页端起来。[settingsStore] 为 null 时「画面质量」与 TLS 那一行不画
-/// （没有地方存，给一个改不动的控件更糟）——所以断言这两块的用例必须注入一个 store。
+/// 把被控页端起来。[settingsStore] 为 null 时端口/配对码看得到但存不下
+/// （与嵌入模式同一口径）；「画面质量」已经搬到设置页（用户 2026-12-18），不在这页。
 Future<void> pumpControlledPage(
   WidgetTester tester,
   ControlledSessionController controller, {
@@ -30,6 +30,16 @@ Future<void> pumpControlledPage(
       signalingServers: signalingServers,
     ),
   ));
+}
+
+/// 点「开启监听」：它现在住在页面下半段的「开启监听」卡里（用户 2026-12-18），
+/// 800×600 的默认测试窗口装不下整页。先滚进视口再点，用例才不该被窗口尺寸绑架。
+Future<void> tapStartListening(WidgetTester tester) async {
+  final Finder button = find.byKey(const Key('controlledAllowButton'));
+  await tester.ensureVisible(button);
+  await tester.pump();
+  await tester.tap(button);
+  await tester.pump();
 }
 
 /// 切到「信令服务器」那一组：被控页的字段按组显示，信令相关的断言必须先切过去。

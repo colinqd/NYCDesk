@@ -19,6 +19,7 @@ import '../../native/desktop_native.dart';
 import '../camera/camera_window.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers_controller.dart';
+import '../controlled/autostart.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
@@ -80,6 +81,7 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.gateway,
     required this.controlled,
+    this.autostart,
     this.endpointStore,
     this.serverBookStore,
     this.settingsStore,
@@ -127,6 +129,10 @@ class AppShell extends StatefulWidget {
   final ServerBookStore? serverBookStore;
 
   final SettingsStore? settingsStore;
+
+  /// 开机自启的查询/开关；null = 这台机器没有这条能力（设置页照实说明）。
+  final AutostartController? autostart;
+
   final DesktopTrust? trust;
   final IdentityProbe? identityProbe;
 
@@ -383,6 +389,11 @@ class _AppShellState extends State<AppShell> {
       initialSettings: _settings,
       onEndpointChanged: () => setState(() => _endpointRevision++),
       unlockService: widget.unlockService,
+      // 画面质量住在设置页「设备信息」下方（用户 2026-12-18）：写盘与重启入口与被控页同一份。
+      settingsStore: widget.settingsStore,
+      onSettingsChanged: _onSettingsChanged,
+      controlled: widget.controlled,
+      autostart: widget.autostart,
     );
     final Widget logsPage = LogsPage(
       buffer: widget.logBuffer,

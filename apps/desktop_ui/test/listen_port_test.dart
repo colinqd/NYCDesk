@@ -48,7 +48,7 @@ void main() {
 
       expect(kListenPortExplanation, contains('1–65535'));
       expect(kListenPortExplanation, contains('不接受随机端口'));
-      expect(kListenPortExplanation, contains('允许被控'));
+      expect(kListenPortExplanation, contains('开启监听'));
       for (final String text in <String>[kListenPortHelperText, kListenPortExplanation]) {
         expect(text, isNot(contains('自动分配')));
         expect(text, isNot(contains('由系统分配')));
@@ -146,7 +146,7 @@ void main() {
       final String notice = listenPortRestartNotice(configured: 9000, actual: 7812)!;
       expect(notice, contains('9000'));
       expect(notice, contains('7812'));
-      expect(notice, contains('允许被控'));
+      expect(notice, contains('开启监听'));
       expect(notice, contains(kRestartHostLabel));
       expect(notice, contains(kRestartNowLabel));
     });

@@ -50,6 +50,8 @@ class FileManagerView(
     roots: List<FmRoot>,
     private val remote: FmRemoteSource? = null,
     private val onStorageAccess: () -> Unit = {},
+    /** 「发送文件」：手机 → 电脑。null = 这一层拿不到传输通道（测试/无会话），不画入口。 */
+    private val onSendFile: (() -> Unit)? = null,
     private val onClose: () -> Unit,
 ) : LinearLayout(context) {
 
@@ -116,6 +118,7 @@ class FileManagerView(
         chrome.onHome = { state.startRootList(); renderAll() }
         chrome.onRefresh = { navigate(refresh = true) }
         chrome.onCancelJob = { actions.cancel() }
+        chrome.onSendFile = { onSendFile?.invoke() }
         addView(chrome.titleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
         addView(chrome.segmentBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
         addView(chrome.pathBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))

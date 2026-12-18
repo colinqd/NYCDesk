@@ -4,8 +4,9 @@
 // 那不是他决定的清晰度——是两个下拉框各被调了一半的结果。人对"清晰"只有一个概念，
 // 所以界面也只能给他一个旋钮。
 //
-// COL-249（2026-12-10）：这块界面从设置页搬到**被控端页**（它是被控端的采集参数），
-// 所以下面几条 widget 用例端的是 `pumpControlledPage`，键前缀 `controlledQuality*`。
+// 位置变更史：COL-249（2026-12-10）搬到被控端页；2026-12-18 又搬回**设置页**
+// （「设备信息」下方）——被控端页只留「选方式 → 配对码 → 开启监听」三步。
+// 下面几条 widget 用例因此端的是设置页，键前缀仍是 `controlledQuality*`。
 
 import 'dart:io';
 
@@ -17,7 +18,7 @@ import 'support/controlled_fakes.dart';
 import 'support/controlled_page_harness.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_settings_store.dart';
-import 'support/window.dart';
+import 'support/settings_page_harness.dart';
 
 void main() {
   group('三档映射', () {
@@ -184,7 +185,7 @@ void main() {
     });
   });
 
-  testWidgets('被控页：选均衡会把两个值一起写进去，并如实显示当前生效', (WidgetTester tester) async {
+  testWidgets('设置页：选均衡会把两个值一起写进去，并如实显示当前生效', (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
     await _pumpControlledWithQuality(
       tester,
@@ -211,7 +212,7 @@ void main() {
     );
   });
 
-  testWidgets('被控页：迁移说明会显示出来，改档位后撤掉', (WidgetTester tester) async {
+  testWidgets('设置页：迁移说明会显示出来，改档位后撤掉', (WidgetTester tester) async {
     await _pumpControlledWithQuality(
       tester,
       const DesktopSettings(
@@ -261,7 +262,7 @@ void main() {
     expect(second.controlled.bitrateKbps, 2000);
   });
 
-  testWidgets('被控页：1080p 上选 300 kbps 会被当场纠正，写盘写不进 300',
+  testWidgets('设置页：1080p 上选 300 kbps 会被当场纠正，写盘写不进 300',
       (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
     // 单独调码率的下拉框收在「高级」里（首屏只给档位）：展开之后这一档在
@@ -295,7 +296,7 @@ void main() {
         reason: '改画质不许把被控端页写下的配对码冲掉');
   });
 
-  testWidgets('被控页：违规的设置进页面也照原样显示，改一次就被纠正', (WidgetTester tester) async {
+  testWidgets('设置页：违规的设置进页面也照原样显示，改一次就被纠正', (WidgetTester tester) async {
     // 纠正只发生在 decode（`DesktopSettings.load`）与写盘（`_applyQuality`）两处；
     // 页面本身不改别人的盘 —— 直接注入一份违规值，界面如实显示，用户一动就纠正。
     await _pumpControlledWithQuality(
@@ -314,13 +315,12 @@ void main() {
   });
 }
 
-/// 端被控页并注入一份设置：画质卡只在有 store 时渲染（没有地方存就不给假控件）。
+/// 端设置页并注入一份设置：画质卡只在有 store 时渲染（没有地方存就不给假控件）。
 Future<void> _pumpControlledWithQuality(
   WidgetTester tester,
   DesktopSettings initial, {
   ValueChanged<DesktopSettings>? onSettingsChanged,
 }) async {
-  useFixedWindow(tester, const Size(1200, 2400));
   final FakeLauncher launcher = FakeLauncher();
   final ControlledSessionController controller = ControlledSessionController(
     hostInstances: FakeHostInstanceService(),
@@ -330,13 +330,13 @@ Future<void> _pumpControlledWithQuality(
     adoptedProbeInterval: null,
   );
   addTearDown(controller.dispose);
-  await pumpControlledPage(
+  await pumpSettingsPage(
     tester,
-    controller,
+    initial: initial,
     settingsStore: FakeSettingsStore(initial: initial),
     onSettingsChanged: onSettingsChanged,
+    controlled: controller,
   );
-  await tester.pump();
 }
 
 /// 临时设置文件：每个用例只差那份 JSON，目录与清理不该各抄一遍（dup 门禁盯着这里）。

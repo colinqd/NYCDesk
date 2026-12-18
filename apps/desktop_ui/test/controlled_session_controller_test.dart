@@ -2,9 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
+
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 import 'support/controlled_fakes.dart';
 
@@ -579,6 +583,145 @@ void main() {
 
   });
 
+  test('信令状态以宿主自报为准：选了直连也不许把"其实在线"说成未启用（2026-12-18 现场）', () async {
+    // 现场：宿主日志里 signaling_state state=online、signaling=100.27.204.28:8443，
+    // 界面却写「信令：未启用（本次启动没挂信令…）」。根因是界面拿"自己选的直连"当事实。
+    // 这条用例钉住新的顺序：宿主说过就按它说。
+    final FakeLauncher launcher = FakeLauncher(
+      settings: () => const ControlledSettings(pairCode: '246810'),
+      signalingServer: () => null,
+    );
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      signalingServer: () => null,
+      adoptedProbeInterval: null,
+      externalWatchInterval: null,
+      signalingTickerInterval: null,
+    );
+    addTearDown(controller.dispose);
+    controller.setListenMode(LinkMode.direct);
+    await controller.allow();
+
+    final FakeHostProcess process = launcher.started.single;
+    await process.emit(
+      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=100.27.204.28:8443 tls=TLSv1.3',
+    );
+    await process.emit('signaling_state state=online attempt=0');
+    await pumpEventQueue();
+
+    expect(controller.signalingAddress, '100.27.204.28:8443',
+        reason: '宿主说它挂在哪台，界面就该显示哪台');
+    expect(controller.signalingLinkState?.name, 'online');
+    expect(controller.signalingOnline, isTrue);
+
+    // 宿主说这次没挂（signaling=:0 + disabled）：界面才可以说未启用。
+    await process.emit(
+      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=:0 tls=TLSv1.3',
+    );
+    await process.emit('signaling_state state=disabled');
+    await pumpEventQueue();
+    expect(controller.signalingLinkState?.name, 'disabled');
+    expect(controller.signalingOnline, isFalse);
+  });
+
+  group('连接方式决定这一轮怎么监听（用户 2026-12-18）', () {
+    late FakeLauncher launcher;
+
+    ControlledSessionController controllerIn(
+      LinkMode mode, {
+      SignalingServerEntry? server,
+    }) {
+      launcher = FakeLauncher(
+        settings: () => const ControlledSettings(pairCode: '246810'),
+        signalingServer: () => server,
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: FakeHostInstanceService(),
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        signalingServer: () => server,
+        adoptedProbeInterval: null,
+        externalWatchInterval: null,
+        signalingTickerInterval: null,
+      );
+      addTearDown(controller.dispose);
+      controller.setListenMode(mode);
+      return controller;
+    }
+
+    test('直连：宿主只开端口，不带 --via-signaling（换服务器也不影响这一轮）', () async {
+      final ControlledSessionController controller = controllerIn(
+        LinkMode.direct,
+        server: SignalingServerEntry(name: '生产', addr: '100.27.204.28:8443', pin: 'ab' * 32),
+      );
+      await controller.allow();
+      await pumpEventQueue();
+
+      expect(launcher.modes.single, LinkMode.direct);
+      expect(launcher.argSets.single, isNot(contains('--via-signaling')));
+      expect(launcher.argSets.single, isNot(contains('--tls-pin')));
+      expect(launcher.argSets.single, contains('--listen'));
+      // 直连时"注册到哪台"这个事实就是"没有"：界面不许再显示一个地址。
+      expect(controller.signalingAddress, isNull);
+    });
+
+    test('信令：同一个按钮起出来的宿主带上服务器地址与 pin', () async {
+      final SignalingServerEntry server =
+          SignalingServerEntry(name: '生产', addr: '100.27.204.28:8443', pin: 'ab' * 32);
+      final ControlledSessionController controller =
+          controllerIn(LinkMode.signaling, server: server);
+      await controller.allow();
+      await pumpEventQueue();
+
+      expect(launcher.modes.single, LinkMode.signaling);
+      final List<String> args = launcher.argSets.single;
+      expect(args, contains('--via-signaling'));
+      expect(args[args.indexOf('--via-signaling') + 1], '100.27.204.28:8443');
+      expect(args[args.indexOf('--tls-pin') + 1], 'ab' * 32);
+      expect(controller.signalingAddress, '100.27.204.28:8443');
+    });
+
+    test('正在监听时换模式只影响下一次；本轮仍按启动时那条路显示', () async {
+      final SignalingServerEntry server =
+          SignalingServerEntry(name: '生产', addr: '100.27.204.28:8443', pin: 'ab' * 32);
+      final ControlledSessionController controller =
+          controllerIn(LinkMode.signaling, server: server);
+      await controller.allow();
+      await pumpEventQueue();
+      await launcher.started.single.emit('port=7812');
+      await pumpEventQueue();
+
+      controller.setListenMode(LinkMode.direct);
+      expect(controller.listenMode, LinkMode.direct);
+      expect(controller.activeListenMode, LinkMode.signaling,
+          reason: '这一轮已经按信令起了，界面不许立刻改口说自己是直连');
+      expect(controller.signalingAddress, '100.27.204.28:8443');
+      expect(launcher.started, hasLength(1), reason: '换模式本身不重启宿主');
+
+      // 「立即重启」才让新模式生效。
+      await controller.restartHost();
+      await pumpEventQueue();
+      expect(launcher.modes, <LinkMode>[LinkMode.signaling, LinkMode.direct]);
+      expect(launcher.argSets.last, isNot(contains('--via-signaling')));
+    });
+
+    test('停止监听之后模式标注回到"没有这一轮"（下一次从头选）', () async {
+      final ControlledSessionController controller = controllerIn(LinkMode.direct);
+      await controller.allow();
+      await pumpEventQueue();
+      await launcher.started.single.emit('port=7812');
+      await pumpEventQueue();
+      expect(controller.activeListenMode, LinkMode.direct);
+
+      await controller.deny();
+      await pumpEventQueue();
+      expect(controller.activeListenMode, isNull);
+      expect(controller.listenMode, LinkMode.direct, reason: '用户选的那一档留着，下次还用');
+    });
+  });
+
   group('本机已在运行的被控端：看得见、能接管、能停掉', () {
     test('进入被控页盘点一次就能看见它（不再"界面说未启动、进程却在跑"）', () async {
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
@@ -742,8 +885,9 @@ class _SlowLauncher implements ControlledHostLauncher {
   final Completer<ControlledHostProcess> pending;
 
   @override
-  HostLaunchDescriptor? describe({required String pairCode}) => null;
+  HostLaunchDescriptor? describe({required String pairCode, required LinkMode mode}) => null;
 
   @override
-  Future<ControlledHostProcess> start({required String pairCode}) => pending.future;
+  Future<ControlledHostProcess> start({required String pairCode, required LinkMode mode}) =>
+      pending.future;
 }

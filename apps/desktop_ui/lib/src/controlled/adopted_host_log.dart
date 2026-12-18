@@ -64,7 +64,7 @@ List<File> hostLogFiles(Directory directory) {
 
 /// 目录里**最新**的一份宿主日志；null = 一份都没有。
 ///
-/// 日志页补读用它：把"上一轮宿主说的话"接回面板，用户不用先去点「允许被控」才能看到
+/// 日志页补读用它：把"上一轮宿主说的话"接回面板，用户不用先去点「开启监听」才能看到
 /// 上一次为什么失败。按修改时间取最新一份，不按 PID——页面这边没有进程可对。
 Future<String?> newestHostLogPath({Directory? directory}) async {
   final List<File> files = hostLogFiles(directory ?? hostLogDirectory());

@@ -45,11 +45,11 @@ void main() {
     assertRow(kDesktopCapability, LinkRole.controlled, LinkMode.direct,
         supported: true,
         fields: const <LinkField>[LinkField.localPort, LinkField.pairingCode],
-        primaryLabel: '开始允许被控');
+        primaryLabel: '开启监听');
     assertRow(kDesktopCapability, LinkRole.controlled, LinkMode.signaling,
         supported: true,
         fields: const <LinkField>[LinkField.server, LinkField.pairingCode],
-        primaryLabel: '开始允许被控');
+        primaryLabel: '开启监听');
   });
 
   test('Android：主控与被控、直连与信令四条路都成立（与 ConnectScreen.kt 同一张表）', () {
@@ -68,11 +68,11 @@ void main() {
     assertRow(kAndroidCapability, LinkRole.controlled, LinkMode.direct,
         supported: true,
         fields: const <LinkField>[LinkField.localPort, LinkField.pairingCode],
-        primaryLabel: '开始允许被控');
+        primaryLabel: '开启监听');
     assertRow(kAndroidCapability, LinkRole.controlled, LinkMode.signaling,
         supported: true,
         fields: const <LinkField>[LinkField.server, LinkField.pairingCode],
-        primaryLabel: '开始允许被控');
+        primaryLabel: '开启监听');
   });
 
   test('「改用另一个方式」这条出路必须真的能走', () {

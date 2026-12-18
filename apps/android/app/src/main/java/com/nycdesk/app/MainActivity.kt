@@ -1865,10 +1865,11 @@ class MainActivity : Activity() {
             ).apply { setMargins(0, dp(2), 0, dp(6)) }
         }
         signalingGroup.addView(connectStringInput)
-        inputHint = ui.hint(
-            "这一页只填配对码，连的是上面选中的**信令服务器**。「码@主机:端口」是**直连**写法" +
-                "（主机:端口是被控端本身），请到「直连」页用 —— 填在这一页会把它当成信令服务器去连。",
-        )
+        // 「这一页只填配对码…请到直连页用」那段整段删掉（用户 2026-12-18 的三问答不全「必须」）：
+        // 上方分段控件已经把两种方式摆在同一处，字段 hint 也写了「只填配对码；服务器在上面选」；
+        // 再用两行解释"这一页与那一页不是同一个输入框"，是在替用户理解控件。
+        inputHint = ui.hint("")
+        inputHint.visibility = View.GONE
         signalingGroup.addView(inputHint)
         modeCard.body.addView(signalingGroup)
 
@@ -1982,11 +1983,12 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 被控端页（规格 §4.2）：page-top → 设备信息 → 连接方式（两段都只解释）→ 本机网络地址 → 日志。
+     * 被控端页：连接方式 → 开启监听（配对码 + 三态按钮）→ 媒体授权 → 入站历史 → 本机网络地址 → 日志。
      *
-     * 本端还不能被控（`ConnectScreen.Capability.ANDROID.controlled*` 都是 false）。这一页因此
-     * 把「不能」摆明白：分段可以切（两种方式的解释不同），但主操作永远禁用，不画假入口。
-     * 也不做媒体授权卡：那是桌面端被控端的开关（NYCD-174），这里没有对应的权限可授。
+     * 2026-12-18（用户）：整页与桌面端被控页同序 —— **先选连接方式，再设配对码，最后才是那颗
+     * 真的开始监听的按钮**。原来配对码与按钮都塞在「连接方式」卡里，两种方式的字段与主操作
+     * 混在一起，看不出"选哪张卡决定怎么听"。设备信息仍然只在设置页出现一次（NYCD-186）。
+     * 媒体授权卡是只读的：开关只在设置 → 通用里（每个设置只有一个可编辑处）。
      */
     private fun buildControlledPage(): View {
         val scroll = ui.page()
@@ -1997,8 +1999,9 @@ class MainActivity : Activity() {
         //
         // 这一行原来是「状态：等待连接 · 捕获范围：…」：状态词与底部状态条重复（2026-12-13），
         // 删掉之后只剩**捕获范围**——那是 NYCD-197 的真事实（Android 14 的系统对话框可能只
-        // 录一个 App），而且没有别处能读到它。它跟着「允许被控」那颗按钮走，见 renderControlled。
+        // 录一个 App），而且没有别处能读到它。它跟着「开启监听」那颗按钮走，见 renderControlled。
 
+        // ① 连接方式：选走哪条路（直连 / 信令服务器）。这一页**只**摆当前那一组。
         val modeCard = ui.card("连接方式")
         controlledSegmented = ui.segmented(
             listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
@@ -2025,19 +2028,6 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) = renderControlled()
             })
         }
-        controlledPairCodeInput = ui.field(
-            controlledDirectGroup,
-            HostTexts.PAIR_CODE_LABEL,
-            HostTexts.PAIR_CODE_HINT,
-        ).apply {
-            typeface = Typeface.MONOSPACE
-            setText(HostPairCode.generate())
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = renderControlled()
-            })
-        }
         controlledDirectGroup.addView(ui.label(HostTexts.FINGERPRINT_LABEL))
         controlledFingerprint = ui.text(
             "读取中…",
@@ -2049,25 +2039,65 @@ class MainActivity : Activity() {
         }
         controlledDirectGroup.addView(controlledFingerprint)
         controlledDirectGroup.addView(ui.hint(HostTexts.FINGERPRINT_HINT))
-        controlledDirectGroup.addView(
-            ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),
-        )
         modeCard.body.addView(controlledDirectGroup)
 
         controlledSignalingGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        controlledSignalingGroup.addView(ui.hint("信令服务器：—").also { controlledServerLine = it })
+        // 一台服务器的下拉 + 旁边的添加/编辑/删除（用户 2026-12-18：列表改成下拉，
+        // 上次用的那台就是合上时显示的那一台）。判据全在 ServerListModel.dropdown。
+        controlledSignalingGroup.addView(ui.label("信令服务器"))
+        controlledServerDropdown = DropdownPicker(
+            this,
+            onPick = ::pickServer,
+            onAdd = { showServerFormDialog(editAddr = null) },
+            onEdit = { serverBook.selectedServer()?.let { showServerFormDialog(editAddr = it.addr) } },
+            onDelete = ::deleteSelectedServer,
+        )
+        controlledSignalingGroup.addView(controlledServerDropdown, ui.matchWrap())
         controlledRegistrationLine = ui.hint("注册状态：未开始").apply {
             setTextIsSelectable(true)
         }
         controlledSignalingGroup.addView(controlledRegistrationLine)
+        controlledSignalingGroup.addView(
+            ui.hint("没选中任何一台时只有直连可用；监听起来之后才会注册，断开即撤掉。"),
+        )
         modeCard.body.addView(controlledSignalingGroup)
 
-        controlledStartButton = ui.button(HostTexts.BUTTON_ALLOW, Ui.Kind.PRIMARY) {
+        // 「主控端（桌面或另一台手机）用『直连』填这台手机的地址、端口与配对码」删掉：
+        // 同屏已经显示端口、配对码与三态按钮，这句只是把它们再念一遍（三问答不全「必须」）。
+        col.addView(modeCard.root, ui.cardParams())
+
+        // ② 开启监听：配对码 → 三态按钮 → 这一轮的说明（与桌面端同序，用户 2026-12-18 定）。
+        //
+        // 三态按钮只说宿主真实状态：未监听=蓝「开启监听」、监听中无连接=红「等待连接」、
+        // 有连接=绿「连接中」（颜色见 hostButtonKind，文字见 HostTexts.buttonLabel）。
+        // 再点一次 = 停止监听（[onControlledPrimary]），宿主与注入能力一起收掉。
+        val listenCard = ui.card("开启监听")
+        // 「直连只打开本机端口；信令服务器还会把本机注册到上面选中的那台。两种方式都要配对码。」
+        // 与桌面端同步删除（桌面同一句是用户点名删的那段「两条路同时成立」）：
+        // 分段控件已经选定了方式，下面那格就是配对码 —— 行为不需要用一句话再解释一遍。
+        listenCard.body.addView(controlledLampRow(), ui.matchWrap().apply { topMargin = dp(4) })
+        controlledPairCodeInput = ui.field(
+            listenCard.body,
+            HostTexts.PAIR_CODE_LABEL,
+            HostTexts.PAIR_CODE_HINT,
+        ).apply {
+            typeface = Typeface.MONOSPACE
+            setText(HostPairCode.generate())
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) = renderControlled()
+            })
+        }
+        listenCard.body.addView(
+            ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),
+        )
+        controlledStartButton = ui.button(HostTexts.BUTTON_START, Ui.Kind.PRIMARY) {
             onControlledPrimary()
         }
-        modeCard.body.addView(controlledStartButton, ui.matchWrap().apply { topMargin = dp(10) })
+        listenCard.body.addView(controlledStartButton, ui.matchWrap().apply { topMargin = dp(10) })
         controlledSessionHint = ui.hint("")
-        modeCard.body.addView(controlledSessionHint, ui.matchWrap().apply { topMargin = dp(6) })
+        listenCard.body.addView(controlledSessionHint, ui.matchWrap().apply { topMargin = dp(6) })
         controlledNotificationAction = ui.action("打开通知设置") {
             try {
                 startActivity(
@@ -2078,11 +2108,8 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "打不开通知设置：${e.message}", Toast.LENGTH_LONG).show()
             }
         }.apply { visibility = View.GONE }
-        modeCard.body.addView(controlledNotificationAction, ui.matchWrap())
-        modeCard.body.addView(
-            ui.hint("主控端（桌面或另一台手机）用「直连」填这台手机的地址、上面的端口与配对码。"),
-        )
-        col.addView(modeCard.root, ui.cardParams())
+        listenCard.body.addView(controlledNotificationAction, ui.matchWrap())
+        col.addView(listenCard.root, ui.cardParams())
 
         // 媒体授权：**只读**。开关只在设置 → 通用里（每个设置只有一个可编辑处），
         // 这里念状态 + 一条「在设置里改」的出路。
@@ -2258,7 +2285,23 @@ class MainActivity : Activity() {
             "读取中…（首次启动会生成一张自签证书）"
         }
 
+        // 红绿灯：灰=未监听、黄=监听等待（含等系统授权）、绿=已连接、红=失败或正在收尾。
+        // 用起来只有一处赋值，判据只有这一份 —— 灯的更新时间与按钮在同一次 renderControlled 里，
+        // 所以两者不可能各说一件事（用户 2026-12-18 的"不重复造状态"）。
+        if (::controlledLampLabel.isInitialized) {
+            val failed = snapshot.state == HostUiController.State.IDLE && snapshot.failure != null
+            controlledLampLabel.text = when {
+                failed -> HostTexts.LAMP_FAILED
+                else -> HostTexts.lampLabel(snapshot)
+            }
+            (controlledLampDot.background?.mutate() as? GradientDrawable)?.setColor(lampColor(snapshot, failed))
+        }
+
         controlledStartButton.text = HostTexts.buttonLabel(snapshot)
+        // 读屏要按得懂（人审 finding 4）：三态按钮只换颜色与字，得有人把"这次按下去发生什么"说出来。
+        controlledStartButton.contentDescription = HostTexts.buttonDescription(snapshot)
+        // 同一个控件换色换字（蓝 → 红 → 绿）：三处各建一颗按钮的话，任何一处漏判都会同时出现两个主操作。
+        ui.restyleButton(controlledStartButton, hostButtonKind(snapshot))
         controlledStartButton.isEnabled = hostButtonEnabled()
         controlledStartButton.alpha = if (controlledStartButton.isEnabled) 1f else 0.5f
 
@@ -2283,6 +2326,8 @@ class MainActivity : Activity() {
         }
 
         controlledSessionHint.text = buildString {
+            // 三态按钮的说明放在最前：它回答"再点一次会发生什么"，其余三行是环境/权限条件。
+            append(HostTexts.listenHint(snapshot)).append("\n")
             // 捕获范围跟着「允许被控」那颗按钮走（NYCD-197）：Android 14 的系统对话框默认
             // 只录一个 App，主控端看到的是「连上了但画面不动」。它原来在被控页顶部那行
             // 「状态：…」里；那行的状态词已删（归底部状态条），范围这一条留在这里。
@@ -2310,7 +2355,7 @@ class MainActivity : Activity() {
     private fun signalingStartBlock(snapshot: HostUiController.Snapshot): String? {
         if (controlledMode != ConnectScreen.Mode.SIGNALING) return null
         val server = serverBook.selectedServer()
-        if (server == null) return "先在主控页选一台信令服务器"
+        if (server == null) return "先在下面的「信令服务器」下拉里选一台（或点「添加」）"
         if (server.pin.isNullOrBlank()) return "这台服务器还没有 pin：先核对并保存它的证书指纹"
         if (snapshot.state == HostUiController.State.IDLE) {
             return HostUiController.startBlock(
@@ -2383,6 +2428,55 @@ class MainActivity : Activity() {
             "注册被拒（${state.code}）：${state.reason}"
     }
 
+    /** 三态按钮的色调：未监听=主色（蓝）、等待中=危险（红）、有连接=成功（绿）。 */
+    /**
+     * 连接红绿灯那一行（用户 2026-12-18）：与三态按钮读**同一个** snapshot.state，只换颜色与说法。
+     *
+     * 放在按钮上面而不是页头：它说的是"这一次监听现在处于什么相位"，与那颗按钮是一件事。
+     * 单独一个函数而不是在 buildControlledPage 里内联：那一页本就够长（detekt 的圈复杂度
+     * 盯着它），控件装配搬出来之后两边都更好读。
+     */
+    private fun controlledLampRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controlledLampDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ui.color(R.color.nyc_text_weak))
+            }
+        }
+        controlledLampLabel = ui.hint(HostTexts.LAMP_IDLE)
+        row.addView(controlledLampDot)
+        row.addView(
+            controlledLampLabel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        return row
+    }
+
+    /** 灯的四种颜色：灰（未监听）/ 黄（等待）/ 绿（已连接）/ 红（失败或正在收尾）。 */
+    private fun lampColor(snapshot: HostUiController.Snapshot, failed: Boolean): Int = when {
+        failed -> ui.color(R.color.nyc_danger)
+        snapshot.state == HostUiController.State.IDLE -> ui.color(R.color.nyc_text_weak)
+        snapshot.state == HostUiController.State.WAITING ||
+            snapshot.state == HostUiController.State.CONSENT -> ui.color(R.color.nyc_warning)
+        snapshot.state == HostUiController.State.CONTROLLING -> ui.color(R.color.nyc_success)
+        else -> ui.color(R.color.nyc_danger)
+    }
+
+    private fun hostButtonKind(snapshot: HostUiController.Snapshot): Ui.Kind = when (snapshot.state) {
+        HostUiController.State.IDLE -> Ui.Kind.PRIMARY
+        HostUiController.State.WAITING -> Ui.Kind.DANGER
+        HostUiController.State.CONTROLLING -> Ui.Kind.SUCCESS
+        HostUiController.State.CONSENT, HostUiController.State.STOPPING -> Ui.Kind.SECONDARY
+    }
+
     private fun hostButtonEnabled(): Boolean {
         val snapshot = hostEngine.snapshot()
         return when (snapshot.state) {
@@ -2437,6 +2531,14 @@ class MainActivity : Activity() {
         // ② 通用：安全与身份 / 媒体 / 远程解锁服务 / 外观与操作 / 诊断 / 关于。
         // 「启动」段删掉了（NYCD-186 简化）：Android 端没有开机自启、也没有最小化到托盘，
         // 那一段只是一句自述，既不能点、也改变不了任何东西。
+        //
+        // 2026-12-18 桌面端加了「开机自启 + 监听自启」两个开关，Android **不跟着加**，两条理由都是
+        // 平台事实、不是没做完（用户 2026-12-18 的原话是「不要硬塞」）：
+        //   * 开机自启：要 BOOT_COMPLETED 广播 + 国内 ROM（本机就是 MIUI）默认禁止自启，
+        //     用户还得在系统设置里手动放行——App 内的开关写不了那个许可，做了也只是假开关；
+        //   * 监听自启：每次开始监听都必须拿到屏幕录制授权（beginHostAllowed 里的
+        //     REQ_MEDIA_PROJECTION，Android 14+ 每次会话都会重新询问），
+        //     也就是「启动即监听」必然停在系统对话框上等用户点一下，叫「自启」是骗人。
         val general = ui.card(SettingsCatalog.Group.GENERAL.title)
         col.addView(general.root, ui.cardParams())
 
@@ -2536,7 +2638,8 @@ class MainActivity : Activity() {
     /** 设置页的一行：标题 + 说明 + 当前值（表里没有的 id 直接报错，漏一行比写错字号更难发现）。 */
     private fun settingsRow(id: String, initial: String): LinearLayout {
         val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
-        val row = ui.row(item.title, item.note)
+        // note 为空 = 只留标题（删掉说明之后不留一条空行：空副标题会撑出一道空洞）。
+        val row = ui.row(item.title, item.note.ifBlank { null })
         val value = ui.text(initial, R.dimen.nyc_text_small, R.color.nyc_text_muted)
         row.row.addView(
             value,
@@ -2665,12 +2768,14 @@ class MainActivity : Activity() {
     private lateinit var inputHint: TextView
     private lateinit var serverNotice: TextView
     /** 被控端那一页上的同一行：它读的是**同一份**列表结论（[renderServerRow]）。 */
-    private lateinit var controlledServerLine: TextView
+    private lateinit var controlledServerDropdown: DropdownPicker
 
     // ---- ycdesk 页面（规格 §4）用到的控件与状态 ----
     private lateinit var localNetworkText: TextView
     private lateinit var controlledSegmented: Ui.Segmented
     private lateinit var controlledNotice: TextView
+    private lateinit var controlledLampDot: View
+    private lateinit var controlledLampLabel: TextView
     private lateinit var controlledDirectGroup: LinearLayout
     private lateinit var controlledSignalingGroup: LinearLayout
     private lateinit var controlledRegistrationLine: TextView
@@ -4256,6 +4361,15 @@ class MainActivity : Activity() {
             roots = localRoots(),
             remote = fileManagerRemoteSource(),
             onStorageAccess = { openAllFilesAccessSettings() },
+            // 手机 → 电脑的入口就在这一页的标题栏（2026-12-18）：它走的是原有的
+            // startFileSend()/openFileSheet() 链路，不另造一条传输路径。
+            //
+            // 先关这一页再开选择器：传输面板挂在会话页上，被文件管理挡住就等于
+            // "点了没反应"（面板与页面同在一个 FrameLayout，后者后加、盖在上面）。
+            onSendFile = {
+                closeFileManager()
+                pickFileForSend()
+            },
             onClose = { closeFileManager() },
         )
         pageHost.addView(
@@ -6753,8 +6867,14 @@ class MainActivity : Activity() {
                 deleteEnabled = model.buttons.deleteEnabled,
             )
         }
-        if (::controlledServerLine.isInitialized) {
-            controlledServerLine.text = "信令服务器：" + model.label
+        if (::controlledServerDropdown.isInitialized) {
+            controlledServerDropdown.render(
+                items = model.options.map { DropdownPicker.Item(it.label, !it.placeholder) },
+                selectedIndex = model.selectedIndex,
+                hint = model.hint,
+                editEnabled = model.buttons.editEnabled,
+                deleteEnabled = model.buttons.deleteEnabled,
+            )
         }
         refreshSettings()
     }
@@ -6781,6 +6901,8 @@ class MainActivity : Activity() {
         serverBook = book
         if (persist) persistServerBook()
         renderServerRow()
+        // 被控端正在监听时换了服务器：注册对象要跟着换（syncHostRegistration 在 renderControlled 里）。
+        if (::controlledStartButton.isInitialized) renderControlled()
     }
 
     /** 一行带颜色的反馈；失败仍然走 [showError]，这里只报「存下来了」。 */
@@ -8261,18 +8383,16 @@ class MainActivity : Activity() {
             meta += "直连（不经服务器）"
             directOpened.client.verifiedPin?.let { meta += "被控端 pin 已校验(${it.take(12)}…)" }
         }
-        lookup?.deviceId?.takeIf { it.isNotBlank() }?.let { meta += "设备 $it" }
+        // 设备 ID 与 STUN 候选不再拼进这一行（用户 2026-12-18 三问：必须吗 / 客户需要吗 /
+        // 没有它软件能达到要求吗 —— 三条都答不全）。设备 ID 在设置页「设备信息」里有一份可复制的，
+        // STUN 候选是排障信息，属于连接日志，不该常驻在会话卡里。
         val channelTarget = sessionChannelTarget.ifBlank {
             candidate?.let { "${it.addr}:${it.port}" } ?: "$host:$port"
         }
         meta += "P2P $sessionTransportLabel $channelTarget"
         rtt?.let { meta += "RTT ${it}ms" }
         sessionUdpLine?.let { meta += it }
-        if (sig != null) {
-            meta += StunTargets.describeFallback(
-                StunTargets.candidates(endpoint?.endpoint?.stun, host), host,
-            )
-        }
+
         val metaLine = meta.filter { it.isNotBlank() }.joinToString(" · ") + srpLabel + identityLabel
         sessionMeta.text = metaLine
         // 控制页那一行写同一句话（对端 / 链路 / RTT）：两个页面各拼一份迟早不一致。
@@ -10336,16 +10456,29 @@ class MainActivity : Activity() {
         texts.addView(label, ui.matchWrap())
         texts.addView(hint, ui.matchWrap())
         row.addView(texts)
-        val toggle = android.widget.Switch(this).apply {
-            isClickable = false
-            isFocusable = false
+        // 「文件」不是一条开/关的通道，而是一个**要去操作的地方**（用户 2026-12-15 定，2026-12-18 再确认）：
+        // 右侧放按钮（动词「打开」），不是开关（状态词「开/关」）。其余四条仍然是系统开关。
+        // 两者都挂在整行的点击上：按钮自己不接监听，避免一次点击被处理两遍。
+        if (lane == ControlLane.FILE) {
+            row.addView(
+                ui.action(ControlPageText.FILE_ACTION_LABEL) {
+                    onControlLaneTapped(ControlLane.FILE)
+                }.apply {
+                    contentDescription = ControlPageText.fileActionDescription()
+                },
+            )
+        } else {
+            val toggle = android.widget.Switch(this).apply {
+                isClickable = false
+                isFocusable = false
+            }
+            row.addView(toggle)
+            controlSwitches[lane] = toggle
         }
-        row.addView(toggle)
         row.setOnClickListener { onControlLaneTapped(lane) }
         controlTiles[lane] = row
         controlTileLabels[lane] = label
         controlTileHints[lane] = hint
-        controlSwitches[lane] = toggle
         return row
     }
 
@@ -10410,6 +10543,7 @@ class MainActivity : Activity() {
             }
             controlTileLabels[lane]?.text = ControlPageText.shortLabel(lane)
             // 开关只反映状态：点它不会直接发消息（点击由整行处理），所以它不会与回执打架。
+            // 「文件」那一行右侧是按钮，没有开关可刷（见 buildControlLaneRow）。
             controlSwitches[lane]?.isChecked = view.phase == LanePhase.ON
             controlSwitches[lane]?.isEnabled = view.phase != LanePhase.UNAVAILABLE
             // 原因只在「不可用」时出现：开关两态的说明是常识别，常显只会把网格撑成说明书。
@@ -10420,7 +10554,11 @@ class MainActivity : Activity() {
             }
             controlTiles[lane]?.apply {
                 alpha = if (view.phase == LanePhase.UNAVAILABLE) 0.6f else 1f
-                contentDescription = lane.label + "：" + word + " —— " + view.hint
+                contentDescription = if (lane == ControlLane.FILE) {
+                    ControlPageText.fileActionDescription()
+                } else {
+                    lane.label + "：" + word + " —— " + view.hint
+                }
             }
             controlTileLabels[lane]?.setTextColor(
                 if (view.phase == LanePhase.UNAVAILABLE) {

@@ -9,6 +9,8 @@ import 'native/desktop_native.dart';
 import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
 import 'src/controlled/adopted_host_log.dart';
+import 'src/controlled/auto_listen.dart';
+import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
@@ -181,7 +183,7 @@ Future<void> main(List<String> args) async {
   );
   await log.rotateIfNeeded();
 
-  // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次允许被控即生效）。
+  // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次开启监听即生效）。
   final SettingsStore settingsStore = SettingsStore(paths: SettingsPaths.forCurrentPlatform());
   final DesktopSettings settings = await settingsStore.load();
   // 文件管理窗口的几何与技术偏好同住这一份设置文件；写盘的是**主窗口**，
@@ -239,7 +241,7 @@ Future<void> main(List<String> args) async {
   final ControlledSessionController controlled = ControlledSessionController(
     launcher: ProcessControlledHostLauncher(
       // 每次启动宿主时读一次当前设置与**当时选中**的那台服务器：换服务器之后，
-      // 下一次「允许被控」就该注册到新的那台，不需要重启 App。
+      // 下一次「开启监听」就该注册到新的那台，不需要重启 App。
       settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
       signalingServer: () => signalingServers.selectedEntry,
     ),
@@ -266,7 +268,21 @@ Future<void> main(List<String> args) async {
   // App 一启动就盘一次"本机有没有别的宿主在服务"：命令行手工起的那个会让手机直接连上，
   // 而用户眼里界面还停在首页——不盘的话，第一句问话就是「我没开被控，它怎么连上的？」
   // （2026-12-11 现场）。被控页每次进入也会再盘一次，两处走同一个盘点。
-  unawaited(controlled.refreshInventory());
+  //
+  // 「监听自启」（设置页，用户 2026-12-18）排在盘点之后：盘点先看清本机有没有别人在服务，
+  // 再走 allow() 那条与按钮完全相同的链路（接管/替换/起进程），界面上的灯与按钮因此
+  // 一上来就是真实相位，而不是一个乐观的假"等待连接"。
+  unawaited(controlled.refreshInventory().then((_) async {
+    await startAutoListen(
+      controller: controlled,
+      settings: settingsStore.current ?? const DesktopSettings(),
+      log: (String line) => debugPrint('[nycdesk] $line'),
+    );
+  }));
+  // 开机自启（设置页「启动」）：查询/开关走 AutostartController（reg.exe / schtasks.exe），
+  // 真相留在注册表/计划任务里，设置文件不存这个布尔值。非 Windows 为 null ——
+  // 设置页会照实说"这台机器没有这一项"，而不是画一个点了没反应的开关。
+  final AutostartController? autostart = Platform.isWindows ? AutostartController() : null;
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   // 托盘菜单「设置」用它把壳切到设置页（壳自己不去够托盘）。
   final ShellTabRequest tabRequest = ShellTabRequest();
@@ -326,7 +342,7 @@ Future<void> main(List<String> args) async {
         );
       },
       onMissingPairCode: () async {
-        // 用户是从托盘点「允许被控」进来的，窗口刚回来；只在被控页留一行红字
+        // 用户是从托盘点「开启监听」进来的，窗口刚回来；只在被控页留一行红字
         // 等于让他再找一次。直接说清 + 给一个去设置的入口。
         final BuildContext? context = navigatorKey.currentContext;
         if (context == null) {
@@ -413,6 +429,7 @@ Future<void> main(List<String> args) async {
     autoCode: autoCode,
     autoSignaling: autoSignaling,
     controlled: controlled,
+    autostart: autostart,
     initialTab: initialTabFromDefine(kInitialTabDefine),
     navigatorKey: navigatorKey,
   ));
@@ -465,6 +482,7 @@ class NycDeskApp extends StatelessWidget {
     this.hostLogDirectory,
     this.trust,
     this.controlled,
+    this.autostart,
     this.initialTab,
     this.navigatorKey,
     this.unlockService,
@@ -529,6 +547,9 @@ class NycDeskApp extends StatelessWidget {
   /// 被控状态机；null = 本壳不提供被控入口（widget 测试的默认路径）。
   final ControlledSessionController? controlled;
 
+  /// 开机自启的查询/开关；null = 这台机器没有这条能力（设置页照实说明）。
+  final AutostartController? autostart;
+
   /// 壳的初始页签；null = 跟设置文件里的 `last_tab` 走（见 [kInitialTabDefine]）。
   final ShellTab? initialTab;
 
@@ -579,6 +600,7 @@ class NycDeskApp extends StatelessWidget {
               audioChannel: audioChannel,
               hostAudioChannel: hostAudioChannel,
               controlled: session,
+              autostart: autostart,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
               settingsStore: settingsStore,

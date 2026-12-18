@@ -635,7 +635,7 @@ Future<bool?> isProcessAlive(
 ///
 /// Windows 用一条 CIM 查询取全量（旧实现是每个进程再查一次 CIM，进程一多就要几秒）；
 /// Linux 用 `ps` 列进程、`/proc` 取身份。任何一边查不动都返回空表：宁可少一层保护，
-/// 也不要因为查不到就让用户点不动「允许被控」。
+/// 也不要因为查不到就让用户点不动「开启监听」。
 Future<List<RunningHostProcess>> findRunningHostProcesses({
   Future<ProcessResult> Function(String executable, List<String> arguments)? run,
   bool? isWindows,
@@ -865,7 +865,7 @@ Get-CimInstance Win32_Process -Filter "Name='nycdesk_host.exe'" | ForEach-Object
 
 /// 被控端控制器眼里"本机实例"的全部能力：盘点、停掉、查活。
 ///
-/// 抽成接口是为了让 widget 测试不 shell 出去：每点一次「允许被控」都等一个 PowerShell，
+/// 抽成接口是为了让 widget 测试不 shell 出去：每点一次「开启监听」都等一个 PowerShell，
 /// 一套测试就会从秒级变成分钟级；而真实实现的三个动作各自都有可单独验证的输入。
 abstract class HostInstanceService {
   Future<HostInstanceSurvey> survey({HostLaunchDescriptor? expected});

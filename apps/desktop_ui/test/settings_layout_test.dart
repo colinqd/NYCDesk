@@ -12,12 +12,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/expect_keys.dart';
 import 'support/fake_commands.dart';
+import 'support/fake_settings_store.dart';
 import 'support/settings_page_harness.dart';
 
 Future<void> _pumpFull(WidgetTester tester, {Size size = kTallSettingsWindow}) async {
   await pumpSettingsPage(
     tester,
     size: size,
+    // 画面质量卡住在这一页（2026-12-18）：没有设置存储就不画（没有地方存），
+    // 所以"它在不在"的断言必须注入一个 store 才有意义。
+    settingsStore: FakeSettingsStore(),
     unlockService: unlockControlWith(<CtlResponse>[
       (
         args: <String>['status', '--json'],
@@ -50,11 +54,13 @@ void main() {
     }
   });
 
-  testWidgets('通用组的内容与顺序：设备信息 → 安全与身份 → 远程解锁 → 关于（界面预览已删）',
+  testWidgets('通用组的内容与顺序：设备信息 → 画面质量 → 安全与身份 → 远程解锁（界面预览已删）',
       (WidgetTester tester) async {
     await _pumpFull(tester);
+    // 画面质量紧跟在设备信息下方（用户 2026-12-18）：它也是"这台机器是什么样"的一部分。
     expectVerticalOrder(tester, <String>[
       'settingsDeviceInfoCard',
+      'controlledQualityCard',
       'settingsIdentitySection',
       'settingsManifestPathField',
       'settingsUnlockServiceSwitch',
@@ -65,14 +71,27 @@ void main() {
     expect(find.textContaining('Windows / Linux 桌面端'), findsOneWidget);
   });
 
-  testWidgets('去重① 被控端相关项：端口 / 配对码 / 画质 / TLS 都不在设置页', (WidgetTester tester) async {
+  testWidgets('去重① 被控端相关项：端口 / 配对码 / TLS 不在设置页；画质已搬回设置页',
+      (WidgetTester tester) async {
     await _pumpFull(tester);
+    // 端口与配对码的唯一可编辑处仍然是被控端页（那一页才是动作发生的地方）。
     for (final String key in <String>[
       'settingsListenPortFact',
       'settingsListenPortHint',
       'settingsListenPortField',
       'settingsPairCodeField',
       'settingsTlsSwitch',
+      'settingsSaveControlledButton',
+    ]) {
+      expectNoKey(key);
+    }
+    expect(find.textContaining('保存在本机'), findsNothing);
+    expect(find.textContaining('在被控端页修改'), findsNothing);
+
+    // 2026-12-18（用户）：画面质量从被控页搬回设置页、放在设备信息下方。
+    // 旧的 `settingsQuality*` 那套键不复用（键名跟语义走），所以这里逐条确认它们没有回来；
+    // "画质在本页"由 `controlledQualityCard` 与上面的顺序断言钉住。
+    for (final String key in <String>[
       'settingsQualityGroup',
       'settingsQualityEffective',
       'settingsQualityPreset_sharp',
@@ -81,12 +100,11 @@ void main() {
       'settingsBitrateDropdown',
       'settingsMaxWidthDropdown',
       'settingsCaptureDropdown',
-      'settingsSaveControlledButton',
     ]) {
       expectNoKey(key);
     }
-    expect(find.textContaining('保存在本机'), findsNothing);
-    expect(find.textContaining('在被控端页修改'), findsNothing);
+    expectKey('controlledQualityCard');
+    expectKey('controlledQualityPreset_sharp');
   });
 
   testWidgets('去重② 主控端相关项：默认端口说明 / 历史连接 / 选择器都不在设置页',

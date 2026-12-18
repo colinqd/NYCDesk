@@ -1,12 +1,13 @@
 // 设置页：只放**全局项**（与某个角色无关、也不在那两页上重复出现的东西）。
 //
-// 结构（用户 2026-12-10 定，COL-249）：设置页只剩一张「通用」卡：
-//   设备信息 · 安全与身份（身份 / manifest / 信任来源） · 远程解锁服务 · 界面预览 · 关于
+// 结构（用户 2026-12-10 定，COL-249；2026-12-18 加回画面质量与「启动」）：设置页只剩一张「通用」卡：
+//   设备信息 · 画面质量 · 启动（开机自启 / 监听自启） · 安全与身份（身份 / manifest / 信任来源）
+//   · 远程解锁服务 · 关于
 //
 // 为什么把其余四组整段删掉：它们全都在别的页面有一份**可编辑**的同名入口，
 // 两个入口只会让用户看到两个不同的值，然后以为"改了没生效"。
-//   * 监听端口 / 配对码 / 画面质量 / TLS / 媒体授权 → 被控端页（那一页才是动作发生的地方，
-//     而且改完要重启被控才能生效，提示必须紧挨着「允许被控」）；
+//   * 监听端口 / 配对码 / TLS / 媒体授权 → 被控端页（那一页才是动作发生的地方，
+//     而且改完要重启被控才能生效，提示必须紧挨着「开启监听」）；
 //   * 历史连接（被控端地址列表）与信令服务器列表 → 主控端页；信令服务器列表在被控端页也有一份；
 //   * 端点地址手填 → 早已被信令服务器列表取代。
 // 删除依据与逐项落点见 `reports/COL-249.md`。
@@ -18,6 +19,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../controlled/autostart.dart';
+import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../shell/app_info.dart';
 import '../shell/info_tip.dart';
@@ -29,6 +32,8 @@ import '../trust/trust_keys.dart';
 import 'desktop_settings.dart';
 import 'identity_probe.dart';
 import 'manifest_import.dart';
+import 'quality_card.dart';
+import 'startup_card.dart';
 import 'unlock_service_control.dart';
 
 /// 设置页。所有 IO 都是注入的（测试用临时目录 + 假验签器）。
@@ -41,6 +46,10 @@ class SettingsPage extends StatefulWidget {
     this.onEndpointChanged,
     this.inspectManifest,
     this.unlockService,
+    this.settingsStore,
+    this.onSettingsChanged,
+    this.controlled,
+    this.autostart,
   });
 
   final DesktopTrust? trust;
@@ -61,6 +70,18 @@ class SettingsPage extends StatefulWidget {
   /// 它管的是**系统服务**，与任何一种角色都无关，所以留在全局项里。
   final UnlockServiceControl? unlockService;
 
+  /// 设置文件的写入口（画面质量卡改完就落盘）。null = 不画这张卡（测试给的只读快照）。
+  final SettingsStore? settingsStore;
+
+  /// 画质写盘后把新设置交回壳：别的页面与宿主启动参数读的都是壳手里那一份。
+  final ValueChanged<DesktopSettings>? onSettingsChanged;
+
+  /// 正在监听的被控端：画质卡用它决定要不要给「立即重启」。
+  final ControlledSessionController? controlled;
+
+  /// 开机自启的查询/开关（Windows 注册表 Run 键 / 安装脚本的计划任务）。
+  /// null = 这台机器没有这条能力（非 Windows），「启动」卡会如实说明而不是画一个假开关。
+  final AutostartController? autostart;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -402,6 +423,24 @@ class _SettingsPageState extends State<SettingsPage> {
           // 设备信息只在**这一张卡**里出现（2026-12-08 定）：被控端页与主控端页曾经各画一份，
           // 两张内容相同、位置不同，用户没法判断哪一份是权威。只读，可复制。
           _buildDeviceInfoCard(theme),
+          // 画面质量紧跟在设备信息下方（用户 2026-12-18 定）：它也是"这台机器是什么样"的
+          // 一部分，而被控端页现在只留「选方式 → 配对码 → 开启监听」三步。
+          if (widget.settingsStore != null) ...<Widget>[
+            const SizedBox(height: 12),
+            ControlledQualityCard(
+              settingsStore: widget.settingsStore!,
+              onSettingsChanged: widget.onSettingsChanged,
+              session: widget.controlled,
+            ),
+            // 「启动」跟在画面质量之后（用户 2026-12-18）：开机自启 + 监听自启回答的是
+            // "这台机器没人时还该不该在"，与采集参数同属"这台机器怎么被用"，不是某个角色的动作。
+            const SizedBox(height: 12),
+            StartupCard(
+              autostart: widget.autostart,
+              settingsStore: widget.settingsStore!,
+              onSettingsChanged: widget.onSettingsChanged,
+            ),
+          ],
           const Divider(height: 28),
           const SectionTitle(text: '安全与身份'),
           const SizedBox(height: 8),
