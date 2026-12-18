@@ -563,6 +563,70 @@ TEST(file_manager_copy_refuses_symlink_leaving_the_root) {
   RemoveScratchDirectory(outside);
 }
 
+TEST(file_manager_copy_refuses_directory_link_cycle) {
+  Fixture fixture("file-manager-copy-cycle");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "inner.txt", "inner"));
+
+  // 指向**祖先**的目录链接：跟随它就会从根重新枚举一遍，直到撞 200000 条上限，
+  // 结果整批被拒成一条 FILE_ACCESS_DENIED —— 用户看到的是一次复制直接失败。
+  const fs::path cycle = fixture.root / "tree" / "loop";
+  CHECK(CreateDirectoryLink(cycle, fixture.root));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-cycle", {"tree"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);  // 受理：环是**逐条**失败，不是整条请求失败
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.partial);
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(1));
+  if (run.done.failures.size() == 1) {
+    CHECK_EQ(run.done.failures[0].path, std::string("tree/loop"));
+    CHECK_EQ(run.done.failures[0].error_code, std::string("FILE_ACCESS_DENIED"));
+  }
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "loop"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+
+  fs::remove(cycle, ignored);
+}
+
+TEST(file_manager_copy_from_directory_link_keeps_real_children) {
+  Fixture fixture("file-manager-copy-link-source");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "real" / "sub", ignored);
+  CHECK(WriteRawFile(fixture.root / "real" / "sub" / "deep.txt", "deep"));
+
+  // 源本身是根内的目录链接：浏览上"能看见就能当源"，所以它必须能被复制。它的**真实子目录**
+  // 不能因为路径解析而与词法路径不同就被判成链接 —— 根在 subst/映射盘/junction 下时，
+  // 那正是每个子目录的普遍状态。
+  const fs::path source_link = fixture.root / "src";
+  CHECK(CreateDirectoryLink(source_link, fixture.root / "real"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-link-src", {"src"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK(run.done.failures.empty());
+  CHECK_EQ(Read(fixture.root / "dest" / "src" / "sub" / "deep.txt"), std::string("deep"));
+
+  fs::remove(source_link, ignored);
+}
+
 // ---------------------------------------------------------------------------
 // 1000 个文件的复制（慢用例；报告写轮次）
 // ---------------------------------------------------------------------------

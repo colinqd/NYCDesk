@@ -600,12 +600,16 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
 
   // 「这个名字现在是什么」只能问 OS：MinGW 的 libstdc++ 16 对 Windows 符号链接一律报成目标
   // 本身的类型（实测 symlink_status 的 is_symlink 恒为 false），MSVC 却能报出来。按 is_symlink
-  // 分支就是「在一条工具链上守着、在另一条上敞着」，所以这里对**每一个条目**解析落点，
-  // 两条工具链走同一套判定：
+  // 分支就是「在一条工具链上守着、在另一条上敞着」，所以这里对**每一个条目**调
+  // platform::FinalPathOfExisting，两条工具链走同一套判定：
   //   * 落点在浏览根外 -> 逐条 FILE_ACCESS_DENIED。枚举是直接递归子项的，不经过
   //     ResolveBrowseEntry 的边界检查，一条指向根外的链接就是根外可读文件唯一的出口；
-  //   * 落点与词法路径不同 = 这条目录项是链接：文件链接按目标内容复制（仅限根内），
-  //     目录链接一律不跟随（会成环，也会把根外整棵子树搬走）；
+  //   * final.is_reparse 是「这项目录项本身是链接」的**唯一**判据（Windows 看 reparse tag、
+  //     Linux 看 lstat）：文件链接按目标内容复制（仅限根内），目录链接一律不跟随 ——
+  //     指向祖先的 junction 成环，靠它才拦得住；
+  //   * 不能用「词法路径 vs 落点是否相同」去推链接：BrowseEntryTarget::absolute 是词法路径
+  //     （file_browse.cpp:317 起），根在 subst/映射盘/junction 下时，每个真实子目录的落点都
+  //     与它不同，那样推会把整棵树的目录都拒成 FILE_ACCESS_DENIED；
   //   * 硬链接是同一条文件的另一个目录项，落点就是它自己 -> 按根内普通文件复制。这不是
   //     漏判：硬链接不携带「原路径在根外」这个信息，也没有可判的边界；
   //   * Windows 建符号链接要开发者模式（SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE）或
@@ -616,10 +620,11 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
   platform::FinalPath final;
   const Status resolved = platform::FinalPathOfExisting(absolute, &final);
   if (!IsOk(resolved)) {
-    // 悬空链接（目标已被删）在 Windows 上就是 NotFound：逐条失败，让用户看到是这一条不行，
-    // 而不是整次复制中断。
+    // 逐条失败，让用户看到是这一条不行而不是整次复制中断。原因照 Status 如实写：
+    // 悬空链接是 NotFound、被独占打开/ACL 拒绝是 AccessDenied —— 折叠成一句
+    // "dangling link" 会让用户去修一条其实完好的链接。
     item.failure_code = CodeName(CodeForStatus(resolved));
-    item.failure_message = "cannot resolve the path (dangling link?)";
+    item.failure_message = std::string("cannot resolve the entry (") + StatusName(resolved) + ")";
     job_->items.push_back(std::move(item));
     return true;
   }
@@ -631,11 +636,10 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
     job_->items.push_back(std::move(item));
     return true;
   }
-  // 两个方向的祖先判定都成立才算「同一个路径」：Windows 的大小写不敏感由逐分量比较负责，
-  // 直接比字符串会把大小写不同的同一路径误判成链接。
-  const bool is_link = !is_root && !BrowsePathWithin(absolute, final.path) &&
-                       !BrowsePathWithin(final.path, absolute);
-  item.is_dir = final.is_dir && !is_link;
+  // 源本身不再看 is_reparse：用户明确选中的那个条目已经由 ResolveBrowseEntry 解析过根内，
+  // 与 file_browse 对「条目」的语义一致（能看见的就能当源），否则「点一个 junction 目录
+  // 复制」会得到"能列出来、却一条都复制不了"。子项仍然一律不跟随。
+  item.is_dir = final.is_dir && (!final.is_reparse || is_root);
   if (!item.is_dir) {
     if (final.is_dir) {
       item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
