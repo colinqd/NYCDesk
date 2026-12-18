@@ -78,6 +78,13 @@ class FileTransferController(
     private var currentTotal = 0L
     private var rateBytesPerSecond = 0L
 
+    /**
+     * 已经收过尾的那一条 transfer。收尾的幂等判据必须是它，**不能**是「历史里还有没有这一行」：
+     * 行会被 [maxHistory] 挤出去，挤出之后再按「不在历史里」判断就会把旧行重新 `addFirst`，
+     * 面板上那条早就完成的传输会突然跳回最前面，看起来比之后完成的都新。
+     */
+    private var retiredTransferId = ""
+
     private var lastSampleMs = 0L
     private var lastSampleBytes = 0L
     private var lastPublishMs = 0L
@@ -415,7 +422,7 @@ class FileTransferController(
     private fun retireIfFinished(): Boolean {
         var retireRow: TransferRow? = null
         synchronized(lock) {
-            if (sender.active || history.any { it.id == sender.transferId && sender.transferId.isNotEmpty() }) {
+            if (sender.active || sender.transferId.isEmpty() || sender.transferId == retiredTransferId) {
                 return false
             }
             if (hashing || pendingSource != null) return false
@@ -434,7 +441,10 @@ class FileTransferController(
                 detail = failure?.let { FileTransferText.failure(it) } ?: "",
                 rateBytesPerSecond = rateBytesPerSecond,
             )
-            if (row.id.isNotEmpty()) retireRow = row
+            if (row.id.isNotEmpty()) {
+                retiredTransferId = row.id
+                retireRow = row
+            }
         }
         val retired = retireRow ?: return false
         addHistory(retired)
@@ -489,8 +499,9 @@ class FileTransferController(
                 stage = TransferStage.HASHING,
             )
         }
-        if (sender.transferId.isEmpty()) return null
-        if (!sender.active && history.any { it.id == sender.transferId }) return null
+        // 收过尾的 transfer 不再有「当前行」：面板上它只以历史行的身份存在。判据同样是
+        // [retiredTransferId] 而不是「历史里还在不在」—— 被挤出的行会以「当前行」的身份复活。
+        if (sender.transferId.isEmpty() || sender.transferId == retiredTransferId) return null
         val stage = when (sender.state) {
             FileSender.State.Offering -> TransferStage.OFFERING
             FileSender.State.Sending ->

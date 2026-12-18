@@ -1,5 +1,6 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.protocol.Crc32c
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.FileRejectReason
@@ -9,6 +10,7 @@ import com.nycdesk.app.protocol.str
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -266,5 +268,96 @@ class FileTransferControllerTest {
             controller.snapshot().rows.any { it.id == id && it.stage == TransferStage.DONE }
         }
         return id
+    }
+
+    /**
+     * 收一份下载（对端发 offer → 本端接受 → 一个块 + done），走到 DONE 行。
+     *
+     * 为什么要真的走完六份而不是直接往历史里塞六行：这条用例要的是 `pumpLoop` 每拍都会调
+     * 的那条收尾路径，塞进去的行不经过它，测不到「被挤出之后会不会被补回来」。
+     */
+    private fun receiveOne(
+        controller: FileTransferController,
+        transport: TestFileTransport,
+        name: String,
+    ) {
+        val id = "dl-" + name
+        val bytes = "ABCD".toByteArray()
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+        // 走真实的下载入口（file_get → 对端 offer 回音 → 接收端接手）：这条路上 offer 里的
+        // sha256 是真实值，`decideOffer` 那条路会拿全零 sha 去校验，落成 FAILED。
+        assertTrue("$name 的 file_get 必须受理", controller.requestDownload(name))
+        controller.onFileInbound(
+            FileInbound.Offer(
+                transferId = id,
+                direction = FileMsg.DIRECTION_HOST_TO_CLIENT,
+                name = name,
+                size = bytes.size.toLong(),
+                sha256 = sha,
+                resumeFrom = 0,
+            ),
+        )
+        waitUntil("$name 的 accept 发出") {
+            transport.control.any { frame ->
+                (Json.parse(frame) as Map<*, *>).let {
+                    it.str("transfer_id") == id && it.containsKey("window_bytes")
+                }
+            }
+        }
+        controller.onFileInbound(
+            FileInbound.Chunk(id, 0, bytes, Crc32c.of(bytes).toLong() and 0xFFFFFFFFL),
+        )
+        controller.onFileInbound(FileInbound.Done(id, bytes.size.toLong(), sha, true))
+        waitUntil("$name 落到 DONE 行") {
+            controller.snapshot().rows.any { it.id == id && it.stage == TransferStage.DONE }
+        }
+    }
+
+    /**
+     * 收尾的幂等判据必须是「这条 transfer 已经收过尾」，不能是「历史里还有这一行」。
+     *
+     * 行会被 `maxHistory` 挤出（这里 6 条下载就够了），挤出之后再按「不在历史里」判断，
+     * 就会拿 `currentName`/`sentBytes` 把旧行重新 `addFirst` —— 面板上那条上传突然跳回
+     * 最前面，看起来比之后完成的六份下载都新。R-01 让「同一会话连续上传」成为常态之后，
+     * 这条重排会被用户经常看到。
+     */
+    @Test
+    fun `上传行被挤出历史后不会被重新收尾挪到最前`() {
+        val downloads = File(System.getProperty("java.io.tmpdir"), "nycd-ctrl-retire-" + System.nanoTime())
+        downloads.mkdirs()
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport, downloads = downloads)
+        controller.start()
+        try {
+            val uploadId = uploadAndConfirm(controller, transport, "up.bin")
+            waitUntil("上传行进了历史") { controller.snapshot().rows.any { it.id == uploadId } }
+
+            receiveOne(controller, transport, "d1.bin")
+            assertEquals(
+                "上传行只是被新行挤到后面，位置不该被收尾逻辑改写",
+                1,
+                controller.snapshot().rows.indexOfFirst { it.id == uploadId },
+            )
+
+            (2..6).forEach { index -> receiveOne(controller, transport, "d$index.bin") }
+
+            // 关键的一拍：worker 停下之前还会调若干次 retireIfFinished。旧判据（"历史里还有没有
+            // 这一行"）会在这里把那条已挤出的上传行重新补到最前面，所以必须再等一会儿复查，
+            // 而不是只查一次。
+            Thread.sleep(400)
+            val later = controller.snapshot().rows
+            assertFalse(
+                "被挤出的上传行不许被重新收尾补回：${later.map { it.name }}",
+                later.any { it.id == uploadId },
+            )
+            assertEquals(
+                "六份下载都该留在面板上（多出来的那条就是把旧行补回来的证据）",
+                6,
+                later.count { it.inbound && it.stage == TransferStage.DONE },
+            )
+        } finally {
+            controller.stop()
+            downloads.deleteRecursively()
+        }
     }
 }
