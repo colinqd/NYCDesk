@@ -7,8 +7,6 @@
 //
 // 第三件事是"不造凭证"：没有配对码时允许失败，但不许替用户编一个码。
 
-import 'dart:async';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
