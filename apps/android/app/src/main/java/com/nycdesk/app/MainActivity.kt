@@ -2075,29 +2075,7 @@ class MainActivity : Activity() {
         listenCard.body.addView(
             ui.hint("直连只打开本机端口；信令服务器还会把本机注册到上面选中的那台。两种方式都要配对码。"),
         )
-        // 连接红绿灯（用户 2026-12-18）：与三态按钮读**同一个** snapshot.state，只换颜色与说法。
-        // 放在按钮上面而不是页头：它说的是"这一次监听现在处于什么相位"，与那颗按钮是一件事。
-        val lampRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        controlledLampDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(ui.color(R.color.nyc_text_weak))
-            }
-        }
-        controlledLampLabel = ui.hint(HostTexts.LAMP_IDLE)
-        lampRow.addView(controlledLampDot)
-        lampRow.addView(
-            controlledLampLabel,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { leftMargin = dp(6) },
-        )
-        listenCard.body.addView(lampRow, ui.matchWrap().apply { topMargin = dp(4) })
+        listenCard.body.addView(controlledLampRow(), ui.matchWrap().apply { topMargin = dp(4) })
         controlledPairCodeInput = ui.field(
             listenCard.body,
             HostTexts.PAIR_CODE_LABEL,
@@ -2447,6 +2425,37 @@ class MainActivity : Activity() {
     }
 
     /** 三态按钮的色调：未监听=主色（蓝）、等待中=危险（红）、有连接=成功（绿）。 */
+    /**
+     * 连接红绿灯那一行（用户 2026-12-18）：与三态按钮读**同一个** snapshot.state，只换颜色与说法。
+     *
+     * 放在按钮上面而不是页头：它说的是"这一次监听现在处于什么相位"，与那颗按钮是一件事。
+     * 单独一个函数而不是在 buildControlledPage 里内联：那一页本就够长（detekt 的圈复杂度
+     * 盯着它），控件装配搬出来之后两边都更好读。
+     */
+    private fun controlledLampRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controlledLampDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ui.color(R.color.nyc_text_weak))
+            }
+        }
+        controlledLampLabel = ui.hint(HostTexts.LAMP_IDLE)
+        row.addView(controlledLampDot)
+        row.addView(
+            controlledLampLabel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        return row
+    }
+
     /** 灯的四种颜色：灰（未监听）/ 黄（等待）/ 绿（已连接）/ 红（失败或正在收尾）。 */
     private fun lampColor(snapshot: HostUiController.Snapshot, failed: Boolean): Int = when {
         failed -> ui.color(R.color.nyc_danger)
