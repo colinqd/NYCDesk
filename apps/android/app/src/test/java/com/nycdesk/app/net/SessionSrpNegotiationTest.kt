@@ -1,14 +1,13 @@
 package com.nycdesk.app.net
 
-import com.nycdesk.app.crypto.Srp6a
-import com.nycdesk.app.net.host.HostSrp
-import com.nycdesk.app.protocol.Base64
-import com.nycdesk.app.protocol.Json
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -18,10 +17,21 @@ import kotlin.concurrent.thread
  * 现场事故的形态是"被控端要求配对、主控端没发 SRP，两端各等 10 秒"；如果判别写错方向，
  * 要么把要求配对的会话当成"不需要"（安全问题），要么把不要求配对的会话拖成超时（P0 复发）。
  *
+ * R-12 之后，手里有码的会话只有一条路：拿到 auth_challenge 并验完 M2。任何先到的业务帧都
+ * 按"对面不是那台在等配对的被控端"处理——断开 + AUTH_FAILED，不再有"放行一次未认证会话"的分支。
+ *
  * 假宿主走明文（`pinHex = null`，只有单测会这样），帧格式与真被控端一致：
  * `[u32 LE 长度][payload]`。
  */
 class SessionSrpNegotiationTest {
+
+    private companion object {
+        /** 宿主推的统计帧：握手完成前出现它就是"对面不是那台在等配对的被控端"。 */
+        const val STATS = """{"fps":30,"bitrate_kbps":8000,"target_kbps":1434,"target_fps":15}"""
+
+        /** 一帧结构合法的 auth_challenge（放在业务帧之后，证明顺序不会被"后来者"救回来）。 */
+        const val AUTH_CHALLENGE = """{"method":"nycdesk-srp-6a","group":"2048","salt":"AAAA","server_B":"AAAA"}"""
+    }
 
     private fun withFakeHost(
         serverScript: (Socket) -> Unit,
@@ -48,60 +58,57 @@ class SessionSrpNegotiationTest {
         }
     }
 
-    /** 读一条完整帧（跳过心跳的空帧），返回 UTF-8 文本；对端关闭返回 null。 */
-    private fun readFrameText(input: InputStream): String? {
-        while (true) {
-            val header = ByteArray(Framing.HEADER_BYTES)
-            var read = 0
-            while (read < header.size) {
-                val n = try { input.read(header, read, header.size - read) } catch (_: Exception) { -1 }
-                if (n <= 0) return null
-                read += n
-            }
-            val length = Framing.readLength(header)
-            if (length == 0L) continue // 心跳空帧
-            val payload = ByteArray(length.toInt())
-            var got = 0
-            while (got < payload.size) {
-                val n = try { input.read(payload, got, payload.size - got) } catch (_: Exception) { -1 }
-                if (n <= 0) return null
-                got += n
-            }
-            return String(payload, Charsets.UTF_8)
-        }
-    }
-
-    private fun sendFrame(socket: Socket, text: String) {
-        socket.getOutputStream().write(Framing.appendFrame(text.toByteArray(Charsets.UTF_8)))
-        socket.getOutputStream().flush()
-    }
-
+    /**
+     * R-12：有配对码时「先到一帧业务消息」不是"对端不需要配对"，而是这次连接不可信。
+     *
+     * 以前这条顺序被判成 `NotRequired` 并放行——无 pin 时身份只剩 SRP，中间人抢先回一帧
+     * 任意 JSON 就能让本端跳过认证。现在的判据是断开 + AUTH_FAILED，且**关链在客户端自己**
+     * （不是"交给调用方记得关"）：这里的断言全在假端那一侧观察——它必须看到链路被关，
+     * 而不是看到"客户端继续发话"。
+     */
     @Test
-    fun hostTrafficBeforeChallengeMeansSrpNotRequired() {
-        // 不要求配对的宿主：握手完成前**不发任何**业务消息，直接在收到 hello 后推统计/视频。
-        // 客户端必须立刻判定 NotRequired 并继续会话，而不是空等 10 秒再报"超时"。
+    fun hostTrafficBeforeChallengeIsAuthFailureAndTheClientHangsUp() {
+        val hungUp = AtomicBoolean(false)
+        val extraFrames = AtomicInteger(0)
+        val scriptDone = CountDownLatch(1)
         withFakeHost(
             serverScript = { socket ->
-                readFrameText(socket.getInputStream()) // 吃掉客户端的 hello
-                sendFrame(socket, """{"fps":30,"bitrate_kbps":8000,"target_kbps":1434,"target_fps":15}""")
-                Thread.sleep(500)
+                try {
+                    SrpHostScript.readText(socket.getInputStream()) // 吃掉客户端的 hello
+                    SrpHostScript.write(socket, STATS)
+                    Thread.sleep(200)
+                    // 先发业务帧、**再**摆出真挑战：顺序不该被"后来者"救回来。
+                    runCatching { SrpHostScript.write(socket, AUTH_CHALLENGE) }
+                    // 之后客户端不许再发任何非空帧；等它自己关链（沉默不算断开）。
+                    socket.soTimeout = 1_500
+                    SrpHostScript.readText(socket.getInputStream())?.let { extraFrames.incrementAndGet() }
+                    hungUp.set(SrpHostScript.awaitEof(socket, 1_500))
+                } finally {
+                    scriptDone.countDown()
+                }
             },
         ) { client ->
             val result = client.srpHandshake("123456", timeoutMs = 3_000)
-            assertTrue("期望 NotRequired，实际 $result", result is SessionClient.SrpResult.NotRequired)
-            // 顺带证明那条统计被就地消费进了自适应目标（否则面板三项还是"未启用"）。
-            assertEquals(1_434, client.adaptiveTargets.kbps)
+            assertTrue("必须报失败而不是放行，实际 $result", result is SessionClient.SrpResult.Failed)
+            val reason = (result as SessionClient.SrpResult.Failed).reason
+            assertTrue("失败原因必须指向 AUTH_FAILED，实际：$reason", reason.contains("AUTH_FAILED"))
+            assertTrue("必须是可分类的降级标记，实际：$reason", reason.contains(SessionClient.SRP_DOWNGRADE))
+            // 关链之后写路径是终态：输入帧连"排队"都排不进去。
+            client.sendKey(30, down = true)
+            assertTrue("假端脚本必须跑完才有结论", scriptDone.await(5, TimeUnit.SECONDS))
+            assertTrue("客户端必须自己关链（不是沉默）", hungUp.get())
+            assertEquals("关链后不许再有输入帧出去", 0, extraFrames.get())
         }
     }
 
     @Test
-    fun challengeTakesTheSrpPathInsteadOfNotRequired() {
+    fun challengeTakesTheSrpPath() {
         // 要求配对的宿主：第一条消息就是 auth_challenge。这里故意给一个**不支持**的 method，
         // 于是客户端必然进 SRP 分支并报 Failed —— 这正好证明"没有把它当成不需要配对"。
         withFakeHost(
             serverScript = { socket ->
-                readFrameText(socket.getInputStream())
-                sendFrame(
+                SrpHostScript.readText(socket.getInputStream())
+                SrpHostScript.write(
                     socket,
                     """{"method":"pake","salt":"AAAA","iterations":0,"server_B":"AAAA"}""",
                 )
@@ -121,45 +128,13 @@ class SessionSrpNegotiationTest {
         // —— 那会把一个可疑的链路变成一次未经认证的会话。
         withFakeHost(
             serverScript = { socket ->
-                readFrameText(socket.getInputStream())
+                SrpHostScript.readText(socket.getInputStream())
                 Thread.sleep(1_500)
             },
         ) { client ->
             val result = client.srpHandshake("123456", timeoutMs = 1_000)
             assertTrue("期望 Failed，实际 $result", result is SessionClient.SrpResult.Failed)
         }
-    }
-
-    /**
-     * 扮演一个**真的**被控端：HostSrp 出挑战、验 M1、回 M2。
-     *
-     * 为什么要真 SRP 而不是回一段写死的 JSON：这两条用例验的是「日志里有没有指纹」，
-     * 而指纹该不该出现取决于握手**成没成功**。用假挑战糊过去，测到的只是"我们会不会拼字符串"。
-     */
-    private fun serveSrp(socket: Socket, code: String) {
-        val hello = Json.parse(requireNotNull(readFrameText(socket.getInputStream()))) as Map<*, *>
-        val clientA = Base64.decode(hello["srp_client_A"] as String)
-        val host = HostSrp(code)
-        val challenge = host.start()
-        sendFrame(
-            socket,
-            Json.stringify(
-                Json.obj(
-                    "method" to Srp6a.SRP_METHOD,
-                    "group" to Srp6a.SRP_GROUP,
-                    "salt" to Base64.encode(challenge.salt),
-                    "server_B" to Base64.encode(challenge.serverB),
-                    "iterations" to 0,
-                ),
-            ),
-        )
-        val response = Json.parse(requireNotNull(readFrameText(socket.getInputStream()))) as Map<*, *>
-        val verdict = host.verify(clientA, Base64.decode(response["proof"] as String))
-        if (!verdict.authenticated) {
-            sendFrame(socket, """{"code":"AUTH_FAILED"}""")
-            return
-        }
-        sendFrame(socket, Json.stringify(Json.obj("proof_m2" to Base64.encode(verdict.proofM2))))
     }
 
     /** 收集 srpHandshake 打出来的所有配对码日志行，跑完复原出口（它是进程级的测试接缝）。 */
@@ -183,7 +158,7 @@ class SessionSrpNegotiationTest {
     @Test
     fun successfulHandshakeLeavesNoCodeFingerprint() {
         captureSrpCodeLog { lines ->
-            withFakeHost(serverScript = { socket -> serveSrp(socket, "123456") }) { client ->
+            withFakeHost(serverScript = { socket -> SrpHostScript.serve(socket, "123456") }) { client ->
                 val result = client.srpHandshake("123456", timeoutMs = 3_000)
                 assertTrue("假宿主跑完了真 SRP，期望 Ok，实际 $result", result is SessionClient.SrpResult.Ok)
             }
@@ -200,7 +175,7 @@ class SessionSrpNegotiationTest {
     @Test
     fun failedHandshakeKeepsDiagnosisWithoutFingerprint() {
         captureSrpCodeLog { lines ->
-            withFakeHost(serverScript = { socket -> serveSrp(socket, "654321") }) { client ->
+            withFakeHost(serverScript = { socket -> SrpHostScript.serve(socket, "654321") }) { client ->
                 val result = client.srpHandshake("123456", timeoutMs = 3_000)
                 assertTrue("码不匹配必须失败，实际 $result", result is SessionClient.SrpResult.Failed)
             }

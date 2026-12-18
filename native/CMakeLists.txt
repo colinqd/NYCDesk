@@ -144,8 +144,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
-  # 传输层的"对端要不要配对"判别（2026-11-30 P0）：先收到业务帧 → NotRequired，
-  # 一声不响 → Timeout。协议状态机（srp6a）由上面那份覆盖，这里只钉通道时序。
+  # 传输层的"对端要不要配对"判别（2026-11-30 P0，R-12 收紧）：有码时先收到业务帧 →
+  # AuthDowngrade（AUTH_FAILED / SRP_DOWNGRADE）并断链，一声不响 → Timeout；没码 → 不握手。
+  # 协议状态机（srp6a）由上面那份覆盖，这里只钉通道时序。
   ${NYCDESK_TEST_DIR}/srp_negotiation_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
   ${NYCDESK_TEST_DIR}/replay_window_test.cpp

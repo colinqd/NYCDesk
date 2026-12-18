@@ -178,6 +178,6 @@ TEST(srp_failure_codes_are_not_collapsed) {
   CHECK(std::string(SrpFailureCode(SrpOutcome::ReplayRejected)) == "SRP_REPLAY_REJECTED");
   CHECK(std::string(SrpFailureCode(SrpOutcome::PinMismatch)) == "TLS_PIN_MISMATCH");
   CHECK(std::string(SrpFailureCode(SrpOutcome::ChainIncomplete)) == "TLS_CHAIN_INCOMPLETE");
-  // 「没要求配对」不是失败，不许被印成 AUTH_FAILED。
-  CHECK(std::string(SrpFailureCode(SrpOutcome::NotRequired)) == "OK");
+  // 有码却没拿到 challenge（R-12）：这是一次认证没通过，不许再印成 OK ——
+  // 那会让"跳过认证"在审计日志里看起来像成功。
 }
