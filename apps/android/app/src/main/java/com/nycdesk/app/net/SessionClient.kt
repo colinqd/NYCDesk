@@ -1,5 +1,6 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.input.DoubleTapFramer
 import com.nycdesk.app.input.InputCoalescer
 
 import com.nycdesk.app.session.MediaLink
@@ -1441,6 +1442,12 @@ class SessionClient(
     private val inputCoalescer = InputCoalescer()
 
     /**
+     * 「同位快速二连按」判定（DESK-05）：双击的第二下只发按键帧、不发定位帧，
+     * 让 Windows 在第一下的确切位置上看到连续 down…down，合成双击。
+     */
+    private val doubleTapFramer = DoubleTapFramer()
+
+    /**
      * 若 [text] 是一条 `session.viewport_ack`，更新状态并返回 true（**不入队**）。
      *
      * 判据与 native `protocol_dispatch.hpp:IsViewportAckJson` 同一份：有 crop_x + out_width、
@@ -1507,18 +1514,35 @@ class SessionClient(
     }
 
     /**
-     * 在 [point] 处点击（button 取 Msg.BUTTON_* 口径）：**先绝对定位，再按键**。
+     * 在 [point] 处点击（button 取 Msg.BUTTON_* 口径）：**按下先绝对定位，再按键；抬起只发按键**。
      *
-     * 为什么不能只发按键帧：宿主不读按钮帧的坐标（`input_pipeline.cpp:113-126`），
+     * 为什么按下不能只发按键帧：宿主不读按钮帧的坐标（`input_pipeline.cpp:113-126`），
      * 只认上一条 `MouseMove`。历史实现让「落点未变」跳过定位帧（`PointerMotion.absolutePosition`
      * 的同级抑制），于是人手一动物理鼠标，下一次点击就落在人手那一点 —— 用户看到的是
      * 「点了没落在我点的地方」。这里无条件补上定位帧：一次点击多一条约 120 字节的帧，
      * 换「点哪落哪」这条承诺成立。
+     *
+     * 为什么抬起**不带**定位帧：落点已由按下帧（或此后的移动流）声明，抬起帧自带的定位帧
+     * 除了在两次 down 之间插入 move、把 Windows 的双击判定拆散（DESK-05）之外没有任何作用。
+     *
+     * 双击的第二下（[fromDoubleTap] 由手势层标注，或 [doubleTapFramer] 判定的同位快速
+     * 二连按）：只发按键帧、不发定位帧，并丢弃夹在两次按下之间的并合移动帧 —— 那段
+     * 「移动」就是手抖本身，发出去光标就离开第一下的位置，Windows 不再认双击。
      */
-    fun sendClick(point: NormalizedPoint, button: String, down: Boolean) {
+    fun sendClick(point: NormalizedPoint, button: String, down: Boolean, fromDoubleTap: Boolean = false) {
+        if (down && doubleTapFramer.onDown(button, point, SystemClock.elapsedRealtime(), fromDoubleTap)) {
+            inputCoalescer.discardPendingMove()
+            send(Msg.mouseButton(++seq, point, button, true, displayId))
+            return
+        }
         flushPendingMoves()
+        if (!down) {
+            // 抬起：定位帧由按下帧承担（见上），这里只发按键帧本身。
+            send(Msg.mouseButton(++seq, point, button, false, displayId))
+            return
+        }
         rememberCursor(point)
-        val frames = Msg.clickFrames(seq + 1, point, button, down, displayId)
+        val frames = Msg.clickFrames(seq + 1, point, button, true, displayId)
         seq += frames.size
         for (frame in frames) send(frame)
     }

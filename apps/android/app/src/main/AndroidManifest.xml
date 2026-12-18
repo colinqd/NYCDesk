@@ -3,6 +3,8 @@
 
     <!-- 主控端到被控端要跑一条长连接，而「切出去看一眼消息」是常态。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 网络恢复自动重连（STAB-03）监听 ConnectivityManager.NetworkCallback 所需（普通级权限）。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 会话期需要部分唤醒锁：屏幕熄灭后 CPU 一睡，会话心跳就停，对端 9s 判死。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 

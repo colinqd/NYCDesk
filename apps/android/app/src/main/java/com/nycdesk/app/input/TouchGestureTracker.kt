@@ -141,8 +141,13 @@ class TouchGestureTracker(
      */
     var onTrack: ((x: Float, y: Float) -> Unit)? = null
 
-    /** 鼠标按键（button 取协议 MouseButton 口径："Left"/"Right"）。 */
-    var onButton: ((button: String, x: Float, y: Float, down: Boolean) -> Unit)? = null
+    /**
+     * 鼠标按键（button 取协议 MouseButton 口径："Left"/"Right"）。
+     *
+     * [fromDoubleTap] = 这一下是**双击的第二下**（同位、窗口内，见 [DOUBLE_TAP_WINDOW_MS]）：
+     * 发送层据此省掉第二次定位帧，Windows 才能把两次 down 合成双击（DESK-05）。
+     */
+    var onButton: ((button: String, x: Float, y: Float, down: Boolean, fromDoubleTap: Boolean) -> Unit)? = null
 
     /** 滚轮：delta 为 [wheelUnit] 的整数倍，正值 = 向上滚（内容下移）。 */
     var onWheel: ((delta: Int, x: Float, y: Float) -> Unit)? = null
@@ -157,14 +162,6 @@ class TouchGestureTracker(
 
     /** 本地缩放：factor 是相对上一次的倍数，锚点为双指中点 (x, y)（本 View 像素）。 */
     var onZoom: ((x: Float, y: Float, factor: Float) -> Unit)? = null
-
-    /**
-     * 双击（本地缩放）：落点为本 View 像素。宿主据此在 1x ↔ 2x 之间切换。
-     *
-     * 为什么第二下**照样补发左键**：远端双击（开文件夹、双击标题栏最大化）是常用动作，
-     * 不能因为本地多了一个缩放手势就废掉；双击缩放是**额外**效果，不改远端收到的点按语义。
-     */
-    var onDoubleTap: ((x: Float, y: Float) -> Unit)? = null
 
     /**
      * 双指平移视口的位移（本 View 像素，**方向与手指一致**）。
@@ -200,8 +197,6 @@ class TouchGestureTracker(
         Panning,
         /** 已确认捏合缩放：后续间距变化换算缩放，不再发滚轮。 */
         Zooming,
-        /** 双击成立（本地缩放）：抬手前继续上下拖 = 连续缩放，不产生任何光标/按键语义。 */
-        DoubleTapZoom,
         /**
          * 三指落下但还没越过启动阈值：可能是轻触（中键单击），也可能是滚轮。
          *
@@ -231,6 +226,9 @@ class TouchGestureTracker(
 
     /** 拖动期间是否由本手势按着左键（长按后移动进来的拖动）。抬手/取消时要补 up。 */
     private var leftButtonHeld = false
+
+    /** 本次按下的 tap 是双击的第二下：抬手补按键时随 [onButton] 带出，发完即清。 */
+    private var doubleTapArmed = false
 
 
     /** 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）：位移先乘它再换算格数，惯性跟着一起缩放。 */
@@ -345,7 +343,7 @@ class TouchGestureTracker(
             longPressArmed = false
             // 拖动途中自己按下的左键也要放掉：否则远端会有两个键同时按住。
             if (value != null && leftButtonHeld) {
-                onButton?.invoke(BUTTON_LEFT, lastX, lastY, false)
+                onButton?.invoke(BUTTON_LEFT, lastX, lastY, false, false)
                 leftButtonHeld = false
             }
         }
@@ -414,24 +412,14 @@ class TouchGestureTracker(
             }
             return
         }
-        // 双击：与上一 tap 同处（阈值沿用 tapSlop）且时间在窗口内 → 本地缩放。
-        val tooFar = hypot(x - lastTapX, y - lastTapY) >= tapSlopPx
-        if (lastTapTimeMs != NO_TIME && timeMs != NO_TIME && !tooFar &&
-            timeMs - lastTapTimeMs in 1..DOUBLE_TAP_WINDOW_MS
-        ) {
-            lastTapTimeMs = NO_TIME
-            downX = x.coerceAtLeast(0f)
-            downY = y.coerceAtLeast(0f)
-            downTimeMs = timeMs
-            lastX = downX
-            lastY = downY
-            longPressArmed = false
-            leftButtonHeld = false
-            state = State.DoubleTapZoom
-            onTrack?.invoke(downX, downY)
-            onDoubleTap?.invoke(downX, downY)
-            return
-        }
+        // 双击（DESK-05）：与上一 tap 同处（阈值沿用 tapSlop）且时间在窗口内 → 这一次
+        // tap 是双击的第二下。它照常走下面的普通 tap 路径，差别只在抬手补按键时
+        // [onButton] 带 fromDoubleTap，发送层据此省掉第二次定位帧，Windows 才能把两次
+        // down 合成双击。曾经这里进的是本地缩放（DoubleTapZoom）——同一个手势上「缩放」
+        // 与「双击打开文件」互斥，用户验收判据（2026-12-15）选了后者，缩放保留捏合入口。
+        doubleTapArmed = lastTapTimeMs != NO_TIME && timeMs != NO_TIME &&
+            timeMs - lastTapTimeMs in 1..DOUBLE_TAP_WINDOW_MS &&
+            hypot(x - lastTapX, y - lastTapY) < tapSlopPx
         lastTapTimeMs = NO_TIME
         state = State.Pending
         downX = x.coerceAtLeast(0f)
@@ -517,7 +505,8 @@ class TouchGestureTracker(
                     state = State.Dragging
                     longPressArmed = false
                     leftButtonHeld = true
-                    onButton?.invoke(BUTTON_LEFT, downX, downY, true)
+                    doubleTapArmed = false
+                    onButton?.invoke(BUTTON_LEFT, downX, downY, true, false)
                     // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
                     // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
                     onTrack?.invoke(x, y)
@@ -530,6 +519,7 @@ class TouchGestureTracker(
                     // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
                     // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
                     state = State.Dragging
+                    doubleTapArmed = false
                     emitMove(downX, downY, x, y)
                 }
                 // 未越过阈值时故意不发相对位移：否则轻点时远端光标会先抖一下。
@@ -538,13 +528,6 @@ class TouchGestureTracker(
             State.Dragging -> {
                 onTrack?.invoke(x, y)
                 emitMove(beforeX, beforeY, x, y)
-            }
-            State.DoubleTapZoom -> {
-                // 双击之后**不抬手**继续上下拖 = 连续缩放：向上放大、向下缩小。
-                // 越过 tapSlop 才开始（否则双击时那一点手抖会让画面跳一下倍数）。
-                if (abs(y - downY) >= tapSlopPx) {
-                    onZoom?.invoke(downX, downY, ZoomFeel.factorForDrag(y - beforeY, pxPerDp()))
-                }
             }
             // Scrolling/Panning/Zooming 期间剩下一根手指的移动忽略：双指手势还没结束。
             else -> Unit
@@ -598,19 +581,10 @@ class TouchGestureTracker(
             if (pointers == 0) state = State.Idle
             return
         }
-        if (state == State.DoubleTapZoom) {
-            // 没拖动就抬手 = 这一下仍然是「点一下」：远端双击语义不许被本地缩放吃掉。
-            if (distanceFromDown(x, y) < tapSlopPx) {
-                onButton?.invoke(BUTTON_LEFT, downX, downY, true)
-                onButton?.invoke(BUTTON_LEFT, downX, downY, false)
-            }
-            state = State.Idle
-            return
-        }
         if (state == State.Dragging) {
             // 拖动结束：只有「长按后移动」进来的拖动按着左键，补 up；普通拖动本来就没按键。
             if (leftButtonHeld) {
-                onButton?.invoke(BUTTON_LEFT, x, y, false)
+                onButton?.invoke(BUTTON_LEFT, x, y, false, false)
                 leftButtonHeld = false
             }
             state = State.Idle
@@ -622,8 +596,8 @@ class TouchGestureTracker(
             // 停住之后抬手 = 右键单击。位置帧已经停在按下的那一点（停住期间不上报位置），
             // 所以右键落在用户指的地方。
             longPressArmed = false
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, true)
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
+            onButton?.invoke(BUTTON_RIGHT, downX, downY, true, false)
+            onButton?.invoke(BUTTON_RIGHT, downX, downY, false, false)
             state = State.Idle
             return
         }
@@ -636,8 +610,10 @@ class TouchGestureTracker(
         // 慢手用户点一下弹右键菜单 —— 比「误判成一次点击」糟糕得多。
         if (stillWithinSlop && elapsed < longPressTimeoutMs) {
             // tap：落点已由 down() 的 onTrack 定位过，这里只补按键。
-            onButton?.invoke(BUTTON_LEFT, downX, downY, true)
-            onButton?.invoke(BUTTON_LEFT, downX, downY, false)
+            // 双击的第二下带 fromDoubleTap（发送层据此省掉第二次定位帧，DESK-05），发完即清。
+            onButton?.invoke(BUTTON_LEFT, downX, downY, true, doubleTapArmed)
+            onButton?.invoke(BUTTON_LEFT, downX, downY, false, doubleTapArmed)
+            doubleTapArmed = false
             // 记下这一下：下一次按下若落在同一处且在窗口内，就是双击。
             if (timeMs != NO_TIME) {
                 lastTapTimeMs = timeMs
@@ -648,9 +624,10 @@ class TouchGestureTracker(
         // 原地按了很久却没走长按定时器（宿主没调 longPressFired）：按长按语义兜底成右键，
         // 宁可多一次右键也不要「按了半天什么都没发生」。
         else if (stillWithinSlop) {
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, true)
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
+            onButton?.invoke(BUTTON_RIGHT, downX, downY, true, false)
+            onButton?.invoke(BUTTON_RIGHT, downX, downY, false, false)
         }
+        doubleTapArmed = false
         state = State.Idle
     }
 
@@ -672,6 +649,7 @@ class TouchGestureTracker(
         if (distanceFromDown(lastX, lastY) >= tapSlopPx) return false
         // 长按不是 tap：不许它和下一次按下凑成「双击」。
         lastTapTimeMs = NO_TIME
+        doubleTapArmed = false
         longPressArmed = true
         return true
     }
@@ -685,13 +663,14 @@ class TouchGestureTracker(
      */
     fun cancel() {
         lastTapTimeMs = NO_TIME
+        doubleTapArmed = false
         stopInertia()
         reArbitrated = false
         scrollDecidedAtMs = NO_TIME
         lastMoveTimeMs = NO_TIME
         val hadLeftDown = leftButtonHeld
         if (hadLeftDown) {
-            onButton?.invoke(BUTTON_LEFT, lastX, lastY, false)
+            onButton?.invoke(BUTTON_LEFT, lastX, lastY, false, false)
         }
         leftButtonHeld = false
         longPressArmed = false
@@ -723,7 +702,7 @@ class TouchGestureTracker(
         // 兜底：单指阶段已经把左键按下（长按后移动 → 拖动），转双指前必须先补 Left up，
         // 否则左键会一直粘在远端（表现为远端一直处于「按住」状态，点什么都变成拖）。
         if (leftButtonHeld) {
-            onButton?.invoke(BUTTON_LEFT, downX, downY, false)
+            onButton?.invoke(BUTTON_LEFT, downX, downY, false, false)
             leftButtonHeld = false
         }
         longPressArmed = false
@@ -753,7 +732,7 @@ class TouchGestureTracker(
      */
     private fun enterThreeFingerPending(x: Float, y: Float, timeMs: Long) {
         if (leftButtonHeld) {
-            onButton?.invoke(BUTTON_LEFT, downX, downY, false)
+            onButton?.invoke(BUTTON_LEFT, downX, downY, false, false)
             leftButtonHeld = false
         }
         longPressArmed = false
@@ -797,8 +776,8 @@ class TouchGestureTracker(
         hWheelAccumPx = 0f
         if (!quick) return
         // 三指轻触 = 中键单击：它不与任何手势竞争（见类注释）。
-        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, true)
-        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, false)
+        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, true, false)
+        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, false, false)
     }
 
     /**
@@ -915,7 +894,7 @@ class TouchGestureTracker(
         State.TwoFingerPending -> GestureVerdict.UNDECIDED
         State.Scrolling -> GestureVerdict.SCROLL
         State.Panning -> GestureVerdict.PAN
-        State.Zooming, State.DoubleTapZoom -> GestureVerdict.ZOOM
+        State.Zooming -> GestureVerdict.ZOOM
         // 未定性的三指：可能是轻触也可能是滚轮，还没到能说的时候。
         State.ThreeFingerPending -> GestureVerdict.UNDECIDED
         State.ThreeFingerScrolling -> GestureVerdict.SCROLL

@@ -104,4 +104,26 @@ class InputCoalescerTest {
         assertEquals(listOf("move:2", "button:down", "move:3", "button:up"), order)
         assertTrue(coalescer.pendingCount == 0)
     }
+
+    /**
+     * 双击第二下（DESK-05）丢弃待发移动：那一段"移动"是两次按下之间的手抖，发出去就把
+     * 光标挪离第一次按下的位置，Windows 的双击判定随之失效。
+     */
+    @Test
+    fun discardPendingMoveDropsTheOnlyPendingFrame() {
+        val coalescer = InputCoalescer()
+        coalescer.submitMove("move:1")
+        coalescer.discardPendingMove()
+        assertEquals(0, coalescer.pendingCount)
+        assertEquals(null, coalescer.peek())
+        assertEquals(1L, coalescer.discardedMoves)
+        // 空队列上丢弃是无害的空操作。
+        coalescer.discardPendingMove()
+        assertEquals(1L, coalescer.discardedMoves)
+        // 丢弃之后照常收发：不留任何残迹。
+        coalescer.submitMove("move:2")
+        val sent = mutableListOf<String>()
+        coalescer.flush { sent.add(it); true }
+        assertEquals(listOf("move:2"), sent)
+    }
 }
