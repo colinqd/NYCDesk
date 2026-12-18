@@ -14,6 +14,8 @@
 // 拖动与收起的落盘是本机体验偏好，坏了只影响体验：解析失败一律回默认值并留一条日志
 // （与 desktop-settings.json 同一条纪律），绝不因此挡住会话页。
 
+import 'media_lanes.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -185,6 +187,10 @@ class ControlPanel extends StatefulWidget {
     this.transfer,
     this.audio,
     this.hostAudio,
+    this.media,
+    this.onToggleLane,
+    this.mediaEnabled = false,
+    this.onOpenFileManager,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -226,6 +232,19 @@ class ControlPanel extends StatefulWidget {
 
   /// 被控端外放静音（远端静音，不是关本端播放）。null = 本版本没有静音通道。
   final HostAudioController? hostAudio;
+
+  /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
+  /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
+  final MediaLanes? media;
+  /// 通道行此刻能不能点：会话没连上、或这一路正在启动时一律置灰。
+  /// 判据与画面工具栏同一条（`sessionConnected && !isStarting`），不另立一份。
+  final bool mediaEnabled;
+
+  /// 切一条通道（与工具栏那几个图标走同一个方法）：点击与回执只有一条路。
+  final Future<void> Function(MediaLane lane)? onToggleLane;
+
+  /// 「文件」那一行：打开文件管理（本机 ↔ 被控端互传）。与 Android 的「打开」按钮同一件事。
+  final VoidCallback? onOpenFileManager;
 
   /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
   static const double width = 312;
@@ -301,8 +320,14 @@ class _ControlPanelState extends State<ControlPanel> {
               left: left,
               top: top,
               width: ControlPanel.width.clamp(200.0, viewport.width),
-              child: Material(
-                key: const Key('controlPanel'),
+              // 内容比视口还高的窗口（缩小过的会话窗、小屏）里必须有上界：无界高度下
+              // Flexible 取内容高度、ScrollView 等于没开，底部按钮会掉出视口点不到。
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: (viewport.height - top).clamp(0.0, double.infinity),
+                ),
+                child: Material(
+                  key: const Key('controlPanel'),
                 elevation: 8,
                 borderRadius: BorderRadius.circular(10),
                 color: theme.colorScheme.surface,
@@ -324,16 +349,11 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildDetailsSection(theme),
                               const SizedBox(height: 10),
                               _buildTextSection(theme),
-                              if (widget.transfer != null ||
-                                  widget.audio != null ||
-                                  widget.hostAudio != null) ...<Widget>[
+                              const SizedBox(height: 10),
+                              _buildChannels(theme),
+                              if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                if (widget.transfer != null) _buildTransfer(theme),
-                                if (widget.transfer != null &&
-                                    (widget.audio != null || widget.hostAudio != null))
-                                  const SizedBox(height: 10),
-                                if (widget.audio != null || widget.hostAudio != null)
-                                  _buildAudioAndMute(theme),
+                                _buildTransfer(theme),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -343,6 +363,7 @@ class _ControlPanelState extends State<ControlPanel> {
                       ),
                     ],
                   ],
+                ),
                 ),
               ),
             ),
@@ -564,6 +585,90 @@ class _ControlPanelState extends State<ControlPanel> {
           ],
         ),
       ],
+    );
+  }
+
+  /// 「通道」卡：与 Android 会话控制页同一张表、同一个顺序
+  /// （远程桌面 / 声音 / 摄像头 / 静音 / 文件）。
+  ///
+  /// 为什么桌面上要补这一块：桌面原来只有画面上那条浮动工具栏，四条通道是四枚图标，
+  /// 「文件」是一个图标按钮 —— 用户得先认出图标才找得到。Android 那边是带文字的五行，
+  /// 这次把桌面也拉平成同一张表（用户 2026-12-18：以 Android 主控页的布局与逻辑为基准）。
+  /// 桌面特有的窗口管理（可拖可缩的会话页、独立的文件管理窗口、鼠标锁定）不受影响。
+  Widget _buildChannels(ThemeData theme) {
+    final MediaLanes? lanes = widget.media;
+    final Future<void> Function(MediaLane lane)? toggle = widget.onToggleLane;
+    final Widget audio = _buildAudioAndMute(theme);
+    final bool hasRows = lanes != null && toggle != null;
+    final bool hasFileEntry = widget.onOpenFileManager != null;
+    final bool hasAudio = widget.audio != null || widget.hostAudio != null;
+    if (!hasRows && !hasFileEntry && !hasAudio) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // 只剩音频块时不给它扣「通道」这顶帽子：标题下面必须真的有通道行或文件入口，
+        // 否则就是一个空标题（用户 2026-12-18：删完不许留空洞布局）。
+        if (hasRows || hasFileEntry) ...<Widget>[
+          Text(
+            '通道',
+            key: const Key('controlPanelChannels'),
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: 4),
+        ],
+        if (hasRows)
+          // 只画桌面上真有实现的两路。声音/静音走 MediaLanes 时是空实现（begin 之后
+          // 立刻 fail），而卡里 `_buildAudioAndMute` 那两个按钮才是真功能：同一个能力
+          // 只允许一个入口、一套真相，所以这里不给它们再来一条开关。
+          for (final (MediaLane lane, String label) in <(MediaLane, String)>[
+            (MediaLane.desktop, '远程桌面'),
+            (MediaLane.camera, '摄像头'),
+          ])
+            _buildChannelRow(lanes, lane, label, toggle),
+        if (hasFileEntry)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('controlPanelFileManager'),
+              onPressed: widget.onOpenFileManager,
+              icon: const Icon(Icons.folder_open, size: 16),
+              label: const Text('打开文件管理'),
+            ),
+          ),
+        if (hasAudio) ...<Widget>[
+          if (hasRows || hasFileEntry) const SizedBox(height: 8),
+          audio,
+        ],
+      ],
+    );
+  }
+
+  Widget _buildChannelRow(
+    MediaLanes lanes,
+    MediaLane lane,
+    String label,
+    Future<void> Function(MediaLane lane) toggle,
+  ) {
+    final MediaLaneStatus status = lanes.statusOf(lane);
+    // 判据与画面工具栏同一条：没连上、或这一路正在启动时一律不可点。
+    final bool enabled = widget.mediaEnabled && !status.isStarting;
+    return SwitchListTile(
+      key: Key('controlChannel_${lane.name}'),
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      value: status.isOn,
+      onChanged: enabled ? (bool _) => unawaited(toggle(lane)) : null,
+      title: Text(label),
+      // starting 是「正在打开」，不是「不可用」：把进行中写成不可用会让用户以为这一路
+      // 坏了（另外 reason 只对 failed 有意义，其余状态拿不到理由）。
+      subtitle: switch (status.phase) {
+        MediaLanePhase.off || MediaLanePhase.on => null,
+        MediaLanePhase.starting => const Text('正在打开…'),
+        MediaLanePhase.failed => Text(status.reason ?? '失败，可以再点一次'),
+      },
     );
   }
 

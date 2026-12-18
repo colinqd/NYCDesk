@@ -1083,6 +1083,12 @@ class _SessionShellPageState extends State<SessionShellPage>
             transfer: _transfer,
             audio: _audio,
             hostAudio: _hostAudio,
+            // 「通道」卡与工具栏那四枚图标读同一份 lane 状态、走同一个 _toggleLane：
+            // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
+            media: _lanes,
+            onToggleLane: _toggleLane,
+            mediaEnabled: _sessionRunning,
+            onOpenFileManager: _openFileManager,
           ),
         ),
         CameraWindow(controller: _camera, onClose: _closeCameraWindow),

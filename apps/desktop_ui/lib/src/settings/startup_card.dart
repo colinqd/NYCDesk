@@ -192,14 +192,6 @@ class StartupCardState extends State<StartupCard> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              '自启后的监听与手点「开启监听」是同一条链路：被控端页的灯和按钮会直接进'
-              '「等待连接」。配对码必须是设置里固定过的那个 —— 没有码时监听会被拒，'
-              '原因显示在被控端页（不会静默）。',
-              key: const Key('settingsAutoListenHint'),
-              style: theme.textTheme.bodySmall,
-            ),
           ],
         ],
       ),
