@@ -1865,10 +1865,11 @@ class MainActivity : Activity() {
             ).apply { setMargins(0, dp(2), 0, dp(6)) }
         }
         signalingGroup.addView(connectStringInput)
-        inputHint = ui.hint(
-            "这一页只填配对码，连的是上面选中的**信令服务器**。「码@主机:端口」是**直连**写法" +
-                "（主机:端口是被控端本身），请到「直连」页用 —— 填在这一页会把它当成信令服务器去连。",
-        )
+        // 「这一页只填配对码…请到直连页用」那段整段删掉（用户 2026-12-18 的三问答不全「必须」）：
+        // 上方分段控件已经把两种方式摆在同一处，字段 hint 也写了「只填配对码；服务器在上面选」；
+        // 再用两行解释"这一页与那一页不是同一个输入框"，是在替用户理解控件。
+        inputHint = ui.hint("")
+        inputHint.visibility = View.GONE
         signalingGroup.addView(inputHint)
         modeCard.body.addView(signalingGroup)
 
@@ -2061,9 +2062,8 @@ class MainActivity : Activity() {
         )
         modeCard.body.addView(controlledSignalingGroup)
 
-        modeCard.body.addView(
-            ui.hint("主控端（桌面或另一台手机）用「直连」填这台手机的地址、上面的端口与配对码。"),
-        )
+        // 「主控端（桌面或另一台手机）用『直连』填这台手机的地址、端口与配对码」删掉：
+        // 同屏已经显示端口、配对码与三态按钮，这句只是把它们再念一遍（三问答不全「必须」）。
         col.addView(modeCard.root, ui.cardParams())
 
         // ② 开启监听：配对码 → 三态按钮 → 这一轮的说明（与桌面端同序，用户 2026-12-18 定）。
@@ -2072,9 +2072,9 @@ class MainActivity : Activity() {
         // 有连接=绿「连接中」（颜色见 hostButtonKind，文字见 HostTexts.buttonLabel）。
         // 再点一次 = 停止监听（[onControlledPrimary]），宿主与注入能力一起收掉。
         val listenCard = ui.card("开启监听")
-        listenCard.body.addView(
-            ui.hint("直连只打开本机端口；信令服务器还会把本机注册到上面选中的那台。两种方式都要配对码。"),
-        )
+        // 「直连只打开本机端口；信令服务器还会把本机注册到上面选中的那台。两种方式都要配对码。」
+        // 与桌面端同步删除（桌面同一句是用户点名删的那段「两条路同时成立」）：
+        // 分段控件已经选定了方式，下面那格就是配对码 —— 行为不需要用一句话再解释一遍。
         listenCard.body.addView(controlledLampRow(), ui.matchWrap().apply { topMargin = dp(4) })
         controlledPairCodeInput = ui.field(
             listenCard.body,
@@ -8378,18 +8378,16 @@ class MainActivity : Activity() {
             meta += "直连（不经服务器）"
             directOpened.client.verifiedPin?.let { meta += "被控端 pin 已校验(${it.take(12)}…)" }
         }
-        lookup?.deviceId?.takeIf { it.isNotBlank() }?.let { meta += "设备 $it" }
+        // 设备 ID 与 STUN 候选不再拼进这一行（用户 2026-12-18 三问：必须吗 / 客户需要吗 /
+        // 没有它软件能达到要求吗 —— 三条都答不全）。设备 ID 在设置页「设备信息」里有一份可复制的，
+        // STUN 候选是排障信息，属于连接日志，不该常驻在会话卡里。
         val channelTarget = sessionChannelTarget.ifBlank {
             candidate?.let { "${it.addr}:${it.port}" } ?: "$host:$port"
         }
         meta += "P2P $sessionTransportLabel $channelTarget"
         rtt?.let { meta += "RTT ${it}ms" }
         sessionUdpLine?.let { meta += it }
-        if (sig != null) {
-            meta += StunTargets.describeFallback(
-                StunTargets.candidates(endpoint?.endpoint?.stun, host), host,
-            )
-        }
+
         val metaLine = meta.filter { it.isNotBlank() }.joinToString(" · ") + srpLabel + identityLabel
         sessionMeta.text = metaLine
         // 控制页那一行写同一句话（对端 / 链路 / RTT）：两个页面各拼一份迟早不一致。
