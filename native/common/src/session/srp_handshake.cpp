@@ -99,11 +99,15 @@ SrpOutcome OutcomeFromSend(Status status) {
 
 }  // namespace
 
+bool SrpRequired(std::string_view code) noexcept { return !code.empty(); }
+
 const char* SrpFailureCode(SrpOutcome outcome) noexcept {
   switch (outcome) {
     case SrpOutcome::Ok:
-    case SrpOutcome::NotRequired:
       return "OK";
+    // 有码却没拿到 challenge：认证没有通过，不是"不需要认证"（R-12 之前这里返回 OK）。
+    case SrpOutcome::AuthDowngrade:
+      return "AUTH_FAILED";
     case SrpOutcome::AuthFailed:
       return "AUTH_FAILED";
     case SrpOutcome::ReplayRejected:
@@ -140,8 +144,10 @@ const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
       return "PinMismatch";
     case SrpOutcome::ChainIncomplete:
       return "ChainIncomplete";
-    case SrpOutcome::NotRequired:
-      return "NotRequired";
+    // 三端共用这一个标记（Android 的 reason 里也写着 SRP_DOWNGRADE）：日志里要能一眼看出
+    // 这次不是"码错了"、也不是"超时"，而是"对面在配对完成前先说了业务话"。
+    case SrpOutcome::AuthDowngrade:
+      return "SRP_DOWNGRADE";
   }
   return "Unknown";
 }
@@ -509,11 +515,13 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
 
     if (!proof_sent) {
       if (!HasField(body, "server_B")) {
-        // 还没收到挑战就先来了业务消息（视频/统计/输入回声）＝ 这个宿主根本没开
-        // --require-code。以前这里 `continue`，于是对端不配对的会话要空等满 10s 才报
-        // SRP_TIMEOUT（Android 主控端 P0 就是这个形状）。判据是"对端已经在说业务话"，
-        // 不是"看起来像"：要求配对的宿主在认证通过前一条业务消息都不会发。
-        return SrpOutcome::NotRequired;
+        // 还没收到挑战就先来了业务消息（视频/统计/输入回声）：对面不是那台在等配对的被控端。
+        //
+        // 这条以前返回 NotRequired（"对端没开 --require-code，放行"），而那正好是 R-12 的洞：
+        // 无 pin 时身份只剩 SRP，中间人抢先回一帧任意 JSON 就让本端跳过认证。没码的会话根本
+        // 不进这里（SrpRequired），所以这里只可能是"应该有挑战却没有"。判据仍然是
+        // "对端已经在说业务话"——要求配对的宿主在认证通过前一条业务消息都不会发。
+        return SrpOutcome::AuthDowngrade;
       }
       protocol::AuthChallenge challenge{};
       if (!protocol::DecodeAuthChallenge(body, &challenge)) {

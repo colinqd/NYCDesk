@@ -546,21 +546,20 @@ Status ConnectAndPair(const nycdesk::session::ClientConfig& config, Channel& cha
                  static_cast<unsigned>(config.endpoint.port));
     return Status::Timeout;
   }
-  if (config.srp_code.empty()) {
+  if (!nycdesk::session::SrpRequired(config.srp_code)) {
+    // 没码的会话（身份由 TLS pin 认）不跑 SRP：一条 SRP 消息都不发。
     return Status::Ok;
   }
   const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
       channel, clock, config.srp_code, config.budget.auth_ms);
-  if (outcome == nycdesk::session::SrpOutcome::NotRequired) {
-    // 对端没要求配对：必须在 stdout 留一行。静默继续会让"这次会话没做认证"变得看不出来。
-    std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
-    std::fflush(stdout);
-    return Status::Ok;
-  }
   if (outcome != nycdesk::session::SrpOutcome::Ok) {
+    // 有码却没拿到 challenge（AuthDowngrade）也走这里：code=AUTH_FAILED、reason=SRP_DOWNGRADE。
+    // 以前它被放行成 srp=not_required，等于让一次未认证的会话继续跑（R-12）。
     const char* code = outcome == nycdesk::session::SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
     std::printf("srp_failed code=%s reason=%s\n", code, nycdesk::session::SrpOutcomeName(outcome));
     std::fflush(stdout);
+    // 认证没过就必须立刻断链（与 FailHandshake 同一条纪律）。
+    channel.Close();
     return outcome == nycdesk::session::SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
   }
   std::printf("srp_ok method=%s group=%s role=client\n", nycdesk::session::kSrpMethod,
@@ -1095,9 +1094,10 @@ int main(int argc, char** argv) {
   // 结果就是「主控端 + 信令 + GUI 起的被控端」每次连都等满 10s、报 SRP_TIMEOUT
   // （Android 侧同一个病根，2026-11-30 16:14 的现场）。
   //
-  // 宿主没开 --require-code 时不配对的前提是"对端先说了业务话"：RunClientHandshake 在
-  // 收到业务帧而还没收到 auth_challenge 时返回 NotRequired，本进程据此继续会话并在
-  // stdout 留一行 srp=not_required。一声不响仍然是 SRP_TIMEOUT。
+  // 宿主没开 --require-code 的那条路**不走握手**：没码的会话一条 SRP 消息都不发
+  // （SrpRequired 判）。有码时反过来收紧（R-12）：握手完成前先收到业务帧 = 对面不是那台
+  // 在等配对的被控端，AuthDowngrade 打 code=AUTH_FAILED reason=SRP_DOWNGRADE 并断链；
+  // 一声不响仍然是 SRP_TIMEOUT。
   if (!pair_code.empty()) {
     config.srp_code = pair_code;
   }

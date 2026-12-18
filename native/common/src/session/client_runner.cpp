@@ -1687,7 +1687,7 @@ Status RunClient(const ClientConfig& config) {
   // 会话 pin 自方案 §P1 起可选：配了码就是"另一头"认证，两头都不空才放行；
   // 两头都空仍然在这里被拒（加密但不验身份比明文更危险）。
   transport::SessionTlsConfig tls = config.tls;
-  if (!config.srp_code.empty()) {
+  if (SrpRequired(config.srp_code)) {
     // 码在手上 = 这一次真的会拿它去 SRP。这一位只能在"确实会跑配对"时置起：
     // 按界面上有没有输入框来置，会让"没码的空会话"看起来是安全的。
     tls.srp_authenticates = true;
@@ -1828,7 +1828,7 @@ Status RunClient(const ClientConfig& config) {
 
   // E2：配对先于一切业务消息（含视频与 Input）。只有验过 M2 才打印 srp_ok，
   // 否则直接退出，避免「以为连上了」的脚本把未认证会话当成成功。
-  if (!config.srp_code.empty()) {
+  if (SrpRequired(config.srp_code)) {
     // 码在**本端**先规范化并判格式：否则一个手滑的码会走成"SRP 协议错误"，
     // 而真正的解释是"你给的不是码"。两侧用同一套规范化（nycdesk/common/pair_code.hpp）。
     const std::string code = NormalizePairCode(config.srp_code);
@@ -1844,12 +1844,10 @@ Status RunClient(const ClientConfig& config) {
     if (outcome == SrpOutcome::ChainIncomplete) {
       return Status::ChainIncomplete;
     }
-    if (outcome == SrpOutcome::NotRequired) {
-      // 对端没要求配对（握手期间先发了业务帧）。必须留一行日志：静默继续会让
-      // "这次会话没有做配对码认证"在事后完全看不出来。
-      std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
-      std::fflush(stdout);
-    } else if (outcome != SrpOutcome::Ok) {
+    // 有码却没拿到 challenge（AuthDowngrade）走 FailHandshake：它打 srp_failed
+    // code=AUTH_FAILED reason=SRP_DOWNGRADE、写 auth.failed 事件并**关掉通道**。
+    // 以前这里对这种顺序放行（srp=not_required），那等于让一次未认证的会话继续跑（R-12）。
+    if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "client", config.tls.enabled ? "tls" : "tcp",
                            event_sink);
     }

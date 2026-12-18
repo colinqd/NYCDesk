@@ -55,14 +55,19 @@ enum class SrpOutcome : std::uint8_t {
   // 建链阶段对端只发了叶子、没有中间 CA。与 PinMismatch 分开报：一个是"连错了服务端"，
   // 一个是"服务端换了 pin 口径但证书没带链"，处置动作不同。
   ChainIncomplete = 7,
-  // 对端**没有要求**配对码：握手期间先收到了业务消息（视频/统计）。
+  // 手里**有**配对码，握手期间却先收到了一条业务消息（视频/统计）。
   //
-  // 为什么必须与 Timeout 分开：要求配对的宿主在握手完成前不发任何业务消息
-  // （host_runner 的顺序：先 RunHostHandshake，再想视频/输入），所以"收到业务帧"就是
-  // "这个宿主没开 --require-code"的证据；而一声不响到超时仍然是 Timeout。
-  // 把两者混成一个分支，要么把正常会话拖成 10s 超时（Android P0 的形态），
-  // 要么让真正的认证失败走进会话（静默降级）。
-  NotRequired = 8,
+  // 从 NotRequired 改名而来（R-12）。旧名字对应的是"对端没开 --require-code，放行吧"，
+  // 而在有码的前提下这个结论没有任何正当来源：要求配对的宿主在握手完成前一条业务消息都
+  // 不发（host_runner 的顺序：先 RunHostHandshake，再想视频/输入），所以先到的业务帧只有一个
+  // 解释——对面不是那台在等配对的被控端。无 pin 时身份只剩 SRP，中间人抢先回一帧任意 JSON
+  // 就能把这次会话降级成"不需要认证"。没码的会话根本不进 RunClientHandshake（见 SrpRequired），
+  // 所以这条判据不会误伤"旧宿主不要求配对"那条路。
+  //
+  // 与 Timeout 分开（"没等到" ≠ "来的是别的东西"），也与 AuthFailed 分开（对端没有明确拒绝，
+  // 是本次连接无法确认身份）；失败码仍是 AUTH_FAILED，日志里的名字是 SRP_DOWNGRADE，
+  // 与 Android 主控端的 `AUTH_FAILED …（SRP_DOWNGRADE）` 同一个标记。
+  AuthDowngrade = 8,
 };
 
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept;
@@ -152,8 +157,18 @@ SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::stri
                             bool* client_spoke = nullptr);
 
 // 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
+//
+// 调用方必须先用 SrpRequired 判过：没码的会话一条 SRP 消息都不发（身份由 TLS pin 认）。
 SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
                               std::uint32_t timeout_ms);
+
+// 这次会话该不该跑 SRP：只有手里有码才跑。
+//
+// 为什么单独一个函数：这条判据原先在 client_runner 里写了两遍、client CLI 里又写一遍。
+// R-12 之后它承担的是一条安全边界——**没码的会话从不进 RunClientHandshake**，所以"对端先发
+// 业务帧"在没码时不会走到任何降级判断；有码时那一位就是"这次会话的身份从哪来"。三处各写一次
+// 的代价不是重复本身，而是将来有人在其中一处加了例外（比如"降级一次试试"），另外两处不会红。
+bool SrpRequired(std::string_view code) noexcept;
 
 // 握手失败的统一收尾：打印 srp_failed、写 auth.failed 事件、关通道，返回应向上抛的 Status。
 //
