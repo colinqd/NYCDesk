@@ -2118,11 +2118,8 @@ class MainActivity : Activity() {
         controlledMediaMicRow = ui.row("", "")
         mediaCard.body.addView(controlledMediaCameraRow.row)
         mediaCard.body.addView(controlledMediaMicRow.row)
-        // 授权位和能力位是两件事：用户允许了，本批也仍然没有摄像头、也编不出 AAC。
-        // 这里把能力如实说出来，省得主控端连上后等一路永远不来的画面/声音。
-        mediaCard.body.addView(
-            ui.hint("能力：摄像头本批未交付（capability.camera=0）；麦克风只到 PCM 采集，还没有 AAC 编码，本批不出声。"),
-        )
+        // 能力提示（摄像头未交付 / 还没有 AAC 编码）按用户 2026-12-18 裁决整段删除：
+        // 这两行只念「用户允不允许」，不再在授权卡里解释本批有什么能力。
         mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
         col.addView(mediaCard.root, ui.cardParams())
 
@@ -4516,8 +4513,8 @@ class MainActivity : Activity() {
      * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
      *
      * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
-     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型，而
-     * "按下去会怎样"必须写在按钮旁边。
+     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型；
+     * "按下去会怎样"写在要约那一行里（用户 2026-12-18：合并进相邻说明，不单独成行）。
      */
     private fun fileOfferView(offer: com.nycdesk.app.net.IncomingOffer): View {
         val column = LinearLayout(this).apply {
@@ -4525,7 +4522,8 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(6))
         }
         column.addView(TextView(this).apply {
-            text = FileTransferText.offer(offer.name, offer.size)
+            // 接收的限制并进这一行（用户 2026-12-18：合并进相邻说明，不单独成卡/成行）。
+            text = FileTransferText.offer(offer.name, offer.size) + " · 本版只能发送，接收在下一版"
             textSize = 12f
             setTextColor(Color.parseColor("#E6EDF3"))
         })
@@ -4540,12 +4538,6 @@ class MainActivity : Activity() {
             contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
         }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
         column.addView(row)
-        column.addView(TextView(this).apply {
-            text = "接收需要下一版（本版只有发送）；点「接收」会如实告诉对方本机暂不支持"
-            textSize = 10f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(2), 0, 0)
-        })
         return column
     }
 
