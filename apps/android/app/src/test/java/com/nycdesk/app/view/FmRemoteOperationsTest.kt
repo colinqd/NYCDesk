@@ -42,6 +42,25 @@ class FmRemoteOperationsTest {
     private fun requestAt(transport: RecordingTransport, index: Int): Map<*, *> =
         com.nycdesk.app.protocol.Json.parse(transport.controls[index]) as Map<*, *>
 
+    private fun statReplyWithCode(path: String, exists: Boolean, code: String): FileOpsMsg.Inbound.Stat =
+        FileOpsMsg.Inbound.Stat(
+            FileOpsMsg.StatReply(
+                ok = true,
+                errorCode = "",
+                message = "",
+                stats = listOf(
+                    FileOpsMsg.StatEntry(
+                        path = path,
+                        exists = exists,
+                        isDir = false,
+                        size = 0L,
+                        mtimeMs = 0L,
+                        errorCode = code,
+                    ),
+                ),
+            ),
+        )
+
     private fun statReply(vararg entries: Pair<String, Boolean>): FileOpsMsg.Inbound.Stat =
         FileOpsMsg.Inbound.Stat(
             FileOpsMsg.StatReply(
@@ -191,6 +210,29 @@ class FmRemoteOperationsTest {
         flushMain()
         assertEquals(3, transport.controls.size)
         operations.cancel()
+    }
+
+    @Test
+    fun `复核查不到状态时不许把删除说成成功`() {
+        val transport = RecordingTransport()
+        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
+        var failure: String? = null
+        var completed = false
+
+        operations.delete("old.txt", recursive = false) {
+            completed = true
+            failure = it
+        }
+        operations.onMessage(
+            FileOpsMsg.Inbound.Delete(FileOpsMsg.OpReply("old.txt", true, "", "")),
+        )
+        flushMain()
+        // exists=false + 权限错误码 = 「查不到」，不是「已经删掉了」。
+        operations.onMessage(statReplyWithCode("old.txt", false, "FILE_ACCESS_DENIED"))
+        flushMain()
+
+        assertTrue(completed)
+        assertTrue(failure.orEmpty().contains("查不到"))
     }
 
     @Test

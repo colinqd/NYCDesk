@@ -26,6 +26,7 @@ object FileOpsMsg {
 
     // 错误码（errors.toml schema_rev 31；判据是用户的下一步动作不同）。
     const val ERR_EXISTS: String = "FILE_EXISTS"
+    const val ERR_NOT_FOUND: String = "FILE_NOT_FOUND"
     const val ERR_RECURSIVE_REQUIRED: String = "FILE_RECURSIVE_REQUIRED"
     const val ERR_DISK_FULL: String = "FILE_DISK_FULL"
     const val ERR_IO: String = "FILE_IO_ERROR"

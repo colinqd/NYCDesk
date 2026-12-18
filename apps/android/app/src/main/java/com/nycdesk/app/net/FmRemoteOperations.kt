@@ -132,6 +132,13 @@ private object FmOpVerification {
             if (entry == null) {
                 return "被控端回报成功，但复核没有返回「${expect.path}」的状态"
             }
+            // 只有 FILE_NOT_FOUND 能读成「不存在」。native OnStat 对查属性失败的路径写
+            // exists=false + 真实错误码（权限/占用），把它当成功等于把「查不到」卖成「删掉了」。
+            if (!entry.exists && entry.errorCode.isNotEmpty() &&
+                entry.errorCode != FileOpsMsg.ERR_NOT_FOUND
+            ) {
+                return "复核查不到「${expect.path}」的状态（${entry.errorCode}）"
+            }
             if (expect.mustExist && !entry.exists) {
                 return "被控端回报成功，但复核发现「${expect.path}」不存在"
             }
