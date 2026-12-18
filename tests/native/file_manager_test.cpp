@@ -396,6 +396,8 @@ TEST(file_manager_copy_files_reports_progress_and_done) {
   std::uint64_t last_bytes = 0;
   for (const FileCopyProgress& progress : run.progress) {
     CHECK_EQ(progress.copy_id, std::string("copy-1"));
+    // bytes_total 枚举结束就定了：任何一条进度里的值都必须是最终总数（R-07）。
+    CHECK_EQ(progress.bytes_total, static_cast<std::uint64_t>(8));
     CHECK(progress.entries_done >= last_entries);
     CHECK(progress.bytes_done >= last_bytes);
     last_entries = progress.entries_done;
@@ -536,6 +538,8 @@ TEST(file_manager_copy_1000_files_50_rounds) {
     CHECK(run.finished);
     CHECK(run.done.ok);
     CHECK_EQ(run.done.entries_total, static_cast<std::uint32_t>(1001));  // 目录 + 1000 文件
+    // 文件字节之和（目录计 0）：0..999 十进制长度 = 10*1 + 90*2 + 900*3。
+    CHECK_EQ(run.done.bytes_total, static_cast<std::uint64_t>(2890));
     if (run.done.ok && run.done.entries_total == 1001) {
       ++completed;
     }

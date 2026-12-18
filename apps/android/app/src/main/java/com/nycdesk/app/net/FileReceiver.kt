@@ -7,6 +7,7 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.Locale
 
 /** 一次收到的文件。`path` 为空 = 失败，[detail] 是原因；成功时 `path` 是用户能看到的落盘路径。 */
 data class ReceivedFile(
@@ -374,8 +375,33 @@ private fun isSafeName(value: String): Boolean {
         if (code < 0x20 || code == 0x7F) return false
         if (character in UNSAFE_NAME_CHARS) return false
     }
-    return !value.endsWith(" ") && !value.endsWith(".")
+    if (value.endsWith(" ") || value.endsWith(".")) return false
+    return !isReservedBaseName(stemOf(value))
 }
+
+/** 词干（最后一个点之前）——与 native `StemOf` 逐字对应，点开头/无点都取整串。 */
+private fun stemOf(value: String): String {
+    val dot = value.lastIndexOf('.')
+    return if (dot <= 0) value else value.substring(0, dot)
+}
+
+/**
+ * Windows 保留设备名：CON / PRN / AUX / NUL / COM1-9 / LPT1-9（与 native
+ * `IsReservedBaseName` 同一张表）。
+ *
+ * 为什么在 ext4 上也要拒：今天它只是一个普通文件名，但这条安检的契约是"两端同一口径"，
+ * 口径分叉过一次之后不会有人记得"Android 当时不管这个"；等落盘代码换平台时它就是真缺陷。
+ */
+private fun isReservedBaseName(stem: String): Boolean {
+    val upper = stem.uppercase(Locale.ROOT)
+    if (upper in RESERVED_DEVICE_NAMES) return true
+    if (upper.length != 4) return false
+    if (!upper.startsWith("COM") && !upper.startsWith("LPT")) return false
+    return upper[3] in '1'..'9'
+}
+
+/** 四个没有数字后缀的保留设备名（COM/LPT 那组另有数字位判定）。 */
+private val RESERVED_DEVICE_NAMES = setOf("CON", "PRN", "AUX", "NUL")
 
 /** Windows 非法字符 + 路径分隔符/冒号（NTFS 数据流）：一条串比一条长条件好读也好改。 */
 private const val UNSAFE_NAME_CHARS = "/\\:*?\"<>|"

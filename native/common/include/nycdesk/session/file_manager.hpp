@@ -115,6 +115,8 @@ class FileManager {
     std::size_t index{0};
     std::uint32_t entries_done{0};
     std::uint32_t failed{0};
+    // 待复制总字节：枚举结束一次算定，进度/结束消息直接取用（不能每条进度重算）。
+    std::uint64_t bytes_total{0};
     std::uint64_t bytes_done{0};
     std::uint64_t last_progress_ms{0};
     bool progress_forced{false};
@@ -130,6 +132,7 @@ class FileManager {
 
   bool BeginCopyJob(const protocol::FileCopyStart& request, std::string* detail);
   bool EnumerateSources(const protocol::FileCopyStart& request,
+                        const std::string& dest_dir_absolute,
                         protocol::ErrorCode* failure_code, std::string* detail);
   bool EnumerateTree(const std::string& absolute, const std::string& relative,
                      const std::string& dest_suffix, bool is_root, std::uint32_t group,

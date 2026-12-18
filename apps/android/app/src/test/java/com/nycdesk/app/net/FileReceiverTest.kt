@@ -169,4 +169,30 @@ class FileReceiverTest {
         assertFalse(result!!.ok)
         assertTrue(result.detail.contains("文件名不安全"))
     }
+
+    @Test
+    fun `Windows 保留设备名——与 native 同一张表，NUL 与 CON 等一律拒`() {
+        // 口径对齐的证伪点：native `IsSafeFileName` 拒这些名字，Kotlin 若放行，"两端同一口径"
+        // 的断言就是假的。四个名字覆盖两组判定（四词 + COM/LPT 数字位），不是只测一个词。
+        val transport = TestFileTransport()
+        val receiver = FileReceiver(transport)
+        val bytes = "x".toByteArray()
+        for (name in listOf("NUL", "con.txt", "COM1", "LPT9.log")) {
+            assertTrue("begin($name) 必须受理后才谈名字安检", receiver.begin(offer(name, bytes), root))
+            val result = receiver.pump().result
+            assertNotNull("$name 必须被拒", result)
+            assertFalse("$name 不是安全名字", result!!.ok)
+            assertTrue("$name：${result.detail}", result.detail.contains("文件名不安全"))
+            assertFalse("$name 不许落盘", File(root, name).exists())
+        }
+        // 反向证据：表外的普通名字照常能落盘 —— 上面的断言不能靠"什么都拒"变绿。
+        assertTrue(receiver.begin(offer("NUL.txt.txt", bytes), root))
+        receiver.pump()
+        receiver.onChunk(chunk(bytes, 0))
+        receiver.pump()
+        receiver.onDone(done(bytes))
+        val ok = receiver.pump().result
+        assertNotNull(ok)
+        assertTrue("NUL.txt.txt 的词干是 NUL.txt，不是保留名：$ok", ok!!.ok)
+    }
 }
