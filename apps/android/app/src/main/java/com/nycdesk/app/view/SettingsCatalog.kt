@@ -84,7 +84,7 @@ object SettingsCatalog {
         ),
         Item(
             GENERAL_CLEAR_DIRECT, "清除直连身份",
-            "只清直连被控端的记录，不动信令服务器与直连目标列表",
+            "",
             Group.GENERAL, IDENTITY,
         ),
         Item(

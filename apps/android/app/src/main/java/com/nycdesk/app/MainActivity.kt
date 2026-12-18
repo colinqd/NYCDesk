@@ -2634,7 +2634,8 @@ class MainActivity : Activity() {
     /** 设置页的一行：标题 + 说明 + 当前值（表里没有的 id 直接报错，漏一行比写错字号更难发现）。 */
     private fun settingsRow(id: String, initial: String): LinearLayout {
         val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
-        val row = ui.row(item.title, item.note)
+        // note 为空 = 只留标题（删掉说明之后不留一条空行：空副标题会撑出一道空洞）。
+        val row = ui.row(item.title, item.note.ifBlank { null })
         val value = ui.text(initial, R.dimen.nyc_text_small, R.color.nyc_text_muted)
         row.row.addView(
             value,

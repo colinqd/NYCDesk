@@ -1497,14 +1497,10 @@ class _ControlledPageState extends State<ControlledPage> {
             '断开后宿主进程立即结束，本机不再监听任何端口。',
             style: theme.textTheme.bodySmall,
           ),
-          const SizedBox(height: 8),
-          Text(
-            '关闭窗口 = 收进托盘（被控照旧，托盘图标为红点）；'
-            '「$kControlledQuitLabel」= 先断开被控再退出进程；'
-            '「$kControlledStopLabel」= 只结束这一次授权，App 继续运行。',
-            key: const Key('controlledCloseSemantics'),
-            style: theme.textTheme.bodySmall,
-          ),
+          // 用户 2026-12-18 裁决：这段「关闭窗口 / 退出 / 断开」的语义说明删掉。
+          // 三问答不全「必须」：托盘菜单里那几项的名字本身就是动作（显示主页面 / 设置 /
+          // 停止被控 / 退出），底部状态条同一时刻也在说这台机器的状态；再来一段文字解释
+          // 三个动作分别做什么，是替用户背菜单。
           const SizedBox(height: 8),
           Text(
             '「开机自启」只决定"重启后进程会不会回来"，"启动就监听"是设置 →「启动」里'

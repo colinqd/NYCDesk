@@ -116,7 +116,13 @@ class SettingsCatalogTest {
 
     @Test
     fun everyRowExplainsItself() {
-        assertTrue(SettingsCatalog.ITEMS.all { it.title.isNotBlank() && it.note.isNotBlank() })
+        assertTrue(SettingsCatalog.ITEMS.all { it.title.isNotBlank() })
+        // 一行可以不写说明，但**只能**是登记过的那些（用户 2026-12-18 裁决删掉「清除直连身份」的
+        // 「只清直连被控端的记录…」）。这样「顺手把 note 清空」仍会红，断言没有退化成摆设。
+        val silentRows = setOf(SettingsCatalog.GENERAL_CLEAR_DIRECT)
+        assertTrue(
+            SettingsCatalog.ITEMS.all { it.note.isNotBlank() || it.id in silentRows },
+        )
         val version = SettingsCatalog.item(SettingsCatalog.GENERAL_VERSION)
         assertTrue(version != null && version.group == Group.GENERAL)
     }
