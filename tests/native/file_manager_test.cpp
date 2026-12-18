@@ -37,6 +37,8 @@ using nycdesk::protocol::FileMoveMode;
 using nycdesk::protocol::FileRename;
 using nycdesk::protocol::FileStat;
 using nycdesk::session::FileManager;
+using nycdesk::test::CreateDirectoryLink;
+using nycdesk::test::CreateFileLink;
 using nycdesk::test::MakeScratchDirectory;
 using nycdesk::test::RemoveScratchDirectory;
 using nycdesk::test::WriteRawFile;
@@ -504,6 +506,61 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       &escape));
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
+}
+
+TEST(file_manager_copy_refuses_symlink_leaving_the_root) {
+  Fixture fixture("file-manager-copy-link");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "inner.txt", "inner"));
+
+  // 根外的一棵树：链接指向它，它的内容绝不允许出现在目标目录里。
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(WriteRawFile(outside / "secret.txt", "should not be copied"));
+
+  const fs::path escape_link = fixture.root / "tree" / "secret.txt";
+  // 造不出坏输入就不能算验证过：链接建不起来这里必须硬失败（Windows 需要开发者模式）。
+  CHECK(CreateFileLink(escape_link, outside / "secret.txt"));
+  // 正对照：同一条树里指向根内的链接必须照常复制 —— 否则「一条链接都不复制」也能让
+  // 下面的 failures 断言变绿，那验的就不是边界。
+  const fs::path inside_link = fixture.root / "tree" / "inside.txt";
+  CHECK(CreateFileLink(inside_link, fixture.root / "b.txt"));
+  // 目录链接是同一个洞的更大版本：跟随它就把根外整棵子树搬走。它也必须在枚举阶段被拒。
+  const fs::path tree_link = fixture.root / "tree" / "outside-dir";
+  CHECK(CreateDirectoryLink(tree_link, outside));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-link", {"tree"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(!run.done.ok);
+  CHECK(run.done.partial);
+  // 两条越界链接各记一条失败：文件链接与目录链接。目录遍历顺序由文件系统给，所以按
+  // 名字查而不是按下标 —— 否则这条用例在换一个文件系统时红得莫名。
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(2));
+  for (const nycdesk::protocol::FileOpFailure& failure : run.done.failures) {
+    CHECK(failure.path == "tree/secret.txt" || failure.path == "tree/outside-dir");
+    CHECK_EQ(failure.error_code, std::string("FILE_ACCESS_DENIED"));
+  }
+  // 判效果：根外那份内容没有落到目标目录里。
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "secret.txt"));
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "outside-dir"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inside.txt"), std::string("abc"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+
+  fs::remove(escape_link, ignored);
+  fs::remove(inside_link, ignored);
+  fs::remove(tree_link, ignored);
+  RemoveScratchDirectory(outside);
 }
 
 // ---------------------------------------------------------------------------
