@@ -1764,21 +1764,6 @@ class SessionClient(
      * @param code 6 位配对码（与 host --require-code 一致）；@param timeoutMs 单条消息等待上限。
      * 成功后才允许发 input；任一步校验不过返回 Failed，调用方必须关链并如实报错。
      */
-    /**
-     * 规范化后口令的短指纹（前 8 个 hex）：只有它能跨端对照，又不把口令本身写进日志。
-     * 宿主那边打的是同一口径（`srp_require_code canonical_len=… sha8=…`）。
-     */
-    private fun sha8(value: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-        val out = StringBuilder(8)
-        for (index in 0 until 4) {
-            val byte = digest[index].toInt() and 0xFF
-            out.append("0123456789abcdef"[byte ushr 4]).append("0123456789abcdef"[byte and 0x0F])
-        }
-        return out.toString()
-    }
-
     fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult {
         // 口令必须是规范形式：宿主拿到 --require-code 后先 NormalizePairCode 再用，本端要是
         // 用原始串（大小写/连字符不同）就永远对不上，症状只有 AUTH_FAILED。与
@@ -1786,13 +1771,13 @@ class SessionClient(
         // （ConnectCode.normalize），这里再调一次是幂等的，也是最靠近报文的那一层。
         val canonical = ConnectCode.normalize(code)
         val result = srpHandshakeWith(canonical, timeoutMs)
-        // 指纹（sha8）只在**失败之后**打（R-13）：6 位配对码只有 10^6 种，sha8 可离线穷举
-        // 还原成码本身，而一份开发/CI 日志通常会被拷来拷去。成功路径只留长度——
-        // 「两端规范化后一不一样」由失败时那行对照判定。
-        // 三端同一口径：宿主 / 信令服务也是只在失败路径打指纹。
+        // 本端**一律不打**口令指纹（R-13）：6 位配对码只有 10^6 种，sha8 可离线穷举还原成
+        // 码本身，而开发/CI 日志通常会被拷来拷去。App 里也没有"临时开一下"的入口
+        // （不像宿主的 --log-code-digest），所以干脆不留这条路径 —— 要对照两端规范化口径，
+        // 用宿主/信令那一侧的开关，本端这行只给长度与失败原因。
         logSrpCode(
             if (result is SrpResult.Failed) {
-                "srp_code_failed canonical_len=${canonical.length} sha8=${sha8(canonical)} result=${result.reason}"
+                "srp_code_failed canonical_len=${canonical.length} result=${result.reason}"
             } else {
                 "srp_code canonical_len=${canonical.length}"
             },
@@ -1800,7 +1785,7 @@ class SessionClient(
         return result
     }
 
-    /** 配对码日志的唯一出口：生产 = Log.i；单测替换它来断言「成功路径不打指纹」。 */
+    /** 配对码日志的唯一出口：生产 = Log.i；单测替换它来断言「任何路径都不打指纹」。 */
     internal fun logSrpCode(line: String) {
         srpCodeLogSink(line)
     }

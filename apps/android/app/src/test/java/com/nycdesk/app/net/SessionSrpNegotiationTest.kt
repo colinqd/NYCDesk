@@ -193,17 +193,22 @@ class SessionSrpNegotiationTest {
     }
 
     /**
-     * 失败路径**要**留指纹：两端 sha8 不相等 = 规范化没统一，相等 = 真给了别的码。
-     * 这是 NYCD-201 定性的唯一手段，所以不能在收紧成功路径时一起删掉。
+     * 失败路径同样**不打**指纹（R-13 人审 low ③）：App 里没有"临时开一下"的入口
+     * （宿主的 `--log-code-digest` 那种），所以不留这条路径——失败日志给长度与原因就够定位；
+     * 真要跨端比口令规范化口径，用宿主/信令那一侧的开关。
      */
     @Test
-    fun failedHandshakeLeavesTheFingerprintForCrossEndComparison() {
+    fun failedHandshakeKeepsDiagnosisWithoutFingerprint() {
         captureSrpCodeLog { lines ->
             withFakeHost(serverScript = { socket -> serveSrp(socket, "654321") }) { client ->
                 val result = client.srpHandshake("123456", timeoutMs = 3_000)
                 assertTrue("码不匹配必须失败，实际 $result", result is SessionClient.SrpResult.Failed)
             }
-            assertTrue("失败路径必须留指纹：$lines", lines.any { it.startsWith("srp_code_failed canonical_len=6 sha8=") })
+            assertTrue(
+                "失败路径必须留下长度与原因：$lines",
+                lines.any { it.startsWith("srp_code_failed canonical_len=6 result=") },
+            )
+            assertFalse("失败路径也不许打指纹：$lines", lines.any { it.contains("sha8=") })
         }
     }
 }
