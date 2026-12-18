@@ -73,23 +73,24 @@ void main() {
     expect(line, isNot(contains('未启用')));
   });
 
-  test('还没收到状态行：有地址=正在注册，没地址=未启用，有错误原因就带上', () {
+  test('还没收到状态行：有地址=正在注册（未报告结果），没地址=状态未知，都不许说未启用', () {
+    // 用户 2026-12-18 现场：宿主日志写着 signaling_state state=online，界面却写「未启用」。
+    // 根因之一就是这里——null（宿主还没说）= 被当成了"宿主说了没挂"。null 只表示不知道。
     expect(
       controlledSignalingLine(address: addr, state: null),
-      '正在注册到 $addr',
+      '正在注册到 $addr（宿主尚未报告结果）',
     );
     expect(
       controlledSignalingLine(address: null, state: null, fileError: '缺少 signaling.json'),
       contains('缺少 signaling.json'),
     );
-    expect(
-      controlledSignalingLine(address: null, state: null),
-      contains('未启用'),
-    );
+    final String unknown = controlledSignalingLine(address: null, state: null);
+    expect(unknown, contains('状态未知'));
+    expect(unknown, isNot(contains('未启用')));
   });
 
   test('任何一句话里不同时出现两个状态词（互斥）', () {
-    const List<String> states = <String>['未启用', '正在注册', '已注册', '已停止', '注册失败'];
+    const List<String> states = <String>['未启用', '状态未知', '正在注册', '已注册', '已停止', '注册失败'];
     final List<String?> addresses = <String?>[null, addr];
     final List<ControlledSignalingLinkState?> all = <ControlledSignalingLinkState?>[
       ControlledSignalingLinkState.disabled,

@@ -583,6 +583,49 @@ void main() {
 
   });
 
+  test('信令状态以宿主自报为准：选了直连也不许把"其实在线"说成未启用（2026-12-18 现场）', () async {
+    // 现场：宿主日志里 signaling_state state=online、signaling=100.27.204.28:8443，
+    // 界面却写「信令：未启用（本次启动没挂信令…）」。根因是界面拿"自己选的直连"当事实。
+    // 这条用例钉住新的顺序：宿主说过就按它说。
+    final FakeLauncher launcher = FakeLauncher(
+      settings: () => const ControlledSettings(pairCode: '246810'),
+      signalingServer: () => null,
+    );
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      signalingServer: () => null,
+      adoptedProbeInterval: null,
+      externalWatchInterval: null,
+      signalingTickerInterval: null,
+    );
+    addTearDown(controller.dispose);
+    controller.setListenMode(LinkMode.direct);
+    await controller.allow();
+
+    final FakeHostProcess process = launcher.started.single;
+    await process.emit(
+      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=100.27.204.28:8443 tls=TLSv1.3',
+    );
+    await process.emit('signaling_state state=online attempt=0');
+    await pumpEventQueue();
+
+    expect(controller.signalingAddress, '100.27.204.28:8443',
+        reason: '宿主说它挂在哪台，界面就该显示哪台');
+    expect(controller.signalingLinkState?.name, 'online');
+    expect(controller.signalingOnline, isTrue);
+
+    // 宿主说这次没挂（signaling=:0 + disabled）：界面才可以说未启用。
+    await process.emit(
+      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=:0 tls=TLSv1.3',
+    );
+    await process.emit('signaling_state state=disabled');
+    await pumpEventQueue();
+    expect(controller.signalingLinkState?.name, 'disabled');
+    expect(controller.signalingOnline, isFalse);
+  });
+
   group('连接方式决定这一轮怎么监听（用户 2026-12-18）', () {
     late FakeLauncher launcher;
 

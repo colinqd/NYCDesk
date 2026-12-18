@@ -152,6 +152,29 @@ class HostUiControllerTest {
     }
 
     @Test
+    fun `红绿灯与三态按钮同源：四个相位各有自己的词`() {
+        // 用户 2026-12-18：连接红绿灯必须与三态按钮读同一份状态，不许另造一份。
+        // 这条用例逐相位对一遍，任何一格错位都会让"灯说在等、按钮说已连"这种假状态出现。
+        val controller = HostUiController()
+        assertEquals(HostTexts.LAMP_IDLE, HostTexts.lampLabel(controller.snapshot()))
+
+        controller.beginStart("ABCD2345")
+        assertEquals(HostTexts.LAMP_WAITING, HostTexts.lampLabel(controller.snapshot()))
+
+        controller.listening(7812)
+        assertEquals(HostTexts.LAMP_WAITING, HostTexts.lampLabel(controller.snapshot()))
+
+        controller.clientConnected("Pixel")
+        assertEquals(HostTexts.LAMP_CONNECTED, HostTexts.lampLabel(controller.snapshot()))
+
+        controller.stopRequested()
+        assertEquals(HostTexts.LAMP_STOPPING, HostTexts.lampLabel(controller.snapshot()))
+
+        controller.stopped("用户断开")
+        assertEquals(HostTexts.LAMP_IDLE, HostTexts.lampLabel(controller.snapshot()))
+    }
+
+    @Test
     fun `三态按钮：未监听是开启监听，等连接，有连接，最后停止`() {
         // 用户 2026-12-18 定的三态：开启监听（蓝）→ 等待连接（红）→ 连接中（绿）。
         // 名字与状态一一对应，任何一格错位都会让用户把"没人连"读成"有人正在操作我"。

@@ -362,11 +362,16 @@ class ControlledSessionController extends ChangeNotifier {
 
   SignalingFileResult? get signaling => _signaling;
 
-  /// 本次真正会传给宿主的信令地址：在跑的宿主用它启动，没在跑时显示当前选中项。
-  /// null = 没有选中（宿主不会注册，主控端只能直连）。
-  String? get signalingAddress => _activeListenMode == LinkMode.direct
-      ? null
-      : (_activeSignalingServer ?? _signalingServer?.call())?.addr;
+  /// 信令地址：**宿主自报的优先**，其次才是"这一轮打算挂哪台"。
+  ///
+  /// 为什么这个顺序不能反（用户 2026-12-18 现场）：界面知道的是意图，宿主知道的是事实。
+  /// 自愈重启、接管旧宿主、切过模式之后两者会分叉，而拿意图当事实的表现正是
+  /// 「宿主日志写着 signaling=… 在线，界面写未启用」。宿主说过就按它说，它没说才用意图。
+  String? get signalingAddress =>
+      _hostSignalingAddress ??
+      (_activeListenMode == LinkMode.direct
+          ? null
+          : (_activeSignalingServer ?? _signalingServer?.call())?.addr);
 
   /// 选中项有没有 pin。没有 pin 的服务器不可能被选中（列表层已拦住），这里只做显示用。
   bool get signalingServerPinned => (_activeSignalingServer ?? _signalingServer?.call())?.hasPin ?? false;
@@ -399,6 +404,9 @@ class ControlledSessionController extends ChangeNotifier {
   /// 宿主是否已向信令注册成功（"在线"的口径）。直连模式下恒为 false：
   /// 端口开了只说明本机在听，远端找不到它——两件事不能混成一个"在线"。
   bool _signalingOnline = false;
+
+  /// 宿主自己报的注册地址（pair_code 行）。null = 宿主还没说过 / 说这次没挂。
+  String? _hostSignalingAddress;
 
   /// 宿主自报的信令链路状态；null = 还没收到任何 `signaling_state` 行（启动中）。
   ControlledSignalingLinkState? _signalingLinkState;
@@ -1208,7 +1216,8 @@ class ControlledSessionController extends ChangeNotifier {
     _hostLogPath = path;
     final AdoptedHostLogTail tail = AdoptedHostLogTail(
       logPath: path,
-      onLine: (String line) => _onStdout(generation, line),
+      // 日志文件的行带「时间戳 通道」前缀，宿主原话在它后面：不拆回原话，解析器一条都认不出。
+      onLine: (String line) => _onStdout(generation, stripHostLogPrefix(line)),
       // 构造参数默认 1 秒；显式传 null = 关掉定时器（单测手动 drainOnce，避免时钟与测试抢节奏）。
       pollInterval: _adoptedLogPollInterval ?? const Duration(days: 1),
     );
@@ -1340,6 +1349,10 @@ class ControlledSessionController extends ChangeNotifier {
       _port = signal.port;
       // 端口真的绑上了：之前那次失败已经过时，留在界面上就是一句假话。
       _listenPortFailure = null;
+    }
+    if (signal.signalingAddress != null) {
+      // 宿主说它挂在哪台：这是"现在到底能不能被信令找到"的唯一事实来源。
+      _hostSignalingAddress = signal.signalingAddress;
     }
     if (signal.signalingRegistered) {
       // 信令注册成功＝这个码是服务端认可的码，界面显示它（不是本机生成的另一个）。
@@ -1568,6 +1581,7 @@ class ControlledSessionController extends ChangeNotifier {
   void _resetSessionFields() {
     _listenPortFailure = null;
     _signalingOnline = false;
+    _hostSignalingAddress = null;
     _signalingLinkState = null;
     _signalingAttempt = 0;
     _signalingRetryAt = null;

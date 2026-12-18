@@ -2075,6 +2075,29 @@ class MainActivity : Activity() {
         listenCard.body.addView(
             ui.hint("直连只打开本机端口；信令服务器还会把本机注册到上面选中的那台。两种方式都要配对码。"),
         )
+        // 连接红绿灯（用户 2026-12-18）：与三态按钮读**同一个** snapshot.state，只换颜色与说法。
+        // 放在按钮上面而不是页头：它说的是"这一次监听现在处于什么相位"，与那颗按钮是一件事。
+        val lampRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controlledLampDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ui.color(R.color.nyc_text_weak))
+            }
+        }
+        controlledLampLabel = ui.hint(HostTexts.LAMP_IDLE)
+        lampRow.addView(controlledLampDot)
+        lampRow.addView(
+            controlledLampLabel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        listenCard.body.addView(lampRow, ui.matchWrap().apply { topMargin = dp(4) })
         controlledPairCodeInput = ui.field(
             listenCard.body,
             HostTexts.PAIR_CODE_LABEL,
@@ -2284,6 +2307,18 @@ class MainActivity : Activity() {
             "读取中…（首次启动会生成一张自签证书）"
         }
 
+        // 红绿灯：灰=未监听、黄=监听等待（含等系统授权）、绿=已连接、红=失败或正在收尾。
+        // 用起来只有一处赋值，判据只有这一份 —— 灯的更新时间与按钮在同一次 renderControlled 里，
+        // 所以两者不可能各说一件事（用户 2026-12-18 的"不重复造状态"）。
+        if (::controlledLampLabel.isInitialized) {
+            val failed = snapshot.state == HostUiController.State.IDLE && snapshot.failure != null
+            controlledLampLabel.text = when {
+                failed -> HostTexts.LAMP_FAILED
+                else -> HostTexts.lampLabel(snapshot)
+            }
+            (controlledLampDot.background?.mutate() as? GradientDrawable)?.setColor(lampColor(snapshot, failed))
+        }
+
         controlledStartButton.text = HostTexts.buttonLabel(snapshot)
         // 同一个控件换色换字（蓝 → 红 → 绿）：三处各建一颗按钮的话，任何一处漏判都会同时出现两个主操作。
         ui.restyleButton(controlledStartButton, hostButtonKind(snapshot))
@@ -2412,6 +2447,16 @@ class MainActivity : Activity() {
     }
 
     /** 三态按钮的色调：未监听=主色（蓝）、等待中=危险（红）、有连接=成功（绿）。 */
+    /** 灯的四种颜色：灰（未监听）/ 黄（等待）/ 绿（已连接）/ 红（失败或正在收尾）。 */
+    private fun lampColor(snapshot: HostUiController.Snapshot, failed: Boolean): Int = when {
+        failed -> ui.color(R.color.nyc_danger)
+        snapshot.state == HostUiController.State.IDLE -> ui.color(R.color.nyc_text_weak)
+        snapshot.state == HostUiController.State.WAITING ||
+            snapshot.state == HostUiController.State.CONSENT -> ui.color(R.color.nyc_warning)
+        snapshot.state == HostUiController.State.CONTROLLING -> ui.color(R.color.nyc_success)
+        else -> ui.color(R.color.nyc_danger)
+    }
+
     private fun hostButtonKind(snapshot: HostUiController.Snapshot): Ui.Kind = when (snapshot.state) {
         HostUiController.State.IDLE -> Ui.Kind.PRIMARY
         HostUiController.State.WAITING -> Ui.Kind.DANGER
@@ -2715,6 +2760,8 @@ class MainActivity : Activity() {
     private lateinit var localNetworkText: TextView
     private lateinit var controlledSegmented: Ui.Segmented
     private lateinit var controlledNotice: TextView
+    private lateinit var controlledLampDot: View
+    private lateinit var controlledLampLabel: TextView
     private lateinit var controlledDirectGroup: LinearLayout
     private lateinit var controlledSignalingGroup: LinearLayout
     private lateinit var controlledRegistrationLine: TextView

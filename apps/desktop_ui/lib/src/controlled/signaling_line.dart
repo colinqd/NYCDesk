@@ -63,13 +63,16 @@ String controlledSignalingLine({
       }
       return '正在注册到 $server（$tries$when$why）';
     case null:
-      // 还没收到宿主的状态行：正在启动，或接管来的宿主拿不到它的 stdout。
+      // 还没收到宿主的状态行。**不许说未启用**（用户 2026-12-18 报的假状态）：
+      // null 的含义是"宿主还没说过"，与宿主明确说过 disabled 是两件事。
+      //   「未启用」只允许出现在 disabled 那一档 —— 它是宿主的原话，
+      //   而"还没收到"可能只是启动中的那两秒，或者接管/旧壳起的宿主不肯报。
       if (server != null) {
-        return '正在注册到 $server';
+        return '正在注册到 $server（宿主尚未报告结果）';
       }
       if (fileError != null && fileError.trim().isNotEmpty) {
         return '未配置（$fileError）';
       }
-      return '未启用（本次启动没挂信令，主控端只能直连）';
+      return '状态未知：宿主还没有报告信令状态（本次可能没挂信令，也可能还在注册）';
   }
 }

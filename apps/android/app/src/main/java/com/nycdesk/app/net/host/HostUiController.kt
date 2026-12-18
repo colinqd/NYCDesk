@@ -225,6 +225,13 @@ object HostTexts {
     const val BUTTON_STOPPING = "正在停止…"
     const val BUTTON_CONSENT = "等待系统授权…"
 
+    const val LAMP_IDLE = "未监听"
+    const val LAMP_WAITING = "等待连接"
+    const val LAMP_CONNECTED = "已连接"
+    const val LAMP_STOPPING = "正在停止"
+    const val LAMP_CONSENT = "等待系统授权"
+    const val LAMP_FAILED = "连接失败"
+
     const val PAIR_CODE_LABEL = "配对码"
     const val PAIR_CODE_HINT = "8 位字母数字；主控端要用它认证"
     const val PORT_LABEL = "本机端口"
@@ -260,6 +267,21 @@ object HostTexts {
         HostUiController.State.WAITING -> BUTTON_WAITING
         HostUiController.State.CONTROLLING -> BUTTON_CONNECTED
         HostUiController.State.STOPPING -> BUTTON_STOPPING
+    }
+
+    /**
+     * 连接红绿灯上的词（用户 2026-12-18）：与 [buttonLabel] 读**同一个** state，只换一种说法。
+     *
+     * 为什么单独一组词而不是复用按钮文字：按钮说的是"按下去会发生什么"（再点一下就是停止），
+     * 灯说的是"现在这台手机处于什么相位"。两者必须同源，但不该同字——否则按钮那一格
+     * 既要当前状态又要下一步动作，一条文字承担两件事，用户两边都读不准。
+     */
+    fun lampLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
+        HostUiController.State.IDLE -> LAMP_IDLE
+        HostUiController.State.CONSENT -> LAMP_CONSENT
+        HostUiController.State.WAITING -> LAMP_WAITING
+        HostUiController.State.CONTROLLING -> LAMP_CONNECTED
+        HostUiController.State.STOPPING -> LAMP_STOPPING
     }
 
     fun canStart(snapshot: HostUiController.Snapshot): Boolean = snapshot.state == HostUiController.State.IDLE

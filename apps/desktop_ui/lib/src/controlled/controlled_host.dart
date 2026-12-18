@@ -54,6 +54,7 @@ class ControlledHostSignal {
     this.peerName,
     this.pairCode,
     this.signalingRegistered = false,
+    this.signalingAddress,
     this.linkState,
     this.linkAttempt,
     this.linkNextInMs,
@@ -81,6 +82,13 @@ class ControlledHostSignal {
 
   /// 这一行是信令注册成功后的回报：只有它为真才算「在线」（能被远端通过信令找到）。
   final bool signalingRegistered;
+
+  /// 宿主自报的**实际注册地址**（pair_code 行里的 signaling=host:port）。
+  ///
+  /// 为什么必须由宿主报：界面知道的是"这次我想让它挂哪台"，宿主知道的是"它真的挂上了哪台"。
+  /// 自愈重启、接管来的宿主、旧壳起的宿主都可能与界面上选的那台不一致 —— 拿界面自己的
+  /// 意图当事实，就会出现用户 2026-12-18 报的那一幕：宿主日志写着在线，界面却写「未启用」。
+  final String? signalingAddress;
 
   /// `signaling_state state=...`：宿主自报的信令链路状态；null = 这一行不涉及它。
   final ControlledSignalingLinkState? linkState;
@@ -134,7 +142,19 @@ ControlledHostSignal? parseControlledHostLine(String line) {
     } on ConnectInputError {
       return null;
     }
-    return ControlledHostSignal(pairCode: code, signalingRegistered: text.contains('signaling='));
+    // signaling=host:port 是宿主真的挂上去的那台；:0 / 空串 = 这次没挂信令。
+    final String? reported = hostLineValue(text, 'signaling');
+    final String? signalingAddress = (reported == null ||
+            reported.isEmpty ||
+            reported.startsWith(':') ||
+            reported.endsWith(':0'))
+        ? null
+        : reported;
+    return ControlledHostSignal(
+      pairCode: code,
+      signalingRegistered: signalingAddress != null,
+      signalingAddress: signalingAddress,
+    );
   }
   if (text.startsWith('signaling_state ')) {
     // 宿主自报的信令链路状态。**只认它自己说过的状态**：拼错的 state 返回 null，
@@ -670,6 +690,17 @@ File _newLogFile([Map<String, String>? environment]) {
 /// 这个函数是遮罩可以被断言的那一层。
 String hostLogFileLine(String stamp, String channel, String line) =>
     '$stamp $channel ${redactLogSecrets(line)}';
+
+/// 把日志文件里的一行拆回**宿主原话**（去掉时间戳与 out/err/meta 通道）。
+///
+/// 接管来的宿主没有 stdout，它的每一行都来自那份日志文件；文件行的形状是
+/// 「ISO 时间 out|err|meta 正文」，直接送进 [parseControlledHostLine] 一个字都对不上，
+/// 于是接管之后端口、配对码、信令状态全部读不到 —— 界面就只剩「未启用」这种兜底文案。
+/// 认不出前缀就原样返回：宁可解析失败，也不要截掉正文的一部分。
+String stripHostLogPrefix(String line) {
+  final RegExpMatch? match = RegExp(r'^\S+\s+(out|err|meta)\s(.*)$').firstMatch(line);
+  return match == null ? line : match.group(2)!;
+}
 
 class _DartHostProcess implements ControlledHostProcess {
   _DartHostProcess(this._process, {File? logFile})
