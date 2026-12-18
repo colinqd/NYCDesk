@@ -1041,6 +1041,11 @@ class SessionClient(
     }
 
     companion object {
+        /**
+         * 配对码日志的出口（R-13）。单测把它换成捕获器，用来断言「成功路径不打指纹」——
+         * 而指纹的判定必须走真实握手，否则测的只是拼接字符串。
+         */
+        internal var srpCodeLogSink: (String) -> Unit = { line -> Log.i(TAG, line) }
         /** 流号（schema_rev 21 的 media header）：0 = 桌面，1 = 摄像头。两路各自独立组帧。 */
         const val STREAM_DESKTOP = 0
         const val STREAM_CAMERA = 1
@@ -1759,30 +1764,33 @@ class SessionClient(
      * @param code 6 位配对码（与 host --require-code 一致）；@param timeoutMs 单条消息等待上限。
      * 成功后才允许发 input；任一步校验不过返回 Failed，调用方必须关链并如实报错。
      */
-    /**
-     * 规范化后口令的短指纹（前 8 个 hex）：只有它能跨端对照，又不把口令本身写进日志。
-     * 宿主那边打的是同一口径（`srp_require_code canonical_len=… sha8=…`）。
-     */
-    private fun sha8(value: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-        val out = StringBuilder(8)
-        for (index in 0 until 4) {
-            val byte = digest[index].toInt() and 0xFF
-            out.append("0123456789abcdef"[byte ushr 4]).append("0123456789abcdef"[byte and 0x0F])
-        }
-        return out.toString()
-    }
-
     fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult {
         // 口令必须是规范形式：宿主拿到 --require-code 后先 NormalizePairCode 再用，本端要是
         // 用原始串（大小写/连字符不同）就永远对不上，症状只有 AUTH_FAILED。与
         // native SrpClientHandshake 的构造函数同一条纪律：规范化的地方只有一处实现
         // （ConnectCode.normalize），这里再调一次是幂等的，也是最靠近报文的那一层。
         val canonical = ConnectCode.normalize(code)
-        // 只打长度与 8 位指纹：这是排查「两端规范化后到底一不一样」的唯一手段，
-        // 而口令本身一个字符都不进日志（secret 门禁也盯着这一条）。
-        Log.i(TAG, "srp_code canonical_len=${canonical.length} sha8=${sha8(canonical)}")
+        val result = srpHandshakeWith(canonical, timeoutMs)
+        // 本端**一律不打**口令指纹（R-13）：6 位配对码只有 10^6 种，sha8 可离线穷举还原成
+        // 码本身，而开发/CI 日志通常会被拷来拷去。App 里也没有"临时开一下"的入口
+        // （不像宿主的 --log-code-digest），所以干脆不留这条路径 —— 要对照两端规范化口径，
+        // 用宿主/信令那一侧的开关，本端这行只给长度与失败原因。
+        logSrpCode(
+            if (result is SrpResult.Failed) {
+                "srp_code_failed canonical_len=${canonical.length} result=${result.reason}"
+            } else {
+                "srp_code canonical_len=${canonical.length}"
+            },
+        )
+        return result
+    }
+
+    /** 配对码日志的唯一出口：生产 = Log.i；单测替换它来断言「任何路径都不打指纹」。 */
+    internal fun logSrpCode(line: String) {
+        srpCodeLogSink(line)
+    }
+
+    private fun srpHandshakeWith(canonical: String, timeoutMs: Int): SrpResult {
         val srp = Srp6a()
         val a = java.security.SecureRandom().let { rnd ->
             val raw = ByteArray(32)

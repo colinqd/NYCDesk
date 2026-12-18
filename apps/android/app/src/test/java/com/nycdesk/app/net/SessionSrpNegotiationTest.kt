@@ -1,5 +1,9 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.crypto.Srp6a
+import com.nycdesk.app.net.host.HostSrp
+import com.nycdesk.app.protocol.Base64
+import com.nycdesk.app.protocol.Json
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.InputStream
@@ -123,6 +127,88 @@ class SessionSrpNegotiationTest {
         ) { client ->
             val result = client.srpHandshake("123456", timeoutMs = 1_000)
             assertTrue("期望 Failed，实际 $result", result is SessionClient.SrpResult.Failed)
+        }
+    }
+
+    /**
+     * 扮演一个**真的**被控端：HostSrp 出挑战、验 M1、回 M2。
+     *
+     * 为什么要真 SRP 而不是回一段写死的 JSON：这两条用例验的是「日志里有没有指纹」，
+     * 而指纹该不该出现取决于握手**成没成功**。用假挑战糊过去，测到的只是"我们会不会拼字符串"。
+     */
+    private fun serveSrp(socket: Socket, code: String) {
+        val hello = Json.parse(requireNotNull(readFrameText(socket.getInputStream()))) as Map<*, *>
+        val clientA = Base64.decode(hello["srp_client_A"] as String)
+        val host = HostSrp(code)
+        val challenge = host.start()
+        sendFrame(
+            socket,
+            Json.stringify(
+                Json.obj(
+                    "method" to Srp6a.SRP_METHOD,
+                    "group" to Srp6a.SRP_GROUP,
+                    "salt" to Base64.encode(challenge.salt),
+                    "server_B" to Base64.encode(challenge.serverB),
+                    "iterations" to 0,
+                ),
+            ),
+        )
+        val response = Json.parse(requireNotNull(readFrameText(socket.getInputStream()))) as Map<*, *>
+        val verdict = host.verify(clientA, Base64.decode(response["proof"] as String))
+        if (!verdict.authenticated) {
+            sendFrame(socket, """{"code":"AUTH_FAILED"}""")
+            return
+        }
+        sendFrame(socket, Json.stringify(Json.obj("proof_m2" to Base64.encode(verdict.proofM2))))
+    }
+
+    /** 收集 srpHandshake 打出来的所有配对码日志行，跑完复原出口（它是进程级的测试接缝）。 */
+    private fun captureSrpCodeLog(block: (MutableList<String>) -> Unit) {
+        val lines = mutableListOf<String>()
+        val previous = SessionClient.srpCodeLogSink
+        SessionClient.srpCodeLogSink = { lines.add(it) }
+        try {
+            block(lines)
+        } finally {
+            SessionClient.srpCodeLogSink = previous
+        }
+    }
+
+    /**
+     * R-13：**成功**的握手不许在日志里留下指纹。
+     *
+     * 6 位配对码只有 10^6 种，`sha8` 就是它的 32 位摘要前缀——拿到一份开发/CI 日志
+     * 就能离线还原出码本身。成功路径只需要长度（判定"两端规范化一不一样"的第一刀）。
+     */
+    @Test
+    fun successfulHandshakeLeavesNoCodeFingerprint() {
+        captureSrpCodeLog { lines ->
+            withFakeHost(serverScript = { socket -> serveSrp(socket, "123456") }) { client ->
+                val result = client.srpHandshake("123456", timeoutMs = 3_000)
+                assertTrue("假宿主跑完了真 SRP，期望 Ok，实际 $result", result is SessionClient.SrpResult.Ok)
+            }
+            assertTrue("必须留下长度那一行：$lines", lines.any { it == "srp_code canonical_len=6" })
+            assertFalse("成功路径不许打指纹：$lines", lines.any { it.contains("sha8=") })
+        }
+    }
+
+    /**
+     * 失败路径同样**不打**指纹（R-13 人审 low ③）：App 里没有"临时开一下"的入口
+     * （宿主的 `--log-code-digest` 那种），所以不留这条路径——失败日志给长度与原因就够定位；
+     * 真要跨端比口令规范化口径，用宿主/信令那一侧的开关。
+     */
+    @Test
+    fun failedHandshakeKeepsDiagnosisWithoutFingerprint() {
+        captureSrpCodeLog { lines ->
+            withFakeHost(serverScript = { socket -> serveSrp(socket, "654321") }) { client ->
+                val result = client.srpHandshake("123456", timeoutMs = 3_000)
+                assertTrue("码不匹配必须失败，实际 $result", result is SessionClient.SrpResult.Failed)
+            }
+            assertTrue(
+                "失败路径必须留下长度与原因：$lines",
+                lines.any { it.startsWith("srp_code_failed canonical_len=6 result=") },
+            )
+            assertFalse("失败路径也不许打指纹：$lines", lines.any { it.contains("sha8=") })
         }
     }
 }

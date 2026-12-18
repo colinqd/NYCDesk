@@ -70,7 +70,8 @@ sealed class FileSendFailure {
 /**
  * 发送端状态机（schema_rev 21 的 file_offer/accept/reject/chunk/done/cancel）。
  *
- * 状态：`Idle → Offering → Sending → Done / Failed / Cancelled`。`file_done` 之后的
+ * 状态：`Idle → Offering → Sending → Done / Failed / Cancelled`；终态可以被下一次
+ * [offer] 重新武装（同一连接要连发多份文件）。`file_done` 之后的
  * 「等对端校验」仍算 Sending（[awaitingVerify]），因为**成功只有一个判据**：对端回一条
  * `window_bytes = 0` 且 `resume_from >= size` 的 file_accept（接收端校验通过并原子改名
  * 之后才发）。把「我发完了」当成「传成功了」，正是 COL-98 那一类「失败显示成成功」。
@@ -138,7 +139,10 @@ class FileSender(
      * 这里只负责把它原样放进 offer，并在 [pump] 的 file_done 里再给一次。
      */
     fun offer(source: FileSource, sha256: ByteArray, targetDir: String = ""): Boolean {
-        if (state != State.Idle) return false
+        // 终态（Done/Failed/Cancelled）可以重新出发：控制器按连接复用本实例，否则同一会话
+        // 第二份文件会被这一行静默拒掉（failure 仍是 null，调用方连一行记录都生不出来）。
+        if (active) return false
+        finishing = false
         this.source = source
         this.sha256 = sha256
         name = source.name

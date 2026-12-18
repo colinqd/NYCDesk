@@ -50,7 +50,7 @@
     <ID>CyclomaticComplexMethod:P2pChannel.kt$P2pChannel$fun attempt( offer: Offer, openIo: () -&gt; UdpIo = { UdpIo.SocketIo(DatagramSocket()) }, /** * 单调毫秒时钟。**必须与这张 io 是同一个时间源**：状态机超时/退避全按它算， * 而假传输用假时钟；两把时钟混用会让"3 秒预算"在单测里变成 1 毫秒。 */ nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: (() -&gt; ByteArray)? = null, ): Outcome</ID>
     <ID>CyclomaticComplexMethod:ServerListModel.kt$ServerListModel$fun dropdown( book: ServerBook.Book, suggested: ConnectCode.Server?, pinFor: (String) -&gt; String?, ): Dropdown</ID>
     <ID>CyclomaticComplexMethod:ServerRuntime.kt$ServerRuntime$fun start(): StartOutcome</ID>
-    <ID>CyclomaticComplexMethod:SessionClient.kt$SessionClient$fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult</ID>
+    <ID>CyclomaticComplexMethod:SessionClient.kt$SessionClient$private fun srpHandshakeWith(canonical: String, timeoutMs: Int): SrpResult</ID>
     <ID>CyclomaticComplexMethod:SessionDropNotice.kt$SessionDropNotice.Companion$internal fun classify(detail: String?): SessionDropKind</ID>
     <ID>CyclomaticComplexMethod:SessionRoute.kt$SessionRoute$internal fun isPrivateAddress(addr: String): Boolean</ID>
     <ID>CyclomaticComplexMethod:TouchGestureTracker.kt$TouchGestureTracker$fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN, timeMs: Long = NO_TIME)</ID>
@@ -79,7 +79,7 @@
     <ID>LongMethod:ServerListModel.kt$ServerListModel$fun dropdown( book: ServerBook.Book, suggested: ConnectCode.Server?, pinFor: (String) -&gt; String?, ): Dropdown</ID>
     <ID>LongMethod:ServerRuntime.kt$ServerRuntime$fun start(): StartOutcome</ID>
     <ID>LongMethod:SessionChannel.kt$SessionChannel$private fun directFirst( plan: SessionPath.Plan.DirectFirst, decision: SessionTransport.Decision, pairingCode: String?, udpOffer: P2pChannel.Offer?, relayTargets: List&lt;RelayTargets.Candidate&gt;, onProgress: ((String) -&gt; Unit)?, ): Opened</ID>
-    <ID>LongMethod:SessionClient.kt$SessionClient$fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult</ID>
+    <ID>LongMethod:SessionClient.kt$SessionClient$private fun srpHandshakeWith(canonical: String, timeoutMs: Int): SrpResult</ID>
     <ID>LongParameterList:AbsoluteLandingTest.kt$AbsoluteLandingTest$( viewport: RemoteViewport, boxWidth: Double, boxHeight: Double, padX: Double, padY: Double, expectX: Double, expectY: Double, reason: String, desktopX: Int = desktopW, desktopY: Int = desktopH, )</ID>
     <ID>LongParameterList:CursorChannelTest.kt$CursorChannelTest$( seq: Long, x: Int, y: Int, pts: Long, shapeId: Long = 1L, version: Long = 0L, displayId: Int = 0, visible: Boolean = true, )</ID>
     <ID>LongParameterList:DebugGestureProbe.kt$DebugGestureProbe$( activity: Activity, padProvider: () -&gt; InputPadView?, fieldProvider: () -&gt; EditText? = { null }, resetProvider: (() -&gt; Unit)? = null, toolbarProvider: () -&gt; View? = { null }, chipProvider: () -&gt; View? = { null }, panelProvider: () -&gt; View? = { null }, zoomProvider: ((String) -&gt; Unit)? = null, sensitivityProvider: ((Int) -&gt; Unit)? = null, statsProvider: (() -&gt; String)? = null, )</ID>

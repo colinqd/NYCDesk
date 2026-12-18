@@ -130,6 +130,9 @@ class FileTransferController(
                 source.closeQuietly()
                 return false
             }
+            // 上一份的收尾行先落进历史：紧接的 offer 会重新武装同一个 sender，等它换了
+            // transferId 之后这里就再也认不出上一份是成功还是失败了。
+            retireIfFinished()
             pendingSource = source
             pendingName = source.name
             pendingTargetDir = targetDir

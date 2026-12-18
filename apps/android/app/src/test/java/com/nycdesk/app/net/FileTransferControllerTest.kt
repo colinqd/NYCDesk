@@ -217,4 +217,54 @@ class FileTransferControllerTest {
         )
         assertTrue("worker 没真的在追加（只看到 $appended 帧），这条用例就白跑了", appended >= 200)
     }
+
+    /**
+     * R-01 的用户可见形态：同一会话连着传两份。
+     *
+     * 旧实现里第二份 `send()` 返回 true、界面却什么都没有 —— 控制器复用的 [FileSender] 在终态
+     * 拒绝 `offer()`，而 `failure` 还是 null，于是连一行失败记录都生不出来（"点了没反应"）。
+     * 这条用例从 `send()` 走到两次 DONE，钉的是"两份都在面板上"这个用户能看见的事实。
+     */
+    @Test
+    fun `同一会话连续上传两份——第二份不许静默消失`() {
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport)
+        controller.start()
+        try {
+            val first = uploadAndConfirm(controller, transport, "a.bin")
+            val second = uploadAndConfirm(controller, transport, "b.bin")
+            assertNotEquals("两份必须是两条独立传输", first, second)
+            waitUntil("两份的 DONE 行都在面板上") {
+                controller.snapshot().rows.count { it.stage == TransferStage.DONE } == 2
+            }
+        } finally {
+            controller.stop()
+        }
+    }
+
+    /** 走完一份上传：offer → 对端接受 → 发完 → 对端确认，返回这次的 transfer_id。 */
+    private fun uploadAndConfirm(
+        controller: FileTransferController,
+        transport: TestFileTransport,
+        name: String,
+    ): String {
+        val offersBefore = transport.control.count { it.contains("\"direction\"") }
+        val doneBefore = transport.doneMessages().size
+        assertTrue("$name 的 send() 必须受理", controller.send(MemorySource(size = 1024, name = name)))
+        waitUntil("$name 的 offer 发出去") {
+            transport.control.count { it.contains("\"direction\"") } > offersBefore
+        }
+        val offer = Json.parse(transport.control.last { it.contains("\"direction\"") }) as Map<*, *>
+        val id = offer.str("transfer_id")!!
+        controller.onFileInbound(FileInbound.Accept(id, 0, 8192))
+        waitUntil("$name 发完并发出 file_done") { transport.doneMessages().size > doneBefore }
+        waitUntil("$name 进入等待校验") {
+            controller.snapshot().rows.any { it.id == id && it.stage == TransferStage.VERIFYING }
+        }
+        controller.onFileInbound(FileInbound.Accept(id, 1024, 0))
+        waitUntil("$name 落到 DONE") {
+            controller.snapshot().rows.any { it.id == id && it.stage == TransferStage.DONE }
+        }
+        return id
+    }
 }
