@@ -5,7 +5,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -194,7 +196,9 @@ import com.nycdesk.app.view.DropdownPicker
 import com.nycdesk.app.view.FileManagerView
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
+import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FsEntry
+import com.nycdesk.app.files.fmUsableRoots
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
@@ -4210,16 +4214,21 @@ class MainActivity : Activity() {
         )
     }
 
-    /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。 */
+    /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。
+     *
+     * 本机侧不再拿 `getExternalFilesDir()` 当根（那不是用户的存储：里面只有本应用写的文件，
+     * 而且它的父目录 `Android/data` 在 Android 11+ 不允许列举）。根是一张位置表，
+     * 见 [localRoots] 与 `files/LocalRoots.kt` 里的现场说明。
+     */
     private fun openFileManager() {
         if (fileManagerView != null) return
-        val root = getExternalFilesDir(null) ?: filesDir
         val view = FileManagerView(
             context = this,
             ui = ui,
             store = LocalFileStore(),
-            localRoot = root,
+            roots = localRoots(),
             remote = fileManagerRemoteSource(),
+            onStorageAccess = { openAllFilesAccessSettings() },
             onClose = { closeFileManager() },
         )
         pageHost.addView(
@@ -4229,6 +4238,47 @@ class MainActivity : Activity() {
             ),
         )
         fileManagerView = view
+    }
+
+    /**
+     * 本机侧的位置表（顺序按用户找文件的习惯：整机 → 下载 → 文档 → 图片 → 相机 → 电影 → 本应用）。
+     *
+     * 旧版只有应用专属目录一条，用户看到的是「一个空目录 + 上一级之后什么都没有」。
+     * 能否列举**现场探测**（[fmCanList]，不看 `Environment.isExternalStorageManager()`——
+     * 两者会不一致，而用户看到的就是列表有没有东西）；同一物理目录去重。
+     */
+    private fun localRoots(): List<FmRoot> {
+        val candidates = mutableListOf(
+            FmRoot("整机存储", Environment.getExternalStorageDirectory()),
+            FmRoot("下载", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
+            FmRoot("文档", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
+            FmRoot("图片", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)),
+            FmRoot("相机", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)),
+            FmRoot("电影", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)),
+        )
+        (getExternalFilesDir(null) ?: filesDir).let { candidates.add(FmRoot("本应用目录（无需授权）", it)) }
+        return fmUsableRoots(candidates)
+    }
+
+    /** 送用户去「所有文件访问」那一页；授权回来 [onResume] 会重新探测位置表。 */
+    private fun openAllFilesAccessSettings() {
+        if (Environment.isExternalStorageManager()) return
+        val appUri = Uri.parse("package:$packageName")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, appUri))
+        } catch (e: ActivityNotFoundException) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            } catch (e2: ActivityNotFoundException) {
+                note("这台系统没有「所有文件访问」设置页（${e.message ?: "无入口"}）：${e2.message ?: "无入口"}")
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入。
+        fileManagerView?.setRoots(localRoots())
     }
 
     private fun closeFileManager() {

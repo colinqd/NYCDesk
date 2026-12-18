@@ -128,10 +128,9 @@ sealed class FmLocalOpenResult {
 
 fun FmPageController.isSwitchBlocked(next: FmSide): Boolean = state.side != next && state.busy
 
-fun FmPageState.canNavigateUp(): Boolean = !busy && if (side == FmSide.LOCAL) {
-    fmCanonicalPath(localDir) != fmCanonicalPath(localRoot) && localDir.parentFile != null
-} else {
-    remote.available && remote.path != "."
+fun FmPageState.canNavigateUp(): Boolean = !busy && when {
+    side == FmSide.LOCAL -> !atRootList
+    else -> remote.available && remote.path != "."
 }
 
 fun FmPageState.canRefresh(): Boolean = !busy &&

@@ -3,6 +3,7 @@ package com.nycdesk.app.view
 import android.content.Context
 import android.view.Gravity
 import android.widget.TextView
+import android.widget.Toast
 import com.nycdesk.app.R
 
 /**
@@ -39,3 +40,7 @@ fun fmHint(context: Context, ui: Ui, text: String): TextView =
         setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
         gravity = Gravity.START
     }
+
+fun fmToast(context: Context, message: String) {
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}

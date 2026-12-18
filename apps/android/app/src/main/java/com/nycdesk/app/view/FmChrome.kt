@@ -22,6 +22,8 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
     var onClose: () -> Unit = {}
     var onPickSide: (FmSide) -> Unit = {}
     var onUp: () -> Unit = {}
+    /** 回「存储位置」页（本机侧的根列表）：任何深度的目录里都能一步回到起点。 */
+    var onHome: () -> Unit = {}
     var onRefresh: () -> Unit = {}
     var onCancelJob: () -> Unit = {}
 
@@ -78,6 +80,9 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
             setPadding(ui.dp(12), 0, ui.dp(4), 0)
         }
         row.addView(pathText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(textButton("位置") { onHome() }.apply {
+            contentDescription = "回到存储位置（本机侧的根列表）"
+        })
         row.addView(textButton("上一级") { onUp() })
         row.addView(textButton("刷新") { onRefresh() })
         return row
