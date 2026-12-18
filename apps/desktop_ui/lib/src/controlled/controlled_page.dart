@@ -1492,9 +1492,9 @@ class _ControlledPageState extends State<ControlledPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            '被控只能由你在这里发起：App 启动时不会被控、远端也无法唤起它。'
-            '授权不做持久化——重启 App 即回到未被控。断开后宿主进程立即结束，'
-            '本机不再监听任何端口。',
+            '被控只能由你发起：默认 App 启动时不监听、远端也无法唤起它；'
+            '唯一的例外是设置 →「监听自启」，那是你自己打开的一件持久授权。'
+            '断开后宿主进程立即结束，本机不再监听任何端口。',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -1507,8 +1507,8 @@ class _ControlledPageState extends State<ControlledPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            '登录自启（安装脚本注册的计划任务）只决定"重启后进程会不会回来"，'
-            '**不会**替你授权：每次启动都停在未被控，仍然要你亲手点一次允许。',
+            '「开机自启」只决定"重启后进程会不会回来"，"启动就监听"是设置 →「启动」里'
+            '另一个开关（默认关闭）；两者都不改配对码 —— 能连上来的仍然只有知道它的人。',
             key: const Key('controlledAutostartSemantics'),
             style: theme.textTheme.bodySmall,
           ),

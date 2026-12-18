@@ -9,6 +9,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
@@ -37,6 +38,7 @@ Future<void> pumpSettingsPage(
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   ControlledSessionController? controlled,
+  AutostartController? autostart,
 }) async {
   useFixedWindow(tester, size);
   await tester.pumpWidget(MaterialApp(
@@ -51,6 +53,7 @@ Future<void> pumpSettingsPage(
         settingsStore: settingsStore,
         onSettingsChanged: onSettingsChanged,
         controlled: controlled,
+        autostart: autostart,
       ),
     ),
   ));

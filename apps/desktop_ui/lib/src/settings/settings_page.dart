@@ -1,7 +1,8 @@
 // 设置页：只放**全局项**（与某个角色无关、也不在那两页上重复出现的东西）。
 //
-// 结构（用户 2026-12-10 定，COL-249；2026-12-18 加回画面质量）：设置页只剩一张「通用」卡：
-//   设备信息 · 画面质量 · 安全与身份（身份 / manifest / 信任来源） · 远程解锁服务 · 关于
+// 结构（用户 2026-12-10 定，COL-249；2026-12-18 加回画面质量与「启动」）：设置页只剩一张「通用」卡：
+//   设备信息 · 画面质量 · 启动（开机自启 / 监听自启） · 安全与身份（身份 / manifest / 信任来源）
+//   · 远程解锁服务 · 关于
 //
 // 为什么把其余四组整段删掉：它们全都在别的页面有一份**可编辑**的同名入口，
 // 两个入口只会让用户看到两个不同的值，然后以为"改了没生效"。
@@ -18,6 +19,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../controlled/autostart.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../shell/app_info.dart';
@@ -31,6 +33,7 @@ import 'desktop_settings.dart';
 import 'identity_probe.dart';
 import 'manifest_import.dart';
 import 'quality_card.dart';
+import 'startup_card.dart';
 import 'unlock_service_control.dart';
 
 /// 设置页。所有 IO 都是注入的（测试用临时目录 + 假验签器）。
@@ -46,6 +49,7 @@ class SettingsPage extends StatefulWidget {
     this.settingsStore,
     this.onSettingsChanged,
     this.controlled,
+    this.autostart,
   });
 
   final DesktopTrust? trust;
@@ -74,6 +78,10 @@ class SettingsPage extends StatefulWidget {
 
   /// 正在监听的被控端：画质卡用它决定要不要给「立即重启」。
   final ControlledSessionController? controlled;
+
+  /// 开机自启的查询/开关（Windows 注册表 Run 键 / 安装脚本的计划任务）。
+  /// null = 这台机器没有这条能力（非 Windows），「启动」卡会如实说明而不是画一个假开关。
+  final AutostartController? autostart;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -423,6 +431,14 @@ class _SettingsPageState extends State<SettingsPage> {
               settingsStore: widget.settingsStore!,
               onSettingsChanged: widget.onSettingsChanged,
               session: widget.controlled,
+            ),
+            // 「启动」跟在画面质量之后（用户 2026-12-18）：开机自启 + 监听自启回答的是
+            // "这台机器没人时还该不该在"，与采集参数同属"这台机器怎么被用"，不是某个角色的动作。
+            const SizedBox(height: 12),
+            StartupCard(
+              autostart: widget.autostart,
+              settingsStore: widget.settingsStore!,
+              onSettingsChanged: widget.onSettingsChanged,
             ),
           ],
           const Divider(height: 28),

@@ -2473,6 +2473,14 @@ class MainActivity : Activity() {
         // ② 通用：安全与身份 / 媒体 / 远程解锁服务 / 外观与操作 / 诊断 / 关于。
         // 「启动」段删掉了（NYCD-186 简化）：Android 端没有开机自启、也没有最小化到托盘，
         // 那一段只是一句自述，既不能点、也改变不了任何东西。
+        //
+        // 2026-12-18 桌面端加了「开机自启 + 监听自启」两个开关，Android **不跟着加**，两条理由都是
+        // 平台事实、不是没做完（用户 2026-12-18 的原话是「不要硬塞」）：
+        //   * 开机自启：要 BOOT_COMPLETED 广播 + 国内 ROM（本机就是 MIUI）默认禁止自启，
+        //     用户还得在系统设置里手动放行——App 内的开关写不了那个许可，做了也只是假开关；
+        //   * 监听自启：每次开始监听都必须拿到屏幕录制授权（beginHostAllowed 里的
+        //     REQ_MEDIA_PROJECTION，Android 14+ 每次会话都会重新询问），
+        //     也就是「启动即监听」必然停在系统对话框上等用户点一下，叫「自启」是骗人。
         val general = ui.card(SettingsCatalog.Group.GENERAL.title)
         col.addView(general.root, ui.cardParams())
 

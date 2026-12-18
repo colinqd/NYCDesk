@@ -11,6 +11,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../connect/link_mode.dart' show LinkMode;
 import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefault;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -318,10 +319,23 @@ class DesktopSettings {
     this.lastTab,
     this.logsFilter,
     this.fileManagerWindowFrame,
+    this.autoListen = false,
+    this.autoListenMode = LinkMode.signaling,
   });
 
   final int schema;
   final ControlledSettings controlled;
+
+  /// 启动即监听：App 一启动就按 [autoListenMode] 开始监听，界面直接进「等待连接」。
+  ///
+  /// 为什么默认关闭：打开它等于「这台机器一起来就处在可被连上的状态」，那是个安全决定，
+  /// 只能由用户按一下开关做出来，不能由默认值替他做。打开之后走的仍是被控页那条链路
+  /// （allow()：盘点冲突 → 起宿主），所以它不会造出任何界面显示不出来的状态。
+  final bool autoListen;
+
+  /// 启动即监听用的连接方式。默认信令服务器（用户 2026-12-18 定）：
+  /// 直连要对方先知道本机地址，"开机就能被找到"靠的是信令。
+  final LinkMode autoListenMode;
 
   /// 用户勾过"关闭＝最小化到托盘，不再提示"。
   ///
@@ -374,6 +388,8 @@ class DesktopSettings {
     bool? qualityMigrationApplied,
     String? lastTab,
     List<double>? fileManagerWindowFrame,
+    bool? autoListen,
+    LinkMode? autoListenMode,
     // 「全部」= null，而 copyWith 的 T? 形参表达不了"改成 null"：清空这一档只能走
     // [withLogsFilter]。这里带上它是为了别的设置保存时不把这个值悄悄冲掉。
     LogLevel? logsFilter,
@@ -386,6 +402,8 @@ class DesktopSettings {
         lastTab: lastTab ?? this.lastTab,
         logsFilter: logsFilter ?? this.logsFilter,
         fileManagerWindowFrame: fileManagerWindowFrame ?? this.fileManagerWindowFrame,
+        autoListen: autoListen ?? this.autoListen,
+        autoListenMode: autoListenMode ?? this.autoListenMode,
       );
 
   /// 换一档日志过滤；null = 全部。
@@ -402,6 +420,8 @@ class DesktopSettings {
         lastTab: lastTab,
         logsFilter: filter,
         fileManagerWindowFrame: fileManagerWindowFrame,
+        autoListen: autoListen,
+        autoListenMode: autoListenMode,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -413,6 +433,10 @@ class DesktopSettings {
         if (fileManagerWindowFrame != null) 'file_manager_window': fileManagerWindowFrame,
         // 「全部」不写键：下次读回 null 就是同一个意思，文件里也不会留下一个空值。
         if (logsFilter != null) 'logs_filter': logsFilter!.name,
+        // 两个启动项**总是**写出来：auto_listen=false 与"文件里没这个键"是同一件事，
+        // 但写出来能让用户手改之前先看见键名（旧版本读到未知键会忽略，不影响回退）。
+        'auto_listen': autoListen,
+        'auto_listen_mode': autoListenMode.name,
       };
 
   String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -440,6 +464,8 @@ class DesktopSettings {
     final Object? lastTab = raw['last_tab'];
     final Object? filter = raw['logs_filter'];
     final Object? windowFrame = raw['file_manager_window'];
+    final Object? autoListen = raw['auto_listen'];
+    final Object? autoListenMode = raw['auto_listen_mode'];
     ControlledSettings settings = controlled is Map<String, Object?>
         ? ControlledSettings.fromJson(controlled)
         : const ControlledSettings();
@@ -481,8 +507,22 @@ class DesktopSettings {
               windowFrame.every((Object? value) => value is num)
           ? <double>[for (final Object? value in windowFrame) (value as num).toDouble()]
           : null,
+      // 认不出的开关值一律按「关」：把读不懂的值当成"开着"，等于替用户打开一个他自己
+      // 都不知道的安全决定；认不出的方式回落到信令（也就是默认值）。
+      autoListen: autoListen is bool ? autoListen : false,
+      autoListenMode: _linkModeNamed(autoListenMode),
     );
   }
+}
+
+/// 设置文件里的 auto_listen_mode 字符串 → [LinkMode]；认不出（含缺省）→ 信令。
+LinkMode _linkModeNamed(Object? raw) {
+  for (final LinkMode mode in LinkMode.values) {
+    if (mode.name == raw) {
+      return mode;
+    }
+  }
+  return LinkMode.signaling;
 }
 
 /// 设置文件里的 `logs_filter` 字符串 → [LogLevel]；认不出（含缺省）→ null = 全部。
