@@ -57,6 +57,7 @@ Future<void> _captureClipboard(WidgetTester tester, void Function(String) onWrit
 }
 
 void main() {
+
   late FakeLauncher launcher;
   late FakeHostInstanceService hostInstances;
   late ControlledSessionController controller;
@@ -76,6 +77,23 @@ void main() {
 
   tearDown(() {
     controller.dispose();
+  });
+
+  testWidgets('连接方式只认控制器：自启/托盘把控制器设成信令时，页面就是信令（人审 finding 1）',
+      (WidgetTester tester) async {
+    // 现场：页面自己存了一份 _mode=direct，监听自启把控制器设成 signaling 之后，
+    // 页面仍显示直连、信令组整块不渲染，再点一次「开启监听」还会把方式改回直连。
+    // 修法是把控制器当唯一状态源，这里两条方向各钉一次。
+    controller.setListenMode(LinkMode.signaling);
+    await pumpControlledPage(tester, controller);
+
+    // 页面显示的是控制器说的那个方式（这段话就是分段控件的视图投影）。
+    expect(find.text(LinkMode.signaling.tagline), findsOneWidget);
+    expect(find.text(LinkMode.direct.tagline), findsNothing);
+
+    // 点分段回写控制器（视图 → 状态），而不是只改页面自己那份。
+    await tapVisible(tester, 'controlledModeDirect');
+    expect(controller.listenMode, LinkMode.direct);
   });
 
   testWidgets('默认页面只有「开启监听」一个入口，状态词归壳的状态栏', (WidgetTester tester) async {

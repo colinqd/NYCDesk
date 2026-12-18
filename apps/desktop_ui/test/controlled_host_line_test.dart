@@ -39,6 +39,16 @@ void main() {
       expect(signal?.signalingAddress, isNull);
     });
 
+    test('日志里遮罩后的 pair_code=****** 不是真值：解析返回 null，绝不显示/复制它', () {
+      // 人审 finding 2（NYCD-285）：stripHostLogPrefix 会把日志行拆回宿主原话，
+      // 而遮罩后的行同样长得像 pair_code 行 —— 放过去就是给用户一个假凭证。
+      expect(parseControlledHostLine('pair_code=****** device_id=host-1'), isNull);
+      expect(parseControlledHostLine('pair_code=***'), isNull, reason: '短于 6 位的遮罩也不认');
+      final ControlledHostSignal? real =
+          parseControlledHostLine('pair_code=246810 device_id=host-1 signaling=:0 tls=TLSv1.3');
+      expect(real?.pairCode, '246810');
+    });
+
     test('signaling_state 行只认宿主说过的词，拼错就不猜', () {
       final ControlledHostSignal? online =
           parseControlledHostLine('signaling_state state=online attempt=0');

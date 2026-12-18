@@ -137,6 +137,11 @@ ControlledHostSignal? parseControlledHostLine(String line) {
     final String? code = hostLineValue(text, 'pair_code');
     // 宿主输出的是规范化后的码：用连接页同一规则验证 6–64 位，不假定只能是数字。
     if (code == null) return null;
+    // 遮罩值不是真值（人审 finding 2，NYCD-285）：日志里写的是 pair_code=******，它只说明
+    // "这里原本是码"。放过去就会在页面上显示、甚至让人 copy 走一个假凭证。
+    if (code.length >= 6 && code.split('').every((String ch) => ch == '*')) {
+      return null;
+    }
     try {
       if (normalizePairCode(code) != code) return null;
     } on ConnectInputError {

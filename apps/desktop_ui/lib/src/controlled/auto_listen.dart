@@ -9,6 +9,7 @@
 // 红线：它不生成配对码、不绕过冲突处置（盘点 → 接管/替换 → 起进程）。
 // 没有配对码、端口被占这类失败，会照实落在被控页上，用户点开就能看到为什么没在监听。
 
+import '../connect/link_mode.dart';
 import '../settings/desktop_settings.dart';
 import 'controlled_session_controller.dart';
 
@@ -19,6 +20,17 @@ Future<bool> startAutoListen({
   void Function(String message)? log,
 }) async {
   if (!settings.autoListen) {
+    return false;
+  }
+  // 页面按钮那道闸门（controlled_page.dart 的 _startListening）在这里必须同样存在：
+  // 信令方式却没有可用服务器时，**不启动、也不静默降级直连**（人审 finding 3，NYCD-285）。
+  // 静默降级的代价是用户以为"开机就是信令可达"，实际谁都找不到这台机器。
+  if (settings.autoListenMode == LinkMode.signaling && controller.signalingAddress == null) {
+    log?.call('auto_listen skipped reason=no_signaling_server');
+    controller.reportAutoListenBlocked(
+      '「信令服务器」方式需要先选一台已确认身份的服务器：这一轮没有自动开始监听（没有替你降级成直连）。'
+      '去「连接方式 → 信令服务器」选一台并确认身份，或改成直连后再打开监听自启。',
+    );
     return false;
   }
   // 先钉住这一轮的方式，再走 allow()：allow() 的 describe 与 start 都读 listenMode，

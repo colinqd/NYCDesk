@@ -902,6 +902,13 @@ class ControlledSessionController extends ChangeNotifier {
   /// 此刻本机是否真的在被人操作。
   bool get isBeingControlled => _phase == ControlledPhase.controlling;
 
+  /// 启动即监听被前置条件挡下时，如实落到界面上（红灯 + 原因）。
+  ///
+  /// 为什么要有这个方法（人审 finding 3，NYCD-285）：自启入口不在页面里，它没有页面那道
+  /// 「信令方式必须先选一台可用服务器」的闸门；如果它自己静默降级成直连，用户看到的是
+  /// 「等待连接」而实际走的不是他选的方式。这里把同一句话交给界面，不静默也不假装成功。
+  void reportAutoListenBlocked(String message) => _fail(message);
+
   /// 显式授权：接管已在运行的同一配置宿主，或者起一个新的。
   ///
   /// 三级处置（对应 B/C 两层）：

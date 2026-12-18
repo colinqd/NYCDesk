@@ -107,6 +107,39 @@ void main() {
     expect(controller.failureMessage, contains('配对码'));
   });
 
+  test('信令方式但没有可用服务器：不启动、不静默降级直连，界面上有原因', () async {
+    // 人审 finding 3（NYCD-285）：自启入口不在页面里，页面那道「信令必须先选一台可用服务器」的闸门
+    // 必须由 startAutoListen 自己补上。降级的代价是用户以为"开机就是信令可达"。
+    launcher = FakeLauncher(
+      settings: () => const ControlledSettings(pairCode: '246810'),
+      signalingServer: () => null,
+    );
+    final ControlledSessionController controller = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      signalingServer: () => null,
+      adoptedProbeInterval: null,
+      externalWatchInterval: null,
+      signalingTickerInterval: null,
+    );
+    addTearDown(controller.dispose);
+    final List<String> log = <String>[];
+
+    final bool acted = await startAutoListen(
+      controller: controller,
+      settings: const DesktopSettings(autoListen: true),
+      log: log.add,
+    );
+    await pumpEventQueue();
+
+    expect(acted, isFalse);
+    expect(launcher.started, isEmpty, reason: '不许静默降级成直连去起宿主');
+    expect(controller.phase, ControlledPhase.failed);
+    expect(controller.failureMessage, contains('信令服务器'));
+    expect(log, contains('auto_listen skipped reason=no_signaling_server'));
+  });
+
   test('宿主起不来（端口被占这类）：相位是 failed，不是"看起来在等待"', () async {
     launcher = FakeLauncher(
       settings: () => const ControlledSettings(pairCode: '246810'),

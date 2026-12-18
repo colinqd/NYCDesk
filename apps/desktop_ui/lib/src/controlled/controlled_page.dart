@@ -74,9 +74,13 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 「本机网络地址」默认展开：点完「开启监听」之后，对方要填的那一行就在这里。
   bool _lanExpanded = true;
 
-  /// 被控页当前选的是哪种连接方式（用户 2026-12-18 定：它现在决定**这次监听怎么起**，
-  /// 不只是"先看哪一组"）。默认直连：不经服务器，本机只开端口。
-  LinkMode _mode = LinkMode.direct;
+  /// 当前连接方式：**只从控制器读**，页面不存第二份。
+  ///
+  /// 人审 finding 1（NYCD-285）：页面原来硬编码初值 direct，只有点分段时才推给控制器。于是
+  /// 监听自启（把控制器设成信令）或托盘入口（直接用控制器的 listenMode）与页面各说一套——
+  /// 页面显示直连、信令组整块不渲染，再点一次按钮还会把方式改回直连。
+  /// 现在控制器是唯一状态源，分段控件与信令组都只是它的视图。
+  LinkMode get _mode => controller.listenMode;
 
   /// 「开启监听」被挡下时的原因（模式缺一台可用的信令服务器等）；null = 没有。
   String? _listenBlocked;
@@ -267,9 +271,8 @@ class _ControlledPageState extends State<ControlledPage> {
             keyPrefix: 'controlled',
             value: _mode,
             onChanged: (LinkMode mode) {
-              if (mode != _mode) {
-                setState(() => _mode = mode);
-              }
+              // 分段是视图：点它 = 改控制器的状态（setListenMode 自己会去重并发通知）。
+              setState(() => controller.setListenMode(mode));
             },
           ),
           const SizedBox(height: 6),

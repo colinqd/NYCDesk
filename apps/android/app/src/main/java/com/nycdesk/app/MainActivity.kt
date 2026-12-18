@@ -2298,6 +2298,8 @@ class MainActivity : Activity() {
         }
 
         controlledStartButton.text = HostTexts.buttonLabel(snapshot)
+        // 读屏要按得懂（人审 finding 4）：三态按钮只换颜色与字，得有人把"这次按下去发生什么"说出来。
+        controlledStartButton.contentDescription = HostTexts.buttonDescription(snapshot)
         // 同一个控件换色换字（蓝 → 红 → 绿）：三处各建一颗按钮的话，任何一处漏判都会同时出现两个主操作。
         ui.restyleButton(controlledStartButton, hostButtonKind(snapshot))
         controlledStartButton.isEnabled = hostButtonEnabled()
@@ -2324,6 +2326,8 @@ class MainActivity : Activity() {
         }
 
         controlledSessionHint.text = buildString {
+            // 三态按钮的说明放在最前：它回答"再点一次会发生什么"，其余三行是环境/权限条件。
+            append(HostTexts.listenHint(snapshot)).append("\n")
             // 捕获范围跟着「允许被控」那颗按钮走（NYCD-197）：Android 14 的系统对话框默认
             // 只录一个 App，主控端看到的是「连上了但画面不动」。它原来在被控页顶部那行
             // 「状态：…」里；那行的状态词已删（归底部状态条），范围这一条留在这里。

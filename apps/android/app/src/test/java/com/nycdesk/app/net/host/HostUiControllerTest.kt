@@ -152,6 +152,29 @@ class HostUiControllerTest {
     }
 
     @Test
+    fun `三态按钮的说明与读屏：每个相位都说清"再点一次会发生什么"`() {
+        // 人审 finding 4（NYCD-285）：按下即断开这件事必须有说明，读屏用户也只能靠 description。
+        val controller = HostUiController()
+        assertEquals(
+            HostTexts.listenHint(controller.snapshot()).contains("开始监听"),
+            true,
+        )
+        assertEquals(
+            HostTexts.buttonDescription(controller.snapshot()).startsWith("开启监听"),
+            true,
+        )
+
+        controller.beginStart("ABCD2345")
+        controller.listening(7812)
+        assertTrue(HostTexts.listenHint(controller.snapshot()).contains("停止监听"))
+        assertTrue(HostTexts.buttonDescription(controller.snapshot()).contains("再点一次停止监听"))
+
+        controller.clientConnected("Pixel")
+        assertTrue(HostTexts.listenHint(controller.snapshot()).contains("结束这次被控"))
+        assertTrue(HostTexts.buttonDescription(controller.snapshot()).contains("再点一次结束"))
+    }
+
+    @Test
     fun `红绿灯与三态按钮同源：四个相位各有自己的词`() {
         // 用户 2026-12-18：连接红绿灯必须与三态按钮读同一份状态，不许另造一份。
         // 这条用例逐相位对一遍，任何一格错位都会让"灯说在等、按钮说已连"这种假状态出现。
