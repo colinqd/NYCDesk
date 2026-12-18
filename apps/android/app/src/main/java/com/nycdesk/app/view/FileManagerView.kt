@@ -6,16 +6,20 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Toast
 import com.nycdesk.app.R
 import java.io.File
 import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmRemoteSnapshot
 import com.nycdesk.app.files.FmRemoteSource
+import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FsEntry
+import com.nycdesk.app.files.fmCanList
+import com.nycdesk.app.files.fmRealPath
+import com.nycdesk.app.files.fmUpWithin
+import com.nycdesk.app.files.startRootList
 import com.nycdesk.app.files.fmDescribeError
 
 // FmRemoteSnapshot/FmRemoteSource 统一用 files/ 的版本（合并去重，本包不留复制）。
@@ -30,19 +34,26 @@ import com.nycdesk.app.files.fmDescribeError
  *
  * 这一层只做「接线 + 导航」：外壳条在 [FmChrome]、列表在 [FmListRenderer]、
  * 对话框在 [FmDialogs]、批量动作在 [FmActions]、状态在 [FmPageState]。
- * 本机侧的动作可以真的跑；被控端侧只有浏览可用 —— 远端写操作要协议，
+ * 本机侧从**存储位置表**开始（[FmRoot]）：能读的位置点进去，读不到的当场说明
+ * 要「所有文件访问」授权并送系统设置；被控端侧只有浏览可用 —— 远端写操作要协议，
  * 没接入时按钮是灰的 + 一句原因，不是「按下去弹异常」。
  */
+@Suppress("LongParameterList") // View 的构造就是 DI 接线：八个依赖各有职责，收进参数对象只会把同一张清单换个地方放。
 class FileManagerView(
     context: Context,
     private val ui: Ui,
     private val store: LocalFileStore,
-    localRoot: File,
+    roots: List<FmRoot>,
     private val remote: FmRemoteSource? = null,
+    private val onStorageAccess: () -> Unit = {},
     private val onClose: () -> Unit,
 ) : LinearLayout(context) {
 
-    private val state = FmPageState(localRoot)
+    private val state = FmPageState(
+        roots.firstOrNull { it.readable }?.dir
+            ?: roots.lastOrNull()?.dir
+            ?: File("/"),
+    )
     private val chrome = FmChrome(context, ui)
     private val rows = FmListRenderer(context, ui)
     private val dialogs = FmDialogs(context, ui)
@@ -67,10 +78,26 @@ class FileManagerView(
 
     init {
         this.orientation = VERTICAL
+        state.roots = roots
         setBackgroundColor(ui.color(R.color.nyc_bg))
         chrome.onClose = { onClose() }
-        chrome.onPickSide = { switchSide(it) }
+        chrome.onPickSide = { next ->
+            // 本机/被控端切换；远端首切才启动浏览。收在 lambda 里不是省行数：这条
+            // 切换语义只有这一页用，挂去 FmPageController 反而多一层间接。
+            if (state.side != next) {
+                state.side = next
+                state.selection = FmSelection()
+                if (next == FmSide.REMOTE && !state.remoteStarted) {
+                    state.remoteStarted = true
+                    remote?.start()
+                    state.remote = remote?.snapshot()
+                        ?: FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
+                }
+                renderAll()
+            }
+        }
         chrome.onUp = { navigate(refresh = false) }
+        chrome.onHome = { state.startRootList(); renderAll() }
         chrome.onRefresh = { navigate(refresh = true) }
         chrome.onCancelJob = { actions.cancel() }
         addView(chrome.titleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
@@ -86,7 +113,8 @@ class FileManagerView(
         )
         addView(chrome.jobRow, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(actionsBox, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        openLocal(state.localRoot)
+        state.startRootList()
+        renderAll()
     }
 
     /** 会话读线程推上来的远端快照（Activity 已切回主线程）。 */
@@ -97,17 +125,21 @@ class FileManagerView(
         }
     }
 
-    private fun switchSide(next: FmSide) {
-        if (state.side == next) return
-        state.side = next
-        state.selection = FmSelection()
-        if (next == FmSide.REMOTE && !state.remoteStarted) {
-            state.remoteStarted = true
-            remote?.start()
-            state.remote = remote?.snapshot()
-                ?: FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
+    /** 点了一个存储位置：能读的进目录；读不到的送系统授权页（回来后 Activity 会重新探测）。 */
+    private fun enterRoot(root: FmRoot) {
+        if (!root.readable) {
+            onStorageAccess()
+            return
         }
-        renderAll()
+        state.localRoot = root.dir
+        state.atRootList = false
+        openLocal(root.dir)
+    }
+
+    /** 存储授权回来后重算位置表（读不到的那几条会变成可进入）；只有根列表页需要重画。 */
+    fun setRoots(roots: List<FmRoot>) {
+        state.roots = roots
+        if (state.atRootList) renderAll()
     }
 
     private fun openLocal(dir: File) {
@@ -123,12 +155,26 @@ class FileManagerView(
             if (refresh) remote?.refresh() else remote?.up()
             return
         }
+        if (state.atRootList) {
+            // 位置表上没有更上层；刷新 = 现场重新探测各位置的可读性（授权可能刚被给了/收回了）。
+            if (refresh) {
+                state.roots = state.roots.map { it.copy(readable = fmCanList(it.dir)) }
+                renderAll()
+            }
+            return
+        }
         if (refresh) {
             openLocal(state.localDir)
             return
         }
-        val parent = state.localDir.parentFile ?: return
-        if (parent != state.localDir) openLocal(parent)
+        if (fmRealPath(state.localDir) == fmRealPath(state.localRoot)) {
+            // 到根了：「上一级」回存储位置表，绝不走进 Android/data 这类不允许列举的父目录。
+            state.startRootList()
+            renderAll()
+            return
+        }
+        val parent = fmUpWithin(state.localRoot, state.localDir) ?: return
+        openLocal(parent)
     }
 
     private fun renderAll() {
@@ -144,7 +190,11 @@ class FileManagerView(
             }
             renderAll()
         })
-        rows.renderList(listBox, state, onRowTap = { onRowTap(it) }, onToggle = { onToggle(it) })
+        if (state.side == FmSide.LOCAL && state.atRootList) {
+            rows.renderRoots(listBox, state.roots, onPick = { enterRoot(it) })
+        } else {
+            rows.renderList(listBox, state, onRowTap = { onRowTap(it) }, onToggle = { onToggle(it) })
+        }
         renderChrome()
         renderActions()
     }
@@ -165,7 +215,7 @@ class FileManagerView(
     private fun renderActions() {
         actionsBox.removeAllViews()
         val selected = state.selectedEntries
-        val local = state.side == FmSide.LOCAL && !state.busy
+        val local = state.side == FmSide.LOCAL && !state.busy && !state.atRootList
         val row1 = LinearLayout(context).apply { orientation = HORIZONTAL }
         row1.addView(
             fmActionButton(context, ui, "复制到…", local && selected.isNotEmpty()) {
@@ -187,7 +237,7 @@ class FileManagerView(
             fmActionButton(context, ui, "新建文件夹", local) {
                 dialogs.promptNewFolder { name ->
                     val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
-                    if (error == null) openLocal(state.localDir) else toast(fmDescribeError(error))
+                    if (error == null) openLocal(state.localDir) else fmToast(context, fmDescribeError(error))
                 }
             },
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -197,7 +247,7 @@ class FileManagerView(
                 val item = selected.single()
                 dialogs.promptRename(item.name) { name ->
                     val error = runCatching { store.rename(File(state.localDir, item.name), name) }.exceptionOrNull()
-                    if (error == null) openLocal(state.localDir) else toast(fmDescribeError(error))
+                    if (error == null) openLocal(state.localDir) else fmToast(context, fmDescribeError(error))
                 }
             },
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -221,9 +271,4 @@ class FileManagerView(
         state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
         renderAll()
     }
-
-    private fun toast(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
-
 }

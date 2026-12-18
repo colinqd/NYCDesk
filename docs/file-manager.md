@@ -111,9 +111,20 @@ FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，�
 
 ### 9.3 Android
 
-`RemoteFileBrowser` 能列远端目录（`file_list`）。远端写操作的 UI 接线（`FileOpsMsg` 请求构造 →
-应答回填）还没做：没有会话/未接线时「移动到对侧 / 删除远端 / 跨机复制」显示原因，
-不给一个按下去必然失败的按钮。
+`RemoteFileBrowser` 能列远端目录（`file_list`）；远端写操作走 `net/FmRemoteOperations.kt`
+（`FileOpsMsg` 请求构造 → 应答按请求顺序回填）。
+
+本机侧的根不是某个目录，而是一张**位置表**（`files/LocalRoots.kt`，2026-12-18）：
+整机存储 / 下载 / 文档 / 图片 / 相机 / 电影 / 本应用目录。能列与否**现场探测**
+（`fmCanList`），读不到的那几条当场写「要「所有文件访问」授权」，点它去系统那一页
+（`MANAGE_EXTERNAL_STORAGE`，运行时给、随时可收回；收回后位置表当场退回可读的那几条）。
+为什么要那条权限：这一页的每个动作都按路径工作，和被控端那条相对路径同一套语义；
+SAF 的 tree URI 会把一半动作改写成另一套 API。
+
+为什么要这一页（2026-12-16 现场）：旧版拿应用专属目录 `Android/data/<包名>/files` 当根，
+那一层只有本应用写的东西，从它「上一级」会走进 Android 11+ 不允许列举的 `Android/data` ——
+用户看到的就是「只能显示目录」+「到根目录后没有目录显示」。「上一级」在根上回位置表
+（`fmUpWithin` 绝不越界），顶栏多一个「位置」按钮随时回到这张表。
 
 ## 10. 状态在哪里
 
@@ -137,7 +148,8 @@ FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，�
   未连接时按钮灰（入口用例与窗口用例同一个 harness，合在一份文件里跑）。
 
 Android（`:app:testDebugUnitTest`）：`FileManagerModelTest`（排序/多选/冲突/进度/路径/错误文案）、
-`LocalFileStoreTest`（真实临时目录：建/删/改名、复制进度单调、取消不留半截、目录整棵复制）。
+`LocalFileStoreTest`（真实临时目录：建/删/改名、复制进度单调、取消不留半截、目录整棵复制）、
+`files/LocalRootsTest`（位置表：真实目录现场探测、同一路径去重、上一级不越界、未授权提示文案）。
 
 ## 12. 三问
 

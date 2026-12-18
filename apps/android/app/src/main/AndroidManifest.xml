@@ -7,6 +7,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 会话期需要部分唤醒锁：屏幕熄灭后 CPU 一睡，会话心跳就停，对端 9s 判死。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 文件管理页的「本机」侧要看的是**用户自己的存储**（Download / DCIM / Documents / 整机），
+         不是应用的专属目录。2026-12-16 现场：旧版拿 `getExternalFilesDir()` 当根，那一层
+         只有本应用写的东西，从它「上一级」还会走到 Android 11+ 不允许列举的 `Android/data` ——
+         用户看到的就是「只能显示目录」+「到根目录后什么都没有」。
+         为什么是「所有文件访问」而不是 SAF：这一页的每个动作（复制/改名/删除/上传）都按**路径**
+         工作，与被控端那条相对路径的语义同一套；SAF 的 tree URI 会把一半动作改写成另一套 API。
+         这是一个远程桌面/文件工具，读整机存储是本职；授权由用户在一次点击里给出（运行时去系统
+         那一页开，不是安装即授予），随时可以收回，收回后位置表当场退回可读的那几条。 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <!-- 会话进行中保活：前台服务 + 通知（Android 13 起通知要单独授权）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

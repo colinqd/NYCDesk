@@ -1,0 +1,70 @@
+package com.nycdesk.app.files
+
+import java.io.File
+
+/**
+ * 本机侧的「根」：手机上「去哪里找文件」本身是一个要给用户看的选择。
+ *
+ * 为什么要这一层（2026-12-16 用户现场：「本机只能显示目录，并且到根目录后没有目录显示」）：
+ * 旧版本把**应用专属目录** `Android/data/com.nycdesk.app/files` 当成本机根。那个目录
+ * 用户用文件管理器看不见、里面只有本应用自己写的东西，所以列表长期是「一两个空目录」；
+ * 从它往上「上一级」会走到 `Android/data` —— Android 11 起这个父目录**不允许应用列举**，
+ * `listFiles()` 返回空，界面只能显示「这个目录是空的」，用户读成「到根就没有目录了」。
+ *
+ * 所以根不是一个目录，而是一张**候选表**：能读的才是可进入的根，读不到的要说清为什么
+ * （授权提示由界面按 [FmRoot.readable] 决定），而「上一级」在根上就回这张表，绝不越界。
+ */
+data class FmRoot(
+    val label: String,
+    val dir: File,
+    val readable: Boolean = false,
+)
+
+/** 同一个物理目录被两个标签指到（应用目录可能落在某个公开目录下面）时按真实路径去重。 */
+fun fmDedupeRoots(roots: List<FmRoot>): List<FmRoot> {
+    val seen = HashSet<String>()
+    return roots.filter { seen.add(fmRealPath(it.dir)) }
+}
+
+fun fmRealPath(dir: File): String = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+
+/**
+ * 能不能列这个目录：**现场试一次**，不看 `Environment.isExternalStorageManager()`。
+ *
+ * 两者会不一致（逐目录的 scoped storage、某些 ROM 的半授权），而用户看到的就是列表有没有东西；
+ * 所以判据取「真的列出了」（返回数组，不是 null/异常）。
+ */
+fun fmCanList(dir: File): Boolean =
+    runCatching { dir.isDirectory && dir.canRead() && dir.list() != null }.getOrDefault(false)
+
+/** 读不到的根要给一句能照着做的原因；能读的显示真实路径。 */
+fun fmRootNote(root: FmRoot): String =
+    if (root.readable) {
+        root.dir.path
+    } else {
+        root.dir.path + " · 要「所有文件访问」授权才能列出内容（点它去系统设置）"
+    }
+
+/**
+ * 「上一级」只在根以内走：返回 null 表示别再往上（已是根、或父目录在根之外）。
+ *
+ * 越界返回 null 而不是 `dir.parentFile`：父目录在 Android 11+ 多半不可列举，
+ * 走上去只会得到一个「空目录」，这正是现场那条症状。到根时的「回位置表」由
+ * 界面层在调用前判定（根上是显式的一页，不是一个目录）。
+ */
+fun fmUpWithin(root: File, dir: File): File? {
+    val rootPath = fmRealPath(root)
+    val dirPath = fmRealPath(dir)
+    if (dirPath == rootPath) return null
+    val parent = dir.parentFile ?: return null
+    val parentPath = fmRealPath(parent)
+    val inside = parentPath == rootPath || parentPath.startsWith(rootPath + File.separator)
+    return if (inside) parent else null
+}
+
+/** 回「存储位置」页：本机侧的上一级天花板。清选区，列表换画位置表（调用方随后重画）。 */
+fun FmPageState.startRootList() {
+    side = FmSide.LOCAL
+    atRootList = true
+    selection = FmSelection()
+}

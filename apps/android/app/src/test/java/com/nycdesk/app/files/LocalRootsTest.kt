@@ -1,0 +1,75 @@
+package com.nycdesk.app.files
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * 本机侧位置表（LocalRoots.kt）：纯 JVM 判定，直接用真实临时目录。
+ *
+ * 现场背景（2026-12-16）：旧版把应用专属目录当根，「上一级」会走进 Android 11+ 不允许
+ * 列举的 `Android/data` —— 列表为空，用户读成「到根就没有目录了」。这里钉住三条：
+ * 去重、现场探测、上一级不越界。
+ */
+class LocalRootsTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun canListProbesRealReadability() {
+        val dir = tmp.newFolder("dir")
+        dir.listFiles() // 触发目录真实存在
+        assertTrue(fmCanList(dir))
+        val missing = File(dir, "不存在")
+        assertFalse("不存在的路径列不了", fmCanList(missing))
+        val file = File(dir, "f.txt").apply { writeText("x") }
+        assertFalse("文件不是可列举的目录", fmCanList(file))
+    }
+
+    @Test
+    fun dedupeRootsByRealPathKeepsFirstLabel() {
+        val real = tmp.newFolder("real")
+        val alias = real.canonicalFile
+        val roots = listOf(
+            FmRoot("下载", real),
+            FmRoot("别名", alias),
+            FmRoot("另一个", tmp.newFolder("other")),
+        )
+        val deduped = fmDedupeRoots(roots)
+        assertEquals(2, deduped.size)
+        assertEquals("下载", deduped[0].label)
+        assertEquals("另一个", deduped[1].label)
+    }
+
+    @Test
+    fun upWithinNeverLeavesTheRoot() {
+        val root = tmp.newFolder("root")
+        val child = File(root, "a").apply { mkdirs() }
+        val grandchild = File(child, "b").apply { mkdirs() }
+        // 深层逐级往上，都落在根以内。
+        assertEquals(child, fmUpWithin(root, grandchild))
+        assertEquals(root, fmUpWithin(root, child))
+        // 根本身没有上一级：界面据此回「存储位置」页，而不是走到根之外。
+        assertNull(fmUpWithin(root, root))
+        // 根之外（兄弟目录、根的父目录）也不走。
+        val outside = tmp.newFolder("outside")
+        assertNull(fmUpWithin(root, outside))
+        assertNull(fmUpWithin(root, root.parentFile))
+    }
+
+    @Test
+    fun rootNoteExplainsAuthorizationForUnreadableRoot() {
+        val dir = tmp.newFolder("note")
+        val readable = FmRoot("下载", dir, readable = true)
+        assertTrue(fmRootNote(readable).contains(dir.path))
+        val unreadable = FmRoot("整机存储", dir, readable = false)
+        val note = fmRootNote(unreadable)
+        assertTrue("要给出能照着做的指引", note.contains("所有文件访问"))
+        assertTrue(note.contains("系统设置"))
+    }
+}
