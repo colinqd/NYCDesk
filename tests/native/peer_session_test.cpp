@@ -85,14 +85,6 @@ std::vector<std::uint8_t> MakeFrame(std::uint32_t frame_id, std::uint8_t stream_
   return packet;
 }
 
-protocol::Grant MakeLease(const std::string& direction, const std::string& holder) {
-  protocol::Grant lease;
-  lease.grant_id = "grant-" + direction;
-  lease.direction_hint = direction;
-  lease.holder = holder;
-  return lease;
-}
-
 Input MakeKeyInput(std::uint32_t seq) {
   Input input;
   input.kind = protocol::InputKind::Key;
@@ -106,16 +98,6 @@ std::size_t CountCause(const PeerSession& session, ReleaseCause cause) {
   std::size_t count = 0;
   for (const auto& event : session.releases()) {
     if (event.cause == cause) {
-      ++count;
-    }
-  }
-  return count;
-}
-
-std::size_t CountAudit(const PeerSession& session, session::GrantAuditKind kind) {
-  std::size_t count = 0;
-  for (const auto& event : session.grant().audit()) {
-    if (event.kind == kind) {
       ++count;
     }
   }
@@ -469,64 +451,6 @@ TEST(peer_session_unknown_message_reply_is_rate_limited) {
   CHECK_EQ(session.releases().size(), static_cast<std::size_t>(0));
 }
 
-TEST(peer_session_input_without_grant_denied) {
-  FakeClock clock;
-  ConnectedPair pair = MakePair(clock);
-  PeerSessionConfig config;
-  config.auto_active = true;
-  config.local_role = protocol::Role::Host;
-  config.grant_required = true;
-  PeerSession session(*pair.b, clock, config);
-
-  int handled = 0;
-  session.SetInputHandler([&handled](const Input&, const std::string&) {
-    ++handled;
-    return Status::Ok;
-  });
-
-  CHECK_EQ(pair.a->SendMessage(
-               SpanOf(protocol::EncodeInput(MakeKeyInput(1)))),
-           Status::Ok);
-  pair.a->Tick(0);
-  CHECK_EQ(session.Pump(), Status::Ok);
-
-  CHECK_EQ(session.input_applied(), static_cast<std::uint64_t>(0));
-  CHECK_EQ(session.input_denied(), static_cast<std::uint64_t>(1));
-  CHECK_EQ(handled, 0);
-  CHECK_EQ(CountAudit(session, session::GrantAuditKind::InputDenied),
-           static_cast<std::size_t>(1));
-}
-
-TEST(peer_session_input_after_grant_applied) {
-  FakeClock clock;
-  ConnectedPair pair = MakePair(clock);
-  PeerSessionConfig config;
-  config.auto_active = true;
-  config.local_role = protocol::Role::Host;
-  config.grant_required = true;
-  PeerSession session(*pair.b, clock, config);
-
-  CHECK_EQ(session.grant().Grant(MakeLease(kDirectionClientToHost, "peer"), 0),
-           session::GrantOutcome::Ok);
-
-  std::string seen_direction;
-  int handled = 0;
-  session.SetInputHandler([&handled, &seen_direction](const Input&, const std::string& direction) {
-    ++handled;
-    seen_direction = direction;
-    return Status::Ok;
-  });
-
-  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInput(MakeKeyInput(2)))), Status::Ok);
-  pair.a->Tick(0);
-  CHECK_EQ(session.Pump(), Status::Ok);
-
-  CHECK_EQ(handled, 1);
-  CHECK_EQ(session.input_applied(), static_cast<std::uint64_t>(1));
-  CHECK_EQ(session.input_denied(), static_cast<std::uint64_t>(0));
-  CHECK_EQ(seen_direction, std::string(kDirectionClientToHost));
-}
-
 // session.input_stats（id=13）：会话层必须认这条消息。
 //
 // 这条用例守的是两个缺陷，任何一个复发它都会红：
@@ -677,7 +601,7 @@ TEST(peer_session_input_ack_dispatched_not_swallowed_by_input) {
   CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
 }
 
-TEST(peer_session_send_input_without_grant_busy) {
+TEST(peer_session_send_input_active_ok) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);
   PeerSessionConfig config;
@@ -685,11 +609,7 @@ TEST(peer_session_send_input_without_grant_busy) {
   config.local_role = protocol::Role::Host;
   PeerSession session(*pair.b, clock, config);
 
-  CHECK_EQ(session.SendInput(MakeKeyInput(3)), Status::Busy);
-
-  CHECK_EQ(session.grant().Grant(MakeLease(kDirectionHostToClient, "local"), 0),
-           session::GrantOutcome::Ok);
-  CHECK_EQ(session.SendInput(MakeKeyInput(4)), Status::Ok);
+  CHECK_EQ(session.SendInput(MakeKeyInput(3)), Status::Ok);
 }
 
 TEST(peer_session_channel_closed_releases_both) {

@@ -3,14 +3,13 @@
 // 边界：
 //   * 传输（重连/心跳/定时）在 transport::Channel，本类只调 Tick/PollMessage；
 //   * 组帧在 media::VideoReceiver，本类只按 MediaHeader.stream_id 分流；
-//   * 注入授权在 session::InputGrant，本类只做门控与审计；
 //   * 业务（捕获/编码/解码/注入）通过回调交给 runner。
 //   * 关键帧请求（id=7）与错误回报（id=10）**在本层产出**：组帧器只知道「要重同步」，
 //     把它变成协议消息、以及把「角色冲突 / 能力不足」变成错误码，都是会话层的事实。
 //     信令服务只转发不重建一份（否则两边的判据会漂移）。
 //
-// 兼容模式：既有 host/client runner 与 smoke 脚本不发 hello/start，也不发 Grant。
-// 因此 config.auto_active=true 时构造即 Active；config.grant_required=false 时不拦入站 Input。
+// 兼容模式：既有 host/client runner 与 smoke 脚本不发 hello/start。
+// 因此 config.auto_active=true 时构造即 Active，入站 Input 直接交给回调。
 // 版学校验仍然生效：一旦收到 hello，低版本一律 VERSION_UNSUPPORTED 并关闭通道（修 F-05）。
 
 #ifndef NYCDESK_SESSION_PEER_SESSION_HPP_
@@ -32,7 +31,6 @@
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_gen.hpp"
-#include "nycdesk/session/input_grant.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/send_queue.hpp"
 
@@ -100,9 +98,7 @@ struct ReleaseEvent {
 
 struct PeerSessionConfig {
   protocol::Role local_role{protocol::Role::Host};
-  std::string local_holder{"local"};
   bool auto_active{false};
-  bool grant_required{false};
   // 方向静默判活（防半开 socket）：某方向曾有过入站活动、此后这么久没有一个字节，就为该方向
   // 发一次 ReleaseEvent{SilentTimeout}。
   // ★ 这个事件**不是**会话结束，也不许拿来放注入键（2026-12-03 审查 1.1）：用户按住左键拖
@@ -425,14 +421,10 @@ class PeerSession {
   std::optional<media::VideoRecvStats> MediaStats(const std::string& direction,
                                                   std::uint8_t stream_id) const;
 
-  InputGrant& grant() noexcept { return grant_; }
-  const InputGrant& grant() const noexcept { return grant_; }
-
   SessionPhase phase() const noexcept { return phase_; }
   const std::string& last_error_code() const noexcept { return last_error_code_; }
   bool peer_bye() const noexcept { return peer_bye_; }
   std::uint64_t input_applied() const noexcept { return input_applied_; }
-  std::uint64_t input_denied() const noexcept { return input_denied_; }
   std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
   // 文件管理器（schema_rev 30）收到的请求条数：宿主侧日志据此证明"手机确实问过"，
   // 而不是看界面猜。
@@ -620,7 +612,6 @@ class PeerSession {
   void Touch(const std::string& direction, std::uint64_t now_ms);
   std::string DirectionForStream(std::uint8_t stream_id) const;
   std::string InboundInputDirection() const;
-  std::string OutboundInputDirection() const;
   media::VideoReceiver* ReceiverFor(const std::string& direction);
   // 把各方向收包器的「要重同步」逐条变成线上 keyframe_request。
   void PumpReceiverKeyframeRequests();
@@ -636,7 +627,6 @@ class PeerSession {
   std::vector<std::string> roles_;
   std::string active_direction_;
 
-  InputGrant grant_;
   InputHandler input_handler_;
   TextHandler text_handler_;
   InputStatsHandler input_stats_handler_;
@@ -714,7 +704,6 @@ class PeerSession {
   std::vector<ReleaseEvent> releases_;
 
   std::uint64_t input_applied_{0};
-  std::uint64_t input_denied_{0};
   std::uint64_t dropped_messages_{0};
   // 解码失败日志的限速状态（R-06）：窗口起点、窗口内剩余配额、本窗口被压掉的条数。
   std::uint64_t decode_drop_log_window_ms_{0};

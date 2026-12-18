@@ -582,7 +582,6 @@ LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source, const
   nycdesk::session::PeerSessionConfig session_config;
   session_config.local_role = nycdesk::protocol::Role::Client;
   session_config.auto_active = true;
-  session_config.grant_required = false;
   nycdesk::session::PeerSession session(*channel, clock, session_config);
   session.SetSendQueue(&idle_queue);
 

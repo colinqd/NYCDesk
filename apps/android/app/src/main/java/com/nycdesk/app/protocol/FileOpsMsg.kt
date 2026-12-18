@@ -92,7 +92,8 @@ object FileOpsMsg {
     sealed class Inbound {
         data class Mkdir(val reply: OpReply) : Inbound()
         data class Delete(val reply: OpReply) : Inbound()
-        data class Move(val reply: OpReply) : Inbound()
+        // move 的应答没有 path 字段（schema 只有 from/to），配对必须靠这两个值。
+        data class Move(val reply: OpReply, val from: String, val to: String) : Inbound()
         data class Rename(val reply: OpReply) : Inbound()
         data class Stat(val reply: StatReply) : Inbound()
         data class CopyStarted(val reply: OpReply) : Inbound()
@@ -182,7 +183,11 @@ private object FileOpsParser {
             return FileOpsMsg.Inbound.Delete(deleteReply(root))
         }
         if (root["from"] != null && root["to"] != null) {
-            return FileOpsMsg.Inbound.Move(opReply(root).copy(mode = root.str("mode") ?: ""))
+            return FileOpsMsg.Inbound.Move(
+                opReply(root).copy(mode = root.str("mode") ?: ""),
+                from = root.str("from") ?: "",
+                to = root.str("to") ?: "",
+            )
         }
         if (root["name"] != null && root["path"] != null) {
             return FileOpsMsg.Inbound.Rename(

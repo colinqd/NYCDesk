@@ -837,6 +837,12 @@ message = { type = "string", doc = "人类可读补充说明" }
 retry_after_ms = { type = "u32", doc = "建议重试间隔（RATE_LIMITED 必填）" }
 fatal = { type = "bool", doc = "是否终止会话" }
 
+# DEPRECATED（2026-12-18，复审 R-14）：全仓没有任何生产者。两个 runner 都从没发过它，
+# 宿主的接收分支与 session::InputGrant 已整体删除（「能删就删，不留默认关闭的坏路径」）。
+# 定义留在这里只为一个理由：删消息会动 schema_rev 与三端生成物/manifest，而这条消息
+# 当前不承担任何线上语义——保留定义 = 保留 id 与字段表的稳定性，不保留一条会骗人的
+# 「租约在工作」的读法。重新启用的时候必须同时补三件事：生产侧发出方、拒绝路径的
+# GRANT_DENIED / LEASE_EXPIRED 产出点、以及一条端到端用例；只把接收分支加回来不算启用。
 [session.grant]
 id = 11
 direction = "both"

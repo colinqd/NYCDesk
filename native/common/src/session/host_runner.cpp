@@ -3739,12 +3739,11 @@ Status RunHost(const HostConfig& config) {
 
   std::uint32_t handled = 0;
 
-  // 兼容既有 runner/smoke：客户端暂不发 hello/start，也不发 Grant；这里沿用旧语义。
+  // 兼容既有 runner/smoke：客户端暂不发 hello/start；这里沿用旧语义。
   // 版学校验仍然生效：一旦收到 hello，低版本会被 VERSION_UNSUPPORTED 拒绝。
   PeerSessionConfig session_config;
   session_config.local_role = protocol::Role::Host;
   session_config.auto_active = true;
-  session_config.grant_required = false;
   PeerSession session(*channel, clock, session_config);
 
   // ---- 文件互传（schema_rev 21）----

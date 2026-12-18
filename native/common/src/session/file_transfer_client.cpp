@@ -47,7 +47,6 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   PeerSessionConfig session_config;
   session_config.local_role = protocol::Role::Client;
   session_config.auto_active = true;
-  session_config.grant_required = false;
   PeerSession session(channel, clock, session_config);
   session.SetSendQueue(&send_queue);
 

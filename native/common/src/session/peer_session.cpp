@@ -591,10 +591,6 @@ Status PeerSession::SendInput(const protocol::Input& input) {
   if (phase_ != SessionPhase::Active) {
     return Status::InvalidArgument;
   }
-  const std::string direction = OutboundInputDirection();
-  if (grant_.Accept(direction, config_.local_holder, NowMs(clock_)) != GrantOutcome::Ok) {
-    return Status::Busy;
-  }
   const std::string body = protocol::EncodeInput(input);
   return SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
@@ -1365,8 +1361,8 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     return;
   }
   // session.text（id=12）：文本注入。判别用 "text" 字段——它与 Input 的 "kind"
-  // 判别键不相交，也不与 Grant 的 "grant_id"、Hello 的 "version"、Start 的
-  // "session_id" 冲突，因此可以安全地插在既有分支之间。
+  // 判别键不相交，也不与 Hello 的 "version"、Start 的 "session_id" 冲突，
+  // 因此可以安全地插在既有分支之间。
   if (root.Find("text") != nullptr) {
     protocol::Text text;
     if (!protocol::DecodeText(body, &text)) {
@@ -1823,22 +1819,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
-  if (root.Find("grant_id") != nullptr) {
-    protocol::Grant lease;
-    if (!protocol::DecodeGrant(body, &lease)) {
-      ++dropped_messages_;
-      return;
-    }
-    if (lease.revoked) {
-      grant_.Revoke(lease.grant_id, now_ms);
-    } else {
-      grant_.Grant(lease, now_ms);
-    }
-    if (!lease.direction_hint.empty()) {
-      Touch(lease.direction_hint, now_ms);
-    }
-    return;
-  }
   if (root.Find("version") != nullptr && root.Find("platform") != nullptr) {
     protocol::Hello hello;
     if (protocol::DecodeHello(body, &hello)) {
@@ -1985,20 +1965,6 @@ void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms
   const std::string direction =
       input.direction_hint.empty() ? InboundInputDirection() : input.direction_hint;
   Touch(direction, now_ms);
-  if (config_.grant_required &&
-      grant_.Accept(direction, std::string(), now_ms) != GrantOutcome::Ok) {
-    ++input_denied_;
-    // TODO(grant_required)：真正启用租约时，这里按 GrantOutcome 产出
-    //   Denied  -> GRANT_DENIED（该方向已有未过期租约）
-    //   Expired -> LEASE_EXPIRED（租约已过期，注入被拒）
-    // 两条 session.error 的编码/解码往返早已在生成物里，缺的只是产出点。
-    //
-    // 本轮**故意不做**：两个 runner 的 PeerSessionConfig 都是 grant_required=false
-    // （host_runner.cpp / client_runner.cpp），InputGrant 在生产链路根本不启用，
-    // 写在这里的错误码永远不会被执行——那是纯死代码，还会让人误以为租约已在工作。
-    // 等启用 grant_required 时连同一条端到端用例一起补。
-    return;
-  }
   ++input_applied_;
   if (input_handler_) {
     input_handler_(input, direction);
@@ -2006,16 +1972,8 @@ void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms
 }
 
 void PeerSession::HandleText(const protocol::Text& text, std::uint64_t now_ms) {
-  // 方向与租约判定复用 InboundInputDirection：文本注入在语义上就是输入的一种，
-  // 给它单独开一条免租约通道等于绕过「任一时刻只有一个注入者」的约束。
   const std::string direction = InboundInputDirection();
   Touch(direction, now_ms);
-  if (config_.grant_required &&
-      grant_.Accept(direction, std::string(), now_ms) != GrantOutcome::Ok) {
-    ++input_denied_;
-    // 与 HandleInput 是同一道门控，错误码产出点见那里的 TODO(grant_required)。
-    return;
-  }
   if (text_handler_) {
     text_handler_(text, direction);
   }
@@ -2084,11 +2042,6 @@ std::string PeerSession::DirectionForStream(std::uint8_t stream_id) const {
 std::string PeerSession::InboundInputDirection() const {
   return config_.local_role == protocol::Role::Host ? kDirectionClientToHost
                                                     : kDirectionHostToClient;
-}
-
-std::string PeerSession::OutboundInputDirection() const {
-  return config_.local_role == protocol::Role::Host ? kDirectionHostToClient
-                                                    : kDirectionClientToHost;
 }
 
 media::VideoReceiver* PeerSession::ReceiverFor(const std::string& direction) {

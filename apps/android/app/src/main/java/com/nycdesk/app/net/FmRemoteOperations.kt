@@ -5,109 +5,336 @@ import com.nycdesk.app.files.fmDescribeRemoteError
 import com.nycdesk.app.protocol.FileOpsMsg
 
 /**
- * Android 控制端的远端文件操作桥。一个会话同时只允许一个元数据操作等待应答，
- * 避免协议没有 request id 时把两个同类型回复交给错误的按钮。
+ * Android 控制端的远端文件操作桥。一个会话同时只允许一个元数据操作等待应答。
+ *
+ * 协议没有请求 id，所以「这条应答属于哪一次请求」在超时/重连之后无法从线上区分：
+ * 迟到的旧应答与本次请求的 kind + path 完全一样。两道闸把不可区分变成可区分：
+ *
+ *   * 世代号：超时与会话结束都让世代号 +1。旧世代的操作留在 [FmRemoteOperationPairing] 的
+ *     `abandoned` 槽里，它的迟到应答只许丢弃，同目标的重试在复核窗口结束前一律拒绝
+ *     —— 不许拿一条旧帧冒充新请求的结果。
+ *   * file_stat 复核：写操作回报 `ok` 只是「宿主认为自己做了」，展示前用 file_stat 看结果。
+ *     一句错配的「已完成」比一句「没确认」贵得多：用户会据此相信文件已经在目标位置。
+ *
+ * 两道闸都在 [FmRemoteOperationPairing] 里；本类只负责把四种操作翻译成请求。
  */
 class FmRemoteOperations(
     private val transport: FileTransport,
     private val main: Handler,
-    private val timeoutMs: Long = 15_000L,
+    timeoutMs: Long = 15_000L,
 ) {
-    private enum class Kind { MKDIR, DELETE, MOVE, RENAME }
-
-    private data class Pending(
-        val kind: Kind,
-        val label: String,
-        val expectedPaths: Set<String>,
-        val callback: (String?) -> Unit,
-        val timeout: Runnable,
-    )
-
-    private val lock = Any()
-    private var pending: Pending? = null
+    private val pairing = FmRemoteOperationPairing(transport, main, timeoutMs)
 
     fun makeDirectory(path: String, callback: (String?) -> Unit) =
-        request(Kind.MKDIR, "新建文件夹", setOf(path), FileOpsMsg.mkdirRequest(path, parents = false), callback)
+        pairing.begin(
+            FmRemoteOpKind.MKDIR,
+            "新建文件夹",
+            listOf(path),
+            FileOpsMsg.mkdirRequest(path, parents = false),
+            callback,
+        )
 
     fun delete(path: String, recursive: Boolean, callback: (String?) -> Unit) =
-        request(Kind.DELETE, "删除", setOf(path), FileOpsMsg.deleteRequest(path, recursive), callback)
+        pairing.begin(
+            FmRemoteOpKind.DELETE,
+            "删除",
+            listOf(path),
+            FileOpsMsg.deleteRequest(path, recursive),
+            callback,
+        )
 
     fun move(from: String, to: String, callback: (String?) -> Unit) =
-        request(Kind.MOVE, "移动", setOf(from, to), FileOpsMsg.moveRequest(from, to), callback)
+        pairing.begin(
+            FmRemoteOpKind.MOVE,
+            "移动",
+            listOf(from, to),
+            FileOpsMsg.moveRequest(from, to),
+            callback,
+        )
 
     fun rename(path: String, name: String, callback: (String?) -> Unit) =
-        request(Kind.RENAME, "重命名", setOf(path), FileOpsMsg.renameRequest(path, name), callback)
+        pairing.begin(
+            FmRemoteOpKind.RENAME,
+            "重命名",
+            listOf(path),
+            FileOpsMsg.renameRequest(path, name),
+            callback,
+        )
 
-    fun onMessage(message: FileOpsMsg.Inbound) {
-        val pair = when (message) {
-            is FileOpsMsg.Inbound.Mkdir -> Kind.MKDIR to message.reply
-            is FileOpsMsg.Inbound.Delete -> Kind.DELETE to message.reply
-            is FileOpsMsg.Inbound.Move -> Kind.MOVE to message.reply
-            is FileOpsMsg.Inbound.Rename -> Kind.RENAME to message.reply
-            else -> null
-        } ?: return
+    fun onMessage(message: FileOpsMsg.Inbound) = pairing.onMessage(message)
 
-        val finished = synchronized(lock) {
-            val current = pending ?: return
-            if (current.kind != pair.first) return
-            if (pair.second.path.isNotEmpty() && pair.second.path !in current.expectedPaths) return
-            pending = null
-            main.removeCallbacks(current.timeout)
-            current
+    fun cancel(reason: String = "会话已结束") = pairing.cancel(reason)
+
+    /** 被丢弃的旧世代应答条数：它涨说明线上真有错配应答，排障时先看这个数。 */
+    val staleReplyDrops: Long get() = pairing.staleReplyDrops
+}
+
+internal enum class FmRemoteOpKind { MKDIR, DELETE, MOVE, RENAME }
+
+/** 复核时对一条路径的期望；`mustExist=false` 表示「操作完成后它必须已经不在」。 */
+private class FmExpect(val path: String, val mustExist: Boolean, val mustBeDir: Boolean = false)
+
+/** 一次在途操作：请求目标、它属于哪个世代、以及走到哪一步（等应答 / 等复核）。 */
+private class FmPending(
+    val kind: FmRemoteOpKind,
+    val label: String,
+    val targets: List<String>,
+    val epoch: Long,
+    val callback: (String?) -> Unit,
+) {
+    var reply: FileOpsMsg.OpReply? = null
+    var expects: List<FmExpect> = emptyList()
+    var confirmPaths: List<String> = emptyList()
+    var timeout: Runnable? = null
+
+    /**
+     * 这条应答是不是在说本次请求。move 的应答不带 `path`（schema 只有 from/to），
+     * 所以它必须按 from + to 两个值配对；其余三种回显 path。
+     */
+    fun accepts(kind: FmRemoteOpKind, reply: FileOpsMsg.OpReply, from: String, to: String): Boolean {
+        if (this.kind != kind) return false
+        return when (kind) {
+            FmRemoteOpKind.MOVE -> targets == listOf(from, to)
+            else -> reply.path.isNotEmpty() && reply.path in targets
         }
-        val reply = pair.second
-        val error = if (reply.ok) {
-            null
-        } else if (reply.errorCode.isEmpty()) {
-            reply.message.ifEmpty { "被控端操作失败，但没有返回错误原因" }
-        } else {
-            fmDescribeRemoteError(reply.errorCode, reply.message)
-        }
-        main.post { finished.callback(error) }
+    }
+}
+
+/** 写操作结果的复核语义：请求目标 → 它成功之后应该是什么样。 */
+private object FmOpVerification {
+    fun expects(kind: FmRemoteOpKind, targets: List<String>): List<FmExpect> = when (kind) {
+        FmRemoteOpKind.MKDIR -> listOf(FmExpect(targets.single(), mustExist = true, mustBeDir = true))
+        FmRemoteOpKind.DELETE -> listOf(FmExpect(targets.single(), mustExist = false))
+        FmRemoteOpKind.MOVE -> listOf(
+            FmExpect(targets.first(), mustExist = false),
+            FmExpect(targets.last(), mustExist = true),
+        )
+        FmRemoteOpKind.RENAME -> listOf(FmExpect(targets.single(), mustExist = false))
     }
 
-    fun cancel(reason: String = "会话已结束") {
-        val current = synchronized(lock) { pending.also { pending = null } } ?: return
-        main.removeCallbacks(current.timeout)
+    /** 改名只有等应答才知道新路径：`new_path` 是 schema 里给复核用的那一个字段。 */
+    fun renameTarget(reply: FileOpsMsg.OpReply): List<FmExpect> =
+        if (reply.newPath.isNotEmpty() && reply.newPath != reply.path) {
+            listOf(FmExpect(reply.newPath, mustExist = true))
+        } else {
+            emptyList()
+        }
+
+    fun describeFailure(reply: FileOpsMsg.OpReply): String = if (reply.errorCode.isEmpty()) {
+        reply.message.ifEmpty { "被控端操作失败，但没有返回错误原因" }
+    } else {
+        fmDescribeRemoteError(reply.errorCode, reply.message)
+    }
+
+    fun verify(pending: FmPending, stats: Map<String, FileOpsMsg.StatEntry>): String? {
+        for (expect in pending.expects) {
+            val entry = stats[expect.path]
+            if (entry == null) {
+                return "被控端回报成功，但复核没有返回「${expect.path}」的状态"
+            }
+            if (expect.mustExist && !entry.exists) {
+                return "被控端回报成功，但复核发现「${expect.path}」不存在"
+            }
+            if (expect.mustExist && expect.mustBeDir && !entry.isDir) {
+                return "被控端回报成功，但复核发现「${expect.path}」不是目录"
+            }
+            if (!expect.mustExist && entry.exists) {
+                return "被控端回报成功，但复核发现「${expect.path}」仍然存在"
+            }
+        }
+        return null
+    }
+}
+
+private class FmRemoteOperationPairing(
+    private val transport: FileTransport,
+    private val main: Handler,
+    private val timeoutMs: Long,
+) {
+    private val lock = Any()
+    private var epoch = 0L
+    private var pending: FmPending? = null
+
+    /** 超时后仍在上一世代的请求：留着只为识别并丢弃它的迟到应答，不是「还在等」。 */
+    private var abandoned: FmPending? = null
+
+    var staleReplyDrops = 0L
+        private set
+
+    fun begin(
+        kind: FmRemoteOpKind,
+        label: String,
+        targets: List<String>,
+        wire: String,
+        callback: (String?) -> Unit,
+    ) {
+        var rejection: String? = null
+        var created: FmPending? = null
+        synchronized(lock) {
+            val active = pending
+            val stale = abandoned
+            when {
+                active != null -> rejection = "另一项远端文件操作尚未完成，请稍后再试"
+                stale != null && stale.kind == kind && stale.targets.any { it in targets } ->
+                    rejection = "上一次${label}超时，正在确认结果，请稍候再试"
+                else -> {
+                    val fresh = FmPending(kind, label, targets, epoch, callback)
+                    fresh.expects = FmOpVerification.expects(kind, targets)
+                    pending = fresh
+                    created = fresh
+                }
+            }
+        }
+        val current = created
+        if (current == null) {
+            main.post { callback(rejection.orEmpty()) }
+            return
+        }
+        val timeout = Runnable { timeout(current) }
+        current.timeout = timeout
+        main.postDelayed(timeout, timeoutMs)
+        if (!transport.sendControl(wire)) {
+            settle(current, "无法发送${label}请求：会话写通道不可用")
+        }
+    }
+
+    fun onMessage(message: FileOpsMsg.Inbound) {
+        when (message) {
+            is FileOpsMsg.Inbound.Stat -> onStat(message.reply)
+            is FileOpsMsg.Inbound.Mkdir -> onReply(message.reply, FmRemoteOpKind.MKDIR, "", "")
+            is FileOpsMsg.Inbound.Delete -> onReply(message.reply, FmRemoteOpKind.DELETE, "", "")
+            is FileOpsMsg.Inbound.Move ->
+                onReply(message.reply, FmRemoteOpKind.MOVE, message.from, message.to)
+            is FileOpsMsg.Inbound.Rename -> onReply(message.reply, FmRemoteOpKind.RENAME, "", "")
+            else -> Unit
+        }
+    }
+
+    fun cancel(reason: String) {
+        val current = synchronized(lock) {
+            val found = pending
+            pending = null
+            abandoned = null
+            epoch += 1
+            found
+        } ?: return
+        current.timeout?.let(main::removeCallbacks)
         main.post { current.callback(reason) }
     }
 
-    private fun request(
-        kind: Kind,
-        label: String,
-        expectedPaths: Set<String>,
-        wireMessage: String,
-        callback: (String?) -> Unit,
+    private fun onReply(
+        reply: FileOpsMsg.OpReply,
+        kind: FmRemoteOpKind,
+        from: String,
+        to: String,
     ) {
-        val timeout = Runnable { failIfPending(kind, "被控端${label}超时：没有收到应答，请刷新后确认结果") }
-        val created = Pending(kind, label, expectedPaths, callback, timeout)
-        val accepted = synchronized(lock) {
-            if (pending != null) {
-                false
-            } else {
-                pending = created
-                true
+        val current = synchronized(lock) {
+            val found = pending
+            val stale = abandoned
+            when {
+                found == null && stale != null &&
+                    stale.accepts(kind, reply, from, to) -> {
+                    staleReplyDrops += 1
+                    null
+                }
+                found == null -> null
+                found.epoch != epoch || found.reply != null -> null
+                !found.accepts(kind, reply, from, to) -> null
+                else -> found
             }
-        }
-        if (!accepted) {
-            main.post { callback("另一项远端文件操作尚未完成，请稍后再试") }
+        } ?: return
+
+        if (!reply.ok) {
+            settle(current, FmOpVerification.describeFailure(reply))
             return
         }
-
-        main.postDelayed(timeout, timeoutMs)
-        if (!transport.sendControl(wireMessage)) {
-            failIfPending(kind, "无法发送${label}请求：会话写通道不可用")
+        current.reply = reply
+        current.expects = current.expects + FmOpVerification.renameTarget(reply)
+        current.confirmPaths = current.expects.map { it.path }
+        // 复核也是一种等待：把同一个超时从「等应答」挪到「等复核」。
+        current.timeout?.let(main::removeCallbacks)
+        current.timeout?.let { main.postDelayed(it, timeoutMs) }
+        if (!transport.sendControl(FileOpsMsg.statRequest(current.confirmPaths))) {
+            settle(current, "被控端${current.label}回报成功，但复核请求发不出去：无法确认结果")
         }
     }
 
-    private fun failIfPending(kind: Kind, reason: String) {
+    private fun onStat(reply: FileOpsMsg.StatReply) {
+        val stats = reply.stats.associateBy { it.path }
+        // 复核应答也可能同时是上一世代窗口的终点，所以这里不能提前 return：
+        // 待复核的操作与 abandoned 是两件事，一条 stat 可以同时结束它们。
         val current = synchronized(lock) {
             val found = pending
-            if (found?.kind != kind) return
-            pending = null
-            found
+            if (isConfirmReply(found, stats)) {
+                pending = null
+                found
+            } else {
+                null
+            }
         }
-        main.removeCallbacks(current.timeout)
-        current.callback(reason)
+        if (current != null) settle(current, statVerdict(current, reply, stats))
+        synchronized(lock) {
+            val stale = abandoned
+            if (stale != null) {
+                val watched = if (stale.confirmPaths.isEmpty()) stale.targets else stale.confirmPaths
+                if (stats.keys.containsAll(watched)) abandoned = null
+            }
+        }
+    }
+
+    private fun isConfirmReply(
+        found: FmPending?,
+        stats: Map<String, FileOpsMsg.StatEntry>,
+    ): Boolean {
+        if (found == null) return false
+        if (found.reply == null || found.confirmPaths.isEmpty()) return false
+        return stats.keys.containsAll(found.confirmPaths)
+    }
+
+    private fun statVerdict(
+        current: FmPending,
+        reply: FileOpsMsg.StatReply,
+        stats: Map<String, FileOpsMsg.StatEntry>,
+    ): String? = if (reply.ok) {
+        FmOpVerification.verify(current, stats)
+    } else {
+        "被控端${current.label}回报成功，但复核请求失败：" +
+            reply.message.ifEmpty { reply.errorCode.ifEmpty { "被控端未给出原因" } }
+    }
+
+    private fun timeout(current: FmPending) {
+        synchronized(lock) {
+            if (pending !== current) return
+            pending = null
+            abandoned = current
+            epoch += 1
+        }
+        val unconfirmed = current.reply == null
+        val reason = if (unconfirmed) {
+            "被控端${current.label}超时：没有收到应答，请刷新后确认结果"
+        } else {
+            "被控端${current.label}已回报成功，但复核结果没有回来：请刷新后确认"
+        }
+        // 没收到应答时才需要再查一次：这是「到底成没成」唯一的事实来源，
+        // 也是旧世代窗口的终点。发不出去就只能等窗口自然过期，别把「查不了」说成「已生效」。
+        if (unconfirmed) {
+            transport.sendControl(FileOpsMsg.statRequest(current.targets))
+        }
+        main.postDelayed(Runnable { clearAbandoned(current) }, timeoutMs)
+        main.post { current.callback(reason) }
+    }
+
+    private fun clearAbandoned(current: FmPending) {
+        synchronized(lock) {
+            if (abandoned === current) abandoned = null
+        }
+    }
+
+    private fun settle(current: FmPending, error: String?) {
+        synchronized(lock) {
+            if (pending === current) pending = null
+        }
+        current.timeout?.let(main::removeCallbacks)
+        main.post { current.callback(error) }
     }
 }

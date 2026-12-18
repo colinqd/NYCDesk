@@ -54,6 +54,103 @@ fetch_jar() {
     exit 2
 }
 
+# ---- detekt 基线棘轮（2026-12-18，复审 R-19）----
+#
+# 基线从「绝对值上限」改成「只许下降的棘轮」：以前 BASELINE_MAX=283 这一个是常量，
+# 它能挡住「加一条」，却挡不住 283 条永远停在那里 —— 删掉一条的结果是下一个人又能加回一条。
+# 现在条数记在 tools/lint/detekt-baseline-ratchet.txt 里：
+#   * 条数 > 棘轮        → 红（有人往 baseline 里加告警）
+#   * 条数 < 棘轮        → 红（删了就必须把棘轮一起下调，否则下降不可信）
+# 返回值三档：0 = 通过；1 = 代码问题；2 = 棘轮文件本身不可用（基础设施）。
+baseline_ratchet() {
+    local baseline="$1" ratchet="$2" count recorded
+    if [ ! -f "$ratchet" ]; then
+        echo "::error::LINT-INFRA 棘轮文件缺失：$ratchet" >&2
+        return 2
+    fi
+    count=$(grep -c '<ID>' "$baseline" || true)
+    recorded=$(grep -vE '^[[:space:]]*(#|$)' "$ratchet" | tail -n 1 || true)
+    case "$recorded" in
+        ''|*[!0-9]*)
+            echo "::error::LINT-INFRA 棘轮文件里读不出条数（最后一行必须是数字）：$ratchet" >&2
+            return 2 ;;
+    esac
+    if [ "$count" -gt "$recorded" ]; then
+        echo "detekt baseline 条目 $count > 棘轮 $recorded：baseline 只许删不许加" >&2
+        echo "  新告警请修掉；确需豁免要由评审裁决并同时上调 $ratchet（见 docs/ci.md 棘轮一节）" >&2
+        return 1
+    fi
+    if [ "$count" -lt "$recorded" ]; then
+        echo "detekt baseline 条目 $count < 棘轮 $recorded：删了就必须把棘轮下调到 $count" >&2
+        echo "  只删条目不改 $ratchet，下一个人就能把这些条目原样加回来 —— 摊薄等于没修。" >&2
+        return 1
+    fi
+    echo "detekt baseline $count 条 = 棘轮 $recorded（未增长）"
+    return 0
+}
+
+# 棘轮自测：不下载 jar、不碰真 baseline。每个用例都必须拿到预期退出码 ——
+# 尤其「基线加一条必须红」：一个对坏输入也返回 0 的检查，等于没在检查。
+SELFTEST_TMP=""
+lint_selftest() {
+    local failures=0
+    local tmp
+    SELFTEST_TMP=$(mktemp -d)
+    tmp="$SELFTEST_TMP"
+    trap 'rm -rf "$SELFTEST_TMP"' EXIT
+    printf '  <CurrentIssues>
+    <ID>a</ID>
+    <ID>b</ID>
+  </CurrentIssues>
+' > "$tmp/two.xml"
+    printf '  <CurrentIssues>
+    <ID>a</ID>
+  </CurrentIssues>
+' > "$tmp/one.xml"
+    printf '  <CurrentIssues>
+    <ID>a</ID>
+    <ID>b</ID>
+    <ID>c</ID>
+  </CurrentIssues>
+' > "$tmp/three.xml"
+    printf '# 注释行与空行都要被跳过
+
+2
+' > "$tmp/ratchet.txt"
+    printf 'no number here
+' > "$tmp/bad-ratchet.txt"
+
+    expect_ratchet_code() {
+        local want="$1" baseline="$2" ratchet="$3" name="$4" got=0
+        baseline_ratchet "$baseline" "$ratchet" >/dev/null 2>&1 || got=$?
+        if [ "$got" != "$want" ]; then
+            echo "  FAIL $name：期望 exit $want，实际 $got" >&2
+            failures=$((failures + 1))
+        else
+            echo "  PASS $name（exit $got）"
+        fi
+    }
+
+    expect_ratchet_code 0 "$tmp/two.xml" "$tmp/ratchet.txt" "条数持平 → 绿"
+    expect_ratchet_code 1 "$tmp/three.xml" "$tmp/ratchet.txt" "基线加一条 → 红"
+    expect_ratchet_code 1 "$tmp/one.xml" "$tmp/ratchet.txt" "基线少一条但棘轮没下调 → 红"
+    expect_ratchet_code 2 "$tmp/two.xml" "$tmp/bad-ratchet.txt" "棘轮文件读不出数字 → 基础设施红"
+    expect_ratchet_code 2 "$tmp/two.xml" "$tmp/missing.txt" "棘轮文件缺失 → 基础设施红"
+
+    if [ "$failures" -ne 0 ]; then
+        echo "LINT-RATCHET-SELFTEST FAIL（$failures 项不符合预期）" >&2
+        return 1
+    fi
+    echo "LINT-RATCHET-SELFTEST PASS 5/5"
+    return 0
+}
+
+if [ "${1:-}" = "--selftest" ]; then
+    # 自测通过就结束：不下载 jar、不扫真代码（CI 里是 detekt 之前的独立一步）。
+    lint_selftest || exit 1
+    exit 0
+fi
+
 mkdir -p "$CACHE_DIR"
 fetch_jar \
     "https://repo.maven.apache.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/$DETEKT_VERSION/detekt-cli-$DETEKT_VERSION-all.jar" \
@@ -68,15 +165,19 @@ KTLINT_JAR_NATIVE="$(to_native_path "$KTLINT_JAR")"
 cd "$REPO_ROOT"
 status=0
 
-# 棘轮：存量只许修掉、不许再冻。detekt baseline 与 ktlint 豁免都只能是 283/42 条或更少，
-# 多一条就红 —— 否则「遇到告警就刷 baseline / 加一行 disabled」会把这道闸慢慢关掉。
-BASELINE_MAX=283
-KTLINT_EXEMPTIONS_MAX=42
-baseline_count=$(grep -c '<ID>' apps/android/detekt-baseline.xml)
-if [ "$baseline_count" -gt "$BASELINE_MAX" ]; then
-    echo "detekt baseline 条目 $baseline_count > $BASELINE_MAX：baseline 只许删不许加" >&2
+# 棘轮：存量只许修掉、不许再冻。detekt 走「只许下降」的棘轮（条数记在
+# tools/lint/detekt-baseline-ratchet.txt）；ktlint 没有下降机制，仍是绝对值上限。
+ratchet_status=0
+baseline_ratchet apps/android/detekt-baseline.xml tools/lint/detekt-baseline-ratchet.txt ||
+    ratchet_status=$?
+if [ "$ratchet_status" -eq 2 ]; then
+    echo "lint 棘轮配置本身不可用：这是基础设施故障（exit 2），不是代码问题" >&2
+    exit 2
+fi
+if [ "$ratchet_status" -ne 0 ]; then
     status=1
 fi
+KTLINT_EXEMPTIONS_MAX=42
 exemption_count=$(grep -c '^ktlint_standard_.* = disabled' .editorconfig || true)
 if [ "$exemption_count" -gt "$KTLINT_EXEMPTIONS_MAX" ]; then
     echo "ktlint 历史豁免 $exemption_count > $KTLINT_EXEMPTIONS_MAX：只许修掉后删行，不许再加" >&2

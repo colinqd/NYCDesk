@@ -1,7 +1,7 @@
 # NYCDesk lint 门禁（COL-237）
 #
 # 与 ci.yml 分开：这里只跑静态检查，不编译、不跑测试。
-#   lint-kotlin：detekt（baseline 冻结存量、0 新告警）+ ktlint（逐条历史豁免、其余 0 违规）
+#   lint-kotlin：detekt（baseline 只许下降、0 新告警）+ ktlint（逐条历史豁免、其余 0 违规）
 #   lint-python：ruff（E/F/B/I，0 警告，不用 --exit-zero）
 #
 # 工具版本全部 pin：detekt / ktlint 在 tools/lint/run_kotlin_lint.sh 里（含 sha256），
@@ -39,6 +39,10 @@ jobs:
         with:
           path: ~/.cache/nycdesk-lint
           key: ${{ steps.lint-cache.outputs.key }}
+      # 棘轮自测是独立一步：它不下载 jar、不扫代码，先证明「基线加一条会红」，
+      # 再跑真门禁。检查器本身不活，后面那一步的绿就没有意义（2026-12-18，复审 R-19）。
+      - name: detekt 基线棘轮自测
+        run: bash tools/lint/run_kotlin_lint.sh --selftest
       - name: detekt + ktlint
         run: bash tools/lint/run_kotlin_lint.sh
 

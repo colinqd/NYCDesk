@@ -21,7 +21,7 @@
   "schema_rev": "31",
   "source_hashes": {
     "protocol/profiles.toml": "a7554d4ae4821b225d8198f5620a04c5ed826b88a148a2465b98414d5521d9f5",
-    "protocol/schema/errors.toml": "bbc1d63514870517f8a75589180ac6e01cff028c3d35004d3e08523d8b54af06",
-    "protocol/schema/protocol.toml": "d10cfe70c6582df353d1a4773f60bb8c9f2c0332f31520b2dcc7a2743735e033"
+    "protocol/schema/errors.toml": "d880d2ddfbad86125dba51e87ab5ef600ddfc303a3d502c0b3adcc1714ff60fb",
+    "protocol/schema/protocol.toml": "610c9f096fbd5cd4f198075a2fe11deb5f02f40f2686aee37a11a5a3d9806cc8"
   }
 }
