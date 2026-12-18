@@ -166,6 +166,13 @@ struct HostConfig {
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一个码
   // （两侧各自按 NormalizePairCode 规范化后才是 SRP 口令，见 nycdesk/common/pair_code.hpp）。
   std::string require_code;
+  // 认证失败时是否把口令的 sha8 指纹打进日志（默认关，R-13）。
+  //
+  // 为什么默认关：6 位配对码只有 10^6 种，sha8 可离线穷举还原成码本身，而宿主日志几乎
+  // 总会被拷进报告/工单/CI 产物。默认只打规范化后的长度（判定「两端规范化一不一样」
+  // 的第一刀）；确实要跨端对照指纹时，运维显式开 --log-code-digest。
+  // 三端同一口径：Android 的 `srp_code_failed` 只在失败后打，信令同理且有同名开关。
+  bool log_code_digest{false};
   // 「本次会话不认证」的显式授权（2026-12-01，NYCD-82）。
   //
   // 空 require_code 以前等价于「跳过 SRP 并照常跑业务消息」——于是只要启动时不带

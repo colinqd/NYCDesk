@@ -125,6 +125,7 @@ void PrintUsage() {
       "  --require-code <配对码> 会话前强制 SRP-6a 配对（6–64 位，字符不限，不能用 @；客户端须给 --code）\n"
       "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
       "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
+      "  --log-code-digest      认证失败时额外打印口令的 sha8 指纹（默认关；sha8 可被穷举还原成码）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
       "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
       "  --fps <N>              视频帧率（默认 30）\n"
@@ -540,6 +541,11 @@ int RunMain(int argc, char** argv) {
     }
     if (is("--allow-unauthenticated")) {
       config.allow_unauthenticated = true;
+      continue;
+    }
+    if (is("--log-code-digest")) {
+      // 默认关：sha8 可被 10^6 穷举还原成码（R-13）。只在排障时显式打开。
+      config.log_code_digest = true;
       continue;
     }
     if (is("--print-state")) {
