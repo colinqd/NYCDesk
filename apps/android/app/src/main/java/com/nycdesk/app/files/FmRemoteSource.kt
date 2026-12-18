@@ -12,6 +12,12 @@ interface FmRemoteSource {
     val opsAvailable: Boolean get() = false
     val opsReason: String get() = "当前没有可用的远端文件操作通道"
 
+    /**
+     * 远端路径空间里「[dir] 目录下的 [name]」：与浏览同一套口径（根相对，`.` = 根），
+     * 界面拼操作目标用，不自己拼 `/`。
+     */
+    fun pathFor(dir: String, name: String): String = name
+
     fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) = callback(opsReason)
     fun download(path: String): Boolean = false
     fun pickUpload(targetDir: String) {}
