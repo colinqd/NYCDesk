@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'support/expect_keys.dart';
 import 'support/window.dart';
 
@@ -43,6 +44,9 @@ Future<void> pumpPanel(
   int selectedDisplayId = 0,
   ValueChanged<int>? onSelectDisplay,
   ValueChanged<ControlPanelLayout>? onLayoutChanged,
+  MediaLanes? media,
+  Future<void> Function(MediaLane lane)? onToggleLane,
+  VoidCallback? onOpenFileManager,
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
   VoidCallback? onDisconnect,
@@ -68,6 +72,9 @@ Future<void> pumpPanel(
                 onText: onText,
                 textEnabled: textEnabled,
                 onDisconnect: onDisconnect,
+                media: media,
+                onToggleLane: onToggleLane,
+                onOpenFileManager: onOpenFileManager,
               ),
             ],
           ),
@@ -317,5 +324,70 @@ void main() {
     await pumpPanel(tester);
     expectNoKey('controlPanelChannel');
     expect(find.textContaining('通道：'), findsNothing);
+  });
+
+  // -------------------------------------------------------------------------
+  // 「通道」卡（用户 2026-12-18：桌面主控页以 Android 会话控制页为基准）
+  // -------------------------------------------------------------------------
+  group('通道卡', () {
+    testWidgets('五条通道按 Android 的顺序摆，文件是按钮不是开关', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      final List<MediaLane> toggled = <MediaLane>[];
+      int opened = 0;
+      await pumpPanel(
+        tester,
+        media: lanes,
+        onToggleLane: (MediaLane lane) async => toggled.add(lane),
+        onOpenFileManager: () => opened++,
+      );
+
+      expectKey('controlPanelChannels');
+      // 四条通道是**系统开关**，顺序照 Android：远程桌面 → 声音 → 摄像头 → 静音。
+      const List<MediaLane> order = <MediaLane>[
+        MediaLane.desktop,
+        MediaLane.audio,
+        MediaLane.camera,
+        MediaLane.mute,
+      ];
+      double? previousTop;
+      for (final MediaLane lane in order) {
+        final Finder tile = find.byKey(Key('controlChannel_${lane.name}'));
+        expect(tile, findsOneWidget);
+        final SwitchListTile row = tester.widget<SwitchListTile>(tile);
+        expect(row.value, lanes.statusOf(lane).isOn,
+            reason: '开关状态必须读真实 lane 状态，不能自己另存一份');
+        expect(find.descendant(of: tile, matching: find.byType(Switch)), findsOneWidget,
+            reason: '通道行是开关，不是按钮');
+        final double top = tester.getTopLeft(tile).dy;
+        expect(previousTop == null || top > previousTop, isTrue,
+            reason: '${lane.name} 必须排在上一行下面，顺序不许乱');
+        previousTop = top;
+      }
+
+      // 文件是**按钮**：与 Android「打开」同一个语义（进文件管理页），不是一条开关。
+      expectKey('controlPanelFileManager');
+      expect(
+        find.ancestor(
+          of: find.text('打开文件管理'),
+          matching: find.byWidgetPredicate((Widget w) => w is TextButton),
+        ),
+        findsOneWidget,
+        reason: '与 Android「打开」同一个形态：按钮，不是开关',
+      );
+      await tester.tap(find.byKey(const Key('controlPanelFileManager')));
+      await tester.pump();
+      expect(opened, 1, reason: '文件入口必须真的打开文件管理，不是只改个状态');
+
+      await tester.tap(find.byKey(const Key('controlChannel_mute')));
+      await tester.pump();
+      expect(toggled, <MediaLane>[MediaLane.mute],
+          reason: '通道卡与工具栏走同一个 _toggleLane：两处入口一条实现');
+    });
+
+    testWidgets('没有媒体通道也没有文件入口时整段不出现（不留空标题）', (WidgetTester tester) async {
+      await pumpPanel(tester);
+      expectNoKey('controlPanelChannels');
+      expectNoKey('controlPanelFileManager');
+    });
   });
 }

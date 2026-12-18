@@ -2139,7 +2139,6 @@ class MainActivity : Activity() {
             typeface = Typeface.MONOSPACE
         }
         netSection.body.addView(localNetworkText)
-        netSection.body.addView(ui.hint("在主控端「已保存的被控端」里点「添加」，把这块地址与上面那个端口存成一台；端口用监听端口。"))
         netCard.body.addView(netSection)
         col.addView(netCard.root, ui.cardParams())
 
@@ -2704,9 +2703,6 @@ class MainActivity : Activity() {
             box,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)),
         )
-        card.body.addView(ui.hint(
-            "日志回答「刚才那一步做了什么」：走了哪条路、卡在哪一级、错误原文。它不写 logcat，也不上传。",
-        ))
         card.body.addView(ui.action("清空日志") {
             clearConnectLog()
         }, ui.matchWrap())

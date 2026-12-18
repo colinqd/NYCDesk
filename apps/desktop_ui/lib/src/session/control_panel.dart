@@ -14,6 +14,8 @@
 // 拖动与收起的落盘是本机体验偏好，坏了只影响体验：解析失败一律回默认值并留一条日志
 // （与 desktop-settings.json 同一条纪律），绝不因此挡住会话页。
 
+import 'media_lanes.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -185,6 +187,9 @@ class ControlPanel extends StatefulWidget {
     this.transfer,
     this.audio,
     this.hostAudio,
+    this.media,
+    this.onToggleLane,
+    this.onOpenFileManager,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -226,6 +231,16 @@ class ControlPanel extends StatefulWidget {
 
   /// 被控端外放静音（远端静音，不是关本端播放）。null = 本版本没有静音通道。
   final HostAudioController? hostAudio;
+
+  /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
+  /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
+  final MediaLanes? media;
+
+  /// 切一条通道（与工具栏那几个图标走同一个方法）：点击与回执只有一条路。
+  final Future<void> Function(MediaLane lane)? onToggleLane;
+
+  /// 「文件」那一行：打开文件管理（本机 ↔ 被控端互传）。与 Android 的「打开」按钮同一件事。
+  final VoidCallback? onOpenFileManager;
 
   /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
   static const double width = 312;
@@ -324,16 +339,11 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildDetailsSection(theme),
                               const SizedBox(height: 10),
                               _buildTextSection(theme),
-                              if (widget.transfer != null ||
-                                  widget.audio != null ||
-                                  widget.hostAudio != null) ...<Widget>[
+                              const SizedBox(height: 10),
+                              _buildChannels(theme),
+                              if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                if (widget.transfer != null) _buildTransfer(theme),
-                                if (widget.transfer != null &&
-                                    (widget.audio != null || widget.hostAudio != null))
-                                  const SizedBox(height: 10),
-                                if (widget.audio != null || widget.hostAudio != null)
-                                  _buildAudioAndMute(theme),
+                                _buildTransfer(theme),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -574,6 +584,63 @@ class _ControlPanelState extends State<ControlPanel> {
   ///
   /// 合在一行或用一个"音量"图标，用户会以为关掉声音就等于让对方安静下来 ——
   /// 而对面房间里的人照样听得见。
+  /// 「通道」卡：与 Android 会话控制页同一张表、同一个顺序
+  /// （远程桌面 / 声音 / 摄像头 / 静音 / 文件）。
+  ///
+  /// 为什么桌面上要补这一块：桌面原来只有画面上那条浮动工具栏，四条通道是四枚图标，
+  /// 「文件」是一个图标按钮 —— 用户得先认出图标才找得到。Android 那边是带文字的五行，
+  /// 这次把桌面也拉平成同一张表（用户 2026-12-18：以 Android 主控页的布局与逻辑为基准）。
+  /// 桌面特有的窗口管理（可拖可缩的会话页、独立的文件管理窗口、鼠标锁定）不受影响。
+  Widget _buildChannels(ThemeData theme) {
+    final MediaLanes? lanes = widget.media;
+    final Future<void> Function(MediaLane lane)? toggle = widget.onToggleLane;
+    final Widget audio = _buildAudioAndMute(theme);
+    final bool hasAudio = widget.audio != null || widget.hostAudio != null;
+    if (lanes == null && toggle == null && !hasAudio && widget.onOpenFileManager == null) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          '通道',
+          key: const Key('controlPanelChannels'),
+          style: theme.textTheme.labelLarge,
+        ),
+        const SizedBox(height: 4),
+        if (lanes != null && toggle != null)
+          for (final (MediaLane lane, String label) in <(MediaLane, String)>[
+            (MediaLane.desktop, '远程桌面'),
+            (MediaLane.audio, '声音（听被控端麦克风）'),
+            (MediaLane.camera, '摄像头'),
+            (MediaLane.mute, '被控端外放静音'),
+          ])
+            SwitchListTile(
+              key: Key('controlChannel_${lane.name}'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              value: lanes.statusOf(lane).isOn,
+              onChanged: (bool _) => unawaited(toggle(lane)),
+              title: Text(label),
+              subtitle: lanes.statusOf(lane).isOn || lanes.statusOf(lane).phase.name == 'off'
+                  ? null
+                  : Text(lanes.statusOf(lane).reason ?? '不可用'),
+            ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('controlPanelFileManager'),
+            onPressed: widget.onOpenFileManager,
+            icon: const Icon(Icons.folder_open, size: 16),
+            label: const Text('打开文件管理'),
+          ),
+        ),
+        if (hasAudio) ...<Widget>[const SizedBox(height: 8), audio],
+      ],
+    );
+  }
+
   Widget _buildAudioAndMute(ThemeData theme) {
     final AudioController? audio = widget.audio;
     final HostAudioController? hostAudio = widget.hostAudio;
