@@ -134,9 +134,11 @@ class FileManager {
   bool EnumerateSources(const protocol::FileCopyStart& request,
                         const std::string& dest_dir_absolute,
                         protocol::ErrorCode* failure_code, std::string* detail);
+  // absolute 是词法绝对路径；root_final 是浏览根解析后的路径，逐条符号链接用它判是否越界
+  // （枚举直接递归子项，不经过 file_browse 的边界检查，所以这条判定只能在这里做）。
   bool EnumerateTree(const std::string& absolute, const std::string& relative,
                      const std::string& dest_suffix, bool is_root, std::uint32_t group,
-                     std::string* detail);
+                     const std::string& root_final, std::string* detail);
   std::string ResolveDestSuffix(const std::string& suffix) const;
   bool SuffixSkipped(const std::string& suffix) const;
   std::string UniqueDest(const std::string& absolute, bool is_dir) const;

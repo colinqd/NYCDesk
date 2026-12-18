@@ -78,6 +78,21 @@ inline bool CreateDirectoryLink(const std::filesystem::path& link,
 #endif
 }
 
+// 建一个指向**文件**的符号链接。与 CreateDirectoryLink 同一条理由：MinGW 的
+// std::filesystem 在 Windows 上建链接不可靠，而这里要验的是「解析后是否越界」，不是链接怎么建。
+inline bool CreateFileLink(const std::filesystem::path& link,
+                           const std::filesystem::path& target) {
+#if defined(_WIN32)
+  // 0x2 = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE：只在「开发者模式」或管理员下生效。
+  const DWORD flags = 0x2;
+  return ::CreateSymbolicLinkW(link.c_str(), target.c_str(), flags) != 0;
+#else
+  std::error_code error;
+  std::filesystem::create_symlink(target, link, error);
+  return !error;
+#endif
+}
+
 // 目录下的直接子项数量（断言「没有 .tmp/.lock 残留」）。
 inline std::size_t CountEntries(const std::filesystem::path& directory) {
   std::error_code error;

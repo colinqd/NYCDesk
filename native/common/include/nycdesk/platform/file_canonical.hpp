@@ -25,11 +25,20 @@ namespace platform {
 
 struct FinalPath {
   // 规范化后的绝对路径（符号链接已解析成最终目标）。UTF-8，与仓库其余路径字符串同口径。
+  // 注意它是**落点**：调用方不能拿它跟词法路径比"是否相等"来推断这项目录项是不是链接 ——
+  // 浏览根在 subst/映射盘/junction 下时，源路径是词法的，每个真实子目录的落点都会不同，
+  // 那条推理会把整棵树的目录都判成链接。要判链接只看 is_reparse。
   std::string path;
   bool is_dir{false};
   // 普通文件（目录之外唯一允许被传输的类型）。设备名 / FIFO / socket 一律 false：
   // 能列出来但不能当文件传，调用方据此拒绝而不是"打开它试试"。
   bool is_regular{false};
+  // 这个**目录项本身**是链接（符号链接 / junction / Linux 符号链接），不是它指向的东西。
+  // Windows 按 reparse tag 判（SYMLINK / MOUNT_POINT）：云占位文件（OneDrive Files
+  // On-Demand）同样带 FILE_ATTRIBUTE_REPARSE_POINT 却不是链接，只看那一位会让
+  // "复制我的文档"把云上文件整批拒掉。Linux 用 lstat 的 S_ISLNK。
+  // 它同时是"不跟随"的唯一依据：指向祖先的 junction 成环，靠它才拦得住。
+  bool is_reparse{false};
 };
 
 // 返回 Status::NotFound / AccessDenied / IoError（四档中的三档；Busy 不在这里判 ——

@@ -37,6 +37,8 @@ using nycdesk::protocol::FileMoveMode;
 using nycdesk::protocol::FileRename;
 using nycdesk::protocol::FileStat;
 using nycdesk::session::FileManager;
+using nycdesk::test::CreateDirectoryLink;
+using nycdesk::test::CreateFileLink;
 using nycdesk::test::MakeScratchDirectory;
 using nycdesk::test::RemoveScratchDirectory;
 using nycdesk::test::WriteRawFile;
@@ -504,6 +506,125 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       &escape));
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
+}
+
+TEST(file_manager_copy_refuses_symlink_leaving_the_root) {
+  Fixture fixture("file-manager-copy-link");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "inner.txt", "inner"));
+
+  // 根外的一棵树：链接指向它，它的内容绝不允许出现在目标目录里。
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(WriteRawFile(outside / "secret.txt", "should not be copied"));
+
+  const fs::path escape_link = fixture.root / "tree" / "secret.txt";
+  // 造不出坏输入就不能算验证过：链接建不起来这里必须硬失败（Windows 需要开发者模式）。
+  CHECK(CreateFileLink(escape_link, outside / "secret.txt"));
+  // 正对照：同一条树里指向根内的链接必须照常复制 —— 否则「一条链接都不复制」也能让
+  // 下面的 failures 断言变绿，那验的就不是边界。
+  const fs::path inside_link = fixture.root / "tree" / "inside.txt";
+  CHECK(CreateFileLink(inside_link, fixture.root / "b.txt"));
+  // 目录链接是同一个洞的更大版本：跟随它就把根外整棵子树搬走。它也必须在枚举阶段被拒。
+  const fs::path tree_link = fixture.root / "tree" / "outside-dir";
+  CHECK(CreateDirectoryLink(tree_link, outside));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-link", {"tree"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(!run.done.ok);
+  CHECK(run.done.partial);
+  // 两条越界链接各记一条失败：文件链接与目录链接。目录遍历顺序由文件系统给，所以按
+  // 名字查而不是按下标 —— 否则这条用例在换一个文件系统时红得莫名。
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(2));
+  for (const nycdesk::protocol::FileOpFailure& failure : run.done.failures) {
+    CHECK(failure.path == "tree/secret.txt" || failure.path == "tree/outside-dir");
+    CHECK_EQ(failure.error_code, std::string("FILE_ACCESS_DENIED"));
+  }
+  // 判效果：根外那份内容没有落到目标目录里。
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "secret.txt"));
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "outside-dir"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inside.txt"), std::string("abc"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+
+  fs::remove(escape_link, ignored);
+  fs::remove(inside_link, ignored);
+  fs::remove(tree_link, ignored);
+  RemoveScratchDirectory(outside);
+}
+
+TEST(file_manager_copy_refuses_directory_link_cycle) {
+  Fixture fixture("file-manager-copy-cycle");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "inner.txt", "inner"));
+
+  // 指向**祖先**的目录链接：跟随它就会从根重新枚举一遍，直到撞 200000 条上限，
+  // 结果整批被拒成一条 FILE_ACCESS_DENIED —— 用户看到的是一次复制直接失败。
+  const fs::path cycle = fixture.root / "tree" / "loop";
+  CHECK(CreateDirectoryLink(cycle, fixture.root));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-cycle", {"tree"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);  // 受理：环是**逐条**失败，不是整条请求失败
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.partial);
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(1));
+  if (run.done.failures.size() == 1) {
+    CHECK_EQ(run.done.failures[0].path, std::string("tree/loop"));
+    CHECK_EQ(run.done.failures[0].error_code, std::string("FILE_ACCESS_DENIED"));
+  }
+  CHECK(!Exists(fixture.root / "dest" / "tree" / "loop"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+
+  fs::remove(cycle, ignored);
+}
+
+TEST(file_manager_copy_from_directory_link_keeps_real_children) {
+  Fixture fixture("file-manager-copy-link-source");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "real" / "sub", ignored);
+  CHECK(WriteRawFile(fixture.root / "real" / "sub" / "deep.txt", "deep"));
+
+  // 源本身是根内的目录链接：浏览上"能看见就能当源"，所以它必须能被复制。它的**真实子目录**
+  // 不能因为路径解析而与词法路径不同就被判成链接 —— 根在 subst/映射盘/junction 下时，
+  // 那正是每个子目录的普遍状态。
+  const fs::path source_link = fixture.root / "src";
+  CHECK(CreateDirectoryLink(source_link, fixture.root / "real"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-link-src", {"src"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK(run.done.failures.empty());
+  CHECK_EQ(Read(fixture.root / "dest" / "src" / "sub" / "deep.txt"), std::string("deep"));
+
+  fs::remove(source_link, ignored);
 }
 
 // ---------------------------------------------------------------------------

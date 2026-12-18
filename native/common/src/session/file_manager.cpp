@@ -587,38 +587,64 @@ void FileManager::OnStat(const protocol::FileStat& request,
 
 bool FileManager::EnumerateTree(const std::string& absolute, const std::string& relative,
                                 const std::string& dest_suffix, bool is_root,
-                                std::uint32_t group, std::string* detail) {
+                                std::uint32_t group, const std::string& root_final,
+                                std::string* detail) {
   std::error_code error;
   const fs::path path = fs::u8path(absolute);
-  const fs::file_status status = fs::symlink_status(path, error);
-  if (error) {
-    *detail = std::string("cannot inspect source: ") + error.message();
-    return false;
-  }
   CopyItem item{};
   item.source_absolute = absolute;
   item.relative = relative;
   item.dest_suffix = dest_suffix;
   item.group = group;
   item.is_root = is_root;
-  item.is_dir = fs::is_directory(status) && !fs::is_symlink(status);
+
+  // 「这个名字现在是什么」只能问 OS：MinGW 的 libstdc++ 16 对 Windows 符号链接一律报成目标
+  // 本身的类型（实测 symlink_status 的 is_symlink 恒为 false），MSVC 却能报出来。按 is_symlink
+  // 分支就是「在一条工具链上守着、在另一条上敞着」，所以这里对**每一个条目**调
+  // platform::FinalPathOfExisting，两条工具链走同一套判定：
+  //   * 落点在浏览根外 -> 逐条 FILE_ACCESS_DENIED。枚举是直接递归子项的，不经过
+  //     ResolveBrowseEntry 的边界检查，一条指向根外的链接就是根外可读文件唯一的出口；
+  //   * final.is_reparse 是「这项目录项本身是链接」的**唯一**判据（Windows 看 reparse tag、
+  //     Linux 看 lstat）：文件链接按目标内容复制（仅限根内），目录链接一律不跟随 ——
+  //     指向祖先的 junction 成环，靠它才拦得住；
+  //   * 不能用「词法路径 vs 落点是否相同」去推链接：BrowseEntryTarget::absolute 是词法路径
+  //     （file_browse.cpp:317 起），根在 subst/映射盘/junction 下时，每个真实子目录的落点都
+  //     与它不同，那样推会把整棵树的目录都拒成 FILE_ACCESS_DENIED；
+  //   * 硬链接是同一条文件的另一个目录项，落点就是它自己 -> 按根内普通文件复制。这不是
+  //     漏判：硬链接不携带「原路径在根外」这个信息，也没有可判的边界；
+  //   * Windows 建符号链接要开发者模式（SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE）或
+  //     管理员权限，所以这不是无条件提权；但链接一旦存在就必须判。
+  //
+  // 逐条目解析的代价是一次属性查询，与随后 fs::file_size 的 syscall 同量级；换来的是
+  // 不依赖哪条 STL 认不认符号链接。
+  platform::FinalPath final;
+  const Status resolved = platform::FinalPathOfExisting(absolute, &final);
+  if (!IsOk(resolved)) {
+    // 逐条失败，让用户看到是这一条不行而不是整次复制中断。原因照 Status 如实写：
+    // 悬空链接是 NotFound、被独占打开/ACL 拒绝是 AccessDenied —— 折叠成一句
+    // "dangling link" 会让用户去修一条其实完好的链接。
+    item.failure_code = CodeName(CodeForStatus(resolved));
+    item.failure_message = std::string("cannot resolve the entry (") + StatusName(resolved) + ")";
+    job_->items.push_back(std::move(item));
+    return true;
+  }
+  // 源本身（is_root）已经由 ResolveBrowseEntry 判过根内（它的 absolute 就是解析后的路径），
+  // 这里只判子项。
+  if (!is_root && !BrowsePathWithin(root_final, final.path)) {
+    item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
+    item.failure_message = "symlink target is outside the browse root";
+    job_->items.push_back(std::move(item));
+    return true;
+  }
+  // 源本身不再看 is_reparse：用户明确选中的那个条目已经由 ResolveBrowseEntry 解析过根内，
+  // 与 file_browse 对「条目」的语义一致（能看见的就能当源），否则「点一个 junction 目录
+  // 复制」会得到"能列出来、却一条都复制不了"。子项仍然一律不跟随。
+  item.is_dir = final.is_dir && (!final.is_reparse || is_root);
   if (!item.is_dir) {
-    if (fs::is_symlink(status)) {
-      // 复制**不跟随**目录链接（会成环），文件链接按目标内容复制。这个取舍必须逐条
-      // 告诉用户，而不是让整次复制无声地少一个东西。
-      platform::FinalPath final;
-      const Status resolved = platform::FinalPathOfExisting(absolute, &final);
-      if (!IsOk(resolved) || !final.is_regular) {
-        item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
-        item.failure_message = "symlinks to directories (or outside the root) are not copied";
-      } else {
-        item.size = static_cast<std::uint64_t>(fs::file_size(path, error));
-        if (error) {
-          item.failure_code = CodeName(protocol::ErrorCode::FileIoError);
-          item.failure_message = error.message();
-        }
-      }
-    } else if (!fs::is_regular_file(status)) {
+    if (final.is_dir) {
+      item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
+      item.failure_message = "symlinks to directories are not copied";
+    } else if (!final.is_regular) {
       item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
       item.failure_message = "not a regular file or directory";
     } else {
@@ -656,7 +682,7 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
     const std::string child_relative = JoinRelative(relative, name);
     const std::string child_suffix = JoinRelative(dest_suffix, name);
     if (!EnumerateTree(iterator->path().u8string(), child_relative, child_suffix, false, group,
-                       detail)) {
+                       root_final, detail)) {
       return false;
     }
   }
@@ -666,6 +692,15 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
 bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
                                    const std::string& dest_dir_absolute,
                                    protocol::ErrorCode* failure_code, std::string* detail) {
+  // 子项的根内判定要用**解析后**的根：逐条解析根等于每个链接一次多余的 syscall，
+  // 而根在一次复制里不会变。
+  platform::FinalPath root_final;
+  const Status root_status = platform::FinalPathOfExisting(root_, &root_final);
+  if (!IsOk(root_status)) {
+    *failure_code = CodeForStatus(root_status);
+    *detail = "cannot resolve the browse root";
+    return false;
+  }
   for (std::size_t i = 0; i < request.sources.size(); ++i) {
     const BrowseEntryTarget source = ResolveBrowseEntry(root_, request.sources[i]);
     if (source.failure != BrowseFailure::None) {
@@ -702,7 +737,7 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
     root.dest_absolute = (fs::u8path(dest_dir_absolute) / fs::u8path(root.name)).u8string();
     job_->roots.push_back(root);
     if (!EnumerateTree(source.absolute, source.relative, "", true,
-                       static_cast<std::uint32_t>(i), detail)) {
+                       static_cast<std::uint32_t>(i), root_final.path, detail)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       return false;
     }
