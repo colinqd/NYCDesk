@@ -59,8 +59,12 @@ class InputPadView(context: Context) : View(context) {
     /** 手指位移（本 View 像素增量）：相对位移语义用。 */
     var onMove: ((dx: Float, dy: Float) -> Unit)? = null
 
-    /** 鼠标按键：x/y 已归一化到画面内容矩形（0..10000）；down=true 按下。 */
-    var onButton: ((button: String, x: Int, y: Int, down: Boolean) -> Unit)? = null
+    /**
+     * 鼠标按键：x/y 已归一化到画面内容矩形（0..10000）；down=true 按下。
+     * [fromDoubleTap] = 这一下是双击的第二下（手势层判定，DESK-05），
+     * 发送层据此省掉第二次定位帧，让 Windows 合成双击。
+     */
+    var onButton: ((button: String, x: Int, y: Int, down: Boolean, fromDoubleTap: Boolean) -> Unit)? = null
 
     /** 滚轮：delta 为 120 的倍数（正 = 向上滚）；x/y 为滚轮发生时的归一化光标位置。 */
     var onWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
@@ -82,9 +86,6 @@ class InputPadView(context: Context) : View(context) {
      * 缩放是**本端**行为（只改画面摆放与落点映射），不发任何协议消息——远端分辨率没变。
      */
     var onZoom: ((focusX: Float, focusY: Float, factor: Float) -> Unit)? = null
-
-    /** 双击（本地缩放）：落点为本 View 像素。远端照常收到那一下点按，缩放只是额外效果。 */
-    var onDoubleTap: ((x: Float, y: Float) -> Unit)? = null
 
     /**
      * 双指拖动是平移本端视口还是滚远端页面：由宿主按「放大到有得挪了吗」每帧同步。
@@ -271,9 +272,9 @@ class InputPadView(context: Context) : View(context) {
         }
         tracker.onMove = { dx, dy -> onMove?.invoke(dx, dy) }
         tracker.onPan = { dx, dy -> onPan?.invoke(dx, dy) }
-        tracker.onButton = { button, x, y, down ->
+        tracker.onButton = { button, x, y, down, fromDoubleTap ->
             val point = normalize(x, y)
-            if (point != null) onButton?.invoke(button, point.first, point.second, down)
+            if (point != null) onButton?.invoke(button, point.first, point.second, down, fromDoubleTap)
             invalidate()
         }
         tracker.onWheel = { delta, x, y ->
@@ -289,7 +290,6 @@ class InputPadView(context: Context) : View(context) {
             invalidate()
         }
         tracker.onRelease = { onRelease?.invoke() }
-        tracker.onDoubleTap = { x, y -> onDoubleTap?.invoke(x, y) }
         // 定性那一刻落一行日志：onWheel/onZoom 只在真发帧时响，照不出「被判成缩放所以没有滚轮」
         // 这一层，而这正是 2026-11-28 用户报「双指拖动滚不动」的最可能形态。
         tracker.onDecide = { verdict, pinch, scroll ->

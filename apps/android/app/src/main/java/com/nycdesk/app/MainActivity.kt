@@ -24,6 +24,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.SystemClock
 import android.window.OnBackInvokedDispatcher
 import android.text.Editable
@@ -296,6 +300,9 @@ private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
  */
 private const val AUTO_RECONNECT_MAX = 3
+
+/** 同一波触发（回前台 + 网络监听注册补发）的去重窗口：窗口内只有第一条排进退避链。 */
+private const val RECONNECT_DEDUP_MS = 2000L
 
 class MainActivity : Activity() {
     // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
@@ -1103,6 +1110,9 @@ class MainActivity : Activity() {
     /// 本次连接允许使用的配置层会话 pin（只在「当前地址就是配置层地址」时非空）。
     private var sessionPinsForConnect: List<String> = emptyList()
 
+    /** 本次连接尝试用的配对码：只在会话建立（enterRealSession）后才落盘为「上次成功的码」（CON-05）。 */
+    private var lastAttemptedPairCode: String? = null
+
     // 可选 SRP 配对码：仅在被控端开启 --require-code 时提供；走信令的默认路径留空（配对码只做 lookup）。
     // 这是 native/client/main.cpp:536-539 的口径——信令路径与直连 SRP 路径互斥。
     private var srpCode: String? = null
@@ -1181,6 +1191,15 @@ class MainActivity : Activity() {
         loadDirectBook()
         loadConnectionHistory()
         prefillFromIntent()
+        // 信令页上次成功用的配对码（CON-05）：退出重进后预填，连接不再要求重新配对。
+        // intent 预填优先（自动化入口不被盖掉）；宿主改过码时预填会得到「配对码没对上」，
+        // 重输即更新。
+        if (connectStringInput.text.isNullOrBlank()) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(KEY_LAST_PAIR_CODE, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { connectStringInput.setText(it) }
+        }
         wireEvents()
         renderState()
         loadDeviceIdentity()
@@ -5814,8 +5833,9 @@ class MainActivity : Activity() {
                 requestViewportReport()
             }
 
-            // 双击：1x ↔ 2x（以落点为中心），双击后不抬手接着上下拖 = 连续缩放。
-            pad.onDoubleTap = { x, y -> toggleZoomAt(x, y) }
+            // 双击不再触发本地缩放（2026-12-15 验收判据：双击要打开文件/图标，与缩放互斥；
+            // 缩放保留双指捏合与胶囊回 1x）—— 双击的第二下现在照常发按键帧，且带
+            // fromDoubleTap 让发送层省掉第二次定位帧（DESK-05）。
 
             // 鼠标按键：tap→左键，长按→右键。Button 名称来自 InputPadView（协议 MouseButton 口径）。
             //
@@ -5823,11 +5843,15 @@ class MainActivity : Activity() {
             //   * 绝对：按键帧带上指尖落点（光标此刻就在那儿，帧里的坐标只是复述）；
             //   * 相对：按键帧的坐标是「当前光标位置的复述」，绝不塞指尖坐标 —— 否则每次点击
             //     都会先把光标拽到手指处再按，用户看到的是「一点就偏」。
-            pad.onButton = { button, x, y, down ->
+            pad.onButton = { button, x, y, down, fromDoubleTap ->
                 lastPoint = NormalizedPoint(x, y)
                 // 按键帧单独留痕：真机验收要按 host 日志数 down/up 的配对，
                 // 而「谁发的这一帧」（手势 / 三指轻触 / 锁存）只有这一侧说得清。
-                Log.i("NYCDESK", "gesture_out=button button=" + button + " down=" + down + " at=" + x + "," + y)
+                Log.i(
+                    "NYCDESK",
+                    "gesture_out=button button=" + button + " down=" + down +
+                        " double=" + fromDoubleTap + " at=" + x + "," + y,
+                )
                 val s = session
                 val action = if (down) "按下" else "抬起"
                 if (s == null) {
@@ -5837,7 +5861,7 @@ class MainActivity : Activity() {
                     inputExecutor.execute {
                         try {
                             if (absolute) {
-                                s.sendClick(NormalizedPoint(x, y), button, down)
+                                s.sendClick(NormalizedPoint(x, y), button, down, fromDoubleTap)
                             } else {
                                 s.sendButtonPreservingCursor(button, down)
                             }
@@ -5953,6 +5977,15 @@ class MainActivity : Activity() {
 
         /// 上面那条 pin 属于哪个端点（host:port）。换被控端必须换 pin，对账靠它。
         const val KEY_SESSION_PIN_ADDR = "session_pin_addr"
+
+        /**
+         * 信令模式上次**成功**使用的配对码（CON-05 信任持久化）：退出重进后预填连接框，
+         * 用户点一次连接即可，不再要求重新配对。宿主侧的配对码是持久设置（desktop
+         * settings 的 controlled.pairCode），记住的码跨会话仍有效；用户在宿主上改码后
+         * 这里会得到「配对码没对上」，重输一次即更新 —— 与换 pin 的处置一致。
+         * 直连模式不落这里：它有自己的 pin 簿（KEY_DIRECT_PIN，按 host:port 对账）。
+         */
+        const val KEY_LAST_PAIR_CODE = "last_pair_code"
 
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
@@ -6346,15 +6379,29 @@ class MainActivity : Activity() {
      *   2) 服务器从哪来只剩两处：串里，或**列表里选中的那一台**——没有第三个输入框能改它；
      *   3) 缺服务器/缺码/缺 pin 时给一句能照着做的提示，而不是让人去猜该填哪个框。
      */
-    /** 回前台自动重连：连着过、且不是用户主动断开的，就按上次的参数重试。 */
-    private fun maybeAutoReconnectOnForeground() {
+    /**
+     * 自动重连（会话断开后的自愈入口）：连着过、且不是用户主动断开的，就按上次的参数重试。
+     *
+     * 两条触发路共用这一个入口与同一条退避链（1s → 2s → 4s，成功连上时归零）：
+     *  1. 回前台（[onStart]）—— 切后台期间 socket 被系统掐断的场景（2026-12-16 用户报）；
+     *  2. 网络恢复（[networkReconnectCallback]）—— Wi-Fi 在**前台期间**断/恢复的场景
+     *     （STAB-03：旧实现只有第 1 条，网好了画面也不回来，只能手动重连）。
+     *
+     * [reason] 只进日志/界面留痕，便于验收时分辨这一试是哪条路触发的。
+     */
+    private fun maybeAutoReconnect(reason: String) {
         if (!hadSession) return
         if (userClosedSession) return
         if (connected || busy) return
         if (autoReconnectAttempt >= AUTO_RECONNECT_MAX) return
+        // 同一波触发只排一次：注册网络监听时系统会对已在线的网络立刻补发一次 onAvailable，
+        // 与 onStart 的显式重连撞在同一个瞬间 —— 不去重会把 3 次预算两次烧在同一家。
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastReconnectScheduleAtMs < RECONNECT_DEDUP_MS) return
+        lastReconnectScheduleAtMs = now
         autoReconnectAttempt += 1
         val delayMs = 1000L shl (autoReconnectAttempt - 1) // 1s → 2s → 4s
-        note("回前台：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
+        note("$reason：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
         main.postDelayed({
             // 四个条件缺一不可（连接态/忙/有过会话/非用户主动关），拆开反而各成一坨布尔。
             @Suppress("ComplexCondition")
@@ -6362,6 +6409,49 @@ class MainActivity : Activity() {
                 attemptConnect(simulated = false)
             }
         }, delayMs)
+    }
+
+    private var lastReconnectScheduleAtMs = -RECONNECT_DEDUP_MS
+
+    /**
+     * 网络恢复监听（STAB-03 的触发器 2）：网络重新可用时，若会话断着且非用户主动关，
+     * 走 [maybeAutoReconnect] 补试。注册/注销与前台生命周期绑定（[onStart]/[onStop]），
+     * 后台期间的网络恢复交给回前台那条路。onAvailable 的到达线程不作承诺，一律 post 回主线程。
+     */
+    private val networkReconnectCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            main.post { maybeAutoReconnect("网络恢复") }
+        }
+    }
+
+    private var networkReconnectWatchRegistered = false
+
+    private fun registerNetworkReconnectWatch() {
+        if (networkReconnectWatchRegistered) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                networkReconnectCallback,
+            )
+            networkReconnectWatchRegistered = true
+        } catch (e: Exception) {
+            // 注册失败不拦前台：自动重连还有「回前台」那条路，监听只是多一层保险。
+            note("网络恢复监听注册失败：${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkReconnectWatch() {
+        if (!networkReconnectWatchRegistered) return
+        networkReconnectWatchRegistered = false
+        try {
+            getSystemService(ConnectivityManager::class.java)
+                ?.unregisterNetworkCallback(networkReconnectCallback)
+        } catch (_: Exception) {
+            // 注销失败唯一可能来自"本就没注册成功"，无需处理。
+        }
     }
 
     private fun attemptConnect(simulated: Boolean) {
@@ -6408,6 +6498,9 @@ class MainActivity : Activity() {
             showError("请输入配对码：${ConnectCode.expectedForm()}")
             return
         }
+        // 记下本次尝试用的码：只有在会话真正建立（enterRealSession）后才落盘为
+        // 「上次成功的配对码」（CON-05）——失败连接的码绝不能记。
+        lastAttemptedPairCode = code
         if (!ConnectCode.isValid(code)) {
             showError("配对码格式不对（${ConnectCode.display(code)}）：${ConnectCode.expectedForm()}")
             return
@@ -8058,6 +8151,17 @@ class MainActivity : Activity() {
             is SessionClient.SrpResult.Failed -> false
             is SessionClient.SrpResult.NotRequired, null -> if (directOpened == null) sig0SrpState() else null
         }
+        // 会话真正建立了才记「上次成功的配对码」（CON-05 信任持久化）：退出重进后预填，
+        // 不再要求重新配对。只记信令路径（直连的 pin 有自己的簿：KEY_DIRECT_PIN），
+        // 且 SRP 明确失败时不记 —— 失败的码记下来等于下次连上别人的会话。
+        if (sig != null && srpOk != false) {
+            lastAttemptedPairCode?.takeIf { it.isNotBlank() }?.let { code ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LAST_PAIR_CODE, code)
+                    .apply()
+            }
+        }
         val srpLabel = when (srpOk) {
             true -> " · SRP-6a 已验"
             false -> " · SRP 失败"
@@ -8877,45 +8981,7 @@ class MainActivity : Activity() {
     /** 屏上每个 dp 多少像素：手势的手感参数（24dp 橡皮筋、600dp/s 边缘平移）都是 dp 口径。 */
     private val density: Float get() = resources.displayMetrics.density
 
-    /**
-     * 双击：**适应窗口 ⇄ 1:1 原生像素**（VNC/RDP 客户端的标准交互，ToDesk 的「原始比例」同义）。
-     *
-     * 为什么不再是 1x ↔ 2x：2x 在"整屏降分辨率"的旧链路上只是把已经小了 2.4 倍的图放大，
-     * 文字照样糊；用户真正想要的是「看清原始像素」，而那就是 1:1。放大态双击回适应窗口
-     * （用户的心理模型是「再点一下收回来」）。
-     *
-     * 双击之后**立刻上报**：1:1 意味着可视区缩到了屏幕像素那么多，被控端只有按新窗口裁剪
-     * 才能给出原生像素；不上报的话用户看到的是"画面对着编码帧 1:1、但帧本身是缩过的"。
-     */
-    private fun toggleZoomAt(x: Float, y: Float) {
-        // 双击是**离散**的几何变化（不是手势流），本地变换与上报都在这一拍完成。
-        noteLocalTransform("doubletap")
-        val target = if (viewport.isPannable) {
-            null
-        } else {
-            viewport.scaleForActualSize(stage.width.toDouble(), stage.height.toDouble())
-        }
-        if (target == null) {
-            viewport.reset()
-        } else {
-            viewport.applyPinch(
-                stage.width.toDouble(), stage.height.toDouble(),
-                x.toDouble(), y.toDouble(),
-                target / viewport.scale,
-            )
-        }
-        planner.reset()
-        refreshGeometry()
-        finishGesture()
-        requestViewportReport()
-        Log.i(
-            "NYCDESK",
-            "gesture_out=double_tap mode=${if (target == null) "fit" else "actual"}" +
-                " scale=${String.format(Locale.US, "%.2f", viewport.scale)}",
-        )
-    }
-
-    /** 一键回 1x 并居中（胶囊的点击目标，与双击缩回的语义一致）。 */
+    /** 一键回 1x 并居中（胶囊的点击目标）。 */
     private fun resetZoomToFit() {
         noteLocalTransform("reset")
         viewport.reset()
@@ -10541,7 +10607,9 @@ class MainActivity : Activity() {
         // 用户 2026-12-16：「切换再返回会直接断联，需要重新连接」。
         // 根因：切后台期间 socket 被系统掐断，回前台只重画界面、不重建会话。
         // 这里补一条**回前台探活 + 自动重连**：只在「上次是连着、且不是用户主动断开」时才做。
-        maybeAutoReconnectOnForeground()
+        maybeAutoReconnect("回前台")
+        // 前台期间 Wi-Fi 断/恢复的自愈触发器（STAB-03）：与回前台那条共用退避链与去重窗口。
+        registerNetworkReconnectWatch()
         // 被控端可能是在后台被通知栏「点按断开」停掉的：回到前台必须重画一次被控页，
         // 否则用户看到的还是「被控中」而端口早已关闭。
         if (::hostEngine.isInitialized) renderControlled()
@@ -10557,6 +10625,8 @@ class MainActivity : Activity() {
         if (busy) connectWentBackground = true
         // 后台期间预算是停住的：用户切走的那几秒不该算成「对端没回应」（COL-259）。
         ActiveBudget.pause()
+        // 网络恢复监听随前台生命周期注销：后台的网络恢复交给回前台那条路。
+        unregisterNetworkReconnectWatch()
         releaseMouseButtons("background")
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()

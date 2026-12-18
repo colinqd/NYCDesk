@@ -29,6 +29,10 @@ class InputCoalescer {
     var sentMoves: Long = 0L
         private set
 
+    /** 累计被主动丢弃的待发移动帧数（目前只有一种来源：双击第二下的手抖，见下）。 */
+    var discardedMoves: Long = 0L
+        private set
+
     /** 当前待发条数（0 或 1）：断言「有界」用的就是这个数。 */
     val pendingCount: Int
         get() = if (pendingMove == null) 0 else 1
@@ -64,5 +68,17 @@ class InputCoalescer {
     /** 任何非移动帧入队前调用：先把移动交出去，保证「按下/抬起」不会越过它前面的定位帧。 */
     fun flush(accept: (String) -> Boolean) {
         drain(accept)
+    }
+
+    /**
+     * 主动丢弃待发的移动帧（双击第二下专用，DESK-05）：那一段"移动"是两次按下之间的
+     * 手抖，发出去就把光标挪离第一次按下的位置，Windows 的双击判定随之失效 ——
+     * 双击语义要的就是「光标停在第一下的确切位置上连按两次」。
+     */
+    fun discardPendingMove() {
+        if (pendingMove != null) {
+            pendingMove = null
+            discardedMoves++
+        }
     }
 }

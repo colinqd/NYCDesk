@@ -493,7 +493,8 @@ object Msg {
         )
 
     /**
-     * 一次点击要发的两帧，**顺序即语义**：先绝对 `MouseMove` 声明落点，再 `MouseButton`。
+     * 一次点击**按下**时要发的两帧，**顺序即语义**：先绝对 `MouseMove` 声明落点，再 `MouseButton`。
+     * （抬起只发按键帧，不发定位帧 —— 见 `SessionClient.sendClick`；双击的第二下同理。）
      *
      * 为什么第一帧不是冗余：宿主从不读按钮帧里的坐标（见 `docs/contracts.md` §4.1.1 与
      * `native/common/src/input/input_pipeline.cpp:113-126`），它只把「上一条 MouseMove」
