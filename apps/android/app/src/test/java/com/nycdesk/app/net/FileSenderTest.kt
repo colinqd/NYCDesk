@@ -122,6 +122,36 @@ class FileSenderTest {
     }
 
     @Test
+    fun `同一实例完成一次后第二次 offer 必须重新出发并走到 Done`() {
+        // R-01：控制器按连接复用同一个 FileSender。终态之后还能再 offer 是"同一会话传第二份"
+        // 的前提；旧实现直接 return false 且 failure 仍是 null，调用方连一行失败记录都没有。
+        val transport = TestFileTransport()
+        var issued = 0
+        val sender = FileSender(transport, { 0L }, newTransferId = { "t-${++issued}" })
+        val first = MemorySource(size = 1024, name = "a.bin")
+        assertTrue(sender.offer(first, sha))
+        sender.onAccept(FileInbound.Accept("t-1", 0, FileMsg.CHUNK_BYTES.toLong()))
+        var guard = 0
+        while (!sender.awaitingVerify && guard++ < 64) sender.pump()
+        sender.onAccept(FileInbound.Accept("t-1", 1024, 0))
+        assertEquals(FileSender.State.Done, sender.state)
+
+        val second = MemorySource(size = 1024, name = "b.bin")
+        assertTrue("终态之后第二份必须能出发", sender.offer(second, sha))
+        assertEquals(FileSender.State.Offering, sender.state)
+        assertEquals("b.bin", sender.name)
+        assertEquals("t-2", sender.transferId)
+        assertNull("上一份的结局不许带进新一份", sender.failure)
+
+        sender.onAccept(FileInbound.Accept("t-2", 0, FileMsg.CHUNK_BYTES.toLong()))
+        guard = 0
+        while (!sender.awaitingVerify && guard++ < 64) sender.pump()
+        sender.onAccept(FileInbound.Accept("t-2", 1024, 0))
+        assertEquals("第二份也必须走到 Done", FileSender.State.Done, sender.state)
+        assertTrue("第二份的源文件结束时要关掉", second.closed)
+    }
+
+    @Test
     fun `对端拒绝后状态是 Failed 且原因落在 failure 上`() {
         val transport = TestFileTransport()
         val sender = sender(transport)

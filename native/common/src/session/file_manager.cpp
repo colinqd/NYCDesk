@@ -664,6 +664,7 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
 }
 
 bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
+                                   const std::string& dest_dir_absolute,
                                    protocol::ErrorCode* failure_code, std::string* detail) {
   for (std::size_t i = 0; i < request.sources.size(); ++i) {
     const BrowseEntryTarget source = ResolveBrowseEntry(root_, request.sources[i]);
@@ -682,13 +683,10 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
       *detail = "copying a directory requires recursive=true";
       return false;
     }
-    const BrowseTarget dest = ResolveBrowseDirectory(root_, request.dest_dir);
-    if (dest.failure != BrowseFailure::None) {
-      *failure_code = BrowseFailureCode(dest.failure);
-      *detail = dest.detail;
-      return false;
-    }
-    if (BrowsePathWithin(source.absolute, dest.absolute)) {
+    // 目标目录在 OnCopyStart 里已经解析过一次：多源复制时逐源重解就是 N 次 syscalls +
+    // N 次符号链接解析，而且两次解析之间的结果变化会让「是否复制进自己里面」与真正的
+    // 落点不是同一个目录。
+    if (BrowsePathWithin(source.absolute, dest_dir_absolute)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       *detail = "cannot copy a directory into itself";
       return false;
@@ -701,13 +699,18 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
       *detail = "cannot determine the source file name";
       return false;
     }
-    root.dest_absolute = (fs::u8path(dest.absolute) / fs::u8path(root.name)).u8string();
+    root.dest_absolute = (fs::u8path(dest_dir_absolute) / fs::u8path(root.name)).u8string();
     job_->roots.push_back(root);
     if (!EnumerateTree(source.absolute, source.relative, "", true,
                        static_cast<std::uint32_t>(i), detail)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       return false;
     }
+  }
+  // 总字节只在枚举全部结束时算一次：进度回调每 200ms 一条，就在回调里遍历 20 万个条目
+  // 求和等于每秒 5 次 20 万次累加，而它与复制共用同一个会话线程，直接吃掉复制吞吐。
+  for (const CopyItem& item : job_->items) {
+    job_->bytes_total += item.size;
   }
   return true;
 }
@@ -754,7 +757,7 @@ bool FileManager::OnCopyStart(const protocol::FileCopyStart& request,
   job_ = std::move(job);
   std::string detail;
   protocol::ErrorCode failure = protocol::ErrorCode::FileAccessDenied;
-  if (!EnumerateSources(request, &failure, &detail)) {
+  if (!EnumerateSources(request, job_->dest_dir_absolute, &failure, &detail)) {
     job_.reset();
     SetFailure(failure, detail, &response->error_code, &response->message);
     return false;
@@ -1131,10 +1134,7 @@ void FileManager::EmitProgress(std::uint64_t now_ms, bool force,
   progress.entries_done = job_->entries_done;
   progress.entries_total = static_cast<std::uint32_t>(job_->items.size());
   progress.bytes_done = job_->bytes_done + job_->current_file_bytes;
-  progress.bytes_total = 0;
-  for (const CopyItem& item : job_->items) {
-    progress.bytes_total += item.size;
-  }
+  progress.bytes_total = job_->bytes_total;
   progress.current = job_->current_relative;
   progress.failed = job_->failed;
   on_progress(progress);
@@ -1151,10 +1151,7 @@ void FileManager::FinishJob(const DoneSink& on_done, bool ok, bool partial) {
   done.entries_done = job_->entries_done;
   done.entries_total = static_cast<std::uint32_t>(job_->items.size());
   done.bytes_done = job_->bytes_done;
-  done.bytes_total = 0;
-  for (const CopyItem& item : job_->items) {
-    done.bytes_total += item.size;
-  }
+  done.bytes_total = job_->bytes_total;
   done.failures = job_->failures;
   job_.reset();
   if (on_done) {
