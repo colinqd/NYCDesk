@@ -202,11 +202,12 @@ class SessionClient(
     private var qos: SessionQos = SessionQos()
 
     /**
-     * 收到的帧总数（媒体 + 控制）。
+     * 收到的**非心跳**帧数（媒体 + 控制）。
      *
      * 存在的理由只有一个：SRP 等待期要能分辨"对端在正常说话"与"对端一声不响"。
      * 要求配对的宿主在握手完成前**不发任何业务消息**（host_runner 的顺序：先 RunHostHandshake，
-     * 再想视频/输入），所以"收到帧"本身就是"这个宿主没开 --require-code"的证据。
+     * 再想视频/输入）。空帧是保活，任何时刻都可能插进来，所以它不能算"对端说了话"——
+     * 否则一次心跳就能把"该配对的握手"误判成"对端没开 --require-code"。
      */
     @Volatile
     private var framesReceived: Int = 0
@@ -530,7 +531,7 @@ class SessionClient(
 
     /** 分流一条完整帧：媒体包按**流号**喂各自的组帧器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
-        framesReceived++
+        if (frame.isNotEmpty()) framesReceived++
         if (MediaHeader.isMedia(frame)) {
             // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
             mediaBytes += frame.size.toLong()
@@ -1049,6 +1050,15 @@ class SessionClient(
         /** 流号（schema_rev 21 的 media header）：0 = 桌面，1 = 摄像头。两路各自独立组帧。 */
         const val STREAM_DESKTOP = 0
         const val STREAM_CAMERA = 1
+
+        /**
+         * 「配对码握手还没开始，对端就先发了业务帧」的稳定标记（R-12）。
+         *
+         * 它要一路走到界面：这既不是"码错了"也不是"超时"，用户下一步该做的是确认连的是
+         * 自己的机器、以及把被控端升级到当前版本。分类散在 Activity 与 DirectLink 两处，
+         * 所以标记只能有一份定义。
+         */
+        const val SRP_DOWNGRADE = "SRP_DOWNGRADE"
 
         /** 序号跳空的"不合理"阈值：300 帧 ≈ 10 秒 @30fps，远大于真实抖动、远小于重连跳变。 */
         private const val MAX_PLAUSIBLE_GAP = 300L
@@ -1741,19 +1751,19 @@ class SessionClient(
 
     // ---------- SRP-6a 会话握手（可选，仅对端开启 --require-code 时使用）----------
 
-    /** 握手结果；成功前不得进入输入/视频路径（对齐 host_runner 的安全纪律）。 */
+    /**
+     * 握手结果；成功前不得进入输入/视频路径（对齐 host_runner 的安全纪律）。
+     *
+     * 只有「通过」与「失败」两态：以前还有一态 `NotRequired`（对端先发了业务消息 =
+     * 它没开 --require-code，本端放行一个未认证会话）。那一态在有配对码、无 pin 的组合下
+     * 就是一条降级通道——没有 pin 时身份只剩 SRP，中间人抢先回一帧任意 JSON 就能让本端
+     * 跳过认证（R-12）。要配对的宿主在握手完成前不发任何业务帧，所以只要本端手里有码，
+     * 这个状态就没有任何正当来源；无码的会话根本不会走到这里（见
+     * [com.nycdesk.app.net.SessionChannel] 的 runSrp）。宁可少一个状态，也不要留一条
+     * 默认关着、需要时就能被打开的路。
+     */
     sealed class SrpResult {
         object Ok : SrpResult()
-
-        /**
-         * 对端**没有要求**配对码（已经在发业务消息了）。
-         *
-         * 为什么要单独一个状态而不是"失败后继续"：把"宿主没开 --require-code"和
-         * "宿主开了但握手出错"混成一个分支，等于让真正的认证失败也能走到会话里
-         * —— 那正是本仓库三令五申不许的静默降级。调用方拿到 NotRequired 必须在日志里
-         * 明写一行，让事后能看出"这次会话没有做配对码认证"。
-         */
-        object NotRequired : SrpResult()
         data class Failed(val reason: String) : SrpResult()
     }
 
@@ -1814,10 +1824,14 @@ class SessionClient(
 
         // 拍 2：读 AUTH_CHALLENGE（必须有 server_B）。
         //
-        // 为什么不是一次 readFrameTimeout(timeoutMs)：要求配对的宿主在握手完成前不发任何业务
-        // 消息，而不配对的宿主会立刻推视频/统计 —— 一次阻塞读会把"对端根本没开配对"拖成
-        // 整整 10 秒的空等，然后报一句"超时"。切片轮询让我们在收到**任何**业务帧时立刻
-        // 判定 NotRequired，会话照常继续（用户看到的是画面，不是超时）。
+        // 为什么切片轮询而不是一次 readFrameTimeout(timeoutMs)：要求配对的宿主在握手完成前
+        // 不发任何业务帧，于是"一直没到"必须能按时限报出来，而不是把一次坏链路拖成 10 秒空等。
+        //
+        // 但"先到了别的东西"在这一拍只有一个正当解释：**对面不是那台在等配对的被控端**。
+        // 当前版本的主控端/被控端在握手完成前一条业务帧都不发。以前这里判成 NotRequired 放行，
+        // 于是有配对码、无 pin 的会话（身份只剩 SRP）可以被人抢先回一帧任意 JSON 降级成
+        // "不需要认证"（R-12）。降级不是兼容，是把认证做成可选：这一拍只要不是 challenge
+        // 就断开并报 AUTH_FAILED，理由（含标记）一路到界面。
         val framesBefore = framesReceived
         val deadline = System.currentTimeMillis() + timeoutMs
         var challengeWire: String? = null
@@ -1827,20 +1841,23 @@ class SessionClient(
             val wire = try {
                 readFrameTimeout(minOf(250L, remaining).toInt())
             } catch (e: EOFException) {
-                // 对端已经先发过业务帧（= 它没要求配对），随后才关链路：那说明它**不要** SRP，
-                // 不是握手失败。这条顺序在真机上也会出现（宿主发完一帧就被用户关掉），
-                // 判成 Failed 会把一次正常的"对端不需要配对"报成认证问题。
-                if (framesReceived > framesBefore) return SrpResult.NotRequired
+                // 先收到业务帧、随后对端关链：同样是"该配对却没给 challenge"，
+                // 不许因为对端先关了链路就把它判轻。
+                if (framesReceived > framesBefore) return srpDowngradeFailure()
                 return SrpResult.Failed("握手期间通道被对端关闭：${e.message}")
             }
-            if (wire == null) {
-                if (framesReceived > framesBefore) return SrpResult.NotRequired
+            // 就地消费掉的推送（stats / cursor / ack）不会进 pending，`wire` 可能是它们**之后**
+            // 那一帧；所以"先到的是不是 challenge"只能按帧数判，不能只看手上这条。
+            if (framesReceived - framesBefore > 1) return srpDowngradeFailure()
+            // null = 这一拍没读到；"" = 保活空帧。两者都不是"对端说了话"，继续等。
+            if (wire.isNullOrEmpty()) {
+                if (framesReceived > framesBefore) return srpDowngradeFailure()
                 continue
             }
-            if (isAuthChallenge(wire)) challengeWire = wire else return SrpResult.NotRequired
+            if (isAuthChallenge(wire)) challengeWire = wire else return srpDowngradeFailure()
         }
         val challengeText = challengeWire
-            ?: return SrpResult.Failed("等待 auth_challenge 超时（对端可能未开启 --require-code）")
+            ?: return SrpResult.Failed("等待 auth_challenge 超时（对端没有按配对流程回应）")
         val challenge = try {
             parseChallenge(challengeText)
         } catch (e: Exception) {
@@ -1893,6 +1910,20 @@ class SessionClient(
         // 症状就是「start 缺少 proof_m2」（本机 HostSessionTest 11 条用例一起红过）。
         (root["cursor_baked"] as? Boolean)?.let { onSessionStart?.invoke(it) }
         return SrpResult.Ok
+    }
+
+    /**
+     * 有配对码的会话在 auth_challenge 之前收到业务帧：**关链**并报 AUTH_FAILED（R-12）。
+     *
+     * 关链是这条判据的一半。只返回失败、把"要不要继续用这条连接"留给调用方，等于留了一条
+     * "忘了关就能继续用未认证会话"的路；关掉之后写路径是终态，输入帧一律出不去
+     * （[enqueueFrame] 对死链路的输入帧直接丢弃，不会悄悄写进没人收的队列）。
+     */
+    private fun srpDowngradeFailure(): SrpResult.Failed {
+        try { close() } catch (_: Exception) { }
+        return SrpResult.Failed(
+            "AUTH_FAILED：对端在 auth_challenge 之前发了业务帧，本次连接未认证，已断开（$SRP_DOWNGRADE）",
+        )
     }
 
     /**

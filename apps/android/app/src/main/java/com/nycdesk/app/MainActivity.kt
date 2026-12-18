@@ -8015,6 +8015,9 @@ class MainActivity : Activity() {
                     }
                     showError(
                         when {
+                            detail.contains(SessionClient.SRP_DOWNGRADE) ->
+                                "本次连接没有通过身份确认：对端在配对码握手之前先发了画面/统计数据，已断开。" +
+                                    "确认连的是你自己的机器；如果一直这样，把被控端升级到当前版本后重连。"
                             // 码相关失败单独给口径：随机码一次性、自设码长期有效。
                             // 混进「连接失败：<原始异常>」里，用户只会看到一串码。
                             // RATE_LIMITED 也走这里（2026-12-10，COL-242）：它的文案带「配对码」，
@@ -8200,11 +8203,9 @@ class MainActivity : Activity() {
             Log.w(TAG, "auth mode=refused reason=session_identity_missing")
             throw e
         }
-        // 同一条审计的另一半：这次会话凭什么是可信的（SRP 认过 / 对端没要求 / 没有码）。
+        // 同一条审计的另一半：这次会话凭什么是可信的（SRP 认过 / 没有码）。
         when (opened.srp) {
             is SessionClient.SrpResult.Ok -> Log.i(TAG, "auth mode=srp role=client")
-            is SessionClient.SrpResult.NotRequired ->
-                Log.w(TAG, "auth mode=unauthenticated reason=host_sent_traffic_before_challenge")
             is SessionClient.SrpResult.Failed -> Unit // open() 已经抛出了失败原因
             null -> Log.w(TAG, "auth mode=unauthenticated reason=no_pair_code")
         }
@@ -8348,7 +8349,7 @@ class MainActivity : Activity() {
         val srpOk: Boolean? = when (val srp = directOpened?.srp) {
             is SessionClient.SrpResult.Ok -> true
             is SessionClient.SrpResult.Failed -> false
-            is SessionClient.SrpResult.NotRequired, null -> if (directOpened == null) sig0SrpState() else null
+            null -> if (directOpened == null) sig0SrpState() else null
         }
         // 会话真正建立了才记「上次成功的配对码」（CON-05 信任持久化）：退出重进后预填，
         // 不再要求重新配对。只记信令路径（直连的 pin 有自己的簿：KEY_DIRECT_PIN），

@@ -208,6 +208,9 @@ object DirectLink {
                 detail.contains("TLS_CERT_") ->
                 "被控端 ${target.addr} 的证书不可用（${e.javaClass.simpleName}），已拒绝连接。" +
                     "如果确实是你换了证书，请在「详情」里清除这台机器的直连身份后重连。"
+            detail.contains(SessionClient.SRP_DOWNGRADE) ->
+                "被控端 ${target.addr} 在配对码握手之前先发了画面/统计数据：本次连接无法确认它不是" +
+                    "冒充的，已断开。确认它就是自己的机器；如果一直这样，把被控端升级到当前版本再连。"
             detail.contains("AUTH_FAILED") || detail.contains("PAIR_CODE") ->
                 "配对码不对：被控端 ${target.addr} 拒绝了这个码。确认手机上的码与被控端显示的一致" +
                     "（旧的 6 位数字码仍然可用）。"

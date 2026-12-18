@@ -5,7 +5,9 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -32,15 +34,18 @@ class SessionChannelTest {
 
     private fun candidate(port: Int) = Candidate(addr = "127.0.0.1", port = port, proto = "tcp", kind = "host", priority = 1)
 
-    /** 不要求配对的宿主：握手后立刻说业务话 —— 客户端据此判定 SRP `NotRequired`。 */
+    /** 宿主推的统计帧：`target_kbps` 是客户端本该就地消费进自适应目标的那一项。 */
     private val statsFrame = """{"fps":30,"bitrate_kbps":8000,"target_kbps":1434,"target_fps":15}"""
 
     @Test
-    fun emptyPinWithPairingCode_entersTlsInsteadOfPlaintext() {
+    fun emptyPinWithPairingCode_entersTlsAndRunsSrp() {
+        // 空 pin + 码：TLS 不钉身份，身份只剩 SRP —— 所以假宿主这里必须**真的**演一遍
+        // 握手（出挑战、验 M1、回 M2）。R-12 之前这条用例让假宿主先推一帧统计就算通过，
+        // 那正好把"未认证也能连上"写成了期望值。
         TlsTestServer(
             "selfsigned.pem",
             "selfsigned.key",
-            afterHandshake = { socket -> TlsTestServer.writeFrame(socket, statsFrame) },
+            afterHandshake = { socket -> SrpHostScript.serve(socket, "123456") },
         ).use { server ->
             val opened = SessionChannel.open(
                 candidate = candidate(server.port),
@@ -53,9 +58,88 @@ class SessionChannelTest {
             try {
                 assertEquals("空 pin + 码必须仍然握 TLS：$opened", "TLSv1.3", opened.client.negotiatedProtocol)
                 assertEquals("不钉身份也要留下对端指纹：${opened.client.verifiedPin}", selfSignedPin, opened.client.verifiedPin)
-                assertTrue("这一次真的走了 SRP 分支：${opened.srp}", opened.srp is SessionClient.SrpResult.NotRequired)
+                assertEquals("这一次必须真的跑完 SRP：${opened.srp}", SessionClient.SrpResult.Ok, opened.srp)
                 assertTrue("界面要写清凭什么信对端：${opened.label}", opened.label.contains("配对码认证"))
                 assertFalse("没有 pin 就不许写「pin 已校验」：${opened.label}", opened.label.contains("pin 已校验"))
+            } finally {
+                opened.client.close()
+            }
+        }
+    }
+
+    /**
+     * 有码却不给 challenge（R-12）：宿主在握手完成前先推一帧统计 → 断开 + 可见原因。
+     *
+     * 这里断言的是**产品入口**（[SessionChannel.open]）而不是 [SessionClient] 自己：
+     * 用户看到的那句话、链路真的被丢掉，都发生在这一层。前者靠异常里带 `SRP_DOWNGRADE`
+     * （界面按它给"确认是你自己的机器 / 升级被控端"的口径），后者靠宿主侧看到 EOF。
+     */
+    @Test
+    fun hostTrafficBeforeChallenge_isRefusedInsteadOfUnauthenticatedSession() {
+        TlsTestServer(
+            "selfsigned.pem",
+            "selfsigned.key",
+            afterHandshake = { socket -> TlsTestServer.writeFrame(socket, statsFrame) },
+        ).use { server ->
+            try {
+                SessionChannel.open(
+                    candidate = candidate(server.port),
+                    configuredPins = emptyList(),
+                    typedPin = "",
+                    fromLookup = null,
+                    pairingCode = "123456",
+                    allowPlaintext = false,
+                )
+                fail("有配对码时，先到的业务帧不许变成一次未认证会话")
+            } catch (e: IOException) {
+                val reason = e.message.orEmpty()
+                assertTrue("要报成认证失败：$reason", reason.contains("AUTH_FAILED"))
+                assertTrue("要带可分类的降级标记：$reason", reason.contains(SessionClient.SRP_DOWNGRADE))
+            }
+        }
+    }
+
+    /**
+     * 没有配对码的会话本来就不做 SRP：宿主直接推统计（老行为）必须照常可用。
+     *
+     * R-12 收紧的是"手里有码却不给挑战"，不是"这条链路必须做配对码认证"。这条用例把边界钉在
+     * 产品入口上：pin 认得身份 → 不跑 SRP → 双向照常收发（输入帧真的到得了对端）。
+     */
+    @Test
+    fun pinnedWithoutPairingCode_oldHostTrafficStillConnects() {
+        val keyAtHost = AtomicReference<String?>(null)
+        val scriptDone = CountDownLatch(1)
+        TlsTestServer(
+            "selfsigned.pem",
+            "selfsigned.key",
+            afterHandshake = { socket ->
+                try {
+                    // 老宿主的行为：握手完成前就推统计，之后照常收发。
+                    TlsTestServer.writeFrame(socket, statsFrame)
+                    socket.soTimeout = 3_000
+                    val frame = SrpHostScript.readText(socket.inputStream)
+                    keyAtHost.set(frame?.takeIf { it.contains("\"scan_code\":30") })
+                } finally {
+                    scriptDone.countDown()
+                }
+            },
+        ).use { server ->
+            val opened = SessionChannel.open(
+                candidate = candidate(server.port),
+                configuredPins = listOf(selfSignedPin),
+                typedPin = "",
+                fromLookup = null,
+                pairingCode = null,
+                allowPlaintext = false,
+            )
+            try {
+                assertEquals("pin 认得身份就照常握 TLS：$opened", "TLSv1.3", opened.client.negotiatedProtocol)
+                assertNull("没有码就不该跑 SRP", opened.srp)
+                assertTrue("界面要写清是 pin 认的身份：${opened.label}", opened.label.contains("pin 已校验"))
+                // 可用性要拿"帧真的到了对端"证明：只看 open() 返回，等于把"开出来就没人读"也算通过。
+                opened.client.sendKey(30, down = true)
+                assertTrue("假端脚本必须跑完才有结论", scriptDone.await(5, TimeUnit.SECONDS))
+                assertNotNull("输入帧必须真的走到对端", keyAtHost.get())
             } finally {
                 opened.client.close()
             }

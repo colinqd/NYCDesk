@@ -610,6 +610,8 @@ object SessionChannel {
     private fun runSrp(client: SessionClient, pairingCode: String?): SessionClient.SrpResult? {
         val code = pairingCode?.trim()?.takeIf { it.isNotEmpty() }
         if (code == null) {
+            // 没有码的会话（identity 由 pin 认）本来就不做 SRP：这是「无配对码 + 不要求
+            // 配对的宿主」那条兼容路径，它不经过 srpHandshake，也就不存在降级问题。
             Log.w(TAG, "srp=skipped reason=no_pair_code")
             return null
         }
@@ -618,11 +620,8 @@ object SessionChannel {
                 Log.i(TAG, "srp_ok role=client")
                 result
             }
-            // 对端没要求配对码：必须在日志里明写，别让"这次没做认证"变得看不出来。
-            is SessionClient.SrpResult.NotRequired -> {
-                Log.w(TAG, "srp=not_required reason=host_sent_traffic_before_challenge")
-                result
-            }
+            // 有码却不给 challenge（对端先发了业务帧）：srpHandshake 已经关链并给出
+            // AUTH_FAILED + SRP_DOWNGRADE。这里只负责让它变成一次"连不上且原因可见"。
             is SessionClient.SrpResult.Failed -> throw IOException("SRP 握手失败：${result.reason}")
         }
     }
