@@ -136,17 +136,45 @@ class HostUiControllerTest {
         assertNull("还没监听起来：端口未知，界面不许编一个", controller.snapshot().listeningPort)
         controller.listening(7812)
         assertEquals(7812, controller.snapshot().listeningPort)
-        assertEquals(HostTexts.BUTTON_STOP, HostTexts.buttonLabel(controller.snapshot()))
+        // 三态按钮（用户 2026-12-18）：无连接时是「等待连接」，有连接时才是「连接中」。
+        assertEquals(HostTexts.BUTTON_WAITING, HostTexts.buttonLabel(controller.snapshot()))
         assertFalse(HostTexts.canStart(controller.snapshot()))
         assertTrue(HostTexts.canStop(controller.snapshot()))
 
         controller.clientConnected("Pixel")
         assertEquals("Pixel", controller.snapshot().clientLabel)
         assertEquals(HostUiController.State.CONTROLLING, controller.state)
+        assertEquals(HostTexts.BUTTON_CONNECTED, HostTexts.buttonLabel(controller.snapshot()))
 
         controller.stopRequested()
         assertEquals(HostTexts.BUTTON_STOPPING, HostTexts.buttonLabel(controller.snapshot()))
         assertFalse(HostTexts.canStop(controller.snapshot()))
+    }
+
+    @Test
+    fun `三态按钮：未监听是开启监听，等连接，有连接，最后停止`() {
+        // 用户 2026-12-18 定的三态：开启监听（蓝）→ 等待连接（红）→ 连接中（绿）。
+        // 名字与状态一一对应，任何一格错位都会让用户把"没人连"读成"有人正在操作我"。
+        val controller = HostUiController()
+        assertEquals(HostTexts.BUTTON_START, HostTexts.buttonLabel(controller.snapshot()))
+        // 未监听时没有当前码：Kotlin 会把 (String?, String) 解析成 JUnit 的 (message, object) 重载，
+        // 所以这里不带 message（否则断言变成"消息字符串必须为 null"）。
+        assertNull(controller.snapshot().activePairCode)
+
+        controller.beginStart("ABCD2345")
+        assertEquals(HostTexts.BUTTON_WAITING, HostTexts.buttonLabel(controller.snapshot()))
+        assertEquals("ABCD-2345", controller.snapshot().activePairCode)
+
+        controller.listening(7812)
+        assertEquals(HostTexts.BUTTON_WAITING, HostTexts.buttonLabel(controller.snapshot()))
+
+        controller.clientConnected("Pixel")
+        assertEquals(HostTexts.BUTTON_CONNECTED, HostTexts.buttonLabel(controller.snapshot()))
+
+        // 会话结束回到 IDLE（一张 projection 授权只能服务一条会话），按钮必须回到「开启监听」。
+        controller.clientClosed("对端断开")
+        assertEquals(HostTexts.BUTTON_START, HostTexts.buttonLabel(controller.snapshot()))
+        assertNull(controller.snapshot().listeningPort)
     }
 
     @Test

@@ -31,7 +31,7 @@ const String kListenPortHelperText = '留空 = 默认端口 $kListenPortDefault�
 const String kListenPortExplanation =
     '也可以填 1–65535 之间的固定端口。宿主不接受随机端口'
     '（端口每次变，对方记不住地址），固定端口被占用时被控会启动失败。'
-    '改完要重新「允许被控」才换端口。';
+    '改完要重新「开启监听」才换端口。';
 
 /// 保存被拦时的原因。与 [kListenPortHelperText] / [kListenPortExplanation] 同一套说法，
 /// 不另起一句"自动分配"。
@@ -67,7 +67,7 @@ int? portForAddressRows(int? reported) =>
 /// 宿主还没报端口时地址区要说的话（不给一个拨不通的地址）。
 const String kNoReportedPortNotice =
     '宿主还没有报告端口（未启动，或还在绑定端口），这里先不显示地址；'
-    '点「允许被控」后宿主报回真实端口，地址就会出现在这里';
+    '点「开启监听」后宿主报回真实端口，地址就会出现在这里';
 
 /// 改端口后必须重启宿主：正在跑的进程还占着老端口，设置里改了也不会自己搬。
 ///
@@ -79,7 +79,7 @@ String? listenPortRestartNotice({required int configured, required int actual}) 
     return null;
   }
   return '设置里的端口是 $wanted，但当前宿主还在听 $actual：'
-      '端口只在下一次「允许被控」时生效。请先「$kRestartHostLabel」再重新允许，'
+      '端口只在下一次「开启监听」时生效。请先「$kRestartHostLabel」再重新允许，'
       '或点「$kRestartNowLabel」一步做完。';
 }
 
@@ -92,7 +92,7 @@ const String kRestartNowLabel = '立即重启被控';
 /// 宿主 stderr 里那行 `host: 监听 <addr>:<port> 失败（<Status>）` 的内容。
 ///
 /// 端口被占时宿主 `--serve` 不会退出，而是一直退避重试；界面若只等 `port=`，就会停在
-/// 「注册中」——用户看到的是"点了允许被控，一直转圈"，而真相是另一个进程占着 7812。
+/// 「注册中」——用户看到的是"点了开启监听，一直转圈"，而真相是另一个进程占着 7812。
 class ListenPortFailure {
   const ListenPortFailure({required this.port, required this.reason});
 

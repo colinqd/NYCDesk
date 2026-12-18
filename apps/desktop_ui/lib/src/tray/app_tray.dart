@@ -18,7 +18,7 @@ const String kTrayIconControlled = 'assets/tray/tray_controlled.ico';
 
 /// 托盘菜单的纯数据部分：只依赖状态机，不碰任何插件，因此可单测。
 ///
-/// 菜单项与状态一一对应：未被控时可以「允许被控」，被控/等待时可以「断开」，
+/// 菜单项与状态一一对应：未被控时可以「开启监听」，被控/等待时可以「断开」，
 /// 两件事永远不会同时可点 —— 授权入口只有一个，断开入口也只有一个。
 List<MenuItem> controlledTrayMenuItems(
   ControlledPhase phase, {
@@ -46,7 +46,7 @@ List<MenuItem> controlledTrayMenuItems(
     ),
     MenuItem(
       key: 'allow',
-      label: '允许被控…',
+      label: '开启监听…',
       disabled: active || phase == ControlledPhase.starting || phase == ControlledPhase.stopping,
       onClick: (_) => onAllow(),
     ),
@@ -194,7 +194,7 @@ class AppTrayController with TrayListener, WindowListener {
 
   final ControlledSessionController session;
 
-  /// 「允许被控…」菜单项把窗口叫回来并跳到被控页：授权只在本机用户看着它的时候发生。
+  /// 「开启监听…」菜单项把窗口叫回来并跳到被控页：授权只在本机用户看着它的时候发生。
   final void Function()? openControlledPage;
 
   /// 菜单「设置」：把窗口叫回来并切到设置页。
@@ -211,7 +211,7 @@ class AppTrayController with TrayListener, WindowListener {
   /// 第一次最小化到托盘时的系统通知（壳提供，失败不影响最小化）。
   final Future<void> Function()? onFirstMinimize;
 
-  /// 托盘里点了「允许被控」但设置里还没有合法配对码：壳负责当面说清。
+  /// 托盘里点了「开启监听」但设置里还没有合法配对码：壳负责当面说清。
   ///
   /// 被控页上那行红字只有在窗口回来之后才看得见；用户是从托盘点进来的，
   /// 不说一声他会以为"点了没反应"。
@@ -381,10 +381,10 @@ class AppTrayController with TrayListener, WindowListener {
     await _syncTray();
   }
 
-  /// 托盘「允许被控…」＝真的开始被控：窗口回来 → 切到被控页 → 直接进入监听。
+  /// 托盘「开启监听…」＝真的开始被控：窗口回来 → 切到被控页 → 直接进入监听。
   ///
   /// 只把窗口叫回来、让用户再点一次页面上的按钮，等于菜单项在骗人
-  /// （菜单上写的是"允许被控"，做的是"打开被控页"）。码没设时不能静默：
+  /// （菜单上写的是"开启监听"，做的是"打开被控页"）。码没设时不能静默：
   /// 先给出明确说法，再让用户去设置里设。
   Future<void> _allowFromTray() async {
     await _showWindow();

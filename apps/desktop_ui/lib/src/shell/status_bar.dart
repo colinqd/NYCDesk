@@ -236,7 +236,7 @@ _Controlled _controlled({
       return _Controlled(label, StatusTone.neutral);
     case ControlledPhase.starting:
       // 「启动中」本身没错（宿主确实还在退避重试），但停在这一格不解释就等于
-      // 用户抱怨过的"点了允许被控一直转圈"。
+      // 用户抱怨过的"点了开启监听一直转圈"。
       return _Controlled(
         label,
         portFailure == null ? StatusTone.progress : StatusTone.error,

@@ -16,6 +16,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../connect/connect_string.dart';
+import '../connect/link_mode.dart';
 import '../connect/signaling_servers.dart';
 import '../settings/log_buffer.dart';
 import '../settings/signaling_file.dart';
@@ -28,7 +29,7 @@ enum ControlledPhase {
   /// 未被控、不可连接（App 启动后的默认态）。
   idle,
 
-  /// 已点「允许被控」，宿主还在启动。
+  /// 已点「开启监听」，宿主还在启动。
   starting,
 
   /// 宿主已监听，还没有主控端接进来。
@@ -301,6 +302,12 @@ class ControlledSessionController extends ChangeNotifier {
   /// 否则会出现「界面写着 B、宿主正注册在 A」——正是"界面说在线、实际谁都找不到我"的成因。
   SignalingServerEntry? _activeSignalingServer;
 
+  /// 下一轮监听的连接方式（默认直连：不经服务器，本机只开端口）。
+  LinkMode _listenMode = LinkMode.direct;
+
+  /// 本次授权真正用的连接方式（与传给宿主的参数同源）；idle 时为 null。
+  LinkMode? _activeListenMode;
+
   /// 被控页那行「画质：≤640 宽 · ≤300 kbps · 15 fps」的数据源（读当前设置）。
   final String Function()? _qualitySummary;
 
@@ -308,7 +315,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// 端口只在下一次授权时绑定，两者不一致就是用户改了设置却以为已经生效。
   final int Function()? _configuredListenPort;
 
-  /// 设置里有没有一个合法的 6 位配对码。没有就**不让点**「允许被控」：
+  /// 设置里有没有一个合法的 6 位配对码。没有就**不让点**「开启监听」：
   /// 码是唯一凭证，点下去只会得到一个服务端错误。null = 没有设置源（测试里恒真）。
   bool get hasPairCode {
     final String? code = _fixedPairCode?.call();
@@ -325,7 +332,7 @@ class ControlledSessionController extends ChangeNotifier {
   int? get configuredListenPort => _configuredListenPort?.call();
 
   /// 本机实例盘点（锁记录 + 进程）。默认实现要 shell 出去查一次进程，
-  /// widget 测试一律注入替身：点一次「允许被控」不该等一个 PowerShell。
+  /// widget 测试一律注入替身：点一次「开启监听」不该等一个 PowerShell。
   final HostInstanceService _hostInstances;
 
   /// 接管别人的宿主之后，隔多久确认它还在（null = 不轮询，测试用）。
@@ -357,7 +364,9 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 本次真正会传给宿主的信令地址：在跑的宿主用它启动，没在跑时显示当前选中项。
   /// null = 没有选中（宿主不会注册，主控端只能直连）。
-  String? get signalingAddress => (_activeSignalingServer ?? _signalingServer?.call())?.addr;
+  String? get signalingAddress => _activeListenMode == LinkMode.direct
+      ? null
+      : (_activeSignalingServer ?? _signalingServer?.call())?.addr;
 
   /// 选中项有没有 pin。没有 pin 的服务器不可能被选中（列表层已拦住），这里只做显示用。
   bool get signalingServerPinned => (_activeSignalingServer ?? _signalingServer?.call())?.hasPin ?? false;
@@ -416,7 +425,7 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 最近一次「本机还跑着哪些被控端」的盘点。界面进入被控页时就刷一次。
   ///
-  /// 为什么要有它：此前只有点了「允许被控」才会盘点，于是"进程在跑、桌面端没在跑"
+  /// 为什么要有它：此前只有点了「开启监听」才会盘点，于是"进程在跑、桌面端没在跑"
   /// 这件事对界面完全不可见 —— 用户既看不到那个 PID，也没有任何按钮能停它
   /// （2026-12-02：用户从界面里看不到、也停不掉那个占着锁的孤儿）。
   HostInstanceSurvey? _inventory;
@@ -431,7 +440,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// 接管来的外部宿主是什么时候起的（来自进程创建时间；Linux 上可能为 null）。
   DateTime? _adoptedStartedAt;
 
-  /// 用户点了「允许被控」而本机已有外部宿主在服务：等他在提示里选「接管 / 取消」。
+  /// 用户点了「开启监听」而本机已有外部宿主在服务：等他在提示里选「接管 / 取消」。
   ///
   /// 为什么不能直接接管或直接起进程：接管是**停掉别人的进程**，起进程会撞端口；
   /// 两条路都在用户背后改变了他机器上的状态。这个字段就是那道闸门。
@@ -534,7 +543,7 @@ class ControlledSessionController extends ChangeNotifier {
   ///
   /// 判据只有一份：[normalizePairCode]（与宿主 `NormalizePairCode`、服务端、Android 同一套）——
   /// 这里原先自己写了一遍 `^[0-9]{6}$`，于是用户按界面允许的规则设一个带字母的码（`abcdef`），
-  /// 点「允许被控」会被反过来说"还没有设定 6 位配对码"。2026-12-10（COL-244）删掉那份重复实现。
+  /// 点「开启监听」会被反过来说"还没有设定 6 位配对码"。2026-12-10（COL-244）删掉那份重复实现。
   String? get usablePairCode {
     final String? raw = _fixedPairCode?.call();
     if (raw == null) {
@@ -608,7 +617,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// 本机此刻是否有一个**不是本 App 起的**宿主在服务。
   bool get hasExternalServingHost => _servingExternal(_inventory) != null;
 
-  /// 用户点了「允许被控」、正等着在提示里选「接管 / 取消」的那个外部宿主。
+  /// 用户点了「开启监听」、正等着在提示里选「接管 / 取消」的那个外部宿主。
   HostInstanceConflict? get takeoverHost => _takeoverPrompt;
 
   bool get takeoverPending => _takeoverPrompt != null;
@@ -760,7 +769,7 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _conflicts = const <HostInstanceConflict>[];
     _notices = const <HostInstanceConflict>[];
-    await _startAuthorized(code);
+    await _startAuthorized(code, _listenMode);
   }
 
   /// 提示里选「取消」：什么都不做，只是重新盘一次，让界面继续如实显示「外部实例在服务」。
@@ -827,7 +836,7 @@ class ControlledSessionController extends ChangeNotifier {
   /// "在运行但接管不了"，而不是拿一份编出来的摘要去比、比中了再显示一个错的配对码。
   HostLaunchDescriptor? _surveyPlan() {
     final String? code = usablePairCode;
-    return code == null ? null : _launcher.describe(pairCode: code);
+    return code == null ? null : _launcher.describe(pairCode: code, mode: _listenMode);
   }
 
   /// 接管中：宿主不是本进程起的，状态只能靠 PID 轮询（拿不到它的 stdout）。
@@ -859,6 +868,25 @@ class ControlledSessionController extends ChangeNotifier {
   /// 本轮宿主日志的落盘路径；null = 还没起过 / 替身没有落盘。
   String? get hostLogPath => _hostLogPath;
 
+  /// 用户在这一页选的连接方式：下一次「开启监听」按它决定宿主挂不挂信令。
+  ///
+  /// 为什么存在控制器里而不是页面里：托盘菜单也能发起监听，页面重建（切页签）也不该
+  /// 把用户选的模式忘掉；而"这次到底挂了没有"必须与真正启动宿主的那个值同源。
+  LinkMode get listenMode => _listenMode;
+
+  /// 本次授权真正用的连接方式；idle 时为 null（这次没在听，谈不上模式）。
+  LinkMode? get activeListenMode => _activeListenMode;
+
+  /// 切换下一轮监听的连接方式。正在监听时只影响**下一次**（重启监听才换参数），
+  /// 界面靠 [activeListenMode] 说"这次实际是哪条路"。
+  void setListenMode(LinkMode mode) {
+    if (mode == _listenMode) {
+      return;
+    }
+    _listenMode = mode;
+    _notify();
+  }
+
   /// 宿主是否在监听（= 远端此刻有可能连进来）。
   bool get isListening =>
       _phase == ControlledPhase.waiting || _phase == ControlledPhase.controlling;
@@ -886,7 +914,7 @@ class ControlledSessionController extends ChangeNotifier {
     // 自动编一个别处看不到的码，等于把「谁在用这台机器」变成没人知道的事。
     final String? code = usablePairCode;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「允许被控」');
+      _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「开启监听」');
       return;
     }
     _failureMessage = null;
@@ -897,8 +925,11 @@ class ControlledSessionController extends ChangeNotifier {
     // 盘点要 shell 出去查一次进程（几百毫秒到 1 秒）。用代次号挡掉"探测期间用户又点了
     // 断开 / 又点了一次允许"：两次允许同时跑到这里，后一次赢，前一次作废。
     final int generation = ++_generation;
+    // 这次授权按用户此刻选的卡片走：直连 = 只开端口，信令 = 端口 + 注册到选中那台。
+    // 读一次就固定下来：探测要几百毫秒，期间用户再点分段不该让 describe 与 start 分叉。
+    final LinkMode mode = _listenMode;
 
-    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code);
+    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code, mode: mode);
     final HostInstanceSurvey survey = await _hostInstances.survey(expected: plan);
     if (generation != _generation) {
       return;
@@ -920,7 +951,7 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     if (survey.adoptable != null) {
-      _adopt(survey.adoptable!, code);
+      _adopt(survey.adoptable!, code, mode);
       return;
     }
     if (survey.blocking.isNotEmpty) {
@@ -930,13 +961,13 @@ class ControlledSessionController extends ChangeNotifier {
       // 而长期挂在那里——现场看到的就是这种僵尸状态）。
       if (await _replaceBlocking(survey.blocking)) {
         if (generation != _generation) return;
-        await _startAuthorized(code);
+        await _startAuthorized(code, mode);
         return;
       }
       _setConflicts(survey.blocking);
       return;
     }
-    await _startAuthorized(code);
+    await _startAuthorized(code, mode);
   }
 
   /// 用户点「停止并重新启动被控端」：先停掉冲突进程，再起自己的。
@@ -949,7 +980,7 @@ class ControlledSessionController extends ChangeNotifier {
     }
     final String? code = usablePairCode;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个，再点「允许被控」');
+      _fail('还没有设定 6 位配对码：先到设置里设一个，再点「开启监听」');
       return;
     }
     final List<HostInstanceConflict> conflicts = _conflicts;
@@ -970,7 +1001,7 @@ class ControlledSessionController extends ChangeNotifier {
       }
     }
     _conflicts = const <HostInstanceConflict>[];
-    await _startAuthorized(code);
+    await _startAuthorized(code, _listenMode);
   }
 
   /// 停止测试进程（与自己身份无关的那几个）：只提示，不阻止启动。
@@ -991,7 +1022,7 @@ class ControlledSessionController extends ChangeNotifier {
   ///
   /// 它没有我们的 stdout，所以端口/配对码只能来自锁记录与本次设置；在线与否交给界面
   /// 与 PID 轮询，**不假装**知道它的会话状态。
-  void _adopt(HostInstanceConflict conflict, String pairCode) {
+  void _adopt(HostInstanceConflict conflict, String pairCode, LinkMode mode) {
     final HostInstanceRecord record = conflict.record!;
     final int generation = ++_generation;
     _process = null;
@@ -1002,7 +1033,9 @@ class ControlledSessionController extends ChangeNotifier {
     _restartCount = 0;
     _pairCode = pairCode;
     // 接管来的宿主用的是它自己启动时的配置；能显示的事实只有"当前选中哪一台"。
-    _activeSignalingServer = _signalingServer?.call();
+    // 模式取自接管判定用的那份参数（摘要相同 ⇒ 它当时就是这么起的）。
+    _activeListenMode = mode;
+    _activeSignalingServer = mode == LinkMode.direct ? null : _signalingServer?.call();
     _port = record.port;
     _sessionPin = null;
     _appliedInputs = 0;
@@ -1025,7 +1058,8 @@ class ControlledSessionController extends ChangeNotifier {
       _fail('被控宿主报告本机已有另一个在运行，但本次授权没有配对码');
       return;
     }
-    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code);
+    final LinkMode mode = _listenMode;
+    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code, mode: mode);
     final HostInstanceSurvey survey = await _hostInstances.survey(expected: plan);
     if (generation != _generation) {
       return;
@@ -1033,7 +1067,7 @@ class ControlledSessionController extends ChangeNotifier {
     _inventory = survey;
     _notices = survey.notices;
     if (survey.adoptable != null) {
-      _adopt(survey.adoptable!, code);
+      _adopt(survey.adoptable!, code, mode);
       return;
     }
     if (survey.blocking.isNotEmpty) {
@@ -1085,7 +1119,7 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   /// 起宿主的公共入口：清一次会话状态，然后交给 [_startHost]。
-  Future<void> _startAuthorized(String pairCode) async {
+  Future<void> _startAuthorized(String pairCode, LinkMode mode) async {
     final int generation = ++_generation;
     // 起自己的宿主之前那份盘点就过期了：留着它会让"被控端正在运行"那张卡在本界面
     // 起的那个人身上复活（它显示的是上一次盘中看到的别人）。
@@ -1098,6 +1132,8 @@ class ControlledSessionController extends ChangeNotifier {
     _cancelAdoptedWatch();
     _hostLogPath = null;
     _pairCode = pairCode;
+    _activeListenMode = mode;
+    _activeSignalingServer = mode == LinkMode.direct ? null : _signalingServer?.call();
     _port = null;
     _sessionPin = null;
     _identityFirstCreated = false;
@@ -1109,7 +1145,7 @@ class ControlledSessionController extends ChangeNotifier {
     _restartCount = 0;
     _hostLog.clear();
     _setPhase(ControlledPhase.starting);
-    await _startHost(generation, pairCode);
+    await _startHost(generation, pairCode, mode);
   }
 
   /// 接管后确认它真的还在：我们没有它的退出事件，只能轮询 PID。
@@ -1208,10 +1244,10 @@ class ControlledSessionController extends ChangeNotifier {
   ///
   /// 单独一层是为了自愈：重启与首次启动必须走**同一段**接线，否则"重启用尽"与
   /// "首次启动失败"迟早长出两套不同的收尾（一套记得清日志，一套忘了）。
-  Future<void> _startHost(int generation, String pairCode) async {
+  Future<void> _startHost(int generation, String pairCode, LinkMode mode) async {
     final ControlledHostProcess process;
     try {
-      process = await _launcher.start(pairCode: pairCode);
+      process = await _launcher.start(pairCode: pairCode, mode: mode);
     } on ControlledHostExecutableMissing catch (error) {
       if (generation == _generation) {
         _fail(error.toString());
@@ -1485,9 +1521,12 @@ class ControlledSessionController extends ChangeNotifier {
       _peerName = null;
       _setPhase(ControlledPhase.starting);
       final String restartCode = _pairCode!;
+      // 自愈重启沿用这一轮授权的连接方式：换了模式就等于换了一套参数，
+      // 那时该由用户重新点一次「开启监听」，不该由重启悄悄改掉。
+      final LinkMode restartMode = _activeListenMode ?? _listenMode;
       Future<void>.delayed(_restart.delay, () {
         if (generation == _generation) {
-          unawaited(_startHost(generation, restartCode));
+          unawaited(_startHost(generation, restartCode, restartMode));
         }
       });
       return;
@@ -1534,6 +1573,7 @@ class ControlledSessionController extends ChangeNotifier {
     _signalingRetryAt = null;
     _signalingLinkReason = null;
     _activeSignalingServer = null;
+    _activeListenMode = null;
     _stopSignalingTicker();
     _adoptedPid = null;
     _adoptedStartFileTime = null;

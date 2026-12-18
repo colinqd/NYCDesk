@@ -165,7 +165,7 @@ void main() {
   testWidgets('② 点「允许被控」：弹接管提示，文案含端口、PID 与来源', (WidgetTester tester) async {
     await pumpPage(tester);
 
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tapStartListening(tester);
     await tester.pump();
     await tester.pump();
 
@@ -181,7 +181,7 @@ void main() {
 
   testWidgets('③ 提示里选「取消」：不起新进程、状态仍是「在服务（外部）」', (WidgetTester tester) async {
     await pumpPage(tester);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tapStartListening(tester);
     await tester.pump();
     await tester.pump();
 
@@ -226,7 +226,7 @@ void main() {
     box.removeLock();
     await pumpPage(tester);
 
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tapStartListening(tester);
     await tester.pump();
     await tester.pump();
     final FakeHostProcess process = launcher.started.single;

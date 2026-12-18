@@ -181,7 +181,7 @@ enum CapturePreference {
 // 宿主默认 TLS，桌面壳不提供关闭入口 —— 加密不是"兼容模式"。留一个可关的开关，
 // 等于给媒体与键鼠留一条一键裸奔的路径；旧设置文件里的 `"tls":"plaintext"` 读取时被忽略。
 
-/// 被控端参数：全部映射到 `nycdesk_host.exe` 的启动参数，下次「允许被控」时生效。
+/// 被控端参数：全部映射到 `nycdesk_host.exe` 的启动参数，下次「开启监听」时生效。
 class ControlledSettings {
   const ControlledSettings({
     this.capture = CapturePreference.auto,
@@ -218,7 +218,7 @@ class ControlledSettings {
   /// 清空后都是这个值。`0` 不再是合法输入（宿主 `--serve` 拒绝端口 0，见 `listen_port.dart`），
   /// 但**旧设置文件里遗留的 0** 读出来会落到默认端口，不会让宿主拿到一个非法 `--listen`。
   ///
-  /// 端口在"允许被控"时才会被真正绑定：改了要重新允许一次，而不是期待正在跑的宿主搬家。
+  /// 端口在"开启监听"时才会被真正绑定：改了要重新允许一次，而不是期待正在跑的宿主搬家。
   final int listenPort;
 
   // 摄像头 / 麦克风 / 键鼠注入**没有设置项**（用户 2026-12-10 定）：桌面壳启动宿主时一律带

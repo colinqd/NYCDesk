@@ -57,20 +57,20 @@ const List<_TipCase> _kTransferTips = <_TipCase>[
   _TipCase('incomingFileNameTip', '重名会自动加序号', '重名会自动加序号'),
 ];
 
-/// 被控页里**跟着分段走**的两条：端口说明在「直连」组，地址行也在「直连」组。
+/// 被控页里**跟着分段走**的两条：端口说明与「怎么让对方连」都在「直连」组。
 const List<_TipCase> _kControlledDirectTips = <_TipCase>[
   _TipCase('controlledDirectPortTip', '宿主不接受随机端口', '宿主不接受随机端口'),
-  // 2026-12-10（COL-244）：配对码的说明从设置页搬到这张卡片的输入格上。
-  _TipCase('controlledDirectPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
   _TipCase('controlledTellHostTip', '粘一行就能连', '粘一行就能连'),
 ];
 
-/// 被控页里**在分段之外**的两条：「两条路同时成立」的摘要与画面质量的说明。
-/// 这两条在直连与信令两种分段下都必须成立。
+/// 被控页里**在分段之外**的两条：「开启监听」三态按钮的说明，以及配对码那一格
+/// （用户 2026-12-18 把码移出两张方式卡片，两种模式下都得在）。
+/// 同一天用户还删掉了「两条路同时成立」那一整段说明（`controlledBothRoutesTip`）。
 const List<_TipCase> _kControlledSharedTips = <_TipCase>[
-  _TipCase('controlledBothRoutesTip', '两者同时生效', '宿主一边听本机端口，一边（可选）注册信令'),
-  // COL-249：画质从设置页搬回被控页，解释收在卡片标题旁。
-  _TipCase('controlledQualityTip', '弱网想省流量请降分辨率', '分辨率与码率合起来才是「清晰度」'),
+  _TipCase('controlledListenTip', '唯一的进门凭证', '信令服务器还会把本机注册到上面选中的那台服务器'),
+  // 2026-12-10（COL-244）：配对码的说明从设置页搬到输入格上；2026-12-18 又跟着码
+  // 搬到「开启监听」卡（两张方式卡共用这一格）。
+  _TipCase('controlledPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
 ];
 
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
@@ -91,13 +91,18 @@ void _expectRelocated(WidgetTester tester, _TipCase testCase) {
 
 void main() {
   testWidgets('设置页：留下的说明收进问号，原文不再占版面', (WidgetTester tester) async {
-    await pumpSettingsPage(tester);
+    await pumpSettingsPage(tester, settingsStore: FakeSettingsStore());
     for (final _TipCase testCase in _kSettingsTips) {
       _expectRelocated(tester, testCase);
     }
-    // COL-249：媒体与画质整段搬走/删除之后，设置页连它们的标题都不该有。
+    // COL-249：媒体支持整段删除之后，设置页连它的标题都不该有。
     expect(find.text('媒体支持'), findsNothing);
-    expect(find.text('画面质量'), findsNothing);
+    // 2026-12-18：画面质量搬回设置页（设备信息下方），解释同样收在问号里。
+    _expectRelocated(
+      tester,
+      const _TipCase('controlledQualityTip', '弱网想省流量请降分辨率', '分辨率与码率合起来才是「清晰度」'),
+    );
+    expect(find.text('画面质量'), findsOneWidget);
   });
 
   testWidgets('连接页：详情卡整张删除，那三个问号随之离开（旧 key 与原文都 findsNothing）',

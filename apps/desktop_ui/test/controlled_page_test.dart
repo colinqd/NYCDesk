@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
@@ -9,6 +10,7 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart' show kDanger, kSuccess;
 
 import 'support/controlled_fakes.dart';
 import 'support/fake_signaling_servers.dart';
@@ -76,7 +78,7 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('默认页面只有「允许被控」一个入口，状态词归壳的状态栏', (WidgetTester tester) async {
+  testWidgets('默认页面只有「开启监听」一个入口，状态词归壳的状态栏', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     // 页面上不印状态词：它由壳的底部状态栏唯一持有（本次去重）。
     expect(find.text('未启动'), findsNothing);
@@ -86,31 +88,34 @@ void main() {
     expectNoKey('controlledConnectionCard');
   });
 
-  testWidgets('角色与两种方式：本页明确是「被控端」，直连与信令各写一行事实', (WidgetTester tester) async {
-    // 分段控件只切「看哪一组设置」，不改变两条路同时成立这个事实：状态摘要必须一直在。
+  testWidgets('连接方式卡头是连接状态灯（用户 2026-12-18：删掉那段说明文字）',
+      (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    expectKey('controlledRoleCard');
     expect(find.text('被控端'), findsWidgets);
-    expect(find.text('允许别人控制我'), findsOneWidget);
     expectKey('controlledModeDirect');
     expectKey('controlledModeSignaling');
-    expectKey('controlledRoleDirect');
-    expectKey('controlledRoleSignaling');
-    expect(find.textContaining('两条路同时成立'), findsWidgets);
+
+    // 没监听时是灰灯 + 「未监听」。
+    expectKey('controlledConnectionLamp');
     expect(
-      tester.widget<SelectableText>(find.byKey(const Key('controlledRoleDirect'))).data,
-      contains('尚未监听'),
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '未监听',
     );
-    expect(
-      tester.widget<SelectableText>(find.byKey(const Key('controlledRoleSignaling'))).data,
-      contains('未启用'),
-    );
+
+    // 用户点名删掉的三行说明（页面结构用户已经看得见）：一行都不许留下。
+    expect(find.textContaining('尚未监听：点下面的按钮开始'), findsNothing);
+    expect(find.textContaining('正在注册到'), findsNothing);
+    expect(find.textContaining('两条路同时成立'), findsNothing);
+    expectNoKey('controlledRoleCard');
+    expectNoKey('controlledRoleDirect');
+    expectNoKey('controlledRoleSignaling');
+    expectNoKey('controlledBothRoutesNote');
+    expectNoKey('controlledBothRoutesTip');
   });
 
-  testWidgets('点「允许被控」后进入等待，并把配对码/端口/pin 摆出来', (WidgetTester tester) async {
+  testWidgets('点「开启监听」后进入等待，并把配对码/端口/pin 摆出来', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
 
     final FakeHostProcess process = launcher.started.single;
     await process.emit('port=52001');
@@ -132,8 +137,7 @@ void main() {
 
   testWidgets('升级后首次生成身份时，页面明说主控端要重新确认一次', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
 
     final FakeHostProcess process = launcher.started.single;
     await process.emit('port=52001');
@@ -146,10 +150,10 @@ void main() {
     expect(find.textContaining('本次首次生成，主控端需重新确认一次'), findsOneWidget);
   });
 
-  testWidgets('被控中显示醒目警示与已注入条数，动作叫「断开被控」（与托盘同名）', (WidgetTester tester) async {
+  testWidgets('三态按钮：监听中有连接时是绿色「连接中」（用户 2026-12-18 定）',
+      (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
     final FakeHostProcess process = launcher.started.single;
     await process.emit('port=52001');
     await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
@@ -160,18 +164,105 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('controlledStopButton')),
-        matching: find.text(kControlledStopLabel),
+        matching: find.text('连接中'),
       ),
       findsOneWidget,
-      reason: '托盘菜单里的断开项叫「$kControlledStopLabel」，页面上必须同名',
+      reason: '有连接时按钮说「连接中」；再点一次就是结束这次被控',
     );
+    final FilledButton button =
+        tester.widget<FilledButton>(find.byKey(const Key('controlledStopButton')));
+    expect(button.style?.backgroundColor?.resolve(<WidgetState>{}), kSuccess,
+        reason: '绿色 = 有主控端正连着');
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+  });
+
+  testWidgets('三态按钮：监听中还没有连接时是红色「等待连接」', (WidgetTester tester) async {
+    await _pumpPage(tester, controller);
+    await tapStartListening(tester);
+    final FakeHostProcess process = launcher.started.single;
+    // 宿主报 port= 之后才叫"监听起来"（界面不许比宿主先说自己在线）。
+    await process.emit('port=52001');
+    await tester.pump();
+
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('controlledStopButton')),
+        matching: find.text('等待连接'),
+      ),
+      findsOneWidget,
+      reason: '端口开了但没人接入：按钮说「等待连接」',
+    );
+    final FilledButton button =
+        tester.widget<FilledButton>(find.byKey(const Key('controlledStopButton')));
+    expect(button.style?.backgroundColor?.resolve(<WidgetState>{}), kDanger,
+        reason: '红色 = 正在等，但此刻没有任何人连着');
+    expectKey('controlledListenHint');
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledListenHint'))).data,
+      contains('停止监听'),
+      reason: '按钮上写的是状态，点下去会停止监听 —— 这件事必须说出来',
+    );
+  });
+
+  testWidgets('三态灯跟着真实状态走：等待=黄、有连接=绿', (WidgetTester tester) async {
+    await _pumpPage(tester, controller);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '未监听',
+    );
+
+    await tapStartListening(tester);
+    final FakeHostProcess process = launcher.started.single;
+    await process.emit('port=52001');
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '等待连接',
+      reason: '端口开了但还没有人接进来',
+    );
+
+    await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=phone');
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '已连接',
+      reason: '有一台主控端真的连上了（srp_ok 之后才是连接中）',
+    );
+  });
+
+  testWidgets('信令模式没选中可用服务器：点「开启监听」当场挡下，不起进程、不说假话',
+      (WidgetTester tester) async {
+    useFixedWindow(tester, const Size(1200, 2400));
+    // 只存了没确认身份的那台：选不上，也就没有"注册到谁"。
+    final SignalingServersController servers = await loadedSignalingServers(
+      list: SignalingServerList(servers: <SignalingServerEntry>[kPinlessServer]),
+    );
+    final FakeLauncher sigLauncher = FakeLauncher();
+    final ControlledSessionController sigController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: sigLauncher,
+      fixedPairCode: () => '246810',
+      adoptedProbeInterval: null,
+      signalingTickerInterval: null,
+    );
+    addTearDown(sigController.dispose);
+    await _pumpPage(tester, sigController, signalingServers: servers);
+    await tester.pump();
+    await _showSignaling(tester);
+    await tapStartListening(tester);
+
+    expect(sigLauncher.started, isEmpty,
+        reason: '没有可注册的服务器就不许起宿主：起了也只会静默退化成直连，界面却在说信令');
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledListenBlocked'))).data,
+      contains('确认身份'),
+    );
+    expect(sigController.phase, ControlledPhase.idle);
   });
 
   testWidgets('断开被控真的杀掉宿主，页面回到未被控', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
     final FakeHostProcess process = launcher.started.single;
     await process.emit('port=52001');
     await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
@@ -181,7 +272,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(process.killed, isTrue);
-    // 页面上没有状态词（归状态栏），但状态卡换回了「允许被控」那一步。
+    // 页面上没有状态词（归状态栏），但按钮换回了「开启监听」那一步。
     expect(find.text('未启动'), findsNothing);
     expectKey('controlledAllowButton');
     expectNoKey('controlledConnectionCard');
@@ -195,8 +286,7 @@ void main() {
       required bool connected,
     }) async {
       await _pumpPage(tester, controller);
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
       if (connected) {
@@ -238,7 +328,7 @@ void main() {
       ),
     );
     await _pumpPage(tester, controller);
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tapStartListening(tester);
     await tester.pumpAndSettle();
 
     expect(find.text('被控未启动'), findsNothing, reason: '状态词归状态栏');
@@ -252,8 +342,7 @@ void main() {
     // 被控页的按钮与托盘菜单 —— 三条各有唯一出处。
     testWidgets('「正在被控」在页面上只出现一次，且不在顶部', (WidgetTester tester) async {
       await _pumpPage(tester, controller);
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
       await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
@@ -293,9 +382,12 @@ void main() {
       now: () => DateTime(2026, 12, 2, 14, 30, 8),
     );
     await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: sigController)));
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    // 现在"选哪张卡片"决定宿主怎么起（用户 2026-12-18）：信令模式才会挂 --via-signaling。
+    await _showSignaling(tester);
+    await tapStartListening(tester);
     final FakeHostProcess process = sigLauncher.started.single;
+    expect(sigLauncher.modes.single, LinkMode.signaling,
+        reason: '在信令卡里点「开启监听」，起的宿主就必须是注册到信令的那一种');
     await process.emit('port=52001');
     await process.emit('signaling_state state=online attempt=0');
     await tester.pump();
@@ -343,12 +435,12 @@ void main() {
       adoptedProbeInterval: null,
     );
     await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: sigController)));
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await _showSignaling(tester);
+    await tapStartListening(tester);
     final FakeHostProcess process = sigLauncher.started.single;
+    expect(sigLauncher.modes.single, LinkMode.signaling);
     await process.emit('port=52001');
     await tester.pump();
-    await _showSignaling(tester);
 
     String line() =>
         tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
@@ -378,8 +470,7 @@ void main() {
       adoptedProbeInterval: null,
     );
     await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: directController)));
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
     final FakeHostProcess direct = directLauncher.started.single;
     await direct.emit('port=52001');
     await direct.emit('signaling_state state=disabled');
@@ -401,8 +492,7 @@ void main() {
       adoptedProbeInterval: null,
     );
     await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: noAddrController)));
-    await tester.tap(find.byKey(const Key('controlledAllowButton')));
-    await tester.pump();
+    await tapStartListening(tester);
     final FakeHostProcess noAddr = noAddrLauncher.started.single;
     await noAddr.emit('port=52001');
     await noAddr.emit('signaling_state state=online attempt=0');
@@ -418,7 +508,7 @@ void main() {
     noAddrController.dispose();
   });
 
-  testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
+  testWidgets('没设配对码时「开启监听」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
     final FakeLauncher noCodeLauncher = FakeLauncher();
     final ControlledSessionController noCodeController = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: noCodeLauncher,
@@ -489,8 +579,7 @@ void main() {
         lanAddressProbe: () async => lan,
       );
       await tester.pump();
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=7812');
       await tester.pump();
@@ -561,7 +650,7 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('controlledPortRestartNotice'))).data!;
       expect(note, contains('9000'));
       expect(note, contains('7812'));
-      expect(note, contains('允许被控'));
+      expect(note, contains('开启监听'));
     });
 
     testWidgets('已注册信令：单列一条「经服务器」，主控端不需要本机地址', (WidgetTester tester) async {
@@ -573,11 +662,16 @@ void main() {
         adoptedProbeInterval: null,
         signalingServer: () => kPinnedServer,
       );
-      final FakeHostProcess process = await listening(tester, lan: <String>['192.168.1.5']);
+      await _pumpPage(tester, controller, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await tester.pump();
+      // 「经服务器」是信令组里的事：先在信令卡里开始监听，才谈得上注册到哪台。
+      await _showSignaling(tester);
+      await tapStartListening(tester);
+      final FakeHostProcess process = launcher.started.single;
+      expect(launcher.modes.single, LinkMode.signaling);
+      await process.emit('port=7812');
       await process.emit('signaling_state state=online attempt=0');
       await tester.pump();
-      // 「经服务器」是信令组里的事：切到那一组才该看到它。
-      await _showSignaling(tester);
 
       expect(find.text('经服务器'), findsOneWidget);
       final String route =
@@ -628,7 +722,7 @@ void main() {
     }
 
     TextField directField(WidgetTester tester) =>
-        tester.widget<TextField>(find.byKey(const Key('controlledDirectPairCodeField')));
+        tester.widget<TextField>(find.byKey(const Key('controlledPairCodeField')));
 
     /// 失焦即保存：点一下别处让输入框交出焦点（用户 2026-12-10 定：不要中间那颗保存按钮）。
     Future<void> commit(WidgetTester tester) async {
@@ -643,35 +737,35 @@ void main() {
       expect(directField(tester).controller!.text, '246810');
 
       // 规范化只有一份（connect_string.dart 的 normalizePairCode）：空格与连字符忽略、字母折大写。
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc 12-3');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'abc 12-3');
       await commit(tester);
 
       expect(store.savedSettings?.controlled.pairCode, 'ABC123',
           reason: '写盘的是规范化之后的码，界面不该自己写第二套规则');
       expect(directField(tester).controller!.text, 'ABC123');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
-        contains('下次「允许被控」时使用 ABC123'),
+        tester.widget<Text>(find.byKey(const Key('controlledPairCodeSaved'))).data,
+        contains('下次「开启监听」时使用 ABC123'),
         reason: '没在监听时如实说"下次生效"，不假装已经生效',
       );
     });
 
     testWidgets('不合规的码就地报错且不写盘（文案来自同一份判据）', (WidgetTester tester) async {
       await pumpPair(tester);
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), '23456');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), '23456');
       await commit(tester);
 
       expect(store.savedSettings, isNull, reason: '不合规不许落盘');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeError'))).data,
+        tester.widget<Text>(find.byKey(const Key('controlledPairCodeError'))).data,
         contains('配对码至少 6 位'),
       );
 
       // @ 是连接串的分隔符，宿主也不收：这条判据同样来自 normalizePairCode。
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc@123');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'abc@123');
       await commit(tester);
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeError'))).data,
+        tester.widget<Text>(find.byKey(const Key('controlledPairCodeError'))).data,
         contains('不能包含 @'),
       );
       expect(store.savedSettings, isNull);
@@ -682,14 +776,14 @@ void main() {
       final SignalingServersController servers = await loadedSignalingServers();
       await pumpPair(tester, signalingServers: servers);
 
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'sig12345');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'sig12345');
       await commit(tester);
       expect(store.savedSettings?.controlled.pairCode, 'SIG12345');
 
       await showControlledSignalingMode(tester);
       await tester.pump();
       expect(
-        tester.widget<TextField>(find.byKey(const Key('controlledSignalingPairCodeField')))
+        tester.widget<TextField>(find.byKey(const Key('controlledPairCodeField')))
             .controller!
             .text,
         'SIG12345',
@@ -700,19 +794,18 @@ void main() {
     testWidgets('正在监听且没有会话：改码后立刻重启监听，新码当场生效', (WidgetTester tester) async {
       await pumpPair(tester);
       await tester.pump();
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess first = launcher.started.single;
       await first.emit('port=7812');
       await tester.pump();
 
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc123');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'abc123');
       await commit(tester);
 
       expect(launcher.started.length, 2, reason: '没有会话在跑，就该重启监听让新码生效');
       expect(launcher.codes.last, 'ABC123', reason: '新起的宿主必须带新的码');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
+        tester.widget<Text>(find.byKey(const Key('controlledPairCodeSaved'))).data,
         contains('现在生效'),
       );
     });
@@ -721,22 +814,21 @@ void main() {
         (WidgetTester tester) async {
       await pumpPair(tester);
       await tester.pump();
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess first = launcher.started.single;
       await first.emit('port=7812');
       await first.emit('srp_ok peer=phone');
       await tester.pump();
       expect(pairController.isBeingControlled, isTrue);
 
-      await tester.enterText(find.byKey(const Key('controlledDirectPairCodeField')), 'abc123');
+      await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'abc123');
       await commit(tester);
 
       expect(launcher.started.length, 1, reason: '正在被控时不许替用户断线');
       expect(first.killed, isFalse);
       expect(store.savedSettings?.controlled.pairCode, 'ABC123');
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledDirectPairCodeSaved'))).data,
+        tester.widget<Text>(find.byKey(const Key('controlledPairCodeSaved'))).data,
         contains('当前会话仍在用旧码 246810'),
       );
     });
@@ -785,8 +877,7 @@ void main() {
     }) async {
       await pumpDirect(tester, lanAddressProbe: () async => lan);
       await tester.pump();
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=7812');
       await tester.pump();
@@ -827,7 +918,7 @@ void main() {
       expect(find.textContaining(':0'), findsNothing);
     });
 
-    testWidgets('切到「信令服务器」只摆那一组；两行状态摘要始终在（两条路同时成立）',
+    testWidgets('切到「信令服务器」只摆那一组；状态灯在两种分组下都看得见',
         (WidgetTester tester) async {
       await pumpDirect(tester, lanAddressProbe: () async => <String>['192.168.1.5']);
       await tester.pump();
@@ -836,23 +927,21 @@ void main() {
       expectKey('controlledSignalingCard');
       expectNoKey('controlledDirectCard');
       expectNoKey('controlledDirectPortField');
-      // 分段只切"看哪一组设置"，不改变两条路同时成立：摘要两行必须还在。
-      expectKey('controlledRoleDirect');
-      expectKey('controlledRoleSignaling');
+      // 分段只切"看哪一组设置"：状态与"现在哪条路在跑"无关，灯必须一直在。
+      expectKey('controlledConnectionLamp');
       expect(
-        tester.widget<SelectableText>(find.byKey(const Key('controlledRoleDirect'))).data,
-        contains('尚未监听'),
+        tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+        '未监听',
       );
 
       await tester.tap(find.byKey(const Key('controlledModeDirect')));
       await tester.pump();
       expectKey('controlledDirectCard');
       expectNoKey('controlledSignalingCard');
-      expectKey('controlledRoleDirect');
-      expectKey('controlledRoleSignaling');
+      expectKey('controlledConnectionLamp');
     });
 
-    testWidgets('改端口 → 应用：写进设置，并提示下次「允许被控」才生效',
+    testWidgets('改端口 → 应用：写进设置，并提示下次「开启监听」才生效',
         (WidgetTester tester) async {
       await listening(tester, lan: <String>['192.168.1.5']);
       await applyPort(tester, '9000');
@@ -861,7 +950,7 @@ void main() {
       expect(store.savedSettings!.controlled.listenPort, 9000);
       final String saved =
           tester.widget<Text>(find.byKey(const Key('controlledDirectPortSaved'))).data!;
-      expect(saved, contains('允许被控'), reason: '不能让用户以为改完就换了端口');
+      expect(saved, contains('开启监听'), reason: '不能让用户以为改完就换了端口');
 
       // 页面不许把新端口说成已生效：实际值仍是宿主报的 7812，连接串也还是 7812。
       expect(
@@ -876,7 +965,7 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('controlledPortRestartNotice'))).data!;
       expect(notice, contains('9000'));
       expect(notice, contains('7812'));
-      expect(notice, contains('允许被控'));
+      expect(notice, contains('开启监听'));
       expectKey('controlledRestartHostButton');
     });
 
@@ -917,8 +1006,7 @@ void main() {
     testWidgets('宿主绑不上端口：页面写「端口 7812 已被占用（原因）」，不是停在「注册中」',
         (WidgetTester tester) async {
       await pumpDirect(tester);
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emitError('host: 监听 0.0.0.0:7812 失败（IoError）');
       await tester.pump();
@@ -941,8 +1029,7 @@ void main() {
     testWidgets('端口冲突导致的退出不进自愈重启（确定性失败不许被重试洗掉）',
         (WidgetTester tester) async {
       await pumpDirect(tester);
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emitError('host: 监听 0.0.0.0:7812 失败（IoError）');
       process.finish(1);
@@ -966,8 +1053,7 @@ void main() {
       expectKey('controlledPortUnknown');
       expectNoKey('controlledCopyAddress-192.168.1.5');
 
-      await tester.tap(find.byKey(const Key('controlledAllowButton')));
-      await tester.pump();
+      await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=0');
       await tester.pump();
@@ -1009,7 +1095,7 @@ void main() {
     });
   });
 
-  group('画面质量与 TLS：从设置页搬到被控页（COL-249）', () {
+  group('画面质量（user 2026-12-18：搬回设置页「设备信息」下方）', () {
     late FakeSettingsStore store;
 
     setUp(() {
@@ -1017,85 +1103,44 @@ void main() {
       launcher.settings = () => store.current!.controlled;
     });
 
-    Future<void> pumpWithSettings(WidgetTester tester) async {
+    testWidgets('被控页不再画画质卡：这一页只剩「选方式 → 配对码 → 开启监听」三步',
+        (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       await _pumpPage(tester, controller, settingsStore: store);
       await tester.pump();
-    }
 
-    testWidgets('画质卡：预设改完立刻写盘，高级四项默认收起', (WidgetTester tester) async {
-      await pumpWithSettings(tester);
-      expectKey('controlledQualityCard');
-      expectKey('controlledQualityPreset_sharp');
-      expectKey('controlledQualityEffective');
-      // 高级四项默认不在树里（收起）。
+      // 反方向也要钉住：画质确实去了设置页（`quality_card_test` 里断言那张卡的行为），
+      // 这一页连键都不许出现，否则"搬到设置页"只是多画了一份。
+      expectNoKey('controlledQualityCard');
+      expectNoKey('controlledQualityEffective');
+      expectNoKey('controlledQualityPreset_sharp');
+      expectNoKey('controlledQualityAdvanced');
       expectNoKey('controlledFpsSelector');
-      expectNoKey('controlledBitrateDropdown');
-      expectNoKey('controlledMaxWidthDropdown');
-      expectNoKey('controlledCaptureDropdown');
-
-      await tapVisible(tester, 'controlledQualityPreset_economy');
-      expect(store.savedSettings?.controlled.maxWidth, 960);
-      expect(store.savedSettings?.controlled.bitrateKbps, 800);
-
-      await expandQualityAdvanced(tester);
-      for (final String key in <String>[
-        'controlledFpsSelector',
-        'controlledBitrateDropdown',
-        'controlledMaxWidthDropdown',
-        'controlledCaptureDropdown',
-      ]) {
-        expectKey(key);
-      }
-      await tester.tap(find.byKey(const Key('controlledFps-60')));
-      await tester.pumpAndSettle();
-      expect(store.savedSettings?.controlled.fps, 60);
-    });
-
-    testWidgets('画质写盘经 onSettingsChanged 交回壳：壳据此更新宿主参数与其它页面',
-        (WidgetTester tester) async {
-      final List<DesktopSettings> pushed = <DesktopSettings>[];
-      useFixedWindow(tester, const Size(1200, 2400));
-      await _pumpPage(tester, controller,
-          settingsStore: store, onSettingsChanged: pushed.add);
-      await tester.pump();
-
-      await tapVisible(tester, 'controlledQualityPreset_economy');
-
-      expect(pushed, isNotEmpty, reason: '不回调的话，壳里那份设置还停在旧画质');
-      expect(pushed.last.controlled.maxWidth, 960);
-      expect(pushed.last.controlled.bitrateKbps, 800);
-      // 只改画质：别的字段（配对码）不许被整份重建冲掉。
-      expect(pushed.last.controlled.pairCode, store.current!.controlled.pairCode);
+      await _showSignaling(tester);
+      expectNoKey('controlledQualityCard');
     });
 
     testWidgets('会话通道加密没有开关：两种模式下都不出现', (WidgetTester tester) async {
       // 2026-12-12（COL-38/COL-40）：加密不可关。UI 上不留开关与文案，
       // 设置文件里的旧 plaintext 也由模型层忽略。
-      await pumpWithSettings(tester);
+      useFixedWindow(tester, const Size(1200, 2400));
+      await _pumpPage(tester, controller, settingsStore: store);
+      await tester.pump();
       expectNoKey('controlledTlsSwitch');
       expectNoKey('controlledPlaintextWarning');
       await _showSignaling(tester);
       expectNoKey('controlledTlsSwitch');
       expectNoKey('controlledPlaintextWarning');
     });
-
-    testWidgets('没有设置存储时不画这两块：给一个改不动的控件更糟', (WidgetTester tester) async {
-      useFixedWindow(tester, const Size(1200, 2400));
-      await _pumpPage(tester, controller);
-      await tester.pump();
-      expectNoKey('controlledQualityCard');
-      expectNoKey('controlledTlsSwitch');
-    });
   });
 
-  group('信令服务器列表（住在「经服务器注册」卡里，选中即注册）', () {
-    testWidgets('列出/选择/删除都在「经服务器注册」这一格里，切到信令分段才出现',
+  group('信令服务器改成下拉（user 2026-12-18：原卡片右上角两个向下箭头重复）', () {
+    testWidgets('下限：一台服务器时下拉就显示它；旁边是「添加服务器」，没有第二组展开箭头',
         (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingServersController servers = await loadedSignalingServers(
         list: SignalingServerList(
-          servers: <SignalingServerEntry>[kPinnedServer, kPinlessServer],
+          servers: <SignalingServerEntry>[kPinnedServer],
         ),
       );
       final ControlledSessionController sigController = ControlledSessionController(
@@ -1105,57 +1150,40 @@ void main() {
         adoptedProbeInterval: null,
         signalingTickerInterval: null,
       );
+      addTearDown(sigController.dispose);
       await _pumpPage(tester, sigController, signalingServers: servers);
       await tester.pump();
-
-      // 分段默认在「直连」：列表不画（它现在属于信令那一组字段），
-      // 但"注册到哪台"这个事实仍然写在「连接方式」卡的两行摘要里，不会因此看不见。
-      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
-      expectKey('controlledRoleSignaling');
       await _showSignaling(tester);
-      expectKey('controlledSignalingServerRow-${kPinnedServer.addr}');
-      expectKey('controlledSignalingServerRow-${kPinlessServer.addr}');
-      // 结构性断言（不是 y 序）：列表是「经服务器注册」那张卡的子孙，不在别处。
+
+      // 默认显示「上次连接的那台」：一条都没选过时页面替用户选最近用过且已确认身份的那台。
+      expect(servers.selectedAddress, kPinnedServer.addr);
+      expectKey('controlledSignalingServerDropdown');
+      expectKey('controlledSignalingServerAdd');
+      // 合上的下拉显示的就是它：用户一眼看到"我现在注册到哪台"。
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('controlledSignalingServerDropdown')),
+          matching: find.text('${kPinnedServer.title} · ${kPinnedServer.addr}'),
+        ),
+        findsOneWidget,
+        reason: '下拉当前的项就是宿主下次注册的那台',
+      );
+      expectKey('controlledSignalingServerStatus');
+
+      // 两个向下箭头是用户看到的那个 bug：可收起整表那套控件与它的箭头都不许回来。
+      expectNoKey('controlledSignalingServersToggle');
+      expectNoKey('controlledSignalingServersBody');
       expect(
         find.descendant(
           of: find.byKey(const Key('controlledSignalingCard')),
-          matching: find.byKey(const Key('controlledSignalingServersBody')),
+          matching: find.byIcon(Icons.expand_more),
         ),
-        findsOneWidget,
-        reason: '列表住在这张卡里，不是页面上另一段',
+        findsNothing,
+        reason: '信令这一组里不再有第二组展开箭头',
       );
-      expectNoKey('controlledSignalingServersCard');
-      // 可收起：收起后只剩标题行（「收起」是为了不让十几台服务器把页面撑长）。
-      await tester.tap(find.byKey(const Key('controlledSignalingServersToggle')));
-      await tester.pump();
-      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
-      await tester.tap(find.byKey(const Key('controlledSignalingServersToggle')));
-      await tester.pump();
-      expectKey('controlledSignalingServerRow-${kPinnedServer.addr}');
-
-      // 选中一台：选中项是**共享**控制器里的那一份（宿主启动参数读的就是它）。
-      await tester.tap(find.byKey(Key('controlledSignalingServerSelect-${kPinnedServer.addr}')));
-      await tester.pump();
-      expect(servers.selectedAddress, kPinnedServer.addr);
-      expect(
-        find.descendant(
-          of: find.byKey(Key('controlledSignalingServerRow-${kPinnedServer.addr}')),
-          matching: find.text('使用中'),
-        ),
-        findsOneWidget,
-      );
-
-      // 删除（二次确认后真的从表和盘里消失）。
-      await tester.tap(find.byKey(Key('controlledSignalingServerDelete-${kPinnedServer.addr}')));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('已连接的会话不受影响'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
-      await tester.pumpAndSettle();
-      expect(servers.list.contains(kPinnedServer.addr), isFalse);
-      expectNoKey('controlledSignalingServerRow-${kPinnedServer.addr}');
     });
 
-    testWidgets('没有 pin 的那台：点「选择」给出明确理由，选中项不变', (WidgetTester tester) async {
+    testWidgets('没有 pin 的那台：选它会当面说明理由，选中项不变', (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingPageHarness page = await signalingPageHarness(
         list: SignalingServerList(servers: <SignalingServerEntry>[kPinlessServer]),
@@ -1164,29 +1192,39 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
-      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
       await _showSignaling(tester);
 
-      await tester.tap(find.byKey(Key('controlledSignalingServerSelect-${kPinlessServer.addr}')));
-      await tester.pump();
+      // 没有身份的条目不能成为当前项：页面不会替用户选它（上面的下拉仍是「未选择」）。
+      expect(servers.selectedAddress, isNull);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('controlledSignalingServerDropdown')),
+          matching: find.text('未选择（只能直连）'),
+        ),
+        findsOneWidget,
+        reason: '没有身份的条目不能当"当前"，界面也不许假装选了它',
+      );
+
+      // 拉开下拉点它：拒绝的理由必须说出来（不是"灰着不解释"），并把它拨回原样。
+      await tester.tap(find.byKey(const Key('controlledSignalingServerDropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(Key('controlledSignalingServerOption-${kPinlessServer.addr}')));
+      await tester.pumpAndSettle();
       expect(find.text(kSignalingMissingPinReason), findsOneWidget);
       expect(servers.selectedAddress, isNull);
-
-      // 理由里不许出现"跳过校验"这类入口（规格 §4）。
       expect(find.textContaining('跳过'), findsNothing);
     });
 
-    testWidgets('添加一台：就地校验地址与 pin，保存后出现在列表里', (WidgetTester tester) async {
+    testWidgets('添加一台：就地校验地址与 pin，保存后出现在下拉里', (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingPageHarness page = await signalingPageHarness();
       addTearDown(page.dispose);
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
-      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
       await _showSignaling(tester);
 
-      await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tapVisible(tester, 'controlledSignalingServerAdd');
       await tester.pumpAndSettle();
       // 2026-12-08：pin 输入框收进「高级」折叠（正常人只填地址），要手填就得先展开。
       expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
@@ -1205,7 +1243,12 @@ void main() {
       await tester.tap(find.byKey(const Key('signalingServerSave')));
       await tester.pumpAndSettle();
       expect(servers.list.contains('new.example.com:8443'), isTrue);
-      expectKey('controlledSignalingServerRow-new.example.com:8443');
+      // 新加的那台有身份，页面直接选它（用户点「添加」就是为了用它注册）。
+      expect(servers.selectedAddress, 'new.example.com:8443');
+      await tester.tap(find.byKey(const Key('controlledSignalingServerDropdown')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('controlledSignalingServerOption-new.example.com:8443')),
+          findsWidgets);
     });
 
     testWidgets('建议值：没保存时多一行，点「保存这台」之后成为普通记录', (WidgetTester tester) async {
@@ -1217,20 +1260,19 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
-      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
       await _showSignaling(tester);
 
-      expect(find.text('建议值 · 还没保存'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('controlledSignalingSuggestionSave')));
+      expectKey('controlledSignalingSuggestion');
+      await tapVisible(tester, 'controlledSignalingSuggestionSave');
       await tester.pumpAndSettle();
       expect(servers.list.contains('suggested.example.com:1'), isTrue);
-      expect(find.text('建议值 · 还没保存'), findsNothing);
+      expectNoKey('controlledSignalingSuggestion');
     });
 
     testWidgets('内置配置：在这页添加官方服务器，pin 由程序带上（用户看不到 pin 输入框）',
         (WidgetTester tester) async {
       // 卡片只从 controller.suggestion 取内置配置（与 main() 读 signaling.json 同一条路），
-      // 所以这条用例钉的是"最后一跳接线"：页面 → 卡片 → 对话框 → 保存后的记录。
+      // 所以这条用例钉的是"最后一跳接线"：页面 → 下拉旁按钮 → 对话框 → 保存后的记录。
       useFixedWindow(tester, const Size(1200, 2400));
       final String bundledAddr = 'official.example.com:8443';
       final String bundledPin = hexPin('aa');
@@ -1241,10 +1283,9 @@ void main() {
       final SignalingServersController servers = page.servers;
       await _pumpPage(tester, page.controller, signalingServers: servers);
       await tester.pump();
-      // 列表住在「经服务器注册」卡里：先切到信令分段才画得出来。
       await _showSignaling(tester);
 
-      await tester.tap(find.byKey(const Key('controlledSignalingServerAdd')));
+      await tapVisible(tester, 'controlledSignalingServerAdd');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
       await tester.enterText(find.byKey(const Key('signalingServerAddrField')), bundledAddr);

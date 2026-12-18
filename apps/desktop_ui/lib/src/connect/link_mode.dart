@@ -188,6 +188,6 @@ String primaryLabelFor(LinkRole role) {
     case LinkRole.controller:
       return '连接';
     case LinkRole.controlled:
-      return '开始允许被控';
+      return '开启监听';
   }
 }

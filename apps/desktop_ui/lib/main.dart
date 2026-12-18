@@ -181,7 +181,7 @@ Future<void> main(List<String> args) async {
   );
   await log.rotateIfNeeded();
 
-  // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次允许被控即生效）。
+  // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次开启监听即生效）。
   final SettingsStore settingsStore = SettingsStore(paths: SettingsPaths.forCurrentPlatform());
   final DesktopSettings settings = await settingsStore.load();
   // 文件管理窗口的几何与技术偏好同住这一份设置文件；写盘的是**主窗口**，
@@ -239,7 +239,7 @@ Future<void> main(List<String> args) async {
   final ControlledSessionController controlled = ControlledSessionController(
     launcher: ProcessControlledHostLauncher(
       // 每次启动宿主时读一次当前设置与**当时选中**的那台服务器：换服务器之后，
-      // 下一次「允许被控」就该注册到新的那台，不需要重启 App。
+      // 下一次「开启监听」就该注册到新的那台，不需要重启 App。
       settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
       signalingServer: () => signalingServers.selectedEntry,
     ),
@@ -326,7 +326,7 @@ Future<void> main(List<String> args) async {
         );
       },
       onMissingPairCode: () async {
-        // 用户是从托盘点「允许被控」进来的，窗口刚回来；只在被控页留一行红字
+        // 用户是从托盘点「开启监听」进来的，窗口刚回来；只在被控页留一行红字
         // 等于让他再找一次。直接说清 + 给一个去设置的入口。
         final BuildContext? context = navigatorKey.currentContext;
         if (context == null) {

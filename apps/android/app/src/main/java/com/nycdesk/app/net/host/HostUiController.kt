@@ -214,10 +214,15 @@ class HostUiController {
  */
 object HostTexts {
 
-    const val BUTTON_ALLOW = "允许被控（开始等待连接）"
+    /** 三态主按钮（用户 2026-12-18）：未监听=开启监听（蓝）/ 等待中（红）/ 已连接（绿）。 */
+    const val BUTTON_START = "开启监听"
+    const val BUTTON_WAITING = "等待连接"
+    const val BUTTON_CONNECTED = "连接中"
+
+    /** 停止动作的名字：「断开被控」仍然用在通知、服务与托盘口径上（那三处说的就是断开）。 */
     const val BUTTON_STOP = "断开被控"
-    const val BUTTON_STARTING = "正在启动被控…"
-    const val BUTTON_STOPPING = "正在断开…"
+    const val BUTTON_STARTING = "正在启动监听…"
+    const val BUTTON_STOPPING = "正在停止…"
     const val BUTTON_CONSENT = "等待系统授权…"
 
     const val PAIR_CODE_LABEL = "配对码"
@@ -245,10 +250,15 @@ object HostTexts {
 
     fun notificationText(port: Int): String = "端口 $port · 点按断开"
 
+    /**
+     * 三态按钮上的字。**只说宿主真实状态**（[HostUiController.State] 由端口绑定与
+     * SRP 握手事件驱动），不按点击次数画；再点一次＝停止监听（[HostUiController.stopRequested]）。
+     */
     fun buttonLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE -> BUTTON_ALLOW
+        HostUiController.State.IDLE -> BUTTON_START
         HostUiController.State.CONSENT -> BUTTON_CONSENT
-        HostUiController.State.WAITING, HostUiController.State.CONTROLLING -> BUTTON_STOP
+        HostUiController.State.WAITING -> BUTTON_WAITING
+        HostUiController.State.CONTROLLING -> BUTTON_CONNECTED
         HostUiController.State.STOPPING -> BUTTON_STOPPING
     }
 

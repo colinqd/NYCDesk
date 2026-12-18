@@ -383,6 +383,10 @@ class _AppShellState extends State<AppShell> {
       initialSettings: _settings,
       onEndpointChanged: () => setState(() => _endpointRevision++),
       unlockService: widget.unlockService,
+      // 画面质量住在设置页「设备信息」下方（用户 2026-12-18）：写盘与重启入口与被控页同一份。
+      settingsStore: widget.settingsStore,
+      onSettingsChanged: _onSettingsChanged,
+      controlled: widget.controlled,
     );
     final Widget logsPage = LogsPage(
       buffer: widget.logBuffer,

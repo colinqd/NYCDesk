@@ -13,6 +13,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../connect/connect_string.dart' show ConnectInputError, normalizePairCode;
+import '../connect/link_mode.dart' show LinkMode;
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
@@ -231,11 +232,15 @@ abstract class ControlledHostProcess {
 
 abstract class ControlledHostLauncher {
   /// 启动一个**只在本次授权内有效**的宿主；pairCode 是本地用户看到、口头转给主控端的 6–64 位码。
-  Future<ControlledHostProcess> start({required String pairCode});
+  ///
+  /// [mode] 是用户在这一页选的连接方式：直连 = 只监听端口；信令 = 端口 + 注册到选中那台服务器。
+  /// 它必须显式传给启动器（而不是让启动器自己去读某个全局状态）：`describe` 与 `start`
+  /// 拿到的是同一个值，接管判定比较的参数摘要才不会与真正启动的那串分叉。
+  Future<ControlledHostProcess> start({required String pairCode, required LinkMode mode});
 
   /// 这次授权**会**用哪份二进制、哪串参数。null = 说不上来（测试替身），此时一律不接管：
   /// 接管的前提是"在跑的那个与我要起的那个逐字节同源"，猜不得。
-  HostLaunchDescriptor? describe({required String pairCode}) => null;
+  HostLaunchDescriptor? describe({required String pairCode, required LinkMode mode}) => null;
 }
 
 /// 生命周期绑定的参数名：桌面壳把自己写进宿主的命令行。
@@ -402,7 +407,7 @@ ControlledFileDirectories controlledFileDirectories({
 ///
 /// 宿主第一次接收文件时自己也会建；这里提前建是为了让用户能在资源管理器里看到
 /// 文件会落在哪。建不出来不阻断启动——宿主落盘失败时会如实回 `file_reject`，
-/// 而壳不该因为一个目录把「允许被控」整体挡掉。
+/// 而壳不该因为一个目录把「开启监听」整体挡掉。
 String? ensureControlledFileReceiveDirectory({
   Map<String, String>? environment,
   bool? isWindows,
@@ -533,11 +538,11 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
   final String? appDirectory;
   final Map<String, String> environment;
 
-  /// 每次启动时读一次设置：用户改完参数后**下一次**允许被控就生效，不需要重启 App。
+  /// 每次启动时读一次设置：用户改完参数后**下一次**开启监听就生效，不需要重启 App。
   final ControlledSettings Function() _settings;
 
   /// 每次启动时读一次列表里选中的那台信令服务器。用回调而不是构造时快照：
-  /// 用户在被控页换了服务器之后，下一次允许被控就该注册到新的那台。
+  /// 用户在被控页换了服务器之后，下一次开启监听就该注册到新的那台。
   final SignalingServerEntry? Function()? _signalingServer;
 
   /// 本进程 PID（被注入生命周期参数）。抽成可注入的函数只为让单测能断言"传的是谁"。
@@ -547,11 +552,13 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
   ///
   /// describe 与 start 必须走**同一个**函数：两份参数一旦分叉，"我会传的那串"就和
   /// "实际传的那串"对不上，而接管判定正是拿前者的摘要去比后者写的记录。
-  List<String> _launchArguments(String pairCode, ControlledSettings settings) => <String>[
+  List<String> _launchArguments(String pairCode, ControlledSettings settings, LinkMode mode) => <String>[
         ...controlledHostArguments(
           pairCode: pairCode,
           settings: settings,
-          signalingServer: _signalingServer?.call(),
+          // 直连 = 不注册信令：`--via-signaling` 一给，宿主就会连服务器注册，
+          // 于是"直连模式"事实上也挂上了信令，界面与用户选的卡片对不上。
+          signalingServer: mode == LinkMode.direct ? null : _signalingServer?.call(),
           // 目录口径按**完整**环境算：构造函数的 environment 是覆盖项（测试常用它指
           // NYCDESK_HOST_EXE），只拿它拼路径会在覆盖表不含 USERPROFILE/HOME 时把
           // 文件通道的目录悄悄丢掉。父进程环境 + 覆盖，两边都与 Process.start 一致。
@@ -564,7 +571,7 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
 
   /// 解析本次会用的二进制与参数。找不到宿主时返回 null（`start` 会抛出更具体的错误）。
   @override
-  HostLaunchDescriptor? describe({required String pairCode}) {
+  HostLaunchDescriptor? describe({required String pairCode, required LinkMode mode}) {
     final String appDir = appDirectory ?? File(Platform.resolvedExecutable).parent.path;
     final String? exe = resolveControlledHostExecutable(
       appDirectory: appDir,
@@ -575,12 +582,12 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     }
     return HostLaunchDescriptor(
       executable: exe,
-      arguments: _launchArguments(pairCode, _settings()),
+      arguments: _launchArguments(pairCode, _settings(), mode),
     );
   }
 
   @override
-  Future<ControlledHostProcess> start({required String pairCode}) async {
+  Future<ControlledHostProcess> start({required String pairCode, required LinkMode mode}) async {
     final String appDir = appDirectory ??
         File(Platform.resolvedExecutable).parent.path;
     final String? exe = resolveControlledHostExecutable(
@@ -602,7 +609,7 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     };
     // 起宿主之前先收一遍旧日志：每起一次就新建一份，从没人删过（2026-12-14 现场：
     // 109 份 / 17 MB）。清理自己永不抛异常；这里再包一层是因为"日志清不掉"绝不能
-    // 变成"允许被控点不动"。
+    // 变成"开启监听点不动"。
     try {
       await pruneHostLogs(
         directory: hostLogDirectory(environment: logEnvironment),
@@ -627,7 +634,7 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     };
     final Process process = await Process.start(
       exe,
-      _launchArguments(pairCode, current),
+      _launchArguments(pairCode, current, mode),
       environment: childEnvironment,
     );
     return _DartHostProcess(process, logFile: logFile);

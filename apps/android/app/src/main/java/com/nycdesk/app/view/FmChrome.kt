@@ -19,6 +19,12 @@ import com.nycdesk.app.R
  */
 class FmChrome(private val context: android.content.Context, private val ui: Ui) {
 
+    companion object {
+        /** 「发送文件」的按钮文字：页面与报告按同一个名字找它。 */
+        const val SEND_FILE_LABEL = "发送文件"
+    }
+
+
     var onClose: () -> Unit = {}
     var onPickSide: (FmSide) -> Unit = {}
     var onUp: () -> Unit = {}
@@ -26,6 +32,8 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
     var onHome: () -> Unit = {}
     var onRefresh: () -> Unit = {}
     var onCancelJob: () -> Unit = {}
+    /** 「发送文件」：手机 → 电脑的那条路。2026-12-18 之前这条入口被删掉，面板成了死代码。 */
+    var onSendFile: () -> Unit = {}
 
     private val localTab = tab("本机")
     private val remoteTab = tab("被控端")
@@ -57,6 +65,11 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
             setTextColor(ui.color(R.color.nyc_text))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // 「发送文件」放在标题栏：它是这一页**唯一**的"往对面推东西"的动作，
+        // 收进二级菜单等于让用户去猜（2026-12-18 用户现场：正式版上一次都传不了）。
+        row.addView(textButton(SEND_FILE_LABEL) { onSendFile() }.apply {
+            contentDescription = "发送文件：选一份本机文件发给对面的电脑"
+        })
         row.addView(textButton("关闭") { onClose() }.apply {
             contentDescription = "关闭文件管理"
         })

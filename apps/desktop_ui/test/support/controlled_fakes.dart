@@ -6,6 +6,8 @@
 
 import 'dart:async';
 
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
+import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
@@ -59,27 +61,38 @@ class FakeHostProcess implements ControlledHostProcess {
 }
 
 class FakeLauncher implements ControlledHostLauncher {
-  FakeLauncher({this.error, this.settings});
+  FakeLauncher({this.error, this.settings, this.signalingServer});
 
   /// 真实启动器在 `start()` 里读设置拼参数；替身照做一次，测试才能断言
   /// "改完端口后新起的那个宿主到底带的是哪个 --listen"。
   ControlledSettings Function()? settings;
+
+  /// 与真实启动器同一份取法：直连模式下**不**取它（见 [controlledHostArguments]）。
+  SignalingServerEntry? Function()? signalingServer;
   final List<List<String>> argSets = <List<String>>[];
+
+  /// 每次启动收到的连接方式：模式接线错了（点直连却挂了信令）只有它能测出来。
+  final List<LinkMode> modes = <LinkMode>[];
 
   /// 替身说不清"我会传哪串参数"，因此接管判定一律不成立（需要接管的用例自己造 survey）。
   @override
-  HostLaunchDescriptor? describe({required String pairCode}) => null;
+  HostLaunchDescriptor? describe({required String pairCode, required LinkMode mode}) => null;
 
   final Object? error;
   final List<String> codes = <String>[];
   final List<FakeHostProcess> started = <FakeHostProcess>[];
 
   @override
-  Future<ControlledHostProcess> start({required String pairCode}) async {
+  Future<ControlledHostProcess> start({required String pairCode, required LinkMode mode}) async {
     codes.add(pairCode);
+    modes.add(mode);
     final ControlledSettings Function()? readSettings = settings;
     if (readSettings != null) {
-      argSets.add(controlledHostArguments(pairCode: pairCode, settings: readSettings()));
+      argSets.add(controlledHostArguments(
+        pairCode: pairCode,
+        settings: readSettings(),
+        signalingServer: mode == LinkMode.direct ? null : signalingServer?.call(),
+      ));
     }
     if (error != null) {
       throw error!;
