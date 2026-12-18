@@ -10453,16 +10453,29 @@ class MainActivity : Activity() {
         texts.addView(label, ui.matchWrap())
         texts.addView(hint, ui.matchWrap())
         row.addView(texts)
-        val toggle = android.widget.Switch(this).apply {
-            isClickable = false
-            isFocusable = false
+        // 「文件」不是一条开/关的通道，而是一个**要去操作的地方**（用户 2026-12-15 定，2026-12-18 再确认）：
+        // 右侧放按钮（动词「打开」），不是开关（状态词「开/关」）。其余四条仍然是系统开关。
+        // 两者都挂在整行的点击上：按钮自己不接监听，避免一次点击被处理两遍。
+        if (lane == ControlLane.FILE) {
+            row.addView(
+                ui.action(ControlPageText.FILE_ACTION_LABEL) {
+                    onControlLaneTapped(ControlLane.FILE)
+                }.apply {
+                    contentDescription = ControlPageText.fileActionDescription()
+                },
+            )
+        } else {
+            val toggle = android.widget.Switch(this).apply {
+                isClickable = false
+                isFocusable = false
+            }
+            row.addView(toggle)
+            controlSwitches[lane] = toggle
         }
-        row.addView(toggle)
         row.setOnClickListener { onControlLaneTapped(lane) }
         controlTiles[lane] = row
         controlTileLabels[lane] = label
         controlTileHints[lane] = hint
-        controlSwitches[lane] = toggle
         return row
     }
 
@@ -10527,6 +10540,7 @@ class MainActivity : Activity() {
             }
             controlTileLabels[lane]?.text = ControlPageText.shortLabel(lane)
             // 开关只反映状态：点它不会直接发消息（点击由整行处理），所以它不会与回执打架。
+            // 「文件」那一行右侧是按钮，没有开关可刷（见 buildControlLaneRow）。
             controlSwitches[lane]?.isChecked = view.phase == LanePhase.ON
             controlSwitches[lane]?.isEnabled = view.phase != LanePhase.UNAVAILABLE
             // 原因只在「不可用」时出现：开关两态的说明是常识别，常显只会把网格撑成说明书。
@@ -10537,7 +10551,11 @@ class MainActivity : Activity() {
             }
             controlTiles[lane]?.apply {
                 alpha = if (view.phase == LanePhase.UNAVAILABLE) 0.6f else 1f
-                contentDescription = lane.label + "：" + word + " —— " + view.hint
+                contentDescription = if (lane == ControlLane.FILE) {
+                    ControlPageText.fileActionDescription()
+                } else {
+                    lane.label + "：" + word + " —— " + view.hint
+                }
             }
             controlTileLabels[lane]?.setTextColor(
                 if (view.phase == LanePhase.UNAVAILABLE) {

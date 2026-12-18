@@ -50,4 +50,16 @@ class ControlPageTextTest {
         val names = ControlLane.values().map { ControlPageText.shortLabel(it) }
         assertEquals("名字重复会让两枚按钮看起来是同一个", names.size, names.toSet().size)
     }
+
+    @Test
+    fun `文件那一行是按钮：动词标签与动作读屏文案，不是开关的状态词`() {
+        // 用户 2026-12-18：文件开关改按钮（与桌面口径一致），入口行为不变（点了进文件管理）。
+        assertEquals("打开", ControlPageText.FILE_ACTION_LABEL)
+        assertEquals("文件：打开文件管理", ControlPageText.fileActionDescription())
+        // 短标签仍是「文件」：行标题不该因为控件形态变了就改名。
+        assertEquals("文件", ControlPageText.shortLabel(ControlLane.FILE))
+        // 按钮上是动词而不是状态词：四个通道的开关才说「开/关」。
+        assertNotEquals("开", ControlPageText.FILE_ACTION_LABEL)
+        assertNotEquals("关", ControlPageText.FILE_ACTION_LABEL)
+    }
 }
