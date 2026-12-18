@@ -440,7 +440,10 @@ class HostSession(
                 continue
             }
             // 已知的"推送/请求但不改变被控状态"的消息：视频反馈、关键帧请求、可视区、
-            // 客户端 START / 租约。静默消费，不发错误——它们不是协议违规。
+            // 客户端 START。静默消费，不发错误——它们不是协议违规。
+            // session.grant 不在这张表里：输入租约整族已删除（2026-12-18，复审 R-14），
+            // 全仓没有生产者；真有老端发来就按「不认识的会话消息」回一条 VERSION_UNSUPPORTED，
+            // 那比假装认识它更诚实。
             if (isIgnorableClientMessage(root)) continue
 
             if (!unknownWarned) {
@@ -559,7 +562,6 @@ class HostSession(
         root["recv_bytes"] != null ||          // session.video_feedback
             root["frame_id"] != null ||        // session.keyframe_request
             root["left"] != null ||            // session.viewport
-            root["grant_id"] != null ||        // session.grant
             root["session_id"] != null ||      // session.start（客户端侧）
             (root["seq"] != null && root["text"] == null)
 

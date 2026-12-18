@@ -6,6 +6,8 @@
 # 存量冻结：apps/android/detekt-baseline.xml 只冻结本门禁接入**之前**的告警。
 # 之后一行都不许再往 baseline 里加：新代码触发任何一条已启用规则，CI 和本地都必须红。
 # 收紧方向是「修掉存量 -> 从 baseline 删除对应条目」，不是调阈值、不是加新豁免。
+# 改 baseline 条目数必须同一批里改 tools/lint/detekt-baseline-ratchet.txt（只许下降的棘轮），
+# 否则 tools/lint/run_kotlin_lint.sh 会红 —— 见 docs/ci.md §9.2。
 #
 # 覆盖范围：脚本传入 apps/android/app/src、apps/android_server/app/src、
 # apps/android_server/buildSrc/src 三棵树（见 tools/lint/run_kotlin_lint.sh）。

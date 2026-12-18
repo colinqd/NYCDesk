@@ -178,7 +178,6 @@ set(NYCDESK_TEST_SOURCES
   # 音频链路与 OS 无关的两段纯逻辑：PCM 环形缓冲（丢最旧 + 计数）与 AAC 攒帧/ASC 解析。
   ${NYCDESK_TEST_DIR}/audio_codec_test.cpp
   ${NYCDESK_TEST_DIR}/quality_test.cpp
-  ${NYCDESK_TEST_DIR}/input_grant_test.cpp
   ${NYCDESK_TEST_DIR}/peer_session_test.cpp
   ${NYCDESK_TEST_DIR}/transport_contract_test.cpp
   # 真 socket 的回环用例：需要平台 net 实现，见下面的 socket_win.cpp。
@@ -390,7 +389,6 @@ set(NYCDESK_TEST_SUITES
     keymap
     video_wire
     quality
-    input_grant
     peer_session
     peer_media
     transport_contract

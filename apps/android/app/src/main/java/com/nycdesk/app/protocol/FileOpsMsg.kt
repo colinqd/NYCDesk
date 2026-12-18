@@ -26,6 +26,7 @@ object FileOpsMsg {
 
     // 错误码（errors.toml schema_rev 31；判据是用户的下一步动作不同）。
     const val ERR_EXISTS: String = "FILE_EXISTS"
+    const val ERR_NOT_FOUND: String = "FILE_NOT_FOUND"
     const val ERR_RECURSIVE_REQUIRED: String = "FILE_RECURSIVE_REQUIRED"
     const val ERR_DISK_FULL: String = "FILE_DISK_FULL"
     const val ERR_IO: String = "FILE_IO_ERROR"
@@ -92,7 +93,8 @@ object FileOpsMsg {
     sealed class Inbound {
         data class Mkdir(val reply: OpReply) : Inbound()
         data class Delete(val reply: OpReply) : Inbound()
-        data class Move(val reply: OpReply) : Inbound()
+        // move 的应答没有 path 字段（schema 只有 from/to），配对必须靠这两个值。
+        data class Move(val reply: OpReply, val from: String, val to: String) : Inbound()
         data class Rename(val reply: OpReply) : Inbound()
         data class Stat(val reply: StatReply) : Inbound()
         data class CopyStarted(val reply: OpReply) : Inbound()
@@ -182,7 +184,11 @@ private object FileOpsParser {
             return FileOpsMsg.Inbound.Delete(deleteReply(root))
         }
         if (root["from"] != null && root["to"] != null) {
-            return FileOpsMsg.Inbound.Move(opReply(root).copy(mode = root.str("mode") ?: ""))
+            return FileOpsMsg.Inbound.Move(
+                opReply(root).copy(mode = root.str("mode") ?: ""),
+                from = root.str("from") ?: "",
+                to = root.str("to") ?: "",
+            )
         }
         if (root["name"] != null && root["path"] != null) {
             return FileOpsMsg.Inbound.Rename(

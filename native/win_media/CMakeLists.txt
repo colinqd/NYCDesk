@@ -116,7 +116,6 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
-  ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/peer_session.cpp
   # schema_rev 12：锁屏/隐私遮罩的会话级状态机（平台后端由 host 壳注入）。
   ${NYCDESK_COMMON_DIR}/src/session/session_control.cpp

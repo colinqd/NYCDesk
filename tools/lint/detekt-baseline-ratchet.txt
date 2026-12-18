@@ -1,0 +1,11 @@
+# detekt 基线棘轮（2026-12-18，复审 R-19）
+#
+# 只记一个数：apps/android/detekt-baseline.xml 里 <ID> 的条数。
+# tools/lint/run_kotlin_lint.sh 校验「当前条数 == 这个数」：
+#   * 多了 → 红：有人在往 baseline 里加告警；
+#   * 少了 → 红：删了条目就必须把这里一起下调，否则下一个人能把它原样加回来。
+# 只许下降，永不上升。改这里等于改门禁输入，PR 里要写明是哪条存量被修掉了。
+#
+# 2026-12-18 起值 = 283（本批只装棘轮，不动条数）。按复审 R-19 的建议，
+# 之后每批顺手删 10 条（先删 MainActivity 里搬函数就会消失的 LongMethod/ComplexCondition）。
+283
