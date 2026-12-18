@@ -105,19 +105,25 @@ private object FmOpVerification {
     fun expects(kind: FmRemoteOpKind, targets: List<String>): List<FmExpect> = when (kind) {
         FmRemoteOpKind.MKDIR -> listOf(FmExpect(targets.single(), mustExist = true, mustBeDir = true))
         FmRemoteOpKind.DELETE -> listOf(FmExpect(targets.single(), mustExist = false))
-        FmRemoteOpKind.MOVE -> listOf(
-            FmExpect(targets.first(), mustExist = false),
-            FmExpect(targets.last(), mustExist = true),
-        )
+        FmRemoteOpKind.MOVE -> moveExpects(targets.first(), targets.last())
         FmRemoteOpKind.RENAME -> listOf(FmExpect(targets.single(), mustExist = false))
     }
 
     /** 改名只有等应答才知道新路径：`new_path` 是 schema 里给复核用的那一个字段。 */
-    fun renameTarget(reply: FileOpsMsg.OpReply): List<FmExpect> =
-        if (reply.newPath.isNotEmpty() && reply.newPath != reply.path) {
-            listOf(FmExpect(reply.newPath, mustExist = true))
+    fun renameExpects(reply: FileOpsMsg.OpReply, source: String): List<FmExpect> {
+        val target = reply.newPath
+        if (target.isEmpty() || target == source) return listOf(FmExpect(source, mustExist = false))
+        return moveExpects(source, target)
+    }
+
+    // 两端只差大小写时（Windows 上的纯大小写改名/移动）不能同时要求「源消失 + 目标存在」：
+    // 大小写不敏感的宿主用源路径 stat 命中的就是改名后的那个条目，exists=true 会被读成
+    // 「源还在、改名没发生」。这种路径对只要求目标存在 —— 它才是用户眼里的结果。
+    private fun moveExpects(from: String, to: String): List<FmExpect> =
+        if (from.equals(to, ignoreCase = true)) {
+            listOf(FmExpect(to, mustExist = true))
         } else {
-            emptyList()
+            listOf(FmExpect(from, mustExist = false), FmExpect(to, mustExist = true))
         }
 
     fun describeFailure(reply: FileOpsMsg.OpReply): String = if (reply.errorCode.isEmpty()) {
@@ -182,8 +188,10 @@ private class FmRemoteOperationPairing(
             val stale = abandoned
             when {
                 active != null -> rejection = "另一项远端文件操作尚未完成，请稍后再试"
-                stale != null && stale.kind == kind && stale.targets.any { it in targets } ->
-                    rejection = "上一次${label}超时，正在确认结果，请稍候再试"
+                // 不看 kind：上一世代留下的 file_stat 应答按「路径覆盖」就能冒充本次复核，
+                // 与它当初是哪种写操作无关（DELETE 超时后改 MKDIR 同一目标也会撞）。
+                stale != null && stale.targets.any { it in targets } ->
+                    rejection = "上一次${stale.label}超时，正在确认结果，请稍候再试"
                 else -> {
                     val fresh = FmPending(kind, label, targets, epoch, callback)
                     fresh.expects = FmOpVerification.expects(kind, targets)
@@ -256,7 +264,9 @@ private class FmRemoteOperationPairing(
             return
         }
         current.reply = reply
-        current.expects = current.expects + FmOpVerification.renameTarget(reply)
+        if (current.kind == FmRemoteOpKind.RENAME) {
+            current.expects = FmOpVerification.renameExpects(reply, current.targets.single())
+        }
         current.confirmPaths = current.expects.map { it.path }
         // 复核也是一种等待：把同一个超时从「等应答」挪到「等复核」。
         current.timeout?.let(main::removeCallbacks)
@@ -270,14 +280,10 @@ private class FmRemoteOperationPairing(
         val stats = reply.stats.associateBy { it.path }
         // 复核应答也可能同时是上一世代窗口的终点，所以这里不能提前 return：
         // 待复核的操作与 abandoned 是两件事，一条 stat 可以同时结束它们。
+        // 不在这里清 pending：由 settle 按「是否仍持有」决定唯一一次回调。
         val current = synchronized(lock) {
             val found = pending
-            if (isConfirmReply(found, stats)) {
-                pending = null
-                found
-            } else {
-                null
-            }
+            if (isConfirmReply(found, stats)) found else null
         }
         if (current != null) settle(current, statVerdict(current, reply, stats))
         synchronized(lock) {
@@ -338,9 +344,18 @@ private class FmRemoteOperationPairing(
     }
 
     private fun settle(current: FmPending, error: String?) {
-        synchronized(lock) {
-            if (pending === current) pending = null
+        // 只有「现在仍持有这次操作」的那条路径能交付结果。cancel/timeout 与应答在不同线程
+        // 上相撞时，两个调用都可能走到这里：抢到 pending 的只许一个，另一个静默退出，
+        // 否则同一个操作的按钮回调会被叫两次（界面会弹两次 toast、或刷新两次）。
+        val owned = synchronized(lock) {
+            if (pending === current) {
+                pending = null
+                true
+            } else {
+                false
+            }
         }
+        if (!owned) return
         current.timeout?.let(main::removeCallbacks)
         main.post { current.callback(error) }
     }

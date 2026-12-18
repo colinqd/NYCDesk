@@ -236,6 +236,84 @@ class FmRemoteOperationsTest {
     }
 
     @Test
+    fun `纯大小写改名不会被复核成仍然存在`() {
+        val transport = RecordingTransport()
+        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
+        var failure: String? = "unexpected"
+
+        operations.rename("docs/Readme.txt", "README.txt") { failure = it }
+        operations.onMessage(
+            FileOpsMsg.Inbound.Rename(
+                FileOpsMsg.OpReply("docs/Readme.txt", true, "", "", newPath = "docs/README.txt"),
+            ),
+        )
+        flushMain()
+        // 大小写不敏感的宿主上用源路径 stat 命中的就是改名后的条目：
+        // 复核必须只问目标，不能要求「源消失」。
+        assertEquals(listOf("docs/README.txt"), requestAt(transport, 1)["paths"])
+
+        operations.onMessage(statReply("docs/README.txt" to true))
+        flushMain()
+        assertNull(failure)
+    }
+
+    @Test
+    fun `跨 kind 的旧世代应答不能冒充本次请求`() {
+        val transport = RecordingTransport()
+        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()), timeoutMs = 1_000L)
+        var mkdirCalls = 0
+
+        operations.delete("x", recursive = false) {}
+        advanceMain(1_001L)
+        assertEquals("超时后要发一次复核", 2, transport.controls.size)
+
+        // DELETE 超时后改 MKDIR 同一个目标：旧 stat 应答按路径就能冒充本次复核，
+        // 所以闸不能看 kind，只按目标相交拒绝。
+        var rejection: String? = null
+        operations.makeDirectory("x") {
+            mkdirCalls += 1
+            rejection = it
+        }
+        flushMain()
+        assertEquals(2, transport.controls.size)
+        assertTrue(rejection.orEmpty().contains("超时"))
+
+        operations.onMessage(statReply("x" to true))
+        flushMain()
+        assertEquals("被拒的那次操作不许被回调", 1, mkdirCalls)
+
+        operations.makeDirectory("x") {}
+        flushMain()
+        assertEquals("窗口关闭后同目标才允许上线", 3, transport.controls.size)
+        operations.cancel()
+    }
+
+    @Test
+    fun `复核途中取消只回调一次`() {
+        val transport = RecordingTransport()
+        val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
+        var callbacks = 0
+        var failure: String? = null
+
+        operations.makeDirectory("docs") {
+            callbacks += 1
+            failure = it
+        }
+        operations.onMessage(
+            FileOpsMsg.Inbound.Mkdir(FileOpsMsg.OpReply("docs", true, "", "")),
+        )
+        flushMain()
+        operations.cancel("会话已结束")
+        flushMain()
+        // 复核应答在那之后到达：取消已经交付过结果，它不许再交付第二次。
+        operations.onMessage(statReply("docs" to true))
+        flushMain()
+
+        assertEquals(1, callbacks)
+        assertEquals("会话已结束", failure)
+    }
+
+    @Test
     fun `应答成功但复核不一致时不显示成功`() {
         val transport = RecordingTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))

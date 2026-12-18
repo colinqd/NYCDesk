@@ -609,10 +609,9 @@ LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source, const
       into->push_back(NowMs());
     }
   };
-  // 输入怎么进队列：SendInput 会先查 session.grant 的租约，而租约由真正的控制端
-  // （UI/FFI 那一层）建立，本用例不建它 —— 直接按 SendInput 的同一编码把消息投进
-  // Reliable 类。被测对象是「队列在文件块面前的优先级」，租约判定是一次内存查表，
-  // 不在这条判据里；这样也避免把 grant 语义偷偷测成别的东西。
+  // 输入怎么进队列：按 SendInput 的同一编码直接把消息投进 Reliable 类，不经过
+  // SendInput 本身 —— 被测对象是「队列在文件块面前的优先级」，发送前的状态检查
+  // 不在这条判据里。（2026-12-18 复审 R-14 之前这里走的是租约门控；门控已整体删除。）
   const auto inject_input = [&](nycdesk::transport::SendQueue& queue) {
     nycdesk::protocol::Input message{};
     message.kind = nycdesk::protocol::InputKind::MouseMove;

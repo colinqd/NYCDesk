@@ -64,6 +64,12 @@ fetch_jar() {
 # 返回值三档：0 = 通过；1 = 代码问题；2 = 棘轮文件本身不可用（基础设施）。
 baseline_ratchet() {
     local baseline="$1" ratchet="$2" count recorded
+    # 基线本身缺失时 `grep -c` 会返回 0，然后被读成「比棘轮少 → 请下调」——
+    # 那会把「文件被删了」诊断成「该改数字」，所以先判存在。
+    if [ ! -f "$baseline" ]; then
+        echo "::error::LINT-INFRA detekt baseline 缺失：$baseline" >&2
+        return 2
+    fi
     if [ ! -f "$ratchet" ]; then
         echo "::error::LINT-INFRA 棘轮文件缺失：$ratchet" >&2
         return 2
@@ -136,12 +142,13 @@ lint_selftest() {
     expect_ratchet_code 1 "$tmp/one.xml" "$tmp/ratchet.txt" "基线少一条但棘轮没下调 → 红"
     expect_ratchet_code 2 "$tmp/two.xml" "$tmp/bad-ratchet.txt" "棘轮文件读不出数字 → 基础设施红"
     expect_ratchet_code 2 "$tmp/two.xml" "$tmp/missing.txt" "棘轮文件缺失 → 基础设施红"
+    expect_ratchet_code 2 "$tmp/missing-baseline.xml" "$tmp/ratchet.txt" "基线文件缺失 → 基础设施红"
 
     if [ "$failures" -ne 0 ]; then
         echo "LINT-RATCHET-SELFTEST FAIL（$failures 项不符合预期）" >&2
         return 1
     fi
-    echo "LINT-RATCHET-SELFTEST PASS 5/5"
+    echo "LINT-RATCHET-SELFTEST PASS 6/6"
     return 0
 }
 
