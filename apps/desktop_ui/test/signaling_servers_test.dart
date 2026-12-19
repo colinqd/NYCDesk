@@ -44,6 +44,45 @@ void main() {
     });
   });
 
+  group('探测结论的保存与往返（人审 NYCD-297）', () {
+    test('upsert 覆盖一条时保留探测结论与时刻（逐字段抄写最容易漏）', () {
+      final SignalingServerList list = SignalingServerList.empty.upsert(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          lastProbe: SignalingProbeOutcome.unreachable,
+          lastProbeAt: '2026-12-19T04:32:00.000Z',
+        ),
+        now: t0,
+      );
+      // 同名再存一次（比如用户改了个名字）不许把结论抹成空白。
+      final SignalingServerList again = list.upsert(
+        SignalingServerEntry(name: '生产', addr: 'a.example.com:1'),
+        now: t0,
+      );
+      final SignalingServerEntry entry = again.servers.single;
+      expect(entry.name, '生产');
+      expect(entry.lastProbe, SignalingProbeOutcome.unreachable);
+      expect(entry.lastProbeAt, '2026-12-19T04:32:00.000Z');
+      expect(entry.pinStatus, contains('连不上这台服务器'));
+    });
+
+    test('toJson → decode 往返：结论与时刻都还在，文案不变', () {
+      final SignalingServerList list = SignalingServerList.empty.upsert(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          lastProbe: SignalingProbeOutcome.noIdentity,
+          lastProbeAt: '2026-12-19T04:32:00.000Z',
+        ),
+        now: t0,
+      );
+      final SignalingServerList decoded = SignalingServerList.decode(list.encode()).list;
+      final SignalingServerEntry entry = decoded.servers.single;
+      expect(entry.lastProbe, SignalingProbeOutcome.noIdentity);
+      expect(entry.lastProbeAt, '2026-12-19T04:32:00.000Z');
+      expect(entry.pinStatus, list.servers.single.pinStatus);
+    });
+  });
+
   group('显示与可选性', () {
     test('name 为空时显示 addr；有 name 时显示 name，副标题仍是 addr + pin 状态', () {
       expect(server('a.example.com:1').title, 'a.example.com:1');
@@ -85,6 +124,8 @@ void main() {
       expect(list.selected, isNull);
       expect(list.canSelect('a.example.com:1'), isFalse);
       expect(list.refusalFor('a.example.com:1'), kSignalingMissingPinReason);
+      // 拒绝理由与条目副标题同源同措辞：同一个状态在界面上只有一种说法。
+      expect(list.refusalFor('a.example.com:1'), list.servers.single.pinStatus);
       // select 原样返回：不静默地"选中一个不校验身份的服务器"。
       expect(list.select('a.example.com:1', now: t0).selected, isNull);
     });

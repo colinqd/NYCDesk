@@ -200,6 +200,29 @@ class SignalingServerListCard extends StatelessWidget {
       deleteSignalingServer(context, controller: controller, entry: entry);
 }
 
+/// 重新检测这台的身份（行上的「重新检测」与保存时走同一条 probe）。
+///
+/// 只更新结论与时刻，**不改 pin**：拿到指纹不等于用户确认过身份，静默落盘 pin
+/// 等于替用户信任了一台服务器。拿到了也只记成「待确认」，让他点编辑保存去当面确认。
+Future<void> probeSignalingServer(
+  BuildContext context, {
+  required SignalingServersController controller,
+  required SignalingServerEntry entry,
+  SignalingPinProbe? pinProbe,
+}) async {
+  final (String host, int port) = parseServerAddress(entry.addr);
+  final SignalingPinProbe probe = pinProbe ?? const NativeSignalingPinProbe();
+  final PinProbeResult result = await probe.probe(host, port);
+  final String now = DateTime.now().toUtc().toIso8601String();
+  final SignalingProbeOutcome outcome = switch (result) {
+    PinProbeFound() => SignalingProbeOutcome.unconfirmed,
+    PinProbeNoIdentity() => SignalingProbeOutcome.noIdentity,
+    PinProbeUnreachable() => SignalingProbeOutcome.unreachable,
+  };
+  debugPrint('[nycdesk] 信令身份重新检测：${entry.addr} → ${outcome.wire}');
+  await controller.upsert(entry.copyWith(lastProbe: outcome, lastProbeAt: now));
+}
+
 /// 编辑一台：地址变了就当换了一台机器（先删旧键再写新键）。
 Future<void> editSignalingServer(
   BuildContext context, {
@@ -295,6 +318,17 @@ class SignalingServerManageRow extends StatelessWidget {
                 style: theme.textTheme.bodySmall,
               ),
             ],
+          ),
+        ),
+        IconButton(
+          key: Key(_key('SignalingServerManageProbe-${entry.addr}')),
+          tooltip: '重新检测「${entry.title}」现在的身份状态',
+          icon: const Icon(Icons.refresh, size: 18),
+          onPressed: () => probeSignalingServer(
+            context,
+            controller: controller,
+            entry: entry,
+            pinProbe: pinProbe,
           ),
         ),
         IconButton(
@@ -480,6 +514,10 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       pin: pin,
       lastUsed: widget.existing?.lastUsed,
       lastProbe: outcome,
+      // 结论要带时刻：没有时间语境的「连不上」会在服务器恢复之后继续说假话。
+      lastProbeAt: outcome == null
+          ? widget.existing?.lastProbeAt
+          : DateTime.now().toUtc().toIso8601String(),
     ));
   }
 

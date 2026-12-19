@@ -1281,6 +1281,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expectKey('controlledSignalingServerManage-aisvr.example.com:8443');
+      // 结论会过期：行上必须有一条重新检测的入口（人审 NYCD-297）。
+      expectKey('controlledSignalingServerManageProbe-aisvr.example.com:8443');
       await tapVisible(tester, 'controlledSignalingServerManageEdit-aisvr.example.com:8443');
       await tester.pumpAndSettle();
       expectKey('signalingServerDialog');

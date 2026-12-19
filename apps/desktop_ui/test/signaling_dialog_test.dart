@@ -111,8 +111,11 @@ void main() {
       (SignalingServerEntry item) => item.addr == 'new.example.com:9443',
     );
     expect(entry.pin, isEmpty);
-    // 默认替身是「连不上」：文案必须说清是连不上，并给出下一步怎么查。
-    expect(entry.pinStatus, '连不上这台服务器：请检查地址/端口是否正确、服务器是否在线');
+    // 默认替身是「连不上」：文案必须说清是连不上，并给出下一步怎么查；
+    // 还要带时间语境（人审 NYCD-297：没有时刻的结论会在服务器恢复后继续说假话）。
+    expect(entry.pinStatus, contains('连不上这台服务器：请检查地址/端口是否正确、服务器是否在线'));
+    expect(entry.pinStatus, matches(RegExp(r'^上次检查（\d{2}:\d{2}）')));
+    expect(entry.lastProbeAt, isNotNull);
     expect(servers.list.canSelect(entry.addr), isFalse,
         reason: '没有确认过身份的一台不许被选中——绝不静默信任');
     // 行内也写着同一个结论（不是只有一个灰按钮）。
@@ -136,7 +139,7 @@ void main() {
 
     final SignalingServerEntry entry = servers.list.servers.single;
     expect(entry.lastProbe, SignalingProbeOutcome.noIdentity);
-    expect(entry.pinStatus, '服务器未提供有效身份：请确认这是 NYCDesk 信令服务');
+    expect(entry.pinStatus, contains('服务器未提供有效身份：请确认这是 NYCDesk 信令服务'));
     expect(find.textContaining('服务器未提供有效身份'), findsWidgets);
   });
 

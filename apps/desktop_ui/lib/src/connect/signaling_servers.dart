@@ -24,8 +24,10 @@ const int kSignalingServersSchema = 1;
 /// 上限：够覆盖「家里 / 公司 / 临时」几种，又不至于把列表撑成一屏放不下。
 const int kMaxSignalingServers = 16;
 
-/// 没有 pin 时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
-const String kSignalingMissingPinReason = '这台服务器还没确认身份，无法校验服务端身份，不能使用';
+/// 没有身份时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
+///
+/// 与条目副标题同一句式（用户 2026-12-19：同一件事在界面上只有一种说法）。
+const String kSignalingMissingPinReason = '待确认：点编辑保存即可当面确认服务器身份';
 
 final RegExp _kPinShape = RegExp(r'^[0-9a-fA-F]{64}$');
 
@@ -60,6 +62,7 @@ class SignalingServerEntry {
     this.pin = '',
     this.lastUsed,
     this.lastProbe,
+    this.lastProbeAt,
   });
 
   /// 显示名；空 = 用 [addr]。
@@ -77,6 +80,12 @@ class SignalingServerEntry {
   /// 最近一次身份探测的结论；null = 没探测过（或探测拿到了身份）。
   final SignalingProbeOutcome? lastProbe;
 
+  /// 最近一次探测的时刻（RFC3339 UTC）；null = 没探测过。
+  ///
+  /// 必须落盘：一句「连不上」没有时间语境，服务器后来恢复了界面照旧说连不上
+  /// （人审 NYCD-297 抓到的就是这个：结论永久停在保存那一刻）。
+  final String? lastProbeAt;
+
   bool get hasPin => pin.isNotEmpty;
 
   String get title {
@@ -92,12 +101,25 @@ class SignalingServerEntry {
     if (hasPin) {
       return '已固定服务端身份';
     }
+    final String? clock = lastProbeClock;
+    final String when = clock == null ? '' : '上次检查（$clock）';
     return switch (lastProbe) {
-      SignalingProbeOutcome.unreachable => '连不上这台服务器：请检查地址/端口是否正确、服务器是否在线',
-      SignalingProbeOutcome.noIdentity => '服务器未提供有效身份：请确认这是 NYCDesk 信令服务',
+      SignalingProbeOutcome.unreachable => '$when连不上这台服务器：请检查地址/端口是否正确、服务器是否在线',
+      SignalingProbeOutcome.noIdentity => '$when服务器未提供有效身份：请确认这是 NYCDesk 信令服务',
       SignalingProbeOutcome.unconfirmed => '待确认：点编辑保存即可当面确认服务器身份',
       null => '待确认：点编辑保存即可当面确认服务器身份',
     };
+  }
+
+  /// 上次探测的钟点（本地时间 `HH:mm`）；没有时间就是 null。
+  ///
+  /// 只给界面用：用户要的是"这条结论是什么时候的"，不是时间戳格式本身。
+  String? get lastProbeClock {
+    final DateTime? at = _parseTime(lastProbeAt)?.toLocal();
+    if (at == null) {
+      return null;
+    }
+    return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
   }
 
   SignalingServerEntry copyWith({
@@ -106,6 +128,7 @@ class SignalingServerEntry {
     String? pin,
     String? lastUsed,
     SignalingProbeOutcome? lastProbe,
+    String? lastProbeAt,
   }) =>
       SignalingServerEntry(
         name: name ?? this.name,
@@ -113,6 +136,7 @@ class SignalingServerEntry {
         pin: pin ?? this.pin,
         lastUsed: lastUsed ?? this.lastUsed,
         lastProbe: lastProbe ?? this.lastProbe,
+        lastProbeAt: lastProbeAt ?? this.lastProbeAt,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -121,6 +145,7 @@ class SignalingServerEntry {
         'pin': pin,
         if (lastUsed != null) 'last_used': lastUsed,
         if (lastProbe != null) 'last_probe': lastProbe!.wire,
+        if (lastProbeAt != null) 'last_probe_at': lastProbeAt,
       };
 
   /// 逐字段宽松解析；读不懂 / 形状不对返回 null。
@@ -151,6 +176,7 @@ class SignalingServerEntry {
       pin: pinText.toLowerCase(),
       lastUsed: lastUsed is String ? lastUsed : null,
       lastProbe: SignalingProbeOutcome.fromWire(raw['last_probe']),
+      lastProbeAt: raw['last_probe_at'] is String ? raw['last_probe_at'] as String : null,
     );
   }
 }
@@ -290,7 +316,8 @@ class SignalingServerList {
       return '这台服务器不在列表里（可能刚被删除），请重新添加';
     }
     if (!entry.hasPin) {
-      return kSignalingMissingPinReason;
+      // 与条目副标题同源：同一个状态在不同入口说两套话，用户会以为遇到了两件事。
+      return entry.pinStatus;
     }
     return null;
   }
@@ -335,8 +362,9 @@ class SignalingServerList {
         addr: existing.addr,
         pin: pin,
         lastUsed: existing.lastUsed ?? stamp,
-        // 覆盖时把这次的探测结论一起带上：不带就等于每次保存都把「为什么连不上」抹掉。
-        lastProbe: entry.lastProbe,
+        // 覆盖时保留探测结论：这次没带就用旧的（一次改名字不该把「为什么连不上」抹掉）。
+        lastProbe: entry.lastProbe ?? existing.lastProbe,
+        lastProbeAt: entry.lastProbeAt ?? existing.lastProbeAt,
       ));
     }
     if (!replaced) {
@@ -346,6 +374,7 @@ class SignalingServerList {
         pin: pin,
         lastUsed: entry.lastUsed ?? stamp,
         lastProbe: entry.lastProbe,
+        lastProbeAt: entry.lastProbeAt,
       ));
     }
     return _normalized(next, selected);
