@@ -224,18 +224,26 @@ void main() {
       expect(containerColor(tester, 'sessionCaptureHint'), isNot(kSuccess));
     });
 
-    testWidgets('页面上那枚「断开连接」是红色填充（与会话页的红=停止同一语义）',
+    testWidgets('「断开连接」只剩页面上这一处，且是红色填充（红=停止）',
         (WidgetTester tester) async {
+      int disconnects = 0;
       await pumpSessionShellPage(
         tester,
         session: sessionSummaryForTests(),
         enterCapture: false,
         openDesktop: false,
+        onDisconnect: () => disconnects++,
       );
+      // 用户 2026-12-19 04:31：可收起的面板里那枚删掉，只留页面常驻的红主入口。
+      expect(find.text('断开连接'), findsOneWidget);
       final FilledButton button =
           tester.widget<FilledButton>(find.byKey(const Key('sessionDisconnectButton')));
       expect(button.style?.backgroundColor?.resolve(<WidgetState>{}), kDanger,
-          reason: '主入口与面板里的那一枚必须同色，否则同一次动作在页面上有两种颜色');
+          reason: '红=停止：与被控端的红色「断开被控」同一语义');
+
+      await tester.tap(find.byKey(const Key('sessionDisconnectButton')));
+      await tester.pump();
+      expect(disconnects, 1, reason: '唯一入口必须真的能断开');
     });
 
     testWidgets('纹理徽标：已注册亮绿点，待注册亮黄点', (WidgetTester tester) async {

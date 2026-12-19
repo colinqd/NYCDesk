@@ -184,7 +184,6 @@ class ControlPanel extends StatefulWidget {
     this.textEnabled = false,
     this.localImeEnabled = false,
     this.onLocalImeChanged,
-    this.onDisconnect,
     this.transfer,
     this.audio,
     this.hostAudio,
@@ -219,8 +218,6 @@ class ControlPanel extends StatefulWidget {
   /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
   final bool localImeEnabled;
   final ValueChanged<bool>? onLocalImeChanged;
-
-  final VoidCallback? onDisconnect;
 
   /// 文件互传。null = 本会话没有互传通道（不给一个按下去永远失败的入口）。
   final FileTransferController? transfer;
@@ -844,19 +841,6 @@ class _ControlPanelState extends State<ControlPanel> {
                   message: '关闭时按键原样发给远端（默认）。',
                 ),
               ],
-            ),
-          ),
-        if (widget.onDisconnect != null)
-          Align(
-            alignment: Alignment.centerRight,
-            // 断开是一次「停止」，与被控端那枚红色「断开被控」同一个颜色语义：
-            // 红不是装饰，它说的是"按下去这件事就结束了"（2026-12-19 用户：主控端对齐被控端）。
-            child: TextButton.icon(
-              key: const Key('controlPanelDisconnect'),
-              style: TextButton.styleFrom(foregroundColor: kDangerText),
-              onPressed: widget.onDisconnect,
-              icon: const Icon(Icons.link_off, size: 16),
-              label: const Text('断开连接'),
             ),
           ),
       ],

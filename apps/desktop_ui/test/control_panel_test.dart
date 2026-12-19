@@ -51,7 +51,8 @@ Future<void> pumpPanel(
   VoidCallback? onOpenFileManager,
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
-  VoidCallback? onDisconnect,
+  bool localImeEnabled = false,
+  ValueChanged<bool>? onLocalImeChanged,
   SessionSummary session = kSession,
   Size size = const Size(1000, 700),
 }) async {
@@ -73,7 +74,8 @@ Future<void> pumpPanel(
                 onSelectDisplay: onSelectDisplay,
                 onText: onText,
                 textEnabled: textEnabled,
-                onDisconnect: onDisconnect,
+                localImeEnabled: localImeEnabled,
+                onLocalImeChanged: onLocalImeChanged,
                 media: media,
                 onToggleLane: onToggleLane,
                 mediaEnabled: mediaEnabled,
@@ -240,28 +242,27 @@ void main() {
     expect(find.byKey(const Key('controlPanelDiagnostics')), findsNothing);
   });
 
-  testWidgets('断开按钮走会话回调', (WidgetTester tester) async {
-    int disconnects = 0;
-    await pumpPanel(tester, onDisconnect: () => disconnects++);
-    await tester.tap(find.byKey(const Key('controlPanelDisconnect')));
-    await tester.pump();
-    expect(disconnects, 1);
+  testWidgets('断开入口只有一处：面板里没有第二枚「断开连接」',
+      (WidgetTester tester) async {
+    // 用户 2026-12-19 04:31 拍板：面板里那枚删掉，只留页面上常驻的红主入口。
+    // 同一个动作两处入口，用户要在面板收起/拖动之后重新找一遍——而面板本来是可收起的，
+    // 它不该是唯一出口，也不该是第二个出口。
+    await pumpPanel(tester);
+    expect(find.byKey(const Key('controlPanelDisconnect')), findsNothing);
+    expect(find.text('断开连接'), findsNothing);
+    // 面板里其它开关不受影响（删的是那一个按钮，不是整块设置）：
+    // 带输入法回调的面板里，那枚开关照旧在。
+    await pumpPanel(tester, localImeEnabled: true, onLocalImeChanged: (bool _) {});
+    expectKey('controlPanelLocalIme');
+    expect(find.text('断开连接'), findsNothing);
   });
 
   // -------------------------------------------------------------------------
   // 三态语言（用户 2026-12-19：主控端会话页参照被控端统一）
   //
   // 被控端用一套固定颜色说状态：绿 = 正在工作 / 蓝 = 可以按的动作 / 红 = 停止。
-  // 面板里原来"断开"是普通字色、"通道开着"是主题蓝，同一件事在两张页面上两种颜色。
+  // 面板里"通道开着"原来用主题蓝，与工具栏那枚绿图标是两套语言。
   // -------------------------------------------------------------------------
-  testWidgets('断开是"停止"：按钮文字与图标用红（kDangerText，白底过 AA）',
-      (WidgetTester tester) async {
-    await pumpPanel(tester, onDisconnect: () {});
-    final TextButton button =
-        tester.widget<TextButton>(find.byKey(const Key('controlPanelDisconnect')));
-    expect(button.style?.foregroundColor?.resolve(<WidgetState>{}), kDangerText,
-        reason: '断开与被控端的红色「断开被控」必须是同一个颜色语义');
-  });
 
   testWidgets('通道开关打开时轨道是绿（绿=这一路正在工作）', (WidgetTester tester) async {
     final MediaLanes lanes = MediaLanes();

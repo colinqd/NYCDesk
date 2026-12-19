@@ -1120,7 +1120,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             onLocalImeChanged: _localImeAvailable
                 ? (bool value) => unawaited(_applyLocalIme(value))
                 : null,
-            onDisconnect: widget.onDisconnect,
             transfer: _transfer,
             audio: _audio,
             hostAudio: _hostAudio,
