@@ -79,12 +79,47 @@
 
 ## 验证数字
 
-（下节在收尾时补：Linux 先红后绿、MinGW 不受影响、门禁数字。）
+### 先红（改之前，WSL Ubuntu-22.04 / gcc 11.4.0 / cmake 3.22.1）
+
+```
+$ cmake -S native -B /tmp/nc-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++ -DNYCDESK_WERROR=ON
+... Configuring done / Generating done          （configure 绿，故障全在编译期）
+
+$ cmake --build /tmp/nc-build -j 8
+FAILED: .../tests/native/p2p_host_link_test.cpp.o
+  tests/support/stdout_capture.hpp:23:10: fatal error: io.h: No such file or directory
+FAILED: .../tests/native/host_punch_relay_race_test.cpp.o
+  tests/support/stdout_capture.hpp:23:10: fatal error: io.h: No such file or directory
+[32/240] 后停止
+```
+
+删掉重复的 `win_media/socket_win.cpp` 之后、还没给三个 Windows 专属目标加 `if(WIN32)` 时，红点依次移到
+`recording_input_backend.hpp:20: windows.h`、`win_media/socket_win.cpp:17: winsock2.h` 与
+`udp_socket.cpp` 的 `undefined reference to PlatformNet()/PlatformUdp()` —— 每一步都是同一类「平台假设写进
+了 Linux 也走的路径」，逐条修完才到绿。
+
+### 后绿（同一棵树）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| Linux 配置 | `cmake -S native -B /tmp/nc2 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++ -DNYCDESK_WERROR=ON` | 1.8s，0 告警 |
+| Linux 构建（零告警，`-Werror` 开着） | `cmake --build /tmp/nc2 -j 8` | **240/240 目标**，40.4s |
+| Linux 单测（串行） | `ctest --test-dir /tmp/nc2 --output-on-failure` | **89/89 通过**，111.03s（最慢用例 `host_punch_relay_race` 18.5s） |
+| Linux 单测（并行参照） | `ctest --test-dir /tmp/nc-build -j 4` | 89/89 通过，63.39s |
+| Windows MinGW 不受影响（编译） | `cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug`（MinGW 16.2.0 / WinLibs UCRT） | 258/258 目标，46.8s |
+| Windows MinGW 不受影响（用例） | `ctest --preset common-mingw-debug` | **102/102 通过**，300.43s（`viewport_ack_truth` / 跨进程宿主子进程 / Winsock 探针都在，未删未改） |
+| workflow 与 steps.json 一致 | `python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml` | `workflow OK: 10 jobs, 26 steps` |
+| 门禁 | `python tools/ci/runall.py` | **11/11 PASS**；dup ratio=1.4527% cap=27127（3%）headroom=**855**，input_digest=0ea6b22d027b |
+| 门禁自测 | `python tools/ci/runall.py --selftest` | **67/67 DETECTED -> OK** |
+| Python 静态检查 | `ruff check tools/ci` | All checks passed |
+| 车道登记 | `python tools/ci/verify.py --plan --full` | `native-common-linux steps=- why=本平台（windows）没有可跑的步骤`（如实 SKIP，不冒充跑过） |
+
+注：Windows 上的 102 条比文档里 2026-12-11 记录的 89 条多，是因为这半个月 main 上新增了套件，不是本批改动。
 
 ## 未做与风险
 
 - R-20 / R-18 / R-16 / R-17 不在本批范围；UI 与信令服务器未动；EXDEV 跨卷行为未碰。
 - 本车道只覆盖 `native/` 顶层工程；`native/linux_media` 的 capture 级仍不在任何车道里（既有事实，
   与 R-03 无关）。
-- `viewhost` 之类 Windows 专属验收（`viewport_ack_truth`、跨进程宿主子进程、Winsock 首调用探针）
-  在 Linux 侧没有等价物；它们验的是平台出口，不是 common 的 POSIX 分支。
+- `viewport_ack_truth`、跨进程宿主子进程、Winsock 首调用探针这三类 Windows 专属验收在 Linux 侧
+  没有等价物；它们验的是平台出口，不是 common 的 POSIX 分支。
