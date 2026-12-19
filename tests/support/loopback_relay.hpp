@@ -98,14 +98,49 @@ inline Status ReadPreludeLine(transport::Socket& conn, std::string* line, int po
   return Status::Timeout;
 }
 
-/** 只接受一次连接，按 plan 应答后关掉。返回的线程必须由调用方 join。 */
+/** 保持 `hold_ms`，但**对端先断开就提前结束**：等一个已经走掉的连接没有任何可观察的东西，
+ *  而它会拖长每一个用例（旧写法里 8 秒的等待即便对端 7 秒就失败也照样陪跑到 11 秒）。 */
+inline void HoldConnected(transport::Socket& conn, std::uint32_t hold_ms) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(hold_ms);
+  std::uint8_t sink[64];
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::size_t got = 0;
+    const Status read = conn.Recv(sink, sizeof(sink), &got);
+    if (read == Status::IoError) {
+      return;  // 对端关了：保持失去意义
+    }
+    // Timeout（对端还在、只是没说话）与 Ok（对端发了字节）都继续等到 hold 到点。
+  }
+}
+
+/** 只接受一次连接，按 plan 应答后关掉。返回的线程必须由调用方 join。
+ *
+ *  Accept 的 `Timeout` 有两种含义（见 net_socket.cpp 的 Accept）：真的没人连，或**另一个
+ *  accept 抢先拿走了那唯一的就绪连接**。第二种绝不能当成「没人来」直接退出 —— 一个监听上
+ *  可以起多个 serve 线程（配对预算用例就是两条腿各一个），退出的那个会让对应客户端一直等
+ *  `OK`，3 秒后以 `auth_timeout` 收场；而它看起来像是「预算太短」，把归因引到错的那一层。 */
 inline std::thread ServeFakeRelay(transport::Listener* listener, FakeRelayPlan plan) {
   return std::thread([listener, plan] {
-    transport::Socket* raw = nullptr;
-    if (!IsOk(listener->Accept(&raw, plan.accept_timeout_ms)) || raw == nullptr) {
-      return;
+    std::unique_ptr<transport::Socket> conn;
+    const auto give_up =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(plan.accept_timeout_ms);
+    while (conn == nullptr) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            give_up - std::chrono::steady_clock::now())
+                            .count();
+      if (left <= 0) {
+        return;
+      }
+      transport::Socket* raw = nullptr;
+      const Status accepted = listener->Accept(&raw, static_cast<std::uint32_t>(left));
+      if (IsOk(accepted) && raw != nullptr) {
+        conn.reset(raw);
+        break;
+      }
+      if (accepted != Status::Timeout) {
+        return;
+      }
     }
-    std::unique_ptr<transport::Socket> conn(raw);
     (void)conn->SetTimeout(250, plan.accept_timeout_ms);
     std::string prelude;
     if (plan.read_prelude) {
@@ -117,7 +152,7 @@ inline std::thread ServeFakeRelay(transport::Listener* listener, FakeRelayPlan p
                                   step.line.size()));
       }
       if (step.hold_ms > 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(step.hold_ms));
+        HoldConnected(*conn, step.hold_ms);
       }
     }
     conn->Close();
