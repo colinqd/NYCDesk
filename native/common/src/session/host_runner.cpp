@@ -67,6 +67,10 @@ namespace nycdesk {
 namespace session {
 namespace {
 
+// 自动解锁的**进程级**尝试预算：宿主在同一个进程里可能重进 RunHost（壳重启/断线重连），
+// 预算必须跨会话累计 —— 跟着会话清零等于给远端一个「重连就能无限试口令」的入口。
+std::atomic<int> g_auto_unlock_attempts{0};
+
 using transport::Channel;
 using transport::Listener;
 using transport::Socket;
@@ -2693,7 +2697,8 @@ Status RunHost(const HostConfig& config) {
   // 为什么要异步：一次解锁要等服务起助手进程、逐字符输入、再等 WTS 报解锁（最坏 30s）。
   // 同步做会把会话循环卡住——视频、输入、心跳全部停，主控端看到的是「卡死」，而
   // 实际只是我们在等登录界面。
-  session::AutoUnlockPolicy auto_unlock_policy;
+  session::AutoUnlockPolicy auto_unlock_policy(session::AutoUnlockPolicy::kDefaultAttemptLimit,
+                                               &g_auto_unlock_attempts);
   std::thread auto_unlock_worker;
   std::atomic<bool> auto_unlock_inflight{false};
   const auto auto_unlock_on_locked = [&](const char* trigger) {

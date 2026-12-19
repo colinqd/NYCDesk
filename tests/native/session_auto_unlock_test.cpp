@@ -6,9 +6,11 @@
 //   1. 关着 / 没学到 / 服务不可用 → 一次都不试；
 //   2. 同一次锁屏只试一次（不论成功失败），解锁后才重新武装；
 //   3. 主控端点过「锁屏」之后的那一轮锁屏不自动解锁（否则功能 3 会被自己立刻撤销）；
-//   4. 同一进程最多 3 次；凭据变更（重新学习/开关切换）后重新计数。
+//   4. 宿主进程生命周期内最多 3 次，且预算不随会话/凭据变更清零（重连不许刷新预算）。
 
+#include <atomic>
 #include <cstdint>
+#include <string>
 
 #include "mini_test.hpp"
 #include "nycdesk/session/auto_unlock.hpp"
@@ -25,7 +27,6 @@ AutoUnlockState Ready(bool enabled = true, bool learned = true, bool available =
   state.enabled = enabled;
   state.learned = learned;
   state.available = available;
-  state.revision = 1;
   return state;
 }
 
@@ -79,21 +80,22 @@ TEST(session_auto_unlock_caps_attempts_per_process) {
   CHECK_EQ(policy.attempts(), 3);
 }
 
-TEST(session_auto_unlock_credential_change_resets_attempt_budget) {
-  AutoUnlockPolicy policy(3);
-  for (int round = 0; round < 3; ++round) {
-    CHECK(Attempts(policy.OnLocked(Ready())));
-    policy.OnUnlocked();
+TEST(session_auto_unlock_budget_survives_reentering_the_session) {
+  // 宿主重进 RunHost（壳重启/断线重连）会新建一个 policy 实例；预算由进程级变量带着走，
+  // 新实例必须接着扣 —— 跟着会话清零等于给远端一个「重连就能无限试口令」的入口。
+  std::atomic<int> process_attempts{0};
+  {
+    AutoUnlockPolicy first(AutoUnlockPolicy::kDefaultAttemptLimit, &process_attempts);
+    for (int round = 0; round < 3; ++round) {
+      CHECK(Attempts(first.OnLocked(Ready())));
+      first.OnUnlocked();
+    }
+    CHECK(!Attempts(first.OnLocked(Ready())));
   }
-  CHECK(!Attempts(policy.OnLocked(Ready())));
-
-  // 用户改过设置/重新学习过：凭据内容变了（revision 变），预算重新开始。
-  AutoUnlockState changed = Ready();
-  changed.revision = 2;
-  CHECK(Attempts(policy.OnLocked(changed)));
-  CHECK_EQ(policy.attempts(), 1);
+  AutoUnlockPolicy second(AutoUnlockPolicy::kDefaultAttemptLimit, &process_attempts);
+  CHECK(!Attempts(second.OnLocked(Ready())));
+  CHECK_EQ(second.attempts(), 3);
 }
-
 TEST(session_auto_unlock_decision_carries_a_reason_for_the_log) {
   AutoUnlockPolicy policy;
   const AutoUnlockDecision disabled = policy.OnLocked(Ready(/*enabled=*/false));

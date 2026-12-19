@@ -38,6 +38,10 @@ namespace nycdesk {
 namespace platform {
 namespace {
 
+// 解锁互斥：手动与自动两条路径共用。进程内一把就够（宿主是唯一执行端），跨进程由
+// 助手服务的注入守卫兜底。
+std::mutex g_unlock_gate;
+
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
 constexpr wchar_t kOverlayTitle[] = L"NYCDesk 隐私屏";
 // 提示语写两行、字小、颜色暗：遮罩的用途是「不让旁人看见」，不是「摆一块提示牌」。
@@ -466,41 +470,15 @@ class WinSessionControl final : public session::SessionControlBackend {
   // 那个桌面也没有 SYSTEM 令牌。宿主在这里能做的最有价值的事，是**把口令锁在一条已经
   // 认证过的本机管道里**（HMAC + 管道 ACL + 会话令牌校验），并且如实翻译结论。
   session::UnlockResult UnlockSession(const std::string& password, std::string* detail) override {
-    using namespace session;
-    if (password.empty()) {
-      SetDetail(detail, "口令为空");
-      return UnlockResult::WrongPassword;
+    // 手动解锁与自动解锁共用一把进程级闸门：两条路径最终都是「在安全桌面上 SendInput」，
+    // 交错起来就是同一个口令被拆成两截打进登录框。**用 try_lock 而不是阻塞等**：
+    // 等自动尝试（最坏 30 s）会把会话线程卡住，主控端看到的是画面/输入全停。
+    std::unique_lock<std::mutex> gate(g_unlock_gate, std::try_to_lock);
+    if (!gate.owns_lock()) {
+      SetDetail(detail, "已有一次解锁正在进行（自动或手动），请稍后重试");
+      return session::UnlockResult::Failed;
     }
-    // 服务停着就没人接管道：这是「用户关掉了远程解锁」，不是链路故障，更不是口令问题。
-    // 必须在连接之前判掉——否则一次连接超时会被界面显示成「密码可能错了」。
-    const session::UnlockServiceState service = QueryUnlockService();
-    if (!service.installed) {
-      SetDetail(detail, "远程解锁服务未安装：以管理员运行一次 install-service.cmd");
-      return UnlockResult::Unavailable;
-    }
-    if (!service.running) {
-      // 原因原样带上 SCM 那一句：可能是「已停止」，也可能是「没有查询权限（需要管理员
-      // 重新授权）」——两者的下一步动作不同，用一句通用文案会把后者掩盖成前者。
-      SetDetail(detail, service.reason.empty()
-                            ? std::string("远程解锁服务未运行：在设置里打开「远程解锁」后重试")
-                            : std::string("远程解锁服务未运行：") + service.reason);
-      return UnlockResult::Disabled;
-    }
-    unlock::HmacKey key;
-    const int target = unlock::UnlockTargetSession();
-    if (target < 0) {
-      SetDetail(detail, "当前没有交互会话，远程解锁无处落地");
-      return UnlockResult::Unavailable;
-    }
-    if (!nycdesk::IsOk(unlock::LoadOrCreateSessionKey(target, &key, detail))) {
-      return UnlockResult::Unavailable;
-    }
-    std::unique_ptr<unlock::PipeTransport> transport = unlock::CreateNamedPipeTransport(target);
-    unlock::UnlockClient client(transport.get(), key);
-    // 超时覆盖「服务起助手进程 + 输入口令 + 等 WTS 报解锁」。助手内部自己等 9s，
-    // 这里留足余量：比助手早放弃只会把「其实解锁成功了」报成超时。
-    const unlock::ClientResult result = client.Unlock(password, 30000);
-    return TranslateUnlockResult(result, detail);
+    return UnlockSessionLocked(password, detail);
   }
 
   session::UnlockServiceState QueryUnlockService() override {
@@ -548,7 +526,15 @@ class WinSessionControl final : public session::SessionControlBackend {
       // NotFound = 没开/没学过：这是「不该试」，与服务坏掉要分开。
       return loaded == Status::NotFound ? UnlockResult::Disabled : UnlockResult::Failed;
     }
-    const UnlockResult result = UnlockSession(password, detail);
+    // 与手动解锁共用同一把闸门，且不阻塞：手动那次正在进行时，这轮自动尝试直接跳过，
+    // 不排队（排队会让「用户已经在输密码」之后又冒出一次自动注入）。
+    std::unique_lock<std::mutex> gate(g_unlock_gate, std::try_to_lock);
+    if (!gate.owns_lock()) {
+      unlock::ZeroizeString(&password);
+      SetDetail(detail, "手动解锁正在进行，自动尝试已跳过");
+      return UnlockResult::Failed;
+    }
+    const UnlockResult result = UnlockSessionLocked(password, detail);
     // 明文只活到这一行为止：注入那一步已经把它送进管道，这里不再需要它。
     unlock::ZeroizeString(&password);
     return result;
@@ -559,6 +545,44 @@ class WinSessionControl final : public session::SessionControlBackend {
   }
 
  private:
+  session::UnlockResult UnlockSessionLocked(const std::string& password, std::string* detail) {
+    using namespace session;
+    if (password.empty()) {
+      SetDetail(detail, "口令为空");
+      return UnlockResult::WrongPassword;
+    }
+    // 服务停着就没人接管道：这是「用户关掉了远程解锁」，不是链路故障，更不是口令问题。
+    // 必须在连接之前判掉——否则一次连接超时会被界面显示成「密码可能错了」。
+    const session::UnlockServiceState service = QueryUnlockService();
+    if (!service.installed) {
+      SetDetail(detail, "远程解锁服务未安装：以管理员运行一次 install-service.cmd");
+      return UnlockResult::Unavailable;
+    }
+    if (!service.running) {
+      // 原因原样带上 SCM 那一句：可能是「已停止」，也可能是「没有查询权限（需要管理员
+      // 重新授权）」——两者的下一步动作不同，用一句通用文案会把后者掩盖成前者。
+      SetDetail(detail, service.reason.empty()
+                            ? std::string("远程解锁服务未运行：在设置里打开「远程解锁」后重试")
+                            : std::string("远程解锁服务未运行：") + service.reason);
+      return UnlockResult::Disabled;
+    }
+    unlock::HmacKey key;
+    const int target = unlock::UnlockTargetSession();
+    if (target < 0) {
+      SetDetail(detail, "当前没有交互会话，远程解锁无处落地");
+      return UnlockResult::Unavailable;
+    }
+    if (!nycdesk::IsOk(unlock::LoadOrCreateSessionKey(target, &key, detail))) {
+      return UnlockResult::Unavailable;
+    }
+    std::unique_ptr<unlock::PipeTransport> transport = unlock::CreateNamedPipeTransport(target);
+    unlock::UnlockClient client(transport.get(), key);
+    // 超时覆盖「服务起助手进程 + 输入口令 + 等 WTS 报解锁」。助手内部自己等 9s，
+    // 这里留足余量：比助手早放弃只会把「其实解锁成功了」报成超时。
+    const unlock::ClientResult result = client.Unlock(password, 30000);
+    return TranslateUnlockResult(result, detail);
+  }
+
   // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
   // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
   static session::UnlockResult TranslateUnlockResult(const unlock::ClientResult& result,

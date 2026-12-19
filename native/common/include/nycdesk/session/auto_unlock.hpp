@@ -8,11 +8,16 @@
 //   1. 关着 / 没学到 / 服务不可用 → 一次都不试；
 //   2. 同一次锁屏只试一次（不论成败）；解锁后重新武装；
 //   3. 主控端刚点过「锁屏」（功能 3）的那一轮不自动解锁 —— 否则两个功能互相撤销；
-//   4. 同一进程最多试 kDefaultAttemptLimit 次；凭据变更（重新学习/开关切换）后重新计数。
+//   4. **进程生命周期内**最多试 kDefaultAttemptLimit 次。
+//
+// 第 4 条为什么是「进程」而不是「一场会话」：宿主被壳反复拉起/重连会重进 RunHost，
+// 若预算跟着会话清零，远端只要断线重连就能无限试口令，把账户锁定阈值撞穿。所以预算
+// 由调用方传进来（进程级变量）；这里只在拿不到外部预算时才退化成实例内计数（单测）。
 
 #ifndef NYCDESK_SESSION_AUTO_UNLOCK_HPP_
 #define NYCDESK_SESSION_AUTO_UNLOCK_HPP_
 
+#include <atomic>
 #include <cstdint>
 
 namespace nycdesk {
@@ -24,8 +29,6 @@ struct AutoUnlockState {
   bool learned{false};
   // 助手服务在跑且有交互会话（= 此刻真能执行一次解锁）。
   bool available{false};
-  // 凭据文件的修订号（内容变化即变）。用途只有一个：让「重新学习/重新开启」重置尝试预算。
-  std::uint64_t revision{0};
 };
 
 struct AutoUnlockDecision {
@@ -38,8 +41,12 @@ class AutoUnlockPolicy {
  public:
   static constexpr int kDefaultAttemptLimit = 3;
 
-  explicit AutoUnlockPolicy(int attempt_limit = kDefaultAttemptLimit)
-      : attempt_limit_(attempt_limit < 1 ? 1 : attempt_limit) {}
+  // process_attempts 非空时用它当**进程级**预算（宿主在同一个进程里重进 RunHost
+  // 也必须继续扣）；为空则用实例内计数（单测 / 一次性进程）。
+  explicit AutoUnlockPolicy(int attempt_limit = kDefaultAttemptLimit,
+                            std::atomic<int>* process_attempts = nullptr)
+      : attempt_limit_(attempt_limit < 1 ? 1 : attempt_limit),
+        budget_(process_attempts) {}
 
   // 锁屏事件（或「会话建立时已经锁着」）调用一次。
   AutoUnlockDecision OnLocked(const AutoUnlockState& state);
@@ -50,15 +57,14 @@ class AutoUnlockPolicy {
   // 主控端请求「锁屏」成功后调用：那一轮锁屏不许被自动解锁立刻撤销。
   void SuppressNextLock() noexcept { suppress_next_ = true; }
 
-  int attempts() const noexcept { return attempts_; }
+  int attempts() const noexcept { return budget_ != nullptr ? budget_->load() : local_budget_.load(); }
 
  private:
   int attempt_limit_;
-  int attempts_{0};
+  std::atomic<int>* budget_{nullptr};
+  std::atomic<int> local_budget_{0};
   bool tried_this_episode_{false};
   bool suppress_next_{false};
-  std::uint64_t revision_{0};
-  bool revision_known_{false};
 };
 
 }  // namespace session

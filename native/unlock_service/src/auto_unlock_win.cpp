@@ -291,7 +291,6 @@ session::AutoUnlockState QueryStoredAutoUnlockState(bool service_available, std:
   } else if (detail != nullptr) {
     *detail = reason;
   }
-  state.revision = AutoUnlockFileRevision(path);
   state.available = service_available;
   return state;
 }
@@ -358,23 +357,6 @@ Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* 
     *detail = "已学习";
   }
   return saved;
-}
-
-std::uint64_t AutoUnlockFileRevision(const std::string& path) {
-  if (path.empty()) {
-    return 0;
-  }
-  std::vector<std::uint8_t> bytes;
-  if (!IsOk(RawRead(path, &bytes, nullptr))) {
-    return 0;
-  }
-  std::uint64_t hash = 1469598103934665603ull;  // FNV-1a 64
-  for (const std::uint8_t byte : bytes) {
-    hash ^= byte;
-    hash *= 1099511628211ull;
-  }
-  // 0 留给「没有文件」，非空文件即使哈希成 0 也加一，避免「改了设置但预算是旧的」。
-  return hash == 0 ? 1 : hash;
 }
 
 }  // namespace unlock

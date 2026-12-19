@@ -6,14 +6,6 @@ namespace nycdesk {
 namespace session {
 
 AutoUnlockDecision AutoUnlockPolicy::OnLocked(const AutoUnlockState& state) {
-  // 凭据变了（重新学习、开关切换、文件被另一个进程改过）＝ 换了一份设置，重新计数。
-  // 放在最前面：否则「用户改了设置」会被上一次的尝试预算挡住，而界面上看不出来。
-  if (!revision_known_ || state.revision != revision_) {
-    revision_ = state.revision;
-    revision_known_ = true;
-    attempts_ = 0;
-    tried_this_episode_ = false;
-  }
   // 抑制位只对「下一次锁屏」有效，无论这一轮最后试不试都要消费掉。
   const bool suppressed = suppress_next_;
   suppress_next_ = false;
@@ -36,12 +28,19 @@ AutoUnlockDecision AutoUnlockPolicy::OnLocked(const AutoUnlockState& state) {
   if (tried_this_episode_) {
     return AutoUnlockDecision{false, "already_tried"};
   }
-  if (attempts_ >= attempt_limit_) {
-    // 存错的口令不许被反复喂给账户锁定策略：用满预算就停手，直到用户改设置。
+  const int used = attempts();
+  if (used >= attempt_limit_) {
+    // 存错的口令不许被反复喂给账户锁定策略：用满预算就停手。
+    // **预算不随会话/凭据变更清零**：只有宿主进程重启才会重置 —— 否则反复重连
+    // 就等于无限试口令（这是安全缺陷，不是体验问题）。
     return AutoUnlockDecision{false, "attempt_limit"};
   }
   tried_this_episode_ = true;
-  ++attempts_;
+  if (budget_ != nullptr) {
+    budget_->store(used + 1);
+  } else {
+    local_budget_.store(used + 1);
+  }
   return AutoUnlockDecision{true, "ok"};
 }
 

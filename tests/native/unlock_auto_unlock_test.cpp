@@ -270,19 +270,15 @@ TEST(unlock_auto_unlock_file_round_trip_creates_parent_and_replaces_atomically) 
   CHECK(AutoUnlockMarkLearned(&credential, blob));
   CHECK(SaveAutoUnlockCredential(path, credential, &detail) == Status::Ok);
 
-  std::uint64_t revision = AutoUnlockFileRevision(path);
-  CHECK(revision != 0);
-
   AutoUnlockCredential loaded;
   CHECK(LoadAutoUnlockCredential(path, &loaded, &detail) == Status::Ok);
   CHECK(loaded.enabled);
   CHECK(loaded.learned);
   CHECK_EQ(loaded.secret, blob);
 
-  // 关掉开关（密文保留）：再写一次，内容与修订号都必须真的变了。
+  // 关掉开关（密文保留）：再写一次，读回来的 enabled 必须真的变了。
   loaded.enabled = false;
   CHECK(SaveAutoUnlockCredential(path, loaded, &detail) == Status::Ok);
-  CHECK(AutoUnlockFileRevision(path) != revision);
 
   AutoUnlockCredential off;
   CHECK(LoadAutoUnlockCredential(path, &off, &detail) == Status::Ok);

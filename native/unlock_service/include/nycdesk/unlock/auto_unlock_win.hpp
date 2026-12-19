@@ -43,10 +43,6 @@ Status ProtectAutoUnlockSecret(const std::string& password, std::vector<std::uin
 // 解出来的明文写进 *password，调用方**负责清零**（用 unlock::ZeroizeString）。
 Status UnprotectAutoUnlockSecret(ByteSpan blob, std::string* password, std::string* detail);
 
-// 文件内容的修订号（FNV-1a 64）。不存在 = 0，读失败 = 0。
-// 触发策略用它判断「凭据是否换过」（换过就重置尝试预算）。
-std::uint64_t AutoUnlockFileRevision(const std::string& path);
-
 // —— 下面三条是「读/解密/学习」的**整套动作**，宿主壳只做一次转发 ——
 //
 // 为什么动作放在解锁库而不是 win_media：平台目录的 LOC 预算只该留给 OS 调用；而这三条
