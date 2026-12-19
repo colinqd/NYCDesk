@@ -13,6 +13,20 @@
 //
 // 为什么用假中继而不是真中继进程：真中继的 8 秒延迟要靠 sleep 对端，时序不可控；
 // 这里用一个回环监听 + 可控延迟，把"对端什么时候到"变成测试数据。
+//
+// 抖动史（2026-12-19，远端 `native-common-linux` 两次红）：两次都是
+// `relay_prelude=failed reason=auth_timeout` —— **不是**预算到得太早。两条腿各起一个假中继
+// 线程、共用一个监听，而 `Listener::Accept` 在"另一个 accept 抢先拿走那唯一的就绪连接"时
+// 按空轮询语义返回 Timeout；旧夹具把它当成"没人来"直接退出，没被服务的那条腿就在 3 秒后
+// 以 auth_timeout 收场。日志里这一行紧贴在 `relay_wait ms=7008 … budget_ms=7000` 旁边，
+// 看起来就是"8 毫秒超了预算"，归因于是落到了错的那一层。根因修在夹具里
+// （ServeFakeRelay 把 Timeout 当"继续等"直到截止时刻），本用例的判据一个没改。
+//
+// 这条用例剩下的时序余量（改它之前要知道）：旧口径 7 秒 vs 对端 8 秒，只有 1 秒，而余量的
+// 方向是安全的 —— 机器慢只会让对端"更晚到"，旧口径不会因此变绿。会误报的只有一种情况：
+// 假中继发出 OK 之后、客户端把预算起点记下来之前，两个线程被调度停住超过 1 秒（那时 8 秒
+// 的到达在客户端看来不足 7 秒，旧口径反而拿到 PAIRED）。新口径那条腿的余量是 47 秒，不在
+// 这个量级上。预算到点之后的行为另有一条不靠墙钟竞争用例守着（zero_gives_up_without_waiting）。
 
 #include <chrono>
 #include <cstdint>
@@ -30,6 +44,7 @@
 namespace {
 
 using nycdesk::Status;
+using nycdesk::StatusName;
 using nycdesk::test::FakeRelayPlan;
 using nycdesk::test::ServeFakeRelay;
 using nycdesk::transport::Endpoint;
@@ -111,24 +126,81 @@ void TestOldVersusNewBudget() {
   });
   legacy_thread.join();
   evented_thread.join();
+  // 先关流再 join：假中继在"对端断开"时提前结束保持，晚关就把这条用例多拖三秒。
+  const bool evented_had_stream = evented_stream != nullptr;
+  if (evented_stream != nullptr) {
+    evented_stream->Close();
+    delete evented_stream;
+    evented_stream = nullptr;
+  }
   first.join();
   second.join();
+
+  // 一行说清两条腿各自看到了什么。三种"红"长得极像（前导没读到 = auth_timeout、预算太短 =
+  // pair_timeout、对端没等到 = closed），而它们归因的层次完全不同；只有这一行能当场分开，
+  // 否则下一个看日志的人会盯着 relay_wait 的毫秒数猜（2026-12-19 的误判就是这样发生的）。
+  std::printf("relay_pair_budget_legs legacy=%s/%s evented=%s/%s\n", StatusName(legacy_status),
+              legacy_reason.c_str(), StatusName(evented_status), evented_reason.c_str());
+  std::fflush(stdout);
 
   // 旧口径：7 秒就放弃 —— 对端 8 秒才到，必须判死。
   CHECK(!nycdesk::IsOk(legacy_status));
   CHECK_EQ(legacy_reason, std::string("pair_timeout"));
   // 新口径：同一条 8 秒的等待必须等到。
   CHECK_EQ(evented_status, Status::Ok);
-  CHECK(evented_stream != nullptr);
   // 正面判据（"没有坏东西"必须配"好东西存在"）：确实是一条已配对的流。
   // 拿不到流时 evented_status 会是 Timeout，上面的断言已经红；这里只防"返回 Ok 但没有流"。
-  if (evented_stream != nullptr) {
-    evented_stream->Close();
-    delete evented_stream;
+  CHECK(evented_had_stream);
+  // 成功的那条腿不许留下错误原因（DialRelay 只在失败时写它）：既是正面判据，
+  // 也是"evented 到底死在哪儿"的诊断入口。
+  CHECK_EQ(evented_reason, std::string(""));
+}
+
+// 预算到点之后**做了什么**是功能结果，不该只靠上面那条墙钟用例顺带守着。
+// 这张票只剩 3 秒 → RelayPairBudgetMs 给 0（公式用例已钉住）→ 一次轮询后就放弃：
+// 不等对端、状态是 Timeout（**不是**「票被拒」）、原因写 pair_timeout。
+//
+// 判据只朝"必须超时"这一个方向取：机器再慢也只会更容易超时，不会把这条打红。唯一的时间
+// 下界（1.5 秒）只用来区分"没等"与"等满了"（对端 5 秒后才到），不是精度判据。
+void TestZeroBudgetGivesUpWithoutWaiting() {
+  nycdesk::test::LoopbackListener listener;
+  CHECK(listener.Open());
+  if (listener.get() == nullptr) {
+    return;
   }
+  FakeRelayPlan plan;
+  plan.steps = {{"OK sess-col248\n", 5000}, {"PAIRED\n", 0}};  // 对端 5 秒后才到
+  plan.accept_timeout_ms = kPeerArrivalMs + 3000;
+
+  std::thread server = ServeFakeRelay(listener.get(), plan);
+  RelayEndpoint endpoint =
+      nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.col248.sig", "sess-col248");
+  endpoint.expires_at_ms = NowUnixMs() + 3000;  // 剩余不足 5 秒余量 → 预算 0
+
+  Socket* out = nullptr;
+  std::string reason;
+  const auto began = std::chrono::steady_clock::now();
+  const Status status = nycdesk::transport::DialRelay(endpoint, &out, &reason);
+  const std::uint64_t waited_ms = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
+          .count());
+
+  if (out != nullptr) {
+    out->Close();
+    delete out;
+  }
+  server.join();
+
+  std::printf("relay_pair_budget_zero status=%s reason=%s waited_ms=%llu\n", StatusName(status),
+              reason.c_str(), static_cast<unsigned long long>(waited_ms));
+  std::fflush(stdout);
+  CHECK_EQ(status, Status::Timeout);
+  CHECK_EQ(reason, std::string("pair_timeout"));
+  CHECK(waited_ms < 1500);
 }
 
 }  // namespace
 
 TEST(relay_pair_budget_formula) { TestBudgetFormula(); }
 TEST(relay_pair_budget_old_vs_new_at_8s) { TestOldVersusNewBudget(); }
+TEST(relay_pair_budget_zero_gives_up_without_waiting) { TestZeroBudgetGivesUpWithoutWaiting(); }
