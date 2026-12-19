@@ -14,6 +14,7 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
+import 'src/connect/device_history.dart';
 import 'src/connect/link_mode.dart';
 import 'src/connect/server_book.dart';
 import 'src/connect/signaling_servers.dart';
@@ -424,6 +425,9 @@ Future<void> main(List<String> args) async {
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
     serverBookStore: ServerBookStore(paths: ServerBookPaths.forCurrentPlatform()),
+    // 「成功连接过的设备」：与服务器簿同目录的另一份文件。它由连接成功写入，
+    // 用户不在这里手填——混进服务器簿，删一条历史就等于删掉一个可选目标。
+    deviceHistoryStore: FileDeviceHistoryStore(paths: DeviceHistoryPaths.forCurrentPlatform()),
     // 信令服务器列表：与服务器簿同目录的另一份文件 —— 那是**被控端**的簿，
     // 信令地址写进去就会重演 NYCD-151（把信令服务器当被控端去拨）。
     signalingServers: signalingServers,
@@ -497,6 +501,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoSignaling = false,
     this.endpointStore,
     this.serverBookStore,
+    this.deviceHistoryStore,
     this.signalingServers,
     this.settingsStore,
     this.initialSettings = const DesktopSettings(),
@@ -548,6 +553,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 服务器簿（多服务器 + 每台的对端身份）。
   final ServerBookStore? serverBookStore;
+
+  /// 成功连接过的设备（连接记录）；null = 不记录也不显示那张卡（测试默认）。
+  final DeviceHistoryStore? deviceHistoryStore;
 
   /// 信令服务器列表；null = 不显示相关入口（测试默认）。
   final SignalingServersController? signalingServers;
@@ -607,6 +615,7 @@ class NycDeskApp extends StatelessWidget {
               hostAudioChannel: hostAudioChannel,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              deviceHistoryStore: deviceHistoryStore,
               signalingServers: signalingServers,
               settingsStore: settingsStore,
               trust: trust,
@@ -627,6 +636,7 @@ class NycDeskApp extends StatelessWidget {
               autostart: autostart,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              deviceHistoryStore: deviceHistoryStore,
               settingsStore: settingsStore,
               trust: trust,
               identityProbe: identityProbe,

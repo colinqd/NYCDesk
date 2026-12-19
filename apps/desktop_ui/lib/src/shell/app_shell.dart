@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
 
 import '../../native/desktop_native.dart';
 import '../camera/camera_window.dart';
+import '../connect/device_history.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers_controller.dart';
 import '../controlled/autostart.dart';
@@ -84,6 +85,7 @@ class AppShell extends StatefulWidget {
     this.autostart,
     this.endpointStore,
     this.serverBookStore,
+    this.deviceHistoryStore,
     this.settingsStore,
     this.trust,
     this.identityProbe,
@@ -127,6 +129,9 @@ class AppShell extends StatefulWidget {
 
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）；null = 不读写（测试默认）。
   final ServerBookStore? serverBookStore;
+
+  /// 成功连接过的设备（连接记录）；null = 那一页不记录也不显示那张卡（测试默认）。
+  final DeviceHistoryStore? deviceHistoryStore;
 
   final SettingsStore? settingsStore;
 
@@ -364,6 +369,10 @@ class _AppShellState extends State<AppShell> {
       embedded: true,
       endpointStore: widget.endpointStore,
       serverBookStore: widget.serverBookStore,
+      deviceHistoryStore: widget.deviceHistoryStore,
+      // 壳切到别的页签时这一页还在树里（IndexedStack 保状态），但没人看它：
+      // 连接记录的在线探测据此停，页面重新可见时立刻补探一次。
+      visible: _tab == ShellTab.control,
       settingsStore: widget.settingsStore,
       trust: widget.trust,
       controlled: widget.controlled,

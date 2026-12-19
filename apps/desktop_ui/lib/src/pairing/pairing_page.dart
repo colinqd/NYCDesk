@@ -9,6 +9,8 @@ import '../../native/desktop_native.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
+import '../connect/device_history.dart';
+import '../connect/device_history_ui.dart';
 import '../connect/link_mode.dart';
 import '../connect/link_mode_selector.dart';
 import '../connect/server_book.dart';
@@ -63,12 +65,15 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
+    this.deviceHistoryStore,
+    this.deviceProbe,
     this.signalingServers,
     this.settingsStore,
     this.trust,
     this.controlled,
     this.controller,
     this.embedded = false,
+    this.visible = true,
     this.panelLayoutStore,
     this.endpointRevision = 0,
     this.fileTransfer,
@@ -127,6 +132,23 @@ class PairingPage extends StatefulWidget {
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
   final ServerBookStore? serverBookStore;
 
+  /// 成功连接过的设备（连接记录）。null = 不读不记（widget 测试与旧调用点保持原行为）。
+  ///
+  /// 与服务器簿分开的原因见 [DeviceHistory]：那一份是"要连谁"，这一份是"连过谁"。
+  final DeviceHistoryStore? deviceHistoryStore;
+
+  /// 连接记录卡的在线探测；null = 真实 TCP 握手。
+  ///
+  /// 测试必须注入它：真实探测要开一条 socket，而 widget 测试跑在 FakeAsync 里，
+  /// socket 的超时定时器永远推不动——那会让"卡在一半的探针"污染整条用例。
+  final DeviceProbe? deviceProbe;
+
+  /// 本页此刻是否看得见（壳切到别的页签时为 false）。
+  ///
+  /// 它只有一个用途：连接记录卡的在线探测在页面不可见时停掉——没人看的时候
+  /// 每 15 秒去连一次用户的设备，是白烧别人的网络与本机句柄。
+  final bool visible;
+
   /// 信令服务器列表（与被控页、宿主启动参数共用同一份）。
   /// null = 本页不显示选择器，只能手填地址（widget 测试默认）。
   final SignalingServersController? signalingServers;
@@ -179,6 +201,9 @@ class _PairingPageState extends State<PairingPage> {
   /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
   ServerBook _book = const ServerBook();
 
+  /// 成功连接过的设备（最近连接在前）。
+  DeviceHistory _history = const DeviceHistory();
+
   /// 连接方式：默认直连；信令（v1.21 NYCD-178）与直连是两条独立的路。
   /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
   LinkMode _mode = initialLinkModeFromDefine(kInitialModeDefine);
@@ -219,6 +244,7 @@ class _PairingPageState extends State<PairingPage> {
     await _loadEndpoint();
     await _loadSignalingServers();
     await _loadServerBook();
+    await _loadDeviceHistory();
     if (!mounted || !autoConnect) {
       return;
     }
@@ -431,6 +457,14 @@ class _PairingPageState extends State<PairingPage> {
       serverPin: serverPin,
       sessionPinSourceLabel: '服务器下发（lookup）',
     ));
+    if (!mounted) {
+      return;
+    }
+    await _rememberConnectedDevice(
+      code: input.code,
+      viaSignaling: true,
+      signalingServer: '$host:$port',
+    );
   }
 
   /// 自动连接（`NYCDESK_AUTOCONNECT`）走信令：地址必须已经是列表里那台（有 pin）。
@@ -474,6 +508,26 @@ class _PairingPageState extends State<PairingPage> {
     setState(() {
       _book = book;
       _persistWarning = store.lastWarning;
+    });
+  }
+
+  /// 读连接记录。坏文件 = 空表 + 一句警告，与服务器簿同一条纪律：
+  /// 这份表记不下东西不该拦住用户连接。
+  Future<void> _loadDeviceHistory() async {
+    final DeviceHistoryStore? store = widget.deviceHistoryStore;
+    if (store == null) {
+      return;
+    }
+    final DeviceHistory history = await store.load();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _history = history;
+      final String? warning = store is FileDeviceHistoryStore ? store.lastWarning : null;
+      if (warning != null) {
+        _persistWarning = warning;
+      }
     });
   }
 
@@ -540,6 +594,12 @@ class _PairingPageState extends State<PairingPage> {
     }
     _controller.updateSessionPins(pins, label);
     await _controller.submit();
+    if (!mounted) {
+      return;
+    }
+    // 只记**真的连上**的那一次：失败与重试都不写，否则这张表会变成"试过的地址"
+    // （用户要看的是"能连的机器"，2026-12-19 02:28）。
+    await _rememberConnectedDevice(code: code, viaSignaling: false);
     if (!mounted) {
       return;
     }
@@ -642,6 +702,104 @@ class _PairingPageState extends State<PairingPage> {
       if (mounted) {
         setState(() => _persistWarning =
             '服务器簿未能保存（${error.osError?.message ?? error.message}）：本次的选择与身份不会被记住');
+      }
+    }
+  }
+
+  /// 记一条「成功连接过的设备」。会话摘要里已经有设备名与真正拨到的地址，
+  /// 所以不另取一次：地址必须是**这次真的拨到的那个**（信令条目就是这个被控端），
+  /// 不能拿表单里手填的服务器地址冒充。
+  Future<void> _rememberConnectedDevice({
+    required String code,
+    required bool viaSignaling,
+    String? signalingServer,
+  }) async {
+    final SessionSummary? session = _controller.session;
+    if (_controller.phase != PairingPhase.connected || session == null) {
+      return;
+    }
+    final DeviceHistoryEntry entry = DeviceHistoryEntry(
+      deviceName: session.deviceName,
+      host: session.host,
+      port: session.port,
+      code: code,
+      lastConnectedAt: DateTime.now(),
+      viaSignaling: viaSignaling,
+      signalingServer: signalingServer,
+    );
+    await _saveDeviceHistory(
+      _history.record(entry),
+      // 同一条命令里"记不下来"与"连不上"是两件事：连上了就必须说清这张表没更新。
+      failureNote: '连接记录未能保存：下次打开不会记得这台设备',
+    );
+  }
+
+  /// 删一条连接记录：二次确认，与「被控端地址」列表的删除同一处口径
+  /// （误删只是丢掉一行历史，但用户按下去的那一刻必须知道自己删的是什么）。
+  Future<void> _removeDeviceAt(String dedupeKey) async {
+    final DeviceHistoryEntry? entry = _history.entryFor(dedupeKey);
+    if (entry == null) {
+      return;
+    }
+    final bool confirmed = await showConfirmDialog(
+      context,
+      dialogKey: const Key('deviceHistoryRemoveDialog'),
+      title: Text('删除「${entry.displayName}」这条记录？'),
+      content: const Text('只删这条连接记录（设备名、地址、配对码）。'
+          '「被控端地址」里的目标与正在进行的会话都不受影响。'),
+      cancelLabel: '取消',
+      cancelKey: const Key('deviceHistoryRemoveCancel'),
+      confirmLabel: '删除',
+      confirmKey: const Key('deviceHistoryRemoveConfirm'),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    await _saveDeviceHistory(
+      _history.remove(dedupeKey),
+      failureNote: '连接记录未能保存：删掉的这一条下次打开可能还在',
+    );
+  }
+
+  /// 清空全部连接记录：同样二次确认，并说清楚删的是什么、不会删什么。
+  Future<void> _clearDeviceHistory() async {
+    if (_history.isEmpty) {
+      return;
+    }
+    final bool confirmed = await showConfirmDialog(
+      context,
+      dialogKey: const Key('deviceHistoryClearDialog'),
+      title: const Text('清空全部连接记录？'),
+      content: const Text('只清这张表（设备名、地址、配对码），不影响「被控端地址」里的目标，'
+          '也不影响正在进行的会话。下次连上会重新记一条。'),
+      cancelLabel: '取消',
+      cancelKey: const Key('deviceHistoryClearCancel'),
+      confirmLabel: '清空',
+      confirmKey: const Key('deviceHistoryClearConfirm'),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    await _saveDeviceHistory(
+      _history.cleared(),
+      failureNote: '连接记录未能保存：清空的列表下次打开可能还在',
+    );
+  }
+
+  Future<void> _saveDeviceHistory(DeviceHistory history, {required String failureNote}) async {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _history = history);
+    final DeviceHistoryStore? store = widget.deviceHistoryStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      await store.save(history);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _persistWarning = '$failureNote（${error.osError?.message ?? error.message}）');
       }
     }
   }
@@ -785,6 +943,16 @@ class _PairingPageState extends State<PairingPage> {
         // 设备信息（ID / 指纹 / 密钥容器）只在设置页「通用 → 设备信息」那张卡里显示：
         // 同一份身份在两页各写一遍，用户无从判断哪一份权威（2026-12-08 定）。
         _buildConnectionCard(theme, plan),
+        // 页面底部：连过谁、现在还在不在（用户 2026-12-19 02:28）。
+        // 没有接存储时不画这张卡：一张永远空的"成功连接过的设备"只会让人问"我的记录呢"。
+        if (widget.deviceHistoryStore != null)
+          DeviceHistoryCard(
+            history: _history,
+            visible: widget.visible,
+            probe: widget.deviceProbe,
+            onDelete: _removeDeviceAt,
+            onClear: _clearDeviceHistory,
+          ),
       ],
     );
     if (widget.embedded) {
