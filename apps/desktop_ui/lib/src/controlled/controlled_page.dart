@@ -749,15 +749,6 @@ class _ControlledPageState extends State<ControlledPage> {
                   style: theme.textTheme.bodySmall,
                 ),
               ),
-            if (selected != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '当前：${selected.addr} · ${selected.pinStatus}',
-                  key: const Key('controlledSignalingServerStatus'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
             // 下拉只负责「选」：增删改必须有看得见的入口（用户 2026-12-19：
             // 加完一台「未确认」的服务器，下拉里选不中它，也就再也编辑/删不掉了）。
             if (list.servers.isNotEmpty) ...<Widget>[
@@ -767,6 +758,9 @@ class _ControlledPageState extends State<ControlledPage> {
                   controller: servers,
                   entry: entry,
                   keyPrefix: 'controlled',
+                  // 「哪台在用」标在行上，不再另起一行「当前：…」把同一串字再说一遍
+                  // （用户 2026-12-19：那行与管理行的地址+身份状态完全重复）。
+                  selected: selected?.addr == entry.addr,
                 ),
             ],
             if (servers.hasUnsavedSuggestion)
@@ -1380,10 +1374,8 @@ class _ControlledPageState extends State<ControlledPage> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            SizedBox(
-              width: 88,
-              child: Text('对方要连的地址', style: theme.textTheme.bodyMedium),
-            ),
+            // 不写「对方要连的地址」这个小标题：卡头已经是「本机网络地址」，
+            // 同一张卡两个名字是重复（用户 2026-12-19）。下面这行说明直接接着讲。
             if (hosts.isNotEmpty)
               Expanded(
                 child: Text(

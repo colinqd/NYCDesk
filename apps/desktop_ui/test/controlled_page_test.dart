@@ -925,6 +925,8 @@ void main() {
       expectKey('controlledDirectCard');
       // 两组字段不同时出现：切到哪组只显示哪组的字段与状态。
       expectNoKey('controlledSignalingCard');
+      // 「本机网络地址」卡头已表意，不再有「对方要连的地址」这个小标题（用户 2026-12-19）。
+      expect(find.text('对方要连的地址'), findsNothing);
       expect(find.text('直连'), findsWidgets);
       expect(find.text('信令服务器'), findsWidgets);
       expect(portField(tester).controller!.text, '7812', reason: '首次安装就该看到 7812，不是空框也不是 0');
@@ -1184,7 +1186,10 @@ void main() {
         findsOneWidget,
         reason: '下拉当前的项就是宿主下次注册的那台',
       );
-      expectKey('controlledSignalingServerStatus');
+      // 「当前：地址 · 身份状态」那行已删（用户 2026-12-19：与管理行完全重复）；
+      // 选中态改标在管理行自己身上。
+      expectNoKey('controlledSignalingServerStatus');
+      expectKey('controlledSignalingServerManageSelected-${kPinnedServer.addr}');
 
       // 两个向下箭头是用户看到的那个 bug：可收起整表那套控件与它的箭头都不许回来。
       expectNoKey('controlledSignalingServersToggle');
