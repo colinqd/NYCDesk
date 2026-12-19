@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0704c2025b8c43ee",
-          "value": "0ea6b22d027b477197f9a8d800b1146c753cd40cd204e46b0a3bb852f32f8d47",
-          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
+          "digest": "a71ddee478ec4518",
+          "value": "a06b8e898c7f25dee2fbae4b8bfd66d353df55ffe69e11868fe009221d3b80fb",
+          "why": "NYCD-302：修 GCC13 的 -Wformat-truncation（log/event.cpp 改用 strftime），dup 基线随之重锚"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4ee5214c4caef984",
-          "value": 1808485,
-          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
+          "digest": "8a1ef05a00142f6a",
+          "value": 1808497,
+          "why": "NYCD-302：修 GCC13 的 -Wformat-truncation（log/event.cpp 改用 strftime），dup 基线随之重锚"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
