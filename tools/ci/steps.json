@@ -193,6 +193,17 @@
       "steps": [
         "linux-media.tls"
       ]
+    },
+    {
+      "id": "native-common-linux",
+      "title": "native-common-linux",
+      "runner": "ubuntu",
+      "timeout_min": 27,
+      "steps": [
+        "linux-common.configure",
+        "linux-common.build",
+        "linux-common.ctest"
+      ]
     }
   ],
   "steps": [
@@ -676,6 +687,83 @@
         "kind": "regex",
         "regex": "TLS-CASES (?P<found>\\d+)/(?P<required>\\d+) required cases present -> (?P<verdict>PASS|FAIL)",
         "format": "{found}/{required} required cases {verdict}"
+      }
+    },
+    {
+      "id": "linux-common.configure",
+      "gate": "linux-common-configure",
+      "job": "native-common-linux",
+      "platforms": [
+        "linux"
+      ],
+      "cwd": "native",
+      "argv": [
+        "cmake",
+        "--preset",
+        "common-gcc-debug"
+      ],
+      "timeout_min": 4,
+      "detail": {
+        "kind": "exit"
+      },
+      "note": "common-gcc-debug 是仓库自带的 Linux 预设（Ninja + g++ + NYCDESK_WERROR=ON）：零告警是这一级的硬要求，不许为了编过去放宽。",
+      "measured": {
+        "wall_sec": 2,
+        "provenance": "2026-12-19 WSL Ubuntu-22.04 / gcc 11.4 本机实测 configure 1.8s（源码在 /mnt/c，比 runner 的本地盘更慢；按此算是上界）"
+      }
+    },
+    {
+      "id": "linux-common.build",
+      "gate": "linux-common-build",
+      "job": "native-common-linux",
+      "platforms": [
+        "linux"
+      ],
+      "cwd": "native",
+      "argv": [
+        "cmake",
+        "--build",
+        "--preset",
+        "common-gcc-debug"
+      ],
+      "timeout_min": 10,
+      "detail": {
+        "kind": "exit"
+      },
+      "note": "编的是 native/ 顶层工程（nycdesk_common + nycdesk_tests）：common 的 POSIX 分支只有在这里才会被真正编一遍。",
+      "measured": {
+        "wall_sec": 40,
+        "provenance": "2026-12-19 WSL 上 240 个编译单元全量构建（-j8，源码读 /mnt/c）实测 40.4s；runner 是本地盘，只会更快"
+      }
+    },
+    {
+      "id": "linux-common.ctest",
+      "gate": "linux-common-ctest",
+      "job": "native-common-linux",
+      "platforms": [
+        "linux"
+      ],
+      "cwd": "native",
+      "argv": [
+        "ctest",
+        "--preset",
+        "common-gcc-debug",
+        "--output-on-failure",
+        "--repeat",
+        "until-pass:2"
+      ],
+      "timeout_min": 8,
+      "detail": {
+        "kind": "regex",
+        "regex": "(?P<pct>\\d+)% tests passed, (?P<failed>\\d+) tests failed out of (?P<total>\\d+)",
+        "format": "{pct}% passed failed={failed}/{total}"
+      },
+      "note": "until-pass:2 与 mingw.ctest 同一口径：真 socket/实时序的用例在忙 runner 上会抖一次，第二次的 PASS 会打 WARNING 留下来，不静默。",
+      "measured": {
+        "slowest_case_sec": 19,
+        "suite_sec": 112,
+        "wall_sec": 112,
+        "provenance": "2026-12-19 WSL 串行 ctest 实测 89/89 通过、总 111.0s；最慢用例 host_punch_relay_race 18.5s（同树并行跑时读数）"
       }
     }
   ]

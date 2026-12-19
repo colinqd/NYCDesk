@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""门禁脚本公共骨架：rules 加载 / 参数解析 / JSON 与退出码统一。
+"""门禁脚本公共骨架：rules 加载 / 文件遍历 / 参数解析 / JSON 与退出码统一。
 
 为什么要这一层：门禁脚本原本各自复制了一份「读 rules.toml + argparse + 打 JSON + 定退出码」，
 这本身就是本项目要治理的「复制文化」。抽出一个 20 行的骨架后，每个门禁只保留自己的判据逻辑。
+`iter_files` / `collect_sources` 同理：按 suffixes + exclude_globs 收集源文件这件事曾在六道门禁里
+各写一遍（secret / trustpin / authgate / metrics / dup / boundary），排除表语义也跟着漂了。
 
 约定（各门禁一致）：
   * `--root DIR`  仓库根（默认自动定位到仓库根）；
@@ -14,9 +16,11 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import sys
 import tomllib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 
@@ -65,6 +69,132 @@ def load_rules(root: Path) -> dict:
         return FALLBACK_RULES
     with path.open("rb") as handle:
         return tomllib.load(handle)
+
+
+def _glob_hit(relative: str, name: str, patterns: Iterable[str], match_basename: bool) -> bool:
+    """相对路径命中任一 glob；`match_basename` 时文件名命中也算。
+
+    「相对路径」与「相对路径或文件名」两种口径都保留，是因为抽取前的排除表本来就分两类：
+    secret / dup 的表里既有 `tests/fixtures/**` 这种目录模式，也有 `**/README*`、`**/.gitkeep`
+    这种按名字写的模式（文件名匹配让它们在任何目录都生效）；trustpin / authgate / boundary
+    的名单全是路径级的，按文件名匹配会把 `**/src/debug/**` 之外的短名也放过去。
+    这是既有判据的实际语义，不是可以顺手统一的口径 —— 改了会静默改变门禁收的文件集。
+    """
+    return any(
+        fnmatch.fnmatch(relative, pattern)
+        or (match_basename and fnmatch.fnmatch(name, pattern))
+        for pattern in patterns
+    )
+
+
+def iter_files(
+    root: Path,
+    roots: Iterable[str | Path],
+    *,
+    suffixes: Iterable[str] | None = None,
+    exclude_globs: Iterable[str] = (),
+    include_globs: Iterable[str] = (),
+    match_basename: bool = False,
+    skip_names: Iterable[str] = (),
+    skip: Callable[[str], bool] | None = None,
+    allow_file_roots: bool = False,
+    order: str = "path",
+) -> list[Path]:
+    """在 `roots` 下按后缀与排除表收集文件，返回**已经排好序**的列表。
+
+    * `suffixes=None` 表示**不按后缀过滤**（metrics 按目录统计整棵子树时需要这种口径）；
+      传空集合则**一个都不收** —— 与抽取前各门禁「`suffix.lower() not in ()` 恒真」一致。
+      两者不是同一件事：`rules.toml` 里某节漏写 `source_suffixes` 时，安全的一侧是收零个文件
+      （门禁看见 0 个文件会显眼），而不是悄悄扫全仓。
+    * `include_globs` 命中即收，绕过后缀白名单（authgate 保留这条旧口径；当前 `rules.toml`
+      没配 `include_globs`，`.md`/`.ps1`/`.sh` 本来就在 `[authgate].source_suffixes` 里）；
+    * `allow_file_roots`：`scan_roots` 的某一项本身是个文件时是否收它。secret / dup 抽取前
+      是「只走目录，单文件条目直接跳过」，trustpin / authgate 是「文件就收它」—— 两种都保留了；
+    * `skip` 是路径级判据（boundary 用它剔掉「平台目录树内但归属共享层」的子目录，
+      metrics 用它剔嵌套共享目录与文档后缀）；
+    * `order="path"`（默认）按**相对路径的 posix 字符串**全局排序并按相对路径去重 —— 各 scan_roots
+      互相嵌套、或文件系统枚举顺序不同，都不会让同一棵树量出两个数。旧实现排的是 `Path` 对象，
+      Windows 上它是大小写不敏感的分段比较；这里统一成 posix 字符串序，跨平台确定
+      （实树上两种序的结果相同，同前缀路径对的次序以本口径为准）；
+    * `order="roots"` 保持 `scan_roots` 的书写顺序、逐根排序后拼接。只给 secret 用：
+      它的违规按扫描顺序报出，抽取前就是这个顺序，改成全局排序会让门禁输出（含 `--json`）变了样。
+    """
+    if isinstance(roots, (str, Path)):
+        roots = [roots]
+    if order not in ("path", "roots"):
+        raise ValueError(f"未知的 order={order!r}（只支持 path / roots）")
+    suffix_set = {item.lower() for item in suffixes} if suffixes is not None else None
+    excludes = tuple(exclude_globs)
+    includes = tuple(include_globs)
+    skipped = set(skip_names)
+    by_relative: dict[str, Path] = {}
+    collected: list[Path] = []
+    for entry in roots:
+        base = root / entry
+        if allow_file_roots and base.is_file():
+            candidates: Iterable[Path] = [base]
+        elif base.is_dir():
+            candidates = sorted(base.rglob("*")) if order == "roots" else base.rglob("*")
+        else:
+            continue
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            if skipped and candidate.name in skipped:
+                continue
+            relative = candidate.relative_to(root).as_posix()
+            suffix_ok = suffix_set is None or candidate.suffix.lower() in suffix_set
+            if not suffix_ok and not (includes and _glob_hit(relative, candidate.name, includes, False)):
+                continue
+            if excludes and _glob_hit(relative, candidate.name, excludes, match_basename):
+                continue
+            if skip is not None and skip(relative):
+                continue
+            if order == "roots":
+                collected.append(candidate)
+            else:
+                by_relative.setdefault(relative, candidate)
+    if order == "roots":
+        return collected
+    return [by_relative[key] for key in sorted(by_relative)]
+
+
+def collect_sources(
+    root: Path,
+    rules: dict,
+    section: str,
+    *,
+    defaults: dict | None = None,
+    suffixes: Iterable[str] | None = None,
+    exclude_globs: Iterable[str] | None = None,
+    include_globs: Iterable[str] = (),
+    match_basename: bool = False,
+    skip_names: Iterable[str] = (),
+    skip: Callable[[str], bool] | None = None,
+    allow_file_roots: bool = False,
+    order: str = "path",
+) -> list[Path]:
+    """按 rules.toml 的某个门禁节收集源文件（`iter_files` 的配置读取层）。
+
+    `defaults` 是这个门禁在 rules.toml 缺字段时的兜底（原来以 `DEFAULT_SUFFIXES` 之类的常量
+    写在各自脚本里）；`suffixes` / `exclude_globs` 传了就覆盖配置 —— dup 要并 tooling_suffixes，
+    trustpin 要并 ALWAYS_EXCLUDE 与开发专用名单，覆盖比在公共层里堆特例清楚。
+    """
+    config = {**(defaults or {}), **(rules.get(section) or {})}
+    return iter_files(
+        root,
+        config.get("scan_roots", ()),
+        # 缺 `source_suffixes` 就是空集合 = 一个都不收（原来各门禁的 `not in ()` 恒真），
+        # 不是"不按后缀过滤" —— 后者只有 metrics 显式传 None 才用。
+        suffixes=config.get("source_suffixes", ()) if suffixes is None else suffixes,
+        exclude_globs=config.get("exclude_globs", ()) if exclude_globs is None else exclude_globs,
+        include_globs=include_globs,
+        match_basename=match_basename,
+        skip_names=skip_names,
+        skip=skip,
+        allow_file_roots=allow_file_roots,
+        order=order,
+    )
 
 
 def build_parser(prog: str, description: str) -> argparse.ArgumentParser:

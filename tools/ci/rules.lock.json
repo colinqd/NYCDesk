@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "754ae3fcef86ce9e",
-          "value": 27345,
-          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
+          "digest": "5ba2ac6d4e30343c",
+          "value": 27349,
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "abs_headroom": {
-          "digest": "7a9b1b9dd2e433fc",
-          "value": 824,
-          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
+          "digest": "43d244581aa23a74",
+          "value": 828,
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -34,12 +34,12 @@
         "dup_tokens": {
           "digest": "038d6169653b748b",
           "value": 26521,
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "files": {
           "digest": "df4011e630c0cda9",
           "value": 1299,
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "62e347437057c9a3",
-          "value": "0420dfd7aca86d7395bcd604b865ca8d1effdc557598d27d4f2399329a094ee8",
-          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
+          "digest": "16f5f7e62d4e9bd7",
+          "value": "ff781f5811eb3bbcd4bb1e5b7d3da9c343b7cd32a4fe9ccbc85e8e7877623350",
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4e69a0a1e709d0d3",
-          "value": 1823002,
-          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
+          "digest": "67bb27917937281c",
+          "value": 1823282,
+          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

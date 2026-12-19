@@ -62,22 +62,20 @@ def dir_stat(root: Path, relative: str, exclude: list[str] | None = None,
     files = 0
     loc = 0
     skip = list(exclude or [])
+
+    def _skipped(relative_path: str) -> bool:
+        # 子目录排除 + 文档/非代码后缀 + __pycache__ 都在这里剔：三条都是「这个文件不算代码」，
+        # 与后缀白名单是同一个问题的两面，放在一处比在遍历循环里堆 continue 好读。
+        if any(relative_path == item or relative_path.startswith(item + "/") for item in skip):
+            return True
+        if "__pycache__" in relative_path:
+            return True
+        return Path(relative_path).suffix.lower() in (".md", ".json", ".lock", ".png", ".jpg")
+
     if base.is_dir():
-        for candidate in sorted(base.rglob("*")):
-            if not candidate.is_file():
-                continue
-            relative_path = candidate.relative_to(root).as_posix()
-            if any(relative_path == item or relative_path.startswith(item + "/") for item in skip):
-                continue
-            if candidate.suffix.lower() in (".md", ".json", ".lock", ".png", ".jpg"):
-                continue
-            if suffixes is not None and candidate.suffix.lower() not in suffixes:
-                continue
-            if "__pycache__" in relative_path:
-                continue
-            text = candidate.read_text(encoding="utf-8", errors="replace")
+        for candidate in gatelib.iter_files(root, [relative], suffixes=suffixes, skip=_skipped):
             files += 1
-            loc += boundary_check.count_code_lines(text)
+            loc += boundary_check.count_code_lines(candidate.read_text(encoding="utf-8", errors="replace"))
     return DirStat(path=relative, files=files, loc=loc)
 
 

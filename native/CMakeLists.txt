@@ -280,17 +280,12 @@ else()
   target_sources(nycdesk_tests PRIVATE linux_media/file_canonical_linux.cpp)
 endif()
 if(WIN32)
+  # iphlpapi：net_platform 的本地地址枚举（GetAdaptersAddresses）。
   target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
-    nycdesk_mingw_static_runtime ws2_32)
+    nycdesk_mingw_static_runtime ws2_32 iphlpapi)
 else()
   target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
 endif()
-
-# 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是
-# listen/connect/accept 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
-target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
-target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
-  nycdesk_mingw_static_runtime ws2_32 iphlpapi)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
@@ -303,9 +298,14 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_PAIR_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/paircode_vectors.json"
   # P2P 线上格式的金标向量（NYCD-158）：Kotlin 侧对着同一份文件断言，见 P2pWireVectorsTest。
   NYCDESK_P2P_VECTOR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/p2p_wire_vectors.json"
-  # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
-  NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )
+if(WIN32)
+  # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
+  # 只有 Windows 侧才存在这个子进程目标（它编的是 win_media 的平台出口），
+  # 生成器表达式在目标不存在时会让 configure 直接失败，所以定义本身也要跟着平台走。
+  target_compile_definitions(nycdesk_tests PRIVATE
+    NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>")
+endif()
 target_compile_options(nycdesk_tests PRIVATE -Wall -Wextra -Wpedantic)
 # 回声探针用例要链真 RunClient，而它把两个平台出口拖进链接（本工程没有平台层）：
 #   * DialTls / CreateTlsProvider —— 只此一份替身，与 host_parent_gone_child 共用；
@@ -330,19 +330,21 @@ endif()
 # ---------------------------------------------------------------------------
 # 必须独立进程：缺陷只在网络层尚未初始化时出现，而 nycdesk_tests 里前面的 TCP 用例
 # 早就初始化了 —— 把它并进去等于让这条判据永远绿（CREW：绿但没跑）。
-add_executable(udp_first_call_test ${NYCDESK_TEST_DIR}/udp_first_call_test.cpp)
+#
+# 只在 Windows 构建：被测对象是 Winsock 的惰性初始化（第一条 socket 调用前必须先
+# WSAStartup），POSIX 没有这个状态；而且本目标只链 win_media 的 socket 实现，
+# Linux 上平台表由 linux_media 提供，硬编进来只会缺符号。
 if(WIN32)
+  add_executable(udp_first_call_test ${NYCDESK_TEST_DIR}/udp_first_call_test.cpp)
   target_sources(udp_first_call_test PRIVATE win_media/socket_win.cpp)
+  target_link_libraries(udp_first_call_test PRIVATE nycdesk_common nycdesk_mingw_static_runtime
+    ws2_32)
+  target_compile_options(udp_first_call_test PRIVATE -Wall -Wextra -Wpedantic)
+  if(NYCDESK_WERROR)
+    target_compile_options(udp_first_call_test PRIVATE -Werror)
+  endif()
+  add_test(NAME udp_first_call COMMAND udp_first_call_test)
 endif()
-target_link_libraries(udp_first_call_test PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
-if(WIN32)
-  target_link_libraries(udp_first_call_test PRIVATE ws2_32)
-endif()
-target_compile_options(udp_first_call_test PRIVATE -Wall -Wextra -Wpedantic)
-if(NYCDESK_WERROR)
-  target_compile_options(udp_first_call_test PRIVATE -Werror)
-endif()
-add_test(NAME udp_first_call COMMAND udp_first_call_test)
 
 # 一个二进制跑全部用例（不引入 gtest）；每个套件另注册一条 CTest，
 # 这样 `ctest -R "black_frame|capture_ladder"` 也能按套件跑。
@@ -470,6 +472,10 @@ add_test(NAME all_suites COMMAND nycdesk_tests)
 # recording_input_backend.hpp）。产品宿主的平台层（WGC/DXGI/SendInput）只在 MSVC 工程里
 # 链接得到，而这条验收在 MinGW 侧也要跑 —— 于是把 win_media 里那两个只有 Win32 调用的
 # 源文件直接编进来（与 socket_win.cpp 同一条先例，不是为了绕开 common_sync 门禁）。
+#
+# 只在 Windows 构建：子进程要的是 win_media 的 parent_watch / host_instance 实现，
+# Linux 上没有对应的「父进程消失」平台出口，硬编进来只会缺符号。
+if(WIN32)
 add_executable(nycdesk_host_gone_child
   ${NYCDESK_TEST_DIR}/host_parent_gone_child.cpp
   # 平台出口的替身（TLS / 编码器）：本工程没有平台层，理由写在这个文件头部。
@@ -493,6 +499,7 @@ target_compile_options(nycdesk_host_gone_child PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_host_gone_child PRIVATE -Werror)
 endif()
+endif()  # WIN32
 
 # ---------------------------------------------------------------------------
 # viewport_ack 的真话（NYCD-105）：ack 的 out_* 必须等于真正送进编码器的宽高
@@ -502,6 +509,11 @@ endif()
 # 编码器，"送进去多大"才能当一个进程内的事实来断言；产品 MF 编码器只回答"编成功了吗"。
 # 只注册在 MinGW 侧：MSVC 工程的宿主链接的是真编码器（win_media），记录面在那里不存在；
 # 发布构建上的同一结论由真宿主 + 真客户端的 HIL 运行交叉验证（ack.out == 解出的首帧尺寸）。
+#
+# 只在 Windows 构建：夹具里的记录型输入后端直接 include <windows.h>，平台出口也只有
+# win_media 那一份；这条验收在 MinGW 侧跑，Linux 侧的同一批 common 判据由 nycdesk_tests
+# 的各套件覆盖（本车道要守的是 common 层的 POSIX 分支，不是平台注入后端）。
+if(WIN32)
 add_executable(viewport_ack_truth_tests
   ${NYCDESK_TEST_DIR}/run_tests.cpp
   # 用例 + 平台替身（记录型编码器 / CPU 裁剪缩放器）同一个 TU：这份可执行文件的全部
@@ -562,6 +574,7 @@ add_test(NAME host_audio COMMAND viewport_ack_truth_tests --filter=host_audio)
 # 雪崩防线必须留着）。
 add_test(NAME host_idr_recovery COMMAND viewport_ack_truth_tests --filter=host_idr_recovery)
 add_test(NAME host_idr_gap_backoff COMMAND viewport_ack_truth_tests --filter=host_idr_gap)
+endif()  # WIN32
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制
