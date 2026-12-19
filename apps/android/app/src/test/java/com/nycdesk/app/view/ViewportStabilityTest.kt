@@ -1,6 +1,8 @@
 package com.nycdesk.app.view
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -68,6 +70,39 @@ class ViewportStabilityTest {
         assertEquals("桌面宽度不许被残余帧改写", 1920, viewport.remoteWidth)
         val report = viewport.report(boxWidth, boxHeight) ?: error("几何应当可上报")
         assertEquals("device_px_width 是整块桌面的像素，不是这一帧的像素", 1216, report.devicePxWidth)
+    }
+
+    /**
+     * **帧先到、ack 后到**（NYCD-315 人审：转屏就是这样，`viewport_ack` 只在主控端发过
+     * `session.viewport` 之后才会回来）。
+     *
+     * 窄帧判据此时会保留旧桌面，导致上报值逐字段不变 —— 若闸门因此吞掉这一条上报，ack 永远
+     * 不来，桌面就被冻在旧宽高比里，只有用户恰好做一次手势才自愈。所以帧尺寸一变，闸门必须
+     * 重新认一次（`MainActivity.onRemoteVideoSize` 里的 `viewportReportGate.reset()`）：
+     * 这一条上报的 rect/device 与上一份相同，被控端回 Static、不重配编码器，只带回新的
+     * `source_*`；ack 到家之后窄帧判据自然解除。
+     */
+    @Test
+    fun `帧先到 ack 后到：桌面真的换了要能自愈`() {
+        val viewport = viewport()
+        val gate = ViewportReportGate()
+        assertTrue("首帧先报一次", gate.accept(viewport.report(boxWidth, boxHeight)!!))
+
+        // 帧先到：桌面转成竖屏（1080x1920），ack 还没来。
+        viewport.setFrameSize(1080, 1920)
+        assertEquals("ack 之前不许把 1080 宽的帧当桌面", 16.0 / 9.0, viewport.aspectRatio, 1e-9)
+        val asked = viewport.report(boxWidth, boxHeight)!!
+        // 新事实是"帧变了"，不是"上报值变了"：闸门必须被显式重置一次，否则这一条发不出去。
+        assertFalse("没有重置时闸门会吞掉它（这正是回归的形态）", gate.accept(asked))
+        gate.reset()
+        assertTrue("帧变了就必须再上报一次，否则 ack 永远不来", gate.accept(asked))
+
+        // ack 带回新桌面声明：窄帧判据解除，按帧的形状走。
+        viewport.setRemoteSize(1080, 1920)
+        assertEquals(1080.0 / 1920.0, viewport.aspectRatio, 1e-9)
+        assertEquals(1080, viewport.remoteWidth)
+        val after = viewport.report(boxWidth, boxHeight)!!
+        assertTrue("新桌面的上报是另一份几何", gate.accept(after))
     }
 
     /**

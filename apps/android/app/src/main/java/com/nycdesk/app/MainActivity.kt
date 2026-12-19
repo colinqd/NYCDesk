@@ -8722,6 +8722,14 @@ class MainActivity : Activity() {
         viewport.setFrameSize(size.width, size.height)
         pinSurfaceBuffer()
         refreshGeometry()
+        // 帧尺寸变了 = 决定这一份上报的**输入**变了，闸门必须重新认一次（NYCD-315 人审：
+        // 窄帧判据会暂时保留旧桌面，若桌面是真的换了（转屏 / 换分辨率），上报值可能逐字段
+        // 不变、于是永远不上报，ack 也就永远不来 —— 桌面被冻在旧宽高比，只有用户碰一下才自愈）。
+        // 补这一次上报的代价是零：rect/device 与上一份相同时被控端回 Static、不重配编码器，
+        // 只是把新的 source_* 带回来，窄帧判据随之解除。降档帧（同一桌面、更小的输出）
+        // 走这条也是无害的：上报值不变 → Static，不会把编码宽度再拉回去。
+        viewportReportGate.reset()
+        requestViewportReport()
     }
 
     /**

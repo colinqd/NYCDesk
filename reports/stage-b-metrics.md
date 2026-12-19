@@ -25,19 +25,19 @@
 |---|---|---|
 | `native/win_media` | 66 | 15935 |
 | `native/linux_media` | 52 | 7990 |
-| `apps/android/app/src/main` | 108 | 17871 |
+| `apps/android/app/src/main` | 108 | 17873 |
 
-平台合计：**41796** 行。
+平台合计：**41798** 行。
 
-**复用率 = 111008 / (111008 + 41796) = 72.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 111008 / (111008 + 41798) = 72.6%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 41796，分母可区分。
+> 判定依据：平台层 LOC = 41798，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：26568 / 1823018，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 27345 / 余量 777，input_digest `b9602e68e67f`。
+重复 token：26568 / 1823223，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 27348 / 余量 780，input_digest `6e4e38a22ab0`。
 
-诊断口径（额外纳入 Python 工具链）：33075 / 1961941 token，**1.69%**。
+诊断口径（额外纳入 Python 工具链）：33075 / 1962146 token，**1.69%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -71,7 +71,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 333 | 共享 |
 | `native/win_media` | 66 | 15935 | 平台 |
 | `native/linux_media` | 52 | 7990 | 平台 |
-| `apps/android/app/src/main` | 108 | 17871 | 平台 |
+| `apps/android/app/src/main` | 108 | 17873 | 平台 |
 | `protocol` | 11 | 4116 | 工具/文档（不计入复用率） |
 | `tools` | 117 | 25951 | 工具/文档（不计入复用率） |
 | `tests` | 195 | 35229 | 工具/文档（不计入复用率） |
@@ -81,7 +81,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 - `native/win_media` 15935 / 16000（目录登记） → PASS
 - `native/linux_media` 7990 / 15100（默认） → PASS
-- `apps/android/app/src/main` 17871 / 18000（目录登记） → PASS
+- `apps/android/app/src/main` 17873 / 18000（目录登记） → PASS
 
 ## 4. 门禁判定汇总
 
@@ -90,7 +90,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 72.6% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.46% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.69% | — | 观测项 |
-| 平台目录 LOC | 41796 | 各目录 ≤ 其预算（默认 15100） | PASS |
+| 平台目录 LOC | 41798 | 各目录 ≤ 其预算（默认 15100） | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 

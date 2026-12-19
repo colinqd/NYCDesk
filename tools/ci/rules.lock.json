@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "754ae3fcef86ce9e",
-          "value": 27345,
-          "why": "NYCD-312 合并 origin/main（#96 relay_pair_budget 夹具修复）后总 token 变化，刷新 dup 基线；阈值与断言未改"
+          "digest": "b1e73a77e4ab1e52",
+          "value": 27348,
+          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
         },
         "abs_headroom": {
-          "digest": "eaf89db7108470dc",
-          "value": 777,
-          "why": "NYCD-312 合并 origin/main（#96 relay_pair_budget 夹具修复）后总 token 变化，刷新 dup 基线；阈值与断言未改"
+          "digest": "0e78437805639c14",
+          "value": 780,
+          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2a248c6138bc25b4",
-          "value": "b9602e68e67f101381769ef8a186742a674357cb85096d4a76cd74c61b12d2dd",
-          "why": "NYCD-312 合并 origin/main（#96 relay_pair_budget 夹具修复）后总 token 变化，刷新 dup 基线；阈值与断言未改"
+          "digest": "67b7e3ee74818fb3",
+          "value": "6e4e38a22ab0c2c45fab333f66bdaed82c0f56685a9dc93dddceb95ab521e5ee",
+          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "67423b0175e74004",
-          "value": 1823018,
-          "why": "NYCD-312 合并 origin/main（#96 relay_pair_budget 夹具修复）后总 token 变化，刷新 dup 基线；阈值与断言未改"
+          "digest": "d4ebc23f0581bbb9",
+          "value": 1823223,
+          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

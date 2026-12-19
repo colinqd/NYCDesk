@@ -268,7 +268,6 @@
     <ID>UnusedImports:UpdateManifest.kt$import org.json.JSONArray</ID>
     <ID>UnusedImports:UpdateManifestTest.kt$import com.nycdesk.server.core.ApkVerification</ID>
     <ID>UnusedImports:VideoCodecSlot.kt$import android.view.Surface</ID>
-    <ID>UnusedImports:ViewportModeTest.kt$import org.junit.Assert.assertNotNull</ID>
     <ID>UnusedParameter:DevTrust.kt$DevTrust$debugBuild: Boolean = false</ID>
     <ID>UnusedParameter:DevTrust.kt$DevTrust$intent: android.content.Intent?</ID>
     <ID>UnusedParameter:DevTrust.kt$DevTrust$reason: String</ID>
