@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5ba2ac6d4e30343c",
-          "value": 27349,
-          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
+          "digest": "4efb8b0de99e7e59",
+          "value": 27336,
+          "why": "NYCD-312 删除 CropPolicy/裁剪自动切换与 panFrozen（-320 行），dup 实测 26521/cap 27336/headroom 815 随总 token 变化重算基线；阈值与断言未改"
         },
         "abs_headroom": {
-          "digest": "43d244581aa23a74",
-          "value": 828,
-          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
+          "digest": "96da2f8885ba92c9",
+          "value": 815,
+          "why": "NYCD-312 删除 CropPolicy/裁剪自动切换与 panFrozen（-320 行），dup 实测 26521/cap 27336/headroom 815 随总 token 变化重算基线；阈值与断言未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "16f5f7e62d4e9bd7",
-          "value": "ff781f5811eb3bbcd4bb1e5b7d3da9c343b7cd32a4fe9ccbc85e8e7877623350",
-          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
+          "digest": "fc0bbfcd7884c892",
+          "value": "c994ecd9da748e204df734d946b41b8c16395bc4743d6ed35d697cdb78e53db2",
+          "why": "NYCD-312 删除 CropPolicy/裁剪自动切换与 panFrozen（-320 行），dup 实测 26521/cap 27336/headroom 815 随总 token 变化重算基线；阈值与断言未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "67bb27917937281c",
-          "value": 1823282,
-          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
+          "digest": "05c1810b598a4a96",
+          "value": 1822412,
+          "why": "NYCD-312 删除 CropPolicy/裁剪自动切换与 panFrozen（-320 行），dup 实测 26521/cap 27336/headroom 815 随总 token 变化重算基线；阈值与断言未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
