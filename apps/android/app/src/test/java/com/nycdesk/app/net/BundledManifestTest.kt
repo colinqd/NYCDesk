@@ -23,14 +23,14 @@ class BundledManifestTest {
         return file.readBytes()
     }
 
-    /** 2027-01-01T00:00:00Z：manifest 的窗口是 2026-11-28 → 2029-03-02。 */
+    /** 2027-01-01T00:00:00Z：manifest 的窗口是 2026-12-18 → 2029-03-02。 */
     private val insideWindowMs = 1_798_761_600_000L
 
     @Test
     fun bundleCarriesTheProductionSigningKey() {
         val keys = TrustKeys.keySet()
         assertEquals("内置公钥必须恰好一把（多一把就多一条信任路径）", 1, keys.size)
-        val key = keys.lookup("nycd-prod-2026a")
+        val key = keys.lookup("nycd-prod-2026b")
         assertNotNull("key_id 必须是 pki/README.md 里那个", key)
         // 能解析成 P-256 公钥、且重新编码回来正好 91 字节 = 这条 hex 是完整的 SPKI DER。
         val encoded = key!!.toPublicKey().encoded
@@ -41,8 +41,8 @@ class BundledManifestTest {
     @Test
     fun bundledManifestVerifiesAndYieldsTheProductionEndpoint() {
         val verified = ManifestTrust.verify(assetBytes(), TrustKeys.keySet(), insideWindowMs)
-        assertEquals("nycd-prod-2026a", verified.keyId)
-        assertEquals(20261128L, verified.version)
+        assertEquals("nycd-prod-2026b", verified.keyId)
+        assertEquals(20261219L, verified.version)
         val production = verified.endpointFor("100.27.204.28:8443")
         assertNotNull("内置 manifest 必须描述生产地址（100.27.204.28:8443）", production)
         assertEquals("100.27.204.28", production!!.host)

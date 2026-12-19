@@ -28,6 +28,7 @@ import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
+import '../trust/trust_hints.dart';
 import '../trust/trust_keys.dart';
 import 'desktop_settings.dart';
 import 'identity_probe.dart';
@@ -96,6 +97,9 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---- 信任 ----
   ResolvedTrust? _resolvedTrust;
   String? _trustError;
+
+  /// 失败分类：界面据此给出不同的处置动作（见 trust_hints.dart）。
+  ManifestFailure? _trustFailure;
   bool _trustBusy = false;
   final TextEditingController _manifestPath = TextEditingController();
   ManifestInspection? _inspection;
@@ -235,11 +239,13 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() {
         _resolvedTrust = resolved.trust;
         _trustError = null;
+        _trustFailure = null;
       });
     } on ManifestTrustException catch (error) {
       if (mounted) {
         setState(() {
           _resolvedTrust = null;
+          _trustFailure = error.failure;
           _trustError = '${error.failure.label}：${error.detail}';
         });
       }
@@ -247,7 +253,9 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) {
         setState(() {
           _resolvedTrust = null;
-          _trustError = '端点配置不可用：${error.message}';
+          _trustFailure = null;
+          _trustError = '端点配置不可用：${error.message}。'
+              '处置：修好运维下发的 endpoint.json（%PROGRAMDATA% 下的 nycdesk 目录，或删除它改用随包默认），再重开本页。';
         });
       }
     }
@@ -768,7 +776,9 @@ class _SettingsPageState extends State<SettingsPage> {
           _Banner(
             key: const Key('settingsTrustError'),
             tone: _BannerTone.error,
-            text: '没有可用的身份：$_trustError',
+            // 只报问题不报处置，用户只能猜；分类不同，处置完全不同。
+            text: '没有可用的身份：$_trustError'
+                '${_trustFailure == null ? '' : '。${manifestRemedy(_trustFailure!)}'}',
           )
         else if (trust == null)
           Text('读取中…', style: theme.textTheme.bodySmall)
@@ -776,7 +786,8 @@ class _SettingsPageState extends State<SettingsPage> {
           _factRow(
             theme,
             '身份来源',
-            trust.source.label,
+            // label 自带"key_id=… · 版本=… · pin=N 条"：运维核对时不用再翻日志。
+            trust.label,
             key: const Key('settingsTrustSource'),
           ),
           if (trust.rejected != null)

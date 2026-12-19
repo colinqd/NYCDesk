@@ -42,9 +42,13 @@ bash dist/signaling-deploy/predeploy-check.sh --port "$PORT" --host "$HOST"
 把 pin 记下来：它就是下面交付报告里要写的那条。
 
 `--publish-repo` 把客户端要内置的两份公开物同步进仓库：`pki/manifest.json`（签名端点配置）与
-`pki/manifest-pub.pem`（验签公钥）。**签名私钥永远不进仓库**（留在 `dist/signaling-secrets/`，
-`/dist/` 已 gitignore）。`predeploy-check.sh` 会断言「仓库 pki/manifest.json = 部署包 pki/manifest.json」，
+`pki/manifest-pub.pem`（验签公钥）。**签名私钥永远不进仓库**：当前权威位置是
+`D:\CapyData\keys\pin-manifest\`（本机开发机的离线目录，见 `pki/README.md`），
+脚本的 `SECRETS_DIR` 环境变量可指到那里：`SECRETS_DIR=/d/CapyData/keys/pin-manifest`。
+`predeploy-check.sh` 会断言「仓库 pki/manifest.json = 部署包 pki/manifest.json」，
 两边分叉就报红——分叉的表现是客户端全员 `TLS_PIN_MISMATCH`。
+重签后别忘了同步两份 asset（`apps/android/app/src/main/assets/endpoint.manifest.json`、
+`apps/desktop_ui/assets/manifest/endpoint.manifest.json`）。
 
 > manifest 与 pin 的关系、轮换规则、私钥现状（过渡期在本机，目标是离线介质）见 `pki/README.md`。
 

@@ -24,6 +24,7 @@ import '../settings/desktop_settings.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
 import '../trust/peer_identity.dart';
+import '../trust/trust_hints.dart';
 import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
 import '../file_manager/remote_files_ffi.dart';
@@ -167,6 +168,11 @@ class _PairingPageState extends State<PairingPage> {
   /// 当前解析出的端点；null 表示还没读到或读取失败（见 [_endpointError]）。
   ResolvedEndpoint? _resolved;
   String? _endpointError;
+
+  /// 验签通过的身份一句话（来源 + key_id + 版本）；null = 这次没有可用的签名身份。
+  /// 它与 [_endpointError] 互斥：一个说"身份从哪来"，一个说"为什么没有"。
+  String? _manifestDetail;
+
   String? _persistWarning;
 
   /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
@@ -275,6 +281,7 @@ class _PairingPageState extends State<PairingPage> {
       setState(() {
         _resolved = trusted.endpoint;
         _endpointError = null;
+        _manifestDetail = trusted.trust?.label;
         _explicitPins = List<String>.unmodifiable(trusted.merged.sessionPins);
         _explicitPinLabel = trusted.pinSourceLabel;
         // 信令服务器自己的 pin 与设备会话 pin 是两张证书：前者校验"你是不是那台服务器"，
@@ -289,7 +296,10 @@ class _PairingPageState extends State<PairingPage> {
       }
       setState(() {
         _resolved = null;
-        _endpointError = error.message;
+        _endpointError = '${error.message}。'
+            '处置：检查运维下发的 endpoint.json（%PROGRAMDATA% 下的 nycdesk 目录，或用户层 endpoint-user.json）的字段；'
+            '坏文件不会被静默忽略，修好或删除后重开本页。';
+        _manifestDetail = null;
         _explicitPins = const <String>[];
         _explicitPinLabel = null;
       });
@@ -301,7 +311,10 @@ class _PairingPageState extends State<PairingPage> {
       }
       setState(() {
         _resolved = null;
-        _endpointError = '没有可信的下发身份（manifest）：$error';
+        // 用户 2026-12-18 的纪律：报问题的同时必须给处置动作，且按失败分类给不同的那一句。
+        _endpointError =
+            '没有可信的下发身份（manifest）：$error。${manifestRemedy(error.failure)}';
+        _manifestDetail = null;
         _explicitPins = const <String>[];
         _explicitPinLabel = null;
       });
@@ -1093,7 +1106,8 @@ class _PairingPageState extends State<PairingPage> {
     final String addr = selected != null
         ? '服务器簿里选中的 ${selected.address}'
         : '信令地址 ${resolved.spec.addr}（不是可直连的对端）';
-    return '信令配置：${resolved.source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr';
+    final String identity = _manifestDetail ?? '身份（pin）来源：${resolved.pinSource.label}';
+    return '信令配置：${resolved.source.label} · $identity · $addr';
   }
 
   /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。

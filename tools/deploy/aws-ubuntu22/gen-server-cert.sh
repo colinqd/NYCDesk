@@ -33,7 +33,7 @@ HOSTS="127.0.0.1,localhost"
 HOST=""
 PORT="8443"
 OUT_DIR="$REPO/dist/signaling-deploy"
-KEY_ID="nycd-prod-2026a"
+KEY_ID="nycd-prod-2026b"
 FORCE=0
 PUBLISH=0
 
@@ -212,6 +212,6 @@ echo "  验签公钥:    $OUT_DIR/pki/manifest-pub.pem"
 echo "  签名私钥:    $MANIFEST_KEY（0600，离线保管；丢了就用新 key_id 重签并内置新公钥）"
 if [ -n "$SPKI_HEX" ]; then echo "  验签公钥(SPKI hex，内置进客户端用): ${SPKI_HEX:0:32}…"; fi
 echo
-echo "  注意：生产客户端的 manifest 内置公钥表目前为空（manifesttrust.productionKeys），"
-echo "        签名 manifest 要被接受，必须先把 pki/manifest-pub.pem 内置进客户端并重新发版。"
+echo "  注意：三端内置公钥表当前是 key_id=nycd-prod-2026b（pki/manifest-pub.pem）。"
+echo "        换 --key-id 就等于换信任锚：必须先把新公钥内置进三端并发版，否则新 manifest 会被拒。"
 echo "        在那之前，客户端用 endpoint.json 的 pins（未签名配置）即可。"

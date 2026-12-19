@@ -22,14 +22,19 @@ object TrustKeys {
     /** 一条内置公钥：`key_id → SPKI DER（hex）`。 */
     class Entry(val keyId: String, val spkiHex: String)
 
-    /** 随版本发布的验签公钥。空 = 本构建不信任任何签名 manifest。 */
+    /**
+     * 随版本发布的验签公钥。空 = 本构建不信任任何签名 manifest。
+     *
+     * 只放 [pki/manifest-pub.pem] 那一把。旧 key `nycd-prod-2026a` 的私钥已丢失，
+     * 无法再签发新文档，因此**不再留在表里**——它在这里只会多一条没人能轮换的信任路径。
+     */
     private val PRODUCTION_KEYS: List<Entry> = listOf(
-        // `pki/manifest-pub.pem`：P-256 SPKI（91 字节），fingerprint f844795f936e7716。
+        // `pki/manifest-pub.pem`：P-256 SPKI（91 字节），fingerprint 4f897f560fb8bba4。
         Entry(
-            keyId = "nycd-prod-2026a",
-            spkiHex = "3059301306072A8648CE3D020106082A8648CE3D0301070342000408218F7921F80658" +
-                "CF0DD45E21774EA5ED9FBC984369C3A50D329FA6A1E21C6A3D1CCA1200ABAFE39C0D5C2E1D" +
-                "D4A275DA227B2F482F7CDBA34C37D3A0C88D7C",
+            keyId = "nycd-prod-2026b",
+            spkiHex = "3059301306072A8648CE3D020106082A8648CE3D0301070342000420B7859CDEFC3A81" +
+                "B5570080F29BCFF5F1643ABDB42E2FCF865893F446400B0E1CA895C05F64DEC348832CC5D4" +
+                "26DFC2F32322D62A5A7D650AC44B7B2AFE9B23",
         ),
     )
 
