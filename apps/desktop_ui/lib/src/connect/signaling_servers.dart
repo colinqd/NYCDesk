@@ -24,8 +24,10 @@ const int kSignalingServersSchema = 1;
 /// 上限：够覆盖「家里 / 公司 / 临时」几种，又不至于把列表撑成一屏放不下。
 const int kMaxSignalingServers = 16;
 
-/// 没有 pin 时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
-const String kSignalingMissingPinReason = '这台服务器还没确认身份，无法校验服务端身份，不能使用';
+/// 没有身份时的**唯一**一句理由（界面、拒绝提示与测试共用，措辞不许各写一套）。
+///
+/// 与条目副标题同一句式（用户 2026-12-19：同一件事在界面上只有一种说法）。
+const String kSignalingMissingPinReason = '待确认：点编辑保存即可当面确认服务器身份';
 
 final RegExp _kPinShape = RegExp(r'^[0-9a-fA-F]{64}$');
 
@@ -59,6 +61,8 @@ class SignalingServerEntry {
     required this.addr,
     this.pin = '',
     this.lastUsed,
+    this.lastProbe,
+    this.lastProbeAt,
   });
 
   /// 显示名；空 = 用 [addr]。
@@ -73,6 +77,15 @@ class SignalingServerEntry {
   /// 最近一次使用（RFC3339 UTC）；null = 从没被用过。
   final String? lastUsed;
 
+  /// 最近一次身份探测的结论；null = 没探测过（或探测拿到了身份）。
+  final SignalingProbeOutcome? lastProbe;
+
+  /// 最近一次探测的时刻（RFC3339 UTC）；null = 没探测过。
+  ///
+  /// 必须落盘：一句「连不上」没有时间语境，服务器后来恢复了界面照旧说连不上
+  /// （人审 NYCD-297 抓到的就是这个：结论永久停在保存那一刻）。
+  final String? lastProbeAt;
+
   bool get hasPin => pin.isNotEmpty;
 
   String get title {
@@ -80,18 +93,50 @@ class SignalingServerEntry {
     return trimmed.isEmpty ? addr : trimmed;
   }
 
-  /// 副标题上的 pin 状态（只写"已固定/未确认"，pin 本身不进任何文案）。
+  /// 副标题上的身份状态（pin 本身不进任何文案）。
   ///
-  /// 2026-12-08 起用「未确认身份」而不是「缺 pin」：用户不该被要求理解 pin 是什么，
-  /// 他只需要知道"这台还没确认过身份，现在不能连"。
-  String get pinStatus => hasPin ? '已固定服务端身份' : '未确认身份，不能使用';
+  /// 用户 2026-12-19 定：失败必须**分类**说人话，而且每条都带下一步——一句
+  /// 「未确认身份，不能使用」在三种完全不同的失败面前说得一模一样，用户只能干看着。
+  String get pinStatus {
+    if (hasPin) {
+      return '已固定服务端身份';
+    }
+    final String? clock = lastProbeClock;
+    final String when = clock == null ? '' : '上次检查（$clock）';
+    return switch (lastProbe) {
+      SignalingProbeOutcome.unreachable => '$when连不上这台服务器：请检查地址/端口是否正确、服务器是否在线',
+      SignalingProbeOutcome.noIdentity => '$when服务器未提供有效身份：请确认这是 NYCDesk 信令服务',
+      SignalingProbeOutcome.unconfirmed => '待确认：点编辑保存即可当面确认服务器身份',
+      null => '待确认：点编辑保存即可当面确认服务器身份',
+    };
+  }
 
-  SignalingServerEntry copyWith({String? name, String? addr, String? pin, String? lastUsed}) =>
+  /// 上次探测的钟点（本地时间 `HH:mm`）；没有时间就是 null。
+  ///
+  /// 只给界面用：用户要的是"这条结论是什么时候的"，不是时间戳格式本身。
+  String? get lastProbeClock {
+    final DateTime? at = _parseTime(lastProbeAt)?.toLocal();
+    if (at == null) {
+      return null;
+    }
+    return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  }
+
+  SignalingServerEntry copyWith({
+    String? name,
+    String? addr,
+    String? pin,
+    String? lastUsed,
+    SignalingProbeOutcome? lastProbe,
+    String? lastProbeAt,
+  }) =>
       SignalingServerEntry(
         name: name ?? this.name,
         addr: addr ?? this.addr,
         pin: pin ?? this.pin,
         lastUsed: lastUsed ?? this.lastUsed,
+        lastProbe: lastProbe ?? this.lastProbe,
+        lastProbeAt: lastProbeAt ?? this.lastProbeAt,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -99,6 +144,8 @@ class SignalingServerEntry {
         'addr': addr,
         'pin': pin,
         if (lastUsed != null) 'last_used': lastUsed,
+        if (lastProbe != null) 'last_probe': lastProbe!.wire,
+        if (lastProbeAt != null) 'last_probe_at': lastProbeAt,
       };
 
   /// 逐字段宽松解析；读不懂 / 形状不对返回 null。
@@ -128,7 +175,38 @@ class SignalingServerEntry {
       addr: addr.trim(),
       pin: pinText.toLowerCase(),
       lastUsed: lastUsed is String ? lastUsed : null,
+      lastProbe: SignalingProbeOutcome.fromWire(raw['last_probe']),
+      lastProbeAt: raw['last_probe_at'] is String ? raw['last_probe_at'] as String : null,
     );
+  }
+}
+
+/// 上一次身份探测的结论：三种失败各不相同，用户要的是**分级的下一步**，不是一句「未确认」。
+enum SignalingProbeOutcome {
+  /// 连不上：地址/端口错、服务器没起、被防火墙挡住。
+  unreachable('unreachable'),
+
+  /// 连上了，但对面没出示可用的证书身份：可能不是 NYCDesk 信令服务。
+  noIdentity('no_identity'),
+
+  /// 还没确认（没探测过、或探测结果作废）：点编辑保存即可当面确认。
+  unconfirmed('unconfirmed');
+
+  const SignalingProbeOutcome(this.wire);
+
+  /// 落盘用的名字（写进 JSON，不能随便改）。
+  final String wire;
+
+  static SignalingProbeOutcome? fromWire(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    for (final SignalingProbeOutcome outcome in SignalingProbeOutcome.values) {
+      if (outcome.wire == raw) {
+        return outcome;
+      }
+    }
+    return null;
   }
 }
 
@@ -238,7 +316,8 @@ class SignalingServerList {
       return '这台服务器不在列表里（可能刚被删除），请重新添加';
     }
     if (!entry.hasPin) {
-      return kSignalingMissingPinReason;
+      // 与条目副标题同源：同一个状态在不同入口说两套话，用户会以为遇到了两件事。
+      return entry.pinStatus;
     }
     return null;
   }
@@ -283,6 +362,9 @@ class SignalingServerList {
         addr: existing.addr,
         pin: pin,
         lastUsed: existing.lastUsed ?? stamp,
+        // 覆盖时保留探测结论：这次没带就用旧的（一次改名字不该把「为什么连不上」抹掉）。
+        lastProbe: entry.lastProbe ?? existing.lastProbe,
+        lastProbeAt: entry.lastProbeAt ?? existing.lastProbeAt,
       ));
     }
     if (!replaced) {
@@ -291,6 +373,8 @@ class SignalingServerList {
         addr: entry.addr.trim(),
         pin: pin,
         lastUsed: entry.lastUsed ?? stamp,
+        lastProbe: entry.lastProbe,
+        lastProbeAt: entry.lastProbeAt,
       ));
     }
     return _normalized(next, selected);

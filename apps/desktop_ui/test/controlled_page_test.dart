@@ -928,11 +928,9 @@ void main() {
       expect(find.text('直连'), findsWidgets);
       expect(find.text('信令服务器'), findsWidgets);
       expect(portField(tester).controller!.text, '7812', reason: '首次安装就该看到 7812，不是空框也不是 0');
-      // 没有宿主时，端口行如实写"未报告"，地址区不给一条连不上的地址。
-      expect(
-        tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
-        contains('未报告'),
-      );
+      // 宿主没报端口时这一行整行不出现（用户 2026-12-19：屏幕上那行
+      // 「实际生效端口（宿主未报告端口）」只是噪声，不报告 = 不说）；地址区也不给连不上的地址。
+      expectNoKey('controlledActualPort');
       expect(find.textContaining(':0'), findsNothing);
     });
 
@@ -1267,6 +1265,43 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('controlledSignalingServerOption-new.example.com:8443')),
           findsWidgets);
+    });
+
+    testWidgets('每条服务器都有编辑/删除入口；编辑开对话框，删除要二次确认（用户 2026-12-19）',
+        (WidgetTester tester) async {
+      useFixedWindow(tester, const Size(1200, 2400));
+      final SignalingPageHarness page = await signalingPageHarness(
+        suggestion: SignalingSuggestion(addr: 'aisvr.example.com:8443', pin: hexPin('ef')),
+      );
+      addTearDown(page.dispose);
+      await _pumpPage(tester, page.controller, signalingServers: page.servers);
+      await tester.pump();
+      await _showSignaling(tester);
+      await tapVisible(tester, 'controlledSignalingSuggestionSave');
+      await tester.pumpAndSettle();
+
+      expectKey('controlledSignalingServerManage-aisvr.example.com:8443');
+      // 结论会过期：行上必须有一条重新检测的入口（人审 NYCD-297）。
+      expectKey('controlledSignalingServerManageProbe-aisvr.example.com:8443');
+      await tapVisible(tester, 'controlledSignalingServerManageEdit-aisvr.example.com:8443');
+      await tester.pumpAndSettle();
+      expectKey('signalingServerDialog');
+      await tester.tap(find.byKey(const Key('signalingServerCancel')));
+      await tester.pumpAndSettle();
+
+      await tapVisible(tester, 'controlledSignalingServerManageDelete-aisvr.example.com:8443');
+      await tester.pumpAndSettle();
+      expectKey('signalingServerDeleteDialog');
+      await tester.tap(find.byKey(const Key('signalingServerDeleteCancel')));
+      await tester.pumpAndSettle();
+      expect(page.servers.list.contains('aisvr.example.com:8443'), isTrue,
+          reason: '二次确认点了取消就不许删');
+
+      await tapVisible(tester, 'controlledSignalingServerManageDelete-aisvr.example.com:8443');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
+      await tester.pumpAndSettle();
+      expect(page.servers.list.contains('aisvr.example.com:8443'), isFalse);
     });
 
     testWidgets('建议值：没保存时多一行，点「保存这台」之后成为普通记录', (WidgetTester tester) async {

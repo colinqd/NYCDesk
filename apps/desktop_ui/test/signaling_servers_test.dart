@@ -44,15 +44,77 @@ void main() {
     });
   });
 
+  group('探测结论的保存与往返（人审 NYCD-297）', () {
+    test('upsert 覆盖一条时保留探测结论与时刻（逐字段抄写最容易漏）', () {
+      final SignalingServerList list = SignalingServerList.empty.upsert(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          lastProbe: SignalingProbeOutcome.unreachable,
+          lastProbeAt: '2026-12-19T04:32:00.000Z',
+        ),
+        now: t0,
+      );
+      // 同名再存一次（比如用户改了个名字）不许把结论抹成空白。
+      final SignalingServerList again = list.upsert(
+        SignalingServerEntry(name: '生产', addr: 'a.example.com:1'),
+        now: t0,
+      );
+      final SignalingServerEntry entry = again.servers.single;
+      expect(entry.name, '生产');
+      expect(entry.lastProbe, SignalingProbeOutcome.unreachable);
+      expect(entry.lastProbeAt, '2026-12-19T04:32:00.000Z');
+      expect(entry.pinStatus, contains('连不上这台服务器'));
+    });
+
+    test('toJson → decode 往返：结论与时刻都还在，文案不变', () {
+      final SignalingServerList list = SignalingServerList.empty.upsert(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          lastProbe: SignalingProbeOutcome.noIdentity,
+          lastProbeAt: '2026-12-19T04:32:00.000Z',
+        ),
+        now: t0,
+      );
+      final SignalingServerList decoded = SignalingServerList.decode(list.encode()).list;
+      final SignalingServerEntry entry = decoded.servers.single;
+      expect(entry.lastProbe, SignalingProbeOutcome.noIdentity);
+      expect(entry.lastProbeAt, '2026-12-19T04:32:00.000Z');
+      expect(entry.pinStatus, list.servers.single.pinStatus);
+    });
+  });
+
   group('显示与可选性', () {
     test('name 为空时显示 addr；有 name 时显示 name，副标题仍是 addr + pin 状态', () {
       expect(server('a.example.com:1').title, 'a.example.com:1');
       expect(server('a.example.com:1', name: '  生产  ').title, '生产');
       expect(server('a.example.com:1').pinStatus, '已固定服务端身份');
-      // 2026-12-08：文案从「缺 pin，不能使用」改成「未确认身份，不能使用」——用户不该被要求
-      // 理解 pin 是什么，他只需要知道这台还没确认过、现在不能连。
+      // 2026-12-19：一句「未确认身份」在三种失败面前长得一模一样，用户只能干看着。
+      // 现在按探测结论分级，每条都带下一步。
       expect(const SignalingServerEntry(addr: 'a.example.com:1').pinStatus,
-          '未确认身份，不能使用');
+          '待确认：点编辑保存即可当面确认服务器身份');
+    });
+
+    test('身份状态按探测结论分级：连不上 / 没身份 / 待确认，三条人话各不相同', () {
+      String statusOf(SignalingProbeOutcome outcome) => SignalingServerEntry(
+            addr: 'a.example.com:1',
+            lastProbe: outcome,
+          ).pinStatus;
+
+      expect(statusOf(SignalingProbeOutcome.unreachable),
+          '连不上这台服务器：请检查地址/端口是否正确、服务器是否在线');
+      expect(statusOf(SignalingProbeOutcome.noIdentity),
+          '服务器未提供有效身份：请确认这是 NYCDesk 信令服务');
+      expect(statusOf(SignalingProbeOutcome.unconfirmed),
+          '待确认：点编辑保存即可当面确认服务器身份');
+      // 有了身份之后，上面那些失败结论不再出现在副标题里。
+      expect(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          pin: hexPin('ab'),
+          lastProbe: SignalingProbeOutcome.unreachable,
+        ).pinStatus,
+        '已固定服务端身份',
+      );
     });
 
     test('没有 pin 的条目能被保存，但不能被选中，并给出明确理由', () {
@@ -62,6 +124,8 @@ void main() {
       expect(list.selected, isNull);
       expect(list.canSelect('a.example.com:1'), isFalse);
       expect(list.refusalFor('a.example.com:1'), kSignalingMissingPinReason);
+      // 拒绝理由与条目副标题同源同措辞：同一个状态在界面上只有一种说法。
+      expect(list.refusalFor('a.example.com:1'), list.servers.single.pinStatus);
       // select 原样返回：不静默地"选中一个不校验身份的服务器"。
       expect(list.select('a.example.com:1', now: t0).selected, isNull);
     });

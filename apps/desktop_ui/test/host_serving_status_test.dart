@@ -214,8 +214,9 @@ void main() {
     await tester.pump();
 
     expect(box.processQueries, greaterThan(queries), reason: '界面收回去之后还要重盘一次，确认真的没人在服务');
-    // 卡片换回「本机不监听任何端口」；状态词（未启动）在壳的状态栏，这一页不印。
-    expect(find.textContaining('本机不监听任何端口'), findsOneWidget);
+    // 未监听态不再有那张「本机不监听任何端口」的卡（用户 2026-12-19 整张删掉）；
+    // 状态词（未启动）在壳的状态栏，这一页不印。
+    expect(find.textContaining('本机不监听任何端口'), findsNothing);
     expect(find.textContaining('在服务'), findsNothing);
     expect(controller.serving.isServing, isFalse);
   });

@@ -193,41 +193,167 @@ class SignalingServerListCard extends StatelessWidget {
     }
   }
 
-  Future<void> _edit(BuildContext context, SignalingServerEntry existing) async {
-    final SignalingServerEntry? edited = await showSignalingServerDialog(
-      pinProbe: pinProbe,
-      context,
-      existing: existing,
-      bundled: controller.suggestion,
-    );
-    if (edited == null) {
-      return;
-    }
-    final bool wasSelected = controller.selectedAddress == existing.addr;
-    if (edited.addr != existing.addr) {
-      // 改地址 = 换了一台机器：按 addr 覆盖会留下旧的空壳，所以先删旧键再写新的。
-      await controller.remove(existing.addr);
-    }
-    await controller.upsert(edited);
-    if (wasSelected && edited.addr != existing.addr && edited.hasPin) {
-      await controller.select(edited.addr);
-    }
-  }
+  Future<void> _edit(BuildContext context, SignalingServerEntry existing) =>
+      editSignalingServer(context, controller: controller, entry: existing, pinProbe: pinProbe);
 
-  Future<void> _delete(BuildContext context, SignalingServerEntry entry) async {
-    final bool confirmed = await showConfirmDialog(
-      context,
-      dialogKey: const Key('signalingServerDeleteDialog'),
-      title: Text('删除「${entry.title}」？'),
-      content: const Text('删除后这台不再出现在列表里，已连接的会话不受影响。'),
-      cancelLabel: '取消',
-      cancelKey: const Key('signalingServerDeleteCancel'),
-      confirmLabel: '删除',
-      confirmKey: const Key('signalingServerDeleteConfirm'),
+  Future<void> _delete(BuildContext context, SignalingServerEntry entry) =>
+      deleteSignalingServer(context, controller: controller, entry: entry);
+}
+
+/// 重新检测这台的身份（行上的「重新检测」与保存时走同一条 probe）。
+///
+/// 只更新结论与时刻，**不改 pin**：拿到指纹不等于用户确认过身份，静默落盘 pin
+/// 等于替用户信任了一台服务器。拿到了也只记成「待确认」，让他点编辑保存去当面确认。
+Future<void> probeSignalingServer(
+  BuildContext context, {
+  required SignalingServersController controller,
+  required SignalingServerEntry entry,
+  SignalingPinProbe? pinProbe,
+}) async {
+  final (String host, int port) = parseServerAddress(entry.addr);
+  final SignalingPinProbe probe = pinProbe ?? const NativeSignalingPinProbe();
+  final PinProbeResult result = await probe.probe(host, port);
+  final String now = DateTime.now().toUtc().toIso8601String();
+  final SignalingProbeOutcome outcome = switch (result) {
+    PinProbeFound() => SignalingProbeOutcome.unconfirmed,
+    PinProbeNoIdentity() => SignalingProbeOutcome.noIdentity,
+    PinProbeUnreachable() => SignalingProbeOutcome.unreachable,
+  };
+  debugPrint('[nycdesk] 信令身份重新检测：${entry.addr} → ${outcome.wire}');
+  await controller.upsert(entry.copyWith(lastProbe: outcome, lastProbeAt: now));
+}
+
+/// 编辑一台：地址变了就当换了一台机器（先删旧键再写新键）。
+Future<void> editSignalingServer(
+  BuildContext context, {
+  required SignalingServersController controller,
+  required SignalingServerEntry entry,
+  SignalingPinProbe? pinProbe,
+}) async {
+  final SignalingServerEntry? edited = await showSignalingServerDialog(
+    pinProbe: pinProbe,
+    context,
+    existing: entry,
+    bundled: controller.suggestion,
+  );
+  if (edited == null) {
+    return;
+  }
+  final bool wasSelected = controller.selectedAddress == entry.addr;
+  if (edited.addr != entry.addr) {
+    // 改地址 = 换了一台机器：按 addr 覆盖会留下旧的空壳，所以先删旧键再写新的。
+    await controller.remove(entry.addr);
+  }
+  await controller.upsert(edited);
+  if (wasSelected && edited.addr != entry.addr && edited.hasPin) {
+    await controller.select(edited.addr);
+  }
+}
+
+/// 删除一台：删除这种动作必须二次确认（误删等于要用户重填一遍地址与身份）。
+Future<void> deleteSignalingServer(
+  BuildContext context, {
+  required SignalingServersController controller,
+  required SignalingServerEntry entry,
+}) async {
+  final bool confirmed = await showConfirmDialog(
+    context,
+    dialogKey: const Key('signalingServerDeleteDialog'),
+    title: Text('删除「${entry.title}」？'),
+    content: const Text('删除后这台不再出现在列表里，已连接的会话不受影响。'),
+    cancelLabel: '取消',
+    cancelKey: const Key('signalingServerDeleteCancel'),
+    confirmLabel: '删除',
+    confirmKey: const Key('signalingServerDeleteConfirm'),
+  );
+  if (confirmed) {
+    await controller.remove(entry.addr);
+  }
+}
+
+/// 一台服务器的「管理」行：名字 + 身份状态 + 编辑 / 删除。
+///
+/// 为什么单独抽出来：被控页 2026-12-18 把整表换成了下拉，条目上的两个操作也跟着消失，
+/// 用户加完一台「未确认」的服务器就没法再编辑或删掉它（2026-12-19 现场）。下拉只负责
+/// 选，增删改必须另有**看得见**的入口，两个页面共用这一行。
+class SignalingServerManageRow extends StatelessWidget {
+  const SignalingServerManageRow({
+    super.key,
+    required this.controller,
+    required this.entry,
+    required this.keyPrefix,
+    this.pinProbe,
+  });
+
+  final SignalingServersController controller;
+  final SignalingServerEntry entry;
+
+  /// 与 [SignalingServerListCard] 同一套 Key 前缀约定，断言能指着具体一页说话。
+  final String keyPrefix;
+
+  final SignalingPinProbe? pinProbe;
+
+  String _key(String suffix) => '$keyPrefix$suffix';
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      key: Key(_key('SignalingServerManage-${entry.addr}')),
+      children: <Widget>[
+        Icon(
+          entry.hasPin ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
+          size: 16,
+          color: entry.hasPin ? theme.colorScheme.primary : theme.colorScheme.error,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(entry.title, style: theme.textTheme.bodyMedium),
+              Text(
+                '${entry.addr} · ${entry.pinStatus}',
+                key: Key(_key('SignalingServerManageStatus-${entry.addr}')),
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          key: Key(_key('SignalingServerManageProbe-${entry.addr}')),
+          tooltip: '重新检测「${entry.title}」现在的身份状态',
+          icon: const Icon(Icons.refresh, size: 18),
+          onPressed: () => probeSignalingServer(
+            context,
+            controller: controller,
+            entry: entry,
+            pinProbe: pinProbe,
+          ),
+        ),
+        IconButton(
+          key: Key(_key('SignalingServerManageEdit-${entry.addr}')),
+          tooltip: '编辑「${entry.title}」',
+          icon: const Icon(Icons.edit_outlined, size: 18),
+          onPressed: () => editSignalingServer(
+            context,
+            controller: controller,
+            entry: entry,
+            pinProbe: pinProbe,
+          ),
+        ),
+        IconButton(
+          key: Key(_key('SignalingServerManageDelete-${entry.addr}')),
+          tooltip: '删除「${entry.title}」',
+          icon: const Icon(Icons.delete_outline, size: 18),
+          onPressed: () => deleteSignalingServer(
+            context,
+            controller: controller,
+            entry: entry,
+          ),
+        ),
+      ],
     );
-    if (confirmed) {
-      await controller.remove(entry.addr);
-    }
   }
 }
 
@@ -350,6 +476,8 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
     //   * 探测失败不拦保存：服务器可能还没起来，保存条目本身没有副作用；
     //   * 确认后的 pin 随条目落盘，下一次不再问。
     String pin = resolvedPin;
+    // 探测结论随条目落盘：三种失败要给三种下一步，不能都写成同一句「未确认」。
+    SignalingProbeOutcome? outcome = pin.isEmpty ? widget.existing?.lastProbe : null;
     if (pin.isEmpty) {
       final (String host, int port) = parseServerAddress(addrText);
       final SignalingPinProbe probe = widget.pinProbe ?? const NativeSignalingPinProbe();
@@ -366,11 +494,14 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       switch (result) {
         case PinProbeFound(pin: final String found):
           pin = found;
+          outcome = null;
         case PinProbeNoIdentity(reason: final String reason):
-          // 服务器在，但没给出可用的身份：照旧保存成未确认，理由进日志（界面那行会说
-          // 「未确认身份，不能使用」—— 那是用户真正需要的那句话）。
+          // 服务器在，但没给出可用的身份：多半不是 NYCDesk 信令服务。结论进条目，
+          // 界面那行会告诉用户下一步该确认什么；原因同时留在日志里备查。
+          outcome = SignalingProbeOutcome.noIdentity;
           debugPrint('[nycdesk] 信令身份探测：$addrText 无可用的证书身份（$reason）');
         case PinProbeUnreachable(reason: final String reason):
+          outcome = SignalingProbeOutcome.unreachable;
           debugPrint('[nycdesk] 信令身份探测：连不上 $addrText（$reason）');
       }
     }
@@ -382,6 +513,11 @@ class _SignalingServerDialogState extends State<_SignalingServerDialog> {
       addr: addrText,
       pin: pin,
       lastUsed: widget.existing?.lastUsed,
+      lastProbe: outcome,
+      // 结论要带时刻：没有时间语境的「连不上」会在服务器恢复之后继续说假话。
+      lastProbeAt: outcome == null
+          ? widget.existing?.lastProbeAt
+          : DateTime.now().toUtc().toIso8601String(),
     ));
   }
 
