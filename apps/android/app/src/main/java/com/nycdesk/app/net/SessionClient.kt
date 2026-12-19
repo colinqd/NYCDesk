@@ -192,7 +192,7 @@ class SessionClient(
     /**
      * 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。
      *
-     * 读线程写、UI 线程读（裁剪降级判据要看目标码率，见 [com.nycdesk.app.view.CropPolicy]）。
+     * 读线程写、UI 线程读（会话面板的目标码率读数要用它）。
      */
     @Volatile
     var targets: SessionTargets = SessionTargets()
