@@ -182,10 +182,13 @@ class TrustOptions {
 /// 按契约取一份可信的 manifest。
 ///
 /// 规则（每条都有验收反例）：
-///  1. 候选存在 → 必须验签通过；失败时先试「上次已验证副本」「内置 manifest」
-///     （契约 §8.2 认可的兜底，都是签过名的），**永远不试**开发信任值。
-///  2. 候选、副本、内置**全都不存在**时才允许开发信任值。
-///  3. 其余情况失败，错误里带上三处原因。
+///  1. 候选存在 → 必须验签通过；失败时先试「上次已验证副本」。
+///  2. 「候选与副本都不存在」且显式开了 devTrust → 用开发信任值。**与有没有随包内置
+///     manifest 无关**：三端现在都带 asset，把 devtrust 绑在 `bundled == null` 上等于
+///     让它在带 asset 的构建里永远不可达（2026-12-19 人审 F1）。生产构建里 devTrust 是
+///     编译期 false（dev_trust.dart），这条路径不可达。
+///  3. 没有 devtrust 时用随包内置 manifest（验签失败则失败）。
+///  4. 其余情况失败，错误里带上三处原因。
 ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
   if (options.keys.length == 0) {
     // 没有验签公钥 = 本构建**验不了**候选、副本、内置中的任何一份。
@@ -225,6 +228,21 @@ ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
   if (lastGood != null) {
     return ResolvedTrust(lastGood, TrustSource.lastGood, rejected);
   }
+
+  // 开发信任值排在随包 manifest **之前**，且不再要求 `bundled == null`：
+  // 带 asset 的构建（三端都是）否则永远走不到 devtrust，开发机的显式覆盖成了死代码。
+  // 判据仍是「候选与副本都不存在」——验签失败/降级重放是安全失败，不是开发场景。
+  final String? storePath = options.storePath;
+  final bool devAllowed = options.devTrust &&
+      candidate == null &&
+      (storePath == null || !File(storePath).existsSync());
+  if (devAllowed) {
+    final ResolvedTrust? dev = _devTrustValue(options, rejected);
+    if (dev != null) {
+      return dev;
+    }
+  }
+
   final String? bundled = options.bundled;
   if (bundled != null) {
     try {
@@ -234,18 +252,6 @@ ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
       final String previous = rejected.toString();
       rejected = ManifestTrustException(ManifestFailure.noVerifiedManifest,
           '$previous；随包内置 manifest：${error.toString()}');
-    }
-  }
-
-  final String? storePath = options.storePath;
-  final bool devAllowed = options.devTrust &&
-      candidate == null &&
-      options.bundled == null &&
-      (storePath == null || !File(storePath).existsSync());
-  if (devAllowed) {
-    final ResolvedTrust? dev = _devTrustValue(options, rejected);
-    if (dev != null) {
-      return dev;
     }
   }
   throw ManifestTrustException(

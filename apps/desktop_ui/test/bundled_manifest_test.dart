@@ -15,6 +15,7 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/trust/bundled_manifest.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
+import 'package:nycdesk_desktop_ui/src/trust/dev_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/trust_keys.dart';
 
@@ -40,6 +41,15 @@ void main() {
     expect(spki.length, 91, reason: 'P-256 SPKI DER 是 91 字节');
     expect(spki[0], 0x30, reason: 'DER SEQUENCE 头');
     expect(keys.revokedAt('nycd-prod-2026b'), isNull);
+  });
+
+  test('内置 hex 与 pki/manifest-pub.pem 是同一把公钥（防抄写错误全绿）', () {
+    final String pem = File('test/support/manifest_pub.pem').readAsStringSync();
+    expect(File('${_pkiDir.path}/manifest-pub.pem').readAsStringSync(), pem,
+        reason: '测试夹具与仓库产物分叉：夹具必须就是 pki/ 里那一份');
+    final Uint8List spki = _spkiFromPem(pem);
+    expect(spki, builtinKeySet().lookup('nycd-prod-2026b')!.spki,
+        reason: 'trust_keys.dart 的 hex 拼错一位时，内置公钥就永远验不过');
   });
 
   test('随包 asset 与仓库 pki/manifest.json 逐字节相同', () {
@@ -68,6 +78,8 @@ void main() {
     expect(bundled, isNotNull);
     expect(bundled, File('assets/manifest/endpoint.manifest.json').readAsStringSync());
   });
+
+  group('内置 manifest 与 devtrust 的优先级（人审 F1）', _devTrustPriorityTests);
 
   test('真实 DLL 验签随包 manifest（需要 NYCDESK_FFI_DLL）', () {
     final String? dllPath = Platform.environment['NYCDESK_FFI_DLL'];
@@ -134,6 +146,65 @@ void main() {
     } finally {
       temp.deleteSync(recursive: true);
     }
+  });
+}
+
+/// 从 SPKI PEM 里取出 DER 字节（不引入依赖：去头尾、去空白、base64 解码）。
+Uint8List _spkiFromPem(String pem) {
+  final String body = pem
+      .split(String.fromCharCode(10))
+      .where((String line) => !line.contains('-----'))
+      .join()
+      .trim();
+  return base64Decode(body);
+}
+
+/// 恒通过的假验签器：这组用例只验"取值走哪条路"，签名数学由下面的真 DLL 用例负责。
+class _AlwaysTrue implements EcdsaVerifier {
+  @override
+  bool? verify(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) => true;
+}
+
+void _devTrustPriorityTests() {
+  final String asset = File('assets/manifest/endpoint.manifest.json').readAsStringSync();
+
+  test('随包 asset 存在 + devtrust 开 → devTrust（开发机覆盖生产信任锚）', () {
+    final Directory dir = Directory.systemTemp.createTempSync('nycd-devtrust-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final ResolvedTrust resolved = resolveTrust(
+      DateTime.utc(2026, 12, 19),
+      TrustOptions(
+        manifestPath: '${dir.path}${Platform.pathSeparator}endpoint.json',
+        storePath: '${dir.path}${Platform.pathSeparator}last-good.json',
+        keys: builtinKeySet(),
+        verifier: _AlwaysTrue(),
+        bundled: asset,
+        devTrust: true,
+        devDocument: kDevDocument,
+      ),
+    );
+    expect(resolved.source, TrustSource.devTrust,
+        reason: '带 asset 的构建若把 devtrust 走死，开发机就只剩明文会话');
+    expect(resolved.pins, isNotEmpty);
+  });
+
+  test('随包 asset 存在 + 生产模式 → bundled', () {
+    final Directory dir = Directory.systemTemp.createTempSync('nycd-prod-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final ResolvedTrust resolved = resolveTrust(
+      DateTime.utc(2026, 12, 19),
+      TrustOptions(
+        manifestPath: '${dir.path}${Platform.pathSeparator}endpoint.json',
+        storePath: '${dir.path}${Platform.pathSeparator}last-good.json',
+        keys: builtinKeySet(),
+        verifier: _AlwaysTrue(),
+        bundled: asset,
+        devTrust: false,
+      ),
+    );
+    expect(resolved.source, TrustSource.bundled);
+    expect(resolved.verified.keyId, 'nycd-prod-2026b');
+    expect(resolved.verified.version, 20261219);
   });
 }
 

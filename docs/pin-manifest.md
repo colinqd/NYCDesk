@@ -288,6 +288,12 @@ Load(candidate):
   → ErrNoVerifiedManifest（聚合三处原因）
 ```
 
+**已知缺口（2026-12-19 人审 F6 拍板暂缓，单独批次处理）**：回退顺序把「上次已验证副本」
+排在「随包内置 manifest」之前，因此**换 CA 重签只随包发版**时，已经有 last-good 的机器
+不会采用新的 bundled——它会继续用旧副本，直到运维下发候选 manifest（或副本被清掉）。
+正确口径应是「按 version 取高」（两份都验过签名，取较新的那份），本批次不改；在那之前
+换 pin 的发布必须同时下发候选 `endpoint.json`，不能只靠随包 asset。
+
 **绝对不允许的三种"兜底"**（硬规则，评审以此为准）：
 
 1. **不回退到 devcert / 内置 dev pin**：验签失败说明信任集本身可疑，此时接哪台服务器都可能是在跟攻击者握手；
@@ -347,7 +353,7 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
 
 | 端 | 验签/取值实现 | 验签数学 | 信任公钥表（唯一锚点） |
 |---|---|---|---|
-| Go（工具链/运维） | `server/signaling/internal/manifesttrust/` | `crypto/ecdsa` | `manifesttrust.BuiltinKeys()`（当前为空，见 §10.5） |
+| Go（工具链/运维） | `server/signaling/internal/manifesttrust/` | `crypto/ecdsa` | `manifesttrust.BuiltinKeys()`（当前 `nycd-prod-2026b`，见 §10.5） |
 | Android | `apps/android/.../net/ManifestTrust.kt` | `Signature("SHA256withECDSA")` | `net/TrustKeys.kt` |
 | Flutter 桌面 | `apps/desktop_ui/lib/src/trust/manifest_trust.dart` | FFI → 原生 CNG（v1.11） | `lib/src/trust/trust_keys.dart` |
 
@@ -366,15 +372,19 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
 ```
 resolve(now):
   candidate = 读运维下发的 manifest（文件不存在 = 这一层没下发）
-  loaded    = Store.Load(candidate)          # 候选 → 上次已验证副本 → 随包内置，都要验签
-  if loaded 成功 → 用它，日志打 key_id 与 pin_source
-  else if candidate 存在 → **失败**（不回退开发值）
-  else if 候选/副本/内置全都不存在 → devtrust=on 时用未签名开发值，否则失败
+  验 candidate → 成功就用它（version 不得低于副本），日志打 key_id 与 pin_source
+  副本验签通过 → 用它
+  devtrust=on 且 candidate 与副本都不存在 → 用未签名开发值
+  随包内置 manifest 验签通过 → 用它
+  → 失败（聚合三处原因）
 ```
 
-第三条的措辞是刻意的：**"验签失败"与"没有下发"必须是两种结局**。
-验签失败说明信任集本身可疑，此时退回未签名的开发值等于把一次安全失败洗成"能连"；
-只有"什么都没下发"才是开发场景。
+排版的刻意之处：
+1. **"验签失败"与"没有下发"必须是两种结局**。候选或副本存在但验不过时不退回开发值——
+   那等于把一次安全失败洗成"能连"；只有"什么都没下发"才是开发场景。
+2. **devtrust 与"有没有随包 asset"解耦**：三端现在都带 asset，把 devtrust 绑在
+   `bundled == null` 上会让它在带 asset 的构建里永远不可达（2026-12-19 人审 F1）。
+   它仍然排在副本之后：已经有 last-good 的机器不该被开发身份顶掉。
 
 ### 10.3 开发模式（devtrust）：生产里不存在，而不是运行期关掉
 
@@ -423,7 +433,9 @@ resolve(now):
 为什么换了一次 key：上一把 `nycd-prod-2026a` 的私钥已在开发机上丢失，无法再签发任何文档。
 它**没有**留在作废表里，而是直接从三端的公钥表删除——作废表只对"本版本仍然信任、但新文档不许接受"
 的 key 有意义；一把既签不出新文档、也验证不了任何未来的公钥，留在表里只会多一条没人能轮换的信任路径。
-已发布的老客户端仍带着旧 key 与旧的内置 manifest，在新版本装上之前不受影响。
+已发布的老客户端不受这次轮换影响，但**两端的形态不同**：Android 老版本带着旧 key 与旧的内置
+manifest（继续用旧身份）；桌面老版本的公钥表本来就是空的（它一直在红字 + TOFU 状态），
+换不换 key 都不改变它的行为。
 
 内置 manifest 的消费方（三份必须逐字节相同，各有测试钉住）：
 
