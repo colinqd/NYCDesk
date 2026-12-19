@@ -1,0 +1,22 @@
+{
+  "message": "candidate",
+  "namespace": "signaling",
+  "msg_id": 104,
+  "type": "SignalingCandidate",
+  "required": [
+    "session_id",
+    "addr",
+    "port"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "session_id": "wire",
+    "addr": "wire",
+    "port": 0
+  },
+  "missing": {
+    "session_id": "wire",
+    "addr": "wire"
+  },
+  "missing_key": "port"
+}

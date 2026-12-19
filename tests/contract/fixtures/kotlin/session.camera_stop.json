@@ -1,0 +1,15 @@
+{
+  "message": "camera_stop",
+  "namespace": "session",
+  "msg_id": 34,
+  "type": "CameraStop",
+  "required": [
+    "camera_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "camera_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "camera_id"
+}

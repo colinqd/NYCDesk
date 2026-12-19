@@ -1,0 +1,19 @@
+{
+  "message": "file_stat",
+  "namespace": "session",
+  "msg_id": 54,
+  "type": "FileStat",
+  "required": [
+    "reply",
+    "ok"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "reply": false,
+    "ok": false
+  },
+  "missing": {
+    "reply": false
+  },
+  "missing_key": "ok"
+}

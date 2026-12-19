@@ -1,0 +1,34 @@
+{
+  "message": "file_copy_progress",
+  "namespace": "session",
+  "msg_id": 56,
+  "type": "FileCopyProgress",
+  "required": [
+    "copy_id",
+    "entries_done",
+    "entries_total",
+    "bytes_done",
+    "bytes_total",
+    "current",
+    "failed"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "copy_id": "wire",
+    "entries_done": 0,
+    "entries_total": 0,
+    "bytes_done": 0,
+    "bytes_total": 0,
+    "current": "wire",
+    "failed": 0
+  },
+  "missing": {
+    "copy_id": "wire",
+    "entries_done": 0,
+    "entries_total": 0,
+    "bytes_done": 0,
+    "bytes_total": 0,
+    "current": "wire"
+  },
+  "missing_key": "failed"
+}

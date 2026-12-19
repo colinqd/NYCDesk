@@ -1,0 +1,49 @@
+{
+  "message": "file_copy_start",
+  "namespace": "session",
+  "msg_id": 55,
+  "type": "FileCopyStart",
+  "required": [
+    "copy_id",
+    "sources",
+    "dest_dir",
+    "recursive",
+    "conflict",
+    "reply",
+    "ok"
+  ],
+  "enum_fields": {
+    "conflict": {
+      "enum": "FileConflictPolicy",
+      "wire": [
+        "Fail",
+        "Overwrite",
+        "Skip",
+        "Rename"
+      ],
+      "value": "Fail"
+    }
+  },
+  "valid": {
+    "copy_id": "wire",
+    "sources": [
+      "wire"
+    ],
+    "dest_dir": "wire",
+    "recursive": false,
+    "conflict": "Fail",
+    "reply": false,
+    "ok": false
+  },
+  "missing": {
+    "copy_id": "wire",
+    "sources": [
+      "wire"
+    ],
+    "dest_dir": "wire",
+    "recursive": false,
+    "conflict": "Fail",
+    "reply": false
+  },
+  "missing_key": "ok"
+}

@@ -1,0 +1,22 @@
+{
+  "message": "file_accept",
+  "namespace": "session",
+  "msg_id": 27,
+  "type": "FileAccept",
+  "required": [
+    "transfer_id",
+    "resume_from",
+    "window_bytes"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "resume_from": 0,
+    "window_bytes": 0
+  },
+  "missing": {
+    "transfer_id": "wire",
+    "resume_from": 0
+  },
+  "missing_key": "window_bytes"
+}

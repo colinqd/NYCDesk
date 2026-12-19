@@ -1,0 +1,19 @@
+{
+  "message": "file_list",
+  "namespace": "session",
+  "msg_id": 48,
+  "type": "FileList",
+  "required": [
+    "path",
+    "reply"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "path": "wire",
+    "reply": false
+  },
+  "missing": {
+    "path": "wire"
+  },
+  "missing_key": "reply"
+}

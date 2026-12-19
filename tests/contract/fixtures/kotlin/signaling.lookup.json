@@ -1,0 +1,15 @@
+{
+  "message": "lookup",
+  "namespace": "signaling",
+  "msg_id": 102,
+  "type": "SignalingLookup",
+  "required": [
+    "code"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "code": "wire"
+  },
+  "missing": {},
+  "missing_key": "code"
+}

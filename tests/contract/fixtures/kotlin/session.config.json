@@ -1,0 +1,50 @@
+{
+  "message": "config",
+  "namespace": "session",
+  "msg_id": 5,
+  "type": "Config",
+  "required": [
+    "profile"
+  ],
+  "enum_fields": {
+    "profile": {
+      "enum": "ProfileId",
+      "wire": [
+        "Office",
+        "Cad"
+      ],
+      "value": "Office"
+    },
+    "codec": {
+      "enum": "Codec",
+      "wire": [
+        "H264",
+        "H265",
+        "Av1",
+        "Raw"
+      ],
+      "value": "H264"
+    },
+    "chroma": {
+      "enum": "Chroma",
+      "wire": [
+        "Yuv420",
+        "Yuv444"
+      ],
+      "value": "Yuv420"
+    },
+    "input_mode": {
+      "enum": "InputMode",
+      "wire": [
+        "Absolute",
+        "Relative"
+      ],
+      "value": "Absolute"
+    }
+  },
+  "valid": {
+    "profile": "Office"
+  },
+  "missing": {},
+  "missing_key": "profile"
+}

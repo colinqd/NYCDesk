@@ -1,0 +1,25 @@
+{
+  "message": "file_done",
+  "namespace": "session",
+  "msg_id": 30,
+  "type": "FileDone",
+  "required": [
+    "transfer_id",
+    "size",
+    "sha256",
+    "ok"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "size": 0,
+    "sha256": "AA==",
+    "ok": false
+  },
+  "missing": {
+    "transfer_id": "wire",
+    "size": 0,
+    "sha256": "AA=="
+  },
+  "missing_key": "ok"
+}

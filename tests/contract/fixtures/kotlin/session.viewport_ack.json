@@ -1,0 +1,42 @@
+{
+  "message": "viewport_ack",
+  "namespace": "session",
+  "msg_id": 37,
+  "type": "ViewportAck",
+  "required": [
+    "seq",
+    "source_width",
+    "source_height",
+    "out_width",
+    "out_height",
+    "reason"
+  ],
+  "enum_fields": {
+    "reason": {
+      "enum": "ViewportReason",
+      "wire": [
+        "Normal",
+        "Bandwidth",
+        "Geometry",
+        "Static"
+      ],
+      "value": "Normal"
+    }
+  },
+  "valid": {
+    "seq": 0,
+    "source_width": 0,
+    "source_height": 0,
+    "out_width": 0,
+    "out_height": 0,
+    "reason": "Normal"
+  },
+  "missing": {
+    "seq": 0,
+    "source_width": 0,
+    "source_height": 0,
+    "out_width": 0,
+    "out_height": 0
+  },
+  "missing_key": "reason"
+}

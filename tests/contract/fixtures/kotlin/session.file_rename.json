@@ -1,0 +1,25 @@
+{
+  "message": "file_rename",
+  "namespace": "session",
+  "msg_id": 53,
+  "type": "FileRename",
+  "required": [
+    "path",
+    "name",
+    "reply",
+    "ok"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "path": "wire",
+    "name": "wire",
+    "reply": false,
+    "ok": false
+  },
+  "missing": {
+    "path": "wire",
+    "name": "wire",
+    "reply": false
+  },
+  "missing_key": "ok"
+}

@@ -1,0 +1,22 @@
+{
+  "message": "file_get",
+  "namespace": "session",
+  "msg_id": 49,
+  "type": "FileGet",
+  "required": [
+    "path",
+    "offset",
+    "reply"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "path": "wire",
+    "offset": 0,
+    "reply": false
+  },
+  "missing": {
+    "path": "wire",
+    "offset": 0
+  },
+  "missing_key": "reply"
+}

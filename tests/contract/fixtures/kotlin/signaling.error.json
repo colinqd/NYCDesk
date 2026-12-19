@@ -1,0 +1,15 @@
+{
+  "message": "error",
+  "namespace": "signaling",
+  "msg_id": 107,
+  "type": "SignalingError",
+  "required": [
+    "code"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "code": "wire"
+  },
+  "missing": {},
+  "missing_key": "code"
+}

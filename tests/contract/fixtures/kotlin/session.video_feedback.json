@@ -1,0 +1,11 @@
+{
+  "message": "video_feedback",
+  "namespace": "session",
+  "msg_id": 25,
+  "type": "VideoFeedback",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

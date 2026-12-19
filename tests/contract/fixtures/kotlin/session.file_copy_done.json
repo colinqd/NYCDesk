@@ -1,0 +1,42 @@
+{
+  "message": "file_copy_done",
+  "namespace": "session",
+  "msg_id": 57,
+  "type": "FileCopyDone",
+  "required": [
+    "copy_id",
+    "ok",
+    "partial",
+    "entries_done",
+    "entries_total",
+    "bytes_done",
+    "bytes_total",
+    "failures"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "copy_id": "wire",
+    "ok": false,
+    "partial": false,
+    "entries_done": 0,
+    "entries_total": 0,
+    "bytes_done": 0,
+    "bytes_total": 0,
+    "failures": [
+      {
+        "path": "wire",
+        "error_code": "wire"
+      }
+    ]
+  },
+  "missing": {
+    "copy_id": "wire",
+    "ok": false,
+    "partial": false,
+    "entries_done": 0,
+    "entries_total": 0,
+    "bytes_done": 0,
+    "bytes_total": 0
+  },
+  "missing_key": "failures"
+}

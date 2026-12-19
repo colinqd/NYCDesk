@@ -1,0 +1,28 @@
+{
+  "message": "host_audio",
+  "namespace": "session",
+  "msg_id": 46,
+  "type": "HostAudio",
+  "required": [
+    "action",
+    "seq"
+  ],
+  "enum_fields": {
+    "action": {
+      "enum": "HostAudioAction",
+      "wire": [
+        "Mute",
+        "Unmute"
+      ],
+      "value": "Mute"
+    }
+  },
+  "valid": {
+    "action": "Mute",
+    "seq": 0
+  },
+  "missing": {
+    "action": "Mute"
+  },
+  "missing_key": "seq"
+}

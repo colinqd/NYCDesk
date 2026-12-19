@@ -1,0 +1,15 @@
+{
+  "message": "error",
+  "namespace": "session",
+  "msg_id": 10,
+  "type": "Error",
+  "required": [
+    "code"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "code": "wire"
+  },
+  "missing": {},
+  "missing_key": "code"
+}

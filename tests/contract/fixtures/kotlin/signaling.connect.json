@@ -1,0 +1,15 @@
+{
+  "message": "connect",
+  "namespace": "signaling",
+  "msg_id": 103,
+  "type": "SignalingConnect",
+  "required": [
+    "session_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "session_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "session_id"
+}

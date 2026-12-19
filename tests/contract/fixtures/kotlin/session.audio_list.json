@@ -1,0 +1,11 @@
+{
+  "message": "audio_list",
+  "namespace": "session",
+  "msg_id": 38,
+  "type": "AudioList",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

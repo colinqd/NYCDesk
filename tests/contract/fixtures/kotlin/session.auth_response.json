@@ -1,0 +1,22 @@
+{
+  "message": "auth_response",
+  "namespace": "session",
+  "msg_id": 3,
+  "type": "AuthResponse",
+  "required": [
+    "device_id",
+    "proof",
+    "version"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "device_id": "wire",
+    "proof": "AA==",
+    "version": 0
+  },
+  "missing": {
+    "device_id": "wire",
+    "proof": "AA=="
+  },
+  "missing_key": "version"
+}

@@ -1,0 +1,43 @@
+{
+  "message": "input",
+  "namespace": "session",
+  "msg_id": 6,
+  "type": "Input",
+  "required": [
+    "kind",
+    "seq"
+  ],
+  "enum_fields": {
+    "kind": {
+      "enum": "InputKind",
+      "wire": [
+        "MouseMove",
+        "MouseButton",
+        "MouseWheel",
+        "Key",
+        "ReleaseAll"
+      ],
+      "value": "MouseMove"
+    },
+    "button": {
+      "enum": "MouseButton",
+      "wire": [
+        "None",
+        "Left",
+        "Right",
+        "Middle",
+        "X1",
+        "X2"
+      ],
+      "value": "None"
+    }
+  },
+  "valid": {
+    "kind": "MouseMove",
+    "seq": 0
+  },
+  "missing": {
+    "kind": "MouseMove"
+  },
+  "missing_key": "seq"
+}

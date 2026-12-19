@@ -1,0 +1,34 @@
+{
+  "message": "viewport",
+  "namespace": "session",
+  "msg_id": 36,
+  "type": "Viewport",
+  "required": [
+    "seq",
+    "left",
+    "top",
+    "width",
+    "height",
+    "device_px_width",
+    "device_px_height"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "seq": 0,
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "device_px_width": 0,
+    "device_px_height": 0
+  },
+  "missing": {
+    "seq": 0,
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "device_px_width": 0
+  },
+  "missing_key": "device_px_height"
+}

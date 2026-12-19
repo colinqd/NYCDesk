@@ -1,0 +1,28 @@
+{
+  "message": "file_delete",
+  "namespace": "session",
+  "msg_id": 51,
+  "type": "FileDelete",
+  "required": [
+    "path",
+    "recursive",
+    "permanent",
+    "reply",
+    "ok"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "path": "wire",
+    "recursive": false,
+    "permanent": false,
+    "reply": false,
+    "ok": false
+  },
+  "missing": {
+    "path": "wire",
+    "recursive": false,
+    "permanent": false,
+    "reply": false
+  },
+  "missing_key": "ok"
+}

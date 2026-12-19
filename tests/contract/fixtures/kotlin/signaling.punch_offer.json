@@ -1,0 +1,15 @@
+{
+  "message": "punch_offer",
+  "namespace": "signaling",
+  "msg_id": 113,
+  "type": "SignalingPunchOffer",
+  "required": [
+    "session_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "session_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "session_id"
+}

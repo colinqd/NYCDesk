@@ -1,0 +1,15 @@
+{
+  "message": "cursor_shape",
+  "namespace": "session",
+  "msg_id": 43,
+  "type": "CursorShape",
+  "required": [
+    "shape_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "shape_id": 0
+  },
+  "missing": {},
+  "missing_key": "shape_id"
+}

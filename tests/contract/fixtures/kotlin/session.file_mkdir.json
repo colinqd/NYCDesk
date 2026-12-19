@@ -1,0 +1,25 @@
+{
+  "message": "file_mkdir",
+  "namespace": "session",
+  "msg_id": 50,
+  "type": "FileMkdir",
+  "required": [
+    "path",
+    "parents",
+    "reply",
+    "ok"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "path": "wire",
+    "parents": false,
+    "reply": false,
+    "ok": false
+  },
+  "missing": {
+    "path": "wire",
+    "parents": false,
+    "reply": false
+  },
+  "missing_key": "ok"
+}

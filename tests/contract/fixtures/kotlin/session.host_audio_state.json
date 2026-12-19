@@ -1,0 +1,22 @@
+{
+  "message": "host_audio_state",
+  "namespace": "session",
+  "msg_id": 47,
+  "type": "HostAudioState",
+  "required": [
+    "seq",
+    "ok",
+    "muted"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "seq": 0,
+    "ok": false,
+    "muted": false
+  },
+  "missing": {
+    "seq": 0,
+    "ok": false
+  },
+  "missing_key": "muted"
+}

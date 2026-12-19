@@ -1,0 +1,11 @@
+{
+  "message": "camera_list",
+  "namespace": "session",
+  "msg_id": 32,
+  "type": "CameraList",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}
