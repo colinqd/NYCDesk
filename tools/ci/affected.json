@@ -158,6 +158,18 @@
       ],
       "note": "TLS 级（OpenSSL）单独一条车道：只依赖 libssl-dev，不需要 X11/libva。本机 Windows 跑不了，verify.py 会 SKIP 并写原因；CI 在本机容器/WSL 之外跑。"
     },
+    "native-common-linux": {
+      "inputs": [
+        "native/",
+        "tests/native/",
+        "tests/support/",
+        "tests/fixtures/",
+        "tests/contract/fixtures/",
+        "protocol/",
+        "tools/ci/"
+      ],
+      "note": "common 层在 Linux 上的配置 + 构建 + ctest。本机 Windows 跑不了（预设按 hostSystemName 限定 Linux），verify.py 会 SKIP 并写原因；WSL 里用同一条 common-gcc-debug 预设复现。"
+    },
     "lint-python": {
       "inputs": [
         "tools/ci/",

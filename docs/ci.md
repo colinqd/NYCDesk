@@ -26,6 +26,14 @@
 | `native-msvc` | windows-2025 | msvc.build（`tools/build/build_win_media.sh`）、msvc.ctest | 27 min |
 | `linux-media-transport` | ubuntu-24.04 | linux-media.transport（`native/linux_media/container/run-ci.sh`，CAPTURE=OFF） | 15 min |
 | `linux-media-tls` | ubuntu-24.04 | linux-media.tls（`native/linux_media/container/run-tls-ci.sh`，只依赖 libssl-dev） | 15 min |
+| `native-common-linux` | ubuntu-24.04 | linux-common.configure / build / ctest（`native` 的 `common-gcc-debug` 预设） | 27 min |
+
+**`native-common-linux` 为什么单独一条**：`native/common` 里写的是**两端共用**的判据，但它的 POSIX
+分支此前没有任何车道编译过 —— 两条 linux 车道都只建 `native/linux_media` 自己的用例，`nycdesk_tests`
+从没在 Linux 上编过（NYCD-300 的 R-03 就是这样活到复查才被发现）。这条车道用仓库自带的
+`common-gcc-debug`（Ninja + g++ + `NYCDESK_WERROR=ON`）配置、构建、跑 ctest；POSIX 分支里任何一个
+编译错误或判据错误，从此都会在 PR 上直接红。是否把它加进分支保护的 required 列表由 Captain 在 ruleset
+里决定（本 PR 不改仓库设置）。
 
 **`linux-media-tls` 为什么单独一条**：`tls_openssl.cpp` 原来只挂在 capture 级（要 X11/libva/openh264），
 而 capture 级不在任何车道里 —— 于是这个文件一行都没被 CI 编译过，NYCD-254 的「钉中间 CA 只比 SPKI
