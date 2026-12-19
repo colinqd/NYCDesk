@@ -164,6 +164,39 @@ class AppCard extends StatelessWidget {
   }
 }
 
+/// 列表里的「一行记录」：浅底 + 细描边 + 圆角，行内左右 10 / 上下 8。
+///
+/// 三张表用的是同一种行——「被控端地址」、「信令服务器」、「成功连接过的设备」。
+/// 它们是同一屏上的同一类东西（一条记录），长得不一样只会让人以为是不同类别；
+/// 而各写一份容器也会让复制门禁看见三份几乎一样的 BoxDecoration。
+///
+/// [selected] 是"这一条就是现在用的那台"：底色改主色浅底、描边改主色，
+/// 与列表里其它行一眼分得开（不另起一行写「当前：…」）。
+class RecordRow extends StatelessWidget {
+  const RecordRow({super.key, required this.child, this.selected = false});
+
+  final Widget child;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: selected
+            ? theme.colorScheme.primaryContainer
+            : theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(kRadiusSm),
+        border: Border.all(
+          color: selected ? theme.colorScheme.primary : theme.colorScheme.outline,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
 /// 卡片内的小节标题（12px 次要色），右侧可带一句提示——对应 `card-header`。
 class SectionHeader extends StatelessWidget {
   const SectionHeader({super.key, required this.label, this.hint});

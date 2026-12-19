@@ -16,7 +16,6 @@ import 'package:flutter/material.dart';
 
 import '../shell/info_tip.dart';
 import '../theme/components.dart';
-import '../theme/desktop_theme.dart';
 import 'device_history.dart';
 import 'device_online.dart';
 
@@ -208,14 +207,8 @@ class _DeviceHistoryCardState extends State<DeviceHistoryCard> with WidgetsBindi
 
   Widget _buildRow(ThemeData theme, DeviceHistoryEntry entry) {
     final DeviceProbeResult? result = _online[entry.dedupeKey];
-    return Container(
+    return RecordRow(
       key: Key('deviceHistoryRow-${entry.dedupeKey}'),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(kRadiusSm),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
       child: Row(
         children: <Widget>[
           Icon(

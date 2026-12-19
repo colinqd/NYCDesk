@@ -741,15 +741,12 @@ class _PairingPageState extends State<PairingPage> {
     if (entry == null) {
       return;
     }
-    final bool confirmed = await showConfirmDialog(
-      context,
+    final bool confirmed = await _confirmDelete(
       dialogKey: const Key('deviceHistoryRemoveDialog'),
-      title: Text('删除「${entry.displayName}」这条记录？'),
-      content: const Text('只删这条连接记录（设备名、地址、配对码）。'
-          '「被控端地址」里的目标与正在进行的会话都不受影响。'),
-      cancelLabel: '取消',
+      title: '删除「${entry.displayName}」这条记录？',
+      body: '只删这条连接记录（设备名、地址、配对码）。'
+          '「被控端地址」里的目标与正在进行的会话都不受影响。',
       cancelKey: const Key('deviceHistoryRemoveCancel'),
-      confirmLabel: '删除',
       confirmKey: const Key('deviceHistoryRemoveConfirm'),
     );
     if (!confirmed || !mounted) {
@@ -766,16 +763,14 @@ class _PairingPageState extends State<PairingPage> {
     if (_history.isEmpty) {
       return;
     }
-    final bool confirmed = await showConfirmDialog(
-      context,
+    final bool confirmed = await _confirmDelete(
       dialogKey: const Key('deviceHistoryClearDialog'),
-      title: const Text('清空全部连接记录？'),
-      content: const Text('只清这张表（设备名、地址、配对码），不影响「被控端地址」里的目标，'
-          '也不影响正在进行的会话。下次连上会重新记一条。'),
-      cancelLabel: '取消',
+      title: '清空全部连接记录？',
+      body: '只清这张表（设备名、地址、配对码），不影响「被控端地址」里的目标，'
+          '也不影响正在进行的会话。下次连上会重新记一条。',
       cancelKey: const Key('deviceHistoryClearCancel'),
-      confirmLabel: '清空',
       confirmKey: const Key('deviceHistoryClearConfirm'),
+      confirmLabel: '清空',
     );
     if (!confirmed || !mounted) {
       return;
@@ -835,16 +830,35 @@ class _PairingPageState extends State<PairingPage> {
     await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
   }
 
-  /// 删一条记录：删除要二次确认（误删等于让用户重填一遍地址与身份）。
+  /// 删除类动作的确认框：本页三处删除（被控端地址 / 连接记录 / 清空记录）只有
+  /// 措辞与按键不同，结构一模一样。各写一份时，改一处（按键、顺序、默认焦点）
+  /// 就得记着改三处，而漏掉的那一处不会有测试变红——它只是变得和另外两处不一样了。
+  Future<bool> _confirmDelete({
+    required Key dialogKey,
+    required String title,
+    required String body,
+    required Key cancelKey,
+    required Key confirmKey,
+    String confirmLabel = '删除',
+  }) =>
+      showConfirmDialog(
+        context,
+        dialogKey: dialogKey,
+        title: Text(title),
+        content: Text(body),
+        cancelLabel: '取消',
+        cancelKey: cancelKey,
+        confirmLabel: confirmLabel,
+        confirmKey: confirmKey,
+      );
+
+  /// 删一条地址：删除要二次确认（误删等于让用户重填一遍地址与身份）。
   Future<void> _removeServerAt(String address) async {
-    final bool confirmed = await showConfirmDialog(
-      context,
+    final bool confirmed = await _confirmDelete(
       dialogKey: const Key('pairingRemoveServerDialog'),
-      title: Text('删除「$address」？'),
-      content: const Text('只删这条记录，正在进行的会话不受影响。'),
-      cancelLabel: '取消',
+      title: '删除「$address」？',
+      body: '只删这条记录，正在进行的会话不受影响。',
       cancelKey: const Key('pairingRemoveServerCancel'),
-      confirmLabel: '删除',
       confirmKey: const Key('pairingRemoveServerConfirm'),
     );
     if (!confirmed || !mounted) {
@@ -1223,18 +1237,11 @@ class _PairingPageState extends State<PairingPage> {
         selected: selected,
         semanticLabel: '连接到 ${entry.address}',
         onTap: _controller.busy ? null : () => unawaited(_selectServer(entry.address)),
-        child: Container(
+        // 与「成功连接过的设备」「信令服务器」同一行样式（[RecordRow]）：
+        // 同一屏上的同一类东西不该长两样。
+        child: RecordRow(
           key: Key('pairingServerRow-${entry.address}'),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: selected
-                ? theme.colorScheme.primaryContainer
-                : theme.colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(kRadiusSm),
-            border: Border.all(
-              color: selected ? theme.colorScheme.primary : theme.colorScheme.outline,
-            ),
-          ),
+          selected: selected,
           child: Row(
             children: <Widget>[
               Icon(
