@@ -21,12 +21,9 @@ class ViewportReportTest {
     private val viewport = RemoteViewport()
     private val gate = ViewportReportGate()
 
-    /**
-     * 上报**裁剪态**的那一份：本文件钉的是"同一份几何只登记一次"的去重语义，而裁剪态是
-     * 唯一会因平移而改变线上窗口的模式（整帧模式下平移不改窗口，见 [ViewportModeTest]）。
-     */
+    /** 当前几何的上报值。**永远是整块桌面**，平移不会改它（见 [ViewportModeTest]）。 */
     private fun report(): ViewportReport =
-        viewport.report(1260.0, 2200.0, ViewportMode.Cropped) ?: error("几何应当可上报")
+        viewport.report(1260.0, 2200.0) ?: error("几何应当可上报")
 
     /**
      * 推进 [durationMs] 毫秒，每 [layoutPassEveryMs] 毫秒一次布局 pass：每个 pass 都走一遍
@@ -87,32 +84,29 @@ class ViewportReportTest {
     }
 
     @Test
-    fun `裁剪态平移之后可视区变了就必须上报`() {
+    fun `平移之后线上窗口没变，就不许再发一条`() {
         viewport.setRemoteSize(1920, 1080)
         viewport.applyPinch(1260.0, 2200.0, 630.0, 1100.0, 2.0)
         assertTrue(gate.accept(report()))
         // 同一几何再来一次：不发。
         assertFalse(gate.accept(report()))
-        // 平移 40px 之后：left 变了，必须发。
+        // 平移 40px 只改本端摆放，不改"我要哪一块桌面"：没有新事实，一个新包都不发。
         assertTrue(viewport.applyPan(1260.0, 2200.0, 40.0, 0.0))
-        assertTrue(gate.accept(report()))
+        assertFalse("平移不是几何事件，不该触发上报（每一次上报都是一颗 IDR）", gate.accept(report()))
     }
 
     @Test
-    fun `上报值取自几何：2x 时可视区是桌面的一半、设备像素是整块控件`() {
+    fun `上报值取自几何：2x 时仍要整块桌面，像素按用户看的密度算`() {
         viewport.setRemoteSize(1920, 1080)
         viewport.applyPinch(1260.0, 2200.0, 630.0, 1100.0, 2.0)
         val report = report()
-        assertEquals(ViewportMode.Cropped, report.mode)
         // 竖屏 1260x2200 里 16:9 桌面按 contain 摆放：内容宽 1260、高 708.75，2x 之后
-        // 可视区宽 = 1260/2 桌面像素的一半屏宽 → 归一宽度 0.5。
-        assertEquals(5000, report.width)
+        // 可视区宽占桌面的 1/2 → 整块桌面在同样密度下就是桌面本身 1920×1080。
+        assertEquals(0, report.left)
+        assertEquals(10000, report.width)
         assertEquals(10000, report.height)
-        // device_* 是"这块可视区在屏幕上占多少像素"：放大态宽度仍是整块控件宽
-        // （1260），而 2x 后的内容高 708.75×2=1417.5 还没铺满 2200 高的舞台，
-        // 所以纵向可视区是整块桌面、只占 1418 像素（2026-12-02 真机 1216x1368 同形）。
-        assertEquals(1260, report.devicePxWidth)
-        assertEquals(1418, report.devicePxHeight)
+        assertEquals(1920, report.devicePxWidth)
+        assertEquals(1080, report.devicePxHeight)
         assertEquals(2.0, report.scale, 1e-9)
     }
 
