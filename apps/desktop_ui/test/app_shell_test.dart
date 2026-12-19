@@ -123,7 +123,10 @@ void main() {
     await tester.tap(find.byKey(const Key('roleCardControlled')));
     await tester.pumpAndSettle();
     expect(visibleTabIndex(tester), ShellTab.controlled.index);
-    expectKey('controlledStatusCard');
+    // 未监听态没有状态卡（用户 2026-12-19 裁决：那张「本机不监听任何端口」的卡整张删掉），
+    // 页面靠连接方式卡与三态按钮立住。
+    expectKey('controlledDirectCard');
+    expectNoKey('controlledStatusCard');
     // 状态词在被控页上只出现一次，且那一次是底部状态栏的（不是页头徽标）。
     expectNoKey('controlledPhaseBadge');
     expect(find.text('未启动'), findsOneWidget,
@@ -209,7 +212,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('navItem-controlled')));
     await tester.pumpAndSettle();
-    expectKey('controlledStatusCard');
+    expectKey('controlledDirectCard');
+    expectNoKey('controlledStatusCard');
     expectNoKey('controlledPhaseBadge');
   });
 

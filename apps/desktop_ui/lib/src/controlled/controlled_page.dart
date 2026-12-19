@@ -424,16 +424,20 @@ class _ControlledPageState extends State<ControlledPage> {
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
             ),
           ),
-        const SizedBox(height: 10),
-        _valueRow(
-          context,
-          '实际生效端口',
-          actual == null ? '（宿主未报告端口）' : '$actual',
-          const Key('controlledActualPort'),
-          copyable: false,
-        ),
+        // 只摆宿主真的报告过的端口：没报就整行不出现（用户 2026-12-19：
+        // 屏幕上那行「实际生效端口（宿主未报告端口）」只是噪声，不报告 = 不说）。
+        if (actual != null) ...<Widget>[
+          const SizedBox(height: 10),
+          _valueRow(
+            context,
+            '实际生效端口',
+            '$actual',
+            const Key('controlledActualPort'),
+            copyable: false,
+          ),
+        ],
         if (failure != null && actual == null) ...<Widget>[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Text(
             listenPortFailureText(failure.port, failure.reason),
             key: const Key('controlledPortFailure'),
@@ -754,6 +758,17 @@ class _ControlledPageState extends State<ControlledPage> {
                   style: theme.textTheme.bodySmall,
                 ),
               ),
+            // 下拉只负责「选」：增删改必须有看得见的入口（用户 2026-12-19：
+            // 加完一台「未确认」的服务器，下拉里选不中它，也就再也编辑/删不掉了）。
+            if (list.servers.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 2),
+              for (final SignalingServerEntry entry in list.servers)
+                SignalingServerManageRow(
+                  controller: servers,
+                  entry: entry,
+                  keyPrefix: 'controlled',
+                ),
+            ],
             if (servers.hasUnsavedSuggestion)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -1757,27 +1772,36 @@ class _StatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final _StatusStyle style = _styleFor(theme, controller);
+    // 未监听态没有状态卡（用户 2026-12-19 裁决：卡片、内容、功能整体清除）：
+    // 那个状态由连接方式卡与三态按钮呈现，再放一张「本机不监听任何端口」的等价卡是重复。
+    // 但宿主自己的报告（失败原因、冲突提示）不是等价文案，有就仍然要显示出来。
+    final _StatusStyle? style = _styleFor(theme, controller);
+    if (style == null &&
+        controller.failureMessage == null &&
+        controller.hostNotices.isEmpty) {
+      return const SizedBox.shrink();
+    }
     return AppCard(
       key: const Key('controlledStatusCard'),
-      color: style.background,
+      color: style?.background ?? theme.cardColor,
       borderColor: Colors.transparent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(style.icon, color: style.foreground, size: 22),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  style.detail,
-                  style: uiText(size: kFontSizeBody, color: style.foreground, height: 1.5),
+          if (style != null)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(style.icon, color: style.foreground, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    style.detail,
+                    style: uiText(size: kFontSizeBody, color: style.foreground, height: 1.5),
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           if (controller.failureMessage != null) ...<Widget>[
             const SizedBox(height: 8),
             SelectableText(
@@ -1854,7 +1878,7 @@ class _StatusStyle {
   final Color foreground;
 }
 
-_StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) {
+_StatusStyle? _styleFor(ThemeData theme, ControlledSessionController controller) {
   final ControlledPhase phase = controller.phase;
   switch (phase) {
     case ControlledPhase.idle:
@@ -1870,12 +1894,8 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
           foreground: theme.colorScheme.onTertiaryContainer,
         );
       }
-      return _StatusStyle(
-        detail: '本机不监听任何端口，也不接受远程控制。',
-        icon: Icons.shield_outlined,
-        background: theme.cardColor,
-        foreground: theme.colorScheme.onSurface,
-      );
+      // 未监听是默认状态，不需要一张卡来说它（用户 2026-12-19 裁决）。
+      return null;
     case ControlledPhase.starting:
       // 「注册中」原来会一直挂着：端口绑不上时宿主不退出、只退避重试，用户看到的是
       // "点了开启监听，一直转圈"。先把真正的原因说出来。

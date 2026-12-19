@@ -49,10 +49,33 @@ void main() {
       expect(server('a.example.com:1').title, 'a.example.com:1');
       expect(server('a.example.com:1', name: '  生产  ').title, '生产');
       expect(server('a.example.com:1').pinStatus, '已固定服务端身份');
-      // 2026-12-08：文案从「缺 pin，不能使用」改成「未确认身份，不能使用」——用户不该被要求
-      // 理解 pin 是什么，他只需要知道这台还没确认过、现在不能连。
+      // 2026-12-19：一句「未确认身份」在三种失败面前长得一模一样，用户只能干看着。
+      // 现在按探测结论分级，每条都带下一步。
       expect(const SignalingServerEntry(addr: 'a.example.com:1').pinStatus,
-          '未确认身份，不能使用');
+          '待确认：点编辑保存即可当面确认服务器身份');
+    });
+
+    test('身份状态按探测结论分级：连不上 / 没身份 / 待确认，三条人话各不相同', () {
+      String statusOf(SignalingProbeOutcome outcome) => SignalingServerEntry(
+            addr: 'a.example.com:1',
+            lastProbe: outcome,
+          ).pinStatus;
+
+      expect(statusOf(SignalingProbeOutcome.unreachable),
+          '连不上这台服务器：请检查地址/端口是否正确、服务器是否在线');
+      expect(statusOf(SignalingProbeOutcome.noIdentity),
+          '服务器未提供有效身份：请确认这是 NYCDesk 信令服务');
+      expect(statusOf(SignalingProbeOutcome.unconfirmed),
+          '待确认：点编辑保存即可当面确认服务器身份');
+      // 有了身份之后，上面那些失败结论不再出现在副标题里。
+      expect(
+        SignalingServerEntry(
+          addr: 'a.example.com:1',
+          pin: hexPin('ab'),
+          lastProbe: SignalingProbeOutcome.unreachable,
+        ).pinStatus,
+        '已固定服务端身份',
+      );
     });
 
     test('没有 pin 的条目能被保存，但不能被选中，并给出明确理由', () {

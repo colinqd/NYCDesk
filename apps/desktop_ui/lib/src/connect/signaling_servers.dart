@@ -59,6 +59,7 @@ class SignalingServerEntry {
     required this.addr,
     this.pin = '',
     this.lastUsed,
+    this.lastProbe,
   });
 
   /// 显示名；空 = 用 [addr]。
@@ -73,6 +74,9 @@ class SignalingServerEntry {
   /// 最近一次使用（RFC3339 UTC）；null = 从没被用过。
   final String? lastUsed;
 
+  /// 最近一次身份探测的结论；null = 没探测过（或探测拿到了身份）。
+  final SignalingProbeOutcome? lastProbe;
+
   bool get hasPin => pin.isNotEmpty;
 
   String get title {
@@ -80,18 +84,35 @@ class SignalingServerEntry {
     return trimmed.isEmpty ? addr : trimmed;
   }
 
-  /// 副标题上的 pin 状态（只写"已固定/未确认"，pin 本身不进任何文案）。
+  /// 副标题上的身份状态（pin 本身不进任何文案）。
   ///
-  /// 2026-12-08 起用「未确认身份」而不是「缺 pin」：用户不该被要求理解 pin 是什么，
-  /// 他只需要知道"这台还没确认过身份，现在不能连"。
-  String get pinStatus => hasPin ? '已固定服务端身份' : '未确认身份，不能使用';
+  /// 用户 2026-12-19 定：失败必须**分类**说人话，而且每条都带下一步——一句
+  /// 「未确认身份，不能使用」在三种完全不同的失败面前说得一模一样，用户只能干看着。
+  String get pinStatus {
+    if (hasPin) {
+      return '已固定服务端身份';
+    }
+    return switch (lastProbe) {
+      SignalingProbeOutcome.unreachable => '连不上这台服务器：请检查地址/端口是否正确、服务器是否在线',
+      SignalingProbeOutcome.noIdentity => '服务器未提供有效身份：请确认这是 NYCDesk 信令服务',
+      SignalingProbeOutcome.unconfirmed => '待确认：点编辑保存即可当面确认服务器身份',
+      null => '待确认：点编辑保存即可当面确认服务器身份',
+    };
+  }
 
-  SignalingServerEntry copyWith({String? name, String? addr, String? pin, String? lastUsed}) =>
+  SignalingServerEntry copyWith({
+    String? name,
+    String? addr,
+    String? pin,
+    String? lastUsed,
+    SignalingProbeOutcome? lastProbe,
+  }) =>
       SignalingServerEntry(
         name: name ?? this.name,
         addr: addr ?? this.addr,
         pin: pin ?? this.pin,
         lastUsed: lastUsed ?? this.lastUsed,
+        lastProbe: lastProbe ?? this.lastProbe,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -99,6 +120,7 @@ class SignalingServerEntry {
         'addr': addr,
         'pin': pin,
         if (lastUsed != null) 'last_used': lastUsed,
+        if (lastProbe != null) 'last_probe': lastProbe!.wire,
       };
 
   /// 逐字段宽松解析；读不懂 / 形状不对返回 null。
@@ -128,7 +150,37 @@ class SignalingServerEntry {
       addr: addr.trim(),
       pin: pinText.toLowerCase(),
       lastUsed: lastUsed is String ? lastUsed : null,
+      lastProbe: SignalingProbeOutcome.fromWire(raw['last_probe']),
     );
+  }
+}
+
+/// 上一次身份探测的结论：三种失败各不相同，用户要的是**分级的下一步**，不是一句「未确认」。
+enum SignalingProbeOutcome {
+  /// 连不上：地址/端口错、服务器没起、被防火墙挡住。
+  unreachable('unreachable'),
+
+  /// 连上了，但对面没出示可用的证书身份：可能不是 NYCDesk 信令服务。
+  noIdentity('no_identity'),
+
+  /// 还没确认（没探测过、或探测结果作废）：点编辑保存即可当面确认。
+  unconfirmed('unconfirmed');
+
+  const SignalingProbeOutcome(this.wire);
+
+  /// 落盘用的名字（写进 JSON，不能随便改）。
+  final String wire;
+
+  static SignalingProbeOutcome? fromWire(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    for (final SignalingProbeOutcome outcome in SignalingProbeOutcome.values) {
+      if (outcome.wire == raw) {
+        return outcome;
+      }
+    }
+    return null;
   }
 }
 
@@ -283,6 +335,8 @@ class SignalingServerList {
         addr: existing.addr,
         pin: pin,
         lastUsed: existing.lastUsed ?? stamp,
+        // 覆盖时把这次的探测结论一起带上：不带就等于每次保存都把「为什么连不上」抹掉。
+        lastProbe: entry.lastProbe,
       ));
     }
     if (!replaced) {
@@ -291,6 +345,7 @@ class SignalingServerList {
         addr: entry.addr.trim(),
         pin: pin,
         lastUsed: entry.lastUsed ?? stamp,
+        lastProbe: entry.lastProbe,
       ));
     }
     return _normalized(next, selected);
