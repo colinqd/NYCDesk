@@ -13,6 +13,7 @@
 
 import 'dart:io';
 
+import '../net/tcp_probe.dart';
 import 'controlled_host.dart';
 
 /// 一个已存在的 `nycdesk_host` / `nycdesk_host.exe` 进程。
@@ -462,30 +463,22 @@ bool _samePath(String left, String right) {
   return normalize(left) == normalize(right);
 }
 
-/// 端口此刻有没有人在听：连一下、立刻断开。
+/// 本机端口此刻有没有人在听：连一下、立刻断开。
 ///
-/// 为什么不看 netstat / 进程名：进程名挡不住"另一个程序占了 7812"，
-/// 而监听表在 Windows 上要再 shell 一次；一次本机 TCP 握手是这里最便宜、最直接的事实。
-/// 连不上（拒绝 / 超时 / 端口 0）= 没有在服务，不区分原因——界面要说的只是"没有响应"。
+/// 为什么只看回环地址：这台机器上"有没有人在 7812 上服务"是本机事实，换成 0.0.0.0
+/// 或主机名会先把问题变成"这台机器的网卡能不能到自己"。
+/// 握手的实现只有一份（[tcpReachable]）：连接记录的在线探测走的是同一段代码。
 Future<bool> portIsListening(
   int port, {
   Duration timeout = const Duration(milliseconds: 400),
   Future<Socket> Function(String host, int port, {Duration? timeout})? connect,
-}) async {
-  if (port <= 0 || port > 65535) {
-    return false;
-  }
-  final Future<Socket> Function(String, int, {Duration? timeout}) dial = connect ??
-      (String host, int port, {Duration? timeout}) =>
-          Socket.connect(host, port, timeout: timeout);
-  try {
-    final Socket socket = await dial(InternetAddress.loopbackIPv4.address, port, timeout: timeout);
-    socket.destroy();
-    return true;
-  } on Object {
-    return false;
-  }
-}
+}) =>
+    tcpReachable(
+      InternetAddress.loopbackIPv4.address,
+      port,
+      timeout: timeout,
+      connect: connect,
+    );
 
 /// 真实盘点：列出宿主进程 + 读锁记录 + 连一次端口 + 折算成冲突。
 Future<HostInstanceSurvey> surveyHostInstances({
