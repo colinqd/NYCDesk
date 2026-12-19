@@ -123,26 +123,21 @@ def _relative(root: Path, path: Path) -> str:
 
 
 def _collect(root: Path, rules: dict) -> list[Path]:
-    """按白名单收集要扫的文件。"""
+    """按白名单收集要扫的文件。
+
+    `include_globs` 是这条门禁特有的口径：`.md` / `.ps1` / `.sh` 里有认证声明要审，
+    但它们是「按路径点名收」，不放进 source_suffixes —— 否则整仓文档都进扫描集。
+    """
     config = rules.get("authgate", {})
-    suffixes = tuple(config.get("source_suffixes", DEFAULT_SUFFIXES))
-    excludes = tuple(config.get("exclude_globs", ())) + ALWAYS_EXCLUDE
-    targets: list[Path] = []
-    for entry in tuple(config.get("scan_roots", DEFAULT_SCAN_ROOTS)):
-        base = root / entry
-        if not base.exists():
-            continue
-        candidates = [base] if base.is_file() else [p for p in base.rglob("*") if p.is_file()]
-        for path in candidates:
-            relative = _relative(root, path)
-            if path.suffix.lower() not in suffixes and not any(
-                fnmatch.fnmatch(relative, pattern) for pattern in config.get("include_globs", ())
-            ):
-                continue
-            if any(fnmatch.fnmatch(relative, pattern) for pattern in excludes):
-                continue
-            targets.append(path)
-    return sorted(set(targets))
+    excludes = (*config.get("exclude_globs", ()), *ALWAYS_EXCLUDE)
+    return gatelib.collect_sources(
+        root,
+        rules,
+        "authgate",
+        defaults={"scan_roots": DEFAULT_SCAN_ROOTS, "source_suffixes": DEFAULT_SUFFIXES},
+        exclude_globs=excludes,
+        include_globs=config.get("include_globs", ()),
+    )
 
 
 def scan(root: Path, files: list[Path]) -> list[Declaration]:

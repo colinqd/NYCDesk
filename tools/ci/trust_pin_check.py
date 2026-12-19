@@ -40,7 +40,6 @@ W1.5 把 pin 从源码搬进了签名 manifest（`docs/pin-manifest.md` §10）�
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import sys
 import tempfile
@@ -169,32 +168,24 @@ def strip_comments(text: str, suffix: str) -> str:
 
 
 def _collect(root: Path, rules: dict) -> list[Path]:
-    """按白名单收集生产源文件。"""
-    config = rules.get("trustpin", {})
-    roots = tuple(config.get("scan_roots", DEFAULT_SCAN_ROOTS))
-    suffixes = tuple(config.get("source_suffixes", DEFAULT_SUFFIXES))
-    excludes = tuple(config.get("exclude_globs", ())) + ALWAYS_EXCLUDE
-    dev_allow = tuple(config.get("dev_allow_globs", DEFAULT_DEV_ALLOW))
+    """按白名单收集生产源文件。
 
-    targets: list[Path] = []
-    for entry in roots:
-        base = root / entry
-        if base.is_file():
-            candidates = [base]
-        elif base.is_dir():
-            candidates = [path for path in base.rglob("*") if path.is_file()]
-        else:
-            continue
-        for path in candidates:
-            if path.suffix.lower() not in suffixes:
-                continue
-            relative = path.relative_to(root).as_posix()
-            if any(fnmatch.fnmatch(relative, pattern) for pattern in excludes):
-                continue
-            if any(fnmatch.fnmatch(relative, pattern) for pattern in dev_allow):
-                continue
-            targets.append(path)
-    return sorted(set(targets))
+    排除表与开发专用名单在抽取前都是**只按相对路径**匹配（`dev_allow_globs` 里
+    `**/src/debug/**` 这类模式必须锚在路径上，不能按文件名放宽），所以这里不开 match_basename。
+    """
+    config = rules.get("trustpin", {})
+    excludes = (
+        *config.get("exclude_globs", ()),
+        *ALWAYS_EXCLUDE,
+        *config.get("dev_allow_globs", DEFAULT_DEV_ALLOW),
+    )
+    return gatelib.collect_sources(
+        root,
+        rules,
+        "trustpin",
+        defaults={"scan_roots": DEFAULT_SCAN_ROOTS, "source_suffixes": DEFAULT_SUFFIXES},
+        exclude_globs=excludes,
+    )
 
 
 def scan(root: Path, rules: dict, files: list[Path] | None = None) -> Report:

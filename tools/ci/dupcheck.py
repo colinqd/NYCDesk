@@ -23,7 +23,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import re
@@ -190,41 +189,19 @@ def read_tokens(path: Path) -> list[tuple[int, str]]:
     return tokens
 
 
-def _is_excluded(relative: str, patterns: list[str]) -> bool:
-    return any(
-        fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(Path(relative).name, pattern)
-        for pattern in patterns
-    )
-
-
 def collect_sources(root: Path, rules: dict, include_tooling: bool = False) -> list[Path]:
     """按规则收集参与检测的源文件（include_tooling 时额外纳入 .py/.sh）。
 
-    返回顺序**只由相对路径决定**：不同 scan_roots 的结果合成一个字典后统一排序，
-    所以它不依赖 rules.toml 里 scan_roots 的书写顺序、也不依赖底层文件系统的枚举顺序。
-    这条不变式是「同一棵树量出同一个数」的前提 —— 判据的可复现性不靠 fs 的稳定性。
+    遍历本身在 `gatelib.iter_files`（六道门禁共用一份）；这里只剩本门禁的两个口径：
+    tooling 后缀要并进来，排除表按「相对路径或文件名」匹配（`**/.gitkeep`、`**/README*`
+    这类条目就是按名字写的）。返回顺序只由相对路径决定，这条不变式由 gatelib 保证 ——
+    「同一棵树量出同一个数」靠的是判据，不是文件系统的枚举顺序。
     """
     config = rules.get("dup", {})
     suffixes = set(config.get("source_suffixes", []))
     if include_tooling:
         suffixes |= set(config.get("tooling_suffixes", []))
-    patterns = list(config.get("exclude_globs", []))
-    by_relative: dict[str, Path] = {}
-    for scan_root in config.get("scan_roots", []):
-        base = root / scan_root
-        if not base.is_dir():
-            continue
-        for candidate in base.rglob("*"):
-            if not candidate.is_file():
-                continue
-            if candidate.suffix.lower() not in suffixes:
-                continue
-            relative = candidate.relative_to(root).as_posix()
-            if _is_excluded(relative, patterns):
-                continue
-            # 用相对路径去重：scan_roots 万一互相嵌套，同一文件不许被算两遍分母。
-            by_relative.setdefault(relative, candidate)
-    return [by_relative[key] for key in sorted(by_relative)]
+    return gatelib.collect_sources(root, rules, "dup", suffixes=suffixes, match_basename=True)
 
 
 def _cluster(starts: list[tuple[int, int]]) -> list[tuple[int, int, int]]:

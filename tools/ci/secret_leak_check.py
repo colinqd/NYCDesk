@@ -31,7 +31,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import sys
 import tempfile
@@ -160,30 +159,21 @@ def _is_test_logger(statement: str, match: re.Match[str]) -> bool:
     return TEST_LOGGER_PREFIX_RE.search(statement[max(0, match.start() - 4) : match.start()]) is not None
 
 
-def _excluded(relative: str, name: str, patterns: list[str]) -> bool:
-    return any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(name, pattern) for pattern in patterns)
-
-
 def collect_files(root: Path, rules: dict) -> list[Path]:
-    """按 [secret] 配置收集参与扫描的源文件。"""
-    config = rules.get("secret", {})
-    suffixes = tuple(config.get("source_suffixes", DEFAULT_SUFFIXES))
-    patterns = list(config.get("exclude_globs", []))
-    files: list[Path] = []
-    for scan_root in config.get("scan_roots", DEFAULT_SCAN_ROOTS):
-        base = root / scan_root
-        if not base.is_dir():
-            continue
-        for candidate in sorted(base.rglob("*")):
-            if not candidate.is_file() or candidate.suffix.lower() not in suffixes:
-                continue
-            if candidate.name == Path(__file__).name:
-                continue
-            relative = candidate.relative_to(root).as_posix()
-            if _excluded(relative, candidate.name, patterns):
-                continue
-            files.append(candidate)
-    return files
+    """按 [secret] 配置收集参与扫描的源文件。
+
+    `order="roots"`：违规按 scan_roots 的书写顺序逐文件报出 —— 抽取公共遍历之前就是这个顺序，
+    改成全局排序会让本门禁的 `--json` 输出（violations 列表次序）跟着变。
+    """
+    return gatelib.collect_sources(
+        root,
+        rules,
+        "secret",
+        defaults={"scan_roots": DEFAULT_SCAN_ROOTS, "source_suffixes": DEFAULT_SUFFIXES},
+        match_basename=True,
+        skip_names=(Path(__file__).name,),
+        order="roots",
+    )
 
 
 def _call_arguments(statement: str) -> list[str]:
