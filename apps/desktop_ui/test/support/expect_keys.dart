@@ -36,3 +36,13 @@ void expectVerticalOrder(WidgetTester tester, List<String> keys) {
     expect(ys[i], greaterThan(ys[i - 1]), reason: '第 ${i + 1} 项必须在第 $i 项下面');
   }
 }
+
+/// 点一个 Key 再等这一帧落定。
+///
+/// `tap(find.byKey(...)); pumpAndSettle();` 这两句在桌面测试里出现了几十次，每次的意图
+/// 都是同一句「点它，等动画/重建落定」。各写一遍时，"点完要 settle"这条经验只能靠每处作者
+/// 自己记得（漏掉的那处会在下一帧断言上偶发红），而且两个长语句本身就是复制门禁的常客。
+Future<void> tapKey(WidgetTester tester, String key) async {
+  await tester.tap(find.byKey(Key(key)));
+  await tester.pumpAndSettle();
+}

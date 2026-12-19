@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -29,12 +30,29 @@ import 'listen_port.dart';
 import 'signaling_line.dart';
 import 'duplicate_host_probe.dart';
 
+/// 截图用的编译期步骤（`--dart-define=NYCDESK_CONTROLLED_STEP=signaling-edit:<addr>`）。
+///
+/// 与 `main.dart` 的 `NYCDESK_INITIAL_TAB` 同一约定：发布包里恒为空。需要它的原因只有一个：
+/// 验收要在真实窗口里截「编辑信令服务器」对话框（两端对话框语言一致的那一张），
+/// 而点那一行的铅笔意味着往用户桌面投递输入（2026-11-30 事故之后一律禁止）。
+const String kControlledStepDefine = String.fromEnvironment('NYCDESK_CONTROLLED_STEP');
+
+/// `signaling-edit:<addr>` → `<addr>`；其它写法返回 null（认不出就什么都不做）。
+String? signalingEditAddressFromStep(String step) {
+  const String prefix = 'signaling-edit:';
+  if (!step.startsWith(prefix)) {
+    return null;
+  }
+  final String addr = step.substring(prefix.length).trim();
+  return addr.isEmpty ? null : addr;
+}
+
 class ControlledPage extends StatefulWidget {
   const ControlledPage({
     super.key,
     required this.controller,
     this.embedded = false,
-    this.lanAddressProbe,
+    this.lanAdapterProbe,
     this.settingsStore,
     this.onSettingsChanged,
     this.signalingServers,
@@ -49,7 +67,11 @@ class ControlledPage extends StatefulWidget {
   ///
   /// widget 测试必须可控：这台开发机上有几块网卡决定了页面长什么样，而"多网卡各列一行"
   /// 与"只有回环就明说"是两条必须各自钉住的分支。
-  final Future<List<String>> Function()? lanAddressProbe;
+  /// 网络适配器探测（测试注入口）。返回的是**适配器**而不是挑好的地址：
+  /// 分类（哪块是 vEthernet / WSL）与挑地址（哪个网段对端能连）是两件事，
+  /// 测试要能分别造"只有物理网卡""只有虚拟网卡"，就必须在适配器这一层注入，
+  /// 否则虚拟网卡那半边的界面永远没被跑过。
+  final Future<List<LanAdapter>> Function()? lanAdapterProbe;
 
   /// 本机设置：直连区块的端口输入写的就是这一份（与设置页同一个源）。
   /// null = 嵌入方没注入（widget 测试），端口能看不能存。
@@ -87,6 +109,10 @@ class _ControlledPageState extends State<ControlledPage> {
 
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
+
+  /// 地址表是不是"兜底"列出来的虚拟网卡地址（见 [LanAddresses.virtualOnly]）：
+  /// 界面据此把每行标成「虚拟网卡」并加一句说明，而不是把 WSL 的 172.x 当"局域网"。
+  bool _lanVirtualOnly = false;
 
   /// 直连区块里的端口输入。默认显示设置里真正生效的那个值（首次安装是 7812）。
   late final TextEditingController _listenPort = TextEditingController(text: '${_storedListenPort()}');
@@ -128,6 +154,14 @@ class _ControlledPageState extends State<ControlledPage> {
     unawaited(controller.refreshInventory());
     // 「默认显示上次连接的那台服务器」：选中项没存过时，把最近用过且已确认身份的那台设上。
     unawaited(_selectLastSignalingServer());
+    if (kDebugMode) {
+      // 必须等到第一帧之后：initState 里 showDialog 会去查 Localizations，
+      // 而那棵 InheritedWidget 树在 initState 结束前是拿不到的（实测抛
+      // "dependOnInheritedWidgetOfExactType was called before initState completed"）。
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_openSignalingEditFromStep()),
+      );
+    }
     controller.addListener(_syncTakeoverDialog);
     // 失焦即保存（用户 2026-12-10 定：不要一个"保存"按钮卡在中间）。回车走 onSubmitted，
     // 两条路进的是同一个 [_commitPairCode]，不会长出两套判据。
@@ -171,21 +205,23 @@ class _ControlledPageState extends State<ControlledPage> {
 
   Future<void> _loadLanAddresses() async {
     List<String> found;
+    bool virtualOnly = false;
     try {
-      final Future<List<String>> Function()? probe = widget.lanAddressProbe;
-      if (probe != null) {
-        found = await probe();
-        if (!mounted) {
-          return;
-        }
-        setState(() => _lanAddresses = found);
-        return;
-      }
-      final List<NetworkInterface> interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      found = lanIpv4(interfaces.expand((NetworkInterface i) => i.addresses));
+      final Future<List<LanAdapter>> Function()? probe = widget.lanAdapterProbe;
+      final List<LanAdapter> adapters = probe != null
+          ? await probe()
+          : <LanAdapter>[
+              for (final NetworkInterface interface in await NetworkInterface.list(
+                type: InternetAddressType.IPv4,
+                includeLoopback: false,
+              ))
+                LanAdapter(interface.name, interface.addresses),
+            ];
+      // 按**适配器**分类再挑地址：WSL / Hyper-V / VMware 的 vEthernet 也是 172.x，
+      // 只按网段判会把它们当成合法局域网（用户 2026-12-19 04:59 真机截图）。
+      final LanAddresses picked = lanIpv4FromInterfaces(adapters);
+      found = picked.addresses;
+      virtualOnly = picked.virtualOnly;
     } on Object {
       // 取不到网卡不是错误：不列地址，但页面上的端口/码/pin 照常可用。
       found = const <String>[];
@@ -193,7 +229,10 @@ class _ControlledPageState extends State<ControlledPage> {
     if (!mounted) {
       return;
     }
-    setState(() => _lanAddresses = found);
+    setState(() {
+      _lanAddresses = found;
+      _lanVirtualOnly = virtualOnly && found.isNotEmpty;
+    });
   }
 
   /// 用户点了「开启监听」而本机已有外部宿主在服务：把提示弹出来。
@@ -558,8 +597,13 @@ class _ControlledPageState extends State<ControlledPage> {
           textCapitalization: TextCapitalization.characters,
           onSubmitted: (String _) => unawaited(_commitPairCode()),
           decoration: InputDecoration(
-            labelText: '配对码（6–64 位，改完立即保存）',
-            helperText: '宿主与手机都用这一个码：空格与连字符会被忽略，字母折成大写。',
+            labelText: kPairCodeFieldLabel,
+            hintText: kPairCodeFieldHint,
+            // 与主控端同一句规则（link_mode.dart 的 kPairCodeFieldHelper）：
+            // 两端说同一句话，用户才敢把这里的码直接粘到对面那一格。
+            helperText: '$kPairCodeFieldHelper；改完立即保存',
+            errorText: _pairCodeError,
+            border: const OutlineInputBorder(),
             suffixIcon: Padding(
               padding: const EdgeInsets.only(right: 8),
               child: InfoTip(
@@ -572,16 +616,6 @@ class _ControlledPageState extends State<ControlledPage> {
                 const BoxConstraints(minWidth: 40, minHeight: 40),
           ),
         ),
-        if (_pairCodeError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              _pairCodeError!,
-              key: Key('${keyPrefix}PairCodeError'),
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.error),
-            ),
-          ),
         if (_pairCodeMessage != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -791,6 +825,31 @@ class _ControlledPageState extends State<ControlledPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(key: const Key('controlledSignalingRefusal'), content: Text(text)),
     );
+  }
+
+  /// 截图夹具：按编译期步骤打开某一台的「编辑信令服务器」对话框。
+  ///
+  /// 与那颗铅笔走**同一个** [editSignalingServer]，不另写一条"摆个样子"的路径。
+  Future<void> _openSignalingEditFromStep() async {
+    final String? addr = signalingEditAddressFromStep(kControlledStepDefine);
+    final SignalingServersController? servers = widget.signalingServers;
+    if (addr == null || servers == null) {
+      return;
+    }
+    // 列表是异步读盘的：等它 loaded 再找那一台，否则对话框会以"添加"的形态打开。
+    for (int i = 0; i < 50 && !servers.loaded; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted) {
+      return;
+    }
+    for (final SignalingServerEntry entry in servers.list.servers) {
+      if (entry.addr == addr) {
+        await editSignalingServer(context, controller: servers, entry: entry);
+        return;
+      }
+    }
+    debugPrint('[nycdesk] 截图步骤指向的服务器不在列表里：$addr');
   }
 
   /// 一条都没选过时，把"上次连接的那台"设为当前项。
@@ -1349,8 +1408,17 @@ class _ControlledPageState extends State<ControlledPage> {
             if (hosts.isNotEmpty)
               Expanded(
                 child: Text(
-                  hosts.length == 1 ? '本机在局域网里的地址' : '${hosts.length} 个候选，每行都能整条复制',
-                  style: theme.textTheme.bodySmall,
+                  // 兜底列出来的虚拟网卡地址必须自报家门：把它们写成"局域网里的地址"，
+                  // 用户会照着念给对方、然后对方永远连不上（用户 2026-12-19 04:59）。
+                  _lanVirtualOnly
+                      ? '只找到虚拟网卡（vEthernet / WSL / Hyper-V 等）：对端通常连不到这些地址'
+                      : (hosts.length == 1
+                          ? '本机在局域网里的地址'
+                          : '${hosts.length} 个候选，每行都能整条复制'),
+                  key: _lanVirtualOnly ? const Key('controlledVirtualOnlyNotice') : null,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: _lanVirtualOnly ? theme.colorScheme.error : null,
+                  ),
                 ),
               ),
             IconButton(
@@ -1379,12 +1447,21 @@ class _ControlledPageState extends State<ControlledPage> {
             ),
           )
         else
-          ...<Widget>[for (final String host in hosts) _addressRow(context, host, port, code)],
+          ...<Widget>[
+            for (final String host in hosts)
+              _addressRow(context, host, port, code, virtualOnly: _lanVirtualOnly),
+          ],
       ],
     );
   }
 
-  Widget _addressRow(BuildContext context, String host, int port, String? code) {
+  Widget _addressRow(
+    BuildContext context,
+    String host,
+    int port,
+    String? code, {
+    bool virtualOnly = false,
+  }) {
     final ThemeData theme = Theme.of(context);
     final bool pasteable = controllerAcceptsHost(host);
     final String? line =
@@ -1405,7 +1482,10 @@ class _ControlledPageState extends State<ControlledPage> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  pasteable ? '局域网' : 'IPv6 字面量：主控端暂不支持',
+                  !pasteable
+                      ? 'IPv6 字面量：主控端暂不支持'
+                      : (virtualOnly ? '虚拟网卡（对端通常连不到）' : '局域网'),
+                  key: Key('controlledAddressTag-$host'),
                   style: theme.textTheme.bodySmall,
                 ),
               ],

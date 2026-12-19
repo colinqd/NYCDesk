@@ -6,6 +6,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/lan_addresses.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
@@ -15,7 +16,7 @@ import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 Future<void> pumpControlledPage(
   WidgetTester tester,
   ControlledSessionController controller, {
-  Future<List<String>> Function()? lanAddressProbe,
+  Future<List<LanAdapter>> Function()? lanAdapterProbe,
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
@@ -24,7 +25,7 @@ Future<void> pumpControlledPage(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
     home: ControlledPage(
       controller: controller,
-      lanAddressProbe: lanAddressProbe,
+      lanAdapterProbe: lanAdapterProbe,
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,

@@ -3,7 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -409,8 +409,13 @@ class _SessionShellPageState extends State<SessionShellPage>
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
     WidgetsBinding.instance.addObserver(this);
-    // 截图入口（见 [kInitialLanesDefine]）：发布包里这一串为空，下面整段不执行。
-    final List<MediaLane> presetLanes = initialLanesFromDefine(kInitialLanesDefine);
+    // 截图入口（见 [kInitialLanesDefine]）：**只在 debug 构建里**才可能生效。
+    //
+    // 它比 INITIAL_TAB / INITIAL_LINK_MODE 强一档：那两个只决定"停在哪儿"，这一串会
+    // 真的去开摄像头与画面 lane（走用户点图标同一条路）。所以除了"发布包里 define 为空"
+    // 之外再加一道 `kDebugMode` 闸门——release 里恒关，改不动已发布二进制（人审 NYCD-306 ⑥）。
+    final List<MediaLane> presetLanes =
+        kDebugMode ? initialLanesFromDefine(kInitialLanesDefine) : const <MediaLane>[];
     if (presetLanes.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         for (final MediaLane lane in presetLanes) {

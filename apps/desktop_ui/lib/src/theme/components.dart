@@ -58,10 +58,19 @@ class AppPageBody extends StatelessWidget {
 
 /// 页头：h2 标题 + 右侧状态徽标（规格 §2 `page-top`）。
 class PageHeader extends StatelessWidget {
-  const PageHeader({super.key, required this.title, this.badges = const <Widget>[]});
+  const PageHeader({
+    super.key,
+    required this.title,
+    this.badges = const <Widget>[],
+    this.trailing,
+  });
 
   final String title;
   final List<Widget> badges;
+
+  /// 标题行最右侧的动作（图标按钮）。放在这里而不是另起一行工具栏：
+  /// 页级动作只该有一个位置，多一行工具栏会把它和「这一页的内容」混成两层。
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +80,7 @@ class PageHeader extends StatelessWidget {
           child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
         ),
         for (final Widget badge in badges) ...<Widget>[const SizedBox(width: 8), badge],
+        if (trailing != null) ...<Widget>[const SizedBox(width: 8), trailing!],
       ],
     );
   }

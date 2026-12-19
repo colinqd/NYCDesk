@@ -12,7 +12,7 @@ import 'package:nycdesk_desktop_ui/src/connect/device_history.dart';
 import 'package:nycdesk_desktop_ui/src/connect/device_online.dart';
 
 import 'support/device_history_fakes.dart';
-import 'support/device_history_harness.dart';
+import 'support/pairing_page_harness.dart';
 import 'support/expect_keys.dart';
 
 void main() {

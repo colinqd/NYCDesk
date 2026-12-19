@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -33,12 +34,12 @@ import '../session/session_shell_page.dart';
 import '../file_manager/remote_files_ffi.dart';
 import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import '../shell/confirm_dialog.dart';
-import '../shell/text_prompt_dialog.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
 import 'pairing_gateway.dart';
+import 'server_address_dialog.dart';
 
 /// 连接与配对页：表单校验 + 网关调用 + 错误/超时/重试/取消。
 /// 默认网关为「原生后端未接入」，预览入口使用模拟网关。
@@ -53,6 +54,57 @@ const String kInitialModeDefine = String.fromEnvironment('NYCDESK_INITIAL_MODE')
 
 LinkMode initialLinkModeFromDefine(String value) =>
     value == LinkMode.signaling.name ? LinkMode.signaling : LinkMode.direct;
+/// 被控端地址「编辑」的验收入口，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_SERVER_EDIT=open:192.168.1.20:7812` 或
+///   `--dart-define=NYCDESK_SERVER_EDIT=apply:192.168.1.20:7812,192.168.1.21:7812`）。
+///
+/// 两段用**逗号**分隔而不是箭头：Windows 上 flutter 的构建链要过 cmd.exe，而
+/// `--dart-define=...>...` 里的 `>` 会被当成重定向——2026-12-19 实测构建静默退出 0、
+/// 目录里多出一个名叫另一半地址的空文件。逗号在 cmd 里不特殊（与 `NYCDESK_INITIAL_LANES`
+/// 同一个分隔符）。
+///
+/// 为什么需要它：验收要在真实窗口里截「编辑框打开态」与「保存后列表态」两张图，
+/// 而点铅笔、点保存都是往用户桌面投递输入（2026-11-30 事故之后一律禁止）。
+/// 它不是旁路：`open` 直接调 `_editServerAt`（铅笔那条路），`apply` 调同一个模型方法
+/// （保存那条路），只跳过"按下按钮"那一下。发布包里没有值，行为与没有这段代码时一致
+/// （与 `NYCDESK_INITIAL_TAB` / `NYCDESK_INITIAL_LANES` 同一约定）。
+const String kServerEditDefine = String.fromEnvironment('NYCDESK_SERVER_EDIT');
+
+/// 解析上面那条 define 的两种写法；认不出返回 null（发布包里恒为 null）。
+sealed class ServerEditScript {
+  const ServerEditScript();
+}
+
+/// 只把编辑框打开（预填 [address] 那条）。
+class OpenServerEdit extends ServerEditScript {
+  const OpenServerEdit(this.address);
+
+  final String address;
+}
+
+/// 走一次保存：把 [from] 那条改成 [to]。
+class ApplyServerEdit extends ServerEditScript {
+  const ApplyServerEdit(this.from, this.to);
+
+  final String from;
+  final String to;
+}
+
+ServerEditScript? parseServerEditScript(String value) {
+  if (value.startsWith('open:')) {
+    final String address = value.substring('open:'.length);
+    return address.isEmpty ? null : OpenServerEdit(address);
+  }
+  if (value.startsWith('apply:')) {
+    final String rest = value.substring('apply:'.length);
+    final int comma = rest.indexOf(',');
+    if (comma <= 0 || comma == rest.length - 1) {
+      return null;
+    }
+    return ApplyServerEdit(rest.substring(0, comma), rest.substring(comma + 1));
+  }
+  return null;
+}
 class PairingPage extends StatefulWidget {
   const PairingPage({
     super.key,
@@ -245,10 +297,43 @@ class _PairingPageState extends State<PairingPage> {
     await _loadSignalingServers();
     await _loadServerBook();
     await _loadDeviceHistory();
+    await _applyServerEditHarness();
     if (!mounted || !autoConnect) {
       return;
     }
     _applyAutoConnect();
+  }
+
+  /// 截图入口（见 [kServerEditDefine]）。发布包里 define 为空，整段不执行；
+  /// 再加一道 `kDebugMode` 闸门——这一串会真的写地址簿，属"能改数据"的取证开关，
+  /// 与只决定"停在哪儿"的 INITIAL_TAB 不同类（与 `NYCDESK_INITIAL_LANES` 同一条纪律）。
+  Future<void> _applyServerEditHarness() async {
+    if (!kDebugMode) {
+      return;
+    }
+    final ServerEditScript? script = parseServerEditScript(kServerEditDefine);
+    if (script == null || !mounted) {
+      return;
+    }
+    switch (script) {
+      case OpenServerEdit(:final String address):
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            unawaited(_editServerAt(address));
+          }
+        });
+      case ApplyServerEdit(:final String from, to: final String to):
+        String host;
+        int port;
+        try {
+          final (String parsedHost, int parsedPort) = parseServerAddress(to);
+          host = parsedHost;
+          port = parsedPort;
+        } on ConnectInputError {
+          return;
+        }
+        await _rememberBook(_book.editAddress(from, host: host, port: port));
+    }
   }
 
   void _applyAutoConnect() {
@@ -802,33 +887,62 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _selectServer(String address) => _rememberBook(_book.select(address));
 
   Future<void> _addServer() async {
-    final String? typed = await showTextPromptDialog(
+    final ({String host, int port})? parsed = await showServerAddressDialog(
       context,
       dialogKey: const Key('pairingAddServerDialog'),
-      title: '添加服务器',
-      label: '主机:端口',
-      hint: 'example.com:9443',
-      cancelLabel: '取消',
-      confirmLabel: '添加',
       fieldKey: const Key('pairingAddServerField'),
       cancelKey: const Key('pairingAddServerCancel'),
       confirmKey: const Key('pairingAddServerConfirm'),
+      validate: (String host, int port) => _duplicateNote('$host:$port'),
     );
-    if (typed == null || !mounted) {
+    if (parsed == null || !mounted) {
       return;
     }
-    String host;
-    int port;
-    try {
-      final (String parsedHost, int parsedPort) = parseServerAddress(typed);
-      host = parsedHost;
-      port = parsedPort;
-    } on ConnectInputError catch (error) {
-      setState(() => _connectError = error.message);
-      return;
-    }
-    await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
+    final String address = '${parsed.host}:${parsed.port}';
+    await _rememberBook(_book.ensureServer(parsed.host, parsed.port).select(address));
   }
+
+  /// 改一条被控端地址：与「添加」同一个对话框、同一套解析校验，只是预填现有值。
+  ///
+  /// 为什么编辑也要走"解析 host:port"：这条记录的身份就是地址，一个手滑的端口
+  /// 就能让"编辑"变成一条连不上的新记录。校验规则与添加必须同源，否则同一个输入框
+  /// 在两条入口上判得不一样。
+  Future<void> _editServerAt(String address) async {
+    final ServerEntry? entry = _book.entryFor(address);
+    if (entry == null) {
+      return;
+    }
+    final ({String host, int port})? parsed = await showServerAddressDialog(
+      context,
+      existing: entry.address,
+      dialogKey: const Key('pairingEditServerDialog'),
+      fieldKey: const Key('pairingEditServerField'),
+      cancelKey: const Key('pairingEditServerCancel'),
+      confirmKey: const Key('pairingEditServerConfirm'),
+      // 没改地址 = 还是它自己，不是撞车；改了才按「列表里已经有」判。
+      validate: (String host, int port) {
+        final String next = '$host:$port';
+        return next == address ? null : _duplicateNote(next);
+      },
+    );
+    if (parsed == null || !mounted) {
+      return;
+    }
+    if ('${parsed.host}:${parsed.port}' == address) {
+      // 改了个寂寞：地址没变就什么都不写（不落盘、不丢身份）。
+      return;
+    }
+    await _rememberBook(_book.editAddress(address, host: parsed.host, port: parsed.port));
+  }
+
+  /// 「这条地址已经在列表里了」的说法：添加与编辑两处必须同一句，
+  /// 否则用户看到两种说法，会以为是两条不同的规则。
+  ///
+  /// 合并两条身份不同的记录是信任决定，所以这里拒绝而不静默覆盖 —— 覆盖会让
+  /// 「这台是谁」的判定跟着地址一起漂到另一台机器上。
+  String? _duplicateNote(String address) => _book.entryFor(address) == null
+      ? null
+      : '列表里已经有 $address 了：要连它直接点这一行，要换地址请改另一条';
 
   /// 删除类动作的确认框：本页三处删除（被控端地址 / 连接记录 / 清空记录）只有
   /// 措辞与按键不同，结构一模一样。各写一份时，改一处（按键、顺序、默认焦点）
@@ -1048,8 +1162,9 @@ class _PairingPageState extends State<PairingPage> {
             _field(
               fieldKey: const Key('pairingConnectField'),
               controller: _connectController,
-              label: '配对码',
-              hint: 'A1B2-C3D4（也可写 A1B2C3D4@主机:端口）',
+              label: kPairCodeFieldLabel,
+              hint: kPairCodeFieldHint,
+              helper: kPairCodeFieldHelper,
               errorText: _connectError ?? _controller.codeError,
               enabled: !_controller.busy,
               onChanged: (_) {
@@ -1077,8 +1192,9 @@ class _PairingPageState extends State<PairingPage> {
             _field(
               fieldKey: const Key('pairingSignalingCodeField'),
               controller: _signalingCodeController,
-              label: '配对码',
-              hint: '例如 ABCD-1234（也可写 ABCD1234@主机:端口）',
+              label: kPairCodeFieldLabel,
+              hint: kPairCodeFieldHint,
+              helper: kPairCodeFieldHelper,
               errorText: _signalingError,
               enabled: !_controller.busy,
               onChanged: (_) {
@@ -1254,7 +1370,7 @@ class _PairingPageState extends State<PairingPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(entry.address, style: theme.textTheme.titleSmall),
+                    Text(entry.address, style: theme.textTheme.bodyMedium),
                     Text(
                       // 与被控端同一套口径：不出现 TOFU / pin 这类术语，只说结论与下一步。
                       entry.hasIdentity ? '已确认身份' : '待确认：首次连上后自动记住对端身份',
@@ -1265,11 +1381,18 @@ class _PairingPageState extends State<PairingPage> {
               ),
               if (selected)
                 Text(
-                  '已选',
+                  // 与被控端那一行同一个词：两端的「这台就是当前目标」必须看起来一样。
+                  '使用中',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.primary,
                   ),
                 ),
+              IconButton(
+                key: Key('pairingEditServer-${entry.address}'),
+                tooltip: '编辑 ${entry.address}（改主机或端口）',
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                onPressed: _controller.busy ? null : () => unawaited(_editServerAt(entry.address)),
+              ),
               IconButton(
                 key: Key('pairingRemoveServer-${entry.address}'),
                 tooltip: '删除 ${entry.address}',
@@ -1406,6 +1529,7 @@ class _PairingPageState extends State<PairingPage> {
     required String hint,
     required ValueChanged<String> onChanged,
     String? errorText,
+    String? helper,
     bool enabled = true,
     TextInputType? keyboardType,
     int? maxLength,
@@ -1422,6 +1546,7 @@ class _PairingPageState extends State<PairingPage> {
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
+        helperText: helper,
         errorText: errorText,
         border: const OutlineInputBorder(),
       ),

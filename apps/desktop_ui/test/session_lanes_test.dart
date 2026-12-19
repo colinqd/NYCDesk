@@ -195,9 +195,13 @@ void main() {
       await tester.tap(find.byKey(const Key('sessionLaneAudio')));
       await tester.pump();
 
+      // 必须**钉住主题的错误色**，不能只写"不是绿/不是白"：把实现改成白 38 时
+      // 那两条 isNot 照样绿，而白 38 在这套语言里读作"不可用"，看不出这一路是失败了
+      // （人审 NYCD-306 ④ 用变异实验证明过这一点）。
       final Icon icon = iconOf(tester, 'sessionLaneAudio');
-      expect(icon.color, isNot(kSuccess), reason: '失败不能继续显示"在工作"');
-      expect(icon.color, isNot(Colors.white70));
+      final BuildContext context = tester.element(find.byKey(const Key('sessionLaneAudio')));
+      expect(icon.color, Theme.of(context).colorScheme.error,
+          reason: '失败的那一路必须是主题的错误红');
       expect(find.byKey(const Key('sessionLaneErrorDot')), findsOneWidget);
     });
 

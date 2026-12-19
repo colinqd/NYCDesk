@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers.dart';
 import 'package:nycdesk_desktop_ui/src/connect/signaling_servers_controller.dart';
@@ -13,6 +14,7 @@ import 'package:nycdesk_desktop_ui/src/shell/info_tip.dart';
 import 'support/expect_keys.dart';
 import 'support/fake_signaling_servers.dart';
 import 'support/fixtures.dart';
+import 'support/pairing_page_harness.dart';
 import 'support/pairing_fakes.dart';
 import 'support/window.dart';
 
@@ -66,8 +68,7 @@ Future<FakePairingGateway> pumpSignalingPage(WidgetTester tester) async {
     () async => const PairingTimeout(),
   ]);
   await pumpPage(tester, fake);
-  await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-  await tester.pumpAndSettle();
+  await tapKey(tester, 'pairingModeSignaling');
   return fake;
 }
 
@@ -79,8 +80,7 @@ void expectTextureTip(WidgetTester tester, String sentence) {
 
 /// 连接本身不打开画面（COL-254）：要看纹理/占位的用例先走用户真实的一步。
 Future<void> openDesktop(WidgetTester tester) async {
-  await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
-  await tester.pumpAndSettle();
+  await tapKey(tester, 'sessionLaneDesktop');
 }
 
 Future<void> fillValid(WidgetTester tester) async {
@@ -108,8 +108,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
 
     expect(find.textContaining('PAIR_CODE_INVALID'), findsOneWidget);
     expect(find.textContaining('配对码无效'), findsOneWidget);
@@ -125,8 +124,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
 
     expectKey('sessionShellPage');
     expect(fake.calls, 1);
@@ -141,8 +139,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
 
     expectKey('pairingErrorText');
     expect(find.textContaining('本端没有该设备的会话 pin/证书'), findsOneWidget);
@@ -182,8 +179,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
 
     expectKey('sessionShellPage');
@@ -199,8 +195,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
 
     expectKey('sessionShellPage');
@@ -217,8 +212,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
 
     expectKey('sessionShellPage');
@@ -239,8 +233,7 @@ void main() {
     ]);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
 
     for (final Size size in <Size>[const Size(1280, 800), const Size(600, 700), const Size(360, 640)]) {
@@ -260,8 +253,7 @@ void main() {
     final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
     // 配对快照里没有远端分辨率 → 按 16:9 猜；纹理 id 是 99。
     expectTextureTip(tester, 'FFI 纹理 #99');
@@ -279,8 +271,7 @@ void main() {
     final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
     expectNoKey('sessionFrameError');
 
@@ -296,8 +287,7 @@ void main() {
     final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
     await pumpPage(tester, fake);
     await fillValid(tester);
-    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'pairingSubmitButton');
 
     expect(find.text('输入延迟：—'), findsOneWidget);
 
@@ -328,6 +318,22 @@ void main() {
     expectNoKey('sessionShellPage');
     final TextField field = tester.widget<TextField>(find.byKey(const Key('pairingConnectField')));
     expect(field.controller!.text, '123456@127.0.0.1:3389');
+  });
+
+  testWidgets('配对码格与被控端同一套文案（同一份常量，不是各写一句）',
+      (WidgetTester tester) async {
+    await pumpControllerPage(tester);
+    final InputDecoration decoration =
+        tester.widget<TextField>(find.byKey(const Key('pairingConnectField'))).decoration!;
+
+    // 被控端（设码）与主控端（填码）是同一个约定的两个方向：label / 示例 / 规则必须逐字相同。
+    expect(decoration.labelText, kPairCodeFieldLabel);
+    expect(decoration.hintText, kPairCodeFieldHint);
+    expect(decoration.helperText, kPairCodeFieldHelper);
+    // 常量本身也钉住：改文案的人要同时看到"两端都变了"。
+    expect(kPairCodeFieldLabel, '配对码');
+    expect(kPairCodeFieldHint, contains('@主机:端口'));
+    expect(kPairCodeFieldHelper, contains('6–64 位'));
   });
   // 端点配置（docs/endpoint-config.md）：解析、三级优先级、持久化、页面来源展示。
   //
@@ -579,8 +585,7 @@ void main() {
       await tester.enterText(
           find.byKey(const Key('pairingConnectField')), '123456@other.example.com:3000');
       await tester.pump();
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
       expectKey('pairingErrorText');
       expect(find.textContaining('地址与身份来自不同来源'), findsOneWidget);
     });
@@ -631,6 +636,12 @@ void main() {
       expectNoKey('pairingConnectField');
       expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingCodeField'))).enabled,
           isTrue);
+      // 信令那一格与直连那一格、与被控端那一格都是同一套文案：填法只有一种。
+      final InputDecoration signalingCode =
+          tester.widget<TextField>(find.byKey(const Key('pairingSignalingCodeField'))).decoration!;
+      expect(signalingCode.labelText, kPairCodeFieldLabel);
+      expect(signalingCode.hintText, kPairCodeFieldHint);
+      expect(signalingCode.helperText, kPairCodeFieldHelper);
 
       // 能力缺口不该再出现在桌面端主控的信令上。
       expectNoKey('pairingModeNotice');
@@ -659,13 +670,11 @@ void main() {
         home: PairingPage(gateway: fake, signalingServers: servers),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingModeSignaling');
 
       await tester.enterText(
           find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4@${kPinlessServer.addr}');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       // 没有信任来源 = 没有服务端身份。这条必须拦在拨号之前：不校验服务端的"信令"
       // 等于让任何人都能告诉你被控端在哪。
@@ -685,13 +694,11 @@ void main() {
         home: PairingPage(gateway: fake, signalingServers: servers),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingModeSignaling');
 
       await tester.enterText(
           find.byKey(const Key('pairingSignalingCodeField')), 'a1b2c3d4@other.example.com:9443');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       // 手填地址那条路删掉之后，串里的服务器只能指向列表里已有的那台（身份只来自列表条目）。
       expect(find.textContaining('不在列表里'), findsOneWidget);
@@ -718,10 +725,11 @@ void main() {
       expectNoKey('pairingStaticInfo');
       expectNoKey('pairingDetailsToggle');
       expect(find.text('详情'), findsNothing);
-      // 连接方式在分段控件上，目标是列表里「已选」那一行，身份是行里的小字。
+      // 连接方式在分段控件上，目标是列表里「使用中」那一行，身份是行里的小字。
+      // （与被控端服务器行同一个词：两端说"这台就是当前目标"时必须一样。）
       expect(find.text('直连'), findsWidgets);
       expect(find.text('192.168.1.20:7812'), findsOneWidget);
-      expect(find.text('已选'), findsOneWidget);
+      expect(find.text('使用中'), findsOneWidget);
       // 与被控端同一套口径：不出现 TOFU 术语，只说结论与下一步。
       expect(find.text('待确认：首次连上后自动记住对端身份'), findsOneWidget);
     });
@@ -739,8 +747,7 @@ void main() {
         home: PairingPage(gateway: fake, signalingServers: servers),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingModeSignaling');
       return fake;
     }
 
@@ -764,8 +771,7 @@ void main() {
 
       await tester.tap(find.byKey(Key('pairingSignalingServerDelete-${kPinlessServer.addr}')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerDeleteConfirm');
       expect(servers.list.contains(kPinlessServer.addr), isFalse);
       expectNoKey('pairingSignalingServerRow-${kPinlessServer.addr}');
       servers.dispose();
@@ -783,8 +789,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       expect(fake.signalingRequests, hasLength(1));
       final SignalingPairingRequest request = fake.signalingRequests.single;
@@ -801,8 +806,7 @@ void main() {
 
       await tester.enterText(
           find.byKey(const Key('pairingSignalingCodeField')), 'A1B2C3D4');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       expect(find.textContaining('还没有选信令服务器'), findsOneWidget);
       expect(fake.signalingRequests, isEmpty);
@@ -840,15 +844,13 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingModeSignaling');
       // 端点层不再预填任何输入框：它是配置下发，不是"可以连的那台"。
       expect(servers.list.isEmpty, isTrue);
 
       await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')),
           'A1B2C3D4@signal.aisvr.asia:3443');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       expect(find.textContaining('不在列表里'), findsOneWidget);
       expect(fake.signalingRequests, isEmpty, reason: '未签名的端点层 pins 不许当身份');
@@ -864,8 +866,7 @@ void main() {
 
       await tester.enterText(find.byKey(const Key('pairingSignalingCodeField')),
           'A1B2C3D4@${kPinnedServer.addr}');
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'pairingSubmitButton');
 
       // 目标仍是列表条目：串里的地址只是"指向哪一台"，身份与 lookup 用的都是它。
       expect(servers.selectedAddress, kPinnedServer.addr);

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/lan_addresses.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart' show kDanger, kSuccess;
@@ -20,10 +23,18 @@ import 'support/fake_settings_store.dart';
 import 'support/fixtures.dart';
 import 'support/window.dart';
 
+/// 造网卡：探测注入收的是**适配器**（分类与挑地址在同一层），用例直接编名字。
+List<LanAdapter> lanAdapters(List<String> addresses, {String name = '以太网'}) => <LanAdapter>[
+      LanAdapter(
+        name,
+        <InternetAddress>[for (final String address in addresses) InternetAddress(address)],
+      ),
+    ];
+
 Future<void> _pumpPage(
   WidgetTester tester,
   ControlledSessionController controller, {
-  Future<List<String>> Function()? lanAddressProbe,
+  Future<List<LanAdapter>> Function()? lanAdapterProbe,
   SettingsStore? settingsStore,
   ValueChanged<DesktopSettings>? onSettingsChanged,
   SignalingServersController? signalingServers,
@@ -31,7 +42,7 @@ Future<void> _pumpPage(
     pumpControlledPage(
       tester,
       controller,
-      lanAddressProbe: lanAddressProbe,
+      lanAdapterProbe: lanAdapterProbe,
       settingsStore: settingsStore,
       onSettingsChanged: onSettingsChanged,
       signalingServers: signalingServers,
@@ -77,6 +88,14 @@ void main() {
 
   tearDown(() {
     controller.dispose();
+  });
+
+  test('截图步骤 `signaling-edit:<addr>`：取出地址；认不出的写法一律不做', () {
+    expect(signalingEditAddressFromStep('signaling-edit:signal.example.com:8443'),
+        'signal.example.com:8443');
+    for (final String step in <String>['', 'signaling-edit:', 'open:x', 'signaling:y']) {
+      expect(signalingEditAddressFromStep(step), isNull, reason: '认不出就不许打开对话框');
+    }
   });
 
   testWidgets('连接方式只认控制器：自启/托盘把控制器设成信令时，页面就是信令（人审 finding 1）',
@@ -291,8 +310,7 @@ void main() {
     await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
     await tester.pump();
 
-    await tester.tap(find.byKey(const Key('controlledStopButton')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'controlledStopButton');
 
     expect(process.killed, isTrue);
     // 页面上没有状态词（归状态栏），但按钮换回了「开启监听」那一步。
@@ -592,11 +610,12 @@ void main() {
     Future<FakeHostProcess> listening(
       WidgetTester tester, {
       required List<String> lan,
+      List<LanAdapter>? adapters,
     }) async {
       await _pumpPage(
         tester,
         controller,
-        lanAddressProbe: () async => lan,
+        lanAdapterProbe: () async => adapters ?? lanAdapters(lan),
       );
       await tester.pump();
       await tapStartListening(tester);
@@ -634,6 +653,46 @@ void main() {
       expect(copied, '246810@192.168.1.5:7812\n246810@10.0.0.7:7812');
     });
 
+    testWidgets('WSL / Hyper-V 的 vEthernet 不进列表：同一批地址长在虚拟网卡上就不算可选',
+        (WidgetTester tester) async {
+      // 用户 2026-12-19 04:59 真机截图：172.30.64.1 / 172.30.96.1 被当成"局域网地址"念给对方，
+      // 对方永远连不上。判定按**网卡名**做，不按网段：172.16/12 本身是合法私网。
+      await listening(tester, lan: const <String>[], adapters: <LanAdapter>[
+        ...lanAdapters(<String>['192.168.1.5']),
+        ...lanAdapters(<String>['172.30.64.1', '172.30.96.1'], name: 'vEthernet (WSL)'),
+        ...lanAdapters(<String>['192.168.56.1'], name: 'VirtualBox Host-Only Network'),
+      ]);
+
+      expect(find.text('192.168.1.5:7812'), findsOneWidget);
+      expect(find.text('172.30.64.1:7812'), findsNothing, reason: 'WSL 的地址对端连不到');
+      expect(find.text('192.168.56.1:7812'), findsNothing, reason: 'VirtualBox Host-Only 同理');
+      expectNoKey('controlledVirtualOnlyNotice');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledAddressTag-192.168.1.5'))).data,
+        '局域网',
+      );
+    });
+
+    testWidgets('只找到虚拟网卡：兜底列出来，但每行都写明"对端通常连不到"',
+        (WidgetTester tester) async {
+      await listening(tester, lan: const <String>[], adapters: <LanAdapter>[
+        ...lanAdapters(<String>['172.30.64.1'], name: 'vEthernet (WSL)'),
+      ]);
+
+      final String notice =
+          tester.widget<Text>(find.byKey(const Key('controlledVirtualOnlyNotice'))).data!;
+      expect(notice, contains('只找到虚拟网卡'));
+      expect(notice, contains('对端通常连不到'));
+      // 兜底列出比显示"未探测到"更有用：用户至少能判断"该连的那块网卡没起来"。
+      expect(find.text('172.30.64.1:7812'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledAddressTag-172.30.64.1'))).data,
+        '虚拟网卡（对端通常连不到）',
+      );
+      // 兜底不等于可以推荐：复制按钮照旧给（用户可能就是想在这台机器上自测）。
+      expect(find.byKey(const Key('controlledCopyAddress-172.30.64.1')), findsOneWidget);
+    });
+
     testWidgets('只有回环：明说没有可被局域网访问的地址，不给拨不通的地址', (WidgetTester tester) async {
       await listening(tester, lan: const <String>[]);
 
@@ -645,14 +704,18 @@ void main() {
       expectNoKey('controlledCopyAll');
     });
 
-    testWidgets('IPv6 只展示、不给复制：主控端的解析器收不了这个字面量', (WidgetTester tester) async {
-      await listening(tester, lan: <String>['fe80::1']);
+    testWidgets('IPv6 字面量不进列表：枚举只收 IPv4，界面不给一个主控端填不进去的地址',
+        (WidgetTester tester) async {
+      // 换了适配器注入之后这条用例的口径跟着改了：地址枚举（`NetworkInterface.list(type: IPv4)`
+      // 与 `lanIpv4`）只可能产出 IPv4，IPv6 字面量根本到不了这一行。
+      // 所以这里钉的是"到不了"：不给它一个格子，也不给复制按钮，而是明说没有可用地址。
+      await listening(tester, lan: const <String>[], adapters: <LanAdapter>[
+        ...lanAdapters(<String>['fe80::1']),
+      ]);
 
-      expect(find.text('[fe80::1]:7812'), findsOneWidget, reason: '字面量要加方括号');
-      final IconButton copy = tester.widget<IconButton>(
-        find.byKey(const Key('controlledCopyAddress-fe80::1')),
-      );
-      expect(copy.onPressed, isNull);
+      expect(find.textContaining('fe80::1'), findsNothing);
+      expectNoKey('controlledCopyAddress-fe80::1');
+      expectKey('controlledNoLanAddress');
     });
 
     testWidgets('设置里改了端口而宿主还在听老端口：页面说清要重新允许', (WidgetTester tester) async {
@@ -682,7 +745,7 @@ void main() {
         adoptedProbeInterval: null,
         signalingServer: () => kPinnedServer,
       );
-      await _pumpPage(tester, controller, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await _pumpPage(tester, controller, lanAdapterProbe: () async => lanAdapters(<String>['192.168.1.5']));
       await tester.pump();
       // 「经服务器」是信令组里的事：先在信令卡里开始监听，才谈得上注册到哪台。
       await _showSignaling(tester);
@@ -773,14 +836,33 @@ void main() {
       );
     });
 
+    testWidgets('配对码格的文案与主控端同源：label / hint / 规则来自同一份常量',
+        (WidgetTester tester) async {
+      await pumpPair(tester);
+      final InputDecoration decoration = directField(tester).decoration!;
+
+      // 用户 2026-12-19：两端「配对码」那一格必须长一样。共用链接文档里的常量
+      // （link_mode.dart）而不是各写一句，改了这边那边自动跟着变。
+      expect(decoration.labelText, kPairCodeFieldLabel);
+      expect(decoration.hintText, kPairCodeFieldHint);
+      expect(decoration.helperText, startsWith(kPairCodeFieldHelper));
+      expect(decoration.helperText, contains('改完立即保存'),
+          reason: '被控端这一格多一句"改完立即保存"：它是真的立即落盘，不说清楚用户会去找按钮');
+    });
+
     testWidgets('不合规的码就地报错且不写盘（文案来自同一份判据）', (WidgetTester tester) async {
       await pumpPair(tester);
       await tester.enterText(find.byKey(const Key('controlledPairCodeField')), '23456');
       await commit(tester);
 
       expect(store.savedSettings, isNull, reason: '不合规不许落盘');
+      // 错误挂在输入格的 errorText 上（与主控端那一格同一个位置），而不是另起一行红字：
+      // 同一个字段的错在两端的落点必须一样，否则用户会以为其中一处是别的控件在报错。
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledPairCodeError'))).data,
+        tester
+            .widget<TextField>(find.byKey(const Key('controlledPairCodeField')))
+            .decoration
+            ?.errorText,
         contains('配对码至少 6 位'),
       );
 
@@ -788,7 +870,10 @@ void main() {
       await tester.enterText(find.byKey(const Key('controlledPairCodeField')), 'abc@123');
       await commit(tester);
       expect(
-        tester.widget<Text>(find.byKey(const Key('controlledPairCodeError'))).data,
+        tester
+            .widget<TextField>(find.byKey(const Key('controlledPairCodeField')))
+            .decoration
+            ?.errorText,
         contains('不能包含 @'),
       );
       expect(store.savedSettings, isNull);
@@ -882,14 +967,14 @@ void main() {
     /// 这一格在页面下半部分：给一个足够高的视口，断言才不会被"滚没滚到"绑架。
     Future<void> pumpDirect(
       WidgetTester tester, {
-      Future<List<String>> Function()? lanAddressProbe,
+      Future<List<LanAdapter>> Function()? lanAdapterProbe,
     }) async {
       useFixedWindow(tester, const Size(1200, 2200));
       await _pumpPage(
         tester,
         directController,
         settingsStore: store,
-        lanAddressProbe: lanAddressProbe,
+        lanAdapterProbe: lanAdapterProbe,
       );
     }
 
@@ -897,8 +982,9 @@ void main() {
     Future<FakeHostProcess> listening(
       WidgetTester tester, {
       List<String> lan = const <String>[],
+      List<LanAdapter>? adapters,
     }) async {
-      await pumpDirect(tester, lanAddressProbe: () async => lan);
+      await pumpDirect(tester, lanAdapterProbe: () async => adapters ?? lanAdapters(lan));
       await tester.pump();
       await tapStartListening(tester);
       final FakeHostProcess process = launcher.started.single;
@@ -943,7 +1029,7 @@ void main() {
 
     testWidgets('切到「信令服务器」只摆那一组；状态灯在两种分组下都看得见',
         (WidgetTester tester) async {
-      await pumpDirect(tester, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await pumpDirect(tester, lanAdapterProbe: () async => lanAdapters(<String>['192.168.1.5']));
       await tester.pump();
 
       await _showSignaling(tester);
@@ -1064,7 +1150,7 @@ void main() {
 
     testWidgets('宿主报 port=0 / 还没报端口：不显示一条假的「地址:0」',
         (WidgetTester tester) async {
-      await pumpDirect(tester, lanAddressProbe: () async => <String>['192.168.1.5']);
+      await pumpDirect(tester, lanAdapterProbe: () async => lanAdapters(<String>['192.168.1.5']));
       await tester.pump();
       // 先断言"没有假地址"：换成"先看提示在不在"，这条用法就只在提示上红，看不见假地址本身。
       expect(find.text('192.168.1.5:0'), findsNothing);
@@ -1240,8 +1326,7 @@ void main() {
       await tester.pumpAndSettle();
       // 2026-12-08：pin 输入框收进「高级」折叠（正常人只填地址），要手填就得先展开。
       expect(find.byKey(const Key('signalingServerPinField')), findsNothing);
-      await tester.tap(find.byKey(const Key('signalingServerAdvancedPin')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerAdvancedPin');
       await tester.enterText(find.byKey(const Key('signalingServerAddrField')), 'nope');
       await tester.enterText(find.byKey(const Key('signalingServerPinField')), 'abcd');
       await tester.tap(find.byKey(const Key('signalingServerSave')));
@@ -1252,8 +1337,7 @@ void main() {
       await tester.enterText(
           find.byKey(const Key('signalingServerAddrField')), 'new.example.com:8443');
       await tester.enterText(find.byKey(const Key('signalingServerPinField')), hexPin('cd'));
-      await tester.tap(find.byKey(const Key('signalingServerSave')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerSave');
       expect(servers.list.contains('new.example.com:8443'), isTrue);
       // 新加的那台有身份，页面直接选它（用户点「添加」就是为了用它注册）。
       expect(servers.selectedAddress, 'new.example.com:8443');
@@ -1280,21 +1364,18 @@ void main() {
       await tapVisible(tester, 'controlledSignalingServerManageEdit-aisvr.example.com:8443');
       await tester.pumpAndSettle();
       expectKey('signalingServerDialog');
-      await tester.tap(find.byKey(const Key('signalingServerCancel')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerCancel');
 
       await tapVisible(tester, 'controlledSignalingServerManageDelete-aisvr.example.com:8443');
       await tester.pumpAndSettle();
       expectKey('signalingServerDeleteDialog');
-      await tester.tap(find.byKey(const Key('signalingServerDeleteCancel')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerDeleteCancel');
       expect(page.servers.list.contains('aisvr.example.com:8443'), isTrue,
           reason: '二次确认点了取消就不许删');
 
       await tapVisible(tester, 'controlledSignalingServerManageDelete-aisvr.example.com:8443');
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('signalingServerDeleteConfirm')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerDeleteConfirm');
       expect(page.servers.list.contains('aisvr.example.com:8443'), isFalse);
     });
 
@@ -1339,8 +1420,7 @@ void main() {
       await tester.pump();
       // 结论行跟着地址走：填上官方地址之后才说"内置配置"，填之前是"还没确认"。
       expect(find.textContaining('内置配置'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('signalingServerSave')));
-      await tester.pumpAndSettle();
+      await tapKey(tester, 'signalingServerSave');
 
       expect(servers.list.entryFor(bundledAddr)?.pin, bundledPin);
       expect(servers.canSelect(bundledAddr), isTrue);

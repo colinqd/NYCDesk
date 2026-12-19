@@ -193,6 +193,67 @@ void main() {
     );
   });
 
+  test('截图步骤 `clear`：认得出、其它写法一律不做（发布包里那个常量是空串）', () {
+    expect(logsClearFromStep('clear'), isTrue);
+    expect(logsClearFromStep(' clear '), isTrue);
+    for (final String step in <String>['', 'clear-all', 'CLEAR', '1']) {
+      expect(logsClearFromStep(step), isFalse, reason: '认不出的写法不许触发清空');
+    }
+  });
+
+  testWidgets('清空：只清这一页，磁盘上的日志文件一行不动；之后的新行照常进来',
+      (WidgetTester tester) async {
+    final Directory sandbox = Directory.systemTemp.createTempSync('nycdesk-logs-clear-');
+    addTearDown(() {
+      try {
+        sandbox.deleteSync(recursive: true);
+      } on FileSystemException {
+        // 落盘句柄可能还没释放；临时目录交给系统，别把断言失败盖成 teardown 失败。
+      }
+    });
+    final String path = '${sandbox.path}${Platform.pathSeparator}desktop-ui.log';
+    final LogBuffer buffer = LogBuffer(capacity: 20, filePath: path);
+    // 落盘是真实文件 IO，而 `add()` 排出来的那条 future 属于测试所在的 FakeAsync 区：
+    // 必须在 runAsync 里**整段**做（只 delay 一下推不动它，实测文件仍是空的）。
+    await tester.runAsync(() async {
+      buffer.add('第一行：普通信息');
+      buffer.add('第二行：连接失败');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    });
+    final File file = File(path);
+    expect(file.existsSync(), isTrue);
+    expect(file.readAsStringSync(), contains('第二行：连接失败'));
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: LogsPage(buffer: buffer, directory: sandbox.path)),
+    ));
+    await tester.pump();
+    expect(find.textContaining('最近 2 行'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('logsClearButton')));
+    await tester.pump();
+
+    expect(find.text('还没有日志'), findsOneWidget);
+    expect(buffer.lines, isEmpty, reason: '清的是这一页看的这份缓冲');
+    expect(
+      tester.widget<IconButton>(find.byKey(const Key('logsClearButton'))).onPressed,
+      isNull,
+      reason: '已经空了就不该还能点',
+    );
+    expect(
+      tester.widget<SelectableText>(find.byKey(const Key('logsExportMessage'))).data,
+      contains('磁盘'),
+      reason: '清完当场说明"磁盘没动"：用户最想知道的是证据还在不在',
+    );
+    // 反向护栏：磁盘上那一行必须还在。清空是界面动作，删文件是另一个动作。
+    expect(file.readAsStringSync(), contains('第二行：连接失败'));
+
+    buffer.add('清空之后的新行');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('清空之后的新行'), findsOneWidget, reason: '清空不是把采集关掉');
+  });
+
   testWidgets('新日志到达后自动追加（面板跟着缓冲刷新）', (WidgetTester tester) async {
     final LogBuffer buffer = LogBuffer();
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: LogsPage(buffer: buffer))));

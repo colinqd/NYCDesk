@@ -131,6 +131,27 @@ class ServerBook {
         selectedAddress: selectedAddress,
       );
 
+  /// 改一条地址（这条记录只有 host:port，没有名字字段——地址本身就是它的身份）。
+  ///
+  /// **地址变了就不带着旧身份**：SPKI pin 是那台机器证书公钥的指纹，换地址多半就是
+  /// 换成另一台；把 A 的指纹贴到 B 上，下一次连接会以「身份变了」当场报错，比"从头
+  /// 确认一次"更糟（用户要改的正是那条连不上的记录）。
+  /// 选中态跟着走：用户改的通常就是"现在要连的那台"，改完不该还要再点一次。
+  /// 撞上已有地址时**原样返回**：合并两条不同身份的记录是信任决定，交给调用方提示。
+  ServerBook editAddress(String address, {required String host, required int port}) {
+    final String next = '$host:$port';
+    if (next == address || entryFor(address) == null || entryFor(next) != null) {
+      return this;
+    }
+    return ServerBook(
+      servers: <ServerEntry>[
+        for (final ServerEntry entry in servers)
+          entry.address == address ? ServerEntry(host: host, port: port) : entry,
+      ],
+      selectedAddress: selectedAddress == address ? next : selectedAddress,
+    );
+  }
+
   ServerBook remove(String address) => ServerBook(
         servers: <ServerEntry>[
           for (final ServerEntry entry in servers)

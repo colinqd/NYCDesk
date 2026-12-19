@@ -8,6 +8,10 @@
 // 为什么只按级别过滤、不做搜索：搜索要处理"匹配高亮/上一个下一个/大小写"，那是一个输入框
 // 配三个按钮的活；而级别是日志本来就有的维度，按它筛不需要用户学任何新东西。
 //
+// 「清空」按钮清的是**这一页**（内存缓冲），磁盘上的 `desktop-ui.log` 与宿主日志一行不动：
+// 页面上的操作不该悄悄删掉用户报问题时唯一的证据，删文件是另一个动作、要另一个入口
+// 与确认（目前没有做，也不在这条路径上顺手扩权）。
+//
 // 过滤**只影响显示与导出**：`LogBuffer` 无论选哪一档都收全部行、落全部盘。这条不能反：
 // 把过滤做进采集层，症状是"用户复现完才切到错误，前面那几条已经没了"——他为了找回
 // 证据只能再复现一次，而那一次未必复现得出来。页面上的小字与 `docs/desktop-settings.md`
@@ -17,6 +21,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -24,6 +29,17 @@ import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
 import 'desktop_settings.dart';
 import 'log_buffer.dart';
+
+/// 截图用的编译期步骤（`--dart-define=NYCDESK_LOGS_STEP=clear`）。
+///
+/// 与 `main.dart` 的 `NYCDESK_INITIAL_TAB` 同一约定：值在发布包里恒为空的常量，
+/// 行为与没有这段代码时完全一致，也改不了已发布二进制。之所以需要它：验收要在真实
+/// 窗口里截「清空前 / 清空后」两张图，而点那颗按钮意味着往用户桌面投递输入
+/// （2026-11-30 事故之后一律禁止）。
+const String kLogsStepDefine = String.fromEnvironment('NYCDESK_LOGS_STEP');
+
+/// `clear` → 启动后走一次「清空」；认不出的写法返回 false（不做任何事）。
+bool logsClearFromStep(String step) => step.trim() == 'clear';
 
 class LogsPage extends StatefulWidget {
   const LogsPage({
@@ -84,7 +100,14 @@ class _LogsPageState extends State<LogsPage> {
     // 打开就有历史：缓冲只收本进程启动之后的行，不补读的话用户看到的是
     // 「我什么都没做，日志是空的」——而这正是他打开这一页时唯一的疑问。
     unawaited(_loadHistory());
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToEnd();
+      // 截图夹具：走的是**同一颗**按钮的处理函数（[LogsPageState._clear]），
+      // 不是另写一条"看起来像清空"的路径。
+      if (kDebugMode && logsClearFromStep(kLogsStepDefine)) {
+        _clear();
+      }
+    });
   }
 
   Future<void> _loadHistory() async {
@@ -174,6 +197,22 @@ class _LogsPageState extends State<LogsPage> {
     }
   }
 
+  /// 清空这一页：内存缓冲清掉，磁盘文件不动（[LogBuffer.clear] 的契约就是这句）。
+  ///
+  /// 不走二次确认对话框，但把「磁盘没动」写在清空之后的说明行里 —— 用户点了之后
+  /// 最想知道的是「证据还在不在」，答案必须当场可见，而不是去文档里找。
+  void _clear() {
+    _buffer.clear();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _openError = null;
+      _lastCount = -1;
+      _message = '已清空这一页；磁盘上的 desktop-ui.log 与宿主日志未动（重开页面会补读回来）。';
+    });
+  }
+
   /// 导出当前**筛选结果**：排障时贴给别人的往往正是"那几条错误"，不是全部。
   Future<void> _export() async {
     final String? directory = _directory;
@@ -224,6 +263,18 @@ class _LogsPageState extends State<LogsPage> {
                 tone: _buffer.appendFailed ? StatusTone.warning : StatusTone.neutral,
               ),
             ],
+            // 清空的是**这一页看到的**那份缓冲；磁盘上的 desktop-ui.log 与宿主日志
+            // 一行都不动（用户 2026-12-19：页面上找不到清除入口）。
+            //
+            // 为什么不做二次确认：它只清内存，磁盘里还有同一批行，误点的代价是
+            // 「重新打开页面就补读回来」，不是丢证据；反过来对排障的人来说，
+            // 每次清屏都要点两下才是真的碍事。
+            trailing: IconButton(
+              key: const Key('logsClearButton'),
+              tooltip: '清空这一页（磁盘上的日志文件不动）',
+              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+              onPressed: all.isEmpty ? null : _clear,
+            ),
           ),
           const SizedBox(height: 12),
           Row(
@@ -292,7 +343,8 @@ class _LogsPageState extends State<LogsPage> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              '过滤只影响这一页显示的行与「复制 / 导出」的内容；日志缓冲与 desktop-ui.log 始终记录全部行。',
+              '过滤只影响这一页显示的行与「复制 / 导出」的内容；日志缓冲与 desktop-ui.log 始终记录全部行。'
+              '「清空」只清这一页，磁盘上的 desktop-ui.log 与宿主日志都不动。',
               key: const Key('logsFilterNote'),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,

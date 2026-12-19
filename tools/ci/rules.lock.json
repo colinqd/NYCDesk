@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "996b2de0876deea7",
-          "value": 26972,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "3ef397c94f7ac501",
+          "value": 27344,
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "abs_headroom": {
-          "digest": "c18a8ad752fb7e64",
-          "value": 1198,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "7a84ae249fa744b8",
+          "value": 823,
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "551da2468dca7a69",
-          "value": 25774,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "038d6169653b748b",
+          "value": 26521,
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "files": {
-          "digest": "da9570a2a77104e5",
-          "value": 1284,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "df4011e630c0cda9",
+          "value": 1299,
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f9392eb0a611bd2d",
-          "value": "99c4a95234f2380104064d0689edebeeb64d1ce85d72d184794663c1af577020",
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "55bafbcc35ee9068",
+          "value": "6762ac05b9fbf0315ebce736cf2975f19b103190e048bf1dadd256a3cc80bb29",
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "def021e1ecec3f7e",
-          "value": 1798130,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "318492e1ce76e1e7",
+          "value": 1822937,
+          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

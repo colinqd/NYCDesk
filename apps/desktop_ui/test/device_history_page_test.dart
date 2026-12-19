@@ -7,13 +7,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/device_history.dart';
-import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
 import 'support/device_history_fakes.dart';
-import 'support/device_history_harness.dart';
+import 'support/pairing_page_harness.dart';
 import 'support/expect_keys.dart';
-import 'support/pairing_fakes.dart';
 
 Future<void> connectDirect(WidgetTester tester, {String host = '127.0.0.1', String code = '123456'}) async {
   await tester.enterText(
@@ -163,69 +161,4 @@ void main() {
     });
   });
 
-  group('直连地址列表（用户 03:49：这一列每行要有删除）', () {
-    testWidgets('每行右侧都有删除按钮；删掉那一行后列表立刻少一行、且已落盘',
-        (WidgetTester tester) async {
-      final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
-        servers: <ServerEntry>[
-          ServerEntry(host: '10.0.0.1', port: 7812),
-          ServerEntry(host: '10.0.0.2', port: 7812),
-        ],
-        selectedAddress: '10.0.0.1:7812',
-      ));
-      final FakeDeviceHistoryStore history = FakeDeviceHistoryStore(
-        const DeviceHistory().record(deviceEntry(deviceName: '甲', host: '10.0.0.3')),
-      );
-      await pumpControllerPage(tester, books: books, historyStore: history);
-
-      expectKey('pairingRemoveServer-10.0.0.1:7812');
-      expectKey('pairingRemoveServer-10.0.0.2:7812');
-
-      await tester.tap(find.byKey(const Key('pairingRemoveServer-10.0.0.1:7812')));
-      await tester.pumpAndSettle();
-      expectKey('pairingRemoveServerDialog');
-      await tester.tap(find.byKey(const Key('pairingRemoveServerConfirm')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('10.0.0.1:7812'), findsNothing);
-      expect(find.text('10.0.0.2:7812'), findsOneWidget);
-      expect(books.book.servers.map((ServerEntry e) => e.address).toList(), <String>['10.0.0.2:7812']);
-      expect(books.saves, greaterThan(0), reason: '删了目标就要落盘，重开还得是删过的样子');
-      // 两张表互不越界：删地址不是删记录。
-      expect(history.history.entries, hasLength(1));
-      expect(history.saves, 0);
-    });
-
-    testWidgets('删到一条不剩：出现空态并告诉用户怎么加回来', (WidgetTester tester) async {
-      final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
-        servers: <ServerEntry>[ServerEntry(host: '10.0.0.9', port: 7812)],
-        selectedAddress: '10.0.0.9:7812',
-      ));
-      await pumpControllerPage(tester, books: books);
-
-      await tester.tap(find.byKey(const Key('pairingRemoveServer-10.0.0.9:7812')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingRemoveServerConfirm')));
-      await tester.pumpAndSettle();
-
-      expectKey('pairingServerEmpty');
-      expect(find.textContaining('添加被控端'), findsWidgets);
-    });
-
-    testWidgets('取消删除：地址还在（误触不改任何东西）', (WidgetTester tester) async {
-      final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
-        servers: <ServerEntry>[ServerEntry(host: '10.0.0.9', port: 7812)],
-        selectedAddress: '10.0.0.9:7812',
-      ));
-      await pumpControllerPage(tester, books: books);
-
-      await tester.tap(find.byKey(const Key('pairingRemoveServer-10.0.0.9:7812')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pairingRemoveServerCancel')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('10.0.0.9:7812'), findsOneWidget);
-      expect(books.saves, 0);
-    });
-  });
 }
