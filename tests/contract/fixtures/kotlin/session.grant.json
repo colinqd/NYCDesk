@@ -1,0 +1,22 @@
+{
+  "message": "grant",
+  "namespace": "session",
+  "msg_id": 11,
+  "type": "Grant",
+  "required": [
+    "grant_id",
+    "direction_hint",
+    "holder"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "grant_id": "wire",
+    "direction_hint": "wire",
+    "holder": "wire"
+  },
+  "missing": {
+    "grant_id": "wire",
+    "direction_hint": "wire"
+  },
+  "missing_key": "holder"
+}

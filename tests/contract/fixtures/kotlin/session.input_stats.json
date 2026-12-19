@@ -1,0 +1,11 @@
+{
+  "message": "input_stats",
+  "namespace": "session",
+  "msg_id": 13,
+  "type": "InputStats",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

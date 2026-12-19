@@ -1,0 +1,42 @@
+{
+  "message": "peer_state",
+  "namespace": "signaling",
+  "msg_id": 115,
+  "type": "SignalingPeerState",
+  "required": [
+    "session_id",
+    "leg",
+    "state"
+  ],
+  "enum_fields": {
+    "leg": {
+      "enum": "PeerLeg",
+      "wire": [
+        "Direct",
+        "Punch",
+        "Relay"
+      ],
+      "value": "Direct"
+    },
+    "state": {
+      "enum": "PeerState",
+      "wire": [
+        "Offering",
+        "PeerArrived",
+        "PeerLost",
+        "Refused"
+      ],
+      "value": "Offering"
+    }
+  },
+  "valid": {
+    "session_id": "wire",
+    "leg": "Direct",
+    "state": "Offering"
+  },
+  "missing": {
+    "session_id": "wire",
+    "leg": "Direct"
+  },
+  "missing_key": "state"
+}

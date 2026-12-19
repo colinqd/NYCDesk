@@ -3,9 +3,11 @@
 // 编解码代码本身由 protocol/codegen 生成（protocol_codec_gen.hpp），这个文件只验证**行为**。
 // 关键纪律：这里绝不手写第二份消息结构 —— 断言里出现的字段名都来自生成物的结构体成员。
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -770,6 +772,152 @@ TEST(protocol_codec_fixture_files_match) {
     CHECK(parsed != nullptr && parsed->down);
   } else {
     CHECK(false);
+  }
+}
+
+// ---- R-05：wire 契约夹具（Kotlin 与 native 共用的同一份事实）----
+//
+// 夹具由 protocol/codegen/emit_wire.py 产出：每条消息的 required 键集、只含必填键的最小
+// 合法实例、缺最后那个必填键的反例。Kotlin 用例断言自己构造的 JSON 是 required 的超集；
+// 这里把**同一份** valid 喂进 Decode<Msg>Ex、把 missing 断言为 InvalidArgument。
+// 两端谁少一个键都会红——这正是 #79（六条写请求漏 ok）当时没有的检查。
+namespace {
+
+std::string ReadPath(const std::filesystem::path& path) {
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream) {
+    return std::string();
+  }
+  return std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+}
+
+std::vector<std::filesystem::path> ListFixtureFiles(const std::filesystem::path& dir) {
+  std::vector<std::filesystem::path> files;
+  if (!std::filesystem::is_directory(dir)) {
+    return files;
+  }
+  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".json") {
+      files.push_back(entry.path());
+    }
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+struct WireFixture {
+  std::uint32_t msg_id = 0;
+  std::vector<std::string> required;
+  std::string valid;
+  std::string missing;
+};
+
+bool LoadWireFixture(const std::filesystem::path& path, WireFixture* out) {
+  nycdesk::json::Value doc;
+  if (!nycdesk::IsOk(nycdesk::json::Parse(ReadPath(path), &doc))) {
+    return false;
+  }
+  const nycdesk::json::Value* id = doc.Find("msg_id");
+  const nycdesk::json::Value* required = doc.Find("required");
+  const nycdesk::json::Value* valid = doc.Find("valid");
+  if (id == nullptr || required == nullptr || valid == nullptr) {
+    return false;
+  }
+  if (!id->AsU32(&out->msg_id) || !required->IsArray() || !valid->IsObject()) {
+    return false;
+  }
+  out->required.clear();
+  for (std::size_t index = 0; index < required->size(); ++index) {
+    const nycdesk::json::Value* element = nullptr;
+    std::string_view text;
+    if (!required->TryAt(index, &element) || element == nullptr || !element->AsString(&text)) {
+      return false;
+    }
+    out->required.emplace_back(text);
+  }
+  out->valid = nycdesk::json::Write(*valid);
+  const nycdesk::json::Value* missing = doc.Find("missing");
+  out->missing = (missing == nullptr || missing->IsNull()) ? std::string() : nycdesk::json::Write(*missing);
+  return true;
+}
+
+}  // namespace
+
+TEST(protocol_codec_wire_fixtures) {
+  const std::filesystem::path dir = std::filesystem::path(NYCDESK_FIXTURE_DIR) / "kotlin";
+  const std::vector<std::filesystem::path> files = ListFixtureFiles(dir);
+  // 夹具是生成物：目录缺失说明没跑 gen.py，不许把「没测」当成绿。
+  CHECK(!files.empty());
+  for (const auto& file : files) {
+    WireFixture fixture;
+    if (!LoadWireFixture(file, &fixture)) {
+      std::fprintf(stdout, "  (夹具 %s 头字段不全)\n", file.filename().string().c_str());
+    }
+    CHECK(LoadWireFixture(file, &fixture));
+    if (!LoadWireFixture(file, &fixture)) {
+      continue;
+    }
+    Message message;
+    const Status status = DecodeMessage(static_cast<MsgID>(fixture.msg_id), fixture.valid, &message);
+    if (!nycdesk::IsOk(status)) {
+      std::fprintf(stdout, "  (%s 的最小合法实例解码失败 status=%s，JSON=%s)\n",
+                   file.filename().string().c_str(), nycdesk::StatusName(status), fixture.valid.c_str());
+    }
+    CHECK(nycdesk::IsOk(status));
+    if (nycdesk::IsOk(status)) {
+      // 输出侧同样不许少键：C++ 编码器写出来的对象必须带全部 required 键。
+      nycdesk::json::Value encoded;
+      CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeMessage(message), &encoded)));
+      for (const std::string& key : fixture.required) {
+        if (encoded.Find(key) == nullptr) {
+          std::fprintf(stdout, "  (%s 编码结果缺必填键 %s)\n", file.filename().string().c_str(), key.c_str());
+        }
+        CHECK(encoded.Find(key) != nullptr);
+      }
+    }
+    if (!fixture.missing.empty()) {
+      Message rejected;
+      CHECK_EQ(DecodeMessage(static_cast<MsgID>(fixture.msg_id), fixture.missing, &rejected), Status::InvalidArgument);
+    }
+  }
+}
+
+TEST(protocol_codec_kotlin_wire_replay) {
+  // 为什么单独一条：R-05 的证伪实验要证明「Kotlin 造出来的字节真的送进 native 解码器」。
+  // Android 单测把 FileMsg/FileBrowseMsg/FileOpsMsg 构造的报文写到
+  // apps/android/app/build/wire-kotlin/（同一台机器先跑单测、再跑 ctest）。
+  // CI 的 android-unit 与 native-* 是独立 job，native 车道没有这份产物——这里如实跳过；
+  // 上面那条 wire 夹具用例在两条车道都跑，不依赖 Kotlin 的构建产物。
+  const std::filesystem::path dir =
+      std::filesystem::path(NYCDESK_REPO_ROOT) / "apps/android/app/build/wire-kotlin";
+  const std::vector<std::filesystem::path> files = ListFixtureFiles(dir);
+  if (files.empty()) {
+    std::fprintf(stdout, "  (跳过：%s 不存在；先跑 Android 单测再跑这条)\n", dir.string().c_str());
+    return;
+  }
+  for (const auto& file : files) {
+    WireFixture fixture;
+    const std::filesystem::path metadata =
+        std::filesystem::path(NYCDESK_FIXTURE_DIR) / "kotlin" / file.filename();
+    if (!LoadWireFixture(metadata, &fixture)) {
+      std::fprintf(stdout, "  (Kotlin 报文 %s 没有同名夹具)\n", file.filename().string().c_str());
+    }
+    CHECK(LoadWireFixture(metadata, &fixture));
+    if (!LoadWireFixture(metadata, &fixture)) {
+      continue;
+    }
+    const std::string wire = ReadPath(file);
+    CHECK(!wire.empty());
+    if (wire.empty()) {
+      continue;
+    }
+    Message message;
+    const Status status = DecodeMessage(static_cast<MsgID>(fixture.msg_id), wire, &message);
+    if (!nycdesk::IsOk(status)) {
+      std::fprintf(stdout, "  (Kotlin 报文 %s 解码失败 status=%s，JSON=%s)\n",
+                   file.filename().string().c_str(), nycdesk::StatusName(status), wire.c_str());
+    }
+    CHECK(nycdesk::IsOk(status));
   }
 }
 

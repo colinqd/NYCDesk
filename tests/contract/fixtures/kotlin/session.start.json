@@ -1,0 +1,39 @@
+{
+  "message": "start",
+  "namespace": "session",
+  "msg_id": 4,
+  "type": "Start",
+  "required": [
+    "session_id",
+    "role",
+    "profile"
+  ],
+  "enum_fields": {
+    "role": {
+      "enum": "Role",
+      "wire": [
+        "Host",
+        "Client"
+      ],
+      "value": "Host"
+    },
+    "profile": {
+      "enum": "ProfileId",
+      "wire": [
+        "Office",
+        "Cad"
+      ],
+      "value": "Office"
+    }
+  },
+  "valid": {
+    "session_id": "wire",
+    "role": "Host",
+    "profile": "Office"
+  },
+  "missing": {
+    "session_id": "wire",
+    "role": "Host"
+  },
+  "missing_key": "profile"
+}

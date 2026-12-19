@@ -1,0 +1,19 @@
+{
+  "message": "text",
+  "namespace": "session",
+  "msg_id": 12,
+  "type": "Text",
+  "required": [
+    "text",
+    "seq"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "text": "wire",
+    "seq": 0
+  },
+  "missing": {
+    "text": "wire"
+  },
+  "missing_key": "seq"
+}

@@ -1,0 +1,17 @@
+{
+  "message": "lookup_reply",
+  "namespace": "signaling",
+  "msg_id": 109,
+  "type": "SignalingLookupReply",
+  "required": [
+    "device"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "device": {
+      "device_id": "wire"
+    }
+  },
+  "missing": {},
+  "missing_key": "device"
+}

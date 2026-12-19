@@ -1,0 +1,15 @@
+{
+  "message": "audio_stop",
+  "namespace": "session",
+  "msg_id": 40,
+  "type": "AudioStop",
+  "required": [
+    "audio_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "audio_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "audio_id"
+}

@@ -295,6 +295,8 @@ target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscr
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/contract/fixtures"
+  # R-05：Kotlin 单测把构造出的报文写到仓库内的 build 目录，native 侧跨语言回放要能找到它。
+  NYCDESK_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
   # 三端坐标一致性的用例文件：路径由 CMake 传绝对路径，测试里不写死盘符。
   NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
   # 配对码取值向量：Go 侧读的是同一个文件的相对路径，C++ 侧由 CMake 给绝对路径。

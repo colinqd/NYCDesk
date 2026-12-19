@@ -1,0 +1,36 @@
+{
+  "message": "unlock_ack",
+  "namespace": "session",
+  "msg_id": 21,
+  "type": "UnlockAck",
+  "required": [
+    "action",
+    "seq",
+    "ok"
+  ],
+  "enum_fields": {
+    "action": {
+      "enum": "ControlAction",
+      "wire": [
+        "LockScreen",
+        "PrivacyScreen",
+        "LockState",
+        "Unlock",
+        "UnlockServiceGet",
+        "UnlockServiceSet",
+        "UnlockServiceState"
+      ],
+      "value": "LockScreen"
+    }
+  },
+  "valid": {
+    "action": "LockScreen",
+    "seq": 0,
+    "ok": false
+  },
+  "missing": {
+    "action": "LockScreen",
+    "seq": 0
+  },
+  "missing_key": "ok"
+}

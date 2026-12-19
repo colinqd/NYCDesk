@@ -1,0 +1,15 @@
+{
+  "message": "punch_reply",
+  "namespace": "signaling",
+  "msg_id": 114,
+  "type": "SignalingPunchReply",
+  "required": [
+    "session_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "session_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "session_id"
+}

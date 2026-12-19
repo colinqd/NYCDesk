@@ -24,6 +24,7 @@ Stage A 的第一版只比对「消息 ID 个数」与「错误码条目数」�
  10. schema_rev 上限：不得超过 `rules.toml [contract].schema_rev_max`；
  11. schema v3（双向互控 W1）：grant 消息 / capability_prefixes / 媒体头 20 字节与 3 个新 offset /
      input 归一化必填 / deprecated 字段不得出现在写入样例 / start.roles 取值域 / 新 4 错误码；
+ 12. wire 夹具（R-05）：`tests/contract/fixtures/kotlin/` 的 required 键集/枚举/最小合法实例/缺键反例与 TOML 逐条一致；
 
 独立性要求（防止生成器自证）
 ----------------------------
@@ -39,6 +40,7 @@ TOML 类型 → 各语言类型的独立映射（`go_type/cpp_type/dart_type`）
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -56,8 +58,9 @@ GEN_DIRS = (
     Path("server/signaling/internal/protocol"),
     Path("native/common/include/nycdesk"),
     Path("apps/desktop_ui/lib/protocol/gen"),
+    Path("tests/contract/fixtures/kotlin"),
 )
-GEN_SUFFIXES = ("_gen.go", "_gen.hpp", "_gen.dart")
+GEN_SUFFIXES = ("_gen.go", "_gen.hpp", "_gen.dart", ".json")
 
 # --selftest 必须命中的契约夹具/场景（runall.py 的 EXPECTED_FIXTURES 与此一致）
 SELFTEST_FIXTURES = (
@@ -78,6 +81,8 @@ TAMPERED_FIXTURE = Path("tests/fixtures/violations/contract_tampered.hpp")
 REQUIRED_MISSING_FIXTURE = Path("tests/fixtures/violations/required_missing.json")
 V2_EARLY_FIXTURE = Path("tests/fixtures/violations/v2_field_early.hpp")
 CONTRACT_FIXTURE_DIR = Path("tests/contract/fixtures")
+# R-05：wire 夹具（每条消息的 required 键集 + 最小合法实例 + 缺键反例），由 emit_wire 产出。
+WIRE_FIXTURE_DIR = CONTRACT_FIXTURE_DIR / "kotlin"
 
 # v2-P2 字段登记表：字段名 -> 该字段被允许出现的最低 schema_rev。
 # 语义是「字段出现但 schema_rev 低于登记值 = 偷跑」；字段不出现 = 通过。
@@ -200,6 +205,14 @@ class ErrorSpec:
 
 
 @dataclass(frozen=True)
+class StructSpec:
+    """一个公共结构体（`[struct.<Name>]`）。"""
+
+    name: str
+    fields: tuple[FieldSpec, ...]
+
+
+@dataclass(frozen=True)
 class Expected:
     """契约期望全集（唯一来源：protocol/schema/*.toml）。"""
 
@@ -208,6 +221,7 @@ class Expected:
     enums: tuple[EnumSpec, ...]
     constants: tuple[ConstSpec, ...]
     errors: tuple[ErrorSpec, ...]
+    structs: tuple[StructSpec, ...] = ()
 
     @property
     def field_total(self) -> int:
@@ -266,8 +280,14 @@ def load_expected(root: Path) -> Expected:
         errors_toml = tomllib.load(handle)
 
     messages: list[MessageSpec] = []
-    for namespace in ("session", "signaling"):
-        for name, entry in protocol.get(namespace, {}).items():
+    # 与 emit_wire 同口径：protocol.toml 里除元数据表以外的每个命名空间都是消息表。
+    # 写死 session/signaling 会让「新增命名空间」的夹具生成、manifest 覆盖都照常，而这项
+    # 检查静默不检 —— 那正是 R-05 要消灭的那类缺口。
+    meta_tables = {"meta", "constants", "enums", "struct", "media"}
+    for namespace, entries in protocol.items():
+        if namespace in meta_tables or not isinstance(entries, dict):
+            continue
+        for name, entry in entries.items():
             raw_fields = entry.get("fields", {})
             fields = tuple(
                 FieldSpec(
@@ -310,12 +330,27 @@ def load_expected(root: Path) -> Expected:
             key=lambda item: item.id,
         )
     )
+    structs = tuple(
+        StructSpec(
+            name=name,
+            fields=tuple(
+                FieldSpec(
+                    name=field_name,
+                    type=str(spec["type"]),
+                    required=bool(spec.get("required", False)),
+                )
+                for field_name, spec in entry.get("fields", {}).items()
+            ),
+        )
+        for name, entry in protocol.get("struct", {}).items()
+    )
     return Expected(
         schema_rev=str(protocol["meta"]["schema_rev"]),
         messages=tuple(messages),
         enums=enums,
         constants=constants,
         errors=errors,
+        structs=structs,
     )
 
 
@@ -1033,6 +1068,217 @@ def check_required_struct_fields(
     return verdict("required_struct_fields", problems, "；".join(evidence))
 
 
+def wire_fixture_relative(message: MessageSpec) -> Path:
+    """wire 夹具路径：`<namespace>.<message>.json`（`session.error` 与 `signaling.error` 同名）。"""
+    return WIRE_FIXTURE_DIR / f"{message.namespace}.{message.name}.json"
+
+
+def camel_ident(text: str) -> str:
+    """snake_case -> PascalCase（与 schema 命名规则一致；本文件独立实现，不 import 生成器）。"""
+    return "".join(part[:1].upper() + part[1:] for part in text.split("_") if part)
+
+
+def message_type_name(namespace: str, name: str) -> str:
+    """生成物里的类型名：signaling 前缀是为了不与会话消息撞名（见 model.Message.type_name）。"""
+    base = camel_ident(name)
+    return f"Signaling{base}" if namespace == "signaling" else base
+
+
+WIRE_INT_RANGES: dict[str, tuple[int, int]] = {
+    "u8": (0, 2**8 - 1),
+    "u16": (0, 2**16 - 1),
+    "u32": (0, 2**32 - 1),
+    "u64": (0, 2**64 - 1),
+    "i16": (-2**15, 2**15 - 1),
+    "i32": (-2**31, 2**31 - 1),
+}
+
+
+def _wire_value_problems(
+    type_text: str,
+    value: object,
+    structs: dict[str, StructSpec],
+    enums: dict[str, tuple[str, ...]],
+    path: str,
+) -> list[str]:
+    """最小合法实例里的**值**是否与 schema 类型相符（不只比键集）。
+
+    为什么必须比值：夹具由生成器产出，只比键集的话把 `sources` 手改成 `[]`（required list
+    却为空）或把枚举值换成不存在的 wire 名仍然 PASS——那正是「夹具自己不自洽」。
+    """
+    if type_text in WIRE_INT_RANGES:
+        low, high = WIRE_INT_RANGES[type_text]
+        if isinstance(value, bool) or not isinstance(value, int) or value < low or value > high:
+            return [f"{path}={value!r} 不是 {type_text} 范围内的整数"]
+        return []
+    if type_text == "f32":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return [f"{path}={value!r} 不是数字（f32）"]
+        return []
+    if type_text == "bool":
+        return [] if isinstance(value, bool) else [f"{path}={value!r} 不是 bool"]
+    if type_text == "string":
+        if not isinstance(value, str) or not value:
+            return [f"{path}={value!r} 不是非空字符串"]
+        return []
+    if type_text == "bytes":
+        if not isinstance(value, str):
+            return [f"{path}={value!r} 不是 base64 字符串"]
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError):
+            return [f"{path}={value!r} 不是规范 base64"]
+        return [] if decoded else [f"{path} 的 bytes 不得为空"]
+    if type_text.startswith("enum:"):
+        name = type_text[len("enum:") :]
+        if name not in enums:
+            return [f"{path} 引用了未声明的枚举 {name}"]
+        return [] if value in enums[name] else [f"{path}={value!r} 不在 {name} 的 wire 取值里"]
+    if type_text.startswith("list<") and type_text.endswith(">"):
+        if not isinstance(value, list):
+            return [f"{path}={value!r} 不是数组"]
+        if not value:
+            return [f"{path} 是 required 列表，不得为空"]
+        problems: list[str] = []
+        for index, item in enumerate(value):
+            problems.extend(
+                _wire_value_problems(inner_type(type_text), item, structs, enums, f"{path}[{index}]")
+            )
+        return problems
+    struct = structs.get(type_text)
+    if struct is None:
+        return [f"{path} 引用了未声明的结构体 {type_text}"]
+    if not isinstance(value, dict):
+        return [f"{path}={value!r} 不是对象（{type_text}）"]
+    problems: list[str] = []
+    for field in struct.fields:
+        if not field.required:
+            continue
+        if field.name not in value:
+            problems.append(f"{path}.{field.name} 缺失（结构体 required 字段）")
+            continue
+        problems.extend(
+            _wire_value_problems(field.type, value[field.name], structs, enums, f"{path}.{field.name}")
+        )
+    return problems
+
+
+def inner_type(type_text: str) -> str:
+    """`list<T>` -> `T`（只解一层；schema 禁止嵌套 list）。"""
+    return type_text[len("list<") : -1]
+
+
+def _fixture_problems(
+    message: MessageSpec,
+    payload: object,
+    enums: dict[str, tuple[str, ...]],
+    structs: dict[str, StructSpec],
+) -> list[str]:
+    """单份夹具与 schema 的逐字段比对（期望值全部来自 tomllib 直读，不经过生成器）。"""
+    label = f"{message.namespace}.{message.name}"
+    if not isinstance(payload, dict):
+        return [f"{label} 夹具顶层必须是对象"]
+    problems: list[str] = []
+    if payload.get("message") != message.name or payload.get("namespace") != message.namespace:
+        problems.append(f"{label} 夹具头 {payload.get('namespace')}.{payload.get('message')} 与 schema 不符")
+    if payload.get("msg_id") != message.id:
+        problems.append(f"{label} msg_id={payload.get('msg_id')!r} != {message.id}")
+    want_type = message_type_name(message.namespace, message.name)
+    if payload.get("type") != want_type:
+        problems.append(f"{label} type={payload.get('type')!r} != {want_type}")
+
+    required = [field.name for field in message.fields if field.required]
+    if payload.get("required") != required:
+        problems.append(f"{label} required={payload.get('required')!r} != schema {required!r}")
+
+    valid = payload.get("valid")
+    valid_keys = sorted(valid) if isinstance(valid, dict) else valid
+    if not isinstance(valid, dict) or valid_keys != sorted(required):
+        problems.append(f"{label} valid 的键集 {valid_keys!r} != required {sorted(required)!r}")
+
+    missing = payload.get("missing")
+    missing_key = payload.get("missing_key")
+    if required:
+        want_key = required[-1]
+        if missing_key != want_key:
+            problems.append(f"{label} missing_key={missing_key!r} != 最后一个必填键 {want_key!r}")
+        missing_keys = sorted(missing) if isinstance(missing, dict) else missing
+        if not isinstance(missing, dict) or missing_keys != sorted(required[:-1]):
+            problems.append(f"{label} missing 反例的键集 {missing_keys!r} != required-{{{want_key}}}")
+        elif isinstance(valid, dict):
+            for key, value in missing.items():
+                if valid.get(key) != value:
+                    problems.append(f"{label} missing.{key} 与 valid 的值不同（反例只该少一个键）")
+    elif missing is not None or missing_key is not None:
+        problems.append(f"{label} 没有必填键时 missing/missing_key 必须为 null")
+
+    if isinstance(valid, dict) and valid_keys == sorted(required):
+        by_name = {field.name: field for field in message.fields}
+        for key, value in valid.items():
+            problems.extend(
+                _wire_value_problems(by_name[key].type, value, structs, enums, f"{label}.valid.{key}")
+            )
+
+    enum_fields = payload.get("enum_fields")
+    wanted = {
+        field.name: field.type[len("enum:") :] for field in message.fields if field.type.startswith("enum:")
+    }
+    enum_keys = sorted(enum_fields) if isinstance(enum_fields, dict) else enum_fields
+    if not isinstance(enum_fields, dict) or enum_keys != sorted(wanted):
+        problems.append(f"{label} enum_fields 的键集 {enum_keys!r} != schema 枚举字段 {sorted(wanted)!r}")
+    else:
+        for field_name, enum_name in wanted.items():
+            entry = enum_fields[field_name]
+            values = enums.get(enum_name)
+            if values is None:
+                problems.append(f"{label} 引用了未声明的枚举 {enum_name}")
+                continue
+            if not isinstance(entry, dict):
+                problems.append(f"{label} enum_fields.{field_name} 必须是对象")
+                continue
+            if entry.get("enum") != enum_name or list(entry.get("wire", [])) != list(values):
+                problems.append(f"{label} enum_fields.{field_name} 的枚举名/取值表与 schema 不符")
+            elif entry.get("value") not in values:
+                problems.append(
+                    f"{label} enum_fields.{field_name}.value={entry.get('value')!r} 不在 {enum_name} 的 wire 取值里"
+                )
+            elif isinstance(valid, dict) and field_name in valid and valid[field_name] != entry.get("value"):
+                problems.append(
+                    f"{label} valid.{field_name}={valid[field_name]!r} "
+                    f"!= enum_fields 声明的最小值 {entry.get('value')!r}"
+                )
+    return problems
+
+
+def check_wire_fixtures(root: Path, expected: Expected) -> Check:
+    """wire 夹具一致性（R-05）：required 键集 / 枚举 wire 名 / 最小合法实例 / 缺键反例。
+
+    夹具由 `protocol/codegen/emit_wire.py` 产出，`gen.py --check` 已做字节级比对；这里再
+    **独立**用 tomllib 重算一遍，防止「生成器写错了夹具，再由同一张表把自己判成 ok」。
+    消费侧：Kotlin `WireContractTest` 断言构造的 JSON 键集 ⊇ required，native
+    `protocol_codec_wire_fixtures` 喂 `Decode<Msg>Ex`（缺键反例必须 InvalidArgument）。
+    """
+    if not expected.messages:
+        return Check("wire_fixtures", True, "schema 中没有消息（空集，断言不适用）")
+    enums = {spec.name: spec.values for spec in expected.enums}
+    structs = {spec.name: spec for spec in expected.structs}
+    problems: list[str] = []
+    for message in expected.messages:
+        relative = wire_fixture_relative(message)
+        path = root / relative
+        if not path.is_file():
+            problems.append(f"缺少夹具 {relative.as_posix()}")
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            problems.append(f"{relative.as_posix()} 不是合法 JSON：{exc}")
+            continue
+        problems.extend(_fixture_problems(message, payload, enums, structs))
+    detail = f"{len(expected.messages)} 条消息的 required 键集/枚举/最小实例/缺键反例与 schema 一致"
+    return verdict("wire_fixtures", problems, detail)
+
+
 def _v2_scan(texts: dict[str, str], current_rev: int, registry: dict[str, int] | None = None) -> Check:
     """在给定文本集合里找 v2-P2 登记字段；出现且 schema_rev 低于登记值 = 偷跑。"""
     registry = V2_FIELD_MIN_SCHEMA_REV if registry is None else registry
@@ -1511,7 +1757,13 @@ def check_manifest(root: Path, manifest_path: Path, expected_rev: str, header: s
         )
     )
 
-    bad_header = [path.relative_to(root).as_posix() for path in generated_files(root) if not header_ok(path, header)]
+    # JSON 夹具不能写注释，生成标记由 manifest 的 sha256 与 `gen.py --check` 的字节级比对承担；
+    # 这里只对代码生成物断言首行（手加一个未登记的 .json 会先被 manifest_coverage 判红）。
+    bad_header = [
+        path.relative_to(root).as_posix()
+        for path in generated_files(root)
+        if path.suffix != ".json" and not header_ok(path, header)
+    ]
     checks.append(
         Check(
             "generated_header",
@@ -1577,6 +1829,7 @@ def run_checks(
     checks.extend(check_errors(artifacts, expected))
     # P1-11 新增：required 结构体字段 / v2 字段防偷跑 / schema_rev 上限（只做加法）
     checks.append(check_required_struct_fields(root, expected, artifacts))
+    checks.append(check_wire_fixtures(root, expected))
     checks.append(check_v2_guard(root, expected, artifacts))
     checks.append(check_schema_rev_cap(expected, rules, schema_rev_override))
     # schema v3（W1）：7 项专项契约断言

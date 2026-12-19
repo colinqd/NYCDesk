@@ -1,0 +1,27 @@
+{
+  "message": "keyframe_request",
+  "namespace": "session",
+  "msg_id": 7,
+  "type": "KeyframeRequest",
+  "required": [
+    "reason"
+  ],
+  "enum_fields": {
+    "reason": {
+      "enum": "KeyframeReason",
+      "wire": [
+        "Start",
+        "Gap",
+        "Nack",
+        "UserRequest",
+        "Recovery"
+      ],
+      "value": "Start"
+    }
+  },
+  "valid": {
+    "reason": "Start"
+  },
+  "missing": {},
+  "missing_key": "reason"
+}

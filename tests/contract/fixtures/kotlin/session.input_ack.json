@@ -1,0 +1,15 @@
+{
+  "message": "input_ack",
+  "namespace": "session",
+  "msg_id": 14,
+  "type": "InputAck",
+  "required": [
+    "seq"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "seq": 0
+  },
+  "missing": {},
+  "missing_key": "seq"
+}

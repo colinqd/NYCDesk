@@ -1,0 +1,15 @@
+{
+  "message": "cursor",
+  "namespace": "session",
+  "msg_id": 42,
+  "type": "Cursor",
+  "required": [
+    "seq"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "seq": 0
+  },
+  "missing": {},
+  "missing_key": "seq"
+}

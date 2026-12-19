@@ -1,0 +1,15 @@
+{
+  "message": "register_reply",
+  "namespace": "signaling",
+  "msg_id": 108,
+  "type": "SignalingRegisterReply",
+  "required": [
+    "device_id"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "device_id": "wire"
+  },
+  "missing": {},
+  "missing_key": "device_id"
+}

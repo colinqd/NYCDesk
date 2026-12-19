@@ -1,0 +1,28 @@
+{
+  "message": "cursor_fallback",
+  "namespace": "session",
+  "msg_id": 45,
+  "type": "CursorFallback",
+  "required": [
+    "baked",
+    "reason"
+  ],
+  "enum_fields": {
+    "reason": {
+      "enum": "CursorFallbackReason",
+      "wire": [
+        "IdleTimeout",
+        "SendFailed"
+      ],
+      "value": "IdleTimeout"
+    }
+  },
+  "valid": {
+    "baked": false,
+    "reason": "IdleTimeout"
+  },
+  "missing": {
+    "baked": false
+  },
+  "missing_key": "reason"
+}

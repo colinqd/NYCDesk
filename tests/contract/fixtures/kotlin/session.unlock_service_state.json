@@ -1,0 +1,39 @@
+{
+  "message": "unlock_service_state",
+  "namespace": "session",
+  "msg_id": 24,
+  "type": "UnlockServiceState",
+  "required": [
+    "action",
+    "seq",
+    "running",
+    "available"
+  ],
+  "enum_fields": {
+    "action": {
+      "enum": "ControlAction",
+      "wire": [
+        "LockScreen",
+        "PrivacyScreen",
+        "LockState",
+        "Unlock",
+        "UnlockServiceGet",
+        "UnlockServiceSet",
+        "UnlockServiceState"
+      ],
+      "value": "LockScreen"
+    }
+  },
+  "valid": {
+    "action": "LockScreen",
+    "seq": 0,
+    "running": false,
+    "available": false
+  },
+  "missing": {
+    "action": "LockScreen",
+    "seq": 0,
+    "running": false
+  },
+  "missing_key": "available"
+}

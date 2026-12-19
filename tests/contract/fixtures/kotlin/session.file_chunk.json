@@ -1,0 +1,25 @@
+{
+  "message": "file_chunk",
+  "namespace": "session",
+  "msg_id": 29,
+  "type": "FileChunk",
+  "required": [
+    "transfer_id",
+    "offset",
+    "data",
+    "crc32c"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "offset": 0,
+    "data": "AA==",
+    "crc32c": 0
+  },
+  "missing": {
+    "transfer_id": "wire",
+    "offset": 0,
+    "data": "AA=="
+  },
+  "missing_key": "crc32c"
+}

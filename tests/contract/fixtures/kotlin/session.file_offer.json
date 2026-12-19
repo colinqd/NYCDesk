@@ -1,0 +1,28 @@
+{
+  "message": "file_offer",
+  "namespace": "session",
+  "msg_id": 26,
+  "type": "FileOffer",
+  "required": [
+    "transfer_id",
+    "direction",
+    "name",
+    "size",
+    "sha256"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "direction": "wire",
+    "name": "wire",
+    "size": 0,
+    "sha256": "AA=="
+  },
+  "missing": {
+    "transfer_id": "wire",
+    "direction": "wire",
+    "name": "wire",
+    "size": 0
+  },
+  "missing_key": "sha256"
+}

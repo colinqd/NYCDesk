@@ -1,0 +1,11 @@
+{
+  "message": "camera_start",
+  "namespace": "session",
+  "msg_id": 33,
+  "type": "CameraStart",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

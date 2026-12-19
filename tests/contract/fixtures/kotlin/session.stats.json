@@ -1,0 +1,11 @@
+{
+  "message": "stats",
+  "namespace": "session",
+  "msg_id": 8,
+  "type": "Stats",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

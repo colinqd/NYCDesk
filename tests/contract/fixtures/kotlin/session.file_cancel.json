@@ -1,0 +1,19 @@
+{
+  "message": "file_cancel",
+  "namespace": "session",
+  "msg_id": 31,
+  "type": "FileCancel",
+  "required": [
+    "transfer_id",
+    "reason"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "reason": "wire"
+  },
+  "missing": {
+    "transfer_id": "wire"
+  },
+  "missing_key": "reason"
+}

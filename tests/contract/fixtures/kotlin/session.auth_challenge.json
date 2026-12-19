@@ -1,0 +1,22 @@
+{
+  "message": "auth_challenge",
+  "namespace": "session",
+  "msg_id": 2,
+  "type": "AuthChallenge",
+  "required": [
+    "method",
+    "salt",
+    "iterations"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "method": "wire",
+    "salt": "AA==",
+    "iterations": 0
+  },
+  "missing": {
+    "method": "wire",
+    "salt": "AA=="
+  },
+  "missing_key": "iterations"
+}

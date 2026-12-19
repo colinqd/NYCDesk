@@ -1,0 +1,31 @@
+{
+  "message": "file_reject",
+  "namespace": "session",
+  "msg_id": 28,
+  "type": "FileReject",
+  "required": [
+    "transfer_id",
+    "reason"
+  ],
+  "enum_fields": {
+    "reason": {
+      "enum": "FileRejectReason",
+      "wire": [
+        "NoSpace",
+        "Denied",
+        "Busy",
+        "TooLarge",
+        "Unsupported"
+      ],
+      "value": "NoSpace"
+    }
+  },
+  "valid": {
+    "transfer_id": "wire",
+    "reason": "NoSpace"
+  },
+  "missing": {
+    "transfer_id": "wire"
+  },
+  "missing_key": "reason"
+}

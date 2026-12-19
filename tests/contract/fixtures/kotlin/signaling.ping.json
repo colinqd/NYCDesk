@@ -1,0 +1,15 @@
+{
+  "message": "ping",
+  "namespace": "signaling",
+  "msg_id": 106,
+  "type": "SignalingPing",
+  "required": [
+    "nonce"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "nonce": 0
+  },
+  "missing": {},
+  "missing_key": "nonce"
+}

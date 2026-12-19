@@ -1,0 +1,29 @@
+{
+  "message": "hello",
+  "namespace": "session",
+  "msg_id": 1,
+  "type": "Hello",
+  "required": [
+    "version",
+    "platform"
+  ],
+  "enum_fields": {
+    "platform": {
+      "enum": "Platform",
+      "wire": [
+        "Windows",
+        "Linux",
+        "Android"
+      ],
+      "value": "Windows"
+    }
+  },
+  "valid": {
+    "version": 0,
+    "platform": "Windows"
+  },
+  "missing": {
+    "version": 0
+  },
+  "missing_key": "platform"
+}

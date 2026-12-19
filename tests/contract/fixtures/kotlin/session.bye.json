@@ -1,0 +1,11 @@
+{
+  "message": "bye",
+  "namespace": "session",
+  "msg_id": 9,
+  "type": "Bye",
+  "required": [],
+  "enum_fields": {},
+  "valid": {},
+  "missing": null,
+  "missing_key": null
+}

@@ -1,0 +1,37 @@
+{
+  "message": "file_move",
+  "namespace": "session",
+  "msg_id": 52,
+  "type": "FileMove",
+  "required": [
+    "from",
+    "to",
+    "reply",
+    "ok",
+    "mode"
+  ],
+  "enum_fields": {
+    "mode": {
+      "enum": "FileMoveMode",
+      "wire": [
+        "Rename",
+        "CopyDelete"
+      ],
+      "value": "Rename"
+    }
+  },
+  "valid": {
+    "from": "wire",
+    "to": "wire",
+    "reply": false,
+    "ok": false,
+    "mode": "Rename"
+  },
+  "missing": {
+    "from": "wire",
+    "to": "wire",
+    "reply": false,
+    "ok": false
+  },
+  "missing_key": "mode"
+}

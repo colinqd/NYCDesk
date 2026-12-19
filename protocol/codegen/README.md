@@ -13,6 +13,7 @@
 | `emit_cpp.py` | `native/common/include/nycdesk/{protocol,errors}_gen.hpp`（结构体/枚举/常量/媒体包头 pack-unpack）+ `protocol_codec_gen.hpp`（`Decode<X>/Encode<X>`、`DecodeMessage/EncodeMessage`；P1-2 起） |
 | `emit_dart.py` | `apps/desktop_ui/lib/protocol/gen/{messages,errors}_gen.dart`（含 JSON 绑定） |
 | `emit_profiles.py` | `nycdesk/profiles_gen.hpp` + `apps/desktop_ui/lib/protocol/gen/profiles_gen.dart` + Go 的 profile 片段（拼进 `consts_gen.go`） |
+| `emit_wire.py` | `tests/contract/fixtures/kotlin/<ns>.<msg>.json`：每条消息的 required 键集 + 枚举 wire 名 + 最小合法实例 + 缺键反例（Kotlin 与 native 共用的 wire 契约夹具，R-05） |
 
 > 为什么 Go 没有 `profiles_gen.go`：任务书 §1 A4 冻结的 Go 生成物是 `{messages,errors,consts,enums}_gen.go`
 > 四个文件，profile 表以 `ProfileParams` 的形式落在 `consts_gen.go`，由 `emit_profiles.go_block()` 产出。
@@ -23,6 +24,7 @@
 python protocol/codegen/gen.py                 # 写入（仅内容变化时落盘）
 python protocol/codegen/gen.py --check         # 零漂移才 exit 0；有漂移 -> 打印文件名 + exit 1
 python protocol/codegen/gen.py --out /tmp/x    # 生成到指定根目录（用于对比/试算）
+python protocol/codegen/gen.py --emit-wire-fixtures  # 只刷新 wire 契约夹具（调试用；夹具默认随全量产出）
 ```
 
 退出码：`0` 正常 / `1` 漂移（`--check`）/ `2` schema 错误（会先打印**全部**问题，不 fail-fast）。
@@ -46,6 +48,7 @@ python protocol/codegen/gen.py --out /tmp/x    # 生成到指定根目录（用�
 ```
 
 `tools/ci/contract_check.py` 会逐文件断言该行存在，并校验 `manifest.json` 的 sha256——手改任何生成物都会判红。
+JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `gen.py --check` 的字节级比对承担（`generated_header` 只查代码生成物）。
 
 ## 校验规则（`model.validate()`，一次返回全部问题）
 

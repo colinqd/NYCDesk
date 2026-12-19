@@ -1,0 +1,27 @@
+{
+  "message": "audio_state",
+  "namespace": "session",
+  "msg_id": 41,
+  "type": "AudioState",
+  "required": [
+    "state"
+  ],
+  "enum_fields": {
+    "state": {
+      "enum": "AudioStreamState",
+      "wire": [
+        "Starting",
+        "Streaming",
+        "Stopped",
+        "Denied",
+        "Error"
+      ],
+      "value": "Starting"
+    }
+  },
+  "valid": {
+    "state": "Starting"
+  },
+  "missing": {},
+  "missing_key": "state"
+}

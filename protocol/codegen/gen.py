@@ -31,6 +31,7 @@ import emit_cpp  # noqa: E402
 import emit_dart  # noqa: E402
 import emit_go  # noqa: E402
 import emit_profiles  # noqa: E402
+import emit_wire  # noqa: E402
 import model  # noqa: E402
 
 MANIFEST_REL = Path("protocol/gen/manifest.json")
@@ -39,8 +40,9 @@ GENERATED_DIRS = (
     Path("server/signaling/internal/protocol"),
     Path("native/common/include/nycdesk"),
     Path("apps/desktop_ui/lib/protocol/gen"),
+    emit_wire.FIXTURE_DIR,
 )
-GENERATED_SUFFIXES = ("_gen.go", "_gen.hpp", "_gen.dart")
+GENERATED_SUFFIXES = ("_gen.go", "_gen.hpp", "_gen.dart", ".json")
 
 EXIT_OK = 0
 EXIT_DRIFT = 1
@@ -52,9 +54,9 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def build_outputs(schema: model.Schema, repo_root: Path) -> dict[Path, str]:
-    """汇总四个生成器的输出 + manifest。返回 {仓库相对路径: 内容}。"""
+    """汇总五个生成器（含 wire 夹具）的输出 + manifest。返回 {仓库相对路径: 内容}。"""
     files: dict[Path, str] = {}
-    for module in (emit_go, emit_cpp, emit_dart, emit_profiles):
+    for module in (emit_go, emit_cpp, emit_dart, emit_profiles, emit_wire):
         for path, content in module.emit(schema).items():
             if path in files:
                 raise model.SchemaError(path, "", f"生成器重复产出同一文件（模块 {module.__name__}）")
@@ -98,8 +100,12 @@ def _expected_content(content: str) -> bytes:
     return content.replace("\r\n", "\n").encode("utf-8")
 
 
-def find_drift(root: Path, files: dict[Path, str]) -> list[str]:
-    """返回漂移列表（missing / changed / stale），空列表表示零漂移。"""
+def find_drift(root: Path, files: dict[Path, str], known: dict[Path, str] | None = None) -> list[str]:
+    """返回漂移列表（missing / changed / stale），空列表表示零漂移。
+
+    `known` 是「全部生成物」的集合：`--emit-wire-fixtures` 会把比对面收窄到夹具，
+    但孤儿文件必须仍按全量算，否则其余生成物会被误报成 stale。
+    """
     problems: list[str] = []
     for path, content in files.items():
         target = root / path
@@ -108,7 +114,7 @@ def find_drift(root: Path, files: dict[Path, str]) -> list[str]:
             continue
         if _lf_bytes(target.read_bytes()) != _expected_content(content):
             problems.append(f"changed  {path.as_posix()}")
-    for orphan in _find_orphans(root, files):
+    for orphan in _find_orphans(root, known if known is not None else files):
         problems.append(f"stale    {orphan}")
     return problems
 
@@ -155,6 +161,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--check", action="store_true", help="只校验是否与源码一致（有漂移 exit 1）")
     parser.add_argument("--out", default=None, help="输出根目录（默认仓库根）")
     parser.add_argument("--quiet", action="store_true", help="只输出错误")
+    parser.add_argument(
+        "--emit-wire-fixtures",
+        action="store_true",
+        help="只处理 tests/contract/fixtures/kotlin 下的 wire 契约夹具（调试/单跑夹具时用）",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -173,9 +184,14 @@ def main(argv: list[str]) -> int:
             print(f"  - {problem}", file=sys.stderr)
         return EXIT_SCHEMA
 
-    files = build_outputs(schema, repo_root)
+    all_files = build_outputs(schema, repo_root)
+    files = all_files
+    if args.emit_wire_fixtures:
+        # 夹具默认随其余生成物一起产出（manifest 与 --check 才管得住它们）；这个开关只是
+        # 把落盘/比对面收窄到夹具，给「只想刷新夹具」的人一条不需要重写代码生成物的路。
+        files = {path: text for path, text in files.items() if path.parent == emit_wire.FIXTURE_DIR}
     if args.check:
-        drift = find_drift(out_root, files)
+        drift = find_drift(out_root, files, all_files)
         if drift:
             print(f"codegen drift detected ({len(drift)} file(s)):", file=sys.stderr)
             for item in drift:

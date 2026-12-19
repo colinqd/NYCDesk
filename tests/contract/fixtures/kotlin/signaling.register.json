@@ -1,0 +1,19 @@
+{
+  "message": "register",
+  "namespace": "signaling",
+  "msg_id": 101,
+  "type": "SignalingRegister",
+  "required": [
+    "device_id",
+    "pub_key"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "device_id": "wire",
+    "pub_key": "AA=="
+  },
+  "missing": {
+    "device_id": "wire"
+  },
+  "missing_key": "pub_key"
+}
