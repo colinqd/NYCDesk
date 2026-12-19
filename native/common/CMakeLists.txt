@@ -72,6 +72,8 @@ add_library(nycdesk_common STATIC
   # 会话控制（schema_rev 12）：锁屏/隐私遮罩的会话级状态机。平台后端由壳注入，
   # 所以这一份在 MinGW 单测里也能编、能用假后端钉住「会话结束一定撤掉」这条不变量。
   src/session/session_control.cpp
+  # 自动解锁（功能 2）的触发策略：纯判断，平台层报事实（凭据/服务状态）。
+  src/session/auto_unlock.cpp
   src/session/srp_handshake.cpp
   # 双向文件互传（schema_rev 21）：发送端/接收端与传输层解耦（只依赖 MessageSink），
   # 窗口、CRC32C、续传、原子改名这些判据必须在 common 且有单测。

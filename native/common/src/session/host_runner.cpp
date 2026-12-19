@@ -48,6 +48,7 @@
 #include "nycdesk/session/audio_wire.hpp"
 #include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/session/camera_session.hpp"
+#include "nycdesk/session/auto_unlock.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/cursor_channel.hpp"
 #include "nycdesk/session/file_browse.hpp"
@@ -65,6 +66,12 @@
 namespace nycdesk {
 namespace session {
 namespace {
+
+// 自动解锁的**进程级**连续失败计数：宿主在同一个进程里可能重进 RunHost（壳重启/断线重连），
+// 计数必须跨会话延续 —— 跟着会话清零等于给远端一个「重连就能无限试口令」的入口。
+// 计的是「连续失败」：成功一次就清零（见 AutoUnlockPolicy::OnAttemptResult），
+// 所以按总次数算才会出现的「一天解锁成功 3 次之后第 4 次起静默失效」不会发生。
+std::atomic<int> g_auto_unlock_failures{0};
 
 using transport::Channel;
 using transport::Listener;
@@ -216,6 +223,16 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
     return UnlockResult::NotSupported;
   }
   return backend->UnlockSession(request.password, detail);
+}
+
+// 自动解锁的学习入口（功能 2）：与 PerformUnlock 同一个理由 —— 口令只经过这类小函数，
+// 不与会打印的行共处一个块。调用方只传「请求本身」，不把口令取出来命名。
+Status LearnAutoUnlockFromRequest(SessionControlBackend* backend, const protocol::Unlock& request,
+                                  std::string* detail) {
+  if (backend == nullptr) {
+    return Status::NotSupported;
+  }
+  return backend->LearnAutoUnlockPassword(request.password, detail);
 }
 
 }  // namespace
@@ -2673,6 +2690,73 @@ Status RunHost(const HostConfig& config) {
     }
   } lock_screen_stop_guard{active_lock_channel};
 
+  // ---- 自动解锁（功能 2）----
+  //
+  // 用户口径（2026-12-19）：开关默认关；开启后要**先手动远程解锁成功一次**才学得会口令，
+  // 设置页没有密码框。所以这里只做两件事：锁屏时按策略发起一次异步尝试；
+  // 手动解锁成功那一刻（见 SetUnlockHandler）把这次的口令学下来。
+  //
+  // 为什么要异步：一次解锁要等服务起助手进程、逐字符输入、再等 WTS 报解锁（最坏 30s）。
+  // 同步做会把会话循环卡住——视频、输入、心跳全部停，主控端看到的是「卡死」，而
+  // 实际只是我们在等登录界面。
+  session::AutoUnlockPolicy auto_unlock_policy(session::AutoUnlockPolicy::kDefaultFailureLimit,
+                                               &g_auto_unlock_failures);
+  std::thread auto_unlock_worker;
+  std::atomic<bool> auto_unlock_inflight{false};
+  const auto auto_unlock_on_locked = [&](const char* trigger) {
+    if (config.session_control == nullptr) {
+      return;
+    }
+    if (auto_unlock_inflight.load()) {
+      // 上一轮的解锁尝试还没收工（最坏 30s）。**不 join 后再起新的**：那会把会话循环
+      // 卡在这里，视频与输入全部停摆。跳过这一轮，让策略在下一轮锁屏再判。
+      std::printf("auto_unlock skip trigger=%s reason=busy\n", trigger);
+      std::fflush(stdout);
+      return;
+    }
+    const session::AutoUnlockState state = config.session_control->QueryAutoUnlock();
+    const session::AutoUnlockDecision decision = auto_unlock_policy.OnLocked(state);
+    if (!decision.attempt) {
+      std::printf("auto_unlock skip trigger=%s reason=%s enabled=%d learned=%d available=%d\n", trigger,
+          decision.reason, state.enabled ? 1 : 0, state.learned ? 1 : 0,
+          state.available ? 1 : 0);
+      std::fflush(stdout);
+      return;
+    }
+    if (auto_unlock_worker.joinable()) {
+      // 上一轮的线程已经结束（inflight 为 false 才会走到这里），join 只是回收句柄。
+      auto_unlock_worker.join();
+    }
+    auto_unlock_inflight.store(true);
+    session::SessionControlBackend* backend = config.session_control;
+    auto_unlock_worker = std::thread([backend, &auto_unlock_inflight, &auto_unlock_policy]() {
+      std::string detail;
+      const session::UnlockResult result = backend->AutoUnlockSession(&detail);
+      // 口令绝不在这里出现：AutoUnlockSession 的 detail 只写结论与原因。
+      std::printf("auto_unlock attempt=1 result=%s detail=%s failures=%d\n",
+                  session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
+                  auto_unlock_policy.consecutive_failures());
+      std::fflush(stdout);
+      // 预算只在**真的试过**之后才动：Busy = 闸门忙、这次根本没执行，记成失败
+      // 会让「手动正在解锁」白吃掉一次自动尝试机会。
+      auto_unlock_policy.OnAttemptResult(
+          result == session::UnlockResult::Busy
+              ? session::AutoUnlockAttemptResult::Skipped
+              : result == session::UnlockResult::Unlocked
+                    ? session::AutoUnlockAttemptResult::Unlocked
+                    : session::AutoUnlockAttemptResult::Failed);
+      auto_unlock_inflight.store(false);
+    });
+  };
+  struct AutoUnlockJoinGuard {
+    std::thread& worker;
+    ~AutoUnlockJoinGuard() {
+      if (worker.joinable()) {
+        worker.join();
+      }
+    }
+  } auto_unlock_join_guard{auto_unlock_worker};
+
   const auto pump_video = [&]() {
     ++pump_video_calls;
     if (video_done) {
@@ -4511,7 +4595,8 @@ Status RunHost(const HostConfig& config) {
   // 「点了没反应」时，用户能给的只有一句话，日志必须能直接回答是没收到、还是系统拒绝了、
   // 还是被拒绝在别处（err= 就是 GetLastError 的原文）。
   session.SetLockScreenHandler(
-      [&config](const protocol::LockScreen& request, protocol::LockScreenAck* ack) {
+      [&config, &auto_unlock_policy](const protocol::LockScreen& request,
+                                    protocol::LockScreenAck* ack) {
         std::printf("session_lock requested seq=%u\n", request.seq);
         std::fflush(stdout);
         std::uint32_t os_error = 0;
@@ -4522,6 +4607,9 @@ Status RunHost(const HostConfig& config) {
         ack->lock_error = os_error;
         if (IsOk(locked)) {
           std::printf("session_lock ok seq=%u\n", request.seq);
+          // 这一轮锁屏是主控端点出来的：自动解锁（如果开着）不许立刻把它撤销，
+          // 否则功能 3 与功能 2 互相打架，用户看到的是「点了锁屏又自己开了」。
+          auto_unlock_policy.SuppressNextLock();
         } else {
           ack->error_code = config.session_control == nullptr
                                 ? std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))
@@ -4608,6 +4696,10 @@ Status RunHost(const HostConfig& config) {
       case UnlockResult::NotSupported:
         code = protocol::ErrorCode::CapabilityUnsupported;
         break;
+      case UnlockResult::Busy:
+        // 另一次解锁正在进行：带上平台层那句「请稍后重试」，让用户知道不是口令问题。
+        code = protocol::ErrorCode::UnlockFailed;
+        break;
     }
     if (!ack->ok) {
       ack->error_code = std::string(protocol::ErrorCodeName(code));
@@ -4616,6 +4708,17 @@ Status RunHost(const HostConfig& config) {
     }
     std::printf("session_unlock seq=%u result=%s ok=%d\n", request.seq, UnlockResultName(result),
                 ack->ok ? 1 : 0);
+
+    if (result == UnlockResult::Unlocked) {
+      // 学习（功能 2）：**只有解锁成功**才把这次的口令加密存下来。失败那次不写 ——
+      // 存一个错口令等于以后每次锁屏都去撞一次账户锁定策略。
+      // 捕获点就是这里：口令是会话层收到的、即将交给注入路径的那份，不新增任何钩子。
+      std::string learn_detail;
+      const Status learned = LearnAutoUnlockFromRequest(config.session_control, request, &learn_detail);
+      std::printf("session_unlock seq=%u auto_unlock_learn result=%s detail=%s\n", request.seq,
+                  IsOk(learned) ? "ok" : StatusName(learned),
+                  learn_detail.empty() ? "-" : learn_detail.c_str());
+    }
     std::fflush(stdout);
   });
 
@@ -4711,6 +4814,8 @@ Status RunHost(const HostConfig& config) {
       // 顺序不能反——起共享失败（服务没装/没有会话）时若没先锁上，口令会落到本机后端。
       input_router.SetLocked(true, nullptr);
       start_lock_screen_share();
+      // 自动解锁与共享并行：用户先看到登录画面，若存的口令可用，画面随后切回桌面。
+      auto_unlock_on_locked("session_start");
     }
   }
 
@@ -5708,7 +5813,9 @@ Status RunHost(const HostConfig& config) {
       if (lock_state_change == 1) {
         input_router.SetLocked(true, nullptr);
         start_lock_screen_share();
+        auto_unlock_on_locked("lock_event");
       } else {
+        auto_unlock_policy.OnUnlocked();
         stop_lock_screen_share("unlocked", true);
       }
     }

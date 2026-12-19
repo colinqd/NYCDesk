@@ -541,3 +541,28 @@ TEST(unlock_control_install_error_classes_are_distinct) {
   }
 }
 #endif  // _WIN32
+
+TEST(unlock_control_auto_unlock_verbs) {
+  // 自动解锁（功能 2）的 ctl 子命令：三个动词各自成型，拼错动词必须是用法错误而不是
+  // 静默落成 status（那会让用户以为「已经打开了」）。
+  const ControlRequest status = ParseClient({"auto-unlock", "status", "--json"});
+  CHECK_EQ(static_cast<int>(status.command), static_cast<int>(ControlCommand::AutoUnlockStatus));
+  CHECK(status.json);
+
+  const ControlRequest on = ParseClient({"auto-unlock", "on"});
+  CHECK_EQ(static_cast<int>(on.command), static_cast<int>(ControlCommand::AutoUnlockOn));
+  CHECK(on.auto_unlock_enabled);
+  CHECK(!on.json);
+
+  const ControlRequest off = ParseClient({"auto-unlock", "off", "--json"});
+  CHECK_EQ(static_cast<int>(off.command), static_cast<int>(ControlCommand::AutoUnlockOff));
+  CHECK(!off.auto_unlock_enabled);
+  CHECK(off.json);
+
+  CHECK_EQ(static_cast<int>(ParseClient({"auto-unlock", "maybe"}).command),
+           static_cast<int>(ControlCommand::Invalid));
+  CHECK_EQ(static_cast<int>(ParseClient({"auto-unlock"}).command),
+           static_cast<int>(ControlCommand::Invalid));
+  CHECK_EQ(static_cast<int>(ParseClient({"auto-unlock", "on", "--bogus"}).command),
+           static_cast<int>(ControlCommand::Invalid));
+}

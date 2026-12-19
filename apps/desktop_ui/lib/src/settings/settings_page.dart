@@ -113,6 +113,12 @@ class _SettingsPageState extends State<SettingsPage> {
   UnlockInstallResult? _unlockInstallResult;
   bool _serviceBusy = false;
 
+  // 自动解锁（功能 2）：只有开关与状态行，**没有密码框** —— 口令由宿主在第一次成功的
+  // 远程解锁时自己学走（用户 2026-12-19 口径）。
+  AutoUnlockStatus? _autoUnlock;
+  String? _autoUnlockMessage;
+  bool _autoUnlockBusy = false;
+
   @override
   void initState() {
     super.initState();
@@ -120,6 +126,7 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_loadTrust());
     unawaited(_loadIdentity());
     unawaited(_loadUnlockService());
+    unawaited(_loadAutoUnlock());
   }
 
   @override
@@ -335,6 +342,37 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _loadAutoUnlock() async {
+    final UnlockServiceControl? controller = widget.unlockService;
+    if (controller == null) {
+      return;
+    }
+    final AutoUnlockStatus status = await controller.queryAutoUnlock();
+    if (mounted) {
+      setState(() => _autoUnlock = status);
+    }
+  }
+
+  Future<void> _setAutoUnlock(bool enable) async {
+    final UnlockServiceControl? controller = widget.unlockService;
+    if (controller == null) {
+      return;
+    }
+    setState(() {
+      _autoUnlockBusy = true;
+      _autoUnlockMessage = null;
+    });
+    final AutoUnlockResult result = await controller.setAutoUnlock(enable);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _autoUnlockBusy = false;
+      _autoUnlock = result.status;
+      _autoUnlockMessage = result.ok ? null : result.message;
+    });
+  }
+
   Future<void> _setUnlockService(bool enable) async {
     final UnlockServiceControl? controller = widget.unlockService;
     if (controller == null) {
@@ -362,6 +400,8 @@ class _SettingsPageState extends State<SettingsPage> {
         _unlockMessage = result.message;
       }
     });
+    // 服务启停会改变「此刻能不能自动解锁」：状态行必须跟着变，不能停在旧值。
+    await _loadAutoUnlock();
   }
 
   /// 安装/重新授权：弹一次 UAC，把「用户点了否」与真正的失败分别显示。
@@ -392,6 +432,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (result != null && result.ok) {
       await _loadUnlockService();
     }
+    await _loadAutoUnlock();
   }
 
   @override
@@ -582,6 +623,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 style: theme.textTheme.bodySmall,
               ),
             ),
+          _buildAutoUnlockRow(theme, unlock),
           if (_unlockMessage != null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
@@ -629,6 +671,57 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
         ],
+      ],
+    );
+  }
+
+  /// 自动解锁（功能 2）：只有开关 + 状态行，没有密码框。
+  ///
+  /// 为什么这算「功能本身」而不是授权开关（AGENTS.md「被控端授权默认值」的例外）：
+  /// 它管的不是「让不让远端看/控」，而是「锁屏时要不要自动把已存的口令填进去」。
+  /// 没有它这个功能就不存在；而它的风险（配对码持有人连上即可进桌面）写进了交付声明。
+  Widget _buildAutoUnlockRow(ThemeData theme, UnlockServiceStatus? service) {
+    final AutoUnlockStatus? status = _autoUnlock;
+    final bool serviceUsable = service != null && service.manageable;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SwitchListTile(
+          key: const Key('settingsAutoUnlockSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('锁屏时自动输入已存密码'),
+          subtitle: Text(
+            status == null
+                ? '查询中…'
+                : '状态：${status.label} · 默认关闭，开启后需先手动解锁一次',
+            key: const Key('settingsAutoUnlockStatus'),
+          ),
+          value: status?.enabled ?? false,
+          // 服务没装/不可控时置灰：开了也不会生效，但**不要**悄悄把它改回 false。
+          onChanged: status == null || !serviceUsable || _autoUnlockBusy
+              ? null
+              : (bool value) => unawaited(_setAutoUnlock(value)),
+        ),
+        if (status != null && status.hint.isNotEmpty)
+          Text(
+            status.hint,
+            key: const Key('settingsAutoUnlockHint'),
+            style: theme.textTheme.bodySmall,
+          ),
+        if (status != null && !serviceUsable)
+          Text(
+            '自动解锁依赖远程解锁服务：先安装/启动上面的服务。',
+            style: theme.textTheme.bodySmall,
+          ),
+        if (_autoUnlockMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              _autoUnlockMessage!,
+              key: const Key('settingsAutoUnlockMessage'),
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
       ],
     );
   }

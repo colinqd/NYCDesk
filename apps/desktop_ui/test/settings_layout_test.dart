@@ -29,6 +29,12 @@ Future<void> _pumpFull(WidgetTester tester, {Size size = kTallSettingsWindow}) a
         output: '{"service":"running","running":true,"available":true,'
             '"reason":"正在运行"}'
       ),
+      (
+        args: <String>['auto-unlock', 'status', '--json'],
+        code: 0,
+        output: '{"enabled":false,"learned":false,"available":true,'
+            '"reason":"自动解锁已关闭"}'
+      ),
     ]),
   );
 }

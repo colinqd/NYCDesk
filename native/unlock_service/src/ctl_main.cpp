@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <string>
 
+#include "nycdesk/unlock/auto_unlock.hpp"
+#include "nycdesk/unlock/auto_unlock_win.hpp"
 #include "nycdesk/unlock/client.hpp"
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
@@ -70,6 +72,64 @@ int ApplyServicePower(bool enable, bool json) {
     return 4;
   }
   return 5;
+}
+
+// 自动解锁（功能 2）的开关与状态。
+//
+// 为什么这条命令不碰 SCM 也不碰管道：它管的是**凭据文件**里的一位开关。服务没装/没跑时
+// 用户仍然要能打开或关闭这个功能（否则界面只能显示「不可用」，用户连下一步都点不了）。
+// available 单独报「此刻能不能真解锁」，那是另一个问题。
+int AutoUnlockCommand(bool json, bool apply, bool enabled) {
+  using namespace nycdesk;
+  using namespace nycdesk::unlock;
+  const std::string path = DefaultAutoUnlockPath();
+  AutoUnlockCredential credential;
+  std::string detail;
+  const Status loaded = LoadAutoUnlockCredential(path, &credential, &detail);
+  const bool read_failed = !IsOk(loaded) && loaded != Status::NotFound;
+  if (loaded == Status::NotFound) {
+    credential = AutoUnlockCredential{};
+  }
+  if (!read_failed && apply) {
+    credential.enabled = enabled;
+    std::string save_detail;
+    if (!IsOk(SaveAutoUnlockCredential(path, credential, &save_detail))) {
+      if (json) {
+        std::printf("%s", AutoUnlockStatusJson(credential, false, save_detail).c_str());
+      } else {
+        std::fprintf(stderr, "保存自动解锁开关失败：%s\n", save_detail.c_str());
+      }
+      return 5;
+    }
+  }
+  if (read_failed) {
+    // 读不出来也照样给一行 JSON：界面按行解析，空输出会被当成「ctl 输出不是 JSON」，
+    // 于是「文件坏了」会被显示成「ctl 找不到」。
+    if (json) {
+      std::printf("%s", AutoUnlockStatusJson(AutoUnlockCredential{}, false, detail).c_str());
+    } else {
+      std::fprintf(stderr, "读自动解锁凭据失败：%s\n", detail.c_str());
+    }
+    return 5;
+  }
+  const bool available = QueryServiceState(kServiceName).state == ServiceState::Running &&
+                         HasInteractiveSession();
+  // 状态行的文案只有这一个出处：开关关着 / 开着但还没学 / 学好了。
+  if (!credential.enabled) {
+    detail = "自动解锁已关闭";
+  } else if (credential.learned) {
+    detail = "自动解锁已开启（已学习）";
+  } else {
+    detail = "自动解锁已开启（待学习：下一次远程解锁成功后自动记住）";
+  }
+  if (json) {
+    std::printf("%s", AutoUnlockStatusJson(credential, available, detail).c_str());
+  } else {
+    std::printf("auto_unlock enabled=%d learned=%d available=%d reason=%s\n",
+                credential.enabled ? 1 : 0, credential.learned ? 1 : 0, available ? 1 : 0,
+                detail.c_str());
+  }
+  return 0;
 }
 
 int ExitCodeFor(const nycdesk::unlock::ClientResult& result) {
@@ -151,6 +211,13 @@ int main(int argc, char** argv) {
   }
   if (request.command == ControlCommand::ServicePower) {
     return ApplyServicePower(request.service_enabled, request.json);
+  }
+  if (request.command == ControlCommand::AutoUnlockStatus) {
+    return AutoUnlockCommand(request.json, /*apply=*/false, false);
+  }
+  if (request.command == ControlCommand::AutoUnlockOn ||
+      request.command == ControlCommand::AutoUnlockOff) {
+    return AutoUnlockCommand(request.json, /*apply=*/true, request.command == ControlCommand::AutoUnlockOn);
   }
   HmacKey key;
   const nycdesk::Status loaded = LoadSessionKey(key_path, &key);

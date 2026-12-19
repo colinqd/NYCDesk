@@ -22,6 +22,8 @@ Kind ResponseKindFor(Kind kind) {
     case Kind::StartLockScreen:
     case Kind::StopLockScreen:
       return Kind::LockScreenAck;
+    case Kind::GetCaps:
+      return Kind::CapsAck;
     default:
       return Kind::Pong;
   }
@@ -213,6 +215,7 @@ ClientResult UnlockClient::Send(Request* request, Kind expected_response,
   result.status = Status::Ok;
   result.ack = response.status;
   result.detail = response.detail;
+  result.caps = response.caps;
   switch (response.status) {
     case AckStatus::Ok:
       result.outcome = ClientOutcome::Ok;
@@ -286,6 +289,49 @@ ClientResult UnlockClient::StopLockScreen(std::uint32_t timeout_ms) {
   Request request;
   request.kind = Kind::StopLockScreen;
   return Send(&request, Kind::LockScreenAck, timeout_ms);
+}
+
+ClientResult UnlockClient::Caps(std::uint32_t* caps, std::uint32_t timeout_ms) {
+  if (caps == nullptr) {
+    ClientResult invalid;
+    invalid.outcome = ClientOutcome::BadResponse;
+    invalid.status = Status::InvalidArgument;
+    invalid.detail = "没有能力输出";
+    return invalid;
+  }
+  *caps = 0;
+  Request request;
+  request.kind = Kind::GetCaps;
+  ClientResult result = Send(&request, Kind::CapsAck, timeout_ms);
+  if (result.outcome == ClientOutcome::Ok) {
+    *caps = result.caps;
+  }
+  return result;
+}
+
+Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits, std::string* detail) {
+  if (result.outcome == ClientOutcome::ServiceUnavailable) {
+    if (detail != nullptr) {
+      *detail = "解锁助手服务不可达（未安装或未运行），请在设置页安装或启动解锁服务";
+    }
+    return Status::NotSupported;
+  }
+  if (result.status == Status::Timeout) {
+    // 管道通了但没在能力查询的超时内回包：服务活着、只是忙（正在注入或启停共享）。
+    // 重试有用，所以报 Busy，而不是让它看起来像能力缺失。
+    if (detail != nullptr) {
+      *detail = "解锁服务忙（另一次解锁或共享正在进行），请稍后重试";
+    }
+    return Status::Busy;
+  }
+  if (result.outcome != ClientOutcome::Ok || (bits & kCapsLockScreenShare) == 0) {
+    // 连上了却说不清能力，或明确没有锁屏共享位：这才是「组件过旧/不匹配」。
+    if (detail != nullptr) {
+      *detail = "解锁服务组件过旧或不匹配：不支持锁屏画面共享，请在设置页重新安装解锁服务";
+    }
+    return Status::NotSupported;
+  }
+  return Status::Ok;
 }
 
 RequestHandler::RequestHandler(Sink* sink, const HmacKey& key)
@@ -396,6 +442,15 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
         return Status::Internal;
       }
       return Status::Ok;
+    }
+    case Kind::GetCaps: {
+      Response reply;
+      reply.kind = Kind::CapsAck;
+      reply.seq = request.seq;
+      reply.status = AckStatus::Ok;
+      reply.caps = kServiceCaps;
+      return EncodeResponse(session_key_, reply, response) == Status::Ok ? Status::Ok
+                                                                        : Status::Internal;
     }
     case Kind::InjectKey:
       modifier_mismatch_ = !mods_.Observe(request.key);

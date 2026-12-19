@@ -608,3 +608,45 @@ TEST(unlock_client_handshakes_once_per_connection) {
   // 一次握手 + 两次请求。
   CHECK_EQ(transport.exchange_calls, 3);
 }
+
+TEST(unlock_client_caps_reports_service_capabilities) {
+  const HmacKey key = KeyWithSeed(0x61);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  std::uint32_t caps = 0;
+  const ClientResult result = client.Caps(&caps);
+  CHECK(result.outcome == ClientOutcome::Ok);
+  CHECK((caps & kCapsUnlock) != 0);
+  CHECK((caps & kCapsLockScreenShare) != 0);
+  // 只是问能力：一条锁屏共享请求都没有发出去。
+  CHECK_EQ(sink.lock_start_calls, 0);
+}
+
+TEST(unlock_client_caps_old_service_is_a_failure_not_zero_caps) {
+  // 旧服务（2026-12-05 那份）不认识 GetCaps，会在解码处判 BadKind 直接断链。
+  // 这里用「握手之后一律断链」的传输模拟：结论必须是失败，而不是 Ok + caps=0 ——
+  // 后者会让宿主以为「服务声明自己什么都不会」，从而把「组件过旧」显示成「能力不支持」。
+  class DropAfterHandshake : public PostHandshakeTransport {
+   public:
+    explicit DropAfterHandshake(RequestHandler* handler) : PostHandshakeTransport(handler) {}
+
+   protected:
+    Status Answer(ByteSpan, std::vector<std::uint8_t>* /*response*/) override {
+      return Status::IoError;
+    }
+  };
+
+  const HmacKey key = KeyWithSeed(0x62);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  DropAfterHandshake transport(&handler);
+  UnlockClient client(&transport, key);
+
+  std::uint32_t caps = 1234;  // 调用方给的初值必须被清掉，不许当成结果漏出去。
+  const ClientResult result = client.Caps(&caps);
+  CHECK(result.outcome != ClientOutcome::Ok);
+  CHECK_EQ(caps, static_cast<std::uint32_t>(0));
+}

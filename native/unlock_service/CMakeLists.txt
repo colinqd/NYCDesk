@@ -27,6 +27,8 @@ add_library(nycdesk_unlock_core STATIC
   src/service_json.cpp
   # 锁屏画面共享的布局/尺寸/坐标映射：纯逻辑，助手与宿主同一份，MinGW 单测直接钉住。
   src/lock_share.cpp
+  # 自动解锁（功能 2）的凭据文件格式：纯逻辑（DPAPI 与落盘在平台层）。
+  src/auto_unlock.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -62,11 +64,14 @@ if(WIN32)
     src/lock_helper_win.cpp
     # 宿主侧通道：把共享段包成 CaptureBackend + InputBackend（SessionControlBackend 直接返回它）。
     src/lock_screen_host_win.cpp
+    # 自动解锁凭据的 DPAPI（机器域）+ 原子落盘：ctl（写）与宿主（读）共用这一份。
+    src/auto_unlock_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
-    # bcrypt：crypto/random 的 BCryptGenRandom（win_media 那份 nycdesk_common 不公开它）。
-    advapi32 user32 wtsapi32 bcrypt gdi32
+    # bcrypt：crypto/random 的 BCryptGenRandom（win_media 那份 nycdesk_common 不公开它）；
+    # crypt32：自动解锁凭据的 DPAPI（机器域）。
+    advapi32 user32 wtsapi32 bcrypt gdi32 crypt32
   )
   target_compile_definitions(nycdesk_unlock_platform PRIVATE
     # PIPE_REJECT_REMOTE_CLIENTS / GetNamedPipeClientSessionId 都是 Vista+ 的接口，
@@ -102,6 +107,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_inject_guard_test.cpp
   # 锁屏共享布局/几何/令牌：跨进程结构体尺寸与输入映射的纯逻辑判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_lock_share_test.cpp
+  # 自动解锁凭据文件（功能 2）：开关/已学习/密文三者的同源判据。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
@@ -112,7 +119,10 @@ if(WIN32)
   # 安装落地的目录链**必须在真磁盘上验**：NYCD-155 的根因是单层 CreateDirectoryW 在
   # 父目录缺失时返回 ERROR_PATH_NOT_FOUND，而这件事只有真的去建一次目录才看得见。
   # 安装本身要管理员权限，这里只调纯函数（建目录/分类错误码），一次都不碰 SCM。
-  target_sources(unlock_service_tests PRIVATE src/utf8_win.cpp src/install_win.cpp)
+  # 自动解锁凭据的 DPAPI 往返（机器域在普通用户进程里可用）与文件格式的落盘往返。
+  target_sources(unlock_service_tests PRIVATE src/utf8_win.cpp src/install_win.cpp
+    src/auto_unlock_win.cpp)
+  target_link_libraries(unlock_service_tests PRIVATE crypt32)
 endif()
 target_compile_options(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
 if(TARGET nycdesk_mingw_static_runtime)

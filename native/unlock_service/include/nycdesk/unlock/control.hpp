@@ -46,6 +46,11 @@ enum class ControlCommand {
   // 用子进程调 ctl 是最小面；诊断时人也需要一条命令行能看到同一份真值。
   Status,
   ServicePower,
+  // 自动解锁（功能 2）的开关与状态。开关只改凭据文件里的 enabled 位，**不删密文**：
+  // 关掉再打开不该要求用户重新做一次远程解锁学习（用户 2026-12-19 口径）。
+  AutoUnlockStatus,
+  AutoUnlockOn,
+  AutoUnlockOff,
   // 生成本会话的密钥文件。宿主进程自己会调 CreateSessionKey；这条给联调/诊断用，
   // 让「服务装好了但没人写过密钥」这个状态可以一条命令跨过去。
   Keygen,
@@ -66,6 +71,8 @@ struct ControlRequest {
   bool json{false};
   // 仅 ServicePower：目标状态（true = 启动服务）。
   bool service_enabled{false};
+  // 仅 AutoUnlockOn/Off：目标开关值（与 command 同义，解析后仍显式带上，免得两个字段打架）。
+  bool auto_unlock_enabled{false};
   KeyEvent key;
   MouseEvent mouse;
   // 仅 LockScreenHelper：服务生成的 16 位令牌与要共享的源矩形。

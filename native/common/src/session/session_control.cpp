@@ -33,6 +33,8 @@ const char* UnlockResultName(UnlockResult result) noexcept {
       return "failed";
     case UnlockResult::NotSupported:
       return "not_supported";
+    case UnlockResult::Busy:
+      return "busy";
   }
   return "unknown";
 }

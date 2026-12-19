@@ -425,3 +425,77 @@ TEST(unlock_protocol_hello_frame_roundtrip) {
                        &decoded)
              .ok());
 }
+
+TEST(unlock_protocol_roundtrip_caps) {
+  const HmacKey key = KeyWithSeed(0x31);
+  Request request;
+  request.kind = Kind::GetCaps;
+  request.seq = 9;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+  // 能力请求没有载荷：能力是服务端的事实，不接受宿主「点菜」。
+  CHECK_EQ(frame.size(), kHeaderBytes + kMacBytes);
+  Request decoded;
+  const Decoded result = DecodeRequest(key, MakeSpan(frame.data(), frame.size()), &decoded);
+  CHECK(result.ok());
+  CHECK(decoded.kind == Kind::GetCaps);
+
+  Response response;
+  response.kind = Kind::CapsAck;
+  response.seq = 9;
+  response.status = AckStatus::Ok;
+  response.caps = kCapsUnlock | kCapsLockScreenShare;
+  std::vector<std::uint8_t> reply;
+  CHECK(EncodeResponse(key, response, &reply) == Status::Ok);
+  CHECK_EQ(reply.size(), kHeaderBytes + 4 + kMacBytes);
+  Response decoded_reply;
+  const Decoded reply_result =
+      DecodeResponse(key, MakeSpan(reply.data(), reply.size()), &decoded_reply);
+  CHECK(reply_result.ok());
+  CHECK(decoded_reply.kind == Kind::CapsAck);
+  CHECK_EQ(decoded_reply.caps, kCapsUnlock | kCapsLockScreenShare);
+}
+
+TEST(unlock_protocol_rejects_bad_caps_bodies) {
+  const HmacKey key = KeyWithSeed(0x32);
+  Response response;
+  response.kind = Kind::CapsAck;
+  response.seq = 2;
+  response.caps = kServiceCaps;
+  std::vector<std::uint8_t> reply;
+  CHECK(EncodeResponse(key, response, &reply) == Status::Ok);
+
+  // 手工造一帧「MAC 合法、载荷 5 字节」的 CapsAck：长度与 MAC 都对，只有内容长度错。
+  // 这类帧必须被解码层拒掉，否则会读出一个默认能力值 —— 那正是「旧服务被当成新服务」。
+  std::vector<std::uint8_t> tampered(reply.begin(), reply.begin() + kHeaderBytes + 4);
+  tampered.push_back(0x00);
+  const std::uint32_t body_len = 5;
+  tampered[16] = static_cast<std::uint8_t>(body_len & 0xFF);
+  tampered[17] = static_cast<std::uint8_t>((body_len >> 8) & 0xFF);
+  tampered[18] = static_cast<std::uint8_t>((body_len >> 16) & 0xFF);
+  tampered[19] = static_cast<std::uint8_t>((body_len >> 24) & 0xFF);
+  const crypto::Sha256Digest mac = crypto::HmacSha256(
+      MakeSpan(key.bytes.data(), key.bytes.size()), MakeSpan(tampered.data(), tampered.size()));
+  tampered.insert(tampered.end(), mac.begin(), mac.end());
+  Response decoded_reply;
+  CHECK(!DecodeResponse(key, MakeSpan(tampered.data(), tampered.size()), &decoded_reply).ok());
+
+  // 请求帧带载荷同理：GetCaps 不带字段，多出来的字节必须判非法。
+  Request request;
+  request.kind = Kind::GetCaps;
+  request.seq = 3;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+  std::vector<std::uint8_t> padded(frame.begin(), frame.begin() + kHeaderBytes);
+  padded.push_back(0x00);
+  const std::uint32_t one = 1;
+  padded[16] = static_cast<std::uint8_t>(one & 0xFF);
+  padded[17] = 0;
+  padded[18] = 0;
+  padded[19] = 0;
+  const crypto::Sha256Digest request_mac = crypto::HmacSha256(
+      MakeSpan(key.bytes.data(), key.bytes.size()), MakeSpan(padded.data(), padded.size()));
+  padded.insert(padded.end(), request_mac.begin(), request_mac.end());
+  Request decoded;
+  CHECK(!DecodeRequest(key, MakeSpan(padded.data(), padded.size()), &decoded).ok());
+}

@@ -154,6 +154,13 @@ void main() {
                 '{"service":"unreachable","running":false,"available":false,'
                 '"reason":"服务未安装"}',
           ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":false,"learned":false,"available":true,'
+                '"reason":"自动解锁已关闭"}',
+          ),
         ]),
       ),
     );
@@ -174,10 +181,24 @@ void main() {
             '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
       ),
       (
+        args: <String>['auto-unlock', 'status', '--json'],
+        code: 0,
+        output:
+            '{"enabled":false,"learned":false,"available":true,'
+            '"reason":"自动解锁已关闭"}',
+      ),
+      (
         args: <String>['service', 'off', '--json'],
         code: 0,
         output:
             '{"service":"unreachable","running":false,"available":true,"reason":"已停止"}',
+      ),
+      (
+        args: <String>['auto-unlock', 'status', '--json'],
+        code: 0,
+        output:
+            '{"enabled":false,"learned":false,"available":false,'
+            '"reason":"自动解锁已关闭"}',
       ),
     ]);
     await pumpSettings(
@@ -233,6 +254,13 @@ void main() {
                 '"reason":"安装时未授予该账户权限"}',
           ),
           (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":false,"learned":false,"available":true,'
+                '"reason":"自动解锁已关闭"}',
+          ),
+          (
             args: <String>['service', 'on', '--json'],
             code: 4,
             output:
@@ -270,10 +298,24 @@ void main() {
                 '{"service":"absent","running":false,"available":false,"reason":"服务未安装"}',
           ),
           (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":false,"learned":false,"available":true,'
+                '"reason":"自动解锁已关闭"}',
+          ),
+          (
             args: <String>[],
             code: 1223,
             output:
                 'NYCDESK_UAC_CODE=1223\r\nThe operation was canceled by the user.\r\n',
+          ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":false,"learned":false,"available":false,'
+                '"reason":"自动解锁已关闭"}',
           ),
         ]),
       ),
@@ -296,5 +338,101 @@ void main() {
     expect(find.textContaining('服务没有安装'), findsWidgets);
     expect(find.text('重新安装'), findsOneWidget);
     expectKey('settingsUnlockServiceElevate');
+  });
+
+  testWidgets('自动解锁默认关闭：状态行如实写「已关闭」，且不出现密码框', (WidgetTester tester) async {
+    await pumpSettings(
+      tester,
+      unlockService: UnlockServiceControl(
+        ctlPath: r'C:\app\unlock_service\nycdesk_unlock_ctl.exe',
+        isWindows: true,
+        commands: queuedRunner(<CtlResponse>[
+          (
+            args: <String>['status', '--json'],
+            code: 0,
+            output:
+                '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
+          ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":false,"learned":false,"available":true,'
+                '"reason":"自动解锁已关闭"}',
+          ),
+        ]),
+      ),
+    );
+
+    final SwitchListTile tile = tester.widget<SwitchListTile>(
+      find.byKey(const Key('settingsAutoUnlockSwitch')),
+    );
+    expect(tile.value, isFalse);
+    expect(find.textContaining('状态：已关闭'), findsOneWidget);
+    // 设置页没有密码框：口令只能由宿主在第一次成功的远程解锁时学走。
+    expect(find.textContaining('下一次用主控端手动解锁成功后'), findsNothing);
+  });
+
+  testWidgets('打开自动解锁 = 待学习；关掉时真的调 auto-unlock off', (WidgetTester tester) async {
+    final FakeCommandRunner commands = queuedRunner(<CtlResponse>[
+      (
+        args: <String>['status', '--json'],
+        code: 0,
+        output:
+            '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
+      ),
+      (
+        args: <String>['auto-unlock', 'status', '--json'],
+        code: 0,
+        output:
+            '{"enabled":false,"learned":false,"available":true,'
+            '"reason":"自动解锁已关闭"}',
+      ),
+      (
+        args: <String>['auto-unlock', 'on', '--json'],
+        code: 0,
+        output:
+            '{"enabled":true,"learned":false,"available":true,'
+            '"reason":"自动解锁已开启（待学习）"}',
+      ),
+      (
+        args: <String>['auto-unlock', 'off', '--json'],
+        code: 0,
+        output:
+            '{"enabled":false,"learned":true,"available":true,'
+            '"reason":"自动解锁已关闭"}',
+      ),
+    ]);
+    await pumpSettings(
+      tester,
+      unlockService: UnlockServiceControl(
+        ctlPath: r'C:\app\unlock_service\nycdesk_unlock_ctl.exe',
+        isWindows: true,
+        commands: commands,
+      ),
+    );
+
+    final Finder autoSwitch = find.byKey(const Key('settingsAutoUnlockSwitch'));
+    await tester.scrollUntilVisible(
+      autoSwitch,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(autoSwitch);
+    await tester.pumpAndSettle();
+    expect(
+      commands.calls.any((call) => call.arguments.contains('on')),
+      isTrue,
+      reason: '打开必须经 ctl 落到凭据文件，不是只改本地偏好',
+    );
+    expect(find.textContaining('状态：待学习'), findsOneWidget);
+    // 待学习时要把「下一步做什么」写出来：手动解锁一次。
+    expect(find.textContaining('下一次用主控端手动解锁成功后'), findsOneWidget);
+
+    await tester.tap(autoSwitch);
+    await tester.pumpAndSettle();
+    expect(commands.calls.any((call) => call.arguments.contains('off')), isTrue);
+    // 关掉之后「已学习」的密文仍在（重开不要求重学）：状态词只说已关闭。
+    expect(find.textContaining('状态：已关闭'), findsOneWidget);
   });
 }
