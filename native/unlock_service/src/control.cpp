@@ -110,6 +110,31 @@ ControlRequest ParseClientArgs(const std::vector<std::string>& args) {
     }
     return request;
   }
+  if (args[0] == "auto-unlock") {
+    // auto-unlock <status|on|off> [--json]
+    if (args.size() < 2) {
+      return Invalid("auto-unlock 需要 <status|on|off>");
+    }
+    if (args[1] == "status") {
+      request.command = ControlCommand::AutoUnlockStatus;
+    } else if (args[1] == "on") {
+      request.command = ControlCommand::AutoUnlockOn;
+      request.auto_unlock_enabled = true;
+    } else if (args[1] == "off") {
+      request.command = ControlCommand::AutoUnlockOff;
+      request.auto_unlock_enabled = false;
+    } else {
+      return Invalid("auto-unlock 的取值只能是 status 或 on/off");
+    }
+    for (std::size_t index = 2; index < args.size(); ++index) {
+      if (args[index] == "--json") {
+        request.json = true;
+      } else {
+        return Invalid("auto-unlock 的未知参数：" + args[index]);
+      }
+    }
+    return request;
+  }
   if (args[0] == "key") {
     // key <scan> <down|up> [--mods N] [--extended]
     if (args.size() < 3) {
@@ -564,9 +589,12 @@ std::string ClientUsage() {
       "  nycdesk_unlock_ctl.exe [--session N] [--key <路径>] mouse wheel <delta> [x y] [--horizontal]\n"
       "  nycdesk_unlock_ctl.exe status [--json]\n"
       "  nycdesk_unlock_ctl.exe service <on|off> [--json]\n"
+      "  nycdesk_unlock_ctl.exe auto-unlock <status|on|off> [--json]\n"
       "\n"
       "status 回的是 SCM 实查到的真值（running / available 两维），不是本地记忆值；\n"
       "service on|off 直接启停服务。这两条不需要会话密钥：服务停着的时候也要能查、能拉起。\n"
+      "auto-unlock 管的是「锁屏时自动输入已存密码」的开关与状态（enabled / learned / available）：\n"
+      "  开关默认关；打开后要先用主控端手动解锁成功一次，宿主才会把这次的口令加密记下来。\n"
       "\n"
       "退出码：0 成功 / 2 用法错误 / 3 服务不可达 / 4 认证失败或需要管理员权限 / 5 请求被拒。\n";
 }

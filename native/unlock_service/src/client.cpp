@@ -22,6 +22,8 @@ Kind ResponseKindFor(Kind kind) {
     case Kind::StartLockScreen:
     case Kind::StopLockScreen:
       return Kind::LockScreenAck;
+    case Kind::GetCaps:
+      return Kind::CapsAck;
     default:
       return Kind::Pong;
   }
@@ -213,6 +215,7 @@ ClientResult UnlockClient::Send(Request* request, Kind expected_response,
   result.status = Status::Ok;
   result.ack = response.status;
   result.detail = response.detail;
+  result.caps = response.caps;
   switch (response.status) {
     case AckStatus::Ok:
       result.outcome = ClientOutcome::Ok;
@@ -286,6 +289,24 @@ ClientResult UnlockClient::StopLockScreen(std::uint32_t timeout_ms) {
   Request request;
   request.kind = Kind::StopLockScreen;
   return Send(&request, Kind::LockScreenAck, timeout_ms);
+}
+
+ClientResult UnlockClient::Caps(std::uint32_t* caps, std::uint32_t timeout_ms) {
+  if (caps == nullptr) {
+    ClientResult invalid;
+    invalid.outcome = ClientOutcome::BadResponse;
+    invalid.status = Status::InvalidArgument;
+    invalid.detail = "没有能力输出";
+    return invalid;
+  }
+  *caps = 0;
+  Request request;
+  request.kind = Kind::GetCaps;
+  ClientResult result = Send(&request, Kind::CapsAck, timeout_ms);
+  if (result.outcome == ClientOutcome::Ok) {
+    *caps = result.caps;
+  }
+  return result;
 }
 
 RequestHandler::RequestHandler(Sink* sink, const HmacKey& key)
@@ -396,6 +417,15 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
         return Status::Internal;
       }
       return Status::Ok;
+    }
+    case Kind::GetCaps: {
+      Response reply;
+      reply.kind = Kind::CapsAck;
+      reply.seq = request.seq;
+      reply.status = AckStatus::Ok;
+      reply.caps = kServiceCaps;
+      return EncodeResponse(session_key_, reply, response) == Status::Ok ? Status::Ok
+                                                                        : Status::Internal;
     }
     case Kind::InjectKey:
       modifier_mismatch_ = !mods_.Observe(request.key);

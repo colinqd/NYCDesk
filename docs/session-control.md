@@ -35,6 +35,27 @@
   仍是 `DEFERRED`（见 §5），因为自动化测试不许向真实安全桌面注入输入。
 - 各子系统的当前状态看 [`DOC/STATUS.md`](../DOC/STATUS.md) §1「远程解锁」——这份文档只写契约与边界。
 
+### 2.1 自动解锁（功能 2，2026-12-19）：学习流程与开关
+
+用户口径：**开关默认关**；打开之后**不出现密码框**——用户必须在主控端手动远程解锁**成功一次**，
+宿主才会把这次的口令加密存下来。存储、触发与风险都写在
+[`native/unlock_service/README.md`](../native/unlock_service/README.md) 的「自动解锁」一节：
+DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试一次、主控端锁屏的那一轮
+不自动撤销、进程内最多 3 次。
+
+为什么捕获点是 `session.unlock` 的注入点而不是锁屏画面里的按键：画面里的按键是一串扫描码，
+拼回「用户以为的那个口令」需要键盘布局与死键/IME 的语义，**猜错的代价是把一个错口令存下来，
+以后每次锁屏都去撞一次账户锁定策略**。而 `session.unlock` 携带的就是用户输入的那个字符串本身，
+并且只有 WTS 确认解锁成功之后才落盘。设置页因此也不放密码框：密码只从这条已验证的路径进来。
+
+### 2.2 部署前提：旧服务 exe 会说不出话
+
+锁屏画面共享与能力查询只存在于 2026-12-13 之后的服务构建。2026-12-19 之前装在本机的服务
+（`%ProgramFiles%\NYCDesk\unlock`，2026-12-05 那份）不认识 `StartLockScreen`/`GetCaps`，
+表现是宿主日志里一句 `lock_screen share=unavailable`、远端黑屏。因此服务与宿主必须同批部署；
+宿主在起共享前先发 `GetCaps`，能力查询失败就把结论写成「解锁服务组件过旧，重新安装解锁服务」，
+而不是让用户去猜是服务没跑、密码不对还是画面本来就是黑的。
+
 ## 3. 隐私屏的验收陷阱
 
 `WDA_EXCLUDEFROMCAPTURE` 会把这个窗口从**所有**捕获里排除，包括截图 API。所以：
@@ -73,6 +94,10 @@
 - 协议闭环：`tests/native/protocol_codec_test.cpp`（三条消息往返 + 判别 + 反例）、
   `tests/native/peer_session_test.cpp`（分派、ack、推送、未知消息回 `VERSION_UNSUPPORTED`）；
 - 真窗口/真通知（MSVC）：`native/win_media/tests/session_control_test.cpp`；
+- 自动解锁：`tests/native/session_auto_unlock_test.cpp`（触发策略：一次锁屏一次、远端锁屏抑制、
+  进程内预算、凭据变更重置）、`tests/native/unlock_auto_unlock_test.cpp`（凭据文件格式 + DPAPI
+  往返 + 原子落盘，假口令、临时目录自动清理）、Dart `test/unlock_service_control_test.dart` 与
+  `test/settings_startup_test.dart`（设置页只有开关与状态行）；
 - 客户端：`apps/android/app/src/test/java/com/nycdesk/app/protocol/RemoteControlAckTest.kt`、
   `.../session/RemoteControlStateTest.kt`；
 - 真机手工验收步骤与证据口径见报告 `NYCD-60`（Captain drive 里的报告）。

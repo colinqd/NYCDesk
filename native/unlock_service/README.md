@@ -22,6 +22,8 @@
 | `src/lock_share.cpp` / `src/lock_share_win.cpp` | 锁屏共享段布局（128B 头 + 4 帧 + 输入环）与 SYSTEM 侧对象创建、令牌、ACL |
 | `src/lock_helper_win.cpp` | **锁屏画面助手**：切到 Winlogon、15fps 采集安全桌面、消费输入环并 `SendInput`；锁态/桌面名双闸门 |
 | `src/lock_screen_host_win.cpp` | 宿主侧 `LockScreenChannel`：起共享、打开共享段，包装成 `CaptureBackend` / `InputBackend` |
+| `src/auto_unlock.cpp` | 自动解锁凭据文件（功能 2）的格式：开关位 + 已学习位 + DPAPI 密文；纯逻辑 |
+| `src/auto_unlock_win.cpp` | 同一份凭据的 DPAPI 机器域加解密与原子落盘（ctl 写、宿主读） |
 | `src/install_win.cpp` | 安装落地：复制进 `%ProgramFiles%\NYCDesk\unlock` + 收窄目录 DACL；卸载时删除 |
 | `src/service_win.cpp` | SCM 状态机、管道循环、每条连接的身份校验与请求分发 |
 | `src/service_main.cpp` / `src/ctl_main.cpp` | 两个 exe 的入口（服务/安装 与 宿主侧客户端/诊断） |
@@ -46,6 +48,7 @@ nycdesk_unlock_service.exe install
 卸载：nycdesk_unlock_service.exe uninstall      # 注销服务 + 删除 %ProgramFiles%\NYCDesk\unlock
 状态：nycdesk_unlock_ctl.exe status [--json]    # SCM 实查，不需要密钥、不需要管理员
 启停：nycdesk_unlock_ctl.exe service on|off     # 设置页「接受远程解锁请求」走的就是这条
+自动：nycdesk_unlock_ctl.exe auto-unlock status|on|off [--json]   # 设置页「锁屏时自动输入已存密码」
 ```
 
 `install` 可重复执行，三种情况各走一条明确的路（进程输出的第一行就是 `install action=`）：
@@ -69,6 +72,7 @@ nycdesk_unlock_service.exe install
 | `HelloAck`(0x85) | 服务端 | 32 字节 nonce + 32 字节证明 `HMAC(key, "NYCDesk-unlock-hello-v2"‖c‖s)` |
 | `Ping`/`InjectKey`/`InjectMouse`/`Unlock` | 客户端 | 见 `protocol.hpp` |
 | `StartLockScreen`/`StopLockScreen` | 客户端 | 目标矩形/屏标识；Start 回 32 字节令牌 |
+| `GetCaps`/`CapsAck` | 客户端/服务端 | 能力位（`kServiceCaps`）；**旧服务不认识它，会在解码处断链** |
 | `Pong`/`KeyAck`/`MouseAck`/`UnlockAck`/`LockScreenAck` | 服务端 | 状态 + ≤96 字节诊断（Start 的令牌在 ack 之后单独给出） |
 
 握手之后所有帧用派生密钥 `HMAC(key, "NYCDesk-unlock-session-v2"‖c‖s)` 封 MAC。
@@ -112,6 +116,27 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 3. 服务只接受目标会话用户（或管理员）发起的 Start，共享对象名带随机令牌，令牌只经认证管道下发。
 
 UAC 的安全桌面同样是 `Winlogon`，但那时会话**没有锁定**，所以第 1、2 条会把它挡在门外。
+
+## 自动解锁（功能 2，2026-12-19）
+
+用户口径：**开关默认关；开启后要先用主控端手动远程解锁成功一次**，宿主才会把这次的口令
+加密存下来。设置页只有开关 + 状态行（已关闭 / 待学习 / 已学习），没有密码框。
+
+```
+设置页打开开关 ──> 凭据文件 enabled=true, learned=false（待学习）
+主控端手动解锁 ──> 宿主 session.unlock 注入点拿到口令
+                     ├─ 失败（WrongPassword/NotLocked/Unavailable）─> 丢弃，不写盘
+                     └─ 成功（WTS 确认已解锁）──────────────────> DPAPI 加密写盘，learned=true
+下一次锁屏 + 有控制器会话 ──> 宿主解密口令 → 同一条助手管道注入
+```
+
+- 存的位置：`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`（DPAPI **机器域** + 固定 entropy，
+  原子替换写入；密文上限 2 KiB）。**不进日志、不进协议、不进命令行**。
+- 触发策略（`native/common/src/session/auto_unlock.cpp`，假后端单测钉住）：一次锁屏只试一次；
+  主控端刚点过「锁屏」的那一轮不自动解锁（否则功能 3 会被自己立刻撤销）；同一进程最多 3 次；
+  凭据变更（重新学习/开关切换）后重新计数 —— 存错的口令不许被反复喂给账户锁定策略。
+- 风险随交付声明：存了机器口令之后，**拿到配对码的人连上即可进桌面**（配对码是唯一门槛）；
+  本机管理员账户能解密这份密文（机器域 DPAPI 的固有代价），所以文件放在用户目录而不是全机可读目录。
 
 ## 已知边界
 

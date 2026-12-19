@@ -48,6 +48,8 @@ struct ClientResult {
   Status status{Status::IoError};
   AckStatus ack{AckStatus::Ok};
   std::string detail;
+  // 仅 Caps()：服务能力位（kServiceCaps）。失败时保持 0。
+  std::uint32_t caps{0};
 
   // 只有「服务暂时不可达」与「链路故障」值得重试；认证失败与明确拒绝**永不重试**。
   bool retryable() const noexcept {
@@ -74,6 +76,10 @@ class UnlockClient {
   // 宿主据此打开 Global\NYCDeskLock-<token>-* 对象。Stop 是幂等收尾，失败不重试。
   ClientResult StartLockScreen(const LockScreenStart& target, std::uint32_t timeout_ms = 8000);
   ClientResult StopLockScreen(std::uint32_t timeout_ms = 2000);
+
+  // 服务能力（见 kServiceCaps）。**旧服务不认识这条请求，会在解码处直接断链**，
+  // 所以它同时是「这台服务是不是当前构建」的判据。成功时 *caps 有效。
+  ClientResult Caps(std::uint32_t* caps, std::uint32_t timeout_ms = 2000);
 
   std::uint64_t next_seq() const noexcept { return seq_ + 1; }
 

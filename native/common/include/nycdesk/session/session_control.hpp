@@ -21,6 +21,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/auto_unlock.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -162,6 +163,29 @@ class SessionControlBackend {
   // 锁屏画面通道。返回 nullptr = 本平台没有这条能力（非 Windows / 本构建没编进去）。
   // 返回的对象由平台层持有，调用方只借指针；Start/Stop 由会话层按锁状态调用。
   virtual LockScreenChannel* lock_screen() { return nullptr; }
+
+  // —— 自动解锁（功能 2，用户 2026-12-19 定）——
+  //
+  // 三条方法分别对应用户口径里的三段：开关/已学习的事实（平台实查凭据文件）、
+  // 用存下来的口令解锁、以及「手动解锁成功之后把这次的口令学下来」。
+  //
+  // 为什么学习放在这里而不是在会话层自己加密落盘：DPAPI 是平台 API，会话层不许出现
+  // 平台头；而加密/写盘必须与设置页（ctl）共用同一份实现，否则两边格式一漂移就是
+  // 「设置页说已保存、锁屏时解不开」。
+  //
+  // 口令契约：三个方法都**不得**保留、记录或转发口令；Learn 的实现在返回前自己处理掉
+  // 任何中间缓冲，调用方（会话层）负责清零自己那份副本。
+  virtual AutoUnlockState QueryAutoUnlock() { return AutoUnlockState{}; }
+  // 用加密存下来的口令走一次解锁。没有可用凭据时如实返回 Disabled/Unavailable。
+  virtual UnlockResult AutoUnlockSession(std::string* /*detail*/) {
+    return UnlockResult::NotSupported;
+  }
+  // 一次**成功**的远程解锁之后调用：只有「开关开着且还没学到」时才会写盘。
+  // 返回 Ok 表示没有可做的（关着/已学过）或已经存好 —— 两种都不是失败。
+  virtual Status LearnAutoUnlockPassword(const std::string& /*password*/,
+                                         std::string* /*detail*/) {
+    return Status::NotSupported;
+  }
 };
 
 // 隐私遮罩的会话级状态机。语义只有三条：

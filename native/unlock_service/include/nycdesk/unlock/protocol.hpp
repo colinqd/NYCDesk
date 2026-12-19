@@ -73,13 +73,26 @@ enum class Kind : std::uint8_t {
   // 助手在安全桌面上采集/注入，宿主直接读写共享段。token 在 ack.detail 里返回。
   StartLockScreen = 6,
   StopLockScreen = 7,
+  // 能力查询（功能 2 的部署前置）。存在的理由不是「想知道版本」：**旧服务不认识这个
+  // kind，会在解码处直接判 BadKind 并断链**，于是宿主的第一次 StartLockScreen 从
+  // 「没有画面」变成一条能说清原因的结论（「解锁服务组件过旧，需要重新安装」）。
+  // 没有它，2026-12-05 那份旧 exe 与当前宿主混用时，现场只能看到黑屏和一句 IoError。
+  GetCaps = 8,
   Pong = 0x81,
   KeyAck = 0x82,
   MouseAck = 0x83,
   UnlockAck = 0x84,
   HelloAck = 0x85,
   LockScreenAck = 0x86,
+  CapsAck = 0x87,
 };
+
+// 服务能力位（GetCaps 的应答）。宿主按位决定「能做什么」，而不是靠版本号大小比较：
+// 版本只能回答「谁新」，回答不了「这台旧服务到底会不会锁屏共享」。
+inline constexpr std::uint32_t kCapsUnlock = 0x00000001;
+inline constexpr std::uint32_t kCapsLockScreenShare = 0x00000002;
+// 本构建声称的能力。**加了能力就在这里置位**：漏了的表现是宿主报告组件过旧。
+inline constexpr std::uint32_t kServiceCaps = kCapsUnlock | kCapsLockScreenShare;
 
 // 响应状态。**认证/重放失败必须与「暂时不可用」分开**：前者重试一万次也不会变对，
 // 若混成一个值，宿主会把「密钥不对」当成「服务刚重启」重连到超时（NYCD-34 的同一类病）。
@@ -189,6 +202,8 @@ struct Response {
   // 仅 Kind::HelloAck：服务端 nonce 与「会话密钥证明」。
   std::array<std::uint8_t, kNonceBytes> server_nonce{};
   std::array<std::uint8_t, kNonceBytes> proof{};
+  // 仅 Kind::CapsAck：kServiceCaps 的位图。
+  std::uint32_t caps{0};
 };
 
 // 反应：Ok / InvalidArgument（调用方给的字段非法）/ Internal（内存）。out 只有在返回 Ok 时

@@ -319,6 +319,16 @@ class ChannelImpl final : public session::LockScreenChannel {
     request.max_fps = 15;
     std::unique_ptr<PipeTransport> transport = CreateNamedPipeTransport(session_id);
     UnlockClient client(transport.get(), key_);
+    // 先问能力再发请求：旧服务（2026-12-05 那份）不认识 StartLockScreen，会直接断链，
+    // 现场只能看到黑屏 + 一句 IoError。能力查询失败就把结论说成「组件过旧」，
+    // 而不是让用户去猜「是不是服务没跑 / 密码不对 / 画面就是黑的」。
+    std::uint32_t caps = 0;
+    const ClientResult caps_result = client.Caps(&caps, 3000);
+    if (caps_result.outcome != ClientOutcome::Ok ||
+        (caps & kCapsLockScreenShare) == 0) {
+      last_error_ = "解锁服务组件过旧或不匹配：不支持锁屏画面共享，请在设置页重新安装解锁服务";
+      return Status::NotSupported;
+    }
     const ClientResult result = client.StartLockScreen(request, kStartTimeoutMs);
     if (result.outcome != ClientOutcome::Ok) {
       last_error_ = result.detail;

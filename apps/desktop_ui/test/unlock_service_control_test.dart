@@ -393,4 +393,96 @@ void main() {
       expect(result.message, contains('仍不可用'));
     });
   });
+
+  group('自动解锁（功能 2）', () {
+    test('状态三个维度分开：关 / 待学习 / 已学习（服务未运行）', () async {
+      final UnlockServiceControl off = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'status', '--json'],
+          code: 0,
+          output:
+              '{"enabled":false,"learned":false,"available":true,'
+              '"reason":"自动解锁已关闭"}',
+        ),
+      ]);
+      final AutoUnlockStatus offStatus = await off.queryAutoUnlock();
+      expect(offStatus.enabled, isFalse);
+      expect(offStatus.label, '已关闭');
+      expect(offStatus.hint, isEmpty);
+
+      final UnlockServiceControl waiting = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'status', '--json'],
+          code: 0,
+          output:
+              '{"enabled":true,"learned":false,"available":true,'
+              '"reason":"自动解锁已开启（待学习）"}',
+        ),
+      ]);
+      final AutoUnlockStatus waitingStatus = await waiting.queryAutoUnlock();
+      expect(waitingStatus.label, '待学习');
+      expect(waitingStatus.hint, contains('下一次用主控端手动解锁成功后'));
+
+      final UnlockServiceControl learned = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'status', '--json'],
+          code: 0,
+          output:
+              '{"enabled":true,"learned":true,"available":false,'
+              '"reason":"自动解锁已开启（已学习）"}',
+        ),
+      ]);
+      final AutoUnlockStatus learnedStatus = await learned.queryAutoUnlock();
+      expect(learnedStatus.label, '已学习（服务未运行）');
+      expect(learnedStatus.hint, contains('接受远程解锁请求'));
+    });
+
+    test('打开：真的调 auto-unlock on，并把回包当新状态', () async {
+      final FakeCommandRunner commands = queuedRunner(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'on', '--json'],
+          code: 0,
+          output:
+              '{"enabled":true,"learned":false,"available":true,'
+              '"reason":"自动解锁已开启（待学习）"}',
+        ),
+      ]);
+      final UnlockServiceControl control = UnlockServiceControl(
+        ctlPath: kCtl,
+        isWindows: true,
+        commands: commands,
+      );
+      final AutoUnlockResult result = await control.setAutoUnlock(true);
+      expect(result.ok, isTrue);
+      expect(result.status.enabled, isTrue);
+      expect(result.status.learned, isFalse);
+      expect(commands.flat, contains('auto-unlock'));
+      expect(commands.flat, contains('on'));
+    });
+
+    test('旧 ctl 不认识 auto-unlock：说「重新安装组件」而不是「保存失败」', () async {
+      final UnlockServiceControl control = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'on', '--json'],
+          code: 2,
+          output: '用法：nycdesk_unlock_ctl.exe ...',
+        ),
+      ]);
+      final AutoUnlockResult result = await control.setAutoUnlock(true);
+      expect(result.ok, isFalse);
+      expect(result.status.enabled, isFalse);
+      expect(result.message, contains('重新安装解锁服务'));
+    });
+
+    test('Linux 上没有自动解锁：如实说平台不支持，不假装已关闭', () async {
+      final UnlockServiceControl control = UnlockServiceControl(
+        ctlPath: '/usr/bin/nycdesk_unlock_ctl',
+        isWindows: false,
+        commands: queuedRunner(<CtlResponse>[]),
+      );
+      final AutoUnlockStatus status = await control.queryAutoUnlock();
+      expect(status.available, isFalse);
+      expect(status.reason, contains('仅 Windows'));
+    });
+  });
 }

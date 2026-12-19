@@ -12,6 +12,8 @@
 
 #include "session_control_win.hpp"
 
+#include "nycdesk/unlock/auto_unlock.hpp"
+#include "nycdesk/unlock/auto_unlock_win.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
 #include "nycdesk/unlock/lock_screen.hpp"
 #include "nycdesk/unlock/platform.hpp"
@@ -531,6 +533,31 @@ class WinSessionControl final : public session::SessionControlBackend {
 
 
   session::LockScreenChannel* lock_screen() override { return unlock::LockScreenChannelInstance(); }
+
+  // 自动解锁（功能 2）：三次转发。事实与动作都在解锁库里，平台层只把「服务此刻能不能
+  // 执行一次解锁」这个本层才知道的值传进去（见 nycdesk/unlock/auto_unlock_win.hpp 的理由）。
+  session::AutoUnlockState QueryAutoUnlock() override {
+    return unlock::QueryStoredAutoUnlockState(QueryUnlockService().available, nullptr);
+  }
+
+  session::UnlockResult AutoUnlockSession(std::string* detail) override {
+    using namespace session;
+    std::string password;
+    const Status loaded = unlock::LoadStoredAutoUnlockPassword(&password, detail);
+    if (!IsOk(loaded)) {
+      // NotFound = 没开/没学过：这是「不该试」，与服务坏掉要分开。
+      return loaded == Status::NotFound ? UnlockResult::Disabled : UnlockResult::Failed;
+    }
+    const UnlockResult result = UnlockSession(password, detail);
+    // 明文只活到这一行为止：注入那一步已经把它送进管道，这里不再需要它。
+    unlock::ZeroizeString(&password);
+    return result;
+  }
+
+  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail) override {
+    return unlock::LearnAutoUnlockPasswordToStore(password, detail);
+  }
+
  private:
   // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
   // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
