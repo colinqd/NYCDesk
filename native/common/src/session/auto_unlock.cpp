@@ -22,26 +22,34 @@ AutoUnlockDecision AutoUnlockPolicy::OnLocked(const AutoUnlockState& state) {
     return AutoUnlockDecision{false, "not_learned"};
   }
   if (!state.available) {
-    // 服务没跑/没有交互会话：不是口令问题，也不该消耗一次尝试预算。
+    // 服务没跑/没有交互会话：不是口令问题，也不该消耗尝试预算。
     return AutoUnlockDecision{false, "service_unavailable"};
   }
   if (tried_this_episode_) {
     return AutoUnlockDecision{false, "already_tried"};
   }
-  const int used = attempts();
-  if (used >= attempt_limit_) {
-    // 存错的口令不许被反复喂给账户锁定策略：用满预算就停手。
-    // **预算不随会话/凭据变更清零**：只有宿主进程重启才会重置 —— 否则反复重连
-    // 就等于无限试口令（这是安全缺陷，不是体验问题）。
-    return AutoUnlockDecision{false, "attempt_limit"};
+  if (consecutive_failures() >= failure_limit_) {
+    // 连续失败用满：存的口令不许被反复喂给账户锁定策略。**成功会清零**，所以
+    // 「每天都解锁成功」的用户永远不会撞到这个上限 —— 只有口令真过期/环境真坏才停手。
+    // 计数不随会话重连、开关切换或凭据变更清零：否则反复重连就等于无限试口令。
+    return AutoUnlockDecision{false, "failure_limit"};
   }
   tried_this_episode_ = true;
-  if (budget_ != nullptr) {
-    budget_->store(used + 1);
-  } else {
-    local_budget_.store(used + 1);
-  }
   return AutoUnlockDecision{true, "ok"};
+}
+
+void AutoUnlockPolicy::OnAttemptResult(AutoUnlockAttemptResult result) noexcept {
+  if (result == AutoUnlockAttemptResult::Skipped) {
+    // 闸门忙 = 这次根本没执行（口令没被送出去）。记成失败会让「手动正在解锁」
+    // 吃掉一次自动尝试机会，而那一轮本来就该跳过。
+    return;
+  }
+  const int next = result == AutoUnlockAttemptResult::Unlocked ? 0 : consecutive_failures() + 1;
+  if (failures_ != nullptr) {
+    failures_->store(next);
+  } else {
+    local_failures_.store(next);
+  }
 }
 
 }  // namespace session

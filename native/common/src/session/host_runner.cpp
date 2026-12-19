@@ -67,9 +67,11 @@ namespace nycdesk {
 namespace session {
 namespace {
 
-// 自动解锁的**进程级**尝试预算：宿主在同一个进程里可能重进 RunHost（壳重启/断线重连），
-// 预算必须跨会话累计 —— 跟着会话清零等于给远端一个「重连就能无限试口令」的入口。
-std::atomic<int> g_auto_unlock_attempts{0};
+// 自动解锁的**进程级**连续失败计数：宿主在同一个进程里可能重进 RunHost（壳重启/断线重连），
+// 计数必须跨会话延续 —— 跟着会话清零等于给远端一个「重连就能无限试口令」的入口。
+// 计的是「连续失败」：成功一次就清零（见 AutoUnlockPolicy::OnAttemptResult），
+// 所以按总次数算才会出现的「一天解锁成功 3 次之后第 4 次起静默失效」不会发生。
+std::atomic<int> g_auto_unlock_failures{0};
 
 using transport::Channel;
 using transport::Listener;
@@ -2697,8 +2699,8 @@ Status RunHost(const HostConfig& config) {
   // 为什么要异步：一次解锁要等服务起助手进程、逐字符输入、再等 WTS 报解锁（最坏 30s）。
   // 同步做会把会话循环卡住——视频、输入、心跳全部停，主控端看到的是「卡死」，而
   // 实际只是我们在等登录界面。
-  session::AutoUnlockPolicy auto_unlock_policy(session::AutoUnlockPolicy::kDefaultAttemptLimit,
-                                               &g_auto_unlock_attempts);
+  session::AutoUnlockPolicy auto_unlock_policy(session::AutoUnlockPolicy::kDefaultFailureLimit,
+                                               &g_auto_unlock_failures);
   std::thread auto_unlock_worker;
   std::atomic<bool> auto_unlock_inflight{false};
   const auto auto_unlock_on_locked = [&](const char* trigger) {
@@ -2727,13 +2729,22 @@ Status RunHost(const HostConfig& config) {
     }
     auto_unlock_inflight.store(true);
     session::SessionControlBackend* backend = config.session_control;
-    auto_unlock_worker = std::thread([backend, &auto_unlock_inflight]() {
+    auto_unlock_worker = std::thread([backend, &auto_unlock_inflight, &auto_unlock_policy]() {
       std::string detail;
       const session::UnlockResult result = backend->AutoUnlockSession(&detail);
       // 口令绝不在这里出现：AutoUnlockSession 的 detail 只写结论与原因。
-      std::printf("auto_unlock attempt=1 result=%s detail=%s\n",
-                  session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str());
+      std::printf("auto_unlock attempt=1 result=%s detail=%s failures=%d\n",
+                  session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
+                  auto_unlock_policy.consecutive_failures());
       std::fflush(stdout);
+      // 预算只在**真的试过**之后才动：Busy = 闸门忙、这次根本没执行，记成失败
+      // 会让「手动正在解锁」白吃掉一次自动尝试机会。
+      auto_unlock_policy.OnAttemptResult(
+          result == session::UnlockResult::Busy
+              ? session::AutoUnlockAttemptResult::Skipped
+              : result == session::UnlockResult::Unlocked
+                    ? session::AutoUnlockAttemptResult::Unlocked
+                    : session::AutoUnlockAttemptResult::Failed);
       auto_unlock_inflight.store(false);
     });
   };
@@ -4684,6 +4695,10 @@ Status RunHost(const HostConfig& config) {
         break;
       case UnlockResult::NotSupported:
         code = protocol::ErrorCode::CapabilityUnsupported;
+        break;
+      case UnlockResult::Busy:
+        // 另一次解锁正在进行：带上平台层那句「请稍后重试」，让用户知道不是口令问题。
+        code = protocol::ErrorCode::UnlockFailed;
         break;
     }
     if (!ack->ok) {

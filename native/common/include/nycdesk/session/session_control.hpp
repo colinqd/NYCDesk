@@ -62,6 +62,10 @@ enum class UnlockResult : std::uint8_t {
   Failed = 5,
   // 本端根本没有远程解锁能力（非 Windows 平台、或没有会话控制后端）。
   NotSupported = 6,
+  // 另一次解锁（自动或手动）正在进行，**这一次没有真的执行**：不是失败，也不该计入
+  // 「连续失败」预算 —— 拿它当失败会让「闸门忙」把用户的尝试次数白吃掉。
+  // 与 Unavailable 分开：Unavailable 是「执行端不具备条件」，重试也没用；Busy 是等一下就好。
+  Busy = 7,
 };
 
 const char* UnlockResultName(UnlockResult result) noexcept;

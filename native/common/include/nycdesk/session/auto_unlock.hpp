@@ -8,11 +8,16 @@
 //   1. 关着 / 没学到 / 服务不可用 → 一次都不试；
 //   2. 同一次锁屏只试一次（不论成败）；解锁后重新武装；
 //   3. 主控端刚点过「锁屏」（功能 3）的那一轮不自动解锁 —— 否则两个功能互相撤销；
-//   4. **进程生命周期内**最多试 kDefaultAttemptLimit 次。
+//   4. **连续失败**最多 kDefaultFailureLimit 次，成功一次就清零。
 //
-// 第 4 条为什么是「进程」而不是「一场会话」：宿主被壳反复拉起/重连会重进 RunHost，
-// 若预算跟着会话清零，远端只要断线重连就能无限试口令，把账户锁定阈值撞穿。所以预算
-// 由调用方传进来（进程级变量）；这里只在拿不到外部预算时才退化成实例内计数（单测）。
+// 第 4 条为什么是「连续失败」而不是「总次数」：口令他可能是对的。按总次数算的代价是
+// 「一天锁屏 3 次（每次都解锁成功）之后，第 4 次起静默不再自动解锁，而设置页还写着已学习」，
+// 用户会以为功能坏了 —— 这类「用久了就失效」的上限比没有上限更难查。只有连续失败
+// （口令不对 / 环境异常）才说明存的口令确实不能用，那时停手才有意义。
+//
+// 预算为什么挂在**进程**上而不是会话上：宿主被壳反复拉起/重连会重进 RunHost，
+// 若计数跟着会话清零，远端只要断线重连就能无限试口令，把账户锁定阈值撞穿。所以计数由
+// 调用方传进来（进程级变量）；拿不到外部计数时才退化成实例内计数（单测）。
 
 #ifndef NYCDESK_SESSION_AUTO_UNLOCK_HPP_
 #define NYCDESK_SESSION_AUTO_UNLOCK_HPP_
@@ -37,19 +42,29 @@ struct AutoUnlockDecision {
   const char* reason{"none"};
 };
 
+// 一次自动尝试实际发生了什么。**必须区分「跳过了」**：闸门忙时那次根本没执行，
+// 把它记成失败会让「手动正在解锁」白吃掉一次尝试机会。
+enum class AutoUnlockAttemptResult {
+  Unlocked,
+  Failed,
+  Skipped,
+};
+
 class AutoUnlockPolicy {
  public:
-  static constexpr int kDefaultAttemptLimit = 3;
+  static constexpr int kDefaultFailureLimit = 3;
 
-  // process_attempts 非空时用它当**进程级**预算（宿主在同一个进程里重进 RunHost
-  // 也必须继续扣）；为空则用实例内计数（单测 / 一次性进程）。
-  explicit AutoUnlockPolicy(int attempt_limit = kDefaultAttemptLimit,
-                            std::atomic<int>* process_attempts = nullptr)
-      : attempt_limit_(attempt_limit < 1 ? 1 : attempt_limit),
-        budget_(process_attempts) {}
+  // process_failures 非空时用它当**进程级**连续失败计数（宿主在同一个进程里重进 RunHost
+  // 也必须接着用）；为空则用实例内计数（单测 / 一次性进程）。
+  explicit AutoUnlockPolicy(int failure_limit = kDefaultFailureLimit,
+                            std::atomic<int>* process_failures = nullptr)
+      : failure_limit_(failure_limit < 1 ? 1 : failure_limit), failures_(process_failures) {}
 
   // 锁屏事件（或「会话建立时已经锁着」）调用一次。
   AutoUnlockDecision OnLocked(const AutoUnlockState& state);
+
+  // 一次尝试的结论：成功清零，失败 +1，跳过不动 —— 只有连续失败才停手。
+  void OnAttemptResult(AutoUnlockAttemptResult result) noexcept;
 
   // 观察到解锁：下一次锁屏可以再试。
   void OnUnlocked() noexcept { tried_this_episode_ = false; }
@@ -57,12 +72,14 @@ class AutoUnlockPolicy {
   // 主控端请求「锁屏」成功后调用：那一轮锁屏不许被自动解锁立刻撤销。
   void SuppressNextLock() noexcept { suppress_next_ = true; }
 
-  int attempts() const noexcept { return budget_ != nullptr ? budget_->load() : local_budget_.load(); }
+  int consecutive_failures() const noexcept {
+    return failures_ != nullptr ? failures_->load() : local_failures_.load();
+  }
 
  private:
-  int attempt_limit_;
-  std::atomic<int>* budget_{nullptr};
-  std::atomic<int> local_budget_{0};
+  int failure_limit_;
+  std::atomic<int>* failures_{nullptr};
+  std::atomic<int> local_failures_{0};
   bool tried_this_episode_{false};
   bool suppress_next_{false};
 };

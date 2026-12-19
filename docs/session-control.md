@@ -41,8 +41,8 @@
 宿主才会把这次的口令加密存下来。存储、触发与风险都写在
 [`native/unlock_service/README.md`](../native/unlock_service/README.md) 的「自动解锁」一节：
 DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试一次、主控端锁屏的那一轮
-不自动撤销、**宿主进程生命周期内最多 3 次**（不随会话/凭据变更重置）、自动与手动解锁共用一把
-进程内互斥（手动进行中时自动跳过，反之手动立刻返回「已有一次解锁正在进行」）。
+不自动撤销、**连续失败 3 次才停手（成功一次即清零，计数是进程级的，闸门忙不计入）**、
+自动与手动解锁共用一把进程内互斥（手动进行中时自动跳过，反之手动立刻返回「已有一次解锁正在进行」）。
 
 为什么捕获点是 `session.unlock` 的注入点而不是锁屏画面里的按键：画面里的按键是一串扫描码，
 拼回「用户以为的那个口令」需要键盘布局与死键/IME 的语义，**猜错的代价是把一个错口令存下来，
@@ -96,7 +96,7 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
   `tests/native/peer_session_test.cpp`（分派、ack、推送、未知消息回 `VERSION_UNSUPPORTED`）；
 - 真窗口/真通知（MSVC）：`native/win_media/tests/session_control_test.cpp`；
 - 自动解锁：`tests/native/session_auto_unlock_test.cpp`（触发策略：一次锁屏一次、远端锁屏抑制、
-  进程生命周期预算、凭据变更不重置）、`tests/native/unlock_auto_unlock_test.cpp`（凭据文件格式 + DPAPI
+  连续失败 3 次停手 + 成功清零 + 跳过不计）、`tests/native/unlock_auto_unlock_test.cpp`（凭据文件格式 + DPAPI
   往返 + 原子落盘，假口令、临时目录自动清理）、Dart `test/unlock_service_control_test.dart` 与
   `test/settings_startup_test.dart`（设置页只有开关与状态行）；
 - 客户端：`apps/android/app/src/test/java/com/nycdesk/app/protocol/RemoteControlAckTest.kt`、

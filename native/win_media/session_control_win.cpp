@@ -38,8 +38,12 @@ namespace nycdesk {
 namespace platform {
 namespace {
 
-// 解锁互斥：手动与自动两条路径共用。进程内一把就够（宿主是唯一执行端），跨进程由
-// 助手服务的注入守卫兜底。
+// 解锁互斥：手动与自动两条路径共用这一把。只覆盖**宿主发起**的两次解锁——它们最终走同一条
+// 助手管道，交错起来就是同一个口令被拆成两截打进登录框。
+//
+// **不覆盖**锁屏画面里用户的按键：那走共享段输入环 → 锁屏助手自己的 SendInput
+// （unlock_service/src/lock_helper_win.cpp），与自动助手**不共享**注入槽，所以「自动注入旧口令 +
+// 用户同时打字」仍可能交错。要挡住它需要服务侧的「自动注入进行中」仲裁位，属下一批。
 std::mutex g_unlock_gate;
 
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
@@ -476,7 +480,8 @@ class WinSessionControl final : public session::SessionControlBackend {
     std::unique_lock<std::mutex> gate(g_unlock_gate, std::try_to_lock);
     if (!gate.owns_lock()) {
       SetDetail(detail, "已有一次解锁正在进行（自动或手动），请稍后重试");
-      return session::UnlockResult::Failed;
+      // Busy 而不是 Failed：这次没有真的执行，不能让自动解锁把它记成一次失败。
+      return session::UnlockResult::Busy;
     }
     return UnlockSessionLocked(password, detail);
   }
@@ -532,7 +537,8 @@ class WinSessionControl final : public session::SessionControlBackend {
     if (!gate.owns_lock()) {
       unlock::ZeroizeString(&password);
       SetDetail(detail, "手动解锁正在进行，自动尝试已跳过");
-      return UnlockResult::Failed;
+      // Busy：跳过不是失败，策略不会把它算进「连续失败」的预算。
+      return UnlockResult::Busy;
     }
     const UnlockResult result = UnlockSessionLocked(password, detail);
     // 明文只活到这一行为止：注入那一步已经把它送进管道，这里不再需要它。
