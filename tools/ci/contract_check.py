@@ -24,7 +24,7 @@ Stage A 的第一版只比对「消息 ID 个数」与「错误码条目数」�
  10. schema_rev 上限：不得超过 `rules.toml [contract].schema_rev_max`；
  11. schema v3（双向互控 W1）：grant 消息 / capability_prefixes / 媒体头 20 字节与 3 个新 offset /
      input 归一化必填 / deprecated 字段不得出现在写入样例 / start.roles 取值域 / 新 4 错误码；
- 12. wire 夹具（R-05）：`tests/contract/fixtures/kotlin/` 的 required 键集/枚举 wire 名/最小合法实例/缺键反例与 TOML 逐条一致；
+ 12. wire 夹具（R-05）：`tests/contract/fixtures/kotlin/` 的 required 键集/枚举/最小合法实例/缺键反例与 TOML 逐条一致；
 
 独立性要求（防止生成器自证）
 ----------------------------
@@ -1094,7 +1094,9 @@ def _fixture_problems(message: MessageSpec, payload: object, enums: dict[str, tu
             if entry.get("enum") != enum_name or list(entry.get("wire", [])) != list(values):
                 problems.append(f"{label} enum_fields.{field_name} 的枚举名/取值表与 schema 不符")
             elif entry.get("value") != values[0]:
-                problems.append(f"{label} enum_fields.{field_name}.value={entry.get('value')!r} != 首个 wire 名 {values[0]!r}")
+                problems.append(
+                    f"{label} enum_fields.{field_name}.value 与首个 wire 名 {values[0]!r} 不符"
+                )
     return problems
 
 
