@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
+import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
 
 import 'support/expect_keys.dart';
@@ -27,6 +28,16 @@ bool _enabled(WidgetTester tester, String key) =>
     tester.widget<IconButton>(find.byKey(Key(key))).onPressed != null;
 
 void main() {
+  group('截图用 define（发布包里为空，行为与没有这段代码时一致）', () {
+    test('按逗号解析，认不出的名字忽略', () {
+      expect(initialLanesFromDefine(''), isEmpty);
+      expect(initialLanesFromDefine('desktop'), <MediaLane>[MediaLane.desktop]);
+      expect(initialLanesFromDefine('desktop, camera'),
+          <MediaLane>[MediaLane.desktop, MediaLane.camera]);
+      expect(initialLanesFromDefine('nope,desktop'), <MediaLane>[MediaLane.desktop]);
+    });
+  });
+
   testWidgets('连接后：默认不挂画面，四个按钮可点，空态卡说清下一步', (WidgetTester tester) async {
     await pumpSessionShellPage(
       tester,
@@ -211,6 +222,20 @@ void main() {
       );
       expectKey('sessionCaptureHint');
       expect(containerColor(tester, 'sessionCaptureHint'), isNot(kSuccess));
+    });
+
+    testWidgets('页面上那枚「断开连接」是红色填充（与会话页的红=停止同一语义）',
+        (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      final FilledButton button =
+          tester.widget<FilledButton>(find.byKey(const Key('sessionDisconnectButton')));
+      expect(button.style?.backgroundColor?.resolve(<WidgetState>{}), kDanger,
+          reason: '主入口与面板里的那一枚必须同色，否则同一次动作在页面上有两种颜色');
     });
 
     testWidgets('纹理徽标：已注册亮绿点，待注册亮黄点', (WidgetTester tester) async {

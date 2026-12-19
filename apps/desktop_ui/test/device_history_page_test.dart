@@ -7,7 +7,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/connect/device_history.dart';
-import 'package:nycdesk_desktop_ui/src/connect/device_online.dart';
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';

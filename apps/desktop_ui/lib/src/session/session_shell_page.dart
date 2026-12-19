@@ -51,6 +51,30 @@ const Duration kImeRetryFirstBackoff = Duration(milliseconds: 16);
 /// 单次退避的上限。
 const Duration kImeRetryMaxBackoff = Duration(milliseconds: 256);
 
+/// 会话页启动即打开哪几路媒体，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_INITIAL_LANES=desktop`，逗号分隔）。
+///
+/// 为什么需要它：验收要在真实窗口里截「某一路已打开」的样子（工具栏的绿色、纹理徽标
+/// 的圆点、面板里的通道开关），而点那枚图标 = 往用户桌面投递输入 —— 2026-11-30 事故
+/// 之后一律禁止。编译期常量在发布包里没有值，行为与没有这段代码时完全一致，也改不了
+/// 已发布二进制（与 `NYCDESK_INITIAL_TAB` / `NYCDESK_INITIAL_LINK_MODE` 同一个约定）。
+///
+/// 它走的是**用户点图标同一条路**（[_SessionShellPageState._toggleLane]），
+/// 不是"初始已打开"这种旁路：截图里看到的必须是真实路径跑出来的样子。
+const String kInitialLanesDefine = String.fromEnvironment('NYCDESK_INITIAL_LANES');
+
+List<MediaLane> initialLanesFromDefine(String value) {
+  final List<MediaLane> lanes = <MediaLane>[];
+  for (final String name in value.split(',')) {
+    for (final MediaLane lane in MediaLane.values) {
+      if (lane.name == name.trim()) {
+        lanes.add(lane);
+      }
+    }
+  }
+  return lanes;
+}
+
 /// 会话只读展示壳：无会话状态机。
 ///
 /// 视频区在 `textureId != null` 时挂载真实 `Texture(textureId:)`：
@@ -385,6 +409,15 @@ class _SessionShellPageState extends State<SessionShellPage>
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
     WidgetsBinding.instance.addObserver(this);
+    // 截图入口（见 [kInitialLanesDefine]）：发布包里这一串为空，下面整段不执行。
+    final List<MediaLane> presetLanes = initialLanesFromDefine(kInitialLanesDefine);
+    if (presetLanes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final MediaLane lane in presetLanes) {
+          unawaited(_toggleLane(lane));
+        }
+      });
+    }
     final ControlPanelLayoutStore? store = widget.panelLayoutStore;
     if (store != null) {
       // 异步读盘：先按默认位置画出来，读到之后只更新位置。不阻塞首帧。
@@ -1011,8 +1044,15 @@ class _SessionShellPageState extends State<SessionShellPage>
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
+                  // 断开是一次「停止」：与被控端那枚红色「断开被控」同一个颜色、同一个重量。
+                  // 页面上这枚是主入口（控制面板收起时它仍然在），面板里那枚是同色的次级
+                  // 文字按钮——同色不同重量，本来就该这样分工（用户 2026-12-19 对齐三态语言）。
                   child: FilledButton.icon(
                     key: const Key('sessionDisconnectButton'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kDanger,
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: widget.onDisconnect,
                     icon: const Icon(Icons.link_off),
                     label: const Text('断开连接'),
