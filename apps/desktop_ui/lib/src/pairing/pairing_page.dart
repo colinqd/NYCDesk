@@ -18,6 +18,7 @@ import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
+import '../shell/info_tip.dart';
 import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
 import '../settings/desktop_settings.dart';
@@ -677,12 +678,22 @@ class _PairingPageState extends State<PairingPage> {
     await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
   }
 
-  Future<void> _removeServer() async {
-    final ServerEntry? selected = _book.selected;
-    if (selected == null) {
+  /// 删一条记录：删除要二次确认（误删等于让用户重填一遍地址与身份）。
+  Future<void> _removeServerAt(String address) async {
+    final bool confirmed = await showConfirmDialog(
+      context,
+      dialogKey: const Key('pairingRemoveServerDialog'),
+      title: Text('删除「$address」？'),
+      content: const Text('只删这条记录，正在进行的会话不受影响。'),
+      cancelLabel: '取消',
+      cancelKey: const Key('pairingRemoveServerCancel'),
+      confirmLabel: '删除',
+      confirmKey: const Key('pairingRemoveServerConfirm'),
+    );
+    if (!confirmed || !mounted) {
       return;
     }
-    await _rememberBook(_book.remove(selected.address));
+    await _rememberBook(_book.remove(address));
   }
 
   /// 取一根文件管理通道；这一版的 DLL 没有那些导出时返回 null（= 界面显示「等待能力层」）。
@@ -997,9 +1008,24 @@ class _PairingPageState extends State<PairingPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SectionHeader(
-            label: '被控端地址',
-            hint: Text('点一行即选中', style: theme.textTheme.labelSmall),
+          // 与被控端「注册到」那一组同一种语言：标题 + 问号 + 右侧添加按钮，
+          // 不再用一行小字教用户怎么点（用户 2026-12-19：主控端参照被控端统一）。
+          Row(
+            children: <Widget>[
+              Text('被控端地址', style: theme.textTheme.labelLarge),
+              const SizedBox(width: 6),
+              const InfoTip(
+                key: Key('pairingServerListTip'),
+                message: '点一行即选中；每行右侧的删除只删这一条记录，不影响正在进行的会话。',
+              ),
+              const Spacer(),
+              TextButton.icon(
+                key: const Key('pairingAddServerButton'),
+                onPressed: _controller.busy ? null : _addServer,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加被控端'),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           if (_book.servers.isEmpty)
@@ -1015,24 +1041,6 @@ class _PairingPageState extends State<PairingPage> {
           else
             for (final ServerEntry entry in _book.servers)
               _serverRow(theme, entry, entry.address == selected?.address),
-          const SizedBox(height: 2),
-          Row(
-            children: <Widget>[
-              TextButton.icon(
-                key: const Key('pairingAddServerButton'),
-                onPressed: _controller.busy ? null : _addServer,
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('添加被控端'),
-              ),
-              const Spacer(),
-              IconButton(
-                key: const Key('pairingRemoveServerButton'),
-                tooltip: '移除选中的这台',
-                onPressed: (_controller.busy || selected == null) ? null : _removeServer,
-                icon: const Icon(Icons.delete_outline, size: 16),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -1072,7 +1080,8 @@ class _PairingPageState extends State<PairingPage> {
                   children: <Widget>[
                     Text(entry.address, style: theme.textTheme.titleSmall),
                     Text(
-                      entry.hasIdentity ? '身份已记录（TOFU）' : '首次连上后自动记住对端证书',
+                      // 与被控端同一套口径：不出现 TOFU / pin 这类术语，只说结论与下一步。
+                      entry.hasIdentity ? '已确认身份' : '待确认：首次连上后自动记住对端身份',
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
@@ -1085,6 +1094,12 @@ class _PairingPageState extends State<PairingPage> {
                     color: theme.colorScheme.primary,
                   ),
                 ),
+              IconButton(
+                key: Key('pairingRemoveServer-${entry.address}'),
+                tooltip: '删除 ${entry.address}',
+                icon: const Icon(Icons.delete_outline, size: 16),
+                onPressed: _controller.busy ? null : () => unawaited(_removeServerAt(entry.address)),
+              ),
             ],
           ),
         ),

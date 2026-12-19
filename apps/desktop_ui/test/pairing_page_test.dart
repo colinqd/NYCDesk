@@ -722,7 +722,8 @@ void main() {
       expect(find.text('直连'), findsWidgets);
       expect(find.text('192.168.1.20:7812'), findsOneWidget);
       expect(find.text('已选'), findsOneWidget);
-      expect(find.text('首次连上后自动记住对端证书'), findsOneWidget);
+      // 与被控端同一套口径：不出现 TOFU 术语，只说结论与下一步。
+      expect(find.text('待确认：首次连上后自动记住对端身份'), findsOneWidget);
     });
   });
 
