@@ -36,19 +36,22 @@
 里决定（本 PR 不改仓库设置）。
 
 **本机怎么复现（WSL）**：仓库在 WSL 里通常挂在 `/mnt/c`、`/mnt/d` 这类 DrvFs 上，而 DrvFs 不上报
-POSIX 权限位、也不保证并发 rename/read 的语义 —— 预设 `common-gcc-debug` 把构建目录放在仓库内
-（`build/ci/common-gcc-debug`），于是 `tests/native/media_bmp_test.cpp` 的「不可读文件必须报
-`AccessDenied`」造不出 `EACCES`、`tests/native/pin_store_test.cpp` 的「替换期间读取不许变 `IoError`」
-也会红（本树实测 86/89，连带 `all_suites`）。在 DrvFs 检出上复现这条车道要用 `common-gcc-debug-wsl`
-预设（与 `common-gcc-debug` 只差 `binaryDir=/tmp/nycdesk-common-gcc-debug`，权限位与 rename 语义才真实；
-本树同一份代码 89/89）：
+POSIX 权限位 —— 预设 `common-gcc-debug` 把构建目录放在仓库内（`build/ci/common-gcc-debug`），于是
+`tests/native/media_bmp_test.cpp` 的「不可读文件必须报 `AccessDenied`」造不出 `EACCES`，固定假红并
+连带 `all_suites`（**本树实测 87/89**，人审 8 次同结果）。在 DrvFs 检出上复现这条车道要用
+`common-gcc-debug-wsl` 预设（与 `common-gcc-debug` 只差 `binaryDir=/tmp/nycdesk-common-gcc-debug`，
+权限位才真实；本树同一份代码 89/89）：
+
+> 注意 `tests/native/pin_store_test.cpp` 的「替换期间读取不许变 `IoError`」是**压测竞态**：DrvFs 上偶发红
+> （人审 8 次全绿，本线程一次撞红），不是固定假红，别据此判断挂载语义。
 
     cd native && cmake --preset common-gcc-debug-wsl \
       && cmake --build --preset common-gcc-debug-wsl \
       && ctest --preset common-gcc-debug-wsl --output-on-failure
 
 远端 runner 的检出在本地盘上，不受这条影响；`bash tools/ci/ci_local.sh --wsl` 跑的是与 CI 逐字的命令
-（`common-gcc-debug`），DrvFs 检出下同样会看到那 2 条红——那是挂载语义，不是回归。
+（`common-gcc-debug`），DrvFs 检出下同样会看到那 1 条固定红与 `all_suites` 的连带红——那是挂载语义，
+不是回归。
 
 **`linux-media-tls` 为什么单独一条**：`tls_openssl.cpp` 原来只挂在 capture 级（要 X11/libva/openh264），
 而 capture 级不在任何车道里 —— 于是这个文件一行都没被 CI 编译过，NYCD-254 的「钉中间 CA 只比 SPKI

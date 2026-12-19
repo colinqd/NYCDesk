@@ -60,25 +60,26 @@
 
 ## WSL 那条（#93 人审 low）
 
-**机制**：WSL 里仓库挂在 `/mnt/c`、`/mnt/d` 这类 DrvFs 上；DrvFs 不上报 POSIX 权限位，也不保证并发
-rename/read 的语义。`common-gcc-debug` 的 `binaryDir` 在仓库内（`build/ci/common-gcc-debug`），于是：
+**机制**：WSL 里仓库挂在 `/mnt/c`、`/mnt/d` 这类 DrvFs 上，而 DrvFs 不上报 POSIX 权限位。
+`common-gcc-debug` 的 `binaryDir` 在仓库内（`build/ci/common-gcc-debug`），于是
+`tests/native/media_bmp_test.cpp` 的「不可读文件必须报 `AccessDenied`」造不出 `EACCES`，`all_suites` 连带红。
 
-- `tests/native/media_bmp_test.cpp` 的「不可读文件必须报 `AccessDenied`」造不出 `EACCES`；
-- `tests/native/pin_store_test.cpp` 的「替换期间读取不许变 `IoError`」在读/替换竞争上拿到 `IoError`；
-- `all_suites` 连带红。
-
-**实测（同一份代码，只有 binaryDir 不同）**：
+**实测（87/89，人审 NYCD-308 复核过 8 次）**：
 
 ```
-/mnt/c 检出 + common-gcc-debug（DrvFs）
-  pin_store .......***Failed  pin_store_replacement_is_invisible_to_readers（替换期间读取返回 IoError，6 次）
+/mnt/c、/mnt/d 检出 + common-gcc-debug（DrvFs，binaryDir 在仓库内）
   media_bmp .......***Failed  media_bmp_unreadable_file_is_not_not_found（status == AccessDenied 实际 0）
   all_suites ......***Failed  （连带）
-  97% tests passed, 3 tests failed out of 89      → 86/89
+  98% tests passed, 2 tests failed out of 89      → 87/89   （人审 8/8 次同结果）
 
 同一树 + common-gcc-debug-wsl（binaryDir=/tmp）
   100% tests passed, 0 tests failed out of 89      → 89/89
 ```
+
+> **`pin_store` 不是固定假红**：本线程第一次跑（DrvFs）时 `pin_store_replacement_is_invisible_to_readers`
+> 也红过（`替换期间读取返回 IoError`，6 次），但人审用同一份二进制在 `/mnt/c` 五次 + `/mnt/d` 三次**全绿**。
+> 那是**压测竞态**（读写抢同一文件，DrvFs 上偶发），不能写成固定失败 —— 按 87/89 报。
+> 上一版 note 写的 86/89 与「pin_store 固定红」是拿单次结果外推，已被复核推翻，两处文字都改了。
 
 远端 runner 的检出在本地盘上，不受影响；这条差异纯粹是**本地镜像口径**。修法按处置回帖的候选②：新增预设
 `common-gcc-debug-wsl`（`native/CMakePresets.json`，`inherits: common-gcc-debug`，只覆盖
@@ -86,7 +87,7 @@ rename/read 的语义。`common-gcc-debug` 的 `binaryDir` 在仓库内（`build
 `EACCES` 与替换语义，在 ext4 上是对的。
 
 **note 只写能兑现的话**：`ci_local.sh --wsl` 跑的是与 CI 逐字的命令（`steps.json` 的 argv 不许按平台改写，
-`--verify-workflow` 会红），所以 DrvFs 检出下它照样会看到那几条红。affected.json 的 note 与 `docs/ci.md` 都
+`--verify-workflow` 会红），所以 DrvFs 检出下它照样会看到 `media_bmp` 与 `all_suites` 两条红。affected.json 的 note 与 `docs/ci.md` 都
 把这一句写明了，避免留下第二条"永远绿不了、也没人验"的假验收。
 
 ## 人审（NYCD-308）三条 low 的处置
@@ -163,7 +164,12 @@ PASS rules_guard files=6 keys=117 changed=0 added=0 removed=0
 - `python tools/ci/docs_drift.py docs/ci.md` → `0 drift(s)`
 - `native/CMakePresets.json`：Windows 上 `cmake --list-presets` 正常（新预设被 `hostSystemName=Linux` 条件隐藏），
   `cmake --preset common-mingw-debug` 配置通过
-- 远端 CI：**19 个 check 全绿**（含 9 个必需 check，`native-common-linux` 在内）
+- 远端 CI：`8dd480c4` 与 `6080a5f4` 两次 **19 个 check 全绿**（含 9 个必需，`native-common-linux` 在内）。
+  `faf9f3440`（纯 Python + 报告）上 `native-common-linux` 红过一次，失败点是 **`relay_pair_budget`**：
+  `relay_prelude=failed reason=auth_timeout`、`relay_wait ms=7008 … budget_ms=7000 outcome=pair_timeout`
+  （GitHub check-run 注释）。那是 7 秒预算的时序用例，同一份 C++ 在前两个 head 与本地两份树（DrvFs 11.02s、
+  ext4 11.00s）都过；本线程在 ext4 上按车道原样重跑（`ci_step.py --platform linux --job native-common-linux`）
+  是 `SUMMARY pass=3 fail=0`、`89/89`、117.59s。按 runner 抖动记录在案，不为它改断言或放宽预算。
 
 ## 边界
 
