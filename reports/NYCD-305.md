@@ -164,12 +164,13 @@ PASS rules_guard files=6 keys=117 changed=0 added=0 removed=0
 - `python tools/ci/docs_drift.py docs/ci.md` → `0 drift(s)`
 - `native/CMakePresets.json`：Windows 上 `cmake --list-presets` 正常（新预设被 `hostSystemName=Linux` 条件隐藏），
   `cmake --preset common-mingw-debug` 配置通过
-- 远端 CI：`8dd480c4` 与 `6080a5f4` 两次 **19 个 check 全绿**（含 9 个必需，`native-common-linux` 在内）。
+- 远端 CI：最终 head `100c2b03` **19 个 check 全绿**（含 9 个必需，`native-common-linux` 在内）；`8dd480c4`、`6080a5f4` 也是 19/19。
   `faf9f3440`（纯 Python + 报告）上 `native-common-linux` 红过一次，失败点是 **`relay_pair_budget`**：
   `relay_prelude=failed reason=auth_timeout`、`relay_wait ms=7008 … budget_ms=7000 outcome=pair_timeout`
   （GitHub check-run 注释）。那是 7 秒预算的时序用例，同一份 C++ 在前两个 head 与本地两份树（DrvFs 11.02s、
   ext4 11.00s）都过；本线程在 ext4 上按车道原样重跑（`ci_step.py --platform linux --job native-common-linux`）
-  是 `SUMMARY pass=3 fail=0`、`89/89`、117.59s。按 runner 抖动记录在案，不为它改断言或放宽预算。
+  是 `SUMMARY pass=3 fail=0`、`89/89`、117.59s。最终 head `100c2b03` 上这条车道直接绿，反证是抖动；
+  没有为它改断言或放宽预算。
 
 ## 边界
 
