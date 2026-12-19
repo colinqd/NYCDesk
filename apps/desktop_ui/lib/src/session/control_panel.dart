@@ -26,6 +26,7 @@ import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
+import '../theme/desktop_theme.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
 
@@ -660,6 +661,9 @@ class _ControlPanelState extends State<ControlPanel> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       value: status.isOn,
+      // 打开 = 这一路正在工作，与工具栏那枚图标同一个绿；默认的主题蓝在这套语言里
+      // 表示"可以按的动作"，用在开关上会与"已开启"读成两种意思。
+      activeTrackColor: kSuccess,
       onChanged: enabled ? (bool _) => unawaited(toggle(lane)) : null,
       title: Text(label),
       // starting 是「正在打开」，不是「不可用」：把进行中写成不可用会让用户以为这一路
@@ -722,9 +726,12 @@ class _ControlPanelState extends State<ControlPanel> {
                     children: <Widget>[
                       Icon(Icons.volume_up,
                           size: 16,
+                          // 在听 = 正在生效（绿）；还没开 = 可以按的动作（蓝）；没有能力 = 灰。
                           color: unavailable
                               ? theme.colorScheme.outline
-                              : theme.colorScheme.primary),
+                              : on
+                                  ? kSuccess
+                                  : theme.colorScheme.primary),
                       const SizedBox(width: 6),
                       const Text('声音'),
                       const Spacer(),
@@ -740,7 +747,8 @@ class _ControlPanelState extends State<ControlPanel> {
                     key: const Key('controlPanelAudioStatus'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontSize: 11,
-                      color: on ? theme.colorScheme.primary : theme.colorScheme.outline,
+                      // 文字用加深绿（kOkText）：kSuccess 在白底上只有 2.4:1，12px 文字读不清。
+                      color: on ? kOkText : theme.colorScheme.outline,
                     ),
                   ),
                   if (message != null && message.isNotEmpty && audio.state != AudioState.off)
@@ -770,7 +778,9 @@ class _ControlPanelState extends State<ControlPanel> {
                         size: 16,
                         color: hostAudio.unsupported
                             ? theme.colorScheme.outline
-                            : theme.colorScheme.primary,
+                            : hostAudio.muted
+                                ? kSuccess
+                                : theme.colorScheme.primary,
                       ),
                       const SizedBox(width: 6),
                       const Text('对方外放'),
@@ -789,9 +799,7 @@ class _ControlPanelState extends State<ControlPanel> {
                     key: const Key('controlPanelHostAudioStatus'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontSize: 11,
-                      color: hostAudio.muted
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.outline,
+                      color: hostAudio.muted ? kOkText : theme.colorScheme.outline,
                     ),
                   ),
                   if (message != null && message.isNotEmpty)
@@ -841,8 +849,11 @@ class _ControlPanelState extends State<ControlPanel> {
         if (widget.onDisconnect != null)
           Align(
             alignment: Alignment.centerRight,
+            // 断开是一次「停止」，与被控端那枚红色「断开被控」同一个颜色语义：
+            // 红不是装饰，它说的是"按下去这件事就结束了"（2026-12-19 用户：主控端对齐被控端）。
             child: TextButton.icon(
               key: const Key('controlPanelDisconnect'),
+              style: TextButton.styleFrom(foregroundColor: kDangerText),
               onPressed: widget.onDisconnect,
               icon: const Icon(Icons.link_off, size: 16),
               label: const Text('断开连接'),

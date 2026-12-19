@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
+import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
 
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
@@ -121,6 +122,116 @@ void main() {
       findsNothing,
       reason: '输入层不许留着：它的存在就意味着点击会转发',
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // 三态语言（用户 2026-12-19：主控端会话页参照被控端统一）
+  //
+  // 被控端那三态的用色规则是：绿 = 正在工作、蓝 = 可以按的动作、黄 = 过程态、
+  // 红 = 停止或坏了、灰 = 不可用。会话页的工具条与徽标原来一律用主题蓝表示"开着"，
+  // 同一个颜色在两张页面上说两件事，用户得重新学一遍。
+  // -------------------------------------------------------------------------
+  group('三态语言：绿=正在工作，蓝=可以按，灰=不可用', () {
+    Icon iconOf(WidgetTester tester, String key) => tester.widget<Icon>(
+          find.descendant(of: find.byKey(Key(key)), matching: find.byType(Icon)),
+        );
+
+    Color containerColor(WidgetTester tester, String key) {
+      final Container box = tester.widget<Container>(find.byKey(Key(key)));
+      return (box.decoration! as BoxDecoration).color!;
+    }
+
+    testWidgets('远程桌面开着 = 绿；关着 = 白（可点）', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(),
+        onInput: (DesktopInputEvent event) => 0,
+        enterCapture: false,
+        openDesktop: false,
+      );
+      expect(iconOf(tester, 'sessionLaneDesktop').color, Colors.white70,
+          reason: '还没打开时是"可以按"，不是"在工作"');
+
+      await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+      await tester.pump();
+
+      expect(iconOf(tester, 'sessionLaneDesktop').color, kSuccess,
+          reason: '与页面工具栏里的"开着"必须是同一个绿');
+    });
+
+    testWidgets('未连接时四路都是灰的（灰=不可用，不是"关着"）',
+        (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(running: false),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      for (final String key in kLaneKeys) {
+        expect(iconOf(tester, key).color, Colors.white38, reason: '$key 未连接时必须是灰的');
+      }
+    });
+
+    testWidgets('一路失败时图标转红，并带失败红点', (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(),
+        media: lanes,
+        enterCapture: false,
+        openDesktop: false,
+      );
+      await tester.tap(find.byKey(const Key('sessionLaneAudio')));
+      await tester.pump();
+
+      final Icon icon = iconOf(tester, 'sessionLaneAudio');
+      expect(icon.color, isNot(kSuccess), reason: '失败不能继续显示"在工作"');
+      expect(icon.color, isNot(Colors.white70));
+      expect(find.byKey(const Key('sessionLaneErrorDot')), findsOneWidget);
+    });
+
+    testWidgets('捕获中：键盘徽标转绿（键盘正在归远端）', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(),
+        onInput: (DesktopInputEvent event) => 0,
+        pumps: 2,
+      );
+      expectKey('sessionCaptureBadge');
+      expect(containerColor(tester, 'sessionCaptureBadge'), kSuccess);
+    });
+
+    testWidgets('未捕获：提示徽标仍是半透明黑（它不是状态灯）', (WidgetTester tester) async {
+      // 画面开着但还没点进去：徽标在这一态给的是"下一步怎么做"，不是"现在是什么"。
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(),
+        onInput: (DesktopInputEvent event) => 0,
+        enterCapture: false,
+      );
+      expectKey('sessionCaptureHint');
+      expect(containerColor(tester, 'sessionCaptureHint'), isNot(kSuccess));
+    });
+
+    testWidgets('纹理徽标：已注册亮绿点，待注册亮黄点', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(textureRegistered: true),
+        onInput: (DesktopInputEvent event) => 0,
+        enterCapture: false,
+      );
+      expectKey('sessionTextureDotOk');
+      expect(containerColor(tester, 'sessionTextureDotOk'), kSuccess);
+
+      // 有 token 但引擎还没注册 = PARTIAL：徽标在，结论是"还在等"。
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(textureId: 7, textureRegistered: false),
+        enterCapture: false,
+      );
+      expectKey('sessionTextureDotPending');
+      expect(containerColor(tester, 'sessionTextureDotPending'), kWarning);
+    });
   });
 
   testWidgets('声音 / 静音：点击给出明确失败原因，不静默也不假装能用', (WidgetTester tester) async {

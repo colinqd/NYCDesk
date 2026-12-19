@@ -11,6 +11,7 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
+import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
 import 'support/expect_keys.dart';
 import 'support/window.dart';
 
@@ -245,6 +246,37 @@ void main() {
     await tester.tap(find.byKey(const Key('controlPanelDisconnect')));
     await tester.pump();
     expect(disconnects, 1);
+  });
+
+  // -------------------------------------------------------------------------
+  // 三态语言（用户 2026-12-19：主控端会话页参照被控端统一）
+  //
+  // 被控端用一套固定颜色说状态：绿 = 正在工作 / 蓝 = 可以按的动作 / 红 = 停止。
+  // 面板里原来"断开"是普通字色、"通道开着"是主题蓝，同一件事在两张页面上两种颜色。
+  // -------------------------------------------------------------------------
+  testWidgets('断开是"停止"：按钮文字与图标用红（kDangerText，白底过 AA）',
+      (WidgetTester tester) async {
+    await pumpPanel(tester, onDisconnect: () {});
+    final TextButton button =
+        tester.widget<TextButton>(find.byKey(const Key('controlPanelDisconnect')));
+    expect(button.style?.foregroundColor?.resolve(<WidgetState>{}), kDangerText,
+        reason: '断开与被控端的红色「断开被控」必须是同一个颜色语义');
+  });
+
+  testWidgets('通道开关打开时轨道是绿（绿=这一路正在工作）', (WidgetTester tester) async {
+    final MediaLanes lanes = MediaLanes();
+    lanes.begin(MediaLane.desktop);
+    lanes.succeed(MediaLane.desktop);
+    await pumpPanel(
+      tester,
+      media: lanes,
+      onToggleLane: (MediaLane lane) async {},
+      mediaEnabled: true,
+    );
+    final SwitchListTile row =
+        tester.widget<SwitchListTile>(find.byKey(const Key('controlChannel_desktop')));
+    expect(row.value, isTrue);
+    expect(row.activeTrackColor, kSuccess);
   });
 
   // -------------------------------------------------------------------------

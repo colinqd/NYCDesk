@@ -21,6 +21,7 @@ import '../file_manager/file_manager_window_host.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
+import '../theme/desktop_theme.dart';
 import '../transfer/file_picker.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
@@ -854,14 +855,14 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 画面底部的捕获提示：不看文档也要能回答「键盘现在归谁、怎么退出来」。
   ///
   /// 捕获中给的是**怎么退出**（Esc）而不是一句「已连接」：用户真正需要知道的是出口。
-  Widget _buildCaptureBadge(ThemeData theme, bool capturing) {
+  /// 底色与被控端三态按钮的「连接中」同一个绿（[kSuccess]）：两张页面上"正在工作"
+  /// 都是一种颜色，"还没开始/可以点"是另一种（2026-12-19 用户：主控端参照被控端统一）。
+  Widget _buildCaptureBadge(bool capturing) {
     return Container(
       key: Key(capturing ? 'sessionCaptureBadge' : 'sessionCaptureHint'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: capturing
-            ? theme.colorScheme.primary.withValues(alpha: 0.9)
-            : Colors.black.withValues(alpha: 0.55),
+        color: capturing ? kSuccess : Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
@@ -997,7 +998,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   frameError: live?.frameError,
                   onInput: inputEnabled ? onInput : null,
                   onCaptureRequest: inputEnabled ? _enterCapture : null,
-                  captureOverlay: inputEnabled ? _buildCaptureBadge(theme, capturing) : null,
+                  captureOverlay: inputEnabled ? _buildCaptureBadge(capturing) : null,
                   onOpenFileManager: _openFileManager,
                   mouseLockEnabled: inputEnabled && _mouseLock != null,
                   mouseLocked: _mouseLocked,
@@ -1979,7 +1980,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                             ? '退出鼠标锁定（Esc）'
                             : '锁定鼠标：光标夹在画面内，按 Esc 退出',
                         icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
-                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                        // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
+                        color: widget.mouseLocked ? kSuccess : Colors.white70,
                         onPressed: widget.onToggleMouseLock,
                       ),
                     _toolbarIcon(
@@ -2052,7 +2054,9 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         : status.isFailed
             ? theme.colorScheme.error
             : on
-                ? theme.colorScheme.primary
+                // 开着 = 这一路正在工作：与被控端三态按钮的「连接中」同一个绿。
+                // 蓝留给"可以按的动作"（如旁边的文件管理入口），两者不再混用。
+                ? kSuccess
                 : Colors.white70;
     return Stack(
       clipBehavior: Clip.none,
@@ -2232,24 +2236,39 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   /// 纹理状态徽标钉在**背板**左上角而不是内容左上角：1:1 与放大时内容会
   /// 溢出背板，挂在内容上的徽标会跟着滚出视野，恰恰在「画面可能不对」的时候
   /// 看不到 PARTIAL 提示。
+  ///
+  /// 圆点用被控端连接灯的同一套语气：绿 = 已注册（正在工作），黄 = 还在等引擎注册
+  /// （过程态）。徽标只有文字时得读完一句才知道是好是坏，圆点让人扫一眼就有结论。
   Widget _buildTextureBadge() {
+    final bool registered = widget.textureRegistered;
     return Positioned(
       top: 8,
       left: 8,
       child: Container(
-        key: Key(
-          widget.textureRegistered
-              ? 'sessionTextureActive'
-              : 'sessionTexturePending',
-        ),
+        key: Key(registered ? 'sessionTextureActive' : 'sessionTexturePending'),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: Colors.black54,
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Text(
-          widget.textureRegistered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              key: Key(registered ? 'sessionTextureDotOk' : 'sessionTextureDotPending'),
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: registered ? kSuccess : kWarning,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              registered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ],
         ),
       ),
     );
