@@ -424,18 +424,6 @@ class _ControlledPageState extends State<ControlledPage> {
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
             ),
           ),
-        // 只摆宿主真的报告过的端口：没报就整行不出现（用户 2026-12-19：
-        // 屏幕上那行「实际生效端口（宿主未报告端口）」只是噪声，不报告 = 不说）。
-        if (actual != null) ...<Widget>[
-          const SizedBox(height: 10),
-          _valueRow(
-            context,
-            '实际生效端口',
-            '$actual',
-            const Key('controlledActualPort'),
-            copyable: false,
-          ),
-        ],
         if (failure != null && actual == null) ...<Widget>[
           const SizedBox(height: 10),
           Text(
@@ -1196,10 +1184,9 @@ class _ControlledPageState extends State<ControlledPage> {
       case ControlledPhase.idle:
         break;
     }
-    final String route = _mode == LinkMode.direct
-        ? '直连：只打开本机端口，主控端要填本机地址'
-        : '信令服务器：注册到「连接方式」里选中的那台，主控端凭配对码找到本机';
-    return '点「开启监听」按当前方式开始：$route。';
+    // 未监听时不再解释"点开启监听会发生什么"：按钮就在上面，连接方式分段就在上面
+    // （用户 2026-12-19：这行说明与页面其它内容重复，整行删）。
+    return '';
   }
 
   /// 点「开启监听」：把分段选的连接方式交给控制器，再真的开始监听。

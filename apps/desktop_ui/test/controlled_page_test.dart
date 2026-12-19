@@ -143,7 +143,9 @@ void main() {
     // 状态词（等待配对/正在被控）归壳的底部状态栏：这一页自己不再印（本次去重）。
     expect(find.text('等待配对'), findsNothing);
     expect(find.text('246810'), findsOneWidget);
-    expect(find.text('52001'), findsOneWidget);
+    // 宿主报的端口不再单独占一行（用户 2026-12-19 整条删）：端口在「监听端口」输入框与
+    // 本机地址连接串里，地址那一格由「本机网络地址」卡的用例盯着。
+    expectNoKey('controlledActualPort');
     expect(find.text('ef' * 32), findsOneWidget);
     // 与主控端 TOFU 弹窗同一串：前 8 组（前 16 字节）。用户要能当面核对。
     expect(
@@ -578,11 +580,8 @@ void main() {
     await tester.tap(find.byKey(const Key('controlledAdoptRunningButton')));
     await tester.pump();
     expect(controller.isAdopted, isTrue);
-    expect(
-      tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
-      '7812',
-      reason: '接管来的宿主报的是 7812；页面上的端口输入也写着 7812，按文本找会撞到两个',
-    );
+    // 「实际生效端口」整条删了（用户 2026-12-19：与端口输入、地址行重复）。
+    expectNoKey('controlledActualPort');
     expect(launcher.started, isEmpty);
     // 已经在用那个宿主了，卡片不该继续推销"接管"。
     expectNoKey('controlledRunningHostCard');
@@ -976,12 +975,8 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('controlledDirectPortSaved'))).data!;
       expect(saved, contains('开启监听'), reason: '不能让用户以为改完就换了端口');
 
-      // 页面不许把新端口说成已生效：实际值仍是宿主报的 7812，连接串也还是 7812。
-      expect(
-        tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data,
-        '7812',
-        reason: '设置里写 9000 ≠ 正在听的 7812；这一格必须写宿主报的真值',
-      );
+      // 页面不许把新端口说成已生效：连接串仍是宿主报的 7812（端口那一格已删，
+      // 真值只剩地址行与重启提示在说）。
       expect(find.text('192.168.1.5:7812'), findsOneWidget);
       expect(find.text('192.168.1.5:9000'), findsNothing);
 
@@ -1007,7 +1002,6 @@ void main() {
       final FakeHostProcess second = launcher.started.last;
       await second.emit('port=9000');
       await tester.pump();
-      expect(tester.widget<SelectableText>(find.byKey(const Key('controlledActualPort'))).data, '9000');
       expect(find.text('192.168.1.5:9000'), findsOneWidget);
       expectNoKey('controlledPortRestartNotice');
       expectNoKey('controlledRestartHostButton');
