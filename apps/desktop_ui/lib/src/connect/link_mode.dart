@@ -37,7 +37,18 @@ enum LinkMode {
 /// 各写一套时，一端说「6–64 位」另一端不说、一端的示例带 `@主机:端口` 另一端只用
 /// `ABCD-1234` —— 用户就会以为两边填的不是同一个东西，明明手上有码却不敢粘。
 const String kPairCodeFieldLabel = '配对码';
-const String kPairCodeFieldHint = '例如 A1B2-C3D4（也可写 A1B2C3D4@主机:端口）';
+
+/// **设码端**（被控端）的示例：只有码本身。
+///
+/// 不能带「@主机:端口」：被控端这一格存的是自己要用的码，`@` 是连接串的分隔符，
+/// `normalizePairCode` 明确拒绝它（`connect_string.dart`）。hint 教用户写一个
+/// 我们自己的校验器会拒的格式，等于把红字塞到他手上（人审 M1）。
+const String kPairCodeFieldHint = '例如 A1B2-C3D4';
+
+/// **填码端**（主控端）的示例：码，或「码@主机:端口」——那是连接串的两种合法写法，
+/// 主控端的解析器两种都收，所以这里才敢把第二种写出来。
+const String kPairCodeConnectHint = '例如 A1B2-C3D4（也可写 A1B2C3D4@主机:端口）';
+
 const String kPairCodeFieldHelper = '6–64 位；空格与连字符会被忽略，字母折成大写';
 
 /// 各方式需要的字段。顺序就是界面上的顺序。

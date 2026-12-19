@@ -328,11 +328,13 @@ void main() {
 
     // 被控端（设码）与主控端（填码）是同一个约定的两个方向：label / 示例 / 规则必须逐字相同。
     expect(decoration.labelText, kPairCodeFieldLabel);
-    expect(decoration.hintText, kPairCodeFieldHint);
+    expect(decoration.hintText, kPairCodeConnectHint);
     expect(decoration.helperText, kPairCodeFieldHelper);
     // 常量本身也钉住：改文案的人要同时看到"两端都变了"。
     expect(kPairCodeFieldLabel, '配对码');
-    expect(kPairCodeFieldHint, contains('@主机:端口'));
+    expect(kPairCodeConnectHint, contains('@主机:端口'),
+        reason: '主控端两种写法都收，所以这里才敢写第二种');
+    expect(kPairCodeFieldHint, isNot(contains('@')), reason: '设码端只教纯码（人审 M1）');
     expect(kPairCodeFieldHelper, contains('6–64 位'));
   });
   // 端点配置（docs/endpoint-config.md）：解析、三级优先级、持久化、页面来源展示。
@@ -640,7 +642,7 @@ void main() {
       final InputDecoration signalingCode =
           tester.widget<TextField>(find.byKey(const Key('pairingSignalingCodeField'))).decoration!;
       expect(signalingCode.labelText, kPairCodeFieldLabel);
-      expect(signalingCode.hintText, kPairCodeFieldHint);
+      expect(signalingCode.hintText, kPairCodeConnectHint);
       expect(signalingCode.helperText, kPairCodeFieldHelper);
 
       // 能力缺口不该再出现在桌面端主控的信令上。

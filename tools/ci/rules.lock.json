@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3ef397c94f7ac501",
-          "value": 27344,
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "digest": "754ae3fcef86ce9e",
+          "value": 27345,
+          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
         },
         "abs_headroom": {
-          "digest": "7a84ae249fa744b8",
-          "value": 823,
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "digest": "7a9b1b9dd2e433fc",
+          "value": 824,
+          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "55bafbcc35ee9068",
-          "value": "6762ac05b9fbf0315ebce736cf2975f19b103190e048bf1dadd256a3cc80bb29",
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "digest": "62e347437057c9a3",
+          "value": "0420dfd7aca86d7395bcd604b865ca8d1effdc557598d27d4f2399329a094ee8",
+          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "318492e1ce76e1e7",
-          "value": 1822937,
-          "why": "NYCD-304 界面批次：dup 基线随本批代码刷新（dup 26521 / cap 27344）"
+          "digest": "4e69a0a1e709d0d3",
+          "value": 1823002,
+          "why": "NYCD-304 收尾轮（人审 M1/M3/M4）：dup 26521 / cap 27345"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

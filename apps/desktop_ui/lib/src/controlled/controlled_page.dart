@@ -1405,7 +1405,11 @@ class _ControlledPageState extends State<ControlledPage> {
           children: <Widget>[
             // 不写「对方要连的地址」这个小标题：卡头已经是「本机网络地址」，
             // 同一张卡两个名字是重复（用户 2026-12-19）。下面这行说明直接接着讲。
-            if (hosts.isNotEmpty)
+            // 说明行只在有地址时说话；没有地址时它不在，刷新按钮仍靠右
+            // （否则按钮会掉到 x=0，看起来像贴错了边）。
+            if (hosts.isEmpty)
+              const Spacer()
+            else
               Expanded(
                 child: Text(
                   // 兜底列出来的虚拟网卡地址必须自报家门：把它们写成"局域网里的地址"，
@@ -1438,7 +1442,9 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
         if (hosts.isEmpty)
           Padding(
-            padding: const EdgeInsets.only(left: 88, bottom: 4),
+            // 不缩进 88：那个缩进是给已删掉的「对方要连的地址」小标题留的，
+            // 留着会让这行红字凭空右移半屏（人审 M4）。
+            padding: const EdgeInsets.only(bottom: 4),
             // 不拿 127.0.0.1 顶上：那是一个对方永远拨不通的地址，看起来像"能连"。
             child: Text(
               kNoLanAddressNotice,
@@ -1471,7 +1477,6 @@ class _ControlledPageState extends State<ControlledPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          const SizedBox(width: 88),
           Expanded(
             child: Row(
               children: <Widget>[

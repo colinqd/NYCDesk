@@ -845,6 +845,11 @@ void main() {
       // （link_mode.dart）而不是各写一句，改了这边那边自动跟着变。
       expect(decoration.labelText, kPairCodeFieldLabel);
       expect(decoration.hintText, kPairCodeFieldHint);
+      // 设码端不能教用户写「码@主机:端口」：`@` 是连接串分隔符，normalizePairCode 会拒
+      // （人审 M1）。示例只给码本身，两种写法那句留给主控端。
+      expect(decoration.hintText, isNot(contains('@')));
+      expect(kPairCodeFieldHint, isNot(contains('@')));
+      expect(kPairCodeConnectHint, contains('@主机:端口'));
       expect(decoration.helperText, startsWith(kPairCodeFieldHelper));
       expect(decoration.helperText, contains('改完立即保存'),
           reason: '被控端这一格多一句"改完立即保存"：它是真的立即落盘，不说清楚用户会去找按钮');

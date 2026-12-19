@@ -152,7 +152,11 @@ void main() {
     expect(cleared, 1);
   });
 
-  testWidgets('删掉一条之后，它的在线结论不会挂到别的行上', (WidgetTester tester) async {
+  // 标题按它**真验**的事写（人审 M3）：这里验的是"删掉的那条从界面消失、其余行还在，
+  // 且剩下那一行自己的在线结论没被带走"。至于"删掉的结论不能留给同一个 dedupeKey 下次用"，
+  // 那是 `device_online_test.dart` 里 `DeviceOnlineTable.retainOnly` 的活，不在这里重复承诺。
+  testWidgets('删掉一条：那一行从界面消失，剩下那行连自己的在线结论一起留下',
+      (WidgetTester tester) async {
     final FakeDeviceProbe probe = FakeDeviceProbe(<DeviceOnlineState>[
       DeviceOnlineState.online,
       DeviceOnlineState.online,
@@ -170,5 +174,7 @@ void main() {
     );
     expect(find.text('乙'), findsOneWidget);
     expect(find.text('甲'), findsNothing);
+    expect(find.text('在线'), findsOneWidget,
+        reason: '剩下的那一行自己的结论还在（甲那条连它的徽标一起消失）');
   });
 }
