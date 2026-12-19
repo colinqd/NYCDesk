@@ -1,0 +1,133 @@
+# NYCD-305：`tools/ci` 六份文件遍历收成一份 + WSL 口径修正
+
+## 结论
+
+两件事，一个 PR（colinqd/NYCDesk#95）。
+
+1. **R-18 主体**：`tools/ci` 里「按 suffixes + exclude_globs 收集源文件」这件事曾在六道门禁里各写一遍，
+   现在收进 `tools/ci/gatelib.py` 的 `iter_files` / `collect_sources`。六处调用点全部改成调用公共段，
+   **门禁输出逐字节不变**（同一棵树上新旧脚本对比，见「验证」）。
+2. **PR #93 人审 low 的处置**：`tools/ci/affected.json` 原来那句「WSL 里用同一条 `common-gcc-debug` 预设复现」
+   不成立。按处置回帖的候选②新增 `common-gcc-debug-wsl` 预设（只差 `binaryDir`），并把 note 与
+   `docs/ci.md` 改成**实测量出来**的口径。
+
+## 根因（为什么会有六份）
+
+六道门禁是分批长出来的，每加一道就照着上一道抄一遍「walk 目录 → 过滤后缀 → 套排除表」：
+
+| 文件 | 重复段（改前，`65c1fdd8d`） |
+|---|---|
+| `tools/ci/secret_leak_check.py:167` | `collect_files`（+ `:163 _excluded`） |
+| `tools/ci/trust_pin_check.py:171` | `_collect` |
+| `tools/ci/auth_gate.py:135` | `_collect` |
+| `tools/ci/dupcheck.py:200` | `collect_sources`（+ `:193 _is_excluded`） |
+| `tools/ci/metrics.py:66` | `dir_stat` 里的 `sorted(base.rglob("*"))` 循环 |
+| `tools/ci/boundary_check.py:364` | `scan` 里的同一循环 |
+
+后果不是"代码多了几行"，而是**排除表语义开始分叉**：secret / dup 按「相对路径**或文件名**」匹配
+（它们的表里有 `**/README*`、`**/.gitkeep` 这类按名字写的条目），trustpin / authgate / boundary 只按
+相对路径匹配。同一个 glob 写进不同的节，收进来的文件集不一样 —— 这种差异不报错，只会在某天门禁"没扫到"
+的时候才现形。
+
+## 修法
+
+公共段（`tools/ci/gatelib.py`）：
+
+- `iter_files(root, roots, ...)`：后缀白名单、`include_globs`、路径级 `skip` 判据、排除表（`match_basename`
+  决定是否同时按文件名匹配）、`skip_names`、以及两种排序口径；
+- `collect_sources(root, rules, section, ...)`：读 `rules.toml` 的那一层，`defaults` 承接原先散在各脚本里的
+  `DEFAULT_SUFFIXES` / `DEFAULT_SCAN_ROOTS` 兜底常量。
+
+**两处既有语义差异被参数化了，没有"顺手统一"**：
+
+1. `match_basename`：见上。统一成任一种都会静默改变某道门禁收的文件集。
+2. `order="path" | "roots"`：secret 的违规按 `scan_roots` 的书写顺序（`["native","apps","server",...]`）逐文件
+   报出；改成全局排序会让它的 `--json` 里 `violations` 次序变化。默认 `path`（按相对路径全局排序 + 按相对路径
+   去重）是 dup / trustpin / authgate / metrics / boundary 原来的口径。
+
+各门禁只剩自己的特有点：dup 并 `tooling_suffixes`、trustpin 并 `ALWAYS_EXCLUDE` 与开发专用名单、authgate 的
+`include_globs`（`.md`/`.ps1`/`.sh` 按路径点名收）、metrics 的嵌套共享目录与文档后缀、boundary 的共享层剔除。
+
+## WSL 那条（#93 人审 low）
+
+**机制**：WSL 里仓库挂在 `/mnt/c`、`/mnt/d` 这类 DrvFs 上；DrvFs 不上报 POSIX 权限位，也不保证并发
+rename/read 的语义。`common-gcc-debug` 的 `binaryDir` 在仓库内（`build/ci/common-gcc-debug`），于是：
+
+- `tests/native/media_bmp_test.cpp` 的「不可读文件必须报 `AccessDenied`」造不出 `EACCES`；
+- `tests/native/pin_store_test.cpp` 的「替换期间读取不许变 `IoError`」在读/替换竞争上拿到 `IoError`；
+- `all_suites` 连带红。
+
+**实测（同一份代码，只有 binaryDir 不同）**：
+
+```
+/mnt/c 检出 + common-gcc-debug（DrvFs）
+  pin_store .......***Failed  pin_store_replacement_is_invisible_to_readers（替换期间读取返回 IoError，6 次）
+  media_bmp .......***Failed  media_bmp_unreadable_file_is_not_not_found（status == AccessDenied 实际 0）
+  all_suites ......***Failed  （连带）
+  97% tests passed, 3 tests failed out of 89      → 86/89
+
+同一树 + common-gcc-debug-wsl（binaryDir=/tmp）
+  100% tests passed, 0 tests failed out of 89      → 89/89
+```
+
+远端 runner 的检出在本地盘上，不受影响；这条差异纯粹是**本地镜像口径**。修法按处置回帖的候选②：新增预设
+`common-gcc-debug-wsl`（`native/CMakePresets.json`，`inherits: common-gcc-debug`，只覆盖
+`binaryDir: /tmp/nycdesk-common-gcc-debug`，configure/build/test 各一条）。断言一条没动 —— 它们测的是真实的
+`EACCES` 与替换语义，在 ext4 上是对的。
+
+**note 只写能兑现的话**：`ci_local.sh --wsl` 跑的是与 CI 逐字的命令（`steps.json` 的 argv 不许按平台改写，
+`--verify-workflow` 会红），所以 DrvFs 检出下它照样会看到那几条红。affected.json 的 note 与 `docs/ci.md` 都
+把这一句写明了，避免留下第二条"永远绿不了、也没人验"的假验收。
+
+## 验证
+
+**等价证据**：把 HEAD 版 `tools/ci` 解到 `/tmp/r18/old`，新旧脚本都用 `--root` 指向同一棵工作区：
+
+```
+secret_leak_check SAME   trust_pin_check SAME   auth_gate SAME
+metrics SAME             dupcheck SAME          boundary_check SAME
+secret / trustpin / authgate 的 --selftest --json 也 SAME
+```
+
+**门禁（本机 Windows）**：`python tools/ci/runall.py` → **11/11 PASS**：
+
+```
+PASS dup ratio=0.014527 files=1287 tokens=26272/1808497 cap=27127(ratio) headroom=855 blocks=10
+        input_digest a06b8e898c7f25dee2fbae4b8bfd66d353df55ffe69e11868fe009221d3b80fb
+PASS boundary files=227 violations=0 platform_loc={'native/win_media': 15935, 'native/linux_media': 7990, 'apps/android/app/src/main': 17961}
+PASS common_sync common=91 win=92 excluded=4 missing=0 stale=0
+PASS contract checks=31 files=83 schema_rev=31
+PASS semantic pairs=44 drifts=0
+PASS scancode 102 条共用期望 × dart 101 / vk 90 / evdev 91 / kotlin 21 常量 + 97 字符
+PASS secret files=1394 leaks=0
+PASS trustpin files=769 violations=0
+PASS authgate files=1541 declarations=44 allowlisted=44 unlisted=0 stale=0 evidence=16/16
+PASS metrics reuse=0.7242 (min 0.6) dup=0.014527 platform_loc=41886
+PASS rules_guard files=6 keys=117 changed=0 added=0 removed=0
+```
+
+`python tools/ci/runall.py --selftest` → **67/67 DETECTED -> OK**。
+
+> 口径：CREW 里写的「8/8」「selftest 36/36」已落后于仓库，本树实际是 11 道门禁 / 67 条 selftest。按实际数报，
+> 没有改阈值、没有删断言。
+
+其他：
+
+- `python -m ruff check tools/ci` → `All checks passed!`
+- `python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml` → `workflow OK: 10 jobs, 26 steps`
+- `python tools/ci/docs_drift.py docs/ci.md` → `0 drift(s)`
+- `native/CMakePresets.json`：Windows 上 `cmake --list-presets` 正常（新预设被 `hostSystemName=Linux` 条件隐藏），
+  `cmake --preset common-mingw-debug` 配置通过
+- 远端 CI：**19 个 check 全绿**（含 9 个必需 check，`native-common-linux` 在内）
+
+## 边界
+
+- 只改 `tools/ci/*.py`、`tools/ci/affected.json`、`native/CMakePresets.json`、`docs/ci.md`；没动 `rules.toml`、
+  没改任何阈值或断言。
+- `metrics.py` 每次运行都会重写 `reports/stage-b-metrics.md`（HEAD 里那份已落后于当前树），本 PR 把它还原成
+  HEAD 版本，避免混进与本次重构无关的数字刷新。
+- 构建目录（`build/ci/common-gcc-debug`、`build/ci/common-mingw-debug`）与 WSL `/tmp` 下的两份已删除。
+
+三问：必须=是（六份遍历已让排除表语义分叉）；客户需要=是（门禁是放行依据，口径分叉会静默漏扫）；
+缺了达不到要求=是（R-18 的验收判据就是「一份遍历 + 输出不变」）。删掉的是六个函数体与三处 `fnmatch` 导入，
+没有删任何判据。
