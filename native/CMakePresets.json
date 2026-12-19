@@ -39,6 +39,13 @@
       }
     },
     {
+      "name": "common-gcc-debug-wsl",
+      "displayName": "WSL GCC Debug（common + 单测，构建目录在 Linux 本盘）",
+      "description": "WSL 里仓库挂在 /mnt/*（DrvFs）时必须用这条：DrvFs 不上报 POSIX 权限位、也不保证并发 rename/read 的语义，权限位与原子替换两条用例会固定假红（本树实测 86/89：media_bmp 的「不可读文件必须报 AccessDenied」造不出 EACCES、pin_store 的「替换期间读取不许变 IoError」、连带 all_suites），与代码无关。binaryDir 落在 /tmp 才是真实语义；这条预设与 CI 的 common-gcc-debug 只差构建目录。",
+      "inherits": "common-gcc-debug",
+      "binaryDir": "/tmp/nycdesk-common-gcc-debug"
+    },
+    {
       "name": "common-clang-debug",
       "displayName": "Linux Clang Debug（common + 单测）",
       "condition": {
@@ -65,6 +72,10 @@
       "configurePreset": "common-gcc-debug"
     },
     {
+      "name": "common-gcc-debug-wsl",
+      "configurePreset": "common-gcc-debug-wsl"
+    },
+    {
       "name": "common-clang-debug",
       "configurePreset": "common-clang-debug"
     }
@@ -84,6 +95,17 @@
     {
       "name": "common-gcc-debug",
       "configurePreset": "common-gcc-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "common-gcc-debug-wsl",
+      "configurePreset": "common-gcc-debug-wsl",
       "output": {
         "outputOnFailure": true
       },

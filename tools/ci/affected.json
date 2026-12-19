@@ -168,7 +168,7 @@
         "protocol/",
         "tools/ci/"
       ],
-      "note": "common 层在 Linux 上的配置 + 构建 + ctest。本机 Windows 跑不了（预设按 hostSystemName 限定 Linux），verify.py 会 SKIP 并写原因；WSL 里用同一条 common-gcc-debug 预设复现。"
+      "note": "common 层在 Linux 上的配置 + 构建 + ctest。本机 Windows 跑不了（预设按 hostSystemName 限定 Linux），verify.py 会 SKIP 并写原因。WSL 里复现用 common-gcc-debug-wsl 预设（与 CI 的 common-gcc-debug 只差 binaryDir=/tmp）：仓库挂在 /mnt/* 的 DrvFs 上时，common-gcc-debug 把构建目录建在仓库内，而 DrvFs 不上报 POSIX 权限位 —— 权限位用例因此固定假红（本树实测 87/89：media_bmp 的「不可读文件必须报 AccessDenied」造不出 EACCES，连带 all_suites），与代码无关；pin_store 的「替换期间读取不许变 IoError」是压测竞态，在 DrvFs 上偶发红（人审 8 次全绿、本线程一次撞红），不要把它当成固定失败。直接跑 ci_local.sh --wsl 用的仍是 CI 逐字命令，DrvFs 检出下同样会看到这几条红。"
     },
     "lint-python": {
       "inputs": [

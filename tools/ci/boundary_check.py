@@ -361,11 +361,12 @@ def scan(root: Path, rules: dict, platform_dirs: list[str] | None = None) -> Bou
         base = root / directory
         loc_total = 0
         if base.is_dir():
-            for candidate in sorted(base.rglob("*")):
-                if not candidate.is_file() or candidate.suffix.lower() not in suffixes:
-                    continue
-                if _in_shared_layer(candidate.relative_to(root).as_posix(), shared_dirs):
-                    continue
+            for candidate in gatelib.iter_files(
+                root,
+                [directory],
+                suffixes=suffixes,
+                skip=lambda relative: _in_shared_layer(relative, shared_dirs),
+            ):
                 text = candidate.read_text(encoding="utf-8", errors="replace")
                 loc_total += count_code_lines(text)
                 relative = candidate.relative_to(root).as_posix()
