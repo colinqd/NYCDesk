@@ -284,6 +284,7 @@ class SignalingServerManageRow extends StatelessWidget {
     required this.keyPrefix,
     this.pinProbe,
     this.selected = false,
+    this.onSelect,
   });
 
   final SignalingServersController controller;
@@ -298,19 +299,25 @@ class SignalingServerManageRow extends StatelessWidget {
   /// 而不是在列表上方再写一行「当前：地址 · 身份状态」把同样的字重复一遍。
   final bool selected;
 
+  /// 点这一行 = 选它（下拉已经去掉：同一份信息不再在三个地方各说一遍）。
+  /// null = 这一行不可选（比如只做管理、不做选择的场合）。
+  final VoidCallback? onSelect;
+
   String _key(String suffix) => '$keyPrefix$suffix';
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Container(
+    return Material(
       key: Key(_key('SignalingServerManage-${entry.addr}')),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: BoxDecoration(
+      color: selected ? theme.colorScheme.primaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        color: selected ? theme.colorScheme.primaryContainer : null,
-      ),
-      child: Row(
+        onTap: onSelect,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Row(
       children: <Widget>[
         Icon(
           entry.hasPin ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
@@ -375,6 +382,8 @@ class SignalingServerManageRow extends StatelessWidget {
           ),
         ),
       ],
+          ),
+        ),
       ),
     );
   }

@@ -236,9 +236,14 @@ void main() {
 
     expect(controller.serving.source, HostServingSource.selfApp);
     expect(find.text('在线'), findsNothing, reason: '状态词归状态栏');
-    expect(find.textContaining('来源：本 App 启动'), findsOneWidget);
-    expect(find.textContaining('端口 7812'), findsWidgets);
-    expect(find.textContaining('配对码 246810'), findsWidgets);
-    expect(find.text('在服务（外部）'), findsNothing, reason: '这是本 App 起的，不许说成外部实例');
+    // 「已授权：端口 / 配对码 / 来源 / 已运行…」那张卡整卡删了（用户 2026-12-19）：
+    // 监听中由黄灯 + 红色「断开被控」按钮说，端口与配对码在各自卡片里。
+    expect(find.textContaining('来源：本 App 启动'), findsNothing);
+    expectNoKey('controlledStatusCard');
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '等待连接',
+    );
+    expect(find.textContaining('配对码 246810'), findsNothing);
   });
 }

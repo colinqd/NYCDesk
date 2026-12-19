@@ -194,7 +194,7 @@ void main() {
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
   });
 
-  testWidgets('三态按钮：监听中还没有连接时是红色「等待连接」', (WidgetTester tester) async {
+  testWidgets('三态按钮：监听中还没有连接时是红色「断开被控」（动作就是停止监听）', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     await tapStartListening(tester);
     final FakeHostProcess process = launcher.started.single;
@@ -205,21 +205,24 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('controlledStopButton')),
-        matching: find.text('等待连接'),
+        matching: find.text('断开被控'),
       ),
       findsOneWidget,
-      reason: '端口开了但没人接入：按钮说「等待连接」',
+      reason: '按下去的动作是停止监听，按钮就写这件事（用户 2026-12-19）',
     );
     final FilledButton button =
         tester.widget<FilledButton>(find.byKey(const Key('controlledStopButton')));
     expect(button.style?.backgroundColor?.resolve(<WidgetState>{}), kDanger,
         reason: '红色 = 正在等，但此刻没有任何人连着');
-    expectKey('controlledListenHint');
+    // 按钮自己已经写「断开被控」，那句"再点一次=停止监听"不再重复。
+    expectNoKey('controlledListenHint');
+    // 状态本身不丢：黄灯那行仍然写「等待连接」。
     expect(
-      tester.widget<Text>(find.byKey(const Key('controlledListenHint'))).data,
-      contains('停止监听'),
-      reason: '按钮上写的是状态，点下去会停止监听 —— 这件事必须说出来',
+      tester.widget<Text>(find.byKey(const Key('controlledConnectionLampLabel'))).data,
+      '等待连接',
     );
+    // 那张「已授权：端口 / 配对码 / 来源 / 已运行…」的状态卡整卡删了（用户 2026-12-19）。
+    expectNoKey('controlledStatusCard');
   });
 
   testWidgets('三态灯跟着真实状态走：等待=黄、有连接=绿', (WidgetTester tester) async {
@@ -671,7 +674,7 @@ void main() {
       expect(note, contains('开启监听'));
     });
 
-    testWidgets('已注册信令：单列一条「经服务器」，主控端不需要本机地址', (WidgetTester tester) async {
+    testWidgets('已注册信令：状态行写清注册到哪台，服务器只在行里出现一次', (WidgetTester tester) async {
       controller.dispose();
       controller = ControlledSessionController(
         hostInstances: hostInstances,
@@ -691,12 +694,15 @@ void main() {
       await process.emit('signaling_state state=online attempt=0');
       await tester.pump();
 
-      expect(find.text('经服务器'), findsOneWidget);
-      final String route =
-          tester.widget<SelectableText>(find.byKey(const Key('controlledServerRoute'))).data!;
-      expect(route, contains('100.27.204.28:8443'));
-      expect(route, contains('已注册'));
-      expect(route, contains('不需要本机地址'));
+      // 「经服务器」那行长句删了：注册到哪台由状态行说，服务器本身只在管理行里出现一次。
+      expectNoKey('controlledServerRoute');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
+        contains('100.27.204.28:8443'),
+      );
+      // 这个用例没有挂 SignalingServers 控制器（列表行来自它），所以只断言状态行；
+      // 行的呈现由「一行一台」那组用例盯着。
+      expectNoKey('controlledServerRoute');
     });
   });
 
@@ -1152,8 +1158,8 @@ void main() {
     });
   });
 
-  group('信令服务器改成下拉（user 2026-12-18：原卡片右上角两个向下箭头重复）', () {
-    testWidgets('下限：一台服务器时下拉就显示它；旁边是「添加服务器」，没有第二组展开箭头',
+  group('信令服务器：一行一台（user 2026-12-19：同一信息不许在三个地方各写一遍）', () {
+    testWidgets('下限：一台服务器就是一行；旁边是「添加服务器」，没有下拉也没有展开箭头',
         (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingServersController servers = await loadedSignalingServers(
@@ -1175,17 +1181,17 @@ void main() {
 
       // 默认显示「上次连接的那台」：一条都没选过时页面替用户选最近用过且已确认身份的那台。
       expect(servers.selectedAddress, kPinnedServer.addr);
-      expectKey('controlledSignalingServerDropdown');
       expectKey('controlledSignalingServerAdd');
-      // 合上的下拉显示的就是它：用户一眼看到"我现在注册到哪台"。
+      // 一台服务器只出现一次：名字 + 地址 + 身份状态都在这一行里。
+      expectKey('controlledSignalingServerManage-${kPinnedServer.addr}');
       expect(
         find.descendant(
-          of: find.byKey(const Key('controlledSignalingServerDropdown')),
-          matching: find.text('${kPinnedServer.title} · ${kPinnedServer.addr}'),
+          of: find.byKey(Key('controlledSignalingServerManage-${kPinnedServer.addr}')),
+          matching: find.text(kPinnedServer.title),
         ),
         findsOneWidget,
-        reason: '下拉当前的项就是宿主下次注册的那台',
       );
+      expectNoKey('controlledSignalingServerDropdown');
       // 「当前：地址 · 身份状态」那行已删（用户 2026-12-19：与管理行完全重复）；
       // 选中态改标在管理行自己身上。
       expectNoKey('controlledSignalingServerStatus');
@@ -1215,28 +1221,19 @@ void main() {
       await tester.pump();
       await _showSignaling(tester);
 
-      // 没有身份的条目不能成为当前项：页面不会替用户选它（上面的下拉仍是「未选择」）。
+      // 没有身份的条目不能成为当前项：页面不会替用户选它（行上也没有「使用中」）。
       expect(servers.selectedAddress, isNull);
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('controlledSignalingServerDropdown')),
-          matching: find.text('未选择（只能直连）'),
-        ),
-        findsOneWidget,
-        reason: '没有身份的条目不能当"当前"，界面也不许假装选了它',
-      );
+      expectNoKey('controlledSignalingServerManageSelected-${kPinlessServer.addr}');
 
-      // 拉开下拉点它：拒绝的理由必须说出来（不是"灰着不解释"），并把它拨回原样。
-      await tester.tap(find.byKey(const Key('controlledSignalingServerDropdown')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(Key('controlledSignalingServerOption-${kPinlessServer.addr}')));
+      // 点这一行：拒绝的理由必须说出来（不是"灰着不解释"），并把它拨回原样。
+      await tapVisible(tester, 'controlledSignalingServerManage-${kPinlessServer.addr}');
       await tester.pumpAndSettle();
       expect(find.text(kSignalingMissingPinReason), findsOneWidget);
       expect(servers.selectedAddress, isNull);
       expect(find.textContaining('跳过'), findsNothing);
     });
 
-    testWidgets('添加一台：就地校验地址与 pin，保存后出现在下拉里', (WidgetTester tester) async {
+    testWidgets('添加一台：就地校验地址与 pin，保存后出现在列表里并被选中', (WidgetTester tester) async {
       useFixedWindow(tester, const Size(1200, 2400));
       final SignalingPageHarness page = await signalingPageHarness();
       addTearDown(page.dispose);
@@ -1266,10 +1263,8 @@ void main() {
       expect(servers.list.contains('new.example.com:8443'), isTrue);
       // 新加的那台有身份，页面直接选它（用户点「添加」就是为了用它注册）。
       expect(servers.selectedAddress, 'new.example.com:8443');
-      await tester.tap(find.byKey(const Key('controlledSignalingServerDropdown')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('controlledSignalingServerOption-new.example.com:8443')),
-          findsWidgets);
+      expectKey('controlledSignalingServerManage-new.example.com:8443');
+      expectKey('controlledSignalingServerManageSelected-new.example.com:8443');
     });
 
     testWidgets('每条服务器都有编辑/删除入口；编辑开对话框，删除要二次确认（用户 2026-12-19）',
