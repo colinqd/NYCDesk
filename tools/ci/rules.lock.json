@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "996b2de0876deea7",
-          "value": 26972,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "b20e1c516480b576",
+          "value": 27127,
+          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
         },
         "abs_headroom": {
-          "digest": "c18a8ad752fb7e64",
-          "value": 1198,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "3097fc802d49355a",
+          "value": 855,
+          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "551da2468dca7a69",
-          "value": 25774,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "009236fba237dc2d",
+          "value": 26272,
+          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
         },
         "files": {
-          "digest": "da9570a2a77104e5",
-          "value": 1284,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "065f4fa6723db908",
+          "value": 1287,
+          "why": "NYCD-302：dup 基线随本批代码变更重锚（abs_cap 26972→27127，实测 dup=26272 headroom=855），阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f9392eb0a611bd2d",
-          "value": "99c4a95234f2380104064d0689edebeeb64d1ce85d72d184794663c1af577020",
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "a71ddee478ec4518",
+          "value": "a06b8e898c7f25dee2fbae4b8bfd66d353df55ffe69e11868fe009221d3b80fb",
+          "why": "NYCD-302：修 GCC13 的 -Wformat-truncation（log/event.cpp 改用 strftime），dup 基线随之重锚"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "def021e1ecec3f7e",
-          "value": 1798130,
-          "why": "R-12：SRP 降级收紧（Android + native）后重锚 dup 基线"
+          "digest": "8a1ef05a00142f6a",
+          "value": 1808497,
+          "why": "NYCD-302：修 GCC13 的 -Wformat-truncation（log/event.cpp 改用 strftime），dup 基线随之重锚"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

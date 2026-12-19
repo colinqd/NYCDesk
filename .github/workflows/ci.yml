@@ -589,3 +589,60 @@ jobs:
           name: logs-linux-media-tls
           path: build/ci/logs/**
           if-no-files-found: ignore
+
+  # common 层单测的 Linux 车道（2026-12-19，全量复审结构批次第一优先）：
+  # 远端此前两条 linux 车道都不编 nycdesk_tests，而 common 的 POSIX 分支只有编了才会红
+  # —— NYCD-300 的 R-03 就是这样活了很久。本车道用仓库自带的 common-gcc-debug 预设
+  # 配置 + 构建 + 跑 ctest；判据只有一条：common 层在 Linux 上编得过、跑得过。
+  native-common-linux:
+    name: native-common-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 构建工具
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/AppData/Local/pip/Cache
+          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
+      - name: 固定 cmake / ninja
+        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
+      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
+        shell: bash
+        run: |
+          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "pip-scripts=$scripts"
+          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
+          echo "$scripts" >> "$GITHUB_PATH"
+      - name: 工具链 pin（gcc 版本只记录）
+        run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
+      - name: probe（失败时注解里能看到工具路径）
+        shell: bash
+        run: |
+          for tool in python cmake ctest ninja gcc g++; do
+            found="$(command -v "$tool" 2>/dev/null || true)"
+            echo "probe $tool=${found:-MISSING}"
+          done
+      - name: common 配置（common-gcc-debug，-Werror 开着）
+        run: python tools/ci/ci_step.py --step linux-common.configure
+      - name: common 构建（含 nycdesk_tests：POSIX 分支在这里第一次被编译）
+        run: python tools/ci/ci_step.py --step linux-common.build
+      - name: common 单测（ctest）
+        run: python tools/ci/ci_step.py --step linux-common.ctest
+      - name: annotations（失败原因写进 annotation，公共仓库可匿名读）
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python tools/ci/ci_step.py --annotate native-common-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-native-common-linux
+          path: build/ci/logs/**
+          if-no-files-found: ignore

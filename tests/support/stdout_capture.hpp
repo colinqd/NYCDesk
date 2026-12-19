@@ -20,25 +20,55 @@
 #include <utility>
 
 #include <fcntl.h>
+#include <sys/stat.h>
+
+// 同一条「换 fd 1 指向」的语义在两套 libc 上各有一套名字：POSIX 是 dup/dup2/open/close，
+// MSVC 与 MinGW 是带下划线的 CRT 版本（且需要 _O_BINARY，否则写出来的日志会被换行转换）。
+// 这里只做名字适配，语义不走两条路 —— 否则同一个夹具在两个平台上验的不是同一件事。
+#if defined(_WIN32)
 #include <io.h>
 #include <process.h>
-#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace nycdesk {
 namespace test {
+namespace detail {
+
+#if defined(_WIN32)
+inline int DuplicateFd(int fd) { return ::_dup(fd); }
+inline int DuplicateTo(int fd, int target) { return ::_dup2(fd, target); }
+inline int OpenTruncated(const char* path) {
+  return ::_open(path, _O_CREAT | _O_WRONLY | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+}
+inline int CloseFd(int fd) { return ::_close(fd); }
+inline int StdoutFd() { return ::_fileno(stdout); }
+inline long ProcessId() { return static_cast<long>(::_getpid()); }
+#else
+inline int DuplicateFd(int fd) { return ::dup(fd); }
+inline int DuplicateTo(int fd, int target) { return ::dup2(fd, target); }
+inline int OpenTruncated(const char* path) {
+  return ::open(path, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+}
+inline int CloseFd(int fd) { return ::close(fd); }
+inline int StdoutFd() { return ::fileno(stdout); }
+inline long ProcessId() { return static_cast<long>(::getpid()); }
+#endif
+
+}  // namespace detail
 
 class StdoutCapture {
  public:
   explicit StdoutCapture(std::string path) : path_(std::move(path)) {
     std::fflush(stdout);
-    saved_ = ::_dup(::_fileno(stdout));
-    const int fd = ::_open(path_.c_str(), _O_CREAT | _O_WRONLY | _O_TRUNC | _O_BINARY,
-                           _S_IREAD | _S_IWRITE);
+    saved_ = detail::DuplicateFd(detail::StdoutFd());
+    const int fd = detail::OpenTruncated(path_.c_str());
     if (saved_ < 0 || fd < 0) {
       return;
     }
-    (void)::_dup2(fd, ::_fileno(stdout));
-    ::_close(fd);
+    (void)detail::DuplicateTo(fd, detail::StdoutFd());
+    detail::CloseFd(fd);
     active_ = true;
   }
   ~StdoutCapture() { Restore(); }
@@ -50,8 +80,8 @@ class StdoutCapture {
       return;
     }
     std::fflush(stdout);
-    (void)::_dup2(saved_, ::_fileno(stdout));
-    ::_close(saved_);
+    (void)detail::DuplicateTo(saved_, detail::StdoutFd());
+    detail::CloseFd(saved_);
     saved_ = -1;
     active_ = false;
   }
@@ -79,7 +109,7 @@ inline std::string TempLogPath(const char* tag) {
   static std::atomic<unsigned> sequence{0};
   return (std::filesystem::temp_directory_path() /
           (std::string("nycdesk-") + tag + "-" +
-           std::to_string(static_cast<unsigned long long>(::_getpid())) + "-" +
+           std::to_string(static_cast<unsigned long long>(detail::ProcessId())) + "-" +
            std::to_string(sequence.fetch_add(1)) + ".log"))
       .string();
 }

@@ -61,10 +61,15 @@ std::string NowUtcIso8601() {
   gmtime_r(&as_time, &utc);
 #endif
 
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
-                utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min,
-                utc.tm_sec, static_cast<int>(millis));
+  // 日期时间部分交给 strftime：它按 tm 字段格式化，GCC 13 的 -Wformat-truncation 不会把
+  // 「int 的完整取值区间」当成可能的输入（同一条时间戳用 %04d 逐字段拼时，32 字节缓冲区
+  // 在 -Werror 下被判成可能截断，而 tm 的字段本来就跑不出那个区间）。
+  char stamp[24];
+  if (std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", &utc) == 0) {
+    return std::string();
+  }
+  char buffer[48];
+  std::snprintf(buffer, sizeof(buffer), "%s.%03dZ", stamp, static_cast<int>(millis));
   return std::string(buffer);
 }
 
