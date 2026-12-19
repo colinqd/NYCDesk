@@ -172,6 +172,8 @@ def _collect(root: Path, rules: dict) -> list[Path]:
 
     排除表与开发专用名单在抽取前都是**只按相对路径**匹配（`dev_allow_globs` 里
     `**/src/debug/**` 这类模式必须锚在路径上，不能按文件名放宽），所以这里不开 match_basename。
+    单文件 scan_root 收它（`allow_file_roots=True`）；结果按相对路径的 posix 字符串排序
+    （旧实现排 `Path` 对象，实树上两者逐字节相同）。
     """
     config = rules.get("trustpin", {})
     excludes = (
@@ -185,6 +187,7 @@ def _collect(root: Path, rules: dict) -> list[Path]:
         "trustpin",
         defaults={"scan_roots": DEFAULT_SCAN_ROOTS, "source_suffixes": DEFAULT_SUFFIXES},
         exclude_globs=excludes,
+        allow_file_roots=True,
     )
 
 

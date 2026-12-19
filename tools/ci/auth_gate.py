@@ -125,8 +125,11 @@ def _relative(root: Path, path: Path) -> str:
 def _collect(root: Path, rules: dict) -> list[Path]:
     """按白名单收集要扫的文件。
 
-    `include_globs` 是这条门禁特有的口径：`.md` / `.ps1` / `.sh` 里有认证声明要审，
-    但它们是「按路径点名收」，不放进 source_suffixes —— 否则整仓文档都进扫描集。
+    本门禁与 trustpin 的差别只有「单文件 scan_root 收不收」：这里收（`allow_file_roots=True`），
+    其余门禁只走目录。
+    `include_globs` 保留成兜底：`.md` / `.ps1` / `.sh` 里的认证声明要审，而 `rules.toml` 的
+    `[authgate].source_suffixes` 里本来就有这三个后缀（不是靠 include_globs 点名收的）；
+    将来若把它们移出后缀表，按路径写一条 include_globs 仍能指回来。
     """
     config = rules.get("authgate", {})
     excludes = (*config.get("exclude_globs", ()), *ALWAYS_EXCLUDE)
@@ -137,6 +140,7 @@ def _collect(root: Path, rules: dict) -> list[Path]:
         defaults={"scan_roots": DEFAULT_SCAN_ROOTS, "source_suffixes": DEFAULT_SUFFIXES},
         exclude_globs=excludes,
         include_globs=config.get("include_globs", ()),
+        allow_file_roots=True,
     )
 
 

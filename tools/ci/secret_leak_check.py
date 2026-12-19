@@ -164,6 +164,7 @@ def collect_files(root: Path, rules: dict) -> list[Path]:
 
     `order="roots"`：违规按 scan_roots 的书写顺序逐文件报出 —— 抽取公共遍历之前就是这个顺序，
     改成全局排序会让本门禁的 `--json` 输出（violations 列表次序）跟着变。
+    单文件 scan_root 不收（`allow_file_roots` 保持默认 False），与抽取前的 `if not base.is_dir(): continue` 一致。
     """
     return gatelib.collect_sources(
         root,

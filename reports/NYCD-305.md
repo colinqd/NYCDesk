@@ -38,12 +38,22 @@
 - `collect_sources(root, rules, section, ...)`：读 `rules.toml` 的那一层，`defaults` 承接原先散在各脚本里的
   `DEFAULT_SUFFIXES` / `DEFAULT_SCAN_ROOTS` 兜底常量。
 
-**两处既有语义差异被参数化了，没有"顺手统一"**：
+**既有语义差异被参数化了，没有"顺手统一"**：
 
 1. `match_basename`：见上。统一成任一种都会静默改变某道门禁收的文件集。
 2. `order="path" | "roots"`：secret 的违规按 `scan_roots` 的书写顺序（`["native","apps","server",...]`）逐文件
-   报出；改成全局排序会让它的 `--json` 里 `violations` 次序变化。默认 `path`（按相对路径全局排序 + 按相对路径
-   去重）是 dup / trustpin / authgate / metrics / boundary 原来的口径。
+   报出；改成全局排序会让它的 `--json` 里 `violations` 次序变化。默认 `path` 按相对路径全局排序 + 按相对路径
+   去重，是 dup / trustpin / authgate / metrics / boundary 原来的口径。
+3. `suffixes=None` 与 `suffixes=()`：前者是「不按后缀过滤」（只有 metrics 用），后者是**一个都不收** ——
+   各门禁原来是 `suffix.lower() not in ()` 恒真，所以 `rules.toml` 某节漏写 `source_suffixes` 时收零个文件，
+   而不是悄悄扫全仓。这两件事在公共层里是分开的两个值，不是一个"更宽松"的默认。
+4. `allow_file_roots`：`scan_roots` 的某一项本身是文件时收不收。secret / dup 原来是「只走目录，单文件条目
+   直接跳过」，trustpin / authgate 是「文件就收它」—— 两种都保留，默认 False。
+
+**排序口径的如实表述**：旧实现排的是 `Path` 对象（Windows 上大小写不敏感的分段比较，平台相关）；公共层统一成
+**相对路径的 posix 字符串序**。真实树上两种序给出同一个文件序列（六道门禁 `--json` 逐字节相同），差别只在
+"同前缀路径对"的次序，那属于旧实现的平台偶然性。这里说的是「实树逐字节相同 + 次序跨平台确定」，不是
+「任何输入都逐字节相同」。
 
 各门禁只剩自己的特有点：dup 并 `tooling_suffixes`、trustpin 并 `ALWAYS_EXCLUDE` 与开发专用名单、authgate 的
 `include_globs`（`.md`/`.ps1`/`.sh` 按路径点名收）、metrics 的嵌套共享目录与文档后缀、boundary 的共享层剔除。
@@ -79,15 +89,50 @@ rename/read 的语义。`common-gcc-debug` 的 `binaryDir` 在仓库内（`build
 `--verify-workflow` 会红），所以 DrvFs 检出下它照样会看到那几条红。affected.json 的 note 与 `docs/ci.md` 都
 把这一句写明了，避免留下第二条"永远绿不了、也没人验"的假验收。
 
+## 人审（NYCD-308）三条 low 的处置
+
+1. **authgate / trustpin 的排序语义**：不回退旧排序（旧的排 `Path` 对象，Windows 上大小写不敏感分段序，
+   本身就是平台坑）。改为**修正声明**：gatelib 与调用处注释、本报告与 PR 正文都写明"实树逐字节相同、
+   同前缀路径对的次序按 posix 字符串序、跨平台确定"——把"不改 `--json`"的标准从「任何输入都逐字节」
+   收窄到能兑现的表述。
+2. **两处被顺手统一的语义**：恢复旧行为。
+   - `suffixes` 空集合 = **一个都不收**（旧版 `not in ()` 恒真）；"不按后缀过滤"单独用 `None` 表示，
+     只有 metrics 用。
+   - secret / dup 单文件 `scan_root` 仍然是**跳过**（`allow_file_roots` 默认 False），trustpin / authgate 收它。
+   理由是这条重构自己立的原则：只抽遍历、不顺手统一语义；这两处在 `rules.toml` 一改就会暴露。
+3. **注释与 `rules.toml` 矛盾**：`[authgate].source_suffixes` 本来就含 `.md/.ps1/.sh`（不是靠
+   `include_globs` 点名收的），`auth_gate.py` 与 `gatelib.py` 的注释按实况改了；`include_globs` 保留成
+   "将来把这三个后缀移出后缀表时的兜底"。
+
+**边界输入的探针（证明"语义没搬家"，不只是"这棵树没变"）**：`/tmp/r18/probe.py` 造三种边界输入，
+分别用 65c1fdd8d 版与当前版的模块跑：
+
+```
+secret-file-root:          old=[src/a.cpp]                  new=[src/a.cpp]                  SAME
+dup-file-root:             old=[src/a.cpp]                  new=[src/a.cpp]                  SAME
+trustpin-file-root:        old=[single.cpp,src/a.cpp]       new=[single.cpp,src/a.cpp]       SAME
+authgate-file-root:        old=[single.cpp,src/a.cpp]       new=[single.cpp,src/a.cpp]       SAME
+secret-empty-suffixes:     old=[<none>]                     new=[<none>]                     SAME
+trustpin-empty-suffixes:   old=[<none>]                     new=[<none>]                     SAME
+authgate-empty-suffixes:   old=[<none>]                     new=[<none>]                     SAME
+boundary-empty-suffixes:   old=[files=0]                    new=[files=0]                    SAME
+dup-tooling:               old=[src/a.cpp,src/b.kt]         new=[src/a.cpp,src/b.kt]         SAME
+```
+
+这个探针是**有判别力**的：拿它去跑"第一版"（把空集合当"不过滤"、文件 root 一律收），其中 5 条立刻 DIFF。
+也就是说上面这九个 SAME 不是"两边都空所以相等"。
+
 ## 验证
 
-**等价证据**：把 HEAD 版 `tools/ci` 解到 `/tmp/r18/old`，新旧脚本都用 `--root` 指向同一棵工作区：
+**等价证据**：把 65c1fdd8d 版 `tools/ci` 解到 `/tmp/r18/old`，新旧脚本都用 `--root` 指向同一棵工作区：
 
 ```
 secret_leak_check SAME   trust_pin_check SAME   auth_gate SAME
 metrics SAME             dupcheck SAME          boundary_check SAME
 secret / trustpin / authgate 的 --selftest --json 也 SAME
 ```
+
+> 口径：这是"实树逐字节相同"。次序的跨平台确定性见上节的排序口径说明。
 
 **门禁（本机 Windows）**：`python tools/ci/runall.py` → **11/11 PASS**：
 

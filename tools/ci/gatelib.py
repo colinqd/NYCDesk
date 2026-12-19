@@ -91,22 +91,31 @@ def iter_files(
     root: Path,
     roots: Iterable[str | Path],
     *,
-    suffixes: Iterable[str] = (),
+    suffixes: Iterable[str] | None = None,
     exclude_globs: Iterable[str] = (),
     include_globs: Iterable[str] = (),
     match_basename: bool = False,
     skip_names: Iterable[str] = (),
     skip: Callable[[str], bool] | None = None,
+    allow_file_roots: bool = False,
     order: str = "path",
 ) -> list[Path]:
     """在 `roots` 下按后缀与排除表收集文件，返回**已经排好序**的列表。
 
-    * `suffixes` 为空表示不按后缀过滤（metrics 按目录统计时需要这种口径）；
-    * `include_globs` 命中即收（authgate 用它把非源码后缀的 `.md`/`.sh` 纳入扫描）；
+    * `suffixes=None` 表示**不按后缀过滤**（metrics 按目录统计整棵子树时需要这种口径）；
+      传空集合则**一个都不收** —— 与抽取前各门禁「`suffix.lower() not in ()` 恒真」一致。
+      两者不是同一件事：`rules.toml` 里某节漏写 `source_suffixes` 时，安全的一侧是收零个文件
+      （门禁看见 0 个文件会显眼），而不是悄悄扫全仓。
+    * `include_globs` 命中即收，绕过后缀白名单（authgate 保留这条旧口径；当前 `rules.toml`
+      没配 `include_globs`，`.md`/`.ps1`/`.sh` 本来就在 `[authgate].source_suffixes` 里）；
+    * `allow_file_roots`：`scan_roots` 的某一项本身是个文件时是否收它。secret / dup 抽取前
+      是「只走目录，单文件条目直接跳过」，trustpin / authgate 是「文件就收它」—— 两种都保留了；
     * `skip` 是路径级判据（boundary 用它剔掉「平台目录树内但归属共享层」的子目录，
       metrics 用它剔嵌套共享目录与文档后缀）；
-    * `order="path"`（默认）按相对路径全局排序并按相对路径去重 —— 各 scan_roots 互相嵌套、
-      或文件系统枚举顺序不同，都不会让同一棵树量出两个数；
+    * `order="path"`（默认）按**相对路径的 posix 字符串**全局排序并按相对路径去重 —— 各 scan_roots
+      互相嵌套、或文件系统枚举顺序不同，都不会让同一棵树量出两个数。旧实现排的是 `Path` 对象，
+      Windows 上它是大小写不敏感的分段比较；这里统一成 posix 字符串序，跨平台确定
+      （实树上两种序的结果相同，同前缀路径对的次序以本口径为准）；
     * `order="roots"` 保持 `scan_roots` 的书写顺序、逐根排序后拼接。只给 secret 用：
       它的违规按扫描顺序报出，抽取前就是这个顺序，改成全局排序会让门禁输出（含 `--json`）变了样。
     """
@@ -114,7 +123,7 @@ def iter_files(
         roots = [roots]
     if order not in ("path", "roots"):
         raise ValueError(f"未知的 order={order!r}（只支持 path / roots）")
-    suffix_set = {item.lower() for item in suffixes}
+    suffix_set = {item.lower() for item in suffixes} if suffixes is not None else None
     excludes = tuple(exclude_globs)
     includes = tuple(include_globs)
     skipped = set(skip_names)
@@ -122,7 +131,7 @@ def iter_files(
     collected: list[Path] = []
     for entry in roots:
         base = root / entry
-        if base.is_file():
+        if allow_file_roots and base.is_file():
             candidates: Iterable[Path] = [base]
         elif base.is_dir():
             candidates = sorted(base.rglob("*")) if order == "roots" else base.rglob("*")
@@ -134,7 +143,7 @@ def iter_files(
             if skipped and candidate.name in skipped:
                 continue
             relative = candidate.relative_to(root).as_posix()
-            suffix_ok = candidate.suffix.lower() in suffix_set if suffix_set else True
+            suffix_ok = suffix_set is None or candidate.suffix.lower() in suffix_set
             if not suffix_ok and not (includes and _glob_hit(relative, candidate.name, includes, False)):
                 continue
             if excludes and _glob_hit(relative, candidate.name, excludes, match_basename):
@@ -162,6 +171,7 @@ def collect_sources(
     match_basename: bool = False,
     skip_names: Iterable[str] = (),
     skip: Callable[[str], bool] | None = None,
+    allow_file_roots: bool = False,
     order: str = "path",
 ) -> list[Path]:
     """按 rules.toml 的某个门禁节收集源文件（`iter_files` 的配置读取层）。
@@ -174,12 +184,15 @@ def collect_sources(
     return iter_files(
         root,
         config.get("scan_roots", ()),
+        # 缺 `source_suffixes` 就是空集合 = 一个都不收（原来各门禁的 `not in ()` 恒真），
+        # 不是"不按后缀过滤" —— 后者只有 metrics 显式传 None 才用。
         suffixes=config.get("source_suffixes", ()) if suffixes is None else suffixes,
         exclude_globs=config.get("exclude_globs", ()) if exclude_globs is None else exclude_globs,
         include_globs=include_globs,
         match_basename=match_basename,
         skip_names=skip_names,
         skip=skip,
+        allow_file_roots=allow_file_roots,
         order=order,
     )
 

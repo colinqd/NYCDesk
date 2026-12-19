@@ -73,7 +73,7 @@ def dir_stat(root: Path, relative: str, exclude: list[str] | None = None,
         return Path(relative_path).suffix.lower() in (".md", ".json", ".lock", ".png", ".jpg")
 
     if base.is_dir():
-        for candidate in gatelib.iter_files(root, [relative], suffixes=suffixes or (), skip=_skipped):
+        for candidate in gatelib.iter_files(root, [relative], suffixes=suffixes, skip=_skipped):
             files += 1
             loc += boundary_check.count_code_lines(candidate.read_text(encoding="utf-8", errors="replace"))
     return DirStat(path=relative, files=files, loc=loc)
