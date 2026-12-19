@@ -227,21 +227,13 @@ object ManifestTrust {
         if (lastGood != null) {
             return Resolved(lastGood, Source.LAST_GOOD, rejected)
         }
-        val bundled = options.bundled
-        if (bundled != null) {
-            try {
-                return Resolved(verify(bundled, options.keys, nowMs), Source.BUNDLED, rejected)
-            } catch (e: TrustException) {
-                // 内置也不可用：把原因并进下一条错误，三处原因都要能看见。
-                rejected = joinReasons(rejected, "随包内置 manifest", e)
-            }
-        }
 
-        // 规则 2：**一个 manifest 都不存在**才允许开发信任值。候选/副本/内置存在但验不过时，
-        // 退回未签名的开发值等于把一次安全失败洗成"能连"。
+        // 规则 2：**候选与副本都不存在**才允许开发信任值。它排在随包 manifest 之前、且
+        // 不要求 `bundled == null`：三端都带 asset，绑在 bundled 上会让 devtrust 永远不可达
+        // （2026-12-19 人审 F1）。release 源集里 DevTrust.enabled() 恒 false，这条不可达；
+        // 候选/副本存在但验不过时仍然不接管——那是安全失败，不是开发场景。
         val devAllowed = options.devTrust &&
             candidate == null &&
-            options.bundled == null &&
             !fileExists(options.storePath)
         if (devAllowed) {
             val document = options.devDocument?.let {
@@ -252,6 +244,16 @@ object ManifestTrust {
                 }
             } ?: throw TrustException(Failure.MALFORMED, "开发信任值为空")
             return Resolved(Verified(document, keyId = "", version = document.version), Source.DEV_TRUST, rejected)
+        }
+
+        val bundled = options.bundled
+        if (bundled != null) {
+            try {
+                return Resolved(verify(bundled, options.keys, nowMs), Source.BUNDLED, rejected)
+            } catch (e: TrustException) {
+                // 内置也不可用：把原因并进下一条错误，三处原因都要能看见。
+                rejected = joinReasons(rejected, "随包内置 manifest", e)
+            }
         }
         throw TrustException(
             Failure.NO_VERIFIED_MANIFEST,

@@ -30,8 +30,11 @@ class PinByAddressTest {
     private val targetAddr = "signal.aisvr.asia:8443"
     private val targetPin = "b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f"
 
-    /** 夹具 manifest 的时间窗是 2026-11-01 → 2027-03-01，取窗内固定时刻，不取"跑测当天"。 */
-    private val nowMs = 1_796_083_200_000L
+    /**
+     * 固定时刻 2026-12-19T00:00:00Z：同时落在夹具 manifest（2026-11-01 → 2027-03-01）与
+     * 随包生产 manifest（2026-12-18 → 2029-03-02）的窗口内，不取"跑测当天"。
+     */
+    private val nowMs = 1_797_638_400_000L
 
     private val signingKey = SigningKey()
 

@@ -8,6 +8,7 @@
 import 'dart:io';
 
 import '../trust/manifest_trust.dart';
+import '../trust/trust_hints.dart';
 
 /// 一次导入验签的结果。
 class ManifestInspection {
@@ -42,21 +43,23 @@ class ManifestInspection {
     return '${kind.label}$reason';
   }
 
-  /// 失败时补一句「所以现在不能导入」，避免用户以为文件已经生效。
+  /// 失败时补一句「所以现在不能导入」+「怎么解决」，避免用户以为文件已经生效。
+  ///
+  /// 处置动作来自 [manifestRemedy]，按失败分类给不同的一句：签名不对、时间过期、
+  /// 本机没验签能力，这三件事的处理方式互不相通。
   String? get hint {
     if (verified != null) {
       return null;
     }
     if (keyringEmpty) {
-      return '本构建没有内置 manifest 验签公钥，任何签名都无法验证（发版时填入 trust_keys.dart）；文件未导入。';
+      return '本构建没有内置 manifest 验签公钥，任何签名都无法验证（发版时填入 trust_keys.dart）；'
+          '文件未导入。${manifestRemedy(ManifestFailure.noKeyring)}';
     }
-    if (failure == ManifestFailure.verifierUnavailable) {
-      return '原生 DLL 缺少验签原语（ABI < v1.11 或 DLL 缺失），本机无法验证签名；文件未导入。';
+    final ManifestFailure? kind = failure;
+    if (kind == null) {
+      return '文件未导入，当前生效的仍然是原来那份身份。';
     }
-    if (failure == ManifestFailure.window) {
-      return '检查本机时间与 manifest 的 valid_from / valid_until；文件未导入。';
-    }
-    return '文件未导入，当前生效的仍然是原来那份身份。';
+    return '文件未导入，当前生效的仍然是原来那份身份。${manifestRemedy(kind)}';
   }
 }
 

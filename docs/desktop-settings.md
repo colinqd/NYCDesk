@@ -165,9 +165,14 @@ pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖�
   （见 `identity_probe.dart` 的输出形状），排障看日志即可。
 - **信任**（`lib/src/settings/manifest_import.dart`）：显示当前生效 manifest 的**来源**，以及候选被拒的原因；
   导入时**先验签再落盘**，失败显示分类 + 细节（`ManifestFailure.label` + `detail`），并说明文件未导入。
-  版本 / key_id / 有效期 / 两条 pin 明细不再上屏（它们是日志里的东西）。
-  本构建的内置验签公钥表为空（`lib/src/trust/trust_keys.dart` 的 `kProductionKeys`），
-  所以导入的真实结果是「本构建没有内置 manifest 验签公钥」——这条如实显示，不伪装成验签通过。
+  版本 / key_id / 有效期 / 两条 pin 明细不再逐条上屏（它们是日志里的东西），
+  但「身份来源」那一行带 `key_id` 与 `version`，成功时就是「签名 manifest 已验证」。
+  内置验签公钥表是 `lib/src/trust/trust_keys.dart` 的 `kProductionKeys`（当前 `nycd-prod-2026b`）；
+  桌面端还随包带一份 `assets/manifest/endpoint.manifest.json`，所以没等运维下发也有可信身份。
+  表为空只可能出现在自建构建里：那种构建会明确报「本构建没有内置 manifest 验签公钥」，
+  导入任何文件都无法建立信任——这条如实显示，不伪装成验签通过。
+- **错误文案必须带处置动作**（用户 2026-12-18 定的纪律）：只报"验签失败"会让人去猜是密钥、
+  时钟还是文件被改；`lib/src/trust/trust_hints.dart` 按十种失败分类各给一句可执行的处置。
 
 ### 4.0 配对码是唯一凭证
 

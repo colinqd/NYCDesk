@@ -10,14 +10,14 @@
 | `manifest-pub.pem` | manifest 验签公钥（P-256） | 可以；**必须内置进客户端**才会被接受 |
 | `upgrade-pub.pem` | **升级清单**验签公钥（P-256，与上面那把不同的 key_id） | 可以；`install-signaling.sh` 装到 `/opt/nycdesk/signaling/pki/` |
 
-manifest 签名私钥在 `dist/signaling-secrets/<key_id>.key`（0600），**不在**部署包里，
+manifest 签名私钥在 `SECRETS_DIR/<key_id>.key`（0600；当前权威位置
+`D:/CapyData/keys/pin-manifest/`，见仓库 `pki/README.md`），**不在**部署包里，
 也不应该出现在服务器上：签名是离线动作（`docs/pin-manifest.md` §9）。
 
-当前限制（必须知道，否则会误以为签名生效了）：生产构建的客户端内置公钥表是空的
-（`server/signaling/internal/manifesttrust/keys.go` 的 `productionKeys()`），
-空表语义是「本构建不接受任何签名 manifest」。所以现阶段客户端用的是 `endpoint.json`
-里的 `pins`（未签名配置）；要把签名 manifest 变成真正的信任源，需要把
-`manifest-pub.pem` 的 SPKI 内置进三端客户端并发版。
+三端客户端的内置公钥表已就位（`nycd-prod-2026b`）：Go 是
+`server/signaling/internal/manifesttrust/keys.go` 的 `productionKeys()`，
+Android 是 `net/TrustKeys.kt`，桌面是 `lib/src/trust/trust_keys.dart`。
+换 `--key-id` 等于换信任锚——必须先让三端内置新公钥并发版，否则新 manifest 会被客户端拒掉。
 
 验签（任何一台有 Go 的机器都能复核）：
 
@@ -25,6 +25,6 @@ manifest 签名私钥在 `dist/signaling-secrets/<key_id>.key`（0600），**不
 cd server/signaling
 go run ./cmd/manifesttool verify \
   --manifest ../../dist/signaling-deploy/pki/manifest.json \
-  --key-id nycd-prod-2026a \
+  --key-id nycd-prod-2026b \
   --pub ../../dist/signaling-deploy/pki/manifest-pub.pem
 ```

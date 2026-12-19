@@ -39,11 +39,22 @@ type keyFile struct {
 
 // productionKeys 随版本发布的公钥表。
 //
-// W1.5 交付时生产 manifest 签名密钥尚未生成，所以这里是空的；发版流程在拿到
-// 公钥后把 BuiltinKey{...} 填进来，并同步把作废线写进 revokedFrom。
-func productionKeys() []BuiltinKey { return nil }
+// 唯一一把是 `pki/manifest-pub.pem`（2026-12-19 生成，指纹 4f897f560fb8bba4）。
+// 旧 key `nycd-prod-2026a` 的私钥已丢失、无法再签发，因此不留在表里：
+// 留一把签不出新文档的公钥只会多一条没人能轮换的信任路径。
+func productionKeys() []BuiltinKey {
+	return []BuiltinKey{{
+		KeyID: "nycd-prod-2026b",
+		// 91 字节 P-256 SPKI DER（与 pki/manifest-pub.pem 逐字节一致）。
+		SPKIHex: "3059301306072a8648ce3d020106082a8648ce3d030107034200" +
+			"0420b7859cdefc3a81b5570080f29bcff5f1643abdb42e2fcf865893f446400b0e1ca895c05f" +
+			"64dec348832cc5d426dfc2f32322d62a5a7d650ac44b7b2afe9b23",
+	}}
+}
 
 // productionRevoked 随版本发布的作废表（`key_id → 从哪个内容版本起作废`）。
+//
+// 为空：旧 key 已从表里删掉，作废线对不在表里的 key_id 没有意义（匹配不到就是 unknownKey）。
 func productionRevoked() map[string]int64 { return nil }
 
 // BuiltinKeys 构造内置公钥表。空表（`Len() == 0`）表示本构建不信任任何签名 manifest。

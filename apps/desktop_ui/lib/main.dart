@@ -36,6 +36,7 @@ import 'src/shell/restore_repaint.dart';
 import 'src/shell/confirm_dialog.dart';
 import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
+import 'src/trust/bundled_manifest.dart';
 import 'src/trust/desktop_trust.dart';
 import 'src/trust/dev_trust.dart';
 
@@ -415,6 +416,9 @@ Future<void> main(List<String> args) async {
       paths: paths,
       verifier: CallbackEcdsaVerifier(_loadVerifier()),
       devTrust: devTrustEnabled(),
+      // 随包内置的签名 manifest（pki/manifest.json 的副本）。没有运维下发时它就是身份来源，
+      // 这样新装的客户端第一次打开就有可信身份，而不是先红一条"没有可信的下发身份"再等人放文件。
+      bundled: await loadBundledManifest(),
     ),
     identityProbe: IdentityProbe(),
     unlockService: UnlockServiceControl(),

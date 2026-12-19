@@ -175,6 +175,35 @@ class ManifestTrustTest {
     }
 
     @Test
+    fun resolve_devTrustWinsOverBundledWhenExplicitlyEnabled() {
+        // 三端都带随包 asset：devtrust 若绑在 bundled == null 上就永远不可达（人审 F1）。
+        val dir = tempDir()
+        val fixture = fixture()
+        val resolved = ManifestTrust.resolve(
+            nowInside,
+            options(
+                dir,
+                fixture.keySet,
+                devTrust = true,
+                devDocument = DevTrust.DEV_DOCUMENT,
+                bundled = fixture.signed.toByteArray(),
+            ),
+        )
+        assertEquals(ManifestTrust.Source.DEV_TRUST, resolved.source)
+    }
+
+    @Test
+    fun resolve_usesBundledInProductionMode() {
+        val dir = tempDir()
+        val fixture = fixture()
+        val resolved = ManifestTrust.resolve(
+            nowInside,
+            options(dir, fixture.keySet, bundled = fixture.signed.toByteArray()),
+        )
+        assertEquals(ManifestTrust.Source.BUNDLED, resolved.source)
+    }
+
+    @Test
     fun resolve_devTrustRefusedWhenManifestExistsButFails() {
         val dir = tempDir()
         val fixture = fixture()
@@ -283,10 +312,11 @@ class ManifestTrustTest {
         keys: ManifestTrust.KeySet,
         devTrust: Boolean = false,
         devDocument: String? = null,
+        bundled: ByteArray? = null,
     ) = ManifestTrust.Options(
         manifestPath = File(dir, EndpointConfig.CONFIG_FILE_NAME),
         storePath = File(dir, TrustResolver.LAST_GOOD_FILE_NAME),
-        bundled = null,
+        bundled = bundled,
         keys = keys,
         devTrust = devTrust,
         devDocument = devDocument,
