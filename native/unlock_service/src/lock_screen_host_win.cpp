@@ -322,25 +322,14 @@ class ChannelImpl final : public session::LockScreenChannel {
     // 先问能力再发请求：旧服务（2026-12-05 那份）不认识 StartLockScreen，会直接断链，
     // 现场只能看到黑屏 + 一句 IoError。
     //
-    // 三种失败必须说三句话，混成一句会让用户做错事（NYCD-316 人审 M1）：
-    //   服务没装/没起 → 去装去启；服务忙 → 等一下重试；能力位真缺 → 才谈「组件过旧、重装」。
-    // 把「没起」说成「过旧」会让用户白重装一遍服务，把「忙」说成「过旧」更是直接误导。
+    // 三种失败必须说三句话（服务没装/没起、服务忙、能力位真缺）；判据在
+    // ClassifyLockShareCaps 里，用纯逻辑单测钉住 —— 这段只在真锁屏时才走，
+    // 不抽出来就只能靠真机才能发现它写错。
     std::uint32_t caps = 0;
     const ClientResult caps_result = client.Caps(&caps, 3000);
-    if (caps_result.outcome == ClientOutcome::ServiceUnavailable) {
-      last_error_ = "解锁助手服务不可达（未安装或未运行），请在设置页安装或启动解锁服务";
-      return Status::NotSupported;
-    }
-    if (caps_result.status == Status::Timeout) {
-      // 管道通了但没在 3 秒内回包：服务活着却忙（正在做一次注入/启停锁屏共享）。
-      // 这不是能力缺失，重试有用，所以不报「过旧」。
-      last_error_ = "解锁服务忙，请稍后重试";
-      return Status::Busy;
-    }
-    if (caps_result.outcome != ClientOutcome::Ok ||
-        (caps & kCapsLockScreenShare) == 0) {
-      last_error_ = "解锁服务组件过旧或不匹配：不支持锁屏画面共享，请在设置页重新安装解锁服务";
-      return Status::NotSupported;
+    const Status caps_status = ClassifyLockShareCaps(caps_result, caps, &last_error_);
+    if (!IsOk(caps_status)) {
+      return caps_status;
     }
     const ClientResult result = client.StartLockScreen(request, kStartTimeoutMs);
     if (result.outcome != ClientOutcome::Ok) {
