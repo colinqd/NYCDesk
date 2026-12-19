@@ -93,6 +93,21 @@ FAILED: .../tests/native/host_punch_relay_race_test.cpp.o
 [32/240] 后停止
 ```
 
+### 第二轮：远端 gcc 13 抓到一条本地 gcc 11.4 看不见的告警
+
+车道首跑（PR #93 的第一次 CI）红在 `native/common/src/log/event.cpp:65`：
+
+```
+error: ‘:’ directive output may be truncated writing 1 byte into a region of size between 0 and 16 [-Werror=format-truncation=]
+```
+
+ubuntu-24.04 的 gcc 13 会把 `%04d` 的参数按 `int` 的完整取值区间推理，于是 32 字节缓冲区被判成可能截断；
+本机 gcc 11.4 不报。修法是把日期时间部分交给 `std::strftime("%Y-%m-%dT%H:%M:%S")`（按 `tm` 字段格式化），
+毫秒仍用 `%03d` 追加 —— 输出格式逐字节不变，本地 `log_event` + `all_suites` 重跑通过。**这条告警本身就是
+新版道存在的理由：远端才有的编译器差异，只有真编了才会红。**
+
+### 第一轮：平台假设
+
 删掉重复的 `win_media/socket_win.cpp` 之后、还没给三个 Windows 专属目标加 `if(WIN32)` 时，红点依次移到
 `recording_input_backend.hpp:20: windows.h`、`win_media/socket_win.cpp:17: winsock2.h` 与
 `udp_socket.cpp` 的 `undefined reference to PlatformNet()/PlatformUdp()` —— 每一步都是同一类「平台假设写进
@@ -100,16 +115,17 @@ FAILED: .../tests/native/host_punch_relay_race_test.cpp.o
 
 ### 后绿（同一棵树）
 
-| 检查 | 命令 | 结果 |
+| 检查 | 命令/来源 | 结果 |
 |---|---|---|
+| 远端 CI（PR #93，head `9f09e8db4`） | GitHub Actions | **19/19 checks 绿**（含 `native-common-linux`：configure 绿、build 218/218、ctest 89/89） |
 | Linux 配置 | `cmake -S native -B /tmp/nc2 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++ -DNYCDESK_WERROR=ON` | 1.8s，0 告警 |
-| Linux 构建（零告警，`-Werror` 开着） | `cmake --build /tmp/nc2 -j 8` | **240/240 目标**，40.4s |
+| Linux 构建（零告警，`-Werror` 开着） | `cmake --build /tmp/nc2 -j 8` | **218/218 目标**，40.4s |
 | Linux 单测（串行） | `ctest --test-dir /tmp/nc2 --output-on-failure` | **89/89 通过**，111.03s（最慢用例 `host_punch_relay_race` 18.5s） |
 | Linux 单测（并行参照） | `ctest --test-dir /tmp/nc-build -j 4` | 89/89 通过，63.39s |
 | Windows MinGW 不受影响（编译） | `cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug`（MinGW 16.2.0 / WinLibs UCRT） | 258/258 目标，46.8s |
 | Windows MinGW 不受影响（用例） | `ctest --preset common-mingw-debug` | **102/102 通过**，300.43s（`viewport_ack_truth` / 跨进程宿主子进程 / Winsock 探针都在，未删未改） |
 | workflow 与 steps.json 一致 | `python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml` | `workflow OK: 10 jobs, 26 steps` |
-| 门禁 | `python tools/ci/runall.py` | **11/11 PASS**；dup ratio=1.4527% cap=27127（3%）headroom=**855**，input_digest=0ea6b22d027b |
+| 门禁 | `python tools/ci/runall.py` | **11/11 PASS**；dup ratio=1.4527% cap=27127（3%）headroom=**855**，input_digest=a06b8e898c7f |
 | 门禁自测 | `python tools/ci/runall.py --selftest` | **67/67 DETECTED -> OK** |
 | Python 静态检查 | `ruff check tools/ci` | All checks passed |
 | 车道登记 | `python tools/ci/verify.py --plan --full` | `native-common-linux steps=- why=本平台（windows）没有可跑的步骤`（如实 SKIP，不冒充跑过） |
