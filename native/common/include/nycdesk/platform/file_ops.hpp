@@ -46,7 +46,9 @@ enum class FileOpenMode : std::uint8_t {
 Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
                 std::uint64_t* size);
 
-// 把 from 改名成 to。to 已存在时返回 AlreadyExists，**两个文件都不动**。
+// 把 from 改名成 to。to 已存在时返回 AlreadyExists，**源（文件/目录/链接）原地不动**。
+// 目录与符号链接同样适用：目录走「不覆盖」的改名（POSIX 禁令使它不可能走硬链接那条路，
+// 见实现里的注释）；符号链接搬的是**链接本身**，不是它指向的东西。
 // 为什么不用 fs::rename：它在两个平台上都是「静默替换」
 // （Windows = MoveFileExW(MOVEFILE_REPLACE_EXISTING)，POSIX = rename(2)），
 // 于是「先看名字空不空、再改名」中间那一瞬间用户新建的同名文件会被覆盖——

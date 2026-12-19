@@ -318,6 +318,74 @@ TEST(file_manager_move_renames_and_refuses_conflicts) {
   CHECK_EQ(bad_name.error_code, std::string("FILE_ACCESS_DENIED"));
 }
 
+// 目录改名（R-03）。上面的用例只搬文件，于是「POSIX 的 link() 建不了目录硬链接」这条
+// 平台事实在本机（Windows）永远不红：Windows 侧 MoveFileExW 本来就搬目录。
+// 判据是**效果**：树随名字走，旧名字下什么都不剩。
+TEST(file_manager_move_renames_directory) {
+  Fixture fixture("file-manager-move-dir");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "sub" / "deep", ignored);
+  CHECK(WriteRawFile(fixture.root / "sub" / "deep" / "leaf.txt", "leaf"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileMove response{};
+  manager.OnMove(MakeMove("sub", "renamed"), &response);
+  CHECK(response.ok);
+  CHECK_EQ(response.mode, FileMoveMode::Rename);
+  CHECK(!Exists(fixture.root / "sub"));
+  CHECK_EQ(Read(fixture.root / "renamed" / "deep" / "leaf.txt"), std::string("leaf"));
+}
+
+// 目录跨目录移动：目标父目录已存在、且不是同一层，走的仍是同一次改名（不是复制+删源），
+// 所以 mode 必须是 Rename —— 这正是「跨卷」与「跨目录」的分界。
+TEST(file_manager_move_moves_directory_between_directories) {
+  Fixture fixture("file-manager-move-dir-across");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "empty" / "landing", ignored);
+
+  FileManager manager(fixture.utf8(), true);
+  FileMove response{};
+  manager.OnMove(MakeMove("sub", "empty/landing/sub"), &response);
+  CHECK(response.ok);
+  CHECK_EQ(response.mode, FileMoveMode::Rename);
+  CHECK(!Exists(fixture.root / "sub"));
+  CHECK_EQ(Read(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
+
+  // 反例：目标位置已有同名目录，必须原样拒绝，两棵树都不动。
+  std::error_code second;
+  fs::create_directories(fixture.root / "empty" / "landing" / "spare", second);
+  FileMove conflict{};
+  manager.OnMove(MakeMove("empty/landing/spare", "empty/landing/sub"), &conflict);
+  CHECK(!conflict.ok);
+  CHECK_EQ(conflict.error_code, std::string("FILE_EXISTS"));
+  CHECK(Exists(fixture.root / "empty" / "landing" / "spare"));
+  CHECK_EQ(Read(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
+}
+
+// 移动符号链接 = 移动**链接本身**。link(2) 在 Linux 上不跟随链接、在别的 POSIX 上跟随，
+// 这条可移植性差异会把「移动链接」变成「把目标硬链接过来再删掉链接」—— 所以判据里
+// 必须有「移动后还是链接」「目标文件还在原处」两条。
+TEST(file_manager_move_moves_symlink_itself) {
+  Fixture fixture("file-manager-move-link");
+  CHECK(fixture.ok);
+  const fs::path link = fixture.root / "link-to-a";
+  CHECK(CreateFileLink(link, fixture.root / "a.txt"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileMove response{};
+  manager.OnMove(MakeMove("link-to-a", "sub/link-to-a"), &response);
+  CHECK(response.ok);
+  CHECK_EQ(response.mode, FileMoveMode::Rename);
+  CHECK(!Exists(link));
+  const fs::path moved = fixture.root / "sub" / "link-to-a";
+  CHECK(nycdesk::test::IsLinkEntry(moved));
+  // 链接的目标没被搬走，内容照旧可读。
+  CHECK(Exists(fixture.root / "a.txt"));
+  CHECK_EQ(Read(moved), std::string("12345"));
+}
+
 // ---------------------------------------------------------------------------
 // 批量 stat
 // ---------------------------------------------------------------------------

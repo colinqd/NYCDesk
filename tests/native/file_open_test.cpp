@@ -178,3 +178,58 @@ TEST(file_ops_move_no_replace_refuses_existing_target) {
   CHECK_EQ(ReadFileText(to), std::string("user's own file"));
   CHECK_EQ(ReadFileText(from), std::string("freshly received bytes"));
 }
+
+// 目录也必须搬得动（R-03）：POSIX 禁止对目录建硬链接，所以「link()+unlink()」这条
+// 全 POSIX 的「不覆盖改名」在目录上恒失败 —— Windows 车道看不出来，因为它走 MoveFileExW。
+TEST(file_ops_move_no_replace_moves_directory) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-dir");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "src" / "deep", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "src" / "deep" / "leaf.txt", "leaf"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "src").u8string(), (directory / "dst").u8string()),
+           Status::Ok);
+
+  CHECK(!fs::exists(directory / "src"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory / "dst" / "deep"), static_cast<std::size_t>(1));
+  CHECK_EQ(ReadFileText(directory / "dst" / "deep" / "leaf.txt"), std::string("leaf"));
+}
+
+// 「不覆盖」在目录上同样要有断言：目标目录已存在时必须 AlreadyExists，源树原地不动。
+// 单有上面那条正例的话，「先删目标再改名」这种实现也能全绿。
+TEST(file_ops_move_no_replace_refuses_existing_directory_target) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-dir-taken");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "src", error);
+  fs::create_directories(directory / "dst", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "src" / "leaf.txt", "leaf"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "src").u8string(), (directory / "dst").u8string()),
+           Status::AlreadyExists);
+
+  CHECK(fs::exists(directory / "src" / "leaf.txt"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory / "dst"), static_cast<std::size_t>(0));
+}
+
+// 符号链接按「移动链接本身」处理：link(2) 在 Linux 上不跟随、在别的 POSIX 上跟随目标，
+// 那条差异会把这次改名变成「把目标硬链接过来」。判据：移动后仍是链接，目标还在原处。
+TEST(file_ops_move_no_replace_moves_symlink_itself) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-link");
+  CHECK(!directory.empty());
+  CHECK(nycdesk::test::WriteRawFile(directory / "target.txt", "target bytes"));
+  CHECK(nycdesk::test::CreateFileLink(directory / "link.txt", directory / "target.txt"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "link.txt").u8string(),
+                             (directory / "moved.txt").u8string()),
+           Status::Ok);
+
+  CHECK(!fs::exists(directory / "link.txt"));
+  // 判「还是链接」必须用 IsLinkEntry：MinGW 的 symlink_status 在 Windows 上恒报非链接。
+  CHECK(nycdesk::test::IsLinkEntry(directory / "moved.txt"));
+  std::error_code error;
+  CHECK(fs::is_regular_file(fs::symlink_status(directory / "target.txt", error)));
+  CHECK_EQ(ReadFileText(directory / "target.txt"), std::string("target bytes"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory), static_cast<std::size_t>(2));
+}

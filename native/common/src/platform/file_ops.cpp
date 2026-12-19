@@ -3,6 +3,7 @@
 
 #include "nycdesk/platform/file_ops.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 
@@ -25,6 +26,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #endif
 
@@ -93,6 +98,59 @@ Status ClassifyErrno(int error) {
     default:
       return Status::IoError;
   }
+}
+
+#ifndef RENAME_NOREPLACE
+// 旧 glibc 的 <stdio.h> 只在 _GNU_SOURCE 下给这个标志；值是内核 UAPI 的常量。
+#define RENAME_NOREPLACE (1 << 0)
+#endif
+
+// renameat2(RENAME_NOREPLACE) 的能力探测结果。为什么要记住：旧内核没有这个 syscall
+// （ENOSYS）、某些文件系统不认这个标志（EINVAL），两者都不会自己变好，而每个目录改名
+// 都白试一次系统调用是纯浪费。
+constexpr int kNoReplaceUntried = 0;
+constexpr int kNoReplaceKernel = 1;
+constexpr int kNoReplaceFallbackOnly = 2;
+
+[[maybe_unused]] std::atomic<int> g_rename_no_replace{kNoReplaceUntried};
+
+// rename(2) 恒替换，「目标存在即失败」只能由内核原语给出（下面两条的先后就是优先级）：
+//   1. renameat2(..., RENAME_NOREPLACE)：判存在与改名在同一次系统调用里完成（Linux ≥ 3.15）。
+//      直接走 syscall 而不是 glibc 的包装函数：包装从 glibc 2.28 才有，为一个原语抬
+//      全仓库的 libc 下限不值。
+//   2. 退化：lstat 判目标不存在 → rename。中间**确实有窗口** —— 并发下目标可能恰好在这一刻
+//      被建出来，rename 就会把它换掉。写在这里而不是藏起来：这是拿不到内核原语时唯一的选择；
+//      调用方（FileManager::MoveEntry）此前已经判过一次存在，窗口只在并发改名时才会被踩到，
+//      而普通文件根本不走这条路（见 MoveFileNoReplace 里的 link()+unlink()）。
+Status RenameNoReplace(const std::string& from, const std::string& to) {
+#if defined(__linux__) && defined(SYS_renameat2)
+  if (g_rename_no_replace.load(std::memory_order_relaxed) != kNoReplaceFallbackOnly) {
+    if (::syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(),
+                  RENAME_NOREPLACE) == 0) {
+      g_rename_no_replace.store(kNoReplaceKernel, std::memory_order_relaxed);
+      return Status::Ok;
+    }
+    const int error = errno;
+    if (error != ENOSYS && error != EINVAL) {
+      return ClassifyErrno(error);
+    }
+    // ENOSYS = 内核没有这个 syscall；EINVAL = 这个文件系统不认这个标志。此后一律退化，
+    // 不再对同一台机器上的每次改名白试。
+    g_rename_no_replace.store(kNoReplaceFallbackOnly, std::memory_order_relaxed);
+  }
+#endif
+  struct ::stat target {};
+  if (::lstat(to.c_str(), &target) == 0) {
+    return Status::AlreadyExists;
+  }
+  const int probe = errno;
+  if (probe != ENOENT && probe != ENOTDIR) {
+    return ClassifyErrno(probe);
+  }
+  if (::rename(from.c_str(), to.c_str()) != 0) {
+    return ClassifyErrno(errno);
+  }
+  return Status::Ok;
 }
 
 #endif
@@ -282,9 +340,22 @@ Status MoveFileNoReplace(const std::string& from, const std::string& to) {
   }
   return Status::Ok;
 #else
-  // POSIX 的 rename(2) 恒替换，没有「不覆盖」模式（renameat2 的 RENAME_NOREPLACE 是
-  // Linux 专有且旧内核没有）。link(2) 的 EEXIST 提供了同样的原子性：链接建成即"占住"
-  // 这个名字，再删掉源名字。代价是目标文件系统必须支持硬链接（ext4/tmpfs 都支持；
+  // 目录与符号链接必须先分类：POSIX 禁止对目录建硬链接（link(2) → EPERM），所以
+  // 「link()+unlink() 实现不覆盖改名」在目录上 100% 失败 —— Linux 宿主上「重命名文件夹 /
+  // 移动文件夹」因此永远是 FILE_ACCESS_DENIED，而本机的 Windows 车道看不见它
+  // （那边走 MoveFileExW，本来就搬目录）。
+  // 符号链接一起走 rename 还有一条理由：link(2) 是否跟随链接是**实现自定义**的
+  // （Linux 不跟随，POSIX 文本允许跟随），跟随就是把链接的**目标**硬链接过来、再删掉链接
+  // —— 一次「移动链接」变成了「复制目标」。
+  struct ::stat source {};
+  if (::lstat(from.c_str(), &source) != 0) {
+    return ClassifyErrno(errno);
+  }
+  if (S_ISLNK(source.st_mode) || S_ISDIR(source.st_mode)) {
+    return RenameNoReplace(from, to);
+  }
+  // 普通文件继续用 link()+unlink()：EEXIST 是**全 POSIX 都有的**原子「不覆盖」答案，
+  // 不依赖 renameat2 的能力探测。代价是目标文件系统必须支持硬链接（ext4/tmpfs 都支持；
   // FAT 不支持，那种盘上会如实返回 IoError，而不是退回覆盖）。
   if (::link(from.c_str(), to.c_str()) != 0) {
     return ClassifyErrno(errno);
