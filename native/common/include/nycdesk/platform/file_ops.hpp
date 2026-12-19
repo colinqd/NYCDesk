@@ -47,14 +47,31 @@ Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
                 std::uint64_t* size);
 
 // 把 from 改名成 to。to 已存在时返回 AlreadyExists，**源（文件/目录/链接）原地不动**。
-// 目录与符号链接同样适用：目录走「不覆盖」的改名（POSIX 禁令使它不可能走硬链接那条路，
-// 见实现里的注释）；符号链接搬的是**链接本身**，不是它指向的东西。
+// 目录与符号链接同样适用。两条前提如实写在这里，别当成无条件承诺：
+//   * 「不覆盖」的**原子性**只在拿得到内核原语时成立（Windows = MoveFileExW；
+//     Linux = renameat2(RENAME_NOREPLACE)）。内核没有这条原语、或当前挂载点不认这个标志时，
+//     退化为「先判目标不存在、再 rename」——那中间**有窗口**，并发下目标可能被换掉。
+//     窗口在实现里写明了为什么存在，不是忘了。
+//   * 符号链接搬的是**链接本身**，不是它指向的东西。所以一个**相对目标**的链接换到别的
+//     目录后按新位置解析，可能变成悬空链接——这是搬链接的必然结果，不是丢数据。
 // 为什么不用 fs::rename：它在两个平台上都是「静默替换」
 // （Windows = MoveFileExW(MOVEFILE_REPLACE_EXISTING)，POSIX = rename(2)），
 // 于是「先看名字空不空、再改名」中间那一瞬间用户新建的同名文件会被覆盖——
 // 实测就是这么丢的（见 NYCD-86 报告）。落盘必须用「目标存在即失败」的原语，
 // 由调用方换下一个候选名，于是名字的占用与否由**改名本身**回答，不再有窗口。
 Status MoveFileNoReplace(const std::string& from, const std::string& to);
+
+#if !defined(_WIN32)
+// 仅供单测与诊断：当前进程是否**仍**在用内核的 renameat2(RENAME_NOREPLACE)。
+//
+// 为什么必须能问：EINVAL 是按挂载点给的，而且「目录移进自己」也用它（POSIX 的 EINVAL
+// 定义）。它绝不能被记成「这台机器没有这条原语」——那会让此后所有目录/链接移动静默
+// 退化到有竞争窗口的那条路，且没有任何日志。而「有没有退化」在**行为上不可区分**
+// （两条路都改名成功），单测只能问这个状态。只有 Linux 有这条原语，别的 POSIX 恒 false。
+namespace detail {
+bool RenameNoReplaceKernelPathEnabled();
+}  // namespace detail
+#endif
 
 // 一个路径的**目标**属性（跟随符号链接，与 file_list 的口径一致）。exists=false 只对应
 // NotFound；其余失败照样分档（权限/被占用/I/O），不折叠。

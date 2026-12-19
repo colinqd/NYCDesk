@@ -159,6 +159,20 @@ Status RenameNoReplace(const std::string& from, const std::string& to) {
 
 }  // namespace
 
+#if !defined(_WIN32)
+namespace detail {
+
+bool RenameNoReplaceKernelPathEnabled() {
+#if defined(__linux__) && defined(SYS_renameat2)
+  return g_rename_no_replace.load(std::memory_order_relaxed) != kNoReplaceNoSyscall;
+#else
+  return false;
+#endif
+}
+
+}  // namespace detail
+#endif
+
 Status StatusFromErrorCode(const std::error_code& error) {
   if (!error) {
     return Status::Ok;

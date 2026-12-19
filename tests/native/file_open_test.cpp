@@ -213,6 +213,41 @@ TEST(file_ops_move_no_replace_refuses_existing_directory_target) {
   CHECK_EQ(nycdesk::test::CountEntries(directory / "dst"), static_cast<std::size_t>(0));
 }
 
+// EINVAL 不许把内核原语判死（人审 NYCD-301 的 medium）。
+//
+// 判别力全在**能力状态**那两条断言上：「EINVAL 那次调用失败」和「之后的改名成功」在
+// 「退化 / 没退化」两种实现下都成立，所以它们只能当正对照。真正要钉的是
+// detail::RenameNoReplaceKernelPathEnabled() 在这次 EINVAL 之后仍然为真。
+//
+// 这里造的是真实的 EINVAL，不是注入：renameat2 对「目录移进自己」返回 EINVAL（POSIX 的
+// EINVAL 定义；本机 6.18 内核实测 rc=-1 errno=22）。用户点一次「把文件夹移进自己」就把
+// 之后所有目录/链接移动永久降级到有竞争窗口的 lstat+rename —— 那正是要拦住的。
+#if defined(__linux__)
+TEST(file_ops_move_no_replace_einval_does_not_pin_the_fallback) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-einval");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "into", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "into" / "leaf.txt", "leaf"));
+
+  // 前提：这台机器的内核原语本来可用，否则下面的断言没有判别力。
+  CHECK(nycdesk::platform::detail::RenameNoReplaceKernelPathEnabled());
+
+  CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(),
+                            (directory / "into" / "newchild").u8string()),
+           Status::IoError);
+  CHECK_EQ(ReadFileText(directory / "into" / "leaf.txt"), std::string("leaf"));
+
+  // 判据：这次 EINVAL 没有把内核原语记成「这台机器没有」。
+  CHECK(nycdesk::platform::detail::RenameNoReplaceKernelPathEnabled());
+
+  // 正对照：紧接着的正常目录改名照旧成功，内容随名字走。
+  CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(), (directory / "moved").u8string()),
+           Status::Ok);
+  CHECK_EQ(ReadFileText(directory / "moved" / "leaf.txt"), std::string("leaf"));
+}
+#endif
+
 // 符号链接按「移动链接本身」处理：link(2) 在 Linux 上不跟随、在别的 POSIX 上跟随目标，
 // 那条差异会把这次改名变成「把目标硬链接过来」。判据：移动后仍是链接，目标还在原处。
 TEST(file_ops_move_no_replace_moves_symlink_itself) {
