@@ -184,7 +184,6 @@ class _PairingPageState extends State<PairingPage> {
   LinkMode _mode = initialLinkModeFromDefine(kInitialModeDefine);
 
   /// 信令服务器列表默认展开：它决定"能不能找到对面"，是首屏要看到的事实。
-  bool _serversExpanded = true;
 
   LinkPlan get _plan => planFor(LinkRole.controller, _mode, kDesktopCapability);
 
@@ -885,16 +884,11 @@ class _PairingPageState extends State<PairingPage> {
             // 手填地址那一格删掉了——它和列表说的是同一件事，却能让用户绕过列表
             // 连一台没有 pin 的服务器，等于把"身份只来自列表条目"这条口径又开一个洞。
             if (widget.signalingServers != null) ...<Widget>[
-              CollapsibleSection(
-                title: '信令服务器列表',
-                icon: Icons.cloud_outlined,
-                expanded: _serversExpanded,
-                onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
-                bodyKey: const Key('pairingSignalingServersBody'),
-                child: SignalingServerListCard(
-                  controller: widget.signalingServers!,
-                  keyPrefix: 'pairing',
-                ),
+              // 与被控端同一种铺法：一行一台直接铺开，不再套一层可收起容器
+              // （用户 2026-12-19：同类内容在两页要长得一样）。
+              SignalingServerListCard(
+                controller: widget.signalingServers!,
+                keyPrefix: 'pairing',
               ),
               const SizedBox(height: 8),
             ],
@@ -981,11 +975,18 @@ class _PairingPageState extends State<PairingPage> {
           // 说的是"这次连接用的是哪一层配置"，不是一条日志。
           if (endpointNote != null) ...<Widget>[
             const SizedBox(height: 8),
-            Text(
-              endpointNote,
-              key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: _endpointError == null ? null : theme.colorScheme.error,
+            // 明细（key_id / 版本 / pin 条数）挂在这行上，鼠标停一下就能看到，
+            // 不必占两行技术术语（用户 2026-12-19）。
+            Tooltip(
+              message: _manifestDetail ?? endpointNote,
+              child: Text(
+                endpointNote,
+                key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _endpointError == null ? null : theme.colorScheme.error,
+                ),
               ),
             ),
           ],
@@ -1121,8 +1122,9 @@ class _PairingPageState extends State<PairingPage> {
     final String addr = selected != null
         ? '服务器簿里选中的 ${selected.address}'
         : '信令地址 ${resolved.spec.addr}（不是可直连的对端）';
-    final String identity = _manifestDetail ?? '身份（pin）来源：${resolved.pinSource.label}';
-    return '信令配置：${resolved.source.label} · $identity · $addr';
+    // 技术明细（key_id / 版本 / pin 条数）不进页面：用户在「详情」里能看到，
+    // 页面上只需要"这份配置是谁给的、身份从哪来、地址是哪台"。
+    return '信令配置：${resolved.source.label} · 身份来源：${resolved.pinSource.label} · $addr';
   }
 
   /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。
