@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -29,12 +30,29 @@ import 'listen_port.dart';
 import 'signaling_line.dart';
 import 'duplicate_host_probe.dart';
 
+/// 截图用的编译期步骤（`--dart-define=NYCDESK_CONTROLLED_STEP=signaling-edit:<addr>`）。
+///
+/// 与 `main.dart` 的 `NYCDESK_INITIAL_TAB` 同一约定：发布包里恒为空。需要它的原因只有一个：
+/// 验收要在真实窗口里截「编辑信令服务器」对话框（两端对话框语言一致的那一张），
+/// 而点那一行的铅笔意味着往用户桌面投递输入（2026-11-30 事故之后一律禁止）。
+const String kControlledStepDefine = String.fromEnvironment('NYCDESK_CONTROLLED_STEP');
+
+/// `signaling-edit:<addr>` → `<addr>`；其它写法返回 null（认不出就什么都不做）。
+String? signalingEditAddressFromStep(String step) {
+  const String prefix = 'signaling-edit:';
+  if (!step.startsWith(prefix)) {
+    return null;
+  }
+  final String addr = step.substring(prefix.length).trim();
+  return addr.isEmpty ? null : addr;
+}
+
 class ControlledPage extends StatefulWidget {
   const ControlledPage({
     super.key,
     required this.controller,
     this.embedded = false,
-    this.lanAddressProbe,
+    this.lanAdapterProbe,
     this.settingsStore,
     this.onSettingsChanged,
     this.signalingServers,
@@ -49,7 +67,11 @@ class ControlledPage extends StatefulWidget {
   ///
   /// widget 测试必须可控：这台开发机上有几块网卡决定了页面长什么样，而"多网卡各列一行"
   /// 与"只有回环就明说"是两条必须各自钉住的分支。
-  final Future<List<String>> Function()? lanAddressProbe;
+  /// 网络适配器探测（测试注入口）。返回的是**适配器**而不是挑好的地址：
+  /// 分类（哪块是 vEthernet / WSL）与挑地址（哪个网段对端能连）是两件事，
+  /// 测试要能分别造"只有物理网卡""只有虚拟网卡"，就必须在适配器这一层注入，
+  /// 否则虚拟网卡那半边的界面永远没被跑过。
+  final Future<List<LanAdapter>> Function()? lanAdapterProbe;
 
   /// 本机设置：直连区块的端口输入写的就是这一份（与设置页同一个源）。
   /// null = 嵌入方没注入（widget 测试），端口能看不能存。
@@ -87,6 +109,10 @@ class _ControlledPageState extends State<ControlledPage> {
 
   /// 本机可供对方连接的 IPv4（探测不到就是空表，界面如实写「未探测到」）。
   List<String> _lanAddresses = const <String>[];
+
+  /// 地址表是不是"兜底"列出来的虚拟网卡地址（见 [LanAddresses.virtualOnly]）：
+  /// 界面据此把每行标成「虚拟网卡」并加一句说明，而不是把 WSL 的 172.x 当"局域网"。
+  bool _lanVirtualOnly = false;
 
   /// 直连区块里的端口输入。默认显示设置里真正生效的那个值（首次安装是 7812）。
   late final TextEditingController _listenPort = TextEditingController(text: '${_storedListenPort()}');
@@ -128,6 +154,14 @@ class _ControlledPageState extends State<ControlledPage> {
     unawaited(controller.refreshInventory());
     // 「默认显示上次连接的那台服务器」：选中项没存过时，把最近用过且已确认身份的那台设上。
     unawaited(_selectLastSignalingServer());
+    if (kDebugMode) {
+      // 必须等到第一帧之后：initState 里 showDialog 会去查 Localizations，
+      // 而那棵 InheritedWidget 树在 initState 结束前是拿不到的（实测抛
+      // "dependOnInheritedWidgetOfExactType was called before initState completed"）。
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_openSignalingEditFromStep()),
+      );
+    }
     controller.addListener(_syncTakeoverDialog);
     // 失焦即保存（用户 2026-12-10 定：不要一个"保存"按钮卡在中间）。回车走 onSubmitted，
     // 两条路进的是同一个 [_commitPairCode]，不会长出两套判据。
@@ -171,21 +205,23 @@ class _ControlledPageState extends State<ControlledPage> {
 
   Future<void> _loadLanAddresses() async {
     List<String> found;
+    bool virtualOnly = false;
     try {
-      final Future<List<String>> Function()? probe = widget.lanAddressProbe;
-      if (probe != null) {
-        found = await probe();
-        if (!mounted) {
-          return;
-        }
-        setState(() => _lanAddresses = found);
-        return;
-      }
-      final List<NetworkInterface> interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      found = lanIpv4(interfaces.expand((NetworkInterface i) => i.addresses));
+      final Future<List<LanAdapter>> Function()? probe = widget.lanAdapterProbe;
+      final List<LanAdapter> adapters = probe != null
+          ? await probe()
+          : <LanAdapter>[
+              for (final NetworkInterface interface in await NetworkInterface.list(
+                type: InternetAddressType.IPv4,
+                includeLoopback: false,
+              ))
+                LanAdapter(interface.name, interface.addresses),
+            ];
+      // 按**适配器**分类再挑地址：WSL / Hyper-V / VMware 的 vEthernet 也是 172.x，
+      // 只按网段判会把它们当成合法局域网（用户 2026-12-19 04:59 真机截图）。
+      final LanAddresses picked = lanIpv4FromInterfaces(adapters);
+      found = picked.addresses;
+      virtualOnly = picked.virtualOnly;
     } on Object {
       // 取不到网卡不是错误：不列地址，但页面上的端口/码/pin 照常可用。
       found = const <String>[];
@@ -193,7 +229,10 @@ class _ControlledPageState extends State<ControlledPage> {
     if (!mounted) {
       return;
     }
-    setState(() => _lanAddresses = found);
+    setState(() {
+      _lanAddresses = found;
+      _lanVirtualOnly = virtualOnly && found.isNotEmpty;
+    });
   }
 
   /// 用户点了「开启监听」而本机已有外部宿主在服务：把提示弹出来。
@@ -424,18 +463,6 @@ class _ControlledPageState extends State<ControlledPage> {
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
             ),
           ),
-        // 只摆宿主真的报告过的端口：没报就整行不出现（用户 2026-12-19：
-        // 屏幕上那行「实际生效端口（宿主未报告端口）」只是噪声，不报告 = 不说）。
-        if (actual != null) ...<Widget>[
-          const SizedBox(height: 10),
-          _valueRow(
-            context,
-            '实际生效端口',
-            '$actual',
-            const Key('controlledActualPort'),
-            copyable: false,
-          ),
-        ],
         if (failure != null && actual == null) ...<Widget>[
           const SizedBox(height: 10),
           Text(
@@ -570,8 +597,13 @@ class _ControlledPageState extends State<ControlledPage> {
           textCapitalization: TextCapitalization.characters,
           onSubmitted: (String _) => unawaited(_commitPairCode()),
           decoration: InputDecoration(
-            labelText: '配对码（6–64 位，改完立即保存）',
-            helperText: '宿主与手机都用这一个码：空格与连字符会被忽略，字母折成大写。',
+            labelText: kPairCodeFieldLabel,
+            hintText: kPairCodeFieldHint,
+            // 与主控端同一句规则（link_mode.dart 的 kPairCodeFieldHelper）：
+            // 两端说同一句话，用户才敢把这里的码直接粘到对面那一格。
+            helperText: '$kPairCodeFieldHelper；改完立即保存',
+            errorText: _pairCodeError,
+            border: const OutlineInputBorder(),
             suffixIcon: Padding(
               padding: const EdgeInsets.only(right: 8),
               child: InfoTip(
@@ -584,16 +616,6 @@ class _ControlledPageState extends State<ControlledPage> {
                 const BoxConstraints(minWidth: 40, minHeight: 40),
           ),
         ),
-        if (_pairCodeError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              _pairCodeError!,
-              key: Key('${keyPrefix}PairCodeError'),
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.error),
-            ),
-          ),
         if (_pairCodeMessage != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -683,60 +705,23 @@ class _ControlledPageState extends State<ControlledPage> {
           key: const Key('controlledSignalingServerPickerGroup'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            // 一台服务器只出现一次：这一行既是"注册到哪台"，也是"改/删/重探"的入口。
+            // 原来同一个地址在下拉、当前行、列表条目里各写一遍（用户 2026-12-19）。
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: const Key('controlledSignalingServerDropdown'),
-                    value: selected?.addr,
-                    isDense: true,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: '注册到',
-                      helperText: '选中一台 = 下一次「开启监听」注册到它（本机端口照旧监听着）。',
-                    ),
-                    hint: Text(
-                      list.isEmpty ? '还没有保存的服务器' : '未选择（只能直连）',
-                    ),
-                    items: <DropdownMenuItem<String>>[
-                      for (final SignalingServerEntry entry in list.servers)
-                        DropdownMenuItem<String>(
-                          key: Key('controlledSignalingServerOption-${entry.addr}'),
-                          value: entry.addr,
-                          child: Text(
-                            entry.hasPin ? '${entry.title} · ${entry.addr}' : '${entry.title} · ${entry.pinStatus}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: (String? addr) {
-                      if (addr == null || addr == selected?.addr) {
-                        return;
-                      }
-                      final String? refusal = servers.refusalFor(addr);
-                      if (refusal != null) {
-                        _snack(refusal);
-                        setState(() {});
-                        return;
-                      }
-                      unawaited(servers.select(addr).then((bool _) {
-                        if (mounted) {
-                          setState(() {});
-                        }
-                      }));
-                    },
-                  ),
+                Text('注册到', style: theme.textTheme.bodyMedium),
+                const SizedBox(width: 6),
+                const InfoTip(
+                  key: Key('controlledSignalingPickerTip'),
+                  message: '点一台 = 下一次「开启监听」注册到它（本机端口照旧监听着）。'
+                      '每条右侧是重新检测 / 编辑 / 删除。',
                 ),
-                const SizedBox(width: 8),
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: FilledButton.tonalIcon(
-                    key: const Key('controlledSignalingServerAdd'),
-                    onPressed: () => unawaited(_addSignalingServer(servers)),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('添加服务器'),
-                  ),
+                const Spacer(),
+                TextButton.icon(
+                  key: const Key('controlledSignalingServerAdd'),
+                  onPressed: () => unawaited(_addSignalingServer(servers)),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('添加服务器'),
                 ),
               ],
             ),
@@ -749,15 +734,6 @@ class _ControlledPageState extends State<ControlledPage> {
                   style: theme.textTheme.bodySmall,
                 ),
               ),
-            if (selected != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '当前：${selected.addr} · ${selected.pinStatus}',
-                  key: const Key('controlledSignalingServerStatus'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
             // 下拉只负责「选」：增删改必须有看得见的入口（用户 2026-12-19：
             // 加完一台「未确认」的服务器，下拉里选不中它，也就再也编辑/删不掉了）。
             if (list.servers.isNotEmpty) ...<Widget>[
@@ -767,6 +743,23 @@ class _ControlledPageState extends State<ControlledPage> {
                   controller: servers,
                   entry: entry,
                   keyPrefix: 'controlled',
+                  // 「哪台在用」标在行上；点行即选中，不另开一行「当前：…」。
+                  selected: selected?.addr == entry.addr,
+                  onSelect: () {
+                    if (selected?.addr == entry.addr) {
+                      return;
+                    }
+                    final String? refusal = servers.refusalFor(entry.addr);
+                    if (refusal != null) {
+                      _snack(refusal);
+                      return;
+                    }
+                    unawaited(servers.select(entry.addr).then((bool _) {
+                      if (mounted) {
+                        setState(() {});
+                      }
+                    }));
+                  },
                 ),
             ],
             if (servers.hasUnsavedSuggestion)
@@ -834,6 +827,31 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
+  /// 截图夹具：按编译期步骤打开某一台的「编辑信令服务器」对话框。
+  ///
+  /// 与那颗铅笔走**同一个** [editSignalingServer]，不另写一条"摆个样子"的路径。
+  Future<void> _openSignalingEditFromStep() async {
+    final String? addr = signalingEditAddressFromStep(kControlledStepDefine);
+    final SignalingServersController? servers = widget.signalingServers;
+    if (addr == null || servers == null) {
+      return;
+    }
+    // 列表是异步读盘的：等它 loaded 再找那一台，否则对话框会以"添加"的形态打开。
+    for (int i = 0; i < 50 && !servers.loaded; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted) {
+      return;
+    }
+    for (final SignalingServerEntry entry in servers.list.servers) {
+      if (entry.addr == addr) {
+        await editSignalingServer(context, controller: servers, entry: entry);
+        return;
+      }
+    }
+    debugPrint('[nycdesk] 截图步骤指向的服务器不在列表里：$addr');
+  }
+
   /// 一条都没选过时，把"上次连接的那台"设为当前项。
   ///
   /// 列表按最近使用降序（[SignalingServerList]），所以第一台就是上次用的那台。
@@ -872,7 +890,17 @@ class _ControlledPageState extends State<ControlledPage> {
       key: const Key('controlledSignalingCard'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SectionTitle(text: '经服务器注册'),
+        Row(
+          children: <Widget>[
+            const Expanded(child: SectionTitle(text: '经服务器注册')),
+            if (controller.qualitySummary != null)
+              // 画质是参数而不是状态：收进问号，别在信令这一块铺一行（用户 2026-12-19）。
+              InfoTip(
+                key: const Key('controlledQualityTip'),
+                message: '画质：${controller.qualitySummary}。改「画面质量」后需重启被控端生效。',
+              ),
+          ],
+        ),
         const SizedBox(height: 6),
         Row(
           children: <Widget>[
@@ -906,33 +934,24 @@ class _ControlledPageState extends State<ControlledPage> {
               ),
           ],
         ),
-        if (controller.qualitySummary != null)
-          Padding(
-            padding: const EdgeInsets.only(left: 28, top: 4),
-            child: Text(
-              '画质：${controller.qualitySummary}（改「画面质量」后需重启被控端生效）',
-              key: const Key('controlledQuality'),
-              style: theme.textTheme.bodySmall,
-            ),
-          ),
         if (_probeResult != null)
           Padding(
             padding: const EdgeInsets.only(left: 28, top: 6),
-            child: Text(
-              _probeResult!.summary,
-              key: const Key('controlledSignalingProbeResult'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color:
-                    _probeResult!.ok
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.error,
+            // 自检结论一行封顶，长句进悬浮提示（用户 2026-12-19：诊断长句不要整行铺开）。
+            child: Tooltip(
+              message: _probeResult!.summary,
+              child: Text(
+                _probeResult!.summary,
+                key: const Key('controlledSignalingProbeResult'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _probeResult!.ok ? theme.colorScheme.primary : theme.colorScheme.error,
+                ),
               ),
             ),
           ),
         const SizedBox(height: 8),
-        // 这一组要回答的两件事：注册到哪台服务器、对方用哪个码查到我（码在下方「开启监听」卡里）。
-        _buildServerRoute(context),
-        const SizedBox(height: 10),
         const Divider(height: 1),
         const SizedBox(height: 8),
         // 注册到哪一台：列表改成下拉（用户 2026-12-18：原卡片右上角两个向下箭头重复）
@@ -1108,18 +1127,20 @@ class _ControlledPageState extends State<ControlledPage> {
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
             ),
           ],
-          const SizedBox(height: 8),
-          Text(
-            _listenHint(phase),
-            key: const Key('controlledListenHint'),
-            style: theme.textTheme.bodySmall,
-          ),
+          if (_listenHint(phase).isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _listenHint(phase),
+              key: const Key('controlledListenHint'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
         ],
       ),
     );
   }
 
-  /// 三态主按钮：未监听=蓝【开启监听】；监听中无连接=红【等待连接】；有连接=绿【连接中】。
+  /// 三态主按钮：未监听=蓝【开启监听】；监听中无连接=红【断开被控】；有连接=绿【连接中】。
   ///
   /// 三态来自宿主**真实**状态（[ControlledPhase]：宿主报 port= 之后才是 waiting，
   /// srp_ok 之后才是 controlling），不是按点击次数画出来的。再点一次 = 停止监听
@@ -1151,8 +1172,10 @@ class _ControlledPageState extends State<ControlledPage> {
             backgroundColor: kDanger,
             foregroundColor: Colors.white,
           ),
-          icon: const Icon(Icons.sensors, size: 18),
-          label: const Text('等待连接'),
+          icon: const Icon(Icons.stop_circle_outlined, size: 18),
+          // 按下去的动作是"停止监听"，按钮就该写这件事（用户 2026-12-19）；
+          // "正在等待主控端"由黄灯与状态词说，不占按钮的位置。
+          label: const Text(kControlledStopLabel),
           onPressed: () => unawaited(controller.deny()),
         );
       case ControlledPhase.controlling:
@@ -1208,7 +1231,8 @@ class _ControlledPageState extends State<ControlledPage> {
   String _listenHint(ControlledPhase phase) {
     switch (phase) {
       case ControlledPhase.waiting:
-        return '正在等主控端接入。再点一次按钮 = 停止监听：宿主进程会被结束，本机不再接受远程控制。';
+        // 按钮已经写「断开被控」，这句"再点一次=停止监听"就成了重复。
+        return '';
       case ControlledPhase.controlling:
         return '主控端已经接入，正在操作本机。再点一次按钮 = 结束这次被控（会断开当前会话）。';
       case ControlledPhase.starting:
@@ -1219,10 +1243,9 @@ class _ControlledPageState extends State<ControlledPage> {
       case ControlledPhase.idle:
         break;
     }
-    final String route = _mode == LinkMode.direct
-        ? '直连：只打开本机端口，主控端要填本机地址'
-        : '信令服务器：注册到「连接方式」里选中的那台，主控端凭配对码找到本机';
-    return '点「开启监听」按当前方式开始：$route。';
+    // 未监听时不再解释"点开启监听会发生什么"：按钮就在上面，连接方式分段就在上面
+    // （用户 2026-12-19：这行说明与页面其它内容重复，整行删）。
+    return '';
   }
 
   /// 点「开启监听」：把分段选的连接方式交给控制器，再真的开始监听。
@@ -1380,15 +1403,26 @@ class _ControlledPageState extends State<ControlledPage> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            SizedBox(
-              width: 88,
-              child: Text('对方要连的地址', style: theme.textTheme.bodyMedium),
-            ),
-            if (hosts.isNotEmpty)
+            // 不写「对方要连的地址」这个小标题：卡头已经是「本机网络地址」，
+            // 同一张卡两个名字是重复（用户 2026-12-19）。下面这行说明直接接着讲。
+            // 说明行只在有地址时说话；没有地址时它不在，刷新按钮仍靠右
+            // （否则按钮会掉到 x=0，看起来像贴错了边）。
+            if (hosts.isEmpty)
+              const Spacer()
+            else
               Expanded(
                 child: Text(
-                  hosts.length == 1 ? '本机在局域网里的地址' : '${hosts.length} 个候选，每行都能整条复制',
-                  style: theme.textTheme.bodySmall,
+                  // 兜底列出来的虚拟网卡地址必须自报家门：把它们写成"局域网里的地址"，
+                  // 用户会照着念给对方、然后对方永远连不上（用户 2026-12-19 04:59）。
+                  _lanVirtualOnly
+                      ? '只找到虚拟网卡（vEthernet / WSL / Hyper-V 等）：对端通常连不到这些地址'
+                      : (hosts.length == 1
+                          ? '本机在局域网里的地址'
+                          : '${hosts.length} 个候选，每行都能整条复制'),
+                  key: _lanVirtualOnly ? const Key('controlledVirtualOnlyNotice') : null,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: _lanVirtualOnly ? theme.colorScheme.error : null,
+                  ),
                 ),
               ),
             IconButton(
@@ -1408,7 +1442,9 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
         if (hosts.isEmpty)
           Padding(
-            padding: const EdgeInsets.only(left: 88, bottom: 4),
+            // 不缩进 88：那个缩进是给已删掉的「对方要连的地址」小标题留的，
+            // 留着会让这行红字凭空右移半屏（人审 M4）。
+            padding: const EdgeInsets.only(bottom: 4),
             // 不拿 127.0.0.1 顶上：那是一个对方永远拨不通的地址，看起来像"能连"。
             child: Text(
               kNoLanAddressNotice,
@@ -1417,12 +1453,21 @@ class _ControlledPageState extends State<ControlledPage> {
             ),
           )
         else
-          ...<Widget>[for (final String host in hosts) _addressRow(context, host, port, code)],
+          ...<Widget>[
+            for (final String host in hosts)
+              _addressRow(context, host, port, code, virtualOnly: _lanVirtualOnly),
+          ],
       ],
     );
   }
 
-  Widget _addressRow(BuildContext context, String host, int port, String? code) {
+  Widget _addressRow(
+    BuildContext context,
+    String host,
+    int port,
+    String? code, {
+    bool virtualOnly = false,
+  }) {
     final ThemeData theme = Theme.of(context);
     final bool pasteable = controllerAcceptsHost(host);
     final String? line =
@@ -1432,7 +1477,6 @@ class _ControlledPageState extends State<ControlledPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          const SizedBox(width: 88),
           Expanded(
             child: Row(
               children: <Widget>[
@@ -1443,7 +1487,10 @@ class _ControlledPageState extends State<ControlledPage> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  pasteable ? '局域网' : 'IPv6 字面量：主控端暂不支持',
+                  !pasteable
+                      ? 'IPv6 字面量：主控端暂不支持'
+                      : (virtualOnly ? '虚拟网卡（对端通常连不到）' : '局域网'),
+                  key: Key('controlledAddressTag-$host'),
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -1471,23 +1518,6 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 信令组里的「经服务器」一行：主控端连的是哪台服务器、现在能不能查到本机。
   ///
   /// 它属于信令这一组，所以跟着分组显示；顶部的状态摘要另有一行说整体事实。
-  Widget _buildServerRoute(BuildContext context) {
-    final String? address = controller.signalingAddress;
-    if (address == null) {
-      return const SizedBox.shrink();
-    }
-    final bool online = controller.signalingLinkState == ControlledSignalingLinkState.online;
-    return _valueRow(
-      context,
-      '经服务器',
-      online
-          ? '$address（已注册：主控端连这台服务器，凭配对码找到本机，不需要本机地址）'
-          : '$address（${signalingStateWord(controller.signalingLinkState)}：暂时不可用，主控端此时只能走直连）',
-      const Key('controlledServerRoute'),
-      copyable: false,
-    );
-  }
-
   /// 直连组里唯一一句跨网络的提醒：不承诺做不到的事。
   Widget _buildPublicNote(BuildContext context) => Text(
         '公网直连需要你在路由器上做端口映射，本页不探测公网地址；跨网络请让主控端走信令。',
@@ -1915,20 +1945,9 @@ _StatusStyle? _styleFor(ThemeData theme, ControlledSessionController controller)
         foreground: theme.colorScheme.onSurface,
       );
     case ControlledPhase.waiting:
-      // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
-      return _StatusStyle(
-        // 端口 / 配对码 / 来源 / 启动时间放在同一行：对面要的三样东西与"这是谁的宿主"
-        // 是同一个问题的两面（本 App 起的，还是接管来的）。
-        detail: controller.serving.isServing
-            ? '${controller.isAdopted ? '正在使用已运行的被控端' : '已授权'}：'
-                '${controller.serving.factsLine()}。'
-                '${controller.isAdopted ? '不再另起一个进程；' : ''}'
-                '还没有主控端接入。不需要了就「$kControlledStopLabel」。'
-            : '已授权：端口已打开，还没有主控端接入。不需要了就「$kControlledStopLabel」。',
-        icon: Icons.wifi_tethering,
-        background: theme.colorScheme.secondaryContainer,
-        foreground: theme.colorScheme.onSecondaryContainer,
-      );
+      // 监听中也不放状态卡（用户 2026-12-19：那张「已授权：端口 / 配对码 / 来源 / 已运行…」
+      // 与下方卡片的信息差别不大，整卡清除）。"在等谁接入"由黄灯与红色按钮说。
+      return null;
     case ControlledPhase.controlling:
       return _StatusStyle(
         detail: '主控端已经接入并可以操作本机的鼠标与键盘。',

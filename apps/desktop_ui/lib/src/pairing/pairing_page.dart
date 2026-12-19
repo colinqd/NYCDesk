@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +10,8 @@ import '../../native/desktop_native.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
+import '../connect/device_history.dart';
+import '../connect/device_history_ui.dart';
 import '../connect/link_mode.dart';
 import '../connect/link_mode_selector.dart';
 import '../connect/server_book.dart';
@@ -18,6 +21,7 @@ import '../connect/signaling_servers_ui.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
+import '../shell/info_tip.dart';
 import '../theme/components.dart';
 import '../theme/desktop_theme.dart';
 import '../settings/desktop_settings.dart';
@@ -30,12 +34,12 @@ import '../session/session_shell_page.dart';
 import '../file_manager/remote_files_ffi.dart';
 import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import '../shell/confirm_dialog.dart';
-import '../shell/text_prompt_dialog.dart';
 import '../camera/camera_window.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
 import 'pairing_gateway.dart';
+import 'server_address_dialog.dart';
 
 /// 连接与配对页：表单校验 + 网关调用 + 错误/超时/重试/取消。
 /// 默认网关为「原生后端未接入」，预览入口使用模拟网关。
@@ -50,6 +54,57 @@ const String kInitialModeDefine = String.fromEnvironment('NYCDESK_INITIAL_MODE')
 
 LinkMode initialLinkModeFromDefine(String value) =>
     value == LinkMode.signaling.name ? LinkMode.signaling : LinkMode.direct;
+/// 被控端地址「编辑」的验收入口，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_SERVER_EDIT=open:192.168.1.20:7812` 或
+///   `--dart-define=NYCDESK_SERVER_EDIT=apply:192.168.1.20:7812,192.168.1.21:7812`）。
+///
+/// 两段用**逗号**分隔而不是箭头：Windows 上 flutter 的构建链要过 cmd.exe，而
+/// `--dart-define=...>...` 里的 `>` 会被当成重定向——2026-12-19 实测构建静默退出 0、
+/// 目录里多出一个名叫另一半地址的空文件。逗号在 cmd 里不特殊（与 `NYCDESK_INITIAL_LANES`
+/// 同一个分隔符）。
+///
+/// 为什么需要它：验收要在真实窗口里截「编辑框打开态」与「保存后列表态」两张图，
+/// 而点铅笔、点保存都是往用户桌面投递输入（2026-11-30 事故之后一律禁止）。
+/// 它不是旁路：`open` 直接调 `_editServerAt`（铅笔那条路），`apply` 调同一个模型方法
+/// （保存那条路），只跳过"按下按钮"那一下。发布包里没有值，行为与没有这段代码时一致
+/// （与 `NYCDESK_INITIAL_TAB` / `NYCDESK_INITIAL_LANES` 同一约定）。
+const String kServerEditDefine = String.fromEnvironment('NYCDESK_SERVER_EDIT');
+
+/// 解析上面那条 define 的两种写法；认不出返回 null（发布包里恒为 null）。
+sealed class ServerEditScript {
+  const ServerEditScript();
+}
+
+/// 只把编辑框打开（预填 [address] 那条）。
+class OpenServerEdit extends ServerEditScript {
+  const OpenServerEdit(this.address);
+
+  final String address;
+}
+
+/// 走一次保存：把 [from] 那条改成 [to]。
+class ApplyServerEdit extends ServerEditScript {
+  const ApplyServerEdit(this.from, this.to);
+
+  final String from;
+  final String to;
+}
+
+ServerEditScript? parseServerEditScript(String value) {
+  if (value.startsWith('open:')) {
+    final String address = value.substring('open:'.length);
+    return address.isEmpty ? null : OpenServerEdit(address);
+  }
+  if (value.startsWith('apply:')) {
+    final String rest = value.substring('apply:'.length);
+    final int comma = rest.indexOf(',');
+    if (comma <= 0 || comma == rest.length - 1) {
+      return null;
+    }
+    return ApplyServerEdit(rest.substring(0, comma), rest.substring(comma + 1));
+  }
+  return null;
+}
 class PairingPage extends StatefulWidget {
   const PairingPage({
     super.key,
@@ -62,12 +117,15 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
+    this.deviceHistoryStore,
+    this.deviceProbe,
     this.signalingServers,
     this.settingsStore,
     this.trust,
     this.controlled,
     this.controller,
     this.embedded = false,
+    this.visible = true,
     this.panelLayoutStore,
     this.endpointRevision = 0,
     this.fileTransfer,
@@ -126,6 +184,23 @@ class PairingPage extends StatefulWidget {
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
   final ServerBookStore? serverBookStore;
 
+  /// 成功连接过的设备（连接记录）。null = 不读不记（widget 测试与旧调用点保持原行为）。
+  ///
+  /// 与服务器簿分开的原因见 [DeviceHistory]：那一份是"要连谁"，这一份是"连过谁"。
+  final DeviceHistoryStore? deviceHistoryStore;
+
+  /// 连接记录卡的在线探测；null = 真实 TCP 握手。
+  ///
+  /// 测试必须注入它：真实探测要开一条 socket，而 widget 测试跑在 FakeAsync 里，
+  /// socket 的超时定时器永远推不动——那会让"卡在一半的探针"污染整条用例。
+  final DeviceProbe? deviceProbe;
+
+  /// 本页此刻是否看得见（壳切到别的页签时为 false）。
+  ///
+  /// 它只有一个用途：连接记录卡的在线探测在页面不可见时停掉——没人看的时候
+  /// 每 15 秒去连一次用户的设备，是白烧别人的网络与本机句柄。
+  final bool visible;
+
   /// 信令服务器列表（与被控页、宿主启动参数共用同一份）。
   /// null = 本页不显示选择器，只能手填地址（widget 测试默认）。
   final SignalingServersController? signalingServers;
@@ -178,12 +253,14 @@ class _PairingPageState extends State<PairingPage> {
   /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
   ServerBook _book = const ServerBook();
 
+  /// 成功连接过的设备（最近连接在前）。
+  DeviceHistory _history = const DeviceHistory();
+
   /// 连接方式：默认直连；信令（v1.21 NYCD-178）与直连是两条独立的路。
   /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
   LinkMode _mode = initialLinkModeFromDefine(kInitialModeDefine);
 
   /// 信令服务器列表默认展开：它决定"能不能找到对面"，是首屏要看到的事实。
-  bool _serversExpanded = true;
 
   LinkPlan get _plan => planFor(LinkRole.controller, _mode, kDesktopCapability);
 
@@ -219,10 +296,44 @@ class _PairingPageState extends State<PairingPage> {
     await _loadEndpoint();
     await _loadSignalingServers();
     await _loadServerBook();
+    await _loadDeviceHistory();
+    await _applyServerEditHarness();
     if (!mounted || !autoConnect) {
       return;
     }
     _applyAutoConnect();
+  }
+
+  /// 截图入口（见 [kServerEditDefine]）。发布包里 define 为空，整段不执行；
+  /// 再加一道 `kDebugMode` 闸门——这一串会真的写地址簿，属"能改数据"的取证开关，
+  /// 与只决定"停在哪儿"的 INITIAL_TAB 不同类（与 `NYCDESK_INITIAL_LANES` 同一条纪律）。
+  Future<void> _applyServerEditHarness() async {
+    if (!kDebugMode) {
+      return;
+    }
+    final ServerEditScript? script = parseServerEditScript(kServerEditDefine);
+    if (script == null || !mounted) {
+      return;
+    }
+    switch (script) {
+      case OpenServerEdit(:final String address):
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            unawaited(_editServerAt(address));
+          }
+        });
+      case ApplyServerEdit(:final String from, to: final String to):
+        String host;
+        int port;
+        try {
+          final (String parsedHost, int parsedPort) = parseServerAddress(to);
+          host = parsedHost;
+          port = parsedPort;
+        } on ConnectInputError {
+          return;
+        }
+        await _rememberBook(_book.editAddress(from, host: host, port: port));
+    }
   }
 
   void _applyAutoConnect() {
@@ -431,6 +542,14 @@ class _PairingPageState extends State<PairingPage> {
       serverPin: serverPin,
       sessionPinSourceLabel: '服务器下发（lookup）',
     ));
+    if (!mounted) {
+      return;
+    }
+    await _rememberConnectedDevice(
+      code: input.code,
+      viaSignaling: true,
+      signalingServer: '$host:$port',
+    );
   }
 
   /// 自动连接（`NYCDESK_AUTOCONNECT`）走信令：地址必须已经是列表里那台（有 pin）。
@@ -474,6 +593,26 @@ class _PairingPageState extends State<PairingPage> {
     setState(() {
       _book = book;
       _persistWarning = store.lastWarning;
+    });
+  }
+
+  /// 读连接记录。坏文件 = 空表 + 一句警告，与服务器簿同一条纪律：
+  /// 这份表记不下东西不该拦住用户连接。
+  Future<void> _loadDeviceHistory() async {
+    final DeviceHistoryStore? store = widget.deviceHistoryStore;
+    if (store == null) {
+      return;
+    }
+    final DeviceHistory history = await store.load();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _history = history;
+      final String? warning = store is FileDeviceHistoryStore ? store.lastWarning : null;
+      if (warning != null) {
+        _persistWarning = warning;
+      }
     });
   }
 
@@ -540,6 +679,12 @@ class _PairingPageState extends State<PairingPage> {
     }
     _controller.updateSessionPins(pins, label);
     await _controller.submit();
+    if (!mounted) {
+      return;
+    }
+    // 只记**真的连上**的那一次：失败与重试都不写，否则这张表会变成"试过的地址"
+    // （用户要看的是"能连的机器"，2026-12-19 02:28）。
+    await _rememberConnectedDevice(code: code, viaSignaling: false);
     if (!mounted) {
       return;
     }
@@ -646,43 +791,194 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
+  /// 记一条「成功连接过的设备」。会话摘要里已经有设备名与真正拨到的地址，
+  /// 所以不另取一次：地址必须是**这次真的拨到的那个**（信令条目就是这个被控端），
+  /// 不能拿表单里手填的服务器地址冒充。
+  Future<void> _rememberConnectedDevice({
+    required String code,
+    required bool viaSignaling,
+    String? signalingServer,
+  }) async {
+    final SessionSummary? session = _controller.session;
+    if (_controller.phase != PairingPhase.connected || session == null) {
+      return;
+    }
+    final DeviceHistoryEntry entry = DeviceHistoryEntry(
+      deviceName: session.deviceName,
+      host: session.host,
+      port: session.port,
+      code: code,
+      lastConnectedAt: DateTime.now(),
+      viaSignaling: viaSignaling,
+      signalingServer: signalingServer,
+    );
+    await _saveDeviceHistory(
+      _history.record(entry),
+      // 同一条命令里"记不下来"与"连不上"是两件事：连上了就必须说清这张表没更新。
+      failureNote: '连接记录未能保存：下次打开不会记得这台设备',
+    );
+  }
+
+  /// 删一条连接记录：二次确认，与「被控端地址」列表的删除同一处口径
+  /// （误删只是丢掉一行历史，但用户按下去的那一刻必须知道自己删的是什么）。
+  Future<void> _removeDeviceAt(String dedupeKey) async {
+    final DeviceHistoryEntry? entry = _history.entryFor(dedupeKey);
+    if (entry == null) {
+      return;
+    }
+    final bool confirmed = await _confirmDelete(
+      dialogKey: const Key('deviceHistoryRemoveDialog'),
+      title: '删除「${entry.displayName}」这条记录？',
+      body: '只删这条连接记录（设备名、地址、配对码）。'
+          '「被控端地址」里的目标与正在进行的会话都不受影响。',
+      cancelKey: const Key('deviceHistoryRemoveCancel'),
+      confirmKey: const Key('deviceHistoryRemoveConfirm'),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    await _saveDeviceHistory(
+      _history.remove(dedupeKey),
+      failureNote: '连接记录未能保存：删掉的这一条下次打开可能还在',
+    );
+  }
+
+  /// 清空全部连接记录：同样二次确认，并说清楚删的是什么、不会删什么。
+  Future<void> _clearDeviceHistory() async {
+    if (_history.isEmpty) {
+      return;
+    }
+    final bool confirmed = await _confirmDelete(
+      dialogKey: const Key('deviceHistoryClearDialog'),
+      title: '清空全部连接记录？',
+      body: '只清这张表（设备名、地址、配对码），不影响「被控端地址」里的目标，'
+          '也不影响正在进行的会话。下次连上会重新记一条。',
+      cancelKey: const Key('deviceHistoryClearCancel'),
+      confirmKey: const Key('deviceHistoryClearConfirm'),
+      confirmLabel: '清空',
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    await _saveDeviceHistory(
+      _history.cleared(),
+      failureNote: '连接记录未能保存：清空的列表下次打开可能还在',
+    );
+  }
+
+  Future<void> _saveDeviceHistory(DeviceHistory history, {required String failureNote}) async {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _history = history);
+    final DeviceHistoryStore? store = widget.deviceHistoryStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      await store.save(history);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _persistWarning = '$failureNote（${error.osError?.message ?? error.message}）');
+      }
+    }
+  }
+
   Future<void> _selectServer(String address) => _rememberBook(_book.select(address));
 
   Future<void> _addServer() async {
-    final String? typed = await showTextPromptDialog(
+    final ({String host, int port})? parsed = await showServerAddressDialog(
       context,
       dialogKey: const Key('pairingAddServerDialog'),
-      title: '添加服务器',
-      label: '主机:端口',
-      hint: 'example.com:9443',
-      cancelLabel: '取消',
-      confirmLabel: '添加',
       fieldKey: const Key('pairingAddServerField'),
       cancelKey: const Key('pairingAddServerCancel'),
       confirmKey: const Key('pairingAddServerConfirm'),
+      validate: (String host, int port) => _duplicateNote('$host:$port'),
     );
-    if (typed == null || !mounted) {
+    if (parsed == null || !mounted) {
       return;
     }
-    String host;
-    int port;
-    try {
-      final (String parsedHost, int parsedPort) = parseServerAddress(typed);
-      host = parsedHost;
-      port = parsedPort;
-    } on ConnectInputError catch (error) {
-      setState(() => _connectError = error.message);
-      return;
-    }
-    await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
+    final String address = '${parsed.host}:${parsed.port}';
+    await _rememberBook(_book.ensureServer(parsed.host, parsed.port).select(address));
   }
 
-  Future<void> _removeServer() async {
-    final ServerEntry? selected = _book.selected;
-    if (selected == null) {
+  /// 改一条被控端地址：与「添加」同一个对话框、同一套解析校验，只是预填现有值。
+  ///
+  /// 为什么编辑也要走"解析 host:port"：这条记录的身份就是地址，一个手滑的端口
+  /// 就能让"编辑"变成一条连不上的新记录。校验规则与添加必须同源，否则同一个输入框
+  /// 在两条入口上判得不一样。
+  Future<void> _editServerAt(String address) async {
+    final ServerEntry? entry = _book.entryFor(address);
+    if (entry == null) {
       return;
     }
-    await _rememberBook(_book.remove(selected.address));
+    final ({String host, int port})? parsed = await showServerAddressDialog(
+      context,
+      existing: entry.address,
+      dialogKey: const Key('pairingEditServerDialog'),
+      fieldKey: const Key('pairingEditServerField'),
+      cancelKey: const Key('pairingEditServerCancel'),
+      confirmKey: const Key('pairingEditServerConfirm'),
+      // 没改地址 = 还是它自己，不是撞车；改了才按「列表里已经有」判。
+      validate: (String host, int port) {
+        final String next = '$host:$port';
+        return next == address ? null : _duplicateNote(next);
+      },
+    );
+    if (parsed == null || !mounted) {
+      return;
+    }
+    if ('${parsed.host}:${parsed.port}' == address) {
+      // 改了个寂寞：地址没变就什么都不写（不落盘、不丢身份）。
+      return;
+    }
+    await _rememberBook(_book.editAddress(address, host: parsed.host, port: parsed.port));
+  }
+
+  /// 「这条地址已经在列表里了」的说法：添加与编辑两处必须同一句，
+  /// 否则用户看到两种说法，会以为是两条不同的规则。
+  ///
+  /// 合并两条身份不同的记录是信任决定，所以这里拒绝而不静默覆盖 —— 覆盖会让
+  /// 「这台是谁」的判定跟着地址一起漂到另一台机器上。
+  String? _duplicateNote(String address) => _book.entryFor(address) == null
+      ? null
+      : '列表里已经有 $address 了：要连它直接点这一行，要换地址请改另一条';
+
+  /// 删除类动作的确认框：本页三处删除（被控端地址 / 连接记录 / 清空记录）只有
+  /// 措辞与按键不同，结构一模一样。各写一份时，改一处（按键、顺序、默认焦点）
+  /// 就得记着改三处，而漏掉的那一处不会有测试变红——它只是变得和另外两处不一样了。
+  Future<bool> _confirmDelete({
+    required Key dialogKey,
+    required String title,
+    required String body,
+    required Key cancelKey,
+    required Key confirmKey,
+    String confirmLabel = '删除',
+  }) =>
+      showConfirmDialog(
+        context,
+        dialogKey: dialogKey,
+        title: Text(title),
+        content: Text(body),
+        cancelLabel: '取消',
+        cancelKey: cancelKey,
+        confirmLabel: confirmLabel,
+        confirmKey: confirmKey,
+      );
+
+  /// 删一条地址：删除要二次确认（误删等于让用户重填一遍地址与身份）。
+  Future<void> _removeServerAt(String address) async {
+    final bool confirmed = await _confirmDelete(
+      dialogKey: const Key('pairingRemoveServerDialog'),
+      title: '删除「$address」？',
+      body: '只删这条记录，正在进行的会话不受影响。',
+      cancelKey: const Key('pairingRemoveServerCancel'),
+      confirmKey: const Key('pairingRemoveServerConfirm'),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    await _rememberBook(_book.remove(address));
   }
 
   /// 取一根文件管理通道；这一版的 DLL 没有那些导出时返回 null（= 界面显示「等待能力层」）。
@@ -775,6 +1071,16 @@ class _PairingPageState extends State<PairingPage> {
         // 设备信息（ID / 指纹 / 密钥容器）只在设置页「通用 → 设备信息」那张卡里显示：
         // 同一份身份在两页各写一遍，用户无从判断哪一份权威（2026-12-08 定）。
         _buildConnectionCard(theme, plan),
+        // 页面底部：连过谁、现在还在不在（用户 2026-12-19 02:28）。
+        // 没有接存储时不画这张卡：一张永远空的"成功连接过的设备"只会让人问"我的记录呢"。
+        if (widget.deviceHistoryStore != null)
+          DeviceHistoryCard(
+            history: _history,
+            visible: widget.visible,
+            probe: widget.deviceProbe,
+            onDelete: _removeDeviceAt,
+            onClear: _clearDeviceHistory,
+          ),
       ],
     );
     if (widget.embedded) {
@@ -856,8 +1162,9 @@ class _PairingPageState extends State<PairingPage> {
             _field(
               fieldKey: const Key('pairingConnectField'),
               controller: _connectController,
-              label: '配对码',
-              hint: 'A1B2-C3D4（也可写 A1B2C3D4@主机:端口）',
+              label: kPairCodeFieldLabel,
+              hint: kPairCodeConnectHint,
+              helper: kPairCodeFieldHelper,
               errorText: _connectError ?? _controller.codeError,
               enabled: !_controller.busy,
               onChanged: (_) {
@@ -874,24 +1181,20 @@ class _PairingPageState extends State<PairingPage> {
             // 手填地址那一格删掉了——它和列表说的是同一件事，却能让用户绕过列表
             // 连一台没有 pin 的服务器，等于把"身份只来自列表条目"这条口径又开一个洞。
             if (widget.signalingServers != null) ...<Widget>[
-              CollapsibleSection(
-                title: '信令服务器列表',
-                icon: Icons.cloud_outlined,
-                expanded: _serversExpanded,
-                onToggle: () => setState(() => _serversExpanded = !_serversExpanded),
-                bodyKey: const Key('pairingSignalingServersBody'),
-                child: SignalingServerListCard(
-                  controller: widget.signalingServers!,
-                  keyPrefix: 'pairing',
-                ),
+              // 与被控端同一种铺法：一行一台直接铺开，不再套一层可收起容器
+              // （用户 2026-12-19：同类内容在两页要长得一样）。
+              SignalingServerListCard(
+                controller: widget.signalingServers!,
+                keyPrefix: 'pairing',
               ),
               const SizedBox(height: 8),
             ],
             _field(
               fieldKey: const Key('pairingSignalingCodeField'),
               controller: _signalingCodeController,
-              label: '配对码',
-              hint: '例如 ABCD-1234（也可写 ABCD1234@主机:端口）',
+              label: kPairCodeFieldLabel,
+              hint: kPairCodeConnectHint,
+              helper: kPairCodeFieldHelper,
               errorText: _signalingError,
               enabled: !_controller.busy,
               onChanged: (_) {
@@ -970,11 +1273,18 @@ class _PairingPageState extends State<PairingPage> {
           // 说的是"这次连接用的是哪一层配置"，不是一条日志。
           if (endpointNote != null) ...<Widget>[
             const SizedBox(height: 8),
-            Text(
-              endpointNote,
-              key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: _endpointError == null ? null : theme.colorScheme.error,
+            // 明细（key_id / 版本 / pin 条数）挂在这行上，鼠标停一下就能看到，
+            // 不必占两行技术术语（用户 2026-12-19）。
+            Tooltip(
+              message: _manifestDetail ?? endpointNote,
+              child: Text(
+                endpointNote,
+                key: Key(_endpointError == null ? 'endpointOriginText' : 'endpointOriginError'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _endpointError == null ? null : theme.colorScheme.error,
+                ),
               ),
             ),
           ],
@@ -997,9 +1307,24 @@ class _PairingPageState extends State<PairingPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SectionHeader(
-            label: '被控端地址',
-            hint: Text('点一行即选中', style: theme.textTheme.labelSmall),
+          // 与被控端「注册到」那一组同一种语言：标题 + 问号 + 右侧添加按钮，
+          // 不再用一行小字教用户怎么点（用户 2026-12-19：主控端参照被控端统一）。
+          Row(
+            children: <Widget>[
+              Text('被控端地址', style: theme.textTheme.labelLarge),
+              const SizedBox(width: 6),
+              const InfoTip(
+                key: Key('pairingServerListTip'),
+                message: '点一行即选中；每行右侧的删除只删这一条记录，不影响正在进行的会话。',
+              ),
+              const Spacer(),
+              TextButton.icon(
+                key: const Key('pairingAddServerButton'),
+                onPressed: _controller.busy ? null : _addServer,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加被控端'),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           if (_book.servers.isEmpty)
@@ -1015,24 +1340,6 @@ class _PairingPageState extends State<PairingPage> {
           else
             for (final ServerEntry entry in _book.servers)
               _serverRow(theme, entry, entry.address == selected?.address),
-          const SizedBox(height: 2),
-          Row(
-            children: <Widget>[
-              TextButton.icon(
-                key: const Key('pairingAddServerButton'),
-                onPressed: _controller.busy ? null : _addServer,
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('添加被控端'),
-              ),
-              const Spacer(),
-              IconButton(
-                key: const Key('pairingRemoveServerButton'),
-                tooltip: '移除选中的这台',
-                onPressed: (_controller.busy || selected == null) ? null : _removeServer,
-                icon: const Icon(Icons.delete_outline, size: 16),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -1046,18 +1353,11 @@ class _PairingPageState extends State<PairingPage> {
         selected: selected,
         semanticLabel: '连接到 ${entry.address}',
         onTap: _controller.busy ? null : () => unawaited(_selectServer(entry.address)),
-        child: Container(
+        // 与「成功连接过的设备」「信令服务器」同一行样式（[RecordRow]）：
+        // 同一屏上的同一类东西不该长两样。
+        child: RecordRow(
           key: Key('pairingServerRow-${entry.address}'),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: selected
-                ? theme.colorScheme.primaryContainer
-                : theme.colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(kRadiusSm),
-            border: Border.all(
-              color: selected ? theme.colorScheme.primary : theme.colorScheme.outline,
-            ),
-          ),
+          selected: selected,
           child: Row(
             children: <Widget>[
               Icon(
@@ -1070,9 +1370,10 @@ class _PairingPageState extends State<PairingPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(entry.address, style: theme.textTheme.titleSmall),
+                    Text(entry.address, style: theme.textTheme.bodyMedium),
                     Text(
-                      entry.hasIdentity ? '身份已记录（TOFU）' : '首次连上后自动记住对端证书',
+                      // 与被控端同一套口径：不出现 TOFU / pin 这类术语，只说结论与下一步。
+                      entry.hasIdentity ? '已确认身份' : '待确认：首次连上后自动记住对端身份',
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
@@ -1080,11 +1381,24 @@ class _PairingPageState extends State<PairingPage> {
               ),
               if (selected)
                 Text(
-                  '已选',
+                  // 与被控端那一行同一个词：两端的「这台就是当前目标」必须看起来一样。
+                  '使用中',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.primary,
                   ),
                 ),
+              IconButton(
+                key: Key('pairingEditServer-${entry.address}'),
+                tooltip: '编辑 ${entry.address}（改主机或端口）',
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                onPressed: _controller.busy ? null : () => unawaited(_editServerAt(entry.address)),
+              ),
+              IconButton(
+                key: Key('pairingRemoveServer-${entry.address}'),
+                tooltip: '删除 ${entry.address}',
+                icon: const Icon(Icons.delete_outline, size: 16),
+                onPressed: _controller.busy ? null : () => unawaited(_removeServerAt(entry.address)),
+              ),
             ],
           ),
         ),
@@ -1106,8 +1420,9 @@ class _PairingPageState extends State<PairingPage> {
     final String addr = selected != null
         ? '服务器簿里选中的 ${selected.address}'
         : '信令地址 ${resolved.spec.addr}（不是可直连的对端）';
-    final String identity = _manifestDetail ?? '身份（pin）来源：${resolved.pinSource.label}';
-    return '信令配置：${resolved.source.label} · $identity · $addr';
+    // 技术明细（key_id / 版本 / pin 条数）不进页面：用户在「详情」里能看到，
+    // 页面上只需要"这份配置是谁给的、身份从哪来、地址是哪台"。
+    return '信令配置：${resolved.source.label} · 身份来源：${resolved.pinSource.label} · $addr';
   }
 
   /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。
@@ -1214,6 +1529,7 @@ class _PairingPageState extends State<PairingPage> {
     required String hint,
     required ValueChanged<String> onChanged,
     String? errorText,
+    String? helper,
     bool enabled = true,
     TextInputType? keyboardType,
     int? maxLength,
@@ -1230,6 +1546,7 @@ class _PairingPageState extends State<PairingPage> {
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
+        helperText: helper,
         errorText: errorText,
         border: const OutlineInputBorder(),
       ),

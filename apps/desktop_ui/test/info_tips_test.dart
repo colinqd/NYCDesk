@@ -45,6 +45,8 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
   // COL-249（2026-12-10）：设置页只剩全局项，信令服务器管理面板与画质/媒体两张卡
   // 连同它们的问号一起搬走或删除；留在设置页的只剩这条 manifest 说明。
   _TipCase('settingsManifestTip', '先验签再写入', '选择一份运维下发的 manifest，先验签再写入'),
+  // 2026-12-18 画面质量搬回设置页；2026-12-19 与被控页那一枚**分开键名**（人审 NYCD-306 ②）。
+  _TipCase('settingsQualityTip', '弱网想省流量请降分辨率', '分辨率与码率合起来才是「清晰度」'),
 ];
 
 const List<_TipCase> _kSessionTips = <_TipCase>[
@@ -73,6 +75,12 @@ const List<_TipCase> _kControlledSharedTips = <_TipCase>[
   _TipCase('controlledPairCodeTip', '改码后旧码立即失效', '长期有效，直到你修改'),
 ];
 
+/// 被控页信令组里的一条：画质是参数而不是状态，收在「经服务器注册」标题旁的问号里
+/// （它只在信令模式下渲染——直连组没有这张卡）。
+const List<_TipCase> _kControlledSignalingTips = <_TipCase>[
+  _TipCase('controlledQualityTip', '需重启被控端生效', '改「画面质量」后需重启被控端生效'),
+];
+
 /// 三条一起查：图标在、气泡文对、原文已离开界面。
 void _expectRelocated(WidgetTester tester, _TipCase testCase) {
   final Finder finder = find.byKey(Key(testCase.key));
@@ -97,11 +105,8 @@ void main() {
     }
     // COL-249：媒体支持整段删除之后，设置页连它的标题都不该有。
     expect(find.text('媒体支持'), findsNothing);
-    // 2026-12-18：画面质量搬回设置页（设备信息下方），解释同样收在问号里。
-    _expectRelocated(
-      tester,
-      const _TipCase('controlledQualityTip', '弱网想省流量请降分辨率', '分辨率与码率合起来才是「清晰度」'),
-    );
+    // 2026-12-18：画面质量搬回设置页（设备信息下方），解释同样收在问号里
+    // ——那一条已在 [_kSettingsTips] 表里，这里只补一句"卡本身在"。
     expect(find.text('画面质量'), findsOneWidget);
   });
 
@@ -203,6 +208,8 @@ void main() {
       hostInstances: FakeHostInstanceService(),
       launcher: launcher,
       fixedPairCode: () => '246810',
+      // 信令组标题旁那枚画质问号只在 controller 报了画质时渲染（见 [_kControlledSignalingTips]）。
+      qualitySummary: () => '1080p · 6000 kbps',
       // widget 测试里不排周期计时器：留着它只会在用例结束时变成"A Timer is still pending"。
       adoptedProbeInterval: null,
     );
@@ -224,6 +231,8 @@ void main() {
     for (final _TipCase testCase in _kControlledSharedTips) {
       _expectRelocated(tester, testCase);
     }
+    // 画质问号只属于信令那张卡：直连组不该凭空长出它来。
+    expectNoKey('controlledQualityTip');
     // COL-249（用户 2026-12-10）：媒体授权连开关、状态行、说明一起删干净。
     for (final String key in <String>[
       'controlledMediaCard',
@@ -243,6 +252,9 @@ void main() {
     await showControlledSignalingMode(tester);
     expect(find.byKey(const Key('controlledSignalingCard')), findsOneWidget);
     for (final _TipCase testCase in _kControlledSharedTips) {
+      _expectRelocated(tester, testCase);
+    }
+    for (final _TipCase testCase in _kControlledSignalingTips) {
       _expectRelocated(tester, testCase);
     }
     for (final _TipCase testCase in _kControlledDirectTips) {

@@ -61,6 +61,7 @@ Future<void> pumpSessionShellPage(
   int pumps = 1,
   bool openDesktop = true,
   bool enterCapture = true,
+  VoidCallback? onDisconnect,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(1280, 2000);
@@ -69,7 +70,7 @@ Future<void> pumpSessionShellPage(
     home: SessionShellPage(
       initialLocalImeEnabled: initialLocalImeEnabled,
       session: session,
-      onDisconnect: () {},
+      onDisconnect: onDisconnect ?? () {},
       cpuFrames: cpuFrames,
       onInput: onInput,
       onText: onText,

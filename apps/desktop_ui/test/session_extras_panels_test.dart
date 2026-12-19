@@ -133,7 +133,6 @@ void main() {
               onLayoutChanged: (ControlPanelLayout _) {},
               session: kSession,
               transfer: transfer,
-              onDisconnect: () {},
             ),
             CameraWindow(controller: camera, initialOffset: const Offset(380, 430)),
           ]),

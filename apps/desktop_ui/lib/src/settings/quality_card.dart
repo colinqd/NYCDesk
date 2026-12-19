@@ -55,7 +55,10 @@ class _ControlledQualityCardState extends State<ControlledQualityCard> {
       key: const Key('controlledQualityCard'),
       title: '画面质量',
       titleTip: const InfoTip(
-        key: Key('controlledQualityTip'),
+        // 键名与画面质量在**被控页**信令卡上的那一枚区分开：两张页在同一条
+        // IndexedStack 树里共存，同名键会让"这个位置的问号有没有搬对"只验得到一条
+        // （人审 NYCD-306 ②）。
+        key: Key('settingsQualityTip'),
         message: '分辨率与码率合起来才是"清晰度"：只降码率会得到「码率稳定、字一直是糊的」，'
             '弱网想省流量请降分辨率。改完在下次「开启监听」时生效；'
             '正在跑的被控仍按启动时的那组值发画面。',

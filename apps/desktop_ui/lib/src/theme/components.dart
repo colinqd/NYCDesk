@@ -58,10 +58,19 @@ class AppPageBody extends StatelessWidget {
 
 /// 页头：h2 标题 + 右侧状态徽标（规格 §2 `page-top`）。
 class PageHeader extends StatelessWidget {
-  const PageHeader({super.key, required this.title, this.badges = const <Widget>[]});
+  const PageHeader({
+    super.key,
+    required this.title,
+    this.badges = const <Widget>[],
+    this.trailing,
+  });
 
   final String title;
   final List<Widget> badges;
+
+  /// 标题行最右侧的动作（图标按钮）。放在这里而不是另起一行工具栏：
+  /// 页级动作只该有一个位置，多一行工具栏会把它和「这一页的内容」混成两层。
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +80,7 @@ class PageHeader extends StatelessWidget {
           child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
         ),
         for (final Widget badge in badges) ...<Widget>[const SizedBox(width: 8), badge],
+        if (trailing != null) ...<Widget>[const SizedBox(width: 8), trailing!],
       ],
     );
   }
@@ -160,6 +170,39 @@ class AppCard extends StatelessWidget {
         const Spacer(),
         if (trailing != null) trailing!,
       ],
+    );
+  }
+}
+
+/// 列表里的「一行记录」：浅底 + 细描边 + 圆角，行内左右 10 / 上下 8。
+///
+/// 三张表用的是同一种行——「被控端地址」、「信令服务器」、「成功连接过的设备」。
+/// 它们是同一屏上的同一类东西（一条记录），长得不一样只会让人以为是不同类别；
+/// 而各写一份容器也会让复制门禁看见三份几乎一样的 BoxDecoration。
+///
+/// [selected] 是"这一条就是现在用的那台"：底色改主色浅底、描边改主色，
+/// 与列表里其它行一眼分得开（不另起一行写「当前：…」）。
+class RecordRow extends StatelessWidget {
+  const RecordRow({super.key, required this.child, this.selected = false});
+
+  final Widget child;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: selected
+            ? theme.colorScheme.primaryContainer
+            : theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(kRadiusSm),
+        border: Border.all(
+          color: selected ? theme.colorScheme.primary : theme.colorScheme.outline,
+        ),
+      ),
+      child: child,
     );
   }
 }

@@ -31,11 +31,35 @@ enum LinkMode {
   final String tagline;
 }
 
+/// 配对码输入格的文案：两端共用一套（用户 2026-12-19 定）。
+///
+/// 被控端（设码）与主控端（填码）看起来是两个输入框，其实是同一个约定的两个方向。
+/// 各写一套时，一端说「6–64 位」另一端不说、一端的示例带 `@主机:端口` 另一端只用
+/// `ABCD-1234` —— 用户就会以为两边填的不是同一个东西，明明手上有码却不敢粘。
+const String kPairCodeFieldLabel = '配对码';
+
+/// **设码端**（被控端）的示例：只有码本身。
+///
+/// 不能带「@主机:端口」：被控端这一格存的是自己要用的码，`@` 是连接串的分隔符，
+/// `normalizePairCode` 明确拒绝它（`connect_string.dart`）。hint 教用户写一个
+/// 我们自己的校验器会拒的格式，等于把红字塞到他手上（人审 M1）。
+const String kPairCodeFieldHint = '例如 A1B2-C3D4';
+
+/// **填码端**（主控端）的示例：码，或「码@主机:端口」——那是连接串的两种合法写法，
+/// 主控端的解析器两种都收，所以这里才敢把第二种写出来。
+const String kPairCodeConnectHint = '例如 A1B2-C3D4（也可写 A1B2C3D4@主机:端口）';
+
+const String kPairCodeFieldHelper = '6–64 位；空格与连字符会被忽略，字母折成大写';
+
 /// 各方式需要的字段。顺序就是界面上的顺序。
 enum LinkField {
   peerAddress('被控端地址', '例如 192.168.1.10'),
   peerPort('端口', '例如 7812'),
   server('服务器', '选择或添加一台信令服务器'),
+  // 这两串是**跨端镜像基准**（tools/ci/semantic_pairs.toml 逐字与 Android 的
+  // Field.PAIRING_CODE 对比），所以必须是字面量、且与 Android 一致；界面上的
+  // 「配对码」那一格用的是下面的 kPairCodeField* 常量（多一句 6–64 位与 @主机:端口 的写法）。
+  // 两处不是一个东西：一个是能力表里的镜像基准，一个是用户真正看到的输入框。
   pairingCode('配对码', '例如 ABCD-1234'),
   localPort('本机端口', '例如 7812');
 

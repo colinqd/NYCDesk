@@ -283,6 +283,8 @@ class SignalingServerManageRow extends StatelessWidget {
     required this.entry,
     required this.keyPrefix,
     this.pinProbe,
+    this.selected = false,
+    this.onSelect,
   });
 
   final SignalingServersController controller;
@@ -293,13 +295,29 @@ class SignalingServerManageRow extends StatelessWidget {
 
   final SignalingPinProbe? pinProbe;
 
+  /// 这一台就是当前选中的（下次注册到它）：用行高亮 + 「使用中」标出来，
+  /// 而不是在列表上方再写一行「当前：地址 · 身份状态」把同样的字重复一遍。
+  final bool selected;
+
+  /// 点这一行 = 选它（下拉已经去掉：同一份信息不再在三个地方各说一遍）。
+  /// null = 这一行不可选（比如只做管理、不做选择的场合）。
+  final VoidCallback? onSelect;
+
   String _key(String suffix) => '$keyPrefix$suffix';
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Row(
+    return Material(
       key: Key(_key('SignalingServerManage-${entry.addr}')),
+      color: selected ? theme.colorScheme.primaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onSelect,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Row(
       children: <Widget>[
         Icon(
           entry.hasPin ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
@@ -320,6 +338,17 @@ class SignalingServerManageRow extends StatelessWidget {
             ],
           ),
         ),
+        if (selected)
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Text(
+              '使用中',
+              key: Key(_key('SignalingServerManageSelected-${entry.addr}')),
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onPrimaryContainer,
+              ),
+            ),
+          ),
         IconButton(
           key: Key(_key('SignalingServerManageProbe-${entry.addr}')),
           tooltip: '重新检测「${entry.title}」现在的身份状态',
@@ -353,6 +382,9 @@ class SignalingServerManageRow extends StatelessWidget {
           ),
         ),
       ],
+          ),
+        ),
+      ),
     );
   }
 }

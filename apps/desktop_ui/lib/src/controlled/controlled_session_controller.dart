@@ -260,6 +260,9 @@ class ControlledSessionController extends ChangeNotifier {
     SignalingServerEntry? Function()? signalingServer,
     HostInstanceService? hostInstances,
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
+    // 启动时默认选中哪种连接方式。只有截图入口（编译期 define）会传非默认值，
+    // 发布包里行为与没有这个参数时一致。
+    LinkMode initialListenMode = LinkMode.direct,
     Duration? adoptedLogPollInterval = const Duration(seconds: 1),
     Future<String?> Function(int pid)? adoptedLogPath,
     Duration? externalWatchInterval = const Duration(seconds: 2),
@@ -267,7 +270,8 @@ class ControlledSessionController extends ChangeNotifier {
     String Function()? qualitySummary,
     int Function()? configuredListenPort,
     LogBuffer? uiLog,
-  })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
+  })  : _initialListenMode = initialListenMode,
+        _launcher = launcher ?? ProcessControlledHostLauncher(),
         _uiLog = uiLog,
         _signalingTickerInterval = signalingTickerInterval,
         _fixedPairCode = fixedPairCode,
@@ -295,6 +299,9 @@ class ControlledSessionController extends ChangeNotifier {
   /// 缺失时还要说清"缺 signaling.json"并给一个打开目录的入口。
   final SignalingFileResult? _signaling;
 
+  /// 构造时给的默认连接方式（见 [ControlledSessionController.initialListenMode]）。
+  final LinkMode _initialListenMode;
+
   /// 列表里选中的那台信令服务器（读当前值，不是构造时快照）。
   final SignalingServerEntry? Function()? _signalingServer;
 
@@ -303,7 +310,7 @@ class ControlledSessionController extends ChangeNotifier {
   SignalingServerEntry? _activeSignalingServer;
 
   /// 下一轮监听的连接方式（默认直连：不经服务器，本机只开端口）。
-  LinkMode _listenMode = LinkMode.direct;
+  late LinkMode _listenMode = _initialListenMode;
 
   /// 本次授权真正用的连接方式（与传给宿主的参数同源）；idle 时为 null。
   LinkMode? _activeListenMode;

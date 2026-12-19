@@ -3,7 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +21,7 @@ import '../file_manager/file_manager_window_host.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
+import '../theme/desktop_theme.dart';
 import '../transfer/file_picker.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
@@ -49,6 +50,30 @@ const Duration kImeRetryFirstBackoff = Duration(milliseconds: 16);
 
 /// 单次退避的上限。
 const Duration kImeRetryMaxBackoff = Duration(milliseconds: 256);
+
+/// 会话页启动即打开哪几路媒体，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_INITIAL_LANES=desktop`，逗号分隔）。
+///
+/// 为什么需要它：验收要在真实窗口里截「某一路已打开」的样子（工具栏的绿色、纹理徽标
+/// 的圆点、面板里的通道开关），而点那枚图标 = 往用户桌面投递输入 —— 2026-11-30 事故
+/// 之后一律禁止。编译期常量在发布包里没有值，行为与没有这段代码时完全一致，也改不了
+/// 已发布二进制（与 `NYCDESK_INITIAL_TAB` / `NYCDESK_INITIAL_LINK_MODE` 同一个约定）。
+///
+/// 它走的是**用户点图标同一条路**（[_SessionShellPageState._toggleLane]），
+/// 不是"初始已打开"这种旁路：截图里看到的必须是真实路径跑出来的样子。
+const String kInitialLanesDefine = String.fromEnvironment('NYCDESK_INITIAL_LANES');
+
+List<MediaLane> initialLanesFromDefine(String value) {
+  final List<MediaLane> lanes = <MediaLane>[];
+  for (final String name in value.split(',')) {
+    for (final MediaLane lane in MediaLane.values) {
+      if (lane.name == name.trim()) {
+        lanes.add(lane);
+      }
+    }
+  }
+  return lanes;
+}
 
 /// 会话只读展示壳：无会话状态机。
 ///
@@ -384,6 +409,20 @@ class _SessionShellPageState extends State<SessionShellPage>
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
     WidgetsBinding.instance.addObserver(this);
+    // 截图入口（见 [kInitialLanesDefine]）：**只在 debug 构建里**才可能生效。
+    //
+    // 它比 INITIAL_TAB / INITIAL_LINK_MODE 强一档：那两个只决定"停在哪儿"，这一串会
+    // 真的去开摄像头与画面 lane（走用户点图标同一条路）。所以除了"发布包里 define 为空"
+    // 之外再加一道 `kDebugMode` 闸门——release 里恒关，改不动已发布二进制（人审 NYCD-306 ⑥）。
+    final List<MediaLane> presetLanes =
+        kDebugMode ? initialLanesFromDefine(kInitialLanesDefine) : const <MediaLane>[];
+    if (presetLanes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final MediaLane lane in presetLanes) {
+          unawaited(_toggleLane(lane));
+        }
+      });
+    }
     final ControlPanelLayoutStore? store = widget.panelLayoutStore;
     if (store != null) {
       // 异步读盘：先按默认位置画出来，读到之后只更新位置。不阻塞首帧。
@@ -854,14 +893,14 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 画面底部的捕获提示：不看文档也要能回答「键盘现在归谁、怎么退出来」。
   ///
   /// 捕获中给的是**怎么退出**（Esc）而不是一句「已连接」：用户真正需要知道的是出口。
-  Widget _buildCaptureBadge(ThemeData theme, bool capturing) {
+  /// 底色与被控端三态按钮的「连接中」同一个绿（[kSuccess]）：两张页面上"正在工作"
+  /// 都是一种颜色，"还没开始/可以点"是另一种（2026-12-19 用户：主控端参照被控端统一）。
+  Widget _buildCaptureBadge(bool capturing) {
     return Container(
       key: Key(capturing ? 'sessionCaptureBadge' : 'sessionCaptureHint'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: capturing
-            ? theme.colorScheme.primary.withValues(alpha: 0.9)
-            : Colors.black.withValues(alpha: 0.55),
+        color: capturing ? kSuccess : Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
@@ -997,7 +1036,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   frameError: live?.frameError,
                   onInput: inputEnabled ? onInput : null,
                   onCaptureRequest: inputEnabled ? _enterCapture : null,
-                  captureOverlay: inputEnabled ? _buildCaptureBadge(theme, capturing) : null,
+                  captureOverlay: inputEnabled ? _buildCaptureBadge(capturing) : null,
                   onOpenFileManager: _openFileManager,
                   mouseLockEnabled: inputEnabled && _mouseLock != null,
                   mouseLocked: _mouseLocked,
@@ -1010,8 +1049,15 @@ class _SessionShellPageState extends State<SessionShellPage>
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
+                  // 断开是一次「停止」：与被控端那枚红色「断开被控」同一个颜色、同一个重量。
+                  // 页面上这枚是主入口（控制面板收起时它仍然在），面板里那枚是同色的次级
+                  // 文字按钮——同色不同重量，本来就该这样分工（用户 2026-12-19 对齐三态语言）。
                   child: FilledButton.icon(
                     key: const Key('sessionDisconnectButton'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kDanger,
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: widget.onDisconnect,
                     icon: const Icon(Icons.link_off),
                     label: const Text('断开连接'),
@@ -1079,7 +1125,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             onLocalImeChanged: _localImeAvailable
                 ? (bool value) => unawaited(_applyLocalIme(value))
                 : null,
-            onDisconnect: widget.onDisconnect,
             transfer: _transfer,
             audio: _audio,
             hostAudio: _hostAudio,
@@ -1979,7 +2024,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                             ? '退出鼠标锁定（Esc）'
                             : '锁定鼠标：光标夹在画面内，按 Esc 退出',
                         icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
-                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                        // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
+                        color: widget.mouseLocked ? kSuccess : Colors.white70,
                         onPressed: widget.onToggleMouseLock,
                       ),
                     _toolbarIcon(
@@ -2052,7 +2098,9 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         : status.isFailed
             ? theme.colorScheme.error
             : on
-                ? theme.colorScheme.primary
+                // 开着 = 这一路正在工作：与被控端三态按钮的「连接中」同一个绿。
+                // 蓝留给"可以按的动作"（如旁边的文件管理入口），两者不再混用。
+                ? kSuccess
                 : Colors.white70;
     return Stack(
       clipBehavior: Clip.none,
@@ -2232,24 +2280,39 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   /// 纹理状态徽标钉在**背板**左上角而不是内容左上角：1:1 与放大时内容会
   /// 溢出背板，挂在内容上的徽标会跟着滚出视野，恰恰在「画面可能不对」的时候
   /// 看不到 PARTIAL 提示。
+  ///
+  /// 圆点用被控端连接灯的同一套语气：绿 = 已注册（正在工作），黄 = 还在等引擎注册
+  /// （过程态）。徽标只有文字时得读完一句才知道是好是坏，圆点让人扫一眼就有结论。
   Widget _buildTextureBadge() {
+    final bool registered = widget.textureRegistered;
     return Positioned(
       top: 8,
       left: 8,
       child: Container(
-        key: Key(
-          widget.textureRegistered
-              ? 'sessionTextureActive'
-              : 'sessionTexturePending',
-        ),
+        key: Key(registered ? 'sessionTextureActive' : 'sessionTexturePending'),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: Colors.black54,
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Text(
-          widget.textureRegistered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              key: Key(registered ? 'sessionTextureDotOk' : 'sessionTextureDotPending'),
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: registered ? kSuccess : kWarning,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              registered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ],
         ),
       ),
     );

@@ -14,6 +14,8 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/controlled/listen_port.dart';
+import 'src/connect/device_history.dart';
+import 'src/connect/link_mode.dart';
 import 'src/connect/server_book.dart';
 import 'src/connect/signaling_servers.dart';
 import 'src/connect/signaling_servers_controller.dart';
@@ -60,6 +62,22 @@ const String kInitialTabDefine = String.fromEnvironment('NYCDESK_INITIAL_TAB');
 /// 编译期常量在发布包里没有值，行为与没有这段代码时完全一致，也改不了已发布二进制
 /// （与 [kInitialTabDefine] 同一个约定）。
 const String kOpenFileManagerDefine = String.fromEnvironment('NYCDESK_OPEN_FILE_MANAGER');
+
+/// 启动时默认选中的连接方式，由**编译期** define 决定
+/// （`--dart-define=NYCDESK_INITIAL_LINK_MODE=signaling`）。
+///
+/// 与 [kInitialTabDefine] 同一个理由：验收要在真实窗口里截「信令服务器」那一节的图，
+/// 而切分段控件意味着往真实桌面投递输入。发布包里没有值，行为与没有这段代码时一致。
+const String kInitialLinkModeDefine = String.fromEnvironment('NYCDESK_INITIAL_LINK_MODE');
+
+LinkMode? initialLinkModeFromDefine(String value) {
+  for (final LinkMode mode in LinkMode.values) {
+    if (mode.name == value) {
+      return mode;
+    }
+  }
+  return null;
+}
 
 ShellTab? initialTabFromDefine(String value) {
   for (final ShellTab tab in ShellTab.values) {
@@ -257,6 +275,9 @@ Future<void> main(List<String> args) async {
     signalingServer: () => signalingServers.selectedEntry,
     // 用户在设置里固定过配对码就用它；没填（空）则每次授权现生成。
     fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
+    // 只有截图入口会传非默认值（见 [kInitialLinkModeDefine]）。
+    initialListenMode:
+        initialLinkModeFromDefine(kInitialLinkModeDefine) ?? LinkMode.direct,
     // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。
     // 这条只在真实进程里打开：widget 测试拿到的是"一次失败就是一次失败"。
     //
@@ -404,6 +425,9 @@ Future<void> main(List<String> args) async {
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
     serverBookStore: ServerBookStore(paths: ServerBookPaths.forCurrentPlatform()),
+    // 「成功连接过的设备」：与服务器簿同目录的另一份文件。它由连接成功写入，
+    // 用户不在这里手填——混进服务器簿，删一条历史就等于删掉一个可选目标。
+    deviceHistoryStore: FileDeviceHistoryStore(paths: DeviceHistoryPaths.forCurrentPlatform()),
     // 信令服务器列表：与服务器簿同目录的另一份文件 —— 那是**被控端**的簿，
     // 信令地址写进去就会重演 NYCD-151（把信令服务器当被控端去拨）。
     signalingServers: signalingServers,
@@ -477,6 +501,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoSignaling = false,
     this.endpointStore,
     this.serverBookStore,
+    this.deviceHistoryStore,
     this.signalingServers,
     this.settingsStore,
     this.initialSettings = const DesktopSettings(),
@@ -528,6 +553,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 服务器簿（多服务器 + 每台的对端身份）。
   final ServerBookStore? serverBookStore;
+
+  /// 成功连接过的设备（连接记录）；null = 不记录也不显示那张卡（测试默认）。
+  final DeviceHistoryStore? deviceHistoryStore;
 
   /// 信令服务器列表；null = 不显示相关入口（测试默认）。
   final SignalingServersController? signalingServers;
@@ -587,6 +615,7 @@ class NycDeskApp extends StatelessWidget {
               hostAudioChannel: hostAudioChannel,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              deviceHistoryStore: deviceHistoryStore,
               signalingServers: signalingServers,
               settingsStore: settingsStore,
               trust: trust,
@@ -607,6 +636,7 @@ class NycDeskApp extends StatelessWidget {
               autostart: autostart,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
+              deviceHistoryStore: deviceHistoryStore,
               settingsStore: settingsStore,
               trust: trust,
               identityProbe: identityProbe,
