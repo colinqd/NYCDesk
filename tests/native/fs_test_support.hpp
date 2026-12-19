@@ -93,6 +93,22 @@ inline bool CreateFileLink(const std::filesystem::path& link,
 #endif
 }
 
+// 这项目录项**本身**是不是链接（不是它指向的东西）。
+// 为什么不能用 fs::symlink_status().is_symlink() 当判据：MinGW 的 libstdc++ 在 Windows 上
+// 恒报 false（产品侧 file_manager.cpp 里已经记过同一条事实），于是「链接被当成普通文件搬走」
+// 这类缺陷在 MinGW 车道永远看不见 —— 检查器先瞎了。Windows 侧问 reparse 位（本夹具只用
+// 本机磁盘上的 scratch 目录，不涉及云占位文件那条 tag 例外），POSIX 侧问 lstat。
+inline bool IsLinkEntry(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  const DWORD attributes = ::GetFileAttributesW(path.c_str());
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+  std::error_code error;
+  return std::filesystem::is_symlink(std::filesystem::symlink_status(path, error)) && !error;
+#endif
+}
+
 // 目录下的直接子项数量（断言「没有 .tmp/.lock 残留」）。
 inline std::size_t CountEntries(const std::filesystem::path& directory) {
   std::error_code error;

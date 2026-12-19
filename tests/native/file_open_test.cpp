@@ -178,3 +178,93 @@ TEST(file_ops_move_no_replace_refuses_existing_target) {
   CHECK_EQ(ReadFileText(to), std::string("user's own file"));
   CHECK_EQ(ReadFileText(from), std::string("freshly received bytes"));
 }
+
+// 目录也必须搬得动（R-03）：POSIX 禁止对目录建硬链接，所以「link()+unlink()」这条
+// 全 POSIX 的「不覆盖改名」在目录上恒失败 —— Windows 车道看不出来，因为它走 MoveFileExW。
+TEST(file_ops_move_no_replace_moves_directory) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-dir");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "src" / "deep", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "src" / "deep" / "leaf.txt", "leaf"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "src").u8string(), (directory / "dst").u8string()),
+           Status::Ok);
+
+  CHECK(!fs::exists(directory / "src"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory / "dst" / "deep"), static_cast<std::size_t>(1));
+  CHECK_EQ(ReadFileText(directory / "dst" / "deep" / "leaf.txt"), std::string("leaf"));
+}
+
+// 「不覆盖」在目录上同样要有断言：目标目录已存在时必须 AlreadyExists，源树原地不动。
+// 单有上面那条正例的话，「先删目标再改名」这种实现也能全绿。
+TEST(file_ops_move_no_replace_refuses_existing_directory_target) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-dir-taken");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "src", error);
+  fs::create_directories(directory / "dst", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "src" / "leaf.txt", "leaf"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "src").u8string(), (directory / "dst").u8string()),
+           Status::AlreadyExists);
+
+  CHECK(fs::exists(directory / "src" / "leaf.txt"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory / "dst"), static_cast<std::size_t>(0));
+}
+
+// EINVAL 不许把内核原语判死（人审 NYCD-301 的 medium）。
+//
+// 判别力全在**能力状态**那两条断言上：「EINVAL 那次调用失败」和「之后的改名成功」在
+// 「退化 / 没退化」两种实现下都成立，所以它们只能当正对照。真正要钉的是
+// detail::RenameNoReplaceKernelPathEnabled() 在这次 EINVAL 之后仍然为真。
+//
+// 这里造的是真实的 EINVAL，不是注入：renameat2 对「目录移进自己」返回 EINVAL（POSIX 的
+// EINVAL 定义；本机 6.18 内核实测 rc=-1 errno=22）。用户点一次「把文件夹移进自己」就把
+// 之后所有目录/链接移动永久降级到有竞争窗口的 lstat+rename —— 那正是要拦住的。
+#if defined(__linux__)
+TEST(file_ops_move_no_replace_einval_does_not_pin_the_fallback) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-einval");
+  CHECK(!directory.empty());
+  std::error_code error;
+  fs::create_directories(directory / "into", error);
+  CHECK(nycdesk::test::WriteRawFile(directory / "into" / "leaf.txt", "leaf"));
+
+  // 前提：这台机器的内核原语本来可用，否则下面的断言没有判别力。
+  CHECK(nycdesk::platform::detail::RenameNoReplaceKernelPathEnabled());
+
+  CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(),
+                            (directory / "into" / "newchild").u8string()),
+           Status::IoError);
+  CHECK_EQ(ReadFileText(directory / "into" / "leaf.txt"), std::string("leaf"));
+
+  // 判据：这次 EINVAL 没有把内核原语记成「这台机器没有」。
+  CHECK(nycdesk::platform::detail::RenameNoReplaceKernelPathEnabled());
+
+  // 正对照：紧接着的正常目录改名照旧成功，内容随名字走。
+  CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(), (directory / "moved").u8string()),
+           Status::Ok);
+  CHECK_EQ(ReadFileText(directory / "moved" / "leaf.txt"), std::string("leaf"));
+}
+#endif
+
+// 符号链接按「移动链接本身」处理：link(2) 在 Linux 上不跟随、在别的 POSIX 上跟随目标，
+// 那条差异会把这次改名变成「把目标硬链接过来」。判据：移动后仍是链接，目标还在原处。
+TEST(file_ops_move_no_replace_moves_symlink_itself) {
+  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-link");
+  CHECK(!directory.empty());
+  CHECK(nycdesk::test::WriteRawFile(directory / "target.txt", "target bytes"));
+  CHECK(nycdesk::test::CreateFileLink(directory / "link.txt", directory / "target.txt"));
+
+  CHECK_EQ(MoveFileNoReplace((directory / "link.txt").u8string(),
+                             (directory / "moved.txt").u8string()),
+           Status::Ok);
+
+  CHECK(!fs::exists(directory / "link.txt"));
+  // 判「还是链接」必须用 IsLinkEntry：MinGW 的 symlink_status 在 Windows 上恒报非链接。
+  CHECK(nycdesk::test::IsLinkEntry(directory / "moved.txt"));
+  std::error_code error;
+  CHECK(fs::is_regular_file(fs::symlink_status(directory / "target.txt", error)));
+  CHECK_EQ(ReadFileText(directory / "target.txt"), std::string("target bytes"));
+  CHECK_EQ(nycdesk::test::CountEntries(directory), static_cast<std::size_t>(2));
+}
