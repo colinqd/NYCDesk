@@ -105,12 +105,14 @@ Status ClassifyErrno(int error) {
 #define RENAME_NOREPLACE (1 << 0)
 #endif
 
-// renameat2(RENAME_NOREPLACE) 的能力探测结果。为什么要记住：旧内核没有这个 syscall
-// （ENOSYS）、某些文件系统不认这个标志（EINVAL），两者都不会自己变好，而每个目录改名
-// 都白试一次系统调用是纯浪费。
+// renameat2(RENAME_NOREPLACE) 的能力探测结果。要记住的只有 **ENOSYS**：旧内核没有这个
+// syscall，它对整台机器的所有文件系统是同一个事实，试一次就够。
+// EINVAL（这个文件系统不认这个标志）**不记全局**：它只描述**这一个挂载点**，记成全局会
+// 让同一台机器上支持它的文件系统（ext4/tmpfs）跟着退化到有窗口的那条路 —— 为一个老盘
+// 牺牲别的盘的原子性不值。代价是老盘上每次目录改名都白试一次系统调用，比 rename 本身便宜。
 constexpr int kNoReplaceUntried = 0;
 constexpr int kNoReplaceKernel = 1;
-constexpr int kNoReplaceFallbackOnly = 2;
+constexpr int kNoReplaceNoSyscall = 2;
 
 [[maybe_unused]] std::atomic<int> g_rename_no_replace{kNoReplaceUntried};
 
@@ -124,19 +126,19 @@ constexpr int kNoReplaceFallbackOnly = 2;
 //      而普通文件根本不走这条路（见 MoveFileNoReplace 里的 link()+unlink()）。
 Status RenameNoReplace(const std::string& from, const std::string& to) {
 #if defined(__linux__) && defined(SYS_renameat2)
-  if (g_rename_no_replace.load(std::memory_order_relaxed) != kNoReplaceFallbackOnly) {
+  if (g_rename_no_replace.load(std::memory_order_relaxed) != kNoReplaceNoSyscall) {
     if (::syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(),
                   RENAME_NOREPLACE) == 0) {
       g_rename_no_replace.store(kNoReplaceKernel, std::memory_order_relaxed);
       return Status::Ok;
     }
     const int error = errno;
-    if (error != ENOSYS && error != EINVAL) {
+    if (error == ENOSYS) {
+      g_rename_no_replace.store(kNoReplaceNoSyscall, std::memory_order_relaxed);
+    } else if (error != EINVAL) {
       return ClassifyErrno(error);
     }
-    // ENOSYS = 内核没有这个 syscall；EINVAL = 这个文件系统不认这个标志。此后一律退化，
-    // 不再对同一台机器上的每次改名白试。
-    g_rename_no_replace.store(kNoReplaceFallbackOnly, std::memory_order_relaxed);
+    // EINVAL = 这个挂载点不认这个标志：这一次走下面的退化路径，下个挂载点照常再试。
   }
 #endif
   struct ::stat target {};
