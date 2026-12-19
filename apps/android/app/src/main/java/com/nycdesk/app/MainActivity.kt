@@ -235,14 +235,12 @@ import com.nycdesk.app.view.VideoGeometry
 import com.nycdesk.app.view.SessionDock
 import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
-import com.nycdesk.app.view.CropPolicy
 import com.nycdesk.app.net.CursorChannel
 import com.nycdesk.app.view.CursorOverlayView
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.LocalAddresses
 import com.nycdesk.app.view.SettingsCatalog
 import com.nycdesk.app.view.Ui
-import com.nycdesk.app.view.ViewportMode
 import com.nycdesk.app.view.ViewportReport
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
@@ -705,7 +703,7 @@ class MainActivity : Activity() {
     /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
     private var remoteVideoSize: VideoSize? = null
     // ---- 可视区上报（schema_rev 22）----
-    // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
+    // 上报的是「整块桌面 + 本机设备上这块桌面该占多少像素」，被控端据此决定输出宽度。
     /**
      * 上报去重：同一份几何只登记一次（布局 pass 不是"几何变了"的信号，见 [requestViewportReport]）。
      *
@@ -728,12 +726,6 @@ class MainActivity : Activity() {
     //   local_frames      拖动/捏合期间本地画面重排了几次（L1 是否在跟手）
     private var gestureReleaseMs = -1L
 
-    /** 上一次用户动画面（捏合/平移/双击）的时刻：静止判据的唯一来源（见 [CropPolicy]）。 */
-    private var lastInteractionMs = 0L
-
-    /** 当前上报模式与上一次的理由：只在模式变化时打一行，现场据此对时间轴。 */
-    private var viewportMode = ViewportMode.Full
-    private var viewportModeReason = "init"
     private var gestureReportMs = -1L
     private var gestureAckMs = -1L
     private var gestureFirstFrameMs = -1L
@@ -760,8 +752,6 @@ class MainActivity : Activity() {
 
     /** 手势期间第一次本地几何变化：开测（幂等）。 */
     private fun noteLocalTransform(role: String) {
-        // 一动手就不要裁剪（见 [CropPolicy]）：裁剪态下平移要等一个往返才有新像素。
-        onViewportInteraction()
         if (gestureActive) return
         gestureActive = true
         gestureRole = role
@@ -772,8 +762,6 @@ class MainActivity : Activity() {
 
     /** 松手：记下 0 点，等上报 / ack / 首帧各自补齐后再打一行。 */
     private fun finishGesture() {
-        // 静止从松手那一刻起算：手指还按着就谈不上"用户不会再动"。
-        lastInteractionMs = SystemClock.uptimeMillis()
         if (!gestureActive) return
         gestureActive = false
         gestureUiFrames = gestureProbeFrames
@@ -8734,6 +8722,14 @@ class MainActivity : Activity() {
         viewport.setFrameSize(size.width, size.height)
         pinSurfaceBuffer()
         refreshGeometry()
+        // 帧尺寸变了 = 决定这一份上报的**输入**变了，闸门必须重新认一次（NYCD-315 人审：
+        // 窄帧判据会暂时保留旧桌面，若桌面是真的换了（转屏 / 换分辨率），上报值可能逐字段
+        // 不变、于是永远不上报，ack 也就永远不来 —— 桌面被冻在旧宽高比，只有用户碰一下才自愈）。
+        // 补这一次上报的代价是零：rect/device 与上一份相同时被控端回 Static、不重配编码器，
+        // 只是把新的 source_* 带回来，窄帧判据随之解除。降档帧（同一桌面、更小的输出）
+        // 走这条也是无害的：上报值不变 → Static，不会把编码宽度再拉回去。
+        viewportReportGate.reset()
+        requestViewportReport()
     }
 
     /**
@@ -8933,55 +8929,23 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 当前该报的那一份（含上报模式）。**两个调用点（去重与真发）必须走同一个函数**：
-     * 分开算的话，去重比的是"整帧的报告"、真发的是"裁剪的报告"，于是模式一变就被去重掉 ——
-     * 画面会永远停在裁剪档上（或反之，每条布局 pass 都重发一次）。
+     * 当前该报的那一份：**永远是整块桌面**。
+     *
+     * 2026-12-19（NYCD-312）删掉了「带宽不足且静止就降级成裁剪」的自动切换。现场证据
+     * （`.217` 16:02:21–16:02:27，用户 6 分钟没碰屏幕）是这样的闭环：
+     *
+     *   被控端自适应把目标码率从 2300 升回 3200 → 主控端判「带宽够了」切回整帧、报
+     *   `device=1920×1080` → 被控端把编码宽度升到 1920 → 上一档裁剪的残余帧（1020×1080）
+     *   晚到，主控端把它当桌面，报 `device=1020×1080` → 被控端把宽度压到 1020 → 再升回
+     *   1920（宿主日志 0.4 秒内三次重配编码器）。
+     *
+     * 两条根都在「主控端的判据是被控端的输出」上：目标码率是被控端自适应控制器的**输出**，
+     * 而它又受主控端的 `device_px` 影响。裁剪省下的带宽被控端的分辨率阶梯本来就在省，
+     * 主控端再叠一层只会自己喂自己。所以这条路径整个删掉，不做成开关。
      */
     private fun currentViewportReport(): ViewportReport? {
         if (session == null) return null
-        val now = SystemClock.uptimeMillis()
-        val decision = CropPolicy.decide(idleSinceInteractionMs(now), session?.targets?.kbps ?: 0)
-        applyViewportMode(decision)
-        return viewport.report(stage.width.toDouble(), stage.height.toDouble(), decision.mode)
-    }
-
-    /** 距上一次用户动画面过了多久；从没动过时返回 Long.MAX_VALUE（= 一直是静止的）。 */
-    private fun idleSinceInteractionMs(nowMs: Long): Long =
-        if (lastInteractionMs <= 0L) Long.MAX_VALUE else (nowMs - lastInteractionMs).coerceAtLeast(0L)
-
-    /**
-     * 模式落定 + 变化时打一行 `viewport_mode`。不排上报 —— 触发上报的是几何事件与手势，
-     * 在这里再排一次会让"计算读数"变成"产生上报"，那条 3.3Hz 自激（NYCD-105）正是这么来的。
-     */
-    private fun applyViewportMode(decision: CropPolicy.Decision) {
-        if (decision.mode == viewportMode) {
-            viewportModeReason = decision.reason
-            return
-        }
-        if (decision.mode == ViewportMode.Full) {
-            // 切回整帧：手上还只有旧的那一块，先冻住几何直到盖得住视口的一帧上屏。
-            viewport.freezePanUntilCovered()
-        }
-        Log.i(
-            TAG,
-            "viewport_mode ${if (decision.cropped) "cropped" else "full"} reason=${decision.reason}" +
-                " idle_ms=${idleSinceInteractionMs(SystemClock.uptimeMillis())}" +
-                " target_kbps=${session?.targets?.kbps ?: 0}" +
-                " scale=${fmt2(viewport.scale)} frozen=${viewport.isPanFrozen}",
-        )
-        viewportMode = decision.mode
-        viewportModeReason = decision.reason
-    }
-
-    /** 用户开始动画面：静止计时归零、立刻回到整帧，并排一次上报把新窗口送出去。 */
-    private fun onViewportInteraction() {
-        lastInteractionMs = SystemClock.uptimeMillis()
-        if (viewportMode == ViewportMode.Cropped) {
-            applyViewportMode(CropPolicy.Decision(ViewportMode.Full, "interaction"))
-            requestViewportReport()
-        } else {
-            viewportModeReason = "interaction"
-        }
+        return viewport.report(stage.width.toDouble(), stage.height.toDouble())
     }
 
     /**
@@ -9040,9 +9004,7 @@ class MainActivity : Activity() {
             "viewport_out rect=${fmt4(report.left / norm)},${fmt4(report.top / norm)}" +
                 " ${fmt4(report.width / norm)}x${fmt4(report.height / norm)}" +
                 " device=${report.devicePxWidth}x${report.devicePxHeight}" +
-                " scale=${fmt2(report.scale)}" +
-                " mode=${if (report.cropped) "cropped" else "full"}" +
-                " why=$viewportModeReason",
+                " scale=${fmt2(report.scale)}",
         )
     }
 
@@ -9480,7 +9442,6 @@ class MainActivity : Activity() {
             Log.i("NYCDESK", "zoom_$reason=unchanged scale=${String.format(Locale.US, "%.2f", viewport.scale)}")
             return
         }
-        onViewportInteraction()
         viewport.applyPinch(w, h, w / 2.0, h / 2.0, factor)
         planner.reset()
         refreshGeometry()

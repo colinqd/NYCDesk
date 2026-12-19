@@ -8,4 +8,6 @@
 #
 # 2026-12-18 起值 = 283（本批只装棘轮，不动条数）。按复审 R-19 的建议，
 # 之后每批顺手删 10 条（先删 MainActivity 里搬函数就会消失的 LongMethod/ComplexCondition）。
-283
+# NYCD-312：ViewportModeTest 改用 Assert.* 之后，`import ...assertNotNull` 的 UnusedImports
+# 条目失效，删条目 → 283 - 1 = 282。
+282

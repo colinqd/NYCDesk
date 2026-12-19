@@ -189,7 +189,6 @@ class RemoteViewport(
     fun setSource(rect: SourceRect) {
         source = rect
         applySizeFacts()
-        releasePanIfCovered()
     }
 
     /**
@@ -228,34 +227,7 @@ class RemoteViewport(
         hasOfferedFrame = false
         source = next.source
         setRemoteSize(next.desktopWidth, next.desktopHeight)
-        releasePanIfCovered()
         return true
-    }
-
-    /**
-     * 手上这一帧盖不盖得住整个视口（= 它是整帧）。盖不住时 [applyPan]/[applyPinch] 一律
-     * 不动几何，理由见 [freezePanUntilCovered]。
-     */
-    @Volatile
-    private var panFrozen = false
-
-    val isPanFrozen: Boolean get() = panFrozen
-
-    /**
-     * 从「只收到可视区那一块」切回整帧时**冻结平移/缩放**，直到盖得住视口的一帧上屏。
-     *
-     * 为什么必须冻：切换那一瞬间手里只有旧的那一块像素，用户在等新帧的那一个往返
-     * （现场 RTT 869 ms）里平移视口，新露出的桌面区域根本没有任何像素可画 —— 那正是
-     * 「拖的时候显示不全」。冻结期间画面**不动**（旧的那一块仍然铺满视口，没有一个空洞），
-     * 帧一到就放开，用户的手势从那一刻起继续生效。代价是这一段里的位移被吃掉，而代价的方向
-     * 是对的：宁可慢半拍，也不给用户看一块背景色。
-     */
-    fun freezePanUntilCovered() {
-        panFrozen = !source.isFull
-    }
-
-    private fun releasePanIfCovered() {
-        if (panFrozen && source.isFull) panFrozen = false
     }
 
     /** 待落地的那一帧覆盖桌面的哪一块；没有暂存时就是当前显示的那一块。 */
@@ -362,17 +334,35 @@ class RemoteViewport(
      * 两者不一致这件事由 [VideoGeometry.cropDrift] 记进日志，不改桌面形状。
      */
     private fun applySizeFacts() {
-        aspectRatio = VideoGeometry.desktopAspectFor(
-            declaredWidth, declaredHeight, frameWidth, frameHeight, source,
-        )
-        remoteWidth =
-            if (source.isFull && VideoGeometry.isFrameSize(frameWidth, frameHeight)) {
-                // 整帧：帧宽就是桌面宽（ack 说什么都不算数，NYCD-149）。
-                frameWidth
-            } else {
-                declaredWidth?.takeIf { it > 0 }
-                    ?: VideoGeometry.desktopWidth(frameWidth, source)
-            }
+        val ackWidth = declaredWidth?.takeIf { it > 0 }
+        val ackAspect = declaredAspect
+        // 整帧语义下，**窄于声明桌面**的帧不许改写桌面（NYCD-312，2026-12-19）。
+        // 被控端降档、上一档裁剪的残余帧都可能比桌面小；把它当成新桌面，桌面宽度就变成
+        // 被控端上一次的输出宽度，而主控端又拿桌面宽度当 `device_px` 的上限报回去 ——
+        // 被控端照它再压一次编码宽度，下一帧更小，画面一秒一跳（现场 16:02:23
+        // `adaptive step=resolution 1920→1020→1920` 连跳三次）。
+        // 判据刻意不对称：**宽于**声明的帧仍然说了算（NYCD-149 的 ack 把桌面报成
+        // 主控端渲染区 908×932，1216×738 的帧才是真的），窄于声明的帧只能是编码产物。
+        val narrowFrameContradictsAck = source.isFull &&
+            VideoGeometry.isFrameSize(frameWidth, frameHeight) &&
+            ackWidth != null && frameWidth!! < ackWidth &&
+            ackAspect != null &&
+            abs(VideoGeometry.frameAspect(frameWidth, frameHeight) / ackAspect - 1.0) >
+            VideoGeometry.ASPECT_TOLERANCE
+        aspectRatio = if (narrowFrameContradictsAck) {
+            ackAspect!!
+        } else {
+            VideoGeometry.desktopAspectFor(
+                declaredWidth, declaredHeight, frameWidth, frameHeight, source,
+            )
+        }
+        remoteWidth = if (source.isFull && VideoGeometry.isFrameSize(frameWidth, frameHeight)) {
+            // 取两者的**大**者：帧宽是桌面宽度的下限（NYCD-149 的实测帧），声明是桌面自己
+            // 的宽度（降档后帧只有 1020，桌面仍是 1920）。任何一个都不许把另一个裁掉。
+            maxOf(frameWidth!!, ackWidth ?: 0)
+        } else {
+            ackWidth ?: VideoGeometry.desktopWidth(frameWidth, source)
+        }
     }
 
 
@@ -543,8 +533,6 @@ class RemoteViewport(
         factor: Double,
     ): Boolean {
         if (!factor.isFinite() || factor <= 0.0) return false
-        // 手上的帧盖不住视口时缩放会立刻露出没有像素的桌面区域（见 freezePanUntilCovered）。
-        if (panFrozen) return false
         // 捏合与橡皮筋是两回事：开始缩放就把那条一次性的视觉位移收掉。
         overscrollX = 0.0
         overscrollY = 0.0
@@ -608,8 +596,6 @@ class RemoteViewport(
     ): Boolean {
         if (!dxPx.isFinite() || !dyPx.isFinite()) return false
         if (dxPx == 0.0 && dyPx == 0.0) return false
-        // 同上：整帧还没到就平移，露出来的是没有像素的那一块。
-        if (panFrozen) return false
         if (!isZoomed) return false
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
         if (base.isEmpty) return false
