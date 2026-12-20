@@ -11,15 +11,31 @@ import java.io.File
  * 断言等于没有断言），抄两份的后果是只有一份会跟着纪律改。
  */
 object MainActivitySource {
-    val text: String by lazy {
+    /** 源码根：R-16 起断言会跨多个文件，路径解析只在这里做一次。 */
+    private val sourceRoot: File by lazy {
         val candidates = listOf(
-            File("src/main/java/com/nycdesk/app/MainActivity.kt"),
-            File("app/src/main/java/com/nycdesk/app/MainActivity.kt"),
+            File("src/main/java/com/nycdesk/app"),
+            File("app/src/main/java/com/nycdesk/app"),
         )
-        (candidates.firstOrNull { it.isFile }
+        candidates.firstOrNull { it.isDirectory }
             ?: error(
-                "找不到 MainActivity.kt（工作目录 ${File(".").absolutePath}）：" +
+                "找不到 apps/android 源码根（工作目录 ${File(".").absolutePath}）：" +
                     "这条断言不能静默跳过",
-            )).readText()
+            )
+    }
+
+    val text: String by lazy { textOf("MainActivity.kt") }
+
+    /**
+     * 读同一棵源码树里的另一个文件（相对 `com/nycdesk/app/`）。
+     *
+     * 为什么需要：R-16 第 1 步把文件面板搬进了 `files/FilePaneController.kt`，
+     * 「发送文件入口在文件面板里」这条断言的目标文件随之换人 —— 断言本身不变，
+     * 换的是它读哪一份源码。找不到照样直接失败。
+     */
+    fun textOf(relative: String): String {
+        val file = File(sourceRoot, relative)
+        check(file.isFile) { "找不到 $relative（源码根 ${sourceRoot.absolutePath}）：这条断言不能静默跳过" }
+        return file.readText()
     }
 }
