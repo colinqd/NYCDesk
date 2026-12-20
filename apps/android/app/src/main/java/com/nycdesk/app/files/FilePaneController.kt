@@ -1,0 +1,331 @@
+package com.nycdesk.app.files
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.nycdesk.app.net.ContentFileSource
+import com.nycdesk.app.net.FileTransferController
+import com.nycdesk.app.net.FileTransferSnapshot
+import com.nycdesk.app.net.FileTransferText
+import com.nycdesk.app.net.IncomingOffer
+import com.nycdesk.app.net.TransferRow
+import com.nycdesk.app.net.TransferStage
+import com.nycdesk.app.protocol.FileRejectReason
+import com.nycdesk.app.view.UiPalette
+import java.util.concurrent.ExecutorService
+
+/**
+ * 会话页「文件」面板的接线：发送文件 / 传输列表 / 接收要约（NYCD-141）。
+ *
+ * 为什么单独一层：这块面板与文件管理全屏页是**两个**入口，却一直挂在 `MainActivity` 里、
+ * 共用同一份字段。搬出来之后 Activity 只回答两个问题「现在有会话吗」「这块面板要不要画」，
+ * 面板自己的控件、选文件链路、结局文案都在一起，改一处不用在 1 万行里找三处。
+ *
+ * 这里只做接线：行的样子、进度文案、拒收判据分别由 [FileTransferText] 与
+ * [FileTransferSnapshot] 提供，本类不新增任何协议或业务判断。
+ */
+interface FilePaneHost {
+    /** 设计令牌里的 dp 换算（与页面其它控件同一把尺子）。 */
+    fun dp(value: Int): Int
+
+    /** 统一的面板按钮（外壳、描边、触摸尺寸都由它决定）。 */
+    fun barButton(label: String, onClick: () -> Unit): TextView
+
+    /** 统一的面板外壳（抓手 / 标题 / 关闭）。 */
+    fun sheetContainer(title: String, closeDescription: String): LinearLayout
+
+    /** 面板正文统一走滚动容器。 */
+    fun scrollBody(content: View): ScrollView
+
+    /** 主线程投递（本类里有几处 I/O 回来后的提示）。 */
+    fun postUi(block: () -> Unit)
+
+    /** 把会话页叠加层切到「文件面板」。 */
+    fun showFileOverlay()
+
+    /** 让系统文件选择器出马（SAF）。 */
+    fun startPickFile(intent: Intent, requestCode: Int)
+
+    /** 当前会话的传输控制器；null = 没有会话。 */
+    fun transferController(): FileTransferController?
+
+    /** SAF 回来的文件在后台线程打开，用的是 Activity 的那条单线程。 */
+    val fileExecutor: ExecutorService
+
+    /** 对端拒收（Unsupported / Denied）：控制页的文件按钮要当场变灰。同一条原因不重复上报。 */
+    fun fileRejection(detail: String)
+
+    /** 面板内容变了：底栏槽位状态与页面可用性要跟着重算。 */
+    fun onFilePaneUpdated()
+}
+
+/** 一块面板的生命周期与内容；[buildSheet] 建一次，之后只 [render]。 */
+class FilePaneController(
+    private val host: FilePaneHost,
+    private val context: Context,
+    /** 「文件管理…」按钮：全屏页由 Activity 那一层打开（它管页面 z 序与返回键）。 */
+    private val onOpenManager: () -> Unit,
+) {
+    /** 文件面板本体（会话页里那块浮层）；null = 还没建。 */
+    var panel: LinearLayout? = null
+        private set
+
+    /** 最近一次快照：底栏槽位的小字与强调态都读它。 */
+    var snapshot: FileTransferSnapshot = FileTransferSnapshot()
+        private set
+
+    private var rowsContainer: LinearLayout? = null
+    private var offersContainer: LinearLayout? = null
+    private var emptyHint: TextView? = null
+    private var pendingUploadTarget: String = ""
+
+    /**
+     * 「发送文件」这一条路要把面板打开：SAF 回来时用户最迟一次点击内就该看到东西。
+     */
+    fun openSheet() {
+        host.showFileOverlay()
+    }
+
+    /**
+     * 让系统文件选择器出马（SAF `ACTION_OPEN_DOCUMENT`）。
+     *
+     * 为什么不用 `GET_CONTENT`：`OPEN_DOCUMENT` 给的是**长期可读的 content URI** 与真实
+     * 大小，而这份文件可能要读好几分钟；`GET_CONTENT` 的实现方可能给一个一次性临时副本，
+     * 传一半就没了。类型用通配（任意文件）：传文件就是"任意文件"，不该只让用户挑图片。
+     */
+    @Suppress("TooGenericExceptionCaught") // 打不开选择器由厂商实现决定抛什么（ANFE / SecurityException / 其它）；
+    fun pickForSend(targetDir: String = "") {
+        pendingUploadTarget = targetDir
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            host.startPickFile(intent, REQ_PICK_FILE)
+        } catch (e: Exception) {
+            Toast.makeText(context, "打不开系统文件选择器：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * 开始发送一个 SAF 文件。打开 fd 是 I/O，放后台线程；主线程只负责把面板摆出来 ——
+     * 用户点了「发送文件」，最迟一次点击内就该看到东西。
+     */
+    @Suppress("TooGenericExceptionCaught") // 漏接任何一个平台异常 = 点了没反应，用户看不到原因。
+    fun startSend(uri: android.net.Uri) {
+        val controller = host.transferController()
+        if (controller == null) {
+            Toast.makeText(context, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+        openSheet()
+        host.fileExecutor.execute {
+            val source = try {
+                ContentFileSource.open(context.contentResolver, uri)
+            } catch (e: Exception) {
+                host.postUi {
+                    Toast.makeText(
+                        context,
+                        "读不了这个文件：${e.message ?: e.javaClass.simpleName}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@execute
+            }
+            if (!controller.send(source, targetDir = pendingUploadTarget)) {
+                host.postUi {
+                    Toast.makeText(context, "还有一份文件在传，等它结束再发下一份", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /**
+     * 建文件面板：标题栏（抓手 / 标题 / 关闭）+ 发送按钮 + 接收要约区 + 传输列表。
+     *
+     * 与信息面板同一套浮动机制（归一化锚点 + 夹取 + 吸边），因为它同样要能挪开让出画面。
+     * 外壳用统一的 [FilePaneHost.sheetContainer]：同一个 App 的面板必须是同一种样子 ——
+     * 改前这块是 `setBackgroundColor("#F0161B22")` 的直角方框，旁边那块控制面板是圆角，
+     * 一眼就看得出是两次不同时期贴上去的。
+     */
+    fun buildSheet(): LinearLayout {
+        val sheet = host.sheetContainer("文件", "关闭文件面板")
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(12), host.dp(4), host.dp(12), host.dp(12))
+        }
+        val pick = host.barButton("发送文件…") { pickForSend() }.apply {
+            contentDescription = "发送文件：打开系统文件选择器"
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
+            )
+        }
+        body.addView(pick)
+        body.addView(
+            host.barButton("文件管理…") { onOpenManager() }.apply {
+                contentDescription = "打开文件管理：本机与被控端"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
+        emptyHint = TextView(context).apply {
+            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, host.dp(8), 0, 0)
+        }
+        body.addView(emptyHint)
+        offersContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(offersContainer)
+        rowsContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(rowsContainer)
+        sheet.addView(
+            host.scrollBody(body),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        panel = sheet
+        return sheet
+    }
+
+    /** 画一份新快照：行 / 要约 / 空提示 + 拒收说明，最后通知底栏与页面重算。 */
+    fun render(next: FileTransferSnapshot) {
+        snapshot = next
+        fillTransferLists(rowsContainer, offersContainer, emptyHint, next)
+        noteFileRejection(next)
+        host.onFilePaneUpdated()
+    }
+
+    /** 把一份快照画进一组（行 / 要约 / 空提示）控件。 */
+    private fun fillTransferLists(
+        rows: LinearLayout?,
+        offers: LinearLayout?,
+        empty: TextView?,
+        current: FileTransferSnapshot,
+    ) {
+        if (rows == null || offers == null) return
+        rows.removeAllViews()
+        for (row in current.rows) rows.addView(fileRowView(row))
+        offers.removeAllViews()
+        for (offer in current.offers) offers.addView(fileOfferView(offer))
+        empty?.visibility =
+            if (current.rows.isEmpty() && current.offers.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 对端拒收文件：把原因交给控制页，文件按钮当场变灰（COL-267 用例⑨）。
+     *
+     * 判据用 [FileTransferText] 自己那两句，而不是在这里另拼一份中文：两处各写一份，
+     * 改了一处另一处就永远不命中，表现是「对端不支持文件」时按钮照旧可点 —— 而用户点
+     * 提交之后仍然什么也不会发生。重复的同一条原因不再重复上报。
+     */
+    private fun noteFileRejection(current: FileTransferSnapshot) {
+        val unsupported = FileTransferText.rejectReason(FileRejectReason.Unsupported)
+        val denied = FileTransferText.rejectReason(FileRejectReason.Denied)
+        val hit = current.rows.firstOrNull {
+            it.stage == TransferStage.FAILED && (it.detail == unsupported || it.detail == denied)
+        } ?: return
+        host.fileRejection(hit.detail)
+    }
+
+    /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
+    private fun fileRowView(row: TransferRow): View {
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, host.dp(6), 0, host.dp(6))
+        }
+        column.addView(
+            TextView(context).apply {
+                text = row.name
+                textSize = 13f
+                setTextColor(Color.parseColor("#E6EDF3"))
+                isSingleLine = true
+            },
+        )
+        column.addView(
+            TextView(context).apply {
+                text = FileTransferText.progress(
+                    row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
+                )
+                textSize = 11f
+                setTextColor(Color.parseColor("#8B949E"))
+            },
+        )
+        column.addView(
+            TextView(context).apply {
+                text = FileTransferText.status(row)
+                textSize = 11f
+                // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在面板上一眼分得开。
+                setTextColor(
+                    Color.parseColor(
+                        when (row.stage) {
+                            TransferStage.FAILED -> "#F85149"
+                            TransferStage.CANCELLED -> "#D29922"
+                            TransferStage.DONE -> "#3FB950"
+                            else -> "#58A6FF"
+                        },
+                    ),
+                )
+            },
+        )
+        if (row.active && row.stage != TransferStage.HASHING) {
+            column.addView(
+                host.barButton("取消发送") { host.transferController()?.cancel(row.id) }.apply {
+                    contentDescription = "取消发送 " + row.name
+                },
+            )
+        }
+        return column
+    }
+
+    /**
+     * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
+     *
+     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
+     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型；
+     * "按下去会怎样"写在要约那一行里（用户 2026-12-18：合并进相邻说明，不单独成行）。
+     */
+    private fun fileOfferView(offer: IncomingOffer): View {
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, host.dp(6), 0, host.dp(6))
+        }
+        column.addView(
+            TextView(context).apply {
+                // 接收的限制并进这一行（用户 2026-12-18：合并进相邻说明，不单独成卡/成行）。
+                text = FileTransferText.offer(offer.name, offer.size) + " · 本版只能发送，接收在下一版"
+                textSize = 12f
+                setTextColor(Color.parseColor("#E6EDF3"))
+            },
+        )
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, host.dp(4), 0, 0)
+        }
+        row.addView(
+            host.barButton("接收") { host.transferController()?.decideOffer(offer.id, accept = true) }.apply {
+                contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
+            },
+            LinearLayout.LayoutParams(0, host.dp(UiPalette.TOUCH_DP), 1f),
+        )
+        row.addView(
+            host.barButton("拒绝") { host.transferController()?.decideOffer(offer.id, accept = false) }.apply {
+                contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
+            },
+            LinearLayout.LayoutParams(0, host.dp(UiPalette.TOUCH_DP), 1f),
+        )
+        column.addView(row)
+        return column
+    }
+
+    companion object {
+        /** SAF 选文件的请求码（Activity 的 `onActivityResult` 认这一个）。 */
+        const val REQ_PICK_FILE = 0x4A21
+    }
+}

@@ -5,9 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -99,17 +97,13 @@ import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
-import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.FmRemoteOperations
-import com.nycdesk.app.net.RemoteDirSnapshot
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
-import com.nycdesk.app.net.TransferRow
-import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
@@ -194,16 +188,12 @@ import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
-import com.nycdesk.app.view.FileManagerView
-import com.nycdesk.app.files.FmRemoteSnapshot
-import com.nycdesk.app.files.FmRemoteSource
-import com.nycdesk.app.files.FmRemoteMutation
-import com.nycdesk.app.files.FmRoot
-import com.nycdesk.app.files.FsEntry
-import com.nycdesk.app.files.fmUsableRoots
+import com.nycdesk.app.files.FileManagerPageController
+import com.nycdesk.app.files.FileManagerPageHost
+import com.nycdesk.app.files.FilePaneController
+import com.nycdesk.app.files.FilePaneHost
 import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.view.LogBoxActions
 import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
@@ -479,9 +469,6 @@ class MainActivity : Activity() {
 
     /** 远端写操作能力层（会话建立时挂上；断开即失效）。 */
     private var fileOps: FmRemoteOperations? = null
-    private var remoteDir = RemoteDirSnapshot()
-    /// 这一次 SAF 选文件要落到哪个远端目录（"" = 被控端的默认接收目录）。
-    private var pendingUploadTarget: String = ""
 
     /** 视频解码器是否已经为本次会话起过：进画面只在第一次起，退出画面不重建。 */
     private var pictureDecoderStarted = false
@@ -582,12 +569,64 @@ class MainActivity : Activity() {
 
     // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
-    private var filePanel: LinearLayout? = null
-    private var fileRowsContainer: LinearLayout? = null
-    private var fileOffersContainer: LinearLayout? = null
-    private var fileEmptyHint: TextView? = null
     private var fileTransfer: FileTransferController? = null
-    private var fileSnapshot = FileTransferSnapshot()
+    // R-16 第 1 步：面板与全屏页的接线搬进 `files/`（FilePaneController / FileManagerPageController）。
+    // 两个 lazy 是有意的：它们要用 `ui` 与 `pageHost`，而那两样在 onCreate 里才建。
+    //
+    // 宿主能力用匿名对象转发，而不是让 MainActivity 直接 implements：`detekt-baseline.xml` 里
+    // LargeClass / TooManyFunctions 两条的签名就是 `MainActivity : Activity`，改类声明会让它们
+    // 对不上、变成"新告警"——那不是新问题，是记账方式变了。转发对象也把"Activity 对外借了什么"
+    // 显式列成一张清单。
+    private val filePaneHost: FilePaneHost = object : FilePaneHost {
+        override fun dp(value: Int): Int = this@MainActivity.dp(value)
+        override fun barButton(label: String, onClick: () -> Unit): TextView =
+            this@MainActivity.barButton(label, onClick)
+        override fun sheetContainer(title: String, closeDescription: String): LinearLayout =
+            this@MainActivity.sheetContainer(title, closeDescription)
+        override fun scrollBody(content: View): ScrollView = this@MainActivity.scrollBody(content)
+        override fun postUi(block: () -> Unit) {
+            runOnUiThread(block)
+        }
+        override fun showFileOverlay() {
+            applyOverlay(SessionOverlay(file = true), "file")
+        }
+        override fun startPickFile(intent: Intent, requestCode: Int) {
+            startActivityForResult(intent, requestCode)
+        }
+        override fun transferController(): FileTransferController? = fileTransfer
+        override val fileExecutor: ExecutorService get() = fileIo
+        override fun fileRejection(detail: String) {
+            // 同一条原因只上报一次：面板每 1Hz 重画一次，重复上报会把控制页的说明刷成噪声。
+            if (sessionControl.fileProblem == detail) return
+            sessionControl.onFileRejected(detail)
+        }
+        override fun onFilePaneUpdated() {
+            updateDockStates()
+            applyControlUi()
+        }
+    }
+
+    private val fileManagerHost: FileManagerPageHost = object : FileManagerPageHost {
+        override val filePaneHostView: FrameLayout get() = pageHost
+        override fun remoteBrowserOrNull(): RemoteFileBrowser? = remoteBrowser
+        override fun remoteOpsOrNull(): FmRemoteOperations? = fileOps
+        override fun note(text: String) {
+            this@MainActivity.note(text)
+        }
+    }
+
+    private val filePane: FilePaneController by lazy {
+        FilePaneController(filePaneHost, this) { openFileManager() }
+    }
+    private val fileManagerPage: FileManagerPageController by lazy {
+        FileManagerPageController(fileManagerHost, this, ui) {
+            fileManagerPage.closeManager()
+            filePane.pickForSend()
+        }
+    }
+
+    /** 面板本体（会话页那块浮层）：仍在 Activity 的 z 序与底栏放置逻辑里用。 */
+    private val filePanel: LinearLayout? get() = filePane.panel
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
     /// 一次 StrictMode 违规（NYCD-100 的同一类病）。
     private val fileIo: ExecutorService = Executors.newSingleThreadExecutor()
@@ -682,8 +721,6 @@ class MainActivity : Activity() {
     private lateinit var statusRight: TextView
     private lateinit var pageHost: FrameLayout
 
-    /// 文件管理全屏页（手机没有独立窗口）：null = 没打开。
-    private var fileManagerView: FileManagerView? = null
     private lateinit var pageRole: View
     private lateinit var pageController: View
     private lateinit var pageControlled: View
@@ -3522,7 +3559,7 @@ class MainActivity : Activity() {
             // 读数随面板一起停：后台每 1Hz 刷一块看不见的文字只是白烧电。
             stopInfoTicker()
         }
-        if (next.file) renderFileSnapshot(fileSnapshot)
+        if (next.file) filePane.render(filePane.snapshot)
         if (next.keyboard) keyboardPanel?.post { focusKeyboardField() }
 
         updateDockStates()
@@ -3568,13 +3605,18 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 「文件管理…」入口：全屏页由 Activity 打开（它管页面 z 序与返回键）。 */
+    private fun openFileManager() {
+        fileManagerPage.openManager()
+    }
+
     /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字。 */
     private fun updateDockStates() {
         setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
         setSlotActive(SessionDock.FILE, overlay.file)
         setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
         setSlotActive(SessionDock.MORE, overlay.more)
-        val fileLabel = FileTransferText.entryLabel(fileSnapshot.activeCount)
+        val fileLabel = FileTransferText.entryLabel(filePane.snapshot.activeCount)
         dockSlotLabels[SessionDock.FILE]?.text = fileLabel
         dockSlots[SessionDock.FILE]?.contentDescription =
             "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
@@ -4188,35 +4230,7 @@ class MainActivity : Activity() {
         infoTicker.removeCallbacks(infoTickTask)
     }
 
-    // ---------- 文件传输面板（NYCD-141）：入口 / 选文件 / 进度 / 结局 ----------
-
-    /**
-     * 「发送文件」这一条路要把面板打开：SAF 回来时用户最迟一次点击内就该看到东西。
-     */
-    private fun openFileSheet() {
-        applyOverlay(SessionOverlay(file = true), "file")
-    }
-
-    /**
-     * 让系统文件选择器出马（SAF `ACTION_OPEN_DOCUMENT`）。
-     *
-     * 为什么不用 `GET_CONTENT`：`OPEN_DOCUMENT` 给的是**长期可读的 content URI** 与真实
-     * 大小，而这份文件可能要读好几分钟；`GET_CONTENT` 的实现方可能给一个一次性临时副本，
-     * 传一半就没了。类型用通配（任意文件）：传文件就是"任意文件"，不该只让用户挑图片。
-     */
-    private fun pickFileForSend(targetDir: String = "") {
-        pendingUploadTarget = targetDir
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        try {
-            startActivityForResult(intent, REQ_PICK_FILE)
-        } catch (e: Exception) {
-            Toast.makeText(this, "打不开系统文件选择器：${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-
+    // 文件传输面板（NYCD-141）的接线在 files/FilePaneController.kt：这里只剩 SAF 回调的转发。
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_MEDIA_PROJECTION) {
@@ -4239,343 +4253,17 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (requestCode != REQ_PICK_FILE) return
+        if (requestCode != FilePaneController.REQ_PICK_FILE) return
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return
-        startFileSend(uri)
+        filePane.startSend(uri)
     }
 
-    /**
-     * 开始发送一个 SAF 文件。打开 fd 是 I/O，放后台线程；主线程只负责把面板摆出来 ——
-     * 用户点了「发送文件」，最迟一次点击内就该看到东西。
-     */
-    private fun startFileSend(uri: android.net.Uri) {
-        val controller = fileTransfer
-        if (controller == null) {
-            Toast.makeText(this, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
-            return
-        }
-        openFileSheet()
-        fileIo.execute {
-            val source = try {
-                ContentFileSource.open(contentResolver, uri)
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "读不了这个文件：${e.message ?: e.javaClass.simpleName}",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-                return@execute
-            }
-            if (!controller.send(source, targetDir = pendingUploadTarget)) {
-                runOnUiThread {
-                    Toast.makeText(this, "还有一份文件在传，等它结束再发下一份", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    /**
-     * 把远端目录画进控制页的「文件」卡（schema_rev 30，NYCD-234）。
-     *
-     * 只在出错时显示说明文字（用户明确要求过）：正常状态只有"路径 + 项 + 传输行"三样。
-     * 每一项 56dp 高，与通道行同一个尺寸 —— 同一个面板里两种行高会让手指落空。
-     */
-    /** 文件管理页里「被控端」那一侧的数据源（浏览已接入；写操作等能力层）。 */
-    private fun fileManagerRemoteSource(): FmRemoteSource = object : FmRemoteSource {
-        override fun snapshot(): FmRemoteSnapshot = fileManagerRemoteSnapshot()
-        override fun start() { remoteBrowser?.start() }
-        override fun enter(name: String) { remoteBrowser?.enter(name) }
-        override fun up() { remoteBrowser?.up() }
-        override fun refresh() { remoteBrowser?.refresh() }
-        override val opsAvailable: Boolean
-            get() = fileOps != null && remoteBrowser != null
-        override val opsReason: String
-            get() = when {
-                remoteBrowser == null -> "当前没有会话：先连上被控端再浏览对方文件"
-                else -> "跨机复制 / 移动到对侧要走传输通道，这一版先接被控端本机四项：新建 / 删除 / 改名 / 移动"
-            }
-        override fun pathFor(dir: String, name: String): String = FileBrowseMsg.childPath(dir, name)
-        override fun mutate(mutation: FmRemoteMutation, callback: (String?) -> Unit) {
-            val ops = fileOps
-            if (ops == null) {
-                callback(opsReason)
-                return
-            }
-            when (mutation) {
-                is FmRemoteMutation.MakeDirectory -> ops.makeDirectory(mutation.path, callback)
-                is FmRemoteMutation.Delete -> ops.delete(mutation.path, mutation.recursive, callback)
-                is FmRemoteMutation.Rename -> ops.rename(mutation.path, mutation.name, callback)
-                is FmRemoteMutation.Move -> ops.move(mutation.from, mutation.to, callback)
-            }
-        }
-    }
-
-    private fun fileManagerRemoteSnapshot(): FmRemoteSnapshot {
-        val browser = remoteBrowser
-            ?: return FmRemoteSnapshot(available = false, reason = "当前没有会话：先连上被控端再浏览对方文件")
-        val current = browser.current
-        return FmRemoteSnapshot(
-            path = current.path,
-            root = current.root,
-            entries = current.entries.map { FsEntry(it.name, it.size, it.isDir) },
-            loading = current.loading,
-            errorText = current.errorText,
-            available = true,
-        )
-    }
-
-    /** 打开文件管理全屏页：盖住控制页，返回键先关它（会话不断）。
-     *
-     * 本机侧不再拿 `getExternalFilesDir()` 当根（那不是用户的存储：里面只有本应用写的文件，
-     * 而且它的父目录 `Android/data` 在 Android 11+ 不允许列举）。根是一张位置表，
-     * 见 [localRoots] 与 `files/LocalRoots.kt` 里的现场说明。
-     */
-    private fun openFileManager() {
-        if (fileManagerView != null) return
-        val view = FileManagerView(
-            context = this,
-            ui = ui,
-            store = LocalFileStore(),
-            roots = localRoots(),
-            remote = fileManagerRemoteSource(),
-            onStorageAccess = { openAllFilesAccessSettings() },
-            // 手机 → 电脑的入口就在这一页的标题栏（2026-12-18）：它走的是原有的
-            // startFileSend()/openFileSheet() 链路，不另造一条传输路径。
-            //
-            // 先关这一页再开选择器：传输面板挂在会话页上，被文件管理挡住就等于
-            // "点了没反应"（面板与页面同在一个 FrameLayout，后者后加、盖在上面）。
-            onSendFile = {
-                closeFileManager()
-                pickFileForSend()
-            },
-            onClose = { closeFileManager() },
-        )
-        pageHost.addView(
-            view,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        fileManagerView = view
-    }
-
-    /**
-     * 本机侧的位置表（顺序按用户找文件的习惯：整机 → 下载 → 文档 → 图片 → 相机 → 电影 → 本应用）。
-     *
-     * 旧版只有应用专属目录一条，用户看到的是「一个空目录 + 上一级之后什么都没有」。
-     * 能否列举**现场探测**（[fmCanList]，不看 `Environment.isExternalStorageManager()`——
-     * 两者会不一致，而用户看到的就是列表有没有东西）；同一物理目录去重。
-     */
-    private fun localRoots(): List<FmRoot> {
-        val candidates = mutableListOf(
-            FmRoot("整机存储", Environment.getExternalStorageDirectory()),
-            FmRoot("下载", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
-            FmRoot("文档", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
-            FmRoot("图片", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)),
-            FmRoot("相机", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)),
-            FmRoot("电影", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)),
-        )
-        (getExternalFilesDir(null) ?: filesDir).let { candidates.add(FmRoot("本应用目录（无需授权）", it)) }
-        return fmUsableRoots(candidates)
-    }
-
-    /** 送用户去「所有文件访问」那一页；授权回来 [onResume] 会重新探测位置表。 */
-    private fun openAllFilesAccessSettings() {
-        if (Environment.isExternalStorageManager()) return
-        val appUri = Uri.parse("package:$packageName")
-        try {
-            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, appUri))
-        } catch (e: ActivityNotFoundException) {
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            } catch (e2: ActivityNotFoundException) {
-                note("这台系统没有「所有文件访问」设置页（${e.message ?: "无入口"}）：${e2.message ?: "无入口"}")
-            }
-        }
-    }
 
     override fun onResume() {
         super.onResume()
         // 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入。
-        fileManagerView?.setRoots(localRoots())
-    }
-
-    private fun closeFileManager() {
-        val view = fileManagerView ?: return
-        pageHost.removeView(view)
-        fileManagerView = null
-    }
-
-    private fun renderRemoteDir(snapshot: RemoteDirSnapshot) {
-        remoteDir = snapshot
-        fileManagerView?.onRemoteSnapshot(fileManagerRemoteSnapshot())
-    }
-
-    private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
-        fileSnapshot = snapshot
-        updateDockStates()
-        fillTransferLists(fileRowsContainer, fileOffersContainer, fileEmptyHint, snapshot)
-        noteFileRejection(snapshot)
-        applyControlUi()
-    }
-
-    /** 把一份快照画进一组（行 / 要约 / 空提示）控件。两处面板共用，避免第二份渲染逻辑漂移。 */
-    private fun fillTransferLists(
-        rows: LinearLayout?,
-        offers: LinearLayout?,
-        empty: TextView?,
-        snapshot: FileTransferSnapshot,
-    ) {
-        if (rows == null || offers == null) return
-        rows.removeAllViews()
-        for (row in snapshot.rows) rows.addView(fileRowView(row))
-        offers.removeAllViews()
-        for (offer in snapshot.offers) offers.addView(fileOfferView(offer))
-        empty?.visibility =
-            if (snapshot.rows.isEmpty() && snapshot.offers.isEmpty()) View.VISIBLE else View.GONE
-    }
-
-    /**
-     * 对端拒收文件：把原因交给控制页，文件按钮当场变灰（COL-267 用例⑨）。
-     *
-     * 判据用 [FileTransferText] 自己那两句，而不是在这里另拼一份中文：两处各写一份，
-     * 改了一处另一处就永远不命中，表现是「对端不支持文件」时按钮照旧可点 —— 而用户点
-     * 提交之后仍然什么也不会发生。
-     */
-    private fun noteFileRejection(snapshot: FileTransferSnapshot) {
-        val unsupported = FileTransferText.rejectReason(com.nycdesk.app.protocol.FileRejectReason.Unsupported)
-        val denied = FileTransferText.rejectReason(com.nycdesk.app.protocol.FileRejectReason.Denied)
-        val hit = snapshot.rows.firstOrNull {
-            it.stage == TransferStage.FAILED && (it.detail == unsupported || it.detail == denied)
-        } ?: return
-        if (sessionControl.fileProblem == hit.detail) return
-        sessionControl.onFileRejected(hit.detail)
-    }
-
-    /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
-    private fun fileRowView(row: TransferRow): View {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        column.addView(TextView(this).apply {
-            text = row.name
-            textSize = 13f
-            setTextColor(Color.parseColor("#E6EDF3"))
-            isSingleLine = true
-        })
-        column.addView(TextView(this).apply {
-            text = FileTransferText.progress(
-                row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
-            )
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-        })
-        column.addView(TextView(this).apply {
-            text = FileTransferText.status(row)
-            textSize = 11f
-            // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在面板上一眼分得开。
-            setTextColor(
-                Color.parseColor(
-                    when (row.stage) {
-                        TransferStage.FAILED -> "#F85149"
-                        TransferStage.CANCELLED -> "#D29922"
-                        TransferStage.DONE -> "#3FB950"
-                        else -> "#58A6FF"
-                    },
-                ),
-            )
-        })
-        if (row.active && row.stage != TransferStage.HASHING) {
-            column.addView(barButton("取消发送") { fileTransfer?.cancel(row.id) }.apply {
-                contentDescription = "取消发送 " + row.name
-            })
-        }
-        return column
-    }
-
-    /**
-     * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
-     *
-     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
-     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型；
-     * "按下去会怎样"写在要约那一行里（用户 2026-12-18：合并进相邻说明，不单独成行）。
-     */
-    private fun fileOfferView(offer: com.nycdesk.app.net.IncomingOffer): View {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        column.addView(TextView(this).apply {
-            // 接收的限制并进这一行（用户 2026-12-18：合并进相邻说明，不单独成卡/成行）。
-            text = FileTransferText.offer(offer.name, offer.size) + " · 本版只能发送，接收在下一版"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E6EDF3"))
-        })
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, 0)
-        }
-        row.addView(barButton("接收") { fileTransfer?.decideOffer(offer.id, accept = true) }.apply {
-            contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
-        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
-        row.addView(barButton("拒绝") { fileTransfer?.decideOffer(offer.id, accept = false) }.apply {
-            contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
-        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
-        column.addView(row)
-        return column
-    }
-
-    /**
-     * 建文件面板：标题栏（抓手 / 标题 / 关闭）+ 发送按钮 + 接收要约区 + 传输列表。
-     *
-     * 与信息面板同一套浮动机制（归一化锚点 + 夹取 + 吸边），因为它同样要能挪开让出画面。
-     */
-    /**
-     * 文件面板（NYCD-141 的入口与内容都在这里）：发送文件 / 传输列表 / 接收要约。
-     *
-     * 外壳换成统一的 [sheetContainer]：同一个 App 的面板必须是同一种样子 —— 改前这块是
-     * `setBackgroundColor("#F0161B22")` 的直角方框，旁边那块控制面板是圆角，一眼就看得出
-     * 是两次不同时期贴上去的。
-     */
-    private fun buildFileSheet(): LinearLayout {
-        val sheet = sheetContainer("文件", "关闭文件面板")
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
-        }
-        val pick = barButton("发送文件…") { pickFileForSend() }.apply {
-            contentDescription = "发送文件：打开系统文件选择器"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-            )
-        }
-        body.addView(pick)
-        body.addView(barButton("文件管理…") { openFileManager() }.apply {
-            contentDescription = "打开文件管理：本机与被控端"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-            )
-        })
-        fileEmptyHint = TextView(this).apply {
-            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
-            textSize = 11f
-            setTextColor(UiPalette.INK_MUTED_ARGB)
-            setPadding(0, dp(8), 0, 0)
-        }
-        body.addView(fileEmptyHint)
-        fileOffersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(fileOffersContainer)
-        fileRowsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(fileRowsContainer)
-        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
-        ))
-        filePanel = sheet
-        return sheet
+        fileManagerPage.onRootsChanged()
     }
 
     /** 把当前会话的真实数字拼进面板。所有字段都取自会话对象，不猜、不留上一次的值。 */
@@ -4888,7 +4576,7 @@ class MainActivity : Activity() {
         stage.addView(more)
         val detail = buildDetailSheet()
         stage.addView(detail)
-        val fileWindow = buildFileSheet()
+        val fileWindow = filePane.buildSheet()
         stage.addView(fileWindow)
         stage.addView(buildKeyboardPanel())
 
@@ -6172,7 +5860,6 @@ class MainActivity : Activity() {
         const val FILE_SHEET_HEIGHT_DP = 340
 
         /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
-        const val REQ_PICK_FILE = 0x4A21
 
         /// 屏幕录制授权（被控端；MediaProjection 的系统对话框）。
         const val REQ_MEDIA_PROJECTION = 0x4A22
@@ -6997,9 +6684,9 @@ class MainActivity : Activity() {
 
     private fun handleBack() {
         // 文件管理页开着：一次返回只关它，会话与页面都不动。
-        if (fileManagerView != null) {
+        if (fileManagerPage.isOpen()) {
             lastHomeBackAt = null
-            closeFileManager()
+            fileManagerPage.closeManager()
             return
         }
         // 整页日志开着：一次返回只关这一层（回打开它的那一页），不许落到两级退出的判据上。
@@ -8255,19 +7942,17 @@ class MainActivity : Activity() {
     private fun attachFileTransfer(client: SessionClient) {
         fileTransfer?.stop()
         remoteBrowser = null
-        fileManagerView?.onRemoteSnapshot(
-            FmRemoteSnapshot(available = false, reason = "会话已结束：重新连上被控端再浏览对方文件"),
-        )
+        fileManagerPage.onSessionEnded()
         val controller = FileTransferController(
             transport = SessionFileTransport(client),
-            onChanged = { snapshot -> runOnUiThread { renderFileSnapshot(snapshot) } },
+            onChanged = { snapshot -> runOnUiThread { filePane.render(snapshot) } },
             // 下载落盘在**应用专属**目录：不需要任何存储权限，卸载 App 一并清掉，
             // 而且路径用户能在文件管理器里找到（界面上会把它原样显示出来）。
             downloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         )
         val browser = RemoteFileBrowser(
             transport = SessionFileTransport(client),
-            onChanged = { snapshot -> runOnUiThread { renderRemoteDir(snapshot) } },
+            onChanged = { runOnUiThread { fileManagerPage.refreshRemote() } },
         )
         // 远端写操作（建/删/改名/移动）：同一会话、同一传输通道。应答从 onFileOps 进来，
         // 能力层按「一次只等一条」配对（契约 §4：应答回显 path，按请求顺序返回）。
@@ -8290,8 +7975,8 @@ class MainActivity : Activity() {
         }
         controller.start()
         fileTransfer = controller
-        renderFileSnapshot(FileTransferSnapshot())
-        renderRemoteDir(RemoteDirSnapshot())
+        filePane.render(FileTransferSnapshot())
+        fileManagerPage.refreshRemote()
     }
 
     /**
@@ -10986,9 +10671,10 @@ class MainActivity : Activity() {
     // ---------- ycdesk 页面用到的数据装配 ----------
 
     /** 日志的一行：连接路径、失败原文、设置动作都走这里，界面只按 [ConnectLog] 的结论落字。 */
-    private fun note(line: String) {
+    /** 连接日志（文件管理页的说明也进这一条时间线）。 */
+    private fun note(text: String) {
         val add = {
-            connectLog.add(line)
+            connectLog.add(text)
             refreshLog()
         }
         // 连接线程也会写日志（阶段、握手失败），界面只能在主线程落字。

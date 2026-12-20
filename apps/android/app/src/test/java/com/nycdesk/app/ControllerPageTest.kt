@@ -18,6 +18,9 @@ class ControllerPageTest {
 
     private val mainActivity: String = MainActivitySource.text
 
+    /** 文件面板本体（R-16 第 1 步搬进 files/）：入口与行渲染的断言读它。 */
+    private val filePane: String = MainActivitySource.textOf("files/FilePaneController.kt")
+
     @Test
     fun directConnectHasNoAddressOrPortInputsLeft() {
         // 被控端「已保存」下拉下面的那两个框删了：连接目标只来自下拉选中项。
@@ -41,12 +44,14 @@ class ControllerPageTest {
         )
     }
 
-    private fun section(start: String, end: String): String {
-        val from = mainActivity.indexOf(start)
+    private fun section(start: String, end: String): String = sectionIn(mainActivity, start, end)
+
+    private fun sectionIn(text: String, start: String, end: String): String {
+        val from = text.indexOf(start)
         check(from >= 0) { "找不到源码段起点：$start" }
-        val to = mainActivity.indexOf(end, from + start.length)
+        val to = text.indexOf(end, from + start.length)
         check(to > from) { "找不到源码段终点：$end" }
-        return mainActivity.substring(from, to)
+        return text.substring(from, to)
     }
 
     @Test
@@ -58,7 +63,8 @@ class ControllerPageTest {
         assertFalse("死代码簇必须清干净", mainActivity.contains("downloadRemoteFile"))
         assertFalse("死代码簇必须清干净", mainActivity.contains("browseHint"))
 
-        val remoteSheet = section("private fun buildFileSheet()", "private fun refreshInfoPanel()")
+        // R-16 第 1 步：面板本体搬进 files/FilePaneController.kt，断言内容不变、读的文件换人。
+        val remoteSheet = sectionIn(filePane, "fun buildSheet()", "fun render(")
         assertTrue("发送文件入口在文件面板", remoteSheet.contains("barButton(\"发送文件…\")"))
         assertTrue("文件管理入口在文件面板", remoteSheet.contains("barButton(\"文件管理…\")"))
         // 选完文件回到文件面板看进度：openFileSheet 就是文件面板本身，这条路径是合法的。
