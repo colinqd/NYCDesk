@@ -546,9 +546,12 @@ class WinSessionControl final : public session::SessionControlBackend {
     return result;
   }
 
-  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail) override {
-    return unlock::LearnAutoUnlockPasswordToStore(password, detail);
+  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail,
+                                  bool* learned) override {
+    return unlock::LearnAutoUnlockPasswordToStore(password, detail, learned);
   }
+
+  void SetAutoUnlockCredentialStale(bool stale) override { unlock::MarkAutoUnlockStale(stale); }
 
  private:
   session::UnlockResult UnlockSessionLocked(const std::string& password, std::string* detail) {
@@ -613,6 +616,10 @@ class WinSessionControl final : public session::SessionControlBackend {
           case unlock::AckStatus::Unavailable:
           case unlock::AckStatus::UnsupportedDesktop:
             return UnlockResult::Unavailable;
+          case unlock::AckStatus::Busy:
+            // 服务的注入槽被锁屏画面输入占着：这一次没执行。计成失败会让自动解锁
+            // 白白吃掉连续失败预算（AutoUnlockAttemptFor 把 Busy 归 Skipped）。
+            return UnlockResult::Busy;
           default:
             return UnlockResult::Failed;
         }

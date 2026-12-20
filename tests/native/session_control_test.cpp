@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "nycdesk/session/lock_share_report.hpp"
 #include "nycdesk/session/session_control.hpp"
 
 namespace {
@@ -169,4 +170,43 @@ TEST(session_control_without_backend_never_claims_success) {
   CHECK(off.ok);
   CHECK(!off.enabled);
   CHECK(!control.active());
+}
+
+// 锁屏共享失败分类 → 线上原因码（schema_rev 32 的 LockShareReason）。
+//
+// 为什么值得一条用例：四个分类对应主控端用户四个不同的动作（装服务 / 等一下 / 重装 /
+// 看被控端日志）。映射串一位，用户就会拿着「服务忙」的文案去重装服务，而这类错误
+// 只在真锁屏时才走到 —— 没有这条纯函数用例，只能靠真机黑屏去发现。
+TEST(session_control_lock_share_reason_mapping_is_one_to_one) {
+  using nycdesk::protocol::LockShareReason;
+  using nycdesk::session::LockShareFailureName;
+  using nycdesk::session::LockShareFailure;
+  using nycdesk::session::LockShareReasonFor;
+
+  CHECK(LockShareReasonFor(LockShareFailure::None) == LockShareReason::Ok);
+  CHECK(LockShareReasonFor(LockShareFailure::ServiceUnavailable) ==
+        LockShareReason::ServiceUnavailable);
+  CHECK(LockShareReasonFor(LockShareFailure::ServiceBusy) == LockShareReason::ServiceBusy);
+  CHECK(LockShareReasonFor(LockShareFailure::ServiceTooOld) == LockShareReason::ServiceTooOld);
+  CHECK(LockShareReasonFor(LockShareFailure::Local) == LockShareReason::Local);
+
+  // 双射的两个方向都查：两个分类落到同一个 wire 值 = 主控端丢掉一半的信息；
+  // Next 一个分类落到同一值 = 界面把 A 的动作用在 B 上。
+  const LockShareFailure failures[] = {LockShareFailure::None,
+                                       LockShareFailure::ServiceUnavailable,
+                                       LockShareFailure::ServiceBusy,
+                                       LockShareFailure::ServiceTooOld, LockShareFailure::Local};
+  for (std::size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
+    for (std::size_t j = i + 1; j < sizeof(failures) / sizeof(failures[0]); ++j) {
+      CHECK(LockShareReasonFor(failures[i]) != LockShareReasonFor(failures[j]));
+    }
+  }
+
+  // 日志名同样必须各自成型（`lock_screen share=unavailable failure=` 那一行靠它分流）。
+  for (std::size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
+    for (std::size_t j = i + 1; j < sizeof(failures) / sizeof(failures[0]); ++j) {
+      CHECK(std::string(LockShareFailureName(failures[i])) !=
+            std::string(LockShareFailureName(failures[j])));
+    }
+  }
 }

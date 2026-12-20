@@ -187,6 +187,8 @@ class WireContractTest {
         "session.lock_screen_ack.json" to "被控端回包，Android 只解析",
         "session.privacy_screen_ack.json" to "被控端回包，Android 只解析",
         "session.lock_state.json" to "被控端上报的锁状态，Android 只解析",
+        // schema_rev 32：起共享由被控端的锁屏事件触发，主控端从没发过请求 —— 只有解析方。
+        "session.lock_share_state.json" to "被控端上报的锁屏画面共享状态，Android 只解析",
         "session.unlock_ack.json" to "被控端回包，Android 只解析",
         "session.unlock_service_state.json" to "被控端上报的服务状态，Android 只解析",
         "session.viewport_ack.json" to "被控端回包，Android 只解析",

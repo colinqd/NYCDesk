@@ -681,6 +681,14 @@ Status PeerSession::SendLockState(const protocol::LockState& state) {
   return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
+Status PeerSession::SendLockShareState(const protocol::LockShareState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeLockShareState(state);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message, bool fatal) {
   protocol::Error error{};
   error.code = std::string(protocol::ErrorCodeName(code));
@@ -1793,6 +1801,23 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root) ||
       protocol::IsUnlockAckJson(root) || protocol::IsUnlockServiceStateJson(root)) {
     ++control_acks_received_;
+    return;
+  }
+  // 锁屏画面共享的状态推送（schema_rev 32）：方向同样只有被控端→主控端。
+  // 主控端注册处理器消费它；被控端收到说明对端在回放或版本错位 —— 吃掉、计数，
+  // 不落兜底分支（那里会回一条 VERSION_UNSUPPORTED，两端互刷错误）。
+  if (protocol::IsLockShareStateJson(root)) {
+    protocol::LockShareState state{};
+    if (!protocol::DecodeLockShareState(body, &state)) {
+      LogDecodeDropped("lock_share_state", root);
+      return;
+    }
+    if (lock_share_state_handler_) {
+      try {
+        lock_share_state_handler_(state);
+      } catch (...) {
+      }
+    }
     return;
   }
   // 锁状态推送同理：它本来就只有被控端→主控端这一个方向，宿主收到说明对端在回放或者

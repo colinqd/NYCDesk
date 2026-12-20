@@ -18,7 +18,8 @@
         "Unlock",
         "UnlockServiceGet",
         "UnlockServiceSet",
-        "UnlockServiceState"
+        "UnlockServiceState",
+        "LockShareState"
       ],
       "value": "LockScreen"
     },

@@ -64,8 +64,11 @@ bool AutoUnlockMarkLearned(AutoUnlockCredential* credential,
 // ctl `auto-unlock status --json` 的唯一出处。available 是「此刻真能自动解锁」
 // （助手服务在跑 + 有交互会话），与 enabled/learned 分开报：三个维度合成一个值，
 // 界面就只能说「不可用」，而用户无法知道下一步该去开服务还是先做一次解锁学习。
+//
+// stale = 宿主已经用满连续失败预算（旁路标记文件的存在与否）。它**不是**凭据格式的一部分：
+// 凭据由设置页与宿主两处写，把这个高频状态写进去会与「开关」抢同一个文件。
 std::string AutoUnlockStatusJson(const AutoUnlockCredential& credential, bool available,
-                                 const std::string& reason);
+                                 const std::string& reason, bool stale);
 
 }  // namespace unlock
 }  // namespace nycdesk

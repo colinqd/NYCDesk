@@ -262,7 +262,13 @@ manifest = "protocol/gen/manifest.json"
 #   rev 30 段（目录内容是被控端的事实，主控端猜不出来；字节仍走 rev 21 的窗口实现）。
 #   纯新增 + 一个可选字段，老对端收到回 VERSION_UNSUPPORTED 且会话继续。
 #   上限**随 schema 走**，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 31
+# 32（锁屏画面共享的失败上报，2026-12-20）：新增会话消息 lock_share_state(58) 与枚举
+#   LockSharePhase / LockShareReason，并把 LockShareState 加进 ControlAction（判别键）。
+#   理由是共享起不来时主控端只能看到黑屏：「服务没装/服务忙/组件过旧/本侧起不来」四种
+#   下一步动作完全不同的情形此前一句都到不了主控端。纯新增、单向推送，老主控端收到回
+#   VERSION_UNSUPPORTED 且会话继续。上限**随 schema 走**，不是质量线：dup / boundary /
+#   metrics 的阈值本轮一个都没动。
+schema_rev_max = 32
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

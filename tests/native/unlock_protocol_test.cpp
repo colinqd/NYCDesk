@@ -194,6 +194,33 @@ TEST(unlock_protocol_response_roundtrip_detail) {
   CHECK(decoded.detail == response.detail);
 }
 
+TEST(unlock_protocol_busy_status_is_wire_legal_and_the_bound_is_aligned) {
+  // 槽位忙（锁屏画面输入占用注入槽）必须能作为一个**合法**状态上线：宿主据此把这次
+  // 自动尝试记成「跳过」而不是失败。10 是它的取值，11 必须被解码层拒绝。
+  const HmacKey key = KeyWithSeed(0x91);
+  Response response;
+  response.kind = Kind::UnlockAck;
+  response.seq = 7;
+  response.status = AckStatus::Busy;
+  response.detail = "注入槽忙";
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeResponse(key, response, &frame) == Status::Ok);
+  Response decoded;
+  CHECK(DecodeResponse(key, MakeSpan(frame.data(), frame.size()), &decoded).ok());
+  CHECK_EQ(static_cast<int>(decoded.status), static_cast<int>(AckStatus::Busy));
+  CHECK(decoded.detail == response.detail);
+
+  // 越界一字节：kMaxAckStatus 必须与最后一个合法值对齐（新增状态忘了改它，症状是
+  // 「错误码变成了格式错误」，而那种红最容易归因到别处）。
+  response.status = static_cast<AckStatus>(static_cast<std::uint8_t>(AckStatus::Busy) + 1);
+  std::vector<std::uint8_t> out_of_range;
+  CHECK(EncodeResponse(key, response, &out_of_range) == Status::Ok);
+  Response rejected;
+  CHECK_EQ(static_cast<int>(DecodeResponse(key, MakeSpan(out_of_range.data(), out_of_range.size()),
+                                           &rejected).reject),
+           static_cast<int>(Reject::Malformed));
+}
+
 TEST(unlock_protocol_replay_guard_is_strictly_increasing) {
   ReplayGuard guard;
   CHECK(!guard.Accept(0));

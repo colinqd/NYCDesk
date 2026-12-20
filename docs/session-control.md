@@ -12,6 +12,7 @@
 | `lock_screen` / `_ack` | 主控端 → 被控端 → 回 | `LockWorkStation()` | `ok=false` + `lock_error`（GetLastError）+ `error_code` |
 | `privacy_screen` / `_ack` | 同上 | 全屏置顶黑窗 + `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` | `ok` + `capture_excluded`（false = 降级）+ `error_code` |
 | `lock_state` | 被控端 → 主控端（单向推送） | 读 WTS 会话锁状态：`WTS_SESSION_LOCK/UNLOCK` 通知，拿不到通知时 500ms 轮询 | 无应答；拿不到就**不发**（见 §4） |
+| `lock_share_state`（58，rev 32） | 被控端 → 主控端（单向推送） | 起/停 Winlogon 共享段这一路的状态 | `state` + `reason` + `message`（见 §2.3） |
 
 判别键：每条带 `action`（线上无 id，只能按键识别）；请求另带 `seq`。`lock_screen` 没有业务
 参数，不带判别键时线上就是 `{}`，与任何未来的空参数消息无法区分。
@@ -44,6 +45,20 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
 不自动撤销、**连续失败 3 次才停手（成功一次即清零，计数是进程级的，闸门忙不计入）**、
 自动与手动解锁共用一把进程内互斥（手动进行中时自动跳过，反之手动立刻返回「已有一次解锁正在进行」）。
 
+**改过 Windows 口令之后怎么办（2026-12-20 补）**：`learned=true` 之后学习闸门永久关闭，
+手动解锁成功也不会覆盖旧密文，而旧密文每锁一次屏就是一次真实的错误登录。所以有两个入口：
+
+- `nycdesk_unlock_ctl.exe auto-unlock forget`（设置页「清除已学密码」，带确认）：删凭据与
+  「可能已过期」标记（`auto-unlock.stale`，见下）。
+- 连续失败用满之后，宿主在凭据旁留一个空文件 `auto-unlock.stale`；ctl 的
+  `auto-unlock status --json` 增 `stale` 字段，设置页状态行据此显示「已学习（口令可能已过期）」
+  并给出两步动作：先点「清除已学密码」，再打开开关、手动解锁一次重新学习。
+  为什么用旁路文件而不是凭据里的一个位：凭据由设置页与宿主两处读改写，把宿主的高频状态写进
+  同一个文件，会在「用户点开关的同时恰好有一次自动尝试」时把开关翻回去。
+- 连续失败预算与凭据同生命：**凭据不存在**（从未学过 / 刚被 forget）时，宿主在下一次锁屏事件
+  里把计数归零；**新凭据落盘**时也归零（`AutoUnlockPolicy::OnLearned`）。后者必须与「解锁成功」
+  分开：手动解锁成功证明的是用户刚输入的那份口令，旧密文可能仍然是错的。
+
 为什么捕获点是 `session.unlock` 的注入点而不是锁屏画面里的按键：画面里的按键是一串扫描码，
 拼回「用户以为的那个口令」需要键盘布局与死键/IME 的语义，**猜错的代价是把一个错口令存下来，
 以后每次锁屏都去撞一次账户锁定策略**。而 `session.unlock` 携带的就是用户输入的那个字符串本身，
@@ -56,6 +71,23 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
 表现是宿主日志里一句 `lock_screen share=unavailable`、远端黑屏。因此服务与宿主必须同批部署；
 宿主在起共享前先发 `GetCaps`，能力查询失败就把结论写成「解锁服务组件过旧，重新安装解锁服务」，
 而不是让用户去猜是服务没跑、密码不对还是画面本来就是黑的。
+
+### 2.3 锁屏画面共享起不来时怎么回报（schema_rev 32，2026-12-20）
+
+起共享由**被控端的锁屏事件**触发，主控端从没发过请求，所以它是单向推送（`lock_share_state`，
+id 58），没有配对 ack。三条状态：`Stopped` / `Sharing` / `Failed`，`Failed` 时必须带四种原因之一：
+
+| reason | 现场 | 主控端必须说 |
+|---|---|---|
+| `ServiceUnavailable` | 解锁服务没装/没起（`GetCaps` 连不上） | 去被控端设置里安装/启动「接受远程解锁请求」；修好前画面是黑的，只能在本机解锁 |
+| `ServiceBusy` | 管道通了但能力查询超时（服务单实例串行，正在处理解锁/共享） | 等一下再锁一次或重连会重试；这一轮画面仍然是黑的 |
+| `ServiceTooOld` | 连上了但没有 `kCapsLockScreenShare` 能力位 | 组件与宿主版本不匹配，重新安装解锁服务 |
+| `Local` | 被控端本侧起不来（无显示器 / 采集初始化失败 / 共享对象打不开 / 会话密钥读不到） | 画面黑不是断线；`message` 里带具体那一句 |
+
+判据是 `action=LockShareState`（不是 `state` 取值）：`camera_state` 也带 `state`，靠取值不相交
+来分是脆的。主控端遇到未知 reason/state 一律当无关帧——猜成 `Sharing` 会在真黑屏时显示
+「可以输入」。宿主只在**真正在共享**时停共享才推 `Stopped`：起共享失败已经推过 `Failed`，
+再补一条 `Stopped` 会把原因抹掉。
 
 ## 3. 隐私屏的验收陷阱
 
@@ -94,11 +126,15 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
   `tests/native/session_lock_monitor_test.cpp`（锁状态去重/未知/注销幂等）；
 - 协议闭环：`tests/native/protocol_codec_test.cpp`（三条消息往返 + 判别 + 反例）、
   `tests/native/peer_session_test.cpp`（分派、ack、推送、未知消息回 `VERSION_UNSUPPORTED`）；
+- 锁屏共享的失败分类与回报：`tests/native/unlock_lock_share_test.cpp`（三种能力查询失败各自的
+  分类与文案）、`tests/native/session_control_test.cpp`（分类 → wire 原因码的映射与日志名）、
+  `.../session/RemoteControlStateTest.kt`（失败/恢复/迟到 seq 的提示条）；
 - 真窗口/真通知（MSVC）：`native/win_media/tests/session_control_test.cpp`；
 - 自动解锁：`tests/native/session_auto_unlock_test.cpp`（触发策略：一次锁屏一次、远端锁屏抑制、
-  连续失败 3 次停手 + 成功清零 + 跳过不计）、`tests/native/unlock_auto_unlock_test.cpp`（凭据文件格式 + DPAPI
-  往返 + 原子落盘，假口令、临时目录自动清理）、Dart `test/unlock_service_control_test.dart` 与
-  `test/settings_startup_test.dart`（设置页只有开关与状态行）；
+  连续失败 3 次停手 + 成功清零 + 跳过不计 + 凭据不存在/新凭据归零）、
+  `tests/native/unlock_auto_unlock_test.cpp`（凭据文件格式 + DPAPI 往返 + 原子落盘 + forget 删凭据与
+  stale 标记，假口令、临时目录自动清理）、Dart `test/unlock_service_control_test.dart` 与
+  `test/settings_startup_test.dart`（设置页只有开关与状态行 + 清除入口的出现/隐藏）；
 - 客户端：`apps/android/app/src/test/java/com/nycdesk/app/protocol/RemoteControlAckTest.kt`、
   `.../session/RemoteControlStateTest.kt`；
 - 真机手工验收步骤与证据口径见报告 `NYCD-60`（Captain drive 里的报告）。

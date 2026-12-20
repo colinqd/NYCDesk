@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/session/session_control.hpp"
 #include "nycdesk/unlock/protocol.hpp"
 
 namespace nycdesk {
@@ -59,14 +60,18 @@ struct ClientResult {
   bool degradable_to_local() const noexcept { return outcome == ClientOutcome::ServiceUnavailable; }
 };
 
-// 锁屏共享启动前的能力查询结论 → (状态, 给人看的一句)。**三种失败必须说三句话**：
+// 锁屏共享启动前的能力查询结论 → (状态, 失败分类, 给人看的一句)。**三种失败必须说三句话**：
 //   ServiceUnavailable → 服务没装/没起，下一步是装或启；
 //   Timeout            → 管道通了但没回包（服务忙），下一步是等一下重试；
 //   其余 / 连上了但没有 kCapsLockScreenShare → 才谈「组件过旧、重装」。
 // 混成一句的后果是具体的：把「服务停着」说成「组件过旧」，用户会白重装一遍服务；
 // 把「忙」说成「过旧」更直接误导。判据抽成纯函数是因为这段只在真锁屏时才走，
 // 不抽出来就只能靠真机锁屏才能发现它写错了。
-Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits, std::string* detail);
+//
+// 分类单独输出（而不是让调用方从 Status 反推）：NotSupported 同时装着「不可达」与
+// 「过旧」，反推必然要再看一次 result.outcome —— 那等于把同一条判据写两遍。
+Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits,
+                             session::LockShareFailure* failure, std::string* detail);
 
 class UnlockClient {
  public:

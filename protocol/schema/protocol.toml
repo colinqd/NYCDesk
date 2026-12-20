@@ -17,6 +17,13 @@
 #   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
 #   list<<ElemType>>     元素可为标量 / enum:X / struct:X
 #
+# schema_rev 32（锁屏画面共享的失败上报）：新增 session.lock_share_state(58) + 枚举
+# LockSharePhase / LockShareReason。
+# 为什么必须进协议：锁屏共享起不来时，主控端**只能看到黑屏**——「解锁服务没装」「服务忙」
+# 「组件过旧」「被控端采集起不来」四种下一步动作完全不同的情形，此前一句都到不了主控端
+# （只进宿主 stderr）。锁屏画面是本功能唯一的界面，没有这条消息时用户的判断依据只剩
+# 「画面黑 = 可能坏了」，于是会去重连、反复锁屏。状态由宿主推送（server_to_client）：
+# 起共享是锁屏事件触发的，不是主控端的请求，所以没有成对的 ack。
 # # schema_rev 29（COL-255，被控端外放静音）：新增 session.host_audio(46) / host_audio_state(47)。
 # 为什么必须进协议：「静音」在用户语义里是**被控端本机扬声器**的开关（房间里的人还听不听得见），
 # 不是主控端关掉自己的播放。它必须由被控端执行、并把**执行后的真实状态**回给主控端 —— 主控端
@@ -325,7 +332,7 @@ protocol_version = 2
 #   一屏里取几十条的事实。逐条往返会让一次排序变成几十次 RTT。单条不存在不算整体失败。
 # 为什么不是破坏性变更：纯新增消息/枚举/结构体/错误码；老主控端不发 50–57，老被控端收到
 #   它们走"未知消息"分支并回 VERSION_UNSUPPORTED，会话继续。
-schema_rev = "31"
+schema_rev = "32"
 generator_version = "1"
 
 [constants]
@@ -388,7 +395,10 @@ MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
 KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
 # schema_rev 12：会话控制消息的动作名。它同时是**判别键的值**（见 [session.lock_screen]）。
 # 两个取值都是「被控端本机动作」，与主控端 UI 无关：谁有注入/观看权，谁就能请求。
-ControlAction = ["LockScreen", "PrivacyScreen", "LockState", "Unlock", "UnlockServiceGet", "UnlockServiceSet", "UnlockServiceState"]
+# schema_rev 32：LockShareState 是**宿主推送**的状态（与 LockState 同类），加进这张表只因为
+# 会话消息线上没有 id，判别必须靠一个稳定的键；取值本身不承载任何请求语义。
+# 追加在末尾：wire 值是枚举名，但生成物的内部下标与既有日志都按顺序，重排没有好处。
+ControlAction = ["LockScreen", "PrivacyScreen", "LockState", "Unlock", "UnlockServiceGet", "UnlockServiceSet", "UnlockServiceState", "LockShareState"]
 # schema_rev 13：本机会话的锁状态。**零值 Locked 是危险的一侧**，这是刻意的：反序列化
 # 拿到一条没说清状态的帧时，客户端应当倾向于显示「已锁屏/控制不可用」，而不是假装可用。
 SessionLockState = ["Locked", "Unlocked"]
@@ -402,6 +412,17 @@ FileRejectReason = ["NoSpace", "Denied", "Busy", "TooLarge", "Unsupported"]
 # Geometry：请求的可视区退化（宽高为 0、超出帧、小于可编码下限），被控端按整帧处理；
 # Static：本次请求与上一份已生效的视口逐字节相同，没有重配编码器（拖动抖动会被合并到这里）。
 ViewportReason = ["Normal", "Bandwidth", "Geometry", "Static"]
+# schema_rev 32：锁屏画面共享这一路的状态。枚举名不叫 LockShareState —— session.lock_share_state
+# 这条消息已经占用同名结构体（与 CameraState 避开 camera_state 同一处理，C++ 生成物里同名
+# 的 enum 与 struct 会直接冲突）。零值 Stopped 是保守的一侧：拿到一条没说清的帧时客户端不该假装画面在共享。
+LockSharePhase = ["Stopped", "Sharing", "Failed"]
+# 失败原因 = 用户的一个不同动作，所以它们必须分开：
+#   ServiceUnavailable —— 去被控端设置页安装/启动「接受远程解锁请求」；
+#   ServiceBusy        —— 服务正在处理上一次解锁/共享（单实例串行），等一下，别重装；
+#   ServiceTooOld      —— 组件与宿主版本不匹配，去被控端重新安装解锁服务；
+#   Local              —— 被控端本侧起不来（没有可共享的显示器、采集初始化失败、共享对象打不开）。
+# 零值 Ok 是「没有失败」：Sharing / Stopped 两条正常状态也带 reason，缺省会变成解析错误。
+LockShareReason = ["Ok", "ServiceUnavailable", "ServiceBusy", "ServiceTooOld", "Local"]
 # schema_rev 23（UDP 打洞，NYCD-147）：NAPT 的映射行为（RFC 4787 术语 + RFC 5780 的测法）。
 # 零值 Unknown 是**保守**的一侧：不知道就不许断定"打不通"，也绝不假装"能打"——
 # 客户端按 Unknown 处理为"照常打，但 3 秒后照常回退"，与 rev 22 的行为一致。
@@ -2105,6 +2126,23 @@ bytes_total = { type = "u64", required = true, doc = "待复制总字节数" }
 # failures 是判别键（list 恒写出；空表 = 全成功）。逐条原因是本功能的验收面：
 # 只回一个整体 error 会让用户不知道哪几条成了、哪几条该重试。
 failures = { type = "list<FileOpFailure>", required = true, doc = "每个失败条目一条（path / error_code / message）；空表 = 全成功" }
+
+[session.lock_share_state]
+id = 58
+direction = "server_to_client"
+encoding = "json"
+doc = "LOCK_SHARE_STATE：锁屏画面共享这一路的状态与失败原因（宿主推送；失败必须说清是服务不可达/忙/过旧还是本机起不来）"
+
+[session.lock_share_state.fields]
+# 判别键与 session.lock_state 同一形态：action 恒为 LockShareState 且带 state。
+# 不用「只有 state」做判据：camera_state 也只带 state，两组取值一旦撞名就会有一条被吃错。
+action = { type = "enum:ControlAction", required = true, doc = "恒为 LockShareState：本消息的判别键" }
+seq = { type = "u32", required = true, doc = "宿主单调递增；主控端据此丢弃迟到的旧状态（不参与配对）" }
+state = { type = "enum:LockSharePhase", required = true, doc = "Stopped / Sharing / Failed；Sharing = 画面与输入都已切到安全桌面共享段" }
+reason = { type = "enum:LockShareReason", required = true, doc = "为什么是这个状态；正常状态为 Ok" }
+# 人类可读的一句（不含口令/凭据/管道名/路径）。reason 决定「下一步去哪」，message 补「具体差在哪」：
+# 例如 Local + 「采集初始化失败（NotSupported）」只有被控端查得到，主控端抄下来就能去查日志。
+message = { type = "string", doc = "人类可读补充说明；正常状态时缺省" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

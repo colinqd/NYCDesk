@@ -118,6 +118,7 @@ class _SettingsPageState extends State<SettingsPage> {
   AutoUnlockStatus? _autoUnlock;
   String? _autoUnlockMessage;
   bool _autoUnlockBusy = false;
+  bool _autoUnlockForgetBusy = false;
 
   @override
   void initState() {
@@ -368,6 +369,58 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     setState(() {
       _autoUnlockBusy = false;
+      _autoUnlock = result.status;
+      _autoUnlockMessage = result.ok ? null : result.message;
+    });
+  }
+
+  /// 清除已学密码（改过 Windows 口令之后用）。
+  ///
+  /// 为什么要确认：这一步删掉的是**唯一**一份能自动解锁的凭据，而且删完要重新打开开关、
+  /// 再用主控端手动解锁一次才恢复。误点的代价是当次出差在酒店锁屏后进不了桌面。
+  Future<void> _forgetAutoUnlock() async {
+    final UnlockServiceControl? controller = widget.unlockService;
+    if (controller == null) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (BuildContext context) => AlertDialog(
+            key: const Key('settingsAutoUnlockForgetDialog'),
+            title: const Text('清除已学密码？'),
+            content: const Text(
+              '这台机器上存下来的那份口令会被删除，之后：\n\n'
+              '· 自动解锁暂时不会生效（开关会变成「已关闭」）；\n'
+              '· 需要重新打开开关，并用主控端手动解锁成功一次，才会重新学会。\n\n'
+              '已经登录的会话不受影响。',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const Key('settingsAutoUnlockForgetConfirm'),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('清除'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() {
+      _autoUnlockForgetBusy = true;
+      _autoUnlockMessage = null;
+    });
+    final AutoUnlockResult result = await controller.forgetAutoUnlock();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _autoUnlockForgetBusy = false;
       _autoUnlock = result.status;
       _autoUnlockMessage = result.ok ? null : result.message;
     });
@@ -712,6 +765,19 @@ class _SettingsPageState extends State<SettingsPage> {
           Text(
             '自动解锁依赖远程解锁服务：先安装/启动上面的服务。',
             style: theme.textTheme.bodySmall,
+          ),
+        // 只有「真的学到过」才出现：没有密文时这个按钮无事可做，出现只会让人以为坏了。
+        if (status != null && status.learned)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('settingsAutoUnlockForget'),
+              onPressed: _autoUnlockBusy || _autoUnlockForgetBusy
+                  ? null
+                  : () => unawaited(_forgetAutoUnlock()),
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('清除已学密码'),
+            ),
           ),
         if (_autoUnlockMessage != null)
           Padding(

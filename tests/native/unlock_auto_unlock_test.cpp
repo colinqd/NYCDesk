@@ -168,19 +168,22 @@ TEST(unlock_auto_unlock_mark_learned_only_when_armed) {
 
 TEST(unlock_auto_unlock_status_json_fields) {
   const std::string json = AutoUnlockStatusJson(LearnedCredential(true), /*available=*/true,
-                                                "远程解锁服务正在运行");
+                                                "远程解锁服务正在运行", /*stale=*/true);
   CHECK(json.find("\"enabled\":true") != std::string::npos);
   CHECK(json.find("\"learned\":true") != std::string::npos);
   CHECK(json.find("\"available\":true") != std::string::npos);
+  // stale 是「连续失败用满」的投影：设置页据此把状态行改成「口令可能已过期」。
+  CHECK(json.find("\"stale\":true") != std::string::npos);
   CHECK(json.find("\"reason\":\"远程解锁服务正在运行\"") != std::string::npos);
   // 单行：Dart 侧按行切分。
   CHECK_EQ(json.find('\n'), json.size() - 1);
   // 密文不出现在状态里（长度也不行）：这一行会进日志。
   CHECK(json.find("secret") == std::string::npos);
 
-  const std::string off = AutoUnlockStatusJson(EmptyCredential(), false, "未开启");
+  const std::string off = AutoUnlockStatusJson(EmptyCredential(), false, "未开启", false);
   CHECK(off.find("\"enabled\":false") != std::string::npos);
   CHECK(off.find("\"learned\":false") != std::string::npos);
+  CHECK(off.find("\"stale\":false") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -288,6 +291,36 @@ TEST(unlock_auto_unlock_file_round_trip_creates_parent_and_replaces_atomically) 
   // 不存在的文件 = NotFound（「从未开启」），不是 IO 失败。
   AutoUnlockCredential missing;
   CHECK(LoadAutoUnlockCredential(dir.File("absent.dat"), &missing, &detail) == Status::NotFound);
+}
+
+// 「清除已学密码」与 stale 标记：整组动作在**临时目录**里做（凭据路径作为参数传入），
+// 绝不碰 %LOCALAPPDATA%\NYCDesk 里用户真实的那一份。
+TEST(unlock_auto_unlock_forget_removes_credential_and_stale_marker) {
+  TempDir dir;
+  const std::string credential_path = dir.File("auto-unlock.dat");
+  std::string detail;
+
+  AutoUnlockCredential credential;
+  credential.enabled = true;
+  std::vector<std::uint8_t> blob;
+  CHECK(ProtectAutoUnlockSecret("fake-password", &blob, &detail) == Status::Ok);
+  CHECK(AutoUnlockMarkLearned(&credential, blob));
+  CHECK(SaveAutoUnlockCredential(credential_path, credential, &detail) == Status::Ok);
+
+  // 宿主用满预算后写成 stale；forget 必须把两个都清掉（否则提示会一直挂在设置页）。
+  MarkAutoUnlockStale(true, credential_path);
+  CHECK(AutoUnlockMarkedStale(credential_path));
+
+  CHECK(ForgetStoredAutoUnlock(&detail, credential_path) == Status::Ok);
+  // 先读 detail 再 load：LoadAutoUnlockCredential 会按自己的结论改写同一个串。
+  CHECK(detail.find("已清除") != std::string::npos);
+  AutoUnlockCredential missing;
+  CHECK(LoadAutoUnlockCredential(credential_path, &missing, &detail) == Status::NotFound);
+  CHECK(!AutoUnlockMarkedStale(credential_path));
+
+  // 幂等：没有可删的东西也算成功（用户连点两次不该看到错误）。
+  CHECK(ForgetStoredAutoUnlock(&detail, credential_path) == Status::Ok);
+  CHECK(detail.find("没有已学密码") != std::string::npos);
 }
 
 #endif  // _WIN32
