@@ -56,6 +56,9 @@ add_library(nycdesk_common STATIC
   # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。
   src/transport/relay_prelude.cpp
   src/session/host_runner.cpp
+  # 背压与丢帧的纯计算（R-17）：两路积压预算 + 可复现的概率丢帧，从 host_runner 的
+  # 6000 行里搬出来的第一段；主控端的判定用的是同一个 250 ms（media/backlog_budget.hpp）。
+  src/session/backpressure.cpp
   # 中继授权 → 接入参数的唯一转换点（host/client 两个薄壳共用）
   src/session/relay_grant.cpp
   src/session/client_runner.cpp
