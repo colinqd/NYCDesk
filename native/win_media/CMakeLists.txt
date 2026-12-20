@@ -115,6 +115,8 @@ add_library(nycdesk_common STATIC
   # 少这一行就是 LNK2019（MinGW 那套收在 native/common 的清单里，这份是手写的）。
   ${NYCDESK_COMMON_DIR}/src/host_settings.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
+  # R-17 起：背压/丢帧的纯计算在 session/backpressure.cpp（两端各自的判定同源）。
+  ${NYCDESK_COMMON_DIR}/src/session/backpressure.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
