@@ -16,6 +16,7 @@
 
 #include "mini_test.hpp"
 #include "nycdesk/session/auto_unlock.hpp"
+#include "nycdesk/session/session_control.hpp"
 
 namespace {
 
@@ -155,4 +156,49 @@ TEST(session_auto_unlock_decision_carries_a_reason_for_the_log) {
   const AutoUnlockDecision armed = policy.OnLocked(Ready());
   CHECK(armed.attempt);
   CHECK_EQ(std::string(armed.reason), std::string("ok"));
+}
+
+// 结论 → 预算口径（host_runner 的接线现在只调这一个纯函数）。
+//
+// 为什么必须钉：NotLocked 表示「会话已经不锁了、口令一次都没注入」（用户常常先一步手动
+// 解锁），Busy 表示「闸门忙、这次没执行」。两者按失败计数，用户看到的是「自动解锁用一阵
+// 就莫名其妙不灵了」—— 预算被没发生的事吃掉了。八个已知结论逐个表态；将来新增结论走 default 兜底记失败（账户锁定策略的保守一侧）。
+TEST(session_auto_unlock_result_mapping_skips_attempts_that_never_ran) {
+  using nycdesk::session::AutoUnlockAttemptFor;
+  using nycdesk::session::UnlockResult;
+
+  CHECK(AutoUnlockAttemptFor(UnlockResult::Unlocked) == AutoUnlockAttemptResult::Unlocked);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::WrongPassword) == AutoUnlockAttemptResult::Failed);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::NotLocked) == AutoUnlockAttemptResult::Skipped);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::Busy) == AutoUnlockAttemptResult::Skipped);
+  // 执行端本身不具备条件：仍算失败，停手才是要的信号。
+  CHECK(AutoUnlockAttemptFor(UnlockResult::Unavailable) == AutoUnlockAttemptResult::Failed);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::Disabled) == AutoUnlockAttemptResult::Failed);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::Failed) == AutoUnlockAttemptResult::Failed);
+  CHECK(AutoUnlockAttemptFor(UnlockResult::NotSupported) == AutoUnlockAttemptResult::Failed);
+}
+
+// 与预算的接线效果（宿主拿到的正是 OnAttemptResult 这一下）：NotLocked 走满 5 轮也不许
+// 吃掉一次预算；同一形状换成真的失败，预算必须用满 —— 否则上面那个 0 也可能只是「什么都没记」。
+TEST(session_auto_unlock_not_locked_does_not_consume_budget) {
+  using nycdesk::session::AutoUnlockAttemptFor;
+  using nycdesk::session::UnlockResult;
+
+  AutoUnlockPolicy never_locked;
+  for (int round = 0; round < 5; ++round) {
+    CHECK(Attempts(never_locked.OnLocked(Ready())));
+    never_locked.OnAttemptResult(AutoUnlockAttemptFor(UnlockResult::NotLocked));
+    never_locked.OnUnlocked();
+  }
+  CHECK_EQ(never_locked.consecutive_failures(), 0);
+  CHECK(Attempts(never_locked.OnLocked(Ready())));
+
+  AutoUnlockPolicy failing;
+  for (int round = 0; round < AutoUnlockPolicy::kDefaultFailureLimit; ++round) {
+    CHECK(Attempts(failing.OnLocked(Ready())));
+    failing.OnAttemptResult(AutoUnlockAttemptFor(UnlockResult::WrongPassword));
+    failing.OnUnlocked();
+  }
+  CHECK_EQ(failing.consecutive_failures(), AutoUnlockPolicy::kDefaultFailureLimit);
+  CHECK(!Attempts(failing.OnLocked(Ready())));
 }

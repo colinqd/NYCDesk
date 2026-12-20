@@ -591,14 +591,9 @@ void main() {
       settings: () => const ControlledSettings(pairCode: '246810'),
       signalingServer: () => null,
     );
-    final ControlledSessionController controller = ControlledSessionController(
-      hostInstances: FakeHostInstanceService(),
+    final ControlledSessionController controller = makeControlledController(
       launcher: launcher,
-      fixedPairCode: () => '246810',
       signalingServer: () => null,
-      adoptedProbeInterval: null,
-      externalWatchInterval: null,
-      signalingTickerInterval: null,
     );
     addTearDown(controller.dispose);
     controller.setListenMode(LinkMode.direct);

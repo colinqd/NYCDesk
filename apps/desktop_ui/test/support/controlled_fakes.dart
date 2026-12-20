@@ -104,6 +104,30 @@ class FakeLauncher implements ControlledHostLauncher {
 }
 
 
+/// 一台「测试口径」的控制器：不挂信令服务器、三个周期节拍器全关（widget 测试里排上真定时器，
+/// 断言就会在跟 1 秒的节拍赛跑；关掉之后由用例自己 drain）。
+///
+/// 为什么要有这一份：`auto_listen_test` 与 `controlled_session_controller_test` 各写过
+/// 一模一样的七参数构造（dup 门禁记成 79 token）—— 改一个参数要改两处，漏一处的症状是
+/// 「这条过、那条红」。
+ControlledSessionController makeControlledController({
+  ControlledHostLauncher? launcher,
+  HostInstanceService? hostInstances,
+  String pairCode = '246810',
+  SignalingServerEntry? Function()? signalingServer,
+  LogBuffer? uiLog,
+}) =>
+    ControlledSessionController(
+      hostInstances: hostInstances ?? FakeHostInstanceService(),
+      launcher: launcher ?? FakeLauncher(),
+      fixedPairCode: () => pairCode,
+      signalingServer: signalingServer,
+      adoptedProbeInterval: null,
+      externalWatchInterval: null,
+      signalingTickerInterval: null,
+      uiLog: uiLog,
+    );
+
 /// 一台"起假宿主、并把宿主输出 tee 进 [panel]"的控制器。
 ///
 /// 日志相关的两组用例（宿主输出有没有进来 / 配对码有没有被遮）都从这一份构造开始：

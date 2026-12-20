@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "mini_test.hpp"
+#include "session_probe.hpp"
 #include "stdout_capture.hpp"
 #include "encoder_stub.hpp"
 #include "nycdesk/common/bytes.hpp"
@@ -28,39 +29,14 @@ using nycdesk::Status;
 using nycdesk::session::HostConfig;
 using nycdesk::session::RunHostServe;
 using nycdesk::transport::Endpoint;
-using nycdesk::transport::Listener;
 using nycdesk::transport::Socket;
 
-std::uint16_t ReserveFreePort() {
-  Listener* probe = nullptr;
-  if (!nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &probe)) || probe == nullptr) {
-    return 0;
-  }
-  const std::uint16_t port = probe->bound_port();
-  probe->Close();
-  delete probe;
-  return port;
-}
-
-Endpoint Loopback(std::uint16_t port) {
-  Endpoint endpoint{};
-  std::strncpy(endpoint.host, "127.0.0.1", sizeof(endpoint.host) - 1);
-  endpoint.port = port;
-  return endpoint;
-}
-
-Socket* DialOnce(const Endpoint& endpoint, std::uint32_t timeout_ms) {
-  Socket* socket = nullptr;
-  const Status dialed = nycdesk::transport::Dial(endpoint, timeout_ms, &socket);
-  if (!nycdesk::IsOk(dialed)) {
-    if (socket != nullptr) {
-      socket->Close();
-      delete socket;
-    }
-    return nullptr;
-  }
-  return socket;
-}
+// 借端口 / 回环端点 / 拨号一次：三份实现都收在 tests/support/session_probe.hpp 里
+// （ReserveFreePort 早在那里，这里曾各抄一份 —— dup 门禁记的正是这种）。
+// 「借端口再释放」抄错一句（漏 Close/delete）就会把同一进程里后面的用例打成随机红。
+using nycdesk::test::DialOnce;
+using nycdesk::test::LoopbackEndpoint;
+using nycdesk::test::ReserveFreePort;
 
 }  // namespace
 
@@ -105,7 +81,7 @@ TEST(host_serve_listener_survives_between_sessions) {
   std::atomic<Status> result{Status::Internal};
   std::thread host([&config, &result]() { result.store(RunHostServe(config, true, 2000)); });
 
-  const Endpoint endpoint = Loopback(port);
+  const Endpoint endpoint = LoopbackEndpoint(port);
   Socket* probe = nullptr;
   for (int attempt = 0; attempt < 60 && probe == nullptr; ++attempt) {
     probe = DialOnce(endpoint, 100);
@@ -176,7 +152,7 @@ TEST(host_serve_reclaims_session_when_peer_goes_silent) {
   config.stop_requested = &stop;
   std::atomic<Status> result{Status::Internal};
   std::atomic<bool> finished{false};
-  const Endpoint endpoint = Loopback(port);
+  const Endpoint endpoint = LoopbackEndpoint(port);
   // serve=false：一场会话收工就返回，于是"宿主收工了没有"就变成一个可以直接读的事实。
   std::thread host([&config, &result, &finished]() {
     result.store(RunHostServe(config, false, 2000));
@@ -249,7 +225,7 @@ TEST(host_serve_reclaims_silent_peer_without_exiting) {
     result.store(RunHostServe(config, true, 100));
     finished.store(true);
   });
-  const Endpoint endpoint = Loopback(port);
+  const Endpoint endpoint = LoopbackEndpoint(port);
   Socket* silent = nullptr;
   for (int attempt = 0; attempt < 60 && silent == nullptr; ++attempt) {
     silent = DialOnce(endpoint, 100);
@@ -333,7 +309,7 @@ std::string RunWarmupCase(bool encoder_available, const char* log_tag) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   // 监听已 arm：拨一次让 Accept 返回，否则停不下来。
-  Socket* probe = DialOnce(Loopback(port), 500);
+  Socket* probe = DialOnce(LoopbackEndpoint(port), 500);
   if (probe != nullptr) {
     probe->Close();
     delete probe;

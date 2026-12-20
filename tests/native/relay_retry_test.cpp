@@ -22,6 +22,7 @@
 
 #include "loopback_relay.hpp"
 #include "mini_test.hpp"
+#include "session_probe.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
 
@@ -119,4 +120,39 @@ TEST(relay_retry_link_jitter_is_retried) {
   // 抖动是白名单里的：最终状态不是「票被拒」。
   CHECK(status != Status::RelayTicketRejected);
   CHECK(status == Status::IoError || status == Status::Timeout);
+}
+
+// 夹具的 accept_timeout_ms = 0 必须是「非阻塞试一次」，不是「一次都不试」——与 net.hpp 的
+// Accept/Recv 同一条空轮询契约。写反时，任何把预算配成 0 的用例都会表现成「对端没来」，
+// 而它们分辨的恰恰就是对端来没来；这条用例让那种写反当场变红。
+TEST(relay_fixture_zero_accept_timeout_takes_a_ready_connection) {
+  nycdesk::test::LoopbackListener listener;
+  CHECK(listener.Open());
+  if (listener.get() == nullptr) {
+    return;
+  }
+  // 先拨号，让 backlog 里有一个就绪连接：那一次非阻塞 accept 必须拿到它。
+  Socket* client = nullptr;
+  CHECK_EQ(nycdesk::transport::Dial(nycdesk::test::LoopbackEndpoint(listener.port()), 2000,
+                                    &client),
+           Status::Ok);
+  if (client == nullptr) {
+    return;
+  }
+  (void)client->SetTimeout(500, 500);
+
+  nycdesk::test::FakeRelayPlan plan;
+  plan.read_prelude = false;   // 连上就回，不等前导
+  plan.accept_timeout_ms = 0;  // 只允许一次非阻塞 accept
+  plan.steps = {{"OK sess-zero\n", 0}};
+  std::thread server = nycdesk::test::ServeFakeRelay(listener.get(), plan);
+
+  std::string line;
+  const Status read = nycdesk::test::ReadPreludeLine(*client, &line);
+  server.join();
+  client->Close();
+  delete client;
+
+  CHECK_EQ(read, Status::Ok);
+  CHECK(line.find("OK sess-zero") != std::string::npos);
 }

@@ -33,6 +33,7 @@ using nycdesk::session::ResolveBrowseDirectory;
 using nycdesk::session::ResolveBrowseFile;
 using nycdesk::test::CreateDirectoryLink;
 using nycdesk::test::RemoveScratchDirectory;
+using nycdesk::test::ScratchDirectory;
 using nycdesk::test::WriteRawFile;
 
 std::string Normalized(const std::string& input) {
@@ -46,24 +47,15 @@ std::string Normalized(const std::string& input) {
 }
 
 // 一棵固定的夹具树：a.txt(5B) / B.txt(3B) / sub/c.txt(1B) / zdir（空目录）。
-struct Fixture {
-  fs::path root;
-  bool ok{false};
-
-  Fixture() {
-    root = nycdesk::test::MakeScratchDirectory("file-browse");
-    ok = !root.empty() && WriteRawFile(root / "a.txt", "12345") &&
+struct Fixture : nycdesk::test::ScratchDirectory {
+  Fixture() : ScratchDirectory("file-browse") {
+    ok = ok && WriteRawFile(root / "a.txt", "12345") &&
          WriteRawFile(root / "B.txt", "abc") && WriteRawFile(root / "c.txt", "x");
     std::error_code ignored;
     fs::create_directories(root / "sub", ignored);
     fs::create_directories(root / "zdir", ignored);
     ok = ok && WriteRawFile(root / "sub" / "c.txt", "y");
   }
-  ~Fixture() { RemoveScratchDirectory(root); }
-  Fixture(const Fixture&) = delete;
-  Fixture& operator=(const Fixture&) = delete;
-
-  std::string utf8() const { return root.u8string(); }
 };
 
 }  // namespace

@@ -11,18 +11,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/host_log_retention.dart';
 
+import 'support/fixtures.dart';
+
 void main() {
   late Directory dir;
 
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('nycdesk-host-log-retention-');
-  });
-
-  tearDown(() {
-    if (dir.existsSync()) {
-      dir.deleteSync(recursive: true);
-    }
-  });
+  // 建目录 + 登记清理都在夹具里（tests/support/fixtures.dart 的 tempDirForTest）：
+  // 「createTempSync + 自己写 tearDown 删」这段抄写正是 dup 门禁算作复制的部分。
+  setUp(() => dir = tempDirForTest('nycdesk-host-log-retention-'));
 
   String pathOf(String name) => '${dir.path}${Platform.pathSeparator}$name';
 

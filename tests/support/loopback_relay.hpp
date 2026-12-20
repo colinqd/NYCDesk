@@ -77,7 +77,8 @@ struct FakeRelayPlan {
   std::vector<FakeRelayStep> steps;
   /** 是否先读一行前导再应答。链路抖动用例连读都不读：连上就关。 */
   bool read_prelude = true;
-  /** 接受连接的超时；对端没来就安静退出，不把测试挂在这里。 */
+  /** 接受连接的超时；对端没来就安静退出，不把测试挂在这里。
+   *  0 = 只做一次**非阻塞** accept 再退出（net.hpp 的空轮询语义），不是「一个都不试」。 */
   std::uint32_t accept_timeout_ms = 5000;
 };
 
@@ -124,20 +125,21 @@ inline std::thread ServeFakeRelay(transport::Listener* listener, FakeRelayPlan p
     std::unique_ptr<transport::Socket> conn;
     const auto give_up =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(plan.accept_timeout_ms);
-    while (conn == nullptr) {
+    for (;;) {
       const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
                             give_up - std::chrono::steady_clock::now())
                             .count();
-      if (left <= 0) {
-        return;
-      }
+      // 0 不是「不试」而是「非阻塞试一次」（net.hpp 的 Accept 与 Recv 共用空轮询语义）。
+      // 到点就返回会让 accept_timeout_ms = 0 的调用方一次 Accept 都没发生 —— 那与
+      // 「对端没来」在外部看起来完全一样，而夹具正是被拿来证明"对端来没来"的。
       transport::Socket* raw = nullptr;
-      const Status accepted = listener->Accept(&raw, static_cast<std::uint32_t>(left));
+      const Status accepted =
+          listener->Accept(&raw, left > 0 ? static_cast<std::uint32_t>(left) : 0u);
       if (IsOk(accepted) && raw != nullptr) {
         conn.reset(raw);
         break;
       }
-      if (accepted != Status::Timeout) {
+      if (accepted != Status::Timeout || left <= 0) {
         return;
       }
     }

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/adopted_host_log.dart';
 
+import 'support/fixtures.dart';
+
 /// 接管来的宿主日志：找对文件、追到新行、清空之后不长回来。
 ///
 /// 每一条都对着用户 2026-12-11 的现场（接管后日志空白、清空无效）：
@@ -10,15 +12,9 @@ import 'package:nycdesk_desktop_ui/src/controlled/adopted_host_log.dart';
 void main() {
   late Directory dir;
 
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('nycdesk-adopted-log-');
-  });
-
-  tearDown(() {
-    if (dir.existsSync()) {
-      dir.deleteSync(recursive: true);
-    }
-  });
+  // 建目录 + 登记清理都在夹具里（tests/support/fixtures.dart 的 tempDirForTest）：
+  // 「createTempSync + 自己写 tearDown 删」这段抄写正是 dup 门禁算作复制的部分。
+  setUp(() => dir = tempDirForTest('nycdesk-adopted-log-'));
 
   File writeLog(String name, String content) {
     final File file = File('${dir.path}${Platform.pathSeparator}$name');

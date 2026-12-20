@@ -70,6 +70,27 @@ enum class UnlockResult : std::uint8_t {
 
 const char* UnlockResultName(UnlockResult result) noexcept;
 
+// 远程解锁结论 → 自动解锁预算的口径。放这里而不是 auto_unlock.hpp：只有这个头同时看得见
+// 两个枚举（auto_unlock.hpp 被本文件包含，反向包含会成环）。
+//
+// 只有**真的把口令送出去过**的失败才计入连续失败：
+//   * Busy —— 闸门忙，这一次根本没执行；
+//   * NotLocked —— 会话已经不锁了（用户常常先一步手动解锁），口令一次都没注入。
+// 把它们记成失败，用户看到的是「自动解锁用一阵就莫名其妙不灵了」——预算被没发生的事吃掉了。
+// Unavailable/Disabled/NotSupported 仍算失败：它们说明存下来的这条能力本身不可用，
+// 停手正是要的信号；继续每轮白试没有意义。
+inline AutoUnlockAttemptResult AutoUnlockAttemptFor(UnlockResult result) noexcept {
+  switch (result) {
+    case UnlockResult::Unlocked:
+      return AutoUnlockAttemptResult::Unlocked;
+    case UnlockResult::Busy:
+    case UnlockResult::NotLocked:
+      return AutoUnlockAttemptResult::Skipped;
+    default:
+      return AutoUnlockAttemptResult::Failed;
+  }
+}
+
 // 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。
 //
 // 为什么开关就是「服务跑没跑」：用户要管的是这件事——服务停着，命名管道上根本没人接，

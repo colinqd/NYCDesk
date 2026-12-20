@@ -1,26 +1,17 @@
 package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.FileBrowseMsg
+import com.nycdesk.app.support.RecordingFileTransport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteFileBrowserTest {
-    private class RecordingTransport : FileTransport {
-        val controls = mutableListOf<String>()
-        override fun sendControl(json: String): Boolean {
-            controls += json
-            return true
-        }
-        override fun sendBulk(json: String): Boolean = true
-        override fun inputPending(): Boolean = false
-        override fun linkBytesPerSecond(): Long = 0L
-    }
 
     @Test
     fun `next page appends rather than replacing the first page`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val browser = RemoteFileBrowser(transport)
         browser.start()
         assertTrue(browser.current.loading)
@@ -63,7 +54,7 @@ class RemoteFileBrowserTest {
 
     @Test
     fun `refresh does not overlap a request already in flight`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val browser = RemoteFileBrowser(transport)
 
         browser.start()
@@ -94,7 +85,7 @@ class RemoteFileBrowserTest {
 
     @Test
     fun `a late reply from the previous directory is ignored`() {
-        val browser = RemoteFileBrowser(RecordingTransport())
+        val browser = RemoteFileBrowser(RecordingFileTransport())
         browser.start()
         browser.enter("docs")
 
