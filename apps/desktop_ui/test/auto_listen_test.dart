@@ -31,14 +31,10 @@ void main() {
       settings: () => ControlledSettings(pairCode: code),
       signalingServer: () => _server,
     );
-    final ControlledSessionController controller = ControlledSessionController(
-      hostInstances: FakeHostInstanceService(),
+    final ControlledSessionController controller = makeControlledController(
       launcher: launcher,
-      fixedPairCode: () => code,
+      pairCode: code,
       signalingServer: () => _server,
-      adoptedProbeInterval: null,
-      externalWatchInterval: null,
-      signalingTickerInterval: null,
     );
     addTearDown(controller.dispose);
     return controller;

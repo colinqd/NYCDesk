@@ -1,6 +1,6 @@
 package com.nycdesk.app
 
-import java.io.File
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,17 +16,7 @@ import org.junit.Test
  */
 class ControllerPageTest {
 
-    private val mainActivity: String by lazy {
-        val candidates = listOf(
-            File("src/main/java/com/nycdesk/app/MainActivity.kt"),
-            File("app/src/main/java/com/nycdesk/app/MainActivity.kt"),
-        )
-        (candidates.firstOrNull { it.isFile }
-            ?: error(
-                "找不到 MainActivity.kt（工作目录 ${File(".").absolutePath}）：" +
-                    "这条断言不能静默跳过",
-            )).readText()
-    }
+    private val mainActivity: String = MainActivitySource.text
 
     @Test
     fun directConnectHasNoAddressOrPortInputsLeft() {

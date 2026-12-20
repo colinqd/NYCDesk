@@ -2737,14 +2737,9 @@ Status RunHost(const HostConfig& config) {
                   session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
                   auto_unlock_policy.consecutive_failures());
       std::fflush(stdout);
-      // 预算只在**真的试过**之后才动：Busy = 闸门忙、这次根本没执行，记成失败
-      // 会让「手动正在解锁」白吃掉一次自动尝试机会。
-      auto_unlock_policy.OnAttemptResult(
-          result == session::UnlockResult::Busy
-              ? session::AutoUnlockAttemptResult::Skipped
-              : result == session::UnlockResult::Unlocked
-                    ? session::AutoUnlockAttemptResult::Unlocked
-                    : session::AutoUnlockAttemptResult::Failed);
+      // 预算只在**真的试过**之后才动：口径收在 AutoUnlockAttemptFor 里（Busy/NotLocked
+      // → Skipped），宿主不再自己判一遍 —— 同一套判断写在两处，迟早只改一处。
+      auto_unlock_policy.OnAttemptResult(session::AutoUnlockAttemptFor(result));
       auto_unlock_inflight.store(false);
     });
   };

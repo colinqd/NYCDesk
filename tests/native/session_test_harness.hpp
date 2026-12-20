@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "check.hpp"
+#include "session_probe.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/interfaces.hpp"   // CaptureLevel 也从这里来（平台层不许直接 include capture_ladder.hpp，边界规则②）
 #include "nycdesk/session/host_runner.hpp"
@@ -39,16 +40,9 @@ inline std::uint64_t NowMs() { return SteadyNowMs(); }
 
 // 端口 0 由内核分配，但 RunHost 不把端口回传（CLI 靠打印读日志）。借一次 OpenListener
 // 探端口后立刻释放：同进程紧接着 bind，冲突概率极低，换来的是"测试不解析任何文本输出"。
-inline std::uint16_t ReserveFreePort() {
-  transport::Listener* probe = nullptr;
-  if (!IsOk(transport::OpenListener("127.0.0.1", 0, &probe)) || probe == nullptr) {
-    return 0;
-  }
-  const std::uint16_t port = probe->bound_port();
-  probe->Close();
-  delete probe;
-  return port;
-}
+// 实现只有一份（tests/support/session_probe.hpp），这里引用而不是再抄一遍：同一段「借完
+// 必须 Close + delete」抄两份，漏一句就会把同进程里后面的用例打成随机红。
+using nycdesk::test::ReserveFreePort;
 
 struct RunningHost {
   std::thread thread;

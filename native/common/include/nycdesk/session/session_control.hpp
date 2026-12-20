@@ -53,6 +53,18 @@ struct PrivacyScreenResult {
 enum class UnlockResult : std::uint8_t {
   Unlocked = 0,
   WrongPassword = 1,
+  // 会话此刻不锁 —— **不是口令的错**，一次也没注入，所以不占自动解锁的连续失败预算
+  // （见 AutoUnlockAttemptFor）。来源有两种，靠 detail 在日志里分辨
+  // （`auto_unlock attempt=1 result=NotLocked detail=…`）：
+  //   * 服务预检拒绝（unlock_service/src/inject_win.cpp:255 的 CheckPreconditions）：
+  //     会话不锁 / 活动桌面不是 Winlogon 安全桌面 / 目标会话不是活动会话。
+  //     （`InjectPreconditions::injector_busy` 那一支目前没有任何调用方置位，是死分支 ——
+  //     服务自己填的四个字段里没有它。）
+  //   * 助手投放后发现目标会话已经不锁（同文件 :275，退出码 3）。
+  // **已知例外**：服务侧槽位忙（同文件 :257 的 slot_.TryAcquire 失败 → RefuseBusy →
+  // Unavailable）不在这里，它会**计一次失败** —— 「没执行就都不计数」这条口径目前唯一的
+  // 反例。碰撞窗口是微秒级，行为影响可忽略；服务侧回 Busy（与 AckStatus::Busy 对齐）的那次
+  // 语义修正留给锁屏仲裁位批次，这里只把注解说准。
   NotLocked = 2,
   // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
   Unavailable = 3,
@@ -69,6 +81,34 @@ enum class UnlockResult : std::uint8_t {
 };
 
 const char* UnlockResultName(UnlockResult result) noexcept;
+
+// 远程解锁结论 → 自动解锁预算的口径。放这里而不是 auto_unlock.hpp：只有这个头同时看得见
+// 两个枚举（auto_unlock.hpp 被本文件包含，反向包含会成环）。
+//
+// 只有**真的把口令送出去过**的失败才计入连续失败：
+//   * Busy —— 闸门忙，这一次根本没执行；
+//   * NotLocked —— 会话已经不锁了（用户常常先一步手动解锁），口令一次都没注入。
+// 把它们记成失败，用户看到的是「自动解锁用一阵就莫名其妙不灵了」——预算被没发生的事吃掉了。
+// Unavailable/Disabled/NotSupported 仍算失败：它们说明存下来的这条能力本身不可用，
+// 停手正是要的信号；继续每轮白试没有意义。
+inline AutoUnlockAttemptResult AutoUnlockAttemptFor(UnlockResult result) noexcept {
+  // 显式列全、**不写 default**：新增一个结论时让 -Wswitch 在编译期报错（构建是 WERROR），
+  // 逼着分类的人当场表态。运行期「默认记失败」只作兜底，不能替代那道编译期信号。
+  switch (result) {
+    case UnlockResult::Unlocked:
+      return AutoUnlockAttemptResult::Unlocked;
+    case UnlockResult::Busy:
+    case UnlockResult::NotLocked:
+      return AutoUnlockAttemptResult::Skipped;
+    case UnlockResult::WrongPassword:
+    case UnlockResult::Unavailable:
+    case UnlockResult::Disabled:
+    case UnlockResult::Failed:
+    case UnlockResult::NotSupported:
+      return AutoUnlockAttemptResult::Failed;
+  }
+  return AutoUnlockAttemptResult::Failed;
+}
 
 // 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。
 //

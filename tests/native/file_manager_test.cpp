@@ -39,28 +39,18 @@ using nycdesk::protocol::FileStat;
 using nycdesk::session::FileManager;
 using nycdesk::test::CreateDirectoryLink;
 using nycdesk::test::CreateFileLink;
-using nycdesk::test::MakeScratchDirectory;
 using nycdesk::test::RemoveScratchDirectory;
+using nycdesk::test::ScratchDirectory;
 using nycdesk::test::WriteRawFile;
 
-struct Fixture {
-  fs::path root;
-  bool ok{false};
-
-  explicit Fixture(const std::string& tag) {
-    root = MakeScratchDirectory(tag);
-    ok = !root.empty() && WriteRawFile(root / "a.txt", "12345") &&
-         WriteRawFile(root / "b.txt", "abc");
+struct Fixture : nycdesk::test::ScratchDirectory {
+  explicit Fixture(const std::string& tag) : ScratchDirectory(tag) {
+    ok = ok && WriteRawFile(root / "a.txt", "12345") && WriteRawFile(root / "b.txt", "abc");
     std::error_code ignored;
     fs::create_directories(root / "sub", ignored);
     fs::create_directories(root / "empty", ignored);
     ok = ok && WriteRawFile(root / "sub" / "c.txt", "xyz");
   }
-  ~Fixture() { RemoveScratchDirectory(root); }
-  Fixture(const Fixture&) = delete;
-  Fixture& operator=(const Fixture&) = delete;
-
-  std::string utf8() const { return root.u8string(); }
 };
 
 bool Exists(const fs::path& path) {

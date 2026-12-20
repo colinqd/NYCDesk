@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string_view>
@@ -43,6 +44,30 @@ inline std::uint16_t ReserveFreePort(const char* bind_addr = "127.0.0.1") {
   listener->Close();
   delete listener;
   return port;
+}
+
+/** 127.0.0.1:port 的端点。回环用例里每个文件都写过一遍的四行。
+ *
+ *  用 snprintf 而不是 strncpy：本头会被 MSVC 的 /W4 /WX 用例编进去，strncpy 在那里是 C4996
+ *  （warning as error）。 */
+inline transport::Endpoint LoopbackEndpoint(std::uint16_t port) {
+  transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = port;
+  return endpoint;
+}
+
+/** 拨号一次：成功交出 socket，失败返回 nullptr（内部的 socket 在这里收掉，不泄漏）。 */
+inline transport::Socket* DialOnce(const transport::Endpoint& endpoint, std::uint32_t timeout_ms) {
+  transport::Socket* socket = nullptr;
+  if (!IsOk(transport::Dial(endpoint, timeout_ms, &socket))) {
+    if (socket != nullptr) {
+      socket->Close();
+      delete socket;
+    }
+    return nullptr;
+  }
+  return socket;
 }
 
 /** 拨号直到成功或预算耗尽（被叫方的监听线程可能比我们晚几毫秒起来）。 */

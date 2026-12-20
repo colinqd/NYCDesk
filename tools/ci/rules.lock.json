@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bb28eb11dd6a630e",
-          "value": 27542,
-          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
+          "digest": "86b3cf4e4e8a0317",
+          "value": 27547,
+          "why": "NYCD-320 人审三条 low：AutoUnlockAttemptFor 去 default 显式列全（新枚举走 -Wswitch 编译期报错）、夹具发送超时与 accept 预算解耦并检查 Send、NotLocked 来源注解改准；dup 26228→26227，余量 1319，阈值与 cap 公式未动"
         },
         "abs_headroom": {
-          "digest": "83eaf4dc5e19bcbe",
-          "value": 652,
-          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
+          "digest": "560229669058290c",
+          "value": 1319,
+          "why": "NYCD-320 人审三条 low：AutoUnlockAttemptFor 去 default 显式列全（新枚举走 -Wswitch 编译期报错）、夹具发送超时与 accept 预算解耦并检查 Send、NotLocked 来源注解改准；dup 26228→26227，余量 1319，阈值与 cap 公式未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "8f0b4c9b5e5e15ea",
-          "value": 26890,
-          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
+          "digest": "93f414c86c862145",
+          "value": 26228,
+          "why": "结构小批：抽出 native/Dart/Kotlin 测试夹具（ScratchDirectory、ReserveFreePort/LoopbackEndpoint/DialOnce、makeControlledController、tempDirForTest、MainActivitySource、RecordingFileTransport）+ 三处小修（accept_timeout_ms=0 空轮询、墙钟上界注释、NotLocked 不计失败）；dup 26890→26228，余量 652→1318；阈值与 cap 公式未动"
         },
         "files": {
           "digest": "8c144858bb5ea1a9",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a267d18108c60861",
-          "value": "0ff4a9128c4c4a4e664b3ab2af224614d3f83f02565130059ea7a2f8beea4a02",
-          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
+          "digest": "a96eb06fe4c2b457",
+          "value": "b86a2142f287ce33b75a24733076b29493c12607ff33501b62d6d99817695b14",
+          "why": "NYCD-320 人审三条 low：AutoUnlockAttemptFor 去 default 显式列全（新枚举走 -Wswitch 编译期报错）、夹具发送超时与 accept 预算解耦并检查 Send、NotLocked 来源注解改准；dup 26228→26227，余量 1319，阈值与 cap 公式未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0b7926b4de4f0b53",
-          "value": 1836149,
-          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
+          "digest": "222333019f75e242",
+          "value": 1836483,
+          "why": "NYCD-320 人审三条 low：AutoUnlockAttemptFor 去 default 显式列全（新枚举走 -Wswitch 编译期报错）、夹具发送超时与 accept 预算解耦并检查 Send、NotLocked 来源注解改准；dup 26228→26227，余量 1319，阈值与 cap 公式未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

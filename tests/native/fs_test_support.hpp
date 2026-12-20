@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -49,6 +50,25 @@ inline void RemoveScratchDirectory(const std::filesystem::path& directory) {
   std::error_code error;
   std::filesystem::remove_all(directory, error);
 }
+
+// 一棵测试用的临时目录：构造时建、析构时删（用例失败或异常退出也会清）。
+//
+// 为什么带 ok：建目录失败不该让用例带着一个空路径往下跑 —— 那时每条断言都在验空气，
+// 而验空气的用例永远绿。放这里而不是各用例文件：file_browse / file_manager 两份 Fixture
+// 的这段（非拷贝构造、析构删目录、utf8()）原本逐字相同。
+struct ScratchDirectory {
+  explicit ScratchDirectory(std::string_view tag) : root(MakeScratchDirectory(std::string(tag))) {
+    ok = !root.empty();
+  }
+  ~ScratchDirectory() { RemoveScratchDirectory(root); }
+  ScratchDirectory(const ScratchDirectory&) = delete;
+  ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+
+  std::filesystem::path root;
+  bool ok{false};
+
+  std::string utf8() const { return root.u8string(); }
+};
 
 // 写原始字节（测试坏文件时用；产品路径只走 secure_file 的原子写）。
 inline bool WriteRawFile(const std::filesystem::path& path, const std::string& content) {

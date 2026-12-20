@@ -2,9 +2,9 @@ package com.nycdesk.app.view
 
 import android.os.Handler
 import android.os.Looper
-import com.nycdesk.app.net.FileTransport
 import com.nycdesk.app.net.FmRemoteOperations
 import com.nycdesk.app.protocol.FileOpsMsg
+import com.nycdesk.app.support.RecordingFileTransport
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,19 +17,6 @@ import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class FmRemoteOperationsTest {
-    private class RecordingTransport : FileTransport {
-        val controls = mutableListOf<String>()
-        var accept = true
-
-        override fun sendControl(json: String): Boolean {
-            controls += json
-            return accept
-        }
-
-        override fun sendBulk(json: String): Boolean = true
-        override fun inputPending(): Boolean = false
-        override fun linkBytesPerSecond(): Long = 0L
-    }
 
     private fun flushMain() {
         shadowOf(Looper.getMainLooper()).idle()
@@ -39,7 +26,7 @@ class FmRemoteOperationsTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
     }
 
-    private fun requestAt(transport: RecordingTransport, index: Int): Map<*, *> =
+    private fun requestAt(transport: RecordingFileTransport, index: Int): Map<*, *> =
         com.nycdesk.app.protocol.Json.parse(transport.controls[index]) as Map<*, *>
 
     private fun statReplyWithCode(path: String, exists: Boolean, code: String): FileOpsMsg.Inbound.Stat =
@@ -82,7 +69,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `远端新建请求发送后等待对应路径应答`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var completed = false
         var failure: String? = null
@@ -126,7 +113,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `同时只允许一项远端元数据操作等待应答`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var firstFinished = false
         var secondFailure: String? = null
@@ -145,7 +132,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `远端取消会结束等待中的操作并移除后续超时回调`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()), timeoutMs = 60_000L)
         var failure: String? = null
 
@@ -164,7 +151,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `超时后旧世代的应答必须被丢弃`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()), timeoutMs = 1_000L)
         var callbacks = 0
         var failure: String? = null
@@ -190,7 +177,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `超时后同目标重试要等复核窗口关闭`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()), timeoutMs = 1_000L)
         var retryFailure: String? = null
 
@@ -214,7 +201,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `复核查不到状态时不许把删除说成成功`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var failure: String? = null
         var completed = false
@@ -237,7 +224,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `纯大小写改名不会被复核成仍然存在`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var failure: String? = "unexpected"
 
@@ -259,7 +246,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `跨 kind 的旧世代应答不能冒充本次请求`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()), timeoutMs = 1_000L)
         var mkdirCalls = 0
 
@@ -290,7 +277,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `复核途中取消只回调一次`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var callbacks = 0
         var failure: String? = null
@@ -315,7 +302,7 @@ class FmRemoteOperationsTest {
 
     @Test
     fun `应答成功但复核不一致时不显示成功`() {
-        val transport = RecordingTransport()
+        val transport = RecordingFileTransport()
         val operations = FmRemoteOperations(transport, Handler(Looper.getMainLooper()))
         var failure: String? = null
         var completed = false

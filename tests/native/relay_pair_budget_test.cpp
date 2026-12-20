@@ -160,8 +160,10 @@ void TestOldVersusNewBudget() {
 // 这张票只剩 3 秒 → RelayPairBudgetMs 给 0（公式用例已钉住）→ 一次轮询后就放弃：
 // 不等对端、状态是 Timeout（**不是**「票被拒」）、原因写 pair_timeout。
 //
-// 判据只朝"必须超时"这一个方向取：机器再慢也只会更容易超时，不会把这条打红。唯一的时间
-// 下界（1.5 秒）只用来区分"没等"与"等满了"（对端 5 秒后才到），不是精度判据。
+// 状态判据只朝"必须超时"这一个方向取：机器再慢也只会更容易超时，不会把这条打红。
+// 墙钟那条是**上界**（waited_ms < 1500）：预算 0 的流出必须在一次轮询之后就返回；它区分
+// "没等"与"等满了"（对端 5 秒后才到），方向与状态判据相反 —— 极慢的机器会把它打红，
+// 那正是"这一拍被调度拖住"的信号，所以不能写成下界，也不能当成精度判据。
 void TestZeroBudgetGivesUpWithoutWaiting() {
   nycdesk::test::LoopbackListener listener;
   CHECK(listener.Open());
