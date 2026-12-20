@@ -321,6 +321,11 @@ TEST(unlock_auto_unlock_forget_removes_credential_and_stale_marker) {
   // 幂等：没有可删的东西也算成功（用户连点两次不该看到错误）。
   CHECK(ForgetStoredAutoUnlock(&detail, credential_path) == Status::Ok);
   CHECK(detail.find("没有已学密码") != std::string::npos);
+
+  // 路径没有目录成分（空环境变量拼出来的裸文件名）：拒绝对**当前工作目录**做删除。
+  // 这一条是「清除已学密码」按钮绝不能误删别处文件的最后一道闸。
+  CHECK(ForgetStoredAutoUnlock(&detail, "bare-name.dat") == Status::InvalidArgument);
+  CHECK(detail.find("目录成分") != std::string::npos);
 }
 
 #endif  // _WIN32

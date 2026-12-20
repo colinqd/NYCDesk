@@ -149,17 +149,30 @@ int AutoUnlockForget(bool json) {
   const Status status = ForgetStoredAutoUnlock(&detail);
   const bool available = QueryServiceState(kServiceName).state == ServiceState::Running &&
                          HasInteractiveSession();
+  if (!IsOk(status)) {
+    // 删除失败绝不能冒充成功：删凭据是「旧密文不许再喂给账户锁定策略」的唯一手段，
+    // 报成功会让设置页显示「已关闭」并把「清除已学密码」按钮藏起来，而旧密文还在盘上、
+    // 每次锁屏照旧撞一次。回包里报**盘上此刻的真实状态**（不是构造的空凭据），
+    // 这样界面即使只看 JSON 也不会把它画成「已清除」。
+    AutoUnlockCredential stored;
+    std::string ignored;
+    (void)LoadAutoUnlockCredential(DefaultAutoUnlockPath(), &stored, &ignored);
+    if (json) {
+      std::printf("%s",
+                  AutoUnlockStatusJson(stored, available, detail, AutoUnlockMarkedStale()).c_str());
+    } else {
+      std::fprintf(stderr, "清除已学密码失败：%s\n", detail.c_str());
+    }
+    return 5;
+  }
   AutoUnlockCredential cleared;  // 文件已删：enabled / learned 都是事实上的 false。
   if (json) {
     std::printf("%s", AutoUnlockStatusJson(cleared, available, detail, false).c_str());
   } else {
-    std::printf("auto_unlock forget ok=%d enabled=0 learned=0 available=%d reason=%s\n",
-                IsOk(status) ? 1 : 0, available ? 1 : 0, detail.c_str());
+    std::printf("auto_unlock forget ok=1 enabled=0 learned=0 available=%d reason=%s\n",
+                available ? 1 : 0, detail.c_str());
   }
-  if (IsOk(status) || status == Status::NotFound) {
-    return 0;
-  }
-  return 5;
+  return 0;
 }
 
 int ExitCodeFor(const nycdesk::unlock::ClientResult& result) {

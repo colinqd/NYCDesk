@@ -372,6 +372,13 @@ Status ForgetStoredAutoUnlock(std::string* detail, const std::string& credential
     if (detail != nullptr) *detail = "找不到用户目录，无法删除自动解锁凭据";
     return Status::NotFound;
   }
+  if (AutoUnlockStalePathFor(credential).empty()) {
+    // 没有目录成分的路径（例如空环境变量拼出来的裸文件名）：`std::filesystem::remove`
+    // 会按**当前工作目录**去删。那不是用户的凭据，删掉/删错都不该由一个「清除已学密码」
+    // 的按钮做出来 —— 直接失败，让调用方如实显示。
+    if (detail != nullptr) *detail = "自动解锁凭据路径缺少目录成分，拒绝按相对路径删除";
+    return Status::InvalidArgument;
+  }
   std::error_code error;
   const bool removed =
       std::filesystem::remove(std::filesystem::path(Widen(credential)), error);

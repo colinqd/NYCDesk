@@ -514,6 +514,24 @@ void main() {
       expect(commands.flat, contains('forget'));
     });
 
+    test('清除失败：非零退出 + 回包仍是盘上的真实状态（不许变成「已关闭」）', () async {
+      // ctl 删失败时会回一行「盘上此刻的真状态」：learned 仍是 true。界面若把它当新状态，
+      // 就会显示已关闭并把清除入口藏起来，而旧密文还在盘上、每次锁屏撞一次账户锁定。
+      final UnlockServiceControl control = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'forget', '--json'],
+          code: 5,
+          output:
+              '{"enabled":true,"learned":true,"available":true,"stale":true,'
+              '"reason":"删除自动解锁凭据失败（win32=5）"}',
+        ),
+      ]);
+      final AutoUnlockResult result = await control.forgetAutoUnlock();
+      expect(result.ok, isFalse);
+      expect(result.status.learned, isTrue);
+      expect(result.message, contains('删除自动解锁凭据失败'));
+    });
+
     test('旧 ctl 不认识 auto-unlock forget：说「重新安装组件」', () async {
       final UnlockServiceControl control = unlockControlWith(<CtlResponse>[
         (

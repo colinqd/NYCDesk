@@ -16,7 +16,13 @@ bool InjectorSlot::TryAcquire() {
       return false;
     }
   }
-  if (::WaitForSingleObject(handle_, 0) != WAIT_OBJECT_0) {
+  // WAIT_ABANDONED 也是**拿到了**：前一个持有者（例如注入到一半被停掉的服务或助手进程）
+  // 没 ReleaseMutex 就退出了，WaitForSingleObject 在返回 WAIT_ABANDONED 的同时把所有权
+  // 授予本线程。把它当「抢不到」直接 return，会留下一个「操作系统认为我们持有、我们自己
+  // 不知道」的锁 —— 之后每一路注入（含解锁）都会永久拿不到槽位，直到本进程退出。
+  // 触发面是「注入口令中途停服务」，而那条路径恰好最需要下一次解锁能正常工作。
+  const DWORD waited = ::WaitForSingleObject(handle_, 0);
+  if (waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED) {
     return false;
   }
   held_ = true;

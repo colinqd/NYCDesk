@@ -421,7 +421,12 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     setState(() {
       _autoUnlockForgetBusy = false;
-      _autoUnlock = result.status;
+      // 失败时**不覆盖**状态：ctl 回的还是盘上那份凭据的真相（可能仍然 learned），
+      // 把它当新状态会让状态行显示「已关闭」并把「清除已学密码」按钮藏掉 ——
+      // 旧密文还在盘上，用户却失去了唯一的清除入口。
+      if (result.ok) {
+        _autoUnlock = result.status;
+      }
       _autoUnlockMessage = result.ok ? null : result.message;
     });
   }
