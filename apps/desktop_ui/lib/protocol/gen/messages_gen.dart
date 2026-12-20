@@ -2328,7 +2328,7 @@ class PrivacyScreenAck {
   }
 }
 
-/// LockState 对应 session.lock_state（server_to_client）。LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）
+/// LockState 对应 session.lock_state（server_to_client）。LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）。seq 只在一个宿主实例内单调：宿主重启会归零，客户端必须把新实例的第一条当作新鲜状态
 class LockState {
   const LockState({
     this.action = ControlAction.lockScreen,
@@ -2342,7 +2342,7 @@ class LockState {
   /// `action`（`enum:ControlAction`）：必填。恒为 LockState：本消息的判别键（线上无 id，只能按键识别）
   final ControlAction action;
 
-  /// `seq`（`u32`）：必填。宿主单调递增；客户端据此丢弃迟到的旧状态，不参与配对
+  /// `seq`（`u32`）：必填。宿主**实例内**单调递增；客户端按「不重复」去重（宿主重启会归零，跨实例的大小比较没有意义，NYCD-322）
   final int seq;
 
   /// `state`（`enum:SessionLockState`）：必填。本机会话当前锁状态；Locked = 安全桌面上，注入的输入到不了原桌面

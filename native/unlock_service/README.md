@@ -92,13 +92,25 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 
 ```
 宿主(会话 1) --UnlockClient--> 管道 --> 服务(会话 0) --> CreateProcessAsUser(SYSTEM 令牌, 会话 1,
-    lpDesktop=winsta0\default) --> 助手 --> WTSSessionInfoEx 确认锁定 --> OpenInputDesktop
-    --> 桌面名必须是 Winlogon --> Enter(唤出口令框) --> 逐字符 UNICODE 输入 --> Enter
-    --> 轮询 WTSSessionInfoEx 直到「不再锁定」
+    lpDesktop=winsta0\default) --> 助手 --> 锁态判据(LogonUI 存活 / 输入桌面已是 Winlogon)
+    --> Enter(唤出口令框) --> 桌面名必须是 Winlogon（不是就显式打开安全桌面并切过去）
+    --> 逐字符 UNICODE 输入 --> Enter --> 轮询同一个判据直到「LogonUI 退出 / 桌面离开 Winlogon」
 ```
 
+**判据不是 `WTSSessionInfoEx` 的 `SessionFlags`**：它的实测记录互相矛盾（NYCD-322 现场在锁屏与
+解锁两种状态下都读到 0，而 `WTS_SESSIONSTATE_LOCK` 恰好是 0；本批同一台机器解锁态读到 1）——
+一个被实测到「读到过假值」的字段不能当唯一判据。现在的判据是两条现场事实的组合（`src/session_lock_win.cpp`）：
+目标会话里 `LogonUI.exe` 存活，或当前输入桌面就叫 `Winlogon`。宿主侧的锁状态观察用的是**同一份**
+判据（`nycdesk_unlock_platform`），所以「宿主说锁着」和「助手说没锁」不会再同时成立。
+
 失败一律**不重试**：`WrongPassword`（口令被拒或输入没到口令框——安全桌面上这两者无法区分）、
-`NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足）。
+`NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足/安全桌面不可达）。
+助手退出码 3（不是锁屏态）与 6（锁着但打不开或切不到 Winlogon 桌面）分开：前者「不需要解锁」，
+后者「该解锁但我到不了那个桌面」，运维与客户端的下一步动作完全不同。
+
+诊断落盘：助手把会话号、桌面名、LogonUI、退出原因追加到
+`%ProgramData%\NYCDesk\NYCDeskInput\helper-<会话>.log`（`OutputDebugStringA` 只在调试器会话里可见，
+NYCD-322 的现场因此一个字都没留下来）。只看现场不注入：`nycdesk_unlock_service.exe helper --session N --diag`。
 
 ## 锁屏画面共享（功能 2，COL-73/85）
 
@@ -111,7 +123,7 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 
 三道闸门保证只动真正的锁屏：
 
-1. 宿主只在 WTS 报告会话锁定时起共享；`LockedInputRouter` 在锁定且无通道时**拒绝**输入；
+1. 宿主只在锁态判据（LogonUI 存活 / 输入桌面已是 Winlogon）成立时起共享；`LockedInputRouter` 在锁定且无通道时**拒绝**输入；
 2. 助手每帧都校验「会话仍锁定」且「当前输入桌面名是 `Winlogon`」，任一不成立就退出；
 3. 服务只接受目标会话用户（或管理员）发起的 Start，共享对象名带随机令牌，令牌只经认证管道下发。
 

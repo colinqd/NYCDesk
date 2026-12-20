@@ -76,9 +76,16 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
 
     private var serviceSeq: Long? = null
 
-    /** 宿主推送的会话锁状态。true = 状态有变化。 */
+    /**
+     * 宿主推送的会话锁状态。true = 状态有变化。
+     *
+     * seq 只在**一个宿主实例内**单调递增：宿主重启会从 1 重新数。所以判据不是「更大」而是
+     * 「不重复」——同一连接内 TCP 保序，乱序不可能；跨连接的 seq 归零是常态。
+     * NYCD-322 实测：宿主重启后 .7 的画面明明是锁屏，`dock_tap=unlock gate=NOT_LOCKED`，
+     * 因为跨会话保留的 lastLockSeq 把新实例的第一条状态丢掉了，重启 App 才恢复。
+     */
     fun onPeerLockState(locked: Boolean, seq: Long): Boolean {
-        if (seq <= lastLockSeq) return false
+        if (seq == lastLockSeq) return false
         lastLockSeq = seq
         peerLocked = locked
         if (locked) {
@@ -89,6 +96,28 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
             unlockedByRemote = false
         }
         return true
+    }
+
+    /**
+     * 会话结束（用户断开 / 链路死掉 / 换一个被控端）。
+     *
+     * 为什么必须清 lastLockSeq：解锁机会与锁状态都是**这条会话**的事实。留到下一场会出现
+     * 两种谎话 —— 状态停在上一场的「锁着」，以及新宿主实例的 seq=1 被当作迟到旧帧丢弃。
+     * 与 `RemoteControlState.onSessionEnded` 同一条纪律（它的清法是同一个教训的另一半）。
+     */
+    fun onSessionEnded() {
+        lastLockSeq = 0L
+        peerLocked = null
+        pendingSeq = null
+        attemptsUsed = 0
+        lastMessage = null
+        lastFailed = false
+        unlockedByRemote = false
+        serviceSeq = null
+        serviceBusy = false
+        serviceRunning = null
+        serviceAvailable = false
+        serviceReason = ""
     }
 
     /**

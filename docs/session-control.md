@@ -88,6 +88,22 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
 同一方向上还有一条：`lock_state` 的未知取值（不是 `Locked`/`Unlocked`）在客户端一律
 **当成无关帧丢弃**，不许当成解锁。
 
+### 4.1 `seq` 的生命周期：一个宿主实例，不是一条连接
+
+`lock_state.seq` 由宿主每推一条自增，**重启宿主就归零**（从 1 重新数）。客户端跨会话/跨连接
+保留着上一次的 `seq` 时，按「更大才接受」判会把新实例的第一条状态丢掉 —— 现场表现是
+「远端画面明明是锁屏，底栏却写可控制、远程解锁按钮 `gate=NOT_LOCKED`」，重启 App 才恢复
+（NYCD-322 实测）。
+
+所以两端各有一条硬规则：
+
+- **客户端**：去重判据是「`seq` 与上一条相同才丢弃」，并在会话结束时（主动断开、链路死掉、
+  换一个被控端）无条件清空 `lastLockSeq`/`peerLocked`（`RemoteControlState.onSessionEnded`、
+  `RemoteUnlockState.onSessionEnded`，由 `MainActivity.closeSessionResources` 无条件调用）。
+  同一连接内 TCP 保序，所以「迟到的旧帧」只可能来自上一个实例，按重复丢弃即可。
+- **宿主**：不持久化 `seq`（持久化会让「刚起机的宿主报 seq=98765」变成常态，而它对端毫无意义）。
+  代价是客户端必须自己认「新实例」，收益是宿主没有新增落盘状态。
+
 ## 5. 验证入口
 
 - 假后端状态机：`tests/native/session_control_test.cpp`（隐私遮罩）、

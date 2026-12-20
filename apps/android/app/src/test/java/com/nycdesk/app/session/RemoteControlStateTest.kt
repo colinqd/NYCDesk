@@ -236,7 +236,7 @@ class RemoteControlStateTest {
     }
 
     @Test
-    fun peerLockState_isIdempotentAndMonotonic() {
+    fun peerLockState_isIdempotentAndDedupesRepeats() {
         val state = RemoteControlState()
         assertTrue(state.onPeerLockState(locked = true, seq = 3L))
         val bannerAfterFirst = state.snapshot().banner
@@ -248,9 +248,13 @@ class RemoteControlStateTest {
 
         assertTrue(state.onPeerLockState(locked = false, seq = 5L))
         assertFalse(state.lockRequested)
-        // 迟到的旧状态（seq 更小）必须丢弃：否则一条晚到的 unlocked 能把之后的 locked 抹掉。
-        assertFalse(state.onPeerLockState(locked = true, seq = 4L))
-        assertFalse(state.lockRequested)
+        // 宿主重启会把 seq 打回 1：这是**新实例**的第一条状态，必须接受 ——
+        // 按「更大」判会把锁屏画面下的「已锁屏」丢掉（NYCD-322 实测）。
+        assertTrue(state.onPeerLockState(locked = true, seq = 1L))
+        assertTrue(state.lockRequested)
+        // 同一个 seq 的重传仍然丢弃。
+        assertFalse(state.onPeerLockState(locked = false, seq = 1L))
+        assertTrue(state.lockRequested)
     }
 
     @Test

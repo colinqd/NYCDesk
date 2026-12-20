@@ -159,10 +159,13 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
      * 三条规矩：
      *   1. **只有 unlocked 能清 lockRequested**：出帧多少秒都不算（那条路会撒谎）；
      *   2. 幂等：同一个值重复推送不改界面、不重新弹提示条（轮询兜底会反复报同一个值）；
-     *   3. seq 单调：迟到的旧状态直接丢（回包乱序时不能让「已锁屏」被一条旧 unlocked 抹掉）。
+     *   3. seq 去重按「不重复」而不是「更大」：seq 只在一个宿主实例内单调，宿主重启会从 1
+     *      重新数，而 lastPeerLockSeq 跨会话保留 —— 按「更大」判会把新实例的第一条状态丢掉
+     *      （NYCD-322 实测：重启宿主后画面明明是锁屏，按钮却写着可控制）。
+     *      同一连接内 TCP 保序，所以「迟到的旧帧」只可能来自上一个实例，按重复丢弃即可。
      */
     fun onPeerLockState(locked: Boolean, seq: Long): Boolean {
-        if (seq <= lastPeerLockSeq) return false
+        if (seq == lastPeerLockSeq) return false
         lastPeerLockSeq = seq
         if (peerLocked == locked) return false
         peerLocked = locked

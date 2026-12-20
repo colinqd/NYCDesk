@@ -67,7 +67,7 @@ const (
 	// MsgPrivacyScreenAck PRIVACY_SCREEN_ACK：隐私遮罩的实际状态（含「遮罩没能从捕获里排除」的降级标记）（id=18）
 	MsgPrivacyScreenAck MsgID = 18
 
-	// MsgLockState LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）（id=19）
+	// MsgLockState LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）。seq 只在一个宿主实例内单调：宿主重启会归零，客户端必须把新实例的第一条当作新鲜状态（id=19）
 	MsgLockState MsgID = 19
 
 	// MsgUnlock UNLOCK：用远端口令解锁被控端会话（被控端经 SYSTEM 助手服务在登录界面上输入）（id=20）
@@ -259,7 +259,7 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgLockScreenAck:           {ID: MsgLockScreenAck, Name: "lock_screen_ack", Namespace: "session", Direction: "both", Encoding: "json", Doc: "LOCK_SCREEN_ACK：锁屏结果（ok=false 时带错误码与 LockWorkStation 的 GetLastError）"},
 	MsgPrivacyScreen:           {ID: MsgPrivacyScreen, Name: "privacy_screen", Namespace: "session", Direction: "both", Encoding: "json", Doc: "PRIVACY_SCREEN：显示/撤掉被控端的隐私遮罩（本机屏幕全黑，远端画面不受影响）"},
 	MsgPrivacyScreenAck:        {ID: MsgPrivacyScreenAck, Name: "privacy_screen_ack", Namespace: "session", Direction: "both", Encoding: "json", Doc: "PRIVACY_SCREEN_ACK：隐私遮罩的实际状态（含「遮罩没能从捕获里排除」的降级标记）"},
-	MsgLockState:               {ID: MsgLockState, Name: "lock_state", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）"},
+	MsgLockState:               {ID: MsgLockState, Name: "lock_state", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）。seq 只在一个宿主实例内单调：宿主重启会归零，客户端必须把新实例的第一条当作新鲜状态"},
 	MsgUnlock:                  {ID: MsgUnlock, Name: "unlock", Namespace: "session", Direction: "both", Encoding: "json", Doc: "UNLOCK：用远端口令解锁被控端会话（被控端经 SYSTEM 助手服务在登录界面上输入）"},
 	MsgUnlockAck:               {ID: MsgUnlockAck, Name: "unlock_ack", Namespace: "session", Direction: "both", Encoding: "json", Doc: "UNLOCK_ACK：解锁结果（成功 / 口令被拒 / 非锁屏态 / 执行端不可用 必须能区分）"},
 	MsgUnlockServiceGet:        {ID: MsgUnlockServiceGet, Name: "unlock_service_get", Namespace: "session", Direction: "both", Encoding: "json", Doc: "UNLOCK_SERVICE_GET：查被控端的远程解锁开关真值（客户端设置页/锁屏解锁面板打开时都先问这一条）"},

@@ -284,6 +284,8 @@ ControlRequest ParseServiceArgs(const std::vector<std::string>& args) {
       request.console = true;
     } else if (item == "--exe" && request.command == ControlCommand::Install && index + 1 < args.size()) {
       request.exe_path = args[++index];
+    } else if (item == "--diag" && request.command == ControlCommand::Helper) {
+      request.unlock_probe = true;
     } else if (item == "--session" && index + 1 < args.size()) {
       if (!ParseSession(args[index + 1], &request.session_id)) {
         return Invalid("--session 必须是 0..65535 的整数");

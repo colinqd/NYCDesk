@@ -49,19 +49,49 @@ Status ReadFrameFromPipe(HANDLE pipe, std::vector<std::uint8_t>* frame, std::uin
 // 写一整帧（一次写不完就返回 IoError：帧很小，部分写在本地管道上意味着链路已坏）。
 Status WriteFrameToPipe(HANDLE pipe, ByteSpan frame);
 
-// 会话锁状态：WTSSessionInfoEx 的 SessionFlags 是唯一权威回答（事件日志取决于审计策略、
-// LockApp 可能常驻、安全桌面是否可见靠眼睛）。返回 false = 查不到，**不是**「未锁」。
+// 会话锁状态：两条现场事实的组合判据（见 session_lock_win.cpp 文件头）。
+// **不**用 WTSSessionInfoEx 的 SessionFlags 当判据：本机实测它在锁屏与解锁两种状态下
+// 都读到 0（而 WTS_SESSIONSTATE_LOCK 恰好是 0），那个字段恒报「已锁」。
+// 返回 false = 查不到，**不是**「未锁」；*detail 是证据原文（进了 helper 日志）。
 bool IsSessionLocked(int session_id, bool* locked, std::string* detail);
 
+// 目标会话里 LogonUI.exe 是否存活：口令框（安全桌面）是否已经出来的唯一可靠信号。
+// 返回 false = 探测本身失败（进程表读不到），*running 保持 false。
+bool IsLogonUIRunning(int session_id, bool* running, std::string* detail);
+
+// 当前线程的输入桌面名（UOI_NAME）。返回 false = 打不开输入桌面。
+bool QueryInputDesktopName(std::string* name, std::string* detail);
+
+// 把本线程绑到一个**确认是 Winlogon 的输入桌面**：输入桌面已经是它就直接用；不是时钟锁屏
+// 那种 Default 桌面就先显式打开安全桌面并 SwitchDesktop 切过去。失败返回 nullptr。
+// 成功时调用方负责 CloseDesktop（线程桌面已绑定，句柄可以留着也可以关）。
+// **只有会话内的助手能调用**：宿主/服务进程看不到目标会话的 winsta0。
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name);
+
+// 助手诊断落盘（`%ProgramData%\NYCDesk\NYCDeskInput\helper-<session>.log`，追加写）。
+// 只允许会话号/桌面名/错误码这类非秘密信息 —— 口令永远不进它。
+void AppendHelperLog(int session_id, std::string_view text);
+
 // 在**目标会话**里以 SYSTEM 起助手进程，口令经匿名管道交给它（绝不进命令行、不落盘）。
-// 返回助手退出码（0 成功 / 2 口令被拒或无法判定 / 3 非锁屏态 / 4 权限或桌面不可用），
-// -1 = 进程起不来（权限、路径、CreateProcessAsUser 失败）。
+// 返回助手退出码：
+//   0 成功 / 2 口令被拒或输入没到达口令框 / 3 目标会话不是锁屏态（没有 LogonUI，也没在安全桌面上）
+//   4 权限或桌面不可用（OpenInputDesktop / SetThreadDesktop 失败）
+//   6 锁着但这一侧面拿不到安全桌面（OpenDesktop(Winlogon) / SwitchDesktop 失败）
+//  -1 = 进程起不来（权限、路径、CreateProcessAsUser 失败）。
+// 3 与 6 分开是刻意的：前者是「不需要解锁」，后者是「该解锁但我到不了那个桌面」，
+// 运维/客户端对两者的下一步动作完全不同（NYCD-322：两者都退 3，现场无法区分）。
 int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::string& password,
                        std::uint32_t timeout_ms);
 
 // 助手进程入口（同一个 exe 的 `helper --session N`）：从 stdin 读口令，在锁屏安全桌面上输入，
 // 轮询到解锁或超时。**任何情况下都不打印口令**。
 int RunUnlockHelper(int session_id);
+
+// 助手只诊断不注入的入口（`helper --session N --diag`）：把现场证据打到 stdout 与
+// helper-<session>.log，退出码同 RunUnlockHelper 的语义（0 = 现在可以解锁）。
+// 为什么要有它：这条链路只有真机上锁屏时才成立，没有一条「不注入就能重跑取证」的入口，
+// 每次复现都得真的锁一次屏幕。
+int RunUnlockProbe(int session_id);
 
 // 把助手进程投放进目标会话（CreateProcessAsUser + TokenSessionId + 显式桌面）。
 // 成功时 *process 已填好，调用方负责 WaitForSingleObject/CloseHandle；stdin 可为 nullptr

@@ -6,6 +6,10 @@
 //     此时 OpenInputDesktop 依然能成功，但落点已经不是登录框；
 //   * 目标会话不是活动会话 —— 多会话机器上会把字符打到别人的桌面；
 //   * 并发注入者 —— 两个来源同时打字，字符会交错。
+//
+// 「锁着」的证据只有两条现场事实（见 session_lock_win.cpp 文件头）：LogonUI 存活、
+// 或者输入桌面已经叫 Winlogon。WTSSessionInfoEx 的 SessionFlags 不用 —— 它的实测记录
+// 互相矛盾（NYCD-322 两种状态都读到 0；本批解锁态读到 1），只留作日志证据。
 
 #include "nycdesk/unlock/inject_guard.hpp"
 
@@ -38,14 +42,32 @@ InjectRefusal EvaluateInjectPreconditions(const InjectPreconditions& facts) noex
   if (facts.injector_busy) {
     return InjectRefusal::InjectorBusy;
   }
-  if (!facts.session_locked) {
+  // 两条锁态证据都不成立 = 未锁屏：此时字符会进用户自己的窗口。
+  if (!facts.logonui_alive && !IsSecureDesktopName(facts.desktop_name)) {
     return InjectRefusal::SessionNotLocked;
   }
   if (!IsSecureDesktopName(facts.desktop_name)) {
+    // 锁着，但这一侧看到的桌面不是 Winlogon（时钟锁屏的输入桌面就是 Default）。
+    // 键鼠注入没有「切过去再打字」这一层，所以照样拒绝。
     return InjectRefusal::DesktopNotSecure;
   }
   if (facts.target_session < 0 || facts.target_session != facts.active_session) {
     return InjectRefusal::SessionNotActive;
+  }
+  return InjectRefusal::None;
+}
+
+InjectRefusal EvaluateUnlockPreconditions(const UnlockPreconditions& facts) noexcept {
+  if (facts.injector_busy) {
+    return InjectRefusal::InjectorBusy;
+  }
+  if (facts.target_session < 0 || facts.target_session != facts.active_session) {
+    return InjectRefusal::SessionNotActive;
+  }
+  // 没有 LogonUI = 没有安全桌面 = 不需要（也不能）解锁。锁屏与 LogonUI 启动之间有几百毫秒的
+  // 空窗，那段时间里如实说「未锁屏」比猜一个「锁着」安全。
+  if (!facts.logonui_alive) {
+    return InjectRefusal::SessionNotLocked;
   }
   return InjectRefusal::None;
 }

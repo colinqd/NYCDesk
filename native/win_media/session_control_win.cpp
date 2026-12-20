@@ -249,8 +249,13 @@ struct LockWatch {
 // terminate 一条还活着的线程。走进程级泄漏，线程与窗口跟进程一起被 OS 收掉。
 LockWatch& g_watch = *new LockWatch();
 
-// 读一次「此刻这台机器的会话是不是锁着」。WTSSessionInfoEx 的 SessionFlags 是唯一权威回答：
-// 事件日志要看审计策略、LockApp 进程可能常驻、安全桌面是否在显示要靠眼睛——都不适合当判据。
+// 读一次「此刻这台机器的会话是不是锁着」。
+//
+// 判据只有一份（unlock_service 的平台层，session_lock_win.cpp）：LogonUI 存活 / 输入桌面
+// 已经叫 Winlogon。**不再**读 WTSSessionInfoEx 的 SessionFlags —— 它的实测记录互相矛盾
+// （NYCD-322 两种状态都读到 0；本批解锁态读到 1），只留作日志证据。
+// 通知（WM_WTSSESSION_CHANGE）仍然是快路径，但初始值与轮询兜底都必须问同一个判据：
+// 否则「宿主说锁着」和「助手说没锁」会同时成立（NYCD-322）。
 bool QuerySessionLocked(bool* locked, DWORD* os_error) {
   const DWORD session_id = WTSGetActiveConsoleSessionId();
   if (session_id == 0xFFFFFFFF) {
@@ -259,24 +264,9 @@ bool QuerySessionLocked(bool* locked, DWORD* os_error) {
     }
     return false;
   }
-  PWTSINFOEXW info = nullptr;
-  DWORD bytes = 0;
-  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, WTSSessionInfoEx,
-                                   reinterpret_cast<LPWSTR*>(&info), &bytes)) {
-    if (os_error != nullptr) {
-      *os_error = GetLastError();
-    }
-    return false;
-  }
-  bool known = false;
-  if (info != nullptr && info->Level == 1) {
-    *locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
-    known = true;
-  }
-  if (info != nullptr) {
-    WTSFreeMemory(info);
-  }
-  if (!known) {
+  std::string detail;
+  if (!unlock::IsSessionLocked(static_cast<int>(session_id), locked, &detail)) {
+    // 证据链断了（进程表读不到）：不猜。会话层据此保持「不自动复原」而不是谎报解锁。
     if (os_error != nullptr) {
       *os_error = ERROR_INVALID_DATA;
     }
