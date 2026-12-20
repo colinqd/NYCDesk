@@ -12,6 +12,8 @@
 
 #include "session_control_win.hpp"
 
+#include "nycdesk/unlock/auto_unlock.hpp"
+#include "nycdesk/unlock/auto_unlock_win.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
 #include "nycdesk/unlock/lock_screen.hpp"
 #include "nycdesk/unlock/platform.hpp"
@@ -35,6 +37,14 @@
 namespace nycdesk {
 namespace platform {
 namespace {
+
+// 解锁互斥：手动与自动两条路径共用这一把。只覆盖**宿主发起**的两次解锁——它们最终走同一条
+// 助手管道，交错起来就是同一个口令被拆成两截打进登录框。
+//
+// **不覆盖**锁屏画面里用户的按键：那走共享段输入环 → 锁屏助手自己的 SendInput
+// （unlock_service/src/lock_helper_win.cpp），与自动助手**不共享**注入槽，所以「自动注入旧口令 +
+// 用户同时打字」仍可能交错。要挡住它需要服务侧的「自动注入进行中」仲裁位，属下一批。
+std::mutex g_unlock_gate;
 
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
 constexpr wchar_t kOverlayTitle[] = L"NYCDesk 隐私屏";
@@ -464,6 +474,84 @@ class WinSessionControl final : public session::SessionControlBackend {
   // 那个桌面也没有 SYSTEM 令牌。宿主在这里能做的最有价值的事，是**把口令锁在一条已经
   // 认证过的本机管道里**（HMAC + 管道 ACL + 会话令牌校验），并且如实翻译结论。
   session::UnlockResult UnlockSession(const std::string& password, std::string* detail) override {
+    // 手动解锁与自动解锁共用一把进程级闸门：两条路径最终都是「在安全桌面上 SendInput」，
+    // 交错起来就是同一个口令被拆成两截打进登录框。**用 try_lock 而不是阻塞等**：
+    // 等自动尝试（最坏 30 s）会把会话线程卡住，主控端看到的是画面/输入全停。
+    std::unique_lock<std::mutex> gate(g_unlock_gate, std::try_to_lock);
+    if (!gate.owns_lock()) {
+      SetDetail(detail, "已有一次解锁正在进行（自动或手动），请稍后重试");
+      // Busy 而不是 Failed：这次没有真的执行，不能让自动解锁把它记成一次失败。
+      return session::UnlockResult::Busy;
+    }
+    return UnlockSessionLocked(password, detail);
+  }
+
+  session::UnlockServiceState QueryUnlockService() override {
+    const unlock::ServiceStatusInfo info = unlock::QueryServiceState(unlock::kServiceName);
+    session::UnlockServiceState state;
+    state.installed = info.state != unlock::ServiceState::NotInstalled;
+    state.running = info.state == unlock::ServiceState::Running;
+    // 可用 = 在跑 + 有交互会话。服务在跑但没人登录时，解锁无处落地，如实说。
+    state.available = state.running && unlock::UnlockTargetSession() >= 0;
+    state.reason = info.reason;
+    if (state.running && !state.available) {
+      state.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
+    }
+    return state;
+  }
+
+  Status SetUnlockServiceEnabled(bool enabled, session::UnlockServiceState* state) override {
+    session::UnlockServiceState local;
+    session::UnlockServiceState* out = state != nullptr ? state : &local;
+    *out = session::UnlockServiceState{};
+    unlock::ServiceStatusInfo info;
+    const Status status = enabled ? unlock::StartService(unlock::kServiceName, &info)
+                                  : unlock::StopService(unlock::kServiceName, &info);
+    out->installed = info.state != unlock::ServiceState::NotInstalled;
+    out->running = info.state == unlock::ServiceState::Running;
+    out->available = out->running && unlock::UnlockTargetSession() >= 0;
+    out->reason = info.reason;
+    return status;
+  }
+
+
+  session::LockScreenChannel* lock_screen() override { return unlock::LockScreenChannelInstance(); }
+
+  // 自动解锁（功能 2）：三次转发。事实与动作都在解锁库里，平台层只把「服务此刻能不能
+  // 执行一次解锁」这个本层才知道的值传进去（见 nycdesk/unlock/auto_unlock_win.hpp 的理由）。
+  session::AutoUnlockState QueryAutoUnlock() override {
+    return unlock::QueryStoredAutoUnlockState(QueryUnlockService().available, nullptr);
+  }
+
+  session::UnlockResult AutoUnlockSession(std::string* detail) override {
+    using namespace session;
+    std::string password;
+    const Status loaded = unlock::LoadStoredAutoUnlockPassword(&password, detail);
+    if (!IsOk(loaded)) {
+      // NotFound = 没开/没学过：这是「不该试」，与服务坏掉要分开。
+      return loaded == Status::NotFound ? UnlockResult::Disabled : UnlockResult::Failed;
+    }
+    // 与手动解锁共用同一把闸门，且不阻塞：手动那次正在进行时，这轮自动尝试直接跳过，
+    // 不排队（排队会让「用户已经在输密码」之后又冒出一次自动注入）。
+    std::unique_lock<std::mutex> gate(g_unlock_gate, std::try_to_lock);
+    if (!gate.owns_lock()) {
+      unlock::ZeroizeString(&password);
+      SetDetail(detail, "手动解锁正在进行，自动尝试已跳过");
+      // Busy：跳过不是失败，策略不会把它算进「连续失败」的预算。
+      return UnlockResult::Busy;
+    }
+    const UnlockResult result = UnlockSessionLocked(password, detail);
+    // 明文只活到这一行为止：注入那一步已经把它送进管道，这里不再需要它。
+    unlock::ZeroizeString(&password);
+    return result;
+  }
+
+  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail) override {
+    return unlock::LearnAutoUnlockPasswordToStore(password, detail);
+  }
+
+ private:
+  session::UnlockResult UnlockSessionLocked(const std::string& password, std::string* detail) {
     using namespace session;
     if (password.empty()) {
       SetDetail(detail, "口令为空");
@@ -501,37 +589,6 @@ class WinSessionControl final : public session::SessionControlBackend {
     return TranslateUnlockResult(result, detail);
   }
 
-  session::UnlockServiceState QueryUnlockService() override {
-    const unlock::ServiceStatusInfo info = unlock::QueryServiceState(unlock::kServiceName);
-    session::UnlockServiceState state;
-    state.installed = info.state != unlock::ServiceState::NotInstalled;
-    state.running = info.state == unlock::ServiceState::Running;
-    // 可用 = 在跑 + 有交互会话。服务在跑但没人登录时，解锁无处落地，如实说。
-    state.available = state.running && unlock::UnlockTargetSession() >= 0;
-    state.reason = info.reason;
-    if (state.running && !state.available) {
-      state.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
-    }
-    return state;
-  }
-
-  Status SetUnlockServiceEnabled(bool enabled, session::UnlockServiceState* state) override {
-    session::UnlockServiceState local;
-    session::UnlockServiceState* out = state != nullptr ? state : &local;
-    *out = session::UnlockServiceState{};
-    unlock::ServiceStatusInfo info;
-    const Status status = enabled ? unlock::StartService(unlock::kServiceName, &info)
-                                  : unlock::StopService(unlock::kServiceName, &info);
-    out->installed = info.state != unlock::ServiceState::NotInstalled;
-    out->running = info.state == unlock::ServiceState::Running;
-    out->available = out->running && unlock::UnlockTargetSession() >= 0;
-    out->reason = info.reason;
-    return status;
-  }
-
-
-  session::LockScreenChannel* lock_screen() override { return unlock::LockScreenChannelInstance(); }
- private:
   // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
   // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
   static session::UnlockResult TranslateUnlockResult(const unlock::ClientResult& result,

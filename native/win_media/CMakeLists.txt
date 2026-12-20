@@ -119,6 +119,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/peer_session.cpp
   # schema_rev 12：锁屏/隐私遮罩的会话级状态机（平台后端由 host 壳注入）。
   ${NYCDESK_COMMON_DIR}/src/session/session_control.cpp
+  # 功能 2（自动解锁）的触发策略：host 壳直接调它，少这行就是 MSVC 上的 LNK2019
+  # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/session/auto_unlock.cpp
   # schema_rev 29（COL-255）：被控端外放静音的协议翻译。host 壳直接调它，少这行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/session/host_mute.cpp
   # schema_rev 29（COL-255）：主控端播放的抖动缓冲与状态机（FFI 与用例都链它们）。

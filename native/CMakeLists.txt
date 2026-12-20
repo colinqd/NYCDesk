@@ -221,6 +221,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/audio_playback_test.cpp
   # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
   ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
+  # 功能 2（自动解锁）的触发策略：一次锁屏只试一次、远端锁屏不自动撤销、进程内预算。
+  ${NYCDESK_TEST_DIR}/session_auto_unlock_test.cpp
   # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
   ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
   # schema_rev 30（NYCD-234）：文件管理器的路径边界（.. 逃逸 / 符号链接跳出）+ 分页 + 错误码。
@@ -415,6 +417,8 @@ set(NYCDESK_TEST_SUITES
     text_mask
     region_filter
     session_control
+    # 功能 2（自动解锁）触发策略：前缀即过滤词，拼错 = 一条都没跑。
+    session_auto_unlock
     file_transfer
     # 文件管理器（schema_rev 30）：用例名前缀即过滤词，拼错 = 一条都没跑。
     file_browse
@@ -595,7 +599,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 
 # 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
-foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard unlock_lock_share)
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard unlock_lock_share unlock_auto_unlock)
   add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
 endforeach()
 

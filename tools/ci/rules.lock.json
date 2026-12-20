@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b1e73a77e4ab1e52",
-          "value": 27348,
-          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
+          "digest": "bb28eb11dd6a630e",
+          "value": 27542,
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "abs_headroom": {
-          "digest": "0e78437805639c14",
-          "value": 780,
-          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
+          "digest": "83eaf4dc5e19bcbe",
+          "value": 652,
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "c4e31ff8be0c44d6",
-          "value": 26568,
-          "why": "NYCD-312 合并 origin/main（#96 relay_pair_budget 夹具修复）后总 token 变化，刷新 dup 基线；阈值与断言未改"
+          "digest": "8f0b4c9b5e5e15ea",
+          "value": 26890,
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "files": {
-          "digest": "df4011e630c0cda9",
-          "value": 1299,
-          "why": "NYCD-304 并入 main（R-18 tools/ci 重构）后重锚 dup 基线"
+          "digest": "8c144858bb5ea1a9",
+          "value": 1307,
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "67b7e3ee74818fb3",
-          "value": "6e4e38a22ab0c2c45fab333f66bdaed82c0f56685a9dc93dddceb95ab521e5ee",
-          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
+          "digest": "a267d18108c60861",
+          "value": "0ff4a9128c4c4a4e664b3ab2af224614d3f83f02565130059ea7a2f8beea4a02",
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d4ebc23f0581bbb9",
-          "value": 1823223,
-          "why": "NYCD-312 人审两条：MainActivity 帧尺寸变化时重置上报闸门 + ViewportStabilityTest 补帧先到/ack 后到用例、删失效 detekt 条目（282）；测试代码变动使 dup 实测 26568/cap 27348/headroom 780 刷新基线"
+          "digest": "0b7926b4de4f0b53",
+          "value": 1836149,
+          "why": "合并 origin/main(#97) 后重跑门禁并按合并树刷新 dup 基线（26890 tokens / digest 0ff4a9128c4c）；阈值未变，cap 仍为比例制实测值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

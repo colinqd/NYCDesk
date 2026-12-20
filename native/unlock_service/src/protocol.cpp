@@ -58,12 +58,13 @@ std::uint64_t ReadU64(const std::uint8_t* p) {
 bool IsRequestKind(Kind kind) {
   return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse ||
          kind == Kind::Unlock || kind == Kind::Hello || kind == Kind::StartLockScreen ||
-         kind == Kind::StopLockScreen;
+         kind == Kind::StopLockScreen || kind == Kind::GetCaps;
 }
 
 bool IsResponseKind(Kind kind) {
   return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck ||
-         kind == Kind::UnlockAck || kind == Kind::HelloAck || kind == Kind::LockScreenAck;
+         kind == Kind::UnlockAck || kind == Kind::HelloAck || kind == Kind::LockScreenAck ||
+         kind == Kind::CapsAck;
 }
 
 // 把「头 + 载荷 + MAC」拼成一帧。载荷内容由调用方先写进 scratch。
@@ -324,6 +325,9 @@ Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std
     body.assign(request.client_nonce.begin(), request.client_nonce.end());
   } else if (request.kind == Kind::StartLockScreen) {
     if (!EncodeLockScreenStartBody(request.lock_screen, &body)) return Status::InvalidArgument;
+  } else if (request.kind == Kind::GetCaps) {
+    // 请求没有载荷：能力是服务端的事实，不接受宿主「点菜」。
+    body.clear();
   }
   return Seal(key, request.kind, request.seq, MakeSpan(body.data(), body.size()), out);
 }
@@ -338,6 +342,9 @@ Status EncodeResponse(const HmacKey& key, const Response& response, std::vector<
     // 都会让「证明」与「诊断信息」混在一起，而前者是安全边界上的东西。
     body.insert(body.end(), response.server_nonce.begin(), response.server_nonce.end());
     body.insert(body.end(), response.proof.begin(), response.proof.end());
+  } else if (response.kind == Kind::CapsAck) {
+    // 能力应答同样不带文案：它是给机器判定的，写成字符串只会多一份要解析的格式。
+    PushU32(&body, response.caps);
   } else {
     body.push_back(static_cast<std::uint8_t>(response.status));
     body.push_back(static_cast<std::uint8_t>(response.detail.size()));
@@ -388,6 +395,9 @@ Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out) {
     case Kind::StopLockScreen:
       if (!IsEmpty(parsed.body)) return Decoded{Reject::Malformed};
       break;
+    case Kind::GetCaps:
+      if (!IsEmpty(parsed.body)) return Decoded{Reject::Malformed};
+      break;
     default:
       return Decoded{Reject::BadKind};
   }
@@ -413,6 +423,14 @@ Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out) {
     std::copy(parsed.body.data, parsed.body.data + kNonceBytes, response.server_nonce.begin());
     std::copy(parsed.body.data + kNonceBytes, parsed.body.data + kNonceBytes * 2,
               response.proof.begin());
+    *out = response;
+    return Decoded{};
+  }
+  if (parsed.kind == Kind::CapsAck) {
+    if (parsed.body.size != 4) {
+      return Decoded{Reject::Malformed};
+    }
+    response.caps = ReadU32(parsed.body.data);
     *out = response;
     return Decoded{};
   }

@@ -181,6 +181,63 @@ Map<String, Object?>? parseUnlockJson(String output) {
   return null;
 }
 
+/// 自动解锁（功能 2）的事实。三个维度分开：开关、学没学到、此刻能不能真解锁。
+///
+/// 为什么不能合成一个 bool：`enabled=true, learned=false` 是「待学习」，用户要去做一次
+/// 手动远程解锁；`enabled=true, learned=true, available=false` 是「服务没跑」，用户要
+/// 去打开服务。两种情形的下一步动作完全不同，合成一个值之后界面只能说「不可用」。
+class AutoUnlockStatus {
+  const AutoUnlockStatus({
+    required this.enabled,
+    required this.learned,
+    required this.available,
+    this.reason,
+  });
+
+  final bool enabled;
+  final bool learned;
+  final bool available;
+
+  /// ctl 给的原因（原样显示：它已经是给人看的一句话）。
+  final String? reason;
+
+  /// 设置页那一行的状态词。**不出现任何密码提示**：设置页只有开关与这一行。
+  String get label {
+    if (!enabled) {
+      return '已关闭';
+    }
+    if (!learned) {
+      return '待学习';
+    }
+    return available ? '已学习' : '已学习（服务未运行）';
+  }
+
+  /// 开启之后还需要用户做的事（为空 = 什么都不用做）。
+  String get hint {
+    if (!enabled) {
+      return '';
+    }
+    if (!learned) {
+      return '下一次用主控端手动解锁成功后，宿主会把这次的口令加密记下来；失败不会保存。';
+    }
+    if (!available) {
+      return '远程解锁服务没在运行：打开上面的「接受远程解锁请求」后自动解锁才会生效。';
+    }
+    return '';
+  }
+}
+
+class AutoUnlockResult {
+  const AutoUnlockResult({required this.status, this.message});
+
+  final AutoUnlockStatus status;
+
+  /// 失败原因（成功时为 null）。
+  final String? message;
+
+  bool get ok => message == null;
+}
+
 /// 远程解锁服务的查询与启停（不弹 UAC，权限在安装时授予）。
 class UnlockServiceControl {
   UnlockServiceControl({
@@ -308,6 +365,80 @@ class UnlockServiceControl {
       status: status,
       needsAdmin: result.code == kUnlockExitNeedsAdmin,
       message: status.reason ?? '$action远程解锁服务失败（退出码 ${result.code}）',
+    );
+  }
+
+  /// 自动解锁的开关与状态（功能 2）。
+  ///
+  /// 为什么和上面的服务开关分成两条命令：服务开关动的是 SCM，而这一条动的是用户自己的
+  /// 凭据文件。服务没装/没跑时，用户仍然要能打开或关闭自动解锁 —— 只是它暂时不生效。
+  Future<AutoUnlockStatus> queryAutoUnlock() async {
+    if (!_isWindows) {
+      return const AutoUnlockStatus(
+        enabled: false,
+        learned: false,
+        available: false,
+        reason: '仅 Windows 提供自动解锁',
+      );
+    }
+    final CommandResult result = await _run(<String>[
+      'auto-unlock',
+      'status',
+      '--json',
+    ]);
+    return _autoUnlockStatus(result);
+  }
+
+  /// 打开/关闭自动解锁。关掉**不删**已学到的密文（用户 2026-12-19 口径：重开不要求重学）。
+  Future<AutoUnlockResult> setAutoUnlock(bool enabled) async {
+    if (!_isWindows) {
+      return const AutoUnlockResult(
+        status: AutoUnlockStatus(
+          enabled: false,
+          learned: false,
+          available: false,
+          reason: '仅 Windows 提供自动解锁',
+        ),
+        message: '仅 Windows 提供自动解锁',
+      );
+    }
+    final CommandResult result = await _run(<String>[
+      'auto-unlock',
+      enabled ? 'on' : 'off',
+      '--json',
+    ]);
+    final AutoUnlockStatus status = _autoUnlockStatus(result);
+    if (result.code == kUnlockExitOk) {
+      return AutoUnlockResult(status: status);
+    }
+    // 旧 ctl（不认这条子命令）与真正的写入失败必须分开说：前者要去重新安装组件，
+    // 后者多半是文件权限/磁盘。判据是「有没有一行合法 JSON」。
+    final String message = status.reason ??
+        (parseUnlockJson(result.output) == null
+            ? '当前解锁服务组件较旧（ctl 不认识 auto-unlock），请重新安装解锁服务'
+            : '保存自动解锁开关失败（退出码 ${result.code}）');
+    return AutoUnlockResult(status: status, message: message);
+  }
+
+  AutoUnlockStatus _autoUnlockStatus(CommandResult result) {
+    final Map<String, Object?>? json = parseUnlockJson(result.output);
+    if (json == null) {
+      // 没有 JSON = 这条命令没被这个 ctl 认出来（组件过旧）或进程没起来。
+      // 三种开关值一律按「关」报：危险的一侧是不开机。
+      return AutoUnlockStatus(
+        enabled: false,
+        learned: false,
+        available: false,
+        reason: result.code == -1
+            ? '找不到 $_ctlName'
+            : '当前解锁服务组件较旧（ctl 不认识 auto-unlock），请重新安装解锁服务',
+      );
+    }
+    return AutoUnlockStatus(
+      enabled: json['enabled'] == true,
+      learned: json['learned'] == true,
+      available: json['available'] == true,
+      reason: json['reason'] is String ? json['reason'] as String : null,
     );
   }
 

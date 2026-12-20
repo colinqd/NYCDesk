@@ -319,6 +319,18 @@ class ChannelImpl final : public session::LockScreenChannel {
     request.max_fps = 15;
     std::unique_ptr<PipeTransport> transport = CreateNamedPipeTransport(session_id);
     UnlockClient client(transport.get(), key_);
+    // 先问能力再发请求：旧服务（2026-12-05 那份）不认识 StartLockScreen，会直接断链，
+    // 现场只能看到黑屏 + 一句 IoError。
+    //
+    // 三种失败必须说三句话（服务没装/没起、服务忙、能力位真缺）；判据在
+    // ClassifyLockShareCaps 里，用纯逻辑单测钉住 —— 这段只在真锁屏时才走，
+    // 不抽出来就只能靠真机才能发现它写错。
+    std::uint32_t caps = 0;
+    const ClientResult caps_result = client.Caps(&caps, 3000);
+    const Status caps_status = ClassifyLockShareCaps(caps_result, caps, &last_error_);
+    if (!IsOk(caps_status)) {
+      return caps_status;
+    }
     const ClientResult result = client.StartLockScreen(request, kStartTimeoutMs);
     if (result.outcome != ClientOutcome::Ok) {
       last_error_ = result.detail;
