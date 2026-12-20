@@ -27,6 +27,12 @@ class CameraCanvasWiringTest {
 
     private val mainActivity: String = MainActivitySource.text
 
+    /**
+     * 两块录制器的状态机（R-16 第 2 步搬进 `capture/RecorderHost.kt`）。
+     * 「谁消费哪一路流」「销毁时两块都要收尾」的断言一部分落在这个文件里。
+     */
+    private val recorder: String = MainActivitySource.textOf("capture/RecorderHost.kt")
+
     @Test
     fun floatingCameraWindowIsGoneWithItsGeometry() {
         // 画面页那块浮动小窗：构造它的方法、保存它的字段、拖动与几何判据一起删。
@@ -100,9 +106,10 @@ class CameraCanvasWiringTest {
         assertTrue("摄像头浮窗必须提供截图按钮", mainActivity.contains("barButton(\"截图\")"))
         assertTrue("摄像头浮窗必须提供录像/停止按钮", mainActivity.contains("barButton(\"录像\")"))
         assertTrue("截图必须保存摄像头 TextureView 内容", mainActivity.contains("CameraScreenshotStore.save(this, bitmap)"))
-        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", mainActivity.contains("H264Mp4Recorder(") &&
-                mainActivity.contains("H264Mp4Recorder.Kind.CAMERA"))
-        assertTrue("录像帧必须来自摄像头第二路流", mainActivity.contains("cameraRecorder?.offer(frame)"))
+        // R-16 第 2 步：录制器本体搬进 capture/RecorderHost.kt，断言内容不变、读的文件换人。
+        assertTrue("录像必须使用摄像头 H.264 流封装 MP4", recorder.contains("H264Mp4Recorder(") &&
+                recorder.contains("H264Mp4Recorder.Kind.CAMERA"))
+        assertTrue("录像帧必须来自摄像头第二路流", mainActivity.contains("recorderHost.offerCamera(frame)"))
     }
 
     @Test
@@ -111,18 +118,22 @@ class CameraCanvasWiringTest {
             .substringBefore("sess.onFrame = {")
         val desktop = mainActivity.substringAfter("sess.onFrame = {")
             .substringBefore("videoPath.onFrame(frame)")
-        assertTrue("摄像头录像必须消费摄像头流", camera.contains("cameraRecorder?.offer(frame)"))
-        assertFalse("摄像头录像不得消费桌面流", desktop.contains("cameraRecorder?.offer(frame)"))
-        assertTrue("远程桌面录屏必须消费桌面流", desktop.contains("screenRecorder?.offer(frame)"))
-        assertFalse("远程桌面录屏不得消费摄像头流", camera.contains("screenRecorder?.offer(frame)"))
+        // R-16 第 2 步：投递口换成 recorderHost 的两个方法，断言含义不变（各消费各的流）。
+        assertTrue("摄像头录像必须消费摄像头流", camera.contains("recorderHost.offerCamera(frame)"))
+        assertFalse("摄像头录像不得消费桌面流", desktop.contains("recorderHost.offerCamera(frame)"))
+        assertTrue("远程桌面录屏必须消费桌面流", desktop.contains("recorderHost.offerScreen(frame)"))
+        assertFalse("远程桌面录屏不得消费摄像头流", camera.contains("recorderHost.offerScreen(frame)"))
     }
 
     @Test
     fun activityDestroyFinalizesBothIndependentRecorders() {
         val destroy = mainActivity.substringAfter("override fun onDestroy()")
             .substringBefore("super.onDestroy()")
-        assertTrue("Activity 销毁时必须停止桌面录屏", destroy.contains("screenRecorder?.stop()"))
-        assertTrue("Activity 销毁时必须停止摄像头录像", destroy.contains("cameraRecorder?.stop()"))
+        assertTrue("Activity 销毁时必须两块一起收尾", destroy.contains("recorderHost.stopAll()"))
+        // 收尾本体在 RecorderHost（R-16 第 2 步）：两块录制器各停一次，缺一个 MP4 就永远等不到发布。
+        val stopAll = recorder.substringAfter("fun stopAll()").substringBefore("}")
+        assertTrue("销毁收尾必须停摄像头录像", stopAll.contains("camera?.stop()"))
+        assertTrue("销毁收尾必须停桌面录屏", stopAll.contains("screen?.stop()"))
     }
 
     @Test

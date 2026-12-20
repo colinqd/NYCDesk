@@ -3,6 +3,7 @@ package com.nycdesk.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -88,7 +89,6 @@ import com.nycdesk.app.media.AndroidHostFrames
 import com.nycdesk.app.media.AudioPlaybackWatch
 import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.CameraPlayback
-import com.nycdesk.app.media.H264Mp4Recorder
 import com.nycdesk.app.media.CameraScreenshotStore
 import com.nycdesk.app.media.CaptureScope
 import com.nycdesk.app.media.DecoderSlot
@@ -188,6 +188,10 @@ import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
+import com.nycdesk.app.capture.CameraRecordUi
+import com.nycdesk.app.capture.RecorderHost
+import com.nycdesk.app.capture.RecorderInput
+import com.nycdesk.app.capture.RecorderUiHost
 import com.nycdesk.app.files.FileManagerPageController
 import com.nycdesk.app.files.FileManagerPageHost
 import com.nycdesk.app.files.FilePaneController
@@ -520,7 +524,42 @@ class MainActivity : Activity() {
     /** 桌面流的 SPS/PPS：录像的 avcC 要靠它，缺了就是「放不出来」的 MP4。 */
     private val desktopSets = com.nycdesk.app.protocol.ParameterSetCache()
     /** 桌面录屏器（null = 没在录）。 */
-    private var screenRecorder: com.nycdesk.app.media.H264Mp4Recorder? = null
+    // R-16 第 2 步：两块录制器（远端桌面 / 摄像头）的状态与起停搬进 `capture/RecorderHost`。
+    // 宿主能力同样用匿名对象转发（理由同第 1 步：不改类声明，detekt 基线才不会被记成"新告警"）。
+    private val recorderUiHost: RecorderUiHost = object : RecorderUiHost {
+        override val context: Context get() = this@MainActivity
+        override fun postUi(block: () -> Unit) {
+            runOnUiThread(block)
+        }
+        override fun showError(text: String) {
+            this@MainActivity.showError(text)
+        }
+        override fun toast(text: String, long: Boolean) {
+            Toast.makeText(this@MainActivity, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+        }
+        override fun requestKeyframe() {
+            this@MainActivity.requestKeyframe()
+        }
+        override fun screenInput(): RecorderInput? {
+            val size = remoteVideoSize ?: return null
+            val sets = desktopSets.snapshot() ?: return null
+            return RecorderInput(size, sets)
+        }
+        override fun cameraInput(): RecorderInput? {
+            if (!mediaSwitches.camera.isOn) return null
+            val size = cameraLastSize ?: return null
+            val sets = session?.cameraSets ?: return null
+            return RecorderInput(size, sets)
+        }
+        override fun renderCameraRecord(ui: CameraRecordUi) {
+            if (!::cameraRecordButton.isInitialized) return
+            cameraRecordButton.text = ui.text
+            cameraRecordButton.isEnabled = ui.enabled
+            cameraRecordButton.contentDescription = ui.description
+        }
+    }
+
+    private val recorderHost = RecorderHost(recorderUiHost)
     /** 会话期的部分唤醒锁：屏幕熄灭后 CPU 不许睡，否则心跳线程停摆、对端 9s 判死。 */
     private var sessionWakeLock: android.os.PowerManager.WakeLock? = null
 
@@ -542,8 +581,6 @@ class MainActivity : Activity() {
     private var cameraLastSize: VideoSize? = null
     private lateinit var cameraTitle: TextView
     private lateinit var cameraRecordButton: TextView
-    @Volatile private var cameraRecorder: H264Mp4Recorder? = null
-    @Volatile private var cameraRecordingToken: Any? = null
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -4803,47 +4840,6 @@ class MainActivity : Activity() {
         )
     }
 
-    /** 桌面录屏：开始 / 停止。 */
-    @Suppress("TooGenericExceptionCaught")
-    private fun toggleScreenRecording() {
-        val current = screenRecorder
-        if (current != null) {
-            if (current.isFinalizing) {
-                Toast.makeText(this, "上一段桌面录屏仍在封装，请稍候", Toast.LENGTH_SHORT).show()
-                return
-            }
-            current.stop()
-            Toast.makeText(this, "正在完成 MP4 封装…", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val size = remoteVideoSize
-        val sets = desktopSets.snapshot()
-        if (size == null || sets == null) {
-            // 参数集来自流内 SPS/PPS；没等到就主动要一颗 IDR，顺带把参数集带过来。
-            requestKeyframe()
-            showError("桌面画面或 H.264 参数集尚未就绪，已请求关键帧；画面更新后请再试")
-            return
-        }
-        try {
-            screenRecorder = H264Mp4Recorder(
-                this, size.width, size.height, sets.sps, sets.pps, H264Mp4Recorder.Kind.SCREEN,
-            ) { uri, error ->
-                runOnUiThread {
-                    screenRecorder = null
-                    if (error != null) showError(error)
-                    else Toast.makeText(this, "桌面录屏已保存：$uri", Toast.LENGTH_LONG).show()
-                }
-            }
-            // 录制从 GOP 中间开始时，第一帧必须是 IDR 才会入库——立刻向宿主要一颗，
-            // 不等下一个 GOP 边界（这条请求宿主按 stream_id 分派给桌面编码器）。
-            requestKeyframe()
-            Toast.makeText(this, "开始录制远端桌面", Toast.LENGTH_SHORT).show()
-        } catch (error: Throwable) {
-            screenRecorder = null
-            showError("无法开始录屏：${error.message ?: error.javaClass.simpleName}")
-        }
-    }
-
     @Suppress("TooGenericExceptionCaught") // MediaStore/IO 的平台异常统一转成可见错误；这里只做保存与提示。
     private fun captureCameraScreenshot() {
         if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
@@ -4869,60 +4865,13 @@ class MainActivity : Activity() {
         }, "nycdesk-camera-screenshot").start()
     }
 
-    @Suppress("TooGenericExceptionCaught") // MediaMuxer/MediaStore 的平台异常统一转换为可见错误。
-    private fun toggleCameraRecording() {
-        val current = cameraRecorder
-        if (current != null) {
-            current.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
-            updateCameraRecordButton()
-            Toast.makeText(this, "正在完成 MP4 文件封装…", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val size = cameraLastSize
-        val sets = session?.cameraSets
-        if (!mediaSwitches.camera.isOn || size == null || sets == null) {
-            showError("摄像头画面或 H.264 参数集尚未就绪，请等待画面稳定后再录像")
-            return
-        }
-        try {
-            val token = Any()
-            cameraRecordingToken = token
-            cameraRecorder = H264Mp4Recorder(
-                this, size.width, size.height, sets.sps, sets.pps, H264Mp4Recorder.Kind.CAMERA,
-            ) { uri, error ->
-                runOnUiThread {
-                    // 旧录像的异步封装回调不能清掉用户随后启动的新录像。
-                    if (cameraRecordingToken === token) {
-                        cameraRecordingToken = null
-                        cameraRecorder = null
-                        updateCameraRecordButton()
-                    }
-                    if (error != null) showError(error)
-                    else Toast.makeText(this, "摄像头录像已保存：$uri", Toast.LENGTH_LONG).show()
-                }
-            }
-            updateCameraRecordButton()
-            Toast.makeText(this, "开始录制摄像头视频（不含桌面画面和声音）", Toast.LENGTH_SHORT).show()
-        } catch (error: Throwable) {
-            cameraRecorder = null
-            cameraRecordingToken = null
-            updateCameraRecordButton()
-            showError("无法开始录像：${error.message ?: error.javaClass.simpleName}")
-        }
+    /** 桌面录屏 / 摄像头录像的起停都在 [RecorderHost]；这里只剩接线。 */
+    private fun toggleScreenRecording() {
+        recorderHost.toggleScreen()
     }
 
-    private fun updateCameraRecordButton() {
-        if (::cameraRecordButton.isInitialized) {
-            cameraRecordButton.text = when {
-                cameraRecorder?.isFinalizing == true -> "封装中…"
-                cameraRecorder != null -> "停止"
-                else -> "录像"
-            }
-            cameraRecordButton.isEnabled = cameraRecorder?.isFinalizing != true
-            cameraRecordButton.contentDescription = if (cameraRecorder == null) "开始摄像头录像" else "停止摄像头录像"
-        }
+    private fun toggleCameraRecording() {
+        recorderHost.toggleCamera()
     }
 
     private fun resetCameraWindow() {
@@ -5000,10 +4949,7 @@ class MainActivity : Activity() {
         cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
             cameraStartedAtMs = 0
-            cameraRecorder?.stop()
-            cameraRecorder = null
-            cameraRecordingToken = null
-            updateCameraRecordButton()
+            recorderHost.stopCamera()
             // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
             // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
             // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
@@ -5108,12 +5054,8 @@ class MainActivity : Activity() {
                         if (size.width > 0 && size.height > 0) {
                             val previousSize = cameraLastSize
                             cameraLastSize = size
-                            if (previousSize != null && previousSize != size && cameraRecorder != null) {
-                                cameraRecorder?.stop()
-                                cameraRecorder = null
-                                cameraRecordingToken = null
+                            if (recorderHost.onCameraSizeChanged(previousSize, size)) {
                                 runOnUiThread {
-                                    updateCameraRecordButton()
                                     Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -8250,13 +8192,13 @@ class MainActivity : Activity() {
         // View 决定「帧到不到控制页的画布上」。
         sess.onCameraFrame = { frame ->
             cameraShownFrames = sess.cameraFrames
-            cameraRecorder?.offer(frame)
+            recorderHost.offerCamera(frame)
             cameraPlayback.submit(frame)
         }
         sess.onFrame = { frame ->
             // 桌面流自己的参数集与录像（用户 2026-12-15：「远程画面里面的截图/录像必须是对远程桌面」）。
             desktopSets.observeAnnexB(frame.annexB)
-            screenRecorder?.offer(frame)
+            recorderHost.offerScreen(frame)
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
             videoPath.onFrame(frame)
@@ -10506,12 +10448,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         releaseSessionWakeLock()
         // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
-        cameraRecorder?.stop()
-        cameraRecorder = null
-        cameraRecordingToken = null
-        // 桌面录屏同样要收尾：Activity 没了录像线程还挂着的话，MP4 永远等不到发布。
-        screenRecorder?.stop()
-        screenRecorder = null
+        // 两块录制器都要收尾：Activity 没了录像线程还挂着的话，MP4 永远等不到发布。
+        recorderHost.stopAll()
         // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
