@@ -108,16 +108,17 @@ class SystemInputSink : public RequestHandler::Sink {
     facts.target_session = target_session_;
     facts.active_session = ActiveConsoleSession();
     // 探测失败 → logonui_alive 保持 false → 拒绝（安全侧默认）。
-    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, nullptr);
+    bool logonui_known = false;
+    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, &logonui_known, nullptr);
     facts.desktop_name = DesktopName(desktop_);
     const InjectRefusal refusal = EvaluateInjectPreconditions(facts);
     if (refusal != InjectRefusal::None) {
       // 拒绝路径必须留一行机读日志：没有它，下次还是查不出「谁在往哪打字」。
       std::fprintf(stderr,
-                   "inject_refused reason=%s target_session=%d active_session=%d desktop=%s logonui=%d\n",
+                   "inject_refused reason=%s target_session=%d active_session=%d desktop=%s logonui=%d known=%d\n",
                    InjectRefusalReason(refusal), facts.target_session, facts.active_session,
                    facts.desktop_name.empty() ? "?" : facts.desktop_name.c_str(),
-                   facts.logonui_alive ? 1 : 0);
+                   facts.logonui_alive ? 1 : 0, logonui_known ? 1 : 0);
       std::fflush(stderr);
       SetDetail(detail, InjectRefusalMessage(refusal));
     }
@@ -258,15 +259,22 @@ class SystemInputSink : public RequestHandler::Sink {
     UnlockPreconditions facts{};
     facts.target_session = target_session_;
     facts.active_session = ActiveConsoleSession();
-    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, nullptr);
+    std::string probe_detail;
+    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, &facts.logonui_known,
+                          &probe_detail);
     const InjectRefusal refusal = EvaluateUnlockPreconditions(facts);
     if (refusal != InjectRefusal::None) {
       // 机读一行：没有它，下次还是查不出「谁在往哪打字」。
       std::fprintf(stderr,
-                   "unlock_refused reason=%s target_session=%d active_session=%d logonui=%d\n",
+                   "unlock_refused reason=%s target_session=%d active_session=%d logonui=%d known=%d\n",
                    InjectRefusalReason(refusal), facts.target_session, facts.active_session,
-                   facts.logonui_alive ? 1 : 0);
+                   facts.logonui_alive ? 1 : 0, facts.logonui_known ? 1 : 0);
       std::fflush(stderr);
+      if (refusal == InjectRefusal::SessionNotLocked && !facts.logonui_known) {
+        // 「读不到」不是「没锁」：如实说不可判定，不把用户打发去本机键盘。
+        SetDetail(detail, "无法确认目标会话的锁屏态（LogonUI 探测未给出结论）：" + probe_detail);
+        return UnlockOutcome::Unavailable;
+      }
       SetDetail(detail, InjectRefusalMessage(refusal));
       return refusal == InjectRefusal::SessionNotLocked ? UnlockOutcome::NotLocked
                                                       : UnlockOutcome::Unavailable;

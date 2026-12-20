@@ -118,6 +118,15 @@ TEST(unlock_unlock_gate_ignores_desktop_name_but_needs_logonui) {
   UnlockPreconditions busy = ProperUnlock();
   busy.injector_busy = true;
   CHECK(EvaluateUnlockPreconditions(busy) == InjectRefusal::InjectorBusy);
+
+  // 「探测没给出结论」与「确定没锁」在判定层是同一个答案（不放行），但调用方必须能区分：
+  // 前者要回 Unavailable（不是「被控端未锁屏」），后者才是 NotLocked。
+  UnlockPreconditions unknown = ProperUnlock();
+  unknown.logonui_alive = false;
+  unknown.logonui_known = false;
+  CHECK(EvaluateUnlockPreconditions(unknown) == InjectRefusal::SessionNotLocked);
+  unknown.logonui_known = true;
+  CHECK(EvaluateUnlockPreconditions(unknown) == InjectRefusal::SessionNotLocked);
 }
 
 TEST(unlock_inject_guard_desktop_name_is_case_insensitive) {

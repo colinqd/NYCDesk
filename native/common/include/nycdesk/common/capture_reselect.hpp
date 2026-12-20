@@ -34,8 +34,9 @@ struct CaptureReselectPolicy {
 // （FaultBackoff::attempts()），健康取帧后会被清零。
 bool CaptureReselectDue(const CaptureReselectPolicy& policy, std::uint32_t attempts) noexcept;
 
-// 从头再探时的尝试顺序：阶梯原顺序（首选在前），但跳过 current —— 它刚刚重建后仍然失败。
-// current 不在阶梯里（例如锁屏共享的 LockScreen）时返回整条阶梯。
+// 从头再探时的尝试顺序：阶梯原顺序（首选在前），把 current 挪到**最后**一位。
+// 为什么不是「跳过 current」：WGC 与 DXGI 同时坏时会一直在两者之间振荡，GDI 永远轮不到
+// （人审 325 的 low）。把 current 留作最后一个候选，既不会反复试它，也不会让别的档缺席。
 std::vector<CaptureLevel> CaptureReselectOrder(const std::vector<CaptureLevel>& ladder,
                                                CaptureLevel current);
 

@@ -72,6 +72,15 @@ DPAPI 机器域、`%LOCALAPPDATA%\NYCDesk\auto-unlock.dat`、一次锁屏只试�
 
 ## 4. 已知边界：宿主没有通知能力时，按钮不自动复原
 
+宿主判锁态用的是**非提权**能读到的现场事实（`native/unlock_service/src/session_lock_win.cpp`）：
+前台窗口属于 `LockApp`/`LogonUI`（按 PID 比，不打开进程）。`OpenDesktop(Winlogon)` 与
+`ProcessIdToSessionId(SYSTEM 进程)` 实测对普通用户都被拒，所以宿主**没有**「目标会话里 LogonUI 存活」
+这一条 —— 它与 SYSTEM 侧的服务/助手可观测性不同，判据同源但证据不同。
+
+由此带来一条刻意的不对称：**「锁着」一次读数就上报，「没锁」要连续两次（≥1 个 500ms 周期）
+读数一致才上报**（`ReportCurrentLocked`）。刚点下锁屏、或刚输完密码的那一瞬间前台可能还是上一条窗口，
+一次读数不足以推翻通知推来的 `Locked`；而「锁着」是保守方向，早报无害。
+
 `lock_state` 是客户端判断「可以恢复控制了吗」的**唯一**可信信号。它会因为下列原因缺席：
 
 | 情况 | 宿主行为 | 客户端表现 |

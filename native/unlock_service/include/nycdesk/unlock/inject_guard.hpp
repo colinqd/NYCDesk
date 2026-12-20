@@ -45,6 +45,8 @@ struct InjectPreconditions {
 // 所以这里只判「有没有安全桌面」「是不是活动会话」「有没有并发注入者」。
 struct UnlockPreconditions {
   bool logonui_alive{false};
+  // 探测是否给出了结论。非提权调用方对 SYSTEM 进程判不了会话归属 → false（**不猜**）。
+  bool logonui_known{false};
   int target_session{-1};
   int active_session{-1};
   bool injector_busy{false};

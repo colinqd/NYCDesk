@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f148d491de993f27",
-          "value": 27600,
-          "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
+          "digest": "fbf71d99c4250007",
+          "value": 27628,
+          "why": "NYCD-323：人审 325 三条 low 处置（重探顺序改为当前级置末、助手日志独立子目录+收紧 ACL+重解析点拒绝+轮转、宿主轮询去抖）与新判据三条事实后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "abs_headroom": {
-          "digest": "a13df1211cf4c38c",
-          "value": 1478,
-          "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
+          "digest": "e97776493f213d50",
+          "value": 1506,
+          "why": "NYCD-323：人审 325 三条 low 处置（重探顺序改为当前级置末、助手日志独立子目录+收紧 ACL+重解析点拒绝+轮转、宿主轮询去抖）与新判据三条事实后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "files": {
-          "digest": "0c1a70e4512ee6f7",
-          "value": 1309,
-          "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
+          "digest": "28995a2c0d04b66d",
+          "value": 1310,
+          "why": "NYCD-323：人审 325 三条 low 处置（重探顺序改为当前级置末、助手日志独立子目录+收紧 ACL+重解析点拒绝+轮转、宿主轮询去抖）与新判据三条事实后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "92b025edb8273a7e",
-          "value": "c7ef52c194e5aef4843cd27a65fc6e54efbabe33a225bc8ea66a336a8471dac7",
-          "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
+          "digest": "583241646cfc981f",
+          "value": "129606cc1419d71c57e3c3114c892493f621b26f5928b6850075c97628e00777",
+          "why": "NYCD-323：人审 325 三条 low 处置（重探顺序改为当前级置末、助手日志独立子目录+收紧 ACL+重解析点拒绝+轮转、宿主轮询去抖）与新判据三条事实后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "ae125ff2f641053b",
-          "value": 1840014,
-          "why": "NYCD-323：解锁闸门根修新增 session_lock_win/capture_reselect 两个 TU 与三条用例后按实测刷新 dup 基线（阈值与 cap 公式未动）"
+          "digest": "123ed9dc02252f45",
+          "value": 1841835,
+          "why": "NYCD-323：人审 325 三条 low 处置（重探顺序改为当前级置末、助手日志独立子目录+收紧 ACL+重解析点拒绝+轮转、宿主轮询去抖）与新判据三条事实后按实测刷新 dup 基线（阈值与 cap 公式未动）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

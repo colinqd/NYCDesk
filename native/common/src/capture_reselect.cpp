@@ -12,10 +12,17 @@ std::vector<CaptureLevel> CaptureReselectOrder(const std::vector<CaptureLevel>& 
                                                CaptureLevel current) {
   std::vector<CaptureLevel> order;
   order.reserve(ladder.size());
+  bool current_seen = false;
   for (const CaptureLevel level : ladder) {
-    if (level != current) {
-      order.push_back(level);
+    if (level == current) {
+      current_seen = true;
+      continue;
     }
+    order.push_back(level);
+  }
+  // current 不在阶梯里（锁屏共享的 LockScreen）时不必补 —— 它本来就不该被重试。
+  if (current_seen) {
+    order.push_back(current);
   }
   return order;
 }

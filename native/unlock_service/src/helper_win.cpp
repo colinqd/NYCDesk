@@ -151,11 +151,16 @@ bool TypePassword(const std::string& utf8, std::string* detail) {
 
 namespace {
 
-// 注入前要看的现场事实：锁着没有、口令框所在桌面叫什么。证据原文一起带出来，
-// 打进 helper-<session>.log —— 没有它的那次现场，两道闸门只能靠猜（NYCD-322）。
+// 注入前要看的现场事实：锁着没有、口令框所在桌面叫什么、前台是不是锁屏界面。
+// 证据原文一起带出来（`detail`），打进 helper-<session>.log —— 没有它的那次现场，
+// 两道闸门只能靠猜（NYCD-322）。
 struct LockFacts {
+  // QuerySessionLock 的结论。lock_known=false 表示「不知道」，**不是**「没锁」。
   bool locked{false};
-  bool logonui{false};
+  bool lock_known{false};
+  // 前台窗口是不是锁屏界面（LockApp/LogonUI）：发 Enter 与切桌面之前必须单独确认它。
+  bool foreground_lock_screen{false};
+  bool foreground_known{false};
   std::string input_desktop;
   std::string detail;
 };
@@ -164,10 +169,8 @@ bool GatherLockFacts(int session_id, LockFacts* facts) {
   if (facts == nullptr) {
     return false;
   }
-  if (!IsSessionLocked(session_id, &facts->locked, &facts->detail)) {
-    return false;
-  }
-  (void)IsLogonUIRunning(session_id, &facts->logonui, nullptr);
+  facts->lock_known = IsSessionLocked(session_id, &facts->locked, &facts->detail);
+  facts->foreground_lock_screen = IsLockScreenForeground(nullptr, &facts->foreground_known);
   std::string desktop_detail;
   if (!QueryInputDesktopName(&facts->input_desktop, &desktop_detail)) {
     facts->input_desktop = "?" + desktop_detail;
@@ -194,22 +197,26 @@ int RunUnlockHelper(int session_id) {
   } guard{&password};
 
   LockFacts facts;
-  if (!GatherLockFacts(session_id, &facts)) {
-    LogHelper(session_id, "锁状态不可读：" + facts.detail);
-    return kExitUnavailable;
-  }
-  if (!facts.locked) {
-    // **绝不**继续：此刻的活动桌面是用户自己的桌面，注入会把口令打给前台应用。
-    LogHelper(session_id, "会话未锁定（" + facts.detail + "），拒绝注入");
+  GatherLockFacts(session_id, &facts);
+  if (!facts.lock_known || !facts.locked) {
+    // **绝不**继续：此刻的活动桌面可能是用户自己的桌面，注入会把口令打给前台应用。
+    // 「不知道」也走这条出口（宁可不打字）。
+    LogHelper(session_id, "会话未锁定或锁态不可判定（" + facts.detail + "），拒绝注入");
     return kExitNotLocked;
   }
 
   // 时钟锁屏的输入桌面仍是 Default（LockApp 的全屏窗口盖在上面），口令框要等一次输入才出现，
   // 之后 Windows 才把输入桌面切到 Winlogon。所以顺序是「先唤醒、再验桌面名」——
   // 反过来会让这个功能在只显示时钟的锁屏态永远过不去（NYCD-322 的现场）。
-  // 这一下 Enter 落在锁屏画面上（LogonUI 存活 = 输入归锁屏），不会进任何用户窗口。
+  //
+  // 发 Enter 之前必须确认**前台就是锁屏界面**：用户刚在本机解锁、LogonUI 还没退出的那个窗口里，
+  // 前台是用户自己的窗口，Enter 会落进去（2026-11-30 同类事故）。确认不了就不发。
   bool woken = false;
   if (!IsSecureDesktopName(facts.input_desktop)) {
+    if (!facts.foreground_known || !facts.foreground_lock_screen) {
+      LogHelper(session_id, "前台不是锁屏界面，拒绝发送唤醒键（" + facts.detail + "）");
+      return kExitSecureDesktopUnreachable;
+    }
     std::string wake_detail;
     if (!TapEnter(&wake_detail)) {
       LogHelper(session_id, wake_detail);
@@ -227,18 +234,17 @@ int RunUnlockHelper(int session_id) {
                               facts.input_desktop + "，woken=" + (woken ? "1" : "0") + "）");
     return kExitSecureDesktopUnreachable;
   }
-  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " logonui=" +
-                            std::to_string(facts.logonui ? 1 : 0) + " woken=" +
-                            (woken ? "1" : "0") + " (" + facts.detail + ")");
+  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " woken=" + (woken ? "1" : "0") +
+                            " (" + facts.detail + ")");
 
   // 再确认一次锁态：唤醒的那一下之后用户可能已经在本机解锁（竞态），此时别再打字。
   LockFacts after;
-  if (!GatherLockFacts(session_id, &after) || !after.locked) {
+  GatherLockFacts(session_id, &after);
+  if (!after.lock_known || !after.locked) {
     LogHelper(session_id, "唤醒之后会话已不处于锁屏态，放弃注入");
     ::CloseDesktop(desktop);
     return kExitNotLocked;
   }
-
   std::string detail;
   if (!TypePassword(password, &detail)) {
     LogHelper(session_id, detail);
@@ -259,7 +265,7 @@ int RunUnlockHelper(int session_id) {
   while (::GetTickCount64() < deadline) {
     ::Sleep(kUnlockPollMs);
     LockFacts now;
-    if (GatherLockFacts(session_id, &now) && !now.locked) {
+    if (now.lock_known && !now.locked) {
       LogHelper(session_id, "解锁成功 waited_ms=" + std::to_string(::GetTickCount64() - start));
       return kExitOk;
     }
@@ -282,33 +288,37 @@ int RunUnlockProbe(int session_id) {
     return kExitUnavailable;
   }
   LockFacts facts;
-  const bool readable = GatherLockFacts(session_id, &facts);
+  GatherLockFacts(session_id, &facts);
+  const bool locked = facts.lock_known && facts.locked;
   std::string desktop_detail;
   std::string desktop_name;
-  const HDESK desktop =
-      facts.locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name) : nullptr;
+  const HDESK desktop = locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name) : nullptr;
   const bool secure_reachable = desktop != nullptr;
   if (desktop != nullptr) {
     ::CloseDesktop(desktop);
   }
-  std::printf("helper_probe session=%d readable=%d locked=%d logonui=%d input_desktop=%s "
+  const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
+  std::printf("helper_probe session=%d verdict=%s foreground=%s input_desktop=%s "
               "secure_desktop=%s detail=%s\n",
-              session_id, readable ? 1 : 0, facts.locked ? 1 : 0, facts.logonui ? 1 : 0,
+              session_id, verdict,
+              !facts.foreground_known ? "?" : (facts.foreground_lock_screen ? "lock_screen" : "other"),
               facts.input_desktop.empty() ? "?" : facts.input_desktop.c_str(),
-              !facts.locked ? "n/a" : (secure_reachable ? "reachable" : "unreachable"),
+              !locked ? "n/a" : (secure_reachable ? "reachable" : "unreachable"),
               facts.detail.empty() ? "-" : facts.detail.c_str());
   std::fflush(stdout);
-  AppendHelperLog(session_id, "probe locked=" + std::to_string(facts.locked ? 1 : 0) +
-                                  " logonui=" + std::to_string(facts.logonui ? 1 : 0) +
-                                  " input_desktop=" + facts.input_desktop +
-                                  " secure_desktop=" +
-                                  (!facts.locked ? "n/a"
-                                                 : (secure_reachable ? "reachable" : "unreachable")) +
+  AppendHelperLog(session_id, "probe verdict=" + std::string(verdict) + " foreground=" +
+                                  (!facts.foreground_known
+                                       ? std::string("?")
+                                       : (facts.foreground_lock_screen ? std::string("lock_screen")
+                                                                        : std::string("other"))) +
+                                  " input_desktop=" + facts.input_desktop + " secure_desktop=" +
+                                  (!locked ? "n/a"
+                                           : (secure_reachable ? "reachable" : "unreachable")) +
                                   " detail=" + facts.detail + " " + desktop_detail);
-  if (!readable) {
+  if (!facts.lock_known) {
     return kExitUnavailable;
   }
-  if (!facts.locked) {
+  if (!locked) {
     return kExitNotLocked;
   }
   return secure_reachable ? kExitOk : kExitSecureDesktopUnreachable;

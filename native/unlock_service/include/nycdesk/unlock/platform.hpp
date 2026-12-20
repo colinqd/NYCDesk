@@ -49,26 +49,45 @@ Status ReadFrameFromPipe(HANDLE pipe, std::vector<std::uint8_t>* frame, std::uin
 // 写一整帧（一次写不完就返回 IoError：帧很小，部分写在本地管道上意味着链路已坏）。
 Status WriteFrameToPipe(HANDLE pipe, ByteSpan frame);
 
-// 会话锁状态：两条现场事实的组合判据（见 session_lock_win.cpp 文件头）。
-// **不**用 WTSSessionInfoEx 的 SessionFlags 当判据：本机实测它在锁屏与解锁两种状态下
-// 都读到 0（而 WTS_SESSIONSTATE_LOCK 恰好是 0），那个字段恒报「已锁」。
-// 返回 false = 查不到，**不是**「未锁」；*detail 是证据原文（进了 helper 日志）。
+// 会话锁状态。**Unknown 不是「未锁」**：两种都不许拿它当「可以打字」的依据。
+enum class SessionLockState {
+  Unlocked,
+  Locked,
+  Unknown,
+};
+
+// 现场判据：前台窗口属于 LockApp/LogonUI ‖ 输入桌面是 Winlogon ‖ 目标会话里 LogonUI 存活。
+// 三条事实各自的「能证明什么」写在 session_lock_win.cpp 的文件头（含每条的实测结论）。
+// 每次调用都会把证据原文写进 *detail（进助手日志），供事后复核。
+SessionLockState QuerySessionLock(int session_id, std::string* detail);
+
+// 同上，但「查不到」用 false 表达（助手/服务侧的历史调用点语义：false 一律不放行）。
 bool IsSessionLocked(int session_id, bool* locked, std::string* detail);
 
-// 目标会话里 LogonUI.exe 是否存活：口令框（安全桌面）是否已经出来的唯一可靠信号。
-// 返回 false = 探测本身失败（进程表读不到），*running 保持 false。
-bool IsLogonUIRunning(int session_id, bool* running, std::string* detail);
+// 前台窗口是不是锁屏界面（LockApp/LogonUI）。返回 bool = 是否是锁屏界面；
+// *known = 这一次到底读没读到（读不到时返回值必须忽略）。只比 PID，不打开进程 ——
+// 所以非提权宿主也能用，而它是**天然按会话划分**的那条证据。
+bool IsLockScreenForeground(std::string* detail, bool* known);
+
+// 目标会话里 LogonUI.exe 是否存活（口令框/登录界面所在的安全桌面）。
+// *known = 这一次能不能判定它属于**目标会话**：非提权调用方对 SYSTEM 进程
+// ProcessIdToSessionId 必然失败，这时 known=false（**不猜**）。
+// 返回 false = 探测本身失败（进程表读不到）。
+bool IsLogonUIRunning(int session_id, bool* running, bool* known, std::string* detail);
 
 // 当前线程的输入桌面名（UOI_NAME）。返回 false = 打不开输入桌面。
+// 注意：「不是 Winlogon」**不**等于「没锁」—— 时钟锁屏的输入桌面就是 Default。
 bool QueryInputDesktopName(std::string* name, std::string* detail);
 
-// 把本线程绑到一个**确认是 Winlogon 的输入桌面**：输入桌面已经是它就直接用；不是时钟锁屏
-// 那种 Default 桌面就先显式打开安全桌面并 SwitchDesktop 切过去。失败返回 nullptr。
-// 成功时调用方负责 CloseDesktop（线程桌面已绑定，句柄可以留着也可以关）。
+// 把本线程绑到一个**确认是 Winlogon 的输入桌面**：输入桌面已经是它就直接用；不是就先确认
+// 锁屏界面在前台（IsLockScreenForeground），再显式打开安全桌面并用 SwitchDesktop 切过去。
+// 失败返回 nullptr。成功时调用方负责 CloseDesktop（线程桌面已绑定，句柄可以留着也可以关）。
 // **只有会话内的助手能调用**：宿主/服务进程看不到目标会话的 winsta0。
 HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name);
 
-// 助手诊断落盘（`%ProgramData%\NYCDesk\NYCDeskInput\helper-<session>.log`，追加写）。
+// 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
+// 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝
+// 重解析点 —— 否则普通用户预建一个链接就能让 SYSTEM 替他写任意文件。
 // 只允许会话号/桌面名/错误码这类非秘密信息 —— 口令永远不进它。
 void AppendHelperLog(int session_id, std::string_view text);
 
