@@ -270,7 +270,7 @@ class SystemInputSink : public RequestHandler::Sink {
       case 6:
         // 与 3 分开：这不是「不需要解锁」，是「该解锁但我到不了那个桌面」（助手日志有原因）。
         SetDetail(detail, "锁屏安全桌面不可达：助手打不开或切不到 Winlogon 桌面"
-                              "（见被控端 helper-<会话>.log）");
+                              "（见被控端 helper-logs 目录下的 helper-<会话>.log）");
         return UnlockOutcome::Unavailable;
       case -2:
         SetDetail(detail, "助手进程超时未返回");
