@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2b336ef2450aeefa",
-          "value": 27748,
-          "why": "R-16 第 2 步把两块录制器生命周期搬进 capture/RecorderHost.kt（MainActivity −约 130 行接线），代码变更导致 dup input_digest 变化（733be69a79a5 → 747d8c30c195）；阈值与 cap 公式未动"
+          "digest": "97b5d20dfe93c7ec",
+          "value": 27755,
+          "why": "R-16 第 3 步把连接页表单状态与 intent 预填搬进 connect/ConnectFormController.kt，代码变更导致 dup input_digest 变化（747d8c30c195 → 538c57b2569c）；阈值与 cap 公式未动"
         },
         "abs_headroom": {
-          "digest": "b51e45a12fbae3d0",
-          "value": 1536,
-          "why": "R-16 第 2 步把两块录制器生命周期搬进 capture/RecorderHost.kt（MainActivity −约 130 行接线），代码变更导致 dup input_digest 变化（733be69a79a5 → 747d8c30c195）；阈值与 cap 公式未动"
+          "digest": "50a0a04f2d67b4a2",
+          "value": 1543,
+          "why": "R-16 第 3 步把连接页表单状态与 intent 预填搬进 connect/ConnectFormController.kt，代码变更导致 dup input_digest 变化（747d8c30c195 → 538c57b2569c）；阈值与 cap 公式未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-323：合 #100/#102 后在合并树上按实测刷新 dup 基线（26122→本树实测）并重签；阈值与 cap 公式未动"
         },
         "files": {
-          "digest": "b3b32ef85491ba01",
-          "value": 1315,
-          "why": "R-16 第 2 步把两块录制器生命周期搬进 capture/RecorderHost.kt（MainActivity −约 130 行接线），代码变更导致 dup input_digest 变化（733be69a79a5 → 747d8c30c195）；阈值与 cap 公式未动"
+          "digest": "b572ebd3a02e4754",
+          "value": 1316,
+          "why": "R-16 第 3 步把连接页表单状态与 intent 预填搬进 connect/ConnectFormController.kt，代码变更导致 dup input_digest 变化（747d8c30c195 → 538c57b2569c）；阈值与 cap 公式未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1953505075b6761a",
-          "value": "747d8c30c19500da461bcb5b38fb8afcbe73ca2f8d652aeb0322d16a1257c0f1",
-          "why": "R-16 第 2 步把两块录制器生命周期搬进 capture/RecorderHost.kt（MainActivity −约 130 行接线），代码变更导致 dup input_digest 变化（733be69a79a5 → 747d8c30c195）；阈值与 cap 公式未动"
+          "digest": "b322fb564a29f1e2",
+          "value": "538c57b2569c637c886d0bdb753c21d39ce36d7e8bae2575025d23536102126d",
+          "why": "R-16 第 3 步把连接页表单状态与 intent 预填搬进 connect/ConnectFormController.kt，代码变更导致 dup input_digest 变化（747d8c30c195 → 538c57b2569c）；阈值与 cap 公式未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4ee711cff608db8e",
-          "value": 1849865,
-          "why": "R-16 第 2 步把两块录制器生命周期搬进 capture/RecorderHost.kt（MainActivity −约 130 行接线），代码变更导致 dup input_digest 变化（733be69a79a5 → 747d8c30c195）；阈值与 cap 公式未动"
+          "digest": "796a607a14c26a81",
+          "value": 1850354,
+          "why": "R-16 第 3 步把连接页表单状态与 intent 预填搬进 connect/ConnectFormController.kt，代码变更导致 dup input_digest 变化（747d8c30c195 → 538c57b2569c）；阈值与 cap 公式未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
