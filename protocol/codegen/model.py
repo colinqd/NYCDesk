@@ -76,9 +76,12 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * 文件管理器的写操作（schema_rev 31，NYCD-264）：file_mkdir(50) / file_delete(51) /
 #     file_move(52) / file_rename(53) / file_stat(54) / file_copy_start(55) /
 #     file_copy_progress(56) / file_copy_done(57)。命名空间操作在宿主执行，不下载再上传。
+#   * 锁屏画面共享的状态（schema_rev 32）：lock_share_state(58)。只有一条、没有请求：
+#     起共享是**被控端的锁屏事件**触发的，主控端从没发过请求，也就不存在配对的 ack。
+#     它补的是「共享起不来时主控端只能看见黑屏」：四种原因对应四种完全不同的下一步。
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
-SESSION_COUNT = 57
+SESSION_COUNT = 58
 # 信令消息 id 101..114：8 条请求/推送（register/lookup/connect/candidate/relay/ping/error
 # + punch_offer）+ 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/
 # ping_reply）+ 1 条回执（punch_reply）。

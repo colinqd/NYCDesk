@@ -15,6 +15,7 @@
 #include "win_detail.hpp"
 
 #include "nycdesk/unlock/inject_guard.hpp"
+#include "nycdesk/unlock/inject_slot_win.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
@@ -49,45 +50,6 @@ std::string DesktopName(HDESK desktop) {
   }
   return Narrow(std::wstring(buffer));
 }
-
-// 单机注入者互斥：同一时刻只允许一个注入者，**抢不到就拒绝**（不排队）。
-// 为什么用 Global 名字：服务在会话 0、宿主在用户会话，Local\ 前缀两边看不到同一个对象。
-class InjectorSlot {
- public:
-  InjectorSlot() = default;
-  InjectorSlot(const InjectorSlot&) = delete;
-  InjectorSlot& operator=(const InjectorSlot&) = delete;
-  ~InjectorSlot() { Release(); }
-
-  bool TryAcquire() {
-    if (held_) {
-      return true;
-    }
-    if (handle_ == nullptr) {
-      handle_ = ::CreateMutexW(nullptr, FALSE, L"Global\\NYCDeskInjectorSlot");
-      // 打不开（权限不足）时按「拿不到通道」处理：宁可不打字，也不能两个进程一起打。
-      if (handle_ == nullptr) {
-        return false;
-      }
-    }
-    if (::WaitForSingleObject(handle_, 0) != WAIT_OBJECT_0) {
-      return false;
-    }
-    held_ = true;
-    return true;
-  }
-
-  void Release() {
-    if (held_ && handle_ != nullptr) {
-      ::ReleaseMutex(handle_);
-    }
-    held_ = false;
-  }
-
- private:
-  HANDLE handle_{nullptr};
-  bool held_{false};
-};
 
 class SystemInputSink : public RequestHandler::Sink {
  public:
@@ -155,8 +117,10 @@ class SystemInputSink : public RequestHandler::Sink {
 
   Status InjectKey(const KeyEvent& event, std::string* detail) override {
     if (!slot_.TryAcquire()) {
+      // 槽位忙不是「桌面不支持」：那会把这一次的结论记成能力缺失。梗口在解锁那条
+      // 路径上还会被记成一次失败（见 Unlock）。
       RefuseBusy(detail);
-      return Status::NotSupported;
+      return Status::Busy;
     }
     const auto release_slot = [this]() { slot_.Release(); };
     struct SlotGuard {
@@ -185,8 +149,10 @@ class SystemInputSink : public RequestHandler::Sink {
 
   Status InjectMouse(const MouseEvent& event, std::string* detail) override {
     if (!slot_.TryAcquire()) {
+      // 槽位忙不是「桌面不支持」：那会把这一次的结论记成能力缺失。梗口在解锁那条
+      // 路径上还会被记成一次失败（见 Unlock）。
       RefuseBusy(detail);
-      return Status::NotSupported;
+      return Status::Busy;
     }
     struct SlotGuard {
       std::function<void()> fn;
@@ -255,8 +221,11 @@ class SystemInputSink : public RequestHandler::Sink {
       return UnlockOutcome::NotLocked;
     }
     if (!slot_.TryAcquire()) {
+      // 槽位忙：这次一个字符都没打出去。回 Busy（而不是 Unavailable）让宿主把自动
+      // 解锁的这一次记成「跳过」，不消耗连续失败预算 —— 锁屏画面输入与自动解锁
+      // 共用这把槽，碰撞不再是「微秒级例外」而是可发生的正常情形。
       RefuseBusy(detail);
-      return UnlockOutcome::Unavailable;
+      return UnlockOutcome::Busy;
     }
     struct SlotGuard {
       std::function<void()> fn;

@@ -435,4 +435,121 @@ void main() {
     // 关掉之后「已学习」的密文仍在（重开不要求重学）：状态词只说已关闭。
     expect(find.textContaining('状态：已关闭'), findsOneWidget);
   });
+
+  testWidgets('已学密码可能过期：状态行与「清除已学密码」入口都必须出现', (WidgetTester tester) async {
+    await pumpSettings(
+      tester,
+      unlockService: UnlockServiceControl(
+        ctlPath: r'C:\app\unlock_service\nycdesk_unlock_ctl.exe',
+        isWindows: true,
+        commands: queuedRunner(<CtlResponse>[
+          (
+            args: <String>['status', '--json'],
+            code: 0,
+            output:
+                '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
+          ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":true,"learned":true,"available":true,"stale":true,'
+                '"reason":"自动解锁已开启（已学习）"}',
+          ),
+        ]),
+      ),
+    );
+
+    final Finder forget = find.byKey(const Key('settingsAutoUnlockForget'));
+    await tester.scrollUntilVisible(
+      forget,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    // stale 是「连续失败用满」的唯一信号：状态行与入口缺一个，用户就只能等账户被锁。
+    expect(find.textContaining('状态：已学习（口令可能已过期）'), findsOneWidget);
+    expect(find.textContaining('点下面的'), findsOneWidget);
+    expect(forget, findsOneWidget);
+  });
+
+  testWidgets('清除失败：错误说明出现，状态与按钮都不许被改成「已清除」', (WidgetTester tester) async {
+    await pumpSettings(
+      tester,
+      unlockService: UnlockServiceControl(
+        ctlPath: r'C:\app\unlock_service\nycdesk_unlock_ctl.exe',
+        isWindows: true,
+        commands: queuedRunner(<CtlResponse>[
+          (
+            args: <String>['status', '--json'],
+            code: 0,
+            output:
+                '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
+          ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":true,"learned":true,"available":true,"stale":true,'
+                '"reason":"自动解锁已开启（已学习）"}',
+          ),
+          (
+            args: <String>['auto-unlock', 'forget', '--json'],
+            code: 5,
+            output:
+                '{"enabled":true,"learned":true,"available":true,"stale":true,'
+                '"reason":"删除自动解锁凭据失败（win32=5）"}',
+          ),
+        ]),
+      ),
+    );
+
+    final Finder forget = find.byKey(const Key('settingsAutoUnlockForget'));
+    await tester.scrollUntilVisible(
+      forget,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(forget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settingsAutoUnlockForgetConfirm')));
+    await tester.pumpAndSettle();
+
+    // 失败要写清原因，且状态行仍说「已学习（口令可能已过期）」、按钮仍在原位 ——
+    // 把按钮藏掉等于把用户唯一的清除入口拿走了，而旧密文还在盘上。
+    expect(find.byKey(const Key('settingsAutoUnlockMessage')), findsOneWidget);
+    expect(find.textContaining('已学习'), findsWidgets);
+    expect(forget, findsOneWidget);
+  });
+
+  testWidgets('还没学到口令时没有「清除已学密码」：没有东西可清', (WidgetTester tester) async {
+    await pumpSettings(
+      tester,
+      unlockService: UnlockServiceControl(
+        ctlPath: r'C:\app\unlock_service\nycdesk_unlock_ctl.exe',
+        isWindows: true,
+        commands: queuedRunner(<CtlResponse>[
+          (
+            args: <String>['status', '--json'],
+            code: 0,
+            output:
+                '{"service":"running","running":true,"available":true,"reason":"正在运行"}',
+          ),
+          (
+            args: <String>['auto-unlock', 'status', '--json'],
+            code: 0,
+            output:
+                '{"enabled":true,"learned":false,"available":true,'
+                '"reason":"自动解锁已开启（待学习）"}',
+          ),
+        ]),
+      ),
+    );
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settingsAutoUnlockSwitch')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byKey(const Key('settingsAutoUnlockForget')), findsNothing);
+  });
 }

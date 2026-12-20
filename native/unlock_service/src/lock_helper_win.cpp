@@ -14,6 +14,7 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/inject_slot_win.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
@@ -290,11 +291,23 @@ void SendMouseButton(std::uint8_t button, bool down) {
   (void)::SendInput(1, &input, sizeof(INPUT));
 }
 
-void DrainInput(Share* share) {
+// inject=false：这一批一条都不打出去，但**照旧推进尾指针**（丢掉，不是攒着以后补打）。
+// 攒着的问题很具体：跨进程互斥被自动解锁占着的这一批，等它释放时已经是几秒前的手指动作，
+// 补打出去的口令字符与用户当前输入对不上，比丢掉更糟 —— 丢一次用户会重按，串一次只会
+// 以为密码输错。skip 只用于退出时打一行「跳过了多少条」，口令人不看内容。
+void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
   while (tail != head) {
     const LockInputRecord& record = share->ring[tail % share->header->input_capacity];
+    if (!inject) {
+      if (skipped != nullptr) {
+        ++*skipped;
+      }
+      ++tail;
+      share->header->input_tail = tail;
+      continue;
+    }
     switch (static_cast<LockInputKind>(record.kind)) {
       case LockInputKind::Key:
         SendKey(record.scan_code, (record.flags & kLockInputDown) != 0,
@@ -392,6 +405,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   HDC screen_dc = nullptr;
   bool desktop_bound = false;
 
+  InjectorSlot input_slot;
+  std::uint32_t skipped_inputs = 0;
   ULONGLONG last_lock_check = 0;
   bool locked = false;
   bool lock_known = false;
@@ -473,7 +488,15 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       continue;
     }
     // 先注入再采集：输入事件把等待提前唤醒，这一拍先让按键落到登录框，再花时间 BitBlt。
-    DrainInput(&share);
+    //
+    // 与自动/手动解锁共用服务那一把跨进程注入槽：解锁助手输入口令期间槽位被占，
+    // 这一批画面输入就整批丢掉（不排队、不交错）。这是 NYCD-316/320 人审留下的
+    // 唯一一条真实交错路径。
+    const bool can_inject = input_slot.TryAcquire();
+    DrainInput(&share, can_inject, &skipped_inputs);
+    if (can_inject) {
+      input_slot.Release();
+    }
 
     // 采集：源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
     const BOOL copied =
@@ -505,6 +528,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
   }
 
+  if (skipped_inputs > 0) {
+    // 只报条数：这是「解锁在进行，画面输入被让路」的可观测面，不涉及任何输入内容。
+    LogHelper("注入槽被占，跳过画面输入 " + std::to_string(skipped_inputs) + " 条");
+  }
   if (share.header != nullptr) {
     share.header->capture_alive = 0;
     ::SetEvent(share.frame_event);

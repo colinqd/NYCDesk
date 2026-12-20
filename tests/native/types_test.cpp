@@ -158,7 +158,9 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // （文件管理器：浏览远端目录 / 下载到手机）。
   // schema_rev 31（NYCD-264）起 72 = 57 会话 + 15 信令：50..57 = 建目录 / 删除 / 移动 /
   // 改名 / 批量 stat / 复制 start / progress / done。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 72);
+  // schema_rev 32 起 73 = 58 会话 + 15 信令：58 = lock_share_state（锁屏画面共享的状态与
+  // 失败原因；只有被控端推送，没有请求，因为它由锁屏事件触发）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 73);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。

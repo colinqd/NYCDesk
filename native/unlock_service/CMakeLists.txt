@@ -52,6 +52,8 @@ if(WIN32)
     src/utf8_win.cpp
     src/pipe_win.cpp
     src/inject_win.cpp
+    # 单机注入互斥：服务的注入与锁屏画面助手共用同一把跨进程互斥（见头文件的理由）。
+    src/inject_slot_win.cpp
     src/service_win.cpp
     # 服务的 SCM 真状态与启停：客户端设置里的「远程解锁」开关就是它，不是进程内标志。
     src/service_state_win.cpp

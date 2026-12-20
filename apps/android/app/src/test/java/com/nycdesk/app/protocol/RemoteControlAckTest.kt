@@ -71,6 +71,53 @@ class RemoteControlAckTest {
     }
 
     @Test
+    fun parsesLockShareStateByAction() {
+        // schema_rev 32：锁屏画面共享的状态。判别键是 action，不是 state 取值 ——
+        // camera_state 也带 state，靠取值不相交来分迟早会撞。
+        val inbound = RemoteControlInbound.parse(
+            """{"action":"LockShareState","seq":5,"state":"Failed","reason":"ServiceBusy","message":"解锁服务忙"}""",
+        )
+        val state = inbound as RemoteControlInbound.LockShareState
+        assertEquals(5L, state.seq)
+        assertEquals("Failed", state.state)
+        assertEquals("ServiceBusy", state.reason)
+        assertEquals("解锁服务忙", state.message)
+
+        // 三个状态都能落进同一种入站类型。
+        for (wire in listOf("Stopped", "Sharing", "Failed")) {
+            val parsed = RemoteControlInbound.parse(
+                """{"action":"LockShareState","seq":6,"state":"$wire","reason":"Ok"}""",
+            )
+            assertTrue(parsed is RemoteControlInbound.LockShareState)
+        }
+    }
+
+    @Test
+    fun lockShareStateUnknownReasonOrStateIsIgnored() {
+        // 未知取值一律当无关帧：猜成 Sharing 会让界面在真黑屏时显示「可以输入」，
+        // 猜成 Ok 会把一条失败画成共享成功。
+        assertNull(
+            RemoteControlInbound.parse(
+                """{"action":"LockShareState","seq":1,"state":"Failed","reason":"Exploded"}""",
+            ),
+        )
+        assertNull(
+            RemoteControlInbound.parse(
+                """{"action":"LockShareState","seq":1,"state":"Someday","reason":"Ok"}""",
+            ),
+        )
+        // 缺 reason 也不是这条消息（required 字段）。
+        assertNull(
+            RemoteControlInbound.parse("""{"action":"LockShareState","seq":1,"state":"Failed"}"""),
+        )
+        // 不能把 lock_state 抢成它，也不能反过来。
+        assertTrue(
+            RemoteControlInbound.parse("""{"action":"LockState","seq":2,"state":"Locked"}""")
+                is RemoteControlInbound.LockState,
+        )
+    }
+
+    @Test
     fun parsesSessionErrorForVersionSkew() {
         val inbound = RemoteControlInbound.parse(
             """{"code":"VERSION_UNSUPPORTED","message":"unsupported session message","fatal":false}""",

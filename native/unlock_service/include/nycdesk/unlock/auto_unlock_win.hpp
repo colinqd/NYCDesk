@@ -27,6 +27,26 @@ namespace unlock {
 // 取不到 %LOCALAPPDATA% 时返回空串（调用方据此报「找不到用户目录」，不猜一个路径）。
 std::string DefaultAutoUnlockPath();
 
+// 「连续失败预算用满」的旁路标记：与凭据同目录的 auto-unlock.stale（空文件，存在即事实）。
+//
+// 为什么是旁路文件而不是凭据里的一个位：凭据由设置页（ctl）与宿主**两处**读改写，
+// 把这个由宿主高频更新的状态写进同一个文件，读到旧快照再写回就会把用户的开关翻回去 ——
+// 那是一个只在「用户点开关的同时恰好有一次自动尝试」才出现、事后无法解释的 bug。
+// 标记只由宿主写（用满/换到新凭据时删），设置页只读，`auto-unlock forget` 顺带删掉。
+//
+// 路径都从凭据路径派生（单测因此只需要一个临时目录；默认参数 = 默认凭据路径）：
+// 两个文件必须永远落在同一个目录，否则「forget 删了凭据、标记留在旧目录」会让提示一直挂着。
+std::string AutoUnlockStalePathFor(const std::string& credential_path);
+bool AutoUnlockMarkedStale(const std::string& credential_path = std::string());
+void MarkAutoUnlockStale(bool stale, const std::string& credential_path = std::string());
+
+// 「清除已学密码」：删掉凭据与标记，**并把这个动作留成幂等**（两个文件都不存在也算成功）。
+// 为什么必须有这条：改过 Windows 口令之后 learned 闸门永久关闭、手动解锁也不会覆盖旧密文，
+// 此前唯一的补救是手工去 %LOCALAPPDATA% 删文件。删完之后「下次手动解锁才重新学」由
+// 既有学习闸门（enabled && !learned）负责，本函数不碰开关位。
+Status ForgetStoredAutoUnlock(std::string* detail,
+                              const std::string& credential_path = std::string());
+
 // 读凭据文件。文件不存在 = NotFound（"从未开启过"，不是失败）；格式坏 = InvalidArgument；
 // 权限/IO 各自成型。detail 一定是给用户看的那个原因，不含密文。
 Status LoadAutoUnlockCredential(const std::string& path, AutoUnlockCredential* out,
@@ -56,7 +76,10 @@ session::AutoUnlockState QueryStoredAutoUnlockState(bool service_available, std:
 // NotFound = 没有可用凭据（没开/没学/密文坏）；返回 Ok 时调用方负责 ZeroizeString。
 Status LoadStoredAutoUnlockPassword(std::string* password, std::string* detail);
 // 一次成功的远程解锁之后：只有「开着且还没学到」才会加密写盘；关着/已学过返回 Ok。
-Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* detail);
+// *learned = 这一次**真的写入了新凭据**（宿主据此把连续失败预算归零、清掉 stale 标记）：
+// 「关着/已学过」与「刚学会」都返回 Ok，只靠 Status 分不出这两种，而预算清零只该在后者发生。
+Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* detail,
+                                      bool* learned);
 
 }  // namespace unlock
 }  // namespace nycdesk

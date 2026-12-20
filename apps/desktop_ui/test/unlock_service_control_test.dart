@@ -474,6 +474,77 @@ void main() {
       expect(result.message, contains('重新安装解锁服务'));
     });
 
+    test('stale：状态词与下一步动作都来自宿主的连续失败事实', () async {
+      final UnlockServiceControl stale = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'status', '--json'],
+          code: 0,
+          output:
+              '{"enabled":true,"learned":true,"available":true,"stale":true,'
+              '"reason":"自动解锁已开启（已学习）"}',
+        ),
+      ]);
+      final AutoUnlockStatus status = await stale.queryAutoUnlock();
+      expect(status.stale, isTrue);
+      expect(status.label, '已学习（口令可能已过期）');
+      // 提示必须同时含「清除」与「重新学习」：少任何一步，用户都会卡在半路。
+      expect(status.hint, contains('清除已学密码'));
+      expect(status.hint, contains('重新学习'));
+    });
+
+    test('清除已学密码：真的调 auto-unlock forget，并把回包当新状态', () async {
+      final FakeCommandRunner commands = queuedRunner(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'forget', '--json'],
+          code: 0,
+          output:
+              '{"enabled":false,"learned":false,"available":true,"stale":false,'
+              '"reason":"已清除已学密码（下次手动解锁成功后重新学习）"}',
+        ),
+      ]);
+      final UnlockServiceControl control = UnlockServiceControl(
+        ctlPath: kCtl,
+        isWindows: true,
+        commands: commands,
+      );
+      final AutoUnlockResult result = await control.forgetAutoUnlock();
+      expect(result.ok, isTrue);
+      expect(result.status.learned, isFalse);
+      expect(result.status.label, '已关闭');
+      expect(commands.flat, contains('forget'));
+    });
+
+    test('清除失败：非零退出 + 回包仍是盘上的真实状态（不许变成「已关闭」）', () async {
+      // ctl 删失败时会回一行「盘上此刻的真状态」：learned 仍是 true。界面若把它当新状态，
+      // 就会显示已关闭并把清除入口藏起来，而旧密文还在盘上、每次锁屏撞一次账户锁定。
+      final UnlockServiceControl control = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'forget', '--json'],
+          code: 5,
+          output:
+              '{"enabled":true,"learned":true,"available":true,"stale":true,'
+              '"reason":"删除自动解锁凭据失败（win32=5）"}',
+        ),
+      ]);
+      final AutoUnlockResult result = await control.forgetAutoUnlock();
+      expect(result.ok, isFalse);
+      expect(result.status.learned, isTrue);
+      expect(result.message, contains('删除自动解锁凭据失败'));
+    });
+
+    test('旧 ctl 不认识 auto-unlock forget：说「重新安装组件」', () async {
+      final UnlockServiceControl control = unlockControlWith(<CtlResponse>[
+        (
+          args: <String>['auto-unlock', 'forget', '--json'],
+          code: 2,
+          output: '用法：nycdesk_unlock_ctl.exe ...',
+        ),
+      ]);
+      final AutoUnlockResult result = await control.forgetAutoUnlock();
+      expect(result.ok, isFalse);
+      expect(result.message, contains('重新安装解锁服务'));
+    });
+
     test('Linux 上没有自动解锁：如实说平台不支持，不假装已关闭', () async {
       final UnlockServiceControl control = UnlockServiceControl(
         ctlPath: '/usr/bin/nycdesk_unlock_ctl',

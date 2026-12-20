@@ -236,6 +236,11 @@ class PeerSession {
   using UnlockServiceHandler =
       std::function<void(bool set, bool enabled, protocol::UnlockServiceState* state)>;
 
+  // 锁屏画面共享的状态推送（schema_rev 32）。单向（被控端 → 主控端），没有配对请求：
+  // 起共享由锁屏事件触发，主控端从没发过请求。处理器在**主控端**用来把「起不来」变成
+  // 一句能照着做的话；被控端注册它只用于日志。
+  using LockShareStateHandler = std::function<void(const protocol::LockShareState& state)>;
+
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
   //
@@ -360,6 +365,8 @@ class PeerSession {
   Status SendUnlockServiceState(const protocol::UnlockServiceState& state);
   // 会话锁状态推送（schema_rev 13）：单向，不期望回执。
   Status SendLockState(const protocol::LockState& state);
+  // 锁屏画面共享的状态推送（schema_rev 32）：单向，不期望回执。
+  Status SendLockShareState(const protocol::LockShareState& state);
 
   // 文件互传（schema_rev 21）的发送入口。文件通道默认关闭，调用方（runner）只在
   // --allow-file-transfer / --send-file 显式开启时才调用它们；本类不做授权判定。
@@ -582,6 +589,9 @@ class PeerSession {
   void SetUnlockServiceHandler(UnlockServiceHandler handler) {
     unlock_service_handler_ = std::move(handler);
   }
+  void SetLockShareStateHandler(LockShareStateHandler handler) {
+    lock_share_state_handler_ = std::move(handler);
+  }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -689,6 +699,7 @@ class PeerSession {
   HostAudioHandler host_audio_handler_;
   HostAudioStateHandler host_audio_state_handler_;
   std::uint64_t host_audio_requests_handled_{0};
+  LockShareStateHandler lock_share_state_handler_;
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;

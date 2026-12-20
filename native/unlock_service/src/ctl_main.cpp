@@ -95,7 +95,9 @@ int AutoUnlockCommand(bool json, bool apply, bool enabled) {
     std::string save_detail;
     if (!IsOk(SaveAutoUnlockCredential(path, credential, &save_detail))) {
       if (json) {
-        std::printf("%s", AutoUnlockStatusJson(credential, false, save_detail).c_str());
+        std::printf(
+            "%s",
+            AutoUnlockStatusJson(credential, false, save_detail, AutoUnlockMarkedStale()).c_str());
       } else {
         std::fprintf(stderr, "保存自动解锁开关失败：%s\n", save_detail.c_str());
       }
@@ -106,7 +108,7 @@ int AutoUnlockCommand(bool json, bool apply, bool enabled) {
     // 读不出来也照样给一行 JSON：界面按行解析，空输出会被当成「ctl 输出不是 JSON」，
     // 于是「文件坏了」会被显示成「ctl 找不到」。
     if (json) {
-      std::printf("%s", AutoUnlockStatusJson(AutoUnlockCredential{}, false, detail).c_str());
+      std::printf("%s", AutoUnlockStatusJson(AutoUnlockCredential{}, false, detail, false).c_str());
     } else {
       std::fprintf(stderr, "读自动解锁凭据失败：%s\n", detail.c_str());
     }
@@ -123,11 +125,52 @@ int AutoUnlockCommand(bool json, bool apply, bool enabled) {
     detail = "自动解锁已开启（待学习：下一次远程解锁成功后自动记住）";
   }
   if (json) {
-    std::printf("%s", AutoUnlockStatusJson(credential, available, detail).c_str());
+    // stale 只读旁路标记：它是宿主「连续失败用满」的事实投影，不是凭据格式的一部分。
+    std::printf("%s",
+                AutoUnlockStatusJson(credential, available, detail, AutoUnlockMarkedStale()).c_str());
   } else {
     std::printf("auto_unlock enabled=%d learned=%d available=%d reason=%s\n",
                 credential.enabled ? 1 : 0, credential.learned ? 1 : 0, available ? 1 : 0,
                 detail.c_str());
+  }
+  return 0;
+}
+
+// 清除已学密码（`auto-unlock forget`）：删凭据 + stale 标记。
+//
+// 为什么这条不能只靠「关掉开关」：开关关掉只置 enabled 位、密文保留（重开不要求重学），
+// 而改过 Windows 口令之后**旧密文还留在那儿**、learned 闸门永久关闭，唯一补救就是删文件。
+// 删除之后如实回一行状态（enabled/learned 都是 false）：界面据此显示「已关闭、下次手动
+// 解锁成功后重新学习」，而不是继续写「已学习」。
+int AutoUnlockForget(bool json) {
+  using namespace nycdesk;
+  using namespace nycdesk::unlock;
+  std::string detail;
+  const Status status = ForgetStoredAutoUnlock(&detail);
+  const bool available = QueryServiceState(kServiceName).state == ServiceState::Running &&
+                         HasInteractiveSession();
+  if (!IsOk(status)) {
+    // 删除失败绝不能冒充成功：删凭据是「旧密文不许再喂给账户锁定策略」的唯一手段，
+    // 报成功会让设置页显示「已关闭」并把「清除已学密码」按钮藏起来，而旧密文还在盘上、
+    // 每次锁屏照旧撞一次。回包里报**盘上此刻的真实状态**（不是构造的空凭据），
+    // 这样界面即使只看 JSON 也不会把它画成「已清除」。
+    AutoUnlockCredential stored;
+    std::string ignored;
+    (void)LoadAutoUnlockCredential(DefaultAutoUnlockPath(), &stored, &ignored);
+    if (json) {
+      std::printf("%s",
+                  AutoUnlockStatusJson(stored, available, detail, AutoUnlockMarkedStale()).c_str());
+    } else {
+      std::fprintf(stderr, "清除已学密码失败：%s\n", detail.c_str());
+    }
+    return 5;
+  }
+  AutoUnlockCredential cleared;  // 文件已删：enabled / learned 都是事实上的 false。
+  if (json) {
+    std::printf("%s", AutoUnlockStatusJson(cleared, available, detail, false).c_str());
+  } else {
+    std::printf("auto_unlock forget ok=1 enabled=0 learned=0 available=%d reason=%s\n",
+                available ? 1 : 0, detail.c_str());
   }
   return 0;
 }
@@ -214,6 +257,9 @@ int main(int argc, char** argv) {
   }
   if (request.command == ControlCommand::AutoUnlockStatus) {
     return AutoUnlockCommand(request.json, /*apply=*/false, false);
+  }
+  if (request.command == ControlCommand::AutoUnlockForget) {
+    return AutoUnlockForget(request.json);
   }
   if (request.command == ControlCommand::AutoUnlockOn ||
       request.command == ControlCommand::AutoUnlockOff) {

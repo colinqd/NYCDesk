@@ -321,9 +321,90 @@ Status LoadStoredAutoUnlockPassword(std::string* password, std::string* detail) 
   return Status::Ok;
 }
 
-Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* detail) {
+std::string AutoUnlockStalePathFor(const std::string& credential_path) {
+  const std::size_t slash = credential_path.find_last_of("\\/");
+  if (slash == std::string::npos) {
+    return std::string();
+  }
+  return credential_path.substr(0, slash + 1) + "auto-unlock.stale";
+}
+
+bool AutoUnlockMarkedStale(const std::string& credential_path) {
+  const std::string base =
+      credential_path.empty() ? DefaultAutoUnlockPath() : credential_path;
+  const std::string path = AutoUnlockStalePathFor(base);
+  if (path.empty()) {
+    return false;
+  }
+  std::error_code ignored;
+  return std::filesystem::exists(std::filesystem::path(Widen(path)), ignored) && !ignored;
+}
+
+void MarkAutoUnlockStale(bool stale, const std::string& credential_path) {
+  const std::string base =
+      credential_path.empty() ? DefaultAutoUnlockPath() : credential_path;
+  const std::string path = AutoUnlockStalePathFor(base);
+  if (path.empty()) {
+    return;
+  }
+  std::error_code ignored;
+  const std::filesystem::path wide(Widen(path));
+  if (!stale) {
+    std::filesystem::remove(wide, ignored);
+    return;
+  }
+  if (std::filesystem::exists(wide, ignored)) {
+    return;
+  }
+  std::filesystem::create_directories(wide.parent_path(), ignored);
+  // 空文件 + OPEN_ALWAYS：存在即事实，不写内容（内容会让「谁写了什么」变成一个假的真值源）。
+  HANDLE file = ::CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(file);
+  }
+}
+
+Status ForgetStoredAutoUnlock(std::string* detail, const std::string& credential_path) {
+  const std::string credential =
+      credential_path.empty() ? DefaultAutoUnlockPath() : credential_path;
+  if (credential.empty()) {
+    if (detail != nullptr) *detail = "找不到用户目录，无法删除自动解锁凭据";
+    return Status::NotFound;
+  }
+  if (AutoUnlockStalePathFor(credential).empty()) {
+    // 没有目录成分的路径（例如空环境变量拼出来的裸文件名）：`std::filesystem::remove`
+    // 会按**当前工作目录**去删。那不是用户的凭据，删掉/删错都不该由一个「清除已学密码」
+    // 的按钮做出来 —— 直接失败，让调用方如实显示。
+    if (detail != nullptr) *detail = "自动解锁凭据路径缺少目录成分，拒绝按相对路径删除";
+    return Status::InvalidArgument;
+  }
+  std::error_code error;
+  const bool removed =
+      std::filesystem::remove(std::filesystem::path(Widen(credential)), error);
+  if (error) {
+    if (detail != nullptr) {
+      *detail = "删除自动解锁凭据失败（win32=" + std::to_string(error.value()) + "）";
+    }
+    return Status::IoError;
+  }
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(Widen(AutoUnlockStalePathFor(credential))),
+                          ignored);
+  if (detail != nullptr) {
+    *detail = removed ? "已清除已学密码（下次手动解锁成功后重新学习）"
+                      : "没有已学密码可清除";
+  }
+  return Status::Ok;
+}
+
+Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* detail,
+                                      bool* learned) {
   // 学到的永远是**刚刚成功解锁的那一次**的口令（调用方只在 Unlocked 之后调本方法）。
   // 这里再判一次闸门：关着/已学过就不写，绝不覆盖用户已经设置好的凭据。
+  if (learned != nullptr) {
+    *learned = false;
+  }
   if (password.empty()) {
     return Status::InvalidArgument;
   }
@@ -353,8 +434,16 @@ Status LearnAutoUnlockPasswordToStore(const std::string& password, std::string* 
     return Status::Internal;
   }
   const Status saved = SaveAutoUnlockCredential(path, credential, detail);
-  if (IsOk(saved) && detail != nullptr) {
-    *detail = "已学习";
+  if (IsOk(saved)) {
+    // 新凭据已落盘：上一份口令的「连续失败」不再属于任何东西，标记也随之下线。
+    // 宿主那一侧的进程内计数由 OnLearned 归零（同一个事实，两边各自生效）。
+    MarkAutoUnlockStale(false);
+    if (learned != nullptr) {
+      *learned = true;
+    }
+    if (detail != nullptr) {
+      *detail = "已学习";
+    }
   }
   return saved;
 }

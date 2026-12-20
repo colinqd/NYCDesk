@@ -113,11 +113,17 @@ enum class AckStatus : std::uint8_t {
   // 本端做不了（没有交互会话、助手进程起不来、权限不足）。与「密码不对」分开，
   // 否则用户会去重试一个根本不会成功的口令。
   Unavailable = 9,
+  // 注入槽被另一路占着（锁屏共享的画面输入与自动/手动解锁共用同一把跨进程互斥）：
+  // **这一次一个字符都没打出去**。与 Unavailable 分开的理由在自动解锁那一侧：
+  // 调用方把 Unavailable 记成一次失败，而「没执行」记进「连续失败」预算会让用户
+  // 莫名其妙被停手（见 session::AutoUnlockAttemptFor）。等一下重试就好，不是能力缺失。
+  Busy = 10,
 };
 
 // 响应状态的上界：解码层用它判「这个字节是不是合法状态」。
 // 写成常量而不是散字面量——新增一个状态忘了改这里，症状是「错误码变成了格式错误」。
-inline constexpr std::uint8_t kMaxAckStatus = static_cast<std::uint8_t>(AckStatus::Unavailable);
+// 新增状态必须同步这里（unlock_protocol_test 用一个越界字节钉住这件事）。
+inline constexpr std::uint8_t kMaxAckStatus = static_cast<std::uint8_t>(AckStatus::Busy);
 
 // 注入后端对一次解锁请求的结论。与 AckStatus 分开：前者是「服务怎么回话」，
 // 后者是「平台层发生了什么」，中间那层不该把两者混成一个值。
@@ -127,6 +133,9 @@ enum class UnlockOutcome : std::uint8_t {
   NotLocked = 2,
   Unavailable = 3,
   Failed = 4,
+  // 注入槽被锁屏画面输入占着：这次没执行，等一下就好。映射到 AckStatus::Busy，
+  // 宿主据此把这次自动尝试记成「跳过」而不是「失败」。
+  Busy = 5,
 };
 
 // 拒绝原因（解码层）。只在进程内传递，不上线。

@@ -162,29 +162,36 @@ TEST(unlock_lock_share_caps_failure_says_three_different_things) {
   // 三种失败在真机上对应三个不同的下一步动作；压成一句就会让用户做错事。
   ClientResult result;
   std::string why;
+  session::LockShareFailure failure = session::LockShareFailure::None;
 
   result.outcome = ClientOutcome::ServiceUnavailable;
   result.status = Status::NotFound;
-  CHECK(ClassifyLockShareCaps(result, 0, &why) == Status::NotSupported);
+  CHECK(ClassifyLockShareCaps(result, 0, &failure, &why) == Status::NotSupported);
   CHECK(why.find("不可达") != std::string::npos);
   CHECK(why.find("过旧") == std::string::npos);
+  // 分类必须与文案同源：宿主把这一项原样变成主控端的 LockShareReason。
+  CHECK(failure == session::LockShareFailure::ServiceUnavailable);
 
   // 管道通了但没回包：服务忙，重试有用，不许说成能力缺失。
   result = ClientResult{};
   result.status = Status::Timeout;
-  CHECK(ClassifyLockShareCaps(result, 0, &why) == Status::Busy);
+  CHECK(ClassifyLockShareCaps(result, 0, &failure, &why) == Status::Busy);
   CHECK(why.find("稍后重试") != std::string::npos);
   CHECK(why.find("过旧") == std::string::npos);
+  CHECK(failure == session::LockShareFailure::ServiceBusy);
 
   // 连上了但能力位里没有锁屏共享：这才是「组件过旧」。
   result = ClientResult{};
   result.outcome = ClientOutcome::Ok;
   result.status = Status::Ok;
-  CHECK(ClassifyLockShareCaps(result, kCapsUnlock, &why) == Status::NotSupported);
+  CHECK(ClassifyLockShareCaps(result, kCapsUnlock, &failure, &why) == Status::NotSupported);
   CHECK(why.find("过旧") != std::string::npos);
+  CHECK(failure == session::LockShareFailure::ServiceTooOld);
 
   // 带锁屏共享位：Ok，且不改动 detail（调用方可能已经填了别的原因）。
   why = "unchanged";
-  CHECK(ClassifyLockShareCaps(result, kCapsUnlock | kCapsLockScreenShare, &why) == Status::Ok);
+  CHECK(ClassifyLockShareCaps(result, kCapsUnlock | kCapsLockScreenShare, &failure, &why) ==
+        Status::Ok);
   CHECK_EQ(why, std::string("unchanged"));
+  CHECK(failure == session::LockShareFailure::None);
 }

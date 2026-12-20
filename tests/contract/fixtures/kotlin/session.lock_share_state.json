@@ -1,0 +1,60 @@
+{
+  "message": "lock_share_state",
+  "namespace": "session",
+  "msg_id": 58,
+  "type": "LockShareState",
+  "required": [
+    "action",
+    "seq",
+    "state",
+    "reason"
+  ],
+  "enum_fields": {
+    "action": {
+      "enum": "ControlAction",
+      "wire": [
+        "LockScreen",
+        "PrivacyScreen",
+        "LockState",
+        "Unlock",
+        "UnlockServiceGet",
+        "UnlockServiceSet",
+        "UnlockServiceState",
+        "LockShareState"
+      ],
+      "value": "LockScreen"
+    },
+    "state": {
+      "enum": "LockSharePhase",
+      "wire": [
+        "Stopped",
+        "Sharing",
+        "Failed"
+      ],
+      "value": "Stopped"
+    },
+    "reason": {
+      "enum": "LockShareReason",
+      "wire": [
+        "Ok",
+        "ServiceUnavailable",
+        "ServiceBusy",
+        "ServiceTooOld",
+        "Local"
+      ],
+      "value": "Ok"
+    }
+  },
+  "valid": {
+    "action": "LockScreen",
+    "seq": 0,
+    "state": "Stopped",
+    "reason": "Ok"
+  },
+  "missing": {
+    "action": "LockScreen",
+    "seq": 0,
+    "state": "Stopped"
+  },
+  "missing_key": "reason"
+}

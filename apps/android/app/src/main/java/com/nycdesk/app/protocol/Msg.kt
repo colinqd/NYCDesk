@@ -381,6 +381,9 @@ object Msg {
     const val CONTROL_PRIVACY_SCREEN: String = "PrivacyScreen"
     // schema_rev 13：被控端 → 主控端的单向推送。本端只解析、不构造（没有对应出站函数）。
     const val CONTROL_LOCK_STATE: String = "LockState"
+    // schema_rev 32：锁屏画面共享的状态与失败原因。同样只有被控端 → 主控端一个方向
+    // （起共享由被控端的锁屏事件触发，主控端从没发过请求）。
+    const val CONTROL_LOCK_SHARE_STATE: String = "LockShareState"
     // schema_rev 14：远程解锁（口令随请求走会话通道；通道本身是 TLS 1.3 + pin）与
     // 「远程解锁服务」的启停（真值是 SCM，不是本地记忆值）。
     const val CONTROL_UNLOCK: String = "Unlock"

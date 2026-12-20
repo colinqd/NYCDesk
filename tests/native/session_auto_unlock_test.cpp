@@ -181,6 +181,52 @@ TEST(session_auto_unlock_result_mapping_skips_attempts_that_never_ran) {
 
 // 与预算的接线效果（宿主拿到的正是 OnAttemptResult 这一下）：NotLocked 走满 5 轮也不许
 // 吃掉一次预算；同一形状换成真的失败，预算必须用满 —— 否则上面那个 0 也可能只是「什么都没记」。
+TEST(session_auto_unlock_forgotten_credential_gives_a_fresh_budget) {
+  // 用户点了「清除已学密码」（learned 变 false）：连续失败属于**一份凭据**，
+  // 凭据不在了就没有预算可谈。不归零的话，重新学会新口令之后下一次锁屏仍会静默停手。
+  AutoUnlockPolicy policy;
+  for (int round = 0; round < 3; ++round) {
+    OneRound(&policy, AutoUnlockAttemptResult::Failed);
+  }
+  CHECK_EQ(policy.consecutive_failures(), 3);
+  CHECK(!Attempts(policy.OnLocked(Ready())));
+
+  AutoUnlockState no_credential = Ready(/*enabled=*/true, /*learned=*/false);
+  CHECK(!Attempts(policy.OnLocked(no_credential)));
+  CHECK_EQ(policy.consecutive_failures(), 0);
+
+  // 重新学到之后从零开始：第一次失败不该立刻又停手。
+  CHECK(Attempts(policy.OnLocked(Ready())));
+  policy.OnAttemptResult(AutoUnlockAttemptResult::Failed);
+  CHECK_EQ(policy.consecutive_failures(), 1);
+}
+
+TEST(session_auto_unlock_learning_a_new_credential_clears_the_streak) {
+  // 手动解锁成功 + 新凭据落盘（宿主调 OnLearned）：预算从零开始。
+  // 与 OnUnlocked 分开的理由：手动解锁证明的是「用户刚输入的口令对」，
+  // 存下来的旧口令可能仍然是错的 —— 拿它清零预算，每锁一次屏就白撞一次账户锁定。
+  AutoUnlockPolicy policy;
+  for (int round = 0; round < 3; ++round) {
+    OneRound(&policy, AutoUnlockAttemptResult::Failed);
+  }
+  CHECK_EQ(policy.consecutive_failures(), 3);
+  CHECK(!Attempts(policy.OnLocked(Ready())));
+
+  policy.OnLearned();
+  CHECK_EQ(policy.consecutive_failures(), 0);
+  CHECK(Attempts(policy.OnLocked(Ready())));
+}
+
+TEST(session_auto_unlock_limit_is_reported_for_the_ui_marker) {
+  // 宿主用 failure_limit() 判「该给设置页留 stale 标记了」：它与停手的判据必须是同一个数。
+  AutoUnlockPolicy policy;
+  for (int round = 0; round < policy.failure_limit(); ++round) {
+    OneRound(&policy, AutoUnlockAttemptResult::Failed);
+  }
+  CHECK_EQ(policy.consecutive_failures(), policy.failure_limit());
+  CHECK(!Attempts(policy.OnLocked(Ready())));
+}
+
 TEST(session_auto_unlock_not_locked_does_not_consume_budget) {
   using nycdesk::session::AutoUnlockAttemptFor;
   using nycdesk::session::UnlockResult;

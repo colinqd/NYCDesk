@@ -17,6 +17,22 @@ const char* PrivacyScreenOutcomeName(PrivacyScreenOutcome outcome) noexcept {
   return "unknown";
 }
 
+const char* LockShareFailureName(LockShareFailure failure) noexcept {
+  switch (failure) {
+    case LockShareFailure::None:
+      return "none";
+    case LockShareFailure::ServiceUnavailable:
+      return "service_unavailable";
+    case LockShareFailure::ServiceBusy:
+      return "service_busy";
+    case LockShareFailure::ServiceTooOld:
+      return "service_too_old";
+    case LockShareFailure::Local:
+      return "local";
+  }
+  return "unknown";
+}
+
 const char* UnlockResultName(UnlockResult result) noexcept {
   switch (result) {
     case UnlockResult::Unlocked:
