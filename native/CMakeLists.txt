@@ -87,6 +87,7 @@ set(NYCDESK_TEST_SOURCES
   # 首帧自证与渲染后端降级（NYCD-262）：判空必须降级、有内容必须不动。
   ${NYCDESK_TEST_DIR}/render_fallback_test.cpp
   ${NYCDESK_TEST_DIR}/capture_ladder_test.cpp
+  ${NYCDESK_TEST_DIR}/capture_reselect_test.cpp
   ${NYCDESK_TEST_DIR}/fault_backoff_test.cpp
   ${NYCDESK_TEST_DIR}/display_map_test.cpp
   ${NYCDESK_TEST_DIR}/coordinate_cases_test.cpp
@@ -354,6 +355,7 @@ set(NYCDESK_TEST_SUITES
     types
     black_frame
     capture_ladder
+    capture_reselect
     # 「只有虚拟显示器」自证（NYCD-243）：用例名前缀即过滤词。
     display_topology
     render_fallback

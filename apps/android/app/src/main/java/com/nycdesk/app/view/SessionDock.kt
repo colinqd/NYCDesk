@@ -205,7 +205,7 @@ object SessionDock {
             Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT),
             Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT),
             Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT),
-            Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做", GROUP_REMOTE),
+            Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；锁屏后可用「远程解锁」代输口令，或在被控端本机键盘解锁", GROUP_REMOTE),
             Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE),
             Row(ROW_UNLOCK, "远程解锁", "向被控端输入 Windows 口令（仅其处于锁屏状态时可用）", GROUP_REMOTE),
             Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE),

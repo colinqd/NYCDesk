@@ -9736,8 +9736,9 @@ class MainActivity : Activity() {
      * 锁屏按钮：先二次确认，确认之后才发请求。
      *
      * 为什么必须二次确认：这一步点下去就回不去了 —— 被控端锁上之后，登录界面在 Winlogon
-     * 安全桌面上，远端既截不到画面也注不进输入，**只能有人在本机键盘上解锁**。
-     * 误触的代价是「对方机器在你回来之前一直是锁的」，比多一次点击贵得多。
+     * 安全桌面上，常规捕获与注入都不成立（画面走锁屏共享，输入进不了原桌面）。
+     * 解锁有两条路：底栏「远程解锁」代输口令（由被控端的会话内助手在安全桌面上输入），
+     * 或被控端本机键盘。误触的代价是「对方机器在你回来之前一直是锁的」，比多一次点击贵得多。
      */
     private fun onLockScreenTapped() {
         if (remoteControl.lockTap() != RemoteControlState.LockTap.NeedsConfirm) return
@@ -9752,7 +9753,8 @@ class MainActivity : Activity() {
                 """
                 远端会立刻锁屏：画面变黑、输入失效。
 
-                解锁只能在被控端的本机键盘上做 —— 远程没有解锁通道（登录界面在系统安全桌面上）。
+                锁屏后仍然可以解开：点底栏「远程解锁」在这里输入被控端的 Windows 口令（由被控端的
+                登录安全桌面代为输入，最多 3 次），或在被控端本机键盘上解锁。
                 确认对方机器就在手边，再继续。
                 """.trimIndent(),
             )
@@ -10118,13 +10120,14 @@ class MainActivity : Activity() {
         // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
         // 继续显示「隐私屏·开」就是在描述一个不存在的状态，而下一个被控端也不该继承它。
         // 放在这里而不是 leaveSession：断线（sessionDropped）与主动断开都必须走这一条。
-        if (remoteControl.snapshot().banner != null ||
-            remoteControl.privacyOn ||
-            remoteControl.lockRequested
-        ) {
-            remoteControl.onSessionEnded()
-            applyRemoteControlUi()
-        }
+        //
+        // 条件是「无条件」：这段原来只在「界面上有东西」时才清，于是 lastPeerLockSeq /
+        // lastLockSeq 留到了下一场 —— 下一个宿主实例的 seq=1 会被当作迟到的旧帧丢掉，
+        // 表现是「画面明明锁着、按钮写可控制」（NYCD-322 实测）。状态机的清理不许看界面。
+        remoteControl.onSessionEnded()
+        remoteUnlock.onSessionEnded()
+        applyRemoteControlUi()
+        applyUnlockUi()
         connected = false
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)

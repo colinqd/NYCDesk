@@ -59,6 +59,8 @@ if(WIN32)
     src/service_state_win.cpp
   # 安装落地：复制进 Program Files + 收窄目录 DACL（SCM 以 SYSTEM 启动那里的文件）。
   src/install_win.cpp
+    # 会话锁状态的现场判据（LogonUI 存活 / 输入桌面名）：助手、宿主、服务三方共用一份。
+    src/session_lock_win.cpp
     # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
     src/helper_win.cpp
     # 锁屏画面共享：服务端建共享段/事件并投放助手；助手在 Winlogon 桌面上采集与注入。

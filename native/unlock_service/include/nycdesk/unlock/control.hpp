@@ -76,6 +76,9 @@ struct ControlRequest {
   bool service_enabled{false};
   // 仅 AutoUnlockOn/Off：目标开关值（与 command 同义，解析后仍显式带上，免得两个字段打架）。
   bool auto_unlock_enabled{false};
+  // 仅 Helper：只诊断不注入（`helper --session N --diag`）。真机复现一次锁屏很贵，
+  // 这条入口让「现场证据」可以在注入之前单独取一次。
+  bool unlock_probe{false};
   KeyEvent key;
   MouseEvent mouse;
   // 仅 LockScreenHelper：服务生成的 16 位令牌与要共享的源矩形。

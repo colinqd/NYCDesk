@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "nycdesk/common/capture_reselect.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/pair_code.hpp"
@@ -2227,6 +2228,57 @@ Status RunHost(const HostConfig& config) {
     return false;
   };
 
+  // 「同一级重建了 3 次还是没有画面」→ 按阶梯**从头再探**一次。
+  //
+  // 为什么不是继续重建、也不是只往下退一档：NYCD-322 实测锁屏→解锁后 DXGI 的复制会话每帧
+  // ACCESS_LOST（0x887A0026），而同一级重建每一次都「成功」（DuplicateOutput 与 Init 都
+  // 返回 Ok）——于是 160+ 次重建、12 分钟黑屏；阶梯顶端（WGC）此刻是好的，重启宿主换回
+  // WGC 立刻出帧。所以动作是「按阶梯原顺序重探一遍」，跳过刚刚失败的那一级。
+  // 阈值与顺序是纯函数（capture_reselect.hpp），预算（<2s）由用例钉着。
+  const auto reselect_capture = [&](const char* reason) -> Status {
+    if (capture == nullptr) {
+      return Status::NotSupported;
+    }
+    // 锁屏共享期间没有「下一档」：WGC/DXGI/GDI 在安全桌面上全都不成立（同 fallback_capture）。
+    if (lock_capture_active) {
+      return Status::NotSupported;
+    }
+    const CaptureLevel from_level = capture->level();
+    if (config.capture_forced || config.capture_ladder.empty()) {
+      // `--capture X` 是用户的显式选择：**不许**偷偷换成别的后端。
+      std::printf("capture_reselect reason=%s from=%s to=none forced=1\n", reason,
+                  CaptureLevelLabel(from_level));
+      std::fflush(stdout);
+      return Status::NotSupported;
+    }
+    const std::vector<CaptureLevel> candidates =
+        CaptureReselectOrder(config.capture_ladder, from_level);
+    media::CaptureRequest request;
+    request.display_id = capture_display_id;
+    request.max_fps = config.video_fps;
+    request.allow_cursor = !cursor_channel_active;
+    for (const CaptureLevel level : candidates) {
+      request.preferred = level;
+      if (!IsOk(capture->Init(request))) {
+        continue;
+      }
+      ++capture_recoveries;
+      capture_degraded = level != config.capture_ladder.front();
+      std::printf("capture_reselect reason=%s from=%s to=%s\n", reason,
+                  CaptureLevelLabel(from_level), CaptureLevelLabel(level));
+      std::fflush(stdout);
+      // 换级期间丢掉的帧让对端的参考帧断了：补一颗 IDR，否则画面要等下一个 GOP 才回来。
+      if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+        forced_keyframe_pending = true;
+      }
+      return Status::Ok;
+    }
+    std::printf("capture_reselect reason=%s from=%s to=none\n", reason,
+                CaptureLevelLabel(from_level));
+    std::fflush(stdout);
+    return Status::NotSupported;
+  };
+
   // 显示器几何变了没：每秒最多问一次 EnumerateDisplays，连续两次不符才算数。
   //
   // 为什么必须主动比对：分辨率/DPI 变了之后 GDI 的 DIB 表面不会自己重生，BitBlt 仍然
@@ -2601,8 +2653,15 @@ Status RunHost(const HostConfig& config) {
       request.display_id = capture_display_id;
       request.max_fps = config.video_fps;
       request.allow_cursor = !cursor_channel_active;
-      request.preferred = capture->level();
-      reinit = capture->Init(request);
+      // 锁屏→解锁是一次**桌面切换**：安全桌面期间 DXGI 的复制会话已经作废，而「同一级重建」
+      // 在这台机器上会得到一个能 DuplicateOutput、却每帧 ACCESS_LOST 的会话（NYCD-322）。
+      // 所以回普通采集时不假设原来那一级还成立，按阶梯从头再探一次（解锁路径 <2s 回画面）。
+      if (unlocked && !config.capture_forced) {
+        reinit = reselect_capture("desktop_switch");
+      } else {
+        request.preferred = capture->level();
+        reinit = capture->Init(request);
+      }
       if (IsOk(reinit) && video_encoder.encoder != nullptr &&
           IsOk(video_encoder.encoder->RequestKeyframe())) {
         forced_keyframe_pending = true;
@@ -2992,7 +3051,14 @@ Status RunHost(const HostConfig& config) {
           }
         }
         if (capture_backoff.NoteFault()) {
-          reinit_capture(StatusName(acquired));
+          // 同一级重建了几次还是没有画面：这一级在**这一次桌面切换之后**已经不成立了
+          // （NYCD-322 的 DXGI ACCESS_LOST）。按阶梯从头再探；重探也起不来才回到同级重建。
+          if (CaptureReselectDue(CaptureReselectPolicy{}, capture_backoff.attempts()) &&
+              IsOk(reselect_capture(StatusName(acquired)))) {
+            // 重探自己打 capture_reselect，这里不再补一行。
+          } else {
+            reinit_capture(StatusName(acquired));
+          }
         }
       }
     }

@@ -238,4 +238,40 @@ class RemoteUnlockStateTest {
         assertTrue(state.onServiceState(seq, running = false, available = false, reason = ""))
         assertFalse(state.serviceBusy)
     }
+
+    @Test
+    fun hostRestartSeqRegressionIsAccepted() {
+        // NYCD-322 现场：宿主重启把 seq 从 2 打回 1，跨会话保留的 lastLockSeq 把新实例的
+        // 第一条状态丢掉 -> 画面明明锁着，按钮写「未锁屏」。
+        val state = RemoteUnlockState().apply { onPeerLockState(true, seq = 7) }
+        assertEquals(true, state.peerLocked)
+        assertTrue("新实例的第一条状态必须被接受", state.onPeerLockState(true, seq = 1))
+        assertEquals(true, state.peerLocked)
+        assertTrue(state.canAttempt)
+        // 同一个 seq 的重传仍要丢掉（宿主 500ms 轮询兜底会重复报同一个值）。
+        assertFalse(state.onPeerLockState(false, seq = 1))
+        assertEquals(true, state.peerLocked)
+    }
+
+    @Test
+    fun sessionEndClearsLockStateAndAdmitsTheNextHost() {
+        val state = RemoteUnlockState().apply { onPeerLockState(true, seq = 1) }
+        state.onServiceState(state.beginServiceQuery(), running = true, available = true, reason = "")
+        repeat(3) {
+            val seq = state.beginAttempt("pw")!!
+            state.noteAttemptSent(seq)
+            state.onAck(seq, false, RemoteUnlockState.ERROR_WRONG_PASSWORD, "")
+        }
+        state.onSessionEnded()
+        // 会话结束 = 上一场的锁状态、机会数、服务真值都不再成立。
+        assertNull(state.peerLocked)
+        assertEquals(0, state.attemptsUsed)
+        assertNull(state.serviceRunning)
+        assertFalse(state.serviceBusy)
+        assertEquals(UnlockGate.LOCK_UNKNOWN, state.gate())
+        // 下一个宿主的第一帧（seq 可能又是 1）必须被接受。
+        assertTrue(state.onPeerLockState(true, seq = 1))
+        assertEquals(true, state.peerLocked)
+        assertEquals(3, state.attemptsLeft)
+    }
 }

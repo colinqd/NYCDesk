@@ -2,6 +2,10 @@
 //
 // 2026-11-30 事故：解锁服务在未锁屏的会话里把口令字符打进了用户正在打字的窗口。
 // 这里把四条拒绝路径与一条放行路径逐条钉死 —— 安全闸门不许只靠"看起来没问题"。
+//
+// 判据的数据来源见 native/unlock_service/src/session_lock_win.cpp 文件头：锁态只有两条
+// 现场事实（LogonUI 存活 / 输入桌面名是 Winlogon），WTSSessionInfoEx 的 SessionFlags 在
+// 开发机上恒报「已锁」，两头都不能用（NYCD-322）。
 
 #include "mini_test.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
@@ -9,16 +13,27 @@
 namespace {
 
 using nycdesk::unlock::EvaluateInjectPreconditions;
+using nycdesk::unlock::EvaluateUnlockPreconditions;
 using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
 using nycdesk::unlock::InjectRefusalReason;
 using nycdesk::unlock::IsSecureDesktopName;
+using nycdesk::unlock::UnlockPreconditions;
 
 InjectPreconditions Proper() {
   InjectPreconditions facts{};
-  facts.session_locked = true;
+  facts.logonui_alive = true;
   facts.desktop_name = "Winlogon";
+  facts.target_session = 1;
+  facts.active_session = 1;
+  facts.injector_busy = false;
+  return facts;
+}
+
+UnlockPreconditions ProperUnlock() {
+  UnlockPreconditions facts{};
+  facts.logonui_alive = true;
   facts.target_session = 1;
   facts.active_session = 1;
   facts.injector_busy = false;
@@ -32,10 +47,11 @@ TEST(unlock_inject_guard_allows_locked_secure_active) {
   CHECK_EQ(std::string(InjectRefusalReason(InjectRefusal::None)), std::string("none"));
 }
 
-// 拒绝路径 1：会话没锁（事故的现场）。
+// 拒绝路径 1：会话没锁（事故的现场）。两条锁态证据都不成立。
 TEST(unlock_inject_guard_refuses_unlocked_session) {
   InjectPreconditions facts = Proper();
-  facts.session_locked = false;
+  facts.logonui_alive = false;
+  facts.desktop_name = "Default";
   CHECK(EvaluateInjectPreconditions(facts) == InjectRefusal::SessionNotLocked);
   CHECK_EQ(std::string(InjectRefusalReason(InjectRefusal::SessionNotLocked)),
            std::string("session_not_locked"));
@@ -73,6 +89,44 @@ TEST(unlock_inject_guard_refuses_when_busy) {
   facts.injector_busy = true;
   CHECK(EvaluateInjectPreconditions(facts) == InjectRefusal::InjectorBusy);
   CHECK_EQ(std::string(InjectRefusalReason(InjectRefusal::InjectorBusy)), std::string("busy"));
+}
+
+// 锁态证据是「或」：LogonUI 存活时，即使输入桌面还是 Default（时钟锁屏）也不许判成未锁屏，
+// 否则功能会在真机上永远不可用（NYCD-322 的第一条现场）。
+TEST(unlock_inject_guard_logonui_alone_is_not_unlocked) {
+  InjectPreconditions facts = Proper();
+  facts.desktop_name = "Default";
+  CHECK(EvaluateInjectPreconditions(facts) == InjectRefusal::DesktopNotSecure);
+
+  facts.logonui_alive = false;
+  CHECK(EvaluateInjectPreconditions(facts) == InjectRefusal::SessionNotLocked);
+}
+
+// 解锁走另一条判定：桌面名不在这里判（助手能显式打开并切到 Winlogon），
+// 但「没有安全桌面」必须拒绝 —— 那是唯一能把口令打进用户窗口的情形。
+TEST(unlock_unlock_gate_ignores_desktop_name_but_needs_logonui) {
+  CHECK(EvaluateUnlockPreconditions(ProperUnlock()) == InjectRefusal::None);
+
+  UnlockPreconditions unlocked = ProperUnlock();
+  unlocked.logonui_alive = false;
+  CHECK(EvaluateUnlockPreconditions(unlocked) == InjectRefusal::SessionNotLocked);
+
+  UnlockPreconditions other_session = ProperUnlock();
+  other_session.target_session = 2;
+  CHECK(EvaluateUnlockPreconditions(other_session) == InjectRefusal::SessionNotActive);
+
+  UnlockPreconditions busy = ProperUnlock();
+  busy.injector_busy = true;
+  CHECK(EvaluateUnlockPreconditions(busy) == InjectRefusal::InjectorBusy);
+
+  // 「探测没给出结论」与「确定没锁」在判定层是同一个答案（不放行），但调用方必须能区分：
+  // 前者要回 Unavailable（不是「被控端未锁屏」），后者才是 NotLocked。
+  UnlockPreconditions unknown = ProperUnlock();
+  unknown.logonui_alive = false;
+  unknown.logonui_known = false;
+  CHECK(EvaluateUnlockPreconditions(unknown) == InjectRefusal::SessionNotLocked);
+  unknown.logonui_known = true;
+  CHECK(EvaluateUnlockPreconditions(unknown) == InjectRefusal::SessionNotLocked);
 }
 
 TEST(unlock_inject_guard_desktop_name_is_case_insensitive) {

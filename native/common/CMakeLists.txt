@@ -15,6 +15,8 @@ add_library(nycdesk_common STATIC
   # 显式清零（口令/密钥用完即抹）：不能交给 std::fill/memset 的「写后没人读」优化。
   src/zeroize.cpp
   src/capture_ladder.cpp
+  # 同一级重建连续失败之后该按什么顺序重探阶梯（NYCD-322：同一级重建 160 次仍黑屏）。
+  src/capture_reselect.cpp
   src/fault_backoff.cpp
   src/display_map.cpp
   src/display_wire.cpp

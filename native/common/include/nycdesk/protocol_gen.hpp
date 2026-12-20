@@ -1132,7 +1132,7 @@ enum class MsgID : std::uint16_t {
   PrivacyScreen = 17,
   // PRIVACY_SCREEN_ACK：隐私遮罩的实际状态（含「遮罩没能从捕获里排除」的降级标记）
   PrivacyScreenAck = 18,
-  // LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）
+  // LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）。seq 只在一个宿主实例内单调：宿主重启会归零，客户端必须把新实例的第一条当作新鲜状态
   LockState = 19,
   // UNLOCK：用远端口令解锁被控端会话（被控端经 SYSTEM 助手服务在登录界面上输入）
   Unlock = 20,

@@ -240,6 +240,8 @@ struct LockWatch {
   // 初始状态是否查成功了。查询失败时这条通道给不出真话，WatchLockState 据此退回
   // NotSupported，而不是把「查不到」当成「解锁」推给客户端。
   std::atomic<bool> initial_known{false};
+  // 轮询兜底的「解锁」连续读数（见 ReportCurrentLocked）。
+  std::atomic<int> unlock_streak{0};
   HANDLE ready{nullptr};
   std::thread thread;
   std::mutex mutex;
@@ -250,8 +252,15 @@ struct LockWatch {
 // terminate 一条还活着的线程。走进程级泄漏，线程与窗口跟进程一起被 OS 收掉。
 LockWatch& g_watch = *new LockWatch();
 
-// 读一次「此刻这台机器的会话是不是锁着」。WTSSessionInfoEx 的 SessionFlags 是唯一权威回答：
-// 事件日志要看审计策略、LockApp 进程可能常驻、安全桌面是否在显示要靠眼睛——都不适合当判据。
+// 读一次「此刻这台机器的会话是不是锁着」。
+//
+// 判据只有一份（unlock_service 的平台层，session_lock_win.cpp）：前台是锁屏界面 ‖ 输入桌面
+// 已经叫 Winlogon ‖ 目标会话里 LogonUI 存活。三条事实各自的「能证明什么」写在那里 ——
+// 宿主是**非提权**进程，`OpenDesktop(Winlogon)` / `ProcessIdToSessionId(SYSTEM 进程)` 实测都被拒，
+// 只有「前台窗口的 PID 属于 LockApp/LogonUI」这一条它读得到（而它天然按会话划分）。
+// **不再**读 WTSSessionInfoEx 的 SessionFlags：实测记录互相矛盾（NYCD-322 两种状态读到 0，
+// 本批解锁态读到 1），只留作日志证据。
+// 通知（WM_WTSSESSION_CHANGE）仍然是快路径，但初始值与轮询兜底问的是同一份判据。
 bool QuerySessionLocked(bool* locked, DWORD* os_error) {
   const DWORD session_id = WTSGetActiveConsoleSessionId();
   if (session_id == 0xFFFFFFFF) {
@@ -260,29 +269,16 @@ bool QuerySessionLocked(bool* locked, DWORD* os_error) {
     }
     return false;
   }
-  PWTSINFOEXW info = nullptr;
-  DWORD bytes = 0;
-  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, WTSSessionInfoEx,
-                                   reinterpret_cast<LPWSTR*>(&info), &bytes)) {
-    if (os_error != nullptr) {
-      *os_error = GetLastError();
-    }
-    return false;
-  }
-  bool known = false;
-  if (info != nullptr && info->Level == 1) {
-    *locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
-    known = true;
-  }
-  if (info != nullptr) {
-    WTSFreeMemory(info);
-  }
-  if (!known) {
+  std::string detail;
+  const unlock::SessionLockState state = unlock::QuerySessionLock(static_cast<int>(session_id), &detail);
+  if (state == unlock::SessionLockState::Unknown) {
+    // 「不知道」不是「没锁」：会话层据此保持「不自动复原」，宁可停在旧值也不谎报解锁。
     if (os_error != nullptr) {
       *os_error = ERROR_INVALID_DATA;
     }
     return false;
   }
+  *locked = state == unlock::SessionLockState::Locked;
   return true;
 }
 
@@ -299,15 +295,32 @@ void ReportLocked(bool locked) {
   }
 }
 
+// 轮询兜底：**不许**把已知的 Locked 翻回 Unlocked。
+//
+// 「没锁」的证据来自前台窗口（用户自己的窗口在前台）。用户刚点下锁屏、或刚输完密码的那一瞬间，
+// 前台可能还是上一条窗口 —— 一次读数不足以推翻通知推来的 Locked。所以解锁要连续两次
+// （≥1 个周期）读数一致才上报；锁定方向相反，一次就报（「锁着」是保守方向，早报无害）。
 void ReportCurrentLocked() {
   bool locked = false;
   DWORD error = 0;
-  if (QuerySessionLocked(&locked, &error)) {
-    ReportLocked(locked);
-  } else {
+  if (!QuerySessionLocked(&locked, &error)) {
     g_watch.last_error.store(error);
+    g_watch.unlock_streak.store(0);
+    return;
+  }
+  if (locked) {
+    g_watch.unlock_streak.store(0);
+    ReportLocked(true);
+    return;
+  }
+  const int streak = g_watch.unlock_streak.load() + 1;
+  g_watch.unlock_streak.store(streak);
+  if (streak >= 2) {
+    g_watch.unlock_streak.store(0);
+    ReportLocked(false);
   }
 }
+
 
 LRESULT CALLBACK WatchProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {

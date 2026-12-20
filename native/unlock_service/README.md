@@ -93,13 +93,37 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 
 ```
 宿主(会话 1) --UnlockClient--> 管道 --> 服务(会话 0) --> CreateProcessAsUser(SYSTEM 令牌, 会话 1,
-    lpDesktop=winsta0\default) --> 助手 --> WTSSessionInfoEx 确认锁定 --> OpenInputDesktop
-    --> 桌面名必须是 Winlogon --> Enter(唤出口令框) --> 逐字符 UNICODE 输入 --> Enter
-    --> 轮询 WTSSessionInfoEx 直到「不再锁定」
+    lpDesktop=winsta0\default) --> 助手 --> 锁态判据（见下）--> 前台必须是锁屏界面
+    --> Enter(唤出口令框) --> 桌面名必须是 Winlogon（不是就确认前台后显式切过去）
+    --> 逐字符 UNICODE 输入 --> Enter --> 轮询同一个判据直到不再锁着
 ```
 
+**判据（`src/session_lock_win.cpp`，助手/服务/宿主共用一份）** 是三条现场事实的组合：
+
+| 事实 | 能证明「锁着」 | 能证明「没锁」 | 谁能读 |
+|---|---|---|---|
+| 前台窗口属于 `LockApp.exe` / `LogonUI.exe`（只比 PID，不打开进程） | ✅ | ✅（天然按会话划分） | 会话内的任何进程（含**非提权宿主**） |
+| 当前输入桌面名叫 `Winlogon` | ✅ | ❌（时钟锁屏的输入桌面就是 `Default`） | 会话内的任何进程 |
+| 目标会话里 `LogonUI.exe` 存活 | ✅ | ✅ | 只有 SYSTEM（非提权对 SYSTEM 进程 `ProcessIdToSessionId` 必败） |
+
+三条都不成立 = **不知道**（不猜、不打字）。`WTSSessionInfoEx` 的 `SessionFlags` **不用**：
+实测记录互相矛盾（NYCD-322 现场锁屏/解锁都读到 0，而 `WTS_SESSIONSTATE_LOCK` 恰好是 0；
+本批同一台机器解锁态读到 1），只留作日志证据（`wts_flags=…`）。
+
+**可观测性不同，判据同源**：宿主是非提权进程，`OpenDesktop(Winlogon)` 与
+`ProcessIdToSessionId(SYSTEM 进程)` 实测都被拒，它只有「前台」这一条；服务与助手（SYSTEM）三条都读得到。
+所以「宿主看到的状态」与「助手看到的状态」可以不同 —— 宿主那边靠**轮询去抖**兜住
+（解锁要连续两次读数一致才上报，见 `native/win_media/session_control_win.cpp`），
+而不是靠假设两边一定一致。
+
 失败一律**不重试**：`WrongPassword`（口令被拒或输入没到口令框——安全桌面上这两者无法区分）、
-`NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足）。
+`NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足/安全桌面不可达）。
+助手退出码 3（不是锁屏态）与 6（锁着但打不开或切不到 Winlogon 桌面）分开：前者「不需要解锁」，
+后者「该解锁但我到不了那个桌面」，运维与客户端的下一步动作完全不同。
+
+诊断落盘：助手把会话号、桌面名、LogonUI、退出原因追加到
+`%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<会话>.log`（目录按安装目录同一套 SDDL 收紧、拒绝重解析点、超过 512KB 整份重写；`OutputDebugStringA` 只在调试器会话里可见，
+NYCD-322 的现场因此一个字都没留下来）。只看现场不注入：`nycdesk_unlock_service.exe helper --session N --diag`。
 
 ## 锁屏画面共享（功能 2，COL-73/85）
 
@@ -122,7 +146,7 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 
 三道闸门保证只动真正的锁屏：
 
-1. 宿主只在 WTS 报告会话锁定时起共享；`LockedInputRouter` 在锁定且无通道时**拒绝**输入；
+1. 宿主只在锁态判据（LogonUI 存活 / 输入桌面已是 Winlogon）成立时起共享；`LockedInputRouter` 在锁定且无通道时**拒绝**输入；
 2. 助手每帧都校验「会话仍锁定」且「当前输入桌面名是 `Winlogon`」，任一不成立就退出；
 3. 服务只接受目标会话用户（或管理员）发起的 Start，共享对象名带随机令牌，令牌只经认证管道下发。
 

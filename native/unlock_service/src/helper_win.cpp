@@ -13,6 +13,12 @@
 //
 // 失败即拒绝：任何一步不能确认「现在是锁屏态」，就直接退出，**绝不注入**——解锁口令
 // 打到用户正在用的桌面上，等于把密码打给前台应用。
+//
+// 判据与顺序（NYCD-322 的现场修法）：
+//   * 锁态问 session_lock_win.cpp 那一份（LogonUI 存活 / 输入桌面名），不读 WTSSessionInfoEx：
+//     那个字段在本机恒报「已锁」，两头都不可信；
+//   * 顺序是「先 Enter 唤醒口令框、再验桌面名」：只显示时钟的锁屏态输入桌面还是 Default
+//     （LockApp 的全屏窗口在上面），口令框要等一次输入才出现；反过来写就是永远过不去。
 
 #include "win_detail.hpp"
 
@@ -21,10 +27,6 @@
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
-// WTSSessionInfoEx / WTS_SESSIONSTATE_LOCK 都在 wtsapi32.h 里（_WIN32_WINNT >= 0x0601）。
-// 锁状态只有这一个权威源：事件日志取决于审计策略，LockApp 进程可能常驻，安全桌面是否可见
-// 只能靠眼睛——都不适合当判据。
-#include <wtsapi32.h>
 
 #include <cstdio>
 #include <string>
@@ -48,11 +50,16 @@ constexpr int kExitRejected = 2;
 constexpr int kExitNotLocked = 3;
 constexpr int kExitUnavailable = 4;
 constexpr int kExitInternal = 5;
+// 锁着，但这一侧面拿不到安全桌面（OpenDesktop(Winlogon) / SwitchDesktop 失败）。
+// 与 kExitNotLocked 分开：前者「不需要解锁」，后者「该解锁但我到不了那个桌面」。
+constexpr int kExitSecureDesktopUnreachable = 6;
 
-void LogHelper(const std::string& text) {
-  // 只写诊断通道，且只允许会话号/错误码这类非秘密信息。
-  const std::string line = "NYCDeskInput-helper: " + text + "\n";
-  ::OutputDebugStringA(line.c_str());
+void LogHelper(int session_id, const std::string& text) {
+  // 两条通道同时写：OutputDebugStringA 只在调试器会话里可见，落盘那份才是事后取证用的。
+  // 只允许会话号/桌面名/错误码这类非秘密信息。
+  const std::string line = "NYCDeskInput-helper: " + text;
+  ::OutputDebugStringA((line + "\n").c_str());
+  AppendHelperLog(session_id, text);
 }
 
 // 从 stdin 读 u32 长度 + 口令字节。长度上限与协议层同一个常量。
@@ -142,40 +149,45 @@ bool TypePassword(const std::string& utf8, std::string* detail) {
 
 }  // namespace
 
-bool IsSessionLocked(int session_id, bool* locked, std::string* detail) {
-  if (locked == nullptr) {
+namespace {
+
+// 注入前要看的现场事实：锁着没有、口令框所在桌面叫什么、前台是不是锁屏界面。
+// 证据原文一起带出来（`detail`），打进 helper-<session>.log —— 没有它的那次现场，
+// 两道闸门只能靠猜（NYCD-322）。
+struct LockFacts {
+  // QuerySessionLock 的结论。lock_known=false 表示「不知道」，**不是**「没锁」。
+  bool locked{false};
+  bool lock_known{false};
+  // 前台窗口是不是锁屏界面（LockApp/LogonUI）：发 Enter 与切桌面之前必须单独确认它。
+  bool foreground_lock_screen{false};
+  bool foreground_known{false};
+  std::string input_desktop;
+  std::string detail;
+};
+
+bool GatherLockFacts(int session_id, LockFacts* facts) {
+  if (facts == nullptr) {
     return false;
   }
-  PWTSINFOEXW info = nullptr;
-  DWORD bytes = 0;
-  if (!::WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, static_cast<DWORD>(session_id),
-                                     WTSSessionInfoEx, reinterpret_cast<LPWSTR*>(&info), &bytes)) {
-    if (detail != nullptr) *detail = detail::Win32Text("WTSQuerySessionInformation(WTSSessionInfoEx) 失败", ::GetLastError());
-    return false;
-  }
-  bool known = false;
-  if (info != nullptr && info->Level == 1) {
-    *locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
-    known = true;
-  }
-  if (info != nullptr) {
-    ::WTSFreeMemory(info);
-  }
-  if (!known) {
-    if (detail != nullptr) *detail = "会话锁状态不可读（WTSINFOEX 级别不是 1）";
-    return false;
+  facts->lock_known = IsSessionLocked(session_id, &facts->locked, &facts->detail);
+  facts->foreground_lock_screen = IsLockScreenForeground(nullptr, &facts->foreground_known);
+  std::string desktop_detail;
+  if (!QueryInputDesktopName(&facts->input_desktop, &desktop_detail)) {
+    facts->input_desktop = "?" + desktop_detail;
   }
   return true;
 }
 
+}  // namespace
+
 int RunUnlockHelper(int session_id) {
   if (session_id < 0) {
-    LogHelper("缺少 --session");
+    LogHelper(0, "缺少 --session");
     return kExitUnavailable;
   }
   std::string password;
   if (!ReadPasswordFromStdin(&password)) {
-    LogHelper("口令读取失败");
+    LogHelper(session_id, "口令读取失败");
     return kExitInternal;
   }
   // 口令在这个函数里只存在于 password 这一个变量；任何出口都必须先清零。
@@ -184,78 +196,132 @@ int RunUnlockHelper(int session_id) {
     ~Guard() { ZeroizeString(value); }
   } guard{&password};
 
-  bool locked = false;
-  std::string detail;
-  if (!IsSessionLocked(session_id, &locked, &detail)) {
-    LogHelper("锁状态不可读：" + detail);
-    return kExitUnavailable;
-  }
-  if (!locked) {
-    // **绝不**继续：此刻的活动桌面是用户自己的桌面，注入会把口令打给前台应用。
-    LogHelper("会话未锁定，拒绝注入");
+  LockFacts facts;
+  GatherLockFacts(session_id, &facts);
+  if (!facts.lock_known || !facts.locked) {
+    // **绝不**继续：此刻的活动桌面可能是用户自己的桌面，注入会把口令打给前台应用。
+    // 「不知道」也走这条出口（宁可不打字）。
+    LogHelper(session_id, "会话未锁定或锁态不可判定（" + facts.detail + "），拒绝注入");
     return kExitNotLocked;
   }
 
-  const HDESK desktop = ::OpenInputDesktop(0, FALSE, 0x000F01FFu);
-  if (desktop == nullptr) {
-    LogHelper(detail::Win32Text("OpenInputDesktop 失败", ::GetLastError()));
-    return kExitUnavailable;
+  // 时钟锁屏的输入桌面仍是 Default（LockApp 的全屏窗口盖在上面），口令框要等一次输入才出现，
+  // 之后 Windows 才把输入桌面切到 Winlogon。所以顺序是「先唤醒、再验桌面名」——
+  // 反过来会让这个功能在只显示时钟的锁屏态永远过不去（NYCD-322 的现场）。
+  //
+  // 发 Enter 之前必须确认**前台就是锁屏界面**：用户刚在本机解锁、LogonUI 还没退出的那个窗口里，
+  // 前台是用户自己的窗口，Enter 会落进去（2026-11-30 同类事故）。确认不了就不发。
+  bool woken = false;
+  if (!IsSecureDesktopName(facts.input_desktop)) {
+    if (!facts.foreground_known || !facts.foreground_lock_screen) {
+      LogHelper(session_id, "前台不是锁屏界面，拒绝发送唤醒键（" + facts.detail + "）");
+      return kExitSecureDesktopUnreachable;
+    }
+    std::string wake_detail;
+    if (!TapEnter(&wake_detail)) {
+      LogHelper(session_id, wake_detail);
+      return kExitUnavailable;
+    }
+    woken = true;
+    ::Sleep(kWakeSettleMs);
   }
-  if (!::SetThreadDesktop(desktop)) {
-    LogHelper(detail::Win32Text("SetThreadDesktop 失败", ::GetLastError()));
+
+  std::string desktop_name;
+  std::string desktop_detail;
+  const HDESK desktop = OpenSecureInputDesktop(&desktop_detail, &desktop_name);
+  if (desktop == nullptr) {
+    LogHelper(session_id, "安全桌面不可达（" + desktop_detail + "，input_desktop=" +
+                              facts.input_desktop + "，woken=" + (woken ? "1" : "0") + "）");
+    return kExitSecureDesktopUnreachable;
+  }
+  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " woken=" + (woken ? "1" : "0") +
+                            " (" + facts.detail + ")");
+
+  // 再确认一次锁态：唤醒的那一下之后用户可能已经在本机解锁（竞态），此时别再打字。
+  LockFacts after;
+  GatherLockFacts(session_id, &after);
+  if (!after.lock_known || !after.locked) {
+    LogHelper(session_id, "唤醒之后会话已不处于锁屏态，放弃注入");
+    ::CloseDesktop(desktop);
+    return kExitNotLocked;
+  }
+  std::string detail;
+  if (!TypePassword(password, &detail)) {
+    LogHelper(session_id, detail);
     ::CloseDesktop(desktop);
     return kExitUnavailable;
   }
-
-  // 桌面名必须是 Winlogon：**能打开输入桌面**与会话"报告为锁定"两件事同时为真时，
-  // 落点仍然可能不是登录框（UAC 安全桌面顶替、会话在两次查询之间切换）。
-  // 这一条与 IsSessionLocked 是各自的证据，缺一条都可能把口令打进别人的窗口。
-  {
-    wchar_t name_buffer[128] = {};
-    DWORD needed = 0;
-    std::string desktop_name;
-    if (::GetUserObjectInformationW(desktop, UOI_NAME, name_buffer, sizeof(name_buffer), &needed)) {
-      desktop_name = Narrow(std::wstring(name_buffer));
-    }
-    if (!IsSecureDesktopName(desktop_name)) {
-      LogHelper("活动桌面不是 Winlogon（而是 '" + (desktop_name.empty() ? "?" : desktop_name) +
-                "'），拒绝注入");
-      ::CloseDesktop(desktop);
-      return kExitNotLocked;
-    }
-  }
-
-  // 锁屏界面通常要先有一次输入才显示口令框。用 Enter 而不是空格/字母：
-  // 口令框已聚焦时 Enter 不会往框里塞字符，而空格会被当成口令的一部分。
   if (!TapEnter(&detail)) {
-    LogHelper(detail);
+    LogHelper(session_id, detail);
+    ::CloseDesktop(desktop);
     return kExitUnavailable;
   }
-  ::Sleep(kWakeSettleMs);
+  ::CloseDesktop(desktop);
 
-  if (!TypePassword(password, &detail)) {
-    LogHelper(detail);
-    return kExitUnavailable;
-  }
-  if (!TapEnter(&detail)) {
-    LogHelper(detail);
-    return kExitUnavailable;
-  }
-
-  // 等系统自己说「解锁了」：只有 WTSSessionInfoEx 这个权威源算数，画面/进程都可能是假象。
-  const ULONGLONG deadline = ::GetTickCount64() + kUnlockWaitMs;
+  // 等系统自己说「解锁了」。判据与闸门是同一份（LogonUI 退出 / 输入桌面离开 Winlogon），
+  // 不拿那个实测互相矛盾的 SessionFlags 当权威源。
+  const ULONGLONG start = ::GetTickCount64();
+  const ULONGLONG deadline = start + kUnlockWaitMs;
   while (::GetTickCount64() < deadline) {
     ::Sleep(kUnlockPollMs);
-    bool now_locked = true;
-    if (IsSessionLocked(session_id, &now_locked, &detail) && !now_locked) {
-      LogHelper("解锁成功");
+    LockFacts now;
+    if (now.lock_known && !now.locked) {
+      LogHelper(session_id, "解锁成功 waited_ms=" + std::to_string(::GetTickCount64() - start));
       return kExitOk;
     }
   }
   // 仍然锁着：口令被拒、或者输入根本没到达口令框——从安全桌面上区分不了这两者。
   // 如实报「被拒或未到达」，并且**不在服务里重试**（账户锁定策略会把重试变成灾难）。
-  LogHelper("等待解锁超时（口令被拒或输入未到达口令框）");
+  LogHelper(session_id, "等待解锁超时（口令被拒或输入未到达口令框） waited_ms=" +
+                            std::to_string(::GetTickCount64() - start));
   return kExitRejected;
+}
+
+// 只诊断不注入：把现场证据打到 stdout 与 helper-<session>.log，退出码语义同 RunUnlockHelper。
+// 这条链路只有在真机锁屏时才成立，没有它每次复现都得真的锁一次用户桌面。
+// 副作用：锁着的时候它会像按了一次 Enter 那样把输入桌面切到 Winlogon（口令框出现），
+// 与真正注入走的是同一段代码 —— 取证要验的正是这一段，所以不在这里另写一条更「安静」的路径。
+int RunUnlockProbe(int session_id) {
+  if (session_id < 0) {
+    std::printf("helper_probe session=? error=missing_session\n");
+    std::fflush(stdout);
+    return kExitUnavailable;
+  }
+  LockFacts facts;
+  GatherLockFacts(session_id, &facts);
+  const bool locked = facts.lock_known && facts.locked;
+  std::string desktop_detail;
+  std::string desktop_name;
+  const HDESK desktop = locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name) : nullptr;
+  const bool secure_reachable = desktop != nullptr;
+  if (desktop != nullptr) {
+    ::CloseDesktop(desktop);
+  }
+  const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
+  std::printf("helper_probe session=%d verdict=%s foreground=%s input_desktop=%s "
+              "secure_desktop=%s detail=%s\n",
+              session_id, verdict,
+              !facts.foreground_known ? "?" : (facts.foreground_lock_screen ? "lock_screen" : "other"),
+              facts.input_desktop.empty() ? "?" : facts.input_desktop.c_str(),
+              !locked ? "n/a" : (secure_reachable ? "reachable" : "unreachable"),
+              facts.detail.empty() ? "-" : facts.detail.c_str());
+  std::fflush(stdout);
+  AppendHelperLog(session_id, "probe verdict=" + std::string(verdict) + " foreground=" +
+                                  (!facts.foreground_known
+                                       ? std::string("?")
+                                       : (facts.foreground_lock_screen ? std::string("lock_screen")
+                                                                        : std::string("other"))) +
+                                  " input_desktop=" + facts.input_desktop + " secure_desktop=" +
+                                  (!locked ? "n/a"
+                                           : (secure_reachable ? "reachable" : "unreachable")) +
+                                  " detail=" + facts.detail + " " + desktop_detail);
+  if (!facts.lock_known) {
+    return kExitUnavailable;
+  }
+  if (!locked) {
+    return kExitNotLocked;
+  }
+  return secure_reachable ? kExitOk : kExitSecureDesktopUnreachable;
 }
 
 // Launch a helper process into the target session (CreateProcessAsUser + TokenSessionId

@@ -60,24 +60,27 @@ class SystemInputSink : public RequestHandler::Sink {
     }
   }
 
-  // 注入前的三重校验（会话锁态 / 桌面名 / 活动会话）。每次请求都判一次：锁态与会话归属
+  // 注入前的三重校验（安全桌面 / 桌面名 / 活动会话）。每次请求都判一次：锁态与会话归属
   // 都可能在两条请求之间变化，缓存"上次通过了"等于把闸门变成一个一次性开关。
+  //
+  // 「有没有安全桌面」问的是**目标会话**（LogonUI 是否存活），不是本进程的桌面：
+  // 服务在会话 0，它的 OpenInputDesktop 与用户会话毫无关系。
   InjectRefusal CheckPreconditions(std::string* detail) {
     InjectPreconditions facts{};
     facts.target_session = target_session_;
     facts.active_session = ActiveConsoleSession();
-    bool locked = false;
-    std::string locked_detail;
-    // 查不到锁态 → locked 保持 false → 拒绝（安全侧默认）。
-    (void)IsSessionLocked(target_session_, &locked, &locked_detail);
-    facts.session_locked = locked;
+    // 探测失败 → logonui_alive 保持 false → 拒绝（安全侧默认）。
+    bool logonui_known = false;
+    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, &logonui_known, nullptr);
     facts.desktop_name = DesktopName(desktop_);
     const InjectRefusal refusal = EvaluateInjectPreconditions(facts);
     if (refusal != InjectRefusal::None) {
       // 拒绝路径必须留一行机读日志：没有它，下次还是查不出「谁在往哪打字」。
-      std::fprintf(stderr, "inject_refused reason=%s target_session=%d active_session=%d desktop=%s locked=%d\n",
+      std::fprintf(stderr,
+                   "inject_refused reason=%s target_session=%d active_session=%d desktop=%s logonui=%d known=%d\n",
                    InjectRefusalReason(refusal), facts.target_session, facts.active_session,
-                   facts.desktop_name.empty() ? "?" : facts.desktop_name.c_str(), locked ? 1 : 0);
+                   facts.desktop_name.empty() ? "?" : facts.desktop_name.c_str(),
+                   facts.logonui_alive ? 1 : 0, logonui_known ? 1 : 0);
       std::fflush(stderr);
       SetDetail(detail, InjectRefusalMessage(refusal));
     }
@@ -216,9 +219,31 @@ class SystemInputSink : public RequestHandler::Sink {
   // 解锁是**跨会话**的能力：服务在会话 0，锁屏界面在会话 N。本进程自己到不了那个桌面，
   // 所以把助手进程投放进目标会话（见 helper_win.cpp），由它去 OpenInputDesktop。
   UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
-    // 解锁是"替用户打字"，同样要走三重校验：未锁屏时的口令字符会直接落进用户窗口。
-    if (desktop_ != nullptr && CheckPreconditions(detail) != InjectRefusal::None) {
-      return UnlockOutcome::NotLocked;
+    // 解锁是"替用户打字"，同样要有闸门：未锁屏时的口令字符会直接落进用户窗口。
+    // 但判据与键鼠注入不同 —— 真正的执行者是会话内助手，它能显式打开并切到 Winlogon 桌面，
+    // 所以这里只判「有没有安全桌面 / 是不是活动会话」（见 EvaluateUnlockPreconditions）。
+    UnlockPreconditions facts{};
+    facts.target_session = target_session_;
+    facts.active_session = ActiveConsoleSession();
+    std::string probe_detail;
+    (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, &facts.logonui_known,
+                          &probe_detail);
+    const InjectRefusal refusal = EvaluateUnlockPreconditions(facts);
+    if (refusal != InjectRefusal::None) {
+      // 机读一行：没有它，下次还是查不出「谁在往哪打字」。
+      std::fprintf(stderr,
+                   "unlock_refused reason=%s target_session=%d active_session=%d logonui=%d known=%d\n",
+                   InjectRefusalReason(refusal), facts.target_session, facts.active_session,
+                   facts.logonui_alive ? 1 : 0, facts.logonui_known ? 1 : 0);
+      std::fflush(stderr);
+      if (refusal == InjectRefusal::SessionNotLocked && !facts.logonui_known) {
+        // 「读不到」不是「没锁」：如实说不可判定，不把用户打发去本机键盘。
+        SetDetail(detail, "无法确认目标会话的锁屏态（LogonUI 探测未给出结论）：" + probe_detail);
+        return UnlockOutcome::Unavailable;
+      }
+      SetDetail(detail, InjectRefusalMessage(refusal));
+      return refusal == InjectRefusal::SessionNotLocked ? UnlockOutcome::NotLocked
+                                                      : UnlockOutcome::Unavailable;
     }
     if (!slot_.TryAcquire()) {
       // 槽位忙：这次一个字符都没打出去。回 Busy（而不是 Unavailable）让宿主把自动
@@ -242,6 +267,11 @@ class SystemInputSink : public RequestHandler::Sink {
       case 3:
         SetDetail(detail, "目标会话此刻不是锁屏态，已拒绝注入");
         return UnlockOutcome::NotLocked;
+      case 6:
+        // 与 3 分开：这不是「不需要解锁」，是「该解锁但我到不了那个桌面」（助手日志有原因）。
+        SetDetail(detail, "锁屏安全桌面不可达：助手打不开或切不到 Winlogon 桌面"
+                              "（见被控端 helper-logs 目录下的 helper-<会话>.log）");
+        return UnlockOutcome::Unavailable;
       case -2:
         SetDetail(detail, "助手进程超时未返回");
         return UnlockOutcome::Unavailable;
