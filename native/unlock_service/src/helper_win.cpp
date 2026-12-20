@@ -273,6 +273,8 @@ int RunUnlockHelper(int session_id) {
 
 // 只诊断不注入：把现场证据打到 stdout 与 helper-<session>.log，退出码语义同 RunUnlockHelper。
 // 这条链路只有在真机锁屏时才成立，没有它每次复现都得真的锁一次用户桌面。
+// 副作用：锁着的时候它会像按了一次 Enter 那样把输入桌面切到 Winlogon（口令框出现），
+// 与真正注入走的是同一段代码 —— 取证要验的正是这一段，所以不在这里另写一条更「安静」的路径。
 int RunUnlockProbe(int session_id) {
   if (session_id < 0) {
     std::printf("helper_probe session=? error=missing_session\n");
