@@ -188,6 +188,9 @@ import com.nycdesk.app.view.ConnectScreen
 import com.nycdesk.app.view.ControlPageText
 import com.nycdesk.app.view.DeviceInfoModel
 import com.nycdesk.app.view.DropdownPicker
+import com.nycdesk.app.connect.ConnectFormController
+import com.nycdesk.app.connect.ConnectFormUi
+import com.nycdesk.app.connect.ConnectPrefill
 import com.nycdesk.app.capture.CameraRecordUi
 import com.nycdesk.app.capture.RecorderHost
 import com.nycdesk.app.capture.RecorderInput
@@ -1189,11 +1192,45 @@ class MainActivity : Activity() {
     // 这是 native/client/main.cpp:536-539 的口径——信令路径与直连 SRP 路径互斥。
     private var srpCode: String? = null
 
+    // R-16 第 3 步：两张连接目标列表（状态 + 落盘 + intent 预填）搬进 `connect/ConnectFormController`。
+    // 宿主回调同样用匿名对象转发（理由同前两步：不改类声明，detekt 基线签名才不会被记成"新告警"）。
+    private val connectFormUi: ConnectFormUi = object : ConnectFormUi {
+        override fun onServerBookChanged() {
+            renderServerRow()
+            // 被控端正在监听时换了服务器：注册对象要跟着换（syncHostRegistration 在 renderControlled 里）。
+            if (::controlledStartButton.isInitialized) renderControlled()
+        }
+        override fun onDirectBookChanged() {
+            renderDirectTargetRow()
+        }
+        override fun applyPrefill(prefill: ConnectPrefill) {
+            prefill.connectText?.let { connectStringInput.setText(it) }
+            prefill.sessionPin?.let { sessionPinInput.setText(it) }
+            if (prefill.modeDirect) switchMode(ConnectScreen.Mode.DIRECT)
+            prefill.directCode?.let { directCodeInput.setText(it) }
+            autoConnect = prefill.autoConnect
+            prefill.srpCode?.let { srpCode = it }
+            if (prefill.diagGesture) {
+                // 手势叠加层只给自动化/排查用；顶部那条信息条的开关是按钮的事，这里不动它。
+                inputPad?.showGestureDiag = true
+            }
+        }
+        override fun defaultPort(): Int = loadDefaultPort()
+        override fun note(text: String) {
+            this@MainActivity.note(text)
+        }
+        override fun directPinAddresses(): List<String> = directPins.addresses()
+    }
+
+    private val connectForm: ConnectFormController by lazy {
+        ConnectFormController(connectFormUi, getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
+    }
+
     /// 保存的服务器列表 + 上次选中的那台（方案 §P0「服务器列表 + 首次引导」）。
-    private var serverBook: ServerBook.Book = ServerBook.Book(emptyList(), null)
+    private val serverBook: ServerBook.Book get() = connectForm.serverBook
 
     /// 直连目标列表 + 上次选中的那台（JSON；[DirectTargetBook] 是格式的唯一权威）。
-    private var directBook: DirectTargetBook.Book = DirectTargetBook.Book(emptyList(), null)
+    private val directBook: DirectTargetBook.Book get() = connectForm.directBook
 
     /// 连接历史（最多 50 条、最新在前；[ConnectionHistory] 是格式的唯一权威）。
     private var connectionHistory: List<ConnectionHistory.Entry> = emptyList()
@@ -1258,11 +1295,11 @@ class MainActivity : Activity() {
         loadEndpoint()
         // 服务器列表必须在端点解析之后读：端点配置给的是**建议值**，保存的选择才是「上次用的那台」。
         loadIgnoredSuggestion()
-        loadServerBook()
+        connectForm.loadServerBook()
         loadTofu()
-        loadDirectBook()
+        connectForm.loadDirectBook()
         loadConnectionHistory()
-        prefillFromIntent()
+        connectForm.prefillFromIntent(intent)
         // 信令页上次成功用的配对码（CON-05）：退出重进后预填，连接不再要求重新配对。
         // intent 预填优先（自动化入口不被盖掉）；宿主改过码时预填会得到「配对码没对上」，
         // 重输即更新。
@@ -1503,97 +1540,6 @@ class MainActivity : Activity() {
         }
         if (parts.isEmpty()) return ""
         return "（" + parts.joinToString("；") + "）"
-    }
-
-    /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
-    private fun prefillFromIntent() {
-        val intent = intent ?: return
-        intent.getStringExtra("code")?.let { connectStringInput.setText(it) }
-        // 连接串（`--es connect 'ABCD-1234@主机:端口'`）：真机联调、扫码回调都走这一个入口。
-        // 带服务器的串在界面上只属于「直连」页，信令这一页只收码 —— 所以 intent 这条
-        // 自动化入口也照同一条规矩拆开：服务器写进列表并选中，字段里只留码。
-        // 不拆的话，`--es connect 'CODE@server:port'` 会被上面的防线挡下来，联调直接失效。
-        intent.getStringExtra("connect")?.let { raw ->
-            val parsed = runCatching { ConnectCode.parse(raw) }.getOrNull()
-            if (parsed?.carriesServer == true) {
-                parsed.server?.let { server ->
-                    selectServer(
-                        ServerBook.upsert(
-                            serverBook,
-                            ServerBook.Entry(server.host, server.port),
-                            System.currentTimeMillis(),
-                        ),
-                        persist = true,
-                    )
-                }
-                connectStringInput.setText(parsed.code.orEmpty())
-            } else {
-                connectStringInput.setText(raw)
-            }
-        }
-        // 地址与 pin（`--es host --es port --es pin`）：地址没有输入框了，这一组 extras 的语义
-        // 就是「把这台加进列表并选中」（自动化脚本与联调都靠它）。pin 只跟着**同一个地址**落盘：
-        // 旧实现把它放在一个不分地址的框里，现场 NYCD-143 因此把一台机器的 pin 用到了另一台上。
-        prefillServerFromIntent(intent)
-        // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
-        // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
-        intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
-        // 直连（NYCD-163）：`--es mode direct --es direct_host 192.168.1.10 --es direct_code ABCD-2345`。
-        // 只预填、不自动连 —— 与上面 `connect` 那条同一个规矩。
-        // 自动化/联调入口：直连目标没有输入框了，带进来的地址就**存进列表并选中**，
-        // 否则 `--es direct_host` 这条既有流程会静默失效。
-        intent.getStringExtra("direct_host")?.let { host ->
-            val port = intent.getIntExtra("direct_port", 0).takeIf { it in 1..65535 } ?: loadDefaultPort()
-            val entry = runCatching { DirectTargetBook.fromInput(null, host, port.toString()) }.getOrNull()
-            if (entry != null) {
-                selectDirectTarget(DirectTargetBook.upsert(directBook, entry), persist = true)
-            }
-            switchMode(ConnectScreen.Mode.DIRECT)
-        }
-        intent.getStringExtra("direct_code")?.let { directCodeInput.setText(it) }
-        autoConnect = intent.getBooleanExtra("auto_connect", false)
-        // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
-        intent.getStringExtra("srp_code")?.let { srpCode = it }
-        // 手势诊断（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
-        // 顶部诊断信息条不跟着开 —— 它有自己的按钮开关（COL-80）。
-        if (intent.getBooleanExtra("diag_gesture", false)) {
-            // 手势叠加层只给自动化/排查用；顶部那条信息条的开关是按钮的事，这里不动它。
-            inputPad?.showGestureDiag = true
-        }
-    }
-
-    /**
-     * `--es host --es port --es pin`：把这台写进列表并选中。
-     *
-     * 写坏的值不当场连：pin 格式不对只记一行日志并丢弃 pin（地址仍然可用，只是「缺 pin，
-     * 不能使用」），地址不合法则整条忽略 —— 让自动化拿到一条看得懂的结果，而不是一个静默的空操作。
-     */
-    private fun prefillServerFromIntent(intent: android.content.Intent) {
-        val host = intent.getStringExtra("host")?.trim().orEmpty()
-        val port = intent.getIntExtra("port", 0)
-        if (host.isEmpty() || port !in 1..65535) return
-        val server = try {
-            ConnectCode.parseServerText("$host:$port")
-        } catch (e: ConnectCode.FormatException) {
-            Log.w(TAG, "intent.server.ignored reason=${e.message}")
-            return
-        }
-        val identity = try {
-            PinHex.normalize(intent.getStringExtra("pin"))
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "intent.identity.ignored addr=${server.addr} reason=${e.message}")
-            null
-        }
-        selectServer(
-            ServerBook.upsert(
-                serverBook,
-                ServerBook.Entry(server.host, server.port, pin = identity),
-                System.currentTimeMillis(),
-            ),
-            persist = true,
-        )
-        // 只记「有没有身份」，不记值本身：身份指纹是安全材料，`secret` 门禁对此零容忍。
-        Log.i(TAG, "intent.server addr=${server.addr} identity=${identity != null}")
     }
 
     // ---------- UI 构建 ----------
@@ -5812,10 +5758,8 @@ class MainActivity : Activity() {
 
 
         /// 保存的服务器列表 + 上次选中的那台（JSON；[ServerBook] 是格式的唯一权威）。
-        const val KEY_SERVER_BOOK = "server_book"
 
         /// 保存的直连目标 + 上次选中的那台（JSON；[DirectTargetBook] 是格式的唯一权威）。
-        const val KEY_DIRECT_TARGETS = "direct_targets"
 
         /// 连接历史（JSON；[ConnectionHistory] 是格式的唯一权威，最多 50 条）。
         const val KEY_CONNECTION_HISTORY = "connection_history"
@@ -6339,28 +6283,9 @@ class MainActivity : Activity() {
 
     // ---------- 服务器列表 ----------
 
-    /**
-     * 读服务器列表。旧数据（只有 host/port）在这里补上名称/pin/时间的空位并**写回一次**：
-     * 迁移时间必须落盘，否则每次启动都拿到一个新的「迁移时间」，列表顺序会随启动漂移。
-     */
-    private fun loadServerBook() {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_SERVER_BOOK, null)
-        serverBook = try {
-            ServerBook.decode(raw, System.currentTimeMillis())
-        } catch (e: Exception) {
-            // 坏记录当「没保存过」处理，但**要留痕**：读不出来与从来没有记录是两件事，
-            // 后者会让下次连接重新走首次信任，而第一条错误一旦只在界面上一闪就没人知道。
-            Log.w(TAG, "server_book unreadable: ${e.message}")
-            ServerBook.Book(emptyList(), null)
-        }
-        if (raw != null && ServerBook.encode(serverBook) != raw) persistServerBook()
-        renderServerRow()
-    }
-
-    private fun persistServerBook() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_SERVER_BOOK, ServerBook.encode(serverBook))
-            .apply()
+    /** 选中之后的界面收尾在 [ConnectFormController]；这里只转发。 */
+    private fun selectServer(book: ServerBook.Book, persist: Boolean) {
+        connectForm.selectServer(book, persist)
     }
 
     /**
@@ -6499,15 +6424,6 @@ class MainActivity : Activity() {
             // 未确认身份的也能选：连接那一步会先弹一次确认（确认前不建会话）。
             else -> selectServer(ServerBook.select(serverBook, option.addr), persist = true)
         }
-    }
-
-    /** 选中之后的界面收尾：下拉、被控端那一行都跟着刷。 */
-    private fun selectServer(book: ServerBook.Book, persist: Boolean) {
-        serverBook = book
-        if (persist) persistServerBook()
-        renderServerRow()
-        // 被控端正在监听时换了服务器：注册对象要跟着换（syncHostRegistration 在 renderControlled 里）。
-        if (::controlledStartButton.isInitialized) renderControlled()
     }
 
     /** 一行带颜色的反馈；失败仍然走 [showError]，这里只报「存下来了」。 */
@@ -6744,61 +6660,9 @@ class MainActivity : Activity() {
         selectDirectTarget(DirectTargetBook.select(directBook, option.addr), persist = true)
     }
 
-    /** 选中之后：落盘、刷新下拉。选中的那台就是连接目标（没有别的控件要同步）。 */
+    /** 选中之后：落盘、刷新下拉（实现在 [ConnectFormController]）。 */
     private fun selectDirectTarget(book: DirectTargetBook.Book, persist: Boolean) {
-        directBook = book
-        if (persist) persistDirectBook()
-        renderDirectTargetRow()
-    }
-
-    /**
-     * 读直连目标列表。
-     *
-     * 第一次升级（prefs 里还没有这个键）时用 `direct_pins` 里记住的地址**迁一次**：以前连过的
-     * 那几台应当直接出现在下拉里，而不是让用户重新填一遍。只在那一次（raw == null）做，
-     * 删光之后不会再长回来。
-     */
-    private fun loadDirectBook() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val raw = prefs.getString(KEY_DIRECT_TARGETS, null)
-        directBook = try {
-            DirectTargetBook.decode(raw, System.currentTimeMillis())
-        } catch (e: Exception) {
-            Log.w(TAG, "direct_targets unreadable: ${e.message}")
-            DirectTargetBook.Book(emptyList(), null)
-        }
-        if (raw == null) {
-            val seeded = seedDirectTargets()
-            if (seeded.targets.isNotEmpty()) {
-                directBook = seeded
-                persistDirectBook()
-                note("已把 ${seeded.targets.size} 台连过的被控端加进直连列表")
-            }
-        } else if (DirectTargetBook.encode(directBook) != raw) {
-            persistDirectBook()
-        }
-        renderDirectTargetRow()
-    }
-
-    private fun seedDirectTargets(): DirectTargetBook.Book {
-        var seeded = DirectTargetBook.Book(emptyList(), null)
-        for (address in directPins.addresses()) {
-            val entry = try {
-                DirectTargetBook.fromAddress(address)
-            } catch (e: DirectAddress.FormatException) {
-                Log.w(TAG, "direct_pins entry skipped: $address")
-                continue
-            }
-            seeded = DirectTargetBook.upsert(seeded, entry)
-        }
-        // 迁移只负责「让它们出现在下拉里」：不替用户选一台，也不往连接框里填任何东西。
-        return seeded.copy(selected = null)
-    }
-
-    private fun persistDirectBook() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_DIRECT_TARGETS, DirectTargetBook.encode(directBook))
-            .apply()
+        connectForm.selectDirectTarget(book, persist)
     }
 
     private fun confirmDeleteDirectTarget(addr: String) {
