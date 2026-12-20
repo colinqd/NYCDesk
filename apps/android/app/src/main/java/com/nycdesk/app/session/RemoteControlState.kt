@@ -72,6 +72,11 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
     var peerLocked: Boolean? = null
         private set
 
+    /** 锁屏画面共享上一次是不是失败（Sharing 到来时据此决定要不要提示「已恢复」）。 */
+    private var lockShareFailed: Boolean = false
+
+    private var lastLockShareSeq: Long = 0L
+
     private var lastPeerLockSeq: Long = 0L
 
     private var banner: String? = null
@@ -184,6 +189,63 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         return true
     }
 
+    /**
+     * 宿主的锁屏画面共享状态（`session.lock_share_state`，schema_rev 32）。返回 true = 需要重画。
+     *
+     * 为什么这条要变成一句能照着做的话：共享起不来时远端**只有黑屏**，用户的第一反应是
+     * 断线了去重连。四种原因对应四个不同的动作，只把 reason 原样打在屏幕上等于什么也没说。
+     * 「Sharing」只在之前失败过时才提示（正常情况下锁状态那条已经在说「可以直接输密码」），
+     * 免得同一件事两条提示条互相顶掉。
+     */
+    fun onLockShareState(seq: Long, state: String, reason: String, message: String): Boolean {
+        if (seq <= lastLockShareSeq) return false
+        lastLockShareSeq = seq
+        return when (state) {
+            "Sharing" -> {
+                if (!lockShareFailed) {
+                    false
+                } else {
+                    lockShareFailed = false
+                    showBanner("锁屏画面共享已建立：现在可以直接在画面里输入密码", BannerKind.Info)
+                    true
+                }
+            }
+            // 解锁/主动停止：由 lock_state 那条负责说「已解锁」，这里不重复弹。
+            "Stopped" -> {
+                lockShareFailed = false
+                false
+            }
+            else -> {
+                lockShareFailed = true
+                showBanner("锁屏画面共享没起来：${lockShareReasonText(reason, message)}", BannerKind.Warning)
+                true
+            }
+        }
+    }
+
+    /**
+     * 失败原因 → 用户能照做的一句话。
+     *
+     * 每一条都必须给「下一步去哪」，并且说清「画面黑不是断线」—— 用户在这种场景下最容易
+     * 做的错事就是反复重连、反复锁屏。
+     */
+    private fun lockShareReasonText(reason: String, message: String): String = when (reason) {
+        "ServiceUnavailable" ->
+            "被控端的远程解锁服务没运行（未安装或已停止）。到被控端设置里安装/启动" +
+                "「接受远程解锁请求」后再锁一次；修好之前画面是黑的，只能在被控端本机解锁。"
+        "ServiceBusy" ->
+            "被控端的解锁服务正忙（正在处理另一次解锁或共享）。稍后再锁一次屏，或重连会话" +
+                "会重试；这一轮画面仍然是黑的。"
+        "ServiceTooOld" ->
+            "被控端的解锁服务组件与宿主版本不匹配（过旧）。在被控端重新安装解锁服务后再试。"
+        else ->
+            if (message.isBlank()) {
+                "被控端本侧起不来。画面黑不是断线，可在被控端本机解锁。"
+            } else {
+                "被控端本侧起不来（$message）。画面黑不是断线，可在被控端本机解锁。"
+            }
+    }
+
     /** 远端明确回了错误（典型：老宿主收到不认识的 action，回 VERSION_UNSUPPORTED）。 */
     fun onPeerError(code: String, message: String) {
         val waiting = pendingLockSeq != null || pendingPrivacySeq != null
@@ -253,6 +315,8 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         banner = null
         bannerDismissed = false
         nextSeq = 1L
+        lockShareFailed = false
+        lastLockShareSeq = 0L
     }
 
     fun snapshot(): Snapshot = Snapshot(

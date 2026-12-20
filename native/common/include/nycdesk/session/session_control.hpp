@@ -61,10 +61,9 @@ enum class UnlockResult : std::uint8_t {
   //     （`InjectPreconditions::injector_busy` 那一支目前没有任何调用方置位，是死分支 ——
   //     服务自己填的四个字段里没有它。）
   //   * 助手投放后发现目标会话已经不锁（同文件 :275，退出码 3）。
-  // **已知例外**：服务侧槽位忙（同文件 :257 的 slot_.TryAcquire 失败 → RefuseBusy →
-  // Unavailable）不在这里，它会**计一次失败** —— 「没执行就都不计数」这条口径目前唯一的
-  // 反例。碰撞窗口是微秒级，行为影响可忽略；服务侧回 Busy（与 AckStatus::Busy 对齐）的那次
-  // 语义修正留给锁屏仲裁位批次，这里只把注解说准。
+  // 服务侧槽位忙（同文件 :257 的 slot_.TryAcquire 失败）曾经也走 Unavailable，是
+  // 「没执行就都不计数」的唯一反例。现在它回 AckStatus::Busy → [Busy]，由
+  // AutoUnlockAttemptFor 归 Skipped —— 那条口径不再有例外。
   NotLocked = 2,
   // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
   Unavailable = 3,
@@ -74,9 +73,11 @@ enum class UnlockResult : std::uint8_t {
   Failed = 5,
   // 本端根本没有远程解锁能力（非 Windows 平台、或没有会话控制后端）。
   NotSupported = 6,
-  // 另一次解锁（自动或手动）正在进行，**这一次没有真的执行**：不是失败，也不该计入
-  // 「连续失败」预算 —— 拿它当失败会让「闸门忙」把用户的尝试次数白吃掉。
+  // 另一次解锁（自动或手动）正在进行，或服务的注入槽正被锁屏画面输入占着：
+  // **这一次没有真的执行**。不是失败，也不该计入「连续失败」预算 —— 拿它当失败会让
+  // 「闸门忙」把用户的尝试次数白吃掉。
   // 与 Unavailable 分开：Unavailable 是「执行端不具备条件」，重试也没用；Busy 是等一下就好。
+  // 两个产出点：宿主进程内的闸门（本文件上方 try_lock）与服务侧槽位忙（AckStatus::Busy）。
   Busy = 7,
 };
 
@@ -138,6 +139,34 @@ struct LockScreenTarget {
   std::uint32_t height{0};
 };
 
+// 锁屏画面共享起不来的分类。**必须分开**：四种原因对应主控端用户四个不同的动作，
+// 合成一句「共享起不来」等于把用户丢在黑屏前面（黑屏在用户眼里就是「可能坏了」）。
+//   * ServiceUnavailable —— 去被控端设置页安装/启动「接受远程解锁请求」；
+//   * ServiceBusy        —— 服务是单实例串行的，正在处理上一次解锁/共享；等一下；
+//   * ServiceTooOld      —— 组件与宿主版本不匹配，去被控端重新安装解锁服务；
+//   * Local              —— 被控端本侧起不来（没有可共享的显示器 / 采集初始化失败 /
+//                           共享对象打不开 / 会话密钥读不到），message 里带具体那一句。
+// 为什么不是直接复用 Status：NotSupported 同时装着「服务不可达」与「组件过旧」两种
+// 完全不同的下一步，只有分类到这一层，主控端才能照着做。
+enum class LockShareFailure : std::uint8_t {
+  None = 0,
+  ServiceUnavailable = 1,
+  ServiceBusy = 2,
+  ServiceTooOld = 3,
+  Local = 4,
+};
+
+// 日志用的稳定名（不参与线上判别）。
+const char* LockShareFailureName(LockShareFailure failure) noexcept;
+
+struct LockShareStart {
+  Status status{Status::Ok};
+  // status 非 Ok 时有效；Ok 时固定 None。
+  LockShareFailure failure{LockShareFailure::None};
+  // 给人看的一句（不含凭据/口令/管道名）。失败时进主控端那条消息的 message 字段。
+  std::string detail;
+};
+
 // 锁屏画面通道（schema_rev 14 的远程解锁 + 本批的「在远程画面里直接输入」）。
 //
 // 为什么是一个单独的通道对象而不是往 SessionControlBackend 上加几个零散方法：
@@ -151,8 +180,8 @@ class LockScreenChannel {
  public:
   virtual ~LockScreenChannel() = default;
   // 起共享：把 SYSTEM 助手投放进目标会话、建好共享内存与输入环。
-  // 失败时如实返回原因（调用方据此打降级日志），不得假装成功。
-  virtual Status Start(const LockScreenTarget& target) = 0;
+  // 失败时如实填好分类与给人看的那一句（调用方据此回报主控端），不得假装成功。
+  virtual Status Start(const LockScreenTarget& target, LockShareStart* result) = 0;
   virtual void Stop() = 0;
   virtual bool active() const = 0;
   // Start 成功期间有效；返回 nullptr = 本平台没有这条通道。
@@ -226,10 +255,15 @@ class SessionControlBackend {
   }
   // 一次**成功**的远程解锁之后调用：只有「开关开着且还没学到」时才会写盘。
   // 返回 Ok 表示没有可做的（关着/已学过）或已经存好 —— 两种都不是失败。
-  virtual Status LearnAutoUnlockPassword(const std::string& /*password*/,
-                                         std::string* /*detail*/) {
+  // *learned 区分这两种（只有刚写盘才为 true）：宿主据此把连续失败预算归零。
+  virtual Status LearnAutoUnlockPassword(const std::string& /*password*/, std::string* /*detail*/,
+                                         bool* /*learned*/) {
     return Status::NotSupported;
   }
+  // 连续失败预算用满 / 换到新凭据时调用：在凭据旁留一个只给设置页读的标记。
+  // 为什么单开一个方法而不是塞进凭据文件：见 unlock/auto_unlock_win.hpp 的理由
+  // （凭据由设置页与宿主两处读改写，高频状态写进去会把开关翻回去）。
+  virtual void SetAutoUnlockCredentialStale(bool /*stale*/) {}
 };
 
 // 隐私遮罩的会话级状态机。语义只有三条：

@@ -1180,6 +1180,90 @@ TEST(protocol_codec_error_code_role_conflict_capability_roundtrip) {
   }
 }
 
+// schema_rev 32：锁屏画面共享的状态推送（session.lock_share_state，id=58）。
+//
+// 这条消息存在的唯一理由：共享起不来时主控端**只能看到黑屏**。所以测试钉住三件事：
+//   1. 四种失败原因 + 三条状态都能原样往返（少一个取值，用户就少一条能照做的提示）；
+//   2. 判别键是 action=LockShareState（不靠 state 取值不相交），且不能被 lock_state 抢走；
+//   3. 它在回声通道里必须被认成会话控制消息 —— 认不出会让 count 模式把整条会话判成
+//      「回声无法解码」（与 schema_rev 13 的 lock_state 是同一个坑）。
+TEST(protocol_codec_lock_share_state_roundtrip) {
+  using namespace nycdesk::protocol;
+  LockShareState sharing{};
+  sharing.action = ControlAction::LockShareState;
+  sharing.seq = 1;
+  sharing.state = LockSharePhase::Sharing;
+  sharing.reason = LockShareReason::Ok;
+  CheckRoundTrip(MsgID::LockShareState, sharing, "lock_share_state");
+
+  const std::string sharing_wire = EncodeLockShareState(sharing);
+  // 判别键必须在线上：没有 action 时它只能靠 state 取值与 camera_state 区分。
+  CHECK(sharing_wire.find("\"action\":\"LockShareState\"") != std::string::npos);
+  CHECK(sharing_wire.find("\"state\":\"Sharing\"") != std::string::npos);
+  CHECK(sharing_wire.find("\"reason\":\"Ok\"") != std::string::npos);
+  // 正常状态不写 message（空串省略）：线上不该出现一个空的解释字段。
+  CHECK(sharing_wire.find("\"message\"") == std::string::npos);
+
+  // 四种失败原因逐一往返：它们是主控端四个不同动作的唯一依据。
+  const LockShareReason reasons[] = {LockShareReason::ServiceUnavailable,
+                                     LockShareReason::ServiceBusy,
+                                     LockShareReason::ServiceTooOld, LockShareReason::Local};
+  for (const LockShareReason reason : reasons) {
+    LockShareState failed{};
+    failed.action = ControlAction::LockShareState;
+    failed.seq = 2;
+    failed.state = LockSharePhase::Failed;
+    failed.reason = reason;
+    failed.message = "失败原因原文";
+    CheckRoundTrip(MsgID::LockShareState, failed, "lock_share_state");
+    LockShareState decoded{};
+    CHECK(DecodeLockShareState(EncodeLockShareState(failed), &decoded));
+    CHECK(decoded.state == LockSharePhase::Failed);
+    CHECK(decoded.reason == reason);
+    CHECK_EQ(decoded.message, std::string("失败原因原文"));
+  }
+
+  // 判别：只认 action=LockShareState + state。lock_state 不能被它抢走，反之亦然。
+  nycdesk::json::Value node;
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(sharing_wire, &node)));
+  CHECK(IsLockShareStateJson(node));
+  CHECK(!IsLockStateJson(node));
+  LockState lock_state{};
+  lock_state.action = ControlAction::LockState;
+  lock_state.seq = 3;
+  lock_state.state = SessionLockState::Locked;
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeLockState(lock_state), &node)));
+  CHECK(!IsLockShareStateJson(node));
+  // 缺 state / 缺 action 都不是这条消息。
+  CHECK(nycdesk::IsOk(
+      nycdesk::json::Parse(R"({"action":"LockShareState","seq":1})", &node)));
+  CHECK(!IsLockShareStateJson(node));
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(R"({"seq":1,"state":"Sharing"})", &node)));
+  CHECK(!IsLockShareStateJson(node));
+
+  // 必填与非法取值：缺 reason / 未知 reason / 未知 state 一律拒绝。
+  // 放过未知 reason 的后果是主控端把一条它不认识的失败画成「共享已建立」。
+  LockShareState missing_reason{};
+  CHECK(!DecodeLockShareState(R"({"action":"LockShareState","seq":1,"state":"Failed"})",
+                              &missing_reason));
+  LockShareState bad_reason{};
+  CHECK(!DecodeLockShareState(
+      R"({"action":"LockShareState","seq":1,"state":"Failed","reason":"Whatever"})",
+      &bad_reason));
+  LockShareState bad_state{};
+  CHECK(!DecodeLockShareState(
+      R"({"action":"LockShareState","seq":1,"state":"Sleeping","reason":"Ok"})", &bad_state));
+
+  // 回声通道：它必须落在「会话控制族」里（否则 count 模式判整条会话失败）。
+  CHECK(LooksLikeSessionControl(sharing_wire));
+  LockShareState failed_sample{};
+  failed_sample.action = ControlAction::LockShareState;
+  failed_sample.seq = 4;
+  failed_sample.state = LockSharePhase::Failed;
+  failed_sample.reason = LockShareReason::ServiceBusy;
+  CHECK(LooksLikeSessionControl(EncodeLockShareState(failed_sample)));
+}
+
 // schema_rev 12：会话控制族（lock_screen / privacy_screen + 两条 ack）的编解码与形状判别。
 //
 // 这里同时钉住两件容易一起坏掉的事：

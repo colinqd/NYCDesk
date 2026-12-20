@@ -121,13 +121,15 @@ bool AutoUnlockMarkLearned(AutoUnlockCredential* credential,
 }
 
 std::string AutoUnlockStatusJson(const AutoUnlockCredential& credential, bool available,
-                                 const std::string& reason) {
-  // 三个维度分开报：enabled（用户开关）、learned（学到手没有）、available（此刻能不能真解锁）。
+                                 const std::string& reason, bool stale) {
+  // 四个维度分开报：enabled（用户开关）、learned（学到手没有）、available（此刻能不能真解锁）、
+  // stale（存的口令已经被连续失败否决）。合成一个值，界面就只能说「不可用」。
   std::string out = "{\"enabled\":";
   out += credential.enabled ? "true" : "false";
   out += ",\"learned\":";
   out += credential.learned ? "true" : "false";
   out += available ? ",\"available\":true" : ",\"available\":false";
+  out += stale ? ",\"stale\":true" : ",\"stale\":false";
   out += ",\"reason\":\"";
   out += JsonEscape(reason);
   out += "\"}\n";

@@ -285,10 +285,18 @@ class ChannelImpl final : public session::LockScreenChannel {
  public:
   ~ChannelImpl() override { Stop(); }
 
-  Status Start(const session::LockScreenTarget& target) override {
+  Status Start(const session::LockScreenTarget& target, session::LockShareStart* result) override {
+    session::LockShareStart local;
+    session::LockShareStart* out = result != nullptr ? result : &local;
+    *out = session::LockShareStart{};
+    failure_ = session::LockShareFailure::None;
     const Status status = StartImpl(target);
+    out->status = status;
+    out->failure = IsOk(status) ? session::LockShareFailure::None : failure_;
     if (!IsOk(status)) {
-      std::fprintf(stderr, "lock_screen start failed status=%s detail=%s\n", StatusName(status),
+      out->detail = last_error_;
+      std::fprintf(stderr, "lock_screen start failed status=%s failure=%s detail=%s\n",
+                   StatusName(status), session::LockShareFailureName(out->failure),
                    last_error_.empty() ? "-" : last_error_.c_str());
     }
     return status;
@@ -300,16 +308,17 @@ class ChannelImpl final : public session::LockScreenChannel {
       Stop();
     }
     if (target.width == 0 || target.height == 0) {
-      return Status::InvalidArgument;
+      return Fail(Status::InvalidArgument, session::LockShareFailure::Local,
+                  "共享目标矩形为空（显示器没有报出尺寸）");
     }
     const int session_id = UnlockTargetSession();
     if (session_id < 0) {
-      return Status::NotSupported;
+      return Fail(Status::NotSupported, session::LockShareFailure::Local,
+                  "当前没有可共享的交互会话（无人登录）");
     }
     std::string detail;
     if (LoadOrCreateSessionKey(session_id, &key_, &detail) != Status::Ok) {
-      last_error_ = detail;
-      return Status::NotSupported;
+      return Fail(Status::NotSupported, session::LockShareFailure::Local, detail);
     }
     LockScreenStart request;
     request.x = target.x;
@@ -327,20 +336,29 @@ class ChannelImpl final : public session::LockScreenChannel {
     // 不抽出来就只能靠真机才能发现它写错。
     std::uint32_t caps = 0;
     const ClientResult caps_result = client.Caps(&caps, 3000);
-    const Status caps_status = ClassifyLockShareCaps(caps_result, caps, &last_error_);
+    const Status caps_status = ClassifyLockShareCaps(caps_result, caps, &failure_, &last_error_);
     if (!IsOk(caps_status)) {
       return caps_status;
     }
     const ClientResult result = client.StartLockScreen(request, kStartTimeoutMs);
     if (result.outcome != ClientOutcome::Ok) {
-      last_error_ = result.detail;
-      return result.outcome == ClientOutcome::ServiceUnavailable ? Status::NotSupported
-                                                                 : Status::IoError;
+      // 服务回了 ack 但拒绝了 StartLockScreen：把 ack 的类别原样带出去
+      // （Busy = 它正在处理别的；UnsupportedDesktop = 这套组件不该接这条请求）。
+      session::LockShareFailure kind = session::LockShareFailure::Local;
+      if (result.outcome == ClientOutcome::ServiceUnavailable) {
+        kind = session::LockShareFailure::ServiceUnavailable;
+      } else if (result.ack == AckStatus::Busy) {
+        kind = session::LockShareFailure::ServiceBusy;
+      } else if (result.ack == AckStatus::UnsupportedDesktop) {
+        kind = session::LockShareFailure::ServiceTooOld;
+      }
+      return Fail(result.outcome == ClientOutcome::ServiceUnavailable ? Status::NotSupported
+                                                                     : Status::IoError,
+                  kind, result.detail);
     }
     const std::string token = result.detail;
     if (!IsValidLockShareToken(token)) {
-      last_error_ = "服务返回的共享令牌非法";
-      return Status::IoError;
+      return Fail(Status::IoError, session::LockShareFailure::Local, "服务返回的共享令牌非法");
     }
     const std::wstring mem_name = Widen(LockShareObjectName(token, "mem"));
     const std::wstring frame_name = Widen(LockShareObjectName(token, "frame"));
@@ -352,31 +370,27 @@ class ChannelImpl final : public session::LockScreenChannel {
     stop_event_ = ::OpenEventW(EVENT_ALL_ACCESS, FALSE, stop_name.c_str());
     if (mapping_ == nullptr || frame_event_ == nullptr || input_event_ == nullptr ||
         stop_event_ == nullptr) {
-      last_error_ = "打开锁屏共享对象失败";
       CloseHostSide();
-      return Status::IoError;
+      return Fail(Status::IoError, session::LockShareFailure::Local, "打开锁屏共享对象失败");
     }
     LockShareLayout layout{};
     const std::uint32_t max_width = std::min<std::uint32_t>(request.width, kLockCaptureMaxWidth);
     const std::uint32_t max_height = std::min<std::uint32_t>(request.height, kLockCaptureMaxHeight);
     if (!IsOk(ComputeLockShareLayout(max_width, max_height, &layout))) {
-      last_error_ = "锁屏共享段尺寸非法";
       CloseHostSide();
-      return Status::InvalidArgument;
+      return Fail(Status::InvalidArgument, session::LockShareFailure::Local, "锁屏共享段尺寸非法");
     }
     view_ = ::MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, layout.total_bytes);
     if (view_ == nullptr) {
-      last_error_ = "映射锁屏共享段失败";
       CloseHostSide();
-      return Status::IoError;
+      return Fail(Status::IoError, session::LockShareFailure::Local, "映射锁屏共享段失败");
     }
     auto* header = static_cast<LockShareHeader*>(view_);
     if (header->magic != kLockShareMagic || header->version != kLockShareVersion ||
         header->header_bytes != sizeof(LockShareHeader) || header->width == 0 ||
         header->height == 0) {
-      last_error_ = "锁屏共享段头非法";
       CloseHostSide();
-      return Status::IoError;
+      return Fail(Status::IoError, session::LockShareFailure::Local, "锁屏共享段头非法");
     }
     session_id_ = session_id;
     token_ = token;
@@ -426,6 +440,14 @@ class ChannelImpl final : public session::LockScreenChannel {
   const std::string& last_error() const { return last_error_; }
 
  private:
+  // 失败一律从这里出去：分类与给人看的那一句必须一起写，漏一处就是主控端收到一条
+  // 「失败但不知道为什么」。
+  Status Fail(Status status, session::LockShareFailure failure, std::string detail) {
+    last_error_ = std::move(detail);
+    failure_ = failure;
+    return status;
+  }
+
   void CloseHostSide() {
     capture_.reset();
     input_.reset();
@@ -465,6 +487,7 @@ class ChannelImpl final : public session::LockScreenChannel {
   std::unique_ptr<LockScreenCapture> capture_;
   std::unique_ptr<LockScreenInput> input_;
   std::string last_error_;
+  session::LockShareFailure failure_{session::LockShareFailure::None};
   bool active_{false};
 };
 

@@ -689,6 +689,17 @@ inline bool LooksLikeLockState(std::string_view text) {
   return IsLockStateJson(root);
 }
 
+// 锁屏画面共享的状态推送（id=58，schema_rev 32）：被控端 → 主控端。
+// 判据是 action=LockShareState 且带 state —— 与 lock_state 同一形态（单向推送，没有 ok）。
+// 为什么不用「只有 state」判：camera_state 也只带 state，靠取值不相交才能分开；带 action
+// 之后这条判别不依赖两个枚举永远不撞名。宿主的接收路径同样要认得它：认不得就会落到
+// 兜底分支回一条 VERSION_UNSUPPORTED，两端从此互刷错误。
+inline bool IsLockShareStateJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::LockShareState &&
+         root.Find("state") != nullptr;
+}
+
 // 远程解锁族（schema_rev 14）：unlock / unlock_ack / unlock_service_get /
 // unlock_service_set / unlock_service_state。
 //
@@ -738,7 +749,8 @@ inline bool IsSessionControlJson(const json::Value& root) noexcept {
   return IsLockScreenJson(root) || IsLockScreenAckJson(root) || IsPrivacyScreenJson(root) ||
          IsPrivacyScreenAckJson(root) || IsLockStateJson(root) || IsUnlockJson(root) ||
          IsUnlockAckJson(root) || IsUnlockServiceGetJson(root) || IsUnlockServiceSetJson(root) ||
-         IsUnlockServiceStateJson(root) || IsHostAudioJson(root) || IsHostAudioStateJson(root);
+         IsUnlockServiceStateJson(root) || IsHostAudioJson(root) || IsHostAudioStateJson(root) ||
+         IsLockShareStateJson(root);
 }
 
 // 只有 wire 文本、还没解析的消费方用这个入口。

@@ -51,6 +51,9 @@ enum class ControlCommand {
   AutoUnlockStatus,
   AutoUnlockOn,
   AutoUnlockOff,
+  // 清除已学密码（用户改了 Windows 口令之后的唯一补救入口）。删凭据与 stale 标记，
+  // 学习闸门随之重新打开（enabled 位不在了，所以设置页要重新打开开关再手动解锁一次）。
+  AutoUnlockForget,
   // 生成本会话的密钥文件。宿主进程自己会调 CreateSessionKey；这条给联调/诊断用，
   // 让「服务装好了但没人写过密钥」这个状态可以一条命令跨过去。
   Keygen,

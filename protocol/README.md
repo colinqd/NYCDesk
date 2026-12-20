@@ -224,6 +224,24 @@ CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份
 `FILE_DISK_FULL` / `FILE_IO_ERROR`。前三条对应"换名字/确认递归/清空间"三种不同动作，
 不许折叠成一句失败。
 
+## 5.4 锁屏画面共享的状态（schema_rev 32，id 58）
+
+| id | 消息 | 方向 | 用途 |
+|---|---|---|---|
+| 58 | `lock_share_state` | server_to_client | 锁屏画面共享这一路的状态与失败原因 |
+
+**为什么只有一条、没有请求**：起共享由**被控端的锁屏事件**触发（WTS 通知会话锁定），
+主控端从没发过请求，所以不存在配对的 ack；它不是「主控端点一下」的功能。
+
+**判别键**：`action=LockShareState` + `state`。不用「只看 state」：`camera_state` 也带
+`state`，靠取值不相交来分是脆的（新增一个取值就可能撞名）。
+
+**取值**：`LockSharePhase` = `Stopped` / `Sharing` / `Failed`；`LockShareReason` =
+`Ok` / `ServiceUnavailable` / `ServiceBusy` / `ServiceTooOld` / `Local`。四种失败原因
+对应四个不同的用户动作（装/启动服务、等一下、重装、看被控端日志），所以它们是枚举而不是
+一句字符串。主控端遇到未知 reason/state 一律当无关帧——猜成 `Sharing` 会在真黑屏时显示
+「可以输入」。语义细节见 [`docs/session-control.md`](../docs/session-control.md) §2.3。
+
 ## 6. 改协议的流程（唯一合法路径）
 
 ```bash

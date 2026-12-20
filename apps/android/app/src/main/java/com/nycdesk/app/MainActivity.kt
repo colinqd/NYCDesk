@@ -9961,6 +9961,20 @@ class MainActivity : Activity() {
                 }
                 return
             }
+            // 锁屏画面共享的状态（schema_rev 32）：失败必须变成一句能照做的话。
+            // 它落在缺省分支之外是硬要求：union 上加一支却没在这里接，界面就永远不会变。
+            is RemoteControlInbound.LockShareState -> {
+                if (remoteControl.onLockShareState(
+                        inbound.seq,
+                        inbound.state,
+                        inbound.reason,
+                        inbound.message,
+                    )
+                ) {
+                    applyRemoteControlUi()
+                }
+                return
+            }
             is RemoteControlInbound.LockState -> {
                 // 宿主说真话：这是「已锁屏」唯一能复原的地方（出帧不算，见 RemoteControlState）。
                 if (remoteControl.onPeerLockState(inbound.locked, inbound.seq)) {

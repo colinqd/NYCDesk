@@ -19,6 +19,10 @@ AutoUnlockDecision AutoUnlockPolicy::OnLocked(const AutoUnlockState& state) {
     return AutoUnlockDecision{false, "disabled"};
   }
   if (!state.learned) {
+    // 凭据不存在（从未学过 / 用户刚点了「清除已学密码」）：连续失败计数属于**一份凭据**，
+    // 凭据不在了就没有预算可谈。这里不归零的话，用户清掉旧口令、重新学会新口令之后，
+    // 上一份口令的失败数会让他下一次锁屏起永远停手 —— 而界面还写着「已学习」。
+    ResetFailures();
     return AutoUnlockDecision{false, "not_learned"};
   }
   if (!state.available) {

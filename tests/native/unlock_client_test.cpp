@@ -511,6 +511,25 @@ TEST(unlock_client_not_locked_is_refused_explicitly) {
   CHECK(!result.retryable());
 }
 
+TEST(unlock_client_slot_busy_is_reported_as_busy_not_unavailable) {
+  // 服务侧注入槽被锁屏画面输入占着时回 UnlockOutcome::Busy：宿主那一侧必须收到
+  // AckStatus::Busy（→ UnlockResult::Busy → 本次自动尝试记成「跳过」，不消耗预算）。
+  // 把它洗成 Unavailable 的代价是每次碰撞都白吃一次连续失败预算。
+  const HmacKey key = KeyWithSeed(0x3B);
+  FakeSink sink;
+  sink.unlock_outcome = UnlockOutcome::Busy;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult result = client.Unlock("fake-password");
+  CHECK(result.outcome == ClientOutcome::Rejected);
+  CHECK_EQ(static_cast<int>(result.ack), static_cast<int>(AckStatus::Busy));
+  CHECK(!result.detail.empty());
+  // 没有真的执行：口令到了服务端，但服务端一个字符都没注入（这里用假 sink 表达）。
+  CHECK_EQ(sink.unlock_calls, 1);
+}
+
 TEST(unlock_client_unavailable_is_distinct_from_wrong_password) {
   const HmacKey key = KeyWithSeed(0x23);
   FakeSink sink;

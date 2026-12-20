@@ -69,6 +69,14 @@ class AutoUnlockPolicy {
   // 观察到解锁：下一次锁屏可以再试。
   void OnUnlocked() noexcept { tried_this_episode_ = false; }
 
+  // 手动解锁成功之后**新凭据已经落盘**：预算从零开始。与 OnUnlocked 分开：解锁成功
+  // 证明的是「用户刚输入的口令对」，而存下来的那份旧口令可能仍然是错的 —— 拿它清零预算，
+  // 用户每锁一次屏就白撞一次账户锁定策略（连续 10 次就把账户锁了）。只有真的换了凭据
+  // 才配拿回预算。
+  void OnLearned() noexcept { ResetFailures(); }
+
+  int failure_limit() const noexcept { return failure_limit_; }
+
   // 主控端请求「锁屏」成功后调用：那一轮锁屏不许被自动解锁立刻撤销。
   void SuppressNextLock() noexcept { suppress_next_ = true; }
 
@@ -77,6 +85,14 @@ class AutoUnlockPolicy {
   }
 
  private:
+  void ResetFailures() noexcept {
+    if (failures_ != nullptr) {
+      failures_->store(0);
+    } else {
+      local_failures_.store(0);
+    }
+  }
+
   int failure_limit_;
   std::atomic<int>* failures_{nullptr};
   std::atomic<int> local_failures_{0};

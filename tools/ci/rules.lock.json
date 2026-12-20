@@ -419,9 +419,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "eb1e33e8a81b697b",
-          "value": 31,
-          "why": "合并 origin/main（b68374632）后重锚 dup 基线（25560/25779，headroom 219，digest ddb4b77c69d3）；cap 公式与阈值未动"
+          "digest": "e29c9c180c6279b0",
+          "value": 32,
+          "why": "schema_rev 32：新增 lock_share_state(58) 与 LockSharePhase/LockShareReason；上限随 schema 走，dup/boundary/metrics 阈值未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

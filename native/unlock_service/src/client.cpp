@@ -39,6 +39,9 @@ AckStatus AckFor(UnlockOutcome outcome) {
       return AckStatus::NotLocked;
     case UnlockOutcome::Unavailable:
       return AckStatus::Unavailable;
+    case UnlockOutcome::Busy:
+      // 槽位忙：这一次一个字符都没打出去，必须让宿主分得清它和「执行端不可用」。
+      return AckStatus::Busy;
     default:
       return AckStatus::Internal;
   }
@@ -67,6 +70,9 @@ AckStatus AckFor(Status status) {
       return AckStatus::UnsupportedDesktop;
     case Status::InvalidArgument:
       return AckStatus::BadRequest;
+    case Status::Busy:
+      // 注入槽被另一路占着（锁屏画面输入 / 解锁）：这一次没打出去，稍后重试即可。
+      return AckStatus::Busy;
     default:
       return AckStatus::InjectFailed;
   }
@@ -309,11 +315,18 @@ ClientResult UnlockClient::Caps(std::uint32_t* caps, std::uint32_t timeout_ms) {
   return result;
 }
 
-Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits, std::string* detail) {
+Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits,
+                             session::LockShareFailure* failure, std::string* detail) {
+  const auto set_failure = [failure](session::LockShareFailure value) {
+    if (failure != nullptr) {
+      *failure = value;
+    }
+  };
   if (result.outcome == ClientOutcome::ServiceUnavailable) {
     if (detail != nullptr) {
       *detail = "解锁助手服务不可达（未安装或未运行），请在设置页安装或启动解锁服务";
     }
+    set_failure(session::LockShareFailure::ServiceUnavailable);
     return Status::NotSupported;
   }
   if (result.status == Status::Timeout) {
@@ -322,6 +335,7 @@ Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits, std
     if (detail != nullptr) {
       *detail = "解锁服务忙（另一次解锁或共享正在进行），请稍后重试";
     }
+    set_failure(session::LockShareFailure::ServiceBusy);
     return Status::Busy;
   }
   if (result.outcome != ClientOutcome::Ok || (bits & kCapsLockScreenShare) == 0) {
@@ -329,8 +343,10 @@ Status ClassifyLockShareCaps(const ClientResult& result, std::uint32_t bits, std
     if (detail != nullptr) {
       *detail = "解锁服务组件过旧或不匹配：不支持锁屏画面共享，请在设置页重新安装解锁服务";
     }
+    set_failure(session::LockShareFailure::ServiceTooOld);
     return Status::NotSupported;
   }
+  set_failure(session::LockShareFailure::None);
   return Status::Ok;
 }
 

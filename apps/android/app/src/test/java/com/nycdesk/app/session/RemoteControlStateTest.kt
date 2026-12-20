@@ -268,6 +268,60 @@ class RemoteControlStateTest {
     }
 
     @Test
+    fun lockShareFailureTurnsIntoAnActionableBanner() {
+        val state = RemoteControlState()
+
+        assertTrue(
+            state.onLockShareState(
+                seq = 1L,
+                state = "Failed",
+                reason = "ServiceUnavailable",
+                message = "",
+            ),
+        )
+        val snapshot = state.snapshot()
+        val banner = snapshot.banner ?: error("共享失败必须有提示条")
+        // 用户必须知道「黑屏不是断线」以及下一步去哪；只说 reason 等于什么也没说。
+        assertEquals(RemoteControlState.BannerKind.Warning, snapshot.bannerKind)
+        assertTrue(banner.contains("没起来"))
+        assertTrue(banner.contains("本机解锁"))
+        assertTrue(banner.contains("远程解锁服务没运行"))
+
+        // 四种原因必须给出四句不同的话：把「服务忙」说成「组件过旧」会让用户白重装一遍。
+        val texts = mutableSetOf<String>()
+        for (reason in listOf("ServiceUnavailable", "ServiceBusy", "ServiceTooOld", "Local")) {
+            val next = RemoteControlState()
+            assertTrue(next.onLockShareState(1L, "Failed", reason, "采集初始化失败"))
+            texts += next.snapshot().banner!!
+        }
+        assertEquals(4, texts.size)
+    }
+
+    @Test
+    fun lockShareSharingAfterFailureClearsItAndStoppedIsQuiet() {
+        val state = RemoteControlState()
+        assertTrue(state.onLockShareState(1L, "Failed", "ServiceBusy", ""))
+        // 共享恢复：提示条改成「可以输入」，且不再是警告色。
+        assertTrue(state.onLockShareState(2L, "Sharing", "Ok", ""))
+        val snapshot = state.snapshot()
+        assertEquals(RemoteControlState.BannerKind.Info, snapshot.bannerKind)
+        assertTrue(snapshot.banner!!.contains("已建立"))
+
+        // 正常开始（没失败过）不弹提示：锁状态那条已经说过同样的话，两条会互相顶掉。
+        val clean = RemoteControlState()
+        assertFalse(clean.onLockShareState(1L, "Sharing", "Ok", ""))
+
+        // 停止不弹提示：解锁由 lock_state 那条负责说。
+        val stopped = RemoteControlState()
+        assertFalse(stopped.onLockShareState(1L, "Stopped", "Ok", ""))
+        assertNull(stopped.snapshot().banner)
+
+        // 迟到的旧状态被丢弃：seq 更小的那条 Failure 不能把「已恢复」覆盖回失败。
+        assertFalse(state.onLockShareState(1L, "Failed", "ServiceUnavailable", ""))
+        assertTrue(state.snapshot().banner!!.contains("已建立"))
+    }
+
+    @Test
     fun sessionEnd_resetsEverything() {
         val state = RemoteControlState()
         val on = state.privacyTap()!!

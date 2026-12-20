@@ -148,6 +148,23 @@ sealed class RemoteControlInbound {
     ) : RemoteControlInbound()
 
     /**
+     * `session.lock_share_state`（id=58，schema_rev 32）：锁屏画面共享这一路的状态与失败原因。
+     *
+     * 为什么必须有它：共享起不来时远端只有**黑屏**，用户的第一反应是「断线了」去重连。
+     * [reason] 的四个取值对应四个完全不同的下一步（装/启动服务、等一下、重装、看被控端
+     * 日志），文案在 [com.nycdesk.app.session.RemoteControlState.onLockShareState]。
+     *
+     * 判别键是 `action=LockShareState`（不是 `state` 取值）：camera_state 也带 state，
+     * 靠取值不相交来分是脆的。缺 reason / 未知取值一律当无关帧，绝不猜成「共享中」。
+     */
+    data class LockShareState(
+        val seq: Long,
+        val state: String,
+        val reason: String,
+        val message: String,
+    ) : RemoteControlInbound()
+
+    /**
      * `session.camera_state`（id=35，schema_rev 21）：摄像头这一路的状态，拒绝与错误也走这条。
      *
      * 判别不看 `action`（这条没有），而看 `state` 的**取值**落在 CameraStreamState 里：
@@ -225,6 +242,7 @@ sealed class RemoteControlInbound {
             HostAudioMsg.parseState(root)?.let {
                 return HostAudioState(it.seq, it.ok, it.muted, it.errorCode, it.message)
             }
+            parseLockShareState(root)?.let { return it }
             parseLockState(root)?.let { return it }
             parseAudioState(root)?.let { return it }
             parseCameraState(root)?.let { return it }
@@ -293,6 +311,27 @@ sealed class RemoteControlInbound {
                 reason = root.str("reason") ?: "",
             )
         }
+
+        /** 锁屏画面共享的状态（schema_rev 32）。未知取值当无关帧：猜成 Sharing 会让界面在真黑屏时显示「可以输入」。 */
+        private fun parseLockShareState(root: Map<*, *>): LockShareState? {
+            if (root.str("action") != Msg.CONTROL_LOCK_SHARE_STATE) return null
+            val seq = root.long("seq") ?: return null
+            val state = root.str("state") ?: return null
+            if (!LOCK_SHARE_STATES.contains(state)) return null
+            val reason = root.str("reason") ?: return null
+            if (!LOCK_SHARE_REASONS.contains(reason)) return null
+            return LockShareState(
+                seq = seq,
+                state = state,
+                reason = reason,
+                message = root.str("message") ?: "",
+            )
+        }
+
+        /** LockSharePhase / LockShareReason 的 wire 名（schema [enums]）。 */
+        private val LOCK_SHARE_STATES = setOf("Stopped", "Sharing", "Failed")
+        private val LOCK_SHARE_REASONS =
+            setOf("Ok", "ServiceUnavailable", "ServiceBusy", "ServiceTooOld", "Local")
 
         private fun parseLockState(root: Map<*, *>): LockState? {
             if (root.str("action") != Msg.CONTROL_LOCK_STATE) return null

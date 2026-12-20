@@ -55,6 +55,7 @@
 #include "nycdesk/session/file_browse.hpp"
 #include "nycdesk/session/file_manager.hpp"
 #include "nycdesk/session/host_mute.hpp"
+#include "nycdesk/session/lock_share_report.hpp"
 #include "nycdesk/session/synthetic_cursor.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
@@ -229,11 +230,11 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
 // 自动解锁的学习入口（功能 2）：与 PerformUnlock 同一个理由 —— 口令只经过这类小函数，
 // 不与会打印的行共处一个块。调用方只传「请求本身」，不把口令取出来命名。
 Status LearnAutoUnlockFromRequest(SessionControlBackend* backend, const protocol::Unlock& request,
-                                  std::string* detail) {
+                                  std::string* detail, bool* learned) {
   if (backend == nullptr) {
     return Status::NotSupported;
   }
-  return backend->LearnAutoUnlockPassword(request.password, detail);
+  return backend->LearnAutoUnlockPassword(request.password, detail, learned);
 }
 
 }  // namespace
@@ -2616,6 +2617,13 @@ Status RunHost(const HostConfig& config) {
   // 锁定后：视频源换成 SYSTEM 助手从 Winlogon 安全桌面采来的共享段，输入路由到同一条
   // 共享段的输入环。解锁后换回原来的采集后端。两个指针必须一起切：只切视频 = 看得见
   // 登录框却打不进字；只切输入 = 黑屏盲打。
+  //
+  // 起共享的失败**必须回报主控端**（schema_rev 32 的 session.lock_share_state）。
+  // 起/停两个 lambda 定义在会话对象之前（它们只管媒体与输入指针），所以回报经由这个
+  // 空回调转发，会话建好之后才赋上真身。空 = 还没有会话，也就没有主控端可回报。
+  std::function<void(protocol::LockSharePhase, protocol::LockShareReason, std::string)>
+      publish_lock_share_state;
+
   const auto stop_lock_screen_share = [&](const char* why, bool unlocked) {
     if (!lock_capture_active) {
       // 共享没起来也要把路由解除/钉住：锁定态下起共享失败时，路由停在
@@ -2661,17 +2669,35 @@ Status RunHost(const HostConfig& config) {
     }
     std::printf("lock_screen share=off why=%s capture_reinit=%s\n", why, StatusName(reinit));
     std::fflush(stdout);
+    if (publish_lock_share_state) {
+      // 只有「刚才真的在共享」这一支才推 Stopped：起共享失败时已经推过 Failed，
+      // 在这里再推一条 Stopped 会把那条原因抹掉（主控端只剩「共享停了」，没有为什么）。
+      publish_lock_share_state(protocol::LockSharePhase::Stopped, protocol::LockShareReason::Ok,
+                               std::string());
+    }
   };
 
   const auto start_lock_screen_share = [&]() {
     if (lock_capture_active || !config.video || capture == nullptr) {
       return;
     }
+    // 失败回报的唯一出口：分类 + 一句人话一起推给主控端，控制台那一行保持既有格式
+    // （运维脚本按 `lock_screen share=` 前缀 grep）。
+    const auto report_unavailable = [&](session::LockShareFailure failure, std::string detail,
+                                        protocol::LockShareReason wire_reason) {
+      std::printf("lock_screen share=unavailable failure=%s detail=%s\n",
+                  session::LockShareFailureName(failure),
+                  detail.empty() ? "-" : detail.c_str());
+      std::fflush(stdout);
+      if (publish_lock_share_state) {
+        publish_lock_share_state(protocol::LockSharePhase::Failed, wire_reason, std::move(detail));
+      }
+    };
     session::LockScreenChannel* channel =
         config.session_control != nullptr ? config.session_control->lock_screen() : nullptr;
     if (channel == nullptr) {
-      std::printf("lock_screen share=unavailable reason=no_channel\n");
-      std::fflush(stdout);
+      report_unavailable(session::LockShareFailure::Local, "本端没有锁屏画面共享通道（平台不支持）",
+                         protocol::LockShareReason::Local);
       return;
     }
     const std::vector<DisplayInfo> displays = capture->EnumerateDisplays();
@@ -2686,8 +2712,8 @@ Status RunHost(const HostConfig& config) {
       chosen = &displays.front();
     }
     if (chosen == nullptr || chosen->width == 0 || chosen->height == 0) {
-      std::printf("lock_screen share=unavailable reason=no_display\n");
-      std::fflush(stdout);
+      report_unavailable(session::LockShareFailure::Local, "没有可共享的显示器（采集端没有报出任何屏幕）",
+                         protocol::LockShareReason::Local);
       return;
     }
     session::LockScreenTarget target;
@@ -2695,10 +2721,11 @@ Status RunHost(const HostConfig& config) {
     target.y = chosen->y;
     target.width = chosen->width;
     target.height = chosen->height;
-    const Status started = channel->Start(target);
+    session::LockShareStart start_result;
+    const Status started = channel->Start(target, &start_result);
     if (!IsOk(started)) {
-      std::printf("lock_screen share=unavailable status=%s\n", StatusName(started));
-      std::fflush(stdout);
+      report_unavailable(start_result.failure, start_result.detail,
+                         session::LockShareReasonFor(start_result.failure));
       return;
     }
     media::CaptureRequest request;
@@ -2710,9 +2737,9 @@ Status RunHost(const HostConfig& config) {
                                                         : Status::NotSupported;
     if (!IsOk(inited)) {
       channel->Stop();
-      std::printf("lock_screen share=unavailable reason=capture_init status=%s\n",
-                  StatusName(inited));
-      std::fflush(stdout);
+      report_unavailable(session::LockShareFailure::Local,
+                         std::string("共享段采集初始化失败（") + StatusName(inited) + "）",
+                         protocol::LockShareReason::Local);
       return;
     }
     (void)pipeline.ReleaseAll(input::ReleaseReason::UserRequest);
@@ -2737,6 +2764,10 @@ Status RunHost(const HostConfig& config) {
                 static_cast<unsigned>(target.width), static_cast<unsigned>(target.height),
                 target.x, target.y, static_cast<unsigned>(capture_display_id));
     std::fflush(stdout);
+    if (publish_lock_share_state) {
+      publish_lock_share_state(protocol::LockSharePhase::Sharing, protocol::LockShareReason::Ok,
+                               std::string());
+    }
   };
 
   struct LockScreenStopGuard {
@@ -2798,7 +2829,16 @@ Status RunHost(const HostConfig& config) {
       std::fflush(stdout);
       // 预算只在**真的试过**之后才动：口径收在 AutoUnlockAttemptFor 里（Busy/NotLocked
       // → Skipped），宿主不再自己判一遍 —— 同一套判断写在两处，迟早只改一处。
-      auto_unlock_policy.OnAttemptResult(session::AutoUnlockAttemptFor(result));
+      const session::AutoUnlockAttemptResult attempt = session::AutoUnlockAttemptFor(result);
+      auto_unlock_policy.OnAttemptResult(attempt);
+      // 用满预算 = 存下来的口令已经被连续否决：在凭据旁留一个只给设置页读的标记，
+      // 状态行才能说「口令可能已过期，请重学」。成功一次就撤掉（同一事实的另一半）。
+      if (attempt == session::AutoUnlockAttemptResult::Unlocked) {
+        backend->SetAutoUnlockCredentialStale(false);
+      } else if (auto_unlock_policy.consecutive_failures() >=
+                 auto_unlock_policy.failure_limit()) {
+        backend->SetAutoUnlockCredentialStale(true);
+      }
       auto_unlock_inflight.store(false);
     });
   };
@@ -4719,7 +4759,8 @@ Status RunHost(const HostConfig& config) {
   //      平台的判据是 WTSSessionInfoEx 的 SessionFlags，不看画面；
   //   3. 每一种失败回各自的错误码：混成一个，用户就会去重试一个永远不会成功的口令，
   //      而 Windows 的账户锁定策略会把这种重试变成事故。
-  session.SetUnlockHandler([&config](const protocol::Unlock& request, protocol::UnlockAck* ack) {
+  session.SetUnlockHandler([&config, &auto_unlock_policy](const protocol::Unlock& request,
+                                                          protocol::UnlockAck* ack) {
     ack->ok = false;
     ack->action = protocol::ControlAction::Unlock;
     ack->seq = request.seq;
@@ -4775,10 +4816,17 @@ Status RunHost(const HostConfig& config) {
       // 存一个错口令等于以后每次锁屏都去撞一次账户锁定策略。
       // 捕获点就是这里：口令是会话层收到的、即将交给注入路径的那份，不新增任何钩子。
       std::string learn_detail;
-      const Status learned = LearnAutoUnlockFromRequest(config.session_control, request, &learn_detail);
-      std::printf("session_unlock seq=%u auto_unlock_learn result=%s detail=%s\n", request.seq,
-                  IsOk(learned) ? "ok" : StatusName(learned),
+      bool learned_now = false;
+      const Status learned =
+          LearnAutoUnlockFromRequest(config.session_control, request, &learn_detail, &learned_now);
+      std::printf("session_unlock seq=%u auto_unlock_learn result=%s learned=%d detail=%s\n",
+                  request.seq, IsOk(learned) ? "ok" : StatusName(learned), learned_now ? 1 : 0,
                   learn_detail.empty() ? "-" : learn_detail.c_str());
+      if (learned_now) {
+        // 新凭据落盘：上一份口令的连续失败不再属于任何东西。不归零的话，用户清掉旧口令、
+        // 重新学会之后，下一次锁屏仍会被旧的失败数静默停手。
+        auto_unlock_policy.OnLearned();
+      }
     }
     std::fflush(stdout);
   });
@@ -4851,6 +4899,23 @@ Status RunHost(const HostConfig& config) {
                                  ? "poll"
                                  : "notification"));
   std::fflush(stdout);
+
+  std::uint32_t lock_share_state_seq = 0;
+  publish_lock_share_state = [&](protocol::LockSharePhase phase, protocol::LockShareReason reason,
+                                 std::string detail) {
+    protocol::LockShareState message{};
+    message.action = protocol::ControlAction::LockShareState;
+    message.state = phase;
+    message.reason = reason;
+    message.seq = ++lock_share_state_seq;
+    message.message = std::move(detail);
+    const Status sent = session.SendLockShareState(message);
+    std::printf("lock_share_state pushed state=%s reason=%s seq=%u sent=%s\n",
+                std::string(protocol::LockSharePhaseName(message.state)).c_str(),
+                std::string(protocol::LockShareReasonName(message.reason)).c_str(), message.seq,
+                IsOk(sent) ? "ok" : StatusName(sent));
+    std::fflush(stdout);
+  };
 
   auto push_lock_state = [&](bool locked) {
     protocol::LockState message{};

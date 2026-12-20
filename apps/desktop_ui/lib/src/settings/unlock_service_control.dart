@@ -192,6 +192,7 @@ class AutoUnlockStatus {
     required this.learned,
     required this.available,
     this.reason,
+    this.stale = false,
   });
 
   final bool enabled;
@@ -201,6 +202,12 @@ class AutoUnlockStatus {
   /// ctl 给的原因（原样显示：它已经是给人看的一句话）。
   final String? reason;
 
+  /// 宿主已经用满连续失败预算（ctl 的 `stale`）：存下来的口令已经被连续否决。
+  ///
+  /// 为什么不是一个纯展示位：这是**唯一**能区分「已学习（口令仍然好用）」与「已学习，
+  /// 但每次锁屏都在拿一份过期口令撞账户锁定」的信号。没有它，用户只能等某天账户被锁。
+  final bool stale;
+
   /// 设置页那一行的状态词。**不出现任何密码提示**：设置页只有开关与这一行。
   String get label {
     if (!enabled) {
@@ -208,6 +215,9 @@ class AutoUnlockStatus {
     }
     if (!learned) {
       return '待学习';
+    }
+    if (stale) {
+      return '已学习（口令可能已过期）';
     }
     return available ? '已学习' : '已学习（服务未运行）';
   }
@@ -219,6 +229,11 @@ class AutoUnlockStatus {
     }
     if (!learned) {
       return '下一次用主控端手动解锁成功后，宿主会把这次的口令加密记下来；失败不会保存。';
+    }
+    if (stale) {
+      // 两步都要说清：只清不重学 = 功能停摆；只重学不清 = 旧密文还在、学习闸门仍关着。
+      return '存的口令连续登录失败，可能已经过期（改过 Windows 密码？）：点下面的'
+          '「清除已学密码」，再打开开关并用主控端手动解锁成功一次重新学习。';
     }
     if (!available) {
       return '远程解锁服务没在运行：打开上面的「接受远程解锁请求」后自动解锁才会生效。';
@@ -420,6 +435,38 @@ class UnlockServiceControl {
     return AutoUnlockResult(status: status, message: message);
   }
 
+  /// 清除已学密码（改过 Windows 口令之后的唯一补救入口）。
+  ///
+  /// 走 ctl 的 `auto-unlock forget`：删凭据与 stale 标记。之后要重新打开开关并手动解锁
+  /// 一次才会重新学会 —— 两步都写进状态行的 hint，不让用户自己猜。
+  Future<AutoUnlockResult> forgetAutoUnlock() async {
+    if (!_isWindows) {
+      return const AutoUnlockResult(
+        status: AutoUnlockStatus(
+          enabled: false,
+          learned: false,
+          available: false,
+          reason: '仅 Windows 提供自动解锁',
+        ),
+        message: '仅 Windows 提供自动解锁',
+      );
+    }
+    final CommandResult result = await _run(<String>[
+      'auto-unlock',
+      'forget',
+      '--json',
+    ]);
+    final AutoUnlockStatus status = _autoUnlockStatus(result);
+    if (result.code == kUnlockExitOk) {
+      return AutoUnlockResult(status: status);
+    }
+    final String message = status.reason ??
+        (parseUnlockJson(result.output) == null
+            ? '当前解锁服务组件较旧（ctl 不认识 auto-unlock forget），请重新安装解锁服务'
+            : '清除已学密码失败（退出码 ${result.code}）');
+    return AutoUnlockResult(status: status, message: message);
+  }
+
   AutoUnlockStatus _autoUnlockStatus(CommandResult result) {
     final Map<String, Object?>? json = parseUnlockJson(result.output);
     if (json == null) {
@@ -439,6 +486,8 @@ class UnlockServiceControl {
       learned: json['learned'] == true,
       available: json['available'] == true,
       reason: json['reason'] is String ? json['reason'] as String : null,
+      // 缺 stale 的旧 ctl 按 false 报：它本来也报不出这件事（升级后才有）。
+      stale: json['stale'] == true,
     );
   }
 

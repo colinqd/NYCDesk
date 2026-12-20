@@ -38,12 +38,13 @@ namespace nycdesk {
 namespace platform {
 namespace {
 
-// 解锁互斥：手动与自动两条路径共用这一把。只覆盖**宿主发起**的两次解锁——它们最终走同一条
-// 助手管道，交错起来就是同一个口令被拆成两截打进登录框。
+// 解锁互斥：手动与自动两条路径共用这一把（宿主进程内）。它们最终走同一条助手管道，
+// 交错起来就是同一个口令被拆成两截打进登录框。
 //
-// **不覆盖**锁屏画面里用户的按键：那走共享段输入环 → 锁屏助手自己的 SendInput
-// （unlock_service/src/lock_helper_win.cpp），与自动助手**不共享**注入槽，所以「自动注入旧口令 +
-// 用户同时打字」仍可能交错。要挡住它需要服务侧的「自动注入进行中」仲裁位，属下一批。
+// 锁屏画面里用户的按键**不在这一把之下**：那走共享段输入环 → 锁屏助手自己的 SendInput
+// （unlock_service/src/lock_helper_win.cpp），是另一个进程。它与解锁助手共用的是**服务侧**
+// 那把跨进程互斥 Global\NYCDeskInjectorSlot（unlock_service/src/inject_slot_win.cpp），
+// 抢不到就整批丢弃、不排队 —— 所以「自动注入旧口令 + 用户同时打字」不会交错。
 std::mutex g_unlock_gate;
 
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
@@ -559,9 +560,12 @@ class WinSessionControl final : public session::SessionControlBackend {
     return result;
   }
 
-  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail) override {
-    return unlock::LearnAutoUnlockPasswordToStore(password, detail);
+  Status LearnAutoUnlockPassword(const std::string& password, std::string* detail,
+                                  bool* learned) override {
+    return unlock::LearnAutoUnlockPasswordToStore(password, detail, learned);
   }
+
+  void SetAutoUnlockCredentialStale(bool stale) override { unlock::MarkAutoUnlockStale(stale); }
 
  private:
   session::UnlockResult UnlockSessionLocked(const std::string& password, std::string* detail) {
@@ -626,6 +630,10 @@ class WinSessionControl final : public session::SessionControlBackend {
           case unlock::AckStatus::Unavailable:
           case unlock::AckStatus::UnsupportedDesktop:
             return UnlockResult::Unavailable;
+          case unlock::AckStatus::Busy:
+            // 服务的注入槽被锁屏画面输入占着：这一次没执行。计成失败会让自动解锁
+            // 白白吃掉连续失败预算（AutoUnlockAttemptFor 把 Busy 归 Skipped）。
+            return UnlockResult::Busy;
           default:
             return UnlockResult::Failed;
         }
