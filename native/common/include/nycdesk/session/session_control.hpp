@@ -53,6 +53,14 @@ struct PrivacyScreenResult {
 enum class UnlockResult : std::uint8_t {
   Unlocked = 0,
   WrongPassword = 1,
+  // 会话此刻不锁 —— **不是口令的错**，一次也没注入，所以不占自动解锁的连续失败预算
+  // （见 AutoUnlockAttemptFor）。来源不止一种，靠 detail 在日志里分辨
+  // （`auto_unlock attempt=1 result=NotLocked detail=…`）：
+  //   * 服务预检拒绝（unlock_service/src/inject_win.cpp:255 的 CheckPreconditions）：
+  //     会话不锁 / 活动桌面不是 Winlogon 安全桌面 / 目标会话不是活动会话 / 注入者忙；
+  //   * 助手投放后发现目标会话已经不锁（同文件 :275，退出码 3）。
+  // 它们共同的判据是「口令一次都没送到登录界面」。注入者忙在服务预检那一步也归到这里，
+  // 与 Busy（槽位忙、连预检都没走）在日志上靠 detail 区分。
   NotLocked = 2,
   // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
   Unavailable = 3,
@@ -80,15 +88,22 @@ const char* UnlockResultName(UnlockResult result) noexcept;
 // Unavailable/Disabled/NotSupported 仍算失败：它们说明存下来的这条能力本身不可用，
 // 停手正是要的信号；继续每轮白试没有意义。
 inline AutoUnlockAttemptResult AutoUnlockAttemptFor(UnlockResult result) noexcept {
+  // 显式列全、**不写 default**：新增一个结论时让 -Wswitch 在编译期报错（构建是 WERROR），
+  // 逼着分类的人当场表态。运行期「默认记失败」只作兜底，不能替代那道编译期信号。
   switch (result) {
     case UnlockResult::Unlocked:
       return AutoUnlockAttemptResult::Unlocked;
     case UnlockResult::Busy:
     case UnlockResult::NotLocked:
       return AutoUnlockAttemptResult::Skipped;
-    default:
+    case UnlockResult::WrongPassword:
+    case UnlockResult::Unavailable:
+    case UnlockResult::Disabled:
+    case UnlockResult::Failed:
+    case UnlockResult::NotSupported:
       return AutoUnlockAttemptResult::Failed;
   }
+  return AutoUnlockAttemptResult::Failed;
 }
 
 // 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。

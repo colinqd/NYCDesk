@@ -162,7 +162,8 @@ TEST(session_auto_unlock_decision_carries_a_reason_for_the_log) {
 //
 // 为什么必须钉：NotLocked 表示「会话已经不锁了、口令一次都没注入」（用户常常先一步手动
 // 解锁），Busy 表示「闸门忙、这次没执行」。两者按失败计数，用户看到的是「自动解锁用一阵
-// 就莫名其妙不灵了」—— 预算被没发生的事吃掉了。八个已知结论逐个表态；将来新增结论走 default 兜底记失败（账户锁定策略的保守一侧）。
+// 就莫名其妙不灵了」—— 预算被没发生的事吃掉了。八个结论逐个表态：新增一个结论会先让
+// -Wswitch 在编译期报错（构建是 WERROR），这里再逐个补断言。
 TEST(session_auto_unlock_result_mapping_skips_attempts_that_never_ran) {
   using nycdesk::session::AutoUnlockAttemptFor;
   using nycdesk::session::UnlockResult;

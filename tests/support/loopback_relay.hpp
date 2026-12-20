@@ -143,15 +143,25 @@ inline std::thread ServeFakeRelay(transport::Listener* listener, FakeRelayPlan p
         return;
       }
     }
-    (void)conn->SetTimeout(250, plan.accept_timeout_ms);
+    // 收/发超时与 accept 预算**解耦**：accept_timeout_ms 只是「等对端多久」，把它顺带当发送
+    // 超时用会让 0 预算的调用把发送也变成非阻塞（写不进去就被丢弃，而用例读到的只是「中继
+    // 什么都没说」）。发一条几十字节的应答给它一个固定值。
+    constexpr std::uint32_t kSendTimeoutMs = 1000;
+    (void)conn->SetTimeout(250, kSendTimeoutMs);
     std::string prelude;
     if (plan.read_prelude) {
       (void)ReadPreludeLine(*conn, &prelude);
     }
     for (const FakeRelayStep& step : plan.steps) {
       if (!step.line.empty()) {
-        (void)conn->Send(MakeSpan(reinterpret_cast<const std::uint8_t*>(step.line.data()),
-                                  step.line.size()));
+        const ByteSpan bytes =
+            MakeSpan(reinterpret_cast<const std::uint8_t*>(step.line.data()), step.line.size());
+        if (!IsOk(conn->Send(bytes))) {
+          // 写不进去就关掉连接：让对端看到「链路断了」，而不是把「假中继沉默」这种
+          // 说不清的信号留给断言去猜。
+          conn->Close();
+          return;
+        }
       }
       if (step.hold_ms > 0) {
         HoldConnected(*conn, step.hold_ms);
