@@ -54,13 +54,17 @@ enum class UnlockResult : std::uint8_t {
   Unlocked = 0,
   WrongPassword = 1,
   // 会话此刻不锁 —— **不是口令的错**，一次也没注入，所以不占自动解锁的连续失败预算
-  // （见 AutoUnlockAttemptFor）。来源不止一种，靠 detail 在日志里分辨
+  // （见 AutoUnlockAttemptFor）。来源有两种，靠 detail 在日志里分辨
   // （`auto_unlock attempt=1 result=NotLocked detail=…`）：
   //   * 服务预检拒绝（unlock_service/src/inject_win.cpp:255 的 CheckPreconditions）：
-  //     会话不锁 / 活动桌面不是 Winlogon 安全桌面 / 目标会话不是活动会话 / 注入者忙；
+  //     会话不锁 / 活动桌面不是 Winlogon 安全桌面 / 目标会话不是活动会话。
+  //     （`InjectPreconditions::injector_busy` 那一支目前没有任何调用方置位，是死分支 ——
+  //     服务自己填的四个字段里没有它。）
   //   * 助手投放后发现目标会话已经不锁（同文件 :275，退出码 3）。
-  // 它们共同的判据是「口令一次都没送到登录界面」。注入者忙在服务预检那一步也归到这里，
-  // 与 Busy（槽位忙、连预检都没走）在日志上靠 detail 区分。
+  // **已知例外**：服务侧槽位忙（同文件 :257 的 slot_.TryAcquire 失败 → RefuseBusy →
+  // Unavailable）不在这里，它会**计一次失败** —— 「没执行就都不计数」这条口径目前唯一的
+  // 反例。碰撞窗口是微秒级，行为影响可忽略；服务侧回 Busy（与 AckStatus::Busy 对齐）的那次
+  // 语义修正留给锁屏仲裁位批次，这里只把注解说准。
   NotLocked = 2,
   // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
   Unavailable = 3,
