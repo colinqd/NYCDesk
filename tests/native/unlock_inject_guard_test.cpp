@@ -18,8 +18,11 @@ using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
 using nycdesk::unlock::InjectRefusalReason;
+using nycdesk::unlock::IsCredentialWindowClass;
 using nycdesk::unlock::IsSecureDesktopName;
+using nycdesk::unlock::PlanUnlockSteps;
 using nycdesk::unlock::UnlockPreconditions;
+using nycdesk::unlock::UnlockStep;
 
 InjectPreconditions Proper() {
   InjectPreconditions facts{};
@@ -148,4 +151,32 @@ TEST(unlock_inject_guard_reason_strings_are_stable) {
            std::string("desktop_not_secure"));
   CHECK_EQ(std::string(InjectRefusalReason(InjectRefusal::SessionNotActive)),
            std::string("session_not_active"));
+}
+
+// 注入口令的步骤顺序是契约：唤醒键与「等凭据框」都必须在打字之前。
+// 2026-12-21 真机：切到 Winlogon 之后直接打字，9.1 秒里什么都没发生（等待解锁超时），
+// 用户三次现场报告「没见口令框」——顺序错了没有任何编译期信号，只能靠这条用例钉住。
+TEST(unlock_plan_wakes_and_waits_credential_before_typing) {
+  const std::vector<UnlockStep> steps = PlanUnlockSteps();
+  CHECK_EQ(steps.size(), static_cast<std::size_t>(4));
+  if (steps.size() != 4) {
+    return;  // 长度不对时下面的下标断言没有意义，先让上面那条报红（不许越界崩）
+  }
+  CHECK(steps[0] == UnlockStep::Wake);
+  CHECK(steps[1] == UnlockStep::WaitCredential);
+  CHECK(steps[2] == UnlockStep::Type);
+  CHECK(steps[3] == UnlockStep::Submit);
+}
+
+// 凭据框的识别口径：类名里含 "credential"（大小写不敏感）。
+// 为什么不能拿「有 LogonUI 的窗口」当判据：壁纸态下 LogonUI 的锁屏窗口本来就在，
+// 那样等于没判；凭据框只在口令框真的出现后才建。
+TEST(unlock_inject_guard_credential_window_class) {
+  CHECK(IsCredentialWindowClass("Credential Dialog Xaml Host"));
+  CHECK(IsCredentialWindowClass("CREDENTIAL DIALOG XAML HOST"));
+  CHECK(IsCredentialWindowClass("credential"));
+  CHECK(!IsCredentialWindowClass("Windows.UI.Core.CoreWindow"));
+  CHECK(!IsCredentialWindowClass("Progman"));
+  CHECK(!IsCredentialWindowClass(""));
+  CHECK(!IsCredentialWindowClass("cred"));
 }

@@ -27,6 +27,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nycdesk {
 namespace unlock {
@@ -77,6 +78,31 @@ InjectRefusal EvaluateUnlockPreconditions(const UnlockPreconditions& facts) noex
 // 稳定机读理由，写进日志（`inject_refused reason=...`）。这是运维唯一能 grep 的东西，
 // 所以取值固定，不随文案变。
 const char* InjectRefusalReason(InjectRefusal refusal) noexcept;
+
+// 注入口令的步骤。**顺序是契约**，不是实现细节。
+enum class UnlockStep {
+  Wake,            // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
+  WaitCredential,  // 等登录界面的凭据框真的建出来（超时就放弃，不盲打）
+  Type,            // 逐码元输入口令
+  Submit,          // 一次 Enter：提交
+};
+
+// 返回注入口令的步骤序列。调用方必须**在切到安全桌面之后**才执行它。
+//
+// 为什么把顺序做成返回值而不是直接写几行调用：2026-12-21 真机，切到 Winlogon 之后
+// 直接打字，9.1 秒里什么都没发生（`等待解锁超时 waited_ms=9141`）——口令落在
+// 「只有壁纸、口令框还没出现」的锁屏上。用户两次现场报告也是「画面没进解锁画面」
+// 「没有密码输入框」。顺序错了没有任何编译期信号，所以让单测能钉住它。
+//
+// 为什么唤醒键无条件发：口令框已经出现时，空口令框上的一个 Enter 只是重新显示它，
+// 没有副作用；而漏发一次的代价是整个解锁功能不可用。
+std::vector<UnlockStep> PlanUnlockSteps();
+
+// 这个窗口类名是不是登录界面的**凭据框**（大小写不敏感地含 "credential"）。
+// 为什么用类名而不是「有 LogonUI 的窗口」：壁纸态下 LogonUI 的锁屏窗口本来就在，
+// 拿它当判据等于没判；凭据框（`Credential Dialog Xaml Host`）只在口令框真的出现后才建。
+// SendInput 发给「有键盘焦点的窗口」——凭据框没建出来，字符无处可落。
+bool IsCredentialWindowClass(std::string_view name) noexcept;
 
 // 给人看的说明（写回对端的 detail 字段；**不包含**任何口令相关内容）。
 const char* InjectRefusalMessage(InjectRefusal refusal) noexcept;
