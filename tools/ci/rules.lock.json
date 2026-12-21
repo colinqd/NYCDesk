@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "be7cf6c9643491b9",
-          "value": 28686,
-          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
+          "digest": "e3928a1c354c2fc8",
+          "value": 28703,
+          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
         },
         "abs_headroom": {
-          "digest": "a1e8154bd1a4c96e",
-          "value": 523,
-          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
+          "digest": "84f01dd97c687fb2",
+          "value": 540,
+          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
         },
         "files": {
-          "digest": "1c0e147e6071fdf6",
-          "value": 1342,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "2b0ebe245db547be",
+          "value": 1343,
+          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7430d089e7024a96",
-          "value": "7dcb5d985a06eda53b35faf10f7c18c839f17ae6fc62f707e360a8980a2b18e9",
-          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
+          "digest": "56aa4206f4b1f90c",
+          "value": "47043c3a0c908790267f5cd15e65db8f347c3563085590267f438605923446e3",
+          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a552c0fd986e354f",
-          "value": 1912370,
-          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
+          "digest": "15b73e354450a62a",
+          "value": 1913559,
+          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

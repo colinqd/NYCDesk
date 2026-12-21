@@ -59,6 +59,45 @@ std::wstring WideFromUtf8(const std::string& text) {
   return wide;
 }
 
+// 凭据失效时的现场：证书的密钥容器名 + 私钥还能不能拿到。
+//
+// 为什么需要：现场（2026-12-21）只有一行 `AcquireCredentialsHandle 失败 0x8009030D`，
+// 分不清是「容器没了」「私钥句柄失效」还是「上下文坏了」——三种原因的修法完全不同。
+// 这一行把容器名与私钥可达性一起打出来，下一次现场就能直接归因。
+void LogCredentialDiagnosis(PCCERT_CONTEXT cert) {
+  if (cert == nullptr) {
+    std::fprintf(stderr, "tls: 凭据诊断 cert=null\n");
+    return;
+  }
+  const wchar_t* container = L"-";
+  DWORD size = 0;
+  std::vector<BYTE> buffer;
+  if (::CertGetCertificateContextProperty(cert, CERT_KEY_PROV_INFO_PROP_ID, nullptr, &size) &&
+      size > 0) {
+    buffer.resize(size);
+    if (::CertGetCertificateContextProperty(cert, CERT_KEY_PROV_INFO_PROP_ID, buffer.data(), &size)) {
+      const auto* info = reinterpret_cast<const CRYPT_KEY_PROV_INFO*>(buffer.data());
+      if (info->pwszContainerName != nullptr) {
+        container = info->pwszContainerName;
+      }
+    }
+  }
+  HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key = 0;
+  DWORD key_spec = 0;
+  BOOL free_key = FALSE;
+  const BOOL have_key = ::CryptAcquireCertificatePrivateKey(
+      cert, CRYPT_ACQUIRE_SILENT_FLAG | CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, nullptr, &key,
+      &key_spec, &free_key);
+  const DWORD key_error = have_key != FALSE ? 0 : ::GetLastError();
+  if (have_key != FALSE && free_key != FALSE) {
+    (void)::NCryptFreeObject(key);
+  }
+  std::fprintf(stderr,
+               "tls: 凭据诊断 cert=%p container=\"%ls\" private_key=%d key_err=0x%08lX\n",
+               static_cast<const void*>(cert), container, have_key != FALSE ? 1 : 0,
+               static_cast<unsigned long>(key_error));
+}
+
 // PFX（PKCS#12）→ 证书上下文。**不加** PKCS12_NO_PERSIST_KEY：不给系统落关键容器时
 // Schannel 直接 SEC_E_NO_CREDENTIALS（实测），所以这里的私钥会被 CNG 持久化到用户 key store，
 // 导入方（宿主）负责在退出时用 CertDeleteCertificateContext 之外的手段清理容器，见 identity 注释。
@@ -107,7 +146,13 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
           out_container->assign(prov->pwszContainerName, wcslen(prov->pwszContainerName));
         }
       }
-      *out_cert = found;  // 枚举到的上下文可以直接用；不再重复枚举
+      // **必须复制一份**：CertEnumCertificatesInStore 交出来的上下文归 store 所有，
+      // CertCloseStore 会把它一起释放。以前这里直接把枚举结果交出去再关 store，
+      // 于是 pfx_cert_ 从那一刻起就是悬垂指针 —— 内存没被复用时
+      // AcquireCredentialsHandle 还能成功，被复用之后就是
+      // SEC_E_NO_CREDENTIALS(0x8009030D)。现场表现正是「宿主启动后 5~41 分钟突然
+      // 连不上、重启即恢复」，而同一时刻 openssl 直连是好的（它走另一条取证书的路）。
+      *out_cert = ::CertDuplicateCertificateContext(found);
       break;
     }
   }
@@ -116,7 +161,8 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
     ::CertCloseStore(store, 0);
     return false;
   }
-  // 证书上下文自己持有引用到 store；store 关掉即可（上下文保持有效）。
+  // 关 store 之前上下文已经复制过（见上面 CertDuplicateCertificateContext），
+  // 所以这里关掉 store 不会带走 out_cert。
   ::CertCloseStore(store, 0);
   return true;
 }
@@ -161,6 +207,10 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
                                      TlsServerIdentityInfo* info) {
   if (!options.pfx_path.empty()) {
     std::wstring container;
+    // 记住来源：SEC_E_NO_CREDENTIALS 时 ReimportCertificate 要重新导入同一份 PFX。
+    pfx_path_ = options.pfx_path;
+    pfx_password_ = options.pfx_password;
+    pfx_flags_ = CRYPT_USER_KEYSET | CRYPT_EXPORTABLE;
     if (!LoadCertificateFromPfx(options.pfx_path, options.pfx_password, &pfx_cert_, &container)) {
       if (info != nullptr) {
         info->error = "读取 PFX 失败：" + options.pfx_path + "（密码错或文件不是 PKCS#12）";
@@ -187,6 +237,9 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
       created = true;
     }
     std::wstring container;
+    pfx_path_ = pfx_path;
+    pfx_password_.clear();
+    pfx_flags_ = 0;
     if (!LoadCertificateFromPfx(pfx_path, "", &pfx_cert_, &container, 0)) {
       if (info != nullptr) {
         // 坏文件**不重建**：静默重建等于悄悄换身份，主控端会按 TOFU 拒绝连接。
@@ -207,6 +260,22 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
   return ComputePin();
 }
 
+PCCERT_CONTEXT SchannelServerIdentity::ReimportCertificate() {
+  if (pfx_path_.empty()) {
+    return nullptr;  // 进程内自签身份没有可重新导入的来源
+  }
+  PCCERT_CONTEXT fresh = nullptr;
+  std::wstring container;
+  if (!LoadCertificateFromPfx(pfx_path_, pfx_password_, &fresh, &container, pfx_flags_)) {
+    return nullptr;
+  }
+  if (pfx_cert_ != nullptr) {
+    (void)::CertFreeCertificateContext(pfx_cert_);
+  }
+  pfx_cert_ = fresh;
+  return pfx_cert_;
+}
+
 Status SchannelServerIdentity::ComputePin() {
   return tls_core::SpkiPinHex(cert(), &pin_) ? Status::Ok : Status::Internal;
 }
@@ -215,7 +284,7 @@ Status SchannelServerIdentity::MakeProvider(TlsServerProvider** out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
-  *out = std::make_unique<SchannelServerProvider>(cert(), required_client_pin_).release();
+  *out = std::make_unique<SchannelServerProvider>(cert(), required_client_pin_, this).release();
   return Status::Ok;
 }
 
@@ -245,10 +314,22 @@ Status SchannelServerProvider::HandshakeServer(Socket* tcp, std::uint32_t timeou
   // 只禁用 SSL3/1.0/1.1：1.3 与 1.2 都允许（本机 Schannel 无 1.3 时对端只能谈 1.2，
   // 而客户端的 1.2-legacy 回退路径存在的理由就是这些老系统，D-026）。
   const DWORD disabled = static_cast<DWORD>(SP_PROT_SSL3_SERVER | SP_PROT_TLS1_SERVER | SP_PROT_TLS1_1_SERVER);
-  const SECURITY_STATUS cred_status = tls_core::AcquireServerCredential(cert_, disabled, &s.cred_);
+  SECURITY_STATUS cred_status = tls_core::AcquireServerCredential(cert_, disabled, &s.cred_);
+  if (cred_status == SEC_E_NO_CREDENTIALS && identity_ != nullptr) {
+    // 自愈：证书上下文/私钥句柄失效时重新导入一次再试。现场「宿主启动后 5~41 分钟
+    // 突然连不上、重启即恢复」就是这条错误；根因修法是上下文归自己所有
+    // （见 LoadCertificateFromPfx 的 CertDuplicate），这里是兜底。
+    const PCCERT_CONTEXT refreshed = identity_->ReimportCertificate();
+    if (refreshed != nullptr) {
+      cert_ = refreshed;
+      std::fprintf(stderr, "tls: 证书上下文已重新导入，重试 AcquireCredentialsHandle\n");
+      cred_status = tls_core::AcquireServerCredential(cert_, disabled, &s.cred_);
+    }
+  }
   if (cred_status != SEC_E_OK) {
     std::fprintf(stderr, "tls: 服务端 AcquireCredentialsHandle 失败 0x%08lX\n",
                  static_cast<unsigned long>(cred_status));
+    LogCredentialDiagnosis(cert_);
     return Status::IoError;
   }
   s.have_cred_ = true;
@@ -322,8 +403,11 @@ Status SchannelServerProvider::HandshakeServer(Socket* tcp, std::uint32_t timeou
   return Status::Ok;
 }
 
-SchannelServerProvider::SchannelServerProvider(PCCERT_CONTEXT cert, const std::string& required_client_pin)
+SchannelServerProvider::SchannelServerProvider(PCCERT_CONTEXT cert,
+                                               const std::string& required_client_pin,
+                                               SchannelServerIdentity* identity)
     : cert_(cert),
+      identity_(identity),
       required_client_pin_(required_client_pin),
       stream_(std::make_unique<tls_detail::SchannelStream>()) {}
 
