@@ -60,6 +60,8 @@ class FileTransferEntry {
     this.detail,
     this.peerName,
     this.localPath,
+    this.rateBps = 0,
+    this.paused = false,
   });
 
   final String id;
@@ -79,6 +81,13 @@ class FileTransferEntry {
   /// 接收方向的落盘路径；未定或发送方向为 null。
   final String? localPath;
 
+  /// 当前速率（字节/秒；0 = 未知或暂停）。只有独立文件通道会填它 ——
+  /// 会话内文件族的进度回调只给字节数，界面按"没有速率"显示，不编一个出来。
+  final int rateBps;
+
+  /// 这条任务当前是不是暂停态（界面据此把"暂停"换成"继续"）。
+  final bool paused;
+
   bool get isActive => state == TransferState.queued || state == TransferState.running;
 
   /// 0..1；总字节未知（0）时返回 null —— 宁可显示不确定，也不显示一个编出来的比例。
@@ -93,13 +102,26 @@ class FileTransferEntry {
 
   String get progressLabel => '${formatBytes(transferredBytes)} / ${formatBytes(totalBytes)}';
 
+  /// 速率文案。0 = 还不知道或已暂停：显示"速率未知"而不是"0 B/s"——
+  /// 后者会让用户以为链路断了，而暂停是用户自己按的。
+  String? get rateLabel {
+    if (rateBps <= 0) {
+      return null;
+    }
+    return '${formatBytes(rateBps)}/s';
+  }
+
   /// 一行状态文案。失败时把原因和补充说明都摆出来，不做"传输失败"这种糊弄。
   String get statusLabel {
     switch (state) {
       case TransferState.queued:
         return direction == TransferDirection.receive ? '等待你确认' : '排队中';
       case TransferState.running:
-        return '传输中 $progressLabel';
+        if (paused) {
+          return '已暂停 $progressLabel';
+        }
+        final String? rate = rateLabel;
+        return rate == null ? '传输中 $progressLabel' : '传输中 $progressLabel · $rate';
       case TransferState.done:
         return '已完成 $sizeLabel';
       case TransferState.declined:
@@ -118,6 +140,8 @@ class FileTransferEntry {
     TransferState? state,
     TransferFailure? failure,
     String? detail,
+    int? rateBps,
+    bool? paused,
     String? localPath,
   }) =>
       FileTransferEntry(
@@ -131,6 +155,8 @@ class FileTransferEntry {
         detail: detail ?? this.detail,
         peerName: peerName,
         localPath: localPath ?? this.localPath,
+        rateBps: rateBps ?? this.rateBps,
+        paused: paused ?? this.paused,
       );
 }
 
@@ -186,12 +212,20 @@ class TransferProgress {
     this.peer = '',
     this.path = '',
     this.detail = '',
+    this.rateBps = 0,
+    this.paused = false,
   });
 
   final String id;
   final bool outgoing;
   final int total;
   final int transferred;
+
+  /// 当前速率（字节/秒；0 = 未知或暂停）。见 [FileTransferEntry.rateBps]。
+  final int rateBps;
+
+  /// 暂停态（独立文件通道才有）。
+  final bool paused;
 
   /// [TransferOutcomeKind.none] = 这是一条进度；否则是结局（成功/失败/被拒/取消）。
   final TransferOutcomeKind outcome;
@@ -235,6 +269,12 @@ abstract class FileTransferGateway {
   Future<void> reject(String id);
 
   Future<void> cancel(String id);
+
+  /// 暂停/继续（只有独立文件通道上的任务支持）。默认实现什么都不做：
+  /// 没有这条能力的后端不该被强制实现一个空壳，界面按 [supportsPause] 决定显不显示按钮。
+  bool get supportsPause => false;
+  Future<void> pause(String id) async {}
+  Future<void> resume(String id) async {}
 }
 
 @immutable
@@ -271,6 +311,15 @@ class UnavailableFileTransferGateway implements FileTransferGateway {
 
   @override
   Future<void> cancel(String id) async {}
+
+  @override
+  bool get supportsPause => false;
+
+  @override
+  Future<void> pause(String id) async {}
+
+  @override
+  Future<void> resume(String id) async {}
 }
 
 /// 传输队列（主控端）。
@@ -378,6 +427,22 @@ class FileTransferController extends ChangeNotifier {
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.cancelled));
   }
 
+  /// 暂停/继续。状态**不**在这里乐观翻转：真正的状态由对端/本端状态机推回来
+  /// （file_task_status），乐观翻转会在暂停失败时显示一个假的"已暂停"。
+  Future<void> pause(String id) async {
+    if (!gateway.supportsPause) {
+      return;
+    }
+    await gateway.pause(id);
+  }
+
+  Future<void> resume(String id) async {
+    if (!gateway.supportsPause) {
+      return;
+    }
+    await gateway.resume(id);
+  }
+
   /// 事件入口。三条纪律：
   /// 1. 进度**单调不回退**（乱序/重传的旧值不许把进度条拖回去）；
   /// 2. 结局只有一次，重复事件不改已结束的条目；
@@ -414,6 +479,8 @@ class FileTransferController extends ChangeNotifier {
           transferredBytes: transferred,
           totalBytes: event.total > 0 ? event.total : e.totalBytes,
           state: e.state == TransferState.queued ? TransferState.running : e.state,
+          rateBps: event.rateBps,
+          paused: event.paused,
         ),
       );
       return;

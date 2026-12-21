@@ -27,6 +27,8 @@ class FfiTransferEvent {
     this.peer = '',
     this.path = '',
     this.detail = '',
+    this.rateBps = 0,
+    this.paused = false,
   });
 
   /// 原生分配的事件 id；发送方向由 `transferSend` 当场返回同一个值。
@@ -53,6 +55,12 @@ class FfiTransferEvent {
   /// 失败原文（原生给的，不翻译）。
   final String detail;
 
+  /// 当前速率（字节/秒；0 = 未知或暂停）。
+  final int rateBps;
+
+  /// 暂停态（只有独立文件通道会填）。
+  final bool paused;
+
   TransferOutcome get outcomeKind => transferOutcomeOf(outcome);
 }
 
@@ -77,6 +85,12 @@ abstract interface class TransferChannel {
   int transferAccept(int id, String directory);
   int transferReject(int id);
   int transferCancel(int id);
+
+  /// 暂停/继续（v1.26）。老 DLL 没有这两个导出时返回 false —— 界面据此隐藏按钮，
+  /// 而不是给一个按下去永远失败的控件。
+  bool get transferSupportsPause;
+  bool transferPause(int id);
+  bool transferResume(int id);
 }
 
 /// 把原生事件翻成界面层认得的事实（[FileTransferGateway]）。
@@ -137,6 +151,25 @@ class FfiFileTransferGateway implements FileTransferGateway {
     }
   }
 
+  @override
+  bool get supportsPause => _channel.transferSupportsPause;
+
+  @override
+  Future<void> pause(String id) async {
+    final int? raw = int.tryParse(id);
+    if (raw != null) {
+      _channel.transferPause(raw);
+    }
+  }
+
+  @override
+  Future<void> resume(String id) async {
+    final int? raw = int.tryParse(id);
+    if (raw != null) {
+      _channel.transferResume(raw);
+    }
+  }
+
   /// 会话结束/页面销毁时调用：不关订阅会让已死的原生事件继续推给新页面。
   void dispose() {
     unawaited(_events.cancel());
@@ -165,6 +198,8 @@ class FfiFileTransferGateway implements FileTransferGateway {
       peer: event.peer,
       path: event.path,
       detail: event.detail,
+      rateBps: event.rateBps,
+      paused: event.paused,
     ));
   }
 }

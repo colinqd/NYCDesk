@@ -3973,11 +3973,84 @@ Status RunHost(const HostConfig& config) {
   // enabled 与文件通道是**同一个开关**：能看见文件名不比"能收文件"更轻，一条通道不该
   // 出现"能传不能看"的半开状态（与 rev 21 的"能发不能收"同一条纪律）。
   FileBrowser file_browser(config.file_browse_root, config.allow_file_transfer);
-  file_receiver.set_target_resolver(
+  // 上传落点的解析器：会话内文件族与独立文件通道**共用同一个**（越界/符号链接跳出的判定
+  // 只有一份）。两处各写一份的代价是"同一条路径在两条通道上一个被拒、一个被接受"。
+  const FileTransferReceiver::TargetResolver resolve_upload_target =
       [&file_browser](const std::string& target_dir, std::string* absolute,
                       protocol::FileRejectReason* reason, std::string* detail) {
         return file_browser.ResolveUploadTarget(target_dir, absolute, reason, detail);
+      };
+  file_receiver.set_target_resolver(resolve_upload_target);
+
+  // ---- 独立文件通道（schema_rev 33，NYCD-328）----
+  //
+  // 顺序：先开服务（或拿到壳注入的那一个），再下发令牌。令牌必须由**已认证的会话**下发，
+  // 所以这一段只能放在 SRP 之后 —— 它现在就在 SRP 之后（本函数前半段已经跑完握手）。
+  FileChannelServer owned_file_server;
+  FileChannelServer* file_server = config.file_channel_server;
+  if (file_server == nullptr && config.allow_file_transfer && config.file_channel) {
+    FileChannelServerConfig file_config;
+    file_config.bind_addr = config.bind_addr;
+    file_config.port = config.file_port;
+    file_config.tls_identity = config.tls_identity;
+    file_config.max_bytes = config.file_max_bytes;
+    file_config.journal_path = config.file_channel_journal;
+    if (IsOk(owned_file_server.Open(file_config))) {
+      file_server = &owned_file_server;
+    }
+  }
+  bool file_channel_ready = false;
+  if (config.allow_file_transfer) {
+    protocol::FileChannel announce{};
+    announce.max_tasks = kFileChannelMaxTasks;
+    announce.max_bytes = config.file_max_bytes;
+    if (file_server != nullptr && file_server->open()) {
+      // 文件通道上的收发结果单独打一行（`file_channel_recv_done` / `file_channel_send_done`）：
+      // 与会话内文件族的 `file_recv_done` 分开，才能从日志回答"这份文件到底走了哪条连接"。
+      file_server->set_receive_result_sink([](const FileReceiveResult& result) {
+        std::printf("file_channel_recv_done name=%s ok=%d size=%llu path=%s detail=%s\n",
+                    result.name.c_str(), result.ok ? 1 : 0,
+                    static_cast<unsigned long long>(result.size), result.path.c_str(),
+                    result.error.c_str());
+        std::fflush(stdout);
       });
+      file_server->set_send_result_sink([](const FileSendResult& result) {
+        std::printf("file_channel_send_done name=%s ok=%d size=%llu detail=%s\n",
+                    result.name.c_str(), result.ok ? 1 : 0,
+                    static_cast<unsigned long long>(result.size), result.error.c_str());
+        std::fflush(stdout);
+      });
+      const std::string token = file_server->BeginSession(file_policy, resolve_upload_target);
+      if (!token.empty()) {
+        announce.available = true;
+        announce.port = file_server->port();
+        announce.token = token;
+        announce.expires_ms = kFileChannelTokenTtlMs;
+        file_channel_ready = true;
+      } else {
+        announce.available = false;
+        announce.port = 0;
+        announce.expires_ms = 0;
+        announce.reason = "token generation failed";
+      }
+    } else {
+      announce.available = false;
+      announce.port = 0;
+      announce.expires_ms = 0;
+      announce.reason = "file channel listener unavailable";
+    }
+    (void)session.SendFileChannel(announce);
+    // 证据行：文件通道到底开没开、在哪个端口，必须能在宿主日志里对上。
+    // 令牌**不进日志**（它是这条新监听面的唯一门槛）。
+    if (file_channel_ready) {
+      std::printf("file_channel=ready port=%u max_tasks=%u\n",
+                  static_cast<unsigned>(announce.port),
+                  static_cast<unsigned>(announce.max_tasks));
+    } else {
+      std::printf("file_channel=unavailable reason=%s\n", announce.reason.c_str());
+    }
+    std::fflush(stdout);
+  }
   // 每次浏览请求一行：界面上的"列不出来 / 点下载没反应"必须能在宿主日志里对上原因
   // （越界、不存在、没开通道、窗口被占）。成功时的列目录不打 —— 翻页会把它刷成噪声，
   // 而成功的证据在客户端的列表里。
@@ -3996,12 +4069,21 @@ Status RunHost(const HostConfig& config) {
         }
       });
   session.SetFileGetHandler(
-      [&file_browser, &file_sender, &log_browse](const protocol::FileGet& request,
-                                                 protocol::FileGet* response) {
+      [&file_browser, &file_sender, &log_browse, file_server, file_channel_ready](
+          const protocol::FileGet& request, protocol::FileGet* response) {
         std::string absolute;
         if (!file_browser.OnGet(request, response, &absolute)) {
           log_browse("get", request.path, response->error_code, response->message);
           return;
+        }
+        // 独立文件通道已连上：字节走那条连接（画面/输入不受影响），这里只投递请求。
+        // 没连上（老主控端、或文件通道还没建起来）就退回会话内文件族 —— 功能仍然可用，
+        // 只是与画面共用一条链路。
+        if (file_channel_ready && file_server != nullptr && file_server->connected()) {
+          if (file_server->RequestSend(absolute, request.offset)) {
+            log_browse("get", request.path, "ok", "file_channel");
+            return;
+          }
         }
         if (file_sender.active()) {
           // 窗口信用是整条通道的：同一时刻只能有一份在传（排队反而更慢，界面也只有一行进度）。
@@ -6070,6 +6152,28 @@ Status RunHostServe(const HostConfig& config, bool serve, std::uint32_t backoff_
   HostConfig session_config = config;
   session_config.listener = listener;
   PrintListenBanner(session_config, *listener);
+
+  // 文件通道服务与会话监听同一条纪律：端口只开一次、跨会话复用（NYCD-202 的同一条教训）。
+  // 每场会话重开一次会在会话之间留下一段"端口关着"的窗口，而主控端拿到令牌后是立刻拨的。
+  FileChannelServer file_server;
+  if (config.allow_file_transfer && config.file_channel && config.file_channel_server == nullptr) {
+    FileChannelServerConfig file_config;
+    file_config.bind_addr = config.bind_addr;
+    file_config.port = config.file_port;
+    file_config.tls_identity = config.tls_identity;
+    file_config.max_bytes = config.file_max_bytes;
+    file_config.journal_path = config.file_channel_journal;
+    if (IsOk(file_server.Open(file_config))) {
+      session_config.file_channel_server = &file_server;
+      std::printf("file_port=%u\n", static_cast<unsigned>(file_server.port()));
+      std::fflush(stdout);
+    } else {
+      // 如实降级：文件端口绑不上（被占/被策略拦）时功能退回会话内文件族，
+      // 而不是让整场会话不可用。这一行是"为什么没有独立通道"的唯一证据。
+      std::printf("file_port=0 reason=listen_failed\n");
+      std::fflush(stdout);
+    }
+  }
 
   // 退避只限制"多快再取一条连接"，不再让端口消失 —— 端口关掉的那 200ms 正是
   // 「已信任地址再连必失败」的窗口（见 header 的 RunHostServe 注释）。

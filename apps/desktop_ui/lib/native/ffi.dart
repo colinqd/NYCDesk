@@ -177,6 +177,14 @@ final class NycdeskTransferInfo extends Struct {
 
   @Uint64()
   external int transferred;
+
+  /// v1.26（schema_rev 33）：当前速率（字节/秒；0 = 未知或暂停）。
+  @Uint64()
+  external int rateBps;
+
+  /// v1.26：暂停态（只有独立文件通道会填）。
+  @Int32()
+  external int paused;
 }
 
 /// 快照的不可变副本。
@@ -188,6 +196,8 @@ class TransferSnapshot {
     required this.outgoing,
     required this.total,
     required this.transferred,
+    this.rateBps = 0,
+    this.paused = false,
   });
 
   final int id;
@@ -196,6 +206,8 @@ class TransferSnapshot {
   final bool outgoing;
   final int total;
   final int transferred;
+  final int rateBps;
+  final bool paused;
 }
 
 final class NycdeskFrameStatus extends Struct {
@@ -839,6 +851,8 @@ class NycdeskFfi {
   _TransferAcceptDart? _transferAccept;
   _TransferIdDart? _transferReject;
   _TransferIdDart? _transferCancel;
+  _TransferIdDart? _transferPause;
+  _TransferIdDart? _transferResume;
   _TransferSnapshotDart? _transferSnapshot;
   _CharPtrInstanceDart? _transferName;
   _CharPtrInstanceDart? _transferPeer;
@@ -1160,6 +1174,11 @@ class NycdeskFfi {
           _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_reject');
       _transferCancel =
           _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_cancel');
+      // v1.26：老 DLL 没有这两个导出 → null（界面隐藏暂停按钮）。
+      _transferPause =
+          _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_pause');
+      _transferResume =
+          _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_resume');
       _transferSnapshot = _library.lookupFunction<_TransferSnapshotNative, _TransferSnapshotDart>(
           'nycdesk_transfer_snapshot');
       _transferName = _library
@@ -1176,6 +1195,8 @@ class NycdeskFfi {
       _transferAccept = null;
       _transferReject = null;
       _transferCancel = null;
+      _transferPause = null;
+      _transferResume = null;
       _transferSnapshot = null;
       _transferName = null;
       _transferPeer = null;
@@ -1645,6 +1666,19 @@ class NycdeskFfi {
     return bind == null ? nycdeskErrUnsupported : bind(instance, id);
   }
 
+  /// v1.26：暂停/继续。老 DLL 没有导出 → false（界面据此隐藏按钮）。
+  bool get transferSupportsPause => _transferPause != null && _transferResume != null;
+
+  int transferPause(Pointer<Void> instance, int id) {
+    final _TransferIdDart? bind = _transferPause;
+    return bind == null ? nycdeskErrUnsupported : bind(instance, id);
+  }
+
+  int transferResume(Pointer<Void> instance, int id) {
+    final _TransferIdDart? bind = _transferResume;
+    return bind == null ? nycdeskErrUnsupported : bind(instance, id);
+  }
+
   TransferSnapshot? transferSnapshot(Pointer<Void> instance) {
     final _TransferSnapshotDart? bind = _transferSnapshot;
     if (bind == null) {
@@ -1664,6 +1698,8 @@ class NycdeskFfi {
         outgoing: out.ref.outgoing != 0,
         total: out.ref.total,
         transferred: out.ref.transferred,
+        rateBps: out.ref.rateBps,
+        paused: out.ref.paused != 0,
       );
     });
   }

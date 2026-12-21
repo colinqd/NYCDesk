@@ -22,6 +22,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/audio_client.hpp"
+#include "nycdesk/session/file_channel.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -607,6 +608,11 @@ class FileTransferBridge {
     std::uint32_t id{0};
     std::uint64_t total{0};
     std::uint64_t transferred{0};
+    // 当前速率（字节/秒；0 = 未知或暂停）。只有独立文件通道会填它 —— 会话内文件族
+    // 的进度回调只给字节数，界面按"没有速率"显示，不编一个出来。
+    std::uint64_t rate_bps{0};
+    // 这条任务当前是不是暂停态（界面据此把"暂停"按钮换成"继续"）。
+    bool paused{false};
     bool outgoing{false};
     std::string name;
     std::string peer;
@@ -650,6 +656,24 @@ class FileTransferBridge {
   // 诊断：当前是否有在途传输（测试与 UI 的"进行中"计数用）。
   bool busy() const;
 
+  // ---- 独立文件通道（schema_rev 33，NYCD-328）----
+  //
+  // 收到 session.file_channel 公告后，桥在**自己的线程**上拨那条连接（拨号会阻塞，
+  // 绝不能放在会话线程上）。连上之后所有新传输都走它；连不上就继续用会话内文件族
+  // —— 功能不消失，只是与画面共用一条链路。
+  //
+  // 工厂由 runner 提供：只有它知道宿主地址与 TLS pin（桥不该自己拼一份身份配置）。
+  using FileChannelConfigFactory =
+      std::function<bool(const protocol::FileChannel& announce, FileChannelClientConfig* out)>;
+  void set_file_channel_factory(FileChannelConfigFactory factory);
+  // 会话线程：收到公告。available=false 时保持会话内文件族（并记下原因）。
+  void OnFileChannel(const protocol::FileChannel& announce);
+  bool file_channel_active() const;
+  // 暂停/继续：只有文件通道上的任务有这两个动作（会话内文件族没有暂停语义）。
+  bool RequestPause(std::uint32_t id);
+  bool RequestResume(std::uint32_t id);
+  std::vector<FileTask> Tasks() const;
+
  private:
   struct PendingOffer {
     std::uint32_t id{0};
@@ -666,6 +690,10 @@ class FileTransferBridge {
   void WireReceiver();
   void Emit(Event event);
   void HandleOffer(const protocol::FileOffer& offer);
+  void StartFileChannel();
+  void OnFileTask(const FileTask& task);
+  void OnFileChannelResult(bool outgoing, const std::string& name, const std::string& path,
+                           const std::string& detail, bool ok);
   std::uint32_t IdFor(std::string_view transfer_id, bool create);
   std::string TransferIdFor(std::uint32_t id) const;
   void ReapFinished();
@@ -689,6 +717,17 @@ class FileTransferBridge {
   std::uint32_t active_recv_id_{kNoTransferId};
   bool attached_{false};
   bool shutting_down_{false};
+  // 文件通道：公告 → 起线程 → 连上之后接管新传输。
+  FileChannelConfigFactory file_channel_factory_;
+  protocol::FileChannel file_channel_announce_{};
+  bool file_channel_announced_{false};
+  bool file_channel_started_{false};
+  std::unique_ptr<FileChannelClient> file_channel_;
+  // 文件通道上"刚点发送、还不知道 transfer_id"的那一条：状态第一次到达时按名字绑定。
+  std::uint32_t pending_send_id_{kNoTransferId};
+  std::string pending_send_name_;
+  // 等文件通道连上的起点（毫秒；0 = 没在等）。见 Pump 里的"先别落到会话通道上"。
+  std::uint64_t file_channel_wait_ms_{0};
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

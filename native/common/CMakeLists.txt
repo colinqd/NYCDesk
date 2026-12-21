@@ -90,6 +90,9 @@ add_library(nycdesk_common STATIC
   src/session/file_browse.cpp
   src/session/file_manager.cpp
   src/session/file_manager_bridge.cpp
+  # 独立文件通道（schema_rev 33，NYCD-328）：一次性令牌 + 任务表 + 多任务并行。
+  # 文件字节走**另一条** Channel，与画面/输入彻底解耦；窗口/CRC/校验仍复用 file_transfer.cpp。
+  src/session/file_channel.cpp
   # CRC32C（文件块早失败）：纯查表实现，无平台依赖。
   src/crc32c.cpp
   # 摄像头会话状态机（schema_rev 21）：同意判定 + 起停 + 带宽从属策略。纯逻辑，

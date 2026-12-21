@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 25
+#define NYCDESK_FFI_VERSION_MINOR 26
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -59,8 +59,11 @@ extern "C" {
    NYCDESK_EVENT_FILE_OP；消息正文以生成 codec 的 JSON 交出，Dart 侧解同一份消息。
    老导出与老事件一个都没动。
    v1.25：新增错误码 NYCDESK_ERR_RELAY_REJECTED（Status::RelayTicketRejected 的原样映射，
-   对应协议里的 RELAY_REJECTED / wire 26）。没有新增导出，老 DLL 按次版本能力探测即可。 */
-#define NYCDESK_FFI_ABI 0x00010019
+   对应协议里的 RELAY_REJECTED / wire 26）。没有新增导出，老 DLL 按次版本能力探测即可。
+   v1.26：独立文件通道（schema_rev 33，NYCD-328）。新增 nycdesk_transfer_pause /
+   nycdesk_transfer_resume 两个导出；NycdeskTransferInfo 末尾追加 rate_bps / paused
+   两个字段（struct_size 校验会拒绝旧布局，不会越界写）。老导出一个都没动。 */
+#define NYCDESK_FFI_ABI 0x0001001A
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -593,6 +596,10 @@ typedef struct NycdeskTransferInfo {
   int32_t outgoing;
   uint64_t total;
   uint64_t transferred;
+  /* v1.26（schema_rev 33）：当前速率（字节/秒；0 = 未知或暂停）与暂停态。
+     只有独立文件通道会填它们；会话内文件族的进度回调只给字节数，界面按"没有速率"显示。 */
+  uint64_t rate_bps;
+  int32_t paused;
 } NycdeskTransferInfo;
 
 typedef struct NycdeskDisplayInfo {
@@ -710,6 +717,12 @@ NYCDESK_FFI_API int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint3
 NYCDESK_FFI_API int32_t nycdesk_transfer_reject(NycdeskInstance* instance, uint32_t id);
 /* 取消一条在途传输（发送或接收）。 */
 NYCDESK_FFI_API int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id);
+/* 暂停/继续一条在途传输（v1.26，只有独立文件通道上的任务支持）。
+   暂停 = 本端停止发块、保留 .part；对端界面同步显示"已暂停"（file_task_control）。
+   返回 NYCDESK_ERR_UNSUPPORTED = 这条任务在会话内文件族上（没有暂停语义），
+   调用方应当把按钮隐藏而不是显示一个按下去没反应的控件。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_pause(NycdeskInstance* instance, uint32_t id);
+NYCDESK_FFI_API int32_t nycdesk_transfer_resume(NycdeskInstance* instance, uint32_t id);
 /* 最近一次传输事件的快照。 */
 NYCDESK_FFI_API int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance,
                                                   NycdeskTransferInfo* out);
