@@ -21,14 +21,13 @@ object SettingsCatalog {
 
     /** 组内小节标题。空字符串表示这一行直接挂在分组卡里，不另起小节。 */
     const val IDENTITY = "安全与身份"
-    const val MEDIA = "媒体支持"
     const val UNLOCK = "远程解锁服务"
     const val LOOK = "外观与操作"
     const val DIAG = "诊断"
     const val ABOUT = "关于"
 
     /** 「通用」卡里的小节顺序（规格 §1 的树）。 */
-    val GENERAL_SECTIONS: List<String> = listOf(IDENTITY, MEDIA, UNLOCK, LOOK, DIAG, ABOUT)
+    val GENERAL_SECTIONS: List<String> = listOf(IDENTITY, UNLOCK, LOOK, DIAG, ABOUT)
 
     /**
      * 一行设置。
@@ -54,8 +53,6 @@ object SettingsCatalog {
     const val GENERAL_CLEAR_SESSION_PIN = "general_clear_session_pin"
     const val GENERAL_CLEAR_DIRECT = "general_clear_direct"
     const val GENERAL_CLEAR_TOFU = "general_clear_servers"
-    const val GENERAL_MEDIA_CAMERA = "general_media_camera"
-    const val GENERAL_MEDIA_MICROPHONE = "general_media_microphone"
     const val GENERAL_UNLOCK = "general_unlock_service"
     const val GENERAL_UNLOCK_REMEMBER = "general_unlock_remember_password"
     const val GENERAL_ORIENTATION = "general_orientation"
@@ -91,16 +88,6 @@ object SettingsCatalog {
             GENERAL_CLEAR_TOFU, "清除服务器身份",
             "下次连接重新走首次信任，不是静默重新信任",
             Group.GENERAL, IDENTITY,
-        ),
-        Item(
-            GENERAL_MEDIA_CAMERA, "允许主控端查看本机摄像头",
-            "默认关闭；关闭时对方请求会被明确拒绝，改完要重启被控才生效",
-            Group.GENERAL, MEDIA,
-        ),
-        Item(
-            GENERAL_MEDIA_MICROPHONE, "允许主控端听本机麦克风",
-            "默认关闭；关闭时对方请求会被明确拒绝，改完要重启被控才生效",
-            Group.GENERAL, MEDIA,
         ),
         Item(
             GENERAL_UNLOCK, "远程解锁",
@@ -153,9 +140,6 @@ object SettingsCatalog {
      */
     val REMOVED_DUPLICATES: Map<String, String> = mapOf(
         "settings_listen_port" to "被控端页的本机端口",
-        "settings_allow_input" to "被控端页的媒体授权卡",
-        "settings_allow_camera" to "被控端页的媒体授权卡",
-        "settings_allow_audio" to "被控端页的媒体授权卡",
         "settings_endpoint_section" to "主控页的信令服务器下拉",
         "controller_pane_pairing_code_field" to "主控页的配对码输入框",
         "controller_pane_session_pin_field" to GENERAL_SESSION_PIN,

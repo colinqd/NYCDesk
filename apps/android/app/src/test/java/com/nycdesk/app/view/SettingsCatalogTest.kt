@@ -18,8 +18,29 @@ class SettingsCatalogTest {
     fun onlyTheGeneralGroupSurvives() {
         assertEquals(listOf("通用"), SettingsCatalog.GROUPS.map { it.title })
         assertEquals(
-            listOf("安全与身份", "媒体支持", "远程解锁服务", "外观与操作", "诊断", "关于"),
+            listOf("安全与身份", "远程解锁服务", "外观与操作", "诊断", "关于"),
             SettingsCatalog.GENERAL_SECTIONS,
+        )
+    }
+
+    @Test
+    fun mediaAuthorizationHasNoSwitchLeft() {
+        // 用户 2026-12-10：「摄像头、麦克风和输入三项全部默认开启。不设置关闭选项，
+        // 如果我需要的话会要求你重新设置。」所以「媒体支持」小节、两个开关、
+        // 被控端页那张只读的「媒体授权」卡全部删除 —— 不是灰掉、不是折叠。
+        assertFalse("「媒体支持」不该再是通用组的一节", SettingsCatalog.GENERAL_SECTIONS.contains("媒体支持"))
+        for (id in listOf(
+            "general_media_camera",
+            "general_media_microphone",
+            "settings_allow_input",
+            "settings_allow_camera",
+            "settings_allow_audio",
+        )) {
+            assertNull("「$id」不该再是设置项", SettingsCatalog.item(id))
+        }
+        assertTrue(
+            "清单里不许再有任何媒体授权行",
+            SettingsCatalog.ITEMS.none { it.section == "媒体支持" },
         )
     }
 

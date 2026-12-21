@@ -97,8 +97,9 @@ class HostEngine private constructor(private val context: Context) {
     /**
      * 启动被控（主线程调用，且 Activity 可见——前台服务只能在可见时启动）。
      *
-     * @param allowCamera/allowMicrophone 本次会话的媒体授权（来自设置页的两个开关）。
-     *   在**建立会话时读一次**，与界面文案「改完要重启被控才生效」一致。
+     * @param allowCamera/allowMicrophone 本次会话的媒体授权。产品上恒定 `true`
+     *   （用户 2026-12-10：三项全部默认开启、不设关闭选项）；保留这两个参数是为了让
+     *   拒绝路径仍可被单测覆盖，也为了协议侧如实上报 `camera_authorization` / `audio_authorization`。
      */
     fun start(
         port: Int,

@@ -203,7 +203,6 @@ import com.nycdesk.app.files.FilePaneHost
 import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.view.FormDefaults
 import com.nycdesk.app.view.LogBoxActions
-import com.nycdesk.app.view.MediaConsent
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
@@ -1992,12 +1991,12 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 被控端页：连接方式 → 开启监听（配对码 + 三态按钮）→ 媒体授权 → 入站历史 → 本机网络地址 → 日志。
+     * 被控端页：连接方式 → 开启监听（配对码 + 三态按钮）→ 入站历史 → 本机网络地址 → 日志。
      *
      * 2026-12-18（用户）：整页与桌面端被控页同序 —— **先选连接方式，再设配对码，最后才是那颗
      * 真的开始监听的按钮**。原来配对码与按钮都塞在「连接方式」卡里，两种方式的字段与主操作
      * 混在一起，看不出"选哪张卡决定怎么听"。设备信息仍然只在设置页出现一次（NYCD-186）。
-     * 媒体授权卡是只读的：开关只在设置 → 通用里（每个设置只有一个可编辑处）。
+     * 媒体授权卡整段删除（用户 2026-12-10：三项全部默认开启、不设关闭选项）。
      */
     private fun buildControlledPage(): View {
         val scroll = ui.page()
@@ -2120,18 +2119,6 @@ class MainActivity : Activity() {
         listenCard.body.addView(controlledNotificationAction, ui.matchWrap())
         col.addView(listenCard.root, ui.cardParams())
 
-        // 媒体授权：**只读**。开关只在设置 → 通用里（每个设置只有一个可编辑处），
-        // 这里念状态 + 一条「在设置里改」的出路。
-        val mediaCard = ui.card("媒体授权", "在设置里改")
-        controlledMediaCameraRow = ui.row("", "")
-        controlledMediaMicRow = ui.row("", "")
-        mediaCard.body.addView(controlledMediaCameraRow.row)
-        mediaCard.body.addView(controlledMediaMicRow.row)
-        // 能力提示（摄像头未交付 / 还没有 AAC 编码）按用户 2026-12-18 裁决整段删除：
-        // 这两行只念「用户允不允许」，不再在授权卡里解释本批有什么能力。
-        mediaCard.body.addView(ui.action(MediaConsent.CHANGE_IN_SETTINGS) { showPage(AppShell.Page.SETTINGS) })
-        col.addView(mediaCard.root, ui.cardParams())
-
         // 入站连接历史：这一版还没有落盘记录（授权只在本进程生命周期内有效），
         // 所以用「被控已支持」的空态，而不是「本端暂不支持」——后者现在是假话。
         val inboundCard = ui.card("入站连接历史", null)
@@ -2225,13 +2212,12 @@ class MainActivity : Activity() {
         note("被控：开始监听端口 $port")
     }
 
-    private fun hostMediaCameraAllowed(): Boolean =
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(MediaConsent.KEY_CAMERA, MediaConsent.default())
+    // 被控端媒体授权恒定开启（用户 2026-12-10：「摄像头、麦克风和输入三项全部默认开启。
+    // 不设置关闭选项，如果我需要的话会要求你重新设置。」）。旧版本写进 prefs 的
+    // `media_allow_*` 一律不再读 —— 留着读会让升级上来的机器继续按旧值拒绝。
+    private fun hostMediaCameraAllowed(): Boolean = true
 
-    private fun hostMediaMicAllowed(): Boolean =
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(MediaConsent.KEY_MICROPHONE, MediaConsent.default())
+    private fun hostMediaMicAllowed(): Boolean = true
 
     /**
      * 被控三态的唯一文案与颜色：底部状态条「被控」段、被控页按钮与说明都从这里取。
@@ -2562,15 +2548,6 @@ class MainActivity : Activity() {
         })
         general.body.addView(settingsAction(SettingsCatalog.GENERAL_CLEAR_TOFU, "清除") { clearTofu() })
 
-        // 媒体支持：唯一可编辑处。被控端页那块只读状态读的是同一份值（renderMediaConsent）。
-        section(general, SettingsCatalog.MEDIA)
-        val (cameraRow, cameraSwitch) = mediaSwitchRow(SettingsCatalog.GENERAL_MEDIA_CAMERA, MediaConsent.KEY_CAMERA)
-        settingsMediaCameraSwitch = cameraSwitch
-        general.body.addView(cameraRow)
-        val (micRow, micSwitch) = mediaSwitchRow(SettingsCatalog.GENERAL_MEDIA_MICROPHONE, MediaConsent.KEY_MICROPHONE)
-        settingsMediaMicSwitch = micSwitch
-        general.body.addView(micRow)
-
         section(general, SettingsCatalog.UNLOCK)
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_UNLOCK, "由被控端提供"))
         val (rememberRow, _) = unlockRememberRow()
@@ -2635,7 +2612,6 @@ class MainActivity : Activity() {
         general.body.addView(settingsRow(SettingsCatalog.GENERAL_LICENSE, "见仓库根 LICENSE"))
 
         renderDeviceInfo()
-        renderMediaConsent()
         refreshSettings()
         return scroll
     }
@@ -2807,12 +2783,6 @@ class MainActivity : Activity() {
     private lateinit var settingsDeviceIdRow: Ui.RowView
     private lateinit var settingsFingerprintRow: Ui.RowView
     private lateinit var settingsIdentityStatus: TextView
-    /** 设置 → 通用 → 媒体支持：两个开关（唯一可编辑处）。 */
-    private lateinit var settingsMediaCameraSwitch: Switch
-    private lateinit var settingsMediaMicSwitch: Switch
-    /** 被控端页那块**只读**的媒体授权状态：读的是同一份 prefs 值。 */
-    private lateinit var controlledMediaCameraRow: Ui.RowView
-    private lateinit var controlledMediaMicRow: Ui.RowView
     /** 主控页的连接历史：行列表 + 空态文字（清空按钮由模型给可用性）。 */
     private lateinit var connectionHistoryBox: LinearLayout
     private lateinit var connectionHistoryEmpty: TextView
@@ -6845,28 +6815,6 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 设置 → 通用 → 媒体支持的一行：标题 + 说明 + 一个开关。
-     *
-     * 开关写进同一份 prefs（[MediaConsent.KEY_CAMERA] / [KEY_MICROPHONE]），改完立刻刷新
-     * 两处显示；真正的生效时机是「下一次被控连接」，说明里写着。
-     */
-    private fun mediaSwitchRow(id: String, key: String): Pair<View, Switch> {
-        val item = requireNotNull(SettingsCatalog.item(id)) { "设置项未登记：$id" }
-        val row = ui.row(item.title, item.note)
-        val toggle = Switch(this).apply {
-            isChecked = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(key, MediaConsent.default())
-            contentDescription = item.title
-            setOnCheckedChangeListener { _, checked ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(key, checked).apply()
-                note((if (checked) "已允许" else "已拒绝") + "：" + item.title)
-                renderMediaConsent()
-            }
-        }
-        row.row.addView(toggle)
-        return row.row to toggle
-    }
-
-    /**
      * 设置 → 通用 → 远程解锁服务的一行：「记住锁屏密码（加密）」开关。
      *
      * 默认开启（用户 2026-12-12 的口径：输入一次，以后点解锁就直接解锁）。关掉时
@@ -6895,26 +6843,6 @@ class MainActivity : Activity() {
         }
         row.row.addView(toggle)
         return row.row to toggle
-    }
-
-    /**
-     * 把同一份值写到两处：设置里的两个开关、被控端页那块只读状态。
-     *
-     * 判据（「已允许 / 未允许」与关闭时的口径）在 [MediaConsent]；这里只落字。
-     */
-    private fun renderMediaConsent() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val camera = prefs.getBoolean(MediaConsent.KEY_CAMERA, MediaConsent.default())
-        val mic = prefs.getBoolean(MediaConsent.KEY_MICROPHONE, MediaConsent.default())
-        if (::settingsMediaCameraSwitch.isInitialized) settingsMediaCameraSwitch.isChecked = camera
-        if (::settingsMediaMicSwitch.isInitialized) settingsMediaMicSwitch.isChecked = mic
-        val rows = MediaConsent.readonlyRows(camera, mic)
-        if (::controlledMediaCameraRow.isInitialized) {
-            controlledMediaCameraRow.title.text = rows[0].first
-            controlledMediaCameraRow.subtitle.text = rows[0].second
-            controlledMediaMicRow.title.text = rows[1].first
-            controlledMediaMicRow.subtitle.text = rows[1].second
-        }
     }
 
     /**
