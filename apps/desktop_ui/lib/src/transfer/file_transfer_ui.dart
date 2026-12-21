@@ -94,6 +94,16 @@ class _TransferRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (entry.isActive && controller.gateway.supportsPause)
+                IconButton(
+                  key: Key('transferPause_${entry.id}'),
+                  icon: Icon(entry.paused ? Icons.play_arrow : Icons.pause, size: 14),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: entry.paused ? '继续' : '暂停',
+                  onPressed: () => entry.paused
+                      ? controller.resume(entry.id)
+                      : controller.pause(entry.id),
+                ),
               if (entry.isActive)
                 IconButton(
                   key: Key('transferCancel_${entry.id}'),

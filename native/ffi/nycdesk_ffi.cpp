@@ -61,7 +61,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.25.0";
+constexpr char kVersionString[] = "1.26.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -946,6 +946,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         owner->transfer_snapshot.outgoing = event.outgoing ? 1 : 0;
         owner->transfer_snapshot.total = event.total;
         owner->transfer_snapshot.transferred = event.transferred;
+        owner->transfer_snapshot.rate_bps = event.rate_bps;
+        owner->transfer_snapshot.paused = event.paused ? 1 : 0;
         owner->transfer_name = event.name;
         owner->transfer_peer = event.peer;
         owner->transfer_path = event.path;
@@ -3070,6 +3072,51 @@ int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id) {
     bridge->RequestCancel(id);
   } catch (...) {
     return Fail(state, NYCDESK_ERR_INTERNAL, "取消文件传输失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_pause(NycdeskInstance* instance, uint32_t id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (id == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的暂停参数");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    if (!bridge->RequestPause(id)) {
+      // 会话内文件族没有暂停语义：如实回 UNSUPPORTED，界面据此隐藏按钮。
+      return Fail(state, NYCDESK_ERR_UNSUPPORTED, "这条传输不支持暂停（会话内文件族）");
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "暂停文件传输失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_resume(NycdeskInstance* instance, uint32_t id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (id == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的继续参数");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    if (!bridge->RequestResume(id)) {
+      return Fail(state, NYCDESK_ERR_UNSUPPORTED, "这条传输不支持继续（会话内文件族）");
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "继续文件传输失败");
   }
   return NYCDESK_OK;
 }

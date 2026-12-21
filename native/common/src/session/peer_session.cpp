@@ -266,6 +266,16 @@ Status PeerSession::SendFileList(const protocol::FileList& list) {
                         "file_list");
 }
 
+Status PeerSession::SendFileChannel(const protocol::FileChannel& announce) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileChannel(announce);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "file_channel");
+}
+
 Status PeerSession::SendFileGet(const protocol::FileGet& reply) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -915,6 +925,23 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     return;
   }
 
+  // 独立文件通道的公告（schema_rev 33）：expires_ms 是本族唯一的键（见 protocol.toml 的
+  // 判别键表）。它不属于 rev 21 的文件族（没有 transfer_id），所以必须在分类之前单独判。
+  if (root.Find("expires_ms") != nullptr) {
+    protocol::FileChannel announce{};
+    if (!protocol::DecodeFileChannel(body, &announce)) {
+      LogDecodeDropped("file_channel", root);
+      return;
+    }
+    if (file_channel_handler_) {
+      try {
+        file_channel_handler_(announce);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+
   // 文件互传（schema_rev 21）：六条消息共用 transfer_id，按 protocol::ClassifyFileMessage
   // 的结构判据分流。放在最前面是因为它们与既有任何消息的键集合都不相交，先判最省。
   const protocol::FileMessageKind file_kind = protocol::ClassifyFileMessage(root);
@@ -1005,6 +1032,13 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
         return;
       }
       case protocol::FileMessageKind::None:
+        break;
+      // schema_rev 33 的三条只属于**文件通道**（另一条连接）。它们出现在会话通道上说明
+      // 对端把通道搞混了（或版本偏斜），这里不处理、不回应：会话通道上的文件族仍然只有
+      // rev 21 的六条，多一条处理分支就会让"文件字节走哪条连接"变成两处判断。
+      case protocol::FileMessageKind::Resume:
+      case protocol::FileMessageKind::TaskStatus:
+      case protocol::FileMessageKind::TaskControl:
         break;
     }
   }

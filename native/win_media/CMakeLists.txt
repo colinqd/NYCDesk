@@ -140,6 +140,10 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/file_browse.cpp
   ${NYCDESK_COMMON_DIR}/src/session/file_manager.cpp
   ${NYCDESK_COMMON_DIR}/src/session/file_manager_bridge.cpp
+  # 独立文件通道（schema_rev 33，NYCD-328）：宿主壳与 FFI 都直接链它（令牌/任务表/
+  # 多任务并行）。少这一行就是 MSVC 上的 LNK2019 —— MinGW 那套编的是 nycdesk_common，
+  # 发现不了（common_sync 门禁盯的正是这件事）。
+  ${NYCDESK_COMMON_DIR}/src/session/file_channel.cpp
   ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
   # schema_rev 21：摄像头会话状态机 + 合成后端。host 壳直接调它们，少一行就是 LNK2019
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。

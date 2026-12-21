@@ -187,6 +187,10 @@ enum class FileMessageKind : std::uint8_t {
   Chunk,
   Done,
   Cancel,
+  // schema_rev 33（独立文件通道）：续传请求、任务状态、暂停/继续。
+  Resume,
+  TaskStatus,
+  TaskControl,
 };
 
 inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
@@ -198,6 +202,14 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
   if (root.Find("crc32c") != nullptr) {
     return FileMessageKind::Chunk;
   }
+  // schema_rev 33：state 必须排在 direction+name 之前 —— file_task_status 同时带
+  // direction 与 name，先判 offer 会把一条状态读成一次新的传输（接收端会去开 .part）。
+  if (root.Find("state") != nullptr) {
+    return FileMessageKind::TaskStatus;
+  }
+  if (root.Find("action") != nullptr) {
+    return FileMessageKind::TaskControl;
+  }
   if (root.Find("ok") != nullptr) {
     return FileMessageKind::Done;
   }
@@ -206,6 +218,10 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
   }
   if (root.Find("direction") != nullptr && root.Find("name") != nullptr) {
     return FileMessageKind::Offer;
+  }
+  // file_resume 的唯一键是 offset（file_chunk 也带 offset，但它在最前面就被 crc32c 分走了）。
+  if (root.Find("offset") != nullptr) {
+    return FileMessageKind::Resume;
   }
   const json::Value* reason = root.Find("reason");
   if (reason != nullptr) {

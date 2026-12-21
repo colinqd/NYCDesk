@@ -40,7 +40,7 @@
 # "传输还没成形"（列目录、要文件、上到哪个目录），与 rev 21 的 FileRejectReason
 # （一次已成形的传输被拒）分属两个阶段，不能混用：FileRejectReason 里没有"不存在/是目录"，
 # 而 file_list 根本没有 transfer_id 可以回一条 file_reject。
-schema_rev = "32"
+schema_rev = "33"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -385,3 +385,37 @@ id = 46
 retryable = false
 added = true
 doc = "新增：其余文件系统错误（介质/跨卷删源失败等；具体原因见 message）"
+
+# 独立文件通道（schema_rev 33，NYCD-328）。四条，判据仍是"主控端的下一步动作不同"：
+#   FILE_CHANNEL_TOKEN_INVALID       = 令牌不认识（可能被重放/伪造）。重新等一条 file_channel，
+#                                      不要拿同一个令牌重试 —— 它已经作废。
+#   FILE_CHANNEL_TOKEN_EXPIRED       = 令牌过期（默认 30s）。同上，重新等一条。
+#   FILE_CHANNEL_BUSY                = 这条会话已经有一条文件通道。**不要重连**：等它断，
+#                                      否则两条连接会各自持有一半任务。
+#   FILE_CHANNEL_VERSION_UNSUPPORTED = 客户端版本比被控端新。退回会话内文件族（rev 21），
+#                                      而不是反复重连一个永远不会成功的握手。
+# 为什么不用 AUTH_FAILED：那一条在会话层是**致命**的（会被当成身份错误短路整场会话），
+# 而文件通道的令牌失败只影响这一条连接，会话本身仍然可用。
+[error.FILE_CHANNEL_TOKEN_INVALID]
+id = 47
+retryable = false
+added = true
+doc = "新增：文件通道令牌不认识（重新等一条 file_channel；同一令牌重试无用）"
+
+[error.FILE_CHANNEL_TOKEN_EXPIRED]
+id = 48
+retryable = false
+added = true
+doc = "新增：文件通道令牌已过期（重新等一条 file_channel；不是链路故障）"
+
+[error.FILE_CHANNEL_BUSY]
+id = 49
+retryable = true
+added = true
+doc = "新增：这条会话已有一条文件通道（等它断开；不要并行再连一条）"
+
+[error.FILE_CHANNEL_VERSION_UNSUPPORTED]
+id = 50
+retryable = false
+added = true
+doc = "新增：文件通道版本不被接受（退回会话内文件族；重连无用）"

@@ -268,7 +268,7 @@ manifest = "protocol/gen/manifest.json"
 #   下一步动作完全不同的情形此前一句都到不了主控端。纯新增、单向推送，老主控端收到回
 #   VERSION_UNSUPPORTED 且会话继续。上限**随 schema 走**，不是质量线：dup / boundary /
 #   metrics 的阈值本轮一个都没动。
-schema_rev_max = 32
+schema_rev_max = 33
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

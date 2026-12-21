@@ -52,6 +52,18 @@ class FakeTransferGateway implements FileTransferGateway {
   @override
   Future<void> cancel(String id) async => cancelled.add(id);
 
+  /// 暂停/继续：默认支持（独立文件通道），用例可以关掉来验"按钮该不该出现"。
+  @override
+  bool supportsPause = true;
+  final List<String> paused = <String>[];
+  final List<String> resumed = <String>[];
+
+  @override
+  Future<void> pause(String id) async => paused.add(id);
+
+  @override
+  Future<void> resume(String id) async => resumed.add(id);
+
   /// 模拟原生推上来的一条进度/结局事件。
   void emit(TransferProgress event) => progressCtl.add(event);
 

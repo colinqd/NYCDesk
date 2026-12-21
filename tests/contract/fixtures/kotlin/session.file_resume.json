@@ -1,0 +1,19 @@
+{
+  "message": "file_resume",
+  "namespace": "session",
+  "msg_id": 62,
+  "type": "FileResume",
+  "required": [
+    "transfer_id",
+    "offset"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "transfer_id": "wire",
+    "offset": 0
+  },
+  "missing": {
+    "transfer_id": "wire"
+  },
+  "missing_key": "offset"
+}

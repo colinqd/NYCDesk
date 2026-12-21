@@ -164,6 +164,10 @@ void PrintUsage() {
       "                         不读也不写系统光标、不注入。只给自动化验收用（日志打\n"
       "                         cursor_source=synthetic），产品路径不要开。\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
+      "  --file-port <port>     独立文件通道的端口（默认 7813；0 = 内核分配）。文件字节走这条\n"
+      "                         独立连接，不再与画面/输入共用一条 TCP（schema_rev 33）\n"
+      "  --no-file-channel      关掉独立文件通道，退回会话内文件族（排障用：\n"
+      "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -436,6 +440,8 @@ int RunMain(int argc, char** argv) {
   bool allow_file_transfer = false;
   std::string file_recv_dir_flag;
   std::string file_browse_root_flag;
+  std::uint16_t file_port_flag = nycdesk::session::kDefaultFilePort;
+  bool file_channel_flag = true;
   std::string send_file_flag;
   // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
   [[maybe_unused]] bool allow_input_explicit = false;
@@ -858,6 +864,22 @@ int RunMain(int argc, char** argv) {
       file_recv_dir_flag = argv[++index];
       continue;
     }
+    if (is("--file-port") && has_value) {
+      // 独立文件通道的端口（schema_rev 33）。0 = 由内核分配（诊断/多实例用）。
+      const long parsed = std::strtol(argv[++index], nullptr, 10);
+      if (parsed < 0 || parsed > 65535) {
+        std::fprintf(stderr, "host: --file-port 取值非法（%s）\n", argv[index]);
+        return 2;
+      }
+      file_port_flag = static_cast<std::uint16_t>(parsed);
+      continue;
+    }
+    if (is("--no-file-channel")) {
+      // 显式关掉独立文件通道：退回会话内文件族（与 rev 21 逐字节相同的行为）。
+      // 存在的理由是排障 —— "是不是那条新连接的问题"必须能用一个开关回答。
+      file_channel_flag = false;
+      continue;
+    }
     if (is("--browse-root") && has_value) {
       file_browse_root_flag = argv[++index];
       continue;
@@ -1096,6 +1118,18 @@ int RunMain(int argc, char** argv) {
   config.allow_file_transfer = allow_file_transfer;
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
+  // 独立文件通道（schema_rev 33）：端口与开关。任务日志落在私有目录里，
+  // 宿主重启后仍能按 transfer_id 续传（拿不到目录就只存内存，如实告警）。
+  config.file_port = file_port_flag;
+  config.file_channel = file_channel_flag;
+  {
+    const std::string data_dir = nycdesk::platform::DefaultAppDataDirectory();
+    if (!data_dir.empty()) {
+      std::filesystem::path journal(data_dir);
+      journal /= "file_tasks.json";
+      config.file_channel_journal = journal.u8string();
+    }
+  }
   // 浏览根（schema_rev 30）：缺省 = 用户主目录。空串（拿不到主目录）如实禁用浏览，
   // 不退回任何"看起来能用"的目录。
   config.file_browse_root = file_browse_root_flag;
