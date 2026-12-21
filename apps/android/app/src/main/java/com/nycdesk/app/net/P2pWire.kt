@@ -31,6 +31,22 @@ object P2pWire {
     const val PUNCH_KIND_PROBE: Int = 1
     const val PUNCH_KIND_ACK: Int = 2
 
+    /**
+     * 生成一张打洞票据：**非负、非零**的 u64。
+     *
+     * 为什么不能直接 `SecureRandom().nextLong()`：wire 上 `PunchEndpoint.ticket` 是 u64，
+     * 而 Kotlin 的 Long 有符号 —— 约一半的随机值落在负数区间，JSON 里就成了
+     * `-8123456789012345678`，服务端 `json.Unmarshal` 到 `uint64` 直接报
+     * `cannot unmarshal number -… into Go struct field PunchEndpoint.endpoint.ticket of
+     * type uint64`，整条 punch_offer 被拒（2026-12-21 实测：约 50% 的 punch_offer 被拒，
+     * 症状与「打洞没成」完全一样，只有恰好非负的那次才成功）。
+     *
+     * 0 是协议里的哨兵（「还没看到主控端的 offer」），所以也不能取 0。
+     * 桌面端同一条契约：`native/client/main.cpp` 用 `steady_clock count | 1`，本来就是非负。
+     */
+    fun newPunchTicket(random: java.util.Random = java.security.SecureRandom()): Long =
+        (random.nextLong() ushr 1).coerceAtLeast(1L)
+
     internal fun putU32BE(out: ByteArray, offset: Int, value: Long) {
         out[offset] = ((value ushr 24) and 0xFF).toByte()
         out[offset + 1] = ((value ushr 16) and 0xFF).toByte()

@@ -117,6 +117,7 @@ import com.nycdesk.app.net.ConnectProgress
 import com.nycdesk.app.net.ConnectStage
 import com.nycdesk.app.net.ActiveBudget
 import com.nycdesk.app.net.LegDeadline
+import com.nycdesk.app.net.P2pWire
 import com.nycdesk.app.net.NatMapping
 import com.nycdesk.app.net.P2pChannel
 import com.nycdesk.app.net.PunchAddress
@@ -7575,7 +7576,8 @@ class MainActivity : Activity() {
         baselineRttMs: Long,
         selfLocalHost: String,
     ): P2pChannel.Offer {
-        val ticket = java.security.SecureRandom().nextLong()
+        // 票据在 wire 上是 u64：负数会被服务端的 json.Unmarshal 直接拒掉（见 [P2pWire.newPunchTicket]）。
+        val ticket = P2pWire.newPunchTicket()
         // 打洞端点只构造一份：STUN 前（observed 为空）与 STUN 后各提交一次。
         val endpointOf = { stun: StunProbeResult?, selfLocal: PunchAddress? ->
             com.nycdesk.app.protocol.PunchEndpoint(
