@@ -44,6 +44,8 @@ class DirectPinTest {
         assertTrue(text, text.contains("192.168.1.10:7812"))
         assertTrue(text, text.contains("0123:4567"))
         assertTrue("必须预告下一次会怎样：$text", text.contains("拒绝连接"))
+        assertTrue("清除入口要指到真实那一处：$text", text.contains(DirectPinStore.CLEAR_ENTRY))
+        assertFalse("「详情」卡已经不存在了：$text", text.contains("详情"))
     }
 
     @Test
@@ -52,6 +54,8 @@ class DirectPinTest {
         assertTrue(text, text.contains("变了"))
         assertTrue(text, text.contains("已拒绝"))
         assertTrue("要给出唯一的出路：$text", text.contains("清除"))
+        assertTrue("清除入口要指到真实那一处：$text", text.contains(DirectPinStore.CLEAR_ENTRY))
+        assertFalse("「详情」卡已经不存在了：$text", text.contains("详情"))
         assertFalse("不许出现「继续连接」：$text", text.contains("继续"))
     }
 }

@@ -277,5 +277,10 @@ class DirectLinkTest {
         assertTrue("旧指纹要在文案里：${changed.message}", changed.message.contains(TofuStore.prefix(pinA)))
         assertTrue("新指纹要在文案里：${changed.message}", changed.message.contains(TofuStore.prefix(pinB)))
         assertFalse(changed.message, changed.message.contains("认证失败"))
+        // 指路必须是**真实存在的那一处**（F4）：主控页那张「详情」卡早就删了，
+        // 照着「在详情里清除」找的用户找不到任何清除入口。
+        assertTrue("要指到设置页的清除入口：${changed.message}",
+            changed.message.contains(DirectPinStore.CLEAR_ENTRY))
+        assertFalse("「详情」卡已经不存在了：${changed.message}", changed.message.contains("详情"))
     }
 }
