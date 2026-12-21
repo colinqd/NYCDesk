@@ -631,6 +631,15 @@ target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_loopback COMMAND tls_loopback_test)
 
+# 服务端证书上下文的生命周期（2026-12-21 P0）：`CertCloseStore` 会带走枚举出来的上下文，
+# 以前直接把它交出去 → 悬垂指针 → 启动后若干分钟 SEC_E_NO_CREDENTIALS。用例做堆扰动后
+# 再换凭据，并验自愈入口换出的上下文 pin 不变。
+add_executable(tls_identity_lifetime_test tests/tls_identity_lifetime_test.cpp)
+target_include_directories(tls_identity_lifetime_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(tls_identity_lifetime_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_identity_lifetime_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME tls_identity_lifetime COMMAND tls_identity_lifetime_test)
+
 # 默认身份的**签名**能不能被独立实现验过（openssl 真验，不是"我们自己说它自签"）。
 # 为什么单独一条用例：这个缺陷只在"独立实现验一次"时可见 —— Schannel 客户端与带 pin 的
 # Android 都不校验自签名，Android 的"空 pin + 只输配对码"路径却是靠它判定自签的。

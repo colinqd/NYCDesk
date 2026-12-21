@@ -20,15 +20,21 @@ namespace transport {
 // 一条连接一个：AcceptSecurityContext 的安全上下文不能复用。
 // 记录层用组合（一个 SchannelStream）而不是继承：TlsServerProvider 不继承 TlsStream，
 // 所以这里不会出现"两个 TlsStream 基类"的菱形。
+class SchannelServerIdentity;
+
 class SchannelServerProvider final : public TlsServerProvider {
  public:
-  SchannelServerProvider(PCCERT_CONTEXT cert, const std::string& required_client_pin);
+  // `identity` 非拥有，可为空（自签路径没有可重新导入的来源）。它只用于自愈：
+  // AcquireCredentialsHandle 报 SEC_E_NO_CREDENTIALS 时向它要一份新证书再试一次。
+  SchannelServerProvider(PCCERT_CONTEXT cert, const std::string& required_client_pin,
+                         SchannelServerIdentity* identity = nullptr);
   ~SchannelServerProvider() override;
 
   Status HandshakeServer(Socket* tcp, std::uint32_t timeout_ms, TlsStream** out) override;
 
  private:
   PCCERT_CONTEXT cert_{nullptr};            // 非拥有：证书/容器由 identity 持有
+  SchannelServerIdentity* identity_{nullptr};  // 非拥有：自愈时重新导入证书
   std::string required_client_pin_;         // 空 = 不要求客户端证书
   std::unique_ptr<tls_detail::SchannelStream> stream_;
 };
@@ -49,12 +55,25 @@ class SchannelServerIdentity final : public TlsServerIdentity {
   // 平台内部用：证书上下文本身。
   PCCERT_CONTEXT certificate() const { return cert(); }
 
+  // 自愈入口：重新导入一次 PFX 并换掉手里的证书上下文，返回新上下文（失败返回 nullptr）。
+  //
+  // 为什么需要：`AcquireCredentialsHandle` 报 SEC_E_NO_CREDENTIALS(0x8009030D) 时，
+  // 手里的上下文/私钥句柄已经不可用。现场表现是「宿主启动后 5~41 分钟突然连不上、
+  // 重启即恢复」，而同一时刻 openssl 直连是好的 —— 典型的句柄失效而不是证书坏了。
+  // 根因修法是让上下文真的归自己所有（见 LoadCertificateFromPfx 的 CertDuplicate），
+  // 这里是兜底：一次重新导入就能把「放着不动就连不上」变成自恢复。
+  PCCERT_CONTEXT ReimportCertificate();
+
  private:
   Status ComputePin();
   PCCERT_CONTEXT cert() const { return pfx_cert_ != nullptr ? pfx_cert_ : ephemeral_.certificate(); }
 
   tls_core::EphemeralIdentity ephemeral_;  // 一次性自签路径的身份（默认，开发/测试）
   PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书（容器由导入方/部署方持有）
+  // 重新导入所需的来源。只有 PFX 路径有；自签路径留空（ReimportCertificate 返回 nullptr）。
+  std::string pfx_path_;
+  std::string pfx_password_;
+  std::uint32_t pfx_flags_{0};
   std::string pin_;
   std::string required_client_pin_;
 };
