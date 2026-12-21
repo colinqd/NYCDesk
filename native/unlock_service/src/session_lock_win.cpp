@@ -51,6 +51,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace nycdesk {
 namespace unlock {
