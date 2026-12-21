@@ -215,6 +215,8 @@ void main() {
       '--allow-camera',
       '--allow-audio',
       '--allow-file-transfer',
+      // 剪贴板（schema_rev 34）：产品默认开、界面上没有开关，与上面四位同一处置。
+      '--allow-clipboard',
     };
 
     // 宿主支持但产品路径**刻意不传**的位；每一条都要能说出为什么。

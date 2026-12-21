@@ -1,0 +1,30 @@
+{
+  "message": "clipboard_get",
+  "namespace": "session",
+  "msg_id": 66,
+  "type": "ClipboardGet",
+  "required": [
+    "seq",
+    "format"
+  ],
+  "enum_fields": {
+    "format": {
+      "enum": "ClipboardFormat",
+      "wire": [
+        "Text",
+        "Png",
+        "Dib",
+        "Files"
+      ],
+      "value": "Text"
+    }
+  },
+  "valid": {
+    "seq": 0,
+    "format": "Text"
+  },
+  "missing": {
+    "seq": 0
+  },
+  "missing_key": "format"
+}

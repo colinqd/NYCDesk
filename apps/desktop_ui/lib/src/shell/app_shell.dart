@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
 
 import '../../native/desktop_native.dart';
 import '../camera/camera_window.dart';
+import '../clipboard/clipboard.dart';
 import '../connect/device_history.dart';
 import '../connect/server_book.dart';
 import '../connect/signaling_servers_controller.dart';
@@ -106,6 +107,7 @@ class AppShell extends StatefulWidget {
     this.camera,
     this.audioChannel,
     this.hostAudioChannel,
+    this.clipboardChannel,
   });
 
   /// 托盘菜单「设置」用它把壳切到设置页；null = 没人从外部切页（测试）。
@@ -123,6 +125,9 @@ class AppShell extends StatefulWidget {
 
   /// 声音与被控端外放静音通道（v1.22）；null = 本版本没有这条能力。
   final AudioChannel? audioChannel;
+
+  /// 剪贴板通道（v1.27，schema_rev 34）；null = 老 DLL 没有这组导出，会话页不显示剪贴板区。
+  final ClipboardChannel? clipboardChannel;
   final HostAudioChannel? hostAudioChannel;
 
   final EndpointStore? endpointStore;
@@ -365,6 +370,7 @@ class _AppShellState extends State<AppShell> {
       camera: widget.camera,
       audioChannel: widget.audioChannel,
       hostAudioChannel: widget.hostAudioChannel,
+      clipboardChannel: widget.clipboardChannel,
       controller: _pairing,
       embedded: true,
       endpointStore: widget.endpointStore,

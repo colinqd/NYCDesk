@@ -436,11 +436,11 @@ int main() {
   //   v1.26 / schema_rev 33：nycdesk_transfer_pause / resume + 快照追加 rate_bps / paused
   //                          （独立文件通道；struct_size 校验拒绝旧布局，不会越界写）
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x0001001A);
+  CHECK(NYCDESK_FFI_ABI == 0x0001001B);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.26.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.27.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：

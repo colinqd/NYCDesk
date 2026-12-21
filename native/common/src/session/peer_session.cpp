@@ -276,6 +276,36 @@ Status PeerSession::SendFileChannel(const protocol::FileChannel& announce) {
                         "file_channel");
 }
 
+Status PeerSession::SendClipboard(const protocol::Clipboard& notice) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeClipboard(notice);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "clipboard");
+}
+
+Status PeerSession::SendClipboardGet(const protocol::ClipboardGet& request) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeClipboardGet(request);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "clipboard_get");
+}
+
+Status PeerSession::SendClipboardData(const protocol::ClipboardData& data) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeClipboardData(data);
+  return LogSendFailure(SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                              body.size())),
+                        "clipboard_data");
+}
+
 Status PeerSession::SendFileGet(const protocol::FileGet& reply) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -940,6 +970,58 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       }
     }
     return;
+  }
+
+  // 剪贴板（schema_rev 34）：三条消息都没有 transfer_id，必须在文件族之前单独判
+  // （ClassifyFileMessage 的第一句就是"没有 transfer_id 返回 None"）。
+  const protocol::ClipboardMessageKind clipboard_kind = protocol::ClassifyClipboardMessage(root);
+  if (clipboard_kind != protocol::ClipboardMessageKind::None) {
+    switch (clipboard_kind) {
+      case protocol::ClipboardMessageKind::Notice: {
+        protocol::Clipboard notice{};
+        if (!protocol::DecodeClipboard(body, &notice)) {
+          LogDecodeDropped("clipboard", root);
+          return;
+        }
+        if (clipboard_handler_) {
+          try {
+            clipboard_handler_(notice);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::ClipboardMessageKind::Get: {
+        protocol::ClipboardGet request{};
+        if (!protocol::DecodeClipboardGet(body, &request)) {
+          LogDecodeDropped("clipboard_get", root);
+          return;
+        }
+        if (clipboard_get_handler_) {
+          try {
+            clipboard_get_handler_(request);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::ClipboardMessageKind::Data: {
+        protocol::ClipboardData data{};
+        if (!protocol::DecodeClipboardData(body, &data)) {
+          LogDecodeDropped("clipboard_data", root);
+          return;
+        }
+        if (clipboard_data_handler_) {
+          try {
+            clipboard_data_handler_(data);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::ClipboardMessageKind::None:
+        break;
+    }
   }
 
   // 文件互传（schema_rev 21）：六条消息共用 transfer_id，按 protocol::ClassifyFileMessage

@@ -27,6 +27,8 @@ import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
 import '../theme/desktop_theme.dart';
+import '../clipboard/clipboard.dart';
+import '../clipboard/clipboard_ui.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
 
@@ -185,6 +187,7 @@ class ControlPanel extends StatefulWidget {
     this.localImeEnabled = false,
     this.onLocalImeChanged,
     this.transfer,
+    this.clipboard,
     this.audio,
     this.hostAudio,
     this.media,
@@ -221,6 +224,9 @@ class ControlPanel extends StatefulWidget {
 
   /// 文件互传。null = 本会话没有互传通道（不给一个按下去永远失败的入口）。
   final FileTransferController? transfer;
+
+  /// 剪贴板（schema_rev 34）。null = 本版本没有这条通道，整块不显示。
+  final ClipboardController? clipboard;
 
   // 摄像头开关不在这里：COL-254 起它和声音/远程桌面/静音一起放在画面右上角的
   // 会话工具栏里。同一件事（看对端摄像头）在界面上只能有一个入口。
@@ -352,6 +358,10 @@ class _ControlPanelState extends State<ControlPanel> {
                               if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
                                 _buildTransfer(theme),
+                              ],
+                              if (widget.clipboard != null) ...<Widget>[
+                                const SizedBox(height: 10),
+                                _buildClipboard(theme),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -820,6 +830,16 @@ class _ControlPanelState extends State<ControlPanel> {
       return const SizedBox.shrink();
     }
     return FileTransferSection(controller: transfer);
+  }
+
+  /// 剪贴板：与文件互传同一段位置（都是"会话中才用得上的外设"），
+  /// 但**独立开关** —— 剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
+  Widget _buildClipboard(ThemeData theme) {
+    final ClipboardController? clipboard = widget.clipboard;
+    if (clipboard == null) {
+      return const SizedBox.shrink();
+    }
+    return ClipboardSection(controller: clipboard);
   }
 
   Widget _buildSwitches() {

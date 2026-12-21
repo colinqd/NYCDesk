@@ -23,6 +23,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/audio_client.hpp"
 #include "nycdesk/session/file_channel.hpp"
+#include "nycdesk/session/clipboard_bridge.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -574,6 +575,10 @@ struct ClientConfig {
   // 文件管理的请求桥（schema_rev 31）。非空：Attach 后每拍把 UI 排队的请求发出去。
   // 空 = 整条分支空跑，老客户端与 CLI 的行为逐字节不变。
   std::shared_ptr<FileManagerBridge> file_manager;
+
+  // 剪贴板桥（schema_rev 34，NYCD-328 阶段二）。非空：Attach 后每拍推本端变化并执行
+  // UI 排队的动作。空 = 整条分支空跑，CLI 与老客户端的行为逐字节不变。
+  std::shared_ptr<ClipboardBridge> clipboard;
 };
 
 // ---------------------------------------------------------------------------
@@ -613,11 +618,23 @@ class FileTransferBridge {
     std::uint64_t rate_bps{0};
     // 这条任务当前是不是暂停态（界面据此把"暂停"按钮换成"继续"）。
     bool paused{false};
+    // 这条事件来自**独立文件通道**（true）还是会话内文件族（false）。
+    //
+    // 为什么必须让上层知道：两条路径的完成日志必须能分开（`file_channel_recv_done` vs
+    // `file_recv_done`），否则"文件通道到底有没有被用上"这个问题只能靠读代码回答 ——
+    // 而 NYCD-328 的 E2E 正是这么假绿过一次：通道 ready 了，每一次传输却都走了会话通道。
+    bool via_file_channel{false};
     bool outgoing{false};
     std::string name;
     std::string peer;
     std::string path;
     std::string detail;
+    // 整文件 sha256（成功时有值）。CLI 的 `file_recv_done` 行一直带着它，E2E 靠它断言
+    // "两端逐字节相等"；桥不把它带出来，那条断言就只能靠落盘文件自己算 —— 而"落盘对了"
+    // 与"协议层校验通过了"是两件事（后者才是 file_done 的 ok 位）。
+    std::string sha256_hex;
+    // 续传起点（接收方向；0 = 从头）。E2E 的续传用例断言它 > 0。
+    std::uint64_t resume_from{0};
   };
 
   static constexpr std::uint32_t kNoTransferId = 0;
@@ -626,6 +643,16 @@ class FileTransferBridge {
   // 就等于两边都没有上限。2 ms 对 30 fps（33 ms/帧）来说是零头，而 512 KB 窗口
   // 在千兆链路上约 4 ms —— 所以一拍发不完是常态，下一拍继续。
   static constexpr std::uint64_t kPumpBudgetUs = 2000;
+
+  // 公告宽限：会话刚建立时 `session.file_channel` 还在路上，而用户（或 CLI 的
+  // `--send-file`）往往就在这一刻点发送。不等的后果是"文件确实传过去了，但走的是
+  // 画面那条链路" —— 功能看起来正常，而这条通道存在的理由被悄悄绕过。
+  // NYCD-328 的 E2E 正是这么假绿过一次：`file_channel=ready` 打了 8 次、
+  // `file_channel_recv_done` 0 次。
+  //
+  // 只对**第一次**发送生效：公告永远不来（老宿主、中继模式）时 1 秒后照常退回会话内
+  // 文件族，之后的发送不再等 —— 否则每一次发送都要白等 1 秒。
+  static constexpr std::uint64_t kFileChannelAnnounceGraceMs = 1000;
 
   explicit FileTransferBridge(std::string peer_label);
   ~FileTransferBridge();
@@ -655,6 +682,10 @@ class FileTransferBridge {
 
   // 诊断：当前是否有在途传输（测试与 UI 的"进行中"计数用）。
   bool busy() const;
+  // 诊断：现在是不是"公告到了、正在等文件通道连上"（最多 5s）。
+  // 一次性 CLI 循环用它决定要不要睡 1ms —— 这段等待里没有字节在动，
+  // 不睡就是 5 秒的满核自旋。
+  bool waiting_for_file_channel() const;
 
   // ---- 独立文件通道（schema_rev 33，NYCD-328）----
   //
@@ -693,7 +724,8 @@ class FileTransferBridge {
   void StartFileChannel();
   void OnFileTask(const FileTask& task);
   void OnFileChannelResult(bool outgoing, const std::string& name, const std::string& path,
-                           const std::string& detail, bool ok);
+                           const std::string& detail, bool ok, const std::string& sha256_hex,
+                           std::uint64_t resume_from);
   std::uint32_t IdFor(std::string_view transfer_id, bool create);
   std::string TransferIdFor(std::uint32_t id) const;
   void ReapFinished();
@@ -721,6 +753,10 @@ class FileTransferBridge {
   FileChannelConfigFactory file_channel_factory_;
   protocol::FileChannel file_channel_announce_{};
   bool file_channel_announced_{false};
+  // 公告宽限是否已经用掉（公告到了，或 1 秒过去了）。
+  bool announce_grace_done_{false};
+  // Attach 的时刻（毫秒）。宽限从这一刻算，不是从第一次发送算。
+  std::uint64_t attached_ms_{0};
   bool file_channel_started_{false};
   std::unique_ptr<FileChannelClient> file_channel_;
   // 文件通道上"刚点发送、还不知道 transfer_id"的那一条：状态第一次到达时按名字绑定。
@@ -740,6 +776,15 @@ Status WaitForSessionOpen(transport::Channel& channel, Clock& clock, std::uint32
 // 文件互传模式（与回声/视频接收互斥）：--send-file 与/或 --recv-dir。
 // channel 必须是已由 RunClient 建好（含 TLS/SRP）的那一条；本函数不拨号。
 Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Clock& clock);
+
+// 文件通道的拨号配置（RunVideoClient 与 RunFileClient **共用**）。
+//
+// 为什么必须抽出来：两处各写一份的代价是"pin / 端口填错的表现是文件通道连不上"，
+// 而两份配置迟早分歧 —— 分歧之后一条路径能连、另一条连不上，排查方向完全错。
+// 交互式接收（policy.enabled=false）也在这里定：offer 先挂起等用户决定，
+// 自动拒绝会让对端在用户看到对话框之前就收到 denied。
+FileTransferBridge::FileChannelConfigFactory MakeFileChannelFactory(
+    transport::Endpoint endpoint, transport::SessionTlsConfig tls);
 
 }  // namespace session
 }  // namespace nycdesk

@@ -279,6 +279,14 @@ class FileTransferReceiver {
   void OnDone(const protocol::FileDone& done);
   void OnCancel(const protocol::FileCancel& cancel);
 
+  // 放弃一次接收但**保留 .part**（链路断了，不是用户取消）。
+  //
+  // 为什么必须与 OnCancel 分开：OnCancel 的语义是"对端明确取消了"，两端都要删 .part；
+  // 而链路断开（客户端进程被杀、网线拔了、文件通道被关）恰恰是**续传要救的那一种**。
+  // 用 OnCancel 处理断链，等于把用户已经传了一半的 500 MB 删掉，然后下次从头再来 ——
+  // 而"断链续传"是用户对这条通道的硬要求之一。
+  void Abandon(std::string_view reason);
+
   // 上传落点解析（schema_rev 30）：target_dir 非空时由宿主把它翻译成绝对路径并证明在
   // 允许的根内（file_browse.cpp 的 ResolveUploadTarget）。返回 false 时 *reason 是要回的
   // file_reject 原因，*detail 给日志。为空 = 本端不接受 target_dir（回 Unsupported，
@@ -354,12 +362,14 @@ class PeerSession;
 // 进度日志节流：每 4 MB（或首个非零进度）一行。*reported 由调用方持有（每方向一个）。
 void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* reported);
 
-void LogFileSendResult(const FileSendResult& result);
+// prefix 让文件通道（独立连接）与会话内文件族打出可区分的行：`file_channel_recv_done`
+// 与 `file_recv_done` 必须能分开，否则日志回答不了"这份文件走了哪条连接"。
+void LogFileSendResult(const FileSendResult& result, std::string_view prefix = "file");
 // 两个方向的结果打一行（宿主与客户端共用）：e2e 要能一眼看出"发出去多少 / 收下来多少"。
 // 两边各写一份会被 dup 门禁按 40 token 窗口算成重复（实测 139 token），所以抽到这里。
 void LogFileTransferSummary(bool send_ok, bool recv_ok, const struct FileSendStats& sent,
                             const struct FileRecvStats& received);
-void LogFileReceiveResult(const FileReceiveResult& result);
+void LogFileReceiveResult(const FileReceiveResult& result, std::string_view prefix = "file");
 
 // 六条消息的接线（offer/chunk/done → 接收端；accept/reject → 发送端；cancel → 两端）。
 // 传 nullptr 的 handler 会在 PeerSession 里被忽略，所以调用方必须两个状态机都传进来。

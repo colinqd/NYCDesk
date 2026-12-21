@@ -574,6 +574,41 @@ bool FileBrowser::OnGet(const protocol::FileGet& request, protocol::FileGet* res
   return true;
 }
 
+bool BrowseRelativeOf(const std::string& root, const std::string& absolute,
+                      std::string* relative) {
+  if (relative == nullptr || root.empty() || absolute.empty()) {
+    return false;
+  }
+  relative->clear();
+  platform::FinalPath root_final;
+  if (!IsOk(platform::FinalPathOfExisting(root, &root_final))) {
+    return false;
+  }
+  platform::FinalPath target_final;
+  if (!IsOk(platform::FinalPathOfExisting(absolute, &target_final))) {
+    return false;
+  }
+  const fs::path root_path = fs::u8path(root_final.path);
+  const fs::path target_path = fs::u8path(target_final.path);
+  if (!PathWithin(root_path, target_path)) {
+    return false;
+  }
+  // 逐分量求相对路径。**不用** fs::relative：它在 MinGW 上同样只做词法归一，
+  // 而这里的两个路径都已经由 OS 解析过，逐分量比才是确定的。
+  auto r = root_path.begin();
+  auto t = target_path.begin();
+  while (r != root_path.end() && t != target_path.end()) {
+    ++r;
+    ++t;
+  }
+  fs::path result;
+  for (; t != target_path.end(); ++t) {
+    result /= *t;
+  }
+  *relative = result.empty() ? std::string(".") : result.generic_u8string();
+  return true;
+}
+
 bool FileBrowser::ResolveUploadTarget(const std::string& target_dir, std::string* absolute,
                                       protocol::FileRejectReason* reason,
                                       std::string* detail) const {

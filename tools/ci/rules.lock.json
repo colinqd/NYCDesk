@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b94c95c5140dbe41",
-          "value": 28273,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "3c1bb3344fd82ff4",
+          "value": 28600,
+          "why": "NYCD-328 阶段二：桌面壳补 --allow-clipboard 处置（宿主新增授权位必须同步，controlled_host_arguments_test 反查抓到）"
         },
         "abs_headroom": {
-          "digest": "af5422f824076084",
-          "value": 821,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "2d1007980f492153",
+          "value": 429,
+          "why": "NYCD-328 阶段二：桌面壳补 --allow-clipboard 处置（宿主新增授权位必须同步，controlled_host_arguments_test 反查抓到）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3043ecda6527753f",
-          "value": 27452,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "da3569ef628917fd",
+          "value": 28171,
+          "why": "NYCD-328 阶段二：剪贴板（schema_rev 34）+ 文件通道修复；dup 抽掉三处用例样板（BytePattern/文件读写/文件通道拨号工厂）与两处结果日志 printf，headroom 从 -629 回到 +428"
         },
         "files": {
-          "digest": "b01672c37b296eaf",
-          "value": 1327,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "9e0bc0a9aa374eab",
+          "value": 1340,
+          "why": "NYCD-328 阶段二：剪贴板（schema_rev 34）+ 文件通道修复；dup 抽掉三处用例样板（BytePattern/文件读写/文件通道拨号工厂）与两处结果日志 printf，headroom 从 -629 回到 +428"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d453faa66c2132ca",
-          "value": "51def6e03cfa8ed1941150df2455e5c2761b9f7593fc816fece8961a95e88c80",
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "bb8af35c744dc951",
+          "value": "2e7f7bde0f5fd9d1d3bc32dc24ae0ce061e0ad6ffc3327108850d28e21b23f4f",
+          "why": "NYCD-328 阶段二：桌面壳补 --allow-clipboard 处置（宿主新增授权位必须同步，controlled_host_arguments_test 反查抓到）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "805c195ec935c4d0",
-          "value": 1884893,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "ec85b256190c8664",
+          "value": 1906636,
+          "why": "NYCD-328 阶段二：桌面壳补 --allow-clipboard 处置（宿主新增授权位必须同步，controlled_host_arguments_test 反查抓到）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -341,9 +341,9 @@
           "why": "NYCD-268 架构评审：Android 摄像头 TextureView 截图与仅摄像头 H.264/MP4 录制需要 MediaStore/MediaMuxer/SurfaceView 平台适配；17,700 行预算不足。仅增加 300 行至 18,000，当前实测约 17,903、余量约 97；不改全局上限/复用率/重复率，后续增长先抽取或删减。"
         },
         "boundary.platform_loc_budget.native/win_media": {
-          "digest": "2570901c76653e57",
-          "value": 16000,
-          "why": "COL-255：协议 29（session.host_audio / host_audio_state + 错误码 35/36）合入 main 后 schema_rev_max 28→29，按既有惯例重签锁；阈值未改"
+          "digest": "29b7815b06182c40",
+          "value": 16600,
+          "why": "schema_rev 34（剪贴板延迟渲染）：contract.schema_rev_max 33 -> 34；boundary.platform_loc_budget native/win_media 16000 -> 16600（三问见该条注释）"
         },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",
@@ -419,9 +419,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "c6f3ac57944a5314",
-          "value": 33,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "86e5014965866131",
+          "value": 34,
+          "why": "schema_rev 34（剪贴板延迟渲染）：contract.schema_rev_max 33 -> 34；boundary.platform_loc_budget native/win_media 16000 -> 16600（三问见该条注释）"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

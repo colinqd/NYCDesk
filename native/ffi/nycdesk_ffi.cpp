@@ -40,6 +40,7 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/clipboard_bridge.hpp"
 #include "nycdesk/session/file_manager_bridge.hpp"
 #include "nycdesk/media/audio_player.hpp"
 #include "nycdesk/session/audio_client.hpp"
@@ -61,7 +62,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.26.0";
+constexpr char kVersionString[] = "1.27.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -262,6 +263,15 @@ struct State {
   std::string transfer_peer;
   std::string transfer_path;
   std::string transfer_detail;
+
+  // v1.27 剪贴板（schema_rev 34）。后端由本层建一次并跨会话复用（与播放后端同一条理由：
+  // 建后端不碰用户剪贴板，读才碰）。桥每场会话重建 —— 它持有 PeerSession 的处理器。
+  std::unique_ptr<nycdesk::session::ClipboardBackend> clipboard_backend{nullptr};
+  std::shared_ptr<nycdesk::session::ClipboardBridge> clipboard{nullptr};
+  std::string clipboard_hint;
+  std::string clipboard_detail;
+  std::uint32_t clipboard_last_seq{0};
+  std::array<std::uint8_t, 4> clipboard_state_payload{{0, 0, 0, 0}};
 
   // v1.24 文件管理写操作（schema_rev 31）。请求只入队；应答/进度/结束以生成 codec 的
   // JSON 交出，Dart 侧解同一份消息 —— 这一层不复制字段表。
@@ -963,6 +973,58 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::lock_guard<std::mutex> lock(state->mutex);
     state->file_transfer = bridge;
     state->transfer_snapshot = NycdeskTransferInfo{};
+  }
+
+  // 剪贴板（v1.27，schema_rev 34）：与文件互传同一个常驻会话，但**独立开关** ——
+  // 剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
+  if (persistent) {
+    auto clipboard = std::make_shared<nycdesk::session::ClipboardBridge>(
+        std::string(host) + ":" + std::to_string(static_cast<unsigned>(port)));
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->clipboard_backend == nullptr) {
+        nycdesk::session::ClipboardBackend* raw_backend = nullptr;
+        const nycdesk::Status created = nycdesk::session::CreateClipboardBackend(&raw_backend);
+        if (!nycdesk::IsOk(created) || raw_backend == nullptr) {
+          // Linux 桌面壳走这条路：界面显示"本端不支持剪贴板"，而不是按下去毫无反应。
+          std::printf("clipboard backend ok=0 reason=%s\n", nycdesk::StatusName(created));
+          std::fflush(stdout);
+        } else {
+          state->clipboard_backend.reset(raw_backend);
+        }
+      }
+      clipboard->set_backend(state->clipboard_backend.get());
+      // **不**设 path_mapper：主控端没有"浏览根"这个概念（它是浏览别人的那一侧）。
+      // 于是"主控端复制了文件、被控端要粘贴"这一支会如实回 CLIPBOARD_UNAVAILABLE
+      // （files are outside the browse root），而不是把本机路径原样发给对端 ——
+      // 后者等于把主控端的目录结构泄漏出去，而且对端根本读不到那些路径。
+      // 反向（被控端复制文件、主控端粘贴）走的是被控端的 FileBrowser，那条路是通的。
+      state->clipboard = clipboard;
+      state->clipboard_hint.clear();
+      state->clipboard_detail.clear();
+      state->clipboard_last_seq = 0;
+    }
+    // 状态变化 → 一条 CLIPBOARD_STATE 事件（payload = 4 字节小端 remote_seq）。
+    // 桥只在快照真的变了时才调它，所以这里不必再节流。
+    clipboard->set_state_sink([weak_state](const nycdesk::session::ClipboardBridge::Snapshot& s) {
+      const std::shared_ptr<State> owner = weak_state.lock();
+      if (!owner) {
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        owner->clipboard_hint = s.remote_hint;
+        owner->clipboard_detail = s.detail;
+        owner->clipboard_last_seq = s.remote_seq;
+        owner->clipboard_state_payload[0] = static_cast<std::uint8_t>(s.remote_seq & 0xFFu);
+        owner->clipboard_state_payload[1] = static_cast<std::uint8_t>((s.remote_seq >> 8) & 0xFFu);
+        owner->clipboard_state_payload[2] = static_cast<std::uint8_t>((s.remote_seq >> 16) & 0xFFu);
+        owner->clipboard_state_payload[3] = static_cast<std::uint8_t>((s.remote_seq >> 24) & 0xFFu);
+      }
+      EmitEvent(owner, NYCDESK_EVENT_CLIPBOARD_STATE, owner->clipboard_state_payload.data(),
+                static_cast<std::uint32_t>(owner->clipboard_state_payload.size()));
+    });
+    config.clipboard = clipboard;
   }
 
   // 文件管理的写操作挂在同一个常驻会话上（与浏览/传输共用通道）。一次性会话不挂：
@@ -2580,6 +2642,18 @@ const char* TransferString(const std::shared_ptr<State>& state, const std::strin
 
 }  // namespace
 
+// 剪贴板桥的取用口（v1.27）。**必须**放在 extern "C" 之外：C 链接的函数不许返回
+// C++ 类类型（MSVC C4190，/W4 /WX 下直接失败），而它返回的是 shared_ptr。
+namespace {
+
+std::shared_ptr<nycdesk::session::ClipboardBridge> ClipboardBridgeOf(
+    const std::shared_ptr<State>& state) {
+  std::lock_guard<std::mutex> lock(state->mutex);
+  return state->clipboard;
+}
+
+}  // namespace
+
 extern "C" {
 // ---------------------------------------------------------------------------
 // v1.20 摄像头入口
@@ -3133,6 +3207,115 @@ int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance, NycdeskTransferInfo
   *out = state->transfer_snapshot;
   out->struct_size = sizeof(NycdeskTransferInfo);
   return NYCDESK_OK;
+}
+
+// ---------------------------------------------------------------------------
+// v1.27 剪贴板入口（schema_rev 34）
+// ---------------------------------------------------------------------------
+
+int32_t nycdesk_clipboard_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (!ClipboardBridgeOf(state)) {
+    return 0;
+  }
+  return state->session_running.load() ? 1 : 0;
+}
+
+int32_t nycdesk_clipboard_status(NycdeskInstance* instance, NycdeskClipboardStatus* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (out->struct_size != sizeof(NycdeskClipboardStatus)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  const std::shared_ptr<nycdesk::session::ClipboardBridge> bridge = ClipboardBridgeOf(state);
+  NycdeskClipboardStatus status{};
+  status.struct_size = sizeof(NycdeskClipboardStatus);
+  if (bridge) {
+    const nycdesk::session::ClipboardBridge::Snapshot snapshot = bridge->Get();
+    status.local_available = snapshot.local_available ? 1 : 0;
+    status.has_remote = snapshot.has_remote ? 1 : 0;
+    status.remote_seq = snapshot.remote_seq;
+    status.remote_formats = snapshot.remote_formats;
+    status.remote_sensitive = snapshot.remote_sensitive ? 1 : 0;
+    status.pending_ready = snapshot.pending_ready ? 1 : 0;
+    status.assembling_total = snapshot.assembling_total;
+    status.assembling_received = snapshot.assembling_received;
+    status.applied_seq = snapshot.applied_seq;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->clipboard_hint = snapshot.remote_hint;
+    state->clipboard_detail = snapshot.detail;
+  }
+  *out = status;
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_clipboard_fetch(NycdeskInstance* instance, int32_t format) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  const std::shared_ptr<nycdesk::session::ClipboardBridge> bridge = ClipboardBridgeOf(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "剪贴板未挂载（需要常驻会话）");
+  }
+  // format 是**位号**（0=Text 1=Png 2=Dib 3=Files），不是位掩码 —— 与协议枚举取值一致。
+  if (format < 0 || format > 3) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的剪贴板格式");
+  }
+  const auto protocol_format = static_cast<nycdesk::protocol::ClipboardFormat>(format);
+  if (!bridge->RequestFetch(protocol_format)) {
+    return Fail(state, NYCDESK_ERR_NOT_FOUND, "对端还没有剪贴板内容");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_clipboard_apply(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  const std::shared_ptr<nycdesk::session::ClipboardBridge> bridge = ClipboardBridgeOf(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "剪贴板未挂载（需要常驻会话）");
+  }
+  if (!bridge->RequestApply()) {
+    return Fail(state, NYCDESK_ERR_NOT_FOUND, "还没有拉到内容（先 fetch）");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_clipboard_push(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  const std::shared_ptr<nycdesk::session::ClipboardBridge> bridge = ClipboardBridgeOf(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "剪贴板未挂载（需要常驻会话）");
+  }
+  if (!bridge->RequestPush()) {
+    return Fail(state, NYCDESK_ERR_UNSUPPORTED, "本端没有剪贴板后端");
+  }
+  return NYCDESK_OK;
+}
+
+const char* nycdesk_clipboard_hint(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->clipboard_hint);
+}
+
+const char* nycdesk_clipboard_detail(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->clipboard_detail);
 }
 
 const char* nycdesk_transfer_name(NycdeskInstance* instance) {

@@ -35,6 +35,7 @@ import '../file_manager/remote_files_ffi.dart';
 import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
 import '../shell/confirm_dialog.dart';
 import '../camera/camera_window.dart';
+import '../clipboard/clipboard.dart';
 import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
@@ -129,6 +130,7 @@ class PairingPage extends StatefulWidget {
     this.panelLayoutStore,
     this.endpointRevision = 0,
     this.fileTransfer,
+    this.clipboardChannel,
     this.camera,
     this.audioChannel,
     this.hostAudioChannel,
@@ -138,6 +140,9 @@ class PairingPage extends StatefulWidget {
 
   /// 文件互传通道；null = 原生库没有 transfer 导出（或测试没注入），会话页禁用入口。
   final FileTransferGateway? fileTransfer;
+
+  /// 剪贴板通道（v1.27）。null = 老 DLL 没有这组导出，会话页不显示剪贴板区。
+  final ClipboardChannel? clipboardChannel;
 
   /// 摄像头网关；null = 本机没有 v1.20 的摄像头导出（或测试没注入）。
   /// 会话页据此不显示入口，而不是显示一个必然失败的按钮。
@@ -1034,6 +1039,7 @@ class _PairingPageState extends State<PairingPage> {
             session: session,
             remoteFiles: _remoteFiles,
             transferGateway: widget.fileTransfer,
+            clipboardChannel: widget.clipboardChannel,
             cameraGateway: widget.camera,
             media: _controller.media,
             audioChannel: widget.audioChannel,

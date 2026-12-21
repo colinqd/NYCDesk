@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "fs_test_support.hpp"
+#include "byte_pattern.hpp"
+#include "file_io.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/json/json.hpp"
@@ -47,26 +49,6 @@ using nycdesk::session::FileTask;
 using nycdesk::session::ReadFileTaskJournal;
 using nycdesk::session::WriteFileTaskJournal;
 using nycdesk_test::RecordingChannel;
-
-std::vector<std::uint8_t> Pattern(std::size_t size, std::uint8_t seed) {
-  std::vector<std::uint8_t> out(size);
-  for (std::size_t index = 0; index < size; ++index) {
-    out[index] = static_cast<std::uint8_t>(seed + (index * 37u) % 251u);
-  }
-  return out;
-}
-
-void WriteBytes(const fs::path& path, const std::vector<std::uint8_t>& bytes) {
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  out.write(reinterpret_cast<const char*>(bytes.data()),
-            static_cast<std::streamsize>(bytes.size()));
-}
-
-std::vector<std::uint8_t> ReadBytes(const fs::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
-                                   std::istreambuf_iterator<char>());
-}
 
 // 从 RecordingChannel 里挑出某类消息的原文（判别走产品代码的 ClassifyFileMessage）。
 std::vector<std::string> MessagesOfKind(const RecordingChannel& channel, FileMessageKind kind) {
@@ -179,7 +161,7 @@ TEST(file_channel_offer_publishes_pending_then_active) {
   nycdesk::test::ScratchDirectory dir("file-channel-offer");
   CHECK(dir.ok);
   const fs::path source = dir.root / "upload.bin";
-  WriteBytes(source, Pattern(4096, 7));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(4096, 7));
 
   CHECK(IsOk(session.Offer(source.u8string(), FileDirection::ClientToHost)));
   const std::vector<FileTask> tasks = session.Tasks();
@@ -204,7 +186,7 @@ TEST(file_channel_rejects_beyond_max_tasks) {
   nycdesk::test::ScratchDirectory dir("file-channel-max");
   CHECK(dir.ok);
   const fs::path source = dir.root / "a.bin";
-  WriteBytes(source, Pattern(1024, 3));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(1024, 3));
 
   CHECK(IsOk(session.Offer(source.u8string(), FileDirection::ClientToHost)));
   CHECK(IsOk(session.Offer(source.u8string(), FileDirection::ClientToHost)));
@@ -223,7 +205,7 @@ TEST(file_channel_pause_stops_chunks) {
   nycdesk::test::ScratchDirectory dir("file-channel-pause");
   CHECK(dir.ok);
   const fs::path source = dir.root / "big.bin";
-  WriteBytes(source, Pattern(512u * 1024u, 11));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(512u * 1024u, 11));
   CHECK(IsOk(session.Offer(source.u8string(), FileDirection::ClientToHost)));
 
   // 先喂一条 accept 把窗口打开，再泵一次：应当有块出去。
@@ -272,7 +254,7 @@ TEST(file_channel_resume_uses_part_size) {
   policy.directory = dir.utf8();
   FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
 
-  const std::vector<std::uint8_t> bytes = Pattern(4000, 5);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(4000, 5);
   nycdesk::protocol::FileOffer offer{};
   offer.transfer_id = "resume-1";
   offer.direction = "client_to_host";
@@ -287,7 +269,7 @@ TEST(file_channel_resume_uses_part_size) {
 
   // 先写 1000 字节进 .part（模拟上一次断链留下的进度）。
   const fs::path part = dir.root / "resume.bin.part";
-  WriteBytes(part, std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + 1000));
+  nycdesk_test::WriteBytes(part, std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + 1000));
 
   // 再发一次同样的 offer（续传路径）：接收端必须从 .part 的实际长度开始。
   channel.messages.clear();
@@ -338,12 +320,12 @@ TEST(file_channel_e2e_bidirectional) {
   fs::create_directories(host_recv);
   fs::create_directories(client_recv);
 
-  const std::vector<std::uint8_t> upload = Pattern(300u * 1024u, 13);
-  const std::vector<std::uint8_t> download = Pattern(220u * 1024u, 29);
+  const std::vector<std::uint8_t> upload = nycdesk_test::BytePattern(300u * 1024u, 13);
+  const std::vector<std::uint8_t> download = nycdesk_test::BytePattern(220u * 1024u, 29);
   const fs::path upload_path = dir.root / "upload.bin";
   const fs::path download_path = dir.root / "download.bin";
-  WriteBytes(upload_path, upload);
-  WriteBytes(download_path, download);
+  nycdesk_test::WriteBytes(upload_path, upload);
+  nycdesk_test::WriteBytes(download_path, download);
 
   FileChannelServerConfig server_config;
   server_config.bind_addr = "127.0.0.1";
@@ -376,13 +358,13 @@ TEST(file_channel_e2e_bidirectional) {
   CHECK(IsOk(client.Offer(upload_path.u8string())));
   const fs::path uploaded = host_recv / "upload.bin";
   CHECK(WaitFor([&]() { return fs::exists(uploaded); }, 10000));
-  CHECK_EQ(ReadBytes(uploaded), upload);
+  CHECK_EQ(nycdesk_test::ReadBytes(uploaded), upload);
 
   // 电脑 → 手机（host_to_client）：宿主侧由会话线程投递请求
   CHECK(server.RequestSend(download_path.u8string(), 0));
   const fs::path downloaded = client_recv / "download.bin";
   CHECK(WaitFor([&]() { return fs::exists(downloaded); }, 10000));
-  CHECK_EQ(ReadBytes(downloaded), download);
+  CHECK_EQ(nycdesk_test::ReadBytes(downloaded), download);
 
   // 任务表在两端都留下了记录（界面据此显示"已完成"）。
   CHECK(WaitFor([&]() {

@@ -234,6 +234,9 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 33（NYCD-328）：独立文件通道 —— 一次性令牌、任务表、续传、暂停、并行上限，
   # 以及一条**真回环 socket** 的端到端（双向各传一份文件，校验 sha256）。
   ${NYCDESK_TEST_DIR}/file_channel_test.cpp
+  # schema_rev 34（NYCD-328 阶段二）：剪贴板延迟渲染 —— 通知只带格式、seq 一致性、
+  # 分块与拼装、UTF-8 切点、三种失败码、三条消息的键集合判别。
+  ${NYCDESK_TEST_DIR}/clipboard_channel_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
   # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。
@@ -329,6 +332,15 @@ target_sources(nycdesk_tests PRIVATE
 )
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_tests PRIVATE -Werror)
+endif()
+if(MINGW)
+  # COFF 的节数上限是 32767。protocol_codec_test.cpp 把生成物里每一条消息的编解码都
+  # 实例化一遍，-g 下每个内联函数各自成节 —— schema_rev 34 加完剪贴板三条之后实测
+  # 33337 节，as 直接报 "too many sections (33337)" / "file too big"，而**报错位置在
+  # 汇编器、离原因很远**（看起来像磁盘满或路径太长）。
+  # -mbig-obj 把上限抬到 65279，是 MinGW 对这条 COFF 限制的标准解法。
+  # 只给测试目标加：产品目标没有这种"一个 TU 实例化整个协议"的形状。
+  target_compile_options(nycdesk_tests PRIVATE -Wa,-mbig-obj)
 endif()
 
 # ---------------------------------------------------------------------------

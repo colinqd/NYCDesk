@@ -201,12 +201,15 @@ def _json_encode_expr(type_text: str, accessor: str) -> str:
     if kind == "struct":
         return f"{accessor}.toJson()"
     if kind == "list":
-        inner_kind, _inner_arg = model.parse_type(arg)
+        inner_kind, inner_arg = model.parse_type(arg)
         if inner_kind == "scalar":
             return accessor
+        # 元素类型必须用 parse_type 剥出来的**名字**，不能用 list<...> 里的原文：
+        # 原文是 `enum:ClipboardFormat`，直接当 Dart 类型写出来就是
+        # `(enum:ClipboardFormat e)` —— 一个语法错误，而报错位置在生成物里、离 schema 很远。
         if inner_kind == "enum":
-            return f"{accessor}.map(({arg} e) => e.wire).toList()"
-        return f"{accessor}.map(({arg} e) => e.toJson()).toList()"
+            return f"{accessor}.map(({inner_arg} e) => e.wire).toList()"
+        return f"{accessor}.map(({inner_arg} e) => e.toJson()).toList()"
     raise model.SchemaError("<dart-json>", type_text, "无法生成 JSON 编码表达式")
 
 
