@@ -47,40 +47,40 @@ class MediaSwitchTest {
     }
 
     @Test
-    fun `被控端拒绝时说明去哪开开关，而不是只说失败`() {
+    fun `被控端拒绝时说明那是旧版本带开关，而不是只说失败`() {
         val s = switches()
         s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         assertEquals(MediaPhase.DENIED, s.camera.phase)
         val hint = s.camera.hint()
         assertTrue(
-            "被拒的下一步是去电脑端的具体位置开授权：$hint",
-            hint.contains("电脑端") && hint.contains("设置 → 通用 → 媒体支持") &&
-                hint.contains("允许主控端查看本机摄像头"),
+            "本产品已经没有授权开关，被拒只可能是旧被控端：$hint",
+            hint.contains("旧版本") && hint.contains("允许被控"),
         )
         assertFalse("被拒不是「再试一次」：文案里不许出现重试", s.camera.label().contains("…"))
     }
 
     @Test
-    fun `被拒的文案指出电脑端的具体路径，而不是让人去加命令行参数`() {
-        // 2026-12-09：改前这两句指向「被控端 → 直连」，那个位置只有一张**只读**的媒体授权卡，
-        // 开关实际在「设置 → 通用 → 媒体支持」。照着旧文案找的用户永远找不到开关，
-        // 于是「摄像头/声音测不通」被记成了功能坏了。这两条断言钉住真实路径与「要重启被控端」。
+    fun `被拒的文案不许指向已经删掉的授权开关`() {
+        // 用户 2026-12-10：「摄像头、麦克风和输入三项全部默认开启。不设置关闭选项」。
+        // 于是设置里的「媒体支持」小节与被控端页的「媒体授权」卡都整段删除了。
+        // 文案再指向那个小节，用户会在自己的设置里翻一个不存在的开关 —— 这正是 2026-12-09
+        // 那次「照着文案找不到开关，于是把功能记成坏了」的同一个坑，只是换了个位置。
         val camera = switches()
         camera.toggleCamera(RecordingMediaLink())
         camera.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         val cameraHint = camera.camera.hint()
-        assertTrue(cameraHint, cameraHint.contains("设置 → 通用 → 媒体支持"))
-        assertTrue("开关只在下一次「允许被控」时生效，少这一句用户改完立刻重试还是被拒", cameraHint.contains("允许被控"))
+        assertFalse("「媒体支持」小节已经删了：$cameraHint", cameraHint.contains("媒体支持"))
         assertFalse("旧文案指向一个不存在的开关位置", cameraHint.contains("被控端 → 直连"))
+        assertTrue("要说出下一步是「在那台旧被控端上打开」：$cameraHint", cameraHint.contains("允许被控"))
 
         val audio = switches()
         audio.toggleAudio(RecordingMediaLink())
         audio.onState(MediaKind.AUDIO, "", "Denied", "AUDIO_DENIED", "")
         val audioHint = audio.audio.hint()
-        assertTrue(audioHint, audioHint.contains("设置 → 通用 → 媒体支持"))
-        assertTrue(audioHint, audioHint.contains("允许主控端听本机麦克风"))
+        assertFalse("「媒体支持」小节已经删了：$audioHint", audioHint.contains("媒体支持"))
         assertFalse("旧文案指向一个不存在的开关位置", audioHint.contains("被控端 → 直连"))
+        assertTrue("要说出下一步是「在那台旧被控端上打开」：$audioHint", audioHint.contains("允许被控"))
     }
 
     @Test
@@ -103,13 +103,13 @@ class MediaSwitchTest {
     @Test
     fun `没收到授权表时按保守说法——被控端未允许`() {
         // 旧被控端不推 camera_list：没有如实上报就不许猜「是系统挡的」，
-        // 回到「未允许」这条可执行的出路（去电脑端开开关）。
+        // 回到「未允许」这条可执行的出路（在那台旧被控端上打开开关）。
         val s = switches()
         s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
         val hint = s.camera.hint()
         assertTrue(hint, hint.contains("未允许"))
-        assertTrue(hint, hint.contains("设置 → 通用 → 媒体支持"))
+        assertTrue("要指出那是旧版本：$hint", hint.contains("旧版本"))
         assertFalse("没有授权表就不许断言是系统挡的：$hint", hint.contains("系统拒绝"))
     }
 
