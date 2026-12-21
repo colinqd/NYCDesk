@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b6bcabcf1e9ff338",
-          "value": 27838,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "79c7df77c6dd089d",
+          "value": 27861,
+          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
         },
         "abs_headroom": {
-          "digest": "3c61752810703534",
-          "value": 1489,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "66c03337b22c301d",
+          "value": 1512,
+          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7b3028658baadc38",
-          "value": "e08294d78c3bd5348d8f8f694162445b181280cb54a9ea1e96c8573f8b881b37",
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "a83827619bb9aeff",
+          "value": "68fec9aec91d5592df4450064b9e0429181943a2b83938e46fb2455ec9b9a1b0",
+          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3a1f2dfa95a92a62",
-          "value": 1855838,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "fb8c5d901a7ac1b1",
+          "value": 1857382,
+          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
