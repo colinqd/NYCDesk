@@ -98,11 +98,22 @@ enum class UnlockStep {
 // 没有副作用；而漏发一次的代价是整个解锁功能不可用。
 std::vector<UnlockStep> PlanUnlockSteps();
 
-// 这个窗口类名是不是登录界面的**凭据框**（大小写不敏感地含 "credential"）。
-// 为什么用类名而不是「有 LogonUI 的窗口」：壁纸态下 LogonUI 的锁屏窗口本来就在，
-// 拿它当判据等于没判；凭据框（`Credential Dialog Xaml Host`）只在口令框真的出现后才建。
-// SendInput 发给「有键盘焦点的窗口」——凭据框没建出来，字符无处可落。
-bool IsCredentialWindowClass(std::string_view name) noexcept;
+// 这个窗口是不是登录界面的**凭据面**（决定「能不能开始打字」）。
+//
+// 判据两条，任一成立即可：
+//   1. 它属于 LogonUI 进程（`logonui_pid`）—— **进程身份跨 Windows 版本稳定**；
+//   2. 类名含 "credential"（大小写不敏感）—— 老版本/其它实现的类名。
+//
+// 为什么不能只认类名：2026-12-21 真机窗口 2 的实测类名是 `LogonUI Logon Window`，
+// **不含 credential** —— 只认类名的护栏三次全部 3s 超时退出（好在它按设计拒绝了盲打，
+// 一个字符都没发出去）。类名是实现的细节，换一个 Windows 版本就可能变；进程身份不会。
+//
+// 为什么「有 LogonUI 的窗口」这条在这里成立、而当初我否掉它：当初的理由是「壁纸态下
+// LogonUI 的锁屏窗口本来就在，拿它当判据等于没判」。但护栏要保证的**不是**「口令框
+// 一定已经画好」，而是「字符不会落到用户的应用上」—— 属于 LogonUI 的窗口满足这一条。
+// 口令框有没有画好由「先 Wake、再等 300ms」负责，两件事分开判。
+bool IsCredentialWindow(bool visible, unsigned long owner_pid, unsigned long logonui_pid,
+                        std::string_view class_name) noexcept;
 
 // 给人看的说明（写回对端的 detail 字段；**不包含**任何口令相关内容）。
 const char* InjectRefusalMessage(InjectRefusal refusal) noexcept;

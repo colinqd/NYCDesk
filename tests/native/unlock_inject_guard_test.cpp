@@ -18,7 +18,7 @@ using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
 using nycdesk::unlock::InjectRefusalReason;
-using nycdesk::unlock::IsCredentialWindowClass;
+using nycdesk::unlock::IsCredentialWindow;
 using nycdesk::unlock::IsSecureDesktopName;
 using nycdesk::unlock::PlanUnlockSteps;
 using nycdesk::unlock::UnlockPreconditions;
@@ -168,15 +168,24 @@ TEST(unlock_plan_wakes_and_waits_credential_before_typing) {
   CHECK(steps[3] == UnlockStep::Submit);
 }
 
-// 凭据框的识别口径：类名里含 "credential"（大小写不敏感）。
-// 为什么不能拿「有 LogonUI 的窗口」当判据：壁纸态下 LogonUI 的锁屏窗口本来就在，
-// 那样等于没判；凭据框只在口令框真的出现后才建。
-TEST(unlock_inject_guard_credential_window_class) {
-  CHECK(IsCredentialWindowClass("Credential Dialog Xaml Host"));
-  CHECK(IsCredentialWindowClass("CREDENTIAL DIALOG XAML HOST"));
-  CHECK(IsCredentialWindowClass("credential"));
-  CHECK(!IsCredentialWindowClass("Windows.UI.Core.CoreWindow"));
-  CHECK(!IsCredentialWindowClass("Progman"));
-  CHECK(!IsCredentialWindowClass(""));
-  CHECK(!IsCredentialWindowClass("cred"));
+// 凭据面的识别口径：**属于 LogonUI 进程**，或类名含 "credential"。
+//
+// 红证（2026-12-21 真机窗口 2）：桌面上唯一的可见顶层窗口是 `LogonUI Logon Window@17888`，
+// 类名**不含** credential —— 只认类名的护栏三次全部 3s 超时退出（它按设计拒绝了盲打，
+// 一个字符都没发出去，但功能不可用）。所以判据必须加上「属于 LogonUI 进程」这一条。
+TEST(unlock_inject_guard_credential_window_owner) {
+  constexpr unsigned long kLogonUI = 17888;
+  // 真机现场：类名不含 credential，但属于 LogonUI → 必须放行。
+  CHECK(IsCredentialWindow(true, kLogonUI, kLogonUI, "LogonUI Logon Window"));
+  // 类名口径仍然有效（老版本/其它实现）。
+  CHECK(IsCredentialWindow(true, 4242, kLogonUI, "Credential Dialog Xaml Host"));
+  CHECK(IsCredentialWindow(true, 4242, kLogonUI, "CREDENTIAL DIALOG XAML HOST"));
+  // 用户自己的窗口：两条都不成立 → 拒绝（这是护栏存在的理由）。
+  CHECK(!IsCredentialWindow(true, 3448, kLogonUI, "Chrome_WidgetWin_1"));
+  CHECK(!IsCredentialWindow(true, 3448, kLogonUI, "Progman"));
+  // 不可见的窗口不算：壁纸态下 LogonUI 的窗口可能已经建好但还没显示。
+  CHECK(!IsCredentialWindow(false, kLogonUI, kLogonUI, "LogonUI Logon Window"));
+  // 拿不到 LogonUI 的 pid 时只剩类名口径，不许因为 pid 未知就放行一切。
+  CHECK(!IsCredentialWindow(true, 17888, 0, "LogonUI Logon Window"));
+  CHECK(!IsCredentialWindow(true, 0, 0, ""));
 }
