@@ -131,8 +131,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
   # 安全桌面取画面的路径选择（PrintWindow vs BitBlt）与亮度判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_secure_capture_test.cpp
-  # 口令的「字符 → 击键」规划：按布局反查扫描码，与手动敲键等价。
-  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_type_keys_test.cpp
+  # 口令的「字符 → 击键」规划（unlock_type_keys_test.cpp）在下面的 if(WIN32) 里加：
+  # 它要问一次系统键盘布局（VkKeyScanExW），非 Windows 侧编不了。
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
@@ -147,8 +147,10 @@ if(WIN32)
   target_sources(unlock_service_tests PRIVATE src/utf8_win.cpp src/install_win.cpp
     src/lock_stop_event_win.cpp
     src/auto_unlock_win.cpp
-    # 口令的击键规划要真的问一次系统布局（VkKeyScanExW），所以这个 TU 也进单测。
-    src/type_keys_win.cpp)
+    # 口令的击键规划要真的问一次系统布局（VkKeyScanExW），所以这个 TU 与它的用例
+    # 都只在 Windows 侧编：非 Windows 侧没有 <windows.h>，也没有「键盘布局」这个概念。
+    src/type_keys_win.cpp
+    ${NYCDESK_UNLOCK_TEST_DIR}/unlock_type_keys_test.cpp)
   target_link_libraries(unlock_service_tests PRIVATE crypt32)
 endif()
 target_compile_options(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
