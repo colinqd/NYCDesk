@@ -374,7 +374,8 @@ bool IsLockScreenForeground(std::string* detail, bool* known) {
   return lock_screen;
 }
 
-HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked) {
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
+                             bool* switched) {
   std::string name;
   const HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
   if (input != nullptr) {
@@ -427,6 +428,9 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
     }
     ::CloseDesktop(secure);
     return nullptr;
+  }
+  if (switched != nullptr) {
+    *switched = true;
   }
   if (!::SetThreadDesktop(secure)) {
     if (detail != nullptr) {

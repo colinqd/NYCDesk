@@ -209,10 +209,11 @@ int RunUnlockHelper(int session_id) {
   // 2026-12-21 实测锁屏稳态下按物理键没有任何反应（probe 164 个样本零状态变化），
   // 发 Enter 既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
   // 真正让口令框出现的是切安全桌面这一步，而它现在由 SYSTEM 侧的锁态证据放行。
-  const bool switched = !IsSecureDesktopName(facts.input_desktop);
+  bool switched = false;
   std::string desktop_name;
   std::string desktop_detail;
-  const HDESK desktop = OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true);
+  const HDESK desktop =
+      OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true, &switched);
   if (desktop == nullptr) {
     LogHelper(session_id, "安全桌面不可达（" + desktop_detail + "，input_desktop=" +
                               facts.input_desktop + "）");
@@ -221,14 +222,23 @@ int RunUnlockHelper(int session_id) {
   LogHelper(session_id, "注入目标 desktop=" + desktop_name + " switched=" +
                             (switched ? "1" : "0") + " (" + facts.detail + ")");
 
-  // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字。
+  // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字，
   // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。
-  LockFacts after;
-  GatherLockFacts(session_id, &after);
-  if (!after.lock_known || !after.locked) {
+  //
+  // 判据**不能**再用 QuerySessionLock：我们刚把输入桌面切成 Winlogon，它的 `desktop_secure`
+  // 这一条被我们自己弄真了，于是恒报「锁着」（旧代码在这里也是同一个死路，只是没人发现）。
+  // 改用 LogonUI 存活——它不受我们影响，但实测解锁后还会多活约 0.5s
+  // （01:32:12.227 前台回到用户窗口 → 01:32:12.744 LogonUI 才退出），所以它挡得住
+  // 「解锁已经发生一段时间」的竞态，挡不住最后那半秒。那半秒里的后果是「用户被切到登录界面」，
+  // 不是「口令打进了用户的应用」——注入目标始终是安全桌面，这一点由切桌面这一步保证。
+  bool logonui_running = false;
+  bool logonui_known = false;
+  std::string logonui_detail;
+  (void)IsLogonUIRunning(session_id, &logonui_running, &logonui_known, &logonui_detail);
+  if (logonui_known && !logonui_running) {
     std::string restore_detail;
     const bool restored = switched ? RestoreDefaultDesktop(&restore_detail) : false;
-    LogHelper(session_id, "切到安全桌面之后会话已不处于锁屏态，放弃注入 restored=" +
+    LogHelper(session_id, "切到安全桌面之后 LogonUI 已退出（会话已解锁），放弃注入 restored=" +
                               std::string(restored ? "1" : "0") +
                               (restore_detail.empty() ? std::string() : " " + restore_detail));
     ::CloseDesktop(desktop);
