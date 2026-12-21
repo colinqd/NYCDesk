@@ -410,6 +410,60 @@ func TestRegistryFailuresAreLoggedWithErrorCode(t *testing.T) {
 	}
 }
 
+// F1（防再发）：decode 失败必须在服务端日志里留一行 —— 消息类型 + 来源 + 错误。
+//
+// 现场（2026-12-21）：客户端发了一条解不开的信令消息，服务端只回了一句「body 解析失败」，
+// 日志里一行都没有。于是「谁发了什么类型、哪个字段写错了」只能靠客户端那一半证据猜，
+// 而客户端那边看到的只是一次连接失败。与 COL-242 的 lookup_failed 同一条病。
+func TestDecodeFailuresAreLoggedWithoutBody(t *testing.T) {
+	var logs lockedLogBuffer
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Logger = log.New(&logs, "", 0)
+	})
+
+	client := harness.Dial(t, addr)
+	// session_id 在协议里是字符串：给数字，json.Unmarshal 会报 UnmarshalTypeError。
+	client.SendRaw(`{"id":113,"body":{"session_id":12345}}`)
+
+	// 先确认行为没变：仍然回一条明确的错误，不静默。
+	if body := harness.Decode[protocol.SignalingError](t, client.Recv()); body.Code != string(protocol.ErrorInternal) {
+		t.Fatalf("解不开的 body 应回 INTERNAL，实际 %q", body.Code)
+	}
+
+	got := logs.String()
+	for _, want := range []string{
+		"decode_failed msg=signaling.punch_offer remote=",
+		"cannot unmarshal",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("服务端日志缺少 %q；实际日志:\n%s", want, got)
+		}
+	}
+	// body 内容不进日志：它可能带配对码/口令/路径，而定位只需要类型与错误。
+	if strings.Contains(got, "12345") {
+		t.Fatalf("body 内容不许进日志，实际日志:\n%s", got)
+	}
+}
+
+// 空 body 是另一条失败路径：它没有 json 错误可报，必须自己说清原因。
+func TestDecodeFailureWithEmptyBodyIsLogged(t *testing.T) {
+	var logs lockedLogBuffer
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Logger = log.New(&logs, "", 0)
+	})
+
+	client := harness.Dial(t, addr)
+	client.SendRaw(`{"id":113}`)
+
+	if body := harness.Decode[protocol.SignalingError](t, client.Recv()); body.Code != string(protocol.ErrorInternal) {
+		t.Fatalf("缺 body 应回 INTERNAL，实际 %q", body.Code)
+	}
+	if got := logs.String(); !strings.Contains(got, "decode_failed msg=signaling.punch_offer remote=") ||
+		!strings.Contains(got, "reason=empty_body") {
+		t.Fatalf("空 body 也要留痕（带 reason）；实际日志:\n%s", got)
+	}
+}
+
 // lockedLogBuffer 是并发安全的日志缓冲：服务端在自己的 goroutine 里写，测试在 Recv 后读。
 type lockedLogBuffer struct {
 	mu  sync.Mutex
