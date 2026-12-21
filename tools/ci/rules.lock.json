@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "63364f649f735d9b",
-          "value": 27907,
-          "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
+          "digest": "8f1721ba893d8383",
+          "value": 27957,
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "abs_headroom": {
-          "digest": "67a375e4ddcdb509",
-          "value": 1558,
-          "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
+          "digest": "b62764dc19af7e6a",
+          "value": 1188,
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "acefbd4433338327",
-          "value": 26349,
-          "why": "NYCD-326: rebase 到 703588a43 后按最终 head 重刷 dup 基线（digest 4345a38f61e2，dup 26349 / cap 27801 / headroom 1452）"
+          "digest": "024cc4a7d69d7180",
+          "value": 26769,
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "files": {
-          "digest": "5f0fbfc126a9876e",
-          "value": 1320,
-          "why": "F7 并发用例改为注入常量时钟（去掉 RTO 时间依赖），代码变更后按规程刷新 dup 基线并重签"
+          "digest": "dd49477b0b970dde",
+          "value": 1324,
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "604c4755a9e2d894",
-          "value": "56103f1fc5381709f1ac8407bf755a3ec97b8b5b29b0f4bdbb6eae78eb454b85",
-          "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
+          "digest": "c8b9fe51b7234883",
+          "value": "840836bba6180b3a28b6dce8adaff19e57213ce50287887b614accea0443b3f8",
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "ed8f9aa2fa7f0e5d",
-          "value": 1860435,
-          "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
+          "digest": "8259004610592e71",
+          "value": 1863784,
+          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

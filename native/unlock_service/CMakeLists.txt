@@ -29,6 +29,9 @@ add_library(nycdesk_unlock_core STATIC
   src/lock_share.cpp
   # 自动解锁（功能 2）的凭据文件格式：纯逻辑（DPAPI 与落盘在平台层）。
   src/auto_unlock.cpp
+  # 安全桌面取画面的路径选择与亮度判据：纯逻辑，平台层只负责真正调用
+  # PrintWindow/BitBlt（见头文件里 2026-12-21 窗口 4 的判别数据）。
+  src/secure_capture.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -70,6 +73,8 @@ if(WIN32)
     src/lock_screen_host_win.cpp
     # 自动解锁凭据的 DPAPI（机器域）+ 原子落盘：ctl（写）与宿主（读）共用这一份。
     src/auto_unlock_win.cpp
+    # 安全桌面的取画面：DXGI Desktop Duplication（GDI 在安全桌面上拿不到合成内容）。
+    src/desktop_dup_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
@@ -77,7 +82,8 @@ if(WIN32)
     # crypt32：自动解锁凭据的 DPAPI（机器域）；
     # uiautomationcore + ole32 + oleaut32：回读口令框字符数（现代登录界面是 XAML，
     # 口令框不是 HWND 编辑框，只有 UIA 的 ValuePattern 读得到）。
-    advapi32 user32 wtsapi32 bcrypt gdi32 crypt32 uiautomationcore ole32 oleaut32
+    # d3d11 + dxgi：安全桌面的 Desktop Duplication（见 desktop_dup_win.cpp 的理由）。
+    advapi32 user32 wtsapi32 bcrypt gdi32 crypt32 uiautomationcore ole32 oleaut32 d3d11 dxgi
   )
   target_compile_definitions(nycdesk_unlock_platform PRIVATE
     # PIPE_REJECT_REMOTE_CLIENTS / GetNamedPipeClientSessionId 都是 Vista+ 的接口，
@@ -115,6 +121,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_lock_share_test.cpp
   # 自动解锁凭据文件（功能 2）：开关/已学习/密文三者的同源判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
+  # 安全桌面取画面的路径选择（PrintWindow vs BitBlt）与亮度判据。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_secure_capture_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)

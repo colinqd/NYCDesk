@@ -16,9 +16,12 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/desktop_dup.hpp"
+#include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/unlock/inject_slot_win.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
 #include "nycdesk/unlock/platform.hpp"
+#include "nycdesk/unlock/secure_capture.hpp"
 
 #include <windows.h>
 #include <wtsapi32.h>
@@ -32,6 +35,13 @@
 namespace nycdesk {
 namespace unlock {
 namespace {
+
+// 合成路径（DDA / PrintWindow）出来的帧低于这个亮度就当「没拿到」，退回下一条路径。
+// 与宿主侧 capture_black 的阈值同一口径：真机解锁界面的实测亮度是 35.3，纯黑是 0.0。
+constexpr double kMinCompositedLuma = 8.0;
+
+// DDA 初始化失败后的重试间隔：D3D11 设备创建是毫秒级的，每拍重试会把采集循环拖垮。
+constexpr ULONGLONG kDupInitRetryMs = 1000;
 
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 constexpr DWORD kDesktopCheckEvery = 8;
@@ -319,6 +329,39 @@ int CountVisibleWindows() {
   return count;
 }
 
+// 当前线程桌面上「盖住整屏」的可见窗口（锁屏界面由 LogonUI 画，整屏）。
+//
+// 为什么需要它：PrintWindow 的对象是窗口，没有窗口就没有可画的东西；而 DDA 只需要
+// 「有合成内容」这件事本身。两者都靠这一条判断「这个桌面上到底有没有东西可采」。
+HWND FindFullScreenWindow(int screen_w, int screen_h) {
+  struct Search {
+    int width;
+    int height;
+    HWND found;
+  } search{screen_w, screen_h, nullptr};
+  ::EnumWindows(
+      [](HWND window, LPARAM param) -> BOOL {
+        auto* state = reinterpret_cast<Search*>(param);
+        if (::IsWindowVisible(window) == FALSE) {
+          return TRUE;
+        }
+        RECT rect{};
+        if (::GetWindowRect(window, &rect) == FALSE) {
+          return TRUE;
+        }
+        const int width = rect.right - rect.left;
+        const int height = rect.bottom - rect.top;
+        // 留 2px 容差：全屏窗口的矩形偶尔比屏幕小一两像素（边框/DPI 取整）。
+        if (width >= state->width - 2 && height >= state->height - 2) {
+          state->found = window;
+          return FALSE;  // 找到整屏窗口就停
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.found;
+}
+
 void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
@@ -430,6 +473,17 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   // 当前绑定的输入桌面名：名字变了就跟着换（见循环里的「桌面跟随」）。
   std::string bound_desktop;
 
+  // 安全桌面的取画面：DDA 优先（SYSTEM 下能采安全桌面），PrintWindow 兜底，GDI 只留解锁态。
+  DesktopDuplicator duplicator;
+  std::string duplicator_detail;
+  // DDA 的帧是**整屏原生尺寸**，而目标帧可能被缩放过：先落到这块缓冲，再 StretchDIBits 到
+  // 目标 DIB。直接按目标尺寸拷会变成「左上角裁剪」而不是缩放。
+  std::vector<std::uint32_t> dup_buffer;
+  std::uint32_t dup_width = 0;
+  std::uint32_t dup_height = 0;
+  // 初始化失败不要每拍重试：D3D11 设备创建是毫秒级的，33ms 一拍重试等于把采集循环拖垮。
+  ULONGLONG last_dup_init_ms = 0;
+
   InjectorSlot input_slot;
   std::uint32_t skipped_inputs = 0;
   ULONGLONG last_lock_check = 0;
@@ -507,6 +561,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
           ::ReleaseDC(nullptr, screen_dc);
         }
         screen_dc = ::GetDC(nullptr);
+        // 复制会话绑在创建时的桌面上：换桌面必须重建，否则拿到的是旧桌面的帧。
+        duplicator.Reset();
         LogHelper(options.session_id, std::string("已切到输入桌面 ") + desktop_name + " " +
                                           std::to_string(capture_w) + "x" +
                                           std::to_string(capture_h));
@@ -540,16 +596,80 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       input_slot.Release();
     }
 
-    // 采集：源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
-    const BOOL copied =
-        (capture_w == options.target.width && capture_h == options.target.height)
-            ? ::BitBlt(memory_dc, 0, 0, static_cast<int>(capture_w), static_cast<int>(capture_h),
-                       screen_dc, options.target.x, options.target.y, SRCCOPY)
-            : ::StretchBlt(memory_dc, 0, 0, static_cast<int>(capture_w),
-                           static_cast<int>(capture_h), screen_dc, options.target.x,
-                           options.target.y, static_cast<int>(options.target.width),
-                           static_cast<int>(options.target.height), SRCCOPY);
-    if (!copied) {
+    // 采集：安全桌面上 GDI 拿不到合成内容（DWM 不合成安全桌面），所以按
+    // DDA → PrintWindow → BitBlt 的顺序退让；普通桌面仍走 BitBlt。
+    const bool secure_desktop = IsSecureDesktopName(bound_desktop);
+    const HWND fullscreen_window =
+        secure_desktop ? FindFullScreenWindow(::GetSystemMetrics(SM_CXSCREEN),
+                                              ::GetSystemMetrics(SM_CYSCREEN))
+                       : nullptr;
+    if (secure_desktop && !duplicator.ready() && now - last_dup_init_ms >= kDupInitRetryMs) {
+      // 初始化失败不致命：这一拍退 PrintWindow，隔一会儿再试（DDA 可能只是还没就绪）。
+      last_dup_init_ms = now;
+      (void)duplicator.Init(&duplicator_detail);
+    }
+    const SecureCapturePath path =
+        ChooseSecureCapturePath(secure_desktop, duplicator.ready(), fullscreen_window != nullptr);
+    bool captured = false;
+    SecureCapturePath used = path;
+    if (path == SecureCapturePath::kDesktopDup) {
+      std::uint32_t frame_w = 0;
+      std::uint32_t frame_h = 0;
+      // 先按整屏原生尺寸落缓冲（尺寸变了就重建），再缩放到目标帧。
+      if (dup_buffer.empty() || dup_width != static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXSCREEN)) ||
+          dup_height != static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYSCREEN))) {
+        dup_width = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXSCREEN));
+        dup_height = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYSCREEN));
+        dup_buffer.assign(static_cast<std::size_t>(dup_width) * dup_height, 0);
+      }
+      const DesktopDuplicator::Acquire acquired = duplicator.AcquireFrame(
+          dup_buffer.data(), dup_width, dup_width, dup_height, &frame_w, &frame_h,
+          &duplicator_detail);
+      if (acquired == DesktopDuplicator::Acquire::kFrame) {
+        // 帧尺寸与缓冲不一致时按实际帧尺寸缩放（DDA 的帧就是输出分辨率）。
+        BITMAPINFO frame_info{};
+        frame_info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        frame_info.bmiHeader.biWidth = static_cast<LONG>(dup_width);
+        frame_info.bmiHeader.biHeight = -static_cast<LONG>(dup_height);
+        frame_info.bmiHeader.biPlanes = 1;
+        frame_info.bmiHeader.biBitCount = 32;
+        frame_info.bmiHeader.biCompression = BI_RGB;
+        const int stretched = ::StretchDIBits(
+            memory_dc, 0, 0, static_cast<int>(capture_w), static_cast<int>(capture_h), 0, 0,
+            static_cast<int>(dup_width), static_cast<int>(dup_height), dup_buffer.data(),
+            &frame_info, DIB_RGB_COLORS, SRCCOPY);
+        captured = stretched != static_cast<int>(GDI_ERROR);
+      } else if (acquired == DesktopDuplicator::Acquire::kNoFrame) {
+        continue;  // 桌面静止：这一拍没有新帧，不是错误
+      } else {
+        // ACCESS_LOST 是桌面切换的正常信号（MS 文档明列）：重建会话，这一拍退 PrintWindow。
+        duplicator.Reset();
+        used = fullscreen_window != nullptr ? SecureCapturePath::kPrintWindow
+                                           : SecureCapturePath::kBitBlt;
+      }
+    }
+    if (!captured && used == SecureCapturePath::kPrintWindow && fullscreen_window != nullptr) {
+      // PW_RENDERFULLCONTENT：让窗口自己把 DWM 重定向 surface 画进 DC（Win8.1+）。
+      constexpr DWORD kRenderFullContent = 0x2;
+      if (::PrintWindow(fullscreen_window, memory_dc, kRenderFullContent) != FALSE) {
+        const double luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
+                                             capture_w, capture_h, 4096);
+        captured = AcceptCompositedFrame(true, luma, kMinCompositedLuma);
+      }
+    }
+    if (!captured) {
+      used = SecureCapturePath::kBitBlt;
+      // 源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
+      captured = (capture_w == options.target.width && capture_h == options.target.height)
+                     ? ::BitBlt(memory_dc, 0, 0, static_cast<int>(capture_w),
+                                static_cast<int>(capture_h), screen_dc, options.target.x,
+                                options.target.y, SRCCOPY) != FALSE
+                     : ::StretchBlt(memory_dc, 0, 0, static_cast<int>(capture_w),
+                                    static_cast<int>(capture_h), screen_dc, options.target.x,
+                                    options.target.y, static_cast<int>(options.target.width),
+                                    static_cast<int>(options.target.height), SRCCOPY) != FALSE;
+    }
+    if (!captured) {
       continue;
     }
     if (!first_frame_logged) {
@@ -569,12 +689,14 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         ++samples;
       }
       const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
-      char line[192];
+      char line[256];
       std::snprintf(line, sizeof(line),
-                    "首帧 luma=%.1f frame=%ux%u dc=%dx%d screen=%dx%d visible_windows=%d",
-                    luma, capture_w, capture_h, ::GetDeviceCaps(screen_dc, HORZRES),
-                    ::GetDeviceCaps(screen_dc, VERTRES), ::GetSystemMetrics(SM_CXSCREEN),
-                    ::GetSystemMetrics(SM_CYSCREEN), CountVisibleWindows());
+                    "首帧 capture_path=%s luma=%.1f frame=%ux%u dc=%dx%d screen=%dx%d "
+                    "visible_windows=%d",
+                    SecureCapturePathName(used), luma, capture_w, capture_h,
+                    ::GetDeviceCaps(screen_dc, HORZRES), ::GetDeviceCaps(screen_dc, VERTRES),
+                    ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN),
+                    CountVisibleWindows());
       LogHelper(options.session_id, line);
     }
     // 光标不在屏幕 DC 里（它由驱动/组合器叠加），需要自己画。位置换算与输入同一套。
