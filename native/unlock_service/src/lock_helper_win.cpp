@@ -40,6 +40,9 @@ namespace {
 // 与宿主侧 capture_black 的阈值同一口径：真机解锁界面的实测亮度是 35.3，纯黑是 0.0。
 constexpr double kMinCompositedLuma = 8.0;
 
+// DDA 初始化失败后的重试间隔：D3D11 设备创建是毫秒级的，每拍重试会把采集循环拖垮。
+constexpr ULONGLONG kDupInitRetryMs = 1000;
+
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 constexpr DWORD kDesktopCheckEvery = 8;
 constexpr DWORD kLockCheckEvery = 16;
@@ -473,6 +476,13 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   // 安全桌面的取画面：DDA 优先（SYSTEM 下能采安全桌面），PrintWindow 兜底，GDI 只留解锁态。
   DesktopDuplicator duplicator;
   std::string duplicator_detail;
+  // DDA 的帧是**整屏原生尺寸**，而目标帧可能被缩放过：先落到这块缓冲，再 StretchDIBits 到
+  // 目标 DIB。直接按目标尺寸拷会变成「左上角裁剪」而不是缩放。
+  std::vector<std::uint32_t> dup_buffer;
+  std::uint32_t dup_width = 0;
+  std::uint32_t dup_height = 0;
+  // 初始化失败不要每拍重试：D3D11 设备创建是毫秒级的，33ms 一拍重试等于把采集循环拖垮。
+  ULONGLONG last_dup_init_ms = 0;
 
   InjectorSlot input_slot;
   std::uint32_t skipped_inputs = 0;
@@ -593,8 +603,9 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         secure_desktop ? FindFullScreenWindow(::GetSystemMetrics(SM_CXSCREEN),
                                               ::GetSystemMetrics(SM_CYSCREEN))
                        : nullptr;
-    if (secure_desktop && !duplicator.ready()) {
-      // 初始化失败不致命：这一拍退 PrintWindow，下一拍再试（DDA 可能只是还没就绪）。
+    if (secure_desktop && !duplicator.ready() && now - last_dup_init_ms >= kDupInitRetryMs) {
+      // 初始化失败不致命：这一拍退 PrintWindow，隔一会儿再试（DDA 可能只是还没就绪）。
+      last_dup_init_ms = now;
       (void)duplicator.Init(&duplicator_detail);
     }
     const SecureCapturePath path =
@@ -604,11 +615,30 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     if (path == SecureCapturePath::kDesktopDup) {
       std::uint32_t frame_w = 0;
       std::uint32_t frame_h = 0;
+      // 先按整屏原生尺寸落缓冲（尺寸变了就重建），再缩放到目标帧。
+      if (dup_buffer.empty() || dup_width != static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXSCREEN)) ||
+          dup_height != static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYSCREEN))) {
+        dup_width = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXSCREEN));
+        dup_height = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYSCREEN));
+        dup_buffer.assign(static_cast<std::size_t>(dup_width) * dup_height, 0);
+      }
       const DesktopDuplicator::Acquire acquired = duplicator.AcquireFrame(
-          static_cast<std::uint32_t*>(dib_pixels), capture_w, capture_w, capture_h, &frame_w,
-          &frame_h, &duplicator_detail);
+          dup_buffer.data(), dup_width, dup_width, dup_height, &frame_w, &frame_h,
+          &duplicator_detail);
       if (acquired == DesktopDuplicator::Acquire::kFrame) {
-        captured = true;
+        // 帧尺寸与缓冲不一致时按实际帧尺寸缩放（DDA 的帧就是输出分辨率）。
+        BITMAPINFO frame_info{};
+        frame_info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        frame_info.bmiHeader.biWidth = static_cast<LONG>(dup_width);
+        frame_info.bmiHeader.biHeight = -static_cast<LONG>(dup_height);
+        frame_info.bmiHeader.biPlanes = 1;
+        frame_info.bmiHeader.biBitCount = 32;
+        frame_info.bmiHeader.biCompression = BI_RGB;
+        const int stretched = ::StretchDIBits(
+            memory_dc, 0, 0, static_cast<int>(capture_w), static_cast<int>(capture_h), 0, 0,
+            static_cast<int>(dup_width), static_cast<int>(dup_height), dup_buffer.data(),
+            &frame_info, DIB_RGB_COLORS, SRCCOPY);
+        captured = stretched != static_cast<int>(GDI_ERROR);
       } else if (acquired == DesktopDuplicator::Acquire::kNoFrame) {
         continue;  // 桌面静止：这一拍没有新帧，不是错误
       } else {
