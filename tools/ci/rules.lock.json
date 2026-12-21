@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "21f398c3df0bf12d",
-          "value": 27835,
-          "why": "F7 并发用例改为注入常量时钟（去掉 RTO 时间依赖），代码变更后按规程刷新 dup 基线并重签"
+          "digest": "b6bcabcf1e9ff338",
+          "value": 27838,
+          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
         },
         "abs_headroom": {
-          "digest": "248aa2bdd0032920",
-          "value": 1486,
-          "why": "F7 并发用例改为注入常量时钟（去掉 RTO 时间依赖），代码变更后按规程刷新 dup 基线并重签"
+          "digest": "3c61752810703534",
+          "value": 1489,
+          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a83e273528e8a649",
-          "value": "fd83db004d8a8d0c006004780381c523741c33e4afb59fef829b068b0e1dc4fc",
-          "why": "F7 并发用例改为注入常量时钟（去掉 RTO 时间依赖），代码变更后按规程刷新 dup 基线并重签"
+          "digest": "7b3028658baadc38",
+          "value": "e08294d78c3bd5348d8f8f694162445b181280cb54a9ea1e96c8573f8b881b37",
+          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c656598b5f349cad",
-          "value": 1855666,
-          "why": "F7 并发用例改为注入常量时钟（去掉 RTO 时间依赖），代码变更后按规程刷新 dup 基线并重签"
+          "digest": "3a1f2dfa95a92a62",
+          "value": 1855838,
+          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
