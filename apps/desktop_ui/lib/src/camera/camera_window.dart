@@ -176,7 +176,9 @@ class CameraController extends ChangeNotifier {
 /// 对端拒绝打开摄像头。单独一个类型：它不是"失败"，重试没有意义，
 /// 文案必须说清"对方没允许"，而不是"打开失败，请重试"。
 class CameraDeniedException implements Exception {
-  const CameraDeniedException([this.message = '对方未允许打开摄像头']);
+  // 缺省文案不许断言成因（F3）：协议里「被控端没允许」与「它的系统挡住了」是同一个
+  // CAMERA_DENIED，只有被控端自己知道是哪一种，它给的原话由 [message] 带上来。
+  const CameraDeniedException([this.message = '摄像头被拒绝']);
 
   final String message;
 
@@ -291,7 +293,7 @@ class _CameraWindowState extends State<CameraWindow> {
       case CameraState.starting:
         return const Center(child: CircularProgressIndicator(strokeWidth: 2));
       case CameraState.denied:
-        return _banner(theme, controller.message ?? '对方未允许打开摄像头', isError: true);
+        return _banner(theme, controller.message ?? '摄像头被拒绝', isError: true);
       case CameraState.failed:
         return _banner(theme, controller.message ?? '摄像头打不开', isError: true);
       case CameraState.on:

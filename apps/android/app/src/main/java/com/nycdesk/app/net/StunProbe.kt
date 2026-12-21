@@ -17,7 +17,14 @@ import java.security.SecureRandom
 interface UdpIo {
     fun send(datagram: ByteArray, host: String, port: Int)
 
-    /** 收一条数据报；超时返回 null（调用方按 deadline 决定还要不要再来一次）。 */
+    /**
+     * 收一条数据报；超时返回 null（调用方按 deadline 决定还要不要再来一次）。
+     *
+     * `timeoutMs <= 0` = **不阻塞**：把已经排队的抽干就返回 null。这与 native
+     * `RecvFrom(…, 0)`（0 超时的 select）同义，打洞与可靠流的收包循环都靠它
+     * 「抽干队列再推进状态机」。生产实现必须真的做到 —— Java 的 `setSoTimeout(0)`
+     * 是**无限等待**，照抄它会让循环在最后一条包之后永久卡住（F5 现场）。
+     */
     fun receive(timeoutMs: Int): Datagram?
 
     /**
@@ -51,7 +58,12 @@ interface UdpIo {
         override fun receive(timeoutMs: Int): Datagram? {
             val buffer = ByteArray(MAX_DATAGRAM)
             val packet = DatagramPacket(buffer, buffer.size)
-            socket.soTimeout = timeoutMs
+            // 0 在这里的语义是「不阻塞」（见接口注释），而 Java 的 setSoTimeout(0) 是**无限等待**。
+            // 两者正好相反，代价是 2026-12-21 的现场：客户端打洞循环抽完对端最后一条探测后卡在
+            // receive(0) 里，自己的 3 秒截止一次都没被检查，一直等到外层 8 秒总预算判死
+            // （punch_deadline）回落直连 —— 而宿主 5 秒前就已经宣布 udp_punched 了。
+            // 1ms 是 Java 能给的最小非零超时：它让「抽干」成立，代价是每次多一次 1ms 的等待。
+            socket.soTimeout = if (timeoutMs <= 0) 1 else timeoutMs
             return try {
                 socket.receive(packet)
                 Datagram(buffer, packet.length, packet.address.hostAddress ?: "", packet.port)

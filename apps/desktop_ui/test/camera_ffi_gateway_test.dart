@@ -66,6 +66,27 @@ void main() {
     expect(gateway.textureId.value, isNull, reason: '被拒绝时不该建一块空纹理');
   });
 
+  test('denied 的文案不替被控端下结论：系统挡住与它没允许在协议里是同一个码', () async {
+    // F3（2026-12-21）：Windows 机器级隐私策略把摄像头关了，被控端自己的授权是开的，
+    // 但协议里两种成因都是 CAMERA_DENIED，桌面侧拿不到 camera_list.allowed。
+    // 旧文案写死「对方未允许打开摄像头」—— 用户照着去电脑端开开关，那个开关本来就是开的。
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateDenied, message: 'camera access is blocked on this host');
+
+    Object? failure;
+    try {
+      await started;
+    } on Object catch (error) {
+      failure = error;
+    }
+    expect(failure, isA<CameraDeniedException>());
+    final String text = (failure! as CameraDeniedException).message;
+    expect(text, contains('camera access is blocked on this host'),
+        reason: '被控端给的原话必须原样带上：它是唯一知道成因的一方');
+    expect(text, isNot(contains('对方未允许')), reason: '不许替被控端断言成因');
+    expect(text, contains('Windows 隐私设置'), reason: '两种成因都成立的那一句动作要在');
+  });
+
   test('error 与 denied 分开：前者是一般失败，界面可以再试一次', () async {
     final Future<void> started = gateway.start();
     channel.emitState(nycdeskCameraStateError, message: 'camera enumeration failed');

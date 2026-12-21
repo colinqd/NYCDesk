@@ -522,7 +522,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 		switch envelope.ID {
 		case protocol.MsgSignalingRegister:
 			var message protocol.SignalingRegister
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			reply, regErr := reg.Register(ctx, registry.RegisterRequest{
@@ -559,7 +559,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingLookup:
 			var message protocol.SignalingLookup
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			// requester_addr 降级为纯审计字段：只在这里比对一次并记一行日志，
@@ -587,7 +587,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingConnect:
 			var message protocol.SignalingConnect
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			regErr := reg.ConnectWithPeer(ctx, registry.ConnectRequest{
@@ -609,7 +609,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingCandidate:
 			var message protocol.SignalingCandidate
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			candidate := registry.Candidate{
@@ -631,7 +631,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			// punch_offer(115)：direction=both —— 入站是「本端上报打洞端点」，
 			// 出站是服务器把**同一条消息**转给会话内另一端（由 registry 的 Deliver 完成）。
 			var message protocol.SignalingPunchOffer
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			result, regErr := reg.SubmitPunch(ctx, registry.SessionID(message.SessionID), peer.ID, message.Endpoint)
@@ -656,7 +656,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			// relay 的方向是 both：入站就是「申请中继」，只带 session_id；
 			// addr/port/token/expires_at_ms 由 RelayTo 生成后在推送里填满。
 			var message protocol.SignalingRelay
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			if _, regErr := reg.RelayTo(ctx, registry.SessionID(message.SessionID), peer); regErr != nil {
@@ -668,7 +668,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingPing:
 			var message protocol.SignalingPing
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			// 已注册的连接把 ping 当心跳：设备被 Sweep 清掉后这里会回 DEVICE_OFFLINE。
@@ -726,16 +726,36 @@ func unixMilli(moment time.Time) uint64 {
 	return uint64(millis)
 }
 
-func decode(conn wire.Conn, body json.RawMessage, target any, logger Logger) bool {
+// decode 把信封 body 解成具体消息。失败必须留一行日志（F1 的防再发）。
+//
+// 为什么非记不可：客户端只会看到「body 解析失败」这一句，而服务端此前一行都不打 ——
+// 于是「谁发了一条解不开的消息」在日志里完全没有痕迹，只能靠客户端那一半证据猜
+// （与 COL-242 的 lookup_failed 同一条病）。
+//
+// 只记消息类型、来源与错误，**不记 body**：body 里可能有配对码、口令、文件路径这类
+// 凭证/隐私内容；而 json 的错误本身已经说清了字段与期望类型（UnmarshalTypeError 带的是
+// 类型名，不是值），足够定位是哪一端把哪个字段写错了。
+func decode(conn wire.Conn, body json.RawMessage, target any, id protocol.MsgID, logger Logger) bool {
 	if len(body) == 0 {
+		logger.Printf("decode_failed msg=%s remote=%s reason=empty_body", messageKind(id), remoteSource(conn))
 		replyError(conn, protocol.ErrorInternal, "缺少 body", 0, logger)
 		return false
 	}
 	if err := json.Unmarshal(body, target); err != nil {
+		logger.Printf("decode_failed msg=%s remote=%s err=%v", messageKind(id), remoteSource(conn), err)
 		replyError(conn, protocol.ErrorInternal, "body 解析失败", 0, logger)
 		return false
 	}
 	return true
+}
+
+// messageKind 把消息 id 翻成 `namespace.name`（读生成物里的 MessageMeta，不另维护一份表）。
+// 查不到就退回数字：一条解不开的消息仍然要能定位，哪怕它是这一版还不认识的 id。
+func messageKind(id protocol.MsgID) string {
+	if meta, ok := protocol.LookupMessage(id); ok {
+		return meta.Namespace + "." + meta.Name
+	}
+	return fmt.Sprintf("id=%d", id)
 }
 
 // validator 覆盖生成物里的 Validate()（必填字段/枚举合法性），避免在 app 里再写一遍校验。

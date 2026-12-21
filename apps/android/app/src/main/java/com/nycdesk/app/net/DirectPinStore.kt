@@ -8,8 +8,9 @@ package com.nycdesk.app.net
  * ——「这台信令服务器是谁」与「这台被控端是谁」——而它们的处置相反（前者可「继续」，
  * 后者必须拒绝）。存在同一个键里，某天一个「清空信令身份」的按钮会把直连身份一起抹掉。
  *
- * 怎么清：连接页「详情 → 清除直连身份」清掉全部；单台的身份在 pin 变化的错误文案里指路。
- * 清完之后下一次连接重新走「首次确认」，不是静默重新信任。
+ * 怎么清：设置页「通用 → 安全与身份 → 清除直连身份」（[CLEAR_ENTRY]）清掉全部；
+ * 单台的身份在 pin 变化的错误文案里指路。清完之后下一次连接重新走「首次确认」，
+ * 不是静默重新信任。
  *
  * 格式复用 [TofuStore]（`{"records":[{"addr":…,"pin":…,"first_seen":…}]}`）：
  * 同一份记录形状，读坏了的表现也一致（整份 JSON 坏 ⇒ 抛异常，由调用方决定怎么处置）。
@@ -52,7 +53,7 @@ class DirectPinStore(private val storage: PinStorage) {
         return true
     }
 
-    /** 清掉全部直连身份（详情里的「清除直连身份」）。 */
+    /** 清掉全部直连身份（设置页「清除直连身份」，见 [CLEAR_ENTRY]）。 */
     fun clear() {
         if (loaded().isEmpty()) return
         put(emptyMap())
@@ -81,5 +82,19 @@ class DirectPinStore(private val storage: PinStorage) {
     private fun put(next: Map<String, TofuStore.Record>) {
         records = next
         storage.write(TofuStore.encode(next))
+    }
+
+    companion object {
+        /**
+         * 清除入口的**真实路径**：Android 设置页「通用 → 安全与身份 → 清除直连身份」。
+         *
+         * 为什么写成常量：这段路以前在五处文案里各写一遍「在『详情』里清除」，而主控页那张
+         * 「详情」卡早就删了（NYCD-263 之后 pin 状态在下拉行、会话 pin 在设置页）—— 用户照着
+         * 找，找不到任何清除入口。入口只有一处，文案也只该有一份。
+         *
+         * 还有一件必须说清的事：它清的是**全部**直连身份（[clear]），不是某一台。旧文案写
+         * 「清除这台机器的直连身份」，用户会以为只丢一台，实际连着的另外几台也要重新确认。
+         */
+        const val CLEAR_ENTRY = "设置 → 通用 → 安全与身份 → 清除直连身份"
     }
 }

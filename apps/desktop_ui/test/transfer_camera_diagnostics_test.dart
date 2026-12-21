@@ -243,7 +243,7 @@ void main() {
       expectNoKey('cameraWindow');
     });
 
-    testWidgets('对方拒绝时明确显示"对方未允许打开摄像头"，不许吞掉', (WidgetTester tester) async {
+    testWidgets('对方拒绝时明确显示"摄像头被拒绝"，不许吞掉', (WidgetTester tester) async {
       final _FakeCamera gateway = _FakeCamera(deny: true);
       final CameraController controller = CameraController(gateway: gateway);
       await _pump(tester, Stack(children: <Widget>[CameraWindow(controller: controller)]));
@@ -257,7 +257,7 @@ void main() {
           of: find.byKey(const Key('cameraWindowBanner')),
           matching: find.byType(Text),
         )).data,
-        '对方未允许打开摄像头',
+        '摄像头被拒绝',
       );
     });
   });

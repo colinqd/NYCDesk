@@ -117,6 +117,7 @@ import com.nycdesk.app.net.ConnectProgress
 import com.nycdesk.app.net.ConnectStage
 import com.nycdesk.app.net.ActiveBudget
 import com.nycdesk.app.net.LegDeadline
+import com.nycdesk.app.net.P2pWire
 import com.nycdesk.app.net.NatMapping
 import com.nycdesk.app.net.P2pChannel
 import com.nycdesk.app.net.PunchAddress
@@ -7575,7 +7576,8 @@ class MainActivity : Activity() {
         baselineRttMs: Long,
         selfLocalHost: String,
     ): P2pChannel.Offer {
-        val ticket = java.security.SecureRandom().nextLong()
+        // 票据在 wire 上是 u64：负数会被服务端的 json.Unmarshal 直接拒掉（见 [P2pWire.newPunchTicket]）。
+        val ticket = P2pWire.newPunchTicket()
         // 打洞端点只构造一份：STUN 前（observed 为空）与 STUN 后各提交一次。
         val endpointOf = { stun: StunProbeResult?, selfLocal: PunchAddress? ->
             com.nycdesk.app.protocol.PunchEndpoint(
@@ -9423,6 +9425,18 @@ class MainActivity : Activity() {
         setSlotActive(SessionDock.UNLOCK, gate == UnlockGate.READY)
     }
 
+    /**
+     * 锁屏画面共享的状态（schema_rev 32）：失败必须变成一句能照做的话。
+     *
+     * 为什么从 onEchoReceived 里抽出来：那个 when 已经贴着 detekt 的 80 行 / 复杂度 20 上限，
+     * 再加一支（camera_list）就超了。抽出来的是纯转发，语义没变。
+     */
+    private fun onLockShareState(inbound: RemoteControlInbound.LockShareState) {
+        if (remoteControl.onLockShareState(inbound.seq, inbound.state, inbound.reason, inbound.message)) {
+            applyRemoteControlUi()
+        }
+    }
+
     private fun onEchoReceived(text: String) {
         val s = session ?: return
         // 这条读循环收的是「除媒体之外的一切 JSON」：输入回显、统计、以及 schema_rev 12 的
@@ -9455,15 +9469,7 @@ class MainActivity : Activity() {
             // 锁屏画面共享的状态（schema_rev 32）：失败必须变成一句能照做的话。
             // 它落在缺省分支之外是硬要求：union 上加一支却没在这里接，界面就永远不会变。
             is RemoteControlInbound.LockShareState -> {
-                if (remoteControl.onLockShareState(
-                        inbound.seq,
-                        inbound.state,
-                        inbound.reason,
-                        inbound.message,
-                    )
-                ) {
-                    applyRemoteControlUi()
-                }
+                onLockShareState(inbound)
                 return
             }
             is RemoteControlInbound.LockState -> {
@@ -9474,6 +9480,13 @@ class MainActivity : Activity() {
                 if (remoteUnlock.onPeerLockState(inbound.locked, inbound.seq)) {
                     applyUnlockUi()
                 }
+                return
+            }
+            // 被控端**自己的**摄像头授权（schema_rev 21 的 camera_list）：只用来给拒绝文案归因。
+            // 没有它，Denied 只能被说成「被控端未允许」，而系统/机器策略挡住的那一次
+            // （2026-12-21 现场）会让用户去开一个本来就开着的开关。
+            is RemoteControlInbound.CameraList -> {
+                mediaSwitches.onCameraList(inbound.allowed)
                 return
             }
             // 摄像头这一路的状态（schema_rev 21）：拒绝与错误都走这条，绝不静默。

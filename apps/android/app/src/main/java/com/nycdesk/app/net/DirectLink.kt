@@ -189,12 +189,13 @@ object DirectLink {
             changed != null ->
                 "被控端 ${target.addr} 的身份变了：上次 ${TofuStore.prefix(changed.knownPin)}，" +
                     "这次 ${TofuStore.prefix(changed.presentedPin)}。已拒绝连接 —— 可能是被控端" +
-                    "重装了或换了证书；确认是它本人之后，在「详情」里清除这台机器的直连身份再重连。"
+                    "重装了或换了证书；确认是它本人之后，在「${DirectPinStore.CLEAR_ENTRY}」里清掉它再重连" +
+                    "（会清掉全部直连身份）。"
             mismatch != null ->
                 "被控端 ${target.addr} 出示的证书与记录的不是同一张：" +
                     "记录 ${mismatch.expected.joinToString("、") { TofuStore.prefix(it) }}，" +
                     "这次 ${TofuStore.prefix(mismatch.actual)}。已拒绝连接；如果你确实换过证书，" +
-                    "在「详情」里清除这台机器的直连身份后重连。"
+                    "在「${DirectPinStore.CLEAR_ENTRY}」里清掉它再重连（会清掉全部直连身份）。"
             // 关链不是认证失败：以前这句被归进「TLS 没握上手 → 对端可能不是被控端」，
             // 用户照着那句去改端口，而真实原因是上一场会话刚收尾（NYCD-202）。
             stage == Stage.SESSION && linkClosedByPeer(detail) ->
@@ -207,7 +208,8 @@ object DirectLink {
             detail.contains("TLS_CHAIN_INCOMPLETE") ||
                 detail.contains("TLS_CERT_") ->
                 "被控端 ${target.addr} 的证书不可用（${e.javaClass.simpleName}），已拒绝连接。" +
-                    "如果确实是你换了证书，请在「详情」里清除这台机器的直连身份后重连。"
+                    "如果确实是你换了证书，请在「${DirectPinStore.CLEAR_ENTRY}」里清掉它再重连" +
+                    "（会清掉全部直连身份）。"
             detail.contains(SessionClient.SRP_DOWNGRADE) ->
                 "被控端 ${target.addr} 在配对码握手之前先发了画面/统计数据：本次连接无法确认它不是" +
                     "冒充的，已断开。确认它就是自己的机器；如果一直这样，把被控端升级到当前版本再连。"
@@ -221,7 +223,7 @@ object DirectLink {
                     "（它可能是个别的服务）。"
             detail.contains("SRP") ->
                 "配对码握手没通过（${target.addr}）：确认码没抄错；仍然是这个提示的话，" +
-                    "请看「详情」里的技术原文。"
+                    "请看「连接日志」里的技术原文。"
             e.findCause<UnknownHostException>() != null ->
                 "找不到 ${target.addr}：域名解析不出来。确认地址没写错，或改用它的 IP 地址。"
             text.contains("unreachable") || text.contains("no route") ->

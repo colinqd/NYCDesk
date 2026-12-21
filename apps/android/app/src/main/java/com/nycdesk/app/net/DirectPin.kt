@@ -75,14 +75,16 @@ object DirectPin {
     fun firstUseMessage(target: String, fingerprint: String): String =
         "$target 第一次连接。\n\n它的证书指纹（前 ${SHOWN_GROUPS} 组）：\n$fingerprint\n\n" +
             "确认后本机会记住它：以后这台机器的身份再变（换证书、重装、被人替换），" +
-            "本机会拒绝连接，直到你在「详情」里清除这台机器的直连身份。" +
+            "本机会拒绝连接，直到你在「${DirectPinStore.CLEAR_ENTRY}」里清掉它" +
+            "（那一下会清掉全部直连身份，不只是这一台）。" +
             "如果这不是你正对着的那台机器，点「取消」。"
 
     /** pin 变化时的错误：一句话说清「变了、已拒绝、怎么办」。 */
     fun changedMessage(target: String, verdict: Verdict.Changed): String =
         "被控端 $target 的证书变了，" +
             "已拒绝连接（上次 ${verdict.knownFingerprint}，这次 ${verdict.presentedFingerprint}）。" +
-            "如果确实是你重装了被控端或换了证书，请在「详情」里清除这台机器的直连身份后重连。"
+            "如果确实是你重装了被控端或换了证书，请在「${DirectPinStore.CLEAR_ENTRY}」里清掉它再重连" +
+            "（会清掉全部直连身份）。"
 
     /** 用户取消首次确认：不是错误，但也不能静默继续。 */
     fun cancelledMessage(target: String): String = "已取消：没有确认 $target 的身份，本次没有连接。"
