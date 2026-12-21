@@ -161,23 +161,42 @@ bool DesktopNameOf(HDESK desktop, std::string* name) {
   return !name->empty();
 }
 
-// WTSSessionInfoEx 的 SessionFlags 只能当**日志证据**，不进判据（见文件头）。
-std::string WtsFlagsEvidence(int session_id) {
+// WTSSessionInfoEx 的 SessionFlags。**只当兜底与日志证据**，不覆盖另外三条现场事实
+// （见文件头：本机 NYCD-322 记录过「锁屏与解锁都读到 0」，让它单独决定锁态会把宿主
+// 变成恒报「已锁」）。Win8+ 的语义是 LOCK=0 / UNLOCK=1。
+struct WtsLockFlag {
+  bool known{false};
+  bool locked{false};
+  std::string text;
+};
+
+WtsLockFlag QueryWtsLockFlag(int session_id) {
+  WtsLockFlag flag;
   PWTSINFOEXW info = nullptr;
   DWORD bytes = 0;
   if (!::WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, static_cast<DWORD>(session_id),
                                      WTSSessionInfoEx, reinterpret_cast<LPWSTR*>(&info), &bytes)) {
-    return "wts=err" + std::to_string(::GetLastError());
+    flag.text = "wts=err" + std::to_string(::GetLastError());
+    return flag;
   }
-  std::string text = "wts=unreadable";
+  flag.text = "wts=unreadable";
   if (info != nullptr && info->Level == 1) {
-    text = "wts_flags=" + std::to_string(info->Data.WTSInfoExLevel1.SessionFlags) +
-           "(lock_constant=" + std::to_string(WTS_SESSIONSTATE_LOCK) + ")";
+    const LONG flags = info->Data.WTSInfoExLevel1.SessionFlags;
+    flag.text = "wts_flags=" + std::to_string(flags) +
+                "(lock_constant=" + std::to_string(WTS_SESSIONSTATE_LOCK) + ")";
+    // 只认两个明确取值：别的值（含 -1）一律当「不知道」，不猜。
+    if (flags == WTS_SESSIONSTATE_LOCK) {
+      flag.known = true;
+      flag.locked = true;
+    } else if (flags == WTS_SESSIONSTATE_UNLOCK) {
+      flag.known = true;
+      flag.locked = false;
+    }
   }
   if (info != nullptr) {
     ::WTSFreeMemory(info);
   }
-  return text;
+  return flag;
 }
 
 // 一次性取齐三条事实。每一项都各自带 known：读不到就是「不知道」，不是「否」。
@@ -188,6 +207,8 @@ struct LockEvidence {
   bool desktop_secure{false};
   bool logonui_known{false};
   bool logonui_alive{false};
+  bool wts_known{false};
+  bool wts_locked{false};
 };
 
 LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
@@ -234,6 +255,10 @@ LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
     evidence.logonui_alive = false;
   }
 
+  const WtsLockFlag wts = QueryWtsLockFlag(session_id);
+  evidence.wts_known = wts.known;
+  evidence.wts_locked = wts.locked;
+
   if (detail != nullptr) {
     *detail = "foreground=" +
               (evidence.foreground_known
@@ -244,7 +269,7 @@ LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
               (evidence.logonui_known ? (evidence.logonui_alive ? "alive" : "absent")
                                       : "unknown") +
               (listed && !pids_detail.empty() ? (" (" + pids_detail + ")") : "") + " " +
-              WtsFlagsEvidence(session_id);
+              wts.text;
   }
   return evidence;
 }
@@ -327,6 +352,12 @@ SessionLockState QuerySessionLock(int session_id, std::string* detail) {
       (evidence.logonui_known && !evidence.logonui_alive)) {
     return SessionLockState::Unlocked;
   }
+  // 三条现场事实都判不出来时才用 WTS 的会话锁标志兜底。**只兜底、不覆盖**：
+  // 本机 NYCD-322 记录过「锁屏与解锁都读到 0」，让它单独决定锁态会把宿主变成恒报「已锁」。
+  // 兜底的价值在「非提权宿主既读不到 LogonUI 的会话归属、前台又读不到」的那一类现场。
+  if (evidence.wts_known) {
+    return evidence.wts_locked ? SessionLockState::Locked : SessionLockState::Unlocked;
+  }
   return SessionLockState::Unknown;
 }
 
@@ -372,6 +403,78 @@ bool IsLockScreenForeground(std::string* detail, bool* known) {
               (lock_screen ? " (锁屏界面在前台)" : " (前台不是锁屏界面)");
   }
   return lock_screen;
+}
+
+LockForensics GatherLockForensics() {
+  LockForensics forensics;
+  LockScreenPids pids;
+  (void)FindLockScreenProcesses(&pids, nullptr);
+  forensics.lockapp_pid = pids.lockapp;
+  forensics.logonui_pid = pids.logonui;
+  DWORD foreground = 0;
+  if (ForegroundPid(&foreground, nullptr)) {
+    forensics.foreground_known = true;
+    forensics.foreground_pid = foreground;
+  }
+  return forensics;
+}
+
+namespace {
+
+struct CredentialScan {
+  bool found{false};
+  std::string seen;
+};
+
+BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
+  auto* scan = reinterpret_cast<CredentialScan*>(param);
+  if (::IsWindowVisible(window) == FALSE) {
+    return TRUE;
+  }
+  wchar_t class_name[256] = L"";
+  const int length = ::GetClassNameW(window, class_name, 256);
+  if (length <= 0) {
+    return TRUE;
+  }
+  const std::string name = Narrow(std::wstring(class_name, static_cast<std::size_t>(length)));
+  if (IsCredentialWindowClass(name)) {
+    scan->found = true;
+    return FALSE;  // 找到了，停止枚举
+  }
+  // 没找到时把看到的类名带回去：下一次现场靠它判断「是类名猜错了」还是「界面真没出来」。
+  if (scan->seen.size() < 240) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(window, &pid);
+    if (!scan->seen.empty()) {
+      scan->seen += ", ";
+    }
+    scan->seen += name + "@" + std::to_string(pid);
+  }
+  return TRUE;
+}
+
+}  // namespace
+
+bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail) {
+  const ULONGLONG deadline = ::GetTickCount64() + timeout_ms;
+  std::string seen;
+  for (;;) {
+    CredentialScan scan;
+    ::EnumWindows(&CredentialScanProc, reinterpret_cast<LPARAM>(&scan));
+    if (scan.found) {
+      return true;
+    }
+    seen = scan.seen;
+    if (::GetTickCount64() >= deadline) {
+      break;
+    }
+    ::Sleep(100);
+  }
+  if (detail != nullptr) {
+    *detail = "凭据框在 " + std::to_string(timeout_ms) + "ms 内没有出现（桌面上的窗口：" +
+              (seen.empty() ? std::string("无") : seen) + "）";
+  }
+  return false;
 }
 
 HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,

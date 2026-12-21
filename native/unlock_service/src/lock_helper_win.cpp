@@ -426,7 +426,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
     const DWORD waited = ::WaitForMultipleObjects(2, wait_handles, FALSE, kFrameIntervalMs);
     if (waited == WAIT_OBJECT_0) {
-      break;  // 宿主明确要求停止
+      // 这条出口以前是**静默**的：宿主 `share=lost` 之后调 Stop()，助手悄悄退出，
+      // 日志里只剩「已切到输入桌面」一行 —— 于是「助手为什么退」和「宿主为什么丢帧」
+      // 分不开（2026-12-21 现场）。落一行，下次能直接对上时间。
+      LogHelper(options.session_id, "宿主要求停止，退出");
+      break;
     }
     if (waited == WAIT_FAILED) {
       LogHelper(options.session_id, "等待事件失败");

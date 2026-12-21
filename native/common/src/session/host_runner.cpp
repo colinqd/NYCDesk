@@ -102,7 +102,11 @@ class NullInputBackend final : public media::InputBackend {
 // 启动行只打印级别名：common 的 CaptureLevelName 在 capture_ladder.cpp，
 // 而 win_media 的 nycdesk_common 只挑需要的典型源文件，这里用局部映射避免多引一个 TU。
 const char* CaptureLevelLabel(CaptureLevel level) noexcept {
-  static const char* const kNames[] = {"wgc", "dxgi", "wgc_window", "gdi", "x11_shm"};
+  // 顺序必须与 CaptureLevel 的枚举值一一对应。少了 lock_screen 那一档时，锁屏共享期间
+  // 的 `capture_black enter level=unknown` 会让人以为「后端没报级别」，而实际是锁屏源
+  // （2026-12-21 现场就是这么被误读的）。
+  static const char* const kNames[] = {"wgc", "dxgi", "wgc_window", "gdi", "x11_shm",
+                                       "lock_screen"};
   const std::uint32_t index = static_cast<std::uint32_t>(level);
   return index < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[index] : "unknown";
 }

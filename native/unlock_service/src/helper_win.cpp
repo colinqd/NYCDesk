@@ -41,6 +41,12 @@ namespace {
 
 constexpr DWORD kUnlockWaitMs = 9000;
 constexpr DWORD kUnlockPollMs = 200;
+// 唤醒键之后等口令框出现的时间。切桌面是同步的，但锁屏界面把口令框画出来要一拍；
+// 300ms 是「够它画完」与「不让用户多等」之间的折中，实测锁屏界面在 100ms 量级内响应。
+constexpr DWORD kWakeSettleMs = 300;
+// 等凭据框出现的上限。锁屏界面把口令框画出来是本地操作，正常在 100ms 量级；
+// 3s 是「慢机器也够」与「不让用户对着黑屏干等」之间的折中。超时就不打字（护栏）。
+constexpr DWORD kCredentialWaitMs = 3000;
 constexpr std::size_t kInputBatch = 32;
 
 // 退出码：服务据此映射成解锁结论。与 AckStatus 不同——这里只有「进程视角」的结果。
@@ -244,16 +250,47 @@ int RunUnlockHelper(int session_id) {
     ::CloseDesktop(desktop);
     return kExitNotLocked;
   }
+  // 切到 Winlogon 之后锁屏可能仍停在「只有壁纸」的状态：口令框要等一次输入才出现。
+  // 2026-12-21 真机：`switched=1` 之后直接打字，9.1 秒里什么都没发生
+  // （`等待解锁超时 waited_ms=9141`），用户两次现场报告也是「画面没进解锁画面」
+  // 「没有密码输入框」。所以唤醒键必须在**切桌面之后**发 —— 旧代码把它放在切桌面之前、
+  // 发在 Default 桌面上，那一下既唤不出口令框（用户实测物理按键也无反应），
+  // 又是在往一个读不出是谁的前台上注入按键。
   std::string detail;
-  if (!TypePassword(password, &detail)) {
-    LogHelper(session_id, detail);
-    ::CloseDesktop(desktop);
-    return kExitUnavailable;
-  }
-  if (!TapEnter(&detail)) {
-    LogHelper(session_id, detail);
-    ::CloseDesktop(desktop);
-    return kExitUnavailable;
+  for (const UnlockStep step : PlanUnlockSteps()) {
+    switch (step) {
+      case UnlockStep::Wake:
+        if (!TapEnter(&detail)) {
+          LogHelper(session_id, detail);
+          ::CloseDesktop(desktop);
+          return kExitUnavailable;
+        }
+        ::Sleep(kWakeSettleMs);
+        break;
+      case UnlockStep::WaitCredential:
+        // 护栏：凭据框没出来就**不盲打**。打进去的字符会落到「有键盘焦点的窗口」上，
+        // 而壁纸态下那个窗口不是口令框 —— 用户看到的就是「点了解锁什么都没发生」。
+        if (!WaitForCredentialWindow(kCredentialWaitMs, &detail)) {
+          LogHelper(session_id, detail);
+          ::CloseDesktop(desktop);
+          return kExitRejected;
+        }
+        break;
+      case UnlockStep::Type:
+        if (!TypePassword(password, &detail)) {
+          LogHelper(session_id, detail);
+          ::CloseDesktop(desktop);
+          return kExitUnavailable;
+        }
+        break;
+      case UnlockStep::Submit:
+        if (!TapEnter(&detail)) {
+          LogHelper(session_id, detail);
+          ::CloseDesktop(desktop);
+          return kExitUnavailable;
+        }
+        break;
+    }
   }
   ::CloseDesktop(desktop);
 
@@ -299,11 +336,15 @@ int RunUnlockProbe(int session_id) {
     ::CloseDesktop(desktop);
   }
   const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
-  std::printf("helper_probe session=%d verdict=%s foreground=%s input_desktop=%s "
-              "secure_desktop=%s detail=%s\n",
+  // 三个 pid 一起打：`foreground=other` 这个布尔量分不清「枚举里没有 LockApp」与
+  // 「前台确实是别的进程」，而这两种现场的修法完全不同（2026-12-21 的谜团）。
+  const LockForensics forensics = GatherLockForensics();
+  std::printf("helper_probe session=%d verdict=%s foreground=%s foreground_pid=%lu "
+              "lockapp_pid=%lu logonui_pid=%lu input_desktop=%s secure_desktop=%s detail=%s\n",
               session_id, verdict,
               !facts.foreground_known ? "?" : (facts.foreground_lock_screen ? "lock_screen" : "other"),
-              facts.input_desktop.empty() ? "?" : facts.input_desktop.c_str(),
+              forensics.foreground_known ? forensics.foreground_pid : 0UL, forensics.lockapp_pid,
+              forensics.logonui_pid, facts.input_desktop.empty() ? "?" : facts.input_desktop.c_str(),
               !locked ? "n/a" : (secure_reachable ? "reachable" : "unreachable"),
               facts.detail.empty() ? "-" : facts.detail.c_str());
   std::fflush(stdout);
@@ -312,6 +353,11 @@ int RunUnlockProbe(int session_id) {
                                        ? std::string("?")
                                        : (facts.foreground_lock_screen ? std::string("lock_screen")
                                                                         : std::string("other"))) +
+                                  " foreground_pid=" +
+                                  std::to_string(forensics.foreground_known ? forensics.foreground_pid
+                                                                            : 0UL) +
+                                  " lockapp_pid=" + std::to_string(forensics.lockapp_pid) +
+                                  " logonui_pid=" + std::to_string(forensics.logonui_pid) +
                                   " input_desktop=" + facts.input_desktop + " secure_desktop=" +
                                   (!locked ? "n/a"
                                            : (secure_reachable ? "reachable" : "unreachable")) +

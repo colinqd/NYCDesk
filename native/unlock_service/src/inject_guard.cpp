@@ -104,5 +104,29 @@ const char* InjectRefusalMessage(InjectRefusal refusal) noexcept {
   return "注入被拒绝（未知原因）";
 }
 
+std::vector<UnlockStep> PlanUnlockSteps() {
+  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::Type, UnlockStep::Submit};
+}
+
+bool IsCredentialWindowClass(std::string_view name) noexcept {
+  constexpr std::string_view kNeedle = "credential";
+  if (name.size() < kNeedle.size()) {
+    return false;
+  }
+  for (std::size_t start = 0; start + kNeedle.size() <= name.size(); ++start) {
+    bool match = true;
+    for (std::size_t offset = 0; offset < kNeedle.size(); ++offset) {
+      if (LowerAscii(name[start + offset]) != kNeedle[offset]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace unlock
 }  // namespace nycdesk

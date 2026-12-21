@@ -69,6 +69,27 @@ bool IsSessionLocked(int session_id, bool* locked, std::string* detail);
 // 所以非提权宿主也能用，而它是**天然按会话划分**的那条证据。
 bool IsLockScreenForeground(std::string* detail, bool* known);
 
+// 锁屏取证的三个 pid（**只给日志/探针用，判据不读它**）。0 = 没找到。
+// 为什么需要它：`foreground=other` 这个布尔量分不清两种完全不同的现场 ——
+// 「枚举里没有 LockApp（pids.lockapp=0）」和「前台确实是别的进程」。
+// 2026-12-21 真机：SYSTEM 助手在锁屏稳态读到 `foreground=other` 且 `logonui=alive`，
+// 而同一时刻用户态 `GetForegroundWindow` 指向 LockApp(29124) —— 只有把三个数一起打出来
+// 才能判断是枚举漏了还是前台真变了。
+struct LockForensics {
+  bool foreground_known{false};
+  unsigned long foreground_pid{0};
+  unsigned long lockapp_pid{0};
+  unsigned long logonui_pid{0};
+};
+
+LockForensics GatherLockForensics();
+
+// 在**当前线程桌面**上等登录界面的凭据框出现（调用前必须已经 SetThreadDesktop 到 Winlogon）。
+// 返回 false = 超时没等到，*detail 里带桌面上实际看到的窗口类名（下一次现场靠它定位）。
+// 为什么必须等：SendInput 发给「有键盘焦点的窗口」，凭据框没建出来字符无处可落
+// （2026-12-21 真机：switched=1 之后直接打字，9.1s 零反应，用户三次「没见口令框」）。
+bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail);
+
 // 目标会话里 LogonUI.exe 是否存活（口令框/登录界面所在的安全桌面）。
 // *known = 这一次能不能判定它属于**目标会话**：非提权调用方对 SYSTEM 进程
 // ProcessIdToSessionId 必然失败，这时 known=false（**不猜**）。
