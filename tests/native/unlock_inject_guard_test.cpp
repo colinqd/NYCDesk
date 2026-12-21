@@ -17,6 +17,8 @@ using nycdesk::unlock::EvaluateUnlockPreconditions;
 using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
+using nycdesk::unlock::ChooseCredentialEdit;
+using nycdesk::unlock::CredentialEditCandidate;
 using nycdesk::unlock::InjectRefusalReason;
 using nycdesk::unlock::CredentialTextVerdict;
 using nycdesk::unlock::CredentialTextVerdictName;
@@ -161,16 +163,64 @@ TEST(unlock_inject_guard_reason_strings_are_stable) {
 // 用户三次现场报告「没见口令框」——顺序错了没有任何编译期信号，只能靠这条用例钉住。
 TEST(unlock_plan_wakes_and_waits_credential_before_typing) {
   const std::vector<UnlockStep> steps = PlanUnlockSteps();
-  CHECK_EQ(steps.size(), static_cast<std::size_t>(5));
-  if (steps.size() != 5) {
+  CHECK_EQ(steps.size(), static_cast<std::size_t>(6));
+  if (steps.size() != 6) {
     return;  // 长度不对时下面的下标断言没有意义，先让上面那条报红（不许越界崩）
   }
   CHECK(steps[0] == UnlockStep::Wake);
   CHECK(steps[1] == UnlockStep::WaitCredential);
-  CHECK(steps[2] == UnlockStep::Type);
+  // 聚焦必须在 Type 之前：2026-12-21 窗口 4 的 `len=0 verdict=unknown` 说明「凭据面窗口在」
+  // 不等于「口令框能接键盘焦点」，字符落在谁身上没人知道。先把它聚焦，打字才有落点。
+  CHECK(steps[2] == UnlockStep::FocusCredential);
+  CHECK(steps[3] == UnlockStep::Type);
   // 回读必须在 Type 之后、Submit 之前：Submit 会清空口令框，之后再读就永远是 0。
-  CHECK(steps[3] == UnlockStep::ReadCredentialText);
-  CHECK(steps[4] == UnlockStep::Submit);
+  CHECK(steps[4] == UnlockStep::ReadCredentialText);
+  CHECK(steps[5] == UnlockStep::Submit);
+}
+
+// 口令框定位：`IsPassword` 不命中时退到「可编辑 + 可聚焦」的候选。
+// 2026-12-21 窗口 4 的 `len=0 verdict=unknown UIA 在凭据面里找不到口令框（IsPassword）`
+// 就是这条：凭据面窗口找到了，但 UIA 树里没有带 IsPassword 的元素 —— 定位器只认一个属性，
+// 属性一变功能就整条不可用，而「能不能接键盘焦点」才是打字真正需要的那条性质。
+TEST(unlock_credential_edit_locator_falls_back_to_focusable) {
+  // 没有候选：返回 -1（调用方据此报 unknown，不猜）。
+  CHECK_EQ(ChooseCredentialEdit(nullptr, 0), -1);
+
+  // 全部不可用（禁用 / 不可见 / 没有 ValuePattern）：一个都不选。
+  const CredentialEditCandidate unusable[3] = {
+      {false, false, true, true, true, false},   // 禁用
+      {true, true, true, true, true, false},     // offscreen
+      {true, false, false, true, true, false},   // 没有 ValuePattern（读不到也写不进）
+  };
+  CHECK_EQ(ChooseCredentialEdit(unusable, 3), -1);
+
+  // 有焦点的那一个优先：焦点就是「键盘输入会落到这里」的直接证据。
+  const CredentialEditCandidate focused_wins[2] = {
+      {true, false, true, true, true, false},   // 是口令框但没焦点
+      {true, false, true, false, true, true},   // 不是口令框但有焦点
+  };
+  CHECK_EQ(ChooseCredentialEdit(focused_wins, 2), 1);
+
+  // 都没焦点时，IsPassword 优先（口令框比普通编辑框更可能是目标）。
+  const CredentialEditCandidate password_wins[2] = {
+      {true, false, true, false, true, false},
+      {true, false, true, true, false, false},
+  };
+  CHECK_EQ(ChooseCredentialEdit(password_wins, 2), 1);
+
+  // 既没焦点也不是口令框：可聚焦的优先（不可聚焦的框打字也进不去）。
+  const CredentialEditCandidate focusable_wins[2] = {
+      {true, false, true, false, false, false},
+      {true, false, true, false, true, false},
+  };
+  CHECK_EQ(ChooseCredentialEdit(focusable_wins, 2), 1);
+
+  // 完全同分：取下标最小的那个（顺序稳定，日志可复现）。
+  const CredentialEditCandidate tie[2] = {
+      {true, false, true, false, true, false},
+      {true, false, true, false, true, false},
+  };
+  CHECK_EQ(ChooseCredentialEdit(tie, 2), 0);
 }
 
 // 口令框字符数的解读：0 与 >0 是两种完全不同的现场（没进框 vs 进了框被拒）。

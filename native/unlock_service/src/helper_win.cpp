@@ -277,6 +277,16 @@ int RunUnlockHelper(int session_id) {
           return kExitRejected;
         }
         break;
+      case UnlockStep::FocusCredential: {
+        // 打字要有落点。2026-12-21 窗口 4 的 `len=0 verdict=unknown` 说明「凭据面窗口在」
+        // 不等于「口令框能接键盘焦点」—— 不聚焦就打字，字符落在谁身上没人知道。
+        // 聚焦失败不中止：焦点可能本来就在口令框上，打字仍值得一试，日志里如实记 ok=0。
+        std::string focus_detail;
+        const bool focused = FocusCredentialEdit(credential, &focus_detail);
+        LogHelper(session_id, "口令框聚焦 ok=" + std::string(focused ? "1" : "0") +
+                                  (focus_detail.empty() ? std::string() : " " + focus_detail));
+        break;
+      }
       case UnlockStep::Type:
         if (!TypePassword(password, &detail)) {
           LogHelper(session_id, detail);

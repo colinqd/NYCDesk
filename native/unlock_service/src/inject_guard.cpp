@@ -105,8 +105,28 @@ const char* InjectRefusalMessage(InjectRefusal refusal) noexcept {
 }
 
 std::vector<UnlockStep> PlanUnlockSteps() {
-  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::Type,
-          UnlockStep::ReadCredentialText, UnlockStep::Submit};
+  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::FocusCredential,
+          UnlockStep::Type, UnlockStep::ReadCredentialText, UnlockStep::Submit};
+}
+
+int ChooseCredentialEdit(const CredentialEditCandidate* candidates, std::size_t count) noexcept {
+  int best = -1;
+  int best_score = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const CredentialEditCandidate& candidate = candidates[i];
+    // 三条硬条件：禁用 / 不可见 / 没有 ValuePattern 的框，选了也打不进、读不到。
+    if (!candidate.enabled || candidate.offscreen || !candidate.has_value_pattern) {
+      continue;
+    }
+    // 软排序：有焦点（键盘输入真的会落到这里）> IsPassword（最像口令框）> 可聚焦。
+    const int score = (candidate.focused ? 4 : 0) + (candidate.is_password ? 2 : 0) +
+                      (candidate.keyboard_focusable ? 1 : 0);
+    if (best < 0 || score > best_score) {
+      best_score = score;
+      best = static_cast<int>(i);
+    }
+  }
+  return best;
 }
 
 CredentialTextVerdict InterpretCredentialTextLength(bool known, unsigned long length) noexcept {
