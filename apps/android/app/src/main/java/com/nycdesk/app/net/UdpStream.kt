@@ -27,6 +27,20 @@ class UdpStream(
     private val config: UdpStreamConfig = UdpStreamConfig(),
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    /**
+     * 所有状态的互斥锁（F7）。
+     *
+     * 为什么必须有：这条流被**两条线程**同时用 —— 会话读循环（`readWithTimeout` → `pump`）与
+     * 写路径（`write` → `pump`）。`inflight` 是 TreeMap：ack 路径边迭代边删（`iterator.remove()`），
+     * 发送路径同时往里插，于是 2026-12-21 现场 `.7` 首连走 `session.start link=udp` 后立刻
+     * `session read loop died: ConcurrentModificationException`（栈顶 `handleAck`），读循环死 →
+     * 宿主 `serve_session_end` → 用户看到「会话断开」。直连走 TCP，没有这一层，所以不受影响。
+     *
+     * 收包（`io.receive`）**在锁外**：它可能阻塞一个切片（20ms），拿着锁等会把另一条线程一起
+     * 卡住。`DatagramSocket.receive` 本身允许两条线程同时调（谁先拿到包谁处理，都在锁内落地）。
+     */
+    private val lock = Any()
+
     private val txBuffer = ArrayList<Byte>(1024)
     private var txOffset = 0
     private val inflight = sortedMapOf<Long, SentSegment>()
@@ -56,48 +70,53 @@ class UdpStream(
 
     private class SentSegment(val data: ByteArray, var lastSentMs: Long, var acked: Boolean = false)
 
-    val currentPeer: PunchAddress get() = peer
+    val currentPeer: PunchAddress get() = synchronized(lock) { peer }
 
-    val currentRtoMs: Long get() = rtoMs
+    val currentRtoMs: Long get() = synchronized(lock) { rtoMs }
 
-    val windowSegments: Int get() = cwnd.toInt()
+    val windowSegments: Int get() = synchronized(lock) { cwnd.toInt() }
 
     val stats: UdpStreamStats
-        get() = UdpStreamStats(
-            segmentsSent, segmentsRetransmitted, segmentsReceived, duplicatesDropped,
-            outOfOrderBuffered, foreignDatagrams, bytesSent, bytesReceived, rtoFires,
-            // 未确认 = 还没被（累计或 SACK）确认的片；被 SACK 标过的片仍占序号但已经确认过，
-            // 算进"在途"会让调用方以为窗口还满着（那是 native 同一条判据）。
-            fastRetransmits, cwnd.toInt(), rtoMs, recvNext, inflight.values.count { !it.acked },
-        )
+        get() = synchronized(lock) {
+            UdpStreamStats(
+                segmentsSent, segmentsRetransmitted, segmentsReceived, duplicatesDropped,
+                outOfOrderBuffered, foreignDatagrams, bytesSent, bytesReceived, rtoFires,
+                // 未确认 = 还没被（累计或 SACK）确认的片；被 SACK 标过的片仍占序号但已经确认过，
+                // 算进"在途"会让调用方以为窗口还满着（那是 native 同一条判据）。
+                fastRetransmits, cwnd.toInt(), rtoMs, recvNext, inflight.values.count { !it.acked },
+            )
+        }
 
     /**
      * 收下要发的字节，返回**实际收下**多少（缓冲满 = 少于 [data].size，调用方稍后重发，
      * 不是链路故障）。
      */
-    fun write(data: ByteArray): Int {
+    fun write(data: ByteArray): Int = synchronized(lock) {
         if (closed) return 0
         compactTxBuffer()
         val queued = txBuffer.size - txOffset
         val space = (config.txBufferLimitBytes - queued).coerceAtLeast(0)
         val accepted = minOf(space, data.size)
         for (index in 0 until accepted) txBuffer.add(data[index])
-        pump(0)
-        return accepted
+        // 只发不收：收包归读线程（见 [lock]）。写路径以前调 pump(0) 会顺手收包，
+        // 那正是两条线程同时改 inflight 的入口之一。
+        val now = nowMs()
+        maybeRetransmit(now)
+        sendSegments(now)
+        accepted
     }
 
     /** 取走已按序到达的字节；没有就返回 null。 */
-    fun read(): ByteArray? {
+    fun read(): ByteArray? = synchronized(lock) {
         if (closed) return null
-        pump(0)
         if (rxBytes.isEmpty()) return null
         val out = ByteArray(rxBytes.size) { rxBytes[it] }
         rxBytes.clear()
-        return out
+        out
     }
 
     /** 关掉这条流（不再收发）。 */
-    fun close() {
+    fun close() = synchronized(lock) {
         closed = true
         inflight.clear()
     }
@@ -108,15 +127,21 @@ class UdpStream(
      */
     fun pump(waitMs: Int = config.recvPollSliceMs) {
         if (closed) return
-        val now = nowMs()
+        // 收包在锁外（见 [lock]）：这一等可能长达一个切片，拿着锁会把写路径一起卡住。
+        val batch = ArrayList<UdpIo.Datagram>(config.maxDatagramsPerPump)
         for (index in 0 until config.maxDatagramsPerPump) {
             val got = io.receive(if (index == 0) waitMs else 0) ?: break
-            handle(got, now)
+            batch.add(got)
         }
-        sendAckIfPending(now)
-        maybeRetransmit(now)
-        sendSegments(now)
-        rxBytes.trimToSize()
+        val now = nowMs()
+        synchronized(lock) {
+            if (closed) return
+            for (datagram in batch) handle(datagram, now)
+            sendAckIfPending(now)
+            maybeRetransmit(now)
+            sendSegments(now)
+            rxBytes.trimToSize()
+        }
     }
 
     /** 一直推进直到能读到字节或超过 [timeoutMs]（生产读路径用它）。 */
