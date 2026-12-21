@@ -91,6 +91,15 @@ LockForensics GatherLockForensics();
 // `window` 非空时回报找到的那个窗口句柄（回读口令框字符数要用它）。
 bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string* detail);
 
+// 把 LogonUI 的登录窗口激活（SetForegroundWindow + BringWindowToTop + SetFocus）。
+//
+// 为什么需要它：安全桌面上 `GetForegroundWindow()` 返回空（win32=18），SendInput 没有
+// 落点 —— 2026-12-21 现场 `注入目标 desktop=Winlogon switched=0 foreground=?` 之后
+// `口令框回读 len=0`。窗口本身是存在的（`LogonUI Logon Window@17888`），只是没被激活。
+// 返回 true = 激活后前台确实是它（不靠 SetForegroundWindow 的返回值，那个函数经常
+// 「成功但没生效」，必须回读确认）。
+bool ActivateCredentialWindow(HWND window, std::string* detail);
+
 // 回读口令框里的**字符数**（只读长度，不读内容；读到的文本立刻清零）。
 // 走 UIA 的 ValuePattern：现代登录界面是 XAML，口令框不是 HWND 编辑框，
 // WM_GETTEXTLENGTH 拿不到东西。返回 false = 读不到（UIA 不可用/找不到口令框）。
@@ -183,6 +192,10 @@ class SystemLockScreenHost {
   Status Start(int session_id, const LockScreenStart& target, std::string* token,
                std::string* detail);
   Status Stop(std::string* detail);
+  // 带来源标记的 Stop：2026-12-21 的现场是「助手起来 199ms 后收到停止信号，而宿主侧
+  // 没有任何 share=lost/share=off」—— 光看结果分不清是谁杀的。每个调用点各传一个稳定
+  // 标签（api / destructor / restart），日志里就能直接指认。
+  Status StopWithReason(const char* why, std::string* detail);
   bool active() const noexcept;
 
  private:

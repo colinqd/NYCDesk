@@ -167,6 +167,10 @@ enum class LockDesktopAction {
 };
 
 // 判据：锁态优先（解锁即退出），其次桌面名（空 = 读不到，等下一拍），最后比较是否换桌面。
+//
+// 2026-12-21 窗口 7e 曾加过一条「锁着时只跟随安全桌面」，实测**更差**（用户看不到幕布了）：
+// 输入桌面在锁屏态本来就会在 Winlogon 与 Default 之间跳，跟着跳才是能出画面的那条路。
+// 已回滚，别再往这个方向改。
 LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
                                     const std::string& bound_desktop, bool lock_known,
                                     bool locked) noexcept;

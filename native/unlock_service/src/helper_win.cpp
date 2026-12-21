@@ -25,6 +25,11 @@
 
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
+#include "nycdesk/session/secret_fingerprint.hpp"
+#include "nycdesk/unlock/desktop_dup.hpp"
+#include "nycdesk/unlock/secure_capture.hpp"
+#include "nycdesk/unlock/secure_window_win.hpp"
+#include "nycdesk/unlock/type_keys_win.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
@@ -114,42 +119,409 @@ bool TapEnter(std::string* detail) {
   return true;
 }
 
-// 口令以 KEYEVENTF_UNICODE 逐码元输入。与 win_media 的文本注入同一条口径：
-//   扫描码注入产生的是 VK_PACKET，对话框里的编辑框拿不到 WM_CHAR，密码框根本不会出现字符；
-//   只有 UNICODE 注入能让登录界面把口令收进编辑框。
-bool TypePassword(const std::string& utf8, std::string* detail) {
+// 口令逐字符注入，字符之间留间隔：安全桌面上整串一次 SendInput 会丢字符。
+//
+// 两条通道，默认走扫描码：
+//   * **扫描码**（`KEYEVENTF_SCANCODE`）= 用户手动敲键盘的同一条路。系统按目标窗口的布局
+//     把扫描码翻成字符，产生的是普通 WM_KEYDOWN/WM_CHAR。
+//   * **UNICODE**（`KEYEVENTF_UNICODE`）= 直接送码点，系统把它当成 `VK_PACKET` 投递。
+//     2026-12-21 现场：解锁按钮注入被判 wrong_password，而用户手动敲同一个口令能解锁 ——
+//     差别只有注入方式。LogonUI 的密码框是 DirectUI 自绘，这类控件只认按键消息，
+//     VK_PACKET 那一份它不处理，于是字符一个都没进框，提交的是空口令。
+//     所以 UNICODE 只作兜底：布局里打不出来的字符（中文）只能走它。
+constexpr DWORD kTypeCharIntervalMs = 40;
+
+// 在凭据面窗口中央点一下：Activate 只保证窗口被激活，不保证**口令框**拿到键盘焦点。
+// 锁屏界面上点一下任意位置都会把焦点交给口令框（用户手动操作时就是这么做的）。
+bool ClickCredentialCenter(HWND window, std::string* detail) {
+  if (window == nullptr) {
+    if (detail != nullptr) {
+      *detail = "凭据面窗口句柄为空";
+    }
+    return false;
+  }
+  RECT rect{};
+  if (::GetWindowRect(window, &rect) == FALSE) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("GetWindowRect 失败", ::GetLastError());
+    }
+    return false;
+  }
+  const LONG x = rect.left + (rect.right - rect.left) / 2;
+  const LONG y = rect.top + (rect.bottom - rect.top) / 2;
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 0 || screen_h <= 0) {
+    if (detail != nullptr) {
+      *detail = "屏幕尺寸非法";
+    }
+    return false;
+  }
+  // MOUSEEVENTF_ABSOLUTE 的坐标系是 0..65535 的虚拟桌面归一化坐标。
+  INPUT inputs[3]{};
+  for (INPUT& input : inputs) {
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    input.mi.dx = static_cast<LONG>((static_cast<long long>(x) * 65535) / (screen_w - 1));
+    input.mi.dy = static_cast<LONG>((static_cast<long long>(y) * 65535) / (screen_h - 1));
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  if (!SendInputs(inputs, 3)) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("SendInput(点击凭据面) 未生效", ::GetLastError());
+    }
+    return false;
+  }
+  return true;
+}
+
+// Type 之后、Submit 之前把安全桌面采一帧存盘。
+//
+// 为什么需要：`口令框回读 len=0 verdict=unknown` 时无法区分「字符根本没进框」与
+// 「进了框但被 Windows 判错」—— 而安全桌面采集已经通了（DDA），直接看一眼密码框里
+// 有几个点就能定论。存 BMP 而不是 PNG：BMP 不需要编码器，几行就能写对。
+// 取证目录：助手以 SYSTEM 跑，目录不存在时 CreateFileW 直接报 win32=3（找不到路径）。
+// 逐级建，已存在不算错。
+void EnsureEvidenceDirectory() {
+  ::CreateDirectoryW(L"D:\\tmp", nullptr);
+  ::CreateDirectoryW(L"D:\\tmp\\NYCD-326", nullptr);
+}
+
+// 采一帧安全桌面到内存。返回 false 时 detail 里是「三条路各自为什么不行」。
+// 取画面与存盘分开：Type 步骤要在打字前后各采一次、只比口令框那一块（见 BoxRegionChanged）。
+bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* out_width,
+                               std::uint32_t* out_height, std::string* detail) {
+  if (out == nullptr || out_width == nullptr || out_height == nullptr) {
+    return false;
+  }
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 0 || screen_h <= 0) {
+    if (detail != nullptr) {
+      *detail = "屏幕尺寸非法";
+    }
+    return false;
+  }
+  const auto width = static_cast<std::uint32_t>(screen_w);
+  const auto height = static_cast<std::uint32_t>(screen_h);
+  std::vector<std::uint32_t>& pixels = *out;
+  pixels.assign(static_cast<std::size_t>(width) * height, 0);
+
+  // 路径顺序与采集侧一致：**PrintWindow(LogonUI) → PrintWindow(整屏窗口) → DDA**。
+  // 2026-12-21 窗口 7f 的教训：截图这条路当时还在直接调 DDA，而 DDA 在安全桌面上被系统
+  // 拒绝（DXGI_ERROR_UNSUPPORTED），于是 `unlock_typed shot=-`。同一件事写了两份、只改了
+  // 一份 —— 现在两条路都走同一套顺序。
+  bool captured = false;
+  std::string why;
+  HWND target = FindLogonUIWindow();
+  if (target == nullptr) {
+    target = FindFullScreenWindow(screen_w, screen_h);
+  }
+  if (target != nullptr) {
+    HDC screen = ::GetDC(nullptr);
+    HDC memory = ::CreateCompatibleDC(screen);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = screen_w;
+    info.bmiHeader.biHeight = -screen_h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = ::CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (memory != nullptr && dib != nullptr && bits != nullptr) {
+      HGDIOBJ previous = ::SelectObject(memory, dib);
+      constexpr DWORD kRenderFullContent = 0x2;
+      if (::PrintWindow(target, memory, kRenderFullContent) != FALSE) {
+        std::memcpy(pixels.data(), bits, pixels.size() * sizeof(std::uint32_t));
+        const double luma = MeasureFrameLuma(pixels.data(), width, height, 4096);
+        captured = AcceptCompositedFrame(true, luma, 8.0);
+        if (!captured) {
+          why = "PrintWindow 出来是黑的";
+        }
+      } else {
+        why = detail::Win32Text("PrintWindow 失败", ::GetLastError());
+      }
+      ::SelectObject(memory, previous);
+    }
+    if (dib != nullptr) {
+      ::DeleteObject(dib);
+    }
+    if (memory != nullptr) {
+      ::DeleteDC(memory);
+    }
+    if (screen != nullptr) {
+      ::ReleaseDC(nullptr, screen);
+    }
+  } else {
+    why = "安全桌面上找不到 LogonUI / 整屏窗口";
+  }
+
+  if (!captured) {
+    // 最后才退 DDA：它在安全桌面上通常直接 DXGI_ERROR_UNSUPPORTED。
+    DesktopDuplicator duplicator;
+    std::string init_detail;
+    if (duplicator.Init(&init_detail)) {
+      std::string acquire_detail;
+      for (int attempt = 0; attempt < 20 && !captured; ++attempt) {
+        std::uint32_t frame_w = 0;
+        std::uint32_t frame_h = 0;
+        const DesktopDuplicator::Acquire acquired =
+            duplicator.AcquireFrame(pixels.data(), width, width, height, &frame_w, &frame_h,
+                                    &acquire_detail);
+        if (acquired == DesktopDuplicator::Acquire::kFrame) {
+          captured = true;
+        } else if (acquired == DesktopDuplicator::Acquire::kNoFrame) {
+          ::Sleep(50);
+        } else {
+          break;
+        }
+      }
+      if (!captured) {
+        why += " / DDA：" + acquire_detail;
+      }
+    } else {
+      why += " / DDA 初始化失败：" + init_detail;
+    }
+  }
+  if (!captured) {
+    if (detail != nullptr) {
+      *detail = why;
+    }
+    return false;
+  }
+  *out_width = width;
+  *out_height = height;
+  return true;
+}
+
+// 口令框区域的像素判据：DirectUI 自绘的框对某条注入通道可能完全不响应，而「没响应」与
+// 「响应了但口令错」在日志里长得一样。打字前后各采一帧、只比口令框那一块 —— 变了才算
+// 字符真的进去了。阈值取 150 像素：光标闪烁一次约 2×16=32 像素，一个圆点约 30 像素，
+// 口令通常 6 个字符以上，所以「只有光标在闪」不会被判成「字符进去了」。
+bool BoxRegionChanged(const std::vector<std::uint32_t>& before,
+                      const std::vector<std::uint32_t>& after, const RECT& box,
+                      std::uint32_t width, std::uint32_t height, int* changed_pixels) {
+  if (changed_pixels != nullptr) {
+    *changed_pixels = 0;
+  }
+  if (before.size() != after.size() || width == 0 || height == 0) {
+    return false;
+  }
+  const LONG left = box.left < 0 ? 0 : box.left;
+  const LONG top = box.top < 0 ? 0 : box.top;
+  const LONG right = box.right > static_cast<LONG>(width) ? static_cast<LONG>(width) : box.right;
+  const LONG bottom = box.bottom > static_cast<LONG>(height) ? static_cast<LONG>(height) : box.bottom;
+  if (right <= left || bottom <= top) {
+    return false;
+  }
+  int changed = 0;
+  for (LONG y = top; y < bottom; ++y) {
+    const std::size_t row = static_cast<std::size_t>(y) * width;
+    for (LONG x = left; x < right; ++x) {
+      if (before[row + static_cast<std::size_t>(x)] != after[row + static_cast<std::size_t>(x)]) {
+        ++changed;
+      }
+    }
+  }
+  if (changed_pixels != nullptr) {
+    *changed_pixels = changed;
+  }
+  return changed >= 150;
+}
+
+// 焦点是不是在凭据面里：SendInput 落在**焦点窗口**上，焦点不在口令框时字符会掉进登录界面
+// 的别处（或干脆没人收），而日志里看起来一切正常。
+bool CredentialHasFocus(HWND credential) {
+  if (credential == nullptr) {
+    return false;
+  }
+  const DWORD thread = ::GetWindowThreadProcessId(credential, nullptr);
+  if (thread == 0) {
+    return false;
+  }
+  GUITHREADINFO info{};
+  info.cbSize = sizeof(info);
+  if (::GetGUIThreadInfo(thread, &info) == FALSE || info.hwndFocus == nullptr) {
+    return false;
+  }
+  return info.hwndFocus == credential || ::IsChild(credential, info.hwndFocus) != FALSE ||
+         ::GetParent(info.hwndFocus) == credential;
+}
+
+// 注入落在凭据面窗口上，键位必须按**那个窗口所属线程**的布局算：本线程的布局是进程创建时
+// 继承来的，用户切过输入法之后它就不再等于登录界面的布局。
+HKL CredentialLayout(HWND credential) {
+  if (credential != nullptr) {
+    const DWORD thread = ::GetWindowThreadProcessId(credential, nullptr);
+    if (thread != 0) {
+      const HKL layout = ::GetKeyboardLayout(thread);
+      if (layout != nullptr) {
+        return layout;
+      }
+    }
+  }
+  return ::GetKeyboardLayout(0);
+}
+
+// 口令框的像素探针：打字前后各采一帧，只比口令框那一块。
+// 判据的意义见 BoxRegionChanged —— 它把「字符没进框」与「进了框但口令错」分开。
+struct BoxProbe {
+  std::vector<std::uint32_t> baseline;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  RECT box{};
+  bool ready = false;
+
+  void Capture(HWND credential) {
+    ready = credential != nullptr && ::GetWindowRect(credential, &box) != FALSE &&
+            CaptureSecureDesktopFrame(&baseline, &width, &height, nullptr);
+  }
+
+  // 返回 true = 口令框区域变了（字符进去了）；changed 里是变化的像素数。
+  bool Changed(int* changed) const {
+    std::vector<std::uint32_t> after;
+    std::uint32_t after_w = 0;
+    std::uint32_t after_h = 0;
+    if (!ready || !CaptureSecureDesktopFrame(&after, &after_w, &after_h, nullptr)) {
+      return false;
+    }
+    return BoxRegionChanged(baseline, after, box, width, height, changed);
+  }
+};
+
+bool SaveSecureDesktopFrame(const std::string& path, std::string* detail) {
+  std::vector<std::uint32_t> pixels;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  if (!CaptureSecureDesktopFrame(&pixels, &width, &height, detail)) {
+    return false;
+  }
+  HANDLE file = ::CreateFileW(Widen(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("创建截图文件失败", ::GetLastError());
+    }
+    return false;
+  }
+  BITMAPFILEHEADER header{};
+  BITMAPINFOHEADER info{};
+  info.biSize = sizeof(BITMAPINFOHEADER);
+  info.biWidth = static_cast<LONG>(width);
+  info.biHeight = -static_cast<LONG>(height);  // top-down：与 DDA 的行序一致
+  info.biPlanes = 1;
+  info.biBitCount = 32;
+  info.biCompression = BI_RGB;
+  info.biSizeImage = static_cast<DWORD>(pixels.size() * sizeof(std::uint32_t));
+  header.bfType = 0x4D42;  // "BM"
+  header.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+  header.bfSize = header.bfOffBits + info.biSizeImage;
+  DWORD written = 0;
+  const bool ok = ::WriteFile(file, &header, sizeof(header), &written, nullptr) != FALSE &&
+                  ::WriteFile(file, &info, sizeof(info), &written, nullptr) != FALSE &&
+                  ::WriteFile(file, pixels.data(), info.biSizeImage, &written, nullptr) != FALSE;
+  ::CloseHandle(file);
+  if (!ok && detail != nullptr) {
+    *detail = detail::Win32Text("写截图失败", ::GetLastError());
+  }
+  return ok;
+}
+
+// 打字之前先把口令框清空。
+//
+// 为什么：上一次尝试留下的字符如果还在框里，这次再打就是「旧字符 + 新口令」→ 必然
+// wrong_password。用户手动打字能成功，很可能正是因为他手动清过。
+// 用 24 次 Backspace 而不是 Ctrl+A + Delete：Backspace 在任何输入控件上都有效，
+// 不依赖「全选」语义。
+bool ClearCredentialBox(std::string* detail) {
+  INPUT pair[2]{};
+  pair[0].type = INPUT_KEYBOARD;
+  pair[0].ki.wVk = VK_BACK;
+  pair[1] = pair[0];
+  pair[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  for (int index = 0; index < 24; ++index) {
+    if (!SendInputs(pair, 2)) {
+      if (detail != nullptr) {
+        *detail = detail::Win32Text("SendInput(清空口令框) 未生效", ::GetLastError());
+      }
+      return false;
+    }
+    ::Sleep(10);
+  }
+  return true;
+}
+
+// 扫描码注入：与用户手动敲键盘逐字节等价（见 kTypeCharIntervalMs 上方的现场对照）。
+bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* detail) {
+  for (const KeyStroke& stroke : strokes) {
+    INPUT inputs[4]{};
+    UINT count = 0;
+    if (stroke.shift) {
+      inputs[count].type = INPUT_KEYBOARD;
+      inputs[count].ki.wVk = VK_LSHIFT;
+      ++count;
+    }
+    // 键本身：wVk 留空 + KEYEVENTF_SCANCODE，系统按布局翻成字符（与物理键盘同一条路）。
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wScan = stroke.scan;
+    inputs[count].ki.dwFlags = KEYEVENTF_SCANCODE;
+    ++count;
+    inputs[count] = inputs[count - 1];
+    inputs[count].ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+    ++count;
+    if (stroke.shift) {
+      inputs[count].type = INPUT_KEYBOARD;
+      inputs[count].ki.wVk = VK_LSHIFT;
+      inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
+      ++count;
+    }
+    if (!SendInputs(inputs, count)) {
+      *detail = detail::Win32Text("SendInput(口令扫描码) 未生效", ::GetLastError());
+      return false;
+    }
+    ::Sleep(kTypeCharIntervalMs);
+  }
+  return true;
+}
+
+// 兜底通道：直接送码点，绕开布局。只用于「布局里打不出来」与「扫描码打进去框里没反应」。
+bool TypePasswordUnicode(std::wstring_view wide, std::string* detail) {
+  const auto units = static_cast<int>(wide.size());
+  for (int index = 0; index < units; ++index) {
+    INPUT pair[2]{};
+    pair[0].type = INPUT_KEYBOARD;
+    pair[0].ki.wVk = 0;
+    pair[0].ki.wScan = static_cast<WORD>(wide[static_cast<std::size_t>(index)]);
+    pair[0].ki.dwFlags = KEYEVENTF_UNICODE;
+    pair[1] = pair[0];
+    pair[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    if (!SendInputs(pair, 2)) {
+      *detail = detail::Win32Text("SendInput(口令) 未生效", ::GetLastError());
+      return false;
+    }
+    ::Sleep(kTypeCharIntervalMs);
+  }
+  return true;
+}
+
+// 口令注入的唯一入口：转换 → 选通道 → 清零。
+// 清零放在这里而不是各通道里，是为了「任何一条通道返回失败时缓冲也一定被清」。
+// `force_unicode` 只给「扫描码打进去框里没反应」的兜底用（见 Type 步骤的像素判据）。
+bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::string* detail) {
   std::vector<wchar_t> wide;
   if (!detail::Utf8ToWide(utf8, &wide)) {
     *detail = "口令不是合法 UTF-8";
     return false;
   }
-  const auto units = static_cast<int>(wide.size());
-  INPUT batch[kInputBatch]{};
-  UINT count = 0;
-  for (int index = 0; index < units; ++index) {
-    batch[count].type = INPUT_KEYBOARD;
-    batch[count].ki.wVk = 0;
-    batch[count].ki.wScan = static_cast<WORD>(wide[static_cast<std::size_t>(index)]);
-    batch[count].ki.dwFlags = KEYEVENTF_UNICODE;
-    ++count;
-    batch[count] = batch[count - 1];
-    batch[count].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-    ++count;
-    if (count + 2 > kInputBatch) {
-      if (!SendInputs(batch, count)) {
-        Zeroize(wide.data(), wide.size() * sizeof(wchar_t));
-        *detail = detail::Win32Text("SendInput(口令) 未生效", ::GetLastError());
-        return false;
-      }
-      count = 0;
-    }
-  }
+  std::vector<KeyStroke> strokes;
+  const std::wstring_view units(wide.data(), wide.size());
+  const bool typable = !force_unicode && PlanScancodeStrokes(units, layout, &strokes);
+  const bool ok =
+      typable ? SendScancodeStrokes(strokes, detail) : TypePasswordUnicode(units, detail);
   Zeroize(wide.data(), wide.size() * sizeof(wchar_t));
-  if (count > 0 && !SendInputs(batch, count)) {
-    *detail = detail::Win32Text("SendInput(口令尾部) 未生效", ::GetLastError());
-    return false;
-  }
-  return true;
+  return ok;
 }
 
 }  // namespace
@@ -194,6 +566,13 @@ int RunUnlockHelper(int session_id) {
   if (!ReadPasswordFromStdin(&password)) {
     LogHelper(session_id, "口令读取失败");
     return kExitInternal;
+  }
+  // 口令在每一跳的「长度 + 指纹」：现场「手动打字能解锁、解锁按钮报密码错误」说明
+  // 注入这条路上某一跳把字符串弄坏了。五跳的 len 与 sha8 必须完全一致。
+  {
+    // 明文只交给 SecretFingerprint，日志语句里只剩长度与指纹（见那个头文件的理由）。
+    const std::string hop = session::SecretFingerprint(password);
+    LogHelper(session_id, "pwd_hop=helper " + hop);
   }
   // 口令在这个函数里只存在于 password 这一个变量；任何出口都必须先清零。
   struct Guard {
@@ -256,40 +635,126 @@ int RunUnlockHelper(int session_id) {
   // 「没有密码输入框」。所以唤醒键必须在**切桌面之后**发 —— 旧代码把它放在切桌面之前、
   // 发在 Default 桌面上，那一下既唤不出口令框（用户实测物理按键也无反应），
   // 又是在往一个读不出是谁的前台上注入按键。
+  // 窗口树必须在**注入助手**里打：它是唯一确定在安全桌面上的进程（共享助手会跟去
+  // Default，那时打出来的是普通桌面的窗口）。LogonUI 的密码框是 DirectUI 自绘，
+  // UIA 必然全不命中 —— 这张表是定位密码框、决定点哪里的唯一依据。
+  {
+    const HWND logonui = FindLogonUIWindow();
+    LogHelper(session_id, "logonui_window found=" + std::string(logonui != nullptr ? "1" : "0"));
+    ::SetLastError(0);
+    LogHelper(session_id, "child_enum begin hwnd=" + std::to_string(reinterpret_cast<std::uintptr_t>(logonui)));
+    const std::vector<WindowInfo> children = EnumerateChildWindows(logonui, 32);
+    LogHelper(session_id, "child_enum end count=" + std::to_string(children.size()) +
+                              " err=" + std::to_string(::GetLastError()));
+    for (const WindowInfo& window : children) {
+      LogHelper(session_id, "logonui_child " + DescribeWindow(window));
+    }
+    // 子窗口一条都没有时枚举**顶层**窗口：登录界面的密码框可能是独立顶层窗口
+    // （XAML 岛），不是 LogonUI 窗口的子窗口（2026-12-21 窗口 7g 实测 count=0）。
+    if (children.empty()) {
+      const std::vector<WindowInfo> tops = EnumerateTopLevelWindows(48);
+      LogHelper(session_id, "desktop_window count=" + std::to_string(tops.size()));
+      for (const WindowInfo& window : tops) {
+        LogHelper(session_id, "desktop_window " + DescribeWindow(window));
+      }
+    }
+  }
+
   std::string detail;
+  HWND credential = nullptr;
   for (const UnlockStep step : PlanUnlockSteps()) {
     switch (step) {
-      case UnlockStep::Wake:
+      case UnlockStep::Activate: {
+        // 安全桌面上 GetForegroundWindow 返回空，SendInput 没有落点：先把 LogonUI 的
+        // 登录窗口激活，后面的 Wake/Type 才有地方可落。
+        std::string scan_detail;
+        const bool found = WaitForCredentialWindow(0, &credential, &scan_detail);
+        std::string activate_detail;
+        const bool activated = found && ActivateCredentialWindow(credential, &activate_detail);
+        LogHelper(session_id, "凭据面激活 ok=" + std::string(activated ? "1" : "0") +
+                                  " found=" + std::string(found ? "1" : "0") +
+                                  (activated ? std::string()
+                                             : " " + (found ? activate_detail : scan_detail)));
+        // 激活失败不中止：Wake 仍可能把幕布掀开，打字仍可能落到某个窗口上。
+        break;
+      }
+      case UnlockStep::Wake: {
         if (!TapEnter(&detail)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
         }
         ::Sleep(kWakeSettleMs);
+        // 幕布掀开之后再点一下凭据面中央：Activate 只保证窗口被激活，不保证**口令框**
+        // 拿到键盘焦点。用户手动操作时也是「点一下才出密码框」。
+        std::string click_detail;
+        const bool clicked = ClickCredentialCenter(credential, &click_detail);
+        LogHelper(session_id, "凭据面点击 ok=" + std::string(clicked ? "1" : "0") +
+                                  (clicked ? std::string() : " " + click_detail));
+        ::Sleep(kWakeSettleMs);
         break;
+      }
 
-      case UnlockStep::Type:
-        if (!TypePassword(password, &detail)) {
+      case UnlockStep::Type: {
+        std::string clear_detail;
+        const bool cleared = ClearCredentialBox(&clear_detail);
+        LogHelper(session_id, std::string("口令框清空 ok=") + (cleared ? "1" : "0") +
+                                  (cleared ? std::string() : " " + clear_detail));
+        // 焦点不在凭据面里时先补一次点击：字符落在焦点窗口上，焦点错位时框里一个都不会有。
+        if (!CredentialHasFocus(credential)) {
+          std::string refocus_detail;
+          const bool refocused = ClickCredentialCenter(credential, &refocus_detail);
+          LogHelper(session_id, "口令框焦点 补点击=" + std::string(refocused ? "1" : "0") +
+                                    (refocused ? std::string() : " " + refocus_detail));
+          ::Sleep(kWakeSettleMs);
+        }
+        LogHelper(session_id, "口令框焦点 in_credential=" +
+                                  std::string(CredentialHasFocus(credential) ? "1" : "0"));
+        BoxProbe probe;
+        probe.Capture(credential);
+        const HKL layout = CredentialLayout(credential);
+        if (!TypePassword(password, layout, /*force_unicode=*/false, &detail)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
         }
+        int changed = 0;
+        const bool landed = probe.Changed(&changed);
+        LogHelper(session_id, "口令注入 path=scancode landed=" + std::string(landed ? "1" : "0") +
+                                  " changed_px=" + std::to_string(changed) +
+                                  " probe=" + std::string(probe.ready ? "1" : "0"));
+        // 框里一个像素都没变 = 这条通道的字符没进框（DirectUI 自绘的框可能不认 VK_PACKET）。
+        // 清空后换 UNICODE 再打一遍：两条通道的差别只有「框认不认 VK_PACKET」这一条。
+        if (probe.ready && !landed) {
+          std::string retry_clear;
+          (void)ClearCredentialBox(&retry_clear);
+          if (!TypePassword(password, layout, /*force_unicode=*/true, &detail)) {
+            LogHelper(session_id, detail);
+            ::CloseDesktop(desktop);
+            return kExitUnavailable;
+          }
+          int retry_changed = 0;
+          const bool retry_landed = probe.Changed(&retry_changed);
+          LogHelper(session_id, "口令注入 path=unicode landed=" +
+                                    std::string(retry_landed ? "1" : "0") +
+                                    " changed_px=" + std::to_string(retry_changed));
+        }
         break;
-      case UnlockStep::ReadCredentialText: {
-        // 只记长度、不记内容：长度 0 = 字符没进框，>0 = 进了框（此时仍锁就是口令被拒）。
-        // **纯观测，不 gate**：UIA 在安全桌面上定位不到控件是常态（窗口 4 实测三级全不命中），
-        // 拿它当闸门就等于让功能整条不可用。这里只扫一次（timeout=0），扫不到就报 unknown。
-        unsigned long text_length = 0;
-        std::string read_detail;
-        HWND credential = nullptr;
-        std::string scan_detail;
-        (void)WaitForCredentialWindow(0, &credential, &scan_detail);
-        const bool read = ReadCredentialTextLength(credential, &text_length, &read_detail);
-        const CredentialTextVerdict verdict =
-            InterpretCredentialTextLength(read, text_length);
-        LogHelper(session_id, "口令框回读 len=" + std::to_string(read ? text_length : 0UL) +
-                                  " verdict=" + CredentialTextVerdictName(verdict) +
-                                  (read ? std::string() : " " + read_detail));
+      }
+      case UnlockStep::CaptureEvidence: {
+        // 打完字之后把安全桌面采一帧存盘：这张图直接回答「密码框里有几个点」。
+        // UIA 回读已删除 —— LogonUI 的密码框是 DirectUI 自绘，UIA 必然读不到，
+        // 留着只会让 `len=0 verdict=unknown` 继续误导判断。
+        EnsureEvidenceDirectory();
+        char shot_path[160];
+        std::snprintf(shot_path, sizeof(shot_path),
+                      "D:\\tmp\\NYCD-326\\unlock-typed-%d-%llu.bmp", session_id,
+                      static_cast<unsigned long long>(::GetTickCount64()));
+        std::string shot_detail;
+        const bool saved = SaveSecureDesktopFrame(shot_path, &shot_detail);
+        LogHelper(session_id, std::string("unlock_typed shot=") +
+                                  (saved ? shot_path : std::string("-")) +
+                                  (saved ? std::string() : " " + shot_detail));
         break;
       }
       case UnlockStep::Submit:

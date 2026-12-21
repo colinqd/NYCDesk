@@ -251,31 +251,21 @@ WinInput::~WinInput() {
   (void)status;
 }
 
-// 注入环境闸门（2026-11-30 事故后定）：Windows 平台层的**任何**注入都必须显式 NYCDESK_ALLOW_INJECT=1。
+// 这里**不再**有环境闸门（2026-12-21 删除）。
 //
-// 为什么闸门放在这个最底层函数：host、各测试夹具、将来任何调用方都从这一点过；放在 CLI 层
-// 只保护一条入口，而事故恰恰是「我以为那个入口没开注入」。事故经过：本机跑压测时宿主带着
-// 真实注入后端起来，客户端发的一条输入落进了用户当时的焦点窗口（Chrome），他看到屏幕上
-// 自己冒出一个 a。压测不该有注入能力。
+// 2026-11-30 事故后这里加过一道 `NYCDESK_ALLOW_INJECT=1`：本机跑压测时宿主带着真实注入
+// 后端起来，客户端发来的一条输入落进了用户当时的焦点窗口。但闸门加错了层 —— 它挡的是
+// **产品**（用户 2026-12-10 明令「输入默认开启，不设关闭选项」），而事故的形态是
+// 「测试/压测不该有注入能力」。2026-12-21 现场：手动起宿主忘了给这个环境变量，宿主只打
+// 一行 `input_injection=gated` 就静默失效，客户端毫无提示，用户以为「点了没反应」。
 //
-// 判定本身在 common（`session::AllowInjectEnv`）：这里只调用它，不另写一份判断。
-// 宿主与客户端的回放路径 2026-12-01 起不再判它（只认 --allow-input）；客户端那条
-// `--input-selftest` 也同一天整条删除（它才是往真实前台窗口打 `A` 的入口）。
+// 现在产品开关只有宿主那一个 `--allow-input`（反方向 `--no-input`），平台层不再另设开关；
+// 「测试不许注入」由「测试不构造 WinInput」保证 —— 唯一构造它的 `inject_gate_test` 随闸门
+// 一起删掉了，而不是留一个默认关着的坏路径。
 
 Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
   if (inputs == nullptr || count == 0) {
     return Status::InvalidArgument;
-  }
-  if (!nycdesk::session::AllowInjectEnv()) {
-    // 只报一次：注入热路径上逐次刷屏会把真正的首因埋掉。
-    static bool reported = false;
-    if (!reported) {
-      reported = true;
-      std::fprintf(stderr,
-                   "input_injection=gated reason=no-allow-inject-env（需要 NYCDESK_ALLOW_INJECT=1）\n");
-      std::fflush(stderr);
-    }
-    return Status::NotSupported;
   }
   // 诊断关闭时只多一次静态 bool 判断：这条路径是输入热路径，不能为了日志改变行为。
   const bool diag = DiagEnabled();

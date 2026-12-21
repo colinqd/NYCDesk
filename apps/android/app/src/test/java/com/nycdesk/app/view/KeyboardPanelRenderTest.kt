@@ -287,6 +287,22 @@ class KeyboardPanelRenderTest {
         assertTrue("至少要能显示一行", s.panel.field.minLines >= 1)
     }
 
+    @Test
+    fun `输入框不接受输入法改写`() {
+        // 草稿就是发出去的东西：输入法一旦能组合/纠错，用户看到的和远端收到的就不是一回事
+        // （2026-12-21：撇号分词符 + 重复字符落进 Notepad）。
+        val s = stage()
+        assertEquals(
+            "没有 TYPE_TEXT_VARIATION_VISIBLE_PASSWORD，输入法会做组合与纠错",
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            s.panel.field.inputType and InputType.TYPE_MASK_VARIATION,
+        )
+        assertNotEquals(
+            "没有 TYPE_TEXT_FLAG_NO_SUGGESTIONS，输入法会给候选并改写草稿",
+            0, s.panel.field.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+        )
+    }
+
     // ---------- 用例①：编辑期零发送 ----------
 
     @Test

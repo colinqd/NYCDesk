@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b94c95c5140dbe41",
-          "value": 28273,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "a9a44f83ca3316fa",
+          "value": 28370,
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "abs_headroom": {
-          "digest": "af5422f824076084",
-          "value": 821,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "85e36899399df701",
+          "value": 926,
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3043ecda6527753f",
-          "value": 27452,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "a0dd1fd098247275",
+          "value": 27444,
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "files": {
-          "digest": "b01672c37b296eaf",
-          "value": 1327,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "7ba7d31bfa1ed863",
+          "value": 1331,
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d453faa66c2132ca",
-          "value": "51def6e03cfa8ed1941150df2455e5c2761b9f7593fc816fece8961a95e88c80",
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "0fc45d6d4f469862",
+          "value": "cbb27743590efcd8d73b68cd679f387a0278638c6ac4ecc290e4ad4651ad4d18",
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "805c195ec935c4d0",
-          "value": 1884893,
-          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
+          "digest": "1086bb1ba86047e8",
+          "value": 1891305,
+          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

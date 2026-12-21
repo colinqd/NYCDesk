@@ -785,16 +785,6 @@ target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
 
-# 注入闸门（2026-11-30 事故后）：没开 NYCDESK_ALLOW_INJECT 时，键盘/文本/鼠标三条路径
-# 必须一律返回 NotSupported，且**一个事件都不发**（闸门在 Send() 第一行，所以这份用例
-# 永远不会碰到真实投递）。环境里已经开闸时以 77 退出 = Skipped，绝不在开了闸的桌面上跑。
-add_executable(inject_gate_test tests/inject_gate_test.cpp)
-target_include_directories(inject_gate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
-target_compile_options(inject_gate_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(inject_gate_test PRIVATE nycdesk_win_media user32)
-add_test(NAME inject_gate COMMAND inject_gate_test)
-set_tests_properties(inject_gate PROPERTIES SKIP_RETURN_CODE 77)
-
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
 # 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：
 # 这样「DACL 是 secure_file 设的」这条被测性质与产品代码是同一份实现。
@@ -851,7 +841,7 @@ target_link_libraries(session_control_win_test PRIVATE nycdesk_win_media user32 
 add_test(NAME session_control_win COMMAND session_control_win_test)
 # 用例里用 77 表示「本机无法独立观测锁状态」。没有这一行，ctest 会把 77 当失败；
 # 而退出 0 会让「没判」显示成 Passed —— 两种都是假结论，所以这里显式登记退出码
-# （与 inject_gate 同一套约定）。
+# （与 local_input 同一套约定）。
 set_tests_properties(session_control_win PROPERTIES SKIP_RETURN_CODE 77)
 # 滚轮两轴的符号换算（纯 constexpr，不碰设备）
 # ---------------------------------------------------------------------------
@@ -882,7 +872,7 @@ target_link_libraries(d3d_scale_test PRIVATE nycdesk_win_media d3d11 dxgi)
 add_test(NAME d3d_scale COMMAND d3d_scale_test)
 # 用例在「拿不到 D3D11 设备」时以 77 退出（探测见 d3d_scale_test.cpp 的 BuildScene）。
 # 没有这一行，ctest 把 77 当失败 —— CI 的 windows runner 没有显卡，2026-12-10 实测
-# 这条就这么判红过一次（31 - d3d_scale Failed）。与 inject_gate / session_control_win 同一套约定。
+# 这条就这么判红过一次（31 - d3d_scale Failed）。与 local_input / session_control_win 同一套约定。
 set_tests_properties(d3d_scale PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -142,6 +143,21 @@ class SessionGuardSink : public RequestHandler::Sink {
   int target_session_;
 };
 
+// 进程级 sink：锁屏共享与注入槽必须比**连接**活得久（见 HandleConnection 里的理由）。
+// 服务同一时刻只服务一个会话，所以按 session_id 复用一份；会话变了就重建。
+std::mutex g_sink_mutex;
+std::unique_ptr<RequestHandler::Sink> g_process_sink;
+int g_process_sink_session = -1;
+
+RequestHandler::Sink* AcquireProcessSink(int session_id) {
+  std::lock_guard<std::mutex> lock(g_sink_mutex);
+  if (g_process_sink == nullptr || g_process_sink_session != session_id) {
+    g_process_sink = CreateSystemInputSink(session_id);
+    g_process_sink_session = session_id;
+  }
+  return g_process_sink.get();
+}
+
 // 一条连接的生命周期：先认人，再读密钥，再谈消息。任何一步不成立都直接断开，
 // 且**不告诉对端是哪一步**（防探测）。
 void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options) {
@@ -159,11 +175,16 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
     LogLine(std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + key_path);
     return;
   }
-  std::unique_ptr<RequestHandler::Sink> inner = CreateSystemInputSink(session_id);
-  SessionGuardSink sink(inner.get(), CurrentProcessSession() == session_id,
+  // sink 是**进程级**的，不是连接级：锁屏共享的生命周期属于会话，不属于某一条管道连接。
+  //
+  // 2026-12-21 现场：宿主 `lock_screen share=on` 之后 199ms 助手就收到停止信号退出，而宿主
+  // 侧没有任何 `share=lost`/`share=off`。原因是宿主拿到 token 就关掉了管道，HandleConnection
+  // 返回，连接级 sink 析构 → `~SystemLockScreenHost` → SetEvent(stop) → 助手退出。
+  // 共享改由宿主显式 StopLockScreen 收掉；宿主崩溃时由助手自己的宿主心跳超时兜底
+  // （`宿主心跳消失，退出`），所以「没人读的采集进程活到解锁」那条事故仍然有防线。
+  RequestHandler::Sink* inner = AcquireProcessSink(session_id);
+  SessionGuardSink sink(inner, CurrentProcessSession() == session_id,
                         CurrentProcessSession(), session_id);
-  // 连接断开（宿主崩溃/解锁/退出）时必须收掉这条连接起的共享段与 SYSTEM 助手：
-  // 一个没人读的锁屏采集进程会一直 BitBlt 到会话解锁，属于「取证工具活过取证动作」那类事故。
   struct SinkShutdown {
     RequestHandler::Sink* sink;
     ~SinkShutdown() {

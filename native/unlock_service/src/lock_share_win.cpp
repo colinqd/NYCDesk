@@ -11,9 +11,12 @@
 
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
+#include "nycdesk/unlock/lock_stop_event_win.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
+
+#include <cstdio>
 #include <sddl.h>
 
 #include <algorithm>
@@ -143,7 +146,7 @@ SystemLockScreenHost::SystemLockScreenHost() : impl_(new Impl()) {}
 
 SystemLockScreenHost::~SystemLockScreenHost() {
   std::string ignored;
-  Stop(&ignored);
+  StopWithReason("destructor", &ignored);
 }
 
 bool SystemLockScreenHost::active() const noexcept { return impl_ != nullptr && impl_->active; }
@@ -165,7 +168,7 @@ Status SystemLockScreenHost::Start(int session_id, const LockScreenStart& target
   }
   if (impl_->active) {
     std::string ignored;
-    Stop(&ignored);
+    StopWithReason("restart", &ignored);
   }
   impl_->session_id = session_id;
   impl_->max_width = std::min<std::uint32_t>(target.width, kLockCaptureMaxWidth);
@@ -197,6 +200,9 @@ Status SystemLockScreenHost::Start(int session_id, const LockScreenStart& target
   }
   LockScreenHelperOptions options;
   options.session_id = session_id;
+  // 起助手之前把「停止」事件清回未置位：它是手动复位的命名事件，上一轮 Stop 置位之后
+  // 会**永远保持置位**，新助手第一拍就会看到它并立刻退出（2026-12-21 的根因）。
+  (void)ResetLockShareStopEvent(impl_->stop_event);
   options.token = impl_->token;
   options.target = target;
   const HelperLaunch plan =
@@ -221,13 +227,22 @@ Status SystemLockScreenHost::Start(int session_id, const LockScreenStart& target
   }
   impl_->active = true;
   *token = impl_->token;
+  std::fprintf(stderr, "lock_share start token=%.8s helper_pid=%lu\n", impl_->token.c_str(),
+               static_cast<unsigned long>(impl_->helper.dwProcessId));
+  std::fflush(stderr);
   return Status::Ok;
 }
 
-Status SystemLockScreenHost::Stop(std::string* detail) {
+Status SystemLockScreenHost::Stop(std::string* detail) { return StopWithReason("api", detail); }
+
+Status SystemLockScreenHost::StopWithReason(const char* why, std::string* detail) {
   if (impl_ == nullptr || !impl_->active) {
     return Status::Ok;
   }
+  // 谁杀的：这一行是 2026-12-21「助手 199ms 后自杀」唯一能指认凶手的东西。
+  std::fprintf(stderr, "lock_share stop why=%s token=%.8s active=%d\n",
+               why != nullptr ? why : "?", impl_->token.c_str(), impl_->active ? 1 : 0);
+  std::fflush(stderr);
   if (impl_->stop_event != nullptr) {
     ::SetEvent(impl_->stop_event);
   }
@@ -237,6 +252,9 @@ Status SystemLockScreenHost::Stop(std::string* detail) {
       ::TerminateProcess(impl_->helper.hProcess, 1);
     }
   }
+  // 助手已经退出：把事件清回未置位，别把「停止」信号留给下一轮 Start。
+  // 与 StartImpl 里那次 reset 是两道保险，任何一条单独成立都不会再出现「新助手自杀」。
+  (void)ResetLockShareStopEvent(impl_->stop_event);
   CloseHandles(impl_.get());
   return Status::Ok;
 }
