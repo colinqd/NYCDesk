@@ -493,99 +493,240 @@ bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string
   return false;
 }
 
-bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
-  if (credential == nullptr || length == nullptr) {
-    return false;
-  }
-  // 现代登录界面是 XAML：口令框不是 HWND 编辑框，WM_GETTEXTLENGTH 拿不到东西，
-  // 只有 UIA 的 ValuePattern 能读到它。读到的文本**立刻清零**，日志里只留长度。
-  const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  if (FAILED(com)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("CoInitializeEx 失败", static_cast<DWORD>(com));
-    }
-    return false;
-  }
-  struct ComGuard {
-    ~ComGuard() { ::CoUninitialize(); }
-  } com_guard;
+namespace {
 
-  IUIAutomation* automation = nullptr;
-  HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                  __uuidof(IUIAutomation), reinterpret_cast<void**>(&automation));
-  if (FAILED(hr) || automation == nullptr) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("CoCreateInstance(CUIAutomation) 失败", static_cast<DWORD>(hr));
-    }
-    return false;
+// COM 的 RAII：口令框回读与聚焦都要走 UIA，两条路径共用这一套，免得各自写一遍
+// CoInitializeEx/CoUninitialize 与 Release 配对（漏一个就是进程级泄漏）。
+struct ComScope {
+  bool ok{false};
+  HRESULT hr{S_OK};
+  ComScope() {
+    hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ok = SUCCEEDED(hr);
   }
-  struct AutomationGuard {
-    IUIAutomation* value;
-    ~AutomationGuard() { value->Release(); }
-  } automation_guard{automation};
+  ~ComScope() {
+    if (ok) {
+      ::CoUninitialize();
+    }
+  }
+  ComScope(const ComScope&) = delete;
+  ComScope& operator=(const ComScope&) = delete;
+};
 
-  IUIAutomationElement* root = nullptr;
-  hr = automation->ElementFromHandle(credential, &root);
-  if (FAILED(hr) || root == nullptr) {
+template <typename T>
+struct ComPtr {
+  T* value{nullptr};
+  ~ComPtr() {
+    if (value != nullptr) {
+      value->Release();
+    }
+  }
+  ComPtr() = default;
+  ComPtr(const ComPtr&) = delete;
+  ComPtr& operator=(const ComPtr&) = delete;
+  T** out() { return &value; }
+};
+
+// 把一个 UIA 元素读成候选。读不到的属性按「不具备」处理 —— 定位器宁可少一个加分项，
+// 也不要因为某个属性不支持就整条放弃（那正是 IsPassword 单判据的病）。
+void FillCandidate(IUIAutomationElement* element, CredentialEditCandidate* candidate) {
+  BOOL flag = FALSE;
+  if (SUCCEEDED(element->get_CurrentIsEnabled(&flag))) {
+    candidate->enabled = flag != FALSE;
+  }
+  flag = FALSE;
+  if (SUCCEEDED(element->get_CurrentIsOffscreen(&flag))) {
+    candidate->offscreen = flag != FALSE;
+  }
+  flag = FALSE;
+  if (SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&flag))) {
+    candidate->keyboard_focusable = flag != FALSE;
+  }
+  flag = FALSE;
+  if (SUCCEEDED(element->get_CurrentHasKeyboardFocus(&flag))) {
+    candidate->focused = flag != FALSE;
+  }
+  flag = FALSE;
+  if (SUCCEEDED(element->get_CurrentIsPassword(&flag))) {
+    candidate->is_password = flag != FALSE;
+  }
+  IUIAutomationValuePattern* pattern = nullptr;
+  const HRESULT hr = element->GetCurrentPatternAs(
+      UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(&pattern));
+  candidate->has_value_pattern = SUCCEEDED(hr) && pattern != nullptr;
+  if (pattern != nullptr) {
+    pattern->Release();
+  }
+}
+
+// 在凭据面里定位口令框。三级退让，因为「凭据面窗口在」不等于「UIA 树里有 IsPassword」：
+//   1. IsPassword 的后代（最准，但 2026-12-21 窗口 4 实测没命中）；
+//   2. ControlType=Edit 的后代里按 ChooseCredentialEdit 排序（可编辑 + 可聚焦）；
+//   3. 当前有焦点的元素（键盘输入真的会落到它身上，这是打字需要的最后一条性质）。
+// 成功时 *out 带一个已 AddRef 的元素，调用方负责 Release。
+bool LocateCredentialEdit(IUIAutomation* automation, HWND credential, IUIAutomationElement** out,
+                          std::string* detail) {
+  *out = nullptr;
+  ComPtr<IUIAutomationElement> root;
+  HRESULT hr = automation->ElementFromHandle(credential, root.out());
+  if (FAILED(hr) || root.value == nullptr) {
     if (detail != nullptr) {
       *detail = detail::Win32Text("UIA ElementFromHandle 失败", static_cast<DWORD>(hr));
     }
     return false;
   }
-  struct ElementGuard {
-    IUIAutomationElement* value;
-    ~ElementGuard() { value->Release(); }
-  } root_guard{root};
 
   VARIANT want{};
   ::VariantInit(&want);
   want.vt = VT_BOOL;
   want.boolVal = VARIANT_TRUE;
-  IUIAutomationCondition* password_condition = nullptr;
-  hr = automation->CreatePropertyCondition(UIA_IsPasswordPropertyId, want, &password_condition);
-  if (FAILED(hr) || password_condition == nullptr) {
+  ComPtr<IUIAutomationCondition> password_condition;
+  hr = automation->CreatePropertyCondition(UIA_IsPasswordPropertyId, want,
+                                           password_condition.out());
+  if (SUCCEEDED(hr) && password_condition.value != nullptr) {
+    ComPtr<IUIAutomationElement> box;
+    hr = root.value->FindFirst(TreeScope_Descendants, password_condition.value, box.out());
+    if (SUCCEEDED(hr) && box.value != nullptr) {
+      *out = box.value;
+      box.value = nullptr;  // 所有权交给调用方
+      return true;
+    }
+  }
+
+  VARIANT edit_want{};
+  ::VariantInit(&edit_want);
+  edit_want.vt = VT_I4;
+  edit_want.lVal = UIA_EditControlTypeId;
+  ComPtr<IUIAutomationCondition> edit_condition;
+  hr = automation->CreatePropertyCondition(UIA_ControlTypePropertyId, edit_want,
+                                           edit_condition.out());
+  if (SUCCEEDED(hr) && edit_condition.value != nullptr) {
+    ComPtr<IUIAutomationElementArray> array;
+    hr = root.value->FindAll(TreeScope_Descendants, edit_condition.value, array.out());
+    int count = 0;
+    if (SUCCEEDED(hr) && array.value != nullptr && SUCCEEDED(array.value->get_Length(&count)) &&
+        count > 0) {
+      std::vector<IUIAutomationElement*> elements(static_cast<std::size_t>(count), nullptr);
+      std::vector<CredentialEditCandidate> candidates(static_cast<std::size_t>(count));
+      for (int i = 0; i < count; ++i) {
+        IUIAutomationElement* element = nullptr;
+        if (FAILED(array.value->GetElement(i, &element))) {
+          continue;
+        }
+        elements[static_cast<std::size_t>(i)] = element;
+        FillCandidate(element, &candidates[static_cast<std::size_t>(i)]);
+      }
+      const int chosen = ChooseCredentialEdit(candidates.data(), candidates.size());
+      for (int i = 0; i < count; ++i) {
+        IUIAutomationElement* element = elements[static_cast<std::size_t>(i)];
+        if (element == nullptr) {
+          continue;
+        }
+        if (i == chosen) {
+          *out = element;  // 所有权交给调用方
+        } else {
+          element->Release();
+        }
+      }
+      if (*out != nullptr) {
+        return true;
+      }
+    }
+  }
+
+  // 最后一条：当前有焦点的元素。它可能不在凭据面窗口的子树里（XAML 岛是独立 HWND），
+  // 但「有焦点」本身就是「键盘输入会落到这里」的证据。
+  ComPtr<IUIAutomationElement> focused;
+  hr = automation->GetFocusedElement(focused.out());
+  if (SUCCEEDED(hr) && focused.value != nullptr) {
+    CredentialEditCandidate candidate;
+    FillCandidate(focused.value, &candidate);
+    if (candidate.enabled && !candidate.offscreen && candidate.has_value_pattern) {
+      *out = focused.value;
+      focused.value = nullptr;
+      return true;
+    }
+  }
+
+  if (detail != nullptr) {
+    *detail = "UIA 在凭据面里定位不到口令框（IsPassword / Edit / 焦点元素三级都没命中）";
+  }
+  return false;
+}
+
+// 打开 UIA 并定位口令框。两条对外路径（聚焦、回读）共用，避免各写一份 COM 初始化。
+bool OpenCredentialEdit(HWND credential, ComScope* com, ComPtr<IUIAutomation>* automation,
+                        IUIAutomationElement** box, std::string* detail) {
+  if (credential == nullptr) {
     if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA CreatePropertyCondition 失败", static_cast<DWORD>(hr));
+      *detail = "凭据面窗口句柄为空";
     }
     return false;
   }
-  struct ConditionGuard {
-    IUIAutomationCondition* value;
-    ~ConditionGuard() { value->Release(); }
-  } condition_guard{password_condition};
-
-  IUIAutomationElement* box = nullptr;
-  hr = root->FindFirst(TreeScope_Descendants, password_condition, &box);
-  if (FAILED(hr) || box == nullptr) {
+  if (!com->ok) {
     if (detail != nullptr) {
-      *detail = "UIA 在凭据面里找不到口令框（IsPassword）";
+      *detail = detail::Win32Text("CoInitializeEx 失败", static_cast<DWORD>(com->hr));
     }
     return false;
   }
-  struct BoxGuard {
-    IUIAutomationElement* value;
-    ~BoxGuard() { value->Release(); }
-  } box_guard{box};
+  const HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                        __uuidof(IUIAutomation),
+                                        reinterpret_cast<void**>(automation->out()));
+  if (FAILED(hr) || automation->value == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("CoCreateInstance(CUIAutomation) 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  return LocateCredentialEdit(automation->value, credential, box, detail);
+}
 
-  IUIAutomationValuePattern* value_pattern = nullptr;
-  hr = box->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern),
-                                reinterpret_cast<void**>(&value_pattern));
-  if (FAILED(hr) || value_pattern == nullptr) {
+}  // namespace
+
+bool FocusCredentialEdit(HWND credential, std::string* detail) {
+  ComScope com;
+  ComPtr<IUIAutomation> automation;
+  ComPtr<IUIAutomationElement> box;
+  if (!OpenCredentialEdit(credential, &com, &automation, box.out(), detail)) {
+    return false;
+  }
+  const HRESULT hr = box.value->SetFocus();
+  if (FAILED(hr)) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("UIA SetFocus 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  return true;
+}
+
+bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
+  if (length == nullptr) {
+    return false;
+  }
+  // 现代登录界面是 XAML：口令框不是 HWND 编辑框，WM_GETTEXTLENGTH 拿不到东西，
+  // 只有 UIA 的 ValuePattern 能读到它。读到的文本**立刻清零**，日志里只留长度。
+  ComScope com;
+  ComPtr<IUIAutomation> automation;
+  ComPtr<IUIAutomationElement> box;
+  if (!OpenCredentialEdit(credential, &com, &automation, box.out(), detail)) {
+    return false;
+  }
+  ComPtr<IUIAutomationValuePattern> value_pattern;
+  const HRESULT hr = box.value->GetCurrentPatternAs(
+      UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern),
+      reinterpret_cast<void**>(value_pattern.out()));
+  if (FAILED(hr) || value_pattern.value == nullptr) {
     if (detail != nullptr) {
       *detail = detail::Win32Text("UIA 口令框没有 ValuePattern", static_cast<DWORD>(hr));
     }
     return false;
   }
-  struct PatternGuard {
-    IUIAutomationValuePattern* value;
-    ~PatternGuard() { value->Release(); }
-  } pattern_guard{value_pattern};
-
   BSTR text = nullptr;
-  hr = value_pattern->get_CurrentValue(&text);
-  if (FAILED(hr)) {
+  const HRESULT read = value_pattern.value->get_CurrentValue(&text);
+  if (FAILED(read)) {
     if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA get_CurrentValue 失败", static_cast<DWORD>(hr));
+      *detail = detail::Win32Text("UIA get_CurrentValue 失败", static_cast<DWORD>(read));
     }
     return false;
   }

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "55bbb7e09f469569",
-          "value": 27866,
-          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
+          "digest": "610c08c386a2fd3d",
+          "value": 27890,
+          "why": "NYCD-326 第六批：口令框定位三级退让（IsPassword/Edit/焦点元素）+ 聚焦步骤，解锁失败不再拆会话"
         },
         "abs_headroom": {
-          "digest": "4091f2c5c45d0cb9",
-          "value": 1517,
-          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
+          "digest": "477e2d13152129e7",
+          "value": 1541,
+          "why": "NYCD-326 第六批：口令框定位三级退让（IsPassword/Edit/焦点元素）+ 聚焦步骤，解锁失败不再拆会话"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8d238c4d516dc8f7",
-          "value": "ec1306186334fb5ac3d11955d53de80f832f6bdc1499576d35a137fa263c7084",
-          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
+          "digest": "0907ac7d7b8fa9ca",
+          "value": "d296c0054619d27b4ddddcf23cab7348c2bbb106e19be1671651b5d6dac65ae3",
+          "why": "NYCD-326 第六批：口令框定位三级退让（IsPassword/Edit/焦点元素）+ 聚焦步骤，解锁失败不再拆会话"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "44b6eb904b787449",
-          "value": 1857751,
-          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
+          "digest": "951caebb36fd24c9",
+          "value": 1859302,
+          "why": "NYCD-326 第六批：口令框定位三级退让（IsPassword/Edit/焦点元素）+ 聚焦步骤，解锁失败不再拆会话"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

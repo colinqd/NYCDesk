@@ -83,6 +83,7 @@ const char* InjectRefusalReason(InjectRefusal refusal) noexcept;
 enum class UnlockStep {
   Wake,            // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
   WaitCredential,  // 等登录界面的凭据框真的建出来（超时就放弃，不盲打）
+  FocusCredential, // 把口令框聚焦（UIA SetFocus）：打字要有落点，不能赌焦点已经在它身上
   Type,            // 逐码元输入口令
   ReadCredentialText,  // 回读口令框里的**字符数**（只记长度，不记内容）
   Submit,              // 一次 Enter：提交
@@ -115,6 +116,25 @@ std::vector<UnlockStep> PlanUnlockSteps();
 // 口令框有没有画好由「先 Wake、再等 300ms」负责，两件事分开判。
 bool IsCredentialWindow(bool visible, unsigned long owner_pid, unsigned long logonui_pid,
                         std::string_view class_name) noexcept;
+
+// 口令框的候选（UIA 树里的一个可编辑元素）。定位器只做排序，不碰 COM —— 这样
+// 「选哪一个」能被单测钉住，而「怎么枚举出来」留在平台层。
+struct CredentialEditCandidate {
+  bool enabled{false};            // 禁用元素收不到输入
+  bool offscreen{false};          // 不可见的元素打字也进不去
+  bool has_value_pattern{false};  // 没有 ValuePattern：读不到字符数，也写不进去
+  bool is_password{false};        // UIA 的 IsPassword 标志（最像口令框，但可能不设）
+  bool keyboard_focusable{false}; // 能不能接键盘焦点（打字真正需要的那条性质）
+  bool focused{false};            // 现在就有焦点（最强的证据）
+};
+
+// 从候选里挑一个，返回下标；-1 = 没有可用候选（调用方报 unknown，不猜）。
+//
+// 为什么需要它：2026-12-21 窗口 4 的 `len=0 verdict=unknown UIA 在凭据面里找不到口令框
+// （IsPassword）` —— 凭据面窗口找到了，但 UIA 树里没有带 IsPassword 的元素。定位器只认
+// 一个属性，属性一变整条功能就不可用；而打字真正需要的性质是「能接键盘焦点」。
+// 排序：有焦点 > IsPassword > 可聚焦；同分取下标最小（顺序稳定，日志可复现）。
+int ChooseCredentialEdit(const CredentialEditCandidate* candidates, std::size_t count) noexcept;
 
 // 口令框里读到的字符数怎么解读。**只读长度，不读内容** —— 日志里永远只有这个数。
 //
