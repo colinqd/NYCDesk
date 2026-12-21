@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <thread>
+#include <utility>
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/zeroize.hpp"
@@ -151,6 +153,18 @@ Status PeerSession::Pump() {
       break;
     }
     HandlePacket(incoming_, now_ms);
+  }
+
+  // 异步解锁的回执：worker 把 ack 放进队列，这里在会话循环里发出去（通道只由本线程写）。
+  if (unlock_ack_queue_ != nullptr) {
+    std::vector<protocol::UnlockAck> ready;
+    {
+      std::lock_guard<std::mutex> lock(unlock_ack_queue_->mutex);
+      ready.swap(unlock_ack_queue_->acks);
+    }
+    for (const protocol::UnlockAck& ack : ready) {
+      (void)SendUnlockAck(ack);
+    }
   }
 
   if (channel_.state() == transport::ChannelState::Closed && !local_closed_) {
@@ -1731,7 +1745,48 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     protocol::UnlockAck ack{};
     ack.action = protocol::ControlAction::Unlock;
     ack.seq = request.seq;
-    if (unlock_handler_) {
+    if (async_unlock_handler_) {
+      // 异步路径：分派立刻返回，ack 由下一拍 Pump 发出。会话循环因此不会在解锁期间停摆
+      // （同步路径曾把循环占住 9.6s，传输层据此判死对端 → 通道关闭 → 用户被踢回主页）。
+      std::shared_ptr<UnlockAckQueue> queue = unlock_ack_queue_;
+      if (queue->busy.exchange(true)) {
+        // 上一次解锁还在跑：立刻回 Busy，不排队（排队会让「用户已经在输密码」之后又冒出
+        // 一次自动注入）。这条回执是同步的，因为它不花时间。
+        ack.ok = false;
+        ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::UnlockFailed));
+        ack.message = "另一次解锁正在进行，请稍后重试";
+      } else {
+        AsyncUnlockHandler handler = async_unlock_handler_;
+        protocol::Unlock job = request;  // 口令要跟着 job 走：worker 线程里用，用完清零
+        std::thread([queue, handler, job]() mutable {
+          protocol::UnlockAck done{};
+          done.action = protocol::ControlAction::Unlock;
+          done.seq = job.seq;
+          try {
+            handler(job, [queue](const protocol::UnlockAck& result) {
+              std::lock_guard<std::mutex> lock(queue->mutex);
+              queue->acks.push_back(result);
+            });
+          } catch (...) {
+            done.ok = false;
+            done.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+            done.message = "host unlock handler threw";
+            std::lock_guard<std::mutex> lock(queue->mutex);
+            queue->acks.push_back(done);
+          }
+          // 口令在 worker 里就地消亡：job 析构前显式清零，别把明文留在已释放内存里。
+          SecureZeroString(&job.password);
+          queue->busy.store(false);
+        }).detach();
+        // 分派完成：口令的三份内存照旧在这里抹掉（安全不因为异步而妥协）。
+        SecureZeroString(&request.password);
+        if (json::Value* secret = const_cast<json::Value*>(root.Find("password")); secret != nullptr) {
+          secret->WipeString();
+        }
+        SecureZero(const_cast<char*>(body.data()), body.size());
+        return;
+      }
+    } else if (unlock_handler_) {
       try {
         unlock_handler_(request, &ack);
       } catch (...) {

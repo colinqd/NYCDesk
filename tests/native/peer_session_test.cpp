@@ -1,9 +1,12 @@
 // PeerSession 反证优先单测：版本拒绝 / 租约门控 / BYE 与断链释放 / 双方向媒体分流。
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fake_socket.hpp"
@@ -145,6 +148,72 @@ TEST(peer_session_unlock_wipes_password_from_wire_bytes) {
 
   const auto found = std::search(packet.begin(), packet.end(), password.begin(), password.end());
   CHECK(found == packet.end());
+}
+
+// 解锁 handler 不许占着会话循环。
+//
+// 2026-12-21 窗口 4 的 W3-host.log 实测：同步 handler 把循环占了 9.6 秒
+// （`host_slow_tick dur_us=9611063` / `host_slow_loop pump_us=9611063`），期间不 Tick 也不读
+// 对端心跳，`peer_idle_ms` 涨到 9185 —— 传输层按 heartbeat×miss=9s 判死对端，通道关闭，
+// 循环下一拍走 `release_all("通道关闭")` → `serve_session_end`，用户被踢回主页。
+// 失败要等满 9s、成功秒回，所以只有失败路径会断；失败重试是解锁场景的常态路径。
+//
+// 这条用例钉住两件事：①分派立刻返回（循环能继续 Tick/读心跳）；②ack 由下一拍 Pump 发出。
+TEST(peer_session_async_unlock_does_not_block_the_loop) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  std::atomic<int> completed{0};
+  session.SetAsyncUnlockHandler([&completed](const protocol::Unlock& request,
+                                             PeerSession::UnlockCompletion done) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    protocol::UnlockAck ack{};
+    ack.action = protocol::ControlAction::Unlock;
+    ack.seq = request.seq;
+    ack.ok = false;
+    ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::UnlockWrongPassword));
+    ++completed;
+    done(ack);
+  });
+
+  protocol::Unlock unlock;
+  unlock.action = protocol::ControlAction::Unlock;
+  unlock.seq = 7;
+  unlock.password = "hunter2-NYCD326";
+  const std::string body = protocol::EncodeUnlock(unlock);
+  std::vector<std::uint8_t> packet(body.begin(), body.end());
+
+  const auto started = std::chrono::steady_clock::now();
+  session.HandlePacket(packet, 0);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  // 分派必须立刻返回：handler 睡 300ms，这里给 100ms 的余量（真机上这条差 9.6 秒）。
+  CHECK(elapsed < std::chrono::milliseconds(100));
+
+  // 这一刻 ack 还没发出去（worker 还在睡）。
+  std::vector<std::uint8_t> incoming;
+  CHECK_EQ(pair.a->PollMessage(&incoming), Status::NotFound);
+
+  // 等 worker 完成，再让会话循环把 ack 发出去。
+  std::vector<std::uint8_t> ack_bytes;
+  for (int i = 0; i < 200 && ack_bytes.empty(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    (void)session.Pump();
+    if (pair.a->PollMessage(&incoming) == Status::Ok) {
+      ack_bytes = incoming;
+    }
+  }
+  CHECK_EQ(completed.load(), 1);
+  CHECK(!ack_bytes.empty());
+  protocol::UnlockAck ack{};
+  const std::string ack_text(ack_bytes.begin(), ack_bytes.end());
+  CHECK(protocol::DecodeUnlockAck(ack_text, &ack));
+  CHECK_EQ(ack.seq, static_cast<std::uint32_t>(7));
+  CHECK(!ack.ok);
+  CHECK_EQ(ack.error_code, std::string("UNLOCK_WRONG_PASSWORD"));
 }
 
 TEST(peer_session_rejects_old_version) {
