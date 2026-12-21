@@ -1778,6 +1778,8 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
           SecureZeroString(&job.password);
           queue->busy.store(false);
         }).detach();
+        // 本地这份 job 也带着口令：闭包里那份由 worker 清零，这份在这里清。
+        SecureZeroString(&job.password);
         // 分派完成：口令的三份内存照旧在这里抹掉（安全不因为异步而妥协）。
         SecureZeroString(&request.password);
         if (json::Value* secret = const_cast<json::Value*>(root.Find("password")); secret != nullptr) {

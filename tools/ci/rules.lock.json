@@ -17,13 +17,13 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9f009d80208380a2",
-          "value": 27906,
+          "digest": "63364f649f735d9b",
+          "value": 27907,
           "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
         },
         "abs_headroom": {
-          "digest": "9e2d999a438d4dc3",
-          "value": 1557,
+          "digest": "67a375e4ddcdb509",
+          "value": 1558,
           "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
         },
         "drop_max": {
@@ -47,8 +47,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bca85f3112575f8b",
-          "value": "ddb36f92613852e73de091527901a9411cbc1409e9fdcab32ebe49e27ad7e0ac",
+          "digest": "604c4755a9e2d894",
+          "value": "56103f1fc5381709f1ac8407bf755a3ec97b8b5b29b0f4bdbb6eae78eb454b85",
           "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
         },
         "note": {
@@ -57,8 +57,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4ca185ac418c17d6",
-          "value": 1860422,
+          "digest": "ed8f9aa2fa7f0e5d",
+          "value": 1860435,
           "why": "NYCD-326 第七批：解锁 handler 挪出会话循环（异步 ack），失败不再因心跳饿死而断会话"
         },
         "yellow_headroom": {

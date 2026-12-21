@@ -4734,6 +4734,8 @@ Status RunHost(const HostConfig& config) {
       ack.message = "this host has no session-control backend";
       std::printf("session_unlock failed seq=%u reason=no_backend\n", request.seq);
       std::fflush(stdout);
+      // 异步路径下 ack 只能由这里交回去：漏掉 done() 就是「主控端永远等不到回执」。
+      done(ack);
       return;
     }
     std::string detail;
