@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a9a44f83ca3316fa",
-          "value": 28370,
-          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
+          "digest": "3b178add75ef6655",
+          "value": 28372,
+          "why": "NYCD-326 P0：TLS 凭据失效自愈 + 失效现场诊断（用例移出平台目录以守住 win_media LOC 预算）"
         },
         "abs_headroom": {
-          "digest": "85e36899399df701",
-          "value": 926,
-          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
+          "digest": "73c2e083e4e933fc",
+          "value": 928,
+          "why": "NYCD-326 P0：TLS 凭据失效自愈 + 失效现场诊断（用例移出平台目录以守住 win_media LOC 预算）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
         },
         "files": {
-          "digest": "7ba7d31bfa1ed863",
-          "value": 1331,
-          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
+          "digest": "0546542b90c76d50",
+          "value": 1330,
+          "why": "NYCD-326 P0：TLS 凭据失效自愈 + 失效现场诊断（用例移出平台目录以守住 win_media LOC 预算）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0fc45d6d4f469862",
-          "value": "cbb27743590efcd8d73b68cd679f387a0278638c6ac4ecc290e4ad4651ad4d18",
-          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
+          "digest": "67a086b3fad5803a",
+          "value": "6bfea3c13b69776645343431f197e0236c3bc0a4c360943566c534e3d1c030ac",
+          "why": "NYCD-326 P0：TLS 凭据失效自愈 + 失效现场诊断（用例移出平台目录以守住 win_media LOC 预算）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "1086bb1ba86047e8",
-          "value": 1891305,
-          "why": "NYCD-326 第九批：删 Windows 平台层注入环境闸门 + 口令注入改扫描码 + 键盘面板关输入法改写（合并 main 525a67ca5 后重签）"
+          "digest": "9afd440bcf0df751",
+          "value": 1891450,
+          "why": "NYCD-326 P0：TLS 凭据失效自愈 + 失效现场诊断（用例移出平台目录以守住 win_media LOC 预算）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
