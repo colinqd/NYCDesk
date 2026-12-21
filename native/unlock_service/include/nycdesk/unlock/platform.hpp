@@ -79,11 +79,22 @@ bool IsLogonUIRunning(int session_id, bool* running, bool* known, std::string* d
 // 注意：「不是 Winlogon」**不**等于「没锁」—— 时钟锁屏的输入桌面就是 Default。
 bool QueryInputDesktopName(std::string* name, std::string* detail);
 
-// 把本线程绑到一个**确认是 Winlogon 的输入桌面**：输入桌面已经是它就直接用；不是就先确认
-// 锁屏界面在前台（IsLockScreenForeground），再显式打开安全桌面并用 SwitchDesktop 切过去。
+// 把本线程绑到一个**确认是 Winlogon 的输入桌面**：输入桌面已经是它就直接用；不是就显式
+// 打开安全桌面并用 SwitchDesktop 切过去。
+// `session_locked` 是调用方用 SYSTEM 侧证据（目标会话里 LogonUI 存活）判出来的锁态：
+// 它为真时直接切；为假时退回「前台是锁屏界面」这条独立证据，两条都不成立就拒绝切换。
+// 为什么不再拿前台当唯一闸门：2026-12-21 实测同一个锁屏稳态下，会话内助手读到
+// foreground=other、只读探针读到 fg=LockApp 全屏，两个答案，拿它当闸门等于随机拒绝。
 // 失败返回 nullptr。成功时调用方负责 CloseDesktop（线程桌面已绑定，句柄可以留着也可以关）。
+// `switched` 非空时回报「这一次是不是真的用 SwitchDesktop 换了桌面」——调用方靠它决定
+// 竞态出口要不要把桌面切回 Default（输入桌面本来就是 Winlogon 时不该切）。
 // **只有会话内的助手能调用**：宿主/服务进程看不到目标会话的 winsta0。
-HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name);
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
+                             bool* switched = nullptr);
+
+// 把输入桌面切回 Default。只给「已经切到 Winlogon、随后发现会话其实没锁」的竞态出口用：
+// 切过去之后用户可能在本机解锁了，这时必须把桌面还给他，不能把人留在登录界面上。
+bool RestoreDefaultDesktop(std::string* detail);
 
 // 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
 // 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝

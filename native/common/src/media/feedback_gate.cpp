@@ -29,6 +29,17 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
     return result;
   }
 
+  // 1b) 画面实质上静止（NYCD-321 F2）：静止判定被一小块脏区（光标/插入符）打断的那几拍，
+  //     样本里的"实收低"仍然是我们自己少发造成的 —— 而 `video_backlog_ms` 是用**上一拍的
+  //     实收速率**折算的，静止期这个速率会塌到 1–5 kbps，于是任何一点在途积压都折成几秒，
+  //     被当成拥塞证据。现场 10 分钟 55 次步进就是这么来的（桌面一动不动）。
+  //     冻结而不是"少判一次"：静止期间目标一个字节都不许动，画面真的变了才恢复。
+  if (input.content_static) {
+    result.ignore = true;
+    result.reason = "static_freeze";
+    return result;
+  }
+
   // 2) 静止跳帧窗口：本窗口有跳过帧、没发过帧、也没丢帧/积压 → 显然不含链路信息。
   //    这条比"静止态"窄，覆盖的是刚从静止态出来、state 还没翻的那一拍。
   if (input.submitted_in_window == 0 && input.skipped_in_window > 0 && input.lost_frames == 0) {

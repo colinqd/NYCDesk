@@ -374,7 +374,8 @@ bool IsLockScreenForeground(std::string* detail, bool* known) {
   return lock_screen;
 }
 
-HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name) {
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
+                             bool* switched) {
   std::string name;
   const HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
   if (input != nullptr) {
@@ -393,20 +394,26 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name) {
     }
     ::CloseDesktop(input);
   }
-  // 输入桌面还不是 Winlogon（时钟锁屏常见）：显式打开安全桌面并把它切成输入桌面。
-  // 宿主/服务进程看不到会话 1 的 winsta0，所以这一步只有**会话内**的助手能做。
+  // 输入桌面还不是 Winlogon（时钟锁屏的稳态：input_desktop=Default，LockApp 的全屏窗口
+  // 盖在 Winlogon 上）。显式打开安全桌面并把它切成输入桌面 —— 宿主/服务进程看不到会话 1
+  // 的 winsta0，所以这一步只有**会话内**的助手能做。
   //
-  // 切桌面之前必须确认「锁屏界面就在前台」：刚被用户本机解锁、LogonUI 还没退出的窗口里
-  // 切过去会把用户从自己的桌面踢走（2026-11-30 同类事故）。这一条不是可选的保险。
-  std::string foreground_detail;
-  bool foreground_known = false;
-  const bool lock_screen_front = IsLockScreenForeground(&foreground_detail, &foreground_known);
-  if (!foreground_known || !lock_screen_front) {
-    if (detail != nullptr) {
-      *detail = "前台不是锁屏界面，拒绝切换安全桌面（" +
-                (foreground_detail.empty() ? std::string("前台读不到") : foreground_detail) + "）";
+  // 切桌面之前必须确认「此刻确实锁着」，否则会把用户从自己的桌面上踢走（2026-11-30 事故）。
+  // 判据优先用调用方给的 `session_locked`（SYSTEM 侧看目标会话里 LogonUI 存活），
+  // **不再把前台窗口当唯一闸门**：2026-12-21 实测同一个锁屏稳态下，会话内助手读到
+  // foreground=other、只读探针读到 fg=LockApp 全屏 —— 同一个状态两个答案，拿它当闸门
+  // 等于随机拒绝（NYCD-326 的现场）。前台是锁屏界面时仍然放行，那是另一条独立证据。
+  if (!session_locked) {
+    std::string foreground_detail;
+    bool foreground_known = false;
+    const bool lock_screen_front = IsLockScreenForeground(&foreground_detail, &foreground_known);
+    if (!foreground_known || !lock_screen_front) {
+      if (detail != nullptr) {
+        *detail = "会话未锁定且前台不是锁屏界面，拒绝切换安全桌面（" +
+                  (foreground_detail.empty() ? std::string("前台读不到") : foreground_detail) + "）";
+      }
+      return nullptr;
     }
-    return nullptr;
   }
   const HDESK secure = ::OpenDesktopW(L"Winlogon", 0, FALSE, kDesktopAllAccess);
   if (secure == nullptr) {
@@ -421,6 +428,9 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name) {
     }
     ::CloseDesktop(secure);
     return nullptr;
+  }
+  if (switched != nullptr) {
+    *switched = true;
   }
   if (!::SetThreadDesktop(secure)) {
     if (detail != nullptr) {
@@ -442,6 +452,22 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name) {
     *desktop_name = resolved;
   }
   return secure;
+}
+
+bool RestoreDefaultDesktop(std::string* detail) {
+  const HDESK desktop = ::OpenDesktopW(L"Default", 0, FALSE, kDesktopAllAccess);
+  if (desktop == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("OpenDesktop(Default) 失败", ::GetLastError());
+    }
+    return false;
+  }
+  const bool switched = ::SwitchDesktop(desktop) != FALSE;
+  if (!switched && detail != nullptr) {
+    *detail = detail::Win32Text("SwitchDesktop(Default) 失败", ::GetLastError());
+  }
+  ::CloseDesktop(desktop);
+  return switched;
 }
 
 void AppendHelperLog(int session_id, std::string_view text) {

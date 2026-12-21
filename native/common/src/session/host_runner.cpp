@@ -1282,6 +1282,11 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t static_enter_us = 0;
   std::uint64_t static_report_us = 0;
   bool static_active = false;
+  // 画面**实质上静止**（NYCD-321 F2）：静止态本身，或最近一次"离开静止"的脏区小到只可能是
+  // 光标/插入符/托盘小动效。它喂给 feedback_gate 的 content_static —— 静止期间自适应目标
+  // 必须冻结（现场 10 分钟 55 次步进，桌面一动不动；根因是静止期实收速率塌到 1–5 kbps，
+  // 在途积压被折算成几秒，被当成拥塞证据）。
+  bool content_static = false;
   // 全黑帧的账（NYCD-133）。为什么它与静止**分两套**：静止的语义是「这一帧和上一次发出去的
   // 一样」，全黑帧当然也一样 —— 改前两者共用 static_active / video_skipped_frames，于是
   // 「一片漆黑」与「一屏静止文档」在日志里逐字相同（`video_static enter` + skipped 一路涨），
@@ -3560,6 +3565,7 @@ Status RunHost(const HostConfig& config) {
         if (!static_active) {
           // 进静止是**事件**：一行日志，事后才能回答「这 60 秒为什么一个字节没发」。
           static_active = true;
+          content_static = true;
           static_enter_us = skip_now_us;
           static_report_us = skip_now_us;
           std::printf("video_static enter streak=%u cell_threshold=%u after_frames=%llu\n",
@@ -3590,6 +3596,10 @@ Status RunHost(const HostConfig& config) {
                                        !change_detector.static_mode() || viewport_refresh_pending;
       if (static_active && static_really_ended) {
         static_active = false;
+        // 「变化才恢复」的判据是**脏区有多大**，不是"有没有变化"：光标移动、插入符闪烁、
+        // 托盘小动效都会让静止判定退出，而画面在用户眼里一动不动。2% 屏是分界：一块光标
+        // （现场 32x16@720,448 = 0.08%）远低于它，换窗口/滚动/打字整行都在它之上。
+        content_static = change.dirty_area_ratio < media::kContentStaticDirtyRatio;
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
         // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
@@ -4542,6 +4552,7 @@ Status RunHost(const HostConfig& config) {
     last_rx_superseded = feedback.superseded;
     media::FeedbackGateInput gate_input{};
     gate_input.static_active = static_active;
+    gate_input.content_static = content_static;
     gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
     gate_input.submitted_in_window = video_tx_frames - feedback_tx_mark;
     gate_input.lost_frames = feedback.lost_frames;
