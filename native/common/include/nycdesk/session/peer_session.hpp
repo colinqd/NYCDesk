@@ -15,11 +15,13 @@
 #ifndef NYCDESK_SESSION_PEER_SESSION_HPP_
 #define NYCDESK_SESSION_PEER_SESSION_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -586,6 +588,20 @@ class PeerSession {
     privacy_screen_handler_ = std::move(handler);
   }
   void SetUnlockHandler(UnlockHandler handler) { unlock_handler_ = std::move(handler); }
+
+  // 异步解锁：handler 在**工作线程**里跑，ack 由会话循环在下一拍 Pump 里发出。
+  //
+  // 为什么必须异步：2026-12-21 窗口 4 的 W3-host.log 里，同步 handler 把会话循环占了
+  // 9.6 秒（`host_slow_tick dur_us=9611063` / `host_slow_loop pump_us=9611063`），期间
+  // 既不 Tick 也不读对端心跳，`peer_idle_ms` 涨到 9185 —— 传输层按 heartbeat×miss=9s
+  // 判死对端，通道关闭，循环下一拍走 `release_all("通道关闭")` → `serve_session_end`，
+  // 用户被踢回主页。失败要等满 9s、成功秒回，所以**只有失败路径会断**。
+  // 把 handler 挪出循环之后，失败只是「这次没解开」，通道与画面都还在，可以重试。
+  using UnlockCompletion = std::function<void(const protocol::UnlockAck&)>;
+  using AsyncUnlockHandler = std::function<void(const protocol::Unlock&, UnlockCompletion)>;
+  void SetAsyncUnlockHandler(AsyncUnlockHandler handler) {
+    async_unlock_handler_ = std::move(handler);
+  }
   void SetUnlockServiceHandler(UnlockServiceHandler handler) {
     unlock_service_handler_ = std::move(handler);
   }
@@ -658,6 +674,16 @@ class PeerSession {
   LockScreenHandler lock_screen_handler_;
   PrivacyScreenHandler privacy_screen_handler_;
   UnlockHandler unlock_handler_;
+  AsyncUnlockHandler async_unlock_handler_;
+  // 工作线程与会话循环之间唯一的交接点：worker 把 ack 放进队列，Pump 取走并发送。
+  // 用 shared_ptr 是因为 worker 可能比会话活得久（解锁最长 30s）：会话先走时队列跟着
+  // 最后一个持有者销毁，ack 被丢弃，不会写进一条已经关掉的通道。
+  struct UnlockAckQueue {
+    std::mutex mutex;
+    std::vector<protocol::UnlockAck> acks;
+    std::atomic<bool> busy{false};
+  };
+  std::shared_ptr<UnlockAckQueue> unlock_ack_queue_{std::make_shared<UnlockAckQueue>()};
   UnlockServiceHandler unlock_service_handler_;
   FileOfferHandler file_offer_handler_;
   FileAcceptHandler file_accept_handler_;

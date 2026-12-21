@@ -2730,8 +2730,10 @@ Status RunHost(const HostConfig& config) {
   // 为什么要异步：一次解锁要等服务起助手进程、逐字符输入、再等 WTS 报解锁（最坏 30s）。
   // 同步做会把会话循环卡住——视频、输入、心跳全部停，主控端看到的是「卡死」，而
   // 实际只是我们在等登录界面。
-  session::AutoUnlockPolicy auto_unlock_policy(session::AutoUnlockPolicy::kDefaultFailureLimit,
-                                               &g_auto_unlock_failures);
+  // shared_ptr 而不是栈对象：手动解锁的 handler 现在跑在工作线程里（见 SetAsyncUnlockHandler），
+  // 会话先结束时 worker 可能还在跑，栈对象会变成悬垂引用。
+  auto auto_unlock_policy = std::make_shared<session::AutoUnlockPolicy>(
+      session::AutoUnlockPolicy::kDefaultFailureLimit, &g_auto_unlock_failures);
   std::thread auto_unlock_worker;
   std::atomic<bool> auto_unlock_inflight{false};
   const auto auto_unlock_on_locked = [&](const char* trigger) {
@@ -2746,7 +2748,7 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     const session::AutoUnlockState state = config.session_control->QueryAutoUnlock();
-    const session::AutoUnlockDecision decision = auto_unlock_policy.OnLocked(state);
+    const session::AutoUnlockDecision decision = auto_unlock_policy->OnLocked(state);
     if (!decision.attempt) {
       std::printf("auto_unlock skip trigger=%s reason=%s enabled=%d learned=%d available=%d\n", trigger,
           decision.reason, state.enabled ? 1 : 0, state.learned ? 1 : 0,
@@ -2760,24 +2762,24 @@ Status RunHost(const HostConfig& config) {
     }
     auto_unlock_inflight.store(true);
     session::SessionControlBackend* backend = config.session_control;
-    auto_unlock_worker = std::thread([backend, &auto_unlock_inflight, &auto_unlock_policy]() {
+    auto_unlock_worker = std::thread([backend, &auto_unlock_inflight, auto_unlock_policy]() {
       std::string detail;
       const session::UnlockResult result = backend->AutoUnlockSession(&detail);
       // 口令绝不在这里出现：AutoUnlockSession 的 detail 只写结论与原因。
       std::printf("auto_unlock attempt=1 result=%s detail=%s failures=%d\n",
                   session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
-                  auto_unlock_policy.consecutive_failures());
+                  auto_unlock_policy->consecutive_failures());
       std::fflush(stdout);
       // 预算只在**真的试过**之后才动：口径收在 AutoUnlockAttemptFor 里（Busy/NotLocked
       // → Skipped），宿主不再自己判一遍 —— 同一套判断写在两处，迟早只改一处。
       const session::AutoUnlockAttemptResult attempt = session::AutoUnlockAttemptFor(result);
-      auto_unlock_policy.OnAttemptResult(attempt);
+      auto_unlock_policy->OnAttemptResult(attempt);
       // 用满预算 = 存下来的口令已经被连续否决：在凭据旁留一个只给设置页读的标记，
       // 状态行才能说「口令可能已过期，请重学」。成功一次就撤掉（同一事实的另一半）。
       if (attempt == session::AutoUnlockAttemptResult::Unlocked) {
         backend->SetAutoUnlockCredentialStale(false);
-      } else if (auto_unlock_policy.consecutive_failures() >=
-                 auto_unlock_policy.failure_limit()) {
+      } else if (auto_unlock_policy->consecutive_failures() >=
+                 auto_unlock_policy->failure_limit()) {
         backend->SetAutoUnlockCredentialStale(true);
       }
       auto_unlock_inflight.store(false);
@@ -4647,7 +4649,7 @@ Status RunHost(const HostConfig& config) {
   // 「点了没反应」时，用户能给的只有一句话，日志必须能直接回答是没收到、还是系统拒绝了、
   // 还是被拒绝在别处（err= 就是 GetLastError 的原文）。
   session.SetLockScreenHandler(
-      [&config, &auto_unlock_policy](const protocol::LockScreen& request,
+      [&config, auto_unlock_policy](const protocol::LockScreen& request,
                                     protocol::LockScreenAck* ack) {
         std::printf("session_lock requested seq=%u\n", request.seq);
         std::fflush(stdout);
@@ -4661,7 +4663,7 @@ Status RunHost(const HostConfig& config) {
           std::printf("session_lock ok seq=%u\n", request.seq);
           // 这一轮锁屏是主控端点出来的：自动解锁（如果开着）不许立刻把它撤销，
           // 否则功能 3 与功能 2 互相打架，用户看到的是「点了锁屏又自己开了」。
-          auto_unlock_policy.SuppressNextLock();
+          auto_unlock_policy->SuppressNextLock();
         } else {
           ack->error_code = config.session_control == nullptr
                                 ? std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))
@@ -4710,23 +4712,35 @@ Status RunHost(const HostConfig& config) {
   //      平台的判据是 WTSSessionInfoEx 的 SessionFlags，不看画面；
   //   3. 每一种失败回各自的错误码：混成一个，用户就会去重试一个永远不会成功的口令，
   //      而 Windows 的账户锁定策略会把这种重试变成事故。
-  session.SetUnlockHandler([&config, &auto_unlock_policy](const protocol::Unlock& request,
-                                                          protocol::UnlockAck* ack) {
-    ack->ok = false;
-    ack->action = protocol::ControlAction::Unlock;
-    ack->seq = request.seq;
+  // 异步：handler 跑在工作线程里，ack 由会话循环在下一拍发出。
+  //
+  // 为什么不能同步（2026-12-21 窗口 4 的 W3-host.log 实测）：同步 handler 把会话循环占了
+  // 9.6 秒（`host_slow_tick dur_us=9611063`），期间不 Tick 也不读对端心跳，`peer_idle_ms`
+  // 涨到 9185 —— 传输层按 heartbeat×miss=9s 判死对端，通道关闭，循环下一拍走
+  // `release_all("通道关闭")` → `serve_session_end`，用户被踢回主页还要手动重连。
+  // 失败要等满 9s、成功秒回，所以**只有失败路径会断**：失败重试是解锁场景的常态路径，
+  // 把它放大成断连是错的。挪出循环之后，失败只是「这次没解开」，通道与画面都还在。
+  session.SetAsyncUnlockHandler(
+      [backend = config.session_control, auto_unlock_policy](
+          const protocol::Unlock& request, session::PeerSession::UnlockCompletion done) {
+    protocol::UnlockAck ack{};
+    ack.ok = false;
+    ack.action = protocol::ControlAction::Unlock;
+    ack.seq = request.seq;
     std::printf("session_unlock requested seq=%u\n", request.seq);
     std::fflush(stdout);
-    if (config.session_control == nullptr) {
-      ack->error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
-      ack->message = "this host has no session-control backend";
+    if (backend == nullptr) {
+      ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      ack.message = "this host has no session-control backend";
       std::printf("session_unlock failed seq=%u reason=no_backend\n", request.seq);
       std::fflush(stdout);
+      // 异步路径下 ack 只能由这里交回去：漏掉 done() 就是「主控端永远等不到回执」。
+      done(ack);
       return;
     }
     std::string detail;
-    const UnlockResult result = PerformUnlock(config.session_control, request, &detail);
-    ack->ok = result == UnlockResult::Unlocked;
+    const UnlockResult result = PerformUnlock(backend, request, &detail);
+    ack.ok = result == UnlockResult::Unlocked;
     protocol::ErrorCode code = protocol::ErrorCode::UnlockFailed;
     switch (result) {
       case UnlockResult::Unlocked:
@@ -4754,13 +4768,13 @@ Status RunHost(const HostConfig& config) {
         code = protocol::ErrorCode::UnlockFailed;
         break;
     }
-    if (!ack->ok) {
-      ack->error_code = std::string(protocol::ErrorCodeName(code));
+    if (!ack.ok) {
+      ack.error_code = std::string(protocol::ErrorCodeName(code));
       // detail 是平台层给的原因原文（不含口令）。空时退化成错误码名，便于线上一眼认出。
-      ack->message = detail.empty() ? std::string(protocol::ErrorCodeName(code)) : detail;
+      ack.message = detail.empty() ? std::string(protocol::ErrorCodeName(code)) : detail;
     }
     std::printf("session_unlock seq=%u result=%s ok=%d\n", request.seq, UnlockResultName(result),
-                ack->ok ? 1 : 0);
+                ack.ok ? 1 : 0);
 
     if (result == UnlockResult::Unlocked) {
       // 学习（功能 2）：**只有解锁成功**才把这次的口令加密存下来。失败那次不写 ——
@@ -4769,16 +4783,17 @@ Status RunHost(const HostConfig& config) {
       std::string learn_detail;
       bool learned_now = false;
       const Status learned =
-          LearnAutoUnlockFromRequest(config.session_control, request, &learn_detail, &learned_now);
+          LearnAutoUnlockFromRequest(backend, request, &learn_detail, &learned_now);
       std::printf("session_unlock seq=%u auto_unlock_learn result=%s learned=%d detail=%s\n",
                   request.seq, IsOk(learned) ? "ok" : StatusName(learned), learned_now ? 1 : 0,
                   learn_detail.empty() ? "-" : learn_detail.c_str());
       if (learned_now) {
         // 新凭据落盘：上一份口令的连续失败不再属于任何东西。不归零的话，用户清掉旧口令、
         // 重新学会之后，下一次锁屏仍会被旧的失败数静默停手。
-        auto_unlock_policy.OnLearned();
+        auto_unlock_policy->OnLearned();
       }
     }
+    done(ack);
     std::fflush(stdout);
   });
 
@@ -5892,7 +5907,7 @@ Status RunHost(const HostConfig& config) {
         start_lock_screen_share();
         auto_unlock_on_locked("lock_event");
       } else {
-        auto_unlock_policy.OnUnlocked();
+        auto_unlock_policy->OnUnlocked();
         stop_lock_screen_share("unlocked", true);
       }
     }
