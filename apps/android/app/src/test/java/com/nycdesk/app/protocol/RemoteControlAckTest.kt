@@ -36,6 +36,28 @@ class RemoteControlAckTest {
     }
 
     @Test
+    fun parsesCameraListByCamerasKey() {
+        // F3：被控端**自己的**摄像头授权（schema_rev 21）。协议里 Denied 有两种成因，
+        // 唯一能分开它们的如实上报就是这条 allowed。
+        val allowed = RemoteControlInbound.parse(
+            """{"allowed":true,"cameras":[{"camera_id":"cam-1","name":"HD Webcam"}]}""",
+        ) as RemoteControlInbound.CameraList
+        assertTrue(allowed.allowed)
+
+        // 缺 allowed 按 schema 缺省（false = 拒绝）。
+        val denied = RemoteControlInbound.parse("""{"allowed":false,"cameras":[]}""")
+            as RemoteControlInbound.CameraList
+        assertFalse(denied.allowed)
+
+        // audio_list 带的是 devices，不是 cameras：不许被当成摄像头授权表。
+        assertNull(
+            RemoteControlInbound.parse("""{"allowed":true,"devices":[{"audio_id":"mic-1"}]}"""),
+        )
+        // 只有 allowed 的陌生帧也不认：判据是设备表，不是那个布尔。
+        assertNull(RemoteControlInbound.parse("""{"allowed":true}"""))
+    }
+
+    @Test
     fun parsesLockAck() {
         val inbound = RemoteControlInbound.parse(
             """{"action":"LockScreen","seq":3,"ok":false,"lock_error":5,"error_code":"INTERNAL","message":"LockWorkStation failed"}""",

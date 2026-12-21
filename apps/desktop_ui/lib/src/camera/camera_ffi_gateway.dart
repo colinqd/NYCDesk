@@ -132,8 +132,16 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
         _finish(null);
         break;
       case nycdeskCameraStateDenied:
+        // 协议把两种完全不同的成因都报成 denied（同一个 CAMERA_DENIED）：被控端**自己的**
+        // 授权没开，或它给了授权、但系统/机器策略把摄像头挡住了（2026-12-21 现场就是
+        // Windows 机器级隐私策略 ConsentStore 的 webcam=Deny）。桌面这一侧拿不到
+        // `camera_list.allowed`（FFI 没有导出它），所以**不许替被控端下结论**说「对方未允许」——
+        // 旧文案正是这么写的，用户照着去电脑端开开关，那个开关本来就是开的。
+        // 只报被控端给的原话，再给一句两种成因都成立的动作。
+        const String next = '请在那台电脑上确认「设置 → 通用 → 媒体支持」的授权，'
+            '以及 Windows 隐私设置里的「相机」权限';
         _finish(CameraDeniedException(
-          event.message.isEmpty ? '对方未允许打开摄像头' : '对方未允许打开摄像头（${event.message}）',
+          event.message.isEmpty ? '摄像头被拒绝：$next' : '摄像头被拒绝（${event.message}）：$next',
         ));
         break;
       case nycdeskCameraStateError:

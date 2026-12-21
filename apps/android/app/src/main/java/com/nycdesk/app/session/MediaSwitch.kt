@@ -68,6 +68,24 @@ class MediaSwitch(val kind: MediaKind) {
     var lastProblem: String = ""
         private set
 
+    /**
+     * 被控端**自己的**授权（`camera_list.allowed`）：null = 还没收到（旧被控端 / 本会话没推）。
+     *
+     * 为什么单独存一个：`Denied` 有两种成因 —— 它没给授权，或它给了授权但系统/机器策略
+     * 把设备挡住了。协议里两者都是 CAMERA_DENIED，只有这条如实上报能分开它们；
+     * 分不开时文案只能猜，而猜错的那一次（2026-12-21）让用户去开一个本来就开着的开关。
+     */
+    var hostAllowed: Boolean? = null
+        private set
+
+    /**
+     * 被控端推来的授权表（`session.camera_list`）。只影响**拒绝文案的归因**，不改状态机。
+     * null = 忘掉（新会话还没收到这条）。
+     */
+    fun onHostAuthorization(allowed: Boolean?) {
+        hostAllowed = allowed
+    }
+
     val isOn: Boolean get() = phase == MediaPhase.ON
 
     fun setRate(perSecond: Int) {
@@ -183,9 +201,19 @@ class MediaSwitch(val kind: MediaKind) {
     // 那个位置根本没有开关（被控端页只有一张只读的「媒体授权」卡），照着找的用户只会更迷路。
     // 第二句同样不能省：开关只在下一次「允许被控」时生效，正在跑的宿主仍按启动时的授权执行 ——
     // 少了它，用户改完开关立刻重试，看到的还是同一个拒绝。
+    //
+    // 归因（F3）：`Denied` 不等于「被控端没允许」。被控端已经允许（`camera_list.allowed=true`）
+    // 却还是 Denied，只可能是它那一侧的系统挡住了 —— 2026-12-21 现场就是 Windows 机器级隐私
+    // 策略（ConsentStore 的 webcam=Deny），而文案让用户去电脑端开一个本来就开着的开关。
+    // 两种成因的下一步动作完全不同（改本产品开关 / 改那台电脑的系统设置），所以必须分开说。
     private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
-        "被控端未允许摄像头：请在电脑端『设置 → 通用 → 媒体支持』打开「允许主控端查看本机摄像头」，" +
-            "然后重新点一次「允许被控」（正在运行的被控端仍按启动时的授权执行）"
+        if (hostAllowed == true) {
+            "被控端已允许摄像头，但它的系统拒绝了访问：在那台电脑上检查 Windows 隐私设置里的" +
+                "「相机」权限（或机器策略），打开后重新点一次"
+        } else {
+            "被控端未允许摄像头：请在电脑端『设置 → 通用 → 媒体支持』打开「允许主控端查看本机摄像头」，" +
+                "然后重新点一次「允许被控」（正在运行的被控端仍按启动时的授权执行）"
+        }
     } else {
         "被控端未允许麦克风：请在电脑端『设置 → 通用 → 媒体支持』打开「允许主控端听本机麦克风」，" +
             "然后重新点一次「允许被控」（正在运行的被控端仍按启动时的授权执行）"
@@ -220,6 +248,9 @@ class MediaSwitch(val kind: MediaKind) {
         message = ""
         lastProblem = ""
         rate = 0
+        // 授权表**不**在这里清：它是这一场会话的事实，而 reset() 每次点开关都会走一遍
+        // （beginStart 先 reset）。清在这里会让「被控端已允许」在点下去的一瞬间丢掉，
+        // 拒绝文案又退回「它没允许」。会话级清理在 [MediaSwitches.reset]。
     }
 
     companion object {
@@ -266,6 +297,11 @@ class MediaSwitches {
         return if (reason == AUDIO_UNSUPPORTED) AUDIO_UNSUPPORTED else sw.hint()
     }
 
+    /** 被控端推来的摄像头授权表（`session.camera_list`）：只用来给拒绝文案归因。 */
+    fun onCameraList(allowed: Boolean) {
+        camera.onHostAuthorization(allowed)
+    }
+
     /** 回执落到对应那一路；不是这两条流的消息返回 false。 */
     fun onState(
         kind: MediaKind,
@@ -287,6 +323,9 @@ class MediaSwitches {
     fun reset() {
         camera.reset()
         audio.reset()
+        // 授权表是**这一场会话**的事实：新会话还没收到 camera_list 之前，不许拿上一场的
+        // allowed 去解释这一场的拒绝（旧被控端根本不推这条，那就回到「未允许」的保守说法）。
+        camera.onHostAuthorization(null)
     }
 
     /** 会话结束/断开：两条都停（能发就发，发不出去也不改本地状态）。 */

@@ -84,6 +84,48 @@ class MediaSwitchTest {
     }
 
     @Test
+    fun `被控端已允许但系统挡住时，文案不许说「被控端未允许」`() {
+        // F3（2026-12-21 现场）：Windows 机器级隐私策略把摄像头关了，被控端自己的授权是开的
+        // （camera_list.allowed=true），协议如实上报的也是 allowed=true + Denied。
+        // 旧文案一律说「被控端未允许摄像头，请去电脑端设置打开」—— 用户照着去开，那个开关
+        // 本来就是开的。两种成因的下一步动作不同，文案必须分开。
+        val s = switches()
+        s.onCameraList(true)
+        s.toggleCamera(RecordingMediaLink())
+        s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
+        val hint = s.camera.hint()
+        assertTrue("要指向那台电脑的系统设置：$hint", hint.contains("系统拒绝"))
+        assertTrue("要说出 Windows 隐私设置：$hint", hint.contains("Windows 隐私设置"))
+        assertFalse("被控端已经允许了，不许再说它没允许：$hint", hint.contains("未允许"))
+        assertFalse("不许再指去本产品的媒体支持开关：$hint", hint.contains("媒体支持"))
+    }
+
+    @Test
+    fun `没收到授权表时按保守说法——被控端未允许`() {
+        // 旧被控端不推 camera_list：没有如实上报就不许猜「是系统挡的」，
+        // 回到「未允许」这条可执行的出路（去电脑端开开关）。
+        val s = switches()
+        s.toggleCamera(RecordingMediaLink())
+        s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
+        val hint = s.camera.hint()
+        assertTrue(hint, hint.contains("未允许"))
+        assertTrue(hint, hint.contains("设置 → 通用 → 媒体支持"))
+        assertFalse("没有授权表就不许断言是系统挡的：$hint", hint.contains("系统拒绝"))
+    }
+
+    @Test
+    fun `新会话不继承上一场的授权表`() {
+        // 授权表是这一场会话的事实：上一场 allowed=true，这一场还没收到 camera_list 时
+        // 被拒，不许拿旧值去解释新会话（那会把「它没允许」说成「系统挡的」）。
+        val s = switches()
+        s.onCameraList(true)
+        s.reset()
+        s.toggleCamera(RecordingMediaLink())
+        s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
+        assertTrue(s.camera.hint(), s.camera.hint().contains("未允许"))
+    }
+
+    @Test
     fun `开着但没有数据时，界面说的是那一句而不是「已开」`() {
         // 2026-12-09 用户现场：点了摄像头/声音，状态是开着，屏幕上什么都没有。
         // 「已开」在这种情况下就是骗人 —— 必须让那一路能挂一句真实原因。

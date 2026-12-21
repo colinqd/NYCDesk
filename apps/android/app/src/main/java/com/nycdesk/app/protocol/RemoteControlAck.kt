@@ -165,6 +165,20 @@ sealed class RemoteControlInbound {
     ) : RemoteControlInbound()
 
     /**
+     * `session.camera_list`（id=32，schema_rev 21）：被控端**自己的**摄像头授权与设备表。
+     *
+     * 为什么客户端必须读它：`camera_state.state=Denied` 有两种完全不同的成因 —— 被控端没给
+     * 授权（`allowed=false`），或它给了授权、但系统/机器策略把摄像头挡住了（Windows 机器级
+     * 隐私策略 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\
+     * ConsentStore\webcam=Deny` 实测就是这个表现）。协议里两者都是 `CAMERA_DENIED`，
+     * 唯一能分开它们的**如实上报**就是这条 `allowed`。分不开时文案只能猜，而猜错的那一次
+     * （2026-12-21 现场）让用户去电脑端开一个本来就开着的开关。
+     *
+     * 判别键是 `cameras`（只有这条带设备表；`audio_list` 带的是 `devices`）。
+     */
+    data class CameraList(val allowed: Boolean) : RemoteControlInbound()
+
+    /**
      * `session.camera_state`（id=35，schema_rev 21）：摄像头这一路的状态，拒绝与错误也走这条。
      *
      * 判别不看 `action`（这条没有），而看 `state` 的**取值**落在 CameraStreamState 里：
@@ -224,8 +238,11 @@ sealed class RemoteControlInbound {
          * 先做字符串预筛再 parse：这条函数在输入回显通道上（拖动时 60–120 帧/秒），
          * 每帧都完整解一遍 JSON 是白烧 CPU，而 ack/error 一秒钟最多几条。
          */
-        /** 这些键任意一个出现才可能是控制回执；`muted` 只有外放静音那一条带（rev 29）。 */
-        private val CONTROL_KEYS = listOf("action", "code", "state", "muted")
+        /**
+         * 这些键任意一个出现才可能是控制回执；`muted` 只有外放静音那一条带（rev 29），
+         * `cameras` 只有摄像头授权表那一条带（rev 21）。
+         */
+        private val CONTROL_KEYS = listOf("action", "code", "state", "muted", "cameras")
 
         private fun hasControlKey(text: String): Boolean =
             CONTROL_KEYS.any { text.contains("\"" + it + "\"") }
@@ -245,11 +262,22 @@ sealed class RemoteControlInbound {
             parseLockShareState(root)?.let { return it }
             parseLockState(root)?.let { return it }
             parseAudioState(root)?.let { return it }
+            parseCameraList(root)?.let { return it }
             parseCameraState(root)?.let { return it }
             parseUnlockServiceState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
             SessionErrorWire.parse(root)?.let { return PeerError(it) }
             return null
+        }
+
+        /**
+         * 摄像头授权表。判据是 `cameras`（只有 camera_list 带设备表；audio_list 带 `devices`）。
+         * 缺 `allowed` 按 false（schema 的缺省就是拒绝）—— 但**必须**有 `cameras` 才认这条，
+         * 否则一个只有 `allowed` 的陌生帧会被当成「被控端没授权」。
+         */
+        private fun parseCameraList(root: Map<*, *>): CameraList? {
+            if (root["cameras"] !is List<*>) return null
+            return CameraList(allowed = root["allowed"] == true)
         }
 
         /**
