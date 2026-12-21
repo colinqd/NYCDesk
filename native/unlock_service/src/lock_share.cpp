@@ -178,6 +178,21 @@ std::string LockShareTokenFromBytes(const std::uint8_t* bytes, std::size_t size)
   return token;
 }
 
+LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
+                                    const std::string& bound_desktop, bool lock_known,
+                                    bool locked) noexcept {
+  if (lock_known && !locked) {
+    return LockDesktopAction::kExitUnlocked;
+  }
+  if (input_desktop.empty()) {
+    return LockDesktopAction::kWait;
+  }
+  if (bound_desktop.empty() || input_desktop != bound_desktop) {
+    return LockDesktopAction::kBind;
+  }
+  return LockDesktopAction::kKeep;
+}
+
 Status ValidateLockScreenStart(const LockScreenStart& request, std::string* why) {
   if ((request.width == 0) != (request.height == 0)) {
     if (why != nullptr) {

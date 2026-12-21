@@ -144,6 +144,30 @@ Status MapLockScreenPoint(std::int32_t x_norm, std::int32_t y_norm, std::uint32_
                           std::uint32_t src_w, std::uint32_t src_h, std::int32_t* out_x,
                           std::int32_t* out_y);
 
+// 锁屏采集这一拍该做什么（NYCD-321 第 2 项，纯逻辑）。
+//
+// 为什么要有这条判据：助手原先要求"输入桌面名恒等于 Winlogon"，桌面名一变就退出。
+// 现场（2026-12-21）锁屏那一刻输入桌面短暂是 Winlogon（助手据此置 ready、宿主据此报
+// `lock_screen share=on`），几十毫秒后系统把输入桌面切回 Default（壁纸态），下一拍读到
+// Default 就退出 —— 宿主 Acquire 立刻拿到 IoError，`share=lost` 24–29ms 后收摊，手机端
+// 停在最后一帧。锁屏界面在哪个桌面由系统决定，不由本进程假设：**跟着输入桌面走**，
+// 只有会话解锁（或读不到桌面）才改变结论。
+enum class LockDesktopAction {
+  // 这一拍读不到输入桌面（切换中）：下一拍再看。
+  kWait = 0,
+  // 还没绑过，或输入桌面换了：SetThreadDesktop 到这一张。
+  kBind = 1,
+  // 已经绑在同一个桌面上：照常采集。
+  kKeep = 2,
+  // 会话已解锁：本进程没有存在的意义，退出。
+  kExitUnlocked = 3,
+};
+
+// 判据：锁态优先（解锁即退出），其次桌面名（空 = 读不到，等下一拍），最后比较是否换桌面。
+LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
+                                    const std::string& bound_desktop, bool lock_known,
+                                    bool locked) noexcept;
+
 // 虚拟桌面像素 → SendInput 的 0..65535（MOUSEEVENTF_VIRTUALDESK 口径）。
 // 虚拟桌面宽高 ≤ 1 时返回 0：没有可映射的区域，宁可落到原点也不编一个比例。
 std::int32_t ToSendInputAbsolute(std::int32_t point, std::int32_t origin, std::uint32_t extent);

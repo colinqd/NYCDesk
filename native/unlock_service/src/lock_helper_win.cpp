@@ -1,13 +1,15 @@
 // 会话内锁屏助手：唯一能看见并操作 Winlogon 安全桌面的进程。
 //
 // 它由 SYSTEM 服务用 CreateProcessAsUser 投放进交互会话，落地在 winsta0\default，
-// 然后自己 OpenInputDesktop 跟到当前可见的桌面（锁屏时是 Winlogon）。采集走 GDI
+// 然后自己 OpenInputDesktop 跟到**当前输入桌面**（锁屏壁纸态是 Default、口令框态是
+// Winlogon —— 由系统决定，本进程不假设；NYCD-321 的 share=lost 就是假设成 Winlogon
+// 之后桌面名一变就退出）。采集走 GDI
 // BitBlt（DXGI 的复制会话绑定在创建时的桌面上，切不到安全桌面），输入走 SendInput
 // （SendInput 作用在**调用线程**的桌面上，所以采集与注入必须同一条线程）。
 //
 // 三条不许越过的线：
-//   1. **只有锁屏时才注入**：每一批输入之前都复核 WTS 锁状态 + 活动桌面名。UAC 安全桌面
-//      也叫 Winlogon，但它出现时会话不是锁定态，这一条把它挡在外面。
+//   1. **只有锁屏时才注入**：每一批输入之前都复核会话锁状态（session_lock_win.cpp 那一份）。
+//      UAC 的安全桌面也叫 Winlogon，但它出现时会话不是锁定态，这一条把它挡在外面。
 //   2. **宿主消失就退出**：共享段里有宿主心跳；超过 5s 没更新就收工，绝不留一个在锁屏
 //      桌面上持续 BitBlt 的 SYSTEM 进程。
 //   3. **不打印任何输入内容**：日志只有桌面名、尺寸、错误码与计数。
@@ -51,9 +53,16 @@ struct Share {
   std::uint32_t max_height{0};
 };
 
-void LogHelper(const std::string& text) {
+// 两条通道同时写（与 helper_win.cpp 同一口径）：OutputDebugStringA 只在调试器会话里可见，
+// 落盘那份才是事后取证用的。**没有这一份时，锁屏画面通道的每一次失败都是隐形的** ——
+// NYCD-321 现场 `lock_screen share=on` 之后 24–29ms 就 `share=lost reason=IoError`，
+// 而助手侧一行日志都没有，只能靠猜（当时连"它为什么退出"都答不出来）。
+void LogHelper(int session_id, const std::string& text) {
   const std::string line = "NYCDeskInput-lockscreen: " + text + "\n";
   ::OutputDebugStringA(line.c_str());
+  if (session_id >= 0) {
+    AppendHelperLog(session_id, text);  // 会话号非法时不落盘：日志文件名由它拼出来
+  }
 }
 
 void CloseShare(Share* share) {
@@ -355,13 +364,13 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
 
 int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   if (options.session_id < 0) {
-    LogHelper("缺少 --session");
+    LogHelper(options.session_id, "缺少 --session");
     return 4;
   }
   Share share;
   std::string detail;
   if (!OpenShare(options, &share, &detail)) {
-    LogHelper(detail);
+    LogHelper(options.session_id, detail);
     CloseShare(&share);
     return 4;
   }
@@ -371,7 +380,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   if (!IsOk(ComputeLockScreenCaptureSize(options.target.width, options.target.height,
                                          share.max_width, share.max_height, &capture_w,
                                          &capture_h))) {
-    LogHelper("采集尺寸计算失败");
+    LogHelper(options.session_id, "采集尺寸计算失败");
     CloseShare(&share);
     return 4;
   }
@@ -391,7 +400,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   HDC memory_dc = ::CreateCompatibleDC(nullptr);
   HBITMAP dib = ::CreateDIBSection(memory_dc, &bitmap, DIB_RGB_COLORS, &dib_pixels, nullptr, 0);
   if (memory_dc == nullptr || dib == nullptr || dib_pixels == nullptr) {
-    LogHelper("CreateDIBSection 失败");
+    LogHelper(options.session_id, "CreateDIBSection 失败");
     if (dib != nullptr) ::DeleteObject(dib);
     if (memory_dc != nullptr) ::DeleteDC(memory_dc);
     CloseShare(&share);
@@ -403,7 +412,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
 
   HDESK desktop = nullptr;
   HDC screen_dc = nullptr;
-  bool desktop_bound = false;
+  // 当前绑定的输入桌面名：名字变了就跟着换（见循环里的「桌面跟随」）。
+  std::string bound_desktop;
 
   InjectorSlot input_slot;
   std::uint32_t skipped_inputs = 0;
@@ -419,61 +429,71 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       break;  // 宿主明确要求停止
     }
     if (waited == WAIT_FAILED) {
-      LogHelper("等待事件失败");
+      LogHelper(options.session_id, "等待事件失败");
       break;
     }
     const ULONGLONG now = ::GetTickCount64();
     if (!announced_ready && now - started_ms > kBindTimeoutMs) {
       // 8 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
       // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。
-      LogHelper("等待 Winlogon 安全桌面超时，退出");
+      LogHelper(options.session_id, "等待锁屏态超时（会话未锁定或输入桌面读不到），退出");
       break;
     }
     if (share.header->host_alive == 0 ||
         now - share.header->heartbeat_ms > kLockHeartbeatTimeoutMs) {
-      LogHelper("宿主心跳消失，退出");
+      LogHelper(options.session_id, "宿主心跳消失，退出");
       break;
     }
 
-    // 桌面跟随：锁屏界面在 Winlogon 上；解锁后活动桌面变回 Default，本进程没有存在的意义。
+    // 桌面跟随（NYCD-321 第 2 项）：采集的必须是**当前输入桌面**，而不是"名叫 Winlogon 的桌面"。
+    //
+    // 现场（2026-12-21）：`lock_screen share=on` 之后 24–29ms 就 `share=lost reason=IoError`，
+    // 两次复现。原因是本循环原先要求桌面名恒等于 Winlogon：锁屏那一刻输入桌面短暂是
+    // Winlogon（助手据此置 ready、宿主据此报 share=on），几十毫秒后系统把输入桌面切回
+    // Default（壁纸态，LockApp 画在上面），下一拍读到 Default 就 `break` —— 助手退出、
+    // `capture_alive=0`、宿主 Acquire 拿到 IoError。手机端于是停在最后一帧（整屏黑）。
+    //
+    // 判据改成「会话锁着 + 采集当前输入桌面」：桌面名变了就跟着换（SetThreadDesktop），
+    // 只有**会话解锁**或**宿主消失**才退出。锁屏界面在哪个桌面由系统决定，不由本进程假设。
+    // 锁状态每 500ms 复核一次：UAC 的安全桌面也叫 Winlogon，但那时会话不是锁定态。
+    if (now - last_lock_check >= 500) {
+      last_lock_check = now;
+      lock_known = IsSessionLocked(options.session_id, &locked, nullptr);
+    }
     HDESK candidate = nullptr;
     const std::string desktop_name = InputDesktopName(&candidate);
-    if (desktop_name != "Winlogon") {
+    const LockDesktopAction action =
+        DecideLockDesktop(desktop_name, bound_desktop, lock_known, locked);
+    if (action == LockDesktopAction::kExitUnlocked) {
       if (candidate != nullptr) ::CloseDesktop(candidate);
-      if (desktop_bound) {
-        LogHelper("活动桌面已不是 Winlogon，退出");
-        break;
-      }
-      continue;  // 还没锁屏：等
+      LogHelper(options.session_id, "会话已解锁，退出");
+      break;
     }
-    if (!desktop_bound) {
+    if (action == LockDesktopAction::kWait) {
+      if (candidate != nullptr) ::CloseDesktop(candidate);
+      continue;  // 这一拍读不到输入桌面（切换中）：下一拍再看
+    }
+    if (action == LockDesktopAction::kBind) {
       // SetThreadDesktop 在拥有窗口/钩子的线程上会失败；本线程从创建到现在没有任何窗口。
-      // 只绑一次：锁屏期间活动桌面始终是 Winlogon；解锁时上面那句 name != Winlogon 会退出。
       if (::SetThreadDesktop(candidate)) {
+        if (desktop != nullptr) {
+          ::CloseDesktop(desktop);  // 换桌面之后旧句柄不再需要
+        }
         desktop = candidate;
-        desktop_bound = true;
+        bound_desktop = desktop_name;
         if (screen_dc != nullptr) {
           ::ReleaseDC(nullptr, screen_dc);
         }
         screen_dc = ::GetDC(nullptr);
-        LogHelper(std::string("已切到 Winlogon 桌面 ") + std::to_string(capture_w) + "x" +
-                  std::to_string(capture_h));
+        LogHelper(options.session_id, std::string("已切到输入桌面 ") + desktop_name + " " +
+                                          std::to_string(capture_w) + "x" +
+                                          std::to_string(capture_h));
       } else {
         ::CloseDesktop(candidate);
         continue;
       }
     } else {
       ::CloseDesktop(candidate);
-    }
-
-    // 锁状态每 500ms 复核一次：UAC 的安全桌面也叫 Winlogon，但那时会话不是锁定态。
-    if (now - last_lock_check >= 500) {
-      last_lock_check = now;
-      lock_known = IsSessionLocked(options.session_id, &locked, nullptr);
-      if (lock_known && !locked) {
-        LogHelper("会话已解锁，退出");
-        break;
-      }
     }
     if (!lock_known || !locked) {
       continue;
@@ -530,7 +550,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
 
   if (skipped_inputs > 0) {
     // 只报条数：这是「解锁在进行，画面输入被让路」的可观测面，不涉及任何输入内容。
-    LogHelper("注入槽被占，跳过画面输入 " + std::to_string(skipped_inputs) + " 条");
+    LogHelper(options.session_id, "注入槽被占，跳过画面输入 " + std::to_string(skipped_inputs) + " 条");
   }
   if (share.header != nullptr) {
     share.header->capture_alive = 0;

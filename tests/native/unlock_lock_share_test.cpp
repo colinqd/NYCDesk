@@ -195,3 +195,31 @@ TEST(unlock_lock_share_caps_failure_says_three_different_things) {
   CHECK_EQ(why, std::string("unchanged"));
   CHECK(failure == session::LockShareFailure::None);
 }
+
+// NYCD-321 第 2 项：锁屏采集的桌面跟随判据。
+//
+// 现场（2026-12-21）：`lock_screen share=on` 之后 24–29ms 就 `share=lost reason=IoError`。
+// 根因是助手把"桌面名恒等于 Winlogon"当成继续采集的前提：锁屏那一刻输入桌面短暂是
+// Winlogon（ready 因此置位、宿主因此报 share=on），几十毫秒后系统切回 Default（壁纸态），
+// 下一拍读到 Default 就退出 —— 助手退出、capture_alive=0、宿主 Acquire 立刻 IoError。
+//
+// 这条用例钉住的是"桌面名变了该换桌面，不是该退出"。
+TEST(unlock_lock_share_desktop_follow_rebinds_instead_of_exiting) {
+  using nycdesk::unlock::DecideLockDesktop;
+  using nycdesk::unlock::LockDesktopAction;
+
+  // 锁着、已绑在 Winlogon、这一拍读到 Default：**换桌面**（现场那一跳）。
+  CHECK(DecideLockDesktop("Default", "Winlogon", true, true) == LockDesktopAction::kBind);
+  // 锁着、还没绑过：绑。
+  CHECK(DecideLockDesktop("Winlogon", "", true, true) == LockDesktopAction::kBind);
+  // 锁着、桌面没变：照常采集。
+  CHECK(DecideLockDesktop("Winlogon", "Winlogon", true, true) == LockDesktopAction::kKeep);
+  CHECK(DecideLockDesktop("Default", "Default", true, true) == LockDesktopAction::kKeep);
+  // 读不到桌面（切换中）：等下一拍，不许当成"解锁"也不许退出。
+  CHECK(DecideLockDesktop("", "Winlogon", true, true) == LockDesktopAction::kWait);
+  // 会话解锁：退出（这是唯一该退出的条件之一，另一个是宿主心跳消失）。
+  CHECK(DecideLockDesktop("Default", "Winlogon", true, false) == LockDesktopAction::kExitUnlocked);
+  // 锁态未知：**不退出**（宁可多采一拍，也不许把"不知道"当成"解锁"）。桌面照旧跟着走 ——
+  // 绑定本身没有副作用，而"锁态未知"那几拍本来就不出帧（循环里 !lock_known 会 continue）。
+  CHECK(DecideLockDesktop("Default", "Winlogon", false, false) == LockDesktopAction::kBind);
+}
