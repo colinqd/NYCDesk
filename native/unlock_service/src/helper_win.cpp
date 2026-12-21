@@ -14,11 +14,12 @@
 // 失败即拒绝：任何一步不能确认「现在是锁屏态」，就直接退出，**绝不注入**——解锁口令
 // 打到用户正在用的桌面上，等于把密码打给前台应用。
 //
-// 判据与顺序（NYCD-322 的现场修法）：
+// 判据与顺序（NYCD-322 的现场修法，NYCD-326 修正）：
 //   * 锁态问 session_lock_win.cpp 那一份（LogonUI 存活 / 输入桌面名），不读 WTSSessionInfoEx：
 //     那个字段在本机恒报「已锁」，两头都不可信；
-//   * 顺序是「先 Enter 唤醒口令框、再验桌面名」：只显示时钟的锁屏态输入桌面还是 Default
-//     （LockApp 的全屏窗口在上面），口令框要等一次输入才出现；反过来写就是永远过不去。
+//   * 锁着之后**直接切安全桌面**（OpenSecureInputDesktop 的 SwitchDesktop 路径），不再先发
+//     Enter 唤醒：2026-12-21 实测锁屏稳态下按物理键没有任何反应（164 个样本零状态变化），
+//     发唤醒键既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
 
 #include "win_detail.hpp"
 
@@ -40,8 +41,6 @@ namespace {
 
 constexpr DWORD kUnlockWaitMs = 9000;
 constexpr DWORD kUnlockPollMs = 200;
-// 唤醒登录界面的那一下（见 RunUnlockHelper）。
-constexpr DWORD kWakeSettleMs = 500;
 constexpr std::size_t kInputBatch = 32;
 
 // 退出码：服务据此映射成解锁结论。与 AckStatus 不同——这里只有「进程视角」的结果。
@@ -205,43 +204,33 @@ int RunUnlockHelper(int session_id) {
     return kExitNotLocked;
   }
 
-  // 时钟锁屏的输入桌面仍是 Default（LockApp 的全屏窗口盖在上面），口令框要等一次输入才出现，
-  // 之后 Windows 才把输入桌面切到 Winlogon。所以顺序是「先唤醒、再验桌面名」——
-  // 反过来会让这个功能在只显示时钟的锁屏态永远过不去（NYCD-322 的现场）。
-  //
-  // 发 Enter 之前必须确认**前台就是锁屏界面**：用户刚在本机解锁、LogonUI 还没退出的那个窗口里，
-  // 前台是用户自己的窗口，Enter 会落进去（2026-11-30 同类事故）。确认不了就不发。
-  bool woken = false;
-  if (!IsSecureDesktopName(facts.input_desktop)) {
-    if (!facts.foreground_known || !facts.foreground_lock_screen) {
-      LogHelper(session_id, "前台不是锁屏界面，拒绝发送唤醒键（" + facts.detail + "）");
-      return kExitSecureDesktopUnreachable;
-    }
-    std::string wake_detail;
-    if (!TapEnter(&wake_detail)) {
-      LogHelper(session_id, wake_detail);
-      return kExitUnavailable;
-    }
-    woken = true;
-    ::Sleep(kWakeSettleMs);
-  }
-
+  // 时钟锁屏的稳态是「输入桌面仍是 Default、LockApp 的全屏窗口盖在 Winlogon 上」，
+  // 口令框要等输入桌面真的变成 Winlogon 才出现。所以这里**不先发唤醒键**：
+  // 2026-12-21 实测锁屏稳态下按物理键没有任何反应（probe 164 个样本零状态变化），
+  // 发 Enter 既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
+  // 真正让口令框出现的是切安全桌面这一步，而它现在由 SYSTEM 侧的锁态证据放行。
+  const bool switched = !IsSecureDesktopName(facts.input_desktop);
   std::string desktop_name;
   std::string desktop_detail;
-  const HDESK desktop = OpenSecureInputDesktop(&desktop_detail, &desktop_name);
+  const HDESK desktop = OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true);
   if (desktop == nullptr) {
     LogHelper(session_id, "安全桌面不可达（" + desktop_detail + "，input_desktop=" +
-                              facts.input_desktop + "，woken=" + (woken ? "1" : "0") + "）");
+                              facts.input_desktop + "）");
     return kExitSecureDesktopUnreachable;
   }
-  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " woken=" + (woken ? "1" : "0") +
-                            " (" + facts.detail + ")");
+  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " switched=" +
+                            (switched ? "1" : "0") + " (" + facts.detail + ")");
 
-  // 再确认一次锁态：唤醒的那一下之后用户可能已经在本机解锁（竞态），此时别再打字。
+  // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字。
+  // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。
   LockFacts after;
   GatherLockFacts(session_id, &after);
   if (!after.lock_known || !after.locked) {
-    LogHelper(session_id, "唤醒之后会话已不处于锁屏态，放弃注入");
+    std::string restore_detail;
+    const bool restored = switched ? RestoreDefaultDesktop(&restore_detail) : false;
+    LogHelper(session_id, "切到安全桌面之后会话已不处于锁屏态，放弃注入 restored=" +
+                              std::string(restored ? "1" : "0") +
+                              (restore_detail.empty() ? std::string() : " " + restore_detail));
     ::CloseDesktop(desktop);
     return kExitNotLocked;
   }
@@ -279,7 +268,7 @@ int RunUnlockHelper(int session_id) {
 
 // 只诊断不注入：把现场证据打到 stdout 与 helper-<session>.log，退出码语义同 RunUnlockHelper。
 // 这条链路只有在真机锁屏时才成立，没有它每次复现都得真的锁一次用户桌面。
-// 副作用：锁着的时候它会像按了一次 Enter 那样把输入桌面切到 Winlogon（口令框出现），
+// 副作用：锁着的时候它会把输入桌面切到 Winlogon（口令框出现），
 // 与真正注入走的是同一段代码 —— 取证要验的正是这一段，所以不在这里另写一条更「安静」的路径。
 int RunUnlockProbe(int session_id) {
   if (session_id < 0) {
@@ -292,7 +281,9 @@ int RunUnlockProbe(int session_id) {
   const bool locked = facts.lock_known && facts.locked;
   std::string desktop_detail;
   std::string desktop_name;
-  const HDESK desktop = locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name) : nullptr;
+  const HDESK desktop =
+      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true)
+             : nullptr;
   const bool secure_reachable = desktop != nullptr;
   if (desktop != nullptr) {
     ::CloseDesktop(desktop);
