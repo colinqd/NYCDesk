@@ -128,3 +128,34 @@ TEST(feedback_gate_idle_below_threshold_does_not_hide_real_loss) {
   CHECK(!gate.ignore);
   CHECK_EQ(gate.evidence, 4u);
 }
+
+// NYCD-321 F2：画面实质上静止时，样本一律无信息（reason=static_freeze）。
+//
+// 现场（2026-12-21，10 分钟静止桌面）：`video_static enter/leave` 534 行（脏区 0.08% 屏的
+// 光标就能让静止判定退出），而进出之间到达的样本带着"我们没在发"的假象 ——
+// `fb_rx … backlog_ms=9705`（上一拍实收 67 kbps 折算出来的）→ `adaptive step=bitrate
+// from=3200 to=1700 reason=loss`，10 分钟 55 次步进，桌面一动不动。
+//
+// 为什么这条不能靠 static_active 兜住：那 55 次步进全部发生在 static_active=false 的样本上。
+TEST(feedback_gate_content_static_freezes_even_with_backlog) {
+  FeedbackGateInput input = Streaming();
+  input.static_active = false;   // 静止判定刚被一小块脏区打断
+  input.content_static = true;   // 但画面在用户眼里没变
+  input.video_backlog_ms = 9705; // 现场那条样本的折算值
+  input.lost_frames = 0;
+  const FeedbackGateResult gate = GateFeedback(input);
+  CHECK(gate.ignore);
+  CHECK(gate.reason != nullptr && std::string(gate.reason) == "static_freeze");
+  CHECK_EQ(gate.evidence, 0u);
+}
+
+TEST(feedback_gate_content_change_resumes_adaptation) {
+  // 正对照：画面真的变了（content_static=false）时，积压证据照旧生效 ——
+  // 冻结只许在"没变"的时候生效，否则真拥塞会被一起冻掉。
+  FeedbackGateInput input = Streaming();
+  input.content_static = false;
+  input.video_backlog_ms = 900;
+  const FeedbackGateResult gate = GateFeedback(input);
+  CHECK(!gate.ignore);
+  CHECK_EQ(gate.evidence, 900u);
+}
