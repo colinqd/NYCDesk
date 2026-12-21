@@ -57,6 +57,33 @@ class LockScreenCapture final : public media::CaptureBackend {
     return Status::Ok;
   }
 
+  // 哪一条分支交出的 IoError。宿主只会打 `share=lost reason=IoError`，而这条通道有四个
+  // 完全不同的 IoError 出口（事件等待失败 / 助手已退出 / 几何非法 / 字节数越界），
+  // 2026-12-21 现场因此只能靠猜。只在**进入**故障时打一行，不逐帧刷屏。
+  void ReportFault(const char* branch, DWORD value) {
+    if (fault_reported_) {
+      return;
+    }
+    fault_reported_ = true;
+    const unsigned long capture_alive =
+        static_cast<unsigned long>(header_ != nullptr ? header_->capture_alive : 0UL);
+    const unsigned long long seq =
+        static_cast<unsigned long long>(header_ != nullptr ? header_->frame_seq : 0ULL);
+    const unsigned long index =
+        static_cast<unsigned long>(header_ != nullptr ? header_->latest_index : 0UL);
+    const unsigned long width = static_cast<unsigned long>(header_ != nullptr ? header_->width : 0u);
+    const unsigned long height =
+        static_cast<unsigned long>(header_ != nullptr ? header_->height : 0u);
+    const unsigned long stride =
+        static_cast<unsigned long>(header_ != nullptr ? header_->stride : 0UL);
+    const unsigned long long frame_bytes = static_cast<unsigned long long>(layout_.frame_bytes);
+    std::fprintf(stderr,
+                 "lock_share acquire_fault branch=%s value=%lu capture_alive=%lu seq=%llu "
+                 "index=%lu size=%lux%lu stride=%lu frame_bytes=%llu\n",
+                 branch, static_cast<unsigned long>(value), capture_alive, seq, index, width,
+                 height, stride, frame_bytes);
+  }
+
   Status Acquire(media::FrameBuffer* out) override {
     if (out == nullptr || header_ == nullptr || frame_event_ == nullptr) {
       return Status::InvalidArgument;
@@ -67,9 +94,11 @@ class LockScreenCapture final : public media::CaptureBackend {
       return Status::Timeout;
     }
     if (waited != WAIT_OBJECT_0) {
+      ReportFault("wait_failed", waited);
       return Status::IoError;
     }
     if (header_->capture_alive == 0) {
+      ReportFault("helper_gone", 0);
       return Status::IoError;
     }
     const std::uint64_t seq = header_->frame_seq;
@@ -83,10 +112,12 @@ class LockScreenCapture final : public media::CaptureBackend {
     const std::uint32_t stride = header_->stride;
     if (index >= kLockFrameBuffers || width == 0 || height == 0 || stride != width * 4u ||
         width > layout_.frame_bytes / 4u / std::max<std::uint32_t>(height, 1u)) {
+      ReportFault("bad_geometry", index);
       return Status::IoError;
     }
     const std::size_t bytes = static_cast<std::size_t>(stride) * height;
     if (bytes == 0 || bytes > layout_.frame_bytes) {
+      ReportFault("bad_bytes", static_cast<DWORD>(bytes));
       return Status::IoError;
     }
     if (buffer_.size() != bytes) {
@@ -138,6 +169,7 @@ class LockScreenCapture final : public media::CaptureBackend {
   LockShareLayout layout_{};
   session::LockScreenTarget target_{};
   std::vector<std::uint8_t> buffer_;
+  bool fault_reported_{false};
   std::uint64_t last_seq_{0};
 };
 
