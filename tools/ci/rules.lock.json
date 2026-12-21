@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8f1721ba893d8383",
-          "value": 27957,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "209907553cadeeb5",
+          "value": 28053,
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "abs_headroom": {
-          "digest": "b62764dc19af7e6a",
-          "value": 1188,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "400b6feaba943599",
+          "value": 1292,
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "024cc4a7d69d7180",
-          "value": 26769,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "d98470066a4114d9",
+          "value": 26761,
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "files": {
-          "digest": "dd49477b0b970dde",
-          "value": 1324,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "040fe555cb4f5459",
+          "value": 1328,
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c8b9fe51b7234883",
-          "value": "840836bba6180b3a28b6dce8adaff19e57213ce50287887b614accea0443b3f8",
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "d9e5a59fe91a8065",
+          "value": "798b3570ba1eb5cabb8572f7041c1b9d66f349a7f60fb28cc092402b8f7d5351",
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8259004610592e71",
-          "value": 1863784,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "0e7146e1b5920872",
+          "value": 1870196,
+          "why": "NYCD-326 第九批：删掉 Windows 平台层注入环境闸门（产品开关只留 --allow-input）+ 口令注入改扫描码 + 键盘面板关掉输入法改写"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

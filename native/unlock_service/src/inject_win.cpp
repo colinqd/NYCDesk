@@ -288,10 +288,14 @@ class SystemInputSink : public RequestHandler::Sink {
     return lock_screen_.Start(target_session_, target, token, detail);
   }
   Status StopLockScreen(std::string* detail) override { return lock_screen_.Stop(detail); }
-  void Shutdown() override {
-    std::string ignored;
-    lock_screen_.Stop(&ignored);
-  }
+  // 连接断开**不许**收掉锁屏共享。
+  //
+  // 2026-12-21 现场：宿主 `lock_screen share=on` 之后 199ms 助手就收到停止信号退出，而宿主
+  // 侧没有任何 `share=lost`/`share=off` —— 因为宿主拿到 token 就关掉了管道，服务端
+  // HandleConnection 返回，连接级 sink 析构 → `~SystemLockScreenHost` → SetEvent(stop)。
+  // 共享的生命周期属于**会话**，不属于某一条管道连接：它由宿主显式 StopLockScreen 收掉，
+  // 宿主崩溃时由助手自己的宿主心跳超时（`宿主心跳消失，退出`）兜底。
+  void Shutdown() override {}
 
  private:
   void RefuseBusy(std::string* detail) {

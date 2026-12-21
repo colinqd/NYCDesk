@@ -684,6 +684,30 @@ bool OpenCredentialEdit(HWND credential, ComScope* com, ComPtr<IUIAutomation>* a
 
 }  // namespace
 
+bool ActivateCredentialWindow(HWND window, std::string* detail) {
+  if (window == nullptr) {
+    if (detail != nullptr) {
+      *detail = "凭据面窗口句柄为空";
+    }
+    return false;
+  }
+  // SetForegroundWindow 在安全桌面上经常「返回成功但没生效」，所以每一步之后都回读
+  // 前台窗口，而不是相信返回值。
+  ::SetForegroundWindow(window);
+  ::BringWindowToTop(window);
+  ::SetActiveWindow(window);
+  ::SetFocus(window);
+  const HWND foreground = ::GetForegroundWindow();
+  if (foreground == window) {
+    return true;
+  }
+  if (detail != nullptr) {
+    *detail = foreground == nullptr ? "激活后前台仍为空（GetForegroundWindow 没有窗口）"
+                                    : "激活后前台不是凭据面窗口";
+  }
+  return false;
+}
+
 bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
   if (length == nullptr) {
     return false;

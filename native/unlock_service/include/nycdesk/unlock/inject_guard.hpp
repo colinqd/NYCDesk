@@ -91,9 +91,16 @@ const char* InjectRefusalReason(InjectRefusal refusal) noexcept;
 // 输入进了安全桌面，物理上到不了用户窗口。UIA 聚焦检查是过度设计，而且它失败反而让
 // 功能整条不可用。
 enum class UnlockStep {
+  // 先把 LogonUI 的登录窗口激活：安全桌面上 `GetForegroundWindow` 返回空（win32=18），
+  // SendInput 没有落点 —— 2026-12-21 现场 `switched=0 foreground=?` 就是这个。
+  // 激活之后按键才有地方可落，幕布也才会被掀开。
+  Activate,
   Wake,                // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
   Type,                // 逐码元输入口令（不定位控件：安全桌面本身就是边界）
-  ReadCredentialText,  // 回读口令框里的**字符数**（只记长度，不记内容；纯观测，不 gate）
+  // 打完字之后把安全桌面采一帧存盘（纯取证，不 gate）。
+  // 原来的 UIA 回读已删除：LogonUI 的密码框是 DirectUI 自绘，UIA 必然读不到，
+  // 留着只会让「len=0 verdict=unknown」继续误导判断（2026-12-21 现场）。
+  CaptureEvidence,
   Submit,              // 一次 Enter：提交
 };
 

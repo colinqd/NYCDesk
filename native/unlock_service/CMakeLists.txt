@@ -75,6 +75,14 @@ if(WIN32)
     src/auto_unlock_win.cpp
     # 安全桌面的取画面：DXGI Desktop Duplication（GDI 在安全桌面上拿不到合成内容）。
     src/desktop_dup_win.cpp
+    # 「停止」事件的复位：手动复位的命名事件置位后会永远保持置位，新助手第一拍就自杀
+    # （2026-12-21 根因）。单独一个 TU 是为了让单测能直接验它。
+    src/lock_stop_event_win.cpp
+    # 安全桌面的窗口定位（LogonUI 窗口 / 子窗口树 / 整屏窗口）：共享助手与注入助手共用
+    # 一份 —— 7f 的教训就是同一件事写了两份、只改了一份。
+    src/secure_window_win.cpp
+    # 口令的「字符 → 击键」规划：密码框只认按键，不认 WM_CHAR（见头文件里的现场对照）。
+    src/type_keys_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
@@ -123,6 +131,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
   # 安全桌面取画面的路径选择（PrintWindow vs BitBlt）与亮度判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_secure_capture_test.cpp
+  # 口令的「字符 → 击键」规划：按布局反查扫描码，与手动敲键等价。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_type_keys_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
@@ -135,7 +145,10 @@ if(WIN32)
   # 安装本身要管理员权限，这里只调纯函数（建目录/分类错误码），一次都不碰 SCM。
   # 自动解锁凭据的 DPAPI 往返（机器域在普通用户进程里可用）与文件格式的落盘往返。
   target_sources(unlock_service_tests PRIVATE src/utf8_win.cpp src/install_win.cpp
-    src/auto_unlock_win.cpp)
+    src/lock_stop_event_win.cpp
+    src/auto_unlock_win.cpp
+    # 口令的击键规划要真的问一次系统布局（VkKeyScanExW），所以这个 TU 也进单测。
+    src/type_keys_win.cpp)
   target_link_libraries(unlock_service_tests PRIVATE crypt32)
 endif()
 target_compile_options(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_WARNINGS})

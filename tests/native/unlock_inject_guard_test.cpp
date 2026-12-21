@@ -170,17 +170,20 @@ TEST(unlock_inject_guard_reason_strings_are_stable) {
 // （见 EvaluateUnlockPreconditions），不是由 UIA 保证。
 TEST(unlock_plan_types_without_uia_locate) {
   const std::vector<UnlockStep> steps = PlanUnlockSteps();
-  CHECK_EQ(steps.size(), static_cast<std::size_t>(4));
-  if (steps.size() != 4) {
+  CHECK_EQ(steps.size(), static_cast<std::size_t>(5));
+  if (steps.size() != 5) {
     return;  // 长度不对时下面的下标断言没有意义，先让上面那条报红（不许越界崩）
   }
-  CHECK(steps[0] == UnlockStep::Wake);
+  // 激活必须在最前面：安全桌面上 GetForegroundWindow 返回空，不先激活就没有落点，
+  // Wake 与 Type 都会打空（2026-12-21 现场 `switched=0 foreground=?` → `len=0`）。
+  CHECK(steps[0] == UnlockStep::Activate);
+  CHECK(steps[1] == UnlockStep::Wake);
   // Wake 之后直接打字：中间不许再插「等凭据框 / 聚焦口令框」这类 UIA 前置。
-  CHECK(steps[1] == UnlockStep::Type);
+  CHECK(steps[2] == UnlockStep::Type);
   // 回读必须在 Type 之后、Submit 之前：Submit 会清空口令框，之后再读就永远是 0。
   // 它只是观测（不 gate）：读不到就报 unknown，照旧提交。
-  CHECK(steps[2] == UnlockStep::ReadCredentialText);
-  CHECK(steps[3] == UnlockStep::Submit);
+  CHECK(steps[3] == UnlockStep::CaptureEvidence);
+  CHECK(steps[4] == UnlockStep::Submit);
 }
 
 // 口令框定位：`IsPassword` 不命中时退到「可编辑 + 可聚焦」的候选。

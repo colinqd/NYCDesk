@@ -7,8 +7,13 @@
 #include <string>
 
 #include "mini_test.hpp"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "nycdesk/unlock/client.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
+#include "nycdesk/unlock/lock_stop_event_win.hpp"
 
 namespace {
 
@@ -209,6 +214,10 @@ TEST(unlock_lock_share_desktop_follow_rebinds_instead_of_exiting) {
   using nycdesk::unlock::LockDesktopAction;
 
   // 锁着、已绑在 Winlogon、这一拍读到 Default：**换桌面**（现场那一跳）。
+  //
+  // 2026-12-21 窗口 7e 曾把这条改成 kKeep（「锁着只跟随安全桌面」），实测更差 ——
+  // 用户看不到幕布了。输入桌面在锁屏态本来就会在 Winlogon 与 Default 之间跳，
+  // 跟着跳才是能出画面的那条路。已回滚。
   CHECK(DecideLockDesktop("Default", "Winlogon", true, true) == LockDesktopAction::kBind);
   // 锁着、还没绑过：绑。
   CHECK(DecideLockDesktop("Winlogon", "", true, true) == LockDesktopAction::kBind);
@@ -243,3 +252,45 @@ TEST(unlock_lock_share_helper_liveness_needs_heartbeat) {
   // 心跳从没写过（老助手 / 还没进循环）：只能信 capture_alive。
   CHECK(DecideHelperLiveness(0, 0, kWindow) == HelperLiveness::kGone);
 }
+
+#ifdef _WIN32
+// 「停止」事件必须每轮 Start 前清回未置位。
+//
+// 2026-12-21 的根因：`stop` 是**手动复位**的命名事件，跨进程共享；`Stop()` 只 SetEvent
+// 从不 ResetEvent，而手动复位事件一旦置位就永远保持置位。助手循环第一拍就
+// `WaitForMultipleObjects({stop, input})`，看到已置位立刻退出 —— 于是**只要历史上发生过
+// 一次 Stop()，之后每个新助手都会在首帧后几十毫秒自杀**（现场 helper-1.log 里
+// 「切到安全桌面 → 首帧 → 23~48ms 后宿主要求停止」）。宿主侧却没有任何 share=lost，
+// frame_id 冻结 —— 宿主以为通道还活着，助手已经退了。
+//
+// 这条用例直接验那个机制：手动复位事件置位后，ResetLockShareStopEvent 必须把它清回
+// 未置位，并且如实回报「之前是置位的」。
+TEST(unlock_lock_share_stop_event_reset_between_runs) {
+  using nycdesk::unlock::ResetLockShareStopEvent;
+  const std::wstring name = L"nycdesk-test-stop-" + std::to_wstring(::GetCurrentProcessId());
+  HANDLE event = ::CreateEventW(nullptr, TRUE /* manual-reset：与生产同一口径 */, FALSE,
+                                name.c_str());
+  CHECK(event != nullptr);
+  if (event == nullptr) {
+    return;
+  }
+  // 第一轮：未置位 → 复位是空操作，回报 false。
+  CHECK(!ResetLockShareStopEvent(event));
+  CHECK(::WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
+
+  // 模拟一次 Stop()：置位之后手动复位事件会**一直**保持置位。
+  CHECK(::SetEvent(event) != FALSE);
+  CHECK(::WaitForSingleObject(event, 0) == WAIT_OBJECT_0);
+
+  // 下一轮 Start 之前复位：必须清掉，并且回报「之前是置位的」。
+  CHECK(ResetLockShareStopEvent(event));
+  CHECK(::WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
+
+  // 再置位再复位一次：连续 Start→Stop→Start 不会把信号漏下去。
+  CHECK(::SetEvent(event) != FALSE);
+  CHECK(ResetLockShareStopEvent(event));
+  CHECK(::WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
+
+  ::CloseHandle(event);
+}
+#endif  // _WIN32

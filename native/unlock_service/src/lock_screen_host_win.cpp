@@ -13,6 +13,7 @@
 #include "nycdesk/unlock/client.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
+#include "nycdesk/unlock/lock_stop_event_win.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
@@ -418,6 +419,9 @@ class ChannelImpl final : public session::LockScreenChannel {
       CloseHostSide();
       return Fail(Status::IoError, session::LockShareFailure::Local, "打开锁屏共享对象失败");
     }
+    // 宿主侧也清一次：stop 是手动复位的命名事件，上一轮 Stop 置位之后会永远保持置位，
+    // 助手第一拍就会看到它并退出（2026-12-21 的根因，见 lock_stop_event_win.hpp）。
+    (void)ResetLockShareStopEvent(stop_event_);
     LockShareLayout layout{};
     const std::uint32_t max_width = std::min<std::uint32_t>(request.width, kLockCaptureMaxWidth);
     const std::uint32_t max_height = std::min<std::uint32_t>(request.height, kLockCaptureMaxHeight);

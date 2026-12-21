@@ -83,16 +83,6 @@ namespace {
 // 的 Send() 判 NYCDESK_ALLOW_INJECT（2026-11-30「注入落进用户真实桌面焦点窗口」事故的护栏）。
 // Linux 的 XTest 后端没有这道判定——能连上 X server 就是它的授权粒度。
 //
-// 为什么要在宿主这里再问一遍：如果平台层会拒绝而宿主照样打 `input_authorization=granted`，
-// 日志就成了「授权了却没生效」的假证据，运维会去查错的方向。判据按平台分开，日志才等于事实。
-bool PlatformInjectGateOpen() noexcept {
-#if defined(_WIN32)
-  return nycdesk::session::AllowInjectEnv();
-#else
-  // 2026-12-01 起 Linux 宿主只认 --allow-input：需要两个开关才能开的功能等于没开。
-  return true;
-#endif
-}
 
 // 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
 bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
@@ -1589,18 +1579,11 @@ int RunMain(int argc, char** argv) {
     // 2026-12-01：宿主级的 NYCDESK_ALLOW_INJECT 判定已删除。它是「需要两个开关才能开」的
     // 那一半——用户的原则是：能用一个环境变量绕过的护栏不算护栏，反过来，要两个开关才开得
     // 起来的功能等于没开。产品开关只有 --allow-input 这一个，反方向只有 --no-input。
-    // Windows 平台层仍保留自己的那道环境闸门（见 PlatformInjectGateOpen 的理由），
-    // 所以这里按平台如实衔接，绝不把「平台层会拒绝」说成 granted。
+    // 2026-12-21：Windows 平台层那道 `NYCDESK_ALLOW_INJECT` 闸门也删了（见
+    // `win_media/input_win.cpp` 的理由）—— 它让「忘了给环境变量」变成「输入静默失效、
+    // 客户端毫无提示」，等于把产品开关变成了两个。
     const bool input_authorized = allow_input && !no_input;
-    const bool platform_gate_ok = PlatformInjectGateOpen();
-    if (input_authorized && !platform_gate_ok) {
-      std::fprintf(stderr,
-                   "host: 远程输入被平台层拒绝（需要 NYCDESK_ALLOW_INJECT=1，Windows 专用闸门），"
-                   "本次只传画面\n");
-      std::printf("input_authorization=denied reason=no-allow-inject-env\n");
-      std::fflush(stdout);
-    }
-    if (!config.echo_only && input_authorized && platform_gate_ok) {
+    if (!config.echo_only && input_authorized) {
       config.input = &engine->input();
     }
     if (no_input) {
@@ -1617,8 +1600,8 @@ int RunMain(int argc, char** argv) {
                    "本次会话只传画面\n");
       std::printf("input_authorization=denied reason=no-allow-input\n");
       std::fflush(stdout);
-    } else if (platform_gate_ok) {
-      // 两段齐了才算 granted：显式 --allow-input + 没被 --no-input 关掉（平台闸门另算）。
+    } else {
+      // 显式 --allow-input 且没被 --no-input 关掉才算 granted。
       std::printf("input_authorization=granted\n");
       std::fflush(stdout);
     }
