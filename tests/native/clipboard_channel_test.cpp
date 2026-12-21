@@ -455,7 +455,11 @@ TEST(clipboard_assembler_drops_on_gap) {
   gap.text = "xx";
   channel.OnData(gap);
 
-  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(0));
+  // 丢掉整份**并且**回一条失败：只丢不报的话，请求方永远等不到 data_sink_，
+  // 界面上是"已请求、一直在转"，而没有任何一处能看出这块内容已经不可能到齐了。
+  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(sink.assembled[0].error_code, std::string("CLIPBOARD_UNAVAILABLE"));
+  CHECK_EQ(sink.assembled[0].seq, 1u);
 }
 
 TEST(clipboard_assembler_passes_error_through) {

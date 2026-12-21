@@ -20,26 +20,40 @@ std::uint32_t ClipboardBridge::FormatBit(protocol::ClipboardFormat format) {
 }
 
 void ClipboardBridge::SetDetail(std::string detail) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  snapshot_.detail = std::move(detail);
-  PublishIfChanged();
+  Snapshot publish;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    snapshot_.detail = std::move(detail);
+    changed = TakePublishLocked(&publish);
+  }
+  if (changed) {
+    Publish(publish);
+  }
 }
 
-void ClipboardBridge::PublishIfChanged() {
+bool ClipboardBridge::TakePublishLocked(Snapshot* out) {
   // 调用方已持有 mutex_。
   if (snapshot_.remote_seq == published_seq_ && snapshot_.pending_ready == published_pending_ &&
       snapshot_.assembling_received == published_received_ &&
       snapshot_.detail == published_detail_) {
-    return;
+    return false;
   }
   published_seq_ = snapshot_.remote_seq;
   published_pending_ = snapshot_.pending_ready;
   published_received_ = snapshot_.assembling_received;
   published_detail_ = snapshot_.detail;
+  if (out != nullptr) {
+    *out = snapshot_;
+  }
+  return true;
+}
+
+void ClipboardBridge::Publish(const Snapshot& snapshot) {
+  // 锁外调用。state_sink_ 在 Attach 之前设一次、之后只读，所以这里不拿锁；
+  // 拿锁的话 sink 里再调 Get() 就会自锁死（std::mutex 不可重入）。
   if (state_sink_) {
-    // 拷贝一份再回调：sink 里可能会再调 Get()（同一把锁），不能让它拿到引用。
-    const Snapshot copy = snapshot_;
-    state_sink_(copy);
+    state_sink_(snapshot);
   }
 }
 
@@ -73,32 +87,46 @@ void ClipboardBridge::Attach(PeerSession& session, Clock& clock) {
         detail += ": " + data.message;
       }
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (data.error_code.empty()) {
-      pending_ = data;
-      pending_ready_ = true;
-      snapshot_.pending_ready = true;
-      snapshot_.detail = "fetched " + std::to_string(data.total) + " bytes";
-    } else {
-      pending_ready_ = false;
-      snapshot_.pending_ready = false;
-      snapshot_.detail = std::move(detail);
+    Snapshot publish;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (data.error_code.empty()) {
+        pending_ = data;
+        pending_ready_ = true;
+        snapshot_.pending_ready = true;
+        snapshot_.detail = "fetched " + std::to_string(data.total) + " bytes";
+      } else {
+        pending_ready_ = false;
+        snapshot_.pending_ready = false;
+        snapshot_.detail = std::move(detail);
+      }
+      changed = TakePublishLocked(&publish);
     }
-    PublishIfChanged();
+    if (changed) {
+      Publish(publish);
+    }
   });
 
   session.SetClipboardHandler([this](const protocol::Clipboard& notice) {
     channel_.OnNotice(notice);
-    std::lock_guard<std::mutex> lock(mutex_);
-    snapshot_.has_remote = channel_.has_remote();
-    snapshot_.remote_seq = channel_.remote().seq;
-    snapshot_.remote_formats = 0;
-    for (const protocol::ClipboardFormat format : channel_.remote().formats) {
-      snapshot_.remote_formats |= FormatBit(format);
+    Snapshot publish;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      snapshot_.has_remote = channel_.has_remote();
+      snapshot_.remote_seq = channel_.remote().seq;
+      snapshot_.remote_formats = 0;
+      for (const protocol::ClipboardFormat format : channel_.remote().formats) {
+        snapshot_.remote_formats |= FormatBit(format);
+      }
+      snapshot_.remote_hint = ClipboardHint(channel_.remote());
+      snapshot_.remote_sensitive = channel_.remote().sensitive;
+      changed = TakePublishLocked(&publish);
     }
-    snapshot_.remote_hint = ClipboardHint(channel_.remote());
-    snapshot_.remote_sensitive = channel_.remote().sensitive;
-    PublishIfChanged();
+    if (changed) {
+      Publish(publish);
+    }
   });
   session.SetClipboardGetHandler(
       [this](const protocol::ClipboardGet& request) { channel_.OnGet(request); });
@@ -123,9 +151,14 @@ void ClipboardBridge::Pump() {
   for (const Request& request : pending_requests) {
     ApplyRequest(request);
   }
+  Snapshot publish;
+  bool changed = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    PublishIfChanged();
+    changed = TakePublishLocked(&publish);
+  }
+  if (changed) {
+    Publish(publish);
   }
 }
 
@@ -163,10 +196,17 @@ void ClipboardBridge::ApplyRequest(const Request& request) {
       }
       const Status applied = channel_.ApplyRemote(data);
       if (IsOk(applied)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot_.applied_seq = data.seq;
-        snapshot_.detail = "applied to local clipboard";
-        PublishIfChanged();
+        Snapshot publish;
+        bool changed = false;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          snapshot_.applied_seq = data.seq;
+          snapshot_.detail = "applied to local clipboard";
+          changed = TakePublishLocked(&publish);
+        }
+        if (changed) {
+          Publish(publish);
+        }
         return;
       }
       if (applied == Status::NotSupported) {

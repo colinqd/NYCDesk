@@ -210,8 +210,11 @@ void ClipboardChannel::OnNotice(const protocol::Clipboard& notice) {
   has_remote_ = true;
 }
 
-void ClipboardChannel::EmitError(std::uint32_t seq, protocol::ClipboardFormat format,
-                                 protocol::ErrorCode code, std::string message) {
+namespace {
+
+// 失败应答的形状（两个方向共用）：不分块、is_final、错误码走字符串。
+protocol::ClipboardData MakeErrorData(std::uint32_t seq, protocol::ClipboardFormat format,
+                                      protocol::ErrorCode code, std::string message) {
   protocol::ClipboardData data{};
   data.seq = seq;
   data.format = format;
@@ -220,8 +223,22 @@ void ClipboardChannel::EmitError(std::uint32_t seq, protocol::ClipboardFormat fo
   data.is_final = true;
   data.error_code = std::string(protocol::ErrorCodeName(code));
   data.message = std::move(message);
+  return data;
+}
+
+}  // namespace
+
+void ClipboardChannel::EmitError(std::uint32_t seq, protocol::ClipboardFormat format,
+                                 protocol::ErrorCode code, std::string message) {
   if (send_sink_) {
-    send_sink_(data);
+    send_sink_(MakeErrorData(seq, format, code, std::move(message)));
+  }
+}
+
+void ClipboardChannel::DeliverError(std::uint32_t seq, protocol::ClipboardFormat format,
+                                    protocol::ErrorCode code, std::string message) {
+  if (data_sink_) {
+    data_sink_(MakeErrorData(seq, format, code, std::move(message)));
   }
 }
 
@@ -386,7 +403,12 @@ void ClipboardChannel::OnData(const protocol::ClipboardData& data) {
   if (data.offset != assembly_.received) {
     // 偏移不连续：中间丢了一块。丢掉整份而不是"接着拼"—— 接着拼出来的内容长度对、
     // 内容错，比直接失败更难发现。
+    //
+    // **必须**回一条失败：只丢不报的话，请求方永远等不到 data_sink_，界面上是
+    // "已请求、一直在转"，而没有任何一处能看出这块内容已经不可能到齐了。
     assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardUnavailable,
+                 "clipboard chunk gap at offset " + std::to_string(data.offset));
     return;
   }
 

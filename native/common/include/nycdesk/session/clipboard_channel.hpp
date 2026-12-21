@@ -208,6 +208,9 @@ class ClipboardChannel {
                    const std::vector<std::uint8_t>& bytes);
   void EmitError(std::uint32_t seq, protocol::ClipboardFormat format, protocol::ErrorCode code,
                  std::string message);
+  // 本端拼装失败（块不连续）：回给**本端**上层，不是发给对端。
+  void DeliverError(std::uint32_t seq, protocol::ClipboardFormat format,
+                    protocol::ErrorCode code, std::string message);
 
   ClipboardBackend* backend_{nullptr};
   NoticeSink notice_sink_;

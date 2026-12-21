@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "74c1eec73e94e17f",
-          "value": 28680,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "be7cf6c9643491b9",
+          "value": 28686,
+          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
         },
         "abs_headroom": {
-          "digest": "5088c1bc42f5cc6a",
-          "value": 517,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "a1e8154bd1a4c96e",
+          "value": 523,
+          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d18750b06fbe016f",
-          "value": "539797baf1b19b030f90163fecf546bdc54381f705419c81badf222155fd66fd",
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "7430d089e7024a96",
+          "value": "7dcb5d985a06eda53b35faf10f7c18c839f17ae6fc62f707e360a8980a2b18e9",
+          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d01e759f38acf72b",
-          "value": 1912004,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "a552c0fd986e354f",
+          "value": 1912370,
+          "why": "NYCD-328 阶段二自审修复：剪贴板拼装缺口回失败（原来静默丢弃，界面永远转圈）+ 状态回调移出锁（sink 里调 Get() 会自锁死）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

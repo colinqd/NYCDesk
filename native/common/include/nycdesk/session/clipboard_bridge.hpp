@@ -101,8 +101,12 @@ class ClipboardBridge {
 
   void ApplyRequest(const Request& request);
   void SetDetail(std::string detail);
-  // 快照与上一次发出去的那份比较，变了才调 state_sink_。调用方必须已持有 mutex_。
-  void PublishIfChanged();
+  // 快照与上一次发出去的那份比较。调用方必须已持有 mutex_；返回 true 表示变了，
+  // *out 是那份拷贝。**不在这里调 sink** —— sink 里很自然会想再读一次快照
+  // （`bridge->Get()`），而 Get() 要拿同一把 mutex_，在锁内回调就是自锁死。
+  bool TakePublishLocked(Snapshot* out);
+  // 锁外调用：把 TakePublishLocked 给出的那份交给 state_sink_。
+  void Publish(const Snapshot& snapshot);
 
   std::string peer_label_;
   ClipboardBackend* backend_{nullptr};
