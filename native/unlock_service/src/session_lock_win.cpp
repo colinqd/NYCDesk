@@ -422,29 +422,28 @@ LockForensics GatherLockForensics() {
 namespace {
 
 struct CredentialScan {
+  unsigned long logonui_pid{0};
   bool found{false};
   std::string seen;
 };
 
 BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
   auto* scan = reinterpret_cast<CredentialScan*>(param);
-  if (::IsWindowVisible(window) == FALSE) {
-    return TRUE;
-  }
+  const bool visible = ::IsWindowVisible(window) != FALSE;
   wchar_t class_name[256] = L"";
   const int length = ::GetClassNameW(window, class_name, 256);
   if (length <= 0) {
     return TRUE;
   }
   const std::string name = Narrow(std::wstring(class_name, static_cast<std::size_t>(length)));
-  if (IsCredentialWindowClass(name)) {
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(window, &pid);
+  if (IsCredentialWindow(visible, pid, scan->logonui_pid, name)) {
     scan->found = true;
     return FALSE;  // 找到了，停止枚举
   }
-  // 没找到时把看到的类名带回去：下一次现场靠它判断「是类名猜错了」还是「界面真没出来」。
-  if (scan->seen.size() < 240) {
-    DWORD pid = 0;
-    ::GetWindowThreadProcessId(window, &pid);
+  // 没找到时把看到的类名带回去：下一次现场靠它判断「是判据不对」还是「界面真没出来」。
+  if (visible && scan->seen.size() < 240) {
     if (!scan->seen.empty()) {
       scan->seen += ", ";
     }
@@ -456,10 +455,14 @@ BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
 }  // namespace
 
 bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail) {
+  // LogonUI 的 pid 每拍重取：它可能在等的过程里重启（解锁→再锁）。
+  LockScreenPids pids;
+  (void)FindLockScreenProcesses(&pids, nullptr);
   const ULONGLONG deadline = ::GetTickCount64() + timeout_ms;
   std::string seen;
   for (;;) {
     CredentialScan scan;
+    scan.logonui_pid = pids.logonui;
     ::EnumWindows(&CredentialScanProc, reinterpret_cast<LPARAM>(&scan));
     if (scan.found) {
       return true;

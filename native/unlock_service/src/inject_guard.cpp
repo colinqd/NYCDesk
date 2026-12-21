@@ -108,7 +108,9 @@ std::vector<UnlockStep> PlanUnlockSteps() {
   return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::Type, UnlockStep::Submit};
 }
 
-bool IsCredentialWindowClass(std::string_view name) noexcept {
+namespace {
+
+bool ClassNameLooksLikeCredential(std::string_view name) noexcept {
   constexpr std::string_view kNeedle = "credential";
   if (name.size() < kNeedle.size()) {
     return false;
@@ -126,6 +128,19 @@ bool IsCredentialWindowClass(std::string_view name) noexcept {
     }
   }
   return false;
+}
+
+}  // namespace
+
+bool IsCredentialWindow(bool visible, unsigned long owner_pid, unsigned long logonui_pid,
+                        std::string_view class_name) noexcept {
+  if (!visible) {
+    return false;
+  }
+  if (logonui_pid != 0 && owner_pid == logonui_pid) {
+    return true;
+  }
+  return ClassNameLooksLikeCredential(class_name);
 }
 
 }  // namespace unlock
