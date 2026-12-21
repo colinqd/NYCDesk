@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "090359276fa54154",
-          "value": 27801,
-          "why": "NYCD-326: rebase 到 703588a43 后按最终 head 重刷 dup 基线（digest 4345a38f61e2，dup 26349 / cap 27801 / headroom 1452）"
+          "digest": "3c032c26eb3541e2",
+          "value": 27824,
+          "why": "NYCD-326 第二批：唤醒键移到切桌面之后 + 凭据框等待护栏 + 探针三 pid + 锁屏共享故障分支日志（digest 98bbc3cddf23，dup 26349 / cap 27824 / headroom 1475）"
         },
         "abs_headroom": {
-          "digest": "abe6c5838bf22b82",
-          "value": 1452,
-          "why": "NYCD-326: rebase 到 703588a43 后按最终 head 重刷 dup 基线（digest 4345a38f61e2，dup 26349 / cap 27801 / headroom 1452）"
+          "digest": "d3fb4415d5c03cf6",
+          "value": 1475,
+          "why": "NYCD-326 第二批：唤醒键移到切桌面之后 + 凭据框等待护栏 + 探针三 pid + 锁屏共享故障分支日志（digest 98bbc3cddf23，dup 26349 / cap 27824 / headroom 1475）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f729446c52e0d745",
-          "value": "4345a38f61e2debe32d48b4eb2ba1a235b937b99924f67d5bda6514b9e26fb60",
-          "why": "NYCD-326: rebase 到 703588a43 后按最终 head 重刷 dup 基线（digest 4345a38f61e2，dup 26349 / cap 27801 / headroom 1452）"
+          "digest": "bea14d37e9c84f56",
+          "value": "98bbc3cddf237dd3f2ab544eeeda2148c6b89599cb9c16920a4769dab756b34b",
+          "why": "NYCD-326 第二批：唤醒键移到切桌面之后 + 凭据框等待护栏 + 探针三 pid + 锁屏共享故障分支日志（digest 98bbc3cddf23，dup 26349 / cap 27824 / headroom 1475）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6435f5658b3121ba",
-          "value": 1853431,
-          "why": "NYCD-326: rebase 到 703588a43 后按最终 head 重刷 dup 基线（digest 4345a38f61e2，dup 26349 / cap 27801 / headroom 1452）"
+          "digest": "c9aaf815f7278970",
+          "value": 1854928,
+          "why": "NYCD-326 第二批：唤醒键移到切桌面之后 + 凭据框等待护栏 + 探针三 pid + 锁屏共享故障分支日志（digest 98bbc3cddf23，dup 26349 / cap 27824 / headroom 1475）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
