@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "fs_test_support.hpp"
+#include "byte_pattern.hpp"
+#include "file_io.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/crc32c.hpp"
 #include "nycdesk/crypto/sha2.hpp"
@@ -67,26 +69,6 @@ class TempDirectory {
  private:
   fs::path path_;
 };
-
-std::vector<std::uint8_t> Pattern(std::size_t size, std::uint8_t seed) {
-  std::vector<std::uint8_t> out(size);
-  for (std::size_t index = 0; index < size; ++index) {
-    out[index] = static_cast<std::uint8_t>(seed + (index * 31u) % 251u);
-  }
-  return out;
-}
-
-void WriteFile(const fs::path& path, const std::vector<std::uint8_t>& bytes) {
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  out.write(reinterpret_cast<const char*>(bytes.data()),
-            static_cast<std::streamsize>(bytes.size()));
-}
-
-std::vector<std::uint8_t> ReadFile(const std::string& path) {
-  std::ifstream in(fs::u8path(path), std::ios::binary);
-  return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
-                                   std::istreambuf_iterator<char>());
-}
 
 class CollectSink final : public MessageSink {
  public:
@@ -338,15 +320,15 @@ TEST(file_transfer_chunk_boundaries) {
   for (const std::size_t size : sizes) {
     TempDirectory temp("boundary");
     const fs::path source = temp.path() / "source.bin";
-    const std::vector<std::uint8_t> bytes = Pattern(size, 0x21);
-    WriteFile(source, bytes);
+    const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(size, 0x21);
+    nycdesk_test::WriteBytes(source, bytes);
     const std::string directory = temp.string() + "/recv";
     const TransferOutcome outcome =
         RunTransfer(source.u8string(), directory, nullptr, -1);
     CHECK(outcome.receive_done);
     CHECK(outcome.receive.ok);
     CHECK_EQ(outcome.receive.size, static_cast<std::uint64_t>(size));
-    CHECK_EQ(ReadFile(outcome.receive.path), bytes);
+    CHECK_EQ(nycdesk_test::ReadBytes(outcome.receive.path), bytes);
     CHECK_EQ(outcome.receive.resume_from, static_cast<std::uint64_t>(0));
   }
 }
@@ -354,20 +336,20 @@ TEST(file_transfer_chunk_boundaries) {
 TEST(file_transfer_roundtrip_10mb) {
   TempDirectory temp("roundtrip");
   const fs::path source = temp.path() / "big.bin";
-  const std::vector<std::uint8_t> bytes = Pattern(10u * 1024u * 1024u + 7u, 0x5A);
-  WriteFile(source, bytes);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(10u * 1024u * 1024u + 7u, 0x5A);
+  nycdesk_test::WriteBytes(source, bytes);
   const TransferOutcome outcome =
       RunTransfer(source.u8string(), temp.string() + "/recv", nullptr, -1);
   CHECK(outcome.receive_done);
   CHECK(outcome.receive.ok);
   CHECK_EQ(outcome.receive.size, static_cast<std::uint64_t>(bytes.size()));
-  CHECK_EQ(ReadFile(outcome.receive.path), bytes);
+  CHECK_EQ(nycdesk_test::ReadBytes(outcome.receive.path), bytes);
 }
 
 TEST(file_transfer_duplicate_name_suffix) {
   TempDirectory temp("duplicate");
   const fs::path source = temp.path() / "report.txt";
-  WriteFile(source, Pattern(1000, 0x11));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(1000, 0x11));
   const std::string directory = temp.string() + "/recv";
   const TransferOutcome first = RunTransfer(source.u8string(), directory, nullptr, -1);
   CHECK(first.receive.ok);
@@ -396,7 +378,7 @@ TEST(file_transfer_crc_mismatch_aborts_and_removes_part) {
     done = true;
   });
 
-  const std::vector<std::uint8_t> bytes = Pattern(100, 0x33);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(100, 0x33);
   nycdesk::crypto::Sha256Hasher hasher;
   hasher.Update(MakeSpan(bytes.data(), bytes.size()));
   const auto digest = hasher.Finish();
@@ -440,7 +422,7 @@ TEST(file_transfer_sha256_mismatch_fails_done) {
     done = true;
   });
 
-  const std::vector<std::uint8_t> bytes = Pattern(1000, 0x44);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(1000, 0x44);
   std::vector<std::uint8_t> wrong(32, 0xAB);
   nycdesk::protocol::FileOffer offer{};
   offer.transfer_id = "sha-test";
@@ -476,7 +458,7 @@ TEST(file_transfer_cancel_removes_part) {
   const fs::path source = temp.path() / "cancel.bin";
   // 一次 Pump 会把「信用窗口内」的块全部发完（窗口 4 MB），所以源文件必须大于窗口，
   // 否则取消发生在传输已经结束之后 —— 那条断言就变成在测「取消已完成的任务」。
-  WriteFile(source, Pattern(nycdesk::session::kFileWindowBytes +
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(nycdesk::session::kFileWindowBytes +
                                 nycdesk::session::kFileChunkBytes * 3u,
                             0x55));
   const std::string directory = temp.string() + "/recv";
@@ -518,8 +500,8 @@ TEST(file_transfer_resume_after_restart) {
   TempDirectory temp("resume");
   const fs::path source = temp.path() / "resume.bin";
   const std::vector<std::uint8_t> bytes =
-      Pattern(nycdesk::session::kFileChunkBytes * 5u + 123u, 0x66);
-  WriteFile(source, bytes);
+      nycdesk_test::BytePattern(nycdesk::session::kFileChunkBytes * 5u + 123u, 0x66);
+  nycdesk_test::WriteBytes(source, bytes);
   const std::string directory = temp.string() + "/recv";
 
   // 第一次：收 3 块后两端对象全部析构 = 发送进程被杀。.part 留在磁盘上。
@@ -537,14 +519,14 @@ TEST(file_transfer_resume_after_restart) {
   CHECK(second.receive.ok);
   CHECK(second.send.ok);
   CHECK_EQ(second.receive.resume_from, part_size);
-  CHECK_EQ(ReadFile(second.receive.path), bytes);
+  CHECK_EQ(nycdesk_test::ReadBytes(second.receive.path), bytes);
   CHECK(second.receive.path.find("resume.bin") != std::string::npos);
 }
 
 TEST(file_transfer_disk_full_aborts) {
   TempDirectory temp("diskfull");
   const fs::path source = temp.path() / "full.bin";
-  WriteFile(source, Pattern(nycdesk::session::kFileChunkBytes * 4u, 0x77));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(nycdesk::session::kFileChunkBytes * 4u, 0x77));
   const std::string directory = temp.string() + "/recv";
   const TransferOutcome outcome = RunTransfer(
       source.u8string(), directory, std::unique_ptr<PartFileSink>(new FailingSink(0)), -1);
@@ -558,7 +540,7 @@ TEST(file_transfer_disk_full_aborts) {
 TEST(file_transfer_rejects_when_disabled) {
   TempDirectory temp("disabled");
   const fs::path source = temp.path() / "blocked.bin";
-  WriteFile(source, Pattern(100, 0x88));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(100, 0x88));
   const std::string directory = temp.string() + "/recv";
   FakeClock clock;
   CollectSink to_receiver;
@@ -606,7 +588,7 @@ std::string MakeResumablePart(const std::string& directory) {
   std::error_code error;
   fs::create_directories(fs::u8path(directory), error);
   const std::string part_path = directory + "/report.txt.part";
-  WriteFile(fs::u8path(part_path), Pattern(10, 0x5A));
+  nycdesk_test::WriteBytes(fs::u8path(part_path), nycdesk_test::BytePattern(10, 0x5A));
   return part_path;
 }
 
@@ -616,10 +598,10 @@ TEST(file_transfer_part_open_denied_keeps_resume_progress) {
   TempDirectory temp("part-denied");
   const std::string directory = temp.string() + "/recv";
   const std::string part_path = MakeResumablePart(directory);
-  const std::vector<std::uint8_t> resume = ReadFile(part_path);
+  const std::vector<std::uint8_t> resume = nycdesk_test::ReadBytes(part_path);
   CHECK_EQ(resume.size(), static_cast<std::size_t>(10));
   const fs::path source = temp.path() / "report.txt";
-  WriteFile(source, Pattern(4096, 0x22));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(4096, 0x22));
 
   TransferOutcome outcome;
   {
@@ -635,7 +617,7 @@ TEST(file_transfer_part_open_denied_keeps_resume_progress) {
   CHECK(outcome.receive.error.find("AccessDenied") != std::string::npos);
   CHECK(outcome.receive.error.find("NoSpace") == std::string::npos);
   // 进度没被截断：一条打开失败的路径绝不允许改写已有内容。
-  CHECK_EQ(ReadFile(part_path), resume);
+  CHECK_EQ(nycdesk_test::ReadBytes(part_path), resume);
 }
 
 #if defined(_WIN32)
@@ -644,7 +626,7 @@ TEST(file_transfer_part_open_busy_reports_retryable) {
   const std::string directory = temp.string() + "/recv";
   const std::string part_path = MakeResumablePart(directory);
   const fs::path source = temp.path() / "report.txt";
-  WriteFile(source, Pattern(4096, 0x22));
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(4096, 0x22));
 
   TransferOutcome outcome;
   {
@@ -659,7 +641,7 @@ TEST(file_transfer_part_open_busy_reports_retryable) {
   // 被占用是**可重试**的，必须与「没权限」分开：wire 上只有 Busy 这一档表示可重试。
   CHECK(outcome.receive.error.find("Busy") != std::string::npos);
   CHECK(outcome.receive.error.find("NoSpace") == std::string::npos);
-  CHECK_EQ(ReadFile(part_path).size(), static_cast<std::size_t>(10));
+  CHECK_EQ(nycdesk_test::ReadBytes(part_path).size(), static_cast<std::size_t>(10));
 }
 #endif
 
@@ -743,7 +725,7 @@ TEST(file_transfer_upload_lands_in_target_dir) {
     return true;
   });
 
-  const std::vector<std::uint8_t> bytes = Pattern(1000, 0x6B);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(1000, 0x6B);
   const FileReceiveResult result = UploadTo(receiver, "notes.txt", bytes, "project/sub");
   CHECK(result.ok);
   // 落点必须是用户选的那个目录。默认下载目录一个字节也不该出现 —— 包括 .part。
@@ -752,7 +734,7 @@ TEST(file_transfer_upload_lands_in_target_dir) {
   CHECK(fs::equivalent(fs::u8path(result.path), fs::u8path(target_dir) / "notes.txt",
                        same_error));
   CHECK(!same_error);
-  CHECK_EQ(ReadFile(result.path), bytes);
+  CHECK_EQ(nycdesk_test::ReadBytes(result.path), bytes);
   CHECK(!fs::exists(fs::u8path(default_dir + "/notes.txt")));
   CHECK(!fs::exists(fs::u8path(default_dir + "/notes.txt.part")));
 }
@@ -779,17 +761,17 @@ TEST(file_transfer_received_file_never_overwrites_existing) {
   policy.directory = directory;
   FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
 
-  const std::vector<std::uint8_t> bytes = Pattern(4096, 0x7C);
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(4096, 0x7C);
   const FileReceiveResult result = UploadTo(receiver, "report.txt", bytes, "");
   CHECK(result.ok);
-  CHECK_EQ(ReadFile(user_path), TextBytes("user's own file"));
+  CHECK_EQ(nycdesk_test::ReadBytes(user_path), TextBytes("user's own file"));
   // 「同一个文件」用 equivalent 判，不逐字符比：两个平台拼出的分隔符不同，
   // 而这条断言要拦的是"收到的字节占了这个名字"，不是字符串相等。
   std::error_code same_error;
   CHECK(!fs::equivalent(fs::u8path(result.path), fs::u8path(user_path), same_error));
   CHECK(!same_error);
   CHECK(result.path.find("report (1).txt") != std::string::npos);
-  CHECK_EQ(ReadFile(result.path), bytes);
+  CHECK_EQ(nycdesk_test::ReadBytes(result.path), bytes);
 }
 
 // 建目录失败必须带上"是哪个目录、因为什么"：权限 / 空间 / 路径不可用对应的用户动作
@@ -808,7 +790,7 @@ TEST(file_transfer_unwritable_receive_dir_reports_the_cause) {
   policy.directory = directory;
   FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
 
-  const FileReceiveResult result = UploadTo(receiver, "x.bin", Pattern(64, 0x11), "");
+  const FileReceiveResult result = UploadTo(receiver, "x.bin", nycdesk_test::BytePattern(64, 0x11), "");
   CHECK(!result.ok);
   CHECK(result.error.find("cannot create") != std::string::npos);
   CHECK(result.error.find(directory) != std::string::npos);

@@ -44,6 +44,7 @@
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/clipboard_channel.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
@@ -168,6 +169,7 @@ void PrintUsage() {
       "                         独立连接，不再与画面/输入共用一条 TCP（schema_rev 33）\n"
       "  --no-file-channel      关掉独立文件通道，退回会话内文件族（排障用：\n"
       "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
+      "  --allow-clipboard      显式授权剪贴板同步（默认**拒绝**；与 --allow-file-transfer 互不牵连）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -438,6 +440,9 @@ int RunMain(int argc, char** argv) {
   // 文件通道：默认关闭（与 --allow-input 同一哲学）。--send-file 也要求它，因为
   // "文件通道"是一条通道，不该出现"能发不能收"的半开状态。
   bool allow_file_transfer = false;
+  // 剪贴板（schema_rev 34）：默认关闭，与 --allow-file-transfer 同一哲学。
+  // 与文件传输**不是**同一个开关：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
+  bool allow_clipboard = false;
   std::string file_recv_dir_flag;
   std::string file_browse_root_flag;
   std::uint16_t file_port_flag = nycdesk::session::kDefaultFilePort;
@@ -860,6 +865,10 @@ int RunMain(int argc, char** argv) {
       allow_file_transfer = true;
       continue;
     }
+    if (is("--allow-clipboard")) {
+      allow_clipboard = true;
+      continue;
+    }
     if (is("--file-recv-dir") && has_value) {
       file_recv_dir_flag = argv[++index];
       continue;
@@ -1116,6 +1125,22 @@ int RunMain(int argc, char** argv) {
   // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file
   // 也要它：一条通道不该出现"能发不能收"的半开状态）。
   config.allow_file_transfer = allow_file_transfer;
+  // 剪贴板（schema_rev 34）：后端由平台工厂给（Linux 本版返回 NotSupported → 如实降级）。
+  // 后端由本函数持有（跨会话复用）：建后端不碰用户剪贴板，读才碰。
+  std::unique_ptr<nycdesk::session::ClipboardBackend> owned_clipboard;
+  config.allow_clipboard = allow_clipboard;
+  if (allow_clipboard) {
+    nycdesk::session::ClipboardBackend* raw_clipboard = nullptr;
+    const nycdesk::Status created = nycdesk::session::CreateClipboardBackend(&raw_clipboard);
+    if (nycdesk::IsOk(created) && raw_clipboard != nullptr) {
+      owned_clipboard.reset(raw_clipboard);
+      config.clipboard_backend = owned_clipboard.get();
+    } else {
+      // 后端起不来**不**让整场会话失败：剪贴板是次要功能，它起不来不该让画面不可用。
+      std::printf("clipboard backend ok=0 reason=%s\n", nycdesk::StatusName(created));
+      std::fflush(stdout);
+    }
+  }
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
   // 独立文件通道（schema_rev 33）：端口与开关。任务日志落在私有目录里，

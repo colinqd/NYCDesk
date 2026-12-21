@@ -28,8 +28,8 @@ using nycdesk::protocol::kMessageCount;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-static_assert(kMessageCount == 79,
-              "消息数应为 64 会话 + 15 信令 = 79（13 = input_stats，14 = input_ack，"
+static_assert(kMessageCount == 82,
+              "消息数应为 67 会话 + 15 信令 = 82（13 = input_stats，14 = input_ack，"
               "15..18 = lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，"
               "19 = lock_state，20/21 = unlock / unlock_ack，"
               "22..24 = unlock_service_get / unlock_service_set / unlock_service_state，"
@@ -47,6 +47,7 @@ static_assert(kMessageCount == 79,
               "58 = lock_share_state（schema_rev 32，锁屏画面共享的状态与失败原因），"
               "59..64 = file_channel / file_channel_hello / file_channel_ready / file_resume / "
               "file_task_status / file_task_control（schema_rev 33，独立文件通道），"
+              "65..67 = clipboard / clipboard_get / clipboard_data（schema_rev 34，剪贴板延迟渲染），"
               "113/114 = punch_offer / punch_reply，115 = peer_state（schema_rev 28））");
 
 static_assert(nycdesk::protocol::kScancodeExtendedBit == 256, "E0 扩展位必须是 bit8");

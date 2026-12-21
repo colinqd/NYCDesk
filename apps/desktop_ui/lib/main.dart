@@ -23,6 +23,7 @@ import 'src/endpoint/endpoint_config.dart';
 import 'src/file_manager/file_manager_window_host.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
+import 'src/clipboard/clipboard.dart';
 import 'src/platform/platform_gateway.dart';
 import 'src/platform/system_notification.dart';
 import 'src/platform/window_activation.dart';
@@ -421,6 +422,7 @@ Future<void> main(List<String> args) async {
     camera: platform.camera,
     audioChannel: platform.audioChannel,
     hostAudioChannel: platform.hostAudioChannel,
+    clipboardChannel: platform.clipboardChannel,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
@@ -521,6 +523,7 @@ class NycDeskApp extends StatelessWidget {
     this.camera,
     this.audioChannel,
     this.hostAudioChannel,
+    this.clipboardChannel,
   });
 
   /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
@@ -538,6 +541,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 声音与被控端外放静音通道（v1.22）。null = 本版本没有这条能力。
   final AudioChannel? audioChannel;
+
+  /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
+  final ClipboardChannel? clipboardChannel;
   final HostAudioChannel? hostAudioChannel;
 
   /// 仅进程启动时由 NYCDESK_AUTOCONNECT 注入；widget 测试保持 null。
@@ -613,6 +619,7 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               audioChannel: audioChannel,
               hostAudioChannel: hostAudioChannel,
+              clipboardChannel: clipboardChannel,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
               deviceHistoryStore: deviceHistoryStore,
@@ -632,6 +639,7 @@ class NycDeskApp extends StatelessWidget {
               camera: camera,
               audioChannel: audioChannel,
               hostAudioChannel: hostAudioChannel,
+              clipboardChannel: clipboardChannel,
               controlled: session,
               autostart: autostart,
               endpointStore: endpointStore,

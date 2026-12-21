@@ -433,28 +433,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   if (config.file_manager != nullptr) {
     config.file_manager->Attach(session);
   }
+  // 剪贴板（schema_rev 34）：桥自己持有 ClipboardChannel，这里只把会话与时钟接上。
+  if (config.clipboard != nullptr) {
+    config.clipboard->Attach(session, clock);
+  }
   if (bridge != nullptr) {
     // 独立文件通道（schema_rev 33）：工厂在这里给出宿主地址与 TLS 身份 —— 桥不该自己
     // 拼一份身份配置（pin 填错的表现是"文件通道连不上"，而会话本身是好的）。
-    const transport::Endpoint file_endpoint = config.endpoint;
-    const transport::SessionTlsConfig file_tls = config.tls;
-    bridge->set_file_channel_factory(
-        [file_endpoint, file_tls](const protocol::FileChannel& announce,
-                                  FileChannelClientConfig* out) {
-          if (out == nullptr || !announce.available || announce.port == 0 ||
-              announce.token.empty()) {
-            return false;
-          }
-          out->host = file_endpoint.host;
-          out->port = announce.port;
-          out->tls = file_tls;
-          out->token = announce.token;
-          // 交互式接收：offer 先挂起等用户点（与 rev 21 的桌面语义一致）。
-          out->policy.enabled = false;
-          out->max_tasks = announce.max_tasks == 0 ? kFileChannelMaxTasks : announce.max_tasks;
-          out->max_bytes = announce.max_bytes == 0 ? kFileMaxBytes : announce.max_bytes;
-          return true;
-        });
+    bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
     bridge->Attach(session, channel, clock);
     // 公告走会话通道（已认证）：收到就交给桥，由它在自己的线程上拨文件通道。
     session.SetFileChannelHandler(
@@ -1216,6 +1202,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       bridge->Pump(FileTransferBridge::kPumpBudgetUs);
       if (config.file_manager != nullptr) {
         config.file_manager->Pump();
+      }
+      // 剪贴板：推本端变化 + 执行 UI 排队的动作。放在文件桥之后，理由同文件：
+      // 它只会推迟视频一拍，不会与解码抢同一拍的时间。
+      if (config.clipboard != nullptr) {
+        config.clipboard->Pump();
       }
     }
 
@@ -2142,8 +2133,11 @@ void FileTransferBridge::WireReceiver() {
     event.outgoing = false;
     event.id = active_recv_id_;
     event.total = result.size;
+    event.transferred = result.size;
     event.name = result.name;
     event.path = result.path;
+    event.sha256_hex = result.sha256_hex;
+    event.resume_from = result.resume_from;
     event.peer = peer_label_;
     event.outcome = result.ok ? Outcome::kReceived : Outcome::kFailed;
     if (!result.ok) {
@@ -2154,6 +2148,24 @@ void FileTransferBridge::WireReceiver() {
   });
 }
 
+FileTransferBridge::FileChannelConfigFactory MakeFileChannelFactory(
+    transport::Endpoint endpoint, transport::SessionTlsConfig tls) {
+  return [endpoint, tls](const protocol::FileChannel& announce, FileChannelClientConfig* out) {
+    if (out == nullptr || !announce.available || announce.port == 0 || announce.token.empty()) {
+      return false;
+    }
+    out->host = endpoint.host;
+    out->port = announce.port;
+    out->tls = tls;
+    out->token = announce.token;
+    // 交互式接收：offer 先挂起等用户点（与 rev 21 的桌面语义一致）。
+    out->policy.enabled = false;
+    out->max_tasks = announce.max_tasks == 0 ? kFileChannelMaxTasks : announce.max_tasks;
+    out->max_bytes = announce.max_bytes == 0 ? kFileMaxBytes : announce.max_bytes;
+    return true;
+  };
+}
+
 void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channel, Clock& clock) {
   if (attached_) {
     return;
@@ -2162,6 +2174,9 @@ void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channe
   session_ = &session;
   channel_ = &channel;
   clock_ = &clock;
+  // 公告宽限从**这一刻**算：公告是宿主在会话认证之后立刻发的，而用户/CLI 的第一次
+  // 发送可能比它更早（CLI 的 --send-file 就在 Attach 之后一行）。
+  attached_ms_ = clock.NowUs() / 1000u;
   // 文件走自己的分级队列：与视频/输入共用一条 Channel，但让路策略由 SendQueue 负责。
   out_ = std::make_unique<transport::SendQueue>(channel, clock, transport::SendQueueConfig{});
   sender_ = std::make_unique<FileTransferSender>(*out_, clock);
@@ -2190,6 +2205,8 @@ void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channe
     event.id = active_send_id_;
     event.name = result.name;
     event.total = result.size;
+    event.transferred = result.size;
+    event.sha256_hex = result.sha256_hex;
     event.peer = peer_label_;
     event.outcome = result.ok ? Outcome::kSent : Outcome::kFailed;
     if (!result.ok) {
@@ -2299,6 +2316,15 @@ bool FileTransferBridge::RequestCancel(std::uint32_t id) {
   request.id = id;
   requests_.push_back(std::move(request));
   return true;
+}
+
+bool FileTransferBridge::waiting_for_file_channel() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!announce_grace_done_) {
+    return true;  // 公告还在路上
+  }
+  return file_channel_announced_ && file_channel_ != nullptr && !file_channel_->connected() &&
+         !file_channel_->failed();
 }
 
 bool FileTransferBridge::busy() const {
@@ -2518,14 +2544,26 @@ void FileTransferBridge::Pump(std::uint64_t budget_us) {
   bool wait_for_file_channel = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (file_channel_announced_ && file_channel_ != nullptr && !file_channel_->connected() &&
-        !file_channel_->failed()) {
-      if (file_channel_wait_ms_ == 0) {
-        file_channel_wait_ms_ = start_us / 1000u;
+    const std::uint64_t now_ms = start_us / 1000u;
+    // 第一段：公告还在路上。只对第一次发送生效（见 kFileChannelAnnounceGraceMs）。
+    if (!announce_grace_done_) {
+      if (file_channel_announced_ || now_ms - attached_ms_ >= kFileChannelAnnounceGraceMs) {
+        announce_grace_done_ = true;
+      } else {
+        wait_for_file_channel = true;
       }
-      wait_for_file_channel = start_us / 1000u - file_channel_wait_ms_ < 5000u;
-    } else {
-      file_channel_wait_ms_ = 0;
+    }
+    // 第二段：公告到了、正在拨号。上限 5 秒，拨号失败/被拒就照常退回会话内文件族。
+    if (!wait_for_file_channel) {
+      if (file_channel_announced_ && file_channel_ != nullptr && !file_channel_->connected() &&
+          !file_channel_->failed()) {
+        if (file_channel_wait_ms_ == 0) {
+          file_channel_wait_ms_ = now_ms;
+        }
+        wait_for_file_channel = now_ms - file_channel_wait_ms_ < 5000u;
+      } else {
+        file_channel_wait_ms_ = 0;
+      }
     }
   }
   for (;;) {
@@ -2619,10 +2657,12 @@ void FileTransferBridge::StartFileChannel() {
   auto client = std::make_unique<FileChannelClient>();
   client->set_status_sink([this](const FileTask& task) { OnFileTask(task); });
   client->set_receive_result_sink([this](const FileReceiveResult& result) {
-    OnFileChannelResult(false, result.name, result.path, result.error, result.ok);
+    OnFileChannelResult(false, result.name, result.path, result.error, result.ok,
+                        result.sha256_hex, result.resume_from);
   });
   client->set_send_result_sink([this](const FileSendResult& result) {
-    OnFileChannelResult(true, result.name, std::string(), result.error, result.ok);
+    OnFileChannelResult(true, result.name, std::string(), result.error, result.ok,
+                        result.sha256_hex, 0);
   });
   client->set_offer_sink([this](const protocol::FileOffer& offer) { HandleOffer(offer); });
   if (!IsOk(client->Start(config))) {
@@ -2666,13 +2706,15 @@ void FileTransferBridge::OnFileTask(const FileTask& task) {
   event.total = task.total;
   event.rate_bps = task.rate_bps;
   event.paused = task.state == protocol::FileTaskState::Paused;
+  event.via_file_channel = true;
   event.peer = peer_label_;
   Emit(std::move(event));
 }
 
 void FileTransferBridge::OnFileChannelResult(bool outgoing, const std::string& name,
                                              const std::string& path, const std::string& detail,
-                                             bool ok) {
+                                             bool ok, const std::string& sha256_hex,
+                                             std::uint64_t resume_from) {
   std::uint32_t id = kNoTransferId;
   std::uint64_t total = 0;
   {
@@ -2707,6 +2749,9 @@ void FileTransferBridge::OnFileChannelResult(bool outgoing, const std::string& n
   event.total = total;
   event.transferred = total;
   event.outcome = ok ? (outgoing ? Outcome::kSent : Outcome::kReceived) : Outcome::kFailed;
+  event.via_file_channel = true;
+  event.sha256_hex = sha256_hex;
+  event.resume_from = resume_from;
   if (!ok) {
     event.detail = detail;
   }

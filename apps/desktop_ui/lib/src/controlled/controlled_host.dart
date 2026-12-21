@@ -507,6 +507,12 @@ List<String> controlledHostArguments({
   // 宿主侧三个参数仍是显式授权入口（不给就拒绝），CLI 的 `--no-input` / `--deny-media`
   // 是测试与取证用的反方向开关，桌面壳永远不传它们。
   arguments.addAll(<String>['--allow-camera', '--allow-audio', '--allow-input']);
+  // 剪贴板（schema_rev 34）：与上面三位同一哲学 —— 界面上没有开关，所以这里是产品决定。
+  // 不传的后果与漏传 --allow-file-transfer 完全一样：主控端拿到 CLIPBOARD_DENIED，
+  // 而界面看不出是"壳没接这一位"，整批剪贴板功能在产品路径上等于不存在。
+  // 隐私边界靠协议本身而不是靠这个开关：延迟渲染意味着对端**粘贴时**才拉内容，
+  // 不是每次复制都往对端推一份。
+  arguments.add('--allow-clipboard');
   // 文件通道：与上面三个 --allow-* 同一哲学（用户 2026-12-14 定）。宿主侧
   // `--allow-file-transfer` 是默认拒绝的唯一入口；漏传它，主控端的目录浏览与双向传输
   // 都会拿到 FILE_DENIED，而界面看不出是"壳没接这一位"。

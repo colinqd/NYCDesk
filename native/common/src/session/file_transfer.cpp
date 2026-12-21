@@ -290,30 +290,34 @@ void LogFileTransferSummary(bool send_ok, bool recv_ok, const FileSendStats& sen
   std::fflush(stdout);
 }
 
-void LogFileSendResult(const FileSendResult& result) {
+void LogFileSendResult(const FileSendResult& result, std::string_view prefix) {
   if (result.ok) {
-    std::printf("file_send_done name=%s size=%llu sha256=%s\n", result.name.c_str(),
+    std::printf("%.*s_send_done name=%s size=%llu sha256=%s\n", static_cast<int>(prefix.size()),
+                prefix.data(), result.name.c_str(),
                 static_cast<unsigned long long>(result.size), result.sha256_hex.c_str());
   } else {
-    std::printf("file_send_failed name=%s error=%s\n", result.name.c_str(),
-                result.error.c_str());
+    std::printf("%.*s_send_failed name=%s error=%s\n", static_cast<int>(prefix.size()),
+                prefix.data(), result.name.c_str(), result.error.c_str());
   }
   std::fflush(stdout);
 }
 
-void LogFileReceiveResult(const FileReceiveResult& result) {
+void LogFileReceiveResult(const FileReceiveResult& result, std::string_view prefix) {
   if (result.ok) {
-    std::printf("file_recv_done name=%s path=%s size=%llu sha256=%s resume_from=%llu\n",
-                result.name.c_str(), result.path.c_str(),
-                static_cast<unsigned long long>(result.size), result.sha256_hex.c_str(),
+    std::printf("%.*s_recv_done name=%s path=%s size=%llu sha256=%s resume_from=%llu\n",
+                static_cast<int>(prefix.size()), prefix.data(), result.name.c_str(),
+                result.path.c_str(), static_cast<unsigned long long>(result.size),
+                result.sha256_hex.c_str(),
                 static_cast<unsigned long long>(result.resume_from));
   } else if (result.error.rfind("rejected:", 0) == 0) {
     // 拒绝必须留一行：这是"宿主没有 --allow-file-transfer"与"磁盘满/名字非法"的线上证据。
-    std::printf("file_reject name=%s detail=%s\n", result.name.c_str(),
-                result.error.c_str());
+    std::printf("%.*s_reject name=%s detail=%s\n", static_cast<int>(prefix.size()),
+                prefix.data(), result.name.c_str(), result.error.c_str());
   } else {
-    std::printf("file_recv_failed name=%s error=%s\n", result.name.c_str(),
-                result.error.c_str());
+    // 失败不能叫 _done：E2E 的判据是"file_channel_recv_done 次数 = 传输次数"，
+    // 而一次被放弃的接收（断链）也打 _done 会把那个数打成 2。
+    std::printf("%.*s_recv_failed name=%s error=%s\n", static_cast<int>(prefix.size()),
+                prefix.data(), result.name.c_str(), result.error.c_str());
   }
   std::fflush(stdout);
 }
@@ -889,6 +893,20 @@ void FileTransferReceiver::OnCancel(const protocol::FileCancel& cancel) {
   result.ok = false;
   result.name = name_;
   result.error = "peer_cancel:" + cancel.reason;
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::Abandon(std::string_view reason) {
+  if (state_ != State::Receiving) {
+    return;
+  }
+  // 只关句柄，**不删** .part：下一次 offer 会从它的长度续传。
+  part_sink_->Close();
+  state_ = State::Idle;
+  FileReceiveResult result;
+  result.ok = false;
+  result.name = name_;
+  result.error = "abandoned:" + std::string(reason);
   Deliver(std::move(result));
 }
 

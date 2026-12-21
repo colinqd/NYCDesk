@@ -4016,18 +4016,13 @@ Status RunHost(const HostConfig& config) {
     if (file_server != nullptr && file_server->open()) {
       // 文件通道上的收发结果单独打一行（`file_channel_recv_done` / `file_channel_send_done`）：
       // 与会话内文件族的 `file_recv_done` 分开，才能从日志回答"这份文件到底走了哪条连接"。
+      // 格式与失败分支都复用 LogFile*Result（只换前缀）—— 两处各写一份 printf 迟早分歧，
+      // 而分歧的表现是"日志里 _done 次数对不上"，正好是 E2E 唯一在看的那个数。
       file_server->set_receive_result_sink([](const FileReceiveResult& result) {
-        std::printf("file_channel_recv_done name=%s ok=%d size=%llu path=%s detail=%s\n",
-                    result.name.c_str(), result.ok ? 1 : 0,
-                    static_cast<unsigned long long>(result.size), result.path.c_str(),
-                    result.error.c_str());
-        std::fflush(stdout);
+        LogFileReceiveResult(result, "file_channel");
       });
       file_server->set_send_result_sink([](const FileSendResult& result) {
-        std::printf("file_channel_send_done name=%s ok=%d size=%llu detail=%s\n",
-                    result.name.c_str(), result.ok ? 1 : 0,
-                    static_cast<unsigned long long>(result.size), result.error.c_str());
-        std::fflush(stdout);
+        LogFileSendResult(result, "file_channel");
       });
       const std::string token = file_server->BeginSession(file_policy, resolve_upload_target);
       if (!token.empty()) {
@@ -4167,6 +4162,10 @@ Status RunHost(const HostConfig& config) {
         }
       });
   bool file_offer_sent = false;
+  // --send-file 的公告宽限起点（0 = 还没开始计）。与客户端
+  // FileTransferBridge::kFileChannelAnnounceGraceMs 同一条理由：通道 ready 之后主控端
+  // 还要拨号，而这一行就在循环第一拍 —— 不等的话 --send-file 永远走会话内文件族。
+  std::uint64_t file_send_grace_ms = 0;
   bool file_send_finished = false;
   bool file_send_ok = false;
   std::uint64_t file_send_reported = 0;
@@ -4180,6 +4179,56 @@ Status RunHost(const HostConfig& config) {
   });
 
   WireFileTransferHandlers(session, file_sender, file_receiver);
+
+  // ---- 剪贴板（schema_rev 34，NYCD-328 阶段二）----
+  //
+  // 延迟渲染：通知只带格式，内容在对端 clipboard_get 时才读。所以这里没有"推送内容"
+  // 的路径 —— 唯一的出口是 OnGet 里按块调 send_sink。
+  //
+  // 后端为空（Linux 本版）时仍然接线：收到对端通知照常记下（界面能显示"远端有内容"），
+  // 但本端读不出内容时如实回 CLIPBOARD_UNAVAILABLE。**不**因为后端缺失就把整族消息关掉 ——
+  // 那会让主控端看到"对端不支持剪贴板"，而事实是"对端能看不能给"。
+  ClipboardChannel clipboard_channel(config.allow_clipboard ? config.clipboard_backend : nullptr);
+  if (config.allow_clipboard) {
+    clipboard_channel.set_notice_sink([&session](const protocol::Clipboard& notice) {
+      (void)session.SendClipboard(notice);
+    });
+    clipboard_channel.set_send_sink([&session](const protocol::ClipboardData& data) {
+      (void)session.SendClipboardData(data);
+    });
+    // 收到主控端发来的内容 = 主控端用户点了"粘贴到被控端"。写本机剪贴板并打一行证据：
+    // "点了没反应"与"写了但用户没找到"必须能从日志区分开。
+    clipboard_channel.set_data_sink([&clipboard_channel](const protocol::ClipboardData& data) {
+      const Status applied = clipboard_channel.ApplyRemote(data);
+      std::printf("clipboard_apply format=%s ok=%d detail=%s\n",
+                  std::string(protocol::ClipboardFormatName(data.format)).c_str(),
+                  IsOk(applied) ? 1 : 0,
+                  data.error_code.empty() ? StatusName(applied) : data.error_code.c_str());
+      std::fflush(stdout);
+    });
+    // 剪贴板里的文件走浏览根相对路径：越界判定只有 FileBrowser 一份。
+    clipboard_channel.set_path_mapper(
+        [&file_browser](const std::string& absolute, std::string* relative) {
+          return BrowseRelativeOf(file_browser.root(), absolute, relative);
+        });
+    session.SetClipboardHandler([&clipboard_channel](const protocol::Clipboard& notice) {
+      clipboard_channel.OnNotice(notice);
+    });
+    session.SetClipboardGetHandler([&clipboard_channel](const protocol::ClipboardGet& request) {
+      clipboard_channel.OnGet(request);
+    });
+    session.SetClipboardDataHandler([&clipboard_channel](const protocol::ClipboardData& data) {
+      clipboard_channel.OnData(data);
+    });
+    // 证据行：剪贴板到底开没开、后端在不在。**不**打内容（剪贴板里可能是密码）。
+    std::printf("clipboard=%s backend=%s\n",
+                config.clipboard_backend != nullptr ? "enabled" : "enabled_no_backend",
+                config.clipboard_backend != nullptr ? "native" : "none");
+    std::fflush(stdout);
+  } else {
+    std::printf("clipboard=disabled\n");
+    std::fflush(stdout);
+  }
 
   // 证据行：宿主对文件通道的态度必须是可查的，而不是"看代码才知道默认拒绝"。
   // browse_root 一并打出来：越界被拒时，第一个要回答的问题就是"根到底在哪"。
@@ -5727,21 +5776,48 @@ Status RunHost(const HostConfig& config) {
     }
     if (file_send_requested && !file_offer_sent &&
         channel->state() == transport::ChannelState::Open) {
-      const Status offered = file_sender.Offer(config.send_file, FileDirection::HostToClient);
-      if (IsOk(offered)) {
+      // 独立文件通道已连上：字节走那条连接（与 file_get 的落点同一条判断）。
+      //
+      // 两件事必须同时做，否则通道建好了却一次都没用上（NYCD-328 的 E2E 正是这么假绿过）：
+      //   ① 通道连上就走它；
+      //   ② 通道还没连上时先等一瞬（主控端要拨号），不能第一拍就落回会话内。
+      const std::uint64_t send_now_ms = NowMs(clock);
+      if (file_send_grace_ms == 0) {
+        file_send_grace_ms = send_now_ms;
+      }
+      const bool channel_ready =
+          file_channel_ready && file_server != nullptr && file_server->connected();
+      // 宽限 1 秒：通道永远不来（老主控端 / 中继模式）时照常退回，不让用户一直等。
+      const bool grace_over = send_now_ms - file_send_grace_ms >= 1000u;
+      if (!channel_ready && !grace_over) {
+        // 还在拨号：这一拍什么都不做，下一拍再看。
+      } else if (channel_ready && file_server->RequestSend(config.send_file, 0)) {
         file_offer_sent = true;
-        std::printf("file_offer name=%s direction=host_to_client\n", file_sender.name().c_str());
+        std::printf("file_offer name=%s direction=host_to_client via=file_channel\n",
+                    config.send_file.c_str());
         std::fflush(stdout);
-      } else if (offered != Status::Busy) {
-        // 打不开/读不了：立刻定性失败，不要每拍重试同一个坏路径。
-        std::fprintf(stderr, "host: --send-file 无法发送 %s（%s）\n", config.send_file.c_str(),
-                     StatusName(offered));
-        file_offer_sent = true;
-        file_send_finished = true;
-        file_send_ok = false;
+      } else {
+        const Status offered = file_sender.Offer(config.send_file, FileDirection::HostToClient);
+        if (IsOk(offered)) {
+          file_offer_sent = true;
+          std::printf("file_offer name=%s direction=host_to_client\n",
+                      file_sender.name().c_str());
+          std::fflush(stdout);
+        } else if (offered != Status::Busy) {
+          // 打不开/读不了：立刻定性失败，不要每拍重试同一个坏路径。
+          std::fprintf(stderr, "host: --send-file 无法发送 %s（%s）\n",
+                       config.send_file.c_str(), StatusName(offered));
+          file_offer_sent = true;
+          file_send_finished = true;
+          file_send_ok = false;
+        }
       }
     }
     (void)file_sender.Pump();
+    // 剪贴板：本端序号变了就推一条通知（节流在 Poll 里，250ms 一次纯读）。
+    if (config.allow_clipboard) {
+      (void)clipboard_channel.Poll(NowMs(clock));
+    }
     // 复制按拍推进：每拍最多 2ms / 4MB（见 FileManager::PumpCopy 的两个上限）。
     // 事件只入发送队列，真正写 socket 由下面的 send_queue.Pump 统一做。
     file_manager.PumpCopy(

@@ -144,6 +144,10 @@ add_library(nycdesk_common STATIC
   # 多任务并行）。少这一行就是 MSVC 上的 LNK2019 —— MinGW 那套编的是 nycdesk_common，
   # 发现不了（common_sync 门禁盯的正是这件事）。
   ${NYCDESK_COMMON_DIR}/src/session/file_channel.cpp
+  # 剪贴板延迟渲染（schema_rev 34，NYCD-328）：宿主壳与 FFI 都直接链它（通知/分块/
+  # 拼装）。少这一行就是 MSVC 上的 LNK2019 —— MinGW 那套编的是 nycdesk_common，发现不了。
+  ${NYCDESK_COMMON_DIR}/src/session/clipboard_channel.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/clipboard_bridge.cpp
   ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
   # schema_rev 21：摄像头会话状态机 + 合成后端。host 壳直接调它们，少一行就是 LNK2019
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
@@ -265,6 +269,10 @@ add_library(nycdesk_win_media STATIC
   host_mute_win.cpp
   # schema_rev 29（COL-255）：主控端播放（MF AAC 解码 + WASAPI 共享模式）。
   audio_player_win.cpp
+  # schema_rev 34（NYCD-328）：剪贴板（OpenClipboard / CF_UNICODETEXT / PNG / CF_DIB /
+  # CF_HDROP）。延迟渲染状态机与分块在 common/session/clipboard_channel.cpp，
+  # 这里只有 OS 调用。
+  clipboard_win.cpp
   # 宿主单实例：命名互斥 + 元数据记录 + 进程核对（OS API，判定在 common/桌面壳）。
   host_instance_win.cpp
   # 生命周期归属：桌面壳退出后宿主自己收工（等父进程句柄，判定在 native/host/main.cpp）。
@@ -825,6 +833,23 @@ target_include_directories(session_wakelock_test PRIVATE ${CMAKE_CURRENT_SOURCE_
 target_compile_options(session_wakelock_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_wakelock_test PRIVATE nycdesk_win_media)
 add_test(NAME session_wakelock COMMAND session_wakelock_test)
+
+# ---------------------------------------------------------------------------
+# 剪贴板后端（schema_rev 34，NYCD-328 阶段二）：真机读写一次用户的剪贴板。
+#
+# 为什么必须在 MSVC 下跑：OpenClipboard / GetClipboardData / SetClipboardData 是
+# Win32 独有调用，MinGW 侧的假后端证明不了 HGLOBAL 归属与 CF_UNICODETEXT 的结尾 NUL。
+# 为什么它自己会跳过：CI 的 Windows runner 与 Session 0 服务里没有交互式剪贴板，
+# OpenClipboard 直接失败 —— 那时用例打印 skip 行并通过（不是假绿，是这台机器上没有
+# 可测的对象）。用例结束会把用户原来的文本放回去。
+add_executable(clipboard_win_test tests/clipboard_win_test.cpp)
+target_include_directories(clipboard_win_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(clipboard_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(clipboard_win_test PRIVATE nycdesk_win_media)
+add_test(NAME clipboard_win COMMAND clipboard_win_test)
 
 # ---------------------------------------------------------------------------
 # 隐私遮罩（schema_rev 12）：真窗口的显示/置顶/点击穿透/捕获排除位

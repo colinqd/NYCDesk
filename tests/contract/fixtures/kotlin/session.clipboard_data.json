@@ -1,0 +1,39 @@
+{
+  "message": "clipboard_data",
+  "namespace": "session",
+  "msg_id": 67,
+  "type": "ClipboardData",
+  "required": [
+    "seq",
+    "format",
+    "offset",
+    "total",
+    "is_final"
+  ],
+  "enum_fields": {
+    "format": {
+      "enum": "ClipboardFormat",
+      "wire": [
+        "Text",
+        "Png",
+        "Dib",
+        "Files"
+      ],
+      "value": "Text"
+    }
+  },
+  "valid": {
+    "seq": 0,
+    "format": "Text",
+    "offset": 0,
+    "total": 0,
+    "is_final": false
+  },
+  "missing": {
+    "seq": 0,
+    "format": "Text",
+    "offset": 0,
+    "total": 0
+  },
+  "missing_key": "is_final"
+}

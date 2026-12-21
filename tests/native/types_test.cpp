@@ -162,7 +162,9 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // 失败原因；只有被控端推送，没有请求，因为它由锁屏事件触发）。
   // schema_rev 33 起 79 = 64 会话 + 15 信令：59..64 = file_channel / file_channel_hello /
   // file_channel_ready / file_resume / file_task_status / file_task_control（独立文件通道）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 79);
+  // schema_rev 34 起 82 = 67 会话 + 15 信令：65..67 = clipboard / clipboard_get /
+  // clipboard_data（剪贴板延迟渲染：通知只带格式，内容在对端要粘贴时才拉）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 82);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。
@@ -174,5 +176,7 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // FILE_IO_ERROR（43..46，写操作）。
   // schema_rev 33 起 50 条：+ FILE_CHANNEL_TOKEN_INVALID / FILE_CHANNEL_TOKEN_EXPIRED /
   // FILE_CHANNEL_BUSY / FILE_CHANNEL_VERSION_UNSUPPORTED（47..50，独立文件通道）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 50);
+  // schema_rev 34 起 53 条：+ CLIPBOARD_UNAVAILABLE / CLIPBOARD_STALE / CLIPBOARD_TOO_LARGE
+  // （51..53，剪贴板延迟渲染的三种"拉不到"，下一步动作各不相同）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 53);
 }

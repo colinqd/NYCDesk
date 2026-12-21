@@ -174,6 +174,39 @@ inline bool IsVideoFeedbackJson(const json::Value& root) noexcept {
   return root.Find("recv_bytes") != nullptr && root.Find("interval_ms") != nullptr;
 }
 
+// 剪贴板族（schema_rev 34，NYCD-328 阶段二）：三条消息都没有 id，只能按键集合判。
+//
+// 为什么必须单独一个分类函数而不是塞进 ClassifyFileMessage：剪贴板族**没有**
+// transfer_id，而 ClassifyFileMessage 的第一句就是"没有 transfer_id 就返回 None"。
+// 塞进去等于把那个函数的第一个前提改掉，而它守着六条文件消息的分流。
+//
+// 判别顺序（键集合互斥，顺序只影响可读性）：
+//   formats  —— clipboard 独有（本族唯一带"有哪些格式"的消息）
+//   final    —— clipboard_data 独有（分块应答恒带 final；clipboard_get 不带）
+//   seq+format —— 剩下的就是 clipboard_get
+enum class ClipboardMessageKind : std::uint8_t {
+  None = 0,
+  Notice,
+  Get,
+  Data,
+};
+
+inline ClipboardMessageKind ClassifyClipboardMessage(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return ClipboardMessageKind::None;
+  }
+  if (root.Find("formats") != nullptr) {
+    return ClipboardMessageKind::Notice;
+  }
+  if (root.Find("is_final") != nullptr) {
+    return ClipboardMessageKind::Data;
+  }
+  if (root.Find("seq") != nullptr && root.Find("format") != nullptr) {
+    return ClipboardMessageKind::Get;
+  }
+  return ClipboardMessageKind::None;
+}
+
 // 文件互传族（schema_rev 21）：六条消息共用 `transfer_id`，其余键互斥。
 //
 // 为什么判别必须放在一个函数里：六条消息全是"一次传输的一部分"，按出现顺序猜 = 同一个
