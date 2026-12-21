@@ -105,8 +105,8 @@ const char* InjectRefusalMessage(InjectRefusal refusal) noexcept {
 }
 
 std::vector<UnlockStep> PlanUnlockSteps() {
-  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::FocusCredential,
-          UnlockStep::Type, UnlockStep::ReadCredentialText, UnlockStep::Submit};
+  return {UnlockStep::Wake, UnlockStep::Type, UnlockStep::ReadCredentialText,
+          UnlockStep::Submit};
 }
 
 int ChooseCredentialEdit(const CredentialEditCandidate* candidates, std::size_t count) noexcept {

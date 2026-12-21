@@ -684,23 +684,6 @@ bool OpenCredentialEdit(HWND credential, ComScope* com, ComPtr<IUIAutomation>* a
 
 }  // namespace
 
-bool FocusCredentialEdit(HWND credential, std::string* detail) {
-  ComScope com;
-  ComPtr<IUIAutomation> automation;
-  ComPtr<IUIAutomationElement> box;
-  if (!OpenCredentialEdit(credential, &com, &automation, box.out(), detail)) {
-    return false;
-  }
-  const HRESULT hr = box.value->SetFocus();
-  if (FAILED(hr)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA SetFocus 失败", static_cast<DWORD>(hr));
-    }
-    return false;
-  }
-  return true;
-}
-
 bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
   if (length == nullptr) {
     return false;

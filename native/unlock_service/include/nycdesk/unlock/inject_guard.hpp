@@ -80,12 +80,20 @@ InjectRefusal EvaluateUnlockPreconditions(const UnlockPreconditions& facts) noex
 const char* InjectRefusalReason(InjectRefusal refusal) noexcept;
 
 // 注入口令的步骤。**顺序是契约**，不是实现细节。
+//
+// 2026-12-21 窗口 4 之后删掉了两道 UIA 前置（等凭据框 / 聚焦口令框）：现场
+// `口令框聚焦 ok=0`（IsPassword / Edit / 焦点元素三级全不命中）—— **UIA 在安全桌面上
+// 定位不到凭据控件是常态**，同类产品（RustDesk 的 os_login、CrossDesk 的 service 转发）
+// 根本不定位控件：确认「自己在安全桌面上」之后直接打字 + 回车。
+//
+// 安全论证随之改口径：护栏的职责是「字符不会落到用户应用上」，而这一点由
+// **「已 SwitchDesktop(Winlogon) + LogonUI 存活」**保证（见 EvaluateUnlockPreconditions）——
+// 输入进了安全桌面，物理上到不了用户窗口。UIA 聚焦检查是过度设计，而且它失败反而让
+// 功能整条不可用。
 enum class UnlockStep {
-  Wake,            // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
-  WaitCredential,  // 等登录界面的凭据框真的建出来（超时就放弃，不盲打）
-  FocusCredential, // 把口令框聚焦（UIA SetFocus）：打字要有落点，不能赌焦点已经在它身上
-  Type,            // 逐码元输入口令
-  ReadCredentialText,  // 回读口令框里的**字符数**（只记长度，不记内容）
+  Wake,                // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
+  Type,                // 逐码元输入口令（不定位控件：安全桌面本身就是边界）
+  ReadCredentialText,  // 回读口令框里的**字符数**（只记长度，不记内容；纯观测，不 gate）
   Submit,              // 一次 Enter：提交
 };
 

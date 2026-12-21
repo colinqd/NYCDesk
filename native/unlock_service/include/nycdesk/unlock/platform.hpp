@@ -91,14 +91,6 @@ LockForensics GatherLockForensics();
 // `window` 非空时回报找到的那个窗口句柄（回读口令框字符数要用它）。
 bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string* detail);
 
-// 把口令框聚焦（UIA SetFocus），让随后 SendInput 的字符有落点。
-//
-// 为什么需要它：2026-12-21 窗口 4 的 `口令框回读 len=0 verdict=unknown UIA 在凭据面里
-// 找不到口令框（IsPassword）` —— 凭据面窗口在，但「字符会落到哪个控件」没人知道。
-// 定位器不再只认 IsPassword：先找 IsPassword，再按「可编辑 + 可聚焦」排序（见
-// ChooseCredentialEdit），最后退到「当前有焦点的元素」。返回 false = 定位不到（不猜）。
-bool FocusCredentialEdit(HWND credential, std::string* detail);
-
 // 回读口令框里的**字符数**（只读长度，不读内容；读到的文本立刻清零）。
 // 走 UIA 的 ValuePattern：现代登录界面是 XAML，口令框不是 HWND 编辑框，
 // WM_GETTEXTLENGTH 拿不到东西。返回 false = 读不到（UIA 不可用/找不到口令框）。

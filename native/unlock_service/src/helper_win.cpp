@@ -257,7 +257,6 @@ int RunUnlockHelper(int session_id) {
   // 发在 Default 桌面上，那一下既唤不出口令框（用户实测物理按键也无反应），
   // 又是在往一个读不出是谁的前台上注入按键。
   std::string detail;
-  HWND credential = nullptr;
   for (const UnlockStep step : PlanUnlockSteps()) {
     switch (step) {
       case UnlockStep::Wake:
@@ -268,25 +267,7 @@ int RunUnlockHelper(int session_id) {
         }
         ::Sleep(kWakeSettleMs);
         break;
-      case UnlockStep::WaitCredential:
-        // 护栏：凭据框没出来就**不盲打**。打进去的字符会落到「有键盘焦点的窗口」上，
-        // 而壁纸态下那个窗口不是口令框 —— 用户看到的就是「点了解锁什么都没发生」。
-        if (!WaitForCredentialWindow(kCredentialWaitMs, &credential, &detail)) {
-          LogHelper(session_id, detail);
-          ::CloseDesktop(desktop);
-          return kExitRejected;
-        }
-        break;
-      case UnlockStep::FocusCredential: {
-        // 打字要有落点。2026-12-21 窗口 4 的 `len=0 verdict=unknown` 说明「凭据面窗口在」
-        // 不等于「口令框能接键盘焦点」—— 不聚焦就打字，字符落在谁身上没人知道。
-        // 聚焦失败不中止：焦点可能本来就在口令框上，打字仍值得一试，日志里如实记 ok=0。
-        std::string focus_detail;
-        const bool focused = FocusCredentialEdit(credential, &focus_detail);
-        LogHelper(session_id, "口令框聚焦 ok=" + std::string(focused ? "1" : "0") +
-                                  (focus_detail.empty() ? std::string() : " " + focus_detail));
-        break;
-      }
+
       case UnlockStep::Type:
         if (!TypePassword(password, &detail)) {
           LogHelper(session_id, detail);
@@ -295,10 +276,14 @@ int RunUnlockHelper(int session_id) {
         }
         break;
       case UnlockStep::ReadCredentialText: {
-        // 只记长度、不记内容：长度 0 = 字符没进框（要修注入路径），>0 = 进了框
-        // （此时仍锁就是口令被拒）。2026-12-21 窗口 3 的 wrong_password 分不清这两者。
+        // 只记长度、不记内容：长度 0 = 字符没进框，>0 = 进了框（此时仍锁就是口令被拒）。
+        // **纯观测，不 gate**：UIA 在安全桌面上定位不到控件是常态（窗口 4 实测三级全不命中），
+        // 拿它当闸门就等于让功能整条不可用。这里只扫一次（timeout=0），扫不到就报 unknown。
         unsigned long text_length = 0;
         std::string read_detail;
+        HWND credential = nullptr;
+        std::string scan_detail;
+        (void)WaitForCredentialWindow(0, &credential, &scan_detail);
         const bool read = ReadCredentialTextLength(credential, &text_length, &read_detail);
         const CredentialTextVerdict verdict =
             InterpretCredentialTextLength(read, text_length);

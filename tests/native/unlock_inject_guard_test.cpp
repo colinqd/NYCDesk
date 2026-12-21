@@ -161,21 +161,26 @@ TEST(unlock_inject_guard_reason_strings_are_stable) {
 // 注入口令的步骤顺序是契约：唤醒键与「等凭据框」都必须在打字之前。
 // 2026-12-21 真机：切到 Winlogon 之后直接打字，9.1 秒里什么都没发生（等待解锁超时），
 // 用户三次现场报告「没见口令框」——顺序错了没有任何编译期信号，只能靠这条用例钉住。
-TEST(unlock_plan_wakes_and_waits_credential_before_typing) {
+// 打字不依赖 UIA 定位控件。
+//
+// 2026-12-21 窗口 4 的现场是 `口令框聚焦 ok=0`（IsPassword / Edit / 焦点元素三级全不命中）：
+// **UIA 在安全桌面上定位不到凭据控件是常态**，把它当闸门就等于让功能整条不可用。
+// 同类产品（RustDesk 的 os_login、CrossDesk 的 service 转发）都不定位控件：确认自己在
+// 安全桌面上之后直接打字 + 回车。安全边界由「已切到 Winlogon + LogonUI 存活」保证
+// （见 EvaluateUnlockPreconditions），不是由 UIA 保证。
+TEST(unlock_plan_types_without_uia_locate) {
   const std::vector<UnlockStep> steps = PlanUnlockSteps();
-  CHECK_EQ(steps.size(), static_cast<std::size_t>(6));
-  if (steps.size() != 6) {
+  CHECK_EQ(steps.size(), static_cast<std::size_t>(4));
+  if (steps.size() != 4) {
     return;  // 长度不对时下面的下标断言没有意义，先让上面那条报红（不许越界崩）
   }
   CHECK(steps[0] == UnlockStep::Wake);
-  CHECK(steps[1] == UnlockStep::WaitCredential);
-  // 聚焦必须在 Type 之前：2026-12-21 窗口 4 的 `len=0 verdict=unknown` 说明「凭据面窗口在」
-  // 不等于「口令框能接键盘焦点」，字符落在谁身上没人知道。先把它聚焦，打字才有落点。
-  CHECK(steps[2] == UnlockStep::FocusCredential);
-  CHECK(steps[3] == UnlockStep::Type);
+  // Wake 之后直接打字：中间不许再插「等凭据框 / 聚焦口令框」这类 UIA 前置。
+  CHECK(steps[1] == UnlockStep::Type);
   // 回读必须在 Type 之后、Submit 之前：Submit 会清空口令框，之后再读就永远是 0。
-  CHECK(steps[4] == UnlockStep::ReadCredentialText);
-  CHECK(steps[5] == UnlockStep::Submit);
+  // 它只是观测（不 gate）：读不到就报 unknown，照旧提交。
+  CHECK(steps[2] == UnlockStep::ReadCredentialText);
+  CHECK(steps[3] == UnlockStep::Submit);
 }
 
 // 口令框定位：`IsPassword` 不命中时退到「可编辑 + 可聚焦」的候选。
