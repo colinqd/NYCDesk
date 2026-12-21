@@ -88,7 +88,13 @@ LockForensics GatherLockForensics();
 // 返回 false = 超时没等到，*detail 里带桌面上实际看到的窗口类名（下一次现场靠它定位）。
 // 为什么必须等：SendInput 发给「有键盘焦点的窗口」，凭据框没建出来字符无处可落
 // （2026-12-21 真机：switched=1 之后直接打字，9.1s 零反应，用户三次「没见口令框」）。
-bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail);
+// `window` 非空时回报找到的那个窗口句柄（回读口令框字符数要用它）。
+bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string* detail);
+
+// 回读口令框里的**字符数**（只读长度，不读内容；读到的文本立刻清零）。
+// 走 UIA 的 ValuePattern：现代登录界面是 XAML，口令框不是 HWND 编辑框，
+// WM_GETTEXTLENGTH 拿不到东西。返回 false = 读不到（UIA 不可用/找不到口令框）。
+bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail);
 
 // 目标会话里 LogonUI.exe 是否存活（口令框/登录界面所在的安全桌面）。
 // *known = 这一次能不能判定它属于**目标会话**：非提权调用方对 SYSTEM 进程

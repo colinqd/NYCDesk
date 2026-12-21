@@ -38,6 +38,7 @@
 #include "nycdesk/unlock/platform.hpp"
 
 #include <tlhelp32.h>
+#include <uiautomationclient.h>
 #include <windows.h>
 #include <wtsapi32.h>
 
@@ -424,6 +425,7 @@ namespace {
 struct CredentialScan {
   unsigned long logonui_pid{0};
   bool found{false};
+  HWND window{nullptr};
   std::string seen;
 };
 
@@ -440,6 +442,7 @@ BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
   ::GetWindowThreadProcessId(window, &pid);
   if (IsCredentialWindow(visible, pid, scan->logonui_pid, name)) {
     scan->found = true;
+    scan->window = window;
     return FALSE;  // 找到了，停止枚举
   }
   // 没找到时把看到的类名带回去：下一次现场靠它判断「是判据不对」还是「界面真没出来」。
@@ -454,7 +457,7 @@ BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
 
 }  // namespace
 
-bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail) {
+bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string* detail) {
   // LogonUI 的 pid 每拍重取：它可能在等的过程里重启（解锁→再锁）。
   LockScreenPids pids;
   (void)FindLockScreenProcesses(&pids, nullptr);
@@ -465,6 +468,9 @@ bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail) {
     scan.logonui_pid = pids.logonui;
     ::EnumWindows(&CredentialScanProc, reinterpret_cast<LPARAM>(&scan));
     if (scan.found) {
+      if (window != nullptr) {
+        *window = scan.window;
+      }
       return true;
     }
     seen = scan.seen;
@@ -478,6 +484,111 @@ bool WaitForCredentialWindow(unsigned long timeout_ms, std::string* detail) {
               (seen.empty() ? std::string("无") : seen) + "）";
   }
   return false;
+}
+
+bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
+  if (credential == nullptr || length == nullptr) {
+    return false;
+  }
+  // 现代登录界面是 XAML：口令框不是 HWND 编辑框，WM_GETTEXTLENGTH 拿不到东西，
+  // 只有 UIA 的 ValuePattern 能读到它。读到的文本**立刻清零**，日志里只留长度。
+  const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(com)) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("CoInitializeEx 失败", static_cast<DWORD>(com));
+    }
+    return false;
+  }
+  struct ComGuard {
+    ~ComGuard() { ::CoUninitialize(); }
+  } com_guard;
+
+  IUIAutomation* automation = nullptr;
+  HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IUIAutomation), reinterpret_cast<void**>(&automation));
+  if (FAILED(hr) || automation == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("CoCreateInstance(CUIAutomation) 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  struct AutomationGuard {
+    IUIAutomation* value;
+    ~AutomationGuard() { value->Release(); }
+  } automation_guard{automation};
+
+  IUIAutomationElement* root = nullptr;
+  hr = automation->ElementFromHandle(credential, &root);
+  if (FAILED(hr) || root == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("UIA ElementFromHandle 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  struct ElementGuard {
+    IUIAutomationElement* value;
+    ~ElementGuard() { value->Release(); }
+  } root_guard{root};
+
+  VARIANT want{};
+  ::VariantInit(&want);
+  want.vt = VT_BOOL;
+  want.boolVal = VARIANT_TRUE;
+  IUIAutomationCondition* password_condition = nullptr;
+  hr = automation->CreatePropertyCondition(UIA_IsPasswordPropertyId, want, &password_condition);
+  if (FAILED(hr) || password_condition == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("UIA CreatePropertyCondition 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  struct ConditionGuard {
+    IUIAutomationCondition* value;
+    ~ConditionGuard() { value->Release(); }
+  } condition_guard{password_condition};
+
+  IUIAutomationElement* box = nullptr;
+  hr = root->FindFirst(TreeScope_Descendants, password_condition, &box);
+  if (FAILED(hr) || box == nullptr) {
+    if (detail != nullptr) {
+      *detail = "UIA 在凭据面里找不到口令框（IsPassword）";
+    }
+    return false;
+  }
+  struct BoxGuard {
+    IUIAutomationElement* value;
+    ~BoxGuard() { value->Release(); }
+  } box_guard{box};
+
+  IUIAutomationValuePattern* value_pattern = nullptr;
+  hr = box->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern),
+                                reinterpret_cast<void**>(&value_pattern));
+  if (FAILED(hr) || value_pattern == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("UIA 口令框没有 ValuePattern", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  struct PatternGuard {
+    IUIAutomationValuePattern* value;
+    ~PatternGuard() { value->Release(); }
+  } pattern_guard{value_pattern};
+
+  BSTR text = nullptr;
+  hr = value_pattern->get_CurrentValue(&text);
+  if (FAILED(hr)) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("UIA get_CurrentValue 失败", static_cast<DWORD>(hr));
+    }
+    return false;
+  }
+  *length = text != nullptr ? static_cast<unsigned long>(::SysStringLen(text)) : 0UL;
+  if (text != nullptr) {
+    // 口令明文只在这一刻存在于本进程，读完立刻抹掉；日志里只有长度。
+    ::SecureZeroMemory(text, ::SysStringByteLen(text));
+    ::SysFreeString(text);
+  }
+  return true;
 }
 
 HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
@@ -620,11 +731,14 @@ void AppendHelperLog(int session_id, std::string_view text) {
   // 时间戳用 `GetLocalTime`：`std::localtime` 在 MSVC /W4 /WX 下是 C4996 弃用告警（等于编译失败）。
   SYSTEMTIME local{};
   ::GetLocalTime(&local);
-  char stamp[32];
-  std::snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d %02d:%02d:%02d",
+  // 毫秒必须带上：2026-12-21 的「宿主 share=lost ↔ 助手宿主要求停止」谁先谁后，
+  // 就是被秒级时间戳糊掉的（两边落在同一秒里，先后不可判）。
+  char stamp[40];
+  std::snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d %02d:%02d:%02d.%03d",
                 static_cast<int>(local.wYear), static_cast<int>(local.wMonth),
                 static_cast<int>(local.wDay), static_cast<int>(local.wHour),
-                static_cast<int>(local.wMinute), static_cast<int>(local.wSecond));
+                static_cast<int>(local.wMinute), static_cast<int>(local.wSecond),
+                static_cast<int>(local.wMilliseconds));
   std::string line = std::string(stamp) + " session=" + std::to_string(session_id) + " " +
                      std::string(text) + "\r\n";
   DWORD written = 0;

@@ -105,7 +105,27 @@ const char* InjectRefusalMessage(InjectRefusal refusal) noexcept {
 }
 
 std::vector<UnlockStep> PlanUnlockSteps() {
-  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::Type, UnlockStep::Submit};
+  return {UnlockStep::Wake, UnlockStep::WaitCredential, UnlockStep::Type,
+          UnlockStep::ReadCredentialText, UnlockStep::Submit};
+}
+
+CredentialTextVerdict InterpretCredentialTextLength(bool known, unsigned long length) noexcept {
+  if (!known) {
+    return CredentialTextVerdict::Unknown;
+  }
+  return length == 0 ? CredentialTextVerdict::NotReached : CredentialTextVerdict::Reached;
+}
+
+const char* CredentialTextVerdictName(CredentialTextVerdict verdict) noexcept {
+  switch (verdict) {
+    case CredentialTextVerdict::Unknown:
+      return "unknown";
+    case CredentialTextVerdict::NotReached:
+      return "not_reached";
+    case CredentialTextVerdict::Reached:
+      return "reached";
+  }
+  return "unknown";
 }
 
 namespace {

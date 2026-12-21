@@ -304,6 +304,21 @@ void SendMouseButton(std::uint8_t button, bool down) {
 // 攒着的问题很具体：跨进程互斥被自动解锁占着的这一批，等它释放时已经是几秒前的手指动作，
 // 补打出去的口令字符与用户当前输入对不上，比丢掉更糟 —— 丢一次用户会重按，串一次只会
 // 以为密码输错。skip 只用于退出时打一行「跳过了多少条」，口令人不看内容。
+// 当前线程桌面上有几个可见顶层窗口。安全桌面上如果连一个可见窗口都没有，
+// 「第一帧全黑」就不是取画面的问题，而是那个桌面本来就没东西可画。
+int CountVisibleWindows() {
+  int count = 0;
+  ::EnumWindows(
+      [](HWND window, LPARAM param) -> BOOL {
+        if (::IsWindowVisible(window) != FALSE) {
+          ++*reinterpret_cast<int*>(param);
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&count));
+  return count;
+}
+
 void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
@@ -421,6 +436,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool locked = false;
   bool lock_known = false;
   bool announced_ready = false;
+  bool first_frame_logged = false;
   const ULONGLONG started_ms = ::GetTickCount64();
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
@@ -533,6 +549,31 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                            static_cast<int>(options.target.height), SRCCOPY);
     if (!copied) {
       continue;
+    }
+    if (!first_frame_logged) {
+      // 第一帧到底是不是黑的，以及**为什么**黑：2026-12-21 两轮现场都只有宿主侧
+      // `capture_black verdict=UniformBlack luma_mean=0.0`，分不清「屏幕真的黑（显示器
+      // 休眠/锁屏未绘制）」与「取画面的路径不对（安全桌面的 DC 拿不到内容）」。
+      // 这里把三件事一次打出来：这一帧自己的亮度、屏幕 DC 的尺寸、桌面上有几个可见窗口。
+      first_frame_logged = true;
+      const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
+      const std::size_t total = static_cast<std::size_t>(capture_w) * capture_h;
+      const std::size_t step = total > 4096 ? total / 4096 : 1;
+      unsigned long long sum = 0;
+      std::size_t samples = 0;
+      for (std::size_t index = 0; index < total; index += step) {
+        const std::uint32_t pixel = pixels[index];
+        sum += ((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu);
+        ++samples;
+      }
+      const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
+      char line[192];
+      std::snprintf(line, sizeof(line),
+                    "首帧 luma=%.1f frame=%ux%u dc=%dx%d screen=%dx%d visible_windows=%d",
+                    luma, capture_w, capture_h, ::GetDeviceCaps(screen_dc, HORZRES),
+                    ::GetDeviceCaps(screen_dc, VERTRES), ::GetSystemMetrics(SM_CXSCREEN),
+                    ::GetSystemMetrics(SM_CYSCREEN), CountVisibleWindows());
+      LogHelper(options.session_id, line);
     }
     // 光标不在屏幕 DC 里（它由驱动/组合器叠加），需要自己画。位置换算与输入同一套。
     CURSORINFO cursor{};

@@ -257,6 +257,7 @@ int RunUnlockHelper(int session_id) {
   // 发在 Default 桌面上，那一下既唤不出口令框（用户实测物理按键也无反应），
   // 又是在往一个读不出是谁的前台上注入按键。
   std::string detail;
+  HWND credential = nullptr;
   for (const UnlockStep step : PlanUnlockSteps()) {
     switch (step) {
       case UnlockStep::Wake:
@@ -270,7 +271,7 @@ int RunUnlockHelper(int session_id) {
       case UnlockStep::WaitCredential:
         // 护栏：凭据框没出来就**不盲打**。打进去的字符会落到「有键盘焦点的窗口」上，
         // 而壁纸态下那个窗口不是口令框 —— 用户看到的就是「点了解锁什么都没发生」。
-        if (!WaitForCredentialWindow(kCredentialWaitMs, &detail)) {
+        if (!WaitForCredentialWindow(kCredentialWaitMs, &credential, &detail)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitRejected;
@@ -283,6 +284,19 @@ int RunUnlockHelper(int session_id) {
           return kExitUnavailable;
         }
         break;
+      case UnlockStep::ReadCredentialText: {
+        // 只记长度、不记内容：长度 0 = 字符没进框（要修注入路径），>0 = 进了框
+        // （此时仍锁就是口令被拒）。2026-12-21 窗口 3 的 wrong_password 分不清这两者。
+        unsigned long text_length = 0;
+        std::string read_detail;
+        const bool read = ReadCredentialTextLength(credential, &text_length, &read_detail);
+        const CredentialTextVerdict verdict =
+            InterpretCredentialTextLength(read, text_length);
+        LogHelper(session_id, "口令框回读 len=" + std::to_string(read ? text_length : 0UL) +
+                                  " verdict=" + CredentialTextVerdictName(verdict) +
+                                  (read ? std::string() : " " + read_detail));
+        break;
+      }
       case UnlockStep::Submit:
         if (!TapEnter(&detail)) {
           LogHelper(session_id, detail);
