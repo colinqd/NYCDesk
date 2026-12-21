@@ -323,8 +323,17 @@ class MediaSwitches {
     fun reset() {
         camera.reset()
         audio.reset()
-        // 授权表是**这一场会话**的事实：新会话还没收到 camera_list 之前，不许拿上一场的
-        // allowed 去解释这一场的拒绝（旧被控端根本不推这条，那就回到「未允许」的保守说法）。
+    }
+
+    /**
+     * 会话结束：忘掉被控端的摄像头授权。
+     *
+     * 为什么不在 [reset]（会话**开始**）里清：`camera_list` 与 `camera_state` 走同一条有序通道，
+     * 而前者是会话建立时推的 —— 在开始那一刻清，可能把刚收到的真值抹掉（时序取决于
+     * onSessionReady 与读循环谁先跑），F3 的归因就会在这一场里静默失效。会话结束是唯一
+     * 没有歧义的时点：下一场要么重新收到 camera_list，要么（旧被控端）回到「未允许」的保守说法。
+     */
+    fun forgetHostAuthorization() {
         camera.onHostAuthorization(null)
     }
 

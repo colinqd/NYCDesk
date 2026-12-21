@@ -118,6 +118,8 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
 
     /** 会话结束/断开：五条通道一起回到不可用，不再保留上一场的任何「开」。 */
     fun onSessionEnded() {
+        // 被控端的摄像头授权是**这一场会话**的事实：会话结束就忘掉，下一场重新听它说。
+        switches.forgetHostAuthorization()
         live = false
         desktopOn = false
         filesOpen = false

@@ -114,15 +114,30 @@ class MediaSwitchTest {
     }
 
     @Test
-    fun `新会话不继承上一场的授权表`() {
+    fun `会话结束忘掉授权表，下一场回到保守说法`() {
         // 授权表是这一场会话的事实：上一场 allowed=true，这一场还没收到 camera_list 时
         // 被拒，不许拿旧值去解释新会话（那会把「它没允许」说成「系统挡的」）。
+        val s = switches()
+        s.onCameraList(true)
+        s.forgetHostAuthorization()
+        s.toggleCamera(RecordingMediaLink())
+        s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
+        assertTrue(s.camera.hint(), s.camera.hint().contains("未允许"))
+    }
+
+    @Test
+    fun `会话开始那一刻不清授权表——camera_list 与 camera_state 抢时序会把真值抹掉`() {
+        // camera_list 是会话建立时推的，camera_state 在它之后（同一条有序通道）。
+        // 在 reset()（会话开始）里清，可能把刚收到的真值抹掉，F3 的归因就在这一场里静默失效。
         val s = switches()
         s.onCameraList(true)
         s.reset()
         s.toggleCamera(RecordingMediaLink())
         s.onState(MediaKind.CAMERA, "", "Denied", "CAMERA_DENIED", "")
-        assertTrue(s.camera.hint(), s.camera.hint().contains("未允许"))
+        assertTrue(
+            "会话开始不该忘掉刚收到的授权：${s.camera.hint()}",
+            s.camera.hint().contains("系统拒绝"),
+        )
     }
 
     @Test
