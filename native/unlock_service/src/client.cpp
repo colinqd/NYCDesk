@@ -3,9 +3,12 @@
 #include "nycdesk/unlock/client.hpp"
 
 #include <array>
+#include <cstdio>
 #include <utility>
 
 #include "nycdesk/crypto/random.hpp"
+#include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/session/secret_fingerprint.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -267,6 +270,17 @@ ClientResult UnlockClient::InjectMouse(const MouseEvent& event, std::uint32_t ti
   return Send(&request, Kind::MouseAck, timeout_ms);
 }
 
+namespace {
+
+// 打一行跨跳指纹。明文只交给 SecretFingerprint，日志语句里只剩长度与指纹
+// （见 nycdesk/session/secret_fingerprint.hpp 的理由）。
+void LogHop(const char* hop, const std::string& fingerprint) {
+  std::fprintf(stderr, "pwd_hop=%s %s\n", hop, fingerprint.c_str());
+  std::fflush(stderr);
+}
+
+}  // namespace
+
 ClientResult UnlockClient::Unlock(const std::string& password, std::uint32_t timeout_ms) {
   if (password.empty() || password.size() > kMaxPasswordBytes) {
     ClientResult result;
@@ -420,6 +434,13 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
   }
   // 从这一行起口令已经在手里了：守卫保证它在本函数任何出口都被清零。
   PasswordGuard password_guard(&request.password);
+  // 口令在每一跳的「长度 + 指纹」：2026-12-21 现场「手动打字能解锁、解锁按钮报密码错误」，
+  // 说明注入这条路上某一跳把字符串弄坏了。五跳的 len 与 sha8 必须完全一致 ——
+  // 哪一跳开始不一致，就是那一跳的转换写错了。**只打长度与指纹，绝不打明文。**
+  {
+    const std::string hop = session::SecretFingerprint(request.password);
+    LogHop("service", hop);
+  }
   std::string detail;
   Status outcome = Status::Ok;
   switch (request.kind) {

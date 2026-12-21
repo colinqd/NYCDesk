@@ -614,7 +614,15 @@ private fun entryRow(
         setBackgroundColor(UiPalette.SINK_ARGB)
         setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
         // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        //
+        // VISIBLE_PASSWORD + NO_SUGGESTIONS 不是「当密码框用」，而是**关掉输入法的改写权**：
+        // 这个框是传输缓冲，不是文章。开着联想/纠错/拼音组合时，草稿会变成输入法加工过的样子
+        // ——2026-12-21 实测：发 `capyinputtestrcapytest`，Notepad 落地
+        // `capyinppu't'ca'p'y'test'te's't'r`（撇号是输入法的分词符，重复是组合文本被重复提交）。
+        // 转换表与注入都是对的（ScanCodes 的 US 表、input_win 的扫描码注入），坏在草稿本身。
+        // VISIBLE_PASSWORD 让输入法不做组合、不纠错、不给候选，同时文字仍然可见（不是圆点）。
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
         isSingleLine = false
         minLines = KeyboardPad.FIELD_MIN_LINES

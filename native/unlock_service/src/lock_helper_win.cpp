@@ -22,6 +22,7 @@
 #include "nycdesk/unlock/lock_share.hpp"
 #include "nycdesk/unlock/platform.hpp"
 #include "nycdesk/unlock/secure_capture.hpp"
+#include "nycdesk/unlock/secure_window_win.hpp"
 
 #include <windows.h>
 #include <wtsapi32.h>
@@ -329,37 +330,34 @@ int CountVisibleWindows() {
   return count;
 }
 
-// 当前线程桌面上「盖住整屏」的可见窗口（锁屏界面由 LogonUI 画，整屏）。
+// 掀幕布：锁屏先显示壁纸幕布，点一下/按个键才露出登录界面。
 //
-// 为什么需要它：PrintWindow 的对象是窗口，没有窗口就没有可画的东西；而 DDA 只需要
-// 「有合成内容」这件事本身。两者都靠这一条判断「这个桌面上到底有没有东西可采」。
-HWND FindFullScreenWindow(int screen_w, int screen_h) {
-  struct Search {
-    int width;
-    int height;
-    HWND found;
-  } search{screen_w, screen_h, nullptr};
-  ::EnumWindows(
-      [](HWND window, LPARAM param) -> BOOL {
-        auto* state = reinterpret_cast<Search*>(param);
-        if (::IsWindowVisible(window) == FALSE) {
-          return TRUE;
-        }
-        RECT rect{};
-        if (::GetWindowRect(window, &rect) == FALSE) {
-          return TRUE;
-        }
-        const int width = rect.right - rect.left;
-        const int height = rect.bottom - rect.top;
-        // 留 2px 容差：全屏窗口的矩形偶尔比屏幕小一两像素（边框/DPI 取整）。
-        if (width >= state->width - 2 && height >= state->height - 2) {
-          state->found = window;
-          return FALSE;  // 找到整屏窗口就停
-        }
-        return TRUE;
-      },
-      reinterpret_cast<LPARAM>(&search));
-  return search.found;
+// 用户 2026-12-21 的产品要求：「锁屏后，先发送按钮切换到登录界面才好进行下一步。」
+// 远程场景下不该让用户先手动点一下。这一步必须在**能看到幕布的那个桌面**上做
+// （实测是 Default，`luma=35.3`），所以由共享助手负责；`Activate`/`Type` 在 Winlogon 上，
+// 由注入助手负责 —— 两步分属两个桌面，别混在一个进程里做。
+bool RevealCurtain() {
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 1 || screen_h <= 1) {
+    return false;
+  }
+  // 屏幕中央点一下 + 一次 Enter：两者在锁屏幕布上都是无害的「唤醒」动作。
+  INPUT inputs[5]{};
+  for (int index = 0; index < 3; ++index) {
+    inputs[index].type = INPUT_MOUSE;
+    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    inputs[index].mi.dx = 32767;  // 屏幕中央（0..65535 归一化）
+    inputs[index].mi.dy = 32767;
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  inputs[3].type = INPUT_KEYBOARD;
+  inputs[3].ki.wVk = VK_RETURN;
+  inputs[4].type = INPUT_KEYBOARD;
+  inputs[4].ki.wVk = VK_RETURN;
+  inputs[4].ki.dwFlags = KEYEVENTF_KEYUP;
+  return ::SendInput(5, inputs, sizeof(INPUT)) == 5;
 }
 
 void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
@@ -491,6 +489,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool lock_known = false;
   bool announced_ready = false;
   bool first_frame_logged = false;
+  bool logonui_children_logged = false;
+  bool curtain_revealed = false;
   const ULONGLONG started_ms = ::GetTickCount64();
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
@@ -576,6 +576,15 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     if (!lock_known || !locked) {
       continue;
     }
+    // 掀幕布必须在**幕布所在的那个桌面**上做：2026-12-21 窗口 7g 在 Default 上掀成功
+    // （用户确认看到登录界面），7h 挪到 Winlogon 上掀就等于掀了个看不见的桌面 ——
+    // 切回 Default 时幕布还在。所以这里只在**非安全桌面**上掀，且只掀一次。
+    if (!curtain_revealed && !IsSecureDesktopName(bound_desktop)) {
+      curtain_revealed = true;
+      const bool revealed = RevealCurtain();
+      LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
+                                        " desktop=" + bound_desktop);
+    }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
       // 提前置位会让宿主把一条还没有帧的通道当成可用，锁屏画面会一直黑。
@@ -599,10 +608,22 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 采集：安全桌面上 GDI 拿不到合成内容（DWM 不合成安全桌面），所以按
     // DDA → PrintWindow → BitBlt 的顺序退让；普通桌面仍走 BitBlt。
     const bool secure_desktop = IsSecureDesktopName(bound_desktop);
+    // PrintWindow 的对象必须是 **LogonUI 的登录窗口**：抓「任意整屏窗口」会抓错，
+    // 抓错就还是黑的（2026-12-21 窗口 7f 之前的兜底就是这么失效的）。
+    const HWND logonui_window = secure_desktop ? FindLogonUIWindow() : nullptr;
     const HWND fullscreen_window =
-        secure_desktop ? FindFullScreenWindow(::GetSystemMetrics(SM_CXSCREEN),
-                                              ::GetSystemMetrics(SM_CYSCREEN))
+        secure_desktop ? (logonui_window != nullptr
+                              ? logonui_window
+                              : FindFullScreenWindow(::GetSystemMetrics(SM_CXSCREEN),
+                                                     ::GetSystemMetrics(SM_CYSCREEN)))
                        : nullptr;
+    if (secure_desktop && !logonui_children_logged && logonui_window != nullptr) {
+      // 只打一次：窗口树是静态的，每拍打会把日志刷爆。
+      logonui_children_logged = true;
+      for (const std::string& line : DescribeLogonUIChildren(logonui_window, 32)) {
+        LogHelper(options.session_id, line);
+      }
+    }
     if (secure_desktop && !duplicator.ready() && now - last_dup_init_ms >= kDupInitRetryMs) {
       // 初始化失败不致命：这一拍退 PrintWindow，隔一会儿再试（DDA 可能只是还没就绪）。
       last_dup_init_ms = now;
