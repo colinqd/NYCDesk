@@ -243,6 +243,34 @@ TEST(file_channel_pause_stops_chunks) {
   CHECK(MessagesOfKind(channel, FileMessageKind::Chunk).size() > 0);
 }
 
+// 任务表里的每一条都必须带着自己的 transfer_id。
+//
+// 这条用例守的是一个真实缺陷（NYCD-328 阶段三）：`UpsertTask` 只往 map 里插键，
+// 没把键写回 `FileTask::transfer_id`，于是任务表里每一条的 id 都是空串 ——
+// 状态消息发出去没有 id，对端建出不可寻址的幽灵任务，暂停/取消按 id 全部落空。
+// 而它**不会**让任何既有用例变红：单任务 E2E 里所有空 id 都塌成同一个 UI id，
+// 进度条照样动，只有"点暂停没反应"这一条症状。
+TEST(file_channel_task_carries_its_transfer_id) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+
+  nycdesk::test::ScratchDirectory dir("file-channel-task-id");
+  CHECK(dir.ok);
+  const fs::path source = dir.root / "a.bin";
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(4096, 3));
+  CHECK(IsOk(session.Offer(source.u8string(), FileDirection::ClientToHost)));
+
+  const std::vector<FileTask> tasks = session.Tasks();
+  CHECK_EQ(tasks.size(), static_cast<std::size_t>(1));
+  CHECK(!tasks[0].transfer_id.empty());
+  // 上层（UI / CLI）手上只有任务表里的这个 id，按它暂停必须真的找得到发送槽。
+  CHECK(session.Pause(tasks[0].transfer_id));
+  CHECK(session.Resume(tasks[0].transfer_id));
+}
+
 TEST(file_channel_resume_uses_part_size) {
   // 接收端：.part 里已有 1000 字节时，accept.resume_from 必须是 1000（不是 offer 里说的 0）。
   nycdesk::FakeClock clock;

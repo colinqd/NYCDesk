@@ -578,6 +578,11 @@ Status FileTransferSender::Pump() {
     }
     const Status sent = SendChunk();
     if (sent == Status::Busy) {
+      if (rate_blocked_) {
+        // 限速不是"发送口满"：混在一起会让 sink_busy 这个诊断数失去意义。
+        rate_blocked_ = false;
+        return Status::Ok;
+      }
       ++stats_.sink_busy;
       return Status::Ok;
     }
@@ -605,10 +610,42 @@ std::size_t FileTransferSender::ChunkBytes() const {
       (std::min<std::uint64_t>)(by_budget, static_cast<std::uint64_t>(kFileChunkBytes)));
 }
 
+void FileTransferSender::set_rate_limit(std::uint64_t bytes_per_second) {
+  rate_limit_bps_ = bytes_per_second;
+  // 换速率时把桶清空重来：留着旧速率的余额会让"刚设成 64 KB/s 的第一拍"按旧速率放行。
+  rate_tokens_ = 0;
+  rate_last_ms_ = 0;
+}
+
+bool FileTransferSender::RateAllows(std::size_t want) {
+  if (rate_limit_bps_ == 0) {
+    return true;
+  }
+  const std::uint64_t now_ms = clock_.NowUs() / 1000u;
+  if (rate_last_ms_ == 0) {
+    // 第一次：桶里先给一秒的量，否则起步要等满 1 秒才发第一块。
+    rate_last_ms_ = now_ms;
+    rate_tokens_ = rate_limit_bps_;
+  } else if (now_ms > rate_last_ms_) {
+    const std::uint64_t elapsed_ms = now_ms - rate_last_ms_;
+    rate_last_ms_ = now_ms;
+    // 上限压在一秒的量：长时间空闲（窗口等待、暂停）之后不该攒出一大笔额度，
+    // 那会让"继续"的瞬间打出一整秒的突发流量。
+    const std::uint64_t refill = elapsed_ms * rate_limit_bps_ / 1000u;
+    rate_tokens_ = (std::min<std::uint64_t>)(rate_limit_bps_, rate_tokens_ + refill);
+  }
+  return rate_tokens_ >= want;
+}
+
 Status FileTransferSender::SendChunk() {
   const std::uint64_t remaining = size_ - next_offset_;
   const std::size_t want = static_cast<std::size_t>(
       (std::min<std::uint64_t>)(remaining, static_cast<std::uint64_t>(ChunkBytes())));
+  if (!RateAllows(want)) {
+    // 限速：这一拍不发。位置不前进，下一拍重新算额度。
+    rate_blocked_ = true;
+    return Status::Busy;
+  }
   std::vector<std::uint8_t> data(want);
   file_.clear();
   file_.seekg(static_cast<std::streamoff>(next_offset_), std::ios::beg);
@@ -636,6 +673,11 @@ Status FileTransferSender::SendChunk() {
   }
   if (!IsOk(sent)) {
     return sent;
+  }
+  if (rate_limit_bps_ != 0) {
+    // 按**实际发出去**的字节扣（data 可能被 gcount 截短）。
+    const std::uint64_t spent = static_cast<std::uint64_t>(data.size());
+    rate_tokens_ = rate_tokens_ > spent ? rate_tokens_ - spent : 0;
   }
   next_offset_ += static_cast<std::uint64_t>(data.size());
   ++stats_.chunks_sent;

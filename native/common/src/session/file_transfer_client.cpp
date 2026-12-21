@@ -97,6 +97,10 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   const std::string recv_dir = config.recv_dir;
   bool send_done = !send_requested;
   bool send_ok = false;
+  // 暂停诊断（--pause-after / --pause-ms）。0 = 关，产品路径零影响。
+  std::uint32_t send_id = FileTransferBridge::kNoTransferId;
+  std::uint64_t pause_started_ms = 0;
+  bool pause_finished = false;
   bool recv_done = !recv_requested;
   bool recv_ok = false;
 
@@ -118,11 +122,21 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
         }
         break;
       case FileTransferBridge::EventKind::kProgress:
-        std::printf("file_progress id=%u dir=%s bytes=%llu/%llu\n", event.id,
-                    event.outgoing ? "send" : "recv",
+        std::printf("file_progress id=%u dir=%s bytes=%llu/%llu rate=%llu paused=%d\n",
+                    event.id, event.outgoing ? "send" : "recv",
                     static_cast<unsigned long long>(event.transferred),
-                    static_cast<unsigned long long>(event.total));
+                    static_cast<unsigned long long>(event.total),
+                    static_cast<unsigned long long>(event.rate_bps), event.paused ? 1 : 0);
         std::fflush(stdout);
+        if (event.outgoing && config.file_pause_after_bytes != 0 && pause_started_ms == 0 &&
+            event.transferred >= config.file_pause_after_bytes) {
+          if (bridge->RequestPause(event.id)) {
+            pause_started_ms = NowMs(clock);
+            std::printf("file_pause id=%u bytes=%llu\n", event.id,
+                        static_cast<unsigned long long>(event.transferred));
+            std::fflush(stdout);
+          }
+        }
         break;
       case FileTransferBridge::EventKind::kResult:
         LogBridgeResult(event);
@@ -140,12 +154,14 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   // **共用一份**（MakeFileChannelFactory）—— 两处各写一份的代价是"pin/端口填错的表现
   // 是文件通道连不上"，而两份配置迟早分歧。
   bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
+  // 限速只作用于独立文件通道（会话内文件族没有这条入口，而它正是要被替换掉的那条路）。
+  bridge->set_rate_limit(config.file_rate_bps);
   bridge->Attach(session, channel, clock);
   session.SetFileChannelHandler(
       [bridge](const protocol::FileChannel& announce) { bridge->OnFileChannel(announce); });
 
   if (send_requested) {
-    const std::uint32_t send_id = bridge->RequestSend(config.send_file);
+    send_id = bridge->RequestSend(config.send_file);
     std::printf("file_offer id=%u name=%s direction=client_to_host\n", send_id,
                 config.send_file.c_str());
     std::fflush(stdout);
@@ -159,6 +175,14 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
     (void)session.Pump();
     bridge->Pump(FileTransferBridge::kPumpBudgetUs);
     (void)send_queue.Pump();
+    if (pause_started_ms != 0 && !pause_finished &&
+        NowMs(clock) - pause_started_ms >= config.file_pause_ms) {
+      if (bridge->RequestResume(send_id)) {
+        pause_finished = true;
+        std::printf("file_resume id=%u\n", send_id);
+        std::fflush(stdout);
+      }
+    }
     if (send_done && recv_done) {
       break;
     }

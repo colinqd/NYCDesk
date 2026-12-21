@@ -441,6 +441,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     // 独立文件通道（schema_rev 33）：工厂在这里给出宿主地址与 TLS 身份 —— 桥不该自己
     // 拼一份身份配置（pin 填错的表现是"文件通道连不上"，而会话本身是好的）。
     bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
+    bridge->set_rate_limit(config.file_rate_bps);
     bridge->Attach(session, channel, clock);
     // 公告走会话通道（已认证）：收到就交给桥，由它在自己的线程上拨文件通道。
     session.SetFileChannelHandler(
@@ -2095,6 +2096,11 @@ void FileTransferBridge::Emit(Event event) {
 
 std::uint32_t FileTransferBridge::IdFor(std::string_view transfer_id, bool create) {
   const std::string key(transfer_id);
+  // 空 id 不可寻址：给它分配一个 UI id 会让"暂停/取消"落到一条不存在的任务上，
+  // 而失败信息是"没有这条在途任务"—— 看起来像功能坏了，其实是这条任务本来就没有 id。
+  if (key.empty()) {
+    return kNoTransferId;
+  }
   const auto found = transfer_to_id_.find(key);
   if (found != transfer_to_id_.end()) {
     return found->second;
@@ -2612,6 +2618,14 @@ bool FileTransferBridge::file_channel_active() const {
   return file_channel_ != nullptr && file_channel_->connected();
 }
 
+void FileTransferBridge::set_rate_limit(std::uint64_t bytes_per_second) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  rate_limit_bps_ = bytes_per_second;
+  if (file_channel_ != nullptr) {
+    file_channel_->set_rate_limit(bytes_per_second);
+  }
+}
+
 bool FileTransferBridge::RequestPause(std::uint32_t id) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (file_channel_ == nullptr || id == kNoTransferId) {
@@ -2669,10 +2683,15 @@ void FileTransferBridge::StartFileChannel() {
     return;
   }
   std::lock_guard<std::mutex> lock(mutex_);
+  // 限速在 Start 之后下发：Start 之前 session 还没建，设了也会被构造时清掉。
+  client->set_rate_limit(rate_limit_bps_);
   file_channel_ = std::move(client);
 }
 
 void FileTransferBridge::OnFileTask(const FileTask& task) {
+  if (task.transfer_id.empty()) {
+    return;
+  }
   // 终态由结果回调负责（它带落盘路径与失败原文）；这里只推"还在动"的那几段。
   if (task.state == protocol::FileTaskState::Done ||
       task.state == protocol::FileTaskState::Failed ||

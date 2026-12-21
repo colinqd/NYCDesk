@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e3928a1c354c2fc8",
-          "value": 28703,
-          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
+          "digest": "21c2b53ec6053772",
+          "value": 28705,
+          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "abs_headroom": {
-          "digest": "84f01dd97c687fb2",
-          "value": 540,
-          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
+          "digest": "55f0124bb79f5c53",
+          "value": 612,
+          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3209522c9d678ae0",
-          "value": 28163,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "572e6d624cd6187a",
+          "value": 28093,
+          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "files": {
-          "digest": "2b0ebe245db547be",
-          "value": 1343,
-          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
+          "digest": "1c0e147e6071fdf6",
+          "value": 1342,
+          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "56aa4206f4b1f90c",
-          "value": "47043c3a0c908790267f5cd15e65db8f347c3563085590267f438605923446e3",
-          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
+          "digest": "67d9df484ec6eb15",
+          "value": "610088411455458c505baa6855945dcc792b4bc902df54ca08e22e9ea13a6816",
+          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "15b73e354450a62a",
-          "value": 1913559,
-          "why": "NYCD-326 P0：TLS 凭据自愈（合并 main 3e555c082 后重签）"
+          "digest": "5a4c064526fb8b3a",
+          "value": 1913650,
+          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
