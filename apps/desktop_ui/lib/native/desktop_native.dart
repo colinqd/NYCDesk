@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../src/clipboard/clipboard.dart';
 import '../src/session/remote_cursor.dart';
 import '../src/transfer/file_transfer_ffi.dart';
 import '../src/transfer/file_manager_ffi.dart';
@@ -493,7 +494,13 @@ class CameraStateEvent {
 
 /// `nycdesk_ffi.dll` 上的实现。
 class FfiDesktopNative
-    implements DesktopNative, TransferChannel, CameraChannel, AudioChannel, HostAudioChannel {
+    implements
+        DesktopNative,
+        TransferChannel,
+        CameraChannel,
+        AudioChannel,
+        HostAudioChannel,
+        ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
     if (_instance == nullptr) {
@@ -533,6 +540,45 @@ class FfiDesktopNative
 
   @override
   bool transferResume(int id) => _ffi.transferResume(_instance, id) == nycdeskOk;
+
+  // ---- v1.27 剪贴板 ----
+
+  @override
+  bool get clipboardAvailable => _ffi.clipboardSupported && _ffi.clipboardAvailable(_instance);
+
+  @override
+  bool get clipboardLocalAvailable => _ffi.clipboardStatus(_instance)?.localAvailable ?? false;
+
+  @override
+  RemoteClipboard get clipboardRemote => _clipboardSnapshot();
+
+  @override
+  bool clipboardFetch(ClipboardFormat format) =>
+      _ffi.clipboardFetch(_instance, format.wireIndex) == nycdeskOk;
+
+  @override
+  bool clipboardApply() => _ffi.clipboardApply(_instance) == nycdeskOk;
+
+  @override
+  bool clipboardPush() => _ffi.clipboardPush(_instance) == nycdeskOk;
+
+  RemoteClipboard _clipboardSnapshot() {
+    final ClipboardSnapshot? snapshot = _ffi.clipboardStatus(_instance);
+    if (snapshot == null) {
+      return const RemoteClipboard();
+    }
+    return RemoteClipboard(
+      hasContent: snapshot.hasRemote,
+      seq: snapshot.remoteSeq,
+      formats: snapshot.remoteFormats,
+      hint: _ffi.clipboardHint(_instance),
+      sensitive: snapshot.remoteSensitive,
+      pendingReady: snapshot.pendingReady,
+      assemblingTotal: snapshot.assemblingTotal,
+      assemblingReceived: snapshot.assemblingReceived,
+      detail: _ffi.clipboardDetail(_instance),
+    );
+  }
 
   // ---- v1.20 摄像头 ----
 
@@ -662,6 +708,11 @@ class FfiDesktopNative
         rateBps: snapshot.rateBps,
         paused: snapshot.paused,
       ));
+    } else if (kind == nycdeskEventClipboardState) {
+      // 真实值一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
+      if (_ffi.clipboardSupported) {
+        _clipboardEvents.add(_clipboardSnapshot());
+      }
     } else if (kind == nycdeskEventFileOp) {
       // 文件管理事件：消息原文在原生侧的线程私有副本里，必须**在这个回调线程上**取走。
       final FfiFileOpEvent? event = fileOps.pollEvent(_instance);
@@ -832,6 +883,12 @@ class FfiDesktopNative
       StreamController<FfiTransferEvent>.broadcast();
   @override
   Stream<FfiTransferEvent> get transferEvents => _transferEvents.stream;
+
+  /// 剪贴板状态变化（v1.27）。原生只在快照真的变了时才发事件，这里不再节流。
+  final StreamController<RemoteClipboard> _clipboardEvents =
+      StreamController<RemoteClipboard>.broadcast();
+  @override
+  Stream<RemoteClipboard> get clipboardEvents => _clipboardEvents.stream;
   bool _disposed = false;
 
   @override

@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 26
+#define NYCDESK_FFI_VERSION_MINOR 27
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -62,8 +62,11 @@ extern "C" {
    对应协议里的 RELAY_REJECTED / wire 26）。没有新增导出，老 DLL 按次版本能力探测即可。
    v1.26：独立文件通道（schema_rev 33，NYCD-328）。新增 nycdesk_transfer_pause /
    nycdesk_transfer_resume 两个导出；NycdeskTransferInfo 末尾追加 rate_bps / paused
-   两个字段（struct_size 校验会拒绝旧布局，不会越界写）。老导出一个都没动。 */
-#define NYCDESK_FFI_ABI 0x0001001A
+   两个字段（struct_size 校验会拒绝旧布局，不会越界写）。老导出一个都没动。
+   v1.27：剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）。新增 §3.x 的
+   nycdesk_clipboard_* 一组导出、NycdeskClipboardStatus 快照与
+   NYCDESK_EVENT_CLIPBOARD_STATE 事件；老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x0001001B
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -862,6 +865,58 @@ NYCDESK_FFI_API int32_t nycdesk_host_audio_status(NycdeskInstance* instance,
                                                   NycdeskHostAudioStatus* out);
 /* 最近一次失败原因（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED 的说明）。 */
 NYCDESK_FFI_API const char* nycdesk_host_audio_message(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */
+/* ------------------------------------------------------------------------- */
+/* 延迟渲染：对端复制东西时本端只收到"有什么"（格式 + 尺寸提示），**内容不传**。
+   用户点"粘贴到本机"时才 fetch 一次，拉完再 apply 写进本机剪贴板。
+   为什么拆成两个动作：合成一个之后点一下就等于"把对端剪贴板覆盖到本机"，
+   而用户可能只是想看看那是什么；两条失败路径（对端内容变了 / 本端剪贴板被占用）
+   要说的也不是同一句话。 */
+
+/* 剪贴板状态变化（对端通知到达、内容拉完、写本机完成/失败）。
+   payload = 4 字节小端 remote_seq（0 = 对端还没有内容）。Dart 侧按它去重。 */
+#define NYCDESK_EVENT_CLIPBOARD_STATE 16
+
+/* remote_formats 的位（与协议枚举 ClipboardFormat 的取值一致）。 */
+#define NYCDESK_CLIPBOARD_FORMAT_TEXT 0x1u
+#define NYCDESK_CLIPBOARD_FORMAT_PNG 0x2u
+#define NYCDESK_CLIPBOARD_FORMAT_DIB 0x4u
+#define NYCDESK_CLIPBOARD_FORMAT_FILES 0x8u
+
+typedef struct NycdeskClipboardStatus {
+  uint32_t struct_size;         /* 调用方填 sizeof(NycdeskClipboardStatus) */
+  int32_t local_available;      /* 1 = 本端剪贴板后端可用（Linux 本版为 0） */
+  int32_t has_remote;           /* 1 = 对端通知过（0 = 对端没开剪贴板或还没复制过） */
+  uint32_t remote_seq;          /* 对端那一版的序号 */
+  uint32_t remote_formats;      /* NYCDESK_CLIPBOARD_FORMAT_* 的位或 */
+  int32_t remote_sensitive;     /* 1 = 源应用标记为敏感（密码管理器）；界面必须显式提示 */
+  int32_t pending_ready;        /* 1 = 已拉到内容，可以 apply */
+  uint32_t assembling_total;    /* 正在收的那一份的总字节数（0 = 没有在收） */
+  uint32_t assembling_received; /* 已收字节数 */
+  uint32_t applied_seq;         /* 最近一次成功写进本机剪贴板的版本（0 = 还没写过） */
+} NycdeskClipboardStatus;
+
+/* 剪贴板是否已挂载（常驻会话在跑）。0 = 界面不显示剪贴板入口。 */
+NYCDESK_FFI_API int32_t nycdesk_clipboard_available(NycdeskInstance* instance);
+/* 状态快照。没有会话时返回全零，不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_clipboard_status(NycdeskInstance* instance,
+                                                 NycdeskClipboardStatus* out);
+/* 拉对端某一版的内容（只入队）。format 取 NYCDESK_CLIPBOARD_FORMAT_* 的**位号**
+   （0=Text 1=Png 2=Dib 3=Files），不是位掩码。结果经 CLIPBOARD_STATE 事件回来，
+   之后 pending_ready=1 才能 apply。 */
+NYCDESK_FFI_API int32_t nycdesk_clipboard_fetch(NycdeskInstance* instance, int32_t format);
+/* 把最近一次拉到的内容写进本机剪贴板（只入队）。
+   Files 格式返回 NYCDESK_ERR_UNSUPPORTED：文件要逐条 file_get 落盘，不走剪贴板。 */
+NYCDESK_FFI_API int32_t nycdesk_clipboard_apply(NycdeskInstance* instance);
+/* 把本端剪贴板推给对端（只入队，发一条 clipboard 通知）。 */
+NYCDESK_FFI_API int32_t nycdesk_clipboard_push(NycdeskInstance* instance);
+/* 对端剪贴板的人类可读提示（"文本 1.2 KB" / "图片 1920x1080" / "3 个文件"）。
+   空串 = 对端没有内容。线程私有副本，下次同线程调用或 destroy 后失效。 */
+NYCDESK_FFI_API const char* nycdesk_clipboard_hint(NycdeskInstance* instance);
+/* 最近一次动作的结果/失败原因（**不含内容**）。空串 = 还没做过动作。 */
+NYCDESK_FFI_API const char* nycdesk_clipboard_detail(NycdeskInstance* instance);
 
 #ifdef __cplusplus
 } /* extern "C" */

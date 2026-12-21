@@ -71,6 +71,16 @@ const int nycdeskEventCameraState = 11;
 const int nycdeskEventAudioState = 13;
 const int nycdeskEventHostAudioState = 14;
 
+/// v1.27 剪贴板状态变化（对端通知到达 / 内容拉完 / 写本机完成或失败）。
+/// payload = 4 字节小端 remote_seq；真实值一律取快照。
+const int nycdeskEventClipboardState = 16;
+
+/// `NycdeskClipboardStatus.remoteFormats` 的位（与协议枚举 ClipboardFormat 取值一致）。
+const int nycdeskClipboardFormatText = 0x1;
+const int nycdeskClipboardFormatPng = 0x2;
+const int nycdeskClipboardFormatDib = 0x4;
+const int nycdeskClipboardFormatFiles = 0x8;
+
 const int nycdeskAudioStateOff = 0;
 const int nycdeskAudioStateStarting = 1;
 const int nycdeskAudioStateStreaming = 2;
@@ -208,6 +218,66 @@ class TransferSnapshot {
   final int transferred;
   final int rateBps;
   final bool paused;
+}
+
+/// v1.27 剪贴板状态（`NycdeskClipboardStatus`）。
+final class NycdeskClipboardStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int localAvailable;
+
+  @Int32()
+  external int hasRemote;
+
+  @Uint32()
+  external int remoteSeq;
+
+  @Uint32()
+  external int remoteFormats;
+
+  @Int32()
+  external int remoteSensitive;
+
+  @Int32()
+  external int pendingReady;
+
+  @Uint32()
+  external int assemblingTotal;
+
+  @Uint32()
+  external int assemblingReceived;
+
+  @Uint32()
+  external int appliedSeq;
+}
+
+/// 快照的不可变副本。
+class ClipboardSnapshot {
+  const ClipboardSnapshot({
+    required this.localAvailable,
+    required this.hasRemote,
+    required this.remoteSeq,
+    required this.remoteFormats,
+    required this.remoteSensitive,
+    required this.pendingReady,
+    required this.assemblingTotal,
+    required this.assemblingReceived,
+    required this.appliedSeq,
+  });
+
+  final bool localAvailable;
+  final bool hasRemote;
+  final int remoteSeq;
+  final int remoteFormats;
+  final bool remoteSensitive;
+  final bool pendingReady;
+  final int assemblingTotal;
+  final int assemblingReceived;
+  final int appliedSeq;
+
+  bool has(int formatBit) => (remoteFormats & formatBit) != 0;
 }
 
 final class NycdeskFrameStatus extends Struct {
@@ -398,6 +468,10 @@ typedef _DisplaysDart = int Function(
 typedef _InputStatsNative = Int32 Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 typedef _InputStatsDart = int Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 
+typedef _ClipboardStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskClipboardStatus>);
+typedef _ClipboardStatusDart = int Function(Pointer<Void>, Pointer<NycdeskClipboardStatus>);
+typedef _ClipboardFetchNative = Int32 Function(Pointer<Void>, Int32);
+typedef _ClipboardFetchDart = int Function(Pointer<Void>, int);
 typedef _TransferSnapshotNative = Int32 Function(Pointer<Void>, Pointer<NycdeskTransferInfo>);
 typedef _TransferSnapshotDart = int Function(Pointer<Void>, Pointer<NycdeskTransferInfo>);
 typedef _TransferSendNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Uint32>);
@@ -858,6 +932,14 @@ class NycdeskFfi {
   _CharPtrInstanceDart? _transferPeer;
   _CharPtrInstanceDart? _transferPath;
   _CharPtrInstanceDart? _transferDetail;
+  // v1.27 剪贴板；老 DLL 没有这些导出 → null，界面据此隐藏剪贴板入口。
+  _Int32InstanceDart? _clipboardAvailable;
+  _ClipboardStatusDart? _clipboardStatus;
+  _ClipboardFetchDart? _clipboardFetch;
+  _Int32InstanceDart? _clipboardApply;
+  _Int32InstanceDart? _clipboardPush;
+  _CharPtrInstanceDart? _clipboardHint;
+  _CharPtrInstanceDart? _clipboardDetail;
   _DisplaysDart? _displays;
   _Int32InstanceUint32Dart? _selectDisplay;
   // v1.20 摄像头；老 DLL 没有这些导出 → null，界面据此说「本版本没有摄像头通道」，
@@ -1202,6 +1284,32 @@ class NycdeskFfi {
       _transferPeer = null;
       _transferPath = null;
       _transferDetail = null;
+    }
+    // v1.27 剪贴板（schema_rev 34）。老 DLL 没有这些导出 → 全 null，
+    // 界面据此隐藏剪贴板入口，而不是给一个按下去永远失败的按钮。
+    try {
+      _clipboardAvailable = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+          'nycdesk_clipboard_available');
+      _clipboardStatus = _library.lookupFunction<_ClipboardStatusNative, _ClipboardStatusDart>(
+          'nycdesk_clipboard_status');
+      _clipboardFetch = _library.lookupFunction<_ClipboardFetchNative, _ClipboardFetchDart>(
+          'nycdesk_clipboard_fetch');
+      _clipboardApply = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+          'nycdesk_clipboard_apply');
+      _clipboardPush = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+          'nycdesk_clipboard_push');
+      _clipboardHint = _library.lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
+          'nycdesk_clipboard_hint');
+      _clipboardDetail = _library.lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
+          'nycdesk_clipboard_detail');
+    } on Object {
+      _clipboardAvailable = null;
+      _clipboardStatus = null;
+      _clipboardFetch = null;
+      _clipboardApply = null;
+      _clipboardPush = null;
+      _clipboardHint = null;
+      _clipboardDetail = null;
     }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
@@ -1709,6 +1817,61 @@ class NycdeskFfi {
   String transferPeer(Pointer<Void> instance) => _readString(_transferPeer, instance);
   String transferPath(Pointer<Void> instance) => _readString(_transferPath, instance);
   String transferDetail(Pointer<Void> instance) => _readString(_transferDetail, instance);
+
+  // ---- v1.27 剪贴板 ----
+
+  /// 老 DLL 没有剪贴板导出时为 false。
+  bool get clipboardSupported => _clipboardStatus != null && _clipboardFetch != null;
+
+  bool clipboardAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _clipboardAvailable;
+    return bind != null && bind(instance) != 0;
+  }
+
+  ClipboardSnapshot? clipboardStatus(Pointer<Void> instance) {
+    final _ClipboardStatusDart? bind = _clipboardStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskClipboardStatus> out = arena<NycdeskClipboardStatus>();
+      out.ref.structSize = sizeOf<NycdeskClipboardStatus>();
+      final int rc = bind(instance, out);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return ClipboardSnapshot(
+        localAvailable: out.ref.localAvailable != 0,
+        hasRemote: out.ref.hasRemote != 0,
+        remoteSeq: out.ref.remoteSeq,
+        remoteFormats: out.ref.remoteFormats,
+        remoteSensitive: out.ref.remoteSensitive != 0,
+        pendingReady: out.ref.pendingReady != 0,
+        assemblingTotal: out.ref.assemblingTotal,
+        assemblingReceived: out.ref.assemblingReceived,
+        appliedSeq: out.ref.appliedSeq,
+      );
+    });
+  }
+
+  /// [format] 是**位号**（0=Text 1=Png 2=Dib 3=Files），不是位掩码。
+  int clipboardFetch(Pointer<Void> instance, int format) {
+    final _ClipboardFetchDart? bind = _clipboardFetch;
+    return bind == null ? nycdeskErrUnsupported : bind(instance, format);
+  }
+
+  int clipboardApply(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _clipboardApply;
+    return bind == null ? nycdeskErrUnsupported : bind(instance);
+  }
+
+  int clipboardPush(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _clipboardPush;
+    return bind == null ? nycdeskErrUnsupported : bind(instance);
+  }
+
+  String clipboardHint(Pointer<Void> instance) => _readString(_clipboardHint, instance);
+  String clipboardDetail(Pointer<Void> instance) => _readString(_clipboardDetail, instance);
 
   String _readString(_CharPtrInstanceDart? bind, Pointer<Void> instance) {
     if (bind == null) {

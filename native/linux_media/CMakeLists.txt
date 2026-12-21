@@ -330,6 +330,10 @@ if(NYCDESK_LINUX_CAPTURE)
     # schema_rev 29（COL-255）：主控端播放 + 被控端外放静音。都未接 —— 如实 NotSupported；
     # 两份实现合在一个文件里（同一份语义只能写一次）。
     av_playback_stubs_linux.cpp
+    # schema_rev 34（NYCD-328）：剪贴板。X11/Wayland 都未接 —— 如实 NotSupported。
+    # 单独一个文件：X11 的 XConvertSelection 是异步的，将来接的时候要自带事件循环，
+    # 与音频桩没有任何共同点。
+    clipboard_stub_linux.cpp
     # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份不在本目标里：
     # 它们是第 1.5 级的 `nycdesk_linux_tls`，宿主链接它（见下面的 target_link_libraries）。
     # 宿主单实例（flock + 记录 + 进程核对）：与 Windows 版同一套语义。

@@ -212,6 +212,16 @@ class PeerSession {
   // 主控端收到它就去连**另一条**连接；收不到（老被控端）就继续用会话内的文件族。
   using FileChannelHandler = std::function<void(const protocol::FileChannel&)>;
 
+  // 剪贴板（schema_rev 34，NYCD-328 阶段二）。三条消息两个方向，处理器按"谁在做什么"分：
+  //   * ClipboardHandler：收到对端的通知（只带格式，不带内容）；
+  //   * ClipboardGetHandler：收到对端的拉取请求（本端要读剪贴板并**发**一串应答）；
+  //   * ClipboardDataHandler：收到对端发来的内容块（可能多条，拼装由业务层做）。
+  // 不合并成一个 handler：三条消息的副作用完全不同（记一条状态 / 读本机剪贴板 /
+  // 累积字节），合并之后每个调用点都要先判一次方向。
+  using ClipboardHandler = std::function<void(const protocol::Clipboard&)>;
+  using ClipboardGetHandler = std::function<void(const protocol::ClipboardGet&)>;
+  using ClipboardDataHandler = std::function<void(const protocol::ClipboardData&)>;
+
   // keyframe_request（session.keyframe_request，id=7）。
   //
   // 这条消息有两个方向，各自有独立的处理器，因为它们是两件不同的事：
@@ -387,6 +397,11 @@ class PeerSession {
   // 独立文件通道的公告（schema_rev 33）。走 Reliable：它是一条**控制**消息，
   // 丢了的表现是"主控端永远不知道有独立通道"，而它不会自己重发。
   Status SendFileChannel(const protocol::FileChannel& announce);
+  // 剪贴板（schema_rev 34）：三条消息都是双向的，所以三个 Send 都放在这里。
+  // clipboard_data 会被调多次（大图按 64 KiB 分块），调用方按块循环即可。
+  Status SendClipboard(const protocol::Clipboard& notice);
+  Status SendClipboardGet(const protocol::ClipboardGet& request);
+  Status SendClipboardData(const protocol::ClipboardData& data);
   Status SendFileGet(const protocol::FileGet& reply);
   // 写操作（schema_rev 31）的发送入口。请求与应答共用同一条消息，走 Reliable 类。
   Status SendFileMkdir(const protocol::FileMkdir& message);
@@ -504,6 +519,13 @@ class PeerSession {
   void SetFileCancelHandler(FileCancelHandler handler) { file_cancel_handler_ = std::move(handler); }
   void SetFileListHandler(FileListHandler handler) { file_list_handler_ = std::move(handler); }
   void SetFileGetHandler(FileGetHandler handler) { file_get_handler_ = std::move(handler); }
+  void SetClipboardHandler(ClipboardHandler handler) { clipboard_handler_ = std::move(handler); }
+  void SetClipboardGetHandler(ClipboardGetHandler handler) {
+    clipboard_get_handler_ = std::move(handler);
+  }
+  void SetClipboardDataHandler(ClipboardDataHandler handler) {
+    clipboard_data_handler_ = std::move(handler);
+  }
   void SetFileChannelHandler(FileChannelHandler handler) {
     file_channel_handler_ = std::move(handler);
   }
@@ -717,6 +739,9 @@ class PeerSession {
   FileCopyStartResponseHandler file_copy_start_response_handler_;
   FileGetHandler file_get_handler_;
   FileChannelHandler file_channel_handler_;
+  ClipboardHandler clipboard_handler_;
+  ClipboardGetHandler clipboard_get_handler_;
+  ClipboardDataHandler clipboard_data_handler_;
   FileListResponseHandler file_list_response_handler_;
   FileGetResponseHandler file_get_response_handler_;
   std::uint64_t file_list_requests_handled_{0};

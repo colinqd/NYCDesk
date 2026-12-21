@@ -1,0 +1,21 @@
+{
+  "message": "clipboard",
+  "namespace": "session",
+  "msg_id": 65,
+  "type": "Clipboard",
+  "required": [
+    "seq",
+    "formats"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "seq": 0,
+    "formats": [
+      "Text"
+    ]
+  },
+  "missing": {
+    "seq": 0
+  },
+  "missing_key": "formats"
+}

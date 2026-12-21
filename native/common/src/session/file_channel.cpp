@@ -657,10 +657,10 @@ void FileChannelSession::Shutdown(std::string_view reason) {
   senders_.clear();
   for (auto& receiver : receivers_) {
     if (receiver->active()) {
-      protocol::FileCancel cancel{};
-      cancel.transfer_id = receiver->transfer_id();
-      cancel.reason = std::string(reason.empty() ? "channel closed" : reason);
-      receiver->OnCancel(cancel);
+      // **Abandon 而不是 OnCancel**：这里是链路断了，不是对端取消了。
+      // 用 OnCancel 会删掉 .part，于是"断链续传"这条硬要求在文件通道上直接失效 ——
+      // 实测：杀掉客户端后宿主把 112 MB 的 .part 删了，重启只能从头再来。
+      receiver->Abandon(reason.empty() ? "channel closed" : reason);
     }
   }
 }

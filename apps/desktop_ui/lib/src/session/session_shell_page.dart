@@ -22,6 +22,8 @@ import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/info_tip.dart';
 import '../theme/desktop_theme.dart';
+import '../clipboard/clipboard.dart';
+import '../clipboard/clipboard_ffi.dart';
 import '../transfer/file_picker.dart';
 import '../transfer/file_transfer.dart';
 import '../transfer/file_transfer_ui.dart';
@@ -99,6 +101,7 @@ class SessionShellPage extends StatefulWidget {
     this.cpuFrames,
     this.panelLayoutStore,
     this.transferGateway,
+    this.clipboardChannel,
     this.remoteFiles,
     this.fileManagerLauncher,
     this.cameraGateway,
@@ -110,6 +113,10 @@ class SessionShellPage extends StatefulWidget {
 
   /// 文件互传后端（NYCD-74 落地后接线）。null = 本版本未接入，面板如实说明而不是给一个必失败的按钮。
   final FileTransferGateway? transferGateway;
+
+  /// 剪贴板通道（schema_rev 34）。null = 本版本未接入，整块不显示
+  /// —— 不给一个按下去永远失败的入口。
+  final ClipboardChannel? clipboardChannel;
 
   /// 文件管理窗口里「被控端」那一栏的注入点（能力层 NYCD-264）。null = 本版本未接入：
   /// 「文件」窗口照常打开，本机栏可用，被控端栏写明原因、跨机按钮变灰。
@@ -240,6 +247,10 @@ class _SessionShellPageState extends State<SessionShellPage>
     gateway: widget.transferGateway ?? const UnavailableFileTransferGateway(),
     picker: pickFileWithSystemDialog,
   );
+  /// 剪贴板：生命周期跟着会话页（断开即销毁）。通道为 null 时整块不进界面。
+  late final ClipboardController? _clipboard = widget.clipboardChannel == null
+      ? null
+      : ClipboardController(gateway: FfiClipboardGateway(widget.clipboardChannel!));
   late final CameraController _camera = CameraController(
     gateway: widget.cameraGateway ?? const UnavailableCameraGateway(),
   );
@@ -480,6 +491,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     _imeComposing.dispose();
     unawaited(_incoming?.cancel());
     _transfer.dispose();
+    _clipboard?.dispose();
     widget.media?.removeListener(_onLanesChanged);
     _camera.dispose();
     _audio?.dispose();
@@ -1126,6 +1138,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                 ? (bool value) => unawaited(_applyLocalIme(value))
                 : null,
             transfer: _transfer,
+            clipboard: _clipboard,
             audio: _audio,
             hostAudio: _hostAudio,
             // 「通道」卡与工具栏那四枚图标读同一份 lane 状态、走同一个 _toggleLane：

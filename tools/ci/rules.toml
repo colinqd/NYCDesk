@@ -143,7 +143,22 @@ platform_max_loc = 15100
 # Windows 平台层（视频/摄像头/输入/TLS/socket/crypto/音频）。0.5.12 加 Windows AAC-LC 播放与
 # IAudioEndpointVolume 静音（协议 29），平台 API 胶水 +620 行不可下沉；逻辑（抖动缓冲、播放后端接口、
 # 请求状态机、静音控制器）已在 native/common。评审：Captain 2026-12-11，COL-255。
-"native/win_media" = 16000
+#
+# 2026-12-21 抬到 16600（NYCD-328 阶段二，剪贴板）。改前 15972/16000（余量 28），
+# 本批新增 clipboard_win.cpp 约 430 行，实测 16398。三问：
+#   ① 必须吗？必须。剪贴板是**平台 API**：OpenClipboard / GetClipboardData /
+#      SetClipboardData / CF_UNICODETEXT / CF_DIB / CF_HDROP / GetClipboardSequenceNumber
+#      全部是 Win32 独有调用，common 的第一条纪律是零平台头，一行都下沉不了。
+#      能下沉的已经下沉了：延迟渲染状态机、分块与拼装、UTF-8 切点、三种失败码的翻译
+#      全在 native/common/src/session/clipboard_channel.cpp（不计本预算）。
+#   ② 客户需要吗？需要。用户 2026-12-21 明确拍板「剪贴板范围 = 文本 + 图片」，
+#      而「文本+图片」在 Windows 上就是 CF_UNICODETEXT + PNG/CF_DIB 这几条读取路径。
+#      少任何一条，用户复制的东西就有一类贴不过去。
+#   ③ 缺了达不到要求吗？达不到。没有这一层，剪贴板功能在 Windows 上等于不存在
+#      （协议、状态机、UI 都在，但读不到也写不进用户的剪贴板）。
+# 为什么是 16600 而不是刚好 16398：留 202 行（约 1.2%）给同一批的收尾修补。
+# 下一批（Android 剪贴板）走 apps/android 的预算，不再动这一条。
+"native/win_media" = 16600
 # Android 端整个应用（view 层 + 会话控制 + 音频/摄像头接线 + 输入）。0.5.13 键盘面板重做（回车换行 +
 # 发送键 + 特殊键重排 + 整体拖动）新增 ~694 行纯 view 层代码；Android 可下沉的部分（protocol/net/crypto）
 # 已全部在 shared_dirs 里，键盘的键位表/几何/发送时序也只能在这一层（它们是 View 的邻居，没有第二个消费者）。
@@ -268,7 +283,7 @@ manifest = "protocol/gen/manifest.json"
 #   下一步动作完全不同的情形此前一句都到不了主控端。纯新增、单向推送，老主控端收到回
 #   VERSION_UNSUPPORTED 且会话继续。上限**随 schema 走**，不是质量线：dup / boundary /
 #   metrics 的阈值本轮一个都没动。
-schema_rev_max = 33
+schema_rev_max = 34
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

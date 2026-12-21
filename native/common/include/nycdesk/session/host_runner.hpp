@@ -27,6 +27,7 @@
 #include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/cursor_source.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/clipboard_channel.hpp"
 #include "nycdesk/session/file_channel.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -332,6 +333,18 @@ struct HostConfig {
   std::string file_channel_journal;
   // 非拥有：由壳（CLI / FFI）创建并跨会话复用。空 = RunHost 自己开一个（一次性模式）。
   session::FileChannelServer* file_channel_server{nullptr};
+  // ---- 剪贴板（schema_rev 34，NYCD-328 阶段二）----
+  //
+  // 默认**关闭**，与 allow_file_transfer 同一条哲学：剪贴板里可能有密码、验证码、
+  // 私聊截图，而"协议里有这条消息"不等于用户同意把它同步出去。
+  //
+  // 与文件传输**不是**同一个开关：剪贴板是"小内容、高频、可能敏感"，文件是"大内容、
+  // 低频、用户显式选中的"。合成一个开关会让"我只想传文件，不想同步剪贴板"这种最常见的
+  // 组合变成"两个都要开"。
+  bool allow_clipboard{false};
+  // 平台后端（由壳注入）。空 = 本平台没有剪贴板实现（Linux 本版），宿主如实降级：
+  // 收到对端通知照常记下，但本端读不出内容时回 CLIPBOARD_UNAVAILABLE。
+  session::ClipboardBackend* clipboard_backend{nullptr};
   // ---- 摄像头（schema_rev 21）：被控端第二路流 ----
   //
   // 默认**拒绝**。摄像头是隐私设备：用户没有显式 --allow-camera 时，宿主要在收到

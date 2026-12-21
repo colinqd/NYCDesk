@@ -93,6 +93,10 @@ add_library(nycdesk_common STATIC
   # 独立文件通道（schema_rev 33，NYCD-328）：一次性令牌 + 任务表 + 多任务并行。
   # 文件字节走**另一条** Channel，与画面/输入彻底解耦；窗口/CRC/校验仍复用 file_transfer.cpp。
   src/session/file_channel.cpp
+  # 剪贴板（schema_rev 34，NYCD-328 阶段二）：延迟渲染状态机 + 分块 + 主控端桥。
+  # 平台后端由壳注入 —— MinGW 单测用假后端把"内容变了/被占用/超上限"三条路径钉住。
+  src/session/clipboard_channel.cpp
+  src/session/clipboard_bridge.cpp
   # CRC32C（文件块早失败）：纯查表实现，无平台依赖。
   src/crc32c.cpp
   # 摄像头会话状态机（schema_rev 21）：同意判定 + 起停 + 带宽从属策略。纯逻辑，

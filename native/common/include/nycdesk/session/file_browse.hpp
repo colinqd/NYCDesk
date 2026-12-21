@@ -126,6 +126,17 @@ BrowseListing ListBrowseDirectory(const std::string& root, const std::string& pa
                                   const std::string& page_token,
                                   std::size_t page_items = kBrowsePageItems);
 
+// 绝对路径 → 浏览根相对路径（schema_rev 34，剪贴板里的文件用）。
+//
+// 为什么必须走这里而不是在剪贴板层自己拼字符串：越界判定只有一份（ResolveInsideRoot
+// 的同一套归一 + 符号链接解析）。剪贴板另写一份的代价是"同一条路径在文件管理器里被拒、
+// 在剪贴板里被接受" —— 而后者会把根外的文件内容送到对端。
+//
+// 返回 false = 不在根内（或根不可用）。调用方据此**跳过**这个文件，而不是报错整份失败：
+// 用户复制了三个文件、其中一个在根外时，传那两个是对的。
+bool BrowseRelativeOf(const std::string& root, const std::string& absolute,
+                      std::string* relative);
+
 // 求一个**文件**的绝对路径（file_get 用）：必须存在、是普通文件、且归一后在根内。
 BrowseTarget ResolveBrowseFile(const std::string& root, const std::string& path);
 
