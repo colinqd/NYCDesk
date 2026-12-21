@@ -1,0 +1,19 @@
+{
+  "message": "file_channel_hello",
+  "namespace": "session",
+  "msg_id": 60,
+  "type": "FileChannelHello",
+  "required": [
+    "token",
+    "version"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "token": "wire",
+    "version": 0
+  },
+  "missing": {
+    "token": "wire"
+  },
+  "missing_key": "version"
+}

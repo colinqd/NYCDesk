@@ -27,6 +27,7 @@
 #include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/cursor_source.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/file_channel.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/host_mute.hpp"
@@ -317,6 +318,20 @@ struct HostConfig {
   // 非空：会话建立后主动把这份文件发给主控端（host → client）。传完就收工退出，
   // 这是 e2e 与诊断的口径（常驻宿主不会自己发文件）。
   std::string send_file;
+  // ---- 独立文件通道（schema_rev 33，NYCD-328）----
+  //
+  // 文件字节走**另一条**连接（默认 7813），与画面/输入彻底解耦。开关与
+  // allow_file_transfer 是**与**关系：没有文件传输授权时，开一条只用来拒绝的端口没有意义。
+  //
+  // 为什么服务对象由壳注入（file_channel_server）：监听是一条**服务**的属性，不是一条
+  // **会话**的属性 —— 与会话监听同一条理由（NYCD-202）。每场会话重开一次端口会在会话之间
+  // 留下一段"端口关着"的窗口，而主控端拿到令牌后是立刻拨的。
+  std::uint16_t file_port{session::kDefaultFilePort};
+  bool file_channel{true};
+  // 任务日志落盘路径（空 = 只存内存）。落盘的意义是宿主重启后仍能续传。
+  std::string file_channel_journal;
+  // 非拥有：由壳（CLI / FFI）创建并跨会话复用。空 = RunHost 自己开一个（一次性模式）。
+  session::FileChannelServer* file_channel_server{nullptr};
   // ---- 摄像头（schema_rev 21）：被控端第二路流 ----
   //
   // 默认**拒绝**。摄像头是隐私设备：用户没有显式 --allow-camera 时，宿主要在收到

@@ -189,6 +189,14 @@ class WireContractTest {
         "session.lock_state.json" to "被控端上报的锁状态，Android 只解析",
         // schema_rev 32：起共享由被控端的锁屏事件触发，主控端从没发过请求 —— 只有解析方。
         "session.lock_share_state.json" to "被控端上报的锁屏画面共享状态，Android 只解析",
+        // schema_rev 33（独立文件通道）：Android 侧尚未接入这条连接（下一批），
+        // 本批只有被控端（C++ 宿主）与桌面主控端会构造它们。接入时这六条要逐条转成生产端。
+        "session.file_channel.json" to "被控端下发（host → client），Android 尚未接入文件通道",
+        "session.file_channel_hello.json" to "Android 尚未接入文件通道（接入时由客户端构造）",
+        "session.file_channel_ready.json" to "被控端回包，Android 尚未接入文件通道",
+        "session.file_resume.json" to "Android 尚未接入文件通道（接入时由接收端发起续传）",
+        "session.file_task_status.json" to "Android 尚未接入文件通道（接入时两端都推）",
+        "session.file_task_control.json" to "Android 尚未接入文件通道（接入时由界面发起暂停/继续）",
         "session.unlock_ack.json" to "被控端回包，Android 只解析",
         "session.unlock_service_state.json" to "被控端上报的服务状态，Android 只解析",
         "session.viewport_ack.json" to "被控端回包，Android 只解析",

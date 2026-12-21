@@ -208,6 +208,9 @@ class PeerSession {
   // 主控端的只读回调：复制进度与结束（被控端不发这两条，收到说明方向不对）。
   using FileCopyProgressHandler = std::function<void(const protocol::FileCopyProgress&)>;
   using FileCopyDoneHandler = std::function<void(const protocol::FileCopyDone&)>;
+  // 独立文件通道的公告（schema_rev 33）：被控端在会话认证之后下发端口与一次性令牌。
+  // 主控端收到它就去连**另一条**连接；收不到（老被控端）就继续用会话内的文件族。
+  using FileChannelHandler = std::function<void(const protocol::FileChannel&)>;
 
   // keyframe_request（session.keyframe_request，id=7）。
   //
@@ -381,6 +384,9 @@ class PeerSession {
   // 文件管理器（schema_rev 30）的两个发送入口。与文件块分开：这两条是**控制**消息，
   // 走 Reliable 类（丢一条的结果是界面一直转圈），而 chunk/done 走 File 类（可让路）。
   Status SendFileList(const protocol::FileList& list);
+  // 独立文件通道的公告（schema_rev 33）。走 Reliable：它是一条**控制**消息，
+  // 丢了的表现是"主控端永远不知道有独立通道"，而它不会自己重发。
+  Status SendFileChannel(const protocol::FileChannel& announce);
   Status SendFileGet(const protocol::FileGet& reply);
   // 写操作（schema_rev 31）的发送入口。请求与应答共用同一条消息，走 Reliable 类。
   Status SendFileMkdir(const protocol::FileMkdir& message);
@@ -498,6 +504,9 @@ class PeerSession {
   void SetFileCancelHandler(FileCancelHandler handler) { file_cancel_handler_ = std::move(handler); }
   void SetFileListHandler(FileListHandler handler) { file_list_handler_ = std::move(handler); }
   void SetFileGetHandler(FileGetHandler handler) { file_get_handler_ = std::move(handler); }
+  void SetFileChannelHandler(FileChannelHandler handler) {
+    file_channel_handler_ = std::move(handler);
+  }
   void SetFileListResponseHandler(FileListResponseHandler handler) {
     file_list_response_handler_ = std::move(handler);
   }
@@ -707,6 +716,7 @@ class PeerSession {
   FileStatResponseHandler file_stat_response_handler_;
   FileCopyStartResponseHandler file_copy_start_response_handler_;
   FileGetHandler file_get_handler_;
+  FileChannelHandler file_channel_handler_;
   FileListResponseHandler file_list_response_handler_;
   FileGetResponseHandler file_get_response_handler_;
   std::uint64_t file_list_requests_handled_{0};

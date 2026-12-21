@@ -1,0 +1,28 @@
+{
+  "message": "file_channel",
+  "namespace": "session",
+  "msg_id": 59,
+  "type": "FileChannel",
+  "required": [
+    "available",
+    "port",
+    "expires_ms",
+    "max_tasks",
+    "max_bytes"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "available": false,
+    "port": 0,
+    "expires_ms": 0,
+    "max_tasks": 0,
+    "max_bytes": 0
+  },
+  "missing": {
+    "available": false,
+    "port": 0,
+    "expires_ms": 0,
+    "max_tasks": 0
+  },
+  "missing_key": "max_bytes"
+}

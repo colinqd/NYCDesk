@@ -215,6 +215,9 @@ class FileTransferSender {
   bool failed() const noexcept { return state_ == State::Failed || state_ == State::Cancelled; }
   const std::string& transfer_id() const noexcept { return transfer_id_; }
   const std::string& name() const noexcept { return name_; }
+  // 打开文件时量到的字节数（Offer 成功之后才有意义）。任务表要拿它显示总量：
+  // 没有它，界面在第一条进度回调之前只能显示"0 / 0"。
+  std::uint64_t size() const noexcept { return size_; }
   const FileSendStats& stats() const noexcept { return stats_; }
   void set_result_handler(ResultHandler handler) { result_handler_ = std::move(handler); }
   void set_progress_handler(ProgressHandler handler) { progress_handler_ = std::move(handler); }
@@ -285,6 +288,14 @@ class FileTransferReceiver {
                                             std::string* detail)>;
 
   void set_target_resolver(TargetResolver resolver) { target_resolver_ = std::move(resolver); }
+
+  // 交互式接收（独立文件通道用）：policy.enabled=false 时**不自动拒绝**，而是把 offer 挂起
+  // 等调用方决定。桌面壳的语义是"先问用户"，而自动拒绝会让对端立刻收到 denied ——
+  // 用户还没看到那个对话框，文件就已经被拒了。
+  //
+  // 为什么改策略而不是另建一个接收端：接收端的拒绝原因/日志/落盘路径都在同一个状态机里，
+  // 另建一份必然出现"两条路径的拒绝文案不一样"。
+  void set_policy(FileReceivePolicy policy) { policy_ = std::move(policy); }
 
   bool active() const noexcept { return state_ == State::Receiving; }
   const std::string& transfer_id() const noexcept { return transfer_id_; }

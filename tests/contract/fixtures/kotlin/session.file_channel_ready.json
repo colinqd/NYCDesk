@@ -1,0 +1,22 @@
+{
+  "message": "file_channel_ready",
+  "namespace": "session",
+  "msg_id": 61,
+  "type": "FileChannelReady",
+  "required": [
+    "ok",
+    "max_tasks",
+    "max_bytes"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "ok": false,
+    "max_tasks": 0,
+    "max_bytes": 0
+  },
+  "missing": {
+    "ok": false,
+    "max_tasks": 0
+  },
+  "missing_key": "max_bytes"
+}

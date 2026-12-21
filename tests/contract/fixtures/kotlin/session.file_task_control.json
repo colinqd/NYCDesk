@@ -1,0 +1,28 @@
+{
+  "message": "file_task_control",
+  "namespace": "session",
+  "msg_id": 64,
+  "type": "FileTaskControl",
+  "required": [
+    "transfer_id",
+    "action"
+  ],
+  "enum_fields": {
+    "action": {
+      "enum": "FileTaskAction",
+      "wire": [
+        "Pause",
+        "Resume"
+      ],
+      "value": "Pause"
+    }
+  },
+  "valid": {
+    "transfer_id": "wire",
+    "action": "Pause"
+  },
+  "missing": {
+    "transfer_id": "wire"
+  },
+  "missing_key": "action"
+}

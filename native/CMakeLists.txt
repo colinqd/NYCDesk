@@ -231,6 +231,9 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 31（NYCD-264）：写操作（建目录/删除/移动/改名/stat/复制）的正例与越权反例，
   # 含 1000 文件 × 50 轮的复制压测。夹具与实现共用同一条根内解析。
   ${NYCDESK_TEST_DIR}/file_manager_test.cpp
+  # schema_rev 33（NYCD-328）：独立文件通道 —— 一次性令牌、任务表、续传、暂停、并行上限，
+  # 以及一条**真回环 socket** 的端到端（双向各传一份文件，校验 sha256）。
+  ${NYCDESK_TEST_DIR}/file_channel_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
   # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。

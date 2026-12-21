@@ -56,6 +56,25 @@ class _Channel implements TransferChannel {
     cancelled.add(id);
     return 0;
   }
+
+  bool supportsPause = true;
+  final List<int> paused = <int>[];
+  final List<int> resumed = <int>[];
+
+  @override
+  bool get transferSupportsPause => supportsPause;
+
+  @override
+  bool transferPause(int id) {
+    paused.add(id);
+    return true;
+  }
+
+  @override
+  bool transferResume(int id) {
+    resumed.add(id);
+    return true;
+  }
 }
 
 FfiTransferEvent _event(

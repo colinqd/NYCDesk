@@ -1,0 +1,48 @@
+{
+  "message": "file_task_status",
+  "namespace": "session",
+  "msg_id": 63,
+  "type": "FileTaskStatus",
+  "required": [
+    "transfer_id",
+    "direction",
+    "name",
+    "transferred",
+    "total",
+    "rate_bps",
+    "state"
+  ],
+  "enum_fields": {
+    "state": {
+      "enum": "FileTaskState",
+      "wire": [
+        "Pending",
+        "Active",
+        "Paused",
+        "Verifying",
+        "Done",
+        "Failed",
+        "Cancelled"
+      ],
+      "value": "Pending"
+    }
+  },
+  "valid": {
+    "transfer_id": "wire",
+    "direction": "wire",
+    "name": "wire",
+    "transferred": 0,
+    "total": 0,
+    "rate_bps": 0,
+    "state": "Pending"
+  },
+  "missing": {
+    "transfer_id": "wire",
+    "direction": "wire",
+    "name": "wire",
+    "transferred": 0,
+    "total": 0,
+    "rate_bps": 0
+  },
+  "missing_key": "state"
+}

@@ -525,6 +525,15 @@ class FfiDesktopNative
   @override
   int transferCancel(int id) => _ffi.transferCancel(_instance, id);
 
+  @override
+  bool get transferSupportsPause => _ffi.transferSupportsPause;
+
+  @override
+  bool transferPause(int id) => _ffi.transferPause(_instance, id) == nycdeskOk;
+
+  @override
+  bool transferResume(int id) => _ffi.transferResume(_instance, id) == nycdeskOk;
+
   // ---- v1.20 摄像头 ----
 
   @override
@@ -650,6 +659,8 @@ class FfiDesktopNative
         peer: _ffi.transferPeer(_instance),
         path: _ffi.transferPath(_instance),
         detail: _ffi.transferDetail(_instance),
+        rateBps: snapshot.rateBps,
+        paused: snapshot.paused,
       ));
     } else if (kind == nycdeskEventFileOp) {
       // 文件管理事件：消息原文在原生侧的线程私有副本里，必须**在这个回调线程上**取走。
