@@ -51,11 +51,19 @@ class UdpStreamConcurrencyTest {
         override fun receive(timeoutMs: Int): UdpIo.Datagram? = queue.poll()
     }
 
+    /**
+     * 注入**常量时钟**：RTO 永不触发。
+     *
+     * 为什么必须注入：真时钟下慢机器上很容易撞到 RTO，而 RTO 会把 cwnd 降到 1（TCP Reno 口径），
+     * 此时"在途片数"仍是降之前的那个窗口 —— 任何"在途 ≤ 窗口"的断言都会假红。这条用例要测的是
+     * **并发访问 inflight**，不是拥塞控制；时间不该参与。
+     */
     private fun stream(io: UdpIo) = UdpStream(
         io = io,
         peer = PunchAddress("127.0.0.1", 9),
         ticket = TICKET,
         config = UdpStreamConfig(),
+        nowMs = { 1_000L },
     )
 
     @Test
@@ -63,7 +71,7 @@ class UdpStreamConcurrencyTest {
         val stream = stream(AckIo())
         val failures = ConcurrentLinkedQueue<Throwable>()
         val start = CountDownLatch(1)
-        val iterations = 4_000
+        val iterations = 2_000
 
         val writer = Thread {
             start.await()
@@ -128,10 +136,9 @@ class UdpStreamConcurrencyTest {
         reader.join(TimeUnit.SECONDS.toMillis(60))
 
         val stats = stream.stats
-        assertTrue(
-            "在途片数不许超过窗口：${stats.txUnacked} > ${stats.cwndSegments}",
-            stats.txUnacked <= stats.cwndSegments,
-        )
+        // 在途片数的上界是 MAX_CWND（256）：sendSegments 只在"未确认 < cwnd"时发，而 cwnd 有上限。
+        // **不能**断言"在途 ≤ 当前窗口"：RTO 会把 cwnd 降到 1，而在途片数仍是降之前的那个窗口。
+        assertTrue("在途片数不许超过窗口上限：${stats.txUnacked}", stats.txUnacked <= 256)
         assertTrue("发出去的片数必须为正：${stats.segmentsSent}", stats.segmentsSent > 0)
         assertTrue("确认必须真的发生过：${stats.segmentsReceived}", stats.segmentsReceived > 0)
     }

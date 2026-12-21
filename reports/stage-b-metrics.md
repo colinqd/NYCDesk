@@ -35,9 +35,9 @@
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：26349 / 1855662，重复率 **1.42%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 27835 / 余量 1486，input_digest `43ef7a1a3b6a`。
+重复 token：26349 / 1855666，重复率 **1.42%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 27835 / 余量 1486，input_digest `fd83db004d8a`。
 
-诊断口径（额外纳入 Python 工具链）：32856 / 1995106 token，**1.65%**。
+诊断口径（额外纳入 Python 工具链）：32856 / 1995110 token，**1.65%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
