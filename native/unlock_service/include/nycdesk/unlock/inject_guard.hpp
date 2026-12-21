@@ -84,7 +84,8 @@ enum class UnlockStep {
   Wake,            // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
   WaitCredential,  // 等登录界面的凭据框真的建出来（超时就放弃，不盲打）
   Type,            // 逐码元输入口令
-  Submit,          // 一次 Enter：提交
+  ReadCredentialText,  // 回读口令框里的**字符数**（只记长度，不记内容）
+  Submit,              // 一次 Enter：提交
 };
 
 // 返回注入口令的步骤序列。调用方必须**在切到安全桌面之后**才执行它。
@@ -114,6 +115,24 @@ std::vector<UnlockStep> PlanUnlockSteps();
 // 口令框有没有画好由「先 Wake、再等 300ms」负责，两件事分开判。
 bool IsCredentialWindow(bool visible, unsigned long owner_pid, unsigned long logonui_pid,
                         std::string_view class_name) noexcept;
+
+// 口令框里读到的字符数怎么解读。**只读长度，不读内容** —— 日志里永远只有这个数。
+//
+// 为什么需要它：2026-12-21 真机窗口 3，护栏认到凭据面、Type/Submit 真执行，但 9.187s
+// 之后仍锁着（wrong_password）。现有日志分不清两种完全不同的现场：
+//   * 字符根本没进框（焦点不在口令框 / 框还没画好）→ 要修注入路径；
+//   * 字符进了框但口令被拒（口令错 / 账户策略）→ 要修口令来源。
+// 长度 0 与长度 >0 正好把这两者分开。
+enum class CredentialTextVerdict {
+  Unknown,     // 读不到（UIA 不可用 / 找不到口令框）—— 不猜
+  NotReached,  // 长度 0：字符没进框
+  Reached,     // 长度 > 0：字符进了框（此时仍锁 = 口令被拒）
+};
+
+CredentialTextVerdict InterpretCredentialTextLength(bool known, unsigned long length) noexcept;
+
+// 稳定机读名（写进日志，运维 grep 用）：unknown / not_reached / reached。
+const char* CredentialTextVerdictName(CredentialTextVerdict verdict) noexcept;
 
 // 给人看的说明（写回对端的 detail 字段；**不包含**任何口令相关内容）。
 const char* InjectRefusalMessage(InjectRefusal refusal) noexcept;

@@ -2968,6 +2968,10 @@ Status RunHost(const HostConfig& config) {
         if (lock_capture_active) {
           // 助手退出/共享段失效：这条源没有「重连同一条」的语义（它绑着一次 SYSTEM 投放），
           // 收掉共享、换回普通采集。锁屏仍在时普通采集是黑的，但下一个锁状态拍会重新起。
+          // 这一条只补取证，不改判据：`helper_gone`（助手已退出）与其它硬错误在这里
+          // 走同一条出口，而 2026-12-21 两轮现场都卡在「宿主 share=lost ↔ 助手宿主要求
+          // 停止」谁先谁后上 —— 那一层由 `stop_requested` 那一行 + 助手日志的毫秒
+          // 时间戳来定，不靠猜。
           std::printf("lock_screen share=lost reason=%s\n", StatusName(acquired));
           std::fflush(stdout);
           stop_lock_screen_share("capture_fault", false);

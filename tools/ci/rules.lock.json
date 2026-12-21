@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b6bcabcf1e9ff338",
-          "value": 27838,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "55bbb7e09f469569",
+          "value": 27866,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "abs_headroom": {
-          "digest": "3c61752810703534",
-          "value": 1489,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "4091f2c5c45d0cb9",
+          "value": 1517,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7b3028658baadc38",
-          "value": "e08294d78c3bd5348d8f8f694162445b181280cb54a9ea1e96c8573f8b881b37",
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "8d238c4d516dc8f7",
+          "value": "ec1306186334fb5ac3d11955d53de80f832f6bdc1499576d35a137fa263c7084",
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3a1f2dfa95a92a62",
-          "value": 1855838,
-          "why": "NYCD-326 第三批：凭据面判据改为「属于 LogonUI 进程」或类名含 credential（真机类名 LogonUI Logon Window 不含 credential）"
+          "digest": "44b6eb904b787449",
+          "value": 1857751,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

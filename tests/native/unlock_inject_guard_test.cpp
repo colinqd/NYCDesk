@@ -18,6 +18,9 @@ using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
 using nycdesk::unlock::InjectRefusalReason;
+using nycdesk::unlock::CredentialTextVerdict;
+using nycdesk::unlock::CredentialTextVerdictName;
+using nycdesk::unlock::InterpretCredentialTextLength;
 using nycdesk::unlock::IsCredentialWindow;
 using nycdesk::unlock::IsSecureDesktopName;
 using nycdesk::unlock::PlanUnlockSteps;
@@ -158,14 +161,31 @@ TEST(unlock_inject_guard_reason_strings_are_stable) {
 // 用户三次现场报告「没见口令框」——顺序错了没有任何编译期信号，只能靠这条用例钉住。
 TEST(unlock_plan_wakes_and_waits_credential_before_typing) {
   const std::vector<UnlockStep> steps = PlanUnlockSteps();
-  CHECK_EQ(steps.size(), static_cast<std::size_t>(4));
-  if (steps.size() != 4) {
+  CHECK_EQ(steps.size(), static_cast<std::size_t>(5));
+  if (steps.size() != 5) {
     return;  // 长度不对时下面的下标断言没有意义，先让上面那条报红（不许越界崩）
   }
   CHECK(steps[0] == UnlockStep::Wake);
   CHECK(steps[1] == UnlockStep::WaitCredential);
   CHECK(steps[2] == UnlockStep::Type);
-  CHECK(steps[3] == UnlockStep::Submit);
+  // 回读必须在 Type 之后、Submit 之前：Submit 会清空口令框，之后再读就永远是 0。
+  CHECK(steps[3] == UnlockStep::ReadCredentialText);
+  CHECK(steps[4] == UnlockStep::Submit);
+}
+
+// 口令框字符数的解读：0 与 >0 是两种完全不同的现场（没进框 vs 进了框被拒）。
+TEST(unlock_inject_guard_credential_text_verdict) {
+  CHECK(InterpretCredentialTextLength(false, 0) == CredentialTextVerdict::Unknown);
+  CHECK(InterpretCredentialTextLength(false, 12) == CredentialTextVerdict::Unknown);
+  CHECK(InterpretCredentialTextLength(true, 0) == CredentialTextVerdict::NotReached);
+  CHECK(InterpretCredentialTextLength(true, 1) == CredentialTextVerdict::Reached);
+  CHECK(InterpretCredentialTextLength(true, 12) == CredentialTextVerdict::Reached);
+  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::Unknown)),
+           std::string("unknown"));
+  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::NotReached)),
+           std::string("not_reached"));
+  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::Reached)),
+           std::string("reached"));
 }
 
 // 凭据面的识别口径：**属于 LogonUI 进程**，或类名含 "credential"。
