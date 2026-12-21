@@ -193,6 +193,18 @@ LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
   return LockDesktopAction::kKeep;
 }
 
+HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
+                                    std::uint64_t alive_window_ms) noexcept {
+  if (capture_alive != 0) {
+    return HelperLiveness::kAlive;
+  }
+  // 心跳从没写过（0 表示「老助手没这个字段」或「还没进循环」）：这时只能信 capture_alive。
+  if (heartbeat_age_ms == 0) {
+    return HelperLiveness::kGone;
+  }
+  return heartbeat_age_ms <= alive_window_ms ? HelperLiveness::kAlive : HelperLiveness::kGone;
+}
+
 Status ValidateLockScreenStart(const LockScreenStart& request, std::string* why) {
   if ((request.width == 0) != (request.height == 0)) {
     if (why != nullptr) {

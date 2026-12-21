@@ -29,6 +29,9 @@ namespace unlock {
 namespace {
 
 constexpr DWORD kAcquireWaitMs = 30;
+// 助手心跳多久没跳才算「真的没了」。助手每拍（≤ kFrameIntervalMs）写一次，
+// 1.5s 覆盖「切桌面 + 首帧 BitBlt」那一段忙期，又不会让真死掉的助手拖住宿主。
+constexpr std::uint64_t kHelperAliveWindowMs = 1500;
 constexpr DWORD kStartTimeoutMs = 15000;
 
 class LockScreenCapture final : public media::CaptureBackend {
@@ -98,7 +101,17 @@ class LockScreenCapture final : public media::CaptureBackend {
       return Status::IoError;
     }
     if (header_->capture_alive == 0) {
-      ReportFault("helper_gone", 0);
+      // 判「助手没了」之前先核实它是否还在跳：锁屏切换窗口期助手正忙于切桌面 + BitBlt，
+      // 这一拍没等到不等于它死了。只凭一次 capture_alive==0 就收掉整条共享，会把
+      // 「这一拍没等到」升级成「共享断了」（2026-12-21 两轮现场的鸡生蛋）。
+      const std::uint64_t now = ::GetTickCount64();
+      const std::uint64_t heartbeat = header_->helper_heartbeat_ms;
+      const std::uint64_t age = (heartbeat != 0 && now >= heartbeat) ? now - heartbeat : 0;
+      if (DecideHelperLiveness(header_->capture_alive, age, kHelperAliveWindowMs) ==
+          HelperLiveness::kAlive) {
+        return Status::Timeout;  // 助手还活着，这一拍只是没等到帧
+      }
+      ReportFault("helper_gone", static_cast<DWORD>(age));
       return Status::IoError;
     }
     const std::uint64_t seq = header_->frame_seq;

@@ -223,3 +223,23 @@ TEST(unlock_lock_share_desktop_follow_rebinds_instead_of_exiting) {
   // 绑定本身没有副作用，而"锁态未知"那几拍本来就不出帧（循环里 !lock_known 会 continue）。
   CHECK(DecideLockDesktop("Default", "Winlogon", false, false) == LockDesktopAction::kBind);
 }
+
+// 宿主判「助手没了」之前必须先核实它是否还在跳（2026-12-21 两轮现场的鸡生蛋）。
+// 现场形状：宿主 `acquire_fault branch=helper_gone capture_alive=0` ↔ 助手「宿主要求停止」，
+// 而 `capture_reinit=Ok` 说明通道本身可恢复 —— 只凭一次 capture_alive==0 就收掉整条共享，
+// 会把「这一拍没等到」升级成「共享断了」。
+TEST(unlock_lock_share_helper_liveness_needs_heartbeat) {
+  using nycdesk::unlock::DecideHelperLiveness;
+  using nycdesk::unlock::HelperLiveness;
+  constexpr std::uint64_t kWindow = 1500;
+  // capture_alive 为真：活着，不看心跳。
+  CHECK(DecideHelperLiveness(1, 0, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(1, 99999, kWindow) == HelperLiveness::kAlive);
+  // 现场那一拍：capture_alive=0 但心跳刚跳过 → 还活着（不许判死）。
+  CHECK(DecideHelperLiveness(0, 40, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(0, kWindow, kWindow) == HelperLiveness::kAlive);
+  // 心跳过期 → 真的没了。
+  CHECK(DecideHelperLiveness(0, kWindow + 1, kWindow) == HelperLiveness::kGone);
+  // 心跳从没写过（老助手 / 还没进循环）：只能信 capture_alive。
+  CHECK(DecideHelperLiveness(0, 0, kWindow) == HelperLiveness::kGone);
+}

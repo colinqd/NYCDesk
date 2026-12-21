@@ -453,6 +453,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       break;
     }
     const ULONGLONG now = ::GetTickCount64();
+    // 每拍写一次助手心跳：宿主判「助手没了」之前会先看它是否还在跳（见 DecideHelperLiveness）。
+    share.header->helper_heartbeat_ms = now;
     if (!announced_ready && now - started_ms > kBindTimeoutMs) {
       // 8 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
       // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。

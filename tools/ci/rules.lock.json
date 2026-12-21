@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "79c7df77c6dd089d",
-          "value": 27861,
-          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
+          "digest": "55bbb7e09f469569",
+          "value": 27866,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "abs_headroom": {
-          "digest": "66c03337b22c301d",
-          "value": 1512,
-          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
+          "digest": "4091f2c5c45d0cb9",
+          "value": 1517,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a83827619bb9aeff",
-          "value": "68fec9aec91d5592df4450064b9e0429181943a2b83938e46fb2455ec9b9a1b0",
-          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
+          "digest": "8d238c4d516dc8f7",
+          "value": "ec1306186334fb5ac3d11955d53de80f832f6bdc1499576d35a137fa263c7084",
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fb8c5d901a7ac1b1",
-          "value": 1857382,
-          "why": "NYCD-326 第四批：口令框字符数回读（UIA）+ 锁屏共享毫秒时序取证 + 首帧亮度取证"
+          "digest": "44b6eb904b787449",
+          "value": 1857751,
+          "why": "NYCD-326 第四批：锁屏共享补毫秒时序/首帧亮度/口令框回读取证，宿主判 helper_gone 前先核实助手心跳"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -37,9 +37,16 @@
 #include "nycdesk/unlock/keyfile.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
-#include <tlhelp32.h>
-#include <uiautomationclient.h>
 #include <windows.h>
+
+// objbase.h 必须在 uiautomationclient.h 之前：后者用 `interface` 与 `MIDL_INTERFACE`
+// 声明 IUIAutomation*，而 `interface` 这个宏由 objbase.h/combaseapi.h 提供。
+// 本工程定义了 WIN32_LEAN_AND_MEAN，windows.h 不会替我们带进来 —— MSVC 下缺它会在
+// uiautomationclient.h 里连片报 C4430/C2146（MinGW 的头文件恰好自带，所以只有 MSVC 红）。
+#include <objbase.h>
+#include <uiautomationclient.h>
+
+#include <tlhelp32.h>
 #include <wtsapi32.h>
 
 #include <cstdio>

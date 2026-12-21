@@ -101,7 +101,10 @@ struct LockShareHeader {
   std::uint64_t frame_seq{0};
   // 宿主心跳（GetTickCount64 毫秒）。助手超过窗口没看到更新就退出，避免孤儿 SYSTEM 进程。
   std::uint64_t heartbeat_ms{0};
-  std::uint64_t reserved1[4]{};
+  // 助手心跳（GetTickCount64 毫秒，助手每拍写）。宿主判「助手没了」之前先看它是否还在跳：
+  // 锁屏切换窗口期助手正忙于切桌面 + BitBlt，事件可能晚到，不能据此判死。
+  std::uint64_t helper_heartbeat_ms{0};
+  std::uint64_t reserved1[3]{};
 };
 
 static_assert(sizeof(LockInputRecord) == 284, "LockInputRecord 的跨进程布局变了：两端必须同时改");
@@ -167,6 +170,24 @@ enum class LockDesktopAction {
 LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
                                     const std::string& bound_desktop, bool lock_known,
                                     bool locked) noexcept;
+
+// 助手到底还在不在（纯逻辑）。宿主判 `helper_gone` 之前必须过这一关。
+//
+// 为什么需要它：2026-12-21 两轮现场都是「宿主 acquire_fault branch=helper_gone
+// capture_alive=0 ↔ 助手宿主要求停止」的鸡生蛋，而 `capture_reinit=Ok` 说明通道本身
+// 可恢复。锁屏切换窗口期助手正忙于切桌面 + BitBlt，事件可能晚到 —— 只凭一次
+// `capture_alive==0` 就判死，会把「这一拍没等到」升级成「收掉整条共享」。
+//
+// 判据：capture_alive 为真 → 活着；否则看助手心跳的年龄，窗口内 → 还活着（这一拍
+// 只是没等到）；心跳从没写过（0，老助手）或已过期 → 真的没了。
+enum class HelperLiveness {
+  kAlive = 0,
+  kGone = 1,
+};
+
+// `heartbeat_age_ms` 由调用方算好（GetTickCount64() - helper_heartbeat_ms）。
+HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
+                                    std::uint64_t alive_window_ms) noexcept;
 
 // 虚拟桌面像素 → SendInput 的 0..65535（MOUSEEVENTF_VIRTUALDESK 口径）。
 // 虚拟桌面宽高 ≤ 1 时返回 0：没有可映射的区域，宁可落到原点也不编一个比例。
