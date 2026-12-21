@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8f1721ba893d8383",
-          "value": 27957,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "b94c95c5140dbe41",
+          "value": 28273,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "abs_headroom": {
-          "digest": "b62764dc19af7e6a",
-          "value": 1188,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "af5422f824076084",
+          "value": 821,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "024cc4a7d69d7180",
-          "value": 26769,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "3043ecda6527753f",
+          "value": 27452,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "files": {
-          "digest": "dd49477b0b970dde",
-          "value": 1324,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "b01672c37b296eaf",
+          "value": 1327,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c8b9fe51b7234883",
-          "value": "840836bba6180b3a28b6dce8adaff19e57213ce50287887b614accea0443b3f8",
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "d453faa66c2132ca",
+          "value": "51def6e03cfa8ed1941150df2455e5c2761b9f7593fc816fece8961a95e88c80",
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8259004610592e71",
-          "value": 1863784,
-          "why": "NYCD-326 第八批：安全桌面采集改 DDA（PrintWindow 兜底），删掉 UIA 定位前置直注"
+          "digest": "805c195ec935c4d0",
+          "value": 1884893,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -419,9 +419,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "e29c9c180c6279b0",
-          "value": 32,
-          "why": "schema_rev 32：新增 lock_share_state(58) 与 LockSharePhase/LockShareReason；上限随 schema 走，dup/boundary/metrics 阈值未动"
+          "digest": "c6f3ac57944a5314",
+          "value": 33,
+          "why": "rebase 到 main 25097c689（#116 锁屏批已合）后重签：contract.schema_rev_max 32 -> 33（schema_rev 33 独立文件通道，NYCD-328），dup 基线随合并后的代码刷新。阈值与 cap 公式一个没动。"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
