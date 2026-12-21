@@ -55,6 +55,9 @@ class UdpStream(
     private var ackPending = false
     private val ooo = sortedMapOf<Long, ByteArray>()
     private val rxBytes = ArrayList<Byte>(1024)
+    // 关闭标志在锁外也会被读（`pump` 的早退、`readWithTimeout` 的循环条件）：不加 @Volatile
+    // 时读线程可能一直看不到 `close()` 写下的 true，于是收工条件永远不成立（F7 同一类问题）。
+    @Volatile
     private var closed = false
 
     private var segmentsSent = 0L
