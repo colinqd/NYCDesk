@@ -293,4 +293,35 @@ TEST(unlock_lock_share_stop_event_reset_between_runs) {
 
   ::CloseHandle(event);
 }
+// 锁屏界面的「保持」：Windows 无输入约 4 分钟退回壁纸屏，助手要主动抑制空闲。
+//
+// 红证：把 `DecideKeepAlive` 改成永远返回空决策（不抑制），第一条断言就红 ——
+// 现场表现正是「放置 4 分钟后密码框消失」（2026-12-22 真机 v3）。
+TEST(unlock_lock_share_keepalive_nudges_on_interval) {
+  using nycdesk::unlock::DecideKeepAlive;
+
+  // 间隔没到：什么都不做（抑制动作本身也是输入，不能每拍都发）。
+  const auto idle = DecideKeepAlive(1000, 900, 40.0, 40.0, 60000, 8.0);
+  CHECK(!idle.nudge);
+  CHECK(!idle.re_advance);
+  CHECK(!idle.set_baseline);
+
+  // 间隔到了、还没有基线：发一次抑制，并把这一拍记成基线。
+  const auto first = DecideKeepAlive(61000, 1000, 40.0, 0.0, 60000, 8.0);
+  CHECK(first.nudge);
+  CHECK(first.set_baseline);
+  CHECK(!first.re_advance);
+
+  // 间隔到了、界面还在密码框那一屏（亮度没变）：只抑制，不点击。
+  const auto steady = DecideKeepAlive(121000, 61000, 41.0, 40.0, 60000, 8.0);
+  CHECK(steady.nudge);
+  CHECK(!steady.set_baseline);
+  CHECK(!steady.re_advance);
+
+  // 间隔到了、亮度掉回壁纸屏那一档：补一次点击推进回去。
+  const auto reverted = DecideKeepAlive(181000, 121000, 20.0, 40.0, 60000, 8.0);
+  CHECK(reverted.nudge);
+  CHECK(reverted.re_advance);
+}
+
 #endif  // _WIN32

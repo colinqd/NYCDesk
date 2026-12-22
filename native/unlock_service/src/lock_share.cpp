@@ -193,6 +193,26 @@ LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
   return LockDesktopAction::kKeep;
 }
 
+KeepAliveDecision DecideKeepAlive(std::uint64_t now_ms, std::uint64_t last_ms, double luma,
+                                  double baseline, std::uint64_t interval_ms,
+                                  double luma_delta) noexcept {
+  KeepAliveDecision decision;
+  // 间隔没到就什么都不做：抑制动作本身也是输入，每拍都发等于把空闲计时器按住不放，
+  // 反而让「用户真的在操作」这件事变得不可观测。
+  if (last_ms != 0 && now_ms - last_ms < interval_ms) {
+    return decision;
+  }
+  decision.nudge = true;
+  if (baseline <= 0.0) {
+    // 第一拍：界面刚被推进过，这一拍的亮度就是密码框那一屏的基线。
+    decision.set_baseline = true;
+    return decision;
+  }
+  const double delta = luma > baseline ? luma - baseline : baseline - luma;
+  decision.re_advance = delta > luma_delta;
+  return decision;
+}
+
 HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
                                     std::uint64_t alive_window_ms) noexcept {
   if (capture_alive != 0) {

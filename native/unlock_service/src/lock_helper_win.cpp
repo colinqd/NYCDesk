@@ -45,6 +45,12 @@ constexpr double kMinCompositedLuma = 8.0;
 constexpr ULONGLONG kDupInitRetryMs = 1000;
 
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
+// 掀幕布之后等界面画完再点第二下：锁屏界面重绘是本地操作，600ms 够它把密码框画出来。
+constexpr DWORD kAdvanceSettleMs = 600;
+// 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
+constexpr ULONGLONG kKeepAliveMs = 60000;
+// 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
+constexpr double kStageLumaDelta = 8.0;
 constexpr DWORD kDesktopCheckEvery = 8;
 constexpr DWORD kLockCheckEvery = 16;
 constexpr ULONGLONG kBindTimeoutMs = 6000;
@@ -360,6 +366,47 @@ bool RevealCurtain() {
   return ::SendInput(5, inputs, sizeof(INPUT)) == 5;
 }
 
+// 把登录界面从「壁纸 + 时钟」推进到「密码框」那一屏。
+//
+// 2026-12-22 真机（321 四张截图）：掀幕布之后 `.7` 上只有壁纸 + 大时钟（v1），
+// **点一下**才出现头像 + 密码框（v2）；放置约 4 分钟又退回壁纸屏（v3），再点一下才回来（v4）。
+// 用户 09:14 早就说过「锁屏后先发送按钮切换到登录界面才好进行下一步」—— 我们当时只掀了
+// 幕布，没把界面推进到密码框那一屏。
+//
+// 为什么是「再点一次」而不是「点一次就够」：RevealCurtain 那一下被系统用来**掀幕布**了，
+// 同一下不会同时推进到密码框。所以掀完等它画完，再点一次。
+bool AdvanceToPasswordScreen() {
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 1 || screen_h <= 1) {
+    return false;
+  }
+  ::Sleep(kAdvanceSettleMs);
+  // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
+  INPUT inputs[3]{};
+  for (INPUT& input : inputs) {
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    input.mi.dx = 32767;
+    input.mi.dy = 32767;
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  return ::SendInput(3, inputs, sizeof(INPUT)) == 3;
+}
+
+// 抑制锁屏界面的空闲超时：Windows 在**无输入约 4 分钟**后退回壁纸 + 时钟那一屏。
+// 用**相对移动 0 位移**而不是点击：它重置空闲计时器，却不改变界面状态（不点按钮、
+// 光标也不动）—— 点击会误触，按键会进输入框，都不行。
+bool NudgeIdle() {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = MOUSEEVENTF_MOVE;
+  input.mi.dx = 0;
+  input.mi.dy = 0;
+  return ::SendInput(1, &input, sizeof(INPUT)) == 1;
+}
+
 void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
@@ -491,6 +538,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool first_frame_logged = false;
   bool logonui_children_logged = false;
   bool curtain_revealed = false;
+  // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
+  ULONGLONG last_keepalive_ms = 0;
+  std::uint32_t keepalive_ticks = 0;
+  double password_luma = 0.0;
   const ULONGLONG started_ms = ::GetTickCount64();
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
@@ -584,6 +635,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       const bool revealed = RevealCurtain();
       LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
                                         " desktop=" + bound_desktop);
+      // 掀完再点一次，把界面推进到密码框那一屏（见 AdvanceToPasswordScreen 的理由）。
+      const bool advanced = AdvanceToPasswordScreen();
+      LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
+                                        " stage=password desktop=" + bound_desktop);
+      last_keepalive_ms = ::GetTickCount64();
     }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
@@ -734,6 +790,46 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       frame_y = rel_y * static_cast<std::int32_t>(capture_h) /
                 static_cast<std::int32_t>(options.target.height);
       ::DrawIconEx(memory_dc, frame_x, frame_y, cursor.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+    }
+    // 锁屏界面的「保持」：Windows 在无输入约 4 分钟后退回壁纸 + 时钟那一屏
+    // （2026-12-22 真机 v1→v2→v3→v4）。每 60 秒发一次**相对移动 0 位移**重置空闲计时器；
+    // 同时用整屏亮度判断界面有没有已经退回 —— 退回了就再点一次推进。
+    //
+    // 为什么亮度能当判据：密码框那一屏有头像 + 输入框 + 按钮，与纯壁纸 + 时钟的整屏平均
+    // 亮度差远超 8。日志里同时打 luma 与基线，判据错了能一眼看出来并改阈值。
+    if (curtain_revealed && now - last_keepalive_ms >= kKeepAliveMs) {
+      last_keepalive_ms = now;
+      ++keepalive_ticks;
+      const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
+      const std::size_t total = static_cast<std::size_t>(capture_w) * capture_h;
+      const std::size_t step = total > 4096 ? total / 4096 : 1;
+      unsigned long long sum = 0;
+      std::size_t samples = 0;
+      for (std::size_t index = 0; index < total; index += step) {
+        const std::uint32_t pixel = pixels[index];
+        sum += ((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu);
+        ++samples;
+      }
+      const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
+      if (password_luma <= 0.0) {
+        password_luma = luma;  // 第一拍当基线：此时刚推进过，界面在密码框那一屏
+      }
+      const KeepAliveDecision decision =
+          DecideKeepAlive(now, last_keepalive_ms, luma, password_luma, kKeepAliveMs, kStageLumaDelta);
+      if (decision.set_baseline) {
+        password_luma = luma;
+      }
+      const bool reverted = decision.re_advance;
+      const bool nudged = decision.nudge && NudgeIdle();
+      if (reverted) {
+        (void)AdvanceToPasswordScreen();
+      }
+      char line[192];
+      std::snprintf(line, sizeof(line),
+                    "凭据面保持 tick=%u stage=%s luma=%.1f base=%.1f nudge=%d%s",
+                    keepalive_ticks, reverted ? "curtain" : "password", luma, password_luma,
+                    nudged ? 1 : 0, reverted ? " 已重新推进" : "");
+      LogHelper(options.session_id, line);
     }
     (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
   }
