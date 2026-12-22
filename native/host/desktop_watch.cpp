@@ -28,20 +28,20 @@ bool NeedsRestore(DWORD session_id, std::string* detail) {
     return false;
   }
   std::string name;
-  if (!unlock::QueryInputDesktopName(&name, detail)) {
-    return false;
-  }
+  std::string desktop_detail;
+  const bool desktop_known = unlock::QueryInputDesktopName(&name, &desktop_detail);
   bool running = false;
   bool known = false;
   std::string logonui_detail;
   (void)unlock::IsLogonUIRunning(static_cast<int>(session_id), &running, &known,
                                  &logonui_detail);
-  if (!unlock::ShouldRestoreDefaultDesktop(name, known, running,
+  if (!unlock::ShouldRestoreDefaultDesktop(name, desktop_known, known, running,
                                            unlock::DesktopRestoreArmed())) {
     return false;
   }
   if (detail != nullptr) {
-    *detail = "input_desktop=" + name + " logonui=0";
+    *detail = "input_desktop=" + (desktop_known ? name : std::string("?")) +
+              " logonui=0";
   }
   return true;
 }
@@ -59,8 +59,17 @@ void StartDesktopWatch() {
     return;
   }
   std::thread([session_id]() {
+    std::uint64_t last_beat_ms = 0;
     while (true) {
       ::Sleep(kPollMs);
+      // 无条件心跳（每 30 秒一行）：先证明看门狗在跑，再谈它做了什么。
+      // 2026-12-22 17:10 现场 `grep -c desktop_restore` = 0，分不清「没触发」与「没在跑」。
+      const std::uint64_t now_ms = ::GetTickCount64();
+      if (now_ms - last_beat_ms >= 30000) {
+        last_beat_ms = now_ms;
+        std::printf("desktop_watch alive armed=%d\n", unlock::DesktopRestoreArmed() ? 1 : 0);
+        std::fflush(stdout);
+      }
       std::string detail;
       if (!NeedsRestore(session_id, &detail)) {
         continue;
@@ -73,6 +82,11 @@ void StartDesktopWatch() {
       std::printf("desktop_restore source=watchdog from=%s ok=%d err=%lu\n", detail.c_str(),
                   ok ? 1 : 0, static_cast<unsigned long>(os_error));
       std::fflush(stdout);
+      if (ok) {
+        // 成功就**下膛**：一次解锁尝试只需要恢复一次。不下膛的话，只要还在 10 分钟窗口内，
+        // 每 2 秒都会切一次 Default —— 用户正在拖窗口时被反复打断。
+        unlock::DisarmDesktopRestore();
+      }
     }
   }).detach();
 }

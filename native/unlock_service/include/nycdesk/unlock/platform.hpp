@@ -146,6 +146,10 @@ void ArmDesktopRestore(std::uint32_t window_ms);
 // 现在还在上膛窗口内吗。
 bool DesktopRestoreArmed();
 
+// 下膛：恢复成功之后调用。一次解锁尝试只需要恢复一次 —— 不下膛的话，只要还在窗口内，
+// 看门狗每 2 秒都会切一次 Default，用户正在拖窗口时会被反复打断。
+void DisarmDesktopRestore();
+
 // 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
 // 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝
 // 重解析点 —— 否则普通用户预建一个链接就能让 SYSTEM 替他写任意文件。

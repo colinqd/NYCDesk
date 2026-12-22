@@ -212,6 +212,20 @@ enum class HelperLiveness {
   kGone = 1,
 };
 
+// 「共享在，但助手是不是已经没了」—— `HelperAlive` 的判据。
+//
+// 与 `DecideHelperLiveness` 分开：那条判的是「这一拍没等到帧，助手是不是死了」，
+// 这条判的是「共享段里的心跳还新不新」。两条的输入不同，混成一个函数会让宽限期
+// 只生效在其中一条路上。
+//
+// `share_age_ms` 是共享起来的时长。**宽限期是必须的**：共享段是复用的，刚起来时
+// header 里可能还留着**上一个助手**的心跳，拿它跟 now 比会立刻判死 ——
+// 2026-12-22 17:10 现场 `share=on` 与 `share=stale reason=helper_heartbeat` 落在
+// 同一毫秒，然后 `share=off`、3 秒后重建、再判死，用户看到的是「锁上后主控端没有反应」。
+bool HelperHeartbeatAlive(std::uint64_t heartbeat_ms, std::uint64_t now_ms,
+                          std::uint64_t share_age_ms, std::uint64_t start_grace_ms,
+                          std::uint64_t alive_window_ms) noexcept;
+
 // `heartbeat_age_ms` 由调用方算好（GetTickCount64() - helper_heartbeat_ms）。
 HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
                                     std::uint64_t alive_window_ms) noexcept;

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "02bc3266b46d1334",
-          "value": 29070,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "af215c7407b8f687",
+          "value": 29078,
+          "why": "NYCD-326 锁屏缺陷族：桌面恢复判据加 desktop_known 退路 + 看门狗下膛 + share 心跳宽限期 + PrintWindow 亮度取证"
         },
         "abs_headroom": {
-          "digest": "0f4121d0ef1df4c8",
-          "value": 216,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "84a5092e4a5b6fe9",
+          "value": 224,
+          "why": "NYCD-326 锁屏缺陷族：桌面恢复判据加 desktop_known 退路 + 看门狗下膛 + share 心跳宽限期 + PrintWindow 亮度取证"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "234ba622a1c8a0e2",
-          "value": "853ea6065b27724c6160b376eed9d914060c6f707f3b7f78e7978855a3b1926a",
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "d4a1c712e6f7c6e2",
+          "value": "e205b32cffb14967204f5b8fc294b948ae5fd5c6e3706b0083c77d647e8897a0",
+          "why": "NYCD-326 锁屏缺陷族：桌面恢复判据加 desktop_known 退路 + 看门狗下膛 + share 心跳宽限期 + PrintWindow 亮度取证"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "95fa11d8b548950d",
-          "value": 1937967,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "d96ddfe5df5b28f3",
+          "value": 1938532,
+          "why": "NYCD-326 锁屏缺陷族：桌面恢复判据加 desktop_known 退路 + 看门狗下膛 + share 心跳宽限期 + PrintWindow 亮度取证"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

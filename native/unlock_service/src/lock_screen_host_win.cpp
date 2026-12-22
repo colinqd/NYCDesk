@@ -464,6 +464,7 @@ class ChannelImpl final : public session::LockScreenChannel {
                                                    layout_.ring_offset),
         input_event_));
     active_ = true;
+    started_ms_ = ::GetTickCount64();
     return Status::Ok;
   }
 
@@ -504,15 +505,10 @@ class ChannelImpl final : public session::LockScreenChannel {
       return false;
     }
     const auto* header = static_cast<const LockShareHeader*>(view_);
-    const std::uint64_t heartbeat = header->helper_heartbeat_ms;
-    if (heartbeat == 0) {
-      return true;  // 老助手不写心跳：不参与这条判据，别误杀
-    }
     const std::uint64_t now = ::GetTickCount64();
-    if (now < heartbeat) {
-      return true;
-    }
-    return now - heartbeat <= kHelperAliveWindowMs;
+    const std::uint64_t share_age = now >= started_ms_ ? now - started_ms_ : 0;
+    return HelperHeartbeatAlive(header->helper_heartbeat_ms, now, share_age,
+                                kHelperStartGraceMs, kHelperAliveWindowMs);
   }
 
   const std::string& last_error() const { return last_error_; }
@@ -567,6 +563,9 @@ class ChannelImpl final : public session::LockScreenChannel {
   std::string last_error_;
   session::LockShareFailure failure_{session::LockShareFailure::None};
   bool active_{false};
+  // 共享起来的时刻（`active_ = true` 那一拍）。`HelperAlive` 的宽限期要用它：
+  // 共享段是复用的，刚起来时 header 里可能还留着**上一个助手**的心跳。
+  std::uint64_t started_ms_{0};
 };
 
 }  // namespace

@@ -213,6 +213,23 @@ KeepAliveDecision DecideKeepAlive(std::uint64_t now_ms, std::uint64_t last_ms, d
   return decision;
 }
 
+bool HelperHeartbeatAlive(std::uint64_t heartbeat_ms, std::uint64_t now_ms,
+                          std::uint64_t share_age_ms, std::uint64_t start_grace_ms,
+                          std::uint64_t alive_window_ms) noexcept {
+  // 心跳从没写过：老助手不写这个字段，不参与这条判据，别误杀。
+  if (heartbeat_ms == 0) {
+    return true;
+  }
+  // 共享刚起来：header 里可能是**上一个助手**留下的心跳，一律当「新助手还没跑到第一拍」。
+  if (share_age_ms <= start_grace_ms) {
+    return true;
+  }
+  if (now_ms < heartbeat_ms) {
+    return true;
+  }
+  return now_ms - heartbeat_ms <= alive_window_ms;
+}
+
 HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
                                     std::uint64_t alive_window_ms) noexcept {
   if (capture_alive != 0) {
