@@ -175,6 +175,29 @@ LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
                                     const std::string& bound_desktop, bool lock_known,
                                     bool locked) noexcept;
 
+// 锁屏界面的「保持」这一拍该做什么（纯逻辑）。
+//
+// 2026-12-22 真机（321 四张截图）：掀幕布之后 `.7` 上只有壁纸 + 大时钟，**点一下**才出现
+// 密码框；放置约 4 分钟又退回壁纸屏，再点一下才回来。用户 09:14 早就说过「锁屏后先发送
+// 按钮切换到登录界面才好进行下一步」。
+//
+// 抑制空闲超时的首选手段是**相对移动 0 位移**（重置空闲计时器，不改变界面状态）；
+// 亮度判据只是兜底：万一界面已经退回了，补一次点击把它推进回去。
+struct KeepAliveDecision {
+  // 这一拍要不要发一次相对移动（0 位移）。
+  bool nudge = false;
+  // 界面已经退回壁纸屏：补一次点击推进回密码框那一屏。
+  bool re_advance = false;
+  // 还没有亮度基线（第一拍）：把这一拍的亮度记成基线。
+  bool set_baseline = false;
+};
+
+// `now_ms`/`last_ms` 是 GetTickCount64 的毫秒；`luma`/`baseline` 是整屏平均亮度，
+// `baseline <= 0` 表示还没记过基线。`interval_ms` 是抑制间隔，`luma_delta` 是退回判据。
+KeepAliveDecision DecideKeepAlive(std::uint64_t now_ms, std::uint64_t last_ms, double luma,
+                                  double baseline, std::uint64_t interval_ms,
+                                  double luma_delta) noexcept;
+
 // 助手到底还在不在（纯逻辑）。宿主判 `helper_gone` 之前必须过这一关。
 //
 // 为什么需要它：2026-12-21 两轮现场都是「宿主 acquire_fault branch=helper_gone

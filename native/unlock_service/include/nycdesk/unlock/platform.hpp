@@ -149,9 +149,13 @@ void AppendHelperLog(int session_id, std::string_view text);
 int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::string& password,
                        std::uint32_t timeout_ms);
 
-// 助手进程入口（同一个 exe 的 `helper --session N`）：从 stdin 读口令，在锁屏安全桌面上输入，
-// 轮询到解锁或超时。**任何情况下都不打印口令**。
-int RunUnlockHelper(int session_id);
+// 助手进程入口（同一个 exe 的 `helper --session N [--share-token <hex>]`）：从 stdin 读口令，
+// 在锁屏安全桌面上输入，轮询到解锁或超时。**任何情况下都不打印口令**。
+//
+// `share_token` 是当前锁屏共享的令牌：安全桌面上 DDA 是独占的（共享助手占着那一路），
+// PrintWindow/BitBlt 又拿不到合成内容，所以「这一屏长什么样」只能读共享助手写进共享内存的
+// 最后一帧。空 = 此刻没有共享，助手如实报 `probe=unavailable`。
+int RunUnlockHelper(int session_id, const std::string& share_token);
 
 // 助手只诊断不注入的入口（`helper --session N --diag`）：把现场证据打到 stdout 与
 // helper-<session>.log，退出码同 RunUnlockHelper 的语义（0 = 现在可以解锁）。

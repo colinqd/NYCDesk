@@ -27,6 +27,9 @@ add_library(nycdesk_unlock_core STATIC
   src/service_json.cpp
   # 锁屏画面共享的布局/尺寸/坐标映射：纯逻辑，助手与宿主同一份，MinGW 单测直接钉住。
   src/lock_share.cpp
+  # 凭据面停在口令框还是「密码不正确」错误态：纯逻辑（只吃像素缓冲），
+  # 所以「错误态必须先点掉」这条判据能在 MinGW 单测里钉住，不用真机锁屏。
+  src/credential_stage.cpp
   # 自动解锁（功能 2）的凭据文件格式：纯逻辑（DPAPI 与落盘在平台层）。
   src/auto_unlock.cpp
   # 安全桌面取画面的路径选择与亮度判据：纯逻辑，平台层只负责真正调用
@@ -69,6 +72,9 @@ if(WIN32)
     # 锁屏画面共享：服务端建共享段/事件并投放助手；助手在 Winlogon 桌面上采集与注入。
     src/lock_share_win.cpp
     src/lock_helper_win.cpp
+    # 解锁助手读共享帧：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏
+    # 长什么样」只能问共享助手已经写进共享内存的那一帧。
+    src/lock_share_reader_win.cpp
     # 宿主侧通道：把共享段包成 CaptureBackend + InputBackend（SessionControlBackend 直接返回它）。
     src/lock_screen_host_win.cpp
     # 自动解锁凭据的 DPAPI（机器域）+ 原子落盘：ctl（写）与宿主（读）共用这一份。
@@ -127,6 +133,7 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_inject_guard_test.cpp
   # 锁屏共享布局/几何/令牌：跨进程结构体尺寸与输入映射的纯逻辑判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_lock_share_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_credential_stage_test.cpp
   # 自动解锁凭据文件（功能 2）：开关/已学习/密文三者的同源判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
   # 安全桌面取画面的路径选择（PrintWindow vs BitBlt）与亮度判据。

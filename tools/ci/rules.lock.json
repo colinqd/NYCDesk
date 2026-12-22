@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "137d3bb0f7c28669",
-          "value": 28794,
-          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
+          "digest": "24e98473705e63f2",
+          "value": 28881,
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "abs_headroom": {
-          "digest": "9d6aa3d89c0171b9",
-          "value": 556,
-          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
+          "digest": "b98880883fd8d975",
+          "value": 389,
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0fb31657859678a6",
-          "value": 28238,
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "0635f2c538d9629d",
+          "value": 28492,
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "files": {
-          "digest": "7f9401303ba2dafb",
-          "value": 1348,
-          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
+          "digest": "9d551151d7152670",
+          "value": 1352,
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "48276b2cb290f33c",
-          "value": "1697191fee072d59daedda30c687d734e2c1d21d9dd53bb77c50c75814747f1d",
-          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
+          "digest": "df9a376b49fed930",
+          "value": "163fc8c1c836bf02135a356298dcf396e56de8f8af2473c073f914316faf086f",
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8d2624d7fc0a2479",
-          "value": 1919584,
-          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
+          "digest": "3d1fd278e7bf029b",
+          "value": 1925389,
+          "why": "rebase 到 main fd3167b79 后重签基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

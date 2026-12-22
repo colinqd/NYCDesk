@@ -45,6 +45,12 @@ constexpr double kMinCompositedLuma = 8.0;
 constexpr ULONGLONG kDupInitRetryMs = 1000;
 
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
+// 掀幕布之后等界面画完再点第二下：锁屏界面重绘是本地操作，600ms 够它把密码框画出来。
+constexpr DWORD kAdvanceSettleMs = 600;
+// 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
+constexpr ULONGLONG kKeepAliveMs = 60000;
+// 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
+constexpr double kStageLumaDelta = 8.0;
 constexpr DWORD kDesktopCheckEvery = 8;
 constexpr DWORD kLockCheckEvery = 16;
 constexpr ULONGLONG kBindTimeoutMs = 6000;
@@ -227,7 +233,28 @@ bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::ui
   return true;
 }
 
-void SendKey(std::uint16_t scan_code, bool down, bool extended) {
+// `SendInput` 的返回值是唯一能区分「系统拒收」与「窗口忽略」的证据。共享助手这条路
+// 一直把返回值丢掉了（`(void)::SendInput`），所以「用户手动打字能落地」这条成功路径
+// 从来没有留下过 ret —— 与解锁助手那条路（helper_win.cpp 的 `注入对照 path=unlock`）
+// 并排打出来，差异才看得见。
+struct SendTally {
+  UINT sent{0};
+  UINT count{0};
+  DWORD error{0};
+};
+
+void TallySend(UINT count, UINT sent, SendTally* tally) {
+  if (tally == nullptr) {
+    return;
+  }
+  tally->sent += sent;
+  tally->count += count;
+  if (sent != count) {
+    tally->error = ::GetLastError();
+  }
+}
+
+void SendKey(std::uint16_t scan_code, bool down, bool extended, SendTally* tally) {
   INPUT input{};
   input.type = INPUT_KEYBOARD;
   input.ki.wVk = 0;
@@ -239,10 +266,11 @@ void SendKey(std::uint16_t scan_code, bool down, bool extended) {
   if (!down) {
     input.ki.dwFlags |= KEYEVENTF_KEYUP;
   }
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  const UINT sent = ::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, sent, tally);
 }
 
-void SendText(const std::uint16_t* text, std::size_t units) {
+void SendText(const std::uint16_t* text, std::size_t units, SendTally* tally) {
   INPUT batch[32]{};
   UINT count = 0;
   for (std::size_t index = 0; index < units; ++index) {
@@ -254,16 +282,17 @@ void SendText(const std::uint16_t* text, std::size_t units) {
     batch[count].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
     ++count;
     if (count + 2 > 32) {
-      (void)::SendInput(count, batch, sizeof(INPUT));
+      TallySend(count, ::SendInput(count, batch, sizeof(INPUT)), tally);
       count = 0;
     }
   }
   if (count > 0) {
-    (void)::SendInput(count, batch, sizeof(INPUT));
+    TallySend(count, ::SendInput(count, batch, sizeof(INPUT)), tally);
   }
 }
 
-void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm) {
+void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm,
+                       SendTally* tally) {
   std::int32_t source_x = 0;
   std::int32_t source_y = 0;
   if (!IsOk(MapLockScreenPoint(x_norm, y_norm, share->header->width, share->header->height,
@@ -281,10 +310,10 @@ void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_n
   input.mi.dx = ToSendInputAbsolute(source_x, virtual_x, virtual_w);
   input.mi.dy = ToSendInputAbsolute(source_y, virtual_y, virtual_h);
   input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), tally);
 }
 
-void SendMouseButton(std::uint8_t button, bool down) {
+void SendMouseButton(std::uint8_t button, bool down, SendTally* tally) {
   INPUT input{};
   input.type = INPUT_MOUSE;
   switch (button) {
@@ -308,7 +337,7 @@ void SendMouseButton(std::uint8_t button, bool down) {
     default:
       return;
   }
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), tally);
 }
 
 // inject=false：这一批一条都不打出去，但**照旧推进尾指针**（丢掉，不是攒着以后补打）。
@@ -360,9 +389,61 @@ bool RevealCurtain() {
   return ::SendInput(5, inputs, sizeof(INPUT)) == 5;
 }
 
-void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
+// 把登录界面从「壁纸 + 时钟」推进到「密码框」那一屏。
+//
+// 2026-12-22 真机（321 四张截图）：掀幕布之后 `.7` 上只有壁纸 + 大时钟（v1），
+// **点一下**才出现头像 + 密码框（v2）；放置约 4 分钟又退回壁纸屏（v3），再点一下才回来（v4）。
+// 用户 09:14 早就说过「锁屏后先发送按钮切换到登录界面才好进行下一步」—— 我们当时只掀了
+// 幕布，没把界面推进到密码框那一屏。
+//
+// 为什么是「再点一次」而不是「点一次就够」：RevealCurtain 那一下被系统用来**掀幕布**了，
+// 同一下不会同时推进到密码框。所以掀完等它画完，再点一次。
+bool AdvanceToPasswordScreen(std::string* detail) {
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 1 || screen_h <= 1) {
+    if (detail != nullptr) {
+      *detail = "屏幕尺寸非法";
+    }
+    return false;
+  }
+  ::Sleep(kAdvanceSettleMs);
+  // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
+  INPUT inputs[3]{};
+  for (INPUT& input : inputs) {
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    input.mi.dx = 32767;
+    input.mi.dy = 32767;
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  const UINT sent = ::SendInput(3, inputs, sizeof(INPUT));
+  if (sent != 3 && detail != nullptr) {
+    // `ret=0 err=5` 的典型含义：本线程还绑在旧桌面上，而输入桌面已经切走了 ——
+    // 掀幕布那一下会让系统切桌面，所以推进必须放到**下一拍**（见调用点）。
+    *detail = "SendInput ret=" + std::to_string(sent) +
+              " err=" + std::to_string(::GetLastError());
+  }
+  return sent == 3;
+}
+
+// 抑制锁屏界面的空闲超时：Windows 在**无输入约 4 分钟**后退回壁纸 + 时钟那一屏。
+// 用**相对移动 0 位移**而不是点击：它重置空闲计时器，却不改变界面状态（不点按钮、
+// 光标也不动）—— 点击会误触，按键会进输入框，都不行。
+bool NudgeIdle() {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = MOUSEEVENTF_MOVE;
+  input.mi.dx = 0;
+  input.mi.dy = 0;
+  return ::SendInput(1, &input, sizeof(INPUT)) == 1;
+}
+
+void DrainInput(Share* share, bool inject, std::uint32_t* skipped, int session_id) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
+  SendTally tally;
   while (tail != head) {
     const LockInputRecord& record = share->ring[tail % share->header->input_capacity];
     if (!inject) {
@@ -376,10 +457,10 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
     switch (static_cast<LockInputKind>(record.kind)) {
       case LockInputKind::Key:
         SendKey(record.scan_code, (record.flags & kLockInputDown) != 0,
-                (record.flags & kLockInputExtended) != 0);
+                (record.flags & kLockInputExtended) != 0, &tally);
         break;
       case LockInputKind::MouseAbsolute:
-        SendMouseAbsolute(share, record.x_norm, record.y_norm);
+        SendMouseAbsolute(share, record.x_norm, record.y_norm, &tally);
         break;
       case LockInputKind::MouseRelative: {
         INPUT input{};
@@ -387,11 +468,11 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
         input.mi.dx = record.dx;
         input.mi.dy = record.dy;
         input.mi.dwFlags = MOUSEEVENTF_MOVE;
-        (void)::SendInput(1, &input, sizeof(INPUT));
+        TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), &tally);
         break;
       }
       case LockInputKind::MouseButton:
-        SendMouseButton(record.button, (record.flags & kLockInputDown) != 0);
+        SendMouseButton(record.button, (record.flags & kLockInputDown) != 0, &tally);
         break;
       case LockInputKind::MouseWheel: {
         INPUT input{};
@@ -399,13 +480,13 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
         input.mi.mouseData = static_cast<DWORD>(record.wheel);
         input.mi.dwFlags =
             (record.flags & kLockInputHorizontal) != 0 ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
-        (void)::SendInput(1, &input, sizeof(INPUT));
+        TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), &tally);
         break;
       }
       case LockInputKind::Text: {
         const std::size_t units =
             std::min<std::size_t>(record.text_len, kLockTextUnits);
-        SendText(record.text, units);
+        SendText(record.text, units, &tally);
         break;
       }
       default:
@@ -413,6 +494,12 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
     }
     ++tail;
     share->header->input_tail = tail;
+  }
+  // 一批一条：逐事件打会把日志淹掉，而「这一批系统收了几条」正是要对比的那个数。
+  if (tally.count > 0) {
+    LogHelper(session_id, "注入对照 path=share api=SendInput ret=" + std::to_string(tally.sent) +
+                              " err=" + std::to_string(tally.error) +
+                              " events=" + std::to_string(tally.count));
   }
 }
 
@@ -491,6 +578,13 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool first_frame_logged = false;
   bool logonui_children_logged = false;
   bool curtain_revealed = false;
+  // 幕布掀开之后要再点一次才能到密码框那一屏；这一拍只置位，下一拍（桌面跟随已经
+  // 把线程绑到新的输入桌面）才真正点。见 AdvanceToPasswordScreen 的调用点。
+  bool advance_pending = false;
+  // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
+  ULONGLONG last_keepalive_ms = 0;
+  std::uint32_t keepalive_ticks = 0;
+  double password_luma = 0.0;
   const ULONGLONG started_ms = ::GetTickCount64();
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
@@ -579,11 +673,43 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 掀幕布必须在**幕布所在的那个桌面**上做：2026-12-21 窗口 7g 在 Default 上掀成功
     // （用户确认看到登录界面），7h 挪到 Winlogon 上掀就等于掀了个看不见的桌面 ——
     // 切回 Default 时幕布还在。所以这里只在**非安全桌面**上掀，且只掀一次。
-    if (!curtain_revealed && !IsSecureDesktopName(bound_desktop)) {
-      curtain_revealed = true;
-      const bool revealed = RevealCurtain();
-      LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
-                                        " desktop=" + bound_desktop);
+    if (!curtain_revealed) {
+      if (!IsSecureDesktopName(bound_desktop)) {
+        curtain_revealed = true;
+        const bool revealed = RevealCurtain();
+        LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
+                                          " desktop=" + bound_desktop);
+        // 推进**不能**在同一拍做：掀幕布那一下会让系统把输入桌面切走，而本线程还绑在
+        // 旧桌面上，紧接着的 SendInput 必然失败 —— 2026-12-22 五个窗口里
+        // `凭据面推进 ok=0` 五次全中，就是这个形态。放到下一拍，等桌面跟随把线程
+        // 绑到新的输入桌面之后再做。
+        advance_pending = true;
+      } else {
+        // 服务在锁屏态重启（2026-12-22 D5 现场：09:21 重启 → 09:22 新助手起来，
+        // 再也没打过「幕布已掀」，`.7` 冻在 4 分钟前的旧帧）。
+        //
+        // 原因不是「没有锁屏事件」—— 这个循环本来就是每拍判一次，不是事件驱动。
+        // 真正的原因是**输入桌面已经是安全桌面**：上一轮助手已经把幕布掀开、登录界面
+        // 就在眼前，于是 `!IsSecureDesktopName` 永远不成立，`curtain_revealed` 永远是
+        // false，后面「推进密码框」与「抑制空闲」两段都不会跑。
+        //
+        // 所以这里必须把它当成「已掀」：幕布确实已经开了，缺的只是把界面推到密码框那一屏。
+        curtain_revealed = true;
+        LogHelper(options.session_id,
+                  std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop);
+        advance_pending = true;
+      }
+    }
+    // 推进到密码框那一屏：等桌面跟随把线程绑到当前输入桌面之后再做（见上面 advance_pending）。
+    if (advance_pending) {
+      std::string advance_detail;
+      const bool advanced = AdvanceToPasswordScreen(&advance_detail);
+      LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
+                                        " stage=password desktop=" + bound_desktop +
+                                        (advanced ? std::string()
+                                                  : " 推进失败原因=" + advance_detail));
+      advance_pending = false;
+      last_keepalive_ms = ::GetTickCount64();
     }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
@@ -600,7 +726,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 这一批画面输入就整批丢掉（不排队、不交错）。这是 NYCD-316/320 人审留下的
     // 唯一一条真实交错路径。
     const bool can_inject = input_slot.TryAcquire();
-    DrainInput(&share, can_inject, &skipped_inputs);
+    DrainInput(&share, can_inject, &skipped_inputs, options.session_id);
     if (can_inject) {
       input_slot.Release();
     }
@@ -734,6 +860,50 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       frame_y = rel_y * static_cast<std::int32_t>(capture_h) /
                 static_cast<std::int32_t>(options.target.height);
       ::DrawIconEx(memory_dc, frame_x, frame_y, cursor.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+    }
+    // 锁屏界面的「保持」：Windows 在无输入约 4 分钟后退回壁纸 + 时钟那一屏
+    // （2026-12-22 真机 v1→v2→v3→v4）。每 60 秒发一次**相对移动 0 位移**重置空闲计时器；
+    // 同时用整屏亮度判断界面有没有已经退回 —— 退回了就再点一次推进。
+    //
+    // 为什么亮度能当判据：密码框那一屏有头像 + 输入框 + 按钮，与纯壁纸 + 时钟的整屏平均
+    // 亮度差远超 8。日志里同时打 luma 与基线，判据错了能一眼看出来并改阈值。
+    if (curtain_revealed && now - last_keepalive_ms >= kKeepAliveMs) {
+      last_keepalive_ms = now;
+      ++keepalive_ticks;
+      const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
+      const std::size_t total = static_cast<std::size_t>(capture_w) * capture_h;
+      const std::size_t step = total > 4096 ? total / 4096 : 1;
+      unsigned long long sum = 0;
+      std::size_t samples = 0;
+      for (std::size_t index = 0; index < total; index += step) {
+        const std::uint32_t pixel = pixels[index];
+        sum += ((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu);
+        ++samples;
+      }
+      const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
+      if (password_luma <= 0.0) {
+        password_luma = luma;  // 第一拍当基线：此时刚推进过，界面在密码框那一屏
+      }
+      const KeepAliveDecision decision =
+          DecideKeepAlive(now, last_keepalive_ms, luma, password_luma, kKeepAliveMs, kStageLumaDelta);
+      if (decision.set_baseline) {
+        password_luma = luma;
+      }
+      const bool reverted = decision.re_advance;
+      const bool nudged = decision.nudge && NudgeIdle();
+      std::string reverted_detail;
+      if (reverted) {
+        (void)AdvanceToPasswordScreen(&reverted_detail);
+      }
+      char line[192];
+      std::snprintf(line, sizeof(line),
+                    "凭据面保持 tick=%u stage=%s luma=%.1f base=%.1f nudge=%d%s",
+                    keepalive_ticks, reverted ? "curtain" : "password", luma, password_luma,
+                    nudged ? 1 : 0,
+                    reverted ? (reverted_detail.empty() ? " 已重新推进"
+                                                       : (" 重新推进失败 " + reverted_detail).c_str())
+                             : "");
+      LogHelper(options.session_id, line);
     }
     (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
   }

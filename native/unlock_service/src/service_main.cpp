@@ -140,8 +140,9 @@ int main(int argc, char** argv) {
     case ControlCommand::Helper: {
       // 口令从 stdin 来，**不在 argv 里**：进程列表对同机所有用户可见，
       // 一个出现在命令行里的口令等于公开。
-      return request.unlock_probe ? RunUnlockProbe(request.session_id)
-                                : RunUnlockHelper(request.session_id);
+      return request.unlock_probe
+                 ? RunUnlockProbe(request.session_id)
+                 : RunUnlockHelper(request.session_id, request.lock_token);
     }
     case ControlCommand::LockScreenHelper: {
       LockScreenHelperOptions options;
