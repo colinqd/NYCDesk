@@ -216,6 +216,9 @@ struct LockEvidence {
   bool desktop_secure{false};
   bool logonui_known{false};
   bool logonui_alive{false};
+  // 系统里 LogonUI 的 pid（0 = 没有）。`logonui_known` 是「能不能判它属于本会话」，
+  // 非提权宿主判不了归属，但**看得到这个进程存在** —— 这两件事必须分开。
+  DWORD logonui_pid{0};
   bool wts_known{false};
   bool wts_locked{false};
 };
@@ -253,6 +256,7 @@ LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
 
   // LogonUI 属于哪个会话：SYSTEM 侧（服务/助手）能判，非提权宿主判不了 —— 那时它是「不知道」。
   if (listed && pids.logonui != 0) {
+    evidence.logonui_pid = pids.logonui;
     DWORD owner = 0xFFFFFFFFu;
     if (::ProcessIdToSessionId(pids.logonui, &owner) != FALSE) {
       evidence.logonui_known = true;
@@ -357,8 +361,20 @@ SessionLockState QuerySessionLock(int session_id, std::string* detail) {
   // 「没锁」要有**本会话**的否定证据。注意：输入桌面不是 Winlogon **不**算（时钟锁屏就是
   // Default），枚举里没有 LogonUI 只在「枚举完整」时才算 —— 两者都已在 GatherLockEvidence 里
   // 标成 known=false。
-  if ((evidence.foreground_known && !evidence.foreground_lock_screen) ||
-      (evidence.logonui_known && !evidence.logonui_alive)) {
+  // 解锁的否定证据**只能**来自「能确定 LogonUI 的会话归属且它不在」。
+  //
+  // 2026-12-22 回归：锁屏时前台窗口属于 Default 桌面上的残留窗口（实测
+  // `foreground_pid=26980`，而 `logonui_pid=19436` 就在跑），于是
+  // 「前台不是锁屏界面」把锁着的机器判成解锁 —— 宿主拆掉共享、把用户留在黑屏上。
+  if (evidence.logonui_known && !evidence.logonui_alive) {
+    return SessionLockState::Unlocked;
+  }
+  // 归属判不出来、但系统里确实有 LogonUI 进程：保守判「锁着」。
+  // 判错方向的代价不对称 —— 误判「锁着」只是多留一会儿共享，误判「解锁」会拆掉画面。
+  if (!evidence.logonui_known && evidence.logonui_pid != 0) {
+    return SessionLockState::Locked;
+  }
+  if (evidence.foreground_known && !evidence.foreground_lock_screen) {
     return SessionLockState::Unlocked;
   }
   // 三条现场事实都判不出来时才用 WTS 的会话锁标志兜底。**只兜底、不覆盖**：
