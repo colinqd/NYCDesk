@@ -239,6 +239,7 @@ TEST(unlock_lock_share_desktop_follow_rebinds_instead_of_exiting) {
 // 会把「这一拍没等到」升级成「共享断了」。
 TEST(unlock_lock_share_helper_liveness_needs_heartbeat) {
   using nycdesk::unlock::DecideHelperLiveness;
+using nycdesk::unlock::HelperHeartbeatAlive;
   using nycdesk::unlock::HelperLiveness;
   constexpr std::uint64_t kWindow = 1500;
   // capture_alive 为真：活着，不看心跳。
@@ -325,3 +326,30 @@ TEST(unlock_lock_share_keepalive_nudges_on_interval) {
 }
 
 #endif  // _WIN32
+
+// 共享刚起来时不能拿 header 里的旧心跳判死。
+//
+// 红证（2026-12-22 17:10 真机）：`lock_screen share=on` 与
+// `lock_screen share=stale reason=helper_heartbeat` 落在**同一毫秒**，然后 `share=off`、
+// 3 秒后重建、再判死 —— 用户看到的是「锁上后主控端没有反应」。
+// 根因：共享段是复用的，header 里还留着**上一个助手**的心跳，`now - heartbeat` 早就超窗。
+TEST(unlock_lock_share_helper_heartbeat_grace) {
+  constexpr std::uint64_t kGrace = 5000;
+  constexpr std::uint64_t kWindow = 1500;
+  const std::uint64_t now = 1000000;
+
+  // 刚起来（age=0）+ 旧心跳（now-60000）：宽限期内一律当活着。
+  CHECK(HelperHeartbeatAlive(now - 60000, now, /*share_age_ms=*/0, kGrace, kWindow));
+  CHECK(HelperHeartbeatAlive(now - 60000, now, /*share_age_ms=*/kGrace, kGrace, kWindow));
+
+  // 过了宽限期，旧心跳就该判死 —— 否则「助手真的死了」永远发现不了。
+  CHECK(!HelperHeartbeatAlive(now - 60000, now, /*share_age_ms=*/kGrace + 1, kGrace, kWindow));
+
+  // 宽限期之后心跳是新的：活着。
+  CHECK(HelperHeartbeatAlive(now - 100, now, kGrace + 1, kGrace, kWindow));
+  // 宽限期之后心跳刚好超窗：死了。
+  CHECK(!HelperHeartbeatAlive(now - (kWindow + 1), now, kGrace + 1, kGrace, kWindow));
+
+  // 老助手不写心跳（0）：不参与这条判据，别误杀。
+  CHECK(HelperHeartbeatAlive(0, now, kGrace + 1, kGrace, kWindow));
+}

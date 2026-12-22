@@ -57,6 +57,22 @@ bool AcceptCompositedFrame(bool capture_ok, double luma, double min_luma) noexce
 double MeasureFrameLuma(const std::uint32_t* pixels, std::size_t width, std::size_t height,
                         std::size_t max_samples) noexcept;
 
+// 一帧的标准差（0..255）。与 `MeasureFrameLuma` 同一套抽样口径。
+//
+// 为什么需要它：均值判不出「纯黑」与「暗但有内容」。2026-12-22 现场两张 `unlock_pre`
+// 的均值是 16.05 与 0.02，标准差是 27.33 与 2.09 —— 均值差 16 看着像「暗一点」，
+// 标准差差 13 倍才是「一张有内容、一张纯黑」。
+double MeasureFrameSpread(const std::uint32_t* pixels, std::size_t width, std::size_t height,
+                          std::size_t max_samples) noexcept;
+
+// 这一帧能不能当**判据的基线**。
+//
+// 不能当基线时，任何「前后两帧比像素」的结论都是假的：两张纯黑图比出来 `changed_px=0`，
+// 于是「字符没进框」与「我根本没采到画面」在日志里长得一模一样。2026-12-22 15:59 的
+// `landed=0 changed_px=0 probe=1` 就是这一类 —— 那一帧的 spread 只有 2.09。
+bool FrameUsableAsBaseline(const std::uint32_t* pixels, std::size_t width, std::size_t height,
+                           double min_spread) noexcept;
+
 // 稳定机读名（写进日志，运维 grep 用）：bitblt / printwindow / desktop_dup。
 const char* SecureCapturePathName(SecureCapturePath path) noexcept;
 

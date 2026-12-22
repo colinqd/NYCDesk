@@ -39,6 +39,8 @@
 
 #include <windows.h>
 
+#include <atomic>
+
 // objbase.h 必须在 uiautomationclient.h 之前：后者用 `interface` 与 `MIDL_INTERFACE`
 // 声明 IUIAutomation*，而 `interface` 这个宏由 objbase.h/combaseapi.h 提供。
 // 本工程定义了 WIN32_LEAN_AND_MEAN，windows.h 不会替我们带进来 —— MSVC 下缺它会在
@@ -216,6 +218,9 @@ struct LockEvidence {
   bool desktop_secure{false};
   bool logonui_known{false};
   bool logonui_alive{false};
+  // 系统里 LogonUI 的 pid（0 = 没有）。`logonui_known` 是「能不能判它属于本会话」，
+  // 非提权宿主判不了归属，但**看得到这个进程存在** —— 这两件事必须分开。
+  DWORD logonui_pid{0};
   bool wts_known{false};
   bool wts_locked{false};
 };
@@ -253,6 +258,7 @@ LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
 
   // LogonUI 属于哪个会话：SYSTEM 侧（服务/助手）能判，非提权宿主判不了 —— 那时它是「不知道」。
   if (listed && pids.logonui != 0) {
+    evidence.logonui_pid = pids.logonui;
     DWORD owner = 0xFFFFFFFFu;
     if (::ProcessIdToSessionId(pids.logonui, &owner) != FALSE) {
       evidence.logonui_known = true;
@@ -357,8 +363,20 @@ SessionLockState QuerySessionLock(int session_id, std::string* detail) {
   // 「没锁」要有**本会话**的否定证据。注意：输入桌面不是 Winlogon **不**算（时钟锁屏就是
   // Default），枚举里没有 LogonUI 只在「枚举完整」时才算 —— 两者都已在 GatherLockEvidence 里
   // 标成 known=false。
-  if ((evidence.foreground_known && !evidence.foreground_lock_screen) ||
-      (evidence.logonui_known && !evidence.logonui_alive)) {
+  // 解锁的否定证据**只能**来自「能确定 LogonUI 的会话归属且它不在」。
+  //
+  // 2026-12-22 回归：锁屏时前台窗口属于 Default 桌面上的残留窗口（实测
+  // `foreground_pid=26980`，而 `logonui_pid=19436` 就在跑），于是
+  // 「前台不是锁屏界面」把锁着的机器判成解锁 —— 宿主拆掉共享、把用户留在黑屏上。
+  if (evidence.logonui_known && !evidence.logonui_alive) {
+    return SessionLockState::Unlocked;
+  }
+  // 归属判不出来、但系统里确实有 LogonUI 进程：保守判「锁着」。
+  // 判错方向的代价不对称 —— 误判「锁着」只是多留一会儿共享，误判「解锁」会拆掉画面。
+  if (!evidence.logonui_known && evidence.logonui_pid != 0) {
+    return SessionLockState::Locked;
+  }
+  if (evidence.foreground_known && !evidence.foreground_lock_screen) {
     return SessionLockState::Unlocked;
   }
   // 三条现场事实都判不出来时才用 WTS 的会话锁标志兜底。**只兜底、不覆盖**：
@@ -827,21 +845,46 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
   return secure;
 }
 
-bool RestoreDefaultDesktop(std::string* detail) {
-  const HDESK desktop = ::OpenDesktopW(L"Default", 0, FALSE, kDesktopAllAccess);
+bool RestoreDefaultDesktop(std::string* detail, std::uint32_t* os_error) {
+  // 显式要 DESKTOP_SWITCHDESKTOP：`kDesktopAllAccess` 里有没有这一位不该靠猜，
+  // 而 `SwitchDesktop` 失败时给的错误码可能是上一步残留（2026-12-22 现场 win32=183
+  // 就是 `child_enum` 留下的 ERROR_ALREADY_EXISTS，不是 SwitchDesktop 自己的错）。
+  ::SetLastError(0);
+  const HDESK desktop =
+      ::OpenDesktopW(L"Default", 0, FALSE, DESKTOP_SWITCHDESKTOP | DESKTOP_READOBJECTS);
   if (desktop == nullptr) {
     if (detail != nullptr) {
       *detail = detail::Win32Text("OpenDesktop(Default) 失败", ::GetLastError());
     }
     return false;
   }
+  ::SetLastError(0);
   const bool switched = ::SwitchDesktop(desktop) != FALSE;
-  if (!switched && detail != nullptr) {
-    *detail = detail::Win32Text("SwitchDesktop(Default) 失败", ::GetLastError());
-  }
+  const DWORD error = switched ? 0 : ::GetLastError();
   ::CloseDesktop(desktop);
+  if (os_error != nullptr) {
+    *os_error = static_cast<std::uint32_t>(error);
+  }
+  if (!switched && detail != nullptr) {
+    *detail = detail::Win32Text("SwitchDesktop(Default) 失败", error);
+  }
   return switched;
 }
+
+// 看门狗的上膛截止时刻（GetTickCount64 口径，0 = 没上膛）。
+// 进程级：宿主只有一条会话线程会发起解锁，读的一方是看门狗线程，原子量足够。
+std::atomic<std::uint64_t> g_desktop_restore_deadline_ms{0};
+
+void ArmDesktopRestore(std::uint32_t window_ms) {
+  g_desktop_restore_deadline_ms.store(::GetTickCount64() + window_ms);
+}
+
+bool DesktopRestoreArmed() {
+  const std::uint64_t deadline = g_desktop_restore_deadline_ms.load();
+  return deadline != 0 && ::GetTickCount64() < deadline;
+}
+
+void DisarmDesktopRestore() { g_desktop_restore_deadline_ms.store(0); }
 
 void AppendHelperLog(int session_id, std::string_view text) {
   // 为什么落盘：`OutputDebugStringA` 只在**调试器所在的会话**能抓到，服务投放进来的助手

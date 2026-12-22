@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "84b26d7d9204cbf5",
-          "value": 29034,
-          "why": "NYCD-328 阶段四：文件通道心跳修复（零长帧=保活 + 客户端自发心跳）与两条判据用例，dup 基线随新增代码重签"
+          "digest": "aeb0b383e92a0f25",
+          "value": 29086,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "abs_headroom": {
-          "digest": "556d7dc3a1153563",
-          "value": 333,
-          "why": "NYCD-328 阶段四：文件通道心跳修复（零长帧=保活 + 客户端自发心跳）与两条判据用例，dup 基线随新增代码重签"
+          "digest": "835d5e8314340ab8",
+          "value": 232,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "4c52a23743ca06b0",
-          "value": 28701,
-          "why": "NYCD-328 阶段四：文件通道心跳修复（零长帧=保活 + 客户端自发心跳）与两条判据用例，dup 基线随新增代码重签"
+          "digest": "576f3bd7090a543a",
+          "value": 28854,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "files": {
-          "digest": "52558cb584c322ce",
-          "value": 1363,
-          "why": "NYCD-328 阶段四：文件通道心跳修复（零长帧=保活 + 客户端自发心跳）与两条判据用例，dup 基线随新增代码重签"
+          "digest": "50e9a8665b62c8d6",
+          "value": 1364,
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f36bf28d33b92d56",
-          "value": "e4b40b69e21f33e160bfe65a05452ab0b0f4461cc99d54367c14e0bbae667fed",
-          "why": "NYCD-328 阶段四：文件通道心跳修复 + 两条判据用例；detekt/ktlint 修完重签"
+          "digest": "24abd775b5848a0e",
+          "value": "99c83608b7fcaffdd3b1df636a1a0db6b4fdf508c788513cc00d77df2026aa87",
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9fc3ca8c49aee5ef",
-          "value": 1935607,
-          "why": "NYCD-328 阶段四：文件通道心跳修复 + 两条判据用例；detekt/ktlint 修完重签"
+          "digest": "204f119dd4c7625e",
+          "value": 1939038,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -15,7 +15,9 @@ namespace {
 
 using nycdesk::unlock::AcceptCompositedFrame;
 using nycdesk::unlock::ChooseSecureCapturePath;
+using nycdesk::unlock::FrameUsableAsBaseline;
 using nycdesk::unlock::MeasureFrameLuma;
+using nycdesk::unlock::MeasureFrameSpread;
 using nycdesk::unlock::SecureCapturePath;
 using nycdesk::unlock::SecureCapturePathName;
 
@@ -71,4 +73,30 @@ TEST(unlock_secure_capture_measures_luma) {
   CHECK(MeasureFrameLuma(white.data(), 64, 64, 16) > 254.9);
   // 空输入不崩，返回 0。
   CHECK(MeasureFrameLuma(nullptr, 0, 0, 4096) < 0.001);
+}
+
+// 纯黑帧不能当「前后两帧比像素」的基线。
+//
+// 红证（2026-12-22 15:59 真机）：`口令注入 path=scancode landed=0 changed_px=0 probe=1`
+// 看起来是「字符没进框」，而那一帧 `unlock_pre` 的 spread 只有 2.09 —— 两张黑图比出来
+// 当然是 0。同一台机器 15:17 成功那次 spread=27.33、changed_px=413。
+// 所以判据必须是「基线有内容」，否则 `landed=0` 是个假结论。
+TEST(unlock_secure_capture_rejects_black_baseline) {
+  // 纯黑：spread=0，不能当基线。
+  std::vector<std::uint32_t> black(64 * 64, 0xFF000000u);
+  CHECK(MeasureFrameSpread(black.data(), 64, 64, 4096) == 0.0);
+  CHECK(!FrameUsableAsBaseline(black.data(), 64, 64, 3.0));
+
+  // 有内容：左半黑右半白，spread 很大，能当基线。
+  std::vector<std::uint32_t> split(64 * 64, 0xFF000000u);
+  for (std::size_t y = 0; y < 64; ++y) {
+    for (std::size_t x = 32; x < 64; ++x) {
+      split[y * 64 + x] = 0xFFFFFFFFu;
+    }
+  }
+  CHECK(MeasureFrameSpread(split.data(), 64, 64, 4096) > 100.0);
+  CHECK(FrameUsableAsBaseline(split.data(), 64, 64, 3.0));
+
+  // 空缓冲：一律不可用（不能因为「没数据」就当成「有内容」）。
+  CHECK(!FrameUsableAsBaseline(nullptr, 0, 0, 3.0));
 }

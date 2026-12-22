@@ -28,6 +28,7 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -47,6 +48,19 @@ constexpr ULONGLONG kDupInitRetryMs = 1000;
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 // 掀幕布之后等界面画完再点第二下：锁屏界面重绘是本地操作，600ms 够它把密码框画出来。
 constexpr DWORD kAdvanceSettleMs = 600;
+// 推进之前等「线程桌面 == 输入桌面」的上限。`SendInput` 的 `ERROR_ACCESS_DENIED` 只有这一个含义。
+constexpr DWORD kAdvanceBindWaitMs = 2000;
+// 推进失败后的重试间隔与次数上限：失败一次就放弃会让界面永远停在壁纸屏
+// （2026-12-22 11:24 现场：`ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上）。
+constexpr DWORD kAdvanceRetryMs = 500;
+constexpr std::uint32_t kAdvanceMaxAttempts = 20;
+// 全黑帧判据：标准差低于这个值就是「整屏一个颜色」。真实锁屏（头像 + 文字 + 按钮）
+// 实测标准差在 20 以上，全黑帧接近 0 —— 两者差一个数量级，不会混。
+constexpr double kBlackFrameSpread = 3.0;
+// 连续多少拍全黑才判定「这条采集路真的拿不到内容」：单拍可能是切换瞬间。
+constexpr std::uint32_t kBlackFrameLimit = 10;
+// 静止画面下强制发帧的间隔（见 PublishFrame 的 force）。
+constexpr ULONGLONG kForcePublishMs = 2000;
 // 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
@@ -209,7 +223,13 @@ void FillHeader(Share* share, const LockScreenStart& target, std::uint32_t width
   header->heartbeat_ms = ::GetTickCount64();
 }
 
-bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::uint32_t height) {
+// `force` = 这一帧即使和上一帧一模一样也要发。
+//
+// 为什么需要：静止画面是**正常使用的主场景**（看文档、视频暂停、不动的网页），
+// 而宿主的关键帧要等下一帧提交时才被消费 —— 不产帧，关键帧就永远挂着，
+// 主控端一直停在「等待远端 H.264 画面」。所以每 2 秒至少发一帧。
+bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::uint32_t height,
+                  bool force = false) {
   LockShareLayout layout{};
   if (!IsOk(ComputeLockShareLayout(share->max_width, share->max_height, &layout))) {
     return false;
@@ -220,7 +240,7 @@ bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::ui
   }
   const std::uint32_t latest = share->header->latest_index;
   const std::uint64_t seq = share->header->frame_seq;
-  if (seq != 0 && latest < kLockFrameBuffers &&
+  if (!force && seq != 0 && latest < kLockFrameBuffers &&
       std::memcmp(pixels, share->frames + layout.frame_bytes * latest, bytes) == 0) {
     return false;  // 画面没变：不产生新帧，宿主那边按「静止」处理
   }
@@ -359,6 +379,61 @@ int CountVisibleWindows() {
   return count;
 }
 
+// 一帧的亮度均值与标准差（子采样 4096 点）。
+//
+// 为什么不能只看均值：锁屏本身就是暗的 —— `luma=15.9` 在「能看到密码框」和「全黑」
+// 两种情况下都出现过（2026-12-22 12:15 好、12:2x 坏，同一个值）。而全黑帧的**标准差
+// 接近 0**，真实锁屏有头像、文字、按钮，标准差明显大于 0。
+struct FrameStats {
+  double mean{0.0};
+  double spread{0.0};
+};
+
+FrameStats MeasureFrameStats(const std::uint32_t* pixels, std::uint32_t width,
+                             std::uint32_t height) {
+  FrameStats stats;
+  if (pixels == nullptr || width == 0 || height == 0) {
+    return stats;
+  }
+  const std::size_t total = static_cast<std::size_t>(width) * height;
+  const std::size_t step = total > 4096 ? total / 4096 : 1;
+  double sum = 0.0;
+  double sum_sq = 0.0;
+  std::size_t samples = 0;
+  for (std::size_t index = 0; index < total; index += step) {
+    const std::uint32_t pixel = pixels[index];
+    const double luma =
+        (((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu)) / 3.0;
+    sum += luma;
+    sum_sq += luma * luma;
+    ++samples;
+  }
+  if (samples == 0) {
+    return stats;
+  }
+  stats.mean = sum / samples;
+  const double variance = sum_sq / samples - stats.mean * stats.mean;
+  stats.spread = variance > 0.0 ? std::sqrt(variance) : 0.0;
+  return stats;
+}
+
+// 一个桌面句柄的名字（`GetUserObjectInformation(UOI_NAME)`）。空 = 读不到。
+std::string DesktopNameOf(HDESK desktop) {
+  if (desktop == nullptr) {
+    return std::string();
+  }
+  wchar_t buffer[128] = L"";
+  DWORD needed = 0;
+  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
+    return std::string();
+  }
+  std::string name;
+  for (const wchar_t* p = buffer; *p != 0; ++p) {
+    name.push_back(*p < 128 ? static_cast<char>(*p) : '?');
+  }
+  return name;
+}
+
 // 掀幕布：锁屏先显示壁纸幕布，点一下/按个键才露出登录界面。
 //
 // 用户 2026-12-21 的产品要求：「锁屏后，先发送按钮切换到登录界面才好进行下一步。」
@@ -408,6 +483,23 @@ bool AdvanceToPasswordScreen(std::string* detail) {
     return false;
   }
   ::Sleep(kAdvanceSettleMs);
+  // 等线程真的绑到**当前输入桌面**再点。`SendInput` 返回 0 + `ERROR_ACCESS_DENIED` 的
+  // 唯一含义就是「本线程的桌面不是输入桌面」—— 2026-12-22 实测同一台机器一次成一次败
+  // （11:22:22 `ok=1`、11:24:21 `ok=0 err=5`），固定等一拍不够，必须轮询确认。
+  const ULONGLONG bind_deadline = ::GetTickCount64() + kAdvanceBindWaitMs;
+  while (::GetTickCount64() < bind_deadline) {
+    const std::string thread_desktop =
+        DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+    HDESK input = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    const std::string input_desktop = DesktopNameOf(input);
+    if (input != nullptr) {
+      ::CloseDesktop(input);
+    }
+    if (!thread_desktop.empty() && thread_desktop == input_desktop) {
+      break;
+    }
+    ::Sleep(50);
+  }
   // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
   INPUT inputs[3]{};
   for (INPUT& input : inputs) {
@@ -581,6 +673,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   // 幕布掀开之后要再点一次才能到密码框那一屏；这一拍只置位，下一拍（桌面跟随已经
   // 把线程绑到新的输入桌面）才真正点。见 AdvanceToPasswordScreen 的调用点。
   bool advance_pending = false;
+  std::uint32_t advance_attempts = 0;
+  std::uint32_t black_frames = 0;
+  ULONGLONG last_publish_ms = 0;
+  ULONGLONG advance_retry_at_ms = 0;
   // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
   ULONGLONG last_keepalive_ms = 0;
   std::uint32_t keepalive_ticks = 0;
@@ -701,14 +797,24 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       }
     }
     // 推进到密码框那一屏：等桌面跟随把线程绑到当前输入桌面之后再做（见上面 advance_pending）。
-    if (advance_pending) {
+    // **失败要重试**：失败一次就放弃会让界面永远停在壁纸屏 —— 2026-12-22 11:24 现场
+    // `ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上，而 keepalive 的
+    // `re_advance` 又因为亮度基线就是壁纸而永不触发。
+    if (advance_pending && now >= advance_retry_at_ms) {
       std::string advance_detail;
       const bool advanced = AdvanceToPasswordScreen(&advance_detail);
+      ++advance_attempts;
       LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
                                         " stage=password desktop=" + bound_desktop +
+                                        " attempt=" + std::to_string(advance_attempts) +
                                         (advanced ? std::string()
                                                   : " 推进失败原因=" + advance_detail));
-      advance_pending = false;
+      if (advanced || advance_attempts >= kAdvanceMaxAttempts) {
+        advance_pending = false;
+        advance_attempts = 0;
+      } else {
+        advance_retry_at_ms = now + kAdvanceRetryMs;
+      }
       last_keepalive_ms = ::GetTickCount64();
     }
     if (!announced_ready) {
@@ -795,15 +901,24 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                                            : SecureCapturePath::kBitBlt;
       }
     }
+    // PrintWindow 到底试没试、试出来多黑：`used` 在下面会被改写成 kBitBlt，所以
+    // `capture_path=bitblt` 同时代表「没有窗口可画」和「画了但太黑被拒」两种完全不同的
+    // 现场。2026-12-22 17:15 的 `spread_max=0.000000` 就卡在这个歧义上 —— 分不清
+    // 「LogonUI 没渲染」与「PrintWindow 拿不到内容」。-1 表示这一拍没试。
+    double printwindow_luma = -1.0;
     if (!captured && used == SecureCapturePath::kPrintWindow && fullscreen_window != nullptr) {
       // PW_RENDERFULLCONTENT：让窗口自己把 DWM 重定向 surface 画进 DC（Win8.1+）。
       constexpr DWORD kRenderFullContent = 0x2;
       if (::PrintWindow(fullscreen_window, memory_dc, kRenderFullContent) != FALSE) {
-        const double luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
-                                             capture_w, capture_h, 4096);
-        captured = AcceptCompositedFrame(true, luma, kMinCompositedLuma);
+        printwindow_luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
+                                            capture_w, capture_h, 4096);
+        captured = AcceptCompositedFrame(true, printwindow_luma, kMinCompositedLuma);
       }
     }
+    // 安全桌面上 BitBlt 出的是黑图，但**黑图也是图** —— 它是唯一能出帧的那一档
+    // （WGC/DDA 在安全桌面上 `DuplicateOutput` 直接失败）。删掉它等于把「采到黑图」
+    // 换成「永远等不到帧」，助手会卡在等首帧上（2026-12-22 14:42 现场：推进之后
+    // 5 分钟零输出）。所以这一档保留，改的是**判据**：安全桌面上不因全黑重建/退出。
     if (!captured) {
       used = SecureCapturePath::kBitBlt;
       // 源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
@@ -838,9 +953,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
       char line[256];
       std::snprintf(line, sizeof(line),
-                    "首帧 capture_path=%s luma=%.1f frame=%ux%u dc=%dx%d screen=%dx%d "
-                    "visible_windows=%d",
-                    SecureCapturePathName(used), luma, capture_w, capture_h,
+                    "首帧 capture_path=%s luma=%.1f spread=%.1f printwindow_luma=%.1f "
+                    "frame=%ux%u dc=%dx%d screen=%dx%d visible_windows=%d",
+                    SecureCapturePathName(used), luma, printwindow_luma,
+                    MeasureFrameStats(pixels, capture_w, capture_h).spread, capture_w, capture_h,
                     ::GetDeviceCaps(screen_dc, HORZRES), ::GetDeviceCaps(screen_dc, VERTRES),
                     ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN),
                     CountVisibleWindows());
@@ -905,7 +1021,30 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                              : "");
       LogHelper(options.session_id, line);
     }
-    (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
+    // 全黑帧判据：均值判不出来（锁屏本来就暗），标准差能 —— 全黑帧接近 0。
+    // 连续 N 拍全黑就退出，让宿主 `share=stale` → 重建（换一条采集路）。
+    const FrameStats stats =
+        MeasureFrameStats(static_cast<const std::uint32_t*>(dib_pixels), capture_w, capture_h);
+    // 全黑判据只在**普通桌面**上生效：安全桌面上 BitBlt 必然全黑，那是采集路径的
+    // 固有属性，不是故障。在这里判它会变成「采到黑图 → 判故障 → 重建 → 还是黑图」的死循环。
+    if (stats.spread < kBlackFrameSpread && !IsSecureDesktopName(bound_desktop)) {
+      ++black_frames;
+      if (black_frames >= kBlackFrameLimit) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "画面全黑 capture_path=%s mean=%.1f spread=%.1f 连续=%u 退出让宿主重建",
+                      SecureCapturePathName(used), stats.mean, stats.spread, black_frames);
+        LogHelper(options.session_id, line);
+        break;
+      }
+    } else {
+      black_frames = 0;
+    }
+    // 每 2 秒至少发一帧：静止画面下宿主的关键帧永远等不到可挂的帧（见 PublishFrame 的 force）。
+    const bool force_publish = now - last_publish_ms >= kForcePublishMs;
+    if (PublishFrame(&share, dib_pixels, capture_w, capture_h, force_publish)) {
+      last_publish_ms = now;
+    }
   }
 
   if (skipped_inputs > 0) {

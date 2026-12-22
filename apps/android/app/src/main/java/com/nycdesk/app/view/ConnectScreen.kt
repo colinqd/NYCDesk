@@ -26,6 +26,16 @@ object ConnectScreen {
         SIGNALING("信令服务器", "经服务器找到对方"),
     }
 
+    /**
+     * 从实例状态里取回连接方式：取不到（首次创建、旧版本没存、名字对不上）就用 [fallback]。
+     *
+     * 为什么需要它：Activity 被系统重建（旋转、深色模式、后台被回收后回来）时，`selectedMode`
+     * 这个字段会退回声明时的默认值。不恢复的话「直连模式下旋转一下」就变成信令 —— 与
+     * 「重建时又跑一遍 intent 预填」是同一个病：**重建不该改变用户的选择**。
+     */
+    fun modeFrom(saved: String?, fallback: Mode): Mode =
+        Mode.values().firstOrNull { it.name == saved } ?: fallback
+
     /** 各方式需要的字段。顺序就是界面上的顺序。 */
     enum class Field(val label: String, val hint: String) {
         PEER_ADDRESS("被控端地址", "例如 192.168.1.10"),

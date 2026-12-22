@@ -1067,6 +1067,7 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_frame_index = 0;
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
+  std::uint64_t forced_keyframe_since_ms = 0;
   std::uint64_t keyframe_forces = 0;
   std::uint64_t keyframe_suppressed = 0;
   // 「请求了但没产出」的按需 IDR 数（2026-12-03，审查 6.3）。闸门放行一次请求不等于画面上
@@ -1376,6 +1377,14 @@ Status RunHost(const HostConfig& config) {
   // 停滞观测：最近一次真正发出帧的时刻。链路活着但一秒都没出帧，就是用户看到的「定格」，
   // 必须留一行日志 —— 否则事后只有「画面没了」这句话可查。
   std::uint64_t last_tx_us = 0;
+  // 最后一帧的副本：桌面静止时采集后端不产帧（WGC/DXGI 的 NoFrame 语义），
+  // 而主控端要一颗 IDR 才能起画面 —— 没有帧可挂，关键帧就永远发不出去，
+  // 用户看到的是黑屏（2026-12-22 现场：`capture=0 submit=0 tx=0`、`frame_id` 卡死）。
+  // 所以静止超过 2 秒就把这一帧重新提交一次，并强制要一颗 IDR。
+  std::vector<std::uint8_t> last_frame_copy;
+  std::uint32_t last_frame_width = 0;
+  std::uint32_t last_frame_height = 0;
+  std::uint32_t last_frame_stride = 0;
   std::uint64_t stall_reported_us = 0;
   // 采集源「按设计就没有新帧」（WGC/DXGI 都是内容变化驱动，静态桌面只回 Timeout）：
   // 这种静默不是故障，不能报成 stall —— 否则用户开着全屏图片时日志会每秒刷一条
@@ -2975,6 +2984,20 @@ Status RunHost(const HostConfig& config) {
       } else if (acquired == Status::Timeout) {
         // 桌面静止：这一拍没有新帧，不是故障（DXGI/WGC 的 NoFrame 语义），也不算 stall。
         capture_idle = true;
+        // 但**静止不等于不用发**：主控端要一颗 IDR 才能起画面，而关键帧只能挂在帧上。
+        // 静止超过 2 秒就把最后一帧重新提交一次（同一张图，编码器出的是极小的 P 帧），
+        // 并强制要一颗 IDR —— 新连上的 peer 靠它出画面。
+        const std::uint64_t idle_now_us = clock.NowUs();
+        const std::uint64_t since_tx_us = last_tx_us == 0 ? idle_now_us : idle_now_us - last_tx_us;
+        if (!last_frame_copy.empty() && since_tx_us >= 2000000ull) {
+          pixels = last_frame_copy.data();
+          width = last_frame_width;
+          height = last_frame_height;
+          stride = last_frame_stride;
+          from_capture = false;
+          capture_idle = false;
+          forced_keyframe_pending = true;
+        }
       } else {
         if (lock_capture_active) {
           // 助手退出/共享段失效：这条源没有「重连同一条」的语义（它绑着一次 SYSTEM 投放），
@@ -3834,6 +3857,13 @@ Status RunHost(const HostConfig& config) {
       drain_encoded();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
+    }
+    // 缓存这一帧（见 last_frame_copy 的声明处）：静止时靠它重新提交。
+    if (bytes > 0 && bytes <= static_cast<std::size_t>(stride) * height) {
+      last_frame_copy.assign(pixels, pixels + bytes);
+      last_frame_width = width;
+      last_frame_height = height;
+      last_frame_stride = stride;
     }
     if (from_capture) {
       (void)capture->Release(&frame);
@@ -5004,6 +5034,9 @@ Status RunHost(const HostConfig& config) {
   constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
   std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
   std::uint64_t lock_share_retry_at_ms = 0;
+  std::uint64_t lock_share_watchdog_log_ms = 0;
+  // 解锁确认的时间戳（0 = 没有待确认的解锁）。见主循环里那一段的理由。
+  std::uint64_t pending_unlock_ms = 0;
   const bool lock_watch = lock_monitor.Start(
       [&pending_lock_state](bool locked) { pending_lock_state.store(locked ? 1 : 0); });
   // source 一列必须在：通知与 500ms 轮询是两条时间线，出问题时先看这里，
@@ -6079,13 +6112,28 @@ Status RunHost(const HostConfig& config) {
     if (lock_state_change >= 0) {
       push_lock_state(lock_state_change == 1);
       if (lock_state_change == 1) {
+        pending_unlock_ms = 0;  // 又锁上了：取消还没落地的解锁
         input_router.SetLocked(true, nullptr);
         start_lock_screen_share();
         auto_unlock_on_locked("lock_event");
       } else {
-        auto_unlock_policy->OnUnlocked();
-        stop_lock_screen_share("unlocked", true);
+        // **解锁要持续 3 秒才算数**。2026-12-22 现场：`Locked` 推出去 1.7 秒后翻成
+        // `Unlocked`，`share=off why=unlocked`、助手被叫停 —— 而机器根本没解锁，
+        // 助手当时还在 `desktop=Winlogon` 上刚推进完凭据面。
+        //
+        // 假翻转的来源是助手自己：它 `SwitchDesktop` 到 Winlogon 再切回 Default，
+        // 系统会发一条 `WTS_SESSION_UNLOCK`。真解锁是**持续**的，假翻转会被下一条
+        // `Locked` 顶掉，所以等 3 秒既便宜又安全（真解锁只是晚 3 秒收共享）。
+        if (pending_unlock_ms == 0) {
+          pending_unlock_ms = clock.NowUs() / 1000;
+        }
       }
+    }
+    // 解锁确认：连续 3 秒没有新的 Locked 才真的收共享。
+    if (pending_unlock_ms != 0 && clock.NowUs() / 1000 - pending_unlock_ms >= 3000) {
+      pending_unlock_ms = 0;
+      auto_unlock_policy->OnUnlocked();
+      stop_lock_screen_share("unlocked", true);
     }
 
     // 共享助手看门狗：`start_lock_screen_share` 只挂在**锁事件**上，而服务重启之后
@@ -6095,8 +6143,46 @@ Status RunHost(const HostConfig& config) {
     // 判据：锁着 + 当前没有共享 + 到了重试时刻。退避 3s 起翻倍、30s 封顶，起成功就清零 ——
     // 服务真的没装时不该每 3 秒刷一行 `share=unavailable`。
     // 这条与 #113 的「别误判助手死了」是同一套机制的两个方向：那条防误杀，这条防真死没人管。
-    if (lock_watch && lock_monitor.known() && lock_monitor.locked() && !lock_capture_active) {
-      const std::uint64_t now_ms = clock.NowUs() / 1000;
+    // 无条件心跳：先证明看门狗在跑，再谈它做了什么。
+    // 上一版这行被 `!lock_capture_active` 包住 —— 而「`share=on` 但不出帧」正是
+    // `active=1` 的情形，于是它一行都不打（2026-12-22 现场）。
+    const std::uint64_t watchdog_now_ms = clock.NowUs() / 1000;
+    const bool watchdog_locked = lock_watch && lock_monitor.known() && lock_monitor.locked();
+    if (watchdog_now_ms >= lock_share_watchdog_log_ms) {
+      lock_share_watchdog_log_ms = watchdog_now_ms + 5000;
+      std::printf("lock_watchdog alive locked=%d active=%d retry_at=%llu retry_ms=%llu\n",
+                  watchdog_locked ? 1 : 0, lock_capture_active ? 1 : 0,
+                  static_cast<unsigned long long>(lock_share_retry_at_ms),
+                  static_cast<unsigned long long>(lock_share_retry_ms));
+      std::fflush(stdout);
+    }
+    // 关键帧请求不能无限挂着：`forced_keyframe_pending` 要等下一帧提交时才被消费，
+    // 而没有帧提交它就永远挂着（静止画面 + 共享刚起来时最常见）。超过 3 秒就重发一次。
+    if (forced_keyframe_pending) {
+      const std::uint64_t now_ms = watchdog_now_ms;
+      if (forced_keyframe_since_ms == 0) {
+        forced_keyframe_since_ms = now_ms;
+      } else if (now_ms - forced_keyframe_since_ms >= 3000) {
+        forced_keyframe_since_ms = now_ms;
+        if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+          std::printf("keyframe_reask reason=pending_3s\n");
+          std::fflush(stdout);
+        }
+      }
+    } else {
+      forced_keyframe_since_ms = 0;
+    }
+    // 共享「在」但助手已经没了：`active()` 只说明我们这边认为在共享，助手死掉之后
+    // 它仍然是 true，而 `Acquire` 会一直返回 Timeout（静止画面与死通道长得一样）。
+    // 收掉共享，交给下面的重试看门狗重建。
+    if (lock_capture_active && active_lock_channel != nullptr &&
+        !active_lock_channel->HelperAlive()) {
+      std::printf("lock_screen share=stale reason=helper_heartbeat\n");
+      std::fflush(stdout);
+      stop_lock_screen_share("helper_stale", false);
+    }
+    if (watchdog_locked && !lock_capture_active) {
+      const std::uint64_t now_ms = watchdog_now_ms;
       if (lock_share_retry_at_ms == 0) {
         lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
       } else if (now_ms >= lock_share_retry_at_ms) {

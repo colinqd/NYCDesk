@@ -458,7 +458,10 @@ include_directories(${NYCDESK_ROOT}/tests/support)
 add_executable(nycdesk_host
   ${NYCDESK_ROOT}/native/host/main.cpp
   ${NYCDESK_ROOT}/native/host/port_map.cpp
-  ${NYCDESK_ROOT}/native/host/port_map_net.cpp)
+  ${NYCDESK_ROOT}/native/host/port_map_net.cpp
+  # 桌面看门狗：解锁助手把输入桌面切到 Winlogon 之后，会话解锁了桌面却没被切回来
+  # （2026-12-22 P0 黑屏）。恢复动作不能只挂在助手退出路径上 —— 那一刻会话还锁着。
+  ${NYCDESK_ROOT}/native/host/desktop_watch.cpp)
 add_executable(nycdesk_client ${NYCDESK_ROOT}/native/client/main.cpp)
 foreach(shell nycdesk_host nycdesk_client)
   # 平台目录本身也要进 include：两个薄壳要用 device_identity.hpp 拿设备身份公钥。

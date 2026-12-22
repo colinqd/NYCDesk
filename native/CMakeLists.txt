@@ -618,7 +618,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
 set(NYCDESK_UNLOCK_SUITES unlock_protocol unlock_control unlock_client unlock_keyfile
     unlock_service_json unlock_inject_guard unlock_lock_share unlock_auto_unlock
-    unlock_secure_capture)
+    unlock_secure_capture unlock_desktop_restore)
 if(WIN32)
   # 击键规划要问一次系统键盘布局（VkKeyScanExW），非 Windows 侧这个用例根本不存在 ——
   # 登记了就会以「过滤器没有匹配任何用例」判红（mini_test 对空选择返回 1）。

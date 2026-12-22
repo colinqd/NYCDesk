@@ -207,4 +207,18 @@ class ConnectScreenTest {
         assertEquals("连接 已连接", AppShell.connectLabel(Phase.CONNECTED))
         assertEquals("连接 失败", AppShell.connectLabel(Phase.FAILED))
     }
+
+    /**
+     * 重建时从实例状态取回连接方式：名字对得上就用它，对不上/没有就用默认值。
+     *
+     * 这条守的是「重建不该改变用户的选择」：`selectedMode` 是普通字段，Activity 一重建就退回
+     * 声明时的默认值（信令），于是「直连模式下旋转一下」会变成信令。
+     */
+    @Test
+    fun modeFrom_restoresSavedModeAndFallsBack() {
+        assertEquals(Mode.DIRECT, ConnectScreen.modeFrom("DIRECT", Mode.SIGNALING))
+        assertEquals(Mode.SIGNALING, ConnectScreen.modeFrom("SIGNALING", Mode.DIRECT))
+        assertEquals("没有存过就用默认值", Mode.SIGNALING, ConnectScreen.modeFrom(null, Mode.SIGNALING))
+        assertEquals("名字对不上（旧版本/脏数据）也用默认值", Mode.DIRECT, ConnectScreen.modeFrom("TUNNEL", Mode.DIRECT))
+    }
 }
