@@ -222,6 +222,12 @@ class FileTransferSender {
   void set_result_handler(ResultHandler handler) { result_handler_ = std::move(handler); }
   void set_progress_handler(ProgressHandler handler) { progress_handler_ = std::move(handler); }
 
+  // 发送限速（字节/秒；0 = 不限）。设计文档里的「可选限速」，同时是 E2E 的观测入口：
+  // 不限速时 8 MiB 在回环上不到 1 秒就传完，「暂停后字节数不涨」这条判据根本没有窗口
+  // 去观察。令牌桶按**实际发出去的字节**扣，不是按拍数扣 —— 按拍数扣的话块大小一变
+  // 速率就跟着变，而块大小本身是按链路速率估出来的。
+  void set_rate_limit(std::uint64_t bytes_per_second);
+
  private:
   enum class State : std::uint8_t {
     Idle,
@@ -236,6 +242,8 @@ class FileTransferSender {
 
   void Finish(bool ok, std::string error);
   Status SendChunk();
+  // 令牌桶：够发 want 字节才放行。只检查不扣，扣在 SendChunk 真正发出去之后。
+  bool RateAllows(std::size_t want);
   // 这一块切多大：由发送口的链路速率估计折算（见 kFileChunkBudgetMs）。
   std::size_t ChunkBytes() const;
   bool WindowOpen() const;
@@ -256,6 +264,12 @@ class FileTransferSender {
   std::uint64_t verify_deadline_ms_{0};
   std::uint64_t credit_from_{0};
   std::uint64_t credit_window_{0};
+  // 限速令牌桶（见 set_rate_limit）。0 = 不限，此时三个字段都不参与判断。
+  std::uint64_t rate_limit_bps_{0};
+  std::uint64_t rate_tokens_{0};
+  std::uint64_t rate_last_ms_{0};
+  // 上一拍是不是被限速挡住（Pump 据此把 Busy 归到限速而不是发送口满）。
+  bool rate_blocked_{false};
   FileSendStats stats_{};
   ResultHandler result_handler_;
   ProgressHandler progress_handler_;

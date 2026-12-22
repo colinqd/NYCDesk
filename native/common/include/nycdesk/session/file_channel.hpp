@@ -133,6 +133,9 @@ class FileChannelSession {
   void set_receive_result_sink(ReceiveResultSink sink) { receive_result_sink_ = std::move(sink); }
   void set_send_result_sink(SendResultSink sink) { send_result_sink_ = std::move(sink); }
   void set_offer_sink(OfferSink sink) { offer_sink_ = std::move(sink); }
+  // 发送限速（字节/秒；0 = 不限）。对**之后**创建的发送槽生效，已在途的槽也一并改 ——
+  // 用户中途改限速时不该只影响下一条任务。设计文档里的「可选限速」。
+  void set_rate_limit(std::uint64_t bytes_per_second);
 
   // 交互式接收的两个决定。返回 false = 没有这条挂起的 offer（用户点晚了/对端已取消）。
   bool AcceptOffer(std::string_view transfer_id, const std::string& directory);
@@ -154,6 +157,7 @@ class FileChannelSession {
   void Shutdown(std::string_view reason);
 
   std::vector<FileTask> Tasks() const;
+  std::uint64_t rate_limit_bps() const noexcept { return rate_limit_bps_; }
   bool Active() const;
 
  private:
@@ -192,6 +196,8 @@ class FileChannelSession {
   Clock& clock_;
   FileReceivePolicy policy_;
   std::uint8_t max_tasks_{kFileChannelMaxTasks};
+  // 发送限速（0 = 不限）。新槽创建时下发，改值时同步到在途的槽。
+  std::uint64_t rate_limit_bps_{0};
   std::uint64_t max_bytes_{kFileMaxBytes};
   FileTransferReceiver::TargetResolver target_resolver_;
 
@@ -330,6 +336,9 @@ class FileChannelClient {
   bool Cancel(std::string_view transfer_id);
   bool Pause(std::string_view transfer_id);
   bool Resume(std::string_view transfer_id);
+  // 发送限速（字节/秒；0 = 不限）。工作线程起来之前调用也生效：值先记着，
+  // 会话建好之后下发（见 Run）。
+  void set_rate_limit(std::uint64_t bytes_per_second);
   // 交互式接收：policy.enabled=false 时收到的 offer 挂起，等这两个决定。
   bool AcceptOffer(std::string_view transfer_id, const std::string& directory);
   bool RejectOffer(std::string_view transfer_id);
@@ -367,6 +376,8 @@ class FileChannelClient {
   FileChannelSession::SendResultSink send_result_sink_;
   FileChannelSession::OfferSink offer_sink_;
   std::vector<FileTask> last_tasks_;
+  // 发送限速（0 = 不限）。Start 之前设也生效：Run 建好会话后下发。
+  std::uint64_t rate_limit_bps_{0};
 };
 
 // 令牌生成（32 字节 CSPRNG → 64 位小写 hex）。空串 = CSPRNG 不可用。

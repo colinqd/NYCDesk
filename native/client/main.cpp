@@ -188,6 +188,11 @@ void PrintUsage() {
       "  --bitrate-kbps <kbps>        目标码率（只写进 viewport_probe 行；真正生效的码率由宿主\n"
       "                         --bitrate 决定，会话中的 session.config 不重配编码器）\n"
       "  --fps <fps>                  目标帧率（同上，由宿主 --fps 决定）\n"
+      "  --send-file <path>           把这份文件发给宿主（走独立文件通道）\n"
+      "  --recv-dir <dir>             接收宿主发来的文件并落到这个目录\n"
+      "  --rate <bytes/s>             文件通道的发送限速（0 = 不限；E2E 用它观察暂停）\n"
+      "  --pause-after <bytes>        发送到 N 字节时暂停一次（0 = 关；配合 --pause-ms）\n"
+      "  --pause-ms <ms>              暂停多久再继续\n"
       "                         视口模式对每次切换打印 viewport_sent / viewport_switch 两行：\n"
       "                         首帧延迟、本窗关键帧颗数、ack 的裁剪/输出与 1:1 判据都在后者。\n"
       "  --help                 显示本帮助\n");
@@ -917,6 +922,19 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--recv-dir") == 0 && index + 1 < argc) {
       config.recv_dir = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--pause-after") == 0 && index + 1 < argc) {
+      config.file_pause_after_bytes = std::strtoull(argv[++index], nullptr, 10);
+      continue;
+    }
+    if (std::strcmp(flag, "--pause-ms") == 0 && index + 1 < argc) {
+      config.file_pause_ms = std::strtoull(argv[++index], nullptr, 10);
+      continue;
+    }
+    if (std::strcmp(flag, "--rate") == 0 && index + 1 < argc) {
+      // 文件通道的发送限速（字节/秒，0 = 不限）。E2E 用它把传输拉长到能观察暂停。
+      config.file_rate_bps = std::strtoull(argv[++index], nullptr, 10);
       continue;
     }
     if (std::strcmp(flag, "--receive-sec") == 0 && index + 1 < argc) {

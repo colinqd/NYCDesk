@@ -541,6 +541,17 @@ struct ClientConfig {
   // 空 = 不接受（默认拒绝，与宿主 --allow-file-transfer 同一哲学）。
   std::string recv_dir;
   std::uint64_t file_max_bytes{session::kFileMaxBytes};
+  // 文件通道的发送限速（字节/秒；0 = 不限）。CLI 的 `--rate`。
+  //
+  // 为什么需要它：不限速时 8 MiB 在回环上不到 1 秒就传完，「暂停后字节数不涨」这条
+  // 判据根本没有窗口去观察 —— 没有这个入口，那条验收项永远验不了。
+  std::uint64_t file_rate_bps{0};
+  // 诊断：发送到 N 字节时暂停 M 毫秒再继续（0 = 关）。
+  //
+  // 为什么做成 CLI 开关而不是只靠 UI：验收项「暂停时字节数不涨」需要一个**可自动复现**
+  // 的触发点。没有它，这条判据只能靠人在手机上点，而人点的那一次永远不会进 CI。
+  std::uint64_t file_pause_after_bytes{0};
+  std::uint64_t file_pause_ms{0};
 
   // 会话真的建立起来了（通道已 Open，且配置了码时 SRP 已通过）。
   //
@@ -703,6 +714,12 @@ class FileTransferBridge {
   // 暂停/继续：只有文件通道上的任务有这两个动作（会话内文件族没有暂停语义）。
   bool RequestPause(std::uint32_t id);
   bool RequestResume(std::uint32_t id);
+
+  // 文件通道的发送限速（字节/秒；0 = 不限）。只作用于**独立文件通道**：会话内文件族
+  // 没有这条入口，而它正是要被替换掉的那条路。
+  // 用途有两个：产品上的「可选限速」，以及 E2E —— 不限速时 8 MiB 在回环上不到 1 秒
+  // 就传完，「暂停后字节数不涨」这条判据根本没有窗口去观察。
+  void set_rate_limit(std::uint64_t bytes_per_second);
   std::vector<FileTask> Tasks() const;
 
  private:
@@ -759,6 +776,8 @@ class FileTransferBridge {
   std::uint64_t attached_ms_{0};
   bool file_channel_started_{false};
   std::unique_ptr<FileChannelClient> file_channel_;
+  // 发送限速（0 = 不限）。连接还没起来时先记着，StartFileChannel 之后下发。
+  std::uint64_t rate_limit_bps_{0};
   // 文件通道上"刚点发送、还不知道 transfer_id"的那一条：状态第一次到达时按名字绑定。
   std::uint32_t pending_send_id_{kNoTransferId};
   std::string pending_send_name_;

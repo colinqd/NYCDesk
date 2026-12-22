@@ -199,6 +199,7 @@ Status FileChannelSession::Offer(const std::string& path, FileDirection directio
   }
   auto slot = std::make_unique<SenderSlot>();
   slot->sender = std::make_unique<FileTransferSender>(channel_, clock_);
+  slot->sender->set_rate_limit(rate_limit_bps_);
   slot->path = path;
   slot->last_sample_ms = 0;
   slot->last_sent = 0;
@@ -212,7 +213,14 @@ Status FileChannelSession::Offer(const std::string& path, FileDirection directio
     if (task.state == protocol::FileTaskState::Pending) {
       task.state = protocol::FileTaskState::Active;
     }
-    task.rate_bps = RateFromSample(sent, NowMs(clock_), &raw->last_sent, &raw->last_sample_ms);
+    // 采样间隔小于 200ms 时 RateFromSample 返回 0（那是抖动，不是速率）。**不能**把 0
+    // 写回去：进度回调是逐块触发的（约 1ms 一次），写回 0 就等于把速率永远清成 0 ——
+    // 而 250ms 的发布节流恰好只会挑到那些 0。暂停/结束时由 Pause()/结果回调显式清零。
+    const std::uint64_t rate =
+        RateFromSample(sent, NowMs(clock_), &raw->last_sent, &raw->last_sample_ms);
+    if (rate != 0) {
+      task.rate_bps = rate;
+    }
     Publish(task, false);
   });
   raw->sender->set_result_handler([this, raw](const FileSendResult& result) {
@@ -248,6 +256,15 @@ Status FileChannelSession::Offer(const std::string& path, FileDirection directio
   Publish(task, true);
   senders_.push_back(std::move(slot));
   return Status::Ok;
+}
+
+void FileChannelSession::set_rate_limit(std::uint64_t bytes_per_second) {
+  rate_limit_bps_ = bytes_per_second;
+  for (auto& slot : senders_) {
+    if (!slot->finished) {
+      slot->sender->set_rate_limit(bytes_per_second);
+    }
+  }
 }
 
 bool FileChannelSession::Cancel(std::string_view transfer_id, std::string_view reason) {
@@ -529,6 +546,9 @@ void FileChannelSession::HandleResume(const protocol::FileResume& resume) {
 void FileChannelSession::HandleTaskControl(const protocol::FileTaskControl& control) {
   // 对端要求暂停/继续。只有**发送端**能真的停下（接收端停不了对方的读盘），
   // 所以这里只对本地发送槽生效；接收方向的控制消息由发送端处理，本端忽略。
+  if (control.transfer_id.empty()) {
+    return;
+  }
   for (auto& slot : senders_) {
     if (slot->sender->transfer_id() != control.transfer_id) {
       continue;
@@ -551,6 +571,12 @@ void FileChannelSession::HandleTaskControl(const protocol::FileTaskControl& cont
 }
 
 void FileChannelSession::HandleTaskStatus(const protocol::FileTaskStatus& status) {
+  // 空 transfer_id 的状态**不建任务**：它不可寻址（暂停/取消都按 id 找），建出来只会
+  // 在任务表里留一条永远动不了的幽灵，而它的 id 还会被上层分配成一个 UI id ——
+  // 表现是"暂停按钮点了没反应"，日志里只有一行"没有这条在途任务"。
+  if (status.transfer_id.empty()) {
+    return;
+  }
   // 对端推来的状态只用于**显示**：本端任务表是权威（它由本地状态机驱动）。
   // 对端没有的任务（例如它刚重启）就建一条，让界面能看到"对方那边还有这条任务"。
   FileTask& task = UpsertTask(status.transfer_id);
@@ -567,7 +593,11 @@ void FileChannelSession::HandleTaskStatus(const protocol::FileTaskStatus& status
                            task.state == protocol::FileTaskState::Cancelled;
   if (!local_final) {
     task.state = status.state;
-    task.transferred = status.transferred;
+    // 只许前进：对端报的是它**收到**多少，比本端**发出**多少永远慢一点（在途字节）。
+    // 直接采纳会让进度条在暂停/恢复的边界上往回跳 —— 用户看到的是"传了又退回去"。
+    if (status.transferred > task.transferred) {
+      task.transferred = status.transferred;
+    }
     task.rate_bps = status.rate_bps;
     task.error_code = status.error_code;
   }
@@ -687,7 +717,18 @@ const FileTask* FileChannelSession::FindTask(std::string_view transfer_id) const
 }
 
 FileTask& FileChannelSession::UpsertTask(std::string_view transfer_id) {
-  return tasks_[std::string(transfer_id)];
+  const std::string key(transfer_id);
+  FileTask& task = tasks_[key];
+  // 任务表以 map 的键为准，但 FileTask 自己也带一份 transfer_id —— 它要进
+  // file_task_status，也是上层按 id 找任务的唯一依据。
+  //
+  // 不在这里补上的后果（NYCD-328 阶段三实测）：任务表里每一条的 transfer_id 都是空串，
+  // 状态消息发出去没有 id，对端建出一条不可寻址的幽灵任务，暂停/取消按 id 全部落空 ——
+  // 而日志里只有一行"没有这条在途任务"，看起来像按钮没接上。
+  if (task.transfer_id.empty()) {
+    task.transfer_id = key;
+  }
+  return task;
 }
 
 void FileChannelSession::Publish(const FileTask& task, bool force) {
@@ -1101,10 +1142,18 @@ void FileChannelServer::DrainRequests(FileChannelSession& session) {
         (void)session.Cancel(request.text, "cancelled by host");
         break;
       case Request::Kind::kPause:
-        (void)session.Pause(request.text);
+        // 失败必须留一行：`(void)` 掉之后，「暂停按钮点了没反应」在日志里完全没有痕迹，
+        // 而它最可能的原因是任务已经结束（id 过期）—— 那与"暂停功能坏了"是两件事。
+        if (!session.Pause(request.text)) {
+          std::fprintf(stderr, "client: 文件通道暂停失败（没有这条在途任务：%s）\n",
+                       request.text.c_str());
+        }
         break;
       case Request::Kind::kResume:
-        (void)session.Resume(request.text);
+        if (!session.Resume(request.text)) {
+          std::fprintf(stderr, "client: 文件通道继续失败（没有这条在途任务：%s）\n",
+                       request.text.c_str());
+        }
         break;
     }
   }
@@ -1171,6 +1220,11 @@ bool FileChannelClient::Cancel(std::string_view transfer_id) {
   request.text = std::string(transfer_id);
   requests_.push_back(std::move(request));
   return true;
+}
+
+void FileChannelClient::set_rate_limit(std::uint64_t bytes_per_second) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  rate_limit_bps_ = bytes_per_second;
 }
 
 bool FileChannelClient::Pause(std::string_view transfer_id) {
@@ -1345,6 +1399,11 @@ void FileChannelClient::Run() {
   session.set_receive_result_sink(receive_sink);
   session.set_send_result_sink(send_sink);
   session.set_offer_sink(offer_sink);
+  {
+    // 限速在 Start 之前设也生效：会话建好之后立刻下发。
+    std::lock_guard<std::mutex> lock(mutex_);
+    session.set_rate_limit(rate_limit_bps_);
+  }
   connected_.store(true);
 
   while (running_.load()) {
@@ -1393,10 +1452,18 @@ void FileChannelClient::DrainRequests(FileChannelSession& session) {
         (void)session.Cancel(request.text, "cancelled by client");
         break;
       case Request::Kind::kPause:
-        (void)session.Pause(request.text);
+        // 失败必须留一行：`(void)` 掉之后，「暂停按钮点了没反应」在日志里完全没有痕迹，
+        // 而它最可能的原因是任务已经结束（id 过期）—— 那与"暂停功能坏了"是两件事。
+        if (!session.Pause(request.text)) {
+          std::fprintf(stderr, "client: 文件通道暂停失败（没有这条在途任务：%s）\n",
+                       request.text.c_str());
+        }
         break;
       case Request::Kind::kResume:
-        (void)session.Resume(request.text);
+        if (!session.Resume(request.text)) {
+          std::fprintf(stderr, "client: 文件通道继续失败（没有这条在途任务：%s）\n",
+                       request.text.c_str());
+        }
         break;
       case Request::Kind::kAccept:
         (void)session.AcceptOffer(request.text, request.directory);
