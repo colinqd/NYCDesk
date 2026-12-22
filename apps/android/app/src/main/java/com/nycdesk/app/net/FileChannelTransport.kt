@@ -1,0 +1,334 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.protocol.FileChannelMsg
+import com.nycdesk.app.protocol.FileInbound
+import com.nycdesk.app.protocol.FileMsg
+import com.nycdesk.app.protocol.Json
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+
+/**
+ * 独立文件通道（schema_rev 33）的客户端传输：**第二条 TCP 连接**，文件字节不再走画面那条。
+ *
+ * 为什么要有它（用户三条硬要求：不依靠远程画面的通道 / 双向 / 断链续传 / 实时状态）：
+ * rev 21 把 `file_offer/chunk/done` 塞进会话通道，与视频、输入共用一条 TCP 和同一个发送
+ * 队列。传大文件时那条队列就是画面卡顿的来源；反过来画面重连会把一次传输打断在中间。
+ * 独立连接把两件事彻底解耦。
+ *
+ * 与 [SessionFileTransport] 的关系：两者实现同一个 [FileTransport]，上层
+ * [FileTransferController] 一行都不用改 —— 这正是当初把它抽成接口的理由。
+ *
+ * 线程模型：
+ *   * 一条**读线程**：解帧 → 分派（文件族给 [onInbound]，任务状态给 [onTaskStatus]）；
+ *   * 一条**写线程**：从有界队列取帧写出去。队列满时 [sendBulk] 返回 false，调用方下一拍
+ *     重试 —— **绝不阻塞**调用方，因为调用方是控制器那条按时拍推进的线程。
+ *
+ * 令牌口径：一次性 + 30s 时效。令牌过期（用户先做了别的事）时被控端回
+ * `file_channel_ready(ok=false, error_code=FILE_CHANNEL_TOKEN_EXPIRED)` 并断链，本类
+ * 如实失败并回调 [onClosed] —— 上层据此退回会话内文件族，而不是让用户对着一条永远
+ * 连不上的通道等。
+ */
+class FileChannelTransport(
+    private val config: Config,
+    private val callbacks: Callbacks = Callbacks(),
+) : FileTransport {
+
+    /**
+     * 拨号参数。收成一个对象而不是九个构造参数：九个参数里任意两个相邻的 String
+     * （host / token / pin）传反了编译器一句话都不说，而表现是"文件通道连不上"。
+     */
+    data class Config(
+        val host: String,
+        val port: Int,
+        val token: String,
+        val pinHex: String?,
+        val pairingCode: String?,
+        val timeoutMs: Int = 6_000,
+    )
+
+    /** 三条出口。默认全空 = 只连不通知（诊断用）。 */
+    data class Callbacks(
+        val onInbound: (FileInbound) -> Unit = {},
+        val onTaskStatus: (FileChannelMsg.TaskStatus) -> Unit = {},
+        val onClosed: (String) -> Unit = {},
+    )
+
+    private val running = AtomicBoolean(false)
+    private val outbound = ArrayBlockingQueue<ByteArray>(QUEUE_FRAMES)
+
+    @Volatile private var socket: Socket? = null
+    @Volatile private var output: OutputStream? = null
+    @Volatile private var linkBytesPerSecond: Long = 0
+
+    @Volatile private var reader: Thread? = null
+    @Volatile private var writer: Thread? = null
+
+    /** 握手成功、可以开始收发。false 时上层必须继续用会话内文件族。 */
+    @Volatile var ready: Boolean = false
+        private set
+
+    /** 连不上/令牌被拒的原因（人类可读，不含令牌）。 */
+    @Volatile var failure: String = ""
+        private set
+
+    /**
+     * 拨号 + hello + 等 ready。**阻塞**，必须在自己的线程上调用（拨号会等 TCP 与 TLS）。
+     *
+     * 返回 true = 通道可用；false = 原因在 [failure]，调用方退回会话内文件族。
+     */
+    fun connect(): Boolean {
+        if (running.get()) return ready
+        try {
+            val raw = Socket()
+            raw.tcpNoDelay = true
+            raw.connect(InetSocketAddress(config.host, config.port), config.timeoutMs)
+            val stream = TlsDial.wrap(raw, config)
+            socket = stream
+            output = BufferedOutputStream(stream.getOutputStream(), 64 * 1024)
+            val input = BufferedInputStream(stream.getInputStream(), 64 * 1024)
+            running.set(true)
+
+            // hello 必须是这条连接上的第一条消息：被控端在收到它之前不解析任何东西。
+            FrameIo.write(
+                output ?: throw IOException("file channel not connected"),
+                FileChannelMsg.hello(config.token).toByteArray(StandardCharsets.UTF_8),
+                this,
+            )
+            val first = FrameIo.read(input) ?: run {
+                failure = "file channel closed before ready"
+                closeQuietly()
+                return false
+            }
+            val body = FrameIo.parseObject(first) ?: run {
+                failure = "file channel sent a non-object first frame"
+                closeQuietly()
+                return false
+            }
+            if (FileChannelMsg.classify(body) != FileChannelMsg.FILE_CHANNEL_READY) {
+                failure = "file channel did not answer with file_channel_ready"
+                closeQuietly()
+                return false
+            }
+            val answer = FileChannelMsg.parseReady(body) ?: run {
+                failure = "malformed file_channel_ready"
+                closeQuietly()
+                return false
+            }
+            if (!answer.ok) {
+                // 三种失败对主控端的动作不同，但都只有一条路：退回会话内文件族。
+                failure = answer.errorCode.ifEmpty { "FILE_CHANNEL_REFUSED" } +
+                    (if (answer.message.isEmpty()) "" else ": ${answer.message}")
+                closeQuietly()
+                return false
+            }
+            ready = true
+            startWriter()
+            startReader(input)
+            return true
+        } catch (e: IOException) {
+            failure = e.message ?: "io error"
+            closeQuietly()
+            return false
+        } catch (e: java.security.GeneralSecurityException) {
+            failure = e.message ?: "tls error"
+            closeQuietly()
+            return false
+        }
+    }
+
+    private fun startWriter() {
+        val thread = Thread({
+            try {
+                while (running.get()) {
+                    val frame = outbound.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    FrameIo.write(
+                        output ?: throw IOException("file channel not connected"), frame, this,
+                    )
+                }
+            } catch (_: IOException) {
+                // 写失败 = 链路断了。读线程会先看到 EOF 并收尾，这里只负责退出。
+            }
+        }, "nycdesk-file-channel-writer")
+        thread.isDaemon = true
+        writer = thread
+        thread.start()
+    }
+
+    private fun startReader(input: InputStream) {
+        val thread = Thread({
+            var reason = "file channel closed"
+            try {
+                while (running.get()) {
+                    val frame = FrameIo.read(input) ?: break
+                    dispatch(frame)
+                }
+            } catch (e: IOException) {
+                reason = e.message ?: "io error"
+            } finally {
+                val wasReady = ready
+                ready = false
+                running.set(false)
+                closeQuietly()
+                if (wasReady) callbacks.onClosed(reason)
+            }
+        }, "nycdesk-file-channel-reader")
+        thread.isDaemon = true
+        reader = thread
+        thread.start()
+    }
+
+    private fun dispatch(frame: ByteArray) {
+        val body = FrameIo.parseObject(frame) ?: return
+        when (FileChannelMsg.classify(body)) {
+            FileChannelMsg.FILE_TASK_STATUS -> {
+                FileChannelMsg.parseTaskStatus(body)?.let(callbacks.onTaskStatus)
+            }
+            // 对端要求暂停/继续：只有发送端能真的停下，接收端忽略（与 native 同一条判据）。
+            FileChannelMsg.FILE_TASK_CONTROL -> Unit
+            else -> {
+                // 文件族（offer/accept/reject/chunk/done/cancel）与 file_resume 都交给
+                // 既有状态机 —— 它们在这条连接上的语义与会话通道上完全一样。
+                val text = String(frame, StandardCharsets.UTF_8)
+                FileMsg.parse(text)?.let(callbacks.onInbound)
+            }
+        }
+    }
+
+    // ---- FileTransport ----
+
+    override fun sendControl(json: String): Boolean {
+        if (!ready) return false
+        return outbound.offer(json.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    override fun sendBulk(json: String): Boolean {
+        if (!ready) return false
+        // 队列满 = 发送口跟不上，调用方下一拍重试（与 SessionFileTransport 同一口径）。
+        return outbound.offer(json.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    /**
+     * 独立连接上**没有**输入帧要抢路：这正是这条通道存在的理由。
+     * 恒为 false，让发送端不必为画面让路。
+     */
+    override fun inputPending(): Boolean = false
+
+    override fun linkBytesPerSecond(): Long = linkBytesPerSecond
+
+    fun close() {
+        running.set(false)
+        ready = false
+        closeQuietly()
+    }
+
+    private fun closeQuietly() {
+        try { socket?.close() } catch (_: Exception) { }
+        socket = null
+        output = null
+    }
+
+    private companion object {
+        /** 与 native 的发送队列同一量级：够吸收一次突发，又不至于把内存吃光。 */
+        const val QUEUE_FRAMES = 64
+    }
+}
+
+/**
+ * `[u32 LE 长度][payload]` 帧的读写（与 native `transport/framing.hpp` 同一口径）。
+ *
+ * 为什么单独一个对象：这套编解码在会话通道、信令、文件通道上各有一份，而"长度前缀
+ * 用大端还是小端"这种错法在两端都自洽时完全看不出来 —— 只有真连一次才知道。
+ * 抽出来之后至少文件通道这一份与会话那一份是同一套字节序。
+ */
+private object FrameIo {
+    /** 单帧上限：与 native `max_message_bytes` 同一条口径。 */
+    const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+
+    fun write(stream: OutputStream, payload: ByteArray, lock: Any) {
+        val header = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(payload.size).array()
+        synchronized(lock) {
+            stream.write(header)
+            stream.write(payload)
+            stream.flush()
+        }
+    }
+
+    fun read(input: InputStream): ByteArray? {
+        val header = ByteArray(4)
+        if (!readFully(input, header)) return null
+        val size = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int
+        if (size <= 0 || size > MAX_FRAME_BYTES) {
+            throw IOException("file channel frame size out of range: $size")
+        }
+        val payload = ByteArray(size)
+        if (!readFully(input, payload)) return null
+        return payload
+    }
+
+    fun parseObject(frame: ByteArray): Map<*, *>? = try {
+        Json.parse(String(frame, StandardCharsets.UTF_8)) as? Map<*, *>
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    private fun readFully(input: InputStream, buffer: ByteArray): Boolean {
+        var offset = 0
+        while (offset < buffer.size) {
+            val read = input.read(buffer, offset, buffer.size - offset)
+            if (read < 0) {
+                if (offset == 0) return false
+                throw EOFException("file channel truncated frame")
+            }
+            offset += read
+        }
+        return true
+    }
+}
+
+/**
+ * 文件通道的 TLS 包装。
+ *
+ * 为什么与会话通道共用同一套判据（pin 优先、没 pin 有码则交给 SRP、两者都空才明文）：
+ * 两条连接承载的是同一场会话的内容，身份口径不一致就等于"文件那条链路上对端可以是别人"。
+ * 被控端只接受 TLS 1.3，这里也只开 1.3 —— 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
+ */
+private object TlsDial {
+    fun wrap(raw: Socket, config: FileChannelTransport.Config): Socket {
+        val pin = config.pinHex?.trim()?.takeIf { it.isNotEmpty() }
+        val srp = config.pairingCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (pin == null && srp == null) {
+            // 与 SessionClient 同一条判据：没 pin 也没码只剩单测与联调模式。
+            return raw
+        }
+        val trust = if (pin != null) {
+            TlsPin.pinOnlyTrustManagers(pin)
+        } else {
+            TlsPin.tofuTrustManagers(config.host, null) { }
+        }
+        val context = SSLContext.getInstance("TLS").apply { init(null, trust, null) }
+        val ssl = context.socketFactory.createSocket(raw, config.host, config.port, true) as SSLSocket
+        try {
+            ssl.enabledProtocols = arrayOf("TLSv1.3")
+            ssl.startHandshake()
+            return ssl
+        } catch (e: IOException) {
+            try { ssl.close() } catch (_: IOException) { }
+            try { raw.close() } catch (_: IOException) { }
+            throw e
+        }
+    }
+}

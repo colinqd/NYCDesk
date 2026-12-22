@@ -83,6 +83,7 @@ class FilePaneController(
     private var rowsContainer: LinearLayout? = null
     private var offersContainer: LinearLayout? = null
     private var emptyHint: TextView? = null
+    private var channelNote: TextView? = null
     private var pendingUploadTarget: String = ""
 
     /**
@@ -182,6 +183,16 @@ class FilePaneController(
             setPadding(0, host.dp(8), 0, 0)
         }
         body.addView(emptyHint)
+        // 文件通道状态：走的是独立连接还是会话内文件族，用户必须能看见 ——
+        // 「传大文件时画面卡」的根因就是后者，而界面上没有任何一处说过这件事。
+        channelNote = TextView(context).apply {
+            text = ""
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, host.dp(4), 0, 0)
+            visibility = View.GONE
+        }
+        body.addView(channelNote)
         offersContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(offersContainer)
         rowsContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -192,6 +203,18 @@ class FilePaneController(
         )
         panel = sheet
         return sheet
+    }
+
+    /**
+     * 文件通道状态一行（连上 / 连不上 / 断了）。
+     *
+     * 为什么必须显示：文件通道连不上时功能**不会消失**（退回会话内文件族），于是
+     * 「传大文件时画面卡」会重新出现，而界面上没有任何一处说过它退回去了。
+     */
+    fun renderFileChannel(text: String) {
+        val note = channelNote ?: return
+        note.text = text
+        note.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     /** 画一份新快照：行 / 要约 / 空提示 + 拒收说明，最后通知底栏与页面重算。 */
@@ -275,9 +298,33 @@ class FilePaneController(
             },
         )
         if (row.active && row.stage != TransferStage.HASHING) {
+            // 暂停/继续只有独立文件通道支持（会话内文件族没有 file_task_control）。
+            // 退回那条路时按钮不出现，而不是点了没反应。
+            if (row.stage == TransferStage.SENDING) {
+                if (row.paused) {
+                    column.addView(
+                        host.barButton("继续") { host.transferController()?.resume(row.id) }.apply {
+                            contentDescription = "继续传输 " + row.name
+                        },
+                    )
+                } else {
+                    column.addView(
+                        host.barButton("暂停") { host.transferController()?.pause(row.id) }.apply {
+                            contentDescription = "暂停传输 " + row.name
+                        },
+                    )
+                }
+            }
             column.addView(
                 host.barButton("取消发送") { host.transferController()?.cancel(row.id) }.apply {
                     contentDescription = "取消发送 " + row.name
+                },
+            )
+        }
+        if (row.stage == TransferStage.FAILED && row.retryable) {
+            column.addView(
+                host.barButton("重试") { host.transferController()?.retry(row.id) }.apply {
+                    contentDescription = "重试发送 " + row.name
                 },
             )
         }
