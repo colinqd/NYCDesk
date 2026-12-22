@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "904f166ecb94257a",
-          "value": 28907,
-          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
+          "digest": "3f830b0a5a4223e3",
+          "value": 28911,
+          "why": "Android 解锁计数用例"
         },
         "abs_headroom": {
-          "digest": "0a2d643bfd24a028",
-          "value": 235,
-          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
+          "digest": "79bf08685d3138f9",
+          "value": 239,
+          "why": "Android 解锁计数用例"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "eda1c96176d9c3fe",
-          "value": "5e1524a14527bc95bd58761612d2fc1c42734dadbb3ea4b3784d097ca18e2493",
-          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
+          "digest": "4dcc848664cc9644",
+          "value": "aa7cc87b7fdb5acd39ef1664bbe3e625a6db47e43815cbca0f2c19176e9a2f4c",
+          "why": "Android 解锁计数用例"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cad20921c9802344",
-          "value": 1927120,
-          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
+          "digest": "7b67058a87e86355",
+          "value": 1927421,
+          "why": "Android 解锁计数用例"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
