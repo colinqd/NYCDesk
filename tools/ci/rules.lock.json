@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "aeb0b383e92a0f25",
-          "value": 29086,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "e294f65b12420b2a",
+          "value": 29087,
+          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
         },
         "abs_headroom": {
-          "digest": "835d5e8314340ab8",
-          "value": 232,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "c0509a487a18b003",
+          "value": 233,
+          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "24abd775b5848a0e",
-          "value": "99c83608b7fcaffdd3b1df636a1a0db6b4fdf508c788513cc00d77df2026aa87",
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "d8e7e604d18568b6",
+          "value": "f619f372732b57745656f7214c286ce26b8285a3738c0dec0211fb003cd2b9a3",
+          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "204f119dd4c7625e",
-          "value": 1939038,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "99b321efac2ba6b5",
+          "value": 1939143,
+          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

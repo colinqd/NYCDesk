@@ -687,8 +687,14 @@ File _newLogFile([Map<String, String>? environment]) {
   }
   final DateTime now = DateTime.now();
   String two(int value) => value.toString().padLeft(2, '0');
+  String three(int value) => value.toString().padLeft(3, '0');
+  // **毫秒 + 本进程 pid 都要带上**。只到秒的话，同一秒里起两个宿主会撞同一个文件名
+  // （2026-12-22 18:35:31 现场：`host_parent_watch parent_pid=6352` 与命令行里的
+  // `--parent-pid 5188` 对不上 —— 两个宿主各写了一份，日志互相覆盖，
+  // 于是「最后一行是 NAT-PMP」这种结论根本不可信）。pid 区分不同壳，毫秒区分同壳连起。
   final String stamp =
-      '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+      '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}'
+      '-${three(now.millisecond)}-$pid';
   final Directory target = dir.existsSync() ? dir : Directory.systemTemp;
   return File('${target.path}${Platform.pathSeparator}host-$stamp.log');
 }
