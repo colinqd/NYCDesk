@@ -5035,6 +5035,8 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
   std::uint64_t lock_share_retry_at_ms = 0;
   std::uint64_t lock_share_watchdog_log_ms = 0;
+  // 解锁确认的时间戳（0 = 没有待确认的解锁）。见主循环里那一段的理由。
+  std::uint64_t pending_unlock_ms = 0;
   const bool lock_watch = lock_monitor.Start(
       [&pending_lock_state](bool locked) { pending_lock_state.store(locked ? 1 : 0); });
   // source 一列必须在：通知与 500ms 轮询是两条时间线，出问题时先看这里，
@@ -6110,13 +6112,28 @@ Status RunHost(const HostConfig& config) {
     if (lock_state_change >= 0) {
       push_lock_state(lock_state_change == 1);
       if (lock_state_change == 1) {
+        pending_unlock_ms = 0;  // 又锁上了：取消还没落地的解锁
         input_router.SetLocked(true, nullptr);
         start_lock_screen_share();
         auto_unlock_on_locked("lock_event");
       } else {
-        auto_unlock_policy->OnUnlocked();
-        stop_lock_screen_share("unlocked", true);
+        // **解锁要持续 3 秒才算数**。2026-12-22 现场：`Locked` 推出去 1.7 秒后翻成
+        // `Unlocked`，`share=off why=unlocked`、助手被叫停 —— 而机器根本没解锁，
+        // 助手当时还在 `desktop=Winlogon` 上刚推进完凭据面。
+        //
+        // 假翻转的来源是助手自己：它 `SwitchDesktop` 到 Winlogon 再切回 Default，
+        // 系统会发一条 `WTS_SESSION_UNLOCK`。真解锁是**持续**的，假翻转会被下一条
+        // `Locked` 顶掉，所以等 3 秒既便宜又安全（真解锁只是晚 3 秒收共享）。
+        if (pending_unlock_ms == 0) {
+          pending_unlock_ms = clock.NowUs() / 1000;
+        }
       }
+    }
+    // 解锁确认：连续 3 秒没有新的 Locked 才真的收共享。
+    if (pending_unlock_ms != 0 && clock.NowUs() / 1000 - pending_unlock_ms >= 3000) {
+      pending_unlock_ms = 0;
+      auto_unlock_policy->OnUnlocked();
+      stop_lock_screen_share("unlocked", true);
     }
 
     // 共享助手看门狗：`start_lock_screen_share` 只挂在**锁事件**上，而服务重启之后

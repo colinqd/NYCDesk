@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9ea21ffc28ac44c6",
-          "value": 28902,
-          "why": "静止桌面重提交缓存帧 + 关键帧重发 + 助手启动宽限 + 强制产帧"
+          "digest": "3ca514ea8eaff18e",
+          "value": 28903,
+          "why": "解锁确认 3 秒去抖"
         },
         "abs_headroom": {
-          "digest": "a0eaec5a55dc2f5b",
-          "value": 230,
-          "why": "静止桌面重提交缓存帧 + 关键帧重发 + 助手启动宽限 + 强制产帧"
+          "digest": "138d9e809e386a7b",
+          "value": 231,
+          "why": "解锁确认 3 秒去抖"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "46669f80c7c286b2",
-          "value": "9056ef3b4c1e1b9986cebd586d62e9ed0af79d81a720c145acb62727ec45f1ff",
-          "why": "静止桌面重提交缓存帧 + 关键帧重发 + 助手启动宽限 + 强制产帧"
+          "digest": "cf5de389a2dc846b",
+          "value": "782fc8bd9620faf5381b53b75571b86f0ec184efc65bde8f9aab9ca794c1aca3",
+          "why": "解锁确认 3 秒去抖"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4985fa0c62ef7017",
-          "value": 1926833,
-          "why": "静止桌面重提交缓存帧 + 关键帧重发 + 助手启动宽限 + 强制产帧"
+          "digest": "e5d3a947db418e34",
+          "value": 1926891,
+          "why": "解锁确认 3 秒去抖"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
