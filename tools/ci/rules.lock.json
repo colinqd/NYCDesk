@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "02bc3266b46d1334",
-          "value": 29070,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "ae88f721669be36f",
+          "value": 29077,
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "0f4121d0ef1df4c8",
-          "value": 216,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "56f4da26ed956730",
+          "value": 223,
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "files": {
-          "digest": "52558cb584c322ce",
-          "value": 1363,
-          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
+          "digest": "50e9a8665b62c8d6",
+          "value": 1364,
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "234ba622a1c8a0e2",
-          "value": "853ea6065b27724c6160b376eed9d914060c6f707f3b7f78e7978855a3b1926a",
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "4eb20449728bcafa",
+          "value": "6069323f90103cf0b124ca1d134601ec074018a9d3c5a06a7ca03790a7861ae9",
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "95fa11d8b548950d",
-          "value": 1937967,
-          "why": "NYCD-326 切桌面后等安全桌面渲染（8s 轮询 + spread_max 诊断）"
+          "digest": "585b00afddd104e4",
+          "value": 1938473,
+          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
