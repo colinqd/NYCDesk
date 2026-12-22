@@ -63,6 +63,9 @@ namespace {
 // 所以写字面量：少了 SWITCHDESKTOP 时 SwitchDesktop 会失败，而 SetThreadDesktop 仍然成功
 // —— 那时候 SendInput 打的是旧桌面（inject_win.cpp 里有同一处实测记录）。
 constexpr DWORD kDesktopAllAccess = 0x000F01FFu;
+// 掀幕布之后等**系统自己**把输入桌面交给 Winlogon 的上限。系统切是同步的（锁屏界面
+// 收到点击就切），5 秒是「慢机器也够」与「不让用户对着黑屏干等」之间的折中。
+constexpr DWORD kSystemSwitchWaitMs = 5000;
 // 单条日志的上限：助手在锁屏态反复失败时会给同一行刷几十次，没有上限就是把用户磁盘当日志。
 constexpr std::uint64_t kHelperLogMaxBytes = 512u * 1024u;
 
@@ -765,8 +768,8 @@ bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::strin
   return true;
 }
 
-HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
-                             bool* switched) {
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name,
+                             bool session_locked) {
   std::string name;
   const HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
   if (input != nullptr) {
@@ -806,43 +809,55 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
       return nullptr;
     }
   }
-  const HDESK secure = ::OpenDesktopW(L"Winlogon", 0, FALSE, kDesktopAllAccess);
-  if (secure == nullptr) {
+  // **绝不自己 `SwitchDesktop(Winlogon)`。**
+  //
+  // 2026-12-23 把 `helper-1.log` 全部首帧和它之前最近一次事件对齐，**0 例外**：
+  //
+  //   `幕布已掀 ok=1 desktop=Default`（在幕布态掀一下 → 系统自己切 Winlogon）
+  //       → 首帧 `printwindow luma=15.9 spread=26.7`，18/18 成功；
+  //   `注入目标 ... switched=1`（解锁助手自己 `SwitchDesktop(Winlogon)`）
+  //       → 首帧 `bitblt luma=0.0 spread=0.0`，之后整段锁屏会话一路纯黑。
+  //
+  // 三个决定性现场：
+  //   * 17:13 同一会话：17:13:43 `ok=1` → 17:13:49 首帧 15.9 → 17:14:20 系统回 Default
+  //     → **17:14:43 `switched=1`** → 17:14:49 `luma=0.0`。中间没解锁。
+  //   * 14:26:30 `switched=1` → 之后 10 分钟每次助手重启都是 `ok=skip` + `luma=0.0`，
+  //     直到 15:04 用户自己动了锁屏（系统自己重画）才回到 15.9。
+  //   * 18:59:52 `switched=1` → 19:00:38 起到 19:59 十次首帧全 0.0，直到 07:22 解锁。
+  //
+  // 所以这条路径**能删就删**：它一旦执行，就把整个锁屏会话弄黑，而且不可逆
+  // （之后连 `ok=skip` 也救不回来）。改成在幕布态发一次掀幕布输入，等**系统自己**切。
+  {
+    std::string reveal_detail;
+    const bool revealed = RevealLockScreen(&reveal_detail);
+    const ULONGLONG deadline = ::GetTickCount64() + kSystemSwitchWaitMs;
+    while (::GetTickCount64() < deadline) {
+      ::Sleep(100);
+      const HDESK probe = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
+      if (probe == nullptr) {
+        continue;
+      }
+      std::string probe_name;
+      const bool secure_now =
+          DesktopNameOf(probe, &probe_name) && IsSecureDesktopName(probe_name);
+      if (secure_now && ::SetThreadDesktop(probe)) {
+        if (desktop_name != nullptr) {
+          *desktop_name = probe_name;
+        }
+        if (detail != nullptr) {
+          *detail = "系统自己切到 " + probe_name + "（掀幕布 " +
+                    (revealed ? "ok" : "fail") + " " + reveal_detail + "）";
+        }
+        return probe;  // switched 保持 false —— 这条路上 DWM 会合成
+      }
+      ::CloseDesktop(probe);
+    }
     if (detail != nullptr) {
-      *detail = detail::Win32Text("OpenDesktop(Winlogon) 失败", ::GetLastError());
+      *detail = "掀幕布后系统没把输入桌面交给 Winlogon（" + reveal_detail +
+                "）；**不自己切**，因为那会把整个锁屏会话弄黑";
     }
     return nullptr;
   }
-  if (!::SwitchDesktop(secure)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("SwitchDesktop(Winlogon) 失败", ::GetLastError());
-    }
-    ::CloseDesktop(secure);
-    return nullptr;
-  }
-  if (switched != nullptr) {
-    *switched = true;
-  }
-  if (!::SetThreadDesktop(secure)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("SetThreadDesktop(Winlogon) 失败", ::GetLastError());
-    }
-    ::CloseDesktop(secure);
-    return nullptr;
-  }
-  std::string resolved;
-  if (!DesktopNameOf(secure, &resolved) || !IsSecureDesktopName(resolved)) {
-    if (detail != nullptr) {
-      *detail = "切到 Winlogon 之后桌面名仍不是 Winlogon（'" +
-                (resolved.empty() ? std::string("?") : resolved) + "'）";
-    }
-    ::CloseDesktop(secure);
-    return nullptr;
-  }
-  if (desktop_name != nullptr) {
-    *desktop_name = resolved;
-  }
-  return secure;
 }
 
 bool RestoreDefaultDesktop(std::string* detail, std::uint32_t* os_error) {
@@ -885,6 +900,37 @@ bool DesktopRestoreArmed() {
 }
 
 void DisarmDesktopRestore() { g_desktop_restore_deadline_ms.store(0); }
+
+bool RevealLockScreen(std::string* detail) {
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  if (screen_w <= 1 || screen_h <= 1) {
+    if (detail != nullptr) {
+      *detail = "屏幕尺寸非法";
+    }
+    return false;
+  }
+  // 屏幕中央点一下 + 一次 Enter：两者在锁屏幕布上都是无害的「唤醒」动作。
+  INPUT inputs[5]{};
+  for (int index = 0; index < 3; ++index) {
+    inputs[index].type = INPUT_MOUSE;
+    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    inputs[index].mi.dx = 32767;
+    inputs[index].mi.dy = 32767;
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  inputs[3].type = INPUT_KEYBOARD;
+  inputs[3].ki.wVk = VK_RETURN;
+  inputs[4].type = INPUT_KEYBOARD;
+  inputs[4].ki.wVk = VK_RETURN;
+  inputs[4].ki.dwFlags = KEYEVENTF_KEYUP;
+  const UINT sent = ::SendInput(5, inputs, sizeof(INPUT));
+  if (detail != nullptr) {
+    *detail = "ret=" + std::to_string(static_cast<unsigned>(sent));
+  }
+  return sent == 5;
+}
 
 void AppendHelperLog(int session_id, std::string_view text) {
   // 为什么落盘：`OutputDebugStringA` 只在**调试器所在的会话**能抓到，服务投放进来的助手

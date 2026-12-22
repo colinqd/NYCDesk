@@ -122,11 +122,12 @@ bool QueryInputDesktopName(std::string* name, std::string* detail);
 // 为什么不再拿前台当唯一闸门：2026-12-21 实测同一个锁屏稳态下，会话内助手读到
 // foreground=other、只读探针读到 fg=LockApp 全屏，两个答案，拿它当闸门等于随机拒绝。
 // 失败返回 nullptr。成功时调用方负责 CloseDesktop（线程桌面已绑定，句柄可以留着也可以关）。
-// `switched` 非空时回报「这一次是不是真的用 SwitchDesktop 换了桌面」——调用方靠它决定
-// 竞态出口要不要把桌面切回 Default（输入桌面本来就是 Winlogon 时不该切）。
+//
+// **不再有 `switched` 参数**：这条路径绝不自己 `SwitchDesktop(Winlogon)`（见实现里的注释），
+// 所以「这一次是不是我们切的」这个问题不存在了 —— 永远是系统切的。
 // **只有会话内的助手能调用**：宿主/服务进程看不到目标会话的 winsta0。
-HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, bool session_locked,
-                             bool* switched = nullptr);
+HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name,
+                             bool session_locked);
 
 // 把输入桌面切回 Default。只给「已经切到 Winlogon、随后发现会话其实没锁」的竞态出口用：
 // 切过去之后用户可能在本机解锁了，这时必须把桌面还给他，不能把人留在登录界面上。
@@ -149,6 +150,14 @@ bool DesktopRestoreArmed();
 // 下膛：恢复成功之后调用。一次解锁尝试只需要恢复一次 —— 不下膛的话，只要还在窗口内，
 // 看门狗每 2 秒都会切一次 Default，用户正在拖窗口时会被反复打断。
 void DisarmDesktopRestore();
+
+// 在**当前**桌面上做一次无害的「唤醒」：屏幕中央点一下 + 一次 Enter。
+//
+// 锁屏的时钟态（LockApp 全屏窗口盖在 Default 上）收到它才会掀开幕布、把输入桌面交给
+// Winlogon。**这一步必须由系统完成** —— 我们自己 `SwitchDesktop(Winlogon)` 切过去之后，
+// 整个锁屏会话就一路纯黑（2026-12-23 对齐全部首帧，0 例外：`ok=1` 18/18 成功、
+// `switched=1` 全部 `luma=0.0`，而且不可逆）。
+bool RevealLockScreen(std::string* detail);
 
 // 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
 // 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝
