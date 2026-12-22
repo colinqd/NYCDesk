@@ -470,12 +470,34 @@ class SessionClient(
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
     /**
+     * 回调还没装上时到达的公告（只留**最后一条**）。
+     *
+     * 公告是幂等的状态而不是事件：补两条会让上层对同一条会话拨两次号，第二次必然撞
+     * `FILE_CHANNEL_BUSY`。所以后一条覆盖前一条，补发一次就清掉。
+     */
+    private var pendingFileChannel: FileChannelMsg.Announce? = null
+
+    /**
      * 被控端公布了独立文件通道（schema_rev 33）。
      *
      * 为什么单独一条回调而不是塞进 [onFileMessage]：这条消息**不在**文件族里（它没有
      * transfer_id），而且它要触发的是"另起一条连接"，与"一次传输的一部分"是两件事。
+     *
+     * 为什么装回调时要补发：宿主在 `srp_ok` 的**同一毫秒**把公告推下来，而本回调要到
+     * `attachFileTransfer` 才装上 —— 那是在 `connect()` 返回之后。读线程在握手期间
+     * （`srpHandshake` 的 `readFrameTimeout`）就会把它分派掉，于是 `onFileChannel?.invoke`
+     * 静默落空。2026-12-22 真机实测：4/4 场会话宿主日志 `file_channel=ready` 打满、
+     * `file_channel=connected` 零次，文件字节继续走画面那条通道，而界面上没有任何一处说过。
      */
     var onFileChannel: ((FileChannelMsg.Announce) -> Unit)? = null
+        set(value) {
+            field = value
+            val pending = pendingFileChannel
+            if (value != null && pending != null) {
+                pendingFileChannel = null
+                value(pending)
+            }
+        }
 
     /** 剪贴板三条（schema_rev 34）。延迟渲染：通知只带格式，内容要显式去拉。 */
     var onClipboardNotice: ((ClipboardMsg.Notice) -> Unit)? = null
@@ -655,7 +677,7 @@ class SessionClient(
     }
 
     /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
-    private fun dispatchFileManagerMessage(text: String): Boolean {
+    internal fun dispatchFileManagerMessage(text: String): Boolean {
         // 独立文件通道的公告（schema_rev 33）：本族唯一带 expires_ms 的消息。
         // 必须在文件族之前判 —— 它没有 transfer_id，落到下面只会被当成"不认识"。
         if (dispatchClipboardMessage(text)) return true
@@ -667,7 +689,9 @@ class SessionClient(
             }
             val announce = body?.let { FileChannelMsg.parseAnnounce(it) }
             if (announce != null) {
-                onFileChannel?.invoke(announce)
+                // 回调可能还没装上（公告在握手期间就到了）：存住，装上时补发。
+                val handler = onFileChannel
+                if (handler != null) handler(announce) else pendingFileChannel = announce
                 return true
             }
         }
