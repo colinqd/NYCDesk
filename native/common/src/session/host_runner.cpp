@@ -1067,6 +1067,7 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_frame_index = 0;
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
+  std::uint64_t forced_keyframe_since_ms = 0;
   std::uint64_t keyframe_forces = 0;
   std::uint64_t keyframe_suppressed = 0;
   // 「请求了但没产出」的按需 IDR 数（2026-12-03，审查 6.3）。闸门放行一次请求不等于画面上
@@ -1376,6 +1377,14 @@ Status RunHost(const HostConfig& config) {
   // 停滞观测：最近一次真正发出帧的时刻。链路活着但一秒都没出帧，就是用户看到的「定格」，
   // 必须留一行日志 —— 否则事后只有「画面没了」这句话可查。
   std::uint64_t last_tx_us = 0;
+  // 最后一帧的副本：桌面静止时采集后端不产帧（WGC/DXGI 的 NoFrame 语义），
+  // 而主控端要一颗 IDR 才能起画面 —— 没有帧可挂，关键帧就永远发不出去，
+  // 用户看到的是黑屏（2026-12-22 现场：`capture=0 submit=0 tx=0`、`frame_id` 卡死）。
+  // 所以静止超过 2 秒就把这一帧重新提交一次，并强制要一颗 IDR。
+  std::vector<std::uint8_t> last_frame_copy;
+  std::uint32_t last_frame_width = 0;
+  std::uint32_t last_frame_height = 0;
+  std::uint32_t last_frame_stride = 0;
   std::uint64_t stall_reported_us = 0;
   // 采集源「按设计就没有新帧」（WGC/DXGI 都是内容变化驱动，静态桌面只回 Timeout）：
   // 这种静默不是故障，不能报成 stall —— 否则用户开着全屏图片时日志会每秒刷一条
@@ -2975,6 +2984,20 @@ Status RunHost(const HostConfig& config) {
       } else if (acquired == Status::Timeout) {
         // 桌面静止：这一拍没有新帧，不是故障（DXGI/WGC 的 NoFrame 语义），也不算 stall。
         capture_idle = true;
+        // 但**静止不等于不用发**：主控端要一颗 IDR 才能起画面，而关键帧只能挂在帧上。
+        // 静止超过 2 秒就把最后一帧重新提交一次（同一张图，编码器出的是极小的 P 帧），
+        // 并强制要一颗 IDR —— 新连上的 peer 靠它出画面。
+        const std::uint64_t idle_now_us = clock.NowUs();
+        const std::uint64_t since_tx_us = last_tx_us == 0 ? idle_now_us : idle_now_us - last_tx_us;
+        if (!last_frame_copy.empty() && since_tx_us >= 2000000ull) {
+          pixels = last_frame_copy.data();
+          width = last_frame_width;
+          height = last_frame_height;
+          stride = last_frame_stride;
+          from_capture = false;
+          capture_idle = false;
+          forced_keyframe_pending = true;
+        }
       } else {
         if (lock_capture_active) {
           // 助手退出/共享段失效：这条源没有「重连同一条」的语义（它绑着一次 SYSTEM 投放），
@@ -3834,6 +3857,13 @@ Status RunHost(const HostConfig& config) {
       drain_encoded();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
+    }
+    // 缓存这一帧（见 last_frame_copy 的声明处）：静止时靠它重新提交。
+    if (bytes > 0 && bytes <= static_cast<std::size_t>(stride) * height) {
+      last_frame_copy.assign(pixels, pixels + bytes);
+      last_frame_width = width;
+      last_frame_height = height;
+      last_frame_stride = stride;
     }
     if (from_capture) {
       (void)capture->Release(&frame);
@@ -6108,6 +6138,22 @@ Status RunHost(const HostConfig& config) {
                   static_cast<unsigned long long>(lock_share_retry_at_ms),
                   static_cast<unsigned long long>(lock_share_retry_ms));
       std::fflush(stdout);
+    }
+    // 关键帧请求不能无限挂着：`forced_keyframe_pending` 要等下一帧提交时才被消费，
+    // 而没有帧提交它就永远挂着（静止画面 + 共享刚起来时最常见）。超过 3 秒就重发一次。
+    if (forced_keyframe_pending) {
+      const std::uint64_t now_ms = watchdog_now_ms;
+      if (forced_keyframe_since_ms == 0) {
+        forced_keyframe_since_ms = now_ms;
+      } else if (now_ms - forced_keyframe_since_ms >= 3000) {
+        forced_keyframe_since_ms = now_ms;
+        if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+          std::printf("keyframe_reask reason=pending_3s\n");
+          std::fflush(stdout);
+        }
+      }
+    } else {
+      forced_keyframe_since_ms = 0;
     }
     // 共享「在」但助手已经没了：`active()` 只说明我们这边认为在共享，助手死掉之后
     // 它仍然是 true，而 `Acquire` 会一直返回 Timeout（静止画面与死通道长得一样）。

@@ -59,6 +59,8 @@ constexpr std::uint32_t kAdvanceMaxAttempts = 20;
 constexpr double kBlackFrameSpread = 3.0;
 // 连续多少拍全黑才判定「这条采集路真的拿不到内容」：单拍可能是切换瞬间。
 constexpr std::uint32_t kBlackFrameLimit = 10;
+// 静止画面下强制发帧的间隔（见 PublishFrame 的 force）。
+constexpr ULONGLONG kForcePublishMs = 2000;
 // 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
@@ -221,7 +223,13 @@ void FillHeader(Share* share, const LockScreenStart& target, std::uint32_t width
   header->heartbeat_ms = ::GetTickCount64();
 }
 
-bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::uint32_t height) {
+// `force` = 这一帧即使和上一帧一模一样也要发。
+//
+// 为什么需要：静止画面是**正常使用的主场景**（看文档、视频暂停、不动的网页），
+// 而宿主的关键帧要等下一帧提交时才被消费 —— 不产帧，关键帧就永远挂着，
+// 主控端一直停在「等待远端 H.264 画面」。所以每 2 秒至少发一帧。
+bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::uint32_t height,
+                  bool force = false) {
   LockShareLayout layout{};
   if (!IsOk(ComputeLockShareLayout(share->max_width, share->max_height, &layout))) {
     return false;
@@ -232,7 +240,7 @@ bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::ui
   }
   const std::uint32_t latest = share->header->latest_index;
   const std::uint64_t seq = share->header->frame_seq;
-  if (seq != 0 && latest < kLockFrameBuffers &&
+  if (!force && seq != 0 && latest < kLockFrameBuffers &&
       std::memcmp(pixels, share->frames + layout.frame_bytes * latest, bytes) == 0) {
     return false;  // 画面没变：不产生新帧，宿主那边按「静止」处理
   }
@@ -667,6 +675,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool advance_pending = false;
   std::uint32_t advance_attempts = 0;
   std::uint32_t black_frames = 0;
+  ULONGLONG last_publish_ms = 0;
   ULONGLONG advance_retry_at_ms = 0;
   // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
   ULONGLONG last_keepalive_ms = 0;
@@ -1020,7 +1029,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     } else {
       black_frames = 0;
     }
-    (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
+    // 每 2 秒至少发一帧：静止画面下宿主的关键帧永远等不到可挂的帧（见 PublishFrame 的 force）。
+    const bool force_publish = now - last_publish_ms >= kForcePublishMs;
+    if (PublishFrame(&share, dib_pixels, capture_w, capture_h, force_publish)) {
+      last_publish_ms = now;
+    }
   }
 
   if (skipped_inputs > 0) {

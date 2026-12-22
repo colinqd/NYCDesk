@@ -33,6 +33,8 @@ constexpr DWORD kAcquireWaitMs = 30;
 // 助手心跳多久没跳才算「真的没了」。助手每拍（≤ kFrameIntervalMs）写一次，
 // 1.5s 覆盖「切桌面 + 首帧 BitBlt」那一段忙期，又不会让真死掉的助手拖住宿主。
 constexpr std::uint64_t kHelperAliveWindowMs = 1500;
+// 共享刚起来时助手还没写第一拍心跳的宽限期（见 Acquire 里的理由）。
+constexpr std::uint64_t kHelperStartGraceMs = 5000;
 constexpr DWORD kStartTimeoutMs = 15000;
 
 class LockScreenCapture final : public media::CaptureBackend {
@@ -44,7 +46,8 @@ class LockScreenCapture final : public media::CaptureBackend {
         base_(base),
         frame_event_(frame_event),
         layout_(layout),
-        target_(target) {}
+        target_(target),
+        created_ms_(::GetTickCount64()) {}
 
   CaptureLevel level() const override { return CaptureLevel::LockScreen; }
 
@@ -107,6 +110,13 @@ class LockScreenCapture final : public media::CaptureBackend {
       // 「这一拍没等到」升级成「共享断了」（2026-12-21 两轮现场的鸡生蛋）。
       const std::uint64_t now = ::GetTickCount64();
       const std::uint64_t heartbeat = header_->helper_heartbeat_ms;
+      // 心跳从没写过（0）有两种含义：老助手不写心跳，或者**新助手还没跑到第一拍**。
+      // 后者在共享刚起来时是常态 —— 2026-12-22 12:09 现场 `share=on` 6 秒内起了两次、
+      // `capture` 标签还停在 wgc，就是「刚起就被判死、收掉、再起」的抖动。
+      // 所以给一个宽限期：共享起来不到窗口时间，心跳为 0 一律当「还没开始」。
+      if (heartbeat == 0 && now >= created_ms_ && now - created_ms_ <= kHelperStartGraceMs) {
+        return Status::Timeout;
+      }
       const std::uint64_t age = (heartbeat != 0 && now >= heartbeat) ? now - heartbeat : 0;
       if (DecideHelperLiveness(header_->capture_alive, age, kHelperAliveWindowMs) ==
           HelperLiveness::kAlive) {
@@ -185,6 +195,7 @@ class LockScreenCapture final : public media::CaptureBackend {
   std::vector<std::uint8_t> buffer_;
   bool fault_reported_{false};
   std::uint64_t last_seq_{0};
+  std::uint64_t created_ms_{0};
 };
 
 class LockScreenInput final : public media::InputBackend {
