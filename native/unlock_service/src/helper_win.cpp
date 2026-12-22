@@ -812,6 +812,25 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   LogHelper(session_id, "注入目标 desktop=" + desktop_name + " switched=" +
                             (switched ? "1" : "0") + " (" + facts.detail + ")");
 
+  // 退出守卫：**所有出口**都要把输入桌面切回 Default。
+  //
+  // 2026-12-22 P0：助手把会话的输入桌面切到 Winlogon，解锁成功之后 LogonUI 退出，
+  // 那张桌面就空了 —— 用户看到的是**黑屏**，只能 Ctrl+Alt+Del 才回得来。
+  // 比解锁不通更严重，所以用 RAII 覆盖正常返回、提前 return、异常退出三条路。
+  struct DesktopGuard {
+    int session_id;
+    bool armed;
+    ~DesktopGuard() {
+      if (!armed) {
+        return;
+      }
+      std::string detail;
+      const bool ok = RestoreDefaultDesktop(&detail);
+      LogHelper(session_id, std::string("桌面恢复 desktop=Default ok=") + (ok ? "1" : "0") +
+                                (ok ? std::string() : " " + detail));
+    }
+  } desktop_guard{session_id, switched};
+
   // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字，
   // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。
   //
@@ -826,11 +845,8 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   std::string logonui_detail;
   (void)IsLogonUIRunning(session_id, &logonui_running, &logonui_known, &logonui_detail);
   if (logonui_known && !logonui_running) {
-    std::string restore_detail;
-    const bool restored = switched ? RestoreDefaultDesktop(&restore_detail) : false;
-    LogHelper(session_id, "切到安全桌面之后 LogonUI 已退出（会话已解锁），放弃注入 restored=" +
-                              std::string(restored ? "1" : "0") +
-                              (restore_detail.empty() ? std::string() : " " + restore_detail));
+    // 桌面由上面的 DesktopGuard 统一切回（所有出口都要覆盖，见那里的理由）。
+    LogHelper(session_id, "切到安全桌面之后 LogonUI 已退出（会话已解锁），放弃注入");
     ::CloseDesktop(desktop);
     return kExitNotLocked;
   }
@@ -1074,12 +1090,22 @@ int RunUnlockProbe(int session_id) {
   const bool locked = facts.lock_known && facts.locked;
   std::string desktop_detail;
   std::string desktop_name;
+  bool probe_switched = false;
   const HDESK desktop =
-      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true)
+      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true,
+                                      &probe_switched)
              : nullptr;
   const bool secure_reachable = desktop != nullptr;
   if (desktop != nullptr) {
     ::CloseDesktop(desktop);
+  }
+  // 探针也会切桌面：不切回来同样会把用户留在空的 Winlogon 上（黑屏）。
+  if (probe_switched) {
+    std::string restore_detail;
+    const bool restored = RestoreDefaultDesktop(&restore_detail);
+    AppendHelperLog(session_id, std::string("桌面恢复 desktop=Default ok=") +
+                                    (restored ? "1" : "0") +
+                                    (restored ? std::string() : " " + restore_detail));
   }
   const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
   // 三个 pid 一起打：`foreground=other` 这个布尔量分不清「枚举里没有 LockApp」与

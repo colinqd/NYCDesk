@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "721450ba4aee4033",
-          "value": 28896,
-          "why": "全黑帧判据（标准差）+ 首帧记 spread"
+          "digest": "230cb38956531886",
+          "value": 28897,
+          "why": "P0 桌面恢复守卫（所有出口切回 Default）"
         },
         "abs_headroom": {
-          "digest": "84a5092e4a5b6fe9",
-          "value": 224,
-          "why": "全黑帧判据（标准差）+ 首帧记 spread"
+          "digest": "0e6523810856a138",
+          "value": 225,
+          "why": "P0 桌面恢复守卫（所有出口切回 Default）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c7390997ed10e45c",
-          "value": "87a8798060c06b6c875ae1ec6b960540a366f0ae1f2e18e6321ef0bd44b40e78",
-          "why": "全黑帧判据（标准差）+ 首帧记 spread"
+          "digest": "d0178ae9ec7085f0",
+          "value": "7659379a4634b3a35f09799a13104099e609e4c2a40c222c37f49a3418159968",
+          "why": "P0 桌面恢复守卫（所有出口切回 Default）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "706ee975da2deaf2",
-          "value": 1926382,
-          "why": "全黑帧判据（标准差）+ 首帧记 spread"
+          "digest": "f3cb8476f21e3a57",
+          "value": 1926476,
+          "why": "P0 桌面恢复守卫（所有出口切回 Default）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
