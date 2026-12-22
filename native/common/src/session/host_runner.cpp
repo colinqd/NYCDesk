@@ -4999,6 +4999,11 @@ Status RunHost(const HostConfig& config) {
   SessionLockMonitor lock_monitor(config.session_control);
   std::atomic<int> pending_lock_state{-1};
   std::uint32_t lock_state_seq = 0;
+  // 共享助手看门狗的重试节奏（见主循环里那一段）。3s 起翻倍、30s 封顶。
+  constexpr std::uint64_t kLockShareRetryMinMs = 3000;
+  constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
+  std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
+  std::uint64_t lock_share_retry_at_ms = 0;
   const bool lock_watch = lock_monitor.Start(
       [&pending_lock_state](bool locked) { pending_lock_state.store(locked ? 1 : 0); });
   // source 一列必须在：通知与 500ms 轮询是两条时间线，出问题时先看这里，
@@ -6081,6 +6086,37 @@ Status RunHost(const HostConfig& config) {
         auto_unlock_policy->OnUnlocked();
         stop_lock_screen_share("unlocked", true);
       }
+    }
+
+    // 共享助手看门狗：`start_lock_screen_share` 只挂在**锁事件**上，而服务重启之后
+    // 机器仍然锁着 —— 没有新的锁事件，共享就永远不重起，`.7` 冻在最后一帧
+    // （2026-12-22 D5 后半：`ctl service off/on` 之后 `frame_id=199` 卡住、助手日志零行）。
+    //
+    // 判据：锁着 + 当前没有共享 + 到了重试时刻。退避 3s 起翻倍、30s 封顶，起成功就清零 ——
+    // 服务真的没装时不该每 3 秒刷一行 `share=unavailable`。
+    // 这条与 #113 的「别误判助手死了」是同一套机制的两个方向：那条防误杀，这条防真死没人管。
+    if (lock_watch && lock_monitor.known() && lock_monitor.locked() && !lock_capture_active) {
+      const std::uint64_t now_ms = clock.NowUs() / 1000;
+      if (lock_share_retry_at_ms == 0) {
+        lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
+      } else if (now_ms >= lock_share_retry_at_ms) {
+        std::printf("lock_screen share=restart reason=helper_gone retry_ms=%llu\n",
+                    static_cast<unsigned long long>(lock_share_retry_ms));
+        std::fflush(stdout);
+        start_lock_screen_share();
+        if (lock_capture_active) {
+          lock_share_retry_ms = kLockShareRetryMinMs;
+          lock_share_retry_at_ms = 0;
+        } else {
+          lock_share_retry_ms = std::min<std::uint64_t>(lock_share_retry_ms * 2,
+                                                        kLockShareRetryMaxMs);
+          lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
+        }
+      }
+    } else {
+      // 解锁了、或共享已经起来了：退避归零，下一次故障重新从最短窗口起。
+      lock_share_retry_ms = kLockShareRetryMinMs;
+      lock_share_retry_at_ms = 0;
     }
 
     // 单拍分布（60 秒窗口）：判据 p99 ≤ 100 ms、max ≤ 250 ms（TickSpanBudget）。

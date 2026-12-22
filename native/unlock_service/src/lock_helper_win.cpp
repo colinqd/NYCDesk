@@ -398,10 +398,13 @@ bool RevealCurtain() {
 //
 // 为什么是「再点一次」而不是「点一次就够」：RevealCurtain 那一下被系统用来**掀幕布**了，
 // 同一下不会同时推进到密码框。所以掀完等它画完，再点一次。
-bool AdvanceToPasswordScreen() {
+bool AdvanceToPasswordScreen(std::string* detail) {
   const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
   const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
   if (screen_w <= 1 || screen_h <= 1) {
+    if (detail != nullptr) {
+      *detail = "屏幕尺寸非法";
+    }
     return false;
   }
   ::Sleep(kAdvanceSettleMs);
@@ -415,7 +418,14 @@ bool AdvanceToPasswordScreen() {
   }
   inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
   inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
-  return ::SendInput(3, inputs, sizeof(INPUT)) == 3;
+  const UINT sent = ::SendInput(3, inputs, sizeof(INPUT));
+  if (sent != 3 && detail != nullptr) {
+    // `ret=0 err=5` 的典型含义：本线程还绑在旧桌面上，而输入桌面已经切走了 ——
+    // 掀幕布那一下会让系统切桌面，所以推进必须放到**下一拍**（见调用点）。
+    *detail = "SendInput ret=" + std::to_string(sent) +
+              " err=" + std::to_string(::GetLastError());
+  }
+  return sent == 3;
 }
 
 // 抑制锁屏界面的空闲超时：Windows 在**无输入约 4 分钟**后退回壁纸 + 时钟那一屏。
@@ -568,6 +578,9 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   bool first_frame_logged = false;
   bool logonui_children_logged = false;
   bool curtain_revealed = false;
+  // 幕布掀开之后要再点一次才能到密码框那一屏；这一拍只置位，下一拍（桌面跟随已经
+  // 把线程绑到新的输入桌面）才真正点。见 AdvanceToPasswordScreen 的调用点。
+  bool advance_pending = false;
   // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
   ULONGLONG last_keepalive_ms = 0;
   std::uint32_t keepalive_ticks = 0;
@@ -666,11 +679,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         const bool revealed = RevealCurtain();
         LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
                                           " desktop=" + bound_desktop);
-        // 掀完再点一次，把界面推进到密码框那一屏（见 AdvanceToPasswordScreen 的理由）。
-        const bool advanced = AdvanceToPasswordScreen();
-        LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
-                                          " stage=password desktop=" + bound_desktop);
-        last_keepalive_ms = ::GetTickCount64();
+        // 推进**不能**在同一拍做：掀幕布那一下会让系统把输入桌面切走，而本线程还绑在
+        // 旧桌面上，紧接着的 SendInput 必然失败 —— 2026-12-22 五个窗口里
+        // `凭据面推进 ok=0` 五次全中，就是这个形态。放到下一拍，等桌面跟随把线程
+        // 绑到新的输入桌面之后再做。
+        advance_pending = true;
       } else {
         // 服务在锁屏态重启（2026-12-22 D5 现场：09:21 重启 → 09:22 新助手起来，
         // 再也没打过「幕布已掀」，`.7` 冻在 4 分钟前的旧帧）。
@@ -684,11 +697,19 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         curtain_revealed = true;
         LogHelper(options.session_id,
                   std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop);
-        const bool advanced = AdvanceToPasswordScreen();
-        LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
-                                          " stage=password desktop=" + bound_desktop);
-        last_keepalive_ms = ::GetTickCount64();
+        advance_pending = true;
       }
+    }
+    // 推进到密码框那一屏：等桌面跟随把线程绑到当前输入桌面之后再做（见上面 advance_pending）。
+    if (advance_pending) {
+      std::string advance_detail;
+      const bool advanced = AdvanceToPasswordScreen(&advance_detail);
+      LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
+                                        " stage=password desktop=" + bound_desktop +
+                                        (advanced ? std::string()
+                                                  : " 推进失败原因=" + advance_detail));
+      advance_pending = false;
+      last_keepalive_ms = ::GetTickCount64();
     }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
@@ -870,14 +891,18 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       }
       const bool reverted = decision.re_advance;
       const bool nudged = decision.nudge && NudgeIdle();
+      std::string reverted_detail;
       if (reverted) {
-        (void)AdvanceToPasswordScreen();
+        (void)AdvanceToPasswordScreen(&reverted_detail);
       }
       char line[192];
       std::snprintf(line, sizeof(line),
                     "凭据面保持 tick=%u stage=%s luma=%.1f base=%.1f nudge=%d%s",
                     keepalive_ticks, reverted ? "curtain" : "password", luma, password_luma,
-                    nudged ? 1 : 0, reverted ? " 已重新推进" : "");
+                    nudged ? 1 : 0,
+                    reverted ? (reverted_detail.empty() ? " 已重新推进"
+                                                       : (" 重新推进失败 " + reverted_detail).c_str())
+                             : "");
       LogHelper(options.session_id, line);
     }
     (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
