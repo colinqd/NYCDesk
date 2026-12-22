@@ -123,9 +123,16 @@ class SessionGuardSink : public RequestHandler::Sink {
   // 锁屏共享同 unlock：执行者是被投放进目标会话的 SYSTEM 助手，服务只负责建对象与放行。
   Status StartLockScreen(const LockScreenStart& target, std::string* token,
                          std::string* detail) override {
-    return inner_->StartLockScreen(target, token, detail);
+    const Status status = inner_->StartLockScreen(target, token, detail);
+    // 记住令牌：解锁助手要用它打开共享段读最后一帧（安全桌面上 DDA 独占，
+    // 解锁助手自己采不到画面）。失败就清掉，免得拿一个过期的令牌去开对象。
+    SetCurrentLockShareToken(IsOk(status) && token != nullptr ? *token : std::string());
+    return status;
   }
-  Status StopLockScreen(std::string* detail) override { return inner_->StopLockScreen(detail); }
+  Status StopLockScreen(std::string* detail) override {
+    SetCurrentLockShareToken(std::string());
+    return inner_->StopLockScreen(detail);
+  }
   void Shutdown() override { inner_->Shutdown(); }
 
  private:

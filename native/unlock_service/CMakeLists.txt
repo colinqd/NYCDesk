@@ -72,6 +72,9 @@ if(WIN32)
     # 锁屏画面共享：服务端建共享段/事件并投放助手；助手在 Winlogon 桌面上采集与注入。
     src/lock_share_win.cpp
     src/lock_helper_win.cpp
+    # 解锁助手读共享帧：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏
+    # 长什么样」只能问共享助手已经写进共享内存的那一帧。
+    src/lock_share_reader_win.cpp
     # 宿主侧通道：把共享段包成 CaptureBackend + InputBackend（SessionControlBackend 直接返回它）。
     src/lock_screen_host_win.cpp
     # 自动解锁凭据的 DPAPI（机器域）+ 原子落盘：ctl（写）与宿主（读）共用这一份。

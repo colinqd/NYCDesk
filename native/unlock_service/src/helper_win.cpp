@@ -25,6 +25,7 @@
 
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/credential_stage.hpp"
+#include "nycdesk/unlock/lock_share_reader_win.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/session/secret_fingerprint.hpp"
 #include "nycdesk/unlock/desktop_dup.hpp"
@@ -211,7 +212,11 @@ void EnsureEvidenceDirectory() {
   ::CreateDirectoryW(L"D:\\tmp\\NYCD-326", nullptr);
 }
 
-// 采一帧安全桌面到内存。返回 false 时 detail 里是「三条路各自为什么不行」。
+// 共享帧读取器：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏长什么样」
+// 只能问共享助手（见 lock_share_reader_win.hpp 的理由）。令牌由服务在投放本进程时带过来。
+LockShareFrameReader g_share_reader;
+
+// 采一帧安全桌面到内存。返回 false 时 detail 里是「每条路各自为什么不行」。
 // 取画面与存盘分开：Type 步骤要在打字前后各采一次、只比口令框那一块（见 BoxRegionChanged）。
 bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* out_width,
                                std::uint32_t* out_height, std::string* detail) {
@@ -309,6 +314,21 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
     }
   }
   if (!captured) {
+    // 最后一条路：共享助手写进共享内存的那一帧。
+    // 安全桌面上 DDA 是**独占**的（共享助手占着那一路，我们再开必然 DXGI_ERROR_UNSUPPORTED，
+    // 实测 win32=2289696772），PrintWindow/BitBlt 又拿不到合成内容（DWM 不合成安全桌面）。
+    // 所以「这一屏长什么样」只能问共享助手 —— 它采得到，`.7` 上能看到锁屏就是它采的。
+    std::uint32_t share_w = 0;
+    std::uint32_t share_h = 0;
+    std::uint64_t share_seq = 0;
+    std::string share_detail;
+    if (g_share_reader.ready() &&
+        g_share_reader.ReadLatest(out, &share_w, &share_h, &share_seq, &share_detail)) {
+      *out_width = share_w;
+      *out_height = share_h;
+      return true;
+    }
+    why += " / 共享帧：" + (g_share_reader.ready() ? share_detail : std::string("共享段未打开"));
     if (detail != nullptr) {
       *detail = why;
     }
@@ -730,7 +750,7 @@ bool GatherLockFacts(int session_id, LockFacts* facts) {
 
 }  // namespace
 
-int RunUnlockHelper(int session_id) {
+int RunUnlockHelper(int session_id, const std::string& share_token) {
   if (session_id < 0) {
     LogHelper(0, "缺少 --session");
     return kExitUnavailable;
@@ -746,6 +766,18 @@ int RunUnlockHelper(int session_id) {
     // 明文只交给 SecretFingerprint，日志语句里只剩长度与指纹（见那个头文件的理由）。
     const std::string hop = session::SecretFingerprint(password);
     LogHelper(session_id, "pwd_hop=helper " + hop);
+  }
+  // 打开共享帧：安全桌面上自己采不到画面（DDA 独占 + PrintWindow 全黑），
+  // 所以「凭据面状态」与 `landed` 两个判据都靠共享助手那一帧。
+  if (!share_token.empty()) {
+    std::string reader_detail;
+    if (g_share_reader.Open(share_token, &reader_detail)) {
+      LogHelper(session_id, "共享帧 已打开 token=" + share_token.substr(0, 8));
+    } else {
+      LogHelper(session_id, "共享帧 打开失败 " + reader_detail);
+    }
+  } else {
+    LogHelper(session_id, "共享帧 无令牌（此刻没有锁屏共享），probe 会报 unavailable");
   }
   // 口令在这个函数里只存在于 password 这一个变量；任何出口都必须先清零。
   struct Guard {
@@ -949,9 +981,12 @@ int RunUnlockHelper(int session_id) {
                                   " events=" + std::to_string(send.count));
         int changed = 0;
         const bool landed = probe.Changed(&changed);
-        LogHelper(session_id, "口令注入 path=scancode landed=" + std::string(landed ? "1" : "0") +
+        // `probe=unavailable` 是「测不到」，不是「没落地」—— 两件事的修法完全不同，
+        // 混成一个 `landed=0` 会让下一个人去查注入，而问题在采集。
+        LogHelper(session_id, "口令注入 path=scancode landed=" +
+                                  std::string(probe.ready ? (landed ? "1" : "0") : "?") +
                                   " changed_px=" + std::to_string(changed) +
-                                  " probe=" + std::string(probe.ready ? "1" : "0"));
+                                  " probe=" + std::string(probe.ready ? "1" : "unavailable"));
         // 框里一个像素都没变 = 这条通道的字符没进框（DirectUI 自绘的框可能不认 VK_PACKET）。
         // 清空后换 UNICODE 再打一遍：两条通道的差别只有「框认不认 VK_PACKET」这一条。
         if (probe.ready && !landed) {
@@ -971,7 +1006,7 @@ int RunUnlockHelper(int session_id) {
           int retry_changed = 0;
           const bool retry_landed = probe.Changed(&retry_changed);
           LogHelper(session_id, "口令注入 path=unicode landed=" +
-                                    std::string(retry_landed ? "1" : "0") +
+                                    std::string(probe.ready ? (retry_landed ? "1" : "0") : "?") +
                                     " changed_px=" + std::to_string(retry_changed));
         }
         break;
@@ -1155,7 +1190,7 @@ int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::s
     return -1;
   }
 
-  const HelperLaunch plan = BuildHelperLaunch(exe_path, session_id);
+  const HelperLaunch plan = BuildHelperLaunch(exe_path, session_id, CurrentLockShareToken());
   PROCESS_INFORMATION process{};
   std::string launch_detail;
   if (!LaunchHelperProcess(session_id, plan, read_end, &process, &launch_detail)) {

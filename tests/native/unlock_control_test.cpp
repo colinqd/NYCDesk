@@ -214,16 +214,29 @@ TEST(unlock_control_usage_mentions_admin_requirement) {
 // 助手进程的投放参数：会话号进命令行，口令不进；桌面必须**显式**指定交互窗口站。
 TEST(unlock_control_helper_launch_targets_interactive_window_station) {
   const std::string exe = "C:\\Program Files\\NYCDesk\\unlock\\nycdesk_unlock_service.exe";
-  const HelperLaunch launch = BuildHelperLaunch(exe, 3);
+  const HelperLaunch launch = BuildHelperLaunch(exe, 3, std::string());
   CHECK_EQ(launch.session_id, 3);
-    const std::string quoted = std::string(1, '"') + exe + std::string(1, '"');
+  const std::string quoted = std::string(1, '"') + exe + std::string(1, '"');
   CHECK_EQ(launch.command_line, quoted + " helper --session 3");
+  // 没有锁屏共享时不带令牌：助手会如实报 `probe=unavailable`，而不是拿一个空令牌去开对象。
+  CHECK(launch.command_line.find("--share-token") == std::string::npos);
   // 口令不在命令行里：进程列表对同机所有用户可见。
   CHECK(launch.command_line.find("password") == std::string::npos);
   // lpDesktop 必须显式给 winsta0\\default。留空时子进程继承**服务自己**的
   // Service-0x0-3e7$，那个窗口站在目标会话里不存在 —— OpenInputDesktop 拿到的
   // 就不会是锁屏的 winlogon 桌面，跨会话解锁永远只会回「不可用」。
   CHECK_EQ(launch.desktop, std::string("winsta0\\default"));
+}
+
+// 有锁屏共享时令牌必须带过去：安全桌面上 DDA 独占、PrintWindow 全黑，
+// 解锁助手只能读共享助手写进共享内存的那一帧，而打开那块内存要令牌。
+TEST(unlock_control_helper_launch_carries_share_token) {
+  const std::string exe = "C:" + std::string(1, '\\') + "NYCDesk" + std::string(1, '\\') + "nycdesk_unlock_service.exe";
+  const std::string token = "0123456789abcdef";
+  const HelperLaunch launch = BuildHelperLaunch(exe, 1, token);
+  CHECK(launch.command_line.find("--share-token " + token) != std::string::npos);
+  // 令牌不是秘密，但口令仍然不许出现在命令行里。
+  CHECK(launch.command_line.find("password") == std::string::npos);
 }
 
 // —— 安装闭环：服务必须从管理员可写、普通用户不可写的目录被 SYSTEM 拉起 ——

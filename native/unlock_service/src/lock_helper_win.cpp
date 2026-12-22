@@ -660,16 +660,35 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 掀幕布必须在**幕布所在的那个桌面**上做：2026-12-21 窗口 7g 在 Default 上掀成功
     // （用户确认看到登录界面），7h 挪到 Winlogon 上掀就等于掀了个看不见的桌面 ——
     // 切回 Default 时幕布还在。所以这里只在**非安全桌面**上掀，且只掀一次。
-    if (!curtain_revealed && !IsSecureDesktopName(bound_desktop)) {
-      curtain_revealed = true;
-      const bool revealed = RevealCurtain();
-      LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
-                                        " desktop=" + bound_desktop);
-      // 掀完再点一次，把界面推进到密码框那一屏（见 AdvanceToPasswordScreen 的理由）。
-      const bool advanced = AdvanceToPasswordScreen();
-      LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
-                                        " stage=password desktop=" + bound_desktop);
-      last_keepalive_ms = ::GetTickCount64();
+    if (!curtain_revealed) {
+      if (!IsSecureDesktopName(bound_desktop)) {
+        curtain_revealed = true;
+        const bool revealed = RevealCurtain();
+        LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
+                                          " desktop=" + bound_desktop);
+        // 掀完再点一次，把界面推进到密码框那一屏（见 AdvanceToPasswordScreen 的理由）。
+        const bool advanced = AdvanceToPasswordScreen();
+        LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
+                                          " stage=password desktop=" + bound_desktop);
+        last_keepalive_ms = ::GetTickCount64();
+      } else {
+        // 服务在锁屏态重启（2026-12-22 D5 现场：09:21 重启 → 09:22 新助手起来，
+        // 再也没打过「幕布已掀」，`.7` 冻在 4 分钟前的旧帧）。
+        //
+        // 原因不是「没有锁屏事件」—— 这个循环本来就是每拍判一次，不是事件驱动。
+        // 真正的原因是**输入桌面已经是安全桌面**：上一轮助手已经把幕布掀开、登录界面
+        // 就在眼前，于是 `!IsSecureDesktopName` 永远不成立，`curtain_revealed` 永远是
+        // false，后面「推进密码框」与「抑制空闲」两段都不会跑。
+        //
+        // 所以这里必须把它当成「已掀」：幕布确实已经开了，缺的只是把界面推到密码框那一屏。
+        curtain_revealed = true;
+        LogHelper(options.session_id,
+                  std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop);
+        const bool advanced = AdvanceToPasswordScreen();
+        LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
+                                          " stage=password desktop=" + bound_desktop);
+        last_keepalive_ms = ::GetTickCount64();
+      }
     }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；

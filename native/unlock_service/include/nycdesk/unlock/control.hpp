@@ -165,7 +165,17 @@ struct HelperLaunch {
 
 // `sc.exe` 的参数计划（不含 "sc" 本身，逐条按顺序执行）。
 // 用 `<vector<string>>` 而不是拼一整条命令行：路径里有空格时，拼串是最常见的安装失败原因。
-HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id);
+HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id,
+                               const std::string& share_token);
+
+// 当前锁屏共享的令牌（服务进程内单实例：一次只允许一条锁屏共享）。
+//
+// 为什么要有它：解锁助手要打开 `Global\NYCDeskLock-<token>-mem` 读最后一帧 ——
+// 安全桌面上 DDA 是独占的，共享助手占着那一路，解锁助手自己采不到画面
+// （`DXGI_ERROR_UNSUPPORTED`），而 PrintWindow/BitBlt 在安全桌面上全黑。
+// 令牌由服务在 `StartLockScreen` 时拿到，投放解锁助手时带过去。
+void SetCurrentLockShareToken(const std::string& token);
+std::string CurrentLockShareToken();
 // 锁屏画面助手的投放参数：会话号 + 令牌 + 源矩形 + 帧率。桌面同样是 winsta0\default
 // （助手先落在交互窗口站，再自己 OpenInputDesktop 切到 Winlogon）。
 HelperLaunch BuildLockScreenHelperLaunch(const std::string& exe_path, int session_id,

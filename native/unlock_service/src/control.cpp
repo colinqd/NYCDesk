@@ -288,6 +288,14 @@ ControlRequest ParseServiceArgs(const std::vector<std::string>& args) {
       request.exe_path = args[++index];
     } else if (item == "--diag" && request.command == ControlCommand::Helper) {
       request.unlock_probe = true;
+    } else if (item == "--share-token" && request.command == ControlCommand::Helper &&
+               index + 1 < args.size()) {
+      // 解锁助手读共享帧用（见 `CurrentLockShareToken` 的理由）。令牌非法就不带，
+      // 助手会如实报 `probe=unavailable` —— 比带着一个坏令牌去开对象好定位。
+      const std::string token = args[++index];
+      if (IsValidLockShareToken(token)) {
+        request.lock_token = token;
+      }
     } else if (item == "--session" && index + 1 < args.size()) {
       if (!ParseSession(args[index + 1], &request.session_id)) {
         return Invalid("--session 必须是 0..65535 的整数");
@@ -518,10 +526,16 @@ FullInstallPlan BuildFullInstallPlan(const std::string& installer_exe_path,
   return plan;
 }
 
-HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id) {
+HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id,
+                               const std::string& share_token) {
   HelperLaunch launch;
   launch.session_id = session_id;
   launch.command_line = "\"" + exe_path + "\" helper --session " + std::to_string(session_id);
+  // 令牌不是秘密（对象名对同机进程可见，ACL 才是边界），但它是解锁助手读共享帧的唯一入口。
+  // 空 = 此刻没有锁屏共享，助手自己采（会失败，如实报 `probe=unavailable`）。
+  if (!share_token.empty()) {
+    launch.command_line += " --share-token " + share_token;
+  }
   // 目标会话的**交互窗口站**。CreateProcessAsUser 在 lpDesktop 为空时让子进程继承父进程
   // 的窗口站/桌面，而服务的父窗口站是会话 0 的 Service-0x0-3e7$ —— 那个窗口站在目标会话
   // 里根本不存在。于是子进程的 OpenInputDesktop 拿不到 winsta0，锁屏的 winlogon 桌面
@@ -603,6 +617,19 @@ std::string ClientUsage() {
       "\n"
       "退出码：0 成功 / 2 用法错误 / 3 服务不可达 / 4 认证失败或需要管理员权限 / 5 请求被拒。\n";
 }
+
+namespace {
+
+// 服务是单实例，一次只允许一条锁屏共享（锁屏只有一个安全桌面），所以进程级一个变量就够。
+std::string g_lock_share_token;
+
+}  // namespace
+
+void SetCurrentLockShareToken(const std::string& token) {
+  g_lock_share_token = IsValidLockShareToken(token) ? token : std::string();
+}
+
+std::string CurrentLockShareToken() { return g_lock_share_token; }
 
 }  // namespace unlock
 }  // namespace nycdesk
