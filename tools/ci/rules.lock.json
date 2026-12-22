@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "aeb0b383e92a0f25",
-          "value": 29086,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "93f66b98dc7a8df6",
+          "value": 29139,
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "abs_headroom": {
-          "digest": "835d5e8314340ab8",
-          "value": 232,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "4621c1d55fa4e86c",
+          "value": 203,
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "576f3bd7090a543a",
-          "value": 28854,
-          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
+          "digest": "07ebc98aaecd0477",
+          "value": 28936,
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "files": {
-          "digest": "50e9a8665b62c8d6",
-          "value": 1364,
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "a985bb36df0be53b",
+          "value": 1368,
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "24abd775b5848a0e",
-          "value": "99c83608b7fcaffdd3b1df636a1a0db6b4fdf508c788513cc00d77df2026aa87",
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "3654c1028b98cbca",
+          "value": "1a3888379f70e399336cfd8be8a07817948aec27c605eb9f83da444328375cb2",
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "204f119dd4c7625e",
-          "value": 1939038,
-          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
+          "digest": "c133915d0ae3688b",
+          "value": 1942625,
+          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

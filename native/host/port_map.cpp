@@ -415,7 +415,11 @@ bool FindWanService(const PortMapConfig& config, PortMapIo& io, std::string* loc
         break;
       }
       if (!IsOk(received)) {
-        continue;
+        // **不能 `continue`**：`select` 报可读但 `recvfrom` 失败（ICMP 端口不可达会让
+        // Winsock 把 UDP 套接字置成 WSAECONNRESET）时，下一轮 `select` 立刻又返回可读，
+        // 于是这里变成 100% CPU 的空转 —— 直到 deadline 才退出。socket 已经坏了，
+        // 重试不会好，直接放弃这一轮。
+        break;
       }
       const std::string response(reinterpret_cast<const char*>(buffer), got);
       std::string candidate;

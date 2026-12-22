@@ -687,8 +687,14 @@ File _newLogFile([Map<String, String>? environment]) {
   }
   final DateTime now = DateTime.now();
   String two(int value) => value.toString().padLeft(2, '0');
+  String three(int value) => value.toString().padLeft(3, '0');
+  // **毫秒 + 本进程 pid 都要带上**。只到秒的话，同一秒里起两个宿主会撞同一个文件名
+  // （2026-12-22 18:35:31 现场：`host_parent_watch parent_pid=6352` 与命令行里的
+  // `--parent-pid 5188` 对不上 —— 两个宿主各写了一份，日志互相覆盖，
+  // 于是「最后一行是 NAT-PMP」这种结论根本不可信）。pid 区分不同壳，毫秒区分同壳连起。
   final String stamp =
-      '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+      '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}'
+      '-${three(now.millisecond)}-$pid';
   final Directory target = dir.existsSync() ? dir : Directory.systemTemp;
   return File('${target.path}${Platform.pathSeparator}host-$stamp.log');
 }
@@ -713,28 +719,63 @@ String stripHostLogPrefix(String line) {
   return match == null ? line : match.group(2)!;
 }
 
+/// 把一条子进程管道**无条件**抽干：逐行交给 [onLine]（落盘），再扇给 [lines]。
+///
+/// 为什么单独抽出来：2026-12-22 18:47 的 P0 就出在「抽干是有条件的」上 ——
+/// 原来 `stdoutLines` 是 lazy 的 `late final` **单订阅**流，没人听就不抽、听的人一取消
+/// 或抛异常也停。壳在一条 `MissingPluginException` 之后不再读宿主 stdout，管道缓冲区满，
+/// 宿主 `printf` 阻塞在写系统调用上，主线程卡住 —— 表现和「宿主卡死」一模一样。
+///
+/// 抽成这个类之后，「没人听也照样抽干」是一条可以直接断言的判据，不用起真进程。
+class HostPipeDrain {
+  HostPipeDrain(this._raw, {required void Function(String line) onLine})
+      : _onLine = onLine {
+    // `cancelOnError: false` 是刻意的：解码出错（宿主吐了半行 UTF-8）不该让整条管道
+    // 停读 —— 那正是「壳不再读宿主 stdout」的入口。
+    _subscription = _raw
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((String line) {
+      _onLine(line);
+      if (!_controller.isClosed) {
+        _controller.add(line);
+      }
+    }, onError: (Object _) {}, cancelOnError: false);
+  }
+
+  final Stream<List<int>> _raw;
+  final void Function(String line) _onLine;
+  final StreamController<String> _controller = StreamController<String>.broadcast();
+  late final StreamSubscription<String> _subscription;
+
+  /// 下游（状态机）看的这一份。**它有没有订阅、订阅者抛不抛异常，都不影响抽干。**
+  Stream<String> get lines => _controller.stream;
+
+  Future<void> close() async {
+    await _subscription.cancel().catchError((Object _) {});
+    await _controller.close().catchError((Object _) {});
+  }
+}
+
 class _DartHostProcess implements ControlledHostProcess {
   _DartHostProcess(this._process, {File? logFile})
       : logPath = logFile?.path,
         _sink = logFile?.openWrite() {
-    // 逐行 tee：界面照旧拿实时行（状态机靠它们），同时落盘给"打开日志"。
-    // 落盘是旁路：写失败只吞掉，绝不影响被控本身。
-    _stdout = _process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .map((String line) {
-      _write('out', line);
-      return line;
-    });
-    _stderr = _process.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .map((String line) {
-      _write('err', line);
-      return line;
-    });
+    // **宿主 stdout/stderr 必须无条件被抽干**，与有没有人听、听的人抛不抛异常都无关。
+    //
+    // 2026-12-22 18:47 现场：壳在一条 `MissingPluginException`（tray_manager 的 setIcon）
+    // 之后不再读宿主 stdout → 管道缓冲区满 → 宿主 `printf` 阻塞在写系统调用上 → 主线程
+    // 卡住、端口还在 LISTEN、手机连得上但 SRP 完不成。表现和「宿主卡死」一模一样，
+    // 而宿主那边一切正常（信令已注册、收帧 40、线程全 Wait）。
+    //
+    // 原来 `_stdout` 是 lazy 的 `late final` **单订阅**流：没人听就不抽，听的人一取消
+    // 或抛异常也停。改成构造时立刻订阅 + broadcast 扇出：抽干是无条件的，下游只是旁观者。
+    _stdoutDrain = HostPipeDrain(_process.stdout, onLine: (String line) => _write('out', line));
+    _stderrDrain = HostPipeDrain(_process.stderr, onLine: (String line) => _write('err', line));
     _process.exitCode.then((int code) {
       _write('meta', 'host exited code=$code');
+      unawaited(_stdoutDrain.close());
+      unawaited(_stderrDrain.close());
       final IOSink? sink = _sink;
       if (sink != null) {
         unawaited(sink.flush().then((_) => sink.close()).catchError((Object _) {}));
@@ -745,11 +786,11 @@ class _DartHostProcess implements ControlledHostProcess {
   final Process _process;
   final IOSink? _sink;
 
+  late final HostPipeDrain _stdoutDrain;
+  late final HostPipeDrain _stderrDrain;
+
   @override
   final String? logPath;
-
-  late final Stream<String> _stdout;
-  late final Stream<String> _stderr;
 
   void _write(String channel, String line) {
     final IOSink? sink = _sink;
@@ -764,10 +805,10 @@ class _DartHostProcess implements ControlledHostProcess {
   }
 
   @override
-  Stream<String> get stdoutLines => _stdout;
+  Stream<String> get stdoutLines => _stdoutDrain.lines;
 
   @override
-  Stream<String> get stderrLines => _stderr;
+  Stream<String> get stderrLines => _stderrDrain.lines;
 
   @override
   Future<int> get exitCode => _process.exitCode;

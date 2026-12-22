@@ -1794,9 +1794,16 @@ int RunMain(int argc, char** argv) {
       map_config.internal_ipv4 = nycdesk::host::SelectLanIPv4(LocalIPv4Addresses());
       map_config.timeout_ms = 500;
       map_config.ssdp_timeout_ms = 1000;
+      // 启动阶段打点：2026-12-22 18:35 那次「宿主起不来」只有「最后一行是 NAT-PMP」
+      // 这一条线索，而日志是壳 tee 出来的（壳一停抽管道，宿主写什么都看不见）。
+      // 打点让下一次能直接说出卡在哪一段，不用再从最后一行反推。
+      std::fprintf(stderr, "host: 启动阶段 port_map begin\n");
+      std::fflush(stderr);
       port_map = std::make_unique<nycdesk::host::PortMapSession>(
           map_config, nycdesk::host::CreatePortMapIo());
       (void)port_map->Start(nullptr);
+      std::fprintf(stderr, "host: 启动阶段 port_map end\n");
+      std::fflush(stderr);
       const nycdesk::host::PortMapOutcome& mapped_outcome = port_map->outcome();
       const nycdesk::host::WanRegistration registration =
           nycdesk::host::DecideWanRegistration(map_config, mapped_outcome);
@@ -1829,6 +1836,8 @@ int RunMain(int argc, char** argv) {
       std::fflush(stdout);
     }
 
+    std::fprintf(stderr, "host: 启动阶段 signaling begin\n");
+    std::fflush(stderr);
     signaling = std::make_unique<nycdesk::signaling::Client>();
     const nycdesk::Status dialed = nycdesk::signaling::DialSignaling(
         signaling.get(), signaling_host, signaling_port, tls_pin, kSignalingDialTimeoutMs);
@@ -1836,6 +1845,8 @@ int RunMain(int argc, char** argv) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return 1;
     }
+    std::fprintf(stderr, "host: 启动阶段 signaling end\n");
+    std::fflush(stderr);
     // 入站泵：中继授权是**推送**（105），而且心跳线程会在这条连接上继续发 ping。
     // 两个读者会互相拆行，所以从这里开始由泵独占读端，RPC 改成等泵分发。
     const nycdesk::Status pumped = signaling->StartPushPump();
@@ -2172,6 +2183,10 @@ int RunMain(int argc, char** argv) {
   // 用户看到的是黑屏（2026-12-22 P0）。恢复动作不能只挂在助手的退出路径上 —— 那一刻会话
   // 还锁着，`SwitchDesktop(Default)` 必然失败。所以由宿主这条常驻线程兜底，判据是
   // 「LogonUI 不在 + 输入桌面不是 Default」，与任何一次解锁尝试的成败无关。
+  // 与 `启动阶段 port_map begin/end` 配对：这两行之间是信令注册 + 预热。
+  // 只看到 port_map end 而没有这一行，就说明卡在信令那一段。
+  std::fprintf(stderr, "host: 启动阶段 serve begin\n");
+  std::fflush(stderr);
   nycdesk::host::StartDesktopWatch();
   // 监听与循环都在 RunHostServe 里：端口只开一次，会话结束后回到同一条 listener
   // （NYCD-202：会话之间关端口会让已信任地址的第二次连接被 RST）。
