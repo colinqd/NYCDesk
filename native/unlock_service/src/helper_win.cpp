@@ -66,8 +66,8 @@ constexpr DWORD kPrintWindowTimeoutMs = 5000;
 constexpr double kBaselineMinSpread = 3.0;
 // 切到安全桌面之后等它真的画出内容的上限。刚切过去时 PrintWindow 会返回黑帧，
 // 而黑帧既不能当基线、也说明口令框还没画出来 —— 盲打就是白打。
-constexpr DWORD kSecureDesktopRenderWaitMs = 2000;
-constexpr DWORD kSecureDesktopRenderPollMs = 200;
+constexpr DWORD kSecureDesktopRenderWaitMs = 8000;
+constexpr DWORD kSecureDesktopRenderPollMs = 250;
 // 硬看门狗的窗口：进入安全桌面之后超过这么久没有任何进度，就强制恢复桌面并退出。
 // 10 秒的依据：助手最长的一段「合法静默」是等解锁那 9 秒（kUnlockWaitMs），而那段等待
 // 现在每 2 秒打一行心跳，所以任何超过 10 秒的静默都只能是真卡住。
@@ -1024,6 +1024,60 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   // 把桌面还回去的时候（2026-12-22 14:42：推进完凭据面之后 5 分钟零输出，桌面停在 Winlogon）。
   // 所以除了「所有出口都切回 Default」，还要有一条不依赖函数返回的兜底。
   StartStallWatchdog(session_id, kStallWatchdogMs);
+
+  // **切过桌面之后必须等它真的画出内容**，这是本批最硬的一条真机规律：
+  //
+  //   四次 `switched=0`（本来就在 Winlogon）→ 全部 `stage=error` + `landed=1 changed_px=413`
+  //   四次 `switched=1`（从 Default 切过去）  → 全部 `stage=unknown` + `landed=0 changed_px=0`
+  //
+  // 而且 11:41 那一轮是**同一个锁屏会话里的两次尝试**：21.148 `switched=1` 采帧直接失败，
+  // 37.465 `switched=0` 就 `landed=1`。所以问题不在锁态，在「刚切过去的那一下」——
+  // `SwitchDesktop(Winlogon)` 之后 LogonUI 要过一会儿才把登录界面画出来，在那之前
+  // `PrintWindow` 画出来的是纯黑（15:59 的 `unlock_pre` spread=2.09）。
+  //
+  // 等不到也继续（盲打至少还有机会），但日志必须留下「等了多久、最后一帧多黑」——
+  // 那个数字就是下一次调这个上限的依据。
+  if (switched) {
+    const ULONGLONG render_start = ::GetTickCount64();
+    const ULONGLONG render_deadline = render_start + kSecureDesktopRenderWaitMs;
+    std::uint32_t render_attempts = 0;
+    double last_spread = 0.0;
+    // `spread_max` 是判断「LogonUI 到底有没有在渲染」的唯一依据：
+    //   * 一直是 2 左右 → LogonUI 根本没画（不是等得不够），要查更上游；
+    //   * 在涨但没到 3.0 → 阈值定高了。
+    // 只打最后一帧的话，这两种情况在日志里长得一样。
+    double spread_max = 0.0;
+    while (true) {
+      ++render_attempts;
+      std::vector<std::uint32_t> probe_frame;
+      std::uint32_t probe_w = 0;
+      std::uint32_t probe_h = 0;
+      std::string probe_detail;
+      if (CaptureSecureDesktopFrame(&probe_frame, &probe_w, &probe_h, &probe_detail)) {
+        last_spread = MeasureFrameSpread(probe_frame.data(), probe_w, probe_h, 4096);
+        if (last_spread > spread_max) {
+          spread_max = last_spread;
+        }
+        if (FrameUsableAsBaseline(probe_frame.data(), probe_w, probe_h, kBaselineMinSpread)) {
+          LogHelper(session_id, "安全桌面渲染 waited_ms=" +
+                                    std::to_string(::GetTickCount64() - render_start) +
+                                    " attempts=" + std::to_string(render_attempts) +
+                                    " spread=" + std::to_string(last_spread) +
+                                    " spread_max=" + std::to_string(spread_max));
+          break;
+        }
+      }
+      if (::GetTickCount64() >= render_deadline) {
+        LogHelper(session_id, "安全桌面未出画面 waited_ms=" +
+                                  std::to_string(::GetTickCount64() - render_start) +
+                                  " attempts=" + std::to_string(render_attempts) +
+                                  " spread=" + std::to_string(last_spread) +
+                                  " spread_max=" + std::to_string(spread_max) + "（继续盲打）");
+        break;
+      }
+      ::Sleep(kSecureDesktopRenderPollMs);
+    }
+  }
 
   // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字，
   // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。
