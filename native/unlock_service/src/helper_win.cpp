@@ -995,6 +995,15 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
       if (!armed) {
         return;
       }
+      // **只在会话真的解锁之后才切回 Default**。
+      //
+      // 2026-12-22 17:10 现场：`switched=0`（本来就在 Winlogon）→ 解锁成功 → 守卫没武装
+      // → 桌面停在 Winlogon → 黑屏 2 分多钟。所以 `armed` 不能只看 `switched`：
+      // 「本来就在安全桌面上」同样需要恢复，解锁后 LogonUI 一退出那张桌面就空了。
+      //
+      // 但也不能无条件切：锁屏态下 `SwitchDesktop(Default)` 必然失败，而且会把用户正在
+      // 输的口令界面弄没。判据用「LogonUI 不在」（不受我们自己切桌面影响）。
+      //
       // **不能试一次就放弃**：失败之后桌面就永远停在 Winlogon 上，用户回来看到黑屏
       // （2026-12-22 现场 `桌面恢复 ok=0 SwitchDesktop(Default) 失败 (win32=183)`，
       // 之后连探针都打不开输入桌面）。每 500ms 重试一次，最多 30 秒 ——
@@ -1002,6 +1011,16 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
       const ULONGLONG deadline = ::GetTickCount64() + 30000;
       std::uint32_t attempt = 0;
       while (true) {
+        bool logonui_running = false;
+        bool logonui_known = false;
+        std::string logonui_detail;
+        (void)IsLogonUIRunning(session_id, &logonui_running, &logonui_known, &logonui_detail);
+        if (!logonui_known || logonui_running) {
+          LogHelper(session_id, "桌面恢复 跳过 reason=still_locked logonui=" +
+                                    std::string(logonui_running ? "1" : "0") +
+                                    " known=" + std::string(logonui_known ? "1" : "0"));
+          return;
+        }
         ++attempt;
         std::string detail;
         const bool ok = RestoreDefaultDesktop(&detail);
@@ -1018,7 +1037,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         ::Sleep(500);
       }
     }
-  } desktop_guard{session_id, switched};
+  } desktop_guard{session_id, switched || IsSecureDesktopName(desktop_name)};
 
   // 硬看门狗：RAII 守卫只在函数返回时跑，**函数卡住时它永远不跑** —— 而卡住恰恰是最需要
   // 把桌面还回去的时候（2026-12-22 14:42：推进完凭据面之后 5 分钟零输出，桌面停在 Winlogon）。

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ae88f721669be36f",
-          "value": 29077,
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "aeb0b383e92a0f25",
+          "value": 29086,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "abs_headroom": {
-          "digest": "56f4da26ed956730",
-          "value": 223,
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "835d5e8314340ab8",
+          "value": 232,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "4eb20449728bcafa",
-          "value": "6069323f90103cf0b124ca1d134601ec074018a9d3c5a06a7ca03790a7861ae9",
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "24abd775b5848a0e",
+          "value": "99c83608b7fcaffdd3b1df636a1a0db6b4fdf508c788513cc00d77df2026aa87",
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "585b00afddd104e4",
-          "value": 1938473,
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "204f119dd4c7625e",
+          "value": 1939038,
+          "why": "合并 main 后重签（NYCD-326 锁屏缺陷族三连）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

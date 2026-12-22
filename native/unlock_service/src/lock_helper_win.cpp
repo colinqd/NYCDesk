@@ -901,13 +901,18 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                                            : SecureCapturePath::kBitBlt;
       }
     }
+    // PrintWindow 到底试没试、试出来多黑：`used` 在下面会被改写成 kBitBlt，所以
+    // `capture_path=bitblt` 同时代表「没有窗口可画」和「画了但太黑被拒」两种完全不同的
+    // 现场。2026-12-22 17:15 的 `spread_max=0.000000` 就卡在这个歧义上 —— 分不清
+    // 「LogonUI 没渲染」与「PrintWindow 拿不到内容」。-1 表示这一拍没试。
+    double printwindow_luma = -1.0;
     if (!captured && used == SecureCapturePath::kPrintWindow && fullscreen_window != nullptr) {
       // PW_RENDERFULLCONTENT：让窗口自己把 DWM 重定向 surface 画进 DC（Win8.1+）。
       constexpr DWORD kRenderFullContent = 0x2;
       if (::PrintWindow(fullscreen_window, memory_dc, kRenderFullContent) != FALSE) {
-        const double luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
-                                             capture_w, capture_h, 4096);
-        captured = AcceptCompositedFrame(true, luma, kMinCompositedLuma);
+        printwindow_luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
+                                            capture_w, capture_h, 4096);
+        captured = AcceptCompositedFrame(true, printwindow_luma, kMinCompositedLuma);
       }
     }
     // 安全桌面上 BitBlt 出的是黑图，但**黑图也是图** —— 它是唯一能出帧的那一档
@@ -948,9 +953,9 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
       char line[256];
       std::snprintf(line, sizeof(line),
-                    "首帧 capture_path=%s luma=%.1f spread=%.1f frame=%ux%u dc=%dx%d screen=%dx%d "
-                    "visible_windows=%d",
-                    SecureCapturePathName(used), luma,
+                    "首帧 capture_path=%s luma=%.1f spread=%.1f printwindow_luma=%.1f "
+                    "frame=%ux%u dc=%dx%d screen=%dx%d visible_windows=%d",
+                    SecureCapturePathName(used), luma, printwindow_luma,
                     MeasureFrameStats(pixels, capture_w, capture_h).spread, capture_w, capture_h,
                     ::GetDeviceCaps(screen_dc, HORZRES), ::GetDeviceCaps(screen_dc, VERTRES),
                     ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN),

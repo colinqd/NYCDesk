@@ -884,6 +884,8 @@ bool DesktopRestoreArmed() {
   return deadline != 0 && ::GetTickCount64() < deadline;
 }
 
+void DisarmDesktopRestore() { g_desktop_restore_deadline_ms.store(0); }
+
 void AppendHelperLog(int session_id, std::string_view text) {
   // 为什么落盘：`OutputDebugStringA` 只在**调试器所在的会话**能抓到，服务投放进来的助手
   // 跑在用户会话里，NYCD-322 的现场因此一个字都没留下来，两道闸门只能靠猜。
