@@ -1,5 +1,6 @@
 package com.nycdesk.app.net
 
+import android.util.Log
 import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
@@ -86,17 +87,30 @@ class FileChannelTransport(
         private set
 
     /**
+     * 协商到的 TLS 版本（明文联调模式为空串）。
+     *
+     * 为什么值得单独暴露：被控端只接受 TLS 1.3，而「连上了」不等于「协商到 1.3」——
+     * 降级到 1.2 时功能一切正常，只有版本号能说出来。与会话通道的
+     * [SessionClient.negotiatedProtocol] 同一条口径。
+     */
+    @Volatile var negotiatedProtocol: String = ""
+        private set
+
+    /**
      * 拨号 + hello + 等 ready。**阻塞**，必须在自己的线程上调用（拨号会等 TCP 与 TLS）。
      *
      * 返回 true = 通道可用；false = 原因在 [failure]，调用方退回会话内文件族。
      */
     fun connect(): Boolean {
         if (running.get()) return ready
+        Log.i(TAG, "dial host=${config.host} port=${config.port} timeout_ms=${config.timeoutMs}")
         try {
             val raw = Socket()
             raw.tcpNoDelay = true
             raw.connect(InetSocketAddress(config.host, config.port), config.timeoutMs)
             val stream = TlsDial.wrap(raw, config)
+            negotiatedProtocol = (stream as? SSLSocket)?.session?.protocol ?: ""
+            Log.i(TAG, "tls=${negotiatedProtocol.ifEmpty { "plaintext" }}")
             socket = stream
             output = BufferedOutputStream(stream.getOutputStream(), 64 * 1024)
             val input = BufferedInputStream(stream.getInputStream(), 64 * 1024)
@@ -136,15 +150,18 @@ class FileChannelTransport(
                 return false
             }
             ready = true
+            Log.i(TAG, "ready max_tasks=${answer.maxTasks} max_bytes=${answer.maxBytes}")
             startWriter()
             startReader(input)
             return true
         } catch (e: IOException) {
             failure = e.message ?: "io error"
+            Log.i(TAG, "dial failed io=${failure}")
             closeQuietly()
             return false
         } catch (e: java.security.GeneralSecurityException) {
             failure = e.message ?: "tls error"
+            Log.i(TAG, "dial failed tls=${failure}")
             closeQuietly()
             return false
         }
@@ -152,15 +169,28 @@ class FileChannelTransport(
 
     private fun startWriter() {
         val thread = Thread({
+            var lastWrite = System.currentTimeMillis()
             try {
                 while (running.get()) {
-                    val frame = outbound.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    val frame = outbound.poll(200, TimeUnit.MILLISECONDS)
+                    val now = System.currentTimeMillis()
+                    // 队列空且离上次写超过一拍 = 该发心跳了。传输层心跳是**空帧**：
+                    // 被控端按收到的任意字节刷新存活判定，`heartbeat_ms × heartbeat_miss`
+                    // （3s × 3）内一个字节都没有就判死。不发心跳的文件通道活不过 9 秒 ——
+                    // 与会话通道同一条契约（`SessionClient.startHeartbeat`，2s 一拍）。
+                    val payload = when {
+                        frame != null -> frame
+                        now - lastWrite >= HEARTBEAT_MS -> EMPTY_FRAME
+                        else -> continue
+                    }
                     FrameIo.write(
-                        output ?: throw IOException("file channel not connected"), frame, this,
+                        output ?: throw IOException("file channel not connected"), payload, this,
                     )
+                    lastWrite = now
                 }
-            } catch (_: IOException) {
+            } catch (e: IOException) {
                 // 写失败 = 链路断了。读线程会先看到 EOF 并收尾，这里只负责退出。
+                Log.i(TAG, "writer exit io=${e.message}")
             }
         }, "nycdesk-file-channel-writer")
         thread.isDaemon = true
@@ -171,18 +201,35 @@ class FileChannelTransport(
     private fun startReader(input: InputStream) {
         val thread = Thread({
             var reason = "file channel closed"
+            var frames = 0
             try {
                 while (running.get()) {
                     val frame = FrameIo.read(input) ?: break
+                    // 空帧 = 传输层心跳，不下交（与 native 的 `channel.cpp` 同一条判据）。
+                    if (frame.isEmpty()) continue
+                    frames += 1
+                    if (frames == 1) {
+                        Log.i(TAG, "reader first frame bytes=${frame.size}")
+                    }
                     dispatch(frame)
                 }
             } catch (e: IOException) {
                 reason = e.message ?: "io error"
+            } catch (
+                @Suppress("TooGenericExceptionCaught")
+                e: RuntimeException,
+            ) {
+                // 要的就是"任何运行时异常"：目的是把类型记进 reason 再原样抛出，不是处理它。
+                // 分派里抛运行时异常时，finally 会照样收尾并把通道关掉 —— 而默认的
+                // reason 是 "file channel closed"，看起来像对端关的。把类型记下来再抛。
+                reason = "runtime ${e.javaClass.simpleName}: ${e.message}"
+                throw e
             } finally {
                 val wasReady = ready
                 ready = false
                 running.set(false)
                 closeQuietly()
+                Log.i(TAG, "reader exit reason=$reason frames=$frames was_ready=$wasReady")
                 if (wasReady) callbacks.onClosed(reason)
             }
         }, "nycdesk-file-channel-reader")
@@ -230,6 +277,7 @@ class FileChannelTransport(
     override fun linkBytesPerSecond(): Long = linkBytesPerSecond
 
     fun close() {
+        Log.i(TAG, "close() called")
         running.set(false)
         ready = false
         closeQuietly()
@@ -242,8 +290,16 @@ class FileChannelTransport(
     }
 
     private companion object {
+        const val TAG = "NYCD-FileChannel"
+
         /** 与 native 的发送队列同一量级：够吸收一次突发，又不至于把内存吃光。 */
         const val QUEUE_FRAMES = 64
+
+        /** 传输层心跳周期：与会话通道同值（`SessionClient.startHeartbeat` 的 2s）。 */
+        const val HEARTBEAT_MS = 2_000L
+
+        /** 零长载荷 = 传输层心跳。 */
+        val EMPTY_FRAME = ByteArray(0)
     }
 }
 
@@ -271,9 +327,14 @@ private object FrameIo {
         val header = ByteArray(4)
         if (!readFully(input, header)) return null
         val size = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int
-        if (size <= 0 || size > MAX_FRAME_BYTES) {
+        if (size < 0 || size > MAX_FRAME_BYTES) {
             throw IOException("file channel frame size out of range: $size")
         }
+        // 零长载荷是**传输层心跳**，不是错误：native 侧对空帧只 `++heartbeats_received`、
+        // 不下交（`channel.cpp` 的 "空帧 = 传输层心跳"）。把它当协议错误处理，被控端
+        // 第一拍心跳（3s）就会把这条通道判死 —— 2026-12-22 真机实测正是如此：
+        // `reader exit reason=file channel frame size out of range: 0`。
+        if (size == 0) return ByteArray(0)
         val payload = ByteArray(size)
         if (!readFully(input, payload)) return null
         return payload

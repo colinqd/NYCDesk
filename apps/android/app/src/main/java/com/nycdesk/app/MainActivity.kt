@@ -7742,6 +7742,11 @@ class MainActivity : Activity() {
         // 独立文件通道（schema_rev 33）：公告到了就另起一条连接。拨号会等 TCP + TLS，
         // 绝不能放在会话读线程上 —— 那会把入站帧处理推迟到握手结束。
         client.onFileChannel = { announce ->
+            Log.i(
+                TAG,
+                "file_channel_announce available=${announce.available} port=${announce.port} " +
+                    "reason=${announce.reason}",
+            )
             if (!announce.available || announce.port <= 0 || announce.token.isEmpty()) {
                 runOnUiThread { filePane.renderFileChannel("文件通道不可用：" + announce.reason) }
             } else {
@@ -7781,10 +7786,12 @@ class MainActivity : Activity() {
             backend = backend,
             onSend = { message -> client.sendClipboard(message) },
             onAssembled = { data ->
+                Log.i(TAG, "clipboard_data format=${data.format} total=${data.total} err=${data.errorCode}")
                 runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.arrived(data)) }
             },
         )
         client.onClipboardNotice = { notice ->
+            Log.i(TAG, "clipboard_notice seq=${notice.seq} formats=${notice.formats}")
             channel.onNotice(notice)
             runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.remote(notice)) }
         }
