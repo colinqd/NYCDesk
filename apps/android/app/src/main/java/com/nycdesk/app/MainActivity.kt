@@ -1307,7 +1307,18 @@ class MainActivity : Activity() {
         loadTofu()
         connectForm.loadDirectBook()
         loadConnectionHistory()
-        connectForm.prefillFromIntent(intent)
+        // 意图预填只在**首次创建**时生效。Activity 被系统重建（旋转、深色模式、后台被回收后
+        // 回来）时 intent 还是启动那一份，再预填一次会把用户刚切到的模式按回启动时的样子 ——
+        // 2026-12-22 现场：用 `--es mode direct` 起的 App，切回信令后一重建又跳回直连，
+        // 用户看到的是「点标签没反应」。重建要恢复的是**用户当前的选择**，不是 intent。
+        // 同一条也管住 `autoConnect`：不预填就不会在重建时再发起一次连接。
+        if (savedInstanceState == null) {
+            connectForm.prefillFromIntent(intent)
+        } else {
+            selectedMode = ConnectScreen.modeFrom(savedInstanceState.getString(STATE_MODE), selectedMode)
+            controlledMode =
+                ConnectScreen.modeFrom(savedInstanceState.getString(STATE_CONTROLLED_MODE), controlledMode)
+        }
         // 信令页上次成功用的配对码（CON-05）：退出重进后预填，连接不再要求重新配对。
         // intent 预填优先（自动化入口不被盖掉）；宿主改过码时预填会得到「配对码没对上」，
         // 重输即更新。
@@ -1331,6 +1342,18 @@ class MainActivity : Activity() {
         applyOrientation(orientationState)
         snapLaunchToPortrait()
         if (autoConnect) attemptConnect(simulated = false)
+    }
+
+    /**
+     * 重建时保住用户当前选的连接方式。
+     *
+     * 不存的话 `selectedMode` 会退回字段默认值（信令），于是「直连模式下旋转一下」就变成信令 ——
+     * 与 intent 预填那条是同一个病：**重建不该改变用户的选择**。
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_MODE, selectedMode.name)
+        outState.putString(STATE_CONTROLLED_MODE, controlledMode.name)
     }
 
     /**
@@ -5688,6 +5711,15 @@ class MainActivity : Activity() {
 
         /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
         const val KEY_SESSION_PIN = "session_pin"
+
+        /**
+         * 实例状态（`Bundle`，不是 SharedPreferences）：重建时保住用户选的连接方式。
+         *
+         * 与上面那些 `KEY_*` 分开命名，是因为它们活在一次 Activity 生命周期里，退出应用就该忘掉
+         * —— 存进 prefs 会让「上次切到直连」变成下次启动的默认值，那是另一条产品决定。
+         */
+        const val STATE_MODE = "state_mode"
+        const val STATE_CONTROLLED_MODE = "state_controlled_mode"
 
         /**
          * 直连身份（每 `host:port` 一条 pin，TOFU + 变了就拒绝）。
