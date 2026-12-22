@@ -168,6 +168,17 @@ class FilePaneController(
             )
         }
         body.addView(pick)
+        // 「从对侧接收」：远端那一侧要选哪个文件，只能在文件管理页里选（那里有远端的
+        // 目录树）。所以这个入口就是"带着意图打开文件管理"，而不是另起一套选择器 ——
+        // 两套选择器迟早对同一份远端列表给出不同的答案。
+        body.addView(
+            host.barButton("从对侧接收…") { onOpenManager() }.apply {
+                contentDescription = "从对侧接收：打开文件管理，选远端文件下载"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
+                )
+            },
+        )
         body.addView(
             host.barButton("文件管理…") { onOpenManager() }.apply {
                 contentDescription = "打开文件管理：本机与被控端"

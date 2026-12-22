@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3da92a110c6758b8",
-          "value": 28723,
-          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
+          "digest": "7b542e1005f58f67",
+          "value": 28776,
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "abs_headroom": {
-          "digest": "21900f41ecb7b8e6",
-          "value": 630,
-          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
+          "digest": "8def3488486c17df",
+          "value": 538,
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "572e6d624cd6187a",
-          "value": 28093,
-          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
+          "digest": "0fb31657859678a6",
+          "value": 28238,
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "files": {
-          "digest": "2b0ebe245db547be",
-          "value": 1343,
-          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
+          "digest": "f74fee330886f88c",
+          "value": 1347,
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "198a4bbe8a57514d",
-          "value": "daf5785bd53309a944af19e611f03c13aac07f293fe659edd62580108a8c317d",
-          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
+          "digest": "7af5829992287312",
+          "value": "e7521eb513655b8764151416aaca9fb283f32ac1ad799bdd567cd0916d018abb",
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a53d0258a2912541",
-          "value": 1914839,
-          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
+          "digest": "f38fa5f36e061551",
+          "value": 1918395,
+          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
