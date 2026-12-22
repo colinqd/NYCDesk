@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "21c2b53ec6053772",
-          "value": 28705,
-          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
+          "digest": "3da92a110c6758b8",
+          "value": 28723,
+          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
         },
         "abs_headroom": {
-          "digest": "55f0124bb79f5c53",
-          "value": 612,
-          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
+          "digest": "21900f41ecb7b8e6",
+          "value": 630,
+          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
         },
         "files": {
-          "digest": "1c0e147e6071fdf6",
-          "value": 1342,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "2b0ebe245db547be",
+          "value": 1343,
+          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "67d9df484ec6eb15",
-          "value": "610088411455458c505baa6855945dcc792b4bc902df54ca08e22e9ea13a6816",
-          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
+          "digest": "198a4bbe8a57514d",
+          "value": "daf5785bd53309a944af19e611f03c13aac07f293fe659edd62580108a8c317d",
+          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "5a4c064526fb8b3a",
-          "value": 1913650,
-          "why": "NYCD-328 阶段三：文件通道限速 + 暂停诊断；修 UpsertTask 不写 transfer_id（暂停/取消全部落空）、速率恒 0、进度条回跳"
+          "digest": "a53d0258a2912541",
+          "value": 1914839,
+          "why": "NYCD-328 阶段三（限速+暂停诊断+三个任务表缺陷）合并 main 53e241993 后重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
