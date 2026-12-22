@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "24e98473705e63f2",
-          "value": 28881,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "1ebcc2674db06ca7",
+          "value": 28992,
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "abs_headroom": {
-          "digest": "b98880883fd8d975",
-          "value": 389,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "e52d08747b9d7a6d",
+          "value": 373,
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0635f2c538d9629d",
-          "value": 28492,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "fe5ed411bdcb29d8",
+          "value": 28619,
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "files": {
-          "digest": "9d551151d7152670",
-          "value": 1352,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "d034a904e224b629",
+          "value": 1360,
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "df9a376b49fed930",
-          "value": "163fc8c1c836bf02135a356298dcf396e56de8f8af2473c073f914316faf086f",
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "59ba816a4c60e257",
+          "value": "0a40fef78544ad2f50a94a79bb2c7673dd207a16f619bc3d9d8ca966fdc858df",
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3d1fd278e7bf029b",
-          "value": 1925389,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "fcec4a5aaa46e836",
+          "value": 1932832,
+          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -336,9 +336,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "434a7e656c53f103",
-          "value": 18000,
-          "why": "NYCD-268 架构评审：Android 摄像头 TextureView 截图与仅摄像头 H.264/MP4 录制需要 MediaStore/MediaMuxer/SurfaceView 平台适配；17,700 行预算不足。仅增加 300 行至 18,000，当前实测约 17,903、余量约 97；不改全局上限/复用率/重复率，后续增长先抽取或删减。"
+          "digest": "a752a3a1701d494f",
+          "value": 18400,
+          "why": "NYCD-328 阶段三 Android 剪贴板：apps/android/app/src/main 抬到 18400（三问写在 rules.toml 注释里）"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "29b7815b06182c40",

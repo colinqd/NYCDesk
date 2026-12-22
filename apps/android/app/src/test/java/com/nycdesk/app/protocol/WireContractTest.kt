@@ -149,6 +149,27 @@ class WireContractTest {
         Producer("session.file_task_control.json", "protocol/FileChannelMsg.kt::control") {
             FileChannelMsg.control("t-1", FileChannelMsg.Action.PAUSE)
         },
+        // ---- 剪贴板（schema_rev 34）：Android 已接入，三条都是双向的 ----
+        Producer("session.clipboard.json", "protocol/ClipboardMsg.kt::notice") {
+            ClipboardMsg.notice(
+                ClipboardMsg.Notice(seq = 7, formats = listOf(ClipboardMsg.Format.TEXT), textBytes = 12),
+            )
+        },
+        Producer("session.clipboard_get.json", "protocol/ClipboardMsg.kt::get") {
+            ClipboardMsg.get(ClipboardMsg.Get(seq = 7, format = ClipboardMsg.Format.TEXT))
+        },
+        Producer("session.clipboard_data.json", "protocol/ClipboardMsg.kt::data") {
+            ClipboardMsg.data(
+                ClipboardMsg.Data(
+                    seq = 7,
+                    format = ClipboardMsg.Format.TEXT,
+                    offset = 0,
+                    total = 5,
+                    isFinal = true,
+                    text = "hello",
+                ),
+            )
+        },
         Producer("session.file_list.json", "protocol/FileBrowseMsg.kt::listRequest") {
             FileBrowseMsg.listRequest("docs")
         },
@@ -209,11 +230,6 @@ class WireContractTest {
         "session.file_channel.json" to "被控端下发（host → client），Android 只解析",
         "session.file_channel_ready.json" to "被控端回包，Android 只解析",
         "session.file_task_status.json" to "被控端推送的任务状态，Android 只解析",
-        // schema_rev 34（剪贴板延迟渲染）：Android 侧尚未接入剪贴板（下一批），
-        // 本批只有被控端（C++ 宿主）与桌面主控端会构造它们。接入时这三条要逐条转成生产端。
-        "session.clipboard.json" to "Android 尚未接入剪贴板（接入时两端都推通知）",
-        "session.clipboard_get.json" to "Android 尚未接入剪贴板（接入时由用户粘贴动作发起）",
-        "session.clipboard_data.json" to "Android 尚未接入剪贴板（接入时两端都按块应答）",
         "session.unlock_ack.json" to "被控端回包，Android 只解析",
         "session.unlock_service_state.json" to "被控端上报的服务状态，Android 只解析",
         "session.viewport_ack.json" to "被控端回包，Android 只解析",
