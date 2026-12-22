@@ -132,6 +132,18 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
 // 切过去之后用户可能在本机解锁了，这时必须把桌面还给他，不能把人留在登录界面上。
 bool RestoreDefaultDesktop(std::string* detail);
 
+// 桌面看门狗的「上膛」：解锁尝试开始时调用，之后 window_ms 之内允许看门狗把输入桌面
+// 从安全桌面切回 Default。
+//
+// 为什么需要上膛而不是无条件切：UAC 的安全桌面**也叫 Winlogon**，而那时会话是解锁态、
+// LogonUI 也不在 —— 与「我们自己的助手把桌面留在 Winlogon 上」在判据上完全一样。
+// 无条件切会把用户正在确认的 UAC 提示弄没。只有我们发起的解锁尝试才会造成那个状态，
+// 所以只在尝试之后的一段时间内允许动手。
+void ArmDesktopRestore(std::uint32_t window_ms);
+
+// 现在还在上膛窗口内吗。
+bool DesktopRestoreArmed();
+
 // 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
 // 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝
 // 重解析点 —— 否则普通用户预建一个链接就能让 SYSTEM 替他写任意文件。

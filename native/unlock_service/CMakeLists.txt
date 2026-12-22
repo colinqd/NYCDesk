@@ -35,6 +35,9 @@ add_library(nycdesk_unlock_core STATIC
   # 安全桌面取画面的路径选择与亮度判据：纯逻辑，平台层只负责真正调用
   # PrintWindow/BitBlt（见头文件里 2026-12-21 窗口 4 的判别数据）。
   src/secure_capture.cpp
+  # 桌面看门狗的判据：纯逻辑，三种「不该动手」都来自真实现场（UAC 的安全桌面也叫
+  # Winlogon、锁屏态切不动、枚举不完整时「没找到 LogonUI」不算数）。
+  src/desktop_restore.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -138,6 +141,9 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_auto_unlock_test.cpp
   # 安全桌面取画面的路径选择（PrintWindow vs BitBlt）与亮度判据。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_secure_capture_test.cpp
+  # 桌面看门狗的判据：三种「长得像该动手、其实不该」的现场（UAC 安全桌面、锁屏态、
+  # 枚举不完整）各一条断言。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_desktop_restore_test.cpp
   # 口令的「字符 → 击键」规划（unlock_type_keys_test.cpp）在下面的 if(WIN32) 里加：
   # 它要问一次系统键盘布局（VkKeyScanExW），非 Windows 侧编不了。
 )

@@ -39,6 +39,8 @@
 
 #include <windows.h>
 
+#include <atomic>
+
 // objbase.h 必须在 uiautomationclient.h 之前：后者用 `interface` 与 `MIDL_INTERFACE`
 // 声明 IUIAutomation*，而 `interface` 这个宏由 objbase.h/combaseapi.h 提供。
 // 本工程定义了 WIN32_LEAN_AND_MEAN，windows.h 不会替我们带进来 —— MSVC 下缺它会在
@@ -864,6 +866,19 @@ bool RestoreDefaultDesktop(std::string* detail) {
     *detail = detail::Win32Text("SwitchDesktop(Default) 失败", error);
   }
   return switched;
+}
+
+// 看门狗的上膛截止时刻（GetTickCount64 口径，0 = 没上膛）。
+// 进程级：宿主只有一条会话线程会发起解锁，读的一方是看门狗线程，原子量足够。
+std::atomic<std::uint64_t> g_desktop_restore_deadline_ms{0};
+
+void ArmDesktopRestore(std::uint32_t window_ms) {
+  g_desktop_restore_deadline_ms.store(::GetTickCount64() + window_ms);
+}
+
+bool DesktopRestoreArmed() {
+  const std::uint64_t deadline = g_desktop_restore_deadline_ms.load();
+  return deadline != 0 && ::GetTickCount64() < deadline;
 }
 
 void AppendHelperLog(int session_id, std::string_view text) {

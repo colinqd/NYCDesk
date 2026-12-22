@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a158c66e52fd32e0",
-          "value": 28920,
-          "why": "NYCD-326 锁屏助手卡死：恢复 BitBlt 兜底、安全桌面放宽全黑判据、PrintWindow 有界、硬看门狗 10s 强制恢复桌面"
+          "digest": "e455150d701a9474",
+          "value": 28931,
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "abs_headroom": {
-          "digest": "766cb53c753baeda",
-          "value": 248,
-          "why": "NYCD-326 锁屏助手卡死：恢复 BitBlt 兜底、安全桌面放宽全黑判据、PrintWindow 有界、硬看门狗 10s 强制恢复桌面"
+          "digest": "4c970004b0678d43",
+          "value": 257,
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "05fac1222eda8f1e",
-          "value": 28672,
-          "why": "全黑帧判据（标准差）+ 首帧记 spread"
+          "digest": "be7a7cc9e7595f93",
+          "value": 28674,
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "files": {
-          "digest": "9d551151d7152670",
-          "value": 1352,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "d5b148567313dccf",
+          "value": 1354,
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1839636ac2dbccae",
-          "value": "416c4aff9d5aa358c4d0a3be8e99d805786411b48041a87888be41eb3cc2786b",
-          "why": "NYCD-326 锁屏助手卡死：恢复 BitBlt 兜底、安全桌面放宽全黑判据、PrintWindow 有界、硬看门狗 10s 强制恢复桌面"
+          "digest": "d77561bba394b49b",
+          "value": "7a0d59f1ae61a939e9feee757c59ba7ae4ca799460d90ec625bfd43a010da746",
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a3af543aae775ab3",
-          "value": 1928017,
-          "why": "NYCD-326 锁屏助手卡死：恢复 BitBlt 兜底、安全桌面放宽全黑判据、PrintWindow 有界、硬看门狗 10s 强制恢复桌面"
+          "digest": "9a7e35a8f083efc7",
+          "value": 1928764,
+          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

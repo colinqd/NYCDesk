@@ -570,6 +570,9 @@ class WinSessionControl final : public session::SessionControlBackend {
  private:
   session::UnlockResult UnlockSessionLocked(const std::string& password, std::string* detail) {
     using namespace session;
+    // 上膛桌面看门狗：这次尝试会把输入桌面切到 Winlogon，而恢复动作在锁屏态必然失败
+    // （2026-12-22 P0 黑屏）。10 分钟足够覆盖「用户过一会儿才在本机解锁」。
+    unlock::ArmDesktopRestore(10u * 60u * 1000u);
     if (password.empty()) {
       SetDetail(detail, "口令为空");
       return UnlockResult::WrongPassword;

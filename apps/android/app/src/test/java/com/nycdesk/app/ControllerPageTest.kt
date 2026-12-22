@@ -108,4 +108,31 @@ class ControllerPageTest {
             mainActivity.contains("ui.action(\"界面预览\")"),
         )
     }
+
+    /**
+     * 解锁流程的提示必须落在**控制页**上，不能落在连接页。
+     *
+     * 2026-12-22 现场：空口令点「解锁」，输入框对话框关掉了，屏幕上一个字都没有 ——
+     * 因为提示写进了连接页的 `errorText`，而解锁入口在控制页的 dock 上。用户看到的是
+     * 「点了没反应」，不是「缺什么」。
+     *
+     * 断言两半：「坏东西不在」（解锁流程不再用 showError）+「好东西在」
+     * （showSessionNotice 自己起一个对话框，不挂在任何页面上）。
+     */
+    @Test
+    fun unlockNoticesLandOnTheControlPageNotTheConnectPage() {
+        val notice = section("private fun showSessionNotice(", "private fun ")
+        assertTrue(
+            "会话页提示必须自己起一个对话框（不挂在任何页面上，页面切走也不会跟着消失）",
+            notice.contains("AlertDialog.Builder(this)"),
+        )
+        assertFalse("会话页提示不许写连接页那一行 errorText", notice.contains("errorText"))
+
+        val unlock = section("private fun onUnlockTapped()", "private fun sendUnlockAttempt(")
+        assertTrue(
+            "空口令必须说清缺什么，并且走会话页提示",
+            unlock.contains("还没有记住密码") && unlock.contains("showSessionNotice("),
+        )
+        assertFalse("解锁流程不许再写连接页的 errorText", unlock.contains("showError("))
+    }
 }

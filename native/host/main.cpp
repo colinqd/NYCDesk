@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "lan_address.hpp"
+#include "desktop_watch.hpp"
 #include "port_map.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
@@ -2167,6 +2168,11 @@ int RunMain(int argc, char** argv) {
     std::fprintf(stderr, "host: --serve 需要固定端口（--listen <addr>:<port>），端口 0 会每次换端口\n");
     return 2;
   }
+  // 桌面看门狗：解锁助手把输入桌面切到 Winlogon 之后，如果会话已经解锁而桌面没被切回来，
+  // 用户看到的是黑屏（2026-12-22 P0）。恢复动作不能只挂在助手的退出路径上 —— 那一刻会话
+  // 还锁着，`SwitchDesktop(Default)` 必然失败。所以由宿主这条常驻线程兜底，判据是
+  // 「LogonUI 不在 + 输入桌面不是 Default」，与任何一次解锁尝试的成败无关。
+  nycdesk::host::StartDesktopWatch();
   // 监听与循环都在 RunHostServe 里：端口只开一次，会话结束后回到同一条 listener
   // （NYCD-202：会话之间关端口会让已信任地址的第二次连接被 RST）。
   status = nycdesk::session::RunHostServe(config, serve_forever, serve_backoff_max_ms);
