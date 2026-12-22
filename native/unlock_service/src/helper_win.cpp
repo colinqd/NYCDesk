@@ -24,6 +24,7 @@
 #include "win_detail.hpp"
 
 #include "nycdesk/unlock/control.hpp"
+#include "nycdesk/unlock/credential_stage.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/session/secret_fingerprint.hpp"
 #include "nycdesk/unlock/desktop_dup.hpp"
@@ -151,22 +152,7 @@ constexpr DWORD kTypeCharIntervalMs = 40;
 
 // 在凭据面窗口中央点一下：Activate 只保证窗口被激活，不保证**口令框**拿到键盘焦点。
 // 锁屏界面上点一下任意位置都会把焦点交给口令框（用户手动操作时就是这么做的）。
-bool ClickCredentialCenter(HWND window, std::string* detail) {
-  if (window == nullptr) {
-    if (detail != nullptr) {
-      *detail = "凭据面窗口句柄为空";
-    }
-    return false;
-  }
-  RECT rect{};
-  if (::GetWindowRect(window, &rect) == FALSE) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("GetWindowRect 失败", ::GetLastError());
-    }
-    return false;
-  }
-  const LONG x = rect.left + (rect.right - rect.left) / 2;
-  const LONG y = rect.top + (rect.bottom - rect.top) / 2;
+bool ClickScreenPoint(LONG x, LONG y, std::string* detail) {
   const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
   const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
   if (screen_w <= 0 || screen_h <= 0) {
@@ -187,11 +173,30 @@ bool ClickCredentialCenter(HWND window, std::string* detail) {
   inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
   if (!SendInputs(inputs, 3)) {
     if (detail != nullptr) {
-      *detail = detail::Win32Text("SendInput(点击凭据面) 未生效", ::GetLastError());
+      *detail = detail::Win32Text("SendInput(点击屏幕点) 未生效", ::GetLastError());
     }
     return false;
   }
   return true;
+}
+
+bool ClickCredentialCenter(HWND window, std::string* detail) {
+  if (window == nullptr) {
+    if (detail != nullptr) {
+      *detail = "凭据面窗口句柄为空";
+    }
+    return false;
+  }
+  RECT rect{};
+  if (::GetWindowRect(window, &rect) == FALSE) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("GetWindowRect 失败", ::GetLastError());
+    }
+    return false;
+  }
+  const LONG x = rect.left + (rect.right - rect.left) / 2;
+  const LONG y = rect.top + (rect.bottom - rect.top) / 2;
+  return ClickScreenPoint(x, y, detail);
 }
 
 // Type 之后、Submit 之前把安全桌面采一帧存盘。
@@ -529,6 +534,50 @@ void CaptureEvidenceFrame(int session_id, const char* tag) {
                             (saved ? std::string() : " " + shot_detail));
 }
 
+// 打字之前把凭据面推到「口令框」这一屏。
+//
+// 2026-12-22 现场：`unlock_pre` 截图显示屏幕停在**上一次失败留下的错误态**
+// （头像 + 「密码不正确。请再试一次。」+「确定」），画面上没有口令框。`SendInput`
+// 的 12 个事件被系统全部收下（`ret=12 err=0`），却落在一个只有按钮的界面上 ——
+// 于是 `landed=0`，Submit 提交空口令，错误态再生一次，下一次还是打空。
+//
+// 所以：错误态必须先点掉「确定」。点完重新判一次，两次结论都进日志。
+CredentialStage EnsurePasswordStage(int session_id) {
+  std::vector<std::uint32_t> frame;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::string capture_detail;
+  if (!CaptureSecureDesktopFrame(&frame, &width, &height, &capture_detail)) {
+    LogHelper(session_id, "凭据面状态 stage=? 采帧失败 " + capture_detail);
+    return CredentialStage::Unknown;
+  }
+  StageVerdict verdict = ClassifyCredentialStage(
+      reinterpret_cast<const std::uint8_t*>(frame.data()), static_cast<long>(width),
+      static_cast<long>(height));
+  LogHelper(session_id, std::string("凭据面状态 stage=") + CredentialStageName(verdict.stage));
+  if (verdict.stage != CredentialStage::Error) {
+    return verdict.stage;
+  }
+  CaptureEvidenceFrame(session_id, "error");
+  std::string click_detail;
+  const bool dismissed =
+      ClickScreenPoint(verdict.button_left + verdict.button_width / 2,
+                       verdict.button_top + verdict.button_height / 2, &click_detail);
+  LogHelper(session_id, "凭据面错误态 点确定=" + std::string(dismissed ? "1" : "0") +
+                            (dismissed ? std::string() : " " + click_detail));
+  ::Sleep(kWakeSettleMs);
+  frame.clear();
+  if (!CaptureSecureDesktopFrame(&frame, &width, &height, &capture_detail)) {
+    LogHelper(session_id, "凭据面状态 after_dismiss=? 采帧失败 " + capture_detail);
+    return CredentialStage::Unknown;
+  }
+  verdict = ClassifyCredentialStage(reinterpret_cast<const std::uint8_t*>(frame.data()),
+                                    static_cast<long>(width), static_cast<long>(height));
+  LogHelper(session_id, std::string("凭据面状态 after_dismiss=") +
+                            CredentialStageName(verdict.stage));
+  return verdict.stage;
+}
+
 // 打字之前先把口令框清空。
 //
 // 为什么：上一次尝试留下的字符如果还在框里，这次再打就是「旧字符 + 新口令」→ 必然
@@ -833,11 +882,28 @@ int RunUnlockHelper(int session_id) {
           }
           const std::string credential_desktop = DesktopOfWindow(credential);
           const bool match = !thread_desktop.empty() && thread_desktop == credential_desktop;
+          // 只比桌面名会漏掉一类：**同名桌面在两个会话里各有一份**。会话号不同时
+          // `SendInput` 到不了对方（2026-12-22 的 `match=1` 与 `landed=0` 同时成立）。
+          DWORD thread_session = 0xFFFFFFFF;
+          ::ProcessIdToSessionId(::GetCurrentProcessId(), &thread_session);
+          DWORD credential_session = 0xFFFFFFFF;
+          DWORD credential_pid = 0;
+          ::GetWindowThreadProcessId(credential, &credential_pid);
+          if (credential_pid != 0) {
+            ::ProcessIdToSessionId(credential_pid, &credential_session);
+          }
+          const bool session_match = thread_session == credential_session;
           LogHelper(session_id, "桌面核对 thread_desktop=" + thread_desktop +
                                     " input_desktop=" + input_desktop +
                                     " credential_desktop=" + credential_desktop +
-                                    " match=" + (match ? "1" : "0"));
+                                    " match=" + (match ? "1" : "0") +
+                                    " thread_session=" + std::to_string(thread_session) +
+                                    " credential_session=" +
+                                    std::to_string(credential_session) +
+                                    " session_match=" + (session_match ? "1" : "0"));
         }
+        // 错误态必须先点掉：否则打字落在一个没有输入框的界面上（见 EnsurePasswordStage）。
+        (void)EnsurePasswordStage(session_id);
         // 打字之前先采一帧：这一帧直接回答「我们开始打字时，屏幕上是什么」。
         // 上一版的 `unlock_typed` 是**提交之后**采的（用户确认过），证明不了打字时框在不在。
         CaptureEvidenceFrame(session_id, "pre");
