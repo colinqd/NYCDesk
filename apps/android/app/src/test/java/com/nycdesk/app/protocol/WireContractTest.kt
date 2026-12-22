@@ -139,6 +139,16 @@ class WireContractTest {
         Producer("session.file_cancel.json", "protocol/FileMsg.kt::cancel") {
             FileMsg.cancel("t-1", "用户取消")
         },
+        // ---- 独立文件通道（schema_rev 33）：Android 作为主控端只造这三条 ----
+        Producer("session.file_channel_hello.json", "protocol/FileChannelMsg.kt::hello") {
+            FileChannelMsg.hello("a".repeat(64))
+        },
+        Producer("session.file_resume.json", "protocol/FileChannelMsg.kt::resume") {
+            FileChannelMsg.resume("t-1", 4096L)
+        },
+        Producer("session.file_task_control.json", "protocol/FileChannelMsg.kt::control") {
+            FileChannelMsg.control("t-1", FileChannelMsg.Action.PAUSE)
+        },
         Producer("session.file_list.json", "protocol/FileBrowseMsg.kt::listRequest") {
             FileBrowseMsg.listRequest("docs")
         },
@@ -181,6 +191,10 @@ class WireContractTest {
         "session.host_audio_state.json" to "HostSession.kt:553/571 内联回包（被控端方向）；下一批抽 builder",
         // 被控端 / 信令服务下发，Android 只解析。
         "session.config.json" to "被控端下发（host → client），Android 只解析",
+        // 文件通道的三条被控端下发消息：Android 只解析（公告/令牌校验结果/任务状态）。
+        "session.file_channel.json" to "被控端下发（host → client），Android 只解析",
+        "session.file_channel_ready.json" to "被控端下发（host → client），Android 只解析",
+        "session.file_task_status.json" to "被控端下发（host → client），Android 只解析",
         "session.stats.json" to "被控端上报，Android 只解析",
         "session.input_stats.json" to "被控端上报，Android 只解析",
         "session.input_ack.json" to "被控端回包，Android 只解析",
@@ -189,14 +203,12 @@ class WireContractTest {
         "session.lock_state.json" to "被控端上报的锁状态，Android 只解析",
         // schema_rev 32：起共享由被控端的锁屏事件触发，主控端从没发过请求 —— 只有解析方。
         "session.lock_share_state.json" to "被控端上报的锁屏画面共享状态，Android 只解析",
-        // schema_rev 33（独立文件通道）：Android 侧尚未接入这条连接（下一批），
-        // 本批只有被控端（C++ 宿主）与桌面主控端会构造它们。接入时这六条要逐条转成生产端。
-        "session.file_channel.json" to "被控端下发（host → client），Android 尚未接入文件通道",
-        "session.file_channel_hello.json" to "Android 尚未接入文件通道（接入时由客户端构造）",
-        "session.file_channel_ready.json" to "被控端回包，Android 尚未接入文件通道",
-        "session.file_resume.json" to "Android 尚未接入文件通道（接入时由接收端发起续传）",
-        "session.file_task_status.json" to "Android 尚未接入文件通道（接入时两端都推）",
-        "session.file_task_control.json" to "Android 尚未接入文件通道（接入时由界面发起暂停/继续）",
+        // schema_rev 33（独立文件通道）：Android 已接入（NYCD-328 阶段三）。
+        // hello / file_resume / file_task_control 三条已转成生产端（见 fileProducers）；
+        // 剩下这三条是**被控端下发**，Android 只解析。
+        "session.file_channel.json" to "被控端下发（host → client），Android 只解析",
+        "session.file_channel_ready.json" to "被控端回包，Android 只解析",
+        "session.file_task_status.json" to "被控端推送的任务状态，Android 只解析",
         // schema_rev 34（剪贴板延迟渲染）：Android 侧尚未接入剪贴板（下一批），
         // 本批只有被控端（C++ 宿主）与桌面主控端会构造它们。接入时这三条要逐条转成生产端。
         "session.clipboard.json" to "Android 尚未接入剪贴板（接入时两端都推通知）",

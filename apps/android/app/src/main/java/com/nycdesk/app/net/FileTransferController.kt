@@ -1,6 +1,7 @@
 package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.FileBrowseMsg
+import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.FileRejectReason
@@ -27,6 +28,15 @@ data class TransferRow(
     val etaMs: Long = 0,
     /** true = 下载（电脑 → 手机），false = 上传。[stage] 的语义两边相同。 */
     val inbound: Boolean = false,
+    /**
+     * 对端确认这条任务处于暂停态（`file_task_status.state == paused`）。
+     *
+     * 为什么不在本端自己记：暂停是**发送端**的动作，接收端只是被通知。本端记一份就会
+     * 出现"我点了暂停、界面变了、对端还在发"—— 而用户看到的进度条会继续涨。
+     */
+    val paused: Boolean = false,
+    /** 失败且可以重试（有源文件、不是被对端拒绝）。 */
+    val retryable: Boolean = false,
 ) {
     val active: Boolean
         get() = stage == TransferStage.HASHING || stage == TransferStage.OFFERING ||
@@ -98,6 +108,14 @@ class FileTransferController(
 
     /** 已发出 file_get、还没等到那条 file_offer 的下载目标（把 offer 认领成"我点的那份"）。 */
     private var pendingDownload: String? = null
+    /** 本端刚发过暂停的那条任务（对端确认之前界面先按"暂停中"显示）。 */
+    private var pausedTransferId: String = ""
+    /** 对端报的速率与暂停态（只有独立文件通道会填）。 */
+    private var peerRateBps: Long = 0
+    private var peerPaused: Boolean = false
+    /** 上一次发送的重试工厂与目标目录（失败后 retry 用）。 */
+    private var lastRetryFactory: (() -> FileSource)? = null
+    private var lastTargetDir: String = ""
 
     /** 启动推进线程（一次一个连接一个控制器，与 SessionClient 同寿）。 */
     fun start() {
@@ -131,7 +149,17 @@ class FileTransferController(
      * 进度条只会让人分不清哪个在动。第二份请求会如实排在当前传输之后吗？——不，会被拒绝并
      * 提示"先等当前这一份发完"，因为窗口信用是整条通道的，排队反而更慢。
      */
-    fun send(source: FileSource, targetDir: String = ""): Boolean {
+    fun send(
+        source: FileSource,
+        targetDir: String = "",
+        /**
+         * 失败后重试用：重新造一份同内容的源（源在失败时已经被关掉了）。
+         *
+         * 为什么由调用方给而不是控制器自己记路径：源可能是 content:// URI，也可能是
+         * 应用私有目录里的文件 —— 只有调用方知道怎么再打开一次。
+         */
+        retryFactory: (() -> FileSource)? = null,
+    ): Boolean {
         synchronized(lock) {
             if (sender.active || pendingSource != null) {
                 source.closeQuietly()
@@ -143,12 +171,77 @@ class FileTransferController(
             pendingSource = source
             pendingName = source.name
             pendingTargetDir = targetDir
+            lastRetryFactory = retryFactory
+            lastTargetDir = targetDir
             lastSampleMs = clock()
             lastSampleBytes = 0L
         }
         publish()
         wake()
         return true
+    }
+
+    /**
+     * 暂停/继续当前这一份（只有独立文件通道支持）。
+     *
+     * 为什么返回 Boolean 而不是静默：会话内文件族**没有**这条消息，退回那条路时暂停按钮
+     * 必须如实不可用，而不是点了没反应 —— 后者会让用户以为传输卡住了。
+     */
+    fun pause(id: String = ""): Boolean = sendControl(FileChannelMsg.Action.PAUSE, id)
+
+    fun resume(id: String = ""): Boolean = sendControl(FileChannelMsg.Action.RESUME, id)
+
+    private fun sendControl(action: FileChannelMsg.Action, id: String): Boolean {
+        val transferId = synchronized(lock) {
+            if (!sender.active) return false
+            if (id.isNotEmpty() && id != sender.transferId) return false
+            sender.transferId
+        }
+        if (transferId.isEmpty()) return false
+        val sent = transport.sendControl(FileChannelMsg.control(transferId, action))
+        if (sent) {
+            synchronized(lock) {
+                pausedTransferId = if (action == FileChannelMsg.Action.PAUSE) transferId else ""
+            }
+            publish()
+        }
+        return sent
+    }
+
+    /**
+     * 对端推来的任务状态（`file_task_status`，只在独立文件通道上出现）。
+     *
+     * 只采纳**速率与暂停态**：字节数与阶段仍以本端状态机为准 —— 对端报的是它收到多少，
+     * 比本端发出多少永远慢一点（在途字节），直接采纳会让进度条在暂停/恢复的边界上往回跳。
+     */
+    fun onTaskStatus(status: FileChannelMsg.TaskStatus) {
+        synchronized(lock) {
+            if (!sender.active || status.transferId != sender.transferId) return
+            peerRateBps = status.rateBps
+            peerPaused = status.state == "paused"
+        }
+        publish()
+    }
+
+    /**
+     * 失败重试：用同一份源重新 offer。
+     *
+     * 续传起点由**对端**的 `.part` 决定（它回 file_accept.resume_from），本端不猜 ——
+     * 猜错的后果是块偏移不连续，整份作废。
+     */
+    fun retry(id: String = ""): Boolean {
+        val factory = synchronized(lock) {
+            if (sender.active || pendingSource != null) return false
+            // 只重试**那一条**：界面上的重试按钮带着行 id，点错了行不该把别的文件重发一遍。
+            if (id.isNotEmpty() && id != retiredTransferId) return false
+            lastRetryFactory ?: return false
+        }
+        val source = try {
+            factory()
+        } catch (_: Exception) {
+            return false
+        }
+        return send(source, synchronized(lock) { lastTargetDir }, factory)
     }
 
     /** 用户取消当前这一份。 */
@@ -513,6 +606,8 @@ class FileTransferController(
         }
         val total = if (sender.totalBytes > 0) sender.totalBytes else currentTotal
         val remaining = (total - sender.sentBytes).coerceAtLeast(0L)
+        val paused = isPausedLocked(sender.transferId)
+        val rate = effectiveRateLocked()
         return TransferRow(
             id = sender.transferId,
             name = currentName.ifBlank { sender.name },
@@ -520,10 +615,27 @@ class FileTransferController(
             sentBytes = sender.sentBytes,
             stage = stage,
             detail = sender.failure?.let { FileTransferText.failure(it) } ?: "",
-            rateBytesPerSecond = rateBytesPerSecond,
-            etaMs = if (rateBytesPerSecond > 0) remaining * 1000L / rateBytesPerSecond else 0L,
+            rateBytesPerSecond = if (paused) 0L else rate,
+            etaMs = if (!paused && rate > 0) remaining * 1000L / rate else 0L,
+            paused = paused,
+            // 被对端拒绝/对端中止/本机取消都不给重试：重试只会得到同一个结果，
+            // 而"重试"按钮会让人以为再点一次就能过。源文件读不出来才值得重试。
+            retryable = stage == TransferStage.FAILED && sender.failure is FileSendFailure.SourceBroken,
         )
     }
+
+    /**
+     * 暂停态以**对端确认**为准；本端刚发过暂停、对端还没回时先按暂停显示 ——
+     * 否则用户点了暂停、进度条还在涨，会以为按钮没接上。
+     */
+    private fun isPausedLocked(transferId: String): Boolean =
+        peerPaused || (pausedTransferId.isNotEmpty() && pausedTransferId == transferId)
+
+    /**
+     * 对端报的速率比本端按"已入队字节"算的更接近线上真实值（独立连接上没人给它报
+     * 链路速率，本端那份是估算）。对端报了就用它的。
+     */
+    private fun effectiveRateLocked(): Long = if (peerRateBps > 0) peerRateBps else rateBytesPerSecond
 
     /** 速率按 ~500ms 一档采样并做 0.4 的指数平滑：单块抖动不该让「剩余时间」来回跳。 */
     private fun sampleRateLocked() {

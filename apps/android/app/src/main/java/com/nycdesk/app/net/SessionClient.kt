@@ -19,6 +19,7 @@ import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.protocol.FileInbound
+import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
@@ -468,6 +469,25 @@ class SessionClient(
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
     /**
+     * 被控端公布了独立文件通道（schema_rev 33）。
+     *
+     * 为什么单独一条回调而不是塞进 [onFileMessage]：这条消息**不在**文件族里（它没有
+     * transfer_id），而且它要触发的是"另起一条连接"，与"一次传输的一部分"是两件事。
+     */
+    var onFileChannel: ((FileChannelMsg.Announce) -> Unit)? = null
+
+    /**
+     * 另起一条文件通道连接需要的三样东西：地址、身份 pin、配对码。
+     *
+     * 为什么由 SessionClient 交出来而不是让调用方自己存一份：这三样是**这次会话**的
+     * 传输口径（pin 与码决定 TLS 信任），调用方各存一份迟早与真正拨号用的那份分歧 ——
+     * 而分歧的表现是"文件通道的 TLS 与画面那条不一样"，排查方向完全错。
+     */
+    data class FileChannelDial(val host: String, val pinHex: String?, val pairingCode: String?)
+
+    fun fileChannelDial(): FileChannelDial = FileChannelDial(host, pinHex, pairingCode)
+
+    /**
      * 文件管理器（schema_rev 30，NYCD-234）的应答：file_list 的目录页、file_get 的失败回包。
      * 同样在**读线程**上回调，只更新状态、别碰 UI。
      *
@@ -592,6 +612,20 @@ class SessionClient(
 
     /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
     private fun dispatchFileManagerMessage(text: String): Boolean {
+        // 独立文件通道的公告（schema_rev 33）：本族唯一带 expires_ms 的消息。
+        // 必须在文件族之前判 —— 它没有 transfer_id，落到下面只会被当成"不认识"。
+        if (text.contains("expires_ms")) {
+            val body = try {
+                Json.parse(text) as? Map<*, *>
+            } catch (_: RuntimeException) {
+                null
+            }
+            val announce = body?.let { FileChannelMsg.parseAnnounce(it) }
+            if (announce != null) {
+                onFileChannel?.invoke(announce)
+                return true
+            }
+        }
         if (text.contains("reply")) {
             val browse = FileBrowseMsg.parse(text)
             if (browse != null) {

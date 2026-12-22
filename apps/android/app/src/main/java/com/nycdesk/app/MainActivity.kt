@@ -98,10 +98,12 @@ import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.DevTrust
+import com.nycdesk.app.net.FileChannelTransport
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.FmRemoteOperations
+import com.nycdesk.app.net.SwitchingFileTransport
 import com.nycdesk.app.net.RemoteFileBrowser
 import com.nycdesk.app.net.SessionFileTransport
 import com.nycdesk.app.net.EndpointConfig
@@ -7679,8 +7681,11 @@ class MainActivity : Activity() {
         fileTransfer?.stop()
         remoteBrowser = null
         fileManagerPage.onSessionEnded()
+        // 传输先挂在会话内文件族上；文件通道的公告稍后才到（认证完成之后），
+        // 到了再切过去。控制器不重建 —— 重建会让在途的那一条丢掉。
+        val switching = SwitchingFileTransport(SessionFileTransport(client))
         val controller = FileTransferController(
-            transport = SessionFileTransport(client),
+            transport = switching,
             onChanged = { snapshot -> runOnUiThread { filePane.render(snapshot) } },
             // 下载落盘在**应用专属**目录：不需要任何存储权限，卸载 App 一并清掉，
             // 而且路径用户能在文件管理器里找到（界面上会把它原样显示出来）。
@@ -7696,6 +7701,15 @@ class MainActivity : Activity() {
         client.onFileOps = { message -> fileOps?.onMessage(message) }
         remoteBrowser = browser
         client.onFileMessage = { message -> controller.onFileInbound(message) }
+        // 独立文件通道（schema_rev 33）：公告到了就另起一条连接。拨号会等 TCP + TLS，
+        // 绝不能放在会话读线程上 —— 那会把入站帧处理推迟到握手结束。
+        client.onFileChannel = { announce ->
+            if (!announce.available || announce.port <= 0 || announce.token.isEmpty()) {
+                runOnUiThread { filePane.renderFileChannel("文件通道不可用：" + announce.reason) }
+            } else {
+                startFileChannel(client, announce, switching, controller)
+            }
+        }
         // 浏览应答与"取哪个文件"的失败回包：前者进浏览器，后者落成传输面板里的一行
         // （用户点的是列表里的「下载」，失败就该在列表附近说清楚，而不是静默）。
         client.onFileBrowse = { message ->
@@ -7713,6 +7727,56 @@ class MainActivity : Activity() {
         fileTransfer = controller
         filePane.render(FileTransferSnapshot())
         fileManagerPage.refreshRemote()
+    }
+
+    /**
+     * 另起一条文件通道连接（schema_rev 33）。
+     *
+     * 拨号会等 TCP + TLS 握手，**绝不能**放在会话读线程上 —— 那会把入站帧处理推迟到
+     * 握手结束，表现是"连上文件通道的瞬间画面卡一下"。所以这里起一条一次性线程。
+     *
+     * 连不上不是错误：退回会话内文件族，功能仍然可用（只是与画面共用一条链路），
+     * 而这件事必须在文件面板上写出来 —— 否则"传大文件时画面卡"会重新出现而没人知道为什么。
+     */
+    private fun startFileChannel(
+        client: SessionClient,
+        announce: com.nycdesk.app.protocol.FileChannelMsg.Announce,
+        switching: SwitchingFileTransport,
+        controller: FileTransferController,
+    ) {
+        val dial = client.fileChannelDial()
+        val transport = FileChannelTransport(
+            config = FileChannelTransport.Config(
+                host = dial.host,
+                port = announce.port,
+                token = announce.token,
+                pinHex = dial.pinHex,
+                pairingCode = dial.pairingCode,
+            ),
+            callbacks = FileChannelTransport.Callbacks(
+                onInbound = { message -> controller.onFileInbound(message) },
+                onTaskStatus = { status -> controller.onTaskStatus(status) },
+                onClosed = { reason ->
+                    switching.fallBackToSession()
+                    runOnUiThread {
+                        filePane.renderFileChannel("文件通道已断开（$reason），已退回会话通道")
+                    }
+                },
+            ),
+        )
+        val thread = Thread({
+            val ok = transport.connect()
+            runOnUiThread {
+                if (ok) {
+                    switching.useFileChannel(transport)
+                    filePane.renderFileChannel("文件通道已连接（文件不再占用画面链路）")
+                } else {
+                    filePane.renderFileChannel("文件通道连不上（${transport.failure}），已退回会话通道")
+                }
+            }
+        }, "nycdesk-file-channel-connect")
+        thread.isDaemon = true
+        thread.start()
     }
 
     /**
