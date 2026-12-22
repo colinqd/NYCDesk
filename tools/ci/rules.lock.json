@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "46f6f658719d679b",
-          "value": 28932,
-          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
+          "digest": "2d0fe4c99c6311a2",
+          "value": 28933,
+          "why": "NYCD-326 口令框先清空再点击 + 不点几何中心（避免把用户残留输入提交出去）"
         },
         "abs_headroom": {
-          "digest": "a30f4ef42176d28f",
-          "value": 258,
-          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
+          "digest": "7c252ab334fb8fd8",
+          "value": 259,
+          "why": "NYCD-326 口令框先清空再点击 + 不点几何中心（避免把用户残留输入提交出去）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f669e7aa32344609",
-          "value": "1c5424bcd3a3435f1885910ee3699e27119de3689ab34af66177dd3585e77c56",
-          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
+          "digest": "57112fe8db59cce5",
+          "value": "4309dd6eeff7d6a6ff8b734e1cb8804ae339241a6fa269e0b7584d81f38f8112",
+          "why": "NYCD-326 口令框先清空再点击 + 不点几何中心（避免把用户残留输入提交出去）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "17b283df62fafa5c",
-          "value": 1928806,
-          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
+          "digest": "814f7c3b0e752cbf",
+          "value": 1928886,
+          "why": "NYCD-326 口令框先清空再点击 + 不点几何中心（避免把用户残留输入提交出去）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

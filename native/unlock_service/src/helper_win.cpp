@@ -232,12 +232,24 @@ bool ClickScreenPoint(LONG x, LONG y, std::string* detail) {
   return true;
 }
 
+// 焦点判定在下面（要问 GetGUIThreadInfo），这里先声明：点击这一步要用它决定「点不点」。
+bool CredentialHasFocus(HWND credential);
+
 bool ClickCredentialCenter(HWND window, std::string* detail) {
   if (window == nullptr) {
     if (detail != nullptr) {
       *detail = "凭据面窗口句柄为空";
     }
     return false;
+  }
+  // 焦点已经在凭据面里就**完全不点**：点一下会把框里已有的内容提交出去，而框里可能是
+  // 用户通过远程控制敲进去、还没提交的残留字符（2026-12-22 现场：那一下让 Windows 判
+  // 「密码不正确」，用户先看到错误再看到解锁成功）。
+  if (CredentialHasFocus(window)) {
+    if (detail != nullptr) {
+      *detail = "焦点已在凭据面，跳过点击";
+    }
+    return true;
   }
   RECT rect{};
   if (::GetWindowRect(window, &rect) == FALSE) {
@@ -246,7 +258,10 @@ bool ClickCredentialCenter(HWND window, std::string* detail) {
     }
     return false;
   }
-  const LONG x = rect.left + (rect.right - rect.left) / 2;
+  // **不点几何中心**：凭据面是全屏窗口，它的中心可能正好落在提交箭头上，点它等于把框里
+  // 的内容提交出去。往左偏到 1/4 屏宽 —— 那里要么是口令框的输入区，要么是壁纸，
+  // 两种情况都不会触发提交。
+  const LONG x = rect.left + (rect.right - rect.left) / 4;
   const LONG y = rect.top + (rect.bottom - rect.top) / 2;
   return ClickScreenPoint(x, y, detail);
 }
@@ -1033,7 +1048,15 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
           return kExitUnavailable;
         }
         ::Sleep(kWakeSettleMs);
-        // 幕布掀开之后再点一下凭据面中央：Activate 只保证窗口被激活，不保证**口令框**
+        // **先清空再点**：框里可能有用户通过远程控制敲进去、还没提交的残留字符，而点一下
+        // 会把它们提交出去。2026-12-22 现场：用户 15:17:09–16 在锁屏上敲了 8 个事件，
+        // 助手 15:17:25 点几何中心 → 385ms 后 `凭据面状态 stage=error` → 用户先看到
+        // 「密码不正确」再看到「解锁成功」。清空放在点击之前，那一下提交的就是空框。
+        std::string pre_clear_detail;
+        const bool pre_cleared = ClearCredentialBox(&pre_clear_detail);
+        LogHelper(session_id, std::string("口令框预清空 ok=") + (pre_cleared ? "1" : "0") +
+                                  (pre_cleared ? std::string() : " " + pre_clear_detail));
+        // 幕布掀开之后再点一下凭据面：Activate 只保证窗口被激活，不保证**口令框**
         // 拿到键盘焦点。用户手动操作时也是「点一下才出密码框」。
         std::string click_detail;
         const bool clicked = ClickCredentialCenter(credential, &click_detail);
