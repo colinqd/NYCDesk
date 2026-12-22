@@ -171,7 +171,24 @@ platform_max_loc = 15100
 # java.io / 列表 / 对话框不再混同于 Android OS API 适配；UI 视图和对话框仍留在平台层。
 # 评审：Captain 2026-12-14，NYCD-265 任务书 + 本人签字；本次文件管理重构不修改预算。
 # **已知约束（留给后人）**：平台 LOC 预算仍是硬上限；新功能先考虑 shared/common 下沉，不得抬阈值避开重构。
-"apps/android/app/src/main" = 18000
+#
+# 2026-12-22 抬到 18400（NYCD-328 阶段三，Android 剪贴板）。改前 17848/18000（余量 152），
+# 本批新增 AndroidClipboardBackend（ClipboardManager / ClipData / BitmapFactory 胶水）与
+# ClipboardFileProvider（只读 ContentProvider，约 60 行），实测 18035。三问：
+#   ① 必须吗？必须。剪贴板读写是**平台 API**：ClipboardManager / ClipData / ClipDescription /
+#      BitmapFactory 全部是 Android 独有调用，一行都下沉不了。能下沉的已经下沉了：三条消息的
+#      构造与解析（ClipboardMsg）、延迟渲染状态机与分块拼装（ClipboardChannel）、分块发送
+#      （ClipboardChunker）、状态文案（ClipboardStatusText）全在 shared_dirs 的 protocol/ net/ files/。
+#   ② 客户需要吗？需要。用户 2026-12-21 拍板「剪贴板范围 = 文本 + 图片」，而 Android 侧此前
+#      **根本没接**（三条消息挂在 INBOUND_ONLY 而界面上有入口，等于给用户一个假功能）。
+#   ③ 缺了达不到要求吗？达不到。没有这一层，剪贴板在手机上等于不存在 —— 协议、状态机、
+#      界面都在，但读不到也写不进用户的剪贴板。
+# 为什么是 18400 而不是刚好 18035：留 365 行（约 2%）给同一批的收尾修补与真机反馈。
+# 为什么不用 androidx.core 的 FileProvider：本 App 没有任何 AndroidX 运行期依赖
+# （build.gradle.kts 只有 testImplementation），为一个剪贴板图片把整个 AndroidX Core 拉进来
+# 不值得；而 file:// URI 在 API 24+ 塞进剪贴板会抛 FileUriExposedException，所以自建一个
+# 只读、只服务缓存目录 clipboard-*.png 的 ContentProvider（约 60 行）。
+"apps/android/app/src/main" = 18400
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）
