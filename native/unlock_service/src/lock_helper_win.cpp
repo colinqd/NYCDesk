@@ -47,6 +47,12 @@ constexpr ULONGLONG kDupInitRetryMs = 1000;
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 // 掀幕布之后等界面画完再点第二下：锁屏界面重绘是本地操作，600ms 够它把密码框画出来。
 constexpr DWORD kAdvanceSettleMs = 600;
+// 推进之前等「线程桌面 == 输入桌面」的上限。`SendInput` 的 `ERROR_ACCESS_DENIED` 只有这一个含义。
+constexpr DWORD kAdvanceBindWaitMs = 2000;
+// 推进失败后的重试间隔与次数上限：失败一次就放弃会让界面永远停在壁纸屏
+// （2026-12-22 11:24 现场：`ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上）。
+constexpr DWORD kAdvanceRetryMs = 500;
+constexpr std::uint32_t kAdvanceMaxAttempts = 20;
 // 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
@@ -359,6 +365,23 @@ int CountVisibleWindows() {
   return count;
 }
 
+// 一个桌面句柄的名字（`GetUserObjectInformation(UOI_NAME)`）。空 = 读不到。
+std::string DesktopNameOf(HDESK desktop) {
+  if (desktop == nullptr) {
+    return std::string();
+  }
+  wchar_t buffer[128] = L"";
+  DWORD needed = 0;
+  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
+    return std::string();
+  }
+  std::string name;
+  for (const wchar_t* p = buffer; *p != 0; ++p) {
+    name.push_back(*p < 128 ? static_cast<char>(*p) : '?');
+  }
+  return name;
+}
+
 // 掀幕布：锁屏先显示壁纸幕布，点一下/按个键才露出登录界面。
 //
 // 用户 2026-12-21 的产品要求：「锁屏后，先发送按钮切换到登录界面才好进行下一步。」
@@ -408,6 +431,23 @@ bool AdvanceToPasswordScreen(std::string* detail) {
     return false;
   }
   ::Sleep(kAdvanceSettleMs);
+  // 等线程真的绑到**当前输入桌面**再点。`SendInput` 返回 0 + `ERROR_ACCESS_DENIED` 的
+  // 唯一含义就是「本线程的桌面不是输入桌面」—— 2026-12-22 实测同一台机器一次成一次败
+  // （11:22:22 `ok=1`、11:24:21 `ok=0 err=5`），固定等一拍不够，必须轮询确认。
+  const ULONGLONG bind_deadline = ::GetTickCount64() + kAdvanceBindWaitMs;
+  while (::GetTickCount64() < bind_deadline) {
+    const std::string thread_desktop =
+        DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+    HDESK input = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    const std::string input_desktop = DesktopNameOf(input);
+    if (input != nullptr) {
+      ::CloseDesktop(input);
+    }
+    if (!thread_desktop.empty() && thread_desktop == input_desktop) {
+      break;
+    }
+    ::Sleep(50);
+  }
   // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
   INPUT inputs[3]{};
   for (INPUT& input : inputs) {
@@ -581,6 +621,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   // 幕布掀开之后要再点一次才能到密码框那一屏；这一拍只置位，下一拍（桌面跟随已经
   // 把线程绑到新的输入桌面）才真正点。见 AdvanceToPasswordScreen 的调用点。
   bool advance_pending = false;
+  std::uint32_t advance_attempts = 0;
+  ULONGLONG advance_retry_at_ms = 0;
   // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
   ULONGLONG last_keepalive_ms = 0;
   std::uint32_t keepalive_ticks = 0;
@@ -701,14 +743,24 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       }
     }
     // 推进到密码框那一屏：等桌面跟随把线程绑到当前输入桌面之后再做（见上面 advance_pending）。
-    if (advance_pending) {
+    // **失败要重试**：失败一次就放弃会让界面永远停在壁纸屏 —— 2026-12-22 11:24 现场
+    // `ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上，而 keepalive 的
+    // `re_advance` 又因为亮度基线就是壁纸而永不触发。
+    if (advance_pending && now >= advance_retry_at_ms) {
       std::string advance_detail;
       const bool advanced = AdvanceToPasswordScreen(&advance_detail);
+      ++advance_attempts;
       LogHelper(options.session_id, std::string("凭据面推进 ok=") + (advanced ? "1" : "0") +
                                         " stage=password desktop=" + bound_desktop +
+                                        " attempt=" + std::to_string(advance_attempts) +
                                         (advanced ? std::string()
                                                   : " 推进失败原因=" + advance_detail));
-      advance_pending = false;
+      if (advanced || advance_attempts >= kAdvanceMaxAttempts) {
+        advance_pending = false;
+        advance_attempts = 0;
+      } else {
+        advance_retry_at_ms = now + kAdvanceRetryMs;
+      }
       last_keepalive_ms = ::GetTickCount64();
     }
     if (!announced_ready) {

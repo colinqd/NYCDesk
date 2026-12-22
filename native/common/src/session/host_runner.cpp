@@ -5004,6 +5004,7 @@ Status RunHost(const HostConfig& config) {
   constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
   std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
   std::uint64_t lock_share_retry_at_ms = 0;
+  std::uint64_t lock_share_watchdog_log_ms = 0;
   const bool lock_watch = lock_monitor.Start(
       [&pending_lock_state](bool locked) { pending_lock_state.store(locked ? 1 : 0); });
   // source 一列必须在：通知与 500ms 轮询是两条时间线，出问题时先看这里，
@@ -6097,6 +6098,16 @@ Status RunHost(const HostConfig& config) {
     // 这条与 #113 的「别误判助手死了」是同一套机制的两个方向：那条防误杀，这条防真死没人管。
     if (lock_watch && lock_monitor.known() && lock_monitor.locked() && !lock_capture_active) {
       const std::uint64_t now_ms = clock.NowUs() / 1000;
+      // 每 5 秒一行：看门狗到底跑没跑，只能靠它回答（2026-12-22 现场「`share=on` 但不出帧、
+      // 也没有 `share=restart`」时，日志里没有任何一行能说明看门狗在不在工作）。
+      if (now_ms >= lock_share_watchdog_log_ms) {
+        lock_share_watchdog_log_ms = now_ms + 5000;
+        std::printf("lock_screen watchdog tick locked=1 active=%d retry_at=%llu retry_ms=%llu\n",
+                    lock_capture_active ? 1 : 0,
+                    static_cast<unsigned long long>(lock_share_retry_at_ms),
+                    static_cast<unsigned long long>(lock_share_retry_ms));
+        std::fflush(stdout);
+      }
       if (lock_share_retry_at_ms == 0) {
         lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
       } else if (now_ms >= lock_share_retry_at_ms) {

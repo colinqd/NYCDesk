@@ -1035,8 +1035,19 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   const ULONGLONG deadline = start + kUnlockWaitMs;
   while (::GetTickCount64() < deadline) {
     ::Sleep(kUnlockPollMs);
-    LockFacts now;
-    if (now.lock_known && !now.locked) {
+    // 判据用 **LogonUI 存活**，不用 `IsSessionLocked`：我们刚把输入桌面切成 Winlogon，
+    // 它那条 `desktop_secure` 被我们自己弄真了，于是恒报「锁着」（见上面 815 行那段）。
+    //
+    // 2026-12-22 的缺陷：这里原来写的是 `LockFacts now;` —— **默认构造、从没填过**，
+    // 于是 `now.lock_known` 恒为 false，条件永远不成立。后果是「机器明明解锁了，
+    // 助手 9 秒后报 wrong_password」：宿主据此判 `result=wrong_password`，
+    // 自动解锁的学习钩子（只在 `Unlocked` 之后才写 Keystore）永远不触发 ——
+    // `learned=false` 的真正原因就在这里，不是学习点挂错了路径。
+    bool still_running = false;
+    bool still_known = false;
+    std::string still_detail;
+    (void)IsLogonUIRunning(session_id, &still_running, &still_known, &still_detail);
+    if (still_known && !still_running) {
       LogHelper(session_id, "解锁成功 waited_ms=" + std::to_string(::GetTickCount64() - start));
       return kExitOk;
     }

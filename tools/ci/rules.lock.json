@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "24e98473705e63f2",
-          "value": 28881,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "8264def3afe8085b",
+          "value": 28887,
+          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
         },
         "abs_headroom": {
-          "digest": "b98880883fd8d975",
-          "value": 389,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "4c970004b0678d43",
+          "value": 257,
+          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0635f2c538d9629d",
-          "value": 28492,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "72395473ee796ea8",
+          "value": 28630,
+          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
         },
         "files": {
           "digest": "9d551151d7152670",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "df9a376b49fed930",
-          "value": "163fc8c1c836bf02135a356298dcf396e56de8f8af2473c073f914316faf086f",
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "3e20ced9a9d5a1b7",
+          "value": "10c50c38e4a81cc1221a294cc47c2066c745f4320eb94213b902048bcb65a411",
+          "why": "解锁成功判据修 LockFacts 未填充 + 推进条件等待/重试 + 看门狗诊断"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3d1fd278e7bf029b",
-          "value": 1925389,
-          "why": "rebase 到 main fd3167b79 后重签基线"
+          "digest": "d1c575bb58644c9e",
+          "value": 1925795,
+          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

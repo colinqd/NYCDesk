@@ -1,12 +1,12 @@
 {
   "note": "dup 棘轮基线（dupcheck.py 校验）。input_digest 与本次相同而数值不同 = 工具/口径变动，判红；代码变更后 digest 必然不同，由提交者跑 --update-baseline 显式刷新。本文件被 tools/ci/rules_guard.py 的锁机制覆盖（改它也要重签 rules.lock.json）。",
   "gate": "dup",
-  "dup_tokens": 28492,
-  "total_tokens": 1925389,
-  "abs_cap": 28881,
-  "abs_headroom": 389,
+  "dup_tokens": 28630,
+  "total_tokens": 1925795,
+  "abs_cap": 28887,
+  "abs_headroom": 257,
   "yellow_headroom": 200,
   "drop_max": 0.2,
   "files": 1352,
-  "input_digest": "163fc8c1c836bf02135a356298dcf396e56de8f8af2473c073f914316faf086f"
+  "input_digest": "10c50c38e4a81cc1221a294cc47c2066c745f4320eb94213b902048bcb65a411"
 }
