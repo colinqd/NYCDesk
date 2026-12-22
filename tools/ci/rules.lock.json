@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "1ebcc2674db06ca7",
-          "value": 28992,
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "8611bdc983074776",
+          "value": 29045,
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "abs_headroom": {
-          "digest": "e52d08747b9d7a6d",
-          "value": 373,
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "82c01ce15b431d42",
+          "value": 244,
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "fe5ed411bdcb29d8",
-          "value": 28619,
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "ecac2109c3026938",
+          "value": 28801,
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "files": {
-          "digest": "d034a904e224b629",
-          "value": 1360,
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "a2cdc3e5a34ca732",
+          "value": 1362,
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "59ba816a4c60e257",
-          "value": "0a40fef78544ad2f50a94a79bb2c7673dd207a16f619bc3d9d8ca966fdc858df",
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "2d7de8a9646ab537",
+          "value": "140985958e489245865b43bc5cd9f995e438e22010a276ba21238bef3fcd65d6",
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "fcec4a5aaa46e836",
-          "value": 1932832,
-          "why": "NYCD-328 阶段三 Android 剪贴板：rebase 到 main e72f33783 后重签"
+          "digest": "8c4d30366155e98b",
+          "value": 1936329,
+          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
