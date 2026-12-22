@@ -97,6 +97,9 @@ import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.ScreenCaptureConsent
 import com.nycdesk.app.media.VideoReceivePath
 import com.nycdesk.app.media.VideoSize
+import com.nycdesk.app.clipboard.AndroidClipboardBackend
+import com.nycdesk.app.files.ClipboardStatusText
+import com.nycdesk.app.net.ClipboardChannel
 import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.FileChannelTransport
 import com.nycdesk.app.net.FileTransferController
@@ -612,6 +615,9 @@ class MainActivity : Activity() {
     // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     private var fileTransfer: FileTransferController? = null
+    /** 剪贴板延迟渲染状态机（schema_rev 34）。一条会话一个，与 SessionClient 同寿。 */
+    private var clipboard: ClipboardChannel? = null
+    private var clipboardPoller: Thread? = null
     // R-16 第 1 步：面板与全屏页的接线搬进 `files/`（FilePaneController / FileManagerPageController）。
     // 两个 lazy 是有意的：它们要用 `ui` 与 `pageHost`，而那两样在 onCreate 里才建。
     //
@@ -7725,8 +7731,49 @@ class MainActivity : Activity() {
         }
         controller.start()
         fileTransfer = controller
+        attachClipboard(client)
         filePane.render(FileTransferSnapshot())
         fileManagerPage.refreshRemote()
+    }
+
+    /**
+     * 把剪贴板挂到这一次会话上（schema_rev 34）。
+     *
+     * 延迟渲染：本端复制只推「有哪些格式」，对端要粘贴时才 `clipboard_get` 拉内容。
+     * 所以这里没有"同步开关"—— 通知是自动的，内容传输永远由用户的粘贴动作触发。
+     */
+    private fun attachClipboard(client: SessionClient) {
+        clipboardPoller?.interrupt()
+        val backend = AndroidClipboardBackend(this)
+        val channel = ClipboardChannel(
+            backend = backend,
+            onSend = { message -> client.sendClipboard(message) },
+            onAssembled = { data ->
+                runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.arrived(data)) }
+            },
+        )
+        client.onClipboardNotice = { notice ->
+            channel.onNotice(notice)
+            runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.remote(notice)) }
+        }
+        client.onClipboardGet = { request -> channel.onGet(request) }
+        client.onClipboardData = { data -> channel.onData(data) }
+        clipboard = channel
+        // 本端剪贴板变了就推一条通知。200ms 一拍与 native 同值：GetClipboardSequenceNumber
+        // 很便宜，但不必每毫秒问一次。
+        val poller = Thread({
+            while (!Thread.currentThread().isInterrupted) {
+                try {
+                    channel.poll(System.currentTimeMillis())
+                    Thread.sleep(200)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }
+        }, "nycdesk-clipboard-poll")
+        poller.isDaemon = true
+        clipboardPoller = poller
+        poller.start()
     }
 
     /**

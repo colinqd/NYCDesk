@@ -101,6 +101,14 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="true" />
+        <!-- 剪贴板图片：ClipData 的图片项只能是一个 URI，而 file:// 在 API 24+ 会抛
+             FileUriExposedException。自建只读 provider（本 App 没有 AndroidX 运行期依赖），
+             只服务缓存目录里的 clipboard-*.png。 -->
+        <provider
+            android:name=".clipboard.ClipboardFileProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

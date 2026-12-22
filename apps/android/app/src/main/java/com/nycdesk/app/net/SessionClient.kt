@@ -19,6 +19,7 @@ import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileBrowseMsg
 import com.nycdesk.app.protocol.FileOpsMsg
 import com.nycdesk.app.protocol.FileInbound
+import com.nycdesk.app.protocol.ClipboardMsg
 import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
@@ -476,6 +477,15 @@ class SessionClient(
      */
     var onFileChannel: ((FileChannelMsg.Announce) -> Unit)? = null
 
+    /** 剪贴板三条（schema_rev 34）。延迟渲染：通知只带格式，内容要显式去拉。 */
+    var onClipboardNotice: ((ClipboardMsg.Notice) -> Unit)? = null
+    var onClipboardGet: ((ClipboardMsg.Get) -> Unit)? = null
+    var onClipboardData: ((ClipboardMsg.Data) -> Unit)? = null
+
+    /** 出站：剪贴板三条都走会话通道（内容小且突发，不值得为它开第二条连接）。 */
+    fun sendClipboard(json: String): Boolean =
+        enqueueFrame(json.toByteArray(StandardCharsets.UTF_8), FrameClass.CONTROL, "clipboard")
+
     /**
      * 另起一条文件通道连接需要的三样东西：地址、身份 pin、配对码。
      *
@@ -610,10 +620,45 @@ class SessionClient(
         }
     }
 
+    /**
+     * 剪贴板三条（schema_rev 34）：判别按键集合，与 native `protocol_dispatch.hpp` 对齐。
+     *
+     * 必须在文件族之前判 —— `clipboard_data` 也带 seq/format，落到文件族会被当成不认识，
+     * 表现是"对端一直在要内容，而内容永远到不了"。
+     */
+    private fun dispatchClipboardMessage(text: String): Boolean {
+        if (!text.contains("formats") &&
+            !(text.contains("\"seq\"") && text.contains("\"format\""))
+        ) {
+            return false
+        }
+        val body = try {
+            Json.parse(text) as? Map<*, *>
+        } catch (_: RuntimeException) {
+            null
+        } ?: return false
+        return when (ClipboardMsg.classify(body)) {
+            ClipboardMsg.CLIPBOARD -> {
+                ClipboardMsg.parseNotice(body)?.let { onClipboardNotice?.invoke(it) }
+                true
+            }
+            ClipboardMsg.CLIPBOARD_GET -> {
+                ClipboardMsg.parseGet(body)?.let { onClipboardGet?.invoke(it) }
+                true
+            }
+            ClipboardMsg.CLIPBOARD_DATA -> {
+                ClipboardMsg.parseData(body)?.let { onClipboardData?.invoke(it) }
+                true
+            }
+            else -> false
+        }
+    }
+
     /** 文件管理消息必须在 pending 之前消费，避免目录/操作/传输应答积入 echo 队列。 */
     private fun dispatchFileManagerMessage(text: String): Boolean {
         // 独立文件通道的公告（schema_rev 33）：本族唯一带 expires_ms 的消息。
         // 必须在文件族之前判 —— 它没有 transfer_id，落到下面只会被当成"不认识"。
+        if (dispatchClipboardMessage(text)) return true
         if (text.contains("expires_ms")) {
             val body = try {
                 Json.parse(text) as? Map<*, *>
