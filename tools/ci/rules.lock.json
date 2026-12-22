@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7b542e1005f58f67",
-          "value": 28776,
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "137d3bb0f7c28669",
+          "value": 28794,
+          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
         },
         "abs_headroom": {
-          "digest": "8def3488486c17df",
-          "value": 538,
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "9d6aa3d89c0171b9",
+          "value": 556,
+          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
         },
         "files": {
-          "digest": "f74fee330886f88c",
-          "value": 1347,
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "7f9401303ba2dafb",
+          "value": 1348,
+          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7af5829992287312",
-          "value": "e7521eb513655b8764151416aaca9fb283f32ac1ad799bdd567cd0916d018abb",
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "48276b2cb290f33c",
+          "value": "1697191fee072d59daedda30c687d734e2c1d21d9dd53bb77c50c75814747f1d",
+          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f38fa5f36e061551",
-          "value": 1918395,
-          "why": "NYCD-328 阶段三 Android：文件面板补「从对侧接收…」入口"
+          "digest": "8d2624d7fc0a2479",
+          "value": 1919584,
+          "why": "NYCD-328 阶段三 Android rebase 到 main 1fb656e6f 后重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
