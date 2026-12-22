@@ -233,7 +233,28 @@ bool PublishFrame(Share* share, const void* pixels, std::uint32_t width, std::ui
   return true;
 }
 
-void SendKey(std::uint16_t scan_code, bool down, bool extended) {
+// `SendInput` 的返回值是唯一能区分「系统拒收」与「窗口忽略」的证据。共享助手这条路
+// 一直把返回值丢掉了（`(void)::SendInput`），所以「用户手动打字能落地」这条成功路径
+// 从来没有留下过 ret —— 与解锁助手那条路（helper_win.cpp 的 `注入对照 path=unlock`）
+// 并排打出来，差异才看得见。
+struct SendTally {
+  UINT sent{0};
+  UINT count{0};
+  DWORD error{0};
+};
+
+void TallySend(UINT count, UINT sent, SendTally* tally) {
+  if (tally == nullptr) {
+    return;
+  }
+  tally->sent += sent;
+  tally->count += count;
+  if (sent != count) {
+    tally->error = ::GetLastError();
+  }
+}
+
+void SendKey(std::uint16_t scan_code, bool down, bool extended, SendTally* tally) {
   INPUT input{};
   input.type = INPUT_KEYBOARD;
   input.ki.wVk = 0;
@@ -245,10 +266,11 @@ void SendKey(std::uint16_t scan_code, bool down, bool extended) {
   if (!down) {
     input.ki.dwFlags |= KEYEVENTF_KEYUP;
   }
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  const UINT sent = ::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, sent, tally);
 }
 
-void SendText(const std::uint16_t* text, std::size_t units) {
+void SendText(const std::uint16_t* text, std::size_t units, SendTally* tally) {
   INPUT batch[32]{};
   UINT count = 0;
   for (std::size_t index = 0; index < units; ++index) {
@@ -260,16 +282,17 @@ void SendText(const std::uint16_t* text, std::size_t units) {
     batch[count].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
     ++count;
     if (count + 2 > 32) {
-      (void)::SendInput(count, batch, sizeof(INPUT));
+      TallySend(count, ::SendInput(count, batch, sizeof(INPUT)), tally);
       count = 0;
     }
   }
   if (count > 0) {
-    (void)::SendInput(count, batch, sizeof(INPUT));
+    TallySend(count, ::SendInput(count, batch, sizeof(INPUT)), tally);
   }
 }
 
-void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm) {
+void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm,
+                       SendTally* tally) {
   std::int32_t source_x = 0;
   std::int32_t source_y = 0;
   if (!IsOk(MapLockScreenPoint(x_norm, y_norm, share->header->width, share->header->height,
@@ -287,10 +310,10 @@ void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_n
   input.mi.dx = ToSendInputAbsolute(source_x, virtual_x, virtual_w);
   input.mi.dy = ToSendInputAbsolute(source_y, virtual_y, virtual_h);
   input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), tally);
 }
 
-void SendMouseButton(std::uint8_t button, bool down) {
+void SendMouseButton(std::uint8_t button, bool down, SendTally* tally) {
   INPUT input{};
   input.type = INPUT_MOUSE;
   switch (button) {
@@ -314,7 +337,7 @@ void SendMouseButton(std::uint8_t button, bool down) {
     default:
       return;
   }
-  (void)::SendInput(1, &input, sizeof(INPUT));
+  TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), tally);
 }
 
 // inject=false：这一批一条都不打出去，但**照旧推进尾指针**（丢掉，不是攒着以后补打）。
@@ -407,9 +430,10 @@ bool NudgeIdle() {
   return ::SendInput(1, &input, sizeof(INPUT)) == 1;
 }
 
-void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
+void DrainInput(Share* share, bool inject, std::uint32_t* skipped, int session_id) {
   const std::uint32_t head = share->header->input_head;
   std::uint32_t tail = share->header->input_tail;
+  SendTally tally;
   while (tail != head) {
     const LockInputRecord& record = share->ring[tail % share->header->input_capacity];
     if (!inject) {
@@ -423,10 +447,10 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
     switch (static_cast<LockInputKind>(record.kind)) {
       case LockInputKind::Key:
         SendKey(record.scan_code, (record.flags & kLockInputDown) != 0,
-                (record.flags & kLockInputExtended) != 0);
+                (record.flags & kLockInputExtended) != 0, &tally);
         break;
       case LockInputKind::MouseAbsolute:
-        SendMouseAbsolute(share, record.x_norm, record.y_norm);
+        SendMouseAbsolute(share, record.x_norm, record.y_norm, &tally);
         break;
       case LockInputKind::MouseRelative: {
         INPUT input{};
@@ -434,11 +458,11 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
         input.mi.dx = record.dx;
         input.mi.dy = record.dy;
         input.mi.dwFlags = MOUSEEVENTF_MOVE;
-        (void)::SendInput(1, &input, sizeof(INPUT));
+        TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), &tally);
         break;
       }
       case LockInputKind::MouseButton:
-        SendMouseButton(record.button, (record.flags & kLockInputDown) != 0);
+        SendMouseButton(record.button, (record.flags & kLockInputDown) != 0, &tally);
         break;
       case LockInputKind::MouseWheel: {
         INPUT input{};
@@ -446,13 +470,13 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
         input.mi.mouseData = static_cast<DWORD>(record.wheel);
         input.mi.dwFlags =
             (record.flags & kLockInputHorizontal) != 0 ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
-        (void)::SendInput(1, &input, sizeof(INPUT));
+        TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), &tally);
         break;
       }
       case LockInputKind::Text: {
         const std::size_t units =
             std::min<std::size_t>(record.text_len, kLockTextUnits);
-        SendText(record.text, units);
+        SendText(record.text, units, &tally);
         break;
       }
       default:
@@ -460,6 +484,12 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped) {
     }
     ++tail;
     share->header->input_tail = tail;
+  }
+  // 一批一条：逐事件打会把日志淹掉，而「这一批系统收了几条」正是要对比的那个数。
+  if (tally.count > 0) {
+    LogHelper(session_id, "注入对照 path=share api=SendInput ret=" + std::to_string(tally.sent) +
+                              " err=" + std::to_string(tally.error) +
+                              " events=" + std::to_string(tally.count));
   }
 }
 
@@ -656,7 +686,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 这一批画面输入就整批丢掉（不排队、不交错）。这是 NYCD-316/320 人审留下的
     // 唯一一条真实交错路径。
     const bool can_inject = input_slot.TryAcquire();
-    DrainInput(&share, can_inject, &skipped_inputs);
+    DrainInput(&share, can_inject, &skipped_inputs, options.session_id);
     if (can_inject) {
       input_slot.Release();
     }

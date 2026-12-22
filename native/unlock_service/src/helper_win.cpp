@@ -98,8 +98,26 @@ bool ReadPasswordFromStdin(std::string* password) {
   return true;
 }
 
-bool SendInputs(INPUT* inputs, UINT count) {
+// `SendInput` 的返回值是**唯一**能区分「系统拒收」与「窗口忽略」的证据：
+// 收下了但框里没字 = 目标窗口不认这条通道；一个都没收 = UIPI/桌面/BlockInput 挡在系统层。
+// 所以每次注入都把 ret / GetLastError / 事件数一起带出来，不再只看 bool。
+struct SendResult {
+  UINT sent{0};
+  UINT count{0};
+  DWORD error{0};
+};
+
+bool SendInputs(INPUT* inputs, UINT count, SendResult* result = nullptr) {
   const UINT sent = ::SendInput(count, inputs, sizeof(INPUT));
+  // GetLastError 必须紧跟 SendInput：中间插任何调用都可能把它改掉。
+  const DWORD error = sent == count ? 0 : ::GetLastError();
+  if (result != nullptr) {
+    result->sent += sent;
+    result->count += count;
+    if (sent != count) {
+      result->error = error;
+    }
+  }
   const bool ok = sent == count;
   // INPUT 里可能逐字符带着口令码元：发完立刻清零，不等作用域结束（异常路径也要覆盖）。
   Zeroize(inputs, sizeof(INPUT) * count);
@@ -497,6 +515,20 @@ bool SaveSecureDesktopFrame(const std::string& path, std::string* detail) {
   return ok;
 }
 
+// 采一帧安全桌面存盘，并打一行 `unlock_<tag> shot=<path>`。
+// `tag` 同时决定文件名前缀：同一批取证里 pre/post 两张图不能互相覆盖。
+void CaptureEvidenceFrame(int session_id, const char* tag) {
+  EnsureEvidenceDirectory();
+  char shot_path[192];
+  std::snprintf(shot_path, sizeof(shot_path), "D:\\tmp\\NYCD-326\\unlock-%s-%d-%llu.bmp", tag,
+                session_id, static_cast<unsigned long long>(::GetTickCount64()));
+  std::string shot_detail;
+  const bool saved = SaveSecureDesktopFrame(shot_path, &shot_detail);
+  LogHelper(session_id, std::string("unlock_") + tag + " shot=" +
+                            (saved ? shot_path : std::string("-")) +
+                            (saved ? std::string() : " " + shot_detail));
+}
+
 // 打字之前先把口令框清空。
 //
 // 为什么：上一次尝试留下的字符如果还在框里，这次再打就是「旧字符 + 新口令」→ 必然
@@ -522,7 +554,8 @@ bool ClearCredentialBox(std::string* detail) {
 }
 
 // 扫描码注入：与用户手动敲键盘逐字节等价（见 kTypeCharIntervalMs 上方的现场对照）。
-bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* detail) {
+bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* detail,
+                         SendResult* total) {
   for (const KeyStroke& stroke : strokes) {
     INPUT inputs[4]{};
     UINT count = 0;
@@ -545,7 +578,7 @@ bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* det
       inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
       ++count;
     }
-    if (!SendInputs(inputs, count)) {
+    if (!SendInputs(inputs, count, total)) {
       *detail = detail::Win32Text("SendInput(口令扫描码) 未生效", ::GetLastError());
       return false;
     }
@@ -555,7 +588,7 @@ bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* det
 }
 
 // 兜底通道：直接送码点，绕开布局。只用于「布局里打不出来」与「扫描码打进去框里没反应」。
-bool TypePasswordUnicode(std::wstring_view wide, std::string* detail) {
+bool TypePasswordUnicode(std::wstring_view wide, std::string* detail, SendResult* total) {
   const auto units = static_cast<int>(wide.size());
   for (int index = 0; index < units; ++index) {
     INPUT pair[2]{};
@@ -565,7 +598,7 @@ bool TypePasswordUnicode(std::wstring_view wide, std::string* detail) {
     pair[0].ki.dwFlags = KEYEVENTF_UNICODE;
     pair[1] = pair[0];
     pair[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-    if (!SendInputs(pair, 2)) {
+    if (!SendInputs(pair, 2, total)) {
       *detail = detail::Win32Text("SendInput(口令) 未生效", ::GetLastError());
       return false;
     }
@@ -574,10 +607,30 @@ bool TypePasswordUnicode(std::wstring_view wide, std::string* detail) {
   return true;
 }
 
+// 规划出来的击键序列的指纹：`len` + 前 8 个扫描码的十六进制 + 同 8 个的 Shift 位。
+// 这是「字符 → 按键」这一步的唯一证据 —— 字符串三跳一致、扫描码却错，就是这里错。
+std::string ScancodeFingerprint(const std::vector<KeyStroke>& strokes) {
+  const std::size_t shown = strokes.size() < 8 ? strokes.size() : 8;
+  std::string out = "len=" + std::to_string(strokes.size()) + " codes=";
+  char hex[3];
+  for (std::size_t index = 0; index < shown; ++index) {
+    std::snprintf(hex, sizeof(hex), "%02x", static_cast<unsigned>(strokes[index].scan));
+    out += hex;
+  }
+  out += " shift=";
+  for (std::size_t index = 0; index < shown; ++index) {
+    out += strokes[index].shift ? '1' : '0';
+  }
+  return out;
+}
+
 // 口令注入的唯一入口：转换 → 选通道 → 清零。
 // 清零放在这里而不是各通道里，是为了「任何一条通道返回失败时缓冲也一定被清」。
 // `force_unicode` 只给「扫描码打进去框里没反应」的兜底用（见 Type 步骤的像素判据）。
-bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::string* detail) {
+// `scancode_hop` 回填规划出来的击键指纹（走 UNICODE 通道时留空）；
+// `result` 回填 SendInput 的 ret / err / 事件数。
+bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::string* detail,
+                  std::string* scancode_hop, SendResult* result) {
   std::vector<wchar_t> wide;
   if (!detail::Utf8ToWide(utf8, &wide)) {
     *detail = "口令不是合法 UTF-8";
@@ -586,8 +639,11 @@ bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::
   std::vector<KeyStroke> strokes;
   const std::wstring_view units(wide.data(), wide.size());
   const bool typable = !force_unicode && PlanScancodeStrokes(units, layout, &strokes);
-  const bool ok =
-      typable ? SendScancodeStrokes(strokes, detail) : TypePasswordUnicode(units, detail);
+  if (typable && scancode_hop != nullptr) {
+    *scancode_hop = ScancodeFingerprint(strokes);
+  }
+  const bool ok = typable ? SendScancodeStrokes(strokes, detail, result)
+                          : TypePasswordUnicode(units, detail, result);
   Zeroize(wide.data(), wide.size() * sizeof(wchar_t));
   return ok;
 }
@@ -782,6 +838,9 @@ int RunUnlockHelper(int session_id) {
                                     " credential_desktop=" + credential_desktop +
                                     " match=" + (match ? "1" : "0"));
         }
+        // 打字之前先采一帧：这一帧直接回答「我们开始打字时，屏幕上是什么」。
+        // 上一版的 `unlock_typed` 是**提交之后**采的（用户确认过），证明不了打字时框在不在。
+        CaptureEvidenceFrame(session_id, "pre");
         std::string clear_detail;
         const bool cleared = ClearCredentialBox(&clear_detail);
         LogHelper(session_id, std::string("口令框清空 ok=") + (cleared ? "1" : "0") +
@@ -799,11 +858,29 @@ int RunUnlockHelper(int session_id) {
         BoxProbe probe;
         probe.Capture(credential);
         const HKL layout = CredentialLayout(credential);
-        if (!TypePassword(password, layout, /*force_unicode=*/false, &detail)) {
+        std::string scancode_hop;
+        SendResult send{};
+        if (!TypePassword(password, layout, /*force_unicode=*/false, &detail, &scancode_hop,
+                          &send)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
         }
+        if (!scancode_hop.empty()) {
+          LogHelper(session_id, "pwd_hop=scancode " + scancode_hop);
+        }
+        // `ret == events` = 系统收下了，是窗口忽略了它；`ret == 0` = 被系统挡在门外
+        // （UIPI / 桌面 / BlockInput），`err` 说是哪一种。没有这一行只能继续猜。
+        LogHelper(session_id, "口令注入 sendinput path=scancode ret=" +
+                                  std::to_string(send.sent) +
+                                  " err=" + std::to_string(send.error) +
+                                  " events=" + std::to_string(send.count));
+        // 与共享助手那条路（lock_helper_win.cpp 的 `注入对照 path=share`）并排可比：
+        // 用户手动打字能落地，那条路一定用了某种能成功的方式，差异只在调用上下文。
+        LogHelper(session_id, "注入对照 path=unlock api=SendInput ret=" +
+                                  std::to_string(send.sent) +
+                                  " err=" + std::to_string(send.error) +
+                                  " events=" + std::to_string(send.count));
         int changed = 0;
         const bool landed = probe.Changed(&changed);
         LogHelper(session_id, "口令注入 path=scancode landed=" + std::string(landed ? "1" : "0") +
@@ -814,11 +891,17 @@ int RunUnlockHelper(int session_id) {
         if (probe.ready && !landed) {
           std::string retry_clear;
           (void)ClearCredentialBox(&retry_clear);
-          if (!TypePassword(password, layout, /*force_unicode=*/true, &detail)) {
+          SendResult retry_send{};
+          if (!TypePassword(password, layout, /*force_unicode=*/true, &detail, nullptr,
+                            &retry_send)) {
             LogHelper(session_id, detail);
             ::CloseDesktop(desktop);
             return kExitUnavailable;
           }
+          LogHelper(session_id, "口令注入 sendinput path=unicode ret=" +
+                                    std::to_string(retry_send.sent) +
+                                    " err=" + std::to_string(retry_send.error) +
+                                    " events=" + std::to_string(retry_send.count));
           int retry_changed = 0;
           const bool retry_landed = probe.Changed(&retry_changed);
           LogHelper(session_id, "口令注入 path=unicode landed=" +
@@ -831,16 +914,7 @@ int RunUnlockHelper(int session_id) {
         // 打完字之后把安全桌面采一帧存盘：这张图直接回答「密码框里有几个点」。
         // UIA 回读已删除 —— LogonUI 的密码框是 DirectUI 自绘，UIA 必然读不到，
         // 留着只会让 `len=0 verdict=unknown` 继续误导判断。
-        EnsureEvidenceDirectory();
-        char shot_path[160];
-        std::snprintf(shot_path, sizeof(shot_path),
-                      "D:\\tmp\\NYCD-326\\unlock-typed-%d-%llu.bmp", session_id,
-                      static_cast<unsigned long long>(::GetTickCount64()));
-        std::string shot_detail;
-        const bool saved = SaveSecureDesktopFrame(shot_path, &shot_detail);
-        LogHelper(session_id, std::string("unlock_typed shot=") +
-                                  (saved ? shot_path : std::string("-")) +
-                                  (saved ? std::string() : " " + shot_detail));
+        CaptureEvidenceFrame(session_id, "typed");
         break;
       }
       case UnlockStep::Submit:
