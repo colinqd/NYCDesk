@@ -130,7 +130,9 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
 
 // 把输入桌面切回 Default。只给「已经切到 Winlogon、随后发现会话其实没锁」的竞态出口用：
 // 切过去之后用户可能在本机解锁了，这时必须把桌面还给他，不能把人留在登录界面上。
-bool RestoreDefaultDesktop(std::string* detail);
+// `os_error` 非空时回报 SwitchDesktop 的 win32 错误码（0 = 成功）。日志里要带它 ——
+// 「切失败」与「切成功」是两条完全不同的现场，只写 ok=0 事后没法归因。
+bool RestoreDefaultDesktop(std::string* detail, std::uint32_t* os_error = nullptr);
 
 // 桌面看门狗的「上膛」：解锁尝试开始时调用，之后 window_ms 之内允许看门狗把输入桌面
 // 从安全桌面切回 Default。

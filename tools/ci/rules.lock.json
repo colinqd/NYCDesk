@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e455150d701a9474",
-          "value": 28931,
-          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
+          "digest": "46f6f658719d679b",
+          "value": 28932,
+          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
         },
         "abs_headroom": {
-          "digest": "4c970004b0678d43",
-          "value": 257,
-          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
+          "digest": "a30f4ef42176d28f",
+          "value": 258,
+          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d77561bba394b49b",
-          "value": "7a0d59f1ae61a939e9feee757c59ba7ae4ca799460d90ec625bfd43a010da746",
-          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
+          "digest": "f669e7aa32344609",
+          "value": "1c5424bcd3a3435f1885910ee3699e27119de3689ab34af66177dd3585e77c56",
+          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9a7e35a8f083efc7",
-          "value": 1928764,
-          "why": "NYCD-326 桌面看门狗：恢复动作从助手退出路径搬到宿主常驻线程（锁屏态切不动），判据纯逻辑化并加上膛窗口避开 UAC 安全桌面"
+          "digest": "17b283df62fafa5c",
+          "value": 1928806,
+          "why": "NYCD-326 桌面看门狗日志口径对齐 Captain（desktop_restore source=watchdog from= ok= err=），RestoreDefaultDesktop 回报 win32 错误码"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

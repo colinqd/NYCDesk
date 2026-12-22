@@ -66,10 +66,12 @@ void StartDesktopWatch() {
         continue;
       }
       std::string restore_detail;
-      const bool ok = unlock::RestoreDefaultDesktop(&restore_detail);
-      std::printf("desktop_watch session=%lu restore=%d %s\n",
-                  static_cast<unsigned long>(session_id), ok ? 1 : 0,
-                  ok ? detail.c_str() : restore_detail.c_str());
+      std::uint32_t os_error = 0;
+      const bool ok = unlock::RestoreDefaultDesktop(&restore_detail, &os_error);
+      // 切成功打一行、切失败也打一行：只写 ok=0 事后没法归因（是权限、是锁态、还是别的东西）。
+      // 失败**不退出、不重建**，下一拍再试 —— 用户可能还没解锁完。
+      std::printf("desktop_restore source=watchdog from=%s ok=%d err=%lu\n", detail.c_str(),
+                  ok ? 1 : 0, static_cast<unsigned long>(os_error));
       std::fflush(stdout);
     }
   }).detach();

@@ -845,7 +845,7 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name, boo
   return secure;
 }
 
-bool RestoreDefaultDesktop(std::string* detail) {
+bool RestoreDefaultDesktop(std::string* detail, std::uint32_t* os_error) {
   // 显式要 DESKTOP_SWITCHDESKTOP：`kDesktopAllAccess` 里有没有这一位不该靠猜，
   // 而 `SwitchDesktop` 失败时给的错误码可能是上一步残留（2026-12-22 现场 win32=183
   // 就是 `child_enum` 留下的 ERROR_ALREADY_EXISTS，不是 SwitchDesktop 自己的错）。
@@ -862,6 +862,9 @@ bool RestoreDefaultDesktop(std::string* detail) {
   const bool switched = ::SwitchDesktop(desktop) != FALSE;
   const DWORD error = switched ? 0 : ::GetLastError();
   ::CloseDesktop(desktop);
+  if (os_error != nullptr) {
+    *os_error = static_cast<std::uint32_t>(error);
+  }
   if (!switched && detail != nullptr) {
     *detail = detail::Win32Text("SwitchDesktop(Default) 失败", error);
   }
