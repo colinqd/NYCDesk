@@ -910,10 +910,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         captured = AcceptCompositedFrame(true, luma, kMinCompositedLuma);
       }
     }
-    // 安全桌面上 BitBlt 必然全黑（#116 就定过的结论）：退到它只会把「采不到」变成
-    // 「采到一张黑图」，然后被全黑判据当成故障反复重建（2026-12-22 现场
-    // `画面全黑 capture_path=bitblt mean=0.0 spread=0.0 连续=10`）。所以安全桌面上不退。
-    if (!captured && !IsSecureDesktopName(bound_desktop)) {
+    // 安全桌面上 BitBlt 出的是黑图，但**黑图也是图** —— 它是唯一能出帧的那一档
+    // （WGC/DDA 在安全桌面上 `DuplicateOutput` 直接失败）。删掉它等于把「采到黑图」
+    // 换成「永远等不到帧」，助手会卡在等首帧上（2026-12-22 14:42 现场：推进之后
+    // 5 分钟零输出）。所以这一档保留，改的是**判据**：安全桌面上不因全黑重建/退出。
+    if (!captured) {
       used = SecureCapturePath::kBitBlt;
       // 源矩形按帧尺寸等比缩放。相等时用 BitBlt（省掉一次重采样）。
       captured = (capture_w == options.target.width && capture_h == options.target.height)
@@ -1019,7 +1020,9 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 连续 N 拍全黑就退出，让宿主 `share=stale` → 重建（换一条采集路）。
     const FrameStats stats =
         MeasureFrameStats(static_cast<const std::uint32_t*>(dib_pixels), capture_w, capture_h);
-    if (stats.spread < kBlackFrameSpread) {
+    // 全黑判据只在**普通桌面**上生效：安全桌面上 BitBlt 必然全黑，那是采集路径的
+    // 固有属性，不是故障。在这里判它会变成「采到黑图 → 判故障 → 重建 → 还是黑图」的死循环。
+    if (stats.spread < kBlackFrameSpread && !IsSecureDesktopName(bound_desktop)) {
       ++black_frames;
       if (black_frames >= kBlackFrameLimit) {
         char line[192];
