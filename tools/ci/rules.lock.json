@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e294f65b12420b2a",
-          "value": 29087,
-          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
+          "digest": "5c5e16a6480b2e77",
+          "value": 29098,
+          "why": "NYCD-326 P0：宿主管道无条件抽干（HostPipeDrain）+ 三条判据"
         },
         "abs_headroom": {
-          "digest": "c0509a487a18b003",
-          "value": 233,
-          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
+          "digest": "82c01ce15b431d42",
+          "value": 244,
+          "why": "NYCD-326 P0：宿主管道无条件抽干（HostPipeDrain）+ 三条判据"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "files": {
-          "digest": "50e9a8665b62c8d6",
-          "value": 1364,
-          "why": "连接方式跨 Activity 重建保住用户选择（intent 预填只在首次创建生效），代码变更后按规程刷新 dup 基线"
+          "digest": "67d1514f9bb64c1a",
+          "value": 1365,
+          "why": "NYCD-326 P0：宿主管道无条件抽干（HostPipeDrain）+ 三条判据"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d8e7e604d18568b6",
-          "value": "f619f372732b57745656f7214c286ce26b8285a3738c0dec0211fb003cd2b9a3",
-          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
+          "digest": "859f871cedde5984",
+          "value": "eb70607e1c9093468bcf5ba656c1aa1a387b2b9e4c693fc18090fe6db46c57e6",
+          "why": "NYCD-326 P0：宿主管道无条件抽干（HostPipeDrain）+ 三条判据"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "99b321efac2ba6b5",
-          "value": 1939143,
-          "why": "NYCD-326 P0：SSDP IoError 空转改 break + 启动阶段打点 + 宿主日志文件名加毫秒与 pid"
+          "digest": "d28a61d6b7673925",
+          "value": 1939850,
+          "why": "NYCD-326 P0：宿主管道无条件抽干（HostPipeDrain）+ 三条判据"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
