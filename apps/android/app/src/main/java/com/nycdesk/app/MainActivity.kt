@@ -9095,7 +9095,9 @@ class MainActivity : Activity() {
                 val password = input.text.toString()
                 input.setText("")
                 if (password.isEmpty()) {
-                    showError("口令为空")
+                    // 空口令不是「手滑」而是「不知道要输」：这台机器从没成功解锁过，
+                    // 本地没有记住的密码，用户点了一个空动作。必须说清缺什么。
+                    showError("还没有记住密码：请先输入一次被控端的登录密码，解锁成功后会自动记住")
                     return@setPositiveButton
                 }
                 sendUnlockAttempt(password)

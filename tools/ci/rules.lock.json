@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f303f97b5d00c9fa",
-          "value": 28904,
-          "why": "锁态判据：前台不是锁屏界面不能单独当解锁证据"
+          "digest": "904f166ecb94257a",
+          "value": 28907,
+          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
         },
         "abs_headroom": {
-          "digest": "835d5e8314340ab8",
-          "value": 232,
-          "why": "锁态判据：前台不是锁屏界面不能单独当解锁证据"
+          "digest": "0a2d643bfd24a028",
+          "value": 235,
+          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7ecc9613458f6585",
-          "value": "407075a66c911f64fcb101adecef27d5f79689d87805e80f7e11d5890bca5309",
-          "why": "锁态判据：前台不是锁屏界面不能单独当解锁证据"
+          "digest": "eda1c96176d9c3fe",
+          "value": "5e1524a14527bc95bd58761612d2fc1c42734dadbb3ea4b3784d097ca18e2493",
+          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c60d45c97e3baebb",
-          "value": 1926933,
-          "why": "锁态判据：前台不是锁屏界面不能单独当解锁证据"
+          "digest": "cad20921c9802344",
+          "value": 1927120,
+          "why": "桌面恢复重试 + 安全桌面不退 BitBlt + Android 解锁计数"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

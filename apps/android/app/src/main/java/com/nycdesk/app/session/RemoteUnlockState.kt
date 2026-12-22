@@ -88,14 +88,32 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
         if (seq == lastLockSeq) return false
         lastLockSeq = seq
         peerLocked = locked
+        // 两个方向都清零：锁屏是新一轮机会，**解锁也是** —— 用户在被控端本机输对了密码，
+        // 那几次失败已经属于上一轮，继续占着机会会让按钮永久灰掉（2026-12-22 现场：
+        // 3 次用光之后除了本机解锁没有任何合法重置路径）。
+        attemptsUsed = 0
+        lastAttemptAtMs = 0
         if (locked) {
-            // 新一轮锁屏 = 新一轮机会：锁屏是单程的，之前那几次失败已经是上一个会话的事。
-            attemptsUsed = 0
             lastMessage = null
             lastFailed = false
             unlockedByRemote = false
         }
         return true
+    }
+
+    /**
+     * 时间窗口重置：距上一次尝试超过 [ATTEMPT_WINDOW_MS] 就把机会还回来。
+     *
+     * 为什么要有它：3 次是防账户锁定的保守值，但「用光之后永远不能再用」不是保守，
+     * 是把功能废掉。用户过一会儿再试是完全正常的（比如先在被控端确认了密码）。
+     * 由界面每秒调一次（纯函数，不自己读时钟，单测能钉住）。
+     */
+    fun resetAttemptsIfStale(nowMs: Long) {
+        if (attemptsUsed == 0 || lastAttemptAtMs == 0L) return
+        if (nowMs - lastAttemptAtMs >= ATTEMPT_WINDOW_MS) {
+            attemptsUsed = 0
+            lastAttemptAtMs = 0
+        }
     }
 
     /**
@@ -136,9 +154,10 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
     }
 
     /** 发送之后真正记账（发送失败也要把在途清掉，由 [onSendFailed] 处理）。 */
-    fun noteAttemptSent(seq: Long) {
+    fun noteAttemptSent(seq: Long, nowMs: Long = 0L) {
         if (pendingSeq != seq) return
         attemptsUsed += 1
+        if (nowMs > 0) lastAttemptAtMs = nowMs
     }
 
     /** 各种「不许发」的原因，直接显示给用户。 */
@@ -311,14 +330,22 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
         UnlockGate.SERVICE_STOPPED -> "解锁·停"
         UnlockGate.NO_INTERACTIVE_SESSION -> "解锁·无人"
         UnlockGate.READY -> "解锁 $attemptsLeft"
+        // 用尽时不能只写「解锁」—— 那看起来还能点，点了没反应（2026-12-22 现场）。
+        UnlockGate.EXHAUSTED -> "解锁·用尽"
         else -> "解锁"
     }
 
     private var lastLockSeq: Long = 0L
 
+    /** 上一次真的把口令发出去的时刻（0 = 没有）。见 [resetAttemptsIfStale]。 */
+    private var lastAttemptAtMs: Long = 0L
+
     companion object {
         /** 3 次是刻意的保守值：Windows 默认锁定阈值是 10 次，但那是**别人**的机器诱因。 */
         const val MAX_ATTEMPTS = 3
+
+        /** 尝试预算的时间窗口：超过它就把机会还回来（见 [resetAttemptsIfStale]）。 */
+        const val ATTEMPT_WINDOW_MS = 10 * 60 * 1000L
 
         const val ERROR_WRONG_PASSWORD = "UNLOCK_WRONG_PASSWORD"
         const val ERROR_NOT_LOCKED = "UNLOCK_NOT_LOCKED"

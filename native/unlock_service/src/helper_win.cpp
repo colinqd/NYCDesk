@@ -824,10 +824,28 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
       if (!armed) {
         return;
       }
-      std::string detail;
-      const bool ok = RestoreDefaultDesktop(&detail);
-      LogHelper(session_id, std::string("桌面恢复 desktop=Default ok=") + (ok ? "1" : "0") +
-                                (ok ? std::string() : " " + detail));
+      // **不能试一次就放弃**：失败之后桌面就永远停在 Winlogon 上，用户回来看到黑屏
+      // （2026-12-22 现场 `桌面恢复 ok=0 SwitchDesktop(Default) 失败 (win32=183)`，
+      // 之后连探针都打不开输入桌面）。每 500ms 重试一次，最多 30 秒 ——
+      // 助手进程本身最多活 9 秒等解锁，30 秒的预算足够覆盖「解锁刚发生、系统正在切桌面」。
+      const ULONGLONG deadline = ::GetTickCount64() + 30000;
+      std::uint32_t attempt = 0;
+      while (true) {
+        ++attempt;
+        std::string detail;
+        const bool ok = RestoreDefaultDesktop(&detail);
+        LogHelper(session_id, "桌面恢复 desktop=Default attempt=" + std::to_string(attempt) +
+                                  " ok=" + (ok ? "1" : "0") +
+                                  (ok ? std::string() : " err=" + detail));
+        if (ok) {
+          return;
+        }
+        if (::GetTickCount64() >= deadline) {
+          LogHelper(session_id, "桌面恢复 failed retry_forever=1 " + detail);
+          return;
+        }
+        ::Sleep(500);
+      }
     }
   } desktop_guard{session_id, switched};
 
