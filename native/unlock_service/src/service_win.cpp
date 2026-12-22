@@ -13,6 +13,7 @@
 
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -226,11 +227,75 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
 
 // 管道服务器主循环：会话不存在时长时间空转（每 2s 重试），**不退出**——
 // 服务退出会被 SCM 判成崩溃并触发恢复动作，那会在无人登录的机器上形成重启风暴。
+//
+// **始终保留 kPipeBacklog 个监听实例**，这是 2026-12-22 P0 的修法。
+//
+// 原来一次只建一个实例，而 `HandleConnection` 会一直读到客户端关闭为止。这期间
+// `WaitNamedPipe` 看到的是「没有这个管道」→ `ERROR_FILE_NOT_FOUND` → 宿主把
+// `Status::NotFound` 翻成「助手服务不可达（未安装或未运行）」—— 一句完全错误的诊断。
+// 现场：锁屏那一秒共享助手与自动解锁同时来，后到的那个被判成「服务没装」，
+// 于是 `auto_unlock result=unavailable`，用户只能自己开锁。
+//
+// 为什么用「预建一批 + 串行服务」而不是「每个实例一个线程」：`HandleConnection` 结束时
+// 会 `sink->Shutdown()` 收掉**进程级**的锁屏共享 sink，并发服务会让一条连接结束就掐掉
+// 另一条正在用的共享。串行服务 + 多实例排队既保证「永远有实例可连」，又不引入这个竞态。
 int PipeLoop(const ServiceOptions& options) {
+  constexpr std::size_t kPipeBacklog = 4;
+  struct Pending {
+    HANDLE pipe{INVALID_HANDLE_VALUE};
+    HANDLE event{nullptr};
+    OVERLAPPED overlapped{};
+  };
+  std::vector<Pending> pending;
+  pending.reserve(kPipeBacklog);
+
+  // 建一个监听实例并挂上 ConnectNamedPipe。失败返回 false（调用方决定是重试还是跳过）。
+  const auto arm = [&pending](int session_id) -> bool {
+    Pending slot;
+    std::string error;
+    slot.pipe = CreateSessionPipeInstance(session_id, &error);
+    if (slot.pipe == INVALID_HANDLE_VALUE) {
+      LogLine("建管道失败：" + error);
+      return false;
+    }
+    slot.event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (slot.event == nullptr) {
+      ::CloseHandle(slot.pipe);
+      return false;
+    }
+    slot.overlapped.hEvent = slot.event;
+    ::ConnectNamedPipe(slot.pipe, &slot.overlapped);
+    const DWORD connect_error = ::GetLastError();
+    if (connect_error != ERROR_IO_PENDING && connect_error != ERROR_PIPE_CONNECTED) {
+      LogLine("ConnectNamedPipe 失败（win32=" + std::to_string(connect_error) + "）");
+      ::CloseHandle(slot.event);
+      ::CloseHandle(slot.pipe);
+      return false;
+    }
+    pending.push_back(slot);
+    return true;
+  };
+
+  const auto release = [](Pending* slot) {
+    if (slot->pipe != INVALID_HANDLE_VALUE) {
+      ::DisconnectNamedPipe(slot->pipe);
+      ::CloseHandle(slot->pipe);
+      slot->pipe = INVALID_HANDLE_VALUE;
+    }
+    if (slot->event != nullptr) {
+      ::CloseHandle(slot->event);
+      slot->event = nullptr;
+    }
+  };
+
   while (!StopRequested()) {
     int session_id = options.session_id >= 0 ? options.session_id : ActiveConsoleSession();
     if (session_id < 0) {
       LogLine("当前没有交互会话，等待登录");
+      for (Pending& slot : pending) {
+        release(&slot);
+      }
+      pending.clear();
       WaitOrStop(kIdleRetryMs * 5);
       continue;
     }
@@ -239,42 +304,42 @@ int PipeLoop(const ServiceOptions& options) {
     if (options.session_id < 0 && owning_session >= 0 && owning_session != 0) {
       session_id = owning_session;
     }
-    std::string error;
-    HANDLE pipe = CreateSessionPipeInstance(session_id, &error);
-    if (pipe == INVALID_HANDLE_VALUE) {
-      LogLine("建管道失败：" + error);
+    // 补齐到 kPipeBacklog。会话号变了（用户切换/重新登录）时旧实例指向旧会话，全部重建。
+    while (pending.size() < kPipeBacklog) {
+      if (!arm(session_id)) {
+        break;
+      }
+    }
+    if (pending.empty()) {
       WaitOrStop(kIdleRetryMs);
       continue;
     }
-    OVERLAPPED overlapped{};
-    overlapped.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (overlapped.hEvent == nullptr) {
-      ::CloseHandle(pipe);
-      WaitOrStop(kIdleRetryMs);
-      continue;
+
+    std::vector<HANDLE> waiters;
+    waiters.reserve(pending.size() + 1);
+    waiters.push_back(g_stop_event);
+    for (const Pending& slot : pending) {
+      waiters.push_back(slot.event);
     }
-    ::ConnectNamedPipe(pipe, &overlapped);
-    const DWORD connect_error = ::GetLastError();
-    const bool pending = connect_error == ERROR_IO_PENDING;
-    if (!pending && connect_error != ERROR_PIPE_CONNECTED) {
-      LogLine("ConnectNamedPipe 失败（win32=" + std::to_string(connect_error) + "）");
-      ::CloseHandle(overlapped.hEvent);
-      ::CloseHandle(pipe);
-      WaitOrStop(kIdleRetryMs);
-      continue;
-    }
-    HANDLE waiters[2] = {g_stop_event, overlapped.hEvent};
-    const DWORD waited = ::WaitForMultipleObjects(2, waiters, FALSE, INFINITE);
+    const DWORD waited = ::WaitForMultipleObjects(static_cast<DWORD>(waiters.size()),
+                                                  waiters.data(), FALSE, INFINITE);
     if (waited == WAIT_OBJECT_0) {
-      ::CancelIoEx(pipe, &overlapped);
-      ::CloseHandle(overlapped.hEvent);
-      ::CloseHandle(pipe);
-      break;
+      break;  // 收到停止信号
     }
-    HandleConnection(pipe, session_id, options);
-    ::DisconnectNamedPipe(pipe);
-    ::CloseHandle(overlapped.hEvent);
-    ::CloseHandle(pipe);
+    if (waited < WAIT_OBJECT_0 + 1 || waited >= WAIT_OBJECT_0 + waiters.size()) {
+      WaitOrStop(kIdleRetryMs);
+      continue;
+    }
+    const std::size_t index = waited - WAIT_OBJECT_0 - 1;
+    Pending slot = pending[index];
+    pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(index));
+    // **先补一个新实例再服务**：服务期间客户端可能再来，那一下必须能连上。
+    (void)arm(session_id);
+    HandleConnection(slot.pipe, session_id, options);
+    release(&slot);
+  }
+  for (Pending& slot : pending) {
+    release(&slot);
   }
   return 0;
 }

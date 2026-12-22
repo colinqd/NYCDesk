@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8611bdc983074776",
-          "value": 29045,
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "fe8d494f52c8f10e",
+          "value": 29065,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "abs_headroom": {
-          "digest": "82c01ce15b431d42",
-          "value": 244,
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "093434a3ee9e0a01",
+          "value": 211,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "ecac2109c3026938",
-          "value": 28801,
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "576f3bd7090a543a",
+          "value": 28854,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "files": {
-          "digest": "a2cdc3e5a34ca732",
-          "value": 1362,
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "52558cb584c322ce",
+          "value": 1363,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2d7de8a9646ab537",
-          "value": "140985958e489245865b43bc5cd9f995e438e22010a276ba21238bef3fcd65d6",
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "5ed0a186a33d4b45",
+          "value": "c9af852afb7e3a4b74c3c71ab1a433384d6e3f7cf18e339866ce029db5b0f47d",
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8c4d30366155e98b",
-          "value": 1936329,
-          "why": "合并 main（#129 Android 剪贴板）后重签：生成物取 main 版再重新生成"
+          "digest": "55a2dedd84acea42",
+          "value": 1937691,
+          "why": "NYCD-326 管道多实例 backlog（修「服务不可达」误报）+ 黑帧不能当基线 + 等安全桌面出画面再打字"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
