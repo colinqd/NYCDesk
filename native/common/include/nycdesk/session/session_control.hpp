@@ -187,6 +187,13 @@ class LockScreenChannel {
   // Start 成功期间有效；返回 nullptr = 本平台没有这条通道。
   virtual media::CaptureBackend* capture() = 0;
   virtual media::InputBackend* input() = 0;
+  // 共享助手还活着吗（读共享段里的助手心跳）。
+  //
+  // `active()` 只说明「我们这边认为在共享」—— 助手进程死掉之后它仍然是 true，
+  // 而 `Acquire` 会一直返回 Timeout（静止画面与死通道在接口上长得一样）。
+  // 2026-12-22 现场 `share=on` 但 `frame_id` 卡死就是这个形态。
+  // 默认 true：没有心跳能力的平台不参与这条判据。
+  virtual bool HelperAlive() { return true; }
 };
 
 // 平台钩子。实现只在平台层；common 只认这个接口（与 InputBackend / CaptureBackend 同一模式）。

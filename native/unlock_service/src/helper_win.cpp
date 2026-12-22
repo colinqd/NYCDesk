@@ -36,8 +36,11 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "nycdesk/unlock/protocol.hpp"
@@ -54,6 +57,14 @@ constexpr DWORD kWakeSettleMs = 300;
 // 等凭据框出现的上限。锁屏界面把口令框画出来是本地操作，正常在 100ms 量级；
 // 3s 是「慢机器也够」与「不让用户对着黑屏干等」之间的折中。超时就不打字（护栏）。
 constexpr DWORD kCredentialWaitMs = 3000;
+// PrintWindow 的上限。它是 `SendMessage(WM_PRINT)`，目标窗口不处理消息就永不返回；
+// 安全桌面上的 LogonUI 在切换/解锁过程中正好会这样。5s 是「慢机器也画得完」与
+// 「卡住时尽快走别的路」之间的折中。
+constexpr DWORD kPrintWindowTimeoutMs = 5000;
+// 硬看门狗的窗口：进入安全桌面之后超过这么久没有任何进度，就强制恢复桌面并退出。
+// 10 秒的依据：助手最长的一段「合法静默」是等解锁那 9 秒（kUnlockWaitMs），而那段等待
+// 现在每 2 秒打一行心跳，所以任何超过 10 秒的静默都只能是真卡住。
+constexpr DWORD kStallWatchdogMs = 10000;
 constexpr std::size_t kInputBatch = 32;
 
 // 退出码：服务据此映射成解锁结论。与 AckStatus 不同——这里只有「进程视角」的结果。
@@ -66,12 +77,52 @@ constexpr int kExitInternal = 5;
 // 与 kExitNotLocked 分开：前者「不需要解锁」，后者「该解锁但我到不了那个桌面」。
 constexpr int kExitSecureDesktopUnreachable = 6;
 
+// 进度心跳：任何一行日志都算「还在动」。硬看门狗线程读它判「卡住」。
+// 为什么用日志当进度：这一条链路上每一步都会打日志，而**卡住**恰恰是「一行都不打」。
+std::atomic<std::uint64_t> g_progress_ms{0};
+
 void LogHelper(int session_id, const std::string& text) {
   // 两条通道同时写：OutputDebugStringA 只在调试器会话里可见，落盘那份才是事后取证用的。
   // 只允许会话号/桌面名/错误码这类非秘密信息。
+  g_progress_ms.store(::GetTickCount64());
   const std::string line = "NYCDeskInput-helper: " + text;
   ::OutputDebugStringA((line + "\n").c_str());
   AppendHelperLog(session_id, text);
+}
+
+// 硬看门狗：助手进入安全桌面之后，超过窗口没有任何进度就**强制**把桌面切回 Default 并退出。
+//
+// 为什么必须有它：RAII 守卫只在函数返回时跑，而**函数卡住时守卫永远不跑** ——
+// 「所有退出路径都切回 Default」这个承诺在「卡住」这条路径上根本不成立，而卡住恰恰是
+// 最需要它的时候（2026-12-22 14:42 现场：助手推进完凭据面之后 5 分钟零输出，
+// 进程还在，桌面停在 Winlogon，用户黑屏）。
+//
+// 用 `_exit` 而不是 `return`：卡住的那条线程可能正抱着某个锁，走正常析构会再卡一次。
+void StartStallWatchdog(int session_id, std::uint32_t stall_ms) {
+  std::thread([session_id, stall_ms]() {
+    while (true) {
+      ::Sleep(1000);
+      const std::uint64_t last = g_progress_ms.load();
+      const std::uint64_t now = ::GetTickCount64();
+      if (last == 0 || now - last < stall_ms) {
+        continue;
+      }
+      AppendHelperLog(session_id, "助手停滞 ms=" + std::to_string(now - last) +
+                                      " 强制恢复桌面并退出");
+      for (int attempt = 0; attempt < 10; ++attempt) {
+        std::string detail;
+        if (RestoreDefaultDesktop(&detail)) {
+          AppendHelperLog(session_id, "桌面恢复 desktop=Default attempt=" +
+                                          std::to_string(attempt + 1) + " ok=1");
+          break;
+        }
+        AppendHelperLog(session_id, "桌面恢复 desktop=Default attempt=" +
+                                        std::to_string(attempt + 1) + " ok=0 err=" + detail);
+        ::Sleep(500);
+      }
+      ::_exit(kExitUnavailable);
+    }
+  }).detach();
 }
 
 // 从 stdin 读 u32 长度 + 口令字节。长度上限与协议层同一个常量。
@@ -181,12 +232,24 @@ bool ClickScreenPoint(LONG x, LONG y, std::string* detail) {
   return true;
 }
 
+// 焦点判定在下面（要问 GetGUIThreadInfo），这里先声明：点击这一步要用它决定「点不点」。
+bool CredentialHasFocus(HWND credential);
+
 bool ClickCredentialCenter(HWND window, std::string* detail) {
   if (window == nullptr) {
     if (detail != nullptr) {
       *detail = "凭据面窗口句柄为空";
     }
     return false;
+  }
+  // 焦点已经在凭据面里就**完全不点**：点一下会把框里已有的内容提交出去，而框里可能是
+  // 用户通过远程控制敲进去、还没提交的残留字符（2026-12-22 现场：那一下让 Windows 判
+  // 「密码不正确」，用户先看到错误再看到解锁成功）。
+  if (CredentialHasFocus(window)) {
+    if (detail != nullptr) {
+      *detail = "焦点已在凭据面，跳过点击";
+    }
+    return true;
   }
   RECT rect{};
   if (::GetWindowRect(window, &rect) == FALSE) {
@@ -195,7 +258,10 @@ bool ClickCredentialCenter(HWND window, std::string* detail) {
     }
     return false;
   }
-  const LONG x = rect.left + (rect.right - rect.left) / 2;
+  // **不点几何中心**：凭据面是全屏窗口，它的中心可能正好落在提交箭头上，点它等于把框里
+  // 的内容提交出去。往左偏到 1/4 屏宽 —— 那里要么是口令框的输入区，要么是壁纸，
+  // 两种情况都不会触发提交。
+  const LONG x = rect.left + (rect.right - rect.left) / 4;
   const LONG y = rect.top + (rect.bottom - rect.top) / 2;
   return ClickScreenPoint(x, y, detail);
 }
@@ -215,6 +281,57 @@ void EnsureEvidenceDirectory() {
 // 共享帧读取器：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏长什么样」
 // 只能问共享助手（见 lock_share_reader_win.hpp 的理由）。令牌由服务在投放本进程时带过来。
 LockShareFrameReader g_share_reader;
+
+// PrintWindow 的**有界**版本。
+//
+// 为什么需要：`PrintWindow` 内部是 `SendMessage(WM_PRINT)`，目标窗口的 UI 线程一旦不处理消息
+// 它就**永远不返回**。安全桌面上的 LogonUI 在解锁/切换过程中正好会进入这种状态
+// （2026-12-22 14:42 现场：助手推进完凭据面之后 5 分钟零输出，进程还在，桌面停在 Winlogon）。
+// 系统没有给 PrintWindow 超时参数，所以只能把它放到工作线程上，主线程等一个有界的时间。
+//
+// 超时之后**不回收那个线程**：它可能永远卡在 SendMessage 里，强行 TerminateThread 会连带
+// 弄坏它正抱着的 GDI 对象。进程本身是短命的（助手最多活十几秒），让它随进程一起消失。
+bool PrintWindowBounded(HWND window, HDC dc, DWORD flags, DWORD timeout_ms, std::string* detail) {
+  struct State {
+    HWND window{nullptr};
+    HDC dc{nullptr};
+    DWORD flags{0};
+    BOOL ok{FALSE};
+    DWORD error{0};
+    HANDLE done{nullptr};
+  } state;
+  state.window = window;
+  state.dc = dc;
+  state.flags = flags;
+  state.done = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (state.done == nullptr) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("CreateEvent 失败", ::GetLastError());
+    }
+    return false;
+  }
+  std::thread([&state]() {
+    ::SetLastError(0);
+    state.ok = ::PrintWindow(state.window, state.dc, state.flags);
+    state.error = ::GetLastError();
+    ::SetEvent(state.done);
+  }).detach();
+  const DWORD waited = ::WaitForSingleObject(state.done, timeout_ms);
+  if (waited != WAIT_OBJECT_0) {
+    if (detail != nullptr) {
+      *detail = "PrintWindow 在 " + std::to_string(timeout_ms) + "ms 内没有返回";
+    }
+    return false;
+  }
+  ::CloseHandle(state.done);
+  if (state.ok == FALSE) {
+    if (detail != nullptr) {
+      *detail = detail::Win32Text("PrintWindow 失败", state.error);
+    }
+    return false;
+  }
+  return true;
+}
 
 // 采一帧安全桌面到内存。返回 false 时 detail 里是「每条路各自为什么不行」。
 // 取画面与存盘分开：Type 步骤要在打字前后各采一次、只比口令框那一块（见 BoxRegionChanged）。
@@ -261,7 +378,9 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
     if (memory != nullptr && dib != nullptr && bits != nullptr) {
       HGDIOBJ previous = ::SelectObject(memory, dib);
       constexpr DWORD kRenderFullContent = 0x2;
-      if (::PrintWindow(target, memory, kRenderFullContent) != FALSE) {
+      std::string print_detail;
+      if (PrintWindowBounded(target, memory, kRenderFullContent, kPrintWindowTimeoutMs,
+                             &print_detail)) {
         std::memcpy(pixels.data(), bits, pixels.size() * sizeof(std::uint32_t));
         const double luma = MeasureFrameLuma(pixels.data(), width, height, 4096);
         captured = AcceptCompositedFrame(true, luma, 8.0);
@@ -269,7 +388,7 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
           why = "PrintWindow 出来是黑的";
         }
       } else {
-        why = detail::Win32Text("PrintWindow 失败", ::GetLastError());
+        why = print_detail;
       }
       ::SelectObject(memory, previous);
     }
@@ -812,6 +931,48 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   LogHelper(session_id, "注入目标 desktop=" + desktop_name + " switched=" +
                             (switched ? "1" : "0") + " (" + facts.detail + ")");
 
+  // 退出守卫：**所有出口**都要把输入桌面切回 Default。
+  //
+  // 2026-12-22 P0：助手把会话的输入桌面切到 Winlogon，解锁成功之后 LogonUI 退出，
+  // 那张桌面就空了 —— 用户看到的是**黑屏**，只能 Ctrl+Alt+Del 才回得来。
+  // 比解锁不通更严重，所以用 RAII 覆盖正常返回、提前 return、异常退出三条路。
+  struct DesktopGuard {
+    int session_id;
+    bool armed;
+    ~DesktopGuard() {
+      if (!armed) {
+        return;
+      }
+      // **不能试一次就放弃**：失败之后桌面就永远停在 Winlogon 上，用户回来看到黑屏
+      // （2026-12-22 现场 `桌面恢复 ok=0 SwitchDesktop(Default) 失败 (win32=183)`，
+      // 之后连探针都打不开输入桌面）。每 500ms 重试一次，最多 30 秒 ——
+      // 助手进程本身最多活 9 秒等解锁，30 秒的预算足够覆盖「解锁刚发生、系统正在切桌面」。
+      const ULONGLONG deadline = ::GetTickCount64() + 30000;
+      std::uint32_t attempt = 0;
+      while (true) {
+        ++attempt;
+        std::string detail;
+        const bool ok = RestoreDefaultDesktop(&detail);
+        LogHelper(session_id, "桌面恢复 desktop=Default attempt=" + std::to_string(attempt) +
+                                  " ok=" + (ok ? "1" : "0") +
+                                  (ok ? std::string() : " err=" + detail));
+        if (ok) {
+          return;
+        }
+        if (::GetTickCount64() >= deadline) {
+          LogHelper(session_id, "桌面恢复 failed retry_forever=1 " + detail);
+          return;
+        }
+        ::Sleep(500);
+      }
+    }
+  } desktop_guard{session_id, switched};
+
+  // 硬看门狗：RAII 守卫只在函数返回时跑，**函数卡住时它永远不跑** —— 而卡住恰恰是最需要
+  // 把桌面还回去的时候（2026-12-22 14:42：推进完凭据面之后 5 分钟零输出，桌面停在 Winlogon）。
+  // 所以除了「所有出口都切回 Default」，还要有一条不依赖函数返回的兜底。
+  StartStallWatchdog(session_id, kStallWatchdogMs);
+
   // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字，
   // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。
   //
@@ -826,11 +987,8 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   std::string logonui_detail;
   (void)IsLogonUIRunning(session_id, &logonui_running, &logonui_known, &logonui_detail);
   if (logonui_known && !logonui_running) {
-    std::string restore_detail;
-    const bool restored = switched ? RestoreDefaultDesktop(&restore_detail) : false;
-    LogHelper(session_id, "切到安全桌面之后 LogonUI 已退出（会话已解锁），放弃注入 restored=" +
-                              std::string(restored ? "1" : "0") +
-                              (restore_detail.empty() ? std::string() : " " + restore_detail));
+    // 桌面由上面的 DesktopGuard 统一切回（所有出口都要覆盖，见那里的理由）。
+    LogHelper(session_id, "切到安全桌面之后 LogonUI 已退出（会话已解锁），放弃注入");
     ::CloseDesktop(desktop);
     return kExitNotLocked;
   }
@@ -890,7 +1048,15 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
           return kExitUnavailable;
         }
         ::Sleep(kWakeSettleMs);
-        // 幕布掀开之后再点一下凭据面中央：Activate 只保证窗口被激活，不保证**口令框**
+        // **先清空再点**：框里可能有用户通过远程控制敲进去、还没提交的残留字符，而点一下
+        // 会把它们提交出去。2026-12-22 现场：用户 15:17:09–16 在锁屏上敲了 8 个事件，
+        // 助手 15:17:25 点几何中心 → 385ms 后 `凭据面状态 stage=error` → 用户先看到
+        // 「密码不正确」再看到「解锁成功」。清空放在点击之前，那一下提交的就是空框。
+        std::string pre_clear_detail;
+        const bool pre_cleared = ClearCredentialBox(&pre_clear_detail);
+        LogHelper(session_id, std::string("口令框预清空 ok=") + (pre_cleared ? "1" : "0") +
+                                  (pre_cleared ? std::string() : " " + pre_clear_detail));
+        // 幕布掀开之后再点一下凭据面：Activate 只保证窗口被激活，不保证**口令框**
         // 拿到键盘焦点。用户手动操作时也是「点一下才出密码框」。
         std::string click_detail;
         const bool clicked = ClickCredentialCenter(credential, &click_detail);
@@ -1033,10 +1199,28 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   // 不拿那个实测互相矛盾的 SessionFlags 当权威源。
   const ULONGLONG start = ::GetTickCount64();
   const ULONGLONG deadline = start + kUnlockWaitMs;
+  ULONGLONG last_beat = start;
   while (::GetTickCount64() < deadline) {
     ::Sleep(kUnlockPollMs);
-    LockFacts now;
-    if (now.lock_known && !now.locked) {
+    // 每 2 秒打一行心跳：这段等待最长 9 秒且**一行都不打**，硬看门狗会把「正在正常等解锁」
+    // 误判成「卡住」。心跳既让看门狗有依据，也让事后能看出「等到了第几秒」。
+    if (::GetTickCount64() - last_beat >= 2000) {
+      last_beat = ::GetTickCount64();
+      LogHelper(session_id, "等待解锁 waited_ms=" + std::to_string(last_beat - start));
+    }
+    // 判据用 **LogonUI 存活**，不用 `IsSessionLocked`：我们刚把输入桌面切成 Winlogon，
+    // 它那条 `desktop_secure` 被我们自己弄真了，于是恒报「锁着」（见上面 815 行那段）。
+    //
+    // 2026-12-22 的缺陷：这里原来写的是 `LockFacts now;` —— **默认构造、从没填过**，
+    // 于是 `now.lock_known` 恒为 false，条件永远不成立。后果是「机器明明解锁了，
+    // 助手 9 秒后报 wrong_password」：宿主据此判 `result=wrong_password`，
+    // 自动解锁的学习钩子（只在 `Unlocked` 之后才写 Keystore）永远不触发 ——
+    // `learned=false` 的真正原因就在这里，不是学习点挂错了路径。
+    bool still_running = false;
+    bool still_known = false;
+    std::string still_detail;
+    (void)IsLogonUIRunning(session_id, &still_running, &still_known, &still_detail);
+    if (still_known && !still_running) {
       LogHelper(session_id, "解锁成功 waited_ms=" + std::to_string(::GetTickCount64() - start));
       return kExitOk;
     }
@@ -1063,12 +1247,22 @@ int RunUnlockProbe(int session_id) {
   const bool locked = facts.lock_known && facts.locked;
   std::string desktop_detail;
   std::string desktop_name;
+  bool probe_switched = false;
   const HDESK desktop =
-      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true)
+      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true,
+                                      &probe_switched)
              : nullptr;
   const bool secure_reachable = desktop != nullptr;
   if (desktop != nullptr) {
     ::CloseDesktop(desktop);
+  }
+  // 探针也会切桌面：不切回来同样会把用户留在空的 Winlogon 上（黑屏）。
+  if (probe_switched) {
+    std::string restore_detail;
+    const bool restored = RestoreDefaultDesktop(&restore_detail);
+    AppendHelperLog(session_id, std::string("桌面恢复 desktop=Default ok=") +
+                                    (restored ? "1" : "0") +
+                                    (restored ? std::string() : " " + restore_detail));
   }
   const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
   // 三个 pid 一起打：`foreground=other` 这个布尔量分不清「枚举里没有 LockApp」与

@@ -61,6 +61,56 @@ class RemoteUnlockStateTest {
     }
 
     @Test
+    fun localUnlockResetsTheBudget() {
+        // 2026-12-22 现场：3 次用光之后除了本机解锁没有任何合法重置路径，按钮永久灰掉。
+        // 用户在被控端本机输对密码 = 上一轮结束，机会必须还回来。
+        val state = lockedState()
+        repeat(3) {
+            val seq = state.beginAttempt("pw")!!
+            state.noteAttemptSent(seq)
+            state.onAck(seq, false, RemoteUnlockState.ERROR_WRONG_PASSWORD, "")
+        }
+        assertEquals(0, state.attemptsLeft)
+        assertTrue(state.onPeerLockState(false, seq = 2))
+        assertEquals(3, state.attemptsLeft)
+        // 再锁一次仍然满额：解锁那一下已经清过了，不该被「新锁屏」重复计数。
+        assertTrue(state.onPeerLockState(true, seq = 3))
+        assertEquals(3, state.attemptsLeft)
+    }
+
+    @Test
+    fun exhaustedBudgetComesBackAfterTheWindow() {
+        val state = lockedState()
+        repeat(3) { index ->
+            val seq = state.beginAttempt("pw$index")!!
+            state.noteAttemptSent(seq, nowMs = 1000L)
+            state.onAck(seq, false, RemoteUnlockState.ERROR_WRONG_PASSWORD, "")
+        }
+        assertEquals(0, state.attemptsLeft)
+        // 窗口内不动：用户连点三次之后立刻再点，仍然是 0。
+        state.resetAttemptsIfStale(1000L + RemoteUnlockState.ATTEMPT_WINDOW_MS - 1)
+        assertEquals(0, state.attemptsLeft)
+        // 过了窗口就还回来。
+        state.resetAttemptsIfStale(1000L + RemoteUnlockState.ATTEMPT_WINDOW_MS)
+        assertEquals(3, state.attemptsLeft)
+        assertTrue(state.canAttempt)
+    }
+
+    @Test
+    fun exhaustedGateSaysSoInTheDockLabel() {
+        val state = lockedState()
+        state.onServiceState(state.beginServiceQuery(), running = true, available = true, reason = "")
+        repeat(3) {
+            val seq = state.beginAttempt("pw")!!
+            state.noteAttemptSent(seq)
+            state.onAck(seq, false, RemoteUnlockState.ERROR_WRONG_PASSWORD, "")
+        }
+        // 底栏不能只写「解锁」—— 那看起来还能点，点了没反应（2026-12-22 现场）。
+        assertEquals("解锁·用尽", state.gateLabel())
+        assertEquals(UnlockGate.EXHAUSTED, state.gate())
+    }
+
+    @Test
     fun newLockSessionResetsTheBudget() {
         val state = lockedState()
         repeat(3) {
