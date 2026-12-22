@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "eabb18c379b6c000",
-          "value": 28889,
-          "why": "看门狗无条件心跳 + share=stale 检测"
+          "digest": "721450ba4aee4033",
+          "value": 28896,
+          "why": "全黑帧判据（标准差）+ 首帧记 spread"
         },
         "abs_headroom": {
-          "digest": "7c252ab334fb8fd8",
-          "value": 259,
-          "why": "看门狗无条件心跳 + share=stale 检测"
+          "digest": "84a5092e4a5b6fe9",
+          "value": 224,
+          "why": "全黑帧判据（标准差）+ 首帧记 spread"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "72395473ee796ea8",
-          "value": 28630,
-          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
+          "digest": "05fac1222eda8f1e",
+          "value": 28672,
+          "why": "全黑帧判据（标准差）+ 首帧记 spread"
         },
         "files": {
           "digest": "9d551151d7152670",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "eca3cd5ea4659abf",
-          "value": "b10d5bf092bd618787482d13be730ef86bc54bc2ee24ef46fef05b7eb12edf46",
-          "why": "看门狗无条件心跳 + share=stale 检测"
+          "digest": "c7390997ed10e45c",
+          "value": "87a8798060c06b6c875ae1ec6b960540a366f0ae1f2e18e6321ef0bd44b40e78",
+          "why": "全黑帧判据（标准差）+ 首帧记 spread"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a9b82ba34becf109",
-          "value": 1925958,
-          "why": "看门狗无条件心跳 + share=stale 检测"
+          "digest": "706ee975da2deaf2",
+          "value": 1926382,
+          "why": "全黑帧判据（标准差）+ 首帧记 spread"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

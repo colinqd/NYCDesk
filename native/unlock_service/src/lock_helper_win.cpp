@@ -28,6 +28,7 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -53,6 +54,11 @@ constexpr DWORD kAdvanceBindWaitMs = 2000;
 // （2026-12-22 11:24 现场：`ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上）。
 constexpr DWORD kAdvanceRetryMs = 500;
 constexpr std::uint32_t kAdvanceMaxAttempts = 20;
+// 全黑帧判据：标准差低于这个值就是「整屏一个颜色」。真实锁屏（头像 + 文字 + 按钮）
+// 实测标准差在 20 以上，全黑帧接近 0 —— 两者差一个数量级，不会混。
+constexpr double kBlackFrameSpread = 3.0;
+// 连续多少拍全黑才判定「这条采集路真的拿不到内容」：单拍可能是切换瞬间。
+constexpr std::uint32_t kBlackFrameLimit = 10;
 // 空闲抑制的间隔。Windows 的锁屏空闲超时约 4 分钟，60 秒一次留足余量。
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
@@ -365,6 +371,44 @@ int CountVisibleWindows() {
   return count;
 }
 
+// 一帧的亮度均值与标准差（子采样 4096 点）。
+//
+// 为什么不能只看均值：锁屏本身就是暗的 —— `luma=15.9` 在「能看到密码框」和「全黑」
+// 两种情况下都出现过（2026-12-22 12:15 好、12:2x 坏，同一个值）。而全黑帧的**标准差
+// 接近 0**，真实锁屏有头像、文字、按钮，标准差明显大于 0。
+struct FrameStats {
+  double mean{0.0};
+  double spread{0.0};
+};
+
+FrameStats MeasureFrameStats(const std::uint32_t* pixels, std::uint32_t width,
+                             std::uint32_t height) {
+  FrameStats stats;
+  if (pixels == nullptr || width == 0 || height == 0) {
+    return stats;
+  }
+  const std::size_t total = static_cast<std::size_t>(width) * height;
+  const std::size_t step = total > 4096 ? total / 4096 : 1;
+  double sum = 0.0;
+  double sum_sq = 0.0;
+  std::size_t samples = 0;
+  for (std::size_t index = 0; index < total; index += step) {
+    const std::uint32_t pixel = pixels[index];
+    const double luma =
+        (((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu)) / 3.0;
+    sum += luma;
+    sum_sq += luma * luma;
+    ++samples;
+  }
+  if (samples == 0) {
+    return stats;
+  }
+  stats.mean = sum / samples;
+  const double variance = sum_sq / samples - stats.mean * stats.mean;
+  stats.spread = variance > 0.0 ? std::sqrt(variance) : 0.0;
+  return stats;
+}
+
 // 一个桌面句柄的名字（`GetUserObjectInformation(UOI_NAME)`）。空 = 读不到。
 std::string DesktopNameOf(HDESK desktop) {
   if (desktop == nullptr) {
@@ -622,6 +666,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   // 把线程绑到新的输入桌面）才真正点。见 AdvanceToPasswordScreen 的调用点。
   bool advance_pending = false;
   std::uint32_t advance_attempts = 0;
+  std::uint32_t black_frames = 0;
   ULONGLONG advance_retry_at_ms = 0;
   // 锁屏界面的「保持」状态：上次抑制空闲的时刻、次数、以及密码框那一屏的亮度基线。
   ULONGLONG last_keepalive_ms = 0;
@@ -890,9 +935,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
       char line[256];
       std::snprintf(line, sizeof(line),
-                    "首帧 capture_path=%s luma=%.1f frame=%ux%u dc=%dx%d screen=%dx%d "
+                    "首帧 capture_path=%s luma=%.1f spread=%.1f frame=%ux%u dc=%dx%d screen=%dx%d "
                     "visible_windows=%d",
-                    SecureCapturePathName(used), luma, capture_w, capture_h,
+                    SecureCapturePathName(used), luma,
+                    MeasureFrameStats(pixels, capture_w, capture_h).spread, capture_w, capture_h,
                     ::GetDeviceCaps(screen_dc, HORZRES), ::GetDeviceCaps(screen_dc, VERTRES),
                     ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN),
                     CountVisibleWindows());
@@ -956,6 +1002,23 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                                                        : (" 重新推进失败 " + reverted_detail).c_str())
                              : "");
       LogHelper(options.session_id, line);
+    }
+    // 全黑帧判据：均值判不出来（锁屏本来就暗），标准差能 —— 全黑帧接近 0。
+    // 连续 N 拍全黑就退出，让宿主 `share=stale` → 重建（换一条采集路）。
+    const FrameStats stats =
+        MeasureFrameStats(static_cast<const std::uint32_t*>(dib_pixels), capture_w, capture_h);
+    if (stats.spread < kBlackFrameSpread) {
+      ++black_frames;
+      if (black_frames >= kBlackFrameLimit) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "画面全黑 capture_path=%s mean=%.1f spread=%.1f 连续=%u 退出让宿主重建",
+                      SecureCapturePathName(used), stats.mean, stats.spread, black_frames);
+        LogHelper(options.session_id, line);
+        break;
+      }
+    } else {
+      black_frames = 0;
     }
     (void)PublishFrame(&share, dib_pixels, capture_w, capture_h);
   }
