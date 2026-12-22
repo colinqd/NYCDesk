@@ -35,9 +35,9 @@
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：28801 / 1936329，重复率 **1.49%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29045 / 余量 244，input_digest `140985958e48`。
+重复 token：28854 / 1937691，重复率 **1.49%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29065 / 余量 211，input_digest `c9af852afb7e`。
 
-诊断口径（额外纳入 Python 工具链）：35308 / 2075773 token，**1.70%**。
+诊断口径（额外纳入 Python 工具链）：35361 / 2077135 token，**1.70%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -74,7 +74,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main` | 111 | 18056 | 平台 |
 | `protocol` | 11 | 4266 | 工具/文档（不计入复用率） |
 | `tools` | 131 | 26110 | 工具/文档（不计入复用率） |
-| `tests` | 207 | 37372 | 工具/文档（不计入复用率） |
+| `tests` | 207 | 37388 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。

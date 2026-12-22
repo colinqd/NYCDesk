@@ -61,6 +61,13 @@ constexpr DWORD kCredentialWaitMs = 3000;
 // 安全桌面上的 LogonUI 在切换/解锁过程中正好会这样。5s 是「慢机器也画得完」与
 // 「卡住时尽快走别的路」之间的折中。
 constexpr DWORD kPrintWindowTimeoutMs = 5000;
+// 基线帧的最小标准差。与宿主侧 `capture_black` 的 `spread < 3.0` 同一口径：
+// 低于它就是一帧纯黑（2026-12-22 实测黑帧 spread=2.09 / 1.53，好帧 27.33）。
+constexpr double kBaselineMinSpread = 3.0;
+// 切到安全桌面之后等它真的画出内容的上限。刚切过去时 PrintWindow 会返回黑帧，
+// 而黑帧既不能当基线、也说明口令框还没画出来 —— 盲打就是白打。
+constexpr DWORD kSecureDesktopRenderWaitMs = 2000;
+constexpr DWORD kSecureDesktopRenderPollMs = 200;
 // 硬看门狗的窗口：进入安全桌面之后超过这么久没有任何进度，就强制恢复桌面并退出。
 // 10 秒的依据：助手最长的一段「合法静默」是等解锁那 9 秒（kUnlockWaitMs），而那段等待
 // 现在每 2 秒打一行心跳，所以任何超过 10 秒的静默都只能是真卡住。
@@ -603,10 +610,25 @@ struct BoxProbe {
   std::uint32_t height = 0;
   RECT box{};
   bool ready = false;
+  double baseline_spread = 0.0;
 
   void Capture(HWND credential) {
     ready = credential != nullptr && ::GetWindowRect(credential, &box) != FALSE &&
             CaptureSecureDesktopFrame(&baseline, &width, &height, nullptr);
+    if (!ready) {
+      return;
+    }
+    // **纯黑帧不能当基线**：两张黑图比出来 `changed_px=0`，于是「字符没进框」与
+    // 「我根本没采到画面」在日志里长得一模一样。2026-12-22 15:59 的
+    // `landed=0 changed_px=0 probe=1` 就是这一类（那一帧 spread 只有 2.09）。
+    // 判成不可用之后 `landed` 会如实报 `?`，而不是一个假的 0。
+    const double spread = MeasureFrameSpread(baseline.data(), width, height, 4096);
+    if (!FrameUsableAsBaseline(baseline.data(), width, height, kBaselineMinSpread)) {
+      ready = false;
+      baseline_spread = spread;
+      return;
+    }
+    baseline_spread = spread;
   }
 
   // 返回 true = 口令框区域变了（字符进去了）；changed 里是变化的像素数。
@@ -686,9 +708,39 @@ CredentialStage EnsurePasswordStage(int session_id) {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::string capture_detail;
-  if (!CaptureSecureDesktopFrame(&frame, &width, &height, &capture_detail)) {
-    LogHelper(session_id, "凭据面状态 stage=? 采帧失败 " + capture_detail);
-    return CredentialStage::Unknown;
+  // **先等安全桌面真的画出内容**。
+  //
+  // 2026-12-22 15:59 现场：`switched=1`（从 Default 切到 Winlogon）之后 2 秒就打字，
+  // 而那一帧 `unlock_pre` 的 spread 只有 2.09（纯黑）—— 口令框根本没画出来，
+  // 12 个事件被系统收下却落在空处。同一台机器 15:17 `switched=0`（本来就在 Winlogon）
+  // 时 spread=27.33，打字就进去了。
+  //
+  // 所以这里轮询到「这一帧有内容」为止（上限 kSecureDesktopRenderWaitMs）。等不到也继续 ——
+  // 盲打至少还有机会，但日志里必须留下「等了几拍、最后一帧多黑」。
+  const ULONGLONG render_deadline = ::GetTickCount64() + kSecureDesktopRenderWaitMs;
+  std::uint32_t render_attempts = 0;
+  double last_spread = 0.0;
+  while (true) {
+    ++render_attempts;
+    frame.clear();
+    if (!CaptureSecureDesktopFrame(&frame, &width, &height, &capture_detail)) {
+      if (::GetTickCount64() >= render_deadline) {
+        LogHelper(session_id, "凭据面状态 stage=? 采帧失败 " + capture_detail);
+        return CredentialStage::Unknown;
+      }
+      ::Sleep(kSecureDesktopRenderPollMs);
+      continue;
+    }
+    last_spread = MeasureFrameSpread(frame.data(), width, height, 4096);
+    if (FrameUsableAsBaseline(frame.data(), width, height, kBaselineMinSpread)) {
+      break;
+    }
+    if (::GetTickCount64() >= render_deadline) {
+      LogHelper(session_id, "安全桌面未出画面 attempts=" + std::to_string(render_attempts) +
+                                " spread=" + std::to_string(last_spread) + "（继续盲打）");
+      break;
+    }
+    ::Sleep(kSecureDesktopRenderPollMs);
   }
   StageVerdict verdict = ClassifyCredentialStage(
       reinterpret_cast<const std::uint8_t*>(frame.data()), static_cast<long>(width),
