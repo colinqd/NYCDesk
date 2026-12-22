@@ -331,6 +331,74 @@ bool BoxRegionChanged(const std::vector<std::uint32_t>& before,
   return changed >= 150;
 }
 
+// 桌面核对：注入线程挂在哪张桌面、当前输入桌面是哪张、凭据窗口在哪张。
+//
+// 2026-12-22 的矛盾：`口令框焦点 in_credential=1`、`probe=1`，但
+// `口令注入 path=scancode landed=0 changed_px=0` —— 框在、焦点判定说对，字符一个都没进去。
+// 而用户手动在远端密码框里打字**能进去**（走共享助手的输入环）。
+//
+// 领先假设：注入助手与凭据窗口不在同一个桌面。`SendInput` 只落在**本线程所在桌面**的
+// 焦点窗口上，桌面不一致就发给了没有窗口的那一张。三个名字必须一致才可能注入成功。
+//
+// 为什么不用 GetThreadDesktop 查凭据窗口：那个 API 只对**本进程**的线程有效，LogonUI 是
+// 别的进程。所以改成「逐个候选桌面 EnumDesktopWindows，看这个 HWND 在不在里面」——
+// 这是唯一能跨进程回答「这个窗口在哪张桌面」的办法。
+std::string DesktopNameOf(HANDLE desktop) {
+  if (desktop == nullptr) {
+    return std::string();
+  }
+  wchar_t buffer[128] = L"";
+  DWORD needed = 0;
+  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
+    return std::string();
+  }
+  char utf8[256] = "";
+  const int written = ::WideCharToMultiByte(CP_UTF8, 0, buffer, -1, utf8, sizeof(utf8), nullptr,
+                                            nullptr);
+  return written > 1 ? std::string(utf8) : std::string();
+}
+
+struct DesktopProbe {
+  bool found = false;
+  std::string name;
+};
+
+// 在候选桌面里找 target 这个窗口。候选是 Default / Winlogon 与本线程当前桌面。
+std::string DesktopOfWindow(HWND target) {
+  if (target == nullptr) {
+    return std::string();
+  }
+  const char* candidates[] = {"Default", "Winlogon"};
+  for (const char* candidate : candidates) {
+    wchar_t wide[64] = L"";
+    ::MultiByteToWideChar(CP_UTF8, 0, candidate, -1, wide, 64);
+    const HDESK desktop = ::OpenDesktopW(wide, 0, FALSE, DESKTOP_ENUMERATE | DESKTOP_READOBJECTS);
+    if (desktop == nullptr) {
+      continue;
+    }
+    struct Context {
+      HWND target;
+      bool found;
+    } context{target, false};
+    ::EnumDesktopWindows(
+        desktop,
+        [](HWND window, LPARAM param) -> BOOL {
+          auto* ctx = reinterpret_cast<Context*>(param);
+          if (ctx != nullptr && window == ctx->target) {
+            ctx->found = true;
+            return FALSE;
+          }
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&context));
+    ::CloseDesktop(desktop);
+    if (context.found) {
+      return std::string(candidate);
+    }
+  }
+  return std::string();
+}
+
 // 焦点是不是在凭据面里：SendInput 落在**焦点窗口**上，焦点不在口令框时字符会掉进登录界面
 // 的别处（或干脆没人收），而日志里看起来一切正常。
 bool CredentialHasFocus(HWND credential) {
@@ -696,6 +764,24 @@ int RunUnlockHelper(int session_id) {
       }
 
       case UnlockStep::Type: {
+        // 桌面核对（2026-12-22 的矛盾：焦点判定说对、probe=1，但 landed=0 changed_px=0）。
+        // SendInput 只落在**本线程所在桌面**的焦点窗口上；三个名字不一致，字符就发给了
+        // 一张没有窗口的桌面 —— 那正是「框在、焦点对、却一个字都没进去」的形态。
+        {
+          const std::string thread_desktop =
+              DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+          const HDESK input_desktop_handle = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+          const std::string input_desktop = DesktopNameOf(input_desktop_handle);
+          if (input_desktop_handle != nullptr) {
+            ::CloseDesktop(input_desktop_handle);
+          }
+          const std::string credential_desktop = DesktopOfWindow(credential);
+          const bool match = !thread_desktop.empty() && thread_desktop == credential_desktop;
+          LogHelper(session_id, "桌面核对 thread_desktop=" + thread_desktop +
+                                    " input_desktop=" + input_desktop +
+                                    " credential_desktop=" + credential_desktop +
+                                    " match=" + (match ? "1" : "0"));
+        }
         std::string clear_detail;
         const bool cleared = ClearCredentialBox(&clear_detail);
         LogHelper(session_id, std::string("口令框清空 ok=") + (cleared ? "1" : "0") +
