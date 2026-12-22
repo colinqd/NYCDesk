@@ -84,6 +84,16 @@ class FilePaneController(
     private var offersContainer: LinearLayout? = null
     private var emptyHint: TextView? = null
     private var channelNote: TextView? = null
+
+    /**
+     * 文件通道状态行的**文本**，与 [channelNote] 分开存。
+     *
+     * 为什么必须分开：`channelNote` 是面板第一次被打开时才建的，而公告与拨号结果都在
+     * 会话开始那一刻就定了 —— 那时面板还不存在。只写控件的话这行字**永远**写不进去
+     * （2026-12-22 真机实测：面板打开后既没有「已连接」也没有「已退回会话通道」）。
+     * 文本先落在这里，控件建好时补画一次。
+     */
+    private var channelNoteText: String = ""
     private var pendingUploadTarget: String = ""
 
     /**
@@ -204,6 +214,8 @@ class FilePaneController(
             visibility = View.GONE
         }
         body.addView(channelNote)
+        // 面板建好之前就到的状态（公告与拨号结果都在会话开始那一刻）在这里补画。
+        renderFileChannel(channelNoteText)
         offersContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(offersContainer)
         rowsContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -223,6 +235,10 @@ class FilePaneController(
      * 「传大文件时画面卡」会重新出现，而界面上没有任何一处说过它退回去了。
      */
     fun renderFileChannel(text: String) {
+        // 文本先落字段：控件是面板第一次被打开时才建的，那时公告与拨号结果早就定了。
+        // 只写控件的话这行字**永远**写不进去（2026-12-22 真机：面板打开后既没有
+        // 「已连接」也没有「已退回会话通道」）。控件在就当场画，不在就等 buildSheet 补画。
+        channelNoteText = text
         val note = channelNote ?: return
         note.text = text
         note.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
