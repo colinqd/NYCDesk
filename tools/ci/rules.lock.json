@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8264def3afe8085b",
-          "value": 28887,
-          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
+          "digest": "eabb18c379b6c000",
+          "value": 28889,
+          "why": "看门狗无条件心跳 + share=stale 检测"
         },
         "abs_headroom": {
-          "digest": "4c970004b0678d43",
-          "value": 257,
-          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
+          "digest": "7c252ab334fb8fd8",
+          "value": 259,
+          "why": "看门狗无条件心跳 + share=stale 检测"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3e20ced9a9d5a1b7",
-          "value": "10c50c38e4a81cc1221a294cc47c2066c745f4320eb94213b902048bcb65a411",
-          "why": "解锁成功判据修 LockFacts 未填充 + 推进条件等待/重试 + 看门狗诊断"
+          "digest": "eca3cd5ea4659abf",
+          "value": "b10d5bf092bd618787482d13be730ef86bc54bc2ee24ef46fef05b7eb12edf46",
+          "why": "看门狗无条件心跳 + share=stale 检测"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d1c575bb58644c9e",
-          "value": 1925795,
-          "why": "推进条件等待+重试 / 看门狗诊断 / 解锁成功判据修 LockFacts 未填充"
+          "digest": "a9b82ba34becf109",
+          "value": 1925958,
+          "why": "看门狗无条件心跳 + share=stale 检测"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

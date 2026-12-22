@@ -485,6 +485,24 @@ class ChannelImpl final : public session::LockScreenChannel {
   bool active() const override { return active_; }
   media::CaptureBackend* capture() override { return capture_.get(); }
   media::InputBackend* input() override { return input_.get(); }
+  // 助手心跳超过窗口没更新 = 那个进程已经没了。`active_` 只说明我们这边认为在共享，
+  // 助手死掉之后它仍然是 true，而 `Acquire` 会一直返回 Timeout（静止画面与死通道
+  // 在接口上长得一样）—— 2026-12-22 `share=on` 但 `frame_id` 卡死就是这个形态。
+  bool HelperAlive() override {
+    if (view_ == nullptr) {
+      return false;
+    }
+    const auto* header = static_cast<const LockShareHeader*>(view_);
+    const std::uint64_t heartbeat = header->helper_heartbeat_ms;
+    if (heartbeat == 0) {
+      return true;  // 老助手不写心跳：不参与这条判据，别误杀
+    }
+    const std::uint64_t now = ::GetTickCount64();
+    if (now < heartbeat) {
+      return true;
+    }
+    return now - heartbeat <= kHelperAliveWindowMs;
+  }
 
   const std::string& last_error() const { return last_error_; }
 

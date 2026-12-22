@@ -6096,18 +6096,30 @@ Status RunHost(const HostConfig& config) {
     // 判据：锁着 + 当前没有共享 + 到了重试时刻。退避 3s 起翻倍、30s 封顶，起成功就清零 ——
     // 服务真的没装时不该每 3 秒刷一行 `share=unavailable`。
     // 这条与 #113 的「别误判助手死了」是同一套机制的两个方向：那条防误杀，这条防真死没人管。
-    if (lock_watch && lock_monitor.known() && lock_monitor.locked() && !lock_capture_active) {
-      const std::uint64_t now_ms = clock.NowUs() / 1000;
-      // 每 5 秒一行：看门狗到底跑没跑，只能靠它回答（2026-12-22 现场「`share=on` 但不出帧、
-      // 也没有 `share=restart`」时，日志里没有任何一行能说明看门狗在不在工作）。
-      if (now_ms >= lock_share_watchdog_log_ms) {
-        lock_share_watchdog_log_ms = now_ms + 5000;
-        std::printf("lock_screen watchdog tick locked=1 active=%d retry_at=%llu retry_ms=%llu\n",
-                    lock_capture_active ? 1 : 0,
-                    static_cast<unsigned long long>(lock_share_retry_at_ms),
-                    static_cast<unsigned long long>(lock_share_retry_ms));
-        std::fflush(stdout);
-      }
+    // 无条件心跳：先证明看门狗在跑，再谈它做了什么。
+    // 上一版这行被 `!lock_capture_active` 包住 —— 而「`share=on` 但不出帧」正是
+    // `active=1` 的情形，于是它一行都不打（2026-12-22 现场）。
+    const std::uint64_t watchdog_now_ms = clock.NowUs() / 1000;
+    const bool watchdog_locked = lock_watch && lock_monitor.known() && lock_monitor.locked();
+    if (watchdog_now_ms >= lock_share_watchdog_log_ms) {
+      lock_share_watchdog_log_ms = watchdog_now_ms + 5000;
+      std::printf("lock_watchdog alive locked=%d active=%d retry_at=%llu retry_ms=%llu\n",
+                  watchdog_locked ? 1 : 0, lock_capture_active ? 1 : 0,
+                  static_cast<unsigned long long>(lock_share_retry_at_ms),
+                  static_cast<unsigned long long>(lock_share_retry_ms));
+      std::fflush(stdout);
+    }
+    // 共享「在」但助手已经没了：`active()` 只说明我们这边认为在共享，助手死掉之后
+    // 它仍然是 true，而 `Acquire` 会一直返回 Timeout（静止画面与死通道长得一样）。
+    // 收掉共享，交给下面的重试看门狗重建。
+    if (lock_capture_active && active_lock_channel != nullptr &&
+        !active_lock_channel->HelperAlive()) {
+      std::printf("lock_screen share=stale reason=helper_heartbeat\n");
+      std::fflush(stdout);
+      stop_lock_screen_share("helper_stale", false);
+    }
+    if (watchdog_locked && !lock_capture_active) {
+      const std::uint64_t now_ms = watchdog_now_ms;
       if (lock_share_retry_at_ms == 0) {
         lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
       } else if (now_ms >= lock_share_retry_at_ms) {
