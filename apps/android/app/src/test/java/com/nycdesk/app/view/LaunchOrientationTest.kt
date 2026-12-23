@@ -1,6 +1,6 @@
 package com.nycdesk.app.view
 
-import java.io.File
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,11 +16,7 @@ import org.junit.Test
  */
 class LaunchOrientationTest {
 
-    private val mainActivity: String by lazy {
-        val file = File("src/main/java/com/nycdesk/app/MainActivity.kt")
-        assertTrue("找不到源文件：${file.absolutePath}", file.isFile)
-        file.readText()
-    }
+    private val mainActivity: String by lazy { MainActivitySource.text }
 
     @Test
     fun orientationPreferenceIsNotPersistedAcrossLaunches() {

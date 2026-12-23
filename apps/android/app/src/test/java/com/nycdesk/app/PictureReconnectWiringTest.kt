@@ -42,7 +42,7 @@ class PictureReconnectWiringTest {
 
     @Test
     fun reconnectAutoResumesPictureAndRestartsDecoder() {
-        val real = section("private fun enterRealSession(", "private fun watchFirstFrame(")
+        val real = section("private fun enterRealSession(", "private fun enterSimulatedSession(")
         assertTrue(
             "会话建立必须问状态机要不要恢复画面",
             real.contains("val resumePicture = pictureSession.onSessionReady()"),
@@ -61,7 +61,12 @@ class PictureReconnectWiringTest {
         assertTrue("进画面必须由状态机决定是否起解码器", enter.contains("if (pictureSession.enterPicture())"))
         assertTrue("第一次进画面必须调 startVideoDecoder", enter.contains("startVideoDecoder()"))
 
-        val start = section("private fun startVideoDecoder()", "private fun launchDecoder(")
+        val video = MainActivitySource.textOf("MainActivityVideo.kt")
+        val start = MainActivitySource.sectionIn(
+            video,
+            "internal fun MainActivity.startVideoDecoder(",
+            "internal fun MainActivity.launchDecoder(",
+        )
         assertTrue("startVideoDecoder 必须声明光标通道（shape_id=0）", start.contains("sess.requestCursorChannel()"))
         assertTrue("startVideoDecoder 必须留一行可验收的日志", start.contains("video_start cursor_channel=1"))
 
