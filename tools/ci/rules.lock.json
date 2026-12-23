@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "87806accf25982ed",
-          "value": 29170,
-          "why": "NYCD-334: 刷新 dup 基线（session_control_win 测试隔离 + 托盘图标删除 + WER 脚本）"
+          "digest": "068d49ac9795dd82",
+          "value": 29196,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "abs_headroom": {
-          "digest": "5627b4a8f9efbd8f",
-          "value": 442,
-          "why": "NYCD-334: 刷新 dup 基线（session_control_win 测试隔离 + 托盘图标删除 + WER 脚本）"
+          "digest": "ab5e292db6495899",
+          "value": 388,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "4eb7570d23b7d6da",
-          "value": 28728,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "8f75f1fcdadc3cd3",
+          "value": 28808,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "files": {
-          "digest": "b2493a6306594432",
-          "value": 1371,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "16c6411a67ff85c3",
+          "value": 1373,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7ebeb4b75df101f8",
-          "value": "dc06c70fc24e8b64d2050759bd542d99e4a244d4a432e4eddc9fea4917fac0c8",
-          "why": "NYCD-334: 刷新 dup 基线（session_control_win 测试隔离 + 托盘图标删除 + WER 脚本）"
+          "digest": "93aa9f6dc24204c1",
+          "value": "3636f174c616a465b3ac12d8def40dab03f304e6a85546d750929ddb0d1c2d83",
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "5327f93130167143",
-          "value": 1944678,
-          "why": "NYCD-334: 刷新 dup 基线（session_control_win 测试隔离 + 托盘图标删除 + WER 脚本）"
+          "digest": "a0bd5c57e57c0ce5",
+          "value": 1946386,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

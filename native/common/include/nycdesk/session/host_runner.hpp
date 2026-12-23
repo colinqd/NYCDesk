@@ -345,6 +345,9 @@ struct HostConfig {
   // 平台后端（由壳注入）。空 = 本平台没有剪贴板实现（Linux 本版），宿主如实降级：
   // 收到对端通知照常记下，但本端读不出内容时回 CLIPBOARD_UNAVAILABLE。
   session::ClipboardBackend* clipboard_backend{nullptr};
+  // --pull-clipboard：会话建立后收到对端剪贴板通知就拉一次内容写进本机剪贴板，做完收工。
+  // 与 --send-file 同一条 CLI 口径（e2e/诊断用；常驻宿主不会自己拉）。
+  bool pull_clipboard{false};
   // ---- 摄像头（schema_rev 21）：被控端第二路流 ----
   //
   // 默认**拒绝**。摄像头是隐私设备：用户没有显式 --allow-camera 时，宿主要在收到

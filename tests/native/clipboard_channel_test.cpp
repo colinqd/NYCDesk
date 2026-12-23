@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "byte_pattern.hpp"
+#include "fake_clipboard.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
@@ -37,86 +38,7 @@ using nycdesk::session::ClipboardHint;
 using nycdesk::session::ClipboardKind;
 using nycdesk::session::ClipboardPayload;
 using nycdesk::session::kClipboardChunkBytes;
-
-// 假后端：把"本端剪贴板"变成一组可编程的字段。**不碰任何 OS API** —— 这正是把
-// ClipboardBackend 抽成接口的唯一理由（与 file_transfer 的 PartFileSink 同一条）。
-class FakeClipboard final : public ClipboardBackend {
- public:
-  std::uint32_t SequenceNumber() override { return seq; }
-
-  Status Describe(ClipboardDescription* out) override {
-    if (out == nullptr) {
-      return Status::InvalidArgument;
-    }
-    if (describe_status != Status::Ok) {
-      return describe_status;
-    }
-    out->seq = seq;
-    out->kinds = kinds;
-    out->text_bytes = static_cast<std::uint32_t>(text.size());
-    out->image_width = image_width;
-    out->image_height = image_height;
-    out->file_count = static_cast<std::uint8_t>(files.size());
-    out->sensitive = sensitive;
-    return Status::Ok;
-  }
-
-  Status Read(ClipboardKind kind, ClipboardPayload* out) override {
-    if (out == nullptr) {
-      return Status::InvalidArgument;
-    }
-    if (read_status != Status::Ok) {
-      return read_status;
-    }
-    out->kind = kind;
-    switch (kind) {
-      case ClipboardKind::Text:
-        if (text.empty()) {
-          return Status::NotFound;
-        }
-        out->text = text;
-        return Status::Ok;
-      case ClipboardKind::Png:
-      case ClipboardKind::Dib:
-        if (bytes.empty()) {
-          return Status::NotFound;
-        }
-        out->bytes = bytes;
-        return Status::Ok;
-      case ClipboardKind::Files:
-        if (files.empty()) {
-          return Status::NotFound;
-        }
-        out->files = files;
-        return Status::Ok;
-    }
-    return Status::NotSupported;
-  }
-
-  Status Write(const ClipboardPayload& payload) override {
-    if (write_status != Status::Ok) {
-      return write_status;
-    }
-    writes.push_back(payload);
-    // 真实剪贴板写完序号会前进 —— 假后端也必须前进，否则"写完不回声"那条断言
-    // 会在一个永远不会发生的场景上变绿。
-    ++seq;
-    return Status::Ok;
-  }
-
-  std::uint32_t seq{1};
-  std::vector<ClipboardKind> kinds;
-  std::string text;
-  std::vector<std::uint8_t> bytes;
-  std::vector<std::string> files;
-  std::uint32_t image_width{0};
-  std::uint32_t image_height{0};
-  bool sensitive{false};
-  Status describe_status{Status::Ok};
-  Status read_status{Status::Ok};
-  Status write_status{Status::Ok};
-  std::vector<ClipboardPayload> writes;
-};
+using nycdesk::test::FakeClipboard;
 
 // 收集一条通道上发出的全部 clipboard_data（按块顺序）。
 struct DataSink {
@@ -225,6 +147,48 @@ TEST(clipboard_notice_drops_late_older_seq) {
   // 迟到的旧通知必须被丢：不丢的话界面会在"文本"与"图片"之间来回跳。
   CHECK_EQ(channel.remote().seq, 9u);
   CHECK(channel.remote().formats[0] == ClipboardFormat::Text);
+}
+
+// ---------------------------------------------------------------------------
+// 拉取：挑格式（对称于 Android ClipboardChannel.pasteRemote()）
+// ---------------------------------------------------------------------------
+
+TEST(clipboard_paste_request_picks_text_and_uses_notice_seq) {
+  FakeClipboard backend;
+  ClipboardChannel channel(&backend);
+  ClipboardGet request{};
+
+  // 没有远端公告时不发请求：seq=0 只会让对端回 CLIPBOARD_STALE。
+  CHECK(!channel.BuildPasteRequest(&request));
+
+  Clipboard notice{};
+  notice.seq = 9;
+  notice.formats = {ClipboardFormat::Png, ClipboardFormat::Text};
+  channel.OnNotice(notice);
+  CHECK(channel.BuildPasteRequest(&request));
+  CHECK_EQ(request.seq, 9u);
+  CHECK(request.format == ClipboardFormat::Text);
+}
+
+TEST(clipboard_paste_request_falls_back_to_image_and_skips_files) {
+  FakeClipboard backend;
+  ClipboardChannel channel(&backend);
+  ClipboardGet request{};
+
+  Clipboard image{};
+  image.seq = 11;
+  image.formats = {ClipboardFormat::Dib, ClipboardFormat::Png};
+  channel.OnNotice(image);
+  CHECK(channel.BuildPasteRequest(&request));
+  CHECK_EQ(request.seq, 11u);
+  CHECK(request.format == ClipboardFormat::Png);
+
+  // 只有文件时没有可拉的剪贴板内容（文件要逐条 file_get，不走 clipboard_data）。
+  Clipboard files{};
+  files.seq = 12;
+  files.formats = {ClipboardFormat::Files};
+  channel.OnNotice(files);
+  CHECK(!channel.BuildPasteRequest(&request));
 }
 
 // ---------------------------------------------------------------------------
