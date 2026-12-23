@@ -26,6 +26,7 @@ using nycdesk::unlock::InterpretCredentialTextLength;
 using nycdesk::unlock::IsCredentialWindow;
 using nycdesk::unlock::IsSecureDesktopName;
 using nycdesk::unlock::PlanUnlockSteps;
+using nycdesk::unlock::ShouldRetrySendInput;
 using nycdesk::unlock::UnlockPreconditions;
 using nycdesk::unlock::UnlockStep;
 
@@ -264,4 +265,30 @@ TEST(unlock_inject_guard_credential_window_owner) {
   // 拿不到 LogonUI 的 pid 时只剩类名口径，不许因为 pid 未知就放行一切。
   CHECK(!IsCredentialWindow(true, 17888, 0, "LogonUI Logon Window"));
   CHECK(!IsCredentialWindow(true, 0, 0, ""));
+}
+
+// SendInput 重试判据：只对 win32=5（线程桌面不是当前输入桌面）重试，且有界。
+//
+// 红证（2026-12-23 17:19:12）：锁屏瞬间输入桌面 Default → Winlogon → Default 幕布 →
+// Winlogon 来回切，助手绑上瞬态 Winlogon 后系统切回 Default，`SendInput(Enter)` 返回
+// win32=5，助手退出码 4，宿主不重试，机器停在锁屏。重试必须只认这一种错误：UIPI 等
+// 其它错误重试也不会好，而无限重试会把一次失败拖成卡死。
+TEST(unlock_inject_guard_send_input_retry_only_on_access_denied_and_bounded) {
+  // win32=5 且还有次数：重试。
+  CHECK(ShouldRetrySendInput(5, 1));
+  CHECK(ShouldRetrySendInput(5, 2));
+  // 用满 kSendInputMaxAttempts 次之后不再重试（有界，不无限循环）。
+  CHECK(!ShouldRetrySendInput(5, 3));
+  CHECK(!ShouldRetrySendInput(5, 4));
+  // 非法 attempt：不重试。
+  CHECK(!ShouldRetrySendInput(5, 0));
+  CHECK(!ShouldRetrySendInput(5, -1));
+  // 其它错误一律不重试（白名单，不是黑名单）：0 / 87(ERROR_INVALID_PARAMETER) /
+  // 122(ERROR_INSUFFICIENT_BUFFER) / 170(ERROR_BUSY) 都不是「桌面切走了」。
+  CHECK(!ShouldRetrySendInput(0, 1));
+  CHECK(!ShouldRetrySendInput(87, 1));
+  CHECK(!ShouldRetrySendInput(122, 1));
+  CHECK(!ShouldRetrySendInput(170, 1));
+  static_assert(nycdesk::unlock::kSendInputMaxAttempts == 3, "重试次数必须是有界的 3 次");
+  static_assert(nycdesk::unlock::kWin32AccessDenied == 5UL, "只认 ERROR_ACCESS_DENIED");
 }

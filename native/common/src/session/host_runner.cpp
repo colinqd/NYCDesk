@@ -2782,12 +2782,22 @@ Status RunHost(const HostConfig& config) {
     session::SessionControlBackend* backend = config.session_control;
     auto_unlock_worker = std::thread([backend, &auto_unlock_inflight, auto_unlock_policy]() {
       std::string detail;
-      const session::UnlockResult result = backend->AutoUnlockSession(&detail);
-      // 口令绝不在这里出现：AutoUnlockSession 的 detail 只写结论与原因。
-      std::printf("auto_unlock attempt=1 result=%s detail=%s failures=%d\n",
-                  session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
-                  auto_unlock_policy->consecutive_failures());
-      std::fflush(stdout);
+      session::UnlockResult result = session::UnlockResult::Failed;
+      for (int attempt = 1; attempt <= session::kAutoUnlockMaxAttempts; ++attempt) {
+        detail.clear();
+        result = backend->AutoUnlockSession(&detail);
+        // 口令绝不在这里出现：AutoUnlockSession 的 detail 只写结论与原因。
+        std::printf("auto_unlock attempt=%d result=%s detail=%s failures=%d\n", attempt,
+                    session::UnlockResultName(result), detail.empty() ? "-" : detail.c_str(),
+                    auto_unlock_policy->consecutive_failures());
+        std::fflush(stdout);
+        if (!session::ShouldRetryAutoUnlock(result, attempt)) {
+          break;
+        }
+        // 锁屏瞬间的 Unavailable 多半是助手撞上安全桌面切换（win32=5 → 退出码 4）：
+        // 等几百毫秒让系统把输入桌面切回 Winlogon 再试，次数有界（见 ShouldRetryAutoUnlock）。
+        std::this_thread::sleep_for(std::chrono::milliseconds(session::kAutoUnlockRetryDelayMs));
+      }
       // 预算只在**真的试过**之后才动：口径收在 AutoUnlockAttemptFor 里（Busy/NotLocked
       // → Skipped），宿主不再自己判一遍 —— 同一套判断写在两处，迟早只改一处。
       const session::AutoUnlockAttemptResult attempt = session::AutoUnlockAttemptFor(result);

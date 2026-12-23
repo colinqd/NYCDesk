@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ef4deb6789618ae6",
-          "value": 29254,
-          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
+          "digest": "146fb1d1bde913ee",
+          "value": 29280,
+          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "766cb53c753baeda",
-          "value": 248,
-          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
+          "digest": "d8d1790737d57ac4",
+          "value": 270,
+          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "698fe26b6be92a95",
-          "value": 29006,
-          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
+          "digest": "bf630dafd3469266",
+          "value": 29010,
+          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
         },
         "files": {
           "digest": "2a1d1388f992dbca",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0d5d85f317a7f765",
-          "value": "c865f73516af7c6b106d945d7c29475eb43b6dd0d00dcf774a4b994a4b9b8ac6",
-          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
+          "digest": "a0cd6d38d5a0c368",
+          "value": "f38e692a0f34e9df6f7d0bc683432ae9512750f46a9812403f2a9baadf6e377e",
+          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4e72b6dc40d0f3d6",
-          "value": 1950259,
-          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
+          "digest": "7052c468c1d8eb51",
+          "value": 1951981,
+          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

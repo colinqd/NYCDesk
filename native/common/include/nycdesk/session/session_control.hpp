@@ -111,6 +111,21 @@ inline AutoUnlockAttemptResult AutoUnlockAttemptFor(UnlockResult result) noexcep
   return AutoUnlockAttemptResult::Failed;
 }
 
+// 自动解锁的瞬时不可用重试（纯逻辑）。
+//
+// 2026-12-23 17:19:12 现场：锁屏瞬间助手撞上安全桌面切换（SendInput win32=5 → 退出码 4
+// → Unavailable），宿主一次失败就放弃，机器停在锁屏。几百毫秒后系统切回 Winlogon 就能
+// 成功，所以对 Unavailable 做有界重试。
+//
+// 只重试 Unavailable：WrongPassword 重试会撞账户锁定策略；Failed 包含「结果未知（链路
+// 中断，口令可能已经打进去了）」，重试可能重复注入。次数有界（kAutoUnlockMaxAttempts）。
+constexpr int kAutoUnlockMaxAttempts = 3;
+constexpr int kAutoUnlockRetryDelayMs = 400;
+inline bool ShouldRetryAutoUnlock(UnlockResult result, int attempt) noexcept {
+  return result == UnlockResult::Unavailable && attempt >= 1 &&
+         attempt < kAutoUnlockMaxAttempts;
+}
+
 // 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。
 //
 // 为什么开关就是「服务跑没跑」：用户要管的是这件事——服务停着，命名管道上根本没人接，

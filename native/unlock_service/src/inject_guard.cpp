@@ -104,6 +104,13 @@ const char* InjectRefusalMessage(InjectRefusal refusal) noexcept {
   return "注入被拒绝（未知原因）";
 }
 
+bool ShouldRetrySendInput(unsigned long win32_error, int attempt) noexcept {
+  if (win32_error != kWin32AccessDenied) {
+    return false;
+  }
+  return attempt >= 1 && attempt < kSendInputMaxAttempts;
+}
+
 std::vector<UnlockStep> PlanUnlockSteps() {
   return {UnlockStep::Activate, UnlockStep::Wake, UnlockStep::Type, UnlockStep::Submit};
 }
