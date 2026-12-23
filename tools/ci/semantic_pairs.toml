@@ -438,7 +438,7 @@ semantics = "主控端直连被控端的默认端口"
 truth = "dart"
 why = "同上：7812 是产品默认值，Android 主控端缺省是镜像（Kotlin 内部两处也必须同值）"
 dart = { file = "apps/desktop_ui/lib/src/controlled/listen_port.dart", kind = "const", symbol = "kListenPortDefault" }
-kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt", kind = "const", symbol = "DEFAULT_DIRECT_PORT" }
+kotlin = { file = "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConstants.kt", kind = "const", symbol = "DEFAULT_DIRECT_PORT" }
 
 # ---------------------------------------------------------------------------
 # 超时常量/心跳：protocol.toml heartbeat_ms → Dart 生成物；Android 被控注册的心跳间隔

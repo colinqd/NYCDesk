@@ -532,7 +532,7 @@ count = 2
 must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
 
 [[authgate.evidence]]
-path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt"
+path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConnect.kt"
 must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
 
 [[authgate.evidence]]

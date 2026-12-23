@@ -10,4 +10,6 @@
 # 之后每批顺手删 10 条（先删 MainActivity 里搬函数就会消失的 LongMethod/ComplexCondition）。
 # NYCD-312：ViewportModeTest 改用 Assert.* 之后，`import ...assertNotNull` 的 UnusedImports
 # 条目失效，删条目 → 283 - 1 = 282。
-282
+# NYCD-371：MainActivity 拆分后 27 条 MainActivity 存量告警（LongMethod/Cyclomatic/ComplexCondition/
+# LongParameterList/SwallowedException/UnusedImports）随搬移 + @Suppress 消失，删条目 → 282 - 27 = 255。
+255

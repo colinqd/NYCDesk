@@ -42,6 +42,10 @@ import java.util.concurrent.atomic.*
  *   - 连接失败如实写入 errorText，不显示假的"已连接"；
  *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
  *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
+ *
+ * 本文件只留状态字段、生命周期、事件接线与 `isXxxInitialized` 转发；按内聚拆出的扩展函数在
+ * 同包的 `MainActivity*.kt`（Camera / ClipboardFiles / Connect / Dialogs / Dock / Input / Pages /
+ * Session / Settings / Video / Constants）。
  */
 class MainActivity : Activity() {
     // 角色与连接方式：界面只改这两个值，摆什么由 ConnectScreen.plan() 决定。
