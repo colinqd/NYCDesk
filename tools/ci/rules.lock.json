@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "302b94e2b2a8c6d4",
-          "value": 29732,
-          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
+          "digest": "b1327221500acd8a",
+          "value": 29763,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "abs_headroom": {
-          "digest": "96061e92f58e4bdc",
-          "value": 73,
-          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
+          "digest": "785f3ec7eb32f30b",
+          "value": 22,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "421b0fb0183975bd",
-          "value": 29659,
-          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
+          "digest": "78777f26dd4eee0a",
+          "value": 29741,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "files": {
-          "digest": "e401f2bd399f3456",
-          "value": 1388,
-          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
+          "digest": "01d77b0b1bd2fecc",
+          "value": 1391,
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bb38d7540fedd9a4",
-          "value": "69c9f50982eed4ce4fc5929e2312dcb12cebeedb55cb0e7cea60c830e82d3c05",
-          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
+          "digest": "d20ec57b544a68af",
+          "value": "58b5bdedc52ddcc19e5a79aff2e29a8fcc5d0b8185b6cb5830f0ff3488d96c76",
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e5173c4c2ee5944f",
-          "value": 1982149,
-          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
+          "digest": "f7738be25747ef41",
+          "value": 1984200,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

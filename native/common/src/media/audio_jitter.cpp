@@ -22,6 +22,11 @@ std::uint16_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uin
   }
   return static_cast<std::uint16_t>(ms > 65535u ? 65535u : ms);
 }
+
+// 饱和加法：对端可控的 gap 可能极大，计数回绕会让诊断看起来「没补过静音」。
+std::uint64_t SaturatingAdd(std::uint64_t a, std::uint64_t b) {
+  return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
 }  // namespace
 
 AudioJitterBuffer::AudioJitterBuffer(std::uint32_t sample_rate, std::uint32_t target_ms,
@@ -80,16 +85,25 @@ bool AudioJitterBuffer::Push(std::uint64_t seq, const std::int16_t* samples, std
   }
   if (frame_seq > expected_) {
     const std::uint64_t gap = static_cast<std::uint64_t>(frame_seq - expected_);
-    if (buffered_ms_locked() < min_ms_) {
+    const std::uint16_t frame_ms = EffectiveMs(duration_ms, count, sample_rate_);
+    // 对端序号跳变可以任意大（frame_id 是 uint32，一帧 4e9 就能让逐帧补静音变成
+    // 数十亿次分配并一直持锁）。空洞比整个缓冲上限还长时不可能是「短暂丢包」——
+    // 直接重锚 expected_，不补静音。
+    const bool gap_exceeds_buffer = gap > static_cast<std::uint64_t>(max_ms_) / frame_ms;
+    if (!gap_exceeds_buffer && buffered_ms_locked() < min_ms_) {
       // 水位不足：缺口必须用静音补上，否则播放会提前（音调抖动）或直接欠载。
+      // 只补到 min_ms_ 水位：多补的静音只会被 drop_oldest 丢掉，还会把延迟推高。
       std::vector<std::int16_t> silence(count, 0);
-      for (std::uint64_t filled = 0; filled < gap; ++filled) {
-        append_locked(silence.data(), silence.size(), EffectiveMs(duration_ms, count, sample_rate_));
+      std::uint64_t filled = 0;
+      while (filled < gap && buffered_ms_locked() < min_ms_) {
+        append_locked(silence.data(), silence.size(), frame_ms);
         ++stats_.gap_silence_frames;
+        ++filled;
       }
-      stats_.silence_samples += gap * count;
+      stats_.silence_samples = SaturatingAdd(stats_.silence_samples, filled * count);
+      stats_.gaps_skipped += gap - filled;
     } else {
-      // 水位还够：直接跳过缺口，不为一个几十毫秒的洞再插一段静音。
+      // 水位还够（或空洞超过缓冲上限）：直接跳过缺口，不为一个几十毫秒的洞再插一段静音。
       stats_.gaps_skipped += gap;
     }
   }
@@ -110,7 +124,7 @@ std::size_t AudioJitterBuffer::Pull(std::int16_t* out, std::size_t frames) {
     // 而"少写"会让引擎产生一次真实的欠载噪声。
     if (buffered_ms_locked() < target_ms_ || queue_.empty()) {
       std::memset(out, 0, frames * sizeof(std::int16_t));
-      stats_.silence_samples += frames;
+      stats_.silence_samples = SaturatingAdd(stats_.silence_samples, frames);
       stats_.jitter_ms = buffered_ms_locked();
       return 0;
     }
@@ -131,7 +145,7 @@ std::size_t AudioJitterBuffer::Pull(std::int16_t* out, std::size_t frames) {
   if (written < frames) {
     // 欠载：这一块剩下的补静音，但**不把下一帧提前**（它还没到就是还没到）。
     std::memset(out + written, 0, (frames - written) * sizeof(std::int16_t));
-    stats_.silence_samples += frames - written;
+    stats_.silence_samples = SaturatingAdd(stats_.silence_samples, frames - written);
   }
   stats_.jitter_ms = buffered_ms_locked();
   return written;
