@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "99a7fd42e28a67a1",
-          "value": 29579,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "c97306c2fb77379e",
+          "value": 29655,
+          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
         },
         "abs_headroom": {
-          "digest": "4a30a219a9d7663f",
-          "value": 449,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "9512d95d00d61bde",
+          "value": 254,
+          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "7ec45b8c00b2898b",
-          "value": 29130,
-          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
+          "digest": "cf0997450b0ab0ff",
+          "value": 29401,
+          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
         },
         "files": {
           "digest": "e401f2bd399f3456",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c8068ed51b4f5a83",
-          "value": "a132b1b2794b3112a650cd904902b5bd17762e43b39d268bf04e13d97673918c",
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "bd1a8ed2f5f5236d",
+          "value": "892937b9f2516bc3139849805f8c0416e3d45d444bb8e01d1d04117a5b472876",
+          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "21e7d14cfe951e97",
-          "value": 1971901,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "8586a2a7c99d5ddd",
+          "value": 1977019,
+          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

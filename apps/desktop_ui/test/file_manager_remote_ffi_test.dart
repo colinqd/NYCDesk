@@ -12,6 +12,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/messages_gen.dart' as gen;
 import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/remote_files_ffi.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_manager_ffi.dart' as ffi;
 
@@ -181,6 +182,55 @@ void main() {
     // 超时之后那条待匹配必须被收掉，否则下一轮的应答会被它吃掉。
     expect(await files.list('.').then<Object?>((_) => null, onError: (_) => null), isNull);
     expect(channel.calls.length, 2);
+  });
+
+  test('超时请求的迟到应答不许认领下一个同形请求（D-13）', () async {
+    // A 超时（50ms），没有应答。
+    await expectLater(files.list('A'), throwsA(isA<FileOpError>()));
+    // B 登记并发出。
+    final Future<FileListing> listingB = files.list('B');
+    // 旧应答 A 迟到：必须被墓碑吃掉，不能当成 B 的结果。
+    channel.emit(listReply(
+        path: 'A', entries: <gen.FileEntry>[const gen.FileEntry(name: 'from-a')]));
+    await Future<void>.delayed(Duration.zero);
+    // B 自己的应答到达。
+    channel.emit(listReply(
+        path: 'B', entries: <gen.FileEntry>[const gen.FileEntry(name: 'from-b')]));
+    final FileListing listing = await listingB;
+    expect(listing.path, 'B');
+    expect(listing.items.single.name, 'from-b');
+  });
+
+  test('动作应答按类型匹配：别的动作应答不许认领当前动作（D-13）', () async {
+    final Future<void> renaming = files.rename('a.txt', 'b.txt');
+    channel.emit(ffi.FfiFileOpEvent(
+      ffi.FileOpKind.mkdir,
+      const gen.FileMkdir(path: 'x', reply: true, ok: true),
+    ));
+    await Future<void>.delayed(Duration.zero);
+    bool settled = false;
+    unawaited(renaming.then((_) => settled = true));
+    await Future<void>.delayed(Duration.zero);
+    expect(settled, isFalse, reason: 'mkdir 的应答不能被 rename 认领');
+
+    channel.emit(ffi.FfiFileOpEvent(
+      ffi.FileOpKind.rename,
+      const gen.FileRename(path: 'a.txt', name: 'b.txt', reply: true, ok: true),
+    ));
+    await renaming;
+  });
+
+  test('dispose 立刻结算挂起的请求，不让调用方等到超时（D-13）', () async {
+    final Future<FileListing> pending = files.list('.');
+    files.dispose();
+    await expectLater(
+      pending,
+      throwsA(isA<FileOpError>().having(
+        (FileOpError error) => error.message,
+        'message',
+        contains('文件通道已关闭'),
+      )),
+    );
   });
 
   test('删除：目录带 recursive，文件不带', () async {

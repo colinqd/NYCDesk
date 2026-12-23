@@ -58,6 +58,8 @@ Future<void> pumpSessionShellPage(
   CameraGateway? cameraGateway,
   MediaLanes? media,
   FileManagerWindowLauncher? fileManagerLauncher,
+  AudioChannel? audioChannel,
+  HostAudioChannel? hostAudioChannel,
   int pumps = 1,
   bool openDesktop = true,
   bool enterCapture = true,
@@ -78,6 +80,8 @@ Future<void> pumpSessionShellPage(
       cameraGateway: cameraGateway,
       fileManagerLauncher: fileManagerLauncher,
       media: media ?? MediaLanes(),
+      audioChannel: audioChannel,
+      hostAudioChannel: hostAudioChannel,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {

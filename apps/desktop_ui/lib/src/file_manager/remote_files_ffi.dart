@@ -59,6 +59,11 @@ class FfiRemoteFiles implements RemoteFilesBinding {
   String get rootLabel => _rootLabel;
 
   final List<_Pending> _pending = <_Pending>[];
+
+  /// 已超时请求的墓碑：原生按「发一条、回一条」顺序投递，超时那条的迟到应答
+  /// 一定先于任何新请求的应答到达。不先丢掉它，新请求会把旧结果当成自己的（D-13）。
+  final List<_Pending> _stale = <_Pending>[];
+
   StreamSubscription<FfiFileOpEvent>? _subscription;
 
   void _ensureListening() {
@@ -66,14 +71,22 @@ class FfiRemoteFiles implements RemoteFilesBinding {
   }
 
   void _dispatch(FfiFileOpEvent event) {
-    for (final _Pending pending in _pending.toList()) {
-      if (!pending.match(event)) {
-        continue;
+    for (int index = 0; index < _stale.length; index++) {
+      if (_stale[index].match(event)) {
+        _stale.removeAt(index);
+        return;
       }
-      _pending.remove(pending);
-      pending.settle(event);
+    }
+    if (_pending.isEmpty) {
       return;
     }
+    // 严格 FIFO：只认队首，且类型/动作必须对得上；对不上说明是更早的陈旧事件。
+    final _Pending head = _pending.first;
+    if (!head.match(event)) {
+      return;
+    }
+    _pending.removeAt(0);
+    head.settle(event);
   }
 
   /// 登记一个「等下一条满足条件的事件」，然后才让调用方发请求。
@@ -90,6 +103,10 @@ class FfiRemoteFiles implements RemoteFilesBinding {
         return;
       }
       _pending.remove(pending);
+      _stale.add(pending);
+      if (_stale.length > 16) {
+        _stale.removeAt(0);
+      }
       pending.completer.completeError(
         const FileOpError('被控端没有回应（可能已断线）：刷新一下再试'),
       );
@@ -120,6 +137,7 @@ class FfiRemoteFiles implements RemoteFilesBinding {
     final int code = channel.list(path.isEmpty ? '.' : path, pageToken: pageToken);
     if (code != 0) {
       _pending.remove(pending);
+      pending.timer?.cancel();
       throw FileOpError(_ffiErrorText(code));
     }
     final FileList reply = await _awaitMessage<FileList>(pending);
@@ -150,10 +168,11 @@ class FfiRemoteFiles implements RemoteFilesBinding {
   /// 被控端上的一个动作（请求 + 一条应答）。
   Future<void> _action({
     required String what,
+    required ffi.FileOpKind kind,
     required int Function() send,
   }) async {
     final _Pending pending = _expect(
-      (FfiFileOpEvent event) => _replyOf(event) != null,
+      (FfiFileOpEvent event) => event.kind == kind && _replyOf(event) != null,
       actionTimeout,
     );
     final int code = send();
@@ -209,20 +228,29 @@ class FfiRemoteFiles implements RemoteFilesBinding {
   }
 
   Future<void> makeDirectory(String path) =>
-      _action(what: '新建', send: () => channel.mkdir(path));
+      _action(what: '新建', kind: ffi.FileOpKind.mkdir, send: () => channel.mkdir(path));
 
-  Future<void> remove(String path, {required bool recursive}) =>
-      _action(what: '删除', send: () => channel.delete(path, recursive: recursive));
+  Future<void> remove(String path, {required bool recursive}) => _action(
+      what: '删除',
+      kind: ffi.FileOpKind.delete,
+      send: () => channel.delete(path, recursive: recursive));
 
   Future<void> rename(String path, String name) =>
-      _action(what: '改名', send: () => channel.rename(path, name));
+      _action(what: '改名', kind: ffi.FileOpKind.rename, send: () => channel.rename(path, name));
 
   Future<void> move(String from, String to) =>
-      _action(what: '移动', send: () => channel.move(from, to));
+      _action(what: '移动', kind: ffi.FileOpKind.move, send: () => channel.move(from, to));
 
   void dispose() {
     _subscription?.cancel();
     _subscription = null;
+    // 关窗/断线时把挂起的 await 立刻结算掉，不让调用方等到 5–30 秒超时（D-13）。
+    const FileOpError closed = FileOpError('文件通道已关闭');
+    for (final _Pending pending in <_Pending>[..._pending, ..._stale]) {
+      pending.fail(closed);
+    }
+    _pending.clear();
+    _stale.clear();
   }
 }
 
@@ -296,12 +324,14 @@ class FfiRemoteFileOps implements FileSideOps {
         ? name
         : '$directory/$name';
     final _Pending pending = files._expect(
-      (FfiFileOpEvent event) => event.message is FileStat,
+      (FfiFileOpEvent event) =>
+          event.kind == ffi.FileOpKind.stat && event.message is FileStat,
       files.actionTimeout,
     );
     final int code = files.channel.stat(<String>[path]);
     if (code != 0) {
       files._pending.remove(pending);
+      pending.timer?.cancel();
       throw FileOpError(_ffiErrorText(code));
     }
     final FileStat reply = await files._awaitMessage<FileStat>(pending);

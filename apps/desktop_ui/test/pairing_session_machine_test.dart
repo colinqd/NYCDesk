@@ -300,4 +300,101 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(controller.phase, PairingPhase.connected, reason: '退避醒来也不许把终态改回去');
   });
+
+  // D-02：取消/重试后旧 pair() 仍在途时，新提交不许被判 discarded 直接 return ——
+  // 那会让 phase 永久停在 connecting（界面没有超时兜底，只能再点一次取消）。
+  testWidgets('取消后旧调用仍在途：新提交等它收尾后真的发起并收敛（D-02）',
+      (WidgetTester tester) async {
+    final Completer<PairingResult> oldCall = Completer<PairingResult>();
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () => oldCall.future,
+      () async => PairingSuccess(_summary()),
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(() {
+      controller.dispose();
+      if (!oldCall.isCompleted) {
+        oldCall.complete(const PairingTimeout());
+      }
+    });
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await tester.pump();
+    expect(controller.phase, PairingPhase.connecting);
+    expect(gateway.signalingRequests.length, 1);
+
+    // 本端超时后进入 failed + 后台重试；用户点取消。
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.failed);
+    controller.cancel();
+    await tester.pump();
+    expect(controller.phase, PairingPhase.idle);
+
+    // 再点连接：旧调用还在途，新的一轮必须等它收尾，而不是被判 discarded 卡在 connecting。
+    unawaited(controller.submitViaSignaling(_request()));
+    await tester.pump();
+    expect(controller.phase, PairingPhase.connecting);
+    expect(gateway.signalingRequests.length, 1, reason: '旧调用未收尾前不许并存第二条腿');
+
+    oldCall.complete(const PairingTimeout());
+    final bool reached = await _pumpUntil(tester, () => controller.phase == PairingPhase.connected);
+    expect(reached, isTrue, reason: '旧调用收尾后新轮必须真的发起并连上');
+    expect(gateway.signalingRequests.length, 2);
+  });
+
+  testWidgets('retry() 在旧调用仍在途时同样等它收尾（D-02）', (WidgetTester tester) async {
+    final Completer<PairingResult> oldCall = Completer<PairingResult>();
+    final _LivePairingGateway gateway = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () => oldCall.future,
+      () async => PairingSuccess(_summary()),
+    ]);
+    final PairingController controller = _controller(gateway);
+    addTearDown(() {
+      controller.dispose();
+      if (!oldCall.isCompleted) {
+        oldCall.complete(const PairingTimeout());
+      }
+    });
+
+    unawaited(controller.submitViaSignaling(_request()));
+    await _pumpUntil(tester, () => controller.phase == PairingPhase.failed);
+    expect(controller.retrying, isTrue);
+
+    unawaited(controller.retry());
+    await tester.pump();
+    expect(controller.phase, PairingPhase.connecting);
+    expect(gateway.signalingRequests.length, 1);
+
+    oldCall.complete(const PairingTimeout());
+    final bool reached = await _pumpUntil(tester, () => controller.phase == PairingPhase.connected);
+    expect(reached, isTrue);
+    expect(gateway.signalingRequests.length, 2);
+  });
+
+  // D-07：网关同步抛错或 future 以非超时异常失败时，异常不许穿透到 unawaited 调用方
+  // 把 phase 留在 connecting；必须收敛到 failed 并带出原因。
+  testWidgets('网关同步抛错/异步失败：phase 收敛到 failed 并带原因（D-07）',
+      (WidgetTester tester) async {
+    final _LivePairingGateway syncThrow = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () => throw StateError('通道未建立'),
+    ]);
+    final PairingController a = _controller(syncThrow);
+    addTearDown(a.dispose);
+    unawaited(a.submitViaSignaling(_request()));
+    await tester.pump();
+    await tester.pump();
+    expect(a.phase, PairingPhase.failed);
+    expect(a.errorDetail, contains('通道未建立'));
+    expect(a.retrying, isFalse);
+
+    final _LivePairingGateway asyncFail = _LivePairingGateway(<Future<PairingResult> Function()>[
+      () async => throw StateError('异步炸了'),
+    ]);
+    final PairingController b = _controller(asyncFail);
+    addTearDown(b.dispose);
+    unawaited(b.submitViaSignaling(_request()));
+    await tester.pump();
+    await tester.pump();
+    expect(b.phase, PairingPhase.failed);
+    expect(b.errorDetail, contains('异步炸了'));
+  });
 }

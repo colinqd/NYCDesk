@@ -126,7 +126,8 @@ class PairingController extends ChangeNotifier {
   ///
   /// 为什么需要这个开关：SRP 只在 host 用 `--require-code` 启用时才该发起，而
   /// `client_runner.cpp:601` 判的是「srp_code 非空」，空串才是正解。但手动输入路径
-  /// 必须强制 6 位数字（防误触发起必然失败的空码连接），两者语义冲突。
+  /// 必须强制合法配对码（6–64 位，见 [normalizePairCode]；防误触发起必然失败的空码连接），
+  /// 两者语义冲突。
   /// 折中：校验规则默认不变；仅 `NYCDESK_AUTOCONNECT` 未给 code 时由
   /// [allowEmptyCode] 打开豁免，用户手动清空配对码仍然报错。
   bool _allowEmptyCode = false;
@@ -504,7 +505,16 @@ class PairingController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      if (_settled || outcome.isDiscarded) {
+      if (_settled) {
+        return;
+      }
+      if (outcome.isDiscarded) {
+        // 同代里的 discarded 只剩「网关判取消」这一种（generation 变化与 settled 已在上面
+        // 处理）：不能停在 connecting，按失败收敛，让界面给出可重试的结局。
+        _recordFailure(_AttemptOutcome.failure(
+            PairingFailure(ProtocolErrorCode.internal.wire, detail: '连接被取消')));
+        _retryAttempt = 0;
+        notifyListeners();
         return;
       }
       _recordFailure(outcome);
@@ -567,13 +577,27 @@ class PairingController extends ChangeNotifier {
 
   Future<_AttemptOutcome> _attemptOnce(int generation, PairingGateway selected,
       PairingRequest request, SignalingPairingRequest? signaling) async {
-    if (_inflight != null) {
-      // 已经有一轮在跑（用户重复点击 / 后台重试撞上仍然活着的上一次调用）：
-      // 入口作废，不产生第二条腿。
-      return const _AttemptOutcome.discarded();
+    // 上一轮的原生调用可能还活着（本端超时只是"我不等了"）：等它收尾再发起这一轮，
+    // 而不是把新的一轮直接判 discarded —— 那会让 phase 永久停在 connecting（D-02）。
+    while (_inflight != null) {
+      final Completer<void>? done = _inflightDone;
+      if (done == null) {
+        return const _AttemptOutcome.discarded();
+      }
+      await done.future;
+      if (generation != _generation || _settled) {
+        return const _AttemptOutcome.discarded();
+      }
     }
-    final Future<PairingResult> call =
-        signaling == null ? selected.pair(request) : selected.pairViaSignaling(signaling);
+    final Future<PairingResult> call;
+    try {
+      call = signaling == null ? selected.pair(request) : selected.pairViaSignaling(signaling);
+    } on Object catch (error) {
+      // 网关同步抛错（状态错误/通道错误）：转成失败结论，不让异常穿透到 unawaited
+      // 调用方把 phase 留在 connecting（D-07）。
+      return _AttemptOutcome.failure(
+          PairingFailure(ProtocolErrorCode.internal.wire, detail: '配对调用失败：$error'));
+    }
     _beginInflight(call);
     try {
       final PairingResult result = await call.timeout(timeout);
@@ -597,7 +621,9 @@ class PairingController extends ChangeNotifier {
         case PairingTimeout():
           return const _AttemptOutcome.timedOut();
         case PairingCancelled():
-          return const _AttemptOutcome.discarded();
+          // 同代里网关主动判取消（原生侧断开/取消）：不能停在 connecting。
+          return _AttemptOutcome.failure(
+              PairingFailure(ProtocolErrorCode.internal.wire, detail: '连接被取消'));
       }
     } on TimeoutException {
       // 超时只是**本端这一轮**的结论，不是"连不上"：原生会话线程可能还在建链，
@@ -614,6 +640,10 @@ class PairingController extends ChangeNotifier {
         }
       }, onError: (Object _) {}));
       return const _AttemptOutcome.timedOut();
+    } on Object catch (error) {
+      // 网关 future 以非超时异常失败：同样转成失败结论，让 phase 收敛到 failed（D-07）。
+      return _AttemptOutcome.failure(
+          PairingFailure(ProtocolErrorCode.internal.wire, detail: '配对调用失败：$error'));
     }
   }
 
@@ -621,10 +651,8 @@ class PairingController extends ChangeNotifier {
   void _beginInflight(Future<PairingResult> call) {
     _inflight = call;
     _inflightDone = Completer<void>();
-    void release(PairingResult _) {}
     unawaited(call.then((PairingResult _) => _endInflight(call),
         onError: (Object _, StackTrace __) => _endInflight(call)));
-    release(const PairingCancelled());
   }
 
   void _endInflight(Future<PairingResult> call) {

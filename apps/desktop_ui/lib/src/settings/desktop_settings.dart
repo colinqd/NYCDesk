@@ -11,6 +11,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../connect/connect_string.dart' show isValidPairCode, normalizePairCode;
 import '../connect/link_mode.dart' show LinkMode;
 import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefault;
 
@@ -227,7 +228,7 @@ class ControlledSettings {
   // 字段 —— 留一个永远为真的布尔值，只会让下一个人以为"这里还能关"。
   // 旧设置文件里的 `allow_remote_*` 键读的时候被忽略（未知键一律不读），下次保存自然消失。
 
-  /// 配对码：空 = 每次启动由本机生成（默认）；非空 = 用这一个，方便"固定码"场景。
+  /// 配对码：空 = 没有设定（不允许开启监听）；非空 = 用这一个，规则见 [normalizePairCode]。
   ///
   /// 码不是秘密，但它是**进门凭证**：所以只存在本机设置里，不写日志、不进报告。
   final String pairCode;
@@ -270,10 +271,10 @@ class ControlledSettings {
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
       listenPort: port is int && isValidListenPort(port) ? port : defaults.listenPort,
-      // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
-      // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
-      pairCode: pairCode is String && RegExp(r'^[0-9]{6}$').hasMatch(pairCode)
-          ? pairCode
+      // 合法口径只有一份（[normalizePairCode]）：界面按示例保存的 `A1B2-C3D4` 与宿主
+      // `--require-code` 都收，这里不许再按旧的 `^[0-9]{6}$` 把它静默丢掉。
+      pairCode: pairCode is String && isValidPairCode(pairCode)
+          ? normalizePairCode(pairCode)
           : defaults.pairCode,
       // 只认候选值：界面给的是固定档位，手改文件塞进来的怪值不该变成宿主的未知参数。
       maxWidth: maxWidth is int && kAllowedMaxWidths.contains(maxWidth)
@@ -290,11 +291,14 @@ class ControlledSettings {
       other is ControlledSettings &&
       other.capture == capture &&
       other.fps == fps &&
-      other.listenPort == listenPort;
+      other.listenPort == listenPort &&
+      other.pairCode == pairCode &&
+      other.maxWidth == maxWidth &&
+      other.bitrateKbps == bitrateKbps;
 
   @override
   int get hashCode =>
-      Object.hash(capture, fps, listenPort);
+      Object.hash(capture, fps, listenPort, pairCode, maxWidth, bitrateKbps);
 }
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
