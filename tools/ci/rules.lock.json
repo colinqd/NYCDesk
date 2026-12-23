@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5b17ff72cdeff13d",
-          "value": 29308,
-          "why": "NYCD-345 Android 重连修复：新增单测并抽出公共夹具后刷新 dup 基线（dup 29010/1953874，cap 29308，headroom 298）"
+          "digest": "19da1493f901936e",
+          "value": 29341,
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "abs_headroom": {
-          "digest": "76ebdb6d45c61ca1",
-          "value": 298,
-          "why": "NYCD-345 Android 重连修复：新增单测并抽出公共夹具后刷新 dup 基线（dup 29010/1953874，cap 29308，headroom 298）"
+          "digest": "1c49f22f6de9bd15",
+          "value": 413,
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bf630dafd3469266",
-          "value": 29010,
-          "why": "NYCD-344: auto_unlock 桌面切换竞态修复（helper 重绑/重试 + 宿主 Unavailable 有界重试）后刷新 dup 基线"
+          "digest": "24beb07f79d2eeb6",
+          "value": 28928,
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "files": {
-          "digest": "479f16c2905bae7b",
-          "value": 1382,
-          "why": "NYCD-345 Android 重连修复：新增单测并抽出公共夹具后刷新 dup 基线（dup 29010/1953874，cap 29308，headroom 298）"
+          "digest": "a73531f89e6bcbc2",
+          "value": 1384,
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f113458e91ba6c75",
-          "value": "73b620183278881572e341b15718ffecfea0f2603a00009c2827ee74e46c5fca",
-          "why": "NYCD-345 Android 重连修复：新增单测并抽出公共夹具后刷新 dup 基线（dup 29010/1953874，cap 29308，headroom 298）"
+          "digest": "035465c069b64ea2",
+          "value": "f1331222e050a3cc33d66213bdc662627c62ec66c5a48df9c8752bb8556bb1a8",
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b76b71193bf9caf4",
-          "value": 1953874,
-          "why": "NYCD-345 Android 重连修复：新增单测并抽出公共夹具后刷新 dup 基线（dup 29010/1953874，cap 29308，headroom 298）"
+          "digest": "19bed71bee28958d",
+          "value": 1956071,
+          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

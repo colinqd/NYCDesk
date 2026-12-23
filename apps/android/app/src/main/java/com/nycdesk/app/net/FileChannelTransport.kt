@@ -51,15 +51,23 @@ class FileChannelTransport(
     /**
      * 拨号参数。收成一个对象而不是九个构造参数：九个参数里任意两个相邻的 String
      * （host / token / pin）传反了编译器一句话都不说，而表现是"文件通道连不上"。
+     *
+     * [pinHex] 必须非空：文件通道协议上只有一次性令牌，**没有任何宿主身份证明**（见
+     * [TlsDial] 的说明）。空 pin 的会话（[SessionTransport.Mode.TlsUnpinned]）在选路时就被
+     * [pinnedFileChannelPin] 拦下、退回会话内文件族；这里再用构造期检查兜底，让"没 pin 的
+     * 文件通道"在类型上就建不出来。
      */
     data class Config(
         val host: String,
         val port: Int,
         val token: String,
-        val pinHex: String?,
-        val pairingCode: String?,
+        val pinHex: String,
         val timeoutMs: Int = 6_000,
-    )
+    ) {
+        init {
+            require(pinHex.isNotBlank()) { "文件通道需要钉住宿主证书的 pin，空 pin 会话不拨这条通道" }
+        }
+    }
 
     /** 三条出口。默认全空 = 只连不通知（诊断用）。 */
     data class Callbacks(
@@ -361,25 +369,19 @@ private object FrameIo {
 }
 
 /**
- * 文件通道的 TLS 包装。
+ * 文件通道的 TLS 包装：**只接受 pin 钉住的宿主证书**。
  *
- * 为什么与会话通道共用同一套判据（pin 优先、没 pin 有码则交给 SRP、两者都空才明文）：
- * 两条连接承载的是同一场会话的内容，身份口径不一致就等于"文件那条链路上对端可以是别人"。
+ * 为什么这里没有「没 pin 交给 SRP / 明文」两条路：会话通道在 [SessionTransport.Mode.TlsUnpinned]
+ * 下靠 SRP-6a 认宿主，但文件通道协议只有一次性令牌（`file_channel_hello` / `file_channel_ready`
+ * 没有任何宿主身份证明）。空 pin 的 TLS 只加密不认证 —— 接受任意证书等于允许主动 MITM 终结
+ * 加密后转发令牌。所以未钉住宿主的会话不拨这条连接，退回已被 SRP 认证的会话内文件族：
+ * 选路由 [pinnedFileChannelPin] 把关，[FileChannelTransport.Config] 的构造期再兜底要求 pin 非空。
+ *
  * 被控端只接受 TLS 1.3，这里也只开 1.3 —— 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
  */
 private object TlsDial {
     fun wrap(raw: Socket, config: FileChannelTransport.Config): Socket {
-        val pin = config.pinHex?.trim()?.takeIf { it.isNotEmpty() }
-        val srp = config.pairingCode?.trim()?.takeIf { it.isNotEmpty() }
-        if (pin == null && srp == null) {
-            // 与 SessionClient 同一条判据：没 pin 也没码只剩单测与联调模式。
-            return raw
-        }
-        val trust = if (pin != null) {
-            TlsPin.pinOnlyTrustManagers(pin)
-        } else {
-            TlsPin.tofuTrustManagers(config.host, null) { }
-        }
+        val trust = TlsPin.pinOnlyTrustManagers(config.pinHex)
         val context = SSLContext.getInstance("TLS").apply { init(null, trust, null) }
         val ssl = context.socketFactory.createSocket(raw, config.host, config.port, true) as SSLSocket
         try {
@@ -392,4 +394,19 @@ private object TlsDial {
             throw e
         }
     }
+}
+
+/**
+ * 文件通道选路：只有宿主证书被 pin 钉住的会话才允许拨这条连接，返回归一化后的 pin。
+ *
+ * 空 pin（[SessionTransport.Mode.TlsUnpinned]，身份只由配对码 SRP 认）或格式非法的 pin
+ * 一律返回 null —— 调用方（MainActivity）据此禁用独立文件通道、退回已被 SRP 认证的
+ * 会话内文件族。为什么不在空 pin 下走 `tofuTrustManagers`：那等于接受任意证书，
+ * 而这条通道协议上只有一次性令牌、没有宿主身份证明，主动 MITM 就能拿走令牌。
+ */
+internal fun pinnedFileChannelPin(pinHex: String?): String? = try {
+    val trimmed = pinHex?.trim().orEmpty()
+    if (trimmed.isEmpty()) null else TlsPin.normalizePin(trimmed)
+} catch (_: IllegalArgumentException) {
+    null
 }

@@ -102,6 +102,7 @@ import com.nycdesk.app.files.ClipboardStatusText
 import com.nycdesk.app.net.ClipboardChannel
 import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.FileChannelTransport
+import com.nycdesk.app.net.pinnedFileChannelPin
 import com.nycdesk.app.net.FileTransferController
 import com.nycdesk.app.net.FileTransferSnapshot
 import com.nycdesk.app.net.FileTransferText
@@ -7893,13 +7894,23 @@ class MainActivity : Activity() {
         controller: FileTransferController,
     ) {
         val dial = client.fileChannelDial()
+        val pin = pinnedFileChannelPin(dial.pinHex)
+        if (pin == null) {
+            // 空 pin 的会话（TlsUnpinned，身份只由配对码 SRP 认）没有可钉住的宿主证书；
+            // 文件通道协议上只有一次性令牌、没有宿主身份证明，拨过去就是只加密不认证宿主。
+            // 不拨这条连接，继续用会话内文件族（那条连接已被 SRP 认证）。
+            Log.i(TAG, "file_channel skipped reason=host_not_pinned")
+            runOnUiThread {
+                filePane.renderFileChannel("空 pin 会话不认证宿主，独立文件通道已禁用（已走会话通道）")
+            }
+            return
+        }
         val transport = FileChannelTransport(
             config = FileChannelTransport.Config(
                 host = dial.host,
                 port = announce.port,
                 token = announce.token,
-                pinHex = dial.pinHex,
-                pairingCode = dial.pairingCode,
+                pinHex = pin,
             ),
             callbacks = FileChannelTransport.Callbacks(
                 onInbound = { message -> controller.onFileInbound(message) },

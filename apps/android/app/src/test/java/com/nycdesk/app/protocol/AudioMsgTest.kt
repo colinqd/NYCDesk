@@ -61,6 +61,29 @@ class AudioMsgTest {
     }
 
     @Test
+    fun `audio_state 构造器恒写出四个数值字段，denied 不带 audio_id`() {
+        val denied = Json.parse(
+            AudioMsg.state(AudioMsg.STATE_DENIED, errorCode = AudioMsg.ERROR_DENIED, message = "m"),
+        ) as Map<*, *>
+        assertEquals("Denied", denied["state"])
+        assertFalse("空串字段必须省略（audio_id 不是判别键）", denied.containsKey("audio_id"))
+        assertEquals(48000L, denied["sample_rate"])
+        assertEquals(1L, denied["channels"])
+        assertEquals(128L, denied["kbps"])
+        assertEquals(21L, denied["frame_ms"])
+        assertFalse("不许带 camera_state 的 width/height", denied.containsKey("width"))
+        assertNotNull("产出必须被自家判别器认出（与 native 同判据）", AudioMsg.parseState(Json.stringify(denied)))
+
+        val stopped = Json.parse(AudioMsg.state(AudioMsg.STATE_STOPPED, audioId = "default")) as Map<*, *>
+        assertEquals("Stopped", stopped["state"])
+        assertEquals("default", stopped["audio_id"])
+        assertEquals(48000L, stopped["sample_rate"])
+        assertEquals(21L, stopped["frame_ms"])
+        assertFalse("空 error_code/message 不许写出", stopped.containsKey("error_code"))
+        assertFalse("空 message 不许写出", stopped.containsKey("message"))
+    }
+
+    @Test
     fun `audio_state 的判别键是 sample_rate，denied 没有 audio_id 也能认`() {
         val state = AudioMsg.parseState(
             """{"state":"Denied","error_code":"AUDIO_DENIED","message":"microphone is not allowed on this host (start with --allow-audio)","sample_rate":48000,"channels":1,"kbps":64,"frame_ms":21}""",
