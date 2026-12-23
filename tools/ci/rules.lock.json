@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b8d1e3869b04d6ce",
-          "value": 30018,
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "28d7434261b60eeb",
+          "value": 30017,
+          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
         },
         "abs_headroom": {
-          "digest": "40fb7164e459a388",
-          "value": 993,
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "c0d2d188feaa1562",
+          "value": 992,
+          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "cb5298bcf9aa13ee",
-          "value": "0d59865089465e6f64a381a9db151f8daccb26fbf6aa559029dfd0fad5eb67ab",
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "648b3ec0d82f56e8",
+          "value": "21a547b8bb687f83ea9fe0132d64461ccba3b946029c752c6498300a09e887f4",
+          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "73c44f9dc99a89ea",
-          "value": 2001171,
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "133ad91ba3f6b2fa",
+          "value": 2001145,
+          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
