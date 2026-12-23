@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fd388ac2d3518f20",
-          "value": 29148,
-          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
+          "digest": "6ea14a48ef3e5f75",
+          "value": 29149,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "abs_headroom": {
-          "digest": "fa2b7af0a811b9ac",
-          "value": 212,
-          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
+          "digest": "5092c37bcbc9f0fb",
+          "value": 421,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "07ebc98aaecd0477",
-          "value": 28936,
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "4eb7570d23b7d6da",
+          "value": 28728,
+          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
         },
         "files": {
-          "digest": "eed5fe88eedf6875",
-          "value": 1369,
-          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
+          "digest": "07e9bba1c63a7a01",
+          "value": 1370,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "446fba5061f5c48c",
-          "value": "0f278f02eeb6feb6d73ff06931892e2f729ef872cc432024cfbc143d2a840792",
-          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
+          "digest": "0fbc943787fdd4d6",
+          "value": "ac86f85e01b5664fb4b0365b89abc19c17e1ee5b1d629ddcf4b392c05012321e",
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "70211ace1324a088",
-          "value": 1943217,
-          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
+          "digest": "f8f03456eaa8a9a9",
+          "value": 1943283,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

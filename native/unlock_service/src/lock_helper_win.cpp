@@ -440,28 +440,48 @@ std::string DesktopNameOf(HDESK desktop) {
 // 远程场景下不该让用户先手动点一下。这一步必须在**能看到幕布的那个桌面**上做
 // （实测是 Default，`luma=35.3`），所以由共享助手负责；`Activate`/`Type` 在 Winlogon 上，
 // 由注入助手负责 —— 两步分属两个桌面，别混在一个进程里做。
-bool RevealCurtain() {
-  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
-  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
-  if (screen_w <= 1 || screen_h <= 1) {
+//
+// 输入序列本身与解锁助手那条路（`RevealLockScreen`）完全一样，所以只有一份实现：
+// 两边各写一遍时，改一处漏一处就会出现「同一个动作在两个助手里行为不同」。
+bool RevealCurtain(std::string* detail) { return RevealLockScreen(detail); }
+
+// 在 **Winlogon 桌面**上把登录界面推进一次 —— 直接投递到 LogonUI 的窗口句柄。
+//
+// 为什么不用全局 `SendInput`：2026-12-22 d6 在 Winlogon 上发点击 + Enter（`ret=5`）之后
+// 仍然 `spread_max=0.000000`，而那次日志里是
+// `foreground=?GetForegroundWindow 没有窗口 (win32=18)` —— **全局注入没有落点**。
+// 改成直接 `PostMessage` 到 `LogonUI Logon Window` 的句柄，不依赖前台是谁。
+//
+// 为什么需要它：真机日志里 5/5 成功都在首帧前 3–6 秒有一次 `幕布已掀 ok=1 desktop=Default`
+// （输入桌面本来就是 Default，attach 上去掀幕布 → 系统切到 Winlogon → 渲染正常）；
+// 3/3 失败都是 `幕布已掀 ok=skip`（输入桌面已经是 Winlogon，跳过掀幕布）→ 一路纯黑。
+// 所以「已经在 Winlogon」这条分支缺的不是标志位，是**那一下推进**。
+bool ClickLogonUIWindow(std::string* detail) {
+  const HWND window = FindLogonUIWindow();
+  if (window == nullptr) {
+    if (detail != nullptr) {
+      *detail = "找不到 LogonUI 窗口";
+    }
     return false;
   }
-  // 屏幕中央点一下 + 一次 Enter：两者在锁屏幕布上都是无害的「唤醒」动作。
-  INPUT inputs[5]{};
-  for (int index = 0; index < 3; ++index) {
-    inputs[index].type = INPUT_MOUSE;
-    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-    inputs[index].mi.dx = 32767;  // 屏幕中央（0..65535 归一化）
-    inputs[index].mi.dy = 32767;
+  ::SetForegroundWindow(window);
+  RECT rect{};
+  if (::GetWindowRect(window, &rect) == FALSE) {
+    if (detail != nullptr) {
+      *detail = "GetWindowRect 失败";
+    }
+    return false;
   }
-  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
-  inputs[3].type = INPUT_KEYBOARD;
-  inputs[3].ki.wVk = VK_RETURN;
-  inputs[4].type = INPUT_KEYBOARD;
-  inputs[4].ki.wVk = VK_RETURN;
-  inputs[4].ki.dwFlags = KEYEVENTF_KEYUP;
-  return ::SendInput(5, inputs, sizeof(INPUT)) == 5;
+  const LPARAM at = MAKELPARAM((rect.right - rect.left) / 2, (rect.bottom - rect.top) / 2);
+  ::PostMessageW(window, WM_MOUSEMOVE, 0, at);
+  ::PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+  ::PostMessageW(window, WM_LBUTTONUP, 0, at);
+  if (detail != nullptr) {
+    *detail = "hwnd=" + std::to_string(reinterpret_cast<std::uintptr_t>(window)) +
+              " at=" + std::to_string((rect.right - rect.left) / 2) + "x" +
+              std::to_string((rect.bottom - rect.top) / 2);
+  }
+  return true;
 }
 
 // 把登录界面从「壁纸 + 时钟」推进到「密码框」那一屏。
@@ -753,6 +773,14 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         screen_dc = ::GetDC(nullptr);
         // 复制会话绑在创建时的桌面上：换桌面必须重建，否则拿到的是旧桌面的帧。
         duplicator.Reset();
+        // **绑回 Default 就把「幕布已掀」复位。**
+        //
+        // 2026-12-22 17:14:20 现场：助手绑回 Default（幕布态，31 秒空闲后系统自己退回去），
+        // 但 `curtain_revealed` 还是 true，于是再也没掀过幕布 —— 下一次解锁助手
+        // `SwitchDesktop(Winlogon)` 之后整段会话一路纯黑。幕布重新盖上了，标志位必须跟着回去。
+        if (!IsSecureDesktopName(desktop_name)) {
+          curtain_revealed = false;
+        }
         LogHelper(options.session_id, std::string("已切到输入桌面 ") + desktop_name + " " +
                                           std::to_string(capture_w) + "x" +
                                           std::to_string(capture_h));
@@ -772,9 +800,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     if (!curtain_revealed) {
       if (!IsSecureDesktopName(bound_desktop)) {
         curtain_revealed = true;
-        const bool revealed = RevealCurtain();
+        std::string reveal_detail;
+        const bool revealed = RevealCurtain(&reveal_detail);
         LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
-                                          " desktop=" + bound_desktop);
+                                          " desktop=" + bound_desktop + " " + reveal_detail);
         // 推进**不能**在同一拍做：掀幕布那一下会让系统把输入桌面切走，而本线程还绑在
         // 旧桌面上，紧接着的 SendInput 必然失败 —— 2026-12-22 五个窗口里
         // `凭据面推进 ok=0` 五次全中，就是这个形态。放到下一拍，等桌面跟随把线程
@@ -791,8 +820,14 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         //
         // 所以这里必须把它当成「已掀」：幕布确实已经开了，缺的只是把界面推到密码框那一屏。
         curtain_revealed = true;
+        // **跳过掀幕布不等于不用推进。** 真机日志 5/5 成功都有一次
+        // `幕布已掀 ok=1 desktop=Default`，3/3 失败都是 `ok=skip` —— 差别就在这一下。
+        // 全局 SendInput 在 Winlogon 上没有落点（`foreground=?`），所以直接投递到窗口。
+        std::string click_detail;
+        const bool clicked = ClickLogonUIWindow(&click_detail);
         LogHelper(options.session_id,
-                  std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop);
+                  std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop +
+                      " 推进=" + (clicked ? "1" : "0") + " " + click_detail);
         advance_pending = true;
       }
     }

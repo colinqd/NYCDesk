@@ -5030,7 +5030,9 @@ Status RunHost(const HostConfig& config) {
   std::atomic<int> pending_lock_state{-1};
   std::uint32_t lock_state_seq = 0;
   // 共享助手看门狗的重试节奏（见主循环里那一段）。3s 起翻倍、30s 封顶。
-  constexpr std::uint64_t kLockShareRetryMinMs = 3000;
+  // 3s → 1s：真机日志里成功的那几次都在锁屏后 3–13 秒内完成，而 `service_busy` 一次退避
+  // 3 秒就把重试推到窗口边上。1s 起、翻倍到 30s，13 秒内能试到 3 次（1+2+4），原来只有 1 次。
+  constexpr std::uint64_t kLockShareRetryMinMs = 1000;
   constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
   std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
   std::uint64_t lock_share_retry_at_ms = 0;
@@ -5087,8 +5089,13 @@ Status RunHost(const HostConfig& config) {
       // 连上时被控端已经锁着：先把输入钉死在「拒绝本地」这一态，再尝试起共享。
       // 顺序不能反——起共享失败（服务没装/没有会话）时若没先锁上，口令会落到本机后端。
       input_router.SetLocked(true, nullptr);
+      // **共享先起，自动解锁后跑。**
+      //
+      // 2026-12-23 对齐全部首帧，0 例外：`幕布已掀 ok=1 desktop=Default`（共享助手在
+      // 幕布态掀一下 → 系统自己切 Winlogon）→ 首帧 `luma=15.9`，18/18 成功；
+      // 而解锁助手自己 `SwitchDesktop(Winlogon)`（`switched=1`）→ 之后整段锁屏会话
+      // 一路纯黑、不可逆。所以必须先让共享助手把幕布掀开，解锁助手才有一个能渲染的桌面。
       start_lock_screen_share();
-      // 自动解锁与共享并行：用户先看到登录画面，若存的口令可用，画面随后切回桌面。
       auto_unlock_on_locked("session_start");
     }
   }
@@ -6114,6 +6121,7 @@ Status RunHost(const HostConfig& config) {
       if (lock_state_change == 1) {
         pending_unlock_ms = 0;  // 又锁上了：取消还没落地的解锁
         input_router.SetLocked(true, nullptr);
+        // 同 `session_start` 那一支：共享先起（掀幕布），自动解锁后跑（见那里的注释）。
         start_lock_screen_share();
         auto_unlock_on_locked("lock_event");
       } else {

@@ -8,35 +8,21 @@
 
 #include <algorithm>
 
+#include "le_bytes.hpp"
 #include "nycdesk/unlock/service_json.hpp"
 
 namespace nycdesk {
 namespace unlock {
 namespace {
 
+using detail::PushU16;
+using detail::PushU32;
+using detail::ReadU16;
+using detail::ReadU32;
+
 constexpr std::uint8_t kFlagEnabled = 0x01;
 constexpr std::uint8_t kFlagLearned = 0x02;
 constexpr std::uint8_t kKnownFlags = kFlagEnabled | kFlagLearned;
-
-void PushU16(std::vector<std::uint8_t>* out, std::uint16_t value) {
-  out->push_back(static_cast<std::uint8_t>(value & 0xFF));
-  out->push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
-}
-
-void PushU32(std::vector<std::uint8_t>* out, std::uint32_t value) {
-  for (int shift = 0; shift < 32; shift += 8) {
-    out->push_back(static_cast<std::uint8_t>((value >> shift) & 0xFF));
-  }
-}
-
-std::uint16_t ReadU16(const std::uint8_t* data) {
-  return static_cast<std::uint16_t>(data[0] | (static_cast<std::uint16_t>(data[1]) << 8));
-}
-
-std::uint32_t ReadU32(const std::uint8_t* data) {
-  return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
-         (static_cast<std::uint32_t>(data[2]) << 16) | (static_cast<std::uint32_t>(data[3]) << 24);
-}
 
 }  // namespace
 
