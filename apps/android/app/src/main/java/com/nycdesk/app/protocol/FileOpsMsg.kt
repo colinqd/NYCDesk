@@ -119,6 +119,8 @@ object FileOpsMsg {
         ),
     )
 
+    // mode 在 schema_rev 35 起可省略（宿主忽略请求里的值），但旧宿主（≤ 34）解码器仍要求该键；
+    // 客户端过渡期继续写 Rename，新宿主接受带/不带两种形态。
     fun moveRequest(from: String, to: String): String = Json.stringify(
         Json.obj("from" to from, "to" to to, "mode" to "Rename", "reply" to false, "ok" to false),
     )

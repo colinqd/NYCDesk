@@ -37,6 +37,7 @@ using nycdesk::protocol::FileMoveMode;
 using nycdesk::protocol::FileRename;
 using nycdesk::protocol::FileStat;
 using nycdesk::session::FileManager;
+using nycdesk::test::CreateDirectoryJunction;
 using nycdesk::test::CreateDirectoryLink;
 using nycdesk::test::CreateFileLink;
 using nycdesk::test::RemoveScratchDirectory;
@@ -249,6 +250,50 @@ TEST(file_manager_delete_requires_recursive_and_reports_counts) {
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
   CHECK(Exists(outside));
+  RemoveScratchDirectory(outside);
+}
+
+// 删除目录树时目录链接（junction/symlink）只删链接本身，绝不进目标：MinGW 的
+// fs::remove_all 会顺着目录链接把目标里的文件一起删掉（实测），MSVC 只删链接。
+// 判据是效果：根内/根外两个目标的内容都必须原样还在。
+TEST(file_manager_delete_does_not_follow_directory_links) {
+  Fixture fixture("file-manager-delete-link");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "keep", ignored);
+  CHECK(WriteRawFile(fixture.root / "keep" / "inside.txt", "keep"));
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "real.txt", "real"));
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(WriteRawFile(outside / "secret.txt", "should survive"));
+
+  CHECK(CreateDirectoryJunction(fixture.root / "tree" / "link-in", fixture.root / "keep"));
+  CHECK(CreateDirectoryJunction(fixture.root / "tree" / "link-out", outside));
+  const fs::path standalone = fixture.root / "standalone-link";
+  CHECK(CreateDirectoryJunction(standalone, fixture.root / "keep"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileDelete tree_response{};
+  manager.OnDelete(MakeDelete("tree", true), &tree_response);
+  CHECK(tree_response.ok);
+  // tree + real.txt + 两条链接；字节只算真实文件 real.txt。
+  CHECK_EQ(tree_response.entries_removed, static_cast<std::uint32_t>(4));
+  CHECK_EQ(tree_response.bytes_freed, static_cast<std::uint64_t>(4));
+  CHECK(!Exists(fixture.root / "tree"));
+  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK_EQ(Read(outside / "secret.txt"), std::string("should survive"));
+
+  // 直接删链接本身：只删链接，目标目录与内容不动。
+  FileDelete link_response{};
+  manager.OnDelete(MakeDelete("standalone-link", true), &link_response);
+  CHECK(link_response.ok);
+  CHECK_EQ(link_response.entries_removed, static_cast<std::uint32_t>(1));
+  CHECK_EQ(link_response.bytes_freed, static_cast<std::uint64_t>(0));
+  CHECK(!Exists(standalone));
+  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+
   RemoveScratchDirectory(outside);
 }
 
@@ -683,6 +728,181 @@ TEST(file_manager_copy_from_directory_link_keeps_real_children) {
   CHECK_EQ(Read(fixture.root / "dest" / "src" / "sub" / "deep.txt"), std::string("deep"));
 
   fs::remove(source_link, ignored);
+}
+
+// 跨卷移动的退化路径（复制树 + 删源）：单卷测试机造不出 ERROR_NOT_SAME_DEVICE，
+// 直接调 detail::MoveTreeAcrossVolumes。正对照是普通树真的搬成；反例是目录链接
+// （根内/根外）与根外文件链接必须整次拒绝，目标内容不进目的地、源与目标都不许动。
+TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
+  Fixture fixture("file-manager-across");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "src" / "nested", ignored);
+  CHECK(WriteRawFile(fixture.root / "src" / "one.txt", "one"));
+  CHECK(WriteRawFile(fixture.root / "src" / "nested" / "two.txt", "two"));
+  fs::create_directories(fixture.root / "keep", ignored);
+  CHECK(WriteRawFile(fixture.root / "keep" / "inside.txt", "keep"));
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(WriteRawFile(outside / "secret.txt", "should not be copied"));
+
+  std::string detail;
+  nycdesk::Status status = nycdesk::session::detail::MoveTreeAcrossVolumes(
+      fixture.utf8(), (fixture.root / "src").u8string(), (fixture.root / "dst").u8string(),
+      &detail);
+  CHECK(nycdesk::IsOk(status));
+  CHECK_EQ(Read(fixture.root / "dst" / "nested" / "two.txt"), std::string("two"));
+  CHECK(!Exists(fixture.root / "src"));
+
+  fs::create_directories(fixture.root / "linked", ignored);
+  CHECK(WriteRawFile(fixture.root / "linked" / "real.txt", "real"));
+  CHECK(CreateDirectoryJunction(fixture.root / "linked" / "link-in", fixture.root / "keep"));
+  CHECK(CreateDirectoryJunction(fixture.root / "linked" / "link-out", outside));
+  detail.clear();
+  status = nycdesk::session::detail::MoveTreeAcrossVolumes(
+      fixture.utf8(), (fixture.root / "linked").u8string(), (fixture.root / "moved").u8string(),
+      &detail);
+  CHECK(status == nycdesk::Status::AccessDenied);
+  CHECK(!Exists(fixture.root / "moved" / "link-in"));
+  CHECK(!Exists(fixture.root / "moved" / "link-out"));
+  CHECK(Exists(fixture.root / "linked" / "real.txt"));
+  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK_EQ(Read(outside / "secret.txt"), std::string("should not be copied"));
+
+  // 源本身就是目录链接：同样拒绝，不能把目标内容搬走再删掉。
+  const fs::path source_link = fixture.root / "source-link";
+  CHECK(CreateDirectoryJunction(source_link, fixture.root / "keep"));
+  detail.clear();
+  status = nycdesk::session::detail::MoveTreeAcrossVolumes(
+      fixture.utf8(), source_link.u8string(), (fixture.root / "source-link-dst").u8string(),
+      &detail);
+  CHECK(status == nycdesk::Status::AccessDenied);
+  CHECK(!Exists(fixture.root / "source-link-dst"));
+  CHECK(Exists(source_link));
+  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+
+  // 根外文件链接拒绝；根内文件链接按目标内容复制（与 EnumerateTree 同一口径），
+  // 删源时只删链接本身，目标文件还在。
+  fs::create_directories(fixture.root / "files", ignored);
+  CHECK(CreateFileLink(fixture.root / "files" / "escape.txt", outside / "secret.txt"));
+  detail.clear();
+  status = nycdesk::session::detail::MoveTreeAcrossVolumes(
+      fixture.utf8(), (fixture.root / "files").u8string(),
+      (fixture.root / "files-dst").u8string(), &detail);
+  CHECK(status == nycdesk::Status::AccessDenied);
+  CHECK(!Exists(fixture.root / "files-dst" / "escape.txt"));
+  CHECK(Exists(fixture.root / "files" / "escape.txt"));
+
+  fs::create_directories(fixture.root / "filelink-src", ignored);
+  CHECK(CreateFileLink(fixture.root / "filelink-src" / "alias.txt", fixture.root / "a.txt"));
+  detail.clear();
+  status = nycdesk::session::detail::MoveTreeAcrossVolumes(
+      fixture.utf8(), (fixture.root / "filelink-src").u8string(),
+      (fixture.root / "filelink-dst").u8string(), &detail);
+  CHECK(nycdesk::IsOk(status));
+  CHECK_EQ(Read(fixture.root / "filelink-dst" / "alias.txt"), std::string("12345"));
+  CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "filelink-dst" / "alias.txt"));
+  CHECK(!Exists(fixture.root / "filelink-src"));
+  CHECK_EQ(Read(fixture.root / "a.txt"), std::string("12345"));
+
+  RemoveScratchDirectory(outside);
+}
+
+// 取消复制：第一项已经成功落盘、第二项还没开始时取消，绝不能把上一项删掉或记成失败。
+TEST(file_manager_cancel_after_completed_item_keeps_finished_file) {
+  Fixture fixture("file-manager-cancel-done");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  FileManager manager(fixture.utf8(), true);
+
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-cancel", {"a.txt", "b.txt"}, "dest", false, FileConflictPolicy::Fail),
+      &accepted));
+  CHECK(accepted.ok);
+
+  CopyRun run;
+  bool cancelled = false;
+  std::uint64_t now = 1000;
+  for (int round = 0; round < 20 && manager.copy_active(); ++round) {
+    now += 10;
+    manager.PumpCopy(
+        now, 4000,
+        [&](const FileCopyProgress& progress) {
+          run.progress.push_back(progress);
+          if (!cancelled && progress.entries_done == 1) {
+            cancelled = true;
+            manager.CancelCopy(
+                [&run](const FileCopyProgress& p) { run.progress.push_back(p); },
+                [&run](const FileCopyDone& done) {
+                  run.done = done;
+                  run.finished = true;
+                },
+                now);
+          }
+        },
+        [&run](const FileCopyDone& done) {
+          run.done = done;
+          run.finished = true;
+        });
+  }
+  CHECK(run.finished);
+  CHECK(cancelled);
+  CHECK(!run.done.ok);
+  CHECK(run.done.partial);
+  CHECK_EQ(run.done.entries_done, static_cast<std::uint32_t>(1));
+  CHECK(run.done.failures.empty());
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK(!Exists(fixture.root / "dest" / "b.txt"));
+}
+
+// 取消在途文件：半成品目标必须删掉并记一条 copy cancelled，源文件不受影响。
+TEST(file_manager_cancel_in_flight_removes_only_partial_file) {
+  Fixture fixture("file-manager-cancel-partial");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  // 5 MiB > kCopyPumpBytes（4 MiB）：一次 PumpCopy 一定搬不完，取消时它确实在途。
+  const std::string payload(5u * 1024u * 1024u, 'x');
+  CHECK(WriteRawFile(fixture.root / "big.bin", payload));
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-partial", {"big.bin"}, "dest", false, FileConflictPolicy::Fail),
+      &accepted));
+  CHECK(accepted.ok);
+
+  CopyRun run;
+  std::uint64_t now = 1000;
+  manager.PumpCopy(
+      now, 4000,
+      [&run](const FileCopyProgress& progress) { run.progress.push_back(progress); },
+      [&run](const FileCopyDone& done) {
+        run.done = done;
+        run.finished = true;
+      });
+  CHECK(manager.copy_active());
+  CHECK(Exists(fixture.root / "dest" / "big.bin"));
+  manager.CancelCopy(
+      [&run](const FileCopyProgress& progress) { run.progress.push_back(progress); },
+      [&run](const FileCopyDone& done) {
+        run.done = done;
+        run.finished = true;
+      },
+      now + 10);
+  CHECK(run.finished);
+  CHECK(!run.done.ok);
+  CHECK(run.done.partial);
+  CHECK_EQ(run.done.entries_done, static_cast<std::uint32_t>(0));
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(1));
+  if (!run.done.failures.empty()) {
+    CHECK_EQ(run.done.failures[0].path, std::string("big.bin"));
+    CHECK_EQ(run.done.failures[0].message, std::string("copy cancelled"));
+  }
+  CHECK(!Exists(fixture.root / "dest" / "big.bin"));
+  CHECK_EQ(Read(fixture.root / "big.bin").size(), payload.size());
 }
 
 // ---------------------------------------------------------------------------

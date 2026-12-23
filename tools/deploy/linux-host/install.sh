@@ -10,7 +10,7 @@
 #
 # 注入授权默认**关**：不加 --allow-input 时被控端只传画面。授权是一个显式动作。
 #
-# 认证必须显式选一种：--require-code <6 位数字>（写进 0600 环境文件，unit 里只有变量名），
+# 认证必须显式选一种：--require-code <6 位数字>（写进 0600 文件，unit 只传 --require-code-file 路径），
 # 或 --allow-unauthenticated（明确不认证，仅限回环自测）。两个都不给直接拒绝安装。
 #
 # 用法：
@@ -40,7 +40,6 @@ DRY_RUN=0
 DO_UNINSTALL=0
 PRINT_PIN=0
 UNIT_NAME="nycdesk-host"
-AUTH_ENV_NAME="NYCDESK_HOST_REQUIRE_CODE"
 
 usage() {
   sed -n '2,/^[^#]/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -84,7 +83,7 @@ fi
 UNIT_PATH="${UNIT_DIR}/${UNIT_NAME}.service"
 DROPIN_DIR="${UNIT_DIR}/${UNIT_NAME}.service.d"
 PFX_PATH="${STATE_DIR}/session.pfx"
-AUTH_ENV_PATH="${STATE_DIR}/host-auth.env"
+CODE_FILE_PATH="${STATE_DIR}/require-code"
 PFX_PASSWORD=""   # 空口令 + 0600 文件权限：与 Windows 侧的 --tls-cert-password 默认同口径
 if [[ -z "${BIN}" ]]; then
   BIN="/usr/local/bin/nycdesk_host"
@@ -151,8 +150,8 @@ fi
 #
 # 认证（2026-12-01，NYCD-82）：空码不再等于"跳过认证"；2026-12-23（NYCD-358）起
 # 默认 fail-closed：没给 --require-code 就必须显式 --allow-unauthenticated，
-# 不再由安装脚本替人选"不认证"。配对码本身不进 unit/drop-in（默认 0644）：
-# 写入 0600 的 EnvironmentFile，单元只引用变量名。
+# 不再由安装脚本替人选"不认证"。配对码写进 0600 文件，unit 只传 --require-code-file
+# 路径：明文不进 unit/drop-in，也不进宿主进程 argv。
 if [[ -n "${REQUIRE_CODE}" && "${ALLOW_UNAUTHENTICATED}" -eq 1 ]]; then
   echo "--require-code 与 --allow-unauthenticated 只能二选一。" >&2
   exit 2
@@ -169,12 +168,9 @@ if [[ -n "${REQUIRE_CODE}" && ! "${REQUIRE_CODE}" =~ ^[0-9]{6}$ ]]; then
   exit 2
 fi
 
-AUTH_ENV_LINE=""
 if [[ -n "${REQUIRE_CODE}" ]]; then
-  # 宿主目前只收命令行 --require-code；systemd 在 ExecStart 里把 ${...} 作为单个参数展开，
-  # 明文因此不出现在 unit/drop-in 文件里（宿主 argv 仍可见，见 docs/linux-host.md §4）。
-  AUTH_ARGS="--require-code \${${AUTH_ENV_NAME}}"
-  AUTH_ENV_LINE="EnvironmentFile=${AUTH_ENV_PATH}"
+  # 宿主从文件读一行码（--require-code-file）：码不进 argv，unit 里只有文件路径。
+  AUTH_ARGS="--require-code-file ${CODE_FILE_PATH}"
 else
   AUTH_ARGS="--allow-unauthenticated"
   echo "警告：本单元**不认证**（--allow-unauthenticated）。任何能连上 ${LISTEN} 的客户端都能看到画面并操作这台机器。" >&2
@@ -268,22 +264,24 @@ else
   fi
 fi
 
-# 认证文件：0600，只有属主/root 可读；unit 里只出现变量名，不出现码。
+# 码文件：0600，只有属主/root 可读；宿主 --require-code-file 读一行（去首尾空白）。
 if [[ -n "${REQUIRE_CODE}" ]]; then
   if [[ "${DRY_RUN}" -eq 0 ]]; then
     # 先删再建（umask 077）：已有文件若是旧权限，绝不能让新码先落到宽权限文件里。
-    rm -f "${AUTH_ENV_PATH}"
-    ( umask 077; printf '%s=%s\n' "${AUTH_ENV_NAME}" "${REQUIRE_CODE}" > "${AUTH_ENV_PATH}" )
-    chmod 0600 "${AUTH_ENV_PATH}"
+    rm -f "${CODE_FILE_PATH}"
+    ( umask 077; printf '%s\n' "${REQUIRE_CODE}" > "${CODE_FILE_PATH}" )
+    chmod 0600 "${CODE_FILE_PATH}"
   else
-    echo "  [dry-run] 写 ${AUTH_ENV_PATH}（0600，含 ${AUTH_ENV_NAME}）"
+    echo "  [dry-run] 写 ${CODE_FILE_PATH}（0600，一行配对码）"
   fi
 else
-  run rm -f "${AUTH_ENV_PATH}"
+  run rm -f "${CODE_FILE_PATH}"
 fi
+# 旧版（NYCD-358 首版）的 EnvironmentFile 已不再使用：清掉，避免状态目录里残留明文。
+run rm -f "${STATE_DIR}/host-auth.env"
 
 if [[ "${MODE}" == "system" ]]; then
-  # 状态目录、会话身份与认证文件一并归服务用户：ProtectSystem=strict 下只有
+  # 状态目录、会话身份与码文件一并归服务用户：ProtectSystem=strict 下只有
   # ReadWritePaths (=STATE_DIR) 对服务可写，属主不对就启动失败或读不到身份。
   run chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "${STATE_DIR}"
 fi
@@ -292,7 +290,6 @@ fi
 render_unit() {
   sed -e "s|@BIN@|${BIN}|g" \
       -e "s|@EXEC_ARGS@|${EXEC_ARGS}|g" \
-      -e "s|@AUTH_ENV_LINE@|${AUTH_ENV_LINE}|g" \
       -e "s|@DISPLAY@|${DISPLAY_VALUE}|g" \
       -e "s|@SERVICE_USER@|${SERVICE_USER}|g" \
       -e "s|@SERVICE_HOME@|${SERVICE_HOME}|g" \
@@ -353,7 +350,7 @@ PIN="$(pin_of_pfx || true)"
 echo "== 完成"
 echo "   会话 pin（主控端 --peer-tls-pin 用它）：${PIN:-（读取失败，检查 ${PFX_PATH}）}"
 if [[ -n "${REQUIRE_CODE}" ]]; then
-  echo "   认证     --require-code 已写入 ${AUTH_ENV_PATH}（0600；unit 通过 ${AUTH_ENV_NAME} 引用，不含明文）"
+  echo "   认证     --require-code 已写入 ${CODE_FILE_PATH}（0600；unit 以 --require-code-file 引用，码不进 argv）"
 else
   echo "   认证     **未认证**（--allow-unauthenticated），任何能连上 ${LISTEN} 的客户端都可查看/操作"
 fi

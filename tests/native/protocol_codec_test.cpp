@@ -809,6 +809,7 @@ struct WireFixture {
   std::uint32_t msg_id = 0;
   std::vector<std::string> required;
   std::string valid;
+  std::string empty_valid;
   std::string missing;
 };
 
@@ -836,6 +837,9 @@ bool LoadWireFixture(const std::filesystem::path& path, WireFixture* out) {
     out->required.emplace_back(text);
   }
   out->valid = nycdesk::json::Write(*valid);
+  const nycdesk::json::Value* empty_valid = doc.Find("empty_valid");
+  out->empty_valid =
+      (empty_valid == nullptr || empty_valid->IsNull()) ? std::string() : nycdesk::json::Write(*empty_valid);
   const nycdesk::json::Value* missing = doc.Find("missing");
   out->missing = (missing == nullptr || missing->IsNull()) ? std::string() : nycdesk::json::Write(*missing);
   return true;
@@ -875,11 +879,78 @@ TEST(protocol_codec_wire_fixtures) {
         CHECK(encoded.Find(key) != nullptr);
       }
     }
+    if (!fixture.empty_valid.empty()) {
+      // allow_empty 列表的空表合法实例（schema_rev 35）：解码必须成功，编码仍须写出该键与空数组。
+      Message empty_message;
+      const Status empty_status =
+          DecodeMessage(static_cast<MsgID>(fixture.msg_id), fixture.empty_valid, &empty_message);
+      if (!nycdesk::IsOk(empty_status)) {
+        std::fprintf(stdout, "  (%s 的空表合法实例解码失败 status=%s，JSON=%s)\n",
+                     file.filename().string().c_str(), nycdesk::StatusName(empty_status),
+                     fixture.empty_valid.c_str());
+      }
+      CHECK(nycdesk::IsOk(empty_status));
+      if (nycdesk::IsOk(empty_status)) {
+        nycdesk::json::Value source;
+        nycdesk::json::Value encoded;
+        const bool parsed_source = nycdesk::IsOk(nycdesk::json::Parse(fixture.empty_valid, &source));
+        const bool parsed_encoded =
+            parsed_source && nycdesk::IsOk(nycdesk::json::Parse(EncodeMessage(empty_message), &encoded));
+        CHECK(parsed_source);
+        CHECK(parsed_encoded);
+        if (parsed_source && parsed_encoded) {
+          for (const std::string& key : fixture.required) {
+            const nycdesk::json::Value* before = source.Find(key);
+            const nycdesk::json::Value* after = encoded.Find(key);
+            CHECK(after != nullptr);
+            if (before != nullptr && before->IsArray() && before->size() == 0 && after != nullptr) {
+              CHECK(after->IsArray() && after->size() == 0);
+            }
+          }
+        }
+      }
+    }
     if (!fixture.missing.empty()) {
       Message rejected;
       CHECK_EQ(DecodeMessage(static_cast<MsgID>(fixture.msg_id), fixture.missing, &rejected), Status::InvalidArgument);
     }
   }
+}
+
+TEST(protocol_codec_required_empty_lists_and_optional_mode) {
+  using namespace nycdesk::protocol;
+  Message message;
+
+  // schema_rev 35：failures=[] / formats=[] 是合法消息（复制全成功 / 剪贴板为空），不得判非空。
+  CHECK(nycdesk::IsOk(DecodeMessage(
+      MsgID::FileCopyDone,
+      R"({"copy_id":"c-1","ok":true,"partial":false,"entries_done":0,"entries_total":0,"bytes_done":0,"bytes_total":0,"failures":[]})",
+      &message)));
+  const auto* done = std::get_if<FileCopyDone>(&message);
+  CHECK(done != nullptr && done->failures.empty());
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Clipboard, R"({"seq":1,"formats":[]})", &message)));
+  const auto* notice = std::get_if<Clipboard>(&message);
+  CHECK(notice != nullptr && notice->formats.empty());
+  // allow_empty 放宽的是值而不是键：键缺失仍然 InvalidArgument。
+  CHECK_EQ(DecodeMessage(
+               MsgID::FileCopyDone,
+               R"({"copy_id":"c-1","ok":true,"partial":false,"entries_done":0,"entries_total":0,"bytes_done":0,"bytes_total":0})",
+               &message),
+           Status::InvalidArgument);
+  CHECK_EQ(DecodeMessage(MsgID::Clipboard, R"({"seq":1})", &message), Status::InvalidArgument);
+
+  // file_move.mode 在请求里可省略（缺省 Rename）；出现时仍必须是合法枚举值。
+  CHECK(nycdesk::IsOk(
+      DecodeMessage(MsgID::FileMove, R"({"from":"a","to":"b","reply":false,"ok":false})", &message)));
+  const auto* move = std::get_if<FileMove>(&message);
+  CHECK(move != nullptr && move->mode == FileMoveMode::Rename);
+  CHECK(nycdesk::IsOk(DecodeMessage(
+      MsgID::FileMove, R"({"from":"a","to":"b","reply":true,"ok":true,"mode":"CopyDelete"})", &message)));
+  const auto* copied = std::get_if<FileMove>(&message);
+  CHECK(copied != nullptr && copied->mode == FileMoveMode::CopyDelete);
+  CHECK_EQ(DecodeMessage(MsgID::FileMove, R"({"from":"a","to":"b","reply":true,"ok":true,"mode":"Bogus"})",
+                         &message),
+           Status::InvalidArgument);
 }
 
 TEST(protocol_codec_kotlin_wire_replay) {

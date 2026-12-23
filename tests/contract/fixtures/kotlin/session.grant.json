@@ -14,6 +14,7 @@
     "direction_hint": "wire",
     "holder": "wire"
   },
+  "empty_valid": null,
   "missing": {
     "grant_id": "wire",
     "direction_hint": "wire"

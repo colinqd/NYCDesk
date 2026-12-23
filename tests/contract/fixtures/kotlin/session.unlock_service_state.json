@@ -31,6 +31,7 @@
     "running": false,
     "available": false
   },
+  "empty_valid": null,
   "missing": {
     "action": "LockScreen",
     "seq": 0,

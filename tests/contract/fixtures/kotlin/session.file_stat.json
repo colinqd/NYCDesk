@@ -12,6 +12,7 @@
     "reply": false,
     "ok": false
   },
+  "empty_valid": null,
   "missing": {
     "reply": false
   },

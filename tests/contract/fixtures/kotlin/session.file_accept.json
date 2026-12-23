@@ -14,6 +14,7 @@
     "resume_from": 0,
     "window_bytes": 0
   },
+  "empty_valid": null,
   "missing": {
     "transfer_id": "wire",
     "resume_from": 0

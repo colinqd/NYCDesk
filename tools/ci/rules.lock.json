@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b03a423b11b4fe3b",
-          "value": 29511,
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
+          "digest": "34b5b9eff207efc0",
+          "value": 29577,
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "abs_headroom": {
-          "digest": "3a8f6d79cd434dc1",
-          "value": 473,
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
+          "digest": "c498f3fe97c0df55",
+          "value": 447,
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "edf303afc45600b7",
-          "value": 29038,
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil 与 DropLogKeysOf，重复率 1.476%，余量 464）"
+          "digest": "7ec45b8c00b2898b",
+          "value": 29130,
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "files": {
-          "digest": "b8044b04302d7603",
-          "value": 1386,
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil 与 DropLogKeysOf，重复率 1.476%，余量 464）"
+          "digest": "e401f2bd399f3456",
+          "value": 1388,
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "442206233aa9a847",
-          "value": "fd5900c38d4b285bcfdf3f6b07c2cc01e37cf5d58513f0e47539dba1c8088cbc",
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
+          "digest": "46ad404d7d88d52d",
+          "value": "5c18ca3b42112269c9b5e207b06c2a2d78e240aa21ed7ffaec8e6566033ef313",
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "58b701f6d8d01018",
-          "value": 1967424,
-          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
+          "digest": "bbabed29fbc5483d",
+          "value": 1971819,
+          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -419,9 +419,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "86e5014965866131",
-          "value": 34,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "9f14025af0065b30",
+          "value": 35,
+          "why": "NYCD-362: schema_rev 35 — required/allow_empty 分层（file_copy_done.failures / clipboard.formats 允许空表）+ file_move.mode 改为请求可省略"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

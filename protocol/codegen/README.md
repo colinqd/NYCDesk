@@ -13,7 +13,7 @@
 | `emit_cpp.py` | `native/common/include/nycdesk/{protocol,errors}_gen.hpp`（结构体/枚举/常量/媒体包头 pack-unpack）+ `protocol_codec_gen.hpp`（`Decode<X>/Encode<X>`、`DecodeMessage/EncodeMessage`；P1-2 起） |
 | `emit_dart.py` | `apps/desktop_ui/lib/protocol/gen/{messages,errors}_gen.dart`（含 JSON 绑定） |
 | `emit_profiles.py` | `nycdesk/profiles_gen.hpp` + `apps/desktop_ui/lib/protocol/gen/profiles_gen.dart` + Go 的 profile 片段（拼进 `consts_gen.go`） |
-| `emit_wire.py` | `tests/contract/fixtures/kotlin/<ns>.<msg>.json`：每条消息的 required 键集 + 枚举 wire 名 + 最小合法实例 + 缺键反例（Kotlin 与 native 共用的 wire 契约夹具，R-05） |
+| `emit_wire.py` | `tests/contract/fixtures/kotlin/<ns>.<msg>.json`：每条消息的 required 键集 + 枚举 wire 名 + 最小合法实例 + 空表合法实例（`allow_empty`）+ 缺键反例（Kotlin 与 native 共用的 wire 契约夹具，R-05） |
 
 > 为什么 Go 没有 `profiles_gen.go`：任务书 §1 A4 冻结的 Go 生成物是 `{messages,errors,consts,enums}_gen.go`
 > 四个文件，profile 表以 `ProfileParams` 的形式落在 `consts_gen.go`，由 `emit_profiles.go_block()` 产出。
@@ -58,6 +58,9 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - 消息：`id` 全局唯一；session 恰好 10 条且 id 从 1 连续；signaling 恰好 12 条且 id 从 101 连续；总计 22 条；
   `direction ∈ {both, client_to_server, server_to_client}`；非媒体消息不得带 `offset`；字段名唯一、
   类型可解析、`enum:X` / `struct:X` 必须已声明；不支持嵌套 `list<list<...>>`；
+  字段属性 `allow_empty = true` 只能用在 `required` 的 `list` 字段上（`required` 只要求键存在，
+  `allow_empty` 表示空表合法；未标 `allow_empty` 的 required string/bytes/list/enum 仍要求非空，
+  判据在 `model.required_fields()` 一处实现、三语言生成器共用）；
 - 媒体包头：`[media.header].size == constants.media_header_size`；offset 从 0 **连续无洞无重叠**；
   只允许定长标量（`u8/u16/u32/u64/i16/i32/f32`）；字段累计宽度 == size；
 - 错误码：恰好 13 条、id 从 1 连续、4 个新增码必须在场、每条必须有 doc；
@@ -79,4 +82,6 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - **Dart 生成物已编译校验**：`flutter analyze` 零问题、`flutter test` 通过（S0，2026-11-24）；
   首次编译暴露的 6 条 doc-comment lint 已由生成器修复。`profiles_gen.dart` 使用 enhanced enum（Dart 2.17+），未使用 Dart 3 独占语法。
 - **C++ JSON 层已生成**（`protocol_codec_gen.hpp`，P1-2），Go/Dart 的 JSON 字段名与 TOML 字段名严格一致，由契约测试守住。
-- Go 的 `Validate()` 只校验 `required=true` 的 string/bytes/list/enum 非空；标量 0/false 视为合法值。
+- Go 的 `Validate()` 只校验 `required=true` 且未标 `allow_empty` 的 string/bytes/list/enum 非空；标量 0/false 视为合法值。
+  `allow_empty` 的 required list（如 `file_copy_done.failures` / `clipboard.formats`）允许空表——空表是合法值，
+  C++ 解码器仍要求键存在，Go/Dart 的 `Validate()` 不再因空表报错；wire 夹具的 `empty_valid` 覆盖这一半。

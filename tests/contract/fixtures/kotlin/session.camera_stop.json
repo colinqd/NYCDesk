@@ -10,6 +10,7 @@
   "valid": {
     "camera_id": "wire"
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "camera_id"
 }

@@ -14,6 +14,7 @@
     "addr": "wire",
     "port": 0
   },
+  "empty_valid": null,
   "missing": {
     "session_id": "wire",
     "addr": "wire"

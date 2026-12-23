@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "nycdesk/common/status.hpp"
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/protocol_gen.hpp"
 
@@ -152,13 +153,21 @@ class FileManager {
   bool MoveEntry(const std::string& from_relative, const std::string& to_relative,
                  protocol::FileMoveMode* mode, protocol::ErrorCode* failure_code,
                  std::string* detail) const;
-  bool MoveAcrossVolumes(const std::string& from_absolute, const std::string& to_absolute,
-                         std::string* detail) const;
 
   std::string root_;
   bool enabled_{false};
   std::unique_ptr<CopyJob> job_;
 };
+
+namespace detail {
+
+// 跨卷移动的退化路径（复制整棵树再删源），实现见 file_manager.cpp。单独暴露给单测：
+// 单卷测试机造不出 ERROR_NOT_SAME_DEVICE，而 MinGW 上目录链接被跟随的缺陷只有这条
+// 路径会踩到。root 是浏览根，from/to 都是绝对路径；返回非 Ok 时 detail 写原因。
+Status MoveTreeAcrossVolumes(const std::string& root, const std::string& from_absolute,
+                             const std::string& to_absolute, std::string* detail);
+
+}  // namespace detail
 
 }  // namespace session
 }  // namespace nycdesk

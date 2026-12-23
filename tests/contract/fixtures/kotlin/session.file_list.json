@@ -12,6 +12,7 @@
     "path": "wire",
     "reply": false
   },
+  "empty_valid": null,
   "missing": {
     "path": "wire"
   },

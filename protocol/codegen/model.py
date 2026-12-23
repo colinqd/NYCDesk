@@ -204,13 +204,18 @@ class SchemaError(Exception):
 
 
 class Field:
-    """消息 / 结构体字段。`offset` 仅媒体包头有值。"""
+    """消息 / 结构体字段。`offset` 仅媒体包头有值。
+
+    `required` 表示键必须存在；`allow_empty` 只允许用在 required 的 list 字段上，
+    表示空表也是合法值（`required_fields()` 不要求它非空）。
+    """
 
     name: str
     type: str
     offset: int | None
     required: bool
     doc: str = ""
+    allow_empty: bool = False
 
 
 @dataclass(frozen=True)
@@ -451,13 +456,15 @@ def message_count_text(schema: "Schema") -> str:
 
 
 def required_fields(message: "Message") -> list[tuple["Field", str, str]]:
-    """返回必须校验非空的字段清单 (field, kind, arg)——三语言共用同一判据。
+    """返回必须校验**非空**的字段清单 (field, kind, arg)——三语言共用同一判据。
 
-    判据：required=true 且类型是 string / bytes / list / enum（标量 0/false 是合法值）。
+    判据：required=true、allow_empty=false 且类型是 string / bytes / list / enum
+    （标量 0/false 是合法值）。required 但 allow_empty=true 的 list 只要求键存在
+    （C++ 解码器负责），不要求非空；空表样例由 wire 夹具的 empty_valid 覆盖。
     """
     planned: list[tuple[Field, str, str]] = []
     for field in message.fields:
-        if not field.required:
+        if not field.required or field.allow_empty:
             continue
         kind, arg = parse_type(field.type)
         if kind == "enum" or (kind == "scalar" and arg in ("string", "bytes")) or kind == "list":
@@ -588,6 +595,11 @@ def _parse_fields(raw: dict[str, Any], path: Path, keypath: str, *, offsets_requ
         field_path = f"{keypath}.{name}"
         type_text = _as_str(entry.get("type"), path, f"{field_path}.type")
         required = _as_bool(entry["required"], path, f"{field_path}.required") if "required" in entry else False
+        allow_empty = (
+            _as_bool(entry["allow_empty"], path, f"{field_path}.allow_empty")
+            if "allow_empty" in entry
+            else False
+        )
         doc = entry["doc"] if isinstance(entry.get("doc"), str) else ""
         offset: int | None = None
         if "offset" in entry:
@@ -596,7 +608,16 @@ def _parse_fields(raw: dict[str, Any], path: Path, keypath: str, *, offsets_requ
                 raise SchemaError(path, f"{field_path}.offset", "offset 不得为负")
         elif offsets_required:
             raise SchemaError(path, field_path, "媒体包头字段必须声明 offset")
-        fields.append(Field(name=name, type=type_text, offset=offset, required=required, doc=doc))
+        fields.append(
+            Field(
+                name=name,
+                type=type_text,
+                offset=offset,
+                required=required,
+                doc=doc,
+                allow_empty=allow_empty,
+            )
+        )
     return tuple(fields)
 
 
@@ -781,6 +802,20 @@ def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, d
             problems.append(f"{where}: 未知标量类型 {arg}")
 
 
+def _check_allow_empty(field: Field, where: str, problems: list[str]) -> None:
+    """allow_empty 只许标在 required 的 list 字段：它把「键存在」与「不得为空」分开。"""
+    if not field.allow_empty:
+        return
+    try:
+        kind, _arg = parse_type(field.type)
+    except SchemaError:
+        kind = "invalid"
+    if kind != "list":
+        problems.append(f"{where}: allow_empty 只能用于 list 字段（实际 {field.type}）")
+    if not field.required:
+        problems.append(f"{where}: allow_empty 只能用于 required 字段（可选字段本来就允许空表）")
+
+
 def validate(schema: Schema) -> list[str]:
     """返回全部 schema 问题（空列表 = 通过）。"""
     problems: list[str] = []
@@ -850,6 +885,7 @@ def validate(schema: Schema) -> list[str]:
                 problems.append(f"struct.{name}.{field.name}: 字段重复")
             names.add(field.name)
             _check_type(field.type, schema, f"struct.{name}.{field.name}", problems)
+            _check_allow_empty(field, f"struct.{name}.{field.name}", problems)
 
     # messages
     ids: dict[int, str] = {}
@@ -873,6 +909,7 @@ def validate(schema: Schema) -> list[str]:
             if field.offset is not None:
                 problems.append(f"{label}.fields.{field.name}: 非媒体消息不得带 offset")
             _check_type(field.type, schema, f"{label}.fields.{field.name}", problems)
+            _check_allow_empty(field, f"{label}.fields.{field.name}", problems)
         if message.ns == "session":
             session_ids.append(message.id)
         elif message.ns == "signaling":
@@ -916,6 +953,8 @@ def validate(schema: Schema) -> list[str]:
                     f"{field.name}: 媒体包头只允许定长标量（u8/u16/u32/u64/i16/i32/f32），实际 {field.type}"
                 )
                 continue
+            if field.allow_empty:
+                problems.append(f"media.header.fields.{field.name}: 媒体包头字段不支持 allow_empty")
             cursor += BYTE_WIDTH[arg]
         if cursor != schema.media_size:
             problems.append(

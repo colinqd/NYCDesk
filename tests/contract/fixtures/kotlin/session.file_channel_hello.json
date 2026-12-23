@@ -12,6 +12,7 @@
     "token": "wire",
     "version": 0
   },
+  "empty_valid": null,
   "missing": {
     "token": "wire"
   },

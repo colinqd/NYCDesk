@@ -43,6 +43,20 @@ void main() {
     expect(done.entriesDone, 10);
   });
 
+  test('decodeFileOpMessage 接受空 failures 且保持空表', () {
+    final Object message = decodeFileOpMessage(
+        FileOpKind.copyDone,
+        jsonDecode('{"copy_id":"c1","ok":true,"partial":false,"entries_done":0,'
+                '"entries_total":0,"bytes_done":0,"bytes_total":0,"failures":[]}')
+            as Map<String, dynamic>);
+    final FileCopyDone done = message as FileCopyDone;
+    expect(done.ok, isTrue);
+    expect(done.failures, isEmpty);
+    expect(done.validate(), isNull);
+    expect(done.toJson().containsKey('failures'), isTrue);
+    expect(done.toJson()['failures'] as List<dynamic>, isEmpty);
+  });
+
   test('decodeFileOpMessage 的每个事件类型都有目标类', () {
     final Map<FileOpKind, Map<String, dynamic>> samples = {
       FileOpKind.mkdir: {'path': 'd', 'parents': true, 'reply': true, 'ok': true},

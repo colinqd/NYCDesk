@@ -421,7 +421,7 @@ def emit_messages(schema: model.Schema) -> str:
             "",
         ]
         body = _validate_body(message)
-        out.append(f"// Validate 校验必填字段（schema 中 required=true 的字段）。")
+        out.append(f"// Validate 校验必填字段（schema 中 required=true 的字段；allow_empty 列表允许为空）。")
         out.append(f"func (m *{message.type_name}) Validate() error {{")
         out.append(f'\tif m == nil {{')
         out.append(f'\t\treturn errors.New("{message.name}: nil message")')
@@ -453,7 +453,7 @@ def emit_messages(schema: model.Schema) -> str:
 
 
 def _validate_body(message: model.Message) -> list[str]:
-    """生成必填字段校验语句（判据来自 model.required_fields，三语言一致）。"""
+    """生成必填非空字段校验语句（判据来自 model.required_fields，三语言一致；allow_empty 列表跳过）。"""
     body: list[str] = []
     for field, kind, arg in model.required_fields(message):
         accessor = f"m.{model.camel(field.name)}"

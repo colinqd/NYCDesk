@@ -10,6 +10,7 @@
   "valid": {
     "shape_id": 0
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "shape_id"
 }

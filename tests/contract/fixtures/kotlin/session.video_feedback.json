@@ -6,6 +6,7 @@
   "required": [],
   "enum_fields": {},
   "valid": {},
+  "empty_valid": null,
   "missing": null,
   "missing_key": null
 }
