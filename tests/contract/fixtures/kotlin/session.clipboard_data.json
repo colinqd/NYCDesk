@@ -29,6 +29,7 @@
     "total": 0,
     "is_final": false
   },
+  "empty_valid": null,
   "missing": {
     "seq": 0,
     "format": "Text",

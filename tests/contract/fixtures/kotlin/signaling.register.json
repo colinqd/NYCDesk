@@ -12,6 +12,7 @@
     "device_id": "wire",
     "pub_key": "AA=="
   },
+  "empty_valid": null,
   "missing": {
     "device_id": "wire"
   },

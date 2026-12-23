@@ -12,6 +12,7 @@
       "device_id": "wire"
     }
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "device"
 }

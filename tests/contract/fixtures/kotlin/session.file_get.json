@@ -14,6 +14,7 @@
     "offset": 0,
     "reply": false
   },
+  "empty_valid": null,
   "missing": {
     "path": "wire",
     "offset": 0

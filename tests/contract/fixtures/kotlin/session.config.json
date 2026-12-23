@@ -45,6 +45,7 @@
   "valid": {
     "profile": "Office"
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "profile"
 }

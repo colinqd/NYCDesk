@@ -31,6 +31,7 @@
     "role": "Host",
     "profile": "Office"
   },
+  "empty_valid": null,
   "missing": {
     "session_id": "wire",
     "role": "Host"

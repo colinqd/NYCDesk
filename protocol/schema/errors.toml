@@ -40,7 +40,9 @@
 # "传输还没成形"（列目录、要文件、上到哪个目录），与 rev 21 的 FileRejectReason
 # （一次已成形的传输被拒）分属两个阶段，不能混用：FileRejectReason 里没有"不存在/是目录"，
 # 而 file_list 根本没有 transfer_id 可以回一条 file_reject。
-schema_rev = "34"
+# rev 35（NYCD-355 S-01/S-08）：没有新增错误码，只把 required/allow_empty 语义分层并让
+# file_move.mode 在请求里可缺省；三份事实源必须声明同一个 schema_rev。
+schema_rev = "35"
 generator_version = "1"
 
 [error.AUTH_FAILED]

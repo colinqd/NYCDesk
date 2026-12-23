@@ -12,6 +12,7 @@
     "transfer_id": "wire",
     "reason": "wire"
   },
+  "empty_valid": null,
   "missing": {
     "transfer_id": "wire"
   },

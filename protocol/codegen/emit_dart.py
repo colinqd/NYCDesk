@@ -214,7 +214,7 @@ def _json_encode_expr(type_text: str, accessor: str) -> str:
 
 
 def _validate_body(fields: tuple[model.Field, ...]) -> list[str]:
-    """必填字段校验（判据来自 model.required_fields，三语言一致）。"""
+    """必填字段校验（判据来自 model.required_fields，三语言一致；allow_empty 列表跳过）。"""
     body: list[str] = []
     for field, kind, arg in model.required_fields(model.Message("", "", 0, "", "", fields)):
         accessor = dart_ident(field.name)
@@ -244,7 +244,10 @@ def _emit_class(
         out.append(f"  static const int messageId = {message_id};")
         out.append("")
     for field in fields:
-        requirement = "必填。" if field.required else "可选。"
+        if field.required:
+            requirement = "必填（允许空表）。" if field.allow_empty else "必填。"
+        else:
+            requirement = "可选。"
         out.append(f"  /// `{field.name}`（`{field.type}`）：{requirement}{field.doc}")
         out.append(f"  final {dart_type(field.type)} {dart_ident(field.name)};")
         out.append("")

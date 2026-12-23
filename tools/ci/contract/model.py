@@ -17,11 +17,14 @@ class FieldSpec:
         断言「生成物校验路径引用了该字段」且「`tests/contract/fixtures/<msg>.json`
         含该 wire 名」。注意：Go/Dart 生成器目前只给标量/list 生成必填校验，
         结构体必填的运行时兜底在 fixture 与 e2e，检查详情会逐语言列出覆盖情况。
+
+    `allow_empty` 只用于 required 的 list 字段：键必须存在，但空表合法（schema_rev 35）。
     """
 
     name: str
     type: str
     required: bool
+    allow_empty: bool = False
 @dataclass(frozen=True)
 class MessageSpec:
     """一条协议消息。"""
@@ -127,6 +130,7 @@ def load_expected(root: Path) -> Expected:
                     name=field_name,
                     type=str(spec["type"]),
                     required=bool(spec.get("required", False)),
+                    allow_empty=bool(spec.get("allow_empty", False)),
                 )
                 for field_name, spec in raw_fields.items()
             )
@@ -171,6 +175,7 @@ def load_expected(root: Path) -> Expected:
                     name=field_name,
                     type=str(spec["type"]),
                     required=bool(spec.get("required", False)),
+                    allow_empty=bool(spec.get("allow_empty", False)),
                 )
                 for field_name, spec in entry.get("fields", {}).items()
             ),

@@ -22,6 +22,7 @@
   "valid": {
     "state": "Starting"
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "state"
 }
