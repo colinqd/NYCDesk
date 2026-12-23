@@ -7,6 +7,7 @@
 #
 # 前置：设备已通过 `adb tcpip 5555` 切到 TCP 模式（见报告连接过程），且已由用户解锁并保持亮屏
 #       （脚本不再自动发 KEYCODE_WAKEUP/dismiss-keyguard 或改息屏设置）。
+# 注意：脚本会注入按键/触摸并截图，只在用户明确同意并释放手机时运行。
 # 用法：bash tools/hil/android_wifi_control_test.sh [设备WiFi地址，默认 192.168.110.7:5555]
 
 set -u
