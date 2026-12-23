@@ -1360,17 +1360,17 @@ enum class MsgID : std::uint16_t {
   ClipboardGet = 66,
   // CLIPBOARD_DATA：clipboard_get 的应答（内容或失败原因）
   ClipboardData = 67,
-  // REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）
+  // REGISTER：设备向信令服务器注册（配对码由设备自设，服务端不回传）
   SignalingRegister = 101,
-  // LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）
+  // LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）
   SignalingLookup = 102,
-  // CONNECT：请求在两端之间建立会话（服务器分配 session_id）
+  // CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）
   SignalingConnect = 103,
   // CANDIDATE：双向交换候选（打洞阶段）
   SignalingCandidate = 104,
   // RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）
   SignalingRelay = 105,
-  // PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）
+  // PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）
   SignalingPing = 106,
   // ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）
   SignalingError = 107,

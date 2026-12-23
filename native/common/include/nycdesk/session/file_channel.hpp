@@ -237,8 +237,8 @@ struct FileChannelServerConfig {
   std::uint32_t token_ttl_ms{kFileChannelTokenTtlMs};
   std::uint8_t max_tasks{kFileChannelMaxTasks};
   std::uint64_t max_bytes{kFileMaxBytes};
-  // 任务日志落盘路径（空 = 只存内存）。落盘的意义是**进程重启后仍能续传**：
-  // 内存里的任务表在宿主重启后就没了，而 .part 还在磁盘上。
+  // 任务日志落盘路径（空 = 只存内存）。当前仅测试使用：生产路径尚未读写它，
+  // 断链/进程重启续传未接线（NYCD-349 S-11）。
   std::string journal_path;
 };
 
@@ -396,8 +396,8 @@ class FileChannelClient {
 // 令牌生成（32 字节 CSPRNG → 64 位小写 hex）。空串 = CSPRNG 不可用。
 std::string NewFileChannelToken();
 
-// 任务日志（两端共用）：把任务表写成 JSON 数组，进程重启后按 transfer_id 续传。
-// 为什么不用二进制：它只有几十条、只在启动/结束时读写，可读性比几个字节更值钱。
+// 任务日志（两端共用）：把任务表写成 JSON 数组。当前仅测试调用，生产路径尚未接线续传
+// （NYCD-349 S-11）。为什么不用二进制：它只有几十条、只在启动/结束时读写，可读性比几个字节更值钱。
 // 写失败**不**让传输失败（日志是辅助，不是数据本身），但必须留一行 stderr。
 bool WriteFileTaskJournal(const std::string& path, const std::vector<FileTask>& tasks);
 std::vector<FileTask> ReadFileTaskJournal(const std::string& path);

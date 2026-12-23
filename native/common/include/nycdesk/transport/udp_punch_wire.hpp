@@ -8,7 +8,7 @@
 // 所以可靠流必须能**认出**并回答自己票据的探测包，而认得出的前提是格式只有一份定义。
 //
 // 探测报文（与 udp_stream.hpp 同一口径：传输层分帧不占 schema 的消息 id）：
-//   'N''Y''C''P' | version(1) | kind(1) | token(2) | ticket(8)，小端序
+//   'N''Y''C''P' | version(1) | kind(1) | token(2) | ticket(8)，大端序（与 be_wire.hpp 同一口径）
 //   kind：1 = probe（我要打进你），2 = ack（我收到了，并且这个地址对我可达）
 //   token：probe 带本轮序号，ack **原样回带**（一来一往就是一条真实 RTT 样本）
 

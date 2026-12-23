@@ -68,8 +68,6 @@ constexpr ULONGLONG kForcePublishMs = 2000;
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
 constexpr double kStageLumaDelta = 8.0;
-constexpr DWORD kDesktopCheckEvery = 8;
-constexpr DWORD kLockCheckEvery = 16;
 constexpr ULONGLONG kBindTimeoutMs = 6000;
 
 struct Share {
@@ -740,7 +738,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 每拍写一次助手心跳：宿主判「助手没了」之前会先看它是否还在跳（见 DecideHelperLiveness）。
     share.header->helper_heartbeat_ms = now;
     if (!announced_ready && now - started_ms > kBindTimeoutMs) {
-      // 8 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
+      // 6 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
       // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。
       LogHelper(options.session_id, "等待锁屏态超时（会话未锁定或输入桌面读不到），退出");
       break;
@@ -1009,16 +1007,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       // 这里把三件事一次打出来：这一帧自己的亮度、屏幕 DC 的尺寸、桌面上有几个可见窗口。
       first_frame_logged = true;
       const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
-      const std::size_t total = static_cast<std::size_t>(capture_w) * capture_h;
-      const std::size_t step = total > 4096 ? total / 4096 : 1;
-      unsigned long long sum = 0;
-      std::size_t samples = 0;
-      for (std::size_t index = 0; index < total; index += step) {
-        const std::uint32_t pixel = pixels[index];
-        sum += ((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu);
-        ++samples;
-      }
-      const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
+      const double luma = MeasureFrameLuma(pixels, capture_w, capture_h, 4096);
       char line[256];
       std::snprintf(line, sizeof(line),
                     "首帧 capture_path=%s luma=%.1f spread=%.1f printwindow_luma=%.1f "
@@ -1055,16 +1044,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       last_keepalive_ms = now;
       ++keepalive_ticks;
       const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
-      const std::size_t total = static_cast<std::size_t>(capture_w) * capture_h;
-      const std::size_t step = total > 4096 ? total / 4096 : 1;
-      unsigned long long sum = 0;
-      std::size_t samples = 0;
-      for (std::size_t index = 0; index < total; index += step) {
-        const std::uint32_t pixel = pixels[index];
-        sum += ((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu);
-        ++samples;
-      }
-      const double luma = samples == 0 ? 0.0 : static_cast<double>(sum) / (3.0 * samples);
+      const double luma = MeasureFrameLuma(pixels, capture_w, capture_h, 4096);
       if (password_luma <= 0.0) {
         password_luma = luma;  // 第一拍当基线：此时刚推进过，界面在密码框那一屏
       }

@@ -15,7 +15,8 @@
 # 产物：<work>/sweep.jsonl（每条一行）+ stdout 表格。
 set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-WORK="${1:-$HOME/.capy/work/nycd-128}"
+# 默认工作目录不再写死某个线程的旧目录（NYCD-356 F-19）；可用 NYCDESK_FLOOR_SWEEP_WORK 覆盖。
+WORK="${1:-${NYCDESK_FLOOR_SWEEP_WORK:-${TMPDIR:-/tmp}/nycdesk-floor-sweep}}"
 shift || true
 RATES=("$@")
 if [ ${#RATES[@]} -eq 0 ]; then

@@ -55,9 +55,6 @@ constexpr DWORD kUnlockPollMs = 200;
 // 唤醒键之后等口令框出现的时间。切桌面是同步的，但锁屏界面把口令框画出来要一拍；
 // 300ms 是「够它画完」与「不让用户多等」之间的折中，实测锁屏界面在 100ms 量级内响应。
 constexpr DWORD kWakeSettleMs = 300;
-// 等凭据框出现的上限。锁屏界面把口令框画出来是本地操作，正常在 100ms 量级；
-// 3s 是「慢机器也够」与「不让用户对着黑屏干等」之间的折中。超时就不打字（护栏）。
-constexpr DWORD kCredentialWaitMs = 3000;
 // PrintWindow 的上限。它是 `SendMessage(WM_PRINT)`，目标窗口不处理消息就永不返回；
 // 安全桌面上的 LogonUI 在切换/解锁过程中正好会这样。5s 是「慢机器也画得完」与
 // 「卡住时尽快走别的路」之间的折中。

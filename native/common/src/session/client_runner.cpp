@@ -384,16 +384,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     cli_bridge->set_event_sink([&cli_bridge, cli_recv_dir](const FileTransferBridge::Event& event) {
       switch (event.kind) {
         case FileTransferBridge::EventKind::kIncoming:
-          // 默认拒绝：没给 --recv-dir 就立刻回 file_reject，且**留下日志**。
-          std::printf("file_offer id=%u name=%s size=%llu direction=host_to_client auto=%s\n",
-                      event.id, event.name.c_str(),
-                      static_cast<unsigned long long>(event.total),
-                      cli_recv_dir.empty() ? "reject" : "accept");
-          if (cli_recv_dir.empty()) {
-            (void)cli_bridge->RequestReject(event.id);
-          } else {
-            (void)cli_bridge->RequestAccept(event.id, cli_recv_dir);
-          }
+          HandleIncomingFileOffer(*cli_bridge, event, cli_recv_dir);
           break;
         case FileTransferBridge::EventKind::kProgress:
           std::printf("file_progress id=%u dir=%s bytes=%llu/%llu\n", event.id,
@@ -402,20 +393,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                       static_cast<unsigned long long>(event.total));
           break;
         case FileTransferBridge::EventKind::kResult:
-          std::printf(
-              "file_result id=%u outcome=%s dir=%s transferred=%llu total=%llu name=%s path=%s "
-              "detail=%s\n",
-                      event.id,
-                      event.outcome == FileTransferBridge::Outcome::kSent        ? "sent"
-                      : event.outcome == FileTransferBridge::Outcome::kReceived  ? "received"
-                      : event.outcome == FileTransferBridge::Outcome::kFailed    ? "failed"
-                      : event.outcome == FileTransferBridge::Outcome::kDeclined  ? "declined"
-                      : event.outcome == FileTransferBridge::Outcome::kCancelled ? "cancelled"
-                                                                                : "none",
-                      event.outgoing ? "send" : "recv",
-                      static_cast<unsigned long long>(event.transferred),
-                      static_cast<unsigned long long>(event.total), event.name.c_str(),
-                      event.path.c_str(), event.detail.c_str());
+          PrintFileTransferResultLine(event);
           break;
       }
       std::fflush(stdout);
@@ -440,17 +418,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   if (bridge != nullptr) {
     // 独立文件通道（schema_rev 33）：工厂在这里给出宿主地址与 TLS 身份 —— 桥不该自己
     // 拼一份身份配置（pin 填错的表现是"文件通道连不上"，而会话本身是好的）。
-    bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
-    bridge->set_rate_limit(config.file_rate_bps);
-    bridge->Attach(session, channel, clock);
-    // 公告走会话通道（已认证）：收到就交给桥，由它在自己的线程上拨文件通道。
-    session.SetFileChannelHandler(
-        [bridge](const protocol::FileChannel& announce) { bridge->OnFileChannel(announce); });
+    AttachFileTransferBridge(bridge, session, channel, clock, config);
     if (!config.send_file.empty()) {
-      const std::uint32_t send_id = bridge->RequestSend(config.send_file);
-      std::printf("file_offer id=%u name=%s direction=client_to_host\n", send_id,
-                  config.send_file.c_str());
-      std::fflush(stdout);
+      (void)RequestSendFileAndLog(*bridge, config.send_file);
     }
   }
   // 注入统计转给上层（Q1）。不挂载时整条分支空跑，CLI/一次性会话行为不变。

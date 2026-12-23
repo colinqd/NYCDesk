@@ -5164,7 +5164,7 @@ class ClipboardData {
   }
 }
 
-/// SignalingRegister 对应 signaling.register（client_to_server）。REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）
+/// SignalingRegister 对应 signaling.register（client_to_server）。REGISTER：设备向信令服务器注册（配对码由设备自设，服务端不回传）
 class SignalingRegister {
   const SignalingRegister({
     this.deviceId = '',
@@ -5240,7 +5240,7 @@ class SignalingRegister {
   }
 }
 
-/// SignalingLookup 对应 signaling.lookup（client_to_server）。LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）
+/// SignalingLookup 对应 signaling.lookup（client_to_server）。LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）
 class SignalingLookup {
   const SignalingLookup({
     this.code = '',
@@ -5277,7 +5277,7 @@ class SignalingLookup {
   }
 }
 
-/// SignalingConnect 对应 signaling.connect（both）。CONNECT：请求在两端之间建立会话（服务器分配 session_id）
+/// SignalingConnect 对应 signaling.connect（both）。CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）
 class SignalingConnect {
   const SignalingConnect({
     this.sessionId = '',
@@ -5445,7 +5445,7 @@ class SignalingRelay {
   }
 }
 
-/// SignalingPing 对应 signaling.ping（both）。PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）
+/// SignalingPing 对应 signaling.ping（both）。PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）
 class SignalingPing {
   const SignalingPing({
     this.nonce = 0,

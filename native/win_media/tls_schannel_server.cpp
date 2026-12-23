@@ -12,10 +12,10 @@
 //     临时 CNG 句柄（CERT_KEY_CONTEXT）与 PKCS12_NO_PERSIST_KEY 都被拒绝为
 //     SEC_E_NO_CREDENTIALS（W1.6b 实测）；这也意味着 PFX 导入必须让系统落一份关键容器。
 //
-// 版本纪律与客户端同口径：SCH_CREDENTIALS(v5) + 禁掉 1.2 及以下 = 只许 TLS 1.3；
-// 握手后复核 dwProtocol，不符即断。SCH_CRED_DISABLE_RECONNECTS 让服务端不发
-// post-handshake NewSessionTicket —— Windows Schannel 客户端处理不了它（0x80090317），
-// 而我们的客户端就是 Schannel。
+// 版本纪律与客户端同口径：SCH_CREDENTIALS(v5) + 禁掉 SSL3/1.0/1.1；1.3 优先、1.2-legacy
+// 允许（与客户端 D-026 回退同口径）。握手后复核 dwProtocol，不符即断。
+// SCH_CRED_DISABLE_RECONNECTS 让服务端不发 post-handshake NewSessionTicket ——
+// Windows Schannel 客户端处理不了它（0x80090317），而我们的客户端就是 Schannel。
 
 #include <windows.h>
 
@@ -100,8 +100,9 @@ void LogCredentialDiagnosis(PCCERT_CONTEXT cert) {
 }
 
 // PFX（PKCS#12）→ 证书上下文。**不加** PKCS12_NO_PERSIST_KEY：不给系统落关键容器时
-// Schannel 直接 SEC_E_NO_CREDENTIALS（实测），所以这里的私钥会被 CNG 持久化到用户 key store，
-// 导入方（宿主）负责在退出时用 CertDeleteCertificateContext 之外的手段清理容器，见 identity 注释。
+// Schannel 直接 SEC_E_NO_CREDENTIALS（实测），所以这里的私钥会被 CNG 持久化到用户 key store；
+// 容器名通过 out_container 带回，当前不主动删除（部署 PFX 的容器属于部署方；进程内自签的
+// 容器由 EphemeralIdentity 析构清理）。
 bool LoadCertificateFromPfx(const std::string& path, const std::string& password, PCCERT_CONTEXT* out_cert,
                             std::wstring* out_container, DWORD import_flags = CRYPT_USER_KEYSET | CRYPT_EXPORTABLE) {
   HANDLE file = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -176,8 +177,8 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
 // ---------------------------------------------------------------------------
 
 SchannelServerIdentity::~SchannelServerIdentity() {
-  // 证书上下文归这里。持久身份从 PFX 导入时用的是**临时键集**（随上下文消失），
-  // 所以这里不需要清容器；部署 PFX 的容器属于部署方，更不删。
+  // 证书上下文归这里。PFX 导入会落一份持久密钥容器（Schannel 拒绝临时键，见文件头）；
+  // 容器属于部署方/系统，这里只释放证书上下文，不删容器。
   if (pfx_cert_ != nullptr) {
     (void)::CertFreeCertificateContext(pfx_cert_);
     pfx_cert_ = nullptr;

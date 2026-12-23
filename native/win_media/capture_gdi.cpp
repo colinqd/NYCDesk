@@ -39,13 +39,11 @@ CaptureLevel GdiCapture::level() const noexcept { return CaptureLevel::GdiDeskto
 Status GdiCapture::Init(const CaptureRequest& request) {
   Shutdown();
   MonitorRecord target;
-  const Status target_status = BeginCaptureInit(request, &target);
+  const Status target_status =
+      BeginCaptureInit(request, &target, &display_id_, &origin_x_, &origin_y_);
   if (!IsOk(target_status)) {
     return target_status;
   }
-  display_id_ = target.info.id;
-  origin_x_ = target.rect.left;
-  origin_y_ = target.rect.top;
 
   source_width_ = target.info.width;
   source_height_ = target.info.height;

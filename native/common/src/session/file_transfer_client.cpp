@@ -38,12 +38,6 @@ std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
 // 一次传输的结局行。两条路径的日志必须能分开 —— 这正是本文件被重写的原因。
 void LogBridgeResult(const FileTransferBridge::Event& event) {
-  const char* outcome = event.outcome == FileTransferBridge::Outcome::kSent        ? "sent"
-                        : event.outcome == FileTransferBridge::Outcome::kReceived  ? "received"
-                        : event.outcome == FileTransferBridge::Outcome::kFailed    ? "failed"
-                        : event.outcome == FileTransferBridge::Outcome::kDeclined  ? "declined"
-                        : event.outcome == FileTransferBridge::Outcome::kCancelled ? "cancelled"
-                                                                                  : "none";
   // 两条路径的完成行**同名同形**（只差前缀），E2E 的正则对两者都成立：
   //   file_channel_recv_done name=.. path=.. size=.. sha256=.. resume_from=..
   //   file_recv_done         name=.. path=.. size=.. sha256=.. resume_from=..
@@ -62,16 +56,74 @@ void LogBridgeResult(const FileTransferBridge::Event& event) {
                 event.via_file_channel ? "file_channel" : "file",
                 event.outgoing ? "send" : "recv", event.name.c_str(), event.detail.c_str());
   }
-  std::printf("file_result id=%u outcome=%s dir=%s transferred=%llu total=%llu name=%s path=%s "
-              "detail=%s\n",
-              event.id, outcome, event.outgoing ? "send" : "recv",
-              static_cast<unsigned long long>(event.transferred),
-              static_cast<unsigned long long>(event.total), event.name.c_str(),
-              event.path.c_str(), event.detail.c_str());
+  PrintFileTransferResultLine(event);
   std::fflush(stdout);
 }
 
 }  // namespace
+
+const char* FileTransferOutcomeName(FileTransferBridge::Outcome outcome) noexcept {
+  switch (outcome) {
+    case FileTransferBridge::Outcome::kSent:
+      return "sent";
+    case FileTransferBridge::Outcome::kReceived:
+      return "received";
+    case FileTransferBridge::Outcome::kFailed:
+      return "failed";
+    case FileTransferBridge::Outcome::kDeclined:
+      return "declined";
+    case FileTransferBridge::Outcome::kCancelled:
+      return "cancelled";
+    case FileTransferBridge::Outcome::kNone:
+      break;
+  }
+  return "none";
+}
+
+void PrintFileTransferResultLine(const FileTransferBridge::Event& event) {
+  std::printf("file_result id=%u outcome=%s dir=%s transferred=%llu total=%llu name=%s path=%s "
+              "detail=%s\n",
+              event.id, FileTransferOutcomeName(event.outcome),
+              event.outgoing ? "send" : "recv",
+              static_cast<unsigned long long>(event.transferred),
+              static_cast<unsigned long long>(event.total), event.name.c_str(),
+              event.path.c_str(), event.detail.c_str());
+}
+
+void HandleIncomingFileOffer(FileTransferBridge& bridge, const FileTransferBridge::Event& event,
+                             const std::string& recv_dir) {
+  // 默认拒绝：没给 --recv-dir 就立刻回 file_reject，且**留下日志**。
+  std::printf("file_offer id=%u name=%s size=%llu direction=host_to_client auto=%s\n", event.id,
+              event.name.c_str(), static_cast<unsigned long long>(event.total),
+              recv_dir.empty() ? "reject" : "accept");
+  if (recv_dir.empty()) {
+    (void)bridge.RequestReject(event.id);
+  } else {
+    (void)bridge.RequestAccept(event.id, recv_dir);
+  }
+}
+
+std::uint32_t RequestSendFileAndLog(FileTransferBridge& bridge, const std::string& path) {
+  const std::uint32_t send_id = bridge.RequestSend(path);
+  std::printf("file_offer id=%u name=%s direction=client_to_host\n", send_id, path.c_str());
+  std::fflush(stdout);
+  return send_id;
+}
+
+void AttachFileTransferBridge(const std::shared_ptr<FileTransferBridge>& bridge,
+                              PeerSession& session, transport::Channel& channel, Clock& clock,
+                              const ClientConfig& config) {
+  // 独立文件通道（rev 33）：公告到了由桥在自己的线程上拨号。工厂与 RunFileClient
+  // **共用一份**（MakeFileChannelFactory）—— 两处各写一份的代价是"pin/端口填错的表现
+  // 是文件通道连不上"，而两份配置迟早分歧。
+  bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
+  // 限速只作用于独立文件通道（会话内文件族没有这条入口，而它正是要被替换掉的那条路）。
+  bridge->set_rate_limit(config.file_rate_bps);
+  bridge->Attach(session, channel, clock);
+  // 公告走会话通道（已认证）：收到就交给桥，由它在自己的线程上拨文件通道。
+  session.SetFileChannelHandler(
+      [bridge](const protocol::FileChannel& announce) { bridge->OnFileChannel(announce); });
+}
 
 Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Clock& clock) {
   const Status opened = WaitForSessionOpen(channel, clock, config.timeout_ms);
@@ -112,17 +164,8 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   bridge->set_event_sink([&](const FileTransferBridge::Event& event) {
     switch (event.kind) {
       case FileTransferBridge::EventKind::kIncoming:
-        // 默认拒绝：没给 --recv-dir 就立刻回 file_reject，且**留下日志**。
-        std::printf("file_offer id=%u name=%s size=%llu direction=host_to_client auto=%s\n",
-                    event.id, event.name.c_str(),
-                    static_cast<unsigned long long>(event.total),
-                    recv_dir.empty() ? "reject" : "accept");
+        HandleIncomingFileOffer(*bridge, event, recv_dir);
         std::fflush(stdout);
-        if (recv_dir.empty()) {
-          (void)bridge->RequestReject(event.id);
-        } else {
-          (void)bridge->RequestAccept(event.id, recv_dir);
-        }
         break;
       case FileTransferBridge::EventKind::kProgress:
         std::printf("file_progress id=%u dir=%s bytes=%llu/%llu rate=%llu paused=%d\n",
@@ -153,21 +196,10 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
         break;
     }
   });
-  // 独立文件通道（rev 33）：公告到了由桥在自己的线程上拨号。工厂与 RunVideoClient
-  // **共用一份**（MakeFileChannelFactory）—— 两处各写一份的代价是"pin/端口填错的表现
-  // 是文件通道连不上"，而两份配置迟早分歧。
-  bridge->set_file_channel_factory(MakeFileChannelFactory(config.endpoint, config.tls));
-  // 限速只作用于独立文件通道（会话内文件族没有这条入口，而它正是要被替换掉的那条路）。
-  bridge->set_rate_limit(config.file_rate_bps);
-  bridge->Attach(session, channel, clock);
-  session.SetFileChannelHandler(
-      [bridge](const protocol::FileChannel& announce) { bridge->OnFileChannel(announce); });
+  AttachFileTransferBridge(bridge, session, channel, clock, config);
 
   if (send_requested) {
-    send_id = bridge->RequestSend(config.send_file);
-    std::printf("file_offer id=%u name=%s direction=client_to_host\n", send_id,
-                config.send_file.c_str());
-    std::fflush(stdout);
+    send_id = RequestSendFileAndLog(*bridge, config.send_file);
   }
 
   // 文件模式的总预算：默认 15s 的会话超时对 100 MB 太紧（慢盘/弱网都正常超过），

@@ -8,9 +8,10 @@ XTest 键鼠注入与 `MediaEngine` 装配在本仓库都有测试套件，并�
 | 级 | 内容 | 外部依赖 | 状态 |
 |---|---|---|---|
 | **transport** | `socket_linux.cpp`（POSIX socket 表）、common 的 `net_socket.cpp`、`keymap_evdev.cpp`（evdev 键映射） | 只有 libc/pthread | **可编可测**：`socket_linux` 5 例、`keymap_evdev` 10 例，Linux 容器内全绿 |
+| **tls** | `tls_openssl.cpp`（OpenSSL 3.x 客户端/服务端 provider + 服务端身份）、`device_identity_linux.cpp`（设备身份） | libssl-dev | **可编可测**：`tls_openssl` / `tls_server` 套件（`linux-media-tls` 车道） |
 | **capture / input** | `platform_caps_linux.cpp`（X11 + VA-API 真探测）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧）、`encoder_openh264.cpp`（软件 H.264）、`input_xtest.cpp`（XTest 注入）、`media_engine_linux.cpp`（`CreateMediaEngine` 唯一导出） | libX11 + libXext + libXrandr + libXtst + libva(-drm) + **libopenh264** | **屏表、抓帧、编码、注入、引擎装配可编可测**：`x11_display` 5 / `x11_capture` 6 / `h264_encoder` 5 / `media_engine` 5 / `platform_caps` 3 / `xtest` 10 例，Xvfb 下断到「解码回来的像素」与「注入事件真的到了窗口」 |
 
-两级之间只差外部依赖，所以 CMake 也按依赖切开，而不是按「整个目录能不能编」一刀切。
+三级之间只差外部依赖，所以 CMake 也按依赖切开，而不是按「整个目录能不能编」一刀切。
 
 ## 构建
 
@@ -20,6 +21,11 @@ cmake -S native/linux_media -B build/linux_media -G Ninja \
       -DNYCDESK_LINUX_MEDIA=ON -DNYCDESK_LINUX_CAPTURE=OFF
 cmake --build build/linux_media
 ctest --test-dir build/linux_media --output-on-failure -V
+
+# 只验 TLS 级（只需要 libssl-dev，不需要 X11/libva）
+cmake -S native/linux_media -B build/linux_media_tls -G Ninja -DNYCDESK_LINUX_TLS=ON
+cmake --build build/linux_media_tls
+ctest --test-dir build/linux_media_tls --output-on-failure -V
 
 # capture 级（需要 libx11-dev libxext-dev libxrandr-dev libxtst-dev libva-dev）
 cmake -S native/linux_media -B build/linux_media -G Ninja \
@@ -129,15 +135,14 @@ WSL 不能当判据的原因不是「偶发」而是**会真崩**：加 `XSync` 
 Xvfb 日志尾是 `Fatal server error: Caught signal 6 (Aborted)`。同一台机器上还有个改不掉的环境缺陷：
 `/tmp/.X11-unix` 权限是 `777` 而不是 `1777`（Xvfb 警告 `should be set to 1777`），`sudo` 要密码。
 
-### 口径：Linux host 目前**不可直接运行**（别读成「Linux host 已可运行」）
+### 口径：Linux host 已可构建运行（`native/host` + `tls_openssl.cpp`）
 
-`nycdesk_host` 只在 `native/win_media` 工程里构建，而 `native/host/main.cpp` 的身份与 TLS 走的是
-Windows 的 Schannel。因此 Linux 侧那条启动日志（`encoder=openh264 kind=6`、`capture_level=x11_shm`）
-目前是**由不进仓库的夹具直接驱动 `RunHost` 验证的**，替身只有三个 Windows-only 桩 ——
-**不是**真的 `./nycdesk_host` 跑起来。
-
-缺的那一块很具体：一个 OpenSSL / mbedTLS 版的 `TlsProvider`。在它出现之前，Linux 的
-「能编码、能捕获、能装配引擎」都成立，「能当被控端跑起来」不成立。
+`native/host/CMakeLists.txt` 用同一份 `native/host/main.cpp` / `native/client/main.cpp` 构建
+`nycdesk_host`、`nycdesk_client` 与 `libnycdesk_ffi.so`；平台差异由 `native/linux_media` 提供：
+`tls_openssl.cpp`（OpenSSL 3.x 的 `TlsProvider` 客户端/服务端 + 服务端身份）、
+`device_identity_linux.cpp`（设备身份）、X11 捕获 / OpenH264 编解码 / XTest 注入。
+`docs/linux-host.md` 记录当前状态（WSL2 Ubuntu 22.04 + Xvfb 实测；真机桌面、Wayland、硬件编码等
+未验项见该文档 §9）。本 README 的「什么能证明、什么不能证明」只列本目录测试套件能断言的边界。
 
 ## 什么能证明、什么不能证明
 
@@ -224,21 +229,39 @@ platform 层。**只允许出现 OS API 调用**：X11 捕获、VAAPI 编码、X
 
 ```
 native/linux_media/
-  CMakeLists.txt            # 两级：transport 无条件构建；capture 由 NYCDESK_LINUX_CAPTURE 控制
+  CMakeLists.txt            # 三级：transport 无条件；tls 由 NYCDESK_LINUX_TLS 控制；capture 由 NYCDESK_LINUX_CAPTURE 控制
   socket_linux.cpp          # ✅ POSIX socket 表（transport 级）
   keymap_evdev.cpp          # ✅ 扫描码 → evdev（transport 级）
+  tls_openssl.cpp           # ✅ OpenSSL 3.x 客户端/服务端 provider + 服务端身份（tls 级）
+  openssl_internal.hpp      # ✅ OpenSSL 内部共用声明
+  device_identity_linux.cpp # ✅ 设备身份（EC P-256，0600 落盘）
   platform_caps_linux.cpp   # ✅ X11 抓屏 / VA-API 编码入口点 / XTest 扩展的真探测（探到才算有）
   capture_toolchain_*.cpp   # ✅ 依赖闸门（capture 级）
   x11_internal.hpp          # ✅ X 头的唯一入口 + 宏污染隔离
+  x11_io_guard.*            # ✅ X IO 错误守卫（X server 重启不退出进程）
   display_enum.cpp          # ✅ RandR 屏表（Monitor → CRTC → 单屏三级退化）
   x11_capture.cpp           # ✅ XShm / XGetImage 抓帧（单屏指定区域），level 报 X11Shm
   encoder_openh264.cpp      # ✅ 软件 H.264（OpenH264）+ CreateVideoEncoder
+  decoder_openh264.cpp      # ✅ 软件 H.264 解码（主控端回放/测试）
+  frame_scaler_cpu.cpp      # ✅ CPU 缩放
+  render_cpu.cpp            # ✅ CPU 渲染（NV12 → RGBA8）
   media_engine_linux.cpp    # ✅ CreateMediaEngine() 唯一导出：捕获 + 编码 + 码控 + 黑帧判据
+  input_xtest.cpp           # ✅ InputBackend 实现（XTest：绝对/相对位移、按键、滚轮、文本、ReleaseAll）
+  local_input_linux.cpp     # ✅ 主控端本地输入采集（本版如实返回 NotSupported）
+  clipboard_stub_linux.cpp  # ✅ 剪贴板平台桩（本版如实返回 NotSupported）
+  audio_backend_linux.cpp   # ✅ 麦克风/AAC 后端（本版如实返回 NotSupported）
+  camera_backend_linux.cpp  # ✅ 摄像头后端（本版如实返回 NotSupported）
+  av_playback_stubs_linux.cpp # ✅ 播放/外放静音桩（本版如实返回 NotSupported）
+  host_instance_linux.cpp   # ✅ 宿主单实例（flock + /proc 核对）
+  file_canonical_linux.cpp  # ✅ 规范路径（realpath）
+  parent_watch_linux.cpp    # ✅ 宿主父进程看门狗
+  user_dirs_linux.cpp       # ✅ 用户目录解析
   test 侧：
   tests/h264_encoder_test.cpp   # ✅ 编码器契约 + 解码往返画质
   tests/media_engine_test.cpp   # ✅ 档位、WGC 请求拒绝、抓帧→编码→解码 PSNR、黑帧计数、VAAPI 探测
-  vaapi_encoder.cpp         # ⏳ VAAPI 编码本体（探测已就绪；无 GPU 无法验证，故意不写假实现）
-  input_xtest.cpp           # ✅ InputBackend 实现（XTest：绝对/相对位移、按键、滚轮、文本、ReleaseAll）
+  tests/tls_openssl_test.cpp    # ✅ TLS 客户端/服务端/身份
+  tests/frame_scaler_cpu_test.cpp / viewer_cpu_test.cpp # ✅ 缩放与 CPU 渲染
+  vaapi_encoder.cpp         # ⏳ 未实现（探测已就绪；无 GPU 无法验证，故意不写假实现）
 ```
 
 ## 剩余阻塞

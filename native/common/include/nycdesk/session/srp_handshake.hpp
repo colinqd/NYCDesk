@@ -1,4 +1,4 @@
-// E2：会话层 SRP-6a 配对（配对码 → 口令），含 64 位 nonce 反重放。
+// E2：会话层 SRP-6a 配对（配对码 → 口令）。
 //
 // 分工：本文件只做「协议消息 ↔ crypto::srp6a 状态机」的翻译与线序编排。
 //   * SrpHostHandshake / SrpClientHandshake：纯状态机，不碰 socket，单测直接驱动；
@@ -9,8 +9,9 @@
 // 而 auth_challenge 的方向是 server_to_client，把 A 硬塞进去等于再定义一套语义。
 // 口令/验证子永远不出本进程；线上只走 A/B/M1/M2 与 salt。
 //
-// 反重放：客户端 nonce 是 u64 一次性序号，宿主用 crypto::ReplayWindow 记录；
-// 同一 nonce 再次进入握手直接判 AUTH_FAILED，连 SRP 运算都不做。
+// 反重放（当前范围）：`SrpHostHandshake::replay_` 是实例成员，`RunHostHandshake` 每次连接
+// 新建实例，所以窗口只在同一握手内生效；同一握手内第二份 hello 已由 `hello_seen_` 拒绝。
+// 跨会话 nonce 去重尚未接线（NYCD-349 S-19），别把这里的 ReplayWindow 当成跨会话防护。
 
 #ifndef NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
 #define NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
