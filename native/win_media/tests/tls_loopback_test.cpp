@@ -26,6 +26,7 @@
 //   7. EOF 与 timeout 可区分
 //   8. R-10：pin 不符在握手内部失败，且失败后无可用流
 //   9. 协商版本与服务端一致（"握手期 → 应用期"切换由每条用例的首条记录覆盖）
+//   10. 底层 SendSome 只收一部分（返回 Busy）时，TLS 记录层不得重发已收下的字节（NYCD-331）
 // 第 9 项中的 TLS 1.2-legacy 路径按计划在 1809 实机覆盖（`reports/evidence/p1-e7/...`），
 // 本机只断言"协商版本与服务端一致"，不伪造 1.2。
 
@@ -47,6 +48,7 @@
 #include <ncrypt.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -139,7 +141,11 @@ struct ServerScript {
   DWORD delay_before_send_ms{0};      // 每次 send 前延迟（模拟慢发送）
   bool idle_after_handshake{false};   // 握手后不发不关（用于 Timeout）
   bool close_after_send{true};
+  // 非空：握手后先解密读取客户端发来的这么多明文字节并逐字节比对（NYCD-331 的写路径用例）。
+  std::string expect_client_payload;
 };
+
+bool ReadClientPayload(SOCKET client, CtxtHandle* ctx, std::size_t want, std::string* out);
 
 class LoopbackServer {
  public:
@@ -183,6 +189,8 @@ class LoopbackServer {
 
   std::string server_version() const { return server_version_; }
 
+  bool client_payload_ok() const { return client_payload_ok_.load(); }
+
  private:
   void Run() {
     SOCKET client = ::accept(listen_, nullptr, nullptr);
@@ -220,6 +228,11 @@ class LoopbackServer {
     server_version_ = QueryVersion(&ctx);
     SecPkgContext_StreamSizes sizes{};
     if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) == SEC_E_OK) {
+      if (!script_.expect_client_payload.empty()) {
+        std::string plain;
+        client_payload_ok_ = ReadClientPayload(client, &ctx, script_.expect_client_payload.size(), &plain) &&
+                             plain == script_.expect_client_payload;
+      }
       if (!script_.idle_after_handshake) {
         SendScript(client, &ctx, sizes);
         if (!script_.close_after_send) {
@@ -333,6 +346,7 @@ class LoopbackServer {
   std::uint16_t port_{0};
   std::thread thread_;
   std::string server_version_;
+  std::atomic<bool> client_payload_ok_{false};
 };
 
 // ---------------------------------------------------------------------------
@@ -418,6 +432,8 @@ std::string ReadExactly(TlsSocket* tls, std::size_t expected, std::size_t cap, b
   *ok = true;
   return received;
 }
+
+#include "tls_loopback_write_case.hpp"
 
 // ---------------------------------------------------------------------------
 // 4) 用例（main 内联，便于共享同一张测试证书）
@@ -715,11 +731,14 @@ int main() {
     }
   }
 
+  // 10) 底层 SendSome 只收一部分（返回 Busy）时，TLS 记录层不得重发已收下的字节
+  RunPartialSendSomeCase(cert, pin);
+
   ::WSACleanup();
   if (win_test::Failures() != 0) {
     std::fprintf(stderr, "tls_loopback: FAIL failures=%d\n", win_test::Failures());
     return 1;
   }
-  std::printf("tls_loopback: PASS 11/11\n");
+  std::printf("tls_loopback: PASS 12/12\n");
   return 0;
 }

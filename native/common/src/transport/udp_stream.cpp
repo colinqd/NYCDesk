@@ -49,12 +49,24 @@ class UdpStreamImpl final : public UdpStreamSocket {
   ~UdpStreamImpl() override { Close(); }
 
   Status Send(ByteSpan data) override {
-    std::size_t accepted = 0;
-    const Status status = SendSome(data, &accepted);
-    if (!IsOk(status)) {
-      return status;
+    std::size_t offset = 0;
+    const std::uint32_t deadline = NowMs() + send_timeout_ms_;
+    while (offset < data.size) {
+      std::size_t accepted = 0;
+      const Status status = SendSome(MakeSpan(data.data + offset, data.size - offset), &accepted);
+      offset += accepted;
+      if (offset >= data.size) {
+        return Status::Ok;
+      }
+      if (!IsOk(status)) {
+        return status;
+      }
+      if (NowMs() >= deadline) {
+        return Status::Timeout;
+      }
+      Pump(NowMs(), 1);
     }
-    return accepted == data.size ? Status::Ok : Status::Busy;
+    return Status::Ok;
   }
 
   Status SendSome(ByteSpan data, std::size_t* sent) override {
@@ -69,11 +81,16 @@ class UdpStreamImpl final : public UdpStreamSocket {
     const std::size_t queued = tx_buffer_.size() - tx_offset_;
     const std::size_t space = queued >= config_.tx_buffer_limit_bytes ? 0 : config_.tx_buffer_limit_bytes - queued;
     const std::size_t accepted = std::min(space, data.size);
-    tx_buffer_.insert(tx_buffer_.end(), data.data, data.data + accepted);
+    if (accepted > 0) {
+      tx_buffer_.insert(tx_buffer_.end(), data.data, data.data + accepted);
+    }
     *sent = accepted;
     Pump(NowMs(), 0);
-    // 缓冲满 = Busy（**不是**错误）：调用方稍后重发即可，链路本身没坏。
-    return accepted < data.size ? Status::Busy : Status::Ok;
+    // 与 Socket::SendSome 的契约一致：Ok 只表示"这次调用没出错"，*sent 是已经收下的字节数；
+    // 缓冲满时 *sent 可能小于 data.size（甚至为 0），调用方从 data.data + *sent 继续。
+    // 以前这里返回 Busy，而 Channel / TLS 记录层都把非 Ok 当硬错误且不消费 *sent ——
+    // 下一拍把已经收下的半条记录重发一遍，对端 TLS 记录 MAC 直接失败（NYCD-331）。
+    return Status::Ok;
   }
 
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
@@ -102,8 +119,9 @@ class UdpStreamImpl final : public UdpStreamSocket {
     }
   }
 
-  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t /*send_ms*/) override {
+  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
     recv_timeout_ms_ = recv_ms;
+    send_timeout_ms_ = send_ms;
     return Status::Ok;
   }
 
@@ -449,6 +467,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
   Clock& clock_;
   bool closed_{false};
   std::uint32_t recv_timeout_ms_{5000};
+  std::uint32_t send_timeout_ms_{5000};
   std::size_t payload_per_segment_{1};
   std::vector<std::uint8_t> rx_;
 

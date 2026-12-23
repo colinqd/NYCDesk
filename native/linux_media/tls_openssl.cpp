@@ -404,13 +404,14 @@ class OpenSslStream : public TlsStream {
       const Status status = tcp_->SendSome(
           MakeSpan(reinterpret_cast<const std::uint8_t*>(out_pending_.data()), out_pending_.size()),
           &sent);
-      if (!IsOk(status)) {
-        return status;
-      }
+      // *sent 的字节已经交给本层，无论 Ok 还是 Busy 都不许再发（见 Socket::SendSome 契约）。
       if (sent > 0) {
         out_pending_.erase(0, sent);
       }
-      return Status::Ok;
+      if (status == Status::Busy) {
+        return Status::Ok;
+      }
+      return IsOk(status) ? Status::Ok : status;
     }
     BIO* wbio = SSL_get_wbio(ssl_);
     if (wbio == nullptr) {
@@ -428,13 +429,13 @@ class OpenSslStream : public TlsStream {
     const Status status = tcp_->SendSome(
         MakeSpan(reinterpret_cast<const std::uint8_t*>(buffer), static_cast<std::size_t>(chunk)),
         &sent);
-    if (!IsOk(status)) {
-      return status;
-    }
     if (sent < static_cast<std::size_t>(chunk)) {
       out_pending_.assign(buffer + sent, static_cast<std::size_t>(chunk) - sent);
     }
-    return Status::Ok;
+    if (status == Status::Busy) {
+      return Status::Ok;
+    }
+    return IsOk(status) ? Status::Ok : status;
   }
 
   Status FlushOutgoing() {

@@ -521,6 +521,8 @@ TEST(tls_server_sends_no_post_handshake_session_ticket) {
 // 一条"每次只肯吃 4 KB"的连接：模拟内核发送缓冲快满时的真实链路。
 // 为什么包一层而不是调小 SO_SNDBUF：上限必须**确定**，否则用例会随内核自动调优漂移，
 // 变成"这台机器上过、另一台上飘"的假绿。
+// SendSome 故意按旧 UdpStream 的坏习惯在只收下一部分时返回 Busy：TLS 记录层必须消费
+// *sent 并继续推进，不能把 Busy 当硬错误（NYCD-331）。
 class CappedSendSocket final : public nycdesk::test::ForwardingSocket {
  public:
   CappedSendSocket(std::unique_ptr<nycdesk::transport::Socket> inner, std::size_t cap)
@@ -531,7 +533,7 @@ class CappedSendSocket final : public nycdesk::test::ForwardingSocket {
     while (done < data.size) {
       std::size_t sent = 0;
       const Status status = SendSome(MakeSpan(data.data + done, data.size - done), &sent);
-      if (!nycdesk::IsOk(status)) {
+      if (!nycdesk::IsOk(status) && status != Status::Busy) {
         return status;
       }
       if (sent > 0) {
@@ -546,7 +548,11 @@ class CappedSendSocket final : public nycdesk::test::ForwardingSocket {
 
   Status SendSome(ByteSpan data, std::size_t* sent) override {
     const std::size_t allowed = data.size < cap_ ? data.size : cap_;
-    return inner_->SendSome(MakeSpan(data.data, allowed), sent);
+    const Status status = inner_->SendSome(MakeSpan(data.data, allowed), sent);
+    if (!nycdesk::IsOk(status)) {
+      return status;
+    }
+    return *sent < data.size ? Status::Busy : Status::Ok;
   }
 
  private:

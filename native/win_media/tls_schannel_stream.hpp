@@ -390,16 +390,19 @@ class SchannelStream : public TlsStream {
     const Status status = tcp_->SendSome(
         MakeSpan(reinterpret_cast<const std::uint8_t*>(out_pending_.data()), out_pending_.size()),
         &sent);
-    if (!IsOk(status)) {
-      return status;
-    }
+    // Socket::SendSome 的契约：*sent 的字节已经交给本层，无论返回 Ok 还是 Busy 都不许再发。
+    // 以前把 Busy 当错误直接返回、且不消费 sent，下一拍会把已经发出去的半条记录重发一遍，
+    // 对端 TLS 记录 MAC 直接失败（NYCD-331）。
     if (sent >= out_pending_.size()) {
       out_pending_.clear();
+    } else if (sent > 0) {
+      out_pending_.erase(out_pending_.begin(),
+                         out_pending_.begin() + static_cast<std::ptrdiff_t>(sent));
+    }
+    if (status == Status::Busy) {
       return Status::Ok;
     }
-    out_pending_.erase(out_pending_.begin(),
-                       out_pending_.begin() + static_cast<std::ptrdiff_t>(sent));
-    return Status::Ok;
+    return IsOk(status) ? Status::Ok : status;
   }
 
   // 写一部分明文字节。每拍最多把内核能吞的那些记录写出去，遇到第一条写不完的记录就停 ——
@@ -416,7 +419,7 @@ class SchannelStream : public TlsStream {
         return flushed;
       }
       if (!out_pending_.empty()) {
-        return Status::Ok;   // 内核还是满的
+        return Status::Ok;   // 内核还是满的；*written 停在已加密的记录边界上
       }
       if (*written >= data.size) {
         return Status::Ok;

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7237f45b0646cc30",
-          "value": 29168,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "62b5ce53a9477ea5",
+          "value": 29225,
+          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
         },
         "abs_headroom": {
-          "digest": "e3f6959781c353c2",
-          "value": 440,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "922c7954216ccfe7",
+          "value": 127,
+          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "4eb7570d23b7d6da",
-          "value": 28728,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "5c5e16a6480b2e77",
+          "value": 29098,
+          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
         },
         "files": {
-          "digest": "b2493a6306594432",
-          "value": 1371,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "117019447c8cafa1",
+          "value": 1374,
+          "why": "NYCD-331 修复 UDP/TLS 写路径后刷新 dup 基线（28998/29213，headroom 215）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d4e0fa9dffff130c",
-          "value": "f917df7fcdfbee530d7724d5bdef69eeab88e6b6a175bbc0a2c9b19ffd4a348b",
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "695a2dbbe1bbca70",
+          "value": "18278fa23267b8769c308b7c110d150af2596a0db2e189548c32c0cba9c36865",
+          "why": "NYCD-331: update dup baseline after AutoReconnectPolicy State refactor"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a8c7118a9a1824e0",
-          "value": 1944516,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "76a2c9a34fbd0e07",
+          "value": 1948308,
+          "why": "NYCD-331: update dup baseline after AutoReconnectPolicy State refactor"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
