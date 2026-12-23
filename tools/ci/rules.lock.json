@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "62b5ce53a9477ea5",
-          "value": 29225,
-          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
+          "digest": "3b2f340bd1312b91",
+          "value": 29224,
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "abs_headroom": {
-          "digest": "922c7954216ccfe7",
-          "value": 127,
-          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
+          "digest": "8f1f64db81c40ea1",
+          "value": 226,
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "5c5e16a6480b2e77",
-          "value": 29098,
-          "why": "NYCD-331: update dup baseline after TLS/UDP partial-send fix and Android reconnect tests"
+          "digest": "3fb01cdf86e87228",
+          "value": 28998,
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "files": {
-          "digest": "117019447c8cafa1",
-          "value": 1374,
-          "why": "NYCD-331 修复 UDP/TLS 写路径后刷新 dup 基线（28998/29213，headroom 215）"
+          "digest": "d818f221cbcb7016",
+          "value": 1375,
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "695a2dbbe1bbca70",
-          "value": "18278fa23267b8769c308b7c110d150af2596a0db2e189548c32c0cba9c36865",
-          "why": "NYCD-331: update dup baseline after AutoReconnectPolicy State refactor"
+          "digest": "88b79c58360f0d7e",
+          "value": "9cf264913a9f03d492dd0624fc74c0cf4e5df1a58d670708037281936c48b907",
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "76a2c9a34fbd0e07",
-          "value": 1948308,
-          "why": "NYCD-331: update dup baseline after AutoReconnectPolicy State refactor"
+          "digest": "56c22ab1e31cb610",
+          "value": 1948276,
+          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

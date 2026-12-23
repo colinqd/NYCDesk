@@ -10,6 +10,7 @@
 
 #include "forwarding_socket.hpp"
 #include "mini_test.hpp"
+#include "partial_send_socket.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -523,42 +524,6 @@ TEST(tls_server_sends_no_post_handshake_session_ticket) {
 // 变成"这台机器上过、另一台上飘"的假绿。
 // SendSome 故意按旧 UdpStream 的坏习惯在只收下一部分时返回 Busy：TLS 记录层必须消费
 // *sent 并继续推进，不能把 Busy 当硬错误（NYCD-331）。
-class CappedSendSocket final : public nycdesk::test::ForwardingSocket {
- public:
-  CappedSendSocket(std::unique_ptr<nycdesk::transport::Socket> inner, std::size_t cap)
-      : ForwardingSocket(std::move(inner)), cap_(cap == 0 ? 1 : cap) {}
-
-  Status Send(ByteSpan data) override {
-    std::size_t done = 0;
-    while (done < data.size) {
-      std::size_t sent = 0;
-      const Status status = SendSome(MakeSpan(data.data + done, data.size - done), &sent);
-      if (!nycdesk::IsOk(status) && status != Status::Busy) {
-        return status;
-      }
-      if (sent > 0) {
-        done += sent;
-        continue;
-      }
-      // 内核一个字节都吞不下：真实调用方这时候会走下一拍，这里等一小会儿再来。
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return Status::Ok;
-  }
-
-  Status SendSome(ByteSpan data, std::size_t* sent) override {
-    const std::size_t allowed = data.size < cap_ ? data.size : cap_;
-    const Status status = inner_->SendSome(MakeSpan(data.data, allowed), sent);
-    if (!nycdesk::IsOk(status)) {
-      return status;
-    }
-    return *sent < data.size ? Status::Busy : Status::Ok;
-  }
-
- private:
-  std::size_t cap_;
-};
-
 // 慢对端下的 WriteSome（NYCD-132）：4 MB 穿过一条一次只吃 4 KB 的连接，
 // 必须**累计交出 4 MB 且一次都不报错**，服务端逐字节收齐。
 //
@@ -646,7 +611,7 @@ TEST(tls_openssl_write_some_through_a_slow_peer) {
   }
   std::unique_ptr<nycdesk::transport::Socket> plain(raw_socket);
   std::unique_ptr<nycdesk::transport::Socket> capped(
-      new CappedSendSocket(std::move(plain), kCap));
+      new PartialSendSocket(std::move(plain), kCap));
   TlsProvider* raw_provider = nullptr;
   CHECK_EQ(CreateTlsProvider(&raw_provider), Status::Ok);
   std::unique_ptr<TlsProvider> provider(raw_provider);

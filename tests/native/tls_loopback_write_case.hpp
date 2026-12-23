@@ -6,6 +6,8 @@
 #ifndef NYCDESK_TESTS_TLS_LOOPBACK_WRITE_CASE_HPP_
 #define NYCDESK_TESTS_TLS_LOOPBACK_WRITE_CASE_HPP_
 
+#include "partial_send_socket.hpp"
+
 // 解密读取客户端发来的明文，直到凑够 want 字节（或超时/出错）。
 // ReadRecordSocket 每次恰好读一条完整 TLS 记录，所以这里不需要处理 SECBUFFER_EXTRA。
 bool ReadClientPayload(SOCKET client, CtxtHandle* ctx, std::size_t want, std::string* out) {
@@ -34,33 +36,6 @@ bool ReadClientPayload(SOCKET client, CtxtHandle* ctx, std::size_t want, std::st
   return true;
 }
 
-// 每次 SendSome 最多收下 cap 字节；没收完就按 Socket 契约返回 Busy 并报告已收下的字节数。
-// 用来确定性复现 UDP 流 tx_buffer 满时 SendSome 只写一部分的场景（NYCD-331）。
-class PartialSendSomeSocket final : public nycdesk::test::ForwardingSocket {
- public:
-  PartialSendSomeSocket(Socket* inner, std::size_t cap)
-      : ForwardingSocket(inner), cap_(cap) {}
-
-  Status SendSome(nycdesk::ByteSpan data, std::size_t* sent) override {
-    if (sent == nullptr) {
-      return Status::InvalidArgument;
-    }
-    *sent = 0;
-    if (data.size == 0) {
-      return Status::Ok;
-    }
-    const std::size_t cap = data.size < cap_ ? data.size : cap_;
-    const Status status = inner_->SendSome(nycdesk::MakeSpan(data.data, cap), sent);
-    if (!nycdesk::IsOk(status)) {
-      return status;
-    }
-    return *sent < data.size ? Status::Busy : Status::Ok;
-  }
-
- private:
-  std::size_t cap_;
-};
-
 void RunPartialSendSomeCase(PCCERT_CONTEXT cert, const std::string& pin) {
   const std::string payload(4096, 'x');
   ServerScript script;
@@ -75,7 +50,7 @@ void RunPartialSendSomeCase(PCCERT_CONTEXT cert, const std::string& pin) {
   CHECK(nycdesk::transport::Dial(endpoint, 3000, &tcp) == Status::Ok);
   if (tcp != nullptr) {
     std::unique_ptr<Socket> raw(tcp);
-    auto partial = std::make_unique<PartialSendSomeSocket>(raw.release(), 100);
+    auto partial = std::make_unique<PartialSendSocket>(raw.release(), 100);
     TlsProvider* provider = nullptr;
     CHECK(nycdesk::transport::CreateTlsProvider(&provider) == Status::Ok);
     auto tls = std::make_unique<TlsSocket>(std::move(partial), std::unique_ptr<TlsProvider>(provider));
