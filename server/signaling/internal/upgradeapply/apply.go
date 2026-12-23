@@ -498,6 +498,9 @@ func sameContent(left, right string) (bool, error) {
 }
 
 // downloadVerified 边下边算，先比 size 再比 sha256。空文件/短读都在这里被挡住。
+//
+// 读取上限是清单声明的 Size+1：多读一个字节就足以让 Verify 报 ErrSizeMismatch，
+// 同时保证一个错误/被攻破的源在拒绝之前不能把磁盘写满（S-10）。
 func downloadVerified(ctx context.Context, opts Options, url, dest string) error {
 	body, err := opts.Download(ctx, url)
 	if err != nil {
@@ -509,7 +512,7 @@ func downloadVerified(ctx context.Context, opts Options, url, dest string) error
 		return err
 	}
 	hasher := sha256.New()
-	size, err := io.Copy(io.MultiWriter(file, hasher), body)
+	size, err := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(body, opts.Artifact.Size+1))
 	closeErr := file.Close()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDownload, err)
@@ -524,7 +527,19 @@ func downloadVerified(ctx context.Context, opts Options, url, dest string) error
 //
 // 拒绝路径逃逸（`../` 与绝对路径）：升级包由我们签，但"签名过的东西"也可能因为
 // 打包脚本的 bug 带出 `../` —— 那时候它会写到 install 目录外面去。
+//
+// 解压上限按归档文件大小推导：gzip 炸弹可以把几 MB 的包解出 GB 级成员，而校验发生在
+// 解包之后 —— 上限必须挡在写盘之前（S-10）。
 func unpackVerified(archive, dest string) error {
+	info, err := os.Stat(archive)
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	return unpackVerifiedWithLimits(archive, dest, size*4+(64<<20), size*8+(128<<20))
+}
+
+func unpackVerifiedWithLimits(archive, dest string, maxMember, maxTotal int64) error {
 	file, err := os.Open(archive)
 	if err != nil {
 		return err
@@ -538,6 +553,7 @@ func unpackVerified(archive, dest string) error {
 
 	sums := map[string]string{}
 	var extracted []string
+	var total int64
 	tarReader := tar.NewReader(reader)
 	for {
 		header, err := tarReader.Next()
@@ -554,9 +570,22 @@ func unpackVerified(archive, dest string) error {
 		if header.Typeflag == tar.TypeDir {
 			continue
 		}
-		data, err := io.ReadAll(tarReader)
+		if header.Size < 0 || header.Size > maxMember {
+			return fmt.Errorf("%w: 条目 %q 大小 %d 超过单成员上限 %d", ErrUnpack, header.Name, header.Size, maxMember)
+		}
+		if total+header.Size > maxTotal {
+			return fmt.Errorf("%w: 解压总量超过上限 %d", ErrUnpack, maxTotal)
+		}
+		data, err := io.ReadAll(io.LimitReader(tarReader, maxMember+1))
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrUnpack, err)
+		}
+		if int64(len(data)) > maxMember {
+			return fmt.Errorf("%w: 条目 %q 实际大小超过单成员上限 %d", ErrUnpack, header.Name, maxMember)
+		}
+		total += int64(len(data))
+		if total > maxTotal {
+			return fmt.Errorf("%w: 解压总量超过上限 %d", ErrUnpack, maxTotal)
 		}
 		sums[clean] = sha256Hex(data)
 		target := filepath.Join(dest, filepath.FromSlash(clean))

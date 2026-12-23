@@ -408,6 +408,43 @@ func TestRecoverRestoresHalfSwappedState(t *testing.T) {
 	}
 }
 
+// S-10：下载读取上限 = 清单 Size+1，超长响应体在落盘前就被截住。
+func TestDownloadRejectsOversizedBody(t *testing.T) {
+	f := newFixture(t)
+	opts := f.options(t, &fakeRunner{}, &fakeHealth{})
+	oversized := append(append([]byte{}, f.archive...), []byte("extra")...)
+	opts.Download = func(context.Context, string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(oversized)), nil
+	}
+	dest := filepath.Join(t.TempDir(), "artifact.tar.gz")
+	err := downloadVerified(context.Background(), opts, opts.Artifact.URL, dest)
+	if !errors.Is(err, upgrademanifest.ErrSizeMismatch) {
+		t.Fatalf("超长响应体必须报 ErrSizeMismatch，实际 %v", err)
+	}
+	info, statErr := os.Stat(dest)
+	if statErr != nil {
+		t.Fatalf("stat 失败：%v", statErr)
+	}
+	if info.Size() > opts.Artifact.Size+1 {
+		t.Fatalf("下载落盘 %d 字节，超过上限 %d", info.Size(), opts.Artifact.Size+1)
+	}
+}
+
+// S-10：解包的单成员与累计上限必须挡住 gzip 炸弹。
+func TestUnpackRejectsOversizedMemberAndTotal(t *testing.T) {
+	archive := makeArchive(t, map[string][]byte{"signaling-linux-amd64": bytes.Repeat([]byte("a"), 2048)})
+	if err := unpackVerifiedWithLimits(writeTemp(t, archive), t.TempDir(), 1024, 1<<20); !errors.Is(err, ErrUnpack) {
+		t.Fatalf("单成员超限必须报 ErrUnpack，实际 %v", err)
+	}
+	archive = makeArchive(t, map[string][]byte{
+		"signaling-linux-amd64": bytes.Repeat([]byte("a"), 600),
+		"muxd-linux-amd64":      bytes.Repeat([]byte("b"), 600),
+	})
+	if err := unpackVerifiedWithLimits(writeTemp(t, archive), t.TempDir(), 1024, 1000); !errors.Is(err, ErrUnpack) {
+		t.Fatalf("累计解压超限必须报 ErrUnpack，实际 %v", err)
+	}
+}
+
 func TestUnpackRejectsTraversalAndBadSums(t *testing.T) {
 	archive := makeArchive(t, map[string][]byte{"signaling-linux-amd64": []byte("x")})
 	dest := t.TempDir()

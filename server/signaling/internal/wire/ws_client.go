@@ -128,9 +128,24 @@ func clientKey() (string, error) {
 
 // readHandshakeResponse 读响应行 + 头部，校验 101 与 Sec-WebSocket-Accept。
 func readHandshakeResponse(reader *bufio.Reader, key string) error {
-	status, err := reader.ReadString('\n')
+	total := 0
+	readLine := func() (string, error) {
+		if total >= maxHandshakeBytes {
+			return "", fmt.Errorf("%w: 响应头超过 %d 字节", ErrHandshake, maxHandshakeBytes)
+		}
+		line, err := readLineLimited(reader, maxHandshakeBytes-total)
+		if err != nil {
+			if errors.Is(err, ErrHandshake) {
+				return "", fmt.Errorf("%w: 响应头超过 %d 字节", ErrHandshake, maxHandshakeBytes)
+			}
+			return "", fmt.Errorf("%w: 读响应头: %v", ErrHandshake, err)
+		}
+		total += len(line)
+		return line, nil
+	}
+	status, err := readLine()
 	if err != nil {
-		return fmt.Errorf("%w: 读状态行: %v", ErrHandshake, err)
+		return err
 	}
 	// 只认 101 Switching Protocols：200/400 都是「对面根本不是 ws 服务端」。
 	if !strings.HasPrefix(status, "HTTP/1.1 101") {
@@ -140,9 +155,9 @@ func readHandshakeResponse(reader *bufio.Reader, key string) error {
 	want := base64.StdEncoding.EncodeToString(sum[:])
 	upgraded := false
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := readLine()
 		if err != nil {
-			return fmt.Errorf("%w: 读响应头: %v", ErrHandshake, err)
+			return err
 		}
 		trimmed := strings.TrimRight(line, "\r\n")
 		if trimmed == "" {

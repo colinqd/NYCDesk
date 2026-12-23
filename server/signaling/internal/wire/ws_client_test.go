@@ -84,6 +84,15 @@ func TestWebSocketClientRejectsWrongAccept(t *testing.T) {
 	}
 }
 
+// S-11：客户端握手响应同样必须有界（无换行的超长行不能无界扩容）。
+func TestWebSocketClientRejectsOversizedResponseLine(t *testing.T) {
+	client, server := newPipePair()
+	writeAll(t, server, bytes.Repeat([]byte("A"), maxHandshakeBytes+4096))
+	if _, err := NewWebSocketClient(client, WSClientOptions{Host: "pipe", Key: rfcSampleKey}); !errors.Is(err, ErrHandshake) {
+		t.Fatalf("无换行的超长响应行必须判握手失败，实际 %v", err)
+	}
+}
+
 func TestWebSocketClientRejectsNon101(t *testing.T) {
 	client, server := newPipePair()
 	writeAll(t, server, []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))

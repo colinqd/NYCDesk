@@ -90,6 +90,14 @@ func (r *registry) sweepLocked(now time.Time) (int, []peerLoss) {
 		}
 	}
 
+	// 会话回收：没有任何连接挂着的会话在 SessionTTL 之后删除。
+	// 不立即删是为了让同一 session_id 的重连沿用 relayGen 单调序列（见 sessionState.updated）。
+	for sid, session := range r.sessions {
+		if len(session.peers) == 0 && now.Sub(session.updated) > r.opts.SessionTTL {
+			delete(r.sessions, sid)
+		}
+	}
+
 	// 配对码不再过期（rev 19：码只由用户设、长期有效），所以这里只剩"设备没了就删码"。
 	// 悬空索引的清理放在 deviceForCodeLocked 里做，两处都写会变成两套判据。
 	return removed, losses

@@ -97,6 +97,13 @@ type Config struct {
 	//
 	// 0 = DefaultMaxConns。健康检查（HookAddr）走独立监听，不受这个上限影响。
 	MaxConns int
+	// HandshakeTimeout 覆盖 TLS 握手与 WS 握手的超时（0 = TLSConfig.HandshakeTimeoutOrDefault 或默认 5s）。
+	HandshakeTimeout time.Duration
+	// PreRegisterTimeout 连接完成握手后必须在此时间内发出第一条消息（默认 30s）。
+	// 没有它，几百条只握手不发消息的连接就能把 MaxConns 槽位永久占满（S-05）。
+	PreRegisterTimeout time.Duration
+	// IdleTimeout 已注册连接允许的最长静默时间（默认 90s，需大于心跳周期）。
+	IdleTimeout time.Duration
 	// LogCodeDigest 让注册/查询失败的那一行带上配对码的 sha8 指纹（默认关，R-13）。
 	//
 	// 为什么默认关：6 位码只有 10^6 种，sha8 可离线穷举还原成码本身；而失败日志里
@@ -104,7 +111,7 @@ type Config struct {
 	// 默认只打规范化后的长度；需要跨端对照时显式 --log-code-digest。
 	// 三端同一口径：宿主 --log-code-digest、Android `srp_code_failed`。
 	LogCodeDigest bool
-	Ready  func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
+	Ready         func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
 	// HookReady 在 hook 监听成功后回调（测试用；生产靠启动日志）。
 	HookReady func(net.Addr)
 	Logger    *log.Logger
@@ -121,7 +128,14 @@ type Config struct {
 	StunReady func(net.Addr)
 }
 
-const defaultSweepInterval = 200 * time.Millisecond
+const (
+	defaultSweepInterval      = 200 * time.Millisecond
+	defaultPreRegisterTimeout = 30 * time.Second
+	defaultIdleTimeout        = 90 * time.Second
+)
+
+// writeTimeout 单条消息写出的上限。包级变量而不是常量：测试要把它调小来验证慢读对端不会卡死发送方。
+var writeTimeout = 10 * time.Second
 
 // DefaultMaxConns 是在飞连接的默认上限。
 //
@@ -161,6 +175,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = defaultSweepInterval
+	}
+	if cfg.PreRegisterTimeout <= 0 {
+		cfg.PreRegisterTimeout = defaultPreRegisterTimeout
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = defaultIdleTimeout
 	}
 	transport, err := normaliseTransport(cfg.Transport)
 	if err != nil {
@@ -228,6 +248,9 @@ func Run(ctx context.Context, cfg Config) error {
 			logger.Printf("tls_pin_missing=1 cert=%s（证书文件里没有签发叶子的 CA；钉中间 CA 的客户端会报 TLS_CHAIN_INCOMPLETE）",
 				tlsCfg.CertFile)
 		}
+	}
+	if cfg.HandshakeTimeout > 0 {
+		handshakeTimeout = cfg.HandshakeTimeout
 	}
 
 	// hook（健康检查）必须在**监听阶段**就成功或失败：先 Listen 再异步 Serve，
@@ -365,16 +388,19 @@ func Run(ctx context.Context, cfg Config) error {
 				prefix, peekErr := reader.Peek(upgradePeekBytes)
 				_ = c.SetReadDeadline(time.Time{})
 				if peekErr == nil && isUpgradeHTTPPrefix(prefix) {
-					serveUpgradeConn(c, reader, upgrade, handshakeTimeout)
+					serveUpgradeConn(c, reader, upgrade, handshakeTimeout, upgradeWriteTimeout)
 					return
 				}
 				c = &replayConn{Conn: c, reader: reader}
 			}
-			wrapped, wrapErr := wrapConn(c, transport, logger)
+			wrapped, wrapErr := wrapConn(c, transport, logger, handshakeTimeout)
 			if wrapErr != nil {
 				return
 			}
-			Serve(ctx, wrapped, reg, logger, cfg.LogCodeDigest)
+			serve(ctx, wrapped, reg, logger, cfg.LogCodeDigest, serveTimeouts{
+				preRegister: cfg.PreRegisterTimeout,
+				idle:        cfg.IdleTimeout,
+			})
 		}(conn)
 	}
 }
@@ -449,9 +475,16 @@ func remoteSource(conn wire.Conn) string {
 //
 // WebSocket 握手失败只影响这一条连接（半开扫描、用错端口的客户端都会走到这里），
 // 记一行日志后丢弃：不能让 Accept 循环因为一个坏客户端退出。
-func wrapConn(c net.Conn, transport string, logger Logger) (wire.Conn, error) {
+func wrapConn(c net.Conn, transport string, logger Logger, handshakeTimeout time.Duration) (wire.Conn, error) {
 	if transport == TransportWS {
+		if handshakeTimeout <= 0 {
+			handshakeTimeout = wire.DefaultHandshakeTimeout
+		}
+		// WS 握手读请求头同样是对端可控的慢路径：没有 deadline 时半截握手能无限挂起
+		// goroutine 与 fd（S-05）。握手完成后立刻清掉，业务阶段由 Serve 的读超时接管。
+		_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
 		conn, err := wire.NewWebSocketServer(c, wire.WSOptions{})
+		_ = c.SetDeadline(time.Time{})
 		if err != nil {
 			warnf(logger, "ws handshake rejected remote=%s err=%v", c.RemoteAddr(), err)
 			return nil, err
@@ -479,10 +512,43 @@ func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duratio
 // peerSeq 生成连接级唯一 ID（只在日志与 registry 内部使用，不上 wire）。
 var peerSeq atomic.Uint64
 
+// serveTimeouts 是一条信令连接的读超时参数（由 Config 传入；Serve 用默认值）。
+type serveTimeouts struct {
+	preRegister time.Duration
+	idle        time.Duration
+}
+
+// readDeadliner / writeDeadliner 是承载连接可选实现的能力。
+//
+// 不进 wire.Conn 接口：单测与脚本用的内存 Conn 没有 deadline 概念，硬塞进接口只会逼
+// 所有夹具实现空方法。真实承载（NDJSON / WS）都转发到底层 net.Conn。
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
+// writeMessage 在写之前设置写超时：慢读对端不能把另一个连接的 Serve goroutine 永久卡在 Write 上。
+func writeMessage(conn wire.Conn, raw []byte) error {
+	if wd, ok := conn.(writeDeadliner); ok && writeTimeout > 0 {
+		_ = wd.SetWriteDeadline(time.Now().Add(writeTimeout))
+	}
+	return conn.WriteMessage(raw)
+}
+
 // Serve 处理一条连接的完整生命周期（导出是为了单测能直接喂一个内存 Conn）。
 // logCodeDigest 决定失败日志要不要带码的 sha8 指纹（见 Config.LogCodeDigest）：
 // 这条连接的每条失败都在同一口径下打，不由调用方各自决定。
 func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger, logCodeDigest bool) {
+	serve(ctx, conn, reg, logger, logCodeDigest, serveTimeouts{
+		preRegister: defaultPreRegisterTimeout,
+		idle:        defaultIdleTimeout,
+	})
+}
+
+func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger, logCodeDigest bool, timeouts serveTimeouts) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
@@ -498,7 +564,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			if err != nil {
 				return err
 			}
-			return conn.WriteMessage(raw)
+			return writeMessage(conn, raw)
 		},
 	}
 	defer reg.DetachPeer(ctx, peer.ID)
@@ -509,6 +575,17 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 	auditLogged := false
 
 	for {
+		// 未注册连接只给 PreRegisterTimeout；注册后按 IdleTimeout 续期。
+		// 没有它，完成握手却不发消息的连接能把 MaxConns 槽位永久占满（S-05）。
+		if rd, ok := conn.(readDeadliner); ok {
+			limit := timeouts.preRegister
+			if deviceID != "" {
+				limit = timeouts.idle
+			}
+			if limit > 0 {
+				_ = rd.SetReadDeadline(time.Now().Add(limit))
+			}
+		}
 		raw, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -535,7 +612,8 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				SessionPin:   message.SessionPin,
 				// 自设配对码（schema_rev 19 起必填）：服务端不再生成任何码，
 				// 空值由 registry.Register 直接拒成 PAIR_CODE_REQUIRED。
-				PairCode: registry.PairCode(message.PairCode),
+				PairCode:   registry.PairCode(message.PairCode),
+				RemoteAddr: remote,
 			})
 			if regErr != nil {
 				recordRegistryFailure(logger, "register", message.PairCode, regErr, logCodeDigest)
@@ -845,7 +923,7 @@ func send(conn wire.Conn, id protocol.MsgID, value any, logger Logger) {
 		errorf(logger, "encode envelope id=%d failed: %v", id, err)
 		return
 	}
-	if err := conn.WriteMessage(raw); err != nil {
+	if err := writeMessage(conn, raw); err != nil {
 		errorf(logger, "send id=%d failed: %v", id, err)
 	}
 }

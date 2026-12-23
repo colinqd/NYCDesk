@@ -256,6 +256,59 @@ func TestServerSweepMakesDeviceOffline(t *testing.T) {
 	}
 }
 
+// S-05：未注册连接与已注册空闲连接都必须被读超时回收，不能永久占住 MaxConns 槽位。
+func TestIdleAndPreRegisterConnectionsAreClosed(t *testing.T) {
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.PreRegisterTimeout = 100 * time.Millisecond
+		cfg.IdleTimeout = 100 * time.Millisecond
+		cfg.SweepInterval = time.Hour
+	})
+	raw, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接失败：%v", err)
+	}
+	defer raw.Close()
+	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Fatal("未注册空闲连接没有被关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatal("未注册空闲连接没有被关闭（读超时而不是 EOF）")
+	}
+
+	client := harness.Dial(t, addr)
+	client.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-idle"))
+	harness.Decode[protocol.SignalingRegisterReply](t, client.Recv())
+	_ = client.NetConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Conn.ReadMessage(); err == nil {
+		t.Fatal("已注册空闲连接没有被关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatal("已注册空闲连接没有被关闭（读超时而不是 EOF）")
+	}
+}
+
+// S-05：WS 半截握手必须在握手超时后被关闭，不能无限挂起 goroutine/fd。
+func TestWebSocketHandshakeTimesOut(t *testing.T) {
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Transport = app.TransportWS
+		cfg.HandshakeTimeout = 100 * time.Millisecond
+		cfg.SweepInterval = time.Hour
+	})
+	raw, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接失败：%v", err)
+	}
+	defer raw.Close()
+	if _, err := io.WriteString(raw, "GET /signaling HTTP/1.1\r\nHost: x\r\n"); err != nil {
+		t.Fatalf("写半截握手失败：%v", err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Fatal("半截 WS 握手没有被关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatal("半截 WS 握手没有被关闭（读超时而不是 EOF）")
+	}
+}
+
 func TestRunStopsOnContextCancel(t *testing.T) {
 	_, cancel := harness.StartServer(t, nil)
 	cancel()

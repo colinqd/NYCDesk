@@ -83,6 +83,36 @@ func (l *ipLimiter) allow(addr string, now time.Time) (bool, time.Duration) {
 	return false, l.window - elapsed
 }
 
+// hit 记一次尝试并报告是否仍在窗口配额内（用于 register 这类「每次调用都计数」的限流）。
+//
+// 与 allow/fail 的区别：allow 只读、fail 另记一次失败；hit 把「检查 + 计数」放在
+// 同一把锁里，避免并发注册在检查与计数之间多挤进来几次。
+func (l *ipLimiter) hit(addr string, now time.Time) (bool, time.Duration) {
+	if l.max <= 0 {
+		return true, 0
+	}
+	key := limiterKey(addr)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	window, ok := l.failures[key]
+	if !ok {
+		l.reserveLocked(now)
+		l.failures[key] = &failureWindow{count: 1, start: now}
+		return true, 0
+	}
+	elapsed := now.Sub(window.start)
+	if elapsed >= l.window {
+		window.count = 1
+		window.start = now
+		return true, 0
+	}
+	if window.count >= l.max {
+		return false, l.window - elapsed
+	}
+	window.count++
+	return true, 0
+}
+
 // fail 记一次失败。
 func (l *ipLimiter) fail(addr string, now time.Time) {
 	if l.max <= 0 {
