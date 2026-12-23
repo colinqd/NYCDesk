@@ -13,6 +13,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -111,15 +112,24 @@ class FileChannelTransport(
      */
     fun connect(): Boolean {
         if (running.get()) return ready
+        failure = ""
         Log.i(TAG, "dial host=${config.host} port=${config.port} timeout_ms=${config.timeoutMs}")
+        // 统一 deadline：TCP connect、TLS 握手、等 file_channel_ready 共用一份预算。
+        // 旧实现只给 connect 设了超时，宿主接受 TCP 后不说话时 startHandshake / 读 ready
+        // 会永久阻塞，界面停在连接中且取消不了（F-04）。
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.timeoutMs.toLong())
         try {
             val raw = Socket()
             raw.tcpNoDelay = true
+            // 握手前就把 raw 存进可 close 字段：close() 才能打断还在握手的连接。
+            socket = raw
             raw.connect(InetSocketAddress(config.host, config.port), config.timeoutMs)
-            val stream = TlsDial.wrap(raw, config)
+            raw.soTimeout = remainingMs(deadline)
+            val stream = TlsDial.wrap(raw, config, remainingMs(deadline))
             negotiatedProtocol = (stream as? SSLSocket)?.session?.protocol ?: ""
             Log.i(TAG, "tls=${negotiatedProtocol.ifEmpty { "plaintext" }}")
             socket = stream
+            stream.soTimeout = remainingMs(deadline)
             output = BufferedOutputStream(stream.getOutputStream(), 64 * 1024)
             val input = BufferedInputStream(stream.getInputStream(), 64 * 1024)
             running.set(true)
@@ -157,11 +167,18 @@ class FileChannelTransport(
                 closeQuietly()
                 return false
             }
+            // 就绪之后是长连接：读线程靠对端心跳与 EOF 判活，不设读超时。
+            stream.soTimeout = 0
             ready = true
             Log.i(TAG, "ready max_tasks=${answer.maxTasks} max_bytes=${answer.maxBytes}")
             startWriter()
             startReader(input)
             return true
+        } catch (_: SocketTimeoutException) {
+            failure = "file channel timed out after ${config.timeoutMs}ms"
+            Log.i(TAG, "dial failed timeout=${failure}")
+            closeQuietly()
+            return false
         } catch (e: IOException) {
             failure = e.message ?: "io error"
             Log.i(TAG, "dial failed io=${failure}")
@@ -197,8 +214,11 @@ class FileChannelTransport(
                     lastWrite = now
                 }
             } catch (e: IOException) {
-                // 写失败 = 链路断了。读线程会先看到 EOF 并收尾，这里只负责退出。
+                // 写失败 = 链路断了。关掉 socket 让读线程也退出并回调 onClosed（否则读线程
+                // 可能还卡在 read 上，上层永远等不到「退回会话通道」）。
                 Log.i(TAG, "writer exit io=${e.message}")
+                running.set(false)
+                closeQuietly()
             }
         }, "nycdesk-file-channel-writer")
         thread.isDaemon = true
@@ -292,6 +312,7 @@ class FileChannelTransport(
     }
 
     private fun closeQuietly() {
+        running.set(false)
         try { socket?.close() } catch (_: Exception) { }
         socket = null
         output = null
@@ -309,6 +330,13 @@ class FileChannelTransport(
         /** 零长载荷 = 传输层心跳。 */
         val EMPTY_FRAME = ByteArray(0)
     }
+}
+
+/** 距离统一 deadline 还剩多少毫秒；已经用完就按超时失败，不把 0 传给 soTimeout（0 = 无限）。 */
+private fun remainingMs(deadlineNanos: Long): Int {
+    val remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+    if (remaining <= 0L) throw SocketTimeoutException("file channel handshake timed out")
+    return remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 
 /**
@@ -380,11 +408,14 @@ private object FrameIo {
  * 被控端只接受 TLS 1.3，这里也只开 1.3 —— 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
  */
 private object TlsDial {
-    fun wrap(raw: Socket, config: FileChannelTransport.Config): Socket {
+    fun wrap(raw: Socket, config: FileChannelTransport.Config, soTimeoutMs: Int): Socket {
         val trust = TlsPin.pinOnlyTrustManagers(config.pinHex)
         val context = SSLContext.getInstance("TLS").apply { init(null, trust, null) }
         val ssl = context.socketFactory.createSocket(raw, config.host, config.port, true) as SSLSocket
         try {
+            // 握手前就在 SSLSocket 上设读超时：只设 raw 的 soTimeout 不保证被包装后的
+            // SSLSocket 继承（F-04：宿主接受 TCP 后不说话时握手会永久阻塞）。
+            ssl.soTimeout = soTimeoutMs
             ssl.enabledProtocols = arrayOf("TLSv1.3")
             ssl.startHandshake()
             return ssl

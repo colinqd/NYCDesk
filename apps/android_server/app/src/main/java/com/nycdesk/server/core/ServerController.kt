@@ -5,6 +5,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** 服务器的状态。界面只读这一个值。 */
 sealed class ServerState {
@@ -36,6 +37,14 @@ data class ServerLaunch(
 sealed class StartOutcome {
     object Started : StartOutcome()
 
+    /**
+     * 启动过程中被 [ServerController.stop] 取消：已起的进程全部收掉，状态是 Stopped。
+     *
+     * 为什么不能并进 [Failed]：用户点了「停止」之后界面不该显示「已停止（…既没就绪也不在了）」，
+     * 那会把一次正常的取消说成故障，也会让下一次启动前的状态判断误以为上次是失败。
+     */
+    object Cancelled : StartOutcome()
+
     /** 启动前就被拒（端口被占/配置不合法）：一个进程都没起。 */
     data class Rejected(val message: String, val conflicts: List<PortConflict> = emptyList()) : StartOutcome()
 
@@ -65,6 +74,22 @@ class ServerController(
         private set
 
     private val lock = Any()
+
+    /**
+     * 启停全周期互斥：start 与 stop 不并发改 running/monitors/state。
+     *
+     * 为什么不能只靠 [lock]：start 要等就绪行（最坏 3 × 8s），持 [lock] 会把界面读
+     * [components] 一起卡住；而只查一次 `isRunning()` 再放锁，stop 就能在两步之间插进来，
+     * 把 running/monitors 清掉后 start 继续拉起下一步 —— 留下占端口的孤儿 Go 进程。
+     */
+    private val lifecycle = Any()
+
+    /**
+     * 每次 [stop] 递增。start 在入口记下自己的代号，等待就绪时发现变了就立刻取消：
+     * 停止不必等满 24s 的启动超时，也不会在 stop 之后继续拉起下一步。
+     */
+    private val stopGeneration = AtomicLong(0)
+
     private val running = LinkedHashMap<String, ManagedProcess>()
     private val monitors = ConcurrentHashMap<String, Monitor>()
 
@@ -82,81 +107,101 @@ class ServerController(
      * 调用方负责放到后台线程（起进程要几十到上百毫秒，主线程会被 ANR）。
      */
     fun start(launch: ServerLaunch): StartOutcome {
-        synchronized(lock) {
-            if (isRunning()) {
-                return StartOutcome.Failed("服务器已经在运行（${state.label()}），先停止再启动")
+        synchronized(lifecycle) {
+            val generation = stopGeneration.get()
+            // 启动被 stop 取消：收掉已起的进程，状态回到 Stopped（不是 Failed）。
+            fun cancelled(): StartOutcome {
+                stopAll()
+                synchronized(lock) { state = ServerState.Stopped }
+                log.append(LOG_SOURCE_APP, "已停止（启动被取消）")
+                return StartOutcome.Cancelled
             }
-        }
-        val ports = launch.ports
-        log.append(LOG_SOURCE_APP, "启动：入口=${ports.entry} 信令=${ports.signaling} 中继=${ports.relay} STUN=${ports.stun}/udp")
+            synchronized(lock) {
+                if (state is ServerState.Running || state is ServerState.Starting) {
+                    return StartOutcome.Failed("服务器已经在运行（${state.label()}），先停止再启动")
+                }
+            }
+            val ports = launch.ports
+            log.append(LOG_SOURCE_APP, "启动：入口=${ports.entry} 信令=${ports.signaling} 中继=${ports.relay} STUN=${ports.stun}/udp")
 
-        val conflicts = PortChecks.blocking(probe, ports, launch.ipv6)
-        if (conflicts.isNotEmpty()) {
-            val message = conflicts.joinToString("\n") { it.message() }
-            fail(message)
-            return StartOutcome.Rejected(message, conflicts)
-        }
-        PortChecks.warnings(probe, ports, launch.ipv6).forEach { log.append(LOG_SOURCE_APP, "注意：$it") }
-
-        val steps = buildList {
-            add(Step("signaling", launch.plan.signaling, READY_SIGNALING))
-            // 中继是可选的：没配对外入口时它不启动（入口也不带 -relay），但服务器照样可用。
-            launch.plan.relay?.let { add(Step("relay", it, READY_RELAY)) }
-            add(Step("muxd", launch.plan.muxd, READY_MUXD))
-        }
-        for (step in steps) {
-            state = ServerState.Starting(step.name)
-            val monitor = Monitor(step.name, step.readyToken)
-            monitors[step.name] = monitor
-            log.append(LOG_SOURCE_APP, "拉起 ${step.name}：${step.argv.joinToString(" ")}")
-            val process = try {
-                runner.start(step.name, step.argv, launch.env, launch.workDir, this)
-            } catch (error: Exception) {
-                val message = "${step.name} 起不来（${error.message ?: error.javaClass.simpleName}）：" +
-                    "二进制缺失或不可执行，重新安装 App"
+            val conflicts = PortChecks.blocking(probe, ports, launch.ipv6)
+            if (conflicts.isNotEmpty()) {
+                val message = conflicts.joinToString("\n") { it.message() }
                 fail(message)
-                stopAll()
-                return StartOutcome.Failed(message)
+                return StartOutcome.Rejected(message, conflicts)
             }
-            synchronized(lock) { running[step.name] = process }
-            val outcome = awaitReady(monitor)
-            if (outcome != null) {
-                stopAll()
-                fail(outcome)
-                return StartOutcome.Failed(outcome)
+            PortChecks.warnings(probe, ports, launch.ipv6).forEach { log.append(LOG_SOURCE_APP, "注意：$it") }
+
+            val steps = buildList {
+                add(Step("signaling", launch.plan.signaling, READY_SIGNALING))
+                // 中继是可选的：没配对外入口时它不启动（入口也不带 -relay），但服务器照样可用。
+                launch.plan.relay?.let { add(Step("relay", it, READY_RELAY)) }
+                add(Step("muxd", launch.plan.muxd, READY_MUXD))
             }
+            for (step in steps) {
+                if (stopGeneration.get() != generation) return cancelled()
+                synchronized(lock) { state = ServerState.Starting(step.name) }
+                val monitor = Monitor(step.name, step.readyToken)
+                monitors[step.name] = monitor
+                log.append(LOG_SOURCE_APP, "拉起 ${step.name}：${step.argv.joinToString(" ")}")
+                val process = try {
+                    runner.start(step.name, step.argv, launch.env, launch.workDir, this)
+                } catch (error: Exception) {
+                    val message = "${step.name} 起不来（${error.message ?: error.javaClass.simpleName}）：" +
+                        "二进制缺失或不可执行，重新安装 App"
+                    stopAll()
+                    fail(message)
+                    return StartOutcome.Failed(message)
+                }
+                synchronized(lock) { running[step.name] = process }
+                val outcome = awaitReady(monitor, generation)
+                if (stopGeneration.get() != generation) return cancelled()
+                if (outcome != null) {
+                    stopAll()
+                    fail(outcome)
+                    return StartOutcome.Failed(outcome)
+                }
+            }
+            if (stopGeneration.get() != generation) return cancelled()
+            synchronized(lock) { state = ServerState.Running }
+            val relayLine = if (launch.plan.relayEnabled) {
+                "中继下发地址 ${launch.plan.advertisedHost}:${launch.plan.advertisedPort}（入口已开 -relay → 127.0.0.1:${ports.relay}）"
+            } else {
+                "中继未启用（没有配置对外入口）"
+            }
+            log.append(
+                LOG_SOURCE_APP,
+                "运行中：入口 ${PortChecks.wildcardHost(launch.ipv6)}:${ports.entry}，$relayLine",
+            )
+            return StartOutcome.Started
         }
-        state = ServerState.Running
-        val relayLine = if (launch.plan.relayEnabled) {
-            "中继下发地址 ${launch.plan.advertisedHost}:${launch.plan.advertisedPort}（入口已开 -relay → 127.0.0.1:${ports.relay}）"
-        } else {
-            "中继未启用（没有配置对外入口）"
-        }
-        log.append(
-            LOG_SOURCE_APP,
-            "运行中：入口 ${PortChecks.wildcardHost(launch.ipv6)}:${ports.entry}，$relayLine",
-        )
-        return StartOutcome.Started
     }
 
     fun stop() {
-        synchronized(lock) {
-            if (state is ServerState.Stopped) {
-                return
+        // 先递增代号再抢 lifecycle：正在 awaitReady 的 start 下一拍（≤50ms）就会看到并退出，
+        // 不必等它把 3 步 × 8s 的超时走完。
+        stopGeneration.incrementAndGet()
+        synchronized(lifecycle) {
+            synchronized(lock) {
+                if (state is ServerState.Stopped) {
+                    return
+                }
+                state = ServerState.Stopping
             }
-            state = ServerState.Stopping
+            stopAll()
+            synchronized(lock) { state = ServerState.Stopped }
+            log.append(LOG_SOURCE_APP, "已停止")
         }
-        stopAll()
-        state = ServerState.Stopped
-        log.append(LOG_SOURCE_APP, "已停止")
     }
 
     /** 就绪等待：返回 null 表示继续（就绪、或进程仍活着只是没打就绪行）。 */
-    private fun awaitReady(monitor: Monitor): String? {
+    private fun awaitReady(monitor: Monitor, generation: Long): String? {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readyTimeoutMs)
         while (System.nanoTime() < deadline && monitor.ready.count > 0) {
+            if (stopGeneration.get() != generation) return null
             monitor.ready.await(50, TimeUnit.MILLISECONDS)
         }
+        if (stopGeneration.get() != generation) return null
         monitor.exitCode?.let { code ->
             return "${monitor.name} 启动即退出（code=$code）${monitor.tailHint()}"
         }
@@ -170,14 +215,24 @@ class ServerController(
         return null
     }
 
-    private fun stopAll() {
+    /** 一次运行里的进程与监视器快照：停止只收这一份，不误伤之后重新拉起的那一套。 */
+    private data class RunSnapshot(
+        val processes: List<Pair<String, ManagedProcess>>,
+        val monitors: Map<String, Monitor>,
+    )
+
+    private fun snapshotRunLocked(): RunSnapshot = RunSnapshot(
         // 不一次性把 running 清空：`components()` 是界面与测试读的"现在谁还活着"，
         // 先清表再逐个停的那一瞬间会报"全都没在跑"，而进程其实还在——
         // 这正是「停止之后进程真的没了」那条用例抓到的竞态（2026-12-06）。
-        val processes = synchronized(lock) {
-            running.entries.sortedBy { STOP_ORDER.indexOf(it.key) }.map { it.key to it.value }
-        }
-        for ((name, process) in processes) {
+        running.entries.sortedBy { STOP_ORDER.indexOf(it.key) }.map { it.key to it.value },
+        monitors.toMap(),
+    )
+
+    /** 收掉一份运行快照；不传 = 收当前 running 里的全部。 */
+    private fun stopAll(snapshot: RunSnapshot? = null) {
+        val run = snapshot ?: synchronized(lock) { snapshotRunLocked() }
+        for ((name, process) in run.processes) {
             val exited = try {
                 process.stop()
             } catch (error: Exception) {
@@ -189,13 +244,17 @@ class ServerController(
                 "event=component_stop name=${process.name} pid=${process.pid} " +
                     "graceful=$exited",
             )
-            synchronized(lock) { running.remove(name) }
+            synchronized(lock) {
+                if (running[name] === process) running.remove(name)
+            }
         }
-        monitors.clear()
+        for ((name, monitor) in run.monitors) {
+            monitors.remove(name, monitor)
+        }
     }
 
     private fun fail(message: String) {
-        state = ServerState.Failed(message)
+        synchronized(lock) { state = ServerState.Failed(message) }
         log.append(LOG_SOURCE_APP, "失败：$message")
     }
 
@@ -216,12 +275,18 @@ class ServerController(
         }
         // 每条退出都留一行带 exit= 的日志：「服务为什么掉了」的第一个判据就是它。
         log.append(LOG_SOURCE_APP, "event=component_exit name=$source exit=$code state=${state.label()}")
-        if (state is ServerState.Running) {
+        val stale = synchronized(lock) {
+            if (state !is ServerState.Running) return@synchronized null
             // 运行中突然少一件 = 整条链不可用。把剩下的收掉，不要让用户对着一个半死的
             // 服务器查客户端为什么连不上。
-            fail("$source 意外退出（code=$code）${monitor?.tailHint() ?: ""}")
-            Thread({ stopAll() }, "nycdesk-stop-after-exit").apply { isDaemon = true }.start()
-        }
+            val message = "$source 意外退出（code=$code）${monitor?.tailHint() ?: ""}"
+            state = ServerState.Failed(message)
+            log.append(LOG_SOURCE_APP, "失败：$message")
+            snapshotRunLocked()
+        } ?: return
+        Thread({
+            synchronized(lifecycle) { stopAll(stale) }
+        }, "nycdesk-stop-after-exit").apply { isDaemon = true }.start()
     }
 
     private class Monitor(val name: String, val readyToken: String) {

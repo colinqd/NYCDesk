@@ -29,9 +29,16 @@ class SwitchingFileTransport(
         active = transport
     }
 
-    /** 文件通道断了：退回会话内文件族（功能不消失，只是与画面共用一条链路）。 */
-    fun fallBackToSession() {
-        active = session
+    /**
+     * 文件通道断了：退回会话内文件族（功能不消失，只是与画面共用一条链路）。
+     *
+     * [transport] 非空时只在它仍是当前通道时才回退：重复公告会换掉旧通道，旧通道晚些
+     * 断开时不许把已经切到新通道的 [active] 打回会话通道（F-07）。
+     */
+    fun fallBackToSession(transport: FileTransport? = null) {
+        if (transport == null || active === transport) {
+            active = session
+        }
     }
 
     override fun sendControl(json: String): Boolean = active.sendControl(json)

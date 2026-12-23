@@ -3,12 +3,15 @@ package com.nycdesk.app.net
 import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -304,6 +307,118 @@ class FileChannelTransportTest {
             transport.close()
             server.close()
         }
+    }
+
+    /**
+     * F-04：宿主接受 TCP 后不说话（半死/卡在 accept 之后），connect 必须按 timeoutMs 收口。
+     *
+     * 旧实现只给 TCP connect 设了超时，TLS 握手与读 `file_channel_ready` 都没有 soTimeout，
+     * 这条线程会永久阻塞 —— 界面停在「连接中」且取消不了。
+     */
+    @Test
+    fun silentServerTimesOutInsteadOfHangingForever() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = CountDownLatch(1)
+        val serverThread = Thread({
+            try {
+                val socket = server.accept()
+                accepted.countDown()
+                Thread.sleep(5_000)
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }, "silent-file-channel-server").apply {
+            isDaemon = true
+            start()
+        }
+        val transport = FileChannelTransport(
+            config = FileChannelTransport.Config(
+                host = "127.0.0.1",
+                port = server.localPort,
+                token = TOKEN,
+                pinHex = pinOf("selfsigned.pem"),
+                timeoutMs = 400,
+            ),
+        )
+        try {
+            val started = System.currentTimeMillis()
+            assertTrue("接受 TCP 但不说话的宿主必须超时失败，不能永久卡住", !transport.connect())
+            val elapsed = System.currentTimeMillis() - started
+            assertTrue("超时必须按 timeoutMs 收口，实际 ${elapsed}ms", elapsed < 3_000)
+            assertTrue("失败原因必须说清是超时：${transport.failure}", transport.failure.contains("timed out"))
+            assertTrue("服务端必须真的接受了 TCP（否则测的是 connect 超时）", accepted.await(1, TimeUnit.SECONDS))
+        } finally {
+            transport.close()
+            server.close()
+            serverThread.interrupt()
+        }
+    }
+
+    /**
+     * F-04：握手卡住时 `close()` 必须能打断它（raw socket 在握手前就存进可 close 字段）。
+     *
+     * 旧实现 `socket = stream` 在 `TlsDial.wrap` 之后才赋值，握手期间 close() 关不到任何东西。
+     */
+    @Test
+    fun closeInterruptsHandshakeInProgress() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = CountDownLatch(1)
+        val serverThread = Thread({
+            try {
+                val socket = server.accept()
+                accepted.countDown()
+                Thread.sleep(5_000)
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }, "silent-file-channel-server").apply {
+            isDaemon = true
+            start()
+        }
+        val transport = FileChannelTransport(
+            config = FileChannelTransport.Config(
+                host = "127.0.0.1",
+                port = server.localPort,
+                token = TOKEN,
+                pinHex = pinOf("selfsigned.pem"),
+                timeoutMs = 10_000,
+            ),
+        )
+        try {
+            val result = AtomicReference<Boolean?>(null)
+            val dialer = Thread({ result.set(transport.connect()) }, "file-channel-dialer").apply {
+                isDaemon = true
+                start()
+            }
+            assertTrue("必须先连上 TCP 才能证明卡在握手", accepted.await(2, TimeUnit.SECONDS))
+            Thread.sleep(100)
+            val started = System.currentTimeMillis()
+            transport.close()
+            dialer.join(2_000)
+            assertFalse("close() 必须能打断还在握手的连接", dialer.isAlive)
+            assertEquals(false, result.get())
+            assertTrue("close() 之后必须很快返回", System.currentTimeMillis() - started < 2_000)
+        } finally {
+            transport.close()
+            server.close()
+            serverThread.interrupt()
+        }
+    }
+
+    /**
+     * F-07 的接线：重复公告先关旧通道、旧公告的迟到结果不许覆盖新通道、会话结束关通道。
+     */
+    @Test
+    fun repeatedAnnounceClosesOldTransportAndSessionEndClosesCurrent() {
+        val start = MainActivitySource.section("private fun startFileChannel(", "private fun beginFileChannel(")
+        assertTrue("startFileChannel 必须先关掉旧通道", start.contains("beginFileChannel()"))
+        assertTrue("旧公告的拨号晚到时必须关掉自己", start.contains("transport.close()"))
+        assertTrue("onClosed 必须按代次判断", start.contains("fileChannelGeneration.get() == generation"))
+        assertTrue("旧通道断开必须按身份回退", start.contains("switching.fallBackToSession(transport)"))
+        val attach = MainActivitySource.section("private fun attachFileTransfer(", "private fun attachClipboard(")
+        assertTrue("新会话挂载前必须关闭上一场的文件通道", attach.contains("closeFileChannel()"))
+        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        assertTrue("会话结束必须关闭文件通道", close.contains("closeFileChannel()"))
     }
 
     /**

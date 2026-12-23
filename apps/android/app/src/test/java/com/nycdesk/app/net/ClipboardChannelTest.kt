@@ -1,6 +1,7 @@
 package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.ClipboardMsg
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -154,6 +155,160 @@ class ClipboardChannelTest {
         // 写完之后序号前进了，但 poll 不该把它当成"用户复制了新东西"再推一次。
         channel.poll(2000)
         assertTrue(sink.sent.isEmpty())
+    }
+
+    /**
+     * F-06：真实 Android 的监听回调是主线程异步投递 —— 写后立刻读序号还是旧值。
+     *
+     * 旧单测的假后端在 `write()` 里同步 `seq += 1`，把回声坑藏住了：真机上回调晚到、
+     * 序号前进一次，下一拍 poll 就把远端内容当成「用户新复制」推回对端。
+     */
+    @Test
+    fun `异步推进序号的剪贴板后端写完后不会把远端内容推回对端`() {
+        val backend = FakeClipboardBackend().apply {
+            seq = 1
+            asyncWrite = true
+        }
+        val (channel, sink) = wire(backend)
+        channel.poll(1000) // 建立基线
+        assertTrue(
+            channel.applyLocal(
+                ClipboardMsg.Data(
+                    seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 5,
+                    isFinal = true, text = "hello",
+                ),
+            ),
+        )
+        // 写后立刻 poll：序号还没变，不推。
+        channel.poll(1300)
+        assertTrue(sink.sent.isEmpty())
+        // 系统异步回调到达、序号前进：这是回声，仍然不许推。
+        backend.deliverPrimaryClipChanged()
+        channel.poll(1600)
+        assertTrue("写本机剪贴板触发的异步序号前进不许被当成用户复制", sink.sent.isEmpty())
+        // 反向证据：用户真的复制了新内容，必须照常推。
+        backend.seq += 1
+        channel.poll(1900)
+        assertEquals("用户新复制的内容必须照常推给对端", 1, sink.sent.size)
+    }
+
+    @Test
+    fun `close 会摘掉后端监听器`() {
+        val backend = FakeClipboardBackend()
+        val (channel, _) = wire(backend)
+        channel.close()
+        assertTrue("会话结束必须 close 后端（Android 监听器持有 Activity）", backend.closed)
+    }
+
+    /**
+     * F-06 的接线：会话收尾必须停 poller、摘监听器、清引用。
+     *
+     * 为什么读源码：`MainActivity` 建不出 JVM 单测（会起 socket/前台服务），而这三处
+     * 漏掉任何一处都是「单测全绿、真机每场会话泄漏一个监听器 + 一条空转线程」。
+     */
+    @Test
+    fun `会话收尾会摘掉剪贴板监听器并停轮询线程`() {
+        val attach = MainActivitySource.section("private fun attachClipboard(", "private fun detachClipboard(")
+        assertTrue("attachClipboard 必须先摘掉上一场的监听器", attach.contains("detachClipboard()"))
+        val detach = MainActivitySource.section("private fun detachClipboard(", "private fun onClipboardAssembled(")
+        assertTrue("必须 interrupt 轮询线程", detach.contains("poller?.interrupt()"))
+        assertTrue("必须 join 轮询线程", detach.contains("poller.join("))
+        assertTrue("必须 close 通道（摘掉系统监听器）", detach.contains("channel?.close()"))
+        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        assertTrue("断线/断开必须摘掉剪贴板通道", close.contains("detachClipboard()"))
+        val destroy = MainActivitySource.section("override fun onDestroy()", "private fun showRole(")
+        assertTrue("Activity 销毁必须摘掉剪贴板监听器", destroy.contains("detachClipboard()"))
+    }
+
+    @Test
+    fun `total 超过文本上限立刻回 CLIPBOARD_TOO_LARGE 并丢弃拼装`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0,
+                total = ClipboardMsg.MAX_TEXT_BYTES.toLong() + 1,
+                isFinal = false, text = "x",
+            ),
+        )
+        assertEquals(1, sink.assembled.size)
+        assertEquals("CLIPBOARD_TOO_LARGE", sink.assembled[0].errorCode)
+        // 超限之后拼装状态必须清掉：后面再来一块合法内容不能接着拼出半份坏数据。
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 5,
+                isFinal = true, text = "hello",
+            ),
+        )
+        assertEquals(2, sink.assembled.size)
+        assertEquals("hello", sink.assembled[1].text)
+    }
+
+    @Test
+    fun `图片 total 超过上限回 CLIPBOARD_TOO_LARGE`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.PNG, offset = 0,
+                total = ClipboardMsg.MAX_IMAGE_BYTES.toLong() + 1,
+                isFinal = false, bytes = ByteArray(4),
+            ),
+        )
+        assertEquals("CLIPBOARD_TOO_LARGE", sink.assembled.single().errorCode)
+    }
+
+    @Test
+    fun `块越过声明的 total 时回 CLIPBOARD_UNAVAILABLE`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 3,
+                isFinal = true, text = "hello",
+            ),
+        )
+        assertEquals("CLIPBOARD_UNAVAILABLE", sink.assembled.single().errorCode)
+    }
+
+    @Test
+    fun `total 中途变化回 CLIPBOARD_UNAVAILABLE`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 10,
+                isFinal = false, text = "hello",
+            ),
+        )
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 5, total = 20,
+                isFinal = true, text = "world",
+            ),
+        )
+        assertEquals("CLIPBOARD_UNAVAILABLE", sink.assembled.single().errorCode)
+    }
+
+    @Test
+    fun `is_final 时没收齐 total 回 CLIPBOARD_UNAVAILABLE`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 10,
+                isFinal = true, text = "hello",
+            ),
+        )
+        assertEquals("CLIPBOARD_UNAVAILABLE", sink.assembled.single().errorCode)
+    }
+
+    @Test
+    fun `文件剪贴板超过条数上限回 CLIPBOARD_TOO_LARGE`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.FILES, offset = 0, total = 0,
+                isFinal = true,
+                files = List(ClipboardMsg.MAX_FILES + 1) { "f$it" },
+            ),
+        )
+        assertEquals("CLIPBOARD_TOO_LARGE", sink.assembled.single().errorCode)
     }
 
     @Test

@@ -25,7 +25,10 @@ class ContentFileSource private constructor(
     override val name: String,
     override val size: Long,
 ) : FileSource {
-    private val channel: FileChannel = FileInputStream(descriptor.fileDescriptor).channel
+    // 必须把 FileInputStream 也留住：只留 FileChannel 时流对象可能被 GC 回收，
+    // 而流被 finalize 会关掉 fd —— 传输到一半就变成 SourceBroken（NYCD-360 真机 ~4.5MB 处）。
+    private val stream: FileInputStream = FileInputStream(descriptor.fileDescriptor)
+    private val channel: FileChannel = stream.channel
     private var position: Long = 0
 
     @Throws(IOException::class)
@@ -49,6 +52,10 @@ class ContentFileSource private constructor(
     override fun close() {
         try {
             channel.close()
+        } catch (_: IOException) {
+        }
+        try {
+            stream.close()
         } catch (_: IOException) {
         }
         try {
