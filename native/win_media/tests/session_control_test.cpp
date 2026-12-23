@@ -53,7 +53,22 @@ constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
 // 那正是这条用例原来那种「绿但没验」。
 constexpr int kSkipExitCode = 77;
 
-HWND FindOverlay() { return FindWindowW(kOverlayClass, nullptr); }
+// 只找**本进程**的遮罩窗口：用户正在跑的宿主也持有一个同类的隐藏遮罩窗口，
+// 按类名搜整个桌面会把它当成自己的（326 现场：幂等断言因此假红）。
+HWND FindOverlayInProcess(HWND after = nullptr) {
+  const DWORD self = GetCurrentProcessId();
+  for (HWND hwnd = FindWindowExW(nullptr, after, kOverlayClass, nullptr); hwnd != nullptr;
+       hwnd = FindWindowExW(nullptr, hwnd, kOverlayClass, nullptr)) {
+    DWORD owner = 0;
+    GetWindowThreadProcessId(hwnd, &owner);
+    if (owner == self) {
+      return hwnd;
+    }
+  }
+  return nullptr;
+}
+
+HWND FindOverlay() { return FindOverlayInProcess(); }
 
 // 遮罩窗口自己画出来的内容是不是纯黑（PrintWindow 走 WM_PRINT/WM_PAINT，与桌面捕获
 // 无关，所以即使窗口被 WDA 排除也读得到它真实的像素）。
@@ -269,7 +284,7 @@ int main() {
   // ---- 幂等：再开一次不该叠出第二个窗口，也不该失败 ----
   nycdesk::session::PrivacyScreenResult again{};
   EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, &again)));
-  EXPECT(FindWindowExW(nullptr, overlay, kOverlayClass, nullptr) == nullptr);
+  EXPECT(FindOverlayInProcess(overlay) == nullptr);
 
   // ---- 关闭 ----
   nycdesk::session::PrivacyScreenResult hidden{};

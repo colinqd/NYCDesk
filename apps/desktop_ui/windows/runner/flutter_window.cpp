@@ -4,6 +4,7 @@
 #include <string>
 
 #include <flutter_plugin_registrar.h>
+#include <shellapi.h>
 
 #include "cursor_clip_bridge.h"
 #include "desktop_multi_window/desktop_multi_window_plugin.h"
@@ -33,6 +34,22 @@ bool IsRelaunchedProcess() {
   wchar_t value[8] = {};
   const DWORD len = ::GetEnvironmentVariableW(L"NYCDESK_RELAUNCH", value, ARRAYSIZE(value));
   return len == 1 && value[0] == L'1';
+}
+
+// 降级重启前删掉旧进程的托盘图标：ExitProcess 不拆引擎，tray_manager 挂在主窗口上的
+// WM_DESTROY 清理不会跑，Explorer 里会留下一个直到鼠标划过才消失的残影。
+// tray_manager 0.5.3 的图标挂在主窗口（GetAncestor(view, GA_ROOT)）上、uID 固定为 1，
+// 与插件 _ApplyIcon 的登记参数一致；这里只做 NIM_DELETE，不碰插件的静态状态。
+void RemoveTrayIcon(HWND window) {
+  if (window == nullptr) {
+    return;
+  }
+  NOTIFYICONDATAW data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = window;
+  data.uID = 1;
+  const BOOL removed = ::Shell_NotifyIconW(NIM_DELETE, &data);
+  LogRunnerLine(std::string("renderer_fallback tray_removed=") + (removed ? "1" : "0"));
 }
 
 }  // namespace
@@ -277,8 +294,9 @@ void FlutterWindow::OnHealthTimer() {
       if (nycdesk::RequiresProcessRelaunch(next) && RelaunchWithSoftwareRenderer()) {
         // 旧进程的引擎不能在这里拆：Dart 还在跑，`main()` 返回后拆引擎会在
         // flutter_windows.dll 里 0xc0000005（2026-12-23 实测 3 次降级里 2 次崩）。
-        // 降级是「换一个进程」，旧进程没有需要善后的状态——单实例锁、宿主、托盘图标都随
-        // 进程消失——所以直接退出，不走析构。
+        // 降级是「换一个进程」，旧进程没有需要善后的状态——单实例锁、宿主都随进程消失；
+        // 托盘图标不随进程消失（Explorer 要等鼠标划过才清），所以退出前显式删掉。
+        RemoveTrayIcon(GetHandle());
         ::ExitProcess(0);
       }
       LogRunnerLine("renderer_fallback relaunch_failed stage=software");

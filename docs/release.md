@@ -218,6 +218,20 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
   因此「MSIX 安装/卸载/升级/回滚」标 `DEFERRED`，解锁条件：取得证书并在目标机导入
   `TrustedPeople` 后，用 `signtool sign` + `Add-AppxPackage` 复跑同样的四步。
 
+### 崩溃转储（WER LocalDumps）
+
+`nycdesk_desktop_ui.exe` 没有自己的崩溃处理器；`nycdesk_host.exe` 的进程内处理器只在它能接住的异常上生效。
+系统级兜底由 `packaging/windows/install-wer-dumps.ps1` 配置（管理员运行，幂等）：
+
+| 注册表项 | 值 |
+|---|---|
+| `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\nycdesk_desktop_ui.exe` | `DumpFolder=C:\ProgramData\NYCDesk\dumps`、`DumpType=1`（mini）、`DumpCount=10` |
+| `...\LocalDumps\nycdesk_host.exe` | 同上 |
+
+`DumpType=1` 是 mini dump（栈/线程/模块足够定位崩溃点）；需要完整内存时传 `-DumpType 2`。
+脚本同时创建转储目录并给 `BUILTIN\Users` 修改权限（WER 以崩溃进程的用户身份写盘）。
+`-WhatIf` 只打印计划、不写注册表，可在非管理员下先看一遍。
+
 ### Linux / Android
 
 - Linux：需先在 Linux 上构建出 `build/linux_media/nycdesk_peer`（W3.2–W3.5），否则脚本 `DEFERRED`。
