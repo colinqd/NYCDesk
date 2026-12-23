@@ -970,11 +970,13 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   // 2026-12-21 实测锁屏稳态下按物理键没有任何反应（probe 164 个样本零状态变化），
   // 发 Enter 既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
   // 真正让口令框出现的是切安全桌面这一步，而它现在由 SYSTEM 侧的锁态证据放行。
-  bool switched = false;
+  // 这条路径**永远不由我们切桌面**（见 `OpenSecureInputDesktop` 里的注释），所以这里恒为
+  // false。保留这个变量只为让日志与 `DesktopGuard` 的判据读起来还是原来那个形状。
+  const bool switched = false;
   std::string desktop_name;
   std::string desktop_detail;
   const HDESK desktop =
-      OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true, &switched);
+      OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true);
   if (desktop == nullptr) {
     LogHelper(session_id, "安全桌面不可达（" + desktop_detail + "，input_desktop=" +
                               facts.input_desktop + "）");
@@ -1372,23 +1374,15 @@ int RunUnlockProbe(int session_id) {
   const bool locked = facts.lock_known && facts.locked;
   std::string desktop_detail;
   std::string desktop_name;
-  bool probe_switched = false;
   const HDESK desktop =
-      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true,
-                                      &probe_switched)
+      locked ? OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true)
              : nullptr;
   const bool secure_reachable = desktop != nullptr;
   if (desktop != nullptr) {
     ::CloseDesktop(desktop);
   }
-  // 探针也会切桌面：不切回来同样会把用户留在空的 Winlogon 上（黑屏）。
-  if (probe_switched) {
-    std::string restore_detail;
-    const bool restored = RestoreDefaultDesktop(&restore_detail);
-    AppendHelperLog(session_id, std::string("桌面恢复 desktop=Default ok=") +
-                                    (restored ? "1" : "0") +
-                                    (restored ? std::string() : " " + restore_detail));
-  }
+  // 探针不再自己切桌面（`OpenSecureInputDesktop` 里那条 `SwitchDesktop` 已经删掉），
+  // 所以这里没有「切了要切回来」这回事 —— 桌面是系统切的，系统会自己还回去。
   const char* verdict = facts.lock_known ? (locked ? "locked" : "unlocked") : "unknown";
   // 三个 pid 一起打：`foreground=other` 这个布尔量分不清「枚举里没有 LockApp」与
   // 「前台确实是别的进程」，而这两种现场的修法完全不同（2026-12-21 的谜团）。

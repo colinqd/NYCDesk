@@ -9,51 +9,25 @@
 #include <algorithm>
 #include <cstring>
 
+#include "le_bytes.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 
 namespace nycdesk {
 namespace unlock {
 namespace {
 
+using detail::PushU16;
+using detail::PushU32;
+using detail::PushU64;
+using detail::ReadU16;
+using detail::ReadU32;
+using detail::ReadU64;
+
 constexpr std::size_t kKeyEventBody = 8;
 // 动作1 + 键1 + 标志1 + 保留1 + x2 + y2 + 滚轮4 = 12 字节（不留对齐填充：
 // 结构体内存布局不是协议，显式逐字段写才是）。
 constexpr std::size_t kMouseEventBody = 12;
 constexpr std::size_t kAckPrefix = 2;
-
-void PushU16(std::vector<std::uint8_t>* out, std::uint16_t value) {
-  out->push_back(static_cast<std::uint8_t>(value & 0xFF));
-  out->push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
-}
-
-void PushU32(std::vector<std::uint8_t>* out, std::uint32_t value) {
-  for (int shift = 0; shift < 32; shift += 8) {
-    out->push_back(static_cast<std::uint8_t>((value >> shift) & 0xFF));
-  }
-}
-
-void PushU64(std::vector<std::uint8_t>* out, std::uint64_t value) {
-  for (int shift = 0; shift < 64; shift += 8) {
-    out->push_back(static_cast<std::uint8_t>((value >> shift) & 0xFF));
-  }
-}
-
-std::uint16_t ReadU16(const std::uint8_t* p) {
-  return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
-}
-
-std::uint32_t ReadU32(const std::uint8_t* p) {
-  return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
-         (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
-}
-
-std::uint64_t ReadU64(const std::uint8_t* p) {
-  std::uint64_t value = 0;
-  for (int index = 7; index >= 0; --index) {
-    value = (value << 8) | p[index];
-  }
-  return value;
-}
 
 bool IsRequestKind(Kind kind) {
   return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse ||
