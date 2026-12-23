@@ -50,6 +50,7 @@ func (r *registry) SubmitPunch(ctx context.Context, sid SessionID, fromPeerID st
 		session.punch = make(map[string]PunchEndpoint)
 	}
 	session.punch[fromPeerID] = self
+	session.updated = r.opts.Now()
 
 	var result PunchResult
 	for id, stored := range session.punch {

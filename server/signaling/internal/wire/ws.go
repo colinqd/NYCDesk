@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 自实现 RFC6455 最小 WebSocket 服务端（D4：不引入 gorilla/websocket）。
@@ -74,6 +75,11 @@ func (c *wsConn) RemoteAddr() net.Addr {
 	return nil
 }
 
+// SetReadDeadline / SetWriteDeadline 转发到底层连接（若支持）。上层用它做空闲/写超时。
+func (c *wsConn) SetReadDeadline(at time.Time) error { return forwardReadDeadline(c.rwc, at) }
+
+func (c *wsConn) SetWriteDeadline(at time.Time) error { return forwardWriteDeadline(c.rwc, at) }
+
 // NewWebSocketServer 完成握手并返回可用的 Conn（失败时连接已关闭）。
 func NewWebSocketServer(rwc io.ReadWriteCloser, cfg WSOptions) (Conn, error) {
 	max := cfg.MaxMessageBytes
@@ -108,19 +114,46 @@ func acceptKey(clientKey string) string {
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
+// readLineLimited 读一行（含换行），总字节数不超过 limit。
+//
+// 用 ReadSlice 循环而不是 ReadString：后者在无换行的超长输入上会无界扩容，
+// maxHandshakeBytes 只是缓冲区大小，拦不住单行累计长度（S-11）。
+func readLineLimited(reader *bufio.Reader, limit int) (string, error) {
+	if limit <= 0 {
+		return "", ErrHandshake
+	}
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return "", ErrHandshake
+		}
+		line = append(line, chunk...)
+		if err == nil {
+			return string(line), nil
+		}
+		if err != bufio.ErrBufferFull {
+			return "", err
+		}
+	}
+}
+
 // readHandshake 读出请求行 + 头部（最多 maxHandshakeBytes），返回小写键的头部表。
 func readHandshake(reader *bufio.Reader) (map[string]string, error) {
 	headers := make(map[string]string)
 	total := 0
 	readLine := func() (string, error) {
-		line, err := reader.ReadString('\n')
-		total += len(line)
-		if total > maxHandshakeBytes {
+		if total >= maxHandshakeBytes {
 			return "", ErrHandshake
 		}
+		line, err := readLineLimited(reader, maxHandshakeBytes-total)
 		if err != nil {
+			if errors.Is(err, ErrHandshake) {
+				return "", ErrHandshake
+			}
 			return "", fmt.Errorf("%w: %v", ErrHandshake, err)
 		}
+		total += len(line)
 		return strings.TrimRight(line, "\r\n"), nil
 	}
 

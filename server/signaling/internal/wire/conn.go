@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 // 传输层错误。上层只需要区分「对端关了」「消息太大」「对端破坏协议」三类。
@@ -85,6 +86,24 @@ func (c *closer) markClosed() bool {
 func writeFully(w io.Writer, data []byte, transport string) error {
 	if _, err := w.Write(data); err != nil {
 		return fmt.Errorf("wire: %s write: %w", transport, err)
+	}
+	return nil
+}
+
+// forwardReadDeadline / forwardWriteDeadline 把 deadline 转发到底层连接（若支持）。
+//
+// 为什么抽在 conn.go：NDJSON 与 WebSocket 两个承载的转发逻辑逐行相同，
+// 留在各自文件里会被复制门禁抓成重复块；上层只关心「能不能设 deadline」。
+func forwardReadDeadline(rwc any, at time.Time) error {
+	if dc, ok := rwc.(interface{ SetReadDeadline(time.Time) error }); ok {
+		return dc.SetReadDeadline(at)
+	}
+	return nil
+}
+
+func forwardWriteDeadline(rwc any, at time.Time) error {
+	if dc, ok := rwc.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return dc.SetWriteDeadline(at)
 	}
 	return nil
 }

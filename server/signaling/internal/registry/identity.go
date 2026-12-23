@@ -29,8 +29,8 @@ var nonIdentityPubKeys = [][]byte{
 // bindIdentity 对声明了公钥的注册做持久身份判定，返回 nil 表示放行。
 //
 // 之所以在**大锁之外**调用：它要做文件 IO，而 r.mu 的纪律是"锁内只做纯内存操作"。
-// 顺序也有语义 —— 被拒的注册绝不能动到既有设备的记录或配对码（下面重复注册会撤旧码），
-// 所以它必须先于取锁。
+// 调用顺序由 Register 的 registerMu 保证：先做内存预检（设备表满 / 码被占），
+// 预检通过才落盘，最后再取大锁提交。被拒的注册不能留下磁盘上的身份绑定（S-02）。
 func (r *registry) bindIdentity(deviceID string, pubKey []byte) error {
 	if len(pubKey) == 0 {
 		return nil // 兼容：不带公钥的老客户端不绑定、不校验

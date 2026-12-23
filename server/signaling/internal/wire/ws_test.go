@@ -163,6 +163,15 @@ func TestWebSocketRejectsWrongVersion(t *testing.T) {
 	}
 }
 
+// S-11：无换行的超长握手行必须有界拒绝（ReadString 会无界扩容）。
+func TestWebSocketHandshakeRejectsOversizedLine(t *testing.T) {
+	client, serverSide := newPipePair()
+	writeAll(t, client, bytes.Repeat([]byte("A"), maxHandshakeBytes+4096))
+	if _, err := NewWebSocketServer(serverSide, WSOptions{}); !errors.Is(err, ErrHandshake) {
+		t.Fatalf("无换行的超长握手行必须判握手失败，实际 %v", err)
+	}
+}
+
 func TestWebSocketRejectsOriginOutsideAllowList(t *testing.T) {
 	client, serverSide := newPipePair()
 	if _, err := client.Write([]byte(handshakeRequest("Origin: http://evil.example\r\n"))); err != nil {

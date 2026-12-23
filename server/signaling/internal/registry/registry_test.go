@@ -487,7 +487,11 @@ func TestDeviceLimitIsEnforced(t *testing.T) {
 }
 
 func TestConcurrentRegistrationsAreRaceFree(t *testing.T) {
-	reg, _ := newTestRegistry(t, nil)
+	// 本用例验的是并发注册的竞态与码唯一性，不是注册限流：把限流阈值抬高以隔离变量。
+	reg, _ := newTestRegistry(t, func(options *Options) {
+		options.MaxRegisterPerIP = 1000
+		options.MaxRegisterGlobal = 1000
+	})
 	const workers = 100
 
 	var wg sync.WaitGroup

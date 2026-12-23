@@ -7,6 +7,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"log"
@@ -185,6 +186,83 @@ func TestRunServesUpgradeOverListener(t *testing.T) {
 	}
 	if response.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("清单必须 no-store：%q", response.Header.Get("Cache-Control"))
+	}
+}
+
+// slowWriteConn 在每次写之前睡 delay：模拟慢链路下响应体耗时超过握手超时的情形。
+type slowWriteConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (c *slowWriteConn) Write(p []byte) (int, error) {
+	time.Sleep(c.delay)
+	return c.Conn.Write(p)
+}
+
+// S-04：响应体总耗时超过 headerTimeout（原实现里就是 5s 握手超时）仍必须完整下载。
+func TestUpgradeDownloadSurvivesSlowBody(t *testing.T) {
+	root := upgradeFixture(t)
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 4096) // 64 KiB
+	if err := os.WriteFile(filepath.Join(root, "big.bin"), payload, 0o644); err != nil {
+		t.Fatalf("写大文件失败：%v", err)
+	}
+	handler := mustUpgradeHandler(t, root)
+	client, server := net.Pipe()
+	defer client.Close()
+	slow := &slowWriteConn{Conn: server, delay: 80 * time.Millisecond}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveUpgradeConn(slow, bufio.NewReader(slow), handler, 40*time.Millisecond, 5*time.Second)
+		_ = server.Close()
+	}()
+	if _, err := io.WriteString(client, "GET /upgrade/big.bin HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("写请求失败：%v", err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	response, err := http.ReadResponse(bufio.NewReader(client), nil)
+	if err != nil {
+		t.Fatalf("读响应失败：%v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("读响应体失败（被绝对 deadline 截断？）：%v", err)
+	}
+	if !bytes.Equal(body, payload) {
+		t.Fatalf("响应体不完整：got %d want %d", len(body), len(payload))
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serveUpgradeConn 未收尾")
+	}
+}
+
+// S-04：完全不读数据的客户端仍必须在写超时内被切断，不能永久占住 goroutine。
+func TestUpgradeWriteDeadlineCutsStalledClient(t *testing.T) {
+	root := upgradeFixture(t)
+	if err := os.WriteFile(filepath.Join(root, "big.bin"), bytes.Repeat([]byte("x"), 1<<20), 0o644); err != nil {
+		t.Fatalf("写大文件失败：%v", err)
+	}
+	handler := mustUpgradeHandler(t, root)
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveUpgradeConn(server, bufio.NewReader(server), handler, 200*time.Millisecond, 50*time.Millisecond)
+		_ = server.Close()
+	}()
+	if _, err := io.WriteString(client, "GET /upgrade/big.bin HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("写请求失败：%v", err)
+	}
+	// 不读响应：写端必须在 writeTimeout 内超时收尾。
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("慢读客户端没有被写超时切断")
 	}
 }
 

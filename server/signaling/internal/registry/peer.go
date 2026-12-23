@@ -76,6 +76,7 @@ func (r *registry) AttachPeer(ctx context.Context, peer Peer) error {
 				session.peers = make(map[string]Peer)
 			}
 			session.peers[peer.ID] = peer
+			session.updated = r.opts.Now()
 		}
 	}
 	return nil
@@ -121,6 +122,7 @@ func (r *registry) dropPeerFromSessionsLocked(peerID string) []peerLoss {
 		}
 		_, hadPunch := session.punch[peerID]
 		hadGrant := session.grant.Token != ""
+		session.updated = r.opts.Now()
 		delete(session.peers, peerID)
 		// 打洞端点只在"这条连接"有效：连接没了，它记的 NAT 映射也随时可能被回收，
 		// 留着会让下一个连接拿到一个必然打不通的旧端口。
@@ -211,15 +213,25 @@ func (r *registry) ConnectWithPeer(ctx context.Context, req ConnectRequest) erro
 		}
 	}
 
+	now := r.opts.Now()
 	session, exists := r.sessions[req.SessionID]
 	if exists {
 		if session.device != req.Target {
 			return newError(protocol.ErrorBusy, "会话 %s 已绑定到设备 %s", req.SessionID, session.device)
 		}
+		session.updated = now
 	} else {
+		if len(r.sessions) >= r.opts.MaxSessions {
+			return newError(protocol.ErrorInternal, "会话表已满（上限 %d）", r.opts.MaxSessions)
+		}
+		if count := r.sessionsForDeviceLocked(req.Target); count >= r.opts.MaxSessionsPerDevice {
+			return newError(protocol.ErrorInternal, "设备 %s 的会话数已达上限 %d",
+				req.Target, r.opts.MaxSessionsPerDevice)
+		}
 		session = &sessionState{
 			device:  req.Target,
-			created: r.opts.Now(),
+			created: now,
+			updated: now,
 			peers:   make(map[string]Peer),
 		}
 		r.sessions[req.SessionID] = session
@@ -273,7 +285,13 @@ func (r *registry) ExchangeCandidateFrom(ctx context.Context, sid SessionID, fro
 			return nil // 幂等：重复上报不算错，也不再转推
 		}
 	}
+	if len(session.candidates) >= r.opts.MaxCandidatesPerSession {
+		r.mu.Unlock()
+		return newError(protocol.ErrorInternal, "会话 %s 的候选数已达上限 %d",
+			sid, r.opts.MaxCandidatesPerSession)
+	}
 	session.candidates = append(session.candidates, c)
+	session.updated = r.opts.Now()
 	targets := peerTargetsLocked(session, fromPeerID)
 	r.mu.Unlock()
 
@@ -326,6 +344,7 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 	// 那会把一次 30 秒的信号空档变成会话永久终结。
 	session.relayGen++
 	generation := session.relayGen
+	session.updated = r.opts.Now()
 	targets := peerTargetsLocked(session, "")
 	if requester.ID != "" {
 		targets = appendUniquePeer(targets, requester)
@@ -423,6 +442,17 @@ func (r *registry) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return Stats{Devices: len(r.devices), Sessions: len(r.sessions)}
+}
+
+// sessionsForDeviceLocked 数目标设备名下有多少个会话。调用方必须持锁。
+func (r *registry) sessionsForDeviceLocked(device DeviceID) int {
+	count := 0
+	for _, session := range r.sessions {
+		if session.device == device {
+			count++
+		}
+	}
+	return count
 }
 
 // peerTargetsLocked 取会话内除 fromPeerID 外的连接。调用方必须持锁。

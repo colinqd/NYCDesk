@@ -48,6 +48,7 @@
 | `role_mismatch` | 票据角色与连接声称的角色不一致 |
 | `role_taken` | 该会话的这一端已有连接在等配对 |
 | `superseded` | 票据代数落后于本会话已接受的最新授权（见下节） |
+| `capacity` | 代数表已满（票据过期记录尚未被清扫回收） |
 | `pair_timeout` | 鉴权通过但等不到对端 |
 | `shutdown` | 服务正在关闭 |
 
@@ -109,6 +110,8 @@ pin 不匹配、证书非法一律当场失败 —— 把它们扔进重试循�
   `relay_closed_by_reason_total{reason="stalled"}`。
 - 单块写超时（真实 TCP 的表现）同样记 `stalled`；其他写错误记 `write_failed`。
 - 配对成功后任一方向 `IdleTimeout`（默认 60s）无字节 → 断开并记 `idle`。
+- 代数表最多跟踪 `MaxGenSessions`（默认 4096）个会话；票据过期记录每 `GenSweepInterval`
+  （默认 30s）清扫一次，表满且无可回收记录时新连接回 `ERR capacity`。
 
 调整这两个数就是调整"每会话内存上限"：`queue-depth × chunk-size × 2`。
 
@@ -137,12 +140,12 @@ NYCDESK_RELAY_SECRET=... signaling-windows \
 `-hook-addr` 打开两个端点：
 
 - `GET /healthz` → JSON：`active_sessions` / `pending_waiters` / `accepted` / `rejected` /
-  `sessions` / `bytes_h2v` / `bytes_v2h` / `tokens_used`
+  `sessions` / `bytes_h2v` / `bytes_v2h` / `tokens_used` / `superseded`
 - `GET /metrics` → 文本（Prometheus 文本协议兼容）：
   `relay_conns_accepted_total`、`relay_conns_rejected_total`、
   `relay_rejected_by_reason_total{reason}`、`relay_closed_by_reason_total{reason}`、
   `relay_sessions_total`、`relay_active_sessions`、`relay_pending_waiters`、
-  `relay_tokens_used`、`relay_bytes_total{direction}`
+  `relay_tokens_used`、`relay_superseded_total`、`relay_bytes_total{direction}`
 
 ## 部署
 

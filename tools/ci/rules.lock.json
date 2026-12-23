@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8d3a77ad0dd23503",
-          "value": 29686,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "a266223ec1b2a4c8",
+          "value": 29801,
+          "why": "NYCD-367 批次4 Go 信令复审修复：刷新 dup 基线（dup=29483 cap=29801 headroom=318）"
         },
         "abs_headroom": {
-          "digest": "4621c1d55fa4e86c",
-          "value": 203,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "aae02129362d6117",
+          "value": 318,
+          "why": "NYCD-367 批次4 Go 信令复审修复：刷新 dup 基线（dup=29483 cap=29801 headroom=318）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "files": {
-          "digest": "01d77b0b1bd2fecc",
-          "value": 1391,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "01b23136ea7f9f8b",
+          "value": 1392,
+          "why": "NYCD-367 批次4 Go 信令复审修复：刷新 dup 基线（dup=29483 cap=29801 headroom=318）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7a5002af9d129018",
-          "value": "d3278c8fab21c58b4cad418c152c0c7fc55798548238aa185c3b4e76ba57fe30",
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "25d8f365136f7f66",
+          "value": "7c73ff846ac7433e37b5da4daecc2b524463a0d59ef4a832bae68b8966e3c10f",
+          "why": "NYCD-367 批次4 Go 信令复审修复：刷新 dup 基线（dup=29483 cap=29801 headroom=318）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c218db8e9eb347b5",
-          "value": 1979070,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "a0f6a2e842f73c66",
+          "value": 1986748,
+          "why": "NYCD-367 批次4 Go 信令复审修复：刷新 dup 基线（dup=29483 cap=29801 headroom=318）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
