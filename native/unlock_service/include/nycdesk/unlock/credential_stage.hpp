@@ -35,8 +35,8 @@ struct StageVerdict {
   long button_height{0};
 };
 
-// `pixels` 是 top-down 的 BGRA 帧，每行 `width * 4` 字节（与 `SaveSecureDesktopFrame`
-// 写出的位图行序一致）。
+// `pixels` 是 top-down 的 BGRA 帧，每行 `width * 4` 字节（与 `CaptureSecureDesktopFrame`
+// 采出的帧行序一致）。
 StageVerdict ClassifyCredentialStage(const std::uint8_t* pixels, long width, long height);
 
 const char* CredentialStageName(CredentialStage stage);

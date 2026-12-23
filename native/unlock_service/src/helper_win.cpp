@@ -273,18 +273,6 @@ bool ClickCredentialCenter(HWND window, std::string* detail) {
   return ClickScreenPoint(x, y, detail);
 }
 
-// Type 之后、Submit 之前把安全桌面采一帧存盘。
-//
-// 为什么需要：`口令框回读 len=0 verdict=unknown` 时无法区分「字符根本没进框」与
-// 「进了框但被 Windows 判错」—— 而安全桌面采集已经通了（DDA），直接看一眼密码框里
-// 有几个点就能定论。存 BMP 而不是 PNG：BMP 不需要编码器，几行就能写对。
-// 取证目录：助手以 SYSTEM 跑，目录不存在时 CreateFileW 直接报 win32=3（找不到路径）。
-// 逐级建，已存在不算错。
-void EnsureEvidenceDirectory() {
-  ::CreateDirectoryW(L"D:\\tmp", nullptr);
-  ::CreateDirectoryW(L"D:\\tmp\\NYCD-326", nullptr);
-}
-
 // 共享帧读取器：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏长什么样」
 // 只能问共享助手（见 lock_share_reader_win.hpp 的理由）。令牌由服务在投放本进程时带过来。
 LockShareFrameReader g_share_reader;
@@ -361,9 +349,9 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
   pixels.assign(static_cast<std::size_t>(width) * height, 0);
 
   // 路径顺序与采集侧一致：**PrintWindow(LogonUI) → PrintWindow(整屏窗口) → DDA**。
-  // 2026-12-21 窗口 7f 的教训：截图这条路当时还在直接调 DDA，而 DDA 在安全桌面上被系统
-  // 拒绝（DXGI_ERROR_UNSUPPORTED），于是 `unlock_typed shot=-`。同一件事写了两份、只改了
-  // 一份 —— 现在两条路都走同一套顺序。
+  // 2026-12-21 窗口 7f 的教训：助手侧当时还在直接调 DDA，而 DDA 在安全桌面上被系统
+  // 拒绝（DXGI_ERROR_UNSUPPORTED），于是那一帧没采到。同一件事写了两份、只改了一份 ——
+  // 现在两条路都走同一套顺序。
   bool captured = false;
   std::string why;
   HWND target = FindLogonUIWindow();
@@ -643,58 +631,6 @@ struct BoxProbe {
   }
 };
 
-bool SaveSecureDesktopFrame(const std::string& path, std::string* detail) {
-  std::vector<std::uint32_t> pixels;
-  std::uint32_t width = 0;
-  std::uint32_t height = 0;
-  if (!CaptureSecureDesktopFrame(&pixels, &width, &height, detail)) {
-    return false;
-  }
-  HANDLE file = ::CreateFileW(Widen(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("创建截图文件失败", ::GetLastError());
-    }
-    return false;
-  }
-  BITMAPFILEHEADER header{};
-  BITMAPINFOHEADER info{};
-  info.biSize = sizeof(BITMAPINFOHEADER);
-  info.biWidth = static_cast<LONG>(width);
-  info.biHeight = -static_cast<LONG>(height);  // top-down：与 DDA 的行序一致
-  info.biPlanes = 1;
-  info.biBitCount = 32;
-  info.biCompression = BI_RGB;
-  info.biSizeImage = static_cast<DWORD>(pixels.size() * sizeof(std::uint32_t));
-  header.bfType = 0x4D42;  // "BM"
-  header.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-  header.bfSize = header.bfOffBits + info.biSizeImage;
-  DWORD written = 0;
-  const bool ok = ::WriteFile(file, &header, sizeof(header), &written, nullptr) != FALSE &&
-                  ::WriteFile(file, &info, sizeof(info), &written, nullptr) != FALSE &&
-                  ::WriteFile(file, pixels.data(), info.biSizeImage, &written, nullptr) != FALSE;
-  ::CloseHandle(file);
-  if (!ok && detail != nullptr) {
-    *detail = detail::Win32Text("写截图失败", ::GetLastError());
-  }
-  return ok;
-}
-
-// 采一帧安全桌面存盘，并打一行 `unlock_<tag> shot=<path>`。
-// `tag` 同时决定文件名前缀：同一批取证里 pre/post 两张图不能互相覆盖。
-void CaptureEvidenceFrame(int session_id, const char* tag) {
-  EnsureEvidenceDirectory();
-  char shot_path[192];
-  std::snprintf(shot_path, sizeof(shot_path), "D:\\tmp\\NYCD-326\\unlock-%s-%d-%llu.bmp", tag,
-                session_id, static_cast<unsigned long long>(::GetTickCount64()));
-  std::string shot_detail;
-  const bool saved = SaveSecureDesktopFrame(shot_path, &shot_detail);
-  LogHelper(session_id, std::string("unlock_") + tag + " shot=" +
-                            (saved ? shot_path : std::string("-")) +
-                            (saved ? std::string() : " " + shot_detail));
-}
-
 // 打字之前把凭据面推到「口令框」这一屏。
 //
 // 2026-12-22 现场：`unlock_pre` 截图显示屏幕停在**上一次失败留下的错误态**
@@ -749,7 +685,6 @@ CredentialStage EnsurePasswordStage(int session_id) {
   if (verdict.stage != CredentialStage::Error) {
     return verdict.stage;
   }
-  CaptureEvidenceFrame(session_id, "error");
   std::string click_detail;
   const bool dismissed =
       ClickScreenPoint(verdict.button_left + verdict.button_width / 2,
@@ -1229,9 +1164,6 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         }
         // 错误态必须先点掉：否则打字落在一个没有输入框的界面上（见 EnsurePasswordStage）。
         (void)EnsurePasswordStage(session_id);
-        // 打字之前先采一帧：这一帧直接回答「我们开始打字时，屏幕上是什么」。
-        // 上一版的 `unlock_typed` 是**提交之后**采的（用户确认过），证明不了打字时框在不在。
-        CaptureEvidenceFrame(session_id, "pre");
         std::string clear_detail;
         const bool cleared = ClearCredentialBox(&clear_detail);
         LogHelper(session_id, std::string("口令框清空 ok=") + (cleared ? "1" : "0") +
@@ -1302,13 +1234,6 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
                                     std::string(probe.ready ? (retry_landed ? "1" : "0") : "?") +
                                     " changed_px=" + std::to_string(retry_changed));
         }
-        break;
-      }
-      case UnlockStep::CaptureEvidence: {
-        // 打完字之后把安全桌面采一帧存盘：这张图直接回答「密码框里有几个点」。
-        // UIA 回读已删除 —— LogonUI 的密码框是 DirectUI 自绘，UIA 必然读不到，
-        // 留着只会让 `len=0 verdict=unknown` 继续误导判断。
-        CaptureEvidenceFrame(session_id, "typed");
         break;
       }
       case UnlockStep::Submit:
