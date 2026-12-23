@@ -28,6 +28,19 @@ object AudioMsg {
     /** 默认码率（kbps）：与被控端 `media/audio.hpp` 的 kAudioDefaultKbps 同一个数。 */
     const val DEFAULT_KBPS = 64
 
+    /**
+     * `audio_state` 恒写出的四个数值字段（schema audio_state 的固定口径）：
+     * 48 kHz / 单声道 / 128 kbps / AAC-LC 一帧 1024 采样 ≈ 21 ms。
+     *
+     * 为什么不能省：`sample_rate` 是整条消息的判别键（`audio_id` 在设备未定时会被省略），
+     * 生成器的口径是**数值标量恒写出**，少一个键就会被 native 的 `IsAudioStateJson`
+     * 与自家的 `parseState` 当成别的消息丢掉。
+     */
+    private const val STATE_SAMPLE_RATE = 48000
+    private const val STATE_CHANNELS = 1
+    private const val STATE_KBPS = 128
+    private const val STATE_FRAME_MS = 21
+
     data class Device(val audioId: String, val name: String, val isDefault: Boolean)
 
     data class ListInfo(val allowed: Boolean, val devices: List<Device>)
@@ -96,6 +109,30 @@ object AudioMsg {
                 "detail" to detail,
             ),
         )
+
+    /**
+     * 出站：`session.audio_state`（裸 JSON）。被控端方向的 Stopped / Denied / Error 都走这里。
+     *
+     * 字段顺序与生成器的 `EncodeAudioState` 对齐：字符串空则省略，四个数值标量一定写出。
+     * 当前被控端方向不发 Streaming（本端没有 AAC 编码器），所以没有 `asc` 参数。
+     */
+    fun state(
+        state: String,
+        audioId: String = "",
+        errorCode: String = "",
+        message: String = "",
+    ): String {
+        val fields = ArrayList<Pair<String, Any?>>(8)
+        fields += "state" to state
+        if (audioId.isNotEmpty()) fields += "audio_id" to audioId
+        if (errorCode.isNotEmpty()) fields += "error_code" to errorCode
+        if (message.isNotEmpty()) fields += "message" to message
+        fields += "sample_rate" to STATE_SAMPLE_RATE
+        fields += "channels" to STATE_CHANNELS
+        fields += "kbps" to STATE_KBPS
+        fields += "frame_ms" to STATE_FRAME_MS
+        return Json.stringify(linkedMapOf(*fields.toTypedArray()))
+    }
 
     /** 解析 `audio_list`；不是这条消息返回 null。 */
     fun parseList(text: String): ListInfo? {

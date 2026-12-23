@@ -42,7 +42,13 @@ object FileChannelMsg {
         val reason: String,
     )
 
-    /** 令牌校验结果。[ok] 为 false 时被控端随即断链。 */
+    /**
+     * 令牌校验结果。[ok] 为 false 时被控端随即断链。
+     *
+     * 这条消息**没有**宿主身份证明字段：文件通道整族只有一次性令牌，没有 SRP、没有
+     * 会话密钥绑定。所以空 pin 的会话（`TlsUnpinned`，身份只由会话通道的 SRP 认）不拨
+     * 这条通道，退回会话内文件族 —— 见 [com.nycdesk.app.net.FileChannelTransport]。
+     */
     data class Ready(
         val ok: Boolean,
         val maxTasks: Int,

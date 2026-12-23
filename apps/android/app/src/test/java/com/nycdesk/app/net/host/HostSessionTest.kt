@@ -3,6 +3,7 @@ package com.nycdesk.app.net.host
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import org.junit.After
@@ -224,6 +225,91 @@ class HostSessionTest {
             "未授权时主控端必须看到 AUDIO_DENIED",
             waitUntil { echoes.any { it.contains("AUDIO_DENIED") } },
         )
+    }
+
+    @Test
+    fun `被控端 audio_state 三态都带齐数值字段，native 判别器才能收`() {
+        val numericKeys = listOf("sample_rate", "channels", "kbps", "frame_ms")
+        fun parsedEchoes(echoes: List<String>): List<Map<*, *>> = echoes.mapNotNull { line ->
+            runCatching { Json.parse(line) as? Map<*, *> }.getOrNull()
+        }
+
+        // ① 未授权：Denied
+        val deniedHost = rig(allowMicrophone = false)
+        deniedHost.start()
+        val deniedClient = connect(deniedHost)
+        assertTrue(deniedClient.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { deniedHost.frames.started })
+        val deniedEchoes = CopyOnWriteArrayList<String>()
+        deniedClient.startEchoLoop({ deniedEchoes += it }, { })
+
+        deniedClient.startAudio()
+        assertTrue(
+            "未授权时主控端必须看到 AUDIO_DENIED",
+            waitUntil { deniedEchoes.any { it.contains("AUDIO_DENIED") } },
+        )
+        val deniedMatches = parsedEchoes(deniedEchoes)
+            .filter { it["state"] == "Denied" && it["error_code"] == "AUDIO_DENIED" }
+        assertTrue("Denied 的 audio_state 必须是可解析 JSON 对象；收到：$deniedEchoes", deniedMatches.isNotEmpty())
+        val denied = deniedMatches.first()
+        assertAudioStateHasNumericKeys(denied, numericKeys)
+        assertNotNull(
+            "Denied 的 audio_state 必须被自家判别器认出（与 native 同判据）",
+            AudioMsg.parseState(Json.stringify(denied)),
+        )
+
+        // ② 停止：Stopped
+        val beforeStop = deniedEchoes.size
+        deniedClient.stopAudio("")
+        assertTrue(
+            "audio_stop 必须回一条 Stopped 的 audio_state",
+            waitUntil {
+                parsedEchoes(deniedEchoes.drop(beforeStop)).any {
+                    it["state"] == "Stopped" && it["audio_id"] == "default"
+                }
+            },
+        )
+        val stoppedMatches = parsedEchoes(deniedEchoes.drop(beforeStop))
+            .filter { it["state"] == "Stopped" && it["audio_id"] == "default" }
+        assertTrue(
+            "Stopped 的 audio_state 必须可解析；收到：${deniedEchoes.drop(beforeStop)}",
+            stoppedMatches.isNotEmpty(),
+        )
+        val stopped = stoppedMatches.first()
+        assertAudioStateHasNumericKeys(stopped, numericKeys)
+
+        // ③ 允许了但本端没有音频编码器：Error
+        val errorHost = rig(allowMicrophone = true)
+        errorHost.start()
+        val errorClient = connect(errorHost)
+        assertTrue(errorClient.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { errorHost.frames.started })
+        val errorEchoes = CopyOnWriteArrayList<String>()
+        errorClient.startEchoLoop({ errorEchoes += it }, { })
+        errorClient.startAudio()
+        assertTrue(
+            "本端没有音频编码器时必须回 CAPABILITY_UNSUPPORTED",
+            waitUntil { errorEchoes.any { it.contains("CAPABILITY_UNSUPPORTED") } },
+        )
+        val failedMatches = parsedEchoes(errorEchoes)
+            .filter { it["state"] == "Error" && it["error_code"] == "CAPABILITY_UNSUPPORTED" }
+        assertTrue(
+            "Error 的 audio_state 必须可解析；收到：$errorEchoes",
+            failedMatches.isNotEmpty(),
+        )
+        val failed = failedMatches.first()
+        assertAudioStateHasNumericKeys(failed, numericKeys)
+        assertEquals("sample_rate 是 native 判别键，必须是数值", 48000L, failed["sample_rate"])
+    }
+
+    private fun assertAudioStateHasNumericKeys(root: Map<*, *>, keys: List<String>) {
+        for (key in keys) {
+            assertTrue(
+                "audio_state 缺数值键 $key（sample_rate 是 native 判别键，缺它整条被丢）：$root",
+                root.containsKey(key),
+            )
+        }
+        assertNull("audio_state 不许带 camera_state 的 width/height：$root", root["width"])
     }
 
     @Test

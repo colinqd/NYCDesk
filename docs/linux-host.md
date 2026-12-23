@@ -119,21 +119,27 @@ host_state capture_level=x11_shm capture_degraded=0 encoder=openh264
 ```bash
 # 1) 先构建（§2），再用 --bin 指到构建产物
 # 2) 用户级安装（推荐）：不需要 root，单元继承当前登录会话的 DISPLAY / XAUTHORITY
-tools/deploy/linux-host/install.sh --user --bin build/linux_host/nycdesk_host --listen 0.0.0.0:7812 --allow-input
+tools/deploy/linux-host/install.sh --user --bin build/linux_host/nycdesk_host \
+    --listen 127.0.0.1:7812 --allow-input --require-code 310002
 systemctl --user status nycdesk-host
 journalctl --user -u nycdesk-host -n 50 --no-pager
 tools/deploy/linux-host/install.sh --print-pin      # 打印会话身份 pin（给主控端）
 
-# 系统级（无用户登录也要跑的场景；需要 root）
-sudo tools/deploy/linux-host/install.sh --system --bin /usr/local/bin/nycdesk_host --listen 0.0.0.0:7812
+# 系统级（无用户登录也要跑的场景；需要 root）：默认创建无登录 shell 的系统用户 nycdesk，
+# 并把状态目录 /var/lib/nycdesk（session.pfx、host-auth.env）归它所有
+sudo tools/deploy/linux-host/install.sh --system --bin /usr/local/bin/nycdesk_host \
+    --listen 127.0.0.1:7812 --require-code 310002
 
 # 卸载（保留二进制与会话身份）
 tools/deploy/linux-host/uninstall.sh --user        # 等价于 install.sh --uninstall
 ```
 
+- **认证必须显式**：install.sh 与宿主同一口径 fail-closed —— 既不给 `--require-code <6 位数字>` 也不给 `--allow-unauthenticated` 时直接 `exit 2`，不再替你落到不认证；`--require-code` 必须是 6 位数字（写 `-` 表示从 stdin 读一行，避免码留在安装命令的 argv 里）。要从其它机器接入就把 `--listen` 改成 `0.0.0.0:7812`（或本机 LAN 地址）并保留 `--require-code`；`--allow-unauthenticated` 只在明确要做无认证回环自测时才加。
+- **配对码落盘**：写入 `${STATE_DIR}/host-auth.env`（0600；用户级 `~/.local/state/nycdesk/`，系统级 `/var/lib/nycdesk/`），unit 用 `EnvironmentFile=` 引入、`ExecStart` 里只写 `--require-code ${NYCDESK_HOST_REQUIRE_CODE}`，unit/drop-in 文件本身不含明文码。**已知限制**：宿主目前只接受命令行 `--require-code`，systemd 展开后进程 argv（`/proc/<pid>/cmdline`）里仍有明文码（同机用户可读），待宿主支持 `--require-code-file` 后改用文件路径。
+- 系统级安装默认创建系统用户 `nycdesk`（`--service-user` 可指定**已有**用户，不存在时报错不代建），并把状态目录、`session.pfx`、`host-auth.env` 统一 `chown -R` 给该用户：单元以 `User=@SERVICE_USER@` 运行，不会再出现 217/USER 或读不到身份文件。
 - 单元是 `Restart=always` + `RestartSec=2`：进程被 `kill -9` 后 2 秒内自动拉起
   （实测 PID 变化、`journalctl` 里有新一条 `port=`）。
-- **会话身份是落盘的**（`~/.local/state/nycdesk/session.pfx`，EC P-256，2 年，0600）：
+- **会话身份是落盘的**（用户级 `~/.local/state/nycdesk/session.pfx`、系统级 `/var/lib/nycdesk/session.pfx`，EC P-256，2 年，0600）：
   install.sh 生成一次后一直复用，因此重装/重启后 `spki_pin` 不变，主控端不用重新配对。
   这与直接跑 `--listen`（进程内一次性自签、每次重启换 pin）**不是同一种口径**，
   长驻部署必须走 install.sh 或显式给 `--tls-cert-pfx`。
@@ -146,10 +152,11 @@ tools/deploy/linux-host/uninstall.sh --user        # 等价于 install.sh --unin
 
 ```bash
 # 终端 A：宿主（--allow-input 才允许注入）
-./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --fps 15 --allow-input
+./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --fps 15 --allow-input \
+    --require-code 310002
 
 # 终端 B：主控端收 10 帧并落盘一帧，pin 取终端 A 打印的 spki_pin=
-./build/linux_host/nycdesk_client --port 7812 --peer-tls-pin <64 hex> \
+./build/linux_host/nycdesk_client --port 7812 --peer-tls-pin <64 hex> --code 310002 \
       --frames 10 --save-frame /tmp/frame.bmp
 ```
 
@@ -189,7 +196,8 @@ input_authorization=denied reason=no-allow-input   # 没开，本次只传画面
 ```bash
 Xvfb :99 -screen 0 1920x1080x24 &
 export DISPLAY=:99
-./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --allow-input &
+./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --allow-input \
+    --require-code 310002 &
 # 主控端连上并发输入之后，在宿主这一侧读回：
 xdotool getmouselocation            # 落点判据：1920x1080 上 x_norm=2500 → 480±1px
 xdotool key ctrl+a                  # 卡键判据：远端没有残留修饰键时这是一次干净的 Ctrl+A

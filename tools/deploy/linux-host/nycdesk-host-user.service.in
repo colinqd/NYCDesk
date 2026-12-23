@@ -9,6 +9,9 @@
 # install.sh 只提示不代劳（开 linger 会让该用户的进程在登出后继续运行）。
 #
 # 注入授权默认**关**：这里没有 --allow-input（见系统级单元的同一条理由）。
+#
+# 认证：给了 --require-code 时 install.sh 会渲染一行 EnvironmentFile=（指向 0600 文件），
+# ExecStart 里只写 ${NYCDESK_HOST_REQUIRE_CODE}，unit 本身不含明文码。
 
 [Unit]
 Description=NYCDesk 被控端（远程桌面主机，用户会话）
@@ -21,6 +24,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+@AUTH_ENV_LINE@
 ExecStart=@BIN@ @EXEC_ARGS@
 # 崩溃自愈（与系统级同口径）：always + 2s。
 Restart=always
