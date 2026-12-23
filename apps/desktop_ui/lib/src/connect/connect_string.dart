@@ -111,6 +111,20 @@ String normalizePairCode(String raw) {
   return compact;
 }
 
+/// 配对码是否合法（= [normalizePairCode] 不抛错）。
+///
+/// 唯一判据：设置反序列化、`hasPairCode`、日志遮罩与界面文案都走这一份，
+/// 不许再各自写 `^[0-9]{6}$` 之类的第二套规则——那正是「界面按示例保存成功、
+/// 监听按钮却永久变灰、重启后码被静默丢掉」的根因（NYCD-354 D-01）。
+bool isValidPairCode(String raw) {
+  try {
+    normalizePairCode(raw);
+    return true;
+  } on ConnectInputError {
+    return false;
+  }
+}
+
 /// 展示用的分组形态：8 位按 4-4 分组（`A1B2-C3D4`），其它长度原样。
 String formatPairCode(String code) => code.length == kPairCodeLength
     ? '${code.substring(0, 4)}-${code.substring(4)}'

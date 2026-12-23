@@ -403,9 +403,9 @@ Future<void> main(List<String> args) async {
         final bool goSettings = await showConfirmDialog(
           context,
           dialogKey: const Key('trayMissingPairCodeDialog'),
-          title: const Text('需要先设定 6 位配对码'),
+          title: const Text('需要先设定配对码'),
           content: const Text('配对码是唯一的进门凭证，没设码就没法被控。'
-              '它长期有效，直到你修改——设好之后把六位数告诉对方即可。'),
+              '它长期有效，直到你修改——设好之后把配对码告诉对方即可。'),
           cancelLabel: '知道了',
           confirmLabel: '去设置',
           confirmKey: const Key('trayMissingPairCodeGoSettings'),
@@ -469,7 +469,7 @@ Future<void> main(List<String> args) async {
     // 绝不会因此"放行任意证书"。
     trust: DesktopTrust(
       paths: paths,
-      verifier: CallbackEcdsaVerifier(_loadVerifier()),
+      verifier: CallbackEcdsaVerifier(platform.manifestVerifier ?? _loadVerifier()),
       devTrust: devTrustEnabled(),
       // 随包内置的签名 manifest（pki/manifest.json 的副本）。没有运维下发时它就是身份来源，
       // 这样新装的客户端第一次打开就有可信身份，而不是先红一条"没有可信的下发身份"再等人放文件。
@@ -508,7 +508,14 @@ VerifySignature _loadVerifier() {
     return (_, __, ___) => null;
   }
   try {
-    final NycdeskFfi ffi = NycdeskFfi.open();
+    // 与 `FfiDesktopNative.open` 走同一条查找链（NYCDESK_FFI_PATH → exe 同目录 → 系统库名）：
+    // 直接 `NycdeskFfi.open()` 会绕过环境变量，联调时验签找的是另一份 DLL（D-14）。
+    final String path = resolveNativeLibraryPath(
+      libraryName: defaultDesktopNativeLibraryName() ?? 'nycdesk_ffi.dll',
+      envPath: Platform.environment['NYCDESK_FFI_PATH'],
+      resolvedExecutable: Platform.resolvedExecutable,
+    );
+    final NycdeskFfi ffi = NycdeskFfi.open(path);
     if (!ffi.supportsManifestVerify) {
       return (_, __, ___) => null;
     }

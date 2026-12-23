@@ -12,10 +12,23 @@ import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
 import 'support/controlled_fakes.dart';
 
+/// 停进程可挂起的假盘点：用来复现 deny 的 await 期间发生 dispose / 新一轮授权（D-09）。
+class _GatedStopHostInstances extends FakeHostInstanceService {
+  _GatedStopHostInstances({super.surveyResult, required this.stopGate});
+
+  final Completer<bool> stopGate;
+
+  @override
+  Future<bool> stop(int pid, int? startFileTime) async {
+    stopped.add((pid, startFileTime));
+    return stopGate.future;
+  }
+}
+
 void main() {
   // COL-244：配对码的判据只许有一份（connect_string.dart 的 normalizePairCode，
   // 与宿主 NormalizePairCode、服务端、Android 同一套）。这里原先是 `^[0-9]{6}$`：
-  // 用户按界面允许的规则设一个带字母的码，点「允许被控」会被反过来说"还没有设定 6 位配对码"。
+  // 用户按界面允许的规则设一个带字母的码，点「允许被控」会被反过来说"还没有设定配对码"。
   group('usablePairCode 走同一份规范化', () {
     ControlledSessionController controllerFor(String code) => ControlledSessionController(
           hostInstances: FakeHostInstanceService(),
@@ -36,6 +49,17 @@ void main() {
         addTearDown(controller.dispose);
         expect(controller.usablePairCode, isNull, reason: 'raw=$raw 必须被判为不可用');
       }
+    });
+
+    test('hasPairCode 与 usablePairCode 同一判据：界面示例 A1B2-C3D4 可用', () {
+      final ControlledSessionController ok = controllerFor('A1B2-C3D4');
+      addTearDown(ok.dispose);
+      expect(ok.hasPairCode, isTrue);
+      expect(ok.usablePairCode, 'A1B2C3D4');
+
+      final ControlledSessionController bad = controllerFor('12345');
+      addTearDown(bad.dispose);
+      expect(bad.hasPairCode, isFalse);
     });
   });
 
@@ -576,7 +600,7 @@ void main() {
       expect(controller.hasPairCode, isFalse);
       await controller.allow();
       expect(controller.phase, ControlledPhase.failed);
-      expect(controller.failureMessage, contains('6 位配对码'));
+      expect(controller.failureMessage, contains('还没有设定配对码'));
       expect(launcher.started, isEmpty);
       controller.dispose();
     });
@@ -737,6 +761,65 @@ void main() {
       expect(controller.phase, ControlledPhase.idle, reason: '只是盘点，不改授权状态');
     });
 
+    test('deny 在途时 dispose：旧 deny 返回后不许再改阶段/挂探活（D-09）', () async {
+      final Completer<bool> stopGate = Completer<bool>();
+      final _GatedStopHostInstances hostInstances = _GatedStopHostInstances(
+        surveyResult: HostInstanceSurvey(
+            adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+        stopGate: stopGate,
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        externalWatchInterval: const Duration(seconds: 2),
+      );
+      await controller.refreshInventory();
+      await controller.adoptRunningHost();
+      expect(controller.phase, ControlledPhase.waiting);
+
+      final Future<void> denying = controller.deny();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.phase, ControlledPhase.stopping);
+      controller.dispose();
+      stopGate.complete(true);
+      await denying;
+      expect(controller.phase, ControlledPhase.stopping,
+          reason: 'dispose 之后旧 deny 不许把阶段改回 idle（也不许重新挂探活定时器）');
+    });
+
+    test('deny 在途时新一轮接管：旧 deny 返回后不许把新授权清掉（D-09）', () async {
+      final Completer<bool> stopGate = Completer<bool>();
+      final _GatedStopHostInstances hostInstances = _GatedStopHostInstances(
+        surveyResult: HostInstanceSurvey(
+            adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+        stopGate: stopGate,
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+      await controller.refreshInventory();
+      await controller.adoptRunningHost();
+      final Future<void> denying = controller.deny();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.phase, ControlledPhase.stopping);
+
+      // 用户在 stop 还没回来时又接管了一次（新一轮授权）。
+      await controller.adoptRunningHost();
+      expect(controller.phase, ControlledPhase.waiting);
+      expect(controller.pairCode, '246810');
+
+      stopGate.complete(true);
+      await denying;
+      expect(controller.phase, ControlledPhase.waiting, reason: '旧 deny 不许把新一轮打回 idle');
+      expect(controller.pairCode, '246810');
+    });
+
     test('「接管它」走 exit 3 同一条判定：不新起进程，状态进入等待', () async {
       final FakeLauncher launcher = FakeLauncher();
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
@@ -768,8 +851,8 @@ void main() {
           dir.deleteSync(recursive: true);
         }
       });
-      final File log = File('${dir.path}${Platform.pathSeparator}host-20261211-170000.log');
-      log.writeAsStringSync(
+      final File logFile = File('${dir.path}${Platform.pathSeparator}host-20261211-170000.log');
+      logFile.writeAsStringSync(
         '2026-12-11T17:00:00.000000 out host_instance pid=4242 lock=adopted owner_pid=4242\n'
         '2026-12-11T17:00:00.100000 out port=7812\n',
       );
@@ -783,7 +866,7 @@ void main() {
         adoptedProbeInterval: null,
         // null = 关掉定时器，由用例手动 drain（否则断言在跟 1 秒的节拍赛跑）。
         adoptedLogPollInterval: null,
-        adoptedLogPath: (int pid) async => log.path,
+        adoptedLogPath: (int pid) async => logFile.path,
       );
       addTearDown(controller.dispose);
 
@@ -791,7 +874,7 @@ void main() {
       await controller.adoptRunningHost();
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      expect(controller.hostLogPath, log.path, reason: '接管也要有「打开日志文件」的落点');
+      expect(controller.hostLogPath, logFile.path, reason: '接管也要有「打开日志文件」的落点');
       expect(controller.hostLog.join('\n'), contains('port=7812'),
           reason: '接管之后日志必须有动态，否则界面就是「一直空白」');
 
@@ -802,7 +885,7 @@ void main() {
       await controller.adoptedLogTail?.drainOnce();
       expect(controller.hostLog, isEmpty, reason: '清空＝把水位推到末尾，不是删文件');
 
-      log.writeAsStringSync('2026-12-11T17:00:05.000000 out session.start\n', mode: FileMode.append);
+      logFile.writeAsStringSync('2026-12-11T17:00:05.000000 out session.start\n', mode: FileMode.append);
       await controller.adoptedLogTail?.drainOnce();
       expect(controller.hostLog.join('\n'), contains('session.start'),
           reason: '清空不等于停掉日志：新行仍要追得到');

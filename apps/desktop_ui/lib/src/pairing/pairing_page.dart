@@ -202,8 +202,9 @@ class PairingPage extends StatefulWidget {
 
   /// 本页此刻是否看得见（壳切到别的页签时为 false）。
   ///
-  /// 它只有一个用途：连接记录卡的在线探测在页面不可见时停掉——没人看的时候
-  /// 每 15 秒去连一次用户的设备，是白烧别人的网络与本机句柄。
+  /// 两个用途：连接记录卡的在线探测在页面不可见时停掉（没人看的时候每 15 秒去连
+  /// 一次用户的设备是白烧网络与句柄）；会话页不可见时必须退出键盘捕获并解除鼠标锁定
+  /// （IndexedStack 保活 + ExcludeFocus 只挡焦点，挡不住 ClipCursor，D-04）。
   final bool visible;
 
   /// 信令服务器列表（与被控页、宿主启动参数共用同一份）。
@@ -1061,6 +1062,7 @@ class _PairingPageState extends State<PairingPage> {
             relativePointer: widget.gateway.relativePointer,
             embedded: widget.embedded,
             panelLayoutStore: widget.panelLayoutStore,
+            visible: widget.visible,
           );
         }
         return _buildForm(context);

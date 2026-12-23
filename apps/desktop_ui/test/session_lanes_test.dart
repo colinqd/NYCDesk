@@ -1,10 +1,10 @@
-// COL-254：会话工具栏的四路开关（摄像头 / 声音 / 远程桌面 / 静音）。
+// COL-254：会话工具栏的两路开关（摄像头 / 远程桌面）。
 //
 // 每条都在守用户原始要求里的一句话：
 //   * 连接只连接，不主动打开桌面画面；
-//   * 连上之前四个按钮是灰的，连上之后才可点；
+//   * 连上之前两个按钮是灰的，连上之后才可点；
 //   * 远程桌面一关，画面与键鼠转发一起停（不是"看起来停了"）；
-//   * 声音/静音这一批没实现，点了必须有明确结局，不许静默无反应。
+//   * 声音/静音的唯一入口在控制面板（D-03：工具栏不再画「本版暂未实现」的假入口）。
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,14 +14,13 @@ import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'package:nycdesk_desktop_ui/src/theme/desktop_theme.dart';
 
+import 'support/audio_fakes.dart';
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
 
 const List<String> kLaneKeys = <String>[
   'sessionLaneCamera',
-  'sessionLaneAudio',
   'sessionLaneDesktop',
-  'sessionLaneMute',
 ];
 
 bool _enabled(WidgetTester tester, String key) =>
@@ -38,7 +37,7 @@ void main() {
     });
   });
 
-  testWidgets('连接后：默认不挂画面，四个按钮可点，空态卡说清下一步', (WidgetTester tester) async {
+  testWidgets('连接后：默认不挂画面，两个按钮可点，空态卡说清下一步', (WidgetTester tester) async {
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(),
@@ -59,7 +58,7 @@ void main() {
     }
   });
 
-  testWidgets('未连接时四个按钮都是灰的', (WidgetTester tester) async {
+  testWidgets('未连接时两个按钮都是灰的', (WidgetTester tester) async {
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(running: false),
@@ -170,7 +169,7 @@ void main() {
           reason: '与页面工具栏里的"开着"必须是同一个绿');
     });
 
-    testWidgets('未连接时四路都是灰的（灰=不可用，不是"关着"）',
+    testWidgets('未连接时两路都是灰的（灰=不可用，不是"关着"）',
         (WidgetTester tester) async {
       await pumpSessionShellPage(
         tester,
@@ -185,6 +184,8 @@ void main() {
 
     testWidgets('一路失败时图标转红，并带失败红点', (WidgetTester tester) async {
       final MediaLanes lanes = MediaLanes();
+      lanes.begin(MediaLane.camera);
+      lanes.fail(MediaLane.camera, '被控端没有摄像头');
       await pumpSessionShellPage(
         tester,
         session: sessionSummaryForTests(),
@@ -192,14 +193,12 @@ void main() {
         enterCapture: false,
         openDesktop: false,
       );
-      await tester.tap(find.byKey(const Key('sessionLaneAudio')));
-      await tester.pump();
 
       // 必须**钉住主题的错误色**，不能只写"不是绿/不是白"：把实现改成白 38 时
       // 那两条 isNot 照样绿，而白 38 在这套语言里读作"不可用"，看不出这一路是失败了
       // （人审 NYCD-306 ④ 用变异实验证明过这一点）。
-      final Icon icon = iconOf(tester, 'sessionLaneAudio');
-      final BuildContext context = tester.element(find.byKey(const Key('sessionLaneAudio')));
+      final Icon icon = iconOf(tester, 'sessionLaneCamera');
+      final BuildContext context = tester.element(find.byKey(const Key('sessionLaneCamera')));
       expect(icon.color, Theme.of(context).colorScheme.error,
           reason: '失败的那一路必须是主题的错误红');
       expect(find.byKey(const Key('sessionLaneErrorDot')), findsOneWidget);
@@ -271,30 +270,29 @@ void main() {
     });
   });
 
-  testWidgets('声音 / 静音：点击给出明确失败原因，不静默也不假装能用', (WidgetTester tester) async {
+  testWidgets('工具栏不画声音/静音假入口；真入口只在控制面板（一套真相）',
+      (WidgetTester tester) async {
     final MediaLanes lanes = MediaLanes();
+    final FakeAudioChannel audio = FakeAudioChannel();
+    final FakeHostAudioChannel hostAudio = FakeHostAudioChannel();
     await pumpSessionShellPage(
       tester,
       session: sessionSummaryForTests(),
       media: lanes,
+      audioChannel: audio,
+      hostAudioChannel: hostAudio,
       enterCapture: false,
       openDesktop: false,
     );
 
-    await tester.tap(find.byKey(const Key('sessionLaneAudio')));
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('sessionLaneMute')));
-    await tester.pump();
-
-    expect(lanes.statusOf(MediaLane.audio).phase, MediaLanePhase.failed);
-    expect(lanes.statusOf(MediaLane.mute).phase, MediaLanePhase.failed);
-    expect(lanes.statusOf(MediaLane.audio).reason, kMediaLanePendingReason);
-    expect(
-      find.byTooltip(kMediaLanePendingReason),
-      findsNWidgets(2),
-      reason: '两道都没实现：按钮气泡都必须说出同一句明确原因',
-    );
-    expect(find.byKey(const Key('sessionLaneErrorDot')), findsNWidgets(2));
-    expect(lanes.statusOf(MediaLane.desktop).isOff, isTrue, reason: '点声音不该顺手打开画面');
+    expectNoKey('sessionLaneAudio');
+    expectNoKey('sessionLaneMute');
+    expectKey('sessionLaneCamera');
+    expectKey('sessionLaneDesktop');
+    // 反方向：真入口确实在控制面板里（否则上面两条可以被「整页没渲染音频」满足）。
+    expectKey('controlPanelAudio');
+    expectKey('controlPanelHostAudio');
+    expect(lanes.statusOf(MediaLane.audio).isOff, isTrue);
+    expect(lanes.statusOf(MediaLane.mute).isOff, isTrue);
   });
 }

@@ -223,6 +223,17 @@ void main() {
       expect(redactLogSecrets('require_code=654321'), 'require_code=******');
     });
 
+    test('遮罩字符集与合法配对码一致：下划线/中文/引号边界值也遮（D-08）', () {
+      expect(redactLogSecrets('pair_code=AB_CDEF ok'), 'pair_code=****** ok');
+      expect(redactLogSecrets('--require-code 中文配对码六 --port 7812'),
+          '--require-code ****** --port 7812');
+      expect(redactLogSecrets('pair_code="AB_CDEF" ok'), 'pair_code=****** ok');
+      expect(redactLogSecrets('pair_code=AB"CDEF ok'), 'pair_code=****** ok');
+      // 缺值时不能把下一个参数当成码遮掉。
+      expect(redactLogSecrets('--require-code --port 7812'),
+          '--require-code --port 7812');
+    });
+
     test('反向护栏：端口、帧号、毫秒数、pair_code_ignored 都不许被误遮', () {
       const String line =
           'port=7812 frame_id=123456 elapsed_ms=246810 pair_code_ignored mode=direct applied=6';
