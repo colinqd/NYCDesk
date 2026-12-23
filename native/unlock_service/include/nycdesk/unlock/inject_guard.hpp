@@ -97,10 +97,6 @@ enum class UnlockStep {
   Activate,
   Wake,                // 一次 Enter：让「只有壁纸」的锁屏把口令框显示出来
   Type,                // 逐码元输入口令（不定位控件：安全桌面本身就是边界）
-  // 打完字之后把安全桌面采一帧存盘（纯取证，不 gate）。
-  // 原来的 UIA 回读已删除：LogonUI 的密码框是 DirectUI 自绘，UIA 必然读不到，
-  // 留着只会让「len=0 verdict=unknown」继续误导判断（2026-12-21 现场）。
-  CaptureEvidence,
   Submit,              // 一次 Enter：提交
 };
 

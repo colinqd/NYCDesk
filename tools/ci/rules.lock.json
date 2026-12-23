@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "82f2ec733e345ed8",
-          "value": 29262,
-          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
+          "digest": "ef4deb6789618ae6",
+          "value": 29254,
+          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "51e8ea280b44e169",
-          "value": 256,
-          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
+          "digest": "766cb53c753baeda",
+          "value": 248,
+          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0abc7d3123ba25b2",
-          "value": "1a9d10ec82ccd20179e757cd60a8cfb867aa3ae394e83ecca297338736532f34",
-          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
+          "digest": "0d5d85f317a7f765",
+          "value": "c865f73516af7c6b106d945d7c29475eb43b6dd0d00dcf774a4b994a4b9b8ac6",
+          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3bd664e6656b44d7",
-          "value": 1950823,
-          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
+          "digest": "4e72b6dc40d0f3d6",
+          "value": 1950259,
+          "why": "NYCD-343: 删除解锁助手硬编码调试截图（D:\\tmp\\NYCD-326 BMP）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
