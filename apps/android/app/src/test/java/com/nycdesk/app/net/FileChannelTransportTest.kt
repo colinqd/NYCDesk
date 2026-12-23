@@ -426,7 +426,12 @@ class FileChannelTransportTest {
             "internal fun MainActivity.attachClipboard(",
         )
         assertTrue("新会话挂载前必须关闭上一场的文件通道", attach.contains("closeFileChannel()"))
-        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        val session = MainActivitySource.textOf("MainActivitySession.kt")
+        val close = MainActivitySource.sectionIn(
+            session,
+            "internal fun MainActivity.closeSessionResources()",
+            "internal fun MainActivity.sessionDropped(",
+        )
         assertTrue("会话结束必须关闭文件通道", close.contains("closeFileChannel()"))
     }
 

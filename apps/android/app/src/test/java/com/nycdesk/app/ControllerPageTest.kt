@@ -24,6 +24,9 @@ class ControllerPageTest {
     /** 摄像头浮窗（NYCD-371 拆出 MainActivity 的 partial）：浮窗构建与显隐断言读它。 */
     private val camera: String = MainActivitySource.textOf("MainActivityCamera.kt")
 
+    /** 会话控制/解锁/提示（NYCD-371 拆出 MainActivity 的 partial）：解锁提示断言读它。 */
+    private val session: String = MainActivitySource.textOf("MainActivitySession.kt")
+
     @Test
     fun directConnectHasNoAddressOrPortInputsLeft() {
         // 被控端「已保存」下拉下面的那两个框删了：连接目标只来自下拉选中项。
@@ -46,8 +49,6 @@ class ControllerPageTest {
             mainActivity.contains("DirectTargetListModel.NEED_SELECTED"),
         )
     }
-
-    private fun section(start: String, end: String): String = MainActivitySource.section(start, end)
 
     private fun sectionIn(text: String, start: String, end: String): String =
         MainActivitySource.sectionIn(text, start, end)
@@ -121,14 +122,22 @@ class ControllerPageTest {
      */
     @Test
     fun unlockNoticesLandOnTheControlPageNotTheConnectPage() {
-        val notice = section("private fun showSessionNotice(", "private fun ")
+        val notice = sectionIn(
+            session,
+            "internal fun MainActivity.showSessionNotice(",
+            "internal fun MainActivity.buildControlStatusCard(",
+        )
         assertTrue(
             "会话页提示必须自己起一个对话框（不挂在任何页面上，页面切走也不会跟着消失）",
             notice.contains("AlertDialog.Builder(this)"),
         )
         assertFalse("会话页提示不许写连接页那一行 errorText", notice.contains("errorText"))
 
-        val unlock = section("fun onUnlockTapped()", "private fun sendUnlockAttempt(")
+        val unlock = sectionIn(
+            session,
+            "internal fun MainActivity.onUnlockTapped(",
+            "internal fun MainActivity.sendUnlockAttempt(",
+        )
         assertTrue(
             "空口令必须说清缺什么，并且走会话页提示",
             unlock.contains("还没有记住密码") && unlock.contains("showSessionNotice("),

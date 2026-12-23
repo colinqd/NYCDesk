@@ -223,7 +223,12 @@ class ClipboardChannelTest {
         assertTrue("必须 interrupt 轮询线程", detach.contains("poller?.interrupt()"))
         assertTrue("必须 join 轮询线程", detach.contains("poller.join("))
         assertTrue("必须 close 通道（摘掉系统监听器）", detach.contains("channel?.close()"))
-        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        val session = MainActivitySource.textOf("MainActivitySession.kt")
+        val close = MainActivitySource.sectionIn(
+            session,
+            "internal fun MainActivity.closeSessionResources()",
+            "internal fun MainActivity.sessionDropped(",
+        )
         assertTrue("断线/断开必须摘掉剪贴板通道", close.contains("detachClipboard()"))
         val destroy = MainActivitySource.section("override fun onDestroy()", "private fun showRole(")
         assertTrue("Activity 销毁必须摘掉剪贴板监听器", destroy.contains("detachClipboard()"))
