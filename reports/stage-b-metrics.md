@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 263 | 49271 |
+| `native/common` | 263 | 49353 |
 | `apps/desktop_ui/lib` | 120 | 33324 |
 | `server/signaling/internal` | 106 | 22297 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2206 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 11732 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 333 |
 
-共享合计：**119163** 行。
+共享合计：**119245** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**42731** 行。
 
-**复用率 = 119163 / (119163 + 42731) = 73.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 119245 / (119245 + 42731) = 73.6%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 42731，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：29028 / 1960457，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29407 / 余量 379，input_digest `9879d154808a`。
+重复 token：29028 / 1963438，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29452 / 余量 424，input_digest `d7e956873868`。
 
-诊断口径（额外纳入 Python 工具链）：35535 / 2100971 token，**1.69%**。
+诊断口径（额外纳入 Python 工具链）：35535 / 2103949 token，**1.69%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,7 +63,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 263 | 49271 | 共享 |
+| `native/common` | 263 | 49353 | 共享 |
 | `apps/desktop_ui/lib` | 120 | 33324 | 共享 |
 | `server/signaling/internal` | 106 | 22297 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2206 | 共享 |
@@ -72,9 +72,9 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/win_media` | 67 | 16568 | 平台 |
 | `native/linux_media` | 53 | 7985 | 平台 |
 | `apps/android/app/src/main` | 113 | 18178 | 平台 |
-| `protocol` | 11 | 4336 | 工具/文档（不计入复用率） |
-| `tools` | 131 | 26277 | 工具/文档（不计入复用率） |
-| `tests` | 211 | 38071 | 工具/文档（不计入复用率） |
+| `protocol` | 11 | 4339 | 工具/文档（不计入复用率） |
+| `tools` | 131 | 26272 | 工具/文档（不计入复用率） |
+| `tests` | 211 | 38287 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。

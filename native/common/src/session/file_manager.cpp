@@ -27,6 +27,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::size_t kCopyChunkBytes = 64u * 1024u;
+// 递归深度上限：正常目录树远达不到，只用来把恶意构造的深树/成环挡在栈溢出之前。
+constexpr std::size_t kMaxTreeDepth = 128;
 
 std::string CodeName(protocol::ErrorCode code) {
   return std::string(protocol::ErrorCodeName(code));
@@ -70,58 +72,59 @@ std::string SuffixName(const fs::path& path) {
 }
 
 // 存在性 + 类型。**不用 fs::exists 判断失败**（见 platform/file_ops.hpp 的文件头）：
-// symlink_status 带 error_code，NotFound 只对应"确实没有"。符号链接按目标类型报，
-// 与 file_list 同一条口径。
+// 统一问 platform::FinalPathOfExisting，NotFound 只对应"确实没有"，符号链接按目标类型报
+// （与 file_list 同一条口径）。不能再用 fs::symlink_status + is_symlink：MinGW 的
+// libstdc++ 对 Windows 链接恒报目标类型且 is_symlink=false，两条工具链会得到不同答案。
 bool ProbePath(const std::string& path, bool* exists, bool* is_dir, Status* failure) {
   *exists = false;
   *is_dir = false;
-  std::error_code error;
-  fs::file_status status = fs::symlink_status(fs::u8path(path), error);
-  if (error) {
-    if (error == std::errc::no_such_file_or_directory ||
-        error == std::errc::not_a_directory) {
+  platform::FinalPath final;
+  const Status status = platform::FinalPathOfExisting(path, &final);
+  if (!IsOk(status)) {
+    if (status == Status::NotFound) {
       return true;
     }
-    *failure = platform::StatusFromErrorCode(error);
+    *failure = status;
     return false;
   }
-  if (fs::is_symlink(status)) {
-    status = fs::status(fs::u8path(path), error);
-    if (error) {
-      if (error == std::errc::no_such_file_or_directory) {
-        *exists = true;  // 链接本身在；目标没了。删除/改名作用在链接上，仍算存在。
-        return true;
-      }
-      *failure = platform::StatusFromErrorCode(error);
-      return false;
-    }
-  }
   *exists = true;
-  *is_dir = fs::is_directory(status);
+  *is_dir = final.is_dir;
   return true;
 }
 
 bool CountTree(const std::string& absolute, std::uint64_t* entries, std::uint64_t* bytes,
-               std::string* detail) {
-  std::error_code error;
-  const fs::path path = fs::u8path(absolute);
-  const fs::file_status status = fs::symlink_status(path, error);
-  if (error) {
-    *detail = std::string("cannot inspect entry: ") + error.message();
+               std::size_t depth, std::string* detail) {
+  if (depth > kMaxTreeDepth) {
+    *detail = "directory tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
     return false;
   }
-  if (fs::is_symlink(status) || !fs::is_directory(status)) {
-    ++*entries;
-    if (fs::is_regular_file(status)) {
-      const std::uintmax_t size = fs::file_size(path, error);
+  platform::FinalPath final;
+  const Status resolved = platform::FinalPathOfExisting(absolute, &final);
+  if (!IsOk(resolved)) {
+    if (resolved == Status::NotFound) {
+      // 悬空链接或并发消失：不跟随，按一个叶子计入；删除阶段会再试一次。
+      ++*entries;
+      return true;
+    }
+    *detail = std::string("cannot inspect entry: ") + StatusName(resolved);
+    return false;
+  }
+  ++*entries;
+  // 链接只算一个条目、绝不进目标：目录链接跟进去会读到根外甚至成环，文件链接跟进去
+  // 会把目标大小算进来。判链接只看 FinalPath.is_reparse —— MinGW 的 symlink_status
+  // 对目录链接报的是普通目录（实测），靠 is_symlink 在那边永远是 false。
+  if (final.is_reparse || !final.is_dir) {
+    if (!final.is_reparse && final.is_regular) {
+      std::error_code error;
+      const std::uintmax_t size = fs::file_size(fs::u8path(absolute), error);
       if (!error) {
         *bytes += static_cast<std::uint64_t>(size);
       }
     }
     return true;
   }
-  ++*entries;
-  fs::directory_iterator iterator(path, error);
+  std::error_code error;
+  fs::directory_iterator iterator(fs::u8path(absolute), error);
   if (error) {
     *detail = std::string("cannot read directory: ") + error.message();
     return false;
@@ -132,11 +135,76 @@ bool CountTree(const std::string& absolute, std::uint64_t* entries, std::uint64_
       *detail = std::string("cannot read directory entry: ") + error.message();
       return false;
     }
-    if (!CountTree(iterator->path().u8string(), entries, bytes, detail)) {
+    if (!CountTree(iterator->path().u8string(), entries, bytes, depth + 1, detail)) {
       return false;
     }
   }
   return true;
+}
+
+// 删除一个目录项，**绝不跟随链接**：链接只删链接本身。为什么不用 fs::remove_all：
+// MinGW（libstdc++ 16）的 remove_all 会顺着目录链接把目标里的文件一起删掉（实测：
+// 删一个指向目录的 junction 会删光目标内容），MSVC 只删链接本身。同一个操作在两条
+// 工具链上一个安全一个毁数据，只能按 FinalPath.is_reparse 自己递归。
+Status RemoveTree(const std::string& absolute, std::uintmax_t* removed, std::size_t depth,
+                  std::string* detail) {
+  if (depth > kMaxTreeDepth) {
+    *detail = "directory tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
+    return Status::IoError;
+  }
+  platform::FinalPath final;
+  const Status resolved = platform::FinalPathOfExisting(absolute, &final);
+  if (!IsOk(resolved)) {
+    if (resolved == Status::NotFound) {
+      // 悬空链接与"已经消失"在这里分不开；交给 remove 试一次：删得掉就是悬空链接，
+      // 删不掉按 NotFound 如实报。
+      std::error_code error;
+      if (fs::remove(fs::u8path(absolute), error)) {
+        ++*removed;
+        return Status::Ok;
+      }
+      if (!error) {
+        return Status::NotFound;
+      }
+      *detail = error.message();
+      const Status status = platform::StatusFromErrorCode(error);
+      return status == Status::Ok ? Status::IoError : status;
+    }
+    *detail = std::string("cannot inspect entry: ") + StatusName(resolved);
+    return resolved;
+  }
+  if (!final.is_reparse && final.is_dir) {
+    std::error_code error;
+    fs::directory_iterator iterator(fs::u8path(absolute), error);
+    if (error) {
+      *detail = std::string("cannot read directory: ") + error.message();
+      const Status status = platform::StatusFromErrorCode(error);
+      return status == Status::Ok ? Status::IoError : status;
+    }
+    const fs::directory_iterator end;
+    for (; iterator != end; iterator.increment(error)) {
+      if (error) {
+        *detail = std::string("cannot read directory entry: ") + error.message();
+        const Status status = platform::StatusFromErrorCode(error);
+        return status == Status::Ok ? Status::IoError : status;
+      }
+      const Status child = RemoveTree(iterator->path().u8string(), removed, depth + 1, detail);
+      if (!IsOk(child)) {
+        return child;
+      }
+    }
+  }
+  std::error_code error;
+  if (!fs::remove(fs::u8path(absolute), error)) {
+    if (!error) {
+      return Status::NotFound;
+    }
+    *detail = error.message();
+    const Status status = platform::StatusFromErrorCode(error);
+    return status == Status::Ok ? Status::IoError : status;
+  }
+  ++*removed;
+  return Status::Ok;
 }
 
 // 打开一个"不覆盖"或"覆盖"的目标。MSVC /W4 /WX 把 fopen 判成 C4996 错误；这里按平台
@@ -154,50 +222,76 @@ std::FILE* OpenTarget(const std::string& path, bool overwrite) {
 }
 
 // 复制一整个条目（移动跨卷的退化路径用）。目标已存在即失败，绝不覆盖。
-bool CopyTreeSync(const std::string& from, const std::string& to, std::string* detail) {
-  std::error_code error;
-  const fs::path source = fs::u8path(from);
-  const fs::file_status status = fs::symlink_status(source, error);
-  if (error) {
-    *detail = std::string("cannot inspect source: ") + error.message();
-    return false;
+// 边界与 EnumerateTree 同一套：逐项 FinalPathOfExisting + is_reparse 判链接，
+// BrowsePathWithin(root_final, ...) 判根内；目录链接一律拒绝，文件链接按目标内容复制。
+Status CopyTreeSync(const std::string& from, const std::string& to, const std::string& root_final,
+                    std::size_t depth, std::string* detail) {
+  if (depth > kMaxTreeDepth) {
+    *detail = "source tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
+    return Status::IoError;
   }
-  if (fs::is_directory(status) && !fs::is_symlink(status)) {
+  platform::FinalPath final;
+  const Status resolved = platform::FinalPathOfExisting(from, &final);
+  if (!IsOk(resolved)) {
+    *detail = std::string("cannot inspect source: ") + StatusName(resolved);
+    return resolved;
+  }
+  if (!BrowsePathWithin(root_final, final.path)) {
+    *detail = "symlink target is outside the browse root";
+    return Status::AccessDenied;
+  }
+  if (final.is_reparse && final.is_dir) {
+    // 跟进去既可能把根外整棵子树搬走，也可能撞上指向祖先的环；MinGW 的 symlink_status
+    // 会把目录链接报成普通目录，只能看 FinalPath.is_reparse。
+    *detail = "symlinks to directories are not copied";
+    return Status::AccessDenied;
+  }
+  if (final.is_dir) {
+    std::error_code error;
     if (!fs::create_directory(fs::u8path(to), error) && error) {
       *detail = std::string("cannot create directory: ") + error.message();
-      return false;
+      const Status status = platform::StatusFromErrorCode(error);
+      return status == Status::Ok ? Status::IoError : status;
     }
-    fs::directory_iterator iterator(source, error);
+    fs::directory_iterator iterator(fs::u8path(from), error);
     if (error) {
       *detail = std::string("cannot read source directory: ") + error.message();
-      return false;
+      const Status status = platform::StatusFromErrorCode(error);
+      return status == Status::Ok ? Status::IoError : status;
     }
     const fs::directory_iterator end;
     for (; iterator != end; iterator.increment(error)) {
       if (error) {
         *detail = std::string("cannot read source directory: ") + error.message();
-        return false;
+        const Status status = platform::StatusFromErrorCode(error);
+        return status == Status::Ok ? Status::IoError : status;
       }
       const std::string name = iterator->path().filename().u8string();
-      if (!CopyTreeSync(iterator->path().u8string(), (fs::u8path(to) / fs::u8path(name)).u8string(),
-                        detail)) {
-        return false;
+      const Status child = CopyTreeSync(iterator->path().u8string(),
+                                        (fs::u8path(to) / fs::u8path(name)).u8string(),
+                                        root_final, depth + 1, detail);
+      if (!IsOk(child)) {
+        return child;
       }
     }
-    return true;
+    return Status::Ok;
+  }
+  if (!final.is_regular) {
+    *detail = "not a regular file or directory";
+    return Status::AccessDenied;
   }
   std::FILE* input = nullptr;
   std::uint64_t size = 0;
   const Status opened = platform::OpenFile(from, platform::FileOpenMode::Read, &input, &size);
   if (!IsOk(opened)) {
     *detail = std::string("cannot open source: ") + StatusName(opened);
-    return false;
+    return opened;
   }
   std::FILE* output = OpenTarget(to, false);
   if (output == nullptr) {
     std::fclose(input);
     *detail = "cannot create destination (already exists or access denied)";
-    return false;
+    return Status::IoError;
   }
   std::vector<char> buffer(kCopyChunkBytes);
   bool ok = true;
@@ -224,8 +318,9 @@ bool CopyTreeSync(const std::string& from, const std::string& to, std::string* d
   if (!ok) {
     std::error_code ignored;
     fs::remove(fs::u8path(to), ignored);
+    return Status::IoError;
   }
-  return ok;
+  return Status::Ok;
 }
 
 std::string JoinRelative(const std::string& parent, const std::string& name) {
@@ -344,23 +439,16 @@ void FileManager::OnDelete(const protocol::FileDelete& request,
   std::uint64_t entries = 0;
   std::uint64_t bytes = 0;
   std::string detail;
-  if (!CountTree(target.absolute, &entries, &bytes, &detail)) {
+  if (!CountTree(target.absolute, &entries, &bytes, 0, &detail)) {
     SetFailure(protocol::ErrorCode::FileIoError, detail, &response->error_code,
                &response->message);
     return;
   }
-  std::error_code error;
   std::uintmax_t removed = 0;
-  if (target.is_dir) {
-    removed = fs::remove_all(fs::u8path(target.absolute), error);
-  } else {
-    const bool ok = fs::remove(fs::u8path(target.absolute), error);
-    removed = ok ? 1 : 0;
-  }
-  if (error) {
-    SetFailure(CodeForStatus(platform::StatusFromErrorCode(error)),
-               std::string("cannot delete: ") + error.message(), &response->error_code,
-               &response->message);
+  const Status removed_status = RemoveTree(target.absolute, &removed, 0, &detail);
+  if (!IsOk(removed_status)) {
+    SetFailure(CodeForStatus(removed_status), std::string("cannot delete: ") + detail,
+               &response->error_code, &response->message);
     return;
   }
   if (removed == 0) {
@@ -373,21 +461,32 @@ void FileManager::OnDelete(const protocol::FileDelete& request,
   response->bytes_freed = bytes;
 }
 
-bool FileManager::MoveAcrossVolumes(const std::string& from_absolute,
-                                    const std::string& to_absolute,
-                                    std::string* detail) const {
-  if (!CopyTreeSync(from_absolute, to_absolute, detail)) {
-    return false;
+namespace detail {
+
+Status MoveTreeAcrossVolumes(const std::string& root, const std::string& from_absolute,
+                             const std::string& to_absolute, std::string* detail) {
+  platform::FinalPath root_final;
+  const Status root_status = platform::FinalPathOfExisting(root, &root_final);
+  if (!IsOk(root_status)) {
+    *detail = "cannot resolve the browse root";
+    return root_status;
   }
-  std::error_code error;
-  fs::remove_all(fs::u8path(from_absolute), error);
-  if (error) {
+  const Status copied = CopyTreeSync(from_absolute, to_absolute, root_final.path, 0, detail);
+  if (!IsOk(copied)) {
+    return copied;
+  }
+  std::uintmax_t removed = 0;
+  std::string remove_detail;
+  const Status removed_status = RemoveTree(from_absolute, &removed, 0, &remove_detail);
+  if (!IsOk(removed_status)) {
     *detail = std::string("copied to the destination but could not remove the source: ") +
-              error.message();
-    return false;
+              remove_detail;
+    return removed_status;
   }
-  return true;
+  return Status::Ok;
 }
+
+}  // namespace detail
 
 bool FileManager::MoveEntry(const std::string& from_relative, const std::string& to_relative,
                             protocol::FileMoveMode* mode, protocol::ErrorCode* failure_code,
@@ -445,8 +544,10 @@ bool FileManager::MoveEntry(const std::string& from_relative, const std::string&
   // 只有"跨卷"才值得退化成复制+删源。权限/占用/磁盘满重试同一件事不会变好。
   if (moved == Status::CrossDevice) {
     *mode = protocol::FileMoveMode::CopyDelete;
-    if (!MoveAcrossVolumes(source.absolute, dest.absolute, detail)) {
-      *failure_code = protocol::ErrorCode::FileIoError;
+    const Status copied = detail::MoveTreeAcrossVolumes(root_, source.absolute, dest.absolute,
+                                                        detail);
+    if (!IsOk(copied)) {
+      *failure_code = CodeForStatus(copied);
       return false;
     }
     return true;
@@ -872,6 +973,8 @@ void FileManager::StartItem(std::uint64_t now_ms) {
     return;
   }
   CopyItem& item = job_->items[job_->index];
+  job_->current_relative.clear();
+  job_->current_dest.clear();
   CopyRoot& root = job_->roots[item.group];
   if (!root.resolved) {
     root.resolved = true;
@@ -1151,6 +1254,8 @@ void FileManager::FinishCurrentItem(bool success, const std::string& error_code,
     ++job_->failed;
   }
   job_->current_file_bytes = 0;
+  job_->current_relative.clear();
+  job_->current_dest.clear();
   ++job_->entries_done;
   ++job_->index;
 }
@@ -1241,6 +1346,9 @@ void FileManager::CancelCopy(const ProgressSink& on_progress, const DoneSink& on
   if (job_ == nullptr) {
     return;
   }
+  // 只有真的打开着输入/输出（在途文件）才删目标、记失败：条目之间的 current_dest
+  // 可能还指着上一项（成功落盘的文件或刚建好的目录），无条件删会把已完成的数据删掉。
+  const bool in_flight = job_->input != nullptr || job_->output != nullptr;
   if (job_->input != nullptr) {
     std::fclose(job_->input);
     job_->input = nullptr;
@@ -1249,14 +1357,16 @@ void FileManager::CancelCopy(const ProgressSink& on_progress, const DoneSink& on
     std::fclose(job_->output);
     job_->output = nullptr;
   }
-  if (!job_->current_dest.empty()) {
-    std::error_code ignored;
-    fs::remove(fs::u8path(job_->current_dest), ignored);
+  if (in_flight) {
+    if (!job_->current_dest.empty()) {
+      std::error_code ignored;
+      fs::remove(fs::u8path(job_->current_dest), ignored);
+    }
+    job_->failures.push_back(protocol::FileOpFailure{
+        job_->current_relative, CodeName(protocol::ErrorCode::FileIoError),
+        "copy cancelled"});
+    ++job_->failed;
   }
-  job_->failures.push_back(protocol::FileOpFailure{
-      job_->current_relative, CodeName(protocol::ErrorCode::FileIoError),
-      "copy cancelled"});
-  ++job_->failed;
   EmitProgress(now_ms, true, on_progress);
   FinishJob(on_done, false, true);
 }

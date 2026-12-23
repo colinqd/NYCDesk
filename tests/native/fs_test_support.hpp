@@ -10,6 +10,7 @@
 #define NYCDESK_TESTS_FS_TEST_SUPPORT_HPP_
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -29,6 +30,49 @@
 namespace nycdesk {
 namespace test {
 
+// 这项目录项**本身**是不是链接（不是它指向的东西）。
+// 为什么不能用 fs::symlink_status().is_symlink() 当判据：MinGW 的 libstdc++ 在 Windows 上
+// 恒报 false（产品侧 file_manager.cpp 里已经记过同一条事实），于是「链接被当成普通文件搬走」
+// 这类缺陷在 MinGW 车道永远看不见 —— 检查器先瞎了。Windows 侧问 reparse 位（本夹具只用
+// 本机磁盘上的 scratch 目录，不涉及云占位文件那条 tag 例外），POSIX 侧问 lstat。
+inline bool IsLinkEntry(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  const DWORD attributes = ::GetFileAttributesW(path.c_str());
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+  std::error_code error;
+  return std::filesystem::is_symlink(std::filesystem::symlink_status(path, error)) && !error;
+#endif
+}
+
+// 删除一棵测试目录树，**不跟随链接**：链接只删链接本身。
+// 为什么不用 fs::remove_all：MinGW 的 remove_all 会顺着目录链接删掉目标内容（S-04 实测），
+// 夹具自己建过 junction 时会把根外的东西一起删掉，还会留下删不掉的链接让下一次
+// MakeScratchDirectory 撞上「已存在」。
+inline void RemoveScratchDirectory(const std::filesystem::path& directory) {
+  if (directory.empty()) {
+    return;
+  }
+  std::error_code error;
+  if (IsLinkEntry(directory)) {
+    std::filesystem::remove(directory, error);
+    return;
+  }
+  std::filesystem::directory_iterator iterator(directory, error);
+  if (!error) {
+    const std::filesystem::directory_iterator end;
+    for (; iterator != end; iterator.increment(error)) {
+      if (error) {
+        break;
+      }
+      RemoveScratchDirectory(iterator->path());
+    }
+  }
+  error.clear();
+  std::filesystem::remove(directory, error);
+}
+
 // 删除并重建 cwd 下名为 name 的子目录。
 inline std::filesystem::path MakeScratchDirectory(const std::string& name) {
   std::error_code error;
@@ -37,18 +81,12 @@ inline std::filesystem::path MakeScratchDirectory(const std::string& name) {
     return {};
   }
   const std::filesystem::path directory = cwd / name;
-  std::filesystem::remove_all(directory, error);
-  error.clear();
+  RemoveScratchDirectory(directory);
   std::filesystem::create_directories(directory, error);
   if (error) {
     return {};
   }
   return directory;
-}
-
-inline void RemoveScratchDirectory(const std::filesystem::path& directory) {
-  std::error_code error;
-  std::filesystem::remove_all(directory, error);
 }
 
 // 一棵测试用的临时目录：构造时建、析构时删（用例失败或异常退出也会清）。
@@ -113,19 +151,19 @@ inline bool CreateFileLink(const std::filesystem::path& link,
 #endif
 }
 
-// 这项目录项**本身**是不是链接（不是它指向的东西）。
-// 为什么不能用 fs::symlink_status().is_symlink() 当判据：MinGW 的 libstdc++ 在 Windows 上
-// 恒报 false（产品侧 file_manager.cpp 里已经记过同一条事实），于是「链接被当成普通文件搬走」
-// 这类缺陷在 MinGW 车道永远看不见 —— 检查器先瞎了。Windows 侧问 reparse 位（本夹具只用
-// 本机磁盘上的 scratch 目录，不涉及云占位文件那条 tag 例外），POSIX 侧问 lstat。
-inline bool IsLinkEntry(const std::filesystem::path& path) {
+// 建一个目录 junction（Windows）/ 目录符号链接（POSIX）。
+// 为什么单列：junction 不需要开发者模式或管理员权限，而且 MinGW 的 fs::symlink_status
+// 对 junction 与符号链接一样恒报目标类型；S-04 的删除/跨卷移动缺陷必须用真实目录链接验。
+inline bool CreateDirectoryJunction(const std::filesystem::path& link,
+                                    const std::filesystem::path& target) {
 #if defined(_WIN32)
-  const DWORD attributes = ::GetFileAttributesW(path.c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES &&
-         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+  const std::wstring command =
+      L"cmd /c mklink /J \"" + link.wstring() + L"\" \"" + target.wstring() + L"\" >nul 2>nul";
+  return ::_wsystem(command.c_str()) == 0;
 #else
   std::error_code error;
-  return std::filesystem::is_symlink(std::filesystem::symlink_status(path, error)) && !error;
+  std::filesystem::create_directory_symlink(target, link, error);
+  return !error;
 #endif
 }
 
