@@ -291,6 +291,25 @@ void main() {
       expect(File('${dir.path}${Platform.pathSeparator}$kLastGoodFileName').existsSync(), isTrue);
     });
 
+    test('候选验签通过但副本写盘失败：仍用候选，并带出 persistWarning（D-05）', () {
+      final Directory dir = _tempDir();
+      final File blocker = File('${dir.path}${Platform.pathSeparator}blocker');
+      blocker.writeAsStringSync('not a directory');
+      final TrustOptions options = TrustOptions(
+        manifestPath: '${dir.path}${Platform.pathSeparator}endpoint.json',
+        storePath: '${blocker.path}${Platform.pathSeparator}$kLastGoodFileName',
+        keys: _keyset(),
+        verifier: _FakeVerifier(true),
+      );
+      File(options.manifestPath!).writeAsStringSync(_manifestText());
+      final ResolvedTrust resolved = resolveTrust(_now, options);
+      expect(resolved.source, TrustSource.candidate,
+          reason: '写盘失败不许把已验签通过的候选当成被拒');
+      expect(resolved.rejected, isNull);
+      expect(resolved.persistWarning, isNotNull);
+      expect(resolved.persistWarning, contains('写副本'));
+    });
+
     test('候选被拒 → 用上次已验证副本，并带出拒绝原因', () {
       final Directory dir = _tempDir();
       File('${dir.path}${Platform.pathSeparator}$kLastGoodFileName').writeAsStringSync(_manifestText());

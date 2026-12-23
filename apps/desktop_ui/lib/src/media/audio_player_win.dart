@@ -129,7 +129,10 @@ class AudioController extends ChangeNotifier {
 
 /// 被控端外放静音（远端静音）。**不是**关掉本端播放。
 class HostAudioController extends ChangeNotifier {
-  HostAudioController({required this.channel}) {
+  HostAudioController({
+    required this.channel,
+    this.pendingTimeout = const Duration(seconds: 5),
+  }) {
     // 先读**留存的快照**再订阅：被控端在会话建立时就推一条 seq=0 的真实状态，那一条很可能
     // 早于本控制器创建（握手阶段 / 连接页还没建），广播流不会为迟到的订阅者重放。只订阅
     // 的话，界面会一直显示「还没收到状态」，而用户第一次点按钮发的是"静音" —— 对一台
@@ -143,7 +146,13 @@ class HostAudioController extends ChangeNotifier {
   }
 
   final HostAudioChannel channel;
+
+  /// 发出静音请求后等 host_audio_state 的上限：对端不回话（旧宿主/丢包/忙）时
+  /// 不能让 `_pending` 永不复位，否则按钮永久显示「等待被控端…」且拒绝再点（D-11）。
+  final Duration pendingTimeout;
+
   StreamSubscription<HostAudioStateEvent>? _subscription;
+  Timer? _pendingTimer;
 
   bool _pending = false;
   bool _haveState = false;
@@ -207,11 +216,25 @@ class HostAudioController extends ChangeNotifier {
       _pending = false;
       _message = '请求静音失败（FFI 错误码 $rc）';
       notifyListeners();
+      return;
     }
-    // 成功排队后**不改** muted：等 host_audio_state 回来。
+    // 成功排队后**不改** muted：等 host_audio_state 回来。对端一直不回话时到点复位，
+    // 让用户能再点一次，而不是永久卡在「等待被控端…」。
+    _pendingTimer?.cancel();
+    _pendingTimer = Timer(pendingTimeout, () {
+      _pendingTimer = null;
+      if (!_pending) {
+        return;
+      }
+      _pending = false;
+      _message = '被控端没有回应静音请求，可再试一次';
+      notifyListeners();
+    });
   }
 
   void _onEvent(HostAudioStateEvent event) {
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
     _pending = false;
     _apply(event.haveState, event.ok, event.muted, event.errorCode, event.message);
     notifyListeners();
@@ -227,6 +250,8 @@ class HostAudioController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
     unawaited(_subscription?.cancel());
     _subscription = null;
     super.dispose();

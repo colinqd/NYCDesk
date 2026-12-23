@@ -836,6 +836,26 @@ void main() {
       );
     });
 
+    testWidgets('按界面示例保存 A1B2-C3D4：监听按钮可用、重启后码仍在（D-01）',
+        (WidgetTester tester) async {
+      await pumpPair(tester);
+      await tester.enterText(
+          find.byKey(const Key('controlledPairCodeField')), 'A1B2-C3D4');
+      await commit(tester);
+
+      expect(store.savedSettings?.controlled.pairCode, 'A1B2C3D4');
+      expect(pairController.hasPairCode, isTrue,
+          reason: '界面示例必须被 hasPairCode 认（否则监听按钮永久变灰）');
+      final FilledButton button =
+          tester.widget<FilledButton>(find.byKey(const Key('controlledAllowButton')));
+      expect(button.onPressed, isNotNull, reason: '合法码保存后「开启监听」必须可点');
+
+      // 重启口径：写盘再读回来，码仍在（fromJson 不再按 ^[0-9]{6}$ 丢掉）。
+      final DesktopSettings reloaded =
+          DesktopSettings.decode(store.savedSettings!.encode());
+      expect(reloaded.controlled.pairCode, 'A1B2C3D4');
+    });
+
     testWidgets('配对码格的文案与主控端同源：label / hint / 规则来自同一份常量',
         (WidgetTester tester) async {
       await pumpPair(tester);

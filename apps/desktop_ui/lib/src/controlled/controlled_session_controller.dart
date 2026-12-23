@@ -232,7 +232,7 @@ const String kControlledCloseKeepsRunningNotice =
 /// 「正在启动」），那是个产品选择，不该由构造默认值偷偷决定。测试与临时验证拿到的
 /// 是"一次失败就是一次失败"，行为最可预测。
 ///
-/// 为什么配对码不变：变了等于让用户口头转给对面的那六位数当场作废，而重启恰恰发生在
+/// 为什么配对码不变：变了等于让用户口头转给对面的那串配对码当场作废，而重启恰恰发生在
 /// 用户不在旁边的时候（那才是需要自愈的场景）。
 class ControlledRestartPolicy {
   const ControlledRestartPolicy({
@@ -322,14 +322,14 @@ class ControlledSessionController extends ChangeNotifier {
   /// 端口只在下一次授权时绑定，两者不一致就是用户改了设置却以为已经生效。
   final int Function()? _configuredListenPort;
 
-  /// 设置里有没有一个合法的 6 位配对码。没有就**不让点**「开启监听」：
-  /// 码是唯一凭证，点下去只会得到一个服务端错误。null = 没有设置源（测试里恒真）。
+  /// 设置里有没有一个合法的配对码（规则见 [normalizePairCode]，6–64 位）。没有就**不让点**
+  /// 「开启监听」：码是唯一凭证，点下去只会得到一个服务端错误。null = 没有设置源（测试里恒真）。
   bool get hasPairCode {
     final String? code = _fixedPairCode?.call();
     if (code == null) {
       return true;
     }
-    return RegExp(r'^[0-9]{6}$').hasMatch(code.trim());
+    return isValidPairCode(code);
   }
 
   /// 当前画质档位的一句话；null = 没有设置源（widget 测试）。
@@ -449,6 +449,10 @@ class ControlledSessionController extends ChangeNotifier {
   /// 外部宿主"在服务"的探活定时器（见 [_externalWatchInterval]）。
   Timer? _externalTimer;
 
+  /// 自愈重启的延迟定时器：存下来才能在 deny/dispose 时取消，不留下到点还跑的
+  /// `Future.delayed`（widget 测试会报 pending timer，长期运行会多起一个宿主）。
+  Timer? _restartTimer;
+
   /// 本 App 起的宿主进程是什么时候起的（界面的"启动于 / 已运行"）。
   DateTime? _selfStartedAt;
 
@@ -558,7 +562,7 @@ class ControlledSessionController extends ChangeNotifier {
   ///
   /// 判据只有一份：[normalizePairCode]（与宿主 `NormalizePairCode`、服务端、Android 同一套）——
   /// 这里原先自己写了一遍 `^[0-9]{6}$`，于是用户按界面允许的规则设一个带字母的码（`abcdef`），
-  /// 点「开启监听」会被反过来说"还没有设定 6 位配对码"。2026-12-10（COL-244）删掉那份重复实现。
+  /// 点「开启监听」会被反过来说"还没有设定配对码"。2026-12-10（COL-244）删掉那份重复实现。
   String? get usablePairCode {
     final String? raw = _fixedPairCode?.call();
     if (raw == null) {
@@ -712,6 +716,9 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 外部宿主在服务时挂一个探活；没有了就立刻撤掉（空闲时不空转）。
   void _syncExternalWatch() {
+    if (_disposed) {
+      return;
+    }
     final Duration? interval = _externalWatchInterval;
     final bool needed = interval != null &&
         _takeoverPrompt == null &&
@@ -768,7 +775,7 @@ class ControlledSessionController extends ChangeNotifier {
     final String? code = usablePairCode;
     _takeoverPrompt = null;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个，再接管已在运行的被控端');
+      _fail('还没有设定配对码（6–64 位）：先到设置里设一个，再接管已在运行的被控端');
       return;
     }
     final int generation = ++_generation;
@@ -806,7 +813,7 @@ class ControlledSessionController extends ChangeNotifier {
   Future<void> adoptRunningHost() async {
     final String? code = usablePairCode;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个，再接管已在运行的被控端');
+      _fail('还没有设定配对码（6–64 位）：先到设置里设一个，再接管已在运行的被控端');
       return;
     }
     _failureMessage = null;
@@ -936,7 +943,7 @@ class ControlledSessionController extends ChangeNotifier {
     // 自动编一个别处看不到的码，等于把「谁在用这台机器」变成没人知道的事。
     final String? code = usablePairCode;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「开启监听」');
+      _fail('还没有设定配对码（6–64 位）：先到设置里设一个（长期有效，直到你修改），再点「开启监听」');
       return;
     }
     _failureMessage = null;
@@ -1002,7 +1009,7 @@ class ControlledSessionController extends ChangeNotifier {
     }
     final String? code = usablePairCode;
     if (code == null) {
-      _fail('还没有设定 6 位配对码：先到设置里设一个，再点「开启监听」');
+      _fail('还没有设定配对码（6–64 位）：先到设置里设一个，再点「开启监听」');
       return;
     }
     final List<HostInstanceConflict> conflicts = _conflicts;
@@ -1301,15 +1308,22 @@ class ControlledSessionController extends ChangeNotifier {
   /// "停止被控"只有一个含义——注入能力消失；接管不等于没有进程要停。
   Future<void> deny() async {
     _takeoverPrompt = null;
+    _restartTimer?.cancel();
+    _restartTimer = null;
     final int? adopted = _adoptedPid;
     if (adopted != null) {
       _cancelAdoptedWatch();
       _adoptedPid = null;
       final int? start = _adoptedStartFileTime;
       _adoptedStartFileTime = null;
-      ++_generation;
+      final int generation = ++_generation;
       _setPhase(ControlledPhase.stopping);
       final bool stopped = await _hostInstances.stop(adopted, start);
+      // await 期间用户可能又点了「开启监听」或页面已销毁：旧 deny 不许把新一轮的
+      // 字段与阶段清回 idle（否则新宿主在跑、界面却显示未监听）。
+      if (generation != _generation || _disposed) {
+        return;
+      }
       _resetSessionFields();
       _restartCount = 0;
       _setPhase(ControlledPhase.idle);
@@ -1333,7 +1347,7 @@ class ControlledSessionController extends ChangeNotifier {
       _setPhase(ControlledPhase.idle);
       return;
     }
-    ++_generation;
+    final int generation = ++_generation;
     _process = null;
     _cancelStreams();
     if (_phase != ControlledPhase.failed) {
@@ -1344,6 +1358,9 @@ class ControlledSessionController extends ChangeNotifier {
       await process.exitCode;
     } catch (_) {
       // 进程已经没了（或退出码读不到）：断开的目的（注入能力消失）已经达到。
+    }
+    if (generation != _generation || _disposed) {
+      return;
     }
     _resetSessionFields();
     _restartCount = 0;
@@ -1548,7 +1565,9 @@ class ControlledSessionController extends ChangeNotifier {
       // 自愈重启沿用这一轮授权的连接方式：换了模式就等于换了一套参数，
       // 那时该由用户重新点一次「开启监听」，不该由重启悄悄改掉。
       final LinkMode restartMode = _activeListenMode ?? _listenMode;
-      Future<void>.delayed(_restart.delay, () {
+      _restartTimer?.cancel();
+      _restartTimer = Timer(_restart.delay, () {
+        _restartTimer = null;
         if (generation == _generation) {
           unawaited(_startHost(generation, restartCode, restartMode));
         }
@@ -1628,6 +1647,9 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   void _setPhase(ControlledPhase phase) {
+    if (_disposed) {
+      return;
+    }
     _phase = phase;
     // 阶段一变，「外部宿主在服务」这条探活要不要挂也跟着变：只有不在授权里
     // （idle/failed/conflict）时才需要别人替我们盯着它。
@@ -1649,6 +1671,8 @@ class ControlledSessionController extends ChangeNotifier {
     _cancelAdoptedWatch();
     _externalTimer?.cancel();
     _externalTimer = null;
+    _restartTimer?.cancel();
+    _restartTimer = null;
     _process?.kill();
     _process = null;
     super.dispose();

@@ -125,7 +125,7 @@ const String kLogRedacted = '******';
 /// 为什么用键名锚定而不是"看到 6 位数字就遮"：端口（`port=7812`）、帧号、毫秒数都是数字，
 /// 泛化过滤会把排障需要的那半行一起毁掉。宿主现在只打 `pair_code=<redacted> pair_code_len=N`
 /// （值不进日志，NYCD-351 N-01），这张表继续兜住旧日志/被壳抄下来的命令行：
-/// `--require-code 246810` / `--pair-code 246810`（`ABCD-2345` 这种带连字符的码也在内）。
+/// `--require-code 246810` / `--pair-code 246810`（`ABCD-2345`、`AB_CDEF`、中文码都在内）。
 /// 注意 `pair_code_ignored mode=direct` 这类**不是**赋值，不能误遮（正则要求键名后面跟分隔符）。
 String redactLogSecrets(String line) => line.replaceAllMapped(
       _logSecretValue,
@@ -136,9 +136,12 @@ final RegExp _logSecretValue = RegExp(
   r'(?<![A-Za-z0-9_-])'
   r'((?:--require-code|--pair-code|--pairing-code|pair_code|pairing_code|require_code)'
   r'\s*[=: ]\s*)'
-  // 合法配对码 6–64 位（数字/字母，允许连字符，见 `--require-code` 的解析）；
-  // 短于 6 位的不是码，不猜着遮。
-  r'([A-Za-z0-9][A-Za-z0-9-]{5,63})',
+  // 合法配对码 6–64 个码点，除空白/控制字符/@ 外任意字符（见 connect_string.dart 的
+  // normalizePairCode）：不能只认 [A-Za-z0-9-]，否则 `AB_CDEF`、中文码会原文落盘。
+  // 按「键名后的非空白值」保守匹配（含引号等标点，整段吃掉）：下限 6 与合法码一致；
+  // 上限不设，避免按 UTF-16 码元计数把 64 个码点的非 BMP 字符截成半截明文。
+  // `(?!-)` 避免把缺值的 `--require-code --port 7812` 里的下一个参数当成码遮掉。
+  r'((?!-)\S{6,})',
   caseSensitive: false,
 );
 

@@ -118,6 +118,10 @@ class DesktopTrust {
       debugPrint('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!');
     }
     debugPrint('[nycdesk] trust ${trust.label}');
+    final String? persistWarning = trust.persistWarning;
+    if (persistWarning != null) {
+      debugPrint('[nycdesk] trust 副本未更新：$persistWarning');
+    }
     return ResolvedTrustAndEndpoint(endpoint: endpoint, trust: trust);
   }
 

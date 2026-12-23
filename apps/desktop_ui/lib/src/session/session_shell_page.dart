@@ -109,7 +109,14 @@ class SessionShellPage extends StatefulWidget {
     this.cameraParams = const CameraStreamParams(),
     this.audioChannel,
     this.hostAudioChannel,
+    this.visible = true,
   });
+
+  /// 所在页签当前是否可见（壳用 IndexedStack 保活，切走时页面仍在树里）。
+  ///
+  /// 不可见时必须退出键盘捕获并解除鼠标锁定：`ExcludeFocus` 只挡焦点，挡不住
+  /// `ClipCursor` 与远端仍按着的键（D-04）。
+  final bool visible;
 
   /// 文件互传后端（NYCD-74 落地后接线）。null = 本版本未接入，面板如实说明而不是给一个必失败的按钮。
   final FileTransferGateway? transferGateway;
@@ -465,6 +472,12 @@ class _SessionShellPageState extends State<SessionShellPage>
       _dropCapture();
       _unlockMouse();
     }
+    // 切到别的页签：页面还在 IndexedStack 里，ExcludeFocus 只挡焦点，挡不住
+    // ClipCursor 与远端仍按着的键。必须主动退出捕获（补 ReleaseAll）并解锁（D-04）。
+    if (oldWidget.visible && !widget.visible) {
+      _exitCapture(reason: 'hidden');
+      _unlockMouse();
+    }
   }
 
   @override
@@ -507,7 +520,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     super.dispose();
   }
 
-  /// 四路开关变了：重建界面，并让摄像头窗口跟上 lane。
+  /// 工具栏两路开关变了：重建界面，并让摄像头窗口跟上 lane。
   void _onLanesChanged() {
     if (!mounted) {
       return;
@@ -532,7 +545,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
   }
 
-  /// 工具栏四路开关的唯一入口。每一路只做一件事，失败一定有可见的结局。
+  /// 工具栏两路开关的唯一入口。每一路只做一件事，失败一定有可见的结局。
   Future<void> _toggleLane(MediaLane lane) async {
     final MediaLanes? lanes = _lanes;
     if (lanes == null || !_sessionRunning) {
@@ -553,13 +566,9 @@ class _SessionShellPageState extends State<SessionShellPage>
         await _toggleCameraLane(lanes);
       case MediaLane.audio:
       case MediaLane.mute:
-        if (lanes.statusOf(lane).isOn) {
-          lanes.turnOff(lane);
-          return;
-        }
-        if (lanes.begin(lane)) {
-          lanes.fail(lane, kMediaLanePendingReason);
-        }
+        // 声音/静音的唯一入口在控制面板（AudioController / HostAudioController）：
+        // 工具栏不再画这两路，这里也不提供占位实现（D-03）。
+        return;
     }
   }
 
@@ -823,10 +832,10 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   void _unlockMouse() {
     final MouseLock? lock = _mouseLock;
-    // 没有处于锁定态就不发通道调用：失焦/断开路径每次重建都会走到这里，
-    // 无条件 unlock 会让每一帧都去 ClipCursor(NULL) 一次（残留夹取由
+    // 没有处于锁定态（也没有在途的 lock）就不发通道调用：失焦/断开路径每次重建都会
+    // 走到这里，无条件 unlock 会让每一帧都去 ClipCursor(NULL) 一次（残留夹取由
     // [MouseLock.dispose] 与 runner 的 WM_ACTIVATE/销毁路径兜底）。
-    if (lock == null || !lock.locked) {
+    if (lock == null || !lock.active) {
       return;
     }
     unawaited(lock.unlock());
@@ -834,13 +843,15 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   void _checkForeground() {
     final MouseLock? lock = _mouseLock;
-    if (lock == null || !lock.locked) {
+    if (lock == null || !lock.active) {
       return;
     }
     // lifecycleState 在桌面端启动早期可能是 null：当成在前台，否则一进页面就解锁。
+    // 页签不可见也算「不在前台」：切走之后光标不能继续被夹在离屏页面上。
     final AppLifecycleState? state = WidgetsBinding.instance.lifecycleState;
     unawaited(lock.checkForeground(
-      isForeground: state == null || state == AppLifecycleState.resumed,
+      isForeground: widget.visible &&
+          (state == null || state == AppLifecycleState.resumed),
     ));
   }
 
@@ -939,8 +950,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     final SessionSummary session = widget.session;
     final bool inputEnabled = _inputReady;
     // 键盘（扫描码与文本两条通道）只在捕获态里开：用户点了画面才算「键盘交给远端」。
-    // 鼠标不设门槛（见 [_capturing] 的理由）。
-    final bool capturing = _capturing && inputEnabled;
+    // 鼠标不设门槛（见 [_capturing] 的理由）。页签不可见时一律不算捕获。
+    final bool capturing = _capturing && inputEnabled && widget.visible;
     // 本机输入法关着的时候，文本通道整个不启用：IME 落点不拿焦点，
     // 焦点交给 KeyboardForwarder，按键就走扫描码（远端用它自己的输入法）。
     // 打开本机输入法才让落点接管键盘，上屏结果走 session.text。
@@ -1141,7 +1152,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             clipboard: _clipboard,
             audio: _audio,
             hostAudio: _hostAudio,
-            // 「通道」卡与工具栏那四枚图标读同一份 lane 状态、走同一个 _toggleLane：
+            // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
             // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
             media: _lanes,
             onToggleLane: _toggleLane,
@@ -1959,7 +1970,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     );
   }
 
-  /// 工具条：四路开关 + 三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
+  /// 工具条：两路开关 + 三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
   ///
   /// 外面套一个 opaque 的 GestureDetector：工具条是本地控件，落在它上面的按下
   /// 不能同时点到远端（否则点「1:1」会顺手在远端那个位置点一下）。
@@ -1992,7 +2003,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 spacing: 4,
                 runSpacing: 2,
                 children: <Widget>[
-                  // 文件管理在四路开关之前：它是「搬文件」这一个独立动作，
+                  // 文件管理在两路开关之前：它是「搬文件」这一个独立动作，
                   // 不属于画面 lane，也不该因为某一路没开就藏起来。
                   _toolbarIcon(
                     key: const Key('sessionFileManager'),
@@ -2004,10 +2015,15 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                     onPressed:
                         widget.sessionConnected ? widget.onOpenFileManager : null,
                   ),
-                  // 四路开关按用户给的顺序排：摄像头 / 声音 / 远程桌面 / 静音。
+                  // 两路开关按用户给的顺序排：摄像头 / 远程桌面。声音与静音的真入口在
+                  // 控制面板（同一个能力只允许一个入口、一套真相，D-03）。
                   // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
                   if (widget.media != null)
-                    for (final MediaLane lane in MediaLane.values) _buildLaneButton(theme, lane),
+                    for (final MediaLane lane in const <MediaLane>[
+                      MediaLane.camera,
+                      MediaLane.desktop,
+                    ])
+                      _buildLaneButton(theme, lane),
                   if (showViewControls) ...<Widget>[
                     // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
                     // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
@@ -2078,7 +2094,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     );
   }
 
-  /// 四路开关之一。
+  /// 工具栏两路开关之一（摄像头 / 远程桌面）。
   ///
   /// 为什么按钮只有"可点/不可点"两种来源：`onPressed == null` 当且仅当
   /// 会话没连上或这一路正在启动。没有第二份布尔——那正是"按钮亮着但功能没开"
@@ -2088,24 +2104,23 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     final MediaLaneStatus status = lanes.statusOf(lane);
     final bool enabled = widget.sessionConnected && !status.isStarting;
     final bool on = status.isOn;
-    final String tip = switch (lane) {
-      MediaLane.camera => on ? '关闭摄像头' : '打开摄像头（看对端）',
-      MediaLane.audio => '声音：听对端麦克风',
-      MediaLane.desktop => on ? '关闭远程桌面（停止画面与键鼠转发）' : '打开远程桌面（画面 + 键鼠转发）',
-      MediaLane.mute => '静音：关闭对端本机扬声器',
-    };
-    final IconData icon = switch (lane) {
-      MediaLane.camera => Icons.videocam,
-      MediaLane.audio => Icons.headphones,
-      MediaLane.desktop => Icons.desktop_windows,
-      MediaLane.mute => Icons.volume_off,
-    };
-    final String key = switch (lane) {
-      MediaLane.camera => 'sessionLaneCamera',
-      MediaLane.audio => 'sessionLaneAudio',
-      MediaLane.desktop => 'sessionLaneDesktop',
-      MediaLane.mute => 'sessionLaneMute',
-    };
+    final String tip;
+    final IconData icon;
+    final String key;
+    switch (lane) {
+      case MediaLane.camera:
+        tip = on ? '关闭摄像头' : '打开摄像头（看对端）';
+        icon = Icons.videocam;
+        key = 'sessionLaneCamera';
+      case MediaLane.desktop:
+        tip = on ? '关闭远程桌面（停止画面与键鼠转发）' : '打开远程桌面（画面 + 键鼠转发）';
+        icon = Icons.desktop_windows;
+        key = 'sessionLaneDesktop';
+      case MediaLane.audio:
+      case MediaLane.mute:
+        // 工具栏不画这两路（真入口在控制面板）；保留分支只为穷尽枚举。
+        return const SizedBox.shrink();
+    }
     final Color color = !enabled
         ? Colors.white38
         : status.isFailed
