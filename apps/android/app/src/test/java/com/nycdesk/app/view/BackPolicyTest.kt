@@ -1,5 +1,6 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -14,7 +15,7 @@ import org.junit.Test
  */
 class BackPolicyTest {
 
-    private val mainActivity: String by lazy { read("src/main/java/com/nycdesk/app/MainActivity.kt") }
+    private val mainActivity: String by lazy { MainActivitySource.text }
 
     private val appShell: String by lazy { read("src/main/java/com/nycdesk/app/view/AppShell.kt") }
 

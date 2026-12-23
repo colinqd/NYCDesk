@@ -81,7 +81,7 @@ class MainActivity : Activity() {
     private lateinit var altButton: TextView
     // 直连（无信令）：已保存目标的**下拉** + 配对码。连接目标只来自下拉（NYCD-186 简化：
     // 地址/端口两个输入框与下拉描述的是同一件事，留着就必然对不上）。
-    private lateinit var directDropdown: DropdownPicker
+    internal lateinit var directDropdown: DropdownPicker
     private lateinit var directCodeInput: EditText
 
     /**
@@ -160,7 +160,7 @@ class MainActivity : Activity() {
     }
 
     // 会话页控件
-    private lateinit var sessionPane: View
+    internal lateinit var sessionPane: View
     internal lateinit var sessionMeta: TextView
     /// 常驻的「未加密」标识（仅调试明文会话可见，见 connectSessionChannel）。
     private lateinit var unencryptedBadge: TextView
@@ -205,7 +205,7 @@ class MainActivity : Activity() {
      * 底栏写着「声音」，就是同一个会话两份真相。画面与文件是本地动作（起解码器 / 开面板），
      * 没有对应的协议消息，由 [controlLink] 落成界面动作。
      */
-    private val sessionControl = SessionControl(mediaSwitches)
+    internal val sessionControl = SessionControl(mediaSwitches)
 
     /**
      * 摄像头 / 麦克风 / 对方外放的发送端：判据是**会话引用本身**，不是另存的一份「已连接」。
@@ -213,7 +213,7 @@ class MainActivity : Activity() {
      * 与 [mediaSwitches] 一样由控制页与底栏共用，所以同一个会话在哪个页面点都是同一条结论。
      */
     private val mediaLink = SessionMediaLink { session }
-    private lateinit var controlPane: View
+    internal lateinit var controlPane: View
     private lateinit var controlMetaText: TextView
     private lateinit var controlNotice: TextView
     private val controlTiles = mutableMapOf<ControlLane, LinearLayout>()
@@ -480,7 +480,7 @@ class MainActivity : Activity() {
      * 只在「点解锁发出去」到「收到 ack」之间持有这一次的明文（[pendingUnlockPassword]），
      * 收到结论立刻置 null；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
      */
-    private val unlockSecrets: UnlockSecretStore by lazy {
+    internal val unlockSecrets: UnlockSecretStore by lazy {
         UnlockSecretStore(
             KeystoreUnlockCodec(),
             SharedPrefsSecretSink(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)),
@@ -532,8 +532,8 @@ class MainActivity : Activity() {
     private lateinit var pageController: View
     private lateinit var pageControlled: View
     private lateinit var pageSettings: View
-    private lateinit var pageLog: View
-    private var currentPage = AppShell.Page.ROLE
+    internal lateinit var pageLog: View
+    internal var currentPage = AppShell.Page.ROLE
 
     /** 设计令牌的唯一入口：颜色/尺寸/字号都从这里取，页面里不写十六进制。 */
     internal val ui by lazy { Ui(this) }
@@ -931,10 +931,10 @@ class MainActivity : Activity() {
     private var autoConnect = false
 
     /// 当前生效的端点（内置默认 / 本地 endpoint.json / 用户填写）。
-    private var endpoint: EndpointConfig.Resolved? = null
+    internal var endpoint: EndpointConfig.Resolved? = null
 
     /// 本次生效的服务端身份（来自验签通过的 manifest 或显式 devtrust）。null = 没有可信身份。
-    private var trust: ManifestTrust.Resolved? = null
+    internal var trust: ManifestTrust.Resolved? = null
 
     /// 配置层（内置默认或 endpoint.json）给出的地址。身份（pin）只在配置层描述的就是**这个地址**时
     /// 才跟着它走（见 [configuredSessionPins]）。
@@ -988,25 +988,25 @@ class MainActivity : Activity() {
         override fun directPinAddresses(): List<String> = directPins.addresses()
     }
 
-    private val connectForm: ConnectFormController by lazy {
+    internal val connectForm: ConnectFormController by lazy {
         ConnectFormController(connectFormUi, getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
     }
 
     /// 保存的服务器列表 + 上次选中的那台（方案 §P0「服务器列表 + 首次引导」）。
-    private val serverBook: ServerBook.Book get() = connectForm.serverBook
+    internal val serverBook: ServerBook.Book get() = connectForm.serverBook
 
     /// 直连目标列表 + 上次选中的那台（JSON；[DirectTargetBook] 是格式的唯一权威）。
-    private val directBook: DirectTargetBook.Book get() = connectForm.directBook
+    internal val directBook: DirectTargetBook.Book get() = connectForm.directBook
 
     /// 连接历史（最多 50 条、最新在前；[ConnectionHistory] 是格式的唯一权威）。
-    private var connectionHistory: List<ConnectionHistory.Entry> = emptyList()
+    internal var connectionHistory: List<ConnectionHistory.Entry> = emptyList()
 
     /// 被用户「删除」（忽略）掉的建议值地址：端点配置还给出它，但用户不想再看到它。
-    private var ignoredSuggestedAddr: String? = null
+    internal var ignoredSuggestedAddr: String? = null
 
     /// 上一次渲染出来的下拉结论：点击回调按它执行（避免点一下就把模型重算一遍）。
-    private var serverDropdownModel: ServerListModel.Dropdown? = null
-    private var directDropdownModel: DirectTargetListModel.Model? = null
+    internal var serverDropdownModel: ServerListModel.Dropdown? = null
+    internal var directDropdownModel: DirectTargetListModel.Model? = null
 
     /// 本机记下的服务器身份（TOFU）。键是 `host:port`，值是第一次见到的 SPKI 指纹。
     ///
@@ -2502,7 +2502,7 @@ class MainActivity : Activity() {
     }
 
     /** 切换页面：页面可见性、顶栏标题、导航选中态与状态条都只在这里改。 */
-    private fun showPage(page: AppShell.Page) {
+    internal fun showPage(page: AppShell.Page) {
         if (!::pageHost.isInitialized) return
         currentPage = page
         for ((candidate, view) in mapOf(
@@ -2533,9 +2533,9 @@ class MainActivity : Activity() {
 
     private lateinit var connectStringInput: EditText
     private lateinit var inputHint: TextView
-    private lateinit var serverNotice: TextView
+    internal lateinit var serverNotice: TextView
     /** 被控端那一页上的同一行：它读的是**同一份**列表结论（[renderServerRow]）。 */
-    private lateinit var controlledServerDropdown: DropdownPicker
+    internal lateinit var controlledServerDropdown: DropdownPicker
 
     // ---- ycdesk 页面（规格 §4）用到的控件与状态 ----
     private lateinit var localNetworkText: TextView
@@ -2567,19 +2567,19 @@ class MainActivity : Activity() {
     private var captureScope: CaptureScope? = null
     /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
     private var renderedHostState: HostUiController.State? = null
-    private lateinit var serverDropdown: DropdownPicker
+    internal lateinit var serverDropdown: DropdownPicker
     /** 设置页「设备信息」卡：设备 ID / 指纹两行可复制 + 一行身份状态。 */
-    private lateinit var settingsDeviceIdRow: Ui.RowView
-    private lateinit var settingsFingerprintRow: Ui.RowView
-    private lateinit var settingsIdentityStatus: TextView
+    internal lateinit var settingsDeviceIdRow: Ui.RowView
+    internal lateinit var settingsFingerprintRow: Ui.RowView
+    internal lateinit var settingsIdentityStatus: TextView
     /** 主控页的连接历史：行列表 + 空态文字（清空按钮由模型给可用性）。 */
-    private lateinit var connectionHistoryBox: LinearLayout
-    private lateinit var connectionHistoryEmpty: TextView
-    private lateinit var connectionClearAction: TextView
+    internal lateinit var connectionHistoryBox: LinearLayout
+    internal lateinit var connectionHistoryEmpty: TextView
+    internal lateinit var connectionClearAction: TextView
 
     /** 本机设备身份（异步读取；[deviceIdentityReason] 在不可用时给一句人话）。 */
-    private var deviceIdentity: DeviceIdentity? = null
-    private var deviceIdentityReason: String = "读取中…"
+    internal var deviceIdentity: DeviceIdentity? = null
+    internal var deviceIdentityReason: String = "读取中…"
 
     /** 连接日志：顶栏「日志」页与连接页的日志盒共用这一份（规格 §3 `log-box`）。 */
     private val connectLog = ConnectLog()
@@ -4269,317 +4269,12 @@ class MainActivity : Activity() {
 
     // ---------- 服务器列表 ----------
 
-    /** 选中之后的界面收尾在 [ConnectFormController]；这里只转发。 */
-    private fun selectServer(book: ServerBook.Book, persist: Boolean) {
-        connectForm.selectServer(book, persist)
-    }
-
-    /**
-     * 当前生效的服务器：保存过的选择优先，其次是端点配置给的那台。
-     *
-     * 后者是**建议值**而不是写死的默认：它来自随包/运维下发的端点配置，用户一旦选了别的，
-     * 保存的选择就盖过它（方案约束「不内置唯一服务器」）。
-     */
-    private fun currentServer(): ConnectCode.Server? = currentEntry()?.asServer()
-
-    private fun currentEntry(): ServerBook.Entry? =
-        serverBook.selectedServer()
-            ?: suggestedServer()?.let { ServerBook.Entry(it.host, it.port, pin = identityPin(it.addr)) }
-
-    /**
-     * 端点配置给的建议值（没配端点、或这个地址已被用户忽略时为 null）。
-     *
-     * 「忽略」是这一批补的：建议值**不在服务器列表里**，以前删掉列表里同地址的那台之后它又出现，
-     * 用户看到的是「默认服务器删不掉」。忽略状态按地址记，换配置照常出现。
-     */
-    private fun suggestedServer(): ConnectCode.Server? =
-        ServerListModel.visibleSuggestion(
-            endpoint?.endpoint?.let { ConnectCode.Server(it.host, it.port) },
-            ignoredSuggestedAddr,
-        )
-
-    /**
-     * 这个地址有没有可信身份（信令这一跳只认它）。
-     *
-     * 两个来源，都必须是**为这个地址**给出的：列表里那一条自带的 pin，或签名 manifest 为同一个
-     * 地址签的那条。这就是旧实现最贵的那个坑的反面——拿配置里**任意一台**的 pin 去校验你实际
-     * 要连的那台，报出来的却是 `TLS_PIN_MISMATCH`（现场 NYCD-143）。
-     *
-     * **不读 endpoint.json 的 `pins`**：那份文件没有签名，身份只能来自列表（用户显式给出）
-     * 或验签通过的 manifest（`docs/pin-manifest.md` 的口径），否则「下发一个地址」就顺带
-     * 「下发了一个身份」。
-     */
-    private fun identityPin(addr: String): String? =
-        serverBook.entry(addr)?.pin ?: trust?.pinsFor(addr)?.firstOrNull()
-
-    /**
-     * 内置配置为这个**地址**给出的身份（签名 manifest）。
-     *
-     * 与 [identityPin] 的差别：这里**不看**列表里那一条。新建/改地址时判断「能不能自动带上 pin」
-     * 只能问配置层 —— 列表里那条属于旧地址，带过来就是 NYCD-143 那个坑。
-     */
-    private fun configPinFor(addr: String): String? = trust?.pinsFor(addr)?.firstOrNull()
-
-    /**
-     * 首次连接的确认（在 TLS 握手线程上调用，所以要阻塞等主线程的答案）。
-     *
-     * 确认之后**当场**在主线程把 pin 写进列表（表里没有就新增一条）并记进 TOFU ——
-     * 先落盘再放行，否则「确认了但没记住」会让下一次又弹一遍。
-     * 用户取消/超时 → 不落盘，握手被中止（[ServerPinPolicy.firstUse] 抛 [FirstUseDeclinedException]），
-     * 条目仍是未确认身份。
-     */
-    private fun askFirstUseConfirmation(server: ConnectCode.Server, pin: String): Boolean {
-        if (isFinishing || isDestroyed) return false
-        val answered = CountDownLatch(1)
-        val accepted = AtomicBoolean(false)
-        runOnUiThread {
-            if (isFinishing || isDestroyed) {
-                answered.countDown()
-                return@runOnUiThread
-            }
-            AlertDialog.Builder(this)
-                .setTitle(ServerPinPolicy.FIRST_USE_TITLE)
-                .setMessage(ServerPinPolicy.firstUseMessage(server.addr, pin))
-                .setPositiveButton("确认并记住") { _, _ ->
-                    rememberConfirmedIdentity(server, pin)
-                    accepted.set(true)
-                    answered.countDown()
-                }
-                .setNegativeButton("取消") { _, _ -> answered.countDown() }
-                .setOnCancelListener { answered.countDown() }
-                .show()
-        }
-        // 用户可能锁屏走开：等太久就当取消 —— 握手线程不能永远挂着。
-        answered.await(2, TimeUnit.MINUTES)
-        return accepted.get()
-    }
-
-    /** 确认过的身份写进列表那一条（没有就先加一条）+ TOFU。必须在主线程调用。 */
-    private fun rememberConfirmedIdentity(server: ConnectCode.Server, pin: String) {
-        recordTofu(server.addr, pin)
-        selectServer(
-            ServerBook.withConfirmedPin(serverBook, server, pin, System.currentTimeMillis()),
-            persist = true,
-        )
-        showServerNotice("已确认并记住身份：${server.addr}")
-        note("identity.confirmed addr=${server.addr}")
-    }
-
-    /**
-     * 主控页「信令服务器」下拉：一项一台，缺 pin 的可见但不可选。
-     *
-     * 判据全在 [ServerListModel.dropdown]；这里只把结论摆出来。被控端页那一行读的也是同一份
-     * 结论（列表与说法只有一份，换页面不该换一套话）。
-     */
-    private fun renderServerRow() {
-        val model = ServerListModel.dropdown(serverBook, suggestedServer(), ::identityPin)
-        serverDropdownModel = model
-        if (::serverDropdown.isInitialized) {
-            serverDropdown.render(
-                items = model.options.map { DropdownPicker.Item(it.label, !it.placeholder) },
-                selectedIndex = model.selectedIndex,
-                hint = model.hint,
-                editEnabled = model.buttons.editEnabled,
-                deleteEnabled = model.buttons.deleteEnabled,
-            )
-        }
-        if (::controlledServerDropdown.isInitialized) {
-            controlledServerDropdown.render(
-                items = model.options.map { DropdownPicker.Item(it.label, !it.placeholder) },
-                selectedIndex = model.selectedIndex,
-                hint = model.hint,
-                editEnabled = model.buttons.editEnabled,
-                deleteEnabled = model.buttons.deleteEnabled,
-            )
-        }
-        refreshSettings()
-    }
-
-    /**
-     * 下拉里选了一项。
-     *
-     * 三种结论：说明行什么也不做；缺 pin 的项给那句拒绝并**把选择器拨回当前项**（重新渲染）；
-     * 还没保存的建议值被选中 = 保存它（否则「用了建议值却没记下来」，下次又得从头找）。
-     */
-    private fun pickServer(index: Int) {
-        val model = serverDropdownModel ?: return
-        val option = model.options.getOrNull(index) ?: return
-        when {
-            option.placeholder -> renderServerRow()
-            option.suggested -> saveSuggestedServer()
-            // 未确认身份的也能选：连接那一步会先弹一次确认（确认前不建会话）。
-            else -> selectServer(ServerBook.select(serverBook, option.addr), persist = true)
-        }
-    }
-
-    /** 一行带颜色的反馈；失败仍然走 [showError]，这里只报「存下来了」。 */
-    private fun showServerNotice(message: String) {
-        if (!::serverNotice.isInitialized) return
-        serverNotice.text = message
-        serverNotice.visibility = View.VISIBLE
-    }
-
-    private fun saveSuggestedServer() {
-        val suggested = suggestedServer() ?: return
-        selectServer(
-            ServerBook.upsert(
-                serverBook,
-                ServerBook.Entry(suggested.host, suggested.port, pin = identityPin(suggested.addr)),
-                System.currentTimeMillis(),
-            ),
-            persist = true,
-        )
-        showServerNotice("已保存：${suggested.addr}")
-        note("已保存服务器 ${suggested.addr}")
-    }
-
-    /**
-     * 删除一台：**先问一句**。删掉的是一台服务器的地址与身份，而这一行本身不解释后果；
-     * 「已连接的会话不受影响」这句必须写出来，否则用户会以为删了就断线。
-     */
-    private fun confirmDeleteServer(addr: String) {
-        AlertDialog.Builder(this)
-            .setTitle("删除 $addr？")
-            .setMessage("删除后这台不再出现在列表里，已连接的会话不受影响。")
-            .setPositiveButton("删除") { _, _ -> deleteServer(addr) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    /**
-     * 下拉上的「删除」：结论来自 [ServerListModel.Buttons.deleteIsIgnore]。
-     * 已保存条目 = 从表里删；未保存的建议值 = 记住忽略它（否则那条永远删不掉）。
-     */
-    private fun deleteSelectedServer() {
-        val model = serverDropdownModel ?: return
-        if (model.buttons.deleteIsIgnore) {
-            confirmIgnoreSuggested()
-            return
-        }
-        serverBook.selectedServer()?.let { confirmDeleteServer(it.addr) }
-    }
-
-    private fun confirmIgnoreSuggested() {
-        val suggested = ServerListModel.visibleSuggestion(
-            endpoint?.endpoint?.let { ConnectCode.Server(it.host, it.port) },
-            ignoredSuggestedAddr,
-        ) ?: return
-        AlertDialog.Builder(this)
-            .setTitle("忽略建议值 ${suggested.addr}？")
-            .setMessage(
-                "它来自随包或运维下发的端点配置，不在服务器列表里；忽略后不会再出现在下拉里，" +
-                    "连接时也不再作为兜底。列表里已保存的服务器不受影响。",
-            )
-            .setPositiveButton("忽略") { _, _ -> ignoreSuggestedServer(suggested.addr) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun ignoreSuggestedServer(addr: String) {
-        ignoredSuggestedAddr = addr
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_IGNORED_SUGGESTION, addr)
-            .apply()
-        renderServerRow()
-        showServerNotice("已忽略建议值 $addr（它不在服务器列表里）")
-        note("忽略建议服务器 $addr")
-    }
-
-    /**
-     * 用户把被忽略的那个地址**存进列表**了：清掉忽略标记 —— 现在它是一条正常的已保存服务器，
-     * 删除走真删除，不需要再靠标记压着。不清的话，删掉这条之后它又会被当成「已忽略」而消失。
-     */
-    private fun clearIgnoredSuggestedIf(addr: String) {
-        if (ignoredSuggestedAddr != null && ignoredSuggestedAddr.equals(addr, ignoreCase = true)) {
-            ignoredSuggestedAddr = null
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .remove(KEY_IGNORED_SUGGESTION)
-                .apply()
-        }
-    }
-
-    /**
-     * 返回手势（用户 2026-12-08）：一次回上一页，主页上连滑两次才问要不要退出。
-     *
-     * 以前完全没有返回处理 —— 系统默认行为就是「一次就 finish()」，用户手里是「一不小心就没了」。
-     * 这里不引 androidx（模块里一个 androidx 依赖都没有，也不许为这个加）：API 33+ 注册
-     * `OnBackInvokedCallback`（预测性返回的现代入口），24..32 只有 `onBackPressed()` 这一条框架 API。
-     * 两条都只调 [handleBack]，结论统一由 [BackPolicy] 给 —— 界面里不写第二套 if。
-     */
-    private fun installBackHandler() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-            ) { handleBack() }
-        }
-    }
-
     /** 距上一次「在主页按返回」的毫秒数；没按过（或已经用掉了）为 null。 */
-    private var lastHomeBackAt: Long? = null
-
-    /** 主页 = 主页这一页正在显示（整页日志盖在上面时不算：那时返回应当关日志）。 */
-    private fun onHomePage(): Boolean =
-        currentPage == AppShell.Page.ROLE && !isLogPageOpen()
+    internal var lastHomeBackAt: Long? = null
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         handleBack()
-    }
-
-    private fun handleBack() {
-        // 文件管理页开着：一次返回只关它，会话与页面都不动。
-        if (fileManagerPage.isOpen()) {
-            lastHomeBackAt = null
-            fileManagerPage.closeManager()
-            return
-        }
-        // 整页日志开着：一次返回只关这一层（回打开它的那一页），不许落到两级退出的判据上。
-        // 判据在 [LogBoxActions.backClosesLogPage] —— 页面开着时它恒为 true，单测钉住这条顺序。
-        if (LogBoxActions.backClosesLogPage(isLogPageOpen())) {
-            lastHomeBackAt = null
-            closeLogPage()
-            return
-        }
-        // 会话里两层各自只管一层（COL-267，用户原话是「进入画面与退出画面都可返回处理」）：
-        //  * 画面：返回 = 回控制页，会话不断；
-        //  * 控制页：返回 = 问要不要断开（它已经是会话的主界面，没有「上一页」可退）。
-        if (::sessionPane.isInitialized && sessionPane.visibility == View.VISIBLE) {
-            lastHomeBackAt = null
-            // 模型不知道这块画面（模拟预览直接进了画面）时，界面自己退：会话并不因此结束。
-            if (sessionControl.desktopOn) sessionControl.toggleDesktop(controlLink) else leavePictureUi()
-            applyControlUi()
-            return
-        }
-        if (::controlPane.isInitialized && controlPane.visibility == View.VISIBLE) {
-            lastHomeBackAt = null
-            confirmDisconnect()
-            return
-        }
-        val since = lastHomeBackAt?.let { System.currentTimeMillis() - it }
-        when (BackPolicy.decide(onHomePage(), since)) {
-            BackPolicy.Action.NavigateBack -> {
-                lastHomeBackAt = null
-                showPage(AppShell.Page.ROLE)
-            }
-            BackPolicy.Action.ShowExitConfirm -> {
-                lastHomeBackAt = null
-                confirmExitApp()
-            }
-            BackPolicy.Action.Ignore -> lastHomeBackAt = System.currentTimeMillis()
-        }
-    }
-
-    /** 退出确认：确认按钮用危险色 —— 它会断会话，和「返回」不是一回事。 */
-    private fun confirmExitApp() {
-        if (isFinishing || isDestroyed) return
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(BackPolicy.EXIT_TITLE)
-            .setMessage(BackPolicy.EXIT_MESSAGE)
-            .setPositiveButton(BackPolicy.EXIT_CONFIRM) { _, _ -> finish() }
-            .setNegativeButton(BackPolicy.EXIT_CANCEL, null)
-            .create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ui.color(R.color.nyc_danger))
     }
 
     /**
@@ -4588,85 +4283,10 @@ class MainActivity : Activity() {
      * 整页日志借走页面区域（不是独立页面，导航里也没有它），所以「从哪来回哪去」只能自己记：
      * 从主控端点「查看全部」再返回，落在主控页 —— 用户才认为日志被关掉了。
      */
-    private var logReturnPage = AppShell.Page.ROLE
-
-    private fun isLogPageOpen(): Boolean =
-        ::pageLog.isInitialized && pageLog.visibility == View.VISIBLE
-
-    /** 关闭整页日志：页内「返回」控件与系统返回都走这里（判据见 [LogBoxActions.returnPageOnClose]）。 */
-    private fun closeLogPage() {
-        showPage(LogBoxActions.returnPageOnClose(logReturnPage))
-    }
-
-    private fun loadIgnoredSuggestion() {
-        ignoredSuggestedAddr = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getString(KEY_IGNORED_SUGGESTION, null)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-    }
-
-    private fun deleteServer(addr: String) {
-        selectServer(ServerBook.remove(serverBook, addr), persist = true)
-        val next = serverBook.selectedServer()?.addr ?: suggestedServer()?.addr
-        showServerNotice("已删除 $addr；当前：${next ?: "没有可用的服务器"}")
-        note("删除服务器 $addr；当前：${next ?: "没有可用的服务器"}")
-    }
-
-    private fun editServer(from: String, next: ServerBook.Entry) {
-        clearIgnoredSuggestedIf(next.addr)
-        selectServer(ServerBook.edit(serverBook, from, next), persist = true)
-        showServerNotice("已保存：${next.addr}")
-        note("已保存服务器 ${next.addr}")
-    }
-
-    // ---------- 直连目标列表（NYCD-186） ----------
-
-    /** 主控页「直连」下拉：选中即把地址/端口填进下面的连接目标。判据在 [DirectTargetListModel]。 */
-    private fun renderDirectTargetRow() {
-        val model = DirectTargetListModel.build(directBook)
-        directDropdownModel = model
-        if (::directDropdown.isInitialized) {
-            directDropdown.render(
-                items = model.options.map { DropdownPicker.Item(it.label, !it.placeholder) },
-                selectedIndex = model.selectedIndex,
-                hint = model.hint,
-                editEnabled = model.buttons.editEnabled,
-                deleteEnabled = model.buttons.deleteEnabled,
-            )
-        }
-    }
-
-    private fun pickDirectTarget(index: Int) {
-        val model = directDropdownModel ?: return
-        val option = model.options.getOrNull(index) ?: return
-        if (option.placeholder || option.addr.isEmpty()) {
-            renderDirectTargetRow()
-            return
-        }
-        selectDirectTarget(DirectTargetBook.select(directBook, option.addr), persist = true)
-    }
-
-    /** 选中之后：落盘、刷新下拉（实现在 [ConnectFormController]）。 */
-    private fun selectDirectTarget(book: DirectTargetBook.Book, persist: Boolean) {
-        connectForm.selectDirectTarget(book, persist)
-    }
-
-    private fun confirmDeleteDirectTarget(addr: String) {
-        AlertDialog.Builder(this)
-            .setTitle("删除 $addr？")
-            .setMessage("删除后这台不再出现在直连列表里；已记住的身份记录不受影响（「清除直连身份」才清那个）。")
-            .setPositiveButton("删除") { _, _ -> deleteDirectTarget(addr) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun deleteDirectTarget(addr: String) {
-        selectDirectTarget(DirectTargetBook.remove(directBook, addr), persist = true)
-        note("已从直连列表删除 $addr")
-    }
+    internal var logReturnPage = AppShell.Page.ROLE
 
     /** 添加/编辑被控端的三个框 + 一行就地报错（错误就地显示，不关对话框）。 */
-    private class DirectTargetForm(
+    internal class DirectTargetForm(
         val body: LinearLayout,
         val name: EditText,
         val host: EditText,
@@ -4674,199 +4294,13 @@ class MainActivity : Activity() {
         val error: TextView,
     )
 
-    private fun directTargetForm(existing: DirectTargetBook.Entry?): DirectTargetForm {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        val name = labeledInput(body, "名称（可选）", "例如：家里 / 办公室 / 客户机房")
-        val host = labeledInput(body, "被控端地址", "例如 192.168.1.10（IPv6 写 fe80::1）")
-        // 默认端口只作为占位提示：填成文本的话用户会以为「已经填好了」，连出来的是上一台的地址。
-        val port = labeledInput(body, "端口", "留空不代表默认；例如 ${loadDefaultPort()}")
-        val initial = FormDefaults.directTarget(existing)
-        name.setText(initial.name)
-        host.setText(initial.host)
-        port.setText(initial.port)
-        val error = TextView(this).apply {
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_danger))
-            visibility = View.GONE
-            setPadding(0, 0, 0, dp(8))
-        }
-        body.addView(error)
-        return DirectTargetForm(body, name, host, port, error)
-    }
-
-    /**
-     * 添加/编辑被控端。保存按钮自己接管：校验失败时对话框必须留着，否则用户得重新敲地址。
-     *
-     * 校验只走 [DirectTargetBook.fromInput]（端口 1–65535、host 非空与「连接时」同一份实现）。
-     */
-    private fun showDirectTargetDialog(editAddr: String?) {
-        val existing = editAddr?.let { directBook.entry(it) }
-        if (editAddr != null && existing == null) return
-        val form = directTargetForm(existing)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (existing == null) "添加被控端" else "编辑被控端")
-            .setView(ScrollView(this).apply { addView(form.body) })
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val entry = try {
-                DirectTargetBook.fromInput(
-                    form.name.text.toString(),
-                    form.host.text.toString(),
-                    form.port.text.toString(),
-                )
-            } catch (e: DirectAddress.FormatException) {
-                form.error.text = e.message ?: DirectAddress.expectedForm()
-                form.error.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            form.error.visibility = View.GONE
-            val book = if (existing == null) {
-                DirectTargetBook.upsert(directBook, entry, System.currentTimeMillis())
-            } else {
-                DirectTargetBook.edit(directBook, existing.addr, entry)
-            }
-            selectDirectTarget(book, persist = true)
-            note("已保存被控端 ${entry.addr}")
-            dialog.dismiss()
-        }
-    }
-
-    // ---------- 连接历史（NYCD-186） ----------
-
-    private fun loadConnectionHistory() {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_CONNECTION_HISTORY, null)
-        connectionHistory = try {
-            ConnectionHistory.decode(raw)
-        } catch (e: Exception) {
-            Log.w(TAG, "connection_history unreadable: ${e.message}")
-            emptyList()
-        }
-        renderConnectionHistory()
-    }
-
-    private fun persistConnectionHistory() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_CONNECTION_HISTORY, ConnectionHistory.encode(connectionHistory))
-            .apply()
-    }
-
-    /** 连接成功/失败各记一条（直连与信令混在一张表里，靠「方式」分清）。 */
-    private fun rememberConnection(target: String, mode: ConnectionHistory.Mode, result: ConnectionHistory.Result) {
-        connectionHistory = ConnectionHistory.record(
-            connectionHistory, target, mode, result, System.currentTimeMillis(),
-        )
-        persistConnectionHistory()
-        renderConnectionHistory()
-    }
-
-    private fun renderConnectionHistory() {
-        if (!::connectionHistoryBox.isInitialized) return
-        val model = ConnectionHistoryModel.outbound(connectionHistory, System.currentTimeMillis())
-        connectionHistoryBox.removeAllViews()
-        connectionHistoryEmpty.text = model.emptyText
-        connectionHistoryEmpty.visibility = if (model.empty) View.VISIBLE else View.GONE
-        connectionClearAction.isEnabled = model.clearEnabled
-        connectionClearAction.alpha = if (model.clearEnabled) 1f else 0.45f
-        for (row in model.rows) {
-            val line = ui.row(row.target, row.subtitle)
-            if (row.failed) line.subtitle.setTextColor(ui.color(R.color.nyc_danger))
-            connectionHistoryBox.addView(line.row)
-        }
-    }
-
-    /** 清空要二次确认：它抹掉的是用户找回「上次连的是谁」的唯一线索。 */
-    private fun confirmClearConnectionHistory() {
-        if (connectionHistory.isEmpty()) return
-        AlertDialog.Builder(this)
-            .setTitle("清空连接历史？")
-            .setMessage("只清这份记录，不影响已保存的服务器、直连目标与会话。")
-            .setPositiveButton("清空") { _, _ ->
-                connectionHistory = emptyList()
-                persistConnectionHistory()
-                renderConnectionHistory()
-                note("已清空连接历史")
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    /**
-     * 设置页「设备信息」卡：两行可复制 + 一行身份状态。判据在 [DeviceInfoModel] ——
-     * 身份不可用时两行只写原因，不给「复制一句不可用」。
-     */
-    private fun renderDeviceInfo() {
-        if (!::settingsDeviceIdRow.isInitialized) return
-        val identity = deviceIdentity
-        val model = DeviceInfoModel.build(
-            deviceId = identity?.deviceId,
-            fingerprint = identity?.fingerprintHex,
-            reason = if (identity == null) deviceIdentityReason else null,
-            hardwareBacked = identity?.hardwareBacked,
-        )
-        fun bind(row: Ui.RowView, id: String) {
-            val field = model.fields.first { it.id == id }
-            row.title.text = field.value
-            row.subtitle.text = field.note
-            row.row.isClickable = field.copyable
-            row.row.isFocusable = field.copyable
-            row.row.contentDescription =
-                if (field.copyable) field.label + "，点击复制" else field.label + "：" + field.value
-            row.row.setOnClickListener {
-                if (field.copyable) {
-                    DeviceInfoModel.copy(field) { label, value -> copyText(label, value) }
-                }
-            }
-        }
-        bind(settingsDeviceIdRow, "device_info_id")
-        bind(settingsFingerprintRow, "device_info_fingerprint")
-        val status = model.fields.first { it.id == "device_info_identity" }
-        settingsIdentityStatus.text = status.label + "：" + status.value + " · " + status.note
-    }
-
-    /**
-     * 设置 → 通用 → 远程解锁服务的一行：「记住锁屏密码（加密）」开关。
-     *
-     * 默认开启（用户 2026-12-12 的口径：输入一次，以后点解锁就直接解锁）。关掉时
-     * **立刻**清掉已记住的密文与 Keystore 密钥；只是把开关置灰不算关闭。
-     */
-    private fun unlockRememberRow(): Pair<View, Switch> {
-        val item = requireNotNull(SettingsCatalog.item(SettingsCatalog.GENERAL_UNLOCK_REMEMBER)) {
-            "设置项未登记：${SettingsCatalog.GENERAL_UNLOCK_REMEMBER}"
-        }
-        val row = ui.row(item.title, item.note)
-        val toggle = Switch(this).apply {
-            isChecked = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(UnlockSecretSettings.KEY, UnlockSecretSettings.default())
-            contentDescription = item.title
-            setOnCheckedChangeListener { _, checked ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean(UnlockSecretSettings.KEY, checked).apply()
-                if (!checked) {
-                    unlockSecrets.clear()
-                    note("已关闭记住密码并清除已保存的密文")
-                } else {
-                    note("已开启记住密码：下次解锁成功后保存")
-                }
-                row.subtitle.text = UnlockSecretSettings.stateText(checked)
-            }
-        }
-        row.row.addView(toggle)
-        return row.row to toggle
-    }
-
     /**
      * 添加/编辑对话框：名称 + 地址（pin 不再摆在必经路径上）+ 一行就地报错。
      *
      * [advanced] 是「高级：手动指定服务端指纹」的开关，[pinBox] 是折叠起来的那个输入框
      * （标签与输入框一起藏，藏一个会在表单里留一个孤立标签）。
      */
-    private class ServerForm(
+    internal class ServerForm(
         val body: LinearLayout,
         val name: EditText,
         val addr: EditText,
@@ -4875,141 +4309,6 @@ class MainActivity : Activity() {
         val pin: EditText,
         val error: TextView,
     )
-
-    private fun serverForm(existing: ServerBook.Entry?): ServerForm {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        // 整条连接串也收：用户往往是把宿主打印的串整段贴进来。
-        val name = labeledInput(body, "名称（可选）", "例如：生产 / 客户机房")
-        val addr = labeledInput(body, "地址 host:端口", "例如 100.27.204.28:8443")
-        // 新建 = 空串；编辑 = 那一条自己的值。**不许**回落到当前服务器：
-        // 预填当前地址会让每次「添加」都按地址合并到同一条上（.217 上的「只显示一条 / 添加会覆盖」）。
-        val initial = FormDefaults.server(existing)
-        name.setText(initial.name)
-        addr.setText(initial.addr)
-
-        // pin 不在必经路径上：默认由「已保存 / 内置配置 / 首次连接确认」自动给。
-        // 折叠的入口只给高安全场景（自己核过指纹、要显式钉住）。
-        val advanced = CheckBox(this).apply {
-            text = ServerPinPolicy.ADVANCED_LABEL
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.nyc_text_small))
-            setTextColor(ui.color(R.color.nyc_text_muted))
-            isChecked = false
-        }
-        body.addView(advanced)
-        val pinBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val pin = labeledInput(pinBox, "服务端 pin（64 位十六进制）", "留空 = 未确认身份；下次连接会弹一次确认")
-        pin.setText(initial.pin)
-        pinBox.visibility = View.GONE
-        body.addView(pinBox)
-        advanced.setOnCheckedChangeListener { _, checked ->
-            pinBox.visibility = if (checked) View.VISIBLE else View.GONE
-        }
-        val error = TextView(this).apply {
-            textSize = 12f
-            setTextColor(ui.color(R.color.nyc_danger))
-            visibility = View.GONE
-            setPadding(0, 0, 0, dp(8))
-        }
-        body.addView(error)
-        if (existing != null) {
-            // 身份从哪来要看得出：这条记录自带的 pin、内置配置给的、还是两者都没有（下次连接再确认）。
-            val decision = ServerPinPolicy.decide(existing.pin, configPinFor(existing.addr))
-            body.addView(TextView(this).apply {
-                text = if (decision.identityKnown) {
-                    "身份状态：已固定服务端身份（来源：${decision.source.label}）"
-                } else {
-                    "身份状态：${ServerPinPolicy.UNCONFIRMED_TEXT}（下次连接会弹一次确认）"
-                }
-                textSize = 12f
-                setTextColor(ui.color(R.color.nyc_text_muted))
-                setPadding(0, 0, 0, dp(8))
-            })
-        }
-        return ServerForm(body, name, addr, advanced, pinBox, pin, error)
-    }
-
-    /**
-     * 添加/编辑：三个字段就地校验，错误写在字段下面。
-     *
-     * 为什么按钮要自己接管（而不是用 `setPositiveButton` 的默认行为）：默认一点就关，
-     * 用户得重新打开对话框、重敲 64 位 hex。格式错时对话框必须留着。
-     */
-    private fun showServerFormDialog(editAddr: String?) {
-        val existing = editAddr?.let { serverBook.entry(it) }
-        if (editAddr != null && existing == null) return
-        val form = serverForm(existing)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (existing == null) "添加服务器" else "编辑服务器")
-            .setView(ScrollView(this).apply { addView(form.body) })
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val entry = readServerForm(form, existing)
-            if (entry == null) return@setOnClickListener
-            if (existing == null) {
-                selectServer(
-                    ServerBook.upsert(serverBook, entry, System.currentTimeMillis()),
-                    persist = true,
-                )
-                clearIgnoredSuggestedIf(entry.addr)
-                showServerNotice("已加入服务器列表：${entry.addr}")
-            } else {
-                editServer(existing.addr, entry)
-            }
-            dialog.dismiss()
-        }
-    }
-
-    /**
-     * 表单 → 一条记录；不合格时把原因写在表单里并返回 null。
-     *
-     * pin 的决定在 [ServerPinPolicy.pinOnSave]：高级收起时**不读**那个输入框（它可能是空字符串，
-     * 而空字符串会被误解成「清掉身份」）；地址没变就保留原 pin，地址变了取新地址的内置配置。
-     */
-    private fun readServerForm(form: ServerForm, existing: ServerBook.Entry?): ServerBook.Entry? {
-        val server = try {
-            ConnectCode.parseServerText(form.addr.text.toString())
-        } catch (e: ConnectCode.FormatException) {
-            return formError(form, e.message ?: "服务器地址格式不对")
-        }
-        val advancedPin = if (form.advanced.isChecked) {
-            try {
-                PinHex.normalize(form.pin.text.toString())
-            } catch (e: IllegalArgumentException) {
-                return formError(form, e.message ?: "服务端 pin 必须是 64 位十六进制")
-            }
-        } else {
-            null
-        }
-        val pin = ServerPinPolicy.pinOnSave(
-            existingAddr = existing?.addr,
-            existingPin = existing?.pin,
-            typedAddr = server.addr,
-            advancedOpen = form.advanced.isChecked,
-            advancedPin = advancedPin,
-            configPin = configPinFor(server.addr),
-        )
-        form.error.visibility = View.GONE
-        return ServerBook.Entry(
-            host = server.host,
-            port = server.port,
-            name = form.name.text.toString().trim().takeIf { it.isNotEmpty() },
-            pin = pin,
-        )
-    }
-
-    private fun formError(form: ServerForm, message: String): ServerBook.Entry? {
-        form.error.text = message
-        form.error.visibility = View.VISIBLE
-        return null
-    }
-
-    // ---------- 服务器身份（TOFU） ----------
 
     /** TOFU 记录读盘。读不出来时**必须留痕**：记录没了等于下次连接重新首次信任。 */
     private fun loadTofu() {
@@ -5049,7 +4348,7 @@ class MainActivity : Activity() {
      * 一致时什么都不动（TOFU 的锚点是**第一次**见到的时刻）；不一致时覆盖并把时间戳记为现在 ——
      * 那是用户点「继续」之后的一条新记录，沿用旧时间会让「什么时候变的」无从回答。
      */
-    private fun recordTofu(addr: String, pin: String) {
+    internal fun recordTofu(addr: String, pin: String) {
         val existing = tofu[addr]
         // 验过的身份同时写回列表那一条：列表里的 pin 从此是**真的验过**的值，下次连它就是严格校验。
         // 不写回去的话，第一次信任建立的身份只活在 TOFU 表里，而列表会一直说「缺 pin，不能使用」。
@@ -7944,7 +7243,7 @@ class MainActivity : Activity() {
      * 灰态**必须**带原因（对端不支持 / 被拒 / 未连接）：只把字变灰，用户会一直点一个
      * 永远不会变的东西 —— 这正是用户之前报过的「点了没反应」。
      */
-    private fun applyControlUi() {
+    internal fun applyControlUi() {
         if (!::controlPane.isInitialized) return
         for (lane in ControlLane.values()) {
             val view = sessionControl.lane(lane)
@@ -7991,7 +7290,7 @@ class MainActivity : Activity() {
      * 曾经写成 `session?.startCamera() ?: NOT_CONNECTED`，而发送成功返回的也是 `null`，
      * 于是每一次成功的摄像头请求都被报成「尚未连接」（宿主那边同时收到了 `camera_request`）。
      */
-    private val controlLink = object : ControlLink {
+    internal val controlLink = object : ControlLink {
         // 画面与文件是本地界面动作，除了「还没连上」之外没有别的失败形态：不包 try/catch，
         // 因为一个兜底的 RuntimeException 会把真正的编程错误（例如空指针）藏成一句提示语。
         override fun startDesktop(): String? {
@@ -8077,7 +7376,7 @@ class MainActivity : Activity() {
      * 这里刻意**不做**任何 stop：画面是本地解码，退出它不等于结束会话（用户的原话是
      * 「退出来还在这个会话里」）；摄像头/麦克风是**被控端的设备**，它们只能由各自的开关关。
      */
-    private fun leavePictureUi() {
+    internal fun leavePictureUi() {
         if (!::controlPane.isInitialized) return
         pictureSession.leavePicture()
         // 画面上按住的键与鼠标键先放掉：离开这一层之后没有任何界面能再收到它们的抬起事件。
@@ -8430,7 +7729,7 @@ class MainActivity : Activity() {
 
     /** 日志的一行：连接路径、失败原文、设置动作都走这里，界面只按 [ConnectLog] 的结论落字。 */
     /** 连接日志（文件管理页的说明也进这一条时间线）。 */
-    private fun note(text: String) {
+    internal fun note(text: String) {
         val add = {
             connectLog.add(text)
             refreshLog()
@@ -8482,7 +7781,7 @@ class MainActivity : Activity() {
         }
 
     /** 主控端直连的默认端口（设置 → 主控端 → 默认端口）。 */
-    private fun loadDefaultPort(): Int = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+    internal fun loadDefaultPort(): Int = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         .getInt(KEY_DEFAULT_PORT, DEFAULT_DIRECT_PORT)
 
     /** 设备身份在后台线程读：首次会生成 P-256 密钥，不该拿它卡首帧。 */
@@ -8540,7 +7839,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun copyText(label: String, value: String) {
+    internal fun copyText(label: String, value: String) {
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(this, "已复制" + label, Toast.LENGTH_SHORT).show()

@@ -36,7 +36,7 @@ class PictureReconnectWiringTest {
         assertTrue("断开必须清空光标通道状态", close.contains("cursorChannel.reset()"))
         assertTrue("断开必须收起光标层", close.contains("cursorOverlay.show(null)"))
         assertTrue("断开必须复位已上屏帧 pts", close.contains("lastPresentedPtsUs = -1L"))
-        val leave = section("private fun leaveSession()", "private fun acquireSessionWakeLock(")
+        val leave = section("fun leaveSession()", "private fun acquireSessionWakeLock(")
         assertTrue("用户主动断开必须复位画面状态", leave.contains("pictureSession.onUserDisconnected()"))
     }
 
@@ -57,7 +57,7 @@ class PictureReconnectWiringTest {
         assertTrue("恢复画面必须走控制页同一条入口", resumeBlock.contains("sessionControl.toggleDesktop(controlLink)"))
         assertTrue("恢复画面后控制页状态要一起刷新", resumeBlock.contains("applyControlUi()"))
 
-        val enter = section("private fun enterPictureUi()", "private fun leavePictureUi()")
+        val enter = section("private fun enterPictureUi()", "fun leavePictureUi()")
         assertTrue("进画面必须由状态机决定是否起解码器", enter.contains("if (pictureSession.enterPicture())"))
         assertTrue("第一次进画面必须调 startVideoDecoder", enter.contains("startVideoDecoder()"))
 
@@ -75,7 +75,7 @@ class PictureReconnectWiringTest {
 
     @Test
     fun leavingPictureClearsAutoResumeIntent() {
-        val leavePic = section("private fun leavePictureUi()", "private fun enterSessionUi()")
+        val leavePic = section("fun leavePictureUi()", "private fun enterSessionUi()")
         assertTrue("退出画面必须清掉自动恢复意图", leavePic.contains("pictureSession.leavePicture()"))
     }
 

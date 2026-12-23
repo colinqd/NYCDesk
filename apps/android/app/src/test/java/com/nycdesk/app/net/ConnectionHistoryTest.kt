@@ -1,8 +1,8 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 /**
  * 连接历史（NYCD-186）：设置页三张角色卡删掉之后，主控页的「连过哪几台」由这份记录承担。
@@ -157,7 +157,7 @@ class ConnectionHistoryModelTest {
 
     @Test
     fun eachPageCarriesItsOwnHistoryBlock() {
-        val source = File("src/main/java/com/nycdesk/app/MainActivity.kt").readText()
+        val source = MainActivitySource.text
         assertTrue("主控页要有历史行列表", source.contains("connectionHistoryBox"))
         assertEquals("清空按钮只有主控页那一处", 1, source.split("connectionClearAction = ").size - 1)
         assertTrue("主控页要二次确认后再清", source.contains("confirmClearConnectionHistory"))
