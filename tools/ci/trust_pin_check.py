@@ -83,10 +83,9 @@ ALWAYS_EXCLUDE = (
 PIN_LITERAL_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 PEM_RE = re.compile(r"-----BEGIN (?:TRUSTED )?CERTIFICATE-----")
 # X.509 DER 的 base64 一定以 `MII` 开头（SEQUENCE + 长格式长度），而人们总是把它**按 64 字符
-# 断行拼接**（`TlsPin.kt` 旧代码就是那样）。所以按"块"累积：从以 MII 开头的一块起，
-# 连续若干块纯 base64 片段累计到 300 字符即判为内嵌证书。只看单行会漏掉这种最常见形态。
-DER_BASE64_RE = re.compile(r"MII[A-Za-z0-9+/]{16,}={0,2}")
-BASE64_CHUNK_RE = re.compile(r"""^[\s"'`+\\]*([A-Za-z0-9+/=]{16,})[\s"'`+\\]*$""")
+# 断行拼接**（`TlsPin.kt` 旧代码就是那样）。所以按行提取 base64 片段（带声明前缀的单行字面量
+# 也要提取，不能只认整行纯 base64），从以 MII 开头的一片起累计到 300 字符即判为内嵌证书。
+BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
 DER_TOTAL_CHARS = 300
 BANNED_IDENTIFIERS = ("DEFAULT_PIN_HEX", "CA_DER_BASE64", "BUILTIN_PIN_HEX", "kBundledPin")
 
@@ -203,7 +202,7 @@ def scan(root: Path, rules: dict, files: list[Path] | None = None) -> Report:
         except ValueError:  # 仓库外文件（自测用的临时样本）：退化为文件名
             relative = path.name
         cleaned = strip_comments(text, path.suffix.lower())
-        # 跨行累积的 base64 片段（见 DER_BASE64_RE 的说明）。
+        # 跨行累积的 base64 片段（见 BASE64_RUN_RE 的说明）。
         run_start = 0
         run_chars = 0
         for number, line in enumerate(cleaned.splitlines(), start=1):
@@ -223,23 +222,23 @@ def scan(root: Path, rules: dict, files: list[Path] | None = None) -> Report:
                     Violation(relative, number, "内嵌了 X.509 证书（PEM 头）")
                 )
                 continue
-            chunk = BASE64_CHUNK_RE.match(line)
-            if chunk is None:
+            pieces = BASE64_RUN_RE.findall(line)
+            if not pieces:
                 run_start = 0
                 run_chars = 0
                 continue
-            piece = chunk.group(1)
-            if run_chars == 0:
-                if not piece.startswith("MII") and DER_BASE64_RE.match(piece) is None:
-                    continue
-                run_start = number
-            run_chars += len(piece)
-            if run_chars >= DER_TOTAL_CHARS:
-                report.violations.append(
-                    Violation(relative, run_start, "内嵌了 X.509 证书（MII 开头的 base64 跨行拼接）")
-                )
-                run_start = 0
-                run_chars = 0
+            for piece in pieces:
+                if run_chars == 0:
+                    if not piece.startswith("MII"):
+                        continue
+                    run_start = number
+                run_chars += len(piece)
+                if run_chars >= DER_TOTAL_CHARS:
+                    report.violations.append(
+                        Violation(relative, run_start, "内嵌了 X.509 证书（MII 开头的 base64）")
+                    )
+                    run_start = 0
+                    run_chars = 0
     return report
 
 

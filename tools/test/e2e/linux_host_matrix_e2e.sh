@@ -20,10 +20,11 @@
 set -u
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-HOST_BIN=${NYCD_HOST_BIN:-$HOME/nycdesk-194/build/linux_host/nycdesk_host}
-CLIENT_BIN=${NYCD_CLIENT_BIN:-$HOME/nycdesk-194/build/linux_host/nycdesk_client}
-WIN_CLIENT=${NYCD_WIN_CLIENT:-/mnt/c/Users/DHL/.capy/worktrees/jam_01M9AS07EWCG7KZ5G7HTQ1CXB8/repo/build/win_media/nycdesk_client.exe}
-WORK=${NYCD_E2E_WORK:-$HOME/.capy/work/nycd-194/matrix}
+HOST_BIN=${NYCD_HOST_BIN:-$REPO/build/linux_host/nycdesk_host}
+CLIENT_BIN=${NYCD_CLIENT_BIN:-$REPO/build/linux_host/nycdesk_client}
+WIN_CLIENT=${NYCD_WIN_CLIENT:-$REPO/build/win_media/nycdesk_client.exe}
+WORK=${NYCD_E2E_WORK:-}
+AUTO_WORK=0
 DPY=:99
 CODE=310002
 FPS=30
@@ -47,16 +48,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# 有 W→L 方向时全部产物落在 C: 上：Windows 主控端要**读**基准图、**写**帧与接收目录，
-# 而它访问 \wsl.localhost\... 的 UNC 路径会中途失败（实测 2026-12-09：--frames 300 在
-# 约 9.5 s 处提前退出，日志里没有 video_rx）。WSL 侧读写 /mnt/c 是同一份文件，两边都能用。
-case " $DIRECTIONS " in *" w-l "*)
-  WORK=${NYCD_WIN_MATRIX:-/mnt/c/Users/DHL/.capy/work/nycd-194/matrix} ;;
-esac
+# 默认工作目录：l-l 用 mktemp -d；w-l 需要 Windows 主控端能读写的路径，放在 Windows 的
+# %TEMP% 下（从 cmd.exe 取，避免把用户名/旧任务路径写死在仓库里）。显式 --work 或
+# NYCD_E2E_WORK 优先，且不会被自动清理。
+if [ -z "$WORK" ]; then
+  AUTO_WORK=1
+  case " $DIRECTIONS " in *" w-l "*)
+    WIN_TEMP_WIN=$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -n 1)
+    if [ -n "$WIN_TEMP_WIN" ] && command -v wslpath >/dev/null 2>&1; then
+      WORK="$(wslpath -u "$WIN_TEMP_WIN")/nycdesk-matrix-$$"
+    else
+      WORK="$REPO/build/e2e/linux-host-matrix-$$"
+    fi ;;
+  *)
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/nycdesk-matrix-XXXXXX")" ;;
+  esac
+fi
 mkdir -p "$WORK"
 # cmd.exe 不能以 UNC 路径（\wsl.localhost\...）为当前目录，所以 Windows 侧的启动器放在
-# C: 上的一个固定目录里，调用时把当前目录切过去。
-WIN_TMP=${NYCD_WIN_TMP:-/mnt/c/Users/DHL/.capy/work/nycd-194/win-shell}
+# 工作目录下（w-l 默认在 Windows 盘上），调用时把当前目录切过去。
+WIN_TMP=${NYCD_WIN_TMP:-$WORK/win-shell}
 mkdir -p "$WIN_TMP"
 OUT="$WORK/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
@@ -81,9 +92,6 @@ verdict_of() {  # direction stage → 已记录的结论（没记录 = 未跑）
 }
 
 fatal() { say "FATAL: $*"; exit 1; }
-
-[ -x "$HOST_BIN" ] || fatal "缺 $HOST_BIN（先按 docs/linux-host.md §2 构建）"
-[ -x "$CLIENT_BIN" ] || fatal "缺 $CLIENT_BIN"
 
 # --- Xvfb ------------------------------------------------------------------
 # 只有我们一个 :99。先证明它真的被换掉了：起之前查 lock，起之后查 xdpyinfo 的尺寸。
@@ -519,6 +527,11 @@ run_direction() {  # $1 = l-l | w-l
     l-l) KIND=linux; GEO=1920x1080 ;;
     w-l) KIND=windows; GEO=1920x1080
          [ -x "$WIN_CLIENT" ] || { say "跳过 w-l：缺 $WIN_CLIENT"; record "$DIR" tls FAIL "缺 Windows 主控端二进制"; return; }
+         case "$WIN_TMP" in
+           /mnt/[a-z]/*) ;;
+           *) say "跳过 w-l：WIN_TMP=$WIN_TMP 不在 Windows 可访问的盘上（用 --work 指到 /mnt/c 或 /mnt/d）"
+              record "$DIR" tls FAIL "WIN_TMP 不在 Windows 盘"; return ;;
+         esac
          WIN_LAUNCHER="$WIN_TMP/win-client-$DIR.cmd"
          printf '@echo off\r\nset NYCDESK_ALLOW_INJECT=1\r\n"%s" %%*\r\n' \
            "$(wslpath -w "$WIN_CLIENT")" > "$WIN_LAUNCHER" ;;
@@ -549,7 +562,18 @@ run_direction() {  # $1 = l-l | w-l
   xvfb_stop
 }
 
-trap 'host_stop 2>/dev/null; xvfb_stop 2>/dev/null' EXIT
+cleanup() {
+  host_stop 2>/dev/null
+  xvfb_stop 2>/dev/null
+  [ -n "${DISPLAY_PID:-}" ] && kill "$DISPLAY_PID" 2>/dev/null
+  if [ "$AUTO_WORK" = 1 ] && [ "${KEEP_WORK_DIR:-0}" != 1 ]; then
+    rm -rf "$WORK"
+  fi
+}
+trap cleanup EXIT
+
+[ -x "$HOST_BIN" ] || fatal "缺 $HOST_BIN（先按 docs/linux-host.md §2 构建）"
+[ -x "$CLIENT_BIN" ] || fatal "缺 $CLIENT_BIN"
 
 for want in $DIRECTIONS; do
   run_direction "$want"
@@ -566,7 +590,11 @@ say "逐格证据："
 for row in "${RESULTS[@]}"; do
   say "  $row"
 done
-say "产物目录：$OUT"
+if [ "$AUTO_WORK" = 1 ] && [ "${KEEP_WORK_DIR:-0}" != 1 ]; then
+  say "产物目录：$OUT（临时目录，退出时清理；KEEP_WORK_DIR=1 可保留）"
+else
+  say "产物目录：$OUT"
+fi
 
 FAILS=0
 for row in "${RESULTS[@]}"; do

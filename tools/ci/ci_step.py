@@ -24,14 +24,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
+import io
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -193,6 +199,30 @@ def _to_wsl_path(path: Path) -> str:
     return text
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """超时后杀掉整棵进程树：只 kill 直接子进程会留下持有 stdout 写端的后代。"""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _run_command(command: list[str], log_path: Path, timeout_s: int, cwd: Path, extra_env: dict | None) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
@@ -203,7 +233,12 @@ def _run_command(command: list[str], log_path: Path, timeout_s: int, cwd: Path, 
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.update(extra_env or {})
     started = time.time()
+    deadline = time.monotonic() + max(1, timeout_s)
     code = 124
+    popen_kwargs: dict = {}
+    if os.name != "nt":
+        # 独立进程组：超时后 killpg 才能连后代一起收掉。
+        popen_kwargs["start_new_session"] = True
     with log_path.open("w", encoding="utf-8", errors="replace") as log:
         proc = subprocess.Popen(
             command,
@@ -216,18 +251,63 @@ def _run_command(command: list[str], log_path: Path, timeout_s: int, cwd: Path, 
             env=env,
             bufsize=1,
             cwd=str(cwd),
+            **popen_kwargs,
         )
         assert proc.stdout is not None
-        try:
-            for line in proc.stdout:
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                for line in proc.stdout:
+                    lines.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                lines.put(None)
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+        timed_out = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            try:
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                timed_out = True
+                break
+            if line is None:
+                break
+            log.write(line)
+            log.flush()
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        if not timed_out:
+            remaining = deadline - time.monotonic()
+            try:
+                code = proc.wait(timeout=max(0.0, remaining))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        if timed_out:
+            _kill_process_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            while True:
+                try:
+                    line = lines.get_nowait()
+                except queue.Empty:
+                    break
+                if line is None:
+                    break
                 log.write(line)
                 log.flush()
                 sys.stdout.write(line)
                 sys.stdout.flush()
-            code = proc.wait(timeout=max(1, timeout_s))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
             timeout_line = f"\nTIMEOUT step exceeded {timeout_s}s\n"
             log.write(timeout_line)
             log.flush()
@@ -236,6 +316,64 @@ def _run_command(command: list[str], log_path: Path, timeout_s: int, cwd: Path, 
         elapsed = time.time() - started
         log.write(f"\n# exit={code} elapsed={elapsed:.1f}s\n")
     return code
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return str(pid) in result.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+_CI_STEP_TIMEOUT_CHILD = (
+    "import subprocess, sys, time\n"
+    "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+    "print(f'grandchild={grand.pid}', flush=True)\n"
+    "time.sleep(8)\n"
+)
+
+
+def _selftest() -> tuple[list[dict], bool]:
+    """负向自测：子进程睡死且后代继承 stdout 时，超时必须真的杀掉整棵树。"""
+    detected: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="nycdesk-ci-step-") as tmp:
+        log_path = Path(tmp) / "timeout.log"
+        started = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = _run_command([sys.executable, "-c", _CI_STEP_TIMEOUT_CHILD], log_path, 2, Path(tmp), None)
+        elapsed = time.monotonic() - started
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        match = re.search(r"grandchild=(\d+)", text)
+        grandchild = int(match.group(1)) if match else 0
+        dead = False
+        if grandchild:
+            for _ in range(20):
+                if not _pid_alive(grandchild):
+                    dead = True
+                    break
+                time.sleep(0.1)
+        ok = code == 124 and "TIMEOUT" in text and elapsed < 7.0 and grandchild > 0 and dead
+        if ok:
+            detected.append(
+                {
+                    "fixture": "timeout_kills_process_tree",
+                    "detail": f"子进程与继承 stdout 的后代在 {elapsed:.1f}s 被超时杀掉（exit=124）",
+                }
+            )
+    return detected, ok
 
 
 def run_step(step: dict, platform: str, wsl: bool) -> dict:
@@ -833,7 +971,25 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--annotate", default="", metavar="JOB", help="把 job 的失败原因打成 ::error:: annotation（CI 用）"
     )
+    parser.add_argument("--selftest", action="store_true", help="超时杀进程树的负向自测")
+    parser.add_argument("--json", action="store_true", help="输出单行 JSON（selftest 用）")
     args = parser.parse_args(argv)
+    if args.selftest:
+        detected, ok = _selftest()
+        payload = {
+            "gate": "ci_step",
+            "selftest": True,
+            "detected": detected,
+            "expected": 1,
+            "all_detected": ok,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            for item in detected:
+                print(f"DETECTED {item['fixture']} ({item['detail']})")
+            print(f"ci_step selftest: {len(detected)}/1 DETECTED -> {'OK' if ok else 'MISS'}")
+        return 0 if ok else 1
     registry = load_registry()
     if args.list:
         return cmd_list(registry)
