@@ -4,40 +4,20 @@ package com.nycdesk.app
 
 import android.app.*
 import android.content.*
-import android.content.pm.*
-import android.content.res.*
-import android.graphics.*
-import android.graphics.drawable.*
-import android.media.*
-import android.media.projection.*
 import android.net.*
 import android.os.*
-import android.provider.*
-import android.text.*
 import android.util.Log
 import android.view.*
-import android.view.animation.*
-import android.view.inputmethod.*
 import android.widget.*
-import android.window.*
-import com.nycdesk.app.capture.*
-import com.nycdesk.app.clipboard.*
-import com.nycdesk.app.connect.*
 import com.nycdesk.app.crypto.*
-import com.nycdesk.app.files.*
-import com.nycdesk.app.input.*
-import com.nycdesk.app.media.*
 import com.nycdesk.app.net.*
-import com.nycdesk.app.net.host.*
 import com.nycdesk.app.protocol.*
 import com.nycdesk.app.session.*
 import com.nycdesk.app.view.*
 import java.io.*
-import java.net.*
 import java.util.*
 import java.util.concurrent.*
 import java.util.concurrent.atomic.*
-import kotlin.math.*
 
 /**
  * 解析端点：内置默认 < 本地 `filesDir/endpoint.json` < 用户填写（SharedPreferences）。

@@ -1,5 +1,6 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -18,7 +19,7 @@ import org.junit.Test
  */
 class LogBoxActionsTest {
 
-    private val activitySource: String by lazy { read("src/main/java/com/nycdesk/app/MainActivity.kt") }
+    private val activitySource: String by lazy { MainActivitySource.text }
 
     private val widgetsSource: String by lazy { read("src/main/java/com/nycdesk/app/view/UiWidgets.kt") }
 
@@ -35,9 +36,9 @@ class LogBoxActionsTest {
 
     @Test
     fun topBarNoLongerHasALogButton() {
-        assertTrue("buildTopBar 必须在，否则下面的断言在空文件上也会绿", activitySource.contains("private fun buildTopBar"))
+        assertTrue("buildTopBar 必须在，否则下面的断言在空文件上也会绿", activitySource.contains("fun MainActivity.buildTopBar"))
         assertEquals("顶栏不许再有日志按钮", 0, occurrences(activitySource, "ui.action(AppShell.LOG_TITLE)"))
-        assertTrue("整页日志本身要还在（只是入口换了地方）", activitySource.contains("private fun showLogPage"))
+        assertTrue("整页日志本身要还在（只是入口换了地方）", activitySource.contains("fun MainActivity.showLogPage"))
     }
 
     @Test
@@ -52,7 +53,7 @@ class LogBoxActionsTest {
             2,
             occurrences(activitySource, "logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT)"),
         )
-        assertTrue("清除按钮与整页清空必须走同一份实现", activitySource.contains("private fun clearConnectLog()"))
+        assertTrue("清除按钮与整页清空必须走同一份实现", activitySource.contains("fun MainActivity.clearConnectLog()"))
     }
 
     @Test
@@ -84,10 +85,10 @@ class LogBoxActionsTest {
     @Test
     fun theWholePageLogHasAnInPageCloseControl() {
         // 用户原话：「点击查看全部可以打开日志但是打开后无法关闭。」
-        val page = between(activitySource, "private fun buildLogPage", "private fun showLogPage")
+        val page = between(activitySource, "fun MainActivity.buildLogPage", "fun MainActivity.showLogPage")
         assertTrue("页内必须有一个关闭控件", page.contains("LogBoxActions.CLOSE_TEXT"))
         assertTrue("它点下去要真的走关闭这一条实现", page.contains("closeLogPage()"))
-        assertTrue("关闭实现必须存在", activitySource.contains("private fun closeLogPage()"))
+        assertTrue("关闭实现必须存在", activitySource.contains("fun MainActivity.closeLogPage()"))
         assertTrue("系统返回也必须落在同一个出口上", activitySource.contains("LogBoxActions.backClosesLogPage(isLogPageOpen())"))
         assertEquals("整页日志的正文仍要落字（不许为了加关闭把日志正文弄掉）", 1, occurrences(activitySource, "fullLogText.text = text"))
     }
