@@ -71,7 +71,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "a93e6a5cafaca8d7",
+          "digest": "e500e0008ec8a029",
           "value": [
             {
               "count": 3,
@@ -104,9 +104,9 @@
               "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪；§9.1 的对照表还要写清产品路径为什么刻意不传它"
             },
             {
-              "count": 2,
+              "count": 3,
               "path": "docs/linux-host.md",
-              "why": "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）"
+              "why": "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）；NYCD-358 起 §4 还写明安装脚本 fail-closed 的显式不认证出口与风险"
             },
             {
               "count": 1,
@@ -139,9 +139,9 @@
               "why": "部署冒烟只验通道能否建立；服务器刚起、还没有对端身份可配"
             },
             {
-              "count": 2,
+              "count": 9,
               "path": "tools/deploy/linux-host/install.sh",
-              "why": "安装脚本给出「无码自测」的示例命令行，是这条旗标的文档化出口"
+              "why": "NYCD-358：安装脚本改为 fail-closed，--allow-unauthenticated 是显式放行开关以及互斥/拒绝/告警/完成文案的统一出口，不再默认落到不认证"
             },
             {
               "count": 1,
@@ -219,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "NYCD-257：authgate 白名单登记两处『刻意不传 --allow-unauthenticated』的文档与结构护栏声明点；docs/controlled-mode.md count 2→3。仅补理由，不放宽任何门禁阈值"
+          "why": "NYCD-358：install.sh 改为认证 fail-closed（新增 --allow-unauthenticated 显式开关与提示文案，6~9 处声明）；docs/linux-host.md §4 补 fail-closed 说明（3 处）；同步 authgate 白名单 count"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",

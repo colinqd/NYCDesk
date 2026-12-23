@@ -404,8 +404,8 @@ why = "文档必须能写出这个旗标，否则运维不知道「默认拒绝�
 
 [[authgate.allow]]
 path = "docs/linux-host.md"
-count = 2
-why = "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）"
+count = 3
+why = "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）；NYCD-358 起 §4 还写明安装脚本 fail-closed 的显式不认证出口与风险"
 
 [[authgate.allow]]
 path = "native/win_media/tests/host_auth_test.cpp"
@@ -439,8 +439,8 @@ why = "部署冒烟只验通道能否建立；服务器刚起、还没有对端�
 
 [[authgate.allow]]
 path = "tools/deploy/linux-host/install.sh"
-count = 2
-why = "安装脚本给出「无码自测」的示例命令行，是这条旗标的文档化出口"
+count = 9
+why = "NYCD-358：安装脚本改为 fail-closed，--allow-unauthenticated 是显式放行开关以及互斥/拒绝/告警/完成文案的统一出口，不再默认落到不认证"
 
 [[authgate.allow]]
 path = "tools/hil/android_input_probe.ps1"
