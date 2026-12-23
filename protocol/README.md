@@ -206,11 +206,14 @@ CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份
 
 **语义**：
 * 移动 = 先 `MoveFileNoReplace`（不覆盖、原子）；`CrossDevice` 才退化为复制+删源，并在应答
-  `mode` 里如实写 `CopyDelete`。目标已存在 → `FILE_EXISTS`，两端都不动。
+  `mode` 里如实写 `CopyDelete`。目标已存在 → `FILE_EXISTS`，两端都不动。`mode` 在请求里没有
+  意义（宿主忽略），schema_rev 35 起不再是 required（请求可省略、缺省 `Rename`）；应答仍由
+  宿主填写实际路径。旧宿主（≤ 34）解码器仍要求该键，现有客户端过渡期继续写 `Rename`。
 * 删除 = **直接删**，应答 `permanent=true`；目录没给 `recursive` → `FILE_RECURSIVE_REQUIRED`，
   用户确认后才递归。根本身不可删/改名/移动。
 * 复制按条目落盘：任一条失败（无权限/被占用/磁盘满/冲突）不中止整批；`done.partial=true` +
-  `failures[]` 逐条原因。`Fail`/`Overwrite`/`Skip`/`Rename` 四种冲突策略；目录合并，
+  `failures[]` 逐条原因（schema_rev 35 起 `failures` 标 `allow_empty`：键恒在，空表 = 全成功，
+  不再是解码错误）。`Fail`/`Overwrite`/`Skip`/`Rename` 四种冲突策略；目录合并，
   文件按策略处理。**链接**：文件链接按目标内容复制（仅限根内）；**目录链接一律不跟随
   （含根内**——跟随会成环、也会把根外的整棵子树搬走），该条 `FILE_ACCESS_DENIED`；
   落点在浏览根外的链接（文件或目录）同样逐条拒绝。源本身是链接时按它指向的条目复制

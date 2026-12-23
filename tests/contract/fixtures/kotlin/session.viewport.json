@@ -22,6 +22,7 @@
     "device_px_width": 0,
     "device_px_height": 0
   },
+  "empty_valid": null,
   "missing": {
     "seq": 0,
     "left": 0,

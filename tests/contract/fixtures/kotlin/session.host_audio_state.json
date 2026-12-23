@@ -14,6 +14,7 @@
     "ok": false,
     "muted": false
   },
+  "empty_valid": null,
   "missing": {
     "seq": 0,
     "ok": false

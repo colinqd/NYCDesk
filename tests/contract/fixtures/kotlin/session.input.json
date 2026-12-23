@@ -36,6 +36,7 @@
     "kind": "MouseMove",
     "seq": 0
   },
+  "empty_valid": null,
   "missing": {
     "kind": "MouseMove"
   },

@@ -419,9 +419,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "86e5014965866131",
-          "value": 34,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "digest": "9f14025af0065b30",
+          "value": 35,
+          "why": "NYCD-362: schema_rev 35 — required/allow_empty 分层（file_copy_done.failures / clipboard.formats 允许空表）+ file_move.mode 改为请求可省略"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

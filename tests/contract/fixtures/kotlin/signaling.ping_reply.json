@@ -10,6 +10,7 @@
   "valid": {
     "nonce": 0
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "nonce"
 }

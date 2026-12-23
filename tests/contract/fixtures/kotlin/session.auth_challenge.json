@@ -14,6 +14,7 @@
     "salt": "AA==",
     "iterations": 0
   },
+  "empty_valid": null,
   "missing": {
     "method": "wire",
     "salt": "AA=="

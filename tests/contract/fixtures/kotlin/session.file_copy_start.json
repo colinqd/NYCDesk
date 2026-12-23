@@ -35,6 +35,7 @@
     "reply": false,
     "ok": false
   },
+  "empty_valid": null,
   "missing": {
     "copy_id": "wire",
     "sources": [

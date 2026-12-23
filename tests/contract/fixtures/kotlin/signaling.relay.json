@@ -10,6 +10,7 @@
   "valid": {
     "session_id": "wire"
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "session_id"
 }
