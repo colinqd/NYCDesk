@@ -384,5 +384,31 @@ class FileSenderTest {
         assertEquals(FileSender.State.Failed, sender.state)
         assertTrue(sender.failure is FileSendFailure.SourceBroken)
         assertTrue(transport.bulk.isEmpty())
+        // NYCD-360：源读失败也必须给对端一条 file_cancel，否则宿主接收器一直挂 Active
+        // 直到整条连接断开才 abandoned。
+        val cancel = transport.control.map { Json.parse(it) as Map<*, *> }.last()
+        assertEquals("t-1", cancel.str("transfer_id"))
+        assertTrue("必须带 reason：${transport.control.last()}", cancel.containsKey("reason"))
+    }
+
+    @Test
+    fun `源文件读抛异常时同样发 file_cancel`() {
+        val transport = TestFileTransport()
+        val sender = sender(transport)
+        val broken = object : FileSource {
+            override val name = "gone.bin"
+            override val size = 1000L
+            override fun read(offset: Long, want: Int): ByteArray =
+                throw java.io.IOException("Bad file descriptor")
+            override fun close() {}
+        }
+        assertTrue(sender.offer(broken, sha))
+        sender.onAccept(FileInbound.Accept("t-1", 0, 100_000))
+        sender.pump()
+        assertEquals(FileSender.State.Failed, sender.state)
+        assertTrue(sender.failure is FileSendFailure.SourceBroken)
+        val cancel = transport.control.map { Json.parse(it) as Map<*, *> }.last()
+        assertEquals("t-1", cancel.str("transfer_id"))
+        assertTrue("必须带 reason：${transport.control.last()}", cancel.containsKey("reason"))
     }
 }

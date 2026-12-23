@@ -263,6 +263,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -290,6 +291,9 @@ private const val FRAME_OFFER_DEADLINE_MS = 40L
 
 /** 松手后最多等这么久把 smooth_out 打出来（缺的段写 -1，便于区分「慢」与「没发生」）。 */
 private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
+
+/** 摘剪贴板轮询线程时最多等它退出多久：它每 200ms 一拍，interrupt 后立刻退出。 */
+private const val CLIPBOARD_POLLER_JOIN_MS = 500L
 
 /**
  * NYCDesk Android 主控端入口。
@@ -622,6 +626,17 @@ class MainActivity : Activity() {
     /** 剪贴板延迟渲染状态机（schema_rev 34）。一条会话一个，与 SessionClient 同寿。 */
     private var clipboard: ClipboardChannel? = null
     private var clipboardPoller: Thread? = null
+
+    /**
+     * 当前这条会话的独立文件通道（schema_rev 33）。
+     *
+     * 为什么必须存下来：每次收到 `file_channel` 公告都会新建一条 transport，旧的不 close
+     * 就留下活着的心跳线程与 socket；旧连接晚些断开时还会把已经切到新通道的 active
+     * 打回会话通道（F-07）。[fileChannelGeneration] 让旧公告的拨号线程/回调晚到时自动失效。
+     */
+    private val fileChannelLock = Any()
+    @Volatile private var fileChannelTransport: FileChannelTransport? = null
+    private val fileChannelGeneration = AtomicLong(0)
     // R-16 第 1 步：面板与全屏页的接线搬进 `files/`（FilePaneController / FileManagerPageController）。
     // 两个 lazy 是有意的：它们要用 `ui` 与 `pageHost`，而那两样在 onCreate 里才建。
     //
@@ -7735,6 +7750,7 @@ class MainActivity : Activity() {
      */
     private fun attachFileTransfer(client: SessionClient) {
         fileTransfer?.stop()
+        closeFileChannel()
         remoteBrowser = null
         fileManagerPage.onSessionEnded()
         // 传输先挂在会话内文件族上；文件通道的公告稍后才到（认证完成之后），
@@ -7766,6 +7782,8 @@ class MainActivity : Activity() {
                     "reason=${announce.reason}",
             )
             if (!announce.available || announce.port <= 0 || announce.token.isEmpty()) {
+                closeFileChannel()
+                switching.fallBackToSession()
                 runOnUiThread { filePane.renderFileChannel("文件通道不可用：" + announce.reason) }
             } else {
                 startFileChannel(client, announce, switching, controller)
@@ -7798,7 +7816,7 @@ class MainActivity : Activity() {
      * 所以这里没有"同步开关"—— 通知是自动的，内容传输永远由用户的粘贴动作触发。
      */
     private fun attachClipboard(client: SessionClient) {
-        clipboardPoller?.interrupt()
+        detachClipboard()
         val backend = AndroidClipboardBackend(this)
         val channel = ClipboardChannel(
             backend = backend,
@@ -7828,6 +7846,29 @@ class MainActivity : Activity() {
         poller.isDaemon = true
         clipboardPoller = poller
         poller.start()
+    }
+
+    /**
+     * 摘掉剪贴板通道：停轮询线程、摘系统监听器、清掉引用。
+     *
+     * 为什么必须显式做：`AndroidClipboardBackend` 在系统 `ClipboardManager` 上注册了监听器
+     * （持有 Activity），不摘就是每场会话泄漏一个；断线后 poller 不停还会每 200ms 空转并
+     * 往已关闭的 client 推通知（F-06）。
+     */
+    private fun detachClipboard() {
+        val poller = clipboardPoller
+        clipboardPoller = null
+        poller?.interrupt()
+        val channel = clipboard
+        clipboard = null
+        channel?.close()
+        if (poller != null && poller !== Thread.currentThread()) {
+            try {
+                poller.join(CLIPBOARD_POLLER_JOIN_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     /**
@@ -7905,7 +7946,12 @@ class MainActivity : Activity() {
             }
             return
         }
-        val transport = FileChannelTransport(
+        // 重复公告（宿主重发/重连换 token）：先关掉旧通道并退回会话通道，旧连接晚些断开时
+        // 不许把已经切到新通道的 active 打回会话通道（F-07）。
+        val generation = beginFileChannel()
+        switching.fallBackToSession()
+        lateinit var transport: FileChannelTransport
+        transport = FileChannelTransport(
             config = FileChannelTransport.Config(
                 host = dial.host,
                 port = announce.port,
@@ -7913,29 +7959,78 @@ class MainActivity : Activity() {
                 pinHex = pin,
             ),
             callbacks = FileChannelTransport.Callbacks(
-                onInbound = { message -> controller.onFileInbound(message) },
-                onTaskStatus = { status -> controller.onTaskStatus(status) },
+                onInbound = { message ->
+                    if (fileChannelGeneration.get() == generation) controller.onFileInbound(message)
+                },
+                onTaskStatus = { status ->
+                    if (fileChannelGeneration.get() == generation) controller.onTaskStatus(status)
+                },
                 onClosed = { reason ->
-                    switching.fallBackToSession()
-                    runOnUiThread {
-                        filePane.renderFileChannel("文件通道已断开（$reason），已退回会话通道")
+                    val current = synchronized(fileChannelLock) {
+                        if (fileChannelGeneration.get() != generation) {
+                            false
+                        } else {
+                            if (fileChannelTransport === transport) fileChannelTransport = null
+                            true
+                        }
+                    }
+                    if (current) {
+                        switching.fallBackToSession(transport)
+                        runOnUiThread {
+                            filePane.renderFileChannel("文件通道已断开（$reason），已退回会话通道")
+                        }
                     }
                 },
             ),
         )
+        synchronized(fileChannelLock) {
+            if (fileChannelGeneration.get() != generation) {
+                // 拨号前会话已结束/被更新的公告替换：不要挂上去。
+                transport.close()
+                return
+            }
+            fileChannelTransport = transport
+        }
         val thread = Thread({
             val ok = transport.connect()
             runOnUiThread {
+                val current = synchronized(fileChannelLock) {
+                    fileChannelGeneration.get() == generation && fileChannelTransport === transport
+                }
+                if (!current) {
+                    // 迟到的连接：已被更新的公告替换或会话已结束，关掉它，别覆盖新通道。
+                    transport.close()
+                    return@runOnUiThread
+                }
                 if (ok) {
                     switching.useFileChannel(transport)
                     filePane.renderFileChannel("文件通道已连接（文件不再占用画面链路）")
                 } else {
+                    fileChannelTransport = null
                     filePane.renderFileChannel("文件通道连不上（${transport.failure}），已退回会话通道")
                 }
             }
         }, "nycdesk-file-channel-connect")
         thread.isDaemon = true
         thread.start()
+    }
+
+    /** 换掉当前文件通道：递增代次并 close 旧的（旧回调/旧拨号线程据此失效）。 */
+    private fun beginFileChannel(): Long {
+        val old: FileChannelTransport?
+        val next: Long
+        synchronized(fileChannelLock) {
+            old = fileChannelTransport
+            fileChannelTransport = null
+            next = fileChannelGeneration.incrementAndGet()
+        }
+        old?.close()
+        return next
+    }
+
+    /** 会话结束/重建：关掉当前文件通道并让所有在途拨号失效。 */
+    private fun closeFileChannel() {
+        beginFileChannel()
     }
 
     /**
@@ -9797,6 +9892,8 @@ class MainActivity : Activity() {
         // 文件传输与会话同寿：断开时取消进行中的那份（对端据此删掉 .part），再停推进线程。
         fileTransfer?.stop()
         fileTransfer = null
+        closeFileChannel()
+        detachClipboard()
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
@@ -10527,6 +10624,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         releaseSessionWakeLock()
+        // 剪贴板监听器持有 Activity：无论是否 isFinishing 都要摘掉，否则旋转/重建就泄漏一个。
+        detachClipboard()
         // 先停止接收摄像头帧并让录像工作线程完成 MP4 封装，避免留下未完成的媒体文件。
         // 两块录制器都要收尾：Activity 没了录像线程还挂着的话，MP4 永远等不到发布。
         recorderHost.stopAll()

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "99a7fd42e28a67a1",
-          "value": 29579,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "515fc34a989ae369",
+          "value": 29660,
+          "why": "NYCD-365：批次 3 Android（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消缺陷）代码变更后刷新 dup 基线并重签锁"
         },
         "abs_headroom": {
-          "digest": "4a30a219a9d7663f",
-          "value": 449,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "1c6c0bb2c7ecdc3b",
+          "value": 272,
+          "why": "NYCD-365：批次 3 Android（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消缺陷）代码变更后刷新 dup 基线并重签锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "7ec45b8c00b2898b",
-          "value": 29130,
-          "why": "NYCD-360 合并 main（schema_rev 35）后刷新 dup 基线：重复率 1.477%，余量 447"
+          "digest": "1db8aca20ba25857",
+          "value": 29388,
+          "why": "NYCD-365：批次 3 Android（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消缺陷）代码变更后刷新 dup 基线并重签锁"
         },
         "files": {
           "digest": "e401f2bd399f3456",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "c8068ed51b4f5a83",
-          "value": "a132b1b2794b3112a650cd904902b5bd17762e43b39d268bf04e13d97673918c",
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "9c75f468083350c9",
+          "value": "4141648ad724e86d419c07ca605bc0265440f00ab0259db3e9447ee7396af592",
+          "why": "NYCD-365：批次 3 Android（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消缺陷）代码变更后刷新 dup 基线并重签锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "21e7d14cfe951e97",
-          "value": 1971901,
-          "why": "NYCD-360：恢复发送重置 Streaming 超时并补暂停超时用例，刷新 dup 基线（余量 449）"
+          "digest": "d51dd5cd7faee416",
+          "value": 1977323,
+          "why": "NYCD-365：批次 3 Android（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消缺陷）代码变更后刷新 dup 基线并重签锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -104,6 +104,17 @@ class FileTransferController(
     private var stopped = true
     private var worker: Thread? = null
 
+    /**
+     * 叫醒推进线程用的监视器（**不用 Thread.interrupt**）。
+     *
+     * 为什么：推进线程会在 `ContentFileSource.read` 里做 `FileChannel.read`，而 NIO 的
+     * 可中断通道一旦被 interrupt 就会抛 `ClosedByInterruptException` **并关闭 fd** ——
+     * 真机上表现为传到大半突然 SourceBroken（NYCD-360 在 ~4.5MB 处复现）。
+     * 用 wait/notify 叫醒只打断空闲等待，不碰正在读盘的线程。
+     */
+    private val wakeLock = Object()
+    private var wakeRequested = false
+
     private val offers = mutableListOf<IncomingOffer>()
 
     /** 已发出 file_get、还没等到那条 file_offer 的下载目标（把 offer 认领成"我点的那份"）。 */
@@ -130,7 +141,8 @@ class FileTransferController(
     /** 收工：取消进行中的传输（对端据此删掉 .part），停线程，关源。 */
     fun stop() {
         stopped = true
-        worker?.interrupt()
+        wake()
+        val thread = worker
         worker = null
         synchronized(lock) {
             if (sender.active) sender.cancel("client closed")
@@ -140,6 +152,13 @@ class FileTransferController(
             pendingSource = null
         }
         publish()
+        if (thread != null && thread !== Thread.currentThread()) {
+            try {
+                thread.join(STOP_JOIN_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     /**
@@ -456,17 +475,30 @@ class FileTransferController(
             val busy = synchronized(lock) {
                 sender.active || pendingSource != null || hashing || receiver.active
             }
-            try {
-                Thread.sleep(if (busy) IDLE_SLEEP_MS else DEEP_IDLE_MS)
-            } catch (_: InterruptedException) {
-                if (stopped) return
-            }
+            idleSleep(if (busy) IDLE_SLEEP_MS else DEEP_IDLE_MS)
         }
     }
 
     /** 叫醒推进线程：新请求、入站消息、取消都要立刻生效，不该等空闲轮询周期。 */
     private fun wake() {
-        worker?.interrupt()
+        synchronized(wakeLock) {
+            wakeRequested = true
+            wakeLock.notifyAll()
+        }
+    }
+
+    /** 空闲等待：被 [wake] 提前叫醒；不响应 interrupt（见 [wakeLock] 的说明）。 */
+    private fun idleSleep(ms: Long) {
+        synchronized(wakeLock) {
+            if (!wakeRequested && !stopped) {
+                try {
+                    wakeLock.wait(ms)
+                } catch (_: InterruptedException) {
+                    // 吞掉中断：FileChannel 读盘期间被 interrupt 会关掉 fd。
+                }
+            }
+            wakeRequested = false
+        }
     }
 
     /** 算校验值 → 发 offer。返回 true = 这一拍往前走了。 */
@@ -680,6 +712,9 @@ class FileTransferController(
 
         /** 没有传输在跑时的轮询周期：醒着只为接住下一次 send() 的叫醒。 */
         const val DEEP_IDLE_MS: Long = 100L
+
+        /** stop() 等推进线程退出的上限：它每拍最多读 512 KB，正常几十毫秒就退出。 */
+        const val STOP_JOIN_MS: Long = 1_000L
 
         /** 进度推送的最小间隔（阶段变化不受它限制）。 */
         const val PUBLISH_INTERVAL_MS: Long = 150L

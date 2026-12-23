@@ -34,6 +34,9 @@ object ClipboardMsg {
     /** 图片上限（PNG/DIB 原始编码字节，与 native `kClipboardMaxImageBytes` 同值）。 */
     const val MAX_IMAGE_BYTES: Int = 8 * 1024 * 1024
 
+    /** 文件剪贴板最多几条路径（与 native `kClipboardMaxFiles` 同值）。 */
+    const val MAX_FILES: Int = 16
+
     /** 剪贴板里有什么。零值 [Text] 是最常见也最安全的一侧。 */
     enum class Format(val wire: String) {
         TEXT("Text"),
