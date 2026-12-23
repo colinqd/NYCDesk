@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "413f6d9abe6a0a5d",
-          "value": 29933,
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "b8d1e3869b04d6ce",
+          "value": 30018,
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "abs_headroom": {
-          "digest": "a3513549948fbfec",
-          "value": 1503,
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "40fb7164e459a388",
+          "value": 993,
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "312e587b9c29a559",
-          "value": 28430,
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "dd6321a617d9c464",
+          "value": 29025,
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "files": {
-          "digest": "67b75961400e5322",
-          "value": 1397,
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "93f9c262828299ee",
+          "value": 1413,
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bc6f532787afb324",
-          "value": "2775412f925ffe167dcf327dccf4809975b8eaf6f2ab4164cfd94e39d3f8c8dc",
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "cb5298bcf9aa13ee",
+          "value": "0d59865089465e6f64a381a9db151f8daccb26fbf6aa559029dfd0fad5eb67ab",
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "11e9a2aa8995567c",
-          "value": 1995542,
-          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
+          "digest": "73c44f9dc99a89ea",
+          "value": 2001171,
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -71,7 +71,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "e500e0008ec8a029",
+          "digest": "f90abb021e396429",
           "value": [
             {
               "count": 3,
@@ -94,9 +94,14 @@
               "why": "配置结构体与注释里必须有这个开关的定义，它是被审计的那个唯一入口"
             },
             {
-              "count": 2,
+              "count": 1,
               "path": "native/common/src/session/host_runner.cpp",
-              "why": "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
+              "why": "宿主侧打 auth mode 审计行的现场（NYCD-372 起读取开关与缺码 refused 在 host_session_acquire.cpp）"
+            },
+            {
+              "count": 1,
+              "path": "native/common/src/session/host_session_acquire.cpp",
+              "why": "宿主启动闸门读取开关并打缺码 refused 的现场（NYCD-372 从 host_runner.cpp 拆出）"
             },
             {
               "count": 3,
@@ -219,19 +224,24 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "authgate.evidence": {
-          "digest": "0c6d3744f14d2f01",
+          "digest": "a005f66445097ea9",
           "value": [
             {
               "count": 2,
               "must_contain": [
                 "auth mode=srp",
-                "auth mode=unauthenticated",
-                "auth mode=refused"
+                "auth mode=unauthenticated"
               ],
               "path": "native/common/src/session/host_runner.cpp"
+            },
+            {
+              "must_contain": [
+                "auth mode=refused"
+              ],
+              "path": "native/common/src/session/host_session_acquire.cpp"
             },
             {
               "must_contain": [
@@ -278,7 +288,7 @@
               "path": "native/ffi/nycdesk_ffi.cpp"
             }
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "authgate.exclude_globs": {
           "digest": "552725fb196d340a",
