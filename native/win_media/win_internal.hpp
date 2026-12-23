@@ -281,7 +281,9 @@ Status ResolveCaptureTarget(const CaptureRequest& request, MonitorRecord* target
 // Init 的**更前面半步**也与 ResolveCaptureTarget 一样是逐字重复：提 DPI 感知 → 解析目标。
 // 顺序是契约（DPI 感知必须先于任何一次显示器枚举，否则 150% 缩放下 origin 会算成逻辑坐标），
 // 所以它跟上面那条一起收成一处；各后端只保留自己的 Shutdown 与建表面。
-Status BeginCaptureInit(const CaptureRequest& request, MonitorRecord* target);
+Status BeginCaptureInit(const CaptureRequest& request, MonitorRecord* target,
+                        std::uint32_t* display_id, std::int32_t* origin_x,
+                        std::int32_t* origin_y);
 
 // 只取纯数据视图（CaptureBackend::EnumerateDisplays 的返回值）。
 std::vector<DisplayInfo> ToDisplayInfos(const std::vector<MonitorRecord>& monitors);

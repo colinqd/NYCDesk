@@ -69,8 +69,6 @@ constexpr ULONGLONG kForcePublishMs = 2000;
 constexpr ULONGLONG kKeepAliveMs = 60000;
 // 「退回壁纸屏」的亮度判据：密码框那一屏与壁纸屏的整屏平均亮度差远超这个值。
 constexpr double kStageLumaDelta = 8.0;
-constexpr DWORD kDesktopCheckEvery = 8;
-constexpr DWORD kLockCheckEvery = 16;
 constexpr ULONGLONG kBindTimeoutMs = 6000;
 
 struct Share {
@@ -706,7 +704,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 每拍写一次助手心跳：宿主判「助手没了」之前会先看它是否还在跳（见 DecideHelperLiveness）。
     share.header->helper_heartbeat_ms = now;
     if (!announced_ready && now - started_ms > kBindTimeoutMs) {
-      // 8 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
+      // 6 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
       // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。
       LogHelper(options.session_id, "等待锁屏态超时（会话未锁定或输入桌面读不到），退出");
       break;

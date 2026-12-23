@@ -194,17 +194,11 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
   // 返回，连接级 sink 析构 → `~SystemLockScreenHost` → SetEvent(stop) → 助手退出。
   // 共享改由宿主显式 StopLockScreen 收掉；宿主崩溃时由助手自己的宿主心跳超时兜底
   // （`宿主心跳消失，退出`），所以「没人读的采集进程活到解锁」那条事故仍然有防线。
+  // 现在 `SystemInputSink::Shutdown()` 是空实现（inject_win.cpp）：连接结束不再动共享，
+  // 这里也不再包一层 SinkShutdown —— 那层调用已经是 no-op，留着只会让读者以为连接还在收尾。
   RequestHandler::Sink* inner = AcquireProcessSink(session_id);
   SessionGuardSink sink(inner, CurrentProcessSession() == session_id,
                         CurrentProcessSession(), session_id);
-  struct SinkShutdown {
-    RequestHandler::Sink* sink;
-    ~SinkShutdown() {
-      if (sink != nullptr) {
-        sink->Shutdown();
-      }
-    }
-  } sink_shutdown{&sink};
   RequestHandler handler(&sink, key);
   while (!StopRequested()) {
     std::vector<std::uint8_t> frame;

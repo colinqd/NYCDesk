@@ -27,6 +27,29 @@ namespace nycdesk {
 namespace unlock {
 namespace detail {
 
+// COM 指针的最小 RAII：MinGW 与 MSVC 都能编，不引入 WRL。
+// 为什么放这里：desktop_dup_win 与 session_lock_win 各写过一份逐字相同的模板，
+// 改一处漏一处就会在另一条路径上漏 Release（COM 泄漏）。
+template <typename T>
+struct ComPtr {
+  T* value{nullptr};
+  ~ComPtr() {
+    if (value != nullptr) {
+      value->Release();
+    }
+  }
+  ComPtr() = default;
+  ComPtr(const ComPtr&) = delete;
+  ComPtr& operator=(const ComPtr&) = delete;
+  T** out() { return &value; }
+  void Reset() {
+    if (value != nullptr) {
+      value->Release();
+      value = nullptr;
+    }
+  }
+};
+
 // 严格 UTF-8 → UTF-16：非法字节返回 false，**不猜、不截断**。
 //
 // helper_win 的口令注入与 lock_screen_host 的文本注入各写过一遍同一段「两次

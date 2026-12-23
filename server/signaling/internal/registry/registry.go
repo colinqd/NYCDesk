@@ -72,6 +72,9 @@ type RegisterRequest struct {
 	// 不随 TTL 过期、不因一次 lookup 被消费，只有该设备换码或离线才失效。
 	// 格式校验放在 Register 里（而不是让调用方各自判断），保证「什么算合法码」只有一处。
 	PairCode PairCode
+	// RemoteAddr 是**服务器观测到的**连接来源地址（与 LookupRequest.RemoteAddr 同口径），
+	// 只用于注册限流。空值落在一个共享桶里，不豁免。
+	RemoteAddr string
 }
 
 // RegisterReply 注册结果。
@@ -134,7 +137,20 @@ type Options struct {
 	Now              func() time.Time
 	HeartbeatTimeout time.Duration
 	MaxDevices       int
-	MaxFailPerIP     int
+	// MaxRegisterPerIP / MaxRegisterGlobal / RegisterWindow 是注册接口的限流参数。
+	// 匿名注册是公开面：不限流就能用随机 device_id 把持久 TOFU 库（4096 条）写满，
+	// 之后所有新设备注册都得到 INTERNAL，只能人工 reset（S-02）。
+	MaxRegisterPerIP  int
+	MaxRegisterGlobal int
+	RegisterWindow    time.Duration
+	// MaxSessions / MaxSessionsPerDevice / MaxCandidatesPerSession / SessionTTL 是
+	// 会话表的上界与回收参数。没有它们时，一条匿名连接反复 connect 新 session_id
+	// 就能让 sessions/candidates 无界增长（S-03）。
+	MaxSessions             int
+	MaxSessionsPerDevice    int
+	MaxCandidatesPerSession int
+	SessionTTL              time.Duration
+	MaxFailPerIP            int
 	// DisableFailLimit 关闭单来源失败限流（0 次上限；联调/现场排障用）。
 	// 关掉之后同一个来源可以无限次试 6 位码：单线程几分钟就能扫完一整个码空间。
 	DisableFailLimit bool
@@ -233,6 +249,15 @@ const (
 	// 「有多少台机器在试配对码」，不会超过设备数；武装到万级已经是全网规模的 10 倍，
 	// 再多就是换址洪泛，应该淘汰而不是继续吃内存。
 	defaultMaxFailPerIPEntries = defaultMaxDevices
+
+	defaultMaxRegisterPerIP  = 10
+	defaultMaxRegisterGlobal = 60
+	defaultRegisterWindow    = time.Minute
+
+	defaultMaxSessions             = 4096
+	defaultMaxSessionsPerDevice    = 64
+	defaultMaxCandidatesPerSession = 32
+	defaultSessionTTL              = 5 * time.Minute
 )
 
 type deviceState struct {
@@ -254,6 +279,11 @@ type sessionState struct {
 	// "新一次授权"与"旧的同一次授权"。
 	relayGen int64
 	created  time.Time
+	// updated 是会话最近一次活动（connect/candidate/punch/relay/连接摘除）的时刻。
+	// 没有任何连接挂着的会话在 SessionTTL 之后由 Sweep 回收；不立即删是为了让
+	// 同一 session_id 的重连沿用 relayGen 单调序列（删了会让新会话从 1 重新计数，
+	// 被中继按旧代数拒成 superseded）。
+	updated time.Time
 	// peers 是会话内可接收转推的连接（请求方 + 目标设备连接）。
 	peers map[string]Peer
 	// punch 按连接 ID 记这一端最近一次上报的 UDP 打洞端点（schema_rev 23）。
@@ -272,13 +302,20 @@ type sessionState struct {
 type registry struct {
 	opts Options
 
-	mu        sync.Mutex
-	devices   map[DeviceID]*deviceState
-	codes     map[PairCode]DeviceID
-	sessions  map[SessionID]*sessionState
-	peers     map[string]Peer
-	limiter   *ipLimiter
-	codeGuard *codeAttemptGuard
+	mu sync.Mutex
+	// registerMu 串行化 register 的「内存预检 → 持久 TOFU 落盘 → 内存提交」。
+	// 大锁内不做 IO 的纪律不变；没有这把锁，两个并发注册可能在预检与提交之间
+	// 改变设备表/码表，让被拒的注册已经落盘（S-02）。
+	registerMu sync.Mutex
+	devices    map[DeviceID]*deviceState
+	codes      map[PairCode]DeviceID
+	sessions   map[SessionID]*sessionState
+	peers      map[string]Peer
+	limiter    *ipLimiter
+	codeGuard  *codeAttemptGuard
+	// registerLimiter 按来源限流注册尝试；registerGlobal 是全站桶（键固定为空串）。
+	registerLimiter *ipLimiter
+	registerGlobal  *ipLimiter
 	// relayIssuer 为 nil 表示本服务器不提供中继（Options.Relay 未配置）。
 	// 只在 New 里建一次：每签一张票都 New 一次就等于每次重算同一把密钥。
 	relayIssuer *relaytoken.Issuer
@@ -309,6 +346,27 @@ func New(opts Options) (Registry, error) {
 	if opts.MaxFailPerIPEntries <= 0 {
 		opts.MaxFailPerIPEntries = defaultMaxFailPerIPEntries
 	}
+	if opts.MaxRegisterPerIP <= 0 {
+		opts.MaxRegisterPerIP = defaultMaxRegisterPerIP
+	}
+	if opts.MaxRegisterGlobal <= 0 {
+		opts.MaxRegisterGlobal = defaultMaxRegisterGlobal
+	}
+	if opts.RegisterWindow <= 0 {
+		opts.RegisterWindow = defaultRegisterWindow
+	}
+	if opts.MaxSessions <= 0 {
+		opts.MaxSessions = defaultMaxSessions
+	}
+	if opts.MaxSessionsPerDevice <= 0 {
+		opts.MaxSessionsPerDevice = defaultMaxSessionsPerDevice
+	}
+	if opts.MaxCandidatesPerSession <= 0 {
+		opts.MaxCandidatesPerSession = defaultMaxCandidatesPerSession
+	}
+	if opts.SessionTTL <= 0 {
+		opts.SessionTTL = defaultSessionTTL
+	}
 
 	// 中继配置要么完整、要么完全不给：Addr 与 Port 少一个、密钥缺失或过短，
 	// 都在启动期拒绝。半开的后果是"签出一张永远验不过的票"，而客户端只会看到
@@ -327,14 +385,16 @@ func New(opts Options) (Registry, error) {
 	}
 
 	return &registry{
-		opts:        opts,
-		devices:     make(map[DeviceID]*deviceState),
-		codes:       make(map[PairCode]DeviceID),
-		sessions:    make(map[SessionID]*sessionState),
-		peers:       make(map[string]Peer),
-		limiter:     newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
-		codeGuard:   newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
-		relayIssuer: issuer,
+		opts:            opts,
+		devices:         make(map[DeviceID]*deviceState),
+		codes:           make(map[PairCode]DeviceID),
+		sessions:        make(map[SessionID]*sessionState),
+		peers:           make(map[string]Peer),
+		limiter:         newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
+		codeGuard:       newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
+		registerLimiter: newIPLimiter(opts.MaxRegisterPerIP, opts.RegisterWindow, opts.MaxFailPerIPEntries),
+		registerGlobal:  newIPLimiter(opts.MaxRegisterGlobal, opts.RegisterWindow, 1),
+		relayIssuer:     issuer,
 	}, nil
 }
 
@@ -356,10 +416,28 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		return RegisterReply{}, newError(protocol.ErrorAuthFailed, "device_id 不能为空")
 	}
 
-	// 配对码必填（schema_rev 19：服务端不再生成任何码）—— 校验放在**最前面**，
-	// 尤其要在 bindIdentity 之前：被拒的注册不该在 TOFU 库里留下一条身份绑定，
-	// 那是磁盘上的持久副作用（用户会因为一次从未成功的注册看到 IDENTITY_CHANGED）。
-	// 也不建立任何内存记录：不留半条注册、不占码表。
+	// 注册限流：在任何持久化/内存副作用之前。匿名注册是公开面，不限流就能用随机
+	// device_id 把持久 TOFU 库（4096 条）写满，之后所有新设备注册都 INTERNAL。
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return RegisterReply{}, newError(protocol.ErrorInternal, "registry 已关闭")
+	}
+	now := r.opts.Now()
+	if allowed, retryAfter := r.registerLimiter.hit(req.RemoteAddr, now); !allowed {
+		return RegisterReply{}, rateLimitedError(
+			fmt.Sprintf("注册尝试次数过多（%d 次 / %s）", r.opts.MaxRegisterPerIP, r.opts.RegisterWindow), retryAfter)
+	}
+	if allowed, retryAfter := r.registerGlobal.hit("", now); !allowed {
+		return RegisterReply{}, rateLimitedError(
+			fmt.Sprintf("全站注册尝试次数过多（%d 次 / %s）", r.opts.MaxRegisterGlobal, r.opts.RegisterWindow), retryAfter)
+	}
+
+	// 配对码必填（schema_rev 19：服务端不再生成任何码）—— 校验放在落盘与内存记录之前：
+	// 被拒的注册不该在 TOFU 库里留下一条身份绑定，那是磁盘上的持久副作用（用户会因为
+	// 一次从未成功的注册看到 IDENTITY_CHANGED）。也不建立任何内存记录：不留半条注册、
+	// 不占码表。
 	//
 	// 规范化也必须在 bindIdentity 之前：带空格/连字符/小写的输入落到「格式不合法」时
 	// 同样不能留下身份绑定（" " 这种输入非空但规范化后为空，走的正是这条）。
@@ -373,8 +451,35 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			"自设配对码格式不合法（需要 %s）", pairCodeFormatHint)
 	}
 
-	// 持久 TOFU 先于内存记录：被拒的注册不能撤掉既有设备的配对码（下面重复注册会撤旧码）。
-	// 它自己带锁且做文件 IO，所以在大锁之外，见 identity.go 的说明。
+	// 串行化 register：内存预检 → 持久 TOFU 落盘 → 内存提交。
+	// 预检与提交之间不能有别的 register 改变设备表/码表，否则被拒的注册可能已经落盘。
+	r.registerMu.Lock()
+	defer r.registerMu.Unlock()
+
+	// 预检（纯内存）：设备表满 / 码被另一台在线设备占用都在落盘之前判定。
+	// 被拒的注册不能留下磁盘上的身份绑定（S-02）。
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return RegisterReply{}, newError(protocol.ErrorInternal, "registry 已关闭")
+	}
+	if _, exists := r.devices[req.DeviceID]; !exists && len(r.devices) >= r.opts.MaxDevices {
+		r.mu.Unlock()
+		return RegisterReply{}, newError(protocol.ErrorInternal, "设备表已满（上限 %d）", r.opts.MaxDevices)
+	}
+	// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
+	// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
+	// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
+	// 而不是「码在不在表里」。
+	if owner, taken := r.codes[code]; taken && owner != req.DeviceID {
+		r.mu.Unlock()
+		return RegisterReply{}, newError(protocol.ErrorPairCodeTaken,
+			"配对码 %s 已被另一台在线被控端占用", code)
+	}
+	r.mu.Unlock()
+
+	// 持久 TOFU 在内存预检通过之后才落盘：被拒的注册（设备表满 / 码被占）不能留下
+	// 磁盘上的身份绑定。它自己带锁且做文件 IO，所以在大锁之外，见 identity.go 的说明。
 	if err := r.bindIdentity(string(req.DeviceID), req.PubKey); err != nil {
 		return RegisterReply{}, err
 	}
@@ -384,16 +489,12 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 	if r.closed {
 		return RegisterReply{}, newError(protocol.ErrorInternal, "registry 已关闭")
 	}
-	now := r.opts.Now()
-
+	now = r.opts.Now()
+	// 复核：registerMu 串行化了 register，Sweep/Lookup 只会删记录（释放容量），
+	// Close 也会先拿 registerMu，所以预检结论在这里必然仍然成立。
 	if _, exists := r.devices[req.DeviceID]; !exists && len(r.devices) >= r.opts.MaxDevices {
 		return RegisterReply{}, newError(protocol.ErrorInternal, "设备表已满（上限 %d）", r.opts.MaxDevices)
 	}
-
-	// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
-	// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
-	// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
-	// 而不是「码在不在表里」。
 	if owner, taken := r.codes[code]; taken && owner != req.DeviceID {
 		return RegisterReply{}, newError(protocol.ErrorPairCodeTaken,
 			"配对码 %s 已被另一台在线被控端占用", code)
@@ -597,6 +698,8 @@ func (r *registry) Sweep(ctx context.Context) int {
 	// 会让节流表变成内存放大面——它恰恰是攻击者最容易触发的路径。
 	_ = r.codeGuard.sweep(now)
 	_ = r.limiter.sweep(now)
+	_ = r.registerLimiter.sweep(now)
+	_ = r.registerGlobal.sweep(now)
 	r.mu.Unlock()
 	// peer_lost 在解锁之后送（锁内不做 IO）；被清掉的设备的那条连接同样算"它走了"。
 	r.deliverLosses(losses)
@@ -604,6 +707,10 @@ func (r *registry) Sweep(ctx context.Context) int {
 }
 
 func (r *registry) Close() error {
+	// 先拿 registerMu：等在飞的 register 走完「预检 → 落盘 → 提交」，再置 closed。
+	// 否则 Close 可能插在 bindIdentity 与提交之间，留下一条没有内存记录的持久绑定。
+	r.registerMu.Lock()
+	defer r.registerMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true

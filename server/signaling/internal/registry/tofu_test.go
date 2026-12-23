@@ -144,6 +144,14 @@ func TestRegisterSameKeyIsMatched(t *testing.T) {
 	}
 }
 
+// mustRegister 注册并断言成功：多个用例共用的前置，避免每处重复同一段断言。
+func (f *tofuFixture) mustRegister(t *testing.T, id DeviceID, pubKey []byte) {
+	t.Helper()
+	if _, err := f.register(t, id, pubKey); err != nil {
+		t.Fatalf("注册 %s 失败：%v", id, err)
+	}
+}
+
 // 3) 不一致拒绝：错误码必须是一等错误码 IDENTITY_CHANGED，且旧记录与旧配对码原样保留。
 //
 // 为什么连配对码一起断言：如果实现把身份检查放在"撤销旧码/覆盖记录"之后，

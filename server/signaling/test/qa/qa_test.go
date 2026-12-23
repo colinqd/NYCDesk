@@ -277,7 +277,8 @@ func TestConcurrentLookupSameCodeAllSucceed(t *testing.T) {
 }
 
 func TestConcurrentRegisterEachDeviceOwnCode(t *testing.T) {
-	reg := newRegistry(t, registry.Options{})
+	// 本用例验的是并发注册各归各位，不是注册限流：把限流阈值抬高以隔离变量。
+	reg := newRegistry(t, registry.Options{MaxRegisterPerIP: 1000, MaxRegisterGlobal: 1000})
 
 	const workers = 100
 	var wg sync.WaitGroup

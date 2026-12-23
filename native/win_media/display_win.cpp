@@ -120,9 +120,18 @@ std::vector<MonitorRecord> EnumerateMonitors() {
   return monitors;
 }
 
-Status BeginCaptureInit(const CaptureRequest& request, MonitorRecord* target) {
+Status BeginCaptureInit(const CaptureRequest& request, MonitorRecord* target,
+                        std::uint32_t* display_id, std::int32_t* origin_x,
+                        std::int32_t* origin_y) {
   EnsureDpiAwareness();
-  return ResolveCaptureTarget(request, target);
+  const Status status = ResolveCaptureTarget(request, target);
+  if (!IsOk(status)) {
+    return status;
+  }
+  *display_id = target->info.id;
+  *origin_x = target->rect.left;
+  *origin_y = target->rect.top;
+  return Status::Ok;
 }
 
 Status ResolveCaptureTarget(const CaptureRequest& request, MonitorRecord* target) {

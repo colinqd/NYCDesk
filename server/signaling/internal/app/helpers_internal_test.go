@@ -192,6 +192,30 @@ func (c *failingConn) WriteMessage([]byte) error {
 
 func (c *failingConn) Close() error { return nil }
 
+// deadlineRecordingConn 记录 SetWriteDeadline 的调用（S-05：写方向必须有超时）。
+type deadlineRecordingConn struct {
+	failingConn
+	deadline time.Time
+}
+
+func (c *deadlineRecordingConn) SetWriteDeadline(at time.Time) error {
+	c.deadline = at
+	return nil
+}
+
+func TestSendSetsWriteDeadline(t *testing.T) {
+	conn := &deadlineRecordingConn{}
+	before := time.Now()
+	send(conn, protocol.MsgSignalingError, protocol.SignalingError{Code: string(protocol.ErrorInternal)},
+		log.New(io.Discard, "", 0))
+	if conn.deadline.IsZero() {
+		t.Fatal("send 必须在写之前设置写 deadline（慢读对端不能卡死发送方）")
+	}
+	if conn.deadline.Before(before.Add(writeTimeout-time.Second)) || conn.deadline.After(time.Now().Add(writeTimeout+time.Second)) {
+		t.Fatalf("写 deadline 不在预期窗口：%v", conn.deadline)
+	}
+}
+
 func TestSendLogsWriteFailure(t *testing.T) {
 	var logs bytes.Buffer
 	conn := &failingConn{}

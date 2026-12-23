@@ -251,6 +251,13 @@ func TestMainRefusesPendingUpgrade(t *testing.T) {
 	}
 }
 
+// S-09：--allow-downgrade 是假开关，已删除；再传它必须按未知参数拒绝（退出码 2）。
+func TestMainRejectsRemovedAllowDowngradeFlag(t *testing.T) {
+	if code := Main("nycdesk-upgrade", []string{"--check", "--allow-downgrade"}); code != ExitUsage {
+		t.Fatalf("--allow-downgrade 已删除，应返回用法错 %d，实际 %d", ExitUsage, code)
+	}
+}
+
 // 终态 journal（上次成功）不该挡住新的检查。
 func TestMainIgnoresHealthyJournal(t *testing.T) {
 	install := t.TempDir()

@@ -1490,7 +1490,7 @@ reason = { type = "enum:ViewportReason", required = true, doc = "为什么是这
 id = 101
 direction = "client_to_server"
 encoding = "json"
-doc = "REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）"
+doc = "REGISTER：设备向信令服务器注册（配对码由设备自设，服务端不回传）"
 
 [signaling.register.fields]
 device_id = { type = "string", required = true, doc = "设备稳定标识" }
@@ -1530,7 +1530,7 @@ session_pin = { type = "string", doc = "会话通道证书 SPKI pin（64 hex）�
 id = 102
 direction = "client_to_server"
 encoding = "json"
-doc = "LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）"
+doc = "LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）"
 
 [signaling.lookup.fields]
 code = { type = "string", required = true, doc = "配对码（6–64 个码点、字符不限；规范化后逐字符比较）" }
@@ -1540,7 +1540,7 @@ requester_addr = { type = "string", doc = "请求方地址，用于限流与审�
 id = 103
 direction = "both"
 encoding = "json"
-doc = "CONNECT：请求在两端之间建立会话（服务器分配 session_id）"
+doc = "CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）"
 
 [signaling.connect.fields]
 session_id = { type = "string", required = true, doc = "会话标识" }
@@ -1594,7 +1594,7 @@ expires_at_ms = { type = "u64", doc = "过期时间（Unix 毫秒；服务器填
 id = 106
 direction = "both"
 encoding = "json"
-doc = "PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）"
+doc = "PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）"
 
 [signaling.ping.fields]
 nonce = { type = "u64", required = true, doc = "回显用随机数" }

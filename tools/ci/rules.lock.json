@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9e6d62ab18388726",
-          "value": 29852,
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "413f6d9abe6a0a5d",
+          "value": 29933,
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "5658b88806a236b6",
-          "value": 422,
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "a3513549948fbfec",
+          "value": 1503,
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0a2467ae5d22b641",
-          "value": 29430,
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "312e587b9c29a559",
+          "value": 28430,
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "files": {
-          "digest": "b41f1aff4d998f2e",
-          "value": 1398,
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "67b75961400e5322",
+          "value": 1397,
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5d9fdf1d06c96182",
-          "value": "c7396c8558ae5dd731734b98e2db243099464a58cc15418a07c08bed320c321a",
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "bc6f532787afb324",
+          "value": "2775412f925ffe167dcf327dccf4809975b8eaf6f2ab4164cfd94e39d3f8c8dc",
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "dbe955db7163d12f",
-          "value": 1990127,
-          "why": "NYCD-370 批次5 测试缺口：新增反例用例后刷新 dup 棘轮基线（dup 29741→29430，headroom 137→422，input_digest 随代码变更；阈值未改）"
+          "digest": "11e9a2aa8995567c",
+          "value": 1995542,
+          "why": "NYCD-370 批次5 测试缺口：合入 main 后刷新 dup 棘轮基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

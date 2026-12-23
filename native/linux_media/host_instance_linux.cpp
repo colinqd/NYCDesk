@@ -28,9 +28,6 @@ namespace platform {
 namespace {
 
 int g_lock_fd = -1;
-std::string g_metadata_directory;
-std::string g_metadata_file;
-int g_pid = 0;
 
 bool ReadTextFile(const std::string& path, std::string* text) {
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -184,19 +181,12 @@ HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
   }
 
   g_lock_fd = fd;
-  g_metadata_directory = request.metadata_directory;
-  g_metadata_file = HostInstanceMetadataFileName(scope_key, request.profile);
-  g_pid = static_cast<int>(::getpid());
-  return FinishHostInstanceAcquisition(request, scope_key, g_pid, &ExeFacts);
+  RememberHostInstanceMetadata(request, scope_key, result.self_pid);
+  return FinishHostInstanceAcquisition(request, scope_key, result.self_pid, &ExeFacts);
 }
 
 void ReleaseHostInstance() {
-  if (!g_metadata_file.empty()) {
-    RemoveHostInstanceOwnerFile(g_metadata_directory, g_metadata_file, g_pid);
-    g_metadata_file.clear();
-    g_metadata_directory.clear();
-  }
-  g_pid = 0;
+  ForgetHostInstanceMetadata();
   if (g_lock_fd >= 0) {
     ::flock(g_lock_fd, LOCK_UN);
     ::close(g_lock_fd);

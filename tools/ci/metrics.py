@@ -127,7 +127,7 @@ def collect(root: Path, rules: dict) -> dict:
         ),
         "reuse_reason": reuse_reason,
         "reuse_min": float(config.get("reuse_min", 0.6)),
-        "platform_loc_max": int(config.get("platform_loc_max", config.get("platform_loc_max", 15000))),
+        "platform_loc_max": int(config.get("platform_loc_max", 15000)),
         "platform_loc_limit": int(rules.get("boundary", {}).get("platform_max_loc", 15000)),
         # 预算与 boundary 门禁**同一张表、同一个函数**（[boundary].platform_loc_budget，
         # 未登记目录用 platform_max_loc）：两个门禁各读各的就会一边绿一边红。

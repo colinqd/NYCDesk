@@ -289,7 +289,7 @@ class ControlledSessionController extends ChangeNotifier {
 
   final ControlledHostLauncher _launcher;
 
-  /// 用户在本机固定下来的配对码（设置里填了才非空）。空 = 每次授权现生成。
+  /// 用户在本机固定下来的配对码（设置里填了才非空）。空 = 还没设码（开启监听会被拒绝；空码不再现生成）。
   ///
   /// 为什么允许固定：用户可能把码写进了自己的备注/贴给了对方；每次自动换会让人
   /// "照上次的码输"必然失败，而失败现象与"码错"完全一样，很难自查。

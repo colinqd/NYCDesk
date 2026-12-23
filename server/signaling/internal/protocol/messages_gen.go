@@ -214,13 +214,13 @@ const (
 	// MsgClipboardData CLIPBOARD_DATA：clipboard_get 的应答（内容或失败原因）（id=67）
 	MsgClipboardData MsgID = 67
 
-	// MsgSignalingRegister REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）（id=101）
+	// MsgSignalingRegister REGISTER：设备向信令服务器注册（配对码由设备自设，服务端不回传）（id=101）
 	MsgSignalingRegister MsgID = 101
 
-	// MsgSignalingLookup LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）（id=102）
+	// MsgSignalingLookup LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）（id=102）
 	MsgSignalingLookup MsgID = 102
 
-	// MsgSignalingConnect CONNECT：请求在两端之间建立会话（服务器分配 session_id）（id=103）
+	// MsgSignalingConnect CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）（id=103）
 	MsgSignalingConnect MsgID = 103
 
 	// MsgSignalingCandidate CANDIDATE：双向交换候选（打洞阶段）（id=104）
@@ -229,7 +229,7 @@ const (
 	// MsgSignalingRelay RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）（id=105）
 	MsgSignalingRelay MsgID = 105
 
-	// MsgSignalingPing PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）（id=106）
+	// MsgSignalingPing PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）（id=106）
 	MsgSignalingPing MsgID = 106
 
 	// MsgSignalingError ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）（id=107）
@@ -338,12 +338,12 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgClipboard:               {ID: MsgClipboard, Name: "clipboard", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CLIPBOARD：本端剪贴板变了（只推格式，不带内容；延迟渲染）"},
 	MsgClipboardGet:            {ID: MsgClipboardGet, Name: "clipboard_get", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CLIPBOARD_GET：请求某一版剪贴板的内容（延迟渲染里「拉」的那一半）"},
 	MsgClipboardData:           {ID: MsgClipboardData, Name: "clipboard_data", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CLIPBOARD_DATA：clipboard_get 的应答（内容或失败原因）"},
-	MsgSignalingRegister:       {ID: MsgSignalingRegister, Name: "register", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）"},
-	MsgSignalingLookup:         {ID: MsgSignalingLookup, Name: "lookup", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）"},
-	MsgSignalingConnect:        {ID: MsgSignalingConnect, Name: "connect", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CONNECT：请求在两端之间建立会话（服务器分配 session_id）"},
+	MsgSignalingRegister:       {ID: MsgSignalingRegister, Name: "register", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "REGISTER：设备向信令服务器注册（配对码由设备自设，服务端不回传）"},
+	MsgSignalingLookup:         {ID: MsgSignalingLookup, Name: "lookup", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）"},
+	MsgSignalingConnect:        {ID: MsgSignalingConnect, Name: "connect", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）"},
 	MsgSignalingCandidate:      {ID: MsgSignalingCandidate, Name: "candidate", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CANDIDATE：双向交换候选（打洞阶段）"},
 	MsgSignalingRelay:          {ID: MsgSignalingRelay, Name: "relay", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）"},
-	MsgSignalingPing:           {ID: MsgSignalingPing, Name: "ping", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）"},
+	MsgSignalingPing:           {ID: MsgSignalingPing, Name: "ping", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）"},
 	MsgSignalingError:          {ID: MsgSignalingError, Name: "error", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）"},
 	MsgSignalingRegisterReply:  {ID: MsgSignalingRegisterReply, Name: "register_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "REGISTER_REPLY：注册成功（服务端不回传配对码——码是请求方自己设的）"},
 	MsgSignalingLookupReply:    {ID: MsgSignalingLookupReply, Name: "lookup_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选"},

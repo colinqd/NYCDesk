@@ -242,7 +242,7 @@ def check_file(
     lines = text.splitlines()
     drifts: list[Drift] = []
 
-    # ① Markdown 链接（图片链接也查，图片同样可能被搬走）
+    # ① Markdown 链接（只查普通链接；图片链接由 MD_LINK_RE 的 (?<!!) 排除）
     for number, line in enumerate(lines, 1):
         targets = [m.group(1) for m in MD_LINK_RE.finditer(line)]
         definition = MD_LINK_DEF_RE.match(line)

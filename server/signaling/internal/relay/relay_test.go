@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -398,10 +399,14 @@ func TestHealthzAndMetrics(t *testing.T) {
 	if health["status"] != "ok" {
 		t.Fatalf("/healthz status=%v", health["status"])
 	}
+	if _, present := health["superseded"]; !present {
+		t.Fatalf("/healthz 缺 superseded 字段：%v", health)
+	}
 	metrics := string(httpGet(t, "http://"+hook.String()+"/metrics"))
 	for _, name := range []string{
 		"relay_conns_accepted_total",
 		"relay_sessions_total",
+		"relay_superseded_total",
 		"relay_bytes_total{direction=\"host_to_viewer\"}",
 		"relay_bytes_total{direction=\"viewer_to_host\"}",
 	} {
@@ -630,3 +635,201 @@ type fixedAddr string
 
 func (a fixedAddr) Network() string { return "tcp" }
 func (a fixedAddr) String() string  { return string(a) }
+
+// ---- 批次 4（NYCD-367）的回归：pending 顶替、写失败清理、代数表上界、前导限长 ----
+
+// S-06：等待配对期间新一代票接管必须成功，旧 pending 连接被关掉且不再撞 role_taken。
+func TestPendingSupersededByNewerGeneration(t *testing.T) {
+	server, addr := startRelay(t, nil)
+	const sid = "sess-pending-supersede"
+	host1 := dialOK(t, addr, string(relaytoken.RoleHost), sid,
+		issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 1))
+	host2 := dialOK(t, addr, string(relaytoken.RoleHost), sid,
+		issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 2))
+
+	_ = host1.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := host1.conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("新一代票到达后旧 pending 连接仍可读")
+	}
+	viewer2 := dialOK(t, addr, string(relaytoken.RoleViewer), sid,
+		issueWithGen(t, sid, relaytoken.RoleViewer, time.Minute, 2))
+	streamH := host2.waitPaired(t)
+	streamV := viewer2.waitPaired(t)
+	go func() { _, _ = streamH.Write([]byte("after-supersede")) }()
+	got := make([]byte, len("after-supersede"))
+	_ = streamV.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(streamV, got); err != nil || string(got) != "after-supersede" {
+		t.Fatalf("新代接管后会话不能透传：%q err=%v", got, err)
+	}
+	if got := server.Stats().Superseded; got != 1 {
+		t.Fatalf("superseded 计数应为 1，实际 %d", got)
+	}
+}
+
+// S-07：配对写 PAIRED 失败时必须同时关掉先到方的连接并清空 conns/pending/live。
+func TestPairWriteFailureClosesPartnerAndCleansTables(t *testing.T) {
+	cfg := Config{}
+	cfg.Secret = testSecret
+	cfg.PairTimeout = 2 * time.Second
+	cfg.Logger = log.New(io.Discard, "", 0)
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	const sid = "sess-write-fail"
+	hostToken := issue(t, sid, relaytoken.RoleHost, time.Minute)
+	viewerToken := issue(t, sid, relaytoken.RoleViewer, time.Minute)
+	hostConn := newScriptedConn(fmt.Sprintf("%s %s %s %s\n", preludeMagic, relaytoken.RoleHost, sid, hostToken), 0)
+	// joiner 的第二次写（PAIRED）失败：第一次写 OK 必须成功。
+	viewerConn := newScriptedConn(fmt.Sprintf("%s %s %s %s\n", preludeMagic, relaytoken.RoleViewer, sid, viewerToken), 2)
+
+	hostDone := make(chan struct{})
+	go func() { defer close(hostDone); server.handle(hostConn) }()
+	waitUntil(t, "host 未进入等待配对", func() bool { return server.Stats().PendingWaiters == 1 })
+	viewerDone := make(chan struct{})
+	go func() { defer close(viewerDone); server.handle(viewerConn) }()
+	waitClosed(t, hostDone, "host goroutine 未退出")
+	waitClosed(t, viewerDone, "viewer goroutine 未退出")
+
+	if !hostConn.isClosed() {
+		t.Fatal("配对写失败后先到方的连接没有被关闭（fd 泄漏）")
+	}
+	if !viewerConn.isClosed() {
+		t.Fatal("joiner 连接没有被关闭")
+	}
+	server.mu.Lock()
+	conns, pending, live := len(server.conns), len(server.pending), len(server.live)
+	server.mu.Unlock()
+	if conns != 0 || pending != 0 || live != 0 {
+		t.Fatalf("配对写失败后表未清空：conns=%d pending=%d live=%d", conns, pending, live)
+	}
+}
+
+// S-03：代数表有上界，且过期记录会被清扫回收。
+func TestGenerationTableSweepsExpiredAndCapsSessions(t *testing.T) {
+	now := time.Now()
+	cfg := Config{}
+	cfg.Secret = testSecret
+	cfg.MaxGenSessions = 2
+	cfg.GenSweepInterval = time.Hour
+	cfg.Now = func() time.Time { return now }
+	cfg.Logger = log.New(io.Discard, "", 0)
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	conn := newScriptedConn("", 0)
+	claims := func(sid string) relaytoken.Claims {
+		return relaytoken.Claims{
+			SessionID: sid, Role: relaytoken.RoleHost, Generation: 1,
+			ExpiresAtMs: now.Add(time.Second).UnixMilli(),
+		}
+	}
+	if ok, _, _ := server.admitGeneration("s1", relaytoken.RoleHost, claims("s1"), conn); !ok {
+		t.Fatal("s1 应被接受")
+	}
+	if ok, _, _ := server.admitGeneration("s2", relaytoken.RoleHost, claims("s2"), conn); !ok {
+		t.Fatal("s2 应被接受")
+	}
+	if ok, reason, _ := server.admitGeneration("s3", relaytoken.RoleHost, claims("s3"), conn); ok || reason != reasonCapacity {
+		t.Fatalf("代数表满时 s3 应被拒为 %s，实际 ok=%v reason=%s", reasonCapacity, ok, reason)
+	}
+	now = now.Add(2 * time.Second)
+	server.mu.Lock()
+	server.sweepGenerationsLocked(now.UnixMilli())
+	remaining := len(server.gens)
+	server.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("过期记录清扫后 gens 应为空，实际 %d", remaining)
+	}
+	if ok, _, _ := server.admitGeneration("s3", relaytoken.RoleHost, claims("s3"), conn); !ok {
+		t.Fatal("清扫后应能接受新会话")
+	}
+}
+
+// S-11：无换行的超长前导行必须有界拒绝，而不是在 ReadString 里无界扩容。
+func TestPreludeLineIsBounded(t *testing.T) {
+	_, addr := startRelay(t, nil)
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接中继失败：%v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	// 恰好 maxPreludeLine+1 字节且无换行：服务端读满上限后必须判 bad_prelude。
+	if _, err := conn.Write(bytes.Repeat([]byte("A"), maxPreludeLine+1)); err != nil {
+		t.Fatalf("写超长前导失败：%v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("读应答失败：%v", err)
+	}
+	if !strings.HasPrefix(line, preludeError+" "+reasonBadPrelude) {
+		t.Fatalf("超长无换行前导应回 %s，实际 %q", reasonBadPrelude, line)
+	}
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("等待超时：%s", what)
+}
+
+func waitClosed(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("等待超时：%s", what)
+	}
+}
+
+// scriptedConn 是 handle() 用的最小 net.Conn：读来自内存，写按脚本成功/失败，Close 记状态。
+type scriptedConn struct {
+	reader      *bytes.Reader
+	mu          sync.Mutex
+	writes      int
+	failWriteAt int
+	closed      bool
+}
+
+func newScriptedConn(input string, failWriteAt int) *scriptedConn {
+	return &scriptedConn{reader: bytes.NewReader([]byte(input)), failWriteAt: failWriteAt}
+}
+
+func (c *scriptedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func (c *scriptedConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writes++
+	if c.failWriteAt > 0 && c.writes >= c.failWriteAt {
+		return 0, errors.New("写失败（测试构造）")
+	}
+	return len(p), nil
+}
+
+func (c *scriptedConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *scriptedConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *scriptedConn) LocalAddr() net.Addr              { return fixedAddr("local") }
+func (c *scriptedConn) RemoteAddr() net.Addr             { return fixedAddr("remote") }
+func (c *scriptedConn) SetDeadline(time.Time) error      { return nil }
+func (c *scriptedConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *scriptedConn) SetWriteDeadline(time.Time) error { return nil }

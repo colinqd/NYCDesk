@@ -796,6 +796,17 @@ Status WaitForSessionOpen(transport::Channel& channel, Clock& clock, std::uint32
 // channel 必须是已由 RunClient 建好（含 TLS/SRP）的那一条；本函数不拨号。
 Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Clock& clock);
 
+// 文件互传事件的两条 CLI 路径（RunVideoClient 的桥 / RunFileClient）共用同一套日志口径：
+// 事件名、`file_result` 行与 `file_offer` 行必须逐字节一致，否则 E2E 正则只对其中一条成立。
+const char* FileTransferOutcomeName(FileTransferBridge::Outcome outcome) noexcept;
+void PrintFileTransferResultLine(const FileTransferBridge::Event& event);
+void HandleIncomingFileOffer(FileTransferBridge& bridge, const FileTransferBridge::Event& event,
+                             const std::string& recv_dir);
+std::uint32_t RequestSendFileAndLog(FileTransferBridge& bridge, const std::string& path);
+void AttachFileTransferBridge(const std::shared_ptr<FileTransferBridge>& bridge,
+                              PeerSession& session, transport::Channel& channel, Clock& clock,
+                              const ClientConfig& config);
+
 // 文件通道的拨号配置（RunVideoClient 与 RunFileClient **共用**）。
 //
 // 为什么必须抽出来：两处各写一份的代价是"pin / 端口填错的表现是文件通道连不上"，
