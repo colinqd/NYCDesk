@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "780b4113f5623e2e",
-          "value": 29193,
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "digest": "068d49ac9795dd82",
+          "value": 29196,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "abs_headroom": {
-          "digest": "131b0c35e2d7edef",
-          "value": 385,
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "digest": "ab5e292db6495899",
+          "value": 388,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -34,12 +34,12 @@
         "dup_tokens": {
           "digest": "8f75f1fcdadc3cd3",
           "value": 28808,
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "files": {
           "digest": "16c6411a67ff85c3",
           "value": 1373,
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ec18daed83eee3f5",
-          "value": "8ccc1a192035273c5fdfb77fea2acfaa9f7f4e457f24eaebd2a9d3b57217abec",
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "digest": "93aa9f6dc24204c1",
+          "value": "3636f174c616a465b3ac12d8def40dab03f304e6a85546d750929ddb0d1c2d83",
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4150ed7f68ea1ccd",
-          "value": 1946224,
-          "why": "NYCD-332 宿主侧 --pull-clipboard 入口：新增 BuildPasteRequest 与真 RunHost 集成用例，刷新 dup 基线（28808/29193，余量 385）"
+          "digest": "a0bd5c57e57c0ce5",
+          "value": 1946386,
+          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

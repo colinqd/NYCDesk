@@ -23,21 +23,21 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/win_media` | 67 | 16538 |
+| `native/win_media` | 67 | 16550 |
 | `native/linux_media` | 53 | 8004 |
 | `apps/android/app/src/main` | 111 | 18122 |
 
-平台合计：**42664** 行。
+平台合计：**42676** 行。
 
-**复用率 = 119016 / (119016 + 42664) = 73.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 119016 / (119016 + 42676) = 73.6%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 42664，分母可区分。
+> 判定依据：平台层 LOC = 42676，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：28808 / 1946224，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29193 / 余量 385，input_digest `8ccc1a192035`。
+重复 token：28808 / 1946386，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 29196 / 余量 388，input_digest `3636f174c616`。
 
-诊断口径（额外纳入 Python 工具链）：35315 / 2085668 token，**1.69%**。
+诊断口径（额外纳入 Python 工具链）：35315 / 2085830 token，**1.69%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -69,7 +69,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2185 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 11701 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 333 | 共享 |
-| `native/win_media` | 67 | 16538 | 平台 |
+| `native/win_media` | 67 | 16550 | 平台 |
 | `native/linux_media` | 53 | 8004 | 平台 |
 | `apps/android/app/src/main` | 111 | 18122 | 平台 |
 | `protocol` | 11 | 4266 | 工具/文档（不计入复用率） |
@@ -79,7 +79,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。
 
-- `native/win_media` 16538 / 16600（目录登记） → PASS
+- `native/win_media` 16550 / 16600（目录登记） → PASS
 - `native/linux_media` 8004 / 15100（默认） → PASS
 - `apps/android/app/src/main` 18122 / 18400（目录登记） → PASS
 
@@ -90,7 +90,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 73.6% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.69% | — | 观测项 |
-| 平台目录 LOC | 42664 | 各目录 ≤ 其预算（默认 15100） | PASS |
+| 平台目录 LOC | 42676 | 各目录 ≤ 其预算（默认 15100） | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 
