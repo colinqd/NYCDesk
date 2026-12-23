@@ -31,6 +31,7 @@
     "out_height": 0,
     "reason": "Normal"
   },
+  "empty_valid": null,
   "missing": {
     "seq": 0,
     "source_width": 0,

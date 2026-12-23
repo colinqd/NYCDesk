@@ -23,6 +23,7 @@
     "seq": 0,
     "format": "Text"
   },
+  "empty_valid": null,
   "missing": {
     "seq": 0
   },

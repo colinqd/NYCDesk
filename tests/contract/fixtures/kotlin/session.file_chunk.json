@@ -16,6 +16,7 @@
     "data": "AA==",
     "crc32c": 0
   },
+  "empty_valid": null,
   "missing": {
     "transfer_id": "wire",
     "offset": 0,

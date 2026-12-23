@@ -200,7 +200,10 @@ def _emit_messages(schema: model.Schema) -> list[str]:
         out.append(f"// {message.type_name} 对应 {message.ns}.{message.name}（id={message.id}，{message.direction}）。")
         out.append(f"struct {message.type_name} {{")
         for field in message.fields:
-            suffix = "  // required" if field.required else ""
+            if field.allow_empty:
+                suffix = "  // required (allow_empty)"
+            else:
+                suffix = "  // required" if field.required else ""
             out.append(f"  {cpp_type(field.type)} {field.name}{{}};{suffix}")
         out.append(f"  static constexpr MsgID kMessageId = MsgID::{message.type_name};")
         out.append("};")
@@ -468,7 +471,8 @@ def emit(schema: model.Schema) -> dict[Path, str]:
 #
 # 解码的统一口径（与 Go / Dart 的行为对齐，差异处显式注明）：
 #   * 未知键忽略（向前兼容：对端加了新字段不该让老端拒收）；
-#   * required 且属于 model.required_fields 的字段（string/bytes/list/enum）缺键或为空 -> 失败；
+#   * required 字段缺键 -> 失败；其中属于 model.required_fields 的（string/bytes/list/enum
+#     且未标 allow_empty）还要求非空，allow_empty 的 list 只要求键存在；
 #   * **所有** required 字段缺键 -> 失败（比 Go 的 validate 更严，见下方注释）；
 #   * 可选字段缺键 / 为 null -> 保持默认值（Go 的 omitempty 会让空字符串/空 bytes 整键消失，
 #     所以「缺键」必须等价于默认值，否则两端语义就分了）；
@@ -873,7 +877,7 @@ def emit_codec(schema: model.Schema) -> str:
     out.append("")
     out.append("// 解码口径（三端对齐，差异处显式注明）：")
     out.append("//   * 未知键忽略（对端加字段不能让老端拒收）；")
-    out.append("//   * required 字段缺键 -> 失败；string/bytes/list 另要求非空（model.required_fields）；")
+    out.append("//   * required 字段缺键 -> 失败；string/bytes/list 另要求非空（allow_empty 的 list 除外，model.required_fields）；")
     out.append("//     标量 0/false 是合法值，但**键仍必须出现**（比 Go 的 validate 更严一格：")
     out.append("//     Go 侧的 required 标量缺键会静默取 0，C++ 侧直接拒收。放宽容易收紧难，宁可先严）；")
     out.append("//   * 可选字段缺键或为 null -> 默认值（Go 的 omitempty 会让空 string 整键消失，")

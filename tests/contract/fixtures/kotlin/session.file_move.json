@@ -7,8 +7,7 @@
     "from",
     "to",
     "reply",
-    "ok",
-    "mode"
+    "ok"
   ],
   "enum_fields": {
     "mode": {
@@ -24,14 +23,13 @@
     "from": "wire",
     "to": "wire",
     "reply": false,
-    "ok": false,
-    "mode": "Rename"
+    "ok": false
   },
+  "empty_valid": null,
   "missing": {
     "from": "wire",
     "to": "wire",
-    "reply": false,
-    "ok": false
+    "reply": false
   },
-  "missing_key": "mode"
+  "missing_key": "ok"
 }

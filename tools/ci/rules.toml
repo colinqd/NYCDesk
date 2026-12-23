@@ -300,7 +300,12 @@ manifest = "protocol/gen/manifest.json"
 #   下一步动作完全不同的情形此前一句都到不了主控端。纯新增、单向推送，老主控端收到回
 #   VERSION_UNSUPPORTED 且会话继续。上限**随 schema 走**，不是质量线：dup / boundary /
 #   metrics 的阈值本轮一个都没动。
-schema_rev_max = 34
+# 35（NYCD-355 S-01/S-08，2026-12-23）：required 语义分层——`allow_empty = true` 的
+#   required list（file_copy_done.failures / clipboard.formats）只要求键存在、允许空表；
+#   file_move.mode 由 required 改为请求可省略（应答仍由宿主填写）。两处都是解码宽容化，
+#   没有新增消息/改 wire 类型，老对端旧形态仍可解码。上限**随 schema 走**，不是质量线：
+#   dup / boundary / metrics 的阈值本轮一个都没动。
+schema_rev_max = 35
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

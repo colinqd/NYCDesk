@@ -16,6 +16,19 @@
 #   u8 u16 u32 u64 i16 i32 f32 bool string bytes
 #   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
 #   list<<ElemType>>     元素可为标量 / enum:X / struct:X
+#   字段属性 allow_empty = true（仅限 required 的 list）：required 只表示键必须存在，
+#   空表是合法值；未标 allow_empty 的 required list/string/bytes/enum 仍要求非空。
+#
+# schema_rev 35（required / allow_empty 分层 + file_move.mode 收口，NYCD-355 S-01/S-08）：
+#   * `file_copy_done.failures` 与 `clipboard.formats` 标 `allow_empty = true`：
+#     `required` 从此只表示「键必须存在」，空表是文档早已写明的合法值（全成功 / 剪贴板为空）。
+#     起因是 `model.required_fields()` 把两者混为一谈，生成物把空表判成 InvalidArgument，
+#     原生接收端会丢掉「复制全成功」与「清空剪贴板」这两类正常消息。
+#   * `file_move.mode` 取消 `required = true`：它在请求里没有意义（宿主只回填应答的
+#     实际路径）；新客户端请求可省略（缺省 Rename），旧客户端照常携带仍可解码。
+#     为什么不删字段：应答必须区分 Rename 与跨卷降级的 CopyDelete。旧宿主（rev ≤ 34）
+#     的解码器仍要求该键，所以现有客户端过渡期继续写 Rename 以兼容旧宿主。
+#   * 两处都是解码宽容化，wire 字段名/类型/数量一个没改；老对端发来的旧形态仍可解码。
 #
 # schema_rev 34（剪贴板延迟渲染）：新增 session.clipboard(65) / clipboard_get(66) /
 # clipboard_data(67) + 枚举 ClipboardFormat。
@@ -359,7 +372,7 @@ protocol_version = 2
 # 为什么不是破坏性变更：纯新增消息/枚举；老主控端不发 59..64，老被控端收到它们走
 #   "未知消息"分支并回 VERSION_UNSUPPORTED，会话继续；老被控端不发 file_channel，
 #   主控端按"没有独立通道"处理，退回 rev 21 的会话内文件族（行为逐字节不变）。
-schema_rev = "34"
+schema_rev = "35"
 generator_version = "1"
 
 [constants]
@@ -2084,8 +2097,11 @@ from = { type = "string", required = true, doc = "源（相对根；必须存在
 to = { type = "string", required = true, doc = "目标（相对根；父目录必须已存在）" }
 reply = { type = "bool", required = true, doc = "true = 本帧是应答；false = 请求" }
 ok = { type = "bool", required = true, doc = "应答：是否成功" }
-# required enum 同时是判别键的一部分；mode 在请求里没有意义（写 Rename），应答里必须如实写实际路径。
-mode = { type = "enum:FileMoveMode", required = true, doc = "应答：Rename = 原子改名；CopyDelete = 跨卷复制后删源" }
+# mode 在请求里没有意义（宿主忽略，回应答实际路径），所以不是 required；新客户端可省略
+# （缺省 Rename）。应答始终由宿主填写实际走的路径；旧宿主（≤ 34）解码器仍要求该键，
+# 现有客户端过渡期继续写 "Rename" 以兼容旧宿主，新宿主接受带/不带两种形态。
+# 为什么保留字段而不是删掉：应答必须把 Rename 与跨卷降级的 CopyDelete 区分开。
+mode = { type = "enum:FileMoveMode", doc = "应答：Rename = 原子改名；CopyDelete = 跨卷复制后删源；请求可省略（忽略）" }
 error_code = { type = "string", doc = "失败错误码（FILE_DENIED / FILE_NOT_FOUND / FILE_EXISTS / FILE_ACCESS_DENIED / FILE_BUSY / FILE_DISK_FULL / FILE_IO_ERROR）" }
 message = { type = "string", doc = "人类可读补充说明（失败原因）" }
 root = { type = "string", doc = "应答：允许的根的绝对路径（仅用于显示）" }
@@ -2177,7 +2193,8 @@ bytes_done = { type = "u64", required = true, doc = "最终复制字节数" }
 bytes_total = { type = "u64", required = true, doc = "待复制总字节数" }
 # failures 是判别键（list 恒写出；空表 = 全成功）。逐条原因是本功能的验收面：
 # 只回一个整体 error 会让用户不知道哪几条成了、哪几条该重试。
-failures = { type = "list<FileOpFailure>", required = true, doc = "每个失败条目一条（path / error_code / message）；空表 = 全成功" }
+# required 只要求键存在，allow_empty 允许空表（空表 = 全成功，不是错误）。
+failures = { type = "list<FileOpFailure>", required = true, allow_empty = true, doc = "每个失败条目一条（path / error_code / message）；空表 = 全成功" }
 
 [session.lock_share_state]
 id = 58
@@ -2338,7 +2355,8 @@ doc = "CLIPBOARD：本端剪贴板变了（只推格式，不带内容；延迟�
 seq = { type = "u32", required = true, doc = "本端剪贴板序号（单调递增；内容变了它就变）" }
 # formats 恒写出（空表 = 剪贴板为空，或只有本端不支持的格式）。空表**不是错误**：
 # 用户清空剪贴板是正常操作，对端据此把"可粘贴"置灰，而不是报一个失败。
-formats = { type = "list<enum:ClipboardFormat>", required = true, doc = "当前可用的格式；空表 = 剪贴板为空" }
+# required 只要求键存在，allow_empty 允许空表。
+formats = { type = "list<enum:ClipboardFormat>", required = true, allow_empty = true, doc = "当前可用的格式；空表 = 剪贴板为空" }
 # 下面四个是**提示**，不是内容：界面用它显示"文本 1.2 KB""图片 1920×1080"而不必先拉
 # 一次内容。拉到的真实值可能与提示不同（内容在两条消息之间变了），所以它们只用于展示，
 # **不许**用于预分配缓冲区 —— 那会把一个提示变成一个可被对端撑爆的内存请求。

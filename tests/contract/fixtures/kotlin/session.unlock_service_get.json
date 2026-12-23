@@ -27,6 +27,7 @@
     "action": "LockScreen",
     "seq": 0
   },
+  "empty_valid": null,
   "missing": {
     "action": "LockScreen"
   },

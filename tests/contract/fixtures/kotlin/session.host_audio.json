@@ -21,6 +21,7 @@
     "action": "Mute",
     "seq": 0
   },
+  "empty_valid": null,
   "missing": {
     "action": "Mute"
   },

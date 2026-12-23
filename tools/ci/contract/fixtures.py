@@ -121,11 +121,14 @@ def _wire_value_problems(
     structs: dict[str, StructSpec],
     enums: dict[str, tuple[str, ...]],
     path: str,
+    *,
+    allow_empty: bool = False,
 ) -> list[str]:
     """最小合法实例里的**值**是否与 schema 类型相符（不只比键集）。
 
     为什么必须比值：夹具由生成器产出，只比键集的话把 `sources` 手改成 `[]`（required list
     却为空）或把枚举值换成不存在的 wire 名仍然 PASS——那正是「夹具自己不自洽」。
+    `allow_empty` 只放宽 list 的空表检查（schema 标了 allow_empty 的 required 字段）。
     """
     if type_text in WIRE_INT_RANGES:
         low, high = WIRE_INT_RANGES[type_text]
@@ -158,7 +161,7 @@ def _wire_value_problems(
     if type_text.startswith("list<") and type_text.endswith(">"):
         if not isinstance(value, list):
             return [f"{path}={value!r} 不是数组"]
-        if not value:
+        if not value and not allow_empty:
             return [f"{path} 是 required 列表，不得为空"]
         problems: list[str] = []
         for index, item in enumerate(value):
@@ -179,7 +182,14 @@ def _wire_value_problems(
             problems.append(f"{path}.{field.name} 缺失（结构体 required 字段）")
             continue
         problems.extend(
-            _wire_value_problems(field.type, value[field.name], structs, enums, f"{path}.{field.name}")
+            _wire_value_problems(
+                field.type,
+                value[field.name],
+                structs,
+                enums,
+                f"{path}.{field.name}",
+                allow_empty=field.allow_empty,
+            )
         )
     return problems
 def inner_type(type_text: str) -> str:
@@ -207,11 +217,32 @@ def _fixture_problems(
     required = [field.name for field in message.fields if field.required]
     if payload.get("required") != required:
         problems.append(f"{label} required={payload.get('required')!r} != schema {required!r}")
+    by_name = {field.name: field for field in message.fields}
+    allow_empty_fields = [field.name for field in message.fields if field.required and field.allow_empty]
 
     valid = payload.get("valid")
     valid_keys = sorted(valid) if isinstance(valid, dict) else valid
     if not isinstance(valid, dict) or valid_keys != sorted(required):
         problems.append(f"{label} valid 的键集 {valid_keys!r} != required {sorted(required)!r}")
+
+    empty_valid = payload.get("empty_valid")
+    if allow_empty_fields:
+        if not isinstance(empty_valid, dict):
+            problems.append(f"{label} 有 allow_empty 字段却缺少对象形态的 empty_valid")
+        else:
+            empty_keys = sorted(empty_valid)
+            if empty_keys != sorted(required):
+                problems.append(f"{label} empty_valid 的键集 {empty_keys!r} != required {sorted(required)!r}")
+            elif isinstance(valid, dict):
+                for key in required:
+                    field = by_name[key]
+                    want = [] if field.allow_empty else valid.get(key)
+                    if empty_valid.get(key) != want:
+                        problems.append(
+                            f"{label} empty_valid.{key}={empty_valid.get(key)!r} != {want!r}"
+                        )
+    elif empty_valid is not None:
+        problems.append(f"{label} 没有 allow_empty 字段时 empty_valid 必须为 null")
 
     missing = payload.get("missing")
     missing_key = payload.get("missing_key")
@@ -230,10 +261,32 @@ def _fixture_problems(
         problems.append(f"{label} 没有必填键时 missing/missing_key 必须为 null")
 
     if isinstance(valid, dict) and valid_keys == sorted(required):
-        by_name = {field.name: field for field in message.fields}
         for key, value in valid.items():
+            field = by_name[key]
+            if field.allow_empty and isinstance(value, list) and not value:
+                problems.append(f"{label}.valid.{key} 应保留非空样例（空表由 empty_valid 覆盖）")
             problems.extend(
-                _wire_value_problems(by_name[key].type, value, structs, enums, f"{label}.valid.{key}")
+                _wire_value_problems(
+                    field.type,
+                    value,
+                    structs,
+                    enums,
+                    f"{label}.valid.{key}",
+                    allow_empty=field.allow_empty,
+                )
+            )
+    if isinstance(empty_valid, dict) and sorted(empty_valid) == sorted(required):
+        for key in required:
+            field = by_name[key]
+            problems.extend(
+                _wire_value_problems(
+                    field.type,
+                    empty_valid[key],
+                    structs,
+                    enums,
+                    f"{label}.empty_valid.{key}",
+                    allow_empty=field.allow_empty,
+                )
             )
 
     enum_fields = payload.get("enum_fields")
@@ -290,7 +343,7 @@ def check_wire_fixtures(root: Path, expected: Expected) -> Check:
             problems.append(f"{relative.as_posix()} 不是合法 JSON：{exc}")
             continue
         problems.extend(_fixture_problems(message, payload, enums, structs))
-    detail = f"{len(expected.messages)} 条消息的 required 键集/枚举/最小实例/缺键反例与 schema 一致"
+    detail = f"{len(expected.messages)} 条消息的 required 键集/枚举/最小实例/空表样例/缺键反例与 schema 一致"
     return verdict("wire_fixtures", problems, detail)
 def check_pair_code_vectors_shared(root: Path) -> Check:
     """四端测试必须**直接读**同一份配对码向量文件。

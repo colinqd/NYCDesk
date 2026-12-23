@@ -13,8 +13,8 @@
 # 注入授权默认**关**：这里没有 --allow-input。要允许远程键鼠，安装时加 `--allow-input`，
 # 它会写一个 drop-in 追加该参数 —— 授权是一个显式动作，不是安装的副作用。
 #
-# 认证：给了 --require-code 时 install.sh 会渲染一行 EnvironmentFile=（指向 0600 文件），
-# ExecStart 里只写 ${NYCDESK_HOST_REQUIRE_CODE}，unit 本身不含明文码。
+# 认证：给了 --require-code 时 install.sh 把码写进 0600 文件，ExecStart 用
+# --require-code-file 传路径 —— 明文不进 unit，也不进宿主进程 argv。
 
 [Unit]
 Description=NYCDesk 被控端（远程桌面主机）
@@ -30,7 +30,6 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=@SERVICE_USER@
-@AUTH_ENV_LINE@
 # 长驻：一条会话结束后继续监听（--serve）。端口必须固定，否则信令里登记的候选地址会失效。
 ExecStart=@BIN@ @EXEC_ARGS@
 Environment=DISPLAY=@DISPLAY@

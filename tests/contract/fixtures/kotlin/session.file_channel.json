@@ -18,6 +18,7 @@
     "max_tasks": 0,
     "max_bytes": 0
   },
+  "empty_valid": null,
   "missing": {
     "available": false,
     "port": 0,

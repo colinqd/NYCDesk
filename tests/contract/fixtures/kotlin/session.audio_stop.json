@@ -10,6 +10,7 @@
   "valid": {
     "audio_id": "wire"
   },
+  "empty_valid": null,
   "missing": {},
   "missing_key": "audio_id"
 }

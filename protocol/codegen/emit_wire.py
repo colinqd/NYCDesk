@@ -17,6 +17,8 @@ manifest 的 sha256 与 `gen.py --check` 的字节级比对承担（手改任何
   * `required`     —— schema `required = true` 的键，按声明顺序；
   * `enum_fields`  —— 本条消息涉及的枚举字段：枚举名、wire 取值表、最小合法实例用的值；
   * `valid`        —— 只含必填键的最小合法实例（枚举取首个 wire 名、bytes 取非空 base64）；
+  * `empty_valid`  —— 含 `allow_empty` 字段时：与 `valid` 同键集，把 allow_empty 列表置 `[]`；
+    没有 allow_empty 字段时为 null（空表合法这一半不能只靠 valid 的非空样例去猜）；
   * `missing`      —— 从 `valid` 删掉最后一个必填键的反例；无必填键的消息为 null；
   * `missing_key`  —— 被删掉的键名。
 """
@@ -47,19 +49,41 @@ _PLACEHOLDERS: dict[str, object] = {
 
 
 def _minimal(type_text: str, schema: model.Schema) -> object:
-    """按类型造一个能通过任一语言解码器的最小合法值。"""
+    """按类型造一个能通过任一语言解码器的最小合法值（列表取非空样例）。"""
     kind, arg = model.parse_type(type_text)
     if kind == "scalar":
         return _PLACEHOLDERS[arg]
     if kind == "enum":
         return schema.enums[arg][0]
     if kind == "list":
-        # required list 在解码器里判「不得为空」，所以至少一个元素（不是 []）。
+        # required 且未标 allow_empty 的 list 在解码器里判「不得为空」，所以至少一个元素；
+        # allow_empty 列表的空表形态由 _minimal_field(empty_allow_lists=True) 产出。
         return [_minimal(arg, schema)]
     if kind == "struct":
         struct = schema.structs[arg]
-        return {field.name: _minimal(field.type, schema) for field in struct.fields if field.required}
+        return {
+            field.name: _minimal_field(field, schema, empty_allow_lists=False)
+            for field in struct.fields
+            if field.required
+        }
     raise model.SchemaError("<wire-fixture>", type_text, "无法识别的类型表达式")
+
+
+def _minimal_field(field: model.Field, schema: model.Schema, *, empty_allow_lists: bool) -> object:
+    """字段级最小合法值；empty_allow_lists=True 时把 allow_empty 列表置为空表。"""
+    if empty_allow_lists and field.allow_empty:
+        return []
+    kind, arg = model.parse_type(field.type)
+    if kind == "list":
+        return [_minimal(arg, schema)]
+    if kind == "struct":
+        struct = schema.structs[arg]
+        return {
+            item.name: _minimal_field(item, schema, empty_allow_lists=empty_allow_lists)
+            for item in struct.fields
+            if item.required
+        }
+    return _minimal(field.type, schema)
 
 
 def _enum_fields(message: model.Message, schema: model.Schema) -> dict[str, dict[str, object]]:
@@ -76,8 +100,18 @@ def _enum_fields(message: model.Message, schema: model.Schema) -> dict[str, dict
 
 def fixture_payload(message: model.Message, schema: model.Schema) -> dict[str, object]:
     """一条消息的夹具文档（键顺序固定，便于逐字节比对与人工阅读）。"""
-    required = [field.name for field in message.fields if field.required]
-    valid = {field.name: _minimal(field.type, schema) for field in message.fields if field.required}
+    required_fields = [field for field in message.fields if field.required]
+    required = [field.name for field in required_fields]
+    valid = {
+        field.name: _minimal_field(field, schema, empty_allow_lists=False)
+        for field in required_fields
+    }
+    empty_valid: dict[str, object] | None = None
+    if any(field.allow_empty for field in required_fields):
+        empty_valid = {
+            field.name: _minimal_field(field, schema, empty_allow_lists=True)
+            for field in required_fields
+        }
     missing: dict[str, object] | None = None
     missing_key: str | None = None
     if required:
@@ -91,6 +125,7 @@ def fixture_payload(message: model.Message, schema: model.Schema) -> dict[str, o
         "required": required,
         "enum_fields": _enum_fields(message, schema),
         "valid": valid,
+        "empty_valid": empty_valid,
         "missing": missing,
         "missing_key": missing_key,
     }

@@ -109,6 +109,25 @@ class FileOpsMsgTest {
     }
 
     @Test
+    fun parseCopyDoneWithEmptyFailuresIsSuccess() {
+        val done = FileOpsMsg.parse(
+            """{"copy_id":"c1","ok":true,"partial":false,"entries_done":0,
+               "entries_total":0,"bytes_done":0,"bytes_total":0,"failures":[]}""",
+        )
+        assertTrue(done is FileOpsMsg.Inbound.CopyFinished)
+        val report = (done as FileOpsMsg.Inbound.CopyFinished).done
+        assertTrue(report.ok)
+        assertTrue(report.failures.isEmpty())
+    }
+
+    @Test
+    fun moveReplyWithoutModeStillParses() {
+        val inbound = FileOpsMsg.parse("""{"from":"a","to":"b","reply":true,"ok":true}""")
+        assertTrue(inbound is FileOpsMsg.Inbound.Move)
+        assertEquals("", (inbound as FileOpsMsg.Inbound.Move).reply.mode)
+    }
+
+    @Test
     fun parseRejectsTransferFamilyAndRequests() {
         // 文件族带 transfer_id：不能被读成本族（file_offer 也带 name）。
         assertNull(FileOpsMsg.parse("""{"transfer_id":"t","name":"a","reply":true}"""))

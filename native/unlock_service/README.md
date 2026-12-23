@@ -65,6 +65,13 @@ nycdesk_unlock_service.exe install
 带 win32 码；只有 `ERROR_ACCESS_DENIED` 才说「需要管理员」，路径不存在/只读盘/被占用各自是一句话。
 装完打印的 `registered_bin_path=` 是从 SCM **读回来**的值，不是回显我们传进去的那份。
 
+## 升级（SYSTEM 通道，需要管理员 / UAC）
+
+已安装的服务通过 `C:\ProgramData\NYCDesk\upgrade\` + SYSTEM 计划任务 `NYCDeskUpgrade`
+升级（每分钟扫一次暂存目录）。该目录只允许 SYSTEM / Administrators 写，普通用户只读+执行；
+部署新版本需要管理员（UAC），用 `packaging/windows/upgrade/stage-upgrade.ps1` 或手动提权复制。
+脚本、安装/修复通道、验证步骤与取舍说明见 `packaging/windows/upgrade/README.md`。
+
 ## 协议（本机 IPC，与三端 wire 协议无关）
 
 | 帧 | 谁发 | 载荷 |

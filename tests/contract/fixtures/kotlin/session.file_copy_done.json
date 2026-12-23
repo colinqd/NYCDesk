@@ -29,6 +29,16 @@
       }
     ]
   },
+  "empty_valid": {
+    "copy_id": "wire",
+    "ok": false,
+    "partial": false,
+    "entries_done": 0,
+    "entries_total": 0,
+    "bytes_done": 0,
+    "bytes_total": 0,
+    "failures": []
+  },
   "missing": {
     "copy_id": "wire",
     "ok": false,

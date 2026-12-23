@@ -12,6 +12,7 @@
     "text": "wire",
     "seq": 0
   },
+  "empty_valid": null,
   "missing": {
     "text": "wire"
   },

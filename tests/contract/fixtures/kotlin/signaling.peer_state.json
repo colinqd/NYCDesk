@@ -34,6 +34,7 @@
     "leg": "Direct",
     "state": "Offering"
   },
+  "empty_valid": null,
   "missing": {
     "session_id": "wire",
     "leg": "Direct"
