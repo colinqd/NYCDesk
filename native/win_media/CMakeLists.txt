@@ -122,6 +122,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/host_watchdog.cpp
   # 宿主视频泵（NYCD-372）：从 host_runner.cpp 拆出的最大一块。
   ${NYCDESK_COMMON_DIR}/src/session/host_video_pipeline.cpp
+  # 宿主媒体流（NYCD-372）：摄像头/麦克风，从 host_runner.cpp 拆出。
+  ${NYCDESK_COMMON_DIR}/src/session/host_media_streams.cpp
   # R-17 起：背压/丢帧的纯计算在 session/backpressure.cpp（两端各自的判定同源）。
   ${NYCDESK_COMMON_DIR}/src/session/backpressure.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
