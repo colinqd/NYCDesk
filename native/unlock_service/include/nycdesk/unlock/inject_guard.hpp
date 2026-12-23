@@ -168,6 +168,19 @@ const char* CredentialTextVerdictName(CredentialTextVerdict verdict) noexcept;
 // 给人看的说明（写回对端的 detail 字段；**不包含**任何口令相关内容）。
 const char* InjectRefusalMessage(InjectRefusal refusal) noexcept;
 
+// SendInput 撞上「线程桌面不是当前输入桌面」时的重试判据（纯逻辑）。
+//
+// 2026-12-23 17:19:12 现场：锁屏瞬间输入桌面在 Default 与 Winlogon 之间来回切
+// （Default → Winlogon → Default 幕布 → Winlogon），助手绑上瞬态 Winlogon 后系统切回
+// Default，`SendInput(Enter)` 返回 win32=5（ERROR_ACCESS_DENIED），助手退出码 4，
+// 宿主一次失败就放弃，机器停在锁屏。
+//
+// 只对 win32=5 重试：它表示「线程桌面不是当前输入桌面」，等系统切回 Winlogon 并重绑
+// 就能成功；其它错误（UIPI、参数非法等）重试也不会好。次数有界，不无限循环。
+constexpr int kSendInputMaxAttempts = 3;
+constexpr unsigned long kWin32AccessDenied = 5;
+bool ShouldRetrySendInput(unsigned long win32_error, int attempt) noexcept;
+
 }  // namespace unlock
 }  // namespace nycdesk
 

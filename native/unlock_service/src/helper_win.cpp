@@ -73,6 +73,18 @@ constexpr DWORD kSecureDesktopRenderPollMs = 250;
 // 现在每 2 秒打一行心跳，所以任何超过 10 秒的静默都只能是真卡住。
 constexpr DWORD kStallWatchdogMs = 10000;
 constexpr std::size_t kInputBatch = 32;
+// 等安全桌面重新成为输入桌面的上限与轮询间隔。
+// 锁屏瞬间输入桌面会来回切（Default → Winlogon → Default 幕布 → Winlogon），共享助手
+// 掀幕布后系统切回 Winlogon 实测在 300ms 量级；4 秒是「慢机器也够」与「不让用户干等」
+// 之间的折中。等不到就如实失败，不无限等。
+constexpr DWORD kDesktopResyncWaitMs = 4000;
+constexpr DWORD kDesktopResyncPollMs = 100;
+// SendInput 撞上 win32=5 之后重试前的短退避：给系统把输入桌面切回 Winlogon 的时间。
+constexpr DWORD kSendInputRetryDelayMs = 150;
+// DESKTOP_ALL_ACCESS = STANDARD_RIGHTS_REQUIRED | 0x01FF。MinGW 的 winuser.h 不导出
+// 这个名字；少了 SWITCHDESKTOP 时 SetThreadDesktop 仍成功但 SendInput 会 win32=5
+// （inject_win.cpp 有同一处实测记录）。
+constexpr DWORD kDesktopAllAccess = 0x000F01FFu;
 
 // 退出码：服务据此映射成解锁结论。与 AckStatus 不同——这里只有「进程视角」的结果。
 constexpr int kExitOk = 0;
@@ -184,17 +196,67 @@ bool SendInputs(INPUT* inputs, UINT count, SendResult* result = nullptr) {
   return ok;
 }
 
-bool TapEnter(std::string* detail) {
-  INPUT inputs[2]{};
-  inputs[0].type = INPUT_KEYBOARD;
-  inputs[0].ki.wVk = VK_RETURN;
-  inputs[1] = inputs[0];
-  inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-  if (!SendInputs(inputs, 2)) {
-    *detail = detail::Win32Text("SendInput(Enter) 未生效", ::GetLastError());
-    return false;
+// 等「安全桌面重新成为输入桌面」并把本线程绑上去（定义在 DesktopNameOf 之后）。
+bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detail);
+std::string DesktopNameOf(HANDLE desktop);
+
+// 有界重试 SendInput：撞上 win32=5（线程桌面不是当前输入桌面）时，等安全桌面重新成为
+// 输入桌面并重绑，再重建 INPUT 重发。最多 kSendInputMaxAttempts 次，每次间隔
+// kSendInputRetryDelayMs；其它错误不重试（白名单见 ShouldRetrySendInput）。
+//
+// 为什么用 builder 而不是传 INPUT 数组：SendInputs 发完立刻清零数组（里面可能逐字符
+// 带着口令码元），重试必须重建，不能留一份明文副本在栈上。
+template <typename BuildInputs>
+bool SendInputsWithRetry(HDESK* desktop, int session_id, const char* what, BuildInputs build,
+                         SendResult* result, std::string* detail) {
+  for (int attempt = 1;; ++attempt) {
+    INPUT inputs[kInputBatch]{};
+    UINT count = 0;
+    build(inputs, &count);
+    SendResult local{};
+    const bool ok = SendInputs(inputs, count, &local);
+    if (ok) {
+      if (result != nullptr) {
+        result->sent += local.sent;
+        result->count += local.count;
+      }
+      return true;
+    }
+    if (result != nullptr) {
+      result->sent += local.sent;
+      result->count += local.count;
+      result->error = local.error;
+    }
+    if (!ShouldRetrySendInput(local.error, attempt)) {
+      if (detail != nullptr) {
+        *detail = detail::Win32Text(what, local.error);
+      }
+      return false;
+    }
+    LogHelper(session_id, std::string("SendInput 重试 what=") + what + " attempt=" +
+                              std::to_string(attempt) + " err=" + std::to_string(local.error));
+    std::string sync_detail;
+    if (!EnsureSecureInputDesktop(desktop, session_id, &sync_detail)) {
+      if (detail != nullptr) {
+        *detail = std::string(what) + " 后等安全桌面失败：" + sync_detail;
+      }
+      return false;
+    }
+    ::Sleep(kSendInputRetryDelayMs);
   }
-  return true;
+}
+
+bool TapEnter(HDESK* desktop, int session_id, std::string* detail) {
+  return SendInputsWithRetry(
+      desktop, session_id, "SendInput(Enter) 未生效",
+      [](INPUT* inputs, UINT* count) {
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].ki.wVk = VK_RETURN;
+        inputs[1] = inputs[0];
+        inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        *count = 2;
+      },
+      nullptr, detail);
 }
 
 // 口令逐字符注入，字符之间留间隔：安全桌面上整串一次 SendInput 会丢字符。
@@ -211,7 +273,7 @@ constexpr DWORD kTypeCharIntervalMs = 40;
 
 // 在凭据面窗口中央点一下：Activate 只保证窗口被激活，不保证**口令框**拿到键盘焦点。
 // 锁屏界面上点一下任意位置都会把焦点交给口令框（用户手动操作时就是这么做的）。
-bool ClickScreenPoint(LONG x, LONG y, std::string* detail) {
+bool ClickScreenPoint(HDESK* desktop, int session_id, LONG x, LONG y, std::string* detail) {
   const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
   const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
   if (screen_w <= 0 || screen_h <= 0) {
@@ -221,28 +283,29 @@ bool ClickScreenPoint(LONG x, LONG y, std::string* detail) {
     return false;
   }
   // MOUSEEVENTF_ABSOLUTE 的坐标系是 0..65535 的虚拟桌面归一化坐标。
-  INPUT inputs[3]{};
-  for (INPUT& input : inputs) {
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-    input.mi.dx = static_cast<LONG>((static_cast<long long>(x) * 65535) / (screen_w - 1));
-    input.mi.dy = static_cast<LONG>((static_cast<long long>(y) * 65535) / (screen_h - 1));
-  }
-  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
-  if (!SendInputs(inputs, 3)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("SendInput(点击屏幕点) 未生效", ::GetLastError());
-    }
-    return false;
-  }
-  return true;
+  const LONG dx = static_cast<LONG>((static_cast<long long>(x) * 65535) / (screen_w - 1));
+  const LONG dy = static_cast<LONG>((static_cast<long long>(y) * 65535) / (screen_h - 1));
+  return SendInputsWithRetry(
+      desktop, session_id, "SendInput(点击屏幕点) 未生效",
+      [dx, dy](INPUT* inputs, UINT* count) {
+        for (int index = 0; index < 3; ++index) {
+          inputs[index].type = INPUT_MOUSE;
+          inputs[index].mi.dwFlags =
+              MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+          inputs[index].mi.dx = dx;
+          inputs[index].mi.dy = dy;
+        }
+        inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+        inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+        *count = 3;
+      },
+      nullptr, detail);
 }
 
 // 焦点判定在下面（要问 GetGUIThreadInfo），这里先声明：点击这一步要用它决定「点不点」。
 bool CredentialHasFocus(HWND credential);
 
-bool ClickCredentialCenter(HWND window, std::string* detail) {
+bool ClickCredentialCenter(HWND window, HDESK* desktop, int session_id, std::string* detail) {
   if (window == nullptr) {
     if (detail != nullptr) {
       *detail = "凭据面窗口句柄为空";
@@ -270,7 +333,7 @@ bool ClickCredentialCenter(HWND window, std::string* detail) {
   // 两种情况都不会触发提交。
   const LONG x = rect.left + (rect.right - rect.left) / 4;
   const LONG y = rect.top + (rect.bottom - rect.top) / 2;
-  return ClickScreenPoint(x, y, detail);
+  return ClickScreenPoint(desktop, session_id, x, y, detail);
 }
 
 // 共享帧读取器：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏长什么样」
@@ -515,6 +578,92 @@ std::string DesktopNameOf(HANDLE desktop) {
   return written > 1 ? std::string(utf8) : std::string();
 }
 
+// 等「安全桌面重新成为输入桌面」并把本线程绑上去。
+//
+// 为什么需要：锁屏瞬间输入桌面会来回切（Default → Winlogon → Default 幕布 → Winlogon）。
+// 2026-12-23 17:19:12 现场：助手 12.487 绑上瞬态 Winlogon，12.552 系统已切回 Default，
+// SendInput(Enter) 返回 win32=5（线程桌面不是输入桌面），助手退出码 4，宿主不重试。
+// 这里 100ms 一拍等系统切回 Winlogon（共享助手掀幕布后系统自己切），有界 4 秒；
+// 等不到就如实失败，不无限等。
+bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detail) {
+  const ULONGLONG start = ::GetTickCount64();
+  const ULONGLONG deadline = start + kDesktopResyncWaitMs;
+  bool revealed = false;
+  bool waited = false;
+  std::string last;
+  while (true) {
+    bool logonui_running = false;
+    bool logonui_known = false;
+    (void)IsLogonUIRunning(session_id, &logonui_running, &logonui_known, nullptr);
+    if (logonui_known && !logonui_running) {
+      if (detail != nullptr) {
+        *detail = "会话已解锁（LogonUI 已退出）";
+      }
+      return false;
+    }
+    HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
+    if (input != nullptr) {
+      const std::string name = DesktopNameOf(input);
+      if (IsSecureDesktopName(name)) {
+        const std::string thread_desktop =
+            DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+        if (::SetThreadDesktop(input)) {
+          if (desktop != nullptr && *desktop != nullptr && *desktop != input) {
+            ::CloseDesktop(*desktop);
+          }
+          if (desktop != nullptr) {
+            *desktop = input;
+          }
+          if (waited || thread_desktop != name) {
+            LogHelper(session_id, "输入桌面重绑 desktop=" + name + " waited_ms=" +
+                                      std::to_string(::GetTickCount64() - start));
+          }
+          return true;
+        }
+        if (thread_desktop == name) {
+          // 已经在这张桌面上（个别状态下 SetThreadDesktop 会拒绝同桌面重绑）：不用换。
+          ::CloseDesktop(input);
+          if (waited) {
+            LogHelper(session_id, "输入桌面就绪 desktop=" + name + " waited_ms=" +
+                                      std::to_string(::GetTickCount64() - start));
+          }
+          return true;
+        }
+        last = detail::Win32Text("SetThreadDesktop(Winlogon) 失败", ::GetLastError());
+        ::CloseDesktop(input);
+      } else {
+        last = "input_desktop=" + (name.empty() ? std::string("?") : name);
+        // 幕布态（input=Default）：共享助手会掀幕布让系统切回 Winlogon。本线程若已在
+        // Default 上（启动路径），自己掀一次；在 Winlogon 上时 SendInput 同样会 win32=5，
+        // 只能等系统切回来。
+        if (!revealed && logonui_running) {
+          const std::string thread_desktop =
+              DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+          if (!IsSecureDesktopName(thread_desktop)) {
+            revealed = true;
+            std::string reveal_detail;
+            const bool ok = RevealLockScreen(&reveal_detail);
+            LogHelper(session_id, "输入桌面重绑 掀幕布 ok=" + std::string(ok ? "1" : "0") + " " +
+                                      reveal_detail);
+          }
+        }
+        ::CloseDesktop(input);
+      }
+    } else {
+      last = detail::Win32Text("OpenInputDesktop 失败", ::GetLastError());
+    }
+    if (::GetTickCount64() >= deadline) {
+      if (detail != nullptr) {
+        *detail = "等安全桌面重新成为输入桌面超时 waited_ms=" +
+                  std::to_string(::GetTickCount64() - start) + " " + last;
+      }
+      return false;
+    }
+    waited = true;
+    ::Sleep(kDesktopResyncPollMs);
+  }
+}
+
 struct DesktopProbe {
   bool found = false;
   std::string name;
@@ -639,7 +788,7 @@ struct BoxProbe {
 // 于是 `landed=0`，Submit 提交空口令，错误态再生一次，下一次还是打空。
 //
 // 所以：错误态必须先点掉「确定」。点完重新判一次，两次结论都进日志。
-CredentialStage EnsurePasswordStage(int session_id) {
+CredentialStage EnsurePasswordStage(int session_id, HDESK* desktop) {
   std::vector<std::uint32_t> frame;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -687,7 +836,7 @@ CredentialStage EnsurePasswordStage(int session_id) {
   }
   std::string click_detail;
   const bool dismissed =
-      ClickScreenPoint(verdict.button_left + verdict.button_width / 2,
+      ClickScreenPoint(desktop, session_id, verdict.button_left + verdict.button_width / 2,
                        verdict.button_top + verdict.button_height / 2, &click_detail);
   LogHelper(session_id, "凭据面错误态 点确定=" + std::string(dismissed ? "1" : "0") +
                             (dismissed ? std::string() : " " + click_detail));
@@ -710,17 +859,18 @@ CredentialStage EnsurePasswordStage(int session_id) {
 // wrong_password。用户手动打字能成功，很可能正是因为他手动清过。
 // 用 24 次 Backspace 而不是 Ctrl+A + Delete：Backspace 在任何输入控件上都有效，
 // 不依赖「全选」语义。
-bool ClearCredentialBox(std::string* detail) {
-  INPUT pair[2]{};
-  pair[0].type = INPUT_KEYBOARD;
-  pair[0].ki.wVk = VK_BACK;
-  pair[1] = pair[0];
-  pair[1].ki.dwFlags = KEYEVENTF_KEYUP;
+bool ClearCredentialBox(HDESK* desktop, int session_id, std::string* detail) {
   for (int index = 0; index < 24; ++index) {
-    if (!SendInputs(pair, 2)) {
-      if (detail != nullptr) {
-        *detail = detail::Win32Text("SendInput(清空口令框) 未生效", ::GetLastError());
-      }
+    if (!SendInputsWithRetry(
+            desktop, session_id, "SendInput(清空口令框) 未生效",
+            [](INPUT* pair, UINT* count) {
+              pair[0].type = INPUT_KEYBOARD;
+              pair[0].ki.wVk = VK_BACK;
+              pair[1] = pair[0];
+              pair[1].ki.dwFlags = KEYEVENTF_KEYUP;
+              *count = 2;
+            },
+            nullptr, detail)) {
       return false;
     }
     ::Sleep(10);
@@ -729,32 +879,35 @@ bool ClearCredentialBox(std::string* detail) {
 }
 
 // 扫描码注入：与用户手动敲键盘逐字节等价（见 kTypeCharIntervalMs 上方的现场对照）。
-bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* detail,
-                         SendResult* total) {
+bool SendScancodeStrokes(HDESK* desktop, int session_id, const std::vector<KeyStroke>& strokes,
+                         std::string* detail, SendResult* total) {
   for (const KeyStroke& stroke : strokes) {
-    INPUT inputs[4]{};
-    UINT count = 0;
-    if (stroke.shift) {
-      inputs[count].type = INPUT_KEYBOARD;
-      inputs[count].ki.wVk = VK_LSHIFT;
-      ++count;
-    }
-    // 键本身：wVk 留空 + KEYEVENTF_SCANCODE，系统按布局翻成字符（与物理键盘同一条路）。
-    inputs[count].type = INPUT_KEYBOARD;
-    inputs[count].ki.wScan = stroke.scan;
-    inputs[count].ki.dwFlags = KEYEVENTF_SCANCODE;
-    ++count;
-    inputs[count] = inputs[count - 1];
-    inputs[count].ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
-    ++count;
-    if (stroke.shift) {
-      inputs[count].type = INPUT_KEYBOARD;
-      inputs[count].ki.wVk = VK_LSHIFT;
-      inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
-      ++count;
-    }
-    if (!SendInputs(inputs, count, total)) {
-      *detail = detail::Win32Text("SendInput(口令扫描码) 未生效", ::GetLastError());
+    if (!SendInputsWithRetry(
+            desktop, session_id, "SendInput(口令扫描码) 未生效",
+            [&stroke](INPUT* inputs, UINT* count) {
+              UINT n = 0;
+              if (stroke.shift) {
+                inputs[n].type = INPUT_KEYBOARD;
+                inputs[n].ki.wVk = VK_LSHIFT;
+                ++n;
+              }
+              // 键本身：wVk 留空 + KEYEVENTF_SCANCODE，系统按布局翻成字符（与物理键盘同一条路）。
+              inputs[n].type = INPUT_KEYBOARD;
+              inputs[n].ki.wScan = stroke.scan;
+              inputs[n].ki.dwFlags = KEYEVENTF_SCANCODE;
+              ++n;
+              inputs[n] = inputs[n - 1];
+              inputs[n].ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+              ++n;
+              if (stroke.shift) {
+                inputs[n].type = INPUT_KEYBOARD;
+                inputs[n].ki.wVk = VK_LSHIFT;
+                inputs[n].ki.dwFlags = KEYEVENTF_KEYUP;
+                ++n;
+              }
+              *count = n;
+            },
+            total, detail)) {
       return false;
     }
     ::Sleep(kTypeCharIntervalMs);
@@ -763,18 +916,23 @@ bool SendScancodeStrokes(const std::vector<KeyStroke>& strokes, std::string* det
 }
 
 // 兜底通道：直接送码点，绕开布局。只用于「布局里打不出来」与「扫描码打进去框里没反应」。
-bool TypePasswordUnicode(std::wstring_view wide, std::string* detail, SendResult* total) {
+bool TypePasswordUnicode(HDESK* desktop, int session_id, std::wstring_view wide,
+                         std::string* detail, SendResult* total) {
   const auto units = static_cast<int>(wide.size());
   for (int index = 0; index < units; ++index) {
-    INPUT pair[2]{};
-    pair[0].type = INPUT_KEYBOARD;
-    pair[0].ki.wVk = 0;
-    pair[0].ki.wScan = static_cast<WORD>(wide[static_cast<std::size_t>(index)]);
-    pair[0].ki.dwFlags = KEYEVENTF_UNICODE;
-    pair[1] = pair[0];
-    pair[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-    if (!SendInputs(pair, 2, total)) {
-      *detail = detail::Win32Text("SendInput(口令) 未生效", ::GetLastError());
+    const wchar_t unit = wide[static_cast<std::size_t>(index)];
+    if (!SendInputsWithRetry(
+            desktop, session_id, "SendInput(口令) 未生效",
+            [unit](INPUT* pair, UINT* count) {
+              pair[0].type = INPUT_KEYBOARD;
+              pair[0].ki.wVk = 0;
+              pair[0].ki.wScan = static_cast<WORD>(unit);
+              pair[0].ki.dwFlags = KEYEVENTF_UNICODE;
+              pair[1] = pair[0];
+              pair[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+              *count = 2;
+            },
+            total, detail)) {
       return false;
     }
     ::Sleep(kTypeCharIntervalMs);
@@ -804,8 +962,9 @@ std::string ScancodeFingerprint(const std::vector<KeyStroke>& strokes) {
 // `force_unicode` 只给「扫描码打进去框里没反应」的兜底用（见 Type 步骤的像素判据）。
 // `scancode_hop` 回填规划出来的击键指纹（走 UNICODE 通道时留空）；
 // `result` 回填 SendInput 的 ret / err / 事件数。
-bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::string* detail,
-                  std::string* scancode_hop, SendResult* result) {
+bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, HDESK* desktop,
+                  int session_id, std::string* detail, std::string* scancode_hop,
+                  SendResult* result) {
   std::vector<wchar_t> wide;
   if (!detail::Utf8ToWide(utf8, &wide)) {
     *detail = "口令不是合法 UTF-8";
@@ -817,8 +976,8 @@ bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, std::
   if (typable && scancode_hop != nullptr) {
     *scancode_hop = ScancodeFingerprint(strokes);
   }
-  const bool ok = typable ? SendScancodeStrokes(strokes, detail, result)
-                          : TypePasswordUnicode(units, detail, result);
+  const bool ok = typable ? SendScancodeStrokes(desktop, session_id, strokes, detail, result)
+                          : TypePasswordUnicode(desktop, session_id, units, detail, result);
   Zeroize(wide.data(), wide.size() * sizeof(wchar_t));
   return ok;
 }
@@ -910,7 +1069,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   const bool switched = false;
   std::string desktop_name;
   std::string desktop_detail;
-  const HDESK desktop =
+  HDESK desktop =
       OpenSecureInputDesktop(&desktop_detail, &desktop_name, /*session_locked=*/true);
   if (desktop == nullptr) {
     LogHelper(session_id, "安全桌面不可达（" + desktop_detail + "，input_desktop=" +
@@ -1088,6 +1247,20 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   std::string detail;
   HWND credential = nullptr;
   for (const UnlockStep step : PlanUnlockSteps()) {
+    // 每一步之前确认「线程桌面 == 当前输入桌面且是安全桌面」：锁屏瞬间输入桌面会在
+    // Default 与 Winlogon 之间来回切（见 EnsureSecureInputDesktop 的理由）。
+    {
+      std::string sync_detail;
+      if (!EnsureSecureInputDesktop(&desktop, session_id, &sync_detail)) {
+        LogHelper(session_id, "安全桌面未就绪（" + sync_detail + "）");
+        ::CloseDesktop(desktop);
+        bool step_logonui_running = false;
+        bool step_logonui_known = false;
+        (void)IsLogonUIRunning(session_id, &step_logonui_running, &step_logonui_known, nullptr);
+        return step_logonui_known && !step_logonui_running ? kExitNotLocked
+                                                           : kExitSecureDesktopUnreachable;
+      }
+    }
     switch (step) {
       case UnlockStep::Activate: {
         // 安全桌面上 GetForegroundWindow 返回空，SendInput 没有落点：先把 LogonUI 的
@@ -1104,7 +1277,13 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         break;
       }
       case UnlockStep::Wake: {
-        if (!TapEnter(&detail)) {
+        if (credential == nullptr || !::IsWindow(credential)) {
+          std::string rescan_detail;
+          const bool refound = WaitForCredentialWindow(0, &credential, &rescan_detail);
+          LogHelper(session_id, "凭据面重找 ok=" + std::string(refound ? "1" : "0") +
+                                    (refound ? std::string() : " " + rescan_detail));
+        }
+        if (!TapEnter(&desktop, session_id, &detail)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
@@ -1115,13 +1294,13 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         // 助手 15:17:25 点几何中心 → 385ms 后 `凭据面状态 stage=error` → 用户先看到
         // 「密码不正确」再看到「解锁成功」。清空放在点击之前，那一下提交的就是空框。
         std::string pre_clear_detail;
-        const bool pre_cleared = ClearCredentialBox(&pre_clear_detail);
+        const bool pre_cleared = ClearCredentialBox(&desktop, session_id, &pre_clear_detail);
         LogHelper(session_id, std::string("口令框预清空 ok=") + (pre_cleared ? "1" : "0") +
                                   (pre_cleared ? std::string() : " " + pre_clear_detail));
         // 幕布掀开之后再点一下凭据面：Activate 只保证窗口被激活，不保证**口令框**
         // 拿到键盘焦点。用户手动操作时也是「点一下才出密码框」。
         std::string click_detail;
-        const bool clicked = ClickCredentialCenter(credential, &click_detail);
+        const bool clicked = ClickCredentialCenter(credential, &desktop, session_id, &click_detail);
         LogHelper(session_id, "凭据面点击 ok=" + std::string(clicked ? "1" : "0") +
                                   (clicked ? std::string() : " " + click_detail));
         ::Sleep(kWakeSettleMs);
@@ -1163,15 +1342,16 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
                                     " session_match=" + (session_match ? "1" : "0"));
         }
         // 错误态必须先点掉：否则打字落在一个没有输入框的界面上（见 EnsurePasswordStage）。
-        (void)EnsurePasswordStage(session_id);
+        (void)EnsurePasswordStage(session_id, &desktop);
         std::string clear_detail;
-        const bool cleared = ClearCredentialBox(&clear_detail);
+        const bool cleared = ClearCredentialBox(&desktop, session_id, &clear_detail);
         LogHelper(session_id, std::string("口令框清空 ok=") + (cleared ? "1" : "0") +
                                   (cleared ? std::string() : " " + clear_detail));
         // 焦点不在凭据面里时先补一次点击：字符落在焦点窗口上，焦点错位时框里一个都不会有。
         if (!CredentialHasFocus(credential)) {
           std::string refocus_detail;
-          const bool refocused = ClickCredentialCenter(credential, &refocus_detail);
+          const bool refocused =
+              ClickCredentialCenter(credential, &desktop, session_id, &refocus_detail);
           LogHelper(session_id, "口令框焦点 补点击=" + std::string(refocused ? "1" : "0") +
                                     (refocused ? std::string() : " " + refocus_detail));
           ::Sleep(kWakeSettleMs);
@@ -1183,8 +1363,8 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         const HKL layout = CredentialLayout(credential);
         std::string scancode_hop;
         SendResult send{};
-        if (!TypePassword(password, layout, /*force_unicode=*/false, &detail, &scancode_hop,
-                          &send)) {
+        if (!TypePassword(password, layout, /*force_unicode=*/false, &desktop, session_id,
+                          &detail, &scancode_hop, &send)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
@@ -1216,10 +1396,10 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         // 清空后换 UNICODE 再打一遍：两条通道的差别只有「框认不认 VK_PACKET」这一条。
         if (probe.ready && !landed) {
           std::string retry_clear;
-          (void)ClearCredentialBox(&retry_clear);
+          (void)ClearCredentialBox(&desktop, session_id, &retry_clear);
           SendResult retry_send{};
-          if (!TypePassword(password, layout, /*force_unicode=*/true, &detail, nullptr,
-                            &retry_send)) {
+          if (!TypePassword(password, layout, /*force_unicode=*/true, &desktop, session_id,
+                            &detail, nullptr, &retry_send)) {
             LogHelper(session_id, detail);
             ::CloseDesktop(desktop);
             return kExitUnavailable;
@@ -1237,7 +1417,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         break;
       }
       case UnlockStep::Submit:
-        if (!TapEnter(&detail)) {
+        if (!TapEnter(&desktop, session_id, &detail)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;

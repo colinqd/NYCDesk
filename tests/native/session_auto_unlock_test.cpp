@@ -249,3 +249,36 @@ TEST(session_auto_unlock_not_locked_does_not_consume_budget) {
   CHECK_EQ(failing.consecutive_failures(), AutoUnlockPolicy::kDefaultFailureLimit);
   CHECK(!Attempts(failing.OnLocked(Ready())));
 }
+
+// 自动解锁的瞬时不可用重试：只重试 Unavailable，且有界。
+//
+// 红证（2026-12-23 17:19:12）：锁屏瞬间助手撞上安全桌面切换（SendInput win32=5 → 退出码 4
+// → Unavailable），宿主一次失败就放弃，机器停在锁屏。重试必须只认 Unavailable：
+// WrongPassword 重试会撞账户锁定策略；Failed 包含「结果未知（链路中断，口令可能已经
+// 打进去了）」，重试可能重复注入；Busy/NotLocked 是跳过，不该重试。
+TEST(session_auto_unlock_retries_only_unavailable_and_bounded) {
+  using nycdesk::session::ShouldRetryAutoUnlock;
+  using nycdesk::session::UnlockResult;
+
+  CHECK(ShouldRetryAutoUnlock(UnlockResult::Unavailable, 1));
+  CHECK(ShouldRetryAutoUnlock(UnlockResult::Unavailable, 2));
+  // 用满 kAutoUnlockMaxAttempts 次之后不再重试（有界）。
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Unavailable, 3));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Unavailable, 4));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Unavailable, 0));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Unavailable, -1));
+
+  // 其它结论一律不重试：成功/跳过不需要，WrongPassword/Failed 重试有安全代价。
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Unlocked, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::WrongPassword, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::NotLocked, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Disabled, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Failed, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::NotSupported, 1));
+  CHECK(!ShouldRetryAutoUnlock(UnlockResult::Busy, 1));
+
+  static_assert(nycdesk::session::kAutoUnlockMaxAttempts == 3, "重试次数必须是有界的 3 次");
+  static_assert(nycdesk::session::kAutoUnlockRetryDelayMs >= 100 &&
+                    nycdesk::session::kAutoUnlockRetryDelayMs <= 1000,
+                "重试间隔必须是几百毫秒量级");
+}
