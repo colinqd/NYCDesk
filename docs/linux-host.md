@@ -126,7 +126,7 @@ journalctl --user -u nycdesk-host -n 50 --no-pager
 tools/deploy/linux-host/install.sh --print-pin      # 打印会话身份 pin（给主控端）
 
 # 系统级（无用户登录也要跑的场景；需要 root）：默认创建无登录 shell 的系统用户 nycdesk，
-# 并把状态目录 /var/lib/nycdesk（session.pfx、host-auth.env）归它所有
+# 并把状态目录 /var/lib/nycdesk（session.pfx、require-code）归它所有
 sudo tools/deploy/linux-host/install.sh --system --bin /usr/local/bin/nycdesk_host \
     --listen 127.0.0.1:7812 --require-code 310002
 
@@ -135,8 +135,8 @@ tools/deploy/linux-host/uninstall.sh --user        # 等价于 install.sh --unin
 ```
 
 - **认证必须显式**：install.sh 与宿主同一口径 fail-closed —— 既不给 `--require-code <6 位数字>` 也不给 `--allow-unauthenticated` 时直接 `exit 2`，不再替你落到不认证；`--require-code` 必须是 6 位数字（写 `-` 表示从 stdin 读一行，避免码留在安装命令的 argv 里）。要从其它机器接入就把 `--listen` 改成 `0.0.0.0:7812`（或本机 LAN 地址）并保留 `--require-code`；`--allow-unauthenticated` 只在明确要做无认证回环自测时才加。
-- **配对码落盘**：写入 `${STATE_DIR}/host-auth.env`（0600；用户级 `~/.local/state/nycdesk/`，系统级 `/var/lib/nycdesk/`），unit 用 `EnvironmentFile=` 引入、`ExecStart` 里只写 `--require-code ${NYCDESK_HOST_REQUIRE_CODE}`，unit/drop-in 文件本身不含明文码。**已知限制**：宿主目前只接受命令行 `--require-code`，systemd 展开后进程 argv（`/proc/<pid>/cmdline`）里仍有明文码（同机用户可读），待宿主支持 `--require-code-file` 后改用文件路径。
-- 系统级安装默认创建系统用户 `nycdesk`（`--service-user` 可指定**已有**用户，不存在时报错不代建），并把状态目录、`session.pfx`、`host-auth.env` 统一 `chown -R` 给该用户：单元以 `User=@SERVICE_USER@` 运行，不会再出现 217/USER 或读不到身份文件。
+- **配对码落盘**：写入 `${STATE_DIR}/require-code`（0600；用户级 `~/.local/state/nycdesk/`，系统级 `/var/lib/nycdesk/`），unit 用 `--require-code-file ${STATE_DIR}/require-code` 传路径：unit/drop-in 与宿主进程 argv 都不含明文码（宿主只读文件内容：一行、去首尾空白、≤4 KiB）。
+- 系统级安装默认创建系统用户 `nycdesk`（`--service-user` 可指定**已有**用户，不存在时报错不代建），并把状态目录、`session.pfx`、`require-code` 统一 `chown -R` 给该用户：单元以 `User=@SERVICE_USER@` 运行，不会再出现 217/USER 或读不到身份文件。
 - 单元是 `Restart=always` + `RestartSec=2`：进程被 `kill -9` 后 2 秒内自动拉起
   （实测 PID 变化、`journalctl` 里有新一条 `port=`）。
 - **会话身份是落盘的**（用户级 `~/.local/state/nycdesk/session.pfx`、系统级 `/var/lib/nycdesk/session.pfx`，EC P-256，2 年，0600）：
