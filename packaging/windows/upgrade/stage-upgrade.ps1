@@ -80,6 +80,24 @@ function Read-LogSince([string]$path, [long]$offset) {
     }
 }
 
+foreach ($p in @($ServiceExe, $CtlExe)) {
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+        Write-Error "找不到文件：$p"
+        exit 2
+    }
+    if (Test-Reparse $p) {
+        Write-Error "拒绝重解析点：$p"
+        exit 2
+    }
+}
+$ServiceExe = (Resolve-Path -LiteralPath $ServiceExe).Path
+$CtlExe = (Resolve-Path -LiteralPath $CtlExe).Path
+$svcSha = (Get-FileHash -LiteralPath $ServiceExe -Algorithm SHA256).Hash
+$ctlSha = (Get-FileHash -LiteralPath $CtlExe -Algorithm SHA256).Hash
+$svcDest = Join-Path $Dir 'nycdesk_unlock_service.exe'
+$ctlDest = Join-Path $Dir 'nycdesk_unlock_ctl.exe'
+$log = Join-Path $Dir 'apply.log'
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -104,24 +122,6 @@ if (-not $isAdmin -and -not $WhatIf) {
         exit 1
     }
 }
-
-foreach ($p in @($ServiceExe, $CtlExe)) {
-    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-        Write-Error "找不到文件：$p"
-        exit 2
-    }
-    if (Test-Reparse $p) {
-        Write-Error "拒绝重解析点：$p"
-        exit 2
-    }
-}
-$ServiceExe = (Resolve-Path -LiteralPath $ServiceExe).Path
-$CtlExe = (Resolve-Path -LiteralPath $CtlExe).Path
-$svcSha = (Get-FileHash -LiteralPath $ServiceExe -Algorithm SHA256).Hash
-$ctlSha = (Get-FileHash -LiteralPath $CtlExe -Algorithm SHA256).Hash
-$svcDest = Join-Path $Dir 'nycdesk_unlock_service.exe'
-$ctlDest = Join-Path $Dir 'nycdesk_unlock_ctl.exe'
-$log = Join-Path $Dir 'apply.log'
 
 if ($WhatIf) {
     Write-Host "[WhatIf] 暂存目录：$Dir"
@@ -165,7 +165,6 @@ function Copy-Atomic([string]$src, [string]$dest) {
     $tmp = $dest + '.tmp'
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
     Copy-Item -LiteralPath $src -Destination $tmp -Force
-    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
     Move-Item -LiteralPath $tmp -Destination $dest -Force
 }
 

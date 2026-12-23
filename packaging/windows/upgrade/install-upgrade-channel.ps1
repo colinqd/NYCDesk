@@ -195,7 +195,6 @@ if (-not [string]::Equals($ApplyScript, $applyDest, [System.StringComparison]::O
     $tmp = $applyDest + '.tmp'
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
     Copy-Item -LiteralPath $ApplyScript -Destination $tmp -Force
-    if (Test-Path -LiteralPath $applyDest) { Remove-Item -LiteralPath $applyDest -Force }
     Move-Item -LiteralPath $tmp -Destination $applyDest -Force
     Write-Host "installed apply.ps1: $applyDest"
 } else {
