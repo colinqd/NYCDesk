@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8d3a77ad0dd23503",
-          "value": 29686,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "b1327221500acd8a",
+          "value": 29763,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "abs_headroom": {
-          "digest": "4621c1d55fa4e86c",
-          "value": 203,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "785f3ec7eb32f30b",
+          "value": 22,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "089dfb073cf5c325",
-          "value": 29483,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "78777f26dd4eee0a",
+          "value": 29741,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "files": {
           "digest": "01d77b0b1bd2fecc",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7a5002af9d129018",
-          "value": "d3278c8fab21c58b4cad418c152c0c7fc55798548238aa185c3b4e76ba57fe30",
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "d20ec57b544a68af",
+          "value": "58b5bdedc52ddcc19e5a79aff2e29a8fcc5d0b8185b6cb5830f0ff3488d96c76",
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c218db8e9eb347b5",
-          "value": 1979070,
-          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
+          "digest": "f7738be25747ef41",
+          "value": 1984200,
+          "why": "NYCD-365：合并 main（NYCD-364 生命周期批次）后刷新 dup 基线并重签锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

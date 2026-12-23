@@ -27,16 +27,46 @@ import java.io.File
 class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
 
     private val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val lock = Any()
 
     @Volatile private var counter: Long = 0
+    @Volatile private var closed = false
+
+    /**
+     * 我们自己刚写了几次剪贴板：对应的监听回调是回声，不许再让序号前进。
+     *
+     * 为什么需要：`setPrimaryClip` 触发的 `OnPrimaryClipChangedListener` 在主线程异步投递，
+     * 写后立刻读 `sequence()` 还是旧值；如果回调再 `counter += 1`，下一拍 poll 就会把
+     * 远端内容当成「用户新复制」推回对端。所以 write 同步推进计数器，并吞掉这次回调。
+     * 用计数而不是布尔：连续两次写入的回调可能都还没到，布尔只能吞掉第一个。
+     */
+    private var selfWritesPending = 0
+
+    private val listener = ClipboardManager.OnPrimaryClipChangedListener {
+        synchronized(lock) {
+            when {
+                closed -> Unit
+                selfWritesPending > 0 -> selfWritesPending -= 1
+                else -> counter += 1
+            }
+        }
+    }
 
     init {
-        manager.addPrimaryClipChangedListener { counter += 1 }
+        manager.addPrimaryClipChangedListener(listener)
     }
 
     override fun sequence(): Long = counter
 
+    /** 摘掉系统监听器：它持有本对象（进而持有 Activity），不摘就是每场会话泄漏一个。 */
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { manager.removePrimaryClipChangedListener(listener) }
+    }
+
     override fun describe(): LocalClipboard {
+        if (closed) return LocalClipboard(seq = counter, formats = emptyList())
         val clip = manager.primaryClip
         if (clip == null || clip.itemCount == 0) {
             return LocalClipboard(seq = counter, formats = emptyList())
@@ -73,6 +103,7 @@ class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
     }
 
     override fun read(format: ClipboardMsg.Format): ClipboardPayload? {
+        if (closed) return null
         val clip = manager.primaryClip ?: return null
         if (clip.itemCount == 0) return null
         val item = clip.getItemAt(0)
@@ -96,28 +127,39 @@ class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
         }
     }
 
-    override fun write(payload: ClipboardPayload): Boolean = try {
-        when (payload.format) {
-            ClipboardMsg.Format.TEXT -> {
-                manager.setPrimaryClip(ClipData.newPlainText("NYCDesk", payload.text))
-                true
+    override fun write(payload: ClipboardPayload): Boolean {
+        if (closed) return false
+        synchronized(lock) { selfWritesPending += 1 }
+        val ok = try {
+            when (payload.format) {
+                ClipboardMsg.Format.TEXT -> {
+                    manager.setPrimaryClip(ClipData.newPlainText("NYCDesk", payload.text))
+                    true
+                }
+                ClipboardMsg.Format.PNG, ClipboardMsg.Format.DIB -> {
+                    val file = File(context.cacheDir, "clipboard-${System.currentTimeMillis()}.png")
+                    file.writeBytes(payload.bytes)
+                    // 自建 provider（见 ClipboardFileProvider）：本 App 没有 AndroidX 运行期依赖，
+                    // 而 file:// URI 在 API 24+ 塞进剪贴板会抛 FileUriExposedException。
+                    val uri = Uri.parse(
+                        "content://${context.packageName}${ClipboardFileProvider.AUTHORITY_SUFFIX}/${file.name}",
+                    )
+                    manager.setPrimaryClip(ClipData.newUri(context.contentResolver, "NYCDesk", uri))
+                    true
+                }
+                ClipboardMsg.Format.FILES -> false
             }
-            ClipboardMsg.Format.PNG, ClipboardMsg.Format.DIB -> {
-                val file = File(context.cacheDir, "clipboard-${System.currentTimeMillis()}.png")
-                file.writeBytes(payload.bytes)
-                // 自建 provider（见 ClipboardFileProvider）：本 App 没有 AndroidX 运行期依赖，
-                // 而 file:// URI 在 API 24+ 塞进剪贴板会抛 FileUriExposedException。
-                val uri = Uri.parse(
-                    "content://${context.packageName}${ClipboardFileProvider.AUTHORITY_SUFFIX}/${file.name}",
-                )
-                manager.setPrimaryClip(ClipData.newUri(context.contentResolver, "NYCDesk", uri))
-                true
-            }
-            ClipboardMsg.Format.FILES -> false
+        } catch (_: RuntimeException) {
+            // 剪贴板被别的进程占着（Android 上少见但存在）：如实失败，让界面说"稍后重试"。
+            false
         }
-    } catch (_: RuntimeException) {
-        // 剪贴板被别的进程占着（Android 上少见但存在）：如实失败，让界面说"稍后重试"。
-        false
+        if (!ok) {
+            synchronized(lock) { selfWritesPending = (selfWritesPending - 1).coerceAtLeast(0) }
+            return false
+        }
+        // 同步推进：applyLocal 紧接着读 sequence() 就能拿到新值，不会把这次写入当成旧序号。
+        synchronized(lock) { counter += 1 }
+        return true
     }
 
     private fun isImage(uri: Uri): Boolean {

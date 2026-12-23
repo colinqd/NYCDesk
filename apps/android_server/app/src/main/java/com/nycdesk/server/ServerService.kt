@@ -33,7 +33,18 @@ class ServerService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val locks = ServerLocks { line -> ServerRuntime.log.append("lock", line) }
-    private var worker: Thread? = null
+    private val opLock = Any()
+    private var startWorker: Thread? = null
+    private var stopWorker: Thread? = null
+
+    /**
+     * 用户已经按了停止：排队等上一次停止收尾的启动线程看到它就不许再起。
+     *
+     * 为什么需要它：stop→start 连点时，新的启动线程要等停止线程把进程收干净再起；
+     * 这期间用户又按了停止，如果启动线程不看这个标志，就会在停止之后把服务器拉起来。
+     */
+    @Volatile
+    private var stopRequested = false
     private var heartbeat: Runnable? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkReceiver: android.content.BroadcastReceiver? = null
@@ -97,34 +108,70 @@ class ServerService : Service() {
         raisePriority()
         startHeartbeat()
         startNetworkWatch()
-        if (worker?.isAlive == true) {
-            lifecycle("event=server_start_skipped：启动线程已在跑")
-            return
-        }
-        worker = Thread({
-            val outcome = ServerRuntime.start()
-            handler.post {
-                lifecycle("event=server_start_result outcome=${outcome.javaClass.simpleName}")
-                updateNotification()
-                if (outcome !is StartOutcome.Started) {
-                    // 失败时不要留一个「前台服务在跑、服务器没在跑」的空壳：用户看到通知会以为
-                    // 服务器还活着。错误本身已经在 App 界面上（ServerRuntime.state 是 Failed）。
-                    shutdownSelf()
-                }
+        synchronized(opLock) {
+            if (startWorker?.isAlive == true) {
+                lifecycle("event=server_start_skipped：启动线程已在跑")
+                return
             }
-        }, "nycdesk-server-start").apply { start() }
+            stopRequested = false
+            val previousStop = stopWorker
+            val thread = Thread({
+                // 上一次停止还在收进程：等它收完再起，否则 stop 会把刚拉起的这套又停掉。
+                previousStop?.join(STOP_WAIT_MS)
+                if (stopRequested) {
+                    handler.post {
+                        lifecycle("event=server_start_result outcome=Cancelled")
+                        if (stopRequested) shutdownSelf()
+                    }
+                    return@Thread
+                }
+                val outcome = ServerRuntime.start()
+                handler.post {
+                    lifecycle("event=server_start_result outcome=${outcome.javaClass.simpleName}")
+                    updateNotification()
+                    when {
+                        outcome is StartOutcome.Started -> Unit
+                        // 停止线程会收尾；只有它已经放弃（start 线程还活着时它不 shutdown）才由这里收。
+                        outcome is StartOutcome.Cancelled -> if (stopRequested) shutdownSelf()
+                        // 重复启动被拒时服务器其实还在跑：不能把前台服务一起停掉。
+                        ServerRuntime.state is ServerState.Running -> Unit
+                        // 失败时不要留一个「前台服务在跑、服务器没在跑」的空壳：用户看到通知会以为
+                        // 服务器还活着。错误本身已经在 App 界面上（ServerRuntime.state 是 Failed）。
+                        else -> shutdownSelf()
+                    }
+                }
+            }, "nycdesk-server-start")
+            startWorker = thread
+            thread.start()
+        }
     }
 
     private fun stopServer() {
         lifecycle("event=server_stop_requested by=$ACTION_STOP")
-        // 停止一律放到后台线程：启动线程可能还在等就绪行（最多 3 × 8s），
-        // 在主线程 join 它就是一次 ANR —— 而「点了停止没反应」的用户会去点第二次。
-        val starting = worker
-        Thread({
-            starting?.join(READY_WAIT_MS)
-            ServerRuntime.stop()
-            handler.post { shutdownSelf() }
-        }, "nycdesk-server-stop").apply { worker = this }.start()
+        // 停止一律放到后台线程：ServerController.stop() 会取消正在等待就绪的启动并等它退出，
+        // 在主线程做就是一次 ANR —— 而「点了停止没反应」的用户会去点第二次。
+        synchronized(opLock) {
+            stopRequested = true
+            if (stopWorker?.isAlive == true) {
+                lifecycle("event=server_stop_skipped：停止线程已在跑")
+                return
+            }
+            val thread = Thread({
+                ServerRuntime.stop()
+                handler.post {
+                    // 新的启动线程还在排队/启动中时由它自己收尾；已经跑起来（Running）更不能停。
+                    val state = ServerRuntime.state
+                    if (startWorker?.isAlive != true &&
+                        state !is ServerState.Running &&
+                        state !is ServerState.Starting
+                    ) {
+                        shutdownSelf()
+                    }
+                }
+            }, "nycdesk-server-stop")
+            stopWorker = thread
+            thread.start()
+        }
     }
 
     private fun shutdownSelf() {
@@ -371,7 +418,9 @@ class ServerService : Service() {
         private const val NOTIFICATION_ID = 4211
         private const val WAKE_LOCK_TAG = "nycdesk:server"
         private const val WIFI_LOCK_TAG = "nycdesk:server:wifi"
-        private const val READY_WAIT_MS = 12_000L
+
+        /** 等上一次停止收完进程的上限：3 件 ×（3s 宽限 + 2s 强杀）≈ 15s。 */
+        private const val STOP_WAIT_MS = 15_000L
         private const val RESTART_DELAY_MS = 3_000L
         private const val HEARTBEAT_MS = 5 * 60 * 1000L
 
