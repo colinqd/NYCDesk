@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c97306c2fb77379e",
-          "value": 29655,
-          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
+          "digest": "b3232674261e3ec2",
+          "value": 29731,
+          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
         },
         "abs_headroom": {
-          "digest": "9512d95d00d61bde",
-          "value": 254,
-          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
+          "digest": "8722616204217edd",
+          "value": 72,
+          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "cf0997450b0ab0ff",
-          "value": 29401,
-          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
+          "digest": "421b0fb0183975bd",
+          "value": 29659,
+          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
         },
         "files": {
           "digest": "e401f2bd399f3456",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bd1a8ed2f5f5236d",
-          "value": "892937b9f2516bc3139849805f8c0416e3d45d444bb8e01d1d04117a5b472876",
-          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
+          "digest": "988978dd1e20022d",
+          "value": "1ff826c877de3a7d7c76c78303589c43a29f735b5f5a8f5bd37e2c0a584d25b0",
+          "why": "NYCD-365：合并 main 后刷新 dup 基线（含剪贴板回声计数与 @Volatile 小修）并重签锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8586a2a7c99d5ddd",
-          "value": 1977019,
-          "why": "NYCD-366 桌面 UI 复审修复：dup 基线随代码变更刷新（dup=29401 cap=29655 headroom=254）"
+          "digest": "e1fd10c3f67b36b4",
+          "value": 1982099,
+          "why": "NYCD-365：合并 main 后刷新 dup 基线（含剪贴板回声计数与 @Volatile 小修）并重签锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

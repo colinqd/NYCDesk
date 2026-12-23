@@ -624,7 +624,7 @@ class MainActivity : Activity() {
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     private var fileTransfer: FileTransferController? = null
     /** 剪贴板延迟渲染状态机（schema_rev 34）。一条会话一个，与 SessionClient 同寿。 */
-    private var clipboard: ClipboardChannel? = null
+    @Volatile private var clipboard: ClipboardChannel? = null
     private var clipboardPoller: Thread? = null
 
     /**

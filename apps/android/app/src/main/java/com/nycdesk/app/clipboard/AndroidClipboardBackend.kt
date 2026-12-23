@@ -33,19 +33,20 @@ class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
     @Volatile private var closed = false
 
     /**
-     * 我们自己刚写了一次剪贴板：下一次监听回调是回声，不许再让序号前进。
+     * 我们自己刚写了几次剪贴板：对应的监听回调是回声，不许再让序号前进。
      *
      * 为什么需要：`setPrimaryClip` 触发的 `OnPrimaryClipChangedListener` 在主线程异步投递，
      * 写后立刻读 `sequence()` 还是旧值；如果回调再 `counter += 1`，下一拍 poll 就会把
      * 远端内容当成「用户新复制」推回对端。所以 write 同步推进计数器，并吞掉这次回调。
+     * 用计数而不是布尔：连续两次写入的回调可能都还没到，布尔只能吞掉第一个。
      */
-    private var selfWritePending = false
+    private var selfWritesPending = 0
 
     private val listener = ClipboardManager.OnPrimaryClipChangedListener {
         synchronized(lock) {
             when {
                 closed -> Unit
-                selfWritePending -> selfWritePending = false
+                selfWritesPending > 0 -> selfWritesPending -= 1
                 else -> counter += 1
             }
         }
@@ -128,7 +129,7 @@ class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
 
     override fun write(payload: ClipboardPayload): Boolean {
         if (closed) return false
-        synchronized(lock) { selfWritePending = true }
+        synchronized(lock) { selfWritesPending += 1 }
         val ok = try {
             when (payload.format) {
                 ClipboardMsg.Format.TEXT -> {
@@ -153,7 +154,7 @@ class AndroidClipboardBackend(private val context: Context) : ClipboardBackend {
             false
         }
         if (!ok) {
-            synchronized(lock) { selfWritePending = false }
+            synchronized(lock) { selfWritesPending = (selfWritesPending - 1).coerceAtLeast(0) }
             return false
         }
         // 同步推进：applyLocal 紧接着读 sequence() 就能拿到新值，不会把这次写入当成旧序号。
