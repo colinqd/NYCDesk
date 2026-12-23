@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6ea14a48ef3e5f75",
-          "value": 29149,
-          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
+          "digest": "7237f45b0646cc30",
+          "value": 29168,
+          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
         },
         "abs_headroom": {
-          "digest": "5092c37bcbc9f0fb",
-          "value": 421,
-          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
+          "digest": "e3f6959781c353c2",
+          "value": 440,
+          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
         },
         "files": {
-          "digest": "07e9bba1c63a7a01",
-          "value": 1370,
-          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
+          "digest": "b2493a6306594432",
+          "value": 1371,
+          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0fbc943787fdd4d6",
-          "value": "ac86f85e01b5664fb4b0365b89abc19c17e1ee5b1d629ddcf4b392c05012321e",
-          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
+          "digest": "d4e0fa9dffff130c",
+          "value": "f917df7fcdfbee530d7724d5bdef69eeab88e6b6a175bbc0a2c9b19ffd4a348b",
+          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f8f03456eaa8a9a9",
-          "value": 1943283,
-          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
+          "digest": "a8c7118a9a1824e0",
+          "value": 1944516,
+          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
