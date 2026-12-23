@@ -122,7 +122,8 @@ Write-Host ("[6/6] APK 完成：{0} ({1} bytes, sha256={2})" -f $signedApk, $siz
 if ($BuildOnly) { exit 0 }
 
 # ---------------- 真机安装与启动自检 ----------------
-# 手机休眠会切走 ADB 接口，MiUI 的 USB 安装确认也需要亮屏；这里等待并保持唤醒
+# 不自动唤醒/解锁/改息屏：这些动作会打扰用户正在用的手机，且改过的系统设置会残留。
+# 改为要求手机已经由用户解锁并保持亮屏；不满足就明确报错，不替用户动设备。
 Write-Host "[device] 等待 adb 在线"
 # adb 把守护进程提示写到 stderr；$ErrorActionPreference=Stop 下会被当成错误抛出
 $prevEap = $ErrorActionPreference
@@ -137,12 +138,17 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 if (-not $online) { throw "adb 无在线设备，先确认手机已授权且 USB 用途为传输文件：`n$devices" }
 
-& $adb shell input keyevent KEYCODE_WAKEUP | Out-Null
-& $adb shell wm dismiss-keyguard | Out-Null
-& $adb shell svc power stayon usb | Out-Null
-# 屏幕超时后休眠会切走 ADB 接口，MIUI 上表现为 USB PID 变成 FF08、adb 设备列表为空。
-# 这里把息屏时间拉长，保证后续安装/启动期间设备一直在线。
-& $adb shell settings put system screen_off_timeout 1800000 | Out-Null
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$powerState = (& $adb shell dumpsys power 2>&1) -join "`n"
+$windowState = (& $adb shell dumpsys window 2>&1) -join "`n"
+$ErrorActionPreference = $prevEap
+if ($powerState -notmatch 'mWakefulness=Awake') {
+    throw "手机未处于唤醒状态：请先在手机上解锁并保持屏幕常亮（本脚本不再发 KEYCODE_WAKEUP/dismiss-keyguard）"
+}
+if ($windowState -match 'mShowingLockscreen=true|mDreamingLockscreen=true') {
+    throw "手机处于锁屏状态：请先在手机上解锁（本脚本不再发 dismiss-keyguard）"
+}
 Start-Sleep -Milliseconds 800
 
 # 安装前再确认一次：从唤醒到安装之间设备仍可能掉线
@@ -192,8 +198,6 @@ if (-not $SkipServer) {
 }
 
 Write-Host "[run] 启动 Activity"
-& $adb shell input keyevent KEYCODE_WAKEUP | Out-Null
-& $adb shell wm dismiss-keyguard | Out-Null
 Start-Sleep -Milliseconds 500
 & $adb logcat -c | Out-Null
 & $adb shell am force-stop com.nycdesk.probe | Out-Null
@@ -232,9 +236,7 @@ if (-not $SkipServer) {
 }
 $section | Out-File $ev -Append -Encoding utf8
 
-# 收尾：关闭脚本拉起的 adb server。Windows 上 adb 守护进程会继承 stdout 句柄，
-# 不关掉会让 CI/自动化调用方一直等管道 EOF（下次 adb 调用会自动重启）。
-& $adb kill-server 2>&1 | Out-Null
+# 不调用 adb kill-server：adb server 是共享机器上所有线程共用的，杀掉会断开别人的无线连接。
 
 Write-Host "--- logcat ---"
 Write-Host $lines

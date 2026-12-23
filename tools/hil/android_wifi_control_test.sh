@@ -14,7 +14,10 @@ set -o pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Windows 原生 adb.exe / python 不认 MSYS 的 /d/... 路径，统一转成 D:/... 形式。
 ROOT_WIN="$(cygpath -w "$ROOT" | tr '\\' '/')"
-ADB="/c/Users/DHL/AppData/Local/Android/Sdk/platform-tools/adb.exe"
+ADB_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}}"
+ADB="$ADB_SDK/platform-tools/adb.exe"
+if command -v cygpath >/dev/null 2>&1; then ADB="$(cygpath -u "$ADB")"; fi
+[ -x "$ADB" ] || { echo "找不到 adb：$ADB（设 ANDROID_SDK_ROOT 或 ANDROID_HOME）" >&2; exit 2; }
 W="${1:-192.168.110.7:5555}"
 EVID="$ROOT/reports/evidence/p1-hil"
 OUT="$EVID/android-wifi-control.txt"
@@ -67,12 +70,29 @@ run "WiFi IP" 'ip -4 addr show wlan0 | grep inet' >/dev/null; check "读取 WiFi
 
 # ---------------------------------------------------------------------------
 step "2. 屏幕与电源状态"
-run "唤醒" input keyevent KEYCODE_WAKEUP >/dev/null; check "唤醒设备" $?
-run "关键盘锁" wm dismiss-keyguard >/dev/null; check "关闭键盘锁" $?
+# 不自动唤醒/解锁/改息屏：会打扰用户正在用的手机，且改过的系统设置会残留。
+# 要求手机已由用户解锁并保持亮屏；不满足就停手，不替用户动设备。
+if ! ensure; then
+  log "  >>> FAIL: WiFi 传输离线，无法确认设备已解锁"
+  FAIL=$((FAIL+1))
+  log "PASS=$PASS FAIL=$FAIL"
+  exit 1
+fi
+POWER_STATE=$("$ADB" -s "$W" shell dumpsys power 2>/dev/null | tr -d '\r')
+WINDOW_STATE=$("$ADB" -s "$W" shell dumpsys window 2>/dev/null | tr -d '\r')
+if printf '%s\n' "$POWER_STATE" | grep -q 'mWakefulness=Awake' \
+   && ! printf '%s\n' "$WINDOW_STATE" | grep -Eq 'mShowingLockscreen=true|mDreamingLockscreen=true'; then
+  log "  >>> PASS: 设备已唤醒且未锁屏"
+  PASS=$((PASS+1))
+else
+  log "  >>> FAIL: 设备未唤醒或处于锁屏；请先在手机上解锁（脚本不再自动唤醒/解锁）"
+  FAIL=$((FAIL+1))
+  log "PASS=$PASS FAIL=$FAIL"
+  exit 1
+fi
 run "屏幕尺寸" wm size >/dev/null; check "读取屏幕尺寸" $?
 run "屏幕密度" wm density >/dev/null; check "读取屏幕密度" $?
 run "电池状态" dumpsys battery >/dev/null; check "读取电池状态" $?
-run "常亮设置" settings put system screen_off_timeout 1800000 >/dev/null; check "设置 30 分钟常亮" $?
 
 # ---------------------------------------------------------------------------
 step "3. 输入注入（按键 / 触摸 / 文本）"

@@ -13,13 +13,17 @@
 # 用法（工作站）：
 #   powershell -ExecutionPolicy Bypass -File tools/hil/collect_env.ps1
 #   powershell -ExecutionPolicy Bypass -File tools/hil/collect_env.ps1 -OutFile env-ws01.json
+#   ... -IncludeIdentifiers   需要原始用户名/机器名/序列号时显式加（不要把原始输出贴进公开报告）
 #
+# 默认脱敏：用户名写 <user>、机器名写 <host>、显示器序列号哈希、query user 会话列表不落原文；
+# 输出 JSON 里的 redacted_fields 标明哪些字段被脱敏。
 # 输出：stdout 打印 JSON（-OutFile 时同时写文件，UTF-8 无 BOM）。
 # 退出码：0 = 采集完成（字段可能为空，用 null 表示「查不到」）；1 = 脚本自身异常。
 
 [CmdletBinding()]
 param(
-    [string]$OutFile = ""
+    [string]$OutFile = "",
+    [switch]$IncludeIdentifiers
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,14 +48,33 @@ function Convert-MonitorName {
     return (-join $chars).Trim()
 }
 
+function Protect-Identifier {
+    # 默认输出里不留可识别信息：序列号这类值用 SHA-256 前 12 位代替，仍能区分不同设备。
+    param([string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return $Value }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Value))
+    } finally {
+        $sha.Dispose()
+    }
+    return 'sha256:' + ([System.BitConverter]::ToString($hash).Replace('-', '').Substring(0, 12).ToLowerInvariant())
+}
+
+$redactedFields = @()
+if (-not $IncludeIdentifiers) {
+    $redactedFields = @('machine', 'collector.user', 'monitors[].serial', 'session.quser')
+}
 $result = [ordered]@{
     collected_at_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-    machine = $env:COMPUTERNAME
+    machine = if ($IncludeIdentifiers) { $env:COMPUTERNAME } else { '<host>' }
+    redacted_fields = $redactedFields
     collector = @{
         script = 'tools/hil/collect_env.ps1'
         powershell = $PSVersionTable.PSVersion.ToString()
         is_admin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        user = "$env:USERDOMAIN\$env:USERNAME"
+        user = if ($IncludeIdentifiers) { "$env:USERDOMAIN\$env:USERNAME" } else { '<user>' }
+        redacted = (-not $IncludeIdentifiers)
     }
     os = $null
     gpu = @()
@@ -116,7 +139,7 @@ if ($edid) {
             instance = $monitor.InstanceName
             manufacturer = Convert-MonitorName $monitor.ManufacturerName
             model = Convert-MonitorName $monitor.UserFriendlyName
-            serial = Convert-MonitorName $monitor.SerialNumberID
+            serial = if ($IncludeIdentifiers) { Convert-MonitorName $monitor.SerialNumberID } else { Protect-Identifier (Convert-MonitorName $monitor.SerialNumberID) }
             year = $monitor.YearOfManufacture
             week = $monitor.WeekOfManufacture
             active = $monitor.Active
@@ -149,7 +172,7 @@ $result.session = [ordered]@{
     is_console = ($sessionName -eq 'Console')
     is_rdp = ($sessionName -like 'RDP-Tcp*')
     is_session0 = ($sessionId -eq 0)
-    quser = if ($quserText) { $quserText.Trim() } else { $null }
+    quser = if ($IncludeIdentifiers) { if ($quserText) { $quserText.Trim() } else { $null } } else { '<redacted>' }
     # 判据与 tests/hil/gcad0/README.md §2 一致：三条同时成立才算合格
     usable_for_capture = (($sessionName -eq 'Console') -and ($sessionId -ge 1))
 }

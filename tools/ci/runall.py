@@ -140,6 +140,10 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     # 「字面量、DER、注释与开发专用文件的排除」有一环没修好。
     ("trustpin", "trustpin_hardcoded_pin.kt"),
     ("trustpin", "trustpin_embedded_ca.go"),
+    # 2026-12-23（NYCD-356 F-05）：单行声明与同行拼接两种形态各留一份夹具，
+    # 只覆盖跨行纯 base64 会让「带声明前缀的单行字面量」直接绕过第七道门禁。
+    ("trustpin", "trustpin_embedded_ca_single_line.kt"),
+    ("trustpin", "trustpin_embedded_ca_concat_same_line.go"),
     ("trustpin", "trustpin_embedded_pem.dart"),
     # 2026-12-02（NYCD-83）：认证模式门禁。两种形态各留一份夹具（代码里的配置项、脚本里的命令行旗标），
     # 少一种就说明「配置声明 / 命令行声明」有一环没扫到。
@@ -154,8 +158,12 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("rules_guard", "rules_guard_cliff_pin_changed"),
     ("rules_guard", "rules_guard_exclusion_list_changed"),
     ("rules_guard", "rules_guard_dup_yellow_changed"),
+    # 2026-12-23（NYCD-356 F-04）：TLS 必需用例清单删一条也必须被锁文件抓到。
+    ("rules_guard", "rules_guard_tls_case_deleted"),
     # 2026-12-03：--only 的局部结果不许冒充全绿——首行必须 PARTIAL:（编排层自检）。
     ("runall", "partial_banner"),
+    # 2026-12-23（NYCD-356 F-06）：子进程睡死且后代继承 stdout 时，超时必须真的生效。
+    ("ci_step", "timeout_kills_process_tree"),
     # COL-261 的下载器（tools/ci/fetch_pinned.sh）不是门禁，但它守的是**所有下载**这条公共路径：
     # 2026-12-11 review 抓到的真 bug 是「传输中途断（rc!=0 但 http_code 已是 200）被当成 4xx 判死」，
     # 没有假 curl 只能靠读代码发现。五条各对应一个分支：重试后成功 / 一直断 / 404 不重试 /
@@ -232,6 +240,60 @@ def _run_fetchpin_selftest(root: Path) -> tuple[int, dict | None, str, str]:
                 payload = None
             break
     return result.returncode, payload, stdout, _decode_output(result.stderr)
+
+
+def _run_ci_step_selftest(root: Path) -> tuple[int, dict | None, str, str]:
+    """跑 ci_step.py --selftest --json（超时杀进程树的负向自测）。"""
+    command = [sys.executable, str(_HERE / "ci_step.py"), "--selftest", "--json"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=False, check=False, cwd=str(root))
+    except OSError as exc:
+        return 1, None, "", f"跑不动 ci_step.py: {exc}"
+    stdout = _decode_output(result.stdout)
+    payload: dict | None = None
+    for line in reversed(stdout.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                payload = None
+            break
+    return result.returncode, payload, stdout, _decode_output(result.stderr)
+
+
+def _collect_selftest(
+    gate: str,
+    code: int,
+    payload: dict | None,
+    stdout: str,
+    stderr: str,
+    detected: dict[tuple[str, str], str],
+    failures: dict[str, str],
+    ok_key: str = "all_detected",
+) -> None:
+    """把一次门禁自测并入汇总：退出码、all_detected、夹具清单一致性都要过。"""
+    if payload is None:
+        failures[gate] = f"exit={code} 无 JSON 载荷: {(stderr or stdout).strip()[-300:]}"
+        return
+    items = payload.get("detected", [])
+    for item in items:
+        detected[(gate, str(item.get("fixture", "")))] = str(item.get("detail", ""))
+    reasons: list[str] = []
+    if code != 0:
+        reasons.append(f"exit={code}")
+    if payload.get(ok_key) is not True:
+        reasons.append(f"{ok_key}={payload.get(ok_key)}")
+    expected_names = {fixture for name, fixture in EXPECTED_FIXTURES if name == gate}
+    reported_names = {str(item.get("fixture", "")) for item in items}
+    unlisted = sorted(reported_names - expected_names)
+    if unlisted:
+        reasons.append("未登记夹具: " + ", ".join(unlisted))
+    expected_count = payload.get("expected")
+    if isinstance(expected_count, int) and expected_count != len(expected_names):
+        reasons.append(f"expected={expected_count} 与 EXPECTED_FIXTURES 的 {len(expected_names)} 条不一致")
+    if reasons:
+        failures[gate] = "; ".join(reasons)
 
 
 def _short(item: dict) -> str:
@@ -417,27 +479,22 @@ def _configure_utf8_output() -> None:
 def run_selftest(root: Path, as_json: bool) -> int:
     """对违规夹具做反向断言，返回退出码。"""
     detected: dict[tuple[str, str], str] = {}
-    gate_output: dict[str, str] = {}
+    gate_failures: dict[str, str] = {}
 
     # fetch_pinned.sh 是 bash 不是门禁模块（没有 PASS/FAIL 判据），_run_gate 的
     # `python <script>` 跑不动它，所以单独走一条：位置在这里而不是另起 runner。
     fetch_code, fetch_payload, fetch_out, fetch_err = _run_fetchpin_selftest(root)
-    if fetch_payload is not None:
-        for item in fetch_payload.get("detected", []):
-            detected[("fetchpin", str(item.get("fixture", "")))] = str(item.get("detail", ""))
-    else:
-        gate_output["fetchpin"] = (fetch_err or fetch_out).strip()[-500:]
+    _collect_selftest("fetchpin", fetch_code, fetch_payload, fetch_out, fetch_err, detected, gate_failures, ok_key="ok")
+
+    # ci_step.py 不是门禁（不在 GATES 里），但超时杀进程树是门禁执行器的信任根，同样反向自测。
+    ci_code, ci_payload, ci_out, ci_err = _run_ci_step_selftest(root)
+    _collect_selftest("ci_step", ci_code, ci_payload, ci_out, ci_err, detected, gate_failures)
 
     for name, script in GATES:
         if name not in SELFTEST_GATES:
             continue
         code, payload, stdout, stderr = _run_gate(name, script, root, ["--selftest", "--json"])
-        gate_output[name] = stderr.strip()
-        if payload is None:
-            continue
-        for item in payload.get("detected", []):
-            detected[(name, str(item.get("fixture", "")))] = str(item.get("detail", ""))
-        del code  # 夹具漏检由下面的逐项断言决定最终退出码
+        _collect_selftest(name, code, payload, stdout, stderr, detected, gate_failures)
 
     rows: list[dict] = []
     for gate, fixture in EXPECTED_FIXTURES:
@@ -463,7 +520,7 @@ def run_selftest(root: Path, as_json: bool) -> int:
             continue
         rows.append({"gate": gate, "fixture": fixture, "detected": bool(detail), "detail": detail})
 
-    all_detected = all(row["detected"] for row in rows)
+    all_detected = all(row["detected"] for row in rows) and not gate_failures
     if as_json:
         print(
             json.dumps(
@@ -472,6 +529,7 @@ def run_selftest(root: Path, as_json: bool) -> int:
                     "rows": rows,
                     "detected": sum(1 for row in rows if row["detected"]),
                     "expected": len(EXPECTED_FIXTURES),
+                    "gate_failures": gate_failures,
                     "ok": all_detected,
                 },
                 ensure_ascii=False,
@@ -481,6 +539,8 @@ def run_selftest(root: Path, as_json: bool) -> int:
         for row in rows:
             status = "DETECTED" if row["detected"] else "MISS"
             print(f"SELFTEST {row['fixture']} {status} ({row['gate']}) {row['detail']}")
+        for name, reason in sorted(gate_failures.items()):
+            print(f"SELFTEST gate {name} FAIL: {reason}")
         total = sum(1 for row in rows if row["detected"])
         print(f"SELFTEST {total}/{len(EXPECTED_FIXTURES)} DETECTED -> {'OK' if all_detected else 'FAIL'}")
     return 0 if all_detected else 1

@@ -36,6 +36,21 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $script:checks = New-Object System.Collections.ArrayList
+$script:spawned = New-Object System.Collections.ArrayList
+
+function Register-Spawned($proc) {
+    if ($proc) { [void]$script:spawned.Add($proc) }
+}
+
+function Stop-Spawned {
+    # 只停本脚本启动并记录过的 PID；不按镜像名清场，避免误伤其它线程的宿主/客户端。
+    foreach ($proc in $script:spawned) {
+        try {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+        } catch { }
+    }
+    $script:spawned.Clear()
+}
 
 function Add-Check([string]$name, [bool]$ok, [string]$detail) {
     [void]$script:checks.Add([pscustomobject]@{ check = $name; ok = $ok; detail = $detail })
@@ -162,6 +177,7 @@ function Start-Host([string]$tag) {
     # （SendInput 移动的是物理光标，点谁看坐标不看焦点），所以只测鼠标会得到假绿。
     $proc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
         "--listen", "127.0.0.1:0", "--print-port", "--echo-input", "--allow-unauthenticated")
+    Register-Spawned $proc
     $port = $null
     $hostPin = $null
     for ($i = 0; $i -lt 100; $i++) {
@@ -234,6 +250,7 @@ function Invoke-Case {
 
     $targetProc = Start-Process -FilePath $TargetExe -PassThru -ArgumentList @(
         "--log", $eventsPath, "--state", $statePath, "--place")
+    Register-Spawned $targetProc
     $hostRun = $null
     try {
         $state = Wait-Until { Get-TargetState $statePath } 5000
@@ -293,7 +310,12 @@ function Invoke-Case {
 Write-Output "== 环境 =="
 Write-Output "repo     : $RepoRoot"
 Write-Output "work dir : $WorkDir"
-Get-Process nycdesk_host, nycdesk_client, win32_target -ErrorAction SilentlyContinue | Stop-Process -Force
+$stale = @(Get-Process nycdesk_host, nycdesk_client, win32_target -ErrorAction SilentlyContinue)
+if ($stale.Count -gt 0) {
+    $names = ($stale | ForEach-Object { "{0}({1})" -f $_.ProcessName, $_.Id }) -join ", "
+    Write-Error "发现同名进程在运行：$names。本脚本不按镜像名杀进程（会误伤其它线程）；请确认归属后手动处理。" -ErrorAction Continue
+    exit 2
+}
 Start-Sleep -Milliseconds 300
 $screenInfo = Get-ScreenSize
 Write-Output ("主机屏幕 : {0}x{1}" -f $screenInfo.Width, $screenInfo.Height)
@@ -461,7 +483,7 @@ try {
         }
     }
 } finally {
-    Get-Process nycdesk_host, nycdesk_client, win32_target -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-Spawned
 }
 
 # host 的注入统计不是判据，但 rejected 不为 0 时能立刻区分「落错」和「根本没注入」。
