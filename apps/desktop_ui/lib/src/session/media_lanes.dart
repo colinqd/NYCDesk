@@ -166,10 +166,6 @@ class MediaLanes {
   }
 }
 
-/// 声音/静音这一批只接状态机：点击必须给出明确结局（失败 + 原因），
-/// 不许假装能用，也不许静默无反应。真正的实现见 COL-255。
-const String kMediaLanePendingReason = '本版暂未实现';
-
 /// 摄像头起流参数。
 ///
 /// 默认值固定成被控端 Media Foundation 的保守档（640×480 / 15 fps / 800 kbps），

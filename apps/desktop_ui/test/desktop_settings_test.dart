@@ -35,6 +35,41 @@ void main() {
       expect(decoded.schema, kDesktopSettingsSchema);
     });
 
+    test('配对码按 normalizePairCode 口径往返：8 位带连字符的码不再被静默丢掉', () {
+      const DesktopSettings settings = DesktopSettings(
+        controlled: ControlledSettings(pairCode: 'A1B2C3D4'),
+      );
+      final DesktopSettings decoded = DesktopSettings.decode(settings.encode());
+      expect(decoded.controlled.pairCode, 'A1B2C3D4');
+
+      // 手改文件里的带连字符/小写形态按同一份规则规范化后保留。
+      final DesktopSettings raw = DesktopSettings.decode(
+          '{"schema":1,"controlled":{"pair_code":"a1b2-c3d4"}}');
+      expect(raw.controlled.pairCode, 'A1B2C3D4');
+
+      // 非法形态（太短 / 带 @）仍回落空串，不把宿主会拒的值传下去。
+      expect(
+        DesktopSettings.decode('{"schema":1,"controlled":{"pair_code":"12345"}}')
+            .controlled
+            .pairCode,
+        '',
+      );
+      expect(
+        DesktopSettings.decode('{"schema":1,"controlled":{"pair_code":"abc@123"}}')
+            .controlled
+            .pairCode,
+        '',
+      );
+    });
+
+    test('ControlledSettings 相等性覆盖全部字段（配对码/画质改了不能判等）', () {
+      const ControlledSettings base = ControlledSettings(pairCode: 'A1B2C3D4');
+      expect(base, const ControlledSettings(pairCode: 'A1B2C3D4'));
+      expect(base == base.copyWith(pairCode: 'ZZZZ9999'), isFalse);
+      expect(base == base.copyWith(maxWidth: 640), isFalse);
+      expect(base == base.copyWith(bitrateKbps: 800), isFalse);
+    });
+
     test('日志过滤档位往返：「全部」不写键，认不出的值回落全部', () {
       // 2026-12-14：日志页的分段控件要记住上次选的档位（重启后接着看错误），
       // 而「全部」= 没有键——文件里留一个空值会让"没有设置"和"设置成全部"变成两种状态。

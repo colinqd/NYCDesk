@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "32508f67af3d40c4",
-          "value": 29615,
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "digest": "8d3a77ad0dd23503",
+          "value": 29686,
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "d26eae87829adde5",
-          "value": 403,
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "digest": "4621c1d55fa4e86c",
+          "value": 203,
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "545fbfd68d2ff453",
-          "value": 29212,
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "digest": "089dfb073cf5c325",
+          "value": 29483,
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "files": {
           "digest": "01d77b0b1bd2fecc",
           "value": 1391,
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "94c50062502d2bf7",
-          "value": "4deb75793f15484c27e935c994d9acc87f9b92e8e5fbc240af7d1bd957652cd6",
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "digest": "7a5002af9d129018",
+          "value": "d3278c8fab21c58b4cad418c152c0c7fc55798548238aa185c3b4e76ba57fe30",
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8fc309a2f324d9aa",
-          "value": 1974309,
-          "why": "NYCD-364 批次3：生命周期/并发 5 条 P1 修复后刷新 dup 基线（重复率 1.48%，余量 403）"
+          "digest": "c218db8e9eb347b5",
+          "value": 1979070,
+          "why": "NYCD-364 合并 main（NYCD-366 桌面 UI）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

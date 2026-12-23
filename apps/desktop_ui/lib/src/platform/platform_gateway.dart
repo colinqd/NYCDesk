@@ -6,6 +6,7 @@ import '../pairing/pairing_gateway.dart';
 import '../transfer/file_transfer.dart';
 import '../clipboard/clipboard.dart';
 import '../transfer/file_transfer_ffi.dart';
+import '../trust/desktop_trust.dart' show VerifySignature;
 import '../trust/dev_trust.dart';
 
 /// 一套生产网关：配对与会话外设共用**同一个** FFI 实例。
@@ -21,9 +22,13 @@ class PlatformGateways {
     this.audioChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
+    this.manifestVerifier,
   });
 
   final PairingGateway pairing;
+
+  /// manifest 验签原语（v1.11），来自同一个 `NycdeskFfi` 实例；null = 老 DLL / 未加载。
+  final VerifySignature? manifestVerifier;
 
   /// 原生库缺失或 ABI 太老（没有 v1.16 的 transfer 导出）时为 null：
   /// 界面据此禁用「发送文件…」，而不是给一个按下去必失败的按钮。
@@ -53,7 +58,7 @@ class PlatformGateways {
 /// [libraryName] 只用于测试/特殊部署注入准确路径；缺省按平台给库名。
 /// 这个函数只在 `main()` 调用，widget 测试不要调用它。
 PlatformGateways createPlatformGateways({String? libraryName}) {
-  final DesktopNative? native = FfiDesktopNative.tryOpen(libraryName);
+  final FfiDesktopNative? native = FfiDesktopNative.tryOpen(libraryName);
   if (native == null) {
     return const PlatformGateways(pairing: NativeUnavailablePairingGateway());
   }
@@ -67,15 +72,13 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
       persistentSession: true,
       allowInsecurePlaintext: allowInsecurePlaintext(),
     ),
-    // `DesktopNative` 与 `TransferChannel` 是两条互不相交的接口，Dart 不会据此提升类型，
-    // 所以这里的转换必须显式写出来。
-    fileTransfer:
-        native is TransferChannel ? FfiFileTransferGateway(native as TransferChannel) : null,
+    fileTransfer: FfiFileTransferGateway(native),
     // 摄像头与文件通道一样是**挂在会话线程上的另一条能力**：没有导出就没有入口。
-    camera: native is CameraChannel ? FfiCameraGateway(channel: native as CameraChannel) : null,
+    camera: FfiCameraGateway(channel: native),
     // 声音与静音各是一条独立能力：没有导出（老 DLL）就没有入口。
-    audioChannel: native is AudioChannel ? native as AudioChannel : null,
-    hostAudioChannel: native is HostAudioChannel ? native as HostAudioChannel : null,
-    clipboardChannel: native is ClipboardChannel ? native as ClipboardChannel : null,
+    audioChannel: native,
+    hostAudioChannel: native,
+    clipboardChannel: native,
+    manifestVerifier: native.manifestVerifier,
   );
 }

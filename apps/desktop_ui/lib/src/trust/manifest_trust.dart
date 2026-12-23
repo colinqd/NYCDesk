@@ -118,13 +118,17 @@ enum TrustSource {
 
 /// 一次成功取值。
 class ResolvedTrust {
-  ResolvedTrust(this.verified, this.source, this.rejected);
+  ResolvedTrust(this.verified, this.source, this.rejected, {this.persistWarning});
 
   final VerifiedManifest verified;
   final TrustSource source;
 
   /// 候选被拒但回退成功的原因；null = 候选直接通过。**必须**打进日志。
   final ManifestTrustException? rejected;
+
+  /// 候选验签通过但写 last-good 副本失败的原因；null = 写盘成功或没有副本路径。
+  /// 写盘失败不影响本次取值（仍用候选），但下一次没有回退源，必须让界面/日志看见。
+  final String? persistWarning;
 
   List<String> get pins => verified.endpoint.pins;
   List<String> get sessionPins => verified.endpoint.sessionPins;
@@ -215,8 +219,9 @@ ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
         rejected = ManifestTrustException(
             ManifestFailure.rollback, '候选 version=${verified.version} < 已接受 $floor');
       } else {
-        _persist(options.storePath, candidate);
-        return ResolvedTrust(verified, TrustSource.candidate, null);
+        final String? persistWarning = _persist(options.storePath, candidate);
+        return ResolvedTrust(verified, TrustSource.candidate, null,
+            persistWarning: persistWarning);
       }
     } on ManifestTrustException catch (error) {
       rejected = error;
@@ -496,9 +501,9 @@ String _lastGoodProblem(TrustOptions options) {
   return File(path).existsSync() ? '副本 $path 未通过验签' : '副本 $path 不存在';
 }
 
-void _persist(String? path, String document) {
+String? _persist(String? path, String document) {
   if (path == null) {
-    return;
+    return null;
   }
   try {
     final File target = File(path);
@@ -506,9 +511,12 @@ void _persist(String? path, String document) {
     final File temp = File('$path.tmp');
     temp.writeAsStringSync(document, flush: true);
     temp.renameSync(path);
+    return null;
   } on FileSystemException catch (error) {
-    // 落盘失败不该让本次启动失联（这次仍用候选），但下一次没有回退源——界面要能看见。
-    throw ManifestTrustException(ManifestFailure.malformed, '写副本 $path 失败：${error.message}');
+    // 落盘失败不该让本次启动失联（这次仍用候选），但下一次没有回退源——返回警告让
+    // 界面/日志看见。抛异常会被外层 catch 当成「候选被拒」，把写盘失败误报成
+    // 「manifest 结构非法」并回退到旧副本（D-05）。
+    return '写副本 $path 失败：${error.message}';
   }
 }
 

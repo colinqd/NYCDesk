@@ -5,12 +5,36 @@
 //   * denied 是**单独**一种结局，而且只发一次请求（自动重试会把"对面拒绝"变成"一直转圈"）；
 //   * 关窗真的发出 camera_stop 并释放纹理（否则用户以为关了，其实还开着）。
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
+import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_ffi_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 
 import 'support/camera_fakes.dart';
+
+/// 注册可挂起的纹理注册器：复现「注册期间 dispose」（D-12）。
+class _GatedRegistrar implements NativeTextureRegistrar {
+  final Completer<int?> gate = Completer<int?>();
+  int unregistrations = 0;
+
+  @override
+  Future<int?> register({
+    required int token,
+    required int sharedHandle,
+    required int width,
+    required int height,
+  }) =>
+      gate.future;
+
+  @override
+  Future<void> markFrame(int engineTextureId) async {}
+
+  @override
+  Future<void> unregister(int engineTextureId) async => unregistrations++;
+}
 
 void main() {
   late FakeCameraChannel channel;
@@ -123,6 +147,47 @@ void main() {
     final Future<void> expectation = expectLater(started, throwsA(isA<CameraStartCancelledException>()));
     local.dispose();
     await expectation;
+  });
+
+  test('dispose 停流并释放纹理（D-12）', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(registrar.registrations, 1);
+
+    gateway.dispose();
+    await Future<void>.delayed(Duration.zero);
+    expect(channel.stops, 1, reason: 'dispose 必须发 camera_stop');
+    expect(registrar.unregistrations, 1, reason: 'dispose 必须注销引擎纹理');
+    expect(channel.texturesReleased, 1, reason: 'dispose 必须释放 native 纹理');
+  });
+
+  test('重复 streaming 事件只建一块纹理（D-12）', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming);
+    channel.emitState(nycdeskCameraStateStreaming);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(channel.texturesCreated, 1);
+    expect(registrar.registrations, 1);
+  });
+
+  test('注册期间 dispose：注销已注册的引擎纹理且 native 纹理只释放一次（D-12）', () async {
+    final _GatedRegistrar gated = _GatedRegistrar();
+    final FfiCameraGateway local = FfiCameraGateway(channel: channel, registrar: gated);
+    final Future<void> started = local.start();
+    channel.emitState(nycdeskCameraStateStreaming);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(channel.texturesCreated, 1);
+
+    local.dispose();
+    gated.gate.complete(88);
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(gated.unregistrations, 1, reason: 'dispose 后注册返回的引擎纹理必须注销');
+    expect(channel.texturesReleased, 1, reason: 'native 纹理只释放一次（不重复释放）');
   });
 
   test('stop 发出 camera_stop 并注销/释放纹理', () async {

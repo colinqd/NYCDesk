@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,7 @@ import 'package:nycdesk_desktop_ui/native/cursor_clip.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 import 'package:nycdesk_desktop_ui/src/session/mouse_lock.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'support/expect_keys.dart';
@@ -24,6 +27,24 @@ class FakeCursorClip implements CursorClip {
   Future<bool> set(Rect physicalClientRect) async {
     sets.add(physicalClientRect);
     return applyResult;
+  }
+
+  @override
+  Future<void> clear() async {
+    clears++;
+  }
+}
+
+/// 可挂起的假夹取：`set` 的完成时机由测试控制，用来复现 await 交错（D-06）。
+class GatedCursorClip implements CursorClip {
+  final List<Completer<bool>> sets = <Completer<bool>>[];
+  int clears = 0;
+
+  @override
+  Future<bool> set(Rect physicalClientRect) {
+    final Completer<bool> pending = Completer<bool>();
+    sets.add(pending);
+    return pending.future;
   }
 
   @override
@@ -193,6 +214,70 @@ void main() {
       expect(clip.clears, 1);
       expect(transport.stops, 1);
     });
+
+    test('lock 在途时 unlock：后到的夹取必须撤销，不留「夹着但未锁定」', () async {
+      final GatedCursorClip clip = GatedCursorClip();
+      final FakeTransport transport = FakeTransport();
+      final MouseLock lock = MouseLock(clip: clip, transport: transport);
+
+      final Future<bool> locking = lock.lock(rect);
+      expect(clip.sets.length, 1);
+      await lock.unlock();
+      expect(lock.locked, isFalse);
+
+      clip.sets.single.complete(true);
+      expect(await locking, isFalse, reason: '已被 unlock 作废的 lock 不许报告成功');
+      expect(lock.locked, isFalse);
+      expect(clip.clears, 2, reason: 'unlock 清一次 + 后到的 set 再清一次');
+    });
+
+    test('updateRect 在途时 unlock：后到的夹取必须撤销', () async {
+      final GatedCursorClip clip = GatedCursorClip();
+      final FakeTransport transport = FakeTransport();
+      final MouseLock lock = MouseLock(clip: clip, transport: transport);
+      final Future<bool> locking = lock.lock(rect);
+      clip.sets.last.complete(true);
+      expect(await locking, isTrue);
+
+      final Future<void> updating = lock.updateRect(moved);
+      expect(clip.sets.length, 2);
+      await lock.unlock();
+      expect(lock.locked, isFalse);
+
+      clip.sets.last.complete(true);
+      await updating;
+      expect(lock.locked, isFalse);
+      expect(clip.clears, 2, reason: 'unlock 清一次 + 后到的 updateRect 再清一次');
+    });
+
+    test('lock 在途时 dispose：后到的夹取必须撤销', () async {
+      final GatedCursorClip clip = GatedCursorClip();
+      final FakeTransport transport = FakeTransport();
+      final MouseLock lock = MouseLock(clip: clip, transport: transport);
+
+      final Future<bool> locking = lock.lock(rect);
+      lock.dispose();
+      await Future<void>.delayed(Duration.zero);
+      clip.sets.single.complete(true);
+
+      expect(await locking, isFalse);
+      expect(lock.locked, isFalse);
+      expect(clip.clears, 2);
+    });
+
+    test('lock 在途时失焦：取消这次锁定', () async {
+      final GatedCursorClip clip = GatedCursorClip();
+      final FakeTransport transport = FakeTransport();
+      final MouseLock lock = MouseLock(clip: clip, transport: transport);
+
+      final Future<bool> locking = lock.lock(rect);
+      await lock.checkForeground(isForeground: false);
+      clip.sets.single.complete(true);
+
+      expect(await locking, isFalse);
+      expect(lock.locked, isFalse);
+      expect(clip.clears, 2);
+    });
   });
 
   group('会话页锁定交互', () {
@@ -317,7 +402,102 @@ void main() {
       await pumpSessionPage(tester, withNative: false);
       expectNoKey('sessionMouseLock');
     });
+
+    testWidgets('切走页签（visible=false）：退出捕获补 ReleaseAll 并解除鼠标锁定',
+        (WidgetTester tester) async {
+      final PageFixture page = await pumpSessionPage(tester);
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      expect(page.clip.lastRect, isNotNull);
+      expectKey('sessionCaptureBadge');
+
+      page.events.clear();
+      await tester.pumpWidget(page.build(visible: false));
+      await tester.pump();
+
+      expect(page.clip.clears, greaterThanOrEqualTo(1),
+          reason: '切页签必须清 ClipCursor：光标不能继续被夹在离屏页面上');
+      expect(page.transport.stops, greaterThanOrEqualTo(1));
+      expect(
+        page.events.where((DesktopInputEvent e) => e.kind == desktopInputReleaseAll),
+        hasLength(1),
+        reason: '捕获态切走必须补 ReleaseAll，远端不能留着按下的键',
+      );
+      expectNoKey('sessionCaptureBadge');
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('连接页把 visible 传给会话页：壳切页签时同样解锁并退出捕获',
+        (WidgetTester tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 2000);
+      addTearDown(tester.view.reset);
+      final FakeCursorClip clip = FakeCursorClip();
+      final FakeTransport transport = FakeTransport();
+      final _RelativeGateway gateway = _RelativeGateway(transport);
+
+      Widget build({required bool visible}) => MaterialApp(
+            home: PairingPage(
+              gateway: gateway,
+              cursorClip: clip,
+              visible: visible,
+            ),
+          );
+
+      await tester.pumpWidget(build(visible: true));
+      await tester.pump();
+      await tester.enterText(
+          find.byKey(const Key('pairingConnectField')), '123456@127.0.0.1:3389');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+      await tester.pump();
+      await tester.pump();
+      expectKey('sessionShellPage');
+
+      await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('sessionVideoSurface')));
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      expect(clip.lastRect, isNotNull);
+      expectKey('sessionCaptureBadge');
+
+      gateway.events.clear();
+      await tester.pumpWidget(build(visible: false));
+      await tester.pump();
+
+      expect(clip.clears, greaterThanOrEqualTo(1));
+      expect(transport.stops, greaterThanOrEqualTo(1));
+      expect(
+        gateway.events.where((DesktopInputEvent e) => e.kind == desktopInputReleaseAll),
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
   });
+}
+
+/// 带相对位移通道的假网关：连接页的 visible 接线用例需要它把锁定入口画出来。
+class _RelativeGateway extends PairingGateway {
+  _RelativeGateway(this.transport);
+
+  final RelativePointerTransport transport;
+  final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+
+  @override
+  Future<PairingResult> pair(PairingRequest request) async => PairingSuccess(liveSession());
+
+  @override
+  RelativePointerTransport get relativePointer => transport;
+
+  @override
+  int sendInput(DesktopInputEvent event) {
+    events.add(event);
+    return 0;
+  }
 }
 
 /// 会话页 fixture：五条交互用例共用一套搭建，避免每处复制 25 行。
@@ -332,7 +512,8 @@ class PageFixture {
   final List<DesktopInputEvent> events;
 
   /// 重建成「会话已结束」（enableInput: false）或「预览」（withNative: false）。
-  Widget build({bool enableInput = true, bool withNative = true}) => MaterialApp(
+  Widget build({bool enableInput = true, bool withNative = true, bool visible = true}) =>
+      MaterialApp(
         home: SessionShellPage(
           session: liveSession(),
           onDisconnect: () {},
@@ -347,6 +528,7 @@ class PageFixture {
           live: remoteCursorBaked
               ? const SessionLiveState(remoteCursorBaked: true)
               : null,
+          visible: visible,
         ),
       );
 }

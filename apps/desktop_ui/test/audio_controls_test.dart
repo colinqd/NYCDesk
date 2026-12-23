@@ -100,6 +100,25 @@ void main() {
     expect(controller.pending, isFalse);
   });
 
+  test('host mute 对端不回话：超时后复位 pending 并允许再点（D-11）', () async {
+    final FakeHostAudioChannel channel = FakeHostAudioChannel();
+    final HostAudioController controller = HostAudioController(
+      channel: channel,
+      pendingTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.toggle();
+    expect(controller.pending, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(controller.pending, isFalse);
+    expect(controller.message, contains('没有回应'));
+    expect(controller.actionLabel, isNot('等待被控端…'));
+
+    await controller.toggle();
+    expect(channel.requests, 2, reason: '超时复位后必须能再点一次');
+  });
+
   test('host mute 不支持时按钮保持可点，文案说清"被控端不支持"', () async {
     final FakeHostAudioChannel channel = FakeHostAudioChannel();
     final HostAudioController controller = HostAudioController(channel: channel);

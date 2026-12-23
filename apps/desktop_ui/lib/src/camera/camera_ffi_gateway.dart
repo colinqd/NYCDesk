@@ -63,6 +63,15 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   int? _engineTextureId;
   bool _disposed = false;
 
+  /// `_ensureTexture` 的 in-flight 守卫：重复的 streaming 事件不能各建一块纹理
+  /// 并覆盖前者（前者泄漏，D-12）。
+  bool _ensuring = false;
+
+  /// native 侧是否有一块尚未释放的摄像头纹理（`createCameraTexture` 成功到
+  /// `releaseCameraTexture` 之间）。用标志而不是无条件释放，避免 dispose 与
+  /// 在途 `_ensureTexture` 各释放一次。
+  bool _nativeTextureLive = false;
+
   @override
   bool get available => channel.cameraSupported;
 
@@ -183,47 +192,70 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   }
 
   Future<void> _ensureTexture(int width, int height) async {
-    if (_engineTextureId != null || _disposed) {
+    if (_engineTextureId != null || _disposed || _ensuring) {
       return;
     }
-    _listen();
-    final int token = channel.createCameraTexture(
-      width: width > 0 ? width : _params.width,
-      height: height > 0 ? height : _params.height,
-    );
-    if (token <= 0) {
-      // 建不出纹理不是致命错：状态是 streaming，界面会显示"画面由对端推送"占位。
-      debugPrint('[nycdesk] 摄像头纹理创建失败 rc=$token');
-      return;
+    _ensuring = true;
+    try {
+      _listen();
+      final int token = channel.createCameraTexture(
+        width: width > 0 ? width : _params.width,
+        height: height > 0 ? height : _params.height,
+      );
+      if (token <= 0) {
+        // 建不出纹理不是致命错：状态是 streaming，界面会显示"画面由对端推送"占位。
+        debugPrint('[nycdesk] 摄像头纹理创建失败 rc=$token');
+        return;
+      }
+      _nativeTextureLive = true;
+      final int sharedHandle = channel.cameraTextureSharedHandle;
+      if (sharedHandle == 0) {
+        // 平台没有共享纹理（Linux 主控）：没有画面通道，运行日志说清楚而不是静默黑块。
+        debugPrint('[nycdesk] 摄像头纹理没有共享句柄：本平台暂无画面通道');
+        _releaseNativeTexture();
+        return;
+      }
+      final int? engineId = await registrar.register(
+        token: token,
+        sharedHandle: sharedHandle,
+        width: width > 0 ? width : _params.width,
+        height: height > 0 ? height : _params.height,
+      );
+      if (engineId == null || engineId <= 0) {
+        _releaseNativeTexture();
+        return;
+      }
+      if (_disposed) {
+        // 注册期间被销毁：注销刚注册的引擎纹理（否则引擎侧泄漏），native 纹理由
+        // `_releaseNativeTexture` 幂等释放。
+        await registrar.unregister(engineId);
+        _releaseNativeTexture();
+        return;
+      }
+      _engineTextureId = engineId;
+      _texture.value = engineId;
+    } finally {
+      _ensuring = false;
     }
-    final int sharedHandle = channel.cameraTextureSharedHandle;
-    if (sharedHandle == 0) {
-      // 平台没有共享纹理（Linux 主控）：没有画面通道，运行日志说清楚而不是静默黑块。
-      debugPrint('[nycdesk] 摄像头纹理没有共享句柄：本平台暂无画面通道');
-      channel.releaseCameraTexture();
-      return;
-    }
-    final int? engineId = await registrar.register(
-      token: token,
-      sharedHandle: sharedHandle,
-      width: width > 0 ? width : _params.width,
-      height: height > 0 ? height : _params.height,
-    );
-    if (engineId == null || engineId <= 0 || _disposed) {
-      channel.releaseCameraTexture();
-      return;
-    }
-    _engineTextureId = engineId;
-    _texture.value = engineId;
   }
 
   Future<void> _releaseTexture() async {
     final int? engineId = _engineTextureId;
     _engineTextureId = null;
-    _texture.value = null;
+    if (!_disposed) {
+      _texture.value = null;
+    }
     if (engineId != null) {
       await registrar.unregister(engineId);
     }
+    _releaseNativeTexture();
+  }
+
+  void _releaseNativeTexture() {
+    if (!_nativeTextureLive) {
+      return;
+    }
+    _nativeTextureLive = false;
     channel.releaseCameraTexture();
   }
 
@@ -238,12 +270,19 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   }
 
   void dispose() {
+    if (_disposed) {
+      return;
+    }
     _disposed = true;
     _finish(const CameraStartCancelledException());
     _stateSubscription?.cancel();
     _frameSubscription?.cancel();
     _stateSubscription = null;
     _frameSubscription = null;
+    // 会话页销毁（断开/切页）时摄像头若还在 streaming：必须停流并释放引擎/native 纹理，
+    // 否则每次带摄像头的会话都累积泄漏（D-12）。
+    channel.cameraStop();
+    unawaited(_releaseTexture());
     _texture.dispose();
   }
 }

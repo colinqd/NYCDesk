@@ -839,6 +839,12 @@ class FfiDesktopNative
     return FramePull(source: source, interval: interval);
   }
 
+  /// manifest 验签原语（v1.11）；老 DLL 没有这条导出时返回 null。
+  ///
+  /// 与配对/文件通道共用同一个 `NycdeskFfi` 实例，不再另开一份 DLL（D-14）。
+  bool? Function(Uint8List, Uint8List, Uint8List)? get manifestVerifier =>
+      _ffi.supportsManifestVerify ? _ffi.verifyEcdsaP256 : null;
+
   final NycdeskFfi _ffi;
 
   /// 文件管理写操作（schema_rev 31）。老 DLL 缺符号时 [FfiFileManager.supported] 为 false。

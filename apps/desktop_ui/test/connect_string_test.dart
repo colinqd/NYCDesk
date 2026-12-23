@@ -74,6 +74,17 @@ void main() {
     expect(() => normalizePairCode('ａｂｃｄｅ'), throwsA(isA<ConnectInputError>()));
   });
 
+  test('isValidPairCode 与 normalizePairCode 同一判据（界面/设置/日志共用）', () {
+    expect(isValidPairCode('A1B2-C3D4'), isTrue);
+    expect(isValidPairCode('abc 12-3'), isTrue);
+    expect(isValidPairCode('AB_CDEF'), isTrue);
+    expect(isValidPairCode('中文配对码六'), isTrue);
+    expect(isValidPairCode(''), isFalse);
+    expect(isValidPairCode('12345'), isFalse);
+    expect(isValidPairCode('abc@123'), isFalse);
+    expect(isValidPairCode('a' * 65), isFalse);
+  });
+
   test('展示形态只对 8 位分组', () {
     expect(formatPairCode('ABCD1234'), 'ABCD-1234');
     expect(formatPairCode('123695'), '123695');

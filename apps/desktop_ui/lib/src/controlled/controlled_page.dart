@@ -1122,7 +1122,7 @@ class _ControlledPageState extends State<ControlledPage> {
               (phase == ControlledPhase.idle || phase == ControlledPhase.failed)) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              '需要先在上面设定 6 位配对码——它是唯一的进门凭证。',
+              '需要先在上面设定配对码（6–64 位）——它是唯一的进门凭证。',
               key: const Key('controlledPairCodeRequired'),
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
             ),
