@@ -38,4 +38,16 @@ object MainActivitySource {
         check(file.isFile) { "找不到 $relative（源码根 ${sourceRoot.absolutePath}）：这条断言不能静默跳过" }
         return file.readText()
     }
+
+    /** 从 [text] 里截出 `start` 到 `end` 之间的源码段；找不到直接失败，不静默跳过。 */
+    fun sectionIn(text: String, start: String, end: String): String {
+        val from = text.indexOf(start)
+        check(from >= 0) { "找不到源码段起点：$start" }
+        val to = text.indexOf(end, from + start.length)
+        check(to > from) { "找不到源码段终点：$end" }
+        return text.substring(from, to)
+    }
+
+    /** 在 `MainActivity.kt` 里截出 `start` 到 `end` 之间的源码段。 */
+    fun section(start: String, end: String): String = sectionIn(text, start, end)
 }

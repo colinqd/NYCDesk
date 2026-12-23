@@ -269,4 +269,37 @@ class CursorChannelTest {
         channel.onCursor(cursor(1L, 100, 100, pts = 10L), 100L)
         assertEquals(4000, channel.stats(rollWindow = false).lastXNorm)
     }
+
+    @Test
+    fun `会话结束 reset 清空一切：烘焙真值、形状缓存、seq 与读数`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(100L)
+        channel.onCursor(cursor(1L, 5000, 5000, pts = 10L, shapeId = 1L), 100L)
+        assertNotNull(channel.placement())
+        // 一条没缓存的形状：留下待发的 shape_request，reset 必须一起清掉。
+        channel.onCursor(cursor(2L, 6000, 5000, pts = 10L, shapeId = 2L), 100L)
+        assertEquals(2L, channel.takeShapeRequest())
+        channel.onCursor(cursor(3L, 7000, 5000, pts = 10L, shapeId = 2L), 100L)
+        assertTrue(channel.stats(rollWindow = false).rows > 0)
+
+        channel.reset()
+
+        val stats = channel.stats(rollWindow = false)
+        assertTrue("reset 后回到默认烘焙态（新会话要重新协商）", stats.cursorBaked)
+        assertFalse(channel.enabled)
+        assertNull("reset 后不许留着上一场的指针", channel.placement())
+        assertEquals("形状缓存必须清空", 0, stats.shapesCached)
+        assertEquals("读数从零开始", 0L, stats.rows)
+        assertEquals("待发的形状请求必须清掉", 0L, channel.takeShapeRequest())
+        assertEquals("presented 水位回到 -1", -1L, stats.presentedPtsUs)
+        // 新会话第一条 cursor 的 seq 从 1 重新开始也必须被接受（上一场的 lastSeq 不能留）。
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(100L)
+        assertTrue(channel.onCursor(cursor(1L, 5000, 5000, pts = 10L), 100L))
+    }
 }

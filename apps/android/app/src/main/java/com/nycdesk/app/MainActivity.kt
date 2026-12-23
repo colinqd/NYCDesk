@@ -178,6 +178,7 @@ import com.nycdesk.app.session.ControlLane
 import com.nycdesk.app.session.ControlLink
 import com.nycdesk.app.session.LanePhase
 import com.nycdesk.app.session.SessionControl
+import com.nycdesk.app.session.PictureSessionState
 import com.nycdesk.app.session.SessionMediaLink
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.UnlockSecretSettings
@@ -484,8 +485,8 @@ class MainActivity : Activity() {
     /** 远端写操作能力层（会话建立时挂上；断开即失效）。 */
     private var fileOps: FmRemoteOperations? = null
 
-    /** 视频解码器是否已经为本次会话起过：进画面只在第一次起，退出画面不重建。 */
-    private var pictureDecoderStarted = false
+    /** 画面页的解码器/光标通道声明状态：每段会话起一次，断开复位，重连按断开时所在页恢复。 */
+    private val pictureSession = PictureSessionState()
 
     /** `host_audio` 的 seq 是必填回显键；每次请求自增（被控端只拿它对应回执）。 */
     private var hostAudioSeq: Long = 0
@@ -6014,7 +6015,9 @@ class MainActivity : Activity() {
                 }
                 when (outcome) {
                     is DirectLink.Outcome.Refused ->
-                        runOnUiThread { failDirectConnect(outcome.message, outcome.detail) }
+                        runOnUiThread {
+                            failDirectConnect(outcome.message, outcome.detail, outcome.retriable)
+                        }
 
                     is DirectLink.Outcome.Connected -> {
                         val opened = outcome.opened
@@ -6047,7 +6050,11 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    failDirectConnect(e.message ?: e.javaClass.simpleName, DirectLink.describe(e))
+                    failDirectConnect(
+                        e.message ?: e.javaClass.simpleName,
+                        DirectLink.describe(e),
+                        isTransientConnectFailure(e),
+                    )
                 }
             }
         }.apply { name = "nycdesk-direct"; isDaemon = true }.start()
@@ -6085,7 +6092,7 @@ class MainActivity : Activity() {
     }
 
     /** 直连失败：主界面只放一句人话，技术细节进连接日志（用户手上没有 logcat）。 */
-    private fun failDirectConnect(message: String, detail: String) {
+    private fun failDirectConnect(message: String, detail: String, retriable: Boolean = false) {
         videoPath.release()
         busy = false
         // 失败也记一条：用户回来找「上次连的是谁、为什么没成」时，只有成功记录是不够的。
@@ -6097,6 +6104,11 @@ class MainActivity : Activity() {
             )
         }
         applyEffects(lifecycle.connectFailed())
+        // 自动重连撞上宿主重启的 2 秒空白（连接拒绝/超时）：必须按退避链继续烧下一次预算，
+        // 否则 1s 后那一次失败就把整条链断掉（与信令路径同一条纪律，NYCD-331/NYCD-345）。
+        if (retriable && reconnectPolicy.attempts > 0) {
+            maybeAutoReconnect("重连失败", fromFailure = true)
+        }
         Log.w(TAG, "direct connect failed: $detail")
         // 路径要写在句子里：`connectStage` 是**整页共用**的一个字段，上一次服务器模式的
         // 「连接信令服务器」会留在这儿 —— 直连失败却报信令，用户会去查一台根本没参与的服务器。
@@ -7935,6 +7947,7 @@ class MainActivity : Activity() {
     ) {
         busy = false
         connected = true
+        val resumePicture = pictureSession.onSessionReady()
         // 连接页那一行只描述"还没连上"的过程；会话页自己有首帧占位。
         connectStatus.visibility = View.GONE
         // 会话已经在线：保活服务保持运行（从握手阶段就在跑），这里只把状态记进状态机。
@@ -8014,6 +8027,11 @@ class MainActivity : Activity() {
         requestUnlockServiceState()
         applyMediaUi()
         renderState()
+        if (resumePicture) {
+            Log.i(TAG, "picture_resume after_reconnect=1")
+            sessionControl.toggleDesktop(controlLink)
+            applyControlUi()
+        }
         Toast.makeText(
             this,
             if (directOpened != null) "已连接（直连，不经服务器）" else "已连接（真实握手）",
@@ -8229,6 +8247,7 @@ class MainActivity : Activity() {
         // 声明支持光标通道（shape_id = 0 = 协商信号）：被控端收到后才停止把指针烘进视频，
         // 并回一条 session.start{cursor_baked=false}。不发这一条，被控端保持烘焙（老行为）。
         sess.requestCursorChannel()
+        Log.i(TAG, "video_start cursor_channel=1")
         // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
         // （否则第一次上报会被判成"与上一份相同"而永远不发）。
         viewportReportGate.reset()
@@ -9677,7 +9696,7 @@ class MainActivity : Activity() {
         stopAudioPlayback("leave_session")
         // 控制页的五条通道一起回到不可用：上一场「开着」的状态带进下一场就是骗人。
         sessionControl.onSessionEnded()
-        pictureDecoderStarted = false
+        pictureSession.onUserDisconnected()
         applyMediaUi()
         closeSessionResources()
         // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。
@@ -9715,24 +9734,6 @@ class MainActivity : Activity() {
         Toast.makeText(this, "已断开", Toast.LENGTH_SHORT).show()
     }
 
-    /**
-     * 收掉会话的网络资源：回环线程、socket、信令连接。
-     *
-     * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
-     * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
-     */
-    /** 重连成功后把现有 Surface 交回新会话解码器，并立刻要一颗桌面关键帧（否则画面全黑）。 */
-    private fun rebindVideoAfterReconnect() {
-        if (!::videoSurface.isInitialized) return
-        val surface = videoSurface.holder.surface
-        if (surface == null || !surface.isValid) return
-        if (session == null) return
-        videoPath.release()
-        videoPath.onSurfaceReady(surface, android.os.SystemClock.elapsedRealtime())
-        runCatching { session?.requestKeyframe() }
-        android.util.Log.i("NYCDESK", "video_rebind after_reconnect ok=1")
-    }
-
     private fun acquireSessionWakeLock() {
         if (sessionWakeLock != null) return
         val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager ?: return
@@ -9754,6 +9755,12 @@ class MainActivity : Activity() {
         sessionWakeLock = null
     }
 
+    /**
+     * 收掉会话的网络资源：回环线程、socket、信令连接。
+     *
+     * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
+     * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
+     */
     private fun closeSessionResources() {
         releaseSessionWakeLock()
         // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
@@ -9768,6 +9775,11 @@ class MainActivity : Activity() {
         applyRemoteControlUi()
         applyUnlockUi()
         connected = false
+        // 光标通道与画面同寿：断开即清空（形状缓存、seq 水位、烘焙真值），重连后重新协商。
+        cursorChannel.reset()
+        if (::cursorOverlay.isInitialized) cursorOverlay.show(null)
+        lastPresentedPtsUs = -1L
+        cursorTransformVersion = 0L
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
@@ -9790,6 +9802,13 @@ class MainActivity : Activity() {
      * 才知道发生了什么、下一步该做什么。
      */
     private fun sessionDropped(reason: String) {
+        val inPictureUi = ::sessionPane.isInitialized && sessionPane.visibility == View.VISIBLE
+        pictureSession.onSessionDropped(inPictureUi)
+        Log.i(
+            TAG,
+            "picture_reset reason=session_dropped in_picture=${if (inPictureUi) 1 else 0}" +
+                " resume=${if (pictureSession.resumeOnReconnect) 1 else 0}",
+        )
         closeSessionResources()
         // 断线：远端可能还按着我们锁住的键，本地状态必须回到「什么都没按」。
         releaseMouseButtons("dropped")
@@ -10268,7 +10287,6 @@ class MainActivity : Activity() {
     /** 连接成功后的落地：控制页（不是画面）。 */
     private fun enterControlUi() {
         acquireSessionWakeLock()
-        rebindVideoAfterReconnect()
         sessionControl.onSessionReady(controlLink)
         topBar.visibility = View.GONE
         bottomNav.visibility = View.GONE
@@ -10287,7 +10305,8 @@ class MainActivity : Activity() {
      * 进入画面：只有这一条路会起视频解码。
      *
      * 解码器每段会话只起一次：退出画面再进来不该重建（重建会把首帧闸门与像素尺寸全部重来
-     * 一遍，用户看到的是第二块黑屏）。会话断开时那个标志由 [leaveSession] 清掉。
+     * 一遍，用户看到的是第二块黑屏）。会话断开时由 [PictureSessionState.onSessionDropped] 复位，
+     * 重连后重新起解码器并重新声明光标通道（NYCD-344 观察 1）。
      */
     private fun enterPictureUi() {
         if (!::controlPane.isInitialized) return
@@ -10295,8 +10314,7 @@ class MainActivity : Activity() {
         enterSessionUi()
         // 画布随控制页一起离开屏幕（Surface 销毁 → 解码器按身份拆掉，见 buildCameraCanvas）。
         // 不再有「把接流目标交给另一块面」这件事：只有一块画布。
-        if (!pictureDecoderStarted) {
-            pictureDecoderStarted = true
+        if (pictureSession.enterPicture()) {
             startVideoDecoder()
             videoDiagHandler.removeCallbacks(videoDiagTick)
             updateVideoPlaceholder()
@@ -10312,6 +10330,7 @@ class MainActivity : Activity() {
      */
     private fun leavePictureUi() {
         if (!::controlPane.isInitialized) return
+        pictureSession.leavePicture()
         // 画面上按住的键与鼠标键先放掉：离开这一层之后没有任何界面能再收到它们的抬起事件。
         releaseAllKeys("leave_picture")
         releaseMouseButtons("leave_picture")

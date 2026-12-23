@@ -24,15 +24,10 @@ class SessionKeyframeReasonTest {
 
     @Test
     fun `解码闸门在等 IDR（没有参考帧）时必须报 Recovery`() {
-        val out = RecordingOutput()
-        val client = SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null)
-        try {
-            client.attachStreamsForTest(out, ByteArrayInputStream(ByteArray(0)))
+        withRecordingClient { client, out ->
             client.onDecoderWaitingForIdr()
             waitUntil("keyframe_request 落到写线程上") { out.payloads.isNotEmpty() }
             assertEquals("没有参考帧的那条路只能报 Recovery", listOf("Recovery"), Reasons.of(out))
-        } finally {
-            client.close()
         }
     }
 
@@ -101,16 +96,11 @@ class SessionKeyframeReasonTest {
     /** 摄像头解码器在等 IDR：请求要带 `stream_id=1`，reason 只能是 Recovery（NYCD-256）。 */
     @Test
     fun `摄像头解码器等 IDR 时请求要指向 stream_id=1`() {
-        val out = RecordingOutput()
-        val client = SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null)
-        try {
-            client.attachStreamsForTest(out, ByteArrayInputStream(ByteArray(0)))
+        withRecordingClient { client, out ->
             client.onCameraWaitingForIdr()
             waitUntil("摄像头那一路的 keyframe_request 落到写线程上") { out.payloads.isNotEmpty() }
             assertEquals("摄像头解码器没有参考帧，只能报 Recovery", listOf("Recovery"), Reasons.of(out))
             assertEquals("这颗 IDR 必须指向摄像头那一路", listOf(1), StreamIds.of(out))
-        } finally {
-            client.close()
         }
     }
 
