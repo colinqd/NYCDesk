@@ -7993,26 +7993,43 @@ class MainActivity : Activity() {
         }
         val thread = Thread({
             val ok = transport.connect()
-            runOnUiThread {
-                val current = synchronized(fileChannelLock) {
-                    fileChannelGeneration.get() == generation && fileChannelTransport === transport
-                }
-                if (!current) {
-                    // 迟到的连接：已被更新的公告替换或会话已结束，关掉它，别覆盖新通道。
-                    transport.close()
-                    return@runOnUiThread
-                }
-                if (ok) {
-                    switching.useFileChannel(transport)
-                    filePane.renderFileChannel("文件通道已连接（文件不再占用画面链路）")
-                } else {
-                    fileChannelTransport = null
-                    filePane.renderFileChannel("文件通道连不上（${transport.failure}），已退回会话通道")
-                }
-            }
+            runOnUiThread { finishFileChannelConnect(transport, switching, generation, ok) }
         }, "nycdesk-file-channel-connect")
         thread.isDaemon = true
         thread.start()
+    }
+
+    /** 拨号结束（主线程）：判代次与切换在同一把锁里，迟到的连接直接关掉。 */
+    private fun finishFileChannelConnect(
+        transport: FileChannelTransport,
+        switching: SwitchingFileTransport,
+        generation: Long,
+        ok: Boolean,
+    ) {
+        // 判代次与切换必须在同一把锁里：否则新公告可以在判完之后插进来，把已经
+        // 关掉的旧通道重新设成 active（或把新通道的引用清成 null）。
+        val current = synchronized(fileChannelLock) {
+            if (fileChannelGeneration.get() != generation || fileChannelTransport !== transport) {
+                false
+            } else {
+                if (ok) {
+                    switching.useFileChannel(transport)
+                } else {
+                    fileChannelTransport = null
+                }
+                true
+            }
+        }
+        if (!current) {
+            // 迟到的连接：已被更新的公告替换或会话已结束，关掉它，别覆盖新通道。
+            transport.close()
+            return
+        }
+        if (ok) {
+            filePane.renderFileChannel("文件通道已连接（文件不再占用画面链路）")
+        } else {
+            filePane.renderFileChannel("文件通道连不上（${transport.failure}），已退回会话通道")
+        }
     }
 
     /** 换掉当前文件通道：递增代次并 close 旧的（旧回调/旧拨号线程据此失效）。 */

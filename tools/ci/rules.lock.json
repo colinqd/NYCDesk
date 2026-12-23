@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b3232674261e3ec2",
-          "value": 29731,
-          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
+          "digest": "302b94e2b2a8c6d4",
+          "value": 29732,
+          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
         },
         "abs_headroom": {
-          "digest": "8722616204217edd",
-          "value": 72,
-          "why": "NYCD-365：合并 main（NYCD-366 桌面 UI）后刷新 dup 基线并重签锁；批次 3 Android 修复（F-05/F-04/F-06/F-07/F-08 + NYCD-360 取消）"
+          "digest": "96061e92f58e4bdc",
+          "value": 73,
+          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "988978dd1e20022d",
-          "value": "1ff826c877de3a7d7c76c78303589c43a29f735b5f5a8f5bd37e2c0a584d25b0",
-          "why": "NYCD-365：合并 main 后刷新 dup 基线（含剪贴板回声计数与 @Volatile 小修）并重签锁"
+          "digest": "bb38d7540fedd9a4",
+          "value": "69c9f50982eed4ce4fc5929e2312dcb12cebeedb55cb0e7cea60c830e82d3c05",
+          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e1fd10c3f67b36b4",
-          "value": 1982099,
-          "why": "NYCD-365：合并 main 后刷新 dup 基线（含剪贴板回声计数与 @Volatile 小修）并重签锁"
+          "digest": "e5173c4c2ee5944f",
+          "value": 1982149,
+          "why": "NYCD-365：人审修正文件通道连接结果判代次与切换同锁（MainActivity）后刷新 dup 基线并重签锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
