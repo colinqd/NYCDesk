@@ -208,9 +208,18 @@ class ClipboardChannelTest {
      */
     @Test
     fun `会话收尾会摘掉剪贴板监听器并停轮询线程`() {
-        val attach = MainActivitySource.section("private fun attachClipboard(", "private fun detachClipboard(")
+        val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
+        val attach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.attachClipboard(",
+            "internal fun MainActivity.detachClipboard(",
+        )
         assertTrue("attachClipboard 必须先摘掉上一场的监听器", attach.contains("detachClipboard()"))
-        val detach = MainActivitySource.section("private fun detachClipboard(", "private fun onClipboardAssembled(")
+        val detach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.detachClipboard(",
+            "internal fun MainActivity.onClipboardAssembled(",
+        )
         assertTrue("必须 interrupt 轮询线程", detach.contains("poller?.interrupt()"))
         assertTrue("必须 join 轮询线程", detach.contains("poller.join("))
         assertTrue("必须 close 通道（摘掉系统监听器）", detach.contains("channel?.close()"))
