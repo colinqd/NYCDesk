@@ -737,8 +737,9 @@ fi
 # hook 只看进程健康，signtool 才真正走 TLS 1.3 + 签发 CA + pin。
 HEALTH_OK=0
 if command -v curl >/dev/null 2>&1; then
+  HEALTH_FILE="$TMP_DIR/health.json"
   for _ in 1 2 3 4 5; do
-    if curl -fsS "http://127.0.0.1:${HOOK_PORT}/healthz" >/tmp/nycdesk-health.json 2>/dev/null; then
+    if curl -fsS "http://127.0.0.1:${HOOK_PORT}/healthz" >"$HEALTH_FILE" 2>/dev/null; then
       HEALTH_OK=1
       break
     fi
@@ -749,8 +750,8 @@ if command -v curl >/dev/null 2>&1; then
     systemctl status "$SERVICE" --no-pager >&2 || true
     exit 1
   fi
-  echo "healthz: $(cat /tmp/nycdesk-health.json)"
-  rm -f /tmp/nycdesk-health.json
+  echo "healthz: $(cat "$HEALTH_FILE")"
+  rm -f "$HEALTH_FILE"
 else
   echo "WARN: 未找到 curl，跳过 healthz 断言；下方 signtool ping 仍是硬性门禁"
 fi

@@ -772,13 +772,25 @@ def main(argv: list[str]) -> int:
         detected = selftest()
         # 七条：清绿 / 值漂移 / 符号改名 / 删组 / 类别没下限 / 整张下限表被删 / 改回变绿。
         expected = 7
+        all_detected = len(detected) == expected
         if args.json:
-            print(json.dumps({"gate": "semantic", "detected": detected, "expected": expected}, ensure_ascii=False))
+            print(
+                json.dumps(
+                    {
+                        "gate": "semantic",
+                        "selftest": True,
+                        "detected": detected,
+                        "expected": expected,
+                        "all_detected": all_detected,
+                    },
+                    ensure_ascii=False,
+                )
+            )
         else:
             for item in detected:
                 print(f"SELFTEST {item['fixture']} DETECTED ({item['detail']})")
-            print(f"SELFTEST {len(detected)}/{expected} DETECTED -> {'OK' if len(detected) == expected else 'FAIL'}")
-        return 0 if len(detected) == expected else 1
+            print(f"SELFTEST {len(detected)}/{expected} DETECTED -> {'OK' if all_detected else 'FAIL'}")
+        return 0 if all_detected else 1
 
     if not (root / PAIRS_REL).is_file():
         print(f"semantic_sync: 缺少配对表 {PAIRS_REL}")
