@@ -269,3 +269,16 @@ TEST(render_fallback_textured_health_line_stays_content) {
       nycdesk::RendererStage::kDefault, nycdesk::ClassifyRegionSample(TexturedSample()), TexturedSample());
   CHECK(health.find("verdict=Content") != std::string::npos);
 }
+
+TEST(render_fallback_software_stage_requires_process_relaunch) {
+  // 软件渲染开关在引擎创建那一刻就被读走，所以这一级必须换引擎；而换引擎只能换进程 ——
+  // 同进程换引擎会让旧引擎的 Dart 在插件通道已经消失之后继续跑（托盘就是这么坏的），
+  // 新引擎的 main() 还会再跑一遍（第二个宿主、第二份 DLL）。
+  CHECK(nycdesk::RequiresProcessRelaunch(nycdesk::RendererStage::kSoftwareRenderer));
+  // 其余三级都不许重启进程：重建表面是原地 resize，GDI 兜底是自绘面板，default 什么都不做。
+  CHECK(!nycdesk::RequiresProcessRelaunch(nycdesk::RendererStage::kDefault));
+  CHECK(!nycdesk::RequiresProcessRelaunch(nycdesk::RendererStage::kReinitSurface));
+  CHECK(!nycdesk::RequiresProcessRelaunch(nycdesk::RendererStage::kGdiFallback));
+  // 与「谁接管界面」是两件事：软件渲染仍然由引擎呈现，只是换了进程。
+  CHECK(!nycdesk::RendererStagePresentsUi(nycdesk::RendererStage::kSoftwareRenderer));
+}

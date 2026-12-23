@@ -22,11 +22,18 @@ namespace {
 constexpr UINT_PTR kRenderHealthTimerId = 0x4E43;
 constexpr UINT kFirstFrameSettleMs = 1500;
 constexpr UINT kReinitSettleMs = 1200;
-constexpr UINT kSoftwareSettleMs = 2500;
 // 被别的窗口盖住时重试的间隔：置顶一般几百毫秒就够，太短会在同一帧上反复空转。
 constexpr UINT kOccludedRetryMs = 800;
 // 阶梯只有四步；这一层额外防止「判据来回抖动」导致的无尽重试。
 constexpr int kMaxHealthAttempts = 4;
+
+// 本进程是不是「被降级重启拉起来的那个」。降级重启会把同一个命令行再跑一遍，靠这个环境
+// 变量区分两代进程，否则软件渲染那一级会一直重启下去。
+bool IsRelaunchedProcess() {
+  wchar_t value[8] = {};
+  const DWORD len = ::GetEnvironmentVariableW(L"NYCDESK_RELAUNCH", value, ARRAYSIZE(value));
+  return len == 1 && value[0] == L'1';
+}
 
 }  // namespace
 
@@ -41,7 +48,8 @@ bool FlutterWindow::OnCreate() {
   }
 
   // 排障用：NYCDESK_RENDERER=default|reinit_surface|software|gdi 直接从某一级起步。
-  // 认不出来的值退回 default（拼错不该让程序起不来）。
+  // 认不出来的值退回 default（拼错不该让程序起不来）。software 这一级会先重启一次进程
+  // （见下面那段），所以用户看到的是「闪一下再起来」，不是原地换引擎。
   wchar_t renderer_value[32] = {};
   const DWORD renderer_len =
       ::GetEnvironmentVariableW(L"NYCDESK_RENDERER", renderer_value, ARRAYSIZE(renderer_value));
@@ -56,6 +64,12 @@ bool FlutterWindow::OnCreate() {
                   " stage=" + nycdesk::RendererStageName(renderer_stage_));
   }
   if (renderer_stage_ == nycdesk::RendererStage::kSoftwareRenderer) {
+    // 排障覆盖也走重启：这一级的产品路径就是换进程（见 RequiresProcessRelaunch），覆盖要是
+    // 原地设开关，验的就不是用户会走的那条路。被降级拉起来的那个进程才真正设开关，
+    // 否则会无限重启。
+    if (!IsRelaunchedProcess() && RelaunchWithSoftwareRenderer()) {
+      ::ExitProcess(0);
+    }
     ApplySoftwareRendererSwitches();
   }
 
@@ -258,15 +272,18 @@ void FlutterWindow::OnHealthTimer() {
       ScheduleHealthCheck(kReinitSettleMs);
       break;
     case nycdesk::RendererStage::kSoftwareRenderer:
-      ApplySoftwareRendererSwitches();
-      TeardownController();
-      if (!CreateController()) {
-        LogRunnerLine("renderer_fallback engine_restart_failed stage=software");
-        ShowGdiFallback(screen_verdict, screen.sample);
-        health_check_done_ = true;
-        break;
+      // 软件渲染开关在引擎创建那一刻就被读走，所以这一级必须换引擎；而换引擎只能换进程
+      // （见 RequiresProcessRelaunch 的注释：同进程换引擎会让托盘通道消失、main() 跑两遍）。
+      if (nycdesk::RequiresProcessRelaunch(next) && RelaunchWithSoftwareRenderer()) {
+        // 旧进程的引擎不能在这里拆：Dart 还在跑，`main()` 返回后拆引擎会在
+        // flutter_windows.dll 里 0xc0000005（2026-12-23 实测 3 次降级里 2 次崩）。
+        // 降级是「换一个进程」，旧进程没有需要善后的状态——单实例锁、宿主、托盘图标都随
+        // 进程消失——所以直接退出，不走析构。
+        ::ExitProcess(0);
       }
-      ScheduleHealthCheck(kSoftwareSettleMs);
+      LogRunnerLine("renderer_fallback relaunch_failed stage=software");
+      ShowGdiFallback(screen_verdict, screen.sample);
+      health_check_done_ = true;
       break;
     case nycdesk::RendererStage::kGdiFallback:
       ShowGdiFallback(screen_verdict, screen.sample);
@@ -312,12 +329,43 @@ void FlutterWindow::ApplySoftwareRendererSwitches() {
   LogRunnerLine("renderer_fallback backend_switch=software_rendering env_applied=1");
 }
 
+/// 降级到软件渲染：**重启进程**，不在同一个进程里换引擎。
+///
+/// 为什么不能同进程换：软件渲染开关在引擎创建那一刻就被读走，所以必须换引擎；而换引擎会
+/// 留下两个半死的世界 —— 旧引擎的 Dart 还在跑、它的插件通道已经跟着引擎没了（`tray_manager`
+/// 0.5.3 还有进程级静态开关，新引擎根本注册不上托盘通道，现场就是
+/// `tray 装图标失败：MissingPluginException`），新引擎的 `main()` 又跑一遍（第二个宿主、
+/// 第二份 DLL）。重启进程让静态状态、单实例锁、宿主都回到「一次启动一份」。
+///
+/// 返回 true 表示新进程已经起来了，调用方必须立刻 `ExitProcess`——旧进程的引擎不拆。
+bool FlutterWindow::RelaunchWithSoftwareRenderer() {
+  ::SetEnvironmentVariableW(L"NYCDESK_RENDERER", L"software");
+  // 新进程要知道自己是「被降级拉起来的」：旧进程可能还没退完，单实例锁还在它手上，
+  // 立刻判「已有实例」会让降级变成「程序自己消失」。
+  ::SetEnvironmentVariableW(L"NYCDESK_RELAUNCH", L"1");
+  std::wstring command_line = ::GetCommandLineW();
+  STARTUPINFOW startup_info{};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info{};
+  const BOOL started = ::CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                                        nullptr, nullptr, &startup_info, &process_info);
+  if (!started) {
+    LogRunnerLine("renderer_fallback relaunch_failed error=" + std::to_string(::GetLastError()));
+    return false;
+  }
+  ::CloseHandle(process_info.hThread);
+  ::CloseHandle(process_info.hProcess);
+  LogRunnerLine("renderer_fallback relaunch stage=software pid=" +
+                std::to_string(process_info.dwProcessId));
+  return true;
+}
+
 std::wstring FlutterWindow::FallbackPanelText(nycdesk::RegionContent verdict,
                                               const nycdesk::RegionSample& sample) const {
   const nycdesk::platform::DisplayTopologyProbe& topology = display_topology_;
   std::wstring text =
       L"本程序的界面渲染内容未能呈现\r\n\r\n"
-      L"已自动尝试：重建渲染表面 → 重启引擎（软件渲染）→ GDI 兜底，仍未读到任何像素内容。\r\n"
+      L"已自动尝试：重建渲染表面 → 重启程序（软件渲染）→ GDI 兜底，仍未读到任何像素内容。\r\n"
       L"别的窗口（浏览器、记事本）正常时也会出现这种情况，所以这不是「程序没启动」。\r\n\r\n";
   text += L"判定：窗口像素 ";
   text += verdict == nycdesk::RegionContent::Content ? L"Content" : L"Blank";

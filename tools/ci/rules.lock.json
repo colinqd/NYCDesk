@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "68c5969da360a3f5",
-          "value": 29140,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "6ea14a48ef3e5f75",
+          "value": 29149,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "abs_headroom": {
-          "digest": "fabf5b7fedb3e62a",
-          "value": 412,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "5092c37bcbc9f0fb",
+          "value": 421,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
         },
         "files": {
-          "digest": "eed5fe88eedf6875",
-          "value": 1369,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "07e9bba1c63a7a01",
+          "value": 1370,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ea3b123c03b1dd30",
-          "value": "84daefc253f79876016ca858d90e16b44727d5a2e163fcb5a2b5268d1564c781",
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "0fbc943787fdd4d6",
+          "value": "ac86f85e01b5664fb4b0365b89abc19c17e1ee5b1d629ddcf4b392c05012321e",
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "f6a6889ad4228c34",
-          "value": 1942682,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "f8f03456eaa8a9a9",
+          "value": 1943283,
+          "why": "NYCD-327 合并 main（#137）后重签：dup 基线随合并后的代码重算"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
