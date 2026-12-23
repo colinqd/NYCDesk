@@ -239,6 +239,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/clipboard_channel_test.cpp
   # 宿主侧「拉取对端剪贴板」入口（NYCD-332）：真 RunHost + 真 SRP，客户端发通知并应答内容。
   ${NYCDESK_TEST_DIR}/host_clipboard_test.cpp
+  # 宿主 --send-file 走独立文件通道的收口（NYCD-349 S-05）：文件送达、宿主返回 Ok。
+  ${NYCDESK_TEST_DIR}/host_file_channel_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
   # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。

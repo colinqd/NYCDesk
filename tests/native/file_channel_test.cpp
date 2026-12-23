@@ -8,11 +8,15 @@
 // 而这条功能最贵的失败恰恰在两者之间（令牌没被消费、hello 没到、ready 没写出去就断链）。
 // 回环用例把"两端真的用同一份协议说话"变成断言。
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,12 +25,15 @@
 #include "byte_pattern.hpp"
 #include "file_io.hpp"
 #include "mini_test.hpp"
+#include "poll_until.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
+#include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/file_channel.hpp"
 #include "nycdesk/session/file_transfer.hpp"
+#include "nycdesk/session/peer_session.hpp"
 #include "recording_channel.hpp"
 
 namespace {
@@ -45,10 +52,12 @@ using nycdesk::session::FileChannelSession;
 using nycdesk::session::FileChannelTokens;
 using nycdesk::session::FileDirection;
 using nycdesk::session::FileReceivePolicy;
+using nycdesk::session::FileSendResult;
 using nycdesk::session::FileTask;
 using nycdesk::session::ReadFileTaskJournal;
 using nycdesk::session::WriteFileTaskJournal;
 using nycdesk_test::RecordingChannel;
+using nycdesk::test::WaitUntil;
 
 // 从 RecordingChannel 里挑出某类消息的原文（判别走产品代码的 ClassifyFileMessage）。
 std::vector<std::string> MessagesOfKind(const RecordingChannel& channel, FileMessageKind kind) {
@@ -66,15 +75,25 @@ std::vector<std::string> MessagesOfKind(const RecordingChannel& channel, FileMes
   return out;
 }
 
-bool WaitFor(const std::function<bool()>& predicate, std::uint32_t timeout_ms) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (predicate()) {
-      return true;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  return predicate();
+FileChannelServerConfig LoopbackServerConfig() {
+  FileChannelServerConfig config;
+  config.bind_addr = "127.0.0.1";
+  config.port = 0;
+  config.tls_identity = nullptr;
+  config.max_tasks = 4;
+  return config;
+}
+
+FileChannelClientConfig LoopbackClientConfig(std::uint16_t port, const std::string& token,
+                                             const std::string& recv_dir) {
+  FileChannelClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = port;
+  config.tls.enabled = false;
+  config.token = token;
+  config.policy.enabled = true;
+  config.policy.directory = recv_dir;
+  return config;
 }
 
 }  // namespace
@@ -195,6 +214,53 @@ TEST(file_channel_rejects_beyond_max_tasks) {
            static_cast<int>(Status::Busy));
 }
 
+TEST(file_channel_accept_offer_reports_busy_when_pool_full) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = false;  // 交互式：offer 挂起等用户决定
+  FileChannelSession session(channel, clock, policy, 1, nycdesk::session::kFileMaxBytes);
+  std::vector<nycdesk::session::FileReceiveResult> results;
+  session.set_receive_result_sink([&](const nycdesk::session::FileReceiveResult& result) {
+    results.push_back(result);
+  });
+  session.set_offer_sink([](const nycdesk::protocol::FileOffer&) {});
+  nycdesk::test::ScratchDirectory dir("file-channel-accept-busy");
+  CHECK(dir.ok);
+  const std::string dir_text = dir.utf8();
+  for (const char* id : {"busy-1", "busy-2"}) {
+    nycdesk::protocol::FileOffer offer{};
+    offer.transfer_id = id;
+    offer.direction = "host_to_client";
+    offer.name = std::string(id) + ".bin";
+    offer.size = 16;
+    offer.sha256 = std::vector<std::uint8_t>(32, 0);
+    offer.resume_from = 0;
+    const std::string text = nycdesk::protocol::EncodeFileOffer(offer);
+    nycdesk::json::Value root;
+    CHECK(IsOk(nycdesk::json::Parse(text, &root)));
+    session.OnMessage(text, root);
+  }
+  // 第一条接受占满唯一接收槽；第二条必须被拒（Busy）并回报失败，不能让上层一直等。
+  CHECK(session.AcceptOffer("busy-1", dir_text));
+  CHECK(!session.AcceptOffer("busy-2", dir_text));
+  CHECK_EQ(results.size(), static_cast<std::size_t>(1));
+  if (!results.empty()) {
+    CHECK(!results[0].ok);
+    CHECK_EQ(results[0].name, std::string("busy-2.bin"));
+    CHECK(results[0].error.find("busy") != std::string::npos);
+  }
+  const std::vector<std::string> rejects = MessagesOfKind(channel, FileMessageKind::Reject);
+  CHECK_EQ(rejects.size(), static_cast<std::size_t>(1));
+  if (!rejects.empty()) {
+    nycdesk::protocol::FileReject reject{};
+    CHECK(nycdesk::protocol::DecodeFileReject(rejects[0], &reject));
+    CHECK_EQ(reject.transfer_id, std::string("busy-2"));
+    CHECK_EQ(static_cast<int>(reject.reason),
+             static_cast<int>(nycdesk::protocol::FileRejectReason::Busy));
+  }
+}
+
 TEST(file_channel_pause_stops_chunks) {
   nycdesk::FakeClock clock;
   RecordingChannel channel;
@@ -232,6 +298,8 @@ TEST(file_channel_pause_stops_chunks) {
   // 暂停之后一个块都不许再出去（接收端的窗口仍然开着，所以这不是"没信用"）。
   CHECK_EQ(MessagesOfKind(channel, FileMessageKind::Chunk).size(), static_cast<std::size_t>(0));
 
+  // 暂停超过 Streaming 超时后再继续：不能把恢复的第一拍当成超时取消。
+  clock.AdvanceMs(nycdesk::session::kFileStreamTimeoutMs + 1000u);
   CHECK(session.Resume(offer.transfer_id));
   // 接收端在暂停期间照常发信用（它不知道发送端停了），继续之后必须能接着发。
   accept.resume_from = 128u * 1024u;
@@ -241,6 +309,7 @@ TEST(file_channel_pause_stops_chunks) {
   session.OnMessage(nycdesk::protocol::EncodeFileAccept(accept), accept_root2);
   session.Pump();
   CHECK(MessagesOfKind(channel, FileMessageKind::Chunk).size() > 0);
+  CHECK(MessagesOfKind(channel, FileMessageKind::Cancel).empty());
 }
 
 // 任务表里的每一条都必须带着自己的 transfer_id。
@@ -355,11 +424,7 @@ TEST(file_channel_e2e_bidirectional) {
   nycdesk_test::WriteBytes(upload_path, upload);
   nycdesk_test::WriteBytes(download_path, download);
 
-  FileChannelServerConfig server_config;
-  server_config.bind_addr = "127.0.0.1";
-  server_config.port = 0;  // 内核分配：测试不猜端口、不和别的进程抢
-  server_config.tls_identity = nullptr;  // 明文：回环用例不验 TLS（TLS 由 session_tls 的用例钉住）
-  server_config.max_tasks = 4;
+  FileChannelServerConfig server_config = LoopbackServerConfig();
   FileChannelServer server;
   CHECK(IsOk(server.Open(server_config)));
   CHECK(server.port() != 0);
@@ -370,32 +435,27 @@ TEST(file_channel_e2e_bidirectional) {
   const std::string token = server.BeginSession(host_policy, nullptr);
   CHECK_EQ(token.size(), static_cast<std::size_t>(64));
 
-  FileChannelClientConfig client_config;
-  client_config.host = "127.0.0.1";
-  client_config.port = server.port();
-  client_config.tls.enabled = false;
-  client_config.token = token;
-  client_config.policy.enabled = true;
-  client_config.policy.directory = client_recv.u8string();
+  FileChannelClientConfig client_config =
+      LoopbackClientConfig(server.port(), token, client_recv.u8string());
   FileChannelClient client;
   CHECK(IsOk(client.Start(client_config)));
-  CHECK(WaitFor([&]() { return client.connected(); }, 5000));
+  CHECK(WaitUntil([&]() { return client.connected(); }, 5000));
   CHECK(client.connected());
 
   // 手机 → 电脑（client_to_host）
   CHECK(IsOk(client.Offer(upload_path.u8string())));
   const fs::path uploaded = host_recv / "upload.bin";
-  CHECK(WaitFor([&]() { return fs::exists(uploaded); }, 10000));
+  CHECK(WaitUntil([&]() { return fs::exists(uploaded); }, 10000));
   CHECK_EQ(nycdesk_test::ReadBytes(uploaded), upload);
 
   // 电脑 → 手机（host_to_client）：宿主侧由会话线程投递请求
   CHECK(server.RequestSend(download_path.u8string(), 0));
   const fs::path downloaded = client_recv / "download.bin";
-  CHECK(WaitFor([&]() { return fs::exists(downloaded); }, 10000));
+  CHECK(WaitUntil([&]() { return fs::exists(downloaded); }, 10000));
   CHECK_EQ(nycdesk_test::ReadBytes(downloaded), download);
 
   // 任务表在两端都留下了记录（界面据此显示"已完成"）。
-  CHECK(WaitFor([&]() {
+  CHECK(WaitUntil([&]() {
           for (const FileTask& task : client.Tasks()) {
             if (task.name == "download.bin" && task.state == FileTaskState::Done) {
               return true;
@@ -413,10 +473,7 @@ TEST(file_channel_e2e_bidirectional) {
 TEST(file_channel_e2e_rejects_bad_token) {
   nycdesk::test::ScratchDirectory dir("file-channel-badtoken");
   CHECK(dir.ok);
-  FileChannelServerConfig server_config;
-  server_config.bind_addr = "127.0.0.1";
-  server_config.port = 0;
-  server_config.tls_identity = nullptr;
+  FileChannelServerConfig server_config = LoopbackServerConfig();
   FileChannelServer server;
   CHECK(IsOk(server.Open(server_config)));
   FileReceivePolicy policy;
@@ -424,19 +481,306 @@ TEST(file_channel_e2e_rejects_bad_token) {
   policy.directory = dir.utf8();
   CHECK(!server.BeginSession(policy, nullptr).empty());
 
-  FileChannelClientConfig client_config;
-  client_config.host = "127.0.0.1";
-  client_config.port = server.port();
-  client_config.tls.enabled = false;
-  client_config.token = std::string(64, 'a');  // 伪造令牌
+  FileChannelClientConfig client_config =
+      LoopbackClientConfig(server.port(), std::string(64, 'a'), dir.utf8());
   client_config.connect_timeout_ms = 3000;
   FileChannelClient client;
   CHECK(IsOk(client.Start(client_config)));
   // 必须**明确失败**（拿到 ready.ok=false），而不是连上之后什么都不发生。
-  CHECK(WaitFor([&]() { return client.failed(); }, 5000));
+  CHECK(WaitUntil([&]() { return client.failed(); }, 5000));
   CHECK(!client.connected());
   CHECK(!client.error().empty());
   client.Stop();
+  server.EndSession();
+  server.Close();
+}
+
+// S-01：EndSession 必须关掉当前文件通道连接、作废未消费令牌，下一场会话不能 BUSY。
+TEST(file_channel_server_end_session_closes_connection_and_clears_busy) {
+  nycdesk::test::ScratchDirectory dir("file-channel-end-session");
+  CHECK(dir.ok);
+  const fs::path host_recv = dir.root / "host_recv";
+  const fs::path client_recv = dir.root / "client_recv";
+  fs::create_directories(host_recv);
+  fs::create_directories(client_recv);
+
+  FileChannelServer server;
+  CHECK(IsOk(server.Open(LoopbackServerConfig())));
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = host_recv.u8string();
+  const std::string token1 = server.BeginSession(policy, nullptr);
+  CHECK_EQ(token1.size(), static_cast<std::size_t>(64));
+  FileChannelClient client1;
+  CHECK(IsOk(client1.Start(LoopbackClientConfig(server.port(), token1, client_recv.u8string()))));
+  CHECK(WaitUntil([&]() { return client1.connected(); }, 5000));
+  CHECK(server.connected());
+
+  server.EndSession();
+  CHECK(!server.connected());
+  CHECK(WaitUntil([&]() { return !client1.connected(); }, 5000));
+
+  const std::string token2 = server.BeginSession(policy, nullptr);
+  CHECK(!token2.empty());
+  const std::string token3 = server.BeginSession(policy, nullptr);
+  CHECK(!token3.empty());
+  CHECK(token2 != token3);
+  FileChannelClient stale;
+  FileChannelClientConfig stale_config =
+      LoopbackClientConfig(server.port(), token2, client_recv.u8string());
+  stale_config.connect_timeout_ms = 1000;
+  CHECK(IsOk(stale.Start(stale_config)));
+  CHECK(WaitUntil([&]() { return stale.failed(); }, 5000));
+  CHECK(!stale.connected());
+  stale.Stop();
+
+  FileChannelClient client2;
+  CHECK(IsOk(client2.Start(LoopbackClientConfig(server.port(), token3, client_recv.u8string()))));
+  CHECK(WaitUntil([&]() { return client2.connected(); }, 5000));
+  const fs::path source = dir.root / "after-end.bin";
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(64u * 1024u, 0x19);
+  nycdesk_test::WriteBytes(source, bytes);
+  CHECK(IsOk(client2.Offer(source.u8string())));
+  CHECK(WaitUntil([&]() { return fs::exists(host_recv / "after-end.bin"); }, 5000));
+  CHECK_EQ(nycdesk_test::ReadBytes(host_recv / "after-end.bin"), bytes);
+
+  client1.Stop();
+  client2.Stop();
+  server.EndSession();
+  server.Close();
+}
+
+// S-01：BeginSession 先 RevokeAll 并踢掉上一场连接；旧令牌/旧连接不能跨会话存活。
+TEST(file_channel_begin_session_revokes_previous_token_and_connection) {
+  nycdesk::test::ScratchDirectory dir("file-channel-begin-session");
+  CHECK(dir.ok);
+  const fs::path host_recv = dir.root / "host_recv";
+  const fs::path client_recv = dir.root / "client_recv";
+  fs::create_directories(host_recv);
+  fs::create_directories(client_recv);
+
+  FileChannelServer server;
+  CHECK(IsOk(server.Open(LoopbackServerConfig())));
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = host_recv.u8string();
+  const std::string token1 = server.BeginSession(policy, nullptr);
+  const std::string token2 = server.BeginSession(policy, nullptr);
+  CHECK(!token1.empty());
+  CHECK(!token2.empty());
+  CHECK(token1 != token2);
+
+  FileChannelClient stale;
+  FileChannelClientConfig stale_config =
+      LoopbackClientConfig(server.port(), token1, client_recv.u8string());
+  stale_config.connect_timeout_ms = 1000;
+  CHECK(IsOk(stale.Start(stale_config)));
+  CHECK(WaitUntil([&]() { return stale.failed(); }, 5000));
+  stale.Stop();
+
+  FileChannelClient client2;
+  CHECK(IsOk(client2.Start(LoopbackClientConfig(server.port(), token2, client_recv.u8string()))));
+  CHECK(WaitUntil([&]() { return client2.connected(); }, 5000));
+  const std::string token3 = server.BeginSession(policy, nullptr);
+  CHECK(!token3.empty());
+  CHECK(!server.connected());
+  CHECK(WaitUntil([&]() { return !client2.connected(); }, 5000));
+
+  FileChannelClient client3;
+  CHECK(IsOk(client3.Start(LoopbackClientConfig(server.port(), token3, client_recv.u8string()))));
+  CHECK(WaitUntil([&]() { return client3.connected(); }, 5000));
+  CHECK(server.connected());
+
+  client2.Stop();
+  client3.Stop();
+  server.EndSession();
+  server.Close();
+}
+
+// S-06：本地取消接收端必须发 file_cancel，发送端立刻进入终态而不是永久挂 Active。
+TEST(file_channel_local_cancel_notifies_sender) {
+  nycdesk::test::ScratchDirectory dir("file-channel-local-cancel");
+  CHECK(dir.ok);
+  const fs::path host_recv = dir.root / "host_recv";
+  const fs::path client_recv = dir.root / "client_recv";
+  fs::create_directories(host_recv);
+  fs::create_directories(client_recv);
+
+  FileChannelServer server;
+  CHECK(IsOk(server.Open(LoopbackServerConfig())));
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = host_recv.u8string();
+  const std::string token = server.BeginSession(policy, nullptr);
+
+  struct SendCapture {
+    std::mutex mutex;
+    bool done{false};
+    FileSendResult result;
+  };
+  auto capture = std::make_shared<SendCapture>();
+  FileChannelClient client;
+  client.set_send_result_sink([capture](const FileSendResult& result) {
+    std::lock_guard<std::mutex> lock(capture->mutex);
+    capture->result = result;
+    capture->done = true;
+  });
+  CHECK(IsOk(client.Start(LoopbackClientConfig(server.port(), token, client_recv.u8string()))));
+  CHECK(WaitUntil([&]() { return client.connected(); }, 5000));
+  client.set_rate_limit(512u * 1024u);
+
+  const fs::path source = dir.root / "cancel.bin";
+  nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(16u * 1024u * 1024u, 0x37));
+  CHECK(IsOk(client.Offer(source.u8string())));
+  std::string transfer_id;
+  CHECK(WaitUntil(
+      [&]() {
+        for (const FileTask& task : server.Tasks()) {
+          if (task.name == "cancel.bin" && !task.transfer_id.empty() &&
+              (task.state == FileTaskState::Pending || task.state == FileTaskState::Active)) {
+            transfer_id = task.transfer_id;
+            return true;
+          }
+        }
+        return false;
+      },
+      5000));
+  CHECK(!transfer_id.empty());
+  CHECK(server.Cancel(transfer_id));
+  CHECK(WaitUntil(
+      [&]() {
+        std::lock_guard<std::mutex> lock(capture->mutex);
+        return capture->done;
+      },
+      5000));
+  {
+    std::lock_guard<std::mutex> lock(capture->mutex);
+    CHECK(!capture->result.ok);
+    CHECK(capture->result.error.find("peer_cancel") != std::string::npos);
+  }
+  CHECK(!fs::exists(host_recv / "cancel.bin.part"));
+  client.Stop();
+  server.EndSession();
+  server.Close();
+}
+
+// S-17：文件通道解码失败必须计数并留下可检索日志，不能静默丢帧。
+TEST(file_channel_dropped_messages_are_counted) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+  const std::string bad_offer =
+      R"({"transfer_id":"t1","direction":"client_to_host","name":"secret.txt"})";
+  nycdesk::json::Value root;
+  CHECK(IsOk(nycdesk::json::Parse(bad_offer, &root)));
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::ClassifyFileMessage(root)),
+           static_cast<int>(FileMessageKind::Offer));
+  session.OnMessage(bad_offer, root);
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(1));
+  nycdesk::json::Value other;
+  CHECK(IsOk(nycdesk::json::Parse(R"({"hello":"world"})", &other)));
+  session.OnMessage(R"({"hello":"world"})", other);
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(2));
+}
+
+// S-02：文件通道工作线程并发投递 offer 与会话线程 accept 同时发生，不能破坏桥内状态。
+TEST(file_channel_bridge_concurrent_offers_and_accept) {
+  nycdesk::test::ScratchDirectory dir("file-channel-bridge-concurrent");
+  CHECK(dir.ok);
+  const fs::path recv_dir = dir.root / "client_recv";
+  fs::create_directories(recv_dir);
+
+  FileChannelServer server;
+  CHECK(IsOk(server.Open(LoopbackServerConfig())));
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = dir.root.u8string();
+  const std::string token = server.BeginSession(policy, nullptr);
+
+  nycdesk::SteadyClock clock;
+  RecordingChannel channel;
+  nycdesk::session::PeerSessionConfig session_config;
+  session_config.local_role = nycdesk::protocol::Role::Client;
+  session_config.auto_active = true;
+  nycdesk::session::PeerSession session(channel, clock, session_config);
+  nycdesk::session::FileTransferBridge bridge("host");
+  const std::string recv_dir_text = recv_dir.u8string();
+  std::atomic<int> received{0};
+  std::atomic<int> failed{0};
+  bridge.set_event_sink([&](const nycdesk::session::FileTransferBridge::Event& event) {
+    if (event.kind == nycdesk::session::FileTransferBridge::EventKind::kIncoming) {
+      (void)bridge.RequestAccept(event.id, recv_dir_text);
+    } else if (event.kind == nycdesk::session::FileTransferBridge::EventKind::kResult &&
+               !event.outgoing) {
+      if (event.outcome == nycdesk::session::FileTransferBridge::Outcome::kReceived) {
+        received.fetch_add(1);
+      } else {
+        failed.fetch_add(1);
+      }
+    }
+  });
+  nycdesk::transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = server.port();
+  nycdesk::transport::SessionTlsConfig tls;
+  tls.enabled = false;
+  bridge.set_file_channel_factory(
+      nycdesk::session::MakeFileChannelFactory(endpoint, tls));
+  bridge.Attach(session, channel, clock);
+  nycdesk::protocol::FileChannel announce{};
+  announce.available = true;
+  announce.port = server.port();
+  announce.token = token;
+  announce.max_tasks = 4;
+  announce.max_bytes = nycdesk::session::kFileMaxBytes;
+  bridge.OnFileChannel(announce);
+  CHECK(WaitUntil(
+      [&]() {
+        bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+        return bridge.file_channel_active();
+      },
+      5000));
+  CHECK(bridge.file_channel_active());
+
+  const int kRounds = 3;
+  const int kBatch = 4;
+  for (int round = 0; round < kRounds; ++round) {
+    for (int index = 0; index < kBatch; ++index) {
+      const std::string name =
+          "bridge-" + std::to_string(round) + "-" + std::to_string(index) + ".bin";
+      const fs::path source = dir.root / name;
+      nycdesk_test::WriteBytes(source, nycdesk_test::BytePattern(32u * 1024u, round * 7 + index));
+      CHECK(server.RequestSend(source.u8string(), 0));
+    }
+    const int expected = (round + 1) * kBatch;
+    CHECK(WaitUntil(
+        [&]() {
+          bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+          if (received.load() < expected) {
+            return false;
+          }
+          int done = 0;
+          for (const FileTask& task : server.Tasks()) {
+            if (task.name.rfind("bridge-", 0) == 0 && task.state == FileTaskState::Done) {
+              ++done;
+            }
+          }
+          return done >= expected;
+        },
+        15000));
+    CHECK_EQ(received.load(), expected);
+  }
+  CHECK_EQ(failed.load(), 0);
+  for (int round = 0; round < kRounds; ++round) {
+    for (int index = 0; index < kBatch; ++index) {
+      const std::string name =
+          "bridge-" + std::to_string(round) + "-" + std::to_string(index) + ".bin";
+      CHECK(fs::exists(recv_dir / name));
+    }
+  }
+  bridge.Shutdown("test done");
   server.EndSession();
   server.Close();
 }

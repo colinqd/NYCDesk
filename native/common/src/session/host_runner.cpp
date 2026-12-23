@@ -4018,6 +4018,19 @@ Status RunHost(const HostConfig& config) {
 
   FileTransferSender file_sender(send_queue, clock);
   const bool file_send_requested = !config.send_file.empty();
+  // --send-file 的结局可能在会话线程（file_sender）或文件通道工作线程上产生，
+  // 用共享原子状态收口，会话线程只读它决定何时退出与退出码。
+  struct FileSendCompletion {
+    std::atomic<bool> finished{false};
+    std::atomic<bool> ok{false};
+  };
+  auto file_send_completion = std::make_shared<FileSendCompletion>();
+  std::string send_file_name;
+  if (file_send_requested) {
+    const std::size_t slash = config.send_file.find_last_of("/\\");
+    send_file_name =
+        slash == std::string::npos ? config.send_file : config.send_file.substr(slash + 1);
+  }
 
   // 文件管理器（schema_rev 30，NYCD-234）：浏览/下载/上传落点的根。
   // enabled 与文件通道是**同一个开关**：能看见文件名不比"能收文件"更轻，一条通道不该
@@ -4049,6 +4062,16 @@ Status RunHost(const HostConfig& config) {
       file_server = &owned_file_server;
     }
   }
+  // 每场会话结束都必须 EndSession：revolve 令牌、关闭本场文件通道连接、清掉捕获会话栈
+  // 对象（file_browser）的 resolver，并等 worker 真正离开——否则下一场会 BUSY 或悬垂。
+  struct FileChannelSessionScope {
+    FileChannelServer* server{nullptr};
+    ~FileChannelSessionScope() {
+      if (server != nullptr) {
+        server->EndSession();
+      }
+    }
+  } file_channel_session_scope;
   bool file_channel_ready = false;
   if (config.allow_file_transfer) {
     protocol::FileChannel announce{};
@@ -4062,9 +4085,15 @@ Status RunHost(const HostConfig& config) {
       file_server->set_receive_result_sink([](const FileReceiveResult& result) {
         LogFileReceiveResult(result, "file_channel");
       });
-      file_server->set_send_result_sink([](const FileSendResult& result) {
+      file_server->set_send_result_sink([file_send_completion, file_send_requested,
+                                         send_file_name](const FileSendResult& result) {
         LogFileSendResult(result, "file_channel");
+        if (file_send_requested && result.name == send_file_name) {
+          file_send_completion->ok.store(result.ok);
+          file_send_completion->finished.store(true);
+        }
       });
+      file_channel_session_scope.server = file_server;
       const std::string token = file_server->BeginSession(file_policy, resolve_upload_target);
       if (!token.empty()) {
         announce.available = true;
@@ -4207,16 +4236,17 @@ Status RunHost(const HostConfig& config) {
   // FileTransferBridge::kFileChannelAnnounceGraceMs 同一条理由：通道 ready 之后主控端
   // 还要拨号，而这一行就在循环第一拍 —— 不等的话 --send-file 永远走会话内文件族。
   std::uint64_t file_send_grace_ms = 0;
-  bool file_send_finished = false;
-  bool file_send_ok = false;
   std::uint64_t file_send_reported = 0;
   file_sender.set_progress_handler([&](std::uint64_t sent, std::uint64_t /*total*/) {
     LogFileProgress("send", sent, &file_send_reported);
   });
-  file_sender.set_result_handler([&](const FileSendResult& result) {
-    file_send_finished = true;
-    file_send_ok = result.ok;
+  file_sender.set_result_handler([file_send_completion, file_send_requested,
+                                  send_file_name](const FileSendResult& result) {
     LogFileSendResult(result);
+    if (file_send_requested && result.name == send_file_name) {
+      file_send_completion->ok.store(result.ok);
+      file_send_completion->finished.store(true);
+    }
   });
 
   WireFileTransferHandlers(session, file_sender, file_receiver);
@@ -5886,8 +5916,8 @@ Status RunHost(const HostConfig& config) {
           std::fprintf(stderr, "host: --send-file 无法发送 %s（%s）\n",
                        config.send_file.c_str(), StatusName(offered));
           file_offer_sent = true;
-          file_send_finished = true;
-          file_send_ok = false;
+          file_send_completion->ok.store(false);
+          file_send_completion->finished.store(true);
         }
       }
     }
@@ -5936,7 +5966,7 @@ Status RunHost(const HostConfig& config) {
           (void)session.SendFileCopyDone(done);
         });
     (void)send_queue.Pump();
-    if (file_send_requested && file_send_finished) {
+    if (file_send_requested && file_send_completion->finished.load()) {
       // --send-file 的 CLI 口径：这一份文件传完（成功或失败）就收工。常驻宿主不会走这里。
       break;
     }
@@ -6382,10 +6412,11 @@ Status RunHost(const HostConfig& config) {
     // 两个方向的数字分开打：e2e 要能一眼看出"发出去多少 / 收下来多少"。
     const FileSendStats& out = file_sender.stats();
     const FileRecvStats& in = file_receiver.stats();
-    LogFileTransferSummary(file_send_ok, true, out, in);  // 宿主这一路只发不收
+    // 宿主这一路只发不收。
+    LogFileTransferSummary(file_send_completion->ok.load(), true, out, in);
   }
   channel->Close();
-  if (file_send_requested && !file_send_ok) {
+  if (file_send_requested && !file_send_completion->ok.load()) {
     return Status::IoError;  // 文件没发成功：退出码必须与"正常收工"分开
   }
   if (config.pull_clipboard && !clipboard_pull_ok) {
