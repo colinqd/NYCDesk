@@ -33,7 +33,11 @@
 
 #else
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 
 #endif
 
@@ -88,14 +92,16 @@ bool Utf8ToWide(const std::string& text, std::wstring* out) {
 
 #endif  // _WIN32
 
-// 把文件权限收窄到「当前用户可读写」。
-//   Windows：D:P（DACL 受保护，不继承父目录的 ACE）
-//            (A;;FA;;;OW) 所有者 FULL
-//            (A;;FA;;;SY) LocalSystem FULL（服务/备份需要）
-//            (A;;FR;;;BA) Administrators 只读（排障可读，不能改）
-//   POSIX  ：0600。
-Status RestrictToCurrentUser(const std::string& path) {
 #if defined(_WIN32)
+// 把文件权限收窄到「当前用户可读写」：
+//   D:P（DACL 受保护，不继承父目录的 ACE）
+//   (A;;FA;;;OW) 所有者 FULL
+//   (A;;FA;;;SY) LocalSystem FULL（服务/备份需要）
+//   (A;;FR;;;BA) Administrators 只读（排障可读，不能改）
+//
+// 只在 Windows 的临时文件路径上调用（写完再设 DACL）。POSIX 的临时文件创建时就是 0600，
+// 不再有「写完才 chmod」的窗口（NYCD-350 F-04）。
+Status RestrictToCurrentUser(const std::string& path) {
   std::wstring wide;
   if (!Utf8ToWide(path, &wide)) {
     return Status::InvalidArgument;
@@ -121,13 +127,8 @@ Status RestrictToCurrentUser(const std::string& path) {
   }
   ::LocalFree(descriptor);
   return result;
-#else
-  if (::chmod(path.c_str(), S_IRUSR | S_IWUSR) != 0) {
-    return Status::IoError;
-  }
-  return Status::Ok;
-#endif
 }
+#endif
 
 void RemoveQuietly(const std::string& path) {
   std::error_code error;
@@ -313,6 +314,7 @@ Status WriteFileAtomically(const std::string& path, std::string_view content) {
     return Status::IoError;
   }
 
+#if defined(_WIN32)
   {
     std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
     if (!output) {
@@ -341,9 +343,52 @@ Status WriteFileAtomically(const std::string& path, std::string_view content) {
     return permissions;
   }
 
-#if defined(_WIN32)
   const Status replaced = ReplaceAtomically(temp_path, path);
 #else
+  // POSIX：临时文件**创建时**就是 0600（O_CREAT|O_EXCL + mode 0600）。旧实现先用
+  // std::ofstream 按 umask 建出 0644/0666、写完才 chmod，这中间进程崩掉（或被杀）就留下
+  // 一份同机其他用户可读的 .tmp-*（verifier/pin/host_settings 的明文，NYCD-350 F-04）。
+  // O_EXCL 同时保证不会复用/截断别人预建的同名临时文件；O_NOFOLLOW 拒绝符号链接。
+  const int flags = O_WRONLY | O_CREAT | O_EXCL
+#ifdef O_NOFOLLOW
+                    | O_NOFOLLOW
+#endif
+      ;
+  const int fd = ::open(temp_path.c_str(), flags, S_IRUSR | S_IWUSR);
+  if (fd < 0) {
+    return Status::IoError;
+  }
+  // 创建 mode 会被 umask 再削一遍；显式 fchmod 保证无论 umask 多怪都恰好 0600，
+  // 且发生在任何字节落盘之前。
+  if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+    ::close(fd);
+    RemoveQuietly(temp_path);
+    return Status::IoError;
+  }
+  bool write_ok = true;
+  std::size_t offset = 0;
+  while (offset < content.size()) {
+    const ssize_t written = ::write(fd, content.data() + offset, content.size() - offset);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      write_ok = false;
+      break;
+    }
+    if (written == 0) {
+      write_ok = false;
+      break;
+    }
+    offset += static_cast<std::size_t>(written);
+  }
+  if (::close(fd) != 0) {
+    write_ok = false;
+  }
+  if (!write_ok) {
+    RemoveQuietly(temp_path);
+    return Status::IoError;
+  }
   std::error_code error;
   fs::rename(temp_path, path, error);
   const Status replaced = error ? Status::IoError : Status::Ok;

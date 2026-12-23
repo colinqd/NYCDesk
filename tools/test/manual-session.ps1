@@ -26,7 +26,9 @@ param(
     [int]$HostPort = 47777,
     [string]$HostIp = "",
     [string]$DeviceSerial = "192.168.110.7:5555",
-    [int]$Fps = 30
+    [int]$Fps = 30,
+    # 信令注册用配对码：显式传给宿主，不再从宿主日志里读回码值（NYCD-351 N-01）。
+    [string]$PairCode = "246810"
 )
 
 $ErrorActionPreference = "Stop"
@@ -225,6 +227,8 @@ $hostArgs = @(
     "--listen", "0.0.0.0:$HostPort",
     "--via-signaling", "127.0.0.1:$SignalPort",
     "--tls-pin", $pin,
+    "--pair-code", $PairCode,
+    "--settings-file", (Join-Path $WorkDir "host-settings.json"),
     "--capture", "gdi",
     "--video",
     "--fps", "$Fps",
@@ -242,16 +246,17 @@ for ($i = 0; $i -lt 100; $i++) {
     Start-Sleep -Milliseconds 200
     if ($hostProc.HasExited) { break }
     if (Test-Path $hostLog) {
-        $m = Select-String -Path $hostLog -Pattern "pair_code=(\d+)" | Select-Object -First 1
-        if ($m) { $code = $m.Matches[0].Groups[1].Value; break }
+        $m = Select-String -Path $hostLog -Pattern "pair_code=<redacted>\s+pair_code_len=$($PairCode.Length)\s+device_id=" |
+            Select-Object -First 1
+        if ($m) { $code = $PairCode; break }
     }
 }
 if (-not $code) {
     $tail = if (Test-Path "$hostLog.err") { (Get-Content "$hostLog.err" -Tail 5 -Encoding UTF8) -join " / " } else { "" }
-    Write-Error "host 没拿到配对码：$tail"
+    Write-Error "host 没有打印脱敏的注册成功行（pair_code=<redacted>）：$tail"
     exit 1
 }
-Write-Output "host：pid=$($hostProc.Id) 监听 $HostPort，采集 gdi ${Fps}fps，配对码 $code"
+Write-Output "host：pid=$($hostProc.Id) 监听 $HostPort，采集 gdi ${Fps}fps，配对码 <redacted>（len=$($PairCode.Length)）"
 
 # ------------------------------------------------------------------ App
 Invoke-Adb @("shell", "am", "force-stop", "com.nycdesk.app") | Out-Null

@@ -33,7 +33,9 @@ param(
     [string]$ClientPinHex = "",
     # schema_rev 15 起宿主注册时上报会话证书 SPKI pin、lookup_reply 下发。带上这个开关就不给
     # --peer-tls-pin，验证"客户端从信令拿到 pin"这条新链路（就是"只输 6 位配对码"的场景）。
-    [switch]$NoPeerTlsPin
+    [switch]$NoPeerTlsPin,
+    # 信令注册用配对码：显式传给宿主，不再从宿主日志里读回码值（NYCD-351 N-01）。
+    [string]$PairCode = "246810"
 )
 
 $ErrorActionPreference = "Stop"
@@ -133,6 +135,8 @@ try {
         "--listen", "0.0.0.0:$listenPort",
         "--via-signaling", "$($SignalHost):$SignalPort",
         "--tls-pin", $PinHex,
+        "--pair-code", $PairCode,
+        "--settings-file", (Join-Path $WorkDir "host-settings.json"),
         "--capture", "gdi", "--video", "--fps", "10", "--frames", "0",
         "--echo-input", "--print-port", "--allow-unauthenticated"
     )
@@ -143,7 +147,7 @@ try {
     $hostProc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $hostLog -RedirectStandardError "${hostLog}.err" -ArgumentList $hostArgs
 
-    $pairCode = $null
+    $hostRegistered = $false
     $hostSessionPin = $null
     for ($i = 0; $i -lt 200; $i++) {
         Start-Sleep -Milliseconds 100
@@ -155,19 +159,19 @@ try {
                 $pm = [regex]::Match($text, "session_tls=on spki_pin=([0-9a-f]{64})")
                 if ($pm.Success) { $hostSessionPin = $pm.Groups[1].Value }
             }
-            if ($null -eq $pairCode) {
-                $cm = [regex]::Match($text, "pair_code=(\d{6})")
-                if ($cm.Success) { $pairCode = $cm.Groups[1].Value }
+            if (-not $hostRegistered) {
+                $cm = [regex]::Match($text, "pair_code=<redacted>\s+pair_code_len=$($PairCode.Length)\s+device_id=")
+                if ($cm.Success) { $hostRegistered = $true }
             }
         }
-        if ($null -ne $pairCode -and $null -ne $hostSessionPin) { break }
+        if ($hostRegistered -and $null -ne $hostSessionPin) { break }
     }
-    if ($null -eq $pairCode) {
+    if (-not $hostRegistered) {
         $tail = if (Test-Path "${hostLog}.err") { (Get-Content "${hostLog}.err" -Tail 5 -Encoding UTF8) -join " / " } else { "" }
         Add-Check "host 在信令服务上完成 register" $false $tail
         throw "host 未注册成功"
     }
-    Add-Check "host 在信令服务上完成 register（pair_code=$pairCode）" $true ""
+    Add-Check "host 在信令服务上完成 register（pair_code=<redacted> pair_code_len=$($PairCode.Length)）" $true ""
     Add-Check "host 会话通道 TLS 身份已建立（session_tls=on）" ($null -ne $hostSessionPin) $(if ($hostSessionPin) { "spki_pin=" + $hostSessionPin.Substring(0, 16) + "…" } else { "日志无 session_tls=on" })
 
     if ($null -eq $hostSessionPin) {
@@ -179,7 +183,7 @@ try {
     $clientArgs = @(
         "--via-signaling", "$($SignalHost):$SignalPort",
         "--tls-pin", $ClientPin,
-        "--code", $pairCode,
+        "--code", $PairCode,
         "--frames", "$Frames",
         "--timeout-ms", "$TimeoutMs",
         "--save-frame", $framePath
@@ -194,7 +198,7 @@ try {
     $hostOut = if (Test-Path $hostLog) { [string](Get-Content $hostLog -Raw -Encoding UTF8) } else { "" }
     $errTail = if (Test-Path "${clientLog}.err") { (Get-Content "${clientLog}.err" -Tail 6 -Encoding UTF8) -join " / " } else { "" }
 
-    Add-Check "client 经信令 lookup 拿到候选" ($out -match "pairing_ok pair_code=$pairCode") $errTail
+    Add-Check "client 经信令 lookup 拿到候选" ($out -match "pairing_ok pair_code=<redacted> pair_code_len=$($PairCode.Length) device_id=") $errTail
     Add-Check "client 完成 signaling connect" ($out -match "signaling_connect session=") $errTail
     Add-Check "信令通道记录 tls_version=1.3（客户端）" ($out -match '"tls_version":"1\.3"') $errTail
     Add-Check "信令通道记录 tls_version=1.3（宿主）" ($hostOut -match '"tls_version":"1\.3"') ""

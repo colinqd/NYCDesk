@@ -43,6 +43,21 @@ inline int HexDigit(char character) {
   return -1;
 }
 
+// 恰好 64 位十六进制（SPKI SHA-256 pin 的唯一合法形状）。空串/短串/非十六进制一律拒绝：
+// `--tls-client-pin ""` 曾把双向认证静默关掉（NYCD-351 N-04），这个判据必须在参数解析期
+// 就用，不能只留在握手时（那时已经是「配好了但每条连接都失败」）。
+inline bool IsSha256PinHex(std::string_view text) {
+  if (text.size() != 64) {
+    return false;
+  }
+  for (const char character : text) {
+    if (HexDigit(character) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // 只折叠 A-F。pin 里除了十六进制没有别的字母，因此不用 std::tolower ——
 // 它受 locale 影响，而「同一串 pin 在不同 locale 下不相等」是最难复现的一类失败。
 inline std::string LowercaseAscii(std::string_view text) {

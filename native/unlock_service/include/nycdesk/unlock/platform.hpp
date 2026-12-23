@@ -160,9 +160,10 @@ void DisarmDesktopRestore();
 bool RevealLockScreen(std::string* detail);
 
 // 助手诊断落盘（%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<session>.log，追加写，
-// 超过 512KB 整份重写）。目录按安装目录同一套 SDDL 收紧（SY/BA 全控、BU 只读），并拒绝
-// 重解析点 —— 否则普通用户预建一个链接就能让 SYSTEM 替他写任意文件。
-// 只允许会话号/桌面名/错误码这类非秘密信息 —— 口令永远不进它。
+// 超过 512KB 整份重写）。目录用 CreatePrivateDirectoryChain 收紧到 SY/BA 全控（**不含
+// BU 读**），并拒绝重解析点 —— 否则普通用户预建一个链接就能让 SYSTEM 替他写任意文件。
+// 只允许会话号/桌面名/错误码/长度这类非秘密信息 —— 口令永远不进它，脚本可还原的
+// 扫描码与可穷举的 sha8 也不进（NYCD-352 F-01）。
 void AppendHelperLog(int session_id, std::string_view text);
 
 // 在**目标会话**里以 SYSTEM 起助手进程，口令经匿名管道交给它（绝不进命令行、不落盘）。
@@ -261,6 +262,12 @@ Status StageInstallFiles(const std::vector<InstallFiles>& copies, const InstallL
 // 逐级建出 layout.directory 的整条父链（%ProgramFiles%\NYCDesk 本身往往不存在）。
 // 失败时 *detail 点名**哪一级**、win32 码与系统原文；*detail 与返回值同源，不要各印一份。
 Status CreateDirectoryChain(const std::string& directory, std::string* detail);
+// 与 CreateDirectoryChain 同一套逐级创建逻辑，但最后一级只给 SYSTEM / Administrators
+// 完全控制（不放 BU 读）。helper-logs 用这条：诊断日志不应对同机其他用户可读。
+Status CreatePrivateDirectoryChain(const std::string& directory, std::string* detail);
+// 把单个文件的 DACL 收紧到 SYSTEM / Administrators 全控（不含 BU）。旧版本创建的
+// helper-<会话>.log 带 BU 的继承 ACE，目录 DACL 收紧不会自动改旧文件。
+Status RestrictFileToSystemOnly(const std::string& path, std::string* detail);
 // win32 错误码 → 失败类别（纯查表：OS 错误码是平台知识，处置决定它属于哪一类）。
 Status ClassifyInstallError(std::uint32_t win32_error) noexcept;
 // 给用户看的一句话：**只有** AccessDenied 才说「需要管理员」。

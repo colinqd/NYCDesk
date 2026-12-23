@@ -51,7 +51,9 @@ param(
     [int]$SignalPort = 39000,
     [int]$HostPort = 47777,
     # Wi-Fi ADB 的地址。掉线时驱动会自己 `adb connect` 这个地址再重试。
-    [string]$DeviceSerial = "192.168.110.7:5555"
+    [string]$DeviceSerial = "192.168.110.7:5555",
+    # 信令注册用配对码：由本脚本显式给出并传给宿主（日志里只会有脱敏占位，NYCD-351 N-01）。
+    [string]$PairCode = "246810"
 )
 
 $ErrorActionPreference = "Stop"
@@ -234,6 +236,8 @@ function Start-Host([int]$fps, [string]$tag, [string]$capture = "") {
         "--listen", "0.0.0.0:$HostPort",
         "--via-signaling", "127.0.0.1:$SignalPort",
         "--tls-pin", $Pin,
+        "--pair-code", $PairCode,
+        "--settings-file", (Join-Path $WorkDir "host-$tag-settings.json"),
         "--video",
         "--fps", "$fps",
         "--frames", "0",
@@ -275,13 +279,14 @@ function Start-Host([int]$fps, [string]$tag, [string]$capture = "") {
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 200
         if (Test-Path $log) {
-            $line = Select-String -Path $log -Pattern "pair_code=(\d+)" | Select-Object -First 1
-            if ($line) { $code = $line.Matches[0].Groups[1].Value; break }
+            $line = Select-String -Path $log -Pattern "pair_code=<redacted>\s+pair_code_len=$($PairCode.Length)\s+device_id=" |
+                Select-Object -First 1
+            if ($line) { $code = $PairCode; break }
         }
     }
-    if (-not $code) { Write-Error "host 没打印配对码，见 $log" ; exit 1 }
+    if (-not $code) { Write-Error "host 没有打印脱敏的注册成功行（pair_code=<redacted>），见 $log" ; exit 1 }
     $captureLabel = if ([string]::IsNullOrWhiteSpace($capture)) { "<产品默认阶梯>" } else { $capture }
-    Write-Host "host: pid=$($proc.Id) fps=$fps capture=$captureLabel pair_code=$code log=$log"
+    Write-Host "host: pid=$($proc.Id) fps=$fps capture=$captureLabel pair_code=<redacted> pair_code_len=$($PairCode.Length) log=$log"
     return [pscustomobject]@{ Process = $proc; Log = $log; PairCode = $code; Args = @($args) }
 }
 

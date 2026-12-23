@@ -1369,11 +1369,8 @@ class ControlledSessionController extends ChangeNotifier {
       _hostSignalingAddress = signal.signalingAddress;
     }
     if (signal.signalingRegistered) {
-      // 信令注册成功＝这个码是服务端认可的码，界面显示它（不是本机生成的另一个）。
+      // 信令注册成功：宿主确认了这个码已被服务端受理（码值本身由本机持有，日志里只有占位）。
       _signalingOnline = true;
-      if (signal.pairCode != null) {
-        _pairCode = signal.pairCode;
-      }
     }
     if (signal.linkState != null) {
       _applyLinkState(signal);

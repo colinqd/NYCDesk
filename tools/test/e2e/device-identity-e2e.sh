@@ -135,12 +135,15 @@ done
 grep -q 'tls=on' "$WORK_DIR/server.log" || fail "服务端没有开启 TLS"
 step "服务端 $ADDR（tls=on）"
 
-# start_host <身份目录> <日志名> [额外参数...] —— 起一个被控端并等它的 identity/pair_code 行。
+# start_host <配对码> <身份目录> <日志名> [额外参数...] —— 起一个被控端并等它的 identity/pair_code 行。
+# 配对码由调用方显式给出（宿主日志只打 pair_code=<redacted>，不再输出码值；NYCD-351 N-01）。
 start_host() {
-  local identity_dir=$1
-  local log=$2
-  shift 2
-  "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen 127.0.0.1:0 \
+  local pair_code=$1
+  local identity_dir=$2
+  local log=$3
+  shift 3
+  "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --pair-code "$pair_code" \
+    --settings-file "$(w "$WORK_DIR/${log}.settings.json")" --listen 127.0.0.1:0 \
     --advertise 127.0.0.1 --identity-dir "$identity_dir" --allow-unauthenticated "$@" \
     >"$WORK_DIR/$log" 2>&1 &
   local pid=$!
@@ -156,13 +159,13 @@ start_host() {
 }
 
 echo "device-identity-e2e: 1) host 首次运行生成身份并注册"
-HOST_PID=$(start_host "$(w "$WORK_DIR/identity-host")" "host.log") || fail "host 没有完成注册"
+PAIR_CODE=111111
+HOST_PID=$(start_host "$PAIR_CODE" "$(w "$WORK_DIR/identity-host")" "host.log") || fail "host 没有完成注册"
 HOST_LINE=$(grep -m1 'identity=ready' "$WORK_DIR/host.log" || true)
 [ -n "$HOST_LINE" ] || fail "host 没有打印 identity=ready（当前日志：$(head -3 "$WORK_DIR/host.log")）"
 HOST_FP=$(sed -n 's/.*fingerprint=\([0-9a-f]*\).*/\1/p' <<<"$HOST_LINE")
 [ "${#HOST_FP}" -eq 16 ] || fail "host 指纹长度不是 16 hex：'$HOST_FP'"
-PAIR_CODE=$(sed -n 's/.*pair_code=\([0-9]*\).*/\1/p' "$WORK_DIR/host.log" | head -1)
-[ -n "$PAIR_CODE" ] || fail "host 没有打印 pair_code"
+grep -q 'pair_code=<redacted> pair_code_len=6' "$WORK_DIR/host.log" || fail "host 没有打印脱敏的注册成功行"
 step "host 身份就绪，指纹前 8 字节 = $HOST_FP"
 
 echo "device-identity-e2e: 2) lookup 带回来的公钥必须就是那把 CNG 生成的身份"
@@ -194,9 +197,8 @@ grep -q '"session_id":"sess-tofu-ok"' <<<"$TOFU_OK_CONN" ||
 step "register(去重键) → connect(同一键) → connect_reply"
 
 echo "device-identity-e2e: 4) TOFU 反向：另一把真实 CNG 密钥必须被 IDENTITY_CHANGED 拒掉"
-HOST2_PID=$(start_host "$(w "$WORK_DIR/identity-host-2")" "host2.log") || fail "第二个 host 没有完成注册"
-PAIR_CODE2=$(sed -n 's/.*pair_code=\([0-9]*\).*/\1/p' "$WORK_DIR/host2.log" | head -1)
-[ -n "$PAIR_CODE2" ] || fail "第二个 host 没有打印 pair_code"
+PAIR_CODE2=222222
+HOST2_PID=$(start_host "$PAIR_CODE2" "$(w "$WORK_DIR/identity-host-2")" "host2.log") || fail "第二个 host 没有完成注册"
 LOOKUP2=$("$TOOL_BIN" lookup -code "$PAIR_CODE2" -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TLS_PIN") ||
   fail "第二次 lookup 连不上"
 OTHER_KEY_HEX=$(sed -n 's/^lookup_pub_key_hex=//p' <<<"$LOOKUP2")
@@ -222,7 +224,8 @@ echo "device-identity-e2e: 5) 降级路径：身份拿不到时仍能注册，�
 # （早期版本用"父级是文件"的路径来造失败，但改成 CNG 持久容器后身份目录只是**命名空间**，
 #  文件系统故障不再影响身份，那条用例已经失去意义——它验的其实是旧实现的落盘失败。）
 env -u LOCALAPPDATA \
-  "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen 127.0.0.1:0 \
+  "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --pair-code 333333 \
+  --settings-file "$(w "$WORK_DIR/host3.log.settings.json")" --listen 127.0.0.1:0 \
   --advertise 127.0.0.1 --allow-unauthenticated \
   >"$WORK_DIR/host3.log" 2>&1 &
 HOST3_PID=$!
@@ -233,8 +236,8 @@ for _ in $(seq 1 150); do
 done
 ABSENT_LINE=$(grep -m1 'identity=unavailable' "$WORK_DIR/host3.log" || true)
 [ -n "$ABSENT_LINE" ] || fail "身份不可用时 host 没有打印 identity=unavailable（设计稿 §5 的口径）"
-PAIR_CODE3=$(sed -n 's/.*pair_code=\([0-9]*\).*/\1/p' "$WORK_DIR/host3.log" | head -1)
-[ -n "$PAIR_CODE3" ] || fail "身份不可用时 host 没能注册（降级路径必须仍可用）"
+PAIR_CODE3=333333
+grep -q 'pair_code=<redacted> pair_code_len=6' "$WORK_DIR/host3.log" || fail "身份不可用时 host 没能注册（降级路径必须仍可用）"
 LOOKUP3=$("$TOOL_BIN" lookup -code "$PAIR_CODE3" -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TLS_PIN") ||
   fail "第三次 lookup 连不上"
 FALLBACK_HEX=$(sed -n 's/^lookup_pub_key_hex=//p' <<<"$LOOKUP3")
@@ -247,8 +250,8 @@ HOST3_PID=""
 echo "device-identity-e2e: 6) 主控端自己生成身份 → register → connect 带同一把公钥"
 # host 的配对码在步骤 2 已被消费（一次性）；这里重跑一次 host 拿新码，确保 lookup 能成。
 kill -TERM "$HOST_PID" 2>/dev/null
-HOST_PID=$(start_host "$(w "$WORK_DIR/identity-host-3")" "host4.log") || fail "第四个 host 没有完成注册"
-PAIR_CODE4=$(sed -n 's/.*pair_code=\([0-9]*\).*/\1/p' "$WORK_DIR/host4.log" | head -1)
+PAIR_CODE4=444444
+HOST_PID=$(start_host "$PAIR_CODE4" "$(w "$WORK_DIR/identity-host-3")" "host4.log") || fail "第四个 host 没有完成注册"
 "$CLIENT_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --code "$PAIR_CODE4" \
   --identity-dir "$(w "$WORK_DIR/identity-client")" --count 1 >"$WORK_DIR/client.log" 2>&1 &
 CLIENT_PID=$!

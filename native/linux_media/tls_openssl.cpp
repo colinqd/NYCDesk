@@ -997,6 +997,15 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
       return Status::Internal;
     }
     pin_ = pin;
+    // 与 Windows 侧同一口径：给了 --tls-client-pin 就必须是 64 位 hex，非法值启动期即拒；
+    // 空串仍表示不要求客户端证书（CLI 层拒绝 `--tls-client-pin ""`，NYCD-351 N-04）。
+    if (!options.require_client_pin_sha256_hex.empty() &&
+        !IsSha256PinHex(options.require_client_pin_sha256_hex)) {
+      if (info != nullptr) {
+        info->error = "服务端要求客户端 pin，但值不是 64 位 hex";
+      }
+      return Status::InvalidArgument;
+    }
     required_client_pin_ = LowercaseAscii(options.require_client_pin_sha256_hex);
 
     ctx_ = SSL_CTX_new(TLS_server_method());

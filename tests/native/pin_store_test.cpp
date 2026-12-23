@@ -21,6 +21,12 @@
 #include <windows.h>
 
 #include <aclapi.h>
+#else
+#include <dirent.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -448,6 +454,83 @@ TEST(secure_file_lock_reports_broken_lock_path) {
 
   RemoveScratchDirectory(directory);
 }
+
+#if !defined(_WIN32)
+// NYCD-350 F-04：POSIX 临时文件必须**出生即 0600**（O_CREAT|O_EXCL），不能先按 umask 建
+// 出 0644/0666、写完才 chmod —— 写中途进程崩掉会留下同机其他用户可读的 .tmp-*。
+TEST(secure_file_posix_temp_mode_is_0600_from_creation) {
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_secure_file_mode");
+  CHECK(!directory.empty());
+  const mode_t old_mask = ::umask(0);
+
+  // 1) 最终文件在 umask=0 下也必须是 0600。
+  const std::string path = (directory / "secret.json").string();
+  CHECK_EQ(WriteFileAtomically(path, "{\"secret\":\"x\"}"), Status::Ok);
+  struct stat final_info {};
+  CHECK_EQ(::stat(path.c_str(), &final_info), 0);
+  CHECK_EQ(static_cast<int>(final_info.st_mode & 0777), 0600);
+
+  // 2) 写中途杀掉子进程（模拟崩溃）：残留的 .tmp-* 也必须是 0600。
+  const std::string big(32 * 1024 * 1024, 'x');
+  const std::string crash_path = (directory / "crash.json").string();
+  bool observed_temp = false;
+  for (int attempt = 0; attempt < 3 && !observed_temp; ++attempt) {
+    const pid_t child = ::fork();
+    if (child < 0) {
+      break;
+    }
+    if (child == 0) {
+      (void)WriteFileAtomically(crash_path, big);
+      ::_exit(0);
+    }
+    std::string temp_name;
+    bool child_reaped = false;
+    for (int spin = 0; spin < 200000; ++spin) {
+      DIR* dir = ::opendir(directory.c_str());
+      if (dir != nullptr) {
+        for (struct dirent* entry = ::readdir(dir); entry != nullptr; entry = ::readdir(dir)) {
+          const std::string name(entry->d_name);
+          if (name.rfind("crash.json.tmp-", 0) == 0) {
+            temp_name = (directory / name).string();
+            break;
+          }
+        }
+        ::closedir(dir);
+      }
+      if (!temp_name.empty()) {
+        break;
+      }
+      int status = 0;
+      if (::waitpid(child, &status, WNOHANG) == child) {
+        child_reaped = true;
+        break;
+      }
+      ::usleep(100);
+    }
+    if (!temp_name.empty()) {
+      ::kill(child, SIGKILL);
+      int status = 0;
+      (void)::waitpid(child, &status, 0);
+      observed_temp = true;
+      struct stat temp_info {};
+      CHECK_EQ(::stat(temp_name.c_str(), &temp_info), 0);
+      CHECK_EQ(static_cast<int>(temp_info.st_mode & 0777), 0600);
+    } else if (!child_reaped) {
+      ::kill(child, SIGKILL);
+      int status = 0;
+      (void)::waitpid(child, &status, 0);
+    }
+    std::error_code cleanup_error;
+    std::filesystem::remove(crash_path, cleanup_error);
+    if (!temp_name.empty()) {
+      std::filesystem::remove(temp_name, cleanup_error);
+    }
+  }
+  CHECK(observed_temp);
+  ::umask(old_mask);
+  RemoveScratchDirectory(directory);
+}
+#endif
 
 #if defined(_WIN32)
 // P1-4：pin 文件权限必须是「仅当前用户可写，SYSTEM 可读写、Administrators 只读」。

@@ -110,7 +110,7 @@
 nycdesk_host.exe --serve --listen 0.0.0.0:7812 --require-code ABCD-2345
 ```
 
-启动行里能看到 `pair_code=…`、`session_tls=on spki_pin=<64 hex>`（指纹的前 32 位就是手机上会显示的
+启动行里能看到 `pair_code=<redacted> pair_code_len=N`（码值不进日志）、`session_tls=on spki_pin=<64 hex>`（指纹的前 32 位就是手机上会显示的
 前 8 组）。
 
 1. **首次连接**：手机连页切到「直连」，地址填 PC 的局域网 IP（`ipconfig` 里那块），端口 `7812`，

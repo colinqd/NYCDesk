@@ -257,7 +257,7 @@ void main() {
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
-      await process.emit('pair_code=246810 device_id=dev signaling=100.27.204.28:8443 tls=1.3');
+      await process.emit('pair_code=<redacted> pair_code_len=6 device_id=dev signaling=100.27.204.28:8443 tls=1.3');
       await process.emit('signaling_state state=online attempt=0');
       expect(controller.signalingLinkState, ControlledSignalingLinkState.online);
       expect(controller.signalingOnline, isTrue);
@@ -601,7 +601,7 @@ void main() {
 
     final FakeHostProcess process = launcher.started.single;
     await process.emit(
-      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=100.27.204.28:8443 tls=TLSv1.3',
+      'pair_code=<redacted> pair_code_len=6 device_id=host-1 candidate=10.0.0.2:7812 signaling=100.27.204.28:8443 tls=TLSv1.3',
     );
     await process.emit('signaling_state state=online attempt=0');
     await pumpEventQueue();
@@ -613,7 +613,7 @@ void main() {
 
     // 宿主说这次没挂（signaling=:0 + disabled）：界面才可以说未启用。
     await process.emit(
-      'pair_code=246810 device_id=host-1 candidate=10.0.0.2:7812 signaling=:0 tls=TLSv1.3',
+      'pair_code=<redacted> pair_code_len=6 device_id=host-1 candidate=10.0.0.2:7812 signaling=:0 tls=TLSv1.3',
     );
     await process.emit('signaling_state state=disabled');
     await pumpEventQueue();

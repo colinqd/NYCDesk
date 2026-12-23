@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "19da1493f901936e",
-          "value": 29341,
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "fcdf4d5c59ca0766",
+          "value": 29386,
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "abs_headroom": {
-          "digest": "1c49f22f6de9bd15",
-          "value": 413,
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "83151157c10d85af",
+          "value": 450,
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "24beb07f79d2eeb6",
-          "value": 28928,
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "07ebc98aaecd0477",
+          "value": 28936,
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "files": {
-          "digest": "a73531f89e6bcbc2",
-          "value": 1384,
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "6495da527bb644b4",
+          "value": 1383,
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "035465c069b64ea2",
-          "value": "f1331222e050a3cc33d66213bdc662627c62ec66c5a48df9c8752bb8556bb1a8",
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "9f7837bce8ad3349",
+          "value": "db59b344bd0d983a8afdb75750c3503be922c00a9dafa3548ac827d3cd7329fa",
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "19bed71bee28958d",
-          "value": 1956071,
-          "why": "NYCD-359：批次 1 安全收口（Android F-01/F-02/F-03）代码变更后刷新 dup 基线并重签锁；dup 28928/1956071 headroom 413"
+          "digest": "e757a38e3abfdea5",
+          "value": 1959043,
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -219,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "NYCD-358：install.sh 改为认证 fail-closed（新增 --allow-unauthenticated 显式开关与提示文案，6~9 处声明）；docs/linux-host.md §4 补 fail-closed 说明（3 处）；同步 authgate 白名单 count"
+          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
         },
         "authgate.evidence": {
           "digest": "0c6d3744f14d2f01",

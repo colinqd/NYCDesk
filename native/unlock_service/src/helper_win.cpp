@@ -27,7 +27,7 @@
 #include "nycdesk/unlock/credential_stage.hpp"
 #include "nycdesk/unlock/lock_share_reader_win.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
-#include "nycdesk/session/secret_fingerprint.hpp"
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/unlock/desktop_dup.hpp"
 #include "nycdesk/unlock/secure_capture.hpp"
 #include "nycdesk/unlock/secure_window_win.hpp"
@@ -940,31 +940,14 @@ bool TypePasswordUnicode(HDESK* desktop, int session_id, std::wstring_view wide,
   return true;
 }
 
-// 规划出来的击键序列的指纹：`len` + 前 8 个扫描码的十六进制 + 同 8 个的 Shift 位。
-// 这是「字符 → 按键」这一步的唯一证据 —— 字符串三跳一致、扫描码却错，就是这里错。
-std::string ScancodeFingerprint(const std::vector<KeyStroke>& strokes) {
-  const std::size_t shown = strokes.size() < 8 ? strokes.size() : 8;
-  std::string out = "len=" + std::to_string(strokes.size()) + " codes=";
-  char hex[3];
-  for (std::size_t index = 0; index < shown; ++index) {
-    std::snprintf(hex, sizeof(hex), "%02x", static_cast<unsigned>(strokes[index].scan));
-    out += hex;
-  }
-  out += " shift=";
-  for (std::size_t index = 0; index < shown; ++index) {
-    out += strokes[index].shift ? '1' : '0';
-  }
-  return out;
-}
-
 // 口令注入的唯一入口：转换 → 选通道 → 清零。
 // 清零放在这里而不是各通道里，是为了「任何一条通道返回失败时缓冲也一定被清」。
 // `force_unicode` 只给「扫描码打进去框里没反应」的兜底用（见 Type 步骤的像素判据）。
-// `scancode_hop` 回填规划出来的击键指纹（走 UNICODE 通道时留空）；
 // `result` 回填 SendInput 的 ret / err / 事件数。
+// 扫描码序列**不返回给日志**：前 8 个扫描码 + Shift 位就是逐字符可还原的口令前缀
+// （NYCD-352 F-01），排障需要的长度已经在上面 `pwd_hop=helper` 那一行里。
 bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, HDESK* desktop,
-                  int session_id, std::string* detail, std::string* scancode_hop,
-                  SendResult* result) {
+                  int session_id, std::string* detail, SendResult* result) {
   std::vector<wchar_t> wide;
   if (!detail::Utf8ToWide(utf8, &wide)) {
     *detail = "口令不是合法 UTF-8";
@@ -973,9 +956,6 @@ bool TypePassword(const std::string& utf8, HKL layout, bool force_unicode, HDESK
   std::vector<KeyStroke> strokes;
   const std::wstring_view units(wide.data(), wide.size());
   const bool typable = !force_unicode && PlanScancodeStrokes(units, layout, &strokes);
-  if (typable && scancode_hop != nullptr) {
-    *scancode_hop = ScancodeFingerprint(strokes);
-  }
   const bool ok = typable ? SendScancodeStrokes(desktop, session_id, strokes, detail, result)
                           : TypePasswordUnicode(desktop, session_id, units, detail, result);
   Zeroize(wide.data(), wide.size() * sizeof(wchar_t));
@@ -1025,11 +1005,12 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
     LogHelper(session_id, "口令读取失败");
     return kExitInternal;
   }
-  // 口令在每一跳的「长度 + 指纹」：现场「手动打字能解锁、解锁按钮报密码错误」说明
-  // 注入这条路上某一跳把字符串弄坏了。五跳的 len 与 sha8 必须完全一致。
+  // 口令在每一跳只记长度：现场「手动打字能解锁、解锁按钮报密码错误」说明注入这条路上
+  // 某一跳把字符串弄坏了（截断/编码转换），长度先变。指纹（sha8 / 扫描码）已删——
+  // 可还原/可比对的派生值不进日志（NYCD-352 F-01，见 nycdesk/common/redact.hpp）。
   {
-    // 明文只交给 SecretFingerprint，日志语句里只剩长度与指纹（见那个头文件的理由）。
-    const std::string hop = session::SecretFingerprint(password);
+    // 与日志语句分行：明文变量不与任何会打印的行共处一句（门禁也按这个结构判）。
+    const std::string hop = RedactedLengthTag(password);
     LogHelper(session_id, "pwd_hop=helper " + hop);
   }
   // 打开共享帧：安全桌面上自己采不到画面（DDA 独占 + PrintWindow 全黑），
@@ -1361,16 +1342,12 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         BoxProbe probe;
         probe.Capture(credential);
         const HKL layout = CredentialLayout(credential);
-        std::string scancode_hop;
         SendResult send{};
         if (!TypePassword(password, layout, /*force_unicode=*/false, &desktop, session_id,
-                          &detail, &scancode_hop, &send)) {
+                          &detail, &send)) {
           LogHelper(session_id, detail);
           ::CloseDesktop(desktop);
           return kExitUnavailable;
-        }
-        if (!scancode_hop.empty()) {
-          LogHelper(session_id, "pwd_hop=scancode " + scancode_hop);
         }
         // `ret == events` = 系统收下了，是窗口忽略了它；`ret == 0` = 被系统挡在门外
         // （UIPI / 桌面 / BlockInput），`err` 说是哪一种。没有这一行只能继续猜。
@@ -1399,7 +1376,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
           (void)ClearCredentialBox(&desktop, session_id, &retry_clear);
           SendResult retry_send{};
           if (!TypePassword(password, layout, /*force_unicode=*/true, &desktop, session_id,
-                            &detail, nullptr, &retry_send)) {
+                            &detail, &retry_send)) {
             LogHelper(session_id, detail);
             ::CloseDesktop(desktop);
             return kExitUnavailable;

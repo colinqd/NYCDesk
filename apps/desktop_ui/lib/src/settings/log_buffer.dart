@@ -123,8 +123,8 @@ const String kLogRedacted = '******';
 /// 「面板里看到的就是文件里的那些行」这条承诺当场自相矛盾，而且谁都能直接去文件里读明文。
 ///
 /// 为什么用键名锚定而不是"看到 6 位数字就遮"：端口（`port=7812`）、帧号、毫秒数都是数字，
-/// 泛化过滤会把排障需要的那半行一起毁掉。宿主真实会打的两种形态都在这张表里：
-/// `pair_code=246810 device_id=…`（`--serve` 注册成功后自报）与命令行里的
+/// 泛化过滤会把排障需要的那半行一起毁掉。宿主现在只打 `pair_code=<redacted> pair_code_len=N`
+/// （值不进日志，NYCD-351 N-01），这张表继续兜住旧日志/被壳抄下来的命令行：
 /// `--require-code 246810` / `--pair-code 246810`（`ABCD-2345` 这种带连字符的码也在内）。
 /// 注意 `pair_code_ignored mode=direct` 这类**不是**赋值，不能误遮（正则要求键名后面跟分隔符）。
 String redactLogSecrets(String line) => line.replaceAllMapped(

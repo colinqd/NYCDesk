@@ -117,7 +117,7 @@ try {
         Start-Sleep -Milliseconds 100
         if ($hostProc.HasExited) { break }
         if (Test-Path $hostLog) {
-            $m = Select-String -Path $hostLog -Pattern "pair_code=$([regex]::Escape($pairCode))\s+device_id=" | Select-Object -First 1
+            $m = Select-String -Path $hostLog -Pattern "pair_code=<redacted>\s+pair_code_len=$($PairCode.Length)\s+device_id=" | Select-Object -First 1
             if ($m) { break }
         }
     }
@@ -126,7 +126,7 @@ try {
         Add-Check "host 在 WSL 信令上完成 register 并拿到配对码" $false $tail
         throw "host 未注册成功"
     }
-    Add-Check "host 在 WSL 信令上完成 register（pair_code=$pairCode）" $true ""
+    Add-Check "host 在 WSL 信令上完成 register（pair_code=<redacted> pair_code_len=$($PairCode.Length)）" $true ""
 
     # 顺带证明：host 打印的 signaling 端点确实是 WSL 里的那个，而不是回落到直连。
     $sigLine = Select-String -Path $hostLog -Pattern "signaling=([0-9\.]+:\d+)" | Select-Object -First 1
@@ -152,7 +152,7 @@ try {
     $errTail = if (Test-Path "${clientLog}.err") { (Get-Content "${clientLog}.err" -Tail 6 -Encoding UTF8) -join " / " } else { "" }
 
     # 三个判据分别是：lookup 成功、connect 成功、画面真的到了。
-    Add-Check "client 经 WSL 信令 lookup 拿到候选并连上宿主" ($out -match "pairing_ok pair_code=$pairCode") $errTail
+    Add-Check "client 经 WSL 信令 lookup 拿到候选并连上宿主" ($out -match "pairing_ok pair_code=<redacted> pair_code_len=$($PairCode.Length) device_id=") $errTail
     Add-Check "client 完成 signaling connect（会话建立）" ($out -match "signaling_connect session=") $errTail
     $video = [regex]::Match($out, "video_rx frames=(\d+) bytes=(\d+) fps=([0-9\.]+)")
     Add-Check "client 收到视频帧并解码" ($video.Success -and [int]$video.Groups[1].Value -gt 0) `

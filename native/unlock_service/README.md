@@ -122,7 +122,7 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 后者「该解锁但我到不了那个桌面」，运维与客户端的下一步动作完全不同。
 
 诊断落盘：助手把会话号、桌面名、LogonUI、退出原因追加到
-`%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<会话>.log`（目录按安装目录同一套 SDDL 收紧、拒绝重解析点、超过 512KB 整份重写；`OutputDebugStringA` 只在调试器会话里可见，
+`%ProgramData%\NYCDesk\NYCDeskInput\helper-logs\helper-<会话>.log`（目录只允许 SYSTEM / Administrators 访问，不含 BU 读；拒绝重解析点、超过 512KB 整份重写；日志只记长度/状态/错误码，口令、扫描码序列与 sha8 指纹一律不进；`OutputDebugStringA` 只在调试器会话里可见，
 NYCD-322 的现场因此一个字都没留下来）。只看现场不注入：`nycdesk_unlock_service.exe helper --session N --diag`。
 
 ## 锁屏画面共享（功能 2，COL-73/85）
