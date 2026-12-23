@@ -128,7 +128,7 @@ class ControllerPageTest {
         )
         assertFalse("会话页提示不许写连接页那一行 errorText", notice.contains("errorText"))
 
-        val unlock = section("private fun onUnlockTapped()", "private fun sendUnlockAttempt(")
+        val unlock = section("fun onUnlockTapped()", "private fun sendUnlockAttempt(")
         assertTrue(
             "空口令必须说清缺什么，并且走会话页提示",
             unlock.contains("还没有记住密码") && unlock.contains("showSessionNotice("),
