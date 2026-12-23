@@ -501,6 +501,9 @@ TEST(file_manager_copy_files_reports_progress_and_done) {
   std::uint64_t last_bytes = 0;
   for (const FileCopyProgress& progress : run.progress) {
     CHECK_EQ(progress.copy_id, std::string("copy-1"));
+    // current 是协议判别键且解码器要求非空：条目完成后清 current_dest 时不能顺手把它也清掉，
+    // 否则每条「条目完成」进度都会被对端当坏包丢掉（file_op_dropped kind=copy_progress）。
+    CHECK(!progress.current.empty());
     // bytes_total 枚举结束就定了：任何一条进度里的值都必须是最终总数（R-07）。
     CHECK_EQ(progress.bytes_total, static_cast<std::uint64_t>(8));
     CHECK(progress.entries_done >= last_entries);
@@ -854,6 +857,10 @@ TEST(file_manager_cancel_after_completed_item_keeps_finished_file) {
   CHECK(run.done.partial);
   CHECK_EQ(run.done.entries_done, static_cast<std::uint32_t>(1));
   CHECK(run.done.failures.empty());
+  CHECK(!run.progress.empty());
+  if (!run.progress.empty()) {
+    CHECK_EQ(run.progress.back().current, std::string("a.txt"));
+  }
   CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
   CHECK(!Exists(fixture.root / "dest" / "b.txt"));
 }
@@ -901,6 +908,39 @@ TEST(file_manager_cancel_in_flight_removes_only_partial_file) {
     CHECK_EQ(run.done.failures[0].path, std::string("big.bin"));
     CHECK_EQ(run.done.failures[0].message, std::string("copy cancelled"));
   }
+  CHECK(!Exists(fixture.root / "dest" / "big.bin"));
+  CHECK_EQ(Read(fixture.root / "big.bin").size(), payload.size());
+}
+
+// 宿主在 peer_bye / 通道关闭出口直接 return，不会调 CancelCopy；析构必须兜底删掉在途
+// 半成品，同时保留已经完成的条目。
+TEST(file_manager_destructor_cleans_in_flight_partial) {
+  Fixture fixture("file-manager-destructor-partial");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  const std::string payload(5u * 1024u * 1024u, 'x');
+  CHECK(WriteRawFile(fixture.root / "big.bin", payload));
+  {
+    FileManager manager(fixture.utf8(), true);
+    FileCopyStart accepted{};
+    CHECK(manager.OnCopyStart(
+        MakeCopy("copy-dtor", {"a.txt", "big.bin"}, "dest", false, FileConflictPolicy::Fail),
+        &accepted));
+    CHECK(accepted.ok);
+    CopyRun run;
+    manager.PumpCopy(
+        1000, 4000,
+        [&run](const FileCopyProgress& progress) { run.progress.push_back(progress); },
+        [&run](const FileCopyDone& done) {
+          run.done = done;
+          run.finished = true;
+        });
+    CHECK(manager.copy_active());
+    CHECK(Exists(fixture.root / "dest" / "a.txt"));
+    CHECK(Exists(fixture.root / "dest" / "big.bin"));
+  }
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
   CHECK(!Exists(fixture.root / "dest" / "big.bin"));
   CHECK_EQ(Read(fixture.root / "big.bin").size(), payload.size());
 }

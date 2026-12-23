@@ -332,7 +332,32 @@ std::string JoinRelative(const std::string& parent, const std::string& name) {
 FileManager::FileManager(std::string root, bool enabled)
     : root_(std::move(root)), enabled_(enabled) {}
 
-FileManager::~FileManager() = default;
+FileManager::~FileManager() {
+  // 宿主在 peer_bye / 通道关闭等出口会直接 return，不一定走到 CancelCopy；析构时
+  // 兜底关掉在途文件并删半成品，否则对端断开会在磁盘上留下截断的目标文件。
+  (void)CloseInFlightFile();
+  job_.reset();
+}
+
+bool FileManager::CloseInFlightFile() {
+  if (job_ == nullptr) {
+    return false;
+  }
+  const bool in_flight = job_->input != nullptr || job_->output != nullptr;
+  if (job_->input != nullptr) {
+    std::fclose(job_->input);
+    job_->input = nullptr;
+  }
+  if (job_->output != nullptr) {
+    std::fclose(job_->output);
+    job_->output = nullptr;
+  }
+  if (in_flight && !job_->current_dest.empty()) {
+    std::error_code ignored;
+    fs::remove(fs::u8path(job_->current_dest), ignored);
+  }
+  return in_flight;
+}
 
 void FileManager::OnMkdir(const protocol::FileMkdir& request,
                           protocol::FileMkdir* response) const {
@@ -973,7 +998,6 @@ void FileManager::StartItem(std::uint64_t now_ms) {
     return;
   }
   CopyItem& item = job_->items[job_->index];
-  job_->current_relative.clear();
   job_->current_dest.clear();
   CopyRoot& root = job_->roots[item.group];
   if (!root.resolved) {
@@ -1254,7 +1278,6 @@ void FileManager::FinishCurrentItem(bool success, const std::string& error_code,
     ++job_->failed;
   }
   job_->current_file_bytes = 0;
-  job_->current_relative.clear();
   job_->current_dest.clear();
   ++job_->entries_done;
   ++job_->index;
@@ -1348,20 +1371,8 @@ void FileManager::CancelCopy(const ProgressSink& on_progress, const DoneSink& on
   }
   // 只有真的打开着输入/输出（在途文件）才删目标、记失败：条目之间的 current_dest
   // 可能还指着上一项（成功落盘的文件或刚建好的目录），无条件删会把已完成的数据删掉。
-  const bool in_flight = job_->input != nullptr || job_->output != nullptr;
-  if (job_->input != nullptr) {
-    std::fclose(job_->input);
-    job_->input = nullptr;
-  }
-  if (job_->output != nullptr) {
-    std::fclose(job_->output);
-    job_->output = nullptr;
-  }
+  const bool in_flight = CloseInFlightFile();
   if (in_flight) {
-    if (!job_->current_dest.empty()) {
-      std::error_code ignored;
-      fs::remove(fs::u8path(job_->current_dest), ignored);
-    }
     job_->failures.push_back(protocol::FileOpFailure{
         job_->current_relative, CodeName(protocol::ErrorCode::FileIoError),
         "copy cancelled"});
