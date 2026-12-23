@@ -115,6 +115,17 @@ add_library(nycdesk_common STATIC
   # 少这一行就是 LNK2019（MinGW 那套收在 native/common 的清单里，这份是手写的）。
   ${NYCDESK_COMMON_DIR}/src/host_settings.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
+  # 宿主「等一条会话」与启动闸门（NYCD-372）：从 host_runner.cpp 拆出的第一个 TU。
+  ${NYCDESK_COMMON_DIR}/src/session/host_session_acquire.cpp
+  # 长驻会话循环（--serve）与看门狗（NYCD-372）：从 host_runner.cpp 拆出的两个 TU。
+  ${NYCDESK_COMMON_DIR}/src/session/host_serve.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/host_watchdog.cpp
+  # 宿主视频泵（NYCD-372）：从 host_runner.cpp 拆出的最大一块。
+  ${NYCDESK_COMMON_DIR}/src/session/host_video_pipeline.cpp
+  # 宿主媒体流（NYCD-372）：摄像头/麦克风，从 host_runner.cpp 拆出。
+  ${NYCDESK_COMMON_DIR}/src/session/host_media_streams.cpp
+  # 宿主文件互传与剪贴板（NYCD-372）：从 host_runner.cpp 拆出。
+  ${NYCDESK_COMMON_DIR}/src/session/host_file_session.cpp
   # R-17 起：背压/丢帧的纯计算在 session/backpressure.cpp（两端各自的判定同源）。
   ${NYCDESK_COMMON_DIR}/src/session/backpressure.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
