@@ -46,7 +46,7 @@
 | `replay` | 票据已被用过（一次性） |
 | `session_mismatch` | 票据绑的 session 与连接声称的不一致 |
 | `role_mismatch` | 票据角色与连接声称的角色不一致 |
-| `role_taken` | 该会话的这一端已有连接在等配对 |
+| `role_taken` | 该会话的这一端已有连接在等待配对或使用中（同代票重复出示也归此类） |
 | `superseded` | 票据代数落后于本会话已接受的最新授权（见下节） |
 | `capacity` | 代数表已满（票据过期记录尚未被清扫回收） |
 | `pair_timeout` | 鉴权通过但等不到对端 |
