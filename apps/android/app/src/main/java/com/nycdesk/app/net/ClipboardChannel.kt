@@ -77,6 +77,24 @@ class ClipboardChannel(
     fun remoteNotice(): ClipboardMsg.Notice? = remote
 
     /**
+     * 「粘贴远端剪贴板」：挑一个格式，向对端要那一版的内容。
+     *
+     * 返回 false = 没有可要的东西（没有远端公告，或公告里一个我们要得起的格式都没有）。
+     *
+     * 为什么必须带 seq：对端按 seq 判「你手上那份还在不在」，对不上回 `CLIPBOARD_STALE`。
+     * 所以**没有公告时不发** —— 发一个 seq=0 的请求只会让用户看到"剪贴板坏了"。
+     *
+     * 为什么挑格式在这里而不是界面里：远端可能同时有文本和图片（Windows 复制一段带图的
+     * 富文本就是），而「粘贴」只能挑一个。挑的顺序是产品决定，散到界面里就会有两份。
+     */
+    fun pasteRemote(): Boolean {
+        val notice = remote ?: return false
+        val format = REMOTE_FORMAT_ORDER.firstOrNull { it in notice.formats } ?: return false
+        onSend(ClipboardMsg.get(ClipboardMsg.Get(seq = notice.seq, format = format)))
+        return true
+    }
+
+    /**
      * 每拍一次：本端剪贴板变了就推一条通知。
      *
      * 第一次只建立基线 —— 会话刚建立就把用户几小时前复制的东西推过去是错的。
@@ -279,5 +297,15 @@ class ClipboardChannel(
     private companion object {
         /** 与 native `kClipboardPollIntervalMs` 同值：GetClipboardSequenceNumber 很便宜，但不必每毫秒问一次。 */
         const val POLL_INTERVAL_MS = 200L
+
+        /**
+         * 「粘贴」挑格式的顺序。文本在前：它是最常见、也最不会出错的一种（图片要过一遍
+         * 解码，DIB 还要看对端能不能转 PNG）。
+         */
+        val REMOTE_FORMAT_ORDER = listOf(
+            ClipboardMsg.Format.TEXT,
+            ClipboardMsg.Format.PNG,
+            ClipboardMsg.Format.DIB,
+        )
     }
 }

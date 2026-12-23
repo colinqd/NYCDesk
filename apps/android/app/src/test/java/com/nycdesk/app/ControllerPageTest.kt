@@ -65,8 +65,10 @@ class ControllerPageTest {
 
         // R-16 第 1 步：面板本体搬进 files/FilePaneController.kt，断言内容不变、读的文件换人。
         val remoteSheet = sectionIn(filePane, "fun buildSheet()", "fun render(")
-        assertTrue("发送文件入口在文件面板", remoteSheet.contains("barButton(\"发送文件…\")"))
-        assertTrue("文件管理入口在文件面板", remoteSheet.contains("barButton(\"文件管理…\")"))
+        // 2026-12-22：四个按钮的 layoutParams 是同一段 4 行代码，抽成了 fullWidthButton ——
+        // 断言跟着换成新写法，强度不变（仍然是「这个入口在 buildSheet 里，而且是个按钮」）。
+        assertTrue("发送文件入口在文件面板", remoteSheet.contains("fullWidthButton(\"发送文件…\""))
+        assertTrue("文件管理入口在文件面板", remoteSheet.contains("fullWidthButton(\"文件管理…\""))
         // 选完文件回到文件面板看进度：openFileSheet 就是文件面板本身，这条路径是合法的。
     }
 
@@ -134,5 +136,68 @@ class ControllerPageTest {
             unlock.contains("还没有记住密码") && unlock.contains("showSessionNotice("),
         )
         assertFalse("解锁流程不许再写连接页的 errorText", unlock.contains("showError("))
+    }
+
+    /**
+     * 「文件」行的第二个按钮必须真的接到 `filePane.openSheet()` 上。
+     *
+     * 为什么读源码：这个按钮建在 `MainActivity` 里，而 JVM 单测建不出 Activity
+     * （CREW：套件里不能建真 `MainActivity`，会毒 18 条无关 TLS 用例）。
+     *
+     * 判据是**接线**而不是"有个按钮"：只断言标签存在，会被"按钮建了但 onClick 是空的"
+     * 满足 —— 那正是 2026-12-22 之前的状态（面板存在、没有任何入口）。
+     */
+    @Test
+    fun fileRowHasAPanelButtonWiredToOpenSheet() {
+        assertTrue(
+            "控制页「文件」行必须建第二个动作按钮",
+            mainActivity.contains("ControlPageText.FILE_PANEL_LABEL"),
+        )
+        assertTrue(
+            "那个按钮必须真的打开文件面板（不是只建了个按钮）",
+            mainActivity.contains("filePane.openSheet()"),
+        )
+        // 文件面板是画面页上的浮层（按底栏定位，底栏只在画面页存在）。不先进画面，
+        // 面板会开在控制页底下 —— 2026-12-23 真机实测：overlay open=file 打了，屏幕上没东西。
+        // 断言用「段」而不是跨行字面量：源码是 CRLF，写死换行符的断言会随编辑器换行风格变红。
+        val panelAction = sectionIn(
+            mainActivity,
+            "ui.action(ControlPageText.FILE_PANEL_LABEL)",
+            "}.apply {",
+        )
+        val pictureAt = panelAction.indexOf("enterPictureUi()")
+        val sheetAt = panelAction.indexOf("filePane.openSheet()")
+        assertTrue("从控制页开面板必须先切到画面页，否则面板被控制页盖住", pictureAt >= 0)
+        assertTrue("切页之后必须真的打开面板", sheetAt > pictureAt)
+        assertTrue(
+            "读屏文案要一起给，否则读屏用户听到的是两个「按钮」",
+            mainActivity.contains("ControlPageText.filePanelDescription()"),
+        )
+    }
+
+    /**
+     * 文件面板里必须有「粘贴远端剪贴板」，且接到 host 上。
+     *
+     * 这条钉的是缺陷一的界面那一半：`ClipboardChannel.requestRemote` 有了、但没有任何
+     * 按钮调它，等于还是拿不到内容。判据是**按钮 + 接线**两样都在。
+     */
+    @Test
+    fun filePaneHasAPasteRemoteClipboardButtonWiredToTheHost() {
+        assertTrue(
+            "文件面板必须有「粘贴远端剪贴板」按钮",
+            filePane.contains("粘贴远端剪贴板"),
+        )
+        assertTrue(
+            "按钮必须接到 onPasteRemote()，不是空 onClick",
+            filePane.contains("onPasteRemote()"),
+        )
+        assertTrue(
+            "FilePaneController 必须收下这个动作，否则接线编译不过",
+            filePane.contains("private val onPasteRemote: () -> Unit"),
+        )
+        assertTrue(
+            "Activity 必须真的把 pasteRemoteClipboard 传进去（不是传个空 lambda）",
+            mainActivity.contains("pasteRemoteClipboard()"),
+        )
     }
 }

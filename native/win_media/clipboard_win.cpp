@@ -267,7 +267,7 @@ class WindowsClipboardBackend final : public ClipboardBackend {
 
     if (::IsClipboardFormatAvailable(CF_UNICODETEXT) != 0) {
       out->kinds.push_back(ClipboardKind::Text);
-      out->text_bytes = TextByteEstimate();
+      out->text_bytes = TextByteCount();
     }
 
     out->sensitive = ReadSensitive();
@@ -342,9 +342,17 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     *height = read_be32(kIhdrHeightOffset);
   }
 
-  // 文本字节数的**估算**（通知里的提示值）。真读一遍全文只为填一个提示，代价是
-  // 每次复制都做一次完整转换；这里按 UTF-16 长度 × 3 估上界，界面只用来显示量级。
-  std::uint32_t TextByteEstimate() {
+  /**
+   * 文本的**真实** UTF-8 字节数。
+   *
+   * 改前这里是 `length * 3`（"UTF-8 单字符的常见上界"）。对中文恰好对，对 ASCII 报出
+   * **3 倍**：2026-12-23 真机，22 字节的 `NYCD328-clip-text-2026` 在主控端面板上显示成
+   * 「文本 66 字节」。这个数字是给用户看的（「远端剪贴板：文本 N 字节」），估上界等于说谎。
+   *
+   * 为什么用 WideCharToMultiByte 而不是自己数：代理对（4 字节）与非法序列的替换字符
+   * 都由系统按同一套规则算，自己数迟早与 `ReadText` 真正发出去的字节数对不上。
+   */
+  std::uint32_t TextByteCount() {
     HGLOBAL handle = static_cast<HGLOBAL>(::GetClipboardData(CF_UNICODETEXT));
     if (handle == nullptr) {
       return 0;
@@ -359,9 +367,12 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     while (length < chars && text[length] != L'\0') {
       ++length;
     }
-    // 3 是 UTF-8 单字符的常见上界（BMP 内 1~3 字节）；代理对是 4 字节，估小一点无妨。
-    return static_cast<std::uint32_t>(
-        std::min<std::size_t>(length * 3, static_cast<std::size_t>(0xFFFFFFFFu)));
+    if (length == 0) {
+      return 0;
+    }
+    const int bytes = ::WideCharToMultiByte(
+        CP_UTF8, 0, text, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
+    return bytes > 0 ? static_cast<std::uint32_t>(bytes) : 0;
   }
 
   std::uint8_t CountFiles() {

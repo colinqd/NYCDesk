@@ -664,7 +664,7 @@ class MainActivity : Activity() {
     }
 
     private val filePane: FilePaneController by lazy {
-        FilePaneController(filePaneHost, this) { openFileManager() }
+        FilePaneController(filePaneHost, this, { openFileManager() }) { pasteRemoteClipboard() }
     }
     private val fileManagerPage: FileManagerPageController by lazy {
         FileManagerPageController(fileManagerHost, this, ui) {
@@ -7785,10 +7785,7 @@ class MainActivity : Activity() {
         val channel = ClipboardChannel(
             backend = backend,
             onSend = { message -> client.sendClipboard(message) },
-            onAssembled = { data ->
-                Log.i(TAG, "clipboard_data format=${data.format} total=${data.total} err=${data.errorCode}")
-                runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.arrived(data)) }
-            },
+            onAssembled = { data -> onClipboardAssembled(data) },
         )
         client.onClipboardNotice = { notice ->
             Log.i(TAG, "clipboard_notice seq=${notice.seq} formats=${notice.formats}")
@@ -7813,6 +7810,54 @@ class MainActivity : Activity() {
         poller.isDaemon = true
         clipboardPoller = poller
         poller.start()
+    }
+
+    /**
+     * 远端剪贴板的内容拼好了：**写进本机剪贴板**，再把结果画到状态行上。
+     *
+     * 为什么必须在这里写：`ClipboardChannel.onData` 只负责拼装，`applyLocal` 是另一个动作
+     * （它的注释写着"用户点'粘贴到本机'时"）。2026-12-22 之前这里只画状态行、不写剪贴板 ——
+     * 于是就算内容真的到了，用户也粘贴不出来，而界面上看起来一切正常。
+     */
+    private fun onClipboardAssembled(data: com.nycdesk.app.protocol.ClipboardMsg.Data) {
+        Log.i(TAG, "clipboard_data format=${data.format} total=${data.total} err=${data.errorCode}")
+        val channel = clipboard
+        val applied = data.errorCode.isEmpty() && channel != null && channel.applyLocal(data)
+        runOnUiThread {
+            filePane.renderFileChannel(
+                if (data.errorCode.isEmpty() && !applied) {
+                    "剪贴板：写不进本机剪贴板"
+                } else {
+                    ClipboardStatusText.arrived(data)
+                },
+            )
+            if (applied) {
+                Toast.makeText(
+                    this,
+                    "已粘贴远端剪贴板（${data.total} 字节）",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    /**
+     * 「粘贴远端剪贴板」：向被控端要它最近公告的那一版内容。
+     *
+     * 两种"要不到"必须说清是哪一种 —— 通道没建、远端没有可粘贴的东西。
+     * 合成一句"粘贴失败"会让用户不知道是自己点错了还是对面没东西。
+     */
+    private fun pasteRemoteClipboard() {
+        val channel = clipboard
+        if (channel == null) {
+            Toast.makeText(this, "剪贴板通道没有建立", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!channel.pasteRemote()) {
+            Toast.makeText(this, "远端剪贴板里没有可粘贴的内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Log.i(TAG, "clipboard_get sent")
     }
 
     /**
@@ -10039,6 +10084,24 @@ class MainActivity : Activity() {
                     onControlLaneTapped(ControlLane.FILE)
                 }.apply {
                     contentDescription = ControlPageText.fileActionDescription()
+                },
+            )
+            // 第二个动作：文件面板。它和「打开」不是同一个地方 —— 前者是全屏文件管理页
+            // （浏览/下载），后者是浮层（通道状态 + 剪贴板 + 在途传输）。两个都留着，
+            // 因为面板上那两行状态没有别处可看（见 ControlPageText.FILE_PANEL_LABEL）。
+            row.addView(
+                ui.action(ControlPageText.FILE_PANEL_LABEL) {
+                    if (session == null) {
+                        showError("还没有连接，无法打开文件面板")
+                    } else {
+                        // 文件面板是**画面页**上的浮层：它按底栏定位，而底栏只在画面页存在。
+                        // 从控制页点它必须先进画面 —— 否则面板会开在控制页底下，用户什么都
+                        // 看不到（2026-12-23 真机实测：overlay open=file 打了，屏幕上没东西）。
+                        enterPictureUi()
+                        filePane.openSheet()
+                    }
+                }.apply {
+                    contentDescription = ControlPageText.filePanelDescription()
                 },
             )
         } else {
