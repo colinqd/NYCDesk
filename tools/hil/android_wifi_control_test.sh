@@ -5,7 +5,8 @@
 # 每次调用都要重新 adb connect。因此本脚本在**单次进程**内完成全部步骤，
 # 每条命令前确保 WiFi 传输在线（ensure），把所有输出落盘到证据目录。
 #
-# 前置：设备已通过 `adb tcpip 5555` 切到 TCP 模式（见报告连接过程）。
+# 前置：设备已通过 `adb tcpip 5555` 切到 TCP 模式（见报告连接过程），且已由用户解锁并保持亮屏
+#       （脚本不再自动发 KEYCODE_WAKEUP/dismiss-keyguard 或改息屏设置）。
 # 用法：bash tools/hil/android_wifi_control_test.sh [设备WiFi地址，默认 192.168.110.7:5555]
 
 set -u

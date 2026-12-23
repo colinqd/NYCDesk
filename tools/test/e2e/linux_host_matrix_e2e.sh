@@ -93,9 +93,6 @@ verdict_of() {  # direction stage → 已记录的结论（没记录 = 未跑）
 
 fatal() { say "FATAL: $*"; exit 1; }
 
-[ -x "$HOST_BIN" ] || fatal "缺 $HOST_BIN（先按 docs/linux-host.md §2 构建）"
-[ -x "$CLIENT_BIN" ] || fatal "缺 $CLIENT_BIN"
-
 # --- Xvfb ------------------------------------------------------------------
 # 只有我们一个 :99。先证明它真的被换掉了：起之前查 lock，起之后查 xdpyinfo 的尺寸。
 xvfb_start() {  # $1 = WxH
@@ -574,6 +571,9 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+[ -x "$HOST_BIN" ] || fatal "缺 $HOST_BIN（先按 docs/linux-host.md §2 构建）"
+[ -x "$CLIENT_BIN" ] || fatal "缺 $CLIENT_BIN"
 
 for want in $DIRECTIONS; do
   run_direction "$want"

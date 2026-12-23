@@ -151,7 +151,7 @@ if ($windowState -match 'mShowingLockscreen=true|mDreamingLockscreen=true') {
 }
 Start-Sleep -Milliseconds 800
 
-# 安装前再确认一次：从唤醒到安装之间设备仍可能掉线
+# 安装前再确认一次：从检查到安装之间设备仍可能掉线
 for ($i = 0; $i -lt 10; $i++) {
     if (((& $adb devices) -join "`n") -match "\tdevice") { break }
     Start-Sleep -Seconds 1
