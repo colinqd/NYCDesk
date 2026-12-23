@@ -440,29 +440,10 @@ std::string DesktopNameOf(HDESK desktop) {
 // 远程场景下不该让用户先手动点一下。这一步必须在**能看到幕布的那个桌面**上做
 // （实测是 Default，`luma=35.3`），所以由共享助手负责；`Activate`/`Type` 在 Winlogon 上，
 // 由注入助手负责 —— 两步分属两个桌面，别混在一个进程里做。
-bool RevealCurtain() {
-  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
-  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
-  if (screen_w <= 1 || screen_h <= 1) {
-    return false;
-  }
-  // 屏幕中央点一下 + 一次 Enter：两者在锁屏幕布上都是无害的「唤醒」动作。
-  INPUT inputs[5]{};
-  for (int index = 0; index < 3; ++index) {
-    inputs[index].type = INPUT_MOUSE;
-    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-    inputs[index].mi.dx = 32767;  // 屏幕中央（0..65535 归一化）
-    inputs[index].mi.dy = 32767;
-  }
-  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
-  inputs[3].type = INPUT_KEYBOARD;
-  inputs[3].ki.wVk = VK_RETURN;
-  inputs[4].type = INPUT_KEYBOARD;
-  inputs[4].ki.wVk = VK_RETURN;
-  inputs[4].ki.dwFlags = KEYEVENTF_KEYUP;
-  return ::SendInput(5, inputs, sizeof(INPUT)) == 5;
-}
+//
+// 输入序列本身与解锁助手那条路（`RevealLockScreen`）完全一样，所以只有一份实现：
+// 两边各写一遍时，改一处漏一处就会出现「同一个动作在两个助手里行为不同」。
+bool RevealCurtain(std::string* detail) { return RevealLockScreen(detail); }
 
 // 在 **Winlogon 桌面**上把登录界面推进一次 —— 直接投递到 LogonUI 的窗口句柄。
 //
@@ -819,9 +800,10 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     if (!curtain_revealed) {
       if (!IsSecureDesktopName(bound_desktop)) {
         curtain_revealed = true;
-        const bool revealed = RevealCurtain();
+        std::string reveal_detail;
+        const bool revealed = RevealCurtain(&reveal_detail);
         LogHelper(options.session_id, std::string("幕布已掀 ok=") + (revealed ? "1" : "0") +
-                                          " desktop=" + bound_desktop);
+                                          " desktop=" + bound_desktop + " " + reveal_detail);
         // 推进**不能**在同一拍做：掀幕布那一下会让系统把输入桌面切走，而本线程还绑在
         // 旧桌面上，紧接着的 SendInput 必然失败 —— 2026-12-22 五个窗口里
         // `凭据面推进 ok=0` 五次全中，就是这个形态。放到下一拍，等桌面跟随把线程
