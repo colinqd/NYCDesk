@@ -82,7 +82,8 @@ struct UdpStreamConfig {
   // 乱序缓冲上限（片）。超了就地丢弃更靠后的片 → 对端按 SACK 重传。
   // 丢包率越高、带宽越大，需要的窗口越大；96 片 ≈ 110 KiB 在路上。
   std::size_t rx_window_segments{96};
-  // 出站字节缓冲上限：SendSome 写满之后返回 Busy（**不是**无限增长）。
+  // 出站字节缓冲上限：SendSome 写满之后只收下能收的部分（*sent 可能小于 data.size），
+  // 剩下的由调用方下一拍从 data.data + *sent 继续（**不是**无限增长）。
   // 1 MiB ≈ 单条最大协议消息，够 TLS 一次会话主密钥交换，也够一次视频关键帧。
   std::size_t tx_buffer_limit_bytes{1u << 20};
 };

@@ -2,6 +2,9 @@ package com.nycdesk.app.net
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
 
 /**
  * 打洞通道整段（[P2pChannel]）：STUN → 打洞 → 可靠流 → 一个能交给会话 TLS 的 [P2pSocket]。
@@ -278,6 +281,114 @@ class P2pChannelTest {
         assertEquals(0, opened)
         assertTrue(failed.line, failed.line.contains("stage=config reason=stun_not_configured"))
         assertEquals("stun_not_configured", failed.code)
+    }
+
+    /** 按发送顺序拼出流上所有数据片载荷（用例里没有丢包/重传，顺序即字节顺序）。 */
+    private fun streamPayloads(io: ScriptedIo): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (sent in io.sent) {
+            if (P2pWire.decodeStreamHeader(sent.bytes) == null) continue
+            if (sent.bytes.size > P2pWire.STREAM_HEADER_BYTES) {
+                out.write(sent.bytes, P2pWire.STREAM_HEADER_BYTES, sent.bytes.size - P2pWire.STREAM_HEADER_BYTES)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * P2pSocket 写重试只收下一部分时，必须按实际收下的字节数推进（NYCD-331）。
+     *
+     * 旧实现 `written += slice.size` 把重试只收下 10/25 当成全写完，尾部 15 字节被丢掉，
+     * 对端 TLS 记录 MAC 直接失败。这里先把拥塞窗口与发送缓冲填满，让第一次 write 返回 0，
+     * pump 收到 ack 后重试只收下 10 字节，再断言对端最终收到完整 25 字节。
+     */
+    @Test
+    fun p2pSocketWriteRetriesPartialAcceptWithoutDroppingTail() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        io.onSend = { sent ->
+            val header = P2pWire.decodeStreamHeader(sent.bytes)
+            if (header != null && sent.bytes.size > P2pWire.STREAM_HEADER_BYTES) {
+                io.replyAfter(0, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0), sent.host, sent.port)
+            }
+        }
+        val stream = UdpStream(
+            io = io,
+            peer = PEER,
+            ticket = TICKET,
+            config = UdpStreamConfig(rtoMs = 200, recvPollSliceMs = 1, mtu = 40, txBufferLimitBytes = 10),
+            nowMs = { clock.now },
+        )
+        // 前 10 片填满拥塞窗口，第 11 次写入的 10 字节留在 txBuffer（下一次 write 返回 0）。
+        repeat(11) { stream.write(ByteArray(10)) }
+        val socket = P2pSocket(stream)
+        val payload = ByteArray(25) { (0x41 + it).toByte() }
+        socket.getOutputStream().write(payload)
+        val all = streamPayloads(io)
+        assertTrue("总字节数必须包含 110 预填 + 25 新写：${all.size}", all.size >= 110 + payload.size)
+        assertArrayEquals(payload, all.copyOfRange(all.size - payload.size, all.size))
+        socket.close()
+    }
+
+    /**
+     * 读超时不是 EOF：必须抛 SocketTimeoutException，不能返回 -1（NYCD-331）。
+     *
+     * 旧实现 `chunk()` 超时返回 null → `InputStream.read` 返回 -1 → Conscrypt 把"这一拍没数据"
+     * 当成对端关闭，空闲超过 SO_TIMEOUT 就误报断链。
+     */
+    @Test
+    fun p2pSocketReadTimeoutThrowsInsteadOfEof() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        val stream = UdpStream(
+            io = io,
+            peer = PEER,
+            ticket = TICKET,
+            config = UdpStreamConfig(recvPollSliceMs = 10),
+            nowMs = { clock.now },
+        )
+        val socket = P2pSocket(stream)
+        socket.soTimeout = 100
+        try {
+            val value = socket.getInputStream().read()
+            fail("读超时必须抛 SocketTimeoutException，不能返回 EOF（实际 $value）")
+        } catch (_: SocketTimeoutException) {
+        }
+        socket.close()
+    }
+
+    /**
+     * 持续静默必须判死并抛 IOException（NYCD-331）：UDP 没有 FIN，宿主进程没了以后
+     * 读循环不能永远停在"已连接"的冻屏上，否则自动重连永远不会触发。
+     *
+     * 怎么让它红过：把 `chunk()` 里的静默判据删掉，第二次读仍抛 SocketTimeoutException。
+     */
+    @Test
+    fun p2pSocketSilenceTimeoutThrowsIOException() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        val stream = UdpStream(
+            io = io,
+            peer = PEER,
+            ticket = TICKET,
+            config = UdpStreamConfig(recvPollSliceMs = 1),
+            nowMs = { clock.now },
+        )
+        val socket = P2pSocket(stream, silenceTimeoutMs = 50, nowMs = { clock.now })
+        socket.soTimeout = 10
+        try {
+            socket.getInputStream().read()
+            fail("第一次超时还没到静默阈值，必须抛 SocketTimeoutException")
+        } catch (_: SocketTimeoutException) {
+        }
+        clock.now += 60
+        try {
+            socket.getInputStream().read()
+            fail("静默超过阈值必须抛 IOException，触发读循环死亡与自动重连")
+        } catch (e: IOException) {
+            assertTrue(e.message!!, e.message!!.contains("静默超时"))
+        }
+        socket.close()
     }
 
     /**

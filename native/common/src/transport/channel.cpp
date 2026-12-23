@@ -261,9 +261,15 @@ class MessageChannel final : public Channel {
   // 把队列里的字节**尽量**写出去：这一拍能写多少写多少，写不动的留在缓冲里（NYCD-132）。
   // 返回值只区分「没有错误」与「硬错误」；写 0 字节是正常状态，不是错误。
   Status FlushLocked() {
-    if (tx_offset_ >= tx_buf_.size()) {
+    const bool has_bytes = tx_offset_ < tx_buf_.size();
+    if (!has_bytes) {
       tx_buf_.clear();
       tx_offset_ = 0;
+      // 即使本层没有新明文也要给 TLS 记录层一次推进机会：上一拍加密进 out_pending_ 的
+      // 记录可能只写出去一部分（NYCD-331），不调这一下尾巴永远留在那里。
+      // 空 span 的写错误不改本拍语义：链路死活由读侧判，下一拍还会再试。
+      std::size_t ignored = 0;
+      (void)socket_->SendSome(ByteSpan{}, &ignored);
       return Status::Ok;
     }
     // 有字节要发就把"最后发过东西"的时刻前移：心跳的意义是让对端知道我们还在，
@@ -282,9 +288,8 @@ class MessageChannel final : public Channel {
       stats_.tx_blocked_max_us = block_us;
     }
     ++stats_.tx_flushes;
-    if (!IsOk(status)) {
-      return status;
-    }
+    // SendSome 的契约：*written 的字节已经交给本层，无论返回 Ok 还是 Busy 都不许再发。
+    // 以前非 Ok 直接 return、不推进 tx_offset_，下一拍把已写出的半条消息重发一遍。
     if (written > 0) {
       stats_.bytes_sent += static_cast<std::uint64_t>(written);
       tx_offset_ += written;
@@ -299,6 +304,12 @@ class MessageChannel final : public Channel {
     } else if (!tx_stalled_) {
       tx_stalled_ = true;
       tx_stall_since_ms_ = now_ms_;
+    }
+    if (status == Status::Busy) {
+      return Status::Ok;  // 本层缓冲满 = 背压，不是写错误
+    }
+    if (!IsOk(status)) {
+      return status;
     }
     if (tx_offset_ >= tx_buf_.size()) {
       tx_buf_.clear();

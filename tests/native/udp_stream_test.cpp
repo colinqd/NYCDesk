@@ -63,6 +63,41 @@ TEST(udp_stream_rto_derived_from_measured_rtt) {
   CHECK_EQ(DeriveInitialRtoMs(5000), 2000u);
 }
 
+// SendSome 的契约（NYCD-331）：缓冲满时只收下能收的部分并返回 Ok，*sent 是已收下的字节数。
+// 旧实现返回 Busy，调用方（Channel / TLS 记录层）把 Busy 当硬错误且不消费 *sent，
+// 下一拍重发已经收下的半条 TLS 记录 → 对端记录 MAC 失败。
+TEST(udp_stream_send_some_reports_partial_accept_as_ok) {
+  FakeClock clock;
+  VirtualNet net(clock);
+  UdpStreamConfig config;
+  config.tx_buffer_limit_bytes = 512;
+  StreamPair duo = MakePair(net, 0x331331ULL, config);
+  duo.a->SetTimeout(0, 0);
+  duo.b->SetTimeout(0, 0);
+  std::vector<std::uint8_t> payload(4096, 0x5A);
+  std::size_t accepted = 0;
+  const Status status = duo.a->SendSome(MakeSpan(payload.data(), payload.size()), &accepted);
+  CHECK(status == Status::Ok);
+  CHECK(accepted > 0);
+  CHECK(accepted < payload.size());
+  CHECK(accepted <= config.tx_buffer_limit_bytes);
+}
+
+// Send（全量发送）在缓冲满时必须等空间，而不是把 Busy 当结果立刻返回（NYCD-331）。
+// 对端不 ack 时等到 send_timeout 返回 Timeout；旧实现第一拍就返回 Busy。
+TEST(udp_stream_send_waits_for_space_instead_of_returning_busy) {
+  FakeClock clock;
+  VirtualNet net(clock);
+  UdpStreamConfig config;
+  config.tx_buffer_limit_bytes = 512;
+  StreamPair duo = MakePair(net, 0x331332ULL, config);
+  duo.a->SetTimeout(0, 100);
+  duo.b->SetTimeout(0, 0);
+  std::vector<std::uint8_t> payload(64 * 1024, 0x5A);
+  const Status status = duo.a->Send(MakeSpan(payload.data(), payload.size()));
+  CHECK(status == Status::Timeout);
+}
+
 TEST(udp_stream_delivers_one_megabyte_under_loss_and_reorder) {
   FakeClock clock;
   VirtualNet net(clock);

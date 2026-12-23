@@ -164,6 +164,8 @@ import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.protocol.SessionControlAck
+import com.nycdesk.app.session.AutoReconnectPolicy
+import com.nycdesk.app.session.isTransientConnectFailure
 import com.nycdesk.app.session.DiagReadout
 import com.nycdesk.app.session.RemoteControlState
 import com.nycdesk.app.session.SessionOverlay
@@ -1152,8 +1154,8 @@ class MainActivity : Activity() {
     private var hadSession = false
     /** 用户主动断开（点「断开」/通知栏断开）：置位后不再自动重连。 */
     private var userClosedSession = false
-    /** 回前台自动重连的尝试次数（连上就清零）。 */
-    private var autoReconnectAttempt = 0
+    /** 自动重连的退避与去重（收到帧就归零）。 */
+    private val reconnectPolicy = AutoReconnectPolicy(AUTO_RECONNECT_MAX, RECONNECT_DEDUP_MS)
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
@@ -6019,13 +6021,7 @@ class MainActivity : Activity() {
                         setConnectStage(ConnectStage.FIRST_FRAME, target.addr)
                         val echo = opened.client.startEchoLoop(
                             onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
-                            onError = { e ->
-                                val detail = e.message ?: e.javaClass.simpleName
-                                // 带上异常本体：读循环一死会话就哑了，而这里原先只留类名与 message，
-                                // 栈和出错位置全丢 —— 一条格式串写错就会让现场只剩「died: xxx: yyy」。
-                                Log.w(TAG, "direct session read loop died: ${e.javaClass.simpleName}: $detail", e)
-                                runOnUiThread { if (connected) applyEffects(lifecycle.sessionDied(detail)) }
-                            },
+                            onError = { e -> onSessionReadLoopDied("direct session read loop died", e) },
                         )
                         runOnUiThread {
                             rememberConnection(
@@ -6140,19 +6136,18 @@ class MainActivity : Activity() {
      *
      * [reason] 只进日志/界面留痕，便于验收时分辨这一试是哪条路触发的。
      */
-    private fun maybeAutoReconnect(reason: String) {
-        if (!hadSession) return
-        if (userClosedSession) return
-        if (connected || busy) return
-        if (autoReconnectAttempt >= AUTO_RECONNECT_MAX) return
-        // 同一波触发只排一次：注册网络监听时系统会对已在线的网络立刻补发一次 onAvailable，
-        // 与 onStart 的显式重连撞在同一个瞬间 —— 不去重会把 3 次预算两次烧在同一家。
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastReconnectScheduleAtMs < RECONNECT_DEDUP_MS) return
-        lastReconnectScheduleAtMs = now
-        autoReconnectAttempt += 1
-        val delayMs = 1000L shl (autoReconnectAttempt - 1) // 1s → 2s → 4s
-        note("$reason：会话已断，自动重连（第 $autoReconnectAttempt/$AUTO_RECONNECT_MAX 次）")
+    private fun maybeAutoReconnect(reason: String, fromFailure: Boolean = false) {
+        val delayMs = reconnectPolicy.schedule(
+            nowMs = SystemClock.elapsedRealtime(),
+            state = AutoReconnectPolicy.State(
+                hadSession = hadSession,
+                userClosed = userClosedSession,
+                connected = connected,
+                busy = busy,
+            ),
+            fromFailure = fromFailure,
+        ) ?: return
+        note("$reason：会话已断，自动重连（第 ${reconnectPolicy.attempts}/$AUTO_RECONNECT_MAX 次）")
         main.postDelayed({
             // 四个条件缺一不可（连接态/忙/有过会话/非用户主动关），拆开反而各成一坨布尔。
             @Suppress("ComplexCondition")
@@ -6162,7 +6157,22 @@ class MainActivity : Activity() {
         }, delayMs)
     }
 
-    private var lastReconnectScheduleAtMs = -RECONNECT_DEDUP_MS
+    /**
+     * 会话读循环死亡（两条连接路径共用）：收掉会话、报断线，并排一次自动重连。
+     *
+     * 前台会话死亡以前只报断线不重连，用户必须手点「立即重连」；现在与回前台/网络恢复
+     * 共用同一条退避链（NYCD-331）。
+     */
+    private fun onSessionReadLoopDied(label: String, e: Exception) {
+        val detail = e.message ?: e.javaClass.simpleName
+        Log.w(TAG, "$label: ${e.javaClass.simpleName}: $detail", e)
+        runOnUiThread {
+            if (connected) {
+                applyEffects(lifecycle.sessionDied(detail))
+                maybeAutoReconnect("会话断开")
+            }
+        }
+    }
 
     /**
      * 网络恢复监听（STAB-03 的触发器 2）：网络重新可用时，若会话断着且非用户主动关，
@@ -6207,6 +6217,8 @@ class MainActivity : Activity() {
 
     private fun attemptConnect(simulated: Boolean) {
         if (busy || connected) return
+        // 用户重新发起连接：上一次「主动断开」的标记到此为止，之后断线仍可自动重连。
+        userClosedSession = false
         // 端点来源与本次身份先落进日志：原来在「详情」卡里，卡删了但它回答的问题是真实存在的
         // （「到底连的是哪台、身份从哪来」），只是不该再占一张卡。
         if (endpointSummary.isNotEmpty()) note("端点：$endpointSummary")
@@ -7353,19 +7365,7 @@ class MainActivity : Activity() {
                 val sessionRef = sess
                 val echo = sessionRef.startEchoLoop(
                     onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
-                    onError = { e ->
-                        // 读循环死了 = 这条会话结束了（socket 被中止、对端消失、系统在后台
-                        // 掐断网络）。这里不能直接把人踢回连接页：用户切出去看一眼消息回来，
-                        // 看到的应该是一句「会话断了、为什么、怎么重连」，而不是画面凭空消失。
-                        // 保活前台服务能避免绝大部分这类断线（见 SessionForegroundService）。
-                        // 文案按原因分开（SessionDropNotice）：宿主单会话是真的，但「配对码只能用
-                        // 一次」只对服务器随机码成立，自设配对码长期有效、断开重连不需要换码。
-                        val detail = e.message ?: e.javaClass.simpleName
-                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail", e)
-                        runOnUiThread {
-                            if (connected) applyEffects(lifecycle.sessionDied(detail))
-                        }
-                    },
+                    onError = { e -> onSessionReadLoopDied("session read loop died", e) },
                 )
 
                 val sigRef = sig
@@ -7394,6 +7394,11 @@ class MainActivity : Activity() {
                     )
                     // 握手失败：没有会话可保活，撤掉前台服务与通知。
                     applyEffects(lifecycle.connectFailed())
+                    // 自动重连那一次如果撞上宿主还没起来（连接拒绝/超时），必须按退避链继续
+                    // 烧下一次预算；否则 1s 后那一次失败就把整条链断掉，用户只能手点重连。
+                    if (attemptIndex > 0 && isTransientConnectFailure(e)) {
+                        maybeAutoReconnect("重连失败", fromFailure = true)
+                    }
                     val detail = e.message ?: e.javaClass.simpleName
                     // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
                     Log.w(TAG, "connect failed: $detail")
@@ -8194,7 +8199,7 @@ class MainActivity : Activity() {
             // 帧率与码率都从这一条事件流算（同一个时钟）：两条时钟混用会让读数在
             // 转屏/回后台之后跳一段。窗口 1 秒，用户看的是「现在流畅吗」。
             hadSession = true
-            autoReconnectAttempt = 0
+            reconnectPolicy.reset()
             infoRate.sample(SystemClock.elapsedRealtime(), frame.annexB.size)
             val n = sess.frameCount
             if (n == 1 || n % 10 == 0) {
@@ -9658,6 +9663,7 @@ class MainActivity : Activity() {
     private fun leaveSession() {
         // 用户主动离开：状态机据此撤掉保活通知。断线（socket 死了）走的是另一条路
         // （sessionDropped），那边不停界面，只把原因讲清楚。
+        userClosedSession = true
         applyEffects(lifecycle.userDisconnect())
         connectStatus.visibility = View.GONE
 
@@ -10273,6 +10279,7 @@ class MainActivity : Activity() {
         // 断线提示只属于上一次断掉的那条会话：新会话落地时必须清掉。
         controlNotice.visibility = View.GONE
         controlNotice.text = ""
+        droppedOverlay.visibility = View.GONE
         applyControlUi()
     }
 

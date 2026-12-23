@@ -290,9 +290,13 @@ object PathSpeed {
 class P2pSocket(
     private val stream: UdpStream,
     private val peerAddress: PunchAddress = stream.currentPeer,
+    /** 连续这么久一个字节都没收到就判链路已死（宿主心跳 3s × 3 次，与 native Channel 同口径）。 */
+    private val silenceTimeoutMs: Long = 9_000,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : Socket() {
     private var closedFlag = false
     private var readTimeoutMs = 5000
+    private var lastRxMs = nowMs()
 
     private val input: InputStream = object : InputStream() {
         override fun read(): Int {
@@ -324,7 +328,22 @@ class P2pSocket(
             return pending[pendingOffset++].toInt() and 0xFF
         }
 
-        private fun chunk(): ByteArray? = if (closedFlag) null else stream.readWithTimeout(readTimeoutMs.toLong())
+        private fun chunk(): ByteArray? {
+            if (closedFlag) return null
+            val data = stream.readWithTimeout(readTimeoutMs.toLong())
+            if (data != null) {
+                lastRxMs = nowMs()
+                return data
+            }
+            // 超时不是 EOF：返回 null 会让 Conscrypt 把"这一拍没数据"当成对端关闭，
+            // 空闲超过 readTimeoutMs 就误报断链。抛 SocketTimeoutException 交给上层按空轮询处理。
+            // 但持续静默超过 silenceTimeoutMs 说明对端已经没了：UDP 没有 FIN，不主动判死就会
+            // 永远停在"已连接"的冻屏上，读循环不死、自动重连也永远不会触发（NYCD-331）。
+            if (nowMs() - lastRxMs >= silenceTimeoutMs) {
+                throw IOException("P2P 链路静默超时（${silenceTimeoutMs}ms 无数据）")
+            }
+            throw java.net.SocketTimeoutException("P2P 读超时")
+        }
     }
 
     private val output: OutputStream = object : OutputStream() {
@@ -339,8 +358,11 @@ class P2pSocket(
                 if (accepted <= 0) {
                     // 缓冲满：推进一次把在途片发出去，再重试（UDP 上没有"写阻塞"，只有缓冲满）。
                     stream.pump()
-                    if (stream.write(slice) <= 0) throw IOException("P2P 发送缓冲满")
-                    written += slice.size
+                    val retry = stream.write(slice)
+                    if (retry <= 0) throw IOException("P2P 发送缓冲满")
+                    // 重试也可能只收下一部分：必须按实际收下的字节数推进，否则尾部字节被丢掉，
+                    // 对端 TLS 记录 MAC 直接失败（NYCD-331）。
+                    written += retry
                     continue
                 }
                 written += accepted

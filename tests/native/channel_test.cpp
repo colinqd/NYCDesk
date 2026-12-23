@@ -3,12 +3,14 @@
 // 全部用 FakeClock 推进 + 内存管道 socket：**不 sleep、不碰网络、不 flaky**。
 // 心跳/重连这类"要等 3 秒 / 9 秒"的逻辑，真等就等于给自己造一条 30 秒的红灯测试。
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "fake_socket.hpp"
+#include "forwarding_socket.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
@@ -552,4 +554,68 @@ TEST(channel_send_queue_messages_counts_messages_not_frames) {
   CHECK_EQ(pair.a->Tick(0), Status::Ok);
   CHECK_EQ(pair.a->stats().send_queue_messages, static_cast<std::size_t>(0));
   CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(expected_messages));
+}
+
+namespace {
+
+// 模拟 TLS 记录层：明文交给它就算收下（*sent = data.size），但记录尾巴留在自己的
+// out_pending_ 里，只有下一次 SendSome（哪怕 data 为空）才会继续往线上推（NYCD-331）。
+class PendingTlsSocket final : public nycdesk::test::ForwardingSocket {
+ public:
+  PendingTlsSocket(Socket* inner, std::size_t per_call)
+      : ForwardingSocket(inner), per_call_(per_call) {}
+
+  Status SendSome(ByteSpan data, std::size_t* sent) override {
+    if (sent == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *sent = 0;
+    if (data.size > 0) {
+      pending_.append(reinterpret_cast<const char*>(data.data), data.size);
+      *sent = data.size;
+    }
+    if (!pending_.empty()) {
+      const std::size_t take = std::min(per_call_, pending_.size());
+      std::size_t wrote = 0;
+      const Status status = inner_->SendSome(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(pending_.data()), take), &wrote);
+      if (!nycdesk::IsOk(status)) {
+        return status;
+      }
+      pending_.erase(0, wrote);
+    }
+    return Status::Ok;
+  }
+
+ private:
+  std::size_t per_call_;
+  std::string pending_;
+};
+
+}  // namespace
+
+// 明文全部交给 TLS 层之后，Channel 没有新明文可发，但 TLS 层的 out_pending_ 里还留着
+// 没推完的记录尾巴。Channel 必须继续调 SendSome(空) 把它推完（NYCD-331）；
+// 旧实现 tx_buf_ 一空就早退，对端永远收不齐一帧。
+TEST(channel_flushes_tls_pending_tail_without_new_plaintext) {
+  FakeClock clock;
+  ChannelConfig config;
+  FakeSocketPair sockets;
+  std::unique_ptr<Channel> a = MakeConnectedChannel(
+      std::unique_ptr<Socket>(new PendingTlsSocket(sockets.TakeA(), 8)), config, clock);
+  std::unique_ptr<Channel> b =
+      MakeConnectedChannel(std::unique_ptr<Socket>(sockets.TakeB()), config, clock);
+
+  const std::vector<std::uint8_t> payload = Payload(60, 0x77);  // 帧 = 64 字节
+  CHECK_EQ(a->SendMessage(SpanOf(payload)), Status::Ok);
+  CHECK_EQ(a->Tick(0), Status::Ok);
+  // 第一拍只把 8 字节推上线：帧没收完，对端还不能吐出消息。
+  std::vector<std::uint8_t> received;
+  CHECK_EQ(b->PollMessage(&received), Status::NotFound);
+  // 之后没有新明文，只有空 Tick：必须继续把 TLS 层残留的记录尾巴推完。
+  for (int tick = 1; tick < 8; ++tick) {
+    CHECK_EQ(a->Tick(static_cast<std::uint64_t>(tick)), Status::Ok);
+  }
+  CHECK_EQ(b->PollMessage(&received), Status::Ok);
+  CHECK_EQ(received, payload);
 }

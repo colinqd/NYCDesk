@@ -24,7 +24,6 @@
 namespace {
 
 using nycdesk::protocol::Clipboard;
-using nycdesk::protocol::ClipboardData;
 using nycdesk::protocol::ClipboardFormat;
 using nycdesk::protocol::ClipboardGet;
 using nycdesk::session::HostConfig;
@@ -70,7 +69,7 @@ TEST(host_clipboard_pull_requests_and_applies_remote_text) {
     client.SetClipboardGetHandler([&](const ClipboardGet& request) {
       got_get = true;
       seen_get = request;
-      ClipboardData data{};
+      nycdesk::protocol::ClipboardData data{};
       data.seq = request.seq;
       data.format = request.format;
       data.offset = 0;
