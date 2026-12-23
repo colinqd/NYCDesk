@@ -17,6 +17,7 @@
 //   必然分歧 —— 所以这里改成复用桥，两条路（CLI 一次性 / 桌面常驻）走同一段产品代码。
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -95,14 +96,16 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   const bool send_requested = !config.send_file.empty();
   const bool recv_requested = !config.recv_dir.empty();
   const std::string recv_dir = config.recv_dir;
-  bool send_done = !send_requested;
-  bool send_ok = false;
+  // 事件出口既可能由会话线程回调，也可能由文件通道工作线程回调：完成标志与暂停状态
+  // 必须原子化，否则主循环可能永远看不到最后一次更新（或读到半写值）。
+  std::atomic<bool> send_done{!send_requested};
+  std::atomic<bool> send_ok{false};
   // 暂停诊断（--pause-after / --pause-ms）。0 = 关，产品路径零影响。
   std::uint32_t send_id = FileTransferBridge::kNoTransferId;
-  std::uint64_t pause_started_ms = 0;
-  bool pause_finished = false;
-  bool recv_done = !recv_requested;
-  bool recv_ok = false;
+  std::atomic<std::uint64_t> pause_started_ms{0};
+  std::atomic<bool> pause_finished{false};
+  std::atomic<bool> recv_done{!recv_requested};
+  std::atomic<bool> recv_ok{false};
 
   // 桥自己持有一条 SendQueue（与视频/输入共用 Channel，让路策略由它负责）。
   auto bridge = std::make_shared<FileTransferBridge>("host");
@@ -128,10 +131,10 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
                     static_cast<unsigned long long>(event.total),
                     static_cast<unsigned long long>(event.rate_bps), event.paused ? 1 : 0);
         std::fflush(stdout);
-        if (event.outgoing && config.file_pause_after_bytes != 0 && pause_started_ms == 0 &&
-            event.transferred >= config.file_pause_after_bytes) {
+        if (event.outgoing && config.file_pause_after_bytes != 0 &&
+            pause_started_ms.load() == 0 && event.transferred >= config.file_pause_after_bytes) {
           if (bridge->RequestPause(event.id)) {
-            pause_started_ms = NowMs(clock);
+            pause_started_ms.store(NowMs(clock));
             std::printf("file_pause id=%u bytes=%llu\n", event.id,
                         static_cast<unsigned long long>(event.transferred));
             std::fflush(stdout);
@@ -141,11 +144,11 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
       case FileTransferBridge::EventKind::kResult:
         LogBridgeResult(event);
         if (event.outgoing) {
-          send_done = true;
-          send_ok = event.outcome == FileTransferBridge::Outcome::kSent;
+          send_ok.store(event.outcome == FileTransferBridge::Outcome::kSent);
+          send_done.store(true);
         } else {
-          recv_done = true;
-          recv_ok = event.outcome == FileTransferBridge::Outcome::kReceived;
+          recv_ok.store(event.outcome == FileTransferBridge::Outcome::kReceived);
+          recv_done.store(true);
         }
         break;
     }
@@ -175,20 +178,21 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
     (void)session.Pump();
     bridge->Pump(FileTransferBridge::kPumpBudgetUs);
     (void)send_queue.Pump();
-    if (pause_started_ms != 0 && !pause_finished &&
-        NowMs(clock) - pause_started_ms >= config.file_pause_ms) {
+    const std::uint64_t pause_start = pause_started_ms.load();
+    if (pause_start != 0 && !pause_finished.load() &&
+        NowMs(clock) - pause_start >= config.file_pause_ms) {
       if (bridge->RequestResume(send_id)) {
-        pause_finished = true;
+        pause_finished.store(true);
         std::printf("file_resume id=%u\n", send_id);
         std::fflush(stdout);
       }
     }
-    if (send_done && recv_done) {
+    if (send_done.load() && recv_done.load()) {
       break;
     }
     if (NowMs(clock) - start_ms > budget_ms) {
-      std::fprintf(stderr, "client: 文件传输超时（send_done=%d recv_done=%d）\n", send_done ? 1 : 0,
-                   recv_done ? 1 : 0);
+      std::fprintf(stderr, "client: 文件传输超时（send_done=%d recv_done=%d）\n",
+                   send_done.load() ? 1 : 0, recv_done.load() ? 1 : 0);
       bridge->Shutdown("timeout");
       return Status::Timeout;
     }
@@ -228,7 +232,7 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   bridge->Shutdown("session closed");
   channel.Close();
 
-  const bool ok = (!send_requested || send_ok) && (!recv_requested || recv_ok);
+  const bool ok = (!send_requested || send_ok.load()) && (!recv_requested || recv_ok.load());
   return ok ? Status::Ok : Status::IoError;
 }
 

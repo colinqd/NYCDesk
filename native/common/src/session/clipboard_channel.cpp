@@ -381,17 +381,45 @@ void ClipboardChannel::OnData(const protocol::ClipboardData& data) {
 
   if (data.format == protocol::ClipboardFormat::Files) {
     assembly_ = Assembly{};
+    if (data.files.size() > kClipboardMaxFiles) {
+      DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardTooLarge,
+                   "too many clipboard files");
+      return;
+    }
     if (data_sink_) {
       data_sink_(data);
     }
     return;
   }
 
+  ClipboardKind kind{ClipboardKind::Text};
+  if (!FromProtocolFormat(data.format, &kind)) {
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardUnavailable,
+                 "unsupported clipboard format");
+    return;
+  }
+  const std::uint64_t limit =
+      kind == ClipboardKind::Text ? kClipboardMaxTextBytes
+      : kind == ClipboardKind::Dib ? kClipboardMaxDibBytes
+                                    : kClipboardMaxImageBytes;
+  if (static_cast<std::uint64_t>(data.total) > limit) {
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardTooLarge,
+                 "clipboard data exceeds " + FormatBytes(limit));
+    return;
+  }
   // seq 或 format 变了：整份丢弃。半份旧内容拼上新的半份，得到的是一份**看起来完整**
   // 的坏数据 —— 图片会显示成花屏，而没有任何一处能校验出来。
   if (assembly_.active &&
       (assembly_.seq != data.seq || assembly_.format != data.format)) {
     assembly_ = Assembly{};
+  }
+  if (assembly_.active && assembly_.total != data.total) {
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardUnavailable,
+                 "clipboard total changed mid-transfer");
+    return;
   }
   if (!assembly_.active) {
     assembly_.active = true;
@@ -412,16 +440,39 @@ void ClipboardChannel::OnData(const protocol::ClipboardData& data) {
     return;
   }
 
-  const bool is_text = data.format == protocol::ClipboardFormat::Text;
+  const bool is_text = kind == ClipboardKind::Text;
+  const std::uint64_t chunk_bytes = static_cast<std::uint64_t>(
+      is_text ? data.text.size() : data.bytes.size());
+  const std::uint64_t end = static_cast<std::uint64_t>(data.offset) + chunk_bytes;
+  if (end > data.total) {
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardUnavailable,
+                 "clipboard chunk beyond declared total");
+    return;
+  }
+  if (end > limit) {
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardTooLarge,
+                 "clipboard data exceeds " + FormatBytes(limit));
+    return;
+  }
   if (is_text) {
     assembly_.text += data.text;
   } else {
     assembly_.bytes.insert(assembly_.bytes.end(), data.bytes.begin(), data.bytes.end());
   }
-  assembly_.received = data.offset + static_cast<std::uint32_t>(is_text ? data.text.size()
-                                                                      : data.bytes.size());
+  assembly_.received = static_cast<std::uint32_t>(end);
 
   if (!data.is_final) {
+    return;
+  }
+  if (assembly_.received != assembly_.total) {
+    const std::uint32_t got = assembly_.received;
+    const std::uint32_t total = assembly_.total;
+    assembly_ = Assembly{};
+    DeliverError(data.seq, data.format, protocol::ErrorCode::ClipboardUnavailable,
+                 "clipboard data truncated: got " + std::to_string(got) + " of " +
+                     std::to_string(total));
     return;
   }
 

@@ -29,6 +29,7 @@
 #define NYCDESK_SESSION_FILE_CHANNEL_HPP_
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -159,6 +160,10 @@ class FileChannelSession {
   std::vector<FileTask> Tasks() const;
   std::uint64_t rate_limit_bps() const noexcept { return rate_limit_bps_; }
   bool Active() const;
+  // 解码失败被丢掉的帧数（限速日志只压输出，计数始终如实累加）。
+  std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
+  // 记一条解码/语法失败并限速打日志（只列键名，不打值）。
+  void LogDropped(const char* kind, const json::Value& root);
 
  private:
   struct SenderSlot {
@@ -212,6 +217,10 @@ class FileChannelSession {
   SendResultSink send_result_sink_;
   OfferSink offer_sink_;
   bool shutting_down_{false};
+  std::uint64_t dropped_messages_{0};
+  std::uint64_t drop_log_window_ms_{0};
+  std::uint32_t drop_log_budget_{0};
+  std::uint64_t drop_log_suppressed_{0};
 };
 
 // ---------------------------------------------------------------------------
@@ -279,6 +288,7 @@ class FileChannelServer {
   void ServeLoop();
   void DrainRequests(FileChannelSession& session);
   void PublishStatus(const FileTask& task);
+  void ReleaseActiveConnection();
 
   FileChannelServerConfig config_{};
   transport::Listener* listener_{nullptr};
@@ -290,7 +300,10 @@ class FileChannelServer {
   mutable std::mutex mutex_;
   FileChannelTokens tokens_;
   std::deque<Request> requests_;
-  bool session_armed_{false};
+  std::atomic<bool> session_armed_{false};
+  std::atomic<std::uint64_t> session_generation_{0};
+  bool active_connection_{false};
+  std::condition_variable state_cv_;
   FileReceivePolicy policy_{};
   FileTransferReceiver::TargetResolver resolver_;
   FileChannelSession::StatusSink status_sink_;

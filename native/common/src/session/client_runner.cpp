@@ -2124,33 +2124,47 @@ void FileTransferBridge::WireReceiver() {
     return;
   }
   receiver_->set_progress_handler([this](std::uint64_t received, std::uint64_t total) {
+    std::uint32_t id = kNoTransferId;
+    std::string peer;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      id = active_recv_id_;
+      peer = peer_label_;
+    }
     Event event;
     event.kind = EventKind::kProgress;
     event.outgoing = false;
-    event.id = active_recv_id_;
+    event.id = id;
     event.transferred = received;
     event.total = total;
-    event.peer = peer_label_;
+    event.peer = std::move(peer);
     Emit(std::move(event));
   });
   receiver_->set_result_handler([this](const FileReceiveResult& result) {
+    std::uint32_t id = kNoTransferId;
+    std::string peer;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      id = active_recv_id_;
+      active_recv_id_ = kNoTransferId;
+      peer = peer_label_;
+    }
     Event event;
     event.kind = EventKind::kResult;
     event.outgoing = false;
-    event.id = active_recv_id_;
+    event.id = id;
     event.total = result.size;
     event.transferred = result.size;
     event.name = result.name;
     event.path = result.path;
     event.sha256_hex = result.sha256_hex;
     event.resume_from = result.resume_from;
-    event.peer = peer_label_;
+    event.peer = std::move(peer);
     event.outcome = result.ok ? Outcome::kReceived : Outcome::kFailed;
     if (!result.ok) {
       event.detail = result.error;
     }
     Emit(std::move(event));
-    active_recv_id_ = kNoTransferId;
   });
 }
 
@@ -2182,7 +2196,10 @@ void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channe
   clock_ = &clock;
   // 公告宽限从**这一刻**算：公告是宿主在会话认证之后立刻发的，而用户/CLI 的第一次
   // 发送可能比它更早（CLI 的 --send-file 就在 Attach 之后一行）。
-  attached_ms_ = clock.NowUs() / 1000u;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    attached_ms_ = clock.NowUs() / 1000u;
+  }
   // 文件走自己的分级队列：与视频/输入共用一条 Channel，但让路策略由 SendQueue 负责。
   out_ = std::make_unique<transport::SendQueue>(channel, clock, transport::SendQueueConfig{});
   sender_ = std::make_unique<FileTransferSender>(*out_, clock);
@@ -2194,32 +2211,48 @@ void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channe
   WireReceiver();
 
   sender_->set_progress_handler([this](std::uint64_t sent, std::uint64_t total) {
+    std::uint32_t id = kNoTransferId;
+    std::string name;
+    std::string peer;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      id = active_send_id_;
+      name = sender_ ? sender_->name() : std::string();
+      peer = peer_label_;
+    }
     Event event;
     event.kind = EventKind::kProgress;
     event.outgoing = true;
-    event.id = active_send_id_;
-    event.name = sender_ ? sender_->name() : std::string();
+    event.id = id;
+    event.name = std::move(name);
     event.transferred = sent;
     event.total = total;
-    event.peer = peer_label_;
+    event.peer = std::move(peer);
     Emit(std::move(event));
   });
   sender_->set_result_handler([this](const FileSendResult& result) {
+    std::uint32_t id = kNoTransferId;
+    std::string peer;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      id = active_send_id_;
+      active_send_id_ = kNoTransferId;
+      peer = peer_label_;
+    }
     Event event;
     event.kind = EventKind::kResult;
     event.outgoing = true;
-    event.id = active_send_id_;
+    event.id = id;
     event.name = result.name;
     event.total = result.size;
     event.transferred = result.size;
     event.sha256_hex = result.sha256_hex;
-    event.peer = peer_label_;
+    event.peer = std::move(peer);
     event.outcome = result.ok ? Outcome::kSent : Outcome::kFailed;
     if (!result.ok) {
       event.detail = result.error;
     }
     Emit(std::move(event));
-    active_send_id_ = kNoTransferId;
   });
 
   // 六条消息：offer 先经过桥（要问用户），其余直接交给两个状态机。
@@ -2345,8 +2378,23 @@ void FileTransferBridge::ApplyRequest(Request request) {
       // 文件通道已连上：字节走那条连接。UI 的 id 先记下来，状态第一次到达时再绑定
       // （transfer_id 由文件通道的工作线程生成，这里拿不到）。
       if (file_channel_ != nullptr && file_channel_->connected()) {
+        std::string name;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          pending_send_id_ = request.id;
+          const std::size_t slash = request.text.find_last_of("/\\");
+          name = slash == std::string::npos ? request.text : request.text.substr(slash + 1);
+          pending_send_name_ = name;
+        }
         const Status offered = file_channel_->Offer(request.text);
         if (!IsOk(offered)) {
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (pending_send_id_ == request.id) {
+              pending_send_id_ = kNoTransferId;
+              pending_send_name_.clear();
+            }
+          }
           Event event;
           event.kind = EventKind::kResult;
           event.outgoing = true;
@@ -2358,19 +2406,11 @@ void FileTransferBridge::ApplyRequest(Request request) {
           Emit(std::move(event));
           return;
         }
-        std::string name;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          pending_send_id_ = request.id;
-          const std::size_t slash = request.text.find_last_of("/\\");
-          name = slash == std::string::npos ? request.text : request.text.substr(slash + 1);
-          pending_send_name_ = name;
-        }
         Event event;
         event.kind = EventKind::kProgress;
         event.outgoing = true;
         event.id = request.id;
-        event.name = name;
+        event.name = std::move(name);
         event.peer = peer_label_;
         Emit(std::move(event));
         return;
@@ -2403,98 +2443,118 @@ void FileTransferBridge::ApplyRequest(Request request) {
         return;
       }
       // 把状态机托管的 transfer_id 绑到请求时分配的 id 上：后续 accept/chunk/done 都按它找。
-      transfer_to_id_[sender_->transfer_id()] = request.id;
-      id_to_transfer_[request.id] = sender_->transfer_id();
-      active_send_id_ = request.id;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        transfer_to_id_[sender_->transfer_id()] = request.id;
+        id_to_transfer_[request.id] = sender_->transfer_id();
+        active_send_id_ = request.id;
+      }
       Event event;
       event.kind = EventKind::kProgress;
       event.outgoing = true;
-      event.id = active_send_id_;
+      event.id = request.id;
       event.name = sender_->name();
       event.peer = peer_label_;
       Emit(std::move(event));
       return;
     }
     case RequestKind::kAccept: {
-      if (file_channel_ != nullptr && file_channel_->connected()) {
+      protocol::FileOffer offer{};
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
           if (it->id != request.id) {
             continue;
           }
-          const protocol::FileOffer offer = it->offer;
+          offer = it->offer;
           pending_offers_.erase(it);
+          found = true;
+          break;
+        }
+        if (found) {
           active_recv_id_ = request.id;
-          (void)file_channel_->AcceptOffer(offer.transfer_id, request.text);
-          return;
         }
+      }
+      if (!found) {
         return;
       }
-      for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
-        if (it->id != request.id) {
-          continue;
-        }
-        const protocol::FileOffer offer = it->offer;
-        pending_offers_.erase(it);
-        // 每次接受都用"这次的目标目录"新建接收端：策略是构造时定死的，
-        // 而用户选的目录是这一次的事（策略对象上改不了，也不该改）。
-        FileReceivePolicy policy;
-        policy.enabled = true;
-        policy.directory = request.text;
-        receiver_ = std::make_unique<FileTransferReceiver>(*out_, *clock_, policy);
-        WireReceiver();
-        active_recv_id_ = request.id;
-        receiver_->OnOffer(offer);
-        return;
-      }
-      return;
-    }
-    case RequestKind::kReject: {
       if (file_channel_ != nullptr && file_channel_->connected()) {
-        for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
-          if (it->id != request.id) {
-            continue;
+        if (!file_channel_->AcceptOffer(offer.transfer_id, request.text)) {
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (active_recv_id_ == request.id) {
+              active_recv_id_ = kNoTransferId;
+            }
           }
-          const protocol::FileOffer offer = it->offer;
-          pending_offers_.erase(it);
-          (void)file_channel_->RejectOffer(offer.transfer_id);
           Event event;
           event.kind = EventKind::kResult;
           event.outgoing = false;
           event.id = request.id;
           event.name = offer.name;
           event.total = offer.size;
-          event.outcome = Outcome::kDeclined;
+          event.outcome = Outcome::kFailed;
+          event.detail = "无法接收：文件通道拒绝或已达并行上限";
           event.peer = peer_label_;
           Emit(std::move(event));
-          return;
         }
         return;
       }
-      for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
-        if (it->id != request.id) {
-          continue;
+      // 每次接受都用"这次的目标目录"新建接收端：策略是构造时定死的，
+      // 而用户选的目录是这一次的事（策略对象上改不了，也不该改）。
+      FileReceivePolicy policy;
+      policy.enabled = true;
+      policy.directory = request.text;
+      receiver_ = std::make_unique<FileTransferReceiver>(*out_, *clock_, policy);
+      WireReceiver();
+      receiver_->OnOffer(offer);
+      return;
+    }
+    case RequestKind::kReject: {
+      protocol::FileOffer offer{};
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
+          if (it->id != request.id) {
+            continue;
+          }
+          offer = it->offer;
+          pending_offers_.erase(it);
+          found = true;
+          break;
         }
-        const protocol::FileOffer offer = it->offer;
-        pending_offers_.erase(it);
-        if (receiver_) {
-          receiver_->OnOffer(offer);  // 禁用策略 → 立刻回 file_reject(Denied)
-        }
-        Event event;
-        event.kind = EventKind::kResult;
-        event.outgoing = false;
-        event.id = request.id;
-        event.name = offer.name;
-        event.total = offer.size;
-        event.outcome = Outcome::kDeclined;
-        event.peer = peer_label_;
-        Emit(std::move(event));
+      }
+      if (!found) {
         return;
       }
+      if (file_channel_ != nullptr && file_channel_->connected()) {
+        (void)file_channel_->RejectOffer(offer.transfer_id);
+      } else if (receiver_) {
+        receiver_->OnOffer(offer);  // 禁用策略 → 立刻回 file_reject(Denied)
+      }
+      Event event;
+      event.kind = EventKind::kResult;
+      event.outgoing = false;
+      event.id = request.id;
+      event.name = offer.name;
+      event.total = offer.size;
+      event.outcome = Outcome::kDeclined;
+      event.peer = peer_label_;
+      Emit(std::move(event));
       return;
     }
     case RequestKind::kCancel: {
+      std::string transfer_id;
+      bool cancel_sender = false;
+      bool cancel_receiver = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        transfer_id = TransferIdFor(request.id);
+        cancel_sender = active_send_id_ == request.id && sender_ != nullptr && sender_->active();
+        cancel_receiver = active_recv_id_ == request.id && receiver_ != nullptr;
+      }
       if (file_channel_ != nullptr && file_channel_->connected()) {
-        const std::string transfer_id = TransferIdFor(request.id);
         if (!transfer_id.empty()) {
           (void)file_channel_->Cancel(transfer_id);
         }
@@ -2506,14 +2566,11 @@ void FileTransferBridge::ApplyRequest(Request request) {
         Emit(std::move(event));
         return;
       }
-      if (active_send_id_ == request.id && sender_ && sender_->active()) {
+      if (cancel_sender) {
         sender_->Cancel("user cancelled");
       }
-      if (active_recv_id_ == request.id && receiver_) {
-        protocol::FileCancel cancel;
-        cancel.transfer_id = TransferIdFor(request.id);
-        cancel.reason = "user cancelled";
-        receiver_->OnCancel(cancel);
+      if (cancel_receiver) {
+        receiver_->CancelLocal("user cancelled");
       }
       Event event;
       event.kind = EventKind::kResult;
@@ -2786,13 +2843,23 @@ void FileTransferBridge::Shutdown(std::string_view reason) {
   if (sender_ && sender_->active()) {
     sender_->Cancel(std::string(reason));
   }
-  if (receiver_ && active_recv_id_ != kNoTransferId) {
+  std::uint32_t recv_id = kNoTransferId;
+  std::string recv_transfer_id;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    recv_id = active_recv_id_;
+    if (recv_id != kNoTransferId) {
+      recv_transfer_id = TransferIdFor(recv_id);
+    }
+  }
+  if (receiver_ && recv_id != kNoTransferId) {
     protocol::FileCancel cancel;
-    cancel.transfer_id = TransferIdFor(active_recv_id_);
+    cancel.transfer_id = recv_transfer_id;
     cancel.reason = std::string(reason);
     receiver_->OnCancel(cancel);
   }
   if (file_channel_ != nullptr) {
+    // 不能持 bridge 锁 join：worker 线程此刻可能正为回调等这把锁。
     file_channel_->Stop();
   }
   if (session_ != nullptr) {

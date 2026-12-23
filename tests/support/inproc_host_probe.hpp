@@ -51,6 +51,8 @@ class InProcessHost {
     config.stop_requested = stop_requested_.get();
     host_ = std::thread([this, config]() {
       const Status ran = session::RunHost(config);
+      host_status_.store(static_cast<int>(ran));
+      host_finished_.store(true);
       if (!IsOk(ran)) {
         std::fprintf(stderr, "inproc_host: RunHost 返回 %s\n", StatusName(ran));
       }
@@ -88,6 +90,9 @@ class InProcessHost {
 
   transport::Channel* channel() { return channel_.get(); }
   Clock& clock() { return clock_; }
+  // 宿主线程是否已经返回，以及 RunHost 的最终状态（用于断言 --send-file 等 CLI 口径）。
+  bool host_finished() const { return host_finished_.load(); }
+  Status host_status() const { return static_cast<Status>(host_status_.load()); }
 
   void Stop() {
     if (stop_requested_ != nullptr) {
@@ -107,6 +112,8 @@ class InProcessHost {
   SteadyClock clock_;
   std::unique_ptr<transport::Channel> channel_;
   std::thread host_;
+  std::atomic<bool> host_finished_{false};
+  std::atomic<int> host_status_{static_cast<int>(Status::Internal)};
   std::shared_ptr<std::atomic<bool>> stop_requested_ = std::make_shared<std::atomic<bool>>(false);
 };
 

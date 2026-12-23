@@ -426,6 +426,90 @@ TEST(clipboard_assembler_drops_on_gap) {
   CHECK_EQ(sink.assembled[0].seq, 1u);
 }
 
+TEST(clipboard_assembler_rejects_oversized_total) {
+  ClipboardChannel channel(nullptr);
+  DataSink sink;
+  Wire(&channel, &sink, nullptr);
+
+  ClipboardData huge{};
+  huge.seq = 3;
+  huge.format = ClipboardFormat::Text;
+  huge.offset = 0;
+  huge.total = static_cast<std::uint32_t>(nycdesk::session::kClipboardMaxTextBytes + 1u);
+  huge.is_final = false;
+  huge.text = "x";
+  channel.OnData(huge);
+  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(sink.assembled[0].error_code, std::string("CLIPBOARD_TOO_LARGE"));
+  CHECK_EQ(channel.assembling_total(), 0u);
+}
+
+TEST(clipboard_assembler_rejects_early_final_and_chunk_beyond_total) {
+  ClipboardChannel channel(nullptr);
+  DataSink sink;
+  Wire(&channel, &sink, nullptr);
+
+  ClipboardData first{};
+  first.seq = 4;
+  first.format = ClipboardFormat::Text;
+  first.offset = 0;
+  first.total = 10;
+  first.is_final = false;
+  first.text = "hello";
+  channel.OnData(first);
+
+  ClipboardData early{};
+  early.seq = 4;
+  early.format = ClipboardFormat::Text;
+  early.offset = 5;
+  early.total = 10;
+  early.is_final = true;
+  early.text = "x";
+  channel.OnData(early);
+  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(sink.assembled[0].error_code, std::string("CLIPBOARD_UNAVAILABLE"));
+  CHECK_EQ(channel.assembling_total(), 0u);
+
+  ClipboardData beyond{};
+  beyond.seq = 5;
+  beyond.format = ClipboardFormat::Text;
+  beyond.offset = 0;
+  beyond.total = 4;
+  beyond.is_final = true;
+  beyond.text = "hello";
+  channel.OnData(beyond);
+  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(2));
+  CHECK_EQ(sink.assembled[1].error_code, std::string("CLIPBOARD_UNAVAILABLE"));
+  CHECK_EQ(channel.assembling_total(), 0u);
+}
+
+TEST(clipboard_assembler_rejects_total_change) {
+  ClipboardChannel channel(nullptr);
+  DataSink sink;
+  Wire(&channel, &sink, nullptr);
+
+  ClipboardData first{};
+  first.seq = 6;
+  first.format = ClipboardFormat::Png;
+  first.offset = 0;
+  first.total = 10;
+  first.is_final = false;
+  first.bytes = {1, 2, 3};
+  channel.OnData(first);
+
+  ClipboardData changed{};
+  changed.seq = 6;
+  changed.format = ClipboardFormat::Png;
+  changed.offset = 3;
+  changed.total = 12;
+  changed.is_final = true;
+  changed.bytes = {4};
+  channel.OnData(changed);
+  CHECK_EQ(sink.assembled.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(sink.assembled[0].error_code, std::string("CLIPBOARD_UNAVAILABLE"));
+  CHECK_EQ(channel.assembling_total(), 0u);
+}
+
 TEST(clipboard_assembler_passes_error_through) {
   FakeClipboard backend;
   ClipboardChannel channel(&backend);
