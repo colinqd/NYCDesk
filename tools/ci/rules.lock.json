@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7237f45b0646cc30",
-          "value": 29168,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "0edf214073c0f59d",
+          "value": 29178,
+          "why": "NYCD-339: 锁屏助手独立心跳线程 + Default 不推进（共享心跳间隔/窗口常量；dup 基线随代码重算）"
         },
         "abs_headroom": {
-          "digest": "e3f6959781c353c2",
-          "value": 440,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "5627b4a8f9efbd8f",
+          "value": 442,
+          "why": "NYCD-339: 锁屏助手独立心跳线程 + Default 不推进（共享心跳间隔/窗口常量；dup 基线随代码重算）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "4eb7570d23b7d6da",
-          "value": 28728,
-          "why": "NYCD-326: 抽公共段（RevealCurtain 复用 RevealLockScreen、小端读写抽到 src/le_bytes.hpp），dup 余量 203→412"
+          "digest": "60cdfb503459e75a",
+          "value": 28736,
+          "why": "NYCD-339: 锁屏助手独立心跳线程 + Default 不推进（共享心跳间隔/窗口常量；dup 基线随代码重算）"
         },
         "files": {
           "digest": "b2493a6306594432",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d4e0fa9dffff130c",
-          "value": "f917df7fcdfbee530d7724d5bdef69eeab88e6b6a175bbc0a2c9b19ffd4a348b",
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "60dcc2ac62862138",
+          "value": "6723dda6c1a5734f893f3fc4ea2970f63d3a10524532e28acb1c1946d430a917",
+          "why": "NYCD-339: 锁屏助手独立心跳线程 + Default 不推进（共享心跳间隔/窗口常量；dup 基线随代码重算）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a8c7118a9a1824e0",
-          "value": 1944516,
-          "why": "NYCD-328 阶段五：剪贴板 pasteRemote 入口 + 文件面板入口 + text_bytes 真实字节数"
+          "digest": "e8eb59e078a63bab",
+          "value": 1945169,
+          "why": "NYCD-339: 锁屏助手独立心跳线程 + Default 不推进（共享心跳间隔/窗口常量；dup 基线随代码重算）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
