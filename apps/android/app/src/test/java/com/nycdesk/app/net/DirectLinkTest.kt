@@ -267,6 +267,27 @@ class DirectLinkTest {
     }
 
     @Test
+    fun `连接拒绝与超时标成可重试，身份类失败不可重试`() {
+        val store = storeWith(target.key to pinA)
+        val refused = DirectLink.open(
+            target, "ABCD-2345", store,
+            FakeFactory(pinA, probeError = java.net.ConnectException("Connection refused")),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertTrue("连接拒绝是瞬时网络失败，自动重连要能继续烧预算", refused.retriable)
+
+        val mismatch = DirectLink.open(
+            target, "ABCD-2345", store,
+            FakeFactory(pinA, sessionError = TlsPinMismatchException(listOf(pinA), pinB)),
+        ) { _, _ -> true } as DirectLink.Outcome.Refused
+        assertFalse("身份类失败不许重试", mismatch.retriable)
+
+        val cancelled = DirectLink.open(
+            target, "ABCD-2345", DirectPinStore(MemoryPinStorage()), FakeFactory(pinA),
+        ) { _, _ -> false } as DirectLink.Outcome.Refused
+        assertFalse("用户取消不是瞬时网络失败", cancelled.retriable)
+    }
+
+    @Test
     fun `身份变了给出新旧指纹对照`() {
         val pinned = storeWith(target.key to pinA)
         val changed = DirectLink.open(

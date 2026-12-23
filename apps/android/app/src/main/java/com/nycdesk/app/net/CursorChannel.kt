@@ -138,7 +138,7 @@ class CursorChannel(
         }
     }
 
-    /** 会话结束/重连：清空一切。 */
+    /** 会话结束/重连：清空一切（形状缓存、seq 水位、烘焙真值与读数）。 */
     fun reset() {
         synchronized(lock) {
             cache.clear()
@@ -152,6 +152,18 @@ class CursorChannel(
             transformVersionAtFrame = -1L
             desktopWidthPx = 0.0
             pendingShapeRequest = 0L
+            // 新会话要重新协商烘焙真值：上一场已经解除烘焙，不代表下一台宿主也不烘焙。
+            cursorBaked = true
+            rowsReceived = 0L
+            droppedStale = 0L
+            shapeRequests = 0L
+            lastXNorm = 0
+            lastYNorm = 0
+            lastDeltaNorm = 0
+            lastPtsUs = 0L
+            lastLeft = null
+            lastTop = null
+            windowStartMs = nowMs()
         }
     }
 

@@ -44,15 +44,10 @@ class ControllerPageTest {
         )
     }
 
-    private fun section(start: String, end: String): String = sectionIn(mainActivity, start, end)
+    private fun section(start: String, end: String): String = MainActivitySource.section(start, end)
 
-    private fun sectionIn(text: String, start: String, end: String): String {
-        val from = text.indexOf(start)
-        check(from >= 0) { "找不到源码段起点：$start" }
-        val to = text.indexOf(end, from + start.length)
-        check(to > from) { "找不到源码段终点：$end" }
-        return text.substring(from, to)
-    }
+    private fun sectionIn(text: String, start: String, end: String): String =
+        MainActivitySource.sectionIn(text, start, end)
 
     @Test
     fun fileEntryLivesInFileSheetAndControlCardStaysDeleted() {

@@ -105,8 +105,15 @@ object DirectLink {
         /**
          * 没有会话。 [message] 是给用户的一句人话（主界面那行红字），
          * [detail] 是技术细节（进日志与「详情」，用户反馈时要念的那句）。
+         *
+         * [retriable] 只对瞬时网络失败（连接拒绝/超时/不可达）为真：自动重连撞上宿主重启的
+         * 2 秒空白时要能继续烧退避预算；身份、pin、配对码类失败必须为假，不许被重试洗掉。
          */
-        class Refused(val message: String, val detail: String) : Outcome()
+        class Refused(
+            val message: String,
+            val detail: String,
+            val retriable: Boolean = false,
+        ) : Outcome()
     }
 
     /**
@@ -231,7 +238,7 @@ object DirectLink {
             else -> ConnectProgress.failureHint(ConnectStage.CHANNEL, detail, target.addr, direct = true)
                 ?: "连不上 ${target.addr}：$detail"
         }
-        return Outcome.Refused(message, "${stage.label}：$detail")
+        return Outcome.Refused(message, "${stage.label}：$detail", retriable = e.retriable())
     }
 
     /** 对端在 TLS 握手期关掉连接（RST/EOF）：说"关链"，不许说成认证失败或超时。 */

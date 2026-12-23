@@ -2,6 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.Json
 import org.junit.Assert.fail
+import java.io.ByteArrayInputStream
 import java.io.OutputStream
 import java.math.BigInteger
 import java.security.KeyPairGenerator
@@ -105,6 +106,23 @@ internal class TestFileTransport : FileTransport {
 
     fun doneMessages(): List<Map<*, *>> =
         bulk.map { Json.parse(it) as Map<*, *> }.filter { it.containsKey("ok") }
+}
+
+/**
+ * 不连 socket 的会话夹具：假输出流 + 空输入流，用例结束必关客户端。
+ *
+ * 为什么抽出来：`SessionKeyframeReasonTest` 与 `SessionCursorChannelRequestTest` 都要
+ * 「发一条控制消息 → 等它落到写线程 → 断言线上 JSON」，各自抄一遍 setup 会被 dup 门禁计费。
+ */
+internal fun <T> withRecordingClient(block: (SessionClient, RecordingOutput) -> T): T {
+    val out = RecordingOutput()
+    val client = SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null)
+    try {
+        client.attachStreamsForTest(out, ByteArrayInputStream(ByteArray(0)))
+        return block(client, out)
+    } finally {
+        client.close()
+    }
 }
 
 /** 轮询等待；超时直接判失败并说清在等什么（不抛自己造的超时异常，免得被当成"被测对象超时"）。 */

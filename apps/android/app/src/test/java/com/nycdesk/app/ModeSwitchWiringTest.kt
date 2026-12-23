@@ -31,6 +31,8 @@ class ModeSwitchWiringTest {
 
     private val mainActivity: String = MainActivitySource.text
 
+    private fun section(start: String, end: String): String = MainActivitySource.section(start, end)
+
     @Test
     fun intentPrefillOnlyRunsOnFreshCreate() {
         val onCreate = section("override fun onCreate(", "override fun onSaveInstanceState(")
@@ -69,14 +71,6 @@ class ModeSwitchWiringTest {
             "STATE_CONTROLLED_MODE 必须有声明",
             mainActivity.contains("const val STATE_CONTROLLED_MODE = "),
         )
-    }
-
-    private fun section(start: String, end: String): String {
-        val from = mainActivity.indexOf(start)
-        check(from >= 0) { "找不到源码段起点：$start" }
-        val to = mainActivity.indexOf(end, from + start.length)
-        check(to > from) { "找不到源码段终点：$end" }
-        return mainActivity.substring(from, to)
     }
 
     @Test
