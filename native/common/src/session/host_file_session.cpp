@@ -22,6 +22,16 @@ FileReceivePolicy MakeFilePolicy(const HostConfig& config) {
   return policy;
 }
 
+// 每次浏览请求一行：界面上的"列不出来 / 点下载没反应"必须能在宿主日志里对上原因
+// （越界、不存在、没开通道、窗口被占）。成功时的列目录不打 —— 翻页会把它刷成噪声，
+// 而成功的证据在客户端的列表里。
+void LogBrowse(const char* kind, const std::string& path, const std::string& result,
+               const std::string& detail) {
+  std::printf("file_browse kind=%s path=%s result=%s detail=%s\n", kind, path.c_str(),
+              result.c_str(), detail.c_str());
+  std::fflush(stdout);
+}
+
 }  // namespace
 
 HostFileSession::HostFileSession(const HostConfig& config_in, SteadyClock& clock_in,
@@ -141,28 +151,19 @@ void HostFileSession::Wire(PeerSession& session) {
     }
     std::fflush(stdout);
   }
-  // 每次浏览请求一行：界面上的"列不出来 / 点下载没反应"必须能在宿主日志里对上原因
-  // （越界、不存在、没开通道、窗口被占）。成功时的列目录不打 —— 翻页会把它刷成噪声，
-  // 而成功的证据在客户端的列表里。
-  const auto log_browse = [](const char* kind, const std::string& path,
-                             const std::string& result, const std::string& detail) {
-    std::printf("file_browse kind=%s path=%s result=%s detail=%s\n", kind, path.c_str(),
-                result.c_str(), detail.c_str());
-    std::fflush(stdout);
-  };
   session.SetFileListHandler(
-      [this, &log_browse](const protocol::FileList& request,
+      [this](const protocol::FileList& request,
                                    protocol::FileList* response) {
         file_browser.OnList(request, response);
         if (!response->error_code.empty()) {
-          log_browse("list", request.path, response->error_code, response->message);
+          LogBrowse("list", request.path, response->error_code, response->message);
         }
       });
   session.SetFileGetHandler(
-      [this, &log_browse](const protocol::FileGet& request, protocol::FileGet* response) {
+      [this](const protocol::FileGet& request, protocol::FileGet* response) {
         std::string absolute;
         if (!file_browser.OnGet(request, response, &absolute)) {
-          log_browse("get", request.path, response->error_code, response->message);
+          LogBrowse("get", request.path, response->error_code, response->message);
           return;
         }
         // 独立文件通道已连上：字节走那条连接（画面/输入不受影响），这里只投递请求。
@@ -170,7 +171,7 @@ void HostFileSession::Wire(PeerSession& session) {
         // 只是与画面共用一条链路。
         if (file_channel_ready && file_server != nullptr && file_server->connected()) {
           if (file_server->RequestSend(absolute, request.offset)) {
-            log_browse("get", request.path, "ok", "file_channel");
+            LogBrowse("get", request.path, "ok", "file_channel");
             return;
           }
         }
@@ -179,7 +180,7 @@ void HostFileSession::Wire(PeerSession& session) {
           response->error_code =
               std::string(protocol::ErrorCodeName(protocol::ErrorCode::FileBusy));
           response->message = "another transfer is already active";
-          log_browse("get", request.path, response->error_code, response->message);
+          LogBrowse("get", request.path, response->error_code, response->message);
           return;
         }
         const Status offered =
@@ -193,44 +194,44 @@ void HostFileSession::Wire(PeerSession& session) {
                                       : offered == Status::Busy ? protocol::ErrorCode::FileBusy
                                                                 : protocol::ErrorCode::Internal));
           response->message = std::string("cannot read this file: ") + StatusName(offered);
-          log_browse("get", request.path, response->error_code, response->message);
+          LogBrowse("get", request.path, response->error_code, response->message);
           return;
         }
-        log_browse("get", request.path, "ok", "");
+        LogBrowse("get", request.path, "ok", "");
       });
   // 文件管理器的写操作（schema_rev 31，NYCD-264）：与 file_browser 同一个根、同一个开关。
   // 能看见目录却删不掉，或能删却不用同一个边界，都是把"管理"拆成两套权限事实。
   session.SetFileMkdirHandler(
-      [this, &log_browse](const protocol::FileMkdir& request,
+      [this](const protocol::FileMkdir& request,
                                    protocol::FileMkdir* response) {
         file_manager.OnMkdir(request, response);
         if (!response->ok) {
-          log_browse("mkdir", request.path, response->error_code, response->message);
+          LogBrowse("mkdir", request.path, response->error_code, response->message);
         }
       });
   session.SetFileDeleteHandler(
-      [this, &log_browse](const protocol::FileDelete& request,
+      [this](const protocol::FileDelete& request,
                                    protocol::FileDelete* response) {
         file_manager.OnDelete(request, response);
         if (!response->ok) {
-          log_browse("delete", request.path, response->error_code, response->message);
+          LogBrowse("delete", request.path, response->error_code, response->message);
         }
       });
   session.SetFileMoveHandler(
-      [this, &log_browse](const protocol::FileMove& request,
+      [this](const protocol::FileMove& request,
                                    protocol::FileMove* response) {
         file_manager.OnMove(request, response);
         if (!response->ok) {
-          log_browse("move", request.from + " -> " + request.to, response->error_code,
+          LogBrowse("move", request.from + " -> " + request.to, response->error_code,
                      response->message);
         }
       });
   session.SetFileRenameHandler(
-      [this, &log_browse](const protocol::FileRename& request,
+      [this](const protocol::FileRename& request,
                                    protocol::FileRename* response) {
         file_manager.OnRename(request, response);
         if (!response->ok) {
-          log_browse("rename", request.path, response->error_code, response->message);
+          LogBrowse("rename", request.path, response->error_code, response->message);
         }
       });
   session.SetFileStatHandler(
@@ -238,11 +239,11 @@ void HostFileSession::Wire(PeerSession& session) {
         file_manager.OnStat(request, response);
       });
   session.SetFileCopyStartHandler(
-      [this, &log_browse](const protocol::FileCopyStart& request,
+      [this](const protocol::FileCopyStart& request,
                                    protocol::FileCopyStart* response) {
         file_manager.OnCopyStart(request, response);
         if (!response->ok) {
-          log_browse("copy", request.dest_dir, response->error_code, response->message);
+          LogBrowse("copy", request.dest_dir, response->error_code, response->message);
         }
       });
   file_sender.set_progress_handler([this](std::uint64_t sent, std::uint64_t /*total*/) {
