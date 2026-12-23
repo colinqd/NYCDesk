@@ -59,6 +59,9 @@ add_library(nycdesk_common STATIC
   # 宿主「等一条会话」与启动闸门（NYCD-372）：直连/中继/打洞三条腿的编排从
   # host_runner.cpp 拆出，host_runner 只留会话本体。
   src/session/host_session_acquire.cpp
+  # 长驻会话循环（--serve）与看门狗（NYCD-372）：从 host_runner.cpp 拆出的两个 TU。
+  src/session/host_serve.cpp
+  src/session/host_watchdog.cpp
   # 背压与丢帧的纯计算（R-17）：两路积压预算 + 可复现的概率丢帧，从 host_runner 的
   # 6000 行里搬出来的第一段；主控端的判定用的是同一个 250 ms（media/backlog_budget.hpp）。
   src/session/backpressure.cpp
