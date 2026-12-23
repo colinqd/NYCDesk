@@ -509,15 +509,18 @@ class SessionClient(
         enqueueFrame(json.toByteArray(StandardCharsets.UTF_8), FrameClass.CONTROL, "clipboard")
 
     /**
-     * 另起一条文件通道连接需要的三样东西：地址、身份 pin、配对码。
+     * 另起一条文件通道连接需要的两样东西：地址与身份 pin。
      *
-     * 为什么由 SessionClient 交出来而不是让调用方自己存一份：这三样是**这次会话**的
-     * 传输口径（pin 与码决定 TLS 信任），调用方各存一份迟早与真正拨号用的那份分歧 ——
+     * 为什么由 SessionClient 交出来而不是让调用方自己存一份：这两样是**这次会话**的
+     * 传输口径（pin 决定 TLS 信任），调用方各存一份迟早与真正拨号用的那份分歧 ——
      * 而分歧的表现是"文件通道的 TLS 与画面那条不一样"，排查方向完全错。
+     *
+     * **不带配对码**：空 pin 的会话（身份只由配对码 SRP 认）不允许拨文件通道 ——
+     * 那条连接协议上没有宿主身份证明（见 FileChannelTransport 的说明）。
      */
-    data class FileChannelDial(val host: String, val pinHex: String?, val pairingCode: String?)
+    data class FileChannelDial(val host: String, val pinHex: String?)
 
-    fun fileChannelDial(): FileChannelDial = FileChannelDial(host, pinHex, pairingCode)
+    fun fileChannelDial(): FileChannelDial = FileChannelDial(host, pinHex)
 
     /**
      * 文件管理器（schema_rev 30，NYCD-234）的应答：file_list 的目录页、file_get 的失败回包。

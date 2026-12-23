@@ -1,8 +1,11 @@
 package com.nycdesk.app.net
 
 import com.nycdesk.app.protocol.FileChannelMsg
+import com.nycdesk.app.support.MainActivitySource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.InputStream
@@ -107,7 +110,6 @@ class FileChannelTransportTest {
                 port = server.port,
                 token = TOKEN,
                 pinHex = pinOf("selfsigned.pem"),
-                pairingCode = null,
                 timeoutMs = 4_000,
             ),
             callbacks = FileChannelTransport.Callbacks(
@@ -172,7 +174,6 @@ class FileChannelTransportTest {
                 port = server.port,
                 token = TOKEN,
                 pinHex = pinOf("selfsigned.pem"),
-                pairingCode = null,
                 timeoutMs = 4_000,
             ),
         )
@@ -224,7 +225,6 @@ class FileChannelTransportTest {
                 port = server.port,
                 token = TOKEN,
                 pinHex = pinOf("selfsigned.pem"),
-                pairingCode = null,
                 timeoutMs = 4_000,
             ),
             callbacks = FileChannelTransport.Callbacks(
@@ -289,7 +289,6 @@ class FileChannelTransportTest {
                 port = server.port,
                 token = TOKEN,
                 pinHex = pinOf("selfsigned.pem"),
-                pairingCode = null,
                 timeoutMs = 4_000,
             ),
         )
@@ -305,5 +304,35 @@ class FileChannelTransportTest {
             transport.close()
             server.close()
         }
+    }
+
+    /**
+     * 空 pin 会话不拨文件通道（F-03）。
+     *
+     * 会话通道在「空 pin + 配对码」时靠 SRP 认宿主，但文件通道协议上只有一次性令牌、
+     * 没有任何宿主身份证明 —— 空 pin 的 TLS 接受任意证书，主动 MITM 拿到 hello 里的
+     * 令牌就能连真宿主。修法：这类会话禁用独立文件通道，退回会话内文件族。
+     * 三层判据各钉一条：选路纯函数拒绝、Config 构造期拒绝、MainActivity 在拨号前就跳过。
+     */
+    @Test
+    fun unpinnedSessionNeverDialsTheFileChannel() {
+        assertNull("空 pin 会话（TlsUnpinned）必须被拒", pinnedFileChannelPin(null))
+        assertNull("空白 pin 同样拒绝", pinnedFileChannelPin("  "))
+        assertNull("格式非法的 pin 必须拒绝（不拿错 pin 去握手）", pinnedFileChannelPin("not-a-pin"))
+        assertEquals("合法 pin 归一化为小写 hex", "ab".repeat(32), pinnedFileChannelPin("AB".repeat(32)))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            FileChannelTransport.Config(host = "127.0.0.1", port = 1, token = TOKEN, pinHex = "")
+        }
+
+        val start = MainActivitySource.section(
+            "private fun startFileChannel(",
+            "private fun enterRealSession(",
+        )
+        val gate = start.indexOf("pinnedFileChannelPin(dial.pinHex)")
+        val dials = start.indexOf("FileChannelTransport(")
+        assertTrue("startFileChannel 必须先取可钉住的 pin", gate >= 0)
+        assertTrue("空 pin 时必须在构造/拨号 FileChannelTransport 之前就返回", dials > gate)
+        assertTrue("跳过时必须在文件面板上留下说明", start.contains("空 pin 会话不认证宿主"))
     }
 }

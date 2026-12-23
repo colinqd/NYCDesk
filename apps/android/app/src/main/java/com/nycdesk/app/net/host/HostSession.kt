@@ -3,6 +3,7 @@ package com.nycdesk.app.net.host
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.net.FrameReader
 import com.nycdesk.app.net.Framing
+import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
@@ -531,29 +532,26 @@ class HostSession(
         val audioId = root.str("audio_id").orEmpty()
         val isStart = root["kbps"] != null
         if (!isStart) {
-            wire.sendJson(
-                Json.obj(
-                    "state" to "Stopped",
-                    "audio_id" to audioId.ifBlank { "default" },
-                ),
+            wire.sendRawJson(
+                AudioMsg.state(AudioMsg.STATE_STOPPED, audioId = audioId.ifBlank { "default" }),
             )
             return
         }
         if (!config.allowMicrophone) {
-            wire.sendJson(
-                Json.obj(
-                    "state" to "Denied",
-                    "error_code" to "AUDIO_DENIED",
-                    "message" to HostTexts.MICROPHONE_DENIED,
+            wire.sendRawJson(
+                AudioMsg.state(
+                    AudioMsg.STATE_DENIED,
+                    errorCode = AudioMsg.ERROR_DENIED,
+                    message = HostTexts.MICROPHONE_DENIED,
                 ),
             )
             return
         }
-        wire.sendJson(
-            Json.obj(
-                "state" to "Error",
-                "error_code" to "CAPABILITY_UNSUPPORTED",
-                "message" to HostTexts.MICROPHONE_UNSUPPORTED,
+        wire.sendRawJson(
+            AudioMsg.state(
+                AudioMsg.STATE_ERROR,
+                errorCode = "CAPABILITY_UNSUPPORTED",
+                message = HostTexts.MICROPHONE_UNSUPPORTED,
             ),
         )
     }
@@ -673,6 +671,11 @@ class HostSession(
 
         fun sendJson(value: Any?) {
             send(Json.stringify(value).toByteArray(StandardCharsets.UTF_8))
+        }
+
+        /** 发一条**已经是 JSON 文本**的消息（协议层 builder 的产物，如 AudioMsg.state）。 */
+        fun sendRawJson(json: String) {
+            send(json.toByteArray(StandardCharsets.UTF_8))
         }
     }
 

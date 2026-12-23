@@ -112,6 +112,9 @@ class WireContractTest {
         },
         Producer("session.audio_start.json", "protocol/AudioMsg.kt::start") { AudioMsg.start() },
         Producer("session.audio_stop.json", "protocol/AudioMsg.kt::stop") { AudioMsg.stop("mic-1") },
+        Producer("session.audio_state.json", "protocol/AudioMsg.kt::state") {
+            AudioMsg.state(AudioMsg.STATE_DENIED, errorCode = AudioMsg.ERROR_DENIED)
+        },
         Producer("session.host_audio.json", "protocol/HostAudioMsg.kt::request") {
             HostAudioMsg.request(true, 1L)
         },
@@ -208,7 +211,6 @@ class WireContractTest {
         "session.camera_list.json" to "HostSession.kt:382 内联回包（被控端方向）；下一批抽 builder",
         "session.audio_list.json" to "HostSession.kt:388 内联回包（被控端方向）；下一批抽 builder",
         "session.camera_state.json" to "HostSession.kt:503/512/521 内联回包（被控端方向）；下一批抽 builder",
-        "session.audio_state.json" to "HostSession.kt:535+ 内联回包（被控端方向）；下一批抽 builder",
         "session.host_audio_state.json" to "HostSession.kt:553/571 内联回包（被控端方向）；下一批抽 builder",
         // 被控端 / 信令服务下发，Android 只解析。
         "session.config.json" to "被控端下发（host → client），Android 只解析",
