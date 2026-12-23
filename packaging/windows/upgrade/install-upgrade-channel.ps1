@@ -242,6 +242,8 @@ Write-Host "acl_ok dir=$Dir owner=$owner untrusted_write=0"
 
 $escapedApply = [System.Security.SecurityElement]::Escape($applyDest)
 $escapedTask = [System.Security.SecurityElement]::Escape($TaskName)
+# SYSTEM 任务不写 <LogonType>：本机 Task Scheduler XML 对 ServiceAccount 报
+# "incorrectly formatted or out of range"；旧任务（Export-ScheduledTask）同样省略该元素。
 $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -262,7 +264,6 @@ $xml = @"
   <Principals>
     <Principal id="Author">
       <UserId>S-1-5-18</UserId>
-      <LogonType>ServiceAccount</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
