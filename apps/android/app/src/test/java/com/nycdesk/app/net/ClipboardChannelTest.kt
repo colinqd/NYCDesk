@@ -17,30 +17,6 @@ import org.junit.Test
  */
 class ClipboardChannelTest {
 
-    private class FakeBackend : ClipboardBackend {
-        var seq = 0L
-        var formats: List<ClipboardMsg.Format> = listOf(ClipboardMsg.Format.TEXT)
-        var text = "hello"
-        var bytes = ByteArray(0)
-        var writes = 0
-
-        override fun sequence(): Long = seq
-        override fun describe(): LocalClipboard =
-            LocalClipboard(seq = seq, formats = formats, textBytes = text.toByteArray().size.toLong())
-
-        override fun read(format: ClipboardMsg.Format): ClipboardPayload? = when (format) {
-            ClipboardMsg.Format.TEXT -> ClipboardPayload(format, text = text)
-            ClipboardMsg.Format.PNG, ClipboardMsg.Format.DIB -> ClipboardPayload(format, bytes = bytes)
-            ClipboardMsg.Format.FILES -> null
-        }
-
-        override fun write(payload: ClipboardPayload): Boolean {
-            writes++
-            seq += 1
-            return true
-        }
-    }
-
     private class Sink {
         val sent = mutableListOf<String>()
         val assembled = mutableListOf<ClipboardMsg.Data>()
@@ -61,7 +37,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `第一次 poll 只建立基线，不推通知`() {
-        val backend = FakeBackend().apply { seq = 42 }
+        val backend = FakeClipboardBackend().apply { seq = 42 }
         val (channel, sink) = wire(backend)
         channel.poll(1000)
         assertTrue(sink.sent.isEmpty())
@@ -74,7 +50,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `节流窗口内不重复问序号`() {
-        val backend = FakeBackend().apply { seq = 1 }
+        val backend = FakeClipboardBackend().apply { seq = 1 }
         val (channel, sink) = wire(backend)
         channel.poll(1000)
         backend.seq = 2
@@ -86,7 +62,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `迟到的旧通知被丢弃`() {
-        val (channel, _) = wire(FakeBackend())
+        val (channel, _) = wire(FakeClipboardBackend())
         channel.onNotice(ClipboardMsg.Notice(seq = 5, formats = listOf(ClipboardMsg.Format.TEXT)))
         channel.onNotice(ClipboardMsg.Notice(seq = 3, formats = emptyList()))
         assertEquals(5L, channel.remoteNotice()!!.seq)
@@ -94,7 +70,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `seq 对不上回 CLIPBOARD_STALE，不给最新内容`() {
-        val backend = FakeBackend().apply { seq = 9 }
+        val backend = FakeClipboardBackend().apply { seq = 9 }
         val (channel, sink) = wire(backend)
         channel.onGet(ClipboardMsg.Get(seq = 3, format = ClipboardMsg.Format.TEXT))
         assertEquals(1, sink.sent.size)
@@ -105,7 +81,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `文本按块发完，最后一块 is_final`() {
-        val backend = FakeBackend().apply {
+        val backend = FakeClipboardBackend().apply {
             seq = 1
             text = "汉".repeat(ClipboardMsg.CHUNK_BYTES / 3 + 50)
         }
@@ -125,7 +101,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `拼装缺口丢掉整份并回一条失败`() {
-        val (channel, sink) = wire(FakeBackend())
+        val (channel, sink) = wire(FakeClipboardBackend())
         channel.onData(
             ClipboardMsg.Data(
                 seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 10,
@@ -144,7 +120,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `完整分块拼回一份内容`() {
-        val (channel, sink) = wire(FakeBackend())
+        val (channel, sink) = wire(FakeClipboardBackend())
         channel.onData(
             ClipboardMsg.Data(
                 seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 10,
@@ -164,7 +140,7 @@ class ClipboardChannelTest {
 
     @Test
     fun `写本机剪贴板之后不会把自己的内容推回对端`() {
-        val backend = FakeBackend().apply { seq = 1 }
+        val backend = FakeClipboardBackend().apply { seq = 1 }
         val (channel, sink) = wire(backend)
         channel.poll(1000) // 建立基线
         val applied = channel.applyLocal(
@@ -187,5 +163,100 @@ class ClipboardChannelTest {
         assertEquals(1, sink.sent.size)
         assertEquals("CLIPBOARD_UNAVAILABLE", ClipboardMsg.parseData(parse(sink.sent[0]))!!.errorCode)
         assertFalse(channel.applyLocal(ClipboardMsg.Data(1, ClipboardMsg.Format.TEXT, 0, 0, true)))
+    }
+
+    /**
+     * 「粘贴远端剪贴板」必须真的构造出一条 `clipboard_get`。
+     *
+     * 这条钉的是 2026-12-22 真机上的缺陷：`ClipboardChannel` 只有应答方向（`onGet`），
+     * 没有任何方法会**发**请求 —— 于是电脑改了剪贴板，手机能收到通知、能显示
+     * 「远端剪贴板：文本 22 字节」，却永远拿不到那 22 字节。
+     *
+     * 判据是 seq 与 format 都对：只断言"发了一条消息"会被"发了一条 seq=0 的请求"满足，
+     * 而对端对 seq=0 只会回 `CLIPBOARD_STALE` —— 用户看到的是"剪贴板坏了"。
+     */
+    @Test
+    fun `pasteRemote 真的构造出一条 clipboard_get，seq 与 format 都对`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onNotice(ClipboardMsg.Notice(seq = 7, formats = listOf(ClipboardMsg.Format.TEXT)))
+        assertTrue(channel.pasteRemote())
+        assertEquals(1, sink.sent.size)
+        val body = parse(sink.sent[0])
+        assertEquals(ClipboardMsg.CLIPBOARD_GET, ClipboardMsg.classify(body))
+        val get = ClipboardMsg.parseGet(body)!!
+        assertEquals("seq 必须是对端公告的那一版，不是 0", 7L, get.seq)
+        assertEquals(ClipboardMsg.Format.TEXT, get.format)
+    }
+
+    @Test
+    fun `没有远端公告时 pasteRemote 一条都不发`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        assertFalse(channel.pasteRemote())
+        assertTrue("没有公告就没有 seq，发出去只会换来 CLIPBOARD_STALE", sink.sent.isEmpty())
+    }
+
+    /**
+     * 挑格式的顺序是产品决定：文本优先，其次 PNG，再 DIB；一个都没有就不发。
+     *
+     * 为什么顺序重要：Windows 复制一段带图的富文本会同时公告 TEXT 和 DIB，而「粘贴」
+     * 只能挑一个。挑错了用户拿到的是图不是字，而界面上没有任何地方能解释这件事。
+     */
+    @Test
+    fun `pasteRemote 挑格式：文本优先，其次 PNG，再 DIB，一个都没有就不发`() {
+        val (channel, sink) = wire(FakeClipboardBackend())
+        channel.onNotice(
+            ClipboardMsg.Notice(
+                seq = 1, formats = listOf(ClipboardMsg.Format.DIB, ClipboardMsg.Format.TEXT),
+            ),
+        )
+        assertTrue(channel.pasteRemote())
+        assertEquals(ClipboardMsg.Format.TEXT, ClipboardMsg.parseGet(parse(sink.sent[0]))!!.format)
+
+        channel.onNotice(
+            ClipboardMsg.Notice(
+                seq = 2, formats = listOf(ClipboardMsg.Format.DIB, ClipboardMsg.Format.PNG),
+            ),
+        )
+        assertTrue(channel.pasteRemote())
+        assertEquals(ClipboardMsg.Format.PNG, ClipboardMsg.parseGet(parse(sink.sent[1]))!!.format)
+
+        channel.onNotice(ClipboardMsg.Notice(seq = 3, formats = listOf(ClipboardMsg.Format.DIB)))
+        assertTrue(channel.pasteRemote())
+        assertEquals(ClipboardMsg.Format.DIB, ClipboardMsg.parseGet(parse(sink.sent[2]))!!.format)
+
+        // 只有 FILES（Android 上如实不支持）：不发 —— 让界面说"远端剪贴板里没有可粘贴的内容"，
+        // 比让对端回一条错误码再翻译成人话少一跳。
+        channel.onNotice(ClipboardMsg.Notice(seq = 4, formats = listOf(ClipboardMsg.Format.FILES)))
+        assertFalse(channel.pasteRemote())
+        assertEquals(3, sink.sent.size)
+    }
+
+    /**
+     * 拼好的内容必须能真的写进本机剪贴板，且字节数与 `total` 一致。
+     *
+     * 这条补的是另一半：`onData` 只负责拼装，`applyLocal` 才是"写进剪贴板"。
+     * 2026-12-22 之前 `MainActivity` 的 `onAssembled` 只画状态行、不调 `applyLocal` ——
+     * 内容就算到了，用户也粘贴不出来，而界面上看起来一切正常。
+     */
+    @Test
+    fun `拼好的内容写进本机剪贴板，字节数与 total 一致`() {
+        val backend = FakeClipboardBackend().apply { seq = 1 }
+        val (channel, sink) = wire(backend)
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 0, total = 10,
+                isFinal = false, text = "hello",
+            ),
+        )
+        channel.onData(
+            ClipboardMsg.Data(
+                seq = 1, format = ClipboardMsg.Format.TEXT, offset = 5, total = 10,
+                isFinal = true, text = "world",
+            ),
+        )
+        val assembled = sink.assembled.single()
+        assertEquals(10L, assembled.total)
+        assertTrue("拼好的内容必须写得进本机剪贴板", channel.applyLocal(assembled))
+        assertEquals(1, backend.writes)
     }
 }

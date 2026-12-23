@@ -62,4 +62,32 @@ class ControlPageTextTest {
         assertNotEquals("开", ControlPageText.FILE_ACTION_LABEL)
         assertNotEquals("关", ControlPageText.FILE_ACTION_LABEL)
     }
+
+    /**
+     * 「文件」那一行必须有**第二个**动作：打开文件面板。
+     *
+     * 这条钉的是 2026-12-22 真机上的缺陷：文件面板承载着「文件通道走的是独立连接还是会话
+     * 通道」和「远端剪贴板：文本 N 字节」两行状态，而它在底栏没有槽位、控制页的「打开」
+     * 又只进全屏文件管理页 —— 于是那两行字用户一次也看不到。
+     *
+     * 判据是**两个标签不同**：只断言"有个按钮"会被"把「打开」改个名"满足，而那样
+     * 文件管理页就再也进不去了。
+     */
+    @Test
+    fun `文件那一行有第二个动作：面板，且与打开不是同一个词`() {
+        assertEquals("面板", ControlPageText.FILE_PANEL_LABEL)
+        assertNotEquals(
+            "两个按钮写同一个词，用户分不清哪个进哪",
+            ControlPageText.FILE_ACTION_LABEL,
+            ControlPageText.FILE_PANEL_LABEL,
+        )
+        assertTrue(
+            "读屏文案要说清它和「打开」不是同一个地方，实际：${ControlPageText.filePanelDescription()}",
+            ControlPageText.filePanelDescription().contains("面板"),
+        )
+        assertNotEquals(
+            ControlPageText.fileActionDescription(),
+            ControlPageText.filePanelDescription(),
+        )
+    }
 }

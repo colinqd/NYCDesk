@@ -99,7 +99,7 @@ class FilePaneChannelNoteTest {
     @Test
     fun statusWrittenBeforeThePanelExistsIsPaintedWhenThePanelIsBuilt() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val pane = FilePaneController(newHost(context), context, onOpenManager = { })
+        val pane = FilePaneController(newHost(context), context, onOpenManager = { }, onPasteRemote = { })
 
         // 面板还不存在 —— 这一步以前是静默丢弃。
         pane.renderFileChannel(CONNECTED)
@@ -115,7 +115,7 @@ class FilePaneChannelNoteTest {
     @Test
     fun statusWrittenAfterThePanelExistsIsVisibleImmediately() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val pane = FilePaneController(newHost(context), context, onOpenManager = { })
+        val pane = FilePaneController(newHost(context), context, onOpenManager = { }, onPasteRemote = { })
         val sheet = pane.buildSheet()
 
         pane.renderFileChannel(FALLBACK)
@@ -129,7 +129,7 @@ class FilePaneChannelNoteTest {
     @Test
     fun emptyStatusHidesTheLine() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val pane = FilePaneController(newHost(context), context, onOpenManager = { })
+        val pane = FilePaneController(newHost(context), context, onOpenManager = { }, onPasteRemote = { })
         val sheet = pane.buildSheet()
 
         pane.renderFileChannel(CONNECTED)

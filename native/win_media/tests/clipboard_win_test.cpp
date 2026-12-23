@@ -142,6 +142,13 @@ int main() {
   EXPECT(has_text);
   EXPECT(description.seq != 0);
 
+  // 2b) text_bytes 必须是**真实** UTF-8 字节数，不是上界估计。
+  //     2026-12-23 真机：22 字节的 ASCII 文本在主控端面板上显示成「文本 66 字节」——
+  //     改前这里是 `UTF-16 长度 × 3`，对中文恰好对、对 ASCII 报三倍。这个数字是给用户
+  //     看的（「远端剪贴板：文本 N 字节」），估上界等于说谎。
+  //     marker 里既有 ASCII 也有中文，所以"× 3"和"真实字节数"在这里必然不同。
+  EXPECT(description.text_bytes == static_cast<std::uint32_t>(marker.size()));
+
   // 3) 写一次序号必须前进。
   const std::uint32_t before = backend->SequenceNumber();
   ClipboardPayload second{};

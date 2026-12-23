@@ -71,6 +71,17 @@ class FilePaneController(
     private val context: Context,
     /** 「文件管理…」按钮：全屏页由 Activity 那一层打开（它管页面 z 序与返回键）。 */
     private val onOpenManager: () -> Unit,
+    /**
+     * 「粘贴远端剪贴板」：剪贴板状态行就画在这块面板里，而「看见有内容」和「把它拿过来」
+     * 必须是同一个地方的两个动作 —— 分开就会出现「面板说有 22 字节，但没有任何按钮能拿到它」
+     * （2026-12-22 真机就是这个状态）。
+     *
+     * 为什么是构造参数而不是 [FilePaneHost] 的方法：接口已经 10 个函数，detekt 的
+     * `TooManyFunctions` 阈值就是 11 —— 加进去要么抬基线（不许），要么把别的函数挤出去。
+     * 而它和 [onOpenManager] 是同一类东西（"面板上的按钮要 Activity 去做一件事"），
+     * 放一起才对。
+     */
+    private val onPasteRemote: () -> Unit,
 ) {
     /** 文件面板本体（会话页里那块浮层）；null = 还没建。 */
     var panel: LinearLayout? = null
@@ -171,31 +182,39 @@ class FilePaneController(
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(12), host.dp(4), host.dp(12), host.dp(12))
         }
-        val pick = host.barButton("发送文件…") { pickForSend() }.apply {
-            contentDescription = "发送文件：打开系统文件选择器"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
-            )
-        }
-        body.addView(pick)
+        // 面板里那种「占满一行、触摸高度固定」的按钮。四个按钮的 layoutParams 是同一段
+        // 4 行代码，抄四遍之后 dup 门禁的余量被吃掉一截（2026-12-22 实测 headroom 191 → 142）。
+        // 按钮的样子是一处决定，不该有第二份 —— 所以是局部函数，不是成员（成员会顶到
+        // detekt 的 TooManyFunctions 阈值）。
+        fun fullWidthButton(label: String, description: String, onClick: () -> Unit): TextView =
+            host.barButton(label, onClick).apply {
+                contentDescription = description
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
+                )
+            }
+        body.addView(
+            fullWidthButton("发送文件…", "发送文件：打开系统文件选择器") { pickForSend() },
+        )
         // 「从对侧接收」：远端那一侧要选哪个文件，只能在文件管理页里选（那里有远端的
         // 目录树）。所以这个入口就是"带着意图打开文件管理"，而不是另起一套选择器 ——
         // 两套选择器迟早对同一份远端列表给出不同的答案。
         body.addView(
-            host.barButton("从对侧接收…") { onOpenManager() }.apply {
-                contentDescription = "从对侧接收：打开文件管理，选远端文件下载"
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
-                )
+            fullWidthButton("从对侧接收…", "从对侧接收：打开文件管理，选远端文件下载") {
+                onOpenManager()
             },
         )
         body.addView(
-            host.barButton("文件管理…") { onOpenManager() }.apply {
-                contentDescription = "打开文件管理：本机与被控端"
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, host.dp(UiPalette.TOUCH_DP),
-                )
-            },
+            fullWidthButton("文件管理…", "打开文件管理：本机与被控端") { onOpenManager() },
+        )
+        // 「粘贴远端剪贴板」：状态行就在下面几行，看见有内容就得能把它拿过来。
+        // 没有远端内容时按钮照样在（点了会说"远端剪贴板里没有可粘贴的内容"）—— 隐藏它
+        // 会让用户以为这个功能不存在，而"为什么点了没反应"比"这里没有东西"更难解释。
+        body.addView(
+            fullWidthButton(
+                "粘贴远端剪贴板",
+                "粘贴远端剪贴板：把被控端剪贴板的内容拉到本机",
+            ) { onPasteRemote() },
         )
         emptyHint = TextView(context).apply {
             text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
