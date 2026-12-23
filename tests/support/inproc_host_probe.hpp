@@ -58,15 +58,7 @@ class InProcessHost {
       }
     });
 
-    transport::Endpoint endpoint{};
-    std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
-    endpoint.port = port;
-    transport::Socket* raw = nullptr;
-    if (!IsOk(DialWithRetry(endpoint, 10000, &raw))) {
-      std::fprintf(stderr, "inproc_host: 连不上宿主 127.0.0.1:%u\n", port);
-      return false;
-    }
-    channel_ = MakeOpenChannel(std::unique_ptr<transport::Socket>(raw), clock_);
+    channel_ = DialLoopbackChannel(port, clock_);
     if (channel_ == nullptr) {
       std::fprintf(stderr, "inproc_host: 通道没有进入 Open\n");
       return false;

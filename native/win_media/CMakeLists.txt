@@ -892,6 +892,14 @@ target_include_directories(wheel_axis_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(wheel_axis_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 add_test(NAME wheel_axis COMMAND wheel_axis_test)
 
+# MF 错误码映射与 DIB 头约定（NYCD-351 N-17）：纯机械判据，不碰设备。
+# FromHr 把 MF 错误码合流到公共 8 个状态（上层据此决定重试还是换档）；TopDownBgraInfo
+# 的负高度是「行 0 是屏幕最上面」的唯一约定 —— 两处都没有别的用例盯着。
+add_executable(mf_common_test ${NYCDESK_ROOT}/tests/native/mf_common_test.cpp)
+target_include_directories(mf_common_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(mf_common_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+add_test(NAME mf_common COMMAND mf_common_test)
+
 # 顶层异常取证（NYCD-136）：必须真的崩一次才能证明「崩了会自己说话」。
 # 与 wheel_axis 放在一起的理由相同：它验的是**只有跑起来才成立**的一类契约
 # （崩溃行 + 原始退出码 + 转储），进程内怎么写都证明不了。

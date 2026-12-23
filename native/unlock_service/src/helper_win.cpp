@@ -24,6 +24,7 @@
 #include "win_detail.hpp"
 
 #include "nycdesk/unlock/bounded_call.hpp"
+#include "nycdesk/unlock/box_region.hpp"
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/credential_stage.hpp"
 #include "nycdesk/unlock/lock_share_reader_win.hpp"
@@ -514,40 +515,8 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
   return true;
 }
 
-// 口令框区域的像素判据：DirectUI 自绘的框对某条注入通道可能完全不响应，而「没响应」与
-// 「响应了但口令错」在日志里长得一样。打字前后各采一帧、只比口令框那一块 —— 变了才算
-// 字符真的进去了。阈值取 150 像素：光标闪烁一次约 2×16=32 像素，一个圆点约 30 像素，
-// 口令通常 6 个字符以上，所以「只有光标在闪」不会被判成「字符进去了」。
-bool BoxRegionChanged(const std::vector<std::uint32_t>& before,
-                      const std::vector<std::uint32_t>& after, const RECT& box,
-                      std::uint32_t width, std::uint32_t height, int* changed_pixels) {
-  if (changed_pixels != nullptr) {
-    *changed_pixels = 0;
-  }
-  if (before.size() != after.size() || width == 0 || height == 0) {
-    return false;
-  }
-  const LONG left = box.left < 0 ? 0 : box.left;
-  const LONG top = box.top < 0 ? 0 : box.top;
-  const LONG right = box.right > static_cast<LONG>(width) ? static_cast<LONG>(width) : box.right;
-  const LONG bottom = box.bottom > static_cast<LONG>(height) ? static_cast<LONG>(height) : box.bottom;
-  if (right <= left || bottom <= top) {
-    return false;
-  }
-  int changed = 0;
-  for (LONG y = top; y < bottom; ++y) {
-    const std::size_t row = static_cast<std::size_t>(y) * width;
-    for (LONG x = left; x < right; ++x) {
-      if (before[row + static_cast<std::size_t>(x)] != after[row + static_cast<std::size_t>(x)]) {
-        ++changed;
-      }
-    }
-  }
-  if (changed_pixels != nullptr) {
-    *changed_pixels = changed;
-  }
-  return changed >= 150;
-}
+// 口令框区域的像素判据：实现见 nycdesk/unlock/box_region.hpp（纯逻辑，MinGW 单测直接钉住）。
+// 这里只做 RECT → PixelBox 的搬运，不再保留第二份判据。
 
 // 桌面核对：注入线程挂在哪张桌面、当前输入桌面是哪张、凭据窗口在哪张。
 //
@@ -774,7 +743,9 @@ struct BoxProbe {
     if (!ready || !CaptureSecureDesktopFrame(&after, &after_w, &after_h, nullptr)) {
       return false;
     }
-    return BoxRegionChanged(baseline, after, box, width, height, changed);
+    return BoxRegionChanged(baseline, after,
+                            PixelBox{box.left, box.top, box.right, box.bottom}, width, height,
+                            changed);
   }
 };
 
