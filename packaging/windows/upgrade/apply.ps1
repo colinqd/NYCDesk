@@ -44,17 +44,12 @@ function Test-TrustedLeaf([string]$path) {
 }
 
 if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { exit 0 }
-if (Test-Reparse $Dir) {
-    Log "rejected dir_reparse=1"
-    exit 1
-}
+if (Test-Reparse $Dir) { exit 1 }
 $dirOwner = Get-OwnerSid $Dir
-if ($trustedOwnerSids -notcontains $dirOwner) {
-    Log "rejected dir_owner=$dirOwner"
-    exit 1
-}
-if ((Test-Path -LiteralPath $log) -and (Test-Reparse $log)) {
-    exit 1
+if ($trustedOwnerSids -notcontains $dirOwner) { exit 1 }
+if (Test-Path -LiteralPath $log) {
+    if (Test-Reparse $log) { exit 1 }
+    if ($trustedOwnerSids -notcontains (Get-OwnerSid $log)) { exit 1 }
 }
 
 if (-not (Test-Path -LiteralPath $staged)) { exit 0 }

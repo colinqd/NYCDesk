@@ -182,10 +182,10 @@ foreach ($child in $children) {
         exit 2
     }
     $name = $child.Name.ToLowerInvariant()
-    if ($name -eq 'nycdesk_unlock_service.exe' -or $name -eq 'nycdesk_unlock_ctl.exe') {
+    if ($name -eq 'nycdesk_unlock_service.exe' -or $name -eq 'nycdesk_unlock_ctl.exe' -or $name -eq 'apply.log') {
         $childOwner = Get-OwnerSid $child.FullName
         if ($trustedOwnerSids -notcontains $childOwner) {
-            Write-Host "removing untrusted staged file: $($child.FullName) owner=$childOwner"
+            Write-Host "removing untrusted file: $($child.FullName) owner=$childOwner"
             Remove-Item -LiteralPath $child.FullName -Force
         }
     }

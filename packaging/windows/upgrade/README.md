@@ -19,8 +19,9 @@ BUILTIN\Users:(OI)(CI)(RX)
 ```
 
 即只有 SYSTEM / Administrators 能写，普通用户只读+执行；没有 `CREATOR OWNER`。
-`apply.ps1` 另外做纵深防御：目录属主必须是 SYSTEM/Administrators，暂存文件必须是
-普通文件（拒绝重解析点）且属主是 SYSTEM/Administrators；不满足就记 `rejected ...` 并退出。
+`apply.ps1` 另外做纵深防御：目录/日志属主必须是 SYSTEM/Administrators 且不是重解析点
+（不满足直接退出，不往不可信目录写日志）；暂存文件必须是普通文件（拒绝重解析点）且属主是
+SYSTEM/Administrators，不满足就记 `rejected ...` 并退出。
 
 ## 取舍：为什么部署改成需要管理员（UAC）
 
