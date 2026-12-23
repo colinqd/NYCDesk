@@ -78,7 +78,9 @@
 
 ## PR
 
-待开（`pr_create` base `main`）。
+- PR: [colinqd/nycdesk#145](https://github.com/colinqd/NYCDesk/pull/145)（base `main`，head `41dbb1e5dd93387fbe2f1e97c63878e77eaa1322`）
+- 标题：`fix(transport): honor SendSome partial-accept contract to stop UDP TLS record MAC failures (NYCD-331)`
+- CI：已触发，等待结果；Linux 侧 `tls_openssl.cpp` 依赖 CI 验证。
 
 ## Needs
 
