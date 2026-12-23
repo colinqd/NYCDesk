@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 class ServerControllerTest {
 
@@ -189,6 +190,90 @@ class ServerControllerTest {
         assertEquals(StartOutcome.Started, controller.start(launch()))
         assertEquals(6, runner.started.size)
         assertTrue(controller.state is ServerState.Running)
+    }
+
+    /**
+     * F-05：启动卡在等待就绪行时用户点了停止。
+     *
+     * 旧实现里 `stop()` 只清 running/monitors，启动线程的 `awaitReady` 到点后把状态覆盖成
+     * `Failed("…既没就绪也不在了")`，界面显示成「已停止（…超时）」；如果停止落在两步之间，
+     * 启动线程还会继续拉起下一步，留下占端口的孤儿进程。
+     */
+    @Test
+    fun `启动等待就绪时停止会取消启动并收掉已起进程`() {
+        val runner = FakeRunner { /* 什么都不打印：awaitReady 会一直等到超时 */ }
+        val controller = controller(runner, timeoutMs = 5_000)
+        val outcome = AtomicReference<StartOutcome?>(null)
+        val starter = Thread({ outcome.set(controller.start(launch())) }, "slow-start").apply { start() }
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline && controller.state !is ServerState.Starting) {
+            Thread.sleep(10)
+        }
+        assertTrue("启动必须进入 Starting，实际：${controller.state}", controller.state is ServerState.Starting)
+        Thread.sleep(100)
+
+        val startedAt = System.currentTimeMillis()
+        controller.stop()
+        val stopElapsed = System.currentTimeMillis() - startedAt
+        starter.join(2_000)
+
+        assertFalse("stop 必须让启动线程退出", starter.isAlive)
+        assertTrue("stop 不该等满 5s 就绪超时，实际 ${stopElapsed}ms", stopElapsed < 2_000)
+        assertEquals(StartOutcome.Cancelled, outcome.get())
+        assertEquals("取消后状态必须是 Stopped，不是 Failed", ServerState.Stopped, controller.state)
+        assertEquals("停止之后不许再拉起下一步", 1, runner.started.size)
+        assertTrue("已起的进程必须被收掉", runner.started.none { it.isAlive() })
+        assertFalse("取消不是失败：日志里不许出现失败行", log.asText().contains("失败："))
+    }
+
+    @Test
+    fun `停止落在两步之间不会在停止后继续拉起下一步`() {
+        val runner = FakeRunner { process ->
+            if (process.name == "signaling") FakeRunner.readyLine("signaling")?.let(process::emit)
+        }
+        val controller = controller(runner, timeoutMs = 5_000)
+        val outcome = AtomicReference<StartOutcome?>(null)
+        val starter = Thread({ outcome.set(controller.start(launch())) }, "slow-start").apply { start() }
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline && controller.state != ServerState.Starting("relay")) {
+            Thread.sleep(10)
+        }
+        assertEquals(ServerState.Starting("relay"), controller.state)
+        Thread.sleep(100)
+
+        controller.stop()
+        starter.join(2_000)
+
+        assertFalse(starter.isAlive)
+        assertEquals(StartOutcome.Cancelled, outcome.get())
+        assertEquals(ServerState.Stopped, controller.state)
+        assertEquals("停止之后不许再拉起 muxd", listOf("signaling", "relay"), runner.started.map { it.name })
+        assertTrue(runner.started.none { it.isAlive() })
+    }
+
+    @Test
+    fun `启动被取消后立刻再启动能正常起来`() {
+        var slow = true
+        val runner = FakeRunner { process ->
+            if (!slow || process.name == "signaling") {
+                FakeRunner.readyLine(process.name)?.let(process::emit)
+            }
+        }
+        val controller = controller(runner, timeoutMs = 5_000)
+        val first = AtomicReference<StartOutcome?>(null)
+        val starter = Thread({ first.set(controller.start(launch())) }, "slow-start").apply { start() }
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline && controller.state != ServerState.Starting("relay")) {
+            Thread.sleep(10)
+        }
+        controller.stop()
+        starter.join(2_000)
+        assertEquals(StartOutcome.Cancelled, first.get())
+
+        slow = false
+        assertEquals(StartOutcome.Started, controller.start(launch()))
+        assertEquals(ServerState.Running, controller.state)
+        assertEquals("第一套 2 件 + 第二套 3 件", 5, runner.started.size)
     }
 
     @Test

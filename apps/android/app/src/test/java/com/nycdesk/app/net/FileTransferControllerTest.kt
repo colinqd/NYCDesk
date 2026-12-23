@@ -12,6 +12,8 @@ import org.junit.Test
 import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -310,6 +312,106 @@ class FileTransferControllerTest {
         controller.onFileInbound(FileInbound.Done(id, bytes.size.toLong(), sha, true))
         waitUntil("$name 落到 DONE 行") {
             controller.snapshot().rows.any { it.id == id && it.stage == TransferStage.DONE }
+        }
+    }
+
+    /**
+     * NYCD-360 根因：发送中收到信用更新会 `wake()` 推进线程，旧实现用 `Thread.interrupt()`，
+     * 而 `ContentFileSource.read` 走的是可中断的 `FileChannel` —— 被 interrupt 会抛
+     * `ClosedByInterruptException` **并关闭 fd**，真机上表现为传到大半突然 SourceBroken。
+     *
+     * 判据是「读盘期间来一条 accept，读盘线程不许被中断」+ 反向证据「发送继续推进」。
+     */
+    @Test
+    fun `发送中收到信用更新不会打断正在读源文件的线程`() {
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport)
+        controller.start()
+        try {
+            val inRead = CountDownLatch(1)
+            val releaseRead = CountDownLatch(1)
+            val interrupted = AtomicBoolean(false)
+            var blockReads = false
+            val source = object : FileSource {
+                override val name = "big.bin"
+                override val size = 4L * 1024 * 1024
+                override fun read(offset: Long, want: Int): ByteArray {
+                    if (blockReads && offset == 0L) {
+                        inRead.countDown()
+                        try {
+                            releaseRead.await(2, TimeUnit.SECONDS)
+                        } catch (_: InterruptedException) {
+                            interrupted.set(true)
+                            Thread.currentThread().interrupt()
+                            throw java.io.IOException("interrupted while reading")
+                        }
+                    }
+                    val n = minOf(want.toLong(), size - offset).toInt()
+                    return ByteArray(n)
+                }
+                override fun close() = Unit
+            }
+            assertTrue(controller.send(source))
+            waitUntil("offer 发出去") { transport.control.any { it.contains("\"direction\"") } }
+            val id = (Json.parse(transport.control.first { it.contains("\"direction\"") }) as Map<*, *>)
+                .str("transfer_id")!!
+            blockReads = true
+            controller.onFileInbound(FileInbound.Accept(id, 0, 64L * 1024))
+            assertTrue("worker 必须进入读源文件", inRead.await(2, TimeUnit.SECONDS))
+            // 读盘期间来一条信用更新（真实场景：对端每半个窗口回一条 accept）。
+            controller.onFileInbound(FileInbound.Accept(id, 0, 128L * 1024))
+            Thread.sleep(100)
+            releaseRead.countDown()
+            waitUntil("发送继续推进") {
+                controller.snapshot().rows.any { it.sentBytes > 0 }
+            }
+            assertFalse("信用更新不许打断正在读盘的 worker", interrupted.get())
+            assertFalse(
+                "源文件不许因为信用更新被判 SourceBroken",
+                controller.snapshot().rows.any { it.stage == TransferStage.FAILED },
+            )
+        } finally {
+            controller.stop()
+        }
+    }
+
+    /**
+     * NYCD-360：源文件中途读失败时，控制器必须把 `file_cancel` 发出去并留下失败行。
+     *
+     * 旧实现 `FileSender.sendChunk` 的 SourceBroken 分支直接 `fail()` 不发 cancel，
+     * 宿主接收器一直挂 Active，直到整条连接断开才 `abandoned`。
+     */
+    @Test
+    fun `源文件中途读失败时发 file_cancel 并留下失败行`() {
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport)
+        controller.start()
+        try {
+            var reads = 0
+            val source = object : FileSource {
+                override val name = "gone.bin"
+                override val size = 1024L * 1024L
+                override fun read(offset: Long, want: Int): ByteArray {
+                    reads++
+                    // 第 1 次是算整文件 sha256；第 2 次开始是发送块 —— 模拟 fd 被关掉。
+                    if (reads >= 2) throw java.io.IOException("Bad file descriptor")
+                    return ByteArray(want)
+                }
+                override fun close() = Unit
+            }
+            assertTrue(controller.send(source))
+            waitUntil("offer 发出去") { transport.control.any { it.contains("\"direction\"") } }
+            val id = (Json.parse(transport.control.first { it.contains("\"direction\"") }) as Map<*, *>)
+                .str("transfer_id")!!
+            controller.onFileInbound(FileInbound.Accept(id, 0, 1024L * 1024L))
+            waitUntil("失败行出现") {
+                controller.snapshot().rows.any { it.stage == TransferStage.FAILED }
+            }
+            val cancel = transport.control.map { Json.parse(it) as Map<*, *> }.last()
+            assertEquals(id, cancel.str("transfer_id"))
+            assertTrue("必须给对端 file_cancel：${transport.control.last()}", cancel.containsKey("reason"))
+        } finally {
+            controller.stop()
         }
     }
 

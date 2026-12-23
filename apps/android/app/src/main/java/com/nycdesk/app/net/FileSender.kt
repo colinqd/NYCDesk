@@ -286,18 +286,18 @@ class FileSender(
     /** 读一块、编码、交给大宗通道；返回真正入队的字节数（0 = 发送口满，下一拍重读同一块）。 */
     private fun sendChunk(want: Int): Int {
         val src = source ?: run {
-            fail(FileSendFailure.SourceBroken("源文件已关闭"))
+            failWithCancel(FileSendFailure.SourceBroken("源文件已关闭"))
             return 0
         }
         val data = try {
             src.read(nextOffset, want)
         } catch (e: IOException) {
-            fail(FileSendFailure.SourceBroken(e.message ?: e.javaClass.simpleName))
+            failWithCancel(FileSendFailure.SourceBroken(e.message ?: e.javaClass.simpleName))
             return 0
         }
         if (data.isEmpty()) {
             // 读不到字节而偏移还没到末尾 = 文件在传输中被截短。补零会把一份坏文件送成"成功"。
-            fail(FileSendFailure.SourceBroken("读取返回 0 字节 @$nextOffset"))
+            failWithCancel(FileSendFailure.SourceBroken("读取返回 0 字节 @$nextOffset"))
             return 0
         }
         val body = FileMsg.chunk(transferId, nextOffset, data)

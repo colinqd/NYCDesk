@@ -22,6 +22,14 @@ class FakeClipboardBackend : ClipboardBackend {
     var text = "hello"
     var bytes = ByteArray(0)
     var writes = 0
+    var closed = false
+
+    /**
+     * true = 模拟真实 Android：`setPrimaryClip` 的监听回调在主线程**异步**投递，
+     * `write()` 返回时序号还没前进，要等 [deliverPrimaryClipChanged] 才前进。
+     */
+    var asyncWrite = false
+    private var pendingSeq = 0L
 
     override fun sequence(): Long = seq
 
@@ -36,7 +44,16 @@ class FakeClipboardBackend : ClipboardBackend {
 
     override fun write(payload: ClipboardPayload): Boolean {
         writes++
-        seq += 1
+        if (asyncWrite) pendingSeq = seq + 1 else seq += 1
         return true
+    }
+
+    /** 模拟系统异步投递 `OnPrimaryClipChangedListener`：把 write 欠下的那次序号前进补上。 */
+    fun deliverPrimaryClipChanged() {
+        if (pendingSeq > seq) seq = pendingSeq
+    }
+
+    override fun close() {
+        closed = true
     }
 }

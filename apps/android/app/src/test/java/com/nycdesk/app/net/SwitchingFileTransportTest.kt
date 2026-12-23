@@ -74,4 +74,28 @@ class SwitchingFileTransportTest {
         // 退回之后**不再**往文件通道写：那条连接已经断了，写进去只会静默丢帧。
         assertEquals(0, channel.bulks)
     }
+
+    @Test
+    fun `旧文件通道晚些断开不会把新通道打回会话`() {
+        val session = FakeTransport("session")
+        val old = FakeTransport("old")
+        val fresh = FakeTransport("fresh")
+        val switching = SwitchingFileTransport(session)
+        switching.useFileChannel(old)
+        switching.useFileChannel(fresh)
+
+        // 旧通道的 onClosed 晚到：它已经不在 active 上了，回退必须被忽略。
+        switching.fallBackToSession(old)
+
+        assertTrue("新通道必须仍然是 active", switching.onFileChannel)
+        assertTrue(switching.sendBulk("{}"))
+        assertEquals(1, fresh.bulks)
+        assertEquals(0, session.bulks)
+
+        // 反向证据：当前通道自己断开时仍然要退回会话通道。
+        switching.fallBackToSession(fresh)
+        assertFalse(switching.onFileChannel)
+        assertTrue(switching.sendBulk("{}"))
+        assertEquals(1, session.bulks)
+    }
 }
