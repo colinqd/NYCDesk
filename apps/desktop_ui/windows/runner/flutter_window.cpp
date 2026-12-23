@@ -64,8 +64,9 @@ bool FlutterWindow::OnCreate() {
                   " stage=" + nycdesk::RendererStageName(renderer_stage_));
   }
   if (renderer_stage_ == nycdesk::RendererStage::kSoftwareRenderer) {
-    // 排障覆盖也走重启：软件渲染开关在引擎创建那一刻才被读走，同进程里设了等于没设
-    // （这一级原本就是这么坏的）。被降级拉起来的那个进程才真正设开关，否则会无限重启。
+    // 排障覆盖也走重启：这一级的产品路径就是换进程（见 RequiresProcessRelaunch），覆盖要是
+    // 原地设开关，验的就不是用户会走的那条路。被降级拉起来的那个进程才真正设开关，
+    // 否则会无限重启。
     if (!IsRelaunchedProcess() && RelaunchWithSoftwareRenderer()) {
       ::ExitProcess(0);
     }
@@ -273,7 +274,7 @@ void FlutterWindow::OnHealthTimer() {
     case nycdesk::RendererStage::kSoftwareRenderer:
       // 软件渲染开关在引擎创建那一刻就被读走，所以这一级必须换引擎；而换引擎只能换进程
       // （见 RequiresProcessRelaunch 的注释：同进程换引擎会让托盘通道消失、main() 跑两遍）。
-      if (RelaunchWithSoftwareRenderer()) {
+      if (nycdesk::RequiresProcessRelaunch(next) && RelaunchWithSoftwareRenderer()) {
         // 旧进程的引擎不能在这里拆：Dart 还在跑，`main()` 返回后拆引擎会在
         // flutter_windows.dll 里 0xc0000005（2026-12-23 实测 3 次降级里 2 次崩）。
         // 降级是「换一个进程」，旧进程没有需要善后的状态——单实例锁、宿主、托盘图标都随
