@@ -178,5 +178,9 @@ bool ValidateSignalingArguments(std::string_view host, std::uint16_t port, std::
   return true;
 }
 
+bool AdvisoryConnectMayContinue(bool advisory_connect, bool identity_changed) {
+  return advisory_connect && !identity_changed;
+}
+
 }  // namespace signaling
 }  // namespace nycdesk

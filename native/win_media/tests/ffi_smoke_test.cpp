@@ -912,6 +912,39 @@ int main() {
     }
   }
 
+  // 1c-2) 被控端监听必须能被 disconnect 收走（NYCD-351 N-02）。
+  //
+  // 旧实现没给 HostConfig.stop_requested 接线：disconnect 只置 cancel_requested，
+  // RunHost 仍阻塞在 accept，session_finished 永远不置位 → 再 listen 恒
+  // ALREADY_RUNNING，destroy 只能等 16s 后 detach 线程。这里钉住
+  // 「listen → disconnect → 很快能再次 listen」。
+  {
+    NycdeskInstance* host = nycdesk_create();
+    CHECK(host != nullptr);
+    if (host != nullptr) {
+      const int32_t listen_first = nycdesk_listen_auth(host, "127.0.0.1", 0, 0, "123456", 0);
+      CHECK(listen_first == NYCDESK_OK);
+      CHECK(nycdesk_session_running(host) == 1);
+      const ULONGLONG listen_started = ::GetTickCount64();
+      nycdesk_disconnect(host);
+      int32_t listen_second = NYCDESK_ERR_ALREADY_RUNNING;
+      for (int i = 0; i < 150; ++i) {
+        listen_second = nycdesk_listen_auth(host, "127.0.0.1", 0, 0, "123456", 0);
+        if (listen_second == NYCDESK_OK) {
+          break;
+        }
+        ::Sleep(20);
+      }
+      const ULONGLONG listen_elapsed_ms = ::GetTickCount64() - listen_started;
+      std::printf("listen_disconnect second=%d elapsed_ms=%llu\n", listen_second,
+                  static_cast<unsigned long long>(listen_elapsed_ms));
+      CHECK(listen_second == NYCDESK_OK);
+      CHECK(listen_elapsed_ms < 3000);
+      nycdesk_disconnect(host);
+      nycdesk_destroy(host);
+    }
+  }
+
   // 1d) 重复拨号不许自锁（SetError 在持锁临界区里重入）。
   //
   // 原来两个「会话线程已在运行」的分支在**持有 state->mutex** 的临界区里调 SetError()，

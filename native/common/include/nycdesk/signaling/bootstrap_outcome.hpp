@@ -67,6 +67,13 @@ const char* SignalingFailureText(SignalingFailure failure) noexcept;
 bool ValidateSignalingArguments(std::string_view host, std::uint16_t port, std::string_view pair_code,
                                 std::string_view server_pin_sha256_hex, SignalingFailure* why);
 
+// connect 被拒后是否允许按 advisory 继续直连。
+//
+// 身份类拒绝（AUTH_FAILED / IDENTITY_CHANGED）必须短路：advisory 的语义只是
+// 「connect 只是这次选了哪台的登记，失败不挡直连」，不能把「服务端拒绝了你的身份」
+// 洗成成功继续连（CREW：安全错误不许被重试/降级路径洗掉）。
+bool AdvisoryConnectMayContinue(bool advisory_connect, bool identity_changed);
+
 }  // namespace signaling
 }  // namespace nycdesk
 

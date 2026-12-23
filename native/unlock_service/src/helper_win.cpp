@@ -23,6 +23,7 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/bounded_call.hpp"
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/credential_stage.hpp"
 #include "nycdesk/unlock/lock_share_reader_win.hpp"
@@ -340,6 +341,8 @@ bool ClickCredentialCenter(HWND window, HDESK* desktop, int session_id, std::str
 // 只能问共享助手（见 lock_share_reader_win.hpp 的理由）。令牌由服务在投放本进程时带过来。
 LockShareFrameReader g_share_reader;
 
+enum class PrintWindowOutcome { kOk, kFailed, kTimeout };
+
 // PrintWindow 的**有界**版本。
 //
 // 为什么需要：`PrintWindow` 内部是 `SendMessage(WM_PRINT)`，目标窗口的 UI 线程一旦不处理消息
@@ -348,47 +351,31 @@ LockShareFrameReader g_share_reader;
 // 系统没有给 PrintWindow 超时参数，所以只能把它放到工作线程上，主线程等一个有界的时间。
 //
 // 超时之后**不回收那个线程**：它可能永远卡在 SendMessage 里，强行 TerminateThread 会连带
-// 弄坏它正抱着的 GDI 对象。进程本身是短命的（助手最多活十几秒），让它随进程一起消失。
-bool PrintWindowBounded(HWND window, HDC dc, DWORD flags, DWORD timeout_ms, std::string* detail) {
-  struct State {
-    HWND window{nullptr};
-    HDC dc{nullptr};
-    DWORD flags{0};
-    BOOL ok{FALSE};
-    DWORD error{0};
-    HANDLE done{nullptr};
-  } state;
-  state.window = window;
-  state.dc = dc;
-  state.flags = flags;
-  state.done = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (state.done == nullptr) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("CreateEvent 失败", ::GetLastError());
-    }
-    return false;
-  }
-  std::thread([&state]() {
-    ::SetLastError(0);
-    state.ok = ::PrintWindow(state.window, state.dc, state.flags);
-    state.error = ::GetLastError();
-    ::SetEvent(state.done);
-  }).detach();
-  const DWORD waited = ::WaitForSingleObject(state.done, timeout_ms);
-  if (waited != WAIT_OBJECT_0) {
+// 弄坏它正抱着的 GDI 对象。状态由 shared_ptr 续命（见 bounded_call.hpp），调用方在
+// kTimeout 时**不得释放**传进来的 DC/DIB —— 工作线程可能仍在用它们；进程本身是短命的
+// （助手最多活十几秒），让这些对象随进程一起消失。
+PrintWindowOutcome PrintWindowBounded(HWND window, HDC dc, DWORD flags, DWORD timeout_ms,
+                                      std::string* detail) {
+  const BoundedCallResult result = RunBoundedDetached(
+      [window, dc, flags]() {
+        ::SetLastError(0);
+        const BOOL ok = ::PrintWindow(window, dc, flags);
+        return std::make_pair(ok != FALSE, static_cast<std::uint32_t>(::GetLastError()));
+      },
+      timeout_ms);
+  if (result.outcome == BoundedCallOutcome::kTimeout) {
     if (detail != nullptr) {
       *detail = "PrintWindow 在 " + std::to_string(timeout_ms) + "ms 内没有返回";
     }
-    return false;
+    return PrintWindowOutcome::kTimeout;
   }
-  ::CloseHandle(state.done);
-  if (state.ok == FALSE) {
+  if (result.outcome == BoundedCallOutcome::kFailed) {
     if (detail != nullptr) {
-      *detail = detail::Win32Text("PrintWindow 失败", state.error);
+      *detail = detail::Win32Text("PrintWindow 失败", static_cast<DWORD>(result.error));
     }
-    return false;
+    return PrintWindowOutcome::kFailed;
   }
-  return true;
+  return PrintWindowOutcome::kOk;
 }
 
 // 采一帧安全桌面到内存。返回 false 时 detail 里是「每条路各自为什么不行」。
@@ -424,6 +411,10 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
   if (target != nullptr) {
     HDC screen = ::GetDC(nullptr);
     HDC memory = ::CreateCompatibleDC(screen);
+    // screen 只用来建兼容 DC，建完就能还；memory 是独立对象，不依赖它。
+    if (screen != nullptr) {
+      ::ReleaseDC(nullptr, screen);
+    }
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = screen_w;
@@ -433,12 +424,14 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
     info.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
     HBITMAP dib = ::CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool keep_gdi_alive = false;
     if (memory != nullptr && dib != nullptr && bits != nullptr) {
       HGDIOBJ previous = ::SelectObject(memory, dib);
       constexpr DWORD kRenderFullContent = 0x2;
       std::string print_detail;
-      if (PrintWindowBounded(target, memory, kRenderFullContent, kPrintWindowTimeoutMs,
-                             &print_detail)) {
+      const PrintWindowOutcome outcome = PrintWindowBounded(
+          target, memory, kRenderFullContent, kPrintWindowTimeoutMs, &print_detail);
+      if (outcome == PrintWindowOutcome::kOk) {
         std::memcpy(pixels.data(), bits, pixels.size() * sizeof(std::uint32_t));
         const double luma = MeasureFrameLuma(pixels.data(), width, height, 4096);
         captured = AcceptCompositedFrame(true, luma, 8.0);
@@ -448,16 +441,21 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
       } else {
         why = print_detail;
       }
-      ::SelectObject(memory, previous);
+      if (outcome == PrintWindowOutcome::kTimeout) {
+        // 超时：工作线程可能仍卡在 PrintWindow 里用着 memory/dib，绝不释放它们
+        // （连同 SelectObject 的还原一起跳过），随短命助手进程一起消失。
+        keep_gdi_alive = true;
+      } else {
+        ::SelectObject(memory, previous);
+      }
     }
-    if (dib != nullptr) {
-      ::DeleteObject(dib);
-    }
-    if (memory != nullptr) {
-      ::DeleteDC(memory);
-    }
-    if (screen != nullptr) {
-      ::ReleaseDC(nullptr, screen);
+    if (!keep_gdi_alive) {
+      if (dib != nullptr) {
+        ::DeleteObject(dib);
+      }
+      if (memory != nullptr) {
+        ::DeleteDC(memory);
+      }
     }
   } else {
     why = "安全桌面上找不到 LogonUI / 整屏窗口";

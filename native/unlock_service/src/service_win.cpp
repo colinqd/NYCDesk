@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "nycdesk/unlock/keyfile.hpp"
+#include "nycdesk/unlock/pipe_session.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -27,6 +28,9 @@ namespace {
 
 constexpr DWORD kReadTimeoutMs = 5000;
 constexpr DWORD kIdleRetryMs = 2000;
+// 等管道连接时的最长阻塞：会话号可能在我们等待期间变化（快速用户切换/重新登录），
+// 必须定期回到循环顶部重算，不能 INFINITE 挂在旧会话的事件上。
+constexpr DWORD kSessionPollMs = 1000;
 
 SERVICE_STATUS_HANDLE g_status_handle = nullptr;
 SERVICE_STATUS g_status{};
@@ -248,6 +252,9 @@ int PipeLoop(const ServiceOptions& options) {
   };
   std::vector<Pending> pending;
   pending.reserve(kPipeBacklog);
+  // pending 里这些实例属于哪个会话（-1 = 还没有实例）。会话号一变就必须全部释放重建：
+  // 旧实例的管道名绑在旧会话上，新会话的宿主永远等不到服务（NYCD-352 F-03）。
+  int pending_session = -1;
 
   // 建一个监听实例并挂上 ConnectNamedPipe。失败返回 false（调用方决定是重试还是跳过）。
   const auto arm = [&pending](int session_id) -> bool {
@@ -290,21 +297,33 @@ int PipeLoop(const ServiceOptions& options) {
 
   while (!StopRequested()) {
     int session_id = options.session_id >= 0 ? options.session_id : ActiveConsoleSession();
-    if (session_id < 0) {
+    if (session_id >= 0) {
+      // 服务自身所在会话优先：这是阶段 1 唯一能真正注入到的桌面（见文件头）。
+      const int owning_session = CurrentProcessSession();
+      if (options.session_id < 0 && owning_session >= 0 && owning_session != 0) {
+        session_id = owning_session;
+      }
+    }
+    const PipeSessionAction action = NextPipeSessionAction(pending_session, session_id);
+    if (action == PipeSessionAction::kWait) {
       LogLine("当前没有交互会话，等待登录");
       for (Pending& slot : pending) {
         release(&slot);
       }
       pending.clear();
+      pending_session = -1;
       WaitOrStop(kIdleRetryMs * 5);
       continue;
     }
-    // 服务自身所在会话优先：这是阶段 1 唯一能真正注入到的桌面（见文件头）。
-    const int owning_session = CurrentProcessSession();
-    if (options.session_id < 0 && owning_session >= 0 && owning_session != 0) {
-      session_id = owning_session;
+    if (action == PipeSessionAction::kRebuild) {
+      // 会话号变了（用户切换/重新登录）时旧实例指向旧会话的管道名，全部释放重建。
+      for (Pending& slot : pending) {
+        release(&slot);
+      }
+      pending.clear();
+      pending_session = session_id;
     }
-    // 补齐到 kPipeBacklog。会话号变了（用户切换/重新登录）时旧实例指向旧会话，全部重建。
+    // 补齐到 kPipeBacklog。
     while (pending.size() < kPipeBacklog) {
       if (!arm(session_id)) {
         break;
@@ -322,9 +341,12 @@ int PipeLoop(const ServiceOptions& options) {
       waiters.push_back(slot.event);
     }
     const DWORD waited = ::WaitForMultipleObjects(static_cast<DWORD>(waiters.size()),
-                                                  waiters.data(), FALSE, INFINITE);
+                                                  waiters.data(), FALSE, kSessionPollMs);
     if (waited == WAIT_OBJECT_0) {
       break;  // 收到停止信号
+    }
+    if (waited == WAIT_TIMEOUT) {
+      continue;  // 回到循环顶部重算会话号：会话切换后旧实例必须重建
     }
     if (waited < WAIT_OBJECT_0 + 1 || waited >= WAIT_OBJECT_0 + waiters.size()) {
       WaitOrStop(kIdleRetryMs);

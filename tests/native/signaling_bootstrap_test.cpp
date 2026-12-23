@@ -22,6 +22,7 @@
 namespace {
 
 using nycdesk::Status;
+using nycdesk::signaling::AdvisoryConnectMayContinue;
 using nycdesk::signaling::BootstrapStage;
 using nycdesk::signaling::ClassifySignalingFailure;
 using nycdesk::signaling::SignalingFailure;
@@ -107,6 +108,16 @@ TEST(signaling_bootstrap_connect_identity_rejected) {
   CHECK(ClassifySignalingFailure(BootstrapStage::kConnect, Status::Internal, "AUTH_FAILED") ==
         SignalingFailure::kIdentityRejected);
   CheckTextMentions(SignalingFailure::kIdentityRejected, "重新启动");
+}
+
+TEST(signaling_bootstrap_advisory_connect_never_washes_identity_rejection) {
+  // 非身份类 connect 失败：advisory 允许继续直连（CLI 老语义）。
+  CHECK(AdvisoryConnectMayContinue(true, false));
+  // 身份类拒绝（AUTH_FAILED / IDENTITY_CHANGED）：advisory 不许洗白，必须短路。
+  CHECK(!AdvisoryConnectMayContinue(true, true));
+  // 非 advisory 路径本来就不继续。
+  CHECK(!AdvisoryConnectMayContinue(false, false));
+  CHECK(!AdvisoryConnectMayContinue(false, true));
 }
 
 TEST(signaling_bootstrap_relay_unavailable) {

@@ -165,6 +165,9 @@ struct State {
   std::atomic<bool> session_established{false};
   // 常驻会话的取消标志：nycdesk_disconnect 置位，worker 在每轮之间检查。
   std::atomic<bool> cancel_requested{false};
+  // 被控端监听的停止标志：交给 HostConfig::stop_requested，RunHost 的 accept 循环
+  // 每拍（200ms）检查它。没有它时 disconnect 收不走 listen 线程（NYCD-351 N-02）。
+  std::atomic<bool> stop_requested{false};
   std::condition_variable session_done;
 
   LocalInputSource* input{nullptr};
@@ -1171,6 +1174,7 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
     }
     state->session_finished = false;
     state->session_running.store(true);
+    state->stop_requested.store(false);
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
@@ -1184,6 +1188,8 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
   config.max_messages = 0;
   config.print_port = false;
+  // 停止信号必须接到 HostConfig：RunHost 的 accept 循环只认它（NYCD-351 N-02）。
+  config.stop_requested = &state->stop_requested;
   // 认证方式完全由调用方给（v1.17）：这里只做搬运，不替它选默认值。
   if (has_code) {
     config.require_code = require_code;
@@ -1380,6 +1386,10 @@ void nycdesk_destroy(NycdeskInstance* instance) {
   }
   try {
     const std::shared_ptr<State> state = instance->state;
+    // 先置停止信号：listen 线程阻塞在 accept 上时靠 stop_requested 在 200ms 内收工，
+    // 不必等满 16s 再 detach（detach 的线程会继续持有 State 直到进程退出）。
+    state->stop_requested.store(true);
+    state->cancel_requested.store(true);
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       state->accepting_callbacks = false;
@@ -1994,6 +2004,9 @@ void nycdesk_disconnect(NycdeskInstance* instance) {
   // 既有 runner 没有 cancel 参数：置取消标志让常驻 worker 在下一轮退出；一轮
   // RunClient 内部的阻塞仍要等它自己的 timeout_ms 收敛。
   instance->state->cancel_requested.store(true);
+  // 被控端 listen 线程阻塞在 accept 上：只有 stop_requested 能让 RunHost 收工，
+  // 否则 session_finished 永远不置位、再次 listen 恒 ALREADY_RUNNING（NYCD-351 N-02）。
+  instance->state->stop_requested.store(true);
   instance->state->session_running.store(false);
   // 「已建立」必须在断开这一刻就落地：会话线程可能还卡在阻塞的 dial 里，
   // 而壳会立刻读这个值决定界面上是不是「已连接」。

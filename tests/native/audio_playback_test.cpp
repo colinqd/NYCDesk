@@ -183,6 +183,46 @@ TEST(audio_jitter_gap_above_min_skips_without_inserting_delay) {
   CHECK_EQ(stats.gaps_skipped, std::uint64_t{2});
 }
 
+TEST(audio_jitter_gap_fills_only_to_min_watermark) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120);
+  PushFrames(&jitter, 0, 1, 0x2468);  // 10 ms，水位远低于下限 60 ms
+  const std::vector<std::int16_t> frame = MakeFrame(0x1357);
+  // 跳空 10 帧（100 ms，未超上限 120 ms）：只补到下限 60 ms（5 帧），其余 5 帧跳过。
+  CHECK(jitter.Push(11, frame.data(), frame.size(), 10));
+  const AudioJitterStats stats = jitter.stats();
+  CHECK_EQ(stats.gap_silence_frames, std::uint64_t{5});
+  CHECK_EQ(stats.gaps_skipped, std::uint64_t{5});
+  CHECK_EQ(stats.jitter_ms, std::uint32_t{70});  // 10 + 5×10 + 10
+}
+
+TEST(audio_jitter_gap_beyond_max_reanchors_without_silence) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120);
+  PushFrames(&jitter, 0, 1, 0x1111);  // 10 ms
+  const std::vector<std::int16_t> frame = MakeFrame(0x2222);
+  // 跳空 20 帧 = 200 ms > 上限 120 ms：补静音只会被立刻丢掉，直接重锚。
+  CHECK(jitter.Push(21, frame.data(), frame.size(), 10));
+  const AudioJitterStats stats = jitter.stats();
+  CHECK_EQ(stats.gap_silence_frames, std::uint64_t{0});
+  CHECK_EQ(stats.gaps_skipped, std::uint64_t{20});
+  CHECK_EQ(stats.jitter_ms, std::uint32_t{20});
+}
+
+TEST(audio_jitter_huge_gap_reanchors_without_allocating) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120);
+  PushFrames(&jitter, 0, 1, 0x1234);  // 10 ms，水位 < 60 ms
+  const std::vector<std::int16_t> frame = MakeFrame(0x5678);
+  // 对端一帧把 frame_id 跳到 4e9：旧实现会逐帧补静音 4e9 次（持锁 OOM/卡死）。
+  CHECK(jitter.Push(4000000000ull, frame.data(), frame.size(), 10));
+  const AudioJitterStats stats = jitter.stats();
+  CHECK_EQ(stats.gap_silence_frames, std::uint64_t{0});
+  CHECK_EQ(stats.gaps_skipped, std::uint64_t{3999999999ull});
+  CHECK(stats.jitter_ms <= 20);  // 只有两帧真实数据，没有补进任何静音
+  // 重锚之后下一帧必须接得上（expected_ = 4e9 + 1），不能再被当成迟到/重复。
+  CHECK(jitter.Push(4000000001ull, frame.data(), frame.size(), 10));
+  CHECK_EQ(jitter.stats().late_dropped, std::uint64_t{0});
+  CHECK_EQ(jitter.stats().gap_silence_frames, std::uint64_t{0});
+}
+
 TEST(audio_jitter_late_and_duplicate_frames_are_dropped) {
   AudioJitterBuffer jitter(48000, 80, 60, 120);
   PushFrames(&jitter, 0, 8, 0x6666);
