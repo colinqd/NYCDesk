@@ -204,11 +204,11 @@ Status ResolveViaSignaling(const BootstrapRequest& request, BootstrapResult* res
                                (server_error.code == "AUTH_FAILED" ||
                                 server_error.code == "IDENTITY_CHANGED");
     Fail(result, BootstrapStage::kConnect, Status::Internal, server_error);
-    if (!request.advisory_connect) {
+    if (!AdvisoryConnectMayContinue(request.advisory_connect, result->identity_changed)) {
       return result->status;
     }
-    // 只有 CLI 会走到这里：connect 失败不挡直连（它只是"这次选了哪台"的登记）。
-    // 状态按成功继续，但 identity_changed / server_error 必须留给人看。
+    // 只有 CLI 的非身份类 connect 失败会走到这里：connect 只是"这次选了哪台"的登记，
+    // 不挡直连。状态按成功继续，但 server_error 必须留给人看。
     result->status = Status::Ok;
     result->failure = SignalingFailure::kNone;
   }

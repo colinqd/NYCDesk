@@ -38,6 +38,8 @@ add_library(nycdesk_unlock_core STATIC
   # 桌面看门狗的判据：纯逻辑，三种「不该动手」都来自真实现场（UAC 的安全桌面也叫
   # Winlogon、锁屏态切不动、枚举不完整时「没找到 LogonUI」不算数）。
   src/desktop_restore.cpp
+  # 管道监听实例的会话归属：会话号变了必须全部释放重建（NYCD-352 F-03）。
+  src/pipe_session.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -144,6 +146,10 @@ add_executable(unlock_service_tests
   # 桌面看门狗的判据：三种「长得像该动手、其实不该」的现场（UAC 安全桌面、锁屏态、
   # 枚举不完整）各一条断言。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_desktop_restore_test.cpp
+  # 管道监听实例的会话归属：快速用户切换后旧实例必须释放重建。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_pipe_session_test.cpp
+  # 「可能永不返回」的调用：超时后状态由工作线程续命（PrintWindowBounded 的所有权）。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_bounded_call_test.cpp
   # 口令的「字符 → 击键」规划（unlock_type_keys_test.cpp）在下面的 if(WIN32) 里加：
   # 它要问一次系统键盘布局（VkKeyScanExW），非 Windows 侧编不了。
 )

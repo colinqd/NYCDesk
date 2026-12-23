@@ -1185,8 +1185,16 @@ int main(int argc, char** argv) {
     const bool first_lookup = target_device_id.empty();
 
     if (!nycdesk::IsOk(status)) {
-      // 失败按「卡在哪一跳」分开打：把 lookup 超时与候选全不可达混成一句，现场只能靠猜。
-      if (resolved.stage == nycdesk::signaling::BootstrapStage::kDial) {
+      // 身份类拒绝必须短路（NYCD-351 N-03）：advisory 只放过「connect 登记失败」，
+      // 不放过「服务端拒绝了你的身份」—— 文案说被拒，进程就必须真的退出。
+      if (resolved.identity_changed) {
+        std::fprintf(stderr,
+                     "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
+                     "client: 处理办法：让被控端重新启动以取得新的配对码，再用 --code 重新配对；"
+                     "本机身份未改动，不需要清空任何文件。\n");
+        std::printf("identity_changed server_fingerprint_unverified=true\n");
+        std::fflush(stdout);
+      } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kDial) {
         std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(status));
       } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kLookup) {
         // 反证路径：错误配对码在服务器侧就是 signaling.error/code=PAIR_CODE_INVALID。
@@ -1295,13 +1303,7 @@ int main(int argc, char** argv) {
       std::printf("identity=unavailable\n");
     }
 
-    if (resolved.identity_changed) {
-      std::fprintf(stderr,
-                   "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
-                   "client: 处理办法：让被控端重新启动以取得新的配对码，再用 --code 重新配对；"
-                   "本机身份未改动，不需要清空任何文件。\n");
-      std::printf("identity_changed server_fingerprint_unverified=true\n");
-    } else if (resolved.stage == nycdesk::signaling::BootstrapStage::kConnect) {
+    if (resolved.stage == nycdesk::signaling::BootstrapStage::kConnect) {
       std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
                    resolved.server_error.code.c_str());
     } else {
