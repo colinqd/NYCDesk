@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 // ndjsonConn：一行一条 JSON（Newline Delimited JSON）。
@@ -45,6 +46,11 @@ func (c *ndjsonConn) RemoteAddr() net.Addr {
 	}
 	return nil
 }
+
+// SetReadDeadline / SetWriteDeadline 转发到底层连接（若支持）。上层用它做空闲/写超时。
+func (c *ndjsonConn) SetReadDeadline(at time.Time) error { return forwardReadDeadline(c.rwc, at) }
+
+func (c *ndjsonConn) SetWriteDeadline(at time.Time) error { return forwardWriteDeadline(c.rwc, at) }
 
 func (c *ndjsonConn) ReadMessage() ([]byte, error) {
 	for {

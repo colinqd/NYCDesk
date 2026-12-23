@@ -242,8 +242,8 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub …
    - 回滚成功且旧版本健康：退出码 **4**，journal 记 `rolled_back`；
    - 回滚失败或回滚后仍不健康：退出码 **5**，journal 记 `rollback_failed`，**必须人工**。
 
-`--allow-downgrade` 只影响"清单版本低于当前"这一条，签名/平台/渠道/回滚失败照样拒绝；
-**不存在**"校验失败也装"的开关。
+清单版本低于当前一律拒绝（`ErrVersionRegression`，退出码 3）；**不存在**降级开关，
+也**不存在**"校验失败也装"的开关。
 
 #### 预演：`--apply --dry-run`
 
@@ -412,7 +412,7 @@ go run ./cmd/manifesttool release-cert --cert release.pem
 | 信任根 | 清单签名（P-256 公钥随包安装） | APK 签名证书指纹（系统强制，钉在 App 里） |
 | 谁验清单 | `nycdesk-upgrade`，验签失败即拒绝 | 只解析，不验签：清单改不了"谁签的包" |
 | 能挡住"清单与产物一起被换"吗 | 能（签名覆盖 sha256） | 能（签名证书指纹） |
-| 降级 | `--allow-downgrade` 显式允许 | 系统层面基本不可行（versionCode 必须递增） |
+| 降级 | 一律拒绝（无降级开关） | 系统层面基本不可行（versionCode 必须递增） |
 
 所以 Linux 侧"未知字段拒绝、签名错拒绝"，Android 侧"未知字段忽略、必须有签名证书指纹"，
 不是两条口径打架，而是两条链上各自唯一能端到端验证的东西不同。

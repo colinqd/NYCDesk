@@ -23,6 +23,9 @@ import (
 const (
 	upgradePathPrefix = "/upgrade/"
 	upgradePeekBytes  = 5
+	// upgradeWriteTimeout 是响应体单次 Write 的续期上限（不是整条响应的总时长）：
+	// 大 tarball 在慢链路上可以下载几分钟，只要每次写都有进展就不该被截断（S-04）。
+	upgradeWriteTimeout = 30 * time.Second
 )
 
 func isUpgradeHTTPPrefix(prefix []byte) bool {
@@ -128,17 +131,42 @@ func (h *upgradeHandler) resolve(requestPath string) (string, int, string) {
 	return resolved, 0, ""
 }
 
+// writeDeadlineWriter 在每次 Write 前把写 deadline 续到 now+timeout。
+//
+// 为什么不用整条连接的 SetDeadline：那会把 TLS 握手超时（默认 5s）变成整个响应体的
+// 绝对截止时间，大于 5s 的 tarball 下载必然被截断（S-04）。按块续期既能挡住完全
+// 不读数据的僵死客户端，又不会误杀慢但持续有进展的下载。
+type writeDeadlineWriter struct {
+	http.ResponseWriter
+	controller *http.ResponseController
+	timeout    time.Duration
+}
+
+func (w *writeDeadlineWriter) Write(p []byte) (int, error) {
+	if w.controller != nil && w.timeout > 0 {
+		_ = w.controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	}
+	return w.ResponseWriter.Write(p)
+}
+
 // serveUpgradeConn 把一条已完成 TLS 握手的连接当 HTTP 处理。
 //
 // 用 http.Serve + 单连接 listener 而不是自己写响应：HEAD 的语义（有头无体）、
 // Range、条件请求这些细节都由标准库负责，手写只会漏掉其中一条。
-func serveUpgradeConn(conn net.Conn, reader *bufio.Reader, handler *upgradeHandler, timeout time.Duration) {
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-	defer conn.SetDeadline(time.Time{})
+//
+// headerTimeout 只约束读请求头（ReadHeaderTimeout）；响应体写方向由 writeTimeout
+// 按块续期。整条连接不再设绝对 deadline。
+func serveUpgradeConn(conn net.Conn, reader *bufio.Reader, handler *upgradeHandler, headerTimeout, writeTimeout time.Duration) {
 	listener := &singleConnListener{conn: &replayConn{Conn: conn, reader: reader}, done: make(chan struct{})}
 	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: timeout,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(&writeDeadlineWriter{
+				ResponseWriter: w,
+				controller:     http.NewResponseController(w),
+				timeout:        writeTimeout,
+			}, r)
+		}),
+		ReadHeaderTimeout: headerTimeout,
 		// Serve 把连接交给自己的 goroutine 之后立刻返回，而调用方紧接着就 Close 了底层连接
 		// —— 响应还没写完就被关掉，客户端看到的是 `unexpected EOF`。所以这里必须等到
 		// 这条连接真的结束（Closed/Hijacked）才让 Accept 返回，Serve 才能收工。

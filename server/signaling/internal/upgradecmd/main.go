@@ -305,7 +305,6 @@ func Main(name string, args []string) int {
 	muxdPath := flags.String("bin-muxd", "/opt/nycdesk/muxd", "muxd 二进制路径")
 	relayPath := flags.String("bin-relay", "/usr/local/bin/nycdesk-relay", "中继二进制路径")
 	asJSON := flags.Bool("json", false, "机读输出")
-	allowDowngrade := flags.Bool("allow-downgrade", false, "显式允许降级（默认拒绝；接受它等于接受一次未经解释的回退）")
 	dryRun := flags.Bool("dry-run", false,
 		"与 --apply 一起用：只打印将替换的文件与将重启的单元，不下载、不写 journal、不重启")
 	timeout := flags.Duration("timeout", 15*time.Second, "取清单的超时")
@@ -417,14 +416,8 @@ func Main(name string, args []string) int {
 	}
 	result, err := checker.Run(ctx, *manifestRef)
 	if err != nil {
-		code := classify(err)
-		if *allowDowngrade && errors.Is(err, upgrademanifest.ErrVersionRegression) {
-			// 开关只在"清单版本低于当前"这一条上生效，且第一批还没接通 —— 明说，
-			// 免得有人以为传了参数就会被放行。
-			fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --allow-downgrade 在第一批未实现，清单回退仍然拒绝")
-		}
 		writeRejection(os.Stderr, err, *asJSON)
-		return code
+		return classify(err)
 	}
 	var preview *applyPreview
 	if *dryRun && result.Plan.Upgrade {
@@ -450,10 +443,6 @@ func Main(name string, args []string) int {
 	options := applyOptions()
 	options.Version = result.Plan.Manifest.Version
 	options.Artifact = result.Plan.Artifact
-	if *allowDowngrade {
-		// 只在"清单低于当前"这一条上生效；签名/平台/渠道/回滚失败照样拒绝。
-		fmt.Fprintln(os.Stderr, "nycdesk-upgrade: --allow-downgrade 只影响版本比较，其余校验不变")
-	}
 	applied, err := upgradeapply.Apply(ctx, options)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "APPLY-FAILED: %v\n", err)

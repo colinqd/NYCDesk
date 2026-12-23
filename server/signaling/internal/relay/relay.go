@@ -62,6 +62,8 @@ const (
 	reasonShuttingDown = "shutdown"
 	// reasonSuperseded 旧一代的票据：新一代授权已经出现过，这张票不再作数。
 	reasonSuperseded = "superseded"
+	// reasonCapacity 代数表已满（票据过期记录尚未被清扫回收）。
+	reasonCapacity = "capacity"
 )
 
 // Config 中继运行参数。零值有安全默认（见 withDefaults）。
@@ -84,20 +86,27 @@ type Config struct {
 	// QueueDepth 每个方向允许积压的块数。单会话内存上限 = 2 × QueueDepth × ChunkSize，
 	// 与流量大小无关：队列满了不再申请新缓冲，而是等（背压）；等不出结果就断开计数。
 	QueueDepth int
-	Now        func() time.Time
-	Logger     *log.Logger
-	Ready      func(net.Addr)
-	HookReady  func(net.Addr)
+	// MaxGenSessions 代数表最多跟踪的会话数（默认 4096）。票据过期后由清扫回收；
+	// 没有上界时，持有有效票据的客户端用不同 session_id 就能让 gens 无界增长（S-03）。
+	MaxGenSessions int
+	// GenSweepInterval 代数表清扫周期（默认 30s）。
+	GenSweepInterval time.Duration
+	Now              func() time.Time
+	Logger           *log.Logger
+	Ready            func(net.Addr)
+	HookReady        func(net.Addr)
 }
 
 const (
-	defaultChunkSize     = 32 << 10 // 32 KiB
-	defaultQueueDepth    = 4
-	defaultHandshakeTO   = 5 * time.Second
-	defaultPairTO        = 10 * time.Second
-	defaultIdleTO        = 60 * time.Second
-	defaultWriteTO       = 5 * time.Second
-	defaultListenAddress = "127.0.0.1:3002"
+	defaultChunkSize        = 32 << 10 // 32 KiB
+	defaultQueueDepth       = 4
+	defaultHandshakeTO      = 5 * time.Second
+	defaultPairTO           = 10 * time.Second
+	defaultIdleTO           = 60 * time.Second
+	defaultWriteTO          = 5 * time.Second
+	defaultListenAddress    = "127.0.0.1:3002"
+	defaultMaxGenSessions   = 4096
+	defaultGenSweepInterval = 30 * time.Second
 )
 
 func (c Config) withDefaults() Config {
@@ -121,6 +130,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.QueueDepth <= 0 {
 		c.QueueDepth = defaultQueueDepth
+	}
+	if c.MaxGenSessions <= 0 {
+		c.MaxGenSessions = defaultMaxGenSessions
+	}
+	if c.GenSweepInterval <= 0 {
+		c.GenSweepInterval = defaultGenSweepInterval
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -166,6 +181,9 @@ type slot struct {
 	role relaytoken.Role
 	// done 在配对成功时关闭：等待方据此交出连接所有权后直接退出（既不关也不记账）。
 	done chan struct{}
+	// cancel 在槽位被新一代票顶掉或配对写失败时关闭：等待方据此自己关连接并 untrack，
+	// 不再白等到 PairTimeout，也不会把已关闭的连接留在 pending 里（S-06/S-07）。
+	cancel chan struct{}
 }
 
 // Server 中继实例。Close 之后不再接受新连接，已在跑的会话被断开。
@@ -335,6 +353,9 @@ func (s *Server) Run(ctx context.Context) error {
 		<-ctx.Done()
 		_ = s.Close()
 	}()
+	runDone := make(chan struct{})
+	defer close(runDone)
+	go s.genSweepLoop(ctx, runDone)
 
 	for {
 		conn, acceptErr := listener.Accept()
@@ -413,8 +434,14 @@ func (s *Server) handle(conn net.Conn) {
 	}()
 
 	_ = conn.SetDeadline(s.cfg.Now().Add(s.cfg.HandshakeTimeout))
-	reader := bufio.NewReaderSize(conn, maxPreludeLine)
+	// LimitReader 把单行累计长度钉在 maxPreludeLine+1：ReadString 在无换行的超长输入上
+	// 会无界扩容，缓冲区大小本身拦不住（S-11）。
+	reader := bufio.NewReaderSize(io.LimitReader(conn, maxPreludeLine+1), maxPreludeLine)
 	line, err := reader.ReadString('\n')
+	if len(line) > maxPreludeLine {
+		s.rejectAndClose(conn, reasonBadPrelude, "前导行超过上限")
+		return
+	}
 	if err != nil {
 		s.countReject(reasonBadPrelude)
 		s.cfg.Logger.Printf("event=relay_rejected reason=%s remote=%s", reasonBadPrelude, conn.RemoteAddr())
@@ -437,8 +464,8 @@ func (s *Server) handle(conn net.Conn) {
 	_ = conn.SetDeadline(time.Time{})
 	// 代数准入：旧一代的票直接拒；新一代的票把占着同一 (sid, role) 位的旧连接踢掉。
 	// 放在 accepted 计数之前 —— 被拒的连接不该算"进来过"。
-	if !s.admitGeneration(claims.SessionID, claims.Role, claims, conn) {
-		s.rejectAndClose(conn, reasonSuperseded, "票据代数落后于本会话已接受的最新授权")
+	if ok, reason, detail := s.admitGeneration(claims.SessionID, claims.Role, claims, conn); !ok {
+		s.rejectAndClose(conn, reason, detail)
 		return
 	}
 	s.accepted.Add(1)
@@ -456,7 +483,9 @@ func (s *Server) handle(conn net.Conn) {
 	// 先到者收到 done 就退出 —— 一端收尾，避免两端都去启动泵这种对称竞态。
 	partner, asJoiner, accepted := s.enqueue(claims.SessionID, claims.Role, conn)
 	if !accepted {
-		// enqueue 已经回包并关连接（同角色占位 / 服务正在关闭）。
+		// enqueue 已经回包并关连接（同角色占位 / 服务正在关闭 / 已被新一代取代）。
+		// 必须把 live 位腾出来：admitGeneration 已经把它指向了这条连接（S-06）。
+		s.releaseLive(claims.SessionID, claims.Role, conn)
 		return
 	}
 	if !asJoiner {
@@ -465,6 +494,10 @@ func (s *Server) handle(conn net.Conn) {
 		select {
 		case <-partner.done:
 			handedOff = true
+			return
+		case <-partner.cancel:
+			s.releaseLive(claims.SessionID, claims.Role, conn)
+			_ = conn.Close()
 			return
 		case <-timer.C:
 			s.dropPending(claims.SessionID, claims.Role, partner)
@@ -478,10 +511,10 @@ func (s *Server) handle(conn net.Conn) {
 	if !writeAndCheck(conn, preludePaired+"\n") || !writeAndCheck(partner.conn, preludePaired+"\n") {
 		s.countClose(reasonWriteFailed)
 		s.releaseLive(claims.SessionID, claims.Role, conn)
-		s.releaseLive(claims.SessionID, partner.role, partner.conn)
 		_ = conn.Close()
-		// 对端还在等 done：必须通知它，否则它会白等到 PairTimeout 才被拒。
-		close(partner.done)
+		// 唤醒先到方：它自己关 partner.conn 并 untrack（S-07）。只关 joiner 会让
+		// partner.conn 既不在会话泵里、也不被 Close() 处理到，泄漏一个 fd。
+		close(partner.cancel)
 		return
 	}
 	close(partner.done)
@@ -515,13 +548,20 @@ func writeAndCheck(conn net.Conn, text string) bool {
 //     这一步就是"一张票作废得有多快"的答案：不是在签发那一刻（中继看不到签发事件，
 //     它没有回连信令的通道），而是**新一代票被出示的那一刻**。旧票的窗口因此被压到
 //     "新票可用之前"，而新票是客户端断链后立刻申请的。
-func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relaytoken.Claims, conn net.Conn) bool {
+func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relaytoken.Claims, conn net.Conn) (bool, string, string) {
 	now := s.cfg.Now().UnixMilli()
 	key := liveKey(sid, role)
 
 	s.mu.Lock()
 	roles, ok := s.gens[sid]
 	if !ok {
+		if len(s.gens) >= s.cfg.MaxGenSessions {
+			s.sweepGenerationsLocked(now)
+		}
+		if len(s.gens) >= s.cfg.MaxGenSessions {
+			s.mu.Unlock()
+			return false, reasonCapacity, "中继代数表已满（票据过期记录尚未回收）"
+		}
 		roles = make(map[relaytoken.Role]genRecord, 2)
 		s.gens[sid] = roles
 	}
@@ -533,13 +573,36 @@ func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relayt
 	}
 	if seen && claims.Generation < record.gen {
 		s.mu.Unlock()
-		return false
+		return false, reasonSuperseded, "票据代数落后于本会话已接受的最新授权"
 	}
 	previous := s.live[key]
+	if seen && claims.Generation == record.gen && previous != nil && !previous.closed.Load() {
+		// 同代票重复出示：票据是一次性的，正常路径不会出现；不顶掉已有连接，
+		// 按同角色占位拒绝（与旧行为一致，也避免把正在等待配对的对端踢掉）。
+		s.mu.Unlock()
+		return false, reasonRoleTaken, "该会话的这一端已经在等待配对或使用中"
+	}
 	roles[role] = genRecord{gen: claims.Generation, expMs: claims.ExpiresAtMs}
 	current := &liveConn{conn: conn}
 	s.live[key] = current
+	// 顶掉旧连接时，如果它还挂在 pending 槽位上（等待配对），必须把它从 pending 摘掉
+	// 并唤醒等待方：否则新连接会撞上 role_taken，旧连接还要白等到 PairTimeout（S-06）。
+	var supersededPending *slot
+	if previous != nil && previous != current {
+		if pendingRoles, ok := s.pending[sid]; ok {
+			if waiting, found := pendingRoles[role]; found && waiting.conn == previous.conn {
+				delete(pendingRoles, role)
+				if len(pendingRoles) == 0 {
+					delete(s.pending, sid)
+				}
+				supersededPending = waiting
+			}
+		}
+	}
 	s.mu.Unlock()
+	if supersededPending != nil {
+		close(supersededPending.cancel)
+	}
 
 	// 只顶掉**还活着**的旧连接才算一次 supersede：泵已经收尾（EOF 之后、releaseLive 之前）
 	// 的那条再被替换掉，是一个已经死掉的东西被覆盖，不是「有人被顶掉」 —— 记进去会让上报的
@@ -553,7 +616,40 @@ func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relayt
 		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
 		_ = previous.conn.Close()
 	}
-	return true
+	return true, "", ""
+}
+
+// genSweepLoop 周期回收过期的代数记录：gens 以前只在同 (sid, role) 再次准入时
+// 顺手删单条，外层 submap 永不删除，唯一 session_id 就能让它无界增长（S-03）。
+func (s *Server) genSweepLoop(ctx context.Context, runDone <-chan struct{}) {
+	ticker := time.NewTicker(s.cfg.GenSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-runDone:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			s.sweepGenerationsLocked(s.cfg.Now().UnixMilli())
+			s.mu.Unlock()
+		}
+	}
+}
+
+// sweepGenerationsLocked 删除所有已过期角色的记录，并回收空 submap。调用方必须持锁。
+func (s *Server) sweepGenerationsLocked(nowMs int64) {
+	for sid, roles := range s.gens {
+		for role, record := range roles {
+			if nowMs > record.expMs {
+				delete(roles, role)
+			}
+		}
+		if len(roles) == 0 {
+			delete(s.gens, sid)
+		}
+	}
 }
 
 // releaseLive 在连接收尾时把位子腾出来（只清自己占的那一格），并**先**把它标成已收尾。
@@ -585,6 +681,13 @@ func (s *Server) enqueue(sid string, role relaytoken.Role, conn net.Conn) (*slot
 		s.rejectAndClose(conn, reasonShuttingDown, "中继正在关闭")
 		return nil, false, false
 	}
+	// 准入与入槽之间有一个窗口：新一代票可能正好在这时把本连接顶掉。
+	// 不检查 live 归属的话，已关闭的连接会占住 pending 槽位直到 PairTimeout。
+	if current, ok := s.live[liveKey(sid, role)]; !ok || current.conn != conn {
+		s.mu.Unlock()
+		s.rejectAndClose(conn, reasonSuperseded, "连接已被新一代授权取代")
+		return nil, false, false
+	}
 	roles, ok := s.pending[sid]
 	if !ok {
 		roles = make(map[relaytoken.Role]*slot, 2)
@@ -608,7 +711,7 @@ func (s *Server) enqueue(sid string, role relaytoken.Role, conn net.Conn) (*slot
 		s.rejectAndClose(conn, reasonRoleTaken, "该会话的这一端已经在等待配对")
 		return nil, false, false
 	}
-	mine := &slot{conn: conn, role: role, done: make(chan struct{})}
+	mine := &slot{conn: conn, role: role, done: make(chan struct{}), cancel: make(chan struct{})}
 	roles[role] = mine
 	s.mu.Unlock()
 	return mine, false, true

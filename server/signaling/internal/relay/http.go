@@ -51,6 +51,7 @@ func startHTTP(addr string, s *Server) (*httpServer, error) {
 			"bytes_h2v":       stats.BytesHostToViewer,
 			"bytes_v2h":       stats.BytesViewerToHost,
 			"tokens_used":     stats.TokensUsed,
+			"superseded":      stats.Superseded,
 			"now_ms":          time.Now().UnixMilli(),
 		})
 	})
@@ -63,6 +64,7 @@ func startHTTP(addr string, s *Server) (*httpServer, error) {
 		fmt.Fprintf(w, "relay_active_sessions %d\n", stats.ActiveSessions)
 		fmt.Fprintf(w, "relay_pending_waiters %d\n", stats.PendingWaiters)
 		fmt.Fprintf(w, "relay_tokens_used %d\n", stats.TokensUsed)
+		fmt.Fprintf(w, "relay_superseded_total %d\n", stats.Superseded)
 		fmt.Fprintf(w, "relay_bytes_total{direction=\"host_to_viewer\"} %d\n", stats.BytesHostToViewer)
 		fmt.Fprintf(w, "relay_bytes_total{direction=\"viewer_to_host\"} %d\n", stats.BytesViewerToHost)
 		writeLabelled(w, "relay_rejected_by_reason_total", stats.RejectedByReason)
