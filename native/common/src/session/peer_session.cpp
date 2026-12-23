@@ -6,6 +6,7 @@
 #include <thread>
 #include <utility>
 
+#include "drop_log_keys.hpp"
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/json/json.hpp"
@@ -2138,21 +2139,7 @@ void PeerSession::LogDecodeDropped(const char* kind, const json::Value& root) {
   }
   --decode_drop_log_budget_;
 
-  // 键名按报文里的顺序原样列出（生成器的编码顺序固定，所以同一类坏消息总是同一行）。
-  // 只列名字：值与文件名会泄漏用户目录结构，而「缺了哪几个键」才是要判定的东西。
-  std::string keys;
-  const std::size_t count = root.size();
-  for (std::size_t index = 0; index < count && index < 16; ++index) {
-    std::string_view key;
-    const json::Value* value = nullptr;
-    if (!root.TryEntry(index, &key, &value)) {
-      break;
-    }
-    if (!keys.empty()) {
-      keys.push_back(',');
-    }
-    keys.append(key);
-  }
+  const std::string keys = DropLogKeysOf(root);
   // status 是固定值：生成器的 Decode* 一律返回 bool，失败即「必填键缺失/类型不符」，
   // 也就是 Status::InvalidArgument —— 写成变量反而会让人以为这里能报出别的状态。
   std::printf("file_op_dropped kind=%s status=InvalidArgument keys=%s\n", kind, keys.c_str());

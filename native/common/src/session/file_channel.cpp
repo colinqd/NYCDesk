@@ -17,6 +17,7 @@
 #include <string>
 #include <utility>
 
+#include "drop_log_keys.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/json/json.hpp"
@@ -34,6 +35,9 @@ std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 void SleepMs(std::uint32_t ms) {
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
+
+constexpr std::uint64_t kDropLogWindowMs = 1000;
+constexpr std::uint32_t kDropLogBurst = 5;
 
 std::string_view TaskStateName(protocol::FileTaskState state) {
   return protocol::FileTaskStateName(state);
@@ -126,6 +130,7 @@ FileChannelSession::FileChannelSession(transport::Channel& channel, Clock& clock
                                        std::uint64_t max_bytes)
     : channel_(channel), clock_(clock), policy_(std::move(policy)),
       max_tasks_(max_tasks == 0 ? 1 : max_tasks), max_bytes_(max_bytes) {
+  drop_log_budget_ = kDropLogBurst;
   // 接收端池：每个槽一次只服务一条传输（rev 21 的状态机就是这样），池的大小 = 并行上限。
   // 为什么不是"一个接收端排队"：排队会让第二条 offer 收到 Busy，而用户同时拖两个文件
   // 是完全正常的操作 —— 那会表现成"第二个文件被对方拒绝"。
@@ -278,10 +283,8 @@ bool FileChannelSession::Cancel(std::string_view transfer_id, std::string_view r
   }
   for (auto& receiver : receivers_) {
     if (receiver->active() && receiver->transfer_id() == transfer_id) {
-      protocol::FileCancel cancel{};
-      cancel.transfer_id = std::string(transfer_id);
-      cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
-      receiver->OnCancel(cancel);
+      // 本端用户取消也必须通知对端：只清本端会让发送端填满窗口后永远停在 Active。
+      receiver->CancelLocal(reason);
       found = true;
     }
   }
@@ -335,12 +338,39 @@ bool FileChannelSession::Resume(std::string_view transfer_id) {
   return false;
 }
 
+void FileChannelSession::LogDropped(const char* kind, const json::Value& root) {
+  ++dropped_messages_;
+  const std::uint64_t now_ms = NowMs(clock_);
+  if (now_ms >= drop_log_window_ms_ && now_ms - drop_log_window_ms_ >= kDropLogWindowMs) {
+    drop_log_window_ms_ = now_ms;
+    drop_log_budget_ = kDropLogBurst;
+    if (drop_log_suppressed_ > 0) {
+      std::printf("file_channel_drop_suppressed suppressed=%llu window_ms=%llu\n",
+                  static_cast<unsigned long long>(drop_log_suppressed_),
+                  static_cast<unsigned long long>(kDropLogWindowMs));
+      std::fflush(stdout);
+      drop_log_suppressed_ = 0;
+    }
+  }
+  if (drop_log_budget_ == 0) {
+    ++drop_log_suppressed_;
+    return;
+  }
+  --drop_log_budget_;
+  const std::string keys = DropLogKeysOf(root);
+  std::printf("file_channel_dropped kind=%s status=InvalidArgument keys=%s\n", kind,
+              keys.c_str());
+  std::fflush(stdout);
+}
+
 void FileChannelSession::OnMessage(std::string_view text, const json::Value& root) {
   switch (protocol::ClassifyFileMessage(root)) {
     case protocol::FileMessageKind::Offer: {
       protocol::FileOffer message{};
       if (IsOk(protocol::DecodeFileOfferEx(text, &message))) {
         HandleOffer(message);
+      } else {
+        LogDropped("file_offer", root);
       }
       break;
     }
@@ -348,6 +378,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileAccept message{};
       if (IsOk(protocol::DecodeFileAcceptEx(text, &message))) {
         HandleAccept(message);
+      } else {
+        LogDropped("file_accept", root);
       }
       break;
     }
@@ -355,6 +387,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileReject message{};
       if (IsOk(protocol::DecodeFileRejectEx(text, &message))) {
         HandleReject(message);
+      } else {
+        LogDropped("file_reject", root);
       }
       break;
     }
@@ -362,6 +396,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileChunk message{};
       if (IsOk(protocol::DecodeFileChunkEx(text, &message))) {
         HandleChunk(message);
+      } else {
+        LogDropped("file_chunk", root);
       }
       break;
     }
@@ -369,6 +405,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileDone message{};
       if (IsOk(protocol::DecodeFileDoneEx(text, &message))) {
         HandleDone(message);
+      } else {
+        LogDropped("file_done", root);
       }
       break;
     }
@@ -376,6 +414,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileCancel message{};
       if (IsOk(protocol::DecodeFileCancelEx(text, &message))) {
         HandleCancel(message);
+      } else {
+        LogDropped("file_cancel", root);
       }
       break;
     }
@@ -383,6 +423,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileResume message{};
       if (IsOk(protocol::DecodeFileResumeEx(text, &message))) {
         HandleResume(message);
+      } else {
+        LogDropped("file_resume", root);
       }
       break;
     }
@@ -390,6 +432,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileTaskStatus message{};
       if (IsOk(protocol::DecodeFileTaskStatusEx(text, &message))) {
         HandleTaskStatus(message);
+      } else {
+        LogDropped("file_task_status", root);
       }
       break;
     }
@@ -397,10 +441,13 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       protocol::FileTaskControl message{};
       if (IsOk(protocol::DecodeFileTaskControlEx(text, &message))) {
         HandleTaskControl(message);
+      } else {
+        LogDropped("file_task_control", root);
       }
       break;
     }
     case protocol::FileMessageKind::None:
+      LogDropped("unknown", root);
       break;
   }
 }
@@ -470,17 +517,35 @@ void FileChannelSession::HandleOffer(const protocol::FileOffer& offer) {
 }
 
 bool FileChannelSession::AcceptOffer(std::string_view transfer_id, const std::string& directory) {
+  const auto fail = [this](const std::string& name, const std::string& error) {
+    if (!receive_result_sink_) {
+      return;
+    }
+    FileReceiveResult result;
+    result.ok = false;
+    result.name = name;
+    result.error = error;
+    try {
+      receive_result_sink_(result);
+    } catch (...) {
+    }
+  };
   const auto found = pending_offers_.find(std::string(transfer_id));
   if (found == pending_offers_.end()) {
+    fail(std::string(), "offer not found");
     return false;
   }
   const protocol::FileOffer offer = found->second;
-  pending_offers_.erase(found);
   FileTransferReceiver* receiver = IdleReceiver();
   if (receiver == nullptr) {
+    // 先让 RejectOffer 从 pending_offers_ 里取到这条 offer 并真的把 Busy 发出去，
+    // 再回一条接收结果：RejectOffer 只推任务状态（终态被 OnFileTask 忽略），
+    // 没有结果回调的话上层（FileTransferBridge）的 active_recv_id_ 永远不复位。
     RejectOffer(transfer_id, protocol::FileRejectReason::Busy);
+    fail(offer.name, "busy");
     return false;
   }
+  pending_offers_.erase(found);
   // 用户选定的目录：与 rev 21 的交互式接收同一口径（落盘目录由用户给，不由对端指定）。
   FileReceivePolicy policy = policy_;
   policy.enabled = true;
@@ -840,6 +905,26 @@ void FileChannelServer::Close() {
   }
   open_ = false;
   connected_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    session_armed_.store(false);
+    ++session_generation_;
+    tokens_.RevokeAll();
+    requests_.clear();
+    policy_ = FileReceivePolicy{};
+    resolver_ = nullptr;
+    active_connection_ = false;
+  }
+  state_cv_.notify_all();
+}
+
+void FileChannelServer::ReleaseActiveConnection() {
+  connected_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    active_connection_ = false;
+  }
+  state_cv_.notify_all();
 }
 
 std::string FileChannelServer::BeginSession(FileReceivePolicy policy,
@@ -848,19 +933,33 @@ std::string FileChannelServer::BeginSession(FileReceivePolicy policy,
     return std::string();
   }
   SteadyClock clock;
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
+  // 上一场会话的令牌、连接、resolver 一律不能带进这一场：旧 resolver 捕获的是上一场
+  // RunHost 栈上的对象，旧连接不关还会让新主控端拨号拿到 FILE_CHANNEL_BUSY。
+  session_armed_.store(false);
+  ++session_generation_;
+  tokens_.RevokeAll();
+  requests_.clear();
+  policy_ = FileReceivePolicy{};
+  resolver_ = nullptr;
+  state_cv_.wait(lock, [this]() { return !active_connection_; });
   policy_ = std::move(policy);
   resolver_ = std::move(resolver);
-  session_armed_ = true;
-  requests_.clear();
+  session_armed_.store(true);
+  ++session_generation_;
   return tokens_.Issue(NowMs(clock), config_.token_ttl_ms);
 }
 
 void FileChannelServer::EndSession() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  session_armed_ = false;
+  std::unique_lock<std::mutex> lock(mutex_);
+  session_armed_.store(false);
+  ++session_generation_;
   tokens_.RevokeAll();
   requests_.clear();
+  policy_ = FileReceivePolicy{};
+  resolver_ = nullptr;
+  // 等 worker 真正离开这场会话：它手里还有 resolver 的拷贝（引用会话栈上的对象）。
+  state_cv_.wait(lock, [this]() { return !active_connection_; });
 }
 
 bool FileChannelServer::RequestSend(const std::string& path, std::uint64_t resume_from) {
@@ -954,12 +1053,7 @@ void FileChannelServer::PublishStatus(const FileTask& task) {
 void FileChannelServer::Run() {
   SteadyClock clock;
   while (running_.load()) {
-    bool armed = false;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      armed = session_armed_;
-    }
-    if (!armed) {
+    if (!session_armed_.load()) {
       SleepMs(50);
       continue;
     }
@@ -977,17 +1071,35 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
   if (listener_ == nullptr) {
     return false;
   }
+  std::uint64_t generation = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_armed_.load()) {
+      return false;
+    }
+    generation = session_generation_.load();
+  }
+  const auto armed = [this, generation]() {
+    return running_.load() && session_armed_.load() &&
+           session_generation_.load() == generation;
+  };
   transport::Socket* raw = nullptr;
   const Status accepted = listener_->Accept(&raw, poll_ms);
   if (!IsOk(accepted) || raw == nullptr) {
     return false;
   }
   std::unique_ptr<transport::Socket> owner(raw);
+  if (!armed()) {
+    return false;
+  }
   std::unique_ptr<transport::Socket> tls_socket;
   const Status tls = transport::AcceptSession(std::move(owner), config_.tls_identity,
                                               config_.handshake_ms, &tls_socket);
   if (!IsOk(tls) || tls_socket == nullptr) {
     std::fprintf(stderr, "host: 文件通道 TLS 握手失败（%s）\n", StatusName(tls));
+    return false;
+  }
+  if (!armed()) {
     return false;
   }
   SteadyClock clock;
@@ -999,7 +1111,7 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
   std::vector<std::uint8_t> payload;
   protocol::FileChannelHello hello{};
   bool got_hello = false;
-  while (NowMs(clock) < deadline && running_.load()) {
+  while (NowMs(clock) < deadline && armed()) {
     (void)channel->Tick(NowMs(clock));
     while (channel->PollMessage(&payload) == Status::Ok) {
       const std::string text(reinterpret_cast<const char*>(payload.data()), payload.size());
@@ -1010,6 +1122,12 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
         break;
       }
       // 第一条不是 hello：直接断链，不解析、不回应（不给探测者任何反馈）。
+      if (IsOk(json::Parse(text, &root))) {
+        const std::string keys = DropLogKeysOf(root);
+        std::printf("file_channel_dropped kind=handshake status=InvalidArgument keys=%s\n",
+                    keys.c_str());
+        std::fflush(stdout);
+      }
       std::fprintf(stderr, "host: 文件通道第一条消息不是 hello，断开\n");
       channel->Close();
       return false;
@@ -1017,10 +1135,18 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
     if (got_hello) {
       break;
     }
+    if (channel->state() != transport::ChannelState::Open) {
+      channel->Close();
+      return false;
+    }
     SleepMs(2);
   }
   if (!got_hello) {
     std::fprintf(stderr, "host: 文件通道 %ums 内没有收到 hello，断开\n", config_.handshake_ms);
+    channel->Close();
+    return false;
+  }
+  if (!armed()) {
     channel->Close();
     return false;
   }
@@ -1034,9 +1160,18 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
     ready.message = "unsupported file channel version";
   } else {
     bool consumed = false;
+    bool stale = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      consumed = tokens_.Consume(hello.token, NowMs(clock));
+      if (!session_armed_.load() || session_generation_.load() != generation) {
+        stale = true;
+      } else {
+        consumed = tokens_.Consume(hello.token, NowMs(clock));
+      }
+    }
+    if (stale) {
+      channel->Close();
+      return false;
     }
     if (!consumed) {
       ready.ok = false;
@@ -1077,46 +1212,63 @@ bool FileChannelServer::AcceptConnection(std::uint32_t poll_ms) {
   FileChannelSession::SendResultSink send_sink;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_armed_.load() || session_generation_.load() != generation) {
+      channel->Close();
+      return false;
+    }
     policy = policy_;
     resolver = resolver_;
     status_sink = status_sink_;
     receive_sink = receive_result_sink_;
     send_sink = send_result_sink_;
+    active_connection_ = true;
   }
-  FileChannelSession session(*channel, clock, policy, config_.max_tasks, config_.max_bytes);
-  session.set_target_resolver(resolver);
-  session.set_status_sink([this](const FileTask& task) { PublishStatus(task); });
-  session.set_receive_result_sink(receive_sink);
-  session.set_send_result_sink(send_sink);
-  connected_.store(true);
-  std::printf("file_channel=connected\n");
-  std::fflush(stdout);
+  std::uint64_t dropped_messages = 0;
+  {
+    FileChannelSession session(*channel, clock, policy, config_.max_tasks, config_.max_bytes);
+    session.set_target_resolver(resolver);
+    session.set_status_sink([this](const FileTask& task) { PublishStatus(task); });
+    session.set_receive_result_sink(receive_sink);
+    session.set_send_result_sink(send_sink);
+    connected_.store(true);
+    std::printf("file_channel=connected\n");
+    std::fflush(stdout);
 
-  // 服务循环：收消息 → 泵发送端 → 处理会话线程投递的请求。
-  while (running_.load()) {
-    const std::uint64_t now = NowMs(clock);
-    (void)channel->Tick(now);
-    bool got = false;
-    while (channel->PollMessage(&payload) == Status::Ok) {
-      got = true;
-      const std::string text(reinterpret_cast<const char*>(payload.data()), payload.size());
-      json::Value root;
-      if (IsOk(json::Parse(text, &root))) {
-        session.OnMessage(text, root);
+    // 服务循环：收消息 → 泵发送端 → 处理会话线程投递的请求。
+    while (armed()) {
+      const std::uint64_t now = NowMs(clock);
+      (void)channel->Tick(now);
+      bool got = false;
+      while (channel->PollMessage(&payload) == Status::Ok) {
+        got = true;
+        const std::string text(reinterpret_cast<const char*>(payload.data()), payload.size());
+        json::Value root;
+        if (IsOk(json::Parse(text, &root))) {
+          session.OnMessage(text, root);
+        } else {
+          json::Value empty = json::Value::MakeObject();
+          session.LogDropped("invalid_json", empty);
+        }
+      }
+      session.Pump();
+      DrainRequests(session);
+      if (channel->state() != transport::ChannelState::Open) {
+        break;
+      }
+      if (!got) {
+        SleepMs(1);
       }
     }
-    session.Pump();
-    DrainRequests(session);
-    if (channel->state() != transport::ChannelState::Open) {
-      break;
-    }
-    if (!got) {
-      SleepMs(1);
-    }
+    session.Shutdown("file channel closed");
+    channel->Close();
+    dropped_messages = session.dropped_messages();
   }
-  session.Shutdown("file channel closed");
-  channel->Close();
-  connected_.store(false);
+  ReleaseActiveConnection();
+  if (dropped_messages > 0) {
+    std::printf("file_channel_dropped_total count=%llu\n",
+                static_cast<unsigned long long>(dropped_messages));
+    std::fflush(stdout);
+  }
   std::printf("file_channel=disconnected\n");
   std::fflush(stdout);
   return true;
@@ -1251,6 +1403,9 @@ void FileChannelClient::set_offer_sink(FileChannelSession::OfferSink sink) {
 }
 
 bool FileChannelClient::AcceptOffer(std::string_view transfer_id, const std::string& directory) {
+  if (!connected_.load()) {
+    return false;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   Request request;
   request.kind = Request::Kind::kAccept;

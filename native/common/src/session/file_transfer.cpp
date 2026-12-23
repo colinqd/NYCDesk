@@ -483,6 +483,7 @@ void FileTransferSender::OnAccept(const protocol::FileAccept& accept) {
   credit_from_ = accept.resume_from;
   credit_window_ = accept.window_bytes;
   state_ = State::Streaming;
+  stream_deadline_ms_ = clock_.NowUs() / 1000u + kFileStreamTimeoutMs;
 }
 
 void FileTransferSender::OnReject(const protocol::FileReject& reject) {
@@ -549,6 +550,11 @@ Status FileTransferSender::Pump() {
   if (state_ != State::Streaming) {
     return Status::Ok;
   }
+  // 只在等待信用/进度时计时；发送口背压（Busy）由通道心跳与 TCP 负责，不能把慢链路误判死。
+  if (stream_deadline_ms_ != 0 && clock_.NowUs() / 1000u >= stream_deadline_ms_) {
+    Cancel("stream timeout");
+    return Status::Ok;
+  }
   for (;;) {
     if (next_offset_ >= size_) {
       protocol::FileDone done{};
@@ -562,6 +568,7 @@ Status FileTransferSender::Pump() {
           MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
       if (sent == Status::Busy) {
         ++stats_.sink_busy;
+        stream_deadline_ms_ = clock_.NowUs() / 1000u + kFileStreamTimeoutMs;
         return Status::Ok;
       }
       if (!IsOk(sent)) {
@@ -578,6 +585,7 @@ Status FileTransferSender::Pump() {
     }
     const Status sent = SendChunk();
     if (sent == Status::Busy) {
+      stream_deadline_ms_ = clock_.NowUs() / 1000u + kFileStreamTimeoutMs;
       if (rate_blocked_) {
         // 限速不是"发送口满"：混在一起会让 sink_busy 这个诊断数失去意义。
         rate_blocked_ = false;
@@ -680,6 +688,7 @@ Status FileTransferSender::SendChunk() {
     rate_tokens_ = rate_tokens_ > spent ? rate_tokens_ - spent : 0;
   }
   next_offset_ += static_cast<std::uint64_t>(data.size());
+  stream_deadline_ms_ = clock_.NowUs() / 1000u + kFileStreamTimeoutMs;
   ++stats_.chunks_sent;
   stats_.bytes_sent += static_cast<std::uint64_t>(data.size());
   if (progress_handler_) {
@@ -938,6 +947,31 @@ void FileTransferReceiver::OnCancel(const protocol::FileCancel& cancel) {
   Deliver(std::move(result));
 }
 
+void FileTransferReceiver::CancelLocal(std::string_view reason) {
+  if (state_ != State::Receiving) {
+    return;
+  }
+  const std::string text = reason.empty() ? std::string("cancelled") : std::string(reason);
+  SendCancel(text);
+  part_sink_->Close();
+  part_sink_->Remove(part_path_);
+  state_ = State::Idle;
+  FileReceiveResult result;
+  result.ok = false;
+  result.name = name_;
+  result.error = "cancelled:" + text;
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::SendCancel(std::string_view reason) {
+  protocol::FileCancel cancel{};
+  cancel.transfer_id = transfer_id_;
+  cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
+  const std::string body = protocol::EncodeFileCancel(cancel);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 void FileTransferReceiver::Abandon(std::string_view reason) {
   if (state_ != State::Receiving) {
     return;
@@ -985,12 +1019,7 @@ void FileTransferReceiver::Abort(std::string_view reason) {
   if (state_ != State::Receiving) {
     return;
   }
-  protocol::FileCancel cancel{};
-  cancel.transfer_id = transfer_id_;
-  cancel.reason = std::string(reason);
-  const std::string body = protocol::EncodeFileCancel(cancel);
-  (void)sink_.Send(transport::SendClass::Reliable,
-                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  SendCancel(reason);
   part_sink_->Close();
   part_sink_->Remove(part_path_);
   state_ = State::Idle;
@@ -1030,6 +1059,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
   const Status hashed = HashFileSha256(part_path_, &sha_hex, &file_size);
   if (!IsOk(hashed) || file_size != size_) {
     ++stats_.sha_errors;
+    SendCancel("verify failed");
     part_sink_->Remove(part_path_);
     state_ = State::Idle;
     FileReceiveResult result;
@@ -1045,6 +1075,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
                                : std::string();
   if (sha_hex != offer_sha256_hex_ || (!done_hex.empty() && done_hex != offer_sha256_hex_)) {
     ++stats_.sha_errors;
+    SendCancel("sha256 mismatch");
     part_sink_->Remove(part_path_);
     state_ = State::Idle;
     FileReceiveResult result;
@@ -1061,6 +1092,7 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
   const Status placed =
       PlacePartFile(directory_, name_, transfer_id_, part_path_, &final_path);
   if (!IsOk(placed)) {
+    SendCancel("place failed");
     part_sink_->Remove(part_path_);
     state_ = State::Idle;
     FileReceiveResult result;

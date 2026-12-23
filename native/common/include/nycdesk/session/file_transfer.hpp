@@ -70,6 +70,11 @@ inline constexpr std::uint64_t kFileMaxBytes = 4ull * 1024ull * 1024ull * 1024ul
 // 的确认。超时即判失败：接收端崩了/磁盘慢到超出这一步的时间，用户看到的是失败而不是
 // 一个假的绿勾。
 inline constexpr std::uint32_t kFileVerifyTimeoutMs = 60000;
+// Streaming 阶段等待对端信用/进度的上限。对端本机取消却因旧实现不发 file_cancel 时，
+// 发送端填满窗口后会永远停在 Active；信号丢失时这条超时负责把会话收回到终态。
+// 5 分钟是与 RunFileClient 总预算同量级的宽限：24 KB/s 链路上半个 4 MB 窗口就要 ~85s，
+// 太短会把慢链路当成死链路（本仓库实测过用户 24 KB/s 的家庭 WiFi）。
+inline constexpr std::uint32_t kFileStreamTimeoutMs = 300000;
 
 enum class FileDirection : std::uint8_t {
   ClientToHost = 0,
@@ -262,6 +267,8 @@ class FileTransferSender {
   std::uint64_t next_offset_{0};
   // AwaitVerify 的截止时刻（毫秒，来自注入的 Clock）。
   std::uint64_t verify_deadline_ms_{0};
+  // Streaming 阶段等待信用/进度的截止时刻（毫秒；0 = 还没进入 Streaming）。
+  std::uint64_t stream_deadline_ms_{0};
   std::uint64_t credit_from_{0};
   std::uint64_t credit_window_{0};
   // 限速令牌桶（见 set_rate_limit）。0 = 不限，此时三个字段都不参与判断。
@@ -292,6 +299,10 @@ class FileTransferReceiver {
   void OnChunk(const protocol::FileChunk& chunk);
   void OnDone(const protocol::FileDone& done);
   void OnCancel(const protocol::FileCancel& cancel);
+
+  // 本端用户取消：先向对端发 file_cancel 再清理 .part 并回结果。
+  // 不能复用 OnCancel —— 那是「对端取消」的入口，只清本端，发送端会永远等不到信用。
+  void CancelLocal(std::string_view reason);
 
   // 放弃一次接收但**保留 .part**（链路断了，不是用户取消）。
   //
@@ -333,6 +344,7 @@ class FileTransferReceiver {
   // .part 打不开 → 按 status 选拒绝原因（只有 Busy 表示可重试），具体状态进 detail。
   void RejectOpenFailure(const protocol::FileOffer& offer, Status status);
   void Abort(std::string_view reason);
+  void SendCancel(std::string_view reason);
   void Complete(const protocol::FileDone& done);
   void SendAccept();
   void Deliver(FileReceiveResult result);

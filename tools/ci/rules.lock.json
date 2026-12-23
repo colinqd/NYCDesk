@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fcdf4d5c59ca0766",
-          "value": 29386,
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "b03a423b11b4fe3b",
+          "value": 29511,
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
         },
         "abs_headroom": {
-          "digest": "83151157c10d85af",
-          "value": 450,
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "3a8f6d79cd434dc1",
+          "value": 473,
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "07ebc98aaecd0477",
-          "value": 28936,
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "edf303afc45600b7",
+          "value": 29038,
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil 与 DropLogKeysOf，重复率 1.476%，余量 464）"
         },
         "files": {
-          "digest": "6495da527bb644b4",
-          "value": 1383,
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "b8044b04302d7603",
+          "value": 1386,
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil 与 DropLogKeysOf，重复率 1.476%，余量 464）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "9f7837bce8ad3349",
-          "value": "db59b344bd0d983a8afdb75750c3503be922c00a9dafa3548ac827d3cd7329fa",
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "442206233aa9a847",
+          "value": "fd5900c38d4b285bcfdf3f6b07c2cc01e37cf5d58513f0e47539dba1c8088cbc",
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e757a38e3abfdea5",
-          "value": 1959043,
-          "why": "NYCD-357 安全收口 + 合并 main（NYCD-358/359）后刷新 dup 基线并重签规则锁"
+          "digest": "58b701f6d8d01018",
+          "value": 1967424,
+          "why": "NYCD-360 文件通道批次2：代码变更后刷新 dup 基线（抽出 WaitUntil/DropLogKeysOf 并补 S-14 池满用例，重复率 1.476%，余量 473）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

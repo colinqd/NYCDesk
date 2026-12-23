@@ -431,6 +431,7 @@ TEST(file_transfer_sha256_mismatch_fails_done) {
   offer.size = bytes.size();
   offer.sha256 = wrong;
   receiver.OnOffer(offer);
+  to_sender.Take();  // 先清掉 offer 触发的 file_accept
 
   nycdesk::protocol::FileChunk chunk{};
   chunk.transfer_id = offer.transfer_id;
@@ -451,6 +452,126 @@ TEST(file_transfer_sha256_mismatch_fails_done) {
   CHECK_EQ(receiver.stats().sha_errors, static_cast<std::uint64_t>(1));
   CHECK(!fs::exists(fs::u8path(directory + "/sha.bin.part")));
   CHECK(!fs::exists(fs::u8path(directory + "/sha.bin")));
+  // 校验失败也必须立刻回执发送端：不回执会让它在 AwaitVerify 上空等 60s 超时。
+  const std::vector<CollectSink::Item> replies = to_sender.Take();
+  CHECK_EQ(replies.size(), static_cast<std::size_t>(1));
+  nycdesk::protocol::FileCancel cancel{};
+  CHECK(!replies.empty() && nycdesk::protocol::DecodeFileCancel(replies[0].body, &cancel));
+  CHECK_EQ(cancel.transfer_id, std::string("sha-test"));
+  CHECK(cancel.reason.find("sha256 mismatch") != std::string::npos);
+}
+
+TEST(file_transfer_local_cancel_notifies_sender) {
+  TempDirectory temp("local-cancel");
+  const fs::path source = temp.path() / "local-cancel.bin";
+  nycdesk_test::WriteBytes(
+      source, nycdesk_test::BytePattern(nycdesk::session::kFileWindowBytes +
+                                            nycdesk::session::kFileChunkBytes * 2u,
+                                        0x51));
+  const std::string directory = temp.string() + "/recv";
+  FakeClock clock;
+  CollectSink to_receiver;
+  CollectSink to_sender;
+  FileTransferSender sender(to_receiver, clock);
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  bool send_done = false;
+  bool receive_done = false;
+  FileSendResult send_result;
+  FileReceiveResult receive_result;
+  sender.set_result_handler([&](const FileSendResult& value) {
+    send_result = value;
+    send_done = true;
+  });
+  receiver.set_result_handler([&](const FileReceiveResult& value) {
+    receive_result = value;
+    receive_done = true;
+  });
+  CHECK(nycdesk::IsOk(
+      sender.Offer(source.u8string(), nycdesk::session::FileDirection::ClientToHost)));
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  DeliverToSender(to_sender.Take(), sender);
+  CHECK(nycdesk::IsOk(sender.Pump()));
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  CHECK(receiver.stats().chunks > 0);
+  const std::string part = directory + "/local-cancel.bin.part";
+  CHECK(fs::exists(fs::u8path(part)));
+  to_sender.Take();
+
+  receiver.CancelLocal("user cancelled");
+  CHECK(receive_done);
+  CHECK(!receive_result.ok);
+  CHECK(receive_result.error.find("cancelled:user cancelled") != std::string::npos);
+  CHECK(!fs::exists(fs::u8path(part)));
+
+  const std::vector<CollectSink::Item> replies = to_sender.Take();
+  nycdesk::protocol::FileCancel cancel{};
+  bool saw_cancel = false;
+  for (const CollectSink::Item& item : replies) {
+    if (nycdesk::protocol::DecodeFileCancel(item.body, &cancel) &&
+        cancel.reason == "user cancelled") {
+      saw_cancel = true;
+    }
+  }
+  CHECK(saw_cancel);
+  DeliverToSender(replies, sender);
+  CHECK(send_done);
+  CHECK(!send_result.ok);
+  CHECK(send_result.error.find("peer_cancel:user cancelled") != std::string::npos);
+  CHECK(!sender.active());
+}
+
+TEST(file_transfer_stream_timeout_abandons_credit_wait) {
+  TempDirectory temp("stream-timeout");
+  const fs::path source = temp.path() / "timeout.bin";
+  nycdesk_test::WriteBytes(source,
+                           nycdesk_test::BytePattern(nycdesk::session::kFileChunkBytes * 4u, 0x61));
+  FakeClock clock(1000000);
+  CollectSink to_receiver;
+  FileTransferSender sender(to_receiver, clock);
+  bool send_done = false;
+  FileSendResult send_result;
+  sender.set_result_handler([&](const FileSendResult& value) {
+    send_result = value;
+    send_done = true;
+  });
+  CHECK(nycdesk::IsOk(
+      sender.Offer(source.u8string(), nycdesk::session::FileDirection::ClientToHost)));
+  const std::vector<CollectSink::Item> offers = to_receiver.Take();
+  CHECK_EQ(offers.size(), static_cast<std::size_t>(1));
+  nycdesk::protocol::FileOffer offer{};
+  CHECK(!offers.empty() && nycdesk::protocol::DecodeFileOffer(offers[0].body, &offer));
+  nycdesk::protocol::FileAccept accept{};
+  accept.transfer_id = offer.transfer_id;
+  accept.resume_from = 0;
+  accept.window_bytes = static_cast<std::uint32_t>(nycdesk::session::kFileChunkBytes);
+  sender.OnAccept(accept);
+  CHECK(nycdesk::IsOk(sender.Pump()));
+  CHECK(sender.active());
+  CHECK(!send_done);
+  to_receiver.Take();
+
+  clock.AdvanceMs(nycdesk::session::kFileStreamTimeoutMs - 1000u);
+  CHECK(nycdesk::IsOk(sender.Pump()));
+  CHECK(!send_done);
+  clock.AdvanceMs(2000u);
+  CHECK(nycdesk::IsOk(sender.Pump()));
+  CHECK(send_done);
+  CHECK(!send_result.ok);
+  CHECK(send_result.error.find("stream timeout") != std::string::npos);
+  CHECK(!sender.active());
+  const std::vector<CollectSink::Item> tail = to_receiver.Take();
+  bool saw_cancel = false;
+  for (const CollectSink::Item& item : tail) {
+    nycdesk::protocol::FileCancel cancel{};
+    if (nycdesk::protocol::DecodeFileCancel(item.body, &cancel) &&
+        cancel.reason == "stream timeout") {
+      saw_cancel = true;
+    }
+  }
+  CHECK(saw_cancel);
 }
 
 TEST(file_transfer_cancel_removes_part) {
