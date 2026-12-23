@@ -145,6 +145,7 @@ class FileManager {
   std::string UniqueDest(const std::string& absolute, bool is_dir) const;
   void StartItem(std::uint64_t now_ms);
   bool PumpCurrentFile(std::uint64_t max_bytes);
+  bool CloseInFlightFile();
   void FinishCurrentItem(bool success, const std::string& error_code, const std::string& detail);
   void EmitProgress(std::uint64_t now_ms, bool force, const ProgressSink& on_progress);
   void FinishJob(const DoneSink& on_done, bool ok, bool partial);
