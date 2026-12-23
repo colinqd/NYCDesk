@@ -30,11 +30,6 @@ namespace unlock {
 namespace {
 
 constexpr DWORD kAcquireWaitMs = 30;
-// 助手心跳多久没跳才算「真的没了」。助手每拍（≤ kFrameIntervalMs）写一次，
-// 1.5s 覆盖「切桌面 + 首帧 BitBlt」那一段忙期，又不会让真死掉的助手拖住宿主。
-constexpr std::uint64_t kHelperAliveWindowMs = 1500;
-// 共享刚起来时助手还没写第一拍心跳的宽限期（见 Acquire 里的理由）。
-constexpr std::uint64_t kHelperStartGraceMs = 5000;
 constexpr DWORD kStartTimeoutMs = 15000;
 
 class LockScreenCapture final : public media::CaptureBackend {
@@ -114,14 +109,14 @@ class LockScreenCapture final : public media::CaptureBackend {
       // 后者在共享刚起来时是常态 —— 2026-12-22 12:09 现场 `share=on` 6 秒内起了两次、
       // `capture` 标签还停在 wgc，就是「刚起就被判死、收掉、再起」的抖动。
       // 所以给一个宽限期：共享起来不到窗口时间，心跳为 0 一律当「还没开始」。
-      if (heartbeat == 0 && now >= created_ms_ && now - created_ms_ <= kHelperStartGraceMs) {
+      if (heartbeat == 0 && now >= created_ms_ && now - created_ms_ <= kLockHelperStartGraceMs) {
         return Status::Timeout;
       }
-      const std::uint64_t age = (heartbeat != 0 && now >= heartbeat) ? now - heartbeat : 0;
-      if (DecideHelperLiveness(header_->capture_alive, age, kHelperAliveWindowMs) ==
-          HelperLiveness::kAlive) {
+      if (DecideHelperLiveness(header_->capture_alive, heartbeat, now,
+                               kLockHelperAliveWindowMs) == HelperLiveness::kAlive) {
         return Status::Timeout;  // 助手还活着，这一拍只是没等到帧
       }
+      const std::uint64_t age = (heartbeat != 0 && now >= heartbeat) ? now - heartbeat : 0;
       ReportFault("helper_gone", static_cast<DWORD>(age));
       return Status::IoError;
     }
@@ -508,7 +503,7 @@ class ChannelImpl final : public session::LockScreenChannel {
     const std::uint64_t now = ::GetTickCount64();
     const std::uint64_t share_age = now >= started_ms_ ? now - started_ms_ : 0;
     return HelperHeartbeatAlive(header->helper_heartbeat_ms, now, share_age,
-                                kHelperStartGraceMs, kHelperAliveWindowMs);
+                                kLockHelperStartGraceMs, kLockHelperAliveWindowMs);
   }
 
   const std::string& last_error() const { return last_error_; }

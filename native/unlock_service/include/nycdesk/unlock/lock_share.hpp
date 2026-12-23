@@ -112,6 +112,16 @@ static_assert(sizeof(LockShareHeader) == 128, "LockShareHeader 的跨进程布�
 
 inline constexpr std::uint64_t kLockHeartbeatTimeoutMs = 5000;
 
+// 助手心跳的写入间隔与宿主判「助手没了」的窗口。两边共用同一份常量：
+// 助手用独立线程按间隔写（主循环阻塞时心跳也不能停），宿主按窗口判。
+// 间隔必须远小于窗口（单测钉住 `interval * 3 <= window`）：
+// 2026-12-23 现场，助手主循环在 Default 上推进时阻塞 2.6 秒，而宿主窗口只有 1.5 秒，
+// 于是每 ~30 秒判一次 helper_stale、停掉助手、重启共享。
+inline constexpr std::uint64_t kLockHelperHeartbeatIntervalMs = 100;
+inline constexpr std::uint64_t kLockHelperAliveWindowMs = 1500;
+// 共享刚起来时助手还没写第一拍心跳的宽限期（见宿主 Acquire 里的理由）。
+inline constexpr std::uint64_t kLockHelperStartGraceMs = 5000;
+
 // 一次共享请求的几何参数（宿主 → 服务 → 助手）。宽高为 0 = 由助手取主屏。
 struct LockScreenStart {
   std::int32_t x{0};
@@ -175,6 +185,23 @@ LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
                                     const std::string& bound_desktop, bool lock_known,
                                     bool locked) noexcept;
 
+// 凭据面推进这一拍该不该做（纯逻辑）。
+//
+// 2026-12-23 现场：幕布在 Default 上掀开之后，系统要过一会儿才把输入桌面切到
+// Winlogon；助手在 Default 上就调 AdvanceToPasswordScreen，`SendInput` 必然
+// `ret=0 err=5`（线程桌面不是输入桌面），而旧实现还会在函数里空等 2 秒 ——
+// 心跳停摆 2.6 秒，宿主 1.5 秒就判 helper_stale，锁屏共享每 ~30 秒断一次。
+//
+// 判据：线程已经绑在**安全桌面**（Winlogon）且当前输入桌面也是安全桌面时才推进；
+// 在 Default（幕布态）上等桌面跟随把线程绑到 Winlogon，不在这里点。
+enum class AdvanceAction {
+  kWait = 0,
+  kAdvance = 1,
+};
+
+AdvanceAction DecideAdvancePasswordScreen(const std::string& bound_desktop,
+                                          const std::string& input_desktop) noexcept;
+
 // 锁屏界面的「保持」这一拍该做什么（纯逻辑）。
 //
 // 2026-12-22 真机（321 四张截图）：掀幕布之后 `.7` 上只有壁纸 + 大时钟，**点一下**才出现
@@ -226,9 +253,12 @@ bool HelperHeartbeatAlive(std::uint64_t heartbeat_ms, std::uint64_t now_ms,
                           std::uint64_t share_age_ms, std::uint64_t start_grace_ms,
                           std::uint64_t alive_window_ms) noexcept;
 
-// `heartbeat_age_ms` 由调用方算好（GetTickCount64() - helper_heartbeat_ms）。
-HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
-                                    std::uint64_t alive_window_ms) noexcept;
+// `heartbeat_ms` 是共享段里的助手心跳（0 = 从没写过），`now_ms` 是 GetTickCount64()。
+// 为什么不再收「年龄」：年龄 0 同时表示「刚写过」与「从没写过」—— 2026-12-23 解锁现场
+// 助手退出前最后一拍心跳与 `capture_alive=0` 落在同一毫秒，宿主把 age=0 当成「从没写过」
+// 判了 helper_gone，`acquire_fault` + `share=lost reason=IoError` 就出在解锁那一拍。
+HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_ms,
+                                    std::uint64_t now_ms, std::uint64_t alive_window_ms) noexcept;
 
 // 虚拟桌面像素 → SendInput 的 0..65535（MOUSEEVENTF_VIRTUALDESK 口径）。
 // 虚拟桌面宽高 ≤ 1 时返回 0：没有可映射的区域，宁可落到原点也不编一个比例。

@@ -42,10 +42,10 @@
 | 项 | 结果 |
 |---|---|
 | MSVC `/W4 /WX` 构建 | PASS，0 告警（`bash tools/build/build_win_media.sh`） |
-| MSVC ctest | **37/37 PASS**（`ctest --test-dir build/win_media --output-on-failure`，176.64s） |
-| MinGW ctest | **108/108 PASS**（`ctest --test-dir build/ci/common-mingw-debug --output-on-failure`，275.07s） |
+| MSVC ctest | **37/37 PASS**（合并 main 后重跑，257.30s） |
+| MinGW ctest | **108/108 PASS**（合并 main 后重跑，292.97s） |
 | Android 全量单测 | **198 files / 1722 tests / 0 failures / 3 skipped**（`./gradlew :app:testDebugUnitTest --rerun-tasks`） |
-| 门禁 `python tools/ci/runall.py` | **11/11 PASS**；dup `28998/29224` headroom **226**（pass）`input_digest=9cf264913a9f`；boundary `win_media 16550/16600`；metrics reuse `0.7358` |
+| 门禁 `python tools/ci/runall.py` | **11/11 PASS**（合并 `origin/main` `58eef17a2` 后）；dup `29006/29262` headroom **256**（pass）`input_digest=1a9d10ec82cc`；boundary `win_media 16562/16600`；metrics reuse `0.7359` |
 | `runall.py --selftest` | **67/67 DETECTED** |
 | `python protocol/codegen/gen.py --check` | 94 files up to date（schema_rev=34） |
 | `ruff check tools/ci` | PASS |
@@ -86,7 +86,7 @@
 
 - 无阻塞项。
 - 需 CI 验证 Linux 侧 `native/linux_media/tls_openssl.cpp` 与 `tls_openssl_test.cpp`（本机无 Linux 工具链）。
-- dup headroom 已从 127 拉回 **226（pass）**：把 Windows/Linux TLS 用例里重复的“每次只收一部分、返回 Busy”测试替身抽成 `tests/native/partial_send_socket.hpp`；本批未抬 cap。
+- dup headroom 已从 127 拉回 **256（pass）**：把 Windows/Linux TLS 用例里重复的“每次只收一部分、返回 Busy”测试替身抽成 `tests/native/partial_send_socket.hpp`；合并 `origin/main` `58eef17a2` 后 headroom 176，又把 `tests/native/host_clipboard_test.cpp` 里与 `clipboard_channel_test.cpp` 重复的 `using` 块拆开（`ClipboardData` 改全限定名），headroom 回到 256；本批未抬 cap。
 - 6 次 `TLS_HANDSHAKE_FAILED` 的初始直连竞速来源未完全证实，建议后续单独排查 listener accept 时序。
 
 ## Cost
@@ -100,4 +100,4 @@
 - **自动重连的退避链要能在失败后继续**：只排一次 1s 重试，宿主还没起来就断链；失败重排必须绕过同波去重，但安全失败（pin/身份/首次确认）必须白名单短路。
 - **重启测试宿主会截断重定向日志**：长稳证据要在重启前另存；本次 30 分钟宿主日志被截断，只能引用检查点实测值，手机 logcat 已另存。
 - **同机验证串行**：MSVC ctest 与兄弟线程的 MinGW ctest 并行时 `p2p_tls` 会拖到 34s；等对方结束后重跑 37/37 正常。
-- **dup 余量靠抽公共段而不是抬 cap**：本批新增的 Windows/Linux TLS 测试替身重复了 50 token；抽成 `tests/native/partial_send_socket.hpp` 后 dup 从 29098 降到 28998，headroom 127 → 226（pass）。
+- **dup 余量靠抽公共段而不是抬 cap**：本批新增的 Windows/Linux TLS 测试替身重复了 50 token；抽成 `tests/native/partial_send_socket.hpp` 后 dup 从 29098 降到 28998，headroom 127 → 226（pass）。合并 main 后 headroom 176，再拆开 `host_clipboard_test.cpp` 与 `clipboard_channel_test.cpp` 重复的 `using` 块，headroom 回到 256。

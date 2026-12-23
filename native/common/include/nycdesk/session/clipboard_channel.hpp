@@ -170,6 +170,10 @@ class ClipboardChannel {
   // UI 动作：请求对端某一版的内容。返回的 clipboard_get 由调用方发出去。
   // 对端还没有通知过时返回 false（没有可要的版本）。
   bool BuildRequest(protocol::ClipboardFormat format, protocol::ClipboardGet* out) const;
+  // 对称于 Android ClipboardChannel.pasteRemote()：按 Text → Png → Dib 挑一个远端公告里
+  // 有的格式，构造一条 clipboard_get。没有远端公告、或公告里一个可拉的格式都没有时返回
+  // false —— 不发 seq=0 的请求（对端会回 CLIPBOARD_STALE，用户看到的是"剪贴板坏了"）。
+  bool BuildPasteRequest(protocol::ClipboardGet* out) const;
   // UI 动作：把拼好的内容写进本机剪贴板。Files 格式不写剪贴板（它要逐条 file_get），
   // 返回 NotSupported 让调用方走文件那条路。
   Status ApplyRemote(const protocol::ClipboardData& data);

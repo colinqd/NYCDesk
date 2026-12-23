@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3b2f340bd1312b91",
-          "value": 29224,
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "82f2ec733e345ed8",
+          "value": 29262,
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "abs_headroom": {
-          "digest": "8f1f64db81c40ea1",
-          "value": 226,
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "51e8ea280b44e169",
+          "value": 256,
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "3fb01cdf86e87228",
-          "value": 28998,
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "698fe26b6be92a95",
+          "value": 29006,
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "files": {
-          "digest": "d818f221cbcb7016",
-          "value": 1375,
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "2a1d1388f992dbca",
+          "value": 1377,
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "88b79c58360f0d7e",
-          "value": "9cf264913a9f03d492dd0624fc74c0cf4e5df1a58d670708037281936c48b907",
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "0abc7d3123ba25b2",
+          "value": "1a9d10ec82ccd20179e757cd60a8cfb867aa3ae394e83ecca297338736532f34",
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "56c22ab1e31cb610",
-          "value": 1948276,
-          "why": "NYCD-331: extract PartialSendSocket shared test fixture to restore dup headroom >200"
+          "digest": "3bd664e6656b44d7",
+          "value": 1950823,
+          "why": "NYCD-331: merge main 58eef17a2 and refresh dup baseline (headroom 256)"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

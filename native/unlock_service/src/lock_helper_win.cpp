@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace nycdesk {
@@ -48,8 +49,10 @@ constexpr ULONGLONG kDupInitRetryMs = 1000;
 constexpr DWORD kFrameIntervalMs = 66;  // 15fps：登录界面是静态的，足够跟手又不烧 CPU
 // 掀幕布之后等界面画完再点第二下：锁屏界面重绘是本地操作，600ms 够它把密码框画出来。
 constexpr DWORD kAdvanceSettleMs = 600;
-// 推进之前等「线程桌面 == 输入桌面」的上限。`SendInput` 的 `ERROR_ACCESS_DENIED` 只有这一个含义。
-constexpr DWORD kAdvanceBindWaitMs = 2000;
+// 解锁退出后心跳再撑多久：宿主确认解锁要等 3 秒（过滤切桌面造成的假解锁事件），
+// 这 3 秒里助手若立刻停心跳，宿主会把正常解锁判成 helper_stale / acquire_fault。
+// 5 秒 = 3 秒确认窗口 + 余量；宿主 Stop() 会提前置 stop_event 让助手立刻退出。
+constexpr ULONGLONG kUnlockHeartbeatGraceMs = 5000;
 // 推进失败后的重试间隔与次数上限：失败一次就放弃会让界面永远停在壁纸屏
 // （2026-12-22 11:24 现场：`ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上）。
 constexpr DWORD kAdvanceRetryMs = 500;
@@ -503,22 +506,22 @@ bool AdvanceToPasswordScreen(std::string* detail) {
     return false;
   }
   ::Sleep(kAdvanceSettleMs);
-  // 等线程真的绑到**当前输入桌面**再点。`SendInput` 返回 0 + `ERROR_ACCESS_DENIED` 的
-  // 唯一含义就是「本线程的桌面不是输入桌面」—— 2026-12-22 实测同一台机器一次成一次败
-  // （11:22:22 `ok=1`、11:24:21 `ok=0 err=5`），固定等一拍不够，必须轮询确认。
-  const ULONGLONG bind_deadline = ::GetTickCount64() + kAdvanceBindWaitMs;
-  while (::GetTickCount64() < bind_deadline) {
-    const std::string thread_desktop =
-        DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
-    HDESK input = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    const std::string input_desktop = DesktopNameOf(input);
-    if (input != nullptr) {
-      ::CloseDesktop(input);
+  // 只检查一次「线程桌面 == 输入桌面」，不再空等 2 秒：线程桌面只有主循环的桌面跟随
+  // 才会变，在函数里等它永远不会变 —— 旧实现每次都等满 2 秒再 SendInput 失败（err=5），
+  // 心跳跟着停摆 2.6 秒（2026-12-23 每 ~30 秒断一次共享）。桌面还没跟上就直接返回，
+  // 下一拍主循环会重新绑桌面再重试。
+  const std::string thread_desktop = DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+  HDESK input_desk = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+  const std::string input_desktop = DesktopNameOf(input_desk);
+  if (input_desk != nullptr) {
+    ::CloseDesktop(input_desk);
+  }
+  if (!IsSecureDesktopName(thread_desktop) || !IsSecureDesktopName(input_desktop)) {
+    if (detail != nullptr) {
+      *detail = "桌面未就绪 thread=" + (thread_desktop.empty() ? "?" : thread_desktop) +
+                " input=" + (input_desktop.empty() ? "?" : input_desktop);
     }
-    if (!thread_desktop.empty() && thread_desktop == input_desktop) {
-      break;
-    }
-    ::Sleep(50);
+    return false;
   }
   // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
   INPUT inputs[3]{};
@@ -701,7 +704,24 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
   ULONGLONG last_keepalive_ms = 0;
   std::uint32_t keepalive_ticks = 0;
   double password_luma = 0.0;
+  bool exited_unlocked = false;
   const ULONGLONG started_ms = ::GetTickCount64();
+
+  // 助手心跳必须独立于主循环：主循环里有阻塞操作（推进前等界面重绘、BitBlt/PrintWindow、
+  // 日志落盘），而宿主判「助手没了」只看心跳年龄（kLockHelperAliveWindowMs = 1500ms）。
+  // 2026-12-23 现场：Default 上推进阻塞 2.6s → 心跳停摆 → 宿主判 helper_stale → 每 ~30s
+  // 断一次共享。心跳的语义是「助手进程还活着」，不是「主循环这一拍没卡住」。
+  HANDLE heartbeat_stop = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  std::thread heartbeat_thread;
+  if (heartbeat_stop != nullptr) {
+    heartbeat_thread = std::thread([&share, heartbeat_stop]() {
+      do {
+        share.header->helper_heartbeat_ms = ::GetTickCount64();
+      } while (::WaitForSingleObject(heartbeat_stop,
+                                     static_cast<DWORD>(kLockHelperHeartbeatIntervalMs)) ==
+               WAIT_TIMEOUT);
+    });
+  }
   while (true) {
     const HANDLE wait_handles[2] = {share.stop_event, share.input_event};
     const DWORD waited = ::WaitForMultipleObjects(2, wait_handles, FALSE, kFrameIntervalMs);
@@ -753,6 +773,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     if (action == LockDesktopAction::kExitUnlocked) {
       if (candidate != nullptr) ::CloseDesktop(candidate);
       LogHelper(options.session_id, "会话已解锁，退出");
+      exited_unlocked = true;
       break;
     }
     if (action == LockDesktopAction::kWait) {
@@ -797,6 +818,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 掀幕布必须在**幕布所在的那个桌面**上做：2026-12-21 窗口 7g 在 Default 上掀成功
     // （用户确认看到登录界面），7h 挪到 Winlogon 上掀就等于掀了个看不见的桌面 ——
     // 切回 Default 时幕布还在。所以这里只在**非安全桌面**上掀，且只掀一次。
+    bool revealed_this_iteration = false;
     if (!curtain_revealed) {
       if (!IsSecureDesktopName(bound_desktop)) {
         curtain_revealed = true;
@@ -809,6 +831,9 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         // `凭据面推进 ok=0` 五次全中，就是这个形态。放到下一拍，等桌面跟随把线程
         // 绑到新的输入桌面之后再做。
         advance_pending = true;
+        advance_attempts = 0;
+        advance_retry_at_ms = 0;
+        revealed_this_iteration = true;
       } else {
         // 服务在锁屏态重启（2026-12-22 D5 现场：09:21 重启 → 09:22 新助手起来，
         // 再也没打过「幕布已掀」，`.7` 冻在 4 分钟前的旧帧）。
@@ -829,13 +854,20 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                   std::string("幕布已掀 ok=skip reason=已在登录界面 desktop=") + bound_desktop +
                       " 推进=" + (clicked ? "1" : "0") + " " + click_detail);
         advance_pending = true;
+        advance_attempts = 0;
+        advance_retry_at_ms = 0;
+        revealed_this_iteration = true;
       }
     }
     // 推进到密码框那一屏：等桌面跟随把线程绑到当前输入桌面之后再做（见上面 advance_pending）。
+    // **只在安全桌面（Winlogon）上推进**：Default 是幕布态，掀幕布之后系统会自己切到
+    // Winlogon；在 Default 上 SendInput 要么点到幕布、要么因为线程桌面已经不是输入桌面
+    // 而 err=5（2026-12-23 现场）。等桌面跟随把线程绑到 Winlogon 再推进。
     // **失败要重试**：失败一次就放弃会让界面永远停在壁纸屏 —— 2026-12-22 11:24 现场
     // `ok=0 err=5` 之后再也没有第二次推进，`.7` 冻在壁纸上，而 keepalive 的
     // `re_advance` 又因为亮度基线就是壁纸而永不触发。
-    if (advance_pending && now >= advance_retry_at_ms) {
+    if (advance_pending && !revealed_this_iteration && now >= advance_retry_at_ms &&
+        DecideAdvancePasswordScreen(bound_desktop, desktop_name) == AdvanceAction::kAdvance) {
       std::string advance_detail;
       const bool advanced = AdvanceToPasswordScreen(&advance_detail);
       ++advance_attempts;
@@ -844,13 +876,14 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
                                         " attempt=" + std::to_string(advance_attempts) +
                                         (advanced ? std::string()
                                                   : " 推进失败原因=" + advance_detail));
+      const ULONGLONG after_advance = ::GetTickCount64();
       if (advanced || advance_attempts >= kAdvanceMaxAttempts) {
         advance_pending = false;
         advance_attempts = 0;
       } else {
-        advance_retry_at_ms = now + kAdvanceRetryMs;
+        advance_retry_at_ms = after_advance + kAdvanceRetryMs;
       }
-      last_keepalive_ms = ::GetTickCount64();
+      last_keepalive_ms = after_advance;
     }
     if (!announced_ready) {
       // ready 的含义是「已经绑上 Winlogon 且确认会话锁定，可以开始出帧」；
@@ -1082,11 +1115,38 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     }
   }
 
+  if (exited_unlocked && share.header != nullptr) {
+    // 解锁退出：宿主还要等 3 秒确认解锁（过滤切桌面造成的假解锁事件）。这 3 秒里
+    // 助手若立刻停心跳，宿主会判 helper_stale / acquire_fault，把「正常解锁」变成
+    // `share=lost reason=IoError`（2026-12-23 现场 host:13935-13936）。
+    // capture_alive 先置 0（不再出帧），心跳再撑一个确认窗口或直到宿主要求停止。
+    share.header->capture_alive = 0;
+    ::SetEvent(share.frame_event);
+    const ULONGLONG grace_deadline = ::GetTickCount64() + kUnlockHeartbeatGraceMs;
+    while (::GetTickCount64() < grace_deadline) {
+      if (::WaitForSingleObject(share.stop_event, 100) == WAIT_OBJECT_0) {
+        break;
+      }
+      if (share.header->host_alive == 0 ||
+          ::GetTickCount64() - share.header->heartbeat_ms > kLockHeartbeatTimeoutMs) {
+        break;
+      }
+    }
+  }
+  if (heartbeat_stop != nullptr) {
+    ::SetEvent(heartbeat_stop);
+  }
+  if (heartbeat_thread.joinable()) {
+    heartbeat_thread.join();
+  }
+  if (heartbeat_stop != nullptr) {
+    ::CloseHandle(heartbeat_stop);
+  }
   if (skipped_inputs > 0) {
     // 只报条数：这是「解锁在进行，画面输入被让路」的可观测面，不涉及任何输入内容。
     LogHelper(options.session_id, "注入槽被占，跳过画面输入 " + std::to_string(skipped_inputs) + " 条");
   }
-  if (share.header != nullptr) {
+  if (!exited_unlocked && share.header != nullptr) {
     share.header->capture_alive = 0;
     ::SetEvent(share.frame_event);
   }

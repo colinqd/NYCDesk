@@ -1,5 +1,7 @@
 #include "nycdesk/unlock/lock_share.hpp"
 
+#include "nycdesk/unlock/inject_guard.hpp"
+
 #include <algorithm>
 #include <limits>
 
@@ -193,6 +195,16 @@ LockDesktopAction DecideLockDesktop(const std::string& input_desktop,
   return LockDesktopAction::kKeep;
 }
 
+AdvanceAction DecideAdvancePasswordScreen(const std::string& bound_desktop,
+                                          const std::string& input_desktop) noexcept {
+  // 两边都必须是安全桌面：线程绑在 Winlogon 且输入桌面也是 Winlogon 才能 SendInput。
+  // 任一边是 Default（幕布态）或空（切换中）都等下一拍桌面跟随重新绑。
+  if (!IsSecureDesktopName(bound_desktop) || !IsSecureDesktopName(input_desktop)) {
+    return AdvanceAction::kWait;
+  }
+  return AdvanceAction::kAdvance;
+}
+
 KeepAliveDecision DecideKeepAlive(std::uint64_t now_ms, std::uint64_t last_ms, double luma,
                                   double baseline, std::uint64_t interval_ms,
                                   double luma_delta) noexcept {
@@ -230,16 +242,19 @@ bool HelperHeartbeatAlive(std::uint64_t heartbeat_ms, std::uint64_t now_ms,
   return now_ms - heartbeat_ms <= alive_window_ms;
 }
 
-HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_age_ms,
-                                    std::uint64_t alive_window_ms) noexcept {
+HelperLiveness DecideHelperLiveness(std::uint32_t capture_alive, std::uint64_t heartbeat_ms,
+                                    std::uint64_t now_ms, std::uint64_t alive_window_ms) noexcept {
   if (capture_alive != 0) {
     return HelperLiveness::kAlive;
   }
   // 心跳从没写过（0 表示「老助手没这个字段」或「还没进循环」）：这时只能信 capture_alive。
-  if (heartbeat_age_ms == 0) {
+  if (heartbeat_ms == 0) {
     return HelperLiveness::kGone;
   }
-  return heartbeat_age_ms <= alive_window_ms ? HelperLiveness::kAlive : HelperLiveness::kGone;
+  if (now_ms < heartbeat_ms) {
+    return HelperLiveness::kAlive;
+  }
+  return now_ms - heartbeat_ms <= alive_window_ms ? HelperLiveness::kAlive : HelperLiveness::kGone;
 }
 
 Status ValidateLockScreenStart(const LockScreenStart& request, std::string* why) {

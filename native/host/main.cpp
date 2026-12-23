@@ -171,6 +171,7 @@ void PrintUsage() {
       "  --no-file-channel      关掉独立文件通道，退回会话内文件族（排障用：\n"
       "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
       "  --allow-clipboard      显式授权剪贴板同步（默认**拒绝**；与 --allow-file-transfer 互不牵连）\n"
+      "  --pull-clipboard       收到对端剪贴板通知后拉一次内容写进本机剪贴板并收工（需 --allow-clipboard）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -444,6 +445,8 @@ int RunMain(int argc, char** argv) {
   // 剪贴板（schema_rev 34）：默认关闭，与 --allow-file-transfer 同一哲学。
   // 与文件传输**不是**同一个开关：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
   bool allow_clipboard = false;
+  // 一次性拉取对端剪贴板（NYCD-332）：与 --send-file 同一条 CLI 口径，做完收工。
+  bool pull_clipboard_flag = false;
   std::string file_recv_dir_flag;
   std::string file_browse_root_flag;
   std::uint16_t file_port_flag = nycdesk::session::kDefaultFilePort;
@@ -870,6 +873,10 @@ int RunMain(int argc, char** argv) {
       allow_clipboard = true;
       continue;
     }
+    if (is("--pull-clipboard")) {
+      pull_clipboard_flag = true;
+      continue;
+    }
     if (is("--file-recv-dir") && has_value) {
       file_recv_dir_flag = argv[++index];
       continue;
@@ -1130,6 +1137,7 @@ int RunMain(int argc, char** argv) {
   // 后端由本函数持有（跨会话复用）：建后端不碰用户剪贴板，读才碰。
   std::unique_ptr<nycdesk::session::ClipboardBackend> owned_clipboard;
   config.allow_clipboard = allow_clipboard;
+  config.pull_clipboard = pull_clipboard_flag;
   if (allow_clipboard) {
     nycdesk::session::ClipboardBackend* raw_clipboard = nullptr;
     const nycdesk::Status created = nycdesk::session::CreateClipboardBackend(&raw_clipboard);
@@ -1179,6 +1187,10 @@ int RunMain(int argc, char** argv) {
   }
   if (!config.send_file.empty() && !config.allow_file_transfer) {
     std::fprintf(stderr, "host: --send-file 需要同时给 --allow-file-transfer（文件通道默认关闭）\n");
+    return 2;
+  }
+  if (pull_clipboard_flag && !allow_clipboard) {
+    std::fprintf(stderr, "host: --pull-clipboard 需要同时给 --allow-clipboard（剪贴板默认关闭）\n");
     return 2;
   }
 

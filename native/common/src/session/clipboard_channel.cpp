@@ -449,6 +449,28 @@ bool ClipboardChannel::BuildRequest(protocol::ClipboardFormat format,
   return true;
 }
 
+bool ClipboardChannel::BuildPasteRequest(protocol::ClipboardGet* out) const {
+  if (!has_remote_ || out == nullptr) {
+    return false;
+  }
+  // 与 Android pasteRemote() 同一顺序：文本最常见、也最不会出错；图片其次。
+  static constexpr protocol::ClipboardFormat kOrder[] = {
+      protocol::ClipboardFormat::Text,
+      protocol::ClipboardFormat::Png,
+      protocol::ClipboardFormat::Dib,
+  };
+  for (const protocol::ClipboardFormat wanted : kOrder) {
+    for (const protocol::ClipboardFormat offered : remote_.formats) {
+      if (offered == wanted) {
+        out->seq = remote_.seq;
+        out->format = wanted;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 Status ClipboardChannel::ApplyRemote(const protocol::ClipboardData& data) {
   if (backend_ == nullptr) {
     return Status::NotSupported;
