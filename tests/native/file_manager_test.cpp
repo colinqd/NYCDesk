@@ -297,6 +297,46 @@ TEST(file_manager_delete_does_not_follow_directory_links) {
   RemoveScratchDirectory(outside);
 }
 
+// 递归深度上限（NYCD-349 S-18）：恶意构造的深树必须在栈溢出之前被拒，且**一个条目都不删**。
+// 为什么只在 POSIX 跑：129 层目录的路径长度超过 Windows MAX_PATH（260），Windows 上建不出来；
+// 上限本身在 file_manager.cpp 里是平台无关的，Linux 车道验它。
+// 边界成对：129 层被拒（反例），128 层删干净（正对照）——「什么都不删」的实现过不了正对照。
+#if !defined(_WIN32)
+TEST(file_manager_delete_rejects_tree_deeper_than_limit) {
+  Fixture fixture("file-manager-delete-deep");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  const auto make_chain = [&fixture, &ignored](const std::string& top, int levels) {
+    fs::path current = fixture.root / top;
+    fs::create_directories(current, ignored);
+    for (int i = 0; i < levels; ++i) {
+      current /= "d";
+      fs::create_directories(current, ignored);
+    }
+    return current;
+  };
+
+  // 129 层：最深目录相对目标 depth=129 > 128 → 拒绝，且整棵树原样还在。
+  const fs::path too_deep_leaf = make_chain("deep", 129);
+  CHECK(Exists(too_deep_leaf));
+  FileManager manager(fixture.utf8(), true);
+  FileDelete rejected{};
+  manager.OnDelete(MakeDelete("deep", true), &rejected);
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.error_code, std::string("FILE_IO_ERROR"));
+  CHECK(rejected.message.find("too deep") != std::string::npos);
+  CHECK(Exists(too_deep_leaf));
+
+  // 128 层：正好在上限内 → 删干净。
+  const fs::path ok_leaf = make_chain("shallow", 128);
+  CHECK(Exists(ok_leaf));
+  FileDelete accepted{};
+  manager.OnDelete(MakeDelete("shallow", true), &accepted);
+  CHECK(accepted.ok);
+  CHECK(!Exists(fixture.root / "shallow"));
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // 移动 / 改名
 // ---------------------------------------------------------------------------

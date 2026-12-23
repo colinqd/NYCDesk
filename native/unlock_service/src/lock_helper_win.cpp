@@ -17,6 +17,7 @@
 #include "win_detail.hpp"
 
 #include "nycdesk/unlock/desktop_dup.hpp"
+#include "nycdesk/unlock/frame_stats.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/unlock/inject_slot_win.hpp"
 #include "nycdesk/unlock/lock_share.hpp"
@@ -380,43 +381,8 @@ int CountVisibleWindows() {
   return count;
 }
 
-// 一帧的亮度均值与标准差（子采样 4096 点）。
-//
-// 为什么不能只看均值：锁屏本身就是暗的 —— `luma=15.9` 在「能看到密码框」和「全黑」
-// 两种情况下都出现过（2026-12-22 12:15 好、12:2x 坏，同一个值）。而全黑帧的**标准差
-// 接近 0**，真实锁屏有头像、文字、按钮，标准差明显大于 0。
-struct FrameStats {
-  double mean{0.0};
-  double spread{0.0};
-};
-
-FrameStats MeasureFrameStats(const std::uint32_t* pixels, std::uint32_t width,
-                             std::uint32_t height) {
-  FrameStats stats;
-  if (pixels == nullptr || width == 0 || height == 0) {
-    return stats;
-  }
-  const std::size_t total = static_cast<std::size_t>(width) * height;
-  const std::size_t step = total > 4096 ? total / 4096 : 1;
-  double sum = 0.0;
-  double sum_sq = 0.0;
-  std::size_t samples = 0;
-  for (std::size_t index = 0; index < total; index += step) {
-    const std::uint32_t pixel = pixels[index];
-    const double luma =
-        (((pixel >> 16) & 0xFFu) + ((pixel >> 8) & 0xFFu) + (pixel & 0xFFu)) / 3.0;
-    sum += luma;
-    sum_sq += luma * luma;
-    ++samples;
-  }
-  if (samples == 0) {
-    return stats;
-  }
-  stats.mean = sum / samples;
-  const double variance = sum_sq / samples - stats.mean * stats.mean;
-  stats.spread = variance > 0.0 ? std::sqrt(variance) : 0.0;
-  return stats;
-}
+// 一帧的亮度均值与标准差：实现见 nycdesk/unlock/frame_stats.hpp（纯逻辑，MinGW 单测直接钉住）。
+// 这里不再保留第二份判据。
 
 // 一个桌面句柄的名字（`GetUserObjectInformation(UOI_NAME)`）。空 = 读不到。
 std::string DesktopNameOf(HDESK desktop) {

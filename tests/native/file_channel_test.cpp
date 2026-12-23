@@ -23,6 +23,7 @@
 
 #include "fs_test_support.hpp"
 #include "byte_pattern.hpp"
+#include "file_channel_client_support.hpp"
 #include "file_io.hpp"
 #include "mini_test.hpp"
 #include "poll_until.hpp"
@@ -57,6 +58,10 @@ using nycdesk::session::FileTask;
 using nycdesk::session::ReadFileTaskJournal;
 using nycdesk::session::WriteFileTaskJournal;
 using nycdesk_test::RecordingChannel;
+using nycdesk::test::MakeLoopbackFileClientConfig;
+using nycdesk::test::SendPatternFile;
+using nycdesk::test::StaleTokenRejected;
+using nycdesk::test::StartConnectedFileClient;
 using nycdesk::test::WaitUntil;
 
 // 从 RecordingChannel 里挑出某类消息的原文（判别走产品代码的 ClassifyFileMessage）。
@@ -81,18 +86,6 @@ FileChannelServerConfig LoopbackServerConfig() {
   config.port = 0;
   config.tls_identity = nullptr;
   config.max_tasks = 4;
-  return config;
-}
-
-FileChannelClientConfig LoopbackClientConfig(std::uint16_t port, const std::string& token,
-                                             const std::string& recv_dir) {
-  FileChannelClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = port;
-  config.tls.enabled = false;
-  config.token = token;
-  config.policy.enabled = true;
-  config.policy.directory = recv_dir;
   return config;
 }
 
@@ -435,11 +428,8 @@ TEST(file_channel_e2e_bidirectional) {
   const std::string token = server.BeginSession(host_policy, nullptr);
   CHECK_EQ(token.size(), static_cast<std::size_t>(64));
 
-  FileChannelClientConfig client_config =
-      LoopbackClientConfig(server.port(), token, client_recv.u8string());
   FileChannelClient client;
-  CHECK(IsOk(client.Start(client_config)));
-  CHECK(WaitUntil([&]() { return client.connected(); }, 5000));
+  CHECK(StartConnectedFileClient(client, server.port(), token, client_recv.u8string()));
   CHECK(client.connected());
 
   // 手机 → 电脑（client_to_host）
@@ -482,7 +472,7 @@ TEST(file_channel_e2e_rejects_bad_token) {
   CHECK(!server.BeginSession(policy, nullptr).empty());
 
   FileChannelClientConfig client_config =
-      LoopbackClientConfig(server.port(), std::string(64, 'a'), dir.utf8());
+      MakeLoopbackFileClientConfig(server.port(), std::string(64, 'a'), dir.utf8());
   client_config.connect_timeout_ms = 3000;
   FileChannelClient client;
   CHECK(IsOk(client.Start(client_config)));
@@ -512,8 +502,7 @@ TEST(file_channel_server_end_session_closes_connection_and_clears_busy) {
   const std::string token1 = server.BeginSession(policy, nullptr);
   CHECK_EQ(token1.size(), static_cast<std::size_t>(64));
   FileChannelClient client1;
-  CHECK(IsOk(client1.Start(LoopbackClientConfig(server.port(), token1, client_recv.u8string()))));
-  CHECK(WaitUntil([&]() { return client1.connected(); }, 5000));
+  CHECK(StartConnectedFileClient(client1, server.port(), token1, client_recv.u8string()));
   CHECK(server.connected());
 
   server.EndSession();
@@ -525,24 +514,12 @@ TEST(file_channel_server_end_session_closes_connection_and_clears_busy) {
   const std::string token3 = server.BeginSession(policy, nullptr);
   CHECK(!token3.empty());
   CHECK(token2 != token3);
-  FileChannelClient stale;
-  FileChannelClientConfig stale_config =
-      LoopbackClientConfig(server.port(), token2, client_recv.u8string());
-  stale_config.connect_timeout_ms = 1000;
-  CHECK(IsOk(stale.Start(stale_config)));
-  CHECK(WaitUntil([&]() { return stale.failed(); }, 5000));
-  CHECK(!stale.connected());
-  stale.Stop();
+  CHECK(StaleTokenRejected(server.port(), token2, client_recv.u8string()));
 
   FileChannelClient client2;
-  CHECK(IsOk(client2.Start(LoopbackClientConfig(server.port(), token3, client_recv.u8string()))));
-  CHECK(WaitUntil([&]() { return client2.connected(); }, 5000));
-  const fs::path source = dir.root / "after-end.bin";
-  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(64u * 1024u, 0x19);
-  nycdesk_test::WriteBytes(source, bytes);
-  CHECK(IsOk(client2.Offer(source.u8string())));
-  CHECK(WaitUntil([&]() { return fs::exists(host_recv / "after-end.bin"); }, 5000));
-  CHECK_EQ(nycdesk_test::ReadBytes(host_recv / "after-end.bin"), bytes);
+  CHECK(StartConnectedFileClient(client2, server.port(), token3, client_recv.u8string()));
+  CHECK(SendPatternFile(client2, dir.root / "after-end.bin", host_recv / "after-end.bin",
+                        64u * 1024u, 0x19));
 
   client1.Stop();
   client2.Stop();
@@ -570,25 +547,17 @@ TEST(file_channel_begin_session_revokes_previous_token_and_connection) {
   CHECK(!token2.empty());
   CHECK(token1 != token2);
 
-  FileChannelClient stale;
-  FileChannelClientConfig stale_config =
-      LoopbackClientConfig(server.port(), token1, client_recv.u8string());
-  stale_config.connect_timeout_ms = 1000;
-  CHECK(IsOk(stale.Start(stale_config)));
-  CHECK(WaitUntil([&]() { return stale.failed(); }, 5000));
-  stale.Stop();
+  CHECK(StaleTokenRejected(server.port(), token1, client_recv.u8string()));
 
   FileChannelClient client2;
-  CHECK(IsOk(client2.Start(LoopbackClientConfig(server.port(), token2, client_recv.u8string()))));
-  CHECK(WaitUntil([&]() { return client2.connected(); }, 5000));
+  CHECK(StartConnectedFileClient(client2, server.port(), token2, client_recv.u8string()));
   const std::string token3 = server.BeginSession(policy, nullptr);
   CHECK(!token3.empty());
   CHECK(!server.connected());
   CHECK(WaitUntil([&]() { return !client2.connected(); }, 5000));
 
   FileChannelClient client3;
-  CHECK(IsOk(client3.Start(LoopbackClientConfig(server.port(), token3, client_recv.u8string()))));
-  CHECK(WaitUntil([&]() { return client3.connected(); }, 5000));
+  CHECK(StartConnectedFileClient(client3, server.port(), token3, client_recv.u8string()));
   CHECK(server.connected());
 
   client2.Stop();
@@ -625,8 +594,7 @@ TEST(file_channel_local_cancel_notifies_sender) {
     capture->result = result;
     capture->done = true;
   });
-  CHECK(IsOk(client.Start(LoopbackClientConfig(server.port(), token, client_recv.u8string()))));
-  CHECK(WaitUntil([&]() { return client.connected(); }, 5000));
+  CHECK(StartConnectedFileClient(client, server.port(), token, client_recv.u8string()));
   client.set_rate_limit(512u * 1024u);
 
   const fs::path source = dir.root / "cancel.bin";

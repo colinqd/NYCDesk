@@ -99,6 +99,10 @@ class Client {
   const std::string& tls_version() const noexcept { return tls_version_; }
 
  private:
+  // 单测把内存假 socket 装进 Client 以驱动泵/分发路径（tests/native/signaling_client_test.cpp）。
+  // 只声明友元，不增加任何运行期入口：Dial 仍然只走真实 TLS。
+  friend struct SignalingClientTestAccess;
+
   // body 为已编码的 JSON 对象文本；reply_id 是调用方期望的回复 id，
   // 收到 SignalingError 时填 last_error_ 并返回 Status::Internal（错误码在 last_error().code）。
   // timeout_ms = 0 用本连接的缺省预算（rpc_timeout_ms_）。

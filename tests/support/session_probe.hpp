@@ -113,6 +113,18 @@ inline std::unique_ptr<transport::Channel> MakeOpenChannel(std::unique_ptr<trans
   return channel->state() == transport::ChannelState::Open ? std::move(channel) : nullptr;
 }
 
+/** 拨 127.0.0.1:port 并等通道进入 Open（10000ms）。失败返回 nullptr。 */
+inline std::unique_ptr<transport::Channel> DialLoopbackChannel(std::uint16_t port, Clock& clock) {
+  transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = port;
+  transport::Socket* raw = nullptr;
+  if (!IsOk(DialWithRetry(endpoint, 10000, &raw))) {
+    return nullptr;
+  }
+  return MakeOpenChannel(std::unique_ptr<transport::Socket>(raw), clock);
+}
+
 /**
  * 按真实时间推进通道，直到 [stop] 成立或预算耗尽。
  *

@@ -150,6 +150,10 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_pipe_session_test.cpp
   # 「可能永不返回」的调用：超时后状态由工作线程续命（PrintWindowBounded 的所有权）。
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_bounded_call_test.cpp
+  # 口令框像素判据（helper_win.cpp 抽出的纯逻辑）：阈值 150 与框裁剪。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_box_region_test.cpp
+  # 帧亮度均值/标准差（lock_helper_win.cpp 抽出的纯逻辑）：全黑帧 vs 有内容、子采样。
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_frame_stats_test.cpp
   # 口令的「字符 → 击键」规划（unlock_type_keys_test.cpp）在下面的 if(WIN32) 里加：
   # 它要问一次系统键盘布局（VkKeyScanExW），非 Windows 侧编不了。
 )
