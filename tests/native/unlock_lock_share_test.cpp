@@ -239,19 +239,61 @@ TEST(unlock_lock_share_desktop_follow_rebinds_instead_of_exiting) {
 // 会把「这一拍没等到」升级成「共享断了」。
 TEST(unlock_lock_share_helper_liveness_needs_heartbeat) {
   using nycdesk::unlock::DecideHelperLiveness;
-using nycdesk::unlock::HelperHeartbeatAlive;
+  using nycdesk::unlock::HelperHeartbeatAlive;
   using nycdesk::unlock::HelperLiveness;
   constexpr std::uint64_t kWindow = 1500;
+  constexpr std::uint64_t kNow = 100000;
   // capture_alive 为真：活着，不看心跳。
-  CHECK(DecideHelperLiveness(1, 0, kWindow) == HelperLiveness::kAlive);
-  CHECK(DecideHelperLiveness(1, 99999, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(1, 0, kNow, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(1, kNow - 99999, kNow, kWindow) == HelperLiveness::kAlive);
   // 现场那一拍：capture_alive=0 但心跳刚跳过 → 还活着（不许判死）。
-  CHECK(DecideHelperLiveness(0, 40, kWindow) == HelperLiveness::kAlive);
-  CHECK(DecideHelperLiveness(0, kWindow, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(0, kNow - 40, kNow, kWindow) == HelperLiveness::kAlive);
+  CHECK(DecideHelperLiveness(0, kNow - kWindow, kNow, kWindow) == HelperLiveness::kAlive);
   // 心跳过期 → 真的没了。
-  CHECK(DecideHelperLiveness(0, kWindow + 1, kWindow) == HelperLiveness::kGone);
+  CHECK(DecideHelperLiveness(0, kNow - (kWindow + 1), kNow, kWindow) == HelperLiveness::kGone);
   // 心跳从没写过（老助手 / 还没进循环）：只能信 capture_alive。
-  CHECK(DecideHelperLiveness(0, 0, kWindow) == HelperLiveness::kGone);
+  CHECK(DecideHelperLiveness(0, 0, kNow, kWindow) == HelperLiveness::kGone);
+  // 2026-12-23 解锁现场：助手退出前最后一拍心跳与 capture_alive=0 落在同一毫秒，
+  // age=0 不是「从没写过」—— 刚写过的心跳是最新鲜的一拍，必须判活着。
+  CHECK(DecideHelperLiveness(0, kNow, kNow, kWindow) == HelperLiveness::kAlive);
+}
+
+// 2026-12-23 现场：幕布在 Default 上掀开之后，助手在 Default 上就调 AdvanceToPasswordScreen，
+// 阻塞 600ms + 2000ms 等「线程桌面 == 输入桌面」，而线程桌面只有主循环的桌面跟随才会变 ——
+// 每次都等满 2 秒再 SendInput 失败（err=5），心跳停摆 2.6 秒，宿主 1.5 秒就判 helper_stale，
+// 锁屏共享每 ~30 秒断一次。
+//
+// 判据：只有线程已经绑在安全桌面（Winlogon）且它就是当前输入桌面时才推进；Default 上等
+// 桌面跟随把线程绑到 Winlogon，不在这里点。
+TEST(unlock_lock_share_advance_waits_for_secure_desktop) {
+  using nycdesk::unlock::AdvanceAction;
+  using nycdesk::unlock::DecideAdvancePasswordScreen;
+
+  // 幕布态（Default）：不推进，等系统切到 Winlogon。
+  CHECK(DecideAdvancePasswordScreen("Default", "Default") == AdvanceAction::kWait);
+  // 线程还在 Default、输入桌面已经切到 Winlogon：等桌面跟随重新绑。
+  CHECK(DecideAdvancePasswordScreen("Default", "Winlogon") == AdvanceAction::kWait);
+  // 线程在 Winlogon、输入桌面已经切回 Default：SendInput 必然 err=5，等重新绑。
+  CHECK(DecideAdvancePasswordScreen("Winlogon", "Default") == AdvanceAction::kWait);
+  // 输入桌面读不到（切换中）：等下一拍。
+  CHECK(DecideAdvancePasswordScreen("Winlogon", "") == AdvanceAction::kWait);
+  CHECK(DecideAdvancePasswordScreen("", "Winlogon") == AdvanceAction::kWait);
+  // 线程与输入桌面都在 Winlogon：可以推进。
+  CHECK(DecideAdvancePasswordScreen("Winlogon", "Winlogon") == AdvanceAction::kAdvance);
+  // 大小写不敏感（IsSecureDesktopName 的口径）。
+  CHECK(DecideAdvancePasswordScreen("winlogon", "WINLOGON") == AdvanceAction::kAdvance);
+}
+
+// 助手心跳的写入间隔必须远小于宿主判「助手没了」的窗口：心跳线程每 100ms 写一次，
+// 宿主 1500ms 才判死，中间能容下十几次调度延迟。
+TEST(unlock_lock_share_helper_heartbeat_interval_fits_alive_window) {
+  // volatile 挡住 MSVC /W4 的 C4127（`if (!(常量表达式))`，/WX 下即失败）。
+  volatile std::uint64_t interval = kLockHelperHeartbeatIntervalMs;
+  volatile std::uint64_t window = kLockHelperAliveWindowMs;
+  volatile std::uint64_t grace = kLockHelperStartGraceMs;
+  CHECK(interval > 0);
+  CHECK(interval * 3 <= window);
+  CHECK(window < grace);
 }
 
 #ifdef _WIN32

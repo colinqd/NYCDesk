@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "068d49ac9795dd82",
-          "value": 29196,
-          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
+          "digest": "9bbe997bfd8f696d",
+          "value": 29206,
+          "why": "NYCD-339 合并 main（#142/#143）后重算 dup 基线并重签"
         },
         "abs_headroom": {
-          "digest": "ab5e292db6495899",
-          "value": 388,
-          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
+          "digest": "48a1a756f2d83f1d",
+          "value": 390,
+          "why": "NYCD-339 合并 main（#142/#143）后重算 dup 基线并重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "8f75f1fcdadc3cd3",
-          "value": 28808,
-          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
+          "digest": "9cbff7c3d2492b7e",
+          "value": 28816,
+          "why": "NYCD-339 合并 main（#142/#143）后重算 dup 基线并重签"
         },
         "files": {
           "digest": "16c6411a67ff85c3",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "93aa9f6dc24204c1",
-          "value": "3636f174c616a465b3ac12d8def40dab03f304e6a85546d750929ddb0d1c2d83",
-          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
+          "digest": "50c5bd91ba8efd7a",
+          "value": "773036669ba47a1318b3104563e8ad537dbb74491709b4ddd9288f90cfa19320",
+          "why": "NYCD-339 合并 main（#142/#143）后重算 dup 基线并重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a0bd5c57e57c0ce5",
-          "value": 1946386,
-          "why": "合并 main ec55da2ae（#143 小修批）后刷新 dup 基线：dup=28808 cap=29196 headroom=388 input=3636f174c616（NYCD-332 的 --pull-clipboard 改动 + main 的 #143）"
+          "digest": "d574fe6b68fc8d2a",
+          "value": 1947066,
+          "why": "NYCD-339 合并 main（#142/#143）后重算 dup 基线并重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
