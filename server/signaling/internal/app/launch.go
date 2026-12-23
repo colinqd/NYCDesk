@@ -116,7 +116,7 @@ func Main(program string, argv []string) int {
 		"升级清单与产物的静态目录（空 = 不托管；配了就在 TLS 连接上以 /upgrade/<file> 提供，仅 GET/HEAD）")
 	level := flags.String("log-level", "info", "日志级别")
 	transport := flags.String("transport", TransportNDJSON, "承载：ndjson | ws（WebSocket RFC6455）")
-	heartbeat := flags.Duration("heartbeat-timeout", 0, "心跳超时（0 = 协议默认 3s×3）")
+	heartbeat := flags.Duration("heartbeat-timeout", 0, "心跳超时（0 = 协议默认 30s）")
 	sweep := flags.Duration("sweep-interval", 0, "Sweep 周期（0 = 默认 200ms）")
 
 	// --- P1-1 传输安全（TLS 1.3 优先；1.2 仅 1809 回退，D-026） ---

@@ -12,26 +12,7 @@ namespace unlock {
 
 namespace {
 
-// COM 指针的最小 RAII：MinGW 与 MSVC 都能编，不引入 WRL。
-template <typename T>
-struct ComPtr {
-  T* value{nullptr};
-  ~ComPtr() {
-    if (value != nullptr) {
-      value->Release();
-    }
-  }
-  ComPtr() = default;
-  ComPtr(const ComPtr&) = delete;
-  ComPtr& operator=(const ComPtr&) = delete;
-  T** out() { return &value; }
-  void Reset() {
-    if (value != nullptr) {
-      value->Release();
-      value = nullptr;
-    }
-  }
-};
+using detail::ComPtr;
 
 std::string HrText(const char* what, HRESULT hr) {
   return detail::Win32Text(what, static_cast<DWORD>(hr));

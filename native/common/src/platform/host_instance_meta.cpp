@@ -54,6 +54,10 @@ std::string Field(const std::string& key, const std::string& value) {
   return key + "=" + value + "\n";
 }
 
+std::string g_metadata_directory;
+std::string g_metadata_file;
+int g_pid = 0;
+
 }  // namespace
 
 const char* HostProfileName(HostProfile profile) {
@@ -201,6 +205,22 @@ void RemoveHostInstanceOwnerFile(const std::string& metadata_directory,
   }
   std::error_code ignored;
   std::filesystem::remove(JoinPath(metadata_directory, file_name), ignored);
+}
+
+void RememberHostInstanceMetadata(const HostInstanceRequest& request, const std::string& scope_key,
+                                  int pid) {
+  g_metadata_directory = request.metadata_directory;
+  g_metadata_file = HostInstanceMetadataFileName(scope_key, request.profile);
+  g_pid = pid;
+}
+
+void ForgetHostInstanceMetadata() {
+  if (!g_metadata_file.empty()) {
+    RemoveHostInstanceOwnerFile(g_metadata_directory, g_metadata_file, g_pid);
+    g_metadata_file.clear();
+    g_metadata_directory.clear();
+  }
+  g_pid = 0;
 }
 
 bool AnyLiveProductionOwner(const std::string& metadata_directory,

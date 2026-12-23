@@ -45,7 +45,8 @@ cl 会把 `-Wall` 当成 `/Wall`（全量告警），谁改一次选项就会把
 - **不感知 profile**：`MediaConfig.profile` 在本层**一个字都不读**，参数只来自注入的数值字段；
   也没有 `Yuv444` / `1440` / `12000` 这类 profile 派生字面量。
 - 无 JSON 编解码、无协议结构体（协议只有 `protocol_gen.hpp` 一份）。
-- 当前 LOC：1728（上限 15000）。
+- 当前 LOC：16588（预算 16600，登记在 `tools/ci/rules.toml` 的 `[boundary.platform_loc_budget]`；
+  以 `python tools/ci/boundary_check.py` 实测为准）。
 
 ## 实现里踩过的坑（都是真实编译/运行撞出来的，不是抄文档）
 
@@ -123,8 +124,10 @@ banner（窗口站/桌面/会话）只在第一次注入时打一条，`input_de
 
 ## 本层的诚实边界（不要当成已解决）
 
-- **没有编码器**：`QueryCaps()` 全报 `false`，`RequestKeyframe()` 返回 `NotSupported`。
-  NVENC/AMF/QSV/Media Foundation 属于下一阶段；猜 `true` 会让上层的 profile 选择落在一个不存在的编码器上。
+- **编码器是独立入口**：`MediaEngine::QueryCaps()` 报 MF 侧实测能力（`ProbeMfEncoderCaps`），
+  `MediaEngine::RequestKeyframe()` 返回 `NotSupported`（关键帧请求走 `CreateVideoEncoder` 返回的
+  编码器实例）。当前实现是 MF 软件 H.264（`encoder_mf.cpp`），硬件编码（NVENC/AMF/QSV）未做；
+  探测不到的能力保持 false/0，不报假 true。
 - **捕获层不做缩放**：`CaptureRequest.max_width/max_height` 在捕获后端不生效（WGC 帧池必须与 item 同尺寸）。
   缩放是**独立一级**（`frame_scaler_gdi.cpp`，`FrameScalerBase` 管入参校验），别把两件事混成一个开关。
 - **DXGI 不含光标**（`cursor_baked` 恒 `false`）；只支持 `B8G8R8A8`，HDR 桌面格式返回

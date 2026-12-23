@@ -535,19 +535,7 @@ struct ComScope {
   ComScope& operator=(const ComScope&) = delete;
 };
 
-template <typename T>
-struct ComPtr {
-  T* value{nullptr};
-  ~ComPtr() {
-    if (value != nullptr) {
-      value->Release();
-    }
-  }
-  ComPtr() = default;
-  ComPtr(const ComPtr&) = delete;
-  ComPtr& operator=(const ComPtr&) = delete;
-  T** out() { return &value; }
-};
+using detail::ComPtr;
 
 // 把一个 UIA 元素读成候选。读不到的属性按「不具备」处理 —— 定位器宁可少一个加分项，
 // 也不要因为某个属性不支持就整条放弃（那正是 IsPassword 单判据的病）。

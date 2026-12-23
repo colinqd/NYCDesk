@@ -26,9 +26,6 @@ namespace platform {
 namespace {
 
 HANDLE g_mutex = nullptr;
-std::string g_metadata_directory;
-std::string g_metadata_file;
-int g_pid = 0;
 
 bool SameFileName(const std::string& left, const std::string& right) {
   const std::string a = FileNameOf(left);
@@ -185,19 +182,12 @@ HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
   }
 
   g_mutex = mutex;
-  g_metadata_directory = request.metadata_directory;
-  g_metadata_file = HostInstanceMetadataFileName(scope_key, request.profile);
-  g_pid = static_cast<int>(::GetCurrentProcessId());
-  return FinishHostInstanceAcquisition(request, scope_key, g_pid, &ExeFacts);
+  RememberHostInstanceMetadata(request, scope_key, result.self_pid);
+  return FinishHostInstanceAcquisition(request, scope_key, result.self_pid, &ExeFacts);
 }
 
 void ReleaseHostInstance() {
-  if (!g_metadata_file.empty()) {
-    RemoveHostInstanceOwnerFile(g_metadata_directory, g_metadata_file, g_pid);
-    g_metadata_file.clear();
-    g_metadata_directory.clear();
-  }
-  g_pid = 0;
+  ForgetHostInstanceMetadata();
   if (g_mutex != nullptr) {
     ::ReleaseMutex(g_mutex);
     ::CloseHandle(g_mutex);

@@ -303,7 +303,7 @@ Future<void> main(List<String> args) async {
     configuredListenPort: () => settingsStore.current?.controlled.listenPort ?? kListenPortDefault,
     // 被控页那行「信令」与宿主启动参数读的是同一份选中项。
     signalingServer: () => signalingServers.selectedEntry,
-    // 用户在设置里固定过配对码就用它；没填（空）则每次授权现生成。
+    // 用户在设置里固定过配对码就用它；没填（空）= 还没设码，开启监听会被拒绝（空码不再现生成）。
     fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
     // 只有截图入口会传非默认值（见 [kInitialLinkModeDefine]）。
     initialListenMode:

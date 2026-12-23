@@ -99,13 +99,11 @@ Status DxgiCapture::SetCursorBaking(bool enabled) {
 Status DxgiCapture::Init(const CaptureRequest& request) {
   Shutdown();
   MonitorRecord target;
-  const Status target_status = BeginCaptureInit(request, &target);
+  const Status target_status =
+      BeginCaptureInit(request, &target, &display_id_, &origin_x_, &origin_y_);
   if (!IsOk(target_status)) {
     return target_status;
   }
-  display_id_ = target.info.id;
-  origin_x_ = target.rect.left;
-  origin_y_ = target.rect.top;
   cursor_baked_ = request.allow_cursor;
 
   // 1) 找到目标输出在哪块适配器上。Desktop Duplication 必须用**该输出所属适配器**创建设备，

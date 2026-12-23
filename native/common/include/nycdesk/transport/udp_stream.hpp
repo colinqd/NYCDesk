@@ -124,7 +124,7 @@ class UdpStreamSocket : public Socket {
 
 // 20 字节头的**唯一编码器**（NYCD-158：Kotlin 侧要逐字节一致，所以这里必须是被实现自己
 // 调用的那一份，而不是测试另写一遍）。
-//   u64 ticket | u32 seq | u32 ack | u32 ack_bits，小端序。
+//   u64 ticket | u32 seq | u32 ack | u32 ack_bits，大端序（与 be_wire.hpp 同一口径）。
 void EncodeUdpStreamHeader(std::uint64_t ticket, std::uint32_t seq, std::uint32_t ack,
                            std::uint32_t ack_bits, std::uint8_t out[kUdpStreamHeaderBytes]);
 

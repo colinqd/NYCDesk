@@ -148,6 +148,13 @@ bool ReadHostInstanceOwnerFile(const std::string& metadata_directory,
 void RemoveHostInstanceOwnerFile(const std::string& metadata_directory,
                                  const std::string& file_name, int pid);
 
+// 当前进程持有锁后的元数据位置：平台层拿到锁后记下，ReleaseHostInstance 时按它删记录。
+// 为什么放 common：两个平台的「记下目录/文件名/PID」与「只删属于自己的那份」逐字相同，
+// 各写一份迟早有一份漏清。
+void RememberHostInstanceMetadata(const HostInstanceRequest& request, const std::string& scope_key,
+                                  int pid);
+void ForgetHostInstanceMetadata();
+
 // 同一目录里有没有活着的生产宿主（测试档位取锁前用）。`is_live` 由平台层提供：
 // 记录读得对不对是 common 的事，进程还活着没有只有 OS 知道。
 bool AnyLiveProductionOwner(const std::string& metadata_directory,
