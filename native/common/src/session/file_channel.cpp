@@ -323,6 +323,7 @@ bool FileChannelSession::Resume(std::string_view transfer_id) {
     if (slot->sender->transfer_id() == transfer_id) {
       slot->paused = false;
       slot->last_sample_ms = 0;
+      slot->sender->ResetStreamTimeout();
       FileTask& task = UpsertTask(transfer_id);
       task.state = protocol::FileTaskState::Active;
       Publish(task, true);

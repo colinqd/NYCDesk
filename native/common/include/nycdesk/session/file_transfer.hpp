@@ -203,6 +203,8 @@ class FileTransferSender {
   // 已经有的 .part 字节数）。真正的起点仍由接收端的 file_accept 决定 —— 这里只是把它
   // 说出来，免得对端要猜我们打算从哪开始。
   Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0);
+  // 恢复发送时重置 Streaming 超时：暂停期间不 Pump，旧截止时刻会把恢复误判成超时。
+  void ResetStreamTimeout();
 
   // 对端消息入口（由 PeerSession 回调转发；transfer_id 不符的消息一律忽略）。
   void OnAccept(const protocol::FileAccept& accept);

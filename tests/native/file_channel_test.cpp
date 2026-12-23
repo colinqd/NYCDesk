@@ -298,6 +298,8 @@ TEST(file_channel_pause_stops_chunks) {
   // 暂停之后一个块都不许再出去（接收端的窗口仍然开着，所以这不是"没信用"）。
   CHECK_EQ(MessagesOfKind(channel, FileMessageKind::Chunk).size(), static_cast<std::size_t>(0));
 
+  // 暂停超过 Streaming 超时后再继续：不能把恢复的第一拍当成超时取消。
+  clock.AdvanceMs(nycdesk::session::kFileStreamTimeoutMs + 1000u);
   CHECK(session.Resume(offer.transfer_id));
   // 接收端在暂停期间照常发信用（它不知道发送端停了），继续之后必须能接着发。
   accept.resume_from = 128u * 1024u;
@@ -307,6 +309,7 @@ TEST(file_channel_pause_stops_chunks) {
   session.OnMessage(nycdesk::protocol::EncodeFileAccept(accept), accept_root2);
   session.Pump();
   CHECK(MessagesOfKind(channel, FileMessageKind::Chunk).size() > 0);
+  CHECK(MessagesOfKind(channel, FileMessageKind::Cancel).empty());
 }
 
 // 任务表里的每一条都必须带着自己的 transfer_id。

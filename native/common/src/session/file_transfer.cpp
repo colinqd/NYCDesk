@@ -500,6 +500,12 @@ void FileTransferSender::OnCancel(const protocol::FileCancel& cancel) {
   Finish(false, "peer_cancel:" + cancel.reason);
 }
 
+void FileTransferSender::ResetStreamTimeout() {
+  if (state_ == State::Streaming) {
+    stream_deadline_ms_ = clock_.NowUs() / 1000u + kFileStreamTimeoutMs;
+  }
+}
+
 void FileTransferSender::Cancel(std::string_view reason) {
   if (state_ != State::Offering && state_ != State::Streaming && state_ != State::AwaitVerify) {
     return;
