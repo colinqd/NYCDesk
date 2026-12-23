@@ -19,6 +19,8 @@ class PictureReconnectWiringTest {
 
     private val session: String = MainActivitySource.textOf("MainActivitySession.kt")
 
+    private val connect: String = MainActivitySource.textOf("MainActivityConnect.kt")
+
     private fun sessionSection(start: String, end: String): String =
         MainActivitySource.sectionIn(session, start, end)
 
@@ -47,7 +49,7 @@ class PictureReconnectWiringTest {
 
     @Test
     fun reconnectAutoResumesPictureAndRestartsDecoder() {
-        val real = section("private fun enterRealSession(", "private fun enterSimulatedSession(")
+        val real = MainActivitySource.sectionIn(connect, "internal fun MainActivity.enterRealSession(", "internal fun MainActivity.enterSimulatedSession(")
         assertTrue(
             "会话建立必须问状态机要不要恢复画面",
             real.contains("val resumePicture = pictureSession.onSessionReady()"),
@@ -91,13 +93,13 @@ class PictureReconnectWiringTest {
 
     @Test
     fun directReconnectFailureContinuesBackoffChain() {
-        val fail = section("private fun failDirectConnect(", "private fun clearDirectIdentities(")
+        val fail = MainActivitySource.sectionIn(connect, "internal fun MainActivity.failDirectConnect(", "internal fun MainActivity.clearDirectIdentities(")
         assertTrue(
             "直连重连失败必须按白名单继续烧退避预算（宿主重启 2s 空白）",
             fail.contains("maybeAutoReconnect(\"重连失败\", fromFailure = true)"),
         )
         assertTrue("只在瞬时网络失败时重排", fail.contains("if (retriable && reconnectPolicy.attempts > 0)"))
-        val start = section("private fun startDirectConnect(", "private fun askDirectIdentityConfirmation(")
+        val start = MainActivitySource.sectionIn(connect, "internal fun MainActivity.startDirectConnect(", "internal fun MainActivity.askDirectIdentityConfirmation(")
         assertTrue("直连失败要把可重试性带出来", start.contains("outcome.retriable"))
     }
 }
