@@ -6,11 +6,12 @@
 #   「重启后本机还认得这个码」。任何一段只在同一进程里验，都证明不了下一段。
 #
 # 断言链（失败时打印对应的日志尾巴）：
-#   1. `--pair-code 123456` 注册成功：pair_code=123456、pair_code_source=preset expires=never、
+#   1. `--pair-code 123456` 注册成功：pair_code=<redacted> pair_code_len=6（值不进日志，NYCD-351 N-01）、
+#      pair_code_source=preset expires=never、
 #      服务端日志 code_source=preset；
 #   2. 自设码可重复查询（服务端没有 TTL 概念，码活到下次改码为止）；
 #   3. 第二台不同身份的被控端用同一个码 → 服务端 PAIR_CODE_TAKEN、宿主退出码 2、
-#      不打印 pair_code= 行，原设备的码不受影响；
+#      不打印注册成功行（pair_code=<redacted>），原设备的码不受影响；
 #   4. 重启宿主**不传** --pair-code → 沿用本机保存的码；
 #   5. 改码 → 新码可用、旧码立即 PAIR_CODE_INVALID；
 #   6. 设置文件损坏 → 大声告警并**退出码 2**（rev 19：没有随机码可退），旧码仍有效；
@@ -222,7 +223,8 @@ ID_A="$(w "$WORK_DIR/identity-a")"
 echo "pair-code-preset-e2e: 1) 自设码注册成功且长期有效"
 start_host "$ID_A" "$SETTINGS_A" "host-a.log" --pair-code 123456
 wait_for_pattern "$WORK_DIR/host-a.log" 'pair_code_source=' 300 || fail "宿主没有完成注册"
-assert_contains "$WORK_DIR/host-a.log" 'pair_code=123456 ' "宿主生效的码不是 123456"
+assert_contains "$WORK_DIR/host-a.log" 'pair_code=<redacted> pair_code_len=6 ' "宿主没有打印脱敏的注册成功行"
+assert_not_contains "$WORK_DIR/host-a.log" 'pair_code=123456' "日志里不许出现配对码明文"
 assert_contains "$WORK_DIR/host-a.log" 'pair_code_source=preset expires=never' "自设码必须报"长期有效""
 assert_contains "$WORK_DIR/host-a.log" 'pair_code_persist=saved' "自设码必须落盘（否则重启就丢）"
 assert_contains "$WORK_DIR/server.log" 'code_source=preset' "服务端必须认出这是自设码"
@@ -255,7 +257,8 @@ HOST_B_STATUS=$?
 [ "$HOST_B_STATUS" -eq 2 ] || fail "冲突时宿主退出码必须是 2，实际 $HOST_B_STATUS"
 assert_contains "$WORK_DIR/host-b.log" 'PAIR_CODE_TAKEN' "冲突提示里必须出现服务端错误码"
 assert_contains "$WORK_DIR/host-b.log" 'pair_code_conflict code=PAIR_CODE_TAKEN' "冲突必须有可断言的输出行"
-assert_not_contains "$WORK_DIR/host-b.log" 'pair_code=123456 ' "冲突时不许打印"注册成功"的码行"
+assert_not_contains "$WORK_DIR/host-b.log" 'pair_code=<redacted>' "冲突时不许打印"注册成功"的码行"
+assert_not_contains "$WORK_DIR/host-b.log" '123456' "冲突提示里不许回显配对码"
 assert_not_contains "$WORK_DIR/host-b.log" 'pair_code_source=random' "冲突时不许静默改成随机码"
 [ ! -f "$(cygpath -u "$SETTINGS_B")" ] || fail "冲突时不该把码写进第二台的设置文件"
 AFTER_CONFLICT=$(lookup 123456)
@@ -267,7 +270,8 @@ echo "pair-code-preset-e2e: 3) 重启不传 --pair-code 必须沿用本机保存
 stop_host "$HOST_PID" || fail "无法停掉第一个宿主"
 start_host "$ID_A" "$SETTINGS_A" "host-a2.log"
 wait_for_pattern "$WORK_DIR/host-a2.log" 'pair_code_source=' 300 || fail "重启后没有完成注册"
-assert_contains "$WORK_DIR/host-a2.log" 'pair_code=123456 ' "重启后自设码丢了"
+assert_contains "$WORK_DIR/host-a2.log" 'pair_code=<redacted> pair_code_len=6 ' "重启后没有打印脱敏的注册成功行"
+assert_not_contains "$WORK_DIR/host-a2.log" 'pair_code=123456' "重启后的日志里不许出现配对码明文"
 assert_contains "$WORK_DIR/host-a2.log" 'pair_code_source=preset expires=never' "重启后应仍报"长期有效""
 assert_not_contains "$WORK_DIR/host-a2.log" 'pair_code_persist=saved' "从文件读出的码不需要再写一遍"
 step "重启后仍用 123456（持久化生效）"
@@ -276,7 +280,8 @@ echo "pair-code-preset-e2e: 3.5) 改码：新码生效、旧码立即失效"
 stop_host "$HOST_PID" || fail "无法停掉宿主"
 start_host "$ID_A" "$SETTINGS_A" "host-a-changed.log" --pair-code 654321
 wait_for_pattern "$WORK_DIR/host-a-changed.log" 'pair_code_source=' 300 || fail "改码后没有完成注册"
-assert_contains "$WORK_DIR/host-a-changed.log" 'pair_code=654321 ' "改码后生效的不是新码"
+assert_contains "$WORK_DIR/host-a-changed.log" 'pair_code=<redacted> pair_code_len=6 ' "改码后没有打印脱敏的注册成功行"
+assert_not_contains "$WORK_DIR/host-a-changed.log" 'pair_code=654321' "改码后的日志里不许出现配对码明文"
 CHANGED_LOOKUP=$(lookup 654321)
 [ "$(json_string "$CHANGED_LOOKUP" device_id)" = "$DEVICE_A" ] || fail "新码查询失败：$CHANGED_LOOKUP"
 OLD_LOOKUP=$(lookup 123456)

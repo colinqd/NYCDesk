@@ -200,7 +200,8 @@ void main() {
       addTearDown(controller.dispose);
 
       await controller.allow();
-      // 宿主注册成功之后真的会打这一行（见 controlled_host.dart 的 `pair_code=` 解析）。
+      // 宿主现在只打 `pair_code=<redacted> pair_code_len=N`（NYCD-351 N-01）；这张表继续遮
+      // 旧日志与命令行里出现过的真实码值，历史文件同样不许留明文。
       await launcher.started.single
           .emit('pair_code=246810 device_id=nycdesk-host-1 signaling=10.0.0.2:8443');
 

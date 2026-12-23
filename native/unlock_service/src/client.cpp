@@ -6,9 +6,9 @@
 #include <cstdio>
 #include <utility>
 
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/sha2.hpp"
-#include "nycdesk/session/secret_fingerprint.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -272,10 +272,10 @@ ClientResult UnlockClient::InjectMouse(const MouseEvent& event, std::uint32_t ti
 
 namespace {
 
-// 打一行跨跳指纹。明文只交给 SecretFingerprint，日志语句里只剩长度与指纹
-// （见 nycdesk/session/secret_fingerprint.hpp 的理由）。
-void LogHop(const char* hop, const std::string& fingerprint) {
-  std::fprintf(stderr, "pwd_hop=%s %s\n", hop, fingerprint.c_str());
+// 打一行跨跳长度。明文只交给 RedactedLengthTag，日志语句里只剩长度
+// （见 nycdesk/common/redact.hpp 的理由：sha8 与扫描码都可以被还原）。
+void LogHop(const char* hop, const std::string& length_tag) {
+  std::fprintf(stderr, "pwd_hop=%s %s\n", hop, length_tag.c_str());
   std::fflush(stderr);
 }
 
@@ -417,6 +417,9 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
     ++rejected_;
     return Status::IoError;
   }
+  // 解码成功即盯住口令的生命周期：重放拒绝与注入后端不可用两条早退也要清零，
+  // 不能因为「这条请求不执行」就把明文留在堆上。
+  PasswordGuard password_guard(&request.password);
   if (!replay_.Accept(request.seq)) {
     ++rejected_;
     if (!WriteResponse(response, session_key_, ResponseKindFor(request.kind), request.seq, AckStatus::Replay,
@@ -432,21 +435,18 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
                ? Status::Ok
                : Status::Internal;
   }
-  // 从这一行起口令已经在手里了：守卫保证它在本函数任何出口都被清零。
-  PasswordGuard password_guard(&request.password);
-  // 口令在每一跳的「长度 + 指纹」：2026-12-21 现场「手动打字能解锁、解锁按钮报密码错误」，
-  // 说明注入这条路上某一跳把字符串弄坏了。五跳的 len 与 sha8 必须完全一致 ——
-  // 哪一跳开始不一致，就是那一跳的转换写错了。**只打长度与指纹，绝不打明文。**
-  {
-    const std::string hop = session::SecretFingerprint(request.password);
-    LogHop("service", hop);
-  }
   std::string detail;
   Status outcome = Status::Ok;
   switch (request.kind) {
     case Kind::Ping:
       break;
     case Kind::Unlock: {
+      // 只在 Unlock 上打跨跳长度：Ping/键鼠请求没有口令，旧代码给它们打空串指纹
+      // 把正常日志刷满、真事件反而被淹掉（NYCD-352 F-04）。
+      {
+        const std::string hop = RedactedLengthTag(request.password);
+        LogHop("service", hop);
+      }
       ++unlock_attempts_;
       // 口令**不进入 detail**：那条字符串会被写回对端并进日志，口令进去就等于落盘。
       const UnlockOutcome unlock = sink_ == nullptr ? UnlockOutcome::Unavailable

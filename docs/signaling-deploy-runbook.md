@@ -466,7 +466,7 @@ journalctl -u nycdesk-signaling --since '5 min ago' | grep code_source
 被控端侧的对应证据（宿主启动日志）：
 
 ```
-pair_code=123456 device_id=… candidate=… signaling=… tls=1.3
+pair_code=<redacted> pair_code_len=6 device_id=… candidate=… signaling=… tls=1.3（码值不进日志，NYCD-351 N-01）
 pair_code_source=preset expires=never
 ```
 
@@ -476,7 +476,7 @@ pair_code_source=preset expires=never
 |---|---|---|
 | 宿主退出码 2、`pair_code_required reason=missing-preset` | 被控端没设码（或设置文件被清掉/损坏） | `--pair-code <6 位数字>` 设一个 |
 | 注册收到 `PAIR_CODE_REQUIRED` | 该被控端版本还在走无码注册 | 升级被控端并设码 |
-| 主控端输码 `PAIR_CODE_INVALID` | 输的不是被控端设的那个码 | 看宿主日志 `pair_code=…` 那一行 |
+| 主控端输码 `PAIR_CODE_INVALID` | 输的不是被控端设的那个码 | 看宿主日志 `pair_code=<redacted>` / `pair_code_source=` / `pair_code_persist=` 行与设置文件 |
 | 宿主 `PAIR_CODE_TAKEN` | 这个码被另一台**在线**被控端占着 | 换码，或把占用的那台停掉 |
 
 ## 13. 装完之后：把哪个串发给客户端、客户端怎么用

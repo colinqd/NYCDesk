@@ -19,8 +19,8 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/crypto/sha2.hpp"
-#include "nycdesk/session/secret_fingerprint.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
@@ -174,10 +174,11 @@ Status LearnAutoUnlockFromRequest(SessionControlBackend* backend, const protocol
   return backend->LearnAutoUnlockPassword(request.password, detail, learned);
 }
 
-// 跨跳指纹（宿主这一跳）：与上面两个函数同一个理由 —— 口令只经过这类小函数，不与任何
-// 会打印的行共处一个块。日志语句里只有长度与指纹，明文只交给 SecretFingerprint。
+// 跨跳长度（宿主这一跳）：与上面两个函数同一个理由 —— 口令只经过这类小函数，不与任何
+// 会打印的行共处一个块。日志语句里只有长度，明文只交给 RedactedLengthTag；指纹（sha8）
+// 可被离线穷举还原，已删（NYCD-352 F-01，见 nycdesk/common/redact.hpp）。
 void LogUnlockHop(const protocol::Unlock& request) {
-  const std::string hop = SecretFingerprint(request.password);
+  const std::string hop = RedactedLengthTag(request.password);
   std::printf("pwd_hop=host %s\n", hop.c_str());
   std::fflush(stdout);
 }
@@ -4931,9 +4932,8 @@ Status RunHost(const HostConfig& config) {
     ack.action = protocol::ControlAction::Unlock;
     ack.seq = request.seq;
     std::printf("session_unlock requested seq=%u\n", request.seq);
-    // 口令在每一跳的「长度 + 指纹」：现场「手动打字能解锁、解锁按钮报密码错误」说明
-    // 注入这条路上某一跳把字符串弄坏了。五跳的 len 与 sha8 必须完全一致。
-    // **只打长度与指纹，绝不打明文。**
+    // 口令在每一跳只打长度：现场「手动打字能解锁、解锁按钮报密码错误」说明注入这条路上
+    // 某一跳把字符串弄坏了（截断/编码转换），长度会先变。**绝不打印文，也不打可穷举的指纹。**
     LogUnlockHop(request);
     std::fflush(stdout);
     if (backend == nullptr) {

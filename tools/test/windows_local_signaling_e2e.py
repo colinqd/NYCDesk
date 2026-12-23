@@ -217,7 +217,7 @@ def main() -> int:
         )
         host_text = wait_for_log(
             host_proc, host_log,
-            rf"pair_code={PAIR_CODE}\s+device_id=",
+            rf"pair_code=<redacted>\s+pair_code_len={len(PAIR_CODE)}\s+device_id=",
             timeout=30.0, label="controlled host signaling registration",
         )
         if "session_tls=on" not in host_text:

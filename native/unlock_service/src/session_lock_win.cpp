@@ -936,13 +936,14 @@ void AppendHelperLog(int session_id, std::string_view text) {
   // 为什么落盘：`OutputDebugStringA` 只在**调试器所在的会话**能抓到，服务投放进来的助手
   // 跑在用户会话里，NYCD-322 的现场因此一个字都没留下来，两道闸门只能靠猜。
   //
-  // 落点必须是**只有 SYSTEM/管理员能写**的目录：助手以 SYSTEM 追加写，若普通用户能预建
+  // 落点必须是**只有 SYSTEM/管理员能访问**的目录：助手以 SYSTEM 追加写，若普通用户能预建
   // `helper-<会话>.log`（`%ProgramData%\NYCDesk\NYCDeskInput` 实测对 Users 有 WD/AD），
-  // 那就是一个「SYSTEM 按我的选择去写任意文件」的入口。所以独立子目录 + 与安装目录同一套
-  // SDDL（SY = SYSTEM 全控、BA = Administrators 全控、BU = 读+执行）。
+  // 那就是一个「SYSTEM 按我的选择去写任意文件」的入口。所以独立子目录 + 私有 SDDL
+  // （SY = SYSTEM 全控、BA = Administrators 全控；**连 BU 读都不给**：日志曾是口令
+  // 指纹的泄漏面，NYCD-352 F-01）。已存在的旧目录也会被同一次调用重新收紧。
   const std::string directory = DirectoryOf(KeyPathForSession(session_id)) + "\\helper-logs";
   std::string acl_detail;
-  if (!IsOk(CreateDirectoryChain(directory, &acl_detail))) {
+  if (!IsOk(CreatePrivateDirectoryChain(directory, &acl_detail))) {
     return;  // 建不出收紧的目录就不写：宁可不留证据，也不留一条可被劫持的写路径。
   }
   const std::string path = directory + "\\helper-" + std::to_string(session_id) + ".log";
@@ -960,6 +961,19 @@ void AppendHelperLog(int session_id, std::string_view text) {
     // 预建的链接/挂载点：直接放弃这次写入。
     ::CloseHandle(file);
     return;
+  }
+  // 旧版本留下的日志文件带 BU 的继承 ACE（目录 DACL 收紧不会自动改旧文件）：
+  // 每次追加前收一遍；失败就删掉重建，让新文件继承目录的私有 DACL，绝不往一个
+  // 仍然对同机其他用户可读的文件里继续写。
+  if (!IsOk(RestrictFileToSystemOnly(path, nullptr))) {
+    ::CloseHandle(file);
+    ::DeleteFileW(wide.c_str());
+    file = ::CreateFileW(wide.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                         nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      return;
+    }
   }
   const std::uint64_t size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) |
                               static_cast<std::uint64_t>(info.nFileSizeLow);

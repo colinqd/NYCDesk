@@ -14,6 +14,17 @@
 #if defined(_WIN32)
 #include <process.h>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <aclapi.h>
+#include <sddl.h>
+
 #include <cstdint>
 #include <filesystem>
 
@@ -469,6 +480,49 @@ bool IsDirectory(const std::string& path) {
   return std::filesystem::is_directory(std::filesystem::u8path(path), error);
 }
 
+// 取文件/目录 DACL 的 SDDL 文本（如 `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`）。
+// 用 SDDL 字符串断言比逐个 ACE 解析短，还能同时看出继承位（OICI）是否在。
+std::wstring DaclSddl(const std::string& path) {
+  const std::wstring wide = std::filesystem::u8path(path).wstring();
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PACL dacl = nullptr;
+  if (::GetNamedSecurityInfoW(wide.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                              nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS ||
+      dacl == nullptr) {
+    return std::wstring();
+  }
+  LPWSTR text = nullptr;
+  std::wstring result;
+  if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1,
+                                                              DACL_SECURITY_INFORMATION, &text,
+                                                              nullptr) != FALSE) {
+    result = text;
+    ::LocalFree(text);
+  }
+  ::LocalFree(descriptor);
+  return result;
+}
+
+bool DaclHasSid(const std::string& path, const wchar_t* sid_abbreviation) {
+  return DaclSddl(path).find(sid_abbreviation) != std::wstring::npos;
+}
+
+// 测试夹具用：把文件 DACL 设成指定 SDDL（造「旧版本留下的宽松日志文件」）。
+bool SetDaclSddl(const std::string& path, const wchar_t* sddl) {
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor,
+                                                              nullptr)) {
+    return false;
+  }
+  const std::wstring wide = std::filesystem::u8path(path).wstring();
+  const bool applied =
+      ::SetFileSecurityW(wide.c_str(),
+                         DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                         descriptor) != FALSE;
+  ::LocalFree(descriptor);
+  return applied;
+}
+
 }  // namespace
 
 TEST(unlock_control_install_dir_creates_missing_grandparents) {
@@ -528,6 +582,52 @@ TEST(unlock_control_install_dir_reports_file_in_the_way) {
   CHECK_EQ(static_cast<int>(status), static_cast<int>(nycdesk::Status::InvalidArgument));
   CHECK(detail.find(occupied) != std::string::npos);
   CHECK(std::string(InstallErrorHint(status)).find("管理员") == std::string::npos);
+}
+
+// NYCD-352 F-01：helper-logs 的诊断日志曾经含口令扫描码与 sha8，目录 DACL 却给 BU 读。
+// 新目录只留 SYSTEM/BA 全控；已存在的旧目录也要被同一次调用重新收紧（升级路径）。
+TEST(unlock_control_helper_logs_dir_is_system_admin_only) {
+  TempChainRoot root;
+  CHECK(!root.path().empty());
+  if (root.path().empty()) {
+    return;
+  }
+  const std::string install_dir = root.path() + "\\install\\unlock";
+  const std::string logs_dir = root.path() + "\\logs\\helper-logs";
+
+  // 正对照：安装目录仍给 BU 读+执行（ctl 要给用户跑）——证明检查器认得出 Users SID，
+  // 否则下面「logs 里没有 Users」的断言也可能因为读不到 ACE 而恒真。
+  CHECK_EQ(static_cast<int>(CreateDirectoryChain(install_dir, nullptr)),
+           static_cast<int>(nycdesk::Status::Ok));
+  CHECK(DaclHasSid(install_dir, L";BU)"));
+
+  // 升级场景：旧版本建出来的 helper-logs 目录是宽松的（带 BU 读），里面还躺着一份旧日志；
+  // 新版本必须把目录与已存在的日志一起收紧（不能只对新文件生效）。
+  const std::string log_file = logs_dir + "\\helper-1.log";
+  std::error_code dir_error;
+  std::filesystem::create_directories(std::filesystem::u8path(logs_dir), dir_error);
+  CHECK(!dir_error);
+  CHECK(nycdesk::test::WriteRawFile(std::filesystem::u8path(log_file), "x"));
+  // 造出旧现场：日志文件的 DACL 是带 BU 读的受保护 ACL。
+  CHECK(SetDaclSddl(log_file, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;BU)"));
+  CHECK(DaclHasSid(log_file, L";BU)"));
+
+  CHECK_EQ(static_cast<int>(CreatePrivateDirectoryChain(logs_dir, nullptr)),
+           static_cast<int>(nycdesk::Status::Ok));
+  const std::wstring dir_sddl = DaclSddl(logs_dir);
+  CHECK(dir_sddl.find(L"(A;OICI;FA;;;SY)") != std::wstring::npos);
+  CHECK(dir_sddl.find(L"(A;OICI;FA;;;BA)") != std::wstring::npos);
+  CHECK(dir_sddl.find(L";BU)") == std::wstring::npos);
+  CHECK(dir_sddl.find(L";AU)") == std::wstring::npos);
+  CHECK(dir_sddl.find(L";WD)") == std::wstring::npos);
+
+  CHECK_EQ(static_cast<int>(RestrictFileToSystemOnly(log_file, nullptr)),
+           static_cast<int>(nycdesk::Status::Ok));
+  const std::wstring file_sddl = DaclSddl(log_file);
+  CHECK(file_sddl.find(L"(A;;FA;;;SY)") != std::wstring::npos);
+  CHECK(file_sddl.find(L"(A;;FA;;;BA)") != std::wstring::npos);
+  CHECK(file_sddl.find(L";BU)") == std::wstring::npos);
+  CHECK(file_sddl.find(L";WD)") == std::wstring::npos);
 }
 
 // 失败类别：只有 ERROR_ACCESS_DENIED 才是「提权能解决」的；路径/只读/占用/磁盘错各自

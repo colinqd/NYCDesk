@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +31,8 @@
 #include "port_map.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
+#include "nycdesk/common/hex.hpp"
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/host_settings.hpp"
@@ -115,6 +118,8 @@ void PrintUsage() {
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
       "  --require-code <配对码> 会话前强制 SRP-6a 配对（6–64 位，字符不限，不能用 @；客户端须给 --code）\n"
+      "  --require-code-file <path> 同 --require-code，但从文件读（一行、去掉首尾空白）；码不进 argv，\n"
+      "                         适合 systemd/service 单元（与 --require-code 只能给一个）\n"
       "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
       "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
       "  --log-code-digest      认证失败时额外打印口令的 sha8 指纹（默认关；sha8 可被穷举还原成码）\n"
@@ -150,7 +155,8 @@ void PrintUsage() {
       "                         写 <path>.pfx（证书+私钥；Linux 0600 / Windows DACL）；跨重启复用同一张证书）\n"
       "  --reset-tls-identity   删除会话身份后退出（下次运行生成新身份，主控端需重新确认指纹）\n"
       "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
-      "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
+      "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书；\n"
+      "                         空串或非 64 位 hex 在启动时即拒，不会静默关闭双向认证）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（反方向的调试开关；桌面壳不传它）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
@@ -493,6 +499,8 @@ int RunMain(int argc, char** argv) {
   bool reset_tls_identity = false;
   bool insecure_plaintext = false;
   char advertise_addr[64] = {0};
+  std::string require_code_file;
+  bool require_code_from_cli = false;
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
     const auto is = [flag](const char* name) { return std::strcmp(flag, name) == 0; };
@@ -540,6 +548,15 @@ int RunMain(int argc, char** argv) {
         const nycdesk::PairCodeCheck check = nycdesk::ParsePairCode(raw);
         std::fprintf(stderr, "--require-code 不能用：%s\n",
                      check.ok() ? "不是合法的配对码" : check.error.c_str());
+        return 2;
+      }
+      require_code_from_cli = true;
+      continue;
+    }
+    if (is("--require-code-file") && has_value) {
+      require_code_file = argv[++index];
+      if (require_code_file.empty()) {
+        std::fprintf(stderr, "--require-code-file 需要非空路径\n");
         return 2;
       }
       continue;
@@ -1055,7 +1072,17 @@ int RunMain(int argc, char** argv) {
       continue;
     }
     if (is("--tls-client-pin") && has_value) {
-      session_identity_options.require_client_pin_sha256_hex = argv[++index];
+      const char* client_pin = argv[++index];
+      if (!nycdesk::IsSha256PinHex(client_pin)) {
+        // 空串（脚本变量没展开）曾让 require_client_pin 判 false，双向认证被静默关掉
+        // （NYCD-351 N-04）；非法 hex 则是启动正常、每条连接都失败。两种都在这里拒。
+        std::fprintf(stderr,
+                     "--tls-client-pin 必须是 64 位十六进制的 SPKI pin（空串/非法值会让双向认证失效）；"
+                     "收到 %zu 字符\n",
+                     std::strlen(client_pin));
+        return 2;
+      }
+      session_identity_options.require_client_pin_sha256_hex = nycdesk::LowercaseAscii(client_pin);
       continue;
     }
     if (is("--insecure-plaintext")) {
@@ -1068,6 +1095,35 @@ int RunMain(int argc, char** argv) {
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  if (require_code_from_cli && !require_code_file.empty()) {
+    // 两个来源同时给：不猜哪个优先（猜错就是主控端拿着另一个码永远连不上）。
+    std::fprintf(stderr, "host: --require-code 与 --require-code-file 只能给一个\n");
+    return 2;
+  }
+  if (!require_code_file.empty()) {
+    std::ifstream input(require_code_file, std::ios::binary);
+    if (!input) {
+      std::fprintf(stderr, "host: --require-code-file 打不开：%s\n", require_code_file.c_str());
+      return 2;
+    }
+    // 多读一个字节用来让 ParsePairCodeFileContent 报「过大」，不把整个文件读进内存。
+    char buffer[4097] = {};
+    input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+    if (input.bad()) {
+      std::fprintf(stderr, "host: --require-code-file 读取失败：%s\n", require_code_file.c_str());
+      return 2;
+    }
+    const std::string content(buffer, static_cast<std::size_t>(input.gcount()));
+    const nycdesk::PairCodeCheck check = nycdesk::ParsePairCodeFileContent(content);
+    if (!check.ok()) {
+      // 不回显文件内容：里面就是凭证本身。
+      std::fprintf(stderr, "--require-code-file 不能用（%s）：%s\n", require_code_file.c_str(),
+                   check.error.c_str());
+      return 2;
+    }
+    config.require_code = check.normalized;
   }
 
   // ---- 认证闸门（2026-12-01，NYCD-82）----
@@ -1960,11 +2016,12 @@ int RunMain(int argc, char** argv) {
         // 明确拒绝，**不**静默换成随机码：用户会以为自设码生效了，实际主控端输进去的
         // 是另一个码，于是"连不上"没有任何线索。这里的处置只有两个 —— 换码，或把占用
         // 这个码的那台被控端停掉。
+        // 不回显码值：日志会被壳 tee 落盘（NYCD-351 N-01），遇到冲突时用户本来就知道自己设的码。
         std::fprintf(stderr,
-                     "host: 自设配对码 %s 已被另一台**在线**被控端占用（服务端 PAIR_CODE_TAKEN）。\n"
+                     "host: 自设配对码已被另一台**在线**被控端占用（服务端 PAIR_CODE_TAKEN）。\n"
                      "host: 换一个码重试：--pair-code <配对码>；查看本机保存的位置：%s\n"
                      "host: 本次启动已终止，没有注册，也不会改成随机码。\n",
-                     preset_pair_code.c_str(), settings_target.c_str());
+                     settings_target.c_str());
         std::printf("pair_code_conflict code=PAIR_CODE_TAKEN\n");
         std::fflush(stdout);
         return 2;
@@ -2004,13 +2061,13 @@ int RunMain(int argc, char** argv) {
       }
     }
 
-    // 码来自本机设置（服务端已不再回传它）。打出来是为了让"这次到底用的哪个码"能在
-    // 日志里直接读到，而不是靠读代码推断。
+    // 码值**不进 stdout/日志**（NYCD-351 N-01：壳会把宿主 stdout tee 成日志文件，码是唯一
+    // 凭证）：只留固定占位与长度。桌面壳本来就知道自己传给 --pair-code 的码；这一行是
+    // 「注册成功 + 实际挂在哪台信令」的机器信号，消费方认 `pair_code=<redacted>` 即可。
     std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=%s\n",
-                preset_pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
-                static_cast<unsigned>(candidate.port), signaling_host,
-                static_cast<unsigned>(signaling_port),
-                signaling->tls_version().c_str());
+                nycdesk::RedactedPairCodeTag(preset_pair_code).c_str(), reply.device_id.c_str(),
+                candidate_addr, static_cast<unsigned>(candidate.port), signaling_host,
+                static_cast<unsigned>(signaling_port), signaling->tls_version().c_str());
     std::printf("pair_code_source=preset expires=never\n");
     std::fflush(stdout);
     nycdesk::log::Event registered_event("signaling.registered");

@@ -159,9 +159,9 @@ bin/signaling-windows.exe --listen "[::]:39000" \
 build/win_media/nycdesk_host.exe --listen 0.0.0.0:47777 \
   --via-signaling 127.0.0.1:39000 \
   --tls-pin 7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80 \
-  --video --fps 30 --frames 0 --echo-input --print-port --allow-unauthenticated
+  --pair-code 246810   --video --fps 30 --frames 0 --echo-input --print-port --allow-unauthenticated
 # 不传 --capture = 产品阶梯（首选 WGC）。要复现兜底路径才加 `--capture gdi`。
-# → 打印 pair_code=xxxxxx
+# → 打印 pair_code=<redacted> pair_code_len=6（码值不进日志，NYCD-351 N-01；下面 --es code 用上面给的 246810）
 
 # 3) 主控：intent 预填 host/port/code 自动连（省去手机上打字）
 adb shell am force-stop com.nycdesk.app

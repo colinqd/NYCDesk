@@ -38,6 +38,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/percentile.hpp"
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/text.hpp"
 #include "nycdesk/crypto/session_pin.hpp"
@@ -1245,9 +1246,11 @@ int main(int argc, char** argv) {
                                resolved.endpoint_host.c_str());
     config.endpoint.port = resolved.endpoint_port;
     config.session_id = resolved.session_id;
-    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
-                resolved.device_id.c_str(), config.endpoint.host,
-                static_cast<unsigned>(config.endpoint.port), resolved.client->tls_version().c_str());
+    // 不回显码值（NYCD-351 N-01）：stdout 会被脚本/壳落盘，主控端本来就知道 --code 的值。
+    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n",
+                nycdesk::RedactedPairCodeTag(pair_code).c_str(), resolved.device_id.c_str(),
+                config.endpoint.host, static_cast<unsigned>(config.endpoint.port),
+                resolved.client->tls_version().c_str());
     std::fflush(stdout);
     nycdesk::log::Event paired("signaling.paired");
     paired.Role("client")

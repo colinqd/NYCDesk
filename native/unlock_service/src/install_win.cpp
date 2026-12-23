@@ -29,11 +29,19 @@ namespace {
 constexpr wchar_t kInstallDirSddl[] =
     L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)";
 
+// helper-logs 专用：连 BU 读都不给。那份日志曾经把口令前 8 个扫描码与 sha8 写进去
+// （NYCD-352 F-01），同机任何本地用户都能读目录里的文件；收紧到 SY/BA 后新文件只会
+// 继承这条 DACL。
+constexpr wchar_t kPrivateDirSddl[] = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+// 单个既有文件（旧版本建的 helper-1.log）不会因目录 DACL 变化而自动丢掉继承来的 BU ACE，
+// 所以升级后第一次追加前要显式重设一次：受保护、只留 SY/BA。
+constexpr wchar_t kPrivateFileSddl[] = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
 // 调用方负责 LocalFree。
-PSECURITY_DESCRIPTOR BuildInstallDirDescriptor(std::string* detail) {
+PSECURITY_DESCRIPTOR BuildDirDescriptor(const wchar_t* sddl, std::string* detail) {
   PSECURITY_DESCRIPTOR descriptor = nullptr;
-  if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(kInstallDirSddl, SDDL_REVISION_1,
-                                                              &descriptor, nullptr)) {
+  if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor,
+                                                              nullptr)) {
     if (detail != nullptr) *detail = detail::Win32Text("构造安装目录 DACL 失败", ::GetLastError());
     return nullptr;
   }
@@ -93,13 +101,16 @@ const char* InstallErrorHint(Status kind) noexcept {
   }
 }
 
-Status CreateDirectoryChain(const std::string& directory, std::string* detail) {
+namespace {
+
+Status CreateDirectoryChainWithSddl(const std::string& directory, const wchar_t* sddl,
+                                    std::string* detail) {
   const std::vector<std::string> levels = DirectoryLevels(directory);
   if (levels.empty()) {
     SetDetail(detail, "安装目录必须是带盘符（或 UNC 共享）的绝对路径：" + directory);
     return Status::InvalidArgument;
   }
-  PSECURITY_DESCRIPTOR descriptor = BuildInstallDirDescriptor(detail);
+  PSECURITY_DESCRIPTOR descriptor = BuildDirDescriptor(sddl, detail);
   if (descriptor == nullptr) {
     return Status::Internal;
   }
@@ -147,6 +158,37 @@ Status CreateDirectoryChain(const std::string& directory, std::string* detail) {
                           std::to_string(levels.size()) + " 级 \"" + level +
                           "\" " + detail::Win32Text("CreateDirectoryW", error));
     break;
+  }
+  ::LocalFree(descriptor);
+  return result;
+}
+
+}  // namespace
+
+Status CreateDirectoryChain(const std::string& directory, std::string* detail) {
+  return CreateDirectoryChainWithSddl(directory, kInstallDirSddl, detail);
+}
+
+Status CreatePrivateDirectoryChain(const std::string& directory, std::string* detail) {
+  return CreateDirectoryChainWithSddl(directory, kPrivateDirSddl, detail);
+}
+
+Status RestrictFileToSystemOnly(const std::string& path, std::string* detail) {
+  if (path.empty()) {
+    return Status::InvalidArgument;
+  }
+  PSECURITY_DESCRIPTOR descriptor = BuildDirDescriptor(kPrivateFileSddl, detail);
+  if (descriptor == nullptr) {
+    return Status::Internal;
+  }
+  const std::wstring wide = Widen(path);
+  Status result = Status::IoError;
+  if (::SetFileSecurityW(wide.c_str(),
+                         DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                         descriptor) != FALSE) {
+    result = Status::Ok;
+  } else if (detail != nullptr) {
+    *detail = detail::Win32Text(("收紧文件 DACL 失败：" + path).c_str(), ::GetLastError());
   }
   ::LocalFree(descriptor);
   return result;

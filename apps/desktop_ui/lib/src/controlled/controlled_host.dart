@@ -12,7 +12,6 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show debugPrint;
 
-import '../connect/connect_string.dart' show ConnectInputError, normalizePairCode;
 import '../connect/link_mode.dart' show LinkMode;
 import '../connect/signaling_servers.dart';
 import '../platform/executable_paths.dart';
@@ -52,7 +51,6 @@ class ControlledHostSignal {
     this.framesPerSecond,
     this.kilobitsPerSecond,
     this.peerName,
-    this.pairCode,
     this.signalingRegistered = false,
     this.signalingAddress,
     this.linkState,
@@ -75,12 +73,9 @@ class ControlledHostSignal {
   /// `srp_ok ... peer=`：对端自报的设备名（谁连着我）。空串/`null` 不报。
   final String? peerName;
 
-  /// `pair_code=<码> ... signaling=<addr>:<port>`：走信令注册成功后宿主报回的码。
-  /// 配对码由被控端本机设置并经服务器确认；界面必须显示**这一个**，
-  /// 而不是界面上临时生成的值——两者不一致时主控端永远查不到被控端。
-  final String? pairCode;
-
-  /// 这一行是信令注册成功后的回报：只有它为真才算「在线」（能被远端通过信令找到）。
+  /// `pair_code=<redacted> pair_code_len=N ... signaling=<addr>:<port>`：走信令注册成功后
+  /// 宿主的回报。宿主从 NYCD-357 起不再把配对码值写进 stdout/日志（NYCD-351 N-01），
+  /// 码以本机已知为准（启动参数 / 设置），这里只取「注册成功 + 实际挂在哪台信令」。
   final bool signalingRegistered;
 
   /// 宿主自报的**实际注册地址**（pair_code 行里的 signaling=host:port）。
@@ -134,19 +129,12 @@ ControlledHostSignal? parseControlledHostLine(String line) {
     return ControlledHostSignal(identityFirstCreated: created == '1');
   }
   if (text.startsWith('pair_code=')) {
-    final String? code = hostLineValue(text, 'pair_code');
-    // 宿主输出的是规范化后的码：用连接页同一规则验证 6–64 位，不假定只能是数字。
-    if (code == null) return null;
-    // 遮罩值不是真值（人审 finding 2，NYCD-285）：日志里写的是 pair_code=******，它只说明
-    // "这里原本是码"。放过去就会在页面上显示、甚至让人 copy 走一个假凭证。
-    if (code.length >= 6 && code.split('').every((String ch) => ch == '*')) {
-      return null;
-    }
-    try {
-      if (normalizePairCode(code) != code) return null;
-    } on ConnectInputError {
-      return null;
-    }
+    final String? token = hostLineValue(text, 'pair_code');
+    if (token == null) return null;
+    // 宿主输出的是脱敏占位 `pair_code=<redacted> pair_code_len=N`，值永远不进日志/日志文件。
+    // 旧版本宿主曾把真值打在这一行：不再采信日志里的码（日志不是凭证来源；遮罩值
+    // `******` 同样返回 null —— NYCD-285 与 NYCD-351 N-01 的延续）。码由本机启动参数/设置持有。
+    if (token != '<redacted>') return null;
     // signaling=host:port 是宿主真的挂上去的那台；:0 / 空串 = 这次没挂信令。
     final String? reported = hostLineValue(text, 'signaling');
     final String? signalingAddress = (reported == null ||
@@ -156,7 +144,6 @@ ControlledHostSignal? parseControlledHostLine(String line) {
         ? null
         : reported;
     return ControlledHostSignal(
-      pairCode: code,
       signalingRegistered: signalingAddress != null,
       signalingAddress: signalingAddress,
     );

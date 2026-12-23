@@ -15,6 +15,7 @@
 
 #include "fs_test_support.hpp"
 #include "mini_test.hpp"
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
 #include "nycdesk/crypto/session_pin.hpp"
@@ -134,6 +135,23 @@ TEST(pin_store_record_never_overwrites) {
   CHECK_EQ(Read(store, &stored), Status::Ok);
   CHECK(stored == kStoredPin);
   RemoveScratchDirectory(dir);
+}
+
+TEST(session_pin_sha256_hex_validation_rejects_empty_and_malformed) {
+  // --tls-client-pin 的 fail-closed 判据（NYCD-351 N-04）：空串/长度不对/非 hex 一律拒。
+  CHECK(!nycdesk::IsSha256PinHex(""));
+  CHECK(!nycdesk::IsSha256PinHex("a"));
+  CHECK(!nycdesk::IsSha256PinHex(std::string(63, 'a')));
+  CHECK(!nycdesk::IsSha256PinHex(std::string(65, 'a')));
+  CHECK(!nycdesk::IsSha256PinHex(std::string(64, 'g')));
+  CHECK(!nycdesk::IsSha256PinHex(std::string(64, ' ')));
+  CHECK(!nycdesk::IsSha256PinHex(" " + std::string(63, 'a')));
+  // 正对照：大小写十六进制、全数字都必须认。
+  CHECK(nycdesk::IsSha256PinHex(std::string(64, '0')));
+  CHECK(nycdesk::IsSha256PinHex(std::string(64, 'a')));
+  CHECK(nycdesk::IsSha256PinHex(std::string(64, 'F')));
+  CHECK(nycdesk::IsSha256PinHex(kManifestPin));
+  CHECK(nycdesk::IsSha256PinHex(kUpperPin));
 }
 
 }  // namespace

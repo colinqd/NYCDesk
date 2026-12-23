@@ -189,6 +189,46 @@ inline PairCodeCheck ParsePairCode(std::string_view raw) {
   return out;
 }
 
+// 从 `--require-code-file` 的文件内容取码：一行（首尾 ASCII 空白去掉，容忍 UTF-8 BOM），
+// 再走与命令行完全相同的 ParsePairCode。多行不猜哪一行有效 —— 选错一行就是另一个码，
+// 而用户会看到一个能启动、能监听、却怎么输码都连不上的宿主。
+// 限制在 4 KiB 以内：正常文件只有几十字节，读进来一整个大文件再报错属于给人递刀子。
+inline PairCodeCheck ParsePairCodeFileContent(std::string_view content) {
+  if (content.size() > 4096) {
+    PairCodeCheck out;
+    out.error = "配对码文件过大（最多 4 KiB）";
+    return out;
+  }
+  std::size_t begin = 0;
+  if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB &&
+      static_cast<unsigned char>(content[2]) == 0xBF) {
+    begin = 3;
+  }
+  const auto is_ascii_space = [](char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+  };
+  while (begin < content.size() && is_ascii_space(content[begin])) {
+    ++begin;
+  }
+  std::size_t end = content.size();
+  while (end > begin && is_ascii_space(content[end - 1])) {
+    --end;
+  }
+  const std::string_view line = content.substr(begin, end - begin);
+  if (line.empty()) {
+    PairCodeCheck out;
+    out.error = "配对码文件为空";
+    return out;
+  }
+  if (line.find('\n') != std::string_view::npos || line.find('\r') != std::string_view::npos) {
+    PairCodeCheck out;
+    out.error = "配对码文件必须只有一行";
+    return out;
+  }
+  return ParsePairCode(line);
+}
+
 // 规范化后的码；不合法返回**空串**（空串不是"一个空的码"，而是"这个输入不能当码用"）。
 inline std::string NormalizePairCode(std::string_view raw) {
   const PairCodeCheck check = ParsePairCode(raw);

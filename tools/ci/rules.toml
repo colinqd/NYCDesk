@@ -322,8 +322,10 @@ exclude_globs = [
   # 下面三条是「输出通道」而不是「日志通道」：门禁要拦的是敏感值误入日志/崩溃转储/
   # issue 附件，而这三处的输出是产品的对外接口本身。把配对码换成驼峰命名后它们才第一次
   # 被扫到（2026-11-26），逐条核对过：
-  #   * native/host/main.cpp、native/client/main.cpp 的 `pair_code=…` 是 CLI 的配对提示，
-  #     用户必须读到码才能配对，脚本也按这一行解析 —— 删掉等于删功能；
+  #   * native/host/main.cpp、native/client/main.cpp：这两个文件是 CLI 入口，`pair_code=` 行现已脱敏
+  #     （NYCD-351 N-01：只打 `pair_code=<redacted> pair_code_len=N`，码值不进日志/stdout）；
+  #     仍排除整文件是因为启动横幅会输出 pin 指纹等公开量、且含大量敏感标识符的参数解析，
+  #     逐条 allow 的维护成本高于把两处入口独立人审（`pair_code=` 的测试在单测里钉住）；
   #   * cmd/devcert 是开发期证书工具，输出 `pin=…` 就是它的用途（脚本 sed 取值）。
   "native/host/main.cpp",
   "native/client/main.cpp",

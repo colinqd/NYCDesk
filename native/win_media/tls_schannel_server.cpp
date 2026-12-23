@@ -30,6 +30,7 @@
 
 #include "tls_schannel_server.hpp"
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/transport/stored_identity_file.hpp"
 #include "tls_schannel_server_core.hpp"
 #include "tls_schannel_stream.hpp"
@@ -422,8 +423,16 @@ Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServe
   if (info != nullptr) {
     *info = TlsServerIdentityInfo();
   }
+  // 非空即要求双向认证：非法值必须在建身份时就拒，不能拖到每条握手都失败
+  // （旧行为是启动正常、连接全挂）。空串仍表示「不要求客户端证书」——CLI 层已不让
+  // `--tls-client-pin ""` 走到这里（NYCD-351 N-04），FFI 的空指针/空串契约保持原样。
+  if (!options.require_client_pin_sha256_hex.empty() &&
+      !IsSha256PinHex(options.require_client_pin_sha256_hex)) {
+    std::fprintf(stderr, "tls: 服务端要求客户端 pin，但值不是 64 位 hex\n");
+    return Status::InvalidArgument;
+  }
   auto identity = std::make_unique<SchannelServerIdentity>();
-  identity->SetRequiredClientPin(options.require_client_pin_sha256_hex);
+  identity->SetRequiredClientPin(LowercaseAscii(options.require_client_pin_sha256_hex));
   const Status loaded = identity->Load(options, info);
   if (!IsOk(loaded)) {
     return loaded;

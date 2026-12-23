@@ -26,6 +26,7 @@
 #include "mini_test.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/common/redact.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -284,4 +285,55 @@ TEST(pair_code_srp_refuses_input_that_is_not_a_code) {
   const SrpSession invalid = RunSrpSession("abc12", "abc12");
   CHECK(invalid.host_outcome == nycdesk::session::SrpOutcome::ProtocolError);
   CHECK(invalid.client_outcome == nycdesk::session::SrpOutcome::ProtocolError);
+}
+
+TEST(pair_code_log_tag_never_carries_the_code_value) {
+  // 日志里的配对码只允许占位 + 长度（NYCD-351 N-01）：值、值的前缀、任何摘要都不能出现。
+  const std::string tag = nycdesk::RedactedPairCodeTag("SIG12345");
+  CHECK(tag == "<redacted> pair_code_len=8");
+  CHECK(tag.find("SIG12345") == std::string::npos);
+  CHECK(tag.find("SIG") == std::string::npos);
+  CHECK(tag.find("12345") == std::string::npos);
+
+  // 口令跨跳日志同样只留长度：同长度不同口令给出同一行，不泄露任何可比对内容。
+  const std::string len_tag = nycdesk::RedactedLengthTag("hunter2");
+  CHECK(len_tag == "len=7");
+  CHECK(len_tag.find("hunter2") == std::string::npos);
+  CHECK(nycdesk::RedactedLengthTag("hunter3") == len_tag);
+}
+
+TEST(pair_code_file_content_reads_one_trimmed_line_only) {
+  const nycdesk::PairCodeCheck plain = nycdesk::ParsePairCodeFileContent("123456\n");
+  CHECK(plain.ok());
+  CHECK(plain.normalized == "123456");
+
+  const nycdesk::PairCodeCheck spaced = nycdesk::ParsePairCodeFileContent("  abcd-1234 \r\n");
+  CHECK(spaced.ok());
+  CHECK(spaced.normalized == "ABCD1234");
+
+  const nycdesk::PairCodeCheck bom =
+      nycdesk::ParsePairCodeFileContent("\xEF\xBB\xBF" "246810\n");
+  CHECK(bom.ok());
+  CHECK(bom.normalized == "246810");
+
+  const nycdesk::PairCodeCheck empty = nycdesk::ParsePairCodeFileContent(" \n\t\r\n");
+  CHECK(!empty.ok());
+  CHECK(empty.error.find("为空") != std::string::npos);
+
+  const nycdesk::PairCodeCheck two_lines = nycdesk::ParsePairCodeFileContent("123456\n654321\n");
+  CHECK(!two_lines.ok());
+  CHECK(two_lines.error.find("只有一行") != std::string::npos);
+
+  const nycdesk::PairCodeCheck short_code = nycdesk::ParsePairCodeFileContent("12345\n");
+  CHECK(!short_code.ok());
+  CHECK(short_code.error.find("至少") != std::string::npos);
+
+  const nycdesk::PairCodeCheck at = nycdesk::ParsePairCodeFileContent("abc@def\n");
+  CHECK(!at.ok());
+  CHECK(at.error.find("@") != std::string::npos);
+
+  const nycdesk::PairCodeCheck too_large =
+      nycdesk::ParsePairCodeFileContent(std::string(5000, 'A'));
+  CHECK(!too_large.ok());
+  CHECK(too_large.error.find("过大") != std::string::npos);
 }
