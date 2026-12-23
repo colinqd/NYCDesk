@@ -120,6 +120,8 @@ add_library(nycdesk_common STATIC
   # 长驻会话循环（--serve）与看门狗（NYCD-372）：从 host_runner.cpp 拆出的两个 TU。
   ${NYCDESK_COMMON_DIR}/src/session/host_serve.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_watchdog.cpp
+  # 宿主视频泵（NYCD-372）：从 host_runner.cpp 拆出的最大一块。
+  ${NYCDESK_COMMON_DIR}/src/session/host_video_pipeline.cpp
   # R-17 起：背压/丢帧的纯计算在 session/backpressure.cpp（两端各自的判定同源）。
   ${NYCDESK_COMMON_DIR}/src/session/backpressure.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp

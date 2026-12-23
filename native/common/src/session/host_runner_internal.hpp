@@ -14,6 +14,7 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/audio_encoder.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/link_info.hpp"
@@ -21,6 +22,34 @@
 
 namespace nycdesk {
 namespace session {
+
+// 编码器生命周期：Shutdown 必须显式调用（MF 的 MFT 要释放），而 unique_ptr 只析构。
+struct VideoEncoderOwner {
+  media::VideoEncoder* encoder{nullptr};
+  VideoEncoderOwner() = default;
+  VideoEncoderOwner(const VideoEncoderOwner&) = delete;
+  VideoEncoderOwner& operator=(const VideoEncoderOwner&) = delete;
+  ~VideoEncoderOwner() {
+    if (encoder != nullptr) {
+      encoder->Shutdown();
+      delete encoder;
+    }
+  }
+};
+
+// 音频编码器的生命周期：与 VideoEncoderOwner 同一条理由（MF 的 MFT 要显式释放）。
+struct AudioEncoderOwner {
+  media::AudioEncoder* encoder{nullptr};
+  AudioEncoderOwner() = default;
+  AudioEncoderOwner(const AudioEncoderOwner&) = delete;
+  AudioEncoderOwner& operator=(const AudioEncoderOwner&) = delete;
+  ~AudioEncoderOwner() {
+    if (encoder != nullptr) {
+      encoder->Shutdown();
+      delete encoder;
+    }
+  }
+};
 
 inline std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 

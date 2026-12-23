@@ -62,6 +62,8 @@ add_library(nycdesk_common STATIC
   # 长驻会话循环（--serve）与看门狗（NYCD-372）：从 host_runner.cpp 拆出的两个 TU。
   src/session/host_serve.cpp
   src/session/host_watchdog.cpp
+  # 宿主视频泵（NYCD-372）：采集/判黑/静止/裁剪缩放/编码/发送/恢复，从 host_runner.cpp 拆出。
+  src/session/host_video_pipeline.cpp
   # 背压与丢帧的纯计算（R-17）：两路积压预算 + 可复现的概率丢帧，从 host_runner 的
   # 6000 行里搬出来的第一段；主控端的判定用的是同一个 250 ms（media/backlog_budget.hpp）。
   src/session/backpressure.cpp
