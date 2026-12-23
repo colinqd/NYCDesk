@@ -21,6 +21,9 @@ class ControllerPageTest {
     /** 文件面板本体（R-16 第 1 步搬进 files/）：入口与行渲染的断言读它。 */
     private val filePane: String = MainActivitySource.textOf("files/FilePaneController.kt")
 
+    /** 摄像头浮窗（NYCD-371 拆出 MainActivity 的 partial）：浮窗构建与显隐断言读它。 */
+    private val camera: String = MainActivitySource.textOf("MainActivityCamera.kt")
+
     @Test
     fun directConnectHasNoAddressOrPortInputsLeft() {
         // 被控端「已保存」下拉下面的那两个框删了：连接目标只来自下拉选中项。
@@ -69,9 +72,9 @@ class ControllerPageTest {
 
     @Test
     fun cameraRecordingIsControlOnlyAndRemoteDesktopHasIndependentCaptureActions() {
-        val cameraWindow = section("private fun buildCameraWindow()", "private fun cameraTitleBarPx()")
+        val cameraWindow = sectionIn(camera, "internal fun MainActivity.buildCameraWindow(", "internal fun MainActivity.cameraTitleBarPx(")
         assertTrue(cameraWindow.contains("toggleCameraRecording()"))
-        val cameraVisibility = section("private fun applyCameraWindow()", "private val cameraWatchHandler")
+        val cameraVisibility = sectionIn(camera, "internal fun MainActivity.applyCameraWindow(", "internal fun MainActivity.launchCameraDecoder(")
         assertTrue("摄像头浮窗显隐必须由开关状态驱动", cameraVisibility.contains("cameraWindow.visibility = if (on) View.VISIBLE else View.GONE"))
 
         // 80a0 起：桌面截图 / 录屏挂在 7 槽底栏上（截图 / 录像两枚），不再是有名字的独立按钮。

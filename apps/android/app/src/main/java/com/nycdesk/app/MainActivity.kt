@@ -1,273 +1,45 @@
 package com.nycdesk.app
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.Context
-import android.content.ClipData
+import android.app.*
+import android.content.*
 import android.content.ClipboardManager
-import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
-import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.PorterDuff
-import android.graphics.drawable.StateListDrawable
-import android.os.Build
-import android.os.Environment
-import android.media.AudioManager
-import android.media.projection.MediaProjectionManager
-import android.os.Bundle
-import android.provider.Settings
-import android.os.Handler
-import android.os.Looper
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.SystemClock
-import android.window.OnBackInvokedDispatcher
-import android.text.Editable
-import android.text.TextUtils
-import android.text.TextWatcher
+import android.content.pm.*
+import android.content.res.*
+import android.graphics.*
+import android.graphics.drawable.*
+import android.media.*
+import android.media.projection.*
+import android.net.*
+import android.os.*
+import android.provider.*
+import android.text.*
 import android.util.Log
 import android.util.TypedValue
-import android.view.Choreographer
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
-import android.view.animation.AccelerateInterpolator
-import android.view.animation.DecelerateInterpolator
-import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.WindowManager
-import android.view.WindowInsetsController
-import android.view.inputmethod.InputMethodManager
-import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.PixelCopy
-import android.view.SurfaceView
-import android.view.View
-import android.view.ViewConfiguration
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Switch
-import android.widget.TextView
-import android.widget.Toast
-import com.nycdesk.app.R
-import com.nycdesk.app.crypto.DeviceIdentity
-import com.nycdesk.app.crypto.IdentityState
-import com.nycdesk.app.crypto.KeystoreIdentityProvider
-import com.nycdesk.app.crypto.KeystoreUnlockCodec
-import com.nycdesk.app.crypto.SharedPrefsSecretSink
-import com.nycdesk.app.input.ButtonChange
-import com.nycdesk.app.input.AccessibilityInputSink
-import com.nycdesk.app.input.ButtonLatch
-import com.nycdesk.app.input.InputMapper
-import com.nycdesk.app.input.MouseButtons
-import com.nycdesk.app.input.ModifierState
-import com.nycdesk.app.input.NormalizedPoint
-import com.nycdesk.app.input.PointerMotionPlanner
-import com.nycdesk.app.input.RemoteKeyLatch
-import com.nycdesk.app.input.KeyboardComposer
-import com.nycdesk.app.input.TouchGestureTracker
-import com.nycdesk.app.input.TextDiffPlanner
-import com.nycdesk.app.input.WheelFeel
-import com.nycdesk.app.media.AndroidFrameSource
-import com.nycdesk.app.media.AndroidHostFrames
-import com.nycdesk.app.media.AudioPlaybackWatch
-import com.nycdesk.app.media.AudioPlayer
-import com.nycdesk.app.media.CameraPlayback
-import com.nycdesk.app.media.CameraScreenshotStore
-import com.nycdesk.app.media.CaptureScope
-import com.nycdesk.app.media.DecoderSlot
-import com.nycdesk.app.protocol.ParameterSetCache
-import com.nycdesk.app.media.VideoDecoder
-import com.nycdesk.app.media.ScreenCaptureConsent
-import com.nycdesk.app.media.VideoReceivePath
-import com.nycdesk.app.media.VideoSize
-import com.nycdesk.app.clipboard.AndroidClipboardBackend
-import com.nycdesk.app.files.ClipboardStatusText
-import com.nycdesk.app.net.ClipboardChannel
-import com.nycdesk.app.net.DevTrust
-import com.nycdesk.app.net.FileChannelTransport
-import com.nycdesk.app.net.pinnedFileChannelPin
-import com.nycdesk.app.net.FileTransferController
-import com.nycdesk.app.net.FileTransferSnapshot
-import com.nycdesk.app.net.FileTransferText
-import com.nycdesk.app.net.FmRemoteOperations
-import com.nycdesk.app.net.SwitchingFileTransport
-import com.nycdesk.app.net.RemoteFileBrowser
-import com.nycdesk.app.net.SessionFileTransport
-import com.nycdesk.app.net.EndpointConfig
-import com.nycdesk.app.net.ManifestTrust
-import com.nycdesk.app.net.ConnectCode
-import com.nycdesk.app.net.host.HostEngine
-import com.nycdesk.app.net.HostRegistration
-import com.nycdesk.app.net.host.HostPairCode
-import com.nycdesk.app.net.host.HostSession
-import com.nycdesk.app.net.host.HostTexts
-import com.nycdesk.app.net.host.HostUiController
-import com.nycdesk.app.net.ConnectProgress
-import com.nycdesk.app.net.ConnectStage
-import com.nycdesk.app.net.ActiveBudget
-import com.nycdesk.app.net.LegDeadline
-import com.nycdesk.app.net.P2pWire
-import com.nycdesk.app.net.NatMapping
-import com.nycdesk.app.net.P2pChannel
-import com.nycdesk.app.net.PunchAddress
-import com.nycdesk.app.net.PunchExchange
-import com.nycdesk.app.net.PunchPeer
-import com.nycdesk.app.net.StunTargets
-import com.nycdesk.app.net.StunProbeResult
-import com.nycdesk.app.net.RelayEndpoint
-import com.nycdesk.app.net.RelayTargets
-import com.nycdesk.app.net.ReconnectPath
-import com.nycdesk.app.net.ConnectionHistory
-import com.nycdesk.app.net.ConnectionHistoryModel
-import com.nycdesk.app.net.DirectTargetBook
-import com.nycdesk.app.net.DirectTargetListModel
-import com.nycdesk.app.net.FirstUseDeclinedException
-import com.nycdesk.app.net.ServerBook
-import com.nycdesk.app.net.ServerListModel
-import com.nycdesk.app.net.ServerPinPolicy
-import com.nycdesk.app.net.ServerIdentity
-import com.nycdesk.app.net.SignalingTrust
-import com.nycdesk.app.net.TlsIdentityChangedException
-import com.nycdesk.app.net.TlsPinMismatchException
-import com.nycdesk.app.net.TofuStore
-import com.nycdesk.app.net.ControllerAuth
-import com.nycdesk.app.net.CandidateRouting
-import com.nycdesk.app.net.SessionPath
-import com.nycdesk.app.net.PinField
-import com.nycdesk.app.net.PinHex
-import com.nycdesk.app.net.SessionClient
-import com.nycdesk.app.net.SessionTransport
-import com.nycdesk.app.net.SignalingClient
-import com.nycdesk.app.net.TlsPin
-import com.nycdesk.app.net.ViewportAck
-import com.nycdesk.app.net.TrustKeys
-import com.nycdesk.app.net.TrustResolver
-import com.nycdesk.app.protocol.Candidate
-import com.nycdesk.app.protocol.RemoteDisplay
-import com.nycdesk.app.protocol.AudioMsg
-import com.nycdesk.app.protocol.RemoteControlInbound
-import com.nycdesk.app.protocol.Reply
-import com.nycdesk.app.protocol.SessionControlAck
-import com.nycdesk.app.session.AutoReconnectPolicy
-import com.nycdesk.app.session.isTransientConnectFailure
-import com.nycdesk.app.session.DiagReadout
-import com.nycdesk.app.session.RemoteControlState
-import com.nycdesk.app.session.SessionOverlay
-import com.nycdesk.app.session.RemoteUnlockState
-import com.nycdesk.app.session.MediaKind
-import com.nycdesk.app.session.MediaPhase
-import com.nycdesk.app.session.MediaSwitch
-import com.nycdesk.app.session.MediaSwitches
-import com.nycdesk.app.session.ControlLane
-import com.nycdesk.app.session.ControlLink
-import com.nycdesk.app.session.LanePhase
-import com.nycdesk.app.session.SessionControl
-import com.nycdesk.app.session.PictureSessionState
-import com.nycdesk.app.session.SessionMediaLink
-import com.nycdesk.app.session.UnlockGate
-import com.nycdesk.app.session.UnlockSecretSettings
-import com.nycdesk.app.session.UnlockSecretStore
-import com.nycdesk.app.session.SessionForegroundService
-import com.nycdesk.app.view.AppShell
-import com.nycdesk.app.view.BackPolicy
-import com.nycdesk.app.view.CameraCanvasView
-import com.nycdesk.app.view.CameraWindowLayout
-import com.nycdesk.app.view.CameraWindowPlace
-import com.nycdesk.app.view.CameraProblemText
-import com.nycdesk.app.view.CameraSurfaceGate
-import com.nycdesk.app.view.CameraViewport
-import com.nycdesk.app.view.ConnectLog
-import com.nycdesk.app.view.ConnectScreen
-import com.nycdesk.app.view.ControlPageText
-import com.nycdesk.app.view.DeviceInfoModel
-import com.nycdesk.app.view.DropdownPicker
-import com.nycdesk.app.connect.ConnectFormController
-import com.nycdesk.app.connect.ConnectFormUi
-import com.nycdesk.app.connect.ConnectPrefill
-import com.nycdesk.app.capture.CameraRecordUi
-import com.nycdesk.app.capture.RecorderHost
-import com.nycdesk.app.capture.RecorderInput
-import com.nycdesk.app.capture.RecorderUiHost
-import com.nycdesk.app.files.FileManagerPageController
-import com.nycdesk.app.files.FileManagerPageHost
-import com.nycdesk.app.files.FilePaneController
-import com.nycdesk.app.files.FilePaneHost
-import com.nycdesk.app.protocol.FileBrowseMsg
-import com.nycdesk.app.view.FormDefaults
-import com.nycdesk.app.view.LogBoxActions
-import com.nycdesk.app.view.EdgeAutoPan
-import com.nycdesk.app.view.OrientationState
-import com.nycdesk.app.view.RequestedOrientation
-import com.nycdesk.app.view.ScreenDirection
-import com.nycdesk.app.net.SessionChannel
-import com.nycdesk.app.net.SessionRouteKind
-import com.nycdesk.app.net.DirectAddress
-import com.nycdesk.app.net.DirectLink
-import com.nycdesk.app.net.DirectPin
-import com.nycdesk.app.net.DirectPinStore
-import com.nycdesk.app.net.DirectProbe
-import com.nycdesk.app.net.findCause
-import com.nycdesk.app.session.ControlSend
-import com.nycdesk.app.session.SessionDropNotice
-import com.nycdesk.app.session.SessionLifecycle
-import com.nycdesk.app.view.FloatingToolbar
-import com.nycdesk.app.view.KeyboardPad
-import com.nycdesk.app.view.KeyboardPanelView
-import com.nycdesk.app.view.KeyboardShelf
-import com.nycdesk.app.view.MousePanelView
-import com.nycdesk.app.view.InputPadView
-import com.nycdesk.app.view.PARTIAL_HEADER
-import com.nycdesk.app.view.DockRect
-import com.nycdesk.app.view.RemoteViewport
-import com.nycdesk.app.view.RenderRect
-import com.nycdesk.app.view.VideoGeometry
-import com.nycdesk.app.view.SessionDock
-import com.nycdesk.app.view.SessionDockLayout
-import com.nycdesk.app.view.UiPalette
-import com.nycdesk.app.net.CursorChannel
-import com.nycdesk.app.view.CursorOverlayView
-import com.nycdesk.app.view.LinkRate
+import android.view.*
+import android.view.animation.*
+import android.view.inputmethod.*
+import android.widget.*
+import android.window.*
+import com.nycdesk.app.capture.*
+import com.nycdesk.app.clipboard.*
+import com.nycdesk.app.connect.*
+import com.nycdesk.app.crypto.*
+import com.nycdesk.app.files.*
+import com.nycdesk.app.input.*
+import com.nycdesk.app.media.*
+import com.nycdesk.app.net.*
+import com.nycdesk.app.net.host.*
+import com.nycdesk.app.protocol.*
+import com.nycdesk.app.session.*
+import com.nycdesk.app.view.*
 import com.nycdesk.app.view.LocalAddresses
-import com.nycdesk.app.view.SettingsCatalog
-import com.nycdesk.app.view.Ui
-import com.nycdesk.app.view.ViewportReport
-import com.nycdesk.app.view.SessionInfoState
-import com.nycdesk.app.view.SessionInfoText
-import com.nycdesk.app.view.ViewportReportGate
-import com.nycdesk.app.view.report
-import com.nycdesk.app.view.ToolbarAnchor
-import com.nycdesk.app.view.VideoDiagSnapshot
-import com.nycdesk.app.view.renderSummaryText
-import com.nycdesk.app.view.videoPlaceholderText
-import java.io.File
-import java.io.IOException
-import java.net.NetworkInterface
-import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import kotlin.math.hypot
-import kotlin.math.roundToInt
+import java.io.*
+import java.net.*
+import java.util.*
+import java.util.concurrent.*
+import java.util.concurrent.atomic.*
+import kotlin.math.*
 
 /**
  * NYCDesk Android 主控端入口。
@@ -394,7 +166,7 @@ class MainActivity : Activity() {
     private lateinit var unencryptedBadge: TextView
     /// 画面 + 输入面合成一体的舞台：既是显示区，也是触摸面。
     private lateinit var stage: FrameLayout
-    private lateinit var videoSurface: SurfaceView
+    internal lateinit var videoSurface: SurfaceView
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
@@ -424,7 +196,7 @@ class MainActivity : Activity() {
     private var dockDragging = false
 
     /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
-    private val mediaSwitches = MediaSwitches()
+    internal val mediaSwitches = MediaSwitches()
 
     /**
      * 会话控制页的五条通道（COL-267）：默认全关、各自独立、只认回执。
@@ -493,16 +265,16 @@ class MainActivity : Activity() {
     //
     // 摄像头是**第二路视频流**（stream_id=1），与桌面共用一条通道但各自组帧。它的解码器与
     // Surface 都独立于桌面那一块：换桌面分辨率/重建桌面解码器不许影响它，反之亦然。
-    private lateinit var cameraCanvas: CameraCanvasView
+    internal lateinit var cameraCanvas: CameraCanvasView
 
     /** 浮窗外层：标题条 + × / 复位 + 画面。拖动与 pinch 都落在它身上。 */
-    private lateinit var cameraWindow: FrameLayout
+    internal lateinit var cameraWindow: FrameLayout
 
     /** 浮窗当前位置与宽度（按可视区比例存，见 [CameraWindowLayout]）。 */
-    private var cameraWindowPlace = CameraWindowPlace(0f, 0f, 0f)
+    internal var cameraWindowPlace = CameraWindowPlace(0f, 0f, 0f)
 
     /** 画面真实宽高比：窗口高度由它推出，所以缩放不会把画面拉变形。 */
-    private var cameraAspect = CameraWindowLayout.DEFAULT_ASPECT
+    internal var cameraAspect = CameraWindowLayout.DEFAULT_ASPECT
 
     // ---- 远端桌面（不是摄像头）的截图/录屏：用户 2026-12-15 明确要求的语义 ----
     /** 桌面流的 SPS/PPS：录像的 avcC 要靠它，缺了就是「放不出来」的 MP4。 */
@@ -543,12 +315,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private val recorderHost = RecorderHost(recorderUiHost)
+    internal val recorderHost = RecorderHost(recorderUiHost)
     /** 会话期的部分唤醒锁：屏幕熄灭后 CPU 不许睡，否则心跳线程停摆、对端 9s 判死。 */
     private var sessionWakeLock: android.os.PowerManager.WakeLock? = null
 
     /** 整块会话层（画面页与控制页的父容器）：浮窗挂在这里，两个页面都看得到。 */
-    private lateinit var sessionHost: FrameLayout
+    internal lateinit var sessionHost: FrameLayout
     private val cameraDecoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
 
     /**
@@ -557,14 +329,14 @@ class MainActivity : Activity() {
      * 改前这里判的是「画面页那块浮动小窗是否可见」，于是「帧到不到画布上」取决于**另一个
      * 页面**上的一个 View；它在控制页上的取值只是一个巧合的布尔值，没有任何东西保证。
      */
-    private val cameraPlayback = CameraPlayback(cameraDecoderSlot)
-    private var cameraFirstFrame = false
-    private var cameraShownFrames = 0L
-    private var cameraStartedAtMs = 0L
-    private var cameraProblem = ""
-    private var cameraLastSize: VideoSize? = null
-    private lateinit var cameraTitle: TextView
-    private lateinit var cameraRecordButton: TextView
+    internal val cameraPlayback = CameraPlayback(cameraDecoderSlot)
+    internal var cameraFirstFrame = false
+    internal var cameraShownFrames = 0L
+    internal var cameraStartedAtMs = 0L
+    internal var cameraProblem = ""
+    internal var cameraLastSize: VideoSize? = null
+    internal lateinit var cameraTitle: TextView
+    internal lateinit var cameraRecordButton: TextView
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -1028,7 +800,7 @@ class MainActivity : Activity() {
      * 整行覆盖，靠它兜底的提醒等于没有。
      */
     private var sessionBadge: String? = null
-    private var session: SessionClient? = null
+    internal var session: SessionClient? = null
 
     /**
      * 本地合成光标（schema_rev 26，NYCD-201）。
@@ -1107,13 +879,13 @@ class MainActivity : Activity() {
     }
 
     /// 上一次 1 秒节拍看到的摄像头完整帧数（差值 = 帧率，只在 [cameraWatchTick] 里读写）。
-    private var lastCameraFrames: Long = 0
+    internal var lastCameraFrames: Long = 0
 
     /**
      * 摄像头首帧的等待上限：`Streaming` 只说明被控端答应了，帧到没到是另一件事。
      * 4 秒 = 一个 GOP（摄像头编码器 keyframe_interval=30 @15fps）+ 建解码器的时间。
      */
-    private val CAMERA_FIRST_FRAME_MS = 4000L
+    internal val CAMERA_FIRST_FRAME_MS = 4000L
 
     /**
      * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
@@ -1155,7 +927,7 @@ class MainActivity : Activity() {
     }
 
     private var busy = false
-    private var connected = false
+    internal var connected = false
     private var autoConnect = false
 
     /// 当前生效的端点（内置默认 / 本地 endpoint.json / 用户填写）。
@@ -2839,7 +2611,7 @@ class MainActivity : Activity() {
      * 用 TextView + 自绘底而不是平台 Button：Button 的主题里带着 88dp 的最小宽度，
      * wrap_content 于是变成「每个按钮 88dp」（改前工具条被它撑回 1038px，真机实测）。
      */
-    private fun barButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+    internal fun barButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 12f
         gravity = Gravity.CENTER
@@ -3270,14 +3042,14 @@ class MainActivity : Activity() {
     }
 
     /** 两个开关的界面投影：小字、强调色、读屏文案三者一起刷。 */
-    private fun applyMediaUi() {
+    internal fun applyMediaUi() {
         applyCameraWindow()
         // 控制页的「声音 / 摄像头」与底栏是同一份状态（都读 [mediaSwitches]）：一处变，
         // 另一处必须在同一拍变，否则两个页面会各说各话。
         applyControlUi()
     }
 
-    private fun clearErrorIfMedia() {
+    internal fun clearErrorIfMedia() {
         if (errorText.visibility == View.VISIBLE) errorText.visibility = View.GONE
     }
 
@@ -4572,341 +4344,7 @@ class MainActivity : Activity() {
         return stage
     }
 
-    /**
-     * 摄像头浮窗（第二路视频流 stream_id=1）—— **整个会话唯一的一块画布**。
-     *
-     * 用户 2026-12-14 两句话定形：先是「需要使用的播放画布是在文件按钮下面」，随后是
-     * 「显示画布不是浮动的可移动，也不能进行缩放，所以显示不全」。所以入口留在控制页的通道卡
-     * （「文件互传」那一行就是入口），画面本身做成**浮窗**：可拖、可 pinch 缩放、位置与尺寸
-     * 持久化、越界自动拉回（几何判据全在 [CameraWindowLayout]，纯 JVM 单测）。
-     *
-     * 呈现细节（TextureView、底色在父容器、letterbox）都在 [CameraCanvasView] 里 —— 那里有
-     * 自己的用例，因为 2026-12-14 一次 `TextureView.setBackgroundColor` 把整个 App 崩在
-     * `onCreate` 上，而这条路径原先没有任何测试碰过。
-     */
-    private fun buildCameraWindow(): View {
-        val bar = cameraTitleBarPx()
-        val window = FrameLayout(this).apply {
-            background = roundedBox(Color.parseColor("#E60D1117"))
-            visibility = View.GONE
-            contentDescription = "摄像头浮窗"
-            isClickable = true
-        }
-        cameraWindow = window
-        window.elevation = dp(24).toFloat()
-        window.translationZ = dp(24).toFloat()
-        val canvas = CameraCanvasView(
-            this,
-            onSurfaceAvailable = { surface ->
-                // 画布只有一块：SurfaceTexture 可用了、摄像头开着，就该接流 —— 没有第二块面要挑。
-                if (mediaSwitches.camera.isOn) launchCameraDecoder(surface)
-            },
-            onSurfaceGone = { surface -> cameraPlayback.onSurfaceGone(surface) },
-        ).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            ).apply { bottomMargin = bar }
-        }
-        cameraCanvas = canvas
-        window.addView(canvas)
-
-        cameraTitle = TextView(this).apply {
-            text = "摄像头"
-            textSize = 12f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(8), 0, dp(180), 0)
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, bar,
-            )
-        }
-        window.addView(cameraTitle)
-        window.addView(barButton("截图") { captureCameraScreenshot() }.apply {
-            contentDescription = "保存摄像头截图"
-            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
-                gravity = Gravity.TOP or Gravity.END
-                rightMargin = dp(128)
-            }
-            textSize = 10f
-        })
-        cameraRecordButton = barButton("录像") { toggleCameraRecording() }.apply {
-            contentDescription = "开始或停止摄像头录像"
-            layoutParams = FrameLayout.LayoutParams(dp(44), bar).apply {
-                gravity = Gravity.TOP or Gravity.END
-                rightMargin = dp(84)
-            }
-            textSize = 10f
-        }
-        window.addView(cameraRecordButton)
-        window.addView(barButton("复位") { resetCameraWindow() }.apply {
-            contentDescription = "摄像头浮窗复位：回到默认位置与大小"
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, bar).apply {
-                gravity = Gravity.TOP or Gravity.END
-                rightMargin = bar
-            }
-            textSize = 11f
-        })
-        window.addView(TextView(this).apply {
-            text = "×"
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#F0F6FC"))
-            contentDescription = "关闭摄像头（同时关闭被控端摄像头）"
-            layoutParams = FrameLayout.LayoutParams(bar, bar).apply {
-                gravity = Gravity.TOP or Gravity.END
-            }
-            setOnClickListener { onCameraWindowClose() }
-        })
-        attachCameraWindowGestures(window)
-        return window
-    }
-
-    /** 标题条高度：够放下「复位」与 × 的点击热区，又不白占画面。 */
-    private fun cameraTitleBarPx(): Int = dp(32)
-
-    /** 当下可视区（宿主容器的尺寸 + 画面比例 + 标题条）：拖动与缩放都按同一份几何算。 */
-    private fun cameraViewport(): CameraViewport =
-        CameraViewport(sessionHost.width, sessionHost.height, cameraAspect, cameraTitleBarPx())
-
-    /**
-     * 拖动 + pinch：位移换算成交给 [CameraWindowLayout] 的像素，几何与夹取都在那里。
-     *
-     * × 与「复位」是子 View，会先把事件吃掉，所以拖动/缩放只落在画面与标题条上（正是用户
-     * 说的「拖动标题栏/画面」）。
-     */
-    private fun attachCameraWindowGestures(window: View) {
-        val scaleDetector = ScaleGestureDetector(
-            this,
-            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    val factor = detector.scaleFactor
-                    if (!factor.isFinite() || factor <= 0f) return false
-                    cameraWindowPlace = CameraWindowLayout.scale(
-                        cameraWindowPlace,
-                        factor,
-                        cameraViewport(),
-                    )
-                    placeCameraWindow()
-                    return true
-                }
-
-                override fun onScaleEnd(detector: ScaleGestureDetector) = persistCameraWindowPlace()
-            },
-        )
-        var lastX = 0f
-        var lastY = 0f
-        window.setOnTouchListener { _, ev ->
-            scaleDetector.onTouchEvent(ev)
-            if (scaleDetector.isInProgress) {
-                lastX = ev.rawX
-                lastY = ev.rawY
-                return@setOnTouchListener true
-            }
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    lastX = ev.rawX
-                    lastY = ev.rawY
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (ev.rawX - lastX).toInt()
-                    val dy = (ev.rawY - lastY).toInt()
-                    lastX = ev.rawX
-                    lastY = ev.rawY
-                    if (dx != 0 || dy != 0) {
-                        cameraWindowPlace = CameraWindowLayout.drag(
-                            cameraWindowPlace,
-                            dx,
-                            dy,
-                            cameraViewport(),
-                        )
-                        placeCameraWindow()
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> persistCameraWindowPlace()
-            }
-            true
-        }
-    }
-
-    // ================= 远端桌面截图 / 录屏（用户 2026-12-15 明确语义） =================
-    //
-    // 与摄像头那两枚按钮**不是同一件事**：用户原话「远程画面里面的截图/录像按钮必须是对远程
-    // 桌面的录像和截图」。所以这里做的是：
-    //   * 截图：从视频 SurfaceView 用 PixelCopy 拷一帧 → PNG（相册 Pictures/NYCDesk）；
-    //   * 录屏：把**桌面流**的 H.264 帧直接封装成 MP4（不重编码），重建时先要一颗 IDR，
-    //     并把桌面流自己的 SPS/PPS 写进 avcC —— 这正是摄像头录像「放不出来」的 P1 修法。
-
-    /** 桌面截图：PixelCopy 拿 SurfaceView 当前这一帧。 */
-    @Suppress("TooGenericExceptionCaught") // MediaStore/IO 的平台异常统一转成可见错误；这里只做保存与提示。
-    private fun captureRemoteScreenshot() {
-        if (!::videoSurface.isInitialized || videoSurface.width <= 0 || videoSurface.height <= 0) {
-            showError("桌面画面尚未就绪，无法截图")
-            return
-        }
-        val bitmap = Bitmap.createBitmap(videoSurface.width, videoSurface.height, Bitmap.Config.ARGB_8888)
-        val handler = Handler(Looper.getMainLooper())
-        PixelCopy.request(
-            videoSurface,
-            bitmap,
-            { result ->
-                if (result != PixelCopy.SUCCESS) {
-                    bitmap.recycle()
-                    showError("桌面截图失败（PixelCopy=$result）")
-                    return@request
-                }
-                Thread({
-                    try {
-                        val uri = CameraScreenshotStore.save(this, bitmap, source = "screen")
-                        runOnUiThread {
-                            Toast.makeText(this, "桌面截图已保存：$uri", Toast.LENGTH_LONG).show()
-                        }
-                    } catch (error: Throwable) {
-                        runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }, "nycdesk-desktop-screenshot").start()
-            },
-            handler,
-        )
-    }
-
-    @Suppress("TooGenericExceptionCaught") // MediaStore/IO 的平台异常统一转成可见错误；这里只做保存与提示。
-    private fun captureCameraScreenshot() {
-        if (!::cameraCanvas.isInitialized || !mediaSwitches.camera.isOn) {
-            showError("摄像头当前没有画面，无法截图")
-            return
-        }
-        val bitmap = cameraCanvas.textureView.getBitmap()
-        if (bitmap == null) {
-            showError("摄像头画面尚未就绪，无法截图")
-            return
-        }
-        Thread({
-            try {
-                val uri = CameraScreenshotStore.save(this, bitmap)
-                runOnUiThread {
-                    Toast.makeText(this, "截图已保存：$uri", Toast.LENGTH_LONG).show()
-                }
-            } catch (error: Throwable) {
-                runOnUiThread { showError("截图保存失败：${error.message ?: error.javaClass.simpleName}") }
-            } finally {
-                bitmap.recycle()
-            }
-        }, "nycdesk-camera-screenshot").start()
-    }
-
-    /** 桌面录屏 / 摄像头录像的起停都在 [RecorderHost]；这里只剩接线。 */
-    private fun toggleScreenRecording() {
-        recorderHost.toggleScreen()
-    }
-
-    private fun toggleCameraRecording() {
-        recorderHost.toggleCamera()
-    }
-
-    private fun resetCameraWindow() {
-        cameraWindowPlace = CameraWindowLayout.defaultPlace()
-        placeCameraWindow()
-        persistCameraWindowPlace()
-    }
-
-    /** 浮窗的 ×：关掉被控端摄像头（不是"收起窗口"——画面没了但摄像头还亮着是最坏的状态）。 */
-    private fun onCameraWindowClose() {
-        val reason = mediaSwitches.toggleCamera(session)
-        Log.i(TAG, "camera_window_close phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
-        if (reason != null) showError(reason) else clearErrorIfMedia()
-        applyMediaUi()
-    }
-
-    private fun loadCameraWindowPlace(): CameraWindowPlace {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        return CameraWindowLayout.decode(
-            prefs.getFloat(KEY_CAMERA_WINDOW_X, -1f),
-            prefs.getFloat(KEY_CAMERA_WINDOW_Y, -1f),
-            prefs.getFloat(KEY_CAMERA_WINDOW_W, -1f),
-        )
-    }
-
-    private fun persistCameraWindowPlace() {
-        if (cameraWindowPlace.widthFraction <= 0f) return
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putFloat(KEY_CAMERA_WINDOW_X, cameraWindowPlace.leftFraction)
-            .putFloat(KEY_CAMERA_WINDOW_Y, cameraWindowPlace.topFraction)
-            .putFloat(KEY_CAMERA_WINDOW_W, cameraWindowPlace.widthFraction)
-            .apply()
-    }
-
-    /** 按当前摆放（比例）与会话层尺寸摆浮窗；夹过之后把比例写回，下一次排版从合法值开始。 */
-    private fun placeCameraWindow() {
-        if (!::cameraWindow.isInitialized || !::sessionHost.isInitialized) return
-        if (cameraWindow.visibility != View.VISIBLE) return
-        if (sessionHost.width <= 0 || sessionHost.height <= 0) return
-        val rect = CameraWindowLayout.rect(cameraWindowPlace, cameraViewport())
-        if (rect.isEmpty) return
-        cameraWindow.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height).apply {
-            leftMargin = rect.left
-            topMargin = rect.top
-        }
-        cameraWindowPlace = CameraWindowPlace(
-            leftFraction = rect.left.toFloat() / sessionHost.width,
-            topFraction = rect.top.toFloat() / sessionHost.height,
-            widthFraction = rect.width.toFloat() / sessionHost.width,
-        )
-    }
-
-    /**
-     * 浮窗的显隐与接流：**唯一**入口，状态从 [MediaSwitches.camera] 推（界面不自己攒一份）。
-     *
-     * 每次进入「开着」都要把计时与读数归零：上一轮的首帧兜底/问题文案属于上一轮，
-     * 留着会让第二轮一开就说「4 秒没有画面」。位置与尺寸从持久化读回，所以「下次打开还是
-     * 上次摆的样子」。
-     */
-    private fun applyCameraWindow() {
-        if (!::cameraWindow.isInitialized) return
-        val on = mediaSwitches.camera.isOn
-        val wasVisible = cameraWindow.visibility == View.VISIBLE
-        if (on && !wasVisible) {
-            cameraStartedAtMs = SystemClock.elapsedRealtime()
-            cameraFirstFrame = false
-            cameraShownFrames = 0
-            cameraLastSize = null
-            cameraProblem = ""
-            lastCameraFrames = session?.cameraFrames ?: 0L
-            cameraWindowPlace = loadCameraWindowPlace()
-            cameraWatchHandler.removeCallbacks(cameraWatchTick)
-            cameraWatchHandler.postDelayed(cameraWatchTick, CAMERA_WATCH_TICK_MS)
-        }
-        cameraWindow.visibility = if (on) View.VISIBLE else View.GONE
-        if (!on) {
-            cameraStartedAtMs = 0
-            recorderHost.stopCamera()
-            // 停流 = 这一路的边界：把缓存的参数集一起清掉（与 `VideoReceivePath.release` 同一条
-            // 纪律）。被控端下一次可能换分辨率/换设备，按上一场那套 SPS configure 出来的解码器
-            // 尺寸与切分都是错的 —— 那比「没有参数集」更糟（COL-264）。
-            cameraPlayback.release()
-            session?.resetCameraSets()
-            cameraWatchHandler.removeCallbacks(cameraWatchTick)
-            return
-        }
-        placeCameraWindow()
-        // 摄像头窗口在桌面视频和控制页之上；SurfaceView 的媒体层级由 buildStage 明确设定。
-        cameraWindow.bringToFront()
-        // 浮窗刚变可见时 SurfaceTexture 还没建好（`onSurfaceTextureAvailable` 随后才来）：
-        // 已经有效就直接绑。已有解码器时不重建（判据在 [CameraSurfaceGate]）。
-        val surface = cameraCanvas.surface
-        if (surface != null &&
-            CameraSurfaceGate.shouldLaunch(
-                panelVisible = on,
-                surfaceValid = surface.isValid,
-                hasDecoder = cameraPlayback.hasDecoder(),
-            )
-        ) {
-            launchCameraDecoder(surface)
-        }
-    }
-
-    private val cameraWatchHandler = Handler(Looper.getMainLooper())
+    internal val cameraWatchHandler = Handler(Looper.getMainLooper())
 
     /**
      * 画布自己的 1 秒节拍：首帧兜底 + 实测帧率。
@@ -4915,7 +4353,7 @@ class MainActivity : Activity() {
      * 画布黑着的时候，日志里**一行都没有**（2026-12-14 现场：两次 `control_tap=camera`，
      * 没有 `camera_first_frame`，也没有 `camera_no_frame`）。
      */
-    private val cameraWatchTick = object : Runnable {
+    internal val cameraWatchTick = object : Runnable {
         override fun run() {
             if (!connected || !mediaSwitches.camera.isOn || cameraFirstFrame) return
             val frames = session?.cameraFrames ?: lastCameraFrames
@@ -4945,119 +4383,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val CAMERA_WATCH_TICK_MS = 1_000L
-
-    /** 给摄像头画布接一个解码器（与桌面那一块同一个 [VideoDecoder]，只是 Surface 不同）。 */
-    private fun launchCameraDecoder(surface: android.view.Surface) {
-        runOnUiThread {
-            if (!connected || !::cameraCanvas.isInitialized) return@runOnUiThread
-            if (!mediaSwitches.camera.isOn) return@runOnUiThread
-            val created = cameraPlayback.onSurfaceReady(surface) {
-                VideoDecoder(
-                    surface = surface,
-                    onFirstFrame = {
-                        cameraFirstFrame = true
-                        cameraProblem = ""
-                        mediaSwitches.camera.noteProblem("")
-                        Log.i(
-                            TAG,
-                            "camera_first_frame frames=" + cameraShownFrames +
-                                " delivered=" + cameraPlayback.framesDelivered +
-                                " size=" + (cameraLastSize?.let { it.width.toString() + "x" + it.height }
-                                    ?: "unknown"),
-                        )
-                        runOnUiThread { applyMediaUi() }
-                    },
-                    onError = { message ->
-                        cameraProblem = CameraProblemText.reason(
-                            hasDecoder = true,
-                            framesSeen = cameraShownFrames,
-                            decoderError = message,
-                        )
-                        Log.w(TAG, "camera_decoder_failed reason=$message")
-                        runOnUiThread {
-                            mediaSwitches.camera.noteProblem(cameraProblem)
-                            showError(cameraProblem)
-                            applyMediaUi()
-                        }
-                    },
-                    onVideoSizeChanged = { size ->
-                        if (size.width > 0 && size.height > 0) {
-                            val previousSize = cameraLastSize
-                            cameraLastSize = size
-                            if (recorderHost.onCameraSizeChanged(previousSize, size)) {
-                                runOnUiThread {
-                                    Toast.makeText(this, "摄像头分辨率发生变化，已停止当前录像；请重新开始以生成完整视频。", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                            runOnUiThread {
-                                cameraAspect = size.width.toFloat() / size.height.toFloat()
-                                cameraCanvas.applyVideoSize(size.width, size.height)
-                                placeCameraWindow()
-                            }
-                        }
-                    },
-                    // 闸门在等 IDR 时向对端要**摄像头那一路**的一颗（NYCD-256）：不问的话
-                    // 只能等下一个 GOP（2 秒），而现场是那块解码器一个 IDR 都没等到。
-                    onWaitingForIdr = { session?.onCameraWaitingForIdr() },
-                    // 提示值取被控端摄像头的默认格式：模拟机的软解会把提示值当真实尺寸报一次，
-                    // 用 1920x1080 提示会让 4:3 的画面按 16:9 摆（脸被拉宽）。
-                    hintWidth = 640,
-                    hintHeight = 480,
-                    // 摄像头这一路**自己**的参数集（不是桌面那份）：中途新建的解码器要能
-                    // 在 configure 时就拿到 SPS/PPS，不靠对端下一颗 IDR 重发（COL-264/NYCD-256）。
-                ).apply { diagLabel = "camera" }.withParameterSets(session?.cameraSets).also { it.start() }
-            }
-            if (created) {
-                // 「有没有画面」要能从日志分辨：绑的是哪一块 Surface、之前已经交付了几帧。
-                // 2026-12-14 的现场里这两样都读不出来，只能靠猜。
-                Log.i(
-                    TAG,
-                    "camera_decoder_bind surface=" + System.identityHashCode(surface) +
-                        " canvas=" + (cameraCanvas.surface?.let { System.identityHashCode(it) } ?: 0) +
-                        " delivered=" + cameraPlayback.framesDelivered +
-                        " in=" + cameraPlayback.framesIn,
-                )
-            }
-        }
-    }
-
-    /**
-     * 首帧兜底：被控端答应了 `Streaming` 不等于帧到了主控端。
-     *
-     * 用户 2026-12-09 报的正是「点了没画面」—— 那一刻界面上的画布是空的、没有任何解释。
-     * 这里按时间判（与桌面的 [FirstFrameWatchdog] 同一条纪律）：等不到就说等不到，
-     * 并把原因挂到控制页「摄像头」那一行的副标题上（画布自己没有文字位）。
-     *
-     * 节拍由 [cameraWatchTick] 驱动：它跟着画布而不是跟着画面页 —— 2026-12-14 的现场
-     * 正是「停在控制页、画布黑着」，而这一支从来没跑过。
-     */
-    private fun watchCameraFirstFrame() {
-        if (cameraStartedAtMs <= 0L || cameraFirstFrame) return
-        val waited = SystemClock.elapsedRealtime() - cameraStartedAtMs
-        if (waited < CAMERA_FIRST_FRAME_MS) return
-        // 四种「没有画面」的成因各说各的（见 CameraProblemText）：这句话要能指向唯一下一跳。
-        val problem = CameraProblemText.reason(
-            hasDecoder = cameraPlayback.hasDecoder(),
-            framesSeen = session?.cameraFrames ?: 0L,
-        )
-        if (cameraProblem == problem) return
-        cameraProblem = problem
-        // 画布没有文字位了：这句话落在控制页「摄像头」那一行的副标题上（唯一的读数位）。
-        mediaSwitches.camera.noteProblem(problem)
-        // 装配器收到的**整帧数**与**真交给解码器的帧数**要一起打：assembled>0 而 delivered=0
-        // 说明帧在半路被丢掉（没有解码器 / 分发判据）；两者都 >0 才是码流或解码器的问题。
-        // 2026-12-14 的现场只有前者，于是谁也说不清那块黑画布里缺了哪一跳。
-        Log.w(
-            TAG,
-            "camera_no_frame waited_ms=" + waited +
-                " assembled_frames=" + (session?.cameraFrames ?: 0L) +
-                " delivered=" + cameraPlayback.framesDelivered +
-                " decoder=" + cameraPlayback.hasDecoder() +
-                " reason=" + problem,
-        )
-        applyMediaUi()
-    }
+    internal val CAMERA_WATCH_TICK_MS = 1_000L
 
     /**
      * 断线浮层：会话死了但界面还停在会话页时，把原因和下一步摆在用户面前。
@@ -5160,14 +4486,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun roundedBox(color: Int): android.graphics.drawable.Drawable =
+    internal fun roundedBox(color: Int): android.graphics.drawable.Drawable =
         android.graphics.drawable.GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(8).toFloat()
             setStroke(dp(1), Color.parseColor("#30363D"))
         }
 
-    private fun dp(value: Int): Int =
+    internal fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
     /**
@@ -9851,7 +9177,7 @@ class MainActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 
-    private fun showError(message: String) {
+    internal fun showError(message: String) {
         errorText.text = message
         errorText.visibility = View.VISIBLE
         note("失败：" + message)
@@ -10748,4 +10074,47 @@ class MainActivity : Activity() {
         note("已清除 " + count + " 台服务器的身份记录")
         renderServerRow()
     }
+
+    // 拆分后扩展函数访问不到 lateinit 的 backing field（`::field.isInitialized` 只能在类内写），
+    // 这些一行转发就是原 `::field.isInitialized` 的等价物；字段本身仍是 internal。
+    internal fun isCameraCanvasInitialized(): Boolean = ::cameraCanvas.isInitialized
+    internal fun isCameraRecordButtonInitialized(): Boolean = ::cameraRecordButton.isInitialized
+    internal fun isCameraTitleInitialized(): Boolean = ::cameraTitle.isInitialized
+    internal fun isCameraWindowInitialized(): Boolean = ::cameraWindow.isInitialized
+    internal fun isConnectStatusInitialized(): Boolean = ::connectStatus.isInitialized
+    internal fun isConnectionHistoryBoxInitialized(): Boolean = ::connectionHistoryBox.isInitialized
+    internal fun isControlMetaTextInitialized(): Boolean = ::controlMetaText.isInitialized
+    internal fun isControlPaneInitialized(): Boolean = ::controlPane.isInitialized
+    internal fun isControlledLampLabelInitialized(): Boolean = ::controlledLampLabel.isInitialized
+    internal fun isControlledNotificationActionInitialized(): Boolean = ::controlledNotificationAction.isInitialized
+    internal fun isControlledRegistrationLineInitialized(): Boolean = ::controlledRegistrationLine.isInitialized
+    internal fun isControlledSegmentedInitialized(): Boolean = ::controlledSegmented.isInitialized
+    internal fun isControlledServerDropdownInitialized(): Boolean = ::controlledServerDropdown.isInitialized
+    internal fun isControlledSessionHintInitialized(): Boolean = ::controlledSessionHint.isInitialized
+    internal fun isControlledStartButtonInitialized(): Boolean = ::controlledStartButton.isInitialized
+    internal fun isCursorOverlayInitialized(): Boolean = ::cursorOverlay.isInitialized
+    internal fun isDirectDropdownInitialized(): Boolean = ::directDropdown.isInitialized
+    internal fun isErrorTextInitialized(): Boolean = ::errorText.isInitialized
+    internal fun isFullLogTextInitialized(): Boolean = ::fullLogText.isInitialized
+    internal fun isHostEngineInitialized(): Boolean = ::hostEngine.isInitialized
+    internal fun isLocalNetworkTextInitialized(): Boolean = ::localNetworkText.isInitialized
+    internal fun isPageHostInitialized(): Boolean = ::pageHost.isInitialized
+    internal fun isPageLogInitialized(): Boolean = ::pageLog.isInitialized
+    internal fun isSensitivityBarInitialized(): Boolean = ::sensitivityBar.isInitialized
+    internal fun isSensitivityLabelInitialized(): Boolean = ::sensitivityLabel.isInitialized
+    internal fun isServerDropdownInitialized(): Boolean = ::serverDropdown.isInitialized
+    internal fun isServerNoticeInitialized(): Boolean = ::serverNotice.isInitialized
+    internal fun isSessionHostInitialized(): Boolean = ::sessionHost.isInitialized
+    internal fun isSessionPaneInitialized(): Boolean = ::sessionPane.isInitialized
+    internal fun isSettingsDeviceIdRowInitialized(): Boolean = ::settingsDeviceIdRow.isInitialized
+    internal fun isSettingsValuesInitialized(): Boolean = ::settingsValues.isInitialized
+    internal fun isSettingsWheelLabelInitialized(): Boolean = ::settingsWheelLabel.isInitialized
+    internal fun isStageInitialized(): Boolean = ::stage.isInitialized
+    internal fun isStatusLeftInitialized(): Boolean = ::statusLeft.isInitialized
+    internal fun isStatusMiddleInitialized(): Boolean = ::statusMiddle.isInitialized
+    internal fun isStatusRightInitialized(): Boolean = ::statusRight.isInitialized
+    internal fun isStatusStripInitialized(): Boolean = ::statusStrip.isInitialized
+    internal fun isUnencryptedBadgeInitialized(): Boolean = ::unencryptedBadge.isInitialized
+    internal fun isVideoSurfaceInitialized(): Boolean = ::videoSurface.isInitialized
+
 }
