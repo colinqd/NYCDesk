@@ -59,7 +59,7 @@ class ModeSwitchWiringTest {
 
     @Test
     fun bothModesAreSavedForRecreate() {
-        val save = section("override fun onSaveInstanceState(", "private fun loadEndpoint(")
+        val save = section("override fun onSaveInstanceState(", "override fun onPause(")
         assertTrue("必须把主控页的连接方式写进实例状态", save.contains("putString(STATE_MODE, selectedMode.name)"))
         assertTrue(
             "必须把被控页的连接方式写进实例状态",

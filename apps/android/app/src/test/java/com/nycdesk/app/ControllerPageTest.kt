@@ -21,6 +21,12 @@ class ControllerPageTest {
     /** 文件面板本体（R-16 第 1 步搬进 files/）：入口与行渲染的断言读它。 */
     private val filePane: String = MainActivitySource.textOf("files/FilePaneController.kt")
 
+    /** 摄像头浮窗（NYCD-371 拆出 MainActivity 的 partial）：浮窗构建与显隐断言读它。 */
+    private val camera: String = MainActivitySource.textOf("MainActivityCamera.kt")
+
+    /** 会话控制/解锁/提示（NYCD-371 拆出 MainActivity 的 partial）：解锁提示断言读它。 */
+    private val session: String = MainActivitySource.textOf("MainActivitySession.kt")
+
     @Test
     fun directConnectHasNoAddressOrPortInputsLeft() {
         // 被控端「已保存」下拉下面的那两个框删了：连接目标只来自下拉选中项。
@@ -43,8 +49,6 @@ class ControllerPageTest {
             mainActivity.contains("DirectTargetListModel.NEED_SELECTED"),
         )
     }
-
-    private fun section(start: String, end: String): String = MainActivitySource.section(start, end)
 
     private fun sectionIn(text: String, start: String, end: String): String =
         MainActivitySource.sectionIn(text, start, end)
@@ -69,9 +73,9 @@ class ControllerPageTest {
 
     @Test
     fun cameraRecordingIsControlOnlyAndRemoteDesktopHasIndependentCaptureActions() {
-        val cameraWindow = section("private fun buildCameraWindow()", "private fun cameraTitleBarPx()")
+        val cameraWindow = sectionIn(camera, "internal fun MainActivity.buildCameraWindow(", "internal fun MainActivity.cameraTitleBarPx(")
         assertTrue(cameraWindow.contains("toggleCameraRecording()"))
-        val cameraVisibility = section("private fun applyCameraWindow()", "private val cameraWatchHandler")
+        val cameraVisibility = sectionIn(camera, "internal fun MainActivity.applyCameraWindow(", "internal fun MainActivity.launchCameraDecoder(")
         assertTrue("摄像头浮窗显隐必须由开关状态驱动", cameraVisibility.contains("cameraWindow.visibility = if (on) View.VISIBLE else View.GONE"))
 
         // 80a0 起：桌面截图 / 录屏挂在 7 槽底栏上（截图 / 录像两枚），不再是有名字的独立按钮。
@@ -118,14 +122,22 @@ class ControllerPageTest {
      */
     @Test
     fun unlockNoticesLandOnTheControlPageNotTheConnectPage() {
-        val notice = section("private fun showSessionNotice(", "private fun ")
+        val notice = sectionIn(
+            session,
+            "internal fun MainActivity.showSessionNotice(",
+            "internal fun MainActivity.buildControlStatusCard(",
+        )
         assertTrue(
             "会话页提示必须自己起一个对话框（不挂在任何页面上，页面切走也不会跟着消失）",
             notice.contains("AlertDialog.Builder(this)"),
         )
         assertFalse("会话页提示不许写连接页那一行 errorText", notice.contains("errorText"))
 
-        val unlock = section("private fun onUnlockTapped()", "private fun sendUnlockAttempt(")
+        val unlock = sectionIn(
+            session,
+            "internal fun MainActivity.onUnlockTapped(",
+            "internal fun MainActivity.sendUnlockAttempt(",
+        )
         assertTrue(
             "空口令必须说清缺什么，并且走会话页提示",
             unlock.contains("还没有记住密码") && unlock.contains("showSessionNotice("),

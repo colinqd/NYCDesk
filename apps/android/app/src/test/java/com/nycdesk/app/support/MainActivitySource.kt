@@ -24,7 +24,22 @@ object MainActivitySource {
             )
     }
 
-    val text: String by lazy { textOf("MainActivity.kt") }
+    /**
+     * `MainActivity` 的源码：主文件 + 拆分出的 `MainActivity*.kt` partial 文件按文件名拼接。
+     *
+     * 为什么拼接：NYCD-371 把 1 万行的 Activity 按内聚拆成多个文件后，断言「某段接线还在
+     * Activity 里」的用例不该因为代码换了个文件就变红或变绿 —— 它们守的是行为接线，不是
+     * 文件位置。需要精确截取某一段时仍用 [textOf] + [sectionIn] 指定文件。
+     */
+    val text: String by lazy {
+        val partials = sourceRoot.listFiles { file ->
+            file.isFile && file.name.startsWith("MainActivity") && file.name.endsWith(".kt")
+        }?.sortedBy { it.name } ?: emptyList()
+        check(partials.any { it.name == "MainActivity.kt" }) {
+            "找不到 MainActivity.kt（源码根 ${sourceRoot.absolutePath}）：这条断言不能静默跳过"
+        }
+        partials.joinToString("\n") { it.readText() }
+    }
 
     /**
      * 读同一棵源码树里的另一个文件（相对 `com/nycdesk/app/`）。

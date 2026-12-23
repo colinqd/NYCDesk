@@ -410,14 +410,28 @@ class FileChannelTransportTest {
      */
     @Test
     fun repeatedAnnounceClosesOldTransportAndSessionEndClosesCurrent() {
-        val start = MainActivitySource.section("private fun startFileChannel(", "private fun beginFileChannel(")
+        val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
+        val start = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.startFileChannel(",
+            "internal fun MainActivity.finishFileChannelConnect(",
+        )
         assertTrue("startFileChannel 必须先关掉旧通道", start.contains("beginFileChannel()"))
         assertTrue("旧公告的拨号晚到时必须关掉自己", start.contains("transport.close()"))
         assertTrue("onClosed 必须按代次判断", start.contains("fileChannelGeneration.get() == generation"))
         assertTrue("旧通道断开必须按身份回退", start.contains("switching.fallBackToSession(transport)"))
-        val attach = MainActivitySource.section("private fun attachFileTransfer(", "private fun attachClipboard(")
+        val attach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.attachFileTransfer(",
+            "internal fun MainActivity.attachClipboard(",
+        )
         assertTrue("新会话挂载前必须关闭上一场的文件通道", attach.contains("closeFileChannel()"))
-        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        val session = MainActivitySource.textOf("MainActivitySession.kt")
+        val close = MainActivitySource.sectionIn(
+            session,
+            "internal fun MainActivity.closeSessionResources()",
+            "internal fun MainActivity.sessionDropped(",
+        )
         assertTrue("会话结束必须关闭文件通道", close.contains("closeFileChannel()"))
     }
 
@@ -440,9 +454,11 @@ class FileChannelTransportTest {
             FileChannelTransport.Config(host = "127.0.0.1", port = 1, token = TOKEN, pinHex = "")
         }
 
-        val start = MainActivitySource.section(
-            "private fun startFileChannel(",
-            "private fun enterRealSession(",
+        val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
+        val start = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.startFileChannel(",
+            "internal fun MainActivity.finishFileChannelConnect(",
         )
         val gate = start.indexOf("pinnedFileChannelPin(dial.pinHex)")
         val dials = start.indexOf("FileChannelTransport(")

@@ -1,9 +1,9 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.support.MainActivitySource
 import com.nycdesk.app.view.SettingsCatalog.Group
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 /**
  * 设置的分类与去重（`nycd-settings-ia-spec.md` §2/§5）：每项唯一、重复入口不再存在。
@@ -127,7 +127,7 @@ class SettingsCatalogTest {
         assertEquals("设备信息", item!!.title)
         assertEquals(Group.GENERAL, item.group)
 
-        val source = File("src/main/java/com/nycdesk/app/MainActivity.kt").readText()
+        val source = MainActivitySource.text
         assertEquals("主控页不许再有「本机设备 ID」卡", 0, source.split("\"本机设备 ID\"").size - 1)
         assertEquals("被控页那份同一个设备 ID 也不许留着", 0, source.split("controlledIdentityRow").size - 1)
         assertEquals("主控页的 deviceIdRow 不许留着", 0, source.split("deviceIdRow").size - 1)

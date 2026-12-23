@@ -541,7 +541,7 @@ path = "native/common/src/session/host_session_acquire.cpp"
 must_contain = ["auth mode=refused"]
 
 [[authgate.evidence]]
-path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt"
+path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConnect.kt"
 must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
 
 [[authgate.evidence]]

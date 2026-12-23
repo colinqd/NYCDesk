@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "28d7434261b60eeb",
-          "value": 30017,
-          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
+          "digest": "a60ad35a9bde1f92",
+          "value": 30022,
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
         },
         "abs_headroom": {
-          "digest": "c0d2d188feaa1562",
-          "value": 992,
-          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
+          "digest": "d26eae87829adde5",
+          "value": 403,
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "dd6321a617d9c464",
-          "value": 29025,
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "26d0b5a182fc2e9f",
+          "value": 29619,
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
         },
         "files": {
-          "digest": "93f9c262828299ee",
-          "value": 1413,
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "digest": "a478642504ac5d83",
+          "value": 1424,
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "648b3ec0d82f56e8",
-          "value": "21a547b8bb687f83ea9fe0132d64461ccba3b946029c752c6498300a09e887f4",
-          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
+          "digest": "0eacebbd6756a1b2",
+          "value": "ab05c3045623e793db7ec482f7b475d6daf3aba6f5d6c56a1392e0ae405d801e",
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "133ad91ba3f6b2fa",
-          "value": 2001145,
-          "why": "NYCD-372：log_browse 改自由函数后 dup 基线随代码变更刷新（29025/2001145，cap 30017，headroom +992）"
+          "digest": "4c45da18115a405d",
+          "value": 2001452,
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -227,7 +227,7 @@
           "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
         },
         "authgate.evidence": {
-          "digest": "a005f66445097ea9",
+          "digest": "f3a395fe604ad923",
           "value": [
             {
               "count": 2,
@@ -249,7 +249,7 @@
                 "auth mode=unauthenticated",
                 "auth mode=refused"
               ],
-              "path": "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt"
+              "path": "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConnect.kt"
             },
             {
               "count": 3,
@@ -288,7 +288,7 @@
               "path": "native/ffi/nycdesk_ffi.cpp"
             }
           ],
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
         },
         "authgate.exclude_globs": {
           "digest": "552725fb196d340a",
@@ -1480,7 +1480,7 @@
           "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
         },
         "pair.network.default_direct_port": {
-          "digest": "619fcc2d68562bad",
+          "digest": "4bfc0951c262cf7a",
           "value": {
             "category": "network_default",
             "dart": {
@@ -1489,7 +1489,7 @@
               "symbol": "kListenPortDefault"
             },
             "kotlin": {
-              "file": "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt",
+              "file": "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConstants.kt",
               "kind": "const",
               "symbol": "DEFAULT_DIRECT_PORT"
             },
@@ -1498,7 +1498,7 @@
             "truth": "dart",
             "why": "同上：7812 是产品默认值，Android 主控端缺省是镜像（Kotlin 内部两处也必须同值）"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
         },
         "pair.network.default_listen_port": {
           "digest": "617cb3c7807f0b92",

@@ -6,12 +6,6 @@
     <ID>ComplexCondition:CursorChannel.kt$CursorChannel$u &lt; source.left - EPS || u &gt; s1 + EPS || v &lt; source.top - EPS || v &gt; t1 + EPS</ID>
     <ID>ComplexCondition:EndpointConfig.kt$EndpointConfig$!label.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }</ID>
     <ID>ComplexCondition:LetterboxFit.kt$LetterboxFit.Companion$width == null || height == null || width &lt;= 0 || height &lt;= 0</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$!::controlledStatusLine.isInitialized || !::controlledStartButton.isInitialized || !::controlledSessionHint.isInitialized || !::controlledNotificationAction.isInitialized</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$controlledMode != ConnectScreen.Mode.SIGNALING || !active || server == null || port == null</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$current != null &amp;&amp; current.width == rect.width &amp;&amp; current.height == rect.height &amp;&amp; current.leftMargin == rect.left &amp;&amp; current.topMargin == rect.top</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$current.width == width &amp;&amp; current.height == height &amp;&amp; current.leftMargin == left &amp;&amp; current.topMargin == top</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$lp.width != bar.width || lp.height != bar.height || lp.leftMargin != bar.left || lp.topMargin != bar.top</ID>
-    <ID>ComplexCondition:MainActivity.kt$MainActivity$lp.width == rect.width &amp;&amp; lp.height == rect.height &amp;&amp; lp.leftMargin == rect.left &amp;&amp; lp.topMargin == rect.top</ID>
     <ID>ComplexCondition:ManifestTrust.kt$ManifestTrust$r.signum() &lt;= 0 || r &gt;= order || s.signum() &lt;= 0 || s &gt; half</ID>
     <ID>ComplexCondition:P2pChannel.kt$P2pChannel$!stun.ok &amp;&amp; (exchanged == null || !(peer.observed.valid || peer.local.valid))</ID>
     <ID>ComplexCondition:RemoteViewport.kt$RemoteViewport$declaredWidth != null &amp;&amp; declaredHeight != null &amp;&amp; declaredWidth!! &gt; 0 &amp;&amp; declaredHeight!! &gt; 0</ID>
@@ -37,14 +31,6 @@
     <ID>CyclomaticComplexMethod:HostInput.kt$HostInput$fun parse(frame: ByteArray): Event</ID>
     <ID>CyclomaticComplexMethod:HostSession.kt$HostSession$private fun handshake(wire: Wire): Hello</ID>
     <ID>CyclomaticComplexMethod:HostSession.kt$HostSession$private fun readLoop(wire: Wire)</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun applyVideoGeometry()</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun buildControllerPage(): View</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun connectSessionChannel( plan: SessionPath.Plan, pins: List&lt;String&gt;, fromLookup: String, pairingCode: String?, /** 选路竞速的过程文案（每一步一行），见 [SessionChannel.openPlanned] 的 onProgress。 */ onProgress: ((String) -&gt; Unit)? = null, /** 信令往返毫秒（中继与信令共享入口，用它当中继那条腿的 RTT；0 = 没量到）。 */ signalingRttMs: Long = 0, udpOffer: P2pChannel.Offer?, /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */ signalingHost: String, signalingPort: Int, /** 0 = 首次连接；&gt;0 = 换网/掉线后的重连（面板要说明三态与原因）。 */ attemptIndex: Int, ): SessionClient</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun enterRealSession( host: String, port: Int, sig: SignalingClient?, ping: Reply.Ping?, lookup: Reply.Lookup?, candidate: Candidate?, directOpened: SessionChannel.Opened? = null, )</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun refreshAudioRate()</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun renderControlled()</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun renderStatus()</ID>
-    <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust)</ID>
     <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun wireEvents()</ID>
     <ID>CyclomaticComplexMethod:Msg.kt$Reply.Companion$fun parse(text: String): Reply</ID>
     <ID>CyclomaticComplexMethod:P2pChannel.kt$P2pChannel$fun attempt( offer: Offer, openIo: () -&gt; UdpIo = { UdpIo.SocketIo(DatagramSocket()) }, /** * 单调毫秒时钟。**必须与这张 io 是同一个时间源**：状态机超时/退避全按它算， * 而假传输用假时钟；两把时钟混用会让"3 秒预算"在单测里变成 1 毫秒。 */ nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: (() -&gt; ByteArray)? = null, ): Outcome</ID>
@@ -61,19 +47,13 @@
     <ID>EmptyFunctionBlock:DropdownPicker.kt$DropdownPicker.&lt;no name provided&gt;${}</ID>
     <ID>EmptyFunctionBlock:FileSenderTest.kt$FileSenderTest.&lt;no name provided&gt;${}</ID>
     <ID>EmptyFunctionBlock:MainActivity.kt$MainActivity.&lt;no name provided&gt;${}</ID>
-    <ID>ImplicitDefaultLocale:MainActivity.kt$MainActivity$String.format("%.1f", stats.peakDbfs)</ID>
     <ID>LargeClass:MainActivity.kt$MainActivity : Activity</ID>
     <ID>LargeClass:SessionClient.kt$SessionClient : CloseableMediaLinkSessionMediaSender</ID>
     <ID>LargeClass:TouchGestureTrackerTest.kt$TouchGestureTrackerTest</ID>
     <ID>LongMethod:AudioPlayer.kt$AudioPlayer$private fun runLoop(asc: ByteArray, sampleRate: Int, channels: Int)</ID>
     <ID>LongMethod:DebugGestureProbe.kt$DebugGestureProbe.&lt;no name provided&gt;$override fun onReceive(context: Context, intent: Intent)</ID>
     <ID>LongMethod:HostSession.kt$HostSession$private fun handshake(wire: Wire): Hello</ID>
-    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildControlledPage(): View</ID>
-    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildControllerPage(): View</ID>
     <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildLayout(): View</ID>
-    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildSessionPane(): View</ID>
-    <ID>LongMethod:MainActivity.kt$MainActivity$private fun buildSettingsPage(): View</ID>
-    <ID>LongMethod:MainActivity.kt$MainActivity$private fun startRealConnect(host: String, port: Int, code: String, trustPlan: SignalingTrust)</ID>
     <ID>LongMethod:MainActivity.kt$MainActivity$private fun wireEvents()</ID>
     <ID>LongMethod:P2pChannel.kt$P2pChannel$fun attempt( offer: Offer, openIo: () -&gt; UdpIo = { UdpIo.SocketIo(DatagramSocket()) }, /** * 单调毫秒时钟。**必须与这张 io 是同一个时间源**：状态机超时/退避全按它算， * 而假传输用假时钟；两把时钟混用会让"3 秒预算"在单测里变成 1 毫秒。 */ nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, txid: (() -&gt; ByteArray)? = null, ): Outcome</ID>
     <ID>LongMethod:ServerListModel.kt$ServerListModel$fun dropdown( book: ServerBook.Book, suggested: ConnectCode.Server?, pinFor: (String) -&gt; String?, ): Dropdown</ID>
@@ -102,10 +82,6 @@
     <ID>LongParameterList:InjectionEngine.kt$InjectionEngine$( /** 无障碍服务是否可用。每次注入前都问一遍：服务可能刚被系统关掉。 */ private val ready: () -&gt; Boolean, /** 当前显示（当前旋转方向）的像素尺寸。**每次**注入都重新读，不缓存。 */ private val bounds: () -&gt; ScreenGeometry.Bounds, private val output: Output, private val nowMs: () -&gt; Long = { System.nanoTime() / 1_000_000L }, /** 帧长：同一帧内的多个 move 只保留最后一个点。 */ private val frameMs: Long = 16L, /** 点击的最小注入时长：太短的 gesture 有些 ROM 会直接丢掉。 */ private val tapMs: Long = 40L, /** 长按判据（与 Android 默认 ViewConfiguration 同量级；只在报告/测试里用，不参与注入时长）。 */ private val longPressMs: Long = 500L, /** 一条 gesture 最多保留的路径点数。 */ private val maxPoints: Int = 64, )</ID>
     <ID>LongParameterList:InputSink.kt$InputSink$(action: Int, x: Float, y: Float, button: Int, deltaX: Float, deltaY: Float)</ID>
     <ID>LongParameterList:LaunchPlan.kt$LaunchPlans$( bin: NativeBinaries, paths: ServerPaths, ports: ServerPorts, advertisedHost: String?, advertisedPort: Int? = null, ipv6: Boolean, )</ID>
-    <ID>LongParameterList:MainActivity.kt$MainActivity$( handle: View, target: () -&gt; View?, anchorRead: () -&gt; ToolbarAnchor, anchorWrite: (ToolbarAnchor) -&gt; Unit, place: () -&gt; Unit, draggingWrite: (Boolean) -&gt; Unit, startDelayMs: Long, onTap: ((Float, Float) -&gt; Boolean)? = null, )</ID>
-    <ID>LongParameterList:MainActivity.kt$MainActivity$( host: String, port: Int, sig: SignalingClient?, ping: Reply.Ping?, lookup: Reply.Lookup?, candidate: Candidate?, directOpened: SessionChannel.Opened? = null, )</ID>
-    <ID>LongParameterList:MainActivity.kt$MainActivity$( plan: SessionPath.Plan, pins: List&lt;String&gt;, fromLookup: String, pairingCode: String?, /** 选路竞速的过程文案（每一步一行），见 [SessionChannel.openPlanned] 的 onProgress。 */ onProgress: ((String) -&gt; Unit)? = null, /** 信令往返毫秒（中继与信令共享入口，用它当中继那条腿的 RTT；0 = 没量到）。 */ signalingRttMs: Long = 0, udpOffer: P2pChannel.Offer?, /** 信令主机与端口：中继与信令共享入口，这条是**本次会话已验证通**的那条路。 */ signalingHost: String, signalingPort: Int, /** 0 = 首次连接；&gt;0 = 换网/掉线后的重连（面板要说明三态与原因）。 */ attemptIndex: Int, )</ID>
-    <ID>LongParameterList:MainActivity.kt$MainActivity$( sig: SignalingClient, sessionId: String, serverHost: String, stun: List&lt;PunchAddress&gt;, baselineRttMs: Long, selfLocalHost: String, )</ID>
     <ID>LongParameterList:MainActivity.kt$MainActivity.ServerForm$( val body: LinearLayout, val name: EditText, val addr: EditText, val advanced: CheckBox, val pinBox: LinearLayout, val pin: EditText, val error: TextView, )</ID>
     <ID>LongParameterList:MediaPacketFixtures.kt$( frameId: Long, fragIndex: Int, fragTotal: Int, payload: ByteArray, timestampMs: Long = 1000L, streamId: Int = 0, flags: Int = 0, displayId: Int = 0, )</ID>
     <ID>LongParameterList:Msg.kt$Msg$( recvBytes: Long, intervalMs: Long, recvFrames: Long, lostFrames: Long, rttMs: Int = 0, streamId: Int = 0, idleMs: Long = 0, partialFrameDrops: Long = 0, lateDropped: Long = 0, )</ID>
@@ -161,9 +137,7 @@
     <ID>SwallowedException:HostSession.kt$HostSession$e: EOFException</ID>
     <ID>SwallowedException:HostSession.kt$HostSession$e: RuntimeException</ID>
     <ID>SwallowedException:HostSession.kt$HostSession.Wire$e: SocketTimeoutException</ID>
-    <ID>SwallowedException:MainActivity.kt$MainActivity$e: DirectAddress.FormatException</ID>
     <ID>SwallowedException:MainActivity.kt$MainActivity$e: Exception</ID>
-    <ID>SwallowedException:MainActivity.kt$MainActivity$e: java.util.concurrent.RejectedExecutionException</ID>
     <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: EndpointConfig.ConfigException</ID>
     <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: Exception</ID>
     <ID>SwallowedException:ManifestTrust.kt$ManifestTrust$e: TrustException</ID>
@@ -256,7 +230,6 @@
     <ID>UnusedImports:HostSession.kt$import java.net.Socket</ID>
     <ID>UnusedImports:InjectionEngine.kt$import kotlin.math.min</ID>
     <ID>UnusedImports:InputPadView.kt$import com.nycdesk.app.input.GestureVerdict</ID>
-    <ID>UnusedImports:MainActivity.kt$import com.nycdesk.app.R</ID>
     <ID>UnusedImports:MousePanelView.kt$import android.os.Build</ID>
     <ID>UnusedImports:MousePanelView.kt$import android.view.View</ID>
     <ID>UnusedImports:PlatformCompatTest.kt$import java.io.File</ID>

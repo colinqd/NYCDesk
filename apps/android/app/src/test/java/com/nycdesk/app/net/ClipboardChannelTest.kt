@@ -208,13 +208,27 @@ class ClipboardChannelTest {
      */
     @Test
     fun `会话收尾会摘掉剪贴板监听器并停轮询线程`() {
-        val attach = MainActivitySource.section("private fun attachClipboard(", "private fun detachClipboard(")
+        val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
+        val attach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.attachClipboard(",
+            "internal fun MainActivity.detachClipboard(",
+        )
         assertTrue("attachClipboard 必须先摘掉上一场的监听器", attach.contains("detachClipboard()"))
-        val detach = MainActivitySource.section("private fun detachClipboard(", "private fun onClipboardAssembled(")
+        val detach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.detachClipboard(",
+            "internal fun MainActivity.onClipboardAssembled(",
+        )
         assertTrue("必须 interrupt 轮询线程", detach.contains("poller?.interrupt()"))
         assertTrue("必须 join 轮询线程", detach.contains("poller.join("))
         assertTrue("必须 close 通道（摘掉系统监听器）", detach.contains("channel?.close()"))
-        val close = MainActivitySource.section("private fun closeSessionResources()", "private fun sessionDropped(")
+        val session = MainActivitySource.textOf("MainActivitySession.kt")
+        val close = MainActivitySource.sectionIn(
+            session,
+            "internal fun MainActivity.closeSessionResources()",
+            "internal fun MainActivity.sessionDropped(",
+        )
         assertTrue("断线/断开必须摘掉剪贴板通道", close.contains("detachClipboard()"))
         val destroy = MainActivitySource.section("override fun onDestroy()", "private fun showRole(")
         assertTrue("Activity 销毁必须摘掉剪贴板监听器", destroy.contains("detachClipboard()"))
