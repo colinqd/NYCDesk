@@ -68,14 +68,17 @@ internal fun MainActivity.identityPin(addr: String): String? =
 internal fun MainActivity.configPinFor(addr: String): String? = trust?.pinsFor(addr)?.firstOrNull()
 
 /**
- * 首次连接的确认（在 TLS 握手线程上调用，所以要阻塞等主线程的答案）。
+ * 在 UI 线程弹一个二选一确认框，并阻塞等用户作答（调用方在握手线程上）。
  *
- * 确认之后**当场**在主线程把 pin 写进列表（表里没有就新增一条）并记进 TOFU ——
- * 先落盘再放行，否则「确认了但没记住」会让下一次又弹一遍。
- * 用户取消/超时 → 不落盘，握手被中止（[ServerPinPolicy.firstUse] 抛 [FirstUseDeclinedException]），
- * 条目仍是未确认身份。
+ * 信令首次连接与直连首次连接是同一个交互，只有标题/正文/确认文案不同；
+ * 「锁屏走开 2 分钟算取消」的等待纪律只该有一份。
  */
-internal fun MainActivity.askFirstUseConfirmation(server: ConnectCode.Server, pin: String): Boolean {
+internal fun MainActivity.confirmOnUiThread(
+    title: String,
+    message: String,
+    positiveLabel: String,
+    onAccept: () -> Unit,
+): Boolean {
     if (isFinishing || isDestroyed) return false
     val answered = CountDownLatch(1)
     val accepted = AtomicBoolean(false)
@@ -85,10 +88,10 @@ internal fun MainActivity.askFirstUseConfirmation(server: ConnectCode.Server, pi
             return@runOnUiThread
         }
         AlertDialog.Builder(this)
-            .setTitle(ServerPinPolicy.FIRST_USE_TITLE)
-            .setMessage(ServerPinPolicy.firstUseMessage(server.addr, pin))
-            .setPositiveButton("确认并记住") { _, _ ->
-                rememberConfirmedIdentity(server, pin)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveLabel) { _, _ ->
+                onAccept()
                 accepted.set(true)
                 answered.countDown()
             }
@@ -100,6 +103,21 @@ internal fun MainActivity.askFirstUseConfirmation(server: ConnectCode.Server, pi
     answered.await(2, TimeUnit.MINUTES)
     return accepted.get()
 }
+
+/**
+ * 首次连接的确认（在 TLS 握手线程上调用，所以要阻塞等主线程的答案）。
+ *
+ * 确认之后**当场**在主线程把 pin 写进列表（表里没有就新增一条）并记进 TOFU ——
+ * 先落盘再放行，否则「确认了但没记住」会让下一次又弹一遍。
+ * 用户取消/超时 → 不落盘，握手被中止（[ServerPinPolicy.firstUse] 抛 [FirstUseDeclinedException]），
+ * 条目仍是未确认身份。
+ */
+internal fun MainActivity.askFirstUseConfirmation(server: ConnectCode.Server, pin: String): Boolean =
+    confirmOnUiThread(
+        title = ServerPinPolicy.FIRST_USE_TITLE,
+        message = ServerPinPolicy.firstUseMessage(server.addr, pin),
+        positiveLabel = "确认并记住",
+    ) { rememberConfirmedIdentity(server, pin) }
 
 /** 确认过的身份写进列表那一条（没有就先加一条）+ TOFU。必须在主线程调用。 */
 internal fun MainActivity.rememberConfirmedIdentity(server: ConnectCode.Server, pin: String) {

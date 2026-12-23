@@ -74,9 +74,14 @@ if(WIN32)
     src/session_lock_win.cpp
     # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
     src/helper_win.cpp
+    # 助手的输入注入与凭据面动作（NYCD-372）：从 helper_win.cpp 拆出的第二个 TU。
+    src/helper_input_win.cpp
     # 锁屏画面共享：服务端建共享段/事件并投放助手；助手在 Winlogon 桌面上采集与注入。
     src/lock_share_win.cpp
     src/lock_helper_win.cpp
+    # 锁屏共享助手的共享段读写与输入/桌面动作（NYCD-372）：从 lock_helper_win.cpp 拆出的两个 TU。
+    src/lock_helper_share_win.cpp
+    src/lock_helper_input_win.cpp
     # 解锁助手读共享帧：安全桌面上 DDA 独占、PrintWindow/BitBlt 全黑，所以「这一屏
     # 长什么样」只能问共享助手已经写进共享内存的那一帧。
     src/lock_share_reader_win.cpp

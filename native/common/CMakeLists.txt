@@ -56,6 +56,18 @@ add_library(nycdesk_common STATIC
   # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。
   src/transport/relay_prelude.cpp
   src/session/host_runner.cpp
+  # 宿主「等一条会话」与启动闸门（NYCD-372）：直连/中继/打洞三条腿的编排从
+  # host_runner.cpp 拆出，host_runner 只留会话本体。
+  src/session/host_session_acquire.cpp
+  # 长驻会话循环（--serve）与看门狗（NYCD-372）：从 host_runner.cpp 拆出的两个 TU。
+  src/session/host_serve.cpp
+  src/session/host_watchdog.cpp
+  # 宿主视频泵（NYCD-372）：采集/判黑/静止/裁剪缩放/编码/发送/恢复，从 host_runner.cpp 拆出。
+  src/session/host_video_pipeline.cpp
+  # 宿主媒体流（NYCD-372）：摄像头/麦克风的接线、编码与每秒读数，从 host_runner.cpp 拆出。
+  src/session/host_media_streams.cpp
+  # 宿主文件互传与剪贴板（NYCD-372）：会话内文件族/独立文件通道/文件管理器/剪贴板，从 host_runner.cpp 拆出。
+  src/session/host_file_session.cpp
   # 背压与丢帧的纯计算（R-17）：两路积压预算 + 可复现的概率丢帧，从 host_runner 的
   # 6000 行里搬出来的第一段；主控端的判定用的是同一个 250 ms（media/backlog_budget.hpp）。
   src/session/backpressure.cpp

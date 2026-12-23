@@ -6,6 +6,7 @@ import android.app.*
 import android.content.*
 import android.graphics.*
 import android.graphics.drawable.*
+import android.text.*
 import android.util.Log
 import android.util.TypedValue
 import android.view.*
@@ -1220,4 +1221,12 @@ internal fun MainActivity.roundedBox(color: Int): android.graphics.drawable.Draw
 
 internal fun MainActivity.dp(value: Int): Int =
     (value * resources.displayMetrics.density).toInt()
+
+/** 只关心 afterTextChanged 的 TextWatcher：三个输入框的 before/onChanged 都是空的。 */
+@Suppress("EmptyFunctionBlock") // TextWatcher 三个回调都得实现；before/onChanged 故意留空。
+internal class AfterTextChanged(private val action: (Editable?) -> Unit) : TextWatcher {
+    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+    override fun afterTextChanged(s: Editable?) = action(s)
+}
 

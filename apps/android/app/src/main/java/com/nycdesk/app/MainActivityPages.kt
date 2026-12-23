@@ -510,11 +510,7 @@ internal fun MainActivity.buildControlledPage(): View {
         isSingleLine = true
         inputType = android.text.InputType.TYPE_CLASS_NUMBER
         setText(HostSession.DEFAULT_PORT.toString())
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) = renderControlled()
-        })
+        addTextChangedListener(AfterTextChanged { renderControlled() })
     }
     controlledDirectGroup.addView(ui.label(HostTexts.FINGERPRINT_LABEL))
     controlledFingerprint = ui.text(
@@ -571,11 +567,7 @@ internal fun MainActivity.buildControlledPage(): View {
     ).apply {
         typeface = Typeface.MONOSPACE
         setText(HostPairCode.generate())
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) = renderControlled()
-        })
+        addTextChangedListener(AfterTextChanged { renderControlled() })
     }
     listenCard.body.addView(
         ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),

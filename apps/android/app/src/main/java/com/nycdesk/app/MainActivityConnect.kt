@@ -355,32 +355,11 @@ internal fun MainActivity.startDirectConnect(target: DirectAddress.Target, code:
 internal fun MainActivity.askDirectIdentityConfirmation(
     verdict: DirectPin.Verdict.FirstUse,
     target: DirectAddress.Target,
-): Boolean {
-    if (isFinishing || isDestroyed) return false
-    val answered = CountDownLatch(1)
-    val accepted = AtomicBoolean(false)
-    runOnUiThread {
-        if (isFinishing || isDestroyed) {
-            answered.countDown()
-            return@runOnUiThread
-        }
-        AlertDialog.Builder(this)
-            .setTitle("首次连接 ${target.addr}")
-            .setMessage(
-                DirectPin.firstUseMessage(target.addr, DirectPin.fingerprint(verdict.presented)),
-            )
-            .setPositiveButton("信任并连接") { _, _ ->
-                accepted.set(true)
-                answered.countDown()
-            }
-            .setNegativeButton("取消") { _, _ -> answered.countDown() }
-            .setOnCancelListener { answered.countDown() }
-            .show()
-    }
-    // 用户可能锁屏走开：等太久就当取消 —— 握手线程不能永远挂着。
-    answered.await(2, TimeUnit.MINUTES)
-    return accepted.get()
-}
+): Boolean = confirmOnUiThread(
+    title = "首次连接 ${target.addr}",
+    message = DirectPin.firstUseMessage(target.addr, DirectPin.fingerprint(verdict.presented)),
+    positiveLabel = "信任并连接",
+) {}
 
 /** 直连失败：主界面只放一句人话，技术细节进连接日志（用户手上没有 logcat）。 */
 internal fun MainActivity.failDirectConnect(message: String, detail: String, retriable: Boolean = false) {

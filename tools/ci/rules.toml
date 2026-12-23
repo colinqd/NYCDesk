@@ -401,8 +401,13 @@ why = "配置结构体与注释里必须有这个开关的定义，它是被审�
 
 [[authgate.allow]]
 path = "native/common/src/session/host_runner.cpp"
-count = 2
-why = "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
+count = 1
+why = "宿主侧打 auth mode 审计行的现场（NYCD-372 起读取开关与缺码 refused 在 host_session_acquire.cpp）"
+
+[[authgate.allow]]
+path = "native/common/src/session/host_session_acquire.cpp"
+count = 1
+why = "宿主启动闸门读取开关并打缺码 refused 的现场（NYCD-372 从 host_runner.cpp 拆出）"
 
 [[authgate.allow]]
 path = "docs/controlled-mode.md"
@@ -529,7 +534,11 @@ why = "四段管线基准走本机回环（探针 + 真宿主 + 真客户端）�
 [[authgate.evidence]]
 path = "native/common/src/session/host_runner.cpp"
 count = 2
-must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
+must_contain = ["auth mode=srp", "auth mode=unauthenticated"]
+
+[[authgate.evidence]]
+path = "native/common/src/session/host_session_acquire.cpp"
+must_contain = ["auth mode=refused"]
 
 [[authgate.evidence]]
 path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivityConnect.kt"

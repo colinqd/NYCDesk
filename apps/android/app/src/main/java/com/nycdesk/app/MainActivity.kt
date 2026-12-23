@@ -1239,13 +1239,9 @@ class MainActivity : Activity() {
     private fun wireEvents() {
         // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 showRole/switchMode）。
         listOf(connectStringInput).forEach { field ->
-            field.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    errorText.visibility = View.GONE
-                    renderStatus()
-                }
+            field.addTextChangedListener(AfterTextChanged {
+                errorText.visibility = View.GONE
+                renderStatus()
             })
         }
 
