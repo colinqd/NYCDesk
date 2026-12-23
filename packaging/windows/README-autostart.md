@@ -16,6 +16,7 @@
 |---|---|---|---|
 | `install-autostart.ps1` | 注册计划任务 `NYCDesk`：登录时启动 + 崩溃后自动重启（最多 3 次） | 通常不需要；提示拒绝访问时用一次管理员 | 是（`/F` 覆盖同一定义） |
 | `uninstall-autostart.ps1` | 删除计划任务 `NYCDesk` 与 App 自己写的 HKCU Run 键 | 通常不需要 | 是（都清一遍，不存在也算成功） |
+| `install-wer-dumps.ps1` | 配置 WER LocalDumps：`nycdesk_desktop_ui.exe` / `nycdesk_host.exe` 崩溃时写 minidump 到 `C:\ProgramData\NYCDesk\dumps` | 需要（写 HKLM） | 是（同一组值覆盖写回） |
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File install-autostart.ps1
@@ -24,6 +25,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File uninstall-autostart.ps1
 ```
 
 两个脚本都支持 `-WhatIf`：只打印将要做的事情，不落任何改动。
+
+崩溃转储（可选，管理员）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File install-wer-dumps.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File install-wer-dumps.ps1 -WhatIf
+```
+
+`DumpType=1` 是 mini dump（默认），`-DumpType 2` 是完整内存转储；转储目录默认
+`C:\ProgramData\NYCDesk\dumps`。壳没有自己的崩溃处理器，这一项是它唯一的崩溃落盘路径。
 
 ## 为什么是计划任务 + 托盘，而不是 Windows 服务
 
