@@ -44,6 +44,8 @@ class FlutterWindow : public Win32Window {
   void ShowGdiFallback(nycdesk::RegionContent verdict, const nycdesk::RegionSample& sample);
   void RecreateRenderSurface();
   void ApplySoftwareRendererSwitches();
+  // 降级到软件渲染：重启进程（不在同进程里换引擎，理由见 .cpp）。
+  bool RelaunchWithSoftwareRenderer();
   std::wstring FallbackPanelText(nycdesk::RegionContent verdict, const nycdesk::RegionSample& sample) const;
 
   // The project to run.

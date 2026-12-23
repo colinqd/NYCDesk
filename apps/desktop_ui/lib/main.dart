@@ -93,7 +93,20 @@ ShellTab? initialTabFromDefine(String value) {
 ///
 /// 返回 null = 已有实例持有这把锁。进程退出时句柄随系统关闭，残留的锁文件不会挡住下次启动
 /// （文件锁是内核对象，不是"文件存在即锁"那种会留死的做法）。
-_SingleInstance _acquireSingleInstanceLock() {
+/// 降级重启时等旧进程放锁的上限与间隔。
+///
+/// 渲染降级会重启进程（见 runner 的 `RelaunchWithSoftwareRenderer`）：新进程起来时旧进程
+/// 可能还没退完，锁还在它手上。立刻判「已有实例」会让降级变成「程序自己消失」，所以这里
+/// 有界地等一会儿。**只在被降级拉起来时等**：手动双击第二份仍然立刻判「已有实例」，
+/// 不让用户白等 5 秒。
+const int kRelaunchLockWaitMs = 5000;
+const int kRelaunchLockPollMs = 200;
+
+/// 抢不到锁时还要不要再等：只有「被降级拉起来」且没到上限才等。
+bool shouldKeepWaitingForInstanceLock({required bool relaunched, required int waitedMs}) =>
+    relaunched && waitedMs < kRelaunchLockWaitMs;
+
+Future<_SingleInstance> _acquireSingleInstanceLock() async {
   try {
     final String base = Platform.environment['LOCALAPPDATA'] ??
         Platform.environment['XDG_STATE_HOME'] ??
@@ -102,13 +115,29 @@ _SingleInstance _acquireSingleInstanceLock() {
     dir.createSync(recursive: true);
     final RandomAccessFile handle =
         File('${dir.path}${Platform.pathSeparator}.instance.lock').openSync(mode: FileMode.write);
-    try {
-      handle.lockSync(FileLock.exclusive);
-    } on FileSystemException {
-      handle.closeSync();
-      return const _SingleInstance(null, alreadyRunning: true);
+    final bool relaunched = Platform.environment['NYCDESK_RELAUNCH'] == '1';
+    final Stopwatch waited = Stopwatch()..start();
+    while (true) {
+      try {
+        handle.lockSync(FileLock.exclusive);
+        if (relaunched && waited.elapsedMilliseconds > 0) {
+          debugPrint('[nycdesk] 降级重启：等了 ${waited.elapsedMilliseconds}ms 拿到单实例锁');
+        }
+        return _SingleInstance(handle, alreadyRunning: false);
+      } on FileSystemException {
+        if (!shouldKeepWaitingForInstanceLock(
+          relaunched: relaunched,
+          waitedMs: waited.elapsedMilliseconds,
+        )) {
+          handle.closeSync();
+          if (relaunched) {
+            debugPrint('[nycdesk] 降级重启：等了 ${waited.elapsedMilliseconds}ms 仍抢不到单实例锁，退出');
+          }
+          return const _SingleInstance(null, alreadyRunning: true);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: kRelaunchLockPollMs));
+      }
     }
-    return _SingleInstance(handle, alreadyRunning: false);
   } on Object catch (error) {
     // 锁机制本身不可用时**不拦启动**：宁可少一层保护，也不要让用户完全打不开应用。
     // 这条与"已有实例"必须分开——把"锁坏了"当成"已在运行"会让应用彻底打不开。
@@ -185,7 +214,7 @@ Future<void> main(List<String> args) async {
   // 互相踩（症状是随机失败，最难查）。所以第二个实例直接退出，不建窗口。
   // 挂到库级变量上：RandomAccessFile 没人引用时会被 finalizer close，
   // 内核锁随句柄一起消失——实测第二个实例照样起来了（2026-11-30 真机）。
-  _instanceGuard = _acquireSingleInstanceLock();
+  _instanceGuard = await _acquireSingleInstanceLock();
   final _SingleInstance instance = _instanceGuard!;
   if (instance.alreadyRunning) {
     // 静默退出＝用户看到"双击没反应"。先把已有窗口（可能正躲在托盘里）叫到前台再退。

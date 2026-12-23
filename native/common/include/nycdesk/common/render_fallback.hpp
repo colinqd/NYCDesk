@@ -157,6 +157,17 @@ inline bool RendererStagePresentsUi(RendererStage stage) {
   return stage == RendererStage::kGdiFallback;
 }
 
+/// 走到这一级是否必须**换一个进程**（而不是在同一个进程里换引擎）。
+///
+/// 软件渲染开关在引擎创建那一刻就被读走了，所以它必须换引擎；而**同进程换引擎**会留下
+/// 两个半死的世界：旧引擎的 Dart 还在跑，它的插件通道已经跟着引擎没了（`tray_manager`
+/// 0.5.3 还有进程级静态开关，新引擎根本注册不上托盘通道 —— 2026-12-22 现场：
+/// `tray 装图标失败：MissingPluginException`），新引擎的 `main()` 又跑一遍（第二个宿主、
+/// 第二份 DLL）。所以这一级改成重启进程：新进程的静态状态是干净的。
+inline bool RequiresProcessRelaunch(RendererStage stage) {
+  return stage == RendererStage::kSoftwareRenderer;
+}
+
 inline const char* RendererStageName(RendererStage stage) {
   switch (stage) {
     case RendererStage::kDefault:

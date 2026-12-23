@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "93f66b98dc7a8df6",
-          "value": 29139,
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "fd388ac2d3518f20",
+          "value": 29148,
+          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
         },
         "abs_headroom": {
-          "digest": "4621c1d55fa4e86c",
-          "value": 203,
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "fa2b7af0a811b9ac",
+          "value": 212,
+          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
         },
         "files": {
-          "digest": "a985bb36df0be53b",
-          "value": 1368,
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "eed5fe88eedf6875",
+          "value": 1369,
+          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3654c1028b98cbca",
-          "value": "1a3888379f70e399336cfd8be8a07817948aec27c605eb9f83da444328375cb2",
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "446fba5061f5c48c",
+          "value": "0f278f02eeb6feb6d73ff06931892e2f729ef872cc432024cfbc143d2a840792",
+          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c133915d0ae3688b",
-          "value": 1942625,
-          "why": "合并 main 后重签（NYCD-326 P0 管道抽干）"
+          "digest": "70211ace1324a088",
+          "value": 1943217,
+          "why": "NYCD-327 渲染降级改成重启进程：新增 RequiresProcessRelaunch 断言与单实例锁重试用例，dup 基线随代码变化重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
