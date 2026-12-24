@@ -133,7 +133,7 @@ func Main(program string, argv []string) int {
 	insecurePlaintext := flags.Bool("insecure-plaintext", false,
 		"允许在非 loopback 地址上以明文监听（仅限受控内网调试，会打印 WARN）")
 	tlsHandshakeTimeout := flags.Duration("tls-handshake-timeout", wire.DefaultHandshakeTimeout,
-		"TLS 握手/首字节探测超时")
+		"TLS/WS 握手与首字节探测超时")
 	// --- P1-1 配对码硬化（参数推导见 reports/p1-1-tls.md §3） ---
 	maxFailPerIP := flags.Int("max-fail-per-ip", 0, "单 IP 失败次数上限（0 = 默认 10 次/分钟）")
 	failWindow := flags.Duration("fail-window", 0, "单 IP 失败计数窗口（0 = 默认 1 分钟）")
@@ -257,7 +257,9 @@ func Main(program string, argv []string) int {
 		LogPin:        *logPin,
 		LogCodeDigest: *logCodeDigest,
 		MaxConns:      *maxConns,
-		StunUDPAddr:   *stunAddr,
+		// 明文/WS 部署没有 TLSConfig 可挂，必须同时写进 Config 才让 --tls-handshake-timeout 生效。
+		HandshakeTimeout: *tlsHandshakeTimeout,
+		StunUDPAddr:      *stunAddr,
 		Options: registry.Options{
 			HeartbeatTimeout:   *heartbeat,
 			MaxFailPerIP:       failLimit,

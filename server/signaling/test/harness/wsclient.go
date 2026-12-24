@@ -10,7 +10,10 @@
 package harness
 
 import (
+	"io"
+	"net"
 	"testing"
+	"time"
 
 	"nycdesk/signaling/internal/wire"
 )
@@ -29,4 +32,26 @@ func DialWS(t *testing.T, addr string) *Client {
 	client := &Client{t: t, NetConn: netConn, Conn: conn}
 	t.Cleanup(func() { _ = client.Conn.Close() })
 	return client
+}
+
+// AssertHalfOpenWSHandshakeClosed 发半截 WS 握手，断言服务端在 deadline 内关闭连接。
+//
+// 为什么抽到 harness：进程内（internal/app）与真子进程（test/e2e）都要验同一条
+// 慢握手超时路径，各写一份会被 dup 门禁判成重复块，且两份断言迟早漂移。
+func AssertHalfOpenWSHandshakeClosed(t *testing.T, addr string, deadline time.Duration) {
+	t.Helper()
+	raw, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("连接失败：%v", err)
+	}
+	defer raw.Close()
+	if _, err := io.WriteString(raw, "GET /signaling HTTP/1.1\r\nHost: x\r\n"); err != nil {
+		t.Fatalf("写半截握手失败：%v", err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(deadline))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Fatal("半截 WS 握手没有被关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("半截 WS 握手在 %s 内没有被关闭（读超时而不是 EOF）", deadline)
+	}
 }

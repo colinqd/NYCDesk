@@ -181,6 +181,16 @@ func TestWebSocketTransportOnRealProcess(t *testing.T) {
 	driveMainPath(t, server.addr, transport{name: "ws-real", dial: harness.DialWS})
 }
 
+// TestRealProcessPlaintextWSHandshakeTimeout：明文 WS 下 --tls-handshake-timeout 必须生效。
+//
+// 为什么单列一条：进程内的 TestWebSocketHandshakeTimesOut 直接改 cfg.HandshakeTimeout，
+// 证明不了 flag 有没有接进 Config。这里用真子进程 + 半截 WS 握手，超时设 100ms，
+// 读 deadline 2s：没接线时默认 5s 会先撞上读超时（测试红），接线后连接在 ~100ms 被关。
+func TestRealProcessPlaintextWSHandshakeTimeout(t *testing.T) {
+	server := startRealServer(t, "-transport", "ws", "-tls-handshake-timeout", "100ms")
+	harness.AssertHalfOpenWSHandshakeClosed(t, server.addr, 2*time.Second)
+}
+
 // TestRealProcessHeartbeatAndBye 在真实进程上验证两条恢复路径：
 //   - 心跳超时清理（register 后不再 ping → Sweep 清掉 → connect 得 DEVICE_OFFLINE）；
 //   - bye（半关闭 → 服务端必须回关，客户端读到 EOF 而不是挂住）。
