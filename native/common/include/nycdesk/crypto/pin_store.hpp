@@ -23,7 +23,12 @@ namespace crypto {
 // 若 path 不存在则创建并写入 observed_hex，*matched = true（首次信任）。
 // 若已存在则比对：相等 *matched = true，不等 *matched = false（Status 仍为 Ok）。
 // observed_hex 必须是 64 个十六进制字符；否则 InvalidArgument。
-Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool* matched);
+//
+// `created`（可选）只在**本次调用真的写入了文件**时为 true。并发首连时另一个进程
+// 抢先写入相同 pin：matched=true 但 created=false —— 调用方据此区分「我写下的首次
+// 信任」与「别人写下的、我只是比对通过」（NYCD-350 F-07）。
+Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool* matched,
+                    bool* created = nullptr);
 
 // 只校验不创建：文件不存在返回 NotFound；内容损坏返回 InvalidArgument；读写失败返回 IoError。
 Status Verify(const std::string& path, std::string_view observed_hex, bool* matched);

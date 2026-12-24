@@ -118,12 +118,15 @@ Status RecordSessionPin(const std::string& store_path, std::string_view observed
   }
 
   // 首次登记走 pin_store 的并发安全路径（跨进程 FileLock + 原子写）。
+  // matched 与 created 必须分开：并发下另一个进程抢先写入相同 pin 时 matched=true
+  // 但 created=false —— 把 matched 当 first_use 会把「别人写下的首次信任」误报成自己的。
+  bool matched_now = false;
   bool created = false;
-  const Status status = LoadOrCreate(store_path, observed_hex, &created);
+  const Status status = LoadOrCreate(store_path, observed_hex, &matched_now, &created);
   if (!IsOk(status)) {
     return status;
   }
-  *matched = created;
+  *matched = matched_now;
   *first_use = created;
   return Status::Ok;
 }

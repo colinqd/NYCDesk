@@ -38,12 +38,16 @@ class UdpStreamImpl final : public UdpStreamSocket {
   UdpStreamImpl(std::unique_ptr<UdpSocket> socket, const UdpAddress& peer, std::uint64_t ticket,
                 const UdpStreamConfig& config, Clock& clock)
       : socket_(std::move(socket)), peer_(peer), ticket_(ticket), config_(config), clock_(clock) {
+    // mtu == 0 是"用缺省值"：归一化必须在算载荷与分配接收缓冲**之前**做。
+    // 旧实现只给 rx_ 回退到 kUdpStreamMtu，payload_per_segment_ 却按 0 算成 1 字节 ——
+    // 零初始化的配置会把 1 KiB 拆成 1000+ 片（NYCD-350 F-08）。
+    const std::uint16_t mtu = config_.mtu == 0 ? kUdpStreamMtu : config_.mtu;
     const std::size_t header = kUdpStreamHeaderBytes;
-    payload_per_segment_ = config_.mtu > header ? static_cast<std::size_t>(config_.mtu) - header : 1;
+    payload_per_segment_ = mtu > header ? static_cast<std::size_t>(mtu) - header : 1;
     cwnd_ = kInitialCwnd;
     ssthresh_ = kInitialSsthresh;
     rto_ms_ = config_.rto_ms == 0 ? 200 : config_.rto_ms;
-    rx_.resize(config_.mtu == 0 ? kUdpStreamMtu : config_.mtu);
+    rx_.resize(mtu);
   }
 
   ~UdpStreamImpl() override { Close(); }

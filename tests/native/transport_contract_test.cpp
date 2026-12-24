@@ -19,6 +19,8 @@
 #include "mini_test.hpp"
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/net_local.hpp"
+#include "nycdesk/transport/net_platform.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace {
@@ -132,6 +134,54 @@ TEST(transport_contract_deadline_budget) {
   CHECK(remaining <= 500u);
   // 只容忍调度抖动；若实现改成"每轮重置超时"，慢发送下会无限续期。
   CHECK(remaining >= 450u);
+}
+
+// NYCD-350 F-09：Windows 的 GetAdaptersAddresses 在缓冲区不够时返回 ERROR_BUFFER_OVERFLOW，
+// 必须按返回的新尺寸重试，而不是把「网卡多」报成 IoError。1 字节初始缓冲把这条路径逼出来；
+// POSIX 忽略该参数。两条路径的结果必须一致（同一台机器的网卡表）。
+TEST(transport_contract_enumerate_local_ipv4_retries_overflow) {
+  using nycdesk::transport::EnumerateLocalIpv4;
+  using nycdesk::transport::EnumerateLocalIpv4WithInitialBuffer;
+  using nycdesk::transport::LocalIpv4;
+  std::vector<LocalIpv4> baseline;
+  CHECK_EQ(EnumerateLocalIpv4(&baseline), Status::Ok);
+  for (const LocalIpv4& entry : baseline) {
+    CHECK(entry.addr[0] != '\0');
+  }
+  std::vector<LocalIpv4> retried;
+  CHECK_EQ(EnumerateLocalIpv4WithInitialBuffer(&retried, 1), Status::Ok);
+  CHECK_EQ(retried.size(), baseline.size());
+  for (std::size_t index = 0; index < baseline.size() && index < retried.size(); ++index) {
+    CHECK_EQ(std::string(retried[index].addr), std::string(baseline[index].addr));
+    CHECK_EQ(retried[index].prefix, baseline[index].prefix);
+  }
+}
+
+// NYCD-350 F-11：等待就绪必须区分「超时」与「等待出错」。旧实现返回 bool，select 报错 /
+// poll 的 POLLNVAL 都被翻成 false，调用方一律当 Timeout —— 套接字错误被洗成正常空轮询。
+TEST(transport_contract_wait_error_is_distinct_from_timeout) {
+  using nycdesk::transport::Listener;
+  using nycdesk::transport::NetHandle;
+  using nycdesk::transport::NetWaitResult;
+  using nycdesk::transport::OpenListener;
+  using nycdesk::transport::PlatformNet;
+  using nycdesk::transport::Socket;
+
+  // 无效句柄：select/poll 报错 → kError（不是 kTimeout）。
+  const NetWaitResult bad =
+      PlatformNet().wait(static_cast<NetHandle>(0x7FFFFFF0), false, 0);
+  CHECK(bad == NetWaitResult::kError);
+
+  // 正对照：真实监听 socket 上没有连接 → Accept(0) 是 Timeout，不是 IoError。
+  Listener* listener = nullptr;
+  CHECK_EQ(OpenListener("127.0.0.1", 0, &listener), Status::Ok);
+  if (listener != nullptr) {
+    Socket* accepted = nullptr;
+    CHECK_EQ(listener->Accept(&accepted, 0), Status::Timeout);
+    CHECK(accepted == nullptr);
+    listener->Close();
+    delete listener;
+  }
 }
 
 TEST(transport_contract_socket_timeout_and_close_are_distinct) {

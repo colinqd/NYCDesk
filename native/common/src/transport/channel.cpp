@@ -147,15 +147,24 @@ class MessageChannel final : public Channel {
     // ★ 它走**发送队列**（NYCD-132）：直接写 socket 会和"写一部分"打架 ——
     //   4 字节的空帧被写进去 2 字节，整条流就错位了。进队列之后由 FlushLocked 按序写完。
     if (now_ms >= last_tx_ms_ && now_ms - last_tx_ms_ >= config_.heartbeat_ms) {
-      // 心跳是**长度 0 的帧**（`[0,0,0,0]`），不是"4 字节载荷的消息"——
-      // 用 AppendFrame 包一层会变成一条 4 字节的真消息，对端会把它当业务消息下交
-      // （channel_heartbeat_sent_after_interval 先红过一次）。
-      std::uint8_t header[kFrameHeaderBytes] = {0, 0, 0, 0};
-      tx_buf_.insert(tx_buf_.end(), header, header + sizeof(header));
-      msg_ends_.push_back(tx_buf_.size());
-      last_tx_ms_ = now_ms;
-      ++stats_.heartbeats_sent;
-      (void)FlushLocked();   // 顺手把包括心跳在内的积压推一次，别等下一拍
+      // 心跳也受发送队列上限约束（NYCD-350 F-10）：绕过上限会让「队列有界」的承诺
+      // 在心跳路径上失效。超限就跳过本次心跳并计数，last_tx_ms_ 不前移 —— 队列一有
+      // 空间下一拍就会补发。
+      const std::size_t queued = tx_buf_.size() - tx_offset_;
+      if (queued + kFrameHeaderBytes > config_.send_queue_limit_bytes) {
+        ++stats_.heartbeats_suppressed;
+      } else {
+        // 心跳是**长度 0 的帧**（`[0,0,0,0]`），不是"4 字节载荷的消息"——
+        // 用 AppendFrame 包一层会变成一条 4 字节的真消息，对端会把它当业务消息下交
+        // （channel_heartbeat_sent_after_interval 先红过一次）。
+        // 不记进 msg_ends_：那是业务消息的边界表，记进去会让 messages_sent 把心跳
+        // 也数成一条消息（故障时观测数字虚高）。
+        std::uint8_t header[kFrameHeaderBytes] = {0, 0, 0, 0};
+        tx_buf_.insert(tx_buf_.end(), header, header + sizeof(header));
+        last_tx_ms_ = now_ms;
+        ++stats_.heartbeats_sent;
+        (void)FlushLocked();   // 顺手把包括心跳在内的积压推一次，别等下一拍
+      }
     }
     // 无损背压（R-12）：rx 队列满时我们主动停读，对端会被 TCP 窗口拖慢，
     // 这段时间「没收到字节」是预期行为，不能据此判链死；把存活计时前移，

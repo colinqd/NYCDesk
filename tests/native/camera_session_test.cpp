@@ -315,6 +315,17 @@ TEST(camera_dispatch_keys_on_wire_json) {
   CHECK(nycdesk::protocol::DecodeCameraState(state_json, &state));
   CHECK_EQ(state.state, CameraStreamState::Denied);
 
+  // 真实的状态推送带 width/height/kbps（数值字段恒写出）：它不能被 start 判别器吃掉
+  // （NYCD-350 F-03）。上面那条 Denied 没有尺寸，测不到这层重叠。
+  nycdesk::json::Value streaming_root;
+  const std::string streaming_json =
+      "{\"state\":\"Streaming\",\"camera_id\":\"cam-1\",\"width\":1280,\"height\":720,"
+      "\"fps\":30,\"kbps\":2000}";
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(streaming_json, &streaming_root)));
+  CHECK(nycdesk::protocol::IsCameraStateJson(streaming_root));
+  CHECK(!nycdesk::protocol::IsCameraStartJson(streaming_root));
+  CHECK(!nycdesk::protocol::IsAudioStartJson(streaming_root));
+
   nycdesk::json::Value list_root;
   const std::string list_json = "{\"allowed\":true,\"cameras\":[]}";
   CHECK(nycdesk::IsOk(nycdesk::json::Parse(list_json, &list_root)));

@@ -59,8 +59,10 @@ class HandleSocket final : public Socket {
         continue;
       }
       if (error == NetError::kWouldBlock) {
-        if (!net_.wait(handle_, true, send_timeout_ms_)) {
-          return Status::Timeout;  // 超时也算失败，绝不假装写完了
+        const NetWaitResult waited = net_.wait(handle_, true, send_timeout_ms_);
+        const Status wait_status = WaitToStatus(waited, Status::Timeout);
+        if (wait_status != Status::Ok) {
+          return wait_status;  // 超时也算失败，绝不假装写完了；等待出错报 IoError
         }
         continue;
       }
@@ -83,9 +85,11 @@ class HandleSocket final : public Socket {
       return Status::Ok;
     }
     // 先问一次"现在能写吗"，超时 0：这就是"非阻塞"。不能写 = 内核缓冲满，
-    // 对端只是还没读走，**不是**链路故障。
-    if (!net_.wait(handle_, true, 0)) {
-      return Status::Ok;
+    // 对端只是还没读走，**不是**链路故障；但等待本身出错（句柄失效）必须报 IoError。
+    const NetWaitResult writable = net_.wait(handle_, true, 0);
+    const Status wait_status = WaitToStatus(writable, Status::Ok);
+    if (wait_status != Status::Ok) {
+      return wait_status;
     }
     for (int round = 0; round < kSendSomeRounds; ++round) {
       const long chunk = net_.send(handle_, reinterpret_cast<const char*>(data.data) + *sent,
@@ -124,8 +128,10 @@ class HandleSocket final : public Socket {
       return Status::Ok;
     }
     // 0 的语义是「非阻塞轮询」（见 SetTimeout 契约），不是「无限等待」。
-    if (!net_.wait(handle_, false, recv_timeout_ms_)) {
-      return Status::Timeout;
+    const NetWaitResult readable = net_.wait(handle_, false, recv_timeout_ms_);
+    const Status wait_status = WaitToStatus(readable, Status::Timeout);
+    if (wait_status != Status::Ok) {
+      return wait_status;
     }
     for (;;) {
       const long chunk = net_.recv(handle_, static_cast<char*>(out), cap);
@@ -204,8 +210,10 @@ class HandleListener final : public Listener {
     if (handle_ == kInvalidNetHandle) {
       return Status::IoError;
     }
-    if (!net_.wait(handle_, false, timeout_ms)) {
-      return Status::Timeout;
+    const NetWaitResult ready = net_.wait(handle_, false, timeout_ms);
+    const Status wait_status = WaitToStatus(ready, Status::Timeout);
+    if (wait_status != Status::Ok) {
+      return wait_status;
     }
     NetHandle client = kInvalidNetHandle;
     for (;;) {

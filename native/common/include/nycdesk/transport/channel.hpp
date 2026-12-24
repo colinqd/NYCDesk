@@ -81,6 +81,9 @@ struct ChannelStats {
   std::uint64_t bytes_received{0};
   std::uint64_t heartbeats_sent{0};
   std::uint64_t heartbeats_received{0};
+  // 因发送队列已满而跳过的空帧心跳次数（NYCD-350 F-10）：心跳也受
+  // send_queue_limit_bytes 约束，不能绕过上限往缓冲里压字节。
+  std::uint64_t heartbeats_suppressed{0};
   std::uint64_t opens{0};            // 成功建链次数（首次 + 每次重连）
   std::uint64_t reconnects{0};       // 建链次数 - 1
   std::uint64_t timeouts{0};         // 心跳超时判死的次数

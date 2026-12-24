@@ -134,6 +134,15 @@ class Client {
   bool reply_is_error_{false};
   protocol::MsgID reply_id_{protocol::MsgID::SignalingPingReply};
   std::string reply_body_;
+  // 请求序号（NYCD-350 F-14）：envelope 带单调 seq，服务端原样回显；回复的 seq 与
+  // 本次请求对不上就是前一次超时请求的迟到回复，丢弃继续等。老服务端不回显（seq=0）
+  // 时退回按 id 匹配，保持向后兼容。
+  std::uint64_t next_request_seq_{1};
+  std::uint64_t reply_seq_{0};
+  // RequestRelay 在等推送授权时，服务端拒绝会回 SignalingError（RELAY_REQUIRED 等）：
+  // 用独立标志唤醒它，而不是复用 reply_pending_（心跳线程的 RoundTrip 可能同时在等）。
+  bool relay_pending_{false};
+  bool relay_error_{false};
   std::deque<protocol::SignalingRelay> grants_;
   std::deque<protocol::SignalingPunchOffer> punch_offers_;
   std::uint32_t rpc_timeout_ms_{10000};

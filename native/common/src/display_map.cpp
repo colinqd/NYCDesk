@@ -28,6 +28,16 @@ bool Overlaps(const DisplayInfo& left, const DisplayInfo& right) {
   return overlap_y > 0;
 }
 
+std::int32_t ClampToInt32(Wide value) {
+  if (value > static_cast<Wide>(std::numeric_limits<std::int32_t>::max())) {
+    return std::numeric_limits<std::int32_t>::max();
+  }
+  if (value < static_cast<Wide>(std::numeric_limits<std::int32_t>::min())) {
+    return std::numeric_limits<std::int32_t>::min();
+  }
+  return static_cast<std::int32_t>(value);
+}
+
 std::int32_t RoundToPixel(double value) {
   if (!(value > -1e18) || !(value < 1e18)) {
     return 0;  // NaN / 溢出防御
@@ -95,6 +105,26 @@ Status DisplayMap::SetDisplays(std::vector<DisplayInfo> displays) {
   }
   if (primary_count > 1) {
     return Status::InvalidArgument;  // 主屏必须唯一
+  }
+
+  // 虚拟桌面外接矩形必须装得进 int32（Rect.x/y 是 int32、w/h 是 uint32，wire 同口径）。
+  // 对端屏表里的 x/width 是任意 int32/u32：x=INT32_MAX 配 width=100 这种病态布局
+  // 会让 VirtualBounds 截断、ToPhysical 溢出（NYCD-350 F-12），在提交前就拒掉。
+  Wide min_x = static_cast<Wide>(displays[0].x);
+  Wide min_y = static_cast<Wide>(displays[0].y);
+  Wide max_x = Right(displays[0]);
+  Wide max_y = Bottom(displays[0]);
+  for (const DisplayInfo& display : displays) {
+    min_x = std::min(min_x, static_cast<Wide>(display.x));
+    min_y = std::min(min_y, static_cast<Wide>(display.y));
+    max_x = std::max(max_x, Right(display));
+    max_y = std::max(max_y, Bottom(display));
+  }
+  if (min_x < static_cast<Wide>(std::numeric_limits<std::int32_t>::min()) ||
+      max_x > static_cast<Wide>(std::numeric_limits<std::int32_t>::max()) ||
+      min_y < static_cast<Wide>(std::numeric_limits<std::int32_t>::min()) ||
+      max_y > static_cast<Wide>(std::numeric_limits<std::int32_t>::max())) {
+    return Status::InvalidArgument;
   }
 
   // 没有显式主屏时把第一个当主屏（避免"找不到当前显示器"的一整类故障）。
@@ -166,7 +196,11 @@ AbsPoint DisplayMap::ToPhysical(const DisplayInfo& display, NormPoint point) con
   // 用 (width-1)：u=1.0 必须落在最后一个像素上，而不是屏幕外一格。
   const double pixel_x = static_cast<double>(display.width - 1u) * static_cast<double>(clamped_u);
   const double pixel_y = static_cast<double>(display.height - 1u) * static_cast<double>(clamped_v);
-  return AbsPoint{display.x + RoundToPixel(pixel_x), display.y + RoundToPixel(pixel_y)};
+  // int64 求和再夹回 int32：SetDisplays 已拒掉越界布局，但 ToPhysical 也接受调用方
+  // 直接给的 DisplayInfo（例如单测或屏表还没过 SetDisplays 的路径）。
+  const Wide x = static_cast<Wide>(display.x) + static_cast<Wide>(RoundToPixel(pixel_x));
+  const Wide y = static_cast<Wide>(display.y) + static_cast<Wide>(RoundToPixel(pixel_y));
+  return AbsPoint{ClampToInt32(x), ClampToInt32(y)};
 }
 
 AbsPoint DisplayMap::ToPhysical(NormPoint point) const noexcept {
@@ -220,6 +254,8 @@ Rect DisplayMap::VirtualBounds() const {
     max_x = std::max(max_x, Right(display));
     max_y = std::max(max_y, Bottom(display));
   }
+  // SetDisplays 已保证 min/max 落在 int32 内，max - min 不超过 UINT32_MAX，这里的
+  // 窄化不会截断（NYCD-350 F-12）。
   Rect bounds;
   bounds.x = static_cast<std::int32_t>(min_x);
   bounds.y = static_cast<std::int32_t>(min_y);

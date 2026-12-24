@@ -303,6 +303,10 @@ TEST(audio_session_messages_do_not_collide_with_camera_or_lock_state) {
   // 两条流的 state 取值同名，只有 audio_id 能分开它们：判成摄像头状态会让主控端把
   // 「对方没允许开麦克风」显示成「摄像头被拒绝」。
   CHECK(!nycdesk::protocol::IsCameraStateJson(state_root));
+  // audio_state 也带 kbps（数值字段恒写出）：start 判别器必须排除 state，否则状态推送
+  // 会被当成「本端发起麦克风请求」（NYCD-350 F-03）。
+  CHECK(!nycdesk::protocol::IsAudioStartJson(state_root));
+  CHECK(!nycdesk::protocol::IsCameraStartJson(state_root));
 
   nycdesk::protocol::AudioList list{};
   list.allowed = true;

@@ -56,6 +56,11 @@ std::string Envelope(MsgID id, const std::string& body) {
   return "{\"id\":" + std::to_string(static_cast<unsigned>(id)) + ",\"body\":" + body + "}\n";
 }
 
+std::string EnvelopeWithSeq(MsgID id, std::uint64_t seq, const std::string& body) {
+  return "{\"id\":" + std::to_string(static_cast<unsigned>(id)) + ",\"seq\":" +
+         std::to_string(seq) + ",\"body\":" + body + "}\n";
+}
+
 bool SendLine(FakeSocket* peer, const std::string& line) {
   const std::string text = line + "\n";
   return IsOk(peer->Send(nycdesk::MakeSpan(
@@ -251,4 +256,139 @@ TEST(signaling_client_request_relay_sends_request_and_waits_for_push) {
   CHECK(second.find("\"id\":105") != std::string::npos);
   timeout_thread.join();
   CHECK_EQ(timeout_status, Status::Timeout);
+}
+
+// NYCD-350 F-02：服务端拒绝中继申请时回的是 SignalingError（RELAY_REQUIRED 等），
+// 不是 105 推送。RequestRelay 必须被它立刻唤醒并返回 Internal（错误码在 last_error()），
+// 而不是空等满 relay_wait_ms（默认 6 秒）才回落直连；入口还要清掉上一次 RPC 的残留错误。
+TEST(signaling_client_request_relay_fails_fast_on_server_error) {
+  PumpFixture fixture;
+  CHECK(fixture.Start());
+
+  // 先制造一条陈旧错误：上一次 RPC 的 server error 留在 last_error_。
+  SignalingPingReply stale_reply{};
+  Status stale_status = Status::Ok;
+  std::thread stale_thread([&]() { stale_status = fixture.client.Ping(1, &stale_reply); });
+  const std::string stale_request = ReadLineFromPeer(fixture.peer);
+  CHECK(stale_request.find("\"id\":106") != std::string::npos);
+  SignalingError stale{};
+  stale.code = "OLD_ERROR";
+  stale.message = "from an earlier rpc";
+  CHECK(SendLine(fixture.peer,
+                 Envelope(MsgID::SignalingError, nycdesk::protocol::EncodeSignalingError(stale))));
+  stale_thread.join();
+  CHECK_EQ(stale_status, Status::Internal);
+  CHECK_EQ(fixture.client.last_error().code, std::string("OLD_ERROR"));
+
+  SignalingRelay request{};
+  request.session_id = "sess-relay-denied";
+  SignalingRelay grant{};
+  Status relay_status = Status::Ok;
+  const auto begin = std::chrono::steady_clock::now();
+  std::thread relay_thread(
+      [&]() { relay_status = fixture.client.RequestRelay(request, &grant, 2000); });
+  const std::string line = ReadLineFromPeer(fixture.peer);
+  CHECK(line.find("\"id\":105") != std::string::npos);
+  SignalingError denied{};
+  denied.code = "RELAY_REQUIRED";
+  denied.message = "relay not configured";
+  CHECK(SendLine(fixture.peer,
+                 Envelope(MsgID::SignalingError, nycdesk::protocol::EncodeSignalingError(denied))));
+  relay_thread.join();
+  const auto waited = std::chrono::steady_clock::now() - begin;
+  CHECK_EQ(relay_status, Status::Internal);
+  CHECK_EQ(fixture.client.last_error().code, std::string("RELAY_REQUIRED"));
+  CHECK(waited < std::chrono::milliseconds(1000));  // 旧实现等满 2000ms 并返回 Timeout
+
+  // 入口清 last_error_：超时且服务器没回错误时，不能留着上一次的 RELAY_REQUIRED。
+  SignalingRelay timeout_grant{};
+  Status timeout_status = Status::Ok;
+  std::thread timeout_thread(
+      [&]() { timeout_status = fixture.client.RequestRelay(request, &timeout_grant, 60); });
+  const std::string second = ReadLineFromPeer(fixture.peer);
+  CHECK(second.find("\"id\":105") != std::string::npos);
+  timeout_thread.join();
+  CHECK_EQ(timeout_status, Status::Timeout);
+  CHECK(fixture.client.last_error().code.empty());
+}
+
+// NYCD-350 F-14：前一次同 id 请求超时后，迟到的回复不能当成下一次请求的回复。
+// 客户端在 envelope 里带单调 seq，服务端回显；序号对不上就丢弃继续等。
+TEST(signaling_client_pump_round_trip_drops_late_reply_with_old_seq) {
+  PumpFixture fixture;
+  CHECK(fixture.Start());
+
+  SignalingPunchOffer request{};
+  request.session_id = "sess-late";
+  SignalingPunchReply first_reply{};
+  // 第一次请求超时：请求发出去了，回复迟到。
+  CHECK_EQ(fixture.client.SubmitPunch(request, &first_reply, 60), Status::Timeout);
+  const std::string first_line = ReadLineFromPeer(fixture.peer);
+  CHECK(first_line.find("\"id\":113") != std::string::npos);
+  CHECK(first_line.find("\"seq\":1") != std::string::npos);
+
+  // 第二次同 id 请求：先收到第一次的迟到回复（seq=1），再收到本次回复（seq=2）。
+  SignalingPunchReply second_reply{};
+  Status second_status = Status::Internal;
+  std::thread second_thread(
+      [&]() { second_status = fixture.client.SubmitPunch(request, &second_reply, 2000); });
+  const std::string second_line = ReadLineFromPeer(fixture.peer);
+  CHECK(second_line.find("\"id\":113") != std::string::npos);
+  CHECK(second_line.find("\"seq\":2") != std::string::npos);
+
+  SignalingPunchReply stale{};
+  stale.session_id = "stale";
+  stale.matched = true;
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingPunchReply, 1,
+                                               nycdesk::protocol::EncodeSignalingPunchReply(stale))));
+  SignalingPunchReply fresh{};
+  fresh.session_id = "fresh";
+  fresh.matched = true;
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingPunchReply, 2,
+                                               nycdesk::protocol::EncodeSignalingPunchReply(fresh))));
+  second_thread.join();
+  CHECK_EQ(second_status, Status::Ok);
+  CHECK_EQ(second_reply.session_id, std::string("fresh"));
+
+  // 向后兼容：老服务端不回显 seq（缺省 0）时退回按 id 匹配，回复仍被接受。
+  SignalingPunchReply legacy_reply{};
+  Status legacy_status = Status::Internal;
+  std::thread legacy_thread(
+      [&]() { legacy_status = fixture.client.SubmitPunch(request, &legacy_reply, 2000); });
+  const std::string legacy_line = ReadLineFromPeer(fixture.peer);
+  CHECK(legacy_line.find("\"id\":113") != std::string::npos);
+  SignalingPunchReply legacy{};
+  legacy.session_id = "legacy";
+  legacy.matched = true;
+  CHECK(SendLine(fixture.peer, Envelope(MsgID::SignalingPunchReply,
+                                        nycdesk::protocol::EncodeSignalingPunchReply(legacy))));
+  legacy_thread.join();
+  CHECK_EQ(legacy_status, Status::Ok);
+  CHECK_EQ(legacy_reply.session_id, std::string("legacy"));
+
+  // 迟到的错误回复同样按 seq 丢弃：前一次超时请求的 SignalingError 不能命中新请求。
+  SignalingPunchReply timed_out_reply{};
+  CHECK_EQ(fixture.client.SubmitPunch(request, &timed_out_reply, 60), Status::Timeout);
+  const std::string timed_out_line = ReadLineFromPeer(fixture.peer);
+  CHECK(timed_out_line.find("\"seq\":4") != std::string::npos);
+
+  SignalingPunchReply after_error_reply{};
+  Status after_error_status = Status::Internal;
+  std::thread after_error_thread(
+      [&]() { after_error_status = fixture.client.SubmitPunch(request, &after_error_reply, 2000); });
+  const std::string after_error_line = ReadLineFromPeer(fixture.peer);
+  CHECK(after_error_line.find("\"seq\":5") != std::string::npos);
+  SignalingError late_error{};
+  late_error.code = "RATE_LIMITED";
+  late_error.message = "late error from timed out request";
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingError, 4,
+                                               nycdesk::protocol::EncodeSignalingError(late_error))));
+  SignalingPunchReply after_error{};
+  after_error.session_id = "after-error";
+  after_error.matched = true;
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingPunchReply, 5,
+                                               nycdesk::protocol::EncodeSignalingPunchReply(after_error))));
+  after_error_thread.join();
+  CHECK_EQ(after_error_status, Status::Ok);
+  CHECK_EQ(after_error_reply.session_id, std::string("after-error"));
 }
