@@ -208,8 +208,9 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 | 回滚 | 用旧版本 zip 覆盖回去 → `VERSION` 回到旧版本 → 关键文件齐全且 SHA-256 一致 |
 | 卸载 | 删除安装目录 → 目录不存在 |
 
-四项由 `packaging/windows/verify-portable-lifecycle.ps1` 串行执行并写
-`packaging/evidence/portable-lifecycle/portable-lifecycle.json`。
+四项由 `packaging/windows/verify-portable-lifecycle.ps1` 串行执行；2026-11-25 的入库证据见
+`packaging/evidence/20261125/portable-lifecycle.json`（脚本每次运行把最新结果写到
+packaging/evidence/portable-lifecycle/portable-lifecycle.json，属运行产物，未入库）。
 
 ### MSIX
 
