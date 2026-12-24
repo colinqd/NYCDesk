@@ -36,6 +36,8 @@ $clientExe = Join-Path $repoRoot 'build\win_media\nycdesk_client.exe'
 if ($Tag -eq '') { $Tag = Get-Date -Format 'yyyyMMdd-HHmmss' }
 $evidenceDir = Join-Path $repoRoot ("reports\evidence\p1-longrun\" + $Tag)
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
+. (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $evidenceDir
 $clientOutPath = Join-Path $evidenceDir 'client.out'
 $hostOutPath = Join-Path $evidenceDir 'host.out'
 $samplesPath = Join-Path $evidenceDir 'samples.csv'
@@ -151,8 +153,13 @@ $receiveSeconds = $Minutes * 60
 Write-Host ("== E6 long-run tag={0} minutes={1} capture=real-desktop" -f $Tag, $Minutes)
 
 # ---- 1. Host (unlimited frames) ----
+# --capture gdi：WGC 是事件驱动（桌面不变就不出帧），静态桌面下 30 分钟只出 ~2800 帧（1.5 fps），
+# 长稳要测的是持续 30 fps 的视频链路，所以显式走轮询的 GDI 兜底路径（与 2026-11-25 旧证据
+# capture_level=gdi 同一条路）。不传 --capture 时 WGC 正常但桌面静止，帧数门必红。
 $hostArgs = @('--listen', '127.0.0.1:0', '--print-port', '--video',
-              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0', '--allow-unauthenticated')
+              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0', '--no-static-skip',
+              '--capture', 'gdi',
+              '--allow-unauthenticated') + $isoArgs
 $hostChild = Start-Child -Exe $hostExe -Arguments $hostArgs -WorkDir $repoRoot
 $hostProcess = $hostChild.Process
 

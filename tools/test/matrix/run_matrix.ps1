@@ -40,6 +40,11 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $repoRoot ("reports\evidence\w5-1\20261125\" + $Direction)
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $OutDir
+# 只核对本脚本启动的进程是否残留：用户机器上正常跑着生产宿主（nycdesk_host.exe），
+# 按镜像名清点会把那个实例算成残留，clean_exit 永远红。
+$preExisting = @(Get-Process -Name 'nycdesk_host', 'nycdesk_client', 'nycdesk_peer' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 
 $binDir = Join-Path $repoRoot 'build\win_media'
 $peerExe = Join-Path $binDir 'nycdesk_peer.exe'
@@ -162,13 +167,18 @@ function Stop-Quiet($Process) {
 }
 
 function Wait-PortLine($Process, [int]$TimeoutMs) {
+    # 启动横幅在 port= 之前还有 host_instance 等行：逐行读到 port= 为止。
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
     $task = $Process.StandardOutput.ReadLineAsync()
-    if (-not $task.Wait($TimeoutMs)) { return $null }
-    $line = $task.Result
-    if ($null -eq $line) { return $null }
-    $match = [regex]::Match($line, '^port=(\d+)')
-    if (-not $match.Success) { return $null }
-    return [int]$match.Groups[1].Value
+    while ((Get-Date) -lt $deadline) {
+        if (-not $task.Wait(100)) { continue }
+        $line = $task.Result
+        if ($null -eq $line) { return $null }
+        $match = [regex]::Match($line, '^port=(\d+)')
+        if ($match.Success) { return [int]$match.Groups[1].Value }
+        $task = $Process.StandardOutput.ReadLineAsync()
+    }
+    return $null
 }
 
 # 激励图：让重连段不依赖真实桌面捕获（与 smoke-video-e2e 共用同一张）。
@@ -188,7 +198,7 @@ if (-not (Test-Path -LiteralPath $bmpPath)) {
 # 所以这条重连矩阵显式声明明文（--insecure-plaintext），TLS 路径由 smoke-* 与 session_tls 用例覆盖。
 $hostArgs = @('--listen', "127.0.0.1:$Port", '--print-port', '--video',
               '--fps', '30', '--bitrate', '8000', '--frames', '0', '--stimulus-bmp', $bmpPath,
-              '--insecure-plaintext', '--allow-unauthenticated')
+              '--no-static-skip', '--insecure-plaintext', '--allow-unauthenticated') + $isoArgs
 $clientArgs = @('--host', '127.0.0.1', '--port', "$Port", '--insecure-plaintext',
                 '--frames', "$ReconnectFrames", '--timeout-ms', "$ReconnectBudgetMs")
 
@@ -217,18 +227,18 @@ try {
         if ($null -eq $hostBPort) {
             Add-Stage 'reconnect' 'FAIL' 'host B 未在 15s 内重新绑定端口'
         } else {
+            # 必须异步抽干 host B 的 stdout：不抽的话管道缓冲（约 4KB）几秒就满，
+            # 宿主阻塞在 printf 上，画面随之停发 —— 看起来像「重连后收不到帧」。
+            $hostBOutTask = $hostB.StandardOutput.ReadToEndAsync()
+            $hostBErrTask = $hostB.StandardError.ReadToEndAsync()
             $exited = $client.WaitForExit($ReconnectBudgetMs + 15000)
             if (-not $exited) { Stop-Quiet $client }
             $clientOut = $clientOutTask.Result
             $clientErr = $clientErrTask.Result
             Write-Evidence 'stage3-reconnect-client.out' ($clientOut + "`n---- stderr ----`n" + $clientErr)
             Write-Evidence 'stage3-reconnect-hostA.out' $hostAOutTask.Result
-            if ($hostB.WaitForExit(20000)) {
-                Write-Evidence 'stage3-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
-            } else {
-                Stop-Quiet $hostB
-                Write-Evidence 'stage3-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
-            }
+            if (-not $hostB.WaitForExit(20000)) { Stop-Quiet $hostB }
+            Write-Evidence 'stage3-reconnect-hostB.out' ($hostBOutTask.Result + "`n---- stderr ----`n" + $hostBErrTask.Result)
 
             $clientRc = -1
             if ($client.HasExited) { $clientRc = $client.ExitCode }
@@ -260,7 +270,7 @@ finally {
 }
 
 # -- 4. 正常结束 ---------------------------------------------------------------
-$leftover = @(Get-Process -Name 'nycdesk_host', 'nycdesk_client', 'nycdesk_peer' -ErrorAction SilentlyContinue)
+$leftover = @(Get-Process -Name 'nycdesk_host', 'nycdesk_client', 'nycdesk_peer' -ErrorAction SilentlyContinue | Where-Object { $preExisting -notcontains $_.Id })
 if ($leftover.Count -eq 0) {
     Add-Stage 'clean_exit' 'PASS' '无残留 nycdesk_* 进程'
 } else {

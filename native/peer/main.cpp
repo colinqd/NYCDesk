@@ -69,6 +69,10 @@ nycdesk::session::ClientConfig MakeClientConfig(const PeerOptions& options) {
   config.endpoint.port = options.port;
   config.count = kPeerMessageCount;
   config.timeout_ms = kPeerTimeoutMs;
+  // 宿主侧（MakeHostConfig）没有 tls_identity，会话通道是明文；客户端默认开 TLS，
+  // 不关掉就会在拨号前被 SessionTlsConfigError 拒绝（既没 pin 也没配对码）。
+  // peer 验的是编解码闭环，TLS/pin 由 smoke-* 与 session_tls 用例覆盖。
+  config.tls.enabled = false;
   return config;
 }
 

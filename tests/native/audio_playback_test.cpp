@@ -358,6 +358,20 @@ TEST(audio_client_missing_asc_is_reported_not_silent) {
   CHECK(!client.last_error_message().empty());
 }
 
+// 本端播放错误只属于"上一次起播"：对端回了 Stopped 之后必须清掉，否则 audio_stop 后
+// client_runner 的 `if (!last_error_code().empty())` 会把 Stopped 永远盖成 Error。
+TEST(audio_client_stopped_clears_previous_playback_error) {
+  FakePlayback backend;
+  backend.outcome = AudioPlaybackOutcome::Failed;
+  backend.start_detail = "unsupported audio format";
+  AudioClient client(&backend);
+  client.OnState(MakeState(AudioStreamState::Streaming, true));
+  CHECK_EQ(client.last_error_code(), std::string("INTERNAL"));
+  client.OnState(MakeState(AudioStreamState::Stopped, false));
+  CHECK(client.last_error_code().empty());
+  CHECK(!client.playing());
+}
+
 TEST(audio_client_without_backend_is_capability_unsupported) {
   AudioClient client(nullptr);
   client.OnState(MakeState(AudioStreamState::Streaming, true));

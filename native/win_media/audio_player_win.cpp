@@ -156,7 +156,6 @@ class WasapiAacPlayer final : public AudioPlaybackBackend {
   ComPtr<IMFSample> output_sample_;
   ComPtr<IMFMediaBuffer> output_buffer_;
   DWORD output_capacity_{0};
-  bool output_ready_{false};
   bool stream_started_{false};
   std::uint32_t out_rate_{0};
   std::uint16_t out_channels_{0};
@@ -317,9 +316,8 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
     return fail(AudioPlaybackOutcome::Failed, "audio endpoint enumerator unavailable");
   }
-  HRESULT hr = S_OK;
   ComPtr<IMMDevice> device;
-  hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
+  HRESULT hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
   if (FAILED(hr) || device == nullptr) {
     // 这台机器没有可用的默认播放设备（无声卡 / 全被禁用）。
     return fail(AudioPlaybackOutcome::NoDevice, "no default playback device");
@@ -588,6 +586,7 @@ void WasapiAacPlayer::Stop() {
     (void)audio_client_->Stop();
   }
   CloseAll();
+  PrintAudioPlaybackStats(Stats());
   jitter_.Reset();
   ReleaseMfOnce();
 }

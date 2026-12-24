@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,25 @@ struct AudioPlaybackStats {
   std::uint64_t overflow_dropped{0};
   std::uint64_t decode_errors{0};
 };
+
+// 收工时的一行账（与 camera_rx / audio_state 同一条可观测纪律）：没提交过帧就不打，
+// 免得每次关开关都刷一行全零。格式只此一份，平台层只调这一句。
+inline void PrintAudioPlaybackStats(const AudioPlaybackStats& stats) {
+  if (stats.submitted_frames == 0) {
+    return;
+  }
+  std::printf(
+      "audio_playout stats submitted=%llu decoded=%llu played=%llu decode_errors=%llu "
+      "jitter_ms=%u late_dropped=%llu overflow_dropped=%llu\n",
+      static_cast<unsigned long long>(stats.submitted_frames),
+      static_cast<unsigned long long>(stats.decoded_frames),
+      static_cast<unsigned long long>(stats.played_frames),
+      static_cast<unsigned long long>(stats.decode_errors),
+      static_cast<unsigned>(stats.jitter_ms),
+      static_cast<unsigned long long>(stats.late_dropped),
+      static_cast<unsigned long long>(stats.overflow_dropped));
+  std::fflush(stdout);
+}
 
 class AudioPlaybackBackend {
  public:
