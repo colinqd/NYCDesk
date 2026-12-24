@@ -12,7 +12,7 @@
 | F-06 | P2 | 已修（a3e6c25ce） | `AndroidClipboardBackend.kt:62-66` `close()` 摘监听器、`write()` 同步推进序号并吞自写回调；`ClipboardChannel.kt:244-263` `suppressNextChange`；`MainActivityClipboardFiles.kt:127-141` `detachClipboard()` 停并 join poller、`close()` 通道；`MainActivitySession.kt:837` / `MainActivity.kt:1703` 收尾与销毁调用。用例 `ClipboardChannelTest.kt:167,196,210`。 |
 | F-07 | P2 | 已修（a3e6c25ce） | `MainActivityClipboardFiles.kt:220-320` `beginFileChannel()` 递增代次并 close 旧 transport、`onClosed` 只在仍是当前通道时回退；`SwitchingFileTransport.kt:38-42` 按 transport 身份回退；`closeSessionResources()` 调 `closeFileChannel()`。用例 `SwitchingFileTransportTest.kt:79`。 |
 | F-08 | P2 | 已修（a3e6c25ce） | `ClipboardChannel.kt:331-372` 接收侧校验 `total`/累计/块越界/中途变 total/未收齐，超限回 `CLIPBOARD_TOO_LARGE` 并 reset；FILES 条数上限。用例 `ClipboardChannelTest.kt:238-326`。 |
-| F-09 | P2 | **未修→本次修** | `HostSession.kt:129-135,190-235` accept 线程不再同步 `serve()`：accept 后交给带并发上限（8）的 worker 做 TLS+SRP 握手；认证通过后才 CAS 占单会话槽（`:254-257`，占不到回 `SESSION_BUSY`）；`stop()` 关闭全部在途握手 socket（`:194`）；`HostTls.kt:49-51` backlog 1→8。用例 `HostSessionTest.kt:106`（慢握手 + 第二主控端）、`:131`（已有会话第二条被拒）。 |
+| F-09 | P2 | **未修→本次修** | `HostSession.kt:129-135,190-235` accept 线程不再同步 `serve()`：accept 后交给带并发上限（8）的 worker 做 TLS+SRP 握手；认证通过后才 CAS 占单会话槽（`:254-257`，占不到回 `SESSION_BUSY`）；`stop()` 关闭全部在途握手 socket（`:194`）；收尾抽成 `cleanupSession()`（`:316-331`，会话槽释放放 finally）；`HostTls.kt:49-51` backlog 1→8。用例 `HostSessionTest.kt:106`（慢握手 + 第二主控端）、`:128`（已有会话第二条被拒）。 |
 | F-10 | P2 | 已修（a3e6c25ce 等） | 四项缺口均已补：`ClipboardChannelTest.kt:167` 异步序号假后端（`FakeClipboardBackend.kt:37-53`）；`ServerControllerTest.kt:203,230,255` stop-during-start；`FileChannelTransportTest.kt:319,363` soTimeout/close 打断握手 + `:439` 空 pin 禁文件通道；`ConnectIntentPrefillTest.kt` 覆盖 ConnectFormController 的 debug/release 策略。 |
 | F-11 | P3 | 已不存在（75b0dbde2） | `files/FmActions.kt`、`files/FmPageController.kt` 已删；`rg "FmActions\|FmPageController" apps/android/app/src` 只剩 `view/FmActions.kt` 与注释。 |
 | F-12 | P3 | **未修→本次修** | `MainActivity.kt:426-428` `fileIo` 改为命名守护线程工厂 `nycdesk-file-io`；`MainActivity.kt:1727` `onDestroy` 增加 `fileIo.shutdownNow()`。用例 `MainActivityExecutorsTest.kt:16`（源码扫描，先红后绿）。 |
@@ -38,7 +38,7 @@
 | 项 | 结果 |
 |---|---|
 | `./gradlew :app:testDebugUnitTest --rerun-tasks` | BUILD SUCCESSFUL；**1767 tests / 0 failures / 0 errors / 3 skipped**（基线 1760） |
-| `python tools/ci/runall.py --gate-lines` | **GATES 12/12 PASS**；dup `29619/2002834` ratio `0.014789` cap `30043` **headroom 424** `input_digest=364d3ffe3675`；boundary violations=0（android 18270/18400，余量 130；win_media 16588/16600；linux_media 7975/15100）；docs_drift 0/39 |
+| `python tools/ci/runall.py --gate-lines` | **GATES 12/12 PASS**；dup `29619/2002836` ratio `0.014789` cap `30043` **headroom 424** `input_digest=aac379daf436`；boundary violations=0（android 18270/18400，余量 130；win_media 16588/16600；linux_media 7975/15100）；docs_drift 0/39 |
 | `python tools/ci/runall.py --selftest` | **82/82 DETECTED -> OK** |
 | `python protocol/codegen/gen.py --check` | **94 file(s) up to date**（schema_rev=35, messages=82, errors=53） |
 | `python tools/ci/docs_drift.py` | **0 drift(s) in 0 file(s), 39 file(s) checked** |
@@ -54,10 +54,19 @@
 - 无 native 改动，未跑 native 构建/ctest。
 - 按 Captain 12-24 指示：本 PR 不自行合并，等 Captain 建整合分支跑一次全量 CI 再合 main。
 
+### 人审（Capy 自动评审额度用尽，按 `skills/review-pr`）
+
+- 读了：`HostSession.kt` / `HostTls.kt` / `SessionClient.kt` / `MainActivity.kt` / `MainActivityClipboardFiles.kt` / `MainActivityDock.kt` / `SessionInfoText.kt` / `RemoteControlAck.kt` 全文与 diff，以及新增/修改的 4 个测试文件。
+- 发现并已修（`14f4dd87`）：
+  1. `HostSession` 收尾里 `sessionSlot.set(false)` 不在 finally —— 收尾任一步（`writer.join` / `input.releaseAll`）抛异常会让会话槽永远占用，之后所有主控端收到 `SESSION_BUSY`。已抽 `cleanupSession()` 并把释放放 finally。
+  2. `HostSessionTest` 的 `elapsed < 2500ms` 断言依赖机器快慢；`outcome is Ok` 已足够证明慢握手不阻塞（旧代码在 `connect()` 就超时）。已删该断言。
+- 其余检查项（身份护栏、异常分类、协议兼容、资源成对、门禁/基线未放宽、文档与代码一致）无 finding。
+- 未覆盖：真机行为、`MainActivity` 其余 1.7k 行、媒体编解码层（不在本次改动范围）。
+
 ## PR
 
 - **colinqd/NYCDesk#182** `https://github.com/colinqd/NYCDesk/pull/182`（base `main`，head `fix/NYCD-384-android-p2p3`）
-  - 代码提交 `8ff18a01`；本报告随后提交。
+  - 代码提交 `8ff18a01` + 人审修补 `14f4dd87`；本报告随后提交。
   - Capy 自动评审额度用尽，按 `skills/review-pr` 做人审并回帖。
 
 ## Needs
