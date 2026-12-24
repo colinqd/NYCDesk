@@ -692,10 +692,25 @@ TEST(file_channel_bridge_concurrent_offers_and_accept) {
   nycdesk::transport::Endpoint endpoint{};
   std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
   endpoint.port = server.port();
-  nycdesk::transport::SessionTlsConfig tls;
-  tls.enabled = false;
+  // 本用例验的是桥的并发状态机，不是工厂的 pin 判据；明文回环服务器没有 TLS 身份，
+  // 所以这里直接给一份明文配置（生产工厂对空 pin 一律拒绝，见 file_channel_factory_requires_pinned_tls）。
   bridge.set_file_channel_factory(
-      nycdesk::session::MakeFileChannelFactory(endpoint, tls));
+      [endpoint](const nycdesk::protocol::FileChannel& announce,
+                 nycdesk::session::FileChannelClientConfig* out) {
+        if (out == nullptr || !announce.available || announce.port == 0 || announce.token.empty()) {
+          return false;
+        }
+        out->host = endpoint.host;
+        out->port = announce.port;
+        out->tls.enabled = false;
+        out->token = announce.token;
+        out->policy.enabled = false;
+        out->max_tasks = announce.max_tasks == 0 ? nycdesk::session::kFileChannelMaxTasks
+                                                 : announce.max_tasks;
+        out->max_bytes = announce.max_bytes == 0 ? nycdesk::session::kFileMaxBytes
+                                                 : announce.max_bytes;
+        return true;
+      });
   bridge.Attach(session, channel, clock);
   nycdesk::protocol::FileChannel announce{};
   announce.available = true;
@@ -751,4 +766,41 @@ TEST(file_channel_bridge_concurrent_offers_and_accept) {
   bridge.Shutdown("test done");
   server.EndSession();
   server.Close();
+}
+
+// 空 pin 会话不得拨独立文件通道（NYCD-359 F-03 的 native 对称收口）。
+TEST(file_channel_factory_requires_pinned_tls) {
+  nycdesk::transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = 7813;
+  nycdesk::protocol::FileChannel announce{};
+  announce.available = true;
+  announce.port = 7813;
+  announce.token = std::string(64, 'a');
+  announce.max_tasks = 4;
+  announce.max_bytes = nycdesk::session::kFileMaxBytes;
+
+  nycdesk::transport::SessionTlsConfig unpinned;
+  unpinned.enabled = true;
+  unpinned.srp_authenticates = true;  // 会话由 SRP 认身份，但文件通道没有 SRP
+  nycdesk::session::FileChannelClientConfig config;
+  CHECK(!nycdesk::session::MakeFileChannelFactory(endpoint, unpinned)(announce, &config));
+
+  nycdesk::transport::SessionTlsConfig plaintext;
+  plaintext.enabled = false;
+  CHECK(!nycdesk::session::MakeFileChannelFactory(endpoint, plaintext)(announce, &config));
+
+  nycdesk::transport::SessionTlsConfig pinned;
+  pinned.enabled = true;
+  pinned.peer_spki_pin_sha256_hex = std::string(64, 'b');
+  CHECK(nycdesk::session::MakeFileChannelFactory(endpoint, pinned)(announce, &config));
+  CHECK(config.tls.peer_spki_pin_sha256_hex == pinned.peer_spki_pin_sha256_hex);
+  CHECK(!config.tls.srp_authenticates);
+  CHECK_EQ(config.port, 7813);
+
+  // 直接构造的配置也过不了 Start 的守卫（TLS 开启 + 空 pin）。
+  nycdesk::session::FileChannelClient client;
+  nycdesk::session::FileChannelClientConfig bad = config;
+  bad.tls.peer_spki_pin_sha256_hex.clear();
+  CHECK(client.Start(bad) == Status::InvalidArgument);
 }

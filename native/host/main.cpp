@@ -28,6 +28,7 @@
 
 #include "lan_address.hpp"
 #include "desktop_watch.hpp"
+#include "capabilities.hpp"
 #include "port_map.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
@@ -1991,8 +1992,12 @@ int RunMain(int argc, char** argv) {
     if (has_wan_candidate) {
       request.candidates.push_back(wan_candidate);
     }
-    request.capabilities = allow_camera ? std::vector<std::string>{"input", "video", "camera"}
-                                        : std::vector<std::string>{"input", "video"};
+    // 能力声明必须与本次实际授权一致：没给 --allow-input 就不宣称 input，开了
+    // audio/file/clipboard 就如实宣称（NYCD-351 N-11）。
+    const bool input_authorized = allow_input && !no_input && !config.echo_only;
+    request.capabilities = nycdesk::host::HostCapabilities(
+        input_authorized, allow_camera, allow_audio, allow_file_transfer,
+        allow_clipboard && config.clipboard_backend != nullptr);
     request.profile = "office";
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。

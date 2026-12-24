@@ -30,6 +30,7 @@
 
 #include "tls_schannel_server.hpp"
 
+#include "key_container.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/transport/stored_identity_file.hpp"
 #include "tls_schannel_server_core.hpp"
@@ -178,11 +179,13 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
 
 SchannelServerIdentity::~SchannelServerIdentity() {
   // 证书上下文归这里。PFX 导入会落一份持久密钥容器（Schannel 拒绝临时键，见文件头）；
-  // 容器属于部署方/系统，这里只释放证书上下文，不删容器。
+  // 容器是这次导入生成的，析构时按名删掉，避免每启动一次就在用户 KSP 里多一个（N-09）。
   if (pfx_cert_ != nullptr) {
     (void)::CertFreeCertificateContext(pfx_cert_);
     pfx_cert_ = nullptr;
   }
+  (void)platform::DeleteKeyContainer(pfx_container_);
+  pfx_container_.clear();
 }
 
 namespace {
@@ -219,6 +222,7 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
       }
       return Status::InvalidArgument;
     }
+    pfx_container_ = container;
     return ComputePin();
   }
   if (!options.stored_identity_path.empty()) {
@@ -250,6 +254,7 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options,
       }
       return Status::InvalidArgument;
     }
+    pfx_container_ = container;
     if (info != nullptr) {
       info->created_first_time = created;
       info->identity_file = pfx_path;
@@ -274,6 +279,10 @@ PCCERT_CONTEXT SchannelServerIdentity::ReimportCertificate() {
   if (pfx_cert_ != nullptr) {
     (void)::CertFreeCertificateContext(pfx_cert_);
   }
+  if (!pfx_container_.empty() && pfx_container_ != container) {
+    (void)platform::DeleteKeyContainer(pfx_container_);
+  }
+  pfx_container_ = container;
   pfx_cert_ = fresh;
   return pfx_cert_;
 }

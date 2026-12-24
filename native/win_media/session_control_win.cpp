@@ -12,6 +12,7 @@
 
 #include "session_control_win.hpp"
 
+#include "nycdesk/common/attempt_thread.hpp"
 #include "nycdesk/unlock/auto_unlock.hpp"
 #include "nycdesk/unlock/auto_unlock_win.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
@@ -60,8 +61,7 @@ struct OverlayWindow {
   std::atomic<HWND> hwnd{nullptr};
   std::atomic<DWORD> last_error{0};
   std::atomic<bool> capture_excluded{false};
-  HANDLE ready{nullptr};  // 线程建窗口完成后置位（自动复位事件）
-  std::thread thread;
+  std::shared_ptr<AttemptThread> attempt;
 };
 
 // 刻意**不回收**：这个对象里有一个 std::thread，如果它作为全局对象在进程收尾时被析构，
@@ -143,13 +143,19 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         InvalidateRect(hwnd, nullptr, TRUE);
       }
       return 0;
+    case WM_CLOSE:
+      ::DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      ::PostQuitMessage(0);
+      return 0;
     default:
       break;
   }
   return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-void RunOverlayThread() {
+void RunOverlayThread(std::shared_ptr<AttemptThread> attempt) {
   // 线程级 DPI 感知：不设的话，125%/150% 缩放的机器上 GetSystemMetrics 给的是逻辑像素，
   // 窗口只能盖住屏幕的一部分（右下角会漏出真实画面）。
   (void)SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -173,18 +179,41 @@ void RunOverlayThread() {
       kOverlayTitle, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
   if (hwnd == nullptr) {
     g_overlay.last_error.store(GetLastError());
-    SetEvent(g_overlay.ready);
+    attempt->MarkReady();
+    return;
+  }
+  if (attempt->stop_requested()) {
+    ::DestroyWindow(hwnd);
+    attempt->MarkReady();
     return;
   }
   g_overlay.hwnd.store(hwnd);
-  SetEvent(g_overlay.ready);
+  attempt->MarkReady();
 
   MSG message{};
   while (GetMessageW(&message, nullptr, 0, 0) > 0) {
     TranslateMessage(&message);
     DispatchMessageW(&message);
   }
+  if (IsWindow(hwnd) != FALSE) {
+    ::DestroyWindow(hwnd);
+  }
   g_overlay.hwnd.store(nullptr);
+}
+
+// 收掉当前遮罩线程（失败重试 / 线程已退出但未 join 时）。带超时兜底：线程卡在
+// CreateWindowExW 里时不能把会话线程一起挂死；g_overlay 是进程级泄漏对象，detach 安全，
+// attempt 的 stop 标志保证旧线程回来也不会再发布 hwnd。
+void StopOverlayThread() {
+  if (g_overlay.attempt) {
+    const HWND hwnd = g_overlay.hwnd.load();
+    g_overlay.attempt->Stop([hwnd] {
+      if (hwnd != nullptr) {
+        ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      }
+    }, 1000);
+  }
+  g_overlay.attempt.reset();
 }
 
 // 启动遮罩线程并等它建好窗口（或失败）。返回 false 时 last_error 有原因。
@@ -192,25 +221,23 @@ bool EnsureOverlayWindow() {
   if (g_overlay.hwnd.load() != nullptr) {
     return true;
   }
-  if (g_overlay.thread.joinable()) {
-    // 线程还在但窗口没了：不重开第二条线程（那会留下两条消息循环抢同一个类）。
+  if (g_overlay.attempt) StopOverlayThread();
+  g_overlay.last_error.store(0);
+  auto attempt = std::make_shared<AttemptThread>();
+  g_overlay.attempt = attempt;
+  if (!attempt->Start([attempt](AttemptThread&) { RunOverlayThread(attempt); })) {
+    g_overlay.attempt.reset();
+    g_overlay.last_error.store(ERROR_NOT_ENOUGH_MEMORY);
     return false;
   }
-  if (g_overlay.ready == nullptr) {
-    g_overlay.ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (g_overlay.ready == nullptr) {
-      g_overlay.last_error.store(GetLastError());
-      return false;
-    }
-  }
-  g_overlay.thread = std::thread(RunOverlayThread);
   // 5s 上限：建窗口是本地调用，正常在毫秒级返回。等不到就按失败处理，免得一个坏掉的
   // 桌面把会话线程挂死——那看起来会像「点了隐私屏，整个远程卡住」。
-  const DWORD waited = WaitForSingleObject(g_overlay.ready, 5000);
-  if (waited != WAIT_OBJECT_0 || g_overlay.hwnd.load() == nullptr) {
+  const bool ready = attempt->WaitReady(5000);
+  if (!ready || g_overlay.hwnd.load() == nullptr) {
     if (g_overlay.last_error.load() == 0) {
-      g_overlay.last_error.store(static_cast<DWORD>(waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_NOT_READY));
+      g_overlay.last_error.store(ready ? ERROR_NOT_READY : ERROR_TIMEOUT);
     }
+    StopOverlayThread();
     return false;
   }
   return true;

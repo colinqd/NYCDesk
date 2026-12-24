@@ -138,7 +138,10 @@ struct PcpMapReply {
   std::string external_ipv4;
 };
 
-bool DecodePcpMapResponse(const std::uint8_t* data, std::size_t size, PcpMapReply* reply);
+// 只接受属于本次请求的应答：version/opcode 之外还核 12 字节 nonce 与 internal_port
+// （NYCD-351 N-10：端口复用窗口内旧响应/同机 UDP 包不能被当成本次 PCP 应答）。
+bool DecodePcpMapResponse(const std::uint8_t* data, std::size_t size, const PcpMapRequest& request,
+                          PcpMapReply* reply);
 
 // NAT-PMP（RFC 6886）：请求 12 字节，响应 16 字节。
 std::vector<std::uint8_t> EncodeNatPmpMapRequest(std::uint16_t internal_port,

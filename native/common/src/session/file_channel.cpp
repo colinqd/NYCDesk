@@ -1324,6 +1324,10 @@ Status FileChannelClient::Start(const FileChannelClientConfig& config) {
   if (running_.load()) {
     return Status::InvalidArgument;
   }
+  // 文件通道协议没有 SRP：TLS 开启时必须钉宿主身份，空 pin 的 TLS 等于接受任意证书。
+  if (config.tls.enabled && config.tls.peer_spki_pin_sha256_hex.empty()) {
+    return Status::InvalidArgument;
+  }
   config_ = config;
   failed_.store(false);
   connected_.store(false);

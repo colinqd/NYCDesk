@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a60ad35a9bde1f92",
-          "value": 30022,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "16368b02d04b760a",
+          "value": 30138,
+          "why": "NYCD-379: 恢复 local_input generation 守卫后刷新 dup 棘轮基线（dup 29799 / cap 30138 / headroom 339），未改阈值或规则"
         },
         "abs_headroom": {
-          "digest": "d26eae87829adde5",
-          "value": 403,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "fc95ce176603e9e1",
+          "value": 339,
+          "why": "NYCD-379: 恢复 local_input generation 守卫后刷新 dup 棘轮基线（dup 29799 / cap 30138 / headroom 339），未改阈值或规则"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26d0b5a182fc2e9f",
-          "value": 29619,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "1e32d86197ba4179",
+          "value": 29799,
+          "why": "NYCD-379: 新增 N-05/N-06/N-08/N-09/N-10/N-11/N-14/N-18 测试与夹具后刷新 dup 棘轮基线（dup 29799 / cap 30137 / headroom 338），未改任何阈值或规则"
         },
         "files": {
-          "digest": "a478642504ac5d83",
-          "value": 1424,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "digest": "38c02f46b5785559",
+          "value": 1433,
+          "why": "NYCD-379: 新增 N-05/N-06/N-08/N-09/N-10/N-11/N-14/N-18 测试与夹具后刷新 dup 棘轮基线（dup 29799 / cap 30137 / headroom 338），未改任何阈值或规则"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0eacebbd6756a1b2",
-          "value": "ab05c3045623e793db7ec482f7b475d6daf3aba6f5d6c56a1392e0ae405d801e",
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "9adbd56fa1ad7d54",
+          "value": "d99841dbdf4fcb72da213bd954c5de3d5909d694ea5548017776c17803648160",
+          "why": "NYCD-379: 恢复 local_input generation 守卫后刷新 dup 棘轮基线（dup 29799 / cap 30138 / headroom 339），未改阈值或规则"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4c45da18115a405d",
-          "value": 2001452,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "5f25737965012a47",
+          "value": 2009182,
+          "why": "NYCD-379: 恢复 local_input generation 守卫后刷新 dup 棘轮基线（dup 29799 / cap 30138 / headroom 339），未改阈值或规则"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
