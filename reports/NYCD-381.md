@@ -36,6 +36,7 @@ S-02…S-12 已由 #157（schema_rev 35）与 #165（批次4）修掉，代码�
 
 - **S-13**
   - `protocol/codegen/model.py:458`：`required_fields()` 纳入 `struct`（`allow_empty` 仍只用于 list）。
+  - `protocol/codegen/model.py:823-840`：新增 `_check_required_struct`——required 结构体必须至少有一个 required 字段，否则 Go/Dart 无法区分缺键与零值（防止未来新增结构体让 required 退化成装饰）。
   - `protocol/codegen/emit_go.py:467-512`：`_validate_body` 对 required 结构体调用 `m.X.Validate()`；新增 `_struct_validate_lines` 为每个公共结构体生成 `Validate()`（`DeviceInfo` 校验 `device_id` 非空）。
   - `protocol/codegen/emit_dart.py:223-229`：required 结构体调用 `x.validate()`。
   - `protocol/codegen/emit_cpp.py:630`：`non_empty` 过滤 `struct`（C++ 解码器已查键存在并解出结构体）。

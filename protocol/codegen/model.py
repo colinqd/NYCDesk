@@ -820,6 +820,27 @@ def _check_allow_empty(field: Field, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: allow_empty 只能用于 required 字段（可选字段本来就允许空表）")
 
 
+def _check_required_struct(field: Field, schema: Schema, where: str, problems: list[str]) -> None:
+    """required 结构体字段的「非空」判据落在结构体自己的必填字段上（Go/Dart 值类型无法区分缺键与零值）。
+
+    因此被引用的结构体必须至少有一个 required 字段，否则零值结构体也能通过 Validate()，
+    required 就退化成装饰（S-13）。
+    """
+    if not field.required:
+        return
+    try:
+        kind, arg = parse_type(field.type)
+    except SchemaError:
+        return
+    if kind != "struct":
+        return
+    struct = schema.structs.get(arg)
+    if struct is None:
+        return
+    if not any(item.required for item in struct.fields):
+        problems.append(f"{where}: required 结构体 {arg} 没有任何 required 字段，Go/Dart 无法区分缺键与零值")
+
+
 def validate(schema: Schema) -> list[str]:
     """返回全部 schema 问题（空列表 = 通过）。"""
     problems: list[str] = []
@@ -890,6 +911,7 @@ def validate(schema: Schema) -> list[str]:
             names.add(field.name)
             _check_type(field.type, schema, f"struct.{name}.{field.name}", problems)
             _check_allow_empty(field, f"struct.{name}.{field.name}", problems)
+            _check_required_struct(field, schema, f"struct.{name}.{field.name}", problems)
 
     # messages
     ids: dict[int, str] = {}
@@ -914,6 +936,7 @@ def validate(schema: Schema) -> list[str]:
                 problems.append(f"{label}.fields.{field.name}: 非媒体消息不得带 offset")
             _check_type(field.type, schema, f"{label}.fields.{field.name}", problems)
             _check_allow_empty(field, f"{label}.fields.{field.name}", problems)
+            _check_required_struct(field, schema, f"{label}.fields.{field.name}", problems)
         if message.ns == "session":
             session_ids.append(message.id)
         elif message.ns == "signaling":

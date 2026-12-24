@@ -88,3 +88,4 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - required 结构体字段（如 `signaling.lookup_reply.device`）：C++ 解码器要求键存在并解出结构体；
   Go/Dart 的 `Validate()` 调用结构体自己的 `Validate()`（缺键回落成零值结构体即失败），
   判据同样来自 `model.required_fields()`；`contract_check.py` 的 `required_struct_fields` 逐语言断言。
+  `model.validate()` 要求被引用的结构体至少有一个 required 字段，否则零值结构体也能通过校验。
