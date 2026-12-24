@@ -20,6 +20,7 @@ MSVC 清单是既有决定，清单里的注释写了原因。
 from __future__ import annotations
 
 import re
+import tempfile
 from pathlib import Path
 
 import gatelib
@@ -43,7 +44,10 @@ def _common_sources(cmake_text: str) -> set[str]:
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
-        for match in _SOURCE_RE.finditer(stripped):
+        # 行尾注释里也可能提到别的 .cpp（例如「之前漏编 display_map.cpp」），
+        # 不剥掉就会把注释里的文件名当成必需源文件，报不存在的 missing。
+        code = stripped.split("#", 1)[0]
+        for match in _SOURCE_RE.finditer(code):
             paths.add(match.group(1))
     return paths
 
@@ -88,10 +92,38 @@ def scan(root: Path) -> dict:
     }
 
 
+def selftest(as_json: bool) -> int:
+    """行尾注释里提到的 .cpp 不许被当成必需源文件。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / COMMON_CMAKE).parent.mkdir(parents=True, exist_ok=True)
+        (root / WIN_CMAKE).parent.mkdir(parents=True, exist_ok=True)
+        (root / COMMON_CMAKE).write_text(
+            "add_library(nycdesk_common STATIC\n"
+            "  src/a.cpp # 说明：src/b.cpp 只是注释\n"
+            ")\n",
+            encoding="utf-8",
+        )
+        (root / WIN_CMAKE).write_text(
+            "add_library(nycdesk_common STATIC\n"
+            "  src/a.cpp\n"
+            ")\n",
+            encoding="utf-8",
+        )
+        report = scan(root)
+        ok = report["missing"] == [] and report["common"] == 1
+        detail = f"common={report['common']} missing={report['missing']}"
+    detected = [{"fixture": "common_sync_inline_comment", "detail": detail}] if ok else []
+    notes = [] if ok else [detail]
+    return gatelib.emit_selftest("common_sync", detected, 1, as_json, notes)
+
+
 def main(argv: list[str]) -> int:
     args = gatelib.build_parser(
         "common_source_sync.py", "common 源清单对账（新增 common 源必须在 win_media 表态）"
     ).parse_args(argv)
+    if args.selftest:
+        return selftest(args.json)
     root = Path(args.root).resolve()
     report = scan(root)
 

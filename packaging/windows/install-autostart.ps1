@@ -1,4 +1,4 @@
-# 登录自启（幂等）：注册计划任务 NYCDesk —— 登录时启动 + 崩溃自动重启。
+﻿# 登录自启（幂等）：注册计划任务 NYCDesk —— 登录时启动 + 崩溃自动重启。
 #
 # 为什么用计划任务而不是 Run 键：Run 键只能"登录起一次"，进程崩了不会回来。
 # 这里的 FailuresToRestart 让 Windows 自己把崩掉的 GUI 拉起来（这是"重启自动启动"
@@ -33,6 +33,15 @@ if (-not (Test-Path $Exe)) {
 $Exe = (Resolve-Path $Exe).Path
 $User = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
+# 路径、域用户名、任务名都可能含 & < >（例如 C:\Program Files\A&B\... 或域账号），
+# 直接拼进 XML 会生成非法文档，schtasks 报错还看不出是哪个字符。统一转义后再插值。
+function Escape-Xml([string]$value) {
+    return [System.Security.SecurityElement]::Escape($value)
+}
+$exeXml = Escape-Xml $Exe
+$userXml = Escape-Xml $User
+$taskXml = Escape-Xml $TaskName
+
 # 任务定义：登录触发 + 失败自动重启（1 分钟间隔，最多 3 次）。
 # ExecutionTimeLimit=PT0S = 不限时长（这是常驻 GUI，不是批处理）。
 $xml = @"
@@ -40,17 +49,17 @@ $xml = @"
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>NYCDesk 桌面端：登录时启动，崩溃后自动重启。自启不等于授权：每次启动都需要本机用户点一次「允许被控」。</Description>
-    <URI>\$TaskName</URI>
+    <URI>\$taskXml</URI>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
-      <UserId>$User</UserId>
+      <UserId>$userXml</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
-      <UserId>$User</UserId>
+      <UserId>$userXml</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
@@ -80,12 +89,18 @@ $xml = @"
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>$Exe</Command>
+      <Command>$exeXml</Command>
       <Arguments>--autostart</Arguments>
     </Exec>
   </Actions>
 </Task>
 "@
+try {
+    [void][xml]$xml
+} catch {
+    Write-Error "生成的任务 XML 非法：$($_.Exception.Message)"
+    exit 2
+}
 
 $tmp = Join-Path $env:TEMP "nycdesk-autostart-$PID.xml"
 # schtasks 要求 UTF-16（带 BOM）的 XML；WriteAllText 用 Unicode 即 UTF-16 LE + BOM。
