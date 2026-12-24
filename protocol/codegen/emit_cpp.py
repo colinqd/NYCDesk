@@ -472,7 +472,8 @@ def emit(schema: model.Schema) -> dict[Path, str]:
 # 解码的统一口径（与 Go / Dart 的行为对齐，差异处显式注明）：
 #   * 未知键忽略（向前兼容：对端加了新字段不该让老端拒收）；
 #   * required 字段缺键 -> 失败；其中属于 model.required_fields 的（string/bytes/list/enum
-#     且未标 allow_empty）还要求非空，allow_empty 的 list 只要求键存在；
+#     且未标 allow_empty）还要求非空，allow_empty 的 list 只要求键存在；required 结构体
+#     只要求键存在（结构体自身的必填字段由 Decode<Struct> 校验）；
 #   * **所有** required 字段缺键 -> 失败（比 Go 的 validate 更严，见下方注释）；
 #   * 可选字段缺键 / 为 null -> 保持默认值（Go 的 omitempty 会让空字符串/空 bytes 整键消失，
 #     所以「缺键」必须等价于默认值，否则两端语义就分了）；
@@ -621,10 +622,12 @@ def _emit_decode_fields(fields: tuple[model.Field, ...], source: str, value: str
     # 必填且必须非空的字段（判据与 Go/Dart 共用 model.required_fields）。
     # 枚举不在其中：C++ 枚举是 enum class，没有"空"的概念，非法值已被 Parse<Enum> 挡掉
     # （与 emit_dart 的 `continue  # 枚举无非法值` 同一处理）。
+    # 结构体也不在其中：required 结构体的键存在性已由下面的 `field.required` 分支检查，
+    # 结构体本身没有 `.empty()`（S-13）。
     non_empty = {
         field.name
         for field, kind, _arg in model.required_fields(model.Message("", "", 0, "", "", fields))
-        if kind != "enum"
+        if kind not in ("enum", "struct")
     }
     for field in fields:
         node = namer.next("node")
@@ -878,6 +881,7 @@ def emit_codec(schema: model.Schema) -> str:
     out.append("// 解码口径（三端对齐，差异处显式注明）：")
     out.append("//   * 未知键忽略（对端加字段不能让老端拒收）；")
     out.append("//   * required 字段缺键 -> 失败；string/bytes/list 另要求非空（allow_empty 的 list 除外，model.required_fields）；")
+    out.append("//     required 结构体只要求键存在（结构体自身的必填字段由 Decode<Struct> 校验）；")
     out.append("//     标量 0/false 是合法值，但**键仍必须出现**（比 Go 的 validate 更严一格：")
     out.append("//     Go 侧的 required 标量缺键会静默取 0，C++ 侧直接拒收。放宽容易收紧难，宁可先严）；")
     out.append("//   * 可选字段缺键或为 null -> 默认值（Go 的 omitempty 会让空 string 整键消失，")

@@ -1378,7 +1378,7 @@ enum class MsgID : std::uint16_t {
   SignalingRegisterReply = 108,
   // LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选
   SignalingLookupReply = 109,
-  // CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识
+  // CONNECT_REPLY：会话建立成功，回显客户端携带的会话标识
   SignalingConnectReply = 110,
   // CANDIDATE_REPLY：候选登记成功回执（候选本身的投递走对面的 CANDIDATE 推送）
   SignalingCandidateReply = 111,

@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,6 +250,18 @@ func (s *Store) load() error {
 	var payload filePayload
 	if err := decoder.Decode(&payload); err != nil {
 		return s.corruptError(err)
+	}
+	// 合法文件只能有一个 JSON 对象：尾随垃圾说明文件被拼接/改坏，不能当正常库加载（S-14④）。
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			err = errors.New("JSON 之后还有多余内容")
+		}
+		return s.corruptError(err)
+	}
+	// 缺 entries 与「显式空 entries」是两件事：前者是损坏（不是空库），后者才是合法空库（S-14④）。
+	if payload.Entries == nil {
+		return s.corruptError(errors.New("缺少 entries 字段"))
 	}
 	if payload.Version != storeVersion {
 		return fmt.Errorf("identity: 身份存储 %s 的格式版本 %d 不受支持（本版只认 %d）。"+

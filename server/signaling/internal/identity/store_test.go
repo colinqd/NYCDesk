@@ -110,6 +110,9 @@ func TestCorruptStoreIsAnErrorNotAnEmptyStore(t *testing.T) {
 		{"时间戳非法", `{"version":1,"entries":{"dev-a":{"pub_key":"q6ur","bound_at":"昨天"}}}`, "时间"},
 		{"条目超过上限", `{"version":1,"entries":{"a":{"pub_key":"q6ur","bound_at":"2026-11-26T10:00:00Z"},` +
 			`"b":{"pub_key":"q6ur","bound_at":"2026-11-26T10:00:00Z"}}}`, "上限"},
+		// S-14④：缺 entries 不是空库，尾随垃圾不是合法文件（损坏 ≠ 空库）。
+		{"缺 entries", `{"version":1}`, "entries"},
+		{"尾随垃圾", `{"version":1,"entries":{}} trailing`, "损坏"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,6 +141,18 @@ func TestCorruptStoreIsAnErrorNotAnEmptyStore(t *testing.T) {
 	}
 	if store.Len() != 0 {
 		t.Fatalf("空库条目数 = %d", store.Len())
+	}
+	// 对照组：显式空 entries 是合法空库（与「缺 entries」区分开）。
+	emptyPath := filepath.Join(base, "empty-entries.json")
+	if err := os.WriteFile(emptyPath, []byte(`{"version":1,"entries":{}}`), 0o600); err != nil {
+		t.Fatalf("写入空库夹具失败：%v", err)
+	}
+	empty, err := Open(emptyPath, 0)
+	if err != nil {
+		t.Fatalf("显式空 entries 应视为合法空库，实际 %v", err)
+	}
+	if empty.Len() != 0 {
+		t.Fatalf("空库条目数 = %d", empty.Len())
 	}
 }
 

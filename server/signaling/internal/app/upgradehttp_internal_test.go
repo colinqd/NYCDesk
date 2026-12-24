@@ -282,3 +282,49 @@ func TestUpgradePrefixSniffIsNarrow(t *testing.T) {
 		}
 	}
 }
+
+// S-15①：--transport ws 下 /upgrade/ 分流不生效，启动日志必须明确说 upgrade 被禁用，
+// 不能打出 upgrade_dir=… path=/upgrade/ 误导运维；ndjson 下仍必须打出那行（正对照）。
+func TestUpgradeDirLogMatchesTransport(t *testing.T) {
+	run := func(transport string) string {
+		var buf bytes.Buffer
+		ctx, cancel := context.WithCancel(context.Background())
+		ready := make(chan net.Addr, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = Run(ctx, Config{
+				Listen:        "127.0.0.1:0",
+				Transport:     transport,
+				SweepInterval: time.Hour,
+				UpgradeDir:    upgradeFixture(t),
+				Logger:        log.New(&buf, "", 0),
+				Ready:         func(addr net.Addr) { ready <- addr },
+			})
+		}()
+		select {
+		case <-ready:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("服务端未在 3s 内就绪")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("Run 未在 3s 内退出")
+		}
+		return buf.String()
+	}
+	ndjsonLog := run(TransportNDJSON)
+	if !strings.Contains(ndjsonLog, "upgrade_dir=") || !strings.Contains(ndjsonLog, "path=/upgrade/") {
+		t.Fatalf("ndjson 下应打印 upgrade_dir=… path=/upgrade/，实际日志：%s", ndjsonLog)
+	}
+	wsLog := run(TransportWS)
+	if !strings.Contains(wsLog, "upgrade_disabled") {
+		t.Fatalf("ws 下应打印 upgrade_disabled，实际日志：%s", wsLog)
+	}
+	if strings.Contains(wsLog, "path=/upgrade/") {
+		t.Fatalf("ws 下不应打印 path=/upgrade/（实际不可用），实际日志：%s", wsLog)
+	}
+}

@@ -44,4 +44,15 @@ void main() {
     });
     expect(move.mode, FileMoveMode.rename);
   });
+
+  test('lookup_reply 缺 device 必须被 validate 拒（S-13）', () {
+    final SignalingLookupReply missing =
+        SignalingLookupReply.fromJson(<String, dynamic>{'candidates': <dynamic>[]});
+    expect(missing.validate(), isNotNull);
+
+    final SignalingLookupReply valid = SignalingLookupReply.fromJson(<String, dynamic>{
+      'device': <String, dynamic>{'device_id': 'dev-1'},
+    });
+    expect(valid.validate(), isNull);
+  });
 }

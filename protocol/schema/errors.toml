@@ -115,7 +115,7 @@ doc = "新增：配对码无效（不存在，或随机码已被使用）。自�
 id = 12
 retryable = true
 added = true
-doc = "新增：配对码已过期（默认 TTL 10 分钟）"
+doc = "历史错误码：rev 19 起配对码由用户自设、长期有效，服务端不再产生此码（保留编号与客户端兼容分支）"
 
 [error.RATE_LIMITED]
 id = 13

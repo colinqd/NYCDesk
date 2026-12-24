@@ -458,16 +458,18 @@ def message_count_text(schema: "Schema") -> str:
 def required_fields(message: "Message") -> list[tuple["Field", str, str]]:
     """返回必须校验**非空**的字段清单 (field, kind, arg)——三语言共用同一判据。
 
-    判据：required=true、allow_empty=false 且类型是 string / bytes / list / enum
+    判据：required=true、allow_empty=false 且类型是 string / bytes / list / enum / struct
     （标量 0/false 是合法值）。required 但 allow_empty=true 的 list 只要求键存在
     （C++ 解码器负责），不要求非空；空表样例由 wire 夹具的 empty_valid 覆盖。
+    struct 的「非空」由结构体自己的 Validate() 判定（其必填字段缺失/为空即失败），
+    这样 Go/Dart 的值类型结构体也能在 Validate() 里拒绝缺键（S-13）。
     """
     planned: list[tuple[Field, str, str]] = []
     for field in message.fields:
         if not field.required or field.allow_empty:
             continue
         kind, arg = parse_type(field.type)
-        if kind == "enum" or (kind == "scalar" and arg in ("string", "bytes")) or kind == "list":
+        if kind in ("enum", "struct") or (kind == "scalar" and arg in ("string", "bytes")) or kind == "list":
             planned.append((field, kind, arg))
     return planned
 
@@ -779,9 +781,6 @@ def load(repo_root: Path | str) -> Schema:
 
 def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, depth: int = 0) -> None:
     """递归校验类型表达式：标量 / enum:X / struct:X / list<T>。"""
-    if depth > 1:
-        problems.append(f"{where}: 不支持嵌套 list")
-        return
     try:
         kind, arg = parse_type(text)
     except SchemaError as exc:
@@ -794,6 +793,11 @@ def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, d
         if arg not in schema.structs:
             problems.append(f"{where}: 结构体 {arg} 未在 [struct.*] 声明")
     elif kind == "list":
+        # 嵌套 list 在 depth>=1 的 list 节点上拒绝：list<enum:X> / list<Struct> 是合法的一层，
+        # 它们递归进来时 kind 是 enum/struct 而不是 list（S-14②：旧判据 depth>1 放过了两层）。
+        if depth >= 1:
+            problems.append(f"{where}: 不支持嵌套 list")
+            return
         if arg in SCALAR_TYPES:
             return
         _check_type(arg, schema, f"{where}（list 元素）", problems, depth=depth + 1)
@@ -814,6 +818,27 @@ def _check_allow_empty(field: Field, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: allow_empty 只能用于 list 字段（实际 {field.type}）")
     if not field.required:
         problems.append(f"{where}: allow_empty 只能用于 required 字段（可选字段本来就允许空表）")
+
+
+def _check_required_struct(field: Field, schema: Schema, where: str, problems: list[str]) -> None:
+    """required 结构体字段的「非空」判据落在结构体自己的必填字段上（Go/Dart 值类型无法区分缺键与零值）。
+
+    因此被引用的结构体必须至少有一个 required 字段，否则零值结构体也能通过 Validate()，
+    required 就退化成装饰（S-13）。
+    """
+    if not field.required:
+        return
+    try:
+        kind, arg = parse_type(field.type)
+    except SchemaError:
+        return
+    if kind != "struct":
+        return
+    struct = schema.structs.get(arg)
+    if struct is None:
+        return
+    if not any(item.required for item in struct.fields):
+        problems.append(f"{where}: required 结构体 {arg} 没有任何 required 字段，Go/Dart 无法区分缺键与零值")
 
 
 def validate(schema: Schema) -> list[str]:
@@ -886,6 +911,7 @@ def validate(schema: Schema) -> list[str]:
             names.add(field.name)
             _check_type(field.type, schema, f"struct.{name}.{field.name}", problems)
             _check_allow_empty(field, f"struct.{name}.{field.name}", problems)
+            _check_required_struct(field, schema, f"struct.{name}.{field.name}", problems)
 
     # messages
     ids: dict[int, str] = {}
@@ -910,6 +936,7 @@ def validate(schema: Schema) -> list[str]:
                 problems.append(f"{label}.fields.{field.name}: 非媒体消息不得带 offset")
             _check_type(field.type, schema, f"{label}.fields.{field.name}", problems)
             _check_allow_empty(field, f"{label}.fields.{field.name}", problems)
+            _check_required_struct(field, schema, f"{label}.fields.{field.name}", problems)
         if message.ns == "session":
             session_ids.append(message.id)
         elif message.ns == "signaling":

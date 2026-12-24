@@ -205,6 +205,22 @@ func TestVerifyRejectsRevokedKey(t *testing.T) {
 	}
 }
 
+// S-14⑥：作废线按 semver 比较，预发布版本（0.5.0-rc1）低于同号正式版（0.5.0），
+// 不应被作废线 0.5.0 命中（旧的整数压缩忽略 prerelease，会误判为已作废）。
+func TestVerifyRevokedThresholdUsesSemverOrder(t *testing.T) {
+	key := upgradetest.Key(t)
+	spec := baseSpec()
+	spec.version = "0.5.0-rc1"
+	prerelease := signed(t, key, spec.json())
+	if _, err := Verify(prerelease, upgradetest.KeySet(t, testKeyID, key, 5000)); err != nil {
+		t.Fatalf("0.5.0-rc1 低于作废线 0.5.0，不应被拒，实际：%v", err)
+	}
+	release := signed(t, key, baseSpec().json())
+	if _, err := Verify(release, upgradetest.KeySet(t, testKeyID, key, 5000)); !errors.Is(err, ErrKeyRevoked) {
+		t.Fatalf("0.5.0 应命中作废线 0.5.0，实际：%v", err)
+	}
+}
+
 func TestParseRejectsMalformed(t *testing.T) {
 	replace := func(field, from, to string) string {
 		return strings.Replace(baseSpec().json(), fmt.Sprintf(`"%s":"%s"`, field, from), fmt.Sprintf(`"%s":"%s"`, field, to), 1)

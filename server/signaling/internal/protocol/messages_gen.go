@@ -241,7 +241,7 @@ const (
 	// MsgSignalingLookupReply LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选（id=109）
 	MsgSignalingLookupReply MsgID = 109
 
-	// MsgSignalingConnectReply CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识（id=110）
+	// MsgSignalingConnectReply CONNECT_REPLY：会话建立成功，回显客户端携带的会话标识（id=110）
 	MsgSignalingConnectReply MsgID = 110
 
 	// MsgSignalingCandidateReply CANDIDATE_REPLY：候选登记成功回执（候选本身的投递走对面的 CANDIDATE 推送）（id=111）
@@ -347,7 +347,7 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgSignalingError:          {ID: MsgSignalingError, Name: "error", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）"},
 	MsgSignalingRegisterReply:  {ID: MsgSignalingRegisterReply, Name: "register_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "REGISTER_REPLY：注册成功（服务端不回传配对码——码是请求方自己设的）"},
 	MsgSignalingLookupReply:    {ID: MsgSignalingLookupReply, Name: "lookup_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选"},
-	MsgSignalingConnectReply:   {ID: MsgSignalingConnectReply, Name: "connect_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识"},
+	MsgSignalingConnectReply:   {ID: MsgSignalingConnectReply, Name: "connect_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "CONNECT_REPLY：会话建立成功，回显客户端携带的会话标识"},
 	MsgSignalingCandidateReply: {ID: MsgSignalingCandidateReply, Name: "candidate_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "CANDIDATE_REPLY：候选登记成功回执（候选本身的投递走对面的 CANDIDATE 推送）"},
 	MsgSignalingPingReply:      {ID: MsgSignalingPingReply, Name: "ping_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "PING_REPLY：心跳应答，回显 nonce / sent_at_ms 供 RTT 估算"},
 	MsgSignalingPunchOffer:     {ID: MsgSignalingPunchOffer, Name: "punch_offer", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "PUNCH_OFFER：一端把自己的 UDP 打洞端点交给服务器，服务器把同一条消息转给会话内另一端"},
@@ -470,11 +470,33 @@ type AudioDevice struct {
 	IsDefault bool   `json:"is_default"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *AudioDevice) Validate() error {
+	if m == nil {
+		return errors.New("AudioDevice: nil struct")
+	}
+	if m.AudioID == "" {
+		return errors.New("AudioDevice: field audio_id is required")
+	}
+	return nil
+}
+
 // CameraDevice 一台可用摄像头（设备表项；被控端只在已授权时上报）
 type CameraDevice struct {
 	CameraID string         `json:"camera_id"`
 	Name     string         `json:"name,omitempty"`
 	Formats  []CameraFormat `json:"formats"`
+}
+
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *CameraDevice) Validate() error {
+	if m == nil {
+		return errors.New("CameraDevice: nil struct")
+	}
+	if m.CameraID == "" {
+		return errors.New("CameraDevice: field camera_id is required")
+	}
+	return nil
 }
 
 // CameraFormat 摄像头支持的一种输出格式（宽高 + 该尺寸下的最大帧率）
@@ -484,6 +506,14 @@ type CameraFormat struct {
 	MaxFPS uint16 `json:"max_fps"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *CameraFormat) Validate() error {
+	if m == nil {
+		return errors.New("CameraFormat: nil struct")
+	}
+	return nil
+}
+
 // Candidate 候选地址（ICE-like）：信令交换的直连候选，主控端按 priority 降序尝试
 type Candidate struct {
 	Addr     string `json:"addr"`
@@ -491,6 +521,17 @@ type Candidate struct {
 	Priority uint32 `json:"priority"`
 	Proto    string `json:"proto,omitempty"`
 	Kind     string `json:"kind,omitempty"`
+}
+
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *Candidate) Validate() error {
+	if m == nil {
+		return errors.New("Candidate: nil struct")
+	}
+	if m.Addr == "" {
+		return errors.New("Candidate: field addr is required")
+	}
+	return nil
 }
 
 // DeviceInfo 设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）
@@ -503,6 +544,17 @@ type DeviceInfo struct {
 	SessionPin   string    `json:"session_pin,omitempty"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *DeviceInfo) Validate() error {
+	if m == nil {
+		return errors.New("DeviceInfo: nil struct")
+	}
+	if m.DeviceID == "" {
+		return errors.New("DeviceInfo: field device_id is required")
+	}
+	return nil
+}
+
 // Display 一台显示器在虚拟桌面里的位置与尺寸（被控端注册时上报，主控端据此选择目标屏）
 type Display struct {
 	ID     uint32  `json:"id"`
@@ -513,6 +565,14 @@ type Display struct {
 	Scale  float32 `json:"scale"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *Display) Validate() error {
+	if m == nil {
+		return errors.New("Display: nil struct")
+	}
+	return nil
+}
+
 // FileEntry 远端目录里的一条（schema_rev 30，NYCD-234）：名字 + 大小 + 是不是目录
 type FileEntry struct {
 	Name  string `json:"name"`
@@ -520,11 +580,36 @@ type FileEntry struct {
 	IsDir bool   `json:"is_dir"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *FileEntry) Validate() error {
+	if m == nil {
+		return errors.New("FileEntry: nil struct")
+	}
+	if m.Name == "" {
+		return errors.New("FileEntry: field name is required")
+	}
+	return nil
+}
+
 // FileOpFailure 复制/移动这类多条目操作里，一条失败的原因（schema_rev 31）
 type FileOpFailure struct {
 	Path      string `json:"path"`
 	ErrorCode string `json:"error_code"`
 	Message   string `json:"message,omitempty"`
+}
+
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *FileOpFailure) Validate() error {
+	if m == nil {
+		return errors.New("FileOpFailure: nil struct")
+	}
+	if m.Path == "" {
+		return errors.New("FileOpFailure: field path is required")
+	}
+	if m.ErrorCode == "" {
+		return errors.New("FileOpFailure: field error_code is required")
+	}
+	return nil
 }
 
 // FileStatEntry 批量 stat 的一条（schema_rev 31，NYCD-264）：存在性/类型/大小/修改时间
@@ -537,6 +622,17 @@ type FileStatEntry struct {
 	ErrorCode string `json:"error_code,omitempty"`
 }
 
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *FileStatEntry) Validate() error {
+	if m == nil {
+		return errors.New("FileStatEntry: nil struct")
+	}
+	if m.Path == "" {
+		return errors.New("FileStatEntry: field path is required")
+	}
+	return nil
+}
+
 // PunchEndpoint 一端参与 UDP 打洞的全部事实（schema_rev 23/25）：本机地址与端口 + 服务器观测到的公网映射 + 是否支持
 type PunchEndpoint struct {
 	ObservedAddr string     `json:"observed_addr,omitempty"`
@@ -546,6 +642,14 @@ type PunchEndpoint struct {
 	Supports     bool       `json:"supports"`
 	Mapping      NatMapping `json:"mapping"`
 	Ticket       uint64     `json:"ticket"`
+}
+
+// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。
+func (m *PunchEndpoint) Validate() error {
+	if m == nil {
+		return errors.New("PunchEndpoint: nil struct")
+	}
+	return nil
 }
 
 // Hello 对应 session.hello（id=1，direction=both，encoding=json）。
@@ -2365,6 +2469,9 @@ func (m *SignalingLookupReply) MessageID() MsgID { return MsgSignalingLookupRepl
 func (m *SignalingLookupReply) Validate() error {
 	if m == nil {
 		return errors.New("lookup_reply: nil message")
+	}
+	if err := m.Device.Validate(); err != nil {
+		return errors.New("lookup_reply: field device is required")
 	}
 	return nil
 }
