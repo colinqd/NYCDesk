@@ -4,7 +4,7 @@
 > 文件操作，包括单个、批量文件、目录复制、删除、移动功能。能够区分目录和文件，能够按要求排序。」
 
 本文只讲**界面口径**。消息、字段、错误码与语义的唯一说明是能力层契约
-`handoffs/file-manager-contract.md`（rev 31）。能力层已在主干（schema_rev=31，
+`handoffs/file-manager-contract.md`（rev 31）。能力层已在主干（schema_rev=35，
 FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，但不复制它。
 
 ## 1. 入口与承载
