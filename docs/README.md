@@ -32,7 +32,7 @@ scope: docs/ 的文档索引、真值映射与写作约定；机器检查入口�
 ```bash
 python tools/ci/docs_drift.py            # 默认 docs/**/*.md + README.md + DOC/STATUS.md
 python tools/ci/docs_drift.py --json     # 机器可读
-python tools/ci/docs_drift.py --selftest # 5 条“必红输入”+ 2 条反向检查
+python tools/ci/docs_drift.py --selftest # 6 条“必红输入”+ 2 条反向检查
 ```
 
 ## 1. 当前文档

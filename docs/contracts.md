@@ -16,7 +16,7 @@ scope: 五份接口契约的索引与判定规则；schema 以 protocol/schema/*
 
 | # | 契约 | 事实源（唯一权威） | 生成物 / 实现 | 消费方 | 版本口径 |
 |---|---|---|---|---|---|
-| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x00010019`（v1.24 文件管理写操作 `nycdesk_file_*`；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`）；`NYCDESK_FFI_VERSION_MINOR` 与 ABI 号一起抬（v1.25 = 25 / 0x00010019） |
+| ① | **Flutter ↔ 原生 FFI**（帧/输入/事件） | `native/ffi/nycdesk_ffi.h` + `docs/desktop-ffi-v1.md` | `native/common` 的 `MediaEngine`/`CaptureBackend`/`InputBackend`；Dart `apps/desktop_ui/lib/native/` | Dart UI ↔ Win/Linux 媒体引擎 | ABI 主版本 1；ABI 号 `0x0001001B`（v1.24 文件管理写操作 `nycdesk_file_*`；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`；v1.26 文件通道暂停/继续 `nycdesk_transfer_pause` / `nycdesk_transfer_resume`；v1.27 剪贴板延迟渲染 `nycdesk_clipboard_*`）；`NYCDESK_FFI_VERSION_MINOR` 与 ABI 号一起抬（v1.27 = 27 / 0x0001001B） |
 | ② | **控制协议 v2**（会话消息） | `protocol/schema/protocol.toml` 的 `[session.*]` | `server/signaling/internal/protocol/messages_gen.go`、`native/common/include/nycdesk/protocol_gen.hpp`、`apps/desktop_ui/lib/protocol/gen/messages_gen.dart` | 三端客户端 + 契约测试 | `protocol_version=2`、`schema_rev=35`；会话消息 67 条（id 1–67） |
 | ③ | **媒体包格式**（20 B 头 + 分片） | `protocol/schema/protocol.toml` 的 `[media.header]` + `[constants]` | 三语言生成结构体 + `Pack/UnpackMediaHeader` | Win/Linux/Android 媒体引擎 ↔ 传输层 | 头 20 B 小端；`max_fragment_payload=1200`；`MediaKind` 三值；流 0/1/3 |
 | ④ | **信令消息** | `protocol/schema/protocol.toml` 的 `[signaling.*]` | `server/signaling/internal/protocol/messages_gen.go`（`Signaling*` 前缀）+ C++/Dart 同名类型 | 信令服务器 ↔ 三端客户端 | 15 条（id 101–115）；与 ② 共用错误码 |
