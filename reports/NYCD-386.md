@@ -8,14 +8,15 @@
 
 判定口径：`git -c core.quotePath=false ls-files` 取全部被跟踪的 `.md` / `.docx` / `.html`，逐个跑
 `git log -1 --format=%ad --date=short -- <file>`，最后提交早于 `2026-12-22` 的共 **322** 个。
-`git rm` 删除 **318** 个；保留 4 个硬依赖/生成物：
+`git rm` 删除 **317** 个；保留 5 个硬依赖/生成物：
 - `CHANGELOG.md`：`tools/ci/changelog_gate.sh` 硬依赖的生成物；
-- `docs/release-notes/0.5.4.md`、`0.5.5.md`、`0.6.0.md`：`tools/release/changelog.sh` 生成已打 tag 的历史段时硬依赖它们（删掉后 `changelog.sh --check-suffix` 实测 rc=1，恢复后 rc=0）。
+- `docs/release-notes/0.5.4.md`、`0.5.5.md`、`0.6.0.md`：`tools/release/changelog.sh` 生成已打 tag 的历史段时硬依赖它们（删掉后 `changelog.sh --check-suffix` 实测 rc=1，恢复后 rc=0）；
+- `DOC/plan/NYCDesk-实机验收清单-2026-12-15.md`：`packaging/windows/build-portable.ps1` 把它打进 portable 包作为 `docs/DEVICE-ACCEPTANCE.md`，`verify-portable-lifecycle.ps1` 硬依赖该文件（删掉后 CI `Windows GUI portable package` 在打包校验步失败，恢复后应转绿）。
 
 | 目录 | 删除数 |
 |---|---:|
 | `reports/` | 223 |
-| `DOC/` | 42 |
+| `DOC/` | 41 |
 | `docs/` | 22 |
 | `coord/` | 8 |
 | `tests/` | 6 |
@@ -26,7 +27,7 @@
 | `plans/` | 1 |
 | `pki/` | 1 |
 | `packaging/` | 1 |
-| `CHANGELOG.md` / `docs/release-notes/*` | 0（保留） |
+| `CHANGELOG.md` / `docs/release-notes/*` / `DOC/plan/NYCDesk-实机验收清单-2026-12-15.md` | 0（保留） |
 
 保留最后提交 ≥ 2026-12-22 的文档：`README.md`、`DOC/STATUS.md`、`docs/README.md`、`docs/ci.md`、
 `docs/contracts.md`、`docs/desktop-ffi-v1.md`、`docs/file-manager.md`、`docs/pin-manifest.md`、
@@ -41,6 +42,7 @@
 - **其余保留文档的已删引用**：`native/unlock_service/README.md`、`native/win_media/README.md`、`protocol/README.md`、`tools/test/android-control-e2e.md`、`reports/delivery-2026-12-21.md` 改为描述性文字；`coord/status.md` 修掉 2 处 markdown 链接并在顶部加历史记录说明（其余反引号历史引用保留为历史记录）。
 - **`reports/stage-b-metrics.md`**：`metrics.py` 重生成（`tools` token 数 26739 → 26735，因 `rules.toml` 删 5 行）。
 - **`docs/release-notes/*` 保留**：CI `checks` 首轮红在 `gates.changelog`——`tools/release/changelog.sh` 会按已打 tag 把 `docs/release-notes/<版本>.md` 插进历史段，删掉 0.5.4/0.5.5/0.6.0 三份后 `--check-suffix` 判红；恢复三份后 `GIT_CLIFF=build/ci/tools/git-cliff-2.14.2/git-cliff-2.14.2/git-cliff.exe bash tools/release/changelog.sh --check-suffix` 实测 rc=0。
+- **`DOC/plan/NYCDesk-实机验收清单-2026-12-15.md` 保留**：CI `Windows GUI portable package` 在「生成严格要求 GUI 的 portable ZIP 与 SBOM」步失败——`build-portable.ps1` 把该文件拷成包内 `docs/DEVICE-ACCEPTANCE.md`，`verify-portable-lifecycle.ps1` 的必需文件清单硬依赖它；恢复后该步应通过。
 
 ### 根因
 

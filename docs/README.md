@@ -62,4 +62,4 @@ python tools/ci/docs_drift.py --selftest # 7 条“必红输入”+ 2 条反向�
 - 根 `README.md`：稳定事实（工程纪律、四层归属、构建入口），不复制状态。
 - `reports/`：批次报告与证据；2026-12-24 清理了最后提交早于 2026-12-22 的过期报告与证据说明（NYCD-386），保留的报告见目录。
 - `coord/status.md`：只追加批次历史，不自称最新基线。
-- 原 DOC/plan 与 DOC/NYCDesk-* 历史计划与复盘已于 2026-12-24 随过期文档清理删除（NYCD-386）。
+- 原 DOC/plan 与 DOC/NYCDesk-* 历史计划与复盘已于 2026-12-24 随过期文档清理删除（NYCD-386）；`DOC/plan/NYCDesk-实机验收清单-2026-12-15.md` 保留，`packaging/windows/build-portable.ps1` 会把它打进 portable 包作为包内 DEVICE-ACCEPTANCE.md，`verify-portable-lifecycle.ps1` 硬依赖该文件。
