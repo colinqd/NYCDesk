@@ -105,6 +105,22 @@ if (((& $adb devices) -join "`n") -notmatch [regex]::Escape($AdbTarget + "`tdevi
 
 Write-Output "device=$AdbTarget host_lan_ip=$HostIp"
 
+# 不自动唤醒/解锁/改息屏：这些动作会打扰用户正在用的手机，且改过的系统设置会残留。
+# 改为要求手机已经由用户解锁并保持亮屏；不满足就明确报错，不替用户动设备。
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$powerState = (& $adb @($adbArgs + @("shell", "dumpsys", "power")) 2>&1) -join "`n"
+$windowState = (& $adb @($adbArgs + @("shell", "dumpsys", "window")) 2>&1) -join "`n"
+$ErrorActionPreference = $prevEap
+if ($powerState -notmatch 'mWakefulness=Awake') {
+    Write-Output "FAIL: 手机未处于唤醒状态：请先在手机上解锁并保持屏幕常亮（本脚本不再发 KEYCODE_WAKEUP/dismiss-keyguard）"
+    exit 2
+}
+if ($windowState -match 'mShowingLockscreen=true|mDreamingLockscreen=true') {
+    Write-Output "FAIL: 手机处于锁屏状态：请先在手机上解锁（本脚本不再发 dismiss-keyguard）"
+    exit 2
+}
+
 # ---------------- 构建 APK ----------------
 if (-not $SkipBuild) {
     $buildScript = Join-Path $PSScriptRoot "build_android_probe.ps1"
@@ -116,26 +132,22 @@ if (-not (Test-Path $apk)) { Write-Output "FAIL: 缺少 APK $apk"; exit 2 }
 $apkHash = (Get-FileHash $apk -Algorithm SHA256).Hash
 $apkSize = (Get-Item $apk).Length
 
-# ---------------- 安装 + 唤醒 ----------------
-$wakeLog = @()
+# ---------------- 安装 ----------------
+$deviceLog = @()
 function Invoke-Adb([string[]]$argsList) {
     $out = (& $adb @($adbArgs + $argsList)) -join "`n"
     return $out
 }
-$wakeLog += "adb $($adbArgs -join ' ') install -r -t $apk"
+$deviceLog += "adb $($adbArgs -join ' ') install -r -t $apk"
 $installOut = Invoke-Adb @("install", "-r", "-t", $apk)
-$wakeLog += $installOut
+$deviceLog += $installOut
 Write-Output $installOut
 if ($installOut -notmatch "Success") { Write-Output "FAIL: 安装失败"; exit 1 }
 
-$wakeLog += (Invoke-Adb @("shell", "input", "keyevent", "KEYCODE_WAKEUP"))
-$wakeLog += (Invoke-Adb @("shell", "wm", "dismiss-keyguard"))
-$wakeLog += (Invoke-Adb @("shell", "svc", "power", "stayon", "true"))
-$wakeLog += (Invoke-Adb @("shell", "settings", "put", "system", "screen_off_timeout", "1800000"))
 $model = (Invoke-Adb @("shell", "getprop", "ro.product.model")).Trim()
 $serial = (Invoke-Adb @("shell", "getprop", "ro.serialno")).Trim()
 $androidRel = (Invoke-Adb @("shell", "getprop", "ro.build.version.release")).Trim()
-$wakeLog += "model=$model serial=$serial android=$androidRel"
+$deviceLog += "model=$model serial=$serial android=$androidRel"
 Start-Sleep -Milliseconds 500
 
 # ---------------- 启动 host（默认 echo-only，不注入） ----------------
@@ -257,7 +269,7 @@ $section += "host_lan_ip=$HostIp port=$port inject=$($Inject.IsPresent)"
 $section += "host_cmd=$hostCmd"
 $section += "manual_inject_cmd=powershell -File tools\hil\android_input_probe.ps1 -Inject -InjectHumanConfirmed  【待人工执行，必须由人在场】"
 $section += "--- adb install/start ---"
-$section += ($wakeLog -join "`n")
+$section += ($deviceLog -join "`n")
 $section += $startOut.Trim()
 $section += "--- host stdout ---"
 $section += $hostText.Trim()

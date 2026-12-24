@@ -199,12 +199,16 @@ def render(args: list[str]) -> tuple[list[str], list[str]]:
             for res in results[:MAX_DETAIL]:
                 rid = res.get("ruleId", "?")
                 score, bucket = _rule_severity(rules.get(rid), levels.get(rid, ""))
-                level = "error" if score >= CRITICAL_SEVERITY else "warning"
+                # 缺 security-severity 时 score=0.0；若结果自带 level=error，不能因为 score 低就降成 warning。
+                result_level = (res.get("level") or "").lower()
+                is_error = score >= CRITICAL_SEVERITY or (score == 0.0 and result_level == "error")
+                level = "error" if is_error else "warning"
                 uri, line = _first_location([res], rid)
                 message = (res.get("message") or {}).get("text", "")
                 title = f"{rid} [{bucket}]" + (f" sev={score:g}" if score else "")
                 lines.append(
-                    f"::{level} file={uri},line={line},title={_escape_prop(title)}::{_escape_data(message)}"
+                    f"::{level} file={_escape_prop(uri)},line={line},"
+                    f"title={_escape_prop(title)}::{_escape_data(message)}"
                 )
     return lines, summary
 
@@ -280,6 +284,10 @@ def _selftest() -> int:
         )
         (root / "dir").mkdir()
         (root / "dir" / "two.sarif").write_text(json.dumps(sarif(extension_rules, [], results, 2)), encoding="utf-8")
+        (root / "comma.sarif").write_text(
+            json.dumps(sarif([], [], [result("cpp/comma", "error", "dir/a,b.cpp", 1, "x")], 1)),
+            encoding="utf-8",
+        )
         (root / "broken.sarif").write_text("{ not json", encoding="utf-8")
         (root / "empty.sarif").write_text(json.dumps(sarif([], [], [], 0)), encoding="utf-8")
 
@@ -288,7 +296,7 @@ def _selftest() -> int:
         check("转义换行", "100%25%0Auser data" in text and ("100%" + LF + "user data") not in text,
               "多行正文必须压成一行，否则一条注解会被截成多条命令")
         check("档位 高", "[高] sev=9.8" in text, "9.8 必须落在高")
-        check("critical 才发 error", "::error file=native/a.cpp" in text, "9.8 的明细要发 error 才醒目")
+        check("critical 发 error", "::error file=native/a.cpp" in text, "9.8 的明细要发 error 才醒目")
         check("高危但非 critical 发 warning", "::warning file=b.go" in text, "5.0 的明细不该发 error")
         check("档位 中", "[中] sev=5" in text, "5.0 必须落在中")
         check("extensions 里的规则", "cpp/command-line-injection [高]" in text,
@@ -297,6 +305,11 @@ def _selftest() -> int:
               "无 security-severity 时必须退到 problem.severity")
         check("level 回退 高", "cpp/no-metadata-error [高]" in text,
               "规则完全没有 metadata 时必须退到 result.level=error")
+        check("无 severity 的 error 发 error", "::error file=c.cc" in text,
+              "缺 security-severity 时 result.level=error 必须发 error，不能降成 warning")
+        comma_text = LF.join(render([str(root / "comma.sarif")])[0])
+        check("uri 属性转义", "file=dir/a%2Cb.cpp" in comma_text,
+              "路径里的逗号必须转义，否则注解属性被截断")
         check("扫描面", "分析了 2 个文件，4 条告警" in text, "扫描面必须报文件数，否则 0 告警不可核")
         check("抓取诊断", "抓取诊断 1 条" in text, "error 级诊断必须报")
         check("note 不计", "噪声" not in text, "note 级诊断不应出现在注解里")
