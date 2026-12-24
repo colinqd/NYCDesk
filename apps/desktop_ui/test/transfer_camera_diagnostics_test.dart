@@ -3,6 +3,8 @@
 // 每条都在守一个"用户会因此做错决定"的点：假进度、糊弄的失败原因、不问就收文件、
 // 吞掉"对方拒绝"。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
@@ -38,6 +40,17 @@ class _FakeCamera implements CameraGateway {
 Future<void> _pump(WidgetTester tester, Widget child) async {
   await tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
   await tester.pump();
+}
+
+/// accept 挂起直到测试放行：模拟「确认框还在等网关时会话被销毁」。
+class _HoldAcceptGateway extends FakeTransferGateway {
+  final Completer<void> gate = Completer<void>();
+
+  @override
+  Future<void> accept(String id, {required String directory}) async {
+    await gate.future;
+    accepted.add('$id|$directory');
+  }
 }
 
 const PickedFile kPicked = PickedFile(path: r'C:\tmp\big.bin', name: 'big.bin', sizeBytes: 1000);
@@ -217,6 +230,23 @@ void main() {
 
       await controller.accept('recv-3', directory: r'D:\收件');
       expect(gateway.accepted, <String>[r'recv-3|D:\收件']);
+    });
+
+    test('dispose 后才完成 accept：不抛 used-after-disposed', () async {
+      final _HoldAcceptGateway gateway = _HoldAcceptGateway();
+      final FileTransferController controller = FileTransferController(gateway: gateway);
+      controller.handleIncoming(const IncomingFileRequest(
+        id: 'recv-4',
+        fileName: 'z.bin',
+        totalBytes: 5,
+        peerName: 'PEER',
+      ));
+
+      final Future<void> pending = controller.accept('recv-4', directory: r'D:\收件');
+      await Future<void>.delayed(Duration.zero);
+      controller.dispose();
+      gateway.gate.complete();
+      await expectLater(pending, completes);
     });
   });
 

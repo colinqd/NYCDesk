@@ -3,6 +3,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../src/clipboard/clipboard.dart';
 import '../src/session/remote_cursor.dart';
 import '../src/transfer/file_transfer_ffi.dart';
@@ -512,6 +514,10 @@ class FfiDesktopNative
     _ffi.setEventCallback(_instance, _eventCallable.nativeFunction, nullptr);
   }
 
+  /// 单测用：不加载 DLL，直接注入假的 [NycdeskFfi] 验证生命周期与事件守卫。
+  @visibleForTesting
+  factory FfiDesktopNative.forTesting(NycdeskFfi ffi) => FfiDesktopNative._(ffi);
+
   // 回调在 isolate 上异步执行：绝不能读 payload 指针（回调返回后它就失效了），
   // 需要的数据一律用 nycdesk_frame_status 取快照。
 
@@ -677,7 +683,14 @@ class FfiDesktopNative
   final StreamController<DesktopFrame> _cameraFrames =
       StreamController<DesktopFrame>.broadcast();
 
+  /// 单测用：模拟一条原生事件进入回调（生产路径由 `NativeCallable.listener` 投递）。
+  @visibleForTesting
+  void debugOnNativeEvent(int kind) => _onNativeEvent(nullptr, kind, nullptr, 0);
+
   void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
+    if (_disposed) {
+      return;
+    }
     if (kind == nycdeskEventFrameReady) {
       final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
       if (snapshot == null || snapshot.frameWidth == 0 || snapshot.frameHeight == 0) {
@@ -1174,15 +1187,25 @@ class FfiDesktopNative
     if (_disposed) {
       return;
     }
+    // 先停回调再释放原生实例：已入队的 listener 事件若在 destroy 之后才执行，
+    // 会拿已释放的 _instance 调快照函数（use-after-free）。
+    _disposed = true;
+    _eventCallable.close();
     _ffi.inputReleaseAll(_instance);
     _ffi.inputEnable(_instance, false);
     _ffi.textureRelease(_instance);
     _ffi.disconnect(_instance);
     _ffi.destroy(_instance);
-    _eventCallable.close();
     unawaited(_frameReady.close());
     unawaited(_frameFailed.close());
-    _disposed = true;
+    unawaited(_sessionEvents.close());
+    unawaited(_transferEvents.close());
+    unawaited(_clipboardEvents.close());
+    unawaited(_fileOpEvents.close());
+    unawaited(_cameraStates.close());
+    unawaited(_cameraFrames.close());
+    unawaited(_audioStates.close());
+    unawaited(_hostAudioStates.close());
   }
 
   void _ensureAlive() {

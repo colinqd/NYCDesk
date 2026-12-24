@@ -1,14 +1,46 @@
+import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart'
     show
+        NycdeskFfi,
+        clampedOutputLength,
         nycdeskEventConnected,
         nycdeskEventDisconnected,
         nycdeskEventFailed,
         nycdeskEventFrameFailed,
         nycdeskEventFrameReady;
+
+/// 只记录调用的假 [NycdeskFfi]：不加载 DLL，验证 dispose 顺序与事件守卫。
+class _FakeFfi implements NycdeskFfi {
+  final List<Symbol> calls = <Symbol>[];
+  int frameStatusCalls = 0;
+  int destroyCalls = 0;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final Symbol name = invocation.memberName;
+    calls.add(name);
+    if (name == #create) {
+      return Pointer<Void>.fromAddress(0x1000);
+    }
+    if (name == #frameStatus) {
+      frameStatusCalls++;
+      return null;
+    }
+    if (name == #destroy) {
+      destroyCalls++;
+      return null;
+    }
+    if (name == #setEventCallback || name == #inputEnable) {
+      return 0;
+    }
+    return null;
+  }
+}
 
 /// 原生库查找顺序的纯函数测试：真正 dlopen 需要 .so/.dll，测试机不一定有，
 /// 但「先看环境变量、再看 exe 同目录、最后退回系统库名」这条顺序必须能钉住 ——
@@ -106,5 +138,62 @@ void main() {
     expect(nycdeskEventFailed, defines['NYCDESK_EVENT_FAILED']);
     expect(nycdeskEventFrameReady, defines['NYCDESK_EVENT_FRAME_READY']);
     expect(nycdeskEventFrameFailed, defines['NYCDESK_EVENT_FRAME_FAILED']);
+  });
+
+  group('原生回写的输出长度夹紧（D-21）', () {
+    test('超过容量夹到容量，0/负数视为没有输出', () {
+      expect(clampedOutputLength(16, 64), 16);
+      expect(clampedOutputLength(64, 64), 64);
+      expect(clampedOutputLength(128, 64), 64, reason: '坏 DLL 报大了不能越界读 native 内存');
+      expect(clampedOutputLength(0, 64), 0);
+      expect(clampedOutputLength(-1, 64), 0);
+      expect(clampedOutputLength(10, 0), 0);
+    });
+  });
+
+  test('FfiDesktopNative.dispose：关闭全部事件流，dispose 后事件不再碰原生实例（D-17）', () async {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    final List<String> done = <String>[];
+    final List<StreamSubscription<Object?>> subs = <StreamSubscription<Object?>>[
+      native.frameReadyEvents.listen(null, onDone: () => done.add('frameReady')),
+      native.frameFailures.listen(null, onDone: () => done.add('frameFailed')),
+      native.sessionEvents.listen(null, onDone: () => done.add('session')),
+      native.transferEvents.listen(null, onDone: () => done.add('transfer')),
+      native.clipboardEvents.listen(null, onDone: () => done.add('clipboard')),
+      native.fileOpEvents.listen(null, onDone: () => done.add('fileOp')),
+      native.cameraStateEvents.listen(null, onDone: () => done.add('cameraState')),
+      native.cameraFrameEvents.listen(null, onDone: () => done.add('cameraFrame')),
+      native.audioStateEvents.listen(null, onDone: () => done.add('audio')),
+      native.hostAudioStateEvents.listen(null, onDone: () => done.add('hostAudio')),
+    ];
+
+    native.dispose();
+    native.dispose(); // 幂等：第二次不许再 destroy 一次
+    await Future<void>.delayed(Duration.zero);
+
+    expect(done.toSet(), <String>{
+      'frameReady',
+      'frameFailed',
+      'session',
+      'transfer',
+      'clipboard',
+      'fileOp',
+      'cameraState',
+      'cameraFrame',
+      'audio',
+      'hostAudio',
+    });
+    expect(native.isAvailable, isFalse);
+    expect(ffi.destroyCalls, 1);
+    expect(ffi.calls.last, #destroy, reason: 'destroy 必须是最后一条原生调用');
+
+    // dispose 后迟到的事件不许再拿已释放的 _instance 调快照函数。
+    native.debugOnNativeEvent(nycdeskEventFrameReady);
+    expect(ffi.frameStatusCalls, 0);
+
+    await Future.wait<void>(
+      subs.map((StreamSubscription<Object?> sub) => sub.cancel()),
+    );
   });
 }

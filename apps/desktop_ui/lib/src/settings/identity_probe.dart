@@ -151,12 +151,28 @@ class IdentityProbe {
           '找不到被控宿主程序（找过：${controlledHostCandidates(appDirectory: appDirectory, environment: environment).join('、')}）');
     }
     final Process process = await Process.start(exe, arguments, environment: environment);
-    final StringBuffer stdout = StringBuffer();
-    final StringBuffer stderr = StringBuffer();
-    final StreamSubscription<String> outSub =
-        process.stdout.transform(utf8.decoder).listen(stdout.write);
-    final StreamSubscription<String> errSub =
-        process.stderr.transform(utf8.decoder).listen(stderr.write);
+    return collectProcessOutput(process, timeout: timeout);
+  }
+}
+
+/// 收完一个进程的 stdout/stderr 并等它退出；超时则杀掉并抛 [IdentityProbeException]。
+///
+/// 为什么不能等 `exitCode` 一完成就取消订阅：Dart 的 exitCode 可能早于管道剩余数据
+/// 送达，提前 cancel 会把 `--print-identity` 的输出截断成「宿主没有返回身份信息」。
+/// 超时路径同样要在 finally 里取消两条订阅，否则管道订阅泄漏。
+Future<ProcessResult> collectProcessOutput(
+  Process process, {
+  required Duration timeout,
+}) async {
+  final StringBuffer stdout = StringBuffer();
+  final StringBuffer stderr = StringBuffer();
+  final StreamSubscription<String> outSub =
+      process.stdout.transform(utf8.decoder).listen(stdout.write);
+  final StreamSubscription<String> errSub =
+      process.stderr.transform(utf8.decoder).listen(stderr.write);
+  final Future<void> outDone = outSub.asFuture<void>();
+  final Future<void> errDone = errSub.asFuture<void>();
+  try {
     final int exitCode = await process.exitCode.timeout(
       timeout,
       onTimeout: () {
@@ -164,8 +180,10 @@ class IdentityProbe {
         throw const IdentityProbeException('身份命令超时');
       },
     );
+    await Future.wait<void>(<Future<void>>[outDone, errDone]);
+    return ProcessResult(process.pid, exitCode, stdout.toString(), stderr.toString());
+  } finally {
     await outSub.cancel();
     await errSub.cancel();
-    return ProcessResult(process.pid, exitCode, stdout.toString(), stderr.toString());
   }
 }

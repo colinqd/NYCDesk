@@ -379,6 +379,9 @@ class FakeDesktopNative implements DesktopNative {
   void disconnect() {
     disconnected = true;
     running = false;
+    // 与 nycdesk_ffi 的契约一致（显式断开清掉上一次失败原因）：谁在断开之后才读
+    // lastError 就会拿到空串，逼着调用方在 disconnect 之前把原文抄走。
+    lastErrorMessage = '';
   }
 
   @override
@@ -701,6 +704,44 @@ void main() {
 
     expect((result as PairingFailure).wire, kTlsPinMismatchWire);
     expect(result.peerPin, observed);
+  });
+
+  test('会话通道 TLS：原生失败明细透传给 PairingFailure（disconnect 前抄走）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..tlsErrorCode = nycdeskErrAuth
+      ..lastErrorMessage = '会话握手失败：配对码不对';
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(result, isA<PairingFailure>());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, wireForFfiError(nycdeskErrAuth));
+    expect(failure.detail, '会话握手失败：配对码不对');
+  });
+
+  test('会话通道 TLS：同步失败也带原生明细', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..tlsConnectResult = nycdeskErrBusy
+      ..lastErrorMessage = '会话线程已在运行';
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final PairingResult result = await gateway.pair(kRequest);
+
+    expect(result, isA<PairingFailure>());
+    final PairingFailure failure = result as PairingFailure;
+    expect(failure.wire, wireForFfiError(nycdeskErrBusy));
+    expect(failure.detail, '会话线程已在运行');
   });
 
   test('会话通道：显式 allowInsecurePlaintext 时才走明文，并带上原因', () async {

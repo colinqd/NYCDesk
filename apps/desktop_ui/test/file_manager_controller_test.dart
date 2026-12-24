@@ -10,11 +10,47 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_job.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_controller.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_pane.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
 
 import 'support/file_manager_fakes.dart';
 import 'support/file_manager_harness.dart';
+
+/// 可控完成顺序的读面：list 挂起直到测试放行（复现并发 open 乱序返回）。
+class _GatedFileSource extends FakeFileSource {
+  _GatedFileSource({
+    required super.side,
+    required super.displayName,
+    super.defaultPathValue,
+    super.rootPathValue,
+  });
+
+  final Map<String, Completer<FileListing>> gates = <String, Completer<FileListing>>{};
+
+  @override
+  Future<FileListing> list(String path) {
+    listCalls++;
+    final Completer<FileListing> gate = Completer<FileListing>();
+    gates[path] = gate;
+    return gate.future;
+  }
+
+  void release(String path, List<FileItem> items) {
+    gates.remove(path)!.complete(FileListing(
+      path: path,
+      rootLabel: rootPathValue,
+      items: items,
+    ));
+  }
+}
+
+FileManagerController _gatedController(_GatedFileSource local) => FileManagerController(
+      localSource: local,
+      localOps: FakeSideOps(side: FileSide.local),
+      remoteSource: FakeFileSource(side: FileSide.remote, displayName: '被控端'),
+      remoteOps: FakeSideOps(side: FileSide.remote),
+    );
 
 void main() {
   test('120 项批量复制：进度逐项推进，文案带「N/120 完成 + 当前文件名」', () async {
@@ -204,5 +240,49 @@ void main() {
       describeFileError(FileSystemException('denied', '', const OSError('', 5))),
       contains('没有权限'),
     );
+  });
+
+  test('并发 open 乱序返回：旧目录晚到不覆盖新目录（D-19）', () async {
+    final _GatedFileSource local = _GatedFileSource(
+      side: FileSide.local,
+      displayName: '本机',
+      defaultPathValue: r'C:\home',
+      rootPathValue: r'C:\home',
+    );
+    final FileManagerController controller = _gatedController(local);
+
+    final Future<void> first = controller.open(FileSide.local, r'C:\home\A');
+    final Future<void> second = controller.open(FileSide.local, r'C:\home\B');
+    local.release(r'C:\home\B', <FileItem>[fileItem('b.txt')]);
+    await second;
+    local.release(r'C:\home\A', <FileItem>[fileItem('a.txt')]);
+    await first;
+
+    final FilePane pane = controller.paneOf(FileSide.local);
+    expect(pane.path, r'C:\home\B');
+    expect(pane.items.single.name, 'b.txt');
+    expect(pane.loading, isFalse);
+  });
+
+  test('旧目录的失败晚到：不把已打开的新目录抹成错误（D-19）', () async {
+    final _GatedFileSource local = _GatedFileSource(
+      side: FileSide.local,
+      displayName: '本机',
+      defaultPathValue: r'C:\home',
+      rootPathValue: r'C:\home',
+    );
+    final FileManagerController controller = _gatedController(local);
+
+    final Future<void> first = controller.open(FileSide.local, r'C:\home\A');
+    final Future<void> second = controller.open(FileSide.local, r'C:\home\B');
+    local.release(r'C:\home\B', <FileItem>[fileItem('b.txt')]);
+    await second;
+    local.gates.remove(r'C:\home\A')!.completeError(const FileOpError('旧请求失败'));
+    await first;
+
+    final FilePane pane = controller.paneOf(FileSide.local);
+    expect(pane.path, r'C:\home\B');
+    expect(pane.items.single.name, 'b.txt');
+    expect(pane.error, isNull);
   });
 }

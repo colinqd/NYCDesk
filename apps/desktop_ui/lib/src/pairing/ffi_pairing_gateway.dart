@@ -164,9 +164,9 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
     switch (start) {
       case _StartCancelled():
         return const PairingCancelled();
-      case _StartFailed(wire: final String wire):
+      case _StartFailed(wire: final String wire, detail: final String? detail):
         // 失败也带上"对面实际是谁"：错 pin / 换了证书时，那是用户唯一能照着改的值。
-        return PairingFailure(wire, peerPin: native.peerPin);
+        return PairingFailure(wire, peerPin: native.peerPin, detail: detail);
       case _StartOk():
         break;
     }
@@ -206,7 +206,7 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
       return const PairingFailure(kSignalingUnsupportedWire);
     }
     if (rc != nycdeskOk) {
-      return PairingFailure(wireForFfiError(rc), detail: native.lastError);
+      return PairingFailure(wireForFfiError(rc), detail: _nativeErrorDetail);
     }
     final _EarlyOutcome early = await _awaitHandshake(attempt);
     switch (early) {
@@ -214,12 +214,14 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
         return const PairingCancelled();
       case _EarlyError(code: final int code):
         // 先把会话线程收掉再报：否则它会带着"正在跑"的句柄留到下一次 pair。
+        // 原生层的句子比 wire 码具体得多（"服务器证书与 pin 不匹配" vs "连接失败"）；
+        // 必须在 disconnect 之前读，断开可能清掉 last_error。
+        final String? detail = _nativeErrorDetail;
         native.disconnect();
         return PairingFailure(
           wireForFfiError(code),
           peerPin: native.peerPin,
-          // 原生层的句子比 wire 码具体得多（"服务器证书与 pin 不匹配" vs "连接失败"）。
-          detail: native.lastError,
+          detail: detail,
         );
       case _EarlyNone():
         break;
@@ -398,6 +400,12 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
     return null;
   }
 
+  /// 原生层给的具体原因；空串按「没有」处理（界面会退回 wire 的固定文案）。
+  String? get _nativeErrorDetail {
+    final String detail = native.lastError;
+    return detail.isEmpty ? null : detail;
+  }
+
   /// 拨号 + 等早期失败。多 pin（轮换期 1..4 条）逐条试：pin 不符换下一条，
   /// 其余错误直接失败——把"换了证书但配置里还有旧 pin"这种正常轮换当成硬故障会误伤。
   Future<_StartOutcome> _startTls(PairingRequest request, int attempt) async {
@@ -407,6 +415,7 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
     // 写成 [''] 而不是给两套分支，是为了让"连一次、看结果"的逻辑只有一份。
     final List<String> pins = request.sessionPins.isEmpty ? const <String>[''] : request.sessionPins;
     String? lastWire;
+    String? lastDetail;
     for (final String pin in pins) {
       final int rc = persistentSession
           ? native.connectPersistentTls(
@@ -425,22 +434,25 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
             );
       if (rc == nycdeskErrUnsupported) {
         // 上面已按 supportsSessionTls 判过；半新不旧的 DLL 也绝不静默退回明文。
-        return _StartFailed(wireForFfiError(rc));
+        return _StartFailed(wireForFfiError(rc), detail: _nativeErrorDetail);
       }
       if (rc != nycdeskOk) {
-        return _StartFailed(wireForFfiError(rc));
+        return _StartFailed(wireForFfiError(rc), detail: _nativeErrorDetail);
       }
       final _EarlyOutcome early = await _awaitHandshake(attempt);
       switch (early) {
         case _EarlyCancelled():
           return const _StartCancelled();
         case _EarlyError(code: final int code):
+          // 原生层的句子比 wire 码具体得多；必须在 disconnect 之前读（断开可能清掉它）。
+          final String? detail = _nativeErrorDetail;
           native.disconnect();
           if (code == nycdeskErrTlsPinMismatch) {
             lastWire = wireForFfiError(code);
+            lastDetail = detail;
             continue; // 试下一条 pin
           }
-          return _StartFailed(wireForFfiError(code));
+          return _StartFailed(wireForFfiError(code), detail: detail);
         case _EarlyNone():
           final String? observed = native.peerPin;
           if (pin.isEmpty) {
@@ -461,7 +473,10 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
           return const _StartOk();
       }
     }
-    return _StartFailed(lastWire ?? wireForFfiError(nycdeskErrTlsPinMismatch));
+    return _StartFailed(
+      lastWire ?? wireForFfiError(nycdeskErrTlsPinMismatch),
+      detail: lastDetail,
+    );
   }
 
   /// 显式明文路径。只有 [allowInsecurePlaintext] 打开时才会走到这里，
@@ -492,7 +507,7 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
       );
     }
     if (rc != nycdeskOk) {
-      return _StartFailed(wireForFfiError(rc));
+      return _StartFailed(wireForFfiError(rc), detail: _nativeErrorDetail);
     }
     final _EarlyOutcome early = await _awaitHandshake(attempt);
     switch (early) {
@@ -500,8 +515,9 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
         return const _StartCancelled();
       case _EarlyError(code: final int code):
         // 握手没成：先把会话线程收掉，否则它会带着一个"正在跑"的句柄留到下一次 pair。
+        final String? detail = _nativeErrorDetail;
         native.disconnect();
-        return _StartFailed(wireForFfiError(code));
+        return _StartFailed(wireForFfiError(code), detail: detail);
       case _EarlyNone():
         _transport = SessionTransport.plaintext;
         _pinUsed = null;
@@ -854,9 +870,12 @@ class _StartOk extends _StartOutcome {
 }
 
 class _StartFailed extends _StartOutcome {
-  const _StartFailed(this.wire);
+  const _StartFailed(this.wire, {this.detail});
 
   final String wire;
+
+  /// 原生层给的具体原因（`nycdesk_last_error`）；null = 没有。
+  final String? detail;
 }
 
 class _StartCancelled extends _StartOutcome {

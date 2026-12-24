@@ -243,4 +243,24 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets('打开文件窗口失败：界面给出提示，不是点了没反应', (WidgetTester tester) async {
+    final FakeFileManagerLauncher launcher = FakeFileManagerLauncher()
+      ..failWith = StateError('createWindow 失败');
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      enterCapture: false,
+      fileManagerLauncher: launcher,
+    );
+
+    await tapKey(tester, 'sessionFileManager');
+    expect(find.byKey(const Key('sessionFileManagerFailed')), findsOneWidget);
+    expect(find.textContaining('createWindow 失败'), findsOneWidget);
+    expect(launcher.opened, isEmpty);
+
+    // 让 SnackBar 的自动消失定时器走完，避免测试结束时报 pending timer。
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
 }
