@@ -262,6 +262,32 @@ func TestWebSocketClientEnforcesMaxMessageBytes(t *testing.T) {
 	}
 }
 
+// 分片累计超限：每片都不超过 c.max，拼起来超过也必须拒绝。
+//
+// 先放一条累计恰好等于上限的分片消息做正对照：否则「拒绝超限」可能只是
+// 把分片路径整个拒掉了，测试照样绿。
+func TestWebSocketClientRejectsFragmentedMessageOverMaxBytes(t *testing.T) {
+	client, server := newPipePair()
+	writeAll(t, server, []byte(clientHandshakeResponse(rfcSampleAccept)))
+	conn, err := NewWebSocketClient(client, WSClientOptions{Host: "pipe", Key: rfcSampleKey, MaxMessageBytes: 4})
+	if err != nil {
+		t.Fatalf("握手失败：%v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	writeAll(t, server, serverFrameBytes(false, opBinary, []byte("12")))
+	writeAll(t, server, serverFrameBytes(true, opContinuation, []byte("34")))
+	if got, err := conn.ReadMessage(); err != nil || string(got) != "1234" {
+		t.Fatalf("累计等于上限的分片消息应放行，实际 %q err=%v", got, err)
+	}
+
+	writeAll(t, server, serverFrameBytes(false, opBinary, []byte("123")))
+	writeAll(t, server, serverFrameBytes(true, opContinuation, []byte("45")))
+	if _, err := conn.ReadMessage(); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("多片累计超过上限必须返回 ErrTooLarge，实际 %v", err)
+	}
+}
+
 func TestWebSocketClientWriteFrameSendsRawFrame(t *testing.T) {
 	conn, server := newClientOnPipe(t, clientHandshakeResponse(rfcSampleAccept))
 

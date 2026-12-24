@@ -250,6 +250,11 @@ func (c *wsClientConn) ReadMessage() ([]byte, error) {
 		default:
 			return nil, fmt.Errorf("%w: 未知 opcode 0x%X", ErrBadFrame, opcode)
 		}
+		// 单帧长度在 readFrame 里已按 c.max 卡过，但分片累计后仍可能超限：
+		// 不在这里再判一次，恶意服务端就能用多片小帧把客户端内存撑到无界。
+		if len(message) > c.max {
+			return nil, ErrTooLarge
+		}
 		if fin && started {
 			return message, nil
 		}
