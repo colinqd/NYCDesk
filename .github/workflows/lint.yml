@@ -26,9 +26,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # distribution 用 microsoft 而非 temurin：2026-12-24 api.adoptium.net 403 停服，
+      # temurin 在装 JDK 阶段就红（NYCD-397）；microsoft 的清单与下载都不经过 Adoptium。
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: "17"
       # detekt / ktlint 是两个 40MB 级的 jar，每次从 Maven Central 取。2026-12-11 撞到 429：
       # job 红在下载步，日志里只有 curl: (22)，看起来像 Kotlin 代码红。缓存把它们变成「有就校验、没有才下」。

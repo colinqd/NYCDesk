@@ -155,12 +155,19 @@ git-cliff 2.14.2 时 `changelog`），不冒充通过；`SUMMARY` 行分别给�
 | CMake | 4.3.1 | `pip install cmake==4.3.1`（PyPI 官方 wheel） |
 | Ninja | 1.13.2（`match: prefix`，见 §4.3） | `pip install ninja==1.13.2` |
 | Go | 1.26.3 | `actions/setup-go` |
-| JDK | Temurin 17.0.12 | `actions/setup-java` |
+| JDK | Microsoft Build of OpenJDK 17.0.12 | `actions/setup-java`（`distribution: microsoft`） |
 | Flutter | 3.29.3（Dart 3.7.2） | 本文件里直接下载 stable zip（sha256 写死）+ `--check-versions` 断言 |
 | Android SDK | `platforms;android-34`、`build-tools;34.0.0`、`platform-tools` | runner 镜像自带 `cmdline-tools` + 显式 `sdkmanager --install` |
 | Gradle | wrapper 8.10.2（仓库内） | `./gradlew` |
 | AGP / Kotlin | 8.7.3 / 1.9.22（仓库内） | Gradle |
 | git-cliff | 2.14.2（sha256 见 `tools/ci/changelog_gate.sh`） | 脚本按平台下载；装不上显式 SKIP |
+
+**JDK 发行版为什么是 `microsoft` 而不是 `temurin`（NYCD-397，2026-12-24）**：Eclipse Adoptium 安全事件导致
+`api.adoptium.net` 返回 403「Adoptium API temporarily offline」（status.adoptium.net 标 Major Outage，无恢复 ETA），
+`actions/setup-java` 的 `distribution: temurin` 在装 JDK 阶段就红，`android-unit` / `Android debug APK` 等 job
+一条测试都没跑。改用 `distribution: microsoft`：版本清单在 `actions/setup-java` 仓库内（经 `api.github.com` 读取），
+17.0.12 的下载地址 `https://aka.ms/download-jdk/microsoft-jdk-17.0.12-linux-x64.tar.gz` 实测 200（191,741,022 字节），
+不经过 `api.adoptium.net`；`java -version` 仍报 `17.0.12`，`steps.json` 的 exact pin 不变。
 
 `changelog` 门禁还有一个**仓库状态前置**：`changelog.sh` 按 `上一个 tag..本 tag` 切段，origin 上至少要
 有两个 `v*` 版本 tag。CI 是干净检出，tag 没推上去时该步骤打
@@ -457,7 +464,7 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 - Actions 服务本身：调度、计费/权限、runner 镜像差异（见 §6）。
 - `windows-2025` / `windows-2022` 上的 MSVC/Windows SDK 具体版本；`msys2` UCRT64 包版本。
 - `windows-2022` 上的 VS 大版本：靠 job 里的 vswhere 断言钉住（必须是 17），不是靠文档。
-- JDK 17.0.12 的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
+- JDK 17.0.12（Microsoft Build of OpenJDK）的下载与 Gradle 在该 JDK 上的行为（本机是 JBR 21；jvmTarget 都是 17）。
 - Ubuntu 24.04 的 gcc/CMake（本机 Linux 步骤走 WSL 22.04：gcc 11.4、cmake 3.22）。
 - git-cliff 的下载（本机到 github.com 不通 → 本机显式 SKIP；CI 侧需要看首次运行日志）。
 - Windows 本机跑 `go.test` 时，`TestServerBindsAlternatePort` 会随机撞上 Windows 的 UDP 排除端口段
@@ -586,7 +593,7 @@ CI 里它是 detekt 之前的独立一步 —— **先证明「坏输入会红�
 | cmake 4.3.1 / ninja 1.13.2 wheel | `python -m pip install`（msvc / linux-media） | 版本号写在命令行 | `actions/cache` → `~/.cache/pip`、`~/AppData/Local/pip/Cache`，key 含两个版本 | pip 自身报错即红（PyPI 限流极少见）；命中缓存后不联网 |
 | ruff 0.17.6 wheel | `lint.yml` 的 `lint-python` | 版本号 | 同上，key = `pip-ruff-0.17.6-<os>` | 同上 |
 | Go 1.26.3 + 模块 | `actions/setup-go` | `go-version` + `go.sum` | 内建（`cache: true`） | setup-go 自己重试 |
-| JDK Temurin 17 | `actions/setup-java` | `java-version` | 内建 toolchain 缓存 | — |
+| JDK Microsoft 17 | `actions/setup-java`（`distribution: microsoft`） | `java-version` | 内建 toolchain 缓存 | setup-java 自身报错即红 |
 | Android SDK 组件 | `sdkmanager --install`（pin 版本） | 包名 + 修订号 | Gradle caches 已缓存；SDK 本身靠镜像 | 红在装 SDK 那一步（镜像问题） |
 | Ubuntu 包（`build-essential`） | `apt-get install` | 镜像自带版本 | 不缓存（镜像已含） | 红在 apt 那一步 |
 
