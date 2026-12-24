@@ -2144,9 +2144,16 @@ FileTransferBridge::FileChannelConfigFactory MakeFileChannelFactory(
     if (out == nullptr || !announce.available || announce.port == 0 || announce.token.empty()) {
       return false;
     }
+    // 独立文件通道的协议握手只有一次性令牌、没有宿主身份证明；空 pin 的 TLS 会接受任意
+    // 证书，主动 MITM 可拿 hello 里的令牌连真宿主（与 Android F-03 同一条判据）。
+    // 只有会话本身是 TLS 且钉了宿主身份才拨这条通道，否则退回已由 SRP 认证的会话内文件族。
+    if (!tls.enabled || tls.peer_spki_pin_sha256_hex.empty()) {
+      return false;
+    }
     out->host = endpoint.host;
     out->port = announce.port;
     out->tls = tls;
+    out->tls.srp_authenticates = false;  // 文件通道没有 SRP，认证只能靠 pin
     out->token = announce.token;
     // 交互式接收：offer 先挂起等用户点（与 rev 21 的桌面语义一致）。
     out->policy.enabled = false;

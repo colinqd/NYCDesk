@@ -15,6 +15,7 @@
 
 #include "device_identity.hpp"
 
+#include "key_container.hpp"
 #include "win_text.hpp"
 
 #include "nycdesk/crypto/p256_spki.hpp"
@@ -372,6 +373,23 @@ IdentityResult LoadOrCreateDeviceIdentity(const std::string& directory) {
   return result;
 }
 
+bool DeleteKeyContainer(const std::wstring& container) {
+  if (container.empty()) {
+    return false;
+  }
+  ProviderHandle provider;
+  if (!StatusOk(::NCryptOpenStorageProvider(&provider.value, MS_KEY_STORAGE_PROVIDER, 0))) {
+    return false;
+  }
+  KeyHandle key;
+  if (!StatusOk(::NCryptOpenKey(provider.value, &key.value, container.c_str(), 0, 0))) {
+    return false;
+  }
+  const LONG deleted = ::NCryptDeleteKey(key.value, 0);
+  key.value = 0;  // DeleteKey 成功时句柄已被释放，不能再 FreeObject。
+  return StatusOk(deleted);
+}
+
 bool DeleteDeviceIdentity(const std::string& directory, std::string* error) {
   const std::string target = directory.empty() ? DefaultIdentityDirectory() : directory;
   const std::string container = ContainerNameForDirectory(target);
@@ -388,29 +406,9 @@ bool DeleteDeviceIdentity(const std::string& directory, std::string* error) {
     }
     return false;
   }
-
-  ProviderHandle provider;
-  const LONG opened_provider =
-      ::NCryptOpenStorageProvider(&provider.value, MS_KEY_STORAGE_PROVIDER, 0);
-  if (!StatusOk(opened_provider)) {
+  if (!DeleteKeyContainer(wide_container)) {
     if (error != nullptr) {
-      *error = StatusText("NCryptOpenStorageProvider", opened_provider);
-    }
-    return false;
-  }
-  KeyHandle key;
-  const LONG opened = ::NCryptOpenKey(provider.value, &key.value, wide_container.c_str(), 0, 0);
-  if (!StatusOk(opened)) {
-    if (error != nullptr) {
-      *error = StatusText("NCryptOpenKey(删除前)", opened);
-    }
-    return false;
-  }
-  const LONG deleted = ::NCryptDeleteKey(key.value, 0);
-  key.value = 0;  // DeleteKey 成功时句柄已被释放，不能再 FreeObject。
-  if (!StatusOk(deleted)) {
-    if (error != nullptr) {
-      *error = StatusText("NCryptDeleteKey", deleted);
+      *error = "删除密钥容器失败";
     }
     return false;
   }

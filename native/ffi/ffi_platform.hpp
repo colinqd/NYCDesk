@@ -55,6 +55,10 @@ inline void DestroyRendererForTexture(media::VideoRenderer* renderer) noexcept {
   ::DestroyRendererForTexture(renderer);
 }
 
+inline void DestroyRenderer(media::VideoRenderer* renderer) noexcept {
+  media::DestroyVideoRenderer(renderer);
+}
+
 inline std::uint64_t RendererSharedHandleForTest(media::VideoRenderer* renderer) noexcept {
   return media::win::RendererSharedHandleForTest(renderer);
 }
@@ -120,6 +124,10 @@ inline void SetRendererFrameReadyCallback(media::VideoRenderer* /*renderer*/, Fr
 }
 
 inline void DestroyRendererForTexture(media::VideoRenderer* renderer) noexcept { delete renderer; }
+
+inline void DestroyRenderer(media::VideoRenderer* renderer) noexcept {
+  media::DestroyVideoRenderer(renderer);
+}
 
 inline std::uint64_t RendererSharedHandleForTest(media::VideoRenderer* /*renderer*/) noexcept {
   return 0;  // 没有共享纹理：0 是「本平台没有这个能力」的事实，不是失败码

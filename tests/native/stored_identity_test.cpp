@@ -5,8 +5,8 @@
 // 反面同样重要：文件坏掉时**静默重建**看起来"恢复正常了"，实际是悄悄换了一张证书 ——
 // 主控端会把它判成攻击，而用户完全不知道是自己机器上一个坏文件造成的。
 //
-// 断言走**公共契约**（CreateTlsServerIdentity + stored_identity_path），不碰平台私有头：
-// 它钉的是宿主与主控端共同依赖的那几条性质，而不是某个实现细节。
+// 身份/pin 断言走**公共契约**（CreateTlsServerIdentity + stored_identity_path）；
+// CNG 容器清理断言（N-09）需要平台私有头拿到本次导入的容器名，只按名查、不枚举删。
 // 跨进程的那一半证据见交付报告与 docs/session-identity.md §7：同一个身份起两次宿主，`spki_pin=` 逐字节相同。
 //
 // 临时目录按进程号 + 随机后缀命名，用例结束（含失败路径）删掉自己建的文件：
@@ -15,21 +15,25 @@
 #include <windows.h>
 
 #include <bcrypt.h>
+#include <ncrypt.h>
 
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 #include "check.hpp"
+#include "tls_schannel_server.hpp"
 
 namespace {
 
 using nycdesk::transport::CreateTlsServerIdentity;
 using nycdesk::transport::DeleteStoredTlsIdentity;
+using nycdesk::transport::SchannelServerIdentity;
 using nycdesk::transport::TlsServerIdentity;
 using nycdesk::transport::TlsServerIdentityInfo;
 using nycdesk::transport::TlsServerIdentityOptions;
@@ -108,6 +112,35 @@ bool WriteFileBytes(const std::string& path, const std::string& bytes) {
   return ok;
 }
 
+// 当前用户 KSP 里的 CNG 容器名集合。PFX 导入会落一个持久容器（Schannel 拒绝临时键），
+// 用例要断言自己导入的那一个在身份对象析构后确实被删掉了（NYCD-351 N-09）。
+std::set<std::wstring> ListContainers() {
+  std::set<std::wstring> names;
+  NCRYPT_PROV_HANDLE provider = 0;
+  if (::NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0) != ERROR_SUCCESS) {
+    return names;
+  }
+  NCryptKeyName* entry = nullptr;
+  void* state = nullptr;
+  for (;;) {
+    if (::NCryptEnumKeys(provider, nullptr, &entry, &state, 0) != ERROR_SUCCESS || entry == nullptr) {
+      break;
+    }
+    if (entry->pszName != nullptr) {
+      names.insert(entry->pszName);
+    }
+    ::NCryptFreeBuffer(entry);
+    entry = nullptr;
+  }
+  (void)::NCryptFreeObject(provider);
+  return names;
+}
+
+std::wstring ContainerOf(const TlsServerIdentity* identity) {
+  const auto* schannel = dynamic_cast<const SchannelServerIdentity*>(identity);
+  return schannel != nullptr ? schannel->key_container() : std::wstring();
+}
+
 }  // namespace
 
 int main() {
@@ -116,6 +149,7 @@ int main() {
   CHECK(::GetFileAttributesA(fixture.identity_file().c_str()) == INVALID_FILE_ATTRIBUTES);
 
   std::string pin_first;
+  std::wstring first_container;
   {
     std::unique_ptr<TlsServerIdentity> identity;
     TlsServerIdentityInfo info;
@@ -126,10 +160,16 @@ int main() {
     CHECK(::GetFileAttributesA(fixture.identity_file().c_str()) != INVALID_FILE_ATTRIBUTES);
     if (identity != nullptr) {
       pin_first.assign(identity->SpkiPin());
+      first_container = ContainerOf(identity.get());
+      // 正对照：PFX 导入确实落了一个持久容器；否则「析构后容器消失」是空断言。
+      CHECK(!first_container.empty());
+      CHECK(ListContainers().count(first_container) == 1);
     }
     std::fprintf(stdout, "  first pin=%.16s...\n", pin_first.c_str());
     CHECK(pin_first.size() == 64);
   }
+  CHECK(!first_container.empty());
+  CHECK(ListContainers().count(first_container) == 0);
 
   // 同一份文件、新对象 = 复用同一张证书（宿主重启走的就是这条）。
   //
@@ -137,6 +177,7 @@ int main() {
   // 私钥容器，Schannel 的 AcquireCredentialsHandle 会报 SEC_E_NO_CREDENTIALS
   // (0x8009030E)，现象是"首次启动能用、重启后每条连接都握不上手" —— pin 照样算得出来，
   // 所以只比 pin 的用例全绿。MakeProvider 走的就是产品握手的同一段准备。
+  std::wstring second_container;
   {
     std::unique_ptr<TlsServerIdentity> identity;
     TlsServerIdentityInfo info;
@@ -144,11 +185,16 @@ int main() {
     CHECK(!info.created_first_time);
     if (identity != nullptr) {
       CHECK(std::string(identity->SpkiPin()) == pin_first);
+      second_container = ContainerOf(identity.get());
+      CHECK(!second_container.empty());
+      CHECK(ListContainers().count(second_container) == 1);
       nycdesk::transport::TlsServerProvider* provider = nullptr;
       CHECK(nycdesk::IsOk(identity->MakeProvider(&provider)));
       delete provider;
     }
   }
+  CHECK(!second_container.empty());
+  CHECK(ListContainers().count(second_container) == 0);
 
   // 损坏：改掉 PFX 中间的一个字节 → 必须失败、给出原因，且**不**覆盖原文件。
   std::string original;
@@ -174,6 +220,7 @@ int main() {
     CHECK(error.empty());
     CHECK(::GetFileAttributesA(fixture.identity_file().c_str()) == INVALID_FILE_ATTRIBUTES);
   }
+  std::wstring regenerated_container;
   {
     std::unique_ptr<TlsServerIdentity> identity;
     TlsServerIdentityInfo info;
@@ -183,8 +230,13 @@ int main() {
       const std::string regenerated(identity->SpkiPin());
       std::fprintf(stdout, "  regenerated pin=%.16s...\n", regenerated.c_str());
       CHECK(regenerated != pin_first);
+      regenerated_container = ContainerOf(identity.get());
+      CHECK(!regenerated_container.empty());
+      CHECK(ListContainers().count(regenerated_container) == 1);
     }
   }
+  CHECK(!regenerated_container.empty());
+  CHECK(ListContainers().count(regenerated_container) == 0);
 
   // 幂等清理：再删一次也是成功（清理动作不许因为"已经没有"而报错）。
   {

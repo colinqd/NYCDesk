@@ -26,11 +26,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <vector>
 
 #include "nycdesk/session/clipboard_channel.hpp"
+#include "nycdesk/session/clipboard_header.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -133,34 +135,39 @@ bool ReadSensitive() {
   return exclude != 0 && ::IsClipboardFormatAvailable(exclude) != 0;
 }
 
-// CF_DIB 的像素尺寸。BITMAPINFOHEADER 的 biHeight 为负表示自上而下（top-down）。
-bool DibSize(const void* data, std::size_t size, std::uint32_t* width, std::uint32_t* height) {
-  if (data == nullptr || size < sizeof(BITMAPINFOHEADER)) {
-    return false;
+// 把 HGLOBAL 的内容抄出来。**在 ClipboardLock 作用域内调用**：GlobalLock 之后
+// 句柄仍然归剪贴板所有，CloseClipboard 之后内容就没了。
+// 先 GlobalSize 判上限再分配：任何本机应用都能往剪贴板放一块超大 HGLOBAL，
+// 先整块拷贝再拒收等于让宿主替它分配一次（NYCD-351 N-05）。
+Status CopyHandle(HGLOBAL handle, std::size_t max_bytes, std::vector<std::uint8_t>* out) {
+  if (handle == nullptr || out == nullptr) {
+    return Status::NotFound;
   }
-  BITMAPINFOHEADER header{};
-  std::memcpy(&header, data, sizeof(header));
-  if (header.biWidth <= 0 || header.biHeight == 0) {
-    return false;
+  const SIZE_T size = ::GlobalSize(handle);
+  if (size == 0) {
+    return Status::IoError;
   }
-  *width = static_cast<std::uint32_t>(header.biWidth);
-  *height = static_cast<std::uint32_t>(header.biHeight < 0 ? -header.biHeight : header.biHeight);
-  return true;
+  if (size > max_bytes) {
+    return Status::InvalidArgument;
+  }
+  GlobalBuffer buffer(handle);
+  if (!buffer.Lock()) {
+    return Status::IoError;
+  }
+  const auto* bytes = static_cast<const std::uint8_t*>(buffer.data());
+  out->assign(bytes, bytes + buffer.size());
+  return Status::Ok;
 }
 
-// 把 HGLOBAL 的内容整块抄出来。**在 ClipboardLock 作用域内调用**：GlobalLock 之后
-// 句柄仍然归剪贴板所有，CloseClipboard 之后内容就没了。
-bool CopyHandle(HGLOBAL handle, std::vector<std::uint8_t>* out) {
-  if (handle == nullptr || out == nullptr) {
-    return false;
-  }
+// 只锁头读尺寸，不整块复制（DIB 可达 33 MB）。
+bool ImageSizeFromHandle(HGLOBAL handle, bool png, std::uint32_t* width, std::uint32_t* height) {
   GlobalBuffer buffer(handle);
   if (!buffer.Lock()) {
     return false;
   }
   const auto* bytes = static_cast<const std::uint8_t*>(buffer.data());
-  out->assign(bytes, bytes + buffer.size());
-  return true;
+  return png ? PngDimensions(bytes, buffer.size(), width, height)
+             : DibDimensions(bytes, buffer.size(), width, height);
 }
 
 // 把 UTF-16 转成 UTF-8。**不用** WideCharToMultiByte 的 CP_UTF8 之外的口径：
@@ -245,17 +252,9 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     if (has_png || has_dib) {
       std::uint32_t width = 0;
       std::uint32_t height = 0;
-      if (has_png) {
-        std::vector<std::uint8_t> bytes;
-        if (CopyHandle(static_cast<HGLOBAL>(::GetClipboardData(png_format)), &bytes)) {
-          PngSize(bytes, &width, &height);
-        }
-      } else {
-        std::vector<std::uint8_t> bytes;
-        if (CopyHandle(static_cast<HGLOBAL>(::GetClipboardData(CF_DIB)), &bytes)) {
-          DibSize(bytes.data(), bytes.size(), &width, &height);
-        }
-      }
+      const UINT format = has_png ? png_format : CF_DIB;
+      ImageSizeFromHandle(static_cast<HGLOBAL>(::GetClipboardData(format)), has_png, &width,
+                          &height);
       out->image_width = width;
       out->image_height = height;
     }
@@ -324,24 +323,6 @@ class WindowsClipboardBackend final : public ClipboardBackend {
   }
 
  private:
-  // PNG 的 IHDR 在固定偏移上：8 字节签名 + 4 字节长度 + 4 字节类型 + 4 字节宽 + 4 字节高。
-  static void PngSize(const std::vector<std::uint8_t>& bytes, std::uint32_t* width,
-                      std::uint32_t* height) {
-    static constexpr std::size_t kIhdrWidthOffset = 16;
-    static constexpr std::size_t kIhdrHeightOffset = 20;
-    if (bytes.size() < kIhdrHeightOffset + 4) {
-      return;
-    }
-    const auto read_be32 = [&bytes](std::size_t offset) {
-      return (static_cast<std::uint32_t>(bytes[offset]) << 24) |
-             (static_cast<std::uint32_t>(bytes[offset + 1]) << 16) |
-             (static_cast<std::uint32_t>(bytes[offset + 2]) << 8) |
-             static_cast<std::uint32_t>(bytes[offset + 3]);
-    };
-    *width = read_be32(kIhdrWidthOffset);
-    *height = read_be32(kIhdrHeightOffset);
-  }
-
   /**
    * 文本的**真实** UTF-8 字节数。
    *
@@ -367,7 +348,7 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     while (length < chars && text[length] != L'\0') {
       ++length;
     }
-    if (length == 0) {
+    if (length == 0 || length > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
       return 0;
     }
     const int bytes = ::WideCharToMultiByte(
@@ -399,6 +380,22 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     while (length < chars && text[length] != L'\0') {
       ++length;
     }
+    if (length == 0) {
+      out->text.clear();
+      return Status::Ok;
+    }
+    if (length > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+      return Status::InvalidArgument;
+    }
+    // 先量 UTF-8 字节数再分配：超大文本不能先整块转出来再拒。
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(length), nullptr, 0,
+                                            nullptr, nullptr);
+    if (bytes <= 0) {
+      return Status::IoError;
+    }
+    if (static_cast<std::uint64_t>(bytes) > kClipboardMaxTextBytes) {
+      return Status::InvalidArgument;
+    }
     if (!WideToUtf8(text, static_cast<int>(length), &out->text)) {
       return Status::IoError;
     }
@@ -414,13 +411,7 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     if (handle == nullptr) {
       return Status::NotFound;
     }
-    if (!CopyHandle(handle, &out->bytes)) {
-      return Status::IoError;
-    }
-    if (out->bytes.size() > kClipboardMaxImageBytes) {
-      return Status::InvalidArgument;
-    }
-    return Status::Ok;
+    return CopyHandle(handle, kClipboardMaxImageBytes, &out->bytes);
   }
 
   Status ReadDib(ClipboardPayload* out) {
@@ -428,13 +419,7 @@ class WindowsClipboardBackend final : public ClipboardBackend {
     if (handle == nullptr) {
       return Status::NotFound;
     }
-    if (!CopyHandle(handle, &out->bytes)) {
-      return Status::IoError;
-    }
-    if (out->bytes.size() > kClipboardMaxDibBytes) {
-      return Status::InvalidArgument;
-    }
-    return Status::Ok;
+    return CopyHandle(handle, kClipboardMaxDibBytes, &out->bytes);
   }
 
   Status ReadFiles(ClipboardPayload* out) {

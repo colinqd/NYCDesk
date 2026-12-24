@@ -6,6 +6,7 @@
 
 #include "port_map.hpp"
 
+#include "nycdesk/common/endian.hpp"
 #include "nycdesk/net/ipv4.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -50,10 +51,7 @@ std::uint16_t GetU16(const std::uint8_t* data, std::size_t offset) {
 }
 
 std::uint32_t GetU32(const std::uint8_t* data, std::size_t offset) {
-  return (static_cast<std::uint32_t>(data[offset]) << 24) |
-         (static_cast<std::uint32_t>(data[offset + 1]) << 16) |
-         (static_cast<std::uint32_t>(data[offset + 2]) << 8) |
-         static_cast<std::uint32_t>(data[offset + 3]);
+  return ReadBe32(data + offset);
 }
 
 // IPv4 在 PCP 里用 IPv4-mapped IPv6 表示（:::ffff:a.b.c.d）。
@@ -239,7 +237,8 @@ Status PcpMap(const PortMapConfig& config, PortMapIo& io, const std::string& gat
     result->detail = "发送 PCP 请求失败";
     return sent;
   }
-  // 等一个**属于本例**的响应：路由器可能同时回多个（重传），按 version/opcode 过滤。
+  // 等一个**属于本例**的响应：路由器可能同时回多个（重传），按来源端口 + nonce +
+  // internal_port 过滤（NYCD-351 N-10）。
   nycdesk::transport::Deadline deadline =
       nycdesk::transport::Deadline::AfterMillis(config.timeout_ms);
   for (;;) {
@@ -249,8 +248,10 @@ Status PcpMap(const PortMapConfig& config, PortMapIo& io, const std::string& gat
     }
     std::uint8_t buffer[256]{};
     std::size_t got = 0;
-    const Status received =
-        datagram->RecvFrom(deadline.RemainingMs(), buffer, sizeof(buffer), &got, nullptr, nullptr);
+    std::string from_host;
+    std::uint16_t from_port = 0;
+    const Status received = datagram->RecvFrom(deadline.RemainingMs(), buffer, sizeof(buffer), &got,
+                                               &from_host, &from_port);
     if (received == Status::Timeout) {
       result->detail = "PCP 请求无响应（路由器未启用 PCP）";
       return Status::Timeout;
@@ -259,8 +260,11 @@ Status PcpMap(const PortMapConfig& config, PortMapIo& io, const std::string& gat
       result->detail = "PCP 接收失败";
       return received;
     }
+    if (from_host != gateway || from_port != config.pcp_port) {
+      continue;
+    }
     PcpMapReply reply;
-    if (!DecodePcpMapResponse(buffer, got, &reply)) {
+    if (!DecodePcpMapResponse(buffer, got, request, &reply)) {
       continue;
     }
     if (reply.result_code != 0) {
@@ -299,32 +303,47 @@ Status NatPmpMap(const PortMapConfig& config, PortMapIo& io, const std::string& 
     result->detail = "发送 NAT-PMP 请求失败";
     return sent;
   }
-  std::uint8_t buffer[256]{};
-  std::size_t got = 0;
-  const Status received = datagram->RecvFrom(config.timeout_ms, buffer, sizeof(buffer), &got,
-                                             nullptr, nullptr);
-  if (received == Status::Timeout) {
-    result->detail = "NAT-PMP 请求无响应（路由器未启用 NAT-PMP）";
-    return Status::Timeout;
+  // 与 PCP 同一条纪律：只认网关端口回来的、internal_port 对得上的映射应答（N-10）。
+  nycdesk::transport::Deadline deadline =
+      nycdesk::transport::Deadline::AfterMillis(config.timeout_ms);
+  for (;;) {
+    if (deadline.expired()) {
+      result->detail = "NAT-PMP 请求无响应（路由器未启用 NAT-PMP）";
+      return Status::Timeout;
+    }
+    std::uint8_t buffer[256]{};
+    std::size_t got = 0;
+    std::string from_host;
+    std::uint16_t from_port = 0;
+    const Status received = datagram->RecvFrom(deadline.RemainingMs(), buffer, sizeof(buffer), &got,
+                                               &from_host, &from_port);
+    if (received == Status::Timeout) {
+      result->detail = "NAT-PMP 请求无响应（路由器未启用 NAT-PMP）";
+      return Status::Timeout;
+    }
+    if (!IsOk(received)) {
+      result->detail = "NAT-PMP 接收失败";
+      return received;
+    }
+    if (from_host != gateway || from_port != config.natpmp_port) {
+      continue;
+    }
+    NatPmpMapReply reply;
+    if (!DecodeNatPmpMapResponse(buffer, got, &reply) ||
+        reply.internal_port != config.internal_port) {
+      continue;
+    }
+    if (reply.result_code != 0) {
+      char text[64];
+      std::snprintf(text, sizeof(text), "NAT-PMP 结果码 %u",
+                    static_cast<unsigned>(reply.result_code));
+      result->detail = text;
+      return Status::IoError;
+    }
+    result->external_port = reply.external_port;
+    result->lease_seconds = reply.lifetime_seconds;
+    break;
   }
-  if (!IsOk(received)) {
-    result->detail = "NAT-PMP 接收失败";
-    return received;
-  }
-  NatPmpMapReply reply;
-  if (!DecodeNatPmpMapResponse(buffer, got, &reply)) {
-    result->detail = "NAT-PMP 响应不是映射应答";
-    return Status::IoError;
-  }
-  if (reply.result_code != 0) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "NAT-PMP 结果码 %u",
-                  static_cast<unsigned>(reply.result_code));
-    result->detail = text;
-    return Status::IoError;
-  }
-  result->external_port = reply.external_port;
-  result->lease_seconds = reply.lifetime_seconds;
   if (lifetime_seconds == 0) {
     return Status::Ok;  // 删除请求不需要外部地址
   }
@@ -336,15 +355,30 @@ Status NatPmpMap(const PortMapConfig& config, PortMapIo& io, const std::string& 
     result->detail = "NAT-PMP 外部地址请求发送失败";
     return asked;
   }
-  got = 0;
-  const Status answered = datagram->RecvFrom(config.timeout_ms, buffer, sizeof(buffer), &got,
-                                             nullptr, nullptr);
-  if (!IsOk(answered) ||
-      !DecodeNatPmpExternalIpResponse(buffer, got, &result->external_ipv4)) {
-    result->detail = "NAT-PMP 没回答外部地址（拿不到 WAN IP，候选无从登记）";
-    return Status::Timeout;
+  deadline = nycdesk::transport::Deadline::AfterMillis(config.timeout_ms);
+  for (;;) {
+    if (deadline.expired()) {
+      result->detail = "NAT-PMP 没回答外部地址（拿不到 WAN IP，候选无从登记）";
+      return Status::Timeout;
+    }
+    std::uint8_t buffer[256]{};
+    std::size_t got = 0;
+    std::string from_host;
+    std::uint16_t from_port = 0;
+    const Status answered = datagram->RecvFrom(deadline.RemainingMs(), buffer, sizeof(buffer), &got,
+                                               &from_host, &from_port);
+    if (!IsOk(answered)) {
+      result->detail = "NAT-PMP 没回答外部地址（拿不到 WAN IP，候选无从登记）";
+      return Status::Timeout;
+    }
+    if (from_host != gateway || from_port != config.natpmp_port) {
+      continue;
+    }
+    if (!DecodeNatPmpExternalIpResponse(buffer, got, &result->external_ipv4)) {
+      continue;
+    }
+    return Status::Ok;
   }
-  return Status::Ok;
 }
 
 std::string AddMappingArgs(const PortMapConfig& config, std::uint16_t external_port,
@@ -579,11 +613,21 @@ std::vector<std::uint8_t> EncodePcpMapRequest(const PcpMapRequest& request) {
   return out;
 }
 
-bool DecodePcpMapResponse(const std::uint8_t* data, std::size_t size, PcpMapReply* reply) {
+bool DecodePcpMapResponse(const std::uint8_t* data, std::size_t size, const PcpMapRequest& request,
+                          PcpMapReply* reply) {
   if (data == nullptr || reply == nullptr || size < 60) {
     return false;
   }
   if (data[0] != 2 || data[1] != 0x81) {  // version 2 + R=1 + opcode MAP
+    return false;
+  }
+  for (std::size_t index = 0; index < 12; ++index) {
+    const std::uint8_t expected = index < request.nonce.size() ? request.nonce[index] : 0;
+    if (data[24 + index] != expected) {
+      return false;
+    }
+  }
+  if (GetU16(data, 40) != request.internal_port) {
     return false;
   }
   reply->result_code = data[3];
@@ -993,7 +1037,16 @@ void PortMapSession::Release() {
     return;
   }
   PortMapOutcome ignored;
-  (void)ApplyLifetime(outcome_.external_port, 0, &ignored);
+  const Status status = ApplyLifetime(outcome_.external_port, 0, &ignored);
+  if (!IsOk(status)) {
+    // 失败时保留 outcome：析构/下一次 StopMaintenance 还能再试一次，日志也不谎报已回收
+    // （NYCD-351 N-15）。
+    std::fprintf(stdout, "wan_map=release_failed provider=%s ext_port=%u reason=%s\n",
+                 outcome_.provider.c_str(), static_cast<unsigned>(outcome_.external_port),
+                 ignored.reason.empty() ? StatusName(status) : ignored.reason.c_str());
+    std::fflush(stdout);
+    return;
+  }
   std::fprintf(stdout, "wan_map=released provider=%s ext_port=%u\n",
                outcome_.provider.c_str(), static_cast<unsigned>(outcome_.external_port));
   std::fflush(stdout);

@@ -55,6 +55,9 @@ class SchannelServerIdentity final : public TlsServerIdentity {
   // 平台内部用：证书上下文本身。
   PCCERT_CONTEXT certificate() const { return cert(); }
 
+  // 测试用：本次 PFX 导入生成的持久容器名（空 = 非 PFX 路径或导入失败）。
+  const std::wstring& key_container() const { return pfx_container_; }
+
   // 自愈入口：重新导入一次 PFX 并换掉手里的证书上下文，返回新上下文（失败返回 nullptr）。
   //
   // 为什么需要：`AcquireCredentialsHandle` 报 SEC_E_NO_CREDENTIALS(0x8009030D) 时，
@@ -69,7 +72,10 @@ class SchannelServerIdentity final : public TlsServerIdentity {
   PCCERT_CONTEXT cert() const { return pfx_cert_ != nullptr ? pfx_cert_ : ephemeral_.certificate(); }
 
   tls_core::EphemeralIdentity ephemeral_;  // 一次性自签路径的身份（默认，开发/测试）
-  PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书（容器由导入方/部署方持有）
+  PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书
+  // PFXImportCertStore 为本次导入生成的持久容器名（每次导入都是新的随机名）。
+  // 析构/重新导入时按名删掉自己导入的那一份，避免每启动一次就在用户 KSP 里多一个容器。
+  std::wstring pfx_container_;
   // 重新导入所需的来源。只有 PFX 路径有；自签路径留空（ReimportCertificate 返回 nullptr）。
   std::string pfx_path_;
   std::string pfx_password_;

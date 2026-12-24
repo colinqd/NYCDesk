@@ -45,8 +45,8 @@ cl 会把 `-Wall` 当成 `/Wall`（全量告警），谁改一次选项就会把
 - **不感知 profile**：`MediaConfig.profile` 在本层**一个字都不读**，参数只来自注入的数值字段；
   也没有 `Yuv444` / `1440` / `12000` 这类 profile 派生字面量。
 - 无 JSON 编解码、无协议结构体（协议只有 `protocol_gen.hpp` 一份）。
-- 当前 LOC：16588（预算 16600，登记在 `tools/ci/rules.toml` 的 `[boundary.platform_loc_budget]`；
-  以 `python tools/ci/boundary_check.py` 实测为准）。
+- 当前 LOC 与预算以 `python tools/ci/boundary_check.py` 实测为准（预算登记在
+  `tools/ci/rules.toml` 的 `[boundary.platform_loc_budget]`，不在此写死数字）。
 
 ## 实现里踩过的坑（都是真实编译/运行撞出来的，不是抄文档）
 

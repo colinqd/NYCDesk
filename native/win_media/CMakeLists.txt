@@ -871,10 +871,20 @@ add_executable(clipboard_win_test tests/clipboard_win_test.cpp)
 target_include_directories(clipboard_win_test PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  ${NYCDESK_TEST_DIR}/../support
   ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(clipboard_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(clipboard_win_test PRIVATE nycdesk_win_media)
 add_test(NAME clipboard_win COMMAND clipboard_win_test)
+
+# 剪贴板「先量后拷」上限（NYCD-351 N-05）：超限文本/PNG 必须拒，Describe 只读头。
+add_executable(clipboard_win_limit_test ${NYCDESK_TEST_DIR}/clipboard_win_limit_test.cpp)
+target_include_directories(clipboard_win_limit_test PRIVATE
+  ${NYCDESK_COMMON_INCLUDE}
+  ${NYCDESK_TEST_DIR}/../support)
+target_compile_options(clipboard_win_limit_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(clipboard_win_limit_test PRIVATE nycdesk_win_media)
+add_test(NAME clipboard_win_limit COMMAND clipboard_win_limit_test)
 
 # ---------------------------------------------------------------------------
 # 隐私遮罩（schema_rev 12）：真窗口的显示/置顶/点击穿透/捕获排除位
@@ -983,3 +993,14 @@ target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt ws2_32)
 # 不清理就会在用户的 KSP 里越积越多）。
 add_dependencies(ffi_smoke_test nycdesk_ffi)
 add_test(NAME ffi_smoke COMMAND ffi_smoke_test)
+
+# FFI 生命周期 / struct_size 前缀 / 文件入口会话守卫（NYCD-351 N-06/N-12/N-14/N-18）。
+add_executable(ffi_lifecycle_test ${NYCDESK_TEST_DIR}/ffi_lifecycle_test.cpp)
+target_include_directories(ffi_lifecycle_test PRIVATE
+  ${NYCDESK_FFI_DIR}
+  ${NYCDESK_COMMON_INCLUDE}
+  ${NYCDESK_TEST_DIR}/../support)
+target_compile_options(ffi_lifecycle_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(ffi_lifecycle_test PRIVATE nycdesk_ffi)
+add_dependencies(ffi_lifecycle_test nycdesk_ffi)
+add_test(NAME ffi_lifecycle COMMAND ffi_lifecycle_test)

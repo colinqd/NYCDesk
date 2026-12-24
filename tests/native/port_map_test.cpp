@@ -12,6 +12,7 @@
 // 假服务器在**同一进程的真实 loopback 端口**上跑（UDP + HTTP），所以它同时验证了
 // port_map_net.cpp 里的真 IO（UDP socket / 明文 HTTP / SSDP 搜索），而不是只验一份替身。
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -142,6 +143,10 @@ class FakeUdpServer {
         if (got <= 0) {
           continue;
         }
+        {
+          std::lock_guard<std::mutex> lock(last_from_mutex_);
+          last_from_ = from;
+        }
         const std::vector<std::uint8_t> request(buffer, buffer + got);
         const std::vector<std::uint8_t> reply = handler_(request);
         if (reply.empty()) {
@@ -153,6 +158,28 @@ class FakeUdpServer {
       }
     });
     return true;
+  }
+
+  // 从**另一个源端口**给最近一次请求的客户端发一个包（伪造来源测试用）。
+  bool SendFromOtherPort(const std::vector<std::uint8_t>& bytes) {
+    sockaddr_in target{};
+    {
+      std::lock_guard<std::mutex> lock(last_from_mutex_);
+      target = last_from_;
+    }
+    if (target.sin_family != AF_INET) {
+      return false;
+    }
+    std::uint16_t port = 0;
+    const TestSocket sock = BindLoopback(SOCK_DGRAM, &port);
+    if (sock == kInvalidSocket) {
+      return false;
+    }
+    const int sent = ::sendto(sock, reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<int>(bytes.size()), 0,
+                              reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+    TestClose(sock);
+    return sent == static_cast<int>(bytes.size());
   }
 
   void Stop() {
@@ -174,6 +201,8 @@ class FakeUdpServer {
   std::atomic<bool> stop_{false};
   std::thread thread_;
   Handler handler_;
+  sockaddr_in last_from_{};
+  std::mutex last_from_mutex_;
 };
 
 // ---------------------------------------------------------------------------
@@ -303,6 +332,7 @@ struct PcpSeen {
   std::uint32_t lifetime{0};
   std::uint16_t internal_port{0};
   std::uint16_t suggested_port{0};
+  std::array<std::uint8_t, 12> nonce{};
   std::string client_ip;
   bool valid{false};
 };
@@ -319,15 +349,19 @@ PcpSeen ParsePcpRequest(const std::vector<std::uint8_t>& data) {
                   (static_cast<std::uint32_t>(data[6]) << 8) | data[7];
   seen.client_ip = std::to_string(data[20]) + "." + std::to_string(data[21]) + "." +
                    std::to_string(data[22]) + "." + std::to_string(data[23]);
+  for (std::size_t index = 0; index < seen.nonce.size(); ++index) {
+    seen.nonce[index] = data[24 + index];
+  }
   seen.internal_port = static_cast<std::uint16_t>((data[40] << 8) | data[41]);
   seen.suggested_port = static_cast<std::uint16_t>((data[42] << 8) | data[43]);
   seen.valid = seen.version == 2 && seen.opcode == 1 && data[36] == 6;
   return seen;
 }
 
-std::vector<std::uint8_t> MakePcpMapResponse(std::uint16_t external_port,
-                                             const std::string& external_ip,
-                                             std::uint32_t lifetime) {
+std::vector<std::uint8_t> MakePcpMapResponse(std::uint16_t internal_port,
+                                             std::uint16_t external_port,
+                                             const std::string& external_ip, std::uint32_t lifetime,
+                                             const std::array<std::uint8_t, 12>& nonce) {
   std::vector<std::uint8_t> out(60, 0);
   out[0] = 2;
   out[1] = 0x81;  // R=1, opcode=MAP
@@ -336,6 +370,11 @@ std::vector<std::uint8_t> MakePcpMapResponse(std::uint16_t external_port,
   out[5] = static_cast<std::uint8_t>(lifetime >> 16);
   out[6] = static_cast<std::uint8_t>(lifetime >> 8);
   out[7] = static_cast<std::uint8_t>(lifetime);
+  for (std::size_t index = 0; index < nonce.size(); ++index) {
+    out[24 + index] = nonce[index];
+  }
+  out[40] = static_cast<std::uint8_t>(internal_port >> 8);
+  out[41] = static_cast<std::uint8_t>(internal_port);
   out[42] = static_cast<std::uint8_t>(external_port >> 8);
   out[43] = static_cast<std::uint8_t>(external_port);
   out[54] = 0xFF;
@@ -424,6 +463,7 @@ struct FakePcpRouter {
   std::mutex mu;
   std::vector<PcpSeen> seen;
   std::string external_ip{"203.0.113.7"};
+  std::atomic<bool> fail_release{false};
 
   bool Start() {
     return server.Start([this](const std::vector<std::uint8_t>& request) {
@@ -435,7 +475,13 @@ struct FakePcpRouter {
         std::lock_guard<std::mutex> lock(mu);
         seen.push_back(parsed);
       }
-      return MakePcpMapResponse(7812, external_ip, parsed.lifetime == 0 ? 0 : 3600);
+      std::vector<std::uint8_t> reply =
+          MakePcpMapResponse(parsed.internal_port, 7812, external_ip,
+                             parsed.lifetime == 0 ? 0 : 3600, parsed.nonce);
+      if (parsed.lifetime == 0 && fail_release.load()) {
+        reply[3] = 1;  // 非 0 结果码：回收失败
+      }
+      return reply;
     });
   }
 
@@ -460,6 +506,16 @@ PortMapConfig MakeConfig(std::uint16_t pcp_port, std::uint16_t natpmp_port) {
   config.timeout_ms = 300;
   config.ssdp_timeout_ms = 800;
   config.lease_seconds = 3600;
+  return config;
+}
+
+// 只等超时的用例：SSDP 指向回环的关闭端口，避免往真实网络发组播。
+PortMapConfig MakeTimeoutConfig(std::uint16_t pcp_port, std::uint16_t natpmp_port) {
+  PortMapConfig config = MakeConfig(pcp_port, natpmp_port);
+  config.timeout_ms = 120;
+  config.ssdp_target = "127.0.0.1";
+  config.ssdp_port = 1;
+  config.ssdp_timeout_ms = 20;
   return config;
 }
 
@@ -504,9 +560,15 @@ TEST(port_map_pcp_request_layout) {
 }
 
 TEST(port_map_pcp_response_decode) {
-  const std::vector<std::uint8_t> response = MakePcpMapResponse(7812, "203.0.113.7", 3600);
+  PcpMapRequest request;
+  request.internal_port = 7812;
+  request.nonce.assign(12, 0xAB);
+  std::array<std::uint8_t, 12> nonce{};
+  nonce.fill(0xAB);
+  const std::vector<std::uint8_t> response =
+      MakePcpMapResponse(7812, 7812, "203.0.113.7", 3600, nonce);
   PcpMapReply reply;
-  CHECK(DecodePcpMapResponse(response.data(), response.size(), &reply));
+  CHECK(DecodePcpMapResponse(response.data(), response.size(), request, &reply));
   CHECK_EQ(reply.result_code, 0);
   CHECK_EQ(reply.external_port, 7812);
   CHECK(reply.external_ipv4 == "203.0.113.7");
@@ -515,7 +577,14 @@ TEST(port_map_pcp_response_decode) {
   std::vector<std::uint8_t> wrong = response;
   wrong[1] = 0x01;
   PcpMapReply ignored;
-  CHECK(!DecodePcpMapResponse(wrong.data(), wrong.size(), &ignored));
+  CHECK(!DecodePcpMapResponse(wrong.data(), wrong.size(), request, &ignored));
+  // nonce 或 internal_port 对不上必须拒绝（NYCD-351 N-10）。
+  std::vector<std::uint8_t> wrong_nonce = response;
+  wrong_nonce[24] ^= 0xFF;
+  CHECK(!DecodePcpMapResponse(wrong_nonce.data(), wrong_nonce.size(), request, &ignored));
+  std::vector<std::uint8_t> wrong_port = response;
+  wrong_port[41] ^= 0x01;
+  CHECK(!DecodePcpMapResponse(wrong_port.data(), wrong_port.size(), request, &ignored));
 }
 
 TEST(port_map_natpmp_layout_and_decode) {
@@ -669,6 +738,48 @@ TEST(port_map_pcp_cgnat_wan_ip_is_reported_and_released) {
   pcp.server.Stop();
 }
 
+// N-10：来源端口不对的 PCP 应答必须忽略（旧实现只看 version/opcode，会登记伪造的端口）。
+TEST(port_map_pcp_ignores_spoofed_source_port) {
+  FakeUdpServer server;
+  CHECK(server.Start([&](const std::vector<std::uint8_t>& request) {
+    const PcpSeen parsed = ParsePcpRequest(request);
+    if (!parsed.valid) {
+      return std::vector<std::uint8_t>();
+    }
+    const std::vector<std::uint8_t> spoof =
+        MakePcpMapResponse(parsed.internal_port, 9999, "203.0.113.9", 3600, parsed.nonce);
+    (void)server.SendFromOtherPort(spoof);
+    return std::vector<std::uint8_t>();  // 真网关不回答：只有伪造包
+  }));
+  PortMapSession session(MakeTimeoutConfig(server.port(), 0),
+                         nycdesk::host::CreatePortMapIo());
+  PortMapOutcome outcome;
+  (void)session.Start(&outcome);
+  CHECK(outcome.provider != "pcp");
+  CHECK(outcome.external_port != 9999);
+  server.Stop();
+}
+
+// N-15：回收失败不能谎报 released，且要保留 outcome 让析构/StopMaintenance 再试一次。
+TEST(port_map_pcp_release_failure_is_reported_and_retried) {
+  FakePcpRouter pcp;
+  CHECK(pcp.Start());
+  PortMapSession session(MakeConfig(pcp.server.port(), 0), nycdesk::host::CreatePortMapIo());
+  PortMapOutcome outcome;
+  CHECK(nycdesk::IsOk(session.Start(&outcome)));
+  CHECK(outcome.provider == "pcp");
+  pcp.fail_release.store(true);
+  session.Release();
+  CHECK(session.outcome().provider == "pcp");
+  CHECK_EQ(session.outcome().external_port, 7812);
+  pcp.fail_release.store(false);
+  session.StopMaintenance();
+  CHECK(session.outcome().provider.empty());
+  CHECK_EQ(session.outcome().external_port, 0);
+  CHECK_EQ(pcp.count(), 3u);
+  pcp.server.Stop();
+}
+
 // ---------------------------------------------------------------------------
 // 真 loopback：NAT-PMP（PCP 先超时，链路自动落到第二家）
 // ---------------------------------------------------------------------------
@@ -724,6 +835,50 @@ TEST(port_map_natpmp_maps_and_releases) {
     }
   }
   natpmp.Stop();
+}
+
+// N-10：NAT-PMP 的 internal_port 对不上必须忽略（旧实现直接采信）。
+TEST(port_map_natpmp_ignores_wrong_internal_port) {
+  FakeUdpServer server;
+  CHECK(server.Start([&](const std::vector<std::uint8_t>& request) {
+    if (request.size() < 2 || request[0] == 2) {
+      return std::vector<std::uint8_t>();
+    }
+    if (request[1] == 2) {
+      return MakeNatPmpMapResponse(9999, 7812, 3600);
+    }
+    return std::vector<std::uint8_t>();
+  }));
+  PortMapSession session(MakeTimeoutConfig(server.port(), server.port()),
+                         nycdesk::host::CreatePortMapIo());
+  PortMapOutcome outcome;
+  (void)session.Start(&outcome);
+  CHECK(outcome.provider != "natpmp");
+  server.Stop();
+}
+
+// N-10：来源端口不对的 NAT-PMP 应答必须忽略。
+TEST(port_map_natpmp_ignores_spoofed_source_port) {
+  FakeUdpServer server;
+  CHECK(server.Start([&](const std::vector<std::uint8_t>& request) {
+    if (request.size() < 2 || request[0] == 2) {
+      return std::vector<std::uint8_t>();
+    }
+    if (request[1] == 2) {
+      const NatPmpSeen parsed = ParseNatPmpRequest(request);
+      const std::vector<std::uint8_t> spoof =
+          MakeNatPmpMapResponse(parsed.internal_port, 9999, 3600);
+      (void)server.SendFromOtherPort(spoof);
+    }
+    return std::vector<std::uint8_t>();
+  }));
+  PortMapSession session(MakeTimeoutConfig(server.port(), server.port()),
+                         nycdesk::host::CreatePortMapIo());
+  PortMapOutcome outcome;
+  (void)session.Start(&outcome);
+  CHECK(outcome.provider != "natpmp");
+  CHECK(outcome.external_port != 9999);
+  server.Stop();
 }
 
 // ---------------------------------------------------------------------------
