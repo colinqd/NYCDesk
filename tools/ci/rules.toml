@@ -570,7 +570,8 @@ must_contain = ["被控端监听必须表态认证方式", "config.require_code 
 [metrics]
 # 复用率下限：共享（common + Dart 共享 + Go core）/（共享 + 平台）
 reuse_min = 0.60
-platform_loc_max = 15100
+# 平台层 LOC 上限只在 [boundary].platform_max_loc 维护一份；metrics 从那里派生，
+# 不再复制第二份阈值（NYCD-356 F-21）。
 # Android 的 protocol/ + net/ + crypto/ 已在 [boundary].shared_dirs 里声明为共享层：
 # 它们落在下面的 platform_dirs 目录树内，统计平台层时会剔除（否则同一份代码两边都算）。
 shared_dirs = [

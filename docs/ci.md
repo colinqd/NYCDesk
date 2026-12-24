@@ -6,7 +6,7 @@
 ## 1. 口径
 
 - **合并前必须远端 CI（`.github/workflows/ci.yml`）全绿。** 分支保护里把下表 8 个 check 全部设为 required。
-- `python tools/ci/runall.py`（11 道门禁 + `--selftest`）是 **local mirror of ci steps**：
+- `python tools/ci/runall.py`（12 道门禁 + `--selftest`）是 **local mirror of ci steps**：
   它是 `checks` job 里的两步，不是另一套放行依据。本机全绿不替代远端绿。
 - 静态检查（detekt / ktlint / ruff）在 `.github/workflows/lint.yml`（COL-237），不在 ci.yml 重复。
   发布打包在 `release.yml`，同样不重复。
@@ -423,9 +423,10 @@ ERROR: Windows SDK wdf 缺少 winrt/ 头目录（WGC 的 ABI 头就在这里） 
 | Flutter | 旧命令默认并行，负载高时会假红 | 已改为 `flutter test -j 1`（CREW 2026-12-01） |
 | `runall.py` | 每个门禁被跑了两遍（`489136fa` 的编辑把循环复制了一份），CI 时间翻倍 | 已删除重复循环，`--gate-lines` 只多一行输出，不改判据 |
 
-`tools/ci/docs_drift.py`（文档漂移，当前 0 drift）是**候选第 12 道门禁**：它只读、无第三方依赖，
-但红的标准是「文档里的路径/版本/行号」而不是代码，放进 required check 前需要先决定文档改坏时是否
-允许合并。本轮只评估、不接入。
+`tools/ci/docs_drift.py`（文档漂移，当前 0 drift）是**第 12 道门禁**（NYCD-382 接入）：它只读、无第三方依赖，
+检查文档里的相对路径（含图片链接）、`schema_rev`、当前版本/versionCode、`file:line`、配对常量与未解决冲突标记。
+接口与其余门禁对齐：`--root`、`--json`（带 `status: pass|fail`）、`--selftest --json`（9 条夹具，含图片链接必红输入与
+干净/归档两条反向检查），由 `runall.py` 的 `GATES` 统一调度；文档改坏时与代码门禁一样会红。
 
 ## 6. 远端启用前置（历史 `BLOCKED-EXTERNAL`）
 
@@ -444,7 +445,7 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 ## 7. 远端首次真跑时看什么
 
 - 每个 job 的第一段日志应出现 `TOOL … expected=… OK`；出现 `MISMATCH` 说明镜像或 action 漂移。
-- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `72/72 detected OK`。
+- `checks` job 里 `runall` 的 GATE 行应为 `12/12 gates PASS`，`selftest` 为 `82/82 detected OK`。
 - `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/38`
   （`session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
 - `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 的日志 summary 应为 `1164 tests passed, 4 skipped`。
@@ -515,7 +516,7 @@ python tools/ci/verify.py --status             # 共享缓存里有什么
 ### 9.1 lint 车道：本地必须看得见 CI 的 lint 红（2026-12-10 PR #1）
 
 `.github/workflows/lint.yml` 的两个 job（`lint-python` = ruff 0.17.6、`lint-kotlin` = detekt + ktlint）
-不是 `ci.yml` 的 job，所以 `steps.json` 里没有它们；结果就是「本地 7/8 车道 + 11/11 门全绿 → 推上去
+不是 `ci.yml` 的 job，所以 `steps.json` 里没有它们；结果就是「本地 7/8 车道 + 12/12 门全绿 → 推上去
 ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
 
 现在 `affected.json` 里它们各是一条**带 argv 的车道**（CI 与本地同一条命令，口径由 `ruff.toml` 锁定）：
@@ -685,8 +686,9 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 | `CodeQL 抓取诊断 N 条` | 有它说明数据库可能不完整，**这一轮的「0 告警」不作数**，先修抓取再看结论 |
 | `file:line` 明细 | 最高优先的几条具体位置；全量在 job summary 的表里 |
 
-明细注解的级别只在 `security-severity ≥ 9.0` 时发 `error`，7~9 发 `warning`：本仓首跑 7 条**全是误报**，
-若按「高」就发 error，PR 上会挂一片红注解，反而训练人「注解都是假的」。这条 workflow 不进合并判据，
+明细注解的级别在 `security-severity ≥ 9.0` 时发 `error`，7~9 发 `warning`；缺 `security-severity` 时若结果自带
+`level=error` 也发 `error`（否则高优先级结果会被降成 warning）。`file=` 属性与 `title=` 一样做属性转义（逗号/冒号/%/换行）。
+本仓首跑 7 条**全是误报**，若按「高」就发 error，PR 上会挂一片红注解，反而训练人「注解都是假的」。这条 workflow 不进合并判据，
 红注解只该用来把人拉到真正的一条两上。
 
 补这一步时踩到的两个坑（写在这里免得下一个人再踩）：
@@ -697,7 +699,7 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
    只读 driver 会丢掉全部 severity 元数据，注解就会把每一条都标成「低」（`go/zipslip` 也一样），
    整齐地骗人。所以分诊要三级回退：`security-severity` → `problem.severity` → **结果 level**。
    自测里 `extensions 里的规则` 与 `level 回退 高` 两条就是盯它的 —— 拆掉任一读取，`--selftest`
-   立刻从 15/15 掉到 11/15（负对照跑过）。
+   立刻掉 4 条（负对照跑过；当前自测 19/19）。
 
 **首个样本（2026-12-12，run `48936135626`，即本机制上线前用同一脚本手跑的那一轮）：**
 `c-cpp` 1164 文件 / **0 条**，`go` 1175 文件 / **6 条**，`python` 1168 文件 / **1 条** ——
@@ -758,7 +760,7 @@ query-filters:
   改完自己跑一遍 `workflow_dispatch`（或推一个探测分支）看真实结果，别靠读 YAML。
 - SARIF 同时作为 artifact 保留 14 天：`codeql-sarif-<language>`。这是给「有 Actions 读权限但没有
   security-events 读权限」的人留的取证入口，不是给合并判据用的。
-- **本地能验的两条**：`python tools/ci/codeql_annotate.py --selftest`（17/17，坏输入对照：转义、
+- **本地能验的两条**：`python tools/ci/codeql_annotate.py --selftest`（19/19，坏输入对照：转义、
   档位回退、目录形态、坏 JSON、缺文件、「0 告警」与「0 文件被扫」可区分）与
   `python tools/ci/codeql_annotate.py results-go.sarif`（手上有 SARIF 时直接看注解长什么样）。
   改这个脚本先跑前一条；**注解格式是给人读的契约**，改坏了没人会发现，因为它是 exit 0 的。

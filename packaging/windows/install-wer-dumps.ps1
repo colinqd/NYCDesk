@@ -9,6 +9,11 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/install-wer-dumps.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/install-wer-dumps.ps1 -WhatIf
 #
+# 安全口径（NYCD-356 F-20）：转储目录是共享目录，`BUILTIN\Users` 有修改权限——WER 以崩溃进程的
+# 用户身份写盘，并按 DumpCount 轮转旧文件。这意味着同机普通用户可读/删转储；minidump 可能包含
+# 内存里的配对码、TLS 会话材料等敏感数据。当前定位是开发/单用户机；多用户机器应收紧 ACL 或改用
+# 每用户 `%LOCALAPPDATA%` 目录（见 docs/release.md 的「崩溃转储」一节）。
+#
 # 幂等：重复跑只会把同一组值写回去。
 param(
     [string]$DumpFolder = "C:\ProgramData\NYCDesk\dumps",
@@ -34,7 +39,7 @@ if (-not $isAdmin -and -not $WhatIf) {
 $baseKey = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
 
 if ($WhatIf) {
-    Write-Host "[WhatIf] 将创建转储目录：$DumpFolder（BUILTIN\Users 修改权限）"
+    Write-Host "[WhatIf] 将创建转储目录：$DumpFolder（BUILTIN\Users 修改权限；转储可能含配对码/TLS 会话材料，见 docs/release.md）"
     foreach ($exe in $Executables) {
         Write-Host "[WhatIf] 将写 $baseKey\$exe：DumpFolder=$DumpFolder DumpType=$DumpType DumpCount=$DumpCount"
     }
