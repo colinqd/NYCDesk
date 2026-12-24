@@ -14,8 +14,15 @@ namespace signaling {
 namespace {
 
 // Envelope 是本文件唯一手写的 wire 细节：id 是数字，body 是生成代码产出的 JSON 对象。
-std::string MakeEnvelope(protocol::MsgID id, const std::string& body) {
-  return "{\"id\":" + std::to_string(static_cast<unsigned>(id)) + ",\"body\":" + body + "}\n";
+// seq 是请求序号（NYCD-350 F-14）：服务端原样回显，用来丢弃前一次超时请求的迟到回复；
+// seq == 0 时不写该键（推送/老调用点保持原字节形态）。
+std::string MakeEnvelope(protocol::MsgID id, const std::string& body, std::uint64_t seq = 0) {
+  std::string out = "{\"id\":" + std::to_string(static_cast<unsigned>(id));
+  if (seq != 0) {
+    out += ",\"seq\":" + std::to_string(seq);
+  }
+  out += ",\"body\":" + body + "}\n";
+  return out;
 }
 
 Status DecodeReply(std::string_view body, std::string* out) {
@@ -62,6 +69,13 @@ Status Client::Dial(const DialOptions& options) {
     rx_.clear();
     last_error_ = protocol::SignalingError{};
     tls_version_ = std::move(negotiated);
+    // 新连接不是"坏的"：Close() 会把 pump_broken_ 置真，这里必须清掉，否则
+    // Dial 之后、StartPushPump 之前等待口会被误判成 IoError 而不是 Busy。
+    pump_broken_ = false;
+    relay_pending_ = false;
+    relay_error_ = false;
+    reply_ready_ = false;
+    reply_is_error_ = false;
   }
   return Status::Ok;
 }
@@ -86,6 +100,8 @@ void Client::Close() {
   pump_active_ = false;
   pump_broken_ = true;
   reply_pending_ = false;
+  relay_pending_ = false;
+  relay_error_ = false;
   grants_.clear();
   punch_offers_.clear();
 }
@@ -97,6 +113,11 @@ Status Client::StartPushPump() {
   }
   if (pump_active_) {
     return Status::Ok;
+  }
+  // 泵断链退出后 pump_active_ 会被清掉（见 PumpLoop 末尾）：重连路径再次 StartPushPump
+  // 时必须先回收旧线程，否则给 joinable 的 std::thread 赋值会直接 std::terminate。
+  if (pump_.joinable()) {
+    pump_.join();
   }
   // 泵是唯一读者：recv 超时同时是"轮询节拍"和"Close 的最长等待"。
   // 250ms 足够让心跳/授权的到达延迟不可感知，又不会让退出卡住。
@@ -142,6 +163,7 @@ void Client::PumpLoop() {
     }
   }
   std::lock_guard<std::mutex> guard(mu_);
+  pump_active_ = false;  // 泵线程已经退出：后续重试路径不能误判"泵还活着"
   pump_broken_ = true;
   cv_.notify_all();
 }
@@ -162,6 +184,10 @@ void Client::Dispatch(std::string_view line) {
   }
   const std::string body_text = json::Write(*body_value);
   const auto received_id = static_cast<protocol::MsgID>(id_number);
+  std::uint64_t reply_seq = 0;
+  if (const json::Value* seq_value = envelope_value.Find("seq"); seq_value != nullptr) {
+    (void)seq_value->AsU64(&reply_seq);
+  }
 
   std::lock_guard<std::mutex> guard(mu_);
   if (received_id == protocol::MsgID::SignalingError) {
@@ -171,6 +197,12 @@ void Client::Dispatch(std::string_view line) {
     if (reply_pending_) {
       reply_ready_ = true;
       reply_is_error_ = true;
+    }
+    // 服务端拒绝中继申请（RELAY_REQUIRED 等）回的是 SignalingError，不是 105 推送：
+    // 不唤醒 RequestRelay 的话它会空等满 relay_wait_ms（默认 6 秒）才回落直连
+    // （NYCD-350 F-02）。
+    if (relay_pending_) {
+      relay_error_ = true;
     }
     cv_.notify_all();
     return;
@@ -193,6 +225,15 @@ void Client::Dispatch(std::string_view line) {
     return;
   }
   if (reply_pending_ && received_id == reply_id_) {
+    // 前一次同 id 请求超时后迟到的回复不能当成这次请求的回复（NYCD-350 F-14）：
+    // 新服务端回显请求序号，对不上就丢弃继续等；老服务端不回显（seq=0）时退回按 id 匹配。
+    if (reply_seq != 0 && reply_seq != reply_seq_) {
+      std::fprintf(stderr, "signaling: 丢弃迟到回复 id=%llu seq=%llu（期望 seq=%llu）\n",
+                   static_cast<unsigned long long>(id_number),
+                   static_cast<unsigned long long>(reply_seq),
+                   static_cast<unsigned long long>(reply_seq_));
+      return;
+    }
     reply_body_ = body_text;
     reply_ready_ = true;
     reply_is_error_ = false;
@@ -224,9 +265,15 @@ Status Client::RequestRelay(const protocol::SignalingRelay& request, protocol::S
   // 用 Busy 表达"这一刻问不到，稍后重试"，与"参数非法"分开。以前这里返回
   // InvalidArgument，宿主每 200ms 把 (udp_skipped, relay_grant_skipped) 两条错误成对打进
   // 日志，看起来像打洞本身坏了（NYCD-164 现场 22 对）。
-  if (socket_ == nullptr || !pump_active_) {
+  if (socket_ == nullptr) {
     return Status::Busy;  // 没有泵就没有人能分发推送
   }
+  if (!pump_active_) {
+    return pump_broken_ ? Status::IoError : Status::Busy;
+  }
+  // 入口清掉上一次 RPC 的残留错误：服务端拒绝中继时 last_error_ 必须是**这一次**的
+  // 错误码（session_bootstrap 靠它区分 RELAY_REQUIRED 与更早的身份登记失败）。
+  last_error_ = protocol::SignalingError{};
   const std::string envelope =
       MakeEnvelope(protocol::MsgID::SignalingRelay, protocol::EncodeSignalingRelay(request));
   const Status wrote =
@@ -236,14 +283,23 @@ Status Client::RequestRelay(const protocol::SignalingRelay& request, protocol::S
   }
   const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+  relay_pending_ = true;
+  relay_error_ = false;
   while (grants_.empty()) {
     if (pump_broken_) {
+      relay_pending_ = false;
       return Status::IoError;
     }
+    if (relay_error_) {
+      relay_pending_ = false;
+      return Status::Internal;  // 错误码在 last_error()，由调用方分类
+    }
     if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      relay_pending_ = false;
       return Status::Timeout;
     }
   }
+  relay_pending_ = false;
   *grant = grants_.front();
   grants_.pop_front();
   return Status::Ok;
@@ -254,8 +310,11 @@ Status Client::WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t tim
     return Status::InvalidArgument;
   }
   std::unique_lock<std::mutex> lock(mu_);
-  if (socket_ == nullptr || !pump_active_) {
+  if (socket_ == nullptr) {
     return Status::Busy;  // 链路重连中：稍后重试，不是调用方参数错（见 RequestRelay 同一理由）
+  }
+  if (!pump_active_) {
+    return pump_broken_ ? Status::IoError : Status::Busy;
   }
   const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
@@ -295,8 +354,11 @@ Status Client::WaitPunchOffer(protocol::SignalingPunchOffer* offer, std::uint32_
     return Status::InvalidArgument;
   }
   std::unique_lock<std::mutex> lock(mu_);
-  if (socket_ == nullptr || !pump_active_) {
+  if (socket_ == nullptr) {
     return Status::Busy;  // 链路重连中：这一刻没有转推通道，稍后重试
+  }
+  if (!pump_active_) {
+    return pump_broken_ ? Status::IoError : Status::Busy;
   }
   const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
@@ -356,7 +418,8 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
     return Status::IoError;
   }
   last_error_ = protocol::SignalingError{};
-  const std::string envelope = MakeEnvelope(request_id, body);
+  const std::uint64_t request_seq = next_request_seq_++;
+  const std::string envelope = MakeEnvelope(request_id, body, request_seq);
   Status status = WriteAll(envelope);
   if (!IsOk(status)) {
     return status;
@@ -368,6 +431,7 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
     reply_ready_ = false;
     reply_is_error_ = false;
     reply_id_ = reply_id;
+    reply_seq_ = request_seq;
     reply_body_.clear();
     const bool ready = WaitForReplyLocked(guard, timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms);
     reply_pending_ = false;
@@ -414,6 +478,13 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
       std::fprintf(stderr, "signaling: 期望 id=%u，收到 id=%llu\n", static_cast<unsigned>(reply_id),
                    static_cast<unsigned long long>(id_number));
       return Status::Internal;
+    }
+    std::uint64_t reply_seq = 0;
+    if (const json::Value* seq_value = envelope_value.Find("seq"); seq_value != nullptr) {
+      (void)seq_value->AsU64(&reply_seq);
+    }
+    if (reply_seq != 0 && reply_seq != request_seq) {
+      continue;  // 前一次超时请求的迟到回复：跳过，继续读本次的回复
     }
     return DecodeReply(body_text, reply_body);
   }

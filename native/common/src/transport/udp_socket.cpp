@@ -77,8 +77,11 @@ class HandleUdpSocket final : public UdpSocket {
       return Status::IoError;
     }
     // 等待就绪与超时语义只有这一份：平台侧只做"已就绪之后的那一次 recvfrom"。
-    if (!PlatformNet().wait(handle_, false, timeout_ms)) {
-      return Status::Timeout;
+    // 等待本身出错（句柄失效）必须报 IoError，不能洗成正常空轮询（NYCD-350 F-11）。
+    const NetWaitResult ready = PlatformNet().wait(handle_, false, timeout_ms);
+    const Status wait_status = WaitToStatus(ready, Status::Timeout);
+    if (wait_status != Status::Ok) {
+      return wait_status;
     }
     unsigned char raw[kSockaddrInBytes] = {0};
     unsigned int raw_len = 0;

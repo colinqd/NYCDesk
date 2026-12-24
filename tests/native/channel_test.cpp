@@ -292,12 +292,29 @@ TEST(channel_heartbeat_sent_after_interval) {
   CHECK_EQ(pair.a->stats().heartbeats_sent, static_cast<std::uint64_t>(0));
   CHECK_EQ(pair.a->Tick(3000), Status::Ok);
   CHECK_EQ(pair.a->stats().heartbeats_sent, static_cast<std::uint64_t>(1));
+  // 心跳是空帧，不是业务消息：messages_sent 不许把它数进去（NYCD-350 F-10）。
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
 
   // 对端把空帧当心跳吞掉：不算消息，但算"链路还活着"。
   std::vector<std::uint8_t> received;
   CHECK_EQ(pair.b->PollMessage(&received), Status::NotFound);
   CHECK_EQ(pair.b->stats().heartbeats_received, static_cast<std::uint64_t>(1));
   CHECK_EQ(pair.b->stats().messages_received, static_cast<std::uint64_t>(0));
+}
+
+// NYCD-350 F-10：心跳也必须受 send_queue_limit_bytes 约束。上限小到装不下 4 字节空帧时，
+// 心跳必须被跳过并计数，而不是绕过上限往缓冲里压字节。
+TEST(channel_heartbeat_respects_send_queue_limit) {
+  FakeClock clock;
+  ChannelConfig config;
+  config.send_queue_limit_bytes = 3;  // 连 4 字节空帧都装不下
+  ConnectedPair pair = MakePair(config, clock);
+
+  CHECK_EQ(pair.a->Tick(3000), Status::Ok);
+  CHECK_EQ(pair.a->stats().heartbeats_sent, static_cast<std::uint64_t>(0));
+  CHECK_EQ(pair.a->stats().heartbeats_suppressed, static_cast<std::uint64_t>(1));
+  CHECK_EQ(pair.a->stats().send_queue_bytes, static_cast<std::size_t>(0));
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
 }
 
 TEST(channel_heartbeat_keeps_link_alive_past_timeout) {

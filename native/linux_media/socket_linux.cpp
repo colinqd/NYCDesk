@@ -73,7 +73,8 @@ bool SetNonBlocking(int fd) {
 }
 
 // 等待 fd 就绪。timeout_ms = 0 时立即返回（空轮询语义）；被信号打断就重试。
-bool WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
+// poll 返回 >0 但 revents 带 POLLNVAL = 句柄无效，属于等待出错而不是就绪（NYCD-350 F-11）。
+NetWaitResult WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
   pollfd entry{};
   entry.fd = static_cast<int>(handle);
   entry.events = writable ? POLLOUT : POLLIN;
@@ -81,7 +82,16 @@ bool WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
   do {
     ready = ::poll(&entry, 1, static_cast<int>(timeout_ms));
   } while (ready < 0 && errno == EINTR);
-  return ready > 0;
+  if (ready < 0) {
+    return NetWaitResult::kError;
+  }
+  if (ready == 0) {
+    return NetWaitResult::kTimeout;
+  }
+  if ((entry.revents & POLLNVAL) != 0) {
+    return NetWaitResult::kError;
+  }
+  return NetWaitResult::kReady;
 }
 
 void SetOption(int fd, int level, int name, int value) {
@@ -133,9 +143,10 @@ Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms
       ::close(fd);
       return ClassifyErrno(code) == NetError::kTimedOut ? Status::Timeout : Status::IoError;
     }
-    if (!WaitReady(static_cast<NetHandle>(fd), true, timeout_ms)) {
+    const NetWaitResult waited = WaitReady(static_cast<NetHandle>(fd), true, timeout_ms);
+    if (waited != NetWaitResult::kReady) {
       ::close(fd);
-      return Status::Timeout;
+      return waited == NetWaitResult::kError ? Status::IoError : Status::Timeout;
     }
     int error = 0;
     socklen_t length = sizeof(error);

@@ -39,6 +39,29 @@ enum class NetError {
   kFailure,      // 链路坏了
 };
 
+// 等待就绪的三态结果（NYCD-350 F-11）。旧实现返回 bool，把「超时」与「等待本身出错」
+// （select 报错 / poll 的 POLLNVAL）都翻成 false，调用方一律当 Timeout —— 套接字错误
+// 被洗成正常空轮询，Accept 循环会反复超时而不报 IoError。
+enum class NetWaitResult : std::uint8_t {
+  kTimeout = 0,
+  kReady = 1,
+  kError = 2,
+};
+
+// 把 wait 的三态翻成 Status：kError 是等待本身出错（句柄失效等），必须报 IoError；
+// kReady 是 Ok；kTimeout 由调用方给（Send/Recv/Accept 是 Timeout，SendSome 是 Ok）。
+// 为什么放在这里：net_socket.cpp 四处与 udp_socket.cpp 一处都是同一段判断，
+// 各写一遍就是五份复制（dup 门禁实测抓到），而漏掉 kError 分支正是 F-11 的根因。
+inline Status WaitToStatus(NetWaitResult result, Status timeout_status) {
+  if (result == NetWaitResult::kError) {
+    return Status::IoError;
+  }
+  if (result != NetWaitResult::kReady) {
+    return timeout_status;
+  }
+  return Status::Ok;
+}
+
 struct NetBackend {
   // 进程级初始化：Winsock 的 WSAStartup 只能成功一次且必须配对 Cleanup，
   // 所以它在平台侧用 once 收口；POSIX 返回 Ok。
@@ -60,7 +83,8 @@ struct NetBackend {
   Status (*prepare_accepted)(NetHandle client);
 
   // 等待就绪。timeout_ms = 0 立即返回（空轮询语义，见 net.hpp 契约 2）。
-  bool (*wait)(NetHandle handle, bool writable, std::uint32_t timeout_ms);
+  // 超时与等待出错必须分开返回（见 NetWaitResult）。
+  NetWaitResult (*wait)(NetHandle handle, bool writable, std::uint32_t timeout_ms);
 
   // 收发：> 0 是字节数，0 是对端关闭，< 0 是失败（分类见 last_error）。
   long (*send)(NetHandle handle, const char* data, std::size_t size);
