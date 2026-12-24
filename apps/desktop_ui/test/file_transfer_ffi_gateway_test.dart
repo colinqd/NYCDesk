@@ -119,14 +119,26 @@ void main() {
       transferred: 0,
       name: '会议纪要.pdf',
       peer: 'DESKTOP-ABC',
+      path: r'C:\Users\DHL\Downloads\会议纪要.pdf',
+    ));
+    channel.emit(_event(
+      43,
+      incoming: true,
+      outgoing: false,
+      total: 1,
+      transferred: 0,
+      name: '无路径.bin',
+      peer: 'DESKTOP-ABC',
     ));
     await Future<void>.delayed(Duration.zero);
 
-    expect(requests, hasLength(1));
-    expect(requests.single.id, '42');
-    expect(requests.single.fileName, '会议纪要.pdf');
-    expect(requests.single.totalBytes, 8 * 1024 * 1024);
-    expect(requests.single.peerName, 'DESKTOP-ABC');
+    expect(requests, hasLength(2));
+    expect(requests[0].id, '42');
+    expect(requests[0].fileName, '会议纪要.pdf');
+    expect(requests[0].totalBytes, 8 * 1024 * 1024);
+    expect(requests[0].peerName, 'DESKTOP-ABC');
+    expect(requests[0].savePath, r'C:\Users\DHL\Downloads\会议纪要.pdf');
+    expect(requests[1].savePath, isNull, reason: '空路径按「还没定」处理，不传空串');
     // 接受之前没有"传输"这回事：此刻给进度条就是在告诉用户已经开始收了。
     expect(progress, isEmpty);
 

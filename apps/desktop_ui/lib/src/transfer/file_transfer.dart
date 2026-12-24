@@ -410,11 +410,17 @@ class FileTransferController extends ChangeNotifier {
 
   Future<void> accept(String id, {required String directory}) async {
     await gateway.accept(id, directory: directory);
+    if (_disposed) {
+      return;
+    }
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.running));
   }
 
   Future<void> decline(String id) async {
     await gateway.reject(id);
+    if (_disposed) {
+      return;
+    }
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.declined));
   }
 
@@ -424,6 +430,9 @@ class FileTransferController extends ChangeNotifier {
       return;
     }
     await gateway.cancel(id);
+    if (_disposed) {
+      return;
+    }
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.cancelled));
   }
 
@@ -525,6 +534,9 @@ class FileTransferController extends ChangeNotifier {
 
   /// 排队条目换主键：界面不必知道"原生 id 与本地 id"这层区别。
   void _rekey(String from, String to) {
+    if (_disposed) {
+      return;
+    }
     final int index = _entries.indexWhere((FileTransferEntry e) => e.id == from);
     if (index < 0) {
       return;
@@ -544,6 +556,9 @@ class FileTransferController extends ChangeNotifier {
   }
 
   void _add(FileTransferEntry entry) {
+    if (_disposed) {
+      return;
+    }
     _entries.add(entry);
     while (_entries.length > maxEntries) {
       final FileTransferEntry oldest = _entries.first;
@@ -557,6 +572,9 @@ class FileTransferController extends ChangeNotifier {
   }
 
   void _update(String id, FileTransferEntry Function(FileTransferEntry) change) {
+    if (_disposed) {
+      return;
+    }
     final int index = _entries.indexWhere((FileTransferEntry e) => e.id == id);
     if (index < 0) {
       return;

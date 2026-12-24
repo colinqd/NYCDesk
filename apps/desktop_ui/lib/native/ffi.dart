@@ -849,6 +849,17 @@ class InputStatsSnapshot {
   int get blocked => rejected + deliveryErrors;
 }
 
+/// 原生回写的输出长度按「本次分配容量」夹紧。
+///
+/// 契约上 native 应保证 `out <= capacity`，但坏 DLL / ABI 错配报大了就会按一个
+/// 比 arena 更大的上界去读 native 内存（越界读）。0 / 负数一律按「没有输出」处理。
+int clampedOutputLength(int reported, int capacity) {
+  if (reported <= 0 || capacity <= 0) {
+    return 0;
+  }
+  return reported > capacity ? capacity : reported;
+}
+
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
 class NycdeskFfi {
   NycdeskFfi(DynamicLibrary library) : _library = library {
@@ -2106,10 +2117,11 @@ class NycdeskFfi {
       final Pointer<Uint8> buffer = arena<Uint8>(length);
       final Pointer<Uint32> outLen = arena<Uint32>();
       final int rc = bind(instance, buffer, length, outLen);
-      if (rc != nycdeskOk || outLen.value == 0) {
+      final int out = clampedOutputLength(outLen.value, length);
+      if (rc != nycdeskOk || out == 0) {
         return null;
       }
-      return Uint8List.fromList(buffer.asTypedList(outLen.value));
+      return Uint8List.fromList(buffer.asTypedList(out));
     });
   }
 

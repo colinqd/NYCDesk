@@ -89,6 +89,12 @@ class FileManagerController extends ChangeNotifier {
   bool _disposed = false;
   ConflictPolicy? _applyAll;
 
+  /// 每侧最近一次 `open` 的代次：旧请求晚到时不许覆盖新目录（D-19）。
+  final Map<FileSide, int> _openEpoch = <FileSide, int>{
+    FileSide.local: 0,
+    FileSide.remote: 0,
+  };
+
   FilePane paneOf(FileSide side) => side == FileSide.local ? _local : _remote;
 
   FileSide get activeSide => _activeSide;
@@ -110,6 +116,8 @@ class FileManagerController extends ChangeNotifier {
   }
 
   Future<void> open(FileSide side, String path) async {
+    final int epoch = (_openEpoch[side] ?? 0) + 1;
+    _openEpoch[side] = epoch;
     final FilePane pane = paneOf(side);
     if (!pane.available) {
       pane
@@ -126,7 +134,7 @@ class FileManagerController extends ChangeNotifier {
     _notify();
     try {
       final FileListing listing = await pane.source.list(path);
-      if (_disposed) {
+      if (_disposed || epoch != _openEpoch[side]) {
         return;
       }
       pane
@@ -139,7 +147,7 @@ class FileManagerController extends ChangeNotifier {
         ..selection = pane.selection
             .retained(listing.items.map((FileItem item) => item.name));
     } on Object catch (error) {
-      if (_disposed) {
+      if (_disposed || epoch != _openEpoch[side]) {
         return;
       }
       pane
@@ -183,11 +191,12 @@ class FileManagerController extends ChangeNotifier {
       return;
     }
     final String token = pane.nextPageToken;
+    final int epoch = _openEpoch[side] ?? 0;
     pane.loading = true;
     _notify();
     try {
       final FileListing listing = await pane.source.listMore(pane.path, token);
-      if (_disposed) {
+      if (_disposed || epoch != _openEpoch[side]) {
         return;
       }
       pane
@@ -195,11 +204,12 @@ class FileManagerController extends ChangeNotifier {
         ..nextPageToken = listing.nextPageToken
         ..loading = false;
     } on Object catch (error) {
-      if (!_disposed) {
-        pane
-          ..loading = false
-          ..error = describeFileError(error);
+      if (_disposed || epoch != _openEpoch[side]) {
+        return;
       }
+      pane
+        ..loading = false
+        ..error = describeFileError(error);
     }
     _notify();
   }

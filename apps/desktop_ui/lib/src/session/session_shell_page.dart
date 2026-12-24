@@ -328,7 +328,22 @@ class _SessionShellPageState extends State<SessionShellPage>
       assert(false, '没有装配文件管理窗口 launcher');
       return;
     }
-    await launcher.open(widget.remoteFiles);
+    try {
+      await launcher.open(widget.remoteFiles);
+    } on Object catch (error) {
+      // 开窗失败（插件缺失/原生 createWindow 抛错）不能只留日志：用户点了按钮
+      // 却什么都没发生，会以为程序卡了。
+      debugPrint('[nycdesk] 打开文件管理窗口失败：$error');
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          key: const Key('sessionFileManagerFailed'),
+          content: Text('无法打开文件管理窗口：$error'),
+        ),
+      );
+    }
   }
 
   /// 会话级失败文案（握手失败/远端断开的原因）；null = 这一轮没有失败。

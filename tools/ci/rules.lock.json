@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a60ad35a9bde1f92",
-          "value": 30022,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "e2447a5ef03f4609",
+          "value": 30066,
+          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "d26eae87829adde5",
-          "value": 403,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "c498f3fe97c0df55",
+          "value": 447,
+          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0eacebbd6756a1b2",
-          "value": "ab05c3045623e793db7ec482f7b475d6daf3aba6f5d6c56a1392e0ae405d801e",
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "827c48405a73eb0b",
+          "value": "163dbad7fe8757b3c119c38cbdd62d5368128a1f839f388c6e1db955f6faf2cb",
+          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4c45da18115a405d",
-          "value": 2001452,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "dbc8ed968073050c",
+          "value": 2004404,
+          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
