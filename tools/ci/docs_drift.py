@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """文档漂移检查：只读，不修改任何文件。
 
-四类可机核的漂移（对应 COL-235 §2）：
+六类可机核的漂移（对应 COL-235 §2）：
 
-  ① path    文档里引用的相对路径不存在（Markdown 链接 + 行内代码里的仓库路径）
+  ① path    文档里引用的相对路径不存在（Markdown 链接、图片链接 + 行内代码里的仓库路径）
   ② schema  文档写出的 ``schema_rev=N`` 不等于 protocol/schema/protocol.toml 的真值
   ③ version 文档写出的当前版本号/versionCode 不等于 VERSION / build.gradle.kts 的真值
   ④ line    ``file:line`` / ``file:start-end`` 指向的文件不存在或行号越界
@@ -11,10 +11,12 @@
   ⑥ conflict 已经提交到主干的未解决合并冲突标记（<<<<<<< / >>>>>>>）
 
 用法：
-    python tools/ci/docs_drift.py                # 默认检查 docs/**/*.md + README.md
-    python tools/ci/docs_drift.py --json         # 机器可读输出
+    python tools/ci/docs_drift.py                # 默认检查 docs/**/*.md + README.md + DOC/STATUS.md
+    python tools/ci/docs_drift.py --json         # 机器可读输出（runall.py 消费）
+    python tools/ci/docs_drift.py --root DIR     # 指定仓库根（runall.py 传入）
     python tools/ci/docs_drift.py docs/foo.md    # 只检查指定文件
     python tools/ci/docs_drift.py --scope docs   # 目录可重复
+    python tools/ci/docs_drift.py --selftest     # 必红输入反向断言
 
 约定（写文档的人需要知道）：
 
@@ -42,6 +44,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_SCOPES = ("docs", "README.md", "DOC/STATUS.md")
 
+
+def _configure_utf8_output() -> None:
+    """Windows 控制台默认 GBK：不钉住就会把中文漂移信息打成乱码（CI 里无影响，本机复现时才需要）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 PATH_EXTENSIONS = (
     "c", "cc", "cpp", "cxx", "h", "hpp", "mm", "go", "dart", "kt", "kts", "java",
     "py", "toml", "json", "md", "sh", "ps1", "yml", "yaml", "txt", "xml", "gradle",
@@ -55,6 +66,7 @@ LINE_REF_RE = re.compile(
     + r"))[:：](\d+)(?:\s*[-–—~]\s*(\d+))?"
 )
 MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^()\s]+)(?:\s+\"[^\"]*\")?\)")
+MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^()\s]+)(?:\s+\"[^\"]*\")?\)")
 MD_LINK_DEF_RE = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)")
 SCHEMA_RE = re.compile(r"schema_rev\s*[=:]\s*[\"']?(\d+)")
 VERSION_CLAIM_RE = re.compile(
@@ -108,14 +120,14 @@ def _derive_version_code(version: str) -> int | None:
     return major * 10000 + minor * 100 + patch
 
 
-def load_truth() -> dict:
-    protocol = ROOT / "protocol" / "schema" / "protocol.toml"
+def load_truth(root: Path = ROOT) -> dict:
+    protocol = root / "protocol" / "schema" / "protocol.toml"
     if tomllib is None:
         raise SystemExit("需要 Python 3.11+（tomllib）来读取 protocol.toml")
     with protocol.open("rb") as handle:
         meta = tomllib.load(handle)["meta"]
-    version = _read_text(ROOT / "VERSION").strip()
-    build_gradle = ROOT / "apps" / "android" / "app" / "build.gradle.kts"
+    version = _read_text(root / "VERSION").strip()
+    build_gradle = root / "apps" / "android" / "app" / "build.gradle.kts"
     text = _read_text(build_gradle) if build_gradle.exists() else ""
     code = re.search(r"versionCode\s*=\s*(\d+)", text)
     name = re.search(r"versionName\s*=\s*\"([^\"]+)\"", text)
@@ -128,7 +140,7 @@ def load_truth() -> dict:
     }
 
 
-def load_pair_truth() -> list[tuple[str, object, str]]:
+def load_pair_truth(root: Path = ROOT) -> list[tuple[str, object, str]]:
     """读出 semantic_pairs.toml 每组的“文档里可以引用”的真值。
 
     这里只借 semantic_sync 的定位器（const/enum_arg/object_field/param/json_field），
@@ -142,18 +154,18 @@ def load_pair_truth() -> list[tuple[str, object, str]]:
         print(f"docs_drift: 无法加载 semantic_sync，常量检查跳过：{error}", file=sys.stderr)
         return []
     result: list[tuple[str, object, str]] = []
-    for pair in semantic_sync.load_pairs(ROOT):
+    for pair in semantic_sync.load_pairs(root):
         if pair.truth == "dart":
-            hit = semantic_sync._locate(ROOT, pair.dart, "dart")
+            hit = semantic_sync._locate(root, pair.dart, "dart")
             if hit is not None:
                 result.append((pair.name, hit.value, f"{pair.dart['file']}:{hit.line}"))
             continue
         if pair.truth == "kotlin":
-            hit = semantic_sync._locate(ROOT, pair.kotlin, "kotlin")
+            hit = semantic_sync._locate(root, pair.kotlin, "kotlin")
             if hit is not None:
                 result.append((pair.name, hit.value, f"{pair.kotlin['file']}:{hit.line}"))
             continue
-        value, error = semantic_sync._truth_value(ROOT, pair)
+        value, error = semantic_sync._truth_value(root, pair)
         if value is not None and not error:
             source = pair.truth_file or pair.truth
             if pair.truth_key:
@@ -186,7 +198,7 @@ def _values_equal(claim: str, actual: object) -> bool:
     return claim == str(actual).strip()
 
 
-def resolve_path(raw: str, doc: Path) -> Path | None:
+def resolve_path(raw: str, doc: Path, root: Path = ROOT) -> Path | None:
     """把文档里的相对路径解析成仓库内的绝对路径；外部/绝对路径返回 None（不检查）。"""
     value = raw.strip().strip("<>")
     value = value.split("#", 1)[0].split("?", 1)[0]
@@ -207,10 +219,10 @@ def resolve_path(raw: str, doc: Path) -> Path | None:
         value = unquote(value)
     except Exception:
         pass
-    for base in (ROOT, doc.parent, doc.parent.parent):
+    for base in (root, doc.parent, doc.parent.parent):
         candidate = (base / value).resolve()
         try:
-            candidate.relative_to(ROOT)
+            candidate.relative_to(root)
         except ValueError:
             continue
         if candidate.exists():
@@ -234,22 +246,25 @@ def check_file(
     *,
     text: str | None = None,
     rel: str | None = None,
+    root: Path = ROOT,
 ) -> list[Drift]:
     if rel is None:
-        rel = doc.relative_to(ROOT).as_posix()
+        rel = doc.relative_to(root).as_posix()
     raw = _read_text(doc) if text is None else text
     text = strip_fences(raw)
     lines = text.splitlines()
     drifts: list[Drift] = []
 
-    # ① Markdown 链接（只查普通链接；图片链接由 MD_LINK_RE 的 (?<!!) 排除）
+    # ① Markdown 链接与图片链接（图片同样可能被搬走，不能因为前面多个 ! 就跳过）
     for number, line in enumerate(lines, 1):
-        targets = [m.group(1) for m in MD_LINK_RE.finditer(line)]
+        targets = [(m.group(1), False) for m in MD_LINK_RE.finditer(line)]
+        targets += [(m.group(1), True) for m in MD_IMAGE_RE.finditer(line)]
         definition = MD_LINK_DEF_RE.match(line)
         if definition:
-            targets.append(definition.group(1))
-        for target in targets:
-            resolved = resolve_path(target, doc)
+            targets.append((definition.group(1), False))
+        for target, is_image in targets:
+            resolved = resolve_path(target, doc, root)
+            label = "图片链接" if is_image else "链接"
             if resolved is None:
                 # 只对“看起来是仓库内相对路径”的目标报缺；外部链接/锚点/绝对路径不查。
                 value = target.split("#", 1)[0].split("?", 1)[0]
@@ -257,10 +272,10 @@ def check_file(
                     continue
                 if re.match(r"^[A-Za-z]:", value) or value.startswith("//") or is_artifact(value):
                     continue
-                drifts.append(Drift("path", rel, number, f"链接目标不存在：{target}"))
+                drifts.append(Drift("path", rel, number, f"{label}目标不存在：{target}"))
                 continue
             if not resolved.exists():
-                drifts.append(Drift("path", rel, number, f"链接目标不存在：{target}"))
+                drifts.append(Drift("path", rel, number, f"{label}目标不存在：{target}"))
 
     # ① 行内代码里的仓库路径（只认带扩展名或已知顶层目录的写法）
     for number, line in enumerate(lines, 1):
@@ -281,11 +296,11 @@ def check_file(
             if first not in CONVENTIONAL_TOP_DIRS:
                 continue
             if candidate.endswith("/"):
-                resolved = resolve_path(candidate, doc)
+                resolved = resolve_path(candidate, doc, root)
                 if resolved is None and not is_artifact(candidate):
                     drifts.append(Drift("path", rel, number, f"代码路径不存在：{candidate}"))
                 continue
-            resolved = resolve_path(candidate, doc)
+            resolved = resolve_path(candidate, doc, root)
             if resolved is None and not is_artifact(candidate):
                 drifts.append(Drift("path", rel, number, f"代码路径不存在：{candidate}"))
 
@@ -362,7 +377,7 @@ def check_file(
             # 裸文件名（`keys.go:12`）同样无法唯一解析；只查带目录的 file:line。
             if "/" not in raw_path.replace("\\", "/") or "..." in raw_path:
                 continue
-            resolved = resolve_path(raw_path, doc)
+            resolved = resolve_path(raw_path, doc, root)
             if resolved is None:
                 # 不存在与“超出仓库范围的绝对路径”不同：前者是漂移。
                 value = raw_path.replace("\\", "/")
@@ -388,62 +403,93 @@ def check_file(
     return drifts
 
 
-def selftest() -> int:
+def selftest(root: Path = ROOT, as_json: bool = False) -> int:
     """每条检查都必须有一个“到了自己那份证据上必须变红”的输入。"""
-    truth = load_truth()
-    pair_truth = load_pair_truth()
+    truth = load_truth(root)
+    pair_truth = load_pair_truth(root)
     cases = [
-        ("path", "docs/__selftest__.md", "[坏链接](definitely-missing.md)" + chr(10)),
-        ("schema", "docs/__selftest__.md", "schema_rev=999" + chr(10)),
-        ("version", "docs/__selftest__.md", "当前版本：0.0.0" + chr(10)),
-        ("line", "docs/__selftest__.md", "native/win_media/README.md:99999" + chr(10)),
-        ("const", "docs/__selftest__.md", "paircode.min_length=99" + chr(10)),
-        ("conflict", "docs/__selftest__.md", "<<<<<<< HEAD" + chr(10)),
+        ("docs_drift_path", "path", "docs/__selftest__.md", "[坏链接](definitely-missing.md)" + chr(10), None),
+        ("docs_drift_image", "path", "docs/__selftest__.md", "![坏图](definitely-missing.png)" + chr(10), "图片链接"),
+        ("docs_drift_schema", "schema", "docs/__selftest__.md", "schema_rev=999" + chr(10), None),
+        ("docs_drift_version", "version", "docs/__selftest__.md", "当前版本：0.0.0" + chr(10), None),
+        ("docs_drift_line", "line", "docs/__selftest__.md", "native/win_media/README.md:99999" + chr(10), None),
+        ("docs_drift_const", "const", "docs/__selftest__.md", "paircode.min_length=99" + chr(10), None),
+        ("docs_drift_conflict", "conflict", "docs/__selftest__.md", "<<<<<<< HEAD" + chr(10), None),
     ]
-    passed = 0
-    for kind, rel, body in cases:
-        drifts = check_file(ROOT / rel, truth, pair_truth, False, text=body, rel=rel)
-        hits = [d for d in drifts if d.kind == kind]
-        if hits:
-            passed += 1
-            print(f"selftest {kind}: DETECTED ({hits[0].message})")
-        else:
-            print(f"selftest {kind}: MISSED（这条检查不会变红）")
+    rows: list[dict] = []
+    for fixture, kind, rel, body, needle in cases:
+        drifts = check_file(root / rel, truth, pair_truth, False, text=body, rel=rel, root=root)
+        hits = [
+            d for d in drifts
+            if d.kind == kind and (needle is None or needle in d.message)
+        ]
+        rows.append(
+            {
+                "fixture": fixture,
+                "detected": bool(hits),
+                "detail": hits[0].message if hits else "MISSED（这条检查不会变红）",
+            }
+        )
     clean = check_file(
-        ROOT / "docs/__selftest__.md",
+        root / "docs/__selftest__.md",
         truth,
         pair_truth,
         False,
         text="普通文档，没有链接、没有断言。" + chr(10),
         rel="docs/__selftest__.md",
+        root=root,
     )
-    if clean:
-        print(f"selftest clean: FALSE POSITIVE ({clean[0]})")
-    else:
-        passed += 1
-        print("selftest clean: PASS（干净输入不报）")
+    rows.append(
+        {
+            "fixture": "docs_drift_clean",
+            "detected": not clean,
+            "detail": "干净输入不报" if not clean else f"FALSE POSITIVE ({clean[0]})",
+        }
+    )
     archived = check_file(
-        ROOT / "docs/archive/__selftest__.md",
+        root / "docs/archive/__selftest__.md",
         truth,
         pair_truth,
         True,
         text="schema_rev=999" + chr(10),
         rel="docs/archive/__selftest__.md",
+        root=root,
     )
-    if [d for d in archived if d.kind == "schema"]:
-        print("selftest archive: MISSED（归档文档仍被 schema 检查）")
+    archived_hit = [d for d in archived if d.kind == "schema"]
+    rows.append(
+        {
+            "fixture": "docs_drift_archive",
+            "detected": not archived_hit,
+            "detail": "历史文档跳过 schema/版本断言" if not archived_hit else "MISSED（归档文档仍被 schema 检查）",
+        }
+    )
+    all_detected = all(row["detected"] for row in rows)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "gate": "docs_drift",
+                    "selftest": True,
+                    "detected": rows,
+                    "expected": len(rows),
+                    "all_detected": all_detected,
+                },
+                ensure_ascii=False,
+            )
+        )
     else:
-        passed += 1
-        print("selftest archive: PASS（历史文档跳过 schema/版本断言）")
-    total = len(cases) + 2
-    print(f"docs_drift selftest: {passed}/{total} PASS")
-    return 0 if passed == total else 1
+        for row in rows:
+            status = "DETECTED" if row["detected"] else "MISS"
+            print(f"SELFTEST {row['fixture']} {status} ({row['detail']})")
+        passed = sum(1 for row in rows if row["detected"])
+        print(f"SELFTEST {passed}/{len(rows)} DETECTED -> {'OK' if all_detected else 'FAIL'}")
+    return 0 if all_detected else 1
 
 
-def collect_files(scopes: list[str]) -> list[Path]:
+def collect_files(scopes: list[str], root: Path = ROOT) -> list[Path]:
     files: list[Path] = []
     for scope in scopes:
-        path = (ROOT / scope).resolve()
+        path = (root / scope).resolve()
         if path.is_dir():
             files.extend(sorted(p for p in path.rglob("*.md") if p.is_file()))
         elif path.is_file():
@@ -460,36 +506,41 @@ def collect_files(scopes: list[str]) -> list[Path]:
 
 
 def main(argv: list[str]) -> int:
+    _configure_utf8_output()
     parser = argparse.ArgumentParser(description="只读检查文档漂移（路径 / schema_rev / 版本 / file:line）")
     parser.add_argument("paths", nargs="*", help="要检查的 Markdown 文件或目录（默认 docs/ 与 README.md）")
+    parser.add_argument("--root", default=str(ROOT), help="仓库根目录")
     parser.add_argument("--scope", action="append", default=[], help="可重复；目录或文件")
-    parser.add_argument("--json", action="store_true", help="输出 JSON")
+    parser.add_argument("--json", action="store_true", help="输出单行 JSON（runall.py 消费）")
     parser.add_argument("--quiet", action="store_true", help="只输出汇总")
-    parser.add_argument("--selftest", action="store_true", help="用 5 个必红输入验证每条检查真的会红")
+    parser.add_argument("--selftest", action="store_true", help="用必红输入验证每条检查真的会红")
     args = parser.parse_args(argv)
+    root = Path(args.root).resolve()
 
     if args.selftest:
-        return selftest()
+        return selftest(root, args.json)
 
     scopes = args.paths or args.scope or list(DEFAULT_SCOPES)
-    files = collect_files(scopes)
+    files = collect_files(scopes, root)
     if not files:
         print("docs_drift: 没有找到要检查的文档", file=sys.stderr)
         return 2
 
-    truth = load_truth()
-    pair_truth = load_pair_truth()
+    truth = load_truth(root)
+    pair_truth = load_pair_truth(root)
     drifts: list[Drift] = []
     for doc in files:
-        rel = doc.relative_to(ROOT).as_posix()
+        rel = doc.relative_to(root).as_posix()
         archived = rel.startswith("docs/archive/")
-        drifts.extend(check_file(doc, truth, pair_truth, archived))
+        drifts.extend(check_file(doc, truth, pair_truth, archived, root=root))
 
     drifts.sort(key=lambda d: (d.path, d.line, d.kind, d.message))
     if args.json:
         print(
             json.dumps(
                 {
+                    "gate": "docs_drift",
+                    "status": "fail" if drifts else "pass",
                     "truth": truth,
                     "scope": [str(s) for s in scopes],
                     "files_checked": len(files),
@@ -498,7 +549,6 @@ def main(argv: list[str]) -> int:
                     "drifts": [d.as_dict() for d in drifts],
                 },
                 ensure_ascii=False,
-                indent=2,
             )
         )
     else:

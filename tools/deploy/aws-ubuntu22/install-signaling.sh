@@ -229,6 +229,36 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# 中继参数会经 sed 模板替换拼进 systemd 单元：地址/变量名必须是受控字符集，
+# 否则含 | & 换行 空格的输入会破坏 unit 内容或注入额外指令。
+valid_relay_addr() {
+  local addr="$1"
+  [ -n "$addr" ] || return 1
+  if printf '%s' "$addr" | grep -Eq '^[0-9A-Fa-f:]+$' && [[ "$addr" == *:* ]]; then
+    return 0
+  fi
+  if printf '%s' "$addr" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    return 0
+  fi
+  printf '%s' "$addr" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+}
+if [ -n "$RELAY_ADDR" ]; then
+  case "$RELAY_ADDR" in
+    *$'\n'*|*$'\r'*) echo "FAIL: --relay-addr 不能含换行" >&2; exit 2 ;;
+  esac
+  if ! valid_relay_addr "$RELAY_ADDR"; then
+    echo "FAIL: --relay-addr 只接受主机名或 IP（收到：'$RELAY_ADDR'）" >&2
+    exit 2
+  fi
+fi
+case "$RELAY_SECRET_ENV" in
+  *$'\n'*|*$'\r'*) echo "FAIL: --relay-secret-env 不能含换行" >&2; exit 2 ;;
+esac
+if ! printf '%s' "$RELAY_SECRET_ENV" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$'; then
+  echo "FAIL: --relay-secret-env 只接受环境变量名（[A-Za-z_][A-Za-z0-9_]*，收到：'$RELAY_SECRET_ENV'）" >&2
+  exit 2
+fi
+
 # ---- --print-connect：只读地重新打印连接串与二维码 ----
 # 取值来源固定在**实际配置**上：端口 = 单元 ExecStart 里的 -listen 端口，主机名 = 证书 SAN。
 # 不接受位置参数里的地址，是因为运维常常记错当时装的是哪个名字；以配置为准才不会打印出
