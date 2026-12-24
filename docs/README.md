@@ -53,7 +53,8 @@ python tools/ci/docs_drift.py --selftest # 7 条“必红输入”+ 2 条反向�
 
 ## 2. 历史与重定向
 
-原归档目录、发布说明与重定向页已于 2026-12-24 随过期文档清理删除（NYCD-386）；历史内容可在 git 历史中查看。
+原归档目录与重定向页已于 2026-12-24 随过期文档清理删除（NYCD-386）；历史内容可在 git 历史中查看。
+`docs/release-notes/0.5.4.md`、`0.5.5.md`、`0.6.0.md` 保留：`tools/release/changelog.sh` 生成已打 tag 的历史段时硬依赖它们，删掉会让 `changelog_gate.sh` 判红。
 
 ## 3. 不在 `docs/` 的文档
 

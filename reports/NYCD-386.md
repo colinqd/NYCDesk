@@ -8,13 +8,15 @@
 
 判定口径：`git -c core.quotePath=false ls-files` 取全部被跟踪的 `.md` / `.docx` / `.html`，逐个跑
 `git log -1 --format=%ad --date=short -- <file>`，最后提交早于 `2026-12-22` 的共 **322** 个。
-`git rm` 删除 **321** 个；保留 `CHANGELOG.md`（`tools/ci/changelog_gate.sh` 硬依赖的生成物，不是过期文档）。
+`git rm` 删除 **318** 个；保留 4 个硬依赖/生成物：
+- `CHANGELOG.md`：`tools/ci/changelog_gate.sh` 硬依赖的生成物；
+- `docs/release-notes/0.5.4.md`、`0.5.5.md`、`0.6.0.md`：`tools/release/changelog.sh` 生成已打 tag 的历史段时硬依赖它们（删掉后 `changelog.sh --check-suffix` 实测 rc=1，恢复后 rc=0）。
 
 | 目录 | 删除数 |
 |---|---:|
 | `reports/` | 223 |
 | `DOC/` | 42 |
-| `docs/` | 25 |
+| `docs/` | 22 |
 | `coord/` | 8 |
 | `tests/` | 6 |
 | `tools/` | 5 |
@@ -24,7 +26,7 @@
 | `plans/` | 1 |
 | `pki/` | 1 |
 | `packaging/` | 1 |
-| `CHANGELOG.md` | 0（保留） |
+| `CHANGELOG.md` / `docs/release-notes/*` | 0（保留） |
 
 保留最后提交 ≥ 2026-12-22 的文档：`README.md`、`DOC/STATUS.md`、`docs/README.md`、`docs/ci.md`、
 `docs/contracts.md`、`docs/desktop-ffi-v1.md`、`docs/file-manager.md`、`docs/pin-manifest.md`、
@@ -38,6 +40,7 @@
 - **`authgate` stale=1 → 0**：`tools/ci/rules.toml` 删除已删 `docs/controlled-mode.md` 的 `[[authgate.allow]]` 条目；`tools/ci/rules.lock.json` 用 `python tools/ci/rules_guard.py --update-lock --why "NYCD-386 清理过期文档：docs/controlled-mode.md 已删除，移除其 authgate 白名单条目（声明点随文件消失，条目过期）"` 重签。
 - **其余保留文档的已删引用**：`native/unlock_service/README.md`、`native/win_media/README.md`、`protocol/README.md`、`tools/test/android-control-e2e.md`、`reports/delivery-2026-12-21.md` 改为描述性文字；`coord/status.md` 修掉 2 处 markdown 链接并在顶部加历史记录说明（其余反引号历史引用保留为历史记录）。
 - **`reports/stage-b-metrics.md`**：`metrics.py` 重生成（`tools` token 数 26739 → 26735，因 `rules.toml` 删 5 行）。
+- **`docs/release-notes/*` 保留**：CI `checks` 首轮红在 `gates.changelog`——`tools/release/changelog.sh` 会按已打 tag 把 `docs/release-notes/<版本>.md` 插进历史段，删掉 0.5.4/0.5.5/0.6.0 三份后 `--check-suffix` 判红；恢复三份后 `GIT_CLIFF=build/ci/tools/git-cliff-2.14.2/git-cliff-2.14.2/git-cliff.exe bash tools/release/changelog.sh --check-suffix` 实测 rc=0。
 
 ### 根因
 
@@ -57,10 +60,11 @@
 | `python tools/test/ci_encoding_test.py` | default/gbk/utf-8 三口径均 `gates=12/12`，summary PASS |
 | `python tools/test/verify_test.py` | 0 failure |
 | `python tools/ci/ci_step.py --verify-workflow .github/workflows/ci.yml` | workflow OK（10 jobs, 26 steps） |
+| `GIT_CLIFF=build/ci/tools/git-cliff-2.14.2/git-cliff-2.14.2/git-cliff.exe bash tools/release/changelog.sh --check-suffix` | rc=0（历史段与 cliff.toml + 提交历史一致） |
 
 ### 未验证 / 说明
 
-- `bash tools/ci/changelog_gate.sh` 本机运行 121s 超时无输出（疑似下载 git-cliff 卡住），未取得本机结果；本 PR 未改 `CHANGELOG.md` 与提交历史，CI 的 `gates.changelog` 仍会跑。
+- `bash tools/ci/changelog_gate.sh` 整脚本本机运行 121s 超时无输出（疑似下载/自测环节卡住），改用缓存 git-cliff 直接跑 `changelog.sh --check-suffix` 验证通过；CI `checks` 首轮红在 `gates.changelog`，恢复 `docs/release-notes/*` 后应转绿。
 - 未跑三端构建/测试（本批只删文档、改文档与 `tools/ci` 配置，未改产品代码）。
 - `reports/evidence` 下的 `.txt` / `.log` / `.out` 证据文件未删（不在 `.md` / `.docx` / `.html` 范围）。
 
@@ -81,4 +85,4 @@
 
 - `git ls-files` 默认 `core.quotePath=true` 会把中文路径转义加引号，按 `.md$` 过滤会漏掉 17 个中文名文档；必须用 `git -c core.quotePath=false ls-files` 或 `-z`。
 - 删文档不是纯删除：`docs_drift` 只扫 `docs/**/*.md + README.md + DOC/STATUS.md`，但 `authgate` 的白名单在 `rules.toml` 里锁着文档声明点，删文档会让它报 stale；`rules.lock.json` 必须走 `rules_guard.py --update-lock --why` 重签，不能手改。
-- `CHANGELOG.md` 是 `changelog_gate.sh` 的硬依赖，不能按「最后提交日期」当过期文档删。
+- `CHANGELOG.md` 与 `docs/release-notes/<已打 tag 版本>.md` 是 `changelog_gate.sh` / `changelog.sh` 的硬依赖，不能按「最后提交日期」当过期文档删；删文档前先查脚本对它们的读取。
