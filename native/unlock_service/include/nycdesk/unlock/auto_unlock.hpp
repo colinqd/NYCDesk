@@ -55,6 +55,12 @@ Status EncodeAutoUnlockFile(const AutoUnlockCredential& credential,
 // 解码。magic/版本/flags/长度任何一处不符都返回 InvalidArgument（含空输入与尾随字节）。
 Status DecodeAutoUnlockFile(ByteSpan in, AutoUnlockCredential* out);
 
+// ctl `auto-unlock on/off` 要不要落盘（纯逻辑，NYCD-352 F-11）。
+//
+// 文件不存在且这次是关开关：盘上本来就是「关」，再写一份 enabled=false 的文件只会
+// 制造一个「凭据文件存在」的假象（宿主/排障会以为用户开过这个功能）。
+bool AutoUnlockShouldSave(bool loaded_found, bool apply, bool enabled, bool learned) noexcept;
+
 // 学习闸门：只有「开关开着且还没学到」才允许把一次**成功后**捕获的口令写进来。
 bool AutoUnlockLearningArmed(const AutoUnlockCredential& credential) noexcept;
 // 把密文写进凭据并置 learned=true。未开闸或密文为空时返回 false 且不改任何字段。

@@ -25,7 +25,8 @@ inline constexpr std::size_t kSessionKeyBytes = 32;
 
 // 默认目录：Windows = %ProgramData%\NYCDesk\NYCDeskInput（**机器级**：宿主与服务
 // 读同一个文件）；其它平台 = ~/.cache/nycdesk/input。
-// 选 LocalAppData 而不是 ProgramData：未提权的宿主必须能写，而 ProgramData 子目录需要管理员。
+// 找不到 ProgramData（或 HOME）时返回空串，**不回退** %LOCALAPPDATA%：SYSTEM 的
+// LOCALAPPDATA 与用户不是同一份，回退只会让每帧验签失败（NYCD-352 F-11）。
 std::string DefaultKeyDirectory();
 
 std::string KeyPathInDirectory(const std::string& directory, int session_id);

@@ -329,3 +329,21 @@ TEST(unlock_auto_unlock_forget_removes_credential_and_stale_marker) {
 }
 
 #endif  // _WIN32
+
+// ctl `auto-unlock off` 首次调用不落盘（NYCD-352 F-11）：文件不存在且关开关时，
+// 盘上本来就是关，新建一份 enabled=false 的文件只会制造「用户开过」的假象。
+TEST(unlock_auto_unlock_save_decision_skips_noop_off) {
+  CHECK(!AutoUnlockShouldSave(/*loaded_found=*/false, /*apply=*/true, /*enabled=*/false,
+                              /*learned=*/false));
+  CHECK(AutoUnlockShouldSave(/*loaded_found=*/false, /*apply=*/true, /*enabled=*/true,
+                             /*learned=*/false));
+  CHECK(AutoUnlockShouldSave(/*loaded_found=*/true, /*apply=*/true, /*enabled=*/false,
+                             /*learned=*/false));
+  CHECK(AutoUnlockShouldSave(/*loaded_found=*/true, /*apply=*/true, /*enabled=*/true,
+                             /*learned=*/true));
+  // status（apply=false）永远不落盘。
+  CHECK(!AutoUnlockShouldSave(/*loaded_found=*/false, /*apply=*/false, /*enabled=*/false,
+                              /*learned=*/false));
+  CHECK(!AutoUnlockShouldSave(/*loaded_found=*/true, /*apply=*/false, /*enabled=*/true,
+                              /*learned=*/true));
+}

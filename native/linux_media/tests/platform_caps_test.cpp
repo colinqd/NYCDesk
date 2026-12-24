@@ -17,6 +17,8 @@
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "platform_caps.hpp"
+#include "x11_display_opener.hpp"
+#include "x11_test_env.hpp"
 
 #include <unistd.h>
 
@@ -87,4 +89,16 @@ TEST(platform_caps_xtest_follows_display) {
   } else {
     CHECK_EQ(probed, Status::NotSupported);
   }
+}
+
+// 探测路径同样要由 XioGuard 接住 IO 错误（NYCD-352 F-08）。
+TEST(platform_caps_probes_survive_x_io_error) {
+  const char* display = std::getenv("DISPLAY");
+  if (display == nullptr || display[0] == '\0') {
+    return;  // 没有 X 时这条路径不成立；有 X 的环境（CI 的 Xvfb）必须跑到。
+  }
+  nycdesk::linux_media::ScopedDisplayOpener opener(
+      &nycdesk::linux_media::x11_test::OpenDisplayWithDeadFd);
+  CHECK_EQ(ProbeX11Capture(), Status::NotSupported);
+  CHECK_EQ(ProbeXTestInjection(), Status::NotSupported);
 }

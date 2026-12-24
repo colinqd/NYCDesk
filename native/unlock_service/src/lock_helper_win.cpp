@@ -498,7 +498,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         MeasureFrameStats(static_cast<const std::uint32_t*>(dib_pixels), capture_w, capture_h);
     // 全黑判据只在**普通桌面**上生效：安全桌面上 BitBlt 必然全黑，那是采集路径的
     // 固有属性，不是故障。在这里判它会变成「采到黑图 → 判故障 → 重建 → 还是黑图」的死循环。
-    if (stats.spread < kBlackFrameSpread && !IsSecureDesktopName(bound_desktop)) {
+    if (IsBlackFrameFailure(stats.spread, IsSecureDesktopName(bound_desktop), kBlackFrameSpread)) {
       ++black_frames;
       if (black_frames >= kBlackFrameLimit) {
         char line[192];

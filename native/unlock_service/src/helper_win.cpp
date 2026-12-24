@@ -17,9 +17,10 @@
 // 判据与顺序（NYCD-322 的现场修法，NYCD-326 修正）：
 //   * 锁态问 session_lock_win.cpp 那一份（LogonUI 存活 / 输入桌面名），不读 WTSSessionInfoEx：
 //     那个字段在本机恒报「已锁」，两头都不可信；
-//   * 锁着之后**直接切安全桌面**（OpenSecureInputDesktop 的 SwitchDesktop 路径），不再先发
-//     Enter 唤醒：2026-12-21 实测锁屏稳态下按物理键没有任何反应（164 个样本零状态变化），
-//     发唤醒键既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
+//   * 锁着之后打开/绑到安全桌面（OpenSecureInputDesktop：已在 Winlogon 直接绑；幕布态掀幕布
+//     等系统自己切，**绝不自己 SwitchDesktop**），不再先发 Enter 唤醒：2026-12-21 实测锁屏
+//     稳态下按物理键没有任何反应（164 个样本零状态变化），发唤醒键既唤不出口令框，又是在往
+//     一个「读不出是谁」的前台上注入按键。
 
 #include "win_detail.hpp"
 #include "helper_internal.hpp"
@@ -469,9 +470,9 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         // 一张没有窗口的桌面 —— 那正是「框在、焦点对、却一个字都没进去」的形态。
         {
           const std::string thread_desktop =
-              DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+              detail::DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
           const HDESK input_desktop_handle = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-          const std::string input_desktop = DesktopNameOf(input_desktop_handle);
+          const std::string input_desktop = detail::DesktopNameOf(input_desktop_handle);
           if (input_desktop_handle != nullptr) {
             ::CloseDesktop(input_desktop_handle);
           }

@@ -16,6 +16,7 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +36,17 @@ namespace nycdesk {
 namespace linux_media {
 
 namespace {
+
+// 测试可替换的「连 X」动作（nullptr = 真实 XOpenDisplay）。见 x11_display_opener.hpp。
+std::atomic<DisplayOpener> g_display_opener{nullptr};
+
+DisplayOpener CurrentDisplayOpener() {
+  DisplayOpener opener = g_display_opener.load(std::memory_order_acquire);
+  if (opener != nullptr) {
+    return opener;
+  }
+  return []() { return XOpenDisplay(nullptr); };
+}
 
 // 瞬时故障的窗口实测可以到 1s 量级（WSLg 的 X 会整段拒绝连接，不是「连一下就恢复」）。
 // 窗口短于故障时长，重试就只是装饰 —— 实测 3×40ms 的窗口对 1s 的故障完全无效。
@@ -98,7 +110,17 @@ Display* OpenDisplayWithRetry(int attempts, int delay_ms, DisplayOpener opener) 
 Display* OpenDisplayWithEnvRetry() {
   const int attempts = ReadOpenEnv("NYCDESK_X11_OPEN_ATTEMPTS", kDefaultOpenAttempts, 1, 20);
   const int delay_ms = ReadOpenEnv("NYCDESK_X11_OPEN_DELAY_MS", kDefaultOpenDelayMs, 0, 2000);
-  return OpenDisplayWithRetry(attempts, delay_ms, []() { return XOpenDisplay(nullptr); });
+  return OpenDisplayWithRetry(attempts, delay_ms, CurrentDisplayOpener());
+}
+
+Display* OpenDisplayOnce() { return CurrentDisplayOpener()(); }
+
+ScopedDisplayOpener::ScopedDisplayOpener(DisplayOpener opener) noexcept {
+  g_display_opener.store(opener, std::memory_order_release);
+}
+
+ScopedDisplayOpener::~ScopedDisplayOpener() {
+  g_display_opener.store(nullptr, std::memory_order_release);
 }
 
 struct X11CaptureBackend::Impl {
@@ -262,6 +284,13 @@ Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
   // 先装处理器再开连接：Xlib 的默认 IO 处理器是 exit(1)，没装过时任何一次「X 没了」
   // 都会把整个被控端带走（实测见 x11_io_guard.hpp 的注释）。
   InstallXioHandler();
+  // 整个 Init 都在守卫内：X server 在「连上之后、枚举/建 SHM 之前」消失时，
+  // XQueryExtension / RandR / XShmAttach 同样会触发 IO 错误（NYCD-352 F-08）。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.CloseLost();
+    return Status::IoError;
+  }
   state.display = OpenDisplayWithEnvRetry();
   if (state.display == nullptr) {
     // DISPLAY 未设置、或 X server 在整个重试窗口内连续拒绝。
@@ -400,6 +429,13 @@ void X11CaptureBackend::Shutdown() {
     return;
   }
   Impl& state = *impl_;
+  // 拆 SHM 与关连接同样会发 X 请求：连接已经死掉时不能让 Xlib 把进程带走。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.CloseLost();
+    state.buffer.clear();
+    return;
+  }
   // 先拆 SHM（XShmDetach 需要活着的连接），再关连接。
   state.StopShm();
   if (state.display != nullptr) {

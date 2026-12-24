@@ -31,6 +31,14 @@ Display* OpenForFixture() {
 
 }  // namespace
 
+Display* OpenDisplayWithDeadFd() {
+  Display* display = XOpenDisplay(nullptr);
+  if (display != nullptr) {
+    ::close(ConnectionNumber(display));
+  }
+  return display;
+}
+
 bool RequireDisplay(const char* suite) {
   const char* display = std::getenv("DISPLAY");
   const bool configured = display != nullptr && display[0] != '\0';

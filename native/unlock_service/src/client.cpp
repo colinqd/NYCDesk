@@ -193,6 +193,8 @@ ClientResult UnlockClient::Send(Request* request, Kind expected_response,
     result.outcome = ClientOutcome::BadResponse;
     result.status = Status::InvalidArgument;
     result.detail = "请求字段非法，未发送";
+    // 与其它失败路径同口径：半握手的连接不留着（NYCD-352 F-11）。
+    transport_->Close();
     return result;
   }
   std::vector<std::uint8_t> reply;

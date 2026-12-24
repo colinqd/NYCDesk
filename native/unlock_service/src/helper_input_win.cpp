@@ -15,6 +15,7 @@
 #include "nycdesk/unlock/bounded_call.hpp"
 #include "nycdesk/unlock/desktop_dup.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
+#include "nycdesk/unlock/lock_share.hpp"
 #include "nycdesk/unlock/platform.hpp"
 #include "nycdesk/unlock/secure_window_win.hpp"
 #include "win_detail.hpp"
@@ -127,9 +128,10 @@ bool ClickScreenPoint(HDESK* desktop, int session_id, LONG x, LONG y, std::strin
     }
     return false;
   }
-  // MOUSEEVENTF_ABSOLUTE 的坐标系是 0..65535 的虚拟桌面归一化坐标。
-  const LONG dx = static_cast<LONG>((static_cast<long long>(x) * 65535) / (screen_w - 1));
-  const LONG dy = static_cast<LONG>((static_cast<long long>(y) * 65535) / (screen_h - 1));
+  // MOUSEEVENTF_ABSOLUTE 的坐标系是 0..65535 的虚拟桌面归一化坐标；换算只有一份实现
+  // （lock_share.cpp 的 ToSendInputAbsolute，含钳制与四舍五入，NYCD-352 F-10）。
+  const LONG dx = ToSendInputAbsolute(x, 0, static_cast<std::uint32_t>(screen_w));
+  const LONG dy = ToSendInputAbsolute(y, 0, static_cast<std::uint32_t>(screen_h));
   return SendInputsWithRetry(
       desktop, session_id, "SendInput(点击屏幕点) 未生效",
       [dx, dy](INPUT* inputs, UINT* count) {
@@ -367,20 +369,6 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
 // 为什么不用 GetThreadDesktop 查凭据窗口：那个 API 只对**本进程**的线程有效，LogonUI 是
 // 别的进程。所以改成「逐个候选桌面 EnumDesktopWindows，看这个 HWND 在不在里面」——
 // 这是唯一能跨进程回答「这个窗口在哪张桌面」的办法。
-std::string DesktopNameOf(HANDLE desktop) {
-  if (desktop == nullptr) {
-    return std::string();
-  }
-  wchar_t buffer[128] = L"";
-  DWORD needed = 0;
-  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
-    return std::string();
-  }
-  char utf8[256] = "";
-  const int written = ::WideCharToMultiByte(CP_UTF8, 0, buffer, -1, utf8, sizeof(utf8), nullptr,
-                                            nullptr);
-  return written > 1 ? std::string(utf8) : std::string();
-}
 
 // 等「安全桌面重新成为输入桌面」并把本线程绑上去。
 //
@@ -407,10 +395,10 @@ bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detai
     }
     HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
     if (input != nullptr) {
-      const std::string name = DesktopNameOf(input);
+      const std::string name = detail::DesktopNameOf(input);
       if (IsSecureDesktopName(name)) {
         const std::string thread_desktop =
-            DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+            detail::DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
         if (::SetThreadDesktop(input)) {
           if (desktop != nullptr && *desktop != nullptr && *desktop != input) {
             ::CloseDesktop(*desktop);
@@ -442,7 +430,7 @@ bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detai
         // 只能等系统切回来。
         if (!revealed && logonui_running) {
           const std::string thread_desktop =
-              DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+              detail::DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
           if (!IsSecureDesktopName(thread_desktop)) {
             revealed = true;
             std::string reveal_detail;

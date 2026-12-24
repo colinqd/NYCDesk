@@ -395,3 +395,34 @@ TEST(unlock_lock_share_helper_heartbeat_grace) {
   // 老助手不写心跳（0）：不参与这条判据，别误杀。
   CHECK(HelperHeartbeatAlive(0, now, kGrace + 1, kGrace, kWindow));
 }
+
+// 输入环边界（NYCD-352 F-07）：capacity 只用缓存值、积压超容丢弃重同步。
+//
+// 红证：把 PlanInputDrain 改回 `count = head - tail`（不钳制）时，超容/伪造 head 的断言
+// 会得到 0xFFFFFFFF 条（旧实现就是几十亿次注入）；capacity=0 时旧实现直接除零。
+TEST(unlock_lock_share_input_drain_bounds) {
+  // 正常积压：处理 [tail, head) 这一段。
+  LockInputBatch batch = PlanInputDrain(10, 7, 256);
+  CHECK_EQ(batch.tail, static_cast<std::uint32_t>(7));
+  CHECK_EQ(batch.count, static_cast<std::uint32_t>(3));
+
+  // 空环。
+  batch = PlanInputDrain(10, 10, 256);
+  CHECK_EQ(batch.tail, static_cast<std::uint32_t>(10));
+  CHECK_EQ(batch.count, static_cast<std::uint32_t>(0));
+
+  // 32 位回绕：head 越过 2^32 之后 head - tail 仍然是真实积压条数。
+  batch = PlanInputDrain(2, 0xFFFFFFFEu, 256);
+  CHECK_EQ(batch.tail, static_cast<std::uint32_t>(0xFFFFFFFEu));
+  CHECK_EQ(batch.count, static_cast<std::uint32_t>(4));
+
+  // 伪造/损坏的 head：积压超过容量 → 丢弃并重同步，不迭代几十亿次。
+  batch = PlanInputDrain(0xFFFFFFFFu, 0, 256);
+  CHECK_EQ(batch.tail, static_cast<std::uint32_t>(0xFFFFFFFFu));
+  CHECK_EQ(batch.count, static_cast<std::uint32_t>(0));
+
+  // 共享内存里的 capacity 被改成 0：不能除零，直接重同步。
+  batch = PlanInputDrain(42, 7, 0);
+  CHECK_EQ(batch.tail, static_cast<std::uint32_t>(42));
+  CHECK_EQ(batch.count, static_cast<std::uint32_t>(0));
+}

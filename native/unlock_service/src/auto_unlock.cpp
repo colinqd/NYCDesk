@@ -89,6 +89,17 @@ Status DecodeAutoUnlockFile(ByteSpan in, AutoUnlockCredential* out) {
   return Status::Ok;
 }
 
+bool AutoUnlockShouldSave(bool loaded_found, bool apply, bool enabled, bool learned) noexcept {
+  if (!apply) {
+    return false;
+  }
+  if (loaded_found) {
+    return true;  // 已有文件：关开关也要把 enabled=false 落盘
+  }
+  // 文件不存在：只有这次真的要打开（或带着已学密文）才值得新建文件。
+  return enabled || learned;
+}
+
 bool AutoUnlockLearningArmed(const AutoUnlockCredential& credential) noexcept {
   return credential.enabled && !credential.learned;
 }

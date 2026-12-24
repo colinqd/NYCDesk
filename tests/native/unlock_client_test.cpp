@@ -669,3 +669,21 @@ TEST(unlock_client_caps_old_service_is_a_failure_not_zero_caps) {
   CHECK(result.outcome != ClientOutcome::Ok);
   CHECK_EQ(caps, static_cast<std::uint32_t>(0));
 }
+
+// 请求字段非法导致编码失败时，半握手的连接必须关掉（NYCD-352 F-11）。
+// 红证：旧实现直接 return，transport.close_calls 为 0。
+TEST(unlock_client_encode_failure_closes_connection) {
+  const HmacKey key = KeyWithSeed(0x33);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  LockScreenStart invalid;
+  invalid.max_fps = 0;  // EncodeLockScreenStartBody 拒绝
+  const ClientResult result = client.StartLockScreen(invalid);
+  CHECK(result.outcome == ClientOutcome::BadResponse);
+  CHECK_EQ(result.status, Status::InvalidArgument);
+  CHECK_EQ(transport.close_calls, 1);
+  CHECK_EQ(sink.lock_start_calls, 0);
+}

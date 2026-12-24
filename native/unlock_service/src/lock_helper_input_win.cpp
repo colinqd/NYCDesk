@@ -148,23 +148,6 @@ int CountVisibleWindows() {
 // 一帧的亮度均值与标准差：实现见 nycdesk/unlock/frame_stats.hpp（纯逻辑，MinGW 单测直接钉住）。
 // 这里不再保留第二份判据。
 
-// 一个桌面句柄的名字（`GetUserObjectInformation(UOI_NAME)`）。空 = 读不到。
-std::string DesktopNameOf(HDESK desktop) {
-  if (desktop == nullptr) {
-    return std::string();
-  }
-  wchar_t buffer[128] = L"";
-  DWORD needed = 0;
-  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
-    return std::string();
-  }
-  std::string name;
-  for (const wchar_t* p = buffer; *p != 0; ++p) {
-    name.push_back(*p < 128 ? static_cast<char>(*p) : '?');
-  }
-  return name;
-}
-
 // 掀幕布：锁屏先显示壁纸幕布，点一下/按个键才露出登录界面。
 //
 // 用户 2026-12-21 的产品要求：「锁屏后，先发送按钮切换到登录界面才好进行下一步。」
@@ -238,13 +221,14 @@ bool AdvanceToPasswordScreen(std::string* detail) {
   // 才会变，在函数里等它永远不会变 —— 旧实现每次都等满 2 秒再 SendInput 失败（err=5），
   // 心跳跟着停摆 2.6 秒（2026-12-23 每 ~30 秒断一次共享）。桌面还没跟上就直接返回，
   // 下一拍主循环会重新绑桌面再重试。
-  const std::string thread_desktop = DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
+  const std::string thread_desktop =
+      detail::DesktopNameOf(::GetThreadDesktop(::GetCurrentThreadId()));
   HDESK input_desk = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-  const std::string input_desktop = DesktopNameOf(input_desk);
+  const std::string input_desktop = detail::DesktopNameOf(input_desk);
   if (input_desk != nullptr) {
     ::CloseDesktop(input_desk);
   }
-  if (!IsSecureDesktopName(thread_desktop) || !IsSecureDesktopName(input_desktop)) {
+  if (DecideAdvancePasswordScreen(thread_desktop, input_desktop) != AdvanceAction::kAdvance) {
     if (detail != nullptr) {
       *detail = "桌面未就绪 thread=" + (thread_desktop.empty() ? "?" : thread_desktop) +
                 " input=" + (input_desktop.empty() ? "?" : input_desktop);
@@ -284,17 +268,29 @@ bool NudgeIdle() {
 }
 
 void DrainInput(Share* share, bool inject, std::uint32_t* skipped, int session_id) {
+  if (share == nullptr || share->header == nullptr || share->ring == nullptr ||
+      share->input_capacity == 0) {
+    return;
+  }
+  // capacity 只用 OpenShare 时校验过的缓存值：共享内存里的 input_capacity 同会话可写，
+  // 每次重读等于把除零/巨量循环的开关交给对方（NYCD-352 F-07）。
+  const std::uint32_t capacity = share->input_capacity;
   const std::uint32_t head = share->header->input_head;
-  std::uint32_t tail = share->header->input_tail;
+  const std::uint32_t tail = share->header->input_tail;
+  const LockInputBatch batch = PlanInputDrain(head, tail, capacity);
+  if (batch.tail != tail) {
+    // 积压超过容量（伪造/损坏的头）：丢弃并重同步，不重放可能被篡改的旧记录。
+    share->header->input_tail = batch.tail;
+  }
   SendTally tally;
-  while (tail != head) {
-    const LockInputRecord& record = share->ring[tail % share->header->input_capacity];
+  for (std::uint32_t index = 0; index < batch.count; ++index) {
+    const std::uint32_t position = batch.tail + index;
+    const LockInputRecord& record = share->ring[position % capacity];
     if (!inject) {
       if (skipped != nullptr) {
         ++*skipped;
       }
-      ++tail;
-      share->header->input_tail = tail;
+      share->header->input_tail = position + 1;
       continue;
     }
     switch (static_cast<LockInputKind>(record.kind)) {
@@ -335,8 +331,7 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped, int session_i
       default:
         break;
     }
-    ++tail;
-    share->header->input_tail = tail;
+    share->header->input_tail = position + 1;
   }
   // 一批一条：逐事件打会把日志淹掉，而「这一批系统收了几条」正是要对比的那个数。
   if (tally.count > 0) {

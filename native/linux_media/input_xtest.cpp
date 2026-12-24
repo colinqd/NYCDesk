@@ -331,10 +331,19 @@ struct XTestInputBackend::Impl {
 XTestInputBackend::XTestInputBackend() : impl_(std::make_unique<Impl>()) {}
 
 XTestInputBackend::~XTestInputBackend() {
-  if (impl_ != nullptr && impl_->display != nullptr) {
+  if (impl_ == nullptr) {
+    return;
+  }
+  if (impl_->display != nullptr) {
     // 进程退出前把自己按下的键抬起来：否则用户会带着一个卡住的 Ctrl 回到桌面。
     ReleaseAll();
-    XCloseDisplay(impl_->display);
+  }
+  if (impl_->display != nullptr) {
+    // XCloseDisplay 也会发请求：连接已经死掉时同样要由守卫接住（NYCD-352 F-08）。
+    XioGuard guard;
+    if (sigsetjmp(*guard.buffer(), 1) == 0) {
+      XCloseDisplay(impl_->display);
+    }
     impl_->display = nullptr;
   }
 }
@@ -399,7 +408,21 @@ Status XTestInputBackend::Impl::Open() {
   return Status::Ok;
 }
 
-Status XTestInputBackend::Init() { return impl_->Open(); }
+Status XTestInputBackend::Init() {
+  Impl& state = *impl_;
+  InstallXioHandler();
+  // Open 里的 XTestQueryExtension / 屏表枚举 / XCloseDisplay 都会发 X 请求：
+  // 整个作用域必须在守卫内，否则 X server 在初始化窗口消失时进程直接 exit(1)
+  // （NYCD-352 F-08）。
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    state.MarkLost();
+    state.open_status = Status::IoError;
+    state.Note("X IO error during init");
+    return Status::IoError;
+  }
+  return state.Open();
+}
 
 bool XTestInputBackend::ready() const noexcept { return impl_ != nullptr && impl_->usable(); }
 
