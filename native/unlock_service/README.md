@@ -18,9 +18,9 @@
 | `src/keyfile.cpp` | 会话密钥文件（原子写 + 收窄 DACL；**密钥永不上管道**） |
 | `src/pipe_win.cpp` | 命名管道实例（ACL）+ 客户端令牌校验 + 带截止时间的读写 |
 | `src/inject_win.cpp` | 同会话的 `OpenInputDesktop` + `SetThreadDesktop` + `SendInput`；把 `unlock` 交给助手 |
-| `src/helper_win.cpp` | **会话内助手**：`CreateProcessAsUser` 投放进目标会话，锁屏校验后逐字符输入口令 |
+| `src/helper_win.cpp` / `src/helper_input_win.cpp` | **会话内助手**：`CreateProcessAsUser` 投放进目标会话，锁屏校验后逐字符输入口令（输入/凭据面动作在 `helper_input_win.cpp`） |
 | `src/lock_share.cpp` / `src/lock_share_win.cpp` | 锁屏共享段布局（128B 头 + 4 帧 + 输入环）与 SYSTEM 侧对象创建、令牌、ACL |
-| `src/lock_helper_win.cpp` | **锁屏画面助手**：切到 Winlogon、15fps 采集安全桌面、消费输入环并 `SendInput`；锁态/桌面名双闸门 |
+| `src/lock_helper_win.cpp` / `src/lock_helper_share_win.cpp` / `src/lock_helper_input_win.cpp` | **锁屏画面助手**：跟随当前输入桌面、15fps 采集锁屏画面、消费输入环并 `SendInput`；锁态复核 + 桌面跟随（会话解锁或宿主心跳消失才退出） |
 | `src/lock_screen_host_win.cpp` | 宿主侧 `LockScreenChannel`：起共享、打开共享段，包装成 `CaptureBackend` / `InputBackend` |
 | `src/auto_unlock.cpp` | 自动解锁凭据文件（功能 2）的格式：开关位 + 已学习位 + DPAPI 密文；纯逻辑 |
 | `src/auto_unlock_win.cpp` | 同一份凭据的 DPAPI 机器域加解密与原子落盘（ctl 写、宿主读） |
@@ -100,9 +100,10 @@ v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道
 
 ```
 宿主(会话 1) --UnlockClient--> 管道 --> 服务(会话 0) --> CreateProcessAsUser(SYSTEM 令牌, 会话 1,
-    lpDesktop=winsta0\default) --> 助手 --> 锁态判据（见下）--> 前台必须是锁屏界面
-    --> Enter(唤出口令框) --> 桌面名必须是 Winlogon（不是就确认前台后显式切过去）
-    --> 逐字符 UNICODE 输入 --> Enter --> 轮询同一个判据直到不再锁着
+    lpDesktop=winsta0\default) --> 助手 --> 锁态判据（见下：LogonUI 存活 / 输入桌面 Winlogon）
+    --> 打开/绑到安全桌面（已在 Winlogon 直接绑；幕布态掀幕布等系统自己切，绝不自己 SwitchDesktop）
+    --> 激活凭据面 --> Enter + 清空 + 点击 --> 逐字符扫描码输入（UNICODE 兜底）--> Enter
+    --> 轮询 LogonUI 是否退出直到不再锁着
 ```
 
 **判据（`src/session_lock_win.cpp`，助手/服务/宿主共用一份）** 是三条现场事实的组合：
@@ -136,7 +137,8 @@ NYCD-322 的现场因此一个字都没留下来）。只看现场不注入：`n
 
 锁屏之后宿主不再从普通桌面采集：`session::LockScreenChannel` 向服务请求一次 `StartLockScreen`，
 服务生成随机令牌、按「SYSTEM + 目标会话用户 SID」建共享段与事件，并投放 `lock-screen-helper`；
-助手 `OpenInputDesktop` + `SetThreadDesktop(Winlogon)`，用 GDI `BitBlt` 采安全桌面（含光标）
+助手 `OpenInputDesktop` + `SetThreadDesktop` 跟随**当前输入桌面**（锁屏界面可能落在 Default 幕布态
+或 Winlogon，由系统决定），按 DDA → PrintWindow → GDI `BitBlt` 的顺序采集（含手动绘制光标）
 写入四缓冲帧槽，同时从输入环取键鼠/滚轮/Unicode 事件在原线程 `SendInput`。
 宿主把这套共享段包装成 `CaptureBackend`（`CaptureLevel::LockScreen`）与 `InputBackend`，
 锁状态变化时与 `LockedInputRouter` 一起切换；解锁时停共享、换回原采集后端。

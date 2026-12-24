@@ -18,9 +18,16 @@
 #include <memory>
 #include <string>
 
+// Xlib 的 Display 就是 `struct _XDisplay`（本头不 include Xlib，只做前置声明）。
+struct _XDisplay;
+
 namespace nycdesk {
 namespace linux_media {
 namespace x11_test {
+
+// 连上 X 后立刻关掉底层 fd：下一条 X 请求会触发 Xlib 的 IO 错误处理器。
+// 只用于验证 XioGuard 覆盖（NYCD-352 F-08）；返回的句柄不要 XCloseDisplay。
+::_XDisplay* OpenDisplayWithDeadFd();
 
 struct ScreenSize {
   unsigned width{0};

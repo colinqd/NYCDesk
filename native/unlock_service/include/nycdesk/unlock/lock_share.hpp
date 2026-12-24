@@ -72,6 +72,20 @@ struct LockInputRecord {
   std::uint16_t text[kLockTextUnits]{};
 };
 
+// 输入环这一批能消费多少条（纯逻辑，NYCD-352 F-07）。
+//
+// head/tail 是共享段里的单调计数器（宿主写 head、助手写 tail）。capacity 必须是
+// OpenShare 时校验过的缓存值，**不能**每次从共享内存重读 —— 同会话普通用户可写那块内存，
+// 把 input_capacity 改成 0 就是除零崩 SYSTEM 助手，把 input_head 改大就是几十亿次注入。
+// 积压超过 capacity（伪造的头或损坏）时丢弃并重同步 tail=head，不重放可能被篡改的旧记录。
+struct LockInputBatch {
+  std::uint32_t tail{0};   // 本批起点（回填 header->input_tail）
+  std::uint32_t count{0};  // 本批条数（≤ capacity）
+};
+
+LockInputBatch PlanInputDrain(std::uint32_t head, std::uint32_t tail,
+                              std::uint32_t capacity) noexcept;
+
 // 共享段头。所有跨进程读写都只碰这些字段；帧数据在 frames_offset 之后按
 // buffer_index * frame_bytes 取。
 struct LockShareHeader {

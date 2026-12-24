@@ -99,7 +99,6 @@ PrintWindowOutcome PrintWindowBounded(HWND window, HDC dc, DWORD flags, DWORD ti
                                       std::string* detail);
 bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* out_width,
                                std::uint32_t* out_height, std::string* detail);
-std::string DesktopNameOf(HANDLE desktop);
 bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detail);
 std::string DesktopOfWindow(HWND target);
 HKL CredentialLayout(HWND credential);

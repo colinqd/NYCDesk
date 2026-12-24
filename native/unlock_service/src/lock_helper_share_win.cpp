@@ -109,10 +109,12 @@ bool OpenShare(const LockScreenHelperOptions& options, Share* share, std::string
   }
   share->ring = reinterpret_cast<LockInputRecord*>(share->base + share->layout.ring_offset);
   share->frames = share->base + share->layout.frames_offset;
+  share->input_capacity = kLockInputCapacity;
   return true;
 }
 
-// 活动桌面名：只有它是 "Winlogon" 时才是登录/锁屏界面。
+// 当前输入桌面名（空 = 读不到）。锁屏界面可能落在 Default（壁纸幕布）或 Winlogon，
+// 由 DecideLockDesktop 跟随，不在这里假设。
 std::string InputDesktopName(HDESK* out_desktop) {
   const HDESK desktop = ::OpenInputDesktop(0, FALSE, 0x000F01FFu);
   if (desktop == nullptr) {

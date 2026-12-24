@@ -90,7 +90,10 @@ int AutoUnlockCommand(bool json, bool apply, bool enabled) {
   if (loaded == Status::NotFound) {
     credential = AutoUnlockCredential{};
   }
-  if (!read_failed && apply) {
+  // 首次 `auto-unlock off` 不落盘：盘上本来就是关，新建一份 enabled=false 的文件
+  // 只会让宿主/排障以为用户开过这个功能（NYCD-352 F-11）。
+  if (!read_failed &&
+      AutoUnlockShouldSave(loaded == Status::Ok, apply, enabled, credential.learned)) {
     credential.enabled = enabled;
     std::string save_detail;
     if (!IsOk(SaveAutoUnlockCredential(path, credential, &save_detail))) {
@@ -236,6 +239,10 @@ int main(int argc, char** argv) {
   const std::string key_path =
       request.key_path.empty() ? KeyPathForSession(session_id) : request.key_path;
   if (request.command == ControlCommand::Keygen) {
+    if (key_path.empty()) {
+      std::fprintf(stderr, "找不到会话密钥目录（环境变量 ProgramData 未设置）\n");
+      return 3;
+    }
     HmacKey created;
     const nycdesk::Status status = CreateSessionKey(key_path, &created);
     if (status != nycdesk::Status::Ok) {
@@ -264,6 +271,10 @@ int main(int argc, char** argv) {
   if (request.command == ControlCommand::AutoUnlockOn ||
       request.command == ControlCommand::AutoUnlockOff) {
     return AutoUnlockCommand(request.json, /*apply=*/true, request.command == ControlCommand::AutoUnlockOn);
+  }
+  if (key_path.empty()) {
+    std::fprintf(stderr, "找不到会话密钥目录（环境变量 ProgramData 未设置）\n");
+    return 3;
   }
   HmacKey key;
   const nycdesk::Status loaded = LoadSessionKey(key_path, &key);

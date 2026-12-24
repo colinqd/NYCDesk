@@ -245,3 +245,18 @@ TEST(x11_capture_gives_up_after_retry_window) {
   CHECK_EQ(g_open_calls, 4);
   CHECK(elapsed >= 60);  // 3 个间隔 × 20ms，留调度抖动余量
 }
+
+// X server 在 Init 窗口消失时不能让进程 exit(1)（NYCD-352 F-08）。
+// 红证：没有 XioGuard 时 XQueryExtension 触发 IO 错误 → Xlib 处理器 exit(1)，整个测试进程消失。
+TEST(x11_capture_init_survives_x_io_error) {
+  if (!RequireDisplay("x11_capture_init_survives_x_io_error")) {
+    return;
+  }
+  nycdesk::linux_media::ScopedDisplayOpener opener(&OpenDisplayWithDeadFd);
+  X11CaptureBackend backend(true);
+  CaptureRequest request;
+  request.display_id = 0;
+  CHECK_EQ(backend.Init(request), Status::IoError);
+  CHECK(!backend.shm_active());
+  backend.Shutdown();
+}

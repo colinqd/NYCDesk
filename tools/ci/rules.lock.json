@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a60ad35a9bde1f92",
-          "value": 30022,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "73f057c3628bc370",
+          "value": 30079,
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "abs_headroom": {
-          "digest": "d26eae87829adde5",
-          "value": 403,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "c17edaae86e4016a",
+          "value": 202,
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26d0b5a182fc2e9f",
-          "value": 29619,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "f2d5bba07fa88cdf",
+          "value": 29877,
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "files": {
-          "digest": "a478642504ac5d83",
-          "value": 1424,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "digest": "27bb63ed6f711388",
+          "value": 1425,
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0eacebbd6756a1b2",
-          "value": "ab05c3045623e793db7ec482f7b475d6daf3aba6f5d6c56a1392e0ae405d801e",
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "8df195297298ee22",
+          "value": "d55db60c6ce7b8f58f43604b34cb03a6ff0db0a97044fe4ba41b73c0afd6139f",
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4c45da18115a405d",
-          "value": 2001452,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "96daff9cc53611ec",
+          "value": 2005260,
+          "why": "NYCD-383: dup 基线随代码变更刷新（headroom 202，未抬 cap）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

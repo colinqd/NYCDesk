@@ -62,6 +62,9 @@ struct Share {
   std::uint8_t* frames{nullptr};
   std::uint32_t max_width{0};
   std::uint32_t max_height{0};
+  // OpenShare 时校验过的输入环容量缓存：消费循环只用它，不每次重读共享内存
+  // （NYCD-352 F-07：共享内存里的 input_capacity 同会话可写）。
+  std::uint32_t input_capacity{0};
 };
 
 void LogHelper(int session_id, const std::string& text);

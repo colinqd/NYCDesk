@@ -53,16 +53,19 @@ std::string DefaultKeyDirectory() {
   // 不是同一个文件。表现是服务在跑、管道也建得起来，但每一帧都验签失败，日志里只写
   // 「会话密钥不一致」。%ProgramData% 是这台机器上两者认定为同一路径的地方，DACL 由
   // crypto::WriteFileAtomically 收成「所有者 + SYSTEM」。
+  // 找不到 ProgramData 时返回空串而不是回退 LOCALAPPDATA：回退只会把「环境缺变量」
+  // 变成每帧 BadMac 的静默故障（NYCD-352 F-11）。
   const char* base = std::getenv("ProgramData");
   if (base == nullptr || base[0] == '\0') {
-    base = std::getenv("LOCALAPPDATA");  // 极简镜像里可能没有 ProgramData
+    return std::string();
   }
-  const std::string root = (base != nullptr && base[0] != '\0') ? std::string(base) : std::string(".");
-  return JoinPath(JoinPath(root, "NYCDesk"), "NYCDeskInput");
+  return JoinPath(JoinPath(base, "NYCDesk"), "NYCDeskInput");
 #else
   const char* home = std::getenv("HOME");
-  const std::string root = (home != nullptr && home[0] != '\0') ? std::string(home) : std::string(".");
-  return JoinPath(JoinPath(JoinPath(root, ".cache"), "nycdesk"), "input");
+  if (home == nullptr || home[0] == '\0') {
+    return std::string();
+  }
+  return JoinPath(JoinPath(JoinPath(home, ".cache"), "nycdesk"), "input");
 #endif
 }
 
@@ -71,7 +74,11 @@ std::string KeyPathInDirectory(const std::string& directory, int session_id) {
 }
 
 std::string KeyPathForSession(int session_id) {
-  return KeyPathInDirectory(DefaultKeyDirectory(), session_id);
+  const std::string directory = DefaultKeyDirectory();
+  if (directory.empty()) {
+    return std::string();
+  }
+  return KeyPathInDirectory(directory, session_id);
 }
 
 Status LoadSessionKey(const std::string& path, HmacKey* out) {
@@ -130,6 +137,16 @@ Status LoadOrCreateSessionKey(int session_id, HmacKey* out, std::string* detail)
     return Status::InvalidArgument;
   }
   const std::string path = KeyPathForSession(session_id);
+  if (path.empty()) {
+    if (detail != nullptr) {
+#ifdef _WIN32
+      *detail = "找不到会话密钥目录（环境变量 ProgramData 未设置，宿主与服务无法共用同一份密钥）";
+#else
+      *detail = "找不到会话密钥目录（环境变量 HOME 未设置）";
+#endif
+    }
+    return Status::NotFound;
+  }
   Status loaded = LoadSessionKey(path, out);
   if (loaded == Status::NotFound) {
     loaded = CreateSessionKey(path, out);

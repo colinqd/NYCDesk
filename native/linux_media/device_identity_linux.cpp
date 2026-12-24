@@ -52,6 +52,34 @@ std::string JoinPath(const std::string& directory, const char* leaf) {
   return directory + "/" + leaf;
 }
 
+// 身份目录（最后一级）的权限边界：0700 且属主是当前用户。中间目录（~/.config 等）
+// 与设置文件共用，不能收紧；只有放私钥的这一级必须收窄（NYCD-352 F-06）。
+bool EnforceDirectoryPermissions(const std::string& path, std::string* error) {
+  struct stat info;
+  if (::stat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+    if (error != nullptr) {
+      *error = "身份目录不可用：" + path;
+    }
+    return false;
+  }
+  if (info.st_uid != ::geteuid()) {
+    if (error != nullptr) {
+      *error = "身份目录不属于当前用户：" + path;
+    }
+    return false;
+  }
+  if ((info.st_mode & 0777) == 0700) {
+    return true;
+  }
+  if (::chmod(path.c_str(), 0700) != 0) {
+    if (error != nullptr) {
+      *error = "身份目录权限过宽且无法收窄到 0700：" + path;
+    }
+    return false;
+  }
+  return true;
+}
+
 // mkdir -p，权限 0700：身份目录里只有私钥，别的用户连列目录都不需要。
 bool MakeDirectories(const std::string& path, std::string* error) {
   if (path.empty()) {
@@ -86,6 +114,13 @@ bool MakeDirectories(const std::string& path, std::string* error) {
     }
     index = slash + 1;
   }
+  std::string final_path = path;
+  while (final_path.size() > 1 && final_path.back() == '/') {
+    final_path.pop_back();
+  }
+  if (final_path != "/" && final_path != "." && final_path != "..") {
+    return EnforceDirectoryPermissions(final_path, error);
+  }
   return true;
 }
 
@@ -114,8 +149,49 @@ bool IsP256(EVP_PKEY* key) {
   return EVP_PKEY_bits(key) == 256;
 }
 
+// 密钥文件的权限边界：普通文件、属主是当前用户、0600。过宽就收窄（老版本/手工拷贝
+// 留下的），收不窄就失败 —— 与 tls_openssl.cpp 的持久身份同一口径（NYCD-352 F-06）。
+bool EnforceKeyFilePermissions(const std::string& path, std::string* error) {
+  struct stat info;
+  if (::stat(path.c_str(), &info) != 0) {
+    if (error != nullptr) {
+      *error = "stat 密钥文件失败 " + path + "（" + std::strerror(errno) + "）";
+    }
+    return false;
+  }
+  if (!S_ISREG(info.st_mode)) {
+    if (error != nullptr) {
+      *error = "密钥文件不是普通文件：" + path;
+    }
+    return false;
+  }
+  if (info.st_uid != ::geteuid()) {
+    if (error != nullptr) {
+      *error = "密钥文件不属于当前用户：" + path;
+    }
+    return false;
+  }
+  if ((info.st_mode & 0777) == 0600) {
+    return true;
+  }
+  if (::chmod(path.c_str(), 0600) != 0) {
+    if (error != nullptr) {
+      *error = "密钥文件权限过宽且无法收窄到 0600：" + path;
+    }
+    return false;
+  }
+  return true;
+}
+
 // 读私钥文件。返回 nullptr 表示读不出来（原因写进 error）。
 EVP_PKEY* ReadKeyFile(const std::string& path, std::string* error) {
+  std::string permission_error;
+  if (!EnforceKeyFilePermissions(path, &permission_error)) {
+    if (error != nullptr) {
+      *error = permission_error;
+    }
+    return nullptr;
+  }
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     if (error != nullptr) {
@@ -162,17 +238,40 @@ EVP_PKEY* ReadKeyFile(const std::string& path, std::string* error) {
   return key;
 }
 
-// 写私钥文件：O_EXCL + 0600，先写临时名再 rename，避免半个文件被当成身份读走。
+// 临时文件清理：任何出口（含失败）都删掉自己的唯一临时名。
+struct TempFileGuard {
+  std::string path;
+  ~TempFileGuard() {
+    if (!path.empty()) {
+      ::unlink(path.c_str());
+    }
+  }
+};
+
+// 写私钥文件：唯一临时名（mkstemp）+ 0600，先写临时名再 link，避免半个文件被当成身份读走。
 // 返回 true = 本进程创建成功；false 且 *created=false 表示别人先建了（并发首建）。
 bool WriteKeyFile(const std::string& path, EVP_PKEY* key, bool* created, std::string* error) {
   if (created != nullptr) {
     *created = false;
   }
-  const std::string temporary = path + ".tmp";
-  const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  // 临时名必须唯一：固定 `.tmp` 时两个进程并发首建会互相截断/交错写，再把坏内容
+  // link 成正式身份（NYCD-352 F-06）。mkstemp 建出来就是 0600。
+  std::string pattern = path + ".tmp.XXXXXX";
+  std::vector<char> buffer(pattern.begin(), pattern.end());
+  buffer.push_back('\0');
+  const int fd = ::mkstemp(buffer.data());
   if (fd < 0) {
     if (error != nullptr) {
       *error = "创建密钥文件失败（" + std::string(std::strerror(errno)) + "）";
+    }
+    return false;
+  }
+  TempFileGuard temporary{std::string(buffer.data())};
+  (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+  if (::fchmod(fd, 0600) != 0) {
+    ::close(fd);
+    if (error != nullptr) {
+      *error = "收窄密钥文件权限失败（" + std::string(std::strerror(errno)) + "）";
     }
     return false;
   }
@@ -180,7 +279,6 @@ bool WriteKeyFile(const std::string& path, EVP_PKEY* key, bool* created, std::st
   const int length = i2d_PrivateKey(key, &der);
   if (length <= 0 || der == nullptr) {
     ::close(fd);
-    ::unlink(temporary.c_str());
     if (error != nullptr) {
       *error = "私钥序列化失败";
     }
@@ -201,7 +299,6 @@ bool WriteKeyFile(const std::string& path, EVP_PKEY* key, bool* created, std::st
   (void)::fsync(fd);
   ::close(fd);
   if (written != static_cast<std::size_t>(length)) {
-    ::unlink(temporary.c_str());
     if (error != nullptr) {
       *error = "写密钥文件失败（磁盘满或权限不足）";
     }
@@ -209,17 +306,15 @@ bool WriteKeyFile(const std::string& path, EVP_PKEY* key, bool* created, std::st
   }
   // link() 是原子的「不存在才创建」：两个进程同时首建时只有一个成功，
   // 另一个走读文件那条路 —— 与 Windows 侧 CNG 容器的 NTE_EXISTS 处理同构。
-  if (::link(temporary.c_str(), path.c_str()) != 0) {
-    ::unlink(temporary.c_str());
+  if (::link(temporary.path.c_str(), path.c_str()) != 0) {
     if (errno == EEXIST) {
-      return true;  // 别人先建好了，调用方去读
+      return true;  // 别人先建好了，调用方去读（临时文件由 guard 删掉）
     }
     if (error != nullptr) {
       *error = "落盘密钥失败（" + std::string(std::strerror(errno)) + "）";
     }
     return false;
   }
-  ::unlink(temporary.c_str());
   if (created != nullptr) {
     *created = true;
   }

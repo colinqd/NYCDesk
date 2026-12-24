@@ -1109,11 +1109,12 @@ Status DeleteStoredTlsIdentity(const std::string& base_path, std::string* error)
   return Status::Ok;
 }
 
-// 建连 + 握手的便捷入口（信令客户端与 relay 用它）。与 Windows 侧同名同语义：
-// 失败时 *out 保持 nullptr，错误码区分 PinMismatch / ChainIncomplete / IoError / Timeout。
-Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject,
-               std::string* observed_peer_pin) {
+namespace {
+
+Status DialTlsImpl(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
+                   std::uint32_t timeout_ms, Socket** out, std::string* negotiated_version,
+                   PeerPinSubject pin_subject, std::string* observed_peer_pin,
+                   DialFunction dial) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -1125,8 +1126,11 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   if (pin_required != !spki_pin_sha256_hex.empty()) {
     return Status::InvalidArgument;
   }
+  // 建连与握手共用一个预算：Deadline 必须在 Dial 之前起算，慢的 TCP 建连不该把握手时间
+  // 额外续上（NYCD-352 F-05：原来在 Dial 之后才起算，最坏耗时 ≈ 2×timeout_ms）。
+  const Deadline deadline = Deadline::AfterMillis(timeout_ms);
   Socket* tcp = nullptr;
-  const Status dialed = Dial(endpoint, timeout_ms, &tcp);
+  const Status dialed = dial(endpoint, deadline.RemainingMs(), &tcp);
   if (!IsOk(dialed) || tcp == nullptr) {
     return IsOk(dialed) ? Status::IoError : dialed;
   }
@@ -1137,10 +1141,13 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
     return IsOk(created) ? Status::Internal : created;
   }
   std::unique_ptr<TlsProvider> provider(raw_provider);
-  // 建连与握手共用一个预算：慢的 TCP 建连不该把握手时间额外续上。
-  const Deadline deadline = Deadline::AfterMillis(timeout_ms);
+  const std::uint32_t handshake_ms = deadline.RemainingMs();
+  if (handshake_ms == 0) {
+    // 建连已经吃光预算：不再给握手续时间。
+    return Status::Timeout;
+  }
   const Status handshaked =
-      provider->Handshake(tcp, endpoint.host, spki_pin_sha256_hex, pin_subject, deadline.RemainingMs());
+      provider->Handshake(tcp, endpoint.host, spki_pin_sha256_hex, pin_subject, handshake_ms);
   if (!IsOk(handshaked)) {
     // 先取指纹再放掉 provider：失败路径的「对方是谁」只存在于那条流里（NYCD-118）。
     if (observed_peer_pin != nullptr) {
@@ -1159,6 +1166,28 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   }
   *out = new TlsSocket(std::move(guard), std::move(provider));
   return Status::Ok;
+}
+
+}  // namespace
+
+// 建连 + 握手的便捷入口（信令客户端与 relay 用它）。与 Windows 侧同名同语义：
+// 失败时 *out 保持 nullptr，错误码区分 PinMismatch / ChainIncomplete / IoError / Timeout。
+Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
+               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject,
+               std::string* observed_peer_pin) {
+  return DialTlsImpl(endpoint, spki_pin_sha256_hex, timeout_ms, out, negotiated_version,
+                     pin_subject, observed_peer_pin, &Dial);
+}
+
+Status DialTlsWithDialer(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
+                         std::uint32_t timeout_ms, Socket** out, std::string* negotiated_version,
+                         PeerPinSubject pin_subject, std::string* observed_peer_pin,
+                         DialFunction dial) {
+  if (dial == nullptr) {
+    return Status::InvalidArgument;
+  }
+  return DialTlsImpl(endpoint, spki_pin_sha256_hex, timeout_ms, out, negotiated_version,
+                     pin_subject, observed_peer_pin, dial);
 }
 
 Status CreateTlsProvider(TlsProvider** out) {
