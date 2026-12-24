@@ -82,6 +82,9 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - **Dart 生成物已编译校验**：`flutter analyze` 零问题、`flutter test` 通过（S0，2026-11-24）；
   首次编译暴露的 6 条 doc-comment lint 已由生成器修复。`profiles_gen.dart` 使用 enhanced enum（Dart 2.17+），未使用 Dart 3 独占语法。
 - **C++ JSON 层已生成**（`protocol_codec_gen.hpp`，P1-2），Go/Dart 的 JSON 字段名与 TOML 字段名严格一致，由契约测试守住。
-- Go 的 `Validate()` 只校验 `required=true` 且未标 `allow_empty` 的 string/bytes/list/enum 非空；标量 0/false 视为合法值。
+- Go 的 `Validate()` 校验 `required=true` 且未标 `allow_empty` 的 string/bytes/list/enum 非空；标量 0/false 视为合法值。
   `allow_empty` 的 required list（如 `file_copy_done.failures` / `clipboard.formats`）允许空表——空表是合法值，
   C++ 解码器仍要求键存在，Go/Dart 的 `Validate()` 不再因空表报错；wire 夹具的 `empty_valid` 覆盖这一半。
+- required 结构体字段（如 `signaling.lookup_reply.device`）：C++ 解码器要求键存在并解出结构体；
+  Go/Dart 的 `Validate()` 调用结构体自己的 `Validate()`（缺键回落成零值结构体即失败），
+  判据同样来自 `model.required_fields()`；`contract_check.py` 的 `required_struct_fields` 逐语言断言。

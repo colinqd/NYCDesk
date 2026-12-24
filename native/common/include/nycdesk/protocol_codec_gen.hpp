@@ -27,6 +27,7 @@ namespace nycdesk::protocol {
 // 解码口径（三端对齐，差异处显式注明）：
 //   * 未知键忽略（对端加字段不能让老端拒收）；
 //   * required 字段缺键 -> 失败；string/bytes/list 另要求非空（allow_empty 的 list 除外，model.required_fields）；
+//     required 结构体只要求键存在（结构体自身的必填字段由 Decode<Struct> 校验）；
 //     标量 0/false 是合法值，但**键仍必须出现**（比 Go 的 validate 更严一格：
 //     Go 侧的 required 标量缺键会静默取 0，C++ 侧直接拒收。放宽容易收紧难，宁可先严）；
 //   * 可选字段缺键或为 null -> 默认值（Go 的 omitempty 会让空 string 整键消失，

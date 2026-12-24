@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"nycdesk/signaling/internal/upgrademanifest"
 )
@@ -470,5 +472,35 @@ func TestUnpackRejectsTraversalAndBadSums(t *testing.T) {
 	tampered := bytes.Replace(archive, []byte("x"), []byte("y"), 1)
 	if err := unpackVerified(writeTemp(t, tampered), t.TempDir()); !errors.Is(err, ErrUnpack) {
 		t.Fatalf("包内摘要不符必须拒绝：%v", err)
+	}
+}
+
+// S-15③：ProbeHealth.Timeout 必须真正生效（client() 与 dialOnce 的 deadline 都吃它），
+// 否则配置项只是装饰。
+func TestProbeHealthTimeoutIsEffective(t *testing.T) {
+	probe := ProbeHealth{Timeout: 50 * time.Millisecond}
+	if got := probe.client().Timeout; got != 50*time.Millisecond {
+		t.Fatalf("HTTP client 超时 = %s，期望 50ms", got)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("监听失败：%v", err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		time.Sleep(2 * time.Second) // 收到连接后不说话，模拟僵死服务
+	}()
+	probe.RelayAddr = listener.Addr().String()
+	start := time.Now()
+	if err := probe.Relay(context.Background()); err == nil {
+		t.Fatal("僵死服务不应通过 Relay 探针")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Relay 探针用了 %s（期望受 Timeout=50ms 约束，而不是固定 5s）", elapsed)
 	}
 }

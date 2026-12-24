@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -85,7 +86,7 @@ func usage() {
   manifesttool verify  --manifest signed.json --key-id id --pub key.pem [--now RFC3339]
   manifesttool vector  --key key.pem --key-id id --out vector.json
   manifesttool load    --manifest candidate.json --key-id id --pub key.pem --store last-good.json [--bundled b.json] [--now RFC3339]
-  manifesttool upgrade-sign   --key key.pem --in upgrade.json [--out signed.json] [--key-id id]
+  manifesttool upgrade-sign   --key key.pem --in upgrade.json [--out signed.json] --key-id id
   manifesttool upgrade-verify --manifest upgrade.json --key-id id --pub key.pem --platform linux-amd64 [--version 0.4.0]
   manifesttool release-cert --cert release.pem
 `)
@@ -113,7 +114,24 @@ func runGenKey(args []string) int {
 		fmt.Fprintf(os.Stderr, "manifesttool: 编码私钥失败：%v\n", err)
 		return exitUsage
 	}
-	if err := os.WriteFile(*out, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+	// O_EXCL：已存在的私钥文件绝不覆盖（覆盖 = 直接毁掉生产签名私钥，且无法恢复）。
+	file, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			fmt.Fprintf(os.Stderr, "manifesttool: %s 已存在，拒绝覆盖私钥（请先确认并移走旧文件）\n", *out)
+		} else {
+			fmt.Fprintf(os.Stderr, "manifesttool: 写私钥失败：%v\n", err)
+		}
+		return exitUsage
+	}
+	if _, err := file.Write(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err != nil {
+		_ = file.Close()
+		_ = os.Remove(*out)
+		fmt.Fprintf(os.Stderr, "manifesttool: 写私钥失败：%v\n", err)
+		return exitUsage
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(*out)
 		fmt.Fprintf(os.Stderr, "manifesttool: 写私钥失败：%v\n", err)
 		return exitUsage
 	}
@@ -522,12 +540,12 @@ func runUpgradeSign(args []string) int {
 	keyPath := flags.String("key", "", "P-256 私钥（PEM PKCS#8）")
 	inPath := flags.String("in", "", "未签名的升级清单")
 	outPath := flags.String("out", "", "输出路径（缺省写到 stdout）")
-	keyID := flags.String("key-id", "", "可选：要求清单里的 signing_key_id 与这把钥匙一致")
+	keyID := flags.String("key-id", "", "清单 signing_key_id（必填：核对标签与这把钥匙一致）")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
-	if *keyPath == "" || *inPath == "" {
-		fmt.Fprintln(os.Stderr, "manifesttool: 必须给 --key、--in")
+	if *keyPath == "" || *inPath == "" || *keyID == "" {
+		fmt.Fprintln(os.Stderr, "manifesttool: 必须给 --key、--in、--key-id")
 		return exitUsage
 	}
 	key, err := loadPrivateKey(*keyPath)
@@ -546,7 +564,8 @@ func runUpgradeSign(args []string) int {
 		return exitReject
 	}
 	// 签出"标签写着 A、实际由 B 签"的文档，出事时无法追溯（与 pin manifest 同一条纪律）。
-	if *keyID != "" && manifest.SigningKeyID != *keyID {
+	// --key-id 必填：省略它就无法核对标签与密钥，等于把这条纪律变成可绕过的开关（S-14⑤）。
+	if manifest.SigningKeyID != *keyID {
 		fmt.Fprintf(os.Stderr, "REJECT: 清单 signing_key_id=%q 与 --key-id=%q 不一致\n",
 			manifest.SigningKeyID, *keyID)
 		return exitReject

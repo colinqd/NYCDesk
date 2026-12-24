@@ -36,7 +36,7 @@ enum class ErrorCode : std::uint8_t {
   VersionUnsupported = 10,
   // 新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用
   PairCodeInvalid = 11,
-  // 新增：配对码已过期（默认 TTL 10 分钟）
+  // 历史错误码：rev 19 起配对码由用户自设、长期有效，服务端不再产生此码（保留编号与客户端兼容分支）
   PairCodeExpired = 12,
   // 新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试
   RateLimited = 13,
@@ -342,7 +342,7 @@ inline constexpr std::string_view ErrorDescription(ErrorCode code) noexcept {
     case ErrorCode::PairCodeInvalid:
       return "新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用";
     case ErrorCode::PairCodeExpired:
-      return "新增：配对码已过期（默认 TTL 10 分钟）";
+      return "历史错误码：rev 19 起配对码由用户自设、长期有效，服务端不再产生此码（保留编号与客户端兼容分支）";
     case ErrorCode::RateLimited:
       return "新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试";
     case ErrorCode::RoleConflict:

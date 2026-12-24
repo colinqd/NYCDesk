@@ -15,8 +15,9 @@ class FieldSpec:
       * 标量 / list / enum：由生成物的 Validate/toJson/Decode 覆盖（既有行为）；
       * **结构体**（`DeviceInfo` 或 `list<Candidate>`）：由 `check_required_struct_fields`
         断言「生成物校验路径引用了该字段」且「`tests/contract/fixtures/<msg>.json`
-        含该 wire 名」。注意：Go/Dart 生成器目前只给标量/list 生成必填校验，
-        结构体必填的运行时兜底在 fixture 与 e2e，检查详情会逐语言列出覆盖情况。
+        含该 wire 名」。C++ 解码器要求键存在并解出结构体；Go/Dart 的 `Validate()`
+        调用结构体自己的 `Validate()`（缺键回落成零值结构体即失败），检查详情会逐语言
+        列出覆盖情况。
 
     `allow_empty` 只用于 required 的 list 字段：键必须存在，但空表合法（schema_rev 35）。
     """

@@ -705,6 +705,8 @@ TEST(protocol_codec_nested_struct_and_list) {
   // `device` 是 required 结构体：null 不是合法 DeviceInfo，必须拒收
   // （"optional 字段为 null 按缺省处理" 只适用于 optional 字段；这里没有 optional 结构体字段）
   CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"device":null})", &message), Status::InvalidArgument);
+  // 缺 device 键同样必须拒收（S-13：required 结构体键存在性）
+  CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"candidates":[]})", &message), Status::InvalidArgument);
 }
 
 TEST(protocol_codec_rejects_bad_envelope) {

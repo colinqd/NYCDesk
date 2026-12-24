@@ -48,8 +48,11 @@ func (e Endpoint) Addr() string {
 	return net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
 }
 
-// PinSet 把 pins 转成 secure.PinSet（空集合会返回错误：绝不能"没有 pin 就握手"）。
+// PinSet 把 pins 转成 secure.PinSet（空集合返回 secure.ErrNoPin：绝不能"没有 pin 就握手"）。
 func (e Endpoint) PinSet() (secure.PinSet, error) {
+	if len(e.Pins) == 0 {
+		return secure.PinSet{}, fmt.Errorf("%w（endpoint %s:%d 没有配置 pins）", secure.ErrNoPin, e.Host, e.Port)
+	}
 	fingerprints := make([]secure.Fingerprint, 0, len(e.Pins))
 	for _, raw := range e.Pins {
 		fingerprint, err := secure.ParseFingerprint(raw)

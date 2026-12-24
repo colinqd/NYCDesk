@@ -220,6 +220,14 @@ def _validate_body(fields: tuple[model.Field, ...]) -> list[str]:
         accessor = dart_ident(field.name)
         if kind == "enum":
             continue  # Dart 枚举无非法值，必填性由 fromJson 的回落策略体现
+        if kind == "struct":
+            # 结构体必填：缺键时 fromJson 回落成默认实例，由结构体自己的 validate() 判失败（S-13）。
+            body += [
+                f"    if ({accessor}.validate() != null) {{",
+                f"      return 'field {field.name} is required';",
+                "    }",
+            ]
+            continue
         test = f"{accessor}.isEmpty"
         body += [f"    if ({test}) {{", f"      return 'field {field.name} is required';", "    }"]
     return body

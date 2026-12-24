@@ -1410,7 +1410,7 @@ class Start {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 4;
 
-  /// `session_id`（`string`）：必填。会话标识（信令侧 connect 分配）
+  /// `session_id`（`string`）：必填。会话标识（客户端生成，经信令 connect 携带）
   final String sessionId;
 
   /// `role`（`enum:Role`）：必填。本端角色：Host 被控 / Client 主控
@@ -5595,11 +5595,14 @@ class SignalingLookupReply {
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
   String? validate() {
+    if (device.validate() != null) {
+      return 'field device is required';
+    }
     return null;
   }
 }
 
-/// SignalingConnectReply 对应 signaling.connect_reply（server_to_client）。CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识
+/// SignalingConnectReply 对应 signaling.connect_reply（server_to_client）。CONNECT_REPLY：会话建立成功，回显客户端携带的会话标识
 class SignalingConnectReply {
   const SignalingConnectReply({
     this.sessionId = '',

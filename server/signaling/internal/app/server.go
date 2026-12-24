@@ -299,14 +299,20 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	// 升级产物托管：目录不存在只是"没发布过"，不该让信令起不来。
+	// 只在 ndjson 承载上启用：WS 的握手本身就是 GET /… Upgrade: websocket，分流会把它当静态请求（S-15①）。
 	var upgrade *upgradeHandler
 	if cfg.UpgradeDir != "" {
-		handler, upgradeErr := newUpgradeHandler(cfg.UpgradeDir, logger)
-		if upgradeErr != nil {
-			logger.Printf("event=upgrade_dir_unavailable dir=%s error=%q", cfg.UpgradeDir, upgradeErr)
+		if transport != TransportNDJSON {
+			logger.Printf("event=upgrade_disabled transport=%s dir=%s reason=ws_handshake_uses_get",
+				transport, cfg.UpgradeDir)
 		} else {
-			upgrade = handler
-			logger.Printf("upgrade_dir=%s path=%s", cfg.UpgradeDir, upgradePathPrefix)
+			handler, upgradeErr := newUpgradeHandler(cfg.UpgradeDir, logger)
+			if upgradeErr != nil {
+				logger.Printf("event=upgrade_dir_unavailable dir=%s error=%q", cfg.UpgradeDir, upgradeErr)
+			} else {
+				upgrade = handler
+				logger.Printf("upgrade_dir=%s path=%s", cfg.UpgradeDir, upgradePathPrefix)
+			}
 		}
 	}
 

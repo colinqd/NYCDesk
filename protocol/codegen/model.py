@@ -458,16 +458,18 @@ def message_count_text(schema: "Schema") -> str:
 def required_fields(message: "Message") -> list[tuple["Field", str, str]]:
     """返回必须校验**非空**的字段清单 (field, kind, arg)——三语言共用同一判据。
 
-    判据：required=true、allow_empty=false 且类型是 string / bytes / list / enum
+    判据：required=true、allow_empty=false 且类型是 string / bytes / list / enum / struct
     （标量 0/false 是合法值）。required 但 allow_empty=true 的 list 只要求键存在
     （C++ 解码器负责），不要求非空；空表样例由 wire 夹具的 empty_valid 覆盖。
+    struct 的「非空」由结构体自己的 Validate() 判定（其必填字段缺失/为空即失败），
+    这样 Go/Dart 的值类型结构体也能在 Validate() 里拒绝缺键（S-13）。
     """
     planned: list[tuple[Field, str, str]] = []
     for field in message.fields:
         if not field.required or field.allow_empty:
             continue
         kind, arg = parse_type(field.type)
-        if kind == "enum" or (kind == "scalar" and arg in ("string", "bytes")) or kind == "list":
+        if kind in ("enum", "struct") or (kind == "scalar" and arg in ("string", "bytes")) or kind == "list":
             planned.append((field, kind, arg))
     return planned
 
@@ -779,9 +781,6 @@ def load(repo_root: Path | str) -> Schema:
 
 def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, depth: int = 0) -> None:
     """递归校验类型表达式：标量 / enum:X / struct:X / list<T>。"""
-    if depth > 1:
-        problems.append(f"{where}: 不支持嵌套 list")
-        return
     try:
         kind, arg = parse_type(text)
     except SchemaError as exc:
@@ -794,6 +793,11 @@ def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, d
         if arg not in schema.structs:
             problems.append(f"{where}: 结构体 {arg} 未在 [struct.*] 声明")
     elif kind == "list":
+        # 嵌套 list 在 depth>=1 的 list 节点上拒绝：list<enum:X> / list<Struct> 是合法的一层，
+        # 它们递归进来时 kind 是 enum/struct 而不是 list（S-14②：旧判据 depth>1 放过了两层）。
+        if depth >= 1:
+            problems.append(f"{where}: 不支持嵌套 list")
+            return
         if arg in SCALAR_TYPES:
             return
         _check_type(arg, schema, f"{where}（list 元素）", problems, depth=depth + 1)

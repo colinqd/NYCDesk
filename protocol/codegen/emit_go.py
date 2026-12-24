@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import emit_profiles  # noqa: E402
@@ -59,6 +60,16 @@ def _aligned_map_rows(rows: list[tuple[str, str]], indent: str = "\t") -> list[s
         return []
     width = max(len(key) for key, _ in rows) + 1  # 含冒号
     return [f"{indent}{(key + ':').ljust(width)} {value}," for key, value in rows]
+
+
+def _go_string(text: str) -> str:
+    """把任意文本写成合法的 Go 解释型字符串字面量（含引号）。
+
+    只替换 `"` 会漏掉反斜杠与换行：schema doc 一旦带 `\\` 或换行，生成物要么编译不过，
+    要么把 `\\n` 解释成控制字符（语义漂移）。JSON 的转义集是 Go 解释型字符串的子集
+    （`\\"` / `\\\\` / `\\n` / `\\uXXXX`），ensure_ascii=False 保留中文原样（S-14①）。
+    """
+    return json.dumps(text, ensure_ascii=False)
 
 
 def _struct_lines(name: str, fields: tuple[model.Field, ...], doc: str) -> list[str]:
@@ -253,7 +264,7 @@ def emit_errors(schema: model.Schema) -> str:
     out += [
         "var errorMessages = map[ErrorCode]string{",
     ]
-    out.extend(_aligned_map_rows([(const_name, f'"{error.doc.replace(chr(34), chr(39))}"') for const_name, error in const_names]))
+    out.extend(_aligned_map_rows([(const_name, _go_string(error.doc)) for const_name, error in const_names]))
     out.append("}")
     out.append("")
     out += [
@@ -356,13 +367,12 @@ def emit_messages(schema: model.Schema) -> str:
     ]
     entries: list[tuple[str, str]] = []
     for message in schema.messages:
-        doc = message.doc.replace('"', "'")
         entries.append(
             (
                 message.const_name,
                 f'{{ID: {message.const_name}, Name: "{message.name}", '
                 f'Namespace: "{message.ns}", Direction: "{message.direction}", '
-                f'Encoding: "{message.encoding}", Doc: "{doc}"}}',
+                f'Encoding: "{message.encoding}", Doc: {_go_string(message.doc)}}}',
             )
         )
     out.extend(_aligned_map_rows(entries))
@@ -405,6 +415,8 @@ def emit_messages(schema: model.Schema) -> str:
     for struct_name in sorted(schema.structs):
         struct = schema.structs[struct_name]
         out += _struct_lines(struct.name, struct.fields, struct.doc)
+        out.append("")
+        out += _struct_validate_lines(struct.name, struct.fields)
         out.append("")
 
     # 消息结构体
@@ -457,6 +469,14 @@ def _validate_body(message: model.Message) -> list[str]:
     body: list[str] = []
     for field, kind, arg in model.required_fields(message):
         accessor = f"m.{model.camel(field.name)}"
+        if kind == "struct":
+            # Go 的值类型结构体无法区分「缺键」与「零值」；required 结构体字段的判据是
+            # 它自己的必填字段是否成立（缺键 → 零值 → Validate 失败），与 C++ 的键存在检查
+            # 在合法输入上等价（S-13）。
+            body.append(f"\tif err := {accessor}.Validate(); err != nil {{")
+            body.append(f'\t\treturn errors.New("{message.name}: field {field.name} is required")')
+            body.append("\t}")
+            continue
         if kind == "enum":
             condition = f"!{accessor}.Valid()"
             detail = f"must be a valid {arg}"
@@ -472,6 +492,22 @@ def _validate_body(message: model.Message) -> list[str]:
         body.append(f'\t\treturn errors.New("{message.name}: field {field.name} {detail}")')
         body.append("\t}")
     return body
+
+
+def _struct_validate_lines(name: str, fields: tuple[model.Field, ...]) -> list[str]:
+    """公共结构体的 Validate()：被 required 结构体字段的消息校验调用（S-13）。"""
+    body = _validate_body(model.Message("", name, 0, "", "", fields))
+    out = [
+        "// Validate 校验结构体必填字段（required 结构体字段的消息校验会调用它）。",
+        f"func (m *{name}) Validate() error {{",
+        "\tif m == nil {",
+        f'\t\treturn errors.New("{name}: nil struct")',
+        "\t}",
+    ]
+    out.extend(body)
+    out.append("\treturn nil")
+    out.append("}")
+    return out
 
 
 def _emit_media_header(schema: model.Schema, uses_math: bool) -> list[str]:
