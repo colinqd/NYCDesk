@@ -359,11 +359,11 @@ Status QueryEntryInfo(const std::string& path, EntryInfo* info) {
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     const DWORD error = ::GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ||
-        error == ERROR_INVALID_NAME) {
+    const Status classified = ClassifyWin32(error);
+    if (classified == Status::NotFound) {
       return Status::Ok;
     }
-    return ClassifyWin32(error);
+    return classified;
   }
   FILE_ATTRIBUTE_TAG_INFO tag{};
   const BOOL ok = ::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag));
