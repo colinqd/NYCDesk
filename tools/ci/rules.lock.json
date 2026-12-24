@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "0681696b48578465",
-          "value": 30518,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "0f6b5a179f02abac",
+          "value": 30554,
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "abs_headroom": {
-          "digest": "983bd614bb5afece",
-          "value": 300,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "ad57366865126e55",
+          "value": 100,
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "361773be5a97b08f",
-          "value": 30218,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "f5a970538dd0764f",
+          "value": 30454,
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "files": {
-          "digest": "0594f04659a605a1",
-          "value": 1438,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "a4ff3ad278c7b057",
+          "value": 1440,
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "c6f97665dba2507e",
-          "value": "59ccba2b5d6a1d65b1792cf6ff3560236f7379af5a38109ac7b0e63aeb038fd0",
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "a3b7afb16a5e3043",
+          "value": "65dd57d3c91599aeaa370f5077b0ddcc76094677d1b8ca48b632c8e56918cd52",
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "633618d88196b8d9",
-          "value": 2034501,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "aed6c983a141f8f2",
+          "value": 2036920,
+          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

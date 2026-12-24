@@ -529,14 +529,70 @@ class _FilePaneView extends StatelessWidget {
                         ),
                       ),
                     )
-                  : ListView.builder(
-                      key: Key('fmList-${side.name}'),
-                      itemCount: pane.view.length,
-                      itemBuilder: (BuildContext context, int index) =>
-                          _row(theme, pane, pane.view[index]),
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: (ScrollNotification notification) =>
+                          _maybeLoadMore(notification, pane),
+                      child: ListView.builder(
+                        key: Key('fmList-${side.name}'),
+                        itemCount: pane.view.length,
+                        itemBuilder: (BuildContext context, int index) =>
+                            _row(theme, pane, pane.view[index]),
+                      ),
                     ),
             ),
+            if (pane.hasMore) _loadMoreBar(theme, pane),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// 距底部还剩这么多像素就开始取下一页：约三四行，滚到底之前就发出请求，
+  /// 用户不用先看到「到底了」再等一次往返。
+  static const double _loadMoreExtent = 160;
+
+  bool _maybeLoadMore(ScrollNotification notification, FilePane pane) {
+    if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (notification.metrics.extentAfter <= _loadMoreExtent &&
+        pane.hasMore &&
+        !pane.loading) {
+      controller.loadMore(side);
+    }
+    return false;
+  }
+
+  /// 被控端一页 200 项：还有下一页时在底部常驻状态与兜底按钮。
+  /// 自动加载只在滚动时触发；第一页不足一屏时没有滚动事件，按钮是唯一入口。
+  Widget _loadMoreBar(ThemeData theme, FilePane pane) {
+    final bool loadingMore = pane.loadingMore;
+    return Container(
+      key: Key('fmLoadMoreBar-${side.name}'),
+      padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              loadingMore
+                  ? '正在加载更多…'
+                  : '已加载 ${pane.items.length} 项，还有更多',
+              key: Key('fmLoadMoreStatus-${side.name}'),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            key: Key('fmLoadMore-${side.name}'),
+            onPressed: pane.loading ? null : () => controller.loadMore(side),
+            child: Text(loadingMore ? '加载中…' : '加载更多'),
+          ),
         ],
       ),
     );

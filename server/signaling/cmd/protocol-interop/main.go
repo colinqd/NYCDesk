@@ -31,9 +31,10 @@ import (
 )
 
 // fixture 是「共享样本文件名 → 具体消息类型」的映射。
-// 只覆盖已入库的 5 份样本；新增样本时两边（Go/C++）都要在这里登记，
+// 覆盖 tests/contract/fixtures/ 下已入库的 7 份样本；新增样本时两边（Go/C++）都要在这里登记，
 // 漏登记的表现是「样本存在但没被互通测试覆盖」——所以下面会断言目录里没有未登记的 .json。
 var fixtures = map[string]func() protocol.Message{
+	"file_copy_done":       func() protocol.Message { return &protocol.FileCopyDone{} },
 	"hello":                func() protocol.Message { return &protocol.Hello{} },
 	"input_scan_code_left": func() protocol.Message { return &protocol.Input{} },
 	"input_mouse_left":     func() protocol.Message { return &protocol.Input{} },

@@ -367,6 +367,24 @@ TEST(unlock_lock_share_keepalive_nudges_on_interval) {
   CHECK(reverted.re_advance);
 }
 
+// 调用点时序：`last_ms == now_ms`（旧调用点先写 `last_keepalive_ms = now` 再传进来）。
+// 差 0 < interval 必然早退返回全 false —— 所以调用点必须传更新前的 last_ms。
+// 这条用例把「传刚更新的 now 等于什么都没做」钉住，防止再有人把赋值挪回调用之前。
+TEST(unlock_lock_share_keepalive_skips_when_last_equals_now) {
+  using nycdesk::unlock::DecideKeepAlive;
+
+  const auto same = DecideKeepAlive(61000, 61000, 40.0, 0.0, 60000, 8.0);
+  CHECK(!same.nudge);
+  CHECK(!same.re_advance);
+  CHECK(!same.set_baseline);
+
+  // 同一拍改用更新前的 last_ms（调用点修复后的口径）：间隔已到，抑制与基线都生效。
+  const auto prev = DecideKeepAlive(61000, 1000, 40.0, 0.0, 60000, 8.0);
+  CHECK(prev.nudge);
+  CHECK(prev.set_baseline);
+  CHECK(!prev.re_advance);
+}
+
 #endif  // _WIN32
 
 // 共享刚起来时不能拿 header 里的旧心跳判死。

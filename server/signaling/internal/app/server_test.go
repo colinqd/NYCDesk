@@ -327,20 +327,7 @@ func TestWebSocketHandshakeTimesOut(t *testing.T) {
 		cfg.HandshakeTimeout = 100 * time.Millisecond
 		cfg.SweepInterval = time.Hour
 	})
-	raw, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatalf("连接失败：%v", err)
-	}
-	defer raw.Close()
-	if _, err := io.WriteString(raw, "GET /signaling HTTP/1.1\r\nHost: x\r\n"); err != nil {
-		t.Fatalf("写半截握手失败：%v", err)
-	}
-	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := raw.Read(make([]byte, 1)); err == nil {
-		t.Fatal("半截 WS 握手没有被关闭")
-	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatal("半截 WS 握手没有被关闭（读超时而不是 EOF）")
-	}
+	harness.AssertHalfOpenWSHandshakeClosed(t, addr, 2*time.Second)
 }
 
 func TestRunStopsOnContextCancel(t *testing.T) {

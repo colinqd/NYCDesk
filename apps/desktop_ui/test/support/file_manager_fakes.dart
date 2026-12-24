@@ -17,6 +17,20 @@ FileItem fileItem(String name, {int size = 10, DateTime? modified}) =>
 
 FileItem dirItem(String name) => FileItem(name: name, isDirectory: true);
 
+/// 造一页远端列表：`remote_000.txt` 起共 [count] 项；[nextPageToken] 非空 = 还有下一页。
+FileListing remotePage(int start, int count, {String nextPageToken = ''}) =>
+    FileListing(
+      path: '.',
+      rootLabel: '.',
+      items: List<FileItem>.generate(
+        count,
+        (int index) => fileItem(
+          'remote_${(start + index).toString().padLeft(3, '0')}.txt',
+        ),
+      ),
+      nextPageToken: nextPageToken,
+    );
+
 class FakeFileSource implements FileSource {
   FakeFileSource({
     required this.side,
@@ -38,6 +52,17 @@ class FakeFileSource implements FileSource {
   final Map<String, List<FileItem>> tree;
   final String? unavailableReasonValue;
   int listCalls = 0;
+
+  /// 分页夹具：path → 依次返回的页（第 0 页由 list 返回，其余由 listMore 按 token 依次返回）。
+  final Map<String, List<FileListing>> pages = <String, List<FileListing>>{};
+  final List<String> listMoreTokens = <String>[];
+  final Map<String, int> _pageCursor = <String, int>{};
+
+  /// 非 null 时 listMore 挂起直到它完成（验「加载中」状态与代次守卫）。
+  Completer<void>? listMoreGate;
+
+  /// 非 null 时 listMore 抛这个错误（验失败后还能重试）。
+  String? listMoreError;
 
   @override
   bool get available => unavailableReasonValue == null;
@@ -83,6 +108,11 @@ class FakeFileSource implements FileSource {
     if (reason != null) {
       throw FileOpError(reason);
     }
+    final List<FileListing>? paged = pages[path];
+    if (paged != null && paged.isNotEmpty) {
+      _pageCursor[path] = 0;
+      return paged.first;
+    }
     return FileListing(
       path: path,
       rootLabel: rootPathValue,
@@ -91,7 +121,27 @@ class FakeFileSource implements FileSource {
   }
 
   @override
-  Future<FileListing> listMore(String path, String pageToken) => list(path);
+  Future<FileListing> listMore(String path, String pageToken) async {
+    listMoreTokens.add(pageToken);
+    final Completer<void>? gate = listMoreGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    final String? failure = listMoreError;
+    if (failure != null) {
+      throw FileOpError(failure);
+    }
+    final List<FileListing>? paged = pages[path];
+    if (paged == null || paged.isEmpty) {
+      return list(path);
+    }
+    final int next = (_pageCursor[path] ?? 0) + 1;
+    _pageCursor[path] = next;
+    if (next >= paged.length) {
+      return FileListing(path: path, rootLabel: rootPathValue);
+    }
+    return paged[next];
+  }
 }
 
 /// 一侧的动作面。记录「谁被传过来了」，并可选地在某一项上挂住/失败。

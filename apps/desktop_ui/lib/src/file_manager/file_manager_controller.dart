@@ -124,12 +124,14 @@ class FileManagerController extends ChangeNotifier {
         ..path = path
         ..items = const <FileItem>[]
         ..loading = false
+        ..loadingMore = false
         ..error = pane.source.unavailableReason ?? '这一侧不可用';
       _notify();
       return;
     }
     pane
       ..loading = true
+      ..loadingMore = false
       ..error = null;
     _notify();
     try {
@@ -192,7 +194,10 @@ class FileManagerController extends ChangeNotifier {
     }
     final String token = pane.nextPageToken;
     final int epoch = _openEpoch[side] ?? 0;
-    pane.loading = true;
+    pane
+      ..loading = true
+      ..loadingMore = true
+      ..error = null;
     _notify();
     try {
       final FileListing listing = await pane.source.listMore(pane.path, token);
@@ -202,13 +207,15 @@ class FileManagerController extends ChangeNotifier {
       pane
         ..items = <FileItem>[...pane.items, ...listing.items]
         ..nextPageToken = listing.nextPageToken
-        ..loading = false;
+        ..loading = false
+        ..loadingMore = false;
     } on Object catch (error) {
       if (_disposed || epoch != _openEpoch[side]) {
         return;
       }
       pane
         ..loading = false
+        ..loadingMore = false
         ..error = describeFileError(error);
     }
     _notify();

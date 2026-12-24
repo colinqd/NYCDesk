@@ -44,7 +44,19 @@ data class TransferRow(
 }
 
 /** 对端发来的接收要约（file_offer，方向 host_to_client）。 */
-data class IncomingOffer(val id: String, val name: String, val size: Long)
+data class IncomingOffer(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val sha256: ByteArray,
+    val resumeFrom: Long,
+) {
+    override fun equals(other: Any?): Boolean = this === other ||
+        (other is IncomingOffer && other.id == id && other.name == name && other.size == size &&
+            other.sha256.contentEquals(sha256) && other.resumeFrom == resumeFrom)
+
+    override fun hashCode(): Int = id.hashCode()
+}
 
 /** 面板一屏需要的东西。控制器每次变化推一份，UI 只负责画。 */
 data class FileTransferSnapshot(
@@ -323,7 +335,13 @@ class FileTransferController(
                     }
                 }
                 offers.removeAll { it.id == message.transferId }
-                offers += IncomingOffer(message.transferId, message.name, message.size)
+                offers += IncomingOffer(
+                    id = message.transferId,
+                    name = message.name,
+                    size = message.size,
+                    sha256 = message.sha256,
+                    resumeFrom = message.resumeFrom,
+                )
             }
             publish()
             wake()
@@ -363,9 +381,10 @@ class FileTransferController(
     /**
      * 对端要约的处置。
      *
-     * 本版**没有接收实现**（下一段的事），所以「接收」在当前构建里必须如实拒绝而不是假装
-     * 接受：假装接受之后一条 chunk 都写不出去，对端会一直等 —— 而用户手里会有一个看起来
-     * 已经"接受"的记录。这里统一回 `Unsupported`，并把原因写进那一行。
+     * 接受时把 wire `file_offer` 的 `sha256` 与 `resume_from` 原样交给接收端：整文件校验与
+     * 续传起点都只认这两个值，丢了任何一个都会让落盘校验必失败（或从错误偏移续传）。
+     * 拿不到可写目录或已有一份在收时如实回 `Unsupported` 并留一行原因 —— 假装接受之后
+     * 一条 chunk 都写不出去，对端会一直等，而用户手里会有一个看起来"已接受"的记录。
      */
     fun decideOffer(id: String, accept: Boolean) {
         val offer = synchronized(lock) {
@@ -374,7 +393,6 @@ class FileTransferController(
             }
         } ?: return
         if (accept) {
-            // 接收这一版有实现了（下载走的就是它）：落盘在应用专属目录，校验通过才算成功。
             val dir = downloads
             if (dir != null && receiver.begin(
                     FileInbound.Offer(
@@ -382,8 +400,8 @@ class FileTransferController(
                         direction = FileMsg.DIRECTION_HOST_TO_CLIENT,
                         name = offer.name,
                         size = offer.size,
-                        sha256 = ByteArray(32),
-                        resumeFrom = 0,
+                        sha256 = offer.sha256,
+                        resumeFrom = offer.resumeFrom,
                     ),
                     dir,
                 )
