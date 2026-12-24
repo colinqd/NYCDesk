@@ -22,7 +22,7 @@
 | MSVC | **/W4 /WX 零告警；ctest 41/41** | 223.66s |
 | 门禁 `runall.py` | **12/12 PASS** | dup ratio=0.014867 tokens=30212/2032100 cap=30482 headroom=270 blocks=10；boundary win_media 16600/16600、linux_media 8317、android 18270；authgate 49/49；metrics reuse=0.7401 platform_loc=43187；rules_guard 116 keys 0 changed；docs_drift 0 |
 | 门禁 `--selftest` | **82/82 DETECTED → OK** | |
-| `longrun_matrix.ps1 -Direction w-w -Minutes 30` | 见下方「长稳」 | |
+| `longrun_matrix.ps1 -Direction w-w -Minutes 30` | **FAIL（5/7：RSS 漂移红）** | 见下方「长稳」：WGC 轮 2824 帧（静态桌面按设计不出帧）；GDI 轮 42861 帧（23.8 fps）、末 5 段 fps 21.98、host/client RSS 漂移 5.95%/5.10% |
 
 ### 找到并修掉的问题
 
@@ -51,7 +51,18 @@
 
 ### 长稳（longrun_matrix w-w 30 分钟）
 
-（见下方「长稳结果」节，运行完成后填写。）
+同一棵树、同一台机跑了两次（证据在 `D:\tmp\NYCD-395\longrun\w5-2-w-w-nycd395\`，跑完已移出仓库并恢复被覆盖的 tracked summary）：
+
+| 轮次 | 捕获 | 帧数 | 末 5 段 fps | host RSS 漂移 | client RSS 漂移 | 其它 |
+|---|---|---|---|---|---|---|
+| 第 1 次 | 产品阶梯（WGC） | 2824（1.57 fps）FAIL | 1.30 FAIL | 4.03% PASS | 1.27% PASS | reconnects=0、decode_errors=0、no_unreleased_keys PASS |
+| 第 2 次 | `--capture gdi` | 42861（23.8 fps）PASS（≥32400） | 21.98 PASS（≥18） | 5.95% FAIL | 5.10% FAIL | reconnects=0、decode_errors=0、no_unreleased_keys PASS |
+
+W5.2 固定阈值判定：第 2 次 5/7 PASS、2 FAIL（host/client RSS 漂移）；`longrun-video.ps1` 自身门 3 FAIL（`frames_ge_90pct` 42861 < 54000、host/client RSS 漂移）。
+
+- **第 1 次为什么只有 1.57 fps**：WGC 是事件驱动（桌面不变就不出帧）。凌晨 03:00 桌面静止，只有宿主自己的控制台窗口在刷日志（约 2 次/秒），所以 `capture=2`/秒。这是 WGC 的设计行为，不是丢帧（`dropped=0`、`decode_errors=0`）。2026-11-25 旧证据能到 30 fps 是因为当天 WGC 初始化失败降级到了 GDI（`capture_level=gdi capture_degraded=1`，日志 `捕获降级 wgc → gdi`）。因此 `longrun-video.ps1` 显式加 `--capture gdi`（轮询兜底路径，与旧证据同一条路），否则静态桌面下帧数门必红。
+- **第 2 次（GDI）为什么 23.8 fps 而不是 30**：`--no-static-skip` 关掉静止跳帧的同时也关掉了 `content_static` 的更新（`host_video_pipeline.cpp:1295` 的 `if (config.static_skip ...)` 块），反馈门（`feedback_gate.cpp:37` 的 `static_freeze`）不再冻结自适应。静态桌面 30 fps 下编码器每 60 帧出一颗 203–308 KB 的关键帧，而 `VideoBacklogMs` 用实测内容码率（约 2641 kbps）折算：一颗在途关键帧 = 300 KB / 2641 kbps ≈ 920 ms > 250 ms 预算 → 自适应降到 2300 kbps → `bitrate_budget` 在 2300 kbps 下放不下 203 KB 关键帧（`video_budget refused=9061 cap_kbps=2645 target_kbps=2300`）→ 1 秒 `video_stall` → 恢复 → 再降。30 分钟里 450 次 `adaptive step=`、1040 颗关键帧。这是产品侧自适应/预算在「低码率内容 + 大关键帧」下的振荡；生产默认 `static_skip=true` 时 `content_static` 冻结会挡住静止桌面，但 `--no-static-skip`（测试开关）绕过了它。本 PR 未改自适应/预算逻辑（NYCD-129 的设计口径，需单独决策）。
+- **RSS 漂移为什么红**：host 工作集在 104–137 MB 之间波动（Windows 定期 trim 到约 105 MB；1740s 的 137.1 MB 尖峰与一次自适应重配编码器同拍），60s 稳态起点 129.4 MB → 峰值 137.1 MB = 5.95%；client 39.2 → 41.2 = 5.10%。不是单调增长（60s 129.4 → 1800s 131.3，+1.5%；client 39.2 → 40.5，+3.3%）。2026-11-25 旧证据同样只红在 `host_rss_drift` 5.64% —— 同一条边际失败，不是本 PR 引入的回归。
 
 ### 未验证 / 限制
 
@@ -63,7 +74,11 @@
 
 ## PR
 
-（PR 创建后填写：PR 号、head sha、8 个必需 check、合并结果。）
+- PR：https://github.com/colinqd/NYCDesk/pull/188（`fix/nycd-395-win-host-e2e` → `main`，作者 colinqd）
+- 首个 head：`0bdb552d5466b1f6ea9eb0558970ff362de1d9b2`（18 文件，+376/−112；本报告与 `longrun-video.ps1` 的 `--capture gdi` 在后续提交里）
+- CI（head 0bdb552d5）：**17 success / 2 failure / 0 pending**。失败的两条都是 Android：`android-unit`（ci.yml）与 `Android debug APK`（release.yml）。本 PR 未改 `apps/android/**`、`tools/ci/steps.json`、`.github/**`；同一棵 `apps/android` 树的 PR #187（head 92e51c29，main = 2aebfa531）19/19 全绿。两条 Android job 的共同前置是 `sdkmanager --install platforms;android-34 build-tools;34.0.0 platform-tools` 与 Gradle 依赖解析（都要外网），疑为 runner 网络/缓存问题；无 gh CLI/token 读不到 job 日志。已推报告提交触发重跑，结果见 PR checks。
+- 其余 check 全绿：checks、go、flutter-desktop、flutter-build、native-mingw、native-msvc、linux-media-transport、linux-media-tls、native-common-linux、CodeQL、analyze (c-cpp/go/python)、Kotlin detekt + ktlint、Python ruff、Windows native runtime + local signaling、Windows GUI portable package。
+- 合并：待重跑后的必需 check 结果；本线程无 gh CLI/token，合并动作需 Captain 执行（或由 Captain 用平台工具合）。
 
 ## Needs
 
@@ -82,3 +97,5 @@
 4. **MF_MT_USER_DATA 的格式是文档细节，不是「塞 ASC 就行」**：`MFAudioFormat_AAC` 要求 HEAACWAVEINFO 去掉 wfx 的 12 字节头 + ASC；只塞 2 字节 ASC 在单声道下侥幸能过，立体声被 `MF_E_INVALIDMEDIATYPE` 拒掉。遇到 `SetInputType` 失败先查文档的 media type 表。
 5. **测试脚本的管道也是被测链路的一部分**：`smoke-video-e2e.ps1` 在客户端跑的时候不读宿主 stdout，4KB 管道满 → 宿主阻塞在 `printf` 18.6s → 第 60 帧卡在发送队列 → 客户端 59/60 超时。`host_slow_loop dur_us=18636369 pump_us=2` 是定位它的关键行（慢拍不在 `session.Pump()`）。所有起子进程的脚本都必须异步抽干 stdout/stderr。
 6. **测试宿主必须隔离**：`--instance-dir` 不隔离单实例锁（锁是命名互斥 + 记录文件），必须同时带 `--profile test --instance-dir --identity-dir`，否则撞用户生产宿主（exit 3）或写生产身份/设置。
+7. **长稳的帧率门依赖捕获后端与桌面活动**：WGC 事件驱动，静态桌面按设计只出「变化」的帧（本次 1.57 fps）；旧证据 30 fps 是因为 WGC 降级到了 GDI。长稳要测持续 30 fps 链路必须显式 `--capture gdi`（轮询兜底路径），否则帧数门测的是「桌面有没有在动」而不是链路。
+8. **`--no-static-skip` 会连带关掉 `content_static` 冻结**：静止判定与 `content_static` 更新同在 `if (config.static_skip ...)` 块里，关掉静止跳帧后反馈门不再冻结自适应；静态桌面 30 fps 下「一颗关键帧在途 / 实测内容码率」被算成 920 ms 积压（>250 ms 预算）→ 自适应降到 2300 kbps → 预算放不下关键帧 → 1 秒 stall → 恢复，30 分钟 450 次步进、平均 23.8 fps。测试开关的副作用要在测试口径里写清，不能把它当成产品稳态。
