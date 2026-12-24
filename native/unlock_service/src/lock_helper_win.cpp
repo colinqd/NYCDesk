@@ -464,6 +464,8 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
     // 为什么亮度能当判据：密码框那一屏有头像 + 输入框 + 按钮，与纯壁纸 + 时钟的整屏平均
     // 亮度差远超 8。日志里同时打 luma 与基线，判据错了能一眼看出来并改阈值。
     if (curtain_revealed && now - last_keepalive_ms >= kKeepAliveMs) {
+      // 先存更新前的值：DecideKeepAlive 用 now - last 判间隔，传刚写进去的 now 会恒早退。
+      const ULONGLONG prev_keepalive_ms = last_keepalive_ms;
       last_keepalive_ms = now;
       ++keepalive_ticks;
       const std::uint32_t* pixels = static_cast<const std::uint32_t*>(dib_pixels);
@@ -472,7 +474,7 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
         password_luma = luma;  // 第一拍当基线：此时刚推进过，界面在密码框那一屏
       }
       const KeepAliveDecision decision =
-          DecideKeepAlive(now, last_keepalive_ms, luma, password_luma, kKeepAliveMs, kStageLumaDelta);
+          DecideKeepAlive(now, prev_keepalive_ms, luma, password_luma, kKeepAliveMs, kStageLumaDelta);
       if (decision.set_baseline) {
         password_luma = luma;
       }

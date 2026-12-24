@@ -33,7 +33,6 @@
 #include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/common/redact.hpp"
 #include "nycdesk/unlock/desktop_dup.hpp"
-#include "nycdesk/unlock/secure_capture.hpp"
 #include "nycdesk/unlock/secure_window_win.hpp"
 #include "nycdesk/unlock/type_keys_win.hpp"
 #include "nycdesk/unlock/platform.hpp"
@@ -221,9 +220,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
   // 2026-12-21 实测锁屏稳态下按物理键没有任何反应（probe 164 个样本零状态变化），
   // 发 Enter 既唤不出口令框，又是在往一个「读不出是谁」的前台上注入按键。
   // 真正让口令框出现的是切安全桌面这一步，而它现在由 SYSTEM 侧的锁态证据放行。
-  // 这条路径**永远不由我们切桌面**（见 `OpenSecureInputDesktop` 里的注释），所以这里恒为
-  // false。保留这个变量只为让日志与 `DesktopGuard` 的判据读起来还是原来那个形状。
-  const bool switched = false;
+  // 这条路径**永远不由我们切桌面**（见 `OpenSecureInputDesktop` 里的注释）。
   std::string desktop_name;
   std::string desktop_detail;
   HDESK desktop =
@@ -233,8 +230,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
                               facts.input_desktop + "）");
     return kExitSecureDesktopUnreachable;
   }
-  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " switched=" +
-                            (switched ? "1" : "0") + " (" + facts.detail + ")");
+  LogHelper(session_id, "注入目标 desktop=" + desktop_name + " (" + facts.detail + ")");
 
   // 退出守卫：**所有出口**都要把输入桌面切回 Default。
   //
@@ -251,7 +247,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
       // **只在会话真的解锁之后才切回 Default**。
       //
       // 2026-12-22 17:10 现场：`switched=0`（本来就在 Winlogon）→ 解锁成功 → 守卫没武装
-      // → 桌面停在 Winlogon → 黑屏 2 分多钟。所以 `armed` 不能只看 `switched`：
+      // → 桌面停在 Winlogon → 黑屏 2 分多钟。所以 `armed` 不能只看「有没有切过桌面」：
       // 「本来就在安全桌面上」同样需要恢复，解锁后 LogonUI 一退出那张桌面就空了。
       //
       // 但也不能无条件切：锁屏态下 `SwitchDesktop(Default)` 必然失败，而且会把用户正在
@@ -290,66 +286,12 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
         ::Sleep(500);
       }
     }
-  } desktop_guard{session_id, switched || IsSecureDesktopName(desktop_name)};
+  } desktop_guard{session_id, IsSecureDesktopName(desktop_name)};
 
   // 硬看门狗：RAII 守卫只在函数返回时跑，**函数卡住时它永远不跑** —— 而卡住恰恰是最需要
   // 把桌面还回去的时候（2026-12-22 14:42：推进完凭据面之后 5 分钟零输出，桌面停在 Winlogon）。
   // 所以除了「所有出口都切回 Default」，还要有一条不依赖函数返回的兜底。
   StartStallWatchdog(session_id, kStallWatchdogMs);
-
-  // **切过桌面之后必须等它真的画出内容**，这是本批最硬的一条真机规律：
-  //
-  //   四次 `switched=0`（本来就在 Winlogon）→ 全部 `stage=error` + `landed=1 changed_px=413`
-  //   四次 `switched=1`（从 Default 切过去）  → 全部 `stage=unknown` + `landed=0 changed_px=0`
-  //
-  // 而且 11:41 那一轮是**同一个锁屏会话里的两次尝试**：21.148 `switched=1` 采帧直接失败，
-  // 37.465 `switched=0` 就 `landed=1`。所以问题不在锁态，在「刚切过去的那一下」——
-  // `SwitchDesktop(Winlogon)` 之后 LogonUI 要过一会儿才把登录界面画出来，在那之前
-  // `PrintWindow` 画出来的是纯黑（15:59 的 `unlock_pre` spread=2.09）。
-  //
-  // 等不到也继续（盲打至少还有机会），但日志必须留下「等了多久、最后一帧多黑」——
-  // 那个数字就是下一次调这个上限的依据。
-  if (switched) {
-    const ULONGLONG render_start = ::GetTickCount64();
-    const ULONGLONG render_deadline = render_start + kSecureDesktopRenderWaitMs;
-    std::uint32_t render_attempts = 0;
-    double last_spread = 0.0;
-    // `spread_max` 是判断「LogonUI 到底有没有在渲染」的唯一依据：
-    //   * 一直是 2 左右 → LogonUI 根本没画（不是等得不够），要查更上游；
-    //   * 在涨但没到 3.0 → 阈值定高了。
-    // 只打最后一帧的话，这两种情况在日志里长得一样。
-    double spread_max = 0.0;
-    while (true) {
-      ++render_attempts;
-      std::vector<std::uint32_t> probe_frame;
-      std::uint32_t probe_w = 0;
-      std::uint32_t probe_h = 0;
-      std::string probe_detail;
-      if (CaptureSecureDesktopFrame(&probe_frame, &probe_w, &probe_h, &probe_detail)) {
-        last_spread = MeasureFrameSpread(probe_frame.data(), probe_w, probe_h, 4096);
-        if (last_spread > spread_max) {
-          spread_max = last_spread;
-        }
-        if (FrameUsableAsBaseline(probe_frame.data(), probe_w, probe_h, kBaselineMinSpread)) {
-          LogHelper(session_id, "安全桌面渲染 waited_ms=" +
-                                    std::to_string(::GetTickCount64() - render_start) +
-                                    " attempts=" + std::to_string(render_attempts) +
-                                    " spread=" + std::to_string(last_spread) +
-                                    " spread_max=" + std::to_string(spread_max));
-          break;
-        }
-      }
-      if (::GetTickCount64() >= render_deadline) {
-        LogHelper(session_id, "安全桌面未出画面 waited_ms=" +
-                                  std::to_string(::GetTickCount64() - render_start) +
-                                  " attempts=" + std::to_string(render_attempts) +
-                                  " spread=" + std::to_string(last_spread) +
-                                  " spread_max=" + std::to_string(spread_max) + "（继续盲打）");
-        break;
-      }
-      ::Sleep(kSecureDesktopRenderPollMs);
-    }
-  }
 
   // 再确认一次锁态：切桌面的那一下之后用户可能已经在本机解锁（竞态），此时别再打字，
   // 而且必须把桌面还给他 —— 已经切到 Winlogon 了，不切回来就把人留在登录界面上。

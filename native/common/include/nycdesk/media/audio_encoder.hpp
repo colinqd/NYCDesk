@@ -43,7 +43,7 @@ inline constexpr std::uint32_t kAacFrameSamples = 1024;
 struct AudioEncoderConfig {
   std::uint16_t sample_rate{kAudioSampleRate};
   std::uint8_t channels{kAudioChannels};
-  std::uint32_t bitrate_kbps{64};
+  std::uint32_t bitrate_kbps{kAudioDefaultKbps};
 };
 
 inline Status ValidateAudioEncoderConfig(const AudioEncoderConfig& config) {
