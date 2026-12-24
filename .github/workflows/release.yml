@@ -207,9 +207,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # distribution 用 microsoft 而非 temurin：2026-12-24 api.adoptium.net 403 停服，
+      # temurin 在装 JDK 阶段就红（NYCD-397）；microsoft 的清单与下载都不经过 Adoptium。
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: "17.0.12"
       - name: 安装固定 Android SDK 组件
         shell: bash
