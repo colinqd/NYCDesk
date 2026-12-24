@@ -444,7 +444,7 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 ## 7. 远端首次真跑时看什么
 
 - 每个 job 的第一段日志应出现 `TOOL … expected=… OK`；出现 `MISMATCH` 说明镜像或 action 漂移。
-- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `71/71 detected OK`。
+- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `72/72 detected OK`。
 - `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/38`
   （`session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
 - `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 的日志 summary 应为 `1164 tests passed, 4 skipped`。

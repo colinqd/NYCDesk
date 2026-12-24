@@ -164,6 +164,9 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("runall", "partial_banner"),
     # 2026-12-23（NYCD-356 F-06）：子进程睡死且后代继承 stdout 时，超时必须真的生效。
     ("ci_step", "timeout_kills_process_tree"),
+    # 2026-12-24（NYCD-376）：flutter test 在 GitHub Actions 上默认走 github reporter，
+    # 日志里没有 "+N" 进度行；测试名里的 U+007F 含 "+007"，旧正则把 GATE 行写成 passed=007。
+    ("ci_step", "flutter_test_detail_ignores_test_name"),
     # COL-261 的下载器（tools/ci/fetch_pinned.sh）不是门禁，但它守的是**所有下载**这条公共路径：
     # 2026-12-11 review 抓到的真 bug 是「传输中途断（rc!=0 但 http_code 已是 200）被当成 4xx 判死」，
     # 没有假 curl 只能靠读代码发现。五条各对应一个分支：重试后成功 / 一直断 / 404 不重试 /
@@ -243,7 +246,7 @@ def _run_fetchpin_selftest(root: Path) -> tuple[int, dict | None, str, str]:
 
 
 def _run_ci_step_selftest(root: Path) -> tuple[int, dict | None, str, str]:
-    """跑 ci_step.py --selftest --json（超时杀进程树的负向自测）。"""
+    """跑 ci_step.py --selftest --json（超时杀进程树 + flutter_test 明细解析的负向自测）。"""
     command = [sys.executable, str(_HERE / "ci_step.py"), "--selftest", "--json"]
     try:
         result = subprocess.run(command, capture_output=True, text=False, check=False, cwd=str(root))

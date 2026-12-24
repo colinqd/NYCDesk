@@ -125,8 +125,28 @@ def _detail(step: dict, text: str, code: int) -> str:
             return f"junit_files=0 (glob {spec['glob']})"
         return spec["format"].format(tests=tests, failed=failed, skipped=skipped)
     if kind == "flutter_test":
+        # 两种 reporter 的输出形态：
+        #   * GitHub Actions 上 flutter test 默认走 github reporter：没有 "+N" 进度行，
+        #     每用例一行（测试名里可能带 U+007F 这种 "+007"），末尾 summary 行
+        #     "🎉 1164 tests passed, 4 skipped." / "::error::1160 tests passed, 4 failed, 2 skipped."；
+        #   * 本地 compact/expanded reporter：进度行以 "MM:SS +N[ ~M][ -K]:" 开头。
+        # 不能满日志找 "+数字"：测试名里的 U+007F 会被当成 passed=007（NYCD-376）。
+        clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+        summary = None
+        for match in re.finditer(
+            r"(?:^|[\r\n])(?:🎉 |::error::)?(?P<passed>\d+) tests? passed"
+            r"(?:, (?P<failed>\d+) failed)?(?:, (?P<skipped>\d+) skipped)?\.",
+            clean,
+        ):
+            summary = match
+        if summary is not None:
+            groups = {key: (value or "0") for key, value in summary.groupdict().items()}
+            return "passed={passed} skipped={skipped} failed={failed}".format(**groups)
         last = None
-        for match in re.finditer(r"\+(?P<passed>\d+)(?: ~(?P<skipped>\d+))?(?: -(?P<failed>\d+))?", text):
+        for match in re.finditer(
+            r"(?:^|[\r\n])\d{2}:\d{2} \+(?P<passed>\d+)(?: ~(?P<skipped>\d+))?(?: -(?P<failed>\d+))?:",
+            clean,
+        ):
             last = match
         if last is None:
             return f"exit={code}"
@@ -347,8 +367,9 @@ _CI_STEP_TIMEOUT_CHILD = (
 
 
 def _selftest() -> tuple[list[dict], bool]:
-    """负向自测：子进程睡死且后代继承 stdout 时，超时必须真的杀掉整棵树。"""
+    """负向自测：超时杀进程树 + flutter_test 明细解析不被测试名里的 +NNN 带偏。"""
     detected: list[dict] = []
+    timeout_ok = False
     with tempfile.TemporaryDirectory(prefix="nycdesk-ci-step-") as tmp:
         log_path = Path(tmp) / "timeout.log"
         started = time.monotonic()
@@ -365,15 +386,49 @@ def _selftest() -> tuple[list[dict], bool]:
                     dead = True
                     break
                 time.sleep(0.1)
-        ok = code == 124 and "TIMEOUT" in text and elapsed < 7.0 and grandchild > 0 and dead
-        if ok:
+        timeout_ok = code == 124 and "TIMEOUT" in text and elapsed < 7.0 and grandchild > 0 and dead
+        if timeout_ok:
             detected.append(
                 {
                     "fixture": "timeout_kills_process_tree",
                     "detail": f"子进程与继承 stdout 的后代在 {elapsed:.1f}s 被超时杀掉（exit=124）",
                 }
             )
-    return detected, ok
+    # 反例：GitHub Actions 上 flutter test 默认走 github reporter，日志里没有 "+N" 进度行；
+    # 测试名里的 U+007F 含 "+007"，旧正则把它当成 passed=007（CI GATE 行实测）。
+    # 本地 compact reporter 的进度行也必须只认行首 "MM:SS +N"，不能被同一行的测试名带偏。
+    step = next(item for item in load_registry()["steps"] if item["id"] == "flutter.test")
+    cases = [
+        (
+            "github reporter（CI 实测形态）",
+            "✅ test/connect_string_test.dart: 拒绝「...」—— 控制字符 U+007F（DEL）：必须拒\n"
+            "✅ test/other_test.dart: 普通用例\n"
+            "🎉 1164 tests passed, 4 skipped.\n",
+            "passed=1164 skipped=4 failed=0",
+        ),
+        (
+            "github reporter 失败形态",
+            "❌ test/foo_test.dart: 坏用例\n"
+            "::error::1160 tests passed, 4 failed, 2 skipped.\n",
+            "passed=1160 skipped=2 failed=4",
+        ),
+        (
+            "compact reporter（本地 -j 1）",
+            "\r00:01 +123: test/connect_string_test.dart: 拒绝「...」—— 控制字符 U+007F（DEL）：必须拒"
+            "\r00:02 +124: test/connect_string_test.dart: 拒绝「...」—— 控制字符 U+007F（DEL）：必须拒",
+            "passed=124 skipped=0 failed=0",
+        ),
+    ]
+    parsed = [(label, _detail(step, log, 0), want) for label, log, want in cases]
+    parse_ok = all(got == want for _, got, want in parsed)
+    if parse_ok:
+        detected.append(
+            {
+                "fixture": "flutter_test_detail_ignores_test_name",
+                "detail": "github/compact reporter 日志均解析为真实计数（U+007F 不再被当成 +007）",
+            }
+        )
+    return detected, timeout_ok and parse_ok
 
 
 def run_step(step: dict, platform: str, wsl: bool) -> dict:
@@ -971,7 +1026,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--annotate", default="", metavar="JOB", help="把 job 的失败原因打成 ::error:: annotation（CI 用）"
     )
-    parser.add_argument("--selftest", action="store_true", help="超时杀进程树的负向自测")
+    parser.add_argument("--selftest", action="store_true", help="超时杀进程树与 flutter_test 明细解析的负向自测")
     parser.add_argument("--json", action="store_true", help="输出单行 JSON（selftest 用）")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -980,7 +1035,7 @@ def main(argv: list[str]) -> int:
             "gate": "ci_step",
             "selftest": True,
             "detected": detected,
-            "expected": 1,
+            "expected": 2,
             "all_detected": ok,
         }
         if args.json:
@@ -988,7 +1043,7 @@ def main(argv: list[str]) -> int:
         else:
             for item in detected:
                 print(f"DETECTED {item['fixture']} ({item['detail']})")
-            print(f"ci_step selftest: {len(detected)}/1 DETECTED -> {'OK' if ok else 'MISS'}")
+            print(f"ci_step selftest: {len(detected)}/2 DETECTED -> {'OK' if ok else 'MISS'}")
         return 0 if ok else 1
     registry = load_registry()
     if args.list:
