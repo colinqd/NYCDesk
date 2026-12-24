@@ -1040,6 +1040,7 @@ internal fun MainActivity.infoState(): SessionInfoState {
         dropMismatch = sess?.droppedMismatch ?: 0,
         dropStream = sess?.droppedStream ?: 0,
         dropOverflow = sess?.droppedOverflow ?: 0,
+        dropPending = sess?.pendingDropped ?: 0,
         displayLabel = display?.let {
             if (it.isPrimary) "主屏" else "屏 " + it.id + "（" + it.width + "×" + it.height + "）"
         },

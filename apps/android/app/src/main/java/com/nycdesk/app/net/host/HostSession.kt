@@ -13,6 +13,9 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 
@@ -122,6 +125,15 @@ class HostSession(
     private var serverSocket: javax.net.ssl.SSLServerSocket? = null
     private var acceptThread: Thread? = null
 
+    /** 单会话槽：认证通过后才占，占不到说明已有主控端在会话中（F-09 并发 accept 后必须显式守）。 */
+    private val sessionSlot = AtomicBoolean(false)
+
+    /** 同时在握手/会话的连接上限：未认证连接不能无限开线程把内存吃光。 */
+    private val pendingHandshakes = Semaphore(MAX_PENDING_HANDSHAKES)
+
+    /** 已 accept、尚未收尾的连接（含在途握手）：stop() 要能把它们全部关掉。 */
+    private val pendingSockets: MutableSet<SSLSocket> = ConcurrentHashMap.newKeySet()
+
     var inputErrors: Long = 0L
         private set
 
@@ -178,6 +190,8 @@ class HostSession(
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
+        // 在途握手的连接不在 clientSocket 里：逐个关掉，否则 stop() 后它们还会卡到握手超时。
+        pendingSockets.toList().forEach { runCatching { it.close() } }
         closeClient()
         val accept = acceptThread
         acceptThread = null
@@ -202,32 +216,61 @@ class HostSession(
             } catch (_: Exception) {
                 break
             }
-            serve(client)
+            // 握手与会话都不许占住 accept 线程：未认证连接只要连上不发 ClientHello 就能把
+            // 唯一线程按 handshakeTimeoutMs 卡住，后续合法主控端全被堵在 backlog 外（F-09）。
+            if (!pendingHandshakes.tryAcquire()) {
+                runCatching { client.close() }
+                listener.onClientRejected("同时握手的连接过多，已拒绝")
+                continue
+            }
+            pendingSockets += client
+            Thread({
+                try {
+                    serve(client)
+                } finally {
+                    pendingSockets -= client
+                    pendingHandshakes.release()
+                }
+            }, "nycdesk-host-session").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
     private fun serve(client: SSLSocket) {
-        clientSocket = client
-        sessionOpen = true
-        sessionFailure = null
-        val queue = HostFrameQueue(config.frameQueueCapacity)
-        activeQueue = queue
+        var claimed = false
         var connected = false
         var reason = "连接已关闭"
         var writer: Thread? = null
+        var queue: HostFrameQueue? = null
 
         try {
             HostTls.handshake(client, config.handshakeTimeoutMs)
             val wire = Wire(client)
             val hello = handshake(wire)
+            // 单会话：认证通过后才占会话槽；占不到说明已有主控端在会话中，明确拒绝而不是
+            // 让第二条会话并发写同一套 frames/input。
+            if (!sessionSlot.compareAndSet(false, true)) {
+                sendError(wire, "SESSION_BUSY", "已有主控端在会话中", fatal = true)
+                throw Rejected("已有主控端在会话中：拒绝第二条会话")
+            }
+            claimed = true
+            clientSocket = client
+            sessionOpen = true
+            sessionFailure = null
+            val q = HostFrameQueue(config.frameQueueCapacity)
+            queue = q
+            activeQueue = q
+            sendStart(wire, hello)
             connected = true
             listener.onClientConnected(
                 deviceLabel = hello.deviceName.ifBlank { hello.deviceId.ifBlank { "一台设备" } },
                 platform = hello.platform,
             )
-            writer = startWriter(wire, queue)
+            writer = startWriter(wire, q)
             frames.start(
-                { frame -> if (sessionOpen) queue.offer(frame) },
+                { frame -> if (sessionOpen) q.offer(frame) },
                 { message ->
                     sessionFailure = message.ifBlank { "采集端报告了未知错误" }
                     closeClient()
@@ -241,23 +284,32 @@ class HostSession(
         } catch (e: Exception) {
             // 采集端报错时关闭 socket 会让读循环抛 SocketException：原因必须用采集端那一句，
             // 而不是让"Socket closed"盖掉"屏幕录制被撤销"——后者才是用户能处置的事实。
-            reason = sessionFailure ?: if (sessionOpen && running) {
-                "会话异常：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim()
+            reason = if (claimed) {
+                sessionFailure ?: if (running) {
+                    "会话异常：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim()
+                } else {
+                    "会话已断开"
+                }
             } else {
-                "会话已断开"
+                "握手失败：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim()
             }
         } finally {
-            sessionOpen = false
-            runCatching { frames.stop() }
-            runCatching { input.releaseAll() }
-            queue.close()
-            runCatching { clientSocket?.close() }
-            clientSocket = null
-            activeQueue = null
-            if (writer != null && writer !== Thread.currentThread()) writer.join(WRITER_JOIN_MS)
-            totalDropped.addAndGet(queue.dropped)
-            runCatching { frames.stop() }
-            input.releaseAll()
+            if (claimed) {
+                sessionOpen = false
+                runCatching { frames.stop() }
+                runCatching { input.releaseAll() }
+                queue?.close()
+                runCatching { clientSocket?.close() }
+                clientSocket = null
+                activeQueue = null
+                if (writer != null && writer !== Thread.currentThread()) writer.join(WRITER_JOIN_MS)
+                totalDropped.addAndGet(queue?.dropped ?: 0)
+                runCatching { frames.stop() }
+                input.releaseAll()
+                sessionSlot.set(false)
+            } else {
+                runCatching { client.close() }
+            }
             android.util.Log.w(
                 "nycdesk",
                 if (connected) "host.session.closed reason=$reason" else "host.session.rejected reason=$reason",
@@ -268,7 +320,12 @@ class HostSession(
 
     // ---------------- 握手 ----------------
 
-    private data class Hello(val deviceId: String, val deviceName: String, val platform: String)
+    private data class Hello(
+        val deviceId: String,
+        val deviceName: String,
+        val platform: String,
+        val proofM2: ByteArray,
+    )
 
     private fun handshake(wire: Wire): Hello {
         val deadline = System.currentTimeMillis() + config.handshakeTimeoutMs
@@ -353,7 +410,16 @@ class HostSession(
             sendError(wire, "AUTH_FAILED", "配对码不匹配", fatal = true)
             throw Rejected("配对码不匹配：已拒绝这次连接，监听仍在继续")
         }
+        return Hello(
+            deviceId = hello.str("device_id").orEmpty(),
+            deviceName = hello.str("device_name").orEmpty(),
+            platform = hello.str("platform").orEmpty(),
+            proofM2 = result.proofM2,
+        )
+    }
 
+    /** 认证通过之后才发 START 与媒体能力表：会话槽占不到时一条都不许发。 */
+    private fun sendStart(wire: Wire, hello: Hello) {
         wire.sendJson(
             Json.obj(
                 "session_id" to "android-" + java.lang.Long.toHexString(System.currentTimeMillis()),
@@ -376,7 +442,7 @@ class HostSession(
                         "scale" to config.displayDensity,
                     ),
                 ),
-                "proof_m2" to Base64.encode(result.proofM2),
+                "proof_m2" to Base64.encode(hello.proofM2),
             ),
         )
         wire.sendJson(
@@ -390,12 +456,6 @@ class HostSession(
                 "allowed" to (config.allowMicrophone && config.audioSupported),
                 "devices" to emptyList<Any>(),
             ),
-        )
-
-        return Hello(
-            deviceId = hello.str("device_id").orEmpty(),
-            deviceName = hello.str("device_name").orEmpty(),
-            platform = hello.str("platform").orEmpty(),
         )
     }
 
@@ -688,6 +748,7 @@ class HostSession(
         private const val WRITE_POLL_MS = 200L
         private const val ACCEPT_JOIN_MS = 2_000L
         private const val WRITER_JOIN_MS = 1_000L
+        private const val MAX_PENDING_HANDSHAKES = 8
     }
 }
 
