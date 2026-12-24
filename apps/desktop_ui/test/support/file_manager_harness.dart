@@ -74,6 +74,14 @@ class FileManagerHarness {
     }
   }
 
+  /// 给被控端根目录装两页（第一页 200 项 + 下一页 token，第二页默认 50 项）。
+  void useRemotePages({int second = 50}) {
+    remote.pages['.'] = <FileListing>[
+      remotePage(0, 200, nextPageToken: 'p2'),
+      remotePage(200, second),
+    ];
+  }
+
   /// 挂出文件管理窗口。视口放大到 1320×860：默认 800×600 下窗口会压到最小尺寸，
   /// 表头与动作条会互相挤。
   Future<void> pumpWindow(WidgetTester tester) async {

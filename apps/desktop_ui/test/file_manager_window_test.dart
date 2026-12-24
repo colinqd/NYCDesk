@@ -10,7 +10,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
-
+import 'package:nycdesk_desktop_ui/src/file_manager/file_pane.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 
 import 'support/file_manager_fakes.dart';
 import 'support/file_manager_harness.dart';
@@ -262,5 +263,59 @@ void main() {
     // 让 SnackBar 的自动消失定时器走完，避免测试结束时报 pending timer。
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('远端分页：第一页 200 项 + hasMore 显示底部状态，点「加载更多」追加第二页',
+      (WidgetTester tester) async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages();
+    await harness.pumpWindow(tester);
+
+    expect(harness.controller.paneOf(FileSide.remote).items, hasLength(200));
+    expect(find.byKey(const Key('fmLoadMoreBar-remote')), findsOneWidget);
+    expect(textOfKey(tester, 'fmLoadMoreStatus-remote'), '已加载 200 项，还有更多');
+    expect(find.byKey(const Key('fmLoadMoreBar-local')), findsNothing,
+        reason: '本机侧没有分页');
+
+    await tapKey(tester, 'fmLoadMore-remote');
+
+    final FilePane remote = harness.controller.paneOf(FileSide.remote);
+    expect(remote.items, hasLength(250));
+    expect(remote.hasMore, isFalse);
+    expect(harness.remote.listMoreTokens, <String>['p2']);
+    expect(find.byKey(const Key('fmLoadMoreBar-remote')), findsNothing);
+  });
+
+  testWidgets('远端分页：滚动到底自动加载下一页', (WidgetTester tester) async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages();
+    await harness.pumpWindow(tester);
+    expect(harness.remote.listMoreTokens, isEmpty);
+
+    await tester.drag(find.byKey(const Key('fmList-remote')), const Offset(0, -20000));
+    await tester.pumpAndSettle();
+
+    expect(harness.remote.listMoreTokens, <String>['p2']);
+    expect(harness.controller.paneOf(FileSide.remote).items, hasLength(250));
+    expect(find.byKey(const Key('fmLoadMoreBar-remote')), findsNothing);
+  });
+
+  testWidgets('远端分页：加载下一页期间显示加载中，按钮不可重复点', (WidgetTester tester) async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages();
+    final Completer<void> gate = Completer<void>();
+    harness.remote.listMoreGate = gate;
+    await harness.pumpWindow(tester);
+
+    await tester.tap(find.byKey(const Key('fmLoadMore-remote')));
+    await tester.pump();
+
+    expect(textOfKey(tester, 'fmLoadMoreStatus-remote'), '正在加载更多…');
+    expect(
+      tester.widget<TextButton>(find.byKey(const Key('fmLoadMore-remote'))).onPressed,
+      isNull,
+    );
+    expect(harness.remote.listMoreTokens, <String>['p2']);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(harness.controller.paneOf(FileSide.remote).items, hasLength(250));
   });
 }

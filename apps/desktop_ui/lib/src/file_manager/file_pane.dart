@@ -31,6 +31,9 @@ class FilePane {
   FileSelection selection = const FileSelection();
   bool loading = false;
 
+  /// 正在取下一页（与 [loading] 分开：刷新目录时列表还在，底部不该说「正在加载更多」）。
+  bool loadingMore = false;
+
   /// 这一栏最近一次失败的**人话**（权限拒绝、通道没开…）；null = 没有错误。
   String? error;
 

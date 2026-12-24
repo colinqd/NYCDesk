@@ -285,4 +285,60 @@ void main() {
     expect(pane.items.single.name, 'b.txt');
     expect(pane.error, isNull);
   });
+
+  test('远端分页：loadMore 追加下一页并清掉 hasMore，没有更多时不再请求', () async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages();
+    await harness.start();
+    final FilePane pane = harness.controller.paneOf(FileSide.remote);
+    expect(pane.items, hasLength(200));
+    expect(pane.hasMore, isTrue);
+
+    await harness.controller.loadMore(FileSide.remote);
+    expect(pane.items, hasLength(250));
+    expect(pane.items.last.name, 'remote_249.txt');
+    expect(pane.hasMore, isFalse);
+    expect(harness.remote.listMoreTokens, <String>['p2']);
+
+    await harness.controller.loadMore(FileSide.remote);
+    expect(harness.remote.listMoreTokens, <String>['p2'], reason: '没有下一页就不再请求');
+  });
+
+  test('远端分页失败：保留已加载项与 hasMore，错误可见，重试成功后错误清掉', () async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages(second: 1);
+    harness.remote.listMoreError = '被控端拒绝了这次列目录';
+    await harness.start();
+    final FilePane pane = harness.controller.paneOf(FileSide.remote);
+
+    await harness.controller.loadMore(FileSide.remote);
+    expect(pane.items, hasLength(200));
+    expect(pane.hasMore, isTrue);
+    expect(pane.error, '被控端拒绝了这次列目录');
+    expect(pane.loading, isFalse);
+    expect(pane.loadingMore, isFalse);
+
+    harness.remote.listMoreError = null;
+    await harness.controller.loadMore(FileSide.remote);
+    expect(pane.items, hasLength(201));
+    expect(pane.hasMore, isFalse);
+    expect(pane.error, isNull);
+  });
+
+  test('远端分页晚到：期间换了目录，旧页不追加到新目录（D-19）', () async {
+    final FileManagerHarness harness = FileManagerHarness()..useRemotePages(second: 1);
+    harness.remote.tree['sub'] = <FileItem>[fileItem('fresh.txt')];
+    final Completer<void> gate = Completer<void>();
+    harness.remote.listMoreGate = gate;
+    await harness.start();
+
+    final Future<void> pending = harness.controller.loadMore(FileSide.remote);
+    await harness.controller.open(FileSide.remote, 'sub');
+    gate.complete();
+    await pending;
+
+    final FilePane pane = harness.controller.paneOf(FileSide.remote);
+    expect(pane.path, 'sub');
+    expect(pane.items.map((FileItem item) => item.name), <String>['fresh.txt']);
+    expect(pane.loading, isFalse);
+    expect(pane.loadingMore, isFalse);
+  });
 }
