@@ -7,6 +7,7 @@
 //   * 越权用例断言的是**效果**（根外没有新东西、目标文件内容没变），不是错误码文案。
 //   * 复制的 partial 用"符号链接指向目录"制造：它是真实可复现的逐条失败，不是 mock。
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -335,6 +336,44 @@ TEST(file_manager_delete_rejects_tree_deeper_than_limit) {
   CHECK(accepted.ok);
   CHECK(!Exists(fixture.root / "shallow"));
 }
+
+// S-18：复制枚举同样必须有深度上限（129 层拒绝、128 层正对照）。
+TEST(file_manager_copy_rejects_tree_deeper_than_limit) {
+  Fixture fixture("file-manager-copy-deep");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  const auto make_chain = [&fixture, &ignored](const std::string& top, int levels) {
+    fs::path current = fixture.root / top;
+    fs::create_directories(current, ignored);
+    for (int i = 0; i < levels; ++i) {
+      current /= "d";
+      fs::create_directories(current, ignored);
+    }
+    return current;
+  };
+  const fs::path too_deep_leaf = make_chain("deep", 129);
+  CHECK(Exists(too_deep_leaf));
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart rejected{};
+  CHECK(!manager.OnCopyStart(
+      MakeCopy("copy-deep", {"deep"}, "dest", true, FileConflictPolicy::Fail), &rejected));
+  CHECK(!rejected.ok);
+  CHECK(rejected.message.find("too deep") != std::string::npos);
+  CHECK(!manager.copy_active());
+
+  const fs::path ok_leaf = make_chain("shallow", 128);
+  CHECK(Exists(ok_leaf));
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-shallow", {"shallow"}, "dest", true, FileConflictPolicy::Fail), &accepted));
+  CHECK(accepted.ok);
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK(Exists(fixture.root / "dest" / "shallow" / "d" / "d"));
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -653,6 +692,144 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
 }
+
+// S-20b：全部条目都失败时 done.partial 必须是 false（协议口径：partial = 有失败也有成功）。
+TEST(file_manager_copy_all_failed_is_not_partial) {
+  Fixture fixture("file-manager-all-failed");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  CHECK(WriteRawFile(fixture.root / "dest" / "a.txt", "OLD"));
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-all-failed", {"a.txt"}, "dest", false, FileConflictPolicy::Fail),
+      &accepted));
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(!run.done.ok);
+  CHECK(!run.done.partial);
+  CHECK_EQ(run.done.failures.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(run.done.entries_done, static_cast<std::uint32_t>(1));
+}
+
+// 目标侧已存在链接在 Overwrite 下绝不能被跟随（NYCD-361 follow-up）：文件链接、悬空链接、
+// 目录 junction 都只删链接本身，链接目标（可能在根外）不受影响。
+TEST(file_manager_copy_overwrite_does_not_follow_target_links) {
+  Fixture fixture("file-manager-overwrite-links");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  fs::create_directories(fixture.root / "tree", ignored);
+  CHECK(WriteRawFile(fixture.root / "tree" / "one.txt", "one"));
+  CHECK(WriteRawFile(fixture.root / "c.txt", "ccc"));
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(WriteRawFile(outside / "victim.txt", "victim"));
+  fs::create_directories(outside / "tree-target", ignored);
+  CHECK(WriteRawFile(outside / "tree-target" / "marker.txt", "keep"));
+
+  CHECK(CreateFileLink(fixture.root / "dest" / "a.txt", outside / "victim.txt"));
+  CHECK(CreateFileLink(fixture.root / "dest" / "b.txt", outside / "created.txt"));
+  CHECK(CreateDirectoryJunction(fixture.root / "dest" / "c.txt", outside / "tree-target"));
+  CHECK(CreateDirectoryJunction(fixture.root / "dest" / "tree", outside / "tree-target"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-overwrite-links", {"a.txt", "b.txt", "c.txt", "tree"}, "dest", true,
+               FileConflictPolicy::Overwrite),
+      &accepted));
+  CHECK(accepted.ok);
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK(run.done.failures.empty());
+
+  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
+  CHECK_EQ(Read(outside / "victim.txt"), std::string("victim"));
+  CHECK_EQ(Read(fixture.root / "dest" / "b.txt"), std::string("abc"));
+  CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "b.txt"));
+  CHECK(!Exists(outside / "created.txt"));
+  CHECK_EQ(Read(fixture.root / "dest" / "c.txt"), std::string("ccc"));
+  CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "c.txt"));
+  CHECK(!Exists(outside / "tree-target" / "c.txt"));
+  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "one.txt"), std::string("one"));
+  CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "tree"));
+  CHECK(!Exists(outside / "tree-target" / "one.txt"));
+  CHECK_EQ(Read(outside / "tree-target" / "marker.txt"), std::string("keep"));
+
+  RemoveScratchDirectory(outside);
+}
+
+// 悬空链接在 Fail/Rename 下也必须被当成"已存在"：Fail 报 FILE_EXISTS，Rename 换下一个名字。
+TEST(file_manager_copy_dangling_link_conflict_policies) {
+  Fixture fixture("file-manager-dangling-policy");
+  CHECK(fixture.ok);
+  std::error_code ignored;
+  fs::create_directories(fixture.root / "dest", ignored);
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  RemoveScratchDirectory(outside);
+  fs::create_directories(outside, ignored);
+  CHECK(CreateFileLink(fixture.root / "dest" / "a.txt", outside / "missing.txt"));
+
+  FileManager manager(fixture.utf8(), true);
+  FileCopyStart accepted{};
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-dangling-fail", {"a.txt"}, "dest", false, FileConflictPolicy::Fail),
+      &accepted));
+  std::uint64_t now = 0;
+  CopyRun fail_run = RunCopy(manager, &now);
+  CHECK(!fail_run.done.ok);
+  CHECK_EQ(fail_run.done.failures.size(), static_cast<std::size_t>(1));
+  if (!fail_run.done.failures.empty()) {
+    CHECK_EQ(fail_run.done.failures[0].error_code, std::string("FILE_EXISTS"));
+  }
+  CHECK(nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
+  CHECK(!Exists(outside / "missing.txt"));
+
+  CHECK(manager.OnCopyStart(
+      MakeCopy("copy-dangling-rename", {"a.txt"}, "dest", false, FileConflictPolicy::Rename),
+      &accepted));
+  CopyRun rename_run = RunCopy(manager, &now);
+  CHECK(rename_run.done.ok);
+  CHECK_EQ(Read(fixture.root / "dest" / "a (1).txt"), std::string("12345"));
+  CHECK(nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
+  CHECK(!Exists(outside / "missing.txt"));
+  RemoveScratchDirectory(outside);
+}
+
+#if !defined(_WIN32)
+// S-15：/dev/full 让小写入进 stdio 缓冲、fflush/fclose 才报 ENOSPC —— 正是旧实现吞掉的路径。
+TEST(file_manager_flush_and_close_reports_write_error) {
+  std::FILE* full = std::fopen("/dev/full", "wb");
+  CHECK(full != nullptr);
+  if (full != nullptr) {
+    const char payload[] = "small";
+    CHECK_EQ(std::fwrite(payload, 1, sizeof(payload) - 1, full),
+             static_cast<std::size_t>(sizeof(payload) - 1));
+    int error_number = 0;
+    CHECK(!nycdesk::session::detail::FlushAndCloseOutput(full, &error_number));
+    CHECK_EQ(error_number, ENOSPC);
+  }
+  ScratchDirectory dir("file-manager-flush-ok");
+  CHECK(dir.ok);
+  std::FILE* ok_file = std::fopen((dir.root / "ok.bin").u8string().c_str(), "wb");
+  CHECK(ok_file != nullptr);
+  if (ok_file != nullptr) {
+    const char payload[] = "ok";
+    CHECK_EQ(std::fwrite(payload, 1, sizeof(payload) - 1, ok_file),
+             static_cast<std::size_t>(sizeof(payload) - 1));
+    int error_number = -1;
+    CHECK(nycdesk::session::detail::FlushAndCloseOutput(ok_file, &error_number));
+    CHECK_EQ(error_number, 0);
+  }
+}
+#endif
 
 TEST(file_manager_copy_refuses_symlink_leaving_the_root) {
   Fixture fixture("file-manager-copy-link");

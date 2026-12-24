@@ -105,6 +105,36 @@ TEST(srp_handshake_replay_same_nonce_rejected) {
   CHECK(replayed);
 }
 
+// S-19：nonce 去重必须跨握手生效（每次连接新建 SrpHostHandshake），且不能误伤新 nonce。
+TEST(srp_handshake_cross_handshake_nonce_replay_rejected) {
+  SrpClientHandshake client("123456");
+  Hello hello{};
+  CHECK(IsOk(client.Begin(&hello)));
+
+  SrpHostHandshake first_host;
+  CHECK(IsOk(first_host.Begin("123456")));
+  AuthChallenge first_challenge{};
+  bool replayed = false;
+  CHECK(IsOk(first_host.OnClientHello(hello, &first_challenge, &replayed)));
+  CHECK(!replayed);
+
+  SrpHostHandshake second_host;
+  CHECK(IsOk(second_host.Begin("123456")));
+  AuthChallenge second_challenge{};
+  CHECK(!IsOk(second_host.OnClientHello(hello, &second_challenge, &replayed)));
+  CHECK(replayed);
+
+  // 正对照：换一个新 nonce 必须照常通过（否则"全拒"也能让上面的断言变绿）。
+  SrpClientHandshake fresh_client("123456");
+  Hello fresh_hello{};
+  CHECK(IsOk(fresh_client.Begin(&fresh_hello)));
+  SrpHostHandshake third_host;
+  CHECK(IsOk(third_host.Begin("123456")));
+  AuthChallenge third_challenge{};
+  CHECK(IsOk(third_host.OnClientHello(fresh_hello, &third_challenge, &replayed)));
+  CHECK(!replayed);
+}
+
 TEST(srp_handshake_tampered_m1_is_rejected) {
   SrpHostHandshake host;
   SrpClientHandshake client("123456");

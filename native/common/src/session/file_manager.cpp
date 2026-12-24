@@ -29,6 +29,8 @@ namespace {
 constexpr std::size_t kCopyChunkBytes = 64u * 1024u;
 // 递归深度上限：正常目录树远达不到，只用来把恶意构造的深树/成环挡在栈溢出之前。
 constexpr std::size_t kMaxTreeDepth = 128;
+// 与 EnumerateTree 同一条上限：删除前计数也不能被一棵几十万条目的树拖住会话线程。
+constexpr std::size_t kMaxTreeEntries = 200000;
 
 std::string CodeName(protocol::ErrorCode code) {
   return std::string(protocol::ErrorCodeName(code));
@@ -75,13 +77,28 @@ std::string SuffixName(const fs::path& path) {
 // 统一问 platform::FinalPathOfExisting，NotFound 只对应"确实没有"，符号链接按目标类型报
 // （与 file_list 同一条口径）。不能再用 fs::symlink_status + is_symlink：MinGW 的
 // libstdc++ 对 Windows 链接恒报目标类型且 is_symlink=false，两条工具链会得到不同答案。
-bool ProbePath(const std::string& path, bool* exists, bool* is_dir, Status* failure) {
+bool ProbePath(const std::string& path, bool* exists, bool* is_dir, bool* is_reparse,
+               Status* failure) {
   *exists = false;
   *is_dir = false;
+  *is_reparse = false;
   platform::FinalPath final;
   const Status status = platform::FinalPathOfExisting(path, &final);
   if (!IsOk(status)) {
     if (status == Status::NotFound) {
+      // 悬空链接：跟随失败报 NotFound，但目录项本身存在且是链接。目标侧 Overwrite
+      // 必须看见它，否则 fopen("wb") 会顺着悬空链接在根外创建目标文件。
+      platform::EntryInfo entry{};
+      const Status entry_status = platform::QueryEntryInfo(path, &entry);
+      if (!IsOk(entry_status)) {
+        *failure = entry_status;
+        return false;
+      }
+      if (entry.exists) {
+        *exists = true;
+        *is_reparse = entry.is_reparse;
+        *is_dir = entry.is_dir && !entry.is_reparse;
+      }
       return true;
     }
     *failure = status;
@@ -89,6 +106,7 @@ bool ProbePath(const std::string& path, bool* exists, bool* is_dir, Status* fail
   }
   *exists = true;
   *is_dir = final.is_dir;
+  *is_reparse = final.is_reparse;
   return true;
 }
 
@@ -110,6 +128,10 @@ bool CountTree(const std::string& absolute, std::uint64_t* entries, std::uint64_
     return false;
   }
   ++*entries;
+  if (*entries > kMaxTreeEntries) {
+    *detail = "directory tree has too many entries (max " + std::to_string(kMaxTreeEntries) + ")";
+    return false;
+  }
   // 链接只算一个条目、绝不进目标：目录链接跟进去会读到根外甚至成环，文件链接跟进去
   // 会把目标大小算进来。判链接只看 FinalPath.is_reparse —— MinGW 的 symlink_status
   // 对目录链接报的是普通目录（实测），靠 is_symlink 在那边永远是 false。
@@ -207,18 +229,72 @@ Status RemoveTree(const std::string& absolute, std::uintmax_t* removed, std::siz
   return Status::Ok;
 }
 
-// 打开一个"不覆盖"或"覆盖"的目标。MSVC /W4 /WX 把 fopen 判成 C4996 错误；这里按平台
-// 走 fopen_s，而不是给整个目标加 _CRT_SECURE_NO_WARNINGS（那会顺带放过别的弃用检查）。
-std::FILE* OpenTarget(const std::string& path, bool overwrite) {
-#if defined(_MSC_VER)
-  std::FILE* file = nullptr;
-  if (fopen_s(&file, path.c_str(), overwrite ? "wb" : "wbx") != 0) {
+// 以"不覆盖"打开目标。先按目录项本身判存在：Windows CRT 的 "x" 只按跟随后的目标
+// 判独占，悬空链接会被它当成"不存在"并顺着链接在根外建出文件（实测），所以不能只靠
+// O_EXCL。MSVC /W4 /WX 把 fopen 判成 C4996 错误；这里按平台走 fopen_s，而不是给整个
+// 目标加 _CRT_SECURE_NO_WARNINGS（那会顺带放过别的弃用检查）。
+std::FILE* OpenTargetExclusive(const std::string& path, int* error_out) {
+  platform::EntryInfo entry{};
+  const Status probed = platform::QueryEntryInfo(path, &entry);
+  if (!IsOk(probed)) {
+    if (error_out != nullptr) {
+      *error_out = EIO;
+    }
     return nullptr;
   }
-  return file;
+  if (entry.exists) {
+    if (error_out != nullptr) {
+      *error_out = EEXIST;
+    }
+    return nullptr;
+  }
+#if defined(_MSC_VER)
+  std::FILE* file = nullptr;
+  const errno_t error = fopen_s(&file, path.c_str(), "wbx");
+  if (error_out != nullptr) {
+    *error_out = static_cast<int>(error);
+  }
+  return error == 0 ? file : nullptr;
 #else
-  return std::fopen(path.c_str(), overwrite ? "wb" : "wbx");
+  errno = 0;
+  std::FILE* file = std::fopen(path.c_str(), "wbx");
+  if (error_out != nullptr) {
+    *error_out = file != nullptr ? 0 : errno;
+  }
+  return file;
 #endif
+}
+
+// Overwrite 策略下的目标打开：绝不跟随目标侧已存在的链接。先按目录项本身判存在
+// （OpenTargetExclusive），存在时只删目录项本身（fs::remove 删链接不删目标），再重试。
+// 这样普通文件、符号链接、悬空链接走同一条不跟随的路。
+std::FILE* OpenOverwriteTarget(const std::string& path) {
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    int error = 0;
+    std::FILE* file = OpenTargetExclusive(path, &error);
+    if (file != nullptr) {
+      return file;
+    }
+    if (error != EEXIST) {
+      return nullptr;
+    }
+    platform::EntryInfo entry{};
+    if (!IsOk(platform::QueryEntryInfo(path, &entry))) {
+      return nullptr;
+    }
+    if (!entry.exists) {
+      continue;
+    }
+    if (entry.is_dir && !entry.is_reparse) {
+      return nullptr;  // 真目录不删：文件覆盖不该删掉一个目录
+    }
+    std::error_code remove_error;
+    fs::remove(fs::u8path(path), remove_error);
+    if (remove_error) {
+      return nullptr;
+    }
+  }
+  return nullptr;
 }
 
 // 复制一整个条目（移动跨卷的退化路径用）。目标已存在即失败，绝不覆盖。
@@ -287,7 +363,7 @@ Status CopyTreeSync(const std::string& from, const std::string& to, const std::s
     *detail = std::string("cannot open source: ") + StatusName(opened);
     return opened;
   }
-  std::FILE* output = OpenTarget(to, false);
+  std::FILE* output = OpenTargetExclusive(to, nullptr);
   if (output == nullptr) {
     std::fclose(input);
     *detail = "cannot create destination (already exists or access denied)";
@@ -384,8 +460,9 @@ void FileManager::OnMkdir(const protocol::FileMkdir& request,
   }
   bool exists = false;
   bool is_dir = false;
+  bool is_reparse = false;
   Status probe_status = Status::Ok;
-  if (!ProbePath(target.absolute, &exists, &is_dir, &probe_status)) {
+  if (!ProbePath(target.absolute, &exists, &is_dir, &is_reparse, &probe_status)) {
     SetFailure(CodeForStatus(probe_status), std::string("cannot inspect destination: ") +
                                                StatusName(probe_status),
                &response->error_code, &response->message);
@@ -488,6 +565,25 @@ void FileManager::OnDelete(const protocol::FileDelete& request,
 
 namespace detail {
 
+bool FlushAndCloseOutput(std::FILE* output, int* error_number) {
+  if (output == nullptr) {
+    if (error_number != nullptr) {
+      *error_number = 0;
+    }
+    return true;
+  }
+  errno = 0;
+  const bool flush_failed = std::fflush(output) != 0;
+  const int flush_error = errno;
+  errno = 0;
+  const bool close_failed = std::fclose(output) != 0;
+  const int close_error = errno;
+  if (error_number != nullptr) {
+    *error_number = flush_failed ? flush_error : close_error;
+  }
+  return !flush_failed && !close_failed;
+}
+
 Status MoveTreeAcrossVolumes(const std::string& root, const std::string& from_absolute,
                              const std::string& to_absolute, std::string* detail) {
   platform::FinalPath root_final;
@@ -545,8 +641,9 @@ bool FileManager::MoveEntry(const std::string& from_relative, const std::string&
   }
   bool exists = false;
   bool is_dir = false;
+  bool is_reparse = false;
   Status probe_status = Status::Ok;
-  if (!ProbePath(dest.absolute, &exists, &is_dir, &probe_status)) {
+  if (!ProbePath(dest.absolute, &exists, &is_dir, &is_reparse, &probe_status)) {
     *failure_code = CodeForStatus(probe_status);
     *detail = std::string("cannot inspect destination: ") + StatusName(probe_status);
     return false;
@@ -714,7 +811,11 @@ void FileManager::OnStat(const protocol::FileStat& request,
 bool FileManager::EnumerateTree(const std::string& absolute, const std::string& relative,
                                 const std::string& dest_suffix, bool is_root,
                                 std::uint32_t group, const std::string& root_final,
-                                std::string* detail) {
+                                std::size_t depth, std::string* detail) {
+  if (depth > kMaxTreeDepth) {
+    *detail = "source tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
+    return false;
+  }
   std::error_code error;
   const fs::path path = fs::u8path(absolute);
   CopyItem item{};
@@ -808,7 +909,7 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
     const std::string child_relative = JoinRelative(relative, name);
     const std::string child_suffix = JoinRelative(dest_suffix, name);
     if (!EnumerateTree(iterator->path().u8string(), child_relative, child_suffix, false, group,
-                       root_final, detail)) {
+                       root_final, depth + 1, detail)) {
       return false;
     }
   }
@@ -863,7 +964,7 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
     root.dest_absolute = (fs::u8path(dest_dir_absolute) / fs::u8path(root.name)).u8string();
     job_->roots.push_back(root);
     if (!EnumerateTree(source.absolute, source.relative, "", true,
-                       static_cast<std::uint32_t>(i), root_final.path, detail)) {
+                       static_cast<std::uint32_t>(i), root_final.path, 0, detail)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       return false;
     }
@@ -981,8 +1082,9 @@ std::string FileManager::UniqueDest(const std::string& absolute, bool is_dir) co
     const fs::path target = path.parent_path() / fs::u8path(candidate);
     bool exists = false;
     bool dir = false;
+    bool reparse = false;
     Status failure = Status::Ok;
-    if (!ProbePath(target.u8string(), &exists, &dir, &failure)) {
+    if (!ProbePath(target.u8string(), &exists, &dir, &reparse, &failure)) {
       return target.u8string();
     }
     if (!exists) {
@@ -1009,8 +1111,9 @@ void FileManager::StartItem(std::uint64_t now_ms) {
                                    .u8string();
     bool exists = false;
     bool is_dir = false;
+    bool is_reparse = false;
     Status failure = Status::Ok;
-    if (!ProbePath(root.dest_absolute, &exists, &is_dir, &failure)) {
+    if (!ProbePath(root.dest_absolute, &exists, &is_dir, &is_reparse, &failure)) {
       root.blocked = true;
       root.blocked_is_failure = true;
       item.failure_code = CodeName(CodeForStatus(failure));
@@ -1018,8 +1121,9 @@ void FileManager::StartItem(std::uint64_t now_ms) {
     } else if (exists) {
       // 目录源落进一个已存在的目录 = 合并，不是冲突。若把它当成"目标已存在"整组拒绝，
       // 用户最常见的场景（上次复制了一半、这次接着拷）就会被一条 FILE_EXISTS 全挡掉，
-      // 而"逐条冲突"本来就是为了让剩下的条目继续。
-      const bool merge_directory = item.is_dir && is_dir;
+      // 而"逐条冲突"本来就是为了让剩下的条目继续。目标本身是链接时不合并：跟进去会把
+      // 文件写进链接指向的目录（可能在根外）。
+      const bool merge_directory = item.is_dir && is_dir && !is_reparse;
       if (merge_directory) {
         // 保持现有目标目录，不重命名、不阻断。
       } else {
@@ -1035,6 +1139,7 @@ void FileManager::StartItem(std::uint64_t now_ms) {
             break;
           case protocol::FileConflictPolicy::Overwrite:
             if (item.is_dir) {
+              // 链接（含悬空）只删链接本身；普通文件也删掉再建目录。
               std::error_code remove_error;
               fs::remove(fs::u8path(root.dest_absolute), remove_error);
               if (remove_error) {
@@ -1044,10 +1149,22 @@ void FileManager::StartItem(std::uint64_t now_ms) {
                 item.failure_message = remove_error.message();
               }
             } else if (is_dir) {
-              root.blocked = true;
-              root.blocked_is_failure = true;
-              item.failure_code = CodeName(protocol::ErrorCode::FileExists);
-              item.failure_message = "a directory exists where a file should go";
+              if (is_reparse) {
+                // 指向目录的链接：Overwrite 只删链接本身，不跟进去写目标目录。
+                std::error_code remove_error;
+                fs::remove(fs::u8path(root.dest_absolute), remove_error);
+                if (remove_error) {
+                  root.blocked = true;
+                  root.blocked_is_failure = true;
+                  item.failure_code = CodeName(protocol::ErrorCode::FileIoError);
+                  item.failure_message = remove_error.message();
+                }
+              } else {
+                root.blocked = true;
+                root.blocked_is_failure = true;
+                item.failure_code = CodeName(protocol::ErrorCode::FileExists);
+                item.failure_message = "a directory exists where a file should go";
+              }
             }
             break;
           case protocol::FileConflictPolicy::Rename:
@@ -1090,8 +1207,9 @@ void FileManager::StartItem(std::uint64_t now_ms) {
   }
   bool exists = false;
   bool dest_is_dir = false;
+  bool dest_is_reparse = false;
   Status failure = Status::Ok;
-  if (!ProbePath(dest, &exists, &dest_is_dir, &failure)) {
+  if (!ProbePath(dest, &exists, &dest_is_dir, &dest_is_reparse, &failure)) {
     job_->failures.push_back(protocol::FileOpFailure{
         item.relative, CodeName(CodeForStatus(failure)), "cannot inspect the destination"});
     ++job_->failed;
@@ -1100,42 +1218,42 @@ void FileManager::StartItem(std::uint64_t now_ms) {
     return;
   }
   if (item.is_dir) {
-    if (exists) {
-      if (!dest_is_dir) {
-        if (job_->conflict == protocol::FileConflictPolicy::Skip) {
-          job_->skip_prefixes.push_back(suffix);
-          ++job_->entries_done;
-          ++job_->index;
-          return;
-        }
-        if (job_->conflict == protocol::FileConflictPolicy::Overwrite) {
-          std::error_code remove_error;
-          fs::remove(fs::u8path(dest), remove_error);
-          if (remove_error) {
-            job_->failures.push_back(protocol::FileOpFailure{
-                item.relative, CodeName(protocol::ErrorCode::FileIoError),
-                remove_error.message()});
-            ++job_->failed;
-            job_->skip_prefixes.push_back(suffix);
-            ++job_->entries_done;
-            ++job_->index;
-            return;
-          }
-        } else if (job_->conflict == protocol::FileConflictPolicy::Rename) {
-          const std::string renamed = UniqueDest(dest, true);
-          job_->remaps.emplace_back(
-              suffix, renamed.substr(root.dest_absolute.size() + 1));
-          job_->current_dest = renamed;
-        } else {
+    // 目标是一个文件或链接（含指向目录的链接）：绝不合并进链接目标。
+    if (exists && (!dest_is_dir || dest_is_reparse)) {
+      if (job_->conflict == protocol::FileConflictPolicy::Skip) {
+        job_->skip_prefixes.push_back(suffix);
+        ++job_->entries_done;
+        ++job_->index;
+        return;
+      }
+      if (job_->conflict == protocol::FileConflictPolicy::Overwrite) {
+        std::error_code remove_error;
+        fs::remove(fs::u8path(dest), remove_error);
+        if (remove_error) {
           job_->failures.push_back(protocol::FileOpFailure{
-              item.relative, CodeName(protocol::ErrorCode::FileExists),
-              "a file exists where a directory should go"});
+              item.relative, CodeName(protocol::ErrorCode::FileIoError),
+              remove_error.message()});
           ++job_->failed;
           job_->skip_prefixes.push_back(suffix);
           ++job_->entries_done;
           ++job_->index;
           return;
         }
+      } else if (job_->conflict == protocol::FileConflictPolicy::Rename) {
+        const std::string renamed = UniqueDest(dest, true);
+        job_->remaps.emplace_back(
+            suffix, renamed.substr(root.dest_absolute.size() + 1));
+        job_->current_dest = renamed;
+      } else {
+        job_->failures.push_back(protocol::FileOpFailure{
+            item.relative, CodeName(protocol::ErrorCode::FileExists),
+            dest_is_dir ? "destination already exists"
+                        : "a file exists where a directory should go"});
+        ++job_->failed;
+        job_->skip_prefixes.push_back(suffix);
+        ++job_->entries_done;
+        ++job_->index;
+        return;
       }
     }
     const std::string created = job_->current_dest;
@@ -1168,14 +1286,30 @@ void FileManager::StartItem(std::uint64_t now_ms) {
   }
   if (exists) {
     if (dest_is_dir) {
-      std::fclose(input);
-      job_->failures.push_back(protocol::FileOpFailure{
-          item.relative, CodeName(protocol::ErrorCode::FileExists),
-          "a directory exists where a file should go"});
-      ++job_->failed;
-      ++job_->entries_done;
-      ++job_->index;
-      return;
+      if (dest_is_reparse && job_->conflict == protocol::FileConflictPolicy::Overwrite) {
+        // 指向目录的链接：Overwrite 只删链接本身，不跟进去写目标目录。
+        std::error_code remove_error;
+        fs::remove(fs::u8path(job_->current_dest), remove_error);
+        if (remove_error) {
+          std::fclose(input);
+          job_->failures.push_back(protocol::FileOpFailure{
+              item.relative, CodeName(protocol::ErrorCode::FileIoError),
+              remove_error.message()});
+          ++job_->failed;
+          ++job_->entries_done;
+          ++job_->index;
+          return;
+        }
+      } else {
+        std::fclose(input);
+        job_->failures.push_back(protocol::FileOpFailure{
+            item.relative, CodeName(protocol::ErrorCode::FileExists),
+            "a directory exists where a file should go"});
+        ++job_->failed;
+        ++job_->entries_done;
+        ++job_->index;
+        return;
+      }
     }
     if (job_->conflict == protocol::FileConflictPolicy::Fail) {
       std::fclose(input);
@@ -1198,12 +1332,13 @@ void FileManager::StartItem(std::uint64_t now_ms) {
     }
   }
   const bool overwrite = job_->conflict == protocol::FileConflictPolicy::Overwrite;
-  std::FILE* output = OpenTarget(job_->current_dest, overwrite);
+  std::FILE* output = overwrite ? OpenOverwriteTarget(job_->current_dest)
+                                : OpenTargetExclusive(job_->current_dest, nullptr);
   // Rename 策略下唯一名也可能在两次调用之间被抢走：换下一个候选名重试，不覆盖。
   if (output == nullptr && job_->conflict == protocol::FileConflictPolicy::Rename) {
     for (int attempt = 0; attempt < 16 && output == nullptr; ++attempt) {
       job_->current_dest = UniqueDest(job_->current_dest, false);
-      output = OpenTarget(job_->current_dest, false);
+      output = OpenTargetExclusive(job_->current_dest, nullptr);
     }
   }
   if (output == nullptr) {
@@ -1225,7 +1360,10 @@ bool FileManager::PumpCurrentFile(std::uint64_t max_bytes) {
   if (job_ == nullptr || job_->input == nullptr || job_->output == nullptr) {
     return false;
   }
-  std::vector<char> buffer(kCopyChunkBytes);
+  if (job_->copy_buffer.size() != kCopyChunkBytes) {
+    job_->copy_buffer.resize(kCopyChunkBytes);
+  }
+  std::vector<char>& buffer = job_->copy_buffer;
   std::uint64_t copied = 0;
   while (copied < max_bytes) {
     const std::size_t want = static_cast<std::size_t>(
@@ -1246,6 +1384,11 @@ bool FileManager::PumpCurrentFile(std::uint64_t max_bytes) {
         FinishCurrentItem(false, CodeName(protocol::ErrorCode::FileIoError), "read failed");
         return false;
       }
+      // 短读且既非错误也非 EOF：不能当成"文件读完了"记成功，否则目标会被截断。
+      if (std::feof(job_->input) == 0) {
+        FinishCurrentItem(false, CodeName(protocol::ErrorCode::FileIoError), "short read");
+        return false;
+      }
       FinishCurrentItem(true, "", "");
       return false;
     }
@@ -1258,15 +1401,29 @@ void FileManager::FinishCurrentItem(bool success, const std::string& error_code,
   if (job_ == nullptr) {
     return;
   }
+  bool ok = success;
+  std::string code = error_code;
+  std::string message = detail;
   if (job_->input != nullptr) {
-    std::fclose(job_->input);
+    if (std::fclose(job_->input) != 0 && ok) {
+      // 输入关闭失败只记录：目标已经写完，读侧收尾失败不该把已落盘的数据判成失败。
+      std::fprintf(stderr, "file_manager: input close failed\n");
+    }
     job_->input = nullptr;
   }
   if (job_->output != nullptr) {
-    std::fclose(job_->output);
+    // 写缓冲的最终刷盘错误只在 fflush/fclose 露出：不检查就会把截断文件记成成功。
+    int close_error = 0;
+    const bool closed = detail::FlushAndCloseOutput(job_->output, &close_error);
     job_->output = nullptr;
+    if (ok && !closed) {
+      ok = false;
+      code = CodeName(close_error == ENOSPC ? protocol::ErrorCode::FileDiskFull
+                                            : protocol::ErrorCode::FileIoError);
+      message = "close failed";
+    }
   }
-  if (success) {
+  if (ok) {
     job_->bytes_done += job_->current_file_bytes;
   } else {
     std::error_code ignored;
@@ -1274,7 +1431,7 @@ void FileManager::FinishCurrentItem(bool success, const std::string& error_code,
       fs::remove(fs::u8path(job_->current_dest), ignored);
     }
     job_->failures.push_back(
-        protocol::FileOpFailure{job_->current_relative, error_code, detail});
+        protocol::FileOpFailure{job_->current_relative, code, message});
     ++job_->failed;
   }
   job_->current_file_bytes = 0;
@@ -1333,7 +1490,8 @@ void FileManager::PumpCopy(std::uint64_t now_ms, std::uint64_t budget_us,
   for (;;) {
     if (job_->index >= job_->items.size() && job_->input == nullptr) {
       EmitProgress(now_ms, true, on_progress);
-      FinishJob(on_done, job_->failures.empty(), !job_->failures.empty());
+      // partial 由 FinishJob 按「有成功也有失败」计算：全失败时不能报 partial。
+      FinishJob(on_done, job_->failures.empty(), false);
       return;
     }
     if (job_->input == nullptr) {

@@ -11,7 +11,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
@@ -25,6 +28,27 @@ namespace session {
 namespace {
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+// 客户端 nonce 是随机 u64，不是单调序号：滑动窗口会把随机值大量判成 too_old，所以用
+// 进程级有界去重集合。跨握手生效（每次连接新建 SrpHostHandshake，实例成员留不住），
+// 上限只防无界增长；满了丢最旧的，随机 nonce 撞回旧值的概率可以忽略。
+constexpr std::size_t kMaxRememberedClientNonces = 4096;
+
+bool AcceptClientNonce(std::uint64_t nonce) {
+  static std::mutex mutex;
+  static std::unordered_set<std::uint64_t> seen;
+  static std::deque<std::uint64_t> order;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!seen.insert(nonce).second) {
+    return false;
+  }
+  order.push_back(nonce);
+  if (order.size() > kMaxRememberedClientNonces) {
+    seen.erase(order.front());
+    order.pop_front();
+  }
+  return true;
+}
 
 // 防重放 nonce 也必须来自 CSPRNG（D-018）；失败即中止握手，不回退弱随机。
 Status RandomNonce(std::uint64_t* out) {
@@ -196,7 +220,7 @@ Status SrpHostHandshake::OnClientHello(const protocol::Hello& hello,
   }
   // 反重放闸门放在 SRP 运算之前：重复 nonce 不消耗盐/指数，也不泄露任何可用信息。
   // 先于 hello_seen_ 判定，才能把「同一次握手重放」与「第二次不同 nonce 的 hello」区分开。
-  if (!replay_.Accept(nonce)) {
+  if (!AcceptClientNonce(nonce)) {
     if (replayed != nullptr) {
       *replayed = true;
     }

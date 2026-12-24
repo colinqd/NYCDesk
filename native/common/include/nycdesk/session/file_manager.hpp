@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -124,6 +125,8 @@ class FileManager {
 
     std::FILE* input{nullptr};
     std::FILE* output{nullptr};
+    // 64 KiB 拷贝缓冲放进 job 复用：每次 PumpCurrentFile 都新建一块是每拍一次堆分配。
+    std::vector<char> copy_buffer;
     std::string current_relative;
     std::string current_dest;
     std::uint64_t current_file_bytes{0};
@@ -139,7 +142,7 @@ class FileManager {
   // （枚举直接递归子项，不经过 file_browse 的边界检查，所以这条判定只能在这里做）。
   bool EnumerateTree(const std::string& absolute, const std::string& relative,
                      const std::string& dest_suffix, bool is_root, std::uint32_t group,
-                     const std::string& root_final, std::string* detail);
+                     const std::string& root_final, std::size_t depth, std::string* detail);
   std::string ResolveDestSuffix(const std::string& suffix) const;
   bool SuffixSkipped(const std::string& suffix) const;
   std::string UniqueDest(const std::string& absolute, bool is_dir) const;
@@ -167,6 +170,11 @@ namespace detail {
 // 路径会踩到。root 是浏览根，from/to 都是绝对路径；返回非 Ok 时 detail 写原因。
 Status MoveTreeAcrossVolumes(const std::string& root, const std::string& from_absolute,
                              const std::string& to_absolute, std::string* detail);
+
+// 把输出流刷盘并关闭；返回 false 表示刷盘/关闭失败（*error_number 是 errno）。
+// 单独暴露给单测：/dev/full 能让小写入在 fflush/fclose 才失败，而 FileManager 的目标
+// 路径在 Windows 上造不出这种失败。
+bool FlushAndCloseOutput(std::FILE* output, int* error_number);
 
 }  // namespace detail
 

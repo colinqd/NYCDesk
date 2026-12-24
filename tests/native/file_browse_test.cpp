@@ -90,6 +90,25 @@ TEST(file_browse_normalize_rejects_escape_and_dodges) {
   CHECK_EQ(NormalizeBrowsePath("", &out), BrowsePathStatus::Empty);
 }
 
+// S-18：单段 255 只挡单个名字，总长也必须设上限；边界成对（4095 合法 / 4351 拒绝）。
+TEST(file_browse_normalize_rejects_overlong_total_path) {
+  const std::string segment(255, 'a');
+  std::string ok_path;
+  for (int i = 0; i < 16; ++i) {
+    if (i > 0) {
+      ok_path.push_back('/');
+    }
+    ok_path += segment;
+  }
+  CHECK_EQ(ok_path.size(), static_cast<std::size_t>(4095));
+  std::string out;
+  CHECK_EQ(NormalizeBrowsePath(ok_path, &out), BrowsePathStatus::Ok);
+  CHECK_EQ(out.size(), ok_path.size());
+
+  std::string too_long = ok_path + "/" + segment;
+  CHECK_EQ(NormalizeBrowsePath(too_long, &out), BrowsePathStatus::IllegalChar);
+}
+
 TEST(file_browse_list_reports_entries_and_sizes) {
   Fixture fixture;
   CHECK(fixture.ok);

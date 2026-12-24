@@ -9,9 +9,10 @@
 // 而 auth_challenge 的方向是 server_to_client，把 A 硬塞进去等于再定义一套语义。
 // 口令/验证子永远不出本进程；线上只走 A/B/M1/M2 与 salt。
 //
-// 反重放（当前范围）：`SrpHostHandshake::replay_` 是实例成员，`RunHostHandshake` 每次连接
-// 新建实例，所以窗口只在同一握手内生效；同一握手内第二份 hello 已由 `hello_seen_` 拒绝。
-// 跨会话 nonce 去重尚未接线（NYCD-349 S-19），别把这里的 ReplayWindow 当成跨会话防护。
+// 反重放：客户端 nonce 是随机 u64，不能用滑动窗口（窗口假设单调序号）。宿主侧用一个
+// 进程级有界去重集合（见 srp_handshake.cpp 的 AcceptClientNonce），跨握手生效；同一握手内
+// 第二份 hello 仍由 `hello_seen_` 拒绝。集合只活在本进程，重启即清空 —— server_B/salt
+// 每次握手都变，且 M1 绑定本次握手，所以这层是纵深防御而不是身份依据。
 
 #ifndef NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
 #define NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
@@ -23,7 +24,6 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
-#include "nycdesk/crypto/replay_window.hpp"
 #include "nycdesk/crypto/srp6a.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -110,7 +110,6 @@ class SrpHostHandshake {
   std::string code_;
   crypto::SrpConfig config_{};
   crypto::SrpServerHello server_hello_{};
-  crypto::ReplayWindow replay_{};
   void* state_{nullptr};
   std::uint8_t client_A_[256]{};
   std::uint16_t client_A_len_{0};

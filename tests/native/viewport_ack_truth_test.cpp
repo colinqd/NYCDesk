@@ -20,6 +20,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/json/json.hpp"
 #include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_scaler.hpp"
@@ -78,6 +79,7 @@ std::atomic<std::uint64_t> g_configures{0};
 std::atomic<std::uint64_t> g_creates{0};
 std::atomic<std::uint64_t> g_live_reconfigures{0};
 
+std::atomic<bool> g_recording_encoder_available{true};
 std::atomic<std::uint32_t> g_packet_mode{0};
 std::atomic<std::uint64_t> g_ignore_requests{0};
 std::atomic<std::uint64_t> g_packets{0};
@@ -175,6 +177,12 @@ ScaledRegion ReadScaledRegion() {
 void SetEncoderPacketMode(EncoderPacketMode mode) {
   g_packet_mode.store(static_cast<std::uint32_t>(mode));
 }
+
+void SetRecordingEncoderAvailable(bool available) {
+  g_recording_encoder_available.store(available);
+}
+
+bool RecordingEncoderAvailable() { return g_recording_encoder_available.load(); }
 
 void SetEncoderIgnoredRequests(std::uint64_t count) { g_ignore_requests.store(count); }
 
@@ -443,6 +451,9 @@ Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
     return Status::InvalidArgument;
   }
   *out = nullptr;
+  if (!nycdesk::test::RecordingEncoderAvailable()) {
+    return Status::NotSupported;
+  }
   auto* encoder = new RecordingEncoder();
   const Status configured = encoder->Configure(config);
   if (!IsOk(configured)) {
@@ -1626,4 +1637,61 @@ TEST(keyframe_request_stream1_reaches_camera_encoder) {
   // 好东西存在：桌面那颗编码器在会话开头就被要过 IDR（否则下面那条"没被碰"是空断言）。
   CHECK(desktop_before >= 1);
   CHECK_EQ(static_cast<int>(desktop_after), static_cast<int>(desktop_before));
+}
+
+// S-16：摄像头编码器建不起来时必须回 Error/CAPTURE_FAILED，不能回 Streaming 让主控端以为在出画面。
+TEST(camera_encoder_failure_reports_error) {
+  namespace test = nycdesk::test;
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kEmitPackets);
+  test::SetRecordingEncoderAvailable(false);
+  CameraHarness harness = MakeCameraHarness();
+  CHECK(harness.backend_ok);
+  harness.config.video = false;
+
+  const std::string log_path = test::TempLogPath("camera_encoder_fail");
+  StdoutCapture capture(log_path);
+  test::InProcessHost host;
+  const bool started = host.Start(harness.config);
+  bool handshaken = false;
+  bool saw_error = false;
+  bool saw_streaming = false;
+  std::string error_code;
+  if (started) {
+    handshaken = host.Handshake(kPairCode);
+  }
+  if (handshaken) {
+    CHECK(SendCameraStart(host.channel()));
+    (void)test::PumpUntil(
+        *host.channel(), host.clock(), 5000, [&saw_error]() { return saw_error; },
+        [&](std::string_view text) {
+          nycdesk::json::Value root;
+          if (!nycdesk::IsOk(nycdesk::json::Parse(text, &root)) ||
+              !nycdesk::protocol::IsCameraStateJson(root)) {
+            return;
+          }
+          nycdesk::protocol::CameraState state{};
+          if (!nycdesk::protocol::DecodeCameraState(text, &state)) {
+            return;
+          }
+          if (state.state == nycdesk::protocol::CameraStreamState::Error) {
+            saw_error = true;
+            error_code = state.error_code;
+          } else if (state.state == nycdesk::protocol::CameraStreamState::Streaming) {
+            saw_streaming = true;
+          }
+        });
+  }
+  host.Stop();
+  const std::string log = capture.Read();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  test::SetRecordingEncoderAvailable(true);
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kNone);
+
+  CHECK(started);
+  CHECK(handshaken);
+  CHECK(saw_error);
+  CHECK(!saw_streaming);
+  CHECK_EQ(error_code, std::string("CAPTURE_FAILED"));
+  CHECK(log.find("camera_encoder ok=0") != std::string::npos);
 }
