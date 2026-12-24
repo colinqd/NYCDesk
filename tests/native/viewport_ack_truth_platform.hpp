@@ -80,6 +80,9 @@ struct EncoderPacketRecord {
 };
 
 void SetEncoderPacketMode(EncoderPacketMode mode);
+/** 让 CreateVideoEncoder 失败（模拟本机没有 H.264 编码器；默认 true = 正常交付）。 */
+void SetRecordingEncoderAvailable(bool available);
+bool RecordingEncoderAvailable();
 /** 让前 count 次 RequestKeyframe 被吞掉（模拟"编码器没收下这个请求"）。 */
 void SetEncoderIgnoredRequests(std::uint64_t count);
 void ResetEncoderPacketRecord();

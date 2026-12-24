@@ -104,6 +104,9 @@ BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* no
         normalized->push_back('/');
       }
       normalized->append(part.data(), part.size());
+      if (normalized->size() > kBrowsePathMaxBytes) {
+        return BrowsePathStatus::IllegalChar;
+      }
     }
     if (slash == std::string_view::npos) {
       break;

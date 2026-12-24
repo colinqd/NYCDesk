@@ -607,6 +607,8 @@ add_test(NAME host_audio COMMAND viewport_ack_truth_tests --filter=host_audio)
 # 雪崩防线必须留着）。
 add_test(NAME host_idr_recovery COMMAND viewport_ack_truth_tests --filter=host_idr_recovery)
 add_test(NAME host_idr_gap_backoff COMMAND viewport_ack_truth_tests --filter=host_idr_gap)
+# 摄像头编码器失败必须回 Error/CAPTURE_FAILED（NYCD-349 S-16）：用例名前缀即过滤词。
+add_test(NAME camera_encoder_failure COMMAND viewport_ack_truth_tests --filter=camera_encoder_failure)
 endif()  # WIN32
 
 # ---------------------------------------------------------------------------

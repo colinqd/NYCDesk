@@ -35,6 +35,10 @@ namespace session {
 // 一页最多 200 项。造价：一项约 80 B JSON，200 项 ≈ 16 KB，远低于 max_message_bytes(1 MiB)；
 // 而 200 也正好是"手机上滚两屏"的量 —— 一次列几万项会让首屏等到整表编码完才出现。
 inline constexpr std::size_t kBrowsePageItems = 200;
+// 归一后的相对路径总长上限（字节）。单段 255 只挡住单个名字，几百段拼起来仍能造出
+// 远超平台路径上限的串；4096 覆盖 Windows 长路径与常见 Linux PATH_MAX，同时让协议层
+// 在进入 OS 之前就拒绝。
+inline constexpr std::size_t kBrowsePathMaxBytes = 4096;
 
 enum class BrowsePathStatus : std::uint8_t {
   Ok = 0,

@@ -1209,18 +1209,10 @@ int RunMain(int argc, char** argv) {
   }
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
-  // 独立文件通道（schema_rev 33）：端口与开关。任务日志落在私有目录里，
-  // 宿主重启后仍能按 transfer_id 续传（拿不到目录就只存内存，如实告警）。
+  // 独立文件通道（schema_rev 33）：端口与开关。任务表只活在当前连接，跨会话自动续传
+  // 未实现（NYCD-349 S-11）；同名文件重发时靠接收端 .part 实际长度续传。
   config.file_port = file_port_flag;
   config.file_channel = file_channel_flag;
-  {
-    const std::string data_dir = nycdesk::platform::DefaultAppDataDirectory();
-    if (!data_dir.empty()) {
-      std::filesystem::path journal(data_dir);
-      journal /= "file_tasks.json";
-      config.file_channel_journal = journal.u8string();
-    }
-  }
   // 浏览根（schema_rev 30）：缺省 = 用户主目录。空串（拿不到主目录）如实禁用浏览，
   // 不退回任何"看起来能用"的目录。
   config.file_browse_root = file_browse_root_flag;

@@ -869,6 +869,7 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
   resume_from_ = part_size;
   credit_from_ = part_size;
   offer_sha256_hex_ = HexLower(MakeSpan(offer.sha256.data(), offer.sha256.size()));
+  paused_ = false;
   state_ = State::Receiving;
   ++stats_.accepted;
   if (part_size > 0) {
@@ -918,8 +919,9 @@ void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
     } catch (...) {
     }
   }
-  // 半个窗口发一次信用：太少会让发送端等往返，太多等于没有窗口。
-  if (expected_ < size_ && expected_ - credit_from_ >= policy_.window_bytes / 2u) {
+  // 半个窗口发一次信用：太少会让发送端等往返，太多等于没有窗口。暂停期间不发新信用：
+  // 对端窗口耗尽后自然停下，继续时由 Resume() 补一条 accept 重新打开窗口。
+  if (!paused_ && expected_ < size_ && expected_ - credit_from_ >= policy_.window_bytes / 2u) {
     SendAccept();
   }
 }
@@ -969,6 +971,21 @@ void FileTransferReceiver::CancelLocal(std::string_view reason) {
   Deliver(std::move(result));
 }
 
+void FileTransferReceiver::Pause() {
+  if (state_ == State::Receiving) {
+    paused_ = true;
+  }
+}
+
+void FileTransferReceiver::Resume() {
+  if (state_ != State::Receiving) {
+    return;
+  }
+  paused_ = false;
+  // 暂停期间可能已经把窗口用光：立刻补一条 accept，否则对端恢复后没有信用可发。
+  SendAccept();
+}
+
 void FileTransferReceiver::SendCancel(std::string_view reason) {
   protocol::FileCancel cancel{};
   cancel.transfer_id = transfer_id_;
@@ -1003,6 +1020,7 @@ void FileTransferReceiver::Reject(const protocol::FileOffer& offer,
   ++stats_.rejected;
   FileReceiveResult result;
   result.ok = false;
+  result.transfer_id = offer.transfer_id;
   result.name = offer.name;
   result.error = std::string("rejected:") +
                  std::string(protocol::FileRejectReasonName(reason)) + " (" + std::string(detail) +
@@ -1132,10 +1150,14 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
 }
 
 void FileTransferReceiver::Deliver(FileReceiveResult result) {
+  if (result.transfer_id.empty()) {
+    result.transfer_id = transfer_id_;
+  }
   transfer_id_.clear();
   directory_.clear();
   part_path_.clear();
   name_.clear();
+  paused_ = false;
   size_ = 0;
   expected_ = 0;
   credit_from_ = 0;

@@ -292,20 +292,29 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
                     static_cast<unsigned>(request.kbps), config.allow_camera ? 1 : 0);
         std::fflush(stdout);
         *response = camera.Start(request);
-        // 只记账，不发：响应由 PeerSession 在处理器返回后统一发出（发两次 = 线上两条同样的状态）。
-        ReportCameraState(*response);
         if (camera.streaming()) {
           // 每次起流都重建编码器：分辨率的参考链上一段已经不存在了，复用旧实例只会
           // 让客户端先花屏一段再自愈（而且 IDR 未必紧接着出现）。
           ReleaseCameraEncoder();
-          (void)EnsureCameraEncoder(camera.effective_width(), camera.effective_height());
-          next_camera_us = clock.NowUs();
-          camera_frame_index = 0;
-          camera_tx_frames = 0;
-          camera_tx_bytes = 0;
-          camera_tx_keyframes = 0;
-          camera_congested = false;
+          if (!EnsureCameraEncoder(camera.effective_width(), camera.effective_height())) {
+            // 与音频分支对齐：编码器建不起来时不能回 Streaming —— 主控端会以为画面在出，
+            // 实际只有一行 camera_encoder ok=0 和黑屏。
+            (void)camera.Stop("camera encoder unavailable");
+            response->state = protocol::CameraStreamState::Error;
+            response->error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::CaptureFailed));
+            response->message = "this build has no H.264 encoder";
+          } else {
+            next_camera_us = clock.NowUs();
+            camera_frame_index = 0;
+            camera_tx_frames = 0;
+            camera_tx_bytes = 0;
+            camera_tx_keyframes = 0;
+            camera_congested = false;
+          }
         }
+        // 只记账，不发：响应由 PeerSession 在处理器返回后统一发出（发两次 = 线上两条同样的状态）。
+        ReportCameraState(*response);
       });
   session.SetCameraStopHandler(
       [this](const protocol::CameraStop& request, protocol::CameraState* response) {

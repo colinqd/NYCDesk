@@ -329,8 +329,6 @@ struct HostConfig {
   // 留下一段"端口关着"的窗口，而主控端拿到令牌后是立刻拨的。
   std::uint16_t file_port{session::kDefaultFilePort};
   bool file_channel{true};
-  // 任务日志落盘路径（空 = 只存内存）。落盘的意义是宿主重启后仍能续传。
-  std::string file_channel_journal;
   // 非拥有：由壳（CLI / FFI）创建并跨会话复用。空 = RunHost 自己开一个（一次性模式）。
   session::FileChannelServer* file_channel_server{nullptr};
   // ---- 剪贴板（schema_rev 34，NYCD-328 阶段二）----

@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -27,7 +28,9 @@
 #include "file_io.hpp"
 #include "mini_test.hpp"
 #include "poll_until.hpp"
+#include "nycdesk/common/crc32c.hpp"
 #include "nycdesk/common/hex.hpp"
+#include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
@@ -55,8 +58,6 @@ using nycdesk::session::FileDirection;
 using nycdesk::session::FileReceivePolicy;
 using nycdesk::session::FileSendResult;
 using nycdesk::session::FileTask;
-using nycdesk::session::ReadFileTaskJournal;
-using nycdesk::session::WriteFileTaskJournal;
 using nycdesk_test::RecordingChannel;
 using nycdesk::test::MakeLoopbackFileClientConfig;
 using nycdesk::test::SendPatternFile;
@@ -87,6 +88,53 @@ FileChannelServerConfig LoopbackServerConfig() {
   config.tls_identity = nullptr;
   config.max_tasks = 4;
   return config;
+}
+
+nycdesk::protocol::FileOffer MakeOffer(const std::string& id, const std::string& name,
+                                       std::uint64_t size, const char* direction) {
+  nycdesk::protocol::FileOffer offer{};
+  offer.transfer_id = id;
+  offer.direction = direction;
+  offer.name = name;
+  offer.size = size;
+  offer.sha256 = std::vector<std::uint8_t>(32, 0);
+  offer.resume_from = 0;
+  return offer;
+}
+
+void Deliver(FileChannelSession& session, const std::string& text) {
+  nycdesk::json::Value root;
+  CHECK(IsOk(nycdesk::json::Parse(text, &root)));
+  session.OnMessage(text, root);
+}
+
+void DeliverOffer(FileChannelSession& session, const nycdesk::protocol::FileOffer& offer) {
+  Deliver(session, nycdesk::protocol::EncodeFileOffer(offer));
+}
+
+void DeliverChunk(FileChannelSession& session, const std::string& transfer_id,
+                  std::uint64_t offset, const std::vector<std::uint8_t>& data) {
+  nycdesk::protocol::FileChunk chunk{};
+  chunk.transfer_id = transfer_id;
+  chunk.offset = offset;
+  chunk.data = data;
+  chunk.crc32c = nycdesk::Crc32c(nycdesk::MakeSpan(data.data(), data.size()));
+  Deliver(session, nycdesk::protocol::EncodeFileChunk(chunk));
+}
+
+nycdesk::protocol::FileTaskStatus MakeTaskStatus(const std::string& id, const std::string& name,
+                                                 FileTaskState state, std::uint64_t transferred,
+                                                 std::uint64_t total) {
+  nycdesk::protocol::FileTaskStatus status{};
+  status.transfer_id = id;
+  status.direction = "client_to_host";
+  status.name = name;
+  status.transferred = transferred;
+  status.total = total;
+  status.rate_bps = 0;
+  status.state = state;
+  status.error_code = "";
+  return status;
 }
 
 }  // namespace
@@ -222,17 +270,7 @@ TEST(file_channel_accept_offer_reports_busy_when_pool_full) {
   CHECK(dir.ok);
   const std::string dir_text = dir.utf8();
   for (const char* id : {"busy-1", "busy-2"}) {
-    nycdesk::protocol::FileOffer offer{};
-    offer.transfer_id = id;
-    offer.direction = "host_to_client";
-    offer.name = std::string(id) + ".bin";
-    offer.size = 16;
-    offer.sha256 = std::vector<std::uint8_t>(32, 0);
-    offer.resume_from = 0;
-    const std::string text = nycdesk::protocol::EncodeFileOffer(offer);
-    nycdesk::json::Value root;
-    CHECK(IsOk(nycdesk::json::Parse(text, &root)));
-    session.OnMessage(text, root);
+    DeliverOffer(session, MakeOffer(id, std::string(id) + ".bin", 16, "host_to_client"));
   }
   // 第一条接受占满唯一接收槽；第二条必须被拒（Busy）并回报失败，不能让上层一直等。
   CHECK(session.AcceptOffer("busy-1", dir_text));
@@ -252,6 +290,220 @@ TEST(file_channel_accept_offer_reports_busy_when_pool_full) {
     CHECK_EQ(static_cast<int>(reject.reason),
              static_cast<int>(nycdesk::protocol::FileRejectReason::Busy));
   }
+}
+
+// S-07：接收侧暂停/继续必须真的生效：暂停时停发新信用并通知对端，继续时补 accept。
+TEST(file_channel_pause_resume_receive_task) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.window_bytes = 128u * 1024u;
+  nycdesk::test::ScratchDirectory dir("file-channel-recv-pause");
+  CHECK(dir.ok);
+  policy.directory = dir.utf8();
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(256u * 1024u, 0x21);
+  const nycdesk::protocol::FileOffer offer =
+      MakeOffer("rx-pause", "rx-pause.bin", bytes.size(), "client_to_host");
+  DeliverOffer(session, offer);
+  channel.messages.clear();
+
+  const auto send_chunk = [&](std::uint64_t offset) {
+    const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
+    DeliverChunk(session, offer.transfer_id, offset,
+                 std::vector<std::uint8_t>(begin, begin + 64u * 1024u));
+  };
+  send_chunk(0);
+  CHECK_EQ(MessagesOfKind(channel, FileMessageKind::Accept).size(), static_cast<std::size_t>(1));
+  channel.messages.clear();
+
+  CHECK(session.Pause(offer.transfer_id));
+  const std::vector<std::string> pause_controls =
+      MessagesOfKind(channel, FileMessageKind::TaskControl);
+  CHECK_EQ(pause_controls.size(), static_cast<std::size_t>(1));
+  if (!pause_controls.empty()) {
+    nycdesk::protocol::FileTaskControl control{};
+    CHECK(nycdesk::protocol::DecodeFileTaskControl(pause_controls[0], &control));
+    CHECK_EQ(control.transfer_id, offer.transfer_id);
+    CHECK_EQ(static_cast<int>(control.action),
+             static_cast<int>(nycdesk::protocol::FileTaskAction::Pause));
+  }
+  channel.messages.clear();
+  send_chunk(64u * 1024u);
+  // 暂停期间不再发新信用（在途块照常写入，保持 offset 连续）。
+  CHECK(MessagesOfKind(channel, FileMessageKind::Accept).empty());
+  bool paused_state = false;
+  for (const FileTask& task : session.Tasks()) {
+    if (task.transfer_id == offer.transfer_id) {
+      paused_state = task.state == FileTaskState::Paused;
+    }
+  }
+  CHECK(paused_state);
+
+  CHECK(session.Resume(offer.transfer_id));
+  const std::vector<std::string> accepts = MessagesOfKind(channel, FileMessageKind::Accept);
+  CHECK_EQ(accepts.size(), static_cast<std::size_t>(1));
+  if (!accepts.empty()) {
+    nycdesk::protocol::FileAccept accept{};
+    CHECK(nycdesk::protocol::DecodeFileAccept(accepts[0], &accept));
+    CHECK_EQ(accept.resume_from, static_cast<std::uint64_t>(128u * 1024u));
+  }
+  CHECK_EQ(MessagesOfKind(channel, FileMessageKind::TaskControl).size(),
+           static_cast<std::size_t>(1));
+
+  // 对端发来的 Pause 控制也必须把接收任务标成 Paused（旧实现只匹配发送槽）。
+  channel.messages.clear();
+  nycdesk::protocol::FileTaskControl remote_pause{};
+  remote_pause.transfer_id = offer.transfer_id;
+  remote_pause.action = nycdesk::protocol::FileTaskAction::Pause;
+  Deliver(session, nycdesk::protocol::EncodeFileTaskControl(remote_pause));
+  bool remote_paused = false;
+  for (const FileTask& task : session.Tasks()) {
+    if (task.transfer_id == offer.transfer_id) {
+      remote_paused = task.state == FileTaskState::Paused;
+    }
+  }
+  CHECK(remote_paused);
+}
+
+// S-08：同一连接并发收到同名 offer 必须回 Busy，不能让两个 receiver 交错写同一个 .part。
+TEST(file_channel_same_name_concurrent_offer_is_busy) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  nycdesk::test::ScratchDirectory dir("file-channel-same-name");
+  CHECK(dir.ok);
+  policy.directory = dir.utf8();
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+  DeliverOffer(session, MakeOffer("same-1", "same.bin", 4096, "client_to_host"));
+  channel.messages.clear();
+  DeliverOffer(session, MakeOffer("same-2", "same.bin", 4096, "client_to_host"));
+  const std::vector<std::string> rejects = MessagesOfKind(channel, FileMessageKind::Reject);
+  CHECK_EQ(rejects.size(), static_cast<std::size_t>(1));
+  if (!rejects.empty()) {
+    nycdesk::protocol::FileReject reject{};
+    CHECK(nycdesk::protocol::DecodeFileReject(rejects[0], &reject));
+    CHECK_EQ(reject.transfer_id, std::string("same-2"));
+    CHECK_EQ(static_cast<int>(reject.reason),
+             static_cast<int>(nycdesk::protocol::FileRejectReason::Busy));
+  }
+  CHECK(MessagesOfKind(channel, FileMessageKind::Accept).empty());
+  // 正对照：不同名的 offer 仍然能并行接收。
+  DeliverOffer(session, MakeOffer("other-1", "other.bin", 4096, "client_to_host"));
+  CHECK_EQ(MessagesOfKind(channel, FileMessageKind::Accept).size(), static_cast<std::size_t>(1));
+}
+
+// S-08（交互式）：两条同名挂起 offer 依次接受时，第二条必须 Busy 并回报结果。
+TEST(file_channel_accept_same_name_offer_is_busy) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = false;
+  nycdesk::test::ScratchDirectory dir("file-channel-accept-same-name");
+  CHECK(dir.ok);
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+  std::vector<nycdesk::session::FileReceiveResult> results;
+  session.set_receive_result_sink([&](const nycdesk::session::FileReceiveResult& result) {
+    results.push_back(result);
+  });
+  session.set_offer_sink([](const nycdesk::protocol::FileOffer&) {});
+  for (const char* id : {"dup-1", "dup-2"}) {
+    DeliverOffer(session, MakeOffer(id, "dup.bin", 16, "host_to_client"));
+  }
+  CHECK(session.AcceptOffer("dup-1", dir.utf8()));
+  CHECK(!session.AcceptOffer("dup-2", dir.utf8()));
+  CHECK_EQ(results.size(), static_cast<std::size_t>(1));
+  if (!results.empty()) {
+    CHECK(!results[0].ok);
+    CHECK_EQ(results[0].transfer_id, std::string("dup-2"));
+    CHECK(results[0].error.find("busy") != std::string::npos);
+  }
+  const std::vector<std::string> rejects = MessagesOfKind(channel, FileMessageKind::Reject);
+  CHECK_EQ(rejects.size(), static_cast<std::size_t>(1));
+  if (!rejects.empty()) {
+    nycdesk::protocol::FileReject reject{};
+    CHECK(nycdesk::protocol::DecodeFileReject(rejects[0], &reject));
+    CHECK_EQ(reject.transfer_id, std::string("dup-2"));
+    CHECK_EQ(static_cast<int>(reject.reason),
+             static_cast<int>(nycdesk::protocol::FileRejectReason::Busy));
+  }
+}
+
+// S-13：任务表必须有上限（长会话里对端不断发新 transfer_id 不能无限增长）。
+TEST(file_channel_task_table_is_bounded) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+  const std::size_t total = nycdesk::session::kFileChannelMaxRetainedTasks + 20;
+  for (std::size_t i = 0; i < total; ++i) {
+    Deliver(session, nycdesk::protocol::EncodeFileTaskStatus(MakeTaskStatus(
+                         "task-" + std::to_string(i), "f.bin", FileTaskState::Done, 1, 1)));
+  }
+  const std::vector<FileTask> tasks = session.Tasks();
+  CHECK(tasks.size() <= nycdesk::session::kFileChannelMaxRetainedTasks);
+  bool newest_present = false;
+  for (const FileTask& task : tasks) {
+    if (task.transfer_id == "task-" + std::to_string(total - 1)) {
+      newest_present = true;
+    }
+  }
+  CHECK(newest_present);
+
+  // 对端持续发 Active 状态（没有终态可淘汰）也不能把任务表撑过上限。
+  for (std::size_t i = 0; i < total + 100; ++i) {
+    Deliver(session, nycdesk::protocol::EncodeFileTaskStatus(MakeTaskStatus(
+                         "active-" + std::to_string(i), "f.bin", FileTaskState::Active, 0, 1)));
+  }
+  CHECK(session.Tasks().size() <= nycdesk::session::kFileChannelMaxRetainedTasks);
+}
+
+// S-13：接收结果按 transfer_id 归属，同名任务不能把 Done 记到另一条上。
+TEST(file_channel_receive_result_attributed_by_transfer_id) {
+  nycdesk::FakeClock clock;
+  RecordingChannel channel;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  nycdesk::test::ScratchDirectory dir("file-channel-attribution");
+  CHECK(dir.ok);
+  policy.directory = dir.utf8();
+  FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
+
+  Deliver(session, nycdesk::protocol::EncodeFileTaskStatus(
+                       MakeTaskStatus("aaa-ghost", "same.bin", FileTaskState::Active, 0, 5)));
+
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(5, 0x33);
+  nycdesk::crypto::Sha256Hasher hasher;
+  hasher.Update(nycdesk::MakeSpan(bytes.data(), bytes.size()));
+  const auto digest = hasher.Finish();
+  nycdesk::protocol::FileOffer offer = MakeOffer("zzz-real", "same.bin", bytes.size(), "client_to_host");
+  offer.sha256.assign(digest.begin(), digest.end());
+  DeliverOffer(session, offer);
+  DeliverChunk(session, offer.transfer_id, 0, bytes);
+
+  nycdesk::protocol::FileDone done{};
+  done.transfer_id = offer.transfer_id;
+  done.size = bytes.size();
+  done.sha256.assign(digest.begin(), digest.end());
+  done.ok = true;
+  Deliver(session, nycdesk::protocol::EncodeFileDone(done));
+
+  bool real_done = false;
+  bool ghost_still_active = false;
+  for (const FileTask& task : session.Tasks()) {
+    if (task.transfer_id == "zzz-real") {
+      real_done = task.state == FileTaskState::Done;
+    }
+    if (task.transfer_id == "aaa-ghost") {
+      ghost_still_active = task.state == FileTaskState::Active;
+    }
+  }
+  CHECK(real_done);
+  CHECK(ghost_still_active);
 }
 
 TEST(file_channel_pause_stops_chunks) {
@@ -345,17 +597,9 @@ TEST(file_channel_resume_uses_part_size) {
   FileChannelSession session(channel, clock, policy, 4, nycdesk::session::kFileMaxBytes);
 
   const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(4000, 5);
-  nycdesk::protocol::FileOffer offer{};
-  offer.transfer_id = "resume-1";
-  offer.direction = "client_to_host";
-  offer.name = "resume.bin";
-  offer.size = bytes.size();
-  std::vector<std::uint8_t> digest(32, 0);
-  offer.sha256 = digest;
-  offer.resume_from = 0;
-  nycdesk::json::Value root;
-  CHECK(IsOk(nycdesk::json::Parse(nycdesk::protocol::EncodeFileOffer(offer), &root)));
-  session.OnMessage(nycdesk::protocol::EncodeFileOffer(offer), root);
+  const nycdesk::protocol::FileOffer offer =
+      MakeOffer("resume-1", "resume.bin", bytes.size(), "client_to_host");
+  DeliverOffer(session, offer);
 
   // 先写 1000 字节进 .part（模拟上一次断链留下的进度）。
   const fs::path part = dir.root / "resume.bin.part";
@@ -363,38 +607,13 @@ TEST(file_channel_resume_uses_part_size) {
 
   // 再发一次同样的 offer（续传路径）：接收端必须从 .part 的实际长度开始。
   channel.messages.clear();
-  session.OnMessage(nycdesk::protocol::EncodeFileOffer(offer), root);
+  DeliverOffer(session, offer);
   const std::vector<std::string> accepts = MessagesOfKind(channel, FileMessageKind::Accept);
   CHECK_EQ(accepts.size(), static_cast<std::size_t>(1));
   if (!accepts.empty()) {
     nycdesk::protocol::FileAccept accept{};
     CHECK(nycdesk::protocol::DecodeFileAccept(accepts[0], &accept));
     CHECK_EQ(accept.resume_from, static_cast<std::uint64_t>(1000));
-  }
-}
-
-TEST(file_channel_journal_round_trip) {
-  nycdesk::test::ScratchDirectory dir("file-channel-journal");
-  CHECK(dir.ok);
-  const std::string path = (dir.root / "tasks.json").u8string();
-  std::vector<FileTask> tasks;
-  FileTask task;
-  task.transfer_id = "abc";
-  task.direction = FileDirection::HostToClient;
-  task.name = "x.bin";
-  task.total = 100;
-  task.transferred = 40;
-  task.state = FileTaskState::Paused;
-  task.sending = true;
-  tasks.push_back(task);
-  CHECK(WriteFileTaskJournal(path, tasks));
-  const std::vector<FileTask> read = ReadFileTaskJournal(path);
-  CHECK_EQ(read.size(), static_cast<std::size_t>(1));
-  if (!read.empty()) {
-    CHECK_EQ(read[0].transfer_id, std::string("abc"));
-    CHECK_EQ(read[0].transferred, static_cast<std::uint64_t>(40));
-    CHECK_EQ(static_cast<int>(read[0].state), static_cast<int>(FileTaskState::Paused));
-    CHECK(read[0].sending);
   }
 }
 

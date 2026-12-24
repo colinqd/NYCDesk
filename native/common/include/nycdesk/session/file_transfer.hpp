@@ -95,6 +95,8 @@ struct FileSendResult {
 
 struct FileReceiveResult {
   bool ok{false};
+  // 结果归属的唯一键：同名文件并发时按名字找任务会错配（NYCD-349 S-13）。
+  std::string transfer_id;
   std::string name;
   std::string path;  // 成功时的最终路径（重名时带 " (1)" 后缀）
   std::uint64_t size{0};
@@ -306,6 +308,11 @@ class FileTransferReceiver {
   // 不能复用 OnCancel —— 那是「对端取消」的入口，只清本端，发送端会永远等不到信用。
   void CancelLocal(std::string_view reason);
 
+  // 接收侧暂停/继续：暂停时停止发新的信用窗口（对端窗口耗尽后自然停下），继续时
+  // 立刻补一条 accept 把窗口重新打开。对端发送端同时会收到 file_task_control。
+  void Pause();
+  void Resume();
+
   // 放弃一次接收但**保留 .part**（链路断了，不是用户取消）。
   //
   // 为什么必须与 OnCancel 分开：OnCancel 的语义是"对端明确取消了"，两端都要删 .part；
@@ -333,7 +340,9 @@ class FileTransferReceiver {
   void set_policy(FileReceivePolicy policy) { policy_ = std::move(policy); }
 
   bool active() const noexcept { return state_ == State::Receiving; }
+  bool paused() const noexcept { return paused_; }
   const std::string& transfer_id() const noexcept { return transfer_id_; }
+  const std::string& name() const noexcept { return name_; }
   const FileRecvStats& stats() const noexcept { return stats_; }
   void set_result_handler(ResultHandler handler) { result_handler_ = std::move(handler); }
   void set_progress_handler(ProgressHandler handler) { progress_handler_ = std::move(handler); }
@@ -357,6 +366,7 @@ class FileTransferReceiver {
   std::unique_ptr<PartFileSink> part_sink_;
   TargetResolver target_resolver_;
   State state_{State::Idle};
+  bool paused_{false};
   std::string transfer_id_;
   std::string name_;
   // 这次传输的落点（`target_dir` 解析后的绝对路径，或 policy_.directory）。

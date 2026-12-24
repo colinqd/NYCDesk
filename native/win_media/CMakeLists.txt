@@ -789,6 +789,8 @@ target_compile_definitions(viewport_rebuild_tests PRIVATE _CRT_SECURE_NO_WARNING
 target_link_libraries(viewport_rebuild_tests PRIVATE nycdesk_common ws2_32 bcrypt)
 add_test(NAME viewport_resize_rebuild
   COMMAND viewport_rebuild_tests --filter=viewport_resize_rebuild)
+add_test(NAME camera_encoder_failure
+  COMMAND viewport_rebuild_tests --filter=camera_encoder_failure)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
