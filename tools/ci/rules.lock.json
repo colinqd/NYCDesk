@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "0681696b48578465",
-          "value": 30518,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "ec34dbbbd6b30962",
+          "value": 30515,
+          "why": "NYCD-399：修 keepalive 恒早退 / 音频默认码率 64→128 / helper switched 死块；刷新 dup 基线（headroom 297）"
         },
         "abs_headroom": {
-          "digest": "983bd614bb5afece",
-          "value": 300,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "4c15f47afe7f817f",
+          "value": 297,
+          "why": "NYCD-399：修 keepalive 恒早退 / 音频默认码率 64→128 / helper switched 死块；刷新 dup 基线（headroom 297）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "c6f97665dba2507e",
-          "value": "59ccba2b5d6a1d65b1792cf6ff3560236f7379af5a38109ac7b0e63aeb038fd0",
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "49f40952e7297b55",
+          "value": "7a754c5ec6acf5a1b6eeb7970736a2e0c05810daddcb3744f112fba7649b7ac5",
+          "why": "NYCD-399：修 keepalive 恒早退 / 音频默认码率 64→128 / helper switched 死块；刷新 dup 基线（headroom 297）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "633618d88196b8d9",
-          "value": 2034501,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "43b29581d18a6dc5",
+          "value": 2034324,
+          "why": "NYCD-399：修 keepalive 恒早退 / 音频默认码率 64→128 / helper switched 死块；刷新 dup 基线（headroom 297）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
