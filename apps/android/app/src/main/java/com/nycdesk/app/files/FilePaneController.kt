@@ -380,9 +380,8 @@ class FilePaneController(
     /**
      * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
      *
-     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
-     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型；
-     * "按下去会怎样"写在要约那一行里（用户 2026-12-18：合并进相邻说明，不单独成行）。
+     * 「接收」把要约交给接收端（落盘到应用专属目录，整文件 SHA-256 校验通过才算成功）；
+     * 拿不到可写目录或已有一份在收时如实回 Unsupported，并在面板上留一行原因。
      */
     private fun fileOfferView(offer: IncomingOffer): View {
         val column = LinearLayout(context).apply {
@@ -391,8 +390,7 @@ class FilePaneController(
         }
         column.addView(
             TextView(context).apply {
-                // 接收的限制并进这一行（用户 2026-12-18：合并进相邻说明，不单独成卡/成行）。
-                text = FileTransferText.offer(offer.name, offer.size) + " · 本版只能发送，接收在下一版"
+                text = FileTransferText.offer(offer.name, offer.size)
                 textSize = 12f
                 setTextColor(Color.parseColor("#E6EDF3"))
             },
@@ -403,7 +401,7 @@ class FilePaneController(
         }
         row.addView(
             host.barButton("接收") { host.transferController()?.decideOffer(offer.id, accept = true) }.apply {
-                contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
+                contentDescription = "接收 " + offer.name
             },
             LinearLayout.LayoutParams(0, host.dp(UiPalette.TOUCH_DP), 1f),
         )

@@ -123,6 +123,63 @@ class FileTransferControllerTest {
     }
 
     @Test
+    fun `接收要约走 decideOffer 后按真实 sha256 校验通过并落盘`() {
+        // 复审 §2-1：IncomingOffer 曾丢掉 wire file_offer 的 sha256/resume_from，decideOffer
+        // 拿全零 sha 去校验，用户点「接收」收完字节必报 SHA-256 不符。
+        val downloads = File(System.getProperty("java.io.tmpdir"), "nycd-ctrl-land-" + System.nanoTime())
+        downloads.mkdirs()
+        val transport = TestFileTransport()
+        val controller = FileTransferController(transport, downloads = downloads)
+        controller.start()
+        try {
+            val bytes = "ABCDEFGH".toByteArray()
+            val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+            // 已有 4 字节 .part：offer 的 resume_from 必须原样进 accept，否则接收端会把
+            // 残留截掉从头收，对端却从第 5 个字节开始发 —— 块偏移不连续。
+            File(downloads, "报告.pdf.part").writeBytes(bytes.copyOfRange(0, 4))
+            controller.onFileInbound(
+                FileInbound.Offer(
+                    transferId = "peer-land",
+                    direction = FileMsg.DIRECTION_HOST_TO_CLIENT,
+                    name = "报告.pdf",
+                    size = bytes.size.toLong(),
+                    sha256 = sha,
+                    resumeFrom = 4,
+                ),
+            )
+            val offer = controller.snapshot().offers.single()
+            assertArrayEquals("要约必须带着 wire 的真实 sha256", sha, offer.sha256)
+            assertEquals("要约必须带着 wire 的 resume_from", 4L, offer.resumeFrom)
+
+            controller.decideOffer("peer-land", accept = true)
+            waitUntil("接收端回 accept") {
+                transport.control.any { (Json.parse(it) as Map<*, *>).containsKey("window_bytes") }
+            }
+            val accept = Json.parse(transport.control.first { it.contains("\"window_bytes\"") }) as Map<*, *>
+            assertEquals("续传起点必须来自 offer.resume_from", 4L, accept.long("resume_from"))
+
+            val rest = bytes.copyOfRange(4, bytes.size)
+            controller.onFileInbound(
+                FileInbound.Chunk("peer-land", 4, rest, Crc32c.of(rest).toLong() and 0xFFFFFFFFL),
+            )
+            controller.onFileInbound(FileInbound.Done("peer-land", bytes.size.toLong(), sha, true))
+            waitUntil("校验通过并落到 DONE 行") {
+                controller.snapshot().rows.any { it.id == "peer-land" && it.stage == TransferStage.DONE }
+            }
+            assertFalse(
+                "真实 sha256 必须校验通过，不许落成 FAILED",
+                controller.snapshot().rows.any { it.stage == TransferStage.FAILED },
+            )
+            val saved = File(downloads, "报告.pdf")
+            assertTrue("文件必须真的落盘：${saved.absolutePath}", saved.isFile)
+            assertArrayEquals("落盘内容必须与发来的一致", bytes, saved.readBytes())
+        } finally {
+            controller.stop()
+            downloads.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `没有可写目录时接收要约如实回 Unsupported`() {
         // 拿不到应用目录（downloads = null）时**不许假装接受**：对端会一直等 chunk 的信用，
         // 而用户手里会有一个看起来"已接收"的记录。
