@@ -1,6 +1,6 @@
 # NYCDesk 桌面 FFI v1（冻结）
 
-- 状态：**冻结**（W2.4；依据 `DOC/spec/w2-platform/spec.md` §6）
+- 状态：**冻结**（W2.4）
 - 头文件：`native/ffi/nycdesk_ffi.h`（纯 C，Dart FFI 逐函数对照）
 - 实现：`native/ffi/nycdesk_ffi.cpp` → `build/win_media/nycdesk_ffi.dll`
 - 绑定：`apps/desktop_ui/lib/native/ffi.dart`

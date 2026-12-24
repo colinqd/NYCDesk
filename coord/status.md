@@ -3,6 +3,7 @@
 > 快照：**2026-11-23 13:28（初版）/ 13:33（用户批复后更新）/ 2026-11-23（双机复核同步，见 §8）**｜编制：lead（独立观测，不采信单一报告）
 > 观测方式：文件 mtime + 进程会话日志（workbuddy `~/.workbuddy/logs/2026-11-23/NYCDesk__*.log`；trae `%APPDATA%/Trae CN/ModularData/ai-agent/command-execution/**`）+ 本机复跑。
 > 上一快照：无（本板为第一版）。
+> 2026-12-24（NYCD-386）：最后提交早于 2026-12-22 的过期文档已清理；本文件为历史记录，文中提到的旧报告/文档路径已不再存在。
 
 ---
 
@@ -455,7 +456,7 @@ Trae 于 21:45 恢复（WorkBuddy 仍停），21:38–21:45 完成一批关键�
 | **后延（BLOCKED-EXTERNAL）** | A4 跨机（缺 `.92` 凭据）、E7-1809 真机（同）、E9 评审排期（人类）、P1-8 真实注入（需人在场） |
 | **后延（P2）** | 30min 长稳、Linux、P1-7 Flutter 编译、硬编 |
 
-完整清单与解锁条件见 [`p1-closeout-conditional.md`](p1-closeout-conditional.md)。
+完整清单与解锁条件见原 p1-closeout-conditional 文档（已随 2026-12-24 过期文档清理删除）。
 **执行体状态**：WorkBuddy 16:48 后无活动（停），Trae 21:45 后无活动（停）；恢复后的优先事项见 `broadcast.md` 最新段。
 
 ## 22. 2026-11-24 开工（07:35）
@@ -936,7 +937,7 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 
 - **范围**：用户授权「先修复以上两个问题：① 主控端不主动关闭时，被控端不能自动关闭；② 窗口显示模式可配置隐藏/不隐藏，normal 最小化可从任务栏恢复」。两智能体并行实施，lead 独立核验。均已改产品代码、未执行 git 写。
 - **修复①Android 心跳保活（android-agent）**：`apps/android/app/src/main/java/com/nycdesk/app/net/SessionClient.kt` 新增 `nycdesk-p2p-heartbeat` daemon 线程每 2s 写空帧 `[0,0,0,0]`（`Framing.appendFrame(ByteArray(0))`），抽 `writeFrame(payload)` 与输入/SRP 共用 `sendLock` 防帧交错；`connect()` 内启动（含 SRP 等待期）、`close()` 先停心跳再关 socket；新增 `SessionClientHeartbeatTest.kt` 5 用例。单测 39/39、assembleDebug APK 904015 B。真机 host GDI `--frames 0` 零输入空闲：idle2-13s.png 收帧 180·无「回环读取中断」、idle2-16s.png 收帧 490；host2.log 空闲期无 session.done（唯一带时间戳 09:35:30.802Z 为主动 force-stop 时刻，另一行是同事件摘要打印），video_tx frames=1421，会话存活约 96s 且仅由主动断开触发（修复前约 9s 自动断）。lead 独立复跑单测 BUILD SUCCESSFUL 确认。首轮曾遇空闲 31s Connection reset，系测试进程管理（signaling 串入同一后台任务被清理杀 host，host.log 无 session.done）非心跳失效，改独立后台任务后干净通过，README 如实记录。证据 `reports/evidence/g4a/heartbeat-fix/`。
-- **修复②桌面窗口显示模式（win-agent）**：runner C++ 新增 `NYCDESK_WINDOW_MODE=hidden|normal`（大小写不敏感、默认 normal）。`main.cpp` 用 `GetEnvironmentVariableW`+`_wcsicmp` 读 env → `FlutterWindow(project, hidden)` → `Win32Window::Create(..., hidden)`；`win32_window.cpp` 用 `CreateWindowEx(ex_style= hidden?WS_EX_TOOLWINDOW:0)`、`Show()` hidden 下 no-op；`flutter_window.cpp` 首帧回调 `if(!hidden_) Show()`。仅改 runner + `docs/desktop-ffi-v1.md` §10，未改 Dart/native/ffi。flutter analyze 0 / test 25/25 / build windows 成功。实测（[window-mode](../reports/evidence/g4a/window-mode/README.md)）：normal `visible=true`、`ex_style=0x100`（无 toolwindow 位）、`style=0x14cf0000`，SW_MINIMIZE→IsIconic=true、SW_RESTORE→false 且矩形复原；hidden `ex_style=0x180`（toolwindow 位=true）、visible=false、进程常驻收帧 453·decode_errors=0·无自我退出。任务栏按钮系 Win11 XAML 合成、工具读不到文字，故以「标准 WS_OVERLAPPEDWINDOW + 无 WS_EX_TOOLWINDOW + IsIconic 恢复成功」的 Win32 语义为证，未伪造视觉断言。
+- **修复②桌面窗口显示模式（win-agent）**：runner C++ 新增 `NYCDESK_WINDOW_MODE=hidden|normal`（大小写不敏感、默认 normal）。`main.cpp` 用 `GetEnvironmentVariableW`+`_wcsicmp` 读 env → `FlutterWindow(project, hidden)` → `Win32Window::Create(..., hidden)`；`win32_window.cpp` 用 `CreateWindowEx(ex_style= hidden?WS_EX_TOOLWINDOW:0)`、`Show()` hidden 下 no-op；`flutter_window.cpp` 首帧回调 `if(!hidden_) Show()`。仅改 runner + `docs/desktop-ffi-v1.md` §10，未改 Dart/native/ffi。flutter analyze 0 / test 25/25 / build windows 成功。实测（window-mode 证据，已随 2026-12-24 过期文档清理删除）：normal `visible=true`、`ex_style=0x100`（无 toolwindow 位）、`style=0x14cf0000`，SW_MINIMIZE→IsIconic=true、SW_RESTORE→false 且矩形复原；hidden `ex_style=0x180`（toolwindow 位=true）、visible=false、进程常驻收帧 453·decode_errors=0·无自我退出。任务栏按钮系 Win11 XAML 合成、工具读不到文字，故以「标准 WS_OVERLAPPEDWINDOW + 无 WS_EX_TOOLWINDOW + IsIconic 恢复成功」的 Win32 语义为证，未伪造视觉断言。
 - **lead 独立核验**：逐条读两处代码改动行、host2.log 时间戳（排除 9s 自动断）、单测复跑、window-mode 两份 JSON 原始样式位与 hidden 收帧日志；确认无测试进程残留。
 - **环境说明（如实）**：win-agent 首次 build 报 LNK1168 因 lead 17:24 受控实验遗留 PID 18272/9076 持有 exe，终止后重编成功；本轮 ffmpeg gdigrab -i desktop 多次返回纯黑（YAVG 16.008，早前 136+），判为当前会话屏幕捕获面异常而非 app 问题，改用 PrintWindow(hwnd,hdc,2) 抓窗口成功（标题栏 + 系统按钮可见，YAVG 24.96）。
 - **不记绿/未闭环**：生产 PKI pin 下发；真机五段 e2e 完整链与其余 4 方向 DEFERRED；桌面 app 输入板 UI 缺失（输入段仅 CLI 后端验证）；W5+G4A 批次提交/推送仍需用户批准。全程未执行任何 git 写操作。

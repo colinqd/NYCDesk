@@ -2,12 +2,11 @@
 
 > 状态：**Android 端主控已实现**（2026-12-07，NYCD-163）。真机项标 `DEFERRED`，按 §7 由用户点。
 > 关联：`net/ConnectScreen.kt`（能力表）、`net/DirectAddress.kt`、`net/DirectPin.kt`、
-> `net/DirectPinStore.kt`、`net/DirectProbe.kt`、`net/DirectLink.kt`、`docs/lan-direct.md`、
-> `docs/ui-ia.md` §6。
+> `net/DirectPinStore.kt`、`net/DirectProbe.kt`、`net/DirectLink.kt`。
 
-## 1. 与 `lan-direct.md` 的区别
+## 1. 与「局域网直连」的区别
 
-`docs/lan-direct.md` 讲的「局域网直连」是**信令会话里选到了直连候选**：手机先连信令服务器，
+「局域网直连」是**信令会话里选到了直连候选**：手机先连信令服务器，
 用配对码 lookup 出被控端地址，然后媒体与键鼠直接拨那个地址。
 
 本文讲的是**整条链路都不经过信令服务器**：手机端用户自己填「被控端地址:端口 + 配对码」，
@@ -55,8 +54,7 @@
 为什么与信令侧（提示 + 一键继续）不同：信令服务器在远端，续期换证书很常见，一次点击继续是
 合理的；直连的那台机器就在用户手边 —— 换了证书要么是他自己重装（那就该重新配对），
 要么是有人在中间。让一次点击把「谁在这条链上」这个问题抹掉，等于把 TOFU 变成一次说服自己。
-`docs/ui-ia.md` §6 原来的口径是「与信令侧同口径（提示 + 显式继续）」，本轮按 Captain 的决定改成硬拒绝，
-原文保留在该节。
+原来的口径是「与信令侧同口径（提示 + 显式继续）」，本轮按 Captain 的决定改成硬拒绝。
 
 ## 4. 失败：五类各一句人话
 
@@ -100,7 +98,7 @@
 - `DirectLinkRealTlsTest`：`127.0.0.1` 上起真 TLS 服务（自签夹具 `selfsigned.pem`），
   探测出的指纹与 `openssl … -pubkey | dgst -sha256` 独立算出的一致；首连确认 → 落盘 → 二次直达
   （真 `SessionClient` 连上后 `verifiedPin` 等于该指纹）；把这个地址的记录换成另一个指纹 → 拒绝且不建会话。
-- 造红记录见 `reports/NYCD-163.md`（每条都真的红过一次）。
+- 每条都真的红过一次。
 
 ## 7. 真机三步验法（`DEFERRED`，我不碰手机）
 

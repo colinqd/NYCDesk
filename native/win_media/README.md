@@ -1,7 +1,6 @@
 # Windows 平台媒体层（WGC / DXGI / GDI 捕获 + SendInput 注入）
 
-**状态：已实现，MSVC 构建通过（`/W4 /WX` 零告警）；真机三路径验收见
-`reports/stage-c-gcad0-local.md`。**
+**状态：已实现，MSVC 构建通过（`/W4 /WX` 零告警）；真机三路径验收记录已随 2026-12-24 过期文档清理删除。**
 
 > 本文件此前是 "BLOCKED — 本机不可构建"（当时只有 MinGW、没有 MSVC/Windows SDK）。
 > 现在本机已有 MSVC 14.44 + Windows SDK 10.0.26100，本目录已真实编译并跑通，故重写。

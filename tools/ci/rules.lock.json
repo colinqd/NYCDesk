@@ -71,7 +71,7 @@
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
-          "digest": "f90abb021e396429",
+          "digest": "040eace467422788",
           "value": [
             {
               "count": 3,
@@ -102,11 +102,6 @@
               "count": 1,
               "path": "native/common/src/session/host_session_acquire.cpp",
               "why": "宿主启动闸门读取开关并打缺码 refused 的现场（NYCD-372 从 host_runner.cpp 拆出）"
-            },
-            {
-              "count": 3,
-              "path": "docs/controlled-mode.md",
-              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪；§9.1 的对照表还要写清产品路径为什么刻意不传它"
             },
             {
               "count": 3,
@@ -224,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "NYCD-372 拆 native 巨型文件：authgate 白名单/证据随 host_session_acquire.cpp 拆分迁移；dup 基线随代码变更刷新（29025/2001171，cap 30018，headroom +993）"
+          "why": "NYCD-386 清理过期文档：docs/controlled-mode.md 已删除，移除其 authgate 白名单条目（声明点随文件消失，条目过期）"
         },
         "authgate.evidence": {
           "digest": "f3a395fe604ad923",

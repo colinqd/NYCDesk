@@ -6,9 +6,8 @@ systemd 服务形态装上去（非 root 专用用户、只读根文件系统、
 
 配套文档：
 
-- 证书体系（自签 / Let's Encrypt / step-ca）：`docs/signaling-pki.md`
-- 端点配置字段与三端校验：`docs/endpoint-config.md`
-- 轮换与应急（生产 PKI 版）：`docs/cert-rotation.md`
+- 证书体系（自签 / Let's Encrypt / step-ca）与轮换应急：见下文与 `tools/pki/`（原证书体系与轮换文档已随 2026-12-24 过期文档清理删除）
+- 端点配置字段与三端校验：见 `pki/manifest.json` 与客户端校验代码（原端点配置文档已随 2026-12-24 过期文档清理删除）
 
 ## 0. 角色与本机准备
 
@@ -43,14 +42,14 @@ bash dist/signaling-deploy/predeploy-check.sh --port "$PORT" --host "$HOST"
 
 `--publish-repo` 把客户端要内置的两份公开物同步进仓库：`pki/manifest.json`（签名端点配置）与
 `pki/manifest-pub.pem`（验签公钥）。**签名私钥永远不进仓库**：当前权威位置是
-`D:\CapyData\keys\pin-manifest\`（本机开发机的离线目录，见 `pki/README.md`），
+`D:\CapyData\keys\pin-manifest\`（本机开发机的离线目录），
 脚本的 `SECRETS_DIR` 环境变量可指到那里：`SECRETS_DIR=/d/CapyData/keys/pin-manifest`。
 `predeploy-check.sh` 会断言「仓库 pki/manifest.json = 部署包 pki/manifest.json」，
 两边分叉就报红——分叉的表现是客户端全员 `TLS_PIN_MISMATCH`。
 重签后别忘了同步两份 asset（`apps/android/app/src/main/assets/endpoint.manifest.json`、
 `apps/desktop_ui/assets/manifest/endpoint.manifest.json`）。
 
-> manifest 与 pin 的关系、轮换规则、私钥现状（过渡期在本机，目标是离线介质）见 `pki/README.md`。
+> manifest 与 pin 的关系、轮换规则、私钥现状（过渡期在本机，目标是离线介质）见 `pki/manifest.json` 与 `tools/pki/`。
 
 > ⚠ 证书里的 SAN 必须包含客户端实际用来连接的地址。用 IP 直连就必须 `--hosts <IP>,127.0.0.1,localhost`；
 > 之后换域名 = 重新签发 = **pin 变化** = 所有客户端更新 `endpoint.json`。
@@ -160,7 +159,7 @@ ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo ss -ltnp | grep -E ":(8443|8444)\b"'
 
 > 若 8443 前面还有一层 `muxd`（中继与信令共用 8443 的部署形态），那么信令应改成只监听
 > 回环、由 `muxd` 转发，预期里会多一个中继进程（`127.0.0.1:9444`）。分流规则与信任边界
-> 见 `docs/relay.md`。
+> 见 `server/relay/README.md` 与 `server/ingress/`。
 
 ### ⑩ 日志（journald，不落文件）
 
@@ -336,7 +335,7 @@ systemd 的语义是「最后一次赋值生效」：空值那一行把模板里
 ## 5. 续期（同 CA 换叶子，pin 不变）
 
 1. 在签发机上用同一张 CA 签新叶子（step-ca / `tools/pki/issue-leaf.sh`），或对 devcert 方案重签
-   （注意：devcert 没有 CA 私钥，重签 = 换 CA = 换 pin，见 `docs/signaling-pki.md` §2）。
+   （注意：devcert 没有 CA 私钥，重签 = 换 CA = 换 pin）。
 2. 把新的 `server.pem`（叶子+CA）、`server.key` 放进部署包 `tls/`，`server.pin` 若 CA 未变应保持不变。
 3. 重跑安装脚本 → 只有证书变了才重启。
 4. 验证：`healthcheck.sh` 必须 `PASS`，且 `启动日志 pin 与 server.pin 一致`。
@@ -516,7 +515,7 @@ pair_code_source=preset expires=never
 | **连接串** `<配对码>@host:port` | 每次要连的客户端 | 一个输入框粘贴：`@` 前是配对码（被控端设的），后面是服务器 |
 
 **今天的客户端（main 分支）**是两个/四个独立输入框，扫码与「一框粘贴连接串」属于
-`DOC/plan/trust-bootstrap-2026-12-03.md` §2 的 P0，落地前请按下面这样发：
+P0 落地前请按下面这样发：
 
 - **Android**：设置页依次填「信令服务器地址」「信令端口」「配对码」（`apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:974-977`）；
   「TLS pin」一栏今天仍是必填，值就是脚本打印的**签发 CA pin**（见 13.3）。
@@ -527,7 +526,7 @@ P0 落地后这两处都会收敛成一个输入框：粘连接串或扫码，�
 
 ### 13.3 自建不需要 pin（TOFU）：它今天意味着什么
 
-**结论**：会话的认证边界是 **SRP-6a + 配对码**，不是证书 pin（`DOC/plan/trust-bootstrap-2026-12-03.md` §1：
+**结论**：会话的认证边界是 **SRP-6a + 配对码**，不是证书 pin（原 trust-bootstrap 计划 §1：
 `native/common/src/session/host_runner.cpp:146` 的 `auth_srp = !require_code.empty()`）。所以：
 
 - **服务器身份（TLS）走 TOFU**：客户端第一次连上记下服务器的身份指纹，之后变了只提示、不阻断。

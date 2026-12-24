@@ -243,7 +243,7 @@ CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份
 `Ok` / `ServiceUnavailable` / `ServiceBusy` / `ServiceTooOld` / `Local`。四种失败原因
 对应四个不同的用户动作（装/启动服务、等一下、重装、看被控端日志），所以它们是枚举而不是
 一句字符串。主控端遇到未知 reason/state 一律当无关帧——猜成 `Sharing` 会在真黑屏时显示
-「可以输入」。语义细节见 [`docs/session-control.md`](../docs/session-control.md) §2.3。
+「可以输入」。语义细节见 `protocol/schema/protocol.toml` 的 `session.lock_*`/`session.unlock*` 定义与 `native/common/src/session/` 实现。
 
 ## 6. 改协议的流程（唯一合法路径）
 

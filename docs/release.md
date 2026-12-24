@@ -274,7 +274,7 @@ packaging/evidence/portable-lifecycle/portable-lifecycle.json，属运行产物�
 - Linux 不属于本轮 Windows + Android 真机验收范围，暂不运行 Linux 打包车道。
 - **公开 Release 暂停**：本轮 Windows 为未签名 portable、Android 为 debug 签名 APK；不得作为正式发布附件。取得生产签名配置并完成发布验收前，不启用自动 GitHub Release。
 
-Windows ZIP 内的 `Start-NYCDesk-TestServer.ps1` 会在用户本机生成开发 CA 与 TLS 1.3 信令服务，供 Android 与 Windows 在同一可信 LAN 完成配对和连接。详细步骤见 `DOC/plan/NYCDesk-实机验收清单-2026-12-15.md`。
+Windows ZIP 内的 `Start-NYCDesk-TestServer.ps1` 会在用户本机生成开发 CA 与 TLS 1.3 信令服务，供 Android 与 Windows 在同一可信 LAN 完成配对和连接。
 
 > 本 workflow 尚待本次 PR 合并后首次远端实跑；Actions artifacts 未实际生成前，不宣布安装包交付完成。
 
