@@ -48,7 +48,7 @@ _RE_DECIMAL = re.compile(r"(?<![\w./])(\d+\.\d+)\b")
 _RE_UNIT = re.compile(r"\b(\d+(?:\.\d+)?)\s*(ms|MB/s|MiB|fps|dB|%|颗|条|项|行|方块|字节|ms\b|s\b)")
 _RE_THROUGH = re.compile(r"(\d{1,4})\s*通过")
 _RE_SKIP = re.compile(r"(\d{1,4})\s*跳过")
-_RE_IPV4 = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}")
+_RE_IPV4 = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
 _RE_HEADROOM = re.compile(r"余量\s*(\d{1,6})")
 _RE_CAP = re.compile(r"\bcap\s*(\d{4,6})\b")
 
