@@ -3,7 +3,7 @@
 // 为什么是 MF 解码 + WASAPI 输出：
 //   * 本轮明确不许引第三方依赖（ffmpeg 不在允许清单里）；Windows 自带的 AAC Decoder MFT
 //     是唯一不用新增依赖就能解 AAC-LC 的来源，而且与编码侧（audio_encoder_mf.cpp）同一套
-//     类型口径（48 kHz / 16 bit / 单声道 / raw AAC + ASC）；
+//     类型口径（48 kHz / 16 bit / 单声道或立体声 / raw AAC + ASC）；
 //   * 输出走 WASAPI **共享**模式：主控端往往正在开会/听歌，独占模式会把用户自己的程序踢掉。
 //
 // 为什么解码在这里做、抖动缓冲在 common：解码是 OS 能力（MFT），排程是产品口径（水位、
@@ -30,11 +30,11 @@
 
 #include <atomic>
 #include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
 
+#include "nycdesk/media/audio_encoder.hpp"
 #include "nycdesk/media/audio_jitter.hpp"
 #include "nycdesk/media/audio_player.hpp"
 
@@ -112,9 +112,11 @@ Status MakeAacInputType(std::uint32_t rate, std::uint16_t channels,
   if (SUCCEEDED(hr)) {
     hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
   }
-  // ASC（AudioSpecificConfig，Android 的 csd-0）：MF 靠它推导 profile / 采样率 / 声道。
+  // MF_MT_USER_DATA 对 MFAudioFormat_AAC 是「HEAACWAVEINFO 去掉 WAVEFORMATEX 的 12 字节 + ASC」；
+  // 只塞 ASC 时 SetInputType 直接拒（实测 "AAC decoder rejected the input format"）。
   if (SUCCEEDED(hr) && !asc.empty()) {
-    hr = type->SetBlob(MF_MT_USER_DATA, asc.data(), static_cast<UINT32>(asc.size()));
+    const std::vector<std::uint8_t> blob = media::BuildAacLcUserData(asc);
+    hr = type->SetBlob(MF_MT_USER_DATA, blob.data(), static_cast<UINT32>(blob.size()));
   }
   if (FAILED(hr)) {
     return FromHr(hr);
@@ -192,8 +194,10 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     }
     return outcome;
   };
-  if (config.channels != 1 || config.sample_rate == 0) {
-    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono)");
+  // 被控端按 kAudioChannels 发（2026-12-15 起是 2 声道立体声，之前是 1）；两种都要能播，
+  // 否则用户点「打开声音」只会看到「不变量被破坏」——解码器与 WASAPI 本来就按声道数走。
+  if ((config.channels != 1 && config.channels != 2) || config.sample_rate == 0) {
+    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono or stereo)");
   }
   if (config.asc.empty()) {
     return fail(AudioPlaybackOutcome::Failed, "missing AudioSpecificConfig");
@@ -216,7 +220,9 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     ReleaseMfOnce();
     return render;
   }
-  jitter_.Reset();
+  // 以解码器实际输出的采样率/声道数配置抖动缓冲：水位按帧数算毫秒，声道数错了会把
+  // 立体声的 50 ms 当成 100 ms（提前开播、上限也提前丢帧）。
+  jitter_.Configure(out_rate_, static_cast<std::uint8_t>(out_channels_));
   running_.store(true);
   render_thread_ = std::thread([this]() { RenderLoop(); });
   std::printf("audio_playout platform=windows ok=1 rate=%u channels=%u\n",
@@ -325,7 +331,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
     return fail(AudioPlaybackOutcome::Failed, "audio client activation failed");
   }
   WAVEFORMATEX format = mf_detail::MakePcmWaveFormat(channels, rate);  // AUTOCONVERTPCM + SRC_DEFAULT_QUALITY：设备混音格式（常见 48k 立体声浮点）与本端
-  // 48k/16bit/单声道 不同也没关系，转换交给音频引擎（与采集侧同一条判断）。
+  // 48k/16bit/单声道或立体声 不同也没关系，转换交给音频引擎（与采集侧同一条判断）。
   const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                       AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, kRenderBufferDuration, 0, &format,
@@ -338,7 +344,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   }
   if (FAILED(hr)) {
     NoteHr("audio_player", "Initialize", hr, nullptr);
-    return fail(AudioPlaybackOutcome::Failed, "playback device rejected 48 kHz mono PCM");
+    return fail(AudioPlaybackOutcome::Failed, "playback device rejected the PCM format");
   }
   ComPtr<IAudioRenderClient> render;
   hr = client->GetService(__uuidof(IAudioRenderClient),
@@ -454,8 +460,9 @@ bool WasapiAacPlayer::DrainOutput(std::uint64_t seq, std::uint16_t duration_ms) 
         BYTE* bytes = nullptr;
         DWORD length = 0;
         if (SUCCEEDED(out_buffer->Lock(&bytes, nullptr, &length)) && bytes != nullptr) {
-          const std::size_t samples =
-              out_channels_ > 0 ? length / (2u * out_channels_) : 0;
+          // 抖动缓冲按 int16 样本计数（交错）：立体声一帧是 frames×2 个样本，
+          // 以前按 frames 传只塞进去一半（左声道的前半段），右声道与后半段全丢。
+          const std::size_t samples = length / 2u;
           if (samples > 0) {
             jitter_.Push(seq, reinterpret_cast<const std::int16_t*>(bytes), samples,
                          duration_ms);

@@ -18,6 +18,7 @@ namespace {
 
 using nycdesk::media::AacPcmFramer;
 using nycdesk::media::AudioPcmRing;
+using nycdesk::media::BuildAacLcUserData;
 using nycdesk::media::kAacFrameSamples;
 using nycdesk::media::ParseAacLcAsc;
 
@@ -122,6 +123,16 @@ TEST(audio_codec_asc_takes_last_two_bytes_and_rejects_non_lc) {
   const std::vector<std::uint8_t> too_short = {0x11};
   CHECK(!ParseAacLcAsc(too_short.data(), too_short.size(), &asc));
   CHECK(!ParseAacLcAsc(nullptr, 0, &asc));
+}
+
+TEST(audio_codec_build_user_data_round_trips_with_parse) {
+  const std::vector<std::uint8_t> asc = {0x11, 0x90};  // AAC-LC / 48 kHz / 立体声
+  const std::vector<std::uint8_t> blob = BuildAacLcUserData(asc);
+  CHECK(blob.size() == 14);
+  CHECK(blob[0] == 0 && blob[1] == 0 && blob[2] == 0x29 && blob[3] == 0);
+  std::vector<std::uint8_t> parsed;
+  CHECK(ParseAacLcAsc(blob.data(), blob.size(), &parsed));
+  CHECK(parsed == asc);
 }
 
 }  // namespace

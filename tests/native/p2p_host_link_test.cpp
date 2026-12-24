@@ -251,46 +251,23 @@ TEST(p2p_host_link_udp_session_end_to_end) {
 TEST(p2p_host_link_client_uses_same_fields) {
   // 真的回环 socket 对：打洞回调交出的就是这条流（这一步测"回调给出的事实如何进日志"，
   // 打洞本身由上面那条真 UDP 用例覆盖）。TLS 关掉：MinGW 侧没有 TLS 实现。
-  nycdesk::transport::Listener* listener = nullptr;
-  CHECK(nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &listener)));
-  if (listener == nullptr) {
-    return;
-  }
-  nycdesk::transport::Endpoint endpoint{};
-  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
-  endpoint.port = listener->bound_port();
   nycdesk::transport::Socket* dialed = nullptr;
-  CHECK(nycdesk::IsOk(nycdesk::transport::Dial(endpoint, 1000, &dialed)));
   nycdesk::transport::Socket* peer = nullptr;
-  CHECK(nycdesk::IsOk(listener->Accept(&peer, 1000)) && peer != nullptr);
-  listener->Close();
-  delete listener;
-  if (dialed == nullptr || peer == nullptr) {
-    delete dialed;
-    delete peer;
+  const bool paired = nycdesk::test::LoopbackSocketPair(&dialed, &peer);
+  CHECK(paired);
+  if (!paired) {
     return;
   }
 
-  nycdesk::session::ClientConfig client;
-  std::snprintf(client.endpoint.host, sizeof(client.endpoint.host), "%s", "127.0.0.1");
-  client.endpoint.port = 1;  // 打洞成功时不会用到（走的就是回环那条流）
-  client.tls.enabled = false;
+  LinkFacts facts;
+  facts.local = "127.0.0.1:40000";
+  facts.remote = "127.0.0.1:40001";
+  facts.rtt_ms = 7;
+  nycdesk::session::ClientConfig client = nycdesk::test::MakeLoopbackClientConfig(&dialed, facts);
   // count=0：本条只读**建路时打印的那一行**。以前是 count=1 + 300ms 超时，于是一次
   // "打开通道"如果比 300ms 慢（2 核 runner 上会），用例读到的是空串而不是它要验的行 ——
   // 判据变成了"通道打开得够快"。count=0 让 RunClient 打完这一行就直接走收尾，零墙钟。
   client.count = 0;
-  client.udp_punch = [&dialed](const std::atomic<bool>*,
-                               std::unique_ptr<nycdesk::transport::Socket>* out, std::string*,
-                               LinkFacts* facts) -> Status {
-    *out = std::unique_ptr<nycdesk::transport::Socket>(dialed);
-    dialed = nullptr;
-    if (facts != nullptr) {
-      facts->local = "127.0.0.1:40000";
-      facts->remote = "127.0.0.1:40001";
-      facts->rtt_ms = 7;
-    }
-    return Status::Ok;
-  };
 
   nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath("p2p-client"));
   const Status ran = nycdesk::session::RunClient(client);

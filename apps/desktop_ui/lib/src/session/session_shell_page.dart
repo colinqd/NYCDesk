@@ -1159,6 +1159,11 @@ class _SessionShellPageState extends State<SessionShellPage>
             onSelectDisplay: widget.onSelectDisplay,
             onText: _sendText,
             textEnabled: textEnabled,
+            // 不可用的三种成因分开说：没有通道 / 还没接管键盘 / 没开本机输入法。
+            // 一律写「文本通道不可用」会让用户以为功能坏了（2026-12-25 实测）。
+            textDisabledHint: widget.onText == null
+                ? '文本通道不可用'
+                : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
             localImeEnabled: _localImeEnabled,
             onLocalImeChanged: _localImeAvailable
                 ? (bool value) => unawaited(_applyLocalIme(value))

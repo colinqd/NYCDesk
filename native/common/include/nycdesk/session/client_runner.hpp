@@ -325,6 +325,16 @@ class CameraControl {
   bool pending_{false};
 };
 
+// 停流请求的 camera_id 是判别键（schema 里 required 且非空）：空串会被对端解码器直接拒掉，
+// 停流请求静默丢失、被控端摄像头一直开着（2026-12-25 实测：关窗后宿主 camera_live 照旧）。
+// 优先用对端 camera_state 回报的实际 id；还没收到回报时退回起流请求里带的 id。
+inline protocol::CameraStop MakeCameraStop(const protocol::CameraState& last_state,
+                                           const std::string& requested_id) {
+  protocol::CameraStop stop{};
+  stop.camera_id = !last_state.camera_id.empty() ? last_state.camera_id : requested_id;
+  return stop;
+}
+
 // 可视区切换的主动驱动（schema_rev 22 的验收入口）。
 //
 // 为什么放在 client runner 而不是另写一个「测量程序」：首帧延迟、单次切换的 IDR 颗数、
@@ -590,6 +600,12 @@ struct ClientConfig {
   // 剪贴板桥（schema_rev 34，NYCD-328 阶段二）。非空：Attach 后每拍推本端变化并执行
   // UI 排队的动作。空 = 整条分支空跑，CLI 与老客户端的行为逐字节不变。
   std::shared_ptr<ClipboardBridge> clipboard;
+
+  // 会话中止信号（可空）。置位后 RunVideoClient 在主循环下一拍退出并走正常收尾
+  // （发 Bye、关通道），RunClient 返回 Ok —— 常驻会话的 receive_sec 不限时，没有这个
+  // 检查点，用户点「断开」后 worker 永远不返回，下一次连接恒报 ALREADY_RUNNING。
+  // 只在主循环里查：拨号/握手阶段仍受各自的 timeout 约束（见 nycdesk_disconnect）。
+  const std::atomic<bool>* cancel{nullptr};
 };
 
 // ---------------------------------------------------------------------------
