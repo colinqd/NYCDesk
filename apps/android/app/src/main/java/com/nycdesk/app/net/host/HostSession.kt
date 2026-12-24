@@ -295,18 +295,7 @@ class HostSession(
             }
         } finally {
             if (claimed) {
-                sessionOpen = false
-                runCatching { frames.stop() }
-                runCatching { input.releaseAll() }
-                queue?.close()
-                runCatching { clientSocket?.close() }
-                clientSocket = null
-                activeQueue = null
-                if (writer != null && writer !== Thread.currentThread()) writer.join(WRITER_JOIN_MS)
-                totalDropped.addAndGet(queue?.dropped ?: 0)
-                runCatching { frames.stop() }
-                input.releaseAll()
-                sessionSlot.set(false)
+                cleanupSession(queue, writer)
             } else {
                 runCatching { client.close() }
             }
@@ -315,6 +304,30 @@ class HostSession(
                 if (connected) "host.session.closed reason=$reason" else "host.session.rejected reason=$reason",
             )
             if (connected) listener.onClientClosed(reason) else listener.onClientRejected(reason)
+        }
+    }
+
+    /**
+     * 已占会话槽的那条会话收尾：停采集/释放注入/关 socket/放会话槽。
+     *
+     * 会话槽释放放在 finally：收尾里任何一步抛异常都不能把它留在占用态 —— 那会让之后
+     * 所有主控端永远收到 SESSION_BUSY，只能重启被控端。
+     */
+    private fun cleanupSession(queue: HostFrameQueue?, writer: Thread?) {
+        try {
+            sessionOpen = false
+            runCatching { frames.stop() }
+            runCatching { input.releaseAll() }
+            queue?.close()
+            runCatching { clientSocket?.close() }
+            clientSocket = null
+            activeQueue = null
+            if (writer != null && writer !== Thread.currentThread()) writer.join(WRITER_JOIN_MS)
+            totalDropped.addAndGet(queue?.dropped ?: 0)
+            runCatching { frames.stop() }
+            input.releaseAll()
+        } finally {
+            sessionSlot.set(false)
         }
     }
 

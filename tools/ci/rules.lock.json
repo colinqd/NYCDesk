@@ -47,8 +47,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a4880235fd8b336a",
-          "value": "364d3ffe3675dfe835969730152af1261d7640ffbe352298d58c9b9a73eb9653",
+          "digest": "0889c81ab087e6c3",
+          "value": "aac379daf436b9f6463cbccca41747da5b333535a3a3bb4ead9b975672669fb4",
           "why": "NYCD-384 修 NYCD-353 剩余 P2/P3（F-09/F-12/F-13）：刷新 dup 基线（不抬 cap）"
         },
         "note": {
@@ -57,8 +57,8 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "1d9c7e3a59da9c15",
-          "value": 2002834,
+          "digest": "5e85b2049206f466",
+          "value": 2002836,
           "why": "NYCD-384 修 NYCD-353 剩余 P2/P3（F-09/F-12/F-13）：刷新 dup 基线（不抬 cap）"
         },
         "yellow_headroom": {
