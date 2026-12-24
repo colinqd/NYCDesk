@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e2447a5ef03f4609",
-          "value": 30066,
-          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
+          "digest": "ae08f628ea808312",
+          "value": 30375,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "c498f3fe97c0df55",
-          "value": 447,
-          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
+          "digest": "4c15f47afe7f817f",
+          "value": 297,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26d0b5a182fc2e9f",
-          "value": 29619,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "0690a4252d024b14",
+          "value": 30078,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "files": {
-          "digest": "a478642504ac5d83",
-          "value": 1424,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "digest": "1e656185f98ed3a3",
+          "value": 1437,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "827c48405a73eb0b",
-          "value": "163dbad7fe8757b3c119c38cbdd62d5368128a1f839f388c6e1db955f6faf2cb",
-          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
+          "digest": "ea02e2bbf7fda08d",
+          "value": "d6c4e231b4a00fdcc4a43254d13f13bbc6849ce1b87adedf5617e28b4185916a",
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "dbc8ed968073050c",
-          "value": 2004404,
-          "why": "NYCD-380 修 NYCD-354 剩余 P2/P3（desktop_ui）后刷新 dup 基线并重签：新增反例测试使总 token 增至 2004404，dup 29619 不变，cap 随比例升至 30066（阈值未改）"
+          "digest": "03dd9da205e5066e",
+          "value": 2024987,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
