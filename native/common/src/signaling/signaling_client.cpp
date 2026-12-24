@@ -191,6 +191,15 @@ void Client::Dispatch(std::string_view line) {
 
   std::lock_guard<std::mutex> guard(mu_);
   if (received_id == protocol::MsgID::SignalingError) {
+    // 迟到的错误回复同样按 seq 丢弃（NYCD-350 F-14）：RoundTrip 的请求带非零 seq，
+    // 服务端回显；对不上当前等待的请求就丢掉，不能命中新请求或中继等待。
+    // seq == 0 是推送/中继申请（不带 seq）或老服务端，保持原行为。
+    if (reply_seq != 0 && (!reply_pending_ || reply_seq != reply_seq_)) {
+      std::fprintf(stderr, "signaling: 丢弃迟到错误回复 seq=%llu（期望 seq=%llu）\n",
+                   static_cast<unsigned long long>(reply_seq),
+                   static_cast<unsigned long long>(reply_seq_));
+      return;
+    }
     (void)protocol::DecodeSignalingError(body_text, &last_error_);
     std::fprintf(stderr, "signaling: server error code=%s message=%s\n", last_error_.code.c_str(),
                  last_error_.message.c_str());
@@ -200,8 +209,8 @@ void Client::Dispatch(std::string_view line) {
     }
     // 服务端拒绝中继申请（RELAY_REQUIRED 等）回的是 SignalingError，不是 105 推送：
     // 不唤醒 RequestRelay 的话它会空等满 relay_wait_ms（默认 6 秒）才回落直连
-    // （NYCD-350 F-02）。
-    if (relay_pending_) {
+    // （NYCD-350 F-02）。中继申请不带 seq（回显 0），带非零 seq 的错误属于某次 RPC。
+    if (relay_pending_ && reply_seq == 0) {
       relay_error_ = true;
     }
     cv_.notify_all();
@@ -467,7 +476,15 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
     }
     const std::string body_text = json::Write(*body_value);
     const auto received_id = static_cast<protocol::MsgID>(id_number);
+    std::uint64_t reply_seq = 0;
+    if (const json::Value* seq_value = envelope_value.Find("seq"); seq_value != nullptr) {
+      (void)seq_value->AsU64(&reply_seq);
+    }
+    const bool stale_seq = reply_seq != 0 && reply_seq != request_seq;
     if (received_id == protocol::MsgID::SignalingError) {
+      if (stale_seq) {
+        continue;  // 前一次超时请求的迟到错误回复：跳过，继续读本次的回复
+      }
       (void)protocol::DecodeSignalingError(body_text, &last_error_);
       std::fprintf(stderr, "signaling: server error code=%s message=%s\n", last_error_.code.c_str(),
                    last_error_.message.c_str());
@@ -479,11 +496,7 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
                    static_cast<unsigned long long>(id_number));
       return Status::Internal;
     }
-    std::uint64_t reply_seq = 0;
-    if (const json::Value* seq_value = envelope_value.Find("seq"); seq_value != nullptr) {
-      (void)seq_value->AsU64(&reply_seq);
-    }
-    if (reply_seq != 0 && reply_seq != request_seq) {
+    if (stale_seq) {
       continue;  // 前一次超时请求的迟到回复：跳过，继续读本次的回复
     }
     return DecodeReply(body_text, reply_body);

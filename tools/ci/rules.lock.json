@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7697e759e3b34195",
-          "value": 30097,
-          "why": "NYCD-378 修复 NYCD-350 剩余 P2/P3：新增回归用例并把并发夹具抽到 tests/support/pin_race_fixture.hpp、wait 三态抽成 WaitToStatus；实测 dup 29640/2006478，headroom 457（不抬 cap）"
+          "digest": "d0db72c3f3d4312f",
+          "value": 30102,
+          "why": "NYCD-378 人审补 F-14 错误回复 seq 校验（signaling_client.cpp + 用例），刷新 dup 基线 29640/2006808 headroom 462（不抬 cap）"
         },
         "abs_headroom": {
-          "digest": "353767b239099863",
-          "value": 457,
-          "why": "NYCD-378 修复 NYCD-350 剩余 P2/P3：新增回归用例并把并发夹具抽到 tests/support/pin_race_fixture.hpp、wait 三态抽成 WaitToStatus；实测 dup 29640/2006478，headroom 457（不抬 cap）"
+          "digest": "da4d43f295ce9263",
+          "value": 462,
+          "why": "NYCD-378 人审补 F-14 错误回复 seq 校验（signaling_client.cpp + 用例），刷新 dup 基线 29640/2006808 headroom 462（不抬 cap）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8fd81e4b173d1f7b",
-          "value": "0c01eef4982c945e42c24801f42e3eaae03a813203119874cc04f9f4d1724f30",
-          "why": "NYCD-378 修复 NYCD-350 剩余 P2/P3：新增回归用例并把并发夹具抽到 tests/support/pin_race_fixture.hpp、wait 三态抽成 WaitToStatus；实测 dup 29640/2006478，headroom 457（不抬 cap）"
+          "digest": "691018b19342e5f2",
+          "value": "de7b5737a17fe94445642ac9ec1b5c0c90256e35aae59ea02d38b10e6c0b9b2a",
+          "why": "NYCD-378 人审补 F-14 错误回复 seq 校验（signaling_client.cpp + 用例），刷新 dup 基线 29640/2006808 headroom 462（不抬 cap）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d2a78fcb2ee3cc42",
-          "value": 2006478,
-          "why": "NYCD-378 修复 NYCD-350 剩余 P2/P3：新增回归用例并把并发夹具抽到 tests/support/pin_race_fixture.hpp、wait 三态抽成 WaitToStatus；实测 dup 29640/2006478，headroom 457（不抬 cap）"
+          "digest": "b23d0a2f78bb0632",
+          "value": 2006808,
+          "why": "NYCD-378 人审补 F-14 错误回复 seq 校验（signaling_client.cpp + 用例），刷新 dup 基线 29640/2006808 headroom 462（不抬 cap）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -365,4 +365,30 @@ TEST(signaling_client_pump_round_trip_drops_late_reply_with_old_seq) {
   legacy_thread.join();
   CHECK_EQ(legacy_status, Status::Ok);
   CHECK_EQ(legacy_reply.session_id, std::string("legacy"));
+
+  // 迟到的错误回复同样按 seq 丢弃：前一次超时请求的 SignalingError 不能命中新请求。
+  SignalingPunchReply timed_out_reply{};
+  CHECK_EQ(fixture.client.SubmitPunch(request, &timed_out_reply, 60), Status::Timeout);
+  const std::string timed_out_line = ReadLineFromPeer(fixture.peer);
+  CHECK(timed_out_line.find("\"seq\":4") != std::string::npos);
+
+  SignalingPunchReply after_error_reply{};
+  Status after_error_status = Status::Internal;
+  std::thread after_error_thread(
+      [&]() { after_error_status = fixture.client.SubmitPunch(request, &after_error_reply, 2000); });
+  const std::string after_error_line = ReadLineFromPeer(fixture.peer);
+  CHECK(after_error_line.find("\"seq\":5") != std::string::npos);
+  SignalingError late_error{};
+  late_error.code = "RATE_LIMITED";
+  late_error.message = "late error from timed out request";
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingError, 4,
+                                               nycdesk::protocol::EncodeSignalingError(late_error))));
+  SignalingPunchReply after_error{};
+  after_error.session_id = "after-error";
+  after_error.matched = true;
+  CHECK(SendLine(fixture.peer, EnvelopeWithSeq(MsgID::SignalingPunchReply, 5,
+                                               nycdesk::protocol::EncodeSignalingPunchReply(after_error))));
+  after_error_thread.join();
+  CHECK_EQ(after_error_status, Status::Ok);
+  CHECK_EQ(after_error_reply.session_id, std::string("after-error"));
 }
