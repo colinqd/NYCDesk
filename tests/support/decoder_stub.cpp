@@ -19,16 +19,46 @@
 namespace nycdesk {
 namespace media {
 
-Status CreateVideoDecoder(const DecoderConfig& /*config*/, VideoDecoder** out) {
-  if (out != nullptr) {
-    *out = nullptr;
-  }
-  return Status::NotSupported;
-}
-
 namespace {
 
 std::atomic<bool> g_stub_encoder_available{false};
+std::atomic<bool> g_stub_decoder_available{false};
+
+// 只记账、不出帧：Configure/Decode/Flush 恒 Ok，TakeFrame 恒 NotFound。不凭空造帧，
+// 免得干扰用例对"收到多少帧"的断言。
+class StubDecoder final : public VideoDecoder {
+ public:
+  Status Configure(const DecoderConfig& config) override { return ValidateDecoderConfig(config); }
+  Status Decode(ByteSpan /*annexb*/, std::uint64_t /*pts_us*/) override { return Status::Ok; }
+  Status TakeFrame(DecodedFrame* out) override {
+    if (out == nullptr) {
+      return Status::InvalidArgument;
+    }
+    return Status::NotFound;
+  }
+  Status Flush() override { return Status::Ok; }
+  EncoderCaps caps() const override {
+    EncoderCaps caps{};
+    caps.h264 = true;
+    return caps;
+  }
+  void Shutdown() override {}
+};
+
+}  // namespace
+
+Status CreateVideoDecoder(const DecoderConfig& config, VideoDecoder** out) {
+  if (out != nullptr) {
+    *out = nullptr;
+  }
+  if (out == nullptr || !g_stub_decoder_available.load()) {
+    return Status::NotSupported;
+  }
+  *out = new StubDecoder();
+  return IsOk((*out)->Configure(config)) ? Status::Ok : Status::Internal;
+}
+
+namespace {
 
 // 只记账、不出包：Encode 恒 Ok，TakePacket 恒 NotFound。这样"预热/会话能建起编码器"
 // 这一半可以被断言，同时不会凭空造出码流去干扰别的用例。
@@ -96,6 +126,10 @@ namespace test {
 void SetStubEncoderAvailable(bool available) { media::g_stub_encoder_available.store(available); }
 
 bool StubEncoderAvailable() { return media::g_stub_encoder_available.load(); }
+
+void SetStubDecoderAvailable(bool available) { media::g_stub_decoder_available.store(available); }
+
+bool StubDecoderAvailable() { return media::g_stub_decoder_available.load(); }
 
 }  // namespace test
 }  // namespace nycdesk

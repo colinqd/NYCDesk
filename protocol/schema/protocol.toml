@@ -1819,12 +1819,12 @@ state = { type = "enum:AudioStreamState", required = true, doc = "starting / str
 audio_id = { type = "string", doc = "本条状态对应的设备（缺省 = 尚未选定）" }
 error_code = { type = "string", doc = "失败错误码（AUDIO_NO_DEVICE / AUDIO_BUSY / AUDIO_DENIED）" }
 message = { type = "string", doc = "人类可读补充说明（不含任何本机路径之外的信息）" }
-# 实际参数：编码口径固定为 48 kHz 单声道 AAC-LC，**raw 帧 + AudioSpecificConfig（ASC）**。
+# 实际参数：编码口径固定为 48 kHz AAC-LC（2026-12-15 起 2 声道立体声），**raw 帧 + AudioSpecificConfig（ASC）**。
 # 为什么 ASC 随状态发而不塞进每个媒体包：它是**流的属性**不是帧的属性；客户端拿不到它就
 # 建不起 MediaCodec（Android 的 csd-0）。为什么不是 ADTS：ADTS 每帧多 7 字节头，且各家
 # 解码器对 sync/CRC 的容错不同；raw 与 MP4 里的写法一致，是 Android 最稳的一侧。
 sample_rate = { type = "u16", doc = "实际采样率（Hz，当前固定 48000）" }
-channels = { type = "u8", doc = "实际声道数（当前固定 1）" }
+channels = { type = "u8", doc = "实际声道数（1=单声道，2=立体声；当前固定 2）" }
 kbps = { type = "u32", doc = "实际目标码率（kbps）" }
 frame_ms = { type = "u16", doc = "一帧编码数据的名义时长（毫秒，48 kHz AAC 为 21）" }
 asc = { type = "bytes", doc = "AAC AudioSpecificConfig（Android csd-0）；streaming 时必有" }

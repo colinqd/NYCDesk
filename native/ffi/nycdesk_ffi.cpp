@@ -592,6 +592,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   nycdesk::session::ClientConfig config;
   nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), host);
   config.endpoint.port = port;
+  // 常驻会话的取消检查点：nycdesk_disconnect 置位后主循环下一拍退出并走 Bye/关通道
+  // 收尾，worker 线程才会结束；否则不限时的 receive_sec 让 RunClient 永不返回，
+  // 断开后重连恒报 ALREADY_RUNNING（NYCD-396）。
+  config.cancel = &state->cancel_requested;
   // 会话通道默认 TLS：只有调用方显式走老签名（无 pin）时才降级为明文，并且
   // DialSession 会打 session_tls=off + stderr 告警 —— 降级不允许静默。
   //
@@ -2007,8 +2011,8 @@ void nycdesk_disconnect(NycdeskInstance* instance) {
   if (instance == nullptr) {
     return;
   }
-  // 既有 runner 没有 cancel 参数：置取消标志让常驻 worker 在下一轮退出；一轮
-  // RunClient 内部的阻塞仍要等它自己的 timeout_ms 收敛。
+  // 置取消标志：常驻会话的 RunVideoClient 主循环下一拍退出（config.cancel 指向它），
+  // 发 Bye 并关通道后 worker 收工；拨号/握手阶段的阻塞仍要等各自的 timeout 收敛。
   instance->state->cancel_requested.store(true);
   // 被控端 listen 线程阻塞在 accept 上：只有 stop_requested 能让 RunHost 收工，
   // 否则 session_finished 永远不置位、再次 listen 恒 ALREADY_RUNNING（NYCD-351 N-02）。

@@ -3570,7 +3570,7 @@ class AudioState {
   /// `sample_rate`（`u16`）：可选。实际采样率（Hz，当前固定 48000）
   final int sampleRate;
 
-  /// `channels`（`u8`）：可选。实际声道数（当前固定 1）
+  /// `channels`（`u8`）：可选。实际声道数（1=单声道，2=立体声；当前固定 2）
   final int channels;
 
   /// `kbps`（`u32`）：可选。实际目标码率（kbps）

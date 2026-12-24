@@ -51,6 +51,7 @@ Future<void> pumpPanel(
   VoidCallback? onOpenFileManager,
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
+  String textDisabledHint = '文本通道不可用',
   bool localImeEnabled = false,
   ValueChanged<bool>? onLocalImeChanged,
   SessionSummary session = kSession,
@@ -74,6 +75,7 @@ Future<void> pumpPanel(
                 onSelectDisplay: onSelectDisplay,
                 onText: onText,
                 textEnabled: textEnabled,
+                textDisabledHint: textDisabledHint,
                 localImeEnabled: localImeEnabled,
                 onLocalImeChanged: onLocalImeChanged,
                 media: media,
@@ -231,6 +233,12 @@ void main() {
       final IconButton send =
           tester.widget<IconButton>(find.byKey(const Key('controlPanelSend')));
       expect(send.onPressed, isNull);
+    });
+
+    testWidgets('不可用提示按成因区分：不是一律写「文本通道不可用」', (WidgetTester tester) async {
+      await pumpPanel(tester, textDisabledHint: '点击画面接管键盘后可用');
+      expect(find.text('点击画面接管键盘后可用'), findsOneWidget);
+      expect(find.text('文本通道不可用'), findsNothing);
     });
   });
 

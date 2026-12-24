@@ -12,8 +12,9 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/services.dart' show MethodCall;
+import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/file_manager_main.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_binding.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
@@ -225,5 +226,30 @@ void main() {
       kFileProxyFocus,
       kFileProxyCloseRequest,
     }, hasLength(10));
+  });
+
+  // 关文件管理窗口不能走 windowManager.destroy()：它调 PostQuitMessage(0)，而子引擎与
+  // 主窗口共用主线程的消息循环 —— 实测关窗会把整个应用一起带走（0xc0000005）。
+  // 判据是发到 window_manager 通道上的方法序列：先放开 preventClose，再 close。
+  test('关文件管理窗口走 setPreventClose(false) + close，不发 destroy', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final List<MethodCall> calls = <MethodCall>[];
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('window_manager'),
+        (MethodCall call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('window_manager'), null));
+
+    await closeFileManagerWindow();
+
+    expect(
+      calls.map((MethodCall call) => call.method).toList(),
+      <String>['setPreventClose', 'close'],
+    );
+    expect(calls.first.arguments, <String, Object?>{'isPreventClose': false});
+    expect(calls.any((MethodCall call) => call.method == 'destroy'), isFalse);
   });
 }
