@@ -68,6 +68,8 @@ GATES: tuple[tuple[str, str], ...] = (
     # 实测把 [dup] abs_cap_ratio 从 0.015 改成 0.02（一个字符），原本没有任何东西拦得住，
     # 其余门禁照常 PASS。判据的信任根也要有东西看着。
     ("rules_guard", "rules_guard.py"),
+    # 2026-12-24（NYCD-382）：第 12 道——文档漂移（路径/图片链接/schema_rev/版本/file:line/常量/冲突标记）。
+    ("docs_drift", "docs_drift.py"),
 )
 
 # --selftest 必须命中的夹具/场景（按门禁分组的反向断言汇总；条数以本元组为准，不另抄数字）
@@ -100,6 +102,9 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("boundary", "boundary_strip_real_comments_ignored"),
     ("boundary", "boundary_strip_raw_and_template"),
     ("boundary", "boundary_strip_go_raw_string"),
+    # 2026-12-24（NYCD-382）：common_sync 解析 add_library 时必须剥掉行尾注释，否则注释里提到的
+    # 文件名会被当成必需源文件，报不存在的 missing 误伤门禁。
+    ("common_sync", "common_sync_inline_comment"),
     ("contract", "contract_tampered.hpp"),
     ("contract", "contract_renamed_error"),
     ("contract", "required_missing.json"),
@@ -160,6 +165,16 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("rules_guard", "rules_guard_dup_yellow_changed"),
     # 2026-12-23（NYCD-356 F-04）：TLS 必需用例清单删一条也必须被锁文件抓到。
     ("rules_guard", "rules_guard_tls_case_deleted"),
+    # 2026-12-24（NYCD-382）：第 12 道门禁 docs_drift 的必红输入（含图片链接）与两条反向检查。
+    ("docs_drift", "docs_drift_path"),
+    ("docs_drift", "docs_drift_image"),
+    ("docs_drift", "docs_drift_schema"),
+    ("docs_drift", "docs_drift_version"),
+    ("docs_drift", "docs_drift_line"),
+    ("docs_drift", "docs_drift_const"),
+    ("docs_drift", "docs_drift_conflict"),
+    ("docs_drift", "docs_drift_clean"),
+    ("docs_drift", "docs_drift_archive"),
     # 2026-12-03：--only 的局部结果不许冒充全绿——首行必须 PARTIAL:（编排层自检）。
     ("runall", "partial_banner"),
     # 2026-12-23（NYCD-356 F-06）：子进程睡死且后代继承 stdout 时，超时必须真的生效。
@@ -185,6 +200,7 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
 SELFTEST_GATES: tuple[str, ...] = (
     "dup",
     "boundary",
+    "common_sync",
     "contract",
     "semantic",
     "scancode",
@@ -192,6 +208,7 @@ SELFTEST_GATES: tuple[str, ...] = (
     "trustpin",
     "authgate",
     "rules_guard",
+    "docs_drift",
 )
 
 
@@ -376,6 +393,11 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
             f"reuse={reuse_text} (min {payload.get('reuse_min')}) "
             f"dup={payload.get('dup_ratio')} platform_loc={payload.get('platform_loc')} "
             f"report={payload.get('report')}"
+        )
+    if name == "docs_drift":
+        return (
+            f"files={payload.get('files_checked')} drifts={payload.get('drift_count')} "
+            f"files_with_drift={payload.get('files_with_drift')}"
         )
     if name == "rules_guard":
         changed = payload.get("changed") or []

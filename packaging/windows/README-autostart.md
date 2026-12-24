@@ -35,6 +35,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install-wer-dumps.ps1 -WhatI
 
 `DumpType=1` 是 mini dump（默认），`-DumpType 2` 是完整内存转储；转储目录默认
 `C:\ProgramData\NYCDesk\dumps`。壳没有自己的崩溃处理器，这一项是它唯一的崩溃落盘路径。
+注意该目录是共享目录，`BUILTIN\Users` 有修改权限（WER 以崩溃进程用户身份写盘并轮转），
+转储可能含配对码/TLS 会话材料等敏感数据；多用户机器应收紧 ACL 或改用每用户目录（见 `docs/release.md`）。
 
 ## 为什么是计划任务 + 托盘，而不是 Windows 服务
 

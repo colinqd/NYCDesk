@@ -42,11 +42,20 @@ $task = ':app:assembleDebug'
 if ($Variant -eq 'release') { $task = ':app:assembleRelease' }
 
 $arguments = @($task, '--no-daemon')
+$savedEnv = @{}
 if ($Variant -eq 'release') {
     $arguments += @('-Pnycdesk.storeFile=' + $Keystore,
-                    '-Pnycdesk.storePassword=' + $StorePass,
-                    '-Pnycdesk.keyAlias=' + $KeyAlias,
-                    '-Pnycdesk.keyPassword=' + $KeyPass)
+                    '-Pnycdesk.keyAlias=' + $KeyAlias)
+    # 口令不走命令行：进程列表和 Gradle daemon 日志都会带出 -P 参数。
+    # Gradle 从 ORG_GRADLE_PROJECT_* 环境变量读取同名 project property；跑完在 finally 里恢复。
+    $secretEnv = @{
+        'ORG_GRADLE_PROJECT_nycdesk.storePassword' = $StorePass
+        'ORG_GRADLE_PROJECT_nycdesk.keyPassword' = $KeyPass
+    }
+    foreach ($name in $secretEnv.Keys) {
+        $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $secretEnv[$name], 'Process')
+    }
 }
 
 Write-Host ("== gradle {0}" -f $task)
@@ -56,6 +65,9 @@ try {
     $rc = $LASTEXITCODE
 } finally {
     Pop-Location
+    foreach ($name in $savedEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+    }
 }
 if ($rc -ne 0) {
     Write-Host ("FAIL: gradle 退出码 {0}" -f $rc)

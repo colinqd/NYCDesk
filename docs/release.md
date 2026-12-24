@@ -230,8 +230,13 @@ packaging/evidence/portable-lifecycle/portable-lifecycle.json，属运行产物�
 | `...\LocalDumps\nycdesk_host.exe` | 同上 |
 
 `DumpType=1` 是 mini dump（栈/线程/模块足够定位崩溃点）；需要完整内存时传 `-DumpType 2`。
-脚本同时创建转储目录并给 `BUILTIN\Users` 修改权限（WER 以崩溃进程的用户身份写盘）。
+脚本同时创建转储目录并给 `BUILTIN\Users` 修改权限（WER 以崩溃进程的用户身份写盘，并按 `DumpCount` 轮转旧文件）。
 `-WhatIf` 只打印计划、不写注册表，可在非管理员下先看一遍。
+
+**敏感数据与目录假设（NYCD-356 F-20）**：`C:\ProgramData\NYCDesk\dumps` 是共享目录，`BUILTIN\Users`
+的修改权限意味着同机普通用户可以读取或删除转储；minidump 可能包含进程内存里的配对码、TLS 会话材料等敏感数据。
+当前定位是开发/单用户机；多用户机器应收紧该目录 ACL（只给 Administrators/SYSTEM 读，写入按需最小授权）
+或改用每用户 `%LOCALAPPDATA%` 目录，并在排障后清理转储。
 
 ### Linux / Android
 

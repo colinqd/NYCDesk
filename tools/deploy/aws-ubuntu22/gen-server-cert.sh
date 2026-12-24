@@ -42,7 +42,11 @@ while [ "$#" -gt 0 ]; do
     --hosts) HOSTS="${2:?--hosts 需要值}"; shift 2 ;;
     --host) HOST="${2:?--host 需要值}"; shift 2 ;;
     --port) PORT="${2:?--port 需要值}"; shift 2 ;;
-    --out) OUT_DIR="$(cd "$(dirname "${2:?--out 需要值}")" && pwd)/$(basename "$2")"; shift 2 ;;
+    --out)
+      OUT_ARG="${2:?--out 需要值}"
+      mkdir -p "$(dirname "$OUT_ARG")"
+      OUT_DIR="$(cd "$(dirname "$OUT_ARG")" && pwd)/$(basename "$OUT_ARG")"
+      shift 2 ;;
     --key-id) KEY_ID="${2:?--key-id 需要值}"; shift 2 ;;
     --force) FORCE=1; shift ;;
     # 把签名 manifest 与验签公钥同步进仓库 pki/（客户端内置的公开物）。默认不动仓库。
@@ -52,10 +56,41 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# --hosts/--host 会直接插值进 endpoint.json / manifest 的 JSON 字符串：只接受合法 DNS/IP，
+# 含引号、反斜杠、换行或空格的输入会让生成的 JSON 非法（脚本以 root 跑，不能靠调用方自觉）。
+valid_host() {
+  local h="$1"
+  [ -n "$h" ] || return 1
+  if printf '%s' "$h" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    return 0
+  fi
+  if printf '%s' "$h" | grep -Eq '^[0-9A-Fa-f:]+$' && [[ "$h" == *:* ]]; then
+    return 0
+  fi
+  printf '%s' "$h" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+}
+case "$HOSTS" in
+  *$'\n'*|*$'\r'*) echo "gen-server-cert: --hosts 不能含换行" >&2; exit 2 ;;
+esac
+IFS=',' read -r -a HOST_TOKENS <<< "$HOSTS"
+if [ "${#HOST_TOKENS[@]}" -eq 0 ]; then
+  echo "gen-server-cert: --hosts 为空" >&2
+  exit 2
+fi
+for h in "${HOST_TOKENS[@]}"; do
+  if ! valid_host "$h"; then
+    echo "gen-server-cert: --hosts 含非法主机名/IP：'$h'" >&2
+    exit 2
+  fi
+done
 [ -n "$HOST" ] || HOST="${HOSTS%%,*}"
 case "$HOST" in
-  *' '*|'') echo "gen-server-cert: --host 为空或含空格" >&2; exit 2 ;;
+  *$'\n'*|*$'\r'*) echo "gen-server-cert: --host 不能含换行" >&2; exit 2 ;;
 esac
+if ! valid_host "$HOST"; then
+  echo "gen-server-cert: --host 不是合法主机名/IP：'$HOST'" >&2
+  exit 2
+fi
 if ! printf '%s' "$PORT" | grep -Eq '^[0-9]{1,5}$'; then
   echo "gen-server-cert: --port 必须是数字（收到 '$PORT'）" >&2; exit 2
 fi

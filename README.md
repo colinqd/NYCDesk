@@ -62,7 +62,7 @@ bash tools/ci/ci_local.sh          # 本机平台的全部 job，每步一行 GA
 bash tools/ci/ci_local.sh --wsl    # 追加 Linux 专属步骤（linux_media transport）
 ```
 
-> **合并前必须远端 CI 全绿。** `python tools/ci/runall.py`（11 道门禁 + `--selftest`）只是
+> **合并前必须远端 CI 全绿。** `python tools/ci/runall.py`（12 道门禁 + `--selftest`）只是
 > `ci_local.sh` 里的一个步骤，是 local mirror of ci steps，**不作为放行依据**。
 > check 名、版本 pin、失败定位与远端启用前置见 [docs/ci.md](docs/ci.md)。
 
