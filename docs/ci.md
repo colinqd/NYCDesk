@@ -393,7 +393,7 @@ ERROR: Windows SDK wdf 缺少 winrt/ 头目录（WGC 的 ABI 头就在这里） 
 
 `copy_runtime_deps.cmake` 只认这三个文件（宿主 exe 是必需的，缺了直接 `FATAL_ERROR`；client 与 ffi dll
 是可选拷贝），所以 artifact 就是这三个。本机按「只有这三个文件的 `build/win_media`」重跑
-`flutter.pub` + `flutter.build` 验证过这条交接契约（见 `reports/COL-239.md`）。
+`flutter.pub` + `flutter.build` 验证过这条交接契约。
 
 ## 4.8 第七轮（`efd0f3e3`）：6 绿 2 红，两条都是代码级真问题
 
@@ -508,7 +508,7 @@ python tools/ci/verify.py --status             # 共享缓存里有什么
   `copy_runtime_deps.cmake` 找不到宿主 exe 而 FAIL——那是本地缺 `needs: native-msvc` 这层
   artifact 传递，不是构建坏了。
 
-**已知未消掉的重复（2026-12-10 实测，见 `reports/COL-250.md`）**：`native/CMakeLists.txt:407` 的
+**已知未消掉的重复（2026-12-10 实测）**：`native/CMakeLists.txt:407` 的
 `all_suites` 把 88 个用例在同一次 ctest 里再跑一遍（MinGW ctest 156.6 秒里 51.5 秒是这一遍）。
 它守的是「有用例没登记进 `NYCDESK_TEST_SUITES`」——换成 `nycdesk_tests --list` 的前缀覆盖断言即可
 在不跑第二遍的前提下守住同一件事，尚未实施。
@@ -731,7 +731,7 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 
 **为什么没写 `query-filter`**：这 7 条都只在 `warning` 级，且逐条理由已经落在上表。
 按规则整条过滤（例如把 `go/allocation-size-overflow` 一律关掉）会把**将来同规则的真问题一起吞掉** ——
-那正是 `docs/known-flakes.md` 反对的「用豁免换安静」。如果某条规则开始满地漂，处置顺序是：
+那正是「用豁免换安静」的坏习惯。如果某条规则开始满地漂，处置顺序是：
 ① 先看是不是新代码引入的；② 确实是存量噪声再写 `query-filter`，并在
 `.github/codeql/codeql-config.yml` 里写清「哪条规则、为什么、什么日期、谁判的」：
 

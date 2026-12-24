@@ -1,8 +1,7 @@
 # pin manifest 签名与验签（manifest v1）
 
-> 本文是「端点配置里的签名」的**唯一权威**，是 `docs/endpoint-config.md` 的补充而不是替代：
-> 文件格式、字段校验、三级来源优先级仍由那份文档规定；本文只规定**签什么、用什么签、
-> 客户端内置哪些验签公钥、验签失败之后用哪一份**。
+> 本文是「端点配置里的签名」的**唯一权威**（原端点配置文档已于 2026-12-24 随过期文档清理删除）：
+> 本文规定**签什么、用什么签、客户端内置哪些验签公钥、验签失败之后用哪一份**。
 >
 > 实现：`server/signaling/internal/pinmanifest/`（Go，服务端/运维工具与验收测试共用一份）。
 > 签发/验签命令行：`server/signaling/cmd/manifesttool/`。
@@ -24,7 +23,7 @@ manifest 签名私钥泄露却能**直接改写客户端信任的 pin 集合**�
 
 ## 1. 文件形态
 
-manifest 就是 `docs/endpoint-config.md` §2 那份 JSON，**不加新字段**，只是把两个占位字段填上：
+manifest 就是端点配置那份 JSON，**不加新字段**，只是把两个占位字段填上：
 
 ```json
 {
@@ -98,7 +97,7 @@ signed_bytes = "NYCDESK-PIN-MANIFEST-v1" || 0x00 || canonical_json
    - 顶层顺序：`endpoints`, `schema`, `signing_key_id`, `valid_from`, `valid_until`, `version`
    - endpoint 对象顺序：`host`, `pins`, `port`, `session_pins`
 2. `valid_from` 缺省时**整个键不出现**（不是 `null`）。endpoint 的 `session_pins`
-   （会话通道 pin，见 `docs/endpoint-config.md` §4.5）同理：缺省或空数组都**不出现**——
+   （会话通道 pin）同理：缺省或空数组都**不出现**——
    两者语义相同（会话身份未配置），没有可区分的判定；一旦非空就必须进签名范围，
    否则「签名覆盖信令身份、不覆盖会话身份」等于留了一个在签名之外替换会话对端的口子。
 3. 字符串用最小转义：只有 `"`、`\`、U+0000..U+001F 转义（控制字符写成 `\u00xx`，hex 小写），
@@ -108,7 +107,7 @@ signed_bytes = "NYCDESK-PIN-MANIFEST-v1" || 0x00 || canonical_json
 5. **数组顺序即书写顺序**：`endpoints` 内部顺序、每条 endpoint 的 `pins` 顺序都**保持原样不排序**。
    换顺序就是改内容，必须重新签名——这条比重排语义更安全，也让「签名覆盖了哪些字节」无需再解释。
 6. **归一化（把不同写法收敛成同一段字节）**：
-   - `pins`：小写 hex（与 `docs/endpoint-config.md` §2.2 一致），去重后保持首次出现的顺序；
+   - `pins`：小写 hex（与端点配置一致），去重后保持首次出现的顺序；
    - `host`：转小写（DNS 大小写不敏感；本格式只接受 ASCII 主机名/IPv4，无 Unicode 折叠问题）；
    - `valid_from` / `valid_until`：解析成时刻后按 UTC 输出 `2006-01-02T15:04:05Z`。
      因此 `"2026-12-01T08:00:00+08:00"` 与 `"2026-12-01T00:00:00Z"` 得到同一段字节。
@@ -118,7 +117,7 @@ signed_bytes = "NYCDESK-PIN-MANIFEST-v1" || 0x00 || canonical_json
    每个 endpoint 只认 `host`、`port`、`pins`、`session_pins`；其余任何键（含大小写不同的同名键、
    拼错的可选字段）都让整份 manifest 不可用。字段表是封闭的，加字段就是改契约。
 
-   **这与 `docs/endpoint-config.md` §2.1 的「未知字段忽略」是相反的口径，冲突点是真实的**：
+   **这与端点配置的「未知字段忽略」是相反的口径，冲突点是真实的**：
    那份文档描述的是**会被覆盖、会被用户改**的普通配置（用户层、命令行），宽松解析让
    新版运维工具写出的文件在旧客户端上仍然可用；本文描述的是**要被信任**的那一份，宽松解析
    在这里是漏洞。
@@ -181,7 +180,7 @@ revoked_from: { "<key_id>": <manifest version> }
   上次成功验签的 manifest 的 `version`。低于它的一律拒绝（`ErrRollback`，§8.2）。
   两条一起才闭合：作废键签的新 manifest 被 §4 拒，作废键签的旧 manifest 被 §8.2 的版本闸拒。
 
-为什么需要 `ErrRollback`：`docs/endpoint-config.md` §7 把「`version` 回滚保护」列为 W1.3 之后的事；
+为什么需要 `ErrRollback`：端点配置原先把「`version` 回滚保护」列为 W1.3 之后的事；
 实际上**没有回滚保护，作废表就形同虚设**（攻击者只要拿一份作废键签过的旧 manifest 重放）。
 所以本轮把回滚保护做在**验签读盘层**（`pinmanifest.Store`），而不是做进 `endpointconfig` 的解析语义里：
 解析层回答「这份文档合不合法」，读盘层回答「这份文档比我已经接受的那份新吗」。
@@ -264,7 +263,7 @@ verify(doc_bytes, keys, now):
 
 ### 8.1 三级来源不变，但「可信」只有一条路
 
-`docs/endpoint-config.md` §4 的三级来源（内置默认 < 本地文件 < 用户填写）讲的是**地址从哪来**；
+端点配置的三级来源（内置默认 < 本地文件 < 用户填写）讲的是**地址从哪来**；
 本文讲的是**哪些字节可信**。两者在客户端接线（W1.5）时这样组合：
 
 ```
@@ -315,7 +314,7 @@ Load(candidate):
 Android 是 `filesDir`）。写入用「临时文件 + rename」，权限 0600：
 半写状态比没有更危险——它会让客户端以「副本损坏」为由拒绝启动，而真相是磁盘写失败。
 Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL 与管理员权限
-（这条与 `docs/endpoint-config.md` §7 的口径一致）。
+（这条与端点配置的口径一致）。
 
 ## 9. 密钥生命周期（v1 范围）
 
@@ -328,7 +327,7 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
 ② 客户端回退到「上次已验证副本」（它的版本低于作废线，仍算合法），不至于全网失联；
 ③ 与中间 CA 泄露的处置分开走（两者信任根不同） |
 | manifest 分发 | **只随包内置或运维显式下发**，v1 不做网络更新：客户端还没有可信通道时从网络拉 manifest，
-就得先信任那条通道，那是循环论证（`DOC/plan/NYCDesk-生产化融合计划-2026-11-26.md` §1.2 改动二） |
+就得先信任那条通道，那是循环论证 |
 
 **测试密钥**：Go 测试里用 `ecdsa.GenerateKey(elliptic.P256(), rand.Reader)` 现场生成，
 私钥只存在于该进程内存；`cmd/manifesttool gen-key` 用于运维/联调时的临时密钥，写 0600 PEM 并打印
@@ -457,7 +456,7 @@ manifest（继续用旧身份）；桌面老版本的公钥表本来就是空的
 生产 pin 走的是运维下发的配置（`%PROGRAMDATA%/nycdesk/endpoint.json` / Android `filesDir/endpoint.json`），
 桌面端另有一份随包内置的 manifest（`assets/manifest/endpoint.manifest.json`），所以新装客户端
 第一次打开就有可信身份，而不是先红一条「没有可信的下发身份」再等人放文件。
-`docs/endpoint-config.md` §4.4 里那条"内置 pin 能连上开发服务端"的过渡态已经删除；
+端点配置里那条"内置 pin 能连上开发服务端"的过渡态已经删除；
 把它加回来的人会被 §10.7 的门禁拦住。
 
 ### 10.6 本轮仍不做

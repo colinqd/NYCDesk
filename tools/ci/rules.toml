@@ -410,11 +410,6 @@ count = 1
 why = "宿主启动闸门读取开关并打缺码 refused 的现场（NYCD-372 从 host_runner.cpp 拆出）"
 
 [[authgate.allow]]
-path = "docs/controlled-mode.md"
-count = 3
-why = "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪；§9.1 的对照表还要写清产品路径为什么刻意不传它"
-
-[[authgate.allow]]
 path = "docs/linux-host.md"
 count = 3
 why = "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）；NYCD-358 起 §4 还写明安装脚本 fail-closed 的显式不认证出口与风险"

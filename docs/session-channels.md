@@ -131,7 +131,7 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 
 桌面被控端（GUI「允许被控」）默认开启文件通道：`controlledHostArguments()` 恒定带
 `--allow-file-transfer`，浏览根是用户主目录、接收目录是 `Downloads\NYCDesk-recv`。
-口径、实现与风险声明见 `docs/controlled-mode.md` §9。
+口径、实现与风险声明原在受控模式文档 §9（已随 2026-12-24 过期文档清理删除）。
 
 ## 6. 视频画质的可观测面
 
@@ -191,11 +191,11 @@ IDR」不再是看不见的假绿），以及 Android 的 `SessionKeyframeReason
 
 | 能力 | 验证到哪一跳 | 证据 |
 |---|---|---|
-| 光标位置/可见性/形状三件套 | 原生单测 + 模拟机端到端 | `tests/native/cursor_channel_test.cpp`、`reports/COL-228.md` |
-| 运行期回退（3 秒 → `cursor_fallback` → 再激活） | 模拟机（挂起宿主 4.5 秒） | `reports/COL-228.md` §3.7 |
+| 光标位置/可见性/形状三件套 | 原生单测 + 模拟机端到端 | `tests/native/cursor_channel_test.cpp` |
+| 运行期回退（3 秒 → `cursor_fallback` → 再激活） | 模拟机（挂起宿主 4.5 秒） | 模拟机实测（挂起宿主 4.5 秒） |
 | 形状缓存/LRU/重发 | 原生单测、Dart/Kotlin 单测 | `tests/native/cursor_channel_test.cpp`、`apps/desktop_ui/test/remote_cursor_test.dart`、`apps/android/app/src/test/java/com/nycdesk/app/view/CursorChannelTest.kt` |
 | 文件传输诊断行 | 原生单测 + e2e 脚本 | `tests/native/file_transfer_test.cpp`、`tools/test/file-transfer-e2e.ps1` |
-| 真机单指针/双屏/DPI | **DEFERRED**（本机不碰真机） | 由用户按 `reports/COL-228.md` 的步骤验 |
+| 真机单指针/双屏/DPI | **DEFERRED**（本机不碰真机） | 由用户按原 COL-228 报告的步骤验（报告已随过期文档清理删除） |
 
 旧版本里「运行期回退未实现」的段落已经删除：0.5.5 起 `cursor_fallback` 有消息号、有生产者、
 有模拟机证据。没有证据的条目继续标 `DEFERRED`，不写成「已通过」。

@@ -87,4 +87,4 @@ MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwi
 | 第二台 Windows 端（`192.168.110.92`，Win10 1809） | ✅ 可用（LAN 回声、信令 TLS1.3、捕获探针均 PASS） |
 | Linux + X11 头文件 | ⚠️ 本机无、容器内有 → `native/linux_media` 的 transport 级持续构建；capture 级要容器/WSL（缺 `libva-dev` 时如实记 `BLOCKED-EXTERNAL`） |
 
-阶段口径与完成度见 [`DOC/STATUS.md`](DOC/STATUS.md) §1 / §2；P2 任务分解见 `DOC/plan/P2-implementation-tasks.md`。
+阶段口径与完成度见 [`DOC/STATUS.md`](DOC/STATUS.md) §1 / §2。
