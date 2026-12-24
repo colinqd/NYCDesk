@@ -244,14 +244,21 @@ func TestWebSocketClientRejectsIllegalServerControlFrames(t *testing.T) {
 	}
 }
 
-func TestWebSocketClientEnforcesMaxMessageBytes(t *testing.T) {
+// newClientWithMax 在内存管道上建一个带消息上限的客户端（对端由调用方扮演）。
+func newClientWithMax(t *testing.T, max int) (Conn, *pipeEnd) {
+	t.Helper()
 	client, server := newPipePair()
 	writeAll(t, server, []byte(clientHandshakeResponse(rfcSampleAccept)))
-	conn, err := NewWebSocketClient(client, WSClientOptions{Host: "pipe", Key: rfcSampleKey, MaxMessageBytes: 4})
+	conn, err := NewWebSocketClient(client, WSClientOptions{Host: "pipe", Key: rfcSampleKey, MaxMessageBytes: max})
 	if err != nil {
 		t.Fatalf("握手失败：%v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	return conn, server
+}
+
+func TestWebSocketClientEnforcesMaxMessageBytes(t *testing.T) {
+	conn, server := newClientWithMax(t, 4)
 
 	if err := conn.WriteMessage([]byte("12345")); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("超过上限的写必须返回 ErrTooLarge，实际 %v", err)
@@ -267,13 +274,7 @@ func TestWebSocketClientEnforcesMaxMessageBytes(t *testing.T) {
 // 先放一条累计恰好等于上限的分片消息做正对照：否则「拒绝超限」可能只是
 // 把分片路径整个拒掉了，测试照样绿。
 func TestWebSocketClientRejectsFragmentedMessageOverMaxBytes(t *testing.T) {
-	client, server := newPipePair()
-	writeAll(t, server, []byte(clientHandshakeResponse(rfcSampleAccept)))
-	conn, err := NewWebSocketClient(client, WSClientOptions{Host: "pipe", Key: rfcSampleKey, MaxMessageBytes: 4})
-	if err != nil {
-		t.Fatalf("握手失败：%v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	conn, server := newClientWithMax(t, 4)
 
 	writeAll(t, server, serverFrameBytes(false, opBinary, []byte("12")))
 	writeAll(t, server, serverFrameBytes(true, opContinuation, []byte("34")))

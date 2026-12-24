@@ -2,8 +2,6 @@ package e2e
 
 import (
 	"encoding/hex"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,20 +188,7 @@ func TestWebSocketTransportOnRealProcess(t *testing.T) {
 // 读 deadline 2s：没接线时默认 5s 会先撞上读超时（测试红），接线后连接在 ~100ms 被关。
 func TestRealProcessPlaintextWSHandshakeTimeout(t *testing.T) {
 	server := startRealServer(t, "-transport", "ws", "-tls-handshake-timeout", "100ms")
-	raw, err := net.Dial("tcp", server.addr)
-	if err != nil {
-		t.Fatalf("连接失败：%v", err)
-	}
-	defer raw.Close()
-	if _, err := io.WriteString(raw, "GET /signaling HTTP/1.1\r\nHost: x\r\n"); err != nil {
-		t.Fatalf("写半截握手失败：%v", err)
-	}
-	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := raw.Read(make([]byte, 1)); err == nil {
-		t.Fatal("半截 WS 握手没有被关闭")
-	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatalf("半截 WS 握手在 2s 内没有被关闭（--tls-handshake-timeout 未生效？）：%v", err)
-	}
+	harness.AssertHalfOpenWSHandshakeClosed(t, server.addr, 2*time.Second)
 }
 
 // TestRealProcessHeartbeatAndBye 在真实进程上验证两条恢复路径：
