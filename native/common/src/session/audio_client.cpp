@@ -124,6 +124,10 @@ void AudioClient::OnState(const protocol::AudioState& state) {
         backend_->Stop();
       }
       playing_ = false;
+      // 本端播放错误只属于"上一次起播"：对端已经回了停止/拒绝/错误，再留着它会把
+      // 之后每一条 Stopped 都盖成 Error（audio_stop 后状态永远回不到 OFF）。
+      last_error_code_.clear();
+      last_error_message_.clear();
       return;
     case protocol::AudioStreamState::Starting:
       return;  // 只是"请求已受理"，真正能播要等 Streaming 带回 ASC

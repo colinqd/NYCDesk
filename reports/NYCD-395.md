@@ -1,0 +1,84 @@
+# NYCD-395 —— Windows 被控端（nycdesk_host.exe + 桌面端被控页）远控功能测试：找问题、修、报告
+
+## Outcome
+
+**被控端 host 侧全绿；FFI 功能测试发现 3 个主控端侧真 bug 并已修复（含 1 个立体声播放回归）；测试脚本的隔离/过时断言/管道阻塞问题一并修掉。** 工作树基于 main `2aebfa531`，改动见 PR（下方 PR 节）。
+
+### 测试结果（全部在本机真进程跑，串行）
+
+| 测试 | 结果 | 关键数字 / 证据 |
+|---|---|---|
+| `tools/test/smoke-e2e-srp.ps1` | **PASS 13/13** | 正确码：双方 `srp_ok`、5 条探针全回、host 5 行 `session_unlock_service set=0`；错误码：双方 `srp_failed code=AUTH_FAILED`、非 0 退出、0 条探针回包。证据 `D:\tmp\NYCD-395\srp3` |
+| `tools/test/smoke-video-e2e.ps1` | **ALL PASS** | 60 帧、SSIM 0.9986、PSNR 56.11 dB、dropped=0、non_black_ratio=1、host `video_tx frames=60`（走 `--require-code` 真实 SRP 路径） |
+| `tools/test/matrix/run_matrix.ps1 -Direction w-w` | **ALL PASS 4 段** | connect / video / reconnect（300/300 帧、reconnects=1）/ clean_exit。证据 `D:\tmp\NYCD-395\matrix3` |
+| `tools/test/file-transfer-e2e.ps1` | **ALL PASS** | 1KB / 10MB / 100MB 双向 sha256 相等、全部经独立文件通道（`file_channel=ready`、`file_channel_recv_done`/`send_done`）、resume-50MB `resume_from=14040064`、26s。证据 `D:\tmp\NYCD-395\ft5.log` |
+| FFI 功能（`nycdesk_ffi.dll` 直连宿主，自写 `D:\tmp\NYCD-395\ffi_features.py`） | **31/31 PASS** | 首帧 320x240；摄像头 available/texture/start/streaming 640x480@15/CAMERA_FRAME_READY/stop→OFF；音频 available/start/streaming(state=2)/`audio_playout platform=windows ok=1 rate=48000 channels=2`/`audio_playout stats submitted=47 decoded=44 played=44992 decode_errors=0`/stop→OFF；host_audio mute 切换并恢复；剪贴板 notice/fetch/apply/往返一致；send_input 3 条 → host `input_rx` 3 条 |
+| `tools/test/windows_local_signaling_e2e.py` | **PASS** | register → lookup → TLS/session pin 校验 → 解码帧 640x480 → 18s 持久会话（`first_frame_ms=6093`、`post_frame_hold_ms=18000`）；跑完 `--reset-identity` 清掉临时身份容器 |
+| `tools/test/host-instance-accept.ps1` | **PASS** | 单实例锁、第二实例 exit 3、测试档位撞生产 exit 4、生产停后测试档位接管、`--parent-pid` 看门狗 exit 0 + 记录删除、stale_owner 接管、无残留；预存的 16064（NYCD-396）与 28440（用户生产）未被触碰 |
+| 输入回声 E2E（自写 `D:\tmp\NYCD-395\input-echo.ps1`） | **PASS 9/9** | client `--input-script` 3 行 → host `--echo-only --echo-input` 3 条 `input_rx`（MouseMove / MouseButton down=true / up=false）、echoed=3、host exit 0；host 为 `--echo-only`（NullInputBackend，无真实注入） |
+| 锁屏 / 自动解锁 E2E（自写 `D:\tmp\NYCD-395\lock_screen_test.py`） | **产品行为通过**（脚本 2 条断言写错，见下） | idle=3164250 ms（52.7 分钟）时执行一次；host 日志：`lock_state pushed state=Locked seq=2 sent=ok` → `lock_screen share=on source=1920x1080 at 0,0 display=0` → heartbeat `capture=lock_screen` → `auto_unlock attempt=1 result=unlocked detail=- failures=0` → `lock_state pushed state=Unlocked seq=3 sent=ok` → `lock_screen share=off why=unlocked capture_reinit=Ok`；帧继续（frame_id 1→14→61→112→163）；LogonUI 已退出。脚本断言 bug：①心跳间隔 >2s 导致 `frames_flowing_before_lock` 假红；②期望 `result=ok` 实际 `result=unlocked`。修脚本后因解锁把 idle 重置为 33s（<300s 前置）未重跑 |
+| Flutter | **analyze 0 issue；test 1176 passed / 4 skipped（-j 1）** | 133.9s |
+| MinGW | **构建 OK；ctest 112/112** | 288.96s |
+| MSVC | **/W4 /WX 零告警；ctest 41/41** | 223.66s |
+| 门禁 `runall.py` | **12/12 PASS** | dup ratio=0.014867 tokens=30212/2032100 cap=30482 headroom=270 blocks=10；boundary win_media 16600/16600、linux_media 8317、android 18270；authgate 49/49；metrics reuse=0.7401 platform_loc=43187；rules_guard 116 keys 0 changed；docs_drift 0 |
+| 门禁 `--selftest` | **82/82 DETECTED → OK** | |
+| `longrun_matrix.ps1 -Direction w-w -Minutes 30` | 见下方「长稳」 | |
+
+### 找到并修掉的问题
+
+1. **UI 触发的 camera_stop 发空 `camera_id`，被控端静默丢弃**（`native/common/src/session/client_runner.cpp:1303`）
+   - 根因：`protocol::CameraStop stop{}` 的 `camera_id` 为空；schema 规定 `camera_id` 必填非空（判别键），对端 `DecodeCameraStopEx` 拒绝空值 → host 计入 dropped 但不打任何日志。同文件 1477 行的退出路径早已用 `camera_last_state.camera_id` 并写明理由，UI 路径漏了。
+   - 修复：用 `camera_last_state.camera_id` 发 stop；未知设备 id 时不发空 id stop（`camera_sent = Status::Ok`）。
+   - 验证：FFI `camera_stop state=0`；host 日志 `camera_stop camera_id=synthetic:pattern` + `camera_state state=Stopped`。
+2. **Windows 主控端立体声 AAC 播不出来**（`native/win_media/audio_player_win.cpp:195` 等）
+   - 根因：2026-12-15 起 host 采集/编码改立体声（`kAudioChannels=2`，host 日志 `audio_encoder ok=1 sample_rate=48000 channels=2 kbps=128`），但 Windows 播放后端仍 `channels != 1` 直接拒播（"unsupported audio format (need 48 kHz mono)"）→ 桌面主控端音频永远播不出来。修掉声道检查后又暴露两处：`MF_MT_USER_DATA` 只塞 2 字节 ASC 被解码器以 `MF_E_INVALIDMEDIATYPE (0xC00D36B4)` 拒掉（`MFAudioFormat_AAC` 要求 HEAACWAVEINFO 去掉 wfx 的 12 字节头 + ASC）；抖动缓冲按单声道样本数算毫秒（立体声下 1 帧 = 2 个 int16，水位会算成 2 倍）。
+   - 修复：允许 1/2 声道；`MF_MT_USER_DATA` 组装 12 字节头（`wPayloadType=0`、`wAudioProfileLevelIndication=0x2a`）+ ASC；`DrainOutput` 按交错 int16 计数（`length/2`）；`AudioJitterBuffer::Reset(sample_rate)` 起播时设交错采样率 `out_rate_ * out_channels_`；`PrintAudioPlaybackStats` 收工一行账（放 common，win_media LOC 净增 0）；顺手删掉死成员 `output_ready_` 与冗余 `HRESULT hr = S_OK;`。
+   - 验证：FFI `audio_playout platform=windows ok=1 rate=48000 channels=2`、`audio_playout stats submitted=47 decoded=44 played=44992 decode_errors=0 jitter_ms=1 late_dropped=0 overflow_dropped=0`、`audio_streaming state=2`；新增单测 `audio_jitter_stereo_counts_interleaved_samples`。
+3. **audio_stop 后状态卡在 ERROR**（`native/common/src/session/audio_client.cpp:113`）
+   - 根因：`OnState(Stopped/Denied/Error)` 只停后端、清 `playing_`，不清 `last_error_code_`；`client_runner.cpp:561` 的 `if (!last_error_code().empty()) SetStatus(Error...)` 把 host 回的 `Stopped` 永远盖成 Error。
+   - 修复：停止/拒绝/错误状态清空本端播放错误（错误只属于"上一次起播"）。新增单测 `audio_client_stopped_clears_previous_playback_error`。
+   - 验证：FFI `audio_stop state=0`。
+4. **`nycdesk_peer.exe --both` 起不来**（`native/peer/main.cpp:69`）
+   - 根因：宿主侧 `MakeHostConfig` 没有 `tls_identity`（明文），客户端默认开 TLS，拨号前被 `SessionTlsConfigError` 拒绝（"既没有 pin 也没有配对码"）。
+   - 修复：`MakeClientConfig` 加 `config.tls.enabled = false`。验证：`nycdesk_peer.exe --both 7821` → `handshake ok ... messages=8` rc=0。
+5. **测试脚本问题（非产品，但会让验收假红/假绿）**
+   - 测试宿主撞生产单实例锁（`lock=refused exit 3`）→ 新增 `tools/test/e2e_isolation.ps1`（`--profile test --instance-dir <root>/host-isolation/instance --identity-dir <root>/host-isolation/identity`），smoke-e2e-srp / smoke-video-e2e / matrix / file-transfer-e2e / longrun-video 接入。
+   - `smoke-e2e-srp.ps1`：探针断言过时（`input_rx` → `session_unlock_service set=0` 行数=5）；`port=` 解析改为逐行读到 `port=`（跳过 `host_instance` 等启动行）。
+   - `smoke-video-e2e.ps1`：缺认证声明 exit 3 → 改用 `--require-code` + `--code`（真实 SRP 路径，同时避免 authgate 白名单）；静止激励图被静态跳帧吃掉帧数 → `--no-static-skip`；**宿主 stdout 未异步抽干**（4KB 管道满 → host 阻塞在 `printf` 18.6s，`host_slow_loop dur_us=18636369 pump_us=2`，第 60 帧卡在发送队列 → client 59/60 `FRAME_SHORTFALL`）→ `ReadToEndAsync` 异步抽干。
+   - `matrix/run_matrix.ps1`：`port=` 逐行读；`clean_exit` 排除预先存在的 PID（用户宿主 28440 永远算残留）；host B stdout 异步抽干（4KB 管道满导致停发帧）；`--no-static-skip`。
+   - `file-transfer-e2e.ps1`：`--file-port 0`（避免撞用户宿主 7813，真正启用独立文件通道）；改用 TLS + `--peer-tls-pin`（`MakeFileChannelFactory` 只在 `tls.enabled && pin 非空` 时拨文件通道，明文下永远走会话内文件族）；`Pump-Logged` 改 `StringBuilder` + 每秒落盘（原来 `+=` O(n²) + 每拍 `WriteAllText`，抽干 stdout 太慢导致客户端卡在 `printf`、宿主 peer-silent 超时退出、客户端空转 300s）；修过时正则（客户端 `file_progress id=1 dir=...`、`file_result outcome=sent`、`file_offer id=1 name=...`、`file_channel_recv_done`/`file_channel_send_done`）；进度单调改为每方向至少一端可观测。
+   - `longrun-video.ps1`：隔离参数 + `--no-static-skip`。
+
+### 长稳（longrun_matrix w-w 30 分钟）
+
+（见下方「长稳结果」节，运行完成后填写。）
+
+### 未验证 / 限制
+
+- **真实键鼠注入**：按红线未做（`w_w_input_e2e.ps1 -AllowRealInjection` 不跑）；输入链路验证到「client → host `input_rx`」这一跳（host `--echo-only`，NullInputBackend），以及 FFI `send_input` → host `input_rx` 3 条。
+- **Android 主控端 / Linux 主控端**：不在本任务范围（无设备/无 Linux 桌面）。
+- **锁屏 / 自动解锁**：只跑了一次（idle 52.7 分钟）；脚本断言修好后因 idle 重置未重跑，产品行为由 host 日志证明（见上表）。
+- **`longrun_matrix` 其它方向**（w-l / l-w / w-a / a-w）：本机只有 Windows，脚本按设计写 DEFERRED。
+- **副作用**：早期测试用 PowerShell `Set-Clipboard` 覆盖了用户剪贴板（原内容 26 字符未保存，无法恢复）；之后 `ffi_features.py` 保存/恢复剪贴板。host_audio mute 测试短暂切换并已恢复（原 muted=1）。锁屏测试后屏幕已自动解锁（`auto_unlock attempt=1 result=unlocked`），LogonUI 已退出。
+
+## PR
+
+（PR 创建后填写：PR 号、head sha、8 个必需 check、合并结果。）
+
+## Needs
+
+- 无阻塞项。需要 Captain 知悉：3 个修复都在主控端路径（`native/common/src/session/{client_runner,audio_client}.cpp`、`native/win_media/audio_player_win.cpp`），与 NYCD-396（主控端 desktop_ui）可能重叠；本线程已按「能修的修」处理，若 NYCD-396 也改了同一处需以先合入者为准。
+- `tools/ci/dup_baseline.json` 与 `tools/ci/rules.lock.json` 已按门禁要求刷新（`--update-baseline` + `--update-lock --why`），`reports/stage-b-metrics.md` 由 metrics 门禁重生成。
+
+## Cost
+
+- 约 2 小时（01:00–03:00 CST），单线程串行验证：MSVC 构建 6 次（每次 ~11s）、MSVC ctest 2 次（~220s）、MinGW 构建+ctest 2 次（~300s）、Flutter analyze+test（~145s）、runall+selftest（~50s）、E2E 套件（SRP 13/13、video、matrix、file-transfer、FFI 31/31、signaling、host-instance、input-echo、lock-screen）、longrun 30 分钟。
+
+## Lesson
+
+1. **「被控端全绿」不等于「功能可用」**：FFI 功能测试里 host 侧日志全部正确（camera_state Streaming、audio_encoder channels=2、audio_state Stopped），但主控端 3 个 bug 让用户看到的是「摄像头关不掉、没声音、声音开关卡在错误」。测试必须同时看两端日志，把「host 做了什么」与「controller 收到什么」对齐。
+2. **schema 的「必填非空」是线上契约**：`camera_stop.camera_id` 空值被对端解码器拒掉且**不产生任何日志**（只计 dropped）。同文件退出路径已经写对了，UI 路径漏了 —— 同一语义两条路径必须共用同一份取值逻辑（`camera_last_state.camera_id`）。
+3. **改采集口径要全链路搜消费端**：2026-12-15 把 `kAudioChannels` 改成 2 时，Android 播放器按 `channels` 选 MONO/STEREO，但 Windows `WasapiAacPlayer` 的 `channels != 1` 守卫没跟着改，导致 Windows 主控端音频静默失效 10 天。平台后端的能力边界（支持哪些声道）应该由 common 的契约测试钉住，而不是散落在各平台实现里。
+4. **MF_MT_USER_DATA 的格式是文档细节，不是「塞 ASC 就行」**：`MFAudioFormat_AAC` 要求 HEAACWAVEINFO 去掉 wfx 的 12 字节头 + ASC；只塞 2 字节 ASC 在单声道下侥幸能过，立体声被 `MF_E_INVALIDMEDIATYPE` 拒掉。遇到 `SetInputType` 失败先查文档的 media type 表。
+5. **测试脚本的管道也是被测链路的一部分**：`smoke-video-e2e.ps1` 在客户端跑的时候不读宿主 stdout，4KB 管道满 → 宿主阻塞在 `printf` 18.6s → 第 60 帧卡在发送队列 → 客户端 59/60 超时。`host_slow_loop dur_us=18636369 pump_us=2` 是定位它的关键行（慢拍不在 `session.Pump()`）。所有起子进程的脚本都必须异步抽干 stdout/stderr。
+6. **测试宿主必须隔离**：`--instance-dir` 不隔离单实例锁（锁是命名互斥 + 记录文件），必须同时带 `--profile test --instance-dir --identity-dir`，否则撞用户生产宿主（exit 3）或写生产身份/设置。

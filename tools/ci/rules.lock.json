@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "20f02e900bdbb7de",
-          "value": 30474,
-          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
+          "digest": "98878b9368d9e419",
+          "value": 30482,
+          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
         },
         "abs_headroom": {
-          "digest": "9e6a72557ada15d0",
-          "value": 262,
-          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
+          "digest": "d8d1790737d57ac4",
+          "value": 270,
+          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5470949604931e0d",
-          "value": "82f08113045e9c6b5adabedf86a1946eb1d4de9485019e2fb311cf01dbd06446",
-          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
+          "digest": "6d0836c23ef4be98",
+          "value": "2279874b44bab03e74c5db7e4ffa857a7bc9307432fba7b29f7e4d18f071f8ef",
+          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e6e2bbef83d70b63",
-          "value": 2031593,
-          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
+          "digest": "f3f325ecdab71ee9",
+          "value": 2032100,
+          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

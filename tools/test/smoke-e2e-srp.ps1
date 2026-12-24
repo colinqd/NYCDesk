@@ -2,9 +2,10 @@
 #
 # 两条场景，都用真 host/client 进程：
 #   1) 正确配对码：host --require-code 123456，client --code 123456 --count 5。
-#      断言两边都打印 srp_ok、client 的 5 条 Input 全收到回声、host 侧确实处理了 5 条 input_rx。
+#      断言两边都打印 srp_ok、client 的 5 条探针全收到回包、host 侧确实处理了 5 条
+#      （探针是 UNLOCK_SERVICE_GET，不是 Input：2026-11-30 起探针不许产生注入）。
 #   2) 错误配对码：client --code 654321。断言 client/host 都打印 srp_failed code=AUTH_FAILED，
-#      两边非 0 退出，且 host 一条 input_rx 都没有 —— 认证失败必须挡在业务路径之前。
+#      两边非 0 退出，且 host 一条探针回包都没有 —— 认证失败必须挡在业务路径之前。
 #
 # 反重放（同 nonce 重放被拒）是状态机级行为，由 tests/native/srp_handshake_test.cpp 覆盖；
 # 本脚本只验跨进程线序与命令行接线。
@@ -49,6 +50,8 @@ $logDir = if ([string]::IsNullOrWhiteSpace($EvidenceDir)) {
     $EvidenceDir
 }
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+. (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $logDir
 
 function Start-CapturedProcess([string]$FilePath, [string[]]$Arguments) {
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -95,22 +98,32 @@ function Invoke-Scenario([string[]]$HostArgs, [string[]]$ClientArgs, [string]$Ta
     try {
         $hostProcess = Start-CapturedProcess $hostExe (@(
             '--listen', '127.0.0.1:0', '--print-port', '--echo-input', '--echo-only'
-        ) + $HostArgs)
+        ) + $isoArgs + $HostArgs)
         $result.host = $hostProcess
 
-        $portTask = $hostProcess.StandardOutput.ReadLineAsync()
-        if (-not $portTask.Wait(10000)) {
-            throw "10s 内没有读到 host 的 port= 行（$Tag）"
+        # 宿主启动横幅在 port= 之前还有 host_instance / session_identity 等行（2026-12-01 起），
+        # 所以不能假定第一行就是 port=：逐行读到 port= 为止，其余行原样收进日志。
+        $prefixLines = New-Object System.Collections.Generic.List[string]
+        $port = $null
+        $portLine = $null
+        $readTask = $hostProcess.StandardOutput.ReadLineAsync()
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline) {
+            if (-not $readTask.Wait(100)) { continue }
+            $line = $readTask.Result
+            if ($null -eq $line) { break }
+            $prefixLines.Add($line)
+            $match = [regex]::Match($line, '^port=(\d+)')
+            if ($match.Success) {
+                $port = [int]$match.Groups[1].Value
+                $portLine = $line
+                break
+            }
+            $readTask = $hostProcess.StandardOutput.ReadLineAsync()
         }
-        $portLine = $portTask.Result
-        if ($null -eq $portLine) {
-            throw "host 在第一行前就退出了（$Tag）"
+        if ($null -eq $port) {
+            throw "10s 内没有读到 host 的 port= 行（$Tag）：$($prefixLines -join ' | ')"
         }
-        $match = [regex]::Match($portLine, '^port=(\d+)')
-        if (-not $match.Success) {
-            throw "host 第一行不是 port=<N>：$portLine（$Tag）"
-        }
-        $port = [int]$match.Groups[1].Value
 
         # 会话通道自 2026-11-26 起默认 TLS：host 紧跟着打印本端证书 SPKI pin，
         # 客户端必须拿它做 --peer-tls-pin（没有 TOFU —— 自签证书每次进程都换）。
@@ -150,7 +163,7 @@ function Invoke-Scenario([string[]]$HostArgs, [string[]]$ClientArgs, [string]$Ta
             Stop-Process -Id $hostProcess.Id -Force -ErrorAction SilentlyContinue
         }
 
-        $result.hostText = $portLine + "`n" + $hostOutTask.Result
+        $result.hostText = (($prefixLines -join "`n") + "`n" + $hostOutTask.Result)
         $result.hostErr = $hostErrTask.Result
         $result.clientText = $clientOutTask.Result
         $result.clientErr = $clientErrTask.Result
@@ -193,8 +206,8 @@ $good = Invoke-Scenario @('--require-code', $GoodCode, '--max-messages', '5') @(
     Add-Check 'good_client_srp_ok' ($good.clientText -match '(?m)^srp_ok method=srp6a group=rfc5054-2048 role=client\s*$') 'client stdout 需含 srp_ok role=client'
     Add-Check 'good_host_srp_ok' ($good.hostText -match '(?m)^srp_ok method=srp6a group=rfc5054-2048 role=host ') 'host stdout 需含 srp_ok role=host'
     Add-Check 'good_client_all_echoed' ($good.clientText -match '"received":5[^}]*"ordered":true') 'client 需 received=5 且 ordered=true'
-    $goodRx = @($good.hostText -split "`r?`n" | Where-Object { $_ -like 'input_rx *' })
-    Add-Check 'good_host_input_rx_5' ($goodRx.Count -eq 5) "input_rx 行数=$($goodRx.Count)"
+    $goodRx = @($good.hostText -split "`r?`n" | Where-Object { $_ -like 'session_unlock_service set=0 *' })
+    Add-Check 'good_host_probe_replies_5' ($goodRx.Count -eq 5) "探针回包行数=$($goodRx.Count)"
     Add-Check 'good_no_auth_failed' (-not ($good.clientText -match 'AUTH_FAILED')) '成功场景不应出现 AUTH_FAILED'
 
     # ---- 场景 2：错误配对码 ----
@@ -215,8 +228,8 @@ $good = Invoke-Scenario @('--require-code', $GoodCode, '--max-messages', '5') @(
     Add-Check 'bad_host_srp_failed' ($bad.hostText -match '(?m)^srp_failed code=AUTH_FAILED ') 'host stdout 需含 srp_failed code=AUTH_FAILED'
     Add-Check 'bad_client_exit_nonzero' (($badClientExit -ne 0) -and (-not $bad.clientTimedOut)) "exit=$badClientExit timeout=$($bad.clientTimedOut)"
     Add-Check 'bad_host_exit_nonzero' (($badHostExit -ne 0) -and (-not $bad.hostTimedOut)) "exit=$badHostExit timeout=$($bad.hostTimedOut)"
-    $badRx = @($bad.hostText -split "`r?`n" | Where-Object { $_ -like 'input_rx *' })
-    Add-Check 'bad_no_business_messages' ($badRx.Count -eq 0) "input_rx 行数=$($badRx.Count)"
+    $badRx = @($bad.hostText -split "`r?`n" | Where-Object { $_ -like 'session_unlock_service set=0 *' })
+    Add-Check 'bad_no_business_messages' ($badRx.Count -eq 0) "探针回包行数=$($badRx.Count)"
     Add-Check 'bad_no_srp_ok' (-not ($bad.clientText -match '(?m)^srp_ok ')) '失败场景不应打印 srp_ok'
 
 $failures = @($checks | Where-Object { -not $_.ok })

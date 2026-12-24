@@ -151,6 +151,20 @@ TEST(audio_jitter_waits_for_target_before_playing) {
   CHECK(AllEqual(played, 0x1111));
 }
 
+// 立体声（2026-12-15 起采集侧 kAudioChannels=2）：交错样本数 = 帧数 × 2，
+// 水位毫秒数按交错采样率（rate × channels）折算 —— 按单声道口径算会把 80 ms 看成 40 ms。
+TEST(audio_jitter_stereo_counts_interleaved_samples) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120);
+  jitter.Reset(48000 * 2);
+  const std::vector<std::int16_t> frame(480 * 2, 0x6666);
+  for (std::uint64_t seq = 0; seq < 8; ++seq) {
+    CHECK(jitter.Push(seq, frame.data(), frame.size(), 10));
+  }
+  CHECK_EQ(jitter.stats().jitter_ms, std::uint32_t{80});
+  CHECK(AllEqual(PullBlock(&jitter, 480 * 2), 0x6666));
+  CHECK(jitter.playing());
+}
+
 TEST(audio_jitter_gap_below_min_fills_silence) {
   AudioJitterBuffer jitter(48000, 80, 60, 120);
   PushFrames(&jitter, 0, 8, 0x2222);  // 80 ms，刚好到目标水位
@@ -317,6 +331,20 @@ TEST(audio_client_missing_asc_is_reported_not_silent) {
   CHECK_EQ(backend.start_calls, 0);
   CHECK_EQ(client.last_error_code(), std::string("INTERNAL"));
   CHECK(!client.last_error_message().empty());
+}
+
+// 本端播放错误只属于"上一次起播"：对端回了 Stopped 之后必须清掉，否则 audio_stop 后
+// client_runner 的 `if (!last_error_code().empty())` 会把 Stopped 永远盖成 Error。
+TEST(audio_client_stopped_clears_previous_playback_error) {
+  FakePlayback backend;
+  backend.outcome = AudioPlaybackOutcome::Failed;
+  backend.start_detail = "unsupported audio format";
+  AudioClient client(&backend);
+  client.OnState(MakeState(AudioStreamState::Streaming, true));
+  CHECK_EQ(client.last_error_code(), std::string("INTERNAL"));
+  client.OnState(MakeState(AudioStreamState::Stopped, false));
+  CHECK(client.last_error_code().empty());
+  CHECK(!client.playing());
 }
 
 TEST(audio_client_without_backend_is_capability_unsupported) {

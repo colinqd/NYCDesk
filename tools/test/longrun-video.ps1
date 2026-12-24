@@ -36,6 +36,8 @@ $clientExe = Join-Path $repoRoot 'build\win_media\nycdesk_client.exe'
 if ($Tag -eq '') { $Tag = Get-Date -Format 'yyyyMMdd-HHmmss' }
 $evidenceDir = Join-Path $repoRoot ("reports\evidence\p1-longrun\" + $Tag)
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
+. (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $evidenceDir
 $clientOutPath = Join-Path $evidenceDir 'client.out'
 $hostOutPath = Join-Path $evidenceDir 'host.out'
 $samplesPath = Join-Path $evidenceDir 'samples.csv'
@@ -152,7 +154,8 @@ Write-Host ("== E6 long-run tag={0} minutes={1} capture=real-desktop" -f $Tag, $
 
 # ---- 1. Host (unlimited frames) ----
 $hostArgs = @('--listen', '127.0.0.1:0', '--print-port', '--video',
-              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0', '--allow-unauthenticated')
+              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0', '--no-static-skip',
+              '--allow-unauthenticated') + $isoArgs
 $hostChild = Start-Child -Exe $hostExe -Arguments $hostArgs -WorkDir $repoRoot
 $hostProcess = $hostChild.Process
 

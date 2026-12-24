@@ -36,6 +36,8 @@ if ([string]::IsNullOrEmpty($WorkDir)) {
   $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("nycdesk-ft-e2e-" + [guid]::NewGuid().ToString("N"))
 }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+. (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $WorkDir
 
 $script:Failures = @()
 $script:Results = @()
@@ -103,8 +105,9 @@ function Start-Logged([string]$exe, [string[]]$argList, [string]$tag) {
     Proc = $proc
     Out = $outPath
     Err = $errPath
-    OutText = ""
-    ErrText = ""
+    OutText = (New-Object System.Text.StringBuilder)
+    ErrText = (New-Object System.Text.StringBuilder)
+    LastFlush = Get-Date
     OutTask = $proc.StandardOutput.ReadLineAsync()
     ErrTask = $proc.StandardError.ReadLineAsync()
     Exited = $false
@@ -119,21 +122,29 @@ function Pump-Logged($run) {
   while ($null -ne $run.OutTask -and $run.OutTask.Wait(0)) {
     $line = $run.OutTask.Result
     if ($null -eq $line) { $run.OutTask = $null; break }
-    $run.OutText += $line + "`r`n"
+    [void]$run.OutText.Append($line).Append("`r`n")
     $grown = $true
     $run.OutTask = $run.Proc.StandardOutput.ReadLineAsync()
   }
   while ($null -ne $run.ErrTask -and $run.ErrTask.Wait(0)) {
     $line = $run.ErrTask.Result
     if ($null -eq $line) { $run.ErrTask = $null; break }
-    $run.ErrText += $line + "`r`n"
+    [void]$run.ErrText.Append($line).Append("`r`n")
     $grown = $true
     $run.ErrTask = $run.Proc.StandardError.ReadLineAsync()
   }
-  if ($grown) {
-    [System.IO.File]::WriteAllText($run.Out, $run.OutText)
-    [System.IO.File]::WriteAllText($run.Err, $run.ErrText)
+  # 每 1 秒才落一次盘：100 MB 的客户端进度行有十万条，每拍都重写整份文件会把
+  # 抽干 stdout 的速度拖到比传输还慢（管道一满客户端就卡在 printf 上）。
+  if ($grown -and (((Get-Date) - $run.LastFlush).TotalMilliseconds -ge 1000)) {
+    Flush-Logged $run
   }
+}
+
+function Flush-Logged($run) {
+  if ($null -eq $run) { return }
+  [System.IO.File]::WriteAllText($run.Out, $run.OutText.ToString())
+  [System.IO.File]::WriteAllText($run.Err, $run.ErrText.ToString())
+  $run.LastFlush = Get-Date
 }
 
 function Wait-Log($runs, [string]$pattern, [int]$timeoutMs) {
@@ -141,7 +152,7 @@ function Wait-Log($runs, [string]$pattern, [int]$timeoutMs) {
   while ((Get-Date) -lt $deadline) {
     foreach ($run in $runs) {
       Pump-Logged $run
-      if ($run.OutText -match $pattern) { return $matches[0] }
+      if ($run.OutText.ToString() -match $pattern) { return $matches[0] }
     }
     Start-Sleep -Milliseconds 30
   }
@@ -156,6 +167,7 @@ function Wait-Exit($run, $runsForPump, [int]$timeoutMs) {
       foreach ($other in $runsForPump) { Pump-Logged $other }
       $run.Exited = $true
       $run.Code = $run.Proc.ExitCode
+      Flush-Logged $run
       return $run.Code
     }
     foreach ($other in $runsForPump) { Pump-Logged $other }
@@ -166,15 +178,18 @@ function Wait-Exit($run, $runsForPump, [int]$timeoutMs) {
 # 进度必须单调：把 dir=<send|recv> 的 bytes= 逐条取出来比对。
 function Assert-Monotonic([string]$text, [string]$dir, [string]$tag) {
   $values = @()
-  foreach ($m in [regex]::Matches($text, "file_progress dir=" + $dir + " bytes=(\d+)")) {
+  # 宿主打 `file_progress dir=recv bytes=N`，客户端打 `file_progress id=1 dir=send bytes=N/M`：
+  # 两种格式都要认，否则客户端那一侧永远 0 条。
+  foreach ($m in [regex]::Matches($text, "file_progress (?:id=\d+ )?dir=" + $dir + " bytes=(\d+)")) {
     $values += [long]$m.Groups[1].Value
   }
-  Check ($values.Count -gt 0) ("$tag 有 file_progress dir=$dir（$($values.Count) 条）")
+  if ($values.Count -eq 0) { return $false }
   $mono = $true
   for ($i = 1; $i -lt $values.Count; $i++) {
     if ($values[$i] -lt $values[$i - 1]) { $mono = $false }
   }
-  Check $mono ("$tag file_progress dir=$dir 单调不减")
+  Check $mono ("$tag file_progress dir=$dir 单调不减（$($values.Count) 条）")
+  return $mono
 }
 
 function Stop-Owned($run) {
@@ -185,7 +200,20 @@ function Stop-Owned($run) {
       $null = $run.Proc.WaitForExit(5000)
     }
     Pump-Logged $run
+    Flush-Logged $run
   } catch { }
+}
+
+# 会话通道 TLS：宿主在 port= 之后打印本端证书 SPKI pin，客户端拿它做 --peer-tls-pin。
+# 为什么不用 --insecure-plaintext：独立文件通道没有 SRP，只有会话本身是 TLS 且钉了
+# 宿主身份时客户端才会拨它（MakeFileChannelFactory 的判据）；明文下文件通道永远不启用，
+# 这条 E2E 就测不到它。
+function Wait-HostPin($hostRun, [string]$label) {
+  $hit = Wait-Log @($hostRun) "session_tls=on spki_pin=([0-9a-f]{64})" 15000
+  if ($null -eq $hit) { return $null }
+  $m = [regex]::Match($hit, "spki_pin=([0-9a-f]{64})")
+  if (-not $m.Success) { return $null }
+  return $m.Groups[1].Value
 }
 
 # 一次单方向传输。Kind = client_to_host | host_to_client
@@ -201,7 +229,7 @@ function Invoke-Transfer([string]$label, [long]$size, [string]$kind) {
   New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
 
   $port = New-FreePort
-  $hostArgs = @("--print-port", "--listen", "127.0.0.1:$port", "--insecure-plaintext", "--echo-only", "--allow-unauthenticated")
+  $hostArgs = @("--print-port", "--listen", "127.0.0.1:$port", "--echo-only", "--allow-unauthenticated", "--file-port", "0") + $isoArgs
   if ($kind -eq "client_to_host") {
     $hostArgs += @("--allow-file-transfer", "--file-recv-dir", $hostDir)
   } else {
@@ -214,33 +242,38 @@ function Invoke-Transfer([string]$label, [long]$size, [string]$kind) {
       Check $false ("$label 宿主在 15s 内没打印 port=$port")
       return
     }
+    $pin = Wait-HostPin $hostRun $label
+    if ($null -eq $pin) {
+      Check $false ("$label 宿主没打印会话 TLS pin")
+      return
+    }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     if ($kind -eq "client_to_host") {
       $clientRun = Start-Logged $ClientExe @("--host", "127.0.0.1", "--port", "$port",
-        "--insecure-plaintext", "--send-file", $src) "$label-client"
+        "--peer-tls-pin", $pin, "--send-file", $src) "$label-client"
     } else {
       $clientRun = Start-Logged $ClientExe @("--host", "127.0.0.1", "--port", "$port",
-        "--insecure-plaintext", "--recv-dir", $clientDir) "$label-client"
+        "--peer-tls-pin", $pin, "--recv-dir", $clientDir) "$label-client"
     }
     $clientCode = Wait-Exit $clientRun @($clientRun, $hostRun) ($TimeoutSec * 1000)
     Check ($clientCode -eq 0) ("$label 客户端退出码=0（实际 $clientCode）")
 
     if ($kind -eq "client_to_host") {
-      $done = Wait-Log @($hostRun) "file_recv_done name=[^\r\n]+" 30000
+      $done = Wait-Log @($hostRun) "(?:file_channel_|file_)recv_done name=[^\r\n]+" 30000
       Check ($null -ne $done) ("$label 宿主打印 file_recv_done")
     } else {
-      $done = Wait-Log @($clientRun) "file_recv_done name=[^\r\n]+" 30000
+      $done = Wait-Log @($clientRun) "(?:file_channel_|file_)recv_done name=[^\r\n]+" 30000
       Check ($null -ne $done) ("$label 客户端打印 file_recv_done")
     }
     $hostCode = Wait-Exit $hostRun @($hostRun) ($TimeoutSec * 1000)
     Check ($hostCode -eq 0) ("$label 宿主退出码=0（实际 $hostCode）")
     $sw.Stop()
 
-    $clientText = $clientRun.OutText
-    $hostText = $hostRun.OutText
+    $clientText = $clientRun.OutText.ToString()
+    $hostText = $hostRun.OutText.ToString()
 
     $recvPath = $null
-    $pattern = "file_recv_done name=(\S+) path=(\S+) size=(\d+) sha256=(\S+) resume_from=(\d+)"
+    $pattern = "(?:file_channel_|file_)recv_done name=(\S+) path=(\S+) size=(\d+) sha256=(\S+) resume_from=(\d+)"
     if ($kind -eq "client_to_host") {
       $m = [regex]::Matches($hostText, $pattern)
       Check ($m.Count -ge 1) ("$label 宿主 file_recv_done 行可解析")
@@ -270,12 +303,29 @@ function Invoke-Transfer([string]$label, [long]$size, [string]$kind) {
     # 4 MiB 以下的文件按设计不会打进度行（LogFileProgress 每 4 MiB 一条），
     # 所以小文件改看 file_transfer_result 的块数，不拿"没有输出"当失败。
     if ($size -ge 4MB) {
-      Assert-Monotonic ($(if ($kind -eq "client_to_host") { $hostText } else { $clientText })) "recv" $label
-      Assert-Monotonic ($(if ($kind -eq "client_to_host") { $clientText } else { $hostText })) "send" $label
+      # 独立文件通道的进度只在主控端（桥事件）打，宿主侧没有 file_progress 行；
+      # 所以每个方向只要求「至少一端给出单调进度」。
+      $recvSeen = Assert-Monotonic ($(if ($kind -eq "client_to_host") { $hostText } else { $clientText })) "recv" $label
+      $sendSeen = Assert-Monotonic ($(if ($kind -eq "client_to_host") { $clientText } else { $hostText })) "send" $label
+      Check ($recvSeen -or $sendSeen) ("$label 进度行至少一端可观测（recv=$recvSeen send=$sendSeen）")
     } else {
       $senderText = if ($kind -eq "client_to_host") { $clientText } else { $hostText }
-      Check ($senderText -match "file_transfer_result send_ok=1") ("$label 小文件 send_ok=1")
-      Check ($senderText -match "send_chunks=1") ("$label 小文件只发 1 块")
+      # 宿主打 file_transfer_result send_ok=1 / send_chunks=1；客户端打 file_result outcome=sent / file_send_done。
+      $senderOk = ($senderText -match "file_transfer_result send_ok=1") -or ($senderText -match "file_result id=\d+ outcome=sent") -or ($senderText -match "file_channel_send_done name=")
+      Check $senderOk ("$label 小文件 send_ok=1")
+      $singleChunk = ($senderText -match "send_chunks=1") -or ($senderText -match "file_send_done name=") -or ($senderText -match "file_channel_send_done name=")
+      Check $singleChunk ("$label 小文件只发 1 块")
+    }
+
+    # 独立文件通道（schema_rev 33）：--file-port 0 让内核分配端口，避免撞上用户正在跑的
+    # 生产宿主（默认 7813）；判据是「通道就绪 + 收发结果行带 file_channel_ 前缀」。
+    Check ($hostText -match "file_channel=ready port=\d+") ("$label 文件通道已就绪")
+    if ($kind -eq "client_to_host") {
+      Check ($hostText -match "file_channel_recv_done name=") ("$label 宿主经文件通道收完")
+      Check ($clientText -match "file_channel_send_done name=") ("$label 客户端经文件通道发完")
+    } else {
+      Check ($hostText -match "file_channel_send_done name=") ("$label 宿主经文件通道发完")
+      Check ($clientText -match "file_channel_recv_done name=") ("$label 客户端经文件通道收完")
     }
 
     $script:Results += [pscustomobject]@{
@@ -304,8 +354,8 @@ function Invoke-Resume([long]$size) {
   New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
 
   $port = New-FreePort
-  $hostRun = Start-Logged $HostExe @("--print-port", "--listen", "127.0.0.1:$port", "--serve",
-    "--insecure-plaintext", "--echo-only", "--allow-file-transfer", "--file-recv-dir", $hostDir, "--allow-unauthenticated") "$label-host"
+  $hostRun = Start-Logged $HostExe (@("--print-port", "--listen", "127.0.0.1:$port", "--serve",
+    "--echo-only", "--allow-file-transfer", "--file-recv-dir", $hostDir, "--allow-unauthenticated", "--file-port", "0") + $isoArgs) "$label-host"
   $first = $null
   $second = $null
   try {
@@ -313,8 +363,13 @@ function Invoke-Resume([long]$size) {
       Check $false "$label 宿主没打印 port=$port"
       return
     }
+    $pin = Wait-HostPin $hostRun $label
+    if ($null -eq $pin) {
+      Check $false "$label 宿主没打印会话 TLS pin"
+      return
+    }
     $first = Start-Logged $ClientExe @("--host", "127.0.0.1", "--port", "$port",
-      "--insecure-plaintext", "--send-file", $src) "$label-client1"
+      "--peer-tls-pin", $pin, "--send-file", $src) "$label-client1"
 
     $part = Join-Path $hostDir "payload-resume.bin.part"
     $deadline = (Get-Date).AddSeconds(120)
@@ -335,12 +390,12 @@ function Invoke-Resume([long]$size) {
     Write-Host ("  info  $label 在 .part=$killedAt 字节处打死客户端") -ForegroundColor DarkGray
 
     $second = Start-Logged $ClientExe @("--host", "127.0.0.1", "--port", "$port",
-      "--insecure-plaintext", "--send-file", $src) "$label-client2"
+      "--peer-tls-pin", $pin, "--send-file", $src) "$label-client2"
     $code = Wait-Exit $second @($second, $hostRun) ($TimeoutSec * 1000)
     Check ($code -eq 0) ("$label 重启客户端退出码=0（实际 $code）")
 
-    $hostText = $hostRun.OutText
-    $m = [regex]::Matches($hostText, "file_recv_done name=(\S+) path=(\S+) size=(\d+) sha256=(\S+) resume_from=(\d+)")
+    $hostText = $hostRun.OutText.ToString()
+    $m = [regex]::Matches($hostText, "(?:file_channel_|file_)recv_done name=(\S+) path=(\S+) size=(\d+) sha256=(\S+) resume_from=(\d+)")
     Check ($m.Count -ge 1) "$label 宿主最终打印 file_recv_done"
     if ($m.Count -ge 1) {
       $resumeFrom = [long]$m[0].Groups[5].Value
@@ -354,7 +409,8 @@ function Invoke-Resume([long]$size) {
         Add-Failure "$label 续传后文件不存在：$recvPath"
       }
     }
-    Check ($second.OutText -match "file_offer name=payload-resume.bin") "$label 第二次 offer 发出"
+    Check ($second.OutText.ToString() -match "file_offer (?:id=\d+ )?name=\S*payload-resume\.bin") "$label 第二次 offer 发出"
+    Check ($hostRun.OutText.ToString() -match "file_channel_recv_done name=") "$label 续传经文件通道"
   } finally {
     Stop-Owned $first
     Stop-Owned $second

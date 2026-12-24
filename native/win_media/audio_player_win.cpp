@@ -3,7 +3,7 @@
 // 为什么是 MF 解码 + WASAPI 输出：
 //   * 本轮明确不许引第三方依赖（ffmpeg 不在允许清单里）；Windows 自带的 AAC Decoder MFT
 //     是唯一不用新增依赖就能解 AAC-LC 的来源，而且与编码侧（audio_encoder_mf.cpp）同一套
-//     类型口径（48 kHz / 16 bit / 单声道 / raw AAC + ASC）；
+//     类型口径（48 kHz / 16 bit / 单声道或立体声 / raw AAC + ASC）；
 //   * 输出走 WASAPI **共享**模式：主控端往往正在开会/听歌，独占模式会把用户自己的程序踢掉。
 //
 // 为什么解码在这里做、抖动缓冲在 common：解码是 OS 能力（MFT），排程是产品口径（水位、
@@ -112,9 +112,13 @@ Status MakeAacInputType(std::uint32_t rate, std::uint16_t channels,
   if (SUCCEEDED(hr)) {
     hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
   }
-  // ASC（AudioSpecificConfig，Android 的 csd-0）：MF 靠它推导 profile / 采样率 / 声道。
+  // MF_MT_USER_DATA 对 MFAudioFormat_AAC 的格式是 HEAACWAVEINFO 去掉 wfx 的 12 字节
+  // （wPayloadType=0 / wAudioProfileLevelIndication=0x2a AAC-LC / 其余 0）后面再跟 ASC。
+  // 只塞 2 字节 ASC 会被解码器以 MF_E_INVALIDMEDIATYPE 拒掉（实测立体声 48 kHz）。
   if (SUCCEEDED(hr) && !asc.empty()) {
-    hr = type->SetBlob(MF_MT_USER_DATA, asc.data(), static_cast<UINT32>(asc.size()));
+    std::vector<std::uint8_t> blob = {0, 0, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    blob.insert(blob.end(), asc.begin(), asc.end());
+    hr = type->SetBlob(MF_MT_USER_DATA, blob.data(), static_cast<UINT32>(blob.size()));
   }
   if (FAILED(hr)) {
     return FromHr(hr);
@@ -154,7 +158,6 @@ class WasapiAacPlayer final : public AudioPlaybackBackend {
   ComPtr<IMFSample> output_sample_;
   ComPtr<IMFMediaBuffer> output_buffer_;
   DWORD output_capacity_{0};
-  bool output_ready_{false};
   bool stream_started_{false};
   std::uint32_t out_rate_{0};
   std::uint16_t out_channels_{0};
@@ -192,8 +195,10 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     }
     return outcome;
   };
-  if (config.channels != 1 || config.sample_rate == 0) {
-    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono)");
+  // 采集侧自 2026-12-15 起是立体声（kAudioChannels=2）；解码/渲染/抖动缓冲都按
+  // out_channels_ 走，这里只拒绝本后端不认识的声道数（0 或 >2）。
+  if ((config.channels != 1 && config.channels != 2) || config.sample_rate == 0) {
+    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono/stereo)");
   }
   if (config.asc.empty()) {
     return fail(AudioPlaybackOutcome::Failed, "missing AudioSpecificConfig");
@@ -216,7 +221,8 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     ReleaseMfOnce();
     return render;
   }
-  jitter_.Reset();
+  // 抖动缓冲的毫秒水位按交错样本数折算：立体声下 1 帧 = 2 个 int16。
+  jitter_.Reset(out_rate_ * out_channels_);
   running_.store(true);
   render_thread_ = std::thread([this]() { RenderLoop(); });
   std::printf("audio_playout platform=windows ok=1 rate=%u channels=%u\n",
@@ -311,9 +317,8 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
     return fail(AudioPlaybackOutcome::Failed, "audio endpoint enumerator unavailable");
   }
-  HRESULT hr = S_OK;
   ComPtr<IMMDevice> device;
-  hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
+  HRESULT hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
   if (FAILED(hr) || device == nullptr) {
     // 这台机器没有可用的默认播放设备（无声卡 / 全被禁用）。
     return fail(AudioPlaybackOutcome::NoDevice, "no default playback device");
@@ -338,7 +343,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   }
   if (FAILED(hr)) {
     NoteHr("audio_player", "Initialize", hr, nullptr);
-    return fail(AudioPlaybackOutcome::Failed, "playback device rejected 48 kHz mono PCM");
+    return fail(AudioPlaybackOutcome::Failed, "playback device rejected PCM format");
   }
   ComPtr<IAudioRenderClient> render;
   hr = client->GetService(__uuidof(IAudioRenderClient),
@@ -454,8 +459,8 @@ bool WasapiAacPlayer::DrainOutput(std::uint64_t seq, std::uint16_t duration_ms) 
         BYTE* bytes = nullptr;
         DWORD length = 0;
         if (SUCCEEDED(out_buffer->Lock(&bytes, nullptr, &length)) && bytes != nullptr) {
-          const std::size_t samples =
-              out_channels_ > 0 ? length / (2u * out_channels_) : 0;
+          // 抖动缓冲按交错 int16 计数（单声道 = 帧数，立体声 = 帧数 × 2）。
+          const std::size_t samples = length / 2u;
           if (samples > 0) {
             jitter_.Push(seq, reinterpret_cast<const std::int16_t*>(bytes), samples,
                          duration_ms);
@@ -581,6 +586,7 @@ void WasapiAacPlayer::Stop() {
     (void)audio_client_->Stop();
   }
   CloseAll();
+  PrintAudioPlaybackStats(Stats());
   jitter_.Reset();
   ReleaseMfOnce();
 }

@@ -1300,13 +1300,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                       static_cast<unsigned>(request.kbps));
           std::fflush(stdout);
         }
-      } else {
+      } else if (!camera_last_state.camera_id.empty()) {
+        // camera_id 必填（判别键）：空 id 会被对端解码器拒掉，stop 永远到不了。
+        // 设备 id 只能从 camera_state 里学（与 audio_active_id 同一条纪律）。
         protocol::CameraStop stop{};
+        stop.camera_id = camera_last_state.camera_id;
         camera_sent = session.SendCameraStop(stop);
         if (IsOk(camera_sent)) {
-          std::printf("camera_stop_sent\n");
+          std::printf("camera_stop_sent camera_id=%s\n", stop.camera_id.c_str());
           std::fflush(stdout);
         }
+      } else {
+        // 没起过流/不知道设备 id：没有可停的摄像头，不发空 id 的 stop。
+        camera_sent = Status::Ok;
       }
       if (!IsOk(camera_sent)) {
         config.camera_control->MarkPending();

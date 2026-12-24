@@ -52,6 +52,8 @@ if (-not (Test-Path $hostExe) -or -not (Test-Path $clientExe) -or -not (Test-Pat
   exit 2
 }
 New-Item -ItemType Directory -Force -Path $mediaDir | Out-Null
+. (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+$isoArgs = Get-IsolatedHostArgs -Root $mediaDir
 
 # ---- 1. Stimulus bitmap (reuse if present) ----
 if (-not (Test-Path $bmpPath)) {
@@ -67,15 +69,17 @@ if (-not (Test-Path $bmpPath)) {
 }
 
 # ---- 2. Start host, read back the real port ----
-$hostArgs = @(
+$hostArgs = (@(
   '--listen', '127.0.0.1:0',
   '--print-port',
   '--video',
   '--fps', '30',
   '--bitrate', '8000',
   '--frames', '60',
-  '--stimulus-bmp', $bmpPath
-) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+  '--stimulus-bmp', $bmpPath,
+  '--no-static-skip',
+  '--require-code', '395395'
+) + $isoArgs) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
 
 $hostInfo = New-Object System.Diagnostics.ProcessStartInfo
 $hostInfo.FileName = $hostExe
@@ -118,6 +122,10 @@ if ($null -eq $hostPin) {
   exit 2
 }
 Write-Host ("== host port {0} pin {1} ==" -f $port, $hostPin)
+# 宿主 stdout 必须在客户端跑的时候就被异步抽干：管道只有 4KB，宿主每秒十几行日志，
+# 没人读就会堵在 printf 里（实测 18.6s 慢拍，第 60 帧卡在发送队列里）。
+$hostOutTask = $hostProcess.StandardOutput.ReadToEndAsync()
+$hostErrTask = $hostProcess.StandardError.ReadToEndAsync()
 
 # ---- 3. Client receives frames ----
 $clientArgs = @(
@@ -126,7 +134,8 @@ $clientArgs = @(
   '--frames', '60',
   '--save-frame', $rxPath,
   '--reference-bmp', $bmpPath,
-  '--peer-tls-pin', $hostPin
+  '--peer-tls-pin', $hostPin,
+  '--code', '395395'
 ) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
 
 $clientInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -150,8 +159,8 @@ if (-not $clientProcess.WaitForExit(60000)) {
 $clientExit = $clientProcess.ExitCode
 
 # ---- 4. Drain remaining host output ----
-$hostRest = $hostProcess.StandardOutput.ReadToEnd()
-$hostStderr = $hostProcess.StandardError.ReadToEnd()
+$hostRest = $hostOutTask.Result
+$hostStderr = $hostErrTask.Result
 if (-not $hostProcess.WaitForExit(20000)) {
   try { $hostProcess.Kill() } catch { }
 }

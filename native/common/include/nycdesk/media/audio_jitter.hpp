@@ -53,7 +53,7 @@ class AudioJitterBuffer {
                              std::uint32_t min_ms = kAudioJitterMinMs,
                              std::uint32_t max_ms = kAudioJitterMaxMs);
 
-  // 收一帧解码后的 PCM（单声道 int16）。
+  // 收一帧解码后的 PCM（交错 int16：单声道 count = 帧数，立体声 count = 帧数 × 2）。
   // 返回 false = 这一帧是迟到/重复，已丢弃（不入队、不补静音）。
   bool Push(std::uint64_t seq, const std::int16_t* samples, std::size_t count,
             std::uint16_t duration_ms);
@@ -63,7 +63,8 @@ class AudioJitterBuffer {
   std::size_t Pull(std::int16_t* out, std::size_t frames);
 
   // 会话结束 / 关开关：清空（水位与序号都归零，下次重开重新攒）。
-  void Reset();
+  // sample_rate != 0 时同时改交错采样率（= 采样率 × 声道数；起播时按解码器实际输出设）。
+  void Reset(std::uint32_t sample_rate = 0);
 
   // 是否已开始播放（攒够目标水位之后）。启动前的静音是正常的，不算欠载。
   bool playing() const;
@@ -75,7 +76,7 @@ class AudioJitterBuffer {
   void append_locked(const std::int16_t* samples, std::size_t count, std::uint16_t duration_ms);
   void drop_oldest_until_below_max_locked();
 
-  const std::uint32_t sample_rate_;
+  std::uint32_t sample_rate_;
   const std::uint32_t target_ms_;
   const std::uint32_t min_ms_;
   const std::uint32_t max_ms_;

@@ -151,8 +151,11 @@ std::size_t AudioJitterBuffer::Pull(std::int16_t* out, std::size_t frames) {
   return written;
 }
 
-void AudioJitterBuffer::Reset() {
+void AudioJitterBuffer::Reset(std::uint32_t sample_rate) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (sample_rate != 0) {
+    sample_rate_ = sample_rate;
+  }
   queue_.clear();
   started_ = false;
   expected_ = -1;
